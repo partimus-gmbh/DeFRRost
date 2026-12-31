@@ -42,11 +42,11 @@ from lib.common_config import (
     reset_config_on_routers,
     verify_rib,
     create_static_routes,
-    create_prefix_lists,
     step,
-    create_route_maps,
     check_router_status,
+    create_policy,
 )
+from lib.policy_statements import entry, prefix_list, statement
 from lib.topolog import logger
 from lib.bgp import verify_bgp_convergence, create_router_bgp, clear_bgp
 
@@ -203,51 +203,36 @@ def test_bug_prefix_lists_deny_to_permit_p1(request):
 
     step("Configure IPv4 and IPv6 prefix-list")
     input_dict_3 = {
-        "r3": {
-            "prefix_lists": {
-                "ipv4": {
-                    "pf_list_1_ipv4": [
-                        {"seqid": "5", "network": IPV4_PF7, "action": "deny"}
-                    ],
-                }
-            }
-        }
+        "r3": {"policy": {"prefix-list": [prefix_list("pf_refused", IPV4_PF7)]}}
     }
-    result = create_prefix_lists(tgen, input_dict_3)
+    result = create_policy(tgen, input_dict_3)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
     input_dict_3 = {
-        "r3": {
-            "prefix_lists": {
-                "ipv4": {
-                    "pf_list_1": [
-                        {"seqid": "10", "network": IPV4_PF7, "action": "permit"}
-                    ]
-                }
-            }
-        }
+        "r3": {"policy": {"prefix-list": [prefix_list("pf_list_1", IPV4_PF7)]}}
     }
-    result = create_prefix_lists(tgen, input_dict_3)
+    result = create_policy(tgen, input_dict_3)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
     step(
-        "configure route-map seq to permit IPV4 prefix list and seq"
-        "2 to permit IPV6 prefix list and apply it to out direction on R3"
+        "Configure a policy that refuses the routes of one prefix list and takes"
+        " those of another, and apply it to out direction on R3"
     )
 
     input_dict_3 = {
         "r3": {
-            "route_maps": {
-                "rmap_match_pf_1": [
-                    {
-                        "action": "permit",
-                        "match": {"ipv4": {"prefix_lists": "pf_list_1"}},
-                    }
+            "policy": {
+                "policy-statement": [
+                    statement(
+                        "rmap_match_pf_1",
+                        entry(5, {"prefix-list": "pf_refused"}, "reject"),
+                        entry(10, {"prefix-list": "pf_list_1"}),
+                    )
                 ]
             }
         }
     }
-    result = create_route_maps(tgen, input_dict_3)
+    result = create_policy(tgen, input_dict_3)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
     input_dict_7 = {
@@ -259,14 +244,7 @@ def test_bug_prefix_lists_deny_to_permit_p1(request):
                             "neighbor": {
                                 "r4": {
                                     "dest_link": {
-                                        "r3": {
-                                            "route_maps": [
-                                                {
-                                                    "name": "rmap_match_pf_1",
-                                                    "direction": "out",
-                                                }
-                                            ]
-                                        }
+                                        "r3": {"export-policy": ["rmap_match_pf_1"]}
                                     }
                                 }
                             }
@@ -297,19 +275,11 @@ def test_bug_prefix_lists_deny_to_permit_p1(request):
         tc_name, result
     )
 
-    step("Modify IPv4/IPv6 prefix-list sequence 5 to another value on R3")
+    step("Modify the prefix of the list that refuses to another value on R3")
     input_dict_3 = {
-        "r3": {
-            "prefix_lists": {
-                "ipv4": {
-                    "pf_list_1": [
-                        {"seqid": "5", "network": IPV4_PF4, "action": "deny"}
-                    ],
-                }
-            }
-        }
+        "r3": {"policy": {"prefix-list": [prefix_list("pf_refused", IPV4_PF4)]}}
     }
-    result = create_prefix_lists(tgen, input_dict_3)
+    result = create_policy(tgen, input_dict_3)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
     step(
@@ -324,19 +294,11 @@ def test_bug_prefix_lists_deny_to_permit_p1(request):
     result = verify_rib(tgen, "ipv4", dut, input_dict, protocol=protocol)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
-    step("Change prefix-list to same as original on R3")
+    step("Change that prefix list to same as original on R3")
     input_dict_3 = {
-        "r3": {
-            "prefix_lists": {
-                "ipv4": {
-                    "pf_list_1": [
-                        {"seqid": "5", "network": IPV4_PF7, "action": "deny"}
-                    ],
-                }
-            }
-        }
+        "r3": {"policy": {"prefix-list": [prefix_list("pf_refused", IPV4_PF7)]}}
     }
-    result = create_prefix_lists(tgen, input_dict_3)
+    result = create_policy(tgen, input_dict_3)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
     step(
@@ -353,19 +315,11 @@ def test_bug_prefix_lists_deny_to_permit_p1(request):
         tc_name, result
     )
 
-    step("Modify IPv4/IPv6 prefix-list sequence 5 to another value")
+    step("Modify the prefix of the list that refuses to another value")
     input_dict_3 = {
-        "r3": {
-            "prefix_lists": {
-                "ipv4": {
-                    "pf_list_1": [
-                        {"seqid": "5", "network": IPV4_PF4, "action": "deny"}
-                    ],
-                }
-            }
-        }
+        "r3": {"policy": {"prefix-list": [prefix_list("pf_refused", IPV4_PF4)]}}
     }
-    result = create_prefix_lists(tgen, input_dict_3)
+    result = create_policy(tgen, input_dict_3)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
     result = verify_rib(tgen, "ipv4", dut, input_dict, protocol=protocol)
@@ -377,19 +331,15 @@ def test_bug_prefix_lists_deny_to_permit_p1(request):
     result = verify_rib(tgen, "ipv4", dut, input_dict, protocol=protocol)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
-    step("On R3 add prefix-list permit any for IPv4 and IPv6 seq 15")
+    step("On R3 let the other prefix list take every IPv4 prefix")
     input_dict_3 = {
         "r3": {
-            "prefix_lists": {
-                "ipv4": {
-                    "pf_list_1": [
-                        {"seqid": "15", "network": "any", "action": "permit"}
-                    ],
-                }
+            "policy": {
+                "prefix-list": [prefix_list("pf_list_1", ("0.0.0.0/0", "orlonger"))]
             }
         }
     }
-    result = create_prefix_lists(tgen, input_dict_3)
+    result = create_policy(tgen, input_dict_3)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
     step("verify /24 and /32 /120 and /128 routes are present on R4")

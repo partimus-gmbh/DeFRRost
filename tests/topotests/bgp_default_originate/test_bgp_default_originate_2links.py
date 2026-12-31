@@ -39,9 +39,7 @@ from lib.bgp import (
 from lib.common_config import (
     verify_fib_routes,
     step,
-    create_prefix_lists,
     run_frr_cmd,
-    create_route_maps,
     shutdown_bringup_interface,
     get_frr_ipv6_linklocal,
     start_topology,
@@ -51,7 +49,9 @@ from lib.common_config import (
     reset_config_on_routers,
     create_static_routes,
     check_router_status,
+    create_policy,
 )
+from lib.policy_statements import entry, prefix_list, statement
 from lib.checkping import check_ping
 from lib.mgmt_edit import (
     edit_ok,
@@ -1838,60 +1838,36 @@ def test_verify_default_originate_with_2way_ecmp_p2(request):
             )
 
     step(
-        "Configure IPv4 and IPv6  route-map with deny option on R2 to filter default route  0.0.0.0/0 and 0::0/0"
+        "Configure IPv4 and IPv6  policy with deny option on R2 to filter default route  0.0.0.0/0 and 0::0/0"
     )
     DEFAULT_ROUTES = {"ipv4": "0.0.0.0/0", "ipv6": "0::0/0"}
     input_dict_3 = {
         "r2": {
-            "prefix_lists": {
-                "ipv4": {
-                    "Pv4": [
-                        {
-                            "seqid": "1",
-                            "network": DEFAULT_ROUTES["ipv4"],
-                            "action": "permit",
-                        }
-                    ]
-                },
-                "ipv6": {
-                    "Pv6": [
-                        {
-                            "seqid": "1",
-                            "network": DEFAULT_ROUTES["ipv6"],
-                            "action": "permit",
-                        }
-                    ]
-                },
+            "policy": {
+                "prefix-list": [
+                    prefix_list("Pv4", DEFAULT_ROUTES["ipv4"]),
+                    prefix_list("Pv6", DEFAULT_ROUTES["ipv6"]),
+                ]
             }
         }
     }
-    result = create_prefix_lists(tgen, input_dict_3)
+    result = create_policy(tgen, input_dict_3)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
     input_dict_3 = {
         "r2": {
-            "route_maps": {
-                "RMv4": [
-                    {
-                        "action": "deny",
-                        "seq_id": "1",
-                        "match": {"ipv4": {"prefix_lists": "Pv4"}},
-                    },
-                ],
-                "RMv6": [
-                    {
-                        "action": "deny",
-                        "seq_id": "1",
-                        "match": {"ipv6": {"prefix_lists": "Pv6"}},
-                    },
-                ],
+            "policy": {
+                "policy-statement": [
+                    statement("RMv4", entry(1, {"prefix-list": "Pv4"}, "reject")),
+                    statement("RMv6", entry(1, {"prefix-list": "Pv6"}, "reject")),
+                ]
             }
         }
     }
-    result = create_route_maps(tgen, input_dict_3)
+    result = create_policy(tgen, input_dict_3)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
-    step("Apply route-map IN direction of R2 ( R2-R1) for IPv4 and IPv6 BGP neighbors")
+    step("Apply policy IN direction of R2 ( R2-R1) for IPv4 and IPv6 BGP neighbors")
     r2_link = None
     for index in range(1, 3):
         r2_link = "r2-link" + str(index)
@@ -1904,11 +1880,7 @@ def test_verify_default_originate_with_2way_ecmp_p2(request):
                                 "neighbor": {
                                     "r1": {
                                         "dest_link": {
-                                            r2_link: {
-                                                "route_maps": [
-                                                    {"name": "RMv4", "direction": "in"}
-                                                ]
-                                            },
+                                            r2_link: {"import-policy": ["RMv4"]},
                                         }
                                     }
                                 }
@@ -1919,11 +1891,7 @@ def test_verify_default_originate_with_2way_ecmp_p2(request):
                                 "neighbor": {
                                     "r1": {
                                         "dest_link": {
-                                            r2_link: {
-                                                "route_maps": [
-                                                    {"name": "RMv6", "direction": "in"}
-                                                ]
-                                            },
+                                            r2_link: {"import-policy": ["RMv6"]},
                                         }
                                     }
                                 }
@@ -1938,7 +1906,7 @@ def test_verify_default_originate_with_2way_ecmp_p2(request):
             tc_name, result
         )
 
-    step("After applying the route-map the routes are not expected in RIB ")
+    step("After applying the policy the routes are not expected in RIB ")
     r2_link = None
     for index in range(1, 3):
         r2_link = "r2-link" + str(index)

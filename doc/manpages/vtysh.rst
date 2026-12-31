@@ -45,6 +45,10 @@ OPTIONS available for the vtysh command:
 
    When the -C option is being used, this flag will check the config for syntatic validity.
 
+.. option:: --check-format FILE
+
+   Say whether FILE is of a format that vtysh and the daemons read, and exit. No daemon has to run and nothing is loaded. The exit status is 0 when it is, 1 when its routing policy has the format before /policy, and 2 when FILE is not there or can not be read whole. For a status other than 0 the reason is written to standard error, for 1 with the command that converts FILE. With several files the option is given for each of them, and the highest status counts.
+
 .. option:: -m, --markfile
 
    Mark the input file with context ends, useful for cleanup of a config file that has a lot of extraneous space and end markers

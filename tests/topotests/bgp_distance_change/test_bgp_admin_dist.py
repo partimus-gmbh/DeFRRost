@@ -74,8 +74,6 @@ from lib.common_config import (
     write_test_footer,
     create_static_routes,
     verify_rib,
-    create_route_maps,
-    create_prefix_lists,
     check_address_types,
     reset_config_on_routers,
     check_router_status,
@@ -85,7 +83,9 @@ from lib.common_config import (
     start_router,
     get_frr_ipv6_linklocal,
     verify_fib_routes,
+    create_policy,
 )
+from lib.policy_statements import entry, prefix_list, statement
 from lib.topolog import logger
 from lib.bgp import (
     verify_bgp_convergence,
@@ -422,63 +422,42 @@ def test_bgp_admin_distance_ebgp_ecmp_p0():
         )
 
     step(
-        "Configure route map with weight as 200 and apply to one of the "
+        "Configure policy with weight as 200 and apply to one of the "
         "neighbor (R4 neighbor)."
     )
 
     # Create Prefix list
     input_dict_2 = {
         "r3": {
-            "prefix_lists": {
-                "ipv4": {
-                    "pf_ls_1": [
-                        {
-                            "seqid": 10,
-                            "network": NETWORK["ipv4"][0],
-                            "le": "32",
-                            "action": "permit",
-                        }
-                    ]
-                },
-                "ipv6": {
-                    "pf_ls_1_ipv6": [
-                        {
-                            "seqid": 100,
-                            "network": NETWORK["ipv6"][0],
-                            "le": "128",
-                            "action": "permit",
-                        }
-                    ]
-                },
-            }
-        }
-    }
-    result = create_prefix_lists(tgen, input_dict_2)
-    assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
-
-    # Create route map
-    input_dict_3 = {
-        "r3": {
-            "route_maps": {
-                "RMAP_WEIGHT": [
-                    {
-                        "action": "permit",
-                        "match": {"ipv4": {"prefix_lists": "pf_ls_1"}},
-                        "set": {"weight": 200},
-                    },
-                    {
-                        "action": "permit",
-                        "match": {"ipv6": {"prefix_lists": "pf_ls_1_ipv6"}},
-                        "set": {"weight": 200},
-                    },
+            "policy": {
+                "prefix-list": [
+                    prefix_list("pf_ls_1", (NETWORK["ipv4"][0], "orlonger")),
+                    prefix_list("pf_ls_1_ipv6", (NETWORK["ipv6"][0], "orlonger")),
                 ]
             }
         }
     }
-    result = create_route_maps(tgen, input_dict_3)
+    result = create_policy(tgen, input_dict_2)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
-    # Configure neighbor for route map
+    # Create policy
+    input_dict_3 = {
+        "r3": {
+            "policy": {
+                "policy-statement": [
+                    statement(
+                        "RMAP_WEIGHT",
+                        entry(10, {"prefix-list": "pf_ls_1"}, {"weight": 200}),
+                        entry(20, {"prefix-list": "pf_ls_1_ipv6"}, {"weight": 200}),
+                    )
+                ]
+            }
+        }
+    }
+    result = create_policy(tgen, input_dict_3)
+    assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
+
+    # Configure neighbor for policy
     input_dict_4 = {
         "r3": {
             "bgp": {
@@ -488,14 +467,7 @@ def test_bgp_admin_distance_ebgp_ecmp_p0():
                             "neighbor": {
                                 "r4": {
                                     "dest_link": {
-                                        "r3": {
-                                            "route_maps": [
-                                                {
-                                                    "name": "RMAP_WEIGHT",
-                                                    "direction": "in",
-                                                }
-                                            ]
-                                        }
+                                        "r3": {"import-policy": ["RMAP_WEIGHT"]}
                                     }
                                 }
                             }
@@ -506,14 +478,7 @@ def test_bgp_admin_distance_ebgp_ecmp_p0():
                             "neighbor": {
                                 "r4": {
                                     "dest_link": {
-                                        "r3": {
-                                            "route_maps": [
-                                                {
-                                                    "name": "RMAP_WEIGHT",
-                                                    "direction": "in",
-                                                }
-                                            ]
-                                        }
+                                        "r3": {"import-policy": ["RMAP_WEIGHT"]}
                                     }
                                 }
                             }
@@ -659,9 +624,9 @@ def test_bgp_admin_distance_ebgp_ecmp_p0():
             tc_name, result4
         )
 
-    step("Un configure the route map on R3.")
+    step("Un configure the policy on R3.")
 
-    # Configure neighbor for route map
+    # Configure neighbor for policy
     input_dict_4 = {
         "r3": {
             "bgp": {
@@ -669,38 +634,14 @@ def test_bgp_admin_distance_ebgp_ecmp_p0():
                     "ipv4": {
                         "unicast": {
                             "neighbor": {
-                                "r4": {
-                                    "dest_link": {
-                                        "r3": {
-                                            "route_maps": [
-                                                {
-                                                    "name": "RMAP_WEIGHT",
-                                                    "direction": "in",
-                                                    "delete": True,
-                                                }
-                                            ]
-                                        }
-                                    }
-                                }
+                                "r4": {"dest_link": {"r3": {"import-policy": []}}}
                             }
                         }
                     },
                     "ipv6": {
                         "unicast": {
                             "neighbor": {
-                                "r4": {
-                                    "dest_link": {
-                                        "r3": {
-                                            "route_maps": [
-                                                {
-                                                    "name": "RMAP_WEIGHT",
-                                                    "direction": "in",
-                                                    "delete": True,
-                                                }
-                                            ]
-                                        }
-                                    }
-                                }
+                                "r4": {"dest_link": {"r3": {"import-policy": []}}}
                             }
                         }
                     },

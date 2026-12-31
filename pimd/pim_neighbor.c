@@ -11,7 +11,6 @@
 #include "memory.h"
 #include "if.h"
 #include "vty.h"
-#include "plist.h"
 #include "lib_errors.h"
 
 #include "pimd.h"

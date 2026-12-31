@@ -1,0 +1,152 @@
+frr version 10.5
+frr defaults traditional
+hostname edge1
+log syslog informational
+log timestamp precision 3
+service integrated-vtysh-config
+!
+debug bgp neighbor-events
+!
+key chain OSPF
+ key 1
+  key-string secret
+  cryptographic-algorithm hmac-sha-256
+ exit
+exit
+!
+ip router-id 10.255.0.11
+ip forwarding
+ipv6 forwarding
+!
+ip prefix-list LAN seq 5 permit 10.0.0.0/8 le 24
+ip prefix-list LAN seq 10 permit 192.168.0.0/16 le 24
+ip prefix-list GROUPS seq 5 permit 239.0.0.0/8 le 32
+ipv6 prefix-list LAN6 seq 5 permit 2001:db8:20::/44 le 64
+!
+bgp community-list standard CUSTOMER seq 5 permit 65001:100
+bgp as-path access-list LONG seq 5 permit 65009
+!
+route-map TO-OSPF permit 10
+ match ip address prefix-list LAN
+ set metric 50
+exit
+!
+route-map FROM-PEER deny 5
+ match as-path LONG
+exit
+!
+route-map FROM-PEER permit 10
+ match community CUSTOMER
+ set local-preference 200
+ on-match next
+exit
+!
+route-map FROM-PEER permit 20
+ set metric 30
+exit
+!
+route-map TO-PEER permit 10
+ match ip address prefix-list LAN
+ set metric 10
+exit
+!
+route-map FROM-OSPF permit 10
+ set src 10.255.0.1
+exit
+!
+route-map JOINS permit 10
+ match ip multicast-group 239.1.1.1
+exit
+!
+ip route 10.99.0.0/16 192.0.2.20
+ip route 10.98.0.0/16 blackhole
+ip route 172.31.0.0/16 blackhole
+ipv6 route 2001:db8:99::/48 2001:db8:1::20
+!
+vrf red
+ ip route 10.97.0.0/16 10.1.1.254
+exit-vrf
+!
+interface lo
+ ip address 10.255.0.1/32
+ ip ospf area 0
+ ip pim
+exit
+!
+interface r1-eth0
+ description uplink
+ ip address 192.0.2.10/24
+ ip ospf area 0
+ ip ospf hello-interval 1
+ ip ospf dead-interval 4
+ ip ospf authentication key-chain OSPF
+ ip pim
+ ipv6 address 2001:db8:1::10/64
+exit
+!
+interface r1-eth1 vrf red
+ ip address 10.1.1.1/24
+exit
+!
+interface bond1
+ evpn mh es-id 7
+ evpn mh es-sys-mac 02:00:5e:00:00:07
+exit
+!
+router bgp 65001
+ bgp router-id 10.255.0.1
+ no bgp ebgp-requires-policy
+ no bgp default ipv4-unicast
+ neighbor SPINES peer-group
+ neighbor SPINES remote-as 65002
+ neighbor SPINES timers connect 1
+ neighbor 192.0.2.20 peer-group SPINES
+ neighbor 192.0.2.20 bfd
+ neighbor 2001:db8:1::20 remote-as 65002
+ neighbor 2001:db8:1::20 timers connect 1
+ !
+ address-family ipv4 unicast
+  redistribute static route-map TO-PEER
+  neighbor SPINES activate
+  neighbor SPINES route-map FROM-PEER in
+ exit-address-family
+ !
+ address-family ipv6 unicast
+  neighbor 2001:db8:1::20 activate
+  neighbor 2001:db8:1::20 prefix-list LAN6 in
+ exit-address-family
+exit
+!
+router ospf
+ redistribute static route-map TO-OSPF
+exit
+!
+router pim
+ join-filter route-map JOINS
+ rp 10.255.0.1 prefix-list GROUPS
+exit
+!
+mpls ldp
+ router-id 10.255.0.1
+ address-family ipv4
+  discovery transport-address 10.255.0.1
+  interface r1-eth0
+  exit
+ exit-address-family
+exit
+!
+bfd
+ profile FAST
+  receive-interval 200
+  transmit-interval 200
+ exit
+ !
+ peer 192.0.2.20 interface r1-eth0
+  profile FAST
+ exit
+ !
+exit
+!
+ip protocol ospf route-map FROM-OSPF
+!
+end

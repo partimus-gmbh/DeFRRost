@@ -28,7 +28,7 @@ sys.path.append(os.path.join(CWD, "../"))
 sys.path.append(CWD)
 
 # pylint: disable=C0413
-from lib import policy_model
+from lib.policy_statements import ROOT as POLICIES, entry, policy, statement
 from irb_edge_common import (
     ROOT,
     check_vteps,
@@ -278,10 +278,8 @@ def test_no_refresh_of_a_disabled_family(stored):
     edit_ok(
         leaf2,
         "merge",
-        policy_model.ROUTE_MAPS,
-        policy_model.route_maps(
-            policy_model.route_map("A52-IN", policy_model.entry(10, "permit"))
-        ),
+        POLICIES,
+        policy(statement("A52-IN", entry(10, {}))),
     )
     before = accepted_v4(tgen, ["192.0.2.0/24"])
     soft = "clear bgp l2vpn evpn %s soft" % INJ_IP
@@ -299,13 +297,13 @@ def test_no_refresh_of_a_disabled_family(stored):
         mark = refreshes_sent(leaf2)
         sent = session(leaf2)
         leaf2.vtysh_cmd(soft + " in")
-        neighbor_set(leaf2, INJ_IP, EVPN_NEIGHBOR + "import-route-map", "A52-IN")
+        neighbor_set(leaf2, INJ_IP, EVPN_NEIGHBOR + "import-policy", ["A52-IN"])
         leaf2.vtysh_cmd(soft)
         leaf2.vtysh_cmd("clear bgp ipv4 unicast %s soft in" % INJ_IP)
         expect(check_refreshes_sent, leaf2, mark + 1)
         expect(check_sent_more, leaf2, sent)
         expect(check_routes_deleted, leaf2, before)
     finally:
-        neighbor_set(leaf2, INJ_IP, EVPN_NEIGHBOR + "import-route-map", None)
+        neighbor_set(leaf2, INJ_IP, EVPN_NEIGHBOR + "import-policy", None)
         if stored:
             neighbor_set(leaf2, INJ_IP, EVPN_NEIGHBOR + "keep-pre-policy-routes", None)

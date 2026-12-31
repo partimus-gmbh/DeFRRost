@@ -6,6 +6,7 @@
 #include <zebra.h>
 
 #include "darr.h"
+#include "debug.h"
 #include "lib_errors.h"
 #include "log.h"
 #include "memory.h"
@@ -28,6 +29,12 @@ struct action {
 	uint32_t added;
 };
 
+struct note {
+	enum policy_note note;
+	/* the path, and behind its end the text */
+	char *path;
+};
+
 /* An entry, or a default action, which has actions alone. */
 struct entry {
 	char *name;
@@ -42,13 +49,17 @@ struct entry {
 	uint32_t conditions_end;
 	uint32_t actions;
 	uint32_t actions_end;
+	uint32_t notes;
+	uint32_t notes_end;
+	uint64_t asked;
 };
 
 struct policy_body {
-	/* darrs, the conditions and actions of all entries behind each other */
+	/* darrs, the conditions, actions and notes of all entries behind each other */
 	struct entry *entries;
 	struct condition *conditions;
 	struct action *actions;
+	struct note *notes;
 	/* not set: no default action */
 	bool has_fallback;
 	struct entry fallback;
@@ -66,10 +77,22 @@ struct policy_statement {
 	struct policy_body *body;
 	/* the entries that a prefix rules out, NULL: ask all */
 	struct policy_index *index;
+	/* the walks */
+	uint64_t asked;
 	/* of each question the families for which it is answered with yes */
 	uint32_t answers[POLICY_ASK_END];
 	/* its place in the row that policy_statements_answer() works on */
 	uint32_t number;
+};
+
+struct debug policy_dbg = {
+	.conf = "debug route-map",
+	.desc = "Route-map",
+};
+
+struct debug policy_dbg_detail = {
+	.conf = "debug route-map detail",
+	.desc = "Route-map detail",
 };
 
 static bool prefix_list_holds(const void *value, const struct prefix *prefix, const void *object)
@@ -110,6 +133,8 @@ static struct entry entry_make(const struct policy_body *body, enum policy_type 
 		.conditions_end = darr_len(body->conditions),
 		.actions = darr_len(body->actions),
 		.actions_end = darr_len(body->actions),
+		.notes = darr_len(body->notes),
+		.notes_end = darr_len(body->notes),
 	};
 }
 
@@ -188,6 +213,19 @@ void policy_builder_broken(struct policy_builder *builder)
 	builder_open(builder)->broken = true;
 }
 
+void policy_builder_note(struct policy_builder *builder, enum policy_note note, const char *path,
+			 const char *text)
+{
+	const size_t path_size = strlen(path) + 1, text_size = strlen(text) + 1;
+	struct entry *entry = builder_open(builder);
+	char *both = XMALLOC(MTYPE_POLICY_STATEMENT, path_size + text_size);
+
+	memcpy(both, path, path_size);
+	memcpy(both + path_size, text, text_size);
+	*darr_append(builder->body->notes) = (struct note){ note, both };
+	entry->notes_end++;
+}
+
 static int action_cmp(const void *a, const void *b)
 {
 	const struct action *one = a, *two = b;
@@ -231,6 +269,7 @@ void policy_body_free(struct policy_body *body)
 	const struct condition *condition;
 	const struct action *action;
 	struct entry *entry;
+	struct note *note;
 
 	if (!body)
 		return;
@@ -242,6 +281,9 @@ void policy_body_free(struct policy_body *body)
 			action->type->value_free(action->value);
 	darr_foreach_p (body->entries, entry)
 		XFREE(MTYPE_POLICY_STATEMENT, entry->name);
+	darr_foreach_p (body->notes, note)
+		XFREE(MTYPE_POLICY_STATEMENT, note->path);
+	darr_free(body->notes);
 	darr_free(body->conditions);
 	darr_free(body->actions);
 	darr_free(body->entries);
@@ -315,6 +357,60 @@ const char *policy_statement_entry_name(const struct policy_statement *statement
 							   : NULL;
 }
 
+/* The entry at the place, behind the last one the default action, NULL for none. */
+static struct entry *statement_entry(const struct policy_statement *statement, uint32_t entry)
+{
+	const uint32_t count = policy_statement_entries(statement);
+
+	if (entry < count)
+		return &statement->body->entries[entry];
+	return entry == count && statement->body && statement->body->has_fallback
+		       ? &statement->body->fallback
+		       : NULL;
+}
+
+bool policy_statement_entry_state(const struct policy_statement *statement, uint32_t entry,
+				  struct policy_entry_state *state)
+{
+	const struct entry *there = statement_entry(statement, entry);
+
+	if (!there)
+		return false;
+	*state = (struct policy_entry_state){ there->name, there->type, there->broken,
+					      there->asked };
+	return true;
+}
+
+const char *policy_statement_note(const struct policy_statement *statement, uint32_t entry,
+				  enum policy_note note, uint32_t *at, const char **text)
+{
+	const struct entry *there = statement_entry(statement, entry);
+	const struct note *said;
+
+	while (there && there->notes + *at < there->notes_end) {
+		said = &statement->body->notes[there->notes + (*at)++];
+		if (said->note != note)
+			continue;
+		*text = said->path + strlen(said->path) + 1;
+		return said->path;
+	}
+	return NULL;
+}
+
+uint64_t policy_statement_asked(const struct policy_statement *statement)
+{
+	return statement->asked;
+}
+
+void policy_statement_clear(struct policy_statement *statement)
+{
+	struct entry *entry;
+
+	statement->asked = 0;
+	for (uint32_t i = 0; (entry = statement_entry(statement, i)); i++)
+		entry->asked = 0;
+}
+
 /* One entry with a list is asked as fast as the index is. */
 #define POLICY_INDEX_ENTRIES 2
 
@@ -340,11 +436,50 @@ void policy_statement_lists_changed(struct policy_statement *statement)
 	darr_free(entries);
 }
 
+static int entry_name_cmp(const void *a, const void *b)
+{
+	const struct entry *const *one = a, *const *two = b;
+
+	return strcmp((*one)->name, (*two)->name);
+}
+
+/* The entries of body go on with the counts of those of old, by their names. */
+static void body_take_counts(struct policy_body *body, const struct policy_body *old)
+{
+	const uint32_t count = darr_len(old->entries);
+	const struct entry **known = NULL, *entry, **there;
+	uint32_t i;
+
+	if (old->has_fallback)
+		body->fallback.asked = old->fallback.asked;
+	for (i = 0; count && i < darr_len(body->entries); i++) {
+		entry = &body->entries[i];
+		/* most changes leave most entries at their place */
+		if (i < count && strmatch(entry->name, old->entries[i].name)) {
+			body->entries[i].asked = old->entries[i].asked;
+			continue;
+		}
+		if (!known) {
+			for (uint32_t j = 0; j < count; j++)
+				*darr_append(known) = &old->entries[j];
+			qsort(known, count, sizeof(*known), entry_name_cmp);
+		}
+		there = bsearch(&entry, known, count, sizeof(*known), entry_name_cmp);
+		if (there)
+			body->entries[i].asked = (*there)->asked;
+	}
+	darr_free(known);
+}
+
 struct policy_body *policy_statement_exchange(struct policy_statement *statement,
 					      struct policy_body *body)
 {
 	struct policy_body *old = statement->body;
 
+	if (body && old)
+		body_take_counts(body, old);
+	else
+		statement->asked = 0;
 	statement->body = body;
 	statement_answer_all(statement);
 	policy_statement_lists_changed(statement);
@@ -514,17 +649,18 @@ static bool entry_matches(const struct policy_body *body, const struct entry *en
 }
 
 /* POLICY_FLOW_STATEMENT: it did not decide. result has the decider when an entry or the default did. */
-static enum policy_flow statement_walk(const struct policy_statement *statement,
+static enum policy_flow statement_walk(struct policy_statement *statement,
 				       const struct policy_route *route, unsigned int depth,
 				       struct policy_result *result)
 {
-	const struct policy_body *body = statement->body;
+	struct policy_body *body = statement->body;
 	struct policy_candidates candidates;
-	const struct entry *entry;
+	struct entry *entry;
 	enum policy_flow flow;
 	uint32_t count, i;
 	bool matches;
 
+	statement->asked++;
 	if (!body)
 		return POLICY_FLOW_REJECT;
 
@@ -533,7 +669,11 @@ static enum policy_flow statement_walk(const struct policy_statement *statement,
 	for (i = policy_candidates_next(&candidates, 0); i < count;
 	     i = policy_candidates_next(&candidates, i + 1)) {
 		entry = &body->entries[i];
+		entry->asked++;
 		matches = entry_matches(body, entry, route, depth);
+		if (DEBUG_MODE_CHECK(&policy_dbg_detail, DEBUG_MODE_ALL))
+			zlog_debug("route-map: %s, entry %s, prefix: %pFX, %s", statement->name,
+				   entry->name, route->prefix, matches ? "matches" : "no match");
 		if (matches)
 			actions_run(body, entry, route);
 		flow = policy_flow_entry(matches, entry->type);
@@ -546,6 +686,7 @@ static enum policy_flow statement_walk(const struct policy_statement *statement,
 		return flow;
 	}
 
+	body->fallback.asked++;
 	matches = body->has_fallback && !body->fallback.broken;
 	if (matches)
 		actions_run(body, &body->fallback, route);
@@ -574,12 +715,37 @@ static bool chain_walk(struct policy_statement *const *chain, unsigned int count
 	return result->accept;
 }
 
+static void decision_log(struct policy_statement *const *chain, const struct policy_route *route,
+			 const struct policy_result *result)
+{
+	const char *verdict = result->accept ? "accept" : "reject";
+	const struct policy_statement *decider;
+
+	if (result->decider == POLICY_DECIDER_NONE) {
+		zlog_debug("route-map: prefix: %pFX, %s at the end of the chain", route->prefix,
+			   verdict);
+		return;
+	}
+	decider = chain[result->statement];
+	if (result->decider == POLICY_DECIDER_DEFAULT)
+		zlog_debug("route-map: %s, default-action, prefix: %pFX, %s", decider->name,
+			   route->prefix, verdict);
+	else
+		zlog_debug("route-map: %s, entry %s, prefix: %pFX, %s", decider->name,
+			   decider->body->entries[result->entry].name, route->prefix, verdict);
+}
+
 bool policy_apply(struct policy_statement *const *chain, unsigned int count,
 		  const struct policy_route *route, struct policy_result *result)
 {
 	struct policy_result unread;
 
-	return chain_walk(chain, count, route, 0, result ? result : &unread);
+	if (!result)
+		result = &unread;
+	(void)chain_walk(chain, count, route, 0, result);
+	if (DEBUG_MODE_CHECK(&policy_dbg, DEBUG_MODE_ALL))
+		decision_log(chain, route, result);
+	return result->accept;
 }
 
 int policy_decider_cmp(const struct policy_result *a, const struct policy_result *b)

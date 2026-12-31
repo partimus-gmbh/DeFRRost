@@ -91,6 +91,7 @@ lib_libfrr_la_SOURCES = \
 	lib/model_driven.c \
 	lib/module.c \
 	lib/mpls.c \
+	lib/orf_prefix_list.c \
 	lib/srv6.c \
 	lib/netlink_parser.c \
 	lib/network.c \
@@ -105,7 +106,6 @@ lib_libfrr_la_SOURCES = \
 	lib/ntop.c \
 	lib/openbsd-tree.c \
 	lib/pid_output.c \
-	lib/plist.c \
 	lib/policy_chain.c \
 	lib/policy_change.c \
 	lib/policy_check.c \
@@ -114,6 +114,7 @@ lib_libfrr_la_SOURCES = \
 	lib/policy_file.c \
 	lib/policy_hold.c \
 	lib/policy_index.c \
+	lib/policy_module.c \
 	lib/policy_object.c \
 	lib/policy_prefix_set.c \
 	lib/policy_reach.c \
@@ -121,16 +122,13 @@ lib_libfrr_la_SOURCES = \
 	lib/policy_render.c \
 	lib/policy_statement.c \
 	lib/policy_value_set.c \
+	lib/policy_vty.c \
 	lib/prefix.c \
 	lib/privs.c \
 	lib/ptm_lib.c \
 	lib/pullwr.c \
 	lib/qobj.c \
 	lib/ringbuf.c \
-	lib/routemap.c \
-	lib/routemap_clauses.c \
-	lib/routemap_northbound.c \
-	lib/routemap_walk.c \
 	lib/sbuf.c \
 	lib/seqlock.c \
 	lib/sha256.c \
@@ -160,6 +158,7 @@ lib_libfrr_la_SOURCES = \
 	lib/workqueue.c \
 	lib/xref.c \
 	lib/yang.c \
+	lib/yang_constraints.c \
 	lib/yang_enum.c \
 	lib/yang_translator.c \
 	lib/yang_wrappers.c \
@@ -187,13 +186,13 @@ nodist_lib_libfrr_la_SOURCES = \
 	yang/frr-filter.yang.c \
 	yang/frr-key-chain.yang.c \
 	yang/frr-interface.yang.c \
-	yang/frr-route-map.yang.c \
 	yang/frr-route-types.yang.c \
 	yang/frr-system.yang.c \
 	yang/frr-vrf.yang.c \
 	yang/frr-vpn-types.yang.c \
 	yang/frr-routing.yang.c \
 	yang/frr-nexthop.yang.c \
+	yang/frr-policy.yang.c \
 	yang/ietf/ietf-routing-types.yang.c \
 	yang/ietf/ietf-syslog-types.yang.c \
 	yang/ietf/ietf-netconf-acm.yang.c \
@@ -202,12 +201,6 @@ nodist_lib_libfrr_la_SOURCES = \
 	yang/frr-module-translator.yang.c \
 	yang/ietf/ietf-srv6-types.yang.c \
 	yang/frr-bgp-types.yang.c \
-	yang/frr-bgp-filter.yang.c \
-	yang/frr-bgp-route-map.yang.c \
-	yang/frr-ospf-route-map.yang.c \
-	yang/frr-ospf6-route-map.yang.c \
-	yang/frr-pim-route-map.yang.c \
-	yang/frr-zebra-route-map.yang.c \
 	# end
 
 clippy_scan += \
@@ -220,8 +213,7 @@ clippy_scan += \
 	lib/mgmt_fe_client.c \
 	lib/nexthop_group.c \
 	lib/northbound_cli.c \
-	lib/plist.c \
-	lib/routemap.c \
+	lib/policy_vty.c \
 	lib/event.c \
 	lib/vty.c \
 	lib/zlog_5424_cli.c \
@@ -312,6 +304,7 @@ nobase_pkginclude_HEADERS += \
 	lib/module.h \
 	lib/monotime.h \
 	lib/mpls.h \
+	lib/orf_prefix_list.h \
 	lib/srv6.h \
 	lib/netlink_parser.h \
 	lib/network.h \
@@ -324,7 +317,6 @@ nobase_pkginclude_HEADERS += \
 	lib/northbound_order.h \
 	lib/openbsd-queue.h \
 	lib/openbsd-tree.h \
-	lib/plist.h \
 	lib/policy_chain.h \
 	lib/policy_change.h \
 	lib/policy_check.h \
@@ -334,6 +326,7 @@ nobase_pkginclude_HEADERS += \
 	lib/policy_file.h \
 	lib/policy_hold.h \
 	lib/policy_index.h \
+	lib/policy_module.h \
 	lib/policy_object.h \
 	lib/policy_prefix_set.h \
 	lib/policy_reach.h \
@@ -341,6 +334,7 @@ nobase_pkginclude_HEADERS += \
 	lib/policy_render.h \
 	lib/policy_statement.h \
 	lib/policy_value_set.h \
+	lib/policy_vty.h \
 	lib/prefix.h \
 	lib/printfrr.h \
 	lib/privs.h \
@@ -350,9 +344,6 @@ nobase_pkginclude_HEADERS += \
 	lib/qobj.h \
 	lib/queue.h \
 	lib/ringbuf.h \
-	lib/routemap.h \
-	lib/routemap_clauses.h \
-	lib/routemap_walk.h \
 	lib/route_opaque.h \
 	lib/sbuf.h \
 	lib/seqlock.h \
@@ -386,6 +377,7 @@ nobase_pkginclude_HEADERS += \
 	lib/workqueue.h \
 	lib/xref.h \
 	lib/yang.h \
+	lib/yang_constraints.h \
 	lib/yang_enum.h \
 	lib/yang_translator.h \
 	lib/yang_wrappers.h \
@@ -413,7 +405,6 @@ nobase_nodist_pkginclude_HEADERS += \
 noinst_HEADERS += \
 	lib/clippy.h \
 	lib/frregex_real.h \
-	lib/plist_int.h \
 	lib/policy_hold_engines.h \
 	lib/printf/printfcommon.h \
 	lib/printf/printflocal.h \

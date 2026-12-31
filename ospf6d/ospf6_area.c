@@ -14,7 +14,9 @@
 #include "if.h"
 #include "prefix.h"
 #include "table.h"
-#include "plist.h"
+#include "policy_config.h"
+#include "policy_prefix_set.h"
+#include "policy_release.h"
 #include "filter.h"
 
 #include "ospf6_proto.h"
@@ -24,6 +26,7 @@
 #include "ospf6_spf.h"
 #include "ospf6_top.h"
 #include "ospf6_area.h"
+#include "ospf6_policy_bind.h"
 #include "ospf6_message.h"
 #include "ospf6_neighbor.h"
 #include "ospf6_interface.h"
@@ -383,8 +386,8 @@ void ospf6_area_delete(struct ospf6_area *oa)
 
 	access_list_release(oa->export_list);
 	access_list_release(oa->import_list);
-	prefix_list_release(oa->plist_in);
-	prefix_list_release(oa->plist_out);
+	ospf6_prefixes_bind(&oa->prefixes_in, NULL);
+	ospf6_prefixes_bind(&oa->prefixes_out, NULL);
 
 	/* free area */
 	XFREE(MTYPE_OSPF6_AREA, oa);
@@ -394,7 +397,7 @@ void ospf6_area_no_config_delete(struct ospf6_area *oa)
 {
 	if ((oa->if_list->count == 0) && (oa->range_table->count == 0) &&
 	    (oa->nssa_range_table->count == 0) && !IS_AREA_STUB(oa) && !IS_AREA_NSSA(oa) &&
-	    !oa->plist_in && !oa->plist_out && !oa->import_list && !oa->export_list) {
+	    !oa->prefixes_in && !oa->prefixes_out && !oa->import_list && !oa->export_list) {
 		ospf6_area_disable(oa);
 		ospf6_area_delete(oa);
 	}
@@ -745,12 +748,12 @@ void ospf6_area_config_write(struct vty *vty, struct ospf6 *ospf6)
 			}
 			vty_out(vty, "\n");
 		}
-		if (oa->plist_in)
+		if (oa->prefixes_in)
 			vty_out(vty, " area %s filter-list prefix %s in\n", oa->name,
-				prefix_list_name(oa->plist_in));
-		if (oa->plist_out)
+				oa->prefixes_in->obj.name);
+		if (oa->prefixes_out)
 			vty_out(vty, " area %s filter-list prefix %s out\n", oa->name,
-				prefix_list_name(oa->plist_out));
+				oa->prefixes_out->obj.name);
 		if (oa->import_list)
 			vty_out(vty, " area %s import-list %s\n", oa->name, oa->import_list->name);
 		if (oa->export_list)
@@ -780,8 +783,8 @@ DEFUN (area_filter_list,
 
 	OSPF6_CMD_AREA_GET(areaid, area, ospf6);
 
-	prefix_list_bind(strmatch(inout, "in") ? &area->plist_in : &area->plist_out, AFI_IP6,
-			 plistname);
+	ospf6_prefixes_bind(strmatch(inout, "in") ? &area->prefixes_in : &area->prefixes_out,
+			    plistname);
 
 	/* Redo summaries if required */
 	if (ospf6_check_and_set_router_abr(area->ospf6))
@@ -808,15 +811,15 @@ DEFUN (no_area_filter_list,
 	char *plistname = argv[5]->arg;
 
 	struct ospf6_area *area;
-	struct prefix_list **held;
+	struct policy_config **held;
 
 	VTY_DECLVAR_CONTEXT(ospf6, ospf6);
 	OSPF6_CMD_AREA_GET(areaid, area, ospf6);
 
-	held = strmatch(inout, "in") ? &area->plist_in : &area->plist_out;
-	if (*held && !strmatch(prefix_list_name(*held), plistname))
+	held = strmatch(inout, "in") ? &area->prefixes_in : &area->prefixes_out;
+	if (*held && !strmatch((*held)->obj.name, plistname))
 		return CMD_SUCCESS;
-	prefix_list_bind(held, AFI_IP6, NULL);
+	ospf6_prefixes_bind(held, NULL);
 
 	/* Redo summaries if required */
 	if (ospf6_check_and_set_router_abr(area->ospf6))
@@ -847,29 +850,34 @@ void ospf6_filter_update(struct access_list *access)
 	}
 }
 
-void ospf6_plist_update(struct prefix_list *plist)
+bool ospf6_area_prefixes_permit(struct policy_config *prefixes, const struct prefix *prefix)
 {
-	struct listnode *node, *nnode;
+	return !prefixes || policy_prefix_set_match(prefixes->prefixes.set, prefix, false);
+}
+
+static bool prefixes_touched(const struct policy_config *prefixes)
+{
+	return prefixes && policy_release_touched(&prefixes->obj);
+}
+
+void ospf6_area_policy_step(struct ospf6 *ospf6)
+{
 	struct ospf6_area *oa;
 	struct listnode *n, *ifn;
 	struct ospf6_interface *oi;
-	struct ospf6 *ospf6 = NULL;
+	bool update = false;
 
-	for (ALL_LIST_ELEMENTS(om6->ospf6, node, nnode, ospf6)) {
-		bool update = false;
+	for (ALL_LIST_ELEMENTS_RO(ospf6->area_list, n, oa)) {
+		for (ALL_LIST_ELEMENTS_RO(oa->if_list, ifn, oi))
+			if (prefixes_touched(oi->prefixes))
+				ospf6_interface_advertise_update(oi);
 
-		for (ALL_LIST_ELEMENTS_RO(ospf6->area_list, n, oa)) {
-			for (ALL_LIST_ELEMENTS_RO(oa->if_list, ifn, oi))
-				if (oi->plist == plist)
-					ospf6_interface_advertise_update(oi);
-
-			if (oa->plist_in == plist || oa->plist_out == plist)
-				update = true;
-		}
-
-		if (update && ospf6_check_and_set_router_abr(ospf6))
-			ospf6_schedule_abr_task(ospf6);
+		if (prefixes_touched(oa->prefixes_in) || prefixes_touched(oa->prefixes_out))
+			update = true;
 	}
+
+	if (update && ospf6_check_and_set_router_abr(ospf6))
+		ospf6_schedule_abr_task(ospf6);
 }
 
 DEFUN (area_import_list,

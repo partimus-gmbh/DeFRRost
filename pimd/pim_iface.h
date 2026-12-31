@@ -19,11 +19,11 @@
 #include "pim_upstream.h"
 #include "pim_ifchannel.h"
 
-struct prefix_list;
+struct policy_config;
 struct access_list;
 #include "bfd.h"
 #include "pim_str.h"
-#include "pim_routemap.h"
+#include "pim_filter.h"
 
 #define PIM_IF_IS_DELETED(ifp) ((ifp)->ifindex == IFINDEX_INTERNAL)
 
@@ -78,7 +78,7 @@ struct pim_interface {
 
 	bool gm_enable : 1;
 	bool gm_proxy : 1; /* proxy IGMP joins/prunes */
-	struct pim_filter_ref gm_proxy_filter; /* route-map filter for proxied (S,G) */
+	struct pim_filter_ref gm_proxy_filter; /* policy for proxied (S,G) */
 
 	ifindex_t mroute_vif_index;
 	struct pim_instance *pim;
@@ -141,7 +141,8 @@ struct pim_interface {
 	uint32_t pim_generation_id;
 	uint16_t pim_propagation_delay_msec; /* config */
 	uint16_t pim_override_interval_msec; /* config */
-	char *nbr_plist;
+	/* the prefix list of the neighbors, held. NULL: every neighbor */
+	struct policy_config *nbr_plist;
 	struct list *pim_neighbor_list;      /* list of struct pim_neighbor */
 	struct list *upstream_switch_list;
 	struct pim_ifchannel_rb ifchannel_rb;
@@ -169,7 +170,7 @@ struct pim_interface {
 	 * deny every group then). NULL: none is configured.
 	 */
 	/* boundary prefix-list (group) */
-	struct prefix_list *boundary_oil_plist;
+	struct policy_config *boundary_oil_plist;
 	/* boundary access-list (source and group) */
 	struct access_list *boundary_acl;
 
@@ -177,7 +178,8 @@ struct pim_interface {
 
 	/* Turn on allow-rp for this interface */
 	bool allow_rp;
-	char *allow_rp_plist;
+	/* the prefix list of the RPs, held. NULL: every RP */
+	struct policy_config *allow_rp_plist;
 
 	int64_t pim_ifstat_start; /* start timestamp for stats */
 	uint64_t pim_ifstat_bsm_rx;

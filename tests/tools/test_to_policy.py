@@ -10,8 +10,10 @@ becomes, and one for each that is refused, with the line and the reason.
 
 import argparse
 import copy
+import itertools
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -24,7 +26,7 @@ sys.path.insert(0, os.path.join(SRCDIR, "tools", "bgp-convert"))
 import conffile  # noqa: E402
 import convert as convert_tool  # noqa: E402
 import model  # noqa: E402
-import policyforms  # noqa: E402
+import policyplaces  # noqa: E402
 import topolicy  # noqa: E402
 
 RMAP = "frr-route-map:lib"
@@ -792,6 +794,7 @@ def test_the_typed_values_of_bgp(clause, value, want):
     "clause, value, text",
     [
         ("aigp-metric", {"aigp-metric": "12x"}, "is not a number"),
+        ("aigp-metric", {"aigp-metric": "+7"}, "no route without the attribute"),
         ("set-local-preference", {"local-pref": "+0"}, "add 0"),
         ("set-community", {"community-string": "blue"}, "the community 'blue'"),
         ("as-path-prepend", {"prepend-as-path": "{1,2}"}, "is not an AS number"),
@@ -1003,8 +1006,9 @@ def test_the_gateway_of_a_prefix_route():
     }
     (why,) = refusals(one, tenant("ipv6"))
     assert "a gateway IP of ipv4 at ip-prefix-routes ipv6-unicast" in why
-    (why,) = refusals(one, bound("export-route-map", family="l2vpn-evpn"))
-    assert "for the routes of both families of EVPN" in why
+    doc, _, _ = convert(one, bound("export-route-map", family="l2vpn-evpn"))
+    asks = {"route-type": ["ip-prefix"], "ip-family": "ipv4"}
+    assert statement(doc)["entry"][0]["from"] == {"evpn": asks}
 
 
 def test_aliases():
@@ -1096,24 +1100,124 @@ def test_the_routes_of_this_router_behind_a_default_route():
     assert "every route at one binding" in why
 
 
+def leaked(*more, name="M"):
+    "The import of VPN routes into an instance, and the families more beside it."
+    leak = {"vpn-leaking": {"import-route-map": name}}
+    bgp = {"autonomous-system": AS, "address-family": {"ipv4-unicast": leak}}
+    if more:
+        families = {family: {"import-route-map": name} for family in more}
+        bgp["neighbor"] = [
+            {"address": "192.0.2.2", "remote-as": 65002, "address-family": families}
+        ]
+    return {VRF: [{"name": "default", "frr-bgp:bgp": bgp}]}
+
+
+def test_the_dataplane_of_a_path_that_a_vrf_imports():
+    "The path is one of the VPN table, and the policy is asked for unicast."
+    one = a_map(
+        entry(match=[(BGP + "match-vpn-dataplane", {BGP + "vpn-dataplane": "mpls"})])
+    )
+    for use in (leaked(), leaked("ipv4-vpn")):
+        doc, _, _ = convert(one, use)
+        assert statement(doc)["entry"][0]["from"] == {"vpn-dataplane": "mpls"}
+    # the same map at unicast routes, which have no such dataplane
+    (why,) = refusals(one, leaked("ipv4-unicast"))
+    assert "route-map M entry 10" in why
+    assert "never at import-policy ipv4-unicast" in why
+    assert "a route-map of its own" in why
+
+
 def asked_by_an_aggregate(leaf="suppress-route-map"):
     family = {"ipv4-unicast": {"aggregate": [{"prefix": "10.0.0.0/8", leaf: "M"}]}}
     bgp = {"autonomous-system": AS, "address-family": family}
     return {VRF: [{"name": "default", "frr-bgp:bgp": bgp}]}
 
 
+EVERY = "was true for every route there"
+NO_ROUTE = "was true for no route there"
+SAME = "had the same answer for every route there"
+
+
 @pytest.mark.parametrize(
-    "match",
+    "match, was",
     [
-        ("frr-route-map:ipv4-next-hop-list", {"list-name": "A4"}),
-        (BGP + "match-local-preference", {BGP + "local-preference": 0}),
-        (BGP + "match-community", {BGP + "comm-list": {"comm-list-name": "C"}}),
+        (("frr-route-map:ipv4-next-hop-list", {"list-name": "A4"}), SAME),
+        ((BGP + "match-local-preference", {BGP + "local-preference": 0}), EVERY),
+        ((BGP + "match-local-preference", {BGP + "local-preference": 9}), NO_ROUTE),
+        ((BGP + "match-origin", {BGP + "origin": "igp"}), EVERY),
+        ((BGP + "match-origin", {BGP + "origin": "egp"}), NO_ROUTE),
+        (("frr-route-map:match-metric", {"metric": 0}), EVERY),
+        (("frr-route-map:match-metric", {"metric": 7}), NO_ROUTE),
+        (("frr-route-map:match-tag", {"tag": 7}), NO_ROUTE),
+        ((BGP + "match-community", {BGP + "comm-list": {"comm-list-name": "C"}}), SAME),
     ],
 )
-def test_the_suppress_map_sees_an_empty_route(match):
+def test_the_suppress_map_sees_an_empty_route(match, was):
     lists = [guard_lists(), communities(("permit", "1:1"))]
     (why,) = refusals(*lists, a_map(entry(match=[match])), asked_by_an_aggregate())
-    assert "sees no attribute of the route today" in why
+    assert "route-map M entry 10" in why
+    assert "suppress-policy ipv4-unicast sees no attribute of the route today" in why
+    assert was in why
+
+
+def at_a_place(place, family="ipv4-unicast"):
+    "The map M at a place that makes, leaks or asks for routes."
+    one = {"prefix": "10.0.0.0/8", "route-map": "M"}
+    inside = {
+        "network": {"network": [one]},
+        "aggregate": {"aggregate": [one]},
+        "redistribute": {"redistribute": [{"protocol": "static", "route-map": "M"}]},
+        "vpn-leaking-export": {"vpn-leaking": {"export-route-map": "M"}},
+    }[place]
+    bgp = {"autonomous-system": AS, "address-family": {family: inside}}
+    return {VRF: [{"name": "default", "frr-bgp:bgp": bgp}]}
+
+
+OF_A_VRF = (BGP + "source-vrf", {BGP + "source-vrf": "default"})
+STATIC = (BGP + "source-protocol", {BGP + "source-protocol": "static"})
+LINK = ("frr-route-map:interface", {"interface": "eth0"})
+
+
+@pytest.mark.parametrize(
+    "place, match",
+    [
+        (place, match)
+        for place in ("network", "aggregate")
+        for match in (OF_A_VRF, STATIC, LINK)
+    ]
+    + [("redistribute", OF_A_VRF), ("vpn-leaking-export", OF_A_VRF)],
+)
+def test_a_condition_on_what_no_route_has_there(place, match):
+    (why,) = refusals(a_map(entry(match=[match])), at_a_place(place))
+    assert "route-map M entry 10" in why
+    assert "is refused at %s ipv4-unicast" % place in why
+    assert "no route has it there, the entry was never true" in why
+
+
+def test_the_interface_of_a_route_to_redistribute():
+    doc, _, _ = convert(a_map(entry(match=[LINK])), at_a_place("redistribute"))
+    assert statement(doc)["entry"][0]["from"] == {"next-hop": {"interface": "eth0"}}
+
+
+@pytest.mark.parametrize("place", ["aggregate", "redistribute", "vpn-leaking-export"])
+def test_the_dataplane_where_the_path_is_of_no_vpn(place):
+    "The entry is for no route there, before and afterwards."
+    match = (BGP + "match-vpn-dataplane", {BGP + "vpn-dataplane": "mpls"})
+    doc, _, _ = convert(a_map(entry(match=[match])), at_a_place(place))
+    assert statement(doc)["entry"][0]["from"] == {
+        "vpn-dataplane": "mpls",
+        "family": ["ipv4-vpn", "ipv6-vpn", "l2vpn-evpn"],
+    }
+
+
+def test_the_places_that_have_no_other_vrf():
+    refused, _ = policyplaces.refused_leaves()
+    families = {
+        family
+        for (place, family), leaves in refused.items()
+        if place == "condition-policy" and "from/source-vrf" in leaves
+    }
+    assert families == {"ipv4-multicast", "ipv6-multicast", "l2vpn-evpn"}
 
 
 NEXT_HOP4 = ("frr-route-map:ipv4-next-hop", {"ipv4-address": "192.0.2.9"})
@@ -1187,7 +1291,7 @@ def test_the_next_hop_that_an_entry_before_set(asked):
         entry(sets=[NEXT_HOP4], **{"exit-policy": "next"}),
         entry(20, match=[asked]),
     ]
-    use = originated() if "interface" in asked[0] else bound()
+    use = at_a_place("redistribute") if "interface" in asked[0] else bound()
     (why,) = refusals(guard_lists(), a_map(*entries), use)
     assert "the next hop that an entry before it set" in why
     entries[0].pop("exit-policy")
@@ -1230,12 +1334,58 @@ def test_the_router_mac_that_goes_with_the_communities():
     "Today the route keeps the one that an entry before gave it."
     mac = {BGP + "extcommunity-evpn-rmac": "02:00:00:00:00:01"}
     first = entry(
-        sets=[(BGP + "set-extcommunity-evpn-rmac", mac)], **{"exit-policy": "next"}
+        match=[TYPE_PREFIX],
+        sets=[(BGP + "set-extcommunity-evpn-rmac", mac)],
+        **{"exit-policy": "next"}
     )
     use = bound(family="l2vpn-evpn")
     (why,) = refusals(a_map(first, entry(20, sets=[NO_COMMUNITY])), use)
     assert "the router MAC goes with them" in why
     convert(a_map(first, entry(20)), use)
+
+
+TAG = ("frr-route-map:match-tag", {"tag": 1})
+ONE_MORE = ("frr-route-map:set-metric", {"add-metric": 1})
+AT_LEAST = ("frr-route-map:set-min-metric", {"min-metric": 5})
+RM_HOPS = "frr-route-map:ipv4-next-hop-prefix-list"
+
+
+@pytest.mark.parametrize(
+    "one, two, use, head",
+    [
+        ([NEXT_HOP4], {"sets": [UNCHANGED]}, bound("export-route-map"), ""),
+        ([NEXT_HOP4], {"match": [(RM_HOPS, {"list-name": "L4"})]}, bound(), ""),
+        ([preference("0")], {"sets": [preference("-70")]}, bound(), ""),
+        ([NO_COMMUNITY], {"sets": [L3VNI]}, bound(family="l2vpn-evpn"), ""),
+        ([ONE_MORE], {"sets": [ONE_MORE]}, {}, OSPF),
+        ([AT_LEAST], {"sets": [ONE_MORE]}, {}, OSPF),
+    ],
+)
+def test_an_entry_that_no_route_comes_to(one, two, use, head):
+    "What an entry says that stands behind the end of every walk changes nothing."
+    goes_on = {"exit-policy": "next"}
+    later = entry(30, **two)
+
+    def refused(*entries):
+        text, result = topolicy.convert_text(
+            section(merged(guard_lists(), a_map(*entries), use), head)
+        )
+        assert (text is None) == bool(result.refusals)
+        return bool(result.refusals)
+
+    first = entry(10, sets=one, **goes_on)
+    assert refused(first, later)
+    # some routes pass the entry between them, or all of them do
+    assert refused(first, entry(20, match=[TAG]), later)
+    assert refused(first, entry(20, "deny", match=[TAG]), later)
+    assert refused(first, entry(20, **goes_on), later)
+    # none does, in the order of the numbers
+    assert not refused(first, entry(20), later)
+    assert not refused(first, entry(20, "deny"), later)
+    assert not refused(first, entry(20, "deny", **goes_on), later)
+    assert not refused(later, first, entry(20))
+    # none comes to the first one
+    assert not refused(entry(5), first, later)
 
 
 def test_the_igp_metric_beside_a_change_of_the_metric():
@@ -1359,8 +1509,7 @@ def test_two_conditions_that_a_route_can_have():
     vni = (BGP + "evpn-l3vni", {BGP + "evpn-l3vni": 5010})
     convert(a_map(entry(match=[vni, TYPE_PREFIX])), bound(family="l2vpn-evpn"))
     hop = ("frr-route-map:ipv4-next-hop-list", {"list-name": "A4"})
-    link = ("frr-route-map:interface", {"interface": "eth0"})
-    convert(guard_lists(), a_map(entry(match=[hop, link])), originated())
+    convert(guard_lists(), a_map(entry(match=[hop, LINK])), at_a_place("redistribute"))
 
 
 def test_no_community_of_a_list_is_left_behind_none():
@@ -1498,6 +1647,7 @@ CONDITIONS = [
     (BGP + "evpn-l2vni", {"evpn-l2vni": 5}, "no no no no no same"),
     (BGP + "evpn-l3vni", {"evpn-l3vni": 5}, "no no no no no same"),
     (BGP + "evpn-rd", {"route-distinguisher": "1:1"}, "no no no no no same"),
+    (BGP + "evpn-default-route", {"evpn-default-route": [None]}, "no no no no no same"),
     (BGP + "mac-address-list", {"list-name": "AM"}, "no no no no no same"),
 ]
 ACTIONS = [
@@ -1562,6 +1712,29 @@ def by_family(rows):
             yield identity, value, family, answer
 
 
+def test_the_default_route_of_evpn():
+    "An IP prefix route of length 0, of either family. It is no community."
+    default = (BGP + "evpn-default-route", {BGP + "evpn-default-route": [None]})
+    docs = (a_map(entry(match=[default])), bound(family="l2vpn-evpn"))
+    doc, _, _ = convert(*docs)
+    assert statement(doc)["entry"][0]["from"] == {
+        "evpn": {"route-type": ["ip-prefix"]},
+        "prefix-list": "default-routes",
+    }
+    assert doc[POLICY]["prefix-list"] == [
+        {
+            "name": "default-routes",
+            "prefix": [
+                {"ip-prefix": "0.0.0.0/0", "type": "exact"},
+                {"ip-prefix": "::/0", "type": "exact"},
+            ],
+        }
+    ]
+    taken = prefixes(("permit", "10.0.0.0/8"), name="default-routes")
+    (why,) = refusals(*docs, {FILTER: {"prefix-list": [taken]}})
+    assert "rename it" in why
+
+
 @pytest.mark.parametrize("identity, value, family, answer", list(by_family(CONDITIONS)))
 def test_a_condition_that_asks_for_the_route_first(identity, value, family, answer):
     one = a_map(entry(match=[(identity, in_module(identity, value))]))
@@ -1592,6 +1765,118 @@ def test_an_action_that_asks_for_the_route_first(identity, value, family, answer
     assert any("does nothing for the routes of " + family in n for n in notes) == (
         answer == "drop"
     )
+
+
+# an address list, a next hop and a source see nothing of a flowspec rule today,
+# and would in a policy. An unreachable prefix has no next hop
+OTHER_FAMILIES = (
+    "ipv4-flowspec",
+    "ipv6-flowspec",
+    "ipv4-unreachability",
+    "ipv6-unreachability",
+)
+OTHER_CONDITIONS = [
+    (RM + "ipv4-address-list", ACL4, "no no same same"),
+    (RM + "ipv6-address-list", ACL6, "no no same same"),
+    (RM + "ipv4-prefix-list", IP4, "same same same same"),
+    (RM + "ipv4-next-hop-list", ACL4, "no no no family"),
+    (RM + "ipv6-next-hop-list", ACL6, "no no family no"),
+    (RM + "ipv4-next-hop-prefix-list", IP4, "no no no family"),
+    (RM + "ipv6-next-hop-prefix-list", IP6, "no no family no"),
+    (BGP + "ipv4-nexthop", {"ipv4-address": "192.0.2.9"}, "no no no family"),
+    (BGP + "ipv6-nexthop", {"ipv6-address": "2001:db8::9"}, "no no no no"),
+    (BGP + "ip-route-source", ACL4, "no no same family"),
+    (BGP + "ip-route-source-prefix-list", IP4, "no no same family"),
+    (RM + "match-metric", {"metric": 7}, "same same same same"),
+]
+
+
+def bound_beside(family):
+    "The map M at an IPv4 unicast neighbor and at one of family."
+    use = bound(family="ipv4-unicast")
+    leaf = "import-route-map"
+    if "unreachability" in family:
+        leaf = "allow-own-as-route-map"
+    families = use[VRF][0]["frr-bgp:bgp"]["neighbor"][0]["address-family"]
+    families[family] = {leaf: "M"}
+    return use
+
+
+@pytest.mark.parametrize("identity, value, answers", OTHER_CONDITIONS)
+@pytest.mark.parametrize("family", OTHER_FAMILIES)
+def test_a_condition_in_flowspec_and_unreachability(identity, value, answers, family):
+    one = a_map(entry(match=[(identity, in_module(identity, value))]))
+    docs = (guard_lists(), one, bound_beside(family))
+    answer = answers.split()[OTHER_FAMILIES.index(family)]
+    if answer == "no":
+        (why,) = refusals(*docs)
+        never = "never true for a rule of import-policy %s today, and would be" % family
+        assert (never in why) == ("flowspec" in family)
+        return
+    doc, _, _ = convert(*docs)
+    asked = statement(doc)["entry"][0]["from"].get("family", [family])
+    assert (family in asked) == (answer == "same")
+    # a family is named where the map is bound in it
+    assert not set(asked) & (set(OTHER_FAMILIES) - {family})
+    peer = doc[VRF][0]["frr-bgp:bgp"]["neighbor"][0]["address-family"][family]
+    assert peer in ({"import-policy": ["M"]}, {"allow-own-as-policy": ["M"]})
+
+
+def test_an_action_in_flowspec():
+    use = bound(family="ipv4-flowspec")
+    community = (BGP + "set-community", {BGP + "community-string": "1:1"})
+    doc, _, _ = convert(a_map(entry(sets=[community])), use)
+    assert statement(doc)["entry"][0]["action"]["community"]
+    distance = (BGP + "distance", {BGP + "distance": 7})
+    (why,) = refusals(a_map(entry(sets=[distance])), use)
+    assert "action/distance is refused at import-policy ipv4-flowspec" in why
+
+
+PREFER_GLOBAL = (BGP + "ipv6-prefer-global", {BGP + "preference": True})
+OVER_IPV6 = {"address": "2001:db8::2"}
+
+
+@pytest.mark.parametrize(
+    "clause, peer, in_ipv4, in_ipv6",
+    [
+        (NEXT_HOP4, {}, {"ipv4-address": "192.0.2.9"}, None),
+        (SELF, {}, {"peer-address": [None]}, None),
+        (SELF, OVER_IPV6, None, None),
+        (GLOBAL6, {}, {"ipv6-global": "2001:db8::9"}, {"ipv6-global": "2001:db8::9"}),
+        (SELF6, OVER_IPV6, {"peer-address": [None]}, {"peer-address": [None]}),
+        (SELF6, {}, None, None),
+        (UNCHANGED, {}, "next-hop/unchanged is refused", None),
+        (LOCAL6, {}, *["next-hop/ipv6-link-local is refused"] * 2),
+        (PREFER_GLOBAL, {}, *["next-hop/ipv6-prefer-global is refused"] * 2),
+    ],
+)
+def test_the_next_hop_of_a_flowspec_rule(clause, peer, in_ipv4, in_ipv6):
+    "An import says where the rule redirects packets to. None: a note says it goes."
+    one = a_map(entry(sets=[clause]))
+    for family, new in (("ipv4-flowspec", in_ipv4), ("ipv6-flowspec", in_ipv6)):
+        use = bound(family=family, **peer)
+        if isinstance(new, str):
+            (why,) = refusals(one, use)
+            assert new in why
+            continue
+        doc, notes, _ = convert(one, use)
+        action = statement(doc)["entry"][0]["action"]
+        assert action.get("next-hop") == new
+        assert any("does nothing" in n for n in notes) == (new is None)
+
+
+def test_the_next_hop_of_a_flowspec_rule_beside_others():
+    "At an export, and where an IPv6 route has a next hop that stays."
+    for clause in (NEXT_HOP4, GLOBAL6):
+        for family in ("ipv4-flowspec", "ipv6-flowspec"):
+            refusals(
+                a_map(entry(sets=[clause])), bound("export-route-map", family=family)
+            )
+    use = bound(family="ipv6-flowspec")
+    families = use[VRF][0]["frr-bgp:bgp"]["neighbor"][0]["address-family"]
+    families["ipv6-unicast"] = {"import-route-map": "M"}
+    (why,) = refusals(a_map(entry(sets=[GLOBAL6])), use)
+    assert "the link-local next hop of the neighbor stays beside it today" in why
 
 
 def test_a_neighbor_with_the_routes_of_another_family():
@@ -1720,6 +2005,439 @@ def test_two_conditions_that_no_route_has():
         (RM + "ipv6-next-hop-list", ACL6),
     ]
     refusals(guard_lists(), a_map(entry(match=match)), bound(family="l2vpn-evpn"))
+
+
+ZEBRA = "frr-zebra-route-map:"
+GATEWAY4 = (
+    BGP + "set-evpn-gateway-ip-ipv4",
+    {BGP + "evpn-gateway-ip-ipv4": "192.0.2.1"},
+)
+GATEWAY6 = (
+    BGP + "set-evpn-gateway-ip-ipv6",
+    {BGP + "evpn-gateway-ip-ipv6": "2001:db8::1"},
+)
+L2VNI = (BGP + "set-evpn-l2vni", {BGP + "evpn-l2vni": 10})
+LABEL5 = (BGP + "set-evpn-rt5-mpls-label", {BGP + "evpn-rt5-mpls-label": 300})
+MED7 = ("frr-route-map:set-metric", {"value": 7})
+TYPE_MAC_IP = (BGP + "evpn-route-type", {BGP + "evpn-route-type": "macip"})
+PREFIXES4 = (RM + "ipv4-prefix-list", {"list-name": "L4"})
+PREFIXES6 = (RM + "ipv6-prefix-list", {"list-name": "L6"})
+WITH_L3VNI = ["mac-ip", "ip-prefix"]
+
+
+@pytest.mark.parametrize(
+    "match, sets, text",
+    [
+        (
+            [
+                (ZEBRA + "ipv4-prefix-length", {ZEBRA + "ipv4-prefix-length": 24}),
+                (ZEBRA + "ipv6-prefix-length", {ZEBRA + "ipv6-prefix-length": 48}),
+            ],
+            [],
+            "two conditions on the prefix length",
+        ),
+        (
+            [],
+            [LOCAL6, (BGP + "ipv6-prefer-global", {BGP + "preference": True})],
+            "a link-local next hop beside prefer-global",
+        ),
+        (
+            [],
+            [
+                NEXT_HOP4,
+                (BGP + "ipv4-vpn-address", {BGP + "ipv4-address": "192.0.2.9"}),
+            ],
+            "the next hop of an export into the VPN beside the next hop",
+        ),
+        (
+            [(ZEBRA + "ipv6-prefix-length", {ZEBRA + "ipv6-prefix-length": 48})],
+            [GATEWAY4],
+            "a gateway IP of the other family than the prefix",
+        ),
+    ],
+)
+def test_what_no_policy_can_hold(match, sets, text):
+    "The schema refuses the two together, and a map that is bound nowhere has them."
+    (why,) = refusals(a_map(entry(match=match, sets=sets)))
+    assert text in why
+    for one in match:
+        convert(a_map(entry(match=[one])))
+    for one in sets:
+        convert(a_map(entry(sets=[one])))
+
+
+def in_evpn(*entries):
+    lists = guard_lists()
+    use = bound("export-route-map", family="l2vpn-evpn")
+    return lists, a_map(*entries), use
+
+
+@pytest.mark.parametrize(
+    "field, new, asks",
+    [
+        (L3VNI, {"l3vni": 5010}, {"route-type": WITH_L3VNI}),
+        (L2VNI, {"l2vni": 10}, {"route-type": ["mac-ip"]}),
+        (LABEL5, {"rt5-mpls-label": 300}, {"route-type": ["ip-prefix"]}),
+        (
+            GATEWAY4,
+            {"gateway-ip": "192.0.2.1"},
+            {"route-type": ["ip-prefix"], "ip-family": "ipv4"},
+        ),
+        (
+            GATEWAY6,
+            {"gateway-ip": "2001:db8::1"},
+            {"route-type": ["ip-prefix"], "ip-family": "ipv6"},
+        ),
+    ],
+)
+def test_a_field_that_only_some_evpn_routes_have(field, new, asks):
+    """The check at the commit wants the type of the route beside the field.
+    The routes of the others pass an entry of their own."""
+    doc, _, _ = convert(*in_evpn(entry(sets=[MED7, field])))
+    med = {"metric": {"set": 7}}
+    assert statement(doc)["entry"] == [
+        {
+            "name": "10-evpn",
+            "from": {"evpn": asks},
+            "action": dict(ACCEPT, evpn=new, **med),
+        },
+        {"name": "10", "action": dict(ACCEPT, **med)},
+    ]
+    assert "default-action" not in statement(doc)
+
+
+def test_the_type_that_the_conditions_say():
+    doc, _, _ = convert(*in_evpn(entry(match=[TYPE_PREFIX], sets=[L3VNI])))
+    (one,) = statement(doc)["entry"]
+    assert one["from"] == {"evpn": {"route-type": ["ip-prefix"]}}
+    # an entry that goes on is one entry too
+    first = entry(match=[TYPE_PREFIX], sets=[L3VNI], **{"exit-policy": "next"})
+    doc, _, _ = convert(*in_evpn(first, entry(20)))
+    assert [e["name"] for e in statement(doc)["entry"]] == ["10", "20"]
+    # and the condition of a list says it by the family of its prefixes
+    doc, _, _ = convert(
+        *in_evpn(entry(match=[PREFIXES4, TYPE_PREFIX], sets=[GATEWAY4]))
+    )
+    (one,) = statement(doc)["entry"]
+    asks = {"route-type": ["ip-prefix"], "ip-family": "ipv4"}
+    assert one["from"] == {"prefix-list": "L4", "evpn": asks}
+    # the gateway of the other family is not set today
+    other = entry(match=[PREFIXES6, TYPE_PREFIX], sets=[GATEWAY4])
+    (why,) = refusals(*in_evpn(other))
+    assert "a gateway IP of the other family than the prefix" in why
+
+
+RMAC = (
+    BGP + "set-extcommunity-evpn-rmac",
+    {BGP + "extcommunity-evpn-rmac": "02:00:00:00:00:01"},
+)
+LABEL1 = (BGP + "set-evpn-rt2-mpls-label1", {BGP + "evpn-rt2-mpls-label1": 300})
+LABEL2 = (BGP + "set-evpn-rt2-mpls-label2", {BGP + "evpn-rt2-mpls-label2": 301})
+ONLY_MAC_IP = [("mac-ip", None)]
+IPV4_PREFIX, IPV6_PREFIX = ("ip-prefix", "ipv4"), ("ip-prefix", "ipv6")
+EVPN_ROUTES = ONLY_MAC_IP + [
+    IPV4_PREFIX,
+    IPV6_PREFIX,
+    ("inclusive-multicast", None),
+    ("ethernet-ad", None),
+    ("ethernet-segment", None),
+]
+# the clause, the new leaf with its value, and the routes that it changes today
+EVPN_FIELDS = [
+    (GATEWAY4, ("gateway-ip", "192.0.2.1"), [IPV4_PREFIX]),
+    (GATEWAY6, ("gateway-ip", "2001:db8::1"), [IPV6_PREFIX]),
+    (RMAC, ("router-mac", "02:00:00:00:00:01"), EVPN_ROUTES[:3]),
+    (L2VNI, ("l2vni", 10), ONLY_MAC_IP),
+    (L3VNI, ("l3vni", 5010), EVPN_ROUTES[:3]),
+    (LABEL1, ("rt2-mpls-label1", 300), ONLY_MAC_IP),
+    (LABEL2, ("rt2-mpls-label2", 301), ONLY_MAC_IP),
+    (LABEL5, ("rt5-mpls-label", 300), EVPN_ROUTES[1:3]),
+]
+# two that write one field of one route, or that take each other off
+ONE_FIELD = [
+    {"gateway-ip", "router-mac"},
+    {"l2vni", "rt2-mpls-label1"},
+    {"l3vni", "rt2-mpls-label2"},
+    {"l3vni", "rt5-mpls-label"},
+]
+# the conditions of an entry, and the routes that they are true for
+EVPN_ASKED = [
+    ([], EVPN_ROUTES),
+    ([TYPE_PREFIX], [IPV4_PREFIX, IPV6_PREFIX]),
+    ([TYPE_MAC_IP], ONLY_MAC_IP),
+    ([PREFIXES4, TYPE_PREFIX], [IPV4_PREFIX]),
+    ([PREFIXES6, TYPE_PREFIX], [IPV6_PREFIX]),
+    ([(BGP + "evpn-l3vni", {BGP + "evpn-l3vni": 5010})], EVPN_ROUTES[:3]),
+]
+
+
+def walked(entries, family, route):
+    """The changes that the route, a pair of its type and its IP version, takes
+    on its way: a list that holds the EVPN fields of each entry it matches."""
+    kind, version = route
+    found = []
+    for one in entries:
+        cond = one.get("from", {})
+        evpn = cond.get("evpn", {})
+        if family not in cond.get("family", [family]):
+            continue
+        if kind not in evpn.get("route-type", [kind]):
+            continue
+        if evpn.get("ip-family", version) != version:
+            continue
+        found.append(one["action"].get("evpn", {}))
+        if one["action"]["type"] != "next-entry":
+            break
+    return found
+
+
+@pytest.mark.parametrize("goes_on", [False, True])
+@pytest.mark.parametrize("match, routes", EVPN_ASKED)
+@pytest.mark.parametrize("count", [2, 3])
+def test_fields_of_evpn_routes_together(count, match, routes, goes_on):
+    """Each route gets the fields that it has, as today, by one entry alone. What
+    is refused has two changes of one field, or one that no route has."""
+    taken = 0
+    more = {"exit-policy": "next"} if goes_on else {}
+    for some in itertools.combinations(EVPN_FIELDS, count):
+        names = [leaf[0] for _, leaf, _ in some]
+        maps = [entry(match=match, sets=[clause for clause, _, _ in some], **more)]
+        maps += [entry(20)] * goes_on
+        lost = any(not set(routes) & set(have) for _, _, have in some)
+        if (
+            lost
+            or len(set(names)) < count
+            or any(pair_ <= set(names) for pair_ in ONE_FIELD)
+        ):
+            assert refusals(*in_evpn(*maps)), names
+            continue
+        taken += 1
+        doc, _, _ = convert(*in_evpn(*maps))
+        entries = statement(doc)["entry"]
+        assert len({e["name"] for e in entries}) == len(entries)
+        for route in routes:
+            want = {leaf[0]: leaf[1] for _, leaf, have in some if route in have}
+            first = [want] + [{}] * goes_on
+            assert walked(entries, "l2vpn-evpn", route) == first, (names, route)
+    assert taken or count == 3
+
+
+def test_the_entries_of_the_routes_with_the_same_fields():
+    "The router MAC goes into both types of routes, the label into one."
+    doc, _, _ = convert(*in_evpn(entry(sets=[MED7, RMAC, LABEL1])))
+    med = {"metric": {"set": 7}}
+    mac = {"router-mac": "02:00:00:00:00:01"}
+    assert statement(doc)["entry"] == [
+        {
+            "name": "10-mac-ip",
+            "from": {"evpn": {"route-type": ["mac-ip"]}},
+            "action": dict(ACCEPT, evpn=dict(mac, **{"rt2-mpls-label1": 300}), **med),
+        },
+        {
+            "name": "10-ip-prefix",
+            "from": {"evpn": {"route-type": ["ip-prefix"]}},
+            "action": dict(ACCEPT, evpn=mac, **med),
+        },
+        {"name": "10", "action": dict(ACCEPT, **med)},
+    ]
+    # an entry that goes on takes a route once: each says its routes
+    goes_on = entry(sets=[MED7, GATEWAY4, L2VNI], **{"exit-policy": "next"})
+    doc, _, _ = convert(*in_evpn(goes_on, entry(20)))
+    assert [
+        (e["name"], e.get("from", {}).get("evpn")) for e in statement(doc)["entry"]
+    ] == [
+        ("10-ip-prefix-ipv4", {"route-type": ["ip-prefix"], "ip-family": "ipv4"}),
+        ("10-mac-ip", {"route-type": ["mac-ip"]}),
+        (
+            "10",
+            {
+                "route-type": [
+                    "inclusive-multicast",
+                    "ethernet-ad",
+                    "ethernet-segment",
+                ]
+            },
+        ),
+        ("10-ip-prefix-ipv6", {"route-type": ["ip-prefix"], "ip-family": "ipv6"}),
+        ("20", None),
+    ]
+
+
+@pytest.mark.parametrize(
+    "use, says",
+    [
+        ({}, "Policies and lists are the tree below."),
+        (
+            {VRF: [{"name": "default", "frr-zebra:zebra": {"router-id": "192.0.2.1"}}]},
+            "Policies and lists are the tree below.",
+        ),
+        (bound(), "BGP is the tree below (bgpd --model)."),
+    ],
+    ids=["policies alone", "beside zebra", "beside BGP"],
+)
+def test_what_the_comment_in_front_of_the_section_says(use, says):
+    "The comment of the old file goes, and a second pass finds the new one."
+    text = "hostname r1\n%s%s\n%s\n" % (
+        conffile.POLICY_NOTE,
+        conffile.DIVIDER,
+        json.dumps(merged(a_map(entry()), use)),
+    )
+    new, _ = topolicy.convert_text(text)
+    comments = [line for line in new.splitlines() if "tree below" in line]
+    assert comments == ["! " + says]
+    head, doc = conffile.split_section(new)
+    assert "tree below" not in head
+    assert conffile.with_section(head, doc) == new
+
+
+def test_a_policy_that_a_commit_would_refuse(monkeypatch):
+    "The last step asks for each policy where it is bound, whatever made it."
+    data = a_map(entry(sets=[LABEL5]))
+    convert(*in_evpn(entry(sets=[LABEL5])))
+    monkeypatch.setattr(topolicy.Map, "_by_routes", lambda _, entry, new, types: [new])
+    use = bound("export-route-map", family="l2vpn-evpn")
+    text, result = topolicy.convert_text(section(merged(data, use)))
+    ((line, why),) = result.refusals
+    assert text is None
+    assert "export-route-map" in section(merged(data, use)).splitlines()[line - 1]
+    assert why == (
+        'bound at export-policy l2vpn-evpn: policy "M", entry "10": '
+        "The entry changes a field of ip-prefix routes."
+    )
+
+
+SRC = (ZEBRA + "src-address", {ZEBRA + "ipv4-src-address": "192.0.2.1"})
+
+
+def in_zebra(**filters):
+    "The filters of zebra that name the map M, by their containers."
+    entry_ = {"name": "default", "frr-router:router": {}}
+    if "install" in filters:
+        entry_["frr-router:router"]["install-filter"] = {"ipv4": {"all-protocols": "M"}}
+    if "tracking" in filters:
+        found = {"ipv4-filter": {"all-protocols": "M"}}
+        entry_["frr-router:router"]["next-hop-tracking"] = found
+    return {VRF: [entry_]}
+
+
+def kernel_import():
+    one = {"afi-safi": "ipv4-unicast", "table-id": 7, "route-map": "M"}
+    return {"frr-router:router": {"rib": {"kernel-table-import": [one]}}}
+
+
+OSPF_DEFAULT = "router ospf\n default-information originate route-map M\nexit\n"
+PIM_RM = "frr-pim-route-map:"
+JOIN_FILTER = "router pim\n join-filter route-map M\nexit\n"
+
+
+@pytest.mark.parametrize(
+    "use, head, action, place",
+    [
+        (in_zebra(tracking=1), "", SRC, "next-hop-filter ipv4-unicast"),
+        (kernel_import(), "", SRC, "kernel-table-import ipv4-unicast"),
+        (bound("allow-own-as-route-map"), "", MED7, "allow-own-as-policy ipv4-unicast"),
+        ({}, OSPF_DEFAULT, MED7, "ospf-default-originate ipv4-unicast"),
+    ],
+    ids=["next hops", "kernel tables", "own AS", "ospfd"],
+)
+def test_an_action_where_a_policy_only_decides(use, head, action, place):
+    "It does nothing there, and a commit refuses it: the entry stays without it."
+    one = a_map(entry(match=[PREFIXES4], sets=[action]))
+    doc, notes, _ = convert(guard_lists(), one, use, head=head)
+    (made,) = statement(doc)["entry"]
+    assert made == {"name": "10", "from": {"prefix-list": "L4"}, "action": ACCEPT}
+    name = action[0].split(":")[1]
+    want = "route-map M entry 10: %s does nothing at %s: left out" % (name, place)
+    assert [n for n in notes if "left out" in n] == [want]
+
+
+def both_places(kind):
+    if kind == "bgpd":
+        use = bound()
+        (peer,) = use[VRF][0]["frr-bgp:bgp"]["neighbor"]
+        peer["address-family"]["ipv4-unicast"]["allow-own-as-route-map"] = "M"
+        return use, "", MED7
+    if kind == "zebra":
+        return in_zebra(install=1, tracking=1), "", SRC
+    line = " redistribute static route-map M\n default-information"
+    return {}, OSPF_DEFAULT.replace(" default-information", line), MED7
+
+
+@pytest.mark.parametrize(
+    "use, head",
+    [
+        (in_zebra(tracking=1), ""),
+        (kernel_import(), ""),
+        ({}, OSPF_DEFAULT),
+        ({}, JOIN_FILTER),
+    ],
+    ids=["next hops", "kernel tables", "ospfd", "pimd"],
+)
+def test_an_action_that_the_deciding_daemon_does_not_have(use, head):
+    "Its map takes no route today, it is not a map without the action."
+    (why,) = refusals(a_map(entry(sets=[NEXT_HOP4])), use, head=head)
+    assert "ipv4-next-hop is no clause of" in why
+
+
+@pytest.mark.parametrize("kind", ["bgpd", "zebra", "ospfd"])
+def test_a_map_where_it_changes_routes_and_where_it_only_decides(kind):
+    "Two policies, and each place names its own."
+    use, head, action = both_places(kind)
+    doc, notes, new_head = convert(a_map(entry(sets=[action])), use, head=head)
+    assert set(statement(doc)["entry"][0]["action"]) > {"type"}
+    assert statement(doc, "M-decides")["entry"] == [{"name": "10", "action": ACCEPT}]
+    assert len([n for n in notes if "left out" in n]) == 1
+    text = new_head + json.dumps(doc.get(VRF, []))
+    names = re.findall(r'(\S+)": \["(M[\w-]*)"\]|(\S+) \S+ route-map (M[\w-]*)', text)
+    assert sorted(a or b for _, a, _, b in names) == ["M", "M-decides"]
+    if kind == "ospfd":
+        assert " redistribute static route-map M\n" in new_head
+        assert "originate route-map M-decides\n" in new_head
+    if kind == "bgpd":
+        assert '"allow-own-as-policy": ["M-decides"]' in text
+
+
+def test_a_group_of_the_other_family():
+    "pimd refuses the policy, where the condition was never true."
+    group = "ipv4-multicast-group"
+    match = [(PIM_RM + group, {PIM_RM + group + "-address": "239.1.1.1"})]
+    (why,) = refusals(
+        a_map(entry(match=match)), head=JOIN_FILTER.replace("pim", "pim6")
+    )
+    assert why.startswith('bound at multicast-filter ipv6-multicast: policy "M"')
+
+
+def test_a_verdict_that_reads_what_an_action_wrote():
+    "Without the action the next entry has another answer."
+    asks = ("frr-route-map:match-metric", {"metric": 7})
+    maps = [entry(sets=[MED7], **{"exit-policy": "next"}), entry(20, match=[asks])]
+    (why,) = refusals(a_map(*maps), bound("allow-own-as-route-map"))
+    assert "entry 20 can ask for what set-metric wrote" in why
+    # an answer by the prefix does not
+    maps[1] = entry(20, match=[PREFIXES4])
+    convert(guard_lists(), a_map(*maps), bound("allow-own-as-route-map"))
+
+
+@pytest.mark.parametrize("goes_on", [False, True])
+def test_the_gateway_at_a_neighbor_and_at_a_tenant(goes_on):
+    """The routes of a tenant have no type yet when the map is asked, those of a
+    neighbor have to say it: one entry for each."""
+    use = tenant()
+    evpn = bound("export-route-map", family="l2vpn-evpn")
+    use[VRF][0]["frr-bgp:bgp"] = evpn[VRF][0]["frr-bgp:bgp"]
+    more = {"exit-policy": "next"} if goes_on else {}
+    maps = [entry(sets=[MED7, GATEWAY4], **more)] + [entry(20)] * goes_on
+    doc, _, _ = convert(a_map(*maps), use)
+    entries = statement(doc)["entry"]
+    gateway = {"gateway-ip": "192.0.2.1"}
+    rest = [{}] * goes_on
+    for route in EVPN_ROUTES:
+        want = gateway if route == IPV4_PREFIX else {}
+        assert walked(entries, "l2vpn-evpn", route) == [want] + rest, route
+    assert walked(entries, "ipv4-unicast", (None, None)) == [gateway] + rest
+    asked = {"family": ["ipv4-unicast"]}
+    assert {"name": "10-ipv4-unicast", "from": asked}.items() <= entries[1].items()
+    assert all("evpn" not in e["from"] for e in entries if e.get("from") == asked)
 
 
 def test_the_address_of_the_session():
@@ -1851,6 +2569,59 @@ def test_a_default_that_changes_is_written():
     assert "route-reflection" not in doc[VRF][0]["frr-bgp:bgp"]
 
 
+def test_a_default_stays_unset_where_the_policies_are_new():
+    "Unset is true in such a file, and it was true before."
+    doc = {
+        VRF: [
+            {
+                "name": "default",
+                "frr-bgp:bgp": {
+                    "autonomous-system": AS,
+                    "neighbor": [
+                        {
+                            "address": "192.0.2.2",
+                            "remote-as": 65001,
+                            "address-family": {
+                                "ipv4-unicast": {"export-policy": ["M"]}
+                            },
+                        }
+                    ],
+                },
+            }
+        ],
+        POLICY: {
+            "policy-statement": [{"name": "M", "default-action": {"type": "accept"}}]
+        },
+    }
+    text = section(doc)
+    new, result = topolicy.convert_text(text)
+    assert new == text and not result.notes and not result.refusals
+
+
+def with_policies():
+    "The stored files of the topotests whose policies are in /policy already."
+    top = os.path.join(SRCDIR, "tests", "topotests")
+    for where, _, names in sorted(os.walk(top)):
+        for name in sorted(names):
+            path = os.path.join(where, name)
+            if not name.endswith(".conf"):
+                continue
+            with open(path, encoding="utf-8", errors="replace") as f:
+                text = f.read()
+            if '"frr-policy:policy"' in text and "frr-route-map:lib" not in text:
+                yield os.path.relpath(path, top), text
+
+
+def test_the_files_with_policies_stay():
+    found = dict(with_policies())
+    if not found:
+        pytest.skip("the files of the topotests are not there")
+    changed = [
+        path for path, text in found.items() if topolicy.convert_text(text)[0] != text
+    ]
+    assert len(found) > 10 and changed == []
+
+
 def test_what_a_place_does_not_apply():
     sets = [("frr-route-map:set-tag", {"tag": 5})]
     (why,) = refusals(a_map(entry(sets=sets)), bound("export-route-map"))
@@ -1862,7 +2633,7 @@ def test_what_a_place_does_not_apply():
         )
     ]
     (why,) = refusals(a_map(entry(sets=source)), bound())
-    assert "src-address does nothing at import-policy" in why
+    assert "src-address is no clause of import-policy" in why
 
 
 def test_the_import_of_a_kernel_table():
@@ -1871,12 +2642,9 @@ def test_the_import_of_a_kernel_table():
     doc, _, _ = convert(a_map(entry()), use)
     (new,) = doc["frr-router:router"]["rib"]["kernel-table-import"]
     assert new["policy"] == ["M"]
-    value = {"frr-zebra-route-map:ipv4-src-address": "192.0.2.1"}
-    sets = [("frr-zebra-route-map:src-address", value)]
-    (why,) = refusals(a_map(entry(sets=sets)), use)
-    assert "action/source-address is refused at kernel-table-import ipv4-unicast" in why
-    (why,) = refusals(a_map(entry()), bound(family="ipv4-flowspec"))
-    assert "no policy can be bound at import-policy ipv4-flowspec" in why
+    nowhere = bound("unsuppress-route-map", family="ipv4-flowspec")
+    (why,) = refusals(a_map(entry()), nowhere)
+    assert "no policy can be bound at unsuppress-policy ipv4-flowspec" in why
 
 
 def test_the_local_preference_for_an_external_neighbor():
@@ -1985,11 +2753,34 @@ def test_a_policy_that_is_there_stays():
     new, result = topolicy.convert_text(text)
     assert new is None
     assert sorted(why.split(" of ")[0] for _, why in result.refusals) == [
+        "prefix-list OLD: the new name OLD",
         "route-map KEEP: the new name KEEP",
         "the new name CUST",
-        "the new name OLD",
     ]
     assert all(line for line, _ in result.refusals)
+
+
+def test_a_converted_file_with_lines_of_daemons_stays():
+    "The lines of ospfd and pimd still say route-map and prefix-list."
+    head = (
+        "router ospf\n redistribute static route-map M\n"
+        " area 1 filter-list prefix L in\nexit\n"
+        "router pim\n join-filter route-map M\nexit\n"
+    )
+    lists = {FILTER: {"prefix-list": [prefixes(("permit", "10.0.0.0/8"))]}}
+    old = section(merged(lists, a_map(entry())), head)
+    new, result = topolicy.convert_text(old)
+    assert result.refusals == [] and new != old
+    again, result = topolicy.convert_text(new)
+    assert result.refusals == [] and again == new
+    # a name that is in neither format is refused as ever
+    text, result = topolicy.convert_text(
+        new.replace("static route-map M", "static route-map N")
+    )
+    assert text is None
+    assert [why for _, why in result.refusals] == [
+        "names the route-map N, which is not there"
+    ]
 
 
 def test_a_file_without_a_policy_stays_as_it_is():
@@ -2004,7 +2795,8 @@ def test_the_command(tmp_path):
     convert_py = os.path.join(SRCDIR, "tools", "bgp-convert", "convert.py")
     good = tmp_path / "frr.conf"
     # a default of frr-system is an identity of a module it imports
-    old = section(merged(a_map(entry()), {"frr-system:system": {"name": "r1"}}))
+    system = {"frr-system:system": {"name": "r1"}}
+    old = section(merged(a_map(entry()), bound(), system))
     good.write_text(old)
 
     def run(*args):
@@ -2059,9 +2851,7 @@ def test_all_that_the_cases_made_is_valid(tmp_path):
     "The new modules take every document that the cases above made."
     if not MADE:
         convert(a_map(entry()), bound())
-    yang = os.path.join(SRCDIR, "yang")
-    forms = os.path.join(yang, policyforms.FORMS)
-    dirs = [forms, yang, os.path.join(yang, "ietf")]
+    dirs = convert_tool.modules(os.path.join(SRCDIR, "yang"))
     command = ["yanglint", "-t", "config"]
     for directory in dirs:
         command += ["-p", directory]

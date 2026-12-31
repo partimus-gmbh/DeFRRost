@@ -8,10 +8,19 @@
  * the kernel (which would fix the checksum) and verify the ICMPv6
  * checksum against a pseudo-header carrying the real packet length and
  * source address.
+ *
+ * The reports ask the filter of the interface, with their group and their
+ * source or without a source.
  */
 #include <zebra.h>
 
+#include "policy_chain.h"
+#include "policy_config.h"
+#include "policy_prefix_set.h"
+#include "policy_statement.h"
+
 #include "pimd/pim6_mld.c"
+#include "pimd/pim_policy_clauses.h"
 
 /* pimd globals not linked into this test */
 static struct pim_router test_router;
@@ -49,12 +58,6 @@ bool pim_embedded_rp_filter_match(const struct pim_instance *pim, const pim_addr
 bool pim_embedded_rp_extract(const pim_addr *group, pim_addr *rp)
 {
 	return false;
-}
-
-bool pim_filter_match(const struct pim_filter_ref *ref, const struct prefix_sg *sg,
-		      struct interface *interface, struct interface *source_interface)
-{
-	return true;
 }
 
 bool tib_sg_gm_join(struct pim_instance *pim, pim_sgaddr sg, struct interface *oif,
@@ -164,6 +167,65 @@ static void run_case(const char *name, enum gm_version version, const char *grp,
 	printf("%s %s\n", name, failures == before ? "OK" : "failed");
 }
 
+/* The policy FILTER decides by a list with this prefix, others: and accepts the rest. */
+static void decide(const struct policy_condition_type *condition, const char *text,
+		   enum policy_type verdict, bool others)
+{
+	struct policy_prefix_builder *ranges = policy_prefix_builder_new();
+	struct policy_builder *builder = policy_builder_new();
+	struct policy_config *list;
+	struct prefix prefix;
+
+	assert(str2prefix(text, &prefix));
+	assert(policy_prefix_builder_add(ranges, &prefix, POLICY_PREFIX_ORLONGER, 0, 0));
+	policy_commit_begin();
+	list = policy_config_define(POLICY_PREFIXES, "LIST");
+	policy_config_prefixes_set(list, policy_prefix_builder_finish(ranges, NULL));
+	policy_builder_entry(builder, "one", verdict);
+	policy_builder_condition(builder, condition, &list->prefixes);
+	if (others)
+		policy_builder_entry(builder, "two", POLICY_ACCEPT);
+	policy_config_statement_set(policy_config_define(POLICY_STATEMENT, "FILTER"),
+				    policy_builder_finish(builder), NULL);
+	policy_config_settle();
+	policy_commit_end();
+}
+
+/* The filter takes a report for the group alone, one with a source, both or none. */
+static void filter_case(const char *name, bool group, bool source)
+{
+	pim_addr in = addr("ff05::100");
+
+	if (!gm_sg_filter_match(&test_gm_ifp, PIMADDR_ANY, in) == group &&
+	    !gm_sg_filter_match(&test_gm_ifp, addr("2001:db8::1"), in) == source) {
+		printf("%s OK\n", name);
+		return;
+	}
+	printf("%s failed\n", name);
+	failures++;
+}
+
+static void filter_cases(void)
+{
+	filter_case("mld_report_without_a_policy", true, true);
+	pim_filter_policy_bind(&test_pim_ifp.gmp_filter, "FILTER");
+	filter_case("mld_report_policy_that_nothing_defines", false, false);
+	decide(&pim_policy_group_prefix_list, "ff05::/16", POLICY_ACCEPT, false);
+	filter_case("mld_report_its_group", true, true);
+	decide(&pim_policy_group_prefix_list, "ff0e::/16", POLICY_ACCEPT, false);
+	filter_case("mld_report_another_group", false, false);
+	decide(&pim_policy_source_prefix_list, "2001:db8::/64", POLICY_ACCEPT, false);
+	filter_case("mld_report_a_list_of_sources", false, true);
+	decide(&pim_policy_source_prefix_list, "::/0", POLICY_ACCEPT, false);
+	filter_case("mld_report_every_source", true, true);
+	decide(&pim_policy_source_prefix_list, "::/128", POLICY_REJECT, true);
+	filter_case("mld_report_only_what_has_a_source", false, true);
+	decide(&pim_policy_source_prefix_list, "::/128", POLICY_ACCEPT, false);
+	filter_case("mld_report_only_what_has_no_source", true, false);
+	pim_filter_ref_fini(&test_pim_ifp.gmp_filter);
+	policy_config_end();
+}
+
 int main(int argc, char **argv)
 {
 	static const char *const srcs[] = { "2001:db8::1", "2001:db8::2", "2001:db8::3" };
@@ -198,6 +260,8 @@ int main(int argc, char **argv)
 	test_pim_ifp.ll_lowest = addr("fe80::2");
 	run_case("mldv2_query_querier_source", GM_MLDV2, "::", NULL, 0,
 		 sizeof(struct icmp6_plain_hdr) + sizeof(struct mld_v2_query_hdr));
+
+	filter_cases();
 
 	return failures ? 1 : 0;
 }

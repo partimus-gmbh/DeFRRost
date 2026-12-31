@@ -25,7 +25,7 @@ Following tests are covered to test large-community/community functionality:
     of set clause (IPV6).
 9.  Matching prefixes based on attributes other than prefix list and make use
     of set clause (IPV4).
-10. Verify community and large-community list operations in route-map with all
+10. Verify community and large-community list operations in policy with all
     clause (exact, all, any, regex) works.
 11. Verify that any value in BGP Large communities for boundary values.
 12. Clear BGP neighbor-ship and check if large community and community
@@ -47,13 +47,22 @@ from lib.common_config import (
     write_test_header,
     write_test_footer,
     reset_config_on_routers,
-    create_route_maps,
-    create_bgp_community_lists,
-    create_prefix_lists,
     verify_bgp_community,
     step,
     check_address_types,
     required_linux_kernel_version,
+    create_policy,
+)
+from lib.policy_statements import (
+    communities,
+    community_list,
+    entry,
+    large_communities,
+    large_community_list,
+    listed,
+    prefix_list,
+    regex_list,
+    statement,
 )
 from lib.topolog import logger
 from lib.bgp import verify_bgp_convergence, create_router_bgp, clear_bgp_and_verify
@@ -178,26 +187,31 @@ def config_router_r1(tgen, topo, tc_name):
 
     input_dict_1 = {
         "r1": {
-            "route_maps": {
-                "LC1": [
-                    {
-                        "action": "permit",
-                        "seq_id": "10",
-                        "set": {
-                            "large_community": {"num": LARGE_COMM["r1"]},
-                            "community": {"num": STANDARD_COMM["r1"]},
-                        },
-                    }
+            "policy": {
+                "policy-statement": [
+                    statement(
+                        "LC1",
+                        entry(
+                            10,
+                            {},
+                            {
+                                "large-community": {
+                                    "set": large_communities(LARGE_COMM["r1"])
+                                },
+                                "community": {"set": communities(STANDARD_COMM["r1"])},
+                            },
+                        ),
+                    )
                 ]
             }
         }
     }
 
     step("Configuring LC1 on r1")
-    result = create_route_maps(tgen, input_dict_1)
+    result = create_policy(tgen, input_dict_1)
     assert result is True, "Test case {} : Failed \n Error: {}".format(tc_name, result)
 
-    # Configure neighbor for route map
+    # Configure neighbor for policy
     input_dict_2 = {
         "r1": {
             "bgp": {
@@ -214,20 +228,12 @@ def config_router_r1(tgen, topo, tc_name):
                             "neighbor": {
                                 "r2": {
                                     "dest_link": {
-                                        "r1-link1": {
-                                            "route_maps": [
-                                                {"name": "LC1", "direction": "out"}
-                                            ]
-                                        }
+                                        "r1-link1": {"export-policy": ["LC1"]}
                                     }
                                 },
                                 "r3": {
                                     "dest_link": {
-                                        "r1-link1": {
-                                            "route_maps": [
-                                                {"name": "LC1", "direction": "out"}
-                                            ]
-                                        }
+                                        "r1-link1": {"export-policy": ["LC1"]}
                                     }
                                 },
                             },
@@ -245,20 +251,12 @@ def config_router_r1(tgen, topo, tc_name):
                             "neighbor": {
                                 "r2": {
                                     "dest_link": {
-                                        "r1-link1": {
-                                            "route_maps": [
-                                                {"name": "LC1", "direction": "out"}
-                                            ]
-                                        }
+                                        "r1-link1": {"export-policy": ["LC1"]}
                                     }
                                 },
                                 "r3": {
                                     "dest_link": {
-                                        "r1-link1": {
-                                            "route_maps": [
-                                                {"name": "LC1", "direction": "out"}
-                                            ]
-                                        }
+                                        "r1-link1": {"export-policy": ["LC1"]}
                                     }
                                 },
                             },
@@ -281,23 +279,28 @@ def config_router_r2(tgen, topo, tc_name):
 
     input_dict = {
         "r2": {
-            "route_maps": {
-                "LC2": [
-                    {
-                        "action": "permit",
-                        "seq_id": "10",
-                        "set": {
-                            "large_community": {"num": LARGE_COMM["r2"]},
-                            "community": {"num": STANDARD_COMM["r2"]},
-                        },
-                    }
+            "policy": {
+                "policy-statement": [
+                    statement(
+                        "LC2",
+                        entry(
+                            10,
+                            {},
+                            {
+                                "large-community": {
+                                    "set": large_communities(LARGE_COMM["r2"])
+                                },
+                                "community": {"set": communities(STANDARD_COMM["r2"])},
+                            },
+                        ),
+                    )
                 ]
             }
         }
     }
 
-    step("Configuring route-maps LC2 on r2")
-    result = create_route_maps(tgen, input_dict)
+    step("Configuring policies LC2 on r2")
+    result = create_policy(tgen, input_dict)
     assert result is True, "Test case {} : Failed \n Error: {}".format(tc_name, result)
 
     input_dict_1 = {
@@ -309,11 +312,7 @@ def config_router_r2(tgen, topo, tc_name):
                             "neighbor": {
                                 "r4": {
                                     "dest_link": {
-                                        "r2-link1": {
-                                            "route_maps": [
-                                                {"name": "LC2", "direction": "out"}
-                                            ]
-                                        }
+                                        "r2-link1": {"export-policy": ["LC2"]}
                                     }
                                 }
                             }
@@ -324,11 +323,7 @@ def config_router_r2(tgen, topo, tc_name):
                             "neighbor": {
                                 "r4": {
                                     "dest_link": {
-                                        "r2-link1": {
-                                            "route_maps": [
-                                                {"name": "LC2", "direction": "out"}
-                                            ]
-                                        }
+                                        "r2-link1": {"export-policy": ["LC2"]}
                                     }
                                 }
                             }
@@ -351,29 +346,28 @@ def config_router_additive(tgen, topo, tc_name):
 
     input_dict = {
         "r2": {
-            "route_maps": {
-                "LC2": [
-                    {
-                        "action": "permit",
-                        "seq_id": "10",
-                        "set": {
-                            "large_community": {
-                                "num": LARGE_COMM["r2"],
-                                "action": "additive",
+            "policy": {
+                "policy-statement": [
+                    statement(
+                        "LC2",
+                        entry(
+                            10,
+                            {},
+                            {
+                                "large-community": {
+                                    "add": large_communities(LARGE_COMM["r2"])
+                                },
+                                "community": {"add": communities(STANDARD_COMM["r2"])},
                             },
-                            "community": {
-                                "num": STANDARD_COMM["r2"],
-                                "action": "additive",
-                            },
-                        },
-                    }
+                        ),
+                    )
                 ]
             }
         }
     }
 
     step("Configuring LC2 with community attributes as additive")
-    result = create_route_maps(tgen, input_dict)
+    result = create_policy(tgen, input_dict)
     assert result is True, "Test case {} : Failed \n Error: {}".format(tc_name, result)
 
     # tgen.mininet_cli()
@@ -388,145 +382,138 @@ def config_for_as_path(tgen, topo, tc_name):
     # Create ipv6 prefix list
     input_dict_1 = {
         "r1": {
-            "prefix_lists": {
-                "ipv4": {
-                    "pf_list_1": [
-                        {
-                            "seqid": "10",
-                            "network": "%s/%s" % (NETWORK["ipv4"][0], MASK["ipv4"]),
-                            "action": "permit",
-                        }
-                    ],
-                    "pf_list_2": [
-                        {
-                            "seqid": "10",
-                            "network": "%s/%s" % (NETWORK["ipv4"][1], MASK["ipv4"]),
-                            "action": "permit",
-                        }
-                    ],
-                },
-                "ipv6": {
-                    "pf_list_3": [
-                        {
-                            "seqid": "10",
-                            "network": "%s/%s" % (NETWORK["ipv6"][0], MASK["ipv6"]),
-                            "action": "permit",
-                        }
-                    ],
-                    "pf_list_4": [
-                        {
-                            "seqid": "10",
-                            "network": "%s/%s" % (NETWORK["ipv6"][1], MASK["ipv6"]),
-                            "action": "permit",
-                        }
-                    ],
-                },
+            "policy": {
+                "prefix-list": [
+                    prefix_list(
+                        "pf_list_1", "%s/%s" % (NETWORK["ipv4"][0], MASK["ipv4"])
+                    ),
+                    prefix_list(
+                        "pf_list_2", "%s/%s" % (NETWORK["ipv4"][1], MASK["ipv4"])
+                    ),
+                    prefix_list(
+                        "pf_list_3", "%s/%s" % (NETWORK["ipv6"][0], MASK["ipv6"])
+                    ),
+                    prefix_list(
+                        "pf_list_4", "%s/%s" % (NETWORK["ipv6"][1], MASK["ipv6"])
+                    ),
+                ]
             }
         }
     }
 
     step("Configuring prefix-lists on r1 to filter networks")
-    result = create_prefix_lists(tgen, input_dict_1)
+    result = create_policy(tgen, input_dict_1)
     assert result is True, "Test case {} : Failed \n Error: {}".format(tc_name, result)
 
     input_dict_2 = {
         "r1": {
-            "route_maps": {
-                "LC1": [
-                    {
-                        "action": "permit",
-                        "seq_id": 10,
-                        "match": {"ipv4": {"prefix_lists": "pf_list_1"}},
-                        "set": {
-                            "large_community": {"num": LARGE_COMM["pf_list_1"]},
-                            "community": {"num": STANDARD_COMM["pf_list_1"]},
-                        },
-                    },
-                    {
-                        "action": "permit",
-                        "seq_id": 20,
-                        "match": {"ipv6": {"prefix_lists": "pf_list_3"}},
-                        "set": {
-                            "large_community": {"num": LARGE_COMM["pf_list_1"]},
-                            "community": {"num": STANDARD_COMM["pf_list_1"]},
-                        },
-                    },
-                    {
-                        "action": "permit",
-                        "seq_id": 30,
-                        "match": {"ipv4": {"prefix_lists": "pf_list_2"}},
-                        "set": {
-                            "large_community": {"num": LARGE_COMM["pf_list_2"]},
-                            "community": {"num": STANDARD_COMM["pf_list_2"]},
-                        },
-                    },
-                    {
-                        "action": "permit",
-                        "seq_id": 40,
-                        "match": {"ipv6": {"prefix_lists": "pf_list_4"}},
-                        "set": {
-                            "large_community": {"num": LARGE_COMM["pf_list_2"]},
-                            "community": {"num": STANDARD_COMM["pf_list_2"]},
-                        },
-                    },
+            "policy": {
+                "policy-statement": [
+                    statement(
+                        "LC1",
+                        entry(
+                            10,
+                            {"prefix-list": "pf_list_1"},
+                            {
+                                "large-community": {
+                                    "set": large_communities(LARGE_COMM["pf_list_1"])
+                                },
+                                "community": {
+                                    "set": communities(STANDARD_COMM["pf_list_1"])
+                                },
+                            },
+                        ),
+                        entry(
+                            20,
+                            {"prefix-list": "pf_list_3"},
+                            {
+                                "large-community": {
+                                    "set": large_communities(LARGE_COMM["pf_list_1"])
+                                },
+                                "community": {
+                                    "set": communities(STANDARD_COMM["pf_list_1"])
+                                },
+                            },
+                        ),
+                        entry(
+                            30,
+                            {"prefix-list": "pf_list_2"},
+                            {
+                                "large-community": {
+                                    "set": large_communities(LARGE_COMM["pf_list_2"])
+                                },
+                                "community": {
+                                    "set": communities(STANDARD_COMM["pf_list_2"])
+                                },
+                            },
+                        ),
+                        entry(
+                            40,
+                            {"prefix-list": "pf_list_4"},
+                            {
+                                "large-community": {
+                                    "set": large_communities(LARGE_COMM["pf_list_2"])
+                                },
+                                "community": {
+                                    "set": communities(STANDARD_COMM["pf_list_2"])
+                                },
+                            },
+                        ),
+                    )
                 ]
             }
         }
     }
 
     step(
-        "Applying prefix-lists match in route-map LC1 on r1. Setting"
+        "Applying prefix-lists match in policy LC1 on r1. Setting"
         " community attritbute for filtered networks"
     )
-    result = create_route_maps(tgen, input_dict_2)
+    result = create_policy(tgen, input_dict_2)
     assert result is True, "Test case {} : Failed \n Error: {}".format(tc_name, result)
 
     config_router_additive(tgen, topo, tc_name)
 
     input_dict_3 = {
         "r4": {
-            "bgp_community_lists": [
-                {
-                    "community_type": "standard",
-                    "action": "permit",
-                    "name": "ANY",
-                    "value": LARGE_COMM["pf_list_1"],
-                    "large": True,
-                },
-                {
-                    "community_type": "standard",
-                    "action": "permit",
-                    "name": "ANY",
-                    "value": STANDARD_COMM["pf_list_1"],
-                },
-            ]
+            "policy": {
+                "large-community-list": [
+                    large_community_list("ANY", LARGE_COMM["pf_list_1"])
+                ],
+                "community-list": [community_list("ANY", STANDARD_COMM["pf_list_1"])],
+            }
         }
     }
 
     step("Configuring bgp community lists on r4")
-    result = create_bgp_community_lists(tgen, input_dict_3)
+    result = create_policy(tgen, input_dict_3)
     assert result is True, "Test case {} : Failed \n Error: {}".format(tc_name, result)
 
     input_dict_4 = {
         "r4": {
-            "route_maps": {
-                "LC4": [
-                    {
-                        "action": "permit",
-                        "seq_id": "10",
-                        "match": {
-                            "large_community_list": {"id": "ANY"},
-                            "community_list": {"id": "ANY"},
-                        },
-                        "set": {"path": {"as_num": "4000000", "as_action": "prepend"}},
-                    }
+            "policy": {
+                "policy-statement": [
+                    statement(
+                        "LC4",
+                        entry(
+                            10,
+                            {
+                                "large-community": {
+                                    "list": "ANY",
+                                    "match": "any-member",
+                                },
+                                "community": {"list": "ANY", "match": "any-member"},
+                            },
+                            {"as-path": {"prepend": {"as-number": 4000000}}},
+                        ),
+                    )
                 ]
             }
         }
     }
 
-    step("Applying community list on route-map on r4")
-    result = create_route_maps(tgen, input_dict_4)
+    step("Applying community list on policy on r4")
+    result = create_policy(tgen, input_dict_4)
     assert result is True, "Test case {} : Failed \n Error: {}".format(tc_name, result)
 
     input_dict_5 = {
@@ -538,11 +525,7 @@ def config_for_as_path(tgen, topo, tc_name):
                             "neighbor": {
                                 "r5": {
                                     "dest_link": {
-                                        "r4-link1": {
-                                            "route_maps": [
-                                                {"name": "LC4", "direction": "out"}
-                                            ]
-                                        }
+                                        "r4-link1": {"export-policy": ["LC4"]}
                                     }
                                 }
                             }
@@ -553,11 +536,7 @@ def config_for_as_path(tgen, topo, tc_name):
                             "neighbor": {
                                 "r5": {
                                     "dest_link": {
-                                        "r4-link1": {
-                                            "route_maps": [
-                                                {"name": "LC4", "direction": "out"}
-                                            ]
-                                        }
+                                        "r4-link1": {"export-policy": ["LC4"]}
                                     }
                                 }
                             }
@@ -568,7 +547,7 @@ def config_for_as_path(tgen, topo, tc_name):
         }
     }
 
-    step("Applying route-map LC4 out from r4 to r5 ")
+    step("Applying policy LC4 out from r4 to r5 ")
     result = create_router_bgp(tgen, topo, input_dict_5)
     assert result is True, "Test case {} : Failed \n Error: {}".format(tc_name, result)
 
@@ -595,23 +574,28 @@ def test_large_community_set(request):
     # input_dict dictionary to be provided to configure route_map
     input_dict = {
         "r1": {
-            "route_maps": {
-                "LC1": [
-                    {
-                        "action": "permit",
-                        "seq_id": "10",
-                        "set": {
-                            "large_community": {"num": LARGE_COMM["r1"]},
-                            "community": {"num": STANDARD_COMM["r1"]},
-                        },
-                    }
+            "policy": {
+                "policy-statement": [
+                    statement(
+                        "LC1",
+                        entry(
+                            10,
+                            {},
+                            {
+                                "large-community": {
+                                    "set": large_communities(LARGE_COMM["r1"])
+                                },
+                                "community": {"set": communities(STANDARD_COMM["r1"])},
+                            },
+                        ),
+                    )
                 ]
             }
         }
     }
 
     step("Trying to set bgp communities")
-    result = create_route_maps(tgen, input_dict)
+    result = create_policy(tgen, input_dict)
     assert result is True, "Test case {} : Failed \n Error: {}".format(tc_name, result)
 
     write_test_footer(tc_name)
@@ -792,7 +776,7 @@ def test_large_community_match_as_path(request):
 
 def test_large_community_match_all(request):
     """
-    Verify community and large-community list operations in route-map with all
+    Verify community and large-community list operations in policy with all
     clause (exact, all, any, regex) works.
     """
     tc_name = request.node.name
@@ -812,63 +796,71 @@ def test_large_community_match_all(request):
 
     input_dict_1 = {
         "r4": {
-            "bgp_community_lists": [
-                {
-                    "community_type": "standard",
-                    "action": "permit",
-                    "name": "ANY",
-                    "value": "1:1:1",
-                    "large": True,
-                },
-                {
-                    "community_type": "standard",
-                    "action": "permit",
-                    "name": "ALL",
-                    "value": "1:1:1 1:2:1 1:3:1 1:4:1 1:5:1 2:1:1 2:2:1",
-                    "large": True,
-                },
-                {
-                    "community_type": "expanded",
-                    "action": "permit",
-                    "name": "EXP_ALL",
-                    "value": "1:1:1 1:2:1 1:3:1 1:4:1 1:5:1 2:[1-5]:1",
-                    "large": True,
-                },
-            ]
+            "policy": {
+                "large-community-list": [
+                    large_community_list("ANY", "1:1:1"),
+                    large_community_list("EXACT", "1:1:1 1:2:1 1:3:1"),
+                    large_community_list(
+                        "ALL", "1:1:1 1:2:1 1:3:1 1:4:1 1:5:1 2:1:1 2:2:1"
+                    ),
+                ],
+                "large-community-regex-list": [
+                    regex_list(
+                        "large-community-regex-list",
+                        "EXP_ALL",
+                        "1:1:1",
+                        "1:2:1",
+                        "1:3:1",
+                        "1:4:1",
+                        "1:5:1",
+                        "2:[1-5]:1",
+                    )
+                ],
+            }
         }
     }
 
     step("Create bgp community lists for ANY, EXACT and EXP_ALL match")
 
-    result = create_bgp_community_lists(tgen, input_dict_1)
+    result = create_policy(tgen, input_dict_1)
     assert result is True, "Test case {} : Failed \n Error: {}".format(tc_name, result)
 
     input_dict_2 = {
         "r4": {
-            "route_maps": {
-                "LC4": [
-                    {
-                        "action": "permit",
-                        "seq_id": "10",
-                        "match": {"large-community-list": {"id": "ANY"}},
-                    },
-                    {
-                        "action": "permit",
-                        "seq_id": "20",
-                        "match": {"large-community-list": {"id": "EXACT"}},
-                    },
-                    {
-                        "action": "permit",
-                        "seq_id": "30",
-                        "match": {"large-community-list": {"id": "EXP_ALL"}},
-                    },
+            "policy": {
+                "policy-statement": [
+                    statement(
+                        "LC4",
+                        entry(
+                            10,
+                            {"large-community": {"list": "ANY", "match": "any-member"}},
+                        ),
+                        entry(
+                            20,
+                            {
+                                "large-community": {
+                                    "list": "EXACT",
+                                    "match": "exactly-these",
+                                }
+                            },
+                        ),
+                        entry(
+                            30,
+                            {
+                                "large-community": {
+                                    "regex-list": "EXP_ALL",
+                                    "match": "all-patterns",
+                                }
+                            },
+                        ),
+                    )
                 ]
             }
         }
     }
 
-    step("Applying bgp community lits on LC4 route-map")
-    result = create_route_maps(tgen, input_dict_2)
+    step("Applying bgp community lits on LC4 policy")
+    result = create_policy(tgen, input_dict_2)
     assert result is True, "Test case {} : Failed \n Error: {}".format(tc_name, result)
 
     input_dict_3 = {
@@ -880,11 +872,7 @@ def test_large_community_match_all(request):
                             "neighbor": {
                                 "r5": {
                                     "dest_link": {
-                                        "r4-link1": {
-                                            "route_maps": [
-                                                {"name": "LC4", "direction": "in"}
-                                            ]
-                                        }
+                                        "r4-link1": {"import-policy": ["LC4"]}
                                     }
                                 }
                             }
@@ -895,11 +883,7 @@ def test_large_community_match_all(request):
                             "neighbor": {
                                 "r5": {
                                     "dest_link": {
-                                        "r4-link1": {
-                                            "route_maps": [
-                                                {"name": "LC4", "direction": "in"}
-                                            ]
-                                        }
+                                        "r4-link1": {"import-policy": ["LC4"]}
                                     }
                                 }
                             }
@@ -1063,61 +1047,35 @@ def test_large_community_boundary_values(request):
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
 
-    input_dict = {
-        "r4": {
-            "bgp_community_lists": [
-                {
-                    "community_type": "standard",
-                    "action": "permit",
-                    "name": "ANY",
-                    "value": "0:-1",
-                }
-            ]
-        }
-    }
+    input_dict = {"r4": {"policy": {"community-list": [community_list("ANY", "0:-1")]}}}
 
     step("Checking boundary value for community 0:-1")
-    result = create_bgp_community_lists(tgen, input_dict)
+    result = create_policy(tgen, input_dict)
     assert result is not True, "Test case {} : Failed \n Error: {}".format(
         tc_name, result
     )
 
     step("Checking community attribute 0:65536")
     input_dict_2 = {
-        "r4": {
-            "bgp_community_lists": [
-                {
-                    "community_type": "standard",
-                    "action": "permit",
-                    "name": "ANY",
-                    "value": "0:65536",
-                }
-            ]
-        }
+        "r4": {"policy": {"community-list": [community_list("ANY", "0:65536")]}}
     }
 
     step("Checking boundary value for community 0:65536")
-    result = create_bgp_community_lists(tgen, input_dict_2)
+    result = create_policy(tgen, input_dict_2)
     assert result is not True, "Test case {} : Failed \n Error: {}".format(
         tc_name, result
     )
 
-    step("Checking boundary value for community 0:4294967296")
+    step("Checking boundary value for community 0:4294967296:1")
     input_dict_3 = {
         "r4": {
-            "bgp_community_lists": [
-                {
-                    "community_type": "standard",
-                    "action": "permit",
-                    "name": "ANY",
-                    "value": "0:4294967296",
-                    "large": True,
-                }
-            ]
+            "policy": {
+                "large-community-list": [large_community_list("ANY", "0:4294967296:1")]
+            }
         }
     }
 
-    result = create_bgp_community_lists(tgen, input_dict_3)
+    result = create_policy(tgen, input_dict_3)
     assert result is not True, "Test case {} : Failed \n Error: {}".format(
         tc_name, result
     )
@@ -1125,19 +1083,11 @@ def test_large_community_boundary_values(request):
 
     input_dict_4 = {
         "r4": {
-            "bgp_community_lists": [
-                {
-                    "community_type": "standard",
-                    "action": "permit",
-                    "name": "ANY",
-                    "value": "0:-1:1",
-                    "large": True,
-                }
-            ]
+            "policy": {"large-community-list": [large_community_list("ANY", "0:-1:1")]}
         }
     }
 
-    result = create_bgp_community_lists(tgen, input_dict_4)
+    result = create_policy(tgen, input_dict_4)
     assert result is not True, "Test case {} : Failed \n Error: {}".format(
         tc_name, result
     )
@@ -1155,22 +1105,12 @@ def test_large_community_invalid_chars(request):
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
 
-    input_dict = {
-        "r4": {
-            "bgp_community_lists": [
-                {
-                    "community_type": "standard",
-                    "action": "permit",
-                    "name": "ANY",
-                    "value": "1:a:2",
-                    "large": True,
-                }
-            ]
-        }
-    }
+    value = {"global-admin": 1, "local-data-1": "a", "local-data-2": 2}
+    held = listed("large-community-list", "ANY", large_community=[value])
+    input_dict = {"r4": {"policy": {"large-community-list": [held]}}}
 
     step("Checking boundary value for community 1:a:2")
-    result = create_bgp_community_lists(tgen, input_dict)
+    result = create_policy(tgen, input_dict)
     assert result is not True, "Test case {} : Failed \n Error: {}".format(
         tc_name, result
     )
@@ -1233,25 +1173,32 @@ def test_large_community_buffer_limit(request):
 
     large_comm_str = " ".join(large_comm_values)
 
-    step("Configuring route-map with 150 large communities (~4770 bytes)")
+    step("Configuring policy with 150 large communities (~4770 bytes)")
     router = tgen.gears["r1"]
     input_dict = {
         "r1": {
-            "route_maps": {
-                "LARGE_COMM_150": [
-                    {
-                        "action": "permit",
-                        "seq_id": 10,
-                        "set": {"large_community": {"num": large_comm_str}},
-                    }
+            "policy": {
+                "policy-statement": [
+                    statement(
+                        "LARGE_COMM_150",
+                        entry(
+                            10,
+                            {},
+                            {
+                                "large-community": {
+                                    "set": large_communities(large_comm_str)
+                                }
+                            },
+                        ),
+                    )
                 ]
             }
         }
     }
-    result = create_route_maps(tgen, input_dict)
+    result = create_policy(tgen, input_dict)
     assert result is True, "Test case {} : Failed \n Error: {}".format(tc_name, result)
 
-    step("Verifying that bgpd holds the route-map with 150 large communities")
+    step("Verifying that bgpd holds the policy with 150 large communities")
 
     def bgpd_sets():
         out = router.vtysh_cmd(

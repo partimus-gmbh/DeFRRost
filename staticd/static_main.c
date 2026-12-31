@@ -18,7 +18,6 @@
 #include "vrf.h"
 #include "nexthop.h"
 #include "filter.h"
-#include "plist.h"
 #include "routing_nb.h"
 #include "keychain.h"
 
@@ -164,7 +163,6 @@ int main(int argc, char **argv, char **envp)
 
 	/* mgmtd owns the lists, the access-class of the vty reads them */
 	access_list_init_new(true);
-	prefix_list_init();
 
 	static_debug_init();
 	static_publish_init();

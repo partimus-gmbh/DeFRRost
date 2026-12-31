@@ -12,7 +12,6 @@
 #include "frrevent.h"
 #include "linklist.h"
 #include "vty.h"
-#include "plist.h"
 #include "hash.h"
 #include "jhash.h"
 #include "wheel.h"
@@ -42,6 +41,7 @@
 #include "pim_vxlan.h"
 #include "pim_state_refresh.h"
 #include "pim_dm.h"
+#include "pim_util.h"
 
 static void join_timer_stop(struct pim_upstream *up);
 static void prune_timer_stop(struct pim_upstream *up);
@@ -778,7 +778,8 @@ static void pim_upstream_transition_dm_to_sm(struct pim_instance *pim, struct pi
 	struct interface *ifp = NULL;
 	struct pim_interface *pim_ifp = NULL;
 
-	if (!PIM_UPSTREAM_DM_TEST_INTERFACE(up->flags) || !RP(pim, up->sg.grp))
+	/* RP() is never NULL for a group: without one it has the address 0 */
+	if (!PIM_UPSTREAM_DM_TEST_INTERFACE(up->flags) || pim_is_grp_dm(pim, up->sg.grp))
 		return;
 
 	if (PIM_DEBUG_PIM_EVENTS)
@@ -2539,7 +2540,7 @@ static void pim_upstream_sg_running(void *arg)
 	pim_upstream_sg_running_proc(up);
 }
 
-void pim_upstream_add_lhr_star_pimreg(struct pim_instance *pim)
+void pim_upstream_spt_reevaluate(struct pim_instance *pim)
 {
 	struct pim_upstream *up;
 
@@ -2550,63 +2551,12 @@ void pim_upstream_add_lhr_star_pimreg(struct pim_instance *pim)
 		if (!PIM_UPSTREAM_FLAG_TEST_CAN_BE_LHR(up->flags))
 			continue;
 
-		pim_channel_add_oif(up->channel_oil, pim->regiface,
-				    PIM_OIF_FLAG_PROTO_GM, __func__);
-	}
-}
-
-void pim_upstream_spt_prefix_list_update(struct pim_instance *pim,
-					 struct prefix_list *pl)
-{
-	const char *pname = prefix_list_name(pl);
-
-	if (pim->spt.plist && strcmp(pim->spt.plist, pname) == 0) {
-		pim_upstream_remove_lhr_star_pimreg(pim, pname);
-	}
-}
-
-/*
- * nlist -> The new prefix list
- *
- * Per Group Application of pimreg to the OIL
- * If the prefix list tells us DENY then
- * we need to Switchover to SPT immediate
- * so add the pimreg.
- * If the prefix list tells us to ACCEPT than
- * we need to Never do the SPT so remove
- * the interface
- *
- */
-void pim_upstream_remove_lhr_star_pimreg(struct pim_instance *pim,
-					 const char *nlist)
-{
-	struct pim_upstream *up;
-	struct prefix_list *np;
-	struct prefix g;
-	enum prefix_list_type apply_new;
-
-	np = prefix_list_lookup(PIM_AFI, nlist);
-
-	frr_each (rb_pim_upstream, &pim->upstream_head, up) {
-		if (!pim_addr_is_any(up->sg.src))
-			continue;
-
-		if (!PIM_UPSTREAM_FLAG_TEST_CAN_BE_LHR(up->flags))
-			continue;
-
-		if (!nlist) {
-			pim_channel_del_oif(up->channel_oil, pim->regiface,
-					    PIM_OIF_FLAG_PROTO_GM, __func__);
-			continue;
-		}
-		pim_addr_to_prefix(&g, up->sg.grp);
-		apply_new = prefix_list_apply_ext(np, NULL, &g, true);
-		if (apply_new == PREFIX_DENY)
-			pim_channel_add_oif(up->channel_oil, pim->regiface,
-					    PIM_OIF_FLAG_PROTO_GM, __func__);
+		if (pim_is_spt_immediate(pim, up->sg.grp))
+			pim_channel_add_oif(up->channel_oil, pim->regiface, PIM_OIF_FLAG_PROTO_GM,
+					    __func__);
 		else
-			pim_channel_del_oif(up->channel_oil, pim->regiface,
-					    PIM_OIF_FLAG_PROTO_GM, __func__);
+			pim_channel_del_oif(up->channel_oil, pim->regiface, PIM_OIF_FLAG_PROTO_GM,
+					    __func__);
 	}
 }
 

@@ -24,8 +24,12 @@ class TestPolicyFile(frrtest.TestMultiOut):
 for line in (
     "every file has its answer",
     "a cut file is old from the old name on",
+    "the divider is the loader's",
+    "a long line in front counts as one",
+    "a length without a text is no file",
     "a long name is none of them",
     "the message names the file and the place",
+    "a section alone is asked without its divider",
 ):
     TestPolicyFile.okfail(line)
 TestPolicyFile.exit_cleanly()
@@ -37,6 +41,14 @@ def answers(paths):
     return run.stdout.decode().splitlines()
 
 
+# the stored files of today have none
+OLD = """hostname r1
+yang-config json
+{"frr-route-map:lib": {"route-map": [
+  {"name": "A", "entry": [{"sequence": 10, "action": "permit"}]}]}}
+"""
+
+
 def test_every_stored_file(tmp_path):
     """The converter changes the files of the old format and no other. What it
     writes is not of the old format."""
@@ -45,6 +57,9 @@ def test_every_stored_file(tmp_path):
     )
     if not files:
         pytest.skip("the files of the topotests are not there")
+    assert len(files) > 200
+    (tmp_path / "old.conf").write_text(OLD)
+    files.append(str(tmp_path / "old.conf"))
     due, converted = {}, []
     for path in sorted(files):
         with open(path, encoding="utf-8", errors="surrogateescape") as f:
@@ -61,7 +76,7 @@ def test_every_stored_file(tmp_path):
             converted.append(str(tmp_path / ("%d.conf" % len(converted))))
             with open(converted[-1], "w", errors="surrogateescape") as f:
                 f.write(new)
-    assert len(converted) > 200
+    assert due[files[-1]] == "old format" and converted
     paths = list(due)
     wrong = [
         "%s: %s" % (path, said)

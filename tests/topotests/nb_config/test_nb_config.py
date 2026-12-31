@@ -12,7 +12,7 @@ import json
 import os
 
 import pytest
-from lib import policy_model
+from lib.policy_statements import ACCESS_LISTS, access_list, access_lists
 from lib.mgmt_edit import edit_ok
 from lib.topogen import Topogen
 from lib.topotest import json_cmp
@@ -42,10 +42,7 @@ def tgen(request):
 
 def access_list_entry(**rule):
     "The data of access-list test with entry 1 permitting rule."
-    entry = policy_model.entry(1, "permit", **rule)
-    return policy_model.filters(
-        access_lists=[policy_model.access_list("ipv4", "test", entry)]
-    )
+    return access_lists(access_list("ipv4", "test", (1, "permit", rule)))
 
 
 def test_access_list_config_ordering(tgen):
@@ -54,7 +51,7 @@ def test_access_list_config_ordering(tgen):
 
     r1 = tgen.gears["r1"]
 
-    edit_ok(r1, "merge", policy_model.FILTERS, access_list_entry(host="10.0.0.1"))
+    edit_ok(r1, "merge", ACCESS_LISTS, access_list_entry(host="10.0.0.1"))
     output = r1.vtysh_cmd("show ip access-list test json")
     got = json.loads(output)
     expected = json.loads(
@@ -72,8 +69,8 @@ def test_access_list_config_ordering(tgen):
     edit_ok(
         r1,
         "merge",
-        policy_model.FILTERS,
-        access_list_entry(ipv4_prefix="10.0.0.0/8"),
+        ACCESS_LISTS,
+        access_list_entry(**{"ipv4-prefix": "10.0.0.0/8"}),
     )
     output = r1.vtysh_cmd("show ip access-list test json")
     got = json.loads(output)

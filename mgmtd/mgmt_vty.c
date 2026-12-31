@@ -16,7 +16,6 @@
 #include "model_driven.h"
 #include "network.h"
 #include "northbound_cli.h"
-#include "routemap.h"
 
 #include "mgmtd/mgmt.h"
 #include "mgmtd/mgmt_be_adapter.h"

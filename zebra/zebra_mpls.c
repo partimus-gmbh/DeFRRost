@@ -16,7 +16,6 @@
 #include "frrevent.h"
 #include "workqueue.h"
 #include "prefix.h"
-#include "routemap.h"
 #include "stream.h"
 #include "nexthop.h"
 #include "termtable.h"

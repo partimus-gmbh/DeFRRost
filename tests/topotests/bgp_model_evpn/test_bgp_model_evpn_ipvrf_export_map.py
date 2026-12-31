@@ -27,7 +27,16 @@ import sys
 
 import pytest
 from lib import topotest
-from lib import policy_model
+from lib.policy_statements import (
+    ROOT,
+    at_statement,
+    communities,
+    entry,
+    policy,
+    prefix_list,
+    statement,
+    written,
+)
 from lib.mgmt_edit import (
     edits_ok,
     edits_refused,
@@ -46,11 +55,9 @@ from services_lib import BGP, DC, ipvrf_tenant, join, L3VPN_BLOCK, merge_base, w
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
-ROOT = "/frr-services:services"
+SERVICES = "/frr-services:services"
 MODULE = "frr-services:services"
-RMAP = policy_model.ROUTE_MAPS
-FILTER = policy_model.FILTERS
-ROOTS = [ROOT, VRF, RMAP, FILTER]
+ROOTS = [SERVICES, VRF, ROOT]
 LO = {"r1": "10.0.0.1", "r2": "10.0.0.2"}
 RD = "10.0.0.1:4001"
 NET1, NET3 = "10.10.1.0", "10.10.3.0"
@@ -98,47 +105,26 @@ def red(evpn):
     )
 
 
-def deny_map(name, plist, kind="ipv4", sets=None):
-    """The route-map name: entry 10 denies what the prefix-list plist of
-    kind matches, entry 20 permits the rest with the set clauses sets."""
-    condition = policy_model.match("%s-prefix-list" % kind, plist)
-    return policy_model.route_map(
-        name,
-        policy_model.entry(10, "deny", matches=[condition]),
-        policy_model.entry(20, "permit", actions=sets),
+def deny_map(name, plist, action="accept"):
+    """The policy name: entry 10 rejects what the prefix-list plist takes,
+    entry 20 does action to the rest."""
+    return statement(
+        name, entry(10, {"prefix-list": plist}, "reject"), entry(20, {}, action)
     )
 
 
-def prefix_list(name, prefix, kind="ipv4"):
-    entry = policy_model.prefix(5, "permit", prefix)
-    return policy_model.prefix_list(kind, name, entry)
-
-
-LOCAL_PREF_200 = [policy_model.action("set-local-preference", "200")]
-
 COMMUNITY = "65000:7"
-SET_COMMUNITY = [policy_model.action("set-community", COMMUNITY)]
 
-POLICY = policy_model.together(
-    policy_model.filters(
-        prefix_lists=[
-            prefix_list("P1", "10.10.1.0/24"),
-            prefix_list("P3", "10.10.3.0/24"),
-            prefix_list("P6", "2001:db8:3::/64", "ipv6"),
-        ]
-    ),
-    policy_model.route_maps(
-        deny_map("DENY3", "P3"),
-        deny_map("DENY1", "P1"),
-        deny_map("DENY6", "P6", "ipv6"),
-        deny_map("PREF", "P3", sets=LOCAL_PREF_200),
-        deny_map("COMM", "P3", sets=SET_COMMUNITY),
-    ),
+POLICIES = policy(
+    prefix_list("P1", "10.10.1.0/24"),
+    prefix_list("P3", "10.10.3.0/24"),
+    prefix_list("P6", "2001:db8:3::/64"),
+    deny_map("DENY3", "P3"),
+    deny_map("DENY1", "P1"),
+    deny_map("DENY6", "P6"),
+    deny_map("PREF", "P3", {"local-preference": {"set": 200}}),
+    deny_map("COMM", "P3", {"community": {"set": communities(COMMUNITY)}}),
 )
-
-
-def map_xpath(name):
-    return policy_model.at_route_map(name)
 
 
 def add_l3vni(router, vni, vrf):
@@ -307,7 +293,7 @@ def test_base_instance_policy_and_session(tgen):
     r1 = tgen.gears["r1"]
     expect(lambda: check_backend(r1), "bgpd is no backend")
     merge_base(r1, BASE)
-    native_edit_ok(r1, "merge", "/", POLICY)
+    native_edit_ok(r1, "merge", "/", POLICIES)
     expect(lambda: check_session(tgen), "no session")
 
 
@@ -322,7 +308,7 @@ def test_no_map(tgen):
 def test_map_denies_a_prefix(tgen):
     "A map that denies 10.10.3.0/24: the route goes, the others stay."
     r1 = tgen.gears["r1"]
-    put(r1, red(family(v4={"export-route-map": "DENY3"}, v6={})))
+    put(r1, red(family(v4={"export-policy": ["DENY3"]}, v6={})))
     expect(nets_at_r2(tgen, [NET1, NET6_1, NET6_3]), "DENY3")
     expect(state_has(r1, "advertise ipv4 unicast route-map DENY3"), "map in bgpd")
 
@@ -330,7 +316,7 @@ def test_map_denies_a_prefix(tgen):
 def test_map_changed(tgen):
     "Another map in its place: the routes follow the new map."
     r1 = tgen.gears["r1"]
-    put(r1, red(family(v4={"export-route-map": "DENY1"}, v6={})))
+    put(r1, red(family(v4={"export-policy": ["DENY1"]}, v6={})))
     expect(nets_at_r2(tgen, [NET3, NET6_1, NET6_3]), "DENY1")
     expect(state_has(r1, "advertise ipv4 unicast route-map DENY1"), "new map in bgpd")
 
@@ -339,33 +325,19 @@ def test_map_edits(tgen):
     """An edit of the bound map's prefix-list and of its entry reaches the
     advertised routes."""
     r1 = tgen.gears["r1"]
-    native_edit_ok(
-        r1,
-        "merge",
-        "/",
-        policy_model.filters(prefix_lists=[prefix_list("P1", "10.10.3.0/24")]),
-    )
+    native_edit_ok(r1, *written(prefix_list("P1", "10.10.3.0/24")))
     expect(nets_at_r2(tgen, [NET1, NET6_1, NET6_3]), "P1 edited to 10.10.3.0/24")
     native_edit_ok(
         r1,
         "merge",
         "/",
-        policy_model.route_maps(
-            policy_model.route_map("DENY1", policy_model.entry(10, "permit"))
-        ),
+        policy(statement("DENY1", entry(10, {}))),
     )
     expect(nets_at_r2(tgen, ALL), "DENY1 entry 10 permits")
     native_edit_ok(
-        r1,
-        "merge",
-        "/",
-        policy_model.together(
-            policy_model.filters(prefix_lists=[prefix_list("P1", "10.10.1.0/24")]),
-            policy_model.route_maps(
-                policy_model.route_map("DENY1", policy_model.entry(10, "deny"))
-            ),
-        ),
+        r1, "merge", "/", policy(statement("DENY1", entry(10, {}, "reject")))
     )
+    native_edit_ok(r1, *written(prefix_list("P1", "10.10.1.0/24")))
     expect(nets_at_r2(tgen, [NET3, NET6_1, NET6_3]), "DENY1 back")
 
 
@@ -380,7 +352,7 @@ def test_map_removed(tgen):
 def test_set_clause(tgen):
     "The map's set clause shapes the IP prefix route: local preference 200."
     r1 = tgen.gears["r1"]
-    put(r1, red(family(v4={"export-route-map": "PREF"}, v6={})))
+    put(r1, red(family(v4={"export-policy": ["PREF"]}, v6={})))
     expect(nets_at_r2(tgen, [NET1, NET6_1, NET6_3]), "PREF")
     expect(local_pref_at_r2(tgen, NET1, 200), "set local-preference")
     expect(local_pref_at_r2(tgen, NET6_1, 200, False), "the other family has no map")
@@ -391,14 +363,13 @@ def test_set_clause_kept_across_exports(tgen):
     route carries it, and the exports again with the same result (an
     entry added to the bound map and removed) keep it."""
     r1 = tgen.gears["r1"]
-    put(r1, red(family(v4={"export-route-map": "COMM"}, v6={})))
+    put(r1, red(family(v4={"export-policy": ["COMM"]}, v6={})))
     expect(nets_at_r2(tgen, [NET1, NET6_1, NET6_3]), "COMM")
     expect(community_at_r2(tgen, NET1, COMMUNITY), "set community")
-    entry = policy_model.route_map("COMM", policy_model.entry(30, "permit"))
-    native_edit_ok(r1, "merge", "/", policy_model.route_maps(entry))
+    native_edit_ok(r1, "merge", "/", policy(statement("COMM", entry(30, {}))))
     expect(nets_at_r2(tgen, [NET1, NET6_1, NET6_3]), "COMM with entry 30")
     expect(community_at_r2(tgen, NET1, COMMUNITY), "community with entry 30")
-    native_edit_ok(r1, "remove", policy_model.at_route_map("COMM", 30))
+    native_edit_ok(r1, "remove", at_statement("COMM", 30))
     expect(nets_at_r2(tgen, [NET1, NET6_1, NET6_3]), "COMM without entry 30")
     expect(community_at_r2(tgen, NET1, COMMUNITY), "community without entry 30")
 
@@ -408,33 +379,29 @@ def test_both_families(tgen):
     r1 = tgen.gears["r1"]
     put(
         r1,
-        red(family(v4={"export-route-map": "DENY3"}, v6={"export-route-map": "DENY6"})),
+        red(family(v4={"export-policy": ["DENY3"]}, v6={"export-policy": ["DENY6"]})),
     )
     expect(nets_at_r2(tgen, [NET1, NET6_1]), "DENY3 and DENY6")
     expect(state_has(r1, "advertise ipv6 unicast route-map DENY6"), "ipv6 map in bgpd")
-    put(r1, red(family(v4={"export-route-map": "DENY3"}, v6={})))
+    put(r1, red(family(v4={"export-policy": ["DENY3"]}, v6={})))
     expect(nets_at_r2(tgen, [NET1, NET6_1, NET6_3]), "ipv6 map removed")
 
 
 def test_gateway_ip(tgen):
     "gateway-ip with the map, the map with gateway-ip removed, and back."
     r1 = tgen.gears["r1"]
-    put(
-        r1, red(family(v4={"export-route-map": "DENY3", "gateway-ip": "enable"}, v6={}))
-    )
+    put(r1, red(family(v4={"export-policy": ["DENY3"], "gateway-ip": "enable"}, v6={})))
     expect(
         state_has(r1, "advertise ipv4 unicast gateway-ip route-map DENY3"),
         "gateway-ip with the map",
     )
     expect(nets_at_r2(tgen, [NET1, NET6_1, NET6_3]), "gateway-ip with DENY3")
-    put(
-        r1, red(family(v4={"export-route-map": "DENY1", "gateway-ip": "enable"}, v6={}))
-    )
+    put(r1, red(family(v4={"export-policy": ["DENY1"], "gateway-ip": "enable"}, v6={})))
     expect(nets_at_r2(tgen, [NET3, NET6_1, NET6_3]), "gateway-ip with DENY1")
     put(r1, red(family(v4={"gateway-ip": "enable"}, v6={})))
     expect(state_has(r1, "advertise ipv4 unicast gateway-ip"), "gateway-ip, no map")
     expect(nets_at_r2(tgen, ALL), "gateway-ip without a map")
-    put(r1, red(family(v4={"export-route-map": "DENY3"}, v6={})))
+    put(r1, red(family(v4={"export-policy": ["DENY3"]}, v6={})))
     expect(
         state_has(r1, "advertise ipv4 unicast route-map DENY3"), "map, no gateway-ip"
     )
@@ -447,7 +414,7 @@ def test_advertise_off_with_the_map(tgen):
     put(r1, red(family(v6={})))
     expect(nets_at_r2(tgen, [NET6_1, NET6_3]), "ipv4 off")
     expect(state_has(r1, "advertise ipv4 unicast route-map DENY3", False), "map stays")
-    put(r1, red(family(v4={"export-route-map": "DENY3"}, v6={})))
+    put(r1, red(family(v4={"export-policy": ["DENY3"]}, v6={})))
     expect(nets_at_r2(tgen, [NET1, NET6_1, NET6_3]), "ipv4 on with DENY3")
 
 
@@ -456,7 +423,7 @@ def test_missing_map_refused(tgen):
     r1 = tgen.gears["r1"]
     edits_refused(
         r1,
-        with_base(red(family(v4={"export-route-map": "NONE"}, v6={})), BASE),
+        with_base(red(family(v4={"export-policy": ["NONE"]}, v6={})), BASE),
         "NONE",
         ROOTS,
         nets_at_r2(tgen, [NET1, NET6_1, NET6_3]),
@@ -469,7 +436,7 @@ def test_bound_map_delete_refused(tgen):
     native_edit_refused(
         r1,
         "remove",
-        map_xpath("DENY3"),
+        at_statement("DENY3"),
         None,
         "DENY3",
         ROOTS,
@@ -482,11 +449,11 @@ def test_map_without_advertise_refused(tgen):
     r1 = tgen.gears["r1"]
     tree = red(family(v6={}))
     ipvrf = tree[VRF_LIST][0][L3VPN_BLOCK]["domain"][0]["evpn"]
-    ipvrf["ip-prefix-routes"]["ipv4"] = {"export-route-map": "DENY3"}
+    ipvrf["ip-prefix-routes"]["ipv4"] = {"export-policy": ["DENY3"]}
     edits_refused(
         r1,
         with_base(tree, BASE),
-        "the map has no IP prefix route to judge",
+        "the policy has no IP prefix route to judge",
         ROOTS,
         nets_at_r2(tgen, [NET1, NET6_1, NET6_3]),
     )

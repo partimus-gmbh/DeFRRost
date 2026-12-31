@@ -31,7 +31,7 @@
 #include "zebra/interface.h"
 #include "zebra/zebra_mpls.h"
 #include "zebra/zebra_vxlan.h"
-#include "zebra/zebra_routemap.h"
+#include "zebra/zebra_policy_bind.h"
 #include "zebra/zebra_vrf_clippy.c"
 #include "zebra/table_manager.h"
 #include "zebra/redistribute.h"
@@ -488,7 +488,7 @@ static int zebra_vrf_delete(struct vrf *vrf)
 		otable = otable_pop(&zvrf->other_tables);
 	}
 
-	zebra_routemap_vrf_delete(zvrf);
+	zebra_policy_bind_vrf_delete(zvrf);
 
 	list_delete_all_node(zvrf->rid_all_sorted_list);
 	list_delete_all_node(zvrf->rid_lo_sorted_list);

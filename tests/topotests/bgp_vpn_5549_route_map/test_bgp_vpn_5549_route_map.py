@@ -261,7 +261,7 @@ def test_show_interface_rtadv_params_found_reapply():
                                 "address-family": {
                                     "ipv4-vpn": {
                                         "admin-state": "enable",
-                                        "export-route-map": "pe2",
+                                        "export-policy": ["pe2"],
                                     }
                                 },
                             }

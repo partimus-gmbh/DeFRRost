@@ -75,8 +75,7 @@ static void test_large_community_not_truncated(void)
 
 /*
  * Whether name is the text the attribute of one community or one large
- * community spells it with: what `match alias` compares an alias name with
- * where that value has no alias (route_match_alias()).
+ * community spells it with: what a show prints for a value without an alias.
  */
 static bool spelled_by_one_community(const char *name)
 {

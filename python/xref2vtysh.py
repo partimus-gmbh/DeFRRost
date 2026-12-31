@@ -46,7 +46,6 @@ daemon_flags = {
     "lib/log_vty.c": "VTYSH_ALL",
     "lib/nexthop_group.c": "VTYSH_NH_GROUP",
     "lib/resolver.c": "VTYSH_BGPD",
-    "lib/routemap.c": "VTYSH_RMAP_SHOW",
     "lib/spf_backoff.c": "VTYSH_ISISD|VTYSH_FABRICD",
     "lib/event.c": "VTYSH_ALL",
     "lib/vrf.c": "VTYSH_VRF",
@@ -235,7 +234,9 @@ class CommandEntry:
             return {daemon_flags[defun_file]}
 
         v6_cmd = "ipv6" in self.name
-        if defun_file == "lib/plist.c":
+        if defun_file == "lib/policy_vty.c":
+            if not self.name.startswith(("show_ip", "clear_ip")):
+                return {"VTYSH_RMAP_SHOW"}
             if v6_cmd:
                 return {
                     "VTYSH_OSPF6D|VTYSH_BGPD|VTYSH_ZEBRA|VTYSH_PIM6D|VTYSH_ISISD|VTYSH_FABRICD"

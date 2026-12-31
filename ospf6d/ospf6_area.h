@@ -9,6 +9,8 @@
 #include "ospf6_top.h"
 #include "lib/json.h"
 
+struct policy_config;
+
 struct ospf6_area {
 	/* Reference to Top data structure */
 	struct ospf6 *ospf6;
@@ -73,8 +75,8 @@ struct ospf6_area {
 	/* Area acceptance list */
 	struct access_list *import_list;
 	/* Type 3 LSA Area prefix-list */
-	struct prefix_list *plist_in;
-	struct prefix_list *plist_out;
+	struct policy_config *prefixes_in;
+	struct policy_config *prefixes_out;
 
 	/* Time stamps. */
 	struct timeval ts_spf; /* SPF calculation time stamp. */
@@ -137,7 +139,13 @@ extern void ospf6_area_disable(struct ospf6_area *oa);
 extern void ospf6_area_show(struct vty *vty, struct ospf6_area *oa,
 			    json_object *json_areas, bool use_json);
 
-extern void ospf6_plist_update(struct prefix_list *plist);
+/* The part of the release step (ospf6d.c) for the prefix lists of areas and their interfaces. */
+extern void ospf6_area_policy_step(struct ospf6 *ospf6);
+/*
+ * The set that an area, or an interface of one for its own addresses, filters
+ * with takes the prefix. No filter (NULL) takes every one.
+ */
+extern bool ospf6_area_prefixes_permit(struct policy_config *prefixes, const struct prefix *prefix);
 extern void ospf6_filter_update(struct access_list *access);
 extern void ospf6_area_config_write(struct vty *vty, struct ospf6 *ospf6);
 extern void ospf6_area_init(void);

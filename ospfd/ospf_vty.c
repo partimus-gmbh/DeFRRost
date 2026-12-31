@@ -15,7 +15,8 @@
 #include "table.h"
 #include "vty.h"
 #include "command.h"
-#include "plist.h"
+#include "policy_chain.h"
+#include "policy_config.h"
 #include "log.h"
 #include "zclient.h"
 #include <lib/json.h>
@@ -35,6 +36,7 @@
 #include "ospfd/ospf_abr.h"
 #include "ospfd/ospf_spf.h"
 #include "ospfd/ospf_route.h"
+#include "ospfd/ospf_policy_bind.h"
 #include "ospfd/ospf_zebra.h"
 #include "ospfd/ospf_vty.h"
 #include "ospfd/ospf_dump.h"
@@ -2170,7 +2172,7 @@ DEFUN (ospf_area_filter_list,
 
 	area = ospf_area_get(ospf, area_id);
 	ospf_area_display_format_set(ospf, area, format);
-	prefix_list_bind(in ? &area->plist_in : &area->plist_out, AFI_IP, argv[idx_word]->arg);
+	ospf_prefixes_bind(in ? &area->prefixes_in : &area->prefixes_out, argv[idx_word]->arg);
 	ospf_schedule_abr_task(ospf);
 
 	return CMD_SUCCESS;
@@ -2193,7 +2195,7 @@ DEFUN (no_ospf_area_filter_list,
 	int idx_ipv4_number = 2;
 	int idx_word = 5;
 	int idx_in_out = 6;
-	struct prefix_list **held;
+	struct policy_config **held;
 	struct ospf_area *area;
 	struct in_addr area_id;
 	int format;
@@ -2203,11 +2205,12 @@ DEFUN (no_ospf_area_filter_list,
 	if ((area = ospf_area_lookup_by_area_id(ospf, area_id)) == NULL)
 		return CMD_SUCCESS;
 
-	held = strncmp(argv[idx_in_out]->arg, "in", 2) == 0 ? &area->plist_in : &area->plist_out;
-	if (*held && strcmp(prefix_list_name(*held), argv[idx_word]->arg) != 0)
+	held = strncmp(argv[idx_in_out]->arg, "in", 2) == 0 ? &area->prefixes_in
+							    : &area->prefixes_out;
+	if (*held && !strmatch((*held)->obj.name, argv[idx_word]->arg))
 		return CMD_SUCCESS;
 
-	prefix_list_bind(held, AFI_IP, NULL);
+	ospf_prefixes_bind(held, NULL);
 	ospf_area_check_free(ospf, area_id);
 	ospf_schedule_abr_task(ospf);
 
@@ -4614,7 +4617,7 @@ static void show_ip_ospf_interface_sub(struct vty *vty, struct ospf *ospf,
 		}
 
 		if (OSPF_IF_PARAM(oi, nbr_filter)) {
-			const char *filter = prefix_list_name(OSPF_IF_PARAM(oi, nbr_filter));
+			const char *filter = OSPF_IF_PARAM(oi, nbr_filter)->obj.name;
 
 			if (use_json)
 				json_object_string_add(json_interface_sub, "nbrFilterPrefixList",
@@ -9925,6 +9928,19 @@ DEFUN (no_ip_ospf_passive,
 	return CMD_SUCCESS;
 }
 
+/* A line does not name a policy that its place can not apply, as no commit brings one. */
+static bool vty_policy_taken(struct vty *vty, const struct ospf *ospf, int type,
+			     unsigned short instance, const char *name)
+{
+	char errmsg[BUFSIZ];
+
+	if (!name || ospf_policy_binding_check(running_config->dnode, ospf, type, instance, name,
+					       errmsg, sizeof(errmsg)))
+		return true;
+	vty_out(vty, "%% %s\n", errmsg);
+	return false;
+}
+
 DEFUN (ospf_redistribute_source,
        ospf_redistribute_source_cmd,
        "redistribute " FRR_REDIST_STR_OSPFD " [{metric (0-16777214)|metric-type (1-2)|route-map RMAP_NAME}]",
@@ -9934,14 +9950,15 @@ DEFUN (ospf_redistribute_source,
        "OSPF default metric\n"
        "OSPF exterior metric type for redistributed routes\n"
        "Set OSPF External Type 1/2 metrics\n"
-       "Route map reference\n"
-       "Pointer to route-map entries\n")
+       "The policy that the routes pass\n"
+       "Name of a policy of /policy\n")
 {
 	VTY_DECLVAR_INSTANCE_CONTEXT(ospf, ospf);
 	int idx_protocol = 1;
 	uint8_t source;
 	int type = -1;
 	int metric = -1;
+	const char *name;
 	struct ospf_redist *red;
 	int idx = 0;
 	bool update = false;
@@ -9963,6 +9980,10 @@ DEFUN (ospf_redistribute_source,
 			return CMD_WARNING_CONFIG_FAILED;
 	}
 	idx = 1;
+	/* Get the policy */
+	name = argv_find(argv, argc, "route-map", &idx) ? argv[idx + 1]->arg : NULL;
+	if (!vty_policy_taken(vty, ospf, source, 0, name))
+		return CMD_WARNING_CONFIG_FAILED;
 
 	red = ospf_redist_lookup(ospf, source, 0);
 	if (!red)
@@ -9970,9 +9991,7 @@ DEFUN (ospf_redistribute_source,
 	else
 		update = true;
 
-	/* Get route-map */
-	route_map_bind(&red->route_map,
-		       argv_find(argv, argc, "route-map", &idx) ? argv[idx + 1]->arg : NULL);
+	ospf_policy_bind(&red->policy, name);
 
 	if (update)
 		return ospf_redistribute_update(ospf, red, source, 0, type,
@@ -9992,8 +10011,8 @@ DEFUN (no_ospf_redistribute_source,
        "OSPF default metric\n"
        "OSPF exterior metric type for redistributed routes\n"
        "Set OSPF External Type 1/2 metrics\n"
-       "Route map reference\n"
-       "Pointer to route-map entries\n")
+       "The policy that the routes pass\n"
+       "Name of a policy of /policy\n")
 {
 	VTY_DECLVAR_INSTANCE_CONTEXT(ospf, ospf);
 	int idx_protocol = 2;
@@ -10025,8 +10044,8 @@ DEFUN (ospf_redistribute_instance_source,
        "OSPF default metric\n"
        "OSPF exterior metric type for redistributed routes\n"
        "Set OSPF External Type 1/2 metrics\n"
-       "Route map reference\n"
-       "Pointer to route-map entries\n")
+       "The policy that the routes pass\n"
+       "Name of a policy of /policy\n")
 {
 	VTY_DECLVAR_INSTANCE_CONTEXT(ospf, ospf);
 	int idx_ospf_table = 1;
@@ -10036,6 +10055,7 @@ DEFUN (ospf_redistribute_instance_source,
 	int type = -1;
 	int metric = -1;
 	unsigned short instance;
+	const char *name;
 	struct ospf_redist *red;
 	bool update = false;
 
@@ -10070,15 +10090,18 @@ DEFUN (ospf_redistribute_instance_source,
 		if (!str2metric_type(argv[idx + 1]->arg, &type))
 			return CMD_WARNING_CONFIG_FAILED;
 
+	idx = 3;
+	name = argv_find(argv, argc, "route-map", &idx) ? argv[idx + 1]->arg : NULL;
+	if (!vty_policy_taken(vty, ospf, source, instance, name))
+		return CMD_WARNING_CONFIG_FAILED;
+
 	red = ospf_redist_lookup(ospf, source, instance);
 	if (!red)
 		red = ospf_redist_add(ospf, source, instance);
 	else
 		update = true;
 
-	idx = 3;
-	route_map_bind(&red->route_map,
-		       argv_find(argv, argc, "route-map", &idx) ? argv[idx + 1]->arg : NULL);
+	ospf_policy_bind(&red->policy, name);
 
 	if (update)
 		return ospf_redistribute_update(ospf, red, source, instance,
@@ -10101,8 +10124,8 @@ DEFUN (no_ospf_redistribute_instance_source,
        "OSPF default metric\n"
        "OSPF exterior metric type for redistributed routes\n"
        "Set OSPF External Type 1/2 metrics\n"
-       "Route map reference\n"
-       "Pointer to route-map entries\n")
+       "The policy that the routes pass\n"
+       "Name of a policy of /policy\n")
 {
 	VTY_DECLVAR_INSTANCE_CONTEXT(ospf, ospf);
 	int idx_ospf_table = 2;
@@ -10190,8 +10213,8 @@ DEFUN (ospf_default_information_originate,
        "OSPF metric\n"
        "OSPF metric type for default routes\n"
        "Set OSPF External Type 1/2 metrics\n"
-       "Route map reference\n"
-       "Pointer to route-map entries\n")
+       "The policy that the routes pass\n"
+       "Name of a policy of /policy\n")
 {
 	VTY_DECLVAR_INSTANCE_CONTEXT(ospf, ospf);
 	int default_originate = DEFAULT_ORIGINATE_ZEBRA;
@@ -10200,10 +10223,7 @@ DEFUN (ospf_default_information_originate,
 	struct ospf_redist *red;
 	int idx = 0;
 	int cur_originate = ospf->default_originate;
-	bool sameRtmap = false;
-	char *rtmap = NULL;
-
-	red = ospf_redist_add(ospf, DEFAULT_ROUTE, 0);
+	const char *name;
 
 	/* Check whether "always" was specified */
 	if (argv_find(argv, argc, "always", &idx))
@@ -10221,29 +10241,24 @@ DEFUN (ospf_default_information_originate,
 			return CMD_WARNING_CONFIG_FAILED;
 	}
 	idx = 1;
-	/* Get route-map */
-	if (argv_find(argv, argc, "route-map", &idx))
-		rtmap = argv[idx + 1]->arg;
+	/* Get the policy */
+	name = argv_find(argv, argc, "route-map", &idx) ? argv[idx + 1]->arg : NULL;
+	if (!vty_policy_taken(vty, ospf, DEFAULT_ROUTE, 0, name))
+		return CMD_WARNING_CONFIG_FAILED;
 
-	/* To check if user is providing same route map */
-	if ((!rtmap && !ROUTEMAP_NAME(red)) ||
-	    (rtmap && ROUTEMAP_NAME(red) &&
-	     (strcmp(rtmap, ROUTEMAP_NAME(red)) == 0)))
-		sameRtmap = true;
+	red = ospf_redist_add(ospf, DEFAULT_ROUTE, 0);
 
 	/* Don't allow if the same lsa is already originated. */
-	if ((sameRtmap)
-	    && (red->dmetric.type == type)
-	    && (red->dmetric.value == metric)
-	    && (cur_originate == default_originate))
+	if ((name && red->policy ? strmatch(name, red->policy->text) : !name && !red->policy) &&
+	    (red->dmetric.type == type) && (red->dmetric.value == metric) &&
+	    (cur_originate == default_originate))
 		return CMD_SUCCESS;
 
 	/* Updating Metric details */
 	red->dmetric.type = type;
 	red->dmetric.value = metric;
 
-	/* updating route map details */
-	route_map_bind(&red->route_map, rtmap);
+	ospf_policy_bind(&red->policy, name);
 
 	return ospf_redistribute_default_set(ospf, default_originate);
 }
@@ -10259,8 +10274,8 @@ DEFUN (no_ospf_default_information_originate,
        "OSPF metric\n"
        "OSPF metric type for default routes\n"
        "Set OSPF External Type 1/2 metrics\n"
-       "Route map reference\n"
-       "Pointer to route-map entries\n")
+       "The policy that the routes pass\n"
+       "Name of a policy of /policy\n")
 {
 	VTY_DECLVAR_INSTANCE_CONTEXT(ospf, ospf);
 	struct ospf_redist *red;
@@ -10676,7 +10691,7 @@ DEFPY(ip_ospf_neighbor_filter, ip_ospf_neighbor_filter_addr_cmd,
 		ospf_if_update_params(ifp, ip_addr);
 	}
 
-	prefix_list_bind(&params->nbr_filter, AFI_IP, no ? NULL : prefix_list);
+	ospf_prefixes_bind(&params->nbr_filter, no ? NULL : prefix_list);
 	if (no)
 		UNSET_IF_PARAM(params, nbr_filter);
 	else
@@ -13239,7 +13254,7 @@ static int config_write_interface_one(struct vty *vty, struct vrf *vrf)
 			/* neighbor-filter print. */
 			if (OSPF_IF_PARAM_CONFIGURED(params, nbr_filter)) {
 				vty_out(vty, " ip ospf neighbor-filter %s",
-					prefix_list_name(params->nbr_filter));
+					params->nbr_filter->obj.name);
 				if (params != IF_DEF_PARAMS(ifp) && rn)
 					vty_out(vty, " %pI4", &rn->p.u.prefix4);
 				vty_out(vty, "\n");
@@ -13442,13 +13457,13 @@ static int config_write_ospf_area(struct vty *vty, struct ospf *ospf)
 		if (area->import_list)
 			vty_out(vty, " area %s import-list %s\n", buf, area->import_list->name);
 
-		if (area->plist_in)
+		if (area->prefixes_in)
 			vty_out(vty, " area %s filter-list prefix %s in\n", buf,
-				prefix_list_name(area->plist_in));
+				area->prefixes_in->obj.name);
 
-		if (area->plist_out)
+		if (area->prefixes_out)
 			vty_out(vty, " area %s filter-list prefix %s out\n", buf,
-				prefix_list_name(area->plist_out));
+				area->prefixes_out->obj.name);
 
 		if (area->fr_info.configured)
 			vty_out(vty, " area %s flood-reduction\n", buf);
@@ -13580,9 +13595,8 @@ static int config_write_ospf_redistribute(struct vty *vty, struct ospf *ospf)
 			if (red->dmetric.type == EXTERNAL_METRIC_TYPE_1)
 				vty_out(vty, " metric-type 1");
 
-			if (ROUTEMAP_NAME(red))
-				vty_out(vty, " route-map %s",
-					ROUTEMAP_NAME(red));
+			if (red->policy)
+				vty_out(vty, " route-map %s", red->policy->text);
 
 			vty_out(vty, "\n");
 		}
@@ -13702,9 +13716,8 @@ static int config_write_ospf_distribute(struct vty *vty, struct ospf *ospf)
 				if (red->dmetric.type == EXTERNAL_METRIC_TYPE_1)
 					vty_out(vty, " metric-type 1");
 
-				if (ROUTEMAP_NAME(red))
-					vty_out(vty, " route-map %s",
-						ROUTEMAP_NAME(red));
+				if (red->policy)
+					vty_out(vty, " route-map %s", red->policy->text);
 			}
 
 			vty_out(vty, "\n");

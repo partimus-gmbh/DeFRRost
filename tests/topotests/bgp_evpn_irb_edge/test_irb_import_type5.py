@@ -129,23 +129,30 @@ def test_vpn_prefix_route_withdrawn_after_it():
 
 def test_policy_sets_a_group_router_mac(import_map):
     """A route that comes with a group router MAC is treated as withdrawn.
-    One that gets it from the inbound policy is no route of the tenant
-    either."""
-    import_map("prefix", ("extcommunity-evpn-rmac", MULTICAST))
+    An inbound policy that would give one to a route is refused, and the
+    routes stay as they are."""
     prefixes = new_prefixes()
     offer(prefix_route(prefix) for prefix in prefixes)
     for prefix in prefixes:
-        soon(check_tenant, prefix, False)
+        expect(check_tenant, prefix, True)
+    refused = "The router MAC is a unicast address."
+    import_map("ip-prefix", {"evpn": {"router-mac": MULTICAST}}, refused)
+    for prefix in prefixes:
+        soon(check_tenant, prefix, True)
 
 
 @pytest.mark.parametrize("family", [4, 6], ids=["ipv4", "ipv6"])
 def test_policy_sets_a_gateway_of_zero(import_map, family):
-    "A gateway IP of zero is none, and nothing resolves it: no route."
+    "A gateway IP of zero is none: a policy that would set it is refused."
     v6 = family == 6
-    import_map("prefix", ("evpn-gateway-ip-ipv%d" % family, "::" if v6 else "0.0.0.0"))
     prefix = new_prefixes()[v6]
     offer([prefix_route(prefix)])
-    soon(check_tenant, prefix, False)
+    expect(check_tenant, prefix, True)
+    refused = "A gateway IP is a unicast address that is not link-local."
+    import_map(
+        "ip-prefix", {"evpn": {"gateway-ip": "::" if v6 else "0.0.0.0"}}, refused
+    )
+    soon(check_tenant, prefix, True)
 
 
 def test_group_router_mac_is_withdrawn():

@@ -47,7 +47,7 @@ CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(CWD)
 
 # pylint: disable=C0413
-from lib import policy_model
+from lib.policy_statements import entry, statement
 from identity_lib import (
     R1_6,
     R2_6,
@@ -69,7 +69,7 @@ from neighbor_lib import (
     loads_ok,
     neighbor,
     peer,
-    policy,
+    policies,
     remove,
     session,
     stays_up,
@@ -155,12 +155,11 @@ def test_both_sessions_come_up(tgen):
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
-    aigp = [policy_model.action("aigp-metric", "10")]
-    policy(
+    policies(
         r2,
         [
-            policy_model.route_map(
-                "AIGP", policy_model.entry(10, "permit", actions=aigp)
+            statement(
+                "AIGP", entry(10, {}, {"aigp-metric": {"set": "10"}}), default="reject"
             )
         ],
     )
@@ -175,7 +174,7 @@ def test_both_sessions_come_up(tgen):
             ],
             "address-family": {
                 "ipv4-unicast": {
-                    "network": [{"prefix": "10.2.0.0/24", "route-map": "AIGP"}]
+                    "network": [{"prefix": "10.2.0.0/24", "policy": ["AIGP"]}]
                 }
             },
         },

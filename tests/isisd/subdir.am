@@ -146,45 +146,44 @@ nodist_tests_isisd_test_isis_tilfa_max_metric_SOURCES = yang/frr-isisd.yang.c
 EXTRA_DIST += tests/isisd/test_isis_tilfa_max_metric.py
 
 if ISISD
-check_PROGRAMS += tests/isisd/test_isis_routemap_clauses
+check_PROGRAMS += tests/isisd/test_isis_policy_commit
 endif
-tests_isisd_test_isis_routemap_clauses_CFLAGS = $(TESTS_CFLAGS)
-tests_isisd_test_isis_routemap_clauses_CPPFLAGS = $(TESTS_CPPFLAGS)
-tests_isisd_test_isis_routemap_clauses_LDADD = $(ISISD_TEST_LDADD)
-tests_isisd_test_isis_routemap_clauses_SOURCES = \
-	tests/isisd/test_isis_routemap_clauses.c \
+tests_isisd_test_isis_policy_commit_CFLAGS = $(TESTS_CFLAGS)
+tests_isisd_test_isis_policy_commit_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_isisd_test_isis_policy_commit_LDADD = $(ISISD_TEST_LDADD)
+tests_isisd_test_isis_policy_commit_SOURCES = \
+	tests/isisd/test_isis_policy_commit.c \
 	tests/isisd/test_common.c \
-	tests/lib/routemap_family.h \
-	tests/lib/routemap_takers.h \
 	# end
-EXTRA_DIST += tests/isisd/test_isis_routemap_clauses.py
+nodist_tests_isisd_test_isis_policy_commit_SOURCES = yang/frr-isisd.yang.c
+EXTRA_DIST += tests/isisd/test_isis_policy_commit.py
 
-if ISISD
-check_PROGRAMS += tests/isisd/test_isis_routemap_commit
+# the policies that the lines of fabricd name, and why one of them is refused
+if FABRICD
+check_PROGRAMS += tests/isisd/test_fabricd_policy_bind
 endif
-tests_isisd_test_isis_routemap_commit_CFLAGS = $(TESTS_CFLAGS)
-tests_isisd_test_isis_routemap_commit_CPPFLAGS = $(TESTS_CPPFLAGS)
-tests_isisd_test_isis_routemap_commit_LDADD = $(ISISD_TEST_LDADD)
-tests_isisd_test_isis_routemap_commit_SOURCES = \
-	tests/isisd/test_isis_routemap_commit.c \
+tests_isisd_test_fabricd_policy_bind_CFLAGS = $(TESTS_CFLAGS)
+tests_isisd_test_fabricd_policy_bind_CPPFLAGS = -DFABRICD=1 $(TESTS_CPPFLAGS)
+tests_isisd_test_fabricd_policy_bind_LDADD = isisd/libfabric.a $(ALL_TESTS_LDADD)
+tests_isisd_test_fabricd_policy_bind_SOURCES = \
+	tests/isisd/test_fabricd_policy_bind.c \
 	tests/isisd/test_common.c \
+	tests/ospfd/policy_bind_test.h \
 	# end
-nodist_tests_isisd_test_isis_routemap_commit_SOURCES = yang/frr-isisd.yang.c
-EXTRA_DIST += tests/isisd/test_isis_routemap_commit.py
+EXTRA_DIST += tests/isisd/test_fabricd_policy_bind.py
 
-# what isisd keeps of a route-map it asked about a route
+# what isisd keeps of a policy it asked about a route
 if ISISD
-check_PROGRAMS += tests/isisd/test_isis_routemap_object
+check_PROGRAMS += tests/isisd/test_isis_policy_routes
 endif
-tests_isisd_test_isis_routemap_object_CFLAGS = $(TESTS_CFLAGS)
-tests_isisd_test_isis_routemap_object_CPPFLAGS = $(TESTS_CPPFLAGS)
-tests_isisd_test_isis_routemap_object_LDADD = $(ISISD_TEST_LDADD)
-tests_isisd_test_isis_routemap_object_SOURCES = \
-	tests/isisd/test_isis_routemap_object.c \
+tests_isisd_test_isis_policy_routes_CFLAGS = $(TESTS_CFLAGS)
+tests_isisd_test_isis_policy_routes_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_isisd_test_isis_policy_routes_LDADD = $(ISISD_TEST_LDADD)
+tests_isisd_test_isis_policy_routes_SOURCES = \
+	tests/isisd/test_isis_policy_routes.c \
 	tests/isisd/test_common.c \
-	tests/lib/routemap_object.h \
 	# end
-EXTRA_DIST += tests/isisd/test_isis_routemap_object.py
+EXTRA_DIST += tests/isisd/test_isis_policy_routes.py
 
 # the conditions and actions of isisd for a policy
 if ISISD
@@ -214,17 +213,33 @@ tests_isisd_test_isis_policy_render_SOURCES = \
 nodist_tests_isisd_test_isis_policy_render_SOURCES = yang/frr-policy.yang.c
 EXTRA_DIST += tests/isisd/test_isis_policy_render.py
 
-# the route-maps of the daemon against the policies that the converter makes of them
+# what isisd does once behind a commit that changed policies
 if ISISD
-check_PROGRAMS += tests/isisd/test_isis_policy_old_new
+check_PROGRAMS += tests/isisd/test_isis_policy_step
 endif
-tests_isisd_test_isis_policy_old_new_CFLAGS = $(TESTS_CFLAGS)
-tests_isisd_test_isis_policy_old_new_CPPFLAGS = $(TESTS_CPPFLAGS)
-tests_isisd_test_isis_policy_old_new_LDADD = $(ISISD_TEST_LDADD)
-tests_isisd_test_isis_policy_old_new_SOURCES = \
-	tests/isisd/test_isis_policy_old_new.c \
-	tests/isisd/test_common.c \
-	tests/lib/policy_old_new.h \
+tests_isisd_test_isis_policy_step_CFLAGS = $(TESTS_CFLAGS)
+tests_isisd_test_isis_policy_step_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_isisd_test_isis_policy_step_LDADD = $(ISISD_TEST_LDADD)
+tests_isisd_test_isis_policy_step_LDFLAGS = $(AM_LDFLAGS) \
+	-Wl,--wrap=_lsp_regenerate_schedule \
+	-Wl,--wrap=isis_redist_update \
 	# end
-nodist_tests_isisd_test_isis_policy_old_new_SOURCES = yang/frr-policy.yang.c
-EXTRA_DIST += tests/isisd/test_isis_policy_old_new.py
+tests_isisd_test_isis_policy_step_SOURCES = \
+	tests/isisd/test_isis_policy_step.c \
+	tests/isisd/test_isis_policy_step.h \
+	tests/isisd/test_common.c \
+	# end
+EXTRA_DIST += tests/isisd/test_isis_policy_step.py
+
+# what isisd asks the policies that a place holds
+if ISISD
+check_PROGRAMS += tests/isisd/test_isis_policy_ask
+endif
+tests_isisd_test_isis_policy_ask_CFLAGS = $(TESTS_CFLAGS)
+tests_isisd_test_isis_policy_ask_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_isisd_test_isis_policy_ask_LDADD = $(ISISD_TEST_LDADD)
+tests_isisd_test_isis_policy_ask_SOURCES = \
+	tests/isisd/test_isis_policy_ask.c \
+	tests/isisd/test_common.c \
+	# end
+EXTRA_DIST += tests/isisd/test_isis_policy_ask.py

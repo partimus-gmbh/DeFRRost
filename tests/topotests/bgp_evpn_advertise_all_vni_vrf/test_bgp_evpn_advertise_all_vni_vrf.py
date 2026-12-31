@@ -65,7 +65,7 @@ sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
 from lib import topotest
-from lib import policy_model
+from lib.policy_statements import ROOT, at_statement, entry, policy, statement
 from lib.common_config import (
     create_address_on_interface,
     required_linux_kernel_version,
@@ -1448,14 +1448,22 @@ def test_domain_cases_removed():
 
 
 RT_MAP = "RT5"
-RT_MAP_PATH = policy_model.ROUTE_MAPS
-RT_MAP_TREE = policy_model.route_maps(
-    policy_model.route_map(
+RT_MAP_PATH = ROOT
+RT_MAP_TREE = policy(
+    statement(
         RT_MAP,
-        policy_model.entry(
+        entry(
             10,
-            "permit",
-            actions=[policy_model.action("set-extcommunity-rt", "65000:5")],
+            {},
+            {
+                "extended-community": {
+                    "add": {
+                        "route-target": {
+                            "as2": [{"global-admin": 65000, "local-admin": 5}]
+                        }
+                    }
+                }
+            },
         ),
     )
 )
@@ -1463,7 +1471,7 @@ RT_MAP_TREE = policy_model.route_maps(
 
 def _export_map_path(pe):
     return UNDERLAY_BGP + (
-        "/neighbor[address='{}']/address-family/l2vpn-evpn/export-route-map".format(
+        "/neighbor[address='{}']/address-family/l2vpn-evpn/export-policy".format(
             PE_CONFIG[pe.name]["peer_ip"]
         )
     )
@@ -1534,7 +1542,7 @@ def _send_vpn_route(pe1):
             "neighbor": [
                 {
                     "address": PE_CONFIG["pe1"]["peer_ip"],
-                    "address-family": {"l2vpn-evpn": {"export-route-map": RT_MAP}},
+                    "address-family": {"l2vpn-evpn": {"export-policy": [RT_MAP]}},
                 }
             ]
         }
@@ -1557,7 +1565,7 @@ def _stop_vpn_route(pe1):
             ("delete", _export_map_path(pe1), None),
         ],
     )
-    edit_ok(pe1, "delete", policy_model.at_route_map(RT_MAP))
+    edit_ok(pe1, "delete", at_statement(RT_MAP))
 
 
 def _vpn_route_paths(router):

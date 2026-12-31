@@ -23,14 +23,14 @@ def import_xpath(afi_safi, table):
     return "%s[afi-safi='%s'][table-id='%d']" % (IMPORTS, afi_safi, table)
 
 
-def table_import(node, afi_safi, table, distance=None, route_map=None):
-    """Import kernel table table into afi_safi with distance and route_map
-    (None: unset), one commit that replaces the import as it was."""
+def table_import(node, afi_safi, table, distance=None, policies=None):
+    """Import kernel table table into afi_safi with distance and the names of
+    policies (None: unset), one commit that replaces the import as it was."""
     entry = {"afi-safi": afi_safi, "table-id": table}
     if distance is not None:
         entry["distance"] = distance
-    if route_map is not None:
-        entry["route-map"] = route_map
+    if policies is not None:
+        entry["policy"] = policies
     edits_ok(
         node,
         [
@@ -51,12 +51,12 @@ def table_import_delete(node, afi_safi, table):
 
 def table_imports(node):
     """The kernel table imports in mgmtd's running datastore:
-    {(afi-safi, table): (distance or None, route-map or None)}."""
+    {(afi-safi, table): (distance or None, names of policies or None)}."""
     data = datastore(node, "running", TOP).get("frr-router:router", {})
     return {
         (entry["afi-safi"], int(entry["table-id"])): (
             int(entry["distance"]) if "distance" in entry else None,
-            entry.get("route-map"),
+            entry.get("policy"),
         )
         for entry in data.get("rib", {}).get("kernel-table-import", [])
     }
@@ -65,17 +65,17 @@ def table_imports(node):
 def check_table_imports(node, present=None, absent=None):
     """None when mgmtd holds each import of present and none of absent,
     else what differs. An import of present is (afi-safi, table, distance,
-    route-map), distance and route-map None for unset. An import of absent
+    names of policies), distance and names None for unset. An import of absent
     is (afi-safi, table)."""
     have = table_imports(node)
-    for afi_safi, table, distance, route_map in present or []:
+    for afi_safi, table, distance, policies in present or []:
         got = have.get((afi_safi, table))
-        if got != (distance, route_map):
+        if got != (distance, policies):
             return "import of table %d into %s: %s, not %s" % (
                 table,
                 afi_safi,
                 got,
-                (distance, route_map),
+                (distance, policies),
             )
     for afi_safi, table in absent or []:
         if (afi_safi, table) in have:
@@ -111,11 +111,11 @@ def vrf_router_delete(node, vrf, path):
     edit_ok(node, "delete", vrf_router_xpath(vrf, path))
 
 
-def install_filter(protocol, route_map, family=4):
-    "The router's tree of an install filter: protocol's route-map."
+def install_filter(protocol, policies, family=4):
+    "The router's tree of an install filter: the policies of protocol."
     return {
         "install-filter": {
-            "ipv%d" % family: {"protocol": [{"name": protocol, "route-map": route_map}]}
+            "ipv%d" % family: {"protocol": [{"name": protocol, "policy": policies}]}
         }
     }
 

@@ -21,9 +21,9 @@ extern "C" {
 enum zvs_kind {
 	ZVS_ROUTER_ID,
 	ZVS_RESOLVE_VIA_DEFAULT,
-	/* the route-map of a protocol for tracked nexthops */
+	/* the policies of a protocol for tracked nexthops */
 	ZVS_NHT_FILTER,
-	/* the route-map of a protocol for the routes zebra installs */
+	/* the policies of a protocol for the routes zebra installs */
 	ZVS_INSTALL_FILTER,
 	ZVS_FEC_NEXTHOP_RESOLUTION,
 };

@@ -12,7 +12,6 @@
 #include "frrevent.h"
 #include "prefix.h"
 #include "vty.h"
-#include "plist.h"
 
 #include "pimd.h"
 #include "pim_mroute.h"
@@ -660,26 +659,13 @@ int pim_register_recv(struct interface *ifp, pim_addr dest_addr,
 	if (i_am_rp && (!pim_addr_cmp(dest_addr, rp_addr))) {
 		sentRegisterStop = 0;
 
-		if (pim->register_plist) {
-			struct prefix_list *plist;
-			struct prefix src;
+		if (!pim_is_register_accepted(pim, sg.src)) {
+			pim_register_stop_send(ifp, &sg, dest_addr, src_addr);
+			if (PIM_DEBUG_PIM_PACKETS)
+				zlog_debug("%s: Sending register-stop to %pPA for (%s:%u:%u)%pSG due to prefix-list denial, dropping packet",
+					   __func__, &src_addr, PIM_DEBUG_VRF(ifp->vrf), &sg);
 
-			plist = prefix_list_lookup(PIM_AFI,
-						   pim->register_plist);
-
-			pim_addr_to_prefix(&src, sg.src);
-
-			if (prefix_list_apply_ext(plist, NULL, &src, true) ==
-			    PREFIX_DENY) {
-				pim_register_stop_send(ifp, &sg, dest_addr,
-						       src_addr);
-				if (PIM_DEBUG_PIM_PACKETS)
-					zlog_debug("%s: Sending register-stop to %pPA for (%s:%u:%u)%pSG due to prefix-list denial, dropping packet",
-						   __func__, &src_addr, PIM_DEBUG_VRF(ifp->vrf),
-						   &sg);
-
-				return 0;
-			}
+			return 0;
 		}
 
 		if (*bits & PIM_REGISTER_BORDER_BIT) {

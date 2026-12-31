@@ -137,10 +137,9 @@ def test_host_without_router_mac_beside_one_with(rmac):
 def test_policy_takes_the_router_mac(import_map):
     """The inbound policy removes the communities of the hosts' routes and
     gives them their route targets again: they have no router MAC."""
+    targets = [{"global-admin": 65000, "local-admin": vni} for vni in (L2VNI, L3VNI)]
     import_map(
-        "macip",
-        ("extcommunity-none", True),
-        ("extcommunity-rt", "65000:%d 65000:%d" % (L2VNI, L3VNI)),
+        "mac-ip", {"extended-community": {"set": {"route-target": {"as2": targets}}}}
     )
     hosts = new_hosts()
     offer((host_route(*host) for host in hosts), marker=False)
@@ -149,7 +148,7 @@ def test_policy_takes_the_router_mac(import_map):
 
 def test_policy_sets_the_router_mac(import_map):
     "A route without a router MAC gets one from the inbound policy."
-    import_map("macip", ("extcommunity-evpn-rmac", OTHER_RMAC))
+    import_map("mac-ip", {"evpn": {"router-mac": OTHER_RMAC}})
     hosts = new_hosts()
     offer((host_route(*host, rmac=None) for host in hosts), marker=False)
     check_hosts(hosts, True)

@@ -215,12 +215,6 @@ static void print_record(const struct rtr_pfx_record *record, struct vty *vty, j
 static bool is_synchronized(struct rpki_vrf *rpki_vrf);
 static bool is_running(struct rpki_vrf *rpki_vrf);
 static bool is_stopping(struct rpki_vrf *rpki_vrf);
-static void route_match_free(void *rule);
-static enum route_map_cmd_result_t route_match(void *rule,
-					       const struct prefix *prefix,
-
-					       void *object);
-static void *route_match_compile(const char *arg);
 static void revalidate_bgp_node(struct bgp *bgp, struct bgp_dest *dest, afi_t afi, safi_t safi);
 static struct rpki_vrf *get_rpki_vrf(const char *vrfname);
 #ifdef FOUND_ASPA
@@ -230,25 +224,6 @@ static int rpki_aspa_path_status(struct peer *peer, struct attr *attr, int direc
 static bool rpki_debug_conf, rpki_debug_term;
 
 struct list *rpki_vrf_list;
-
-static const struct route_map_rule_cmd route_match_rpki_cmd = {
-	"rpki", route_match, route_match_compile, route_match_free};
-
-#ifdef FOUND_ASPA
-struct rmap_aspa {
-	enum rtr_aspa_direction direction;
-	enum aspa_states state;
-};
-
-static enum route_map_cmd_result_t route_match_aspa(void *rule, const struct prefix *prefix,
-						    void *object);
-static void *route_match_aspa_compile(const char *arg);
-static void route_match_aspa_free(void *rule);
-
-static const struct route_map_rule_cmd route_match_aspa_cmd = { "aspa", route_match_aspa,
-								route_match_aspa_compile,
-								route_match_aspa_free };
-#endif
 
 static void *malloc_wrapper(size_t size)
 {
@@ -302,43 +277,6 @@ static void ipv6_addr_to_host_byte_order(const uint32_t *src, uint32_t *dest)
 
 	for (i = 0; i < 4; i++)
 		dest[i] = ntohl(src[i]);
-}
-
-static enum route_map_cmd_result_t route_match(void *rule,
-					       const struct prefix *prefix,
-					       void *object)
-{
-	int *rpki_status = rule;
-	struct bgp_path_info *path;
-
-	path = object;
-
-	if (rpki_validate(bgp_path_rpki_bgp(path), path->attr, prefix) == *rpki_status) {
-		return RMAP_MATCH;
-	}
-
-	return RMAP_NOMATCH;
-}
-
-static void *route_match_compile(const char *arg)
-{
-	int *rpki_status;
-
-	rpki_status = XMALLOC(MTYPE_ROUTE_MAP_COMPILED, sizeof(int));
-
-	if (strcmp(arg, "valid") == 0)
-		*rpki_status = RPKI_VALID;
-	else if (strcmp(arg, "invalid") == 0)
-		*rpki_status = RPKI_INVALID;
-	else
-		*rpki_status = RPKI_NOTFOUND;
-
-	return rpki_status;
-}
-
-static void route_match_free(void *rule)
-{
-	XFREE(MTYPE_ROUTE_MAP_COMPILED, rule);
 }
 
 static struct rtr_socket *create_rtr_socket(struct rtr_tr_socket *tr_socket)
@@ -646,7 +584,7 @@ static bool rpki_safi_revalidated(safi_t safi)
 
 /*
  * The subtree of prefix in bgp's table of afi and safi revalidated, then the
- * VPN exports and imports whose route-map reads the answer.
+ * VPN exports and imports whose policy reads the answer.
  */
 static void rpki_revalidate_prefix(struct bgp *bgp, afi_t afi, safi_t safi,
 				   const struct prefix *prefix)
@@ -685,13 +623,13 @@ static void revalidate_single_prefix(struct vrf *vrf, struct prefix prefix, afi_
 /*
  * Locally originated routes (e.g., 'network' statement) have no adj_in
  * entry, so re-running the inbound policy does not cover them.  Force
- * re-advertisement so the outbound route-map re-evaluates the RPKI state.
+ * re-advertisement so the outbound policy re-evaluates the RPKI state.
  * If we have something like:
  * route-map out deny 10
  *   match rpki invalid
  * route-map out permit 20
  * Then a locally originated route that becomes RPKI invalid needs to be
- * re-evaluated against the route-map, and if we don't force
+ * re-evaluated against the policy, and if we don't force
  * re-advertisement, it won't be.
  */
 static void revalidate_local_routes(struct bgp *bgp, struct bgp_dest *bgp_dest, afi_t afi,
@@ -754,7 +692,7 @@ static void rpki_revalidate_vrf(struct rpki_vrf *rpki_vrf)
 		}
 	}
 	/*
-	 * The route-maps of the VPN policies read the answers too. A stored
+	 * The policies of the VPN routes read the answers too. A stored
 	 * route that the inbound re-run leaves as it was asks none of them.
 	 */
 	vpn_leak_map_input_changed(BGP_VPN_MAP_RPKI);
@@ -1716,48 +1654,6 @@ static int rpki_aspa_path_status(struct peer *peer, struct attr *attr, int direc
 	return rpki_aspa_validate_path(peer ? peer->bgp : NULL, attr,
 				       direction == BGP_ASPA_DOWNSTREAM ? RTR_ASPA_DOWNSTREAM
 									: RTR_ASPA_UPSTREAM);
-}
-
-static enum route_map_cmd_result_t route_match_aspa(void *rule, const struct prefix *prefix,
-						    void *object)
-{
-	struct rmap_aspa *aspa = rule;
-	struct bgp_path_info *path = object;
-
-	if (rpki_aspa_validate_path(bgp_path_rpki_bgp(path), path->attr, aspa->direction) ==
-	    aspa->state)
-		return RMAP_MATCH;
-
-	return RMAP_NOMATCH;
-}
-
-static void *route_match_aspa_compile(const char *arg)
-{
-	struct rmap_aspa *aspa;
-	char direction[16];
-	char state[16];
-
-	if (sscanf(arg, "%15s %15s", direction, state) != 2)
-		return NULL;
-
-	aspa = XMALLOC(MTYPE_ROUTE_MAP_COMPILED, sizeof(*aspa));
-
-	aspa->direction = strmatch(direction, "downstream") ? RTR_ASPA_DOWNSTREAM
-							    : RTR_ASPA_UPSTREAM;
-
-	if (strmatch(state, "valid"))
-		aspa->state = ASPA_VALID;
-	else if (strmatch(state, "invalid"))
-		aspa->state = ASPA_INVALID;
-	else
-		aspa->state = ASPA_UNKNOWN;
-
-	return aspa;
-}
-
-static void route_match_aspa_free(void *rule)
-{
-	XFREE(MTYPE_ROUTE_MAP_COMPILED, rule);
 }
 #endif /* FOUND_ASPA */
 
@@ -3031,12 +2927,6 @@ static void install_cli_commands(void)
 	install_element(ENABLE_NODE, &debug_rpki_cmd);
 	install_element(CONFIG_NODE, &no_debug_rpki_cmd);
 	install_element(ENABLE_NODE, &no_debug_rpki_cmd);
-
-	/* Install route match */
-	route_map_install_match(&route_match_rpki_cmd);
-#ifdef FOUND_ASPA
-	route_map_install_match(&route_match_aspa_cmd);
-#endif
 }
 
 FRR_MODULE_SETUP(.name = "bgpd_rpki", .version = "0.3.6",

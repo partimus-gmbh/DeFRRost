@@ -5,8 +5,8 @@
 
 /*
  * What bgpd does about the policies that a commit changed, seen through the
- * calls it makes. One instance with an established neighbor names a route-map
- * of its own at each place, all of them call one more map. Each case is a
+ * calls it makes. One instance with an established neighbor names a policy
+ * of its own at each place, all of them call one more policy. Each case is a
  * commit through the northbound, and the acts are counted:
  * - bgp_session_record_af(), bgp_session_hold.c: what goes into the plan of
  *   the neighbor, passed on;
@@ -29,9 +29,10 @@
 #include <zebra.h>
 
 #include "northbound.h"
-#include "policy_hold.h"
+#include "policy_config.h"
+#include "policy_module.h"
+#include "policy_release.h"
 #include "printfrr.h"
-#include "routemap.h"
 #include "yang.h"
 
 #include "bgpd/bgpd.h"
@@ -40,7 +41,6 @@
 #include "bgpd/bgp_model.h"
 #include "bgpd/bgp_packet.h"
 #include "bgpd/bgp_route.h"
-#include "bgpd/bgp_routemap_nb.h"
 #include "bgpd/bgp_session_hold.h"
 #include "bgpd/bgp_updgrp.h"
 #include "bgpd/bgp_zebra.h"
@@ -81,7 +81,7 @@ static bool too_early;
 
 static struct peer *neighbor;
 
-/* the map that changes while the step tells zebra the table */
+/* the policy that changes while the step tells zebra the table */
 static const char *changes_inside;
 
 bool __wrap_bgp_session_record_af(struct peer *peer, afi_t afi, safi_t safi, unsigned int acts)
@@ -121,8 +121,8 @@ void __wrap_subgroup_announce_route(struct update_subgroup *subgrp)
 		return;
 	seen[ANNOUNCE]++;
 	if (bgp_session_held() || PAF_SUBGRP(paf) != subgrp ||
-	    ROUTE_MAP_OUT(&conf->filter[AFI_IP][SAFI_UNICAST]) !=
-		    ROUTE_MAP_OUT(&neighbor->filter[AFI_IP][SAFI_UNICAST]))
+	    !strmatch(conf->filter[AFI_IP][SAFI_UNICAST].map[RMAP_OUT].name,
+		      neighbor->filter[AFI_IP][SAFI_UNICAST].map[RMAP_OUT].name))
 		too_early = true;
 }
 
@@ -159,13 +159,13 @@ void __wrap_bgp_aggregate_toggle_suppressed(struct bgp_aggregate *aggregate, str
 
 void __wrap_bgp_zebra_announce_table(struct bgp *bgp, afi_t afi, safi_t safi)
 {
-	const char *map = changes_inside;
+	const char *policy = changes_inside;
 
 	if (counting)
 		seen[TABLE]++;
 	changes_inside = NULL;
-	if (map)
-		policy_hold_tell(POLICY_ROUTE_MAP, 0, map);
+	if (policy)
+		policy_release_add(&policy_config_find(POLICY_STATEMENT, policy)->obj);
 }
 
 int __wrap_bgp_redistribute_resend(struct bgp *bgp, afi_t afi, int type, unsigned short instance)
@@ -239,7 +239,7 @@ static bool once(unsigned int due)
 #define TYPE5_4 TENANT "/frr-services:l3vpn/domain[name='dc']/evpn/ip-prefix-routes/ipv4"
 
 /*
- * The places, each with a map of its own, what a change of the map asks for,
+ * The places, each with a policy of its own, what a change of the policy asks for,
  * and what a commit asks for that takes the place away or moves it. An
  * aggregate is a new one then, and the old one suppresses nothing any more.
  */
@@ -250,45 +250,43 @@ static const struct place {
 	unsigned int due;
 	unsigned int gone;
 } places[] = {
-	{ "import-route-map", NEIGHBOR, "import-route-map", BIT(IN) | BIT(ASKED),
+	{ "import-policy", NEIGHBOR, "import-policy", BIT(IN) | BIT(ASKED), BIT(IN) | BIT(ASKED) },
+	{ "allow-own-as", NEIGHBOR, "allow-own-as-policy", BIT(IN) | BIT(ASKED),
 	  BIT(IN) | BIT(ASKED) },
-	{ "allow-own-as", NEIGHBOR, "allow-own-as-route-map", BIT(IN) | BIT(ASKED),
-	  BIT(IN) | BIT(ASKED) },
-	{ "export-route-map", NEIGHBOR, "export-route-map", BIT(ANNOUNCE), BIT(OUT) },
-	{ "unsuppress-route-map", NEIGHBOR, "unsuppress-route-map", BIT(ANNOUNCE), BIT(OUT) },
-	{ "advertise-route-map", NEIGHBOR, "conditional-advertisement/advertise-route-map",
+	{ "export-policy", NEIGHBOR, "export-policy", BIT(ANNOUNCE), BIT(OUT) },
+	{ "unsuppress-policy", NEIGHBOR, "unsuppress-policy", BIT(ANNOUNCE), BIT(OUT) },
+	{ "advertise-policy", NEIGHBOR, "conditional-advertisement/advertise-policy",
 	  BIT(OUT) | BIT(SCAN), BIT(OUT) },
-	{ "condition-route-map", NEIGHBOR, "conditional-advertisement/condition-route-map",
+	{ "condition-policy", NEIGHBOR, "conditional-advertisement/condition-policy",
 	  BIT(OUT) | BIT(SCAN), BIT(OUT) },
-	{ "default-originate", NEIGHBOR, "default-originate/route-map", BIT(DEFAULT), BIT(OUT) },
-	{ "rib-route-map", INSTANCE, "rib-route-map", BIT(TABLE), BIT(TABLE) },
-	{ "network", INSTANCE, "network[prefix='10.1.0.0/16']/route-map", BIT(NETWORK),
-	  BIT(NETWORK) },
-	{ "aggregate", INSTANCE, "aggregate[prefix='10.2.0.0/16']/route-map", BIT(AGGREGATE),
+	{ "default-originate", NEIGHBOR, "default-originate/policy", BIT(DEFAULT), BIT(OUT) },
+	{ "rib-policy", INSTANCE, "rib-policy", BIT(TABLE), BIT(TABLE) },
+	{ "network", INSTANCE, "network[prefix='10.1.0.0/16']/policy", BIT(NETWORK), BIT(NETWORK) },
+	{ "aggregate", INSTANCE, "aggregate[prefix='10.2.0.0/16']/policy", BIT(AGGREGATE),
 	  BIT(AGGREGATE) },
-	{ "suppress-route-map", INSTANCE, "aggregate[prefix='10.3.0.0/16']/suppress-route-map",
+	{ "suppress-policy", INSTANCE, "aggregate[prefix='10.3.0.0/16']/suppress-policy",
 	  BIT(AGGREGATE) | BIT(SUPPRESS), BIT(AGGREGATE) },
-	{ "redistribute", INSTANCE, "redistribute[protocol='static']/route-map", BIT(RESEND),
+	{ "redistribute", INSTANCE, "redistribute[protocol='static']/policy", BIT(RESEND),
 	  BIT(RESEND) },
-	{ "redistribute-instance", INSTANCE, "redistribute-ospf-instance[instance='3']/route-map",
+	{ "redistribute-instance", INSTANCE, "redistribute-ospf-instance[instance='3']/policy",
 	  BIT(RESEND_INSTANCE), BIT(RESEND_INSTANCE) },
-	{ "vpn-network", VPN_NETWORK, "route-map", BIT(NETWORK), BIT(NETWORK) },
-	{ "vpn-export", LEAKING, "export-route-map", BIT(VPN_EXPORT), BIT(VPN_EXPORT) },
-	{ "vpn-import", LEAKING, "import-route-map", BIT(VPN_IMPORT), BIT(VPN_IMPORT) },
-	{ "type-5", TYPE5_4, "export-route-map", BIT(TYPE5), BIT(TYPE5) },
+	{ "vpn-network", VPN_NETWORK, "policy", BIT(NETWORK), BIT(NETWORK) },
+	{ "vpn-export", LEAKING, "export-policy", BIT(VPN_EXPORT), BIT(VPN_EXPORT) },
+	{ "vpn-import", LEAKING, "import-policy", BIT(VPN_IMPORT), BIT(VPN_IMPORT) },
+	{ "type-5", TYPE5_4, "export-policy", BIT(TYPE5), BIT(TYPE5) },
 };
 
-/* the two maps of a condition go together */
+/* the two policies of a condition go together */
 #define ADVERTISE 4
 #define CONDITION 5
 
 static const struct frr_yang_module_info *const modules[] = {
-	&frr_filter_info,  &frr_route_map_info,	 &frr_bgp_route_map_info,
-	&frr_bgp_cli_info, &frr_bgp_policy_info,
+	&frr_policy_info,
+	&frr_bgp_cli_info,
 };
 
-#define MAP	 "/frr-route-map:lib/route-map[name=%pSX]"
-#define LIST	 "/frr-filter:lib/prefix-list[type='ipv4'][name=%pSX]"
+#define POLICY	 "/frr-policy:policy/policy-statement[name=%pSX]"
+#define LIST	 "/frr-policy:policy/prefix-list[name=%pSX]"
 #define BACKDOOR INSTANCE "/network[prefix='10.5.0.0/16']"
 #define BASE                                                                                        \
 	"{\"frr-services:services\":{\"domain\":[{\"name\":\"dc\",\"underlay-vrf\":\"default\","    \
@@ -363,35 +361,37 @@ static void commit(void)
 	counting = false;
 }
 
-static void place_leaf(const struct place *place, enum nb_operation op, const char *value)
+/* The place names another policy than before, NULL for none. */
+static void place_names(const struct place *place, const char *from, const char *to)
 {
-	edit(op, value, "%s/%s", place->owner, place->leaf);
+	if (from)
+		edit(NB_OP_DESTROY, NULL, "%s/%s[.=%pSX]", place->owner, place->leaf, from);
+	if (to)
+		edit(NB_OP_CREATE, NULL, "%s/%s[.=%pSX]", place->owner, place->leaf, to);
 }
 
-/* Another content for the map, one time after the other. */
-static void map_change(const char *name)
+/* Another content for the policy, one time after the other. */
+static void policy_change(const char *name)
 {
 	static unsigned int sequence = 100;
 
-	edit(NB_OP_MODIFY, "deny", MAP "/entry[sequence='%u']/action", name, sequence++);
+	edit(NB_OP_MODIFY, "reject", POLICY "/entry[name='%u']/action/type", name, sequence++);
 }
 
 static void list_change(const char *name)
 {
 	static unsigned int sequence = 1;
-	char prefix[PREFIX_STRLEN];
 
-	snprintfrr(prefix, sizeof(prefix), "10.%u.0.0/16", sequence);
-	edit(NB_OP_MODIFY, prefix, LIST "/entry[sequence='%u']/ipv4-prefix", name, sequence);
-	edit(NB_OP_MODIFY, "permit", LIST "/entry[sequence='%u']/action", name, sequence++);
+	edit(NB_OP_CREATE, NULL, LIST "/prefix[ip-prefix='10.%u.0.0/16'][type='exact']", name,
+	     sequence++);
 }
 
-/* The place with its own map, which calls the one of all. */
+/* The place with its own policy, which calls the one of all. */
 static void place_made(const struct place *place)
 {
-	edit(NB_OP_MODIFY, "permit", MAP "/entry[sequence='10']/action", place->name);
-	edit(NB_OP_MODIFY, "SHARED", MAP "/entry[sequence='10']/call", place->name);
-	place_leaf(place, NB_OP_MODIFY, place->name);
+	edit(NB_OP_MODIFY, "accept", POLICY "/entry[name='10']/action/type", place->name);
+	edit(NB_OP_MODIFY, "SHARED", POLICY "/entry[name='10']/from/policy", place->name);
+	place_names(place, NULL, place->name);
 }
 
 static void base_config(void)
@@ -399,9 +399,9 @@ static void base_config(void)
 	unsigned int i;
 
 	candidate = nb_config_new(model_parsed(BASE));
-	edit(NB_OP_MODIFY, "permit", MAP "/entry[sequence='10']/action", "SHARED");
-	edit(NB_OP_MODIFY, "permit", MAP "/entry[sequence='10']/action", "OTHER");
-	edit(NB_OP_MODIFY, "permit", MAP "/entry[sequence='10']/action", "BACKDOOR");
+	edit(NB_OP_MODIFY, "accept", POLICY "/entry[name='10']/action/type", "SHARED");
+	edit(NB_OP_MODIFY, "accept", POLICY "/entry[name='10']/action/type", "OTHER");
+	edit(NB_OP_MODIFY, "accept", POLICY "/entry[name='10']/action/type", "BACKDOOR");
 	list_change("IN");
 	list_change("OUT");
 	list_change("UNUSED");
@@ -412,7 +412,7 @@ static void base_config(void)
 	edit(NB_OP_MODIFY, "OUT", NEIGHBOR "/export-prefix-list");
 	edit(NB_OP_MODIFY, "100", VPN_NETWORK "/label");
 	edit(NB_OP_MODIFY, "true", BACKDOOR "/backdoor");
-	edit(NB_OP_MODIFY, "BACKDOOR", BACKDOOR "/route-map");
+	edit(NB_OP_CREATE, NULL, BACKDOOR "/policy[.='BACKDOOR']");
 	for (i = 0; i < array_size(places); i++)
 		place_made(&places[i]);
 	commit();
@@ -442,41 +442,53 @@ static void session_down(void)
 	neighbor->afc_nego[AFI_IP][SAFI_UNICAST] = 0;
 }
 
+#define PATHS "/frr-policy:policy/as-path-list[name='PATHS']/entry[name='10']"
+
 static void change_cases(void)
 {
 	unsigned int i;
 	char name[128];
 
 	for (i = 0; i < array_size(places); i++) {
-		map_change(places[i].name);
+		policy_change(places[i].name);
 		commit();
-		snprintfrr(name, sizeof(name), "change: the map of %s", places[i].name);
+		snprintfrr(name, sizeof(name), "change: the policy of %s", places[i].name);
 		check(name, once(places[i].due));
 	}
 
-	map_change("BACKDOOR");
+	policy_change("BACKDOOR");
 	commit();
-	check("change: the map of a network that is not announced", once(0));
+	check("change: the policy of a network that is not announced", once(0));
 
-	map_change("OTHER");
+	policy_change("OTHER");
 	commit();
-	check("change: a map that no place names", once(0));
+	check("change: a policy that no place names", once(0));
 
 	/*
 	 * Two places ask for a replay, two for the neighbor's export, two for a
 	 * network and for an aggregate.
 	 */
-	map_change("SHARED");
+	policy_change("SHARED");
 	commit();
-	check("change: the map that all others call is one act at each place",
+	check("change: the policy that all others call is one act at each place",
 	      seen[IN] == 1 && seen[OUT] == 1 && seen[SCAN] == 1 && seen[ASKED] == 1 &&
 		      seen[ANNOUNCE] == 1 && seen[DEFAULT] == 1 && seen[NETWORK] == 2 &&
 		      seen[AGGREGATE] == 2 && seen[SUPPRESS] == 1 && seen[TABLE] == 1 &&
 		      seen[RESEND] == 1 && seen[RESEND_INSTANCE] == 1 && seen[VPN_EXPORT] == 1 &&
 		      seen[VPN_IMPORT] == 1 && seen[TYPE5] == 1 && !too_early);
 
-	map_change("export-route-map");
-	map_change("unsuppress-route-map");
+	edit(NB_OP_MODIFY, "PATHS", POLICY "/entry[name='10']/action/as-path/exclude/list",
+	     "import-policy");
+	edit(NB_OP_MODIFY, "permit", PATHS "/action");
+	edit(NB_OP_MODIFY, "^65001", PATHS "/regular-expression");
+	commit();
+	check("change: a policy takes an AS path list", once(places[0].due));
+	edit(NB_OP_MODIFY, "^65002", PATHS "/regular-expression");
+	commit();
+	check("change: the AS path list of a policy", once(places[0].due));
+
+	policy_change("export-policy");
+	policy_change("unsuppress-policy");
 	list_change("OUT");
 	commit();
 	check("change: three policies of a group are one walk", once(BIT(ANNOUNCE)));
@@ -500,9 +512,9 @@ static void filter_cases(void)
 	commit();
 	check("filter: its own list sends it once", once(BIT(IN) | BIT(FILTER_SENT)));
 	list_change("IN");
-	map_change("import-route-map");
+	policy_change("import-policy");
 	commit();
-	check("filter: its list and the import map are one question",
+	check("filter: its list and the import policy are one question",
 	      once(BIT(IN) | BIT(FILTER_SENT)));
 
 	/* the store holds what the old filter let through */
@@ -512,24 +524,24 @@ static void filter_cases(void)
 	commit();
 	check("filter: its own list sends it where the routes are stored",
 	      once(BIT(IN) | BIT(FILTER_SENT)));
-	map_change("import-route-map");
+	policy_change("import-policy");
 	commit();
-	check("filter: the import map goes through the stored routes", once(BIT(IN)));
+	check("filter: the import policy goes through the stored routes", once(BIT(IN)));
 	edit(NB_OP_DESTROY, NULL, NEIGHBOR "/keep-pre-policy-routes");
 	commit();
 	UNSET_FLAG(neighbor->af_cap[AFI_IP][SAFI_UNICAST],
 		   PEER_CAP_ORF_PREFIX_SM_ADV | PEER_CAP_ORF_PREFIX_RM_RCV);
 }
 
-/* A neighbor that moves to another export map, whose content changes too. */
+/* A neighbor that moves to another export policy, whose content changes too. */
 static void order_case(void)
 {
-	place_leaf(&places[2], NB_OP_MODIFY, "OTHER");
-	map_change("OTHER");
+	place_names(&places[2], places[2].name, "OTHER");
+	policy_change("OTHER");
 	commit();
-	check("order: the walk of the groups finds the neighbor in the one of its new map",
+	check("order: the walk of the groups finds the neighbor in the one of its new policy",
 	      seen[OUT] == 1 && seen[ANNOUNCE] == 1 && !too_early);
-	place_leaf(&places[2], NB_OP_MODIFY, places[2].name);
+	place_names(&places[2], "OTHER", places[2].name);
 	commit();
 }
 
@@ -539,8 +551,8 @@ static void order_case(void)
  */
 static void behind_cases(void)
 {
-	map_change("export-route-map");
-	map_change("rib-route-map");
+	policy_change("export-policy");
+	policy_change("rib-policy");
 	changes_inside = "default-originate";
 	commit();
 	check("behind: a policy that changes inside the step is another one of the walk",
@@ -548,9 +560,9 @@ static void behind_cases(void)
 
 	count_start();
 	bgp_commit_hold_take();
-	map_change("export-route-map");
+	policy_change("export-policy");
 	commit_on();
-	map_change("default-originate");
+	policy_change("default-originate");
 	commit_on();
 	check("behind: no group is walked before the outer hold ends", once(0));
 	bgp_commit_hold_release();
@@ -558,27 +570,27 @@ static void behind_cases(void)
 	check("behind: the policies of two commits in one hold are one walk",
 	      once(BIT(ANNOUNCE) | BIT(DEFAULT)));
 
-	map_change("OTHER");
+	policy_change("OTHER");
 	commit();
 	check("behind: the next commit finds nothing of them", once(0));
 }
 
-/* A commit takes a place and its map away. */
+/* A commit takes a place and its policy away. */
 static void place_goes(const struct place *place)
 {
-	place_leaf(place, NB_OP_DESTROY, NULL);
-	edit(NB_OP_DESTROY, NULL, MAP, place->name);
+	place_names(place, place->name, NULL);
+	edit(NB_OP_DESTROY, NULL, POLICY, place->name);
 }
 
-/* The place names another map, a commit takes the old one away. */
+/* The place names another policy, a commit takes the old one away. */
 static void place_moves(const struct place *place)
 {
-	place_leaf(place, NB_OP_MODIFY, "OTHER");
-	edit(NB_OP_DESTROY, NULL, MAP, place->name);
+	place_names(place, place->name, "OTHER");
+	edit(NB_OP_DESTROY, NULL, POLICY, place->name);
 }
 
 /*
- * The map is not there any more, so no place is left that asks for it: the
+ * The policy is not there any more, so no place is left that asks for it: the
  * writer of the place acts, and exactly once.
  */
 static void gone_cases(void)
@@ -598,21 +610,26 @@ static void gone_cases(void)
 			how[j].act(&places[i]);
 			if (&places[i] == advertise) {
 				how[j].act(condition);
-				/* a condition without its maps is refused */
+				/* a condition without its policies is refused */
 				if (how[j].act == place_goes)
 					edit(NB_OP_DESTROY, NULL,
 					     NEIGHBOR "/conditional-advertisement/condition");
 			}
 			commit();
-			snprintfrr(name, sizeof(name), "%s: the map of %s with the place",
+			snprintfrr(name, sizeof(name), "%s: the policy of %s with the place",
 				   how[j].name, places[i].name);
 			due = places[i].gone;
-			/* the condition of the new maps is read at once */
+			/* the condition of the new policies is read at once */
 			if (&places[i] == advertise && how[j].act == place_moves)
 				due |= BIT(SCAN);
-			check(name, once(due) && !route_map_lookup_by_name(places[i].name));
+			check(name,
+			      once(due) && !policy_config_find(POLICY_STATEMENT, places[i].name));
+			if (how[j].act == place_moves)
+				place_names(&places[i], "OTHER", NULL);
 			place_made(&places[i]);
 			if (&places[i] == advertise) {
+				if (how[j].act == place_moves)
+					place_names(condition, "OTHER", NULL);
 				place_made(condition);
 				edit(NB_OP_MODIFY, "exist",
 				     NEIGHBOR "/conditional-advertisement/condition");

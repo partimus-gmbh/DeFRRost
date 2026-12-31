@@ -25,7 +25,19 @@ frontend (lib.mgmt_edit.native_edit_ok), as an edit of the root.
 import json
 
 import pytest
-from lib import policy_model
+from lib.policy_statements import (
+    POLICY,
+    ROOT,
+    as_path_list,
+    at,
+    at_prefix_list,
+    at_statement,
+    entry,
+    policy,
+    prefix_list,
+    rebind,
+    statement,
+)
 from lib.mgmt_edit import config_loads_ok, edits_ok, native_edit_ok, native_edit_refused
 from lib.topogen import Topogen
 from munet.testing.util import retry
@@ -45,11 +57,8 @@ DEFAULT = "0.0.0.0/0"
 AGGREGATE = "203.0.112.0/22"
 ALL = {A, B, D}
 
-RMAP = policy_model.ROUTE_MAPS
-FILTER = policy_model.FILTERS
-POLICY = policy_model.BGP_LISTS
 BGP = "/frr-vrf:vrf[name='default']/frr-bgp:bgp"
-ROOTS = [RMAP, FILTER, POLICY, BGP]
+ROOTS = [ROOT, BGP]
 
 INSTANCE = {
     "autonomous-system": 65001,
@@ -84,31 +93,19 @@ def tgen(request):
 
 def route_map(name, plist_name):
     "Route-map name: entry 10 permits what the IPv4 prefix-list plist_name matches."
-    condition = policy_model.match("ipv4-prefix-list", plist_name)
-    entry = policy_model.entry(10, "permit", matches=[condition])
-    return policy_model.route_maps(policy_model.route_map(name, entry))
-
-
-def prefix_list(name, prefix):
-    "The IPv4 prefix-list name, permitting prefix."
-    entry = policy_model.prefix(5, "permit", prefix)
-    return policy_model.filters(
-        prefix_lists=[policy_model.prefix_list("ipv4", name, entry)]
+    return policy(
+        statement(name, entry(10, {"prefix-list": plist_name}), default="reject")
     )
 
 
-def access_list(name, prefix):
-    "The IPv4 access-list name, permitting prefix exactly."
-    entry = policy_model.entry(5, "permit", ipv4_prefix=prefix, ipv4_exact_match=True)
-    return policy_model.filters(
-        access_lists=[policy_model.access_list("ipv4", name, entry)]
-    )
+def plist(name, prefix):
+    "The prefix-list name of one prefix, or of a prefix and what lies below it."
+    return policy(prefix_list(name, prefix))
 
 
-def as_path_list(name, regex):
+def aslist(name, regex):
     "The AS path list name, permitting regex."
-    entry = policy_model.entry(5, "permit", regex=regex)
-    return policy_model.bgp_lists(as_path=[policy_model.as_path_list(name, entry)])
+    return policy(as_path_list(name, (5, "permit", regex)))
 
 
 def bgp(data):
@@ -151,19 +148,15 @@ def leaf_xpath(address, leaf):
 
 
 def map_xpath(name):
-    return policy_model.at_route_map(name)
+    return at_statement(name)
 
 
 def plist_xpath(name):
-    return policy_model.at_prefix_list("ipv4", name)
-
-
-def alist_xpath(name):
-    return policy_model.at_access_list("ipv4", name)
+    return at_prefix_list(name)
 
 
 def aslist_xpath(name):
-    return policy_model.at_as_path_list(name)
+    return at("as-path-list", name)
 
 
 # What the routers hold.
@@ -235,6 +228,16 @@ def merge(data):
     return lambda r1: native_edit_ok(r1, "merge", "/", data)
 
 
+def write(data):
+    "The lists of data in place of those of their names."
+    edits = [
+        ("replace", at(kind, held["name"]), {"frr-policy:%s" % kind: [held]})
+        for kind, lists in data[POLICY].items()
+        for held in lists
+    ]
+    return lambda r1: edits_ok(r1, edits)
+
+
 def remove(*xpaths):
     def commit(r1):
         for xpath in xpaths:
@@ -269,14 +272,14 @@ def test_export_route_map(tgen):
                 merge(
                     joined(
                         route_map("X", "PX"),
-                        prefix_list("PX", A),
-                        family(R3, {"export-route-map": "X"}),
+                        plist("PX", A),
+                        family(R3, {"export-policy": ["X"]}),
                     )
                 ),
                 {"r3": {A}, "r4": ALL},
             ),
-            (merge(prefix_list("PX", B)), {"r3": {B}, "r4": ALL}),
-            (remove(leaf_xpath(R3, "export-route-map")), {"r3": ALL, "r4": ALL}),
+            (write(plist("PX", B)), {"r3": {B}, "r4": ALL}),
+            (remove(leaf_xpath(R3, "export-policy")), {"r3": ALL, "r4": ALL}),
             (remove(map_xpath("X"), plist_xpath("PX")), {"r3": ALL, "r4": ALL}),
         ],
     )
@@ -290,7 +293,7 @@ def inbound_case(tgen, leaf, objects, first, edit, second):
         tgen,
         [
             (merge(joined(objects, family(R2, {leaf: "L"}))), {"r1": first}),
-            (merge(edit), {"r1": second}),
+            (write(edit), {"r1": second}),
             (remove(leaf_xpath(R2, leaf)), {"r1": ALL}),
         ],
     )
@@ -306,7 +309,7 @@ def outbound_case(tgen, leaf, objects, first, edit, second):
                 merge(joined(objects, family(R3, {leaf: "L"}))),
                 {"r3": first, "r4": ALL},
             ),
-            (merge(edit), {"r3": second, "r4": ALL}),
+            (write(edit), {"r3": second, "r4": ALL}),
             (remove(leaf_xpath(R3, leaf)), {"r3": ALL, "r4": ALL}),
         ],
     )
@@ -319,9 +322,9 @@ def test_import_prefix_list(tgen):
     inbound_case(
         tgen,
         "import-prefix-list",
-        prefix_list("L", A),
+        plist("L", A),
         {A},
-        prefix_list("L", B),
+        plist("L", B),
         {B},
     )
     native_edit_ok(tgen.gears["r1"], "remove", plist_xpath("L"))
@@ -334,42 +337,42 @@ def test_export_prefix_list(tgen):
     outbound_case(
         tgen,
         "export-prefix-list",
-        prefix_list("L", A),
+        plist("L", A),
         {A},
-        prefix_list("L", B),
+        plist("L", B),
         {B},
     )
     native_edit_ok(tgen.gears["r1"], "remove", plist_xpath("L"))
 
 
-def test_import_access_list(tgen):
-    "r2's import access-list: r1 holds what it permits."
+def test_import_prefix_range(tgen):
+    "r2's import prefix-list of a prefix with all below it: r1 holds those."
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     inbound_case(
         tgen,
-        "import-access-list",
-        access_list("L", A),
+        "import-prefix-list",
+        plist("L", ("203.0.112.0/23", "orlonger")),
         {A},
-        access_list("L", B),
-        {B},
+        plist("L", ("203.0.114.0/23", "orlonger")),
+        {B, D},
     )
-    native_edit_ok(tgen.gears["r1"], "remove", alist_xpath("L"))
+    native_edit_ok(tgen.gears["r1"], "remove", plist_xpath("L"))
 
 
-def test_export_access_list(tgen):
-    "r3's export access-list: r3 gets what it permits, r4 all."
+def test_export_prefix_range(tgen):
+    "r3's export prefix-list of a prefix with all below it: r3 gets those."
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     outbound_case(
         tgen,
-        "export-access-list",
-        access_list("L", A),
+        "export-prefix-list",
+        plist("L", ("203.0.112.0/23", "orlonger")),
         {A},
-        access_list("L", B),
-        {B},
+        plist("L", ("203.0.114.0/23", "orlonger")),
+        {B, D},
     )
-    native_edit_ok(tgen.gears["r1"], "remove", alist_xpath("L"))
+    native_edit_ok(tgen.gears["r1"], "remove", plist_xpath("L"))
 
 
 def test_import_as_path_list(tgen):
@@ -379,9 +382,9 @@ def test_import_as_path_list(tgen):
     inbound_case(
         tgen,
         "import-as-path-list",
-        as_path_list("L", "^65002$"),
+        aslist("L", "^65002$"),
         {A, B},
-        as_path_list("L", "^65002 65002 65002$"),
+        aslist("L", "^65002 65002 65002$"),
         {D},
     )
     native_edit_ok(tgen.gears["r1"], "remove", aslist_xpath("L"))
@@ -395,9 +398,9 @@ def test_export_as_path_list(tgen):
     outbound_case(
         tgen,
         "export-as-path-list",
-        as_path_list("L", "^65002$"),
+        aslist("L", "^65002$"),
         {A, B},
-        as_path_list("L", "^65002 65002 65002$"),
+        aslist("L", "^65002 65002 65002$"),
         {D},
     )
     native_edit_ok(tgen.gears["r1"], "remove", aslist_xpath("L"))
@@ -423,15 +426,15 @@ def test_default_originate_route_map(tgen):
                 merge(
                     joined(
                         route_map("O", "L"),
-                        prefix_list("L", ABSENT),
-                        family(R3, {"default-originate": {"route-map": "O"}}),
+                        plist("L", ABSENT),
+                        family(R3, {"default-originate": {"policy": ["O"]}}),
                     )
                 ),
                 {"r3": ALL, "r4": ALL},
             ),
-            (merge(prefix_list("L", A)), {"r3": with_default, "r4": ALL}),
-            (merge(prefix_list("L", ABSENT)), {"r3": ALL, "r4": ALL}),
-            (remove(originate + "/route-map"), {"r3": with_default, "r4": ALL}),
+            (write(plist("L", A)), {"r3": with_default, "r4": ALL}),
+            (write(plist("L", ABSENT)), {"r3": ALL, "r4": ALL}),
+            (remove(originate + "/policy"), {"r3": with_default, "r4": ALL}),
             (
                 remove(originate, map_xpath("O"), plist_xpath("L")),
                 {"r3": ALL, "r4": ALL},
@@ -455,14 +458,14 @@ def test_allow_own_as_route_map(tgen):
                 merge(
                     joined(
                         route_map("O", "L"),
-                        prefix_list("L", E),
-                        family(R2, {"allow-own-as-route-map": "O"}),
+                        plist("L", E),
+                        family(R2, {"allow-own-as-policy": ["O"]}),
                     )
                 ),
                 {"r1": ALL | {E}},
             ),
-            (merge(prefix_list("L", F)), {"r1": ALL | {F}}),
-            (remove(leaf_xpath(R2, "allow-own-as-route-map")), {"r1": ALL | {E, F}}),
+            (write(plist("L", F)), {"r1": ALL | {F}}),
+            (remove(leaf_xpath(R2, "allow-own-as-policy")), {"r1": ALL | {E, F}}),
             (
                 remove(
                     leaf_xpath(R2, "allow-own-as"), map_xpath("O"), plist_xpath("L")
@@ -497,15 +500,15 @@ def test_unsuppress_route_map(tgen):
                 merge(
                     joined(
                         route_map("O", "L"),
-                        prefix_list("L", A),
-                        family(R3, {"unsuppress-route-map": "O"}),
+                        plist("L", A),
+                        family(R3, {"unsuppress-policy": ["O"]}),
                     )
                 ),
                 {"r3": summary | {A}, "r4": summary},
             ),
-            (merge(prefix_list("L", B)), {"r3": summary | {B}, "r4": summary}),
+            (write(plist("L", B)), {"r3": summary | {B}, "r4": summary}),
             (
-                remove(leaf_xpath(R3, "unsuppress-route-map")),
+                remove(leaf_xpath(R3, "unsuppress-policy")),
                 {"r3": summary, "r4": summary},
             ),
             (
@@ -552,6 +555,11 @@ def test_group_route_maps(tgen):
 
     group_family = BGP + "/group[name='G']/address-family/ipv4-unicast/"
     with_default = ALL | {DEFAULT}
+    y_alone = {"frr-bgp:ipv4-unicast": {"export-policy": ["Y"]}}
+
+    def rebound(r1):
+        edits_ok(r1, rebind(group_family[:-1], "/export-policy", y_alone))
+
     steps(
         tgen,
         [
@@ -561,10 +569,10 @@ def test_group_route_maps(tgen):
                         route_map("X", "PX"),
                         route_map("Y", "PY"),
                         route_map("O", "PO"),
-                        prefix_list("PX", A),
-                        prefix_list("PY", B),
-                        prefix_list("PO", ABSENT),
-                        group({"export-route-map": "X"}),
+                        plist("PX", A),
+                        plist("PY", B),
+                        plist("PO", ABSENT),
+                        group({"export-policy": ["X"]}),
                         bgp(
                             {
                                 "neighbor": [
@@ -577,20 +585,20 @@ def test_group_route_maps(tgen):
                 ),
                 {"r3": {A}, "r4": {A}},
             ),
-            (merge(family(R3, {"export-route-map": "X"})), {"r3": {A}, "r4": {A}}),
-            (merge(group({"export-route-map": "Y"})), {"r4": {B}, "r3": {A}}),
-            (remove(leaf_xpath(R3, "export-route-map")), {"r3": {B}, "r4": {B}}),
-            (remove(group_family + "export-route-map"), {"r3": ALL, "r4": ALL}),
+            (merge(family(R3, {"export-policy": ["X"]})), {"r3": {A}, "r4": {A}}),
+            (rebound, {"r4": {B}, "r3": {A}}),
+            (remove(leaf_xpath(R3, "export-policy")), {"r3": {B}, "r4": {B}}),
+            (remove(group_family + "export-policy"), {"r3": ALL, "r4": ALL}),
             (
                 merge(group({"default-originate": {"enabled": True}})),
                 {"r3": with_default, "r4": with_default},
             ),
             (
-                merge(group({"default-originate": {"route-map": "O"}})),
+                merge(group({"default-originate": {"policy": ["O"]}})),
                 {"r3": ALL, "r4": ALL},
             ),
             (
-                remove(group_family + "default-originate/route-map"),
+                remove(group_family + "default-originate/policy"),
                 {"r3": with_default, "r4": with_default},
             ),
             (
@@ -613,7 +621,7 @@ def test_group_route_maps(tgen):
 
 
 def test_list_in_use_stays(tgen):
-    "mgmtd refuses to delete the access-list that filters r2's routes."
+    "mgmtd refuses to delete the prefix-list that filters r2's routes."
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1 = tgen.gears["r1"]
@@ -621,19 +629,19 @@ def test_list_in_use_stays(tgen):
         r1,
         "merge",
         "/",
-        joined(access_list("USED", A), family(R2, {"import-access-list": "USED"})),
+        joined(plist("USED", A), family(R2, {"import-prefix-list": "USED"})),
     )
     wait_prefixes(r1, {A})
     native_edit_refused(
         r1,
         "remove",
-        alist_xpath("USED"),
+        plist_xpath("USED"),
         None,
         "USED",
         ROOTS,
         lambda: _wait_prefixes(r1, {A}),
     )
-    remove(leaf_xpath(R2, "import-access-list"), alist_xpath("USED"))(r1)
+    remove(leaf_xpath(R2, "import-prefix-list"), plist_xpath("USED"))(r1)
     wait_prefixes(r1, ALL)
 
 
@@ -651,12 +659,12 @@ def test_deleted_neighbor_releases_route_maps(tgen):
         "address-family": {
             "ipv4-unicast": {
                 "admin-state": "enable",
-                "import-route-map": "NI",
-                "export-route-map": "NO",
+                "import-policy": ["NI"],
+                "export-policy": ["NO"],
                 "conditional-advertisement": {
-                    "advertise-route-map": "NA",
+                    "advertise-policy": ["NA"],
                     "condition": "exist",
-                    "condition-route-map": "NC",
+                    "condition-policy": ["NC"],
                 },
             }
         },
@@ -670,7 +678,7 @@ def test_deleted_neighbor_releases_route_maps(tgen):
             route_map("NO", "N"),
             route_map("NA", "N"),
             route_map("NC", "N"),
-            prefix_list("N", ABSENT),
+            plist("N", ABSENT),
             bgp({"neighbor": [neighbor]}),
         ),
     )
@@ -688,7 +696,7 @@ def test_deleted_neighbor_releases_route_maps(tgen):
 
 @pytest.mark.parametrize(
     "leaf",
-    ["export-prefix-list", "export-access-list", "export-as-path-list"],
+    ["export-prefix-list", "export-as-path-list"],
 )
 def test_missing_list_refused(tgen, leaf):
     "A list that is not in the tree is refused by mgmtd, of each kind."
@@ -715,7 +723,7 @@ def test_missing_route_map_refused(tgen):
         r1,
         "merge",
         "/",
-        family(R3, {"export-route-map": "NONE"}),
+        family(R3, {"export-policy": ["NONE"]}),
         "NONE",
         ROOTS,
         lambda: _wait_prefixes(r3, ALL),

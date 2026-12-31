@@ -51,9 +51,11 @@ from lib.common_config import (
     reset_config_on_routers,
     verify_rib,
     create_static_routes,
-    create_prefix_lists,
-    verify_prefix_lists,
+    create_policy,
+    delete_policy,
+    verify_policy,
 )
+from lib.policy_statements import entry, prefix_list, statement
 from lib.topolog import logger
 from lib.bgp import verify_bgp_convergence, create_router_bgp, clear_bgp_and_verify
 from lib.topojson import build_config_from_json
@@ -61,9 +63,6 @@ from lib.topojson import build_config_from_json
 
 pytestmark = [
     pytest.mark.bgpd,
-    pytest.mark.skip(
-        reason="needs a form the model refuses by decision: binding pf_list_1 on r3, which only r1 defines (test lines 373-415)"
-    ),
 ]
 
 
@@ -93,7 +92,7 @@ def setup_module(mod):
 
     # Starting topology, create tmp files which are loaded to routers
     #  to start daemons and then start routers
-    start_topology(tgen)
+    start_topology(tgen, bgp_model=True)
 
     # Creating configuration from JSON
     build_config_from_json(tgen, topo)
@@ -134,6 +133,30 @@ def teardown_module(mod):
     logger.info("=" * 40)
 
 
+def all_but_pf_list_1(*prefixes):
+    "The policy of_pf_list_1 refuses the prefixes and takes the others."
+    return {
+        "prefix-list": [prefix_list("pf_list_1", *prefixes)],
+        "policy-statement": [
+            statement(
+                "of_pf_list_1",
+                entry(10, {"prefix-list": "pf_list_1"}, "reject"),
+                default="accept",
+            )
+        ],
+    }
+
+
+def pf_list_1_alone(*prefixes):
+    "The policy of_pf_list_1 takes the prefixes and refuses the others."
+    return {
+        "prefix-list": [prefix_list("pf_list_1", *prefixes)],
+        "policy-statement": [
+            statement("of_pf_list_1", entry(10, {"prefix-list": "pf_list_1"}))
+        ],
+    }
+
+
 #####################################################
 #
 #   Tests starting
@@ -168,14 +191,12 @@ def test_ip_prefix_lists_in_permit(request):
     # Create ip prefix list
     input_dict_2 = {
         "r3": {
-            "prefix_lists": {
-                "ipv4": {
-                    "pf_list_1": [{"seqid": 10, "network": "any", "action": "permit"}]
-                }
+            "policy": {
+                "prefix-list": [prefix_list("pf_list_1", ("0.0.0.0/0", "orlonger"))]
             }
         }
     }
-    result = create_prefix_lists(tgen, input_dict_2)
+    result = create_policy(tgen, input_dict_2)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
     # Configure bgp neighbor with prefix list
@@ -202,11 +223,7 @@ def test_ip_prefix_lists_in_permit(request):
                             "neighbor": {
                                 "r1": {
                                     "dest_link": {
-                                        "r3": {
-                                            "prefix_lists": [
-                                                {"name": "pf_list_1", "direction": "in"}
-                                            ]
-                                        }
+                                        "r3": {"import-prefix-list": "pf_list_1"}
                                     }
                                 }
                             }
@@ -280,17 +297,9 @@ def test_ip_prefix_lists_out_permit(request):
 
     # Create ip prefix list
     input_dict_2 = {
-        "r1": {
-            "prefix_lists": {
-                "ipv4": {
-                    "pf_list_1": [
-                        {"seqid": 10, "network": "20.0.20.1/32", "action": "permit"}
-                    ]
-                }
-            }
-        }
+        "r1": {"policy": {"prefix-list": [prefix_list("pf_list_1", "20.0.20.1/32")]}}
     }
-    result = create_prefix_lists(tgen, input_dict_2)
+    result = create_policy(tgen, input_dict_2)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
     # Configure prefix list to bgp neighbor
@@ -304,14 +313,7 @@ def test_ip_prefix_lists_out_permit(request):
                             "neighbor": {
                                 "r3": {
                                     "dest_link": {
-                                        "r1": {
-                                            "prefix_lists": [
-                                                {
-                                                    "name": "pf_list_1",
-                                                    "direction": "out",
-                                                }
-                                            ]
-                                        }
+                                        "r1": {"export-prefix-list": "pf_list_1"}
                                     }
                                 }
                             },
@@ -376,19 +378,8 @@ def test_ip_prefix_lists_in_deny_and_permit_any(request):
 
     # Api call to redistribute static routes
     # Create ip prefix list
-    input_dict_2 = {
-        "r1": {
-            "prefix_lists": {
-                "ipv4": {
-                    "pf_list_1": [
-                        {"seqid": "10", "network": "10.0.20.1/32", "action": "deny"},
-                        {"seqid": "11", "network": "any", "action": "permit"},
-                    ]
-                }
-            }
-        }
-    }
-    result = create_prefix_lists(tgen, input_dict_2)
+    input_dict_2 = {"r3": {"policy": all_but_pf_list_1("10.0.20.1/32")}}
+    result = create_policy(tgen, input_dict_2)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
     # Configure bgp neighbor with prefix list
@@ -415,11 +406,7 @@ def test_ip_prefix_lists_in_deny_and_permit_any(request):
                             "neighbor": {
                                 "r1": {
                                     "dest_link": {
-                                        "r3": {
-                                            "prefix_lists": [
-                                                {"name": "pf_list_1", "direction": "in"}
-                                            ]
-                                        }
+                                        "r3": {"import-policy": ["of_pf_list_1"]}
                                     }
                                 }
                             }
@@ -466,45 +453,20 @@ def test_delete_prefix_lists(request):
 
     # Create ip prefix list
     input_dict_2 = {
-        "r1": {
-            "prefix_lists": {
-                "ipv4": {
-                    "pf_list_1": [
-                        {"seqid": "10", "network": "10.0.20.1/32", "action": "deny"}
-                    ]
-                }
-            }
-        }
+        "r1": {"policy": {"prefix-list": [prefix_list("pf_list_1", "10.0.20.1/32")]}}
     }
-    result = create_prefix_lists(tgen, input_dict_2)
+    result = create_policy(tgen, input_dict_2)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
-    result = verify_prefix_lists(tgen, input_dict_2)
-    assert result is not True, "Testcase {} : Failed \n Error: {}".format(
-        tc_name, result
-    )
+    made = {"r1": {"prefix-list": ["pf_list_1"]}}
+    result = verify_policy(tgen, made)
+    assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
     # Delete prefix list
-    input_dict_2 = {
-        "r1": {
-            "prefix_lists": {
-                "ipv4": {
-                    "pf_list_1": [
-                        {
-                            "seqid": "10",
-                            "network": "10.0.20.1/32",
-                            "action": "deny",
-                            "delete": True,
-                        }
-                    ]
-                }
-            }
-        }
-    }
-    result = create_prefix_lists(tgen, input_dict_2)
+    result = delete_policy(tgen, made)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
-    result = verify_prefix_lists(tgen, input_dict_2)
+    result = verify_policy(tgen, made, deleted=True)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
     write_test_footer(tc_name)
@@ -551,24 +513,8 @@ def test_ip_prefix_lists_out_deny_and_permit_any(request):
     # Api call to redistribute static routes
 
     # Create ip prefix list
-    input_dict_3 = {
-        "r3": {
-            "prefix_lists": {
-                "ipv4": {
-                    "pf_list_1": [
-                        {
-                            "seqid": "10",
-                            "network": "10.0.0.0/8",
-                            "le": "32",
-                            "action": "deny",
-                        },
-                        {"seqid": "11", "network": "any", "action": "permit"},
-                    ]
-                }
-            }
-        }
-    }
-    result = create_prefix_lists(tgen, input_dict_3)
+    input_dict_3 = {"r3": {"policy": all_but_pf_list_1(("10.0.0.0/8", "orlonger"))}}
+    result = create_policy(tgen, input_dict_3)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
     # Configure prefix list to bgp neighbor
@@ -609,14 +555,7 @@ def test_ip_prefix_lists_out_deny_and_permit_any(request):
                             "neighbor": {
                                 "r4": {
                                     "dest_link": {
-                                        "r3": {
-                                            "prefix_lists": [
-                                                {
-                                                    "name": "pf_list_1",
-                                                    "direction": "out",
-                                                }
-                                            ]
-                                        }
+                                        "r3": {"export-policy": ["of_pf_list_1"]}
                                     }
                                 }
                             }
@@ -680,23 +619,8 @@ def test_modify_prefix_lists_in_permit_to_deny(request):
     # Api call to redistribute static routes
 
     # Create ip prefix list
-    input_dict_2 = {
-        "r3": {
-            "prefix_lists": {
-                "ipv4": {
-                    "pf_list_1": [
-                        {
-                            "seqid": "10",
-                            "network": "10.0.0.0/8",
-                            "le": "32",
-                            "action": "permit",
-                        }
-                    ]
-                }
-            }
-        }
-    }
-    result = create_prefix_lists(tgen, input_dict_2)
+    input_dict_2 = {"r3": {"policy": pf_list_1_alone(("10.0.0.0/8", "orlonger"))}}
+    result = create_policy(tgen, input_dict_2)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
     # Configure prefix list to bgp neighbor
@@ -723,11 +647,7 @@ def test_modify_prefix_lists_in_permit_to_deny(request):
                             "neighbor": {
                                 "r1": {
                                     "dest_link": {
-                                        "r3": {
-                                            "prefix_lists": [
-                                                {"name": "pf_list_1", "direction": "in"}
-                                            ]
-                                        }
+                                        "r3": {"import-policy": ["of_pf_list_1"]}
                                     }
                                 }
                             }
@@ -747,24 +667,8 @@ def test_modify_prefix_lists_in_permit_to_deny(request):
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
     # Modify prefix list
-    input_dict_1 = {
-        "r3": {
-            "prefix_lists": {
-                "ipv4": {
-                    "pf_list_1": [
-                        {
-                            "seqid": "10",
-                            "network": "10.0.0.0/8",
-                            "le": "32",
-                            "action": "deny",
-                        },
-                        {"seqid": "11", "network": "any", "action": "permit"},
-                    ]
-                }
-            }
-        }
-    }
-    result = create_prefix_lists(tgen, input_dict_1)
+    input_dict_1 = {"r3": {"policy": all_but_pf_list_1(("10.0.0.0/8", "orlonger"))}}
+    result = create_policy(tgen, input_dict_1)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
     # Api call to clear bgp, so config changes would be reflected
@@ -817,24 +721,8 @@ def test_modify_prefix_lists_in_deny_to_permit(request):
     # Api call to redistribute static routes
 
     # Create ip prefix list
-    input_dict_1 = {
-        "r3": {
-            "prefix_lists": {
-                "ipv4": {
-                    "pf_list_1": [
-                        {
-                            "seqid": "10",
-                            "network": "10.0.0.0/8",
-                            "le": "32",
-                            "action": "deny",
-                        },
-                        {"seqid": "11", "network": "any", "action": "permit"},
-                    ]
-                }
-            }
-        }
-    }
-    result = create_prefix_lists(tgen, input_dict_1)
+    input_dict_1 = {"r3": {"policy": all_but_pf_list_1(("10.0.0.0/8", "orlonger"))}}
+    result = create_policy(tgen, input_dict_1)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
     # Configure prefix list to bgp neighbor
@@ -861,11 +749,7 @@ def test_modify_prefix_lists_in_deny_to_permit(request):
                             "neighbor": {
                                 "r1": {
                                     "dest_link": {
-                                        "r3": {
-                                            "prefix_lists": [
-                                                {"name": "pf_list_1", "direction": "in"}
-                                            ]
-                                        }
+                                        "r3": {"import-policy": ["of_pf_list_1"]}
                                     }
                                 }
                             }
@@ -891,23 +775,8 @@ def test_modify_prefix_lists_in_deny_to_permit(request):
     )
 
     # Modify  ip prefix list
-    input_dict_1 = {
-        "r3": {
-            "prefix_lists": {
-                "ipv4": {
-                    "pf_list_1": [
-                        {
-                            "seqid": "10",
-                            "network": "10.0.0.0/8",
-                            "le": "32",
-                            "action": "permit",
-                        }
-                    ]
-                }
-            }
-        }
-    }
-    result = create_prefix_lists(tgen, input_dict_1)
+    input_dict_1 = {"r3": {"policy": pf_list_1_alone(("10.0.0.0/8", "orlonger"))}}
+    result = create_policy(tgen, input_dict_1)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
     # Api call to clear bgp, so config changes would be reflected
@@ -954,23 +823,8 @@ def test_modify_prefix_lists_out_permit_to_deny(request):
     # Api call to redistribute static routes
 
     # Create ip prefix list
-    input_dict_1 = {
-        "r3": {
-            "prefix_lists": {
-                "ipv4": {
-                    "pf_list_1": [
-                        {
-                            "seqid": "10",
-                            "network": "10.0.0.0/8",
-                            "le": "32",
-                            "action": "permit",
-                        }
-                    ]
-                }
-            }
-        }
-    }
-    result = create_prefix_lists(tgen, input_dict_1)
+    input_dict_1 = {"r3": {"policy": pf_list_1_alone(("10.0.0.0/8", "orlonger"))}}
+    result = create_policy(tgen, input_dict_1)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
     # Configure prefix list to bgp neighbor
@@ -997,14 +851,7 @@ def test_modify_prefix_lists_out_permit_to_deny(request):
                             "neighbor": {
                                 "r4": {
                                     "dest_link": {
-                                        "r3": {
-                                            "prefix_lists": [
-                                                {
-                                                    "name": "pf_list_1",
-                                                    "direction": "out",
-                                                }
-                                            ]
-                                        }
+                                        "r3": {"export-policy": ["of_pf_list_1"]}
                                     }
                                 }
                             }
@@ -1024,24 +871,8 @@ def test_modify_prefix_lists_out_permit_to_deny(request):
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
     # Modify ip prefix list
-    input_dict_1 = {
-        "r3": {
-            "prefix_lists": {
-                "ipv4": {
-                    "pf_list_1": [
-                        {
-                            "seqid": "10",
-                            "network": "10.0.0.0/8",
-                            "le": "32",
-                            "action": "deny",
-                        },
-                        {"seqid": "11", "network": "any", "action": "permit"},
-                    ]
-                }
-            }
-        }
-    }
-    result = create_prefix_lists(tgen, input_dict_1)
+    input_dict_1 = {"r3": {"policy": all_but_pf_list_1(("10.0.0.0/8", "orlonger"))}}
+    result = create_policy(tgen, input_dict_1)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
     # Api call to clear bgp, so config changes would be reflected
@@ -1093,24 +924,8 @@ def test_modify_prefix_lists_out_deny_to_permit(request):
 
     # Api call to redistribute static routes
     # Create ip prefix list
-    input_dict_1 = {
-        "r3": {
-            "prefix_lists": {
-                "ipv4": {
-                    "pf_list_1": [
-                        {
-                            "seqid": "10",
-                            "network": "10.0.0.0/8",
-                            "le": "32",
-                            "action": "deny",
-                        },
-                        {"seqid": "11", "network": "any", "action": "permit"},
-                    ]
-                }
-            }
-        }
-    }
-    result = create_prefix_lists(tgen, input_dict_1)
+    input_dict_1 = {"r3": {"policy": all_but_pf_list_1(("10.0.0.0/8", "orlonger"))}}
+    result = create_policy(tgen, input_dict_1)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
     # Configure prefix list to bgp neighbor
@@ -1137,14 +952,7 @@ def test_modify_prefix_lists_out_deny_to_permit(request):
                             "neighbor": {
                                 "r4": {
                                     "dest_link": {
-                                        "r3": {
-                                            "prefix_lists": [
-                                                {
-                                                    "name": "pf_list_1",
-                                                    "direction": "out",
-                                                }
-                                            ]
-                                        }
+                                        "r3": {"export-policy": ["of_pf_list_1"]}
                                     }
                                 }
                             }
@@ -1170,23 +978,8 @@ def test_modify_prefix_lists_out_deny_to_permit(request):
     )
 
     # Modify ip prefix list
-    input_dict_1 = {
-        "r3": {
-            "prefix_lists": {
-                "ipv4": {
-                    "pf_list_1": [
-                        {
-                            "seqid": "10",
-                            "network": "10.0.0.0/8",
-                            "le": "32",
-                            "action": "permit",
-                        }
-                    ]
-                }
-            }
-        }
-    }
-    result = create_prefix_lists(tgen, input_dict_1)
+    input_dict_1 = {"r3": {"policy": pf_list_1_alone(("10.0.0.0/8", "orlonger"))}}
+    result = create_policy(tgen, input_dict_1)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
     # Api call to clear bgp, so config changes would be reflected
@@ -1238,28 +1031,19 @@ def test_ip_prefix_lists_implicit_deny(request):
             ]
         }
     }
-    result = create_static_routes(tgen, input_dict)
+    result = create_static_routes(tgen, input_dict_1)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
     # Api call to redistribute static routes
     # Create ip prefix list
     input_dict_3 = {
         "r3": {
-            "prefix_lists": {
-                "ipv4": {
-                    "pf_list_1": [
-                        {
-                            "seqid": "10",
-                            "network": "10.0.0.0/8",
-                            "le": "32",
-                            "action": "permit",
-                        }
-                    ]
-                }
+            "policy": {
+                "prefix-list": [prefix_list("pf_list_1", ("10.0.0.0/8", "orlonger"))]
             }
         }
     }
-    result = create_prefix_lists(tgen, input_dict_3)
+    result = create_policy(tgen, input_dict_3)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
     # Configure prefix list to bgp neighbor
@@ -1300,14 +1084,7 @@ def test_ip_prefix_lists_implicit_deny(request):
                             "neighbor": {
                                 "r4": {
                                     "dest_link": {
-                                        "r3": {
-                                            "prefix_lists": [
-                                                {
-                                                    "name": "pf_list_1",
-                                                    "direction": "out",
-                                                }
-                                            ]
-                                        }
+                                        "r3": {"export-prefix-list": "pf_list_1"}
                                     }
                                 }
                             }

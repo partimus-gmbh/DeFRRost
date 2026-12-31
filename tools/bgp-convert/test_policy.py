@@ -14,6 +14,8 @@ import os
 import shutil
 import sys
 
+import pytest
+
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import classic  # noqa: E402
@@ -668,6 +670,216 @@ def setting(action, value):
 
 
 BGP = "frr-bgp-route-map:"
+
+
+# a line of the old vtysh for each clause that no other test reads
+LINES = {
+    "match evpn default-route": ("evpn-default-route", {"evpn-default-route": [None]}),
+    "match mac address MACS": ("mac-address-list", {"list-name": "MACS"}),
+    "match evpn rd 65003:7": ("evpn-rd", {"route-distinguisher": "65003:7"}),
+    "match ip route-source A4": ("ip-route-source", {"list-name": "A4"}),
+    "match ip route-source prefix-list H4": (
+        "ip-route-source-prefix-list",
+        {"list-name": "H4"},
+    ),
+    "match origin igp": ("match-origin", {"origin": "igp"}),
+    "match aspa upstream valid": (
+        "aspa",
+        {"aspa-direction": "upstream", "aspa-state": "valid"},
+    ),
+    "match vpn dataplane mpls": ("match-vpn-dataplane", {"vpn-dataplane": "mpls"}),
+    "set table 100": ("table", {"table": 100}),
+    "set distance 30": ("distance", {"distance": 30}),
+    "set label-index 7": ("label-index", {"label-index": 7}),
+    "set originator-id 192.0.2.9": ("originator-id", {"originator-id": "192.0.2.9"}),
+    "set aggregator as 65003 192.0.2.9": (
+        "aggregator",
+        {"aggregator": {"aggregator-asn": 65003, "aggregator-address": "192.0.2.9"}},
+    ),
+    "set aggregator as 1.10 192.0.2.9": (
+        "aggregator",
+        {"aggregator": {"aggregator-asn": 65546, "aggregator-address": "192.0.2.9"}},
+    ),
+    "set vpnv4 next-hop 192.0.2.9": (
+        "ipv4-vpn-address",
+        {"ipv4-address": "192.0.2.9"},
+    ),
+    "set vpnv6 next-hop 2001:db8::9": (
+        "ipv6-vpn-address",
+        {"ipv6-address": "2001:db8::9"},
+    ),
+    "set ipv4 vpn next-hop 192.0.2.9": (
+        "ipv4-vpn-address",
+        {"ipv4-address": "192.0.2.9"},
+    ),
+    "set ipv6 vpn next-hop 2001:db8::9": (
+        "ipv6-vpn-address",
+        {"ipv6-address": "2001:db8::9"},
+    ),
+}
+OTHER_LINES = {
+    "match ip address prefix-len 24": (
+        "frr-zebra-route-map:ipv4-prefix-length",
+        {"frr-zebra-route-map:ipv4-prefix-length": 24},
+    ),
+    "match ipv6 address prefix-len 64": (
+        "frr-zebra-route-map:ipv6-prefix-length",
+        {"frr-zebra-route-map:ipv6-prefix-length": 64},
+    ),
+    "match ip next-hop prefix-len 24": (
+        "frr-zebra-route-map:ipv4-next-hop-prefix-length",
+        {"frr-zebra-route-map:ipv4-prefix-length": 24},
+    ),
+    "match source-instance 7": (
+        "frr-zebra-route-map:source-instance",
+        {"frr-zebra-route-map:source-instance": 7},
+    ),
+    "set src 2001:db8::9": (
+        "frr-zebra-route-map:src-address",
+        {"frr-zebra-route-map:ipv6-src-address": "2001:db8::9"},
+    ),
+    "set metric rtt": ("frr-route-map:set-metric", {"use-round-trip-time": True}),
+    "set metric +rtt": ("frr-route-map:set-metric", {"add-round-trip-time": True}),
+    "set metric -rtt": ("frr-route-map:set-metric", {"subtract-round-trip-time": True}),
+}
+for _line, (_clause, _value) in LINES.items():
+    OTHER_LINES[_line] = (BGP + _clause, {BGP + k: v for k, v in _value.items()})
+
+
+@pytest.mark.parametrize("line", OTHER_LINES)
+def test_a_line_and_its_clause(line):
+    entry = entry_of("route-map M permit 10\n %s\n" % line)
+    clause, value = OTHER_LINES[line]
+    if line.startswith("match"):
+        assert entry["match-condition"] == [match(clause, value)]
+    else:
+        assert entry["set-action"] == [setting(clause, value)]
+
+
+# clauses that were in the model alone, and what another clause is read for
+NO_LINE = {BGP + "evpn-" + n for n in ("l2vni", "l3vni")}
+NO_LINE |= {BGP + "set-evpn-" + n for n in ("l2vni", "l3vni")}
+for _name in ("rt2-mpls-label1", "rt2-mpls-label2", "rt5-mpls-label"):
+    NO_LINE |= {BGP + "evpn-" + _name, BGP + "set-evpn-" + _name}
+NOT_ANY_MORE = ("probability 50", "script S")
+NO_LINE |= {BGP + n for n in ("probability", "match-script")}
+# vtysh gave these lines to two daemons
+NO_LINE |= {"frr-ospf6-route-map:metric-type", "frr-zebra-route-map:source-protocol"}
+
+
+@pytest.mark.parametrize("words", NOT_ANY_MORE)
+def test_a_clause_that_is_gone_is_refused_at_its_line(words):
+    res = policy.read("route-map M permit 10\n match %s\n" % words, "f")
+    ((lineno, line, why),) = res.refusals
+    assert (lineno, line) == (2, "match " + words)
+    assert why == policy.NOT_ANY_MORE % words.split()[0]
+
+
+@pytest.mark.parametrize(
+    "clause, af", [("mac-address-list", "mac"), ("ip-route-source", "ipv4")]
+)
+def test_the_list_that_a_clause_of_the_model_names(clause, af):
+    ref = policy._clause_ref(BGP + clause, {BGP + "list-name": "L"})
+    assert ref == ("access-list", (af, "L"))
+
+
+# a line for each of the other clauses
+THE_REST = """
+match interface eth0
+match ip address A
+match ip address prefix-list P
+match ipv6 address A
+match ipv6 address prefix-list P
+match ip next-hop A
+match ip next-hop prefix-list P
+match ip next-hop type blackhole
+match ipv6 next-hop A
+match ipv6 next-hop prefix-list P
+match ipv6 next-hop type blackhole
+match ip next-hop address 192.0.2.9
+match ipv6 next-hop address 2001:db8::9
+match metric 7
+match tag 7
+match evpn route-type macip
+match evpn vni 100
+match source-vrf RED
+match peer 192.0.2.9
+match src-peer 192.0.2.9
+match local-preference 100
+match alias NAMED
+match community C
+match community-limit 5
+match large-community L
+match extcommunity E
+match extcommunity-limit 5
+match as-path PATHS
+match as-path-count 5
+match rpki valid
+match rpki-extcommunity valid
+match source-protocol static
+match ip multicast-source 192.0.2.9
+match ipv6 multicast-source 2001:db8::9
+match ip multicast-group 239.1.1.1
+match ipv6 multicast-group ff1e::1
+match ip multicast-source prefix-list P
+match ipv6 multicast-source prefix-list P
+match ip multicast-group prefix-list P
+match ipv6 multicast-group prefix-list P
+match multicast-interface eth0
+match multicast-source-interface eth0
+set ip next-hop 192.0.2.9
+set ip next-hop unchanged
+set ipv6 next-hop local fe80::9
+set ipv6 next-hop global 2001:db8::9
+set ipv6 next-hop peer-address
+set ipv6 next-hop prefer-global
+set l3vpn next-hop encapsulation gre
+set metric 7
+set min-metric 7
+set max-metric 7
+set tag 7
+set sr-te color 7
+set local-preference 200
+set weight 7
+set origin igp
+set atomic-aggregate
+set aigp-metric 100
+set as-path prepend 65003
+set as-path replace any
+set as-path exclude 65003
+set community 65003:1
+set comm-list C delete
+set comm-list add C
+set comm-list replace C
+set large-community 65003:1:1
+set large-comm-list L delete
+set extended-comm-list E delete
+set extcommunity rt 65003:1
+set extcommunity soo 65003:1
+set extcommunity nt 192.0.2.9:0
+set extcommunity color 100
+set extcommunity bandwidth 100
+set extcommunity none
+set extcommunity evpn rmac 02:00:00:00:00:01
+set evpn gateway-ip ipv4 192.0.2.9
+set evpn gateway-ip ipv6 2001:db8::9
+set metric-type type-1
+set forwarding-address 2001:db8::9
+""".split(
+    "\n"
+)[
+    1:-1
+]
+
+
+def test_every_clause_has_a_line():
+    made = set()
+    for line in list(OTHER_LINES) + THE_REST:
+        entry = entry_of("route-map M permit 10\n %s\n" % line)
+        for one in entry.get("match-condition", []) + entry.get("set-action", []):
+            made.add(one.get("condition") or one.get("action"))
+    rows, _ = policy.oldformat.clause_table()
+    assert sorted(set(rows) - made) == sorted(NO_LINE)
 
 
 def test_the_match_clauses_of_route_maps():

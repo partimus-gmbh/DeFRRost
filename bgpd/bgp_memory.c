@@ -68,11 +68,6 @@ DEFINE_MTYPE(BGPD, ECOMMUNITY, "extcommunity");
 DEFINE_MTYPE(BGPD, ECOMMUNITY_VAL, "extcommunity val");
 DEFINE_MTYPE(BGPD, ECOMMUNITY_STR, "extcommunity str");
 
-DEFINE_MTYPE(BGPD, COMMUNITY_LIST, "community-list");
-DEFINE_MTYPE(BGPD, COMMUNITY_LIST_NAME, "community-list name");
-DEFINE_MTYPE(BGPD, COMMUNITY_LIST_ENTRY, "community-list entry");
-DEFINE_MTYPE(BGPD, COMMUNITY_LIST_CONFIG, "community-list config");
-DEFINE_MTYPE(BGPD, COMMUNITY_LIST_HANDLER, "community-list handler");
 
 DEFINE_MTYPE(BGPD, CLUSTER, "Cluster list");
 DEFINE_MTYPE(BGPD, CLUSTER_VAL, "Cluster list val");

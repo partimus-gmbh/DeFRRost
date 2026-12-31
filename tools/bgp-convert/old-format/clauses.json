@@ -1,0 +1,1220 @@
+{
+ "clauses": {
+  "frr-route-map:interface": {
+   "set": false,
+   "daemons": [
+    "BGP",
+    "OSPF",
+    "OSPF6",
+    "ZEBRA"
+   ],
+   "flags": [],
+   "rank": null,
+   "attribute": null,
+   "rule": "interface"
+  },
+  "frr-route-map:ipv4-address-list": {
+   "set": false,
+   "daemons": [
+    "BGP",
+    "ISIS",
+    "OSPF",
+    "ZEBRA"
+   ],
+   "flags": [],
+   "rank": null,
+   "attribute": null,
+   "rule": "ip address"
+  },
+  "frr-route-map:ipv4-prefix-list": {
+   "set": false,
+   "daemons": [
+    "BGP",
+    "ISIS",
+    "OSPF",
+    "ZEBRA"
+   ],
+   "flags": [],
+   "rank": null,
+   "attribute": null,
+   "rule": "ip address prefix-list"
+  },
+  "frr-route-map:ipv4-next-hop-list": {
+   "set": false,
+   "daemons": [
+    "BGP",
+    "OSPF",
+    "ZEBRA"
+   ],
+   "flags": [],
+   "rank": null,
+   "attribute": null,
+   "rule": "ip next-hop"
+  },
+  "frr-route-map:ipv4-next-hop-prefix-list": {
+   "set": false,
+   "daemons": [
+    "BGP",
+    "OSPF",
+    "ZEBRA"
+   ],
+   "flags": [],
+   "rank": null,
+   "attribute": null,
+   "rule": "ip next-hop prefix-list"
+  },
+  "frr-route-map:ipv4-next-hop-type": {
+   "set": false,
+   "daemons": [
+    "BGP",
+    "OSPF",
+    "ZEBRA"
+   ],
+   "flags": [],
+   "rank": null,
+   "attribute": null,
+   "rule": "ip next-hop type"
+  },
+  "frr-route-map:ipv6-address-list": {
+   "set": false,
+   "daemons": [
+    "BGP",
+    "ISIS",
+    "ZEBRA"
+   ],
+   "flags": [],
+   "rank": null,
+   "attribute": null,
+   "rule": "ipv6 address"
+  },
+  "frr-route-map:ipv6-prefix-list": {
+   "set": false,
+   "daemons": [
+    "BGP",
+    "ISIS",
+    "OSPF6",
+    "ZEBRA"
+   ],
+   "flags": [],
+   "rank": null,
+   "attribute": null,
+   "rule": "ipv6 address prefix-list"
+  },
+  "frr-route-map:ipv6-next-hop-list": {
+   "set": false,
+   "daemons": [
+    "BGP"
+   ],
+   "flags": [],
+   "rank": null,
+   "attribute": null,
+   "rule": "ipv6 next-hop"
+  },
+  "frr-route-map:ipv6-next-hop-prefix-list": {
+   "set": false,
+   "daemons": [
+    "BGP"
+   ],
+   "flags": [],
+   "rank": null,
+   "attribute": null,
+   "rule": "ipv6 next-hop prefix-list"
+  },
+  "frr-route-map:ipv6-next-hop-type": {
+   "set": false,
+   "daemons": [
+    "BGP",
+    "ZEBRA"
+   ],
+   "flags": [],
+   "rank": null,
+   "attribute": null,
+   "rule": "ipv6 next-hop type"
+  },
+  "frr-route-map:match-metric": {
+   "set": false,
+   "daemons": [
+    "BGP"
+   ],
+   "flags": [],
+   "rank": null,
+   "attribute": null,
+   "rule": "metric"
+  },
+  "frr-route-map:match-tag": {
+   "set": false,
+   "daemons": [
+    "BGP",
+    "ISIS",
+    "OSPF",
+    "OSPF6",
+    "ZEBRA"
+   ],
+   "flags": [],
+   "rank": null,
+   "attribute": null,
+   "rule": "tag"
+  },
+  "frr-route-map:ipv4-next-hop": {
+   "set": true,
+   "daemons": [
+    "BGP"
+   ],
+   "flags": [
+    "F_RIB"
+   ],
+   "rank": "REPLACE",
+   "attribute": "next-hop",
+   "rule": "ip next-hop"
+  },
+  "frr-route-map:ipv6-next-hop": {
+   "set": true,
+   "daemons": [
+    "BGP"
+   ],
+   "flags": [
+    "F_RIB"
+   ],
+   "rank": "REPLACE",
+   "attribute": "ipv6-next-hop-local",
+   "rule": "ipv6 next-hop local"
+  },
+  "frr-route-map:set-metric": {
+   "set": true,
+   "daemons": [
+    "BGP",
+    "ISIS",
+    "OSPF",
+    "OSPF6"
+   ],
+   "flags": [
+    "F_RIB"
+   ],
+   "rank": "REPLACE",
+   "attribute": "metric",
+   "rule": "metric"
+  },
+  "frr-route-map:set-min-metric": {
+   "set": true,
+   "daemons": [
+    "OSPF"
+   ],
+   "flags": [],
+   "rank": "BOUND",
+   "attribute": "metric",
+   "rule": "min-metric"
+  },
+  "frr-route-map:set-max-metric": {
+   "set": true,
+   "daemons": [
+    "OSPF"
+   ],
+   "flags": [],
+   "rank": "BOUND",
+   "attribute": "metric",
+   "rule": "max-metric"
+  },
+  "frr-route-map:set-tag": {
+   "set": true,
+   "daemons": [
+    "BGP",
+    "OSPF",
+    "OSPF6"
+   ],
+   "flags": [
+    "F_RIB"
+   ],
+   "rank": "REPLACE",
+   "attribute": "tag",
+   "rule": "tag"
+  },
+  "frr-route-map:set-sr-te-color": {
+   "set": true,
+   "daemons": [
+    "BGP"
+   ],
+   "flags": [],
+   "rank": "REPLACE",
+   "attribute": "sr-te-color",
+   "rule": "sr-te color"
+  },
+  "frr-bgp-route-map:match-alias": {
+   "set": false,
+   "daemons": [
+    "BGP"
+   ],
+   "flags": [],
+   "rank": null,
+   "attribute": null,
+   "rule": "alias"
+  },
+  "frr-bgp-route-map:match-vpn-dataplane": {
+   "set": false,
+   "daemons": [
+    "BGP"
+   ],
+   "flags": [],
+   "rank": null,
+   "attribute": null,
+   "rule": "vpn dataplane"
+  },
+  "frr-bgp-route-map:match-local-preference": {
+   "set": false,
+   "daemons": [
+    "BGP"
+   ],
+   "flags": [],
+   "rank": null,
+   "attribute": null,
+   "rule": "local-preference"
+  },
+  "frr-bgp-route-map:match-script": {
+   "set": false,
+   "daemons": [
+    "BGP"
+   ],
+   "flags": [
+    "ROUTEMAP_CLAUSE_F_SCRIPTING"
+   ],
+   "rank": null,
+   "attribute": null,
+   "rule": "script"
+  },
+  "frr-bgp-route-map:match-origin": {
+   "set": false,
+   "daemons": [
+    "BGP"
+   ],
+   "flags": [],
+   "rank": null,
+   "attribute": null,
+   "rule": "origin"
+  },
+  "frr-bgp-route-map:rpki": {
+   "set": false,
+   "daemons": [
+    "BGP"
+   ],
+   "flags": [
+    "ROUTEMAP_CLAUSE_F_MODULE"
+   ],
+   "rank": null,
+   "attribute": null,
+   "rule": "rpki"
+  },
+  "frr-bgp-route-map:rpki-extcommunity": {
+   "set": false,
+   "daemons": [
+    "BGP"
+   ],
+   "flags": [],
+   "rank": null,
+   "attribute": null,
+   "rule": "rpki-extcommunity"
+  },
+  "frr-bgp-route-map:aspa": {
+   "set": false,
+   "daemons": [
+    "BGP"
+   ],
+   "flags": [
+    "ROUTEMAP_CLAUSE_F_MODULE"
+   ],
+   "rank": null,
+   "attribute": null,
+   "rule": "aspa"
+  },
+  "frr-bgp-route-map:probability": {
+   "set": false,
+   "daemons": [
+    "BGP"
+   ],
+   "flags": [],
+   "rank": null,
+   "attribute": null,
+   "rule": "probability"
+  },
+  "frr-bgp-route-map:source-vrf": {
+   "set": false,
+   "daemons": [
+    "BGP"
+   ],
+   "flags": [],
+   "rank": null,
+   "attribute": null,
+   "rule": "source-vrf"
+  },
+  "frr-bgp-route-map:peer": {
+   "set": false,
+   "daemons": [
+    "BGP"
+   ],
+   "flags": [],
+   "rank": null,
+   "attribute": null,
+   "rule": "peer"
+  },
+  "frr-bgp-route-map:src-peer": {
+   "set": false,
+   "daemons": [
+    "BGP"
+   ],
+   "flags": [],
+   "rank": null,
+   "attribute": null,
+   "rule": "src-peer"
+  },
+  "frr-bgp-route-map:mac-address-list": {
+   "set": false,
+   "daemons": [
+    "BGP"
+   ],
+   "flags": [],
+   "rank": null,
+   "attribute": null,
+   "rule": "mac address"
+  },
+  "frr-bgp-route-map:ip-route-source": {
+   "set": false,
+   "daemons": [
+    "BGP"
+   ],
+   "flags": [],
+   "rank": null,
+   "attribute": null,
+   "rule": "ip route-source"
+  },
+  "frr-bgp-route-map:ip-route-source-prefix-list": {
+   "set": false,
+   "daemons": [
+    "BGP"
+   ],
+   "flags": [],
+   "rank": null,
+   "attribute": null,
+   "rule": "ip route-source prefix-list"
+  },
+  "frr-bgp-route-map:evpn-route-type": {
+   "set": false,
+   "daemons": [
+    "BGP"
+   ],
+   "flags": [],
+   "rank": null,
+   "attribute": null,
+   "rule": "evpn route-type"
+  },
+  "frr-bgp-route-map:evpn-default-route": {
+   "set": false,
+   "daemons": [
+    "BGP"
+   ],
+   "flags": [],
+   "rank": null,
+   "attribute": null,
+   "rule": "evpn default-route"
+  },
+  "frr-bgp-route-map:evpn-vni": {
+   "set": false,
+   "daemons": [
+    "BGP"
+   ],
+   "flags": [],
+   "rank": null,
+   "attribute": null,
+   "rule": "evpn vni"
+  },
+  "frr-bgp-route-map:evpn-l2vni": {
+   "set": false,
+   "daemons": [
+    "BGP"
+   ],
+   "flags": [],
+   "rank": null,
+   "attribute": null,
+   "rule": "evpn l2vni"
+  },
+  "frr-bgp-route-map:evpn-l3vni": {
+   "set": false,
+   "daemons": [
+    "BGP"
+   ],
+   "flags": [],
+   "rank": null,
+   "attribute": null,
+   "rule": "evpn l3vni"
+  },
+  "frr-bgp-route-map:evpn-rt2-mpls-label1": {
+   "set": false,
+   "daemons": [
+    "BGP"
+   ],
+   "flags": [],
+   "rank": null,
+   "attribute": null,
+   "rule": "evpn rt2-mpls-label1"
+  },
+  "frr-bgp-route-map:evpn-rt2-mpls-label2": {
+   "set": false,
+   "daemons": [
+    "BGP"
+   ],
+   "flags": [],
+   "rank": null,
+   "attribute": null,
+   "rule": "evpn rt2-mpls-label2"
+  },
+  "frr-bgp-route-map:evpn-rt5-mpls-label": {
+   "set": false,
+   "daemons": [
+    "BGP"
+   ],
+   "flags": [],
+   "rank": null,
+   "attribute": null,
+   "rule": "evpn rt5-mpls-label"
+  },
+  "frr-bgp-route-map:evpn-rd": {
+   "set": false,
+   "daemons": [
+    "BGP"
+   ],
+   "flags": [],
+   "rank": null,
+   "attribute": null,
+   "rule": "evpn rd"
+  },
+  "frr-bgp-route-map:match-community": {
+   "set": false,
+   "daemons": [
+    "BGP"
+   ],
+   "flags": [],
+   "rank": null,
+   "attribute": null,
+   "rule": "community"
+  },
+  "frr-bgp-route-map:match-community-limit": {
+   "set": false,
+   "daemons": [
+    "BGP"
+   ],
+   "flags": [],
+   "rank": null,
+   "attribute": null,
+   "rule": "community-limit"
+  },
+  "frr-bgp-route-map:match-large-community": {
+   "set": false,
+   "daemons": [
+    "BGP"
+   ],
+   "flags": [],
+   "rank": null,
+   "attribute": null,
+   "rule": "large-community"
+  },
+  "frr-bgp-route-map:match-extcommunity": {
+   "set": false,
+   "daemons": [
+    "BGP"
+   ],
+   "flags": [],
+   "rank": null,
+   "attribute": null,
+   "rule": "extcommunity"
+  },
+  "frr-bgp-route-map:match-extcommunity-limit": {
+   "set": false,
+   "daemons": [
+    "BGP"
+   ],
+   "flags": [],
+   "rank": null,
+   "attribute": null,
+   "rule": "extcommunity-limit"
+  },
+  "frr-bgp-route-map:as-path-list": {
+   "set": false,
+   "daemons": [
+    "BGP"
+   ],
+   "flags": [],
+   "rank": null,
+   "attribute": null,
+   "rule": "as-path"
+  },
+  "frr-bgp-route-map:match-as-path-count": {
+   "set": false,
+   "daemons": [
+    "BGP"
+   ],
+   "flags": [],
+   "rank": null,
+   "attribute": null,
+   "rule": "as-path-count"
+  },
+  "frr-bgp-route-map:ipv4-nexthop": {
+   "set": false,
+   "daemons": [
+    "BGP"
+   ],
+   "flags": [],
+   "rank": null,
+   "attribute": null,
+   "rule": "ip next-hop address"
+  },
+  "frr-bgp-route-map:ipv6-nexthop": {
+   "set": false,
+   "daemons": [
+    "BGP"
+   ],
+   "flags": [],
+   "rank": null,
+   "attribute": null,
+   "rule": "ipv6 next-hop address"
+  },
+  "frr-bgp-route-map:source-protocol": {
+   "set": false,
+   "daemons": [
+    "BGP"
+   ],
+   "flags": [],
+   "rank": null,
+   "attribute": null,
+   "rule": "source-protocol"
+  },
+  "frr-bgp-route-map:distance": {
+   "set": true,
+   "daemons": [
+    "BGP"
+   ],
+   "flags": [],
+   "rank": "REPLACE",
+   "attribute": "distance",
+   "rule": "distance"
+  },
+  "frr-bgp-route-map:set-extcommunity-none": {
+   "set": true,
+   "daemons": [
+    "BGP"
+   ],
+   "flags": [],
+   "rank": "CLEAR",
+   "attribute": "extcommunity",
+   "rule": "extcommunity"
+  },
+  "frr-bgp-route-map:set-extcommunity-rt": {
+   "set": true,
+   "daemons": [
+    "BGP"
+   ],
+   "flags": [],
+   "rank": "ADD",
+   "attribute": "extcommunity",
+   "rule": "extcommunity rt"
+  },
+  "frr-bgp-route-map:set-extcommunity-nt": {
+   "set": true,
+   "daemons": [
+    "BGP"
+   ],
+   "flags": [],
+   "rank": "ADD",
+   "attribute": "extcommunity",
+   "rule": "extcommunity nt"
+  },
+  "frr-bgp-route-map:set-extcommunity-soo": {
+   "set": true,
+   "daemons": [
+    "BGP"
+   ],
+   "flags": [],
+   "rank": "ADD",
+   "attribute": "extcommunity",
+   "rule": "extcommunity soo"
+  },
+  "frr-bgp-route-map:set-extcommunity-lb": {
+   "set": true,
+   "daemons": [
+    "BGP"
+   ],
+   "flags": [],
+   "rank": "ADD",
+   "attribute": "extcommunity",
+   "rule": "extcommunity bandwidth"
+  },
+  "frr-bgp-route-map:set-extcommunity-color": {
+   "set": true,
+   "daemons": [
+    "BGP"
+   ],
+   "flags": [],
+   "rank": "ADD",
+   "attribute": "extcommunity",
+   "rule": "extcommunity color"
+  },
+  "frr-bgp-route-map:set-ipv4-nexthop": {
+   "set": true,
+   "daemons": [
+    "BGP"
+   ],
+   "flags": [
+    "F_RIB"
+   ],
+   "rank": "REPLACE",
+   "attribute": "next-hop",
+   "rule": "ip next-hop"
+  },
+  "frr-bgp-route-map:ipv4-vpn-address": {
+   "set": true,
+   "daemons": [
+    "BGP"
+   ],
+   "flags": [],
+   "rank": "REPLACE",
+   "attribute": "vpn-next-hop",
+   "rule": "ipv4 vpn next-hop"
+  },
+  "frr-bgp-route-map:ipv6-nexthop-global": {
+   "set": true,
+   "daemons": [
+    "BGP"
+   ],
+   "flags": [
+    "F_RIB"
+   ],
+   "rank": "REPLACE",
+   "attribute": "ipv6-next-hop-global",
+   "rule": "ipv6 next-hop global"
+  },
+  "frr-bgp-route-map:ipv6-prefer-global": {
+   "set": true,
+   "daemons": [
+    "BGP"
+   ],
+   "flags": [
+    "F_RIB"
+   ],
+   "rank": "REPLACE",
+   "attribute": "ipv6-next-hop-prefer-global",
+   "rule": "ipv6 next-hop prefer-global"
+  },
+  "frr-bgp-route-map:ipv6-peer-address": {
+   "set": true,
+   "daemons": [
+    "BGP"
+   ],
+   "flags": [
+    "F_RIB"
+   ],
+   "rank": "REPLACE",
+   "attribute": "ipv6-next-hop-global",
+   "rule": "ipv6 next-hop peer-address"
+  },
+  "frr-bgp-route-map:ipv6-vpn-address": {
+   "set": true,
+   "daemons": [
+    "BGP"
+   ],
+   "flags": [],
+   "rank": "REPLACE",
+   "attribute": "vpn-next-hop",
+   "rule": "ipv6 vpn next-hop"
+  },
+  "frr-bgp-route-map:label-index": {
+   "set": true,
+   "daemons": [
+    "BGP"
+   ],
+   "flags": [],
+   "rank": "REPLACE",
+   "attribute": "label-index",
+   "rule": "label-index"
+  },
+  "frr-bgp-route-map:set-local-preference": {
+   "set": true,
+   "daemons": [
+    "BGP"
+   ],
+   "flags": [],
+   "rank": "REPLACE",
+   "attribute": "local-preference",
+   "rule": "local-preference"
+  },
+  "frr-bgp-route-map:set-origin": {
+   "set": true,
+   "daemons": [
+    "BGP"
+   ],
+   "flags": [],
+   "rank": "REPLACE",
+   "attribute": "origin",
+   "rule": "origin"
+  },
+  "frr-bgp-route-map:weight": {
+   "set": true,
+   "daemons": [
+    "BGP"
+   ],
+   "flags": [],
+   "rank": "REPLACE",
+   "attribute": "weight",
+   "rule": "weight"
+  },
+  "frr-bgp-route-map:originator-id": {
+   "set": true,
+   "daemons": [
+    "BGP"
+   ],
+   "flags": [],
+   "rank": "REPLACE",
+   "attribute": "originator-id",
+   "rule": "originator-id"
+  },
+  "frr-bgp-route-map:table": {
+   "set": true,
+   "daemons": [
+    "BGP"
+   ],
+   "flags": [],
+   "rank": "REPLACE",
+   "attribute": "table",
+   "rule": "table"
+  },
+  "frr-bgp-route-map:atomic-aggregate": {
+   "set": true,
+   "daemons": [
+    "BGP"
+   ],
+   "flags": [],
+   "rank": "REPLACE",
+   "attribute": "atomic-aggregate",
+   "rule": "atomic-aggregate"
+  },
+  "frr-bgp-route-map:aigp-metric": {
+   "set": true,
+   "daemons": [
+    "BGP"
+   ],
+   "flags": [],
+   "rank": "REPLACE",
+   "attribute": "aigp-metric",
+   "rule": "aigp-metric"
+  },
+  "frr-bgp-route-map:as-path-prepend": {
+   "set": true,
+   "daemons": [
+    "BGP"
+   ],
+   "flags": [],
+   "rank": "ADD",
+   "attribute": "as-path",
+   "rule": "as-path prepend"
+  },
+  "frr-bgp-route-map:as-path-exclude": {
+   "set": true,
+   "daemons": [
+    "BGP"
+   ],
+   "flags": [
+    "ROUTEMAP_CLAUSE_F_LIST_FORM"
+   ],
+   "rank": "CLEAR",
+   "attribute": "as-path",
+   "rule": "as-path exclude"
+  },
+  "frr-bgp-route-map:as-path-replace": {
+   "set": true,
+   "daemons": [
+    "BGP"
+   ],
+   "flags": [
+    "ROUTEMAP_CLAUSE_F_LIST_FORM"
+   ],
+   "rank": "REPLACE",
+   "attribute": "as-path",
+   "rule": "as-path replace"
+  },
+  "frr-bgp-route-map:set-community": {
+   "set": true,
+   "daemons": [
+    "BGP"
+   ],
+   "flags": [],
+   "rank": "REPLACE",
+   "attribute": "community",
+   "rule": "community"
+  },
+  "frr-bgp-route-map:set-large-community": {
+   "set": true,
+   "daemons": [
+    "BGP"
+   ],
+   "flags": [],
+   "rank": "REPLACE",
+   "attribute": "large-community",
+   "rule": "large-community"
+  },
+  "frr-bgp-route-map:aggregator": {
+   "set": true,
+   "daemons": [
+    "BGP"
+   ],
+   "flags": [],
+   "rank": "REPLACE",
+   "attribute": "aggregator",
+   "rule": "aggregator as"
+  },
+  "frr-bgp-route-map:comm-list-add": {
+   "set": true,
+   "daemons": [
+    "BGP"
+   ],
+   "flags": [],
+   "rank": "ADD",
+   "attribute": "community",
+   "rule": "comm-list-add"
+  },
+  "frr-bgp-route-map:comm-list-delete": {
+   "set": true,
+   "daemons": [
+    "BGP"
+   ],
+   "flags": [],
+   "rank": "CLEAR",
+   "attribute": "community",
+   "rule": "comm-list-delete"
+  },
+  "frr-bgp-route-map:comm-list-replace": {
+   "set": true,
+   "daemons": [
+    "BGP"
+   ],
+   "flags": [],
+   "rank": "REPLACE",
+   "attribute": "community",
+   "rule": "comm-list-replace"
+  },
+  "frr-bgp-route-map:large-comm-list-delete": {
+   "set": true,
+   "daemons": [
+    "BGP"
+   ],
+   "flags": [],
+   "rank": "CLEAR",
+   "attribute": "large-community",
+   "rule": "large-comm-list"
+  },
+  "frr-bgp-route-map:extended-comm-list-delete": {
+   "set": true,
+   "daemons": [
+    "BGP"
+   ],
+   "flags": [],
+   "rank": "CLEAR",
+   "attribute": "extcommunity",
+   "rule": "extended-comm-list"
+  },
+  "frr-bgp-route-map:set-evpn-gateway-ip-ipv4": {
+   "set": true,
+   "daemons": [
+    "BGP"
+   ],
+   "flags": [],
+   "rank": "REPLACE",
+   "attribute": "evpn-gateway-ip",
+   "rule": "evpn gateway-ip ipv4"
+  },
+  "frr-bgp-route-map:set-evpn-gateway-ip-ipv6": {
+   "set": true,
+   "daemons": [
+    "BGP"
+   ],
+   "flags": [],
+   "rank": "REPLACE",
+   "attribute": "evpn-gateway-ip",
+   "rule": "evpn gateway-ip ipv6"
+  },
+  "frr-bgp-route-map:set-evpn-l2vni": {
+   "set": true,
+   "daemons": [
+    "BGP"
+   ],
+   "flags": [],
+   "rank": "REPLACE",
+   "attribute": "evpn-label1",
+   "rule": "evpn l2vni"
+  },
+  "frr-bgp-route-map:set-evpn-l3vni": {
+   "set": true,
+   "daemons": [
+    "BGP"
+   ],
+   "flags": [],
+   "rank": "REPLACE",
+   "attribute": "evpn-l3-label",
+   "rule": "evpn l3vni"
+  },
+  "frr-bgp-route-map:set-evpn-rt2-mpls-label1": {
+   "set": true,
+   "daemons": [
+    "BGP"
+   ],
+   "flags": [],
+   "rank": "REPLACE",
+   "attribute": "evpn-label1",
+   "rule": "evpn rt2-mpls-label1"
+  },
+  "frr-bgp-route-map:set-evpn-rt2-mpls-label2": {
+   "set": true,
+   "daemons": [
+    "BGP"
+   ],
+   "flags": [],
+   "rank": "REPLACE",
+   "attribute": "evpn-l3-label",
+   "rule": "evpn rt2-mpls-label2"
+  },
+  "frr-bgp-route-map:set-evpn-rt5-mpls-label": {
+   "set": true,
+   "daemons": [
+    "BGP"
+   ],
+   "flags": [],
+   "rank": "REPLACE",
+   "attribute": "evpn-l3-label",
+   "rule": "evpn rt5-mpls-label"
+  },
+  "frr-bgp-route-map:set-extcommunity-evpn-rmac": {
+   "set": true,
+   "daemons": [
+    "BGP"
+   ],
+   "flags": [],
+   "rank": "ADD",
+   "attribute": "extcommunity",
+   "rule": "extcommunity evpn rmac"
+  },
+  "frr-bgp-route-map:set-l3vpn-nexthop-encapsulation": {
+   "set": true,
+   "daemons": [
+    "BGP"
+   ],
+   "flags": [],
+   "rank": "REPLACE",
+   "attribute": "l3vpn-encapsulation",
+   "rule": "l3vpn next-hop encapsulation"
+  },
+  "frr-ospf-route-map:metric-type": {
+   "set": true,
+   "daemons": [
+    "OSPF",
+    "OSPF6"
+   ],
+   "flags": [],
+   "rank": "REPLACE",
+   "attribute": "metric-type",
+   "rule": "metric-type"
+  },
+  "frr-ospf6-route-map:forwarding-address": {
+   "set": true,
+   "daemons": [
+    "OSPF6"
+   ],
+   "flags": [],
+   "rank": "REPLACE",
+   "attribute": "forwarding-address",
+   "rule": "forwarding-address"
+  },
+  "frr-ospf6-route-map:metric-type": {
+   "set": true,
+   "daemons": [
+    "OSPF6"
+   ],
+   "flags": [],
+   "rank": "REPLACE",
+   "attribute": "metric-type",
+   "rule": "metric-type"
+  },
+  "frr-pim-route-map:ipv4-multicast-source": {
+   "set": false,
+   "daemons": [
+    "PIM"
+   ],
+   "flags": [],
+   "rank": null,
+   "attribute": null,
+   "rule": "multicast-source"
+  },
+  "frr-pim-route-map:ipv6-multicast-source": {
+   "set": false,
+   "daemons": [
+    "PIM"
+   ],
+   "flags": [],
+   "rank": null,
+   "attribute": null,
+   "rule": "multicast-source-v6"
+  },
+  "frr-pim-route-map:ipv4-multicast-source-prefix-list": {
+   "set": false,
+   "daemons": [
+    "PIM"
+   ],
+   "flags": [],
+   "rank": null,
+   "attribute": null,
+   "rule": "multicast-source prefix-list"
+  },
+  "frr-pim-route-map:ipv6-multicast-source-prefix-list": {
+   "set": false,
+   "daemons": [
+    "PIM"
+   ],
+   "flags": [],
+   "rank": null,
+   "attribute": null,
+   "rule": "multicast-source-v6 prefix-list"
+  },
+  "frr-pim-route-map:ipv4-multicast-group": {
+   "set": false,
+   "daemons": [
+    "PIM"
+   ],
+   "flags": [],
+   "rank": null,
+   "attribute": null,
+   "rule": "multicast-group"
+  },
+  "frr-pim-route-map:ipv6-multicast-group": {
+   "set": false,
+   "daemons": [
+    "PIM"
+   ],
+   "flags": [],
+   "rank": null,
+   "attribute": null,
+   "rule": "multicast-group-v6"
+  },
+  "frr-pim-route-map:ipv4-multicast-group-prefix-list": {
+   "set": false,
+   "daemons": [
+    "PIM"
+   ],
+   "flags": [],
+   "rank": null,
+   "attribute": null,
+   "rule": "multicast-group prefix-list"
+  },
+  "frr-pim-route-map:ipv6-multicast-group-prefix-list": {
+   "set": false,
+   "daemons": [
+    "PIM"
+   ],
+   "flags": [],
+   "rank": null,
+   "attribute": null,
+   "rule": "multicast-group-v6 prefix-list"
+  },
+  "frr-pim-route-map:multicast-interface": {
+   "set": false,
+   "daemons": [
+    "PIM"
+   ],
+   "flags": [],
+   "rank": null,
+   "attribute": null,
+   "rule": "multicast-interface"
+  },
+  "frr-pim-route-map:multicast-source-interface": {
+   "set": false,
+   "daemons": [
+    "PIM"
+   ],
+   "flags": [],
+   "rank": null,
+   "attribute": null,
+   "rule": "multicast-source-interface"
+  },
+  "frr-zebra-route-map:ipv4-prefix-length": {
+   "set": false,
+   "daemons": [
+    "ZEBRA"
+   ],
+   "flags": [],
+   "rank": null,
+   "attribute": null,
+   "rule": "ip address prefix-len"
+  },
+  "frr-zebra-route-map:ipv4-next-hop-prefix-length": {
+   "set": false,
+   "daemons": [
+    "ZEBRA"
+   ],
+   "flags": [],
+   "rank": null,
+   "attribute": null,
+   "rule": "ip next-hop prefix-len"
+  },
+  "frr-zebra-route-map:ipv6-prefix-length": {
+   "set": false,
+   "daemons": [
+    "ZEBRA"
+   ],
+   "flags": [],
+   "rank": null,
+   "attribute": null,
+   "rule": "ipv6 address prefix-len"
+  },
+  "frr-zebra-route-map:source-instance": {
+   "set": false,
+   "daemons": [
+    "ZEBRA"
+   ],
+   "flags": [],
+   "rank": null,
+   "attribute": null,
+   "rule": "source-instance"
+  },
+  "frr-zebra-route-map:source-protocol": {
+   "set": false,
+   "daemons": [
+    "ZEBRA"
+   ],
+   "flags": [],
+   "rank": null,
+   "attribute": null,
+   "rule": "source-protocol"
+  },
+  "frr-zebra-route-map:src-address": {
+   "set": true,
+   "daemons": [
+    "ZEBRA"
+   ],
+   "flags": [],
+   "rank": "REPLACE",
+   "attribute": "src",
+   "rule": "src"
+  }
+ },
+ "contexts": {
+  "bgp-import": "ALL",
+  "bgp-export": "ALL",
+  "bgp-unsuppress": "ALL",
+  "bgp-allow-own-as": "NONE",
+  "bgp-advertise": "ALL",
+  "bgp-condition": "NONE",
+  "bgp-default-originate": "ALL",
+  "bgp-network": "ALL",
+  "bgp-aggregate": "ALL",
+  "bgp-suppress": "NONE",
+  "bgp-redistribute": "ALL",
+  "bgp-rib": "RIB",
+  "bgp-leak": "ALL",
+  "bgp-evpn-export": "ALL",
+  "zebra-protocol": "ALL",
+  "zebra-import-table": "NONE",
+  "zebra-nht": "NONE"
+ }
+}

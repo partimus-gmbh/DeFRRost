@@ -33,12 +33,17 @@
 extern "C" {
 #endif
 
+/* The most names of a chain, as every leaf-list of the configuration that is one has it. */
+#define POLICY_CHAIN_MAX 16
+
 PREDECL_RBTREE_UNIQ(policy_chains);
 
 struct policy_chain {
 	struct policy_chains_item item;
 
 	unsigned int holds;
+	/* those of them that are no use of their own (policy_chain_hold_copy()) */
+	unsigned int copies;
 	/* the names in order, with a space between them */
 	char *text;
 	/* in order, each held. At least one */
@@ -56,6 +61,19 @@ extern struct policy_chain *policy_chain_hold_names(enum policy_kind kind,
 extern struct policy_chain *policy_chain_hold(struct policy_chain *chain);
 /* End one hold of chain (NULL: nothing), which may be gone afterwards. */
 extern void policy_chain_release(struct policy_chain *chain);
+
+/*
+ * The same for what has the chain beside the place that names it, as an update
+ * group has that of its neighbors: it is no use of the policies.
+ */
+extern struct policy_chain *policy_chain_hold_copy(struct policy_chain *chain);
+extern void policy_chain_release_copy(struct policy_chain *chain);
+
+/*
+ * How often obj is named: by the holders of its chains, without the copies, and
+ * by the contents of others.
+ */
+extern unsigned int policy_chain_uses(const struct policy_object *obj);
 
 /* ask is true for a policy of the chain. For NULL it is false. */
 extern bool policy_chain_any(const struct policy_chain *chain,

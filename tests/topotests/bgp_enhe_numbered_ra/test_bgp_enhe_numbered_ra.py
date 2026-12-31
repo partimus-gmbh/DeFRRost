@@ -10,8 +10,8 @@ router advertisements on the interface its address resolves over, when its
 session starts.
 
 r1 has two iBGP neighbors on r2: 2001:db8::2 with extended next hop and the
-ipv4-unicast family, and 2001:db8:f::2 with ipv6-unicast, whose routes r1's
-import route-map moves to the next hop 2001:db8::2. Those routes keep r1's
+ipv4-unicast family, and 2001:db8:f::2 with ipv6-unicast, whose routes r2 sends
+with the next hop 2001:db8::2, and r1 takes the global one. Those routes keep r1's
 next hop cache entry of 2001:db8::2 resolved while the first neighbor is
 removed and made again: the new neighbor attaches to an entry zebra has
 answered already, and must still get its router advertisements.

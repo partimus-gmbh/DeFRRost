@@ -3,7 +3,7 @@
  * The client of mgmtd that libfrr builds for a daemon from its description
  * (lib/mgmt_be_daemon.h), in five processes: a daemon with paths of its
  * own whose process loads no policy module, a daemon with no paths of its
- * own whose process loads the lists and the route-maps, a daemon with
+ * own whose process loads the access lists and the policies, a daemon with
  * both whose process loads the lists only and names their root itself, a
  * daemon whose file mgmtd reads (zebra, python/mgmt_backends.py) with paths
  * of its own, and a daemon with no paths of its own whose process loads the
@@ -34,7 +34,7 @@
 #include "mgmt_be_client.h"
 #include "mgmt_be_daemon.h"
 #include "northbound.h"
-#include "routemap.h"
+#include "policy_module.h"
 #include "vty.h"
 #include "yang.h"
 
@@ -153,7 +153,9 @@ static void print_client(struct mgmt_be_client *client)
 	       mgmt_be_client_config_awaited(NULL) ? "yes" : "no");
 	owns("/frr-test-daemon:own/item[name='a']/v");
 	owns("/frr-filter:lib/access-list[type='ipv4'][name='x']");
-	owns("/frr-route-map:lib/route-map[name='m']");
+	owns("/frr-policy:policy/policy-statement[name='m']");
+	owns("/frr-vrf:vrf[name='red']/linux-vrf");
+	owns("/frr-vrf:vrf[name='red']/type");
 	owns("/frr-defaults:defaults/profile");
 	owns("/frr-system:system/allow-reserved-ranges");
 	owns("/frr-system:system/logging/file/path");
@@ -222,7 +224,7 @@ static const struct frr_yang_module_info *const own_modules[] = {
 
 static const struct frr_yang_module_info *const policy_modules[] = {
 	&frr_filter_info,
-	&frr_route_map_info,
+	&frr_policy_info,
 };
 
 static const struct frr_yang_module_info *const key_chain_modules[] = {
@@ -259,7 +261,7 @@ int main(int argc, char **argv)
 {
 	in_child("paths of its own, no policy module loaded", "testd", own_modules,
 		 array_size(own_modules), &own_paths);
-	in_child("no paths of its own, the lists and the route-maps loaded", "testd",
+	in_child("no paths of its own, the access lists and the policies loaded", "testd",
 		 policy_modules, array_size(policy_modules), NULL);
 	in_child("both, the lists loaded and named by the daemon too", "testd", both_modules,
 		 array_size(both_modules), &both);

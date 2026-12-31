@@ -84,7 +84,7 @@ def test_bgp_table_map():
     edit_ok(
         r1,
         "delete",
-        "/frr-vrf:vrf[name='default']/frr-bgp:bgp/address-family/ipv4-unicast/rib-route-map",
+        "/frr-vrf:vrf[name='default']/frr-bgp:bgp/address-family/ipv4-unicast/rib-policy",
     )
 
     def _bgp_without_table_map():
@@ -114,9 +114,7 @@ def test_bgp_table_map():
                 {
                     "name": "default",
                     "frr-bgp:bgp": {
-                        "address-family": {
-                            "ipv4-unicast": {"rib-route-map": "TableMap"}
-                        }
+                        "address-family": {"ipv4-unicast": {"rib-policy": ["TableMap"]}}
                     },
                 }
             ]
@@ -184,7 +182,7 @@ def test_bgp_table_map_deny_after_attribute_change():
                         "address-family": {
                             "ipv4-unicast": {
                                 "network": [
-                                    {"prefix": "10.0.0.1/32", "route-map": "SetBlock"}
+                                    {"prefix": "10.0.0.1/32", "policy": ["SetBlock"]}
                                 ]
                             }
                         }
@@ -208,7 +206,7 @@ def test_bgp_table_map_deny_after_attribute_change():
     edit_ok(
         r2,
         "delete",
-        "/frr-vrf:vrf[name='default']/frr-bgp:bgp/address-family/ipv4-unicast/network[prefix='10.0.0.1/32']/route-map",
+        "/frr-vrf:vrf[name='default']/frr-bgp:bgp/address-family/ipv4-unicast/network[prefix='10.0.0.1/32']/policy",
     )
 
     test_func = functools.partial(_bgp_route_community, None)

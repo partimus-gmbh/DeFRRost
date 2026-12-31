@@ -110,11 +110,11 @@ whole again (see :ref:`mgmtd`).
       log files to quickly balloon in size.  Remember to disable backtraces
       when they're no longer needed.
 
-.. clicmd:: debug routemap [detail]
+.. clicmd:: debug route-map [detail]
 
-   This command turns on debugging of routemaps.  When detail is specified
-   more data is provided to the operator about the reasoning about what
-   is going on in the routemap code.
+   This command turns on debugging of routing policies (:ref:`policy`). The log
+   has a line for each route with the policy and the entry that decided it. With
+   ``detail`` it also has a line for each entry that was asked.
 
 .. clicmd:: service password-encryption
 
@@ -242,8 +242,8 @@ writes it into the YANG section when it is set.  There is no text command
 and no start option for the profile: the lines ``frr defaults ...`` and
 ``frr version ...`` of older configuration files are unknown commands, and
 an init script setting (``frr_profile`` in ``/etc/frr/daemons``) fails the
-start.  ``tools/bgp-convert`` turns ``frr defaults datacenter`` into the
-leaf and drops ``frr defaults traditional`` and ``frr version``.
+start.  ``frr-convert`` (:ref:`frr-convert`) turns ``frr defaults datacenter``
+into the leaf and drops ``frr defaults traditional`` and ``frr version``.
 
 A change of the profile applies at once to every setting that is not set
 in the configuration: a setting the configuration writes keeps its value,
@@ -312,12 +312,12 @@ write the settings whose old value you rely on into the configuration.  For
 generated configurations, write every setting the deployment relies on
 rather than relying on its default.
 
-A next hop that the route-map of a VRF's VPN import or export sets, or
-``export-next-hop``, moves no packets between the VRFs of a node any more. It is
-what neighbors are told, see :ref:`bgp-vrf-leak-next-hop`. A configuration that
-steered packets with it needs a route in the VRF for that. An aggregate or a
-network that a VRF imports from another one is installed, and leads into that
-VRF, whatever next hop its export has.
+The next hop of a VRF's VPN export, by ``export-next-hop`` or by the ``vpn-export-next-hop``
+of its policy, moves no packets between the VRFs of a node any more. It is what neighbors
+are told, and a policy at the import can set none, see :ref:`bgp-vrf-leak-next-hop`. A
+configuration that steered packets with it needs a route in the VRF for that. An aggregate
+or a network that a VRF imports from another one is installed, and leads into that VRF,
+whatever next hop its export has.
 
 A VPN route with an SRv6 SID and an IPv4 next hop is imported as a valid route
 only while the router has an IPv6 route to the SID, as one with an IPv6 next hop
@@ -326,20 +326,20 @@ route to the SID look at ``ipv6-resolve-via-default``: where it is false, as in
 the profile ``datacenter``, such an import worked and does not any more, see
 :ref:`bgp-srv6-sid-reachability`.
 
-The ``export-route-map`` of a tenant's ``ip-prefix-routes`` judges the default
+The ``export-policy`` of a tenant's ``ip-prefix-routes`` judges the default
 route of ``originate-default-route`` and the subnets of
-``advertise-subnet-prefix-route`` too, see :ref:`bgp-evpn-export-route-map`. They
-went past it before. A map that permits a list takes them away when the list does
+``advertise-subnet-prefix-route`` too, see :ref:`bgp-evpn-export-policy`. They
+went past it before. A policy that accepts a list takes them away when the list does
 not name them: before the upgrade, add ``0.0.0.0/0``, ``::/0`` and the subnets to
-the list where they are to stay. For a default route that the map denies *bgpd*
-writes a warning into its log, for a subnet it writes none. The set clauses of the
-map reach these routes as well, a ``set-evpn-gateway-ip-ipv4`` or ``-ipv6`` of it,
-which did nothing before, reaches every route it permits.
+the list where they are to stay. For a default route that the policy rejects *bgpd*
+writes a warning into its log, for a subnet it writes none. The changes of the
+policy reach these routes as well: an ``action evpn gateway-ip``,
+which did nothing before, reaches every route it accepts.
 
 A stored file with the line ``evpn mh redirect-off`` goes through
-``tools/bgp-convert/convert.py file FILE`` of the FRR source before the
-upgrade, which prints it without the line: no daemon knows the line, and for
-an unknown line ``vtysh`` hands *mgmtd* nothing of the whole file.
+``frr-convert`` (:ref:`frr-convert`), which writes it without the line: no
+daemon knows the line, and for an unknown line ``vtysh`` hands *mgmtd* nothing
+of the whole file.
 
 The same holds for the lines ``evpn mh es-id``, ``evpn mh es-sys-mac`` and
 ``evpn mh es-df-pref`` of an interface.  A node that starts with one of them
@@ -361,13 +361,10 @@ At the interface ``bond1``                            The entry
 
 Two kinds of segments have no place in the list: one with an ESI of all ones,
 which is reserved, and one of an interface whose name is not ASCII.  A file with
-such a segment is refused: the tool prints no configuration, names the line and
+such a segment is refused: the tool writes no configuration, names the line and
 the interface on standard error, and ends with status 1.  Give the segment
-another ESI on all its nodes, or rename the interface, and convert again.  With
-``convert.py file --skip-invalid-segments FILE`` the tool leaves such segments
-out and converts the rest of the file.  It prints a note for each line it
-dropped and the number of segments left out.  The node then starts without
-these segments.
+another ESI on all its nodes, or rename the interface, and convert again.  To
+start the node without the segment, take its lines out of the old file.
 
 What was saved before the upgrade in another way is not converted:
 

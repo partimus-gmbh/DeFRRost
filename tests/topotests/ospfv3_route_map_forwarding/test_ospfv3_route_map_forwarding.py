@@ -4,10 +4,10 @@
 """
 test_ospfv3_route_map_forwarding.py:
 
-Test OSPFv3 route-map forwarding-address handling.
+Test OSPFv3 forwarding-address of a policy.
 
 This test demonstrates a bug where explicitly configured forwarding addresses
-in route-maps get overwritten when the route-map is modified to remove the
+in policies get overwritten when the policy is modified to remove the
 forwarding-address configuration.
 
 Topology:
@@ -20,9 +20,9 @@ Topology:
      lo    (connected route redistributed into OSPFv3)
 
 Test Scenario:
-1. R1 redistributes connected route from lo with route-map setting explicit forwarding address
+1. R1 redistributes connected route from lo with policy setting explicit forwarding address
 2. Verify R2 receives LSA with correct forwarding address
-3. Modify route-map on R1 to remove forwarding address configuration
+3. Modify policy on R1 to remove forwarding address configuration
 4. Verify forwarding address is NOT overwritten (demonstrates fix for bug)
 """
 
@@ -37,7 +37,7 @@ sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
 from lib import topotest
-from lib import policy_model
+from lib.policy_statements import ROOT, at_statement, entry, policy, statement
 from lib.topogen import Topogen, get_topogen
 from lib.topolog import logger
 from lib.mgmt_edit import edit_ok, edits_ok
@@ -144,15 +144,20 @@ def test_initial_convergence():
     logger.info("External LSA for 2001:db8:100::/64 successfully received on R2")
 
 
+def changed(action):
+    "The data that gives the entry of REDIS_MAP the changes of action."
+    return policy(statement("REDIS_MAP", entry(10, {}, action)))
+
+
 def test_initial_forwarding_address():
-    """Test that initial forwarding address is set correctly by route-map"""
+    """Test that initial forwarding address is set correctly by policy"""
     tgen = get_topogen()
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
 
     r2 = tgen.gears["r2"]
 
-    logger.info("Checking initial forwarding address from route-map")
+    logger.info("Checking initial forwarding address from policy")
 
     def check_initial_forwarding_address():
         output = r2.vtysh_cmd("show ipv6 ospf6 database as-external 0.0.0.1 10.0.0.1")
@@ -161,14 +166,14 @@ def test_initial_forwarding_address():
     _, result = topotest.run_and_expect(
         check_initial_forwarding_address, True, count=30, wait=1
     )
-    assert result, "Initial forwarding address not set correctly by route-map"
+    assert result, "Initial forwarding address not set correctly by policy"
 
     logger.info("Initial forwarding address correctly set to 2001:db8:ffff::1")
 
 
 def test_modify_routemap_no_forwarding():
     """
-    Test that forwarding address is cleared when route-map is modified
+    Test that forwarding address is cleared when policy is modified
     to remove forwarding-address configuration (CORRECT BEHAVIOR)
     """
     tgen = get_topogen()
@@ -178,7 +183,7 @@ def test_modify_routemap_no_forwarding():
     r1 = tgen.gears["r1"]
     r2 = tgen.gears["r2"]
 
-    # Capture the initial LSA sequence number BEFORE modifying the route-map
+    # Capture the initial LSA sequence number BEFORE modifying the policy
     initial_output = r2.vtysh_cmd("show ipv6 ospf6 database as-external json")
     initial_data = json.loads(initial_output)
     initial_seq = None
@@ -188,29 +193,18 @@ def test_modify_routemap_no_forwarding():
                 initial_seq = lsa.get("seqNum")
                 break
 
-    logger.info("Modifying route-map to remove forwarding-address")
+    logger.info("Modifying policy to remove forwarding-address")
 
-    # Modify route-map on R1 - remove forwarding-address, only set metric
+    # Modify policy on R1 - remove forwarding-address, only set metric
     edits_ok(
         r1,
         [
             (
                 "delete",
-                policy_model.at_action("REDIS_MAP", 10, "forwarding-address"),
+                at_statement("REDIS_MAP", 10) + "/action/forwarding-address",
                 None,
             ),
-            (
-                "merge",
-                policy_model.ROUTE_MAPS,
-                policy_model.route_maps(
-                    policy_model.route_map(
-                        "REDIS_MAP",
-                        policy_model.entry(
-                            10, actions=[policy_model.action("set-metric", 200)]
-                        ),
-                    )
-                ),
-            ),
+            ("merge", ROOT, changed({"metric": {"set": 200}})),
         ],
     )
 
@@ -231,7 +225,7 @@ def test_modify_routemap_no_forwarding():
 
     test_func = check_lsa_updated
     _, result = topotest.run_and_expect(test_func, True, count=20, wait=1)
-    assert result, "LSA was not updated after route-map change"
+    assert result, "LSA was not updated after policy change"
 
     def check_forwarding_cleared():
         output = r2.vtysh_cmd("show ipv6 ospf6 database as-external 0.0.0.1 10.0.0.1")
@@ -240,16 +234,14 @@ def test_modify_routemap_no_forwarding():
     _, result = topotest.run_and_expect(
         check_forwarding_cleared, True, count=30, wait=1
     )
-    assert result, "Forwarding address should be cleared when removed from route-map"
+    assert result, "Forwarding address should be cleared when removed from policy"
 
-    logger.info(
-        "PASS: Forwarding address correctly cleared when removed from route-map"
-    )
+    logger.info("PASS: Forwarding address correctly cleared when removed from policy")
 
 
 def test_explicitly_clear_forwarding():
     """
-    Test that explicitly setting forwarding address to :: in route-map
+    Test that explicitly setting forwarding address to :: in policy
     allows auto-calculation
     """
     tgen = get_topogen()
@@ -259,24 +251,12 @@ def test_explicitly_clear_forwarding():
     r1 = tgen.gears["r1"]
     r2 = tgen.gears["r2"]
 
-    logger.info("Explicitly setting forwarding-address to :: in route-map")
+    logger.info("Explicitly setting forwarding-address to :: in policy")
 
     # Set forwarding address explicitly to :: (unspecified)
-    edit_ok(
-        r1,
-        "merge",
-        policy_model.ROUTE_MAPS,
-        policy_model.route_maps(
-            policy_model.route_map(
-                "REDIS_MAP",
-                policy_model.entry(
-                    10, actions=[policy_model.action("forwarding-address", "::")]
-                ),
-            )
-        ),
-    )
+    edit_ok(r1, "merge", ROOT, changed({"forwarding-address": "::"}))
 
-    # Wait for LSA to be updated after route-map change
+    # Wait for LSA to be updated after policy change
     def check_lsa_updated():
         output = r2.vtysh_cmd("show ipv6 ospf6 database as-external 0.0.0.1 10.0.0.1")
         # After setting to ::, the original forwarding address should be gone
@@ -286,7 +266,7 @@ def test_explicitly_clear_forwarding():
 
     test_func = check_lsa_updated
     _, result = topotest.run_and_expect(test_func, True, count=20, wait=0.5)
-    assert result, "LSA was not updated after route-map change"
+    assert result, "LSA was not updated after policy change"
 
     def check_forwarding_cleared_to_unspecified():
         output = r2.vtysh_cmd("show ipv6 ospf6 database as-external 0.0.0.1 10.0.0.1")
@@ -304,7 +284,7 @@ def test_explicitly_clear_forwarding():
 
 def test_change_forwarding_address():
     """
-    Test that changing forwarding-address to a new value in route-map
+    Test that changing forwarding-address to a new value in policy
     properly updates the LSA with the new forwarding address
     """
     tgen = get_topogen()
@@ -314,7 +294,7 @@ def test_change_forwarding_address():
     r1 = tgen.gears["r1"]
     r2 = tgen.gears["r2"]
 
-    # Capture the initial LSA sequence number BEFORE modifying the route-map
+    # Capture the initial LSA sequence number BEFORE modifying the policy
     initial_output = r2.vtysh_cmd("show ipv6 ospf6 database as-external json")
     initial_data = json.loads(initial_output)
     initial_seq = None
@@ -330,19 +310,8 @@ def test_change_forwarding_address():
     edit_ok(
         r1,
         "merge",
-        policy_model.ROUTE_MAPS,
-        policy_model.route_maps(
-            policy_model.route_map(
-                "REDIS_MAP",
-                policy_model.entry(
-                    10,
-                    actions=[
-                        policy_model.action("forwarding-address", "2001:db8:eeee::1"),
-                        policy_model.action("set-metric", 300),
-                    ],
-                ),
-            )
-        ),
+        ROOT,
+        changed({"forwarding-address": "2001:db8:eeee::1", "metric": {"set": 300}}),
     )
 
     # Wait for LSA to be updated (sequence number should increment)
@@ -361,7 +330,7 @@ def test_change_forwarding_address():
 
     test_func = check_lsa_updated
     _, result = topotest.run_and_expect(test_func, True, count=20, wait=1)
-    assert result, "LSA was not updated after route-map change"
+    assert result, "LSA was not updated after policy change"
 
     def check_forwarding_changed():
         output = r2.vtysh_cmd("show ipv6 ospf6 database as-external 0.0.0.1 10.0.0.1")
@@ -388,7 +357,7 @@ def test_change_forwarding_to_unspecified():
     r1 = tgen.gears["r1"]
     r2 = tgen.gears["r2"]
 
-    # Capture the initial LSA sequence number BEFORE modifying the route-map
+    # Capture the initial LSA sequence number BEFORE modifying the policy
     initial_output = r2.vtysh_cmd("show ipv6 ospf6 database as-external json")
     initial_data = json.loads(initial_output)
     initial_seq = None
@@ -402,21 +371,7 @@ def test_change_forwarding_to_unspecified():
 
     # Change forwarding address to :: (unspecified)
     edit_ok(
-        r1,
-        "merge",
-        policy_model.ROUTE_MAPS,
-        policy_model.route_maps(
-            policy_model.route_map(
-                "REDIS_MAP",
-                policy_model.entry(
-                    10,
-                    actions=[
-                        policy_model.action("forwarding-address", "::"),
-                        policy_model.action("set-metric", 400),
-                    ],
-                ),
-            )
-        ),
+        r1, "merge", ROOT, changed({"forwarding-address": "::", "metric": {"set": 400}})
     )
 
     # Wait for LSA to be updated (sequence number should increment)
@@ -435,7 +390,7 @@ def test_change_forwarding_to_unspecified():
 
     test_func = check_lsa_updated
     _, result = topotest.run_and_expect(test_func, True, count=20, wait=1)
-    assert result, "LSA was not updated after route-map change"
+    assert result, "LSA was not updated after policy change"
 
     def check_forwarding_and_metric_updated():
         output = r2.vtysh_cmd("show ipv6 ospf6 database as-external 0.0.0.1 10.0.0.1")

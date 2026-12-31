@@ -16,7 +16,7 @@ import sys
 import json
 import pytest
 import functools
-from lib import policy_model
+from lib.policy_statements import ROOT, entry, policy, statement
 from lib.common_config import (
     step,
 )
@@ -94,15 +94,8 @@ def test_aggregate_address_matching_med():
     edit_ok(
         r1,
         "merge",
-        policy_model.ROUTE_MAPS,
-        policy_model.route_maps(
-            policy_model.route_map(
-                "r2",
-                policy_model.entry(
-                    20, actions=[policy_model.action("set-metric", 300)]
-                ),
-            )
-        ),
+        ROOT,
+        policy(statement("r2", entry(20, {}, {"metric": {"set": 300}}))),
     )
 
     step("Check if 172.16.255.0/24 aggregated route was created and others suppressed")
@@ -127,15 +120,8 @@ def test_aggregate_address_matching_med():
     edit_ok(
         r1,
         "merge",
-        policy_model.ROUTE_MAPS,
-        policy_model.route_maps(
-            policy_model.route_map(
-                "r2",
-                policy_model.entry(
-                    20, actions=[policy_model.action("set-metric", 400)]
-                ),
-            )
-        ),
+        ROOT,
+        policy(statement("r2", entry(20, {}, {"metric": {"set": 400}}))),
     )
     test_func = functools.partial(_bgp_converge)
     _, result = topotest.run_and_expect(test_func, None, count=30, wait=0.5)

@@ -29,14 +29,14 @@ from lib.common_config import (
     write_test_header,
     addKernelRoute,
     write_test_footer,
-    create_prefix_lists,
     verify_rib,
     create_static_routes,
     reset_config_on_routers,
     step,
-    create_route_maps,
     get_frr_ipv6_linklocal,
+    create_policy,
 )
+from lib.policy_statements import entry, prefix_list, statement
 from lib.topolog import logger
 from lib.bgp import (
     verify_bgp_convergence,
@@ -440,48 +440,44 @@ def test_ext_nh_cap_admin_dist_tag_ibgp_peer_p1(request):
         count += 10
         input_dict_2 = {
             "r3": {
-                "prefix_lists": {
-                    "ipv4": {
-                        "pf_list_1_ipv4": [
-                            {
-                                "seqid": 0 + count,
-                                "action": "permit",
-                                "network": NETWORK["ipv4"][rte],
-                            }
-                        ]
-                    }
+                "policy": {
+                    "prefix-list": [
+                        prefix_list("pf_list_1_ipv4", *NETWORK["ipv4"][: rte + 1])
+                    ]
                 }
             }
         }
-        # r1 binds the route-map below: it needs the map and its list too
+        # r1 binds the policy below: it needs the map and its list too
         input_dict_2["r1"] = input_dict_2["r3"]
-        result = create_prefix_lists(tgen, input_dict_2)
+        result = create_policy(tgen, input_dict_2)
         assert result is True, "Testcase {} : Failed \n " "Error: {}".format(
             tc_name, result
         )
 
-        # Create route map
+        # Create policy
         input_dict_6 = {
             "r3": {
-                "route_maps": {
-                    "rmap_match_tag_1_{}".format("ipv4"): [
-                        {
-                            "action": "deny",
-                            "match": {
-                                "ipv4": {"prefix_lists": "pf_list_1_{}".format("ipv4")}
-                            },
-                        }
+                "policy": {
+                    "policy-statement": [
+                        statement(
+                            "rmap_match_tag_1_{}".format("ipv4"),
+                            entry(
+                                10,
+                                {"prefix-list": "pf_list_1_{}".format("ipv4")},
+                                "reject",
+                            ),
+                        )
                     ]
                 }
             }
         }
         input_dict_6["r1"] = input_dict_6["r3"]
-        result = create_route_maps(tgen, input_dict_6)
+        result = create_policy(tgen, input_dict_6)
         assert result is True, "Testcase {} : Failed \n Error: {}".format(
             tc_name, result
         )
 
-        # Configure neighbor for route map
+        # Configure neighbor for policy
         input_dict_7 = {
             "r1": {
                 "bgp": {
@@ -492,11 +488,8 @@ def test_ext_nh_cap_admin_dist_tag_ibgp_peer_p1(request):
                                     "r2": {
                                         "dest_link": {
                                             "r1-link0": {
-                                                "route_maps": [
-                                                    {
-                                                        "name": "rmap_match_tag_1_ipv4",
-                                                        "direction": "out",
-                                                    }
+                                                "export-policy": [
+                                                    "rmap_match_tag_1_ipv4"
                                                 ]
                                             }
                                         }

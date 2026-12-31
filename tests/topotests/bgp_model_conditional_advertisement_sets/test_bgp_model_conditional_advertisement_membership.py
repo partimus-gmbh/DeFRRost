@@ -26,7 +26,15 @@ import json
 import time
 
 import pytest
-from lib import policy_model
+from lib.policy_statements import (
+    at_prefix_list,
+    at_statement,
+    communities,
+    entry,
+    policy,
+    prefix_list,
+    statement,
+)
 from lib.mgmt_edit import config_loads_ok, edits_ok, native_edit_ok
 from lib.topogen import Topogen
 from munet.testing.util import retry
@@ -44,7 +52,7 @@ R = "203.0.116.0/24"
 BGP = "/frr-vrf:vrf[name='default']/frr-bgp:bgp"
 FAMILY = BGP + "/neighbor[address='%s']/address-family/ipv4-unicast"
 COND = FAMILY + "/conditional-advertisement"
-EXPORT = FAMILY + "/export-route-map"
+EXPORT = FAMILY + "/export-policy"
 NETWORK = BGP + "/address-family/ipv4-unicast/network[prefix='%s']"
 
 # The scan of the condition runs every 240 seconds unless a step says else.
@@ -78,57 +86,25 @@ def tgen(request):
     tgen.stop_topology()
 
 
-def prefix_list(name, *prefixes):
-    "The IPv4 prefix-list name, permitting prefixes."
-    entries = [
-        policy_model.prefix(5 * (i + 1), "permit", prefix)
-        for i, prefix in enumerate(prefixes)
-    ]
-    return policy_model.prefix_list("ipv4", name, *entries)
-
-
-def match_plist(name):
-    return policy_model.match("ipv4-prefix-list", name)
-
-
-def match_metric(value):
-    return policy_model.match("match-metric", value)
-
-
-def match_peer(address):
-    return policy_model.match("peer", address)
-
-
-def community(value):
-    return policy_model.action("set-community", value)
-
-
-def metric(value):
-    return policy_model.action("set-metric", value)
-
-
-def permit(name, matches, sets=()):
-    "Route-map name: entry 10 permits what all of matches match, with sets."
-    entry = policy_model.entry(
-        10, "permit", matches=list(matches) or None, actions=list(sets) or None
-    )
-    return policy_model.route_map(name, entry)
+def permit(name, conditions, action="accept"):
+    "Route-map name: entry 10 does action to what meets conditions, no other route."
+    return statement(name, entry(10, conditions, action), default="reject")
 
 
 def deny_then_permit(name, plist_name):
     "Route-map name: what plist_name matches is denied, the rest permitted."
-    return policy_model.route_map(
-        name,
-        policy_model.entry(10, "deny", matches=[match_plist(plist_name)]),
-        policy_model.entry(20, "permit"),
+    return statement(
+        name, entry(10, {"prefix-list": plist_name}, "reject"), entry(20, {})
     )
 
 
-def policy(maps, plists):
-    data = policy_model.route_maps(*maps)
-    if plists:
-        data.update(policy_model.filters(prefix_lists=plists))
-    return data
+def marked(value):
+    "The action that sets the community value."
+    return {"community": {"set": communities(value)}}
+
+
+def policies(maps, plists):
+    return policy(*maps, *plists)
 
 
 def instance(data):
@@ -144,12 +120,12 @@ def neighbor_r3(admin=None, export=None, condition=None):
         data["admin-state"] = admin
     af = {}
     if export:
-        af["export-route-map"] = export
+        af["export-policy"] = [export]
     if condition:
         af["conditional-advertisement"] = {
-            "advertise-route-map": "ADV",
+            "advertise-policy": ["ADV"],
             "condition": condition,
-            "condition-route-map": "COND",
+            "condition-policy": ["COND"],
         }
     if af:
         data["address-family"] = {"ipv4-unicast": af}
@@ -175,7 +151,7 @@ def r2_networks(tgen, *prefixes, route_map=None):
     nets = [{"prefix": prefix} for prefix in prefixes]
     if route_map:
         for net in nets:
-            net["route-map"] = route_map
+            net["policy"] = [route_map]
     net = {"ipv4-unicast": {"network": nets}}
     edits_ok(
         tgen.gears["r2"], [("merge", BGP, {"frr-bgp:bgp": {"address-family": net}})]
@@ -276,9 +252,9 @@ def cleanup(tgen, plists):
     remove(r1, COND % R3)
     remove(
         r1,
-        policy_model.at_route_map("ADV"),
-        policy_model.at_route_map("COND"),
-        *[policy_model.at_prefix_list("ipv4", name) for name in plists]
+        at_statement("ADV"),
+        at_statement("COND"),
+        *[at_prefix_list(name) for name in plists]
     )
     wait_prefixes(tgen.gears["r3"], {A, B})
 
@@ -307,10 +283,10 @@ def test_never_evaluated(tgen):
     r3 = tgen.gears["r3"]
     merge(
         r1,
-        policy(
+        policies(
             [
-                permit("ADV", [match_plist("PPB")], [community("65000:1")]),
-                permit("COND", [match_plist("PA")]),
+                permit("ADV", {"prefix-list": "PPB"}, marked("65000:1")),
+                permit("COND", {"prefix-list": "PA"}),
                 deny_then_permit("EXP", "PP"),
             ],
             [prefix_list("PPB", P, B), prefix_list("PA", A), prefix_list("PP", P)],
@@ -349,7 +325,7 @@ def test_never_evaluated(tgen):
     wait_prefixes(r3, {A, B, P, R})
     wait_attributes(r3, P, community="65000:1")
 
-    remove(r1, EXPORT % R3, policy_model.at_route_map("EXP"))
+    remove(r1, EXPORT % R3, at_statement("EXP"))
     r2_no_networks(tgen, P, R)
     cleanup(tgen, ("PPB", "PA", "PP"))
 
@@ -365,16 +341,16 @@ def test_match_metric(tgen):
     r1 = tgen.gears["r1"]
     r2 = tgen.gears["r2"]
     r3 = tgen.gears["r3"]
-    merge(r2, policy([permit("MED80", [], [metric(80)])], []))
+    merge(r2, policies([permit("MED80", {}, {"metric": {"set": 80}})], []))
     r2_networks(tgen, P, route_map="MED80")
     wait_attributes(r1, P, med=80)
     merge(
         r1,
         instance({"conditional-advertisement-interval": 5}),
-        policy(
+        policies(
             [
-                permit("ADV", [match_metric(80)], [community("65000:2")]),
-                permit("COND", [match_plist("PA")]),
+                permit("ADV", {"metric": 80}, marked("65000:2")),
+                permit("COND", {"prefix-list": "PA"}),
                 deny_then_permit("EXP", "PP"),
             ],
             [prefix_list("PA", A), prefix_list("PP", P)],
@@ -393,9 +369,9 @@ def test_match_metric(tgen):
     r2_networks(tgen, A)
     wait_attributes(r3, P, community="65000:2", med=None)
 
-    remove(r1, policy_model.at_route_map("EXP"))
+    remove(r1, at_statement("EXP"))
     r2_no_networks(tgen, P)
-    remove(r2, policy_model.at_route_map("MED80"))
+    remove(r2, at_statement("MED80"))
     cleanup(tgen, ("PA", "PP"))
 
 
@@ -413,12 +389,14 @@ def test_match_peer(tgen):
     merge(
         r1,
         instance({"conditional-advertisement-interval": 5}),
-        policy(
+        policies(
             [
                 permit(
-                    "ADV", [match_plist("PP"), match_peer(R2)], [community("65000:3")]
+                    "ADV",
+                    {"prefix-list": "PP", "received-from": {"address": R2}},
+                    marked("65000:3"),
                 ),
-                permit("COND", [match_plist("PA")]),
+                permit("COND", {"prefix-list": "PA"}),
                 deny_then_permit("EXP", "PP"),
             ],
             [prefix_list("PA", A), prefix_list("PP", P)],
@@ -437,7 +415,7 @@ def test_match_peer(tgen):
     merge(r1, instance(neighbor_r3(condition="exist")))
     wait_attributes(r3, P, community="65000:3")
 
-    remove(r1, policy_model.at_route_map("EXP"))
+    remove(r1, at_statement("EXP"))
     r2_no_networks(tgen, P)
     cleanup(tgen, ("PA", "PP"))
 

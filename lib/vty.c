@@ -2957,7 +2957,70 @@ static bool vty_copy_backup_config(int sav, int tmp)
 	}
 }
 
-static FILE *vty_use_backup_config(const char *fullpath)
+/* A configuration file, read whole. */
+struct config_text {
+	char *data;
+	size_t len;
+	/* reads data */
+	FILE *fp;
+	/* of a read that ended before the end of the file, else 0 */
+	int error;
+};
+
+static void config_text_read(struct config_text *text, FILE *confp)
+{
+	size_t size = 0, n;
+
+	do {
+		if (text->len == size) {
+			size = size * 2 + BUFSIZ;
+			text->data = XREALLOC(MTYPE_TMP, text->data, size);
+		}
+		n = fread(text->data + text->len, 1, size - text->len, confp);
+		text->len += n;
+	} while (n);
+	if (!ferror(confp))
+		return;
+	text->error = errno;
+	/* the line that the error cut is not run */
+	while (text->len && text->data[text->len - 1] != '\n')
+		text->len--;
+}
+
+/* Both lines of it, each as one of the log. */
+static void config_text_refuse(const char *path, const struct policy_file_old *old)
+{
+	char said[BUFSIZ], *rest = said, *line;
+
+	policy_file_say(said, sizeof(said), path, path, old);
+	while ((line = strsep(&rest, "\n")))
+		flog_err(EC_LIB_VTY, "%s", line);
+}
+
+/* Whether the policy of the backup at path is old, which is told. */
+static bool backup_is_refused(const char *path)
+{
+	struct config_text text = {};
+	struct policy_file_old old;
+	FILE *fp = fopen(path, "r");
+	bool refused;
+
+	if (!fp)
+		return false;
+	config_text_read(&text, fp);
+	fclose(fp);
+	refused = policy_file_ask(text.data, text.len, &old) == POLICY_FILE_OLD_FORMAT;
+	if (refused)
+		config_text_refuse(path, &old);
+	XFREE(MTYPE_TMP, text.data);
+	return refused;
+}
+
+/*
+ * The backup in the place of its file, NULL without one. One that is refused
+ * stays where it is, and *answer is POLICY_FILE_OLD_FORMAT.
+ */
+static FILE *vty_use_backup_config(const char *fullpath, enum policy_file_answer *answer)
 {
 	char *fullpath_sav, *fullpath_tmp;
 	FILE *ret = NULL;
@@ -2971,6 +3034,12 @@ static FILE *vty_use_backup_config(const char *fullpath)
 
 	sav = open(fullpath_sav, O_RDONLY);
 	if (sav < 0) {
+		free(fullpath_sav);
+		return NULL;
+	}
+	if (backup_is_refused(fullpath_sav)) {
+		*answer = POLICY_FILE_OLD_FORMAT;
+		close(sav);
 		free(fullpath_sav);
 		return NULL;
 	}
@@ -2998,13 +3067,15 @@ static FILE *vty_use_backup_config(const char *fullpath)
 	return ret;
 }
 
-FILE *vty_open_config(const char *config_file, char *config_default_dir)
+FILE *vty_open_config(const char *config_file, char *config_default_dir,
+		      enum policy_file_answer *answer)
 {
 	char cwd[MAXPATHLEN];
 	FILE *confp = NULL;
 	const char *fullpath;
 	char *tmp = NULL;
 
+	*answer = POLICY_FILE_NOT_THERE;
 	/* If -f flag specified. */
 	if (config_file != NULL) {
 		if (!IS_DIRECTORY_SEP(config_file[0])) {
@@ -3030,10 +3101,12 @@ FILE *vty_open_config(const char *config_file, char *config_default_dir)
 				"%s: failed to open configuration file %s: %s, checking backup",
 				__func__, fullpath, safe_strerror(errno));
 
-			confp = vty_use_backup_config(fullpath);
+			confp = vty_use_backup_config(fullpath, answer);
 			if (confp)
 				flog_warn(EC_LIB_BACKUP_CONFIG,
 					  "using backup configuration file!");
+			else if (*answer == POLICY_FILE_OLD_FORMAT)
+				goto tmp_free_and_out;
 			else {
 				flog_err(
 					EC_LIB_VTY,
@@ -3078,11 +3151,13 @@ FILE *vty_open_config(const char *config_file, char *config_default_dir)
 				__func__, config_default_dir,
 				safe_strerror(errno));
 
-			confp = vty_use_backup_config(config_default_dir);
+			confp = vty_use_backup_config(config_default_dir, answer);
 			if (confp) {
 				flog_warn(EC_LIB_BACKUP_CONFIG,
 					  "using backup configuration file!");
 				fullpath = config_default_dir;
+			} else if (*answer == POLICY_FILE_OLD_FORMAT) {
+				goto tmp_free_and_out;
 			} else {
 				flog_err(EC_LIB_VTY,
 					 "can't open configuration file [%s]",
@@ -3101,21 +3176,103 @@ tmp_free_and_out:
 	return confp;
 }
 
-
-bool vty_read_config(struct nb_config *config, const char *config_file,
-		     char *config_default_dir)
+/* What is said of a read that ended early. */
+static void config_text_cut(const struct config_text *text)
 {
+	unsigned int lines = 0;
+
+	for (size_t i = 0; i < text->len; i++)
+		lines += text->data[i] == '\n';
+	flog_err_sys(EC_LIB_SYSTEM_CALL, "Could not read the configuration file after line %u: %s",
+		     lines, safe_strerror(text->error));
+}
+
+static void config_text_close(struct config_text *text)
+{
+	if (text->fp)
+		fclose(text->fp);
+	XFREE(MTYPE_TMP, text->data);
+}
+
+/* text is to be closed after POLICY_FILE_READ alone. */
+static enum policy_file_answer config_text_open(struct config_text *text, const char *config_file,
+						char *config_default_dir)
+{
+	enum policy_file_answer answer;
+	struct policy_file_old old;
 	FILE *confp;
 
-	confp = vty_open_config(config_file, config_default_dir);
+	memset(text, 0, sizeof(*text));
+	confp = vty_open_config(config_file, config_default_dir, &answer);
 	if (!confp)
-		return false;
-
-	vty_read_file(config, confp);
-
+		return answer;
+	config_text_read(text, confp);
 	fclose(confp);
+	answer = policy_file_ask(text->data, text->len, &old);
+	if (answer != POLICY_FILE_READ) {
+		config_text_refuse(host_config_get(), &old);
+		config_text_close(text);
+		return answer;
+	}
+	/* fmemopen() may refuse a size of 0 */
+	text->fp = text->len ? fmemopen(text->data, text->len, "r") : fopen("/dev/null", "r");
+	if (!text->fp) {
+		flog_err_sys(EC_LIB_SYSTEM_CALL, "Could not read the configuration file %s: %s",
+			     host_config_get(), safe_strerror(errno));
+		config_text_close(text);
+		return POLICY_FILE_NOT_READ;
+	}
+	return POLICY_FILE_READ;
+}
 
-	return true;
+/* Runs the lines and closes text. */
+static void config_text_run(struct config_text *text, struct nb_config *config)
+{
+	vty_read_file(config, text->fp);
+	if (text->error)
+		config_text_cut(text);
+	config_text_close(text);
+}
+
+enum policy_file_answer vty_load_config(struct nb_config *config, const char *config_file,
+					char *config_default_dir)
+{
+	struct config_text text;
+	enum policy_file_answer answer;
+
+	answer = config_text_open(&text, config_file, config_default_dir);
+	if (answer == POLICY_FILE_READ)
+		config_text_run(&text, config);
+	return answer;
+}
+
+bool vty_read_config(struct nb_config *config, const char *config_file, char *config_default_dir)
+{
+	return vty_load_config(config, config_file, config_default_dir) != POLICY_FILE_NOT_THERE;
+}
+
+void vty_reload_config(const char *config_file, char *config_default_dir, void (*before)(void),
+		       void (*after)(void))
+{
+	struct config_text text;
+	enum policy_file_answer answer;
+
+	answer = config_text_open(&text, config_file, config_default_dir);
+	/* a part of a file must not take the place of the whole one that runs */
+	if (answer == POLICY_FILE_READ && text.error) {
+		config_text_cut(&text);
+		config_text_close(&text);
+		answer = POLICY_FILE_NOT_READ;
+	}
+	if (answer != POLICY_FILE_READ) {
+		zlog_warn("The configuration is not loaded again, what runs stays");
+		return;
+	}
+	if (before)
+		before();
+	config_text_run(&text, NULL);
+	if (after)
+		after();
 }
 
 int vty_config_enter(struct vty *vty)

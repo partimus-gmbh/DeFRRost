@@ -16,6 +16,8 @@
 #include "pim_pim.h"
 #include "pim_bfd.h"
 #include "pim_msdp_socket.h"
+#include "pim_policy_ask.h"
+#include "pim_policy_bind.h"
 #include "pimd/pim_rp.h"
 #include "pim_static.h"
 #include "pim_ssm.h"
@@ -25,7 +27,6 @@
 #include "pim_util.h"
 #include "log.h"
 #include "lib_errors.h"
-#include "routemap.h"
 #include "pim_util.h"
 #include "pim6_mld.h"
 #include "pim_autorp.h"
@@ -226,22 +227,8 @@ static int pim_cmd_spt_switchover(struct pim_instance *pim,
 		const char *plist)
 {
 	pim->spt.switchover = spt;
-
-	switch (pim->spt.switchover) {
-	case PIM_SPT_IMMEDIATE:
-		XFREE(MTYPE_PIM_PLIST_NAME, pim->spt.plist);
-
-		pim_upstream_add_lhr_star_pimreg(pim);
-		break;
-	case PIM_SPT_INFINITY:
-		pim_upstream_remove_lhr_star_pimreg(pim, plist);
-
-		XFREE(MTYPE_PIM_PLIST_NAME, pim->spt.plist);
-
-		if (plist)
-			pim->spt.plist = XSTRDUP(MTYPE_PIM_PLIST_NAME, plist);
-		break;
-	}
+	pim_policy_list_bind(&pim->spt.plist, spt == PIM_SPT_INFINITY ? plist : NULL);
+	pim_upstream_spt_reevaluate(pim);
 
 	return NB_OK;
 }
@@ -296,11 +283,12 @@ static int pim_rp_cmd_worker(struct pim_instance *pim, pim_addr rp_addr,
 			     struct prefix group, const char *plist,
 			     char *errmsg, size_t errmsg_len)
 {
-	struct prefix_list *held = plist ? prefix_list_hold(PIM_AFI, plist) : NULL;
+	struct policy_config *held = NULL;
 	int result;
 
+	pim_policy_list_bind(&held, plist);
 	result = pim_rp_new(pim, rp_addr, group, held, RP_SRC_STATIC);
-	prefix_list_release(held);
+	pim_policy_list_bind(&held, NULL);
 
 	if (result == PIM_RP_NO_PATH) {
 		snprintfrr(errmsg, errmsg_len,
@@ -333,14 +321,15 @@ static int pim_no_rp_cmd_worker(struct pim_instance *pim, pim_addr rp_addr,
 				struct prefix group, const char *plist,
 				char *errmsg, size_t errmsg_len)
 {
-	struct prefix_list *held = plist ? prefix_list_hold(PIM_AFI, plist) : NULL;
+	struct policy_config *held = NULL;
 	char group_str[PREFIX2STR_BUFFER];
 	int result;
 
 	prefix2str(&group, group_str, sizeof(group_str));
 
+	pim_policy_list_bind(&held, plist);
 	result = pim_rp_del(pim, rp_addr, group, held, RP_SRC_STATIC);
-	prefix_list_release(held);
+	pim_policy_list_bind(&held, NULL);
 
 	if (result == PIM_GROUP_BAD_ADDRESS) {
 		snprintf(errmsg, errmsg_len,
@@ -2095,8 +2084,7 @@ int routing_control_plane_protocols_control_plane_protocol_pim_address_family_re
 		pim = vrf->info;
 		plist = yang_dnode_get_string(args->dnode, NULL);
 
-		XFREE(MTYPE_PIM_PLIST_NAME, pim->register_plist);
-		pim->register_plist = XSTRDUP(MTYPE_PIM_PLIST_NAME, plist);
+		pim_policy_list_bind(&pim->register_plist, plist);
 
 		break;
 	}
@@ -2119,7 +2107,7 @@ int routing_control_plane_protocols_control_plane_protocol_pim_address_family_re
 		vrf = nb_running_get_entry(args->dnode, NULL, true);
 		pim = vrf->info;
 
-		XFREE(MTYPE_PIM_PLIST_NAME, pim->register_plist);
+		pim_policy_list_bind(&pim->register_plist, NULL);
 		break;
 	}
 
@@ -2127,15 +2115,18 @@ int routing_control_plane_protocols_control_plane_protocol_pim_address_family_re
 }
 
 /*
- * XPath: /frr-routing:routing/control-plane-protocols/control-plane-protocol/frr-pim:pim/address-family/pim-join-route-map
+ * XPath: /frr-routing:routing/control-plane-protocols/control-plane-protocol/frr-pim:pim/address-family/pim-join-policy
  */
-int pim_join_route_map_modify(struct nb_cb_modify_args *args)
+int pim_join_policy_modify(struct nb_cb_modify_args *args)
 {
 	struct vrf *vrf;
 	struct pim_instance *pim;
 
 	switch (args->event) {
 	case NB_EV_VALIDATE:
+		if (!pim_policy_binding_check(args->dnode, args->errmsg, args->errmsg_len))
+			return NB_ERR_VALIDATION;
+		break;
 	case NB_EV_PREPARE:
 	case NB_EV_ABORT:
 		break;
@@ -2143,14 +2134,14 @@ int pim_join_route_map_modify(struct nb_cb_modify_args *args)
 	case NB_EV_APPLY:
 		vrf = nb_running_get_entry(args->dnode, NULL, true);
 		pim = vrf->info;
-		route_map_bind(&pim->join_filter.rmap, yang_dnode_get_string(args->dnode, NULL));
+		pim_filter_policy_bind(&pim->join_filter, yang_dnode_get_string(args->dnode, NULL));
 		break;
 	}
 
 	return NB_OK;
 }
 
-int pim_join_route_map_detroy(struct nb_cb_destroy_args *args)
+int pim_join_policy_destroy(struct nb_cb_destroy_args *args)
 {
 	struct vrf *vrf;
 	struct pim_instance *pim;
@@ -2163,7 +2154,7 @@ int pim_join_route_map_detroy(struct nb_cb_destroy_args *args)
 	case NB_EV_APPLY:
 		vrf = nb_running_get_entry(args->dnode, NULL, true);
 		pim = vrf->info;
-		route_map_bind(&pim->join_filter.rmap, NULL);
+		pim_filter_policy_bind(&pim->join_filter, NULL);
 		break;
 	}
 
@@ -2558,8 +2549,7 @@ int lib_interface_pim_address_family_nbr_plist_modify(struct nb_cb_modify_args *
 		ifp = nb_running_get_entry(args->dnode, NULL, true);
 		pim_ifp = ifp->info;
 
-		XFREE(MTYPE_PIM_PLIST_NAME, pim_ifp->nbr_plist);
-		pim_ifp->nbr_plist = XSTRDUP(MTYPE_PIM_PLIST_NAME, plist);
+		pim_policy_list_bind(&pim_ifp->nbr_plist, plist);
 		break;
 	}
 
@@ -2579,7 +2569,7 @@ int lib_interface_pim_address_family_nbr_plist_destroy(struct nb_cb_destroy_args
 	case NB_EV_APPLY:
 		ifp = nb_running_get_entry(args->dnode, NULL, true);
 		pim_ifp = ifp->info;
-		XFREE(MTYPE_PIM_PLIST_NAME, pim_ifp->nbr_plist);
+		pim_policy_list_bind(&pim_ifp->nbr_plist, NULL);
 		break;
 	}
 
@@ -2966,7 +2956,7 @@ int lib_interface_pim_address_family_allow_rp_modify(struct nb_cb_modify_args *a
 		pim_ifp = ifp->info;
 		pim_ifp->allow_rp = yang_dnode_get_bool(args->dnode, NULL);
 		if (!pim_ifp->allow_rp)
-			XFREE(MTYPE_PIM_PLIST_NAME, pim_ifp->allow_rp_plist);
+			pim_policy_list_bind(&pim_ifp->allow_rp_plist, NULL);
 		break;
 	}
 
@@ -2992,8 +2982,7 @@ int lib_interface_pim_address_family_allow_rp_rp_list_modify(struct nb_cb_modify
 	case NB_EV_APPLY:
 		ifp = nb_running_get_entry(args->dnode, NULL, true);
 		pim_ifp = ifp->info;
-		XFREE(MTYPE_PIM_PLIST_NAME, pim_ifp->allow_rp_plist);
-		pim_ifp->allow_rp_plist = XSTRDUP(MTYPE_PIM_PLIST_NAME, plist);
+		pim_policy_list_bind(&pim_ifp->allow_rp_plist, plist);
 		break;
 	}
 
@@ -3013,7 +3002,7 @@ int lib_interface_pim_address_family_allow_rp_rp_list_destroy(struct nb_cb_destr
 	case NB_EV_APPLY:
 		ifp = nb_running_get_entry(args->dnode, NULL, true);
 		pim_ifp = ifp->info;
-		XFREE(MTYPE_PIM_PLIST_NAME, pim_ifp->allow_rp_plist);
+		pim_policy_list_bind(&pim_ifp->allow_rp_plist, NULL);
 		break;
 	}
 
@@ -3164,8 +3153,8 @@ int lib_interface_pim_address_family_multicast_boundary_oil_modify(
 	case NB_EV_APPLY:
 		ifp = nb_running_get_entry(args->dnode, NULL, true);
 		pim_ifp = ifp->info;
-		prefix_list_bind(&pim_ifp->boundary_oil_plist, PIM_AFI,
-				 yang_dnode_get_string(args->dnode, NULL));
+		pim_policy_list_bind(&pim_ifp->boundary_oil_plist,
+				     yang_dnode_get_string(args->dnode, NULL));
 
 		break;
 	}
@@ -3195,7 +3184,7 @@ int lib_interface_pim_address_family_multicast_boundary_oil_destroy(
 	case NB_EV_APPLY:
 		ifp = nb_running_get_entry(args->dnode, NULL, true);
 		pim_ifp = ifp->info;
-		prefix_list_bind(&pim_ifp->boundary_oil_plist, PIM_AFI, NULL);
+		pim_policy_list_bind(&pim_ifp->boundary_oil_plist, NULL);
 		break;
 	}
 
@@ -5191,14 +5180,16 @@ int lib_interface_gmp_immediate_leave_modify(struct nb_cb_modify_args *args)
 	return NB_OK;
 }
 
-int lib_interface_gm_rmap_modify(struct nb_cb_modify_args *args)
+int lib_interface_gm_policy_modify(struct nb_cb_modify_args *args)
 {
 	struct interface *ifp;
 	struct pim_interface *pim_ifp;
-	const char *rmap;
 
 	switch (args->event) {
 	case NB_EV_VALIDATE:
+		if (!pim_policy_binding_check(args->dnode, args->errmsg, args->errmsg_len))
+			return NB_ERR_VALIDATION;
+		break;
 	case NB_EV_ABORT:
 	case NB_EV_PREPARE:
 		break;
@@ -5210,15 +5201,15 @@ int lib_interface_gm_rmap_modify(struct nb_cb_modify_args *args)
 			ifp->info = pim_ifp;
 		}
 
-		rmap = yang_dnode_get_string(args->dnode, NULL);
-		route_map_bind(&pim_ifp->gmp_filter.rmap, rmap);
+		pim_filter_policy_bind(&pim_ifp->gmp_filter,
+				       yang_dnode_get_string(args->dnode, NULL));
 		break;
 	}
 
 	return NB_OK;
 }
 
-int lib_interface_gm_rmap_destroy(struct nb_cb_destroy_args *args)
+int lib_interface_gm_policy_destroy(struct nb_cb_destroy_args *args)
 {
 	struct interface *ifp;
 	struct pim_interface *pim_ifp;
@@ -5234,7 +5225,7 @@ int lib_interface_gm_rmap_destroy(struct nb_cb_destroy_args *args)
 		if (!pim_ifp)
 			return NB_ERR_INCONSISTENCY;
 
-		route_map_bind(&pim_ifp->gmp_filter.rmap, NULL);
+		pim_filter_policy_bind(&pim_ifp->gmp_filter, NULL);
 		break;
 	}
 
@@ -5242,16 +5233,18 @@ int lib_interface_gm_rmap_destroy(struct nb_cb_destroy_args *args)
 }
 
 /*
- * XPath: /frr-interface:lib/interface/frr-gmp:gmp/address-family/proxy-route-map
+ * XPath: /frr-interface:lib/interface/frr-gmp:gmp/address-family/proxy-policy
  */
-int lib_interface_gm_proxy_rmap_modify(struct nb_cb_modify_args *args)
+int lib_interface_gm_proxy_policy_modify(struct nb_cb_modify_args *args)
 {
 	struct interface *ifp;
 	struct pim_interface *pim_ifp;
-	const char *rmap;
 
 	switch (args->event) {
 	case NB_EV_VALIDATE:
+		if (!pim_policy_binding_check(args->dnode, args->errmsg, args->errmsg_len))
+			return NB_ERR_VALIDATION;
+		break;
 	case NB_EV_ABORT:
 	case NB_EV_PREPARE:
 		break;
@@ -5263,15 +5256,15 @@ int lib_interface_gm_proxy_rmap_modify(struct nb_cb_modify_args *args)
 			ifp->info = pim_ifp;
 		}
 
-		rmap = yang_dnode_get_string(args->dnode, NULL);
-		route_map_bind(&pim_ifp->gm_proxy_filter.rmap, rmap);
+		pim_filter_policy_bind(&pim_ifp->gm_proxy_filter,
+				       yang_dnode_get_string(args->dnode, NULL));
 		break;
 	}
 
 	return NB_OK;
 }
 
-int lib_interface_gm_proxy_rmap_destroy(struct nb_cb_destroy_args *args)
+int lib_interface_gm_proxy_policy_destroy(struct nb_cb_destroy_args *args)
 {
 	struct interface *ifp;
 	struct pim_interface *pim_ifp;
@@ -5287,7 +5280,7 @@ int lib_interface_gm_proxy_rmap_destroy(struct nb_cb_destroy_args *args)
 		if (!pim_ifp)
 			return NB_ERR_INCONSISTENCY;
 
-		route_map_bind(&pim_ifp->gm_proxy_filter.rmap, NULL);
+		pim_filter_policy_bind(&pim_ifp->gm_proxy_filter, NULL);
 		break;
 	}
 

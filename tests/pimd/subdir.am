@@ -1,16 +1,20 @@
 if !PIMD
 PYTEST_IGNORE += --ignore=pimd/test_pim_jp_encode.py
 PYTEST_IGNORE += --ignore=pimd/test_pim_staterefresh.py
-PYTEST_IGNORE += --ignore=pimd/test_pim_routemap_clauses.py
 PYTEST_IGNORE += --ignore=pimd/test_pim_policy_clauses.py
 PYTEST_IGNORE += --ignore=pimd/test_pim_policy_render.py
-PYTEST_IGNORE += --ignore=pimd/test_pim_policy_old_new.py
 PYTEST_IGNORE += --ignore=pimd/test_pim_autorp_lists.py
+PYTEST_IGNORE += --ignore=pimd/test_pim_policy_step.py
+PYTEST_IGNORE += --ignore=pimd/test_pim_policy_ask.py
+PYTEST_IGNORE += --ignore=pimd/test_pim_policy_bind.py
+PYTEST_IGNORE += --ignore=pimd/test_pim_policy_readers.py
 endif
 if !PIM6D
 PYTEST_IGNORE += --ignore=pimd/test_mld_query.py
-PYTEST_IGNORE += --ignore=pimd/test_pim6_routemap_clauses.py
-PYTEST_IGNORE += --ignore=pimd/test_pim6_policy_old_new.py
+PYTEST_IGNORE += --ignore=pimd/test_pim6_policy_step.py
+PYTEST_IGNORE += --ignore=pimd/test_pim6_policy_ask.py
+PYTEST_IGNORE += --ignore=pimd/test_pim6_policy_bind.py
+PYTEST_IGNORE += --ignore=pimd/test_pim6_policy_readers.py
 endif
 
 
@@ -48,7 +52,10 @@ tests_pimd_test_mld_query_CPPFLAGS = $(TESTS_CPPFLAGS) -I$(top_srcdir)/pimd
 tests_pimd_test_mld_query_LDADD = $(ALL_TESTS_LDADD)
 tests_pimd_test_mld_query_SOURCES = \
 	tests/pimd/test_mld_query.c \
+	pimd/pim_filter.c \
 	pimd/pim_memory.c \
+	pimd/pim_policy_ask.c \
+	pimd/pim_policy_clauses.c \
 	pimd/pim_util.c \
 	# end
 # The included pimd/pim6_mld.c includes its clippy output
@@ -57,21 +64,6 @@ tests/pimd/tests_pimd_test_mld_query-test_mld_query.$(OBJEXT): \
 tests/pimd/test_mld_query-test_mld_query.$(OBJEXT): \
 	pimd/pim6_mld_clippy.c
 EXTRA_DIST += tests/pimd/test_mld_query.py
-
-if PIMD
-check_PROGRAMS += tests/pimd/test_pim_routemap_clauses
-endif
-tests_pimd_test_pim_routemap_clauses_CFLAGS = $(TESTS_CFLAGS) -DPIM_IPV=4
-tests_pimd_test_pim_routemap_clauses_CPPFLAGS = $(TESTS_CPPFLAGS) -I$(top_srcdir)/pimd
-tests_pimd_test_pim_routemap_clauses_LDADD = $(ALL_TESTS_LDADD)
-tests_pimd_test_pim_routemap_clauses_SOURCES = \
-	tests/pimd/test_pim_routemap_clauses.c \
-	tests/lib/routemap_family.h \
-	tests/lib/routemap_takers.h \
-	pimd/pim_memory.c \
-	pimd/pim_util.c \
-	# end
-EXTRA_DIST += tests/pimd/test_pim_routemap_clauses.py
 
 # the prefix-lists that Auto-RP makes and those that it names
 if PIMD
@@ -83,25 +75,11 @@ tests_pimd_test_pim_autorp_lists_LDADD = $(ALL_TESTS_LDADD)
 tests_pimd_test_pim_autorp_lists_SOURCES = \
 	tests/pimd/test_pim_autorp_lists.c \
 	pimd/pim_memory.c \
+	pimd/pim_policy_ask.c \
 	pimd/pim_rp.c \
 	pimd/pim_util.c \
 	# end
 EXTRA_DIST += tests/pimd/test_pim_autorp_lists.py
-
-if PIM6D
-check_PROGRAMS += tests/pimd/test_pim6_routemap_clauses
-endif
-tests_pimd_test_pim6_routemap_clauses_CFLAGS = $(TESTS_CFLAGS) -DPIM_IPV=6
-tests_pimd_test_pim6_routemap_clauses_CPPFLAGS = $(TESTS_CPPFLAGS) -I$(top_srcdir)/pimd
-tests_pimd_test_pim6_routemap_clauses_LDADD = $(ALL_TESTS_LDADD)
-tests_pimd_test_pim6_routemap_clauses_SOURCES = \
-	tests/pimd/test_pim_routemap_clauses.c \
-	tests/lib/routemap_family.h \
-	tests/lib/routemap_takers.h \
-	pimd/pim_memory.c \
-	pimd/pim_util.c \
-	# end
-EXTRA_DIST += tests/pimd/test_pim6_routemap_clauses.py
 
 # the conditions of pimd and pim6d for a policy
 if PIMD
@@ -133,36 +111,126 @@ tests_pimd_test_pim_policy_render_SOURCES = \
 nodist_tests_pimd_test_pim_policy_render_SOURCES = yang/frr-policy.yang.c
 EXTRA_DIST += tests/pimd/test_pim_policy_render.py
 
-# the route-maps of the daemon against the policies that the converter makes of them
+# what the daemon does about the prefix lists that a commit changed
 if PIMD
-check_PROGRAMS += tests/pimd/test_pim_policy_old_new
+check_PROGRAMS += tests/pimd/test_pim_policy_step
 endif
-tests_pimd_test_pim_policy_old_new_CFLAGS = $(TESTS_CFLAGS) -DPIM_IPV=4
-tests_pimd_test_pim_policy_old_new_CPPFLAGS = $(TESTS_CPPFLAGS) -I$(top_srcdir)/pimd
-tests_pimd_test_pim_policy_old_new_LDADD = $(ALL_TESTS_LDADD) $(LIBYANG_LIBS)
-tests_pimd_test_pim_policy_old_new_SOURCES = \
-	tests/pimd/test_pim_policy_old_new.c \
-	tests/lib/policy_old_new.h \
-	pimd/pim_memory.c \
-	pimd/pim_policy_clauses.c \
-	pimd/pim_util.c \
+tests_pimd_test_pim_policy_step_CFLAGS = $(TESTS_CFLAGS) -DPIM_IPV=4
+tests_pimd_test_pim_policy_step_CPPFLAGS = $(TESTS_CPPFLAGS) -I$(top_srcdir)/pimd
+tests_pimd_test_pim_policy_step_LDADD = $(ALL_TESTS_LDADD)
+tests_pimd_test_pim_policy_step_SOURCES = \
+	tests/pimd/test_pim_policy_step.c \
+	pimd/pim_policy_step.c \
 	# end
-nodist_tests_pimd_test_pim_policy_old_new_SOURCES = yang/frr-policy.yang.c
-EXTRA_DIST += tests/pimd/test_pim_policy_old_new.py
+EXTRA_DIST += tests/pimd/test_pim_policy_step.py
 
-# the route-maps of the daemon against the policies that the converter makes of them
+# what the daemon does about the prefix lists that a commit changed
 if PIM6D
-check_PROGRAMS += tests/pimd/test_pim6_policy_old_new
+check_PROGRAMS += tests/pimd/test_pim6_policy_step
 endif
-tests_pimd_test_pim6_policy_old_new_CFLAGS = $(TESTS_CFLAGS) -DPIM_IPV=6
-tests_pimd_test_pim6_policy_old_new_CPPFLAGS = $(TESTS_CPPFLAGS) -I$(top_srcdir)/pimd
-tests_pimd_test_pim6_policy_old_new_LDADD = $(ALL_TESTS_LDADD) $(LIBYANG_LIBS)
-tests_pimd_test_pim6_policy_old_new_SOURCES = \
-	tests/pimd/test_pim_policy_old_new.c \
-	tests/lib/policy_old_new.h \
+tests_pimd_test_pim6_policy_step_CFLAGS = $(TESTS_CFLAGS) -DPIM_IPV=6
+tests_pimd_test_pim6_policy_step_CPPFLAGS = $(TESTS_CPPFLAGS) -I$(top_srcdir)/pimd
+tests_pimd_test_pim6_policy_step_LDADD = $(ALL_TESTS_LDADD)
+tests_pimd_test_pim6_policy_step_SOURCES = \
+	tests/pimd/test_pim_policy_step.c \
+	pimd/pim_policy_step.c \
+	# end
+EXTRA_DIST += tests/pimd/test_pim6_policy_step.py
+
+# what the daemon asks the policies and the prefix lists of /policy
+if PIMD
+check_PROGRAMS += tests/pimd/test_pim_policy_ask
+endif
+tests_pimd_test_pim_policy_ask_CFLAGS = $(TESTS_CFLAGS) -DPIM_IPV=4
+tests_pimd_test_pim_policy_ask_CPPFLAGS = $(TESTS_CPPFLAGS) -I$(top_srcdir)/pimd
+tests_pimd_test_pim_policy_ask_LDADD = $(ALL_TESTS_LDADD)
+tests_pimd_test_pim_policy_ask_SOURCES = \
+	tests/pimd/test_pim_policy_ask.c \
 	pimd/pim_memory.c \
+	pimd/pim_policy_ask.c \
 	pimd/pim_policy_clauses.c \
 	pimd/pim_util.c \
 	# end
-nodist_tests_pimd_test_pim6_policy_old_new_SOURCES = yang/frr-policy.yang.c
-EXTRA_DIST += tests/pimd/test_pim6_policy_old_new.py
+EXTRA_DIST += tests/pimd/test_pim_policy_ask.py
+
+# what the daemon asks the policies and the prefix lists of /policy
+if PIM6D
+check_PROGRAMS += tests/pimd/test_pim6_policy_ask
+endif
+tests_pimd_test_pim6_policy_ask_CFLAGS = $(TESTS_CFLAGS) -DPIM_IPV=6
+tests_pimd_test_pim6_policy_ask_CPPFLAGS = $(TESTS_CPPFLAGS) -I$(top_srcdir)/pimd
+tests_pimd_test_pim6_policy_ask_LDADD = $(ALL_TESTS_LDADD)
+tests_pimd_test_pim6_policy_ask_SOURCES = \
+	tests/pimd/test_pim_policy_ask.c \
+	pimd/pim_memory.c \
+	pimd/pim_policy_ask.c \
+	pimd/pim_policy_clauses.c \
+	pimd/pim_util.c \
+	# end
+EXTRA_DIST += tests/pimd/test_pim6_policy_ask.py
+
+# the policies that the filters of the daemon name
+if PIMD
+check_PROGRAMS += tests/pimd/test_pim_policy_bind
+endif
+tests_pimd_test_pim_policy_bind_CFLAGS = $(TESTS_CFLAGS) -DPIM_IPV=4
+tests_pimd_test_pim_policy_bind_CPPFLAGS = $(TESTS_CPPFLAGS) -I$(top_srcdir)/pimd
+tests_pimd_test_pim_policy_bind_LDADD = $(ALL_TESTS_LDADD) $(LIBYANG_LIBS)
+tests_pimd_test_pim_policy_bind_SOURCES = \
+	tests/pimd/test_pim_policy_bind.c \
+	pimd/pim_memory.c \
+	pimd/pim_policy_bind.c \
+	pimd/pim_policy_clauses.c \
+	# end
+nodist_tests_pimd_test_pim_policy_bind_SOURCES = \
+	yang/frr-gmp.yang.c \
+	yang/frr-pim.yang.c \
+	# end
+EXTRA_DIST += tests/pimd/test_pim_policy_bind.py
+
+# the policies that the filters of the daemon name
+if PIM6D
+check_PROGRAMS += tests/pimd/test_pim6_policy_bind
+endif
+tests_pimd_test_pim6_policy_bind_CFLAGS = $(TESTS_CFLAGS) -DPIM_IPV=6
+tests_pimd_test_pim6_policy_bind_CPPFLAGS = $(TESTS_CPPFLAGS) -I$(top_srcdir)/pimd
+tests_pimd_test_pim6_policy_bind_LDADD = $(ALL_TESTS_LDADD) $(LIBYANG_LIBS)
+tests_pimd_test_pim6_policy_bind_SOURCES = \
+	tests/pimd/test_pim_policy_bind.c \
+	pimd/pim_memory.c \
+	pimd/pim_policy_bind.c \
+	pimd/pim_policy_clauses.c \
+	# end
+nodist_tests_pimd_test_pim6_policy_bind_SOURCES = \
+	yang/frr-gmp.yang.c \
+	yang/frr-pim.yang.c \
+	# end
+EXTRA_DIST += tests/pimd/test_pim6_policy_bind.py
+
+# what the daemon does about the policies and lists that its configuration names
+if PIMD
+check_PROGRAMS += tests/pimd/test_pim_policy_readers
+endif
+tests_pimd_test_pim_policy_readers_CFLAGS = $(TESTS_CFLAGS) -DPIM_IPV=4
+tests_pimd_test_pim_policy_readers_CPPFLAGS = $(TESTS_CPPFLAGS) -I$(top_srcdir)/pimd
+tests_pimd_test_pim_policy_readers_LDADD = $(ALL_TESTS_LDADD) $(LIBYANG_LIBS) $(LIBCAP) -lm
+tests_pimd_test_pim_policy_readers_SOURCES = \
+	tests/pimd/test_pim_policy_readers.c \
+	$(pim_ipv4) \
+	# end
+nodist_tests_pimd_test_pim_policy_readers_SOURCES = $(nodist_pimd_pimd_SOURCES)
+EXTRA_DIST += tests/pimd/test_pim_policy_readers.py
+
+# what the daemon does about the policies and lists that its configuration names
+if PIM6D
+check_PROGRAMS += tests/pimd/test_pim6_policy_readers
+endif
+tests_pimd_test_pim6_policy_readers_CFLAGS = $(TESTS_CFLAGS) -DPIM_IPV=6
+tests_pimd_test_pim6_policy_readers_CPPFLAGS = $(TESTS_CPPFLAGS) -I$(top_srcdir)/pimd
+tests_pimd_test_pim6_policy_readers_LDADD = $(ALL_TESTS_LDADD) $(LIBYANG_LIBS) $(LIBCAP) -lm
+tests_pimd_test_pim6_policy_readers_SOURCES = \
+	tests/pimd/test_pim_policy_readers.c \
+	$(pim_ipv6) \
+	# end
+nodist_tests_pimd_test_pim6_policy_readers_SOURCES = $(nodist_pimd_pim6d_SOURCES)
+EXTRA_DIST += tests/pimd/test_pim6_policy_readers.py

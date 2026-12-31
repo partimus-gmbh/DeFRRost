@@ -30,7 +30,7 @@ sys.path.append(os.path.join(CWD, "../"))
 from lib import topotest
 
 # Required to instantiate the topology builder class.
-from lib import policy_model
+from lib.policy_statements import ROOT, policy, prefix_list
 from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib.topolog import logger
 
@@ -149,17 +149,6 @@ def test_bgp_convergence():
     expect_loopback_route("r3", "ipv6", "2001:db8:ffff::2/128", "bgp")
 
 
-def prefix_list(family, name, prefix):
-    "The data of a prefix-list with one permit entry."
-    return policy_model.filters(
-        prefix_lists=[
-            policy_model.prefix_list(
-                family, name, policy_model.prefix(5, "permit", prefix)
-            )
-        ]
-    )
-
-
 def test_pim_convergence():
     "Wait for PIM peers find each other."
     tgen = get_topogen()
@@ -194,8 +183,8 @@ def test_pim_convergence():
     edit_ok(
         tgen.gears["r1"],
         "merge",
-        policy_model.FILTERS,
-        prefix_list("ipv4", "pim-eth0-neighbors", "192.168.2.0/24"),
+        ROOT,
+        policy(prefix_list("pim-eth0-neighbors", "192.168.2.0/24")),
     )
     expect_pim_peer("r1", "ip", "r1-eth1", "192.168.2.2", missing=False)
 
@@ -219,8 +208,8 @@ def test_pim_convergence():
     edit_ok(
         tgen.gears["r1"],
         "merge",
-        policy_model.FILTERS,
-        prefix_list("ipv6", "pimv6-eth0-neighbors", str(r3_link_network)),
+        ROOT,
+        policy(prefix_list("pimv6-eth0-neighbors", str(r3_link_network))),
     )
 
     expect_pim_peer("r1", "ipv6", "r1-eth1", r3_link_address, missing=False)

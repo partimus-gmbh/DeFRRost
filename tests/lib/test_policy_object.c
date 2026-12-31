@@ -160,7 +160,7 @@ struct content {
 	struct part *slots[SLOTS];
 };
 
-static const enum policy_kind name_kind[NAMES] = { POLICY_ROUTE_MAP, POLICY_PREFIX_LIST };
+static const enum policy_kind name_kind[NAMES] = { POLICY_STATEMENT, POLICY_PREFIX_LIST };
 static const char *const name_text[NAMES] = { "whole", "entries" };
 
 static struct content now[NAMES];
@@ -506,7 +506,7 @@ int main(int argc, char **argv)
 	bool failed = false;
 	unsigned int i;
 
-	policy_object_ops_set(POLICY_ROUTE_MAP, &test_ops);
+	policy_object_ops_set(POLICY_STATEMENT, &test_ops);
 	policy_object_ops_set(POLICY_PREFIX_LIST, &test_ops);
 
 	for (i = 0; i < array_size(starts); i++)

@@ -26,7 +26,6 @@
 #include "prefix.h"
 #include "privs.h"
 #include "qobj.h"
-#include "routemap.h"
 #include "stream.h"
 
 #include "bgpd/bgpd.h"
@@ -38,9 +37,12 @@
 #include "bgpd/bgp_label.h"
 #include "bgpd/bgp_network.h"
 #include "bgpd/bgp_packet.h"
+#include "bgpd/bgp_policy_ask.h"
 #include "bgpd/bgp_route.h"
 #include "bgpd/bgp_table.h"
 #include "bgpd/bgp_updgrp.h"
+
+#include "tests/bgpd/test_bgp_policies.h"
 
 /* need these to link in libbgp */
 struct zebra_privs_t bgpd_privs = {};
@@ -215,18 +217,15 @@ enum announced {
 	QUEUED,
 };
 
-/* Announce route through map, NULL for none. */
-static enum announced announce(struct route *route, struct route_map *map)
+/* Announce route through the policies, NULL for none. */
+static enum announced announce(struct route *route, const struct policy_chain *chain)
 {
-	struct bgp_path_info mapped = {};
 	struct attr attr;
 	enum announced result = REFUSED;
 
 	bgp_attr_dup_into(&attr, route->attr);
-	mapped.peer = &to;
-	mapped.extra = &route->extra;
-	bgp_path_info_attr_init(&mapped, &attr);
-	if (!map || route_map_apply(map, bgp_dest_get_prefix(dest), &mapped) == RMAP_PERMITMATCH) {
+	if (!chain || bgp_policy_ask_export(chain, SUBGRP_AFI(&subgroup), SUBGRP_SAFI(&subgroup),
+					    &to, &from, dest, &route->path, false, &attr)) {
 		if (bgp_adj_out_set_subgroup(dest, &subgroup, &attr, &route->path))
 			result = QUEUED;
 		else
@@ -320,85 +319,78 @@ static bool announced_due(const char *what, enum announced got, enum announced w
 	return false;
 }
 
-/* A map that permits L2VNI 100 (every one, any) and sets L3VNI 900. */
-static struct route_map *map_get(bool any)
+/* A policy that accepts L2VNI 100 (every one, any) and sets L3VNI 900. */
+static struct policy_chain *policy_get(bool any)
 {
-	struct route_map *map = route_map_get("LABELS-OUT");
-	struct route_map_index *index = route_map_index_get(map, RMAP_PERMIT, 10);
-
-	if (!any)
-		assert(route_map_add_match(index, "evpn l2vni", "100", RMAP_EVENT_MATCH_ADDED) ==
-		       RMAP_COMPILE_SUCCESS);
-	assert(route_map_add_set(index, "evpn l3vni", "900") == RMAP_COMPILE_SUCCESS);
-	return map;
+	policy_put("LABELS-OUT", any ? "accept set-l3vni 900" : "accept l2vni 100 set-l3vni 900");
+	return bgp_policy_shown("LABELS-OUT");
 }
 
 /* The path gets an L2VNI the map refuses while its update is queued. */
 static void evpn_path_changes_case(void)
 {
-	struct route_map *map;
+	struct policy_chain *chain;
 	struct route route;
 	bool ok;
 
 	sender_start(AFI_L2VPN, SAFI_EVPN, NULL);
-	map = map_get(false);
+	chain = policy_get(false);
 	route_start(&route, (struct values){ { 100, 200 } });
-	ok = announced_due("the route", announce(&route, map), QUEUED);
+	ok = announced_due("the route", announce(&route, chain), QUEUED);
 	route_labels_set(&route, (struct values){ { 101, 200 } });
 	ok = sent_due((struct values){ { 100, 900 } }) && ok;
-	ok = announced_due("the changed route", announce(&route, map), REFUSED) && ok;
+	ok = announced_due("the changed route", announce(&route, chain), REFUSED) && ok;
 	check("EVPN: a path that changes behind a queued update changes nothing of it", ok);
 	sender_end();
 	route_end(&route);
-	route_map_delete(map);
+	policy_chain_release(chain);
 }
 
 /* Another path takes over with an equal update, then the first one changes. */
 static void evpn_path_replaced_case(void)
 {
-	struct route_map *map;
+	struct policy_chain *chain;
 	struct route first, second;
 	bool ok;
 
 	sender_start(AFI_L2VPN, SAFI_EVPN, NULL);
-	map = map_get(false);
+	chain = policy_get(false);
 	route_start(&first, (struct values){ { 100, 200 } });
 	route_start(&second, (struct values){ { 100, 300 } });
-	ok = announced_due("the first path", announce(&first, map), QUEUED);
-	ok = announced_due("the second path", announce(&second, map), SUPPRESSED) && ok;
+	ok = announced_due("the first path", announce(&first, chain), QUEUED);
+	ok = announced_due("the second path", announce(&second, chain), SUPPRESSED) && ok;
 	route_labels_set(&first, (struct values){ { 101, 200 } });
 	ok = sent_due((struct values){ { 100, 900 } }) && ok;
-	ok = announced_due("the second path, sent", announce(&second, map), SUPPRESSED) && ok;
+	ok = announced_due("the second path, sent", announce(&second, chain), SUPPRESSED) && ok;
 	check("EVPN: a path replaced with an equal result changes nothing of the queued update",
 	      ok);
 	sender_end();
 	route_end(&first);
 	route_end(&second);
-	route_map_delete(map);
+	policy_chain_release(chain);
 }
 
 /* The change is an update of its own, whatever was built in between. */
 static void change_follows_case(const char *name, safi_t safi, bool with_map)
 {
 	const uint32_t second = with_map ? 900 : 0;
-	struct route_map *map = NULL;
+	struct policy_chain *chain = NULL;
 	struct route route;
 	bool ok;
 
 	sender_start(safi == SAFI_EVPN ? AFI_L2VPN : AFI_IP, safi, "10.1.0.0/24");
 	if (with_map)
-		map = map_get(true);
+		chain = policy_get(true);
 	route_start(&route, (struct values){ { 100 } });
-	ok = announced_due("the route", announce(&route, map), QUEUED);
+	ok = announced_due("the route", announce(&route, chain), QUEUED);
 	route_labels_set(&route, (struct values){ { 101 } });
 	ok = sent_due((struct values){ { 100, second } }) && ok;
-	ok = announced_due("the changed route", announce(&route, map), QUEUED) && ok;
+	ok = announced_due("the changed route", announce(&route, chain), QUEUED) && ok;
 	ok = sent_due((struct values){ { 101, second } }) && ok;
 	check(name, ok);
 	sender_end();
 	route_end(&route);
-	if (map)
-		route_map_delete(map);
+	policy_chain_release(chain);
 }
 
 static void local_label_set(uint32_t value)
@@ -589,7 +581,6 @@ int main(void)
 	bgp_master_init(master, BGP_SOCKET_SNDBUF_SIZE, list_new());
 	bgp_attr_init();
 	bgp_labels_init();
-	bgp_route_map_init();
 
 	evpn_path_changes_case();
 	evpn_path_replaced_case();

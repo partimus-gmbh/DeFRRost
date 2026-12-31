@@ -12,6 +12,7 @@
 #include <zebra.h>
 
 #include "bgpd/bgpd.h"
+#include "bgpd/bgp_aspath.h"
 #include "bgpd/bgp_community.h"
 
 #include "tests/bgpd/test_bgp_policy_clauses.h"
@@ -158,6 +159,114 @@ static bool called(bool accepts, enum kind kind)
 	return ok;
 }
 
+static int rpki_status(struct peer *peer, struct attr *attr, const struct prefix *prefix)
+{
+	/* as the module does, which asks the instance of the neighbor */
+	return peer->bgp ? RPKI_VALID : RPKI_NOT_BEING_USED;
+}
+
+static int aspa_status(struct peer *peer, struct attr *attr, int direction)
+{
+	return peer->bgp ? ASPA_VALID : ASPA_NOT_BEING_USED;
+}
+
+static const struct bgp_policy_number round_trip_time = {
+	.source = BGP_POLICY_NUMBER_ROUND_TRIP_TIME,
+};
+static const struct bgp_policy_number one = { .number = 1 };
+static const struct bgp_policy_as_path_replace replace_any = { .any = true };
+static const struct bgp_policy_link_bandwidth bandwidths[] = {
+	{ .type = BGP_POLICY_BANDWIDTH_VALUE, .bandwidth = 10 },
+	{ .type = BGP_POLICY_BANDWIDTH_MULTIPATHS },
+};
+static const uint32_t valid = RPKI_VALID;
+static const struct bgp_policy_aspa_value aspa_valid = { BGP_ASPA_UPSTREAM, ASPA_VALID };
+static struct ipaddr some_address;
+static struct policy_prefix_list every_address;
+
+/* Every clause that asks for a neighbor, a condition or an action each. */
+static const struct {
+	const struct policy_condition_type *condition;
+	const struct policy_action_type *action;
+	const void *value;
+} neighbor_clauses[] = {
+	{ .condition = &bgp_policy_received_from_address, .value = &some_address },
+	{ .condition = &bgp_policy_received_from_interface, .value = "eth1" },
+	{ .condition = &bgp_policy_received_from_group, .value = "eth1" },
+	{ .condition = &bgp_policy_received_from_prefix_list, .value = &every_address },
+	{ .condition = &bgp_policy_received_from_this_router },
+	{ .condition = &bgp_policy_sent_to_address, .value = &some_address },
+	{ .condition = &bgp_policy_sent_to_interface, .value = "eth2" },
+	{ .condition = &bgp_policy_sent_to_group, .value = "eth2" },
+	{ .condition = &bgp_policy_next_hop_interface, .value = "eth1" },
+	{ .condition = &bgp_policy_rpki, .value = &valid },
+	{ .condition = &bgp_policy_aspa, .value = &aspa_valid },
+	{ .action = &bgp_policy_set_next_hop_peer_address },
+	{ .action = &bgp_policy_replace_as_path, .value = &replace_any },
+	{ .action = &bgp_policy_set_metric, .value = &round_trip_time },
+	{ .action = &bgp_policy_add_metric, .value = &round_trip_time },
+	{ .action = &bgp_policy_subtract_metric, .value = &round_trip_time },
+	{ .action = &bgp_policy_set_local_preference, .value = &round_trip_time },
+	{ .action = &bgp_policy_add_local_preference, .value = &round_trip_time },
+	{ .action = &bgp_policy_subtract_local_preference, .value = &round_trip_time },
+	/* they begin at the default of the instance */
+	{ .action = &bgp_policy_add_local_preference, .value = &one },
+	{ .action = &bgp_policy_subtract_local_preference, .value = &one },
+	{ .action = &bgp_policy_set_link_bandwidth, .value = &bandwidths[0] },
+	{ .action = &bgp_policy_set_link_bandwidth, .value = &bandwidths[1] },
+};
+
+/* A condition does not hold, an action changes nothing. No path of a table is without one. */
+static bool without_neighbor(size_t at)
+{
+	const struct policy_condition_type *condition = neighbor_clauses[at].condition;
+	const struct policy_action_type *action = neighbor_clauses[at].action;
+	const void *value = neighbor_clauses[at].value;
+	struct attr *before, *after;
+	bool ok = true;
+
+	route_new(KIND_IPV4, SAFI_UNICAST);
+	/* an interface to ask for, and a path that is the best one */
+	route.stored.nh_ifindex = 1;
+	aspath_unintern(&route.stored.aspath);
+	route.stored.aspath = as_path("65001 65002", true);
+	bgp_path_info_flags_copy(&route.path,
+				 &(struct bgp_path_info){ .flags = BGP_PATH_COPY_OF_SELECTED });
+	route.path.peer = NULL;
+	bgp_attr_working_copy(&route.working, &route.stored);
+	bgp_policy_object_over(&route.obj, route.dest, &route.path, NULL, NULL, &route.working);
+	if (condition && holds(condition, value))
+		ok = fault("%s holds", condition->name);
+	if (action) {
+		before = bgp_attr_intern(&route.working);
+		bgp_attr_working_copy(&route.working, before);
+		change(action, value);
+		after = bgp_attr_intern(&route.working);
+		if (after != before)
+			ok = fault("%s changes the route", action->name);
+		bgp_attr_unintern(&after);
+		bgp_attr_unintern(&before);
+		route.working = (struct attr){};
+	}
+	ask_end();
+	route_end();
+	return ok;
+}
+
+static bool without_neighbors(void)
+{
+	bool ok = true;
+
+	some_address = address("192.0.2.1");
+	every_address = list_of("0.0.0.0/0 ::/0");
+	hook_register(bgp_rpki_prefix_status, rpki_status);
+	hook_register(bgp_aspa_path_status, aspa_status);
+	for (size_t i = 0; i < array_size(neighbor_clauses); i++)
+		ok &= without_neighbor(i);
+	list_free(&every_address);
+	return ok;
+}
+
 int main(void)
 {
 	setup("test bgp policy object");
@@ -166,5 +275,6 @@ int main(void)
 	      called(true, KIND_IPV4) && called(true, KIND_PREFIX_IPV4));
 	check("a called statement that does not",
 	      called(false, KIND_IPV4) && called(false, KIND_PREFIX_IPV4));
+	check("a clause that needs a neighbor and has none", without_neighbors());
 	return finish();
 }

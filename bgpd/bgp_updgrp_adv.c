@@ -19,7 +19,6 @@
 #include "hash.h"
 #include "frrevent.h"
 #include "queue.h"
-#include "routemap.h"
 #include "filter.h"
 
 #include "bgpd/bgpd.h"
@@ -32,7 +31,7 @@
 #include "bgpd/bgp_attr.h"
 #include "bgpd/bgp_aspath.h"
 #include "bgpd/bgp_packet.h"
-#include "bgpd/bgp_policy_object.h"
+#include "bgpd/bgp_policy_ask.h"
 #include "bgpd/bgp_fsm.h"
 #include "bgpd/bgp_mplsvpn.h"
 #include "bgpd/bgp_updgrp.h"
@@ -1011,49 +1010,6 @@ void subgroup_announce_route(struct update_subgroup *subgrp)
 		UNSET_FLAG(subgrp->sflags, SUBGRP_STATUS_FORCE_UPDATES);
 }
 
-/* Count the matching rules (and calls) in a route-map */
-static int route_map_match_rules(struct route_map *rmap)
-{
-	int count = 0;
-	struct route_map_rule *rule;
-	struct route_map_index *index;
-
-	for (index = rmap->head; index; index = index->next) {
-		/* Count match clauses */
-		for (rule = index->match_list.head; rule; rule = rule->next)
-			count++;
-		/* A "call" to another map may have conditions */
-		if (index->nextrm)
-			count++;
-	}
-
-	return count;
-}
-
-/*
- * Perform the "set" operations in a route-map without "match" config: attr has
- * them when the map accepts, and is as it was when it denies.
- */
-static route_map_result_t bgp_route_map_setting_only(struct bgp *bgp, struct route_map *rmap,
-						     uint8_t rmap_type, const struct prefix *p,
-						     struct attr *attr)
-{
-	struct bgp_policy_object asked;
-	route_map_result_t ret;
-
-	bgp_policy_object_make(&asked, NULL, NULL, bgp->peer_self, NULL, attr);
-
-	SET_FLAG(bgp->peer_self->rmap_type, rmap_type);
-	ret = route_map_apply(rmap, p, &asked.path);
-	bgp->peer_self->rmap_type = 0;
-
-	if (ret == RMAP_DENYMATCH)
-		bgp_policy_object_drop(&asked);
-	else
-		bgp_policy_object_take(&asked, attr);
-	return ret;
-}
-
 /*
  * Clean up adj-out entries for the default prefix (0.0.0.0/0 or ::/0)
  * belonging to the subgroup.  Called when transitioning from
@@ -1259,15 +1215,12 @@ void subgroup_default_originate(struct update_subgroup *subgrp)
 	struct bgp_dest *dest;
 	struct bgp_path_info *pi;
 	struct peer *peer;
-	route_map_result_t ret = RMAP_DENYMATCH;
-	route_map_result_t new_ret = RMAP_DENYMATCH;
 	afi_t afi;
 	safi_t safi;
 	safi_t safi_rib;
-	int pref = 65536;
-	int new_pref = 0;
-	int match_rules;
-	struct route_map *rmap;
+	const struct policy_chain *chain;
+	/* the policy has the last word on the attribute of a route that none in the table decides */
+	bool setting_only;
 	struct prefix p;
 	bool do_withdraw = false;
 	bool do_debug;
@@ -1284,7 +1237,7 @@ void subgroup_default_originate(struct update_subgroup *subgrp)
 	if (!(afi == AFI_IP || afi == AFI_IP6))
 		return;
 
-	/* Build the default prefix for debug and route-map evaluation. */
+	/* Build the default prefix for debug and the question to the policy. */
 	memset(&p, 0, sizeof(p));
 	p.family = afi2family(afi);
 	p.prefixlen = 0;
@@ -1329,87 +1282,49 @@ void subgroup_default_originate(struct update_subgroup *subgrp)
 		attr.mp_nexthop_len = IPV4_MAX_BYTELEN;
 	}
 
-	rmap = bgp_rmap_map(&peer->default_rmap[afi][safi]);
-
-	if (peer->default_rmap[afi][safi].name) {
-		if (!rmap || !rmap->head) {
-			/*
-			 * Route-map is configured but undefined or empty.
-			 * Treat as implicit deny - withdraw the default.
-			 */
-			do_withdraw = true;
-		}
-	}
-
-	match_rules = rmap ? route_map_match_rules(rmap) : 0;
+	chain = bgp_rmap_chain(&peer->default_rmap[afi][safi]);
+	setting_only = chain &&
+		       CHECK_FLAG(bgp->flags, BGP_FLAG_DEFAULT_ORIGINATE_SETONLY_UNCONDITIONAL) &&
+		       !bgp_policy_answers(chain, POLICY_ASK_CONDITION, afi, safi);
 
 	/*
-	 * Walk the table if the route-map has match clauses, OR if it's a
-	 * set-only route-map but the bgp instance requires at least one
-	 * table route (backward-compatible behavior).
+	 * A policy with a condition asks for a route of the table, one without
+	 * where the instance is configured so. Of the paths that it accepts the
+	 * one with the entry furthest to the front gives the attribute.
 	 */
-	if (rmap && (match_rules != 0 ||
-		     !CHECK_FLAG(bgp->flags, BGP_FLAG_DEFAULT_ORIGINATE_SETONLY_UNCONDITIONAL))) {
-		if (!bgp_rmap_map(&peer->default_rmap[afi][safi]) ||
-		    !bgp_rmap_map(&peer->default_rmap[afi][safi])->head) {
-			/* Route-map name is configured but the map is either
-			 * absent or empty.  Treat as unmet condition.
-			 */
-			do_withdraw = true;
-			goto rmap_done;
-		}
+	if (chain && !setting_only) {
+		struct policy_result best = {}, result;
 
-		SET_FLAG(bgp->peer_self->rmap_type, PEER_RMAP_TYPE_DEFAULT);
-
-		/* Iterate over the RIB to see if we can announce
-		 * the default route. We announce the default
-		 * route only if route-map has a match.
-		 */
+		do_withdraw = true;
 		for (dest = bgp_table_top(bgp->rib[afi][safi_rib]); dest;
 		     dest = bgp_route_next(dest)) {
 			if (!bgp_dest_has_bgp_path_info_data(dest))
 				continue;
 
-			for (pi = bgp_dest_get_bgp_path_info(dest); pi;
-			     pi = pi->next) {
-				struct bgp_policy_object asked;
+			for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next) {
+				struct attr made;
 
-				/* the policy reads pi and sets the default route */
-				bgp_policy_object_make(&asked, NULL, NULL, bgp->peer_self, NULL,
-						       &attr);
-
-				new_ret =
-					route_map_apply_ext(bgp_rmap_map(
-								    &peer->default_rmap[afi][safi]),
-							    bgp_dest_get_prefix(dest), pi,
-							    &asked.path, &new_pref);
-
-				if (new_ret == RMAP_PERMITMATCH) {
-					if (new_pref < pref) {
-						pref = new_pref;
-						/* the provisional result, shared once interned */
-						if (new_attr != &attr)
-							bgp_attr_unintern(&new_attr);
-						/* Clear reflection attributes - default-originate
-						 * is self-originated, not reflected.
-						 */
-						bgp_attr_clear_reflection(&asked.attr);
-						/* before interning: the next hop is in its key */
-						subgroup_announce_reset_nhop(nh_family,
-									     &asked.attr);
-						new_attr = bgp_attr_intern(&asked.attr);
-					}
-					ret = new_ret;
+				if (!bgp_policy_ask_default(chain, afi, safi, bgp, dest, pi, &attr,
+							    &made, &result))
+					continue;
+				if (!do_withdraw && policy_decider_cmp(&result, &best) >= 0) {
+					bgp_attr_working_copy_drop(&made);
+					continue;
 				}
+				do_withdraw = false;
+				best = result;
+				/* the provisional result, shared once interned */
+				if (new_attr != &attr)
+					bgp_attr_unintern(&new_attr);
+				/* it is self-originated, not reflected */
+				bgp_attr_clear_reflection(&made);
+				/* before interning: the next hop is in its key */
+				subgroup_announce_reset_nhop(nh_family, &made);
+				new_attr = bgp_attr_intern(&made);
 				/* what is left of it: an interned attribute has its parts */
-				bgp_policy_object_drop(&asked);
+				bgp_attr_working_copy_drop(&made);
 			}
 		}
-		bgp->peer_self->rmap_type = 0;
-
-		if (ret == RMAP_DENYMATCH)
-			do_withdraw = true;
-rmap_done:;
 	}
 
 	if (do_withdraw) {
@@ -1435,15 +1350,10 @@ rmap_done:;
 		 */
 		bgp_attr_working_copy(&attr_copy, new_attr);
 
-		/* Apply set-only route-map to attr_copy (not new_attr)
-		 * to avoid memory leak - attr_copy will be flushed.
-		 * Only needed when table walk was skipped (new behavior).
-		 */
-		if (rmap && match_rules == 0 &&
-		    CHECK_FLAG(bgp->flags, BGP_FLAG_DEFAULT_ORIGINATE_SETONLY_UNCONDITIONAL)) {
-			if (bgp_route_map_setting_only(bgp, rmap, PEER_RMAP_TYPE_DEFAULT, &p,
-						       &attr_copy) == RMAP_DENYMATCH) {
-				/* Route-map denied - withdraw default if previously sent. */
+		/* on attr_copy (not new_attr), which is flushed */
+		if (setting_only) {
+			if (!bgp_policy_ask_made(chain, afi, safi, bgp, &p, 0, &attr_copy, NULL)) {
+				/* rejected: withdraw the default if previously sent */
 				bgp_attr_flush(&attr_copy);
 				if (new_attr != &attr)
 					bgp_attr_unintern(&new_attr);
@@ -1451,7 +1361,7 @@ rmap_done:;
 				if (subgrp->default_originate_attr) {
 					if (do_debug)
 						zlog_debug("u%" PRIu64 ":s%" PRIu64
-							   " default-originate WITHDRAW (route-map deny)",
+							   " default-originate WITHDRAW (refused by its policy)",
 							   subgrp->update_group->id, subgrp->id);
 					if (!DISABLE_BGP_ANNOUNCE)
 						subgrp->scount--;
@@ -1467,9 +1377,7 @@ rmap_done:;
 			bgp_attr_clear_reflection(&attr_copy);
 		}
 
-		/* Add gshut community after set-only so route-map
-		 * cannot overwrite the shutdown signal.
-		 */
+		/* behind the policy, which cannot overwrite the shutdown signal */
 		if (bgp_in_graceful_shutdown(bgp) ||
 		    CHECK_FLAG(peer->flags, PEER_FLAG_GRACEFUL_SHUTDOWN))
 			bgp_attr_add_gshut_community(&attr_copy);

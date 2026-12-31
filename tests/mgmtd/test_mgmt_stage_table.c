@@ -32,6 +32,8 @@
 
 #include <zebra.h>
 
+#include <dlfcn.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 
 #include "lib/darr.h"
@@ -51,7 +53,6 @@
 #include "lib/mgmt_be_client.h"
 #include "lib/model_driven.h"
 #include "lib/northbound.h"
-#include "lib/routemap.h"
 #include "lib/routing_nb.h"
 #include "lib/srv6.h"
 #include "lib/system_model.h"
@@ -60,6 +61,8 @@
 #include "lib/vty.h"
 #include "lib/yang.h"
 #include "mgmtd/mgmt.h"
+#include "mgmtd/mgmt_history.h"
+#include "mgmtd/mgmt_policy.h"
 #include "mgmtd/mgmt_stage_class.h"
 #include "mgmtd/mgmt_stage_lines.h"
 #include "bgpd/bgp_model.h"
@@ -92,7 +95,7 @@ static const struct frr_yang_module_info *const modules[] = {
 	&frr_filter_cli_info,
 	&frr_system_nb_info,
 	&frr_interface_cli_info,
-	&frr_route_map_cli_info,
+	&frr_policy_cli_info,
 	&frr_routing_cli_info,
 	&frr_vrf_cli_info,
 	&frr_affinity_map_cli_info,
@@ -106,7 +109,6 @@ static const struct frr_yang_module_info *const modules[] = {
 	&frr_isisd_cli_info,
 	&frr_services_cli_info,
 	&frr_bgp_cli_info,
-	&frr_bgp_policy_cli_info,
 	&frr_bgp_bmp_cli_info,
 	&frr_bgp_rpki_cli_info,
 	&frr_key_chain_nb_info,
@@ -938,6 +940,11 @@ struct section_case {
 #define GONE_LEAF_SAYS                                                                            \
 	"\nresolve-gateway-ip is gone. Write \"gateway-ip-resolution\": {\"mode\": \"disabled\"} for disable and {\"mode\": \"strict\"} for enable. Without it the mode is extended.\n"
 
+/* a policy of the old format in the second line, and what mgmtd says of it */
+#define OLD_POLICY "{\"frr-route-map:lib\": {}}"
+#define OLD_POLICY_SAYS                                                                           \
+	"routing policy in the format before /policy (\"frr-route-map:lib\" in line 2). Nothing of it was loaded.\n"
+
 static const struct section_case section_cases[] = {
 	{ "a section of one object parses", "{}", 0, true },
 	{ "a section of one object in white space parses", " \r\n\t{}\x20\n\t\r ", 0, true },
@@ -970,6 +977,13 @@ static const struct section_case section_cases[] = {
 	{ "a value with the name of a leaf that is gone is not told",
 	  "{\"no-such-module:x\": \"\\\"resolve-gateway-ip\\\": resolve-gateway-ip\"}", 0, false,
 	  NOT_YANG, .not_said = "is gone" },
+	{ "a section with an old policy is refused with the way to convert it",
+	  "\n" OLD_POLICY "\n", 0, false,
+	  "The YANG section: " OLD_POLICY_SAYS "Convert it with: frr-convert FILE" },
+	{ "an old policy is told in front of another error of the section",
+	  "{\"no-such-module:x\": 1,\n\"frr-route-map:lib\": {}}", 0, false, OLD_POLICY_SAYS },
+	{ "a section with a syntax error is that one's first", "{\"frr-route-map:lib\": {},}", 0,
+	  false, NOT_JSON },
 };
 
 static bool run_section(const struct section_case *c, char *why, size_t why_len)
@@ -1008,6 +1022,85 @@ static bool run_section(const struct section_case *c, char *why, size_t why_len)
 		return false;
 	}
 	return true;
+}
+
+/* The records of the history: a file of text, and what rollback says of it */
+static const struct record_case {
+	const char *name;
+	/* NULL: the file is not there */
+	const char *text;
+	/* NULL: it is taken */
+	const char *says;
+	/* 0: that of the string */
+	size_t len;
+	/* it opens and does not read */
+	bool directory;
+} record_cases[] = {
+	{ "a record parses", "{\"frr-services:services\": {\"domain\": [{\"name\": \"dc\"}]}}\n" },
+	{ "a record that is not there is refused", NULL, "The commit 7 could not be read: " },
+	{ "a record that does not read is refused with the reason", "",
+	  "The commit 7 could not be read: Is a directory", .directory = true },
+	{ "a record with a NUL byte is refused", "{}\0{\"frr-services:services\": {}}\n",
+	  "The commit 7 holds a NUL byte", .len = 33 },
+	{ "a record with a NUL byte is refused in front of an old policy",
+	  "{\"frr-route-map:lib\": {}}\0\n", "The commit 7 holds a NUL byte", .len = 27 },
+	{ "a record that is cut is refused", "{\n", "The commit 7 does not parse:\n" },
+	{ "a record with a default is refused",
+	  "{\"frr-services:services\": {\"domain\": [{\"name\": \"dc\", \"@name\": {\"ietf-netconf-with-defaults:default\": true}}]}}\n",
+	  "The commit 7 holds the default of " },
+	{ "a record with an old policy is refused and no conversion is named",
+	  "{\"frr-services:services\": {},\n\"frr-route-map:lib\": {}}\n",
+	  "The commit 7: routing policy in the format before /policy (\"frr-route-map:lib\" in line 2). Nothing of it was loaded." },
+};
+
+/* The close of a stream may change errno, and does so while this is set. */
+static bool close_changes_errno;
+
+int fclose(FILE *fp)
+{
+	static int (*real)(FILE *);
+	int ret;
+
+	if (!real)
+		real = dlsym(RTLD_NEXT, "fclose");
+	ret = real(fp);
+	if (close_changes_errno)
+		errno = EBADF;
+	return ret;
+}
+
+static bool run_record(const struct record_case *c, char *why, size_t why_len)
+{
+	char path[] = "test_mgmt_record.XXXXXX";
+	struct lyd_node *tree = NULL;
+	char errmsg[BUFSIZ] = "";
+	bool ok;
+	FILE *fp;
+	int ret, fd;
+
+	fd = mkstemp(path);
+	assert(fd >= 0);
+	fp = fdopen(fd, "w");
+	assert(fp);
+	fwrite(c->text ?: "", 1, c->len ?: strlen(c->text ?: ""), fp);
+	assert(!fclose(fp));
+	if (!c->text || c->directory)
+		unlink(path);
+	if (c->directory)
+		assert(!mkdir(path, 0700));
+	close_changes_errno = true;
+	ret = mgmt_history_record_read(path, "7", &tree, errmsg, sizeof(errmsg));
+	close_changes_errno = false;
+	remove(path);
+	/* a tree for one that is taken alone, and the last word is no conversion */
+	ok = c->says ? ret && !tree && strstr(errmsg, c->says) == errmsg &&
+			       !strstr(errmsg, "Convert")
+		     : !ret && tree;
+	if (!ok)
+		snprintfrr(why, why_len, "the read answered %d, with%s data: %s", ret,
+			   tree ? "" : "out", errmsg);
+	lyd_free_all(tree);
+	return ok;
 }
 
 /*
@@ -1069,6 +1162,15 @@ int main(int argc, char **argv)
 		if (!ok)
 			printf("  %s\n", why);
 		printf("stage table, %s: %s\n", section_cases[i].name, ok ? "OK" : "failed");
+		bad |= !ok;
+	}
+	for (unsigned int i = 0; i < array_size(record_cases); i++) {
+		char why[BUFSIZ] = "";
+		bool ok = run_record(&record_cases[i], why, sizeof(why));
+
+		if (!ok)
+			printf("  %s\n", why);
+		printf("stage table, %s: %s\n", record_cases[i].name, ok ? "OK" : "failed");
 		bad |= !ok;
 	}
 	for (int extra = 0; extra < 2; extra++) {

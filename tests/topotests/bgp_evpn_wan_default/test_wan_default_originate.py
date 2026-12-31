@@ -19,7 +19,8 @@ sys.path.append(os.path.join(CWD, "../"))
 sys.path.append(CWD)
 
 # pylint: disable=C0413
-from lib import policy_model, topotest
+from lib.policy_statements import ROOT, entry, policy, prefix_list, statement
+from lib import topotest
 from lib.mgmt_edit import edits_ok, vrf_xpath
 from lib.topogen import get_topogen
 
@@ -72,12 +73,12 @@ def _expect_gateways(wanted):
 
 
 def _families(leaf, value):
-    "The edits that give leaf value in both families, %s in it is 4 or 6."
+    "The edits that give leaf value in both families."
     return [
         (
             "merge",
             vrf_xpath("T10", PREFIX_ROUTES + family + "/" + leaf),
-            {"frr-services:" + leaf: value.replace("%s", family[-1])},
+            {"frr-services:" + leaf: value},
         )
         for family in FAMILIES
     ]
@@ -111,69 +112,33 @@ def fixture_source(request):
         edits_ok(fw1, [_static_default(True)] + _families(leaf, "disable"))
 
 
-@pytest.fixture(name="clause")
-def fixture_clause(source, request):
-    """What the export policy of the tenant sets: "next-hop", as in frr.conf, which
-    gateway-ip enable makes the gateway IP of the route, or "gateway-ip" itself,
-    without gateway-ip enable."""
-    if request.param == "gateway-ip":
-        maps = [
-            policy_model.route_map(
-                "GATEWAY" + family[-1],
-                policy_model.entry(10, "permit", actions=[_set_gateway(family)]),
-            )
-            for family in FAMILIES
-        ]
-        edits_ok(
-            source,
-            [("merge", policy_model.ROUTE_MAPS, policy_model.route_maps(*maps))]
-            + _families("gateway-ip", "disable")
-            + _families("export-route-map", "GATEWAY%s"),
-        )
-    yield request.param
-    if request.param == "gateway-ip":
-        edits_ok(
-            source,
-            _families("gateway-ip", "enable") + _families("export-route-map", "WAN%s"),
-        )
-
-
-def _set_gateway(family):
-    "The clause that sets the floating address as gateway IP."
-    return policy_model.action("set-evpn-gateway-ip-" + family, FLOATING[family])
-
-
-@pytest.mark.parametrize("clause", ["next-hop", "gateway-ip"], indirect=True)
+@pytest.mark.parametrize("gateway_ip", ["enable", "disable"])
 @pytest.mark.parametrize("source", ["static", "originated"], indirect=True)
-def test_export_policy_names_the_gateway(source, clause):
+def test_export_policy_names_the_gateway(source, gateway_ip):
     """The export policy of the tenant decides the gateway IP of a default route,
-    wherever the route comes from."""
-    _expect_gateways(FLOATING)
+    wherever the route comes from and whatever gateway-ip says."""
+    edits_ok(source, _families("gateway-ip", gateway_ip))
+    try:
+        _expect_gateways(FLOATING)
+    finally:
+        edits_ok(source, _families("gateway-ip", "enable"))
 
 
 @pytest.fixture(name="neighbor_policy")
 def fixture_neighbor_policy(source):
     "The policy towards the spine sets the gateway of a default route."
-    actions = [_set_gateway(family) for family in FAMILIES]
-    default = policy_model.match("evpn-default-route", [None])
-    policy = policy_model.route_map(
-        "FLOATING",
-        policy_model.entry(10, "permit", matches=[default], actions=actions),
-        policy_model.entry(20, "permit"),
-    )
-    edits_ok(
-        source,
-        [
-            ("merge", policy_model.ROUTE_MAPS, policy_model.route_maps(policy)),
-            (
-                "merge",
-                OUT + "/export-route-map",
-                {"frr-bgp:export-route-map": "FLOATING"},
-            ),
-        ],
-    )
+    defaults, entries = [], []
+    for family, net in (("ipv4", "0.0.0.0/0"), ("ipv6", "::/0")):
+        name = "DEFAULT" + family[-1]
+        taken = {"route-type": ["ip-prefix"], "ip-family": family}
+        gateway = {"evpn": {"gateway-ip": FLOATING[family]}}
+        defaults.append(prefix_list(name, net))
+        entries.append(entry(family, {"evpn": taken, "prefix-list": name}, gateway))
+    made = policy(*defaults, statement("FLOATING", *entries, entry(20, {})))
+    bound = {"frr-bgp:l2vpn-evpn": {"export-policy": ["FLOATING"]}}
+    edits_ok(source, [("merge", ROOT, made), ("merge", OUT, bound)])
     yield
-    edits_ok(source, [("remove", OUT + "/export-route-map", None)])
+    edits_ok(source, [("remove", OUT + "/export-policy", None)])
 
 
 @pytest.mark.parametrize("source", ["originated"], indirect=True)

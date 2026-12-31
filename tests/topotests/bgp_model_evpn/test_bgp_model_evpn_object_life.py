@@ -303,8 +303,7 @@ def test_base_made_again_while_the_full_replay_is_outstanding(tgen):
     released: bgpd asked for the replay again, bd100 is live and r2 has
     the silent host."""
     r1 = tgen.gears["r1"]
-    if "Unknown command" in r1.vtysh_cmd("no " + PLUG):
-        pytest.skip("zebra has no dataplane test commands (no development build)")
+    topotest.need_development_command(r1, "no " + PLUG)
     r1.vtysh_cmd(PLUG)
     try:
         edit_ok(r1, "remove", BGP)

@@ -20,7 +20,6 @@
 #include "memory.h"
 #include "mpls.h"
 #include "prefix.h"
-#include "routemap.h"
 #include "vrf.h"
 
 #include "bgpd/bgpd.h"
@@ -544,7 +543,7 @@ enum bgp_cfg_result bgp_af_dampening_unset(struct bgp *bgp, afi_t afi, safi_t sa
 
 /* Redistribution, maximum-paths, prefer-global, upa. */
 
-/* The route-map step of bgp_af_redistribute_set(): whether it changed the entry. */
+/* The policy step of bgp_af_redistribute_set(): whether it changed the entry. */
 static bool bgp_af_redistribute_rmap_step(struct bgp_redist *red,
 					  enum bgp_af_redistribute_option option,
 					  const char *rmap_name)
@@ -607,7 +606,7 @@ enum bgp_cfg_result bgp_af_redistribute_set(struct bgp *bgp, afi_t afi, int type
 
 	/*
 	 * kept: the warning for an entry given again comes behind the writes of
-	 * the entry, the route-map and the metric, decided by the configuration
+	 * the entry, the policy and the metric, decided by the configuration
 	 * (the entry was there and nothing of it changed), not by the
 	 * registration in the zclient: one answer for an instance with a VRF ID
 	 * and one without (which has no registration), the same before and

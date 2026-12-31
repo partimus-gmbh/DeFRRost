@@ -249,7 +249,7 @@ def _network(router, asn, add):
     if add:
         network = {"prefix": PREFIX}
         if asn == 65004:
-            network["route-map"] = "PREPEND"
+            network["policy"] = ["PREPEND"]
         family = {"network": [network]}
         tenant = {
             "name": VRF,

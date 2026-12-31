@@ -65,7 +65,6 @@ from lib.common_config import (
     check_address_types,
     write_test_footer,
     reset_config_on_routers,
-    create_route_maps,
     shutdown_bringup_interface,
     start_router_daemons,
     create_static_routes,
@@ -80,7 +79,9 @@ from lib.common_config import (
     start_router_daemons,
     stop_router,
     start_router,
+    create_policy,
 )
+from lib.policy_statements import entry, statement
 
 from lib.topolog import logger
 from lib.bgp import clear_bgp, verify_bgp_rib, create_router_bgp, verify_bgp_convergence
@@ -424,26 +425,26 @@ def test_vrf_with_multiple_links_p1(request):
         )
 
     step(
-        "Configure a route-map on R3 to prepend as-path and apply"
+        "Configure a policy on R3 to prepend as-path and apply"
         " for neighbour router R2 in both vrfs, in inbound direction."
     )
 
     input_dict_4 = {
         "r3": {
-            "route_maps": {
-                "ASP": [
-                    {
-                        "action": "permit",
-                        "set": {"path": {"as_num": 123, "as_action": "prepend"}},
-                    }
+            "policy": {
+                "policy-statement": [
+                    statement(
+                        "ASP",
+                        entry(10, {}, {"as-path": {"prepend": {"as-number": 123}}}),
+                    )
                 ]
             }
         }
     }
-    result = create_route_maps(tgen, input_dict_4)
+    result = create_policy(tgen, input_dict_4)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
-    step("Apply route-map to neighbours")
+    step("Apply policy to neighbours")
     step(
         "Configure ECMP on router R3 using 'max-path' command for both"
         " VRFs RED_A and BLUE_A."
@@ -461,11 +462,7 @@ def test_vrf_with_multiple_links_p1(request):
                                 "neighbor": {
                                     "r2": {
                                         "dest_link": {
-                                            "r3-link1": {
-                                                "route_maps": [
-                                                    {"name": "ASP", "direction": "in"}
-                                                ]
-                                            }
+                                            "r3-link1": {"import-policy": ["ASP"]}
                                         }
                                     }
                                 }
@@ -476,22 +473,13 @@ def test_vrf_with_multiple_links_p1(request):
                                 "neighbor": {
                                     "r2": {
                                         "dest_link": {
-                                            "r3-link1": {
-                                                "route_maps": [
-                                                    {"name": "ASP", "direction": "in"}
-                                                ]
-                                            }
+                                            "r3-link1": {"import-policy": ["ASP"]}
                                         }
                                     },
                                     "r4": {
                                         "dest_link": {
                                             "r3-link1": {
-                                                "route_maps": [
-                                                    {
-                                                        "name": "rmap_global",
-                                                        "direction": "in",
-                                                    }
-                                                ]
+                                                "import-policy": ["rmap_global"]
                                             }
                                         }
                                     },
@@ -509,11 +497,7 @@ def test_vrf_with_multiple_links_p1(request):
                                 "neighbor": {
                                     "r2": {
                                         "dest_link": {
-                                            "r3-link2": {
-                                                "route_maps": [
-                                                    {"name": "ASP", "direction": "in"}
-                                                ]
-                                            }
+                                            "r3-link2": {"import-policy": ["ASP"]}
                                         }
                                     }
                                 }
@@ -524,11 +508,7 @@ def test_vrf_with_multiple_links_p1(request):
                                 "neighbor": {
                                     "r2": {
                                         "dest_link": {
-                                            "r3-link2": {
-                                                "route_maps": [
-                                                    {"name": "ASP", "direction": "in"}
-                                                ]
-                                            }
+                                            "r3-link2": {"import-policy": ["ASP"]}
                                         }
                                     }
                                 }
@@ -545,11 +525,7 @@ def test_vrf_with_multiple_links_p1(request):
                                 "neighbor": {
                                     "r2": {
                                         "dest_link": {
-                                            "r3-link3": {
-                                                "route_maps": [
-                                                    {"name": "ASP", "direction": "in"}
-                                                ]
-                                            }
+                                            "r3-link3": {"import-policy": ["ASP"]}
                                         }
                                     }
                                 }
@@ -560,22 +536,13 @@ def test_vrf_with_multiple_links_p1(request):
                                 "neighbor": {
                                     "r2": {
                                         "dest_link": {
-                                            "r3-link3": {
-                                                "route_maps": [
-                                                    {"name": "ASP", "direction": "in"}
-                                                ]
-                                            }
+                                            "r3-link3": {"import-policy": ["ASP"]}
                                         }
                                     },
                                     "r4": {
                                         "dest_link": {
                                             "r3-link3": {
-                                                "route_maps": [
-                                                    {
-                                                        "name": "rmap_global",
-                                                        "direction": "in",
-                                                    }
-                                                ]
+                                                "import-policy": ["rmap_global"]
                                             }
                                         }
                                     },
@@ -593,11 +560,7 @@ def test_vrf_with_multiple_links_p1(request):
                                 "neighbor": {
                                     "r2": {
                                         "dest_link": {
-                                            "r3-link4": {
-                                                "route_maps": [
-                                                    {"name": "ASP", "direction": "in"}
-                                                ]
-                                            }
+                                            "r3-link4": {"import-policy": ["ASP"]}
                                         }
                                     }
                                 }
@@ -608,11 +571,7 @@ def test_vrf_with_multiple_links_p1(request):
                                 "neighbor": {
                                     "r2": {
                                         "dest_link": {
-                                            "r3-link4": {
-                                                "route_maps": [
-                                                    {"name": "ASP", "direction": "in"}
-                                                ]
-                                            }
+                                            "r3-link4": {"import-policy": ["ASP"]}
                                         }
                                     }
                                 }
@@ -891,7 +850,7 @@ def test_vrf_with_multiple_links_p1(request):
             tc_name, result
         )
 
-    step("Remove route-map from R3 for vrfs RED_A and BLUE_A.")
+    step("Remove policy from R3 for vrfs RED_A and BLUE_A.")
 
     input_dict_6 = {
         "r3": {
@@ -904,17 +863,7 @@ def test_vrf_with_multiple_links_p1(request):
                             "unicast": {
                                 "neighbor": {
                                     "r2": {
-                                        "dest_link": {
-                                            "r3-link1": {
-                                                "route_maps": [
-                                                    {
-                                                        "name": "ASP_ipv4",
-                                                        "direction": "in",
-                                                        "delete": True,
-                                                    }
-                                                ]
-                                            }
-                                        }
+                                        "dest_link": {"r3-link1": {"import-policy": []}}
                                     }
                                 }
                             }
@@ -925,17 +874,7 @@ def test_vrf_with_multiple_links_p1(request):
                                     "r2": {
                                         "dest_link": {
                                             "r3-link1": {
-                                                "route_maps": [
-                                                    {
-                                                        "name": "ASP_ipv6",
-                                                        "direction": "in",
-                                                        "delete": True,
-                                                    },
-                                                    {
-                                                        "name": "rmap_global",
-                                                        "direction": "in",
-                                                    },
-                                                ]
+                                                "import-policy": ["rmap_global"]
                                             }
                                         }
                                     }
@@ -952,17 +891,7 @@ def test_vrf_with_multiple_links_p1(request):
                             "unicast": {
                                 "neighbor": {
                                     "r2": {
-                                        "dest_link": {
-                                            "r3-link3": {
-                                                "route_maps": [
-                                                    {
-                                                        "name": "ASP_ipv4",
-                                                        "direction": "in",
-                                                        "delete": True,
-                                                    }
-                                                ]
-                                            }
-                                        }
+                                        "dest_link": {"r3-link3": {"import-policy": []}}
                                     }
                                 }
                             }
@@ -973,17 +902,7 @@ def test_vrf_with_multiple_links_p1(request):
                                     "r2": {
                                         "dest_link": {
                                             "r3-link3": {
-                                                "route_maps": [
-                                                    {
-                                                        "name": "ASP_ipv6",
-                                                        "direction": "in",
-                                                        "delete": True,
-                                                    },
-                                                    {
-                                                        "name": "rmap_global",
-                                                        "direction": "in",
-                                                    },
-                                                ]
+                                                "import-policy": ["rmap_global"]
                                             }
                                         }
                                     }

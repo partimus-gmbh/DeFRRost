@@ -2,23 +2,17 @@
 /*
  * The policy hold of a configuration transaction.
  *
- * While a transaction applies (nb_candidate_commit_apply()), the engines
- * of route-maps, access-lists and prefix-lists take every change at once,
- * but the daemon's hooks of these objects do not run: a hook would see a
- * list half-edited (a prefix-list entry is taken out and put back in its
- * own finish) or a map without the entries the next callback adds. The
- * library records instead what changed, by object kind, type and name,
- * from the hooks it holds back and from the transaction's changes (an edit
- * of a goto value calls no hook). When the transaction is applied, after
- * the hook nb_transaction_applied (or inside it: policy_hold_dispatch()),
- * every hook runs once per changed name,
- * lists before maps: a map is changed when a list it names changed, or a
- * map it calls.
+ * While a transaction applies (nb_candidate_commit_apply()), the access lists
+ * take every change at once, but the daemon's hooks of them do not run: a hook
+ * would see a list half-edited. The library records instead which list
+ * changed, from the hooks it holds back and from the transaction's changes.
+ * When the transaction is applied, after the hook nb_transaction_applied (or
+ * inside it: policy_hold_dispatch()), every hook runs once per changed name,
+ * and then the daemon's one step for the names of /policy that changed
+ * (policy_release.h).
  *
- * A list or a map deleted under the hold is kept, out of the lookup by
- * name, until its delete hook got it (a hook may read the object's name);
- * a map also waits for the delayed update a daemon marked it for
- * (route_map_mark_updated()), whichever ends last.
+ * A list deleted under the hold is kept, out of the lookup by name, until its
+ * delete hook got it (a hook may read the object's name).
  *
  * The hold is taken by nested begins and released by the last end. A
  * transaction that is aborted never takes it.
@@ -31,26 +25,21 @@
 
 #include <stdbool.h>
 
-#include "policy_object.h"
-
 #ifdef __cplusplus
 extern "C" {
 #endif
 
 struct nb_config_cbs;
-struct lyd_node;
 
 /* Take the hold (nested). */
 extern void policy_hold_begin(void);
 
 /*
- * End one begin. The last end records the policy objects changes names
- * (NULL: none), then calls the hooks of everything recorded and frees
- * the kept objects. old_tree is the configuration before the transaction
- * (NULL: empty): a map that was not in it and is now gets the add hook,
- * one that is in neither tree the event hook.
+ * End one begin. The last end records the access lists changes names (NULL:
+ * none), then calls the hooks of everything recorded and the step, and frees the
+ * kept objects.
  */
-extern void policy_hold_end(const struct nb_config_cbs *changes, const struct lyd_node *old_tree);
+extern void policy_hold_end(const struct nb_config_cbs *changes);
 
 /*
  * Release the hold inside the transaction, from the daemon's own point
@@ -59,35 +48,31 @@ extern void policy_hold_end(const struct nb_config_cbs *changes, const struct ly
  * is part of the daemon's own commit. The last end then calls only what
  * was recorded after the dispatch. Once per transaction, under the hold.
  */
-extern void policy_hold_dispatch(const struct nb_config_cbs *changes,
-				 const struct lyd_node *old_tree);
+extern void policy_hold_dispatch(const struct nb_config_cbs *changes);
 
 /*
- * The daemon has one step for all policies that a commit changed, with the
- * maps that name or call them, in place of the hooks of the engines: it walks
- * its bindings and asks policy_release_touched() (policy_release.h). The set
- * stays open until the hold ends, so also for what follows a dispatch. NULL:
- * no step, for the end of the daemon. A daemon has the step or hooks: the
- * second of the two is an assertion, where the daemon sets it.
+ * The daemon has one step for all policies that a commit changed: it walks its
+ * bindings and asks policy_release_touched() (policy_release.h). The set stays
+ * open until the hold ends, so also for what follows a dispatch. NULL: no step,
+ * for the end of the daemon.
+ *
+ * Its access lists have a registration of their own: with a hook of
+ * access_list_add_hook() or access_list_delete_hook() they are told to it,
+ * before the step, and are in no set of the step, without one they are the
+ * step's.
  */
 extern void policy_hold_step_set(void (*step)(void));
 extern bool policy_hold_has_step(void);
 
-/* The hooks of policy objects are held back now. */
+/* The hooks of access lists are held back now. */
 extern bool policy_hold_active(void);
 
 /*
- * Record a change of the object kind/afi/name (afi: the afi_t of a list,
- * 0 for a map). For the engines, in place of a hook they do not call.
+ * The access list afi/name changed. True: it is recorded under the hold, or the
+ * daemon's step ran for it. False: the daemon has hooks and no commit is open,
+ * the caller calls them itself.
  */
-extern void policy_hold_record(enum policy_kind kind, int afi, const char *name);
-
-/*
- * An engine tells that the object changed. True: it is recorded under the
- * hold, or the daemon's step ran for it. False: the daemon has hooks and no
- * commit is open, the engine calls them and tells the maps itself.
- */
-extern bool policy_hold_tell(enum policy_kind kind, int afi, const char *name);
+extern bool policy_hold_tell(int afi, const char *name);
 
 #ifdef __cplusplus
 }

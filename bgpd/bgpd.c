@@ -16,10 +16,9 @@
 #include "network.h"
 #include "memory.h"
 #include "filter.h"
-#include "routemap.h"
 #include "log.h"
-#include "plist.h"
 #include "policy_hold.h"
+#include "policy_module.h"
 #include "linklist.h"
 #include "workqueue.h"
 #include "queue.h"
@@ -46,7 +45,6 @@
 #include "bgpd/bgp_conditional_adv.h"
 #include "bgpd/bgp_attr.h"
 #include "bgpd/bgp_regex.h"
-#include "bgpd/bgp_clist.h"
 #include "bgpd/bgp_fsm.h"
 #include "bgpd/bgp_commit_hold.h"
 #include "bgpd/bgp_gr_words.h"
@@ -97,6 +95,7 @@
 #include "bgpd/bgp_model_neighbor.h"
 #include "bgpd/bgp_policy_acts.h"
 #include "bgpd/bgp_policy_release.h"
+#include "bgpd/bgp_policy_render.h"
 #include "bgpd/bgp_profile.h"
 #include "bgpd/bgp_session_hold.h"
 
@@ -2191,7 +2190,6 @@ void peer_xfer_config(struct peer *peer_dst, struct peer *peer_src)
 	peer_dst->tcp_mss = peer_src->tcp_mss;
 	(void)peer_sort(peer_dst);
 	peer_dst->sub_sort = peer_src->sub_sort;
-	peer_dst->rmap_type = peer_src->rmap_type;
 	peer_dst->local_role = peer_src->local_role;
 
 	peer_dst->max_packet_size = peer_src->max_packet_size;
@@ -3236,7 +3234,7 @@ void peer_cfg_ttl_set(struct peer *peer, int cfg_ttl)
 
 /*
  * The one writer of what a neighbor may send with an AS of this router in the
- * path: the value and its route-map. When one of them is another now the VRFs
+ * path: the value and its policy. When one of them is another now the VRFs
  * are asked again for the routes that are here, and it answers true: the caller
  * asks the neighbor again.
  */
@@ -3308,7 +3306,7 @@ static void peer_group2peer_config_copy_af(struct peer_group *group,
 	if (!CHECK_FLAG(pflags_ovrd, PEER_FLAG_WEIGHT))
 		PEER_ATTR_INHERIT(peer, group, weight[afi][safi]);
 
-	/* default-originate route-map */
+	/* default-originate policy */
 	if (!CHECK_FLAG(pflags_ovrd, PEER_FLAG_DEFAULT_ORIGINATE))
 		PEER_RMAP_ATTR_INHERIT(peer, group, default_rmap[afi][safi]);
 
@@ -3319,7 +3317,7 @@ static void peer_group2peer_config_copy_af(struct peer_group *group,
 	}
 
 	if (!CHECK_FLAG(pfilter_ovrd[in], PEER_FT_PREFIX_LIST)) {
-		bgp_plist_bind(&peer->filter[afi][safi].plist[in], afi,
+		bgp_plist_bind(&peer->filter[afi][safi].plist[in],
 			       group->conf->filter[afi][safi].plist[in].name);
 	}
 
@@ -3338,7 +3336,7 @@ static void peer_group2peer_config_copy_af(struct peer_group *group,
 	}
 
 	if (!CHECK_FLAG(pfilter_ovrd[out], PEER_FT_PREFIX_LIST)) {
-		bgp_plist_bind(&peer->filter[afi][safi].plist[out], afi,
+		bgp_plist_bind(&peer->filter[afi][safi].plist[out],
 			       group->conf->filter[afi][safi].plist[out].name);
 	}
 
@@ -3936,7 +3934,7 @@ int peer_delete(struct peer *peer)
 
 		for (i = FILTER_IN; i < FILTER_MAX; i++) {
 			bgp_dlist_bind(&filter->dlist[i], afi, NULL);
-			bgp_plist_bind(&filter->plist[i], afi, NULL);
+			bgp_plist_bind(&filter->plist[i], NULL);
 			bgp_aslist_bind(&filter->aslist[i], NULL);
 		}
 
@@ -5441,7 +5439,7 @@ void bgp_free(struct bgp *bgp)
 			bgp_table_finish(&bgp->distance_table[afi][safi]);
 		rmap = &bgp->table_map[afi][safi];
 		bgp_rmap_bind(rmap, NULL);
-		/* Free advertise command route-map */
+		/* Free advertise command policy */
 		rmap = &bgp->adv_cmd_rmap[afi][safi];
 		bgp_rmap_bind(rmap, NULL);
 	}
@@ -8242,7 +8240,7 @@ int peer_prefix_list_set(struct peer *peer, afi_t afi, safi_t safi, int direct,
 	filter = &peer->filter[afi][safi];
 	if (filter->dlist[direct].name)
 		return BGP_ERR_PEER_FILTER_CONFLICT;
-	bgp_plist_bind(&filter->plist[direct], afi, name);
+	bgp_plist_bind(&filter->plist[direct], name);
 
 	/* Check if handling a regular peer. */
 	if (!CHECK_FLAG(peer->sflags, PEER_STATUS_GROUP)) {
@@ -8267,7 +8265,7 @@ int peer_prefix_list_set(struct peer *peer, afi_t afi, safi_t safi, int direct,
 
 		/* Set configuration on peer-group member. */
 		filter = &member->filter[afi][safi];
-		bgp_plist_bind(&filter->plist[direct], afi, name);
+		bgp_plist_bind(&filter->plist[direct], name);
 
 		/* Process peer route updates. */
 		peer_prefix_list_act(member, afi, safi, direct);
@@ -8292,12 +8290,12 @@ int peer_prefix_list_unset(struct peer *peer, afi_t afi, safi_t safi,
 
 	/* Inherit configuration from peer-group if peer is member. */
 	if (peer_group_active(peer)) {
-		bgp_plist_bind(&peer->filter[afi][safi].plist[direct], afi,
+		bgp_plist_bind(&peer->filter[afi][safi].plist[direct],
 			       peer->group->conf->filter[afi][safi].plist[direct].name);
 	} else {
 		/* Otherwise remove configuration from peer. */
 		filter = &peer->filter[afi][safi];
-		bgp_plist_bind(&filter->plist[direct], afi, NULL);
+		bgp_plist_bind(&filter->plist[direct], NULL);
 	}
 
 	/* Check if handling a regular peer. */
@@ -8321,7 +8319,7 @@ int peer_prefix_list_unset(struct peer *peer, afi_t afi, safi_t safi,
 
 		/* Remove configuration on peer-group member. */
 		filter = &member->filter[afi][safi];
-		bgp_plist_bind(&filter->plist[direct], afi, NULL);
+		bgp_plist_bind(&filter->plist[direct], NULL);
 
 		/* Process peer route updates. */
 		peer_prefix_list_act(member, afi, safi, direct);
@@ -8445,7 +8443,7 @@ int peer_route_map_set(struct peer *peer, afi_t afi, safi_t safi, int direct, co
 	/* Set configuration on peer. */
 	filter = &peer->filter[afi][safi];
 	/*
-	 * If the neighbor is configured with the same route-map
+	 * If the neighbor is configured with the same policy
 	 * again then, ignore the duplicate configuration.
 	 */
 	if (filter->map[direct].name && strcmp(filter->map[direct].name, name) == 0)
@@ -8485,7 +8483,7 @@ int peer_route_map_set(struct peer *peer, afi_t afi, safi_t safi, int direct, co
 	return 0;
 }
 
-/* Unset route-map from the peer. */
+/* Unset policy from the peer. */
 int peer_route_map_unset(struct peer *peer, afi_t afi, safi_t safi, int direct)
 {
 	struct peer *member;
@@ -8582,7 +8580,7 @@ int peer_unsuppress_map_set(struct peer *peer, afi_t afi, safi_t safi, const cha
 	return 0;
 }
 
-/* Unset route-map from the peer. */
+/* Unset policy from the peer. */
 int peer_unsuppress_map_unset(struct peer *peer, afi_t afi, safi_t safi)
 {
 	struct peer *member;
@@ -9211,7 +9209,7 @@ int peer_clear_soft(struct peer *peer, afi_t afi, safi_t safi,
 			struct bgp_filter *filter = &peer->filter[afi][safi];
 			uint8_t prefix_type = ORF_TYPE_PREFIX;
 
-			if (PREFIX_LIST_IN(filter)) {
+			if (bgp_plist_defined(&filter->plist[FILTER_IN])) {
 				if (CHECK_FLAG(peer->af_sflags[afi][safi],
 					       PEER_STATUS_ORF_PREFIX_SEND))
 					bgp_route_refresh_send(peer->connection, afi, safi,
@@ -9570,7 +9568,6 @@ void bgp_init(void)
 	bgp_community_alias_init();
 	bgp_dump_init();
 	bgp_route_init();
-	bgp_route_map_init();
 	bgp_scan_vty_init();
 	bgp_mplsvpn_init();
 	bgp_ethernetvpn_init();
@@ -9583,9 +9580,9 @@ void bgp_init(void)
 	bgp_filter_init();
 
 	/* Prefix list initialize.*/
-	prefix_list_init();
 
-	/* What a commit changes of the maps and lists reaches bgpd in one step. */
+	/* What a commit changes of the policies and lists reaches bgpd in one step. */
+	policy_module_start(&bgp_policy_daemon, NULL);
 	policy_hold_step_set(bgp_policy_step);
 
 	/* BFD init */

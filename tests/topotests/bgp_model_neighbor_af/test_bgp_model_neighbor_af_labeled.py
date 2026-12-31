@@ -30,7 +30,7 @@ CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(CWD)
 
 # pylint: disable=C0413
-from lib import policy_model
+from lib.policy_statements import entry, statement
 from neighbor_af_lib import (
     NO_DEFAULT_FAMILY,
     R1,
@@ -42,7 +42,7 @@ from neighbor_af_lib import (
     neighbor,
     path_from,
     peer,
-    policy,
+    policies,
     put,
     same_tree,
     session,
@@ -106,17 +106,18 @@ def test_the_route_comes(tgen):
     loads_ok(tgen)
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
     wait_for(backend(r1), "bgpd is no backend of mgmtd")
-    prepend = [policy_model.action("as-path-prepend", "65001")]
-    policy(
+    policies(
         r2,
         [
-            policy_model.route_map(
-                "OWN", policy_model.entry(10, "permit", actions=prepend)
+            statement(
+                "OWN",
+                entry(10, {}, {"as-path": {"prepend": {"as-number": 65001}}}),
+                default="reject",
             )
         ],
     )
     # no family of r2's but labeled unicast
-    labeled = {"admin-state": "enable", "export-route-map": "OWN"}
+    labeled = {"admin-state": "enable", "export-policy": ["OWN"]}
     peer(
         r2,
         65002,

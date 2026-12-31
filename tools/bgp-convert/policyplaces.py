@@ -8,22 +8,15 @@ section and the classic lines, each with its place, its families and the
 line it stands on.
 """
 
+import bisect
+import functools
 import ipaddress
 import json
-import os
 import re
 from json.decoder import scanstring
 
+import oldformat
 import policyforms
-
-PLACES_TABLE = os.path.join(
-    os.path.dirname(os.path.abspath(__file__)),
-    "..",
-    "..",
-    "tests",
-    "lib",
-    "test_policy_places.tbl",
-)
 
 # leaves of a neighbor, a group or the defaults of all neighbors
 NEIGHBOR = {
@@ -58,6 +51,23 @@ MADE = ("network", "static-route", "aggregate", "redistribute", "default-origina
 ASKED_AS_OWN = ("suppress-policy", "srv6-sid-export")
 # what a route-map sees of the route there, all else is empty
 SEEN = {"suppress-policy": {"from/family", "from/prefix-list", "from/protocol"}}
+# what such an empty route has: a condition on it was true for every one
+EMPTY_ROUTE = {
+    "from/origin": "igp",
+    "from/metric": 0,
+    "from/local-preference": 0,
+    "from/tag": 0,
+}
+# what no route has at a place, so that a condition on it was never true there
+_BY_HAND = ("network", "static-route", "aggregate")
+NOWHERE = {
+    "from/protocol": _BY_HAND,
+    "from/next-hop/type": _BY_HAND,
+    "from/next-hop/interface": _BY_HAND,
+    "from/source-vrf": _BY_HAND
+    + ("redistribute", "vpn-leaking-export", "condition-policy"),
+    "from/vpn-dataplane": ("static-route",),
+}
 SENDING = ("export-policy", "unsuppress-policy")
 # the routes of a neighbor as they come
 RECEIVING = ("import-policy", "allow-own-as-policy")
@@ -66,6 +76,17 @@ SENT = SENDING + ("advertise-policy",)
 # a route that nothing decides empties the kernel there
 CLOSED = ("rib-policy", "install-filter", "next-hop-filter")
 IGP = ("OSPF", "OSPF6", "ISIS")
+# a policy says yes or no there, and what else it does is lost (sites())
+DECIDING = (
+    "allow-own-as-policy",
+    "condition-policy",
+    "suppress-policy",
+    "srv6-sid-export",
+    "next-hop-filter",
+    "kernel-table-import",
+    "ospf-default-originate",
+    "multicast-filter",
+)
 
 IPV4 = "ipv4"
 IPV6 = "ipv6"
@@ -85,6 +106,8 @@ class Use:
         self.path = path
         self.peer = peer
         self.session = None
+        # the policy or list that it names afterwards, where that is another one
+        self.new = None
 
     @property
     def daemon(self):
@@ -108,8 +131,10 @@ def lines_of(text, first=1):
     skip = re.compile(r"[\s,:]*")
     word = re.compile(r"[^\s,\]}]+")
 
+    ends = [m.start() for m in re.finditer("\n", text)]
+
     def line(pos):
-        return first + text.count("\n", 0, pos)
+        return first + bisect.bisect_left(ends, pos)
 
     def value(pos, path):
         pos = skip.match(text, pos).end()
@@ -449,7 +474,26 @@ def classic_uses(head, names):
     return uses, unknown
 
 
-def refused_leaves(path=PLACES_TABLE):
+def sites(use, head):
+    """The places of use by the names of the check at the commit: (place,
+    family) each, two where a line of IS-IS is for both families. head: the
+    text that a classic use stands in."""
+    if use.place == "PIM":
+        return [("multicast-filter", use.family.replace("unicast", "multicast"))]
+    if use.place not in IGP:
+        return [(use.place, use.family)]
+    line = head.splitlines()[use.line - 1]
+    place = use.place.lower() + "-redistribute"
+    if use.place == "OSPF" and "default-information" in line:
+        place = "ospf-default-originate"
+    families = [use.family] if use.family else ["ipv4-unicast", "ipv6-unicast"]
+    if not use.family and ("ipv4" in line) != ("ipv6" in line):
+        families = families[:1] if "ipv4" in line else families[1:]
+    return [(place, family) for family in families]
+
+
+@functools.lru_cache()
+def refused_leaves(path=oldformat.PLACES):
     """{(place, family): the leaves of an entry that it refuses}, and
     {leaf} of all, out of the table the check at the commit is held to."""
     places, out, known = [], {}, set()
@@ -471,9 +515,10 @@ def refused_leaves(path=PLACES_TABLE):
     return out, known
 
 
-def rebind(doc, renamed):
-    """The section doc with every binding in its new form. renamed gives
-    the new name of a prefix list by (family, name)."""
+def rebind(doc, renamed, moved):
+    """The section doc with every binding in its new form. renamed gives the
+    new name of a prefix list by (family, name), moved that of the policy of a
+    binding by its path."""
 
     def inside(node, path):
         if isinstance(node, list):
@@ -486,6 +531,7 @@ def rebind(doc, renamed):
             leaf = plain(key)
             if leaf == "all-protocols" or leaf.endswith("route-map"):
                 new = policyforms.new_name(key)
+                value = moved.get(here, value)
                 if leaf != "set-only-route-map" and _strict(here):
                     value = [value]
                 out[new] = value
@@ -500,16 +546,17 @@ def rebind(doc, renamed):
 
 
 def keep_reflected(doc):
-    """Write apply-outbound-set-actions false where it is unset and an
-    export policy is bound: unset is true from now on. The paths of the
-    instances it was written in."""
+    """Write apply-outbound-set-actions false where it is unset and a
+    route-map is bound at the export: unset is true from now on. The paths of
+    the instances it was written in. doc is the one before rebind(): with an
+    export policy unset was true already."""
     done = []
 
     def names_export(node):
         return any(
-            "export-policy" in p and p[-2] == "export-policy"
+            p[-1] == "export-route-map"
             for p, _, _ in walk(node)
-            if len(p) > 1 and any(n in p for n in NEIGHBORS)
+            if any(n in p for n in NEIGHBORS)
         )
 
     def inside(node, path):

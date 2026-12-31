@@ -135,10 +135,10 @@ extern void __real_vpn_leak_rd_changed(afi_t afi, const struct prefix_rd *old_rd
  */
 extern unsigned int __wrap_bgp_vpn_policy_apply(struct bgp *bgp, afi_t afi,
 						const struct bgp_vpn_policy_want *want,
-						bool note_missing, struct bgp_cfg_out *out);
+						struct bgp_cfg_out *out);
 extern unsigned int __real_bgp_vpn_policy_apply(struct bgp *bgp, afi_t afi,
 						const struct bgp_vpn_policy_want *want,
-						bool note_missing, struct bgp_cfg_out *out);
+						struct bgp_cfg_out *out);
 /* asked once for each tree the program commits */
 extern int __wrap_bgp_model_instance_rules(const struct nb_config *candidate,
 					   const struct nb_config_cbs *changes, char *errmsg,

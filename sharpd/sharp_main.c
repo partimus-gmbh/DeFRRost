@@ -16,7 +16,6 @@
 #include "vector.h"
 #include "vty.h"
 #include "command.h"
-#include "plist.h"
 #include "stream.h"
 #include "log.h"
 #include "memory.h"
@@ -201,7 +200,6 @@ int main(int argc, char **argv, char **envp)
 	cmd_init_config_callbacks(sharp_start_configuration, sharp_end_configuration, NULL);
 	/* mgmtd owns the lists, the access-class of the vty reads them */
 	access_list_init_new(true);
-	prefix_list_init();
 	sharp_global_init();
 
 	sharp_nhgroup_init();

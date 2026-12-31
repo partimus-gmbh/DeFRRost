@@ -12,3 +12,4 @@ class TestBgpPolicyObject(frrtest.TestMultiOut):
 TestBgpPolicyObject.okfail("who sent the route and who gets it")
 TestBgpPolicyObject.okfail("a called statement that accepts")
 TestBgpPolicyObject.okfail("a called statement that does not")
+TestBgpPolicyObject.okfail("a clause that needs a neighbor and has none")

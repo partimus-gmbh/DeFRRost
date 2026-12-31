@@ -59,7 +59,6 @@ struct bgp_bp_install_node {
 /* For union sockunion.  */
 #include "queue.h"
 #include "sockunion.h"
-#include "routemap.h"
 #include "linklist.h"
 #include "bgp_memory.h"
 #include "bitfield.h"
@@ -317,7 +316,7 @@ struct bgp_redist {
 	uint8_t redist_metric_flag;
 	uint32_t redist_metric;
 
-	/* BGP redistribute route-map.  */
+	/* BGP redistribute policy.  */
 	struct bgp_rmap rmap;
 };
 
@@ -901,7 +900,7 @@ struct bgp {
 #define BGP_FLAG_BESTPATH_USE_IMPORTED_ATTRS (1ULL << 47)
 /* Shutdown without sending notification (for HA standby transition) */
 #define BGP_FLAG_SHUTDOWN_NO_NOTIFY (1ULL << 48)
-/* default-originate with set-only route-map works even with empty table */
+/* default-originate with set-only policy works even with empty table */
 #define BGP_FLAG_DEFAULT_ORIGINATE_SETONLY_UNCONDITIONAL (1ULL << 49)
 #define BGP_FLAG_BESTPATH_PREFER_MPLS_OVER_SRV6		 (1ULL << 50)
 /* the default of a new peer, PEER_FLAG_CONNECT_RETRY_BACKOFF */
@@ -1017,7 +1016,7 @@ struct bgp {
 	/* BGP-LS specific data */
 	struct bgp_ls *ls_info;
 
-	/* BGP table route-map.  */
+	/* BGP table policy.  */
 	struct bgp_rmap table_map[AFI_MAX][SAFI_MAX];
 
 	/* BGP redistribute configuration. */
@@ -1056,7 +1055,7 @@ struct bgp {
 	struct hash *pbr_rule_hash;
 	struct hash *pbr_action_hash;
 
-	/* timer to re-evaluate neighbor default-originate route-maps */
+	/* timer to re-evaluate neighbor default-originate policies */
 	struct event *t_rmap_def_originate_eval;
 	uint16_t rmap_def_originate_eval_timer;
 #define RMAP_DEFAULT_ORIGINATE_EVAL_TIMER 5
@@ -1198,7 +1197,7 @@ struct bgp {
 	/* list of corresponding l2vnis (struct evpn_bd) */
 	struct list *l2vnis;
 
-	/* route map for advertise ipv4/ipv6 unicast (type-5 routes) */
+	/* policy for advertise ipv4/ipv6 unicast (type-5 routes) */
 	struct bgp_rmap adv_cmd_rmap[AFI_MAX][SAFI_MAX];
 
 	struct vpn_policy vpn_policy[AFI_MAX];
@@ -1447,7 +1446,7 @@ static inline bool bgp_nexthop_has_link_local(const struct bgp_nexthop *nh)
 
 #define BGP_ADDPATH_TX_ID_FOR_DEFAULT_ORIGINATE 1
 
-/* Route map direction */
+/* Policy direction */
 #define RMAP_IN  0
 #define RMAP_OUT 1
 #define RMAP_MAX 2
@@ -1468,6 +1467,7 @@ static inline bool bgp_nexthop_has_link_local(const struct bgp_nexthop *nh)
 enum update_type { UPDATE_TYPE_NONE, UPDATE_TYPE_WITHDRAW, UPDATE_TYPE_ADVERTISE };
 
 #include "filter.h"
+#include "orf_prefix_list.h"
 
 /* BGP filter structure. */
 struct bgp_filter {
@@ -2291,7 +2291,7 @@ struct peer {
 	 */
 	bool md5_installed;
 
-	/* default-originate route-map.  */
+	/* default-originate policy.  */
 	struct bgp_rmap default_rmap[AFI_MAX][SAFI_MAX];
 
 #ifdef DEV_BUILD
@@ -2514,12 +2514,18 @@ struct peer {
 	uint32_t pmax_out[AFI_MAX][SAFI_MAX];
 
 	/*
+	 * A policy on the way out asks who gets the route, as the peer was put
+	 * into its update group (update_group_adjust_peer()).
+	 */
+	bool receiver_asked[AFI_MAX][SAFI_MAX];
+
+	/*
 	 * allow-own-as. PEER_FLAG_ALLOWAS_IN says that there is a setting, also
 	 * one that allows nothing. Only peer_own_as_write() writes it.
 	 */
 	struct own_as_setting own_as[AFI_MAX][SAFI_MAX];
 
-	/* allowas-in with route-map. */
+	/* allowas-in with policy. */
 	struct bgp_rmap allowas_in_rmap[AFI_MAX][SAFI_MAX];
 
 	/* soo */
@@ -2593,16 +2599,6 @@ struct peer {
 	 */
 
 	struct stream *last_reset_cause;
-
-	/* The kind of route-map Flags.*/
-	uint8_t rmap_type;
-#define PEER_RMAP_TYPE_IN             (1U << 0) /* neighbor route-map in */
-#define PEER_RMAP_TYPE_OUT            (1U << 1) /* neighbor route-map out */
-#define PEER_RMAP_TYPE_NETWORK        (1U << 2) /* network route-map */
-#define PEER_RMAP_TYPE_REDISTRIBUTE   (1U << 3) /* redistribute route-map */
-#define PEER_RMAP_TYPE_DEFAULT        (1U << 4) /* default-originate route-map */
-#define PEER_RMAP_TYPE_AGGREGATE      (1U << 5) /* aggregate-address route-map */
-#define PEER_RMAP_TYPE_ALLOWAS_IN     (1U << 6) /* allowas-in route-map */
 
 	/** Peer overwrite configuration. */
 	struct bfd_session_config {
@@ -2694,7 +2690,7 @@ struct peer {
 DECLARE_QOBJ_TYPE(peer);
 
 /* Inherit peer attribute from peer-group. */
-/* A route-map: the member is a user of the group's map like the group. */
+/* A policy: the member is a user of the group's map like the group. */
 #define PEER_RMAP_ATTR_INHERIT(peer, group, attr)                                                 \
 	bgp_rmap_bind(&(peer)->attr, (group)->conf->attr.name)
 #define PEER_ATTR_INHERIT(peer, group, attr)                                   \
@@ -3182,13 +3178,6 @@ extern void bgp_master_init(struct event_loop *master, const int buffer_size,
 extern void bgp_init(void);
 extern void bgp_pthreads_run(void);
 extern void bgp_pthreads_finish(void);
-extern void bgp_route_map_init(void);
-/*
- * Whether arg is a rule of `set as-path replace` (the text of the leaf
- * replace-as-path); false with the reason in errmsg. The compiler of the
- * rule refuses the same texts.
- */
-extern bool bgp_route_set_aspath_replace_check(const char *arg, char *errmsg, size_t errmsg_len);
 extern void bgp_session_reset(struct peer *peer);
 
 extern int bgp_option_set(int flag);
@@ -3552,9 +3541,6 @@ extern const char *bgp_get_local_role_name(const struct peer *peer);
 extern const char *bgp_get_remote_role_name(const struct peer *peer);
 extern enum asnotation_mode bgp_get_asnotation(struct bgp *bgp);
 
-extern void bgp_route_map_terminate(void);
-
-extern bool bgp_route_map_has_extcommunity_rt(const struct route_map *map);
 
 extern int peer_cmp(struct peer *p1, struct peer *p2);
 

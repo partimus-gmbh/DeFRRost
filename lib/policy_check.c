@@ -50,6 +50,10 @@ static const char *const family_names[POLICY_FAMILY_END] = {
 	[POLICY_FAMILY_IPV4_VPN] = "ipv4-vpn",
 	[POLICY_FAMILY_IPV6_VPN] = "ipv6-vpn",
 	[POLICY_FAMILY_EVPN] = "l2vpn-evpn",
+	[POLICY_FAMILY_IPV4_FLOWSPEC] = "ipv4-flowspec",
+	[POLICY_FAMILY_IPV6_FLOWSPEC] = "ipv6-flowspec",
+	[POLICY_FAMILY_IPV4_UNREACHABILITY] = "ipv4-unreachability",
+	[POLICY_FAMILY_IPV6_UNREACHABILITY] = "ipv6-unreachability",
 };
 
 /* the policies that may ask each other below one of a chain */
@@ -77,6 +81,8 @@ static const char *const family_names[POLICY_FAMILY_END] = {
 #define NEIGHBOR (SENT | P(IMPORT))
 /* this router makes the route */
 #define MADE (P(NETWORK) | P(VPN_STATIC) | P(AGGREGATE) | P(REDISTRIBUTE))
+/* and it has no source but the configuration of bgpd */
+#define OWN (P(NETWORK) | P(VPN_STATIC) | P(AGGREGATE))
 /* the verdict alone counts */
 #define ONLY_DECIDES                                                                              \
 	(P(ALLOW_OWN_AS) | P(CONDITION) | P(SUPPRESS) | P(SRV6_SID) | P(NEXT_HOP_FILTER) |        \
@@ -84,26 +90,36 @@ static const char *const family_names[POLICY_FAMILY_END] = {
 
 #define UNICAST	 (F(IPV4_UNICAST) | F(IPV6_UNICAST))
 #define PLAIN	 (UNICAST | F(IPV4_MULTICAST) | F(IPV6_MULTICAST))
+#define MULTICAST (F(IPV4_MULTICAST) | F(IPV6_MULTICAST))
 #define LABELED	 (F(IPV4_LABELED) | F(IPV6_LABELED))
 #define VPN	 (F(IPV4_VPN) | F(IPV6_VPN))
 #define NOT_EVPN (ANY & ~F(EVPN))
-#define IPV4	 (F(IPV4_UNICAST) | F(IPV4_MULTICAST) | F(IPV4_LABELED) | F(IPV4_VPN))
-#define IPV6	 (F(IPV6_UNICAST) | F(IPV6_MULTICAST) | F(IPV6_LABELED) | F(IPV6_VPN))
+/* what is announced here is no route to a prefix: a neighbor imports and exports it, no more */
+#define FLOWSPEC (F(IPV4_FLOWSPEC) | F(IPV6_FLOWSPEC))
+#define UNREACH	 (F(IPV4_UNREACHABILITY) | F(IPV6_UNREACHABILITY))
+#define ROUTES	 (ANY & ~(FLOWSPEC | UNREACH))
+#define IPV4                                                                                      \
+	(F(IPV4_UNICAST) | F(IPV4_MULTICAST) | F(IPV4_LABELED) | F(IPV4_VPN) | F(IPV4_FLOWSPEC) | \
+	 F(IPV4_UNREACHABILITY))
+#define IPV6                                                                                      \
+	(F(IPV6_UNICAST) | F(IPV6_MULTICAST) | F(IPV6_LABELED) | F(IPV6_VPN) | F(IPV6_FLOWSPEC) | \
+	 F(IPV6_UNREACHABILITY))
 
 /* The families that a place has routes of. */
 static const uint16_t place_families[POLICY_PLACE_END] = {
 	[POLICY_PLACE_IMPORT] = ANY,
 	[POLICY_PLACE_EXPORT] = ANY,
-	[POLICY_PLACE_UNSUPPRESS] = ANY,
-	[POLICY_PLACE_ALLOW_OWN_AS] = ANY,
-	[POLICY_PLACE_ADVERTISE] = ANY,
-	[POLICY_PLACE_CONDITION] = ANY,
-	[POLICY_PLACE_DEFAULT_ORIGINATE] = UNICAST | LABELED,
-	[POLICY_PLACE_RIB] = UNICAST,
-	[POLICY_PLACE_NETWORK] = UNICAST,
+	[POLICY_PLACE_UNSUPPRESS] = ROUTES,
+	[POLICY_PLACE_ALLOW_OWN_AS] = ROUTES | UNREACH,
+	[POLICY_PLACE_ADVERTISE] = ROUTES,
+	[POLICY_PLACE_CONDITION] = ROUTES,
+	[POLICY_PLACE_DEFAULT_ORIGINATE] = PLAIN | LABELED,
+	[POLICY_PLACE_RIB] = UNICAST | F(IPV4_MULTICAST),
+	[POLICY_PLACE_NETWORK] = PLAIN | LABELED,
 	[POLICY_PLACE_VPN_STATIC] = VPN,
-	[POLICY_PLACE_AGGREGATE] = UNICAST,
-	[POLICY_PLACE_SUPPRESS] = UNICAST,
+	/* bgpd builds no aggregate in IPv6 multicast */
+	[POLICY_PLACE_AGGREGATE] = (PLAIN | LABELED) & ~F(IPV6_MULTICAST),
+	[POLICY_PLACE_SUPPRESS] = (PLAIN | LABELED) & ~F(IPV6_MULTICAST),
 	[POLICY_PLACE_REDISTRIBUTE] = UNICAST,
 	[POLICY_PLACE_LEAK_IMPORT] = UNICAST,
 	[POLICY_PLACE_LEAK_EXPORT] = UNICAST,
@@ -174,15 +190,31 @@ static const struct rule rules[] = {
 	{ RECEIVED, ANY, "from/protocol", "Every received route is from BGP." },
 	{ RECEIVED, ANY, "from/source-vrf", "A received route is not leaked yet." },
 	{ RECEIVED, ANY, "from/next-hop/type", "A received route is no blackhole." },
+	{ BGP, F(EVPN) | FLOWSPEC, "from/next-hop/type", "No route of this family is a blackhole." },
 	{ RECEIVED | SENT, ANY, "from/next-hop/interface",
 	  "BGP knows the interface of a link-local next hop alone. Use received-from interface." },
-	{ SENT | P(DEFAULT_ORIGINATE), ANY & ~UNICAST, "from/source-vrf", "No route of this family is leaked from a VRF." },
+	{ SENT | P(DEFAULT_ORIGINATE) | P(RIB), ANY & ~UNICAST, "from/source-vrf", "No route of this family is leaked from a VRF." },
+	{ P(CONDITION) | P(SUPPRESS), MULTICAST | F(EVPN), "from/source-vrf", "No route of this family is leaked from a VRF." },
+	{ P(LEAK_EXPORT), ANY, "from/source-vrf", "A leaked route is not exported again." },
+	{ MADE, ANY, "from/source-vrf", "This router makes the route: it is not leaked from a VRF." },
+	{ OWN, ANY, "from/protocol", "This router makes the route: it is from no other protocol." },
+	{ OWN, ANY, "from/next-hop/type from/next-hop/interface",
+	  "This router makes the route: it is no blackhole, and its next hop has no interface." },
 	{ MADE, ANY, "from/received-from from/sent-to",
 	  "This router makes the route: no neighbor sent it, and it is not sent yet." },
 	{ P(NETWORK) | P(VPN_STATIC), ANY, "from/rpki from/aspa",
 	  "A route that this router makes is not validated." },
 	{ BGP & ~SENT, ANY, "from/sent-to", "No neighbor is asked about here." },
+	{ P(SUPPRESS), ANY,
+	  "from/metric from/tag from/local-preference from/origin from/as-path from/community from/large-community from/extended-community from/community-alias from/large-community-alias from/rpki from/rpki-extended-community from/aspa",
+	  "suppress-policy sees the prefix, the protocol, the next hop and the source of a route and not its attributes." },
+	{ P(VPN_STATIC), ANY, "from/vpn-dataplane",
+	  "This router makes the route: it has no label and no SID yet." },
+	{ BGP & ~P(LEAK_IMPORT), ANY & ~(VPN | F(EVPN)), "from/vpn-dataplane",
+	  "The routes of this family are no VPN routes." },
 	{ BGP, F(EVPN), "from/rpki", "EVPN routes have no RPKI state." },
+	{ BGP, FLOWSPEC, "from/rpki", "A flowspec rule has no RPKI state." },
+	{ BGP, UNREACH, "from/next-hop", "An unreachable prefix has no next hop." },
 
 	/* actions */
 	{ ONLY_DECIDES, ANY, "action but action/type",
@@ -200,6 +232,13 @@ static const struct rule rules[] = {
 	{ P(RIB), ANY,
 	  "action but action/type action/metric/set action/metric/add action/metric/subtract action/tag " NEXT_HOP_ADDRESS " action/next-hop/ipv6-prefer-global",
 	  "rib-policy changes the metric, the tag and the next hop (an address or ipv6-prefer-global) of the route in the routing table and nothing else." },
+	{ BGP, UNREACH, "action/next-hop", "An unreachable prefix has no next hop." },
+	{ SENT, FLOWSPEC, "action/next-hop", "A flowspec rule is sent without a next hop." },
+	{ P(IMPORT), FLOWSPEC,
+	  "action/next-hop/ipv6-link-local action/next-hop/ipv6-prefer-global action/next-hop/override-keep-label",
+	  "The next hop of a flowspec rule is where it redirects packets to: ipv4-address, ipv6-global or peer-address." },
+	{ P(IMPORT), FLOWSPEC | UNREACH, "action/distance action/table action/color",
+	  "Nothing of this family goes into the routing table." },
 	{ BGP, ANY,
 	  "action/source-address action/forwarding-address action/metric-type action/metric/minimum action/metric/maximum",
 	  "BGP does not apply this action." },
@@ -314,6 +353,12 @@ const char *policy_check_leaf(const struct policy_binding *binding, const char *
 	return NULL;
 }
 
+/* A statement without a finding, and the calls on the longest way down from it. */
+struct right {
+	const char *name;
+	unsigned int below;
+};
+
 /* A check of one chain: the statements that asked for the present one. */
 struct check {
 	const struct lyd_node *policy;
@@ -322,6 +367,8 @@ struct check {
 	char *where;
 	const char *asked[POLICY_CHECK_DEPTH + 1];
 	unsigned int depth;
+	/* what was walked already for this binding (lib/darr.h) */
+	struct right *right;
 	char *errmsg;
 	size_t errmsg_len;
 };
@@ -524,12 +571,18 @@ static const char *metric_refused(const struct check *check, const struct lyd_no
 	return NULL;
 }
 
-static bool statement_check(struct check *check, const char *name);
+static bool statement_check(struct check *check, const char *name, unsigned int *below);
 
-/* The policy that an entry asks, with the way to it in the refusal. */
-static bool asked_check(struct check *check, const char *entry, const char *name)
+/*
+ * The policy that an entry asks, with the way to it in the refusal. One that was
+ * right on another way is right here too, unless this way is so long that the
+ * calls below are too many: it is walked again then, for the refusal.
+ */
+static bool asked_check(struct check *check, const char *entry, const char *name,
+			unsigned int *below)
 {
 	size_t len = darr_strlen(check->where);
+	const struct right *right;
 	unsigned int i;
 	bool ok;
 
@@ -539,8 +592,14 @@ static bool asked_check(struct check *check, const char *entry, const char *name
 				      "The policy that is asked here asks this one: a circle.");
 	if (check->depth > POLICY_CHECK_DEPTH)
 		return refuse(check, entry, "More than 10 policies ask each other.");
+	darr_foreach_p (check->right, right)
+		if (strmatch(right->name, name) &&
+		    check->depth + right->below <= POLICY_CHECK_DEPTH) {
+			*below = right->below;
+			return true;
+		}
 	darr_in_strcatf(check->where, ", entry \"%s\", policy \"%s\"", entry, name);
-	ok = statement_check(check, name);
+	ok = statement_check(check, name, below);
 	check->where[len] = '\0';
 	darr_strlen_fixup(check->where);
 	return ok;
@@ -564,12 +623,14 @@ static bool entry_applies(const struct check *check, const struct lyd_node *entr
 	return !named;
 }
 
-static bool entry_check(struct check *check, const struct lyd_node *entry)
+/* below becomes the calls on the way that the entry begins, 0 for one that asks nobody. */
+static bool entry_check(struct check *check, const struct lyd_node *entry, unsigned int *below)
 {
 	const struct lyd_node *from = node_at(entry, "from"), *action = node_at(entry, "action");
 	const char *name = value_at(entry, "name"), *asked = value_at(entry, "from/policy");
 	const char *reason = NULL;
 
+	*below = 0;
 	if (!entry_applies(check, entry))
 		return true;
 	if (from)
@@ -586,7 +647,12 @@ static bool entry_check(struct check *check, const struct lyd_node *entry)
 		reason = metric_refused(check, action);
 	if (reason)
 		return refuse(check, name, reason);
-	return !asked || asked_check(check, name, asked);
+	if (!asked)
+		return true;
+	if (!asked_check(check, name, asked, below))
+		return false;
+	(*below)++;
+	return true;
 }
 
 static bool default_check(struct check *check, const struct lyd_node *action)
@@ -604,25 +670,31 @@ static bool default_check(struct check *check, const struct lyd_node *action)
 }
 
 /* name is the last of check->where. */
-static bool statement_check(struct check *check, const char *name)
+static bool statement_check(struct check *check, const char *name, unsigned int *below)
 {
 	const struct lyd_node *statement, *child;
+	unsigned int calls;
 	bool ok = true;
 
 	statement = yang_dnode_getf(check->policy,
 				    "/frr-policy:policy/policy-statement[name=%pSX]", name);
 	if (!statement)
 		return refuse(check, NULL, "The policy does not exist.");
+	*below = 0;
 	check->asked[check->depth++] = name;
 	LY_LIST_FOR (lyd_child_no_keys(statement), child) {
-		if (strmatch(LYD_NAME(child), "entry"))
-			ok = entry_check(check, child);
-		else if (strmatch(LYD_NAME(child), "default-action"))
+		if (strmatch(LYD_NAME(child), "entry")) {
+			ok = entry_check(check, child, &calls);
+			*below = MAX(*below, calls);
+		} else if (strmatch(LYD_NAME(child), "default-action")) {
 			ok = default_check(check, child);
+		}
 		if (!ok)
 			break;
 	}
 	check->depth--;
+	if (ok)
+		*darr_append(check->right) = (struct right){ name, *below };
 	return ok;
 }
 
@@ -678,11 +750,12 @@ static bool place_needs_end(enum policy_place place)
 
 static bool chain_check(struct check *check, const char *const *chain, size_t count)
 {
+	unsigned int below;
 	size_t i;
 
 	for (i = 0; i < count; i++) {
 		darr_in_sprintf(check->where, "%s \"%s\"", check->binding->name, chain[i]);
-		if (!statement_check(check, chain[i]))
+		if (!statement_check(check, chain[i], &below))
 			return false;
 	}
 	if (!count || !place_needs_end(check->binding->place))
@@ -706,5 +779,6 @@ bool policy_check_chain(const struct lyd_node *policy, const struct policy_bindi
 	bool ok = chain_check(&check, chain, count);
 
 	darr_free(check.where);
+	darr_free(check.right);
 	return ok;
 }

@@ -10,12 +10,13 @@ running and with bgpd stopped.
 - A neighbor at ::ffff:192.0.2.2, an IPv4 address in IPv6 spelling: bgpd
   would run an IPv6 peer that no IPv4 connection from 192.0.2.2 finds,
   beside a second entry 192.0.2.2 for the same neighbor.
-- A group named 192.0.2.99, 2001:db8::99 or local: a route-map's
-  `match peer` reads such a name as an address or as the word local
-  (route_match_peer_compile(), bgpd/bgp_routemap.c), never as the group.
+- A group named 192.0.2.99 or 2001:db8::99: a show takes a neighbor by its
+  address or by the name of its group (peer_lookup_in_view(),
+  bgpd/bgpd.c) and reads such a name as the address, never as the group.
 
 Each refused commit leaves running, candidate and what bgpd shows as they
-were. The neighbor 192.0.2.2 and the group G are taken.
+were. The neighbor 192.0.2.2, the group G and a group named local are taken,
+and a show finds the member of the group local by that name.
 """
 
 import os
@@ -45,9 +46,7 @@ MAPPED = (
     "neighbor ::ffff:192.0.2.2: an IPv4 address in IPv6 spelling, which no IPv4 "
     "connection finds: write it as 192.0.2.2"
 )
-READS_AS = "a route-map's match peer reads this name as %s, not as a group"
-AS_ADDRESS = READS_AS % "an address"
-AS_LOCAL = READS_AS % "the word local"
+AS_ADDRESS = "show bgp neighbors reads this name as an address, not as a group"
 
 REFUSED = [
     ({"neighbor": [{"address": "::ffff:192.0.2.2", "remote-as": 65002}]}, MAPPED),
@@ -59,10 +58,9 @@ REFUSED = [
         {"group": [{"name": "2001:db8::99", "remote-as": "external"}]},
         "group 2001:db8::99: " + AS_ADDRESS,
     ),
-    ({"group": [{"name": "local"}]}, "group local: " + AS_LOCAL),
 ]
 
-IDS = ["ipv4-in-ipv6-spelling", "group-ipv4", "group-ipv6", "group-local"]
+IDS = ["ipv4-in-ipv6-spelling", "group-ipv4", "group-ipv6"]
 
 
 @pytest.fixture(scope="module")
@@ -100,8 +98,14 @@ def test_the_ordinary_spellings_are_taken(tgen):
         pytest.skip(tgen.errors)
     r1 = tgen.gears["r1"]
     tree = dict(INSTANCE)
-    tree["group"] = [{"name": "G", "remote-as": "external"}]
-    tree["neighbor"] = [{"address": "192.0.2.2", "group": "G"}]
+    tree["group"] = [
+        {"name": "G", "remote-as": "external"},
+        {"name": "local", "remote-as": "external"},
+    ]
+    tree["neighbor"] = [
+        {"address": "192.0.2.2", "group": "G"},
+        {"address": "192.0.2.3", "group": "local"},
+    ]
     commit(r1, tree)
 
     def shown():
@@ -110,6 +114,11 @@ def test_the_ordinary_spellings_are_taken(tgen):
         return "bgpd does not run 192.0.2.2: %s" % state_text(r1)
 
     wait_for(shown, "the neighbor was not taken")
+
+    text = r1.vtysh_cmd("show bgp neighbors local received prefix-filter")
+    assert "Malformed address or name" not in text, text
+    text = r1.vtysh_cmd("show bgp neighbors remote received prefix-filter")
+    assert "Malformed address or name: remote" in text, text
 
 
 @pytest.mark.parametrize("data,message", REFUSED, ids=IDS)

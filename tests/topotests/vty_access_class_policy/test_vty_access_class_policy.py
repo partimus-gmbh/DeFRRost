@@ -14,7 +14,7 @@ r1 runs mgmtd, zebra, staticd and bfdd.
 import os
 
 import pytest
-from lib import policy_model
+from lib.policy_statements import access_list, access_lists
 from lib.mgmt_edit import config, config_loads_ok, native_edit_ok
 from lib.topogen import Topogen, get_topogen
 from munet.testing.util import retry
@@ -41,10 +41,7 @@ def tgen(request):
 
 
 def acl(name, action):
-    entry = policy_model.prefix(5, action, LOCAL)
-    return policy_model.filters(
-        access_lists=[policy_model.access_list("ipv4", name, entry)]
-    )
+    return access_lists(access_list("ipv4", name, (5, action, LOCAL)))
 
 
 def vty_answers(router, port):

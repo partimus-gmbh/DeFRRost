@@ -564,15 +564,25 @@
                     "ipv6": "auto"
                 }
             },
-            "route_maps": {
-                "rmap_global": [{
-                    "action": "permit",
-                    "set": {
-                        "ipv6": {
-                            "nexthop": "prefer-global"
-                        }
+            "policy": {
+                "policy-statement": [
+                    {
+                        "name": "rmap_global",
+                        "entry": [
+                            {
+                                "name": "10",
+                                "action": {
+                                    "type": "accept",
+                                    "next-hop": {
+                                        "ipv6-prefer-global": [
+                                            null
+                                        ]
+                                    }
+                                }
+                            }
+                        ]
                     }
-                }]
+                ]
             },
             "bgp": {
                 "local_as": "300",
@@ -631,196 +641,164 @@
                                 "r2": {
                                     "dest_link": {
                                         "r3-link1": {
-                                            "route_maps": [{
-                                                "name": "rmap_global",
-                                                "direction": "in"
-                                            }]
+                                            "import-policy": [
+                                                "rmap_global"
+                                            ]
                                         },
                                         "r3-link2": {
-                                            "route_maps": [{
-                                                "name": "rmap_global",
-                                                "direction": "in"
-                                            }]
+                                            "import-policy": [
+                                                "rmap_global"
+                                            ]
                                         },
                                         "r3-link3": {
-                                            "route_maps": [{
-                                                "name": "rmap_global",
-                                                "direction": "in"
-                                            }]
+                                            "import-policy": [
+                                                "rmap_global"
+                                            ]
                                         },
                                         "r3-link4": {
-                                            "route_maps": [{
-                                                "name": "rmap_global",
-                                                "direction": "in"
-                                            }]
+                                            "import-policy": [
+                                                "rmap_global"
+                                            ]
                                         },
                                         "r3-link5": {
-                                            "route_maps": [{
-                                                "name": "rmap_global",
-                                                "direction": "in"
-                                            }]
+                                            "import-policy": [
+                                                "rmap_global"
+                                            ]
                                         },
                                         "r3-link6": {
-                                            "route_maps": [{
-                                                "name": "rmap_global",
-                                                "direction": "in"
-                                            }]
+                                            "import-policy": [
+                                                "rmap_global"
+                                            ]
                                         },
                                         "r3-link7": {
-                                            "route_maps": [{
-                                                "name": "rmap_global",
-                                                "direction": "in"
-                                            }]
+                                            "import-policy": [
+                                                "rmap_global"
+                                            ]
                                         },
                                         "r3-link8": {
-                                            "route_maps": [{
-                                                "name": "rmap_global",
-                                                "direction": "in"
-                                            }]
+                                            "import-policy": [
+                                                "rmap_global"
+                                            ]
                                         },
                                         "r3-link9": {
-                                            "route_maps": [{
-                                                "name": "rmap_global",
-                                                "direction": "in"
-                                            }]
+                                            "import-policy": [
+                                                "rmap_global"
+                                            ]
                                         },
                                         "r3-link10": {
-                                            "route_maps": [{
-                                                "name": "rmap_global",
-                                                "direction": "in"
-                                            }]
+                                            "import-policy": [
+                                                "rmap_global"
+                                            ]
                                         },
                                         "r3-link11": {
-                                            "route_maps": [{
-                                                "name": "rmap_global",
-                                                "direction": "in"
-                                            }]
+                                            "import-policy": [
+                                                "rmap_global"
+                                            ]
                                         },
                                         "r3-link12": {
-                                            "route_maps": [{
-                                                "name": "rmap_global",
-                                                "direction": "in"
-                                            }]
+                                            "import-policy": [
+                                                "rmap_global"
+                                            ]
                                         },
                                         "r3-link13": {
-                                            "route_maps": [{
-                                                "name": "rmap_global",
-                                                "direction": "in"
-                                            }]
+                                            "import-policy": [
+                                                "rmap_global"
+                                            ]
                                         },
                                         "r3-link14": {
-                                            "route_maps": [{
-                                                "name": "rmap_global",
-                                                "direction": "in"
-                                            }]
+                                            "import-policy": [
+                                                "rmap_global"
+                                            ]
                                         },
                                         "r3-link15": {
-                                            "route_maps": [{
-                                                "name": "rmap_global",
-                                                "direction": "in"
-                                            }]
+                                            "import-policy": [
+                                                "rmap_global"
+                                            ]
                                         },
                                         "r3-link16": {
-                                            "route_maps": [{
-                                                "name": "rmap_global",
-                                                "direction": "in"
-                                            }]
+                                            "import-policy": [
+                                                "rmap_global"
+                                            ]
                                         },
                                         "r3-link17": {
-                                            "route_maps": [{
-                                                "name": "rmap_global",
-                                                "direction": "in"
-                                            }]
+                                            "import-policy": [
+                                                "rmap_global"
+                                            ]
                                         },
                                         "r3-link18": {
-                                            "route_maps": [{
-                                                "name": "rmap_global",
-                                                "direction": "in"
-                                            }]
+                                            "import-policy": [
+                                                "rmap_global"
+                                            ]
                                         },
                                         "r3-link19": {
-                                            "route_maps": [{
-                                                "name": "rmap_global",
-                                                "direction": "in"
-                                            }]
+                                            "import-policy": [
+                                                "rmap_global"
+                                            ]
                                         },
                                         "r3-link20": {
-                                            "route_maps": [{
-                                                "name": "rmap_global",
-                                                "direction": "in"
-                                            }]
+                                            "import-policy": [
+                                                "rmap_global"
+                                            ]
                                         },
                                         "r3-link21": {
-                                            "route_maps": [{
-                                                "name": "rmap_global",
-                                                "direction": "in"
-                                            }]
+                                            "import-policy": [
+                                                "rmap_global"
+                                            ]
                                         },
                                         "r3-link22": {
-                                            "route_maps": [{
-                                                "name": "rmap_global",
-                                                "direction": "in"
-                                            }]
+                                            "import-policy": [
+                                                "rmap_global"
+                                            ]
                                         },
                                         "r3-link23": {
-                                            "route_maps": [{
-                                                "name": "rmap_global",
-                                                "direction": "in"
-                                            }]
+                                            "import-policy": [
+                                                "rmap_global"
+                                            ]
                                         },
                                         "r3-link24": {
-                                            "route_maps": [{
-                                                "name": "rmap_global",
-                                                "direction": "in"
-                                            }]
+                                            "import-policy": [
+                                                "rmap_global"
+                                            ]
                                         },
                                         "r3-link25": {
-                                            "route_maps": [{
-                                                "name": "rmap_global",
-                                                "direction": "in"
-                                            }]
+                                            "import-policy": [
+                                                "rmap_global"
+                                            ]
                                         },
                                         "r3-link26": {
-                                            "route_maps": [{
-                                                "name": "rmap_global",
-                                                "direction": "in"
-                                            }]
+                                            "import-policy": [
+                                                "rmap_global"
+                                            ]
                                         },
                                         "r3-link27": {
-                                            "route_maps": [{
-                                                "name": "rmap_global",
-                                                "direction": "in"
-                                            }]
+                                            "import-policy": [
+                                                "rmap_global"
+                                            ]
                                         },
                                         "r3-link28": {
-                                            "route_maps": [{
-                                                "name": "rmap_global",
-                                                "direction": "in"
-                                            }]
+                                            "import-policy": [
+                                                "rmap_global"
+                                            ]
                                         },
                                         "r3-link29": {
-                                            "route_maps": [{
-                                                "name": "rmap_global",
-                                                "direction": "in"
-                                            }]
+                                            "import-policy": [
+                                                "rmap_global"
+                                            ]
                                         },
                                         "r3-link30": {
-                                            "route_maps": [{
-                                                "name": "rmap_global",
-                                                "direction": "in"
-                                            }]
+                                            "import-policy": [
+                                                "rmap_global"
+                                            ]
                                         },
                                         "r3-link31": {
-                                            "route_maps": [{
-                                                "name": "rmap_global",
-                                                "direction": "in"
-                                            }]
+                                            "import-policy": [
+                                                "rmap_global"
+                                            ]
                                         },
                                         "r3-link32": {
-                                            "route_maps": [{
-                                                "name": "rmap_global",
-                                                "direction": "in"
-                                            }]
+                                            "import-policy": [
+                                                "rmap_global"
+                                            ]
                                         }
                                     }
                                 }

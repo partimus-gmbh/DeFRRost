@@ -28,7 +28,14 @@ sys.path.append(os.path.join(CWD, "../"))
 # pylint: disable=C0413
 # Import topogen and topotest helpers
 from lib import topotest
-from lib import policy_model
+from lib.policy_statements import (
+    ROOT,
+    at_statement,
+    entry,
+    policy,
+    prefix_list,
+    statement,
+)
 from lib.checkping import check_ping
 from lib.bgp import verify_bgp_rib
 from lib.common_config import (
@@ -91,7 +98,7 @@ def remove_export_maps(node, name):
     edits_ok(
         node,
         [
-            ("remove", prefix_routes_xpath(name, fam) + "/export-route-map", None)
+            ("remove", prefix_routes_xpath(name, fam) + "/export-policy", None)
             for fam in ("ipv4", "ipv6")
         ],
     )
@@ -112,7 +119,7 @@ def evpn_peer(address, source, import_map=None, reflect=False):
     "An iBGP EVPN peer of AS 65000 sourced from address source."
     evpn = {"admin-state": "enable"}
     if import_map:
-        evpn["import-route-map"] = import_map
+        evpn["import-policy"] = [import_map]
     if reflect:
         evpn["route-reflector-client"] = True
     return {
@@ -822,14 +829,13 @@ def test_shutdown_multipath_check_next_hops():
     bgp_copies.check("test_shutdown_multipath_check_next_hops")
 
 
-def _rmap_r1_entry(seq, action="permit", vni=None, rmac=None):
-    "An entry of r1's route-map rmap_r1 with match evpn vni and set evpn rmac."
-    matches = actions = None
-    if vni is not None:
-        matches = [policy_model.match("evpn-vni", vni)]
-    if rmac is not None:
-        actions = [policy_model.action("set-extcommunity-evpn-rmac", rmac)]
-    return policy_model.entry(seq, action, matches=matches, actions=actions)
+def _rmap_r1_entry(name, vni, rmac=None):
+    "An entry of r1's route-map rmap_r1 that takes the L3VNI and sets a router MAC."
+    condition = {"l3vni": vni}
+    if rmac is None:
+        return entry(name, {"evpn": condition})
+    condition["route-type"] = ["mac-ip", "ip-prefix"]
+    return entry(name, {"evpn": condition}, {"evpn": {"router-mac": rmac}})
 
 
 def _rmap_r1(tgen, *entries):
@@ -837,8 +843,8 @@ def _rmap_r1(tgen, *entries):
     edit_ok(
         tgen.gears["r1"],
         "merge",
-        policy_model.ROUTE_MAPS,
-        policy_model.route_maps(policy_model.route_map("rmap_r1", *list(entries))),
+        ROOT,
+        policy(statement("rmap_r1", *entries, default="reject")),
     )
 
 
@@ -953,7 +959,7 @@ def test_rmap_set_extcommunity_evpn_rmac():
         [
             (
                 "delete",
-                policy_model.at_action("rmap_r1", seq, "set-extcommunity-evpn-rmac"),
+                at_statement("rmap_r1", seq) + "/action/evpn/router-mac",
                 None,
             )
             for seq in (1, 2)
@@ -1000,8 +1006,13 @@ def test_rmap_match_evpn_vni_101_deny():
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
 
-    # change route-map and test
-    _rmap_r1(tgen, policy_model.entry(1, "deny"))
+    # change route-map and test: an entry that rejects changes nothing
+    router_mac = at_statement("rmap_r1", 1) + "/action/evpn"
+    denying = policy(statement("rmap_r1", entry(1, {}, "reject")))
+    edits_ok(
+        tgen.gears["r1"],
+        [("remove", router_mac, None), ("merge", ROOT, denying)],
+    )
 
     r1 = tgen.gears["r1"]
     nb_prefix = 0
@@ -1030,7 +1041,7 @@ def test_no_rmap_match_evpn_vni():
     # change route-map and test
     xpath = (
         bgp_xpath("default")
-        + "/neighbor[address='%s']/address-family/l2vpn-evpn/import-route-map"
+        + "/neighbor[address='%s']/address-family/l2vpn-evpn/import-policy"
     )
     edits_ok(
         tgen.gears["r1"],
@@ -1139,53 +1150,22 @@ def test_evpn_l3vpn_import():
     # import r1 vrf 101 routes into vrf 102 and vice versa on r2
     # establishing connectivity for r1 between vrf 101 and vrf 102
     # over r2. Overwriting origin to allow re-export to iBGP peer.
-    prefix_lists, route_maps = [], []
+    made = []
     for vrf, v4, v6 in (
         ("vrf-101", "10.0.102.1/32", "fd02::1/128"),
         ("vrf-102", "10.0.101.1/32", "fd01::1/128"),
     ):
-        for afi, prefix in (("ipv4", v4), ("ipv6", v6)):
-            prefix_lists.append(
-                policy_model.prefix_list(
-                    afi, vrf, policy_model.prefix(5, "permit", prefix)
-                )
-            )
-        route_maps.append(
-            policy_model.route_map(
-                "vrf-import-to-" + vrf[4:],
-                *[
-                    policy_model.entry(
-                        seq,
-                        "permit",
-                        matches=[policy_model.match("%s-prefix-list" % afi, vrf)],
-                        actions=[policy_model.action("set-origin", "incomplete")],
-                    )
-                    for seq, afi in ((1, "ipv4"), (2, "ipv6"))
-                ],
-            )
-        )
-    edits_ok(
-        tgen.gears["r2"],
-        [
-            (
-                "merge",
-                policy_model.FILTERS,
-                policy_model.filters(prefix_lists=prefix_lists),
-            ),
-            (
-                "merge",
-                policy_model.ROUTE_MAPS,
-                policy_model.route_maps(*route_maps),
-            ),
-        ],
-    )
+        made.append(prefix_list(vrf, v4, v6))
+        leaked = entry(1, {"prefix-list": vrf}, {"origin": "incomplete"})
+        made.append(statement("vrf-import-to-" + vrf[4:], leaked, default="reject"))
+    edit_ok(tgen.gears["r2"], "merge", ROOT, policy(*made))
     leaks = []
     # The model needs the RD of leaked routes written out: classic derived
     # it from the router ID.
     for vrf, other in (("vrf-101", "vrf-102"), ("vrf-102", "vrf-101")):
         router_id = "10.0.%s.2" % vrf[4:]
         leak = {
-            "import-route-map": "vrf-import-to-%s" % vrf[4:],
+            "import-policy": ["vrf-import-to-%s" % vrf[4:]],
             "import-from-instance": [{"instance": other}],
             "export-route-distinguisher": {
                 "ipv4": {"administrator": router_id, "assigned-number": 1}

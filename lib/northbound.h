@@ -785,8 +785,8 @@ struct frr_yang_module_info {
 	 * none) whose change also runs validate_candidate and apply_ahead: the
 	 * nodes this module's rules read beside its own, such as the vrf leaf
 	 * of the l3vpn entry that frr-bgp augments, which names the VRF of the
-	 * tenant's BGP, or the operands of a route-map's clause. A change of such a node, or one that goes with a
-	 * deleted ancestor, counts as a change of this module. A path names
+	 * tenant's BGP. A change of such a node, or one that goes with a deleted
+	 * ancestor, counts as a change of this module. A path names
 	 * the node with everything below it: a change of a descendant counts
 	 * too.
 	 */
@@ -854,6 +854,13 @@ struct nb_context {
 	 * is committed, so the process cannot tell what the transaction adds.
 	 */
 	bool connect_proposed;
+
+	/*
+	 * mgmtd asked the final constraints of the whole configuration that
+	 * the transaction leads to, so this process asks only those that
+	 * mgmtd cannot answer for it (lib/yang_constraints.h).
+	 */
+	bool constraints_asked;
 };
 
 /* What a check that depends on the process does with a configuration. */
@@ -1058,7 +1065,7 @@ struct nb_transaction_applied_args {
  * the commit of a vty, of a backend of mgmtd and in mgmtd's own part of a
  * commit; never for an aborted transaction or one whose APPLY failed.
  * After its functions the policy hold ends (lib/policy_hold.h): the
- * daemon's hooks of route-maps and lists have not run yet.
+ * daemon's hooks of access lists and its step have not run yet.
  */
 DECLARE_HOOK(nb_transaction_applied, (const struct nb_transaction_applied_args *args), (args));
 
@@ -1186,6 +1193,13 @@ extern struct nb_config *nb_config_dup(const struct nb_config *config);
 extern void nb_config_replace(struct nb_config *config_dst,
 			      struct nb_config *config_src,
 			      bool preserve_source);
+
+/*
+ * config_dst gets the tree of config_src itself, no copy of it. The tree that
+ * config_dst had is freed. Afterwards config_dst has the tree and frees it,
+ * config_src has none (dnode is NULL) and is still its owner's to free.
+ */
+extern void nb_config_take(struct nb_config *config_dst, struct nb_config *config_src);
 
 /*
  * Return a human-readable string representing a northbound operation.
@@ -1527,6 +1541,15 @@ extern int nb_candidate_validate_yang(struct nb_config *candidate,
 				      size_t errmsg_len);
 
 /*
+ * The same for a candidate without state whose final constraints mgmtd has
+ * asked (nb_context.constraints_asked): those that mgmtd decides are not
+ * asked again. A candidate that is refused is refused with the errors of
+ * nb_candidate_validate_yang().
+ */
+extern int nb_candidate_validate_yang_asked(struct nb_config *candidate, char *errmsg,
+					    size_t errmsg_len);
+
+/*
  * Perform code-level validation using the northbound callbacks.
  *
  * context
@@ -1679,6 +1702,19 @@ extern void nb_candidate_commit_abort(struct nb_transaction *transaction,
  */
 extern void nb_candidate_commit_apply(struct nb_transaction *transaction, char *errmsg,
 				      size_t errmsg_len);
+
+/*
+ * The same for a candidate that ends with its commit. running_config gets the
+ * tree of the candidate itself, where nb_candidate_commit_apply() gives it a
+ * copy and leaves the candidate as it is. Until the callbacks and hooks are
+ * through, the candidate has the tree. Afterwards running_config has it, the
+ * candidate has none (dnode is NULL) and is still its owner's to free. A
+ * transaction that is aborted instead leaves the candidate its tree. Not for
+ * a transaction of nb_changes_commit_prepare(), which does not replace
+ * running_config.
+ */
+extern void nb_candidate_commit_apply_take(struct nb_transaction *transaction, char *errmsg,
+					   size_t errmsg_len);
 
 /*
  * Create a new transaction to commit a candidate configuration. This is a

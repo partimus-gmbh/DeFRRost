@@ -57,16 +57,15 @@ sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
 from lib import topotest
-from lib import policy_model
+from lib.policy_statements import ROOT, entry, policy, statement
 from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib.common_config import step
-from lib.mgmt_edit import edit_ok
+from lib.mgmt_edit import edit_ok, vrf_xpath
+
+UNICAST = vrf_xpath("default", "/frr-bgp:bgp/address-family/ipv4-unicast")
 
 pytestmark = [
     pytest.mark.bgpd,
-    pytest.mark.skip(
-        reason="needs a form the model refuses by decision: the route-map delay timer (r1/frr.conf:16)"
-    ),
 ]
 
 
@@ -86,7 +85,7 @@ def setup_module(mod):
     router_list = tgen.routers()
 
     for router in router_list.values():
-        router.load_frr_config()
+        router.load_frr_config(extra_daemons=[("bgpd", "--model")])
 
     tgen.start_router()
 
@@ -185,14 +184,9 @@ def test_bgp_suppress_duplicates_tc1():
     edit_ok(
         r1,
         "merge",
-        policy_model.ROUTE_MAPS,
-        policy_model.route_maps(
-            policy_model.route_map(
-                "rmap-network",
-                policy_model.entry(
-                    10, actions=[policy_model.action("set-local-preference", "600")]
-                ),
-            )
+        ROOT,
+        policy(
+            statement("rmap-network", entry(10, {}, {"local-preference": {"set": 600}}))
         ),
     )
 
@@ -235,16 +229,12 @@ def test_bgp_suppress_duplicates_tc2():
     edit_ok(
         r1,
         "merge",
-        policy_model.ROUTE_MAPS,
-        policy_model.route_maps(
-            policy_model.route_map(
+        ROOT,
+        policy(
+            statement(
                 "rmap-network",
-                policy_model.entry(
-                    10,
-                    actions=[
-                        policy_model.action("set-local-preference", "500"),
-                        policy_model.action("set-metric", 3000),
-                    ],
+                entry(
+                    10, {}, {"local-preference": {"set": 500}, "metric": {"set": 3000}}
                 ),
             )
         ),
@@ -265,15 +255,8 @@ def test_bgp_suppress_duplicates_tc2():
     edit_ok(
         r1,
         "merge",
-        policy_model.ROUTE_MAPS,
-        policy_model.route_maps(
-            policy_model.route_map(
-                "rmap-network",
-                policy_model.entry(
-                    10, actions=[policy_model.action("set-metric", 2000)]
-                ),
-            )
-        ),
+        ROOT,
+        policy(statement("rmap-network", entry(10, {}, {"metric": {"set": 2000}}))),
     )
 
     # For route-map to take effect
@@ -286,15 +269,8 @@ def test_bgp_suppress_duplicates_tc2():
     edit_ok(
         r1,
         "merge",
-        policy_model.ROUTE_MAPS,
-        policy_model.route_maps(
-            policy_model.route_map(
-                "rmap-network",
-                policy_model.entry(
-                    10, actions=[policy_model.action("set-metric", 3000)]
-                ),
-            )
-        ),
+        ROOT,
+        policy(statement("rmap-network", entry(10, {}, {"metric": {"set": 3000}}))),
     )
 
     # For route-map to take effect
@@ -336,15 +312,8 @@ def test_bgp_suppress_duplicates_tc3():
     edit_ok(
         r1,
         "merge",
-        policy_model.ROUTE_MAPS,
-        policy_model.route_maps(
-            policy_model.route_map(
-                "rmap-network",
-                policy_model.entry(
-                    10, actions=[policy_model.action("set-metric", 2000)]
-                ),
-            )
-        ),
+        ROOT,
+        policy(statement("rmap-network", entry(10, {}, {"metric": {"set": 2000}}))),
     )
 
     # For route-map to take effect
@@ -362,15 +331,8 @@ def test_bgp_suppress_duplicates_tc3():
     edit_ok(
         r1,
         "merge",
-        policy_model.ROUTE_MAPS,
-        policy_model.route_maps(
-            policy_model.route_map(
-                "rmap-network",
-                policy_model.entry(
-                    10, actions=[policy_model.action("set-metric", 3000)]
-                ),
-            )
-        ),
+        ROOT,
+        policy(statement("rmap-network", entry(10, {}, {"metric": {"set": 3000}}))),
     )
 
     # For route-map to take effect
@@ -383,14 +345,9 @@ def test_bgp_suppress_duplicates_tc3():
     edit_ok(
         r1,
         "merge",
-        policy_model.ROUTE_MAPS,
-        policy_model.route_maps(
-            policy_model.route_map(
-                "rmap-network",
-                policy_model.entry(
-                    10, actions=[policy_model.action("set-local-preference", "600")]
-                ),
-            )
+        ROOT,
+        policy(
+            statement("rmap-network", entry(10, {}, {"local-preference": {"set": 600}}))
         ),
     )
 
@@ -433,16 +390,12 @@ def test_bgp_suppress_duplicates_tc4():
     edit_ok(
         r1,
         "merge",
-        policy_model.ROUTE_MAPS,
-        policy_model.route_maps(
-            policy_model.route_map(
+        ROOT,
+        policy(
+            statement(
                 "rmap-network",
-                policy_model.entry(
-                    10,
-                    actions=[
-                        policy_model.action("set-local-preference", "500"),
-                        policy_model.action("set-metric", 2000),
-                    ],
+                entry(
+                    10, {}, {"local-preference": {"set": 500}, "metric": {"set": 2000}}
                 ),
             )
         ),
@@ -466,27 +419,27 @@ def test_bgp_suppress_duplicates_tc4():
     _, result = topotest.run_and_expect(test_func, None, count=20, wait=1)
     assert result is None, "BGP force update not received at r2"
 
-    r1.vtysh_cmd(
-        """
-    configure terminal
-        router bgp
-         address-family ipv4 unicast
-          no network 10.5.5.5/32 route-map rmap-network
-    """
-    )
+    edit_ok(r1, "delete", UNICAST + "/network[prefix='10.5.5.5/32']")
 
     # For route-map to take effect
     test_func = functools.partial(_bgp_check_route_non_exist, r1, "10.5.5.5/32")
     _, result = topotest.run_and_expect(test_func, None, count=20, wait=1)
     assert result is None, "bgp route not removed"
 
-    r1.vtysh_cmd(
-        """
-    configure terminal
-        router bgp
-         address-family ipv4 unicast
-          network 10.5.5.5/32 route-map rmap-network
-    """
+    edit_ok(
+        r1,
+        "merge",
+        UNICAST,
+        {
+            "frr-bgp:ipv4-unicast": {
+                "network": [
+                    {
+                        "prefix": "10.5.5.5/32",
+                        "policy": ["rmap-network"],
+                    }
+                ]
+            }
+        },
     )
 
     # For route-map to take effect

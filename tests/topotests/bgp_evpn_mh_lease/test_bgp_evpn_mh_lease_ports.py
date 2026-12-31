@@ -38,6 +38,7 @@ sys.path.append(CWD)
 import mode_cases as cases
 from downstream import ES_PORT, Ruler, drop_from, drop_nothing, run
 from lib import topotest
+from lib.in_memory import InMemory
 from lib.mgmt_edit import edit_ok, edits_ok
 from mode_drivers import Configured
 from mode_lab import (
@@ -488,9 +489,10 @@ class Rows:
     def __init__(self, tgen):
         self.tgen = tgen
         self.procs = []
+        self.files = InMemory(tgen.logdir)
 
     def path(self, name):
-        return os.path.join(self.tgen.logdir, name + "-accepts")
+        return self.files.path(name + "-accepts")
 
     def __enter__(self):
         for name in ("leaf1", "leaf2"):
@@ -503,6 +505,7 @@ class Rows:
         for proc in self.procs:
             proc.terminate()
             proc.wait(timeout=30)
+        self.files.keep()
 
     def of(self, name):
         try:

@@ -27,7 +27,8 @@ sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
 # Import topogen and topotest helpers
-from lib import policy_model, topotest
+from lib.policy_statements import ROOT, at_statement, entry, policy, statement
+from lib import topotest
 from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib.common_config import retry, shutdown_bringup_interface_in_kernel
 from lib.mgmt_edit import edit_ok, vrf_xpath
@@ -219,11 +220,8 @@ def test_import_map_beside_the_one_of_the_neighbor():
     r1 = tgen.gears["r1"]
     bgp = vrf_xpath("vrf1", "/frr-bgp:bgp")
     leaking = "/address-family/ipv4-unicast/vpn-leaking"
-    entry = policy_model.entry(
-        10, "permit", actions=[policy_model.action("set-metric", 5)]
-    )
-    route_maps = policy_model.route_maps(policy_model.route_map("metric", entry))
-    leaf = {"import-route-map": "metric"}
+    route_maps = policy(statement("metric", entry(10, {}, {"metric": {"set": 5}})))
+    leaf = {"import-policy": ["metric"]}
     content = {"address-family": {"ipv4-unicast": {"vpn-leaking": leaf}}}
 
     def route(metric):
@@ -239,14 +237,14 @@ def test_import_map_beside_the_one_of_the_neighbor():
 
     _, result = topotest.run_and_expect(partial(route, 0), None, count=30, wait=1)
     assert result is None, "before the map: %s" % result
-    edit_ok(r1, "merge", policy_model.ROUTE_MAPS, route_maps)
+    edit_ok(r1, "merge", ROOT, route_maps)
     edit_ok(r1, "merge", bgp, {"frr-bgp:bgp": content})
     try:
         _, result = topotest.run_and_expect(partial(route, 5), None, count=30, wait=1)
         assert result is None, "with the map: %s" % result
     finally:
-        edit_ok(r1, "remove", bgp + leaking + "/import-route-map")
-        edit_ok(r1, "remove", policy_model.at_route_map("metric"))
+        edit_ok(r1, "remove", bgp + leaking + "/import-policy")
+        edit_ok(r1, "remove", at_statement("metric"))
     _, result = topotest.run_and_expect(partial(route, 0), None, count=30, wait=1)
     assert result is None, "behind the map: %s" % result
 

@@ -12,7 +12,7 @@
 Following tests are covered to test ecmp functionality on BGP GSHUT.
 1. Verify graceful-shutdown functionality with iBGP peers
 2. Verify graceful-shutdown functionality after
-   deleting/re-adding route-map with iBGP peers
+   deleting/re-adding policy with iBGP peers
 """
 
 import os
@@ -38,10 +38,10 @@ from lib.common_config import (
     reset_config_on_routers,
     step,
     get_frr_ipv6_linklocal,
-    create_route_maps,
-    create_bgp_community_lists,
     required_linux_kernel_version,
+    create_policy,
 )
+from lib.policy_statements import communities, community_list, entry, statement
 from lib.topolog import logger
 from lib.bgp import (
     verify_bgp_convergence,
@@ -198,37 +198,33 @@ def test_verify_graceful_shutdown_functionality_with_iBGP_peers_p0(request):
     step("Create standard bgp community-list to permit graceful-shutdown:")
     input_dict_1 = {
         "r1": {
-            "bgp_community_lists": [
-                {
-                    "community_type": "standard",
-                    "action": "permit",
-                    "name": "GSHUT",
-                    "value": "graceful-shutdown",
-                }
-            ]
+            "policy": {"community-list": [community_list("GSHUT", "graceful-shutdown")]}
         }
     }
 
-    result = create_bgp_community_lists(tgen, input_dict_1)
+    result = create_policy(tgen, input_dict_1)
     assert result is True, "Test case {} : Failed \n Error: {}".format(tc_name, result)
 
-    step("Create route-map to set community GSHUT in OUT direction")
+    step("Create policy to set community GSHUT in OUT direction")
 
     input_dict_2 = {
         "r1": {
-            "route_maps": {
-                "GSHUT-OUT": [
-                    {
-                        "action": "permit",
-                        "seq_id": "10",
-                        "set": {"community": {"num": "graceful-shutdown"}},
-                    }
+            "policy": {
+                "policy-statement": [
+                    statement(
+                        "GSHUT-OUT",
+                        entry(
+                            10,
+                            {},
+                            {"community": {"set": communities("graceful-shutdown")}},
+                        ),
+                    )
                 ]
             }
         }
     }
 
-    result = create_route_maps(tgen, input_dict_2)
+    result = create_policy(tgen, input_dict_2)
     assert result is True, "Test case {} : Failed \n Error: {}".format(tc_name, result)
 
     input_dict_3 = {
@@ -240,14 +236,7 @@ def test_verify_graceful_shutdown_functionality_with_iBGP_peers_p0(request):
                             "neighbor": {
                                 "r3": {
                                     "dest_link": {
-                                        "r1": {
-                                            "route_maps": [
-                                                {
-                                                    "name": "GSHUT-OUT",
-                                                    "direction": "out",
-                                                }
-                                            ]
-                                        }
+                                        "r1": {"export-policy": ["GSHUT-OUT"]}
                                     }
                                 }
                             }
@@ -258,14 +247,7 @@ def test_verify_graceful_shutdown_functionality_with_iBGP_peers_p0(request):
                             "neighbor": {
                                 "r3": {
                                     "dest_link": {
-                                        "r1": {
-                                            "route_maps": [
-                                                {
-                                                    "name": "GSHUT-OUT",
-                                                    "direction": "out",
-                                                }
-                                            ]
-                                        }
+                                        "r1": {"export-policy": ["GSHUT-OUT"]}
                                     }
                                 }
                             }
@@ -284,7 +266,7 @@ def test_verify_graceful_shutdown_functionality_with_iBGP_peers_p0(request):
         "below step is not needed, but keeping for reference"
     )
     step(
-        "On R3, apply route-map IN direction to match GSHUT community "
+        "On R3, apply policy IN direction to match GSHUT community "
         "and set local-preference to 0."
     )
 
@@ -300,17 +282,9 @@ def test_verify_graceful_shutdown_functionality_with_iBGP_peers_p0(request):
     step("local pref for routes coming from R1 is set to 0.")
 
     for addr_type in ADDR_TYPES:
-        rmap_dict = {
-            "r1": {
-                "route_maps": {
-                    "GSHUT-OUT": [{"set": {"locPrf": 0}}],
-                }
-            }
-        }
-
         static_routes = [NETWORK[addr_type]]
         result = verify_bgp_attributes(
-            tgen, addr_type, dut, static_routes, "GSHUT-OUT", rmap_dict
+            tgen, addr_type, dut, static_routes, {"locPrf": 0}
         )
         assert result is True, "Test case {} : Failed \n Error: {}".format(
             tc_name, result
@@ -345,7 +319,7 @@ def test_verify_graceful_shutdown_functionality_with_iBGP_peers_p0(request):
 
 def test_verify_deleting_re_adding_route_map_with_iBGP_peers_p0(request):
     """
-    Verify graceful-shutdown functionality after deleting/re-adding route-map
+    Verify graceful-shutdown functionality after deleting/re-adding policy
     with iBGP peers
     """
 
@@ -390,37 +364,33 @@ def test_verify_deleting_re_adding_route_map_with_iBGP_peers_p0(request):
     step("Create standard bgp community-list to permit graceful-shutdown:")
     input_dict_1 = {
         "r1": {
-            "bgp_community_lists": [
-                {
-                    "community_type": "standard",
-                    "action": "permit",
-                    "name": "GSHUT",
-                    "value": "graceful-shutdown",
-                }
-            ]
+            "policy": {"community-list": [community_list("GSHUT", "graceful-shutdown")]}
         }
     }
 
-    result = create_bgp_community_lists(tgen, input_dict_1)
+    result = create_policy(tgen, input_dict_1)
     assert result is True, "Test case {} : Failed \n Error: {}".format(tc_name, result)
 
-    step("Create route-map to set community GSHUT in OUT direction")
+    step("Create policy to set community GSHUT in OUT direction")
 
     input_dict_2 = {
         "r1": {
-            "route_maps": {
-                "GSHUT-OUT": [
-                    {
-                        "action": "permit",
-                        "seq_id": "10",
-                        "set": {"community": {"num": "graceful-shutdown"}},
-                    }
+            "policy": {
+                "policy-statement": [
+                    statement(
+                        "GSHUT-OUT",
+                        entry(
+                            10,
+                            {},
+                            {"community": {"set": communities("graceful-shutdown")}},
+                        ),
+                    )
                 ]
             }
         }
     }
 
-    result = create_route_maps(tgen, input_dict_2)
+    result = create_policy(tgen, input_dict_2)
     assert result is True, "Test case {} : Failed \n Error: {}".format(tc_name, result)
 
     input_dict_3 = {
@@ -432,14 +402,7 @@ def test_verify_deleting_re_adding_route_map_with_iBGP_peers_p0(request):
                             "neighbor": {
                                 "r3": {
                                     "dest_link": {
-                                        "r1": {
-                                            "route_maps": [
-                                                {
-                                                    "name": "GSHUT-OUT",
-                                                    "direction": "out",
-                                                }
-                                            ]
-                                        }
+                                        "r1": {"export-policy": ["GSHUT-OUT"]}
                                     }
                                 }
                             }
@@ -450,14 +413,7 @@ def test_verify_deleting_re_adding_route_map_with_iBGP_peers_p0(request):
                             "neighbor": {
                                 "r3": {
                                     "dest_link": {
-                                        "r1": {
-                                            "route_maps": [
-                                                {
-                                                    "name": "GSHUT-OUT",
-                                                    "direction": "out",
-                                                }
-                                            ]
-                                        }
+                                        "r1": {"export-policy": ["GSHUT-OUT"]}
                                     }
                                 }
                             }
@@ -476,7 +432,7 @@ def test_verify_deleting_re_adding_route_map_with_iBGP_peers_p0(request):
         "below step is not needed, but keeping for reference"
     )
     step(
-        "On R3, apply route-map IN direction to match GSHUT community "
+        "On R3, apply policy IN direction to match GSHUT community "
         "and set local-preference to 0."
     )
 
@@ -492,17 +448,9 @@ def test_verify_deleting_re_adding_route_map_with_iBGP_peers_p0(request):
     step("local pref for routes coming from R1 is set to 0.")
 
     for addr_type in ADDR_TYPES:
-        rmap_dict = {
-            "r1": {
-                "route_maps": {
-                    "GSHUT-OUT": [{"set": {"locPrf": 0}}],
-                }
-            }
-        }
-
         static_routes = [NETWORK[addr_type]]
         result = verify_bgp_attributes(
-            tgen, addr_type, dut, static_routes, "GSHUT-OUT", rmap_dict
+            tgen, addr_type, dut, static_routes, {"locPrf": 0}
         )
         assert result is True, "Test case {} : Failed \n Error: {}".format(
             tc_name, result
@@ -532,24 +480,25 @@ def test_verify_deleting_re_adding_route_map_with_iBGP_peers_p0(request):
             tc_name, result
         )
 
-    step("Delete route-map from R1")
+    step("Delete policy from R1")
     del_rmap_dict = {
         "r1": {
-            "route_maps": {
-                "GSHUT-OUT": [
-                    {
-                        "action": "permit",
-                        "seq_id": "10",
-                        "set": {
-                            "community": {"num": "graceful-shutdown", "delete": True}
-                        },
-                    }
+            "policy": {
+                "policy-statement": [
+                    statement(
+                        "GSHUT-OUT",
+                        entry(
+                            10,
+                            {},
+                            {"community": {"set": communities("graceful-shutdown")}},
+                        ),
+                    )
                 ]
             }
         }
     }
 
-    result = create_route_maps(tgen, del_rmap_dict)
+    result = create_policy(tgen, del_rmap_dict)
     assert result is True, "Test case {} : Failed \n Error: {}".format(tc_name, result)
 
     step(
@@ -582,8 +531,8 @@ def test_verify_deleting_re_adding_route_map_with_iBGP_peers_p0(request):
             tc_name, result
         )
 
-    step("Re-add route-map in R1")
-    result = create_route_maps(tgen, input_dict_2)
+    step("Re-add policy in R1")
+    result = create_policy(tgen, input_dict_2)
     assert result is True, "Test case {} : Failed \n Error: {}".format(tc_name, result)
 
     step(
@@ -598,11 +547,9 @@ def test_verify_deleting_re_adding_route_map_with_iBGP_peers_p0(request):
     step("local pref for routes coming from R1 is set to 0.")
 
     for addr_type in ADDR_TYPES:
-        rmap_dict = {"r1": {"route_maps": {"GSHUT-OUT": [{"set": {"locPrf": 0}}]}}}
-
         static_routes = [NETWORK[addr_type]]
         result = verify_bgp_attributes(
-            tgen, addr_type, dut, static_routes, "GSHUT-OUT", rmap_dict
+            tgen, addr_type, dut, static_routes, {"locPrf": 0}
         )
         assert result is True, "Test case {} : Failed \n Error: {}".format(
             tc_name, result

@@ -34,7 +34,7 @@ import time
 
 import pytest
 from lib import topotest
-from lib import policy_model
+from lib import policy_statements
 from lib.md_cli import md_ok, terminal
 from lib.mgmt_apply_order import HOLD, RELEASE, apply_state, hook
 from lib.mgmt_edit import (
@@ -1639,8 +1639,8 @@ vtysh(["configure", "interface lo", "description caf\u00e9 direct"])
 def test_frr_reload_c_locale_text(tgen):
     """Nothing frr-reload reads or writes depends on the locale of its
     process. In the C locale with Python's UTF-8 mode off, with text that is
-    not ASCII (a description, a string of the section, the names of a
-    prefix-list and a route-map of the section, a comment in vtysh.conf):
+    not ASCII (a description, a string of the section, the names of two
+    access lists of the section, a comment in vtysh.conf):
     --test prints the text's delta and the replace, a reload adds the three
     (the description by the file of lines to add, the lists by the
     section), a reload removes them again, neither with a logging error,
@@ -1650,30 +1650,21 @@ def test_frr_reload_c_locale_text(tgen):
     text = text_part(r1)
     desc = "description caf\u00e9 uplink"
     name = "caf\u00e9"
-    plist = policy_model.at_prefix_list("ipv4", name)
-    rmap = policy_model.at_route_map(name)
+    lists = [policy_statements.at_access_list(kind, name) for kind in ("ipv4", "ipv6")]
     more = text.replace("interface lo\n", "interface lo\n " + desc + "\n", 1)
     assert more != text, text
     data = copy(EXPECTED)
     data["frr-test-config:frr-test-config"] = {"test-value": "caf\u00e9"}
     section = json.dumps(data, indent=2, ensure_ascii=False) + "\n"
     old_section = json.dumps(EXPECTED, indent=2) + "\n"
-    policy = copy(EXPECTED)
-    policy.update(
-        policy_model.filters(
-            prefix_lists=[
-                policy_model.prefix_list(
-                    "ipv4", name, policy_model.prefix(5, "permit", "10.0.0.0/8")
-                )
-            ]
+    with_lists = copy(EXPECTED)
+    with_lists.update(
+        policy_statements.access_lists(
+            policy_statements.access_list("ipv4", name, (5, "permit", "10.0.0.0/8")),
+            policy_statements.access_list("ipv6", name, (5, "permit", "any")),
         )
     )
-    policy.update(
-        policy_model.route_maps(
-            policy_model.route_map(name, policy_model.entry(10, "permit"))
-        )
-    )
-    policy_section = json.dumps(policy, indent=2, ensure_ascii=False) + "\n"
+    list_section = json.dumps(with_lists, indent=2, ensure_ascii=False) + "\n"
     path = "/tmp/locale-text.conf"
     vtysh_conf = "/etc/frr/vtysh.conf"
     saved = r1.cmd("cat %s 2>/dev/null" % vtysh_conf)
@@ -1684,10 +1675,10 @@ def test_frr_reload_c_locale_text(tgen):
         return r1.vtysh_cmd("show running-config").splitlines()
 
     def held():
-        """The objects of plist and rmap that mgmtd's running datastore
-        holds. It shows an absent one as (null)."""
+        """Those of lists that mgmtd's running datastore holds. It shows an
+        absent one as (null)."""
         found = []
-        for xpath in (plist, rmap):
+        for xpath in lists:
             cmd = "show mgmt datastore-contents running xpath %s json" % xpath
             out = r1.vtysh_cmd(cmd).strip()
             if out != "(null)" and json.loads(out):
@@ -1721,9 +1712,9 @@ def test_frr_reload_c_locale_text(tgen):
                 % (status, out, r1.cmd("cat /tmp/locale-test.err"))
             )
 
-        reload("reload that adds", "\n".join([more, DIVIDER, policy_section]))
+        reload("reload that adds", "\n".join([more, DIVIDER, list_section]))
         now = running()
-        if " " + desc not in now or held() != [plist, rmap]:
+        if " " + desc not in now or held() != lists:
             problems.append(
                 "the reload did not add a line or a list: %s\n%s"
                 % (held(), "\n".join(now))
@@ -1925,18 +1916,15 @@ def refused_for(node, fname, daemons):
             assert "Lines To" not in out, (daemon, mode, out)
 
 
-POLICY = policy_model.together(
-    policy_model.filters(
-        prefix_lists=[
-            policy_model.prefix_list(
-                "ipv4", "PL", policy_model.prefix(5, "permit", "10.0.0.0/8")
-            )
-        ]
-    ),
-    policy_model.route_maps(
-        policy_model.route_map("M", policy_model.entry(10, "permit"))
-    ),
-)
+def some_policy(listed, name):
+    "The prefix list listed and the policy name, as the data of their module."
+    return policy_statements.policy(
+        policy_statements.prefix_list(listed, "10.0.0.0/8"),
+        policy_statements.statement(name, policy_statements.entry(10, {})),
+    )
+
+
+POLICY = some_policy("PL", "M")
 
 # mgmtd and the daemons here that take configuration from it, running or not
 CLIENTS = ("mgmtd", "bgpd", "zebra", "staticd", "ospfd", "isisd", "pimd", "bfdd")
@@ -1962,13 +1950,13 @@ def test_frr_reload_daemon_of_a_client(tgen):
             with_section(text, new),
             text + "\n",
             with_section(text, EXPECTED),
-            with_section(text, '{\n  "frr-route-map:lib": \n'),
+            with_section(text, '{\n  "frr-policy:policy": \n'),
             with_section(text, policy),
         ):
             fname = topotest.get_file(target)
             files.append(fname)
             refused_for(r1, fname, CLIENTS)
-            assert datastore(r1, "running", policy_model.ROUTE_MAPS)
+            assert datastore(r1, "running", policy_statements.ROOT)
             assert model(r1) == EXPECTED
     finally:
         fname = topotest.get_file(with_section(text, EXPECTED))
@@ -1976,7 +1964,7 @@ def test_frr_reload_daemon_of_a_client(tgen):
         r1.cmd_raises("%s --reload %s" % (RELOAD, fname))
         for fname in files:
             os.unlink(fname)
-    assert not datastore(r1, "running", policy_model.ROUTE_MAPS)
+    assert not datastore(r1, "running", policy_statements.ROOT)
     assert model(r1) == EXPECTED
     expect(check_irb_resolved, r1)
 

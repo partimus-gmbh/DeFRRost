@@ -12,7 +12,7 @@
 
 #include "bgpd/bgp_debug.h"
 #include "bgpd/bgp_mplsvpn.h"
-#include "bgpd/bgp_policy_object.h"
+#include "bgpd/bgp_policy_ask.h"
 #include "bgpd/bgp_srv6.h"
 #include "bgpd/bgp_zebra.h"
 #include "bgpd/bgpd.h"
@@ -325,9 +325,6 @@ void bgp_srv6_unicast_unregister_route(struct bgp_dest *dest)
 void bgp_srv6_unicast_register_route(struct bgp *bgp, afi_t afi, struct bgp_dest *dest,
 				     struct bgp_path_info *bpi)
 {
-	const struct prefix *p;
-	struct route_map *rmap;
-	route_map_result_t ret;
 	struct srv6_locator *locator;
 
 	if (!bpi) {
@@ -343,33 +340,19 @@ void bgp_srv6_unicast_register_route(struct bgp *bgp, afi_t afi, struct bgp_dest
 	if (!bgp->srv6_unicast[afi].sid_locator)
 		return;
 
-	if (bgp->srv6_unicast[afi].rmap.name) {
-		rmap = bgp_rmap_map(&bgp->srv6_unicast[afi].rmap);
-		if (rmap) {
-			struct bgp_policy_object asked;
+	if (bgp->srv6_unicast[afi].rmap.name &&
+	    !bgp_policy_ask_srv6_sid(bgp_rmap_chain(&bgp->srv6_unicast[afi].rmap), afi,
+				     SAFI_UNICAST, bgp, dest, bpi)) {
+		if (dest->srv6_unicast)
+			bgp_srv6_unicast_unregister_route(dest);
 
-			p = bgp_dest_get_prefix(bpi->net);
-			bgp_policy_object_make(&asked, dest, bpi, bgp->peer_self, NULL, bpi->attr);
-			ret = route_map_apply(rmap, p, &asked.path);
-			bgp_policy_object_drop(&asked);
+		if (BGP_DEBUG(update, UPDATE_OUT)) {
+			struct bgp_debug_vrf dv = bgp_dest_debug_vrf(dest);
 
-			if (ret == RMAP_DENYMATCH) {
-				if (dest->srv6_unicast)
-					bgp_srv6_unicast_unregister_route(dest);
-
-				if (BGP_DEBUG(update, UPDATE_OUT)) {
-					struct bgp_debug_vrf dv = bgp_dest_debug_vrf(dest);
-
-					zlog_debug("srv6 unicast prefix (%s:%u:%u)%pBD denied",
-						   dv.name, dv.id, dv.table_id, dest);
-				}
-
-				return;
-			}
-		} else {
-			zlog_warn("route-map %s was not found, ignored",
-				  bgp->srv6_unicast[afi].rmap.name);
+			zlog_debug("srv6 unicast prefix (%s:%u:%u)%pBD denied", dv.name, dv.id,
+				   dv.table_id, dest);
 		}
+		return;
 	}
 
 	if (dest->srv6_unicast && sid_same(bgp->srv6_unicast[afi].sid, &dest->srv6_unicast->sid))

@@ -25,7 +25,6 @@
 #include "printfrr.h"
 #include "privs.h"
 #include "qobj.h"
-#include "routemap.h"
 #include "sockunion.h"
 #include "vty.h"
 #include "zclient.h"
@@ -46,9 +45,9 @@
 #include "bgpd/bgp_updgrp.h"
 #include "bgpd/bgp_zebra.h"
 
+#include "tests/bgpd/test_bgp_policies.h"
 #include "tests/bgpd/test_bgp_policy_walks.h"
 #include "tests/bgpd/test_bgp_schema.h"
-#include "tests/lib/routemap_object.h"
 
 /* need these to link in libbgp */
 struct zebra_privs_t bgpd_privs = {};
@@ -118,20 +117,35 @@ static long memory_held(void)
 	return held;
 }
 
-static const struct object_set color_sets[] = {
-	{ "sr-te color", "100" },
-	{ "metric", "77" },
-	{ "community", "65001:77" },
-	{},
+static const char color_sets[] = "set-color 100 set-metric 77 add-community 65001:77";
+
+/* what the policy of the installed routes may set, and the color that it may not */
+static const char install_sets[] = "set-color 100 set-metric 77 set-next-hop 192.0.2.99";
+
+#define ASKED "SETS"
+
+/* how the walk goes on behind the entry with the actions */
+enum end {
+	ACCEPTS,
+	/* the next entry rejects */
+	LATER_REJECT,
+	/* the policy that the entry calls rejects */
+	CALL_REJECT,
 };
 
-/* what the map of the installed routes may set, and the color that it may not */
-static const struct object_set install_sets[] = {
-	{ "sr-te color", "100" },
-	{ "metric", "77" },
-	{ "ip next-hop", "192.0.2.99" },
-	{},
-};
+/* The policy ASKED: one entry with the actions of sets, and its end. */
+static void policy_made(const char *sets, enum end end)
+{
+	char text[120];
+
+	policy_put("REJECTS", "reject");
+	snprintfrr(text, sizeof(text), "%s %s%s",
+		   end == LATER_REJECT	? "next-entry"
+		   : end == CALL_REJECT ? "accept call REJECTS"
+					: "accept",
+		   sets, end == LATER_REJECT ? " reject" : "");
+	policy_put(ASKED, text);
+}
 
 static uint32_t color_of(const struct bgp_path_info *pi)
 {
@@ -158,7 +172,7 @@ static struct bgp_path_info *path_of(afi_t afi, safi_t safi, const struct prefix
 }
 
 /* The question of receipt about a route of the family, which comes again and again. */
-static void receive_case(afi_t afi, safi_t safi, enum object_end end, const char *name)
+static void receive_case(afi_t afi, safi_t safi, enum end end, const char *name)
 {
 	struct bgp_filter *filter = &peer->filter[afi][safi];
 	struct prefix_rd prd = { .family = AF_UNSPEC, .prefixlen = 64 };
@@ -171,8 +185,8 @@ static void receive_case(afi_t afi, safi_t safi, enum object_end end, const char
 	long held = 0;
 	int i;
 
-	object_map(color_sets, end);
-	bgp_rmap_bind(&filter->map[RMAP_IN], OBJECT_MAP);
+	policy_made(color_sets, end);
+	bgp_rmap_bind(&filter->map[RMAP_IN], ASKED);
 	if (safi == SAFI_EVPN) {
 		evp = (struct prefix_evpn *)&p;
 		evp->family = AF_EVPN;
@@ -206,8 +220,8 @@ static void receive_case(afi_t afi, safi_t safi, enum object_end end, const char
 	}
 	due("pieces of memory left by three routes more", memory_held() - held, 0);
 	pi = path_of(afi, safi, &p, &prd);
-	due("the route is stored", !!pi, end == OBJECT_ACCEPT);
-	due("the color of the path", color_of(pi), end == OBJECT_ACCEPT ? COLOR : 0);
+	due("the route is stored", !!pi, end == ACCEPTS);
+	due("the color of the path", color_of(pi), end == ACCEPTS ? COLOR : 0);
 	due("the metric received", attr.med, 5);
 	check(name);
 
@@ -243,14 +257,14 @@ static void network_case(void)
 	struct bgp_dest *dest;
 	long held;
 
-	object_map(color_sets, OBJECT_ACCEPT);
-	dest = network("10.2.0.0/24", OBJECT_MAP);
+	policy_made(color_sets, ACCEPTS);
+	dest = network("10.2.0.0/24", ASKED);
 	due("the color of the network", color_of(bgp_dest_get_bgp_path_info(dest)), COLOR);
 	held = memory_held();
 	bgp_static_add(bgp);
 	bgp_static_add(bgp);
 	due("pieces of memory left by two updates more", memory_held() - held, 0);
-	check("a network whose map sets a color");
+	check("a network whose policy sets a color");
 }
 
 /* An EVPN network has a gateway in the extra part of its attribute. */
@@ -271,9 +285,9 @@ static void network_evpn_case(void)
 	assert(str2ipaddr("10.3.0.0", &evp->prefix.prefix_addr.ip) == 0);
 	assert(str2prefix_rd("192.0.2.1:3", &prd));
 	assert(str2prefix("192.0.2.33/32", &gateway));
-	object_map(color_sets, OBJECT_ACCEPT);
-	assert(bgp_af_network_set(bgp, AFI_L2VPN, SAFI_EVPN, &p, &prd, "192.0.2.1:3", 100,
-				  OBJECT_MAP, 0, BGP_INVALID_LABEL_INDEX, NULL, NULL, &gateway,
+	policy_made(color_sets, ACCEPTS);
+	assert(bgp_af_network_set(bgp, AFI_L2VPN, SAFI_EVPN, &p, &prd, "192.0.2.1:3", 100, ASKED,
+				  0, BGP_INVALID_LABEL_INDEX, NULL, NULL, &gateway,
 				  &out) == BGP_CFG_OK);
 	bgp_cfg_out_fini(&out);
 	dest = bgp_safi_node_lookup(bgp->static_routes[AFI_L2VPN][SAFI_EVPN], SAFI_EVPN, &p, &prd);
@@ -286,10 +300,10 @@ static void network_evpn_case(void)
 	bgp_static_update(bgp, &p, bgp_static, AFI_L2VPN, SAFI_EVPN);
 	bgp_static_update(bgp, &p, bgp_static, AFI_L2VPN, SAFI_EVPN);
 	due("pieces of memory left by two updates more", memory_held() - held, 0);
-	check("an EVPN network with a gateway and a map");
+	check("an EVPN network with a gateway and a policy");
 }
 
-static void redistribute_case(enum object_end end, const char *name)
+static void redistribute_case(enum end end, const char *name)
 {
 	union g_addr nexthop = {};
 	struct bgp_redist *red;
@@ -297,11 +311,11 @@ static void redistribute_case(enum object_end end, const char *name)
 	long held = 0;
 	int i;
 
-	object_map(color_sets, end);
+	policy_made(color_sets, end);
 	assert(str2prefix("10.4.0.0/24", &p));
 	assert(inet_pton(AF_INET, "192.0.2.44", &nexthop.ipv4) == 1);
 	red = bgp_redist_add(bgp, AFI_IP, ZEBRA_ROUTE_STATIC, 0);
-	bgp_rmap_bind(&red->rmap, OBJECT_MAP);
+	bgp_rmap_bind(&red->rmap, ASKED);
 	for (i = 0; i < 4; i++) {
 		if (i == 1)
 			held = memory_held();
@@ -310,7 +324,7 @@ static void redistribute_case(enum object_end end, const char *name)
 	}
 	due("pieces of memory left by three routes more", memory_held() - held, 0);
 	due("the color of the route", color_of(path_of(AFI_IP, SAFI_UNICAST, &p, NULL)),
-	    end == OBJECT_ACCEPT ? COLOR : 0);
+	    end == ACCEPTS ? COLOR : 0);
 	check(name);
 	bgp_redistribute_delete(bgp, &p, ZEBRA_ROUTE_STATIC, 0);
 	bgp_rmap_bind(&red->rmap, NULL);
@@ -325,10 +339,10 @@ static void aggregate_case(void)
 	struct prefix p;
 	long held;
 
-	object_map(color_sets, OBJECT_ACCEPT);
+	policy_made(color_sets, ACCEPTS);
 	network("10.5.1.0/24", NULL);
 	assert(str2prefix("10.5.0.0/16", &p));
-	assert(bgp_af_aggregate_set(bgp, AFI_IP, SAFI_UNICAST, &p, OBJECT_MAP, 0, 0, BGP_ORIGIN_IGP,
+	assert(bgp_af_aggregate_set(bgp, AFI_IP, SAFI_UNICAST, &p, ASKED, 0, 0, BGP_ORIGIN_IGP,
 				    false, NULL, false, false, 0, &out) == BGP_CFG_OK);
 	bgp_cfg_out_fini(&out);
 	dest = bgp_node_lookup(bgp->aggregate[AFI_IP][SAFI_UNICAST], &p);
@@ -343,23 +357,22 @@ static void aggregate_case(void)
 	bgp_aggregate_route(bgp, &p, AFI_IP, SAFI_UNICAST, aggregate);
 	bgp_aggregate_route(bgp, &p, AFI_IP, SAFI_UNICAST, aggregate);
 	due("pieces of memory left by two evaluations more", memory_held() - held, 0);
-	check("an aggregate whose map sets a color");
+	check("an aggregate whose policy sets a color");
 }
 
-/* Both ways to ask the map of a default route: about each route, and once. */
-static void default_case(bool once, enum object_end end, const char *name)
+/* Both ways to ask the policy of a default route: about each route, and once. */
+static void default_case(bool once, enum end end, const char *name)
 {
 	long held;
 
-	object_map(color_sets, end);
+	policy_made(color_sets, end);
 	if (once)
 		SET_FLAG(bgp->flags, BGP_FLAG_DEFAULT_ORIGINATE_SETONLY_UNCONDITIONAL);
 	else
 		UNSET_FLAG(bgp->flags, BGP_FLAG_DEFAULT_ORIGINATE_SETONLY_UNCONDITIONAL);
-	assert(peer_default_originate_set(peer, AFI_IP, SAFI_UNICAST, OBJECT_MAP) == 0);
+	assert(peer_default_originate_set(peer, AFI_IP, SAFI_UNICAST, ASKED) == 0);
 	subgroup_default_originate(subgroup());
-	due("the default route goes out", !!subgroup()->default_originate_attr,
-	    end == OBJECT_ACCEPT);
+	due("the default route goes out", !!subgroup()->default_originate_attr, end == ACCEPTS);
 	if (subgroup()->default_originate_attr)
 		due("its metric", subgroup()->default_originate_attr->med, 77);
 	held = memory_held();
@@ -394,24 +407,24 @@ static bool shows(const char *command, const char *what)
 	return has;
 }
 
-/* The routes announced, as a map of the command would change them. */
+/* The routes announced, as a policy of the command would change them. */
 static void show_advertised_case(void)
 {
 	static const char command[] =
-		"show bgp ipv4 unicast neighbors 192.0.2.2 advertised-routes route-map " OBJECT_MAP
+		"show bgp ipv4 unicast neighbors 192.0.2.2 advertised-routes route-map " ASKED
 		" json";
 	long held;
 
-	object_map(color_sets, OBJECT_ACCEPT);
-	due("the map's metric is shown", shows(command, "77"), true);
+	policy_made(color_sets, ACCEPTS);
+	due("the policy's metric is shown", shows(command, "77"), true);
 	held = memory_held();
 	shows(command, "77");
 	shows(command, "77");
 	due("pieces of memory left by two more", memory_held() - held, 0);
-	check("a show of the advertised routes with a map that sets a color");
+	check("a show of the advertised routes with a policy that sets a color");
 }
 
-/* A route the inbound map refuses is shown as it came, in each form of the show. */
+/* A route that the import policy rejects is shown as it came, in each form of the show. */
 static void show_filtered_case(const char *form, const char *name)
 {
 	struct bgp_filter *filter = &peer->filter[AFI_IP][SAFI_UNICAST];
@@ -421,8 +434,8 @@ static void show_filtered_case(const char *form, const char *name)
 	struct prefix p;
 	char *text;
 
-	object_map(color_sets, OBJECT_LATER_DENY);
-	bgp_rmap_bind(&filter->map[RMAP_IN], OBJECT_MAP);
+	policy_made(color_sets, LATER_REJECT);
+	bgp_rmap_bind(&filter->map[RMAP_IN], ASKED);
 	SET_FLAG(peer->af_flags[AFI_IP][SAFI_UNICAST], PEER_FLAG_SOFT_RECONFIG);
 	assert(str2prefix("10.6.0.0/24", &p));
 	bgp_attr_default_set(&attr, bgp, BGP_ORIGIN_IGP);
@@ -441,8 +454,8 @@ static void show_filtered_case(const char *form, const char *name)
 	text = shown(command);
 	due("the route is shown", !!strstr(text, "10.6.0.0/24"), true);
 	due("the metric it came with is shown", !!strstr(text, "\"metric\":5,"), true);
-	due("the metric of the map is shown", !!strstr(text, "\"metric\":77,"), false);
-	due("the community of the map is shown", !!strstr(text, "65001:77"), false);
+	due("the metric of the policy is shown", !!strstr(text, "\"metric\":77,"), false);
+	due("the community of the policy is shown", !!strstr(text, "65001:77"), false);
 	XFREE(MTYPE_TMP, text);
 	check(name);
 
@@ -454,10 +467,10 @@ static void show_filtered_case(const char *form, const char *name)
 }
 
 /*
- * The map of the installed routes. The commit refuses a color there: the walk
+ * The policy of the installed routes. The commit refuses a color there: the walk
  * is asked behind that check, so that it stands without it.
  */
-static void table_map_case(enum object_end end, const char *name)
+static void table_map_case(enum end end, const char *name)
 {
 	struct bgp_dest *dest = network("10.7.0.0/24", NULL);
 	struct bgp_path_info *pi = bgp_dest_get_bgp_path_info(dest);
@@ -466,12 +479,12 @@ static void table_map_case(enum object_end end, const char *name)
 	long held;
 
 	bgp_path_info_extra_get(pi)->srte_color = 7;
-	object_map(install_sets, end);
-	bgp_rmap_bind(&bgp->table_map[AFI_IP][SAFI_UNICAST], OBJECT_MAP);
+	policy_made(install_sets, end);
+	bgp_rmap_bind(&bgp->table_map[AFI_IP][SAFI_UNICAST], ASKED);
 	memset(&told, 0, sizeof(told));
 	held = memory_held();
 	bgp_zebra_announce_actual(dest, pi, bgp);
-	due("the route is installed", told.routes, end == OBJECT_ACCEPT);
+	due("the route is installed", told.routes, end == ACCEPTS);
 	if (told.routes) {
 		due("the metric it is installed with", told.metric, 77);
 		due("the last octet of its next hop", ntohl(told.gate.s_addr) & 0xff, 99);
@@ -523,34 +536,33 @@ int main(void)
 	assert(bgp_get(&bgp, &asn, NULL, BGP_INSTANCE_TYPE_DEFAULT, NULL, ASNOTATION_PLAIN) >= 0);
 	neighbor();
 
-	receive_case(AFI_IP, SAFI_UNICAST, OBJECT_ACCEPT,
-		     "an IPv4 route received, the map sets a color and accepts");
-	receive_case(AFI_IP, SAFI_UNICAST, OBJECT_LATER_DENY,
-		     "an IPv4 route received, the map sets a color and denies");
-	receive_case(AFI_L2VPN, SAFI_EVPN, OBJECT_ACCEPT,
-		     "an EVPN route received, the map sets a color and accepts");
-	receive_case(AFI_L2VPN, SAFI_EVPN, OBJECT_LATER_DENY,
-		     "an EVPN route received, the map sets a color and denies");
+	receive_case(AFI_IP, SAFI_UNICAST, ACCEPTS,
+		     "an IPv4 route received, the policy sets a color and accepts");
+	receive_case(AFI_IP, SAFI_UNICAST, LATER_REJECT,
+		     "an IPv4 route received, the policy sets a color and rejects");
+	receive_case(AFI_L2VPN, SAFI_EVPN, ACCEPTS,
+		     "an EVPN route received, the policy sets a color and accepts");
+	receive_case(AFI_L2VPN, SAFI_EVPN, LATER_REJECT,
+		     "an EVPN route received, the policy sets a color and rejects");
 
 	network_case();
 	network_evpn_case();
-	redistribute_case(OBJECT_ACCEPT, "a route redistributed, the map sets a color and accepts");
-	redistribute_case(OBJECT_CALL_DENY,
-			  "a route redistributed, the map sets a color and denies");
+	redistribute_case(ACCEPTS, "a route redistributed, the policy sets a color and accepts");
+	redistribute_case(CALL_REJECT,
+			  "a route redistributed, the policy sets a color and rejects");
 	aggregate_case();
 
 	subgroup_announce_route(subgroup());
-	default_case(false, OBJECT_ACCEPT, "a default route by the table, the map accepts");
-	default_case(false, OBJECT_LATER_DENY, "a default route by the table, the map denies");
-	default_case(true, OBJECT_ACCEPT, "a default route without a condition, the map accepts");
-	default_case(true, OBJECT_LATER_DENY,
-		     "a default route without a condition, the map denies");
+	default_case(false, ACCEPTS, "a default route by the table, the policy accepts");
+	default_case(false, LATER_REJECT, "a default route by the table, the policy rejects");
+	default_case(true, ACCEPTS, "a default route without a condition, the policy accepts");
+	default_case(true, LATER_REJECT, "a default route without a condition, the policy rejects");
 
 	subgroup_announce_route(subgroup());
 	show_advertised_case();
 	show_filtered_case("json", "a refused route is shown as it came, in short");
-	table_map_case(OBJECT_ACCEPT, "a route installed through a map that accepts");
-	table_map_case(OBJECT_LATER_DENY, "a route installed through a map that denies");
+	table_map_case(ACCEPTS, "a route installed through a policy that accepts");
+	table_map_case(LATER_REJECT, "a route installed through a policy that rejects");
 	show_filtered_case("detail json", "a refused route is shown as it came, in detail");
 
 	printf("failures: %d\n", failed);

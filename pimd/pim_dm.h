@@ -9,6 +9,8 @@
 #ifndef PIM_DM_H
 #define PIM_DM_H
 
+#include "pim_iface.h"
+
 struct pim_instance;
 
 /* DM error codes */
@@ -18,7 +20,8 @@ enum pim_dm_err {
 };
 
 struct pim_dm {
-	char *plist_name; /* prefix list of group ranges */
+	/* The list of the group ranges, held also while nothing defines it. NULL: all groups */
+	struct policy_config *plist;
 };
 
 void pim_dm_change_iif_mode(struct interface *ifp, enum pim_iface_mode mode);
@@ -34,10 +37,11 @@ void pim_dm_recv_prune(struct interface *ifp, struct pim_neighbor *neigh, uint16
 		       pim_addr upstream, pim_sgaddr *sg, uint8_t source_flags);
 void pim_dm_prune_iff_on_timer(struct event *t);
 void pim_dm_ifchannel_deleting(struct pim_ifchannel *ch);
-void pim_dm_prefix_list_update(struct pim_instance *pim, struct prefix_list *plist);
 bool pim_is_grp_dm(struct pim_instance *pim, pim_addr group_addr);
 bool pim_is_dm_prefix_filter(struct pim_instance *pim, pim_addr group_addr);
 bool pim_iface_grp_dm(struct pim_interface *pim_ifp, pim_addr group_addr);
+/* Which groups may be dense can be other ones now. */
+void pim_dm_range_reevaluate(struct pim_instance *pim);
 int pim_dm_range_set(struct pim_instance *pim, const char *plist_name);
 void pim_dm_init(struct pim_instance *pim);
 void pim_dm_terminate(struct pim_instance *pim);

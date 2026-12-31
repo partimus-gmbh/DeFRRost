@@ -58,7 +58,6 @@
 #include "jhash.h"
 #include "memory.h"
 #include "printfrr.h"
-#include "routemap.h"
 #include "stream.h"
 #include "vrf.h"
 #include "workqueue.h"
@@ -85,6 +84,7 @@
 #include "bgpd/bgp_table.h"
 #include "bgpd/bgp_zebra.h"
 
+#include "tests/bgpd/test_bgp_policies.h"
 #include "tests/bgpd/test_bgp_evpn_attached.h"
 #include "tests/bgpd/test_bgp_evpn_rt2_receive.h"
 #include "tests/bgpd/test_bgp_model_evpn_zebra.h"
@@ -1050,24 +1050,19 @@ static void policy_set(uint8_t to)
 {
 	struct bgp_filter *filter = &from->filter[AFI_L2VPN][SAFI_EVPN];
 	static const char name[] = "IMPORT";
-	struct route_map_index *index;
 
 	if (now.policy == to)
 		return;
 	if (ROUTE_MAP_IN(filter)) {
-		route_map_delete(ROUTE_MAP_IN(filter));
+		policy_gone(name);
 		bgp_rmap_bind(&filter->map[RMAP_IN], NULL);
 	}
 	if (to != NO_POLICY) {
-		route_map_get(name);
+		policy_put(name, to == REFUSES	  ? "reject"
+				 : to == SETS_MAC ? "accept set-router-mac " POLICY_MAC
+						  : "accept");
 		/* a commit ends it */
 		bgp_rmap_bind(&filter->map[RMAP_IN], name);
-		index = route_map_index_get(ROUTE_MAP_IN(filter),
-					    to == REFUSES ? RMAP_DENY : RMAP_PERMIT, 10);
-		if (to == SETS_MAC)
-			given("a clause of the route-map",
-			      route_map_add_set(index, "extcommunity evpn rmac", POLICY_MAC) ==
-				      RMAP_COMPILE_SUCCESS);
 	}
 	now.policy = to;
 	given("the replay", bgp_soft_reconfig_in(from, AFI_L2VPN, SAFI_EVPN));
@@ -1398,8 +1393,7 @@ static void ended_set(uint8_t to)
 	SET_FLAG(from->af_flags[AFI_L2VPN][SAFI_EVPN], PEER_FLAG_SOFT_RECONFIG);
 	memset(now.stored, 0, sizeof(now.stored));
 	if (!ROUTE_MAP_IN(&from->filter[AFI_L2VPN][SAFI_EVPN])) {
-		if (route_map_lookup_by_name("IMPORT"))
-			route_map_delete(route_map_lookup_by_name("IMPORT"));
+		policy_gone("IMPORT");
 		now.policy = NO_POLICY;
 	}
 	if (now.one_tenant)

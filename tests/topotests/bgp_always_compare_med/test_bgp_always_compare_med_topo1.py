@@ -41,27 +41,22 @@ from lib.common_config import (
     step,
     check_address_types,
     check_router_status,
-    create_prefix_lists,
-    create_route_maps,
     kill_router_daemons,
     shutdown_bringup_interface,
     stop_router,
     start_router,
-    delete_route_maps,
+    create_policy,
 )
+from lib.policy_statements import entry, prefix_list, running, statement
 
 from lib.topolog import logger
 from lib.bgp import verify_bgp_convergence, verify_bgp_rib, create_router_bgp, clear_bgp
 from lib.topojson import build_config_from_json
-from lib.policy_model import FILTER, ROUTE_MAP, running
 from munet.testing.util import retry
 
 pytestmark = [
     pytest.mark.bgpd,
     pytest.mark.staticd,
-    pytest.mark.skip(
-        reason="needs a form the model refuses by decision: deleting the bound route-map RMAP_MED_R2 (test line 715)"
-    ),
 ]
 
 # Reading the data from JSON File for topology creation
@@ -140,9 +135,17 @@ def teardown_module():
 ##########################################################################################################
 
 
+def with_med(router, med):
+    "RMAP_MED_R2 or RMAP_MED_R3: the routes of pf_ls_* of the router get the MED."
+    lists = ["pf_ls_{}_{}".format(router, addr_type) for addr_type in ADDR_TYPES]
+    changes = {"metric": {"set": med}}
+    entries = [entry(name, {"prefix-list": name}, changes) for name in lists]
+    return statement("RMAP_MED_{}".format(router.upper()), *entries)
+
+
 def policy(tgen):
-    """Per router: the route-maps and lists of mgmtd's running data, and
-    the route-maps bgpd shows. Fails on a show of bgpd that is no dict."""
+    """Per router: the policies and lists of mgmtd's running data, and the
+    policies bgpd shows. Fails on a show of bgpd that is no dict."""
     result = {}
     for rname, router in tgen.routers().items():
         out = router.vtysh_cmd("show route-map json", isjson=True, daemon="bgpd")
@@ -160,8 +163,7 @@ def policy(tgen):
             for name, rmap in out["bgpd"].items()
         }
         result[rname] = {
-            "route-maps": running(router, ROUTE_MAP),
-            "lists": running(router, FILTER),
+            "running": running(router),
             "bgpd": bgpd,
         }
     return result
@@ -222,67 +224,38 @@ def initial_configuration(tgen, tc_name):
         # Create prefix list
         input_dict_23 = {
             "r2": {
-                "prefix_lists": {
-                    addr_type: {
-                        "pf_ls_r2_{}".format(addr_type): [
-                            {"network": NETWORK1_1[addr_type], "action": "permit"}
-                        ]
-                    }
-                }
-            },
-            "r3": {
-                "prefix_lists": {
-                    addr_type: {
-                        "pf_ls_r3_{}".format(addr_type): [
-                            {"network": NETWORK1_1[addr_type], "action": "permit"}
-                        ]
-                    }
-                }
-            },
-        }
-        result = create_prefix_lists(tgen, input_dict_23)
-        assert result is True, "Testcase {} : Failed \n Error: {}".format(
-            tc_name, result
-        )
-
-        # Create route map
-        input_dict_23 = {
-            "r2": {
-                "route_maps": {
-                    "RMAP_MED_R2": [
-                        {
-                            "action": "permit",
-                            "match": {
-                                addr_type: {
-                                    "prefix_lists": "pf_ls_r2_{}".format(addr_type)
-                                }
-                            },
-                            "set": {"metric": 300},
-                        }
+                "policy": {
+                    "prefix-list": [
+                        prefix_list(
+                            "pf_ls_r2_{}".format(addr_type), NETWORK1_1[addr_type]
+                        )
                     ]
                 }
             },
             "r3": {
-                "route_maps": {
-                    "RMAP_MED_R3": [
-                        {
-                            "action": "permit",
-                            "match": {
-                                addr_type: {
-                                    "prefix_lists": "pf_ls_r3_{}".format(addr_type)
-                                }
-                            },
-                            "set": {"metric": 200},
-                        }
+                "policy": {
+                    "prefix-list": [
+                        prefix_list(
+                            "pf_ls_r3_{}".format(addr_type), NETWORK1_1[addr_type]
+                        )
                     ]
                 }
             },
         }
-        result = create_route_maps(tgen, input_dict_23)
+        result = create_policy(tgen, input_dict_23)
         assert result is True, "Testcase {} : Failed \n Error: {}".format(
             tc_name, result
         )
 
+    # Create policy
+    input_dict_23 = {
+        "r2": {"policy": {"policy-statement": [with_med("r2", 300)]}},
+        "r3": {"policy": {"policy-statement": [with_med("r3", 200)]}},
+    }
+    result = create_policy(tgen, input_dict_23)
+    assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
+
+    for addr_type in ADDR_TYPES:
         input_dict_r2_r3 = {
             "r2": {
                 "bgp": {
@@ -292,14 +265,7 @@ def initial_configuration(tgen, tc_name):
                                 "neighbor": {
                                     "r1": {
                                         "dest_link": {
-                                            "r2": {
-                                                "route_maps": [
-                                                    {
-                                                        "name": "RMAP_MED_R2",
-                                                        "direction": "out",
-                                                    }
-                                                ]
-                                            }
+                                            "r2": {"export-policy": ["RMAP_MED_R2"]}
                                         }
                                     }
                                 }
@@ -316,14 +282,7 @@ def initial_configuration(tgen, tc_name):
                                 "neighbor": {
                                     "r1": {
                                         "dest_link": {
-                                            "r3": {
-                                                "route_maps": [
-                                                    {
-                                                        "name": "RMAP_MED_R3",
-                                                        "direction": "out",
-                                                    }
-                                                ]
-                                            }
+                                            "r3": {"export-policy": ["RMAP_MED_R3"]}
                                         }
                                     }
                                 }
@@ -718,32 +677,9 @@ def test_verify_bgp_always_compare_med_functionality_bw_eBGP_peers_by_changing_M
         )
 
     step("Change the MED value 150 in R2 router.")
-    input_dict = {"r2": {"route_maps": ["RMAP_MED_R2"]}}
-    result = delete_route_maps(tgen, input_dict)
+    input_dict_2 = {"r2": {"policy": {"policy-statement": [with_med("r2", 150)]}}}
+    result = create_policy(tgen, input_dict_2)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
-
-    for addr_type in ADDR_TYPES:
-        input_dict_2 = {
-            "r2": {
-                "route_maps": {
-                    "RMAP_MED_R2": [
-                        {
-                            "action": "permit",
-                            "match": {
-                                addr_type: {
-                                    "prefix_lists": "pf_ls_r2_{}".format(addr_type)
-                                }
-                            },
-                            "set": {"metric": 150},
-                        }
-                    ]
-                }
-            }
-        }
-        result = create_route_maps(tgen, input_dict_2)
-        assert result is True, "Testcase {} : Failed \n Error: {}".format(
-            tc_name, result
-        )
 
     step("Verify that after changing MED, its chooses lowest MED value path")
     for addr_type in ADDR_TYPES:
@@ -763,32 +699,9 @@ def test_verify_bgp_always_compare_med_functionality_bw_eBGP_peers_by_changing_M
         )
 
     step("Change the MED value 100 in R3 router.")
-    input_dict = {"r3": {"route_maps": ["RMAP_MED_R3"]}}
-    result = delete_route_maps(tgen, input_dict)
+    input_dict_3 = {"r3": {"policy": {"policy-statement": [with_med("r3", 100)]}}}
+    result = create_policy(tgen, input_dict_3)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
-
-    for addr_type in ADDR_TYPES:
-        input_dict_3 = {
-            "r3": {
-                "route_maps": {
-                    "RMAP_MED_R3": [
-                        {
-                            "action": "permit",
-                            "match": {
-                                addr_type: {
-                                    "prefix_lists": "pf_ls_r3_{}".format(addr_type)
-                                }
-                            },
-                            "set": {"metric": 100},
-                        }
-                    ]
-                }
-            }
-        }
-        result = create_route_maps(tgen, input_dict_3)
-        assert result is True, "Testcase {} : Failed \n Error: {}".format(
-            tc_name, result
-        )
 
     step("Verify that after changing MED, its chooses lowest MED value path")
     for addr_type in ADDR_TYPES:
@@ -1159,7 +1072,7 @@ def test_verify_bgp_always_compare_med_functionality_by_shut_noshut_interfaces_b
 
 def test_reset_brings_back_the_start_policy(request):
     """
-    The route-maps and prefix-lists the helpers create or change are those
+    The policies and prefix-lists the helpers create or change are those
     of the start again after reset_config_on_routers(), in mgmtd's running
     data and in bgpd.
     """
@@ -1173,14 +1086,18 @@ def test_reset_brings_back_the_start_policy(request):
     reset_config_on_routers(tgen)
     assert wait_policy(tgen, START_POLICY) is None
 
-    step("Create prefix-lists and route-maps on R2 and R3, bound to neighbors")
+    step("Create prefix-lists and policies on R2 and R3, bound to neighbors")
     initial_configuration(tgen, tc_name)
 
-    step("Give the start's route-map of R1 a second entry")
+    step("Give the start's policy of R1 a second entry")
     input_dict = {
-        "r1": {"route_maps": {"rmap_global": [{"action": "deny", "seq_id": "20"}]}}
+        "r1": {
+            "policy": {
+                "policy-statement": [statement("rmap_global", entry(20, {}, "reject"))]
+            }
+        }
     }
-    result = create_route_maps(tgen, input_dict)
+    result = create_policy(tgen, input_dict)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
     changed = policy(tgen)

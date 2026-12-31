@@ -339,7 +339,7 @@ static enum bgp_model_af af_of(const char *name)
 /* prefer-global-next-hop: IPv6 unicast and multicast */
 #define FAM_PREFER_GLOBAL (FAM_V6U | FAM_V6M)
 /*
- * rib-route-map: classic table-map, of IPv4 unicast and multicast and IPv6
+ * rib-policy: classic table-map, of IPv4 unicast and multicast and IPv6
  * unicast
  */
 #define FAM_RIB_MAP (FAM_V4U | FAM_V4M | FAM_V6U)
@@ -362,14 +362,14 @@ const struct bgp_model_af_row bgp_model_af_built[] = {
 	ROW_IN("network", FAM_UNI, IN_RUNS),
 	ROW_IN("network/label-index", FAM_UNI, IN_RUNS),
 	ROW_IN("network/backdoor", FAM_BACKDOOR, IN_RUNS),
-	ROW_IN("network/route-map", FAM_UNI, IN_RUNS),
+	ROW_IN("network/policy", FAM_UNI, IN_RUNS),
 	ROW_IN("aggregate", FAM_AGGR, IN_RUNS),
 	ROW_IN("aggregate/as-set", FAM_AGGR, IN_RUNS),
 	ROW_IN("aggregate/summary-only", FAM_AGGR, IN_RUNS),
 	ROW_IN("aggregate/origin", FAM_AGGR, IN_RUNS),
 	ROW_IN("aggregate/matching-med-only", FAM_AGGR, IN_RUNS),
-	ROW_IN("aggregate/route-map", FAM_AGGR, IN_RUNS),
-	ROW_IN("aggregate/suppress-route-map", FAM_AGGR, IN_RUNS),
+	ROW_IN("aggregate/policy", FAM_AGGR, IN_RUNS),
+	ROW_IN("aggregate/suppress-policy", FAM_AGGR, IN_RUNS),
 	ROW_IN("aggregate/unreachable-prefix-announcement/enabled", FAM_AGGR, IN_RUNS),
 	ROW_IN("aggregate/unreachable-prefix-announcement/drop", FAM_AGGR, IN_RUNS),
 	ROW_IN("aggregate/unreachable-prefix-announcement/maximum-routes", FAM_AGGR, IN_RUNS),
@@ -381,10 +381,10 @@ const struct bgp_model_af_row bgp_model_af_built[] = {
 	ROW_IN("redistribute-table/metric", FAM_REDIST_V4, IN_REDIST),
 	ROW_IN("redistribute-table-direct", FAM_REDIST, IN_REDIST),
 	ROW_IN("redistribute-table-direct/metric", FAM_REDIST, IN_REDIST),
-	ROW_IN("redistribute/route-map", FAM_REDIST, IN_REDIST),
-	ROW_IN("redistribute-ospf-instance/route-map", FAM_REDIST_V4, IN_REDIST),
-	ROW_IN("redistribute-table/route-map", FAM_REDIST_V4, IN_REDIST),
-	ROW_IN("redistribute-table-direct/route-map", FAM_REDIST, IN_REDIST),
+	ROW_IN("redistribute/policy", FAM_REDIST, IN_REDIST),
+	ROW_IN("redistribute-ospf-instance/policy", FAM_REDIST_V4, IN_REDIST),
+	ROW_IN("redistribute-table/policy", FAM_REDIST_V4, IN_REDIST),
+	ROW_IN("redistribute-table-direct/policy", FAM_REDIST, IN_REDIST),
 	ROW_IN("distance-by-source", FAM_DBS, IN_RUNS),
 	ROW_IN("distance-by-source/distance", FAM_DBS, IN_RUNS),
 	/*
@@ -406,9 +406,9 @@ const struct bgp_model_af_row bgp_model_af_built[] = {
 	ROW_IN("network/rd-as4/esi", FAM_EVPN, BGP_MODEL_AF_IN_BASE),
 	ROW_IN("network/rd-as4/gateway-ip", FAM_EVPN, BGP_MODEL_AF_IN_BASE),
 	ROW_IN("network/rd-as4/router-mac", FAM_EVPN, BGP_MODEL_AF_IN_BASE),
-	ROW_IN("network/rd-as2/route-map", FAM_VPN, BGP_MODEL_AF_IN_BASE),
-	ROW_IN("network/rd-ipv4/route-map", FAM_VPN, BGP_MODEL_AF_IN_BASE),
-	ROW_IN("network/rd-as4/route-map", FAM_VPN, BGP_MODEL_AF_IN_BASE),
+	ROW_IN("network/rd-as2/policy", FAM_VPN, BGP_MODEL_AF_IN_BASE),
+	ROW_IN("network/rd-ipv4/policy", FAM_VPN, BGP_MODEL_AF_IN_BASE),
+	ROW_IN("network/rd-as4/policy", FAM_VPN, BGP_MODEL_AF_IN_BASE),
 	/* the scalars, of every kind of instance */
 	ROW_IN("maximum-paths/ebgp", FAM_MPATH, IN_RUNS),
 	ROW_IN("maximum-paths/ibgp", FAM_MPATH, IN_RUNS),
@@ -425,7 +425,7 @@ const struct bgp_model_af_row bgp_model_af_built[] = {
 	ROW_IN("unreachable-prefix-announcement/maximum-routes", FAM_UPA, IN_RUNS),
 	ROW_IN("unreachable-prefix-announcement/drop", FAM_UPA, IN_RUNS),
 	ROW_IN("prefer-global-next-hop", FAM_PREFER_GLOBAL, IN_RUNS),
-	ROW_IN("rib-route-map", FAM_RIB_MAP, IN_RUNS),
+	ROW_IN("rib-policy", FAM_RIB_MAP, IN_RUNS),
 	/*
 	 * the VPN leaking of the default instance and the BGP of a tenant
 	 * (bgpd/bgp_model_vpn.c), with its rules (vpn_leaking_validate() in
@@ -454,8 +454,8 @@ const struct bgp_model_af_row bgp_model_af_built[] = {
 	ROW_IN("vpn-leaking/export-next-hop", FAM_VPN_LEAK, IN_NOT_VIEW),
 	ROW_IN("vpn-leaking/export-label", FAM_VPN_LEAK, IN_NOT_VIEW),
 	ROW_IN("vpn-leaking/export-label-allocation", FAM_VPN_LEAK, IN_NOT_VIEW),
-	ROW_IN("vpn-leaking/export-route-map", FAM_VPN_LEAK, IN_NOT_VIEW),
-	ROW_IN("vpn-leaking/import-route-map", FAM_VPN_LEAK, IN_NOT_VIEW),
+	ROW_IN("vpn-leaking/export-policy", FAM_VPN_LEAK, IN_NOT_VIEW),
+	ROW_IN("vpn-leaking/import-policy", FAM_VPN_LEAK, IN_NOT_VIEW),
 	/*
 	 * the import between instances (bgpd/bgp_model_vpn.c), with its rules
 	 * (vpn_import_validate() in bgpd/bgp_model_rules.c)
@@ -489,22 +489,22 @@ const struct bgp_model_af_row bgp_model_af_not_built[] = {
 	/* af-srv6-sid-export, of vrf default (bgp_model_af_not_of_family) */
 	ROW_IN("srv6-sid-export/sid", FAM_V4U | FAM_V6U, BGP_MODEL_AF_IN_BASE),
 	ROW_IN("srv6-sid-export/behavior-dt46", FAM_V4U | FAM_V6U, BGP_MODEL_AF_IN_BASE),
-	ROW_IN("srv6-sid-export/route-map", FAM_V4U | FAM_V6U, BGP_MODEL_AF_IN_BASE),
+	ROW_IN("srv6-sid-export/policy", FAM_V4U | FAM_V6U, BGP_MODEL_AF_IN_BASE),
 	ROWS_END,
 };
 
 /* What bgpd has not in a family, or not in a kind of instance. */
 const struct bgp_model_af_row bgp_model_af_not_of_family[] = {
 	/* classic has no table-map there */
-	ROW("rib-route-map", (FAM_UNI | FAM_VPN) & ~FAM_RIB_MAP),
+	ROW("rib-policy", (FAM_UNI | FAM_VPN) & ~FAM_RIB_MAP),
 	/* IPv4 only; labeled unicast reads the one of unicast (FAM_BACKDOOR) */
 	ROW("network/backdoor", FAM_V6U | FAM_V6M | FAM_V4LU | FAM_V6LU),
 	/* classic has no aggregate in IPv6 multicast */
 	ROW("aggregate", FAM_V6M),
 	ROW("aggregate/as-set", FAM_V6M),
 	ROW("aggregate/summary-only", FAM_V6M),
-	ROW("aggregate/suppress-route-map", FAM_V6M),
-	ROW("aggregate/route-map", FAM_V6M),
+	ROW("aggregate/suppress-policy", FAM_V6M),
+	ROW("aggregate/policy", FAM_V6M),
 	ROW("aggregate/origin", FAM_V6M),
 	ROW("aggregate/matching-med-only", FAM_V6M),
 	ROW("aggregate/unreachable-prefix-announcement/enabled", FAM_V6M),
@@ -535,22 +535,22 @@ const struct bgp_model_af_row bgp_model_af_not_of_family[] = {
 	 */
 	ROW_IN("redistribute", FAM_REDIST, BGP_MODEL_AF_IN_VIEW),
 	ROW_IN("redistribute/metric", FAM_REDIST, BGP_MODEL_AF_IN_VIEW),
-	ROW_IN("redistribute/route-map", FAM_REDIST, BGP_MODEL_AF_IN_VIEW),
+	ROW_IN("redistribute/policy", FAM_REDIST, BGP_MODEL_AF_IN_VIEW),
 	ROW_IN("redistribute-ospf-instance", FAM_REDIST_V4, BGP_MODEL_AF_IN_VIEW),
 	ROW_IN("redistribute-ospf-instance/metric", FAM_REDIST_V4, BGP_MODEL_AF_IN_VIEW),
-	ROW_IN("redistribute-ospf-instance/route-map", FAM_REDIST_V4, BGP_MODEL_AF_IN_VIEW),
+	ROW_IN("redistribute-ospf-instance/policy", FAM_REDIST_V4, BGP_MODEL_AF_IN_VIEW),
 	ROW("redistribute-ospf-instance", FAM_V6U),
 	ROW("redistribute-ospf-instance/metric", FAM_V6U),
-	ROW("redistribute-ospf-instance/route-map", FAM_V6U),
+	ROW("redistribute-ospf-instance/policy", FAM_V6U),
 	ROW_IN("redistribute-table", FAM_REDIST_V4, BGP_MODEL_AF_IN_VIEW),
 	ROW_IN("redistribute-table/metric", FAM_REDIST_V4, BGP_MODEL_AF_IN_VIEW),
-	ROW_IN("redistribute-table/route-map", FAM_REDIST_V4, BGP_MODEL_AF_IN_VIEW),
+	ROW_IN("redistribute-table/policy", FAM_REDIST_V4, BGP_MODEL_AF_IN_VIEW),
 	ROW("redistribute-table", FAM_V6U),
 	ROW("redistribute-table/metric", FAM_V6U),
-	ROW("redistribute-table/route-map", FAM_V6U),
+	ROW("redistribute-table/policy", FAM_V6U),
 	ROW_IN("redistribute-table-direct", FAM_REDIST, BGP_MODEL_AF_IN_VIEW),
 	ROW_IN("redistribute-table-direct/metric", FAM_REDIST, BGP_MODEL_AF_IN_VIEW),
-	ROW_IN("redistribute-table-direct/route-map", FAM_REDIST, BGP_MODEL_AF_IN_VIEW),
+	ROW_IN("redistribute-table-direct/policy", FAM_REDIST, BGP_MODEL_AF_IN_VIEW),
 	/*
 	 * a view leaks nothing (classic refuses
 	 * `import|export vpn` there, and a view installs no routes)
@@ -575,8 +575,8 @@ const struct bgp_model_af_row bgp_model_af_not_of_family[] = {
 	ROW_IN("vpn-leaking/import-route-target/as2", FAM_VPN_LEAK, BGP_MODEL_AF_IN_VIEW),
 	ROW_IN("vpn-leaking/import-route-target/ipv4", FAM_VPN_LEAK, BGP_MODEL_AF_IN_VIEW),
 	ROW_IN("vpn-leaking/import-route-target/as4", FAM_VPN_LEAK, BGP_MODEL_AF_IN_VIEW),
-	ROW_IN("vpn-leaking/export-route-map", FAM_VPN_LEAK, BGP_MODEL_AF_IN_VIEW),
-	ROW_IN("vpn-leaking/import-route-map", FAM_VPN_LEAK, BGP_MODEL_AF_IN_VIEW),
+	ROW_IN("vpn-leaking/export-policy", FAM_VPN_LEAK, BGP_MODEL_AF_IN_VIEW),
+	ROW_IN("vpn-leaking/import-policy", FAM_VPN_LEAK, BGP_MODEL_AF_IN_VIEW),
 	ROW_IN("vpn-leaking/export-next-hop", FAM_VPN_LEAK, BGP_MODEL_AF_IN_VIEW),
 	ROW_IN("vpn-leaking/export-label", FAM_VPN_LEAK, BGP_MODEL_AF_IN_VIEW),
 	ROW_IN("vpn-leaking/export-label-allocation", FAM_VPN_LEAK, BGP_MODEL_AF_IN_VIEW),
@@ -597,7 +597,7 @@ const struct bgp_model_af_row bgp_model_af_not_of_family[] = {
 	 */
 	ROW_IN("srv6-sid-export/sid", FAM_V4U | FAM_V6U, BGP_MODEL_AF_IN_TENANT),
 	ROW_IN("srv6-sid-export/behavior-dt46", FAM_V4U | FAM_V6U, BGP_MODEL_AF_IN_TENANT),
-	ROW_IN("srv6-sid-export/route-map", FAM_V4U | FAM_V6U, BGP_MODEL_AF_IN_TENANT),
+	ROW_IN("srv6-sid-export/policy", FAM_V4U | FAM_V6U, BGP_MODEL_AF_IN_TENANT),
 	ROWS_END,
 };
 

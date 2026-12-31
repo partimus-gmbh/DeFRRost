@@ -41,6 +41,7 @@
 #include "lib_errors.h"
 
 #include "vtysh/vtysh.h"
+#include "vtysh/vtysh_input.h"
 #include "vtysh/vtysh_user.h"
 #include "vtysh/vtysh_mdcli.h"
 
@@ -247,6 +248,8 @@ static FRR_NORETURN void usage(int status)
 		       "    --exec-timeout       Set an idle timeout for this vtysh session\n"
 		       "    --deliver-not-mgmtd  Send nothing to mgmtd, every other line to its daemons\n"
 		       "    --load-mgmtd-replace Load mgmtd's share of the -f file alone, as a replace\n"
+		       "    --check-format       Exit 0 when the specific file is of a format that is read, 1 when it\n"
+		       "                         has to be converted and 2 when it can not be read. Loads nothing\n"
 		       "-h, --help               Display this help and exit\n\n"
 		       "Note that multiple commands may be executed from the command\n"
 		       "line by passing multiple -c args, or by embedding linefeed\n"
@@ -264,6 +267,7 @@ static FRR_NORETURN void usage(int status)
 #define OPTION_TIMEOUT 1003
 #define OPTION_NOT_MGMTD    1004
 #define OPTION_LOAD_REPLACE 1005
+#define OPTION_CHECK_FORMAT 1006
 struct option longopts[] = { { "boot", no_argument, NULL, 'b' },
 			     /* For compatibility with older zebra/quagga versions */
 			     { "eval", required_argument, NULL, 'e' },
@@ -286,6 +290,7 @@ struct option longopts[] = { { "boot", no_argument, NULL, 'b' },
 			     { "exec-timeout", required_argument, NULL, OPTION_TIMEOUT },
 			     { "deliver-not-mgmtd", no_argument, NULL, OPTION_NOT_MGMTD },
 			     { "load-mgmtd-replace", no_argument, NULL, OPTION_LOAD_REPLACE },
+			     { "check-format", required_argument, NULL, OPTION_CHECK_FORMAT },
 			     { 0 } };
 
 bool vtysh_loop_exited;
@@ -477,6 +482,8 @@ int main(int argc, char **argv, char **env)
 	bool no_fork = false;
 	bool not_mgmtd = false;
 	bool load_replace = false;
+	bool check_format = false;
+	enum vtysh_input_answer answer, checked = VTYSH_INPUT_TAKEN;
 	const char *daemon_name = NULL;
 	const char *inputfile = NULL;
 	struct cmd_rec {
@@ -604,6 +611,11 @@ int main(int argc, char **argv, char **env)
 		case OPTION_LOAD_REPLACE:
 			load_replace = true;
 			break;
+		case OPTION_CHECK_FORMAT:
+			check_format = true;
+			answer = vtysh_input_check(optarg);
+			checked = MAX(checked, answer);
+			break;
 		case OPTION_TIMEOUT:
 			exec_timeout = atoi(optarg);
 			if (exec_timeout < 0 || exec_timeout > VTYSH_EXEC_TIMEOUT_MAX) {
@@ -616,6 +628,10 @@ int main(int argc, char **argv, char **env)
 			break;
 		}
 	}
+
+	/* the worst answer of all files that were asked about */
+	if (check_format)
+		return checked;
 
 	/* No need for forks if we're talking to 1 daemon */
 	if (daemon_name)

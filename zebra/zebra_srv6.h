@@ -14,7 +14,6 @@
 #include "qobj.h"
 #include "prefix.h"
 #include <pthread.h>
-#include <plist.h>
 
 /* Default config for SRv6 SID `usid-f3216` format */
 #define SRV6_SID_FORMAT_USID_F3216_NAME		"usid-f3216"

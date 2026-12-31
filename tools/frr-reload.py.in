@@ -14,6 +14,7 @@ This program
 
 from __future__ import print_function, unicode_literals
 import argparse
+import atexit
 import datetime
 import json
 import logging
@@ -776,6 +777,18 @@ class Vtysh(object):
         if err:
             sys.stderr.write(err)
             sys.stderr.flush()
+
+    def check_format(self, filename):
+        """Why nobody reads filename, which has to be converted first or can
+        not be read. None when nothing speaks against it."""
+        child = self._call(["--check-format", filename], stderr=subprocess.PIPE)
+        said = child.communicate()[1].decode("UTF-8", errors="replace").strip()
+        if not child.returncode:
+            return None
+        return said or "vtysh --check-format of %s exited with status %d" % (
+            filename,
+            child.returncode,
+        )
 
     def mark_file(self, filename, stdin=None):
         child = self._call(
@@ -2997,11 +3010,21 @@ def apply_text(vtysh, deliver, args, newconf, delta):
     return failed
 
 
-def run_reload_of_file(vtysh, args):
-    """Reload args.filename through the stages of a reload (run_reload())
-    and give the exit code. The file is read once, into a copy that every
-    stage reads: a change of the file during the run changes nothing."""
-    state = {"copy": None, "newconf": None}
+def copy_of_file(filename, rundir):
+    """The path of a copy of filename in rundir (None: the directory for
+    temporary files). The file is read once, here: a change of it during the
+    run changes nothing."""
+    fd, copy = tempfile.mkstemp(prefix="reload-file-", suffix=".conf", dir=rundir)
+    atexit.register(os.unlink, copy)
+    with os.fdopen(fd, "wb") as out, open(filename, "rb") as src:
+        out.write(src.read())
+    return copy
+
+
+def run_reload_of_file(vtysh, args, copy):
+    """Reload args.filename, which every stage reads from copy, through the
+    stages of a reload (run_reload()) and give the exit code."""
+    state = {"newconf": None}
 
     def status():
         try:
@@ -3022,13 +3045,8 @@ def run_reload_of_file(vtysh, args):
         try:
             if not vtysh.is_config_available():
                 return RESULT_FAILED, ["the configuration is locked"], None
-            fd, state["copy"] = tempfile.mkstemp(
-                prefix="reload-file-", suffix=".conf", dir=args.rundir
-            )
-            with os.fdopen(fd, "wb") as out, open(args.filename, "rb") as src:
-                out.write(src.read())
             newconf = Config(vtysh)
-            load_config("new configuration", newconf.load_from_file, state["copy"])
+            load_config("new configuration", newconf.load_from_file, copy)
             running = load_running(vtysh, args)
             delta = compare_context_objects(newconf, running)
         except (VtyshException, OSError) as e:
@@ -3037,7 +3055,7 @@ def run_reload_of_file(vtysh, args):
         return RESULT_OK, [], ReadState(delta=delta, backends=sync.present)
 
     def replace():
-        code, output = vtysh.run_file([VTYSH_LOAD_MGMTD_REPLACE], state["copy"])
+        code, output = vtysh.run_file([VTYSH_LOAD_MGMTD_REPLACE], copy)
         log.info("vtysh %s exited with %s:\n%s", VTYSH_LOAD_MGMTD_REPLACE, code, output)
         return code, output
 
@@ -3080,11 +3098,7 @@ def run_reload_of_file(vtysh, args):
         write=write,
         say=say,
     )
-    try:
-        return run_reload(effects)
-    finally:
-        if state["copy"]:
-            os.unlink(state["copy"])
+    return run_reload(effects)
 
 
 if __name__ == "__main__":
@@ -3250,16 +3264,28 @@ if __name__ == "__main__":
 
     log.info(f'Called via "{args}"')
 
+    # vtysh is asked about the text that is loaded. What it says names the file
+    # that the operator wrote, the copy is no file to convert.
+    try:
+        copy = copy_of_file(args.filename, args.rundir if args.reload else None)
+    except OSError as e:
+        say("Filename %s is not loaded: %s" % (args.filename, e))
+        sys.exit(1)
+    refused = vtysh.check_format(copy)
+    if refused:
+        say(refused.replace(copy, args.filename))
+        sys.exit(1)
+
     if args.reload:
-        sys.exit(run_reload_of_file(vtysh, args))
+        sys.exit(run_reload_of_file(vtysh, args, copy))
 
     # The preview compares the file with running: both must load
     try:
         newconf = Config(vtysh)
-        load_config("new configuration", newconf.load_from_file, args.filename)
+        load_config("new configuration", newconf.load_from_file, copy)
         running = load_running(vtysh, args)
     except VtyshException as e:
-        log.error("%s", e)
+        log.error("%s", str(e).replace(copy, args.filename))
         sys.exit(1)
     reload_ok = True
 

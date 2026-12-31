@@ -110,9 +110,7 @@ extern struct list *bgp_debug_aggregate_prefixes;
 
 struct bgp_debug_filter {
 	char *host;
-	/* the prefix-lists of the name in both families */
-	struct bgp_plist plist_v4;
-	struct bgp_plist plist_v6;
+	struct bgp_plist plist;
 	struct prefix *p;
 };
 

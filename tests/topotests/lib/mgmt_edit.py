@@ -32,7 +32,7 @@ the root "/" changes the modules of every engine in one commit: a
 route-map, its lists and the BGP binding that names the map, say, which
 no front end of vtysh puts into one commit. native_edit_result() is the
 one exception to the rule above: it is for a library helper that returns
-a refusal to its caller as the classic helpers do (lib/policy_model.py),
+a refusal to its caller as the JSON helpers do (lib/policy_statements.py),
 never for a test.
 
 backend_init_held() holds up the configuration mgmtd sends a backend
@@ -699,10 +699,10 @@ def wait_lists_only_backend(node, daemon):
     and for no route-map: it loads no route-map module."""
     subscribers = config_subscribers(node)
     lists = subscribers.get("/frr-filter:lib", set())
-    maps = subscribers.get("/frr-route-map:lib", set())
-    if daemon in lists and daemon not in maps:
+    policies = subscribers.get("/frr-policy:policy", set())
+    if daemon in lists and daemon not in policies:
         return None
-    return "%s: lists to %s, route-maps to %s" % (node.name, lists, maps)
+    return "%s: lists to %s, policies to %s" % (node.name, lists, policies)
 
 
 def mgmtd_asan_reports(node):

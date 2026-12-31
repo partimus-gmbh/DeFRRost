@@ -4,15 +4,15 @@
 # Copyright (c) 2026 Robin Christ for partimus GmbH
 #
 """
-Route-maps, access-lists and prefix-lists are model-driven: they live in
+Policies and prefix lists are model-driven: they live in
 the YANG section of the configuration file, the MD-CLI and mgmtd's native
 front end edit them, and no text command writes or prints them.
 
 r1 and r2 hold in their frr.conf the interfaces, the OSPF instance with
 the text binding "redistribute connected route-map RM" and the section.
-The section holds the prefix-list PL,
-the route-map RM (match PL, set metric 77) and the route-map BM with a BGP
-clause. r3 is an OSPF neighbor of both and observes their AS-external
+The section holds the prefix list PL,
+the policy RM (what PL has, with metric 77) and the policy BM with a change
+of BGP. r3 is an OSPF neighbor of both and observes their AS-external
 LSAs.
 
     r1 --- s1 --- r3 --- s2 --- r2
@@ -24,9 +24,18 @@ import re
 
 import pytest
 from lib import topotest
-from lib import policy_model
 from lib.mgmt_edit import config_loads_ok, config_refused, native_edit_ok
-from lib.policy_model import FILTER, ROUTE_MAP, running
+from lib.policy_statements import (
+    POLICY,
+    ROOT,
+    at_prefix_list,
+    found,
+    names,
+    policy,
+    prefix,
+    prefix_list,
+    running,
+)
 from lib.topogen import Topogen
 from munet.testing.util import retry
 
@@ -89,22 +98,10 @@ def wait_externals(r3, router, expected):
     assert got == expected, "r3 has from %s %s, not %s" % (router.name, got, expected)
 
 
-@retry(retry_timeout=30, retry_sleep=1)
-def wait_ospfd_sets(router, name, expected):
-    "ospfd's own route-map name has expected as the set clauses of each entry."
-    out = router.vtysh_cmd("show route-map %s json" % name, isjson=True, daemon="ospfd")
-    rules = out.get("ospfd", out).get(name, {}).get("rules")
-    assert rules, "ospfd has no route-map %s: %s" % (name, out)
-    got = [rule["setClauses"] for rule in rules]
-    assert all(sets == expected for sets in got), "ospfd sets %s in %s" % (got, name)
-
-
 def policy_in_running(node):
-    "The names of the route-maps and of the prefix-lists in running."
-    return (
-        policy_model.names(running(node, ROUTE_MAP), "route-map"),
-        policy_model.names(running(node, FILTER), "prefix-list"),
-    )
+    "The names of the policies and of the prefix lists in running."
+    tree = running(node)
+    return names(tree, "policy-statement"), names(tree, "prefix-list")
 
 
 def running_config(node):
@@ -145,7 +142,7 @@ def holds_policy(tgen):
 
 def test_started(tgen):
     """After the start r3 sees what RM permits, with RM's metric, and
-    mgmtd's running holds both modules."""
+    mgmtd's running holds the policies and the list."""
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     for name in ("r1", "r2"):
@@ -156,8 +153,8 @@ def test_started(tgen):
 
 
 def test_no_policy_text(tgen):
-    """show running-config prints no route-map and no list as text, its
-    section holds frr-route-map:lib and frr-filter:lib."""
+    """show running-config prints no policy and no list as text, its
+    section holds them."""
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     for name in ("r1", "r2"):
@@ -166,7 +163,7 @@ def test_no_policy_text(tgen):
         assert not lines, "%s prints policy as text: %s" % (name, lines)
         assert " redistribute connected route-map RM" in text.splitlines(), text
         assert section is not None, "%s: no section\n%s" % (name, text)
-        assert ROUTE_MAP in section and FILTER in section, "%s: %s" % (name, section)
+        assert POLICY in section, "%s: %s" % (name, section)
 
 
 def test_text_command_refused(tgen):
@@ -183,30 +180,19 @@ def test_text_command_refused(tgen):
         assert policy_in_running(node) == (["BM", "RM"], ["PL"])
 
 
-def pl_entry(prefix, sequence=10):
-    return policy_model.filters(
-        prefix_lists=[
-            policy_model.prefix_list(
-                "ipv4", "PL", policy_model.prefix(sequence, "permit", prefix + "/24")
-            )
-        ]
-    )
-
-
-PL_ENTRY_10 = policy_model.at_prefix_list("ipv4", "PL", 10)
-
-
 def test_native_edit(tgen):
-    """A native edit of PL changes what r3 sees, an entry added and taken
+    """A native edit of PL changes what r3 sees, a prefix added and taken
     away again."""
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     for name in ("r1", "r2"):
         node = tgen.gears[name]
-        native_edit_ok(node, "merge", "/" + FILTER, pl_entry(second(node)))
+        added = prefix_list("PL", second(node) + "/24")
+        native_edit_ok(node, "merge", ROOT, policy(added))
     converged(tgen, extra={name: [second(tgen.gears[name])] for name in ("r1", "r2")})
     for name in ("r1", "r2"):
-        native_edit_ok(tgen.gears[name], "delete", PL_ENTRY_10)
+        node = tgen.gears[name]
+        native_edit_ok(node, "delete", at_prefix_list("PL", second(node) + "/24"))
     converged(tgen)
 
 
@@ -223,7 +209,7 @@ def test_write_memory_and_restart(tgen):
         _, divider, section = saved.partition("\n%s\n" % DIVIDER)
         assert divider, "%s: no section in %s\n%s" % (name, SAVED[name], saved)
         section = json.loads(section)
-        assert ROUTE_MAP in section and FILTER in section, section
+        assert POLICY in section, section
     for name in ("r1", "r2"):
         restart(tgen.gears[name])
     for name in ("r1", "r2"):
@@ -257,21 +243,13 @@ def test_reload(tgen):
     r2 = tgen.gears["r2"]
     conf = "/etc/frr/frr.conf"
     _, section = running_config(r2)
-    (added,) = policy_model.entries(pl_entry(second(r2)), "prefix-list", "PL")
-    policy_model.entries(section, "prefix-list", "PL").append(added)
-    metric = policy_model.value_of(policy_model.action("set-metric", 88))
-    changed = 0
-    for name in policy_model.names(section, "route-map"):
-        for entry in policy_model.entries(section, "route-map", name):
-            for value in policy_model.action_values(entry, "set-metric"):
-                value.update(metric)
-                changed += 1
-    assert changed == 1, section[ROUTE_MAP]
+    held = found(section[POLICY], "prefix-list", "PL")
+    held["prefix"].append(prefix(second(r2) + "/24"))
+    found(section[POLICY], "policy-statement", "RM", 10)["action"]["metric"]["set"] = 88
     write_file(r2, conf, saved_file(r2, conf, section))
     r2.cmd_raises("%s --reload %s" % (RELOAD, conf))
     _, now = running_config(r2)
-    assert now[FILTER] == section[FILTER] and now[ROUTE_MAP] == section[ROUTE_MAP], now
-    wait_ospfd_sets(r2, "RM", ["metric 88"])
+    assert now[POLICY] == section[POLICY], now
     wait_externals(tgen.gears["r3"], r2, {first(r2): 88, second(r2): 88})
 
 
@@ -331,12 +309,12 @@ def test_reload_says_mgmtd_lines_not_reloaded(tgen):
 
 
 def test_rejected_section(tgen):
-    """A section mgmtd refuses (a prefix-list entry whose ge is below its
-    prefix length) refuses mgmtd's share of the file whole, its text lines
-    included: mgmtd runs no route-map, no list and no interface address,
+    """A section mgmtd refuses (a prefix with a longest length that is
+    shorter than its own) refuses mgmtd's share of the file whole, its text lines
+    included: mgmtd runs no policy, no list and no interface address,
     and no copy of the section is written next to the file. ospfd, whose
     lines are not mgmtd's, keeps the binding to the absent RM and
-    redistributes nothing: a route-map that is not there denies every
+    redistributes nothing: a policy that is not there rejects every
     route."""
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
@@ -345,8 +323,10 @@ def test_rejected_section(tgen):
         node = tgen.gears[name]
         path = SAVED[name]
         _, section = running_config(node)
-        entry = policy_model.entries(section, "prefix-list", "PL")[0]
-        entry["ipv4-prefix-length-greater-or-equal"] = 16
+        network = first(node) + "/24"
+        found(section[POLICY], "prefix-list", "PL")["prefix"] = [
+            prefix(network, "through", 16)
+        ]
         node.cmd("rm -f %s.yang-rejected" % path)
         write_file(node, path, saved_file(node, path, section))
         restart(node)
@@ -357,7 +337,7 @@ def test_rejected_section(tgen):
         assert "No such file" in rejected, rejected
         assert policy_in_running(node) == ([], []), policy_in_running(node)
         text, now = running_config(node)
-        assert now is None or not (ROUTE_MAP in now or FILTER in now), now
+        assert now is None or POLICY not in now, now
         lines = text.splitlines()
         assert " redistribute connected route-map RM" in lines, text
         assert " ip address 10.%s.1.1/24" % name[1] not in lines, text

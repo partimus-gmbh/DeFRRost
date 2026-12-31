@@ -31,11 +31,6 @@ extern void bgp_revalidate_prefix(struct bgp *bgp, afi_t afi, safi_t safi, const
 extern void bgp_revalidate_end(struct bgp *bgp);
 
 /*
- * The instance whose RPKI validator answers for path, in a table or as a
- * route-map reads it: the one its peer belongs to.
- */
-extern struct bgp *bgp_path_rpki_bgp(const struct bgp_path_info *path);
-/*
  * The RPKI answers of bgp's validator may have changed for p and what it
  * covers of afi: every source it answers for passes its VPN export in each
  * instance whose export route-map reads RPKI answers, then every path of the

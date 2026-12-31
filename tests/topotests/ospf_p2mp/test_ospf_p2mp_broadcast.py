@@ -16,7 +16,7 @@ import pytest
 # Import topogen and topotest helpers
 from lib import static_model
 from lib import topotest
-from lib import policy_model
+from lib.policy_statements import ROOT, at_prefix_list, policy, prefix_list, written
 from lib.topogen import Topogen, get_topogen
 from lib.topolog import logger
 
@@ -329,6 +329,11 @@ def test_p2mp_broadcast_interface():
     verify_p2mp_route(tgen, "r1", "10.1.4.0/24", 24, "10.1.0.4", "r1-eth0")
 
 
+def write_filter(router, *prefixes):
+    "The neighbor filter of router takes the neighbors in prefixes and no other."
+    edit_ok(router, *written(prefix_list("nbr-filter", *prefixes)))
+
+
 def p2mp_broadcast_neighbor_filter_common(delay_reflood):
     tgen = get_topogen()
 
@@ -381,18 +386,7 @@ def p2mp_broadcast_neighbor_filter_common(delay_reflood):
     verify_p2mp_neighbor_missing(tgen, "r1", "4.4.4.4")
 
     step("Add nbr-filter prefix-list configuration to r1")
-    edit_ok(
-        r1,
-        "merge",
-        policy_model.FILTERS,
-        policy_model.filters(
-            prefix_lists=[
-                policy_model.prefix_list(
-                    "ipv4", "nbr-filter", policy_model.prefix(200, "permit", "any")
-                )
-            ]
-        ),
-    )
+    write_filter(r1, ("0.0.0.0/0", "orlonger"))
 
     step(
         "Verify neighbor-filter is now applied to r1 interface and neighbors still adjacent"
@@ -400,18 +394,7 @@ def p2mp_broadcast_neighbor_filter_common(delay_reflood):
     verify_p2mp_interface(tgen, "r1", 3, 3, delay_reflood, "nbr-filter")
 
     step("Add nbr-filter prefix-list configuration to block r4")
-    edit_ok(
-        r1,
-        "merge",
-        policy_model.FILTERS,
-        policy_model.filters(
-            prefix_lists=[
-                policy_model.prefix_list(
-                    "ipv4", "nbr-filter", policy_model.prefix(10, "deny", "10.1.0.4/32")
-                )
-            ]
-        ),
-    )
+    write_filter(r1, "10.1.0.2/32", "10.1.0.3/32")
 
     step(
         "Verify neighbor-filter is now applied to r1 interface and r4 is no longer adjacent"
@@ -423,18 +406,7 @@ def p2mp_broadcast_neighbor_filter_common(delay_reflood):
     verify_p2mp_route(tgen, "r1", "10.1.4.0/24", 24, "10.1.0.2", "r1-eth0")
 
     step("Add nbr-filter prefix-list configuration to block r2")
-    edit_ok(
-        r1,
-        "merge",
-        policy_model.FILTERS,
-        policy_model.filters(
-            prefix_lists=[
-                policy_model.prefix_list(
-                    "ipv4", "nbr-filter", policy_model.prefix(20, "deny", "10.1.0.2/32")
-                )
-            ]
-        ),
-    )
+    edit_ok(r1, "delete", at_prefix_list("nbr-filter", "10.1.0.2/32"))
 
     step(
         "Verify neighbor-filter is now applied to r1 interface and r2 is no longer adjacent"
@@ -468,19 +440,15 @@ def p2mp_broadcast_neighbor_filter_common(delay_reflood):
     verify_p2mp_neighbor_missing(tgen, "r1", "2.2.2.2")
     verify_p2mp_neighbor_missing(tgen, "r1", "4.4.4.4")
 
-    step("Remove nbr-filter prefix-list configuration to block r2 and verify neighbor")
-    edit_ok(
-        r1,
-        "delete",
-        policy_model.at_prefix_list("ipv4", "nbr-filter", 20),
-    )
+    step("Add r2 to nbr-filter again and verify neighbor")
+    edit_ok(r1, "merge", ROOT, policy(prefix_list("nbr-filter", "10.1.0.2/32")))
     verify_p2mp_interface(tgen, "r1", 2, 2, delay_reflood, "nbr-filter")
     verify_p2mp_neighbor(
         tgen, "r1", "2.2.2.2", "Full/DROther", "10.1.0.2", "r1-eth0:10.1.0.1"
     )
 
     step("Delete nbr-filter prefix-list and verify no neighbor is admitted")
-    edit_ok(r1, "delete", policy_model.at_prefix_list("ipv4", "nbr-filter"))
+    edit_ok(r1, "delete", at_prefix_list("nbr-filter"))
     verify_p2mp_neighbor_missing(tgen, "r1", "2.2.2.2")
     verify_p2mp_neighbor_missing(tgen, "r1", "3.3.3.3")
     verify_p2mp_neighbor_missing(tgen, "r1", "4.4.4.4")
@@ -529,132 +497,16 @@ def test_p2mp_broadcast_neighbor_filter_delay_reflood():
 
     step("Recreate a partial P2MP mesh with neighbor filters")
     step("Add nbr-filter prefix-list configuration to block r4")
-    edit_ok(
-        r1,
-        "merge",
-        policy_model.FILTERS,
-        policy_model.filters(
-            prefix_lists=[
-                policy_model.prefix_list(
-                    "ipv4", "nbr-filter", policy_model.prefix(30, "permit", "any")
-                )
-            ]
-        ),
-    )
-    edit_ok(
-        r1,
-        "merge",
-        policy_model.FILTERS,
-        policy_model.filters(
-            prefix_lists=[
-                policy_model.prefix_list(
-                    "ipv4", "nbr-filter", policy_model.prefix(10, "deny", "10.1.0.3/32")
-                )
-            ]
-        ),
-    )
-    edit_ok(
-        r1,
-        "merge",
-        policy_model.FILTERS,
-        policy_model.filters(
-            prefix_lists=[
-                policy_model.prefix_list(
-                    "ipv4", "nbr-filter", policy_model.prefix(20, "deny", "10.1.0.4/32")
-                )
-            ]
-        ),
-    )
+    write_filter(r1, "10.1.0.2/32")
     r1.vtysh_cmd("conf t\ninterface r1-eth0\nip ospf neighbor-filter nbr-filter")
 
-    edit_ok(
-        r2,
-        "merge",
-        policy_model.FILTERS,
-        policy_model.filters(
-            prefix_lists=[
-                policy_model.prefix_list(
-                    "ipv4", "nbr-filter", policy_model.prefix(30, "permit", "any")
-                )
-            ]
-        ),
-    )
-    edit_ok(
-        r2,
-        "merge",
-        policy_model.FILTERS,
-        policy_model.filters(
-            prefix_lists=[
-                policy_model.prefix_list(
-                    "ipv4", "nbr-filter", policy_model.prefix(10, "deny", "10.1.0.4/32")
-                )
-            ]
-        ),
-    )
+    write_filter(r2, "10.1.0.1/32", "10.1.0.3/32")
     r2.vtysh_cmd("conf t\ninterface r2-eth0\nip ospf neighbor-filter nbr-filter")
 
-    edit_ok(
-        r3,
-        "merge",
-        policy_model.FILTERS,
-        policy_model.filters(
-            prefix_lists=[
-                policy_model.prefix_list(
-                    "ipv4", "nbr-filter", policy_model.prefix(30, "permit", "any")
-                )
-            ]
-        ),
-    )
-    edit_ok(
-        r3,
-        "merge",
-        policy_model.FILTERS,
-        policy_model.filters(
-            prefix_lists=[
-                policy_model.prefix_list(
-                    "ipv4", "nbr-filter", policy_model.prefix(10, "deny", "10.1.0.1/32")
-                )
-            ]
-        ),
-    )
+    write_filter(r3, "10.1.0.2/32", "10.1.0.4/32")
     r3.vtysh_cmd("conf t\ninterface r3-eth0\nip ospf neighbor-filter nbr-filter")
 
-    edit_ok(
-        r4,
-        "merge",
-        policy_model.FILTERS,
-        policy_model.filters(
-            prefix_lists=[
-                policy_model.prefix_list(
-                    "ipv4", "nbr-filter", policy_model.prefix(30, "permit", "any")
-                )
-            ]
-        ),
-    )
-    edit_ok(
-        r4,
-        "merge",
-        policy_model.FILTERS,
-        policy_model.filters(
-            prefix_lists=[
-                policy_model.prefix_list(
-                    "ipv4", "nbr-filter", policy_model.prefix(10, "deny", "10.1.0.1/32")
-                )
-            ]
-        ),
-    )
-    edit_ok(
-        r4,
-        "merge",
-        policy_model.FILTERS,
-        policy_model.filters(
-            prefix_lists=[
-                policy_model.prefix_list(
-                    "ipv4", "nbr-filter", policy_model.prefix(20, "deny", "10.1.0.2/32")
-                )
-            ]
-        ),
-    )
+    write_filter(r4, "10.1.0.3/32")
     r4.vtysh_cmd("conf t\ninterface r4-eth0\nip ospf neighbor-filter nbr-filter")
 
     step(

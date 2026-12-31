@@ -25,7 +25,6 @@
 #include "if.h"
 #include "mpls.h"
 #include "printfrr.h"
-#include "routemap.h"
 #include "sockunion.h"
 #include "vrf.h"
 #include "workqueue.h"
@@ -54,6 +53,7 @@
 #include "bgpd/bgp_route.h"
 #include "bgpd/bgp_zebra.h"
 
+#include "tests/bgpd/test_bgp_policies.h"
 #include "tests/bgpd/test_bgp_evpn_attached.h"
 #include "tests/bgpd/test_bgp_igp_metric.h"
 #include "tests/bgpd/test_bgp_model_evpn_zebra.h"
@@ -642,20 +642,16 @@ static void aigp_only_path_case(void)
 	end();
 }
 
-static struct route_map *export_map(const char *name, const char *set, const char *arg)
+static void export_policy(const char *text)
 {
-	struct route_map *map = route_map_get(name);
-	struct route_map_index *index = route_map_index_get(map, RMAP_PERMIT, 10);
-
-	given("the policy", route_map_add_set(index, set, arg) == RMAP_COMPILE_SUCCESS);
-	bgp_rmap_bind(&red->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_TOVPN], map->name);
-	return map;
+	policy_put("EXPORT", text);
+	bgp_rmap_bind(&red->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_TOVPN], "EXPORT");
 }
 
-static void export_map_end(struct route_map *map)
+static void export_policy_end(void)
 {
 	bgp_rmap_bind(&red->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_TOVPN], NULL);
-	route_map_index_delete(route_map_index_get(map, RMAP_PERMIT, 10), 0);
+	policy_gone("EXPORT");
 }
 
 /* the VPN copy of the route of CE_A or CE_B in RED, the first one of its source */
@@ -677,10 +673,8 @@ static struct bgp_path_info *vpn_copy(const char *peer)
 /* the export policy gives the VPN copy a color, and a policy leads there another way */
 static void color_metric_case(void)
 {
-	struct route_map *map;
-
 	begin("a VPN copy with a color, its policy has a longer way than its source");
-	map = export_map("IGP-COLOR", "sr-te color", "20");
+	export_policy("accept set-color 20");
 	route(red, CE_A, AFI_IP, SAFI_UNICAST, (struct more){});
 	route(red, CE_B, AFI_IP, SAFI_UNICAST, (struct more){});
 	answer(red, CE_A, 0, 10, false);
@@ -697,7 +691,7 @@ static void color_metric_case(void)
 	check("the source goes the same way as before and stays selected", red_selects(red, CE_A));
 	withdrawn(red, CE_A, AFI_IP, SAFI_UNICAST);
 	withdrawn(red, CE_B, AFI_IP, SAFI_UNICAST);
-	export_map_end(map);
+	export_policy_end();
 	end();
 }
 
@@ -723,11 +717,10 @@ static void aigp_import_case(void)
 /* a policy that sets the AIGP metric to the IGP metric */
 static void aigp_policy_case(void)
 {
-	struct route_map *map;
 	struct bgp_path_info *copy;
 
 	begin("an export policy sets the AIGP metric to the IGP metric");
-	map = export_map("IGP-AIGP", "aigp-metric", "igp-metric");
+	export_policy("accept set-aigp igp");
 	route(red, CE_A, AFI_IP, SAFI_UNICAST, (struct more){ .med = 7 });
 	answer(red, CE_A, 0, 30, false);
 	copy = vpn_copy(CE_A);
@@ -735,7 +728,7 @@ static void aigp_policy_case(void)
 	given("with the attribute", bgp_attr_exists(copy->attr, BGP_ATTR_AIGP));
 	check("it is the metric to the next hop", bgp_attr_get_aigp_metric(copy->attr) == 30);
 	withdrawn(red, CE_A, AFI_IP, SAFI_UNICAST);
-	export_map_end(map);
+	export_policy_end();
 	end();
 }
 
@@ -1083,6 +1076,7 @@ static void table_map_case(void)
 	route(def, PE_A, AFI_L2VPN, SAFI_EVPN, (struct more){});
 	answer(def, PE_A, 0, 10, false);
 	given("one import", red_paths() == 1 && red_selects(def, PE_A));
+	policy_put("IGP-TABLE", "accept set-metric igp");
 	bgp_rmap_bind(&red->table_map[AFI_IP][SAFI_UNICAST], "IGP-TABLE");
 	watch(red_dest());
 	answer(def, PE_A, 0, 30, false);

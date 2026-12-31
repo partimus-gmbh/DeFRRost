@@ -17,7 +17,7 @@ import json
 import os
 
 import pytest
-from lib import policy_model
+from lib.policy_statements import ROOT, as_path_list, policy
 from lib.mgmt_edit import edit_ok
 from lib.topogen import Topogen
 from munet.testing.util import retry
@@ -94,14 +94,8 @@ def test_a_list_change_asks_each_member_once(tgen):
     edit_ok(
         r1,
         "merge",
-        policy_model.BGP_LISTS,
-        policy_model.bgp_lists(
-            as_path=[
-                policy_model.as_path_list(
-                    "A", policy_model.entry(10, "permit", regex="^65009$")
-                )
-            ]
-        ),
+        ROOT,
+        policy(as_path_list("A", (10, "permit", "^65009$"))),
     )
 
     assert wait_sent(r1, R2, before[R2] + 1) is None

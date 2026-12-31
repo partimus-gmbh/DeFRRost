@@ -22,7 +22,7 @@
 #include "vty.h"
 #include "stream.h"
 #include "privs.h"
-#include "routemap.h"
+#include "policy_check.h"
 
 #include "bgpd/bgpd.h"
 #include "bgpd/bgp_attr.h"
@@ -30,7 +30,9 @@
 #include "bgpd/bgp_route.h"
 #include "bgpd/bgp_vty.h"
 #include "bgpd/bgp_network.h"
+#include "bgpd/bgp_own_as.h"
 #include "bgpd/bgp_label.h"
+#include "tests/bgpd/test_bgp_policies.h"
 #include "tests/bgpd/test_bgp_schema.h"
 
 /* need these to link in libbgp */
@@ -54,9 +56,11 @@ int main(void)
 	struct bgp_attr_section section;
 	struct bgp_nlri mp_update = {};
 	struct bgp_nlri mp_withdraw = {};
-	struct route_map *map;
 	struct prefix p;
 	enum bgp_attr_parse_ret ret;
+	enum own_as_receipt labeled, unicast;
+	struct policy_builder *builder;
+	struct bgp_dest *dest;
 	int afi, safi;
 
 	qobj_init();
@@ -70,7 +74,6 @@ int main(void)
 	bgp_attr_init();
 	bgp_labels_init();
 	bgp_community_alias_init();
-	route_map_init();
 
 	if (bgp_get(&bgp, &asn, NULL, BGP_INSTANCE_TYPE_DEFAULT, NULL, ASNOTATION_PLAIN) < 0)
 		return 1;
@@ -93,9 +96,8 @@ int main(void)
 			peer->afc_nego[afi][safi] = 1;
 		}
 
-	/* neighbor foo allowas-in 3 route-map RM; route-map RM permit 10 */
-	map = route_map_get("RM");
-	route_map_index_get(map, RMAP_PERMIT, 10);
+	/* allow-own-as 3 with a policy that accepts every route */
+	policy_put("RM", "accept");
 	SET_FLAG(peer->af_flags[AFI_IP][SAFI_UNICAST], PEER_FLAG_ALLOWAS_IN);
 	peer->own_as[AFI_IP][SAFI_UNICAST].allowance.kind = OWN_AS_COUNT;
 	peer->own_as[AFI_IP][SAFI_UNICAST].allowance.number = 3;
@@ -118,10 +120,26 @@ int main(void)
 	bgp_update(peer, &p, 0, &attr, AFI_IP, SAFI_UNICAST, ZEBRA_ROUTE_BGP, BGP_ROUTE_NORMAL,
 		   NULL, NULL, 0, 0, NULL, NULL);
 
+	printf("%s: %s\nOK\n", "allowas-in-rmap-uaf",
+	       "UPDATE through allow-own-as-policy does not free the parsed attr's extra");
+
+	/* one setting for the routes of unicast and those of labeled unicast, whose path has our AS */
+	bgp->as = 65001;
+	builder = policy_builder_new();
+	policy_builder_entry(builder, "10", POLICY_ACCEPT);
+	policy_builder_families(builder, 1U << POLICY_FAMILY_IPV4_LABELED);
+	policy_config_statement_set(policy_config_define(POLICY_STATEMENT, "RM"),
+				    policy_builder_finish(builder), NULL);
+	policy_config_settle();
+	dest = bgp_node_get(bgp->rib[AFI_IP][SAFI_UNICAST], &p);
+	labeled = bgp_own_as_receipt(peer, AFI_IP, SAFI_UNICAST, dest, &attr, NULL);
+	peer->afc[AFI_IP][SAFI_LABELED_UNICAST] = 0;
+	unicast = bgp_own_as_receipt(peer, AFI_IP, SAFI_UNICAST, dest, &attr, NULL);
+	bgp_dest_unlock_node(dest);
+	printf("allow-own-as-policy: the family of the session is the one it is asked in: %s\n",
+	       labeled == OWN_AS_ACCEPTED && unicast == OWN_AS_REFUSED ? "OK" : "failed");
+
 	bgp_attr_section_end(&section, &attr);
 	bgp_attr_unintern_sub(&attr);
-
-	printf("%s: %s\nOK\n", "allowas-in-rmap-uaf",
-	       "UPDATE through allowas-in route-map does not free the parsed attr's extra");
 	return 0;
 }

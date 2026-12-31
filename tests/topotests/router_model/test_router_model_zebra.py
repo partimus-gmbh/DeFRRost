@@ -21,8 +21,8 @@ kernel, besides mgmtd's running datastore:
   runs with it and accepts other programs' changes whatever the leaf says;
 - presence containers (resilience, netlink batch, the table range, the
   label blocks, the FPM server) made, changed and removed;
-- a kernel table imported with its distance and route-map, and the
-  route-map it names refused on delete;
+- a kernel table imported with its distance and policy, and the
+  policy it names refused on delete;
 - a static LSP, a FEC binding and a static pseudowire made, changed and
   removed;
 - the FPM: r1's zebra runs with dplane_fpm_nl and takes the settings,
@@ -36,7 +36,7 @@ import os
 import re
 
 import pytest
-from lib import policy_model
+from lib.policy_statements import at_statement, names, running
 from lib.md_cli import md_ok
 from lib.mgmt_edit import datastore, refused, vtysh_lines
 from lib.topogen import Topogen
@@ -442,7 +442,7 @@ def imported(node):
 
 def test_kernel_table_import(r1):
     """A route of kernel table 10 is imported with distance 15, then 20,
-    with the route-map RM, which cannot be deleted while the import names
+    with the policy RM, which cannot be deleted while the import names
     it. Without the import the route goes."""
     clean(r1)
     r1.cmd_raises("ip route add 10.99.0.0/24 dev r1-eth0 table 10")
@@ -452,20 +452,20 @@ def test_kernel_table_import(r1):
     seen_ok(r1, imported, ("table", 15))
     configure(r1, [entry + " distance 20"])
     seen_ok(r1, imported, ("table", 20))
-    configure(r1, [entry + ' route-map "RM"'])
+    configure(r1, [entry + " policy [RM]"])
     seen_ok(r1, imported, ("table", 20))
     status, out = vtysh_lines(
         r1,
         [
             "/!md-cli",
             "edit-config exclusive",
-            "edit delete " + policy_model.at_route_map("RM"),
+            "edit delete " + at_statement("RM"),
             "commit",
             "quit-config",
         ],
     )
-    refused(r1, "route-map RM in use", status, out, "RM")
-    assert datastore(r1, "running", policy_model.ROUTE_MAPS)
+    refused(r1, "policy RM in use", status, out, "RM")
+    assert names(running(r1), "policy-statement") == ["RM"]
     configure(r1, ["delete " + entry])
     seen_ok(r1, imported, None)
     r1.cmd_raises("ip route del 10.99.0.0/24 dev r1-eth0 table 10")

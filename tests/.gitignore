@@ -35,6 +35,7 @@ frr_northbound*
 /bgpd/test_bgp_dial_both_ends
 /bgpd/test_bgp_dial_pace
 /bgpd/test_bgp_bfd_decide
+/bgpd/test_bgp_policy_ask
 /bgpd/test_bgp_policy_object
 /bgpd/test_bgp_session_hold
 /bgpd/test_bgp_rd_assign
@@ -86,7 +87,6 @@ frr_northbound*
 /bgpd/test_bgp_evpn_stored_routes
 /bgpd/test_bgp_peer_family_clear
 /bgpd/test_bgp_evpn_consumer
-/bgpd/test_bgp_evpn_gateway
 /bgpd/test_bgp_evpn_gateway_judge
 /bgpd/test_bgp_evpn_link_bind
 /bgpd/test_bgp_evpn_type5_safi
@@ -115,8 +115,6 @@ frr_northbound*
 /bgpd/test_bgp_model_bmp_rules
 /bgpd/test_bgp_model_dynamic_apply
 /bgpd/test_bgp_model_dynamic_rules
-/bgpd/test_bgp_model_policy_refs
-/bgpd/test_bgp_model_list_rules
 /bgpd/test_bgp_model_vpn_rules
 /bgpd/test_bgp_model_vpn_sources
 /bgpd/test_bgp_model_families
@@ -141,12 +139,10 @@ frr_northbound*
 /bgpd/test_ecommunity
 /bgpd/test_ecommunity_lb_float
 /bgpd/test_mp_attr
-/bgpd/test_mpath
 /bgpd/test_orf_defer
 /bgpd/test_orf_instance
 /bgpd/test_bgp_conditional_adv
 /bgpd/test_packet
-/bgpd/test_rmap_set_words
 /bgpd/test_unencodable_withdraw
 /bgpd/test_bgp_nhc_nexthop
 /bgpd/test_bgp_nhg_wait
@@ -170,6 +166,7 @@ frr_northbound*
 /bgpd/test_bgp_nht_told
 /bgpd/test_bgp_nht_search
 /bgpd/test_bgp_igp_metric
+/bgpd/test_bgp_community_alias
 /bgpd/test_bgp_nht_paths
 /bgpd/test_bgp_nht_readers
 /bgpd/test_bgp_nht_question
@@ -275,16 +272,12 @@ frr_northbound*
 /lib/test_nexthop_iter
 /lib/test_nhg_numbers
 /lib/test_ntop
-/lib/test_plist
 /lib/test_prefix2str
 /lib/test_printfrr
 /lib/test_ptm_lib
 /lib/test_privs
 /lib/test_rcu
 /lib/test_resolver
-/lib/test_routemap_deps
-/lib/test_routemap_set_order
-/lib/test_routemap_walk
 /lib/test_ringbuf
 /lib/test_segv
 /lib/test_seqlock
@@ -320,7 +313,6 @@ frr_northbound*
 /lib/test_zlog
 /lib/test_zmq
 /ospfd/test_ospf_asbr_summary
-/ospfd/test_ospf_routemap_metric
 /ospfd/test_ospf_summary_lsid
 /ospfd/test_ospf_te
 /ospf6d/test_grace_lsa
@@ -378,7 +370,6 @@ frr_northbound*
 /zebra/test_evpn_neigh_word
 /zebra/test_evpn_nh_mac
 /zebra/test_evpn_nh_stay
-/zebra/test_evpn_l3_bind
 /zebra/test_evpn_nhg
 /zebra/test_zebra_evpn_fdb_read
 /zebra/test_evpn_own
@@ -435,11 +426,3 @@ frr_northbound*
 /zebra/test_zebra_rnh_ask
 /zebra/test_zebra_rnh_key
 /zebra/test_zebra_rnh_word
-/isisd/test_isis_routemap_clauses
-/pimd/test_pim_routemap_clauses
-/pimd/test_pim6_routemap_clauses
-/zebra/test_zebra_routemap_clauses
-/isisd/test_isis_routemap_object
-/ospf6d/test_ospf6_routemap_object
-/ospfd/test_ospf_routemap_object
-/zebra/test_zebra_routemap_object

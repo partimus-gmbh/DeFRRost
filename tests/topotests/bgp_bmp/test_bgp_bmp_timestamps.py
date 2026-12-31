@@ -54,17 +54,21 @@ from .bgpbmp import (
     get_bmp_messages,
     neighbors_admin_state,
 )
-from lib import policy_model
-from lib.mgmt_edit import config_loads_ok, edit_ok
+from lib.policy_statements import (
+    ROOT,
+    communities,
+    entry,
+    policy,
+    statement,
+    written,
+)
+from lib.mgmt_edit import config_loads_ok, edit_ok, edits_ok, vrf_xpath
 from lib.topogen import Topogen, get_topogen
 from lib.topolog import logger
 
 pytestmark = [
     pytest.mark.bgpd,
     pytest.mark.mgmtd,
-    pytest.mark.skip(
-        reason="needs a form the model refuses by decision: the route-map delay timer (r2ts/frr.conf)"
-    ),
 ]
 
 WATCHED_PREFIX = "203.0.113.1/32"
@@ -90,10 +94,11 @@ def setup_module(mod):
     tgen.start_topology()
 
     tgen.gears["r1ts"].load_frr_config(daemons=["zebra", BGPD_MODEL])
-    tgen.gears["r2ts"].load_frr_config(daemons=["zebra", ("bgpd", "-M bmp")])
+    tgen.gears["r2ts"].load_frr_config(daemons=["zebra", BGPD_MODEL])
 
     tgen.start_router()
     config_loads_ok(tgen.gears["r1ts"])
+    config_loads_ok(tgen.gears["r2ts"])
 
     logger.info("starting BMP servers")
     for bmp_name, server in tgen.get_bmp_servers().items():
@@ -372,13 +377,12 @@ def test_peerup_timestamp_reestablish():
 
 def test_prepolicy_reannouncement_timestamp():
     """
-    Announce a prefix from r2ts with a route-map attaching a community,
-    record the timestamp of its pre-policy update, then change ONLY the
-    route-map contents (a different community).  Route-map update
-    processing runs after the route-map delay timer (5s), guaranteeing a
-    measurable wall-clock gap between the two receptions, and re-advertises
-    the prefix as an implicit-replace UPDATE -- no withdraw -- so r1ts
-    modifies its existing Adj-RIB-In entry in place.  The new pre-policy
+    Announce a prefix from r2ts with a policy attaching a community, record
+    the timestamp of its pre-policy update, then change ONLY the policy (a
+    different community), 3 seconds later or more: a measurable wall-clock
+    gap between the two receptions.  r2ts re-advertises the prefix as an
+    implicit-replace UPDATE -- no withdraw -- so r1ts modifies its existing
+    Adj-RIB-In entry in place.  The new pre-policy
     update must carry the reception time of the re-announcement, not the
     frozen timestamp of the original announcement.
     """
@@ -387,23 +391,29 @@ def test_prepolicy_reannouncement_timestamp():
     bmp_update_seq(tgen.gears["bmp1ts"], _bmp_log_file(), bmp_seq_context)
 
     # Initial announcement, community 65502:11 attached from the start.
-    edit_ok(
+    edits_ok(
         tgen.gears["r2ts"],
-        "merge",
-        policy_model.ROUTE_MAPS,
-        policy_model.route_maps(
-            policy_model.route_map(
-                "RM-TS",
-                policy_model.entry(
-                    10,
-                    "permit",
-                    actions=[policy_model.action("set-community", "65502:11")],
+        [
+            (
+                "merge",
+                ROOT,
+                policy(
+                    statement(
+                        "RM-TS",
+                        entry(10, {}, {"community": {"set": communities("65502:11")}}),
+                    )
                 ),
-            )
-        ),
-    )
-    tgen.gears["r2ts"].vtysh_cmd(
-        "configure terminal\nrouter bgp 65502\naddress-family ipv4 unicast\nnetwork 203.0.113.1/32 route-map RM-TS"
+            ),
+            (
+                "merge",
+                vrf_xpath("default", "/frr-bgp:bgp/address-family/ipv4-unicast"),
+                {
+                    "frr-bgp:ipv4-unicast": {
+                        "network": [{"prefix": WATCHED_PREFIX, "policy": ["RM-TS"]}]
+                    }
+                },
+            ),
+        ],
     )
 
     def _first_update_seen():
@@ -429,23 +439,23 @@ def test_prepolicy_reannouncement_timestamp():
     ][0]
     first_timestamp = _parse_bmp_timestamp(first["timestamp"])
 
-    # Change only the route-map contents: r2ts re-advertises the
-    # already-known prefix with the new community as an implicit-replace
-    # UPDATE (no withdraw).  bgpd processes the route-map change only
-    # after the route-map delay timer (pinned to 5s in the r2ts config),
-    # so the re-announcement reaches r1ts >= 5 seconds after the initial
-    # announcement -- a measurable wall-clock gap between the two
-    # receptions.
+    # The re-announcement comes at least 3 seconds after the initial
+    # announcement: a measurable wall-clock gap between the two receptions.
+    def _gap_passed():
+        return (datetime.now() - first_timestamp).total_seconds() >= 3
+
+    success, _ = topotest.run_and_expect(_gap_passed, True, count=30, wait=1)
+    assert success, "the initial update carries a time of the future: {}".format(
+        first_timestamp
+    )
+
+    # Change only the policy: r2ts re-advertises the already-known prefix
+    # with the new community as an implicit-replace UPDATE (no withdraw).
     edit_ok(
         tgen.gears["r2ts"],
-        "merge",
-        policy_model.ROUTE_MAPS,
-        policy_model.route_maps(
-            policy_model.route_map(
-                "RM-TS",
-                policy_model.entry(
-                    10, actions=[policy_model.action("set-community", "65502:77")]
-                ),
+        *written(
+            statement(
+                "RM-TS", entry(10, {}, {"community": {"set": communities("65502:77")}})
             )
         ),
     )
@@ -487,8 +497,8 @@ def test_prepolicy_reannouncement_timestamp():
     assert delta >= 2.0, (
         "the pre-policy update for the re-announced {} (seq {}) must carry "
         "the re-announcement's reception time: initial update (seq {}) at "
-        "{}, re-announcement at {}, delta {:.6f}s despite the 5s "
-        "route-map delay-timer gap -- bgpd reused the Adj-RIB-In entry's "
+        "{}, re-announcement at {}, delta {:.6f}s despite the 3s "
+        "between them -- bgpd reused the Adj-RIB-In entry's "
         "original reception time".format(
             WATCHED_PREFIX,
             second["seq"],

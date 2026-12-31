@@ -8,7 +8,7 @@
 
 """
 1. Verify the BGP Local AS functionality by adding new AS when leaking routes
- from non-default VRF to non-default with route map by prefix lists.
+ from non-default VRF to non-default with policy by prefix lists.
 """
 
 import os
@@ -36,10 +36,10 @@ from lib.common_config import (
     check_address_types,
     check_router_status,
     create_static_routes,
-    create_prefix_lists,
     verify_fib_routes,
-    create_route_maps,
+    create_policy,
 )
+from lib.policy_statements import entry, prefix_list, statement
 
 from lib.topolog import logger
 from lib.bgp import (
@@ -126,7 +126,7 @@ def teardown_module():
 def test_verify_local_asn_ipv4_import_from_non_default_to_non_default_VRF_p0(request):
     """
     Verify the BGP Local AS functionality by adding new AS when leaking routes
-    from non-default VRF to non-default with route map by prefix lists.
+    from non-default VRF to non-default with policy by prefix lists.
     """
     tgen = get_topogen()
     global BGP_CONVERGENCE
@@ -410,7 +410,7 @@ def test_verify_local_asn_ipv4_import_from_non_default_to_non_default_VRF_p0(req
             tc_name, result
         )
 
-    # configure the prefix-list and route-maps.
+    # configure the prefix-list and policies.
     for adt in ADDR_TYPES:
         # Create Static routes
         input_dict_rm1 = {
@@ -465,67 +465,42 @@ def test_verify_local_asn_ipv4_import_from_non_default_to_non_default_VRF_p0(req
 
         input_dict_rm_pl = {
             "r3": {
-                "prefix_lists": {
-                    "ipv4": {
-                        "pf_list_1_ipv4": [
-                            {
-                                "seqid": 10,
-                                "action": "permit",
-                                "network": NETWORK["ipv4"],
-                            }
-                        ]
-                    },
-                    "ipv6": {
-                        "pf_list_1_ipv6": [
-                            {
-                                "seqid": 100,
-                                "action": "permit",
-                                "network": NETWORK["ipv6"],
-                            }
-                        ]
-                    },
+                "policy": {
+                    "prefix-list": [
+                        prefix_list("pf_list_1_ipv4", NETWORK["ipv4"]),
+                        prefix_list("pf_list_1_ipv6", NETWORK["ipv6"]),
+                    ]
                 }
             }
         }
-        result = create_prefix_lists(tgen, input_dict_rm_pl)
+        result = create_policy(tgen, input_dict_rm_pl)
         assert result is True, "Testcase {} : Failed \n Error: {}".format(
             tc_name, result
         )
 
-        # Create route map
+        # Create policy
         for addr_type in ADDR_TYPES:
             input_dict_rm_r3 = {
                 "r3": {
-                    "route_maps": {
-                        "rmap_match_tag_1_{}".format(addr_type): [
-                            {
-                                "action": "permit",
-                                "match": {
-                                    addr_type: {
-                                        "prefix_lists": "pf_list_1_{}".format(addr_type)
-                                    }
-                                },
-                            }
-                        ],
-                        "rmap_match_tag_2_{}".format(addr_type): [
-                            {
-                                "action": "permit",
-                                "match": {
-                                    addr_type: {
-                                        "prefix_lists": "pf_list_2_{}".format(addr_type)
-                                    }
-                                },
-                            }
-                        ],
+                    "policy": {
+                        "policy-statement": [
+                            statement(
+                                "rmap_match_tag_1_{}".format(addr_type),
+                                entry(
+                                    10,
+                                    {"prefix-list": "pf_list_1_{}".format(addr_type)},
+                                ),
+                            ),
+                        ]
                     }
                 }
             }
-            result = create_route_maps(tgen, input_dict_rm_r3)
+            result = create_policy(tgen, input_dict_rm_r3)
             assert result is True, "Testcase {} : Failed \n Error: {}".format(
                 tc_name, result
             )
 
-        # Configure neighbor for route map
+        # Configure neighbor for policy
         input_dict_conf_neighbor_rm = {
             "r3": {
                 "bgp": [
@@ -539,15 +514,8 @@ def test_verify_local_asn_ipv4_import_from_non_default_to_non_default_VRF_p0(req
                                         "r4": {
                                             "dest_link": {
                                                 "r3": {
-                                                    "route_maps": [
-                                                        {
-                                                            "name": "rmap_match_tag_1_ipv4",
-                                                            "direction": "out",
-                                                        },
-                                                        {
-                                                            "name": "rmap_match_tag_1_ipv4",
-                                                            "direction": "out",
-                                                        },
+                                                    "export-policy": [
+                                                        "rmap_match_tag_1_ipv4"
                                                     ]
                                                 }
                                             }
@@ -561,16 +529,12 @@ def test_verify_local_asn_ipv4_import_from_non_default_to_non_default_VRF_p0(req
                                         "r4": {
                                             "dest_link": {
                                                 "r3": {
-                                                    "route_maps": [
-                                                        {
-                                                            "name": "rmap_match_tag_1_ipv6",
-                                                            "direction": "in",
-                                                        },
-                                                        {
-                                                            "name": "rmap_match_tag_1_ipv6",
-                                                            "direction": "out",
-                                                        },
-                                                    ]
+                                                    "import-policy": [
+                                                        "rmap_match_tag_1_ipv6"
+                                                    ],
+                                                    "export-policy": [
+                                                        "rmap_match_tag_1_ipv6"
+                                                    ],
                                                 }
                                             }
                                         }

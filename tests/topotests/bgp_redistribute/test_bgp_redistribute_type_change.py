@@ -48,17 +48,15 @@ sys.path.append(os.path.join(CWD, "../"))
 
 from lib import static_model
 from lib import topotest
-from lib.topogen import Topogen, TopoRouter, get_topogen
-from lib.topolog import logger
+from lib.topogen import Topogen, get_topogen
 from lib.common_config import step
+from lib.mgmt_edit import edit_ok, edits_ok
+from .redistribution import not_redistributed, redistributed
 
 pytestmark = [
     pytest.mark.bgpd,
     pytest.mark.ospfd,
     pytest.mark.staticd,
-    pytest.mark.skip(
-        reason="needs a form the model refuses by decision: the route-map delay timer (r1/frr_ospf.conf:23)"
-    ),
 ]
 
 
@@ -297,15 +295,7 @@ def test_2_static_not_redistributed_when_ospf_selected():
 
     step("2b. Disable redistribute OSPF, only static should be redistributed")
 
-    r1.vtysh_cmd(
-        """
-        configure terminal
-        router bgp 65001
-        address-family ipv4 unicast
-        no redistribute ospf
-        end
-        """
-    )
+    edit_ok(r1, *not_redistributed("ospf"))
 
     # Route should not be in BGP since OSPF is selected but not redistributed
     def _check_not_in_bgp():
@@ -362,16 +352,7 @@ def test_3_multiple_redistribute_static_and_ospf():
 
     step("3a. Ensure redistribute static and ospf are configured")
 
-    r1.vtysh_cmd(
-        """
-        configure terminal
-        router bgp 65001
-        address-family ipv4 unicast
-        redistribute static
-        redistribute ospf
-        end
-        """
-    )
+    edits_ok(r1, [redistributed("static"), redistributed("ospf")])
 
     step("3b. Add static route 10.1.0.0/24 on r1")
 
@@ -430,15 +411,7 @@ def test_3_multiple_redistribute_static_and_ospf():
 
     step("3e. Remove redistribute ospf, static should remain")
 
-    r1.vtysh_cmd(
-        """
-        configure terminal
-        router bgp 65001
-        address-family ipv4 unicast
-        no redistribute ospf
-        end
-        """
-    )
+    edit_ok(r1, *not_redistributed("ospf"))
 
     def _check_static_only():
         output = json.loads(r1.vtysh_cmd("show bgp ipv4 unicast json"))

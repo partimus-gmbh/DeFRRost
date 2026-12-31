@@ -11,6 +11,9 @@
 
 #include <typesafe.h>
 
+#include "json.h"
+#include "pim_bsm.h"
+
 #define AUTORP_VERSION		 1
 #define AUTORP_ANNOUNCEMENT_TYPE 1
 #define AUTORP_DISCOVERY_TYPE	 2
@@ -90,14 +93,25 @@ struct pim_autorp_rp {
 	struct event *hold_timer;
 	struct prefix grp;
 	/*
-	 * The list with the groups, held: of a candidate RP the one that the
-	 * configuration names, of a learned RP the one made for it in the space
-	 * of the instance. NULL: the RP is for grp.
+	 * Of a candidate RP the list with the groups that the configuration
+	 * names, held. NULL: the RP is for grp.
 	 */
-	struct prefix_list *plist;
+	struct policy_config *plist;
+	/*
+	 * Of a learned RP the ranges that were announced for it, in their order,
+	 * which its mapping reads (pim_rp_set_learned()). NULL: the RP is for grp.
+	 */
+	struct policy_prefix_set *learned;
 	struct pim_autorp_grppfix_head grp_pfix_list;
 	struct pim_autorp_rp_item item;
 };
+
+static inline int pim_autorp_rp_cmp(const struct pim_autorp_rp *l, const struct pim_autorp_rp *r)
+{
+	return IPV4_ADDR_CMP(&l->addr, &r->addr);
+}
+
+DECLARE_SORTLIST_UNIQ(pim_autorp_rp, struct pim_autorp_rp, item, pim_autorp_rp_cmp);
 
 struct pim_autorp_grppfix {
 	struct prefix grp;
@@ -109,9 +123,6 @@ struct pim_autorp_grppfix {
 struct pim_autorp {
 	/* backpointer to pim instance */
 	struct pim_instance *pim;
-
-	/* The space of the prefix-lists made here (lib/plist.h): the learned RPs of this instance */
-	unsigned int list_space;
 
 	/* UDP socket bound to AutoRP port, used for sending and receiving all AutoRP packets */
 	int sock;
@@ -173,7 +184,7 @@ struct pim_autorp {
 #define AUTORP_RPLEN  6
 #define AUTORP_HDRLEN 8
 
-void pim_autorp_prefix_list_update(struct pim_instance *pim, struct prefix_list *plist);
+void pim_autorp_new_announcement(struct pim_instance *pim);
 bool pim_autorp_rm_candidate_rp(struct pim_instance *pim, pim_addr rpaddr);
 void pim_autorp_add_candidate_rp_group(struct pim_instance *pim, pim_addr rpaddr,
 				       struct prefix group);

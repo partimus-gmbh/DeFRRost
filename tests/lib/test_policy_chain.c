@@ -170,7 +170,7 @@ static void run_event(unsigned int event)
 	if (event < DEFINE) {
 		list = &lists[event % LISTS];
 		bind_place(event / LISTS,
-			   policy_chain_hold_names(POLICY_ROUTE_MAP, list->names, list->count),
+			   policy_chain_hold_names(POLICY_STATEMENT, list->names, list->count),
 			   event % LISTS);
 		return;
 	}
@@ -179,7 +179,7 @@ static void run_event(unsigned int event)
 		if (defined)
 			policy_object_undefine(alive[ONE]);
 		else
-			policy_object_define(POLICY_ROUTE_MAP, 0, POLICY_SPACE_CONFIG,
+			policy_object_define(POLICY_STATEMENT, 0, POLICY_SPACE_CONFIG,
 					     policy_name[ONE]);
 		defined = !defined;
 		break;
@@ -234,7 +234,7 @@ static void check_place(unsigned int which)
 	}
 	for (i = 0; i < list->count; i++)
 		if (chain->policies[i] !=
-		    policy_object_find(POLICY_ROUTE_MAP, 0, POLICY_SPACE_CONFIG, list->names[i]))
+		    policy_object_find(POLICY_STATEMENT, 0, POLICY_SPACE_CONFIG, list->names[i]))
 			finding(F_CONTENT);
 }
 
@@ -298,7 +298,7 @@ int main(int argc, char **argv)
 	bool failed = false;
 	unsigned int i;
 
-	policy_object_ops_set(POLICY_ROUTE_MAP, &test_ops);
+	policy_object_ops_set(POLICY_STATEMENT, &test_ops);
 	for (i = 0; i < LENGTH; i++)
 		count *= EVENTS;
 	for (number = 0; number < count; number++)

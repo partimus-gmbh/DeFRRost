@@ -16,11 +16,12 @@ module frr-services {
   import frr-vpn-types {
     prefix frr-vpn-types;
   }
-  import frr-route-map {
-    prefix frr-route-map;
-  }
   import frr-vrf {
     prefix frr-vrf;
+  }
+
+  import frr-policy {
+    prefix frr-policy;
   }
 
   frr-cli:model-driven;
@@ -280,15 +281,6 @@ module frr-services {
     description
       "The number of an EVPN instance (EVI) in the election of the
        forwarder of an Ethernet segment.";
-  }
-
-  typedef route-map-ref {
-    type leafref {
-      path "/frr-route-map:lib/frr-route-map:route-map/frr-route-map:name";
-    }
-    description
-      "An existing route-map: a missing one is refused, and a map that
-       a leaf of this type names cannot be deleted.";
   }
 
   typedef admin-state {
@@ -1261,39 +1253,37 @@ module frr-services {
         "The tenant's routes of this family are advertised as IP prefix
          routes (RT-5, RFC 9136). Unset: disable.";
     }
-    leaf export-route-map {
-      type route-map-ref;
+    leaf-list export-policy {
+      type frr-policy:policy-ref;
+      ordered-by user;
+      max-elements 16;
       description
-        "Applied to each IP prefix route of the family that the tenant
-         originates: those of its routes (advertise), the default route
-         of originate-default-route and the subnets of its bridge
-         domains (advertise-subnet-prefix-route). A denied route is not
-         advertised (one advertised before is withdrawn), the set
-         clauses change the attributes the IP prefix route carries. The
-         next hop and the Router's MAC are this VTEP's whatever the map
-         sets, and a route with a gateway IP has no Router's MAC (RFC
-         9136 Table 1). set-evpn-gateway-ip-ipv4 and
-         set-evpn-gateway-ip-ipv6 of the map give a route of their
-         family its gateway IP and win over gateway-ip, also where that
-         is disable or unset. A next hop the map sets is the gateway IP
-         under gateway-ip enable. A change of the map reaches the
-         advertised routes. Needs one of advertise,
-         originate-default-route and a subnet to advertise. Unset:
-         every route is advertised as it is.";
+        "The policies that each IP prefix route of the family passes, with
+         what they change. The tenant originates them from its routes
+         (advertise), the default route of originate-default-route and the
+         subnets of its bridge domains (advertise-subnet-prefix-route). A
+         rejected route is not advertised, one advertised before is
+         withdrawn. The next hop and the Router's MAC are this VTEP's, a
+         policy cannot set them. A route with a gateway IP has no Router's
+         MAC (RFC 9136 Table 1). evpn/gateway-ip of a policy gives the route
+         its gateway IP and wins over the leaf gateway-ip here, also where
+         that is disable or unset. Needs one of advertise,
+         originate-default-route and a subnet to advertise. Unset: every
+         route is advertised as it is. The names are asked in order, and a
+         route that none of them decides is rejected.";
     }
     leaf gateway-ip {
       type enable-disable;
       description
-        "The routes carry their next hop as gateway IP overlay index
-         (RFC 9136 section 3.2) in place of the Router's MAC: the
-         one that export-route-map sets, else the address that the
-         packets of the route go to, also for a route imported from
-         another VRF whose export has a next hop of its own. A gateway
-         IP that export-route-map sets wins over it. A link-local
-         address is replaced by the global one that came with it. A
-         route without a next hop, with a link-local one alone, or with
-         an IPv6 one for an IPv4 prefix carries no gateway IP and leads
-         to this VTEP. Unset: disable.";
+        "The routes carry their next hop as gateway IP overlay index (RFC
+         9136 section 3.2) in place of the Router's MAC: the address that
+         the packets of the route go to, also for a route imported from
+         another VRF whose export has a next hop of its own. A gateway IP
+         that export-policy sets wins over it. A link-local address is
+         replaced by the global one that came with it. A route without a
+         next hop, with a link-local one alone, or with an IPv6 one for an
+         IPv4 prefix carries no gateway IP and leads to this VTEP. Unset:
+         disable.";
     }
     leaf readvertise-evpn-routes {
       type enable-disable;
@@ -1307,11 +1297,10 @@ module frr-services {
     leaf originate-default-route {
       type enable-disable;
       description
-        "A default route of this family is originated as an IP prefix
-         route, while the tenant has an L3VNI. export-route-map is
-         applied to it: a map that permits a list has to name the
-         default route, and the map can give it a gateway IP. Unset:
-         disable.";
+        "A default route of this family is originated as an IP prefix route,
+         while the tenant has an L3VNI. export-policy is asked about it: a
+         policy that accepts a list of prefixes has to accept the default
+         route too, and it can give the route a gateway IP. Unset: disable.";
     }
   }
 
@@ -2124,11 +2113,11 @@ module frr-services {
                  + "the subnets are IP prefix routes of the tenant VRF.";
             }
             description
-              "The subnets of the bridge domain's SVI are advertised as
-               IP prefix routes of the tenant, for peers without an
-               IRB in this bridge domain, as far as the tenant's
-               export-route-map permits them. Unset: disable. enable needs
-               the bridge domain's vrf, 'default' for the default VRF.";
+              "The subnets of the bridge domain's SVI are advertised as IP
+               prefix routes of the tenant, for peers without an IRB in this
+               bridge domain, as far as the tenant's export-policy permits
+               them. Unset: disable. enable needs the bridge domain's vrf,
+               'default' for the default VRF.";
           }
           leaf instance-state {
             type evpn-instance-state;

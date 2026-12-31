@@ -35,18 +35,24 @@ sys.path.append(os.path.join(CWD, "../"))
 
 from lib import static_model
 from lib import topotest
-from lib import policy_model
-from lib.topogen import Topogen, TopoRouter, get_topogen
-from lib.topolog import logger
+from lib.policy_statements import (
+    ROOT,
+    at_prefix_list,
+    at_statement,
+    entry,
+    policy,
+    prefix_list,
+    statement,
+    written,
+)
+from lib.topogen import Topogen, get_topogen
 from lib.common_config import step
 from lib.mgmt_edit import edit_ok, edits_ok
+from .redistribution import redistributed
 
 pytestmark = [
     pytest.mark.bgpd,
     pytest.mark.staticd,
-    pytest.mark.skip(
-        reason="needs a form the model refuses by decision: the route-map delay timer (r1/frr.conf:14)"
-    ),
 ]
 
 
@@ -60,7 +66,10 @@ def setup_module(mod):
     tgen.start_topology()
 
     router = tgen.gears["r1"]
-    router.load_frr_config(os.path.join(CWD, "r1/frr.conf"))
+    router.load_frr_config(
+        os.path.join(CWD, "r1/frr.conf"),
+        extra_daemons=[("bgpd", "--model")],
+    )
 
     tgen.start_router()
 
@@ -121,43 +130,23 @@ def test_1_add_routemap_to_redistribute():
         [
             (
                 "merge",
-                policy_model.FILTERS,
-                policy_model.filters(
-                    prefix_lists=[
-                        policy_model.prefix_list(
-                            "ipv4",
-                            "PL_TEST",
-                            policy_model.prefix(5, "permit", "10.0.0.0/24"),
-                        )
-                    ]
-                ),
+                ROOT,
+                policy(prefix_list("PL_TEST", "10.0.0.0/24")),
             ),
             (
                 "merge",
-                policy_model.ROUTE_MAPS,
-                policy_model.route_maps(
-                    policy_model.route_map(
+                ROOT,
+                policy(
+                    statement(
                         "RM_TEST",
-                        policy_model.entry(
-                            10,
-                            "deny",
-                            matches=[policy_model.match("ipv4-prefix-list", "PL_TEST")],
-                        ),
-                        policy_model.entry(20, "permit"),
+                        entry(10, {"prefix-list": "PL_TEST"}, "reject"),
+                        entry(20, {}),
                     )
                 ),
             ),
         ],
     )
-    r1.vtysh_cmd(
-        """
-        configure terminal
-        router bgp 65001
-        address-family ipv4 unicast
-        redistribute static route-map RM_TEST
-        end
-        """
-    )
+    edit_ok(r1, *redistributed("static", policy=["RM_TEST"]))
 
     def _check_gone():
         return check_bgp_route(r1, "10.0.0.0/24", False)
@@ -176,15 +165,7 @@ def test_2_remove_routemap_from_redistribute():
 
     step("2. Remove route-map, route should reappear")
 
-    r1.vtysh_cmd(
-        """
-        configure terminal
-        router bgp 65001
-        address-family ipv4 unicast
-        redistribute static
-        end
-        """
-    )
+    edit_ok(r1, *redistributed("static"))
 
     def _check_present():
         return check_bgp_route(r1, "10.0.0.0/24", True)
@@ -206,29 +187,17 @@ def test_3_change_routemap():
     edit_ok(
         r1,
         "merge",
-        policy_model.ROUTE_MAPS,
-        policy_model.route_maps(
-            policy_model.route_map("RM_TEST", policy_model.entry(10, "permit")),
-            policy_model.route_map(
+        ROOT,
+        policy(
+            statement("RM_TEST", entry(10, {})),
+            statement(
                 "RM_TEST2",
-                policy_model.entry(
-                    10,
-                    "deny",
-                    matches=[policy_model.match("ipv4-prefix-list", "PL_TEST")],
-                ),
-                policy_model.entry(20, "permit"),
+                entry(10, {"prefix-list": "PL_TEST"}, "reject"),
+                entry(20, {}),
             ),
         ),
     )
-    r1.vtysh_cmd(
-        """
-        configure terminal
-        router bgp 65001
-        address-family ipv4 unicast
-        redistribute static route-map RM_TEST
-        end
-        """
-    )
+    edit_ok(r1, *redistributed("static", policy=["RM_TEST"]))
 
     def _check_present():
         return check_bgp_route(r1, "10.0.0.0/24", True)
@@ -236,15 +205,7 @@ def test_3_change_routemap():
     _, result = topotest.run_and_expect(_check_present, None, count=30, wait=1)
     assert result is None, "Route should be present with permit route-map"
 
-    r1.vtysh_cmd(
-        """
-        configure terminal
-        router bgp 65001
-        address-family ipv4 unicast
-        redistribute static route-map RM_TEST2
-        end
-        """
-    )
+    edit_ok(r1, *redistributed("static", policy=["RM_TEST2"]))
 
     def _check_gone():
         return check_bgp_route(r1, "10.0.0.0/24", False)
@@ -252,26 +213,18 @@ def test_3_change_routemap():
     _, result = topotest.run_and_expect(_check_gone, None, count=30, wait=1)
     assert result is None, "Route should be withdrawn after changing to deny route-map"
 
+    edit_ok(r1, *redistributed("static"))
     edits_ok(
         r1,
         [
-            ("delete", policy_model.at_route_map("RM_TEST2"), None),
-            ("delete", policy_model.at_route_map("RM_TEST"), None),
+            ("delete", at_statement("RM_TEST2"), None),
+            ("delete", at_statement("RM_TEST"), None),
             (
                 "delete",
-                policy_model.at_prefix_list("ipv4", "PL_TEST"),
+                at_prefix_list("PL_TEST"),
                 None,
             ),
         ],
-    )
-    r1.vtysh_cmd(
-        """
-        configure terminal
-        router bgp 65001
-        address-family ipv4 unicast
-        redistribute static
-        end
-        """
     )
 
 
@@ -285,15 +238,7 @@ def test_4_remove_metric_from_redistribute():
 
     step("4. Add redistribute with metric, then remove metric")
 
-    r1.vtysh_cmd(
-        """
-        configure terminal
-        router bgp 65001
-        address-family ipv4 unicast
-        redistribute static metric 500
-        end
-        """
-    )
+    edit_ok(r1, *redistributed("static", metric=500))
 
     def _check_metric_500():
         return check_bgp_route_metric(r1, "10.0.0.0/24", 500)
@@ -301,15 +246,7 @@ def test_4_remove_metric_from_redistribute():
     _, result = topotest.run_and_expect(_check_metric_500, None, count=30, wait=1)
     assert result is None, "Route should have metric 500"
 
-    r1.vtysh_cmd(
-        """
-        configure terminal
-        router bgp 65001
-        address-family ipv4 unicast
-        redistribute static
-        end
-        """
-    )
+    edit_ok(r1, *redistributed("static"))
 
     def _check_metric_0():
         return check_bgp_route_metric(r1, "10.0.0.0/24", 0)
@@ -334,15 +271,7 @@ def test_5_add_metric_to_redistribute():
     _, result = topotest.run_and_expect(_check_present, None, count=30, wait=1)
     assert result is None, "Route should be present"
 
-    r1.vtysh_cmd(
-        """
-        configure terminal
-        router bgp 65001
-        address-family ipv4 unicast
-        redistribute static metric 200
-        end
-        """
-    )
+    edit_ok(r1, *redistributed("static", metric=200))
 
     def _check_metric():
         return check_bgp_route_metric(r1, "10.0.0.0/24", 200)
@@ -350,15 +279,7 @@ def test_5_add_metric_to_redistribute():
     _, result = topotest.run_and_expect(_check_metric, None, count=30, wait=1)
     assert result is None, "Route should have metric 200"
 
-    r1.vtysh_cmd(
-        """
-        configure terminal
-        router bgp 65001
-        address-family ipv4 unicast
-        redistribute static
-        end
-        """
-    )
+    edit_ok(r1, *redistributed("static"))
 
 
 def test_6_swap_routemap_for_metric():
@@ -376,43 +297,23 @@ def test_6_swap_routemap_for_metric():
         [
             (
                 "merge",
-                policy_model.FILTERS,
-                policy_model.filters(
-                    prefix_lists=[
-                        policy_model.prefix_list(
-                            "ipv4",
-                            "PL_TEST",
-                            policy_model.prefix(5, "permit", "10.0.0.0/24"),
-                        )
-                    ]
-                ),
+                ROOT,
+                policy(prefix_list("PL_TEST", "10.0.0.0/24")),
             ),
             (
                 "merge",
-                policy_model.ROUTE_MAPS,
-                policy_model.route_maps(
-                    policy_model.route_map(
+                ROOT,
+                policy(
+                    statement(
                         "RM_TEST",
-                        policy_model.entry(
-                            10,
-                            "permit",
-                            matches=[policy_model.match("ipv4-prefix-list", "PL_TEST")],
-                            actions=[policy_model.action("set-metric", 100)],
-                        ),
+                        entry(10, {"prefix-list": "PL_TEST"}, {"metric": {"set": 100}}),
+                        default="reject",
                     )
                 ),
             ),
         ],
     )
-    r1.vtysh_cmd(
-        """
-        configure terminal
-        router bgp 65001
-        address-family ipv4 unicast
-        redistribute static route-map RM_TEST
-        end
-        """
-    )
+    edit_ok(r1, *redistributed("static", policy=["RM_TEST"]))
 
     def _check_metric_100():
         return check_bgp_route_metric(r1, "10.0.0.0/24", 100)
@@ -420,15 +321,7 @@ def test_6_swap_routemap_for_metric():
     _, result = topotest.run_and_expect(_check_metric_100, None, count=30, wait=1)
     assert result is None, "Route should have metric 100 from route-map"
 
-    r1.vtysh_cmd(
-        """
-        configure terminal
-        router bgp 65001
-        address-family ipv4 unicast
-        redistribute static metric 300
-        end
-        """
-    )
+    edit_ok(r1, *redistributed("static", metric=300))
 
     def _check_metric_300():
         return check_bgp_route_metric(r1, "10.0.0.0/24", 300)
@@ -438,25 +331,17 @@ def test_6_swap_routemap_for_metric():
         result is None
     ), "Route should have metric 300 after switching to metric config"
 
+    edit_ok(r1, *redistributed("static"))
     edits_ok(
         r1,
         [
-            ("delete", policy_model.at_route_map("RM_TEST"), None),
+            ("delete", at_statement("RM_TEST"), None),
             (
                 "delete",
-                policy_model.at_prefix_list("ipv4", "PL_TEST"),
+                at_prefix_list("PL_TEST"),
                 None,
             ),
         ],
-    )
-    r1.vtysh_cmd(
-        """
-        configure terminal
-        router bgp 65001
-        address-family ipv4 unicast
-        redistribute static
-        end
-        """
     )
 
 
@@ -470,15 +355,7 @@ def test_6b_swap_metric_for_routemap():
 
     step("6b. Start with metric, switch to route-map")
 
-    r1.vtysh_cmd(
-        """
-        configure terminal
-        router bgp 65001
-        address-family ipv4 unicast
-        redistribute static metric 200
-        end
-        """
-    )
+    edit_ok(r1, *redistributed("static", metric=200))
 
     def _check_metric_200():
         return check_bgp_route_metric(r1, "10.0.0.0/24", 200)
@@ -489,20 +366,10 @@ def test_6b_swap_metric_for_routemap():
     edit_ok(
         r1,
         "merge",
-        policy_model.ROUTE_MAPS,
-        policy_model.route_maps(
-            policy_model.route_map("RM_TEST", policy_model.entry(10, "permit"))
-        ),
+        ROOT,
+        policy(statement("RM_TEST", entry(10, {}))),
     )
-    r1.vtysh_cmd(
-        """
-        configure terminal
-        router bgp 65001
-        address-family ipv4 unicast
-        redistribute static route-map RM_TEST
-        end
-        """
-    )
+    edit_ok(r1, *redistributed("static", policy=["RM_TEST"]))
 
     def _check_metric_0():
         return check_bgp_route_metric(r1, "10.0.0.0/24", 0)
@@ -512,16 +379,8 @@ def test_6b_swap_metric_for_routemap():
         result is None
     ), "Route should have metric 0 after switching to route-map (stale metric cleared)"
 
-    edit_ok(r1, "delete", policy_model.at_route_map("RM_TEST"))
-    r1.vtysh_cmd(
-        """
-        configure terminal
-        router bgp 65001
-        address-family ipv4 unicast
-        redistribute static
-        end
-        """
-    )
+    edit_ok(r1, *redistributed("static"))
+    edit_ok(r1, "delete", at_statement("RM_TEST"))
 
 
 def test_7_routemap_match_clause_change():
@@ -537,15 +396,8 @@ def test_7_routemap_match_clause_change():
     edit_ok(
         r1,
         "merge",
-        policy_model.ROUTE_MAPS,
-        policy_model.route_maps(
-            policy_model.route_map(
-                "RM_TEST",
-                policy_model.entry(
-                    10, "permit", matches=[policy_model.match("match-tag", 100)]
-                ),
-            )
-        ),
+        ROOT,
+        policy(statement("RM_TEST", entry(10, {"tag": 100}), default="reject")),
     )
     static_model.vtysh_cmd(
         r1,
@@ -553,12 +405,10 @@ def test_7_routemap_match_clause_change():
         configure terminal
         no ip route 10.0.0.0/24 Null0
         ip route 10.0.0.0/24 Null0 tag 100
-        router bgp 65001
-        address-family ipv4 unicast
-        redistribute static route-map RM_TEST
         end
         """,
     )
+    edit_ok(r1, *redistributed("static", policy=["RM_TEST"]))
 
     def _check_present():
         return check_bgp_route(r1, "10.0.0.0/24", True)
@@ -571,13 +421,8 @@ def test_7_routemap_match_clause_change():
     edit_ok(
         r1,
         "merge",
-        policy_model.ROUTE_MAPS,
-        policy_model.route_maps(
-            policy_model.route_map(
-                "RM_TEST",
-                policy_model.entry(10, matches=[policy_model.match("match-tag", 200)]),
-            )
-        ),
+        ROOT,
+        policy(statement("RM_TEST", entry(10, {"tag": 200}))),
     )
 
     def _check_gone():
@@ -595,16 +440,8 @@ def test_7_routemap_match_clause_change():
         end
         """,
     )
-    edit_ok(r1, "delete", policy_model.at_route_map("RM_TEST"))
-    r1.vtysh_cmd(
-        """
-        configure terminal
-        router bgp 65001
-        address-family ipv4 unicast
-        redistribute static
-        end
-        """
-    )
+    edit_ok(r1, *redistributed("static"))
+    edit_ok(r1, "delete", at_statement("RM_TEST"))
 
 
 def test_8_add_match_clause_to_routemap():
@@ -620,20 +457,10 @@ def test_8_add_match_clause_to_routemap():
     edit_ok(
         r1,
         "merge",
-        policy_model.ROUTE_MAPS,
-        policy_model.route_maps(
-            policy_model.route_map("RM_TEST", policy_model.entry(10, "permit"))
-        ),
+        ROOT,
+        policy(statement("RM_TEST", entry(10, {}))),
     )
-    r1.vtysh_cmd(
-        """
-        configure terminal
-        router bgp 65001
-        address-family ipv4 unicast
-        redistribute static route-map RM_TEST
-        end
-        """
-    )
+    edit_ok(r1, *redistributed("static", policy=["RM_TEST"]))
 
     def _check_present():
         return check_bgp_route(r1, "10.0.0.0/24", True)
@@ -644,13 +471,8 @@ def test_8_add_match_clause_to_routemap():
     edit_ok(
         r1,
         "merge",
-        policy_model.ROUTE_MAPS,
-        policy_model.route_maps(
-            policy_model.route_map(
-                "RM_TEST",
-                policy_model.entry(10, matches=[policy_model.match("match-tag", 999)]),
-            )
-        ),
+        ROOT,
+        policy(statement("RM_TEST", entry(10, {"tag": 999}))),
     )
 
     def _check_gone():
@@ -659,16 +481,8 @@ def test_8_add_match_clause_to_routemap():
     _, result = topotest.run_and_expect(_check_gone, None, count=30, wait=1)
     assert result is None, "Route should be withdrawn after adding non-matching clause"
 
-    edit_ok(r1, "delete", policy_model.at_route_map("RM_TEST"))
-    r1.vtysh_cmd(
-        """
-        configure terminal
-        router bgp 65001
-        address-family ipv4 unicast
-        redistribute static
-        end
-        """
-    )
+    edit_ok(r1, *redistributed("static"))
+    edit_ok(r1, "delete", at_statement("RM_TEST"))
 
 
 def test_9_remove_match_clause_from_routemap():
@@ -684,25 +498,10 @@ def test_9_remove_match_clause_from_routemap():
     edit_ok(
         r1,
         "merge",
-        policy_model.ROUTE_MAPS,
-        policy_model.route_maps(
-            policy_model.route_map(
-                "RM_TEST",
-                policy_model.entry(
-                    10, "permit", matches=[policy_model.match("match-tag", 999)]
-                ),
-            )
-        ),
+        ROOT,
+        policy(statement("RM_TEST", entry(10, {"tag": 999}), default="reject")),
     )
-    r1.vtysh_cmd(
-        """
-        configure terminal
-        router bgp 65001
-        address-family ipv4 unicast
-        redistribute static route-map RM_TEST
-        end
-        """
-    )
+    edit_ok(r1, *redistributed("static", policy=["RM_TEST"]))
 
     def _check_gone():
         return check_bgp_route(r1, "10.0.0.0/24", False)
@@ -713,7 +512,7 @@ def test_9_remove_match_clause_from_routemap():
     edit_ok(
         r1,
         "delete",
-        policy_model.at_match("RM_TEST", 10, "match-tag"),
+        at_statement("RM_TEST", 10) + "/from/tag",
     )
 
     def _check_present():
@@ -722,16 +521,8 @@ def test_9_remove_match_clause_from_routemap():
     _, result = topotest.run_and_expect(_check_present, None, count=30, wait=1)
     assert result is None, "Route should appear after removing match clause"
 
-    edit_ok(r1, "delete", policy_model.at_route_map("RM_TEST"))
-    r1.vtysh_cmd(
-        """
-        configure terminal
-        router bgp 65001
-        address-family ipv4 unicast
-        redistribute static
-        end
-        """
-    )
+    edit_ok(r1, *redistributed("static"))
+    edit_ok(r1, "delete", at_statement("RM_TEST"))
 
 
 def test_10_prefixlist_change():
@@ -749,42 +540,23 @@ def test_10_prefixlist_change():
         [
             (
                 "merge",
-                policy_model.FILTERS,
-                policy_model.filters(
-                    prefix_lists=[
-                        policy_model.prefix_list(
-                            "ipv4",
-                            "PL_TEST",
-                            policy_model.prefix(5, "permit", "10.0.0.0/24"),
-                        )
-                    ]
-                ),
+                ROOT,
+                policy(prefix_list("PL_TEST", "10.0.0.0/24")),
             ),
             (
                 "merge",
-                policy_model.ROUTE_MAPS,
-                policy_model.route_maps(
-                    policy_model.route_map(
+                ROOT,
+                policy(
+                    statement(
                         "RM_TEST",
-                        policy_model.entry(
-                            10,
-                            "permit",
-                            matches=[policy_model.match("ipv4-prefix-list", "PL_TEST")],
-                        ),
+                        entry(10, {"prefix-list": "PL_TEST"}),
+                        default="reject",
                     )
                 ),
             ),
         ],
     )
-    r1.vtysh_cmd(
-        """
-        configure terminal
-        router bgp 65001
-        address-family ipv4 unicast
-        redistribute static route-map RM_TEST
-        end
-        """
-    )
+    edit_ok(r1, *redistributed("static", policy=["RM_TEST"]))
 
     def _check_present():
         return check_bgp_route(r1, "10.0.0.0/24", True)
@@ -794,15 +566,7 @@ def test_10_prefixlist_change():
 
     edit_ok(
         r1,
-        "merge",
-        policy_model.FILTERS,
-        policy_model.filters(
-            prefix_lists=[
-                policy_model.prefix_list(
-                    "ipv4", "PL_TEST", policy_model.prefix(5, None, "10.1.0.0/24")
-                )
-            ]
-        ),
+        *written(prefix_list("PL_TEST", "10.1.0.0/24")),
     )
 
     def _check_gone():
@@ -811,79 +575,52 @@ def test_10_prefixlist_change():
     _, result = topotest.run_and_expect(_check_gone, None, count=30, wait=1)
     assert result is None, "Route should be withdrawn after prefix-list change"
 
+    edit_ok(r1, *redistributed("static"))
     edits_ok(
         r1,
         [
-            ("delete", policy_model.at_route_map("RM_TEST"), None),
+            ("delete", at_statement("RM_TEST"), None),
             (
                 "delete",
-                policy_model.at_prefix_list("ipv4", "PL_TEST"),
+                at_prefix_list("PL_TEST"),
                 None,
             ),
         ],
     )
-    r1.vtysh_cmd(
-        """
-        configure terminal
-        router bgp 65001
-        address-family ipv4 unicast
-        redistribute static
-        end
-        """
-    )
 
 
 def test_11_prefixlist_action_change():
-    """Test 11: Prefix-list action change: permit -> deny."""
+    """Test 11: the prefix-list loses its only prefix and takes nothing."""
     tgen = get_topogen()
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
 
     r1 = tgen.gears["r1"]
 
-    step("11. Change prefix-list from permit to deny")
+    step("11. Take the prefix out of the prefix-list")
 
     edits_ok(
         r1,
         [
             (
                 "merge",
-                policy_model.FILTERS,
-                policy_model.filters(
-                    prefix_lists=[
-                        policy_model.prefix_list(
-                            "ipv4",
-                            "PL_TEST",
-                            policy_model.prefix(5, "permit", "10.0.0.0/24"),
-                        )
-                    ]
-                ),
+                ROOT,
+                policy(prefix_list("PL_TEST", "10.0.0.0/24")),
             ),
             (
                 "merge",
-                policy_model.ROUTE_MAPS,
-                policy_model.route_maps(
-                    policy_model.route_map(
+                ROOT,
+                policy(
+                    statement(
                         "RM_TEST",
-                        policy_model.entry(
-                            10,
-                            "permit",
-                            matches=[policy_model.match("ipv4-prefix-list", "PL_TEST")],
-                        ),
+                        entry(10, {"prefix-list": "PL_TEST"}),
+                        default="reject",
                     )
                 ),
             ),
         ],
     )
-    r1.vtysh_cmd(
-        """
-        configure terminal
-        router bgp 65001
-        address-family ipv4 unicast
-        redistribute static route-map RM_TEST
-        end
-        """
-    )
+    edit_ok(r1, *redistributed("static", policy=["RM_TEST"]))
 
     def _check_present():
         return check_bgp_route(r1, "10.0.0.0/24", True)
@@ -891,47 +628,25 @@ def test_11_prefixlist_action_change():
     _, result = topotest.run_and_expect(_check_present, None, count=30, wait=1)
     assert result is None, "Route should match permit prefix-list"
 
-    edit_ok(
-        r1,
-        "merge",
-        policy_model.FILTERS,
-        policy_model.filters(
-            prefix_lists=[
-                policy_model.prefix_list(
-                    "ipv4",
-                    "PL_TEST",
-                    policy_model.entry(5, "deny"),
-                    policy_model.prefix(10, "permit", "any"),
-                )
-            ]
-        ),
-    )
+    edit_ok(r1, *written(prefix_list("PL_TEST")))
 
     def _check_gone():
         return check_bgp_route(r1, "10.0.0.0/24", False)
 
     _, result = topotest.run_and_expect(_check_gone, None, count=30, wait=1)
-    assert result is None, "Route should be withdrawn after prefix-list deny"
+    assert result is None, "Route should be withdrawn without its prefix in the list"
 
+    edit_ok(r1, *redistributed("static"))
     edits_ok(
         r1,
         [
-            ("delete", policy_model.at_route_map("RM_TEST"), None),
+            ("delete", at_statement("RM_TEST"), None),
             (
                 "delete",
-                policy_model.at_prefix_list("ipv4", "PL_TEST"),
+                at_prefix_list("PL_TEST"),
                 None,
             ),
         ],
-    )
-    r1.vtysh_cmd(
-        """
-        configure terminal
-        router bgp 65001
-        address-family ipv4 unicast
-        redistribute static
-        end
-        """
     )
 
 
@@ -948,20 +663,10 @@ def test_12_add_set_metric_to_routemap():
     edit_ok(
         r1,
         "merge",
-        policy_model.ROUTE_MAPS,
-        policy_model.route_maps(
-            policy_model.route_map("RM_TEST", policy_model.entry(10, "permit"))
-        ),
+        ROOT,
+        policy(statement("RM_TEST", entry(10, {}))),
     )
-    r1.vtysh_cmd(
-        """
-        configure terminal
-        router bgp 65001
-        address-family ipv4 unicast
-        redistribute static route-map RM_TEST
-        end
-        """
-    )
+    edit_ok(r1, *redistributed("static", policy=["RM_TEST"]))
 
     def _check_metric_0():
         return check_bgp_route_metric(r1, "10.0.0.0/24", 0)
@@ -972,15 +677,8 @@ def test_12_add_set_metric_to_routemap():
     edit_ok(
         r1,
         "merge",
-        policy_model.ROUTE_MAPS,
-        policy_model.route_maps(
-            policy_model.route_map(
-                "RM_TEST",
-                policy_model.entry(
-                    10, actions=[policy_model.action("set-metric", 150)]
-                ),
-            )
-        ),
+        ROOT,
+        policy(statement("RM_TEST", entry(10, {}, {"metric": {"set": 150}}))),
     )
 
     def _check_metric_150():
@@ -989,16 +687,8 @@ def test_12_add_set_metric_to_routemap():
     _, result = topotest.run_and_expect(_check_metric_150, None, count=30, wait=1)
     assert result is None, "Route should have metric 150"
 
-    edit_ok(r1, "delete", policy_model.at_route_map("RM_TEST"))
-    r1.vtysh_cmd(
-        """
-        configure terminal
-        router bgp 65001
-        address-family ipv4 unicast
-        redistribute static
-        end
-        """
-    )
+    edit_ok(r1, *redistributed("static"))
+    edit_ok(r1, "delete", at_statement("RM_TEST"))
 
 
 def test_13_change_set_metric_value():
@@ -1014,25 +704,10 @@ def test_13_change_set_metric_value():
     edit_ok(
         r1,
         "merge",
-        policy_model.ROUTE_MAPS,
-        policy_model.route_maps(
-            policy_model.route_map(
-                "RM_TEST",
-                policy_model.entry(
-                    10, "permit", actions=[policy_model.action("set-metric", 100)]
-                ),
-            )
-        ),
+        ROOT,
+        policy(statement("RM_TEST", entry(10, {}, {"metric": {"set": 100}}))),
     )
-    r1.vtysh_cmd(
-        """
-        configure terminal
-        router bgp 65001
-        address-family ipv4 unicast
-        redistribute static route-map RM_TEST
-        end
-        """
-    )
+    edit_ok(r1, *redistributed("static", policy=["RM_TEST"]))
 
     def _check_metric_100():
         return check_bgp_route_metric(r1, "10.0.0.0/24", 100)
@@ -1043,15 +718,8 @@ def test_13_change_set_metric_value():
     edit_ok(
         r1,
         "merge",
-        policy_model.ROUTE_MAPS,
-        policy_model.route_maps(
-            policy_model.route_map(
-                "RM_TEST",
-                policy_model.entry(
-                    10, actions=[policy_model.action("set-metric", 250)]
-                ),
-            )
-        ),
+        ROOT,
+        policy(statement("RM_TEST", entry(10, {}, {"metric": {"set": 250}}))),
     )
 
     def _check_metric_250():
@@ -1060,16 +728,8 @@ def test_13_change_set_metric_value():
     _, result = topotest.run_and_expect(_check_metric_250, None, count=30, wait=1)
     assert result is None, "Route should have metric 250"
 
-    edit_ok(r1, "delete", policy_model.at_route_map("RM_TEST"))
-    r1.vtysh_cmd(
-        """
-        configure terminal
-        router bgp 65001
-        address-family ipv4 unicast
-        redistribute static
-        end
-        """
-    )
+    edit_ok(r1, *redistributed("static"))
+    edit_ok(r1, "delete", at_statement("RM_TEST"))
 
 
 def test_14_redistribute_with_routemap_and_metric():
@@ -1087,42 +747,23 @@ def test_14_redistribute_with_routemap_and_metric():
         [
             (
                 "merge",
-                policy_model.FILTERS,
-                policy_model.filters(
-                    prefix_lists=[
-                        policy_model.prefix_list(
-                            "ipv4",
-                            "PL_TEST",
-                            policy_model.prefix(5, "permit", "10.0.0.0/24"),
-                        )
-                    ]
-                ),
+                ROOT,
+                policy(prefix_list("PL_TEST", "10.0.0.0/24")),
             ),
             (
                 "merge",
-                policy_model.ROUTE_MAPS,
-                policy_model.route_maps(
-                    policy_model.route_map(
+                ROOT,
+                policy(
+                    statement(
                         "RM_TEST",
-                        policy_model.entry(
-                            10,
-                            "permit",
-                            matches=[policy_model.match("ipv4-prefix-list", "PL_TEST")],
-                        ),
+                        entry(10, {"prefix-list": "PL_TEST"}),
+                        default="reject",
                     )
                 ),
             ),
         ],
     )
-    r1.vtysh_cmd(
-        """
-        configure terminal
-        router bgp 65001
-        address-family ipv4 unicast
-        redistribute static route-map RM_TEST metric 100
-        end
-        """
-    )
+    edit_ok(r1, *redistributed("static", policy=["RM_TEST"], metric=100))
 
     def _check_metric_100():
         return check_bgp_route_metric(r1, "10.0.0.0/24", 100)
@@ -1132,15 +773,7 @@ def test_14_redistribute_with_routemap_and_metric():
 
     step("14. Change to route-map only (should clear metric)")
 
-    r1.vtysh_cmd(
-        """
-        configure terminal
-        router bgp 65001
-        address-family ipv4 unicast
-        redistribute static route-map RM_TEST
-        end
-        """
-    )
+    edit_ok(r1, *redistributed("static", policy=["RM_TEST"]))
 
     def _check_metric_0():
         return check_bgp_route_metric(r1, "10.0.0.0/24", 0)
@@ -1148,25 +781,17 @@ def test_14_redistribute_with_routemap_and_metric():
     _, result = topotest.run_and_expect(_check_metric_0, None, count=30, wait=1)
     assert result is None, "Metric should be cleared when switching to route-map only"
 
+    edit_ok(r1, *redistributed("static"))
     edits_ok(
         r1,
         [
-            ("delete", policy_model.at_route_map("RM_TEST"), None),
+            ("delete", at_statement("RM_TEST"), None),
             (
                 "delete",
-                policy_model.at_prefix_list("ipv4", "PL_TEST"),
+                at_prefix_list("PL_TEST"),
                 None,
             ),
         ],
-    )
-    r1.vtysh_cmd(
-        """
-        configure terminal
-        router bgp 65001
-        address-family ipv4 unicast
-        redistribute static
-        end
-        """
     )
 
 
@@ -1185,43 +810,23 @@ def test_15_redistribute_routemap_metric_to_metric_only():
         [
             (
                 "merge",
-                policy_model.FILTERS,
-                policy_model.filters(
-                    prefix_lists=[
-                        policy_model.prefix_list(
-                            "ipv4",
-                            "PL_TEST",
-                            policy_model.prefix(5, "permit", "10.0.0.0/24"),
-                        )
-                    ]
-                ),
+                ROOT,
+                policy(prefix_list("PL_TEST", "10.0.0.0/24")),
             ),
             (
                 "merge",
-                policy_model.ROUTE_MAPS,
-                policy_model.route_maps(
-                    policy_model.route_map(
+                ROOT,
+                policy(
+                    statement(
                         "RM_TEST",
-                        policy_model.entry(
-                            10,
-                            "permit",
-                            matches=[policy_model.match("ipv4-prefix-list", "PL_TEST")],
-                            actions=[policy_model.action("set-metric", 999)],
-                        ),
+                        entry(10, {"prefix-list": "PL_TEST"}, {"metric": {"set": 999}}),
+                        default="reject",
                     )
                 ),
             ),
         ],
     )
-    r1.vtysh_cmd(
-        """
-        configure terminal
-        router bgp 65001
-        address-family ipv4 unicast
-        redistribute static route-map RM_TEST metric 100
-        end
-        """
-    )
+    edit_ok(r1, *redistributed("static", policy=["RM_TEST"], metric=100))
 
     # Route-map set metric should override redistribute metric
     def _check_metric_999():
@@ -1232,15 +837,7 @@ def test_15_redistribute_routemap_metric_to_metric_only():
         result is None
     ), "Route should have metric 999 (route-map overrides redistribute metric)"
 
-    r1.vtysh_cmd(
-        """
-        configure terminal
-        router bgp 65001
-        address-family ipv4 unicast
-        redistribute static metric 200
-        end
-        """
-    )
+    edit_ok(r1, *redistributed("static", metric=200))
 
     def _check_metric_200():
         return check_bgp_route_metric(r1, "10.0.0.0/24", 200)
@@ -1248,25 +845,17 @@ def test_15_redistribute_routemap_metric_to_metric_only():
     _, result = topotest.run_and_expect(_check_metric_200, None, count=30, wait=1)
     assert result is None, "Route should have metric 200 after removing route-map"
 
+    edit_ok(r1, *redistributed("static"))
     edits_ok(
         r1,
         [
-            ("delete", policy_model.at_route_map("RM_TEST"), None),
+            ("delete", at_statement("RM_TEST"), None),
             (
                 "delete",
-                policy_model.at_prefix_list("ipv4", "PL_TEST"),
+                at_prefix_list("PL_TEST"),
                 None,
             ),
         ],
-    )
-    r1.vtysh_cmd(
-        """
-        configure terminal
-        router bgp 65001
-        address-family ipv4 unicast
-        redistribute static
-        end
-        """
     )
 
 

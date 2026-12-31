@@ -57,7 +57,7 @@ import os
 
 import pytest
 from lib import topotest
-from lib import policy_model
+from lib.policy_statements import ROOT, entry, policy, statement
 from lib.topogen import Topogen, get_topogen
 from lib.mgmt_edit import edit_ok
 
@@ -462,19 +462,15 @@ def test_retain_decided_as_stored():
     edit_ok(
         r1,
         "merge",
-        policy_model.ROUTE_MAPS,
-        policy_model.route_maps(
-            policy_model.route_map(
+        ROOT,
+        policy(
+            statement(
                 "STRIP",
-                policy_model.entry(
-                    10,
-                    "permit",
-                    actions=[policy_model.action("set-extcommunity-none", True)],
-                ),
+                entry(10, {}, {"extended-community": {"remove": {"all": [None]}}}),
             )
         ),
     )
-    r2_policy(r1, {"keep-pre-policy-routes": True, "import-route-map": "STRIP"})
+    r2_policy(r1, {"keep-pre-policy-routes": True, "import-policy": ["STRIP"]})
     expect(vrf_has(r1, "BLUE", REMOTE_NET, False), "BLUE without r2's route-target")
     expect(vpn_has(r1, REMOTE_RD, REMOTE_NET), "r1 keeps the route with retain-all")
 
@@ -491,7 +487,7 @@ def test_retain_decided_as_stored():
     bgp_remove(
         r1,
         "default",
-        "/neighbor[address='{}']/address-family/ipv4-vpn/import-route-map".format(R2),
+        "/neighbor[address='{}']/address-family/ipv4-vpn/import-policy".format(R2),
     )
     r2_policy(r1, {"keep-pre-policy-routes": False})
     expect(vrf_has(r1, "BLUE", REMOTE_NET), "r2's route back in BLUE")
@@ -514,7 +510,7 @@ def r2_network(r2, prefix, rd, label, rmap, present):
         "assigned-number": int(number),
         "prefix": prefix,
         "label": label,
-        "route-map": rmap,
+        "policy": [rmap],
     }
     bgp_merge(
         r2,

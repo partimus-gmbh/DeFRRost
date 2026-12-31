@@ -14,6 +14,7 @@ for what in (
     "a policy decides and answers as its parts say",
     "nothing is left of an empty configuration",
     "no memory is left of it",
+    "a daemon that refuses a policy keeps what it has",
     "a change gives what the new state gives from nothing",
     "the step has what changed and what reaches it",
     "one step for a change, none for a description",

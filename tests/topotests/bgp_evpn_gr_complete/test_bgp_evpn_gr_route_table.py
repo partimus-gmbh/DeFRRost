@@ -20,7 +20,7 @@ import sys
 
 import pytest
 from lib import topotest
-from lib import policy_model
+from lib.policy_statements import ROOT, entry, policy, statement
 from lib.mgmt_edit import edits_ok
 
 CWD = os.path.dirname(os.path.realpath(__file__))
@@ -85,15 +85,13 @@ def holds(r1, table, want):
 
 def into_table(r1, table):
     "r1 puts the IPv4 routes of r2 into table."
-    action = policy_model.action("table", table)
-    entry = policy_model.entry(10, "permit", actions=[action])
-    maps = policy_model.route_maps(policy_model.route_map("table", entry))
-    family = {"ipv4-unicast": {"import-route-map": "table"}}
+    maps = policy(statement("table", entry(10, {}, {"table": table})))
+    family = {"ipv4-unicast": {"import-policy": ["table"]}}
     neighbor = {"address": "192.168.1.2", "address-family": family}
     edits_ok(
         r1,
         [
-            ("merge", policy_model.ROUTE_MAPS, maps),
+            ("merge", ROOT, maps),
             ("merge", DEFAULT_BGP, {"frr-bgp:bgp": {"neighbor": [neighbor]}}),
         ],
     )

@@ -34,7 +34,6 @@ sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
 from lib import topotest
-from lib import policy_model
 from lib.mgmt_edit import (
     VRF,
     config_loads_ok,
@@ -44,6 +43,7 @@ from lib.mgmt_edit import (
     edits_refused,
     vrf_edits,
 )
+from lib.policy_statements import entry, statement, written
 from lib.topogen import Topogen
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
@@ -134,10 +134,7 @@ def prefix_routes(family, data):
 
 ASYMMETRIC = {"rt2-irb-model": {"send": "asymmetric-only"}}
 
-RMAP = policy_model.ROUTE_MAPS
-RM1 = policy_model.route_maps(
-    policy_model.route_map("rm1", policy_model.entry(10, "permit"))
-)
+RM1 = statement("rm1", entry(10, {}))
 
 # Of each row that bgpd alone applies, and the subnet routes of a bridge
 # domain: an id, the merge that writes it, the path of the leaf.
@@ -194,7 +191,7 @@ SETTING_CASES = [
 for _family in ("ipv4", "ipv6"):
     for _leaf, _value in (
         ("advertise", "enable"),
-        ("export-route-map", "rm1"),
+        ("export-policy", ["rm1"]),
         ("gateway-ip", "enable"),
         ("readvertise-evpn-routes", "disable"),
         ("originate-default-route", "enable"),
@@ -505,8 +502,8 @@ def test_the_configuration_loads(tgen):
     r1 = tgen.gears["r1"]
     config_loads_ok(r1)
     wait_for(backends(r1), "zebra or bgpd is no backend of mgmtd")
-    # the map an export-route-map case names: the leaf is a reference
-    edit_ok(r1, "merge", RMAP, RM1)
+    # the policy an export-policy case names: the leaf-list is of references
+    edit_ok(r1, *written(RM1))
 
 
 def test_the_built_leaves_are_taken(tgen):

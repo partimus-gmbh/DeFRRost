@@ -44,6 +44,7 @@ import time
 from contextlib import contextmanager
 
 from lib import topotest
+from lib.in_memory import InMemory
 
 CWD = os.path.dirname(os.path.realpath(__file__))
 TOOL = os.path.join(CWD, "numbered_frames.py")
@@ -292,12 +293,13 @@ class Ruler:
         self.vlans = vlans
         self.hosts = hosts
         self.phases = {}
-        self.base = os.path.join(tgen.logdir, "ruler%d" % Ruler.runs)
+        self.files = InMemory(tgen.logdir)
+        self.name = "ruler%d" % Ruler.runs
         self.procs = []
         self.returned = self.twice = self.lost = self.filtered = None
 
     def _path(self, node, what):
-        return "%s-%s-%s" % (self.base, node, what)
+        return self.files.path("%s-%s-%s" % (self.name, node, what))
 
     def _start(self, node, args, out):
         command = "exec python3 %s %s --out %s 2> %s" % (
@@ -358,6 +360,12 @@ class Ruler:
         return self
 
     def __exit__(self, kind, value, trace):
+        try:
+            self._end(kind)
+        finally:
+            self.files.keep()
+
+    def _end(self, kind):
         if kind is not None:
             for _, _, proc in self.procs:
                 proc.terminate()

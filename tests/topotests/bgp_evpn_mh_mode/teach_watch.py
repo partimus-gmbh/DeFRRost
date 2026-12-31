@@ -23,6 +23,7 @@ import sys
 import time
 
 ETH_P_ALL, SOL_PACKET, PACKET_AUXDATA, SO_RCVBUFFORCE = 3, 263, 8, 33
+SO_TIMESTAMPNS = 35
 OUTGOING, VLAN_VALID, TEACH = 4, 1 << 4, 0x88B5
 ending = []
 
@@ -39,6 +40,8 @@ def main():
         s = socket.socket(socket.AF_PACKET, socket.SOCK_RAW, socket.htons(ETH_P_ALL))
         s.setsockopt(socket.SOL_SOCKET, SO_RCVBUFFORCE, 1 << 26)
         s.setsockopt(SOL_PACKET, PACKET_AUXDATA, 1)
+        # when a frame came, and not when this process gets to it
+        s.setsockopt(socket.SOL_SOCKET, SO_TIMESTAMPNS, 1)
         s.bind((dev, ETH_P_ALL))
         s.setblocking(False)
         socks[s] = dev
@@ -51,7 +54,12 @@ def main():
                 if addr[2] == OUTGOING:
                     continue
                 vlan, at = None, 12
-                for _, _, d in aux:
+                age = 0
+                for level, _, d in aux:
+                    if level == socket.SOL_SOCKET:
+                        seconds, nanoseconds = struct.unpack("@ll", d)
+                        age = time.time() - seconds - nanoseconds / 1e9
+                        continue
                     status, _, _, _, _, tci, _ = struct.unpack("=IIIHHHH", d[:20])
                     if status & VLAN_VALID:
                         vlan = tci & 0xFFF
@@ -63,7 +71,8 @@ def main():
                 if kind != TEACH:
                     continue
                 seen = [socks[s], vlan, text(data[:6]), text(data[6:12])]
-                lines.write(json.dumps(seen + [len(data), time.monotonic()]) + "\n")
+                came = time.monotonic() - age
+                lines.write(json.dumps(seen + [len(data), came]) + "\n")
             lines.flush()
 
 

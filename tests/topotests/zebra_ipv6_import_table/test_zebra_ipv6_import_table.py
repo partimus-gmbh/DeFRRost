@@ -12,10 +12,16 @@ import platform
 # Import topogen and topotest helpers
 from lib import static_model
 from lib import topotest
-from lib import policy_model
 from lib.topogen import Topogen, get_topogen
 from lib.mgmt_edit import edit_ok
-from lib.policy_model import running
+from lib.policy_statements import (
+    at_statement,
+    entry,
+    names,
+    running,
+    statement,
+    written,
+)
 from lib.router_model import check_table_imports, table_import, table_import_delete
 from lib.topolog import logger
 from lib.common_config import step, write_test_header
@@ -75,9 +81,9 @@ def teardown_module():
     tgen.stop_topology()
 
 
-def route_maps(r1):
-    "The names of the route-maps in mgmtd's running data."
-    return policy_model.names(running(r1, policy_model.ROUTE_MAP), "route-map")
+def policies(r1):
+    "The names of the policies in mgmtd's running data."
+    return names(running(r1), "policy-statement")
 
 
 def test_zebra_urib_import(request):
@@ -168,17 +174,10 @@ def test_zebra_urib_import(request):
     _, result = topotest.run_and_expect(test_func, None)
     assert result is None, result
 
-    step("Re-import with route-map and verify show running")
+    step("Re-import with a policy and verify show running")
     table_import_delete(r1, "ipv6-unicast", 10)
-    edit_ok(
-        r1,
-        "merge",
-        policy_model.ROUTE_MAPS,
-        policy_model.route_maps(
-            policy_model.route_map("IMPORT6-FILTER", policy_model.entry(10, "permit"))
-        ),
-    )
-    table_import(r1, "ipv6-unicast", 10, distance=123, route_map="IMPORT6-FILTER")
+    edit_ok(r1, *written(statement("IMPORT6-FILTER", entry(10, {}))))
+    table_import(r1, "ipv6-unicast", 10, distance=123, policies=["IMPORT6-FILTER"])
 
     expected = json.loads(open(import_json_file).read())
     test_func = partial(topotest.router_json_cmp, r1, "show ipv6 route json", expected)
@@ -188,16 +187,16 @@ def test_zebra_urib_import(request):
     test_func = partial(
         check_table_imports,
         r1,
-        present=[("ipv6-unicast", 10, 123, "IMPORT6-FILTER")],
+        present=[("ipv6-unicast", 10, 123, ["IMPORT6-FILTER"])],
     )
     _, result = topotest.run_and_expect(test_func, None)
     assert result is None, result
-    assert "IMPORT6-FILTER" in route_maps(
+    assert "IMPORT6-FILTER" in policies(
         r1
-    ), "route-map IMPORT6-FILTER not in mgmtd's running data"
+    ), "policy IMPORT6-FILTER not in mgmtd's running data"
 
     table_import_delete(r1, "ipv6-unicast", 10)
-    edit_ok(r1, "delete", policy_model.at_route_map("IMPORT6-FILTER"))
+    edit_ok(r1, "delete", at_statement("IMPORT6-FILTER"))
 
     test_func = partial(
         check_table_imports,
@@ -206,9 +205,9 @@ def test_zebra_urib_import(request):
     )
     _, result = topotest.run_and_expect(test_func, None)
     assert result is None, result
-    assert "IMPORT6-FILTER" not in route_maps(
+    assert "IMPORT6-FILTER" not in policies(
         r1
-    ), "route-map IMPORT6-FILTER in mgmtd's running data"
+    ), "policy IMPORT6-FILTER in mgmtd's running data"
 
 
 def test_zebra_mrib_import(request):

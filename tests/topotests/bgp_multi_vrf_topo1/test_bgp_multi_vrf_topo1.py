@@ -42,31 +42,31 @@ FUNC_11:
     Verify intra-vrf and inter-vrf communication
     between eBGP peers.
 FUNC_12_a:
-    Configure route-maps within a VRF, to alter BGP attributes.
-    Verify that route-map doesn't affect any other VRF instances'
+    Configure policies within a VRF, to alter BGP attributes.
+    Verify that policy doesn't affect any other VRF instances'
     routing on DUT.
 FUNC_12_b:
-    Configure route-maps within a VRF, to alter BGP attributes.
-    Verify that route-map doesn't affect any other VRF instances'
+    Configure policies within a VRF, to alter BGP attributes.
+    Verify that policy doesn't affect any other VRF instances'
     routing on DUT.
 FUNC_12_c:
-    Configure route-maps within a VRF, to alter BGP attributes.
-    Verify that route-map doesn't affect any other VRF instances'
+    Configure policies within a VRF, to alter BGP attributes.
+    Verify that policy doesn't affect any other VRF instances'
     routing on DUT.
 FUNC_12_d:
-    Configure route-maps within a VRF, to alter BGP attributes.
-    Verify that route-map doesn't affect any other VRF instances'
+    Configure policies within a VRF, to alter BGP attributes.
+    Verify that policy doesn't affect any other VRF instances'
     routing on DUT.
 FUNC_12_e:
-    Configure route-maps within a VRF, to alter BGP attributes.
-    Verify that route-map doesn't affect any other VRF instances'
+    Configure policies within a VRF, to alter BGP attributes.
+    Verify that policy doesn't affect any other VRF instances'
     routing on DUT.
 FUNC_12_f:
-    Configure route-maps within a VRF, to alter BGP attributes.
-    Verify that route-map doesn't affect any other VRF instances'
+    Configure policies within a VRF, to alter BGP attributes.
+    Verify that policy doesn't affect any other VRF instances'
     routing on DUT.
 FUNC_13:
-    Configure a route-map on DUT to match traffic based
+    Configure a policy on DUT to match traffic based
     on a VRF interfaces.
 FUNC_14:
     Test VRF-lite with Static+BGP originated routes.
@@ -74,13 +74,13 @@ FUNC_15:
     Configure prefix-lists on DUT and apply to BGP peers to
     permit/deny prefixes.
 FUNC_16_1:
-    Configure a route-map on DUT to match traffic based various
+    Configure a policy on DUT to match traffic based various
     match/set causes.
 FUNC_16_2:
-    Configure a route-map on DUT to match traffic based various
+    Configure a policy on DUT to match traffic based various
     match/set causes.
 FUNC_16_3:
-    Configure a route-map on DUT to match traffic based various
+    Configure a policy on DUT to match traffic based various
     match/set causes.
 """
 
@@ -108,13 +108,20 @@ from lib.common_config import (
     check_address_types,
     write_test_footer,
     reset_config_on_routers,
-    create_route_maps,
     create_static_routes,
-    create_prefix_lists,
     create_interface_in_kernel,
-    create_bgp_community_lists,
     check_router_status,
     required_linux_kernel_version,
+    create_policy,
+)
+from lib.policy_statements import (
+    communities,
+    community_list,
+    entry,
+    large_communities,
+    large_community_list,
+    prefix_list,
+    statement,
 )
 
 from lib.topolog import logger
@@ -1476,22 +1483,22 @@ def test_end_to_end_traffic_isolation_p0(request):
     for addr_type in ADDR_TYPES:
         input_dict_4 = {
             "blue1": {
-                "route_maps": {
-                    "ASP_{}".format(addr_type): [
-                        {
-                            "action": "permit",
-                            "set": {"path": {"as_num": 123, "as_action": "prepend"}},
-                        }
+                "policy": {
+                    "policy-statement": [
+                        statement(
+                            "ASP_{}".format(addr_type),
+                            entry(10, {}, {"as-path": {"prepend": {"as-number": 123}}}),
+                        )
                     ]
                 }
             }
         }
-        result = create_route_maps(tgen, input_dict_4)
+        result = create_policy(tgen, input_dict_4)
         assert result is True, "Testcase {} : Failed \n Error: {}".format(
             tc_name, result
         )
 
-    step("Apply route-map to neighbours")
+    step("Apply policy to neighbours")
 
     input_dict_5 = {
         "blue1": {
@@ -1506,12 +1513,7 @@ def test_end_to_end_traffic_isolation_p0(request):
                                     "r1": {
                                         "dest_link": {
                                             "blue1-link1": {
-                                                "route_maps": [
-                                                    {
-                                                        "name": "ASP_ipv4",
-                                                        "direction": "out",
-                                                    }
-                                                ]
+                                                "export-policy": ["ASP_ipv4"]
                                             }
                                         }
                                     }
@@ -1524,12 +1526,7 @@ def test_end_to_end_traffic_isolation_p0(request):
                                     "r1": {
                                         "dest_link": {
                                             "blue1-link1": {
-                                                "route_maps": [
-                                                    {
-                                                        "name": "ASP_ipv6",
-                                                        "direction": "out",
-                                                    }
-                                                ]
+                                                "export-policy": ["ASP_ipv6"]
                                             }
                                         }
                                     }
@@ -1548,12 +1545,7 @@ def test_end_to_end_traffic_isolation_p0(request):
                                     "r1": {
                                         "dest_link": {
                                             "blue1-link2": {
-                                                "route_maps": [
-                                                    {
-                                                        "name": "ASP_ipv4",
-                                                        "direction": "out",
-                                                    }
-                                                ]
+                                                "export-policy": ["ASP_ipv4"]
                                             }
                                         }
                                     }
@@ -1566,12 +1558,7 @@ def test_end_to_end_traffic_isolation_p0(request):
                                     "r1": {
                                         "dest_link": {
                                             "blue1-link2": {
-                                                "route_maps": [
-                                                    {
-                                                        "name": "ASP_ipv6",
-                                                        "direction": "out",
-                                                    }
-                                                ]
+                                                "export-policy": ["ASP_ipv6"]
                                             }
                                         }
                                     }
@@ -2327,8 +2314,8 @@ def test_inter_vrf_and_intra_vrf_communication_eBGP_p0(request):
 def test_route_map_within_vrf_to_alter_bgp_attribute_nexthop_p0(request):
     """
     FUNC_12_a:
-    Configure route-maps within a VRF, to alter BGP attributes.
-    Verify that route-map doesn't affect any other VRF instances'
+    Configure policies within a VRF, to alter BGP attributes.
+    Verify that policy doesn't affect any other VRF instances'
     routing on DUT.
     """
 
@@ -2666,8 +2653,8 @@ def test_route_map_within_vrf_to_alter_bgp_attribute_nexthop_p0(request):
 def test_route_map_within_vrf_to_alter_bgp_attribute_p0(request, attribute):
     """
     FUNC_12_b/c/d:
-    Configure route-maps within a VRF, to alter BGP attributes.
-    Verify that route-map doesn't affect any other VRF instances'
+    Configure policies within a VRF, to alter BGP attributes.
+    Verify that policy doesn't affect any other VRF instances'
     routing on DUT.
     """
 
@@ -2794,28 +2781,36 @@ def test_route_map_within_vrf_to_alter_bgp_attribute_p0(request, attribute):
     result = create_router_bgp(tgen, topo, input_dict_3)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
-    step("Configure a route-maps to influence BGP parameters - " " Local Preference")
+    step("Configure a policies to influence BGP parameters - " " Local Preference")
 
+    leaf = "local-preference" if attribute == "locPrf" else attribute
+    low, high = [
+        {leaf: value if leaf == "weight" else {"set": value}} for value in (120, 150)
+    ]
     for addr_type in ADDR_TYPES:
         input_dict_4 = {
             "r2": {
-                "route_maps": {
-                    "rmap_r1_{}".format(addr_type): [
-                        {"action": "permit", "set": {attribute: 120}}
-                    ],
-                    "rmap_r3_{}".format(addr_type): [
-                        {"action": "permit", "set": {attribute: 150}}
-                    ],
+                "policy": {
+                    "policy-statement": [
+                        statement(
+                            "rmap_r1_{}".format(addr_type),
+                            entry(10, {}, low),
+                        ),
+                        statement(
+                            "rmap_r3_{}".format(addr_type),
+                            entry(10, {}, high),
+                        ),
+                    ]
                 }
             }
         }
 
-        result = create_route_maps(tgen, input_dict_4)
+        result = create_policy(tgen, input_dict_4)
         assert result is True, "Testcase {} : Failed \n Error: {}".format(
             tc_name, result
         )
 
-    step("Configure neighbor for route map")
+    step("Configure neighbor for policy")
     input_dict_4 = {
         "r2": {
             "bgp": [
@@ -2829,24 +2824,14 @@ def test_route_map_within_vrf_to_alter_bgp_attribute_p0(request, attribute):
                                     "r1": {
                                         "dest_link": {
                                             "r2-link1": {
-                                                "route_maps": [
-                                                    {
-                                                        "name": "rmap_r1_ipv4",
-                                                        "direction": "in",
-                                                    }
-                                                ]
+                                                "import-policy": ["rmap_r1_ipv4"]
                                             }
                                         }
                                     },
                                     "r3": {
                                         "dest_link": {
                                             "r2-link1": {
-                                                "route_maps": [
-                                                    {
-                                                        "name": "rmap_r3_ipv4",
-                                                        "direction": "in",
-                                                    }
-                                                ]
+                                                "import-policy": ["rmap_r3_ipv4"]
                                             }
                                         }
                                     },
@@ -2859,24 +2844,14 @@ def test_route_map_within_vrf_to_alter_bgp_attribute_p0(request, attribute):
                                     "r1": {
                                         "dest_link": {
                                             "r2-link1": {
-                                                "route_maps": [
-                                                    {
-                                                        "name": "rmap_r1_ipv6",
-                                                        "direction": "in",
-                                                    }
-                                                ]
+                                                "import-policy": ["rmap_r1_ipv6"]
                                             }
                                         }
                                     },
                                     "r3": {
                                         "dest_link": {
                                             "r2-link1": {
-                                                "route_maps": [
-                                                    {
-                                                        "name": "rmap_r3_ipv6",
-                                                        "direction": "in",
-                                                    }
-                                                ]
+                                                "import-policy": ["rmap_r3_ipv6"]
                                             }
                                         }
                                     },
@@ -2895,24 +2870,14 @@ def test_route_map_within_vrf_to_alter_bgp_attribute_p0(request, attribute):
                                     "r1": {
                                         "dest_link": {
                                             "r2-link2": {
-                                                "route_maps": [
-                                                    {
-                                                        "name": "rmap_r1_ipv4",
-                                                        "direction": "in",
-                                                    }
-                                                ]
+                                                "import-policy": ["rmap_r1_ipv4"]
                                             }
                                         }
                                     },
                                     "r3": {
                                         "dest_link": {
                                             "r2-link2": {
-                                                "route_maps": [
-                                                    {
-                                                        "name": "rmap_r3_ipv4",
-                                                        "direction": "in",
-                                                    }
-                                                ]
+                                                "import-policy": ["rmap_r3_ipv4"]
                                             }
                                         }
                                     },
@@ -2925,24 +2890,14 @@ def test_route_map_within_vrf_to_alter_bgp_attribute_p0(request, attribute):
                                     "r1": {
                                         "dest_link": {
                                             "r2-link2": {
-                                                "route_maps": [
-                                                    {
-                                                        "name": "rmap_r1_ipv6",
-                                                        "direction": "in",
-                                                    }
-                                                ]
+                                                "import-policy": ["rmap_r1_ipv6"]
                                             }
                                         }
                                     },
                                     "r3": {
                                         "dest_link": {
                                             "r2-link2": {
-                                                "route_maps": [
-                                                    {
-                                                        "name": "rmap_r3_ipv6",
-                                                        "direction": "in",
-                                                    }
-                                                ]
+                                                "import-policy": ["rmap_r3_ipv6"]
                                             }
                                         }
                                     },
@@ -2961,24 +2916,14 @@ def test_route_map_within_vrf_to_alter_bgp_attribute_p0(request, attribute):
                                     "r1": {
                                         "dest_link": {
                                             "r2-link3": {
-                                                "route_maps": [
-                                                    {
-                                                        "name": "rmap_r1_ipv4",
-                                                        "direction": "in",
-                                                    }
-                                                ]
+                                                "import-policy": ["rmap_r1_ipv4"]
                                             }
                                         }
                                     },
                                     "r3": {
                                         "dest_link": {
                                             "r2-link3": {
-                                                "route_maps": [
-                                                    {
-                                                        "name": "rmap_r3_ipv4",
-                                                        "direction": "in",
-                                                    }
-                                                ]
+                                                "import-policy": ["rmap_r3_ipv4"]
                                             }
                                         }
                                     },
@@ -2991,24 +2936,14 @@ def test_route_map_within_vrf_to_alter_bgp_attribute_p0(request, attribute):
                                     "r1": {
                                         "dest_link": {
                                             "r2-link3": {
-                                                "route_maps": [
-                                                    {
-                                                        "name": "rmap_r1_ipv6",
-                                                        "direction": "in",
-                                                    }
-                                                ]
+                                                "import-policy": ["rmap_r1_ipv6"]
                                             }
                                         }
                                     },
                                     "r3": {
                                         "dest_link": {
                                             "r2-link3": {
-                                                "route_maps": [
-                                                    {
-                                                        "name": "rmap_r3_ipv6",
-                                                        "direction": "in",
-                                                    }
-                                                ]
+                                                "import-policy": ["rmap_r3_ipv6"]
                                             }
                                         }
                                     },
@@ -3027,24 +2962,14 @@ def test_route_map_within_vrf_to_alter_bgp_attribute_p0(request, attribute):
                                     "r1": {
                                         "dest_link": {
                                             "r2-link4": {
-                                                "route_maps": [
-                                                    {
-                                                        "name": "rmap_r1_ipv4",
-                                                        "direction": "in",
-                                                    }
-                                                ]
+                                                "import-policy": ["rmap_r1_ipv4"]
                                             }
                                         }
                                     },
                                     "r3": {
                                         "dest_link": {
                                             "r2-link4": {
-                                                "route_maps": [
-                                                    {
-                                                        "name": "rmap_r3_ipv4",
-                                                        "direction": "in",
-                                                    }
-                                                ]
+                                                "import-policy": ["rmap_r3_ipv4"]
                                             }
                                         }
                                     },
@@ -3057,24 +2982,14 @@ def test_route_map_within_vrf_to_alter_bgp_attribute_p0(request, attribute):
                                     "r1": {
                                         "dest_link": {
                                             "r2-link4": {
-                                                "route_maps": [
-                                                    {
-                                                        "name": "rmap_r1_ipv6",
-                                                        "direction": "in",
-                                                    }
-                                                ]
+                                                "import-policy": ["rmap_r1_ipv6"]
                                             }
                                         }
                                     },
                                     "r3": {
                                         "dest_link": {
                                             "r2-link4": {
-                                                "route_maps": [
-                                                    {
-                                                        "name": "rmap_r3_ipv6",
-                                                        "direction": "in",
-                                                    }
-                                                ]
+                                                "import-policy": ["rmap_r3_ipv6"]
                                             }
                                         }
                                     },
@@ -3152,8 +3067,8 @@ def test_route_map_within_vrf_to_alter_bgp_attribute_p0(request, attribute):
 def test_route_map_within_vrf_to_alter_bgp_attribute_aspath_p0(request):
     """
     FUNC_12_e:
-    Configure route-maps within a VRF, to alter BGP attributes.
-    Verify that route-map doesn't affect any other VRF instances'
+    Configure policies within a VRF, to alter BGP attributes.
+    Verify that policy doesn't affect any other VRF instances'
     routing on DUT.
     """
 
@@ -3280,29 +3195,40 @@ def test_route_map_within_vrf_to_alter_bgp_attribute_aspath_p0(request):
     result = create_router_bgp(tgen, topo, input_dict_3)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
-    step("Configure a route-maps to influence BGP parameters - " " Local Preference")
+    step("Configure a policies to influence BGP parameters - " " Local Preference")
 
     for addr_type in ADDR_TYPES:
         input_dict_4 = {
             "r2": {
-                "route_maps": {
-                    "rmap_r1_{}".format(addr_type): [
-                        {
-                            "action": "permit",
-                            "set": {
-                                "path": {"as_num": "111 222", "as_action": "prepend"}
-                            },
-                        }
+                "policy": {
+                    "policy-statement": [
+                        statement(
+                            "rmap_r1_{}".format(addr_type),
+                            entry(
+                                10,
+                                {},
+                                {
+                                    "as-path": {
+                                        "prepend": {
+                                            "sequence": [
+                                                {"name": "1", "as-number": 111},
+                                                {"name": "2", "as-number": 222},
+                                            ]
+                                        }
+                                    }
+                                },
+                            ),
+                        )
                     ]
                 }
             }
         }
-        result = create_route_maps(tgen, input_dict_4)
+        result = create_policy(tgen, input_dict_4)
         assert result is True, "Testcase {} : Failed \n Error: {}".format(
             tc_name, result
         )
 
-    step("Configure neighbor for route map")
+    step("Configure neighbor for policy")
     input_dict_4 = {
         "r2": {
             "bgp": [
@@ -3316,12 +3242,7 @@ def test_route_map_within_vrf_to_alter_bgp_attribute_aspath_p0(request):
                                     "r1": {
                                         "dest_link": {
                                             "r2-link1": {
-                                                "route_maps": [
-                                                    {
-                                                        "name": "rmap_r1_ipv4",
-                                                        "direction": "in",
-                                                    }
-                                                ]
+                                                "import-policy": ["rmap_r1_ipv4"]
                                             }
                                         }
                                     },
@@ -3335,12 +3256,7 @@ def test_route_map_within_vrf_to_alter_bgp_attribute_aspath_p0(request):
                                     "r1": {
                                         "dest_link": {
                                             "r2-link1": {
-                                                "route_maps": [
-                                                    {
-                                                        "name": "rmap_r1_ipv6",
-                                                        "direction": "in",
-                                                    }
-                                                ]
+                                                "import-policy": ["rmap_r1_ipv6"]
                                             }
                                         }
                                     },
@@ -3360,12 +3276,7 @@ def test_route_map_within_vrf_to_alter_bgp_attribute_aspath_p0(request):
                                     "r1": {
                                         "dest_link": {
                                             "r2-link2": {
-                                                "route_maps": [
-                                                    {
-                                                        "name": "rmap_r1_ipv4",
-                                                        "direction": "in",
-                                                    }
-                                                ]
+                                                "import-policy": ["rmap_r1_ipv4"]
                                             }
                                         }
                                     },
@@ -3379,12 +3290,7 @@ def test_route_map_within_vrf_to_alter_bgp_attribute_aspath_p0(request):
                                     "r1": {
                                         "dest_link": {
                                             "r2-link2": {
-                                                "route_maps": [
-                                                    {
-                                                        "name": "rmap_r1_ipv6",
-                                                        "direction": "in",
-                                                    }
-                                                ]
+                                                "import-policy": ["rmap_r1_ipv6"]
                                             }
                                         }
                                     },
@@ -3404,12 +3310,7 @@ def test_route_map_within_vrf_to_alter_bgp_attribute_aspath_p0(request):
                                     "r1": {
                                         "dest_link": {
                                             "r2-link3": {
-                                                "route_maps": [
-                                                    {
-                                                        "name": "rmap_r1_ipv4",
-                                                        "direction": "in",
-                                                    }
-                                                ]
+                                                "import-policy": ["rmap_r1_ipv4"]
                                             }
                                         }
                                     },
@@ -3423,12 +3324,7 @@ def test_route_map_within_vrf_to_alter_bgp_attribute_aspath_p0(request):
                                     "r1": {
                                         "dest_link": {
                                             "r2-link3": {
-                                                "route_maps": [
-                                                    {
-                                                        "name": "rmap_r1_ipv6",
-                                                        "direction": "in",
-                                                    }
-                                                ]
+                                                "import-policy": ["rmap_r1_ipv6"]
                                             }
                                         }
                                     },
@@ -3448,12 +3344,7 @@ def test_route_map_within_vrf_to_alter_bgp_attribute_aspath_p0(request):
                                     "r1": {
                                         "dest_link": {
                                             "r2-link4": {
-                                                "route_maps": [
-                                                    {
-                                                        "name": "rmap_r1_ipv4",
-                                                        "direction": "in",
-                                                    }
-                                                ]
+                                                "import-policy": ["rmap_r1_ipv4"]
                                             }
                                         }
                                     },
@@ -3467,12 +3358,7 @@ def test_route_map_within_vrf_to_alter_bgp_attribute_aspath_p0(request):
                                     "r1": {
                                         "dest_link": {
                                             "r2-link4": {
-                                                "route_maps": [
-                                                    {
-                                                        "name": "rmap_r1_ipv6",
-                                                        "direction": "in",
-                                                    }
-                                                ]
+                                                "import-policy": ["rmap_r1_ipv6"]
                                             }
                                         }
                                     },
@@ -3552,8 +3438,8 @@ def test_route_map_within_vrf_to_alter_bgp_attribute_aspath_p0(request):
 def test_route_map_within_vrf_to_alter_bgp_attribute_lcomm_p0(request):
     """
     FUNC_12_f:
-    Configure route-maps within a VRF, to alter BGP attributes.
-    Verify that route-map doesn't affect any other VRF instances'
+    Configure policies within a VRF, to alter BGP attributes.
+    Verify that policy doesn't affect any other VRF instances'
     routing on DUT.
     """
 
@@ -3680,66 +3566,76 @@ def test_route_map_within_vrf_to_alter_bgp_attribute_lcomm_p0(request):
     result = create_router_bgp(tgen, topo, input_dict_3)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
-    step("Configure a route-maps to influence BGP parameters - " " Large-community")
+    step("Configure a policies to influence BGP parameters - " " Large-community")
 
     step("Create standard large commumity-list in r2")
 
     for addr_type in ADDR_TYPES:
         input_dict_1 = {
             "r2": {
-                "bgp_community_lists": [
-                    {
-                        "community_type": "standard",
-                        "action": "permit",
-                        "name": "rmap_lcomm_{}".format(addr_type),
-                        "value": "1:1:1 1:2:3 2:1:1 2:2:2",
-                        "large": True,
-                    }
-                ]
+                "policy": {
+                    "large-community-list": [
+                        large_community_list(
+                            "rmap_lcomm_{}".format(addr_type), "1:1:1 1:2:3 2:1:1 2:2:2"
+                        )
+                    ]
+                }
             }
         }
-        result = create_bgp_community_lists(tgen, input_dict_1)
+        result = create_policy(tgen, input_dict_1)
         assert result is True, "Testcase {} : Failed \n Error: {}".format(
             tc_name, result
         )
 
-    step("Create route-maps in red1 and r1")
+    step("Create policies in red1 and r1")
 
     for addr_type in ADDR_TYPES:
         input_dict_4 = {
             "red1": {
-                "route_maps": {
-                    "rmap_red1_{}".format(addr_type): [
-                        {
-                            "action": "permit",
-                            "set": {
-                                "large_community": {"num": "1:1:1 1:2:3 2:1:1 2:2:2"}
-                            },
-                        }
+                "policy": {
+                    "policy-statement": [
+                        statement(
+                            "rmap_red1_{}".format(addr_type),
+                            entry(
+                                10,
+                                {},
+                                {
+                                    "large-community": {
+                                        "set": large_communities(
+                                            "1:1:1 1:2:3 2:1:1 2:2:2"
+                                        )
+                                    }
+                                },
+                            ),
+                        )
                     ]
                 }
             },
             "r2": {
-                "route_maps": {
-                    "rmap_r1_{}".format(addr_type): [
-                        {
-                            "action": "permit",
-                            "match": {
-                                "large_community_list": {
-                                    "id": "rmap_lcomm_" + addr_type
-                                }
-                            },
-                        }
+                "policy": {
+                    "policy-statement": [
+                        statement(
+                            "rmap_r1_{}".format(addr_type),
+                            entry(
+                                10,
+                                {
+                                    "large-community": {
+                                        "list": "rmap_lcomm_" + addr_type,
+                                        "match": "all-members",
+                                    }
+                                },
+                            ),
+                        )
                     ]
                 }
             },
         }
-        result = create_route_maps(tgen, input_dict_4)
+        result = create_policy(tgen, input_dict_4)
         assert result is True, "Testcase {} : Failed \n Error: {}".format(
             tc_name, result
         )
 
-    step("Configure neighbor for route map in red1")
+    step("Configure neighbor for policy in red1")
 
     input_dict_4 = {
         "red1": {
@@ -3754,12 +3650,7 @@ def test_route_map_within_vrf_to_alter_bgp_attribute_lcomm_p0(request):
                                     "r1": {
                                         "dest_link": {
                                             "red1-link1": {
-                                                "route_maps": [
-                                                    {
-                                                        "name": "rmap_red1_ipv4",
-                                                        "direction": "out",
-                                                    }
-                                                ]
+                                                "export-policy": ["rmap_red1_ipv4"]
                                             }
                                         }
                                     }
@@ -3772,12 +3663,7 @@ def test_route_map_within_vrf_to_alter_bgp_attribute_lcomm_p0(request):
                                     "r1": {
                                         "dest_link": {
                                             "red1-link1": {
-                                                "route_maps": [
-                                                    {
-                                                        "name": "rmap_red1_ipv6",
-                                                        "direction": "out",
-                                                    }
-                                                ]
+                                                "export-policy": ["rmap_red1_ipv6"]
                                             }
                                         }
                                     }
@@ -3796,12 +3682,7 @@ def test_route_map_within_vrf_to_alter_bgp_attribute_lcomm_p0(request):
                                     "r1": {
                                         "dest_link": {
                                             "red1-link2": {
-                                                "route_maps": [
-                                                    {
-                                                        "name": "rmap_red1_ipv4",
-                                                        "direction": "out",
-                                                    }
-                                                ]
+                                                "export-policy": ["rmap_red1_ipv4"]
                                             }
                                         }
                                     }
@@ -3814,12 +3695,7 @@ def test_route_map_within_vrf_to_alter_bgp_attribute_lcomm_p0(request):
                                     "r1": {
                                         "dest_link": {
                                             "red1-link2": {
-                                                "route_maps": [
-                                                    {
-                                                        "name": "rmap_red1_ipv6",
-                                                        "direction": "out",
-                                                    }
-                                                ]
+                                                "export-policy": ["rmap_red1_ipv6"]
                                             }
                                         }
                                     }
@@ -3835,7 +3711,7 @@ def test_route_map_within_vrf_to_alter_bgp_attribute_lcomm_p0(request):
     result = create_router_bgp(tgen, topo, input_dict_4)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
-    step("Configure neighbor for route map in r2")
+    step("Configure neighbor for policy in r2")
 
     input_dict_4 = {
         "r2": {
@@ -3850,12 +3726,7 @@ def test_route_map_within_vrf_to_alter_bgp_attribute_lcomm_p0(request):
                                     "r1": {
                                         "dest_link": {
                                             "r2-link1": {
-                                                "route_maps": [
-                                                    {
-                                                        "name": "rmap_r1_ipv4",
-                                                        "direction": "in",
-                                                    }
-                                                ]
+                                                "import-policy": ["rmap_r1_ipv4"]
                                             }
                                         }
                                     }
@@ -3868,12 +3739,7 @@ def test_route_map_within_vrf_to_alter_bgp_attribute_lcomm_p0(request):
                                     "r1": {
                                         "dest_link": {
                                             "r2-link1": {
-                                                "route_maps": [
-                                                    {
-                                                        "name": "rmap_r1_ipv6",
-                                                        "direction": "in",
-                                                    }
-                                                ]
+                                                "import-policy": ["rmap_r1_ipv6"]
                                             }
                                         }
                                     }
@@ -3892,12 +3758,7 @@ def test_route_map_within_vrf_to_alter_bgp_attribute_lcomm_p0(request):
                                     "r1": {
                                         "dest_link": {
                                             "r2-link2": {
-                                                "route_maps": [
-                                                    {
-                                                        "name": "rmap_r1_ipv4",
-                                                        "direction": "in",
-                                                    }
-                                                ]
+                                                "import-policy": ["rmap_r1_ipv4"]
                                             }
                                         }
                                     }
@@ -3910,12 +3771,7 @@ def test_route_map_within_vrf_to_alter_bgp_attribute_lcomm_p0(request):
                                     "r1": {
                                         "dest_link": {
                                             "r2-link2": {
-                                                "route_maps": [
-                                                    {
-                                                        "name": "rmap_r1_ipv6",
-                                                        "direction": "in",
-                                                    }
-                                                ]
+                                                "import-policy": ["rmap_r1_ipv6"]
                                             }
                                         }
                                     }
@@ -3934,12 +3790,7 @@ def test_route_map_within_vrf_to_alter_bgp_attribute_lcomm_p0(request):
                                     "r1": {
                                         "dest_link": {
                                             "r2-link3": {
-                                                "route_maps": [
-                                                    {
-                                                        "name": "rmap_r1_ipv4",
-                                                        "direction": "in",
-                                                    }
-                                                ]
+                                                "import-policy": ["rmap_r1_ipv4"]
                                             }
                                         }
                                     }
@@ -3952,12 +3803,7 @@ def test_route_map_within_vrf_to_alter_bgp_attribute_lcomm_p0(request):
                                     "r1": {
                                         "dest_link": {
                                             "r2-link3": {
-                                                "route_maps": [
-                                                    {
-                                                        "name": "rmap_r1_ipv6",
-                                                        "direction": "in",
-                                                    }
-                                                ]
+                                                "import-policy": ["rmap_r1_ipv6"]
                                             }
                                         }
                                     }
@@ -3976,12 +3822,7 @@ def test_route_map_within_vrf_to_alter_bgp_attribute_lcomm_p0(request):
                                     "r1": {
                                         "dest_link": {
                                             "r2-link4": {
-                                                "route_maps": [
-                                                    {
-                                                        "name": "rmap_r1_ipv4",
-                                                        "direction": "in",
-                                                    }
-                                                ]
+                                                "import-policy": ["rmap_r1_ipv4"]
                                             }
                                         }
                                     }
@@ -3994,12 +3835,7 @@ def test_route_map_within_vrf_to_alter_bgp_attribute_lcomm_p0(request):
                                     "r1": {
                                         "dest_link": {
                                             "r2-link4": {
-                                                "route_maps": [
-                                                    {
-                                                        "name": "rmap_r1_ipv6",
-                                                        "direction": "in",
-                                                    }
-                                                ]
+                                                "import-policy": ["rmap_r1_ipv6"]
                                             }
                                         }
                                     }
@@ -4017,7 +3853,7 @@ def test_route_map_within_vrf_to_alter_bgp_attribute_lcomm_p0(request):
 
     step(
         "All the prefixes advertised from RED_1 and BLUE_1 should carry"
-        " attributes set by outbound route-maps within specific vrfs. "
+        " attributes set by outbound policies within specific vrfs. "
         "Router R1 should be able to match and permit/deny those "
         "prefixes based on received attributes. Please use below "
         "commands to verify."
@@ -4049,7 +3885,7 @@ def test_route_map_within_vrf_to_alter_bgp_attribute_lcomm_p0(request):
 def test_route_map_match_traffic_based_on_vrf_p0(request):
     """
     FUNC_13:
-    Configure a route-map on DUT to match traffic based
+    Configure a policy on DUT to match traffic based
     on a VRF interfaces.
     """
 
@@ -4149,29 +3985,32 @@ def test_route_map_match_traffic_based_on_vrf_p0(request):
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
     step(
-        "Configure a route-map on R1 to match the prefixes "
+        "Configure a policy on R1 to match the prefixes "
         "coming from vrf RED_A and set as-prepend to these routes."
     )
 
     input_dict_4 = {
         "r1": {
-            "route_maps": {
-                "ABC": [
-                    {
-                        "action": "permit",
-                        "match": {"source-vrf": "RED_A"},
-                        "set": {"path": {"as_num": 1, "as_action": "prepend"}},
-                    }
+            "policy": {
+                "policy-statement": [
+                    statement(
+                        "ABC",
+                        entry(
+                            10,
+                            {"source-vrf": "RED_A"},
+                            {"as-path": {"prepend": {"as-number": 1}}},
+                        ),
+                    )
                 ]
             }
         }
     }
-    result = create_route_maps(tgen, input_dict_4)
+    result = create_policy(tgen, input_dict_4)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
     step(
         "On R1, import the routes form vrf RED_A and RED_B to BLUE_A and"
-        " apply the route-map under vrf BLUE_A while importing"
+        " apply the policy under vrf BLUE_A while importing"
     )
 
     for source in ["RED_A", "RED_B"]:
@@ -4191,7 +4030,7 @@ def test_route_map_match_traffic_based_on_vrf_p0(request):
         }
         result = create_router_bgp(tgen, topo, import_dict)
         assert result is True, "Testcase {} : Failed Error: {}".format(tc_name, result)
-    leak = {"vpn-leaking": {"import-route-map": "ABC"}}
+    leak = {"vpn-leaking": {"import-policy": ["ABC"]}}
     edit_ok(
         tgen.gears["r1"],
         "merge",
@@ -4649,81 +4488,38 @@ def test_prefix_list_to_permit_deny_prefixes_p0(request):
     for addr_type in ADDR_TYPES:
         input_dict_4 = {
             "red1": {
-                "prefix_lists": {
-                    addr_type: {
-                        "pflist_red1_{}".format(addr_type): [
-                            {
-                                "seqid": 10,
-                                "network": NETWORK1_1[addr_type],
-                                "action": "permit",
-                            },
-                            {
-                                "seqid": 11,
-                                "network": NETWORK2_1[addr_type],
-                                "action": "permit",
-                            },
-                            {
-                                "seqid": 12,
-                                "network": NETWORK1_2[addr_type],
-                                "action": "deny",
-                            },
-                            {
-                                "seqid": 13,
-                                "network": NETWORK2_2[addr_type],
-                                "action": "deny",
-                            },
-                        ]
-                    }
+                "policy": {
+                    "prefix-list": [
+                        prefix_list(
+                            "pflist_red1_{}".format(addr_type),
+                            NETWORK1_1[addr_type],
+                            NETWORK2_1[addr_type],
+                        )
+                    ]
                 }
             },
             "blue1": {
-                "prefix_lists": {
-                    addr_type: {
-                        "pflist_blue1_{}".format(addr_type): [
-                            {
-                                "seqid": 10,
-                                "network": NETWORK1_1[addr_type],
-                                "action": "permit",
-                            },
-                            {
-                                "seqid": 11,
-                                "network": NETWORK2_1[addr_type],
-                                "action": "permit",
-                            },
-                            {
-                                "seqid": 12,
-                                "network": NETWORK1_2[addr_type],
-                                "action": "deny",
-                            },
-                            {
-                                "seqid": 13,
-                                "network": NETWORK2_2[addr_type],
-                                "action": "deny",
-                            },
-                        ]
-                    }
+                "policy": {
+                    "prefix-list": [
+                        prefix_list(
+                            "pflist_blue1_{}".format(addr_type),
+                            NETWORK1_1[addr_type],
+                            NETWORK2_1[addr_type],
+                        )
+                    ]
                 }
             },
             "r1": {
-                "prefix_lists": {
-                    addr_type: {
-                        "pflist_r1_{}".format(addr_type): [
-                            {
-                                "seqid": 10,
-                                "network": NETWORK1_1[addr_type],
-                                "action": "permit",
-                            },
-                            {
-                                "seqid": 11,
-                                "network": NETWORK2_1[addr_type],
-                                "action": "deny",
-                            },
-                        ]
-                    }
+                "policy": {
+                    "prefix-list": [
+                        prefix_list(
+                            "pflist_r1_{}".format(addr_type), NETWORK1_1[addr_type]
+                        )
+                    ]
                 }
             },
         }
-        result = create_prefix_lists(tgen, input_dict_4)
+        result = create_policy(tgen, input_dict_4)
         assert result is True, "Testcase {} : Failed \n Error: {}".format(
             tc_name, result
         )
@@ -4741,12 +4537,7 @@ def test_prefix_list_to_permit_deny_prefixes_p0(request):
                                     "r1": {
                                         "dest_link": {
                                             "red1-link1": {
-                                                "prefix_lists": [
-                                                    {
-                                                        "name": "pflist_red1_ipv4",
-                                                        "direction": "out",
-                                                    }
-                                                ]
+                                                "export-prefix-list": "pflist_red1_ipv4"
                                             }
                                         }
                                     }
@@ -4759,12 +4550,7 @@ def test_prefix_list_to_permit_deny_prefixes_p0(request):
                                     "r1": {
                                         "dest_link": {
                                             "red1-link1": {
-                                                "prefix_lists": [
-                                                    {
-                                                        "name": "pflist_red1_ipv6",
-                                                        "direction": "out",
-                                                    }
-                                                ]
+                                                "export-prefix-list": "pflist_red1_ipv6"
                                             }
                                         }
                                     }
@@ -4783,12 +4569,7 @@ def test_prefix_list_to_permit_deny_prefixes_p0(request):
                                     "r1": {
                                         "dest_link": {
                                             "red1-link2": {
-                                                "prefix_lists": [
-                                                    {
-                                                        "name": "pflist_red1_ipv4",
-                                                        "direction": "out",
-                                                    }
-                                                ]
+                                                "export-prefix-list": "pflist_red1_ipv4"
                                             }
                                         }
                                     }
@@ -4801,12 +4582,7 @@ def test_prefix_list_to_permit_deny_prefixes_p0(request):
                                     "r1": {
                                         "dest_link": {
                                             "red1-link2": {
-                                                "prefix_lists": [
-                                                    {
-                                                        "name": "pflist_red1_ipv6",
-                                                        "direction": "out",
-                                                    }
-                                                ]
+                                                "export-prefix-list": "pflist_red1_ipv6"
                                             }
                                         }
                                     }
@@ -4829,12 +4605,7 @@ def test_prefix_list_to_permit_deny_prefixes_p0(request):
                                     "r1": {
                                         "dest_link": {
                                             "blue1-link1": {
-                                                "prefix_lists": [
-                                                    {
-                                                        "name": "pflist_blue1_ipv4",
-                                                        "direction": "out",
-                                                    }
-                                                ]
+                                                "export-prefix-list": "pflist_blue1_ipv4"
                                             }
                                         }
                                     }
@@ -4847,12 +4618,7 @@ def test_prefix_list_to_permit_deny_prefixes_p0(request):
                                     "r1": {
                                         "dest_link": {
                                             "blue1-link1": {
-                                                "prefix_lists": [
-                                                    {
-                                                        "name": "pflist_blue1_ipv6",
-                                                        "direction": "out",
-                                                    }
-                                                ]
+                                                "export-prefix-list": "pflist_blue1_ipv6"
                                             }
                                         }
                                     }
@@ -4871,12 +4637,7 @@ def test_prefix_list_to_permit_deny_prefixes_p0(request):
                                     "r1": {
                                         "dest_link": {
                                             "blue1-link2": {
-                                                "prefix_lists": [
-                                                    {
-                                                        "name": "pflist_blue1_ipv4",
-                                                        "direction": "out",
-                                                    }
-                                                ]
+                                                "export-prefix-list": "pflist_blue1_ipv4"
                                             }
                                         }
                                     }
@@ -4889,12 +4650,7 @@ def test_prefix_list_to_permit_deny_prefixes_p0(request):
                                     "r1": {
                                         "dest_link": {
                                             "blue1-link2": {
-                                                "prefix_lists": [
-                                                    {
-                                                        "name": "pflist_blue1_ipv6",
-                                                        "direction": "out",
-                                                    }
-                                                ]
+                                                "export-prefix-list": "pflist_blue1_ipv6"
                                             }
                                         }
                                     }
@@ -4965,12 +4721,7 @@ def test_prefix_list_to_permit_deny_prefixes_p0(request):
                                     "red1": {
                                         "dest_link": {
                                             "r1-link1": {
-                                                "prefix_lists": [
-                                                    {
-                                                        "name": "pflist_r1_ipv4",
-                                                        "direction": "in",
-                                                    }
-                                                ]
+                                                "import-prefix-list": "pflist_r1_ipv4"
                                             }
                                         }
                                     }
@@ -4983,12 +4734,7 @@ def test_prefix_list_to_permit_deny_prefixes_p0(request):
                                     "red1": {
                                         "dest_link": {
                                             "r1-link1": {
-                                                "prefix_lists": [
-                                                    {
-                                                        "name": "pflist_r1_ipv6",
-                                                        "direction": "in",
-                                                    }
-                                                ]
+                                                "import-prefix-list": "pflist_r1_ipv6"
                                             }
                                         }
                                     }
@@ -5007,12 +4753,7 @@ def test_prefix_list_to_permit_deny_prefixes_p0(request):
                                     "red1": {
                                         "dest_link": {
                                             "r1-link2": {
-                                                "prefix_lists": [
-                                                    {
-                                                        "name": "pflist_r1_ipv4",
-                                                        "direction": "in",
-                                                    }
-                                                ]
+                                                "import-prefix-list": "pflist_r1_ipv4"
                                             }
                                         }
                                     }
@@ -5025,12 +4766,7 @@ def test_prefix_list_to_permit_deny_prefixes_p0(request):
                                     "red1": {
                                         "dest_link": {
                                             "r1-link2": {
-                                                "prefix_lists": [
-                                                    {
-                                                        "name": "pflist_r1_ipv6",
-                                                        "direction": "in",
-                                                    }
-                                                ]
+                                                "import-prefix-list": "pflist_r1_ipv6"
                                             }
                                         }
                                     }
@@ -5049,12 +4785,7 @@ def test_prefix_list_to_permit_deny_prefixes_p0(request):
                                     "blue1": {
                                         "dest_link": {
                                             "r1-link1": {
-                                                "prefix_lists": [
-                                                    {
-                                                        "name": "pflist_r1_ipv4",
-                                                        "direction": "in",
-                                                    }
-                                                ]
+                                                "import-prefix-list": "pflist_r1_ipv4"
                                             }
                                         }
                                     }
@@ -5067,12 +4798,7 @@ def test_prefix_list_to_permit_deny_prefixes_p0(request):
                                     "blue1": {
                                         "dest_link": {
                                             "r1-link1": {
-                                                "prefix_lists": [
-                                                    {
-                                                        "name": "pflist_r1_ipv6",
-                                                        "direction": "in",
-                                                    }
-                                                ]
+                                                "import-prefix-list": "pflist_r1_ipv6"
                                             }
                                         }
                                     }
@@ -5091,12 +4817,7 @@ def test_prefix_list_to_permit_deny_prefixes_p0(request):
                                     "blue1": {
                                         "dest_link": {
                                             "r1-link2": {
-                                                "prefix_lists": [
-                                                    {
-                                                        "name": "pflist_r1_ipv4",
-                                                        "direction": "in",
-                                                    }
-                                                ]
+                                                "import-prefix-list": "pflist_r1_ipv4"
                                             }
                                         }
                                     }
@@ -5109,12 +4830,7 @@ def test_prefix_list_to_permit_deny_prefixes_p0(request):
                                     "blue1": {
                                         "dest_link": {
                                             "r1-link2": {
-                                                "prefix_lists": [
-                                                    {
-                                                        "name": "pflist_r1_ipv6",
-                                                        "direction": "in",
-                                                    }
-                                                ]
+                                                "import-prefix-list": "pflist_r1_ipv6"
                                             }
                                         }
                                     }
@@ -5166,7 +4882,7 @@ def test_prefix_list_to_permit_deny_prefixes_p0(request):
 def test_route_map_set_and_match_tag_p0(request):
     """
     FUNC_16_1:
-    Configure a route-map on DUT to match traffic based various
+    Configure a policy on DUT to match traffic based various
     match/set causes.
     """
 
@@ -5277,24 +4993,26 @@ def test_route_map_set_and_match_tag_p0(request):
     result = create_router_bgp(tgen, topo, input_dict_3)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
-    step("Configure a route-maps to match tag")
+    step("Configure a policies to match tag")
 
     for addr_type in ADDR_TYPES:
         input_dict_4 = {
             "red1": {
-                "route_maps": {
-                    "rmap1_{}".format(addr_type): [
-                        {"action": "permit", "match": {addr_type: {"tag": "4001"}}}
+                "policy": {
+                    "policy-statement": [
+                        statement(
+                            "rmap1_{}".format(addr_type), entry(10, {"tag": 4001})
+                        )
                     ]
                 }
             }
         }
-        result = create_route_maps(tgen, input_dict_4)
+        result = create_policy(tgen, input_dict_4)
         assert result is True, "Testcase {} : Failed \n Error: {}".format(
             tc_name, result
         )
 
-    step("Configure neighbor for route map")
+    step("Configure neighbor for policy")
     input_dict_4 = {
         "red1": {
             "bgp": [
@@ -5308,12 +5026,7 @@ def test_route_map_set_and_match_tag_p0(request):
                                     "r1": {
                                         "dest_link": {
                                             "red1-link1": {
-                                                "route_maps": [
-                                                    {
-                                                        "name": "rmap1_ipv4",
-                                                        "direction": "out",
-                                                    }
-                                                ]
+                                                "export-policy": ["rmap1_ipv4"]
                                             }
                                         }
                                     }
@@ -5326,12 +5039,7 @@ def test_route_map_set_and_match_tag_p0(request):
                                     "r1": {
                                         "dest_link": {
                                             "red1-link1": {
-                                                "route_maps": [
-                                                    {
-                                                        "name": "rmap1_ipv6",
-                                                        "direction": "out",
-                                                    }
-                                                ]
+                                                "export-policy": ["rmap1_ipv6"]
                                             }
                                         }
                                     }
@@ -5350,12 +5058,7 @@ def test_route_map_set_and_match_tag_p0(request):
                                     "r1": {
                                         "dest_link": {
                                             "red1-link2": {
-                                                "route_maps": [
-                                                    {
-                                                        "name": "rmap1_ipv4",
-                                                        "direction": "out",
-                                                    }
-                                                ]
+                                                "export-policy": ["rmap1_ipv4"]
                                             }
                                         }
                                     }
@@ -5368,12 +5071,7 @@ def test_route_map_set_and_match_tag_p0(request):
                                     "r1": {
                                         "dest_link": {
                                             "red1-link2": {
-                                                "route_maps": [
-                                                    {
-                                                        "name": "rmap1_ipv6",
-                                                        "direction": "out",
-                                                    }
-                                                ]
+                                                "export-policy": ["rmap1_ipv6"]
                                             }
                                         }
                                     }
@@ -5446,7 +5144,7 @@ def test_route_map_set_and_match_tag_p0(request):
 def test_route_map_set_and_match_metric_p0(request):
     """
     FUNC_16_2:
-    Configure a route-map on DUT to match traffic based various
+    Configure a policy on DUT to match traffic based various
     match/set causes.
     """
 
@@ -5604,24 +5302,26 @@ def test_route_map_set_and_match_metric_p0(request):
     result = create_router_bgp(tgen, topo, input_dict_3)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
-    step("Configure a route-maps to match tag")
+    step("Configure a policies to match tag")
 
     for addr_type in ADDR_TYPES:
         input_dict_4 = {
             "r1": {
-                "route_maps": {
-                    "rmap1_{}".format(addr_type): [
-                        {"action": "permit", "match": {"metric": 123}}
+                "policy": {
+                    "policy-statement": [
+                        statement(
+                            "rmap1_{}".format(addr_type), entry(10, {"metric": 123})
+                        )
                     ]
                 }
             }
         }
-        result = create_route_maps(tgen, input_dict_4)
+        result = create_policy(tgen, input_dict_4)
         assert result is True, "Testcase {} : Failed \n Error: {}".format(
             tc_name, result
         )
 
-    step("Configure neighbor for route map")
+    step("Configure neighbor for policy")
     input_dict_4 = {
         "r1": {
             "bgp": [
@@ -5635,12 +5335,7 @@ def test_route_map_set_and_match_metric_p0(request):
                                     "red1": {
                                         "dest_link": {
                                             "r1-link1": {
-                                                "route_maps": [
-                                                    {
-                                                        "name": "rmap1_ipv4",
-                                                        "direction": "in",
-                                                    }
-                                                ]
+                                                "import-policy": ["rmap1_ipv4"]
                                             }
                                         }
                                     }
@@ -5653,12 +5348,7 @@ def test_route_map_set_and_match_metric_p0(request):
                                     "red1": {
                                         "dest_link": {
                                             "r1-link1": {
-                                                "route_maps": [
-                                                    {
-                                                        "name": "rmap1_ipv6",
-                                                        "direction": "in",
-                                                    }
-                                                ]
+                                                "import-policy": ["rmap1_ipv6"]
                                             }
                                         }
                                     }
@@ -5677,12 +5367,7 @@ def test_route_map_set_and_match_metric_p0(request):
                                     "red1": {
                                         "dest_link": {
                                             "r1-link2": {
-                                                "route_maps": [
-                                                    {
-                                                        "name": "rmap1_ipv4",
-                                                        "direction": "in",
-                                                    }
-                                                ]
+                                                "import-policy": ["rmap1_ipv4"]
                                             }
                                         }
                                     }
@@ -5695,12 +5380,7 @@ def test_route_map_set_and_match_metric_p0(request):
                                     "red1": {
                                         "dest_link": {
                                             "r1-link2": {
-                                                "route_maps": [
-                                                    {
-                                                        "name": "rmap1_ipv6",
-                                                        "direction": "in",
-                                                    }
-                                                ]
+                                                "import-policy": ["rmap1_ipv6"]
                                             }
                                         }
                                     }
@@ -5719,12 +5399,7 @@ def test_route_map_set_and_match_metric_p0(request):
                                     "blue1": {
                                         "dest_link": {
                                             "r1-link1": {
-                                                "route_maps": [
-                                                    {
-                                                        "name": "rmap1_ipv4",
-                                                        "direction": "in",
-                                                    }
-                                                ]
+                                                "import-policy": ["rmap1_ipv4"]
                                             }
                                         }
                                     }
@@ -5737,12 +5412,7 @@ def test_route_map_set_and_match_metric_p0(request):
                                     "blue1": {
                                         "dest_link": {
                                             "r1-link1": {
-                                                "route_maps": [
-                                                    {
-                                                        "name": "rmap1_ipv6",
-                                                        "direction": "in",
-                                                    }
-                                                ]
+                                                "import-policy": ["rmap1_ipv6"]
                                             }
                                         }
                                     }
@@ -5761,12 +5431,7 @@ def test_route_map_set_and_match_metric_p0(request):
                                     "blue1": {
                                         "dest_link": {
                                             "r1-link2": {
-                                                "route_maps": [
-                                                    {
-                                                        "name": "rmap1_ipv4",
-                                                        "direction": "in",
-                                                    }
-                                                ]
+                                                "import-policy": ["rmap1_ipv4"]
                                             }
                                         }
                                     }
@@ -5779,12 +5444,7 @@ def test_route_map_set_and_match_metric_p0(request):
                                     "blue1": {
                                         "dest_link": {
                                             "r1-link2": {
-                                                "route_maps": [
-                                                    {
-                                                        "name": "rmap1_ipv6",
-                                                        "direction": "in",
-                                                    }
-                                                ]
+                                                "import-policy": ["rmap1_ipv6"]
                                             }
                                         }
                                     }
@@ -5851,7 +5511,7 @@ def test_route_map_set_and_match_metric_p0(request):
 def test_route_map_set_and_match_community_p0(request):
     """
     FUNC_16_3:
-    Configure a route-map on DUT to match traffic based various
+    Configure a policy on DUT to match traffic based various
     match/set causes.
     """
 
@@ -5955,56 +5615,69 @@ def test_route_map_set_and_match_community_p0(request):
     for addr_type in ADDR_TYPES:
         input_dict_4 = {
             "r1": {
-                "bgp_community_lists": [
-                    {
-                        "community_type": "standard",
-                        "action": "permit",
-                        "name": "rmap_lcomm_{}".format(addr_type),
-                        "value": "1:1 1:2 1:3 1:4 1:5",
-                    }
-                ]
+                "policy": {
+                    "community-list": [
+                        community_list(
+                            "rmap_lcomm_{}".format(addr_type), "1:1 1:2 1:3 1:4 1:5"
+                        )
+                    ]
+                }
             }
         }
-        result = create_bgp_community_lists(tgen, input_dict_4)
+        result = create_policy(tgen, input_dict_4)
         assert result is True, "Testcase {} : Failed \n Error: {}".format(
             tc_name, result
         )
 
-    step("Configure a route-maps to match tag")
+    step("Configure a policies to match tag")
 
-    step("Create route-maps in red1 and r1")
+    step("Create policies in red1 and r1")
 
     for addr_type in ADDR_TYPES:
         input_dict_4 = {
             "red1": {
-                "route_maps": {
-                    "rmap_red1_{}".format(addr_type): [
-                        {
-                            "action": "permit",
-                            "set": {"community": {"num": "1:1 1:2 1:3 1:4 1:5"}},
-                        }
+                "policy": {
+                    "policy-statement": [
+                        statement(
+                            "rmap_red1_{}".format(addr_type),
+                            entry(
+                                10,
+                                {},
+                                {
+                                    "community": {
+                                        "set": communities("1:1 1:2 1:3 1:4 1:5")
+                                    }
+                                },
+                            ),
+                        )
                     ]
                 }
             },
             "r1": {
-                "route_maps": {
-                    "rmap1_{}".format(addr_type): [
-                        {
-                            "action": "permit",
-                            "match": {
-                                "community_list": {"id": "rmap_lcomm_" + addr_type}
-                            },
-                        }
+                "policy": {
+                    "policy-statement": [
+                        statement(
+                            "rmap1_{}".format(addr_type),
+                            entry(
+                                10,
+                                {
+                                    "community": {
+                                        "list": "rmap_lcomm_" + addr_type,
+                                        "match": "all-members",
+                                    }
+                                },
+                            ),
+                        )
                     ]
                 }
             },
         }
-        result = create_route_maps(tgen, input_dict_4)
+        result = create_policy(tgen, input_dict_4)
         assert result is True, "Testcase {} : Failed \n Error: {}".format(
             tc_name, result
         )
 
-    step("Configure neighbor for route map")
+    step("Configure neighbor for policy")
     input_dict_4 = {
         "red1": {
             "bgp": [
@@ -6018,12 +5691,7 @@ def test_route_map_set_and_match_community_p0(request):
                                     "r1": {
                                         "dest_link": {
                                             "red1-link1": {
-                                                "route_maps": [
-                                                    {
-                                                        "name": "rmap_red1_ipv4",
-                                                        "direction": "out",
-                                                    }
-                                                ]
+                                                "export-policy": ["rmap_red1_ipv4"]
                                             }
                                         }
                                     }
@@ -6036,12 +5704,7 @@ def test_route_map_set_and_match_community_p0(request):
                                     "r1": {
                                         "dest_link": {
                                             "red1-link1": {
-                                                "route_maps": [
-                                                    {
-                                                        "name": "rmap_red1_ipv6",
-                                                        "direction": "out",
-                                                    }
-                                                ]
+                                                "export-policy": ["rmap_red1_ipv6"]
                                             }
                                         }
                                     }
@@ -6060,12 +5723,7 @@ def test_route_map_set_and_match_community_p0(request):
                                     "r1": {
                                         "dest_link": {
                                             "red1-link2": {
-                                                "route_maps": [
-                                                    {
-                                                        "name": "rmap_red1_ipv4",
-                                                        "direction": "out",
-                                                    }
-                                                ]
+                                                "export-policy": ["rmap_red1_ipv4"]
                                             }
                                         }
                                     }
@@ -6078,12 +5736,7 @@ def test_route_map_set_and_match_community_p0(request):
                                     "r1": {
                                         "dest_link": {
                                             "red1-link2": {
-                                                "route_maps": [
-                                                    {
-                                                        "name": "rmap_red1_ipv6",
-                                                        "direction": "out",
-                                                    }
-                                                ]
+                                                "export-policy": ["rmap_red1_ipv6"]
                                             }
                                         }
                                     }
@@ -6106,12 +5759,7 @@ def test_route_map_set_and_match_community_p0(request):
                                     "red1": {
                                         "dest_link": {
                                             "r1-link1": {
-                                                "route_maps": [
-                                                    {
-                                                        "name": "rmap1_ipv4",
-                                                        "direction": "in",
-                                                    }
-                                                ]
+                                                "import-policy": ["rmap1_ipv4"]
                                             }
                                         }
                                     }
@@ -6124,12 +5772,7 @@ def test_route_map_set_and_match_community_p0(request):
                                     "red1": {
                                         "dest_link": {
                                             "r1-link1": {
-                                                "route_maps": [
-                                                    {
-                                                        "name": "rmap1_ipv6",
-                                                        "direction": "in",
-                                                    }
-                                                ]
+                                                "import-policy": ["rmap1_ipv6"]
                                             }
                                         }
                                     }
@@ -6148,12 +5791,7 @@ def test_route_map_set_and_match_community_p0(request):
                                     "red1": {
                                         "dest_link": {
                                             "r1-link2": {
-                                                "route_maps": [
-                                                    {
-                                                        "name": "rmap1_ipv4",
-                                                        "direction": "in",
-                                                    }
-                                                ]
+                                                "import-policy": ["rmap1_ipv4"]
                                             }
                                         }
                                     }
@@ -6166,12 +5804,7 @@ def test_route_map_set_and_match_community_p0(request):
                                     "red1": {
                                         "dest_link": {
                                             "r1-link2": {
-                                                "route_maps": [
-                                                    {
-                                                        "name": "rmap1_ipv6",
-                                                        "direction": "in",
-                                                    }
-                                                ]
+                                                "import-policy": ["rmap1_ipv6"]
                                             }
                                         }
                                     }
@@ -6190,12 +5823,7 @@ def test_route_map_set_and_match_community_p0(request):
                                     "blue1": {
                                         "dest_link": {
                                             "r1-link1": {
-                                                "route_maps": [
-                                                    {
-                                                        "name": "rmap1_ipv4",
-                                                        "direction": "in",
-                                                    }
-                                                ]
+                                                "import-policy": ["rmap1_ipv4"]
                                             }
                                         }
                                     }
@@ -6208,12 +5836,7 @@ def test_route_map_set_and_match_community_p0(request):
                                     "blue1": {
                                         "dest_link": {
                                             "r1-link1": {
-                                                "route_maps": [
-                                                    {
-                                                        "name": "rmap1_ipv6",
-                                                        "direction": "in",
-                                                    }
-                                                ]
+                                                "import-policy": ["rmap1_ipv6"]
                                             }
                                         }
                                     }
@@ -6232,12 +5855,7 @@ def test_route_map_set_and_match_community_p0(request):
                                     "blue1": {
                                         "dest_link": {
                                             "r1-link2": {
-                                                "route_maps": [
-                                                    {
-                                                        "name": "rmap1_ipv4",
-                                                        "direction": "in",
-                                                    }
-                                                ]
+                                                "import-policy": ["rmap1_ipv4"]
                                             }
                                         }
                                     }
@@ -6250,12 +5868,7 @@ def test_route_map_set_and_match_community_p0(request):
                                     "blue1": {
                                         "dest_link": {
                                             "r1-link2": {
-                                                "route_maps": [
-                                                    {
-                                                        "name": "rmap1_ipv6",
-                                                        "direction": "in",
-                                                    }
-                                                ]
+                                                "import-policy": ["rmap1_ipv6"]
                                             }
                                         }
                                     }
@@ -6273,7 +5886,7 @@ def test_route_map_set_and_match_community_p0(request):
 
     step(
         "All the prefixes advertised from RED_1 and BLUE_1 should carry"
-        " attributes set by outbound route-maps within specific vrfs. "
+        " attributes set by outbound policies within specific vrfs. "
         "Router R1 should be able to match and permit/deny those "
         "prefixes based on received attributes. Please use below "
         "commands to verify."

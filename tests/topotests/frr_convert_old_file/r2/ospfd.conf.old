@@ -1,0 +1,36 @@
+frr version 10.5
+frr defaults traditional
+hostname edge2
+log syslog informational
+!
+key chain OSPF
+ key 1
+  key-string secret
+  cryptographic-algorithm hmac-sha-256
+ exit
+exit
+!
+ip prefix-list LAN seq 5 permit 10.0.0.0/8 le 24
+!
+route-map ONLY-LAN permit 10
+ match ip address prefix-list LAN
+ match tag 21
+exit
+!
+interface lo
+ ip ospf area 0
+exit
+!
+interface r2-eth0
+ ip ospf area 0
+ ip ospf hello-interval 1
+ ip ospf dead-interval 4
+ ip ospf authentication key-chain OSPF
+exit
+!
+router ospf
+ ospf router-id 10.255.0.2
+ redistribute static route-map ONLY-LAN
+exit
+!
+end

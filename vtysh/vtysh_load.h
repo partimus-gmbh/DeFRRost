@@ -285,6 +285,24 @@ extern int vtysh_load_status(bool request, int request_exit, bool other, int oth
  */
 extern bool vtysh_load_input_whole(const char *data, size_t len);
 
+/* The exit status of vtysh --check-format. */
+enum vtysh_input_answer {
+	/* nothing speaks against loading it */
+	VTYSH_INPUT_TAKEN = 0,
+	/* its routing policy has the format before /policy */
+	VTYSH_INPUT_OLD_FORMAT = 1,
+	/* it is not there, can not be read whole or holds a NUL byte */
+	VTYSH_INPUT_NOT_READ = 2,
+};
+
+/*
+ * What speaks against the input of the file at path, and why, without a line
+ * end. Nothing of an input that is not taken is loaded, by mgmtd or by any
+ * other daemon.
+ */
+extern enum vtysh_input_answer vtysh_load_input_ask(const char *path, const char *data, size_t len,
+						    char *why, size_t size);
+
 #ifdef __cplusplus
 }
 #endif

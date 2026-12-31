@@ -30,8 +30,8 @@ struct mpls_srgb {
 };
 
 /*
- * A binding to a chain of one route-map (policy_chain.h). The chain is held, also
- * while nothing defines the map. NULL: none.
+ * A binding to a list of policies (zebra_policy_bind.h). The chain is held, also
+ * while nothing defines a policy of it. NULL: none.
  */
 struct zebra_rmap {
 	struct policy_chain *chain;

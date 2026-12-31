@@ -22,7 +22,6 @@ teardown member is linked to its aggregate                             OK
 releasing the aggregate clears the member backpointer                  OK
 member can still be deleted after the aggregate was freed              OK
 wrong-owner aggregates 10.153.0.0/15 and /16 are configured            OK
-denying route map is available                                         OK
 member is owned by the less specific aggregate                         OK
 filter rejection unlinks from the owning aggregate                     OK
 member survives the filter rejection                                   OK

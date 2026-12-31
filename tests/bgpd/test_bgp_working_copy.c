@@ -4,16 +4,17 @@
  * the one it was made of.
  *
  * An attribute names parts. An interned part is shared by its count, a part
- * with the count zero belongs to the one attribute that names it, and the set
- * clauses free such a part where they put another in its place. So a copy
+ * with the count zero belongs to the one attribute that names it, and the
+ * actions free such a part where they put another in its place. So a copy
  * names the interned parts of its original and has its own of each private
  * one.
  *
- * Every set clause that bgpd installs runs over a copy of a full attribute,
- * for a route of each kind that a clause asks for, and then the walk accepts,
- * is denied by a later entry, or by a map that the entry calls. Behind both
- * ends of the copy the original is the same octet by octet, each interned part
- * has the count from before, and nothing is left in memory.
+ * Every action of bgpd runs over a copy of a full attribute, for a route of each
+ * kind that an action asks for. Then the policy accepts, a later entry or the
+ * next policy of the chain rejects, or the policy with the action is one that
+ * another one asks, whose changes go with its reject. Behind both ends of the
+ * copy the original is the same octet by octet, each interned part has the count
+ * from before, and nothing is left in memory.
  *
  * Every case runs in a process of its own: one that reads freed memory is
  * ended by AddressSanitizer and fails, and the others still run.
@@ -26,13 +27,13 @@
 #include <sys/wait.h>
 
 #include "command.h"
+#include "defaults_yang.h"
 #include "jhash.h"
+#include "policy_chain.h"
 #include "prefix.h"
 #include "printfrr.h"
 #include "privs.h"
 #include "qobj.h"
-#include "routemap.h"
-#include "routemap_clauses.h"
 #include "sockunion.h"
 #include "vty.h"
 
@@ -41,9 +42,7 @@
 #include "bgpd/bgp_attr.h"
 #include "bgpd/bgp_attr_evpn.h"
 #include "bgpd/bgp_attr_srv6.h"
-#include "bgpd/bgp_clist.h"
 #include "bgpd/bgp_community.h"
-#include "bgpd/bgp_community_alias.h"
 #include "bgpd/bgp_dpath_wire.h"
 #include "bgpd/bgp_ecommunity.h"
 #include "bgpd/bgp_encap_tlv.h"
@@ -55,12 +54,12 @@
 #include "bgpd/bgp_memory.h"
 #include "bgpd/bgp_network.h"
 #include "bgpd/bgp_nhc.h"
+#include "bgpd/bgp_policy_object.h"
+#include "bgpd/bgp_policy_render.h"
 #include "bgpd/bgp_rd.h"
 #include "bgpd/bgp_route.h"
-#include "bgpd/bgp_vty.h"
 
-#include "tests/bgpd/test_bgp_schema.h"
-#include "tests/lib/routemap_object.h"
+#include "tests/lib/policy_render_test.h"
 
 /* need these to link in libbgp */
 struct zebra_privs_t bgpd_privs = {};
@@ -68,7 +67,7 @@ struct event_loop *master;
 
 static struct bgp *bgp;
 static struct peer *peer;
-/* an entry of the table of each family, which the next hop clauses ask */
+/* an entry of the table of each family, which the actions on the next hop ask */
 static struct bgp_dest *entries[AFI_MAX];
 static bool case_failed;
 
@@ -284,6 +283,25 @@ static void full_attr(struct attr *attr)
 	bgp_attr_set_dpath(attr, bgp_dpath_wire_read(dpath, sizeof(dpath)));
 }
 
+/* How the walk goes on behind the entry with the action. */
+enum end {
+	END_ACCEPT,
+	/* the next entry rejects */
+	END_LATER_REJECT,
+	/* the next policy of the chain rejects */
+	END_CHAIN_REJECT,
+	/* another policy asks this one, whose next entry rejects, and accepts */
+	END_ASKED_REJECT,
+	ENDS,
+};
+
+static const char *const end_names[ENDS] = {
+	[END_ACCEPT] = "an accept",
+	[END_LATER_REJECT] = "a reject of a later entry",
+	[END_CHAIN_REJECT] = "a reject of the next policy",
+	[END_ASKED_REJECT] = "a reject of a policy that is asked",
+};
+
 /* What the copy is made of. */
 enum original {
 	/* an attribute in the making, whose parts are its own */
@@ -355,65 +373,146 @@ static size_t memory_held(void)
 	return held;
 }
 
-/* the compiler of the rule cuts the word off in place */
-static char community_added[] = "65001:3 additive";
-static char lcommunity_added[] = "7:8:9 additive";
-
-/* A value for the rule of every set clause, one that changes full_attr(). */
-static const struct object_set samples[] = {
-	{ "aggregator as", "65003 192.0.2.7" },
-	{ "aigp-metric", "55" },
-	{ "as-path exclude", "65002" },
-	{ "as-path prepend", "65010" },
-	{ "as-path replace", "65002" },
-	{ "atomic-aggregate", NULL },
-	{ "comm-list-add", "OTHER add" },
-	{ "comm-list-delete", "FIRST delete" },
-	{ "comm-list-replace", "FIRST replace" },
-	{ "community", community_added },
+/*
+ * A value for every action, one that changes full_attr(): its path below action,
+ * and what stands there.
+ */
+static const struct sample {
+	const char *path;
+	const char *value;
+} samples[] = {
+	{ "aggregator", "{\"as-number\":65003,\"address\":\"192.0.2.7\"}" },
+	{ "aigp-metric/add", "\"6\"" },
+	{ "aigp-metric/remove", "[null]" },
+	{ "aigp-metric/set", "\"55\"" },
+	{ "as-path/exclude", "{\"as-number\":[65002]}" },
+	{ "as-path/prepend", "{\"as-number\":65010}" },
+	{ "as-path/replace", "{\"as-number\":65002,\"with\":65011}" },
+	{ "atomic-aggregate", "[null]" },
+	{ "color", "100" },
+	{ "community/add", "{\"community\":[{\"global-admin\":65001,\"local-admin\":3}]}" },
+	{ "community/remove", "{\"list\":\"FIRST\"}" },
+	{ "community/set", "{\"list\":\"OTHER\"}" },
 	{ "distance", "30" },
-	{ "evpn gateway-ip ipv4", "192.0.2.8" },
-	{ "evpn gateway-ip ipv6", "2001:db8::8" },
-	{ "evpn l2vni", "2001" },
-	{ "evpn l3vni", "2002" },
-	{ "evpn rt2-mpls-label1", "2003" },
-	{ "evpn rt2-mpls-label2", "2004" },
-	{ "evpn rt5-mpls-label", "2005" },
-	{ "extcommunity", "none" },
-	{ "extcommunity bandwidth", "100" },
-	{ "extcommunity color", "01:100" },
-	{ "extcommunity evpn rmac", "02:00:00:00:00:01" },
-	{ "extcommunity nt", "192.0.2.1:0" },
-	{ "extcommunity rt", "65001:4" },
-	{ "extcommunity soo", "65001:5" },
-	{ "extended-comm-list", "FIRST" },
-	{ "ip next-hop", "192.0.2.1" },
-	{ "ipv4 vpn next-hop", "192.0.2.5" },
-	{ "ipv6 next-hop global", "2001:db8::5" },
-	{ "ipv6 next-hop local", "fe80::1" },
-	{ "ipv6 next-hop peer-address", NULL },
-	{ "ipv6 next-hop prefer-global", NULL },
-	{ "ipv6 vpn next-hop", "2001:db8::6" },
-	{ "l3vpn next-hop encapsulation", "gre" },
+	{ "evpn/gateway-ip", "\"192.0.2.8\"" },
+	{ "evpn/l2vni", "2001" },
+	{ "evpn/l3vni", "2002" },
+	{ "evpn/router-mac", "\"02:00:00:00:00:01\"" },
+	{ "evpn/rt2-mpls-label1", "2003" },
+	{ "evpn/rt2-mpls-label2", "2004" },
+	{ "evpn/rt5-mpls-label", "2005" },
+	{ "extended-community/add",
+	  "{\"route-target\":{\"as2\":[{\"global-admin\":65001,\"local-admin\":4}]}}" },
+	{ "extended-community/link-bandwidth", "{\"type\":\"value\",\"bandwidth\":100}" },
+	{ "extended-community/remove", "{\"all\":[null]}" },
+	{ "extended-community/set", "{\"color\":[70]}" },
+	{ "l3vpn-encapsulation", "\"gre\"" },
 	{ "label-index", "3" },
-	{ "large-comm-list", "FIRST" },
-	{ "large-community", lcommunity_added },
-	{ "local-preference", "+20" },
-	{ "metric", "+11" },
-	{ "origin", "incomplete" },
-	{ "originator-id", "192.0.2.6" },
-	{ "sr-te color", "100" },
+	{ "large-community/add",
+	  "{\"large-community\":[{\"global-admin\":7,\"local-data-1\":8,\"local-data-2\":9}]}" },
+	{ "large-community/remove", "{\"list\":\"LARGE\"}" },
+	{ "large-community/set",
+	  "{\"large-community\":[{\"global-admin\":7,\"local-data-1\":8,\"local-data-2\":9}]}" },
+	{ "local-preference/add", "20" },
+	{ "local-preference/set", "21" },
+	{ "local-preference/subtract", "22" },
+	{ "metric/add", "11" },
+	{ "metric/set", "12" },
+	{ "metric/subtract", "1" },
+	{ "next-hop", "{\"ipv4-address\":\"192.0.2.1\",\"ipv6-global\":\"2001:db8::5\"}" },
+	{ "next-hop/override-keep-label", "\"192.0.2.40\"" },
+	{ "next-hop/peer-address", "[null]" },
+	{ "next-hop/self", "[null]" },
+	{ "next-hop/unchanged", "[null]" },
+	{ "origin", "\"incomplete\"" },
+	{ "originator-id", "\"192.0.2.6\"" },
 	{ "table", "50" },
 	{ "tag", "9" },
+	{ "vpn-export-next-hop", "\"192.0.2.5\"" },
 	{ "weight", "40" },
 };
 
-static bool has_sample(const char *rule)
+/* The entry NAME with the action of the sample. */
+static char *entry_add(char *json, const char *name, const char *type, const struct sample *sample)
+{
+	const char *slash = strchr(sample->path, '/');
+
+	darr_in_strcatf(json, "{\"name\":\"%s\",\"action\":{\"type\":\"%s\",", name, type);
+	if (slash)
+		darr_in_strcatf(json, "\"%.*s\":{\"%s\":%s}}}", (int)(slash - sample->path),
+				sample->path, slash + 1, sample->value);
+	else
+		darr_in_strcatf(json, "\"%s\":%s}}", sample->path, sample->value);
+	return json;
+}
+
+/*
+ * The policies of each sample, by its number: ACCEPT, LATER that rejects behind
+ * it, NEXT that leaves the route to the next policy, ASKS that asks LATER.
+ */
+static void policies_commit(void)
+{
+	struct lyd_node *tree;
+	char *json = NULL;
+	unsigned int i;
+
+	darr_in_strcat(json,
+		       "{\"frr-policy:policy\":{\"community-list\":["
+		       "{\"name\":\"FIRST\",\"community\":[{\"global-admin\":65001,\"local-admin\":1}]},"
+		       "{\"name\":\"OTHER\",\"community\":[{\"global-admin\":65001,\"local-admin\":99}]}],"
+		       "\"large-community-list\":[{\"name\":\"LARGE\",\"large-community\":["
+		       "{\"global-admin\":1,\"local-data-1\":2,\"local-data-2\":3}]}],"
+		       "\"policy-statement\":[{\"name\":\"REJECT\","
+		       "\"default-action\":{\"type\":\"reject\"}}");
+	for (i = 0; i < array_size(samples); i++) {
+		darr_in_strcatf(json, ",{\"name\":\"ACCEPT%u\",\"entry\":[", i);
+		json = entry_add(json, "10", "accept", &samples[i]);
+		darr_in_strcatf(json, "]},{\"name\":\"LATER%u\",\"entry\":[", i);
+		json = entry_add(json, "10", "next-entry", &samples[i]);
+		darr_in_strcatf(json,
+				",{\"name\":\"20\",\"action\":{\"type\":\"reject\"}}"
+				"]},{\"name\":\"NEXT%u\",\"entry\":[",
+				i);
+		json = entry_add(json, "10", "next-policy", &samples[i]);
+		darr_in_strcatf(json,
+				"]},{\"name\":\"ASKS%u\",\"entry\":["
+				"{\"name\":\"10\",\"from\":{\"policy\":\"LATER%u\"},"
+				"\"action\":{\"type\":\"reject\"}},"
+				"{\"name\":\"20\",\"action\":{\"type\":\"accept\"}}]}",
+				i, i);
+	}
+	darr_in_strcat(json, "]}}");
+	if (lyd_parse_data_mem(ly_native_ctx, json, LYD_JSON, LYD_PARSE_STRICT,
+			       LYD_VALIDATE_NO_STATE, &tree) != LY_SUCCESS) {
+		printf("%s\n", ly_errmsg(ly_native_ctx));
+		exit(1);
+	}
+	assert(render_commit(tree));
+	lyd_free_all(tree);
+	darr_free(json);
+}
+
+static struct policy_chain *chain_of(unsigned int sample, enum end end)
+{
+	static const char *const names[ENDS] = {
+		[END_ACCEPT] = "ACCEPT",
+		[END_LATER_REJECT] = "LATER",
+		[END_CHAIN_REJECT] = "NEXT",
+		[END_ASKED_REJECT] = "ASKS",
+	};
+	char name[32];
+	const char *const chain[] = { name, "REJECT" };
+
+	snprintfrr(name, sizeof(name), "%s%u", names[end], sample);
+	return policy_chain_hold_names(POLICY_STATEMENT, chain, end == END_CHAIN_REJECT ? 2 : 1);
+}
+
+static bool has_sample(const char *path)
 {
 	unsigned int i;
 
 	for (i = 0; i < array_size(samples); i++)
-		if (!strcmp(samples[i].rule, rule))
+		if (strmatch(samples[i].path, path))
 			return true;
 	return false;
 }
@@ -443,64 +542,65 @@ static void prefix_of(struct prefix *p, const char *text)
 }
 
 /*
- * One walk of the set over a copy, and the end that the answer asks for.
+ * One walk of the chain over a copy, and the end that the answer asks for.
  * Whether the copy had something else than the original behind the walk.
  */
-static bool walk(struct route_map *map, const struct object_set *set, enum object_end end,
-		 const char *route, const struct attr *original, struct attr *taken)
+static bool walk(const struct policy_chain *chain, const char *path_name, enum end end,
+		 const char *text, const struct attr *original, struct attr *taken)
 {
-	struct bgp_path_info_extra_evpn evpn = {};
 	struct bgp_path_info_extra extra = {};
 	struct bgp_path_info path = {};
 	struct bgp_labels labels = { .num_labels = 2 };
+	struct bgp_policy_object asked;
+	struct policy_route route = {
+		.match = &asked,
+		.set = &asked,
+		.ops = &bgp_policy_route_ops,
+	};
 	struct view before, behind;
-	route_map_result_t answer;
-	struct attr copy;
 	struct prefix p;
-	bool changed;
+	bool changed, accepted;
 
-	prefix_of(&p, route);
+	prefix_of(&p, text);
 	vni2label(20, &labels.label[0]);
 	vni2label(10, &labels.label[1]);
-	if (!strncmp(route, "RT5", 3))
+	if (!strncmp(text, "RT5", 3))
 		labels.num_labels = 1;
-
-	bgp_attr_working_copy(&copy, original);
-	see(&before, &copy);
 	extra.labels = &labels;
-	extra.evpn = &evpn;
 	path.extra = &extra;
 	path.net = entries[p.family == AF_INET	  ? AFI_IP
 			   : p.family == AF_INET6 ? AFI_IP6
 						  : AFI_L2VPN];
 	path.peer = peer;
 	path.type = ZEBRA_ROUTE_BGP;
-	bgp_path_info_attr_init(&path, &copy);
-	peer->rmap_type = 0;
-	SET_FLAG(peer->rmap_type, PEER_RMAP_TYPE_IN);
-	answer = route_map_apply(map, &p, &path);
-	peer->rmap_type = 0;
-	see(&behind, &copy);
-	changed = differs(&before, &behind) || extra.srte_color;
+	route.family = p.family == AF_INET    ? POLICY_FAMILY_IPV4_UNICAST
+		       : p.family == AF_INET6 ? POLICY_FAMILY_IPV6_UNICAST
+					      : POLICY_FAMILY_EVPN;
+	route.prefix = &p;
 
-	if ((answer == RMAP_PERMITMATCH) != (end == OBJECT_ACCEPT)) {
-		printf("  set %s, %s: the answer is %d\n", set->rule, object_end_names[end],
-		       answer);
+	bgp_policy_object_make(&asked, path.net, &path, peer, NULL, original);
+	asked.sent_to = peer;
+	see(&before, &asked.attr);
+	accepted = policy_chain_apply(chain, &route, NULL);
+	see(&behind, &asked.attr);
+	changed = differs(&before, &behind) || asked.extra.srte_color;
+
+	if (accepted != (end == END_ACCEPT || end == END_ASKED_REJECT)) {
+		printf("  %s, %s: the answer is %d\n", path_name, end_names[end], accepted);
 		case_failed = true;
 	}
-	if (answer == RMAP_PERMITMATCH)
-		bgp_attr_working_copy_take(taken, &copy);
+	if (accepted)
+		bgp_policy_object_take(&asked, taken);
 	else
-		bgp_attr_working_copy_drop(&copy);
+		bgp_policy_object_drop(&asked);
 	return changed;
 }
 
-/* Every clause and route of one end over one kind of original. */
-static void walks(enum original kind, enum object_end end)
+/* Every action and route of one end over one kind of original. */
+static void walks(enum original kind, enum end end)
 {
-	struct object_set sets[2] = {};
 	struct view was, now;
-	struct route_map *map;
+	struct policy_chain *chain;
 	struct owner owner;
 	struct attr taken;
 	const char *what;
@@ -510,8 +610,7 @@ static void walks(enum original kind, enum object_end end)
 
 	for (i = 0; i < array_size(samples); i++) {
 		changed = false;
-		sets[0] = samples[i];
-		map = object_map(sets, end);
+		chain = chain_of(i, end);
 		for (k = 0; k < array_size(prefixes); k++) {
 			held = memory_held();
 			owner_make(&owner, kind);
@@ -519,34 +618,37 @@ static void walks(enum original kind, enum object_end end)
 
 			/* the caller's attribute has parts too, which end with a take */
 			full_attr(&taken);
-			changed |= walk(map, &samples[i], end, prefixes[k], owner.original, &taken);
+			changed |= walk(chain, samples[i].path, end, prefixes[k], owner.original,
+					&taken);
 			bgp_attr_working_copy_drop(&taken);
 
 			see(&now, owner.original);
 			what = differs(&was, &now);
 			owner_end(&owner, kind);
 			if (what) {
-				printf("  set %s of %s, %s: the %s of the original changed\n",
-				       samples[i].rule, prefixes[k], object_end_names[end], what);
+				printf("  %s of %s, %s: the %s of the original changed\n",
+				       samples[i].path, prefixes[k], end_names[end], what);
 				case_failed = true;
 			}
 			if (memory_held() != held) {
-				printf("  set %s of %s, %s: %zd pieces of memory left\n",
-				       samples[i].rule, prefixes[k], object_end_names[end],
+				printf("  %s of %s, %s: %zd pieces of memory left\n",
+				       samples[i].path, prefixes[k], end_names[end],
 				       (ssize_t)(memory_held() - held));
 				case_failed = true;
 			}
 		}
-		if (!changed) {
-			printf("  set %s changed no route: a sample that shows nothing\n",
-			       samples[i].rule);
+		policy_chain_release(chain);
+		if (changed == (end == END_ASKED_REJECT)) {
+			printf(changed ? "  %s is kept of a policy that rejected\n"
+				       : "  %s changed no route: a sample that shows nothing\n",
+			       samples[i].path);
 			case_failed = true;
 		}
 	}
 }
 
 /* Which parts a copy names, before any policy runs. */
-static void parts_named(enum original kind, enum object_end end)
+static void parts_named(enum original kind, enum end end)
 {
 	struct view original, copied;
 	struct owner owner;
@@ -576,35 +678,21 @@ static void parts_named(enum original kind, enum object_end end)
 	}
 }
 
-/* A clause without a sample is a clause that nobody asked. */
-static void samples_complete(enum original kind, enum object_end end)
+/* An action without a sample is one that nobody asked. */
+static void samples_complete(enum original kind, enum end end)
 {
-	struct route_map_index *entry = route_map_index_get(route_map_get("COMPILES"), RMAP_PERMIT,
-							    10);
-	const struct routemap_clause *row;
-	size_t i;
+	const struct policy_render_row *row;
 
-	for (i = 0; i < array_size(samples); i++) {
-		if (route_map_add_set(entry, samples[i].rule, samples[i].value) ==
-		    RMAP_COMPILE_SUCCESS)
+	for (row = bgp_policy_daemon.rows; row->condition || row->action; row++) {
+		if (!row->action || has_sample(row->action->name))
 			continue;
-		printf("  set %s %s does not compile\n", samples[i].rule, samples[i].value);
+		printf("  no sample of %s\n", row->action->name);
 		case_failed = true;
-	}
-
-	for (i = 0; i < routemap_clauses_count; i++) {
-		row = &routemap_clauses[i];
-		if (row->kind != ROUTEMAP_CLAUSE_SET || !(row->daemons & ROUTEMAP_DAEMON_BGPD))
-			continue;
-		if (!has_sample(row->rule)) {
-			printf("  no sample of set %s\n", row->rule);
-			case_failed = true;
-		}
 	}
 }
 
-static int run(void (*func)(enum original kind, enum object_end end), enum original kind,
-	       enum object_end end, const char *name)
+static int run(void (*func)(enum original kind, enum end end), enum original kind, enum end end,
+	       const char *name)
 {
 	int status = 0;
 	bool ok;
@@ -624,18 +712,12 @@ static int run(void (*func)(enum original kind, enum object_end end), enum origi
 	return !ok;
 }
 
-static void list_make(int master_list, int style, const char *name, void *value)
-{
-	struct community_list_value entry = {
-		.seq = COMMUNITY_SEQ_NUMBER_AUTO,
-		.direct = COMMUNITY_PERMIT,
-		.value = value,
-	};
-
-	assert(value);
-	community_list_replace(master_list, name, style, &entry, 1);
-	assert(entry.ret == 0);
-}
+/* The defaults that bgpd registers name leaves of it. */
+static const struct frr_yang_module_info bgp_schema = {
+	.name = "frr-bgp",
+	.ignore_cfg_cbs = true,
+	.nodes = { { .xpath = NULL } },
+};
 
 int main(void)
 {
@@ -643,7 +725,7 @@ int main(void)
 	static struct peer conf;
 	union sockunion remote;
 	char host[] = "neighbor";
-	enum object_end end;
+	enum end end;
 	enum original kind;
 	as_t asn = 65000;
 	char name[128];
@@ -652,26 +734,16 @@ int main(void)
 	int failed = 0;
 
 	qobj_init();
-	cmd_init(0);
-	bgp_vty_init();
 	master = event_master_create("test bgp working copy");
-	bgp_test_schema_load();
+	render_begin(master, &bgp_policy_daemon, &bgp_schema);
+	assert(!frr_profile_load(NULL, NULL));
 	bgp_master_init(master, BGP_SOCKET_SNDBUF_SIZE, list_new());
 	vrf_init(NULL, NULL, NULL, NULL);
 	bgp_option_set(BGP_OPT_NO_LISTEN);
 	bgp_attr_init();
-	bgp_community_alias_init();
-	bgp_route_map_init();
 	assert(bgp_get(&bgp, &asn, NULL, BGP_INSTANCE_TYPE_DEFAULT, NULL, ASNOTATION_PLAIN) >= 0);
 
-	list_make(COMMUNITY_LIST_MASTER, COMMUNITY_LIST_STANDARD, "FIRST",
-		  community_str2com("65001:1"));
-	list_make(COMMUNITY_LIST_MASTER, COMMUNITY_LIST_STANDARD, "OTHER",
-		  community_str2com("65001:99"));
-	list_make(LARGE_COMMUNITY_LIST_MASTER, LARGE_COMMUNITY_LIST_STANDARD, "FIRST",
-		  lcommunity_str2com("1:2:3"));
-	list_make(EXTCOMMUNITY_LIST_MASTER, EXTCOMMUNITY_LIST_STANDARD, "FIRST",
-		  ecommunity_str2com("rt 65001:9", 0, 1));
+	policies_commit();
 
 	assert(str2sockunion("2001:db8::61", &remote) == 0);
 	peer = &conf;
@@ -693,14 +765,14 @@ int main(void)
 	entries[AFI_L2VPN] = bgp_afi_node_get(bgp->rib[AFI_L2VPN][SAFI_EVPN], AFI_L2VPN, SAFI_EVPN,
 					      &p, &prd);
 
-	failed += run(samples_complete, 0, 0, "every set clause of bgpd has a sample");
+	failed += run(samples_complete, 0, 0, "every action of bgpd has a sample");
 	for (kind = 0; kind < ORIGINALS; kind++) {
 		snprintfrr(name, sizeof(name), "the parts that a copy of an attribute %s names",
 			   original_names[kind]);
 		failed += run(parts_named, kind, 0, name);
-		for (end = 0; end < OBJECT_ENDS; end++) {
-			snprintfrr(name, sizeof(name), "every set over an attribute %s, %s",
-				   original_names[kind], object_end_names[end]);
+		for (end = 0; end < ENDS; end++) {
+			snprintfrr(name, sizeof(name), "every action over an attribute %s, %s",
+				   original_names[kind], end_names[end]);
 			failed += run(walks, kind, end, name);
 		}
 	}

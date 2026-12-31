@@ -19,12 +19,12 @@ Following tests are covered:
 3. Verify that we can modify a large-community-list is in use,
    to add/remove attribute value and it takes immediate effect.
 4. Verify that large community attribute gets advertised when
-   route-map is applied to a neighbor and cleared when route-map
+   policy is applied to a neighbor and cleared when policy
    is removed.
 5. Verify that duplicate BGP Large Community values are NOT be transmitted.
 6. Verify if we want to remove all the large-community attributes from a
    set of prefix we can set the value as NONE.
-7. Redistribute connected and static routes in BGP process with a route-map
+7. Redistribute connected and static routes in BGP process with a policy
    appending/removing L-comm attributes.
 8. Verify if we want to remove specific large-community values from
    a set of prefix we can make use of DELETE operation based on L-comm list.
@@ -32,7 +32,7 @@ Following tests are covered:
    neighbour, we negate send-community command.
    (Send-community all is enabled by default for all neighbors)
 10. Verify that large-community lists can not be configured without providing
-    specific L-community values(for match/delete operation in a route-map).
+    specific L-community values(for match/delete operation in a policy).
 11. Verify that Match_EXACT clause should pass only if all of the L-comm
     values configured (horizontally) in the community list is present in
     the prefix.  There must be no additional L-communities in the prefix.
@@ -42,7 +42,7 @@ Following tests are covered:
     in the L-comm list.
 13. Verify that Match_ANY clause should pass only if at-least any one L-comm
     value configured(vertically) in large-community list, is present in prefixes.
-14. Verify large-community lists operation in a route-map with match RegEx
+14. Verify large-community lists operation in a policy with match RegEx
     statements.
 """
 
@@ -67,16 +67,23 @@ from lib.common_config import (
     write_test_header,
     write_test_footer,
     reset_config_on_routers,
-    create_route_maps,
-    create_bgp_community_lists,
     verify_bgp_community,
     step,
-    verify_create_community_list,
-    delete_route_maps,
-    verify_route_maps,
+    verify_policy,
+    delete_policy,
     create_static_routes,
     check_address_types,
     required_linux_kernel_version,
+    create_policy,
+)
+from lib.policy_statements import (
+    communities,
+    entry,
+    large_communities,
+    large_community_list,
+    listed,
+    regex_list,
+    statement,
 )
 from lib.topolog import logger
 from lib.bgp import verify_bgp_convergence, create_router_bgp, clear_bgp_and_verify
@@ -85,9 +92,6 @@ from lib.topojson import build_config_from_json
 
 pytestmark = [
     pytest.mark.bgpd,
-    pytest.mark.skip(
-        reason="needs a form the model refuses by decision: deleting the bound route-map RM_LC1"
-    ),
 ]
 
 
@@ -194,51 +198,37 @@ def test_create_bgp_standard_large_community_list(request):
     step("Create srtandard large community list")
     input_dict = {
         "r4": {
-            "bgp_community_lists": [
-                {
-                    "community_type": "standard",
-                    "action": "permit",
-                    "name": "LC_1_STD",
-                    "value": "2:1:1 2:1:2 1:2:3",
-                    "large": True,
-                },
-                {
-                    "community_type": "standard",
-                    "action": "permit",
-                    "name": "LC_2_STD",
-                    "value": "3:1:1 3:1:2",
-                    "large": True,
-                },
-            ]
+            "policy": {
+                "large-community-list": [
+                    large_community_list("LC_1_STD", "2:1:1 2:1:2 1:2:3"),
+                    large_community_list("LC_2_STD", "3:1:1 3:1:2"),
+                ]
+            }
         }
     }
-    result = create_bgp_community_lists(tgen, input_dict)
+    result = create_policy(tgen, input_dict)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
     step("Verify BGP large community is created")
-    result = verify_create_community_list(tgen, input_dict)
+    made = {"r4": {"large-community-list": ["LC_1_STD", "LC_2_STD"]}}
+    result = verify_policy(tgen, made)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
     step("Create srtandard large community list with in-correct values")
     input_dict = {
         "r4": {
-            "bgp_community_lists": [
-                {
-                    "community_type": "standard",
-                    "action": "permit",
-                    "name": "LC_1_STD_ERR",
-                    "value": "0:0:0",
-                    "large": True,
-                }
-            ]
+            "policy": {
+                "large-community-list": [large_community_list("LC_1_STD_ERR", "0:0:0")]
+            }
         }
     }
-    result = create_bgp_community_lists(tgen, input_dict)
+    result = create_policy(tgen, input_dict)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
     ## TODO should fail
     step("Verify BGP large community is created")
-    result = verify_create_community_list(tgen, input_dict)
+    made = {"r4": {"large-community-list": ["LC_1_STD_ERR"]}}
+    result = verify_policy(tgen, made)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
     write_test_footer(tc_name)
@@ -265,22 +255,25 @@ def test_create_bgp_expanded_large_community_list(request):
     step("Create expanded large community list")
     input_dict = {
         "r4": {
-            "bgp_community_lists": [
-                {
-                    "community_type": "expanded",
-                    "action": "permit",
-                    "name": "LC_1_EXP",
-                    "value": "1:1:200 1:2:* 3:2:1",
-                    "large": True,
-                }
-            ]
+            "policy": {
+                "large-community-regex-list": [
+                    regex_list(
+                        "large-community-regex-list",
+                        "LC_1_EXP",
+                        "1:1:200",
+                        "1:2:.*",
+                        "3:2:1",
+                    )
+                ]
+            }
         }
     }
-    result = create_bgp_community_lists(tgen, input_dict)
+    result = create_policy(tgen, input_dict)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
     step("Verify BGP large community is created")
-    result = verify_create_community_list(tgen, input_dict)
+    made = {"r4": {"large-community-regex-list": ["LC_1_EXP"]}}
+    result = verify_policy(tgen, made)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
     write_test_footer(tc_name)
@@ -306,54 +299,55 @@ def test_modify_large_community_lists_referenced_by_rmap(request):
     step("Create standard large community list")
     input_dict_1 = {
         "r4": {
-            "bgp_community_lists": [
-                {
-                    "community_type": "standard",
-                    "action": "permit",
-                    "name": "LC_DEL",
-                    "value": "1:2:1 1:3:1 2:1:1 2:2:2 3:3:3",
-                    "large": True,
-                }
-            ]
+            "policy": {
+                "large-community-list": [
+                    large_community_list("LC_DEL", "1:2:1 1:3:1 2:1:1 2:2:2 3:3:3")
+                ]
+            }
         }
     }
-    result = create_bgp_community_lists(tgen, input_dict_1)
+    result = create_policy(tgen, input_dict_1)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
-    step("Create route map")
+    step("Create policy")
     input_dict_2 = {
         "r1": {
-            "route_maps": {
-                "RM_R2_OUT": [
-                    {
-                        "action": "permit",
-                        "seq_id": "10",
-                        "set": {
-                            "large_community": {
-                                "num": "1:2:1 1:3:1 2:10:1 3:3:3 4:4:4 5:5:5",
-                                "action": "additive",
-                            }
-                        },
-                    }
+            "policy": {
+                "policy-statement": [
+                    statement(
+                        "RM_R2_OUT",
+                        entry(
+                            10,
+                            {},
+                            {
+                                "large-community": {
+                                    "add": large_communities(
+                                        "1:2:1 1:3:1 2:10:1 3:3:3 4:4:4 5:5:5"
+                                    )
+                                }
+                            },
+                        ),
+                    )
                 ]
             }
         },
         "r4": {
-            "route_maps": {
-                "RM_R4_IN": [
-                    {
-                        "action": "permit",
-                        "seq_id": "10",
-                        "set": {"large_comm_list": {"id": "LC_DEL", "delete": True}},
-                    }
+            "policy": {
+                "policy-statement": [
+                    statement(
+                        "RM_R4_IN",
+                        entry(
+                            10, {}, {"large-community": {"remove": {"list": "LC_DEL"}}}
+                        ),
+                    )
                 ]
             }
         },
     }
-    result = create_route_maps(tgen, input_dict_2)
+    result = create_policy(tgen, input_dict_2)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
-    step("Configure neighbor for route map and advertise networks")
+    step("Configure neighbor for policy and advertise networks")
     input_dict_3 = {
         "r1": {
             "bgp": {
@@ -364,14 +358,7 @@ def test_modify_large_community_lists_referenced_by_rmap(request):
                             "neighbor": {
                                 "r2": {
                                     "dest_link": {
-                                        "r1": {
-                                            "route_maps": [
-                                                {
-                                                    "name": "RM_R2_OUT",
-                                                    "direction": "out",
-                                                }
-                                            ]
-                                        }
+                                        "r1": {"export-policy": ["RM_R2_OUT"]}
                                     }
                                 }
                             },
@@ -383,14 +370,7 @@ def test_modify_large_community_lists_referenced_by_rmap(request):
                             "neighbor": {
                                 "r2": {
                                     "dest_link": {
-                                        "r1": {
-                                            "route_maps": [
-                                                {
-                                                    "name": "RM_R2_OUT",
-                                                    "direction": "out",
-                                                }
-                                            ]
-                                        }
+                                        "r1": {"export-policy": ["RM_R2_OUT"]}
                                     }
                                 }
                             },
@@ -406,13 +386,7 @@ def test_modify_large_community_lists_referenced_by_rmap(request):
                         "unicast": {
                             "neighbor": {
                                 "r2": {
-                                    "dest_link": {
-                                        "r4": {
-                                            "route_maps": [
-                                                {"name": "RM_R4_IN", "direction": "in"}
-                                            ]
-                                        }
-                                    }
+                                    "dest_link": {"r4": {"import-policy": ["RM_R4_IN"]}}
                                 }
                             }
                         }
@@ -421,13 +395,7 @@ def test_modify_large_community_lists_referenced_by_rmap(request):
                         "unicast": {
                             "neighbor": {
                                 "r2": {
-                                    "dest_link": {
-                                        "r4": {
-                                            "route_maps": [
-                                                {"name": "RM_R4_IN", "direction": "in"}
-                                            ]
-                                        }
-                                    }
+                                    "dest_link": {"r4": {"import-policy": ["RM_R4_IN"]}}
                                 }
                             }
                         }
@@ -455,7 +423,7 @@ def test_modify_large_community_lists_referenced_by_rmap(request):
 def test_large_community_lists_with_rmap_apply_and_remove(request):
     """
     This test is to verify that large community attribute gets advertised when
-    route-map is applied to a neighbor and cleared when route-map is removed
+    policy is applied to a neighbor and cleared when policy is removed
     """
 
     tgen = get_topogen()
@@ -469,29 +437,33 @@ def test_large_community_lists_with_rmap_apply_and_remove(request):
     # Creating configuration from JSON
     reset_config_on_routers(tgen)
 
-    step("Create route map")
+    step("Create policy")
     input_dict_1 = {
         "r4": {
-            "route_maps": {
-                "RM_LC1": [
-                    {
-                        "action": "permit",
-                        "seq_id": "10",
-                        "set": {
-                            "large_community": {
-                                "num": "200:200:1 200:200:10 200:200:20000",
-                                "action": "additive",
-                            }
-                        },
-                    }
+            "policy": {
+                "policy-statement": [
+                    statement(
+                        "RM_LC1",
+                        entry(
+                            10,
+                            {},
+                            {
+                                "large-community": {
+                                    "add": large_communities(
+                                        "200:200:1 200:200:10 200:200:20000"
+                                    )
+                                }
+                            },
+                        ),
+                    )
                 ]
             }
         }
     }
-    result = create_route_maps(tgen, input_dict_1)
+    result = create_policy(tgen, input_dict_1)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
-    step("Configure neighbor for route map and advertise networks")
+    step("Configure neighbor for policy and advertise networks")
     input_dict_2 = {
         "r1": {
             "bgp": {
@@ -514,13 +486,7 @@ def test_large_community_lists_with_rmap_apply_and_remove(request):
                         "unicast": {
                             "neighbor": {
                                 "r6": {
-                                    "dest_link": {
-                                        "r4": {
-                                            "route_maps": [
-                                                {"name": "RM_LC1", "direction": "out"}
-                                            ]
-                                        }
-                                    }
+                                    "dest_link": {"r4": {"export-policy": ["RM_LC1"]}}
                                 }
                             }
                         }
@@ -529,13 +495,7 @@ def test_large_community_lists_with_rmap_apply_and_remove(request):
                         "unicast": {
                             "neighbor": {
                                 "r6": {
-                                    "dest_link": {
-                                        "r4": {
-                                            "route_maps": [
-                                                {"name": "RM_LC1", "direction": "out"}
-                                            ]
-                                        }
-                                    }
+                                    "dest_link": {"r4": {"export-policy": ["RM_LC1"]}}
                                 }
                             }
                         }
@@ -557,13 +517,36 @@ def test_large_community_lists_with_rmap_apply_and_remove(request):
             tc_name, result
         )
 
-    step("Delete route map reference by community-list")
-    input_dict_3 = {"r4": {"route_maps": ["RM_LC1"]}}
-    result = delete_route_maps(tgen, input_dict_3)
+    step("A policy that a neighbor names cannot be deleted")
+    made = {"r4": {"policy-statement": ["RM_LC1"]}}
+    result = delete_policy(tgen, made)
+    assert result is not True, "Testcase {} : Failed \n Error: {}".format(
+        tc_name, "RM_LC1 is deleted"
+    )
+    for adt in ADDR_TYPES:
+        result = verify_bgp_community(tgen, adt, dut, NETWORKS[adt], input_dict_4)
+        assert result is True, "Testcase {} : Failed \n Error: {}".format(
+            tc_name, result
+        )
+
+    step("Take the policy off the neighbor and delete it")
+    neighbor = {"r6": {"dest_link": {"r4": {"export-policy": []}}}}
+    input_dict_3 = {
+        "r4": {
+            "bgp": {
+                "address_family": {
+                    adt: {"unicast": {"neighbor": neighbor}} for adt in ADDR_TYPES
+                }
+            }
+        }
+    }
+    result = create_router_bgp(tgen, topo, input_dict_3)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
-    step("Verify route map is deleted")
-    result = verify_route_maps(tgen, input_dict_3)
+    result = delete_policy(tgen, made)
+    assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
+
+    result = verify_policy(tgen, made, deleted=True)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
     step("Verify large-community-list")
@@ -573,7 +556,7 @@ def test_large_community_lists_with_rmap_apply_and_remove(request):
         )
         assert result is not True, (
             "Testcase {} : Failed \n "
-            "largeCommunity is still present after deleting route-map \n Error: {}".format(
+            "largeCommunity is still present after deleting policy \n Error: {}".format(
                 tc_name, result
             )
         )
@@ -598,42 +581,48 @@ def test_duplicate_large_community_list_attributes_not_transitive(request):
     # Creating configuration from JSON
     reset_config_on_routers(tgen)
 
-    step("Create route map")
+    step("Create policy")
     input_dict_1 = {
         "r4": {
-            "route_maps": {
-                "RM_R4_IN": [
-                    {
-                        "action": "permit",
-                        "seq_id": "10",
-                        "set": {
-                            "large_community": {
-                                "num": "0:0:1 0:0:10 0:0:100 2:0:1 2:0:2 2:0:3"
-                                " 2:0:4 2:0:5",
-                                "action": "additive",
-                            }
-                        },
-                    }
-                ],
-                "RM_R4_OUT": [
-                    {
-                        "action": "permit",
-                        "seq_id": "10",
-                        "set": {
-                            "large_community": {
-                                "num": "0:0:1 0:0:10 0:0:10000 2:0:1 2:0:2",
-                                "action": "additive",
-                            }
-                        },
-                    }
-                ],
+            "policy": {
+                "policy-statement": [
+                    statement(
+                        "RM_R4_IN",
+                        entry(
+                            10,
+                            {},
+                            {
+                                "large-community": {
+                                    "add": large_communities(
+                                        "0:0:1 0:0:10 0:0:100 2:0:1 2:0:2 2:0:3"
+                                        " 2:0:4 2:0:5"
+                                    )
+                                }
+                            },
+                        ),
+                    ),
+                    statement(
+                        "RM_R4_OUT",
+                        entry(
+                            10,
+                            {},
+                            {
+                                "large-community": {
+                                    "add": large_communities(
+                                        "0:0:1 0:0:10 0:0:10000 2:0:1 2:0:2"
+                                    )
+                                }
+                            },
+                        ),
+                    ),
+                ]
             }
         }
     }
-    result = create_route_maps(tgen, input_dict_1)
+    result = create_policy(tgen, input_dict_1)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
-    step("Configure neighbor for route map and advertise networks")
+    step("Configure neighbor for policy and advertise networks")
     input_dict_2 = {
         "r1": {
             "bgp": {
@@ -656,24 +645,11 @@ def test_duplicate_large_community_list_attributes_not_transitive(request):
                         "unicast": {
                             "neighbor": {
                                 "r2": {
-                                    "dest_link": {
-                                        "r4": {
-                                            "route_maps": [
-                                                {"name": "RM_R4_IN", "direction": "in"}
-                                            ]
-                                        }
-                                    }
+                                    "dest_link": {"r4": {"import-policy": ["RM_R4_IN"]}}
                                 },
                                 "r6": {
                                     "dest_link": {
-                                        "r4": {
-                                            "route_maps": [
-                                                {
-                                                    "name": "RM_R4_OUT",
-                                                    "direction": "out",
-                                                }
-                                            ]
-                                        }
+                                        "r4": {"export-policy": ["RM_R4_OUT"]}
                                     }
                                 },
                             }
@@ -683,24 +659,11 @@ def test_duplicate_large_community_list_attributes_not_transitive(request):
                         "unicast": {
                             "neighbor": {
                                 "r2": {
-                                    "dest_link": {
-                                        "r4": {
-                                            "route_maps": [
-                                                {"name": "RM_R4_IN", "direction": "in"}
-                                            ]
-                                        }
-                                    }
+                                    "dest_link": {"r4": {"import-policy": ["RM_R4_IN"]}}
                                 },
                                 "r6": {
                                     "dest_link": {
-                                        "r4": {
-                                            "route_maps": [
-                                                {
-                                                    "name": "RM_R4_OUT",
-                                                    "direction": "out",
-                                                }
-                                            ]
-                                        }
+                                        "r4": {"export-policy": ["RM_R4_OUT"]}
                                     }
                                 },
                             }
@@ -744,41 +707,44 @@ def test_large_community_lists_with_rmap_set_none(request):
     # Creating configuration from JSON
     reset_config_on_routers(tgen)
 
-    step("Create route map")
+    step("Create policy")
     input_dict_1 = {
         "r4": {
-            "route_maps": {
-                "RM_R4_IN": [
-                    {
-                        "action": "permit",
-                        "seq_id": "10",
-                        "set": {
-                            "large_community": {
-                                "num": "0:0:1 0:0:10 0:0:100 2:0:1 2:0:2 2:0:3"
-                                " 2:0:4",
-                                "action": "additive",
-                            }
-                        },
-                    }
+            "policy": {
+                "policy-statement": [
+                    statement(
+                        "RM_R4_IN",
+                        entry(
+                            10,
+                            {},
+                            {
+                                "large-community": {
+                                    "add": large_communities(
+                                        "0:0:1 0:0:10 0:0:100 2:0:1 2:0:2 2:0:3"
+                                        " 2:0:4"
+                                    )
+                                }
+                            },
+                        ),
+                    )
                 ]
             }
         },
         "r6": {
-            "route_maps": {
-                "RM_R6_IN": [
-                    {
-                        "action": "permit",
-                        "seq_id": "10",
-                        "set": {"large_community": {"num": "none"}},
-                    }
+            "policy": {
+                "policy-statement": [
+                    statement(
+                        "RM_R6_IN",
+                        entry(10, {}, {"large-community": {"remove": {"all": [None]}}}),
+                    )
                 ]
             }
         },
     }
-    result = create_route_maps(tgen, input_dict_1)
+    result = create_policy(tgen, input_dict_1)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
-    step("Configure neighbor for route map")
+    step("Configure neighbor for policy")
     input_dict_2 = {
         "r1": {
             "bgp": {
@@ -801,13 +767,7 @@ def test_large_community_lists_with_rmap_set_none(request):
                         "unicast": {
                             "neighbor": {
                                 "r2": {
-                                    "dest_link": {
-                                        "r4": {
-                                            "route_maps": [
-                                                {"name": "RM_R4_IN", "direction": "in"}
-                                            ]
-                                        }
-                                    }
+                                    "dest_link": {"r4": {"import-policy": ["RM_R4_IN"]}}
                                 }
                             }
                         }
@@ -816,13 +776,7 @@ def test_large_community_lists_with_rmap_set_none(request):
                         "unicast": {
                             "neighbor": {
                                 "r2": {
-                                    "dest_link": {
-                                        "r4": {
-                                            "route_maps": [
-                                                {"name": "RM_R4_IN", "direction": "in"}
-                                            ]
-                                        }
-                                    }
+                                    "dest_link": {"r4": {"import-policy": ["RM_R4_IN"]}}
                                 }
                             }
                         }
@@ -837,13 +791,7 @@ def test_large_community_lists_with_rmap_set_none(request):
                         "unicast": {
                             "neighbor": {
                                 "r4": {
-                                    "dest_link": {
-                                        "r6": {
-                                            "route_maps": [
-                                                {"name": "RM_R6_IN", "direction": "in"}
-                                            ]
-                                        }
-                                    }
+                                    "dest_link": {"r6": {"import-policy": ["RM_R6_IN"]}}
                                 }
                             }
                         }
@@ -852,13 +800,7 @@ def test_large_community_lists_with_rmap_set_none(request):
                         "unicast": {
                             "neighbor": {
                                 "r4": {
-                                    "dest_link": {
-                                        "r6": {
-                                            "route_maps": [
-                                                {"name": "RM_R6_IN", "direction": "in"}
-                                            ]
-                                        }
-                                    }
+                                    "dest_link": {"r6": {"import-policy": ["RM_R6_IN"]}}
                                 }
                             }
                         }
@@ -885,7 +827,7 @@ def test_large_community_lists_with_rmap_set_none(request):
 def test_lcomm_lists_with_redistribute_static_connected_rmap(request):
     """
     This test is to verify redistribute connected and static ipv4 routes
-    in BGP process with a route-map appending/removing L-comm attributes.
+    in BGP process with a policy appending/removing L-comm attributes.
     """
 
     tgen = get_topogen()
@@ -911,6 +853,30 @@ def test_lcomm_lists_with_redistribute_static_connected_rmap(request):
     result = create_static_routes(tgen, input_dict)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
+    step("Create policy")
+    input_dict_3 = {
+        "r1": {
+            "policy": {
+                "policy-statement": [
+                    statement(
+                        "RM_R2_OUT",
+                        entry(
+                            10,
+                            {},
+                            {
+                                "large-community": {
+                                    "set": large_communities("55:55:55 555:555:555")
+                                }
+                            },
+                        ),
+                    )
+                ]
+            }
+        }
+    }
+    result = create_policy(tgen, input_dict_3)
+    assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
+
     step("redistribute static routes")
     input_dict_1 = {
         "r1": {
@@ -921,11 +887,11 @@ def test_lcomm_lists_with_redistribute_static_connected_rmap(request):
                             "redistribute": [
                                 {
                                     "redist_type": "static",
-                                    "attribute": "route-map RM_R2_OUT",
+                                    "attribute": {"policy": ["RM_R2_OUT"]},
                                 },
                                 {
                                     "redist_type": "connected",
-                                    "attribute": "route-map RM_R2_OUT",
+                                    "attribute": {"policy": ["RM_R2_OUT"]},
                                 },
                             ]
                         }
@@ -935,11 +901,11 @@ def test_lcomm_lists_with_redistribute_static_connected_rmap(request):
                             "redistribute": [
                                 {
                                     "redist_type": "static",
-                                    "attribute": "route-map RM_R2_OUT",
+                                    "attribute": {"policy": ["RM_R2_OUT"]},
                                 },
                                 {
                                     "redist_type": "connected",
-                                    "attribute": "route-map RM_R2_OUT",
+                                    "attribute": {"policy": ["RM_R2_OUT"]},
                                 },
                             ]
                         }
@@ -949,22 +915,6 @@ def test_lcomm_lists_with_redistribute_static_connected_rmap(request):
         }
     }
     result = create_router_bgp(tgen, topo, input_dict_1)
-    assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
-
-    step("Create route map")
-    input_dict_3 = {
-        "r1": {
-            "route_maps": {
-                "RM_R2_OUT": [
-                    {
-                        "action": "permit",
-                        "set": {"large_community": {"num": "55:55:55 555:555:555"}},
-                    }
-                ]
-            }
-        }
-    }
-    result = create_route_maps(tgen, input_dict_3)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
     step("Verify large-community-list for static and connected ipv4 route on" " r2")
@@ -1028,55 +978,56 @@ def test_large_community_lists_with_rmap_set_delete(request):
     step("configure route_map")
     input_dict_2 = {
         "r6": {
-            "bgp_community_lists": [
-                {
-                    "community_type": "standard",
-                    "action": "permit",
-                    "name": "Test",
-                    "value": "1:2:1 1:1:10 1:3:100",
-                    "large": True,
-                }
-            ]
+            "policy": {
+                "large-community-list": [
+                    large_community_list("Test", "1:2:1 1:1:10 1:3:100")
+                ]
+            }
         }
     }
-    result = create_bgp_community_lists(tgen, input_dict_2)
+    result = create_policy(tgen, input_dict_2)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
-    step("Create route map")
+    step("Create policy")
     input_dict_3 = {
         "r6": {
-            "route_maps": {
-                "RM_R6_IN": [
-                    {
-                        "action": "permit",
-                        "seq_id": "10",
-                        "set": {"large_comm_list": {"id": "Test", "delete": True}},
-                    }
+            "policy": {
+                "policy-statement": [
+                    statement(
+                        "RM_R6_IN",
+                        entry(
+                            10, {}, {"large-community": {"remove": {"list": "Test"}}}
+                        ),
+                    )
                 ]
             }
         },
         "r4": {
-            "route_maps": {
-                "RM_R4_IN": [
-                    {
-                        "action": "permit",
-                        "seq_id": "10",
-                        "set": {
-                            "large_community": {
-                                "num": "1:2:1 1:1:10 1:3:100 2:1:1 2:2:2 2:3:3"
-                                " 2:4:4 2:5:5",
-                                "action": "additive",
-                            }
-                        },
-                    }
+            "policy": {
+                "policy-statement": [
+                    statement(
+                        "RM_R4_IN",
+                        entry(
+                            10,
+                            {},
+                            {
+                                "large-community": {
+                                    "add": large_communities(
+                                        "1:2:1 1:1:10 1:3:100 2:1:1 2:2:2 2:3:3"
+                                        " 2:4:4 2:5:5"
+                                    )
+                                }
+                            },
+                        ),
+                    )
                 ]
             }
         },
     }
-    result = create_route_maps(tgen, input_dict_3)
+    result = create_policy(tgen, input_dict_3)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
-    step("Configure neighbor for route map and advertise networks")
+    step("Configure neighbor for policy and advertise networks")
     input_dict_4 = {
         "r1": {
             "bgp": {
@@ -1099,13 +1050,7 @@ def test_large_community_lists_with_rmap_set_delete(request):
                         "unicast": {
                             "neighbor": {
                                 "r2": {
-                                    "dest_link": {
-                                        "r4": {
-                                            "route_maps": [
-                                                {"name": "RM_R4_IN", "direction": "in"}
-                                            ]
-                                        }
-                                    }
+                                    "dest_link": {"r4": {"import-policy": ["RM_R4_IN"]}}
                                 }
                             }
                         }
@@ -1114,13 +1059,7 @@ def test_large_community_lists_with_rmap_set_delete(request):
                         "unicast": {
                             "neighbor": {
                                 "r2": {
-                                    "dest_link": {
-                                        "r4": {
-                                            "route_maps": [
-                                                {"name": "RM_R4_IN", "direction": "in"}
-                                            ]
-                                        }
-                                    }
+                                    "dest_link": {"r4": {"import-policy": ["RM_R4_IN"]}}
                                 }
                             }
                         }
@@ -1135,13 +1074,7 @@ def test_large_community_lists_with_rmap_set_delete(request):
                         "unicast": {
                             "neighbor": {
                                 "r4": {
-                                    "dest_link": {
-                                        "r6": {
-                                            "route_maps": [
-                                                {"name": "RM_R6_IN", "direction": "in"}
-                                            ]
-                                        }
-                                    }
+                                    "dest_link": {"r6": {"import-policy": ["RM_R6_IN"]}}
                                 }
                             }
                         }
@@ -1150,13 +1083,7 @@ def test_large_community_lists_with_rmap_set_delete(request):
                         "unicast": {
                             "neighbor": {
                                 "r4": {
-                                    "dest_link": {
-                                        "r6": {
-                                            "route_maps": [
-                                                {"name": "RM_R6_IN", "direction": "in"}
-                                            ]
-                                        }
-                                    }
+                                    "dest_link": {"r6": {"import-policy": ["RM_R6_IN"]}}
                                 }
                             }
                         }
@@ -1198,26 +1125,33 @@ def test_large_community_lists_with_no_send_community(request):
     # Creating configuration from JSON
     reset_config_on_routers(tgen)
 
-    step("Create route map")
+    step("Create policy")
     input_dict_2 = {
         "r5": {
-            "route_maps": {
-                "RM_R6_OUT": [
-                    {
-                        "action": "permit",
-                        "seq_id": "10",
-                        "set": {
-                            "large_community": {"num": "2:1:1 2:2:2 2:3:3 2:4:4 2:5:5"}
-                        },
-                    }
+            "policy": {
+                "policy-statement": [
+                    statement(
+                        "RM_R6_OUT",
+                        entry(
+                            10,
+                            {},
+                            {
+                                "large-community": {
+                                    "set": large_communities(
+                                        "2:1:1 2:2:2 2:3:3 2:4:4 2:5:5"
+                                    )
+                                }
+                            },
+                        ),
+                    )
                 ]
             }
         }
     }
-    result = create_route_maps(tgen, input_dict_2)
+    result = create_policy(tgen, input_dict_2)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
-    step("Configure neighbor for route map and advertise networks")
+    step("Configure neighbor for policy and advertise networks")
     input_dict_3 = {
         "r1": {
             "bgp": {
@@ -1241,14 +1175,7 @@ def test_large_community_lists_with_no_send_community(request):
                             "neighbor": {
                                 "r6": {
                                     "dest_link": {
-                                        "r5": {
-                                            "route_maps": [
-                                                {
-                                                    "name": "RM_R6_OUT",
-                                                    "direction": "out",
-                                                }
-                                            ]
-                                        }
+                                        "r5": {"export-policy": ["RM_R6_OUT"]}
                                     }
                                 }
                             }
@@ -1259,14 +1186,7 @@ def test_large_community_lists_with_no_send_community(request):
                             "neighbor": {
                                 "r6": {
                                     "dest_link": {
-                                        "r5": {
-                                            "route_maps": [
-                                                {
-                                                    "name": "RM_R6_OUT",
-                                                    "direction": "out",
-                                                }
-                                            ]
-                                        }
+                                        "r5": {"export-policy": ["RM_R6_OUT"]}
                                     }
                                 }
                             }
@@ -1334,7 +1254,7 @@ def test_create_large_community_lists_with_no_attribute_values(request):
     """
     This test is to verify that large-community lists can not be
     configured without providing specific L-community values
-    (for match/delete operation in a route-map).
+    (for match/delete operation in a policy).
     """
 
     tgen = get_topogen()
@@ -1351,17 +1271,12 @@ def test_create_large_community_lists_with_no_attribute_values(request):
     step("Create standard large commumity-list")
     input_dict_1 = {
         "r5": {
-            "bgp_community_lists": [
-                {
-                    "community_type": "standard",
-                    "action": "permit",
-                    "name": "Test1",
-                    "large": True,
-                }
-            ]
+            "policy": {
+                "large-community-list": [listed("large-community-list", "Test1")]
+            }
         }
     }
-    result = create_bgp_community_lists(tgen, input_dict_1)
+    result = create_policy(tgen, input_dict_1)
     assert result is not True, "Testcase {} : Failed \n Error: {}".format(
         tc_name, result
     )
@@ -1388,26 +1303,33 @@ def test_large_community_lists_with_rmap_match_exact(request):
     # Creating configuration from JSON
     reset_config_on_routers(tgen)
 
-    step("Create route map")
+    step("Create policy")
     input_dict_2 = {
         "r2": {
-            "route_maps": {
-                "RM_R4_OUT": [
-                    {
-                        "action": "permit",
-                        "seq_id": "10",
-                        "set": {
-                            "large_community": {"num": "2:1:1 2:2:2 2:3:3 2:4:4 2:5:5"}
-                        },
-                    }
+            "policy": {
+                "policy-statement": [
+                    statement(
+                        "RM_R4_OUT",
+                        entry(
+                            10,
+                            {},
+                            {
+                                "large-community": {
+                                    "set": large_communities(
+                                        "2:1:1 2:2:2 2:3:3 2:4:4 2:5:5"
+                                    )
+                                }
+                            },
+                        ),
+                    )
                 ]
             }
         }
     }
-    result = create_route_maps(tgen, input_dict_2)
+    result = create_policy(tgen, input_dict_2)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
-    step("Configure neighbor for route map and advertise networks")
+    step("Configure neighbor for policy and advertise networks")
     input_dict_3 = {
         "r1": {
             "bgp": {
@@ -1431,14 +1353,7 @@ def test_large_community_lists_with_rmap_match_exact(request):
                             "neighbor": {
                                 "r4": {
                                     "dest_link": {
-                                        "r2": {
-                                            "route_maps": [
-                                                {
-                                                    "name": "RM_R4_OUT",
-                                                    "direction": "out",
-                                                }
-                                            ]
-                                        }
+                                        "r2": {"export-policy": ["RM_R4_OUT"]}
                                     }
                                 }
                             }
@@ -1449,14 +1364,7 @@ def test_large_community_lists_with_rmap_match_exact(request):
                             "neighbor": {
                                 "r4": {
                                     "dest_link": {
-                                        "r2": {
-                                            "route_maps": [
-                                                {
-                                                    "name": "RM_R4_OUT",
-                                                    "direction": "out",
-                                                }
-                                            ]
-                                        }
+                                        "r2": {"export-policy": ["RM_R4_OUT"]}
                                     }
                                 }
                             }
@@ -1473,45 +1381,46 @@ def test_large_community_lists_with_rmap_match_exact(request):
     step("Create standard large commumity-list")
     input_dict_4 = {
         "r4": {
-            "bgp_community_lists": [
-                {
-                    "community_type": "standard",
-                    "action": "permit",
-                    "name": "EXACT",
-                    "value": "2:1:1 2:2:2 2:3:3 2:4:4 2:5:5",
-                    "large": True,
-                }
-            ]
-        }
-    }
-    result = create_bgp_community_lists(tgen, input_dict_4)
-    assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
-
-    step("Verify BGP large community is created")
-    result = verify_create_community_list(tgen, input_dict_4)
-    assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
-
-    step("Create route map")
-    input_dict_5 = {
-        "r4": {
-            "route_maps": {
-                "RM_R4_IN": [
-                    {
-                        "action": "permit",
-                        "seq_id": "10",
-                        "match": {
-                            "large-community-list": ["EXACT"],
-                            "match_exact": True,
-                        },
-                    }
+            "policy": {
+                "large-community-list": [
+                    large_community_list("EXACT", "2:1:1 2:2:2 2:3:3 2:4:4 2:5:5")
                 ]
             }
         }
     }
-    result = create_route_maps(tgen, input_dict_5)
+    result = create_policy(tgen, input_dict_4)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
-    step("Configure neighbor for route map")
+    step("Verify BGP large community is created")
+    made = {"r4": {"large-community-list": ["EXACT"]}}
+    result = verify_policy(tgen, made)
+    assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
+
+    step("Create policy")
+    input_dict_5 = {
+        "r4": {
+            "policy": {
+                "policy-statement": [
+                    statement(
+                        "RM_R4_IN",
+                        entry(
+                            10,
+                            {
+                                "large-community": {
+                                    "list": "EXACT",
+                                    "match": "exactly-these",
+                                }
+                            },
+                        ),
+                    )
+                ]
+            }
+        }
+    }
+    result = create_policy(tgen, input_dict_5)
+    assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
+
+    step("Configure neighbor for policy")
     input_dict_6 = {
         "r4": {
             "bgp": {
@@ -1520,13 +1429,7 @@ def test_large_community_lists_with_rmap_match_exact(request):
                         "unicast": {
                             "neighbor": {
                                 "r2": {
-                                    "dest_link": {
-                                        "r4": {
-                                            "route_maps": [
-                                                {"name": "RM_R4_IN", "direction": "in"}
-                                            ]
-                                        }
-                                    }
+                                    "dest_link": {"r4": {"import-policy": ["RM_R4_IN"]}}
                                 }
                             }
                         }
@@ -1535,13 +1438,7 @@ def test_large_community_lists_with_rmap_match_exact(request):
                         "unicast": {
                             "neighbor": {
                                 "r2": {
-                                    "dest_link": {
-                                        "r4": {
-                                            "route_maps": [
-                                                {"name": "RM_R4_IN", "direction": "in"}
-                                            ]
-                                        }
-                                    }
+                                    "dest_link": {"r4": {"import-policy": ["RM_R4_IN"]}}
                                 }
                             }
                         }
@@ -1585,27 +1482,33 @@ def test_large_community_lists_with_rmap_match_all(request):
     # Creating configuration from JSON
     reset_config_on_routers(tgen)
 
-    step("Create route map")
+    step("Create policy")
     input_dict_2 = {
         "r2": {
-            "route_maps": {
-                "RM_R4_OUT": [
-                    {
-                        "action": "permit",
-                        "set": {
-                            "large_community": {
-                                "num": "1:1:1 1:2:3 2:1:1 2:2:2 2:3:3 2:4:4 2:5:5"
-                            }
-                        },
-                    }
+            "policy": {
+                "policy-statement": [
+                    statement(
+                        "RM_R4_OUT",
+                        entry(
+                            10,
+                            {},
+                            {
+                                "large-community": {
+                                    "set": large_communities(
+                                        "1:1:1 1:2:3 2:1:1 2:2:2 2:3:3 2:4:4 2:5:5"
+                                    )
+                                }
+                            },
+                        ),
+                    )
                 ]
             }
         }
     }
-    result = create_route_maps(tgen, input_dict_2)
+    result = create_policy(tgen, input_dict_2)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
-    step("Configure neighbor for route map")
+    step("Configure neighbor for policy")
     input_dict_3 = {
         "r1": {
             "bgp": {
@@ -1629,14 +1532,7 @@ def test_large_community_lists_with_rmap_match_all(request):
                             "neighbor": {
                                 "r4": {
                                     "dest_link": {
-                                        "r2": {
-                                            "route_maps": [
-                                                {
-                                                    "name": "RM_R4_OUT",
-                                                    "direction": "out",
-                                                }
-                                            ]
-                                        }
+                                        "r2": {"export-policy": ["RM_R4_OUT"]}
                                     }
                                 }
                             }
@@ -1647,14 +1543,7 @@ def test_large_community_lists_with_rmap_match_all(request):
                             "neighbor": {
                                 "r4": {
                                     "dest_link": {
-                                        "r2": {
-                                            "route_maps": [
-                                                {
-                                                    "name": "RM_R4_OUT",
-                                                    "direction": "out",
-                                                }
-                                            ]
-                                        }
+                                        "r2": {"export-policy": ["RM_R4_OUT"]}
                                     }
                                 }
                             }
@@ -1669,43 +1558,47 @@ def test_large_community_lists_with_rmap_match_all(request):
 
     step("Create standard large commumity-list")
     input_dict_4 = {
-        "r3": {
-            "bgp_community_lists": [
-                {
-                    "community_type": "standard",
-                    "action": "permit",
-                    "name": "ALL",
-                    "value": "2:1:1 2:2:2 2:3:3 2:4:4 2:5:5",
-                    "large": True,
-                }
-            ]
-        }
-    }
-    result = create_bgp_community_lists(tgen, input_dict_4)
-    assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
-
-    step("Verify BGP large community is created")
-    result = verify_create_community_list(tgen, input_dict_4)
-    assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
-
-    step("Create route map")
-    input_dict_5 = {
         "r4": {
-            "route_maps": {
-                "RM_R4_IN": [
-                    {
-                        "action": "permit",
-                        "seq_id": "10",
-                        "match": {"large-community-list": {"id": "ALL"}},
-                    }
+            "policy": {
+                "large-community-list": [
+                    large_community_list("ALL", "2:1:1 2:2:2 2:3:3 2:4:4 2:5:5")
                 ]
             }
         }
     }
-    result = create_route_maps(tgen, input_dict_5)
+    result = create_policy(tgen, input_dict_4)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
-    step("Configure neighbor for route map")
+    step("Verify BGP large community is created")
+    made = {"r4": {"large-community-list": ["ALL"]}}
+    result = verify_policy(tgen, made)
+    assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
+
+    step("Create policy")
+    input_dict_5 = {
+        "r4": {
+            "policy": {
+                "policy-statement": [
+                    statement(
+                        "RM_R4_IN",
+                        entry(
+                            10,
+                            {
+                                "large-community": {
+                                    "list": "ALL",
+                                    "match": "all-members",
+                                }
+                            },
+                        ),
+                    )
+                ]
+            }
+        }
+    }
+    result = create_policy(tgen, input_dict_5)
+    assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
+
+    step("Configure neighbor for policy")
     input_dict_6 = {
         "r4": {
             "bgp": {
@@ -1714,13 +1607,7 @@ def test_large_community_lists_with_rmap_match_all(request):
                         "unicast": {
                             "neighbor": {
                                 "r2": {
-                                    "dest_link": {
-                                        "r4": {
-                                            "route_maps": [
-                                                {"name": "RM_R4_IN", "direction": "in"}
-                                            ]
-                                        }
-                                    }
+                                    "dest_link": {"r4": {"import-policy": ["RM_R4_IN"]}}
                                 }
                             }
                         }
@@ -1729,13 +1616,7 @@ def test_large_community_lists_with_rmap_match_all(request):
                         "unicast": {
                             "neighbor": {
                                 "r2": {
-                                    "dest_link": {
-                                        "r4": {
-                                            "route_maps": [
-                                                {"name": "RM_R4_IN", "direction": "in"}
-                                            ]
-                                        }
-                                    }
+                                    "dest_link": {"r4": {"import-policy": ["RM_R4_IN"]}}
                                 }
                             }
                         }
@@ -1777,26 +1658,33 @@ def test_large_community_lists_with_rmap_match_any(request):
     # Creating configuration from JSON
     reset_config_on_routers(tgen)
 
-    step("Create route map")
+    step("Create policy")
     input_dict_2 = {
         "r2": {
-            "route_maps": {
-                "RM_R4_OUT": [
-                    {
-                        "action": "permit",
-                        "seq_id": "10",
-                        "set": {
-                            "large_community": {"num": "2:1:1 2:2:2 2:3:3 2:4:4 2:5:5"}
-                        },
-                    }
+            "policy": {
+                "policy-statement": [
+                    statement(
+                        "RM_R4_OUT",
+                        entry(
+                            10,
+                            {},
+                            {
+                                "large-community": {
+                                    "set": large_communities(
+                                        "2:1:1 2:2:2 2:3:3 2:4:4 2:5:5"
+                                    )
+                                }
+                            },
+                        ),
+                    )
                 ]
             }
         }
     }
-    result = create_route_maps(tgen, input_dict_2)
+    result = create_policy(tgen, input_dict_2)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
-    step("Configure neighbor for route map")
+    step("Configure neighbor for policy")
     input_dict_3 = {
         "r1": {
             "bgp": {
@@ -1820,14 +1708,7 @@ def test_large_community_lists_with_rmap_match_any(request):
                             "neighbor": {
                                 "r4": {
                                     "dest_link": {
-                                        "r2": {
-                                            "route_maps": [
-                                                {
-                                                    "name": "RM_R4_OUT",
-                                                    "direction": "out",
-                                                }
-                                            ]
-                                        }
+                                        "r2": {"export-policy": ["RM_R4_OUT"]}
                                     }
                                 }
                             }
@@ -1838,14 +1719,7 @@ def test_large_community_lists_with_rmap_match_any(request):
                             "neighbor": {
                                 "r4": {
                                     "dest_link": {
-                                        "r2": {
-                                            "route_maps": [
-                                                {
-                                                    "name": "RM_R4_OUT",
-                                                    "direction": "out",
-                                                }
-                                            ]
-                                        }
+                                        "r2": {"export-policy": ["RM_R4_OUT"]}
                                     }
                                 }
                             }
@@ -1861,63 +1735,41 @@ def test_large_community_lists_with_rmap_match_any(request):
     step("Create standard large commumity-list")
     input_dict_4 = {
         "r4": {
-            "bgp_community_lists": [
-                {
-                    "community_type": "standard",
-                    "action": "permit",
-                    "name": "ANY",
-                    "value": "2:1:1",
-                    "large": True,
-                },
-                {
-                    "community_type": "standard",
-                    "action": "permit",
-                    "name": "ANY",
-                    "value": "2:2:1",
-                    "large": True,
-                },
-                {
-                    "community_type": "standard",
-                    "action": "permit",
-                    "name": "ANY",
-                    "value": "2:3:1",
-                    "large": True,
-                },
-                {
-                    "community_type": "standard",
-                    "action": "permit",
-                    "name": "ANY",
-                    "value": "2:4:1",
-                    "large": True,
-                },
-            ]
-        }
-    }
-    result = create_bgp_community_lists(tgen, input_dict_4)
-    assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
-
-    step("Verify BGP large community is created")
-    result = verify_create_community_list(tgen, input_dict_4)
-    assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
-
-    step("Create route map")
-    input_dict_5 = {
-        "r4": {
-            "route_maps": {
-                "RM_R4_IN": [
-                    {
-                        "action": "permit",
-                        "seq_id": "10",
-                        "match": {"large-community-list": {"id": "ANY"}},
-                    }
+            "policy": {
+                "large-community-list": [
+                    large_community_list("ANY", "2:1:1 2:2:1 2:3:1 2:4:1")
                 ]
             }
         }
     }
-    result = create_route_maps(tgen, input_dict_5)
+    result = create_policy(tgen, input_dict_4)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
-    step("Configure neighbor for route map")
+    step("Verify BGP large community is created")
+    made = {"r4": {"large-community-list": ["ANY"]}}
+    result = verify_policy(tgen, made)
+    assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
+
+    step("Create policy")
+    input_dict_5 = {
+        "r4": {
+            "policy": {
+                "policy-statement": [
+                    statement(
+                        "RM_R4_IN",
+                        entry(
+                            10,
+                            {"large-community": {"list": "ANY", "match": "any-member"}},
+                        ),
+                    )
+                ]
+            }
+        }
+    }
+    result = create_policy(tgen, input_dict_5)
+    assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
+
+    step("Configure neighbor for policy")
     input_dict_6 = {
         "r4": {
             "bgp": {
@@ -1926,13 +1778,7 @@ def test_large_community_lists_with_rmap_match_any(request):
                         "unicast": {
                             "neighbor": {
                                 "r2": {
-                                    "dest_link": {
-                                        "r4": {
-                                            "route_maps": [
-                                                {"name": "RM_R4_IN", "direction": "in"}
-                                            ]
-                                        }
-                                    }
+                                    "dest_link": {"r4": {"import-policy": ["RM_R4_IN"]}}
                                 }
                             }
                         }
@@ -1941,13 +1787,7 @@ def test_large_community_lists_with_rmap_match_any(request):
                         "unicast": {
                             "neighbor": {
                                 "r2": {
-                                    "dest_link": {
-                                        "r4": {
-                                            "route_maps": [
-                                                {"name": "RM_R4_IN", "direction": "in"}
-                                            ]
-                                        }
-                                    }
+                                    "dest_link": {"r4": {"import-policy": ["RM_R4_IN"]}}
                                 }
                             }
                         }
@@ -1973,7 +1813,7 @@ def test_large_community_lists_with_rmap_match_any(request):
 
 def test_large_community_lists_with_rmap_match_regex(request):
     """
-    This test is to verify large-community lists" operation in a route-map
+    This test is to verify large-community lists" operation in a policy
     with match RegEx statements. Match clause should pass only if the
     complete string of L-comm values are matched
     """
@@ -1989,29 +1829,36 @@ def test_large_community_lists_with_rmap_match_regex(request):
     # Creating configuration from JSON
     reset_config_on_routers(tgen)
 
-    step("Create route map")
+    step("Create policy")
     input_dict_2 = {
         "r2": {
-            "route_maps": {
-                "RM_R4_OUT": [
-                    {
-                        "action": "permit",
-                        "seq_id": "10",
-                        "set": {
-                            "large_community": {
-                                "num": "1:1:1 1:1:2 2:1:3 2:1:4 2:1:5",
+            "policy": {
+                "policy-statement": [
+                    statement(
+                        "RM_R4_OUT",
+                        entry(
+                            10,
+                            {},
+                            {
+                                "large-community": {
+                                    "set": large_communities(
+                                        "1:1:1 1:1:2 2:1:3 2:1:4 2:1:5"
+                                    )
+                                },
+                                "community": {
+                                    "set": communities("1:1 1:2 1:3 1:4 1:5")
+                                },
                             },
-                            "community": {"num": "1:1 1:2 1:3 1:4 1:5"},
-                        },
-                    }
+                        ),
+                    )
                 ]
             }
         }
     }
-    result = create_route_maps(tgen, input_dict_2)
+    result = create_policy(tgen, input_dict_2)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
-    step("Configure neighbor for route map")
+    step("Configure neighbor for policy")
     input_dict_3 = {
         "r1": {
             "bgp": {
@@ -2035,14 +1882,7 @@ def test_large_community_lists_with_rmap_match_regex(request):
                             "neighbor": {
                                 "r4": {
                                     "dest_link": {
-                                        "r2": {
-                                            "route_maps": [
-                                                {
-                                                    "name": "RM_R4_OUT",
-                                                    "direction": "out",
-                                                }
-                                            ]
-                                        }
+                                        "r2": {"export-policy": ["RM_R4_OUT"]}
                                     }
                                 }
                             }
@@ -2053,14 +1893,7 @@ def test_large_community_lists_with_rmap_match_regex(request):
                             "neighbor": {
                                 "r4": {
                                     "dest_link": {
-                                        "r2": {
-                                            "route_maps": [
-                                                {
-                                                    "name": "RM_R4_OUT",
-                                                    "direction": "out",
-                                                }
-                                            ]
-                                        }
+                                        "r2": {"export-policy": ["RM_R4_OUT"]}
                                     }
                                 }
                             }
@@ -2076,53 +1909,59 @@ def test_large_community_lists_with_rmap_match_regex(request):
     step("Create standard large commumity-list")
     input_dict_4 = {
         "r4": {
-            "bgp_community_lists": [
-                {
-                    "community_type": "standard",
-                    "action": "permit",
-                    "name": "ALL",
-                    "value": "1:1:1 2:1:3 2:1:4 2:1:5",
-                    "large": True,
-                },
-                {
-                    "community_type": "expanded",
-                    "action": "permit",
-                    "name": "EXP_ALL",
-                    "value": "1:1:1 2:1:[3-5]",
-                    "large": True,
-                },
-            ]
+            "policy": {
+                "large-community-list": [
+                    large_community_list("ALL", "1:1:1 2:1:3 2:1:4 2:1:5")
+                ],
+                "large-community-regex-list": [
+                    regex_list(
+                        "large-community-regex-list", "EXP_ALL", "1:1:1", "2:1:[3-5]"
+                    ),
+                    regex_list(
+                        "large-community-regex-list", "EXP_ONE", "1:1:1", "2:1:[6-9]"
+                    ),
+                ],
+            }
         }
     }
-    result = create_bgp_community_lists(tgen, input_dict_4)
+    result = create_policy(tgen, input_dict_4)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
     step("Verify BGP large community is created")
-    result = verify_create_community_list(tgen, input_dict_4)
+    made = {
+        "r4": {
+            "large-community-list": ["ALL"],
+            "large-community-regex-list": ["EXP_ALL", "EXP_ONE"],
+        }
+    }
+    result = verify_policy(tgen, made)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
-    step("Create route map")
+    step("Create policy")
     input_dict_5 = {
         "r4": {
-            "route_maps": {
-                "RM_R4_IN": [
-                    {
-                        "action": "permit",
-                        "seq_id": "10",
-                        "match": {
-                            "large_community_list": {
-                                "id": "ALL",
+            "policy": {
+                "policy-statement": [
+                    statement(
+                        "RM_R4_IN",
+                        entry(
+                            10,
+                            {
+                                "large-community": {
+                                    "list": "ALL",
+                                    "match": "all-members",
+                                }
                             },
-                        },
-                    }
+                        ),
+                    )
                 ]
             }
         }
     }
-    result = create_route_maps(tgen, input_dict_5)
+    result = create_policy(tgen, input_dict_5)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
-    step("Configure neighbor for route map")
+    step("Configure neighbor for policy")
     input_dict_6 = {
         "r4": {
             "bgp": {
@@ -2131,13 +1970,7 @@ def test_large_community_lists_with_rmap_match_regex(request):
                         "unicast": {
                             "neighbor": {
                                 "r2": {
-                                    "dest_link": {
-                                        "r4": {
-                                            "route_maps": [
-                                                {"name": "RM_R4_IN", "direction": "in"}
-                                            ]
-                                        }
-                                    }
+                                    "dest_link": {"r4": {"import-policy": ["RM_R4_IN"]}}
                                 }
                             }
                         }
@@ -2146,13 +1979,7 @@ def test_large_community_lists_with_rmap_match_regex(request):
                         "unicast": {
                             "neighbor": {
                                 "r2": {
-                                    "dest_link": {
-                                        "r4": {
-                                            "route_maps": [
-                                                {"name": "RM_R4_IN", "direction": "in"}
-                                            ]
-                                        }
-                                    }
+                                    "dest_link": {"r4": {"import-policy": ["RM_R4_IN"]}}
                                 }
                             }
                         }
@@ -2173,33 +2000,18 @@ def test_large_community_lists_with_rmap_match_regex(request):
             tc_name, result
         )
 
-    step("Delete route map reference by community-list")
-    input_dict_3 = {"r4": {"route_maps": ["RM_R4_IN"]}}
-    result = delete_route_maps(tgen, input_dict_3)
-    assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
-
-    result = verify_route_maps(tgen, input_dict_3)
-    assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
-
-    step("Create route map")
+    step("Take the routes that every pattern of EXP_ALL is true for")
+    members = {"regex-list": "EXP_ALL", "match": "all-patterns"}
     input_dict_5 = {
         "r4": {
-            "route_maps": {
-                "RM_R4_IN": [
-                    {
-                        "action": "permit",
-                        "seq_id": "20",
-                        "match": {
-                            "large_community_list": {
-                                "id": "EXP_ALL",
-                            },
-                        },
-                    }
+            "policy": {
+                "policy-statement": [
+                    statement("RM_R4_IN", entry(20, {"large-community": members}))
                 ]
             }
         }
     }
-    result = create_route_maps(tgen, input_dict_5)
+    result = create_policy(tgen, input_dict_5)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
     step("clear ip bgp")
@@ -2210,12 +2022,36 @@ def test_large_community_lists_with_rmap_match_regex(request):
     dut = "r4"
     input_dict_7 = {"largeCommunity": "1:1:1 1:1:2 2:1:3 2:1:4 2:1:5"}
     for adt in ADDR_TYPES:
-        result = verify_bgp_community(
-            tgen, adt, dut, NETWORKS[adt], input_dict_7, expected=False
+        result = verify_bgp_community(tgen, adt, dut, NETWORKS[adt], input_dict_7)
+        assert result is True, "Testcase {} : Failed \n Error: {}".format(
+            tc_name, result
         )
-        assert result is not True, (
-            "Testcase {} : Failed \n "
-            "largeCommunity is still present \n Error: {}".format(tc_name, result)
+
+    step("Take the routes that every pattern of EXP_ONE is true for, mark the others")
+    members = {"regex-list": "EXP_ONE", "match": "all-patterns"}
+    mark = {"large-community": {"add": large_communities("9:9:9")}}
+    input_dict_5 = {
+        "r4": {
+            "policy": {
+                "policy-statement": [
+                    statement(
+                        "RM_R4_IN",
+                        entry(20, {"large-community": members}),
+                        entry(30, {}, mark),
+                    )
+                ]
+            }
+        }
+    }
+    result = create_policy(tgen, input_dict_5)
+    assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
+
+    step("One pattern is true for no value of the routes: they have the mark")
+    input_dict_7 = {"largeCommunity": "1:1:1 1:1:2 2:1:3 2:1:4 2:1:5 9:9:9"}
+    for adt in ADDR_TYPES:
+        result = verify_bgp_community(tgen, adt, dut, NETWORKS[adt], input_dict_7)
+        assert result is True, "Testcase {} : Failed \n Error: {}".format(
+            tc_name, result
         )
 
     write_test_footer(tc_name)

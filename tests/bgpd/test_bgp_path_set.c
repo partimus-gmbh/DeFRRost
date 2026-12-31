@@ -48,6 +48,7 @@
 #include "bgpd/bgp_attr.h"
 #include "bgpd/bgp_label.h"
 #include "bgpd/bgp_path.h"
+#include "bgpd/bgp_policy_object.h"
 #include "bgpd/bgp_route.h"
 #include "bgpd/bgp_table.h"
 
@@ -604,20 +605,21 @@ static void owner_case(void)
 static void copies_read_selected(const char *where, struct bgp_dest *dest,
 				 struct bgp_path_info **paths, unsigned int n, int sel)
 {
-	struct bgp_path_info copy, rmap_copy, copy_of_copy;
-	struct bgp_path_info_extra extra;
+	struct bgp_path_info copy, copy_of_copy;
+	struct bgp_policy_object asked;
 	unsigned int i;
 
 	for (i = 0; i < n; i++) {
 		bgp_path_info_copy_for_eval(&copy, paths[i], paths[i]->attr);
-		prep_for_rmap_apply(&rmap_copy, &extra, dest, paths[i], peer, NULL, paths[i]->attr);
-		bgp_path_info_copy_for_eval(&copy_of_copy, &rmap_copy, paths[i]->attr);
+		bgp_policy_object_make(&asked, dest, paths[i], peer, NULL, paths[i]->attr);
+		bgp_path_info_copy_for_eval(&copy_of_copy, &asked.path, paths[i]->attr);
 		due(where, "a copy reads as selected where its path is",
 		    bgp_path_is_selected(&copy), (int)i == sel);
-		due(where, "a copy for a route map reads as selected where its path is",
-		    bgp_path_is_selected(&rmap_copy), (int)i == sel);
+		due(where, "a copy for a policy reads as selected where its path is",
+		    bgp_path_is_selected(&asked.path), (int)i == sel);
 		due(where, "a copy of a copy reads as selected where the path is",
 		    bgp_path_is_selected(&copy_of_copy), (int)i == sel);
+		bgp_policy_object_drop(&asked);
 		due(where, "the path reads as selected where it is",
 		    bgp_path_is_selected(paths[i]), (int)i == sel);
 	}

@@ -13,7 +13,6 @@
 #include "if.h"
 #include "prefix.h"
 #include "vty.h"
-#include "plist.h"
 #include "sockopt.h"
 #include "lib_errors.h"
 #include "lib/network.h"

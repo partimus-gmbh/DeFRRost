@@ -3,7 +3,7 @@
  * frr-router as mgmtd loads it, and the readers of a vrf entry's router: the
  * settings of the entry's VRF it holds, which zebra applies
  * (zebra_router_nb.c). Each setting is one of zebra: a router ID or the
- * resolution over the default route of a family, the route-map of a
+ * resolution over the default route of a family, the policies of a
  * protocol (or of all protocols) for tracked nexthops or for the routes
  * zebra installs, the recursive resolution of labeled routes.
  *
@@ -26,9 +26,9 @@ static const struct lyd_node *child_named(const struct lyd_node *parent, const c
 	return parent ? yang_dnode_get(parent, name) : NULL;
 }
 
-/* A setting of kind, family and protocol, value. Its VRF is the caller's to name. */
-static void setting_add(struct zvs_setting **list, enum zvs_kind kind, bool ipv6,
-			const char *protocol, const struct lyd_node *value)
+/* A setting of kind, family and protocol, value (NULL: none). Its VRF is the caller's to name. */
+static void value_add(struct zvs_setting **list, enum zvs_kind kind, bool ipv6,
+		      const char *protocol, const char *value)
 {
 	struct zvs_setting *s;
 
@@ -39,28 +39,60 @@ static void setting_add(struct zvs_setting **list, enum zvs_kind kind, bool ipv6
 	s->kind = kind;
 	s->ipv6 = ipv6;
 	strlcpy(s->protocol, protocol ?: "", sizeof(s->protocol));
-	s->value = lyd_get_value(value);
+	s->value = value;
 }
 
-/* The route-maps of a filter of a vrf entry's router (its container filter). */
-static void vrf_entry_filter(struct zvs_setting **list, enum zvs_kind kind, bool ipv6,
-			     const struct lyd_node *filter)
+static void setting_add(struct zvs_setting **list, enum zvs_kind kind, bool ipv6,
+			const char *protocol, const struct lyd_node *value)
+{
+	value_add(list, kind, ipv6, protocol, value ? lyd_get_value(value) : NULL);
+}
+
+char *zebra_router_policies(const struct lyd_node *parent, const char *name)
+{
+	const struct lyd_node *child;
+	char *text = NULL;
+
+	LY_LIST_FOR (parent ? lyd_child(parent) : NULL, child) {
+		if (child->schema->module != parent->schema->module ||
+		    strcmp(child->schema->name, name))
+			continue;
+		if (text)
+			darr_in_strcat(text, " ");
+		darr_in_strcat(text, lyd_get_value(child));
+	}
+	return text;
+}
+
+/* The policies in the leaf-list name of parent, whose text goes into texts. */
+static void policies_add(struct zvs_setting **list, char ***texts, enum zvs_kind kind, bool ipv6,
+			 const char *protocol, const struct lyd_node *parent, const char *name)
+{
+	char *text = zebra_router_policies(parent, name);
+
+	if (!text)
+		return;
+	*darr_append(*texts) = text;
+	value_add(list, kind, ipv6, protocol, text);
+}
+
+/* The policies of a filter of a vrf entry's router, all those of a leaf-list are one setting. */
+static void vrf_entry_policies(struct zvs_setting **list, char ***texts, enum zvs_kind kind,
+			       bool ipv6, const struct lyd_node *filter)
 {
 	const struct lyd_node *child;
 
-	LY_LIST_FOR (filter ? lyd_child(filter) : NULL, child) {
-		if (child->schema->module != filter->schema->module)
-			continue;
-		if (!strcmp(child->schema->name, "all-protocols"))
-			setting_add(list, kind, ipv6, ZVS_ALL_PROTOCOLS, child);
-		else if (!strcmp(child->schema->name, "protocol"))
-			setting_add(list, kind, ipv6, lyd_get_value(child_named(child, "name")),
-				    child_named(child, "route-map"));
-	}
+	policies_add(list, texts, kind, ipv6, ZVS_ALL_PROTOCOLS, filter, "all-protocols");
+	LY_LIST_FOR (filter ? lyd_child(filter) : NULL, child)
+		if (child->schema->module == filter->schema->module &&
+		    !strcmp(child->schema->name, "protocol"))
+			policies_add(list, texts, kind, ipv6,
+				     lyd_get_value(child_named(child, "name")), child, "policy");
 }
 
 /* The settings of the node router of a vrf entry. */
-static void vrf_entry_settings(struct zvs_setting **list, const struct lyd_node *router)
+static void vrf_entry_settings(struct zvs_setting **list, char ***texts,
+			       const struct lyd_node *router)
 {
 	const struct lyd_node *nht = child_named(router, "next-hop-tracking");
 	const struct lyd_node *install = child_named(router, "install-filter");
@@ -71,15 +103,15 @@ static void vrf_entry_settings(struct zvs_setting **list, const struct lyd_node 
 		    child_named(nht, "ipv4-resolve-via-default"));
 	setting_add(list, ZVS_RESOLVE_VIA_DEFAULT, true, NULL,
 		    child_named(nht, "ipv6-resolve-via-default"));
-	vrf_entry_filter(list, ZVS_NHT_FILTER, false, child_named(nht, "ipv4-filter"));
-	vrf_entry_filter(list, ZVS_NHT_FILTER, true, child_named(nht, "ipv6-filter"));
-	vrf_entry_filter(list, ZVS_INSTALL_FILTER, false, child_named(install, "ipv4"));
-	vrf_entry_filter(list, ZVS_INSTALL_FILTER, true, child_named(install, "ipv6"));
+	vrf_entry_policies(list, texts, ZVS_NHT_FILTER, false, child_named(nht, "ipv4-filter"));
+	vrf_entry_policies(list, texts, ZVS_NHT_FILTER, true, child_named(nht, "ipv6-filter"));
+	vrf_entry_policies(list, texts, ZVS_INSTALL_FILTER, false, child_named(install, "ipv4"));
+	vrf_entry_policies(list, texts, ZVS_INSTALL_FILTER, true, child_named(install, "ipv6"));
 	setting_add(list, ZVS_FEC_NEXTHOP_RESOLUTION, false, NULL,
 		    child_named(router, "mpls-fec-nexthop-resolution"));
 }
 
-void zebra_router_wanted(const struct lyd_node *root, struct zvs_setting **list)
+void zebra_router_wanted(const struct lyd_node *root, struct zvs_setting **list, char ***texts)
 {
 	const struct lyd_node *top;
 
@@ -90,7 +122,7 @@ void zebra_router_wanted(const struct lyd_node *root, struct zvs_setting **list)
 		    strcmp(top->schema->module->name, "frr-vrf") ||
 		    top->schema->nodetype != LYS_LIST)
 			continue;
-		vrf_entry_settings(list, child_named(top, "frr-router:router"));
+		vrf_entry_settings(list, texts, child_named(top, "frr-router:router"));
 		/* the entry's Linux VRF is read only for an entry with settings */
 		if (darr_len(*list) == first)
 			continue;
@@ -99,6 +131,16 @@ void zebra_router_wanted(const struct lyd_node *root, struct zvs_setting **list)
 		for (unsigned int i = first + 1; i < darr_len(*list); i++)
 			strlcpy((*list)[i].vrf, (*list)[first].vrf, sizeof((*list)[i].vrf));
 	}
+}
+
+void zebra_router_wanted_free(struct zvs_setting **list, char ***texts)
+{
+	char **text;
+
+	darr_foreach_p (*texts, text)
+		darr_free(*text);
+	darr_free(*texts);
+	darr_free(*list);
 }
 
 const char *const router_model_features[] = {

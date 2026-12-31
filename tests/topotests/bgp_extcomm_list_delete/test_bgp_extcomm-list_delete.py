@@ -24,7 +24,7 @@ CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
-from lib import policy_model
+from lib.policy_statements import entry, listed, regex_list, statement, written
 from lib.topogen import Topogen, get_topogen
 from lib import topotest
 from lib.topolog import logger
@@ -89,66 +89,29 @@ def test_bgp_convergence():
     assert result is None, "Can't converge initially"
 
 
-def _delete_with_list(gear, ecom_list):
-    "Merge ecom_list and make r1-in delete the extended communities it matches."
+def _delete_with(gear, kind, made):
+    """Make the list made, and r1-in delete the extended communities it takes
+    and no other. kind is what the deletion names: list or regex-list."""
+    deletion = {"extended-community": {"remove": {kind: made["name"]}}}
     edits_ok(
-        gear,
-        [
-            (
-                "merge",
-                policy_model.BGP_LISTS,
-                policy_model.bgp_lists(extended_community=[ecom_list]),
-            ),
-            (
-                "merge",
-                policy_model.ROUTE_MAPS,
-                policy_model.route_maps(
-                    policy_model.route_map(
-                        "r1-in",
-                        policy_model.entry(
-                            10,
-                            actions=[
-                                policy_model.action(
-                                    "extended-comm-list-delete", ecom_list["name"]
-                                )
-                            ],
-                        ),
-                    )
-                ),
-            ),
-        ],
+        gear, [written(made), written(statement("r1-in", entry(10, {}, deletion)))]
     )
 
 
 def _set_extcomm_list(gear, ecom_t, ecom):
-    """Set the extended community for deletion: a standard list of a route
-    target or a route origin (an IPv4 global administrator)."""
+    """Set the extended community for deletion: a list of a route target or a
+    route origin (an IPv4 global administrator)."""
     admin, local = ecom.split(":")
-    container = {"rt": "route_target", "soo": "route_origin"}[ecom_t]
+    kind = {"rt": "route-target", "soo": "route-origin"}[ecom_t]
     values = {"ipv4": [{"global-admin": admin, "local-admin": int(local)}]}
-    _delete_with_list(
-        gear,
-        policy_model.community_list(
-            f"r1-{ecom_t}",
-            policy_model.entry(5, "permit", **{container: values}),
-            form="standard",
-        ),
-    )
+    made = listed("extended-community-list", f"r1-{ecom_t}", **{kind: values})
+    _delete_with(gear, "list", made)
 
 
 def _set_expanded_extcomm_list_entries(gear, name, regexes):
-    "Set expanded extended community-list entries for deletion."
-    _delete_with_list(
-        gear,
-        policy_model.community_list(
-            name,
-            *[
-                policy_model.entry(seq * 5, "permit", regex=regex)
-                for seq, regex in enumerate(regexes, 1)
-            ],
-            form="expanded",
-        ),
-    )
+    "Set a list of patterns for deletion."
+    made = regex_list("extended-community-regex-list", name, *regexes)
+    _delete_with(gear, "regex-list", made)
 
 
 def _get_route_extcomm_string(gear, prefix):
@@ -285,9 +248,7 @@ def test_nt_extcomm_list_delete():
     tgen = get_topogen()
     r2 = tgen.gears["r2"]
 
-    # set the extended community for deletion
-    # The model's standard lists hold route targets and route origins
-    # only: the node target is matched by an expanded list.
+    # set the extended community for deletion, by a pattern
     _set_expanded_extcomm_list_entries(r2, "r1-nt", [r"NT:3\.3\.3\.3"])
 
     # check for the deletion of the extended community
@@ -301,48 +262,8 @@ def test_rt_extcomm_list_expanded_delete():
     tgen = get_topogen()
     r2 = tgen.gears["r2"]
 
-    # replace the standard list of the RT test by an expanded one and set
-    # the extended community with regex for deletion
-    edits_ok(
-        r2,
-        [
-            (
-                "delete",
-                policy_model.at_community_list("r1-rt", kind="extended-community-list"),
-                None,
-            ),
-            (
-                "merge",
-                policy_model.BGP_LISTS,
-                policy_model.bgp_lists(
-                    extended_community=[
-                        policy_model.community_list(
-                            "r1-rt",
-                            policy_model.entry(5, "permit", regex="1.1.1.[1-2]:1"),
-                            form="expanded",
-                        )
-                    ]
-                ),
-            ),
-            (
-                "merge",
-                policy_model.ROUTE_MAPS,
-                policy_model.route_maps(
-                    policy_model.route_map(
-                        "r1-in",
-                        policy_model.entry(
-                            10,
-                            actions=[
-                                policy_model.action(
-                                    "extended-comm-list-delete", "r1-rt"
-                                )
-                            ],
-                        ),
-                    )
-                ),
-            ),
-        ],
-    )
+    # a list of patterns in place of the list of the RT test
+    _set_expanded_extcomm_list_entries(r2, "r1-rt", ["1.1.1.[1-2]:1"])
 
     # check for the deletion of the extended community
     _assert_extcomm_stripped(

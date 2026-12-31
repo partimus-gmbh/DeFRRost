@@ -21,13 +21,12 @@ names such a daemon takes it from here.
   client.
 
 What every client takes from mgmtd is CLIENT_CONFIG and CLIENT_RPC, each
-root where the daemon's process loads its module: the access- and
-prefix-lists, the route-maps, the profile of defaults, the host, the
-logging and the key chains, and the logging RPCs. A client installs no
-host, logging or key chain commands of its own (lib/libfrr.c,
-lib/keychain.c), and vtysh sends them to mgmtd alone
-(python/xref2vtysh.py). Every client has the debug command of the client
-(VTYSH_MGMT_CLIENT).
+root where the daemon's process loads its module: the access lists, the
+routing policy, the profile of defaults, the host, the logging and the key
+chains, and the logging RPCs. A client installs no host, logging or key
+chain commands of its own (lib/libfrr.c, lib/keychain.c), and vtysh sends
+them to mgmtd alone (python/xref2vtysh.py). Every client has the debug
+command of the client (VTYSH_MGMT_CLIENT).
 
 The build generates lib/mgmt_backends.h from this file (--header with the
 daemons it builds), and checks the table first: a name that is no daemon
@@ -73,7 +72,9 @@ KEYS = {"always", "owned", "client"}
 # The roots of every client, in this order: (module, xpath)
 CLIENT_CONFIG = [
     ("frr-filter", "/frr-filter:lib"),
-    ("frr-route-map", "/frr-route-map:lib"),
+    ("frr-policy", "/frr-policy:policy"),
+    # what source-vrf of a policy names, and the name it has in Linux
+    ("frr-policy", "/frr-vrf:vrf/linux-vrf"),
     ("frr-defaults", "/frr-defaults:defaults"),
     ("frr-system", "/frr-system:system"),
     ("frr-key-chain", "/frr-key-chain:key-chains"),

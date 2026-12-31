@@ -9,8 +9,8 @@
 
 #include "lib/vrf.h"
 #include "lib/filter.h"
-#include "lib/plist.h"
-#include "lib/routemap.h"
+#include "lib/policy_config.h"
+#include "lib/policy_module.h"
 #include "lib/routing_nb.h"
 
 #include "lib/privs.h"
@@ -24,6 +24,9 @@
 #include "pim_iface.h"
 #include "pim_zebra.h"
 #include "pim_nb.h"
+#include "pim_policy_bind.h"
+#include "pim_policy_clauses.h"
+#include "pim_policy_step.h"
 #include "pim6_cmd.h"
 #include "pim6_mld.h"
 #include "pim_zlookup.h"
@@ -98,12 +101,11 @@ struct frr_signal_t pim6d_signals[] = {
 static const struct frr_yang_module_info *const pim6d_yang_modules[] = {
 	&frr_filter_info,
 	&frr_interface_info,
-	&frr_route_map_info,
+	&frr_policy_info,
 	&frr_vrf_info,
 	&frr_routing_info,
 	&frr_pim_info,
 	&frr_pim_rp_info,
-	&frr_pim_route_map_info,
 	&frr_pim_candidate_info,
 	&frr_gmp_info,
 };
@@ -120,7 +122,7 @@ FRR_DAEMON_INFO(pim6d, PIM6,
 	.yang_modules = pim6d_yang_modules,
 	.n_yang_modules = array_size(pim6d_yang_modules),
 
-	/* the route-maps and the access- and prefix-lists come from mgmtd */
+	/* the policies and the access lists come from mgmtd */
 	.flags = FRR_POLICY_BACKEND,
 );
 /* clang-format on */
@@ -155,16 +157,14 @@ int main(int argc, char **argv, char **envp)
 
 	/* mgmtd owns the lists: no commands of their own (FRR_POLICY_BACKEND) */
 	access_list_init_new(true);
-	prefix_list_init();
 
 	/*
 	 * Initializations
 	 */
 	pim_error_init();
 	pim_vrf_init();
-	prefix_list_add_hook(pim_prefix_list_update);
-	prefix_list_delete_hook(pim_prefix_list_update);
-	pim_route_map_init();
+	policy_module_start(&pim_policy_daemon, pim_policy_vote);
+	pim_policy_step_init();
 	pim_init();
 	/*
 	 * Initialize zclient "update" and "lookup" sockets
@@ -197,7 +197,8 @@ static void pim6_terminate(void)
 	pim_vrf_terminate();
 	pim_router_terminate();
 
-	pim_route_map_terminate();
+	pim_policy_step_finish();
+	policy_config_end();
 
 	zclient = pim_zebra_zclient_get();
 	if (zclient) {

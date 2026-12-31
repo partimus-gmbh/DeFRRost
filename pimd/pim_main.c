@@ -20,10 +20,9 @@
 #include "vty.h"
 #include "sigevent.h"
 #include "prefix.h"
-#include "plist.h"
+#include "policy_module.h"
 #include "vrf.h"
 #include "libfrr.h"
-#include "routemap.h"
 #include "routing_nb.h"
 
 #include "pimd.h"
@@ -35,6 +34,9 @@
 #include "pim_bfd.h"
 #include "pim_errors.h"
 #include "pim_nb.h"
+#include "pim_policy_bind.h"
+#include "pim_policy_clauses.h"
+#include "pim_policy_step.h"
 
 extern struct host host;
 
@@ -62,11 +64,10 @@ struct zebra_privs_t pimd_privs = {
 static const struct frr_yang_module_info *const pimd_yang_modules[] = {
 	&frr_filter_info,
 	&frr_interface_info,
-	&frr_route_map_info,
+	&frr_policy_info,
 	&frr_vrf_info,
 	&frr_routing_info,
 	&frr_pim_info,
-	&frr_pim_route_map_info,
 	&frr_pim_rp_info,
 	&frr_pim_candidate_info,
 	&frr_gmp_info,
@@ -84,7 +85,7 @@ FRR_DAEMON_INFO(pimd, PIM,
 	.yang_modules = pimd_yang_modules,
 	.n_yang_modules = array_size(pimd_yang_modules),
 
-	/* the route-maps and the access- and prefix-lists come from mgmtd */
+	/* the policies and the access lists come from mgmtd */
 	.flags = FRR_POLICY_BACKEND,
 );
 /* clang-format on */
@@ -120,11 +121,9 @@ int main(int argc, char **argv, char **envp)
 	pim_vrf_init();
 	/* mgmtd owns the lists: no commands of their own (FRR_POLICY_BACKEND) */
 	access_list_init_new(true);
-	prefix_list_init();
-	prefix_list_add_hook(pim_prefix_list_update);
-	prefix_list_delete_hook(pim_prefix_list_update);
+	policy_module_start(&pim_policy_daemon, pim_policy_vote);
+	pim_policy_step_init();
 
-	pim_route_map_init();
 	pim_init();
 
 	/*

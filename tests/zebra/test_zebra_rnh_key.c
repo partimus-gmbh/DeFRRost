@@ -22,7 +22,8 @@
 #include "lib/hash.h"
 #include "lib/nexthop.h"
 #include "lib/privs.h"
-#include "lib/routemap.h"
+#include "lib/policy_config.h"
+#include "lib/policy_hold.h"
 #include "lib/srcdest_table.h"
 #include "lib/stream.h"
 #include "lib/vrf.h"
@@ -33,7 +34,8 @@
 #include "zebra/zebra_nhg.h"
 #include "zebra/zebra_pw.h"
 #include "zebra/zebra_rnh.h"
-#include "zebra/zebra_routemap.h"
+#include "zebra/zebra_policy_bind.h"
+#include "zebra/zebra_policy_clauses.h"
 #include "zebra/zebra_router.h"
 #include "zebra/zebra_vrf.h"
 #include "zebra/zserv.h"
@@ -399,13 +401,24 @@ static void route_del(const char *prefix)
 /* the route that resolves the prefix, which is not the default one */
 #define RESOLVING "192.0.2.0/24"
 
-/* the rule of the next-hop tracking's route-map of a protocol */
-static struct route_map_index *policy(const char *name, enum route_map_type type, int proto)
+/* A commit after which the policy NHT takes, or rejects, every route. */
+static void policy_says(enum policy_type type)
 {
-	struct route_map_index *rule = route_map_index_get(route_map_get(name), type, 10);
+	struct policy_builder *builder = policy_builder_new();
 
-	ip_nht_rm_add(&zvrf_default, name, proto, AFI_IP);
-	return rule;
+	policy_hold_begin();
+	policy_builder_entry(builder, "all", type);
+	policy_config_statement_set(policy_config_define(POLICY_STATEMENT, "NHT"),
+				    policy_builder_finish(builder), NULL);
+	policy_config_settle();
+	policy_hold_end(NULL);
+}
+
+/* the same for the next hops that the protocol tracks */
+static void policy(enum policy_type type, int proto)
+{
+	policy_says(type);
+	zebra_policy_next_hop_bind(&zvrf_default, AFI_IP, proto, "NHT");
 }
 
 /* a pseudowire to the prefix's address */
@@ -780,10 +793,10 @@ static bool label_mark_of_two_questions(void)
 	return label_mark(true);
 }
 
-/* the route-map of bgp's next hops in the filter cases */
-enum map { NO_MAP, PERMITTING, DENYING };
+/* the filter of bgp's next hops in the filter cases */
+enum filter { NO_FILTER, ACCEPTING, REJECTING };
 
-/* each of the answers has a next hop, or none has where the map denies */
+/* each of the answers has a next hop, or none has where the policy rejects */
 static bool filter_answers(const struct zserv *client, unsigned int count, bool denied)
 {
 	return expect(answered(client) == count, "%u answers, not %u", count, answered(client)) &&
@@ -791,7 +804,7 @@ static bool filter_answers(const struct zserv *client, unsigned int count, bool 
 		      "the answers have %s next hop", denied ? "no" : "a");
 }
 
-/* the registration of question q is there and shows what the map says */
+/* the registration of question q is there and shows what the policy says */
 static bool filter_shown(const struct zserv *client, enum question q, bool denied)
 {
 	const struct rnh *rnh = registration(client, q);
@@ -803,18 +816,18 @@ static bool filter_shown(const struct zserv *client, enum question q, bool denie
 
 /*
  * bgp asks plain, plain again, then through the default route too. Each
- * answer has a next hop unless the map denies, and the registrations show
+ * answer has a next hop unless the policy rejects, and the registrations show
  * it. registers: how many of the three it sends, 2 or 3.
  */
-static bool filter(enum map map, unsigned int registers)
+static bool filter(enum filter with, unsigned int registers)
 {
 	struct zserv *client = session(ZEBRA_ROUTE_BGP, 0);
-	bool denied = map == DENYING;
+	bool denied = with == REJECTING;
 	unsigned int i;
 
 	route_add(RESOLVING, ZEBRA_ROUTE_OSPF, 20, false);
-	if (map != NO_MAP)
-		policy("NHT", denied ? RMAP_DENY : RMAP_PERMIT, ZEBRA_ROUTE_BGP);
+	if (with != NO_FILTER)
+		policy(denied ? POLICY_REJECT : POLICY_ACCEPT, ZEBRA_ROUTE_BGP);
 
 	for (i = 1; i <= 2; i++) {
 		forget();
@@ -835,32 +848,32 @@ static bool filter(enum map map, unsigned int registers)
 
 static bool filter_denies_a_repeat(void)
 {
-	return filter(DENYING, 2);
+	return filter(REJECTING, 2);
 }
 
 static bool filter_denies_every_question(void)
 {
-	return filter(DENYING, 3);
+	return filter(REJECTING, 3);
 }
 
 static bool filter_permits_a_repeat(void)
 {
-	return filter(PERMITTING, 2);
+	return filter(ACCEPTING, 2);
 }
 
 static bool filter_permits_every_question(void)
 {
-	return filter(PERMITTING, 3);
+	return filter(ACCEPTING, 3);
 }
 
 static bool no_filter_at_a_repeat(void)
 {
-	return filter(NO_MAP, 2);
+	return filter(NO_FILTER, 2);
 }
 
 static bool no_filter_at_every_question(void)
 {
-	return filter(NO_MAP, 3);
+	return filter(NO_FILTER, 3);
 }
 
 static bool filter_names_another_protocol(void)
@@ -868,7 +881,7 @@ static bool filter_names_another_protocol(void)
 	struct zserv *client = session(ZEBRA_ROUTE_STATIC, 0);
 
 	route_add(RESOLVING, ZEBRA_ROUTE_OSPF, 20, false);
-	policy("NHT", RMAP_DENY, ZEBRA_ROUTE_BGP);
+	policy(POLICY_REJECT, ZEBRA_ROUTE_BGP);
 	ask(client, PLAIN, 1);
 	ask(client, PLAIN, 1);
 	return expect(answered(client) == 2 && answered_resolved(client) == 2,
@@ -883,12 +896,12 @@ static void drain_end(struct event *event)
 	drained = true;
 }
 
-/* The delay behind a changed route-map is over, and what waited for it runs. */
+/* The delay behind a changed policy is over, and what waited for it runs. */
 static void delay_over(void)
 {
 	struct event event;
 
-	zebra_route_map_set_delay_timer(0);
+	zebra_policy_bind_delay_set(0);
 	drained = false;
 	event_add_event(zrouter.master, drain_end, NULL, 0, NULL);
 	while (!drained && event_fetch(zrouter.master, &event))
@@ -897,39 +910,35 @@ static void delay_over(void)
 
 /*
  * A session that asked about a next hop of its table learns what the filter of
- * its protocol says from now on: the filter comes, its route-map changes, it goes.
+ * its protocol says from now on: the filter comes, its policy changes, it goes.
  */
 static bool filter_follows(safi_t safi)
 {
 	struct zserv *client = session(ZEBRA_ROUTE_PIM, 0);
-	struct route_map_index *rule;
 
-	zebra_route_map_init();
 	tracked_safi = safi;
 	route_add(RESOLVING, ZEBRA_ROUTE_OSPF, 20, false);
 	ask(client, PLAIN, 1);
 
 	forget();
-	rule = policy("NHT", RMAP_DENY, ZEBRA_ROUTE_PIM);
+	policy(POLICY_REJECT, ZEBRA_ROUTE_PIM);
 	if (!expect(filter_answers(client, 1, true) && filter_shown(client, PLAIN, true),
 		    "the new filter denies"))
 		return false;
 
-	zebra_route_map_set_delay_timer(1);
-	rule->type = RMAP_PERMIT;
-	route_map_notify_event("NHT");
+	zebra_policy_bind_delay_set(1);
+	policy_says(POLICY_ACCEPT);
 	forget();
 	delay_over();
 	if (!expect(filter_answers(client, 1, false) && filter_shown(client, PLAIN, false),
-		    "the changed route-map permits"))
+		    "the changed policy accepts"))
 		return false;
 
-	zebra_route_map_set_delay_timer(1);
-	rule->type = RMAP_DENY;
-	route_map_notify_event("NHT");
+	zebra_policy_bind_delay_set(1);
+	policy_says(POLICY_REJECT);
 	delay_over();
 	forget();
-	ip_nht_rm_del(&zvrf_default, "NHT", ZEBRA_ROUTE_PIM, AFI_IP);
+	zebra_policy_next_hop_bind(&zvrf_default, AFI_IP, ZEBRA_ROUTE_PIM, NULL);
 	return filter_answers(client, 1, false) && filter_shown(client, PLAIN, false);
 }
 
@@ -1017,23 +1026,24 @@ static bool whole_after_an_unregister(void)
 }
 
 /*
- * bgp's map denies from now on and nothing is evaluated for it, as after
- * the change of a map that another VRF's evaluation answered. Then the
+ * bgp's policy rejects from now on and nothing is evaluated for it, as after
+ * the change of a policy that another VRF's evaluation answered. Then the
  * question that was not asked last is asked.
  */
-static struct shared map_changed_unseen(void)
+static struct shared policy_changed_unseen(void)
 {
-	struct route_map_index *rule = policy("NHT", RMAP_PERMIT, ZEBRA_ROUTE_BGP);
-	struct shared s = share(RESOLVING);
+	struct shared s;
 
-	rule->type = RMAP_DENY;
+	policy(POLICY_ACCEPT, ZEBRA_ROUTE_BGP);
+	s = share(RESOLVING);
+	policy_says(POLICY_REJECT);
 	ask(s.bgp, PLAIN, 1);
 	return s;
 }
 
-static bool changed_map_filters_the_answer(void)
+static bool changed_policy_filters_the_answer(void)
 {
-	struct shared s = map_changed_unseen();
+	struct shared s = policy_changed_unseen();
 	const struct rnh *rnh = registration(s.bgp, PLAIN);
 
 	return expect(answered_to(s.bgp, PLAIN, 1) == 1 && answered_resolved(s.bgp) == 0,
@@ -1042,9 +1052,9 @@ static bool changed_map_filters_the_answer(void)
 	       expect(answered_resolved(s.ospf) == 1, "the other protocol's has a next hop");
 }
 
-static bool changed_map_filters_the_other_question(void)
+static bool changed_policy_filters_the_other_question(void)
 {
-	struct shared s = map_changed_unseen();
+	struct shared s = policy_changed_unseen();
 	const struct rnh *rnh = registration(s.bgp, VIA_DEFAULT);
 
 	return expect(rnh && rnh->filtered, "the question not asked is registered and filtered") &&
@@ -1373,11 +1383,11 @@ static const struct {
 	{ "a denied next hop is denied for each question", filter_denies_every_question },
 	{ "a permitted next hop stays permitted at a repeated register", filter_permits_a_repeat },
 	{ "a permitted next hop is permitted for each question", filter_permits_every_question },
-	{ "a next hop without a route-map has an answer at a repeated register",
+	{ "a next hop without a policy has an answer at a repeated register",
 	  no_filter_at_a_repeat },
-	{ "a next hop without a route-map has an answer for each question",
+	{ "a next hop without a policy has an answer for each question",
 	  no_filter_at_every_question },
-	{ "a route-map of another protocol denies nothing", filter_names_another_protocol },
+	{ "a policy of another protocol denies nothing", filter_names_another_protocol },
 	{ "a next hop follows the filter that comes, changes and goes", filter_follows_unicast },
 	{ "a next hop of multicast routing follows the filter that comes, changes and goes",
 	  filter_follows_multicast },
@@ -1387,9 +1397,9 @@ static const struct {
 	  whole_reaches_the_others },
 	{ "a repeated register reaches no other registration", repeat_reaches_nobody_else },
 	{ "a register after an unregister evaluates the whole prefix", whole_after_an_unregister },
-	{ "a route-map changed unseen filters the next answer", changed_map_filters_the_answer },
-	{ "a route-map changed unseen filters the question not asked",
-	  changed_map_filters_the_other_question },
+	{ "a policy changed unseen filters the next answer", changed_policy_filters_the_answer },
+	{ "a policy changed unseen filters the question not asked",
+	  changed_policy_filters_the_other_question },
 	{ "a register of the question not asked last installs a waiting pseudowire",
 	  whole_installs_the_pseudowire },
 	{ "a route's changes reach another protocol and a pseudowire once each",
@@ -1429,7 +1439,7 @@ static void setup(void)
 					   "next hop groups by id");
 	cmd_init(0);
 	zebra_rib_init();
-	route_map_init_new(true);
+	policy_hold_step_set(zebra_policy_bind_step);
 	zebra_rnh_init();
 
 	vrf = vrf_get(VRF_DEFAULT, VRF_DEFAULT_NAME);

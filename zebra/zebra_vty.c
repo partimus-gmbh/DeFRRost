@@ -15,7 +15,6 @@
 #include "vrf.h"
 #include "linklist.h"
 #include "mpls.h"
-#include "routemap.h"
 #include "srcdest_table.h"
 #include "vxlan.h"
 #include "termtable.h"
@@ -31,7 +30,7 @@
 #include "zebra/zebra_rnh.h"
 #include "zebra/redistribute.h"
 #include "zebra/zebra_affinitymap.h"
-#include "zebra/zebra_routemap.h"
+#include "zebra/zebra_policy_bind.h"
 #include "lib/json.h"
 #include "lib/route_opaque.h"
 #include "zebra/zebra_vxlan.h"
@@ -4190,7 +4189,7 @@ static void show_zebra_knobs(struct ttable *table)
 	ttable_add_row(table, "RIB work queue hold time|%u ms", zrouter.ribq->spec.hold);
 	ttable_add_row(table, "ZAPI packets per read|%u",
 		       atomic_load_explicit(&zrouter.packets_to_process, memory_order_relaxed));
-	ttable_add_row(table, "Route-map delay|%u seconds", zebra_route_map_get_delay_timer());
+	ttable_add_row(table, "Route-map delay|%u seconds", zebra_policy_bind_delay());
 	ttable_add_row(table, "Kernel NHG use|%s",
 		       zebra_nhg_kernel_nexthops_enabled() ? "On" : "Off");
 	ttable_add_row(table, "Kernel NHG for protocol NHGs only|%s",
@@ -4629,8 +4628,7 @@ void zebra_vty_init(void)
 
 	install_element(VIEW_NODE, &show_ipv6_forwarding_cmd);
 
-	/* Route-map */
-	zebra_route_map_init();
+	zebra_policy_vty_init();
 
 	zebra_affinity_map_init();
 

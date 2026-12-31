@@ -16,8 +16,8 @@
  * compares the tree with what bgpd holds and calls the setters of the
  * configuration API (bgpd/bgp_af_cfg.h) only where the two differ.
  *
- * A route-map an entry names is written through the entry's setter, as
- * the classic command gives it. An edit of the map alone is applied by
+ * The policies an entry names are written through the entry's setter, as
+ * the classic command gives it. An edit of a policy alone is applied by
  * bgpd's release step inside the commit that carries it
  * (bgp_policy_step()).
  *
@@ -43,7 +43,6 @@
 #include "northbound.h"
 #include "prefix.h"
 #include "printfrr.h"
-#include "routemap.h"
 #include "yang.h"
 #include "yang_wrappers.h"
 
@@ -254,31 +253,27 @@ static void prefer_global_apply(const struct af_at *at)
 		bgp_af_nexthop_prefer_global_unset(at->bgp, at->afi, at->safi);
 }
 
-/* The route-map an entry names (NULL: none). */
-static const char *route_map_want(const struct lyd_node *entry)
+/* The policies an entry names (NULL: none). */
+static const char *policy_want(const struct lyd_node *entry)
 {
-	return bgp_model_written(entry, "route-map") ? yang_dnode_get_string(entry, "route-map")
-						     : NULL;
+	return bgp_model_names(entry, "policy");
 }
 
-/* Whether a held route-map name is the one wanted (NULL: none). */
-static bool route_map_same(const char *has, const char *want)
+/* Whether the policies held are those wanted (NULL: none). */
+static bool policy_same(const char *has, const char *want)
 {
 	return has ? want && !strcmp(has, want) : !want;
 }
 
 /*
- * rib-route-map, the classic table-map: written through its setters,
+ * rib-policy, the classic table-map: written through its setters,
  * which give zebra the routes of the family again.
  */
 static void rib_map_apply(const struct af_at *at)
 {
-	const char *want = built(at, "rib-route-map") &&
-					   bgp_model_written(at->node, "rib-route-map")
-				   ? yang_dnode_get_string(at->node, "rib-route-map")
-				   : NULL;
+	const char *want = built(at, "rib-policy") ? bgp_model_names(at->node, "rib-policy") : NULL;
 
-	if (route_map_same(at->bgp->table_map[at->afi][at->safi].name, want))
+	if (policy_same(at->bgp->table_map[at->afi][at->safi].name, want))
 		return;
 	if (want)
 		bgp_af_table_map_set(at->bgp, at->afi, at->safi, want);
@@ -513,15 +508,15 @@ static void networks_install(struct af_at *at)
 		/*
 		 * pass R took out a network of another label index; the setter
 		 * tells zebra of a changed backdoor (bgp_af_network_set()) and
-		 * originates the network again with a changed route-map
+		 * originates the network again with changed policies
 		 */
 		if (has && !!has->backdoor == backdoor &&
-		    route_map_same(has->rmap.name, route_map_want(entry)))
+		    policy_same(has->rmap.name, policy_want(entry)))
 			continue;
 		snprintfrr(what, sizeof(what), "network %pFX", &p);
 		applied(at, what,
 			bgp_af_network_set(at->bgp, at->afi, at->safi, &p, NULL, NULL,
-					   MPLS_INVALID_LABEL, route_map_want(entry), backdoor,
+					   MPLS_INVALID_LABEL, policy_want(entry), backdoor,
 					   label_index_want(entry), NULL, NULL, NULL, &out),
 			&out);
 	}
@@ -670,7 +665,7 @@ static mpls_label_t vpn_label_want(const struct lyd_node *entry)
 
 /*
  * The networks of the rd lists that go: not in the tree. A changed label,
- * route-map, ESI, gateway IP or router MAC is set in place in pass I.
+ * policy, ESI, gateway IP or router MAC is set in place in pass I.
  */
 static void rd_networks_remove(struct af_at *at)
 {
@@ -763,7 +758,7 @@ static bool evpn_same(const struct bgp_static *has, const struct evpn_want *want
 
 /*
  * The networks of the rd lists of the tree, made or with their label,
- * route-map or EVPN attributes changed in place.
+ * policy or EVPN attributes changed in place.
  */
 static void rd_networks_install(struct af_at *at)
 {
@@ -801,15 +796,14 @@ static void rd_networks_install(struct af_at *at)
 				bgp_dest_unlock_node(dest);
 			}
 			if (has && has->label == label &&
-			    route_map_same(has->rmap.name, route_map_want(entry)) &&
+			    policy_same(has->rmap.name, policy_want(entry)) &&
 			    (!is_evpn || evpn_same(has, &evpn)))
 				continue;
 			prefix_rd2str(&prd, rd, sizeof(rd), at->bgp->asnotation);
 			snprintfrr(what, sizeof(what), "network %pFX rd %s", &p, rd);
 			applied(at, what,
 				bgp_af_network_set(at->bgp, at->afi, at->safi, &p, &prd, rd, label,
-						   route_map_want(entry), 0,
-						   BGP_INVALID_LABEL_INDEX,
+						   policy_want(entry), 0, BGP_INVALID_LABEL_INDEX,
 						   is_evpn ? evpn.esi : NULL,
 						   is_evpn ? evpn.mac : NULL,
 						   is_evpn ? evpn.gw : NULL, &out),
@@ -824,7 +818,7 @@ struct aggregate_want {
 	uint8_t as_set;
 	uint8_t origin;
 	bool match_med;
-	/* the route-map and the suppress map (NULL: none) */
+	/* the policies and those that suppress (NULL: none) */
 	const char *rmap;
 	const char *suppress_map;
 	bool upa;
@@ -842,10 +836,8 @@ static void aggregate_want(const struct lyd_node *entry, struct aggregate_want *
 	want->summary_only = entry_onoff(entry, "summary-only");
 	want->as_set = entry_onoff(entry, "as-set") ? AGGREGATE_AS_SET : AGGREGATE_AS_UNSET;
 	want->match_med = entry_onoff(entry, "matching-med-only");
-	want->rmap = route_map_want(entry);
-	want->suppress_map = bgp_model_written(entry, "suppress-route-map")
-				     ? yang_dnode_get_string(entry, "suppress-route-map")
-				     : NULL;
+	want->rmap = policy_want(entry);
+	want->suppress_map = bgp_model_names(entry, "suppress-policy");
 	if (bgp_model_value_is(entry, "origin", "igp"))
 		want->origin = BGP_ORIGIN_IGP;
 	else if (bgp_model_value_is(entry, "origin", "egp"))
@@ -1010,10 +1002,10 @@ static const struct lyd_node *redistribute_entry(const struct af_at *at, int typ
 	return NULL;
 }
 
-/* Whether red holds the metric and the route-map of entry (unset: none). */
+/* Whether red holds the metric and the policies of entry (unset: none). */
 static bool redistribute_same(const struct bgp_redist *red, const struct lyd_node *entry)
 {
-	if (!route_map_same(red->rmap.name, route_map_want(entry)))
+	if (!policy_same(red->rmap.name, policy_want(entry)))
 		return false;
 	if (!bgp_model_written(entry, "metric"))
 		return !red->redist_metric_flag;
@@ -1064,7 +1056,7 @@ static void redistribute_remove(struct af_at *at)
 }
 
 /*
- * One entry of the tree redistributed with its metric and route-map, where
+ * One entry of the tree redistributed with its metric and policies, where
  * bgpd holds it otherwise.
  */
 static void redistribute_one(struct af_at *at, const struct lyd_node *entry, int type,
@@ -1072,7 +1064,7 @@ static void redistribute_one(struct af_at *at, const struct lyd_node *entry, int
 {
 	struct bgp_redist *red = bgp_redist_lookup(at->bgp, at->afi, type, instance);
 	bool metric = bgp_model_written(entry, "metric");
-	const char *rmap = route_map_want(entry);
+	const char *rmap = policy_want(entry);
 	struct bgp_cfg_out out = BGP_CFG_OUT_INIT;
 	char what[64];
 

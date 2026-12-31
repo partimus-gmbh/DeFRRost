@@ -174,7 +174,8 @@ flavors (local LFA, Remote LFA and TI-LFA).
 
 .. clicmd:: spf prefix-priority [critical | high | medium] WORD
 
-   Assign a priority to the prefixes that match the specified access-list.
+   Assign a priority to the prefixes that the specified access list permits, see
+   :ref:`filter`.
 
    By default loopback prefixes have medium priority and non-loopback prefixes
    have low priority.
@@ -194,8 +195,9 @@ flavors (local LFA, Remote LFA and TI-LFA).
 
 .. clicmd:: fast-reroute remote-lfa prefix-list [WORD] [level-1 | level-2]
 
-   Configure a prefix-list to select eligible PQ nodes for remote LFA
-   backups (valid for all protected interfaces).
+   Only the PQ nodes whose router ID is in this prefix list of ``/policy``
+   (:ref:`policy-prefix-list`) are used for remote LFA backups (valid for all
+   protected interfaces).
 
 .. clicmd:: redistribute <ipv4 | ipv6> table (1-65535) <level-1 | level-2> [metric (0-16777215)|route-map WORD]
 
@@ -203,11 +205,29 @@ flavors (local LFA, Remote LFA and TI-LFA).
    level database.  Any default route will be ignored unless the
    `default-information originate` command is specified.
 
+   The word behind ``route-map`` is the name of a policy statement of ``/policy``
+   (:ref:`policy`), here and in the other ``redistribute`` lines. It can ask for
+   ``prefix-list``, ``tag`` and ``policy``, and its one change is ``metric set`` with a
+   number up to 4261412864. The line is refused for a policy with anything else, and a
+   policy that is not there takes no route::
+
+      /configure policy prefix-list "TABLE-NETS" prefix 198.51.100.0/24 orlonger
+      /configure policy policy-statement "TO-ISIS" entry "nets" from prefix-list "TABLE-NETS"
+      /configure policy policy-statement "TO-ISIS" entry "nets" action type accept
+      /configure policy policy-statement "TO-ISIS" entry "nets" action metric set 20
+      commit
+
+   .. code-block:: frr
+
+      router isis CORE
+       redistribute ipv4 table 10 level-2 route-map TO-ISIS
+
 .. clicmd:: default-information originate <ipv4 | ipv6> <level-1 | level-2> [always] [metric (0-16777214)|route-map WORD]
 
    Originate a default route into the given ISIS level database.
    The `always` command will turn it on by default even if there
-   is no default route in the system.
+   is no default route in the system. The policy behind ``route-map`` is asked about the
+   default route.
 
 .. _isis-region:
 

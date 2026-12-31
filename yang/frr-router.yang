@@ -19,14 +19,15 @@ module frr-router {
   import frr-vrf {
     prefix frr-vrf;
   }
-  import frr-route-map {
-    prefix frr-rm;
-  }
   import frr-route-types {
     prefix frr-route-types;
   }
   import frr-defaults {
     prefix frr-def;
+  }
+
+  import frr-policy {
+    prefix frr-policy;
   }
 
   frr-cli:model-driven;
@@ -82,14 +83,6 @@ module frr-router {
       "Initial revision.";
   }
 
-  typedef route-map-ref {
-    type leafref {
-      path "/frr-rm:lib/frr-rm:route-map/frr-rm:name";
-    }
-    description
-      "An existing route-map. A route-map in use cannot be deleted.";
-  }
-
   typedef static-mpls-label {
     type union {
       type rt-types:mpls-label-general-use;
@@ -139,18 +132,22 @@ module frr-router {
 
   grouping install-filter-v4 {
     description
-      "Route-maps that decide which IPv4 routes of a protocol zebra
-       installs.";
-    leaf all-protocols {
-      type route-map-ref;
+      "Policies that decide which IPv4 routes of a protocol zebra installs.";
+    leaf-list all-protocols {
+      type frr-policy:policy-ref;
+      ordered-by user;
+      max-elements 16;
       description
-        "Route-map for the routes of every protocol that has no entry
-         in the list. Unset: none.";
+        "The policies for the IPv4 routes of every protocol without an entry
+         in the list. A rejected next hop is not used, and a route without a
+         next hop is not installed. Kernel and connected routes are never
+         asked. Unset: installed. The names are asked in order. A chain that
+         can leave a route undecided is refused.";
     }
     list protocol {
       key "name";
       description
-        "The route-map of a protocol's routes.";
+        "The policy of a protocol's routes.";
       leaf name {
         type frr-route-types:frr-route-types-v4 {
           enum static;
@@ -163,29 +160,38 @@ module frr-router {
         description
           "The protocol.";
       }
-      leaf route-map {
-        type route-map-ref;
-        mandatory true;
+      leaf-list policy {
+        type frr-policy:policy-ref;
+        ordered-by user;
+        max-elements 16;
+        min-elements 1;
         description
-          "The route-map. A route it denies is not installed.";
+          "The policies for the IPv4 routes of the protocol. A rejected next
+           hop is not used, and a route without a next hop is not installed.
+           The names are asked in order. A chain that can leave a route
+           undecided is refused.";
       }
     }
   }
 
   grouping install-filter-v6 {
     description
-      "Route-maps that decide which IPv6 routes of a protocol zebra
-       installs.";
-    leaf all-protocols {
-      type route-map-ref;
+      "Policies that decide which IPv6 routes of a protocol zebra installs.";
+    leaf-list all-protocols {
+      type frr-policy:policy-ref;
+      ordered-by user;
+      max-elements 16;
       description
-        "Route-map for the routes of every protocol that has no entry
-         in the list. Unset: none.";
+        "The policies for the IPv6 routes of every protocol without an entry
+         in the list. A rejected next hop is not used, and a route without a
+         next hop is not installed. Kernel and connected routes are never
+         asked. Unset: installed. The names are asked in order. A chain that
+         can leave a route undecided is refused.";
     }
     list protocol {
       key "name";
       description
-        "The route-map of a protocol's routes.";
+        "The policy of a protocol's routes.";
       leaf name {
         type frr-route-types:frr-route-types-v6 {
           enum static;
@@ -198,29 +204,39 @@ module frr-router {
         description
           "The protocol.";
       }
-      leaf route-map {
-        type route-map-ref;
-        mandatory true;
+      leaf-list policy {
+        type frr-policy:policy-ref;
+        ordered-by user;
+        max-elements 16;
+        min-elements 1;
         description
-          "The route-map. A route it denies is not installed.";
+          "The policies for the IPv6 routes of the protocol. A rejected next
+           hop is not used, and a route without a next hop is not installed.
+           The names are asked in order. A chain that can leave a route
+           undecided is refused.";
       }
     }
   }
 
   grouping nht-filter-v4 {
     description
-      "Route-maps that decide which routes resolve the IPv4 nexthops a
+      "Policies that decide which routes resolve the IPv4 nexthops a
        protocol tracks.";
-    leaf all-protocols {
-      type route-map-ref;
+    leaf-list all-protocols {
+      type frr-policy:policy-ref;
+      ordered-by user;
+      max-elements 16;
       description
-        "Route-map for the nexthops of every protocol that has no entry
-         in the list. Unset: none.";
+        "The policies for the IPv4 routes that resolve a next hop of a
+         protocol without an entry in the list. A rejected route resolves
+         none, and no less specific one is tried. Unset: every route may
+         resolve. The names are asked in order. A chain that can leave a
+         route undecided is refused.";
     }
     list protocol {
       key "name";
       description
-        "The route-map for a protocol's nexthops.";
+        "The policy for a protocol's nexthops.";
       leaf name {
         type frr-route-types:frr-route-types-v4 {
           enum static;
@@ -233,30 +249,39 @@ module frr-router {
         description
           "The protocol that tracks the nexthops.";
       }
-      leaf route-map {
-        type route-map-ref;
-        mandatory true;
+      leaf-list policy {
+        type frr-policy:policy-ref;
+        ordered-by user;
+        max-elements 16;
+        min-elements 1;
         description
-          "The route-map. A route it denies resolves none of the
-           protocol's nexthops.";
+          "The policies for the IPv4 routes that resolve a next hop of the
+           protocol. A rejected route resolves none, and no less specific
+           one is tried. The names are asked in order. A chain that can
+           leave a route undecided is refused.";
       }
     }
   }
 
   grouping nht-filter-v6 {
     description
-      "Route-maps that decide which routes resolve the IPv6 nexthops a
+      "Policies that decide which routes resolve the IPv6 nexthops a
        protocol tracks.";
-    leaf all-protocols {
-      type route-map-ref;
+    leaf-list all-protocols {
+      type frr-policy:policy-ref;
+      ordered-by user;
+      max-elements 16;
       description
-        "Route-map for the nexthops of every protocol that has no entry
-         in the list. Unset: none.";
+        "The policies for the IPv6 routes that resolve a next hop of a
+         protocol without an entry in the list. A rejected route resolves
+         none, and no less specific one is tried. Unset: every route may
+         resolve. The names are asked in order. A chain that can leave a
+         route undecided is refused.";
     }
     list protocol {
       key "name";
       description
-        "The route-map for a protocol's nexthops.";
+        "The policy for a protocol's nexthops.";
       leaf name {
         type frr-route-types:frr-route-types-v6 {
           enum static;
@@ -269,12 +294,16 @@ module frr-router {
         description
           "The protocol that tracks the nexthops.";
       }
-      leaf route-map {
-        type route-map-ref;
-        mandatory true;
+      leaf-list policy {
+        type frr-policy:policy-ref;
+        ordered-by user;
+        max-elements 16;
+        min-elements 1;
         description
-          "The route-map. A route it denies resolves none of the
-           protocol's nexthops.";
+          "The policies for the IPv6 routes that resolve a next hop of the
+           protocol. A rejected route resolves none, and no less specific
+           one is tried. The names are asked in order. A chain that can
+           leave a route undecided is refused.";
       }
     }
   }
@@ -360,8 +389,8 @@ module frr-router {
         units "seconds";
         default "5";
         description
-          "Delay before a changed route-map is applied to the RIB, 0
-           applies it at once.";
+          "Delay before a changed policy is applied to the RIB, 0 applies it
+           at once.";
       }
       leaf allow-external-route-update {
         type boolean;
@@ -421,11 +450,16 @@ module frr-router {
           description
             "Administrative distance of the imported routes.";
         }
-        leaf route-map {
-          type route-map-ref;
+        leaf-list policy {
+          type frr-policy:policy-ref;
+          ordered-by user;
+          max-elements 16;
           description
-            "Route-map applied on import. Unset: every route of the
-             table is imported.";
+            "The policies that a route of the table passes on import. A
+             rejected route is not imported, one that was is taken out.
+             Unset: every route of the table is imported. The names are
+             asked in order, and a route that none of them decides is
+             rejected.";
         }
       }
     }
@@ -833,9 +867,8 @@ module frr-router {
         }
         container ipv4-filter {
           description
-            "Route-maps that decide which routes resolve the IPv4
-             nexthops of a protocol. Unset: every route resolves
-             them.";
+            "Policies that decide which routes resolve the IPv4 nexthops of
+             a protocol. Unset: every route resolves them.";
           uses nht-filter-v4;
         }
         container ipv6-filter {
@@ -846,8 +879,8 @@ module frr-router {
       }
       container install-filter {
         description
-          "Route-maps that decide which routes of a protocol zebra
-           installs. Unset: every route that wins is installed.";
+          "Policies that decide which routes of a protocol zebra installs.
+           Unset: every route that wins is installed.";
         container ipv4 {
           description
             "IPv4 routes.";

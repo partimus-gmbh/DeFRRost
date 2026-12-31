@@ -6,9 +6,9 @@
 """
 The YANG section of frr.conf at a start describes the configuration.
 
-r2 holds in one section of its frr.conf the route-map RZ and the BGP
-instance (AS 65001), the prefix-list PS, the access-list AM, the
-route-map RM and the input queue limit of all BGP instances. r4 holds the
+r2 holds in one section of its frr.conf the policy RZ and the BGP
+instance (AS 65001), the prefix list PS, the access list AM, the
+policy RM and the input queue limit of all BGP instances. r4 holds the
 same with the line "end" before its section, as "show running-config"
 prints it. Both run bgpd --model. After the start, mgmtd's running data,
 zebra and bgpd hold all of it on each router.
@@ -20,8 +20,7 @@ import os
 import re
 
 import pytest
-from lib import policy_model
-from lib.policy_model import running
+from lib.policy_statements import ACCESS, names, running
 from lib.topogen import Topogen
 from munet.testing.util import retry
 
@@ -30,12 +29,12 @@ pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd, pytest.mark.staticd]
 CWD = os.path.dirname(os.path.realpath(__file__))
 
 ROUTERS = ["r2", "r4"]
-ROUTE_MAPS = ["RM", "RZ"]
+POLICIES = ["RM", "RZ"]
 PREFIX_LISTS = ["PS"]
 ACCESS_LISTS = ["AM"]
 AS = 65001
 INQ_LIMIT = 100
-# the daemons that get route-maps and lists from mgmtd
+# the daemons that get policies and lists from mgmtd
 POLICY_DAEMONS = ["zebra", "bgpd"]
 
 
@@ -53,11 +52,6 @@ def tgen(request):
     tgen.stop_topology()
 
 
-def names(node, kind):
-    "The names of the objects of kind in mgmtd's running data."
-    return policy_model.names(running(node, policy_model.KINDS[kind]), kind)
-
-
 @pytest.mark.parametrize("router", ROUTERS)
 def test_running_holds_every_section(tgen, router):
     if tgen.routers_have_failure():
@@ -67,12 +61,12 @@ def test_running_holds_every_section(tgen, router):
     @retry(retry_timeout=30)
     def check():
         got = {
-            "route-map": names(node, "route-map"),
-            "prefix-list": names(node, "prefix-list"),
-            "access-list": names(node, "access-list"),
+            "policy": names(running(node), "policy-statement"),
+            "prefix-list": names(running(node), "prefix-list"),
+            "access-list": names(running(node, ACCESS), "access-list"),
         }
         want = {
-            "route-map": ROUTE_MAPS,
+            "policy": POLICIES,
             "prefix-list": PREFIX_LISTS,
             "access-list": ACCESS_LISTS,
         }
@@ -91,10 +85,10 @@ def test_running_holds_every_section(tgen, router):
 
 
 def daemon_objects(node, daemon):
-    "The route-maps, prefix-lists and access-lists daemon holds."
+    "The policies, prefix lists and access lists daemon holds."
     got = {}
     out = node.vtysh_cmd("show route-map", daemon=daemon)
-    got["route-map"] = sorted(re.findall(r"^route-map: (\S+) ", out, re.M))
+    got["policy"] = sorted(re.findall(r"^route-map: (\S+) ", out, re.M))
     out = node.vtysh_cmd("show ip prefix-list", daemon=daemon)
     got["prefix-list"] = sorted(re.findall(r"ip prefix-list (\S+):", out))
     out = node.vtysh_cmd("show ip access-list", daemon=daemon)
@@ -109,7 +103,7 @@ def test_each_daemon_holds_every_section(tgen, router, daemon):
         pytest.skip(tgen.errors)
     node = tgen.gears[router]
     want = {
-        "route-map": ROUTE_MAPS,
+        "policy": POLICIES,
         "prefix-list": PREFIX_LISTS,
         "access-list": ACCESS_LISTS,
     }

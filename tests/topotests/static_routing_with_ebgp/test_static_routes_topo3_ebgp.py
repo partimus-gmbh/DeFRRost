@@ -45,9 +45,10 @@ from lib.common_config import (
     shutdown_bringup_interface,
     stop_router,
     start_router,
-    create_route_maps,
     verify_ip_nht,
+    create_policy,
 )
+from lib.policy_statements import entry, statement
 from lib.topolog import logger
 from lib.bgp import verify_bgp_convergence, create_router_bgp, verify_bgp_rib
 from lib.topojson import build_config_from_json
@@ -1001,7 +1002,7 @@ def test_static_route_with_tag_p0_tc_13_ebgp(request):
     step("Configure static route S1 with tag 1 and static route S2 with tag2")
     step("S1= ip route 10.1.1.1/24 28.1.1.2 tag 1")
     step("S2= ip route 20.1.1.1/24 28.1.1.2 tag 2")
-    step("Enable redistribute static in BGP with route-map")
+    step("Enable redistribute static in BGP with policy")
     reset_config_on_routers(tgen)
 
     for addr_type in ADDR_TYPES:
@@ -1039,33 +1040,28 @@ def test_static_route_with_tag_p0_tc_13_ebgp(request):
             result is True
         ), "Testcase {} : Failed \nError: Routes are  missing in RIB".format(tc_name)
 
-        step("Configure route-map on R2 with allow tag1 and deny tag2")
+        step("Configure policy on R2 with allow tag1 and deny tag2")
 
-        # Create route map
+        # Create policy
         input_dict_3 = {
             "r2": {
-                "route_maps": {
-                    "rmap_match_tag_1_{}".format(addr_type): [
-                        {
-                            "action": "permit",
-                            "seq_id": 10,
-                            "match": {addr_type: {"tag": "4001"}},
-                        },
-                        {
-                            "action": "deny",
-                            "seq_id": 20,
-                            "match": {addr_type: {"tag": "4002"}},
-                        },
+                "policy": {
+                    "policy-statement": [
+                        statement(
+                            "rmap_match_tag_1_{}".format(addr_type),
+                            entry(10, {"tag": 4001}),
+                            entry(20, {"tag": 4002}, "reject"),
+                        )
                     ]
                 }
             }
         }
-        result = create_route_maps(tgen, input_dict_3)
+        result = create_policy(tgen, input_dict_3)
         assert result is True, "Testcase {} : Failed \n Error: {}".format(
             tc_name, result
         )
 
-        # Configure neighbor for route map
+        # Configure neighbor for policy
         input_dict_4 = {
             "r2": {
                 "bgp": {
@@ -1076,11 +1072,8 @@ def test_static_route_with_tag_p0_tc_13_ebgp(request):
                                     "r3": {
                                         "dest_link": {
                                             "r2-link0": {
-                                                "route_maps": [
-                                                    {
-                                                        "name": "rmap_match_tag_1_ipv4",
-                                                        "direction": "out",
-                                                    }
+                                                "export-policy": [
+                                                    "rmap_match_tag_1_ipv4"
                                                 ]
                                             }
                                         }
@@ -1100,7 +1093,7 @@ def test_static_route_with_tag_p0_tc_13_ebgp(request):
 
         step(
             "Verify static route S1 advetised in BGP table when tag1 permit"
-            "in route-map else it is denied"
+            "in policy else it is denied"
         )
         dut = "r3"
         input_dict_0 = {
@@ -1134,27 +1127,22 @@ def test_static_route_with_tag_p0_tc_13_ebgp(request):
             "tag 4001 is missing in RIB".format(tc_name)
         )
 
-        step("Modify the route-map to allow tag2 and deny tag1")
-        # Create route map
+        step("Modify the policy to allow tag2 and deny tag1")
+        # Create policy
         input_dict_3 = {
             "r2": {
-                "route_maps": {
-                    "rmap_match_tag_1_{}".format(addr_type): [
-                        {
-                            "action": "deny",
-                            "seq_id": 10,
-                            "match": {addr_type: {"tag": "4001"}},
-                        },
-                        {
-                            "action": "permit",
-                            "seq_id": 20,
-                            "match": {addr_type: {"tag": "4002"}},
-                        },
+                "policy": {
+                    "policy-statement": [
+                        statement(
+                            "rmap_match_tag_1_{}".format(addr_type),
+                            entry(10, {"tag": 4001}, "reject"),
+                            entry(20, {"tag": 4002}),
+                        )
                     ]
                 }
             }
         }
-        result = create_route_maps(tgen, input_dict_3)
+        result = create_policy(tgen, input_dict_3)
         assert result is True, "Testcase {} : Failed \n Error: {}".format(
             tc_name, result
         )
@@ -1162,7 +1150,7 @@ def test_static_route_with_tag_p0_tc_13_ebgp(request):
         dut = "r3"
         step(
             "Verify static route S2 advertised in BGP table when tag2"
-            "permit in route-map else it is denied"
+            "permit in policy else it is denied"
         )
         protocol = "bgp"
         input_dict_0 = {
@@ -1190,8 +1178,8 @@ def test_static_route_with_tag_p0_tc_13_ebgp(request):
     step("For N1 configure tag 1 and for N2 configure tag 2")
     step("S1= ip route 10.1.1.1/24 28.1.1.2 tag 1")
     step("S1= ip route 10.1.1.1/24 29.1.1.2 tag 2")
-    step("configure the route-map to allow tag1 and deny tag 2")
-    step("Modify the route-map to allow tag2 and deny tag1")
+    step("configure the policy to allow tag1 and deny tag 2")
+    step("Modify the policy to allow tag2 and deny tag1")
 
     for addr_type in ADDR_TYPES:
         # Enable static routes
@@ -1274,32 +1262,23 @@ def test_static_route_with_tag_p0_tc_13_ebgp(request):
         protocol = "static"
         result = verify_rib(tgen, addr_type, dut, input_dict_4, protocol=protocol)
 
-        step("configure the route-map to allow tag2 & tag3 and deny tag1")
-        # Create route map
+        step("configure the policy to allow tag2 & tag3 and deny tag1")
+        # Create policy
         input_dict_3 = {
             "r2": {
-                "route_maps": {
-                    "rmap_match_tag_1_{}".format(addr_type): [
-                        {
-                            "action": "deny",
-                            "seq_id": 10,
-                            "match": {addr_type: {"tag": "4001"}},
-                        },
-                        {
-                            "action": "permit",
-                            "seq_id": 20,
-                            "match": {addr_type: {"tag": "4002"}},
-                        },
-                        {
-                            "action": "permit",
-                            "seq_id": 30,
-                            "match": {addr_type: {"tag": "4003"}},
-                        },
+                "policy": {
+                    "policy-statement": [
+                        statement(
+                            "rmap_match_tag_1_{}".format(addr_type),
+                            entry(10, {"tag": 4001}, "reject"),
+                            entry(20, {"tag": 4002}),
+                            entry(30, {"tag": 4003}),
+                        )
                     ]
                 }
             }
         }
-        result = create_route_maps(tgen, input_dict_3)
+        result = create_policy(tgen, input_dict_3)
         assert result is True, "Testcase {} : Failed \n Error: {}".format(
             tc_name, result
         )

@@ -13,7 +13,6 @@
 #include "linklist.h"
 #include "command.h"
 #include "frrevent.h"
-#include "plist.h"
 #include "filter.h"
 
 #include "ospf6_proto.h"
@@ -242,8 +241,8 @@ int ospf6_abr_originate_summary_to_area(struct ospf6_route *route,
 
 		/*
 		 * A list that nothing defines denies every prefix: it may not
-		 * have arrived yet, and once it does its hook runs the ABR
-		 * again (ospf6_filter_update(), ospf6_plist_update()).
+		 * have arrived yet, and once it does the ABR runs again
+		 * (ospf6_filter_update(), ospf6_area_policy_step()).
 		 */
 		/* Check export-list */
 		if (route_area->export_list &&
@@ -255,8 +254,7 @@ int ospf6_abr_originate_summary_to_area(struct ospf6_route *route,
 		}
 
 		/* Check output prefix-list */
-		if (route_area->plist_out &&
-		    prefix_list_apply(route_area->plist_out, &route->prefix) != PREFIX_PERMIT) {
+		if (!ospf6_area_prefixes_permit(route_area->prefixes_out, &route->prefix)) {
 			if (IS_OSPF6_DEBUG_ABR)
 				zlog_debug("%s: prefix (%s:%u:%u)%pFX was denied by prefix-list out",
 					   __func__, OSPF6_DEBUG_VRF(area->ospf6), &route->prefix);
@@ -273,8 +271,7 @@ int ospf6_abr_originate_summary_to_area(struct ospf6_route *route,
 		}
 
 		/* Check input prefix-list */
-		if (area->plist_in &&
-		    prefix_list_apply(area->plist_in, &route->prefix) != PREFIX_PERMIT) {
+		if (!ospf6_area_prefixes_permit(area->prefixes_in, &route->prefix)) {
 			if (IS_OSPF6_DEBUG_ABR)
 				zlog_debug("%s: prefix (%s:%u:%u)%pFX was denied by prefix-list in",
 					   __func__, OSPF6_DEBUG_VRF(area->ospf6), &route->prefix);

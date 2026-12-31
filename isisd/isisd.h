@@ -256,7 +256,7 @@ struct isis_area {
 	enum spf_prefix_priority lfa_priority_limit[ISIS_LEVELS];
 	struct lfa_tiebreaker_tree_head lfa_tiebreakers[ISIS_LEVELS];
 	/* held, also while nothing defines it, NULL for none */
-	struct prefix_list *rlfa_plist[ISIS_LEVELS];
+	struct policy_config *rlfa_prefixes[ISIS_LEVELS];
 	size_t rlfa_protected_links[ISIS_LEVELS];
 	size_t tilfa_protected_links[ISIS_LEVELS];
 	/* MPLS LDP-IGP Sync */
@@ -354,13 +354,11 @@ struct isis_area *isis_area_lookup_by_sysid(const uint8_t *sysid);
 int isis_area_get(struct vty *vty, const char *area_tag);
 void isis_area_destroy(struct isis_area *area);
 void isis_sysid_update(struct isis *isis);
-void isis_filter_update(struct access_list *access);
 /* The prefixes of the access-lists of the name have the priority, NULL for none. */
 void isis_area_spf_priority_list_set(struct isis_area *area, enum spf_prefix_priority priority,
 				     const char *name);
 /* The prefix-list of the name says which PQ nodes remote LFA takes, NULL for all of them. */
 void isis_area_rlfa_list_set(struct isis_area *area, int level, const char *name);
-void isis_prefix_list_update(struct prefix_list *plist);
 void print_debug_line(struct vty *vty, const char *config, int onoff, bool indent);
 void print_debug_with_indentation(struct vty *vty, int flags, int onoff, bool indent);
 void print_debug(struct vty *vty, int flags, int onoff);

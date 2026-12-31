@@ -25,7 +25,7 @@ sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
 from lib import topotest
-from lib import policy_model
+from lib.policy_statements import ROOT, policy, prefix_list
 from lib.topogen import Topogen, get_topogen
 from lib.common_config import step
 from lib.mgmt_edit import edit_ok
@@ -85,16 +85,8 @@ def test_bgp_conditional_advertisements_static_route():
     edit_ok(
         r2,
         "merge",
-        policy_model.FILTERS,
-        policy_model.filters(
-            prefix_lists=[
-                policy_model.prefix_list(
-                    "ipv4",
-                    "advertise",
-                    policy_model.prefix(10, "permit", "10.10.10.2/32"),
-                )
-            ]
-        ),
+        ROOT,
+        policy(prefix_list("advertise", "10.10.10.2/32")),
     )
 
     def _bgp_check_advertised_after_update():

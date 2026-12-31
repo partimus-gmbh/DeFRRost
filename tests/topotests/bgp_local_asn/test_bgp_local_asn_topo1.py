@@ -55,11 +55,12 @@ from lib.common_config import (
     check_router_status,
     create_static_routes,
     verify_fib_routes,
-    create_route_maps,
     kill_router_daemons,
     start_router_daemons,
     shutdown_bringup_interface,
+    create_policy,
 )
+from lib.policy_statements import entry, statement
 
 from lib.topolog import logger
 from lib.bgp import (
@@ -967,27 +968,33 @@ def test_verify_bgp_local_as_GR_EBGP_p0(request):
     GR Steps : Helper BGP router R2, mark and unmark IPV4 routes
     as stale as the restarting router R3 come up within the restart time
     """
-    # Create route-map to prefer global next-hop
+    # Create policy to prefer global next-hop
     input_dict = {
         "r2": {
-            "route_maps": {
-                "rmap_global": [
-                    {"action": "permit", "set": {"ipv6": {"nexthop": "prefer-global"}}}
+            "policy": {
+                "policy-statement": [
+                    statement(
+                        "rmap_global",
+                        entry(10, {}, {"next-hop": {"ipv6-prefer-global": [None]}}),
+                    )
                 ]
             }
         },
         "r3": {
-            "route_maps": {
-                "rmap_global": [
-                    {"action": "permit", "set": {"ipv6": {"nexthop": "prefer-global"}}}
+            "policy": {
+                "policy-statement": [
+                    statement(
+                        "rmap_global",
+                        entry(10, {}, {"next-hop": {"ipv6-prefer-global": [None]}}),
+                    )
                 ]
             }
         },
     }
-    result = create_route_maps(tgen, input_dict)
+    result = create_policy(tgen, input_dict)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
-    # Configure neighbor for route map
+    # Configure neighbor for policy
     input_dict_neigh_rm = {
         "r2": {
             "bgp": {
@@ -997,14 +1004,7 @@ def test_verify_bgp_local_as_GR_EBGP_p0(request):
                             "neighbor": {
                                 "r3": {
                                     "dest_link": {
-                                        "r2": {
-                                            "route_maps": [
-                                                {
-                                                    "name": "rmap_global",
-                                                    "direction": "in",
-                                                }
-                                            ]
-                                        }
+                                        "r2": {"import-policy": ["rmap_global"]}
                                     }
                                 }
                             }
@@ -1021,14 +1021,7 @@ def test_verify_bgp_local_as_GR_EBGP_p0(request):
                             "neighbor": {
                                 "r2": {
                                     "dest_link": {
-                                        "r3": {
-                                            "route_maps": [
-                                                {
-                                                    "name": "rmap_global",
-                                                    "direction": "in",
-                                                }
-                                            ]
-                                        }
+                                        "r3": {"import-policy": ["rmap_global"]}
                                     }
                                 }
                             }
@@ -1569,29 +1562,35 @@ def test_verify_bgp_local_as_in_EBGP_aspath_p0(request):
             tc_name, result
         )
 
-    step("Configure a route-map on R3 to prepend AS 2 times.")
+    step("Configure a policy on R3 to prepend AS 2 times.")
     for addr_type in ADDR_TYPES:
         input_dict_4 = {
             "r3": {
-                "route_maps": {
-                    "ASP_{}".format(addr_type): [
-                        {
-                            "action": "permit",
-                            "set": {
-                                "path": {"as_num": "1000 1000", "as_action": "prepend"}
-                            },
-                        }
+                "policy": {
+                    "policy-statement": [
+                        statement(
+                            "ASP_{}".format(addr_type),
+                            entry(
+                                10,
+                                {},
+                                {
+                                    "as-path": {
+                                        "prepend": {"as-number": 1000, "repeat": 2}
+                                    }
+                                },
+                            ),
+                        )
                     ]
                 }
             }
         }
-        result = create_route_maps(tgen, input_dict_4)
+        result = create_policy(tgen, input_dict_4)
         assert result is True, "Testcase {} : Failed \n Error: {}".format(
             tc_name, result
         )
 
-        step("configure route map in out direction on R4")
-        # Configure neighbor for route map
+        step("configure policy in out direction on R4")
+        # Configure neighbor for policy
         input_dict_7 = {
             "r3": {
                 "bgp": {
@@ -1602,13 +1601,8 @@ def test_verify_bgp_local_as_in_EBGP_aspath_p0(request):
                                     "r4": {
                                         "dest_link": {
                                             "r3": {
-                                                "route_maps": [
-                                                    {
-                                                        "name": "ASP_{}".format(
-                                                            addr_type
-                                                        ),
-                                                        "direction": "out",
-                                                    }
+                                                "export-policy": [
+                                                    "ASP_{}".format(addr_type)
                                                 ]
                                             }
                                         }

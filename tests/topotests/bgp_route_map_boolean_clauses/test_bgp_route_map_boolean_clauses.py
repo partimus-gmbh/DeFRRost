@@ -4,12 +4,12 @@
 # Copyright (c) 2026 Robin Christ for partimus GmbH
 #
 """
-A route-map clause whose operand is a boolean that means nothing when
-false is refused at false: mgmtd refuses the commit, a new clause and a
-change from true alike, and bgpd keeps what it held. True installs the
-clause's rule, and the clause's removal removes it.
+A word of an entry that has no value of its own, or one word for a value:
+false in its place is refused, for a new entry and for one that has the word,
+and bgpd keeps what it held. The word installs its clause, and its removal
+removes it.
 
-r1 runs mgmtd, zebra and a model bgpd, which gets its route-maps from
+r1 runs mgmtd, zebra and a model bgpd, which gets its policies from
 mgmtd.
 """
 
@@ -17,9 +17,16 @@ import json
 import os
 
 import pytest
-from lib import policy_model
 from lib.mgmt_edit import config_loads_ok, native_edit_ok, native_edit_refused
-from lib.policy_model import running
+from lib.policy_statements import (
+    ROOT,
+    at_statement,
+    entry,
+    found,
+    policy,
+    running,
+    statement,
+)
 from lib.topogen import Topogen, get_topogen
 from munet.testing.util import retry
 
@@ -27,21 +34,26 @@ pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
 CWD = os.path.dirname(os.path.realpath(__file__))
 
-# name, clause kind, clause, boolean operand
+EMPTY = [None]
+# what libyang says to false where a leaf has no value, and where it is one of
+# several types
+NO_VALUE = "Invalid empty value size"
+NO_TYPE = "no matching subtype found"
+
+# name, the word by its path below the entry, what it holds, the refusal
 CLAUSES = [
-    ("PEER", "match", "peer", "peer-local"),
-    ("PREFER", "set", "ipv6-prefer-global", "preference"),
-    ("PEERADDR", "set", "ipv6-peer-address", "preference"),
-    ("COMM", "set", "set-community", "community-none"),
-    ("LCOMM", "set", "set-large-community", "large-community-none"),
-    ("ECOMM", "set", "set-extcommunity-none", "extcommunity-none"),
-    ("RTT", "set", "set-metric", "use-round-trip-time"),
-    ("ADDRTT", "set", "set-metric", "add-round-trip-time"),
-    ("SUBRTT", "set", "set-metric", "subtract-round-trip-time"),
-    ("IGP", "set", "set-metric", "use-igp"),
-    ("AIGP", "set", "set-metric", "use-aigp"),
+    ("PEER", "from/received-from/this-router", EMPTY, NO_VALUE),
+    ("PREFER", "action/next-hop/ipv6-prefer-global", EMPTY, NO_VALUE),
+    ("PEERADDR", "action/next-hop/peer-address", EMPTY, NO_VALUE),
+    ("COMM", "action/community/remove/all", EMPTY, NO_VALUE),
+    ("LCOMM", "action/large-community/remove/all", EMPTY, NO_VALUE),
+    ("ECOMM", "action/extended-community/remove/all", EMPTY, NO_VALUE),
+    ("RTT", "action/metric/set", "round-trip-time", NO_TYPE),
+    ("ADDRTT", "action/metric/add", "round-trip-time", NO_TYPE),
+    ("SUBRTT", "action/metric/subtract", "round-trip-time", NO_TYPE),
+    ("IGP", "action/metric/set", "igp", NO_TYPE),
+    ("AIGP", "action/metric/set", "aigp", NO_TYPE),
 ]
-REFUSAL = "false has no meaning, delete the clause or the leaf instead"
 
 
 @pytest.fixture(scope="module")
@@ -56,22 +68,22 @@ def tgen(request):
     tgen.stop_topology()
 
 
-def built(kind, clause, leaf, value):
-    "The clause with its operand leaf at value."
-    build = policy_model.match if kind == "match" else policy_model.action
-    return build(clause, **{leaf: value})
+def made(name, path, value):
+    "The policy name with one accepting entry whose word at path is value."
+    side, *nodes = path.split("/")
+    for node in reversed(nodes):
+        value = {node: value}
+    sides = {"from": {}, "action": "accept", side: value}
+    return policy(statement(name, entry(10, sides["from"], sides["action"])))
 
 
-def route_map(name, kind, clause, leaf, value):
-    "The route-map name with one permit entry of the clause, leaf at value."
-    key = "matches" if kind == "match" else "actions"
-    clauses = {key: [built(kind, clause, leaf, value)]}
-    entry = policy_model.entry(10, "permit", **clauses)
-    return policy_model.route_maps(policy_model.route_map(name, entry))
+def side_of(path):
+    "The key under which bgpd_entry() has the clause at path."
+    return "match" if path.startswith("from/") else "set"
 
 
 def bgpd_entry(router, name):
-    """bgpd's entry 10 of route-map name: its match, set and inactive
+    """bgpd's entry 10 of policy name: its match, set and inactive
     clauses. None when bgpd does not hold the map."""
     text = router.vtysh_cmd("show route-map %s json" % name, daemon="bgpd")
     try:
@@ -82,7 +94,7 @@ def bgpd_entry(router, name):
     maps = out.get("bgpd", out)
     if name not in maps:
         return None
-    rules = [r for r in maps[name]["rules"] if r["sequenceNumber"] == 10]
+    rules = [r for r in maps[name]["rules"] if r["name"] == "10"]
     assert len(rules) == 1, "bgpd shows %s" % maps
     rule = rules[0]
     return {
@@ -98,20 +110,14 @@ def wait_entry(router, name, expected):
     assert got == expected, "bgpd holds %s as %s, not %s" % (name, got, expected)
 
 
-def leaf_value(router, name, kind, clause, leaf):
-    "What entry 10 of route-map name holds for the operand, None for nothing."
-    data = running(router, policy_model.ROUTE_MAP)
-    entry = policy_model.entry_at(data, "route-map", name, 10)
-    if entry is None:
-        return None
-    values = (
-        policy_model.match_values if kind == "match" else policy_model.action_values
-    )
-    (key,) = policy_model.value_of(built(kind, clause, leaf, True))
-    for value in values(entry, clause):
-        if key in value:
-            return value[key]
-    return None
+def word_held(router, name, path):
+    "What entry 10 of policy name has at path in running, None for nothing."
+    held = found(running(router), "policy-statement", name, 10)
+    for node in path.split("/"):
+        if held is None:
+            return None
+        held = held.get(node)
+    return held
 
 
 NO_RULE = {"match": [], "set": [], "inactive": []}
@@ -123,58 +129,57 @@ def test_started(tgen):
     config_loads_ok(tgen.gears["r1"])
 
 
-@pytest.mark.parametrize("name,kind,clause,leaf", CLAUSES)
-def test_false_refused(tgen, name, kind, clause, leaf):
-    """The clause with its leaf false is refused, new and as a change
-    from true: bgpd keeps the rule of true and holds no map of false."""
+@pytest.mark.parametrize("name,path,value,refusal", CLAUSES)
+def test_false_refused(tgen, name, path, value, refusal):
+    """False in place of the word is refused, new and as a change: bgpd keeps
+    the clause of the word and holds no policy of false."""
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
+
     r1 = tgen.gears["r1"]
     changed, fresh = name + "-CHANGED", name + "-FRESH"
-    native_edit_ok(r1, "merge", "/", route_map(changed, kind, clause, leaf, True))
+    native_edit_ok(r1, "merge", "/", made(changed, path, value))
 
     @retry(retry_timeout=30, retry_sleep=0.5)
     def installed():
         got = bgpd_entry(r1, changed)
         assert (
-            got is not None and got[kind] and not got["inactive"]
+            got is not None and got[side_of(path)] and not got["inactive"]
         ), "bgpd holds %s as %s" % (changed, got)
 
     installed()
     held = bgpd_entry(r1, changed)
-    for rmap in (changed, fresh):
-        native_edit_refused(
-            r1,
-            "merge",
-            "/",
-            route_map(rmap, kind, clause, leaf, False),
-            REFUSAL,
-            [policy_model.ROUTE_MAPS],
-        )
-    assert leaf_value(r1, changed, kind, clause, leaf) is True
-    assert leaf_value(r1, fresh, kind, clause, leaf) is None
+
+    for name in (changed, fresh):
+        native_edit_refused(r1, "merge", "/", made(name, path, False), refusal, [ROOT])
+    assert word_held(r1, changed, path) == value
+    assert word_held(r1, fresh, path) is None
+
     assert bgpd_entry(r1, fresh) is None
     wait_entry(r1, changed, held)
 
 
-@pytest.mark.parametrize("name,kind,clause,leaf", CLAUSES)
-def test_true_then_removed(tgen, name, kind, clause, leaf):
-    """An entry created with the leaf true takes the rule, and the
-    clause's removal removes it."""
+@pytest.mark.parametrize("name,path,value,refusal", CLAUSES)
+def test_word_then_removed(tgen, name, path, value, refusal):
+    """An entry created with the word takes the clause, and the removal of
+    the word removes it."""
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
+
     r1 = tgen.gears["r1"]
     fresh = name + "-FRESH"
-    native_edit_ok(r1, "merge", "/", route_map(fresh, kind, clause, leaf, True))
+    native_edit_ok(r1, "merge", "/", made(fresh, path, value))
 
     @retry(retry_timeout=30, retry_sleep=0.5)
     def installed():
         got = bgpd_entry(r1, fresh)
-        assert got is not None and got[kind], "bgpd holds %s as %s" % (fresh, got)
+        assert got is not None and got[side_of(path)], "bgpd holds %s as %s" % (
+            fresh,
+            got,
+        )
 
     installed()
-    at = policy_model.at_match if kind == "match" else policy_model.at_action
-    native_edit_ok(r1, "delete", at(fresh, 10, clause))
+    native_edit_ok(r1, "delete", at_statement(fresh, 10) + "/" + path)
     wait_entry(r1, fresh, NO_RULE)
 
 

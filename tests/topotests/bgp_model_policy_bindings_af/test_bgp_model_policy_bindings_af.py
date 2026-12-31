@@ -31,7 +31,18 @@ and its map into one commit go through mgmtd's native frontend
 import json
 
 import pytest
-from lib import policy_model
+from lib.policy_statements import (
+    POLICY,
+    ROOT,
+    at_prefix_list,
+    at_statement,
+    entry,
+    policy,
+    prefix_list,
+    rebind,
+    statement,
+    written,
+)
 from lib.mgmt_edit import (
     config_loads_ok,
     edits_ok,
@@ -63,12 +74,9 @@ B = "203.0.114.0/24"
 # no path of the prefix is best
 ABSENT = "absent"
 
-RMAP = policy_model.ROUTE_MAPS
-FILTER = policy_model.FILTERS
-POLICY = policy_model.BGP_LISTS
 BGP = "/frr-vrf:vrf[name='default']/frr-bgp:bgp"
 UNICAST = BGP + "/address-family/ipv4-unicast"
-ROOTS = [RMAP, FILTER, POLICY, BGP]
+ROOTS = [ROOT, BGP]
 
 INSTANCE = {
     "autonomous-system": 65001,
@@ -131,26 +139,19 @@ def tgen(request):
 
 def metric_map(name, metric):
     "Route-map name: entry 10 permits all and sets the MED metric."
-    entry = policy_model.entry(
-        10, "permit", actions=[policy_model.action("set-metric", metric)]
-    )
-    return policy_model.route_maps(policy_model.route_map(name, entry))
+    return policy(statement(name, entry(10, {}, {"metric": {"set": metric}})))
 
 
 def prefix_map(name, plist_name):
     "Route-map name: entry 10 permits what the IPv4 prefix-list plist_name matches."
-    condition = policy_model.match("ipv4-prefix-list", plist_name)
-    entry = policy_model.entry(10, "permit", matches=[condition])
-    return policy_model.route_maps(policy_model.route_map(name, entry))
+    return policy(
+        statement(name, entry(10, {"prefix-list": plist_name}), default="reject")
+    )
 
 
 def prefix_lists(*pairs):
     "The IPv4 prefix-lists of pairs (name, the prefix it permits)."
-    lists = [
-        policy_model.prefix_list("ipv4", name, policy_model.prefix(5, "permit", prefix))
-        for name, prefix in pairs
-    ]
-    return policy_model.filters(prefix_lists=lists)
+    return policy(*[prefix_list(name, prefix) for name, prefix in pairs])
 
 
 def bgp(data):
@@ -164,17 +165,22 @@ def unicast(data):
 
 
 def joined(*parts):
-    "One tree of the JSON parts, whose modules differ."
+    "One tree of the JSON parts: the policies of several, else one module each."
     tree = {}
     for part in parts:
         for module, data in part.items():
+            if module == POLICY:
+                held = tree.setdefault(module, {})
+                for kind, objects in data.items():
+                    held.setdefault(kind, []).extend(objects)
+                continue
             assert module not in tree, "%s twice" % module
             tree[module] = data
     return tree
 
 
 def map_xpath(name):
-    return policy_model.at_route_map(name)
+    return at_statement(name)
 
 
 # What the routers hold.
@@ -271,6 +277,11 @@ def merge(data):
     return lambda r1: native_edit_ok(r1, "merge", "/", typed_on(r1, data))
 
 
+def put(made):
+    "The policy object made in place of the one of its name."
+    return lambda r1: edits_ok(r1, [written(made)])
+
+
 def remove(*xpaths):
     def commit(r1):
         for xpath in xpaths:
@@ -307,7 +318,7 @@ def test_network_route_map(tgen):
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r2 = tgen.gears["r2"]
-    binding = UNICAST + "/network[prefix='%s']/route-map" % N1
+    binding = UNICAST + "/network[prefix='%s']/policy" % N1
     steps(
         tgen,
         [
@@ -315,7 +326,7 @@ def test_network_route_map(tgen):
                 merge(
                     joined(
                         metric_map("M", 50),
-                        unicast({"network": [{"prefix": N1, "route-map": "M"}]}),
+                        unicast({"network": [{"prefix": N1, "policy": ["M"]}]}),
                     )
                 ),
                 [med_is(r2, N1, 50), med_is(r2, N2, 0)],
@@ -338,12 +349,12 @@ def test_vpn_network_route_map(tgen):
         "administrator": 65000,
         "assigned-number": 7,
         "prefix": VN,
-        "route-map": "M",
+        "policy": ["M"],
     }
     binding = (
         BGP
         + "/address-family/ipv4-vpn/network/rd-as2"
-        + "[administrator='65000'][assigned-number='7'][prefix='%s']/route-map" % VN
+        + "[administrator='65000'][assigned-number='7'][prefix='%s']/policy" % VN
     )
     steps(
         tgen,
@@ -370,9 +381,9 @@ def test_vpn_network_route_map(tgen):
     )
 
 
-def vpn_neighbor(leaf, name):
-    "r1's neighbor r2 with the binding leaf (naming name) in IPv4 VPN."
-    family = {"ipv4-vpn": {leaf: name}}
+def vpn_neighbor(leaf, value):
+    "r1's neighbor r2 with the binding leaf in IPv4 VPN."
+    family = {"ipv4-vpn": {leaf: value}}
     return bgp({"neighbor": [{"address": R2, "address-family": family}]})
 
 
@@ -383,8 +394,8 @@ def vpn_binding(leaf):
 @pytest.mark.parametrize(
     "leaf,router,rd,prefix",
     [
-        ("import-route-map", "r1", RD2, RV),
-        ("export-route-map", "r2", RD, VN),
+        ("import-policy", "r1", RD2, RV),
+        ("export-policy", "r2", RD, VN),
     ],
     ids=["import", "export"],
 )
@@ -400,7 +411,7 @@ def test_vpn_neighbor_route_map(tgen, leaf, router, rd, prefix):
         tgen,
         [
             (
-                merge(joined(metric_map("M", 50), vpn_neighbor(leaf, "M"))),
+                merge(joined(metric_map("M", 50), vpn_neighbor(leaf, ["M"]))),
                 [vpn_med_is(at, rd, prefix, 50), med_is(r2, N1, 0)],
             ),
             (merge(metric_map("M", 70)), [vpn_med_is(at, rd, prefix, 70)]),
@@ -426,9 +437,9 @@ def test_vpn_neighbor_prefix_list(tgen):
                 merge(joined(prefix_lists(("P", RV)), vpn_neighbor(leaf, "P"))),
                 [vpn_med_is(r1, RD2, RV, 0)],
             ),
-            (merge(prefix_lists(("P", A))), [vpn_med_is(r1, RD2, RV, ABSENT)]),
+            (put(prefix_list("P", A)), [vpn_med_is(r1, RD2, RV, ABSENT)]),
             (remove(vpn_binding(leaf)), [vpn_med_is(r1, RD2, RV, 0)]),
-            (remove(policy_model.at_prefix_list("ipv4", "P")), []),
+            (remove(at_prefix_list("P")), []),
         ],
     )
 
@@ -469,7 +480,7 @@ def test_redistribute_route_map(tgen):
                         unicast(
                             {
                                 "redistribute": [
-                                    {"protocol": "connected", "route-map": "M"}
+                                    {"protocol": "connected", "policy": ["M"]}
                                 ]
                             }
                         ),
@@ -478,7 +489,7 @@ def test_redistribute_route_map(tgen):
                 [med_is(r2, LO, 50)],
             ),
             (merge(metric_map("M", 70)), [med_is(r2, LO, 70)]),
-            (remove(entry + "/route-map"), [med_is(r2, LO, 0)]),
+            (remove(entry + "/policy"), [med_is(r2, LO, 0)]),
             (remove(entry, map_xpath("M")), [med_is(r2, LO, ABSENT)]),
         ],
     )
@@ -501,24 +512,22 @@ def test_numbered_redistribute_route_map(tgen, lst, key, value, line):
         pytest.skip(tgen.errors)
     r1 = tgen.gears["r1"]
     entry = UNICAST + "/%s[%s='%s']" % (lst, key, value)
-    maps = metric_map("M", 50)
-    policy_model.listed(maps, "route-map").extend(
-        policy_model.listed(metric_map("N", 60), "route-map")
-    )
+    maps = joined(metric_map("M", 50), metric_map("N", 60))
+    other = {"frr-bgp:%s" % lst: [{key: value, "policy": ["N"]}]}
     steps(
         tgen,
         [
             (merge(unicast({lst: [{key: value}]})), [state_has(r1, line)]),
             (
-                merge(joined(maps, unicast({lst: [{key: value, "route-map": "M"}]}))),
+                merge(joined(maps, unicast({lst: [{key: value, "policy": ["M"]}]}))),
                 [state_has(r1, line + " route-map M")],
             ),
             (
-                merge(unicast({lst: [{key: value, "route-map": "N"}]})),
+                lambda r1: edits_ok(r1, rebind(entry, "/policy", other)),
                 [state_has(r1, line + " route-map N")],
             ),
             (
-                remove(entry + "/route-map"),
+                remove(entry + "/policy"),
                 [state_has(r1, line), state_has(r1, "route-map", False)],
             ),
             (
@@ -549,14 +558,14 @@ def test_aggregate_route_map(tgen):
                     joined(
                         metric_map("M", 50),
                         unicast(
-                            {"aggregate": [{"prefix": AGGREGATE, "route-map": "M"}]}
+                            {"aggregate": [{"prefix": AGGREGATE, "policy": ["M"]}]}
                         ),
                     )
                 ),
                 [med_is(r2, AGGREGATE, 50)],
             ),
             (merge(metric_map("M", 70)), [med_is(r2, AGGREGATE, 70)]),
-            (remove(entry + "/route-map"), [med_is(r2, AGGREGATE, 0)]),
+            (remove(entry + "/policy"), [med_is(r2, AGGREGATE, 0)]),
             (remove(entry, map_xpath("M")), [med_is(r2, AGGREGATE, ABSENT)]),
         ],
     )
@@ -572,7 +581,7 @@ def test_aggregate_suppress_route_map(tgen):
     r2 = tgen.gears["r2"]
     entry = UNICAST + "/aggregate[prefix='%s']" % AGGREGATE
     lists = prefix_lists(("P1", N1), ("P2", N2))
-    plists = [policy_model.at_prefix_list("ipv4", n) for n in ("P1", "P2")]
+    plists = [at_prefix_list(n) for n in ("P1", "P2")]
     steps(
         tgen,
         [
@@ -588,7 +597,7 @@ def test_aggregate_suppress_route_map(tgen):
                         unicast(
                             {
                                 "aggregate": [
-                                    {"prefix": AGGREGATE, "suppress-route-map": "S"}
+                                    {"prefix": AGGREGATE, "suppress-policy": ["S"]}
                                 ]
                             }
                         ),
@@ -601,7 +610,7 @@ def test_aggregate_suppress_route_map(tgen):
                 [med_is(r2, N1, 0), med_is(r2, N2, ABSENT)],
             ),
             (
-                remove(entry + "/suppress-route-map"),
+                remove(entry + "/suppress-policy"),
                 [med_is(r2, N1, 0), med_is(r2, N2, 0), med_is(r2, AGGREGATE, 0)],
             ),
             (
@@ -640,12 +649,12 @@ def test_rib_route_map(tgen):
         tgen,
         [
             (
-                merge(joined(metric_map("M", 50), unicast({"rib-route-map": "M"}))),
+                merge(joined(metric_map("M", 50), unicast({"rib-policy": ["M"]}))),
                 [rib_metric_is(r1, A, 50), rib_metric_is(r1, B, 50), med_is(r1, A, 0)],
             ),
             (merge(metric_map("M", 70)), [rib_metric_is(r1, A, 70)]),
             (
-                remove(UNICAST + "/rib-route-map"),
+                remove(UNICAST + "/rib-policy"),
                 [rib_metric_is(r1, A, 0), rib_metric_is(r1, B, 0)],
             ),
             (remove(map_xpath("M")), [rib_metric_is(r1, A, 0), med_is(r2, N1, 0)]),
@@ -689,7 +698,7 @@ IMPORTER = {"import-from-instance": [{"instance": "default"}]}
 
 @pytest.mark.parametrize(
     "side,leaf",
-    [("red", "import-route-map"), ("base", "export-route-map")],
+    [("red", "import-policy"), ("base", "export-policy")],
     ids=["import", "export"],
 )
 def test_leaking_route_map(tgen, side, leaf):
@@ -701,7 +710,7 @@ def test_leaking_route_map(tgen, side, leaf):
         pytest.skip(tgen.errors)
     r1 = tgen.gears["r1"]
     base, red = dict(SOURCE), dict(IMPORTER)
-    (red if side == "red" else base)[leaf] = "M"
+    (red if side == "red" else base)[leaf] = ["M"]
     binding = (RED_LEAK if side == "red" else BASE_LEAK) + "/" + leaf
     steps(
         tgen,
@@ -733,7 +742,7 @@ def test_missing_route_map_refused(tgen):
         r1,
         "merge",
         "/",
-        unicast({"network": [{"prefix": N1, "route-map": "NONE"}]}),
+        unicast({"network": [{"prefix": N1, "policy": ["NONE"]}]}),
         "NONE",
         ROOTS,
         lambda: _all_hold([med_is(r2, N1, 0)]),

@@ -16,8 +16,8 @@
 #include "if.h"
 #include "lib_vty.h"
 #include "northbound.h"
+#include "policy_module.h"
 #include "printfrr.h"
-#include "routemap.h"
 #include "routing_nb.h"
 #include "vrf.h"
 #include "vty.h"
@@ -29,9 +29,8 @@
 static struct event_loop *master;
 
 static const struct frr_yang_module_info *const modules[] = {
-	&frr_interface_cli_info, &frr_vrf_cli_info,	&frr_filter_cli_info,
-	&frr_route_map_cli_info, &frr_routing_cli_info, &frr_router_cli_info,
-	&frr_services_cli_info,
+	&frr_interface_cli_info, &frr_vrf_cli_info,    &frr_filter_cli_info,   &frr_policy_info,
+	&frr_routing_cli_info,	 &frr_router_cli_info, &frr_services_cli_info,
 };
 
 static int failed;
@@ -92,10 +91,10 @@ static void schema_refused(const char *name, const char *json, const char *want)
 	check(name, ok);
 }
 
-#define RM "\"frr-route-map:lib\": {\"route-map\": [{\"name\": \"RM\"}]}"
+#define RM "\"frr-policy:policy\": {\"policy-statement\": [{\"name\": \"RM\"}]}"
 
 /* clang-format off */
-static const char every_node[] = "{" RM ", \"frr-router:router\": {\"forwarding\": {\"ipv4\": true, \"ipv6\": false},\"rib\": {\"work-queue-hold-time\": 20, \"zapi-packets\": 100, \"dataplane-queue-limit\": 300, \"route-map-delay\": 7, \"allow-external-route-update\": true, \"resolve-via-backup\": false, \"pbr-nexthop-resolve\": true, \"kernel-table-import\": [  {\"afi-safi\": \"ipv4-unicast\", \"table-id\": 10, \"distance\": 20, \"route-map\": \"RM\"},  {\"afi-safi\": \"ipv6-multicast\", \"table-id\": 10}]},\"nexthop-group\": {\"kernel-install\": false, \"protocol-only\": true, \"keep-time\": 30, \"resilience\": {\"buckets\": 64, \"idle-timer\": 120, \"unbalanced-timer\": 300}},\"kernel\": {\"netlink-batch\": {\"size\": 4096, \"send-threshold\": 2048}, \"protodown-reason-bit\": 3},\"table-manager\": {\"range\": {\"start\": 5000, \"end\": 6000}},\"mpls\": {\"global-label-block\": {\"start\": 16000, \"end\": 23999}, \"dynamic-label-block\": {\"start\": 50000, \"end\": 60000}, \"static-lsp\": [{\"in-label\": 100, \"next-hop\": [  {\"address\": \"10.0.0.2\", \"out-label\": \"implicit-null\"},  {\"address\": \"2001:db8::2\", \"out-label\": 200}]}], \"fec-binding\": [{\"prefix\": \"10.1.0.0/24\", \"label\": \"explicit-null\"},  {\"prefix\": \"10.2.0.0/24\", \"label\": 400}], \"pseudowire\": [{\"interface\": \"pw0\", \"neighbor\": \"10.0.0.9\",  \"local-label\": 300, \"remote-label\": 301, \"control-word\": false}]},\"fpm\": {\"server\": {\"address\": \"127.0.0.1\", \"port\": 2621}, \"use-next-hop-groups\": false, \"use-route-replace\": false}}}";
+static const char every_node[] = "{" RM ", \"frr-router:router\": {\"forwarding\": {\"ipv4\": true, \"ipv6\": false},\"rib\": {\"work-queue-hold-time\": 20, \"zapi-packets\": 100, \"dataplane-queue-limit\": 300, \"route-map-delay\": 7, \"allow-external-route-update\": true, \"resolve-via-backup\": false, \"pbr-nexthop-resolve\": true, \"kernel-table-import\": [  {\"afi-safi\": \"ipv4-unicast\", \"table-id\": 10, \"distance\": 20, \"policy\": [\"RM\"]},  {\"afi-safi\": \"ipv6-multicast\", \"table-id\": 10}]},\"nexthop-group\": {\"kernel-install\": false, \"protocol-only\": true, \"keep-time\": 30, \"resilience\": {\"buckets\": 64, \"idle-timer\": 120, \"unbalanced-timer\": 300}},\"kernel\": {\"netlink-batch\": {\"size\": 4096, \"send-threshold\": 2048}, \"protodown-reason-bit\": 3},\"table-manager\": {\"range\": {\"start\": 5000, \"end\": 6000}},\"mpls\": {\"global-label-block\": {\"start\": 16000, \"end\": 23999}, \"dynamic-label-block\": {\"start\": 50000, \"end\": 60000}, \"static-lsp\": [{\"in-label\": 100, \"next-hop\": [  {\"address\": \"10.0.0.2\", \"out-label\": \"implicit-null\"},  {\"address\": \"2001:db8::2\", \"out-label\": 200}]}], \"fec-binding\": [{\"prefix\": \"10.1.0.0/24\", \"label\": \"explicit-null\"},  {\"prefix\": \"10.2.0.0/24\", \"label\": 400}], \"pseudowire\": [{\"interface\": \"pw0\", \"neighbor\": \"10.0.0.9\",  \"local-label\": 300, \"remote-label\": 301, \"control-word\": false}]},\"fpm\": {\"server\": {\"address\": \"127.0.0.1\", \"port\": 2621}, \"use-next-hop-groups\": false, \"use-route-replace\": false}}}";
 
 /* A tree of frr-router with only part, a member of /frr-router:router. */
 #define ROUTER(part) "{" RM ", \"frr-router:router\": {" part "}}"
@@ -104,7 +103,7 @@ static const char every_node[] = "{" RM ", \"frr-router:router\": {\"forwarding\
 	"{" RM ", \"frr-vrf:vrf\": [{\"name\": \"" name "\", \"frr-router:router\": {" part "}}]}"
 
 /* A vrf entry's router that sets every node, in the default entry and another. */
-static const char vrf_every_node[] = "{" RM ", \"frr-vrf:vrf\": [{\"name\": \"default\", \"frr-router:router\": {\"router-id\": \"1.1.1.1\", \"ipv6-router-id\": \"2001:db8::1\", \"next-hop-tracking\": {\"ipv4-resolve-via-default\": true, \"ipv6-resolve-via-default\": false, \"ipv4-filter\": {\"all-protocols\": \"RM\", \"protocol\": [{\"name\": \"bgp\", \"route-map\": \"RM\"}]}, \"ipv6-filter\": {\"protocol\": [{\"name\": \"ospf6\", \"route-map\": \"RM\"}]}}, \"install-filter\": {\"ipv4\": {\"all-protocols\": \"RM\", \"protocol\": [{\"name\": \"static\", \"route-map\": \"RM\"}]}, \"ipv6\": {\"protocol\": [{\"name\": \"isis\", \"route-map\": \"RM\"}]}}, \"mpls-fec-nexthop-resolution\": true}}, {\"name\": \"a-tenant-with-a-long-name\", \"linux-vrf\": \"red\", \"frr-router:router\": {\"router-id\": \"3.3.3.3\"}}]}";
+static const char vrf_every_node[] = "{" RM ", \"frr-vrf:vrf\": [{\"name\": \"default\", \"frr-router:router\": {\"router-id\": \"1.1.1.1\", \"ipv6-router-id\": \"2001:db8::1\", \"next-hop-tracking\": {\"ipv4-resolve-via-default\": true, \"ipv6-resolve-via-default\": false, \"ipv4-filter\": {\"all-protocols\": [\"RM\"], \"protocol\": [{\"name\": \"bgp\", \"policy\": [\"RM\"]}]}, \"ipv6-filter\": {\"protocol\": [{\"name\": \"ospf6\", \"policy\": [\"RM\"]}]}}, \"install-filter\": {\"ipv4\": {\"all-protocols\": [\"RM\"], \"protocol\": [{\"name\": \"static\", \"policy\": [\"RM\"]}]}, \"ipv6\": {\"protocol\": [{\"name\": \"isis\", \"policy\": [\"RM\"]}]}}, \"mpls-fec-nexthop-resolution\": true}}, {\"name\": \"a-tenant-with-a-long-name\", \"linux-vrf\": \"red\", \"frr-router:router\": {\"router-id\": \"3.3.3.3\"}}]}";
 
 static const struct {
 	const char *name;
@@ -147,8 +146,8 @@ static const struct {
 	{ "schema: resilience without its timers",
 	  ROUTER("\"nexthop-group\": {\"resilience\": {\"buckets\": 64}}"),
 	  "Mandatory node \"idle-timer\" instance does not exist." },
-	{ "schema: a table import that names no route-map",
-	  ROUTER("\"rib\": {\"kernel-table-import\": [{\"afi-safi\": \"ipv4-unicast\", \"table-id\": 10, \"route-map\": \"NOPE\"}]}"),
+	{ "schema: a table import that names no policy",
+	  ROUTER("\"rib\": {\"kernel-table-import\": [{\"afi-safi\": \"ipv4-unicast\", \"table-id\": 10, \"policy\": [\"NOPE\"]}]}"),
 	  "Invalid leafref value \"NOPE\"" },
 	{ "schema: a table range that ends below its start",
 	  ROUTER("\"table-manager\": {\"range\": {\"start\": 6000, \"end\": 5000}}"),
@@ -178,20 +177,20 @@ static const struct {
 	  VRF_ROUTER("red", "\"ipv6-router-id\": \"::\""),
 	  "An IPv6 router ID is not '::'." },
 	{ "schema: kernel routes in an install filter",
-	  VRF_ROUTER("red", "\"install-filter\": {\"ipv4\": {\"protocol\": [{\"name\": \"kernel\", \"route-map\": \"RM\"}]}}"),
+	  VRF_ROUTER("red", "\"install-filter\": {\"ipv4\": {\"protocol\": [{\"name\": \"kernel\", \"policy\": [\"RM\"]}]}}"),
 	  "Invalid enumeration value \"kernel\"." },
 	{ "schema: ospf6 in an IPv4 install filter",
-	  VRF_ROUTER("red", "\"install-filter\": {\"ipv4\": {\"protocol\": [{\"name\": \"ospf6\", \"route-map\": \"RM\"}]}}"),
+	  VRF_ROUTER("red", "\"install-filter\": {\"ipv4\": {\"protocol\": [{\"name\": \"ospf6\", \"policy\": [\"RM\"]}]}}"),
 	  "Invalid enumeration value \"ospf6\"." },
 	{ "schema: ospf in an IPv6 nexthop filter",
-	  VRF_ROUTER("red", "\"next-hop-tracking\": {\"ipv6-filter\": {\"protocol\": [{\"name\": \"ospf\", \"route-map\": \"RM\"}]}}"),
+	  VRF_ROUTER("red", "\"next-hop-tracking\": {\"ipv6-filter\": {\"protocol\": [{\"name\": \"ospf\", \"policy\": [\"RM\"]}]}}"),
 	  "Invalid enumeration value \"ospf\"." },
-	{ "schema: a filter of all protocols that names no route-map",
-	  VRF_ROUTER("red", "\"install-filter\": {\"ipv4\": {\"all-protocols\": \"NOPE\"}}"),
+	{ "schema: a filter of all protocols that names no policy",
+	  VRF_ROUTER("red", "\"install-filter\": {\"ipv4\": {\"all-protocols\": [\"NOPE\"]}}"),
 	  "Invalid leafref value \"NOPE\"" },
-	{ "schema: a protocol's filter without route-map",
+	{ "schema: a protocol's filter without a policy",
 	  VRF_ROUTER("red", "\"next-hop-tracking\": {\"ipv4-filter\": {\"protocol\": [{\"name\": \"bgp\"}]}}"),
-	  "Mandatory node \"route-map\" instance does not exist." },
+	  "Too few \"policy\" instances." },
 };
 
 /* clang-format on */

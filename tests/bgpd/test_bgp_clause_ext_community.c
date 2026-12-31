@@ -394,12 +394,8 @@ static bool route_target(void)
 		policy_builder_action(builder, types[word], asked);
 		policy_statement_exchange(statement, policy_builder_finish(builder));
 		policy_statements_answer(&statement, 1);
-		/*
-		 * set takes off whatever the route has. What a list or a pattern
-		 * takes off is not looked at, an open member writes nothing.
-		 */
-		due = word == SET || (word == REMOVE ? is_target || (form != 0 && form != 4)
-						     : form < 2 && is_target);
+		/* what is taken off gives none, and an open member writes nothing */
+		due = word != REMOVE && form < 2 && is_target;
 		ok &= policy_chain_answer(&statement, 1, POLICY_ASK_ROUTE_TARGET, 0) == due ||
 		      fault("%s, form %u, value %#x: %s", names[word], form, bit,
 			    due ? "no" : "yes");

@@ -12,7 +12,7 @@
 #include <lib/prefix.h>
 #include <lib/vty.h>
 #include <lib/vrf.h>
-#include <lib/plist.h>
+#include <lib/policy_config.h>
 #include <lib/lib_errors.h>
 
 #include "pimd.h"
@@ -26,9 +26,10 @@
 #include "pim_ifchannel.h"
 #include "pim_assert.h"
 #include "pim_macro.h"
+#include "pim_policy_ask.h"
 #include "if.h"
 
-static void pim_dm_range_reevaluate(struct pim_instance *pim)
+void pim_dm_range_reevaluate(struct pim_instance *pim)
 {
 #if PIM_IPV == 4
 	/* 1. Setup register state for (S,G) entries if G has changed from DM
@@ -569,37 +570,13 @@ void pim_dm_prune_iff_on_timer(struct event *t)
 }
 
 
-void pim_dm_prefix_list_update(struct pim_instance *pim, struct prefix_list *plist)
-{
-	struct pim_dm *dm = pim->dm_info;
-
-	if (!dm->plist_name || strcmp(dm->plist_name, prefix_list_name(plist))) {
-		/* not ours */
-		return;
-	}
-
-	pim_dm_range_reevaluate(pim);
-}
-
 bool pim_is_dm_prefix_filter(struct pim_instance *pim, pim_addr group_addr)
 {
-	struct pim_dm *dm;
-	struct prefix group;
-	struct prefix_list *plist;
+	const struct pim_dm *dm = pim->dm_info;
 
-	/* check if we have a dm prefix list confifgured  */
-	dm = pim->dm_info;
-	if (!dm)
-		return true;
-	plist = prefix_list_lookup(PIM_AFI, dm->plist_name);
-	if (!plist)
-		return true;
-
-	pim_addr_to_prefix(&group, group_addr);
-
-	return (prefix_list_apply_ext(plist, NULL, &group, true) == PREFIX_PERMIT);
+	/* the instance ends without its dense mode */
+	return !dm || !dm->plist || pim_policy_ask_dense(dm->plist, group_addr);
 }
-
 
 int pim_is_grp_ssm(struct pim_instance *pim, pim_addr group_addr);
 
@@ -673,22 +650,13 @@ bool pim_iface_grp_dm(struct pim_interface *pim_ifp, pim_addr group_addr)
 int pim_dm_range_set(struct pim_instance *pim, const char *plist_name)
 {
 	struct pim_dm *dm = pim->dm_info;
-	bool reeval = false;
+	bool changed = plist_name || dm->plist;
 
-	if (plist_name) {
-		if (dm->plist_name) {
-			if (strmatch(dm->plist_name, plist_name))
-				return PIM_DM_ERR_DUP;
-			XFREE(MTYPE_PIM_FILTER_NAME, dm->plist_name);
-		}
-		dm->plist_name = XSTRDUP(MTYPE_PIM_FILTER_NAME, plist_name);
-		reeval = true;
-	} else if (dm->plist_name) {
-		reeval = true;
-		XFREE(MTYPE_PIM_FILTER_NAME, dm->plist_name);
-	}
+	if (plist_name && dm->plist && strmatch(dm->plist->obj.name, plist_name))
+		return PIM_DM_ERR_DUP;
+	pim_policy_list_bind(&dm->plist, plist_name);
 
-	if (reeval)
+	if (changed)
 		pim_dm_range_reevaluate(pim);
 
 	return PIM_DM_ERR_NONE;
@@ -705,8 +673,7 @@ void pim_dm_init(struct pim_instance *pim)
 void pim_dm_terminate(struct pim_instance *pim)
 {
 	if (pim->dm_info) {
-		if (pim->dm_info->plist_name)
-			XFREE(MTYPE_PIM_FILTER_NAME, pim->dm_info->plist_name);
+		pim_policy_list_bind(&pim->dm_info->plist, NULL);
 		XFREE(MTYPE_PIM_DM_INFO, pim->dm_info);
 	}
 }

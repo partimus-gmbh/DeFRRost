@@ -240,16 +240,14 @@ int __wrap_nexthop_active_update(struct route_node *rn, struct route_entry *re,
 	return __real_nexthop_active_update(rn, re, old_re);
 }
 
-route_map_result_t __wrap_zebra_route_map_check(afi_t family, const struct route_entry *re,
-						const struct prefix *p,
-						const struct nexthop *nexthop,
-						struct zebra_vrf *zvrf, union g_addr *src)
+bool __wrap_zebra_policy_install_ask(const struct zebra_vrf *zvrf, afi_t family,
+				     const struct route_entry *re, const struct prefix *p,
+				     const struct nexthop *nexthop, union g_addr *src)
 {
 	/* the device of a gateway alone is not known while there is no way to it */
 	if (!nexthop->ifindex)
-		return RMAP_PERMITMATCH;
-	return CHECK_FLAG(denied, DEVICE_BIT(nexthop->ifindex - IFINDEX(0))) ? RMAP_DENYMATCH
-									     : RMAP_PERMITMATCH;
+		return true;
+	return !CHECK_FLAG(denied, DEVICE_BIT(nexthop->ifindex - IFINDEX(0)));
 }
 
 static struct object *object_find(uint32_t id)
@@ -2057,7 +2055,7 @@ static bool mark_stays_out_of_a_copy(void)
 
 	daemon_marks(DEVICE_BIT(A), 1, ZEBRA_FLAG_GATEWAY_SOURCE);
 	assert(rest());
-	assert(!zebra_add_import_table_entry(zvrf, SAFI_UNICAST, node(), entry(), NULL));
+	assert(!zebra_add_import_table_entry(zvrf, SAFI_UNICAST, node(), entry()));
 	assert(rest());
 	RNODE_FOREACH_RE (node(), re)
 		if (re->type == ZEBRA_ROUTE_TABLE)

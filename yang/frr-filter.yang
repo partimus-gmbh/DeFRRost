@@ -7,9 +7,6 @@ module frr-filter {
   import ietf-inet-types {
     prefix inet;
   }
-  import ietf-yang-types {
-    prefix yang;
-  }
   import frr-interface {
     prefix frr-interface;
   }
@@ -95,14 +92,6 @@ module frr-filter {
     description "IPv4 or IPv6 access list reference";
   }
 
-  typedef prefix-list-ref {
-    type leafref {
-      path "/frr-filter:lib/frr-filter:prefix-list/frr-filter:name";
-      require-instance false;
-    }
-    description "IPv4 or IPv6 prefix list reference";
-  }
-
   /*
    * Configuration data.
    */
@@ -121,10 +110,6 @@ module frr-filter {
             enum ipv6 {
               value 1;
               description "Internet Protocol address version 6";
-          }
-          enum mac {
-            value 2;
-            description "Media Access Control address";
           }
         }
         description "Access list content type";
@@ -317,119 +302,6 @@ module frr-filter {
                 }
 
               }
-            }
-          }
-          case mac {
-            when "../type = 'mac'";
-
-            leaf mac {
-              type yang:mac-address;
-              description "Configure MAC address to match";
-            }
-          }
-          case any {
-            leaf any {
-              type empty;
-              description "Match anything";
-            }
-          }
-        }
-      }
-    }
-
-    list prefix-list {
-      key "type name";
-      description "Prefix list instance";
-      leaf type {
-        type enumeration {
-          enum ipv4 {
-            value 0;
-            description "Internet Protocol address version 4";
-          }
-          enum ipv6 {
-            value 1;
-            description "Internet Protocol address version 6";
-          }
-        }
-        description "Prefix list type";
-      }
-
-      leaf name {
-        type access-list-name;
-        description "Prefix list name";
-      }
-
-      leaf remark {
-        type string;
-        description "Prefix list user description";
-      }
-
-      list entry {
-        key "sequence";
-        description "Prefix list entry";
-        leaf sequence {
-          type access-list-sequence;
-          description "Prefix list sequence value";
-        }
-
-        leaf action {
-          type access-list-action;
-          mandatory true;
-          description "Prefix list action on match";
-        }
-
-        choice value {
-          mandatory true;
-          description "Prefix list value to match";
-
-          case ipv4-prefix {
-            leaf ipv4-prefix {
-              type inet:ipv4-prefix;
-              mandatory true;
-              description "Configure IPv4 prefix to match";
-            }
-
-            leaf ipv4-prefix-length-greater-or-equal {
-              type uint8 {
-                range "0..32";
-              }
-              description
-                "Specifies if matching prefixes with length greater than
-                 or equal to value";
-            }
-
-            leaf ipv4-prefix-length-lesser-or-equal {
-              type uint8 {
-                range "0..32";
-              }
-              description
-                "Specifies if matching prefixes with length lesser than
-                 or equal to value";
-            }
-          }
-          case ipv6-prefix {
-            leaf ipv6-prefix {
-              type inet:ipv6-prefix;
-              mandatory true;
-              description "Configure IPv6 prefix to match";
-            }
-
-            leaf ipv6-prefix-length-greater-or-equal {
-              type uint8 {
-                range "0..128";
-              }
-              description
-                "Specifies if matching prefixes with length greater than
-                 or equal to value";
-            }
-
-            leaf ipv6-prefix-length-lesser-or-equal {
-              type uint8 {
-                range "0..128";
-              }
-              description
-                "Specifies if matching prefixes with length lesser than
-                 or equal to value";
             }
           }
           case any {

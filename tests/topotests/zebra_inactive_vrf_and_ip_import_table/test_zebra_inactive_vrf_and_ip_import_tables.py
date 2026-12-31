@@ -13,7 +13,6 @@ there was inactive VRF and a kernel table import
 """
 
 import os
-import re
 import sys
 import pytest
 
@@ -57,28 +56,17 @@ def test_zebra_inactive_vrf_and_ip_import_tables():
     tgen = get_topogen()
     r1 = tgen.gears["r1"]
 
-    thisDir = os.path.dirname(os.path.realpath(__file__))
+    logger.info("Wait till the policy is there")
 
-    static_rmapfile = f"{thisDir}/r1/foo_rmap.ref"
-    expected = open(static_rmapfile).read().rstrip()
-    expected = ("\n".join(expected.splitlines()) + "\n").rstrip()
-    logger.info("Wait till route map is processed")
+    def policy_is_not_asked():
+        out = r1.vtysh_cmd("show route-map foo-map-in json", isjson=True)
+        held = out.get("zebra", {}).get("foo-map-in", {})
+        asked = [(rule["name"], rule["invoked"]) for rule in held.get("rules", [])]
+        return held.get("invoked"), asked
 
-    def check_static_map_correct_runs():
-        actual = r1.vtysh_cmd("show route-map foo-map-in")
-        actual = re.sub(r"\([0-9].* milli", "(X milli", actual)
-        actual = ("\n".join(actual.splitlines()) + "\n").rstrip()
-        return topotest.get_textdiff(
-            actual,
-            expected,
-            title1="Actual Route-map output",
-            title2="Expected Route-map output",
-        )
-
-    ok, result = topotest.run_and_expect(
-        check_static_map_correct_runs, "", count=10, wait=1
-    )
-    assert ok, result
+    want = (0, [("10", 0)])
+    ok, result = topotest.run_and_expect(policy_is_not_asked, want, count=10, wait=1)
+    assert ok, "foo-map-in: %s, not %s" % (result, want)
 
     # Just in case check that zebra still runs
     r1.vtysh_cmd("show zebra client")

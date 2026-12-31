@@ -13,7 +13,6 @@
 
 #include "linklist.h"
 #include "memory.h"
-#include "routemap.h"
 #include "vrf.h"
 
 #include "bgpd/bgp_vpn_cfg.h"
@@ -126,8 +125,7 @@ static bool bgp_vpn_policy_on(const struct bgp *bgp, afi_t afi,
 
 /* The fields of want that differ from cur, written. */
 static void bgp_vpn_policy_write(struct bgp *bgp, afi_t afi, const struct bgp_vpn_policy_want *cur,
-				 const struct bgp_vpn_policy_want *want, bool note_missing,
-				 struct bgp_cfg_out *out)
+				 const struct bgp_vpn_policy_want *want, struct bgp_cfg_out *out)
 {
 	struct vpn_policy *policy = &bgp->vpn_policy[afi];
 	struct ecommunity *ecom;
@@ -233,9 +231,6 @@ static void bgp_vpn_policy_write(struct bgp *bgp, afi_t afi, const struct bgp_vp
 		if (bgp_vpn_str_same(cur->rmap_name[dir], want->rmap_name[dir]))
 			continue;
 		bgp_rmap_bind(&policy->rmap[dir], want->rmap_name[dir]);
-		if (policy->rmap[dir].name && !bgp_rmap_map(&policy->rmap[dir]) && note_missing)
-			bgp_cfg_out_add(out, "The route-map '%s' does not exist.\n",
-					policy->rmap[dir].name);
 	}
 }
 
@@ -257,8 +252,7 @@ static void bgp_vpn_snmp_note(struct bgp *bgp, afi_t afi, bool flags_changed, bo
 }
 
 unsigned int bgp_vpn_policy_apply(struct bgp *bgp, afi_t afi,
-				  const struct bgp_vpn_policy_want *want, bool note_missing,
-				  struct bgp_cfg_out *out)
+				  const struct bgp_vpn_policy_want *want, struct bgp_cfg_out *out)
 {
 	struct bgp_vpn_policy_want cur;
 	unsigned int dirs = 0, acts;
@@ -305,7 +299,7 @@ unsigned int bgp_vpn_policy_apply(struct bgp *bgp, afi_t afi,
 	 * alone is no transition of the import.
 	 *
 	 * The transitions to act on: an import off before and after (a
-	 * route-target or a route-map staged where nothing imports) is written
+	 * route-target or a policy staged where nothing imports) is written
 	 * and nothing else, it has nothing to withdraw, install or ask a peer
 	 * for (a peer that can neither replay nor refresh would be reset for
 	 * it). The export keeps its transitions: a named-only export (`import
@@ -318,7 +312,7 @@ unsigned int bgp_vpn_policy_apply(struct bgp *bgp, afi_t afi,
 	if (!acts) {
 		/* another spelling of the same RD is no transition */
 		if (dirs)
-			bgp_vpn_policy_write(bgp, afi, &cur, want, note_missing, out);
+			bgp_vpn_policy_write(bgp, afi, &cur, want, out);
 		else if (!bgp_vpn_str_same(cur.rd_pretty, want->rd_pretty))
 			bgp_vpn_rd_spelling_write(&bgp->vpn_policy[afi], want->rd_pretty);
 		bgp_vpn_snmp_note(bgp, afi, flags_changed, label_changed);
@@ -332,7 +326,7 @@ unsigned int bgp_vpn_policy_apply(struct bgp *bgp, afi_t afi,
 		if (CHECK_FLAG(acts, 1 << dir))
 			vpn_leak_prechange(dir, afi, bgp_get_default(), bgp);
 
-	bgp_vpn_policy_write(bgp, afi, &cur, want, note_missing, out);
+	bgp_vpn_policy_write(bgp, afi, &cur, want, out);
 	/* TOVPN changed: a manual label not reserved yet is asked for again */
 	if (CHECK_FLAG(acts, 1 << BGP_VPN_POLICY_DIR_TOVPN))
 		bgp_vpn_label_reserve(bgp, afi);

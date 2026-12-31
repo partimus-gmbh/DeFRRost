@@ -4,6 +4,7 @@ endif
 
 if VTYSH
 check_PROGRAMS += tests/vtysh/test_vtysh_deliver
+check_PROGRAMS += tests/vtysh/test_vtysh_input
 check_PROGRAMS += tests/vtysh/test_vtysh_load
 endif
 tests_vtysh_test_vtysh_deliver_CFLAGS = $(TESTS_CFLAGS)
@@ -15,6 +16,17 @@ tests_vtysh_test_vtysh_deliver_SOURCES = \
 	vtysh/vtysh_deliver.c \
 	# end
 EXTRA_DIST += tests/vtysh/test_vtysh_deliver.py
+
+tests_vtysh_test_vtysh_input_CFLAGS = $(TESTS_CFLAGS)
+tests_vtysh_test_vtysh_input_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_vtysh_test_vtysh_input_LDADD = $(ALL_TESTS_LDADD)
+tests_vtysh_test_vtysh_input_SOURCES = \
+	tests/vtysh/test_vtysh_input.c \
+	vtysh/vtysh_deliver.c \
+	vtysh/vtysh_input.c \
+	vtysh/vtysh_load.c \
+	# end
+EXTRA_DIST += tests/vtysh/test_vtysh_input.py
 
 tests_vtysh_test_vtysh_load_CFLAGS = $(TESTS_CFLAGS)
 tests_vtysh_test_vtysh_load_CPPFLAGS = $(TESTS_CPPFLAGS)

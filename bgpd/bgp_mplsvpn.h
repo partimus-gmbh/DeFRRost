@@ -265,6 +265,9 @@ static inline bool is_bgp_vrf_mplsvpn(struct bgp *bgp)
 	return false;
 }
 
+/* Whether the export policies of policy give a route a route target. */
+extern bool bgp_vpn_policy_sets_rt(const struct vpn_policy *policy, afi_t afi);
+
 static inline int vpn_leak_to_vpn_active(struct bgp *bgp_vrf, afi_t afi,
 					 const char **pmsg,
 					 bool ignore_export_rt_list)
@@ -286,19 +289,17 @@ static inline int vpn_leak_to_vpn_active(struct bgp *bgp_vrf, afi_t afi,
 	}
 
 	/* Before performing withdrawal, VPN activation is checked; however,
-	 * when the route-map modifies the export route-target (RT) list, it
+	 * when a policy modifies the export route-target (RT) list, it
 	 * becomes challenging to determine if VPN prefixes were previously
 	 * present, or not. The 'ignore_export_rt_list' parameter will be
 	 * used to force the withdraw operation by not checking the possible
-	 * route-map changes.
+	 * policy changes.
 	 * Of the 'ignore_export_rt_list' is set to false, check the following:
 	 * - Is there an RT list set?
-	 * - Is there a route-map that sets RT communities
+	 * - Is there a policy that sets RT communities
 	 */
 	if (!ignore_export_rt_list && !bgp_vrf->vpn_policy[afi].rtlist[BGP_VPN_POLICY_DIR_TOVPN] &&
-	    (!bgp_rmap_map(&bgp_vrf->vpn_policy[afi].rmap[BGP_VPN_POLICY_DIR_TOVPN]) ||
-	     !bgp_route_map_has_extcommunity_rt(
-		     bgp_rmap_map(&bgp_vrf->vpn_policy[afi].rmap[BGP_VPN_POLICY_DIR_TOVPN])))) {
+	    !bgp_vpn_policy_sets_rt(&bgp_vrf->vpn_policy[afi], afi)) {
 		if (pmsg)
 			*pmsg = "rtlist tovpn not defined";
 		return 0;
@@ -309,14 +310,6 @@ static inline int vpn_leak_to_vpn_active(struct bgp *bgp_vrf, afi_t afi,
 			BGP_VPN_POLICY_TOVPN_RD_SET)) {
 		if (pmsg)
 			*pmsg = "rd not defined";
-		return 0;
-	}
-
-	/* Is a route-map specified, but not defined? */
-	if (bgp_vrf->vpn_policy[afi].rmap[BGP_VPN_POLICY_DIR_TOVPN].name &&
-	    !bgp_rmap_map(&bgp_vrf->vpn_policy[afi].rmap[BGP_VPN_POLICY_DIR_TOVPN])) {
-		if (pmsg)
-			*pmsg = "route-map tovpn named but not defined";
 		return 0;
 	}
 
@@ -392,17 +385,7 @@ static inline int vpn_leak_from_vpn_wanted(struct bgp *bgp_vrf, afi_t afi, const
 
 static inline int vpn_leak_from_vpn_active(struct bgp *bgp_vrf, afi_t afi, const char **pmsg)
 {
-	if (!vpn_leak_from_vpn_wanted(bgp_vrf, afi, pmsg))
-		return 0;
-
-	/* Is a route-map specified, but not defined? */
-	if (bgp_vrf->vpn_policy[afi].rmap[BGP_VPN_POLICY_DIR_FROMVPN].name &&
-	    !bgp_rmap_map(&bgp_vrf->vpn_policy[afi].rmap[BGP_VPN_POLICY_DIR_FROMVPN])) {
-		if (pmsg)
-			*pmsg = "route-map fromvpn named but not defined";
-		return 0;
-	}
-	return 1;
+	return vpn_leak_from_vpn_wanted(bgp_vrf, afi, pmsg);
 }
 
 static inline void vpn_leak_prechange(enum vpn_policy_direction direction,
@@ -632,7 +615,7 @@ static inline bool is_srv6_vpn_enabled(struct bgp *bgp)
 	return false;
 }
 
-/* The map of the VPN import or export of bgp changed: its routes are leaked again. */
+/* The policy of the VPN import or export of bgp changed: its routes are leaked again. */
 extern void vpn_leak_policy_changed(struct bgp *bgp, afi_t afi, enum vpn_policy_direction dir);
 
 /*
@@ -642,9 +625,9 @@ extern void vpn_leak_policy_changed(struct bgp *bgp, afi_t afi, enum vpn_policy_
 extern struct peer *vpn_leak_policy_peer(const struct bgp_path_info *path_vpn);
 
 /*
- * What a route-map of a VPN policy can read beside the route and the objects
- * its clauses name: inputs that change without the route or the map. Who
- * changes one asks the policies whose map reads it again.
+ * What the import-policy and the export-policy of vpn-leaking can read beside the
+ * route and the objects their entries name: inputs that change without the route
+ * or the policy. Who changes one asks the places whose policy reads it again.
  */
 enum bgp_vpn_map_input {
 	/* the group of the policy's peer, by name */
@@ -658,13 +641,14 @@ enum bgp_vpn_map_input {
 };
 
 /*
- * Whether map reads input. It can say yes where the clause does not come to
- * it, never no where a clause reads it: a map that calls another reads
- * everything. No map (NULL) reads nothing. A new clause that reads an input
- * gets its line here and in tests/bgpd/test_bgp_routemap_clauses.c.
+ * Whether the policies of that direction read input. It can say yes where the
+ * entry that does is not come to, never no where one reads it: a policy that
+ * calls another reads everything. No policy reads nothing. A new clause that
+ * reads an input gets its line there.
  */
-extern bool bgp_vpn_map_reads(const struct route_map *map, enum bgp_vpn_map_input input);
-/* Whether bgp imports from the VPN table of afi by a map that reads input. */
+extern bool bgp_vpn_policy_reads(const struct vpn_policy *policy, enum vpn_policy_direction dir,
+				 enum bgp_vpn_map_input input);
+/* Whether bgp imports from the VPN table of afi by a policy that reads input. */
 extern bool vpn_leak_import_reads(struct bgp *bgp, afi_t afi, enum bgp_vpn_map_input input);
 /* Whether any instance does, of any family. */
 extern bool vpn_leak_any_import_reads(enum bgp_vpn_map_input input);
@@ -672,14 +656,14 @@ extern bool vpn_leak_any_import_reads(enum bgp_vpn_map_input input);
 extern bool vpn_leak_path_received(const struct bgp *bgp_vpn, const struct bgp_path_info *path_vpn);
 /*
  * input changed, for whom is not said: every export and every import of
- * every instance whose map reads it is decided again, the exports first, at
+ * every instance whose policy reads it is decided again, the exports first, at
  * the release of a leak hold of its own (nested in the caller's). Nothing is
  * withdrawn first and no peer is asked to send again. The caller has written
  * the input.
  */
 extern void vpn_leak_map_input_changed(enum bgp_vpn_map_input input);
 /*
- * allow-own-as of peer has another value or route-map in this family, written
+ * allow-own-as of peer has another value or policy in this family, written
  * already: the release of the leak hold asks the VRFs again for its stored
  * routes, those it sent by VPN, those an instance exports and those by EVPN.
  */

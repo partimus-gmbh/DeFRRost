@@ -15,8 +15,7 @@
 #include "memory.h"
 #include "vty.h"
 #include "vrf.h"
-#include "plist.h"
-#include "plist_int.h"
+#include "policy_config.h"
 #include "nexthop.h"
 #include "table.h"
 #include "lib_errors.h"
@@ -39,11 +38,12 @@
 #include "pim_bsm.h"
 #include "pim_util.h"
 #include "pim_ssm.h"
+#include "pim_policy_ask.h"
 #include "termtable.h"
 
 static void pim_rp_info_free(struct rp_info *rp_info)
 {
-	prefix_list_release(rp_info->plist);
+	pim_policy_list_bind(&rp_info->plist, NULL);
 
 	XFREE(MTYPE_PIM_RP, rp_info);
 }
@@ -134,22 +134,48 @@ void pim_rp_free(struct pim_instance *pim)
 		list_delete(&pim->rp_list);
 }
 
+/* The name of a list, or that of the learned ranges with an address in it. */
+#define RP_LIST_NAME_LEN 64
+
+/* It serves the groups of a list, not its one group. */
+static bool pim_rp_has_list(const struct rp_info *rp_info)
+{
+	return rp_info->plist || rp_info->learned;
+}
+
+/* How such a mapping is shown. */
+static const char *pim_rp_list_name(const struct rp_info *rp_info, char *buf, size_t len)
+{
+	if (rp_info->plist)
+		return rp_info->plist->obj.name;
+	snprintfrr(buf, len, "__AUTORP_%pPA__", &rp_info->rp.rpf_addr);
+	return buf;
+}
+
+/* Whether the list of the mapping has the group, and the length of the prefix that says so. */
+static bool pim_rp_list_takes(const struct rp_info *rp_info, const struct prefix *group,
+			      uint8_t *length)
+{
+	return rp_info->learned ? pim_policy_ask_ranges(rp_info->learned, group, length)
+				: pim_policy_ask_rp(rp_info->plist, group, length);
+}
+
 /*
  * A mapping belongs to its source: the configuration, Auto-RP or the bootstrap
- * router. It is found by that, its RP and its prefix-list, or without one its
- * group, so that no source ends or changes what another one says.
+ * router. It is found by that, its RP and its prefix-list, or that it has the
+ * learned ranges, or without both its group, so that no source ends or changes
+ * what another one says.
  */
-static struct rp_info *pim_rp_find_mapping(struct pim_instance *pim, pim_addr rp,
-					   const struct prefix *group,
-					   const struct prefix_list *plist, enum rp_source rp_src)
+static struct rp_info *pim_rp_find_mapping(struct pim_instance *pim, const struct rp_info *like)
 {
 	struct listnode *node;
 	struct rp_info *rp_info;
 
 	for (ALL_LIST_ELEMENTS_RO(pim->rp_list, node, rp_info)) {
-		if (rp_info->rp_src == rp_src && rp_info->plist == plist &&
-		    !pim_addr_cmp(rp, rp_info->rp.rpf_addr) &&
-		    (plist || !prefix_cmp(&rp_info->group, group)))
+		if (rp_info->rp_src == like->rp_src && rp_info->plist == like->plist &&
+		    !rp_info->learned == !like->learned &&
+		    !pim_addr_cmp(like->rp.rpf_addr, rp_info->rp.rpf_addr) &&
+		    (pim_rp_has_list(like) || !prefix_cmp(&rp_info->group, &like->group)))
 			return rp_info;
 	}
 
@@ -159,7 +185,7 @@ static struct rp_info *pim_rp_find_mapping(struct pim_instance *pim, pim_addr rp
 /*
  * Return true if plist is used by any rp_info
  */
-static int pim_rp_prefix_list_used(struct pim_instance *pim, const struct prefix_list *plist)
+static int pim_rp_prefix_list_used(struct pim_instance *pim, const struct policy_config *plist)
 {
 	struct listnode *node;
 	struct rp_info *rp_info;
@@ -216,7 +242,7 @@ static bool pim_rp_replaces(const struct rp_info *new, const struct rp_info *old
 {
 	if (old->rp_src != new->rp_src || pim_addr_cmp(old->rp.rpf_addr, new->rp.rpf_addr))
 		return false;
-	if (new->plist || old->plist)
+	if (pim_rp_has_list(new) || pim_rp_has_list(old))
 		return true;
 	return prefix_cmp(&old->group, &new->group) != 0 && new->rp_src == RP_SRC_AUTORP;
 }
@@ -238,9 +264,8 @@ static struct rp_info *pim_rp_match_group(struct pim_instance *pim, const struct
 	struct listnode *node;
 	struct rp_info *best = NULL;
 	struct rp_info *rp_info;
-	const struct prefix *bp;
-	const struct prefix_list_entry *entry;
 	struct route_node *rn;
+	uint8_t length, best_length = 0;
 
 	/*
 	 * return early if we don't have an rp table (could happen during shutdown)
@@ -270,26 +295,13 @@ static struct rp_info *pim_rp_match_group(struct pim_instance *pim, const struct
 	}
 #endif /* PIM_IPV == 6 */
 
-	bp = NULL;
 	for (ALL_LIST_ELEMENTS_RO(pim->rp_list, node, rp_info)) {
-		if (rp_info->plist) {
-			if (new && !pim_rp_refuses(rp_info, new))
-				continue;
-			if (prefix_list_apply_ext(rp_info->plist, &entry, group, true) ==
-				    PREFIX_DENY ||
-			    !entry)
-				continue;
-
-			if (!best) {
-				best = rp_info;
-				bp = &entry->prefix;
-				continue;
-			}
-
-			if (bp && bp->prefixlen < entry->prefix.prefixlen) {
-				best = rp_info;
-				bp = &entry->prefix;
-			}
+		if (!pim_rp_has_list(rp_info) || (new && !pim_rp_refuses(rp_info, new)) ||
+		    !pim_rp_list_takes(rp_info, group, &length))
+			continue;
+		if (!best || length > best_length) {
+			best = rp_info;
+			best_length = length;
 		}
 	}
 
@@ -304,10 +316,13 @@ static struct rp_info *pim_rp_match_group(struct pim_instance *pim, const struct
 
 	rp_info = rn->info;
 	if (PIM_DEBUG_PIM_TRACE_DETAIL) {
+		char name[RP_LIST_NAME_LEN];
+
 		if (best)
 			zlog_debug("Lookedup((%s:%u:%u)%pFX): prefix_list match %s, rn %p found: (%s:%u:%u)%pFX",
-				   PIM_DEBUG_VRF(pim->vrf), group, prefix_list_name(best->plist),
-				   rn, PIM_DEBUG_VRF(pim->vrf), &rp_info->group);
+				   PIM_DEBUG_VRF(pim->vrf), group,
+				   pim_rp_list_name(best, name, sizeof(name)), rn,
+				   PIM_DEBUG_VRF(pim->vrf), &rp_info->group);
 		else
 			zlog_debug("Lookedup((%s:%u:%u)%pFX): rn %p found:(%s:%u:%u)%pFX",
 				   PIM_DEBUG_VRF(pim->vrf), group, rn, PIM_DEBUG_VRF(pim->vrf),
@@ -338,7 +353,7 @@ static struct rp_info *pim_rp_match_group(struct pim_instance *pim, const struct
 	 * If they are equal, use the prefix-list( but let's hope
 	 * the end-operator doesn't do this )
 	 */
-	if (rp_info->group.prefixlen > bp->prefixlen)
+	if (rp_info->group.prefixlen > best_length)
 		best = rp_info;
 
 	return best;
@@ -372,6 +387,37 @@ struct rp_info *pim_rp_get_root(struct pim_instance *pim)
 	return rpi;
 }
 
+/* Each (*,G) that is there gets the RP that its group has now, or none. */
+static void pim_rp_move_upstreams(struct pim_instance *pim)
+{
+	bool moved = false;
+	struct pim_upstream *up;
+	pim_addr rp;
+
+	/* the instance ends */
+	if (!pim->rp_table)
+		return;
+
+	frr_each (rb_pim_upstream, &pim->upstream_head, up) {
+		if (!pim_addr_is_any(up->sg.src))
+			continue;
+		pim_rp_set_upstream_addr(pim, &rp, up->sg.src, up->sg.grp);
+		if (!pim_addr_cmp(up->upstream_addr, rp))
+			continue;
+		if (pim_addr_is_any(rp)) {
+			pim_nht_delete_tracked_upstream(pim, up->upstream_addr, up);
+			pim_upstream_rpf_clear(pim, up);
+			up->upstream_addr = PIMADDR_ANY;
+		} else {
+			pim_upstream_update(pim, up);
+			moved = true;
+		}
+	}
+
+	if (moved)
+		pim_zebra_update_all_interfaces(pim);
+}
+
 /*
  * When the user makes "ip pim rp" configuration changes or if they change the
  * prefix-list(s) used by these statements we must tickle the upstream state
@@ -392,24 +438,7 @@ void pim_rp_refresh_group_to_rp_mapping(struct pim_instance *pim)
 	pim_upstream_dense_reevaluate(pim);
 	pim_upstream_reeval_use_rpt(pim);
 	pim_upstream_register_reevaluate(pim);
-}
-
-void pim_rp_prefix_list_update(struct pim_instance *pim,
-			       struct prefix_list *plist)
-{
-	struct listnode *node;
-	struct rp_info *rp_info;
-	int refresh_needed = 0;
-
-	for (ALL_LIST_ELEMENTS_RO(pim->rp_list, node, rp_info)) {
-		if (rp_info->plist == plist) {
-			refresh_needed = 1;
-			break;
-		}
-	}
-
-	if (refresh_needed)
-		pim_rp_refresh_group_to_rp_mapping(pim);
+	pim_rp_move_upstreams(pim);
 }
 
 static int pim_rp_check_interface_addrs(struct rp_info *rp_info,
@@ -506,6 +535,8 @@ void pim_upstream_update(struct pim_instance *pim, struct pim_upstream *up)
 
 }
 
+static int pim_rp_del_mapping(struct pim_instance *pim, struct rp_info *rp_info);
+
 /* Nothing refuses the mapping new any more: those that it replaces go. */
 static void pim_rp_del_replaced(struct pim_instance *pim, const struct rp_info *new)
 {
@@ -514,12 +545,14 @@ static void pim_rp_del_replaced(struct pim_instance *pim, const struct rp_info *
 
 	for (ALL_LIST_ELEMENTS(pim->rp_list, node, nnode, old))
 		if (pim_rp_replaces(new, old))
-			pim_rp_del(pim, old->rp.rpf_addr, old->group, old->plist, old->rp_src);
+			pim_rp_del_mapping(pim, old);
 }
 
-int pim_rp_new(struct pim_instance *pim, pim_addr rp_addr, struct prefix group,
-	       struct prefix_list *plist, enum rp_source rp_src_flag)
+/* new is a copy of what the caller has: it holds nothing. */
+static int pim_rp_new_mapping(struct pim_instance *pim, const struct rp_info *new)
 {
+	const pim_addr rp_addr = new->rp.rpf_addr;
+	const enum rp_source rp_src_flag = new->rp_src;
 	int result = 0;
 	struct rp_info *rp_info;
 	struct rp_info *rp_all;
@@ -534,15 +567,22 @@ int pim_rp_new(struct pim_instance *pim, pim_addr rp_addr, struct prefix group,
 
 	rp_info = XCALLOC(MTYPE_PIM_RP, sizeof(*rp_info));
 
-	rp_info->rp.rpf_addr = rp_addr;
-	prefix_copy(&rp_info->group, &group);
-	rp_info->rp_src = rp_src_flag;
+	*rp_info = *new;
 
-	if (plist) {
+	if (rp_info->learned) {
+		tmp_rp_info = pim_rp_find_mapping(pim, rp_info);
+		if (tmp_rp_info) {
+			tmp_rp_info->learned = rp_info->learned;
+			XFREE(MTYPE_PIM_RP, rp_info);
+			pim_rp_refresh_group_to_rp_mapping(pim);
+			return PIM_SUCCESS;
+		}
+		pim_rp_del_replaced(pim, rp_info);
+	} else if (rp_info->plist) {
 		/*
 		 * Return if the prefix-list is already configured for this RP
 		 */
-		if (pim_rp_find_mapping(pim, rp_addr, &group, plist, rp_src_flag)) {
+		if (pim_rp_find_mapping(pim, rp_info)) {
 			XFREE(MTYPE_PIM_RP, rp_info);
 			return PIM_SUCCESS;
 		}
@@ -550,13 +590,12 @@ int pim_rp_new(struct pim_instance *pim, pim_addr rp_addr, struct prefix group,
 		/*
 		 * Barf if the prefix-list is already configured for an RP
 		 */
-		if (pim_rp_prefix_list_used(pim, plist)) {
+		if (pim_rp_prefix_list_used(pim, rp_info->plist)) {
 			XFREE(MTYPE_PIM_RP, rp_info);
 			return PIM_RP_PFXLIST_IN_USE;
 		}
 
-		policy_object_hold(&plist->obj);
-		rp_info->plist = plist;
+		policy_object_hold(&rp_info->plist->obj);
 		pim_rp_del_replaced(pim, rp_info);
 	} else {
 		rp_all = pim_rp_get_root(pim);
@@ -584,7 +623,7 @@ int pim_rp_new(struct pim_instance *pim, pim_addr rp_addr, struct prefix group,
 
 			if (!prefix_same(&rp_info->group, &rp_all->group))
 				covering = pim_rp_match_group(pim, &rp_info->group, rp_info);
-			if (covering && covering->plist) {
+			if (covering && pim_rp_has_list(covering)) {
 				XFREE(MTYPE_PIM_RP, rp_info);
 				return PIM_GROUP_PFXLIST_OVERLAP;
 			}
@@ -668,7 +707,7 @@ int pim_rp_new(struct pim_instance *pim, pim_addr rp_addr, struct prefix group,
 
 	listnode_add_sort(pim->rp_list, rp_info);
 
-	if (!rp_info->plist) {
+	if (!pim_rp_has_list(rp_info)) {
 		rn = route_node_get(pim->rp_table, &rp_info->group);
 		rn->info = rp_info;
 	}
@@ -715,28 +754,75 @@ int pim_rp_new(struct pim_instance *pim, pim_addr rp_addr, struct prefix group,
 	return PIM_SUCCESS;
 }
 
-int pim_rp_del(struct pim_instance *pim, pim_addr rp_addr, struct prefix group,
-	       struct prefix_list *plist, enum rp_source rp_src_flag)
+int pim_rp_new(struct pim_instance *pim, pim_addr rp_addr, struct prefix group,
+	       struct policy_config *plist, enum rp_source rp_src_flag)
 {
-	struct rp_info *rp_info;
+	const struct rp_info new = {
+		.group = group,
+		.rp.rpf_addr = rp_addr,
+		.rp_src = rp_src_flag,
+		.plist = plist,
+	};
+
+	return pim_rp_new_mapping(pim, &new);
+}
+
+int pim_rp_set_learned(struct pim_instance *pim, pim_addr rp_addr,
+		       struct policy_prefix_set *learned)
+{
+	struct rp_info new = {
+		.rp.rpf_addr = rp_addr,
+		.rp_src = RP_SRC_AUTORP,
+		.learned = learned,
+	};
+
+	pim_get_all_mcast_group(&new.group);
+	return pim_rp_new_mapping(pim, &new);
+}
+
+int pim_rp_del(struct pim_instance *pim, pim_addr rp_addr, struct prefix group,
+	       struct policy_config *plist, enum rp_source rp_src_flag)
+{
+	const struct rp_info like = {
+		.group = group,
+		.rp.rpf_addr = rp_addr,
+		.rp_src = rp_src_flag,
+		.plist = plist,
+	};
+	struct rp_info *rp_info = pim_rp_find_mapping(pim, &like);
+
+	return rp_info ? pim_rp_del_mapping(pim, rp_info) : PIM_RP_NOT_FOUND;
+}
+
+int pim_rp_del_learned(struct pim_instance *pim, pim_addr rp_addr,
+		       struct policy_prefix_set *learned)
+{
+	const struct rp_info like = {
+		.rp.rpf_addr = rp_addr,
+		.rp_src = RP_SRC_AUTORP,
+		.learned = learned,
+	};
+	struct rp_info *rp_info = pim_rp_find_mapping(pim, &like);
+
+	return rp_info ? pim_rp_del_mapping(pim, rp_info) : PIM_RP_NOT_FOUND;
+}
+
+static int pim_rp_del_mapping(struct pim_instance *pim, struct rp_info *rp_info)
+{
+	const pim_addr rp_addr = rp_info->rp.rpf_addr;
+	const enum rp_source rp_src_flag = rp_info->rp_src;
+	struct prefix group = rp_info->group;
+	const bool was_plist = pim_rp_has_list(rp_info);
 	struct rp_info *rp_all;
 	pim_addr nht_p;
 	struct route_node *rn;
-	bool was_plist = false;
 	struct rp_info *trp_info;
 	struct pim_upstream *up;
 	struct bsgrp_node *bsgrp = NULL;
 	struct bsm_rpinfo *bsrp = NULL;
-	bool upstream_updated = false;
 
-	rp_info = pim_rp_find_mapping(pim, rp_addr, &group, plist, rp_src_flag);
-	if (!rp_info)
-		return PIM_RP_NOT_FOUND;
-
-	if (rp_info->plist) {
-		prefix_list_bind(&rp_info->plist, PIM_AFI, NULL);
-		was_plist = true;
-	}
+	pim_policy_list_bind(&rp_info->plist, NULL);
+	rp_info->learned = NULL;
 
 	if (PIM_DEBUG_PIM_TRACE)
 		zlog_debug("%s: Delete RP %pPA for the group (%s:%u:%u)%pFX", __func__, &rp_addr,
@@ -830,40 +916,6 @@ int pim_rp_del(struct pim_instance *pim, pim_addr rp_addr, struct prefix group,
 	}
 
 	pim_rp_refresh_group_to_rp_mapping(pim);
-
-	frr_each (rb_pim_upstream, &pim->upstream_head, up) {
-		/* Find the upstream (*, G) whose upstream address is same as
-		 * the deleted RP
-		 */
-		pim_addr rpf_addr;
-
-		rpf_addr = rp_info->rp.rpf_addr;
-		if (!pim_addr_cmp(up->upstream_addr, rpf_addr) &&
-		    pim_addr_is_any(up->sg.src)) {
-			struct prefix grp;
-
-			pim_addr_to_prefix(&grp, up->sg.grp);
-			trp_info = pim_rp_find_match_group(pim, &grp);
-
-			/* RP not found for the group grp */
-			if (!trp_info || pim_rpf_addr_is_inaddr_any(&trp_info->rp)) {
-				pim_nht_delete_tracked_upstream(pim, rpf_addr, up);
-				pim_upstream_rpf_clear(pim, up);
-				pim_rp_set_upstream_addr(
-					pim, &up->upstream_addr, up->sg.src,
-					up->sg.grp);
-			}
-
-			/* RP found for the group grp */
-			else {
-				pim_upstream_update(pim, up);
-				upstream_updated = true;
-			}
-		}
-	}
-
-	if (upstream_updated)
-		pim_zebra_update_all_interfaces(pim);
 
 	XFREE(MTYPE_PIM_RP, rp_info);
 	return PIM_SUCCESS;
@@ -1200,7 +1252,7 @@ int pim_rp_config_write(struct pim_instance *pim, struct vty *vty)
 		rp_addr = rp_info->rp.rpf_addr;
 		if (rp_info->plist)
 			vty_out(vty, " rp %pPA prefix-list %s\n", &rp_addr,
-				prefix_list_name(rp_info->plist));
+				rp_info->plist->obj.name);
 		else
 			vty_out(vty, " rp %pPA %pFX\n", &rp_addr,
 				&rp_info->group);
@@ -1220,6 +1272,7 @@ void pim_rp_show_information(struct pim_instance *pim, struct prefix *range,
 	char *table = NULL;
 	char source[7];
 	char grp[INET6_ADDRSTRLEN];
+	char name[RP_LIST_NAME_LEN];
 
 	json_object *json_rp_rows = NULL;
 	json_object *json_row = NULL;
@@ -1297,9 +1350,10 @@ void pim_rp_show_information(struct pim_instance *pim, struct prefix *range,
 				json_object_boolean_false_add(json_row,
 							      "iAmRP");
 
-			if (rp_info->plist)
+			if (pim_rp_has_list(rp_info))
 				json_object_string_add(json_row, "prefixList",
-						       prefix_list_name(rp_info->plist));
+						       pim_rp_list_name(rp_info, name,
+									sizeof(name)));
 			else
 				json_object_string_addf(json_row, "group",
 							"%pFX",
@@ -1312,7 +1366,9 @@ void pim_rp_show_information(struct pim_instance *pim, struct prefix *range,
 		} else {
 			prefix2str(&rp_info->group, grp, sizeof(grp));
 			ttable_add_row(tt, "%pPA|%s|%s|%s|%s|%s", &rp_info->rp.rpf_addr,
-				       rp_info->plist ? prefix_list_name(rp_info->plist) : grp,
+				       pim_rp_has_list(rp_info)
+					       ? pim_rp_list_name(rp_info, name, sizeof(name))
+					       : grp,
 				       rp_info->rp.source_nexthop.interface ? rp_info->rp
 										      .source_nexthop
 										      .interface->name
@@ -1357,7 +1413,6 @@ void pim_resolve_rp_nh(struct pim_instance *pim, struct pim_neighbor *nbr)
 }
 
 #if PIM_IPV == 6
-DEFINE_MTYPE_STATIC(PIMD, PIM_EMBEDDED_RP_GROUP_LIST, "PIM embedded RP group list");
 DEFINE_MTYPE_STATIC(PIMD, PIM_EMBEDDED_RP_ENTRY, "PIM embedded RP configuration");
 
 void pim_embedded_rp_enable(struct pim_instance *pim, bool enable)
@@ -1384,13 +1439,7 @@ void pim_embedded_rp_enable(struct pim_instance *pim, bool enable)
 
 void pim_embedded_rp_set_group_list(struct pim_instance *pim, const char *group_list)
 {
-	if (pim->embedded_rp.group_list)
-		XFREE(MTYPE_PIM_EMBEDDED_RP_GROUP_LIST, pim->embedded_rp.group_list);
-
-	if (group_list == NULL)
-		return;
-
-	pim->embedded_rp.group_list = XSTRDUP(MTYPE_PIM_EMBEDDED_RP_GROUP_LIST, group_list);
+	pim_policy_list_bind(&pim->embedded_rp.group_list, group_list);
 }
 
 void pim_embedded_rp_set_maximum_rps(struct pim_instance *pim, uint32_t maximum)
@@ -1400,24 +1449,13 @@ void pim_embedded_rp_set_maximum_rps(struct pim_instance *pim, uint32_t maximum)
 
 bool pim_embedded_rp_filter_match(const struct pim_instance *pim, const pim_addr *group)
 {
-	struct prefix_list *list;
-	struct prefix group_prefix = {
-		.family = PIM_AF,
-		.prefixlen = PIM_MAX_BITLEN,
-		.u.prefix6 = *group,
-	};
-
-	list = prefix_list_lookup(PIM_AFI, pim->embedded_rp.group_list);
-	if (list == NULL)
+	if (!pim->embedded_rp.group_list ||
+	    !pim_policy_refuses_embedded_rp(pim->embedded_rp.group_list, *group))
 		return false;
 
-	if (prefix_list_apply_ext(list, NULL, &group_prefix, true) == PREFIX_DENY) {
-		if (PIM_DEBUG_PIM_TRACE)
-			zlog_debug("filtering embedded-rp group %pPA", group);
-		return true;
-	}
-
-	return false;
+	if (PIM_DEBUG_PIM_TRACE)
+		zlog_debug("filtering embedded-rp group %pPA", group);
+	return true;
 }
 
 bool pim_embedded_rp_is_embedded(const pim_addr *group)

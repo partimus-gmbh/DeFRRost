@@ -15,7 +15,6 @@
 #include "libfrr.h"
 #include "vrf.h"
 #include "filter.h"
-#include "plist.h"
 
 #include "pathd.h"
 #include "path_nb.h"
@@ -52,7 +51,7 @@ static void sighup(void)
 	zlog_info("SIGHUP received");
 
 	/* Reload config file. */
-	vty_read_config(NULL, pathd_di.config_file, config_default);
+	vty_reload_config(pathd_di.config_file, config_default, NULL, NULL);
 }
 
 /* SIGINT / SIGTERM handler. */
@@ -138,12 +137,11 @@ int main(int argc, char **argv, char **envp)
 	master = frr_init();
 
 	/*
-	 * mgmtd owns the lists and sends both kinds: no commands of their own
+	 * mgmtd owns the lists: no commands of their own
 	 * (FRR_POLICY_BACKEND). pathd applies none, a vty's access-class names
 	 * one.
 	 */
 	access_list_init_new(true);
-	prefix_list_init();
 
 	path_error_init();
 	path_zebra_init(master);

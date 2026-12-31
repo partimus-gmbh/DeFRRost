@@ -17,7 +17,6 @@ ospf6d_libospf6_a_SOURCES = \
 	ospf6d/ospf6_abr.c \
 	ospf6d/ospf6_area.c \
 	ospf6d/ospf6_asbr.c \
-	ospf6d/ospf6_routemap_nb.c \
 	ospf6d/ospf6_bfd.c \
 	ospf6d/ospf6_default.c \
 	ospf6d/ospf6_flood.c \
@@ -30,6 +29,7 @@ ospf6d_libospf6_a_SOURCES = \
 	ospf6d/ospf6_message.c \
 	ospf6d/ospf6_neighbor.c \
 	ospf6d/ospf6_network.c \
+	ospf6d/ospf6_policy_bind.c \
 	ospf6d/ospf6_policy_clauses.c \
 	ospf6d/ospf6_proto.c \
 	ospf6d/ospf6_route.c \
@@ -56,10 +56,10 @@ noinst_HEADERS += \
 	ospf6d/ospf6_message.h \
 	ospf6d/ospf6_neighbor.h \
 	ospf6d/ospf6_network.h \
+	ospf6d/ospf6_policy_bind.h \
 	ospf6d/ospf6_policy_clauses.h \
 	ospf6d/ospf6_proto.h \
 	ospf6d/ospf6_route.h \
-	ospf6d/ospf6_routemap_nb.h \
 	ospf6d/ospf6_spf.h \
 	ospf6d/ospf6_tlv.h \
 	ospf6d/ospf6_top.h \

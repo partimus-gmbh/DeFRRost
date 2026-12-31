@@ -26,7 +26,6 @@
 #include "ipaddr.h"
 #include "prefix.h"
 #include "printfrr.h"
-#include "routemap.h"
 #include "sockunion.h"
 #include "stream.h"
 #include "vrf.h"
@@ -52,6 +51,7 @@
 #include "bgpd/bgp_table.h"
 #include "bgpd/bgp_zebra.h"
 
+#include "tests/bgpd/test_bgp_policies.h"
 #include "tests/bgpd/test_bgp_evpn_withdraw_ahead.h"
 #include "tests/bgpd/test_bgp_model_evpn_zebra.h"
 #include "tests/bgpd/test_bgp_model_process.h"
@@ -866,17 +866,9 @@ static void back_host_cases(void)
 
 static void table_maps(void)
 {
-	struct route_map_index *index;
-
-	route_map_index_get(route_map_get("DENY"), RMAP_DENY, 10);
-	index = route_map_index_get(route_map_get("ELSEWHERE"), RMAP_PERMIT, 10);
-	given("a map with next hops",
-	      route_map_add_set(index, "ip next-hop", "192.0.2.9") == RMAP_COMPILE_SUCCESS &&
-		      route_map_add_set(index, "ipv6 next-hop global", "::ffff:192.0.2.9") ==
-			      RMAP_COMPILE_SUCCESS);
-	index = route_map_index_get(route_map_get("METRIC"), RMAP_PERMIT, 10);
-	given("a map with a metric",
-	      route_map_add_set(index, "metric", "7") == RMAP_COMPILE_SUCCESS);
+	policy_put("DENY", "reject");
+	policy_put("ELSEWHERE", "accept set-next-hop 192.0.2.9,::ffff:192.0.2.9");
+	policy_put("METRIC", "accept set-metric 7");
 }
 
 static void start(void)

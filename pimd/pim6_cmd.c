@@ -12,7 +12,7 @@
 #include "if.h"
 #include "prefix.h"
 #include "zclient.h"
-#include "plist.h"
+#include "policy_config.h"
 #include "hash.h"
 #include "nexthop.h"
 #include "vrf.h"
@@ -1835,9 +1835,9 @@ DEFPY_YANG(interface_ipv6_mld_rmap, interface_ipv6_mld_rmap_cmd,
            "Route-map name\n")
 {
 	if (no)
-		nb_cli_enqueue_change(vty, "./route-map", NB_OP_DESTROY, NULL);
+		nb_cli_enqueue_change(vty, "./policy", NB_OP_DESTROY, NULL);
 	else
-		nb_cli_enqueue_change(vty, "./route-map", NB_OP_MODIFY, rmap_name);
+		nb_cli_enqueue_change(vty, "./policy", NB_OP_MODIFY, rmap_name);
 
 	return nb_cli_apply_changes(vty, FRR_GMP_INTERFACE_XPATH, FRR_PIM_AF_XPATH_VAL);
 }
@@ -2654,7 +2654,7 @@ DEFPY(show_ipv6_pim_ssm_range,
 
 	pim = vrf->info;
 	ssm = pim->ssm_info;
-	range_str = ssm->plist_name ? ssm->plist_name : PIM6_SSM_STANDARD_RANGE;
+	range_str = ssm->plist ? ssm->plist->obj.name : PIM6_SSM_STANDARD_RANGE;
 	if (json) {
 		struct json_object *json_root;
 
@@ -3161,7 +3161,7 @@ DEFPY_YANG(pim6_join_filter_route_map, pim6_join_filter_route_map_cmd,
 {
 	char xpath[XPATH_MAXLEN];
 
-	snprintf(xpath, sizeof(xpath), "./pim-join-route-map");
+	snprintf(xpath, sizeof(xpath), "./pim-join-policy");
 	if (no)
 		nb_cli_enqueue_change(vty, xpath, NB_OP_DESTROY, NULL);
 	else

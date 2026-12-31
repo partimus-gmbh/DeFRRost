@@ -34,14 +34,14 @@ enum ospf6_default_source {
 	OSPF6_DEFAULT_NOBODY,
 };
 
-/* The next one to ask behind asked, which the route-map refused. */
+/* The next one to ask behind asked, which the policy refused. */
 extern enum ospf6_default_source ospf6_default_next(int originate, bool table,
 						    enum ospf6_default_source asked);
 
 /*
  * Announce the default route with the values of the first source that the
- * route-map accepts, or take it out when there is none. Nothing else takes it
- * out: whatever changes a source, the setting or the route-map calls this.
+ * policy accepts, or take it out when there is none. Nothing else takes it
+ * out: whatever changes a source, the setting or the policy calls this.
  */
 extern void ospf6_default_update(struct ospf6 *ospf6);
 

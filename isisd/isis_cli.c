@@ -1376,15 +1376,15 @@ DEFPY_YANG(isis_default_originate, isis_default_originate_cmd,
       "Always advertise default route\n"
       "Metric for default route\n"
       "IS-IS default metric\n"
-      "Route map reference\n"
-      "Pointer to route-map entries\n")
+      "The policy that the routes pass\n"
+      "Name of a policy of /policy\n")
 {
 	if (no)
 		nb_cli_enqueue_change(vty, ".", NB_OP_DESTROY, NULL);
 	else {
 		nb_cli_enqueue_change(vty, ".", NB_OP_CREATE, NULL);
 		nb_cli_enqueue_change(vty, "./always", NB_OP_MODIFY, always ? "true" : "false");
-		nb_cli_enqueue_change(vty, "./route-map", rmap ? NB_OP_MODIFY : NB_OP_DESTROY,
+		nb_cli_enqueue_change(vty, "./policy", rmap ? NB_OP_MODIFY : NB_OP_DESTROY,
 				      rmap ? rmap : NULL);
 		nb_cli_enqueue_change(vty, "./metric", NB_OP_MODIFY,
 				      metric_str ? metric_str : NULL);
@@ -1405,8 +1405,8 @@ static void vty_print_def_origin(struct vty *vty, const struct lyd_node *dnode, 
 	if (yang_dnode_get_bool(dnode, "always"))
 		vty_out(vty, " always");
 
-	if (yang_dnode_exists(dnode, "route-map"))
-		vty_out(vty, " route-map %s", yang_dnode_get_string(dnode, "route-map"));
+	if (yang_dnode_exists(dnode, "policy"))
+		vty_out(vty, " route-map %s", yang_dnode_get_string(dnode, "policy"));
 	if (show_defaults || !yang_dnode_is_default(dnode, "metric"))
 		vty_out(vty, " metric %s", yang_dnode_get_string(dnode, "metric"));
 
@@ -1445,14 +1445,14 @@ DEFPY_YANG(isis_redistribute, isis_redistribute_cmd,
       "Redistribute into level-2\n"
       "Metric for redistributed routes\n"
       "IS-IS default metric\n"
-      "Route map reference\n"
-      "Pointer to route-map entries\n")
+      "The policy that the routes pass\n"
+      "Name of a policy of /policy\n")
 {
 	if (no)
 		nb_cli_enqueue_change(vty, ".", NB_OP_DESTROY, NULL);
 	else {
 		nb_cli_enqueue_change(vty, ".", NB_OP_CREATE, NULL);
-		nb_cli_enqueue_change(vty, "./route-map", route_map ? NB_OP_MODIFY : NB_OP_DESTROY,
+		nb_cli_enqueue_change(vty, "./policy", route_map ? NB_OP_MODIFY : NB_OP_DESTROY,
 				      route_map ? route_map : NULL);
 		nb_cli_enqueue_change(vty, "./metric", NB_OP_MODIFY,
 				      metric_str ? metric_str : NULL);
@@ -1491,7 +1491,7 @@ static int isis_redistribute_table_compute(struct vty *vty, void *arg)
 
 	nb_cli_enqueue_change(vty, ".", NB_OP_CREATE, NULL);
 	nb_cli_enqueue_change(vty, xpath, NB_OP_CREATE, NULL);
-	snprintfrr(leaf, sizeof(leaf), "%s/route-map", xpath);
+	snprintfrr(leaf, sizeof(leaf), "%s/policy", xpath);
 	nb_cli_enqueue_change(vty, leaf, edit->route_map ? NB_OP_MODIFY : NB_OP_DESTROY,
 			      edit->route_map);
 	snprintfrr(leaf, sizeof(leaf), "%s/metric", xpath);
@@ -1513,8 +1513,8 @@ DEFPY_YANG(isis_redistribute_table, isis_redistribute_table_cmd,
 			     "Redistribute into level-2\n"
 			     "Metric for redistributed routes\n"
 			     "IS-IS default metric\n"
-			     "Route map reference\n"
-			     "Pointer to route-map entries\n")
+			     "The policy that the routes pass\n"
+			     "Name of a policy of /policy\n")
 {
 	struct isis_redist_table_edit edit = {
 		.remove = !!no,
@@ -1554,8 +1554,8 @@ static void vty_print_redistribute(struct vty *vty, const struct lyd_node *dnode
 	if (show_defaults || !yang_dnode_is_default(dnode, "metric"))
 		vty_out(vty, " metric %s", yang_dnode_get_string(dnode, "%s", "metric"));
 
-	if (yang_dnode_exists(dnode, "route-map"))
-		routemap = yang_dnode_get_string(dnode, "route-map");
+	if (yang_dnode_exists(dnode, "policy"))
+		routemap = yang_dnode_get_string(dnode, "policy");
 	if (routemap)
 		vty_out(vty, " route-map %s", routemap);
 	vty_out(vty, "\n");

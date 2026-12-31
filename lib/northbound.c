@@ -21,6 +21,7 @@
 #include "policy_hold.h"
 #include "northbound_cli.h"
 #include "frrstr.h"
+#include "yang_constraints.h"
 #include "yang_enum.h"
 
 DEFINE_MTYPE_STATIC(LIB, NB_NODE, "Northbound Node");
@@ -461,8 +462,7 @@ struct nb_config *nb_config_dup(const struct nb_config *config)
 	return dup;
 }
 
-void nb_config_replace(struct nb_config *config_dst,
-		       struct nb_config *config_src, bool preserve_source)
+void nb_config_take(struct nb_config *config_dst, struct nb_config *config_src)
 {
 	/* Update version. */
 	if (config_src->version != 0)
@@ -471,13 +471,24 @@ void nb_config_replace(struct nb_config *config_dst,
 	/* Update dnode. */
 	if (config_dst->dnode)
 		yang_dnode_free(config_dst->dnode);
+	config_dst->dnode = config_src->dnode;
+	config_src->dnode = NULL;
+}
+
+void nb_config_replace(struct nb_config *config_dst, struct nb_config *config_src,
+		       bool preserve_source)
+{
+	struct nb_config *source = config_src;
+
 	if (preserve_source) {
-		config_dst->dnode = yang_dnode_dup(lyd_first_sibling(config_src->dnode));
-	} else {
-		config_dst->dnode = config_src->dnode;
-		config_src->dnode = NULL;
-		nb_config_free(config_src);
+		/* never three trees at a time */
+		if (config_dst->dnode)
+			yang_dnode_free(config_dst->dnode);
+		config_dst->dnode = NULL;
+		source = nb_config_dup(config_src);
 	}
+	nb_config_take(config_dst, source);
+	nb_config_free(source);
 }
 
 /* Generate the nb_config_cbs tree. */
@@ -1949,12 +1960,11 @@ bool nb_is_operation_allowed(struct nb_node *nb_node, enum nb_operation oper)
 
 /*
  * The policy roots: mgmtd sends a backend the whole subtree of a root it
- * subscribes to, and a process that loads a root loads every module that
- * augments it (nb_init()).
+ * subscribes to, and no module augments one.
  */
 static const char *const nb_policy_roots[] = {
 	"/frr-filter:lib",
-	"/frr-route-map:lib",
+	"/frr-policy:policy",
 };
 
 /* Whether xpath is a policy root or below one. */
@@ -2353,11 +2363,48 @@ int nb_candidate_validate_yang(struct nb_config *candidate, bool no_state,
 		return NB_ERR_VALIDATION;
 	}
 
-	/* every commit of a daemon and of mgmtd passes here */
+	/* every commit of a daemon and of mgmtd passes here or below */
 	if (yang_dnode_quoted_key(candidate->dnode, errmsg, errmsg_len))
 		return NB_ERR_VALIDATION;
 
 	return NB_OK;
+}
+
+int nb_candidate_validate_yang_asked(struct nb_config *candidate, char *errmsg, size_t errmsg_len)
+{
+	uint32_t options = LYD_VALIDATE_NO_STATE | LYD_VALIDATE_MULTI_ERROR;
+
+	if (lyd_validate_all(&candidate->dnode, ly_native_ctx, options | LYD_VALIDATE_NOT_FINAL,
+			     NULL) ||
+	    !yang_constraints_hold(candidate->dnode, false, options)) {
+		/* all errors of the candidate, as mgmtd would tell them */
+		ly_err_clean(ly_native_ctx, NULL);
+		return nb_candidate_validate_yang(candidate, true, errmsg, errmsg_len);
+	}
+#ifdef DEV_BUILD
+	/* the two answers never differ, and a build for tests asks for it */
+	if (!yang_constraints_hold(candidate->dnode, true, options)) {
+		int len = snprintfrr(errmsg, errmsg_len,
+				     "mgmtd took a configuration that this daemon refuses: ");
+
+		if (len > 0 && (size_t)len < errmsg_len)
+			yang_print_errors(ly_native_ctx, errmsg + len, errmsg_len - len);
+		flog_err(EC_LIB_DEVELOPMENT, "%s", errmsg);
+		return NB_ERR_VALIDATION;
+	}
+#endif
+	if (yang_dnode_quoted_key(candidate->dnode, errmsg, errmsg_len))
+		return NB_ERR_VALIDATION;
+	return NB_OK;
+}
+
+static int nb_candidate_validate_yang_of(const struct nb_context *context,
+					 struct nb_config *candidate, char *errmsg,
+					 size_t errmsg_len)
+{
+	return context->constraints_asked
+		       ? nb_candidate_validate_yang_asked(candidate, errmsg, errmsg_len)
+		       : nb_candidate_validate_yang(candidate, true, errmsg, errmsg_len);
 }
 
 /*
@@ -2534,8 +2581,7 @@ int nb_candidate_commit_prepare(struct nb_context context, struct nb_config *can
 	struct nb_config_cbs changes;
 
 	if (!skip_validate &&
-	    nb_candidate_validate_yang(candidate, true, errmsg, errmsg_len) !=
-		    NB_OK) {
+	    nb_candidate_validate_yang_of(&context, candidate, errmsg, errmsg_len) != NB_OK) {
 		flog_warn(EC_LIB_NB_CANDIDATE_INVALID,
 			  "%s: failed to validate candidate configuration",
 			  __func__);
@@ -2617,11 +2663,12 @@ static void nb_transaction_apply_ahead(const struct nb_transaction *transaction)
 						      transaction->config->dnode);
 }
 
-void nb_candidate_commit_apply(struct nb_transaction *transaction, char *errmsg, size_t errmsg_len)
+static void nb_transaction_commit(struct nb_transaction *transaction, bool take, char *errmsg,
+				  size_t errmsg_len)
 {
 	struct nb_transaction_applied_args args = {};
 
-	/* the hooks of route-maps and lists wait for the whole transaction */
+	/* the hooks of lists and the step of the policies wait for the whole transaction */
 	policy_hold_begin();
 	hook_call(nb_transaction_apply_begin);
 	nb_transaction_apply_ahead(transaction);
@@ -2638,15 +2685,30 @@ void nb_candidate_commit_apply(struct nb_transaction *transaction, char *errmsg,
 	args.changes = &transaction->changes;
 	hook_call(nb_transaction_applied, &args);
 	hook_call(nb_transaction_apply_end);
-	policy_hold_end(&transaction->changes, running_config->dnode);
+	policy_hold_end(&transaction->changes);
 
 	if (transaction->replaces_running) {
 		/* Replace running by candidate. */
 		transaction->config->version++;
-		nb_config_replace(running_config, transaction->config, true);
+		if (take)
+			nb_config_take(running_config, transaction->config);
+		else
+			nb_config_replace(running_config, transaction->config, true);
 	}
 
 	nb_transaction_free(transaction);
+}
+
+void nb_candidate_commit_apply(struct nb_transaction *transaction, char *errmsg, size_t errmsg_len)
+{
+	nb_transaction_commit(transaction, false, errmsg, errmsg_len);
+}
+
+void nb_candidate_commit_apply_take(struct nb_transaction *transaction, char *errmsg,
+				    size_t errmsg_len)
+{
+	assert(transaction->replaces_running);
+	nb_transaction_commit(transaction, true, errmsg, errmsg_len);
 }
 
 int nb_candidate_commit(struct nb_context context, struct nb_config *candidate, char *errmsg,
@@ -4011,101 +4073,6 @@ int nb_assure_module(const char *module_name)
 	return NB_ERR_NOT_FOUND;
 }
 
-/*
- * The modules that augment a policy root with what other daemons apply:
- * the clauses of a route-map, the BGP lists. A process that loads a root
- * loads every augment of it, the ones it does not implement without
- * callbacks: the nodes are held, and an entry with a clause the process
- * does not apply never matches (lib/routemap_northbound.c).
- */
-#define NB_AUGMENT_HELD(var, module)                                                              \
-	static const struct frr_yang_module_info var = {                                          \
-		.name = module,                                                                   \
-		.ignore_cfg_cbs = true,                                                           \
-		.nodes = { { .xpath = NULL } },                                                   \
-	}
-
-/*
- * The BGP lists that frr-bgp-filter puts below /frr-filter:lib: no process
- * builds them, bgpd reads its lists from /frr-bgp-policy:bgp-policy. A
- * candidate that holds one is refused, in mgmtd before any backend sees
- * it.
- */
-static int nb_bgp_filter_refuse(const struct nb_config *candidate,
-				const struct nb_config_cbs *changes, char *errmsg,
-				size_t errmsg_len)
-{
-	const struct lyd_node *lib, *child;
-
-	lib = candidate->dnode ? yang_dnode_get(candidate->dnode, "/frr-filter:lib") : NULL;
-	if (!lib)
-		return NB_OK;
-	LY_LIST_FOR (lyd_child(lib), child) {
-		if (strcmp(child->schema->module->name, "frr-bgp-filter"))
-			continue;
-		snprintfrr(errmsg, errmsg_len,
-			   "frr-bgp-filter:%s below /frr-filter:lib is built by no daemon: configure BGP lists in /frr-bgp-policy:bgp-policy",
-			   child->schema->name);
-		return NB_ERR_VALIDATION;
-	}
-	return NB_OK;
-}
-
-static const struct frr_yang_module_info nb_bgp_filter_held = {
-	.name = "frr-bgp-filter",
-	.ignore_cfg_cbs = true,
-	.validate_candidate = nb_bgp_filter_refuse,
-	.nodes = { { .xpath = NULL } },
-};
-
-NB_AUGMENT_HELD(nb_bgp_route_map_held, "frr-bgp-route-map");
-NB_AUGMENT_HELD(nb_ospf_route_map_held, "frr-ospf-route-map");
-NB_AUGMENT_HELD(nb_ospf6_route_map_held, "frr-ospf6-route-map");
-NB_AUGMENT_HELD(nb_pim_route_map_held, "frr-pim-route-map");
-NB_AUGMENT_HELD(nb_zebra_route_map_held, "frr-zebra-route-map");
-
-static const struct nb_policy_augment {
-	const char *root;
-	const struct frr_yang_module_info *held;
-} nb_policy_augments[] = {
-	{ "frr-filter", &nb_bgp_filter_held },
-	{ "frr-route-map", &nb_bgp_route_map_held },
-	{ "frr-route-map", &nb_ospf_route_map_held },
-	{ "frr-route-map", &nb_ospf6_route_map_held },
-	{ "frr-route-map", &nb_pim_route_map_held },
-	{ "frr-route-map", &nb_zebra_route_map_held },
-};
-
-/*
- * Load the augments of the policy root just loaded that the process does
- * not load itself (modules[]). Right after the root: without explicit
- * compilation every load compiles the whole context again, which is small
- * here and holds every daemon schema once the process's modules are in.
- */
-static size_t nb_load_policy_augments(const char *root,
-				      const struct frr_yang_module_info *const modules[],
-				      size_t nmodules, struct yang_module *loaded[])
-{
-	const struct nb_policy_augment *aug;
-	size_t n = 0;
-	bool own;
-
-	for (size_t i = 0; i < array_size(nb_policy_augments); i++) {
-		aug = &nb_policy_augments[i];
-		if (strcmp(aug->root, root) || yang_module_find(aug->held->name))
-			continue;
-		own = false;
-		for (size_t k = 0; k < nmodules && !own; k++)
-			own = !strcmp(modules[k]->name, aug->held->name);
-		if (own)
-			continue;
-		loaded[n] = yang_module_load(aug->held->name, NULL);
-		loaded[n]->frr_info = aug->held;
-		n++;
-	}
-	return n;
-}
-
 static void nb_enum_unknown(const struct lysc_node *leaf, const struct lysc_type *type,
 			    enum yang_enum_numbers numbers, void *arg)
 {
@@ -4121,8 +4088,7 @@ static void nb_enum_unknown(const struct lysc_node *leaf, const struct lysc_type
 void nb_load_modules(const struct frr_yang_module_info *const modules[], size_t nmodules,
 		     bool load_library)
 {
-	struct yang_module *loaded[nmodules + 3 + array_size(nb_policy_augments)];
-	size_t nloaded = 0;
+	struct yang_module *loaded[nmodules + 3];
 
 	/*
 	 * Currently using this explicit compile feature in libyang2 leads to
@@ -4143,13 +4109,9 @@ void nb_load_modules(const struct frr_yang_module_info *const modules[], size_t 
 	for (size_t i = 0; i < nmodules; i++) {
 		DEBUGD(&nb_dbg_events, "northbound: loading %s.yang",
 		       modules[i]->name);
-		loaded[nloaded] = yang_module_load(modules[i]->name, modules[i]->features);
-		loaded[nloaded]->frr_info = modules[i];
-		nloaded++;
-		nloaded += nb_load_policy_augments(modules[i]->name, modules, nmodules,
-						   &loaded[nloaded]);
+		loaded[i] = yang_module_load(modules[i]->name, modules[i]->features);
+		loaded[i]->frr_info = modules[i];
 	}
-	nmodules = nloaded;
 
 	/* Load the profile of defaults if it is not already. */
 	if (!yang_module_find("frr-defaults")) {

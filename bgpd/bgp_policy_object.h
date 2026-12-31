@@ -6,7 +6,7 @@
 /*
  * What a policy reads and writes when bgpd asks it about a route.
  *
- * The clauses of a route-map get a path. They read it, and they set the
+ * The clauses of a policy get a path. They read it, and they set the
  * attribute it names and the color of SR-TE in its extra part. So the path is
  * one made for the question, with an extra part of its own that has all that a
  * clause can look for: no clause makes a part, and none reaches the path in
@@ -60,7 +60,7 @@ struct bgp_policy_object {
 	bool came_known;
 	struct attr came;
 
-	/* for route_map_apply() */
+	/* the route as the clauses see it */
 	struct bgp_path_info path;
 	struct bgp_path_info_extra extra;
 	struct bgp_path_info_extra_evpn evpn;

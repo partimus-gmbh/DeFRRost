@@ -7,59 +7,59 @@
 # Inc. ("NetDEF") in this file.
 #
 
-"""Following tests are covered to test route-map functionality.
+"""Following tests are covered to test policy functionality.
 TC_57:
-    Create route map to match prefix-list and permit inbound
+    Create policy to match prefix-list and permit inbound
     and outbound prefixes and set criteria on match
 TC_52:
-    Test modify set/match clauses in a route-map to see
+    Test modify set/match clauses in a policy to see
     if it takes immediate effect.
 TC_61:
-    Delete the route maps.
+    Delete the policies.
 TC_50_1:
     Test modify/remove prefix-lists referenced by a
-    route-map for match statement.
+    policy for match statement.
 TC_50_2:
-    Remove prefix-list referencec by route-map match cluase
+    Remove prefix-list referencec by policy match cluase
     and verifying it reflecting as intended
 TC_51:
-    Add and remove community-list referencec by route-map match cluase
+    Add and remove community-list referencec by policy match cluase
     and verifying it reflecting as intended
 TC_45:
-    Test multiple match statements as part of a route-map"s single
+    Test multiple match statements as part of a policy"s single
     sequence number. (Logical OR-ed of multiple match statements)
 TC_44:
-    Test multiple match statements as part of a route-map"s single
+    Test multiple match statements as part of a policy"s single
     sequence number. (Logical AND of multiple match statements)
 TC_41:
-    Test add/remove route-maps to specific neighbor and see if
+    Test add/remove policies to specific neighbor and see if
     it takes effect as intended
 TC_56:
     Test clear BGP sessions and interface flaps to see if
-    route-map properties are intact.
+    policy properties are intact.
 TC_46:
     Verify if a blank sequence number can be create(without any
     match/set clause) and check if it allows all the traffic/prefixes
 TC_48:
-    Create route map setting local preference and weight to eBGP peeer
+    Create policy setting local preference and weight to eBGP peeer
     and metric to ibgp peer and verifying it should not get advertised
 TC_43:
-    Test multiple set statements as part of a route-map"s
+    Test multiple set statements as part of a policy"s
     single sequence number.
 TC_54:
-    Verify route-maps continue clause functionality.
+    Verify policies continue clause functionality.
 TC_55:
-    Verify route-maps goto clause functionality.
+    Verify policies goto clause functionality.
 TC_53:
-    Verify route-maps call clause functionality.
+    Verify policies call clause functionality.
 TC_58:
-    Create route map deny inbound and outbound prefixes on
+    Create policy deny inbound and outbound prefixes on
     match prefix list and set criteria on match
 TC_59:
-    Create route map to permit inbound prefixes with filter
+    Create policy to permit inbound prefixes with filter
     match tag and set criteria
 TC_60
-    Create route map to deny outbound prefixes with filter match tag,
+    Create policy to deny outbound prefixes with filter match tag,
     and set criteria
 
 #################################
@@ -109,17 +109,20 @@ from lib.common_config import (
     write_test_footer,
     create_static_routes,
     verify_rib,
-    delete_route_maps,
-    create_bgp_community_lists,
-    create_route_maps,
-    create_prefix_lists,
-    verify_route_maps,
+    delete_policy,
     check_address_types,
     verify_bgp_community,
     shutdown_bringup_interface,
-    verify_prefix_lists,
+    verify_policy,
     reset_config_on_routers,
-    verify_create_community_list,
+    create_policy,
+)
+from lib.policy_statements import (
+    entry,
+    large_communities,
+    large_community_list,
+    prefix_list,
+    statement,
 )
 from lib.topolog import logger
 from lib.bgp import (
@@ -134,9 +137,6 @@ from lib.topojson import build_config_from_json
 pytestmark = [
     pytest.mark.bgpd,
     pytest.mark.staticd,
-    pytest.mark.skip(
-        reason="needs a form the model refuses by decision: deleting a prefix-list a bound route-map uses (test line 1237)"
-    ),
 ]
 
 # Global variables
@@ -170,7 +170,7 @@ def setup_module(mod):
 
     # Starting topology, create tmp files which are loaded to routers
     #  to start daemons and then start routers
-    start_topology(tgen)
+    start_topology(tgen, bgp_model=True)
 
     # Creating configuration from JSON
     build_config_from_json(tgen, topo)
@@ -217,7 +217,7 @@ def teardown_module(mod):
 def test_rmap_match_prefix_list_permit_in_and_outbound_prefixes_p0():
     """
     TC: 57
-    Create route map to match prefix-list and permit inbound
+    Create policy to match prefix-list and permit inbound
     and outbound prefixes and set criteria on match
     """
     tgen = get_topogen()
@@ -234,65 +234,49 @@ def test_rmap_match_prefix_list_permit_in_and_outbound_prefixes_p0():
     # Create ip prefix list
     input_dict_2 = {
         "r3": {
-            "prefix_lists": {
-                "ipv4": {
-                    "pf_list_1_ipv4": [
-                        {
-                            "seqid": 10,
-                            "network": "any",
-                            "action": "permit",
-                        }
-                    ]
-                },
-                "ipv6": {
-                    "pf_list_1_ipv6": [
-                        {
-                            "seqid": 10,
-                            "network": "any",
-                            "action": "permit",
-                        }
-                    ]
-                },
+            "policy": {
+                "prefix-list": [
+                    prefix_list("pf_list_1_ipv4", ("0.0.0.0/0", "orlonger")),
+                    prefix_list("pf_list_1_ipv6", ("::/0", "orlonger")),
+                ]
             }
         }
     }
 
-    result = create_prefix_lists(tgen, input_dict_2)
+    result = create_policy(tgen, input_dict_2)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
     for addr_type in ADDR_TYPES:
-        # Create route map
+        # Create policy
         input_dict_3 = {
             "r3": {
-                "route_maps": {
-                    "rmap_match_pf_1_{}".format(addr_type): [
-                        {
-                            "action": "permit",
-                            "seq_id": "5",
-                            "match": {
-                                addr_type: {"prefix_lists": "pf_list_1_" + addr_type}
-                            },
-                            "set": {"locPrf": 150, "weight": 100},
-                        },
-                    ],
-                    "rmap_match_pf_2_{}".format(addr_type): [
-                        {
-                            "action": "permit",
-                            "seq_id": "5",
-                            "match": {
-                                addr_type: {"prefix_lists": "pf_list_1_" + addr_type}
-                            },
-                            "set": {"metric": 50},
-                        },
-                    ],
+                "policy": {
+                    "policy-statement": [
+                        statement(
+                            "rmap_match_pf_1_{}".format(addr_type),
+                            entry(
+                                5,
+                                {"prefix-list": "pf_list_1_" + addr_type},
+                                {"local-preference": {"set": 150}, "weight": 100},
+                            ),
+                        ),
+                        statement(
+                            "rmap_match_pf_2_{}".format(addr_type),
+                            entry(
+                                5,
+                                {"prefix-list": "pf_list_1_" + addr_type},
+                                {"metric": {"set": 50}},
+                            ),
+                        ),
+                    ]
                 }
             }
         }
-        result = create_route_maps(tgen, input_dict_3)
+        result = create_policy(tgen, input_dict_3)
         assert result is True, "Testcase {} : Failed \n Error: {}".format(
             tc_name, result
         )
 
-    # Configure neighbor for route map
+    # Configure neighbor for policy
     input_dict_4 = {
         "r3": {
             "bgp": {
@@ -303,24 +287,14 @@ def test_rmap_match_prefix_list_permit_in_and_outbound_prefixes_p0():
                                 "r1": {
                                     "dest_link": {
                                         "r3": {
-                                            "route_maps": [
-                                                {
-                                                    "name": "rmap_match_pf_1_ipv4",
-                                                    "direction": "in",
-                                                }
-                                            ]
+                                            "import-policy": ["rmap_match_pf_1_ipv4"]
                                         }
                                     }
                                 },
                                 "r4": {
                                     "dest_link": {
                                         "r3": {
-                                            "route_maps": [
-                                                {
-                                                    "name": "rmap_match_pf_2_ipv4",
-                                                    "direction": "out",
-                                                }
-                                            ]
+                                            "export-policy": ["rmap_match_pf_2_ipv4"]
                                         }
                                     }
                                 },
@@ -333,24 +307,14 @@ def test_rmap_match_prefix_list_permit_in_and_outbound_prefixes_p0():
                                 "r1": {
                                     "dest_link": {
                                         "r3": {
-                                            "route_maps": [
-                                                {
-                                                    "name": "rmap_match_pf_1_ipv6",
-                                                    "direction": "in",
-                                                }
-                                            ]
+                                            "import-policy": ["rmap_match_pf_1_ipv6"]
                                         }
                                     }
                                 },
                                 "r4": {
                                     "dest_link": {
                                         "r3": {
-                                            "route_maps": [
-                                                {
-                                                    "name": "rmap_match_pf_2_ipv6",
-                                                    "direction": "out",
-                                                }
-                                            ]
+                                            "export-policy": ["rmap_match_pf_2_ipv6"]
                                         }
                                     }
                                 },
@@ -385,9 +349,8 @@ def test_rmap_match_prefix_list_permit_in_and_outbound_prefixes_p0():
     }
     # dual stack changes
     for addr_type in ADDR_TYPES:
-        rmap_name = "rmap_match_pf_1_{}".format(addr_type)
         result4 = verify_bgp_attributes(
-            tgen, addr_type, dut, routes[addr_type], rmap_name, input_dict_3
+            tgen, addr_type, dut, routes[addr_type], {"locPrf": 150, "weight": 100}
         )
         assert result4 is True, "Testcase {} : Failed \n Error: {}".format(
             tc_name, result4
@@ -411,9 +374,8 @@ def test_rmap_match_prefix_list_permit_in_and_outbound_prefixes_p0():
     }
     # dual stack changes
     for addr_type in ADDR_TYPES:
-        rmap_name = "rmap_match_pf_2_{}".format(addr_type)
         result = verify_bgp_attributes(
-            tgen, addr_type, dut, routes[addr_type], rmap_name, input_dict_3
+            tgen, addr_type, dut, routes[addr_type], {"metric": 50}
         )
         assert result is True, "Testcase {} : Failed \n Error: {}".format(
             tc_name, result
@@ -427,7 +389,7 @@ def test_rmap_match_prefix_list_permit_in_and_outbound_prefixes_p0():
 def test_modify_set_match_clauses_in_rmap_p0():
     """
     TC_52:
-    Test modify set/match clauses in a route-map to see
+    Test modify set/match clauses in a policy to see
     if it takes immediate effect.
     """
 
@@ -446,77 +408,51 @@ def test_modify_set_match_clauses_in_rmap_p0():
 
     input_dict_2 = {
         "r3": {
-            "prefix_lists": {
-                "ipv4": {
-                    "pf_list_1_ipv4": [
-                        {
-                            "seqid": 10,
-                            "network": "any",
-                            "action": "permit",
-                        }
-                    ],
-                    "pf_list_2_ipv4": [
-                        {"seqid": 10, "network": "any", "action": "permit"}
-                    ],
-                },
-                "ipv6": {
-                    "pf_list_1_ipv6": [
-                        {
-                            "seqid": 10,
-                            "network": "any",
-                            "action": "permit",
-                        }
-                    ],
-                    "pf_list_2_ipv6": [
-                        {"seqid": 10, "network": "any", "action": "permit"}
-                    ],
-                },
+            "policy": {
+                "prefix-list": [
+                    prefix_list("pf_list_1_ipv4", ("0.0.0.0/0", "orlonger")),
+                    prefix_list("pf_list_2_ipv4", ("0.0.0.0/0", "orlonger")),
+                    prefix_list("pf_list_1_ipv6", ("::/0", "orlonger")),
+                    prefix_list("pf_list_2_ipv6", ("::/0", "orlonger")),
+                ]
             }
         }
     }
-    result = create_prefix_lists(tgen, input_dict_2)
+    result = create_policy(tgen, input_dict_2)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
-    # Create route map
+    # Create policy
     for addr_type in ADDR_TYPES:
         input_dict_3 = {
             "r3": {
-                "route_maps": {
-                    "rmap_match_pf_1_{}".format(addr_type): [
-                        {
-                            "action": "permit",
-                            "seq_id": "5",
-                            "match": {
-                                addr_type: {
-                                    "prefix_lists": "pf_list_1_{}".format(addr_type)
-                                }
-                            },
-                            "set": {
-                                "locPrf": 150,
-                            },
-                        }
-                    ],
-                    "rmap_match_pf_2_{}".format(addr_type): [
-                        {
-                            "action": "permit",
-                            "seq_id": "5",
-                            "match": {
-                                addr_type: {
-                                    "prefix_lists": "pf_list_1_{}".format(addr_type)
-                                }
-                            },
-                            "set": {"metric": 50},
-                        }
-                    ],
+                "policy": {
+                    "policy-statement": [
+                        statement(
+                            "rmap_match_pf_1_{}".format(addr_type),
+                            entry(
+                                5,
+                                {"prefix-list": "pf_list_1_{}".format(addr_type)},
+                                {"local-preference": {"set": 150}},
+                            ),
+                        ),
+                        statement(
+                            "rmap_match_pf_2_{}".format(addr_type),
+                            entry(
+                                5,
+                                {"prefix-list": "pf_list_1_{}".format(addr_type)},
+                                {"metric": {"set": 50}},
+                            ),
+                        ),
+                    ]
                 }
             }
         }
-        result = create_route_maps(tgen, input_dict_3)
+        result = create_policy(tgen, input_dict_3)
         assert result is True, "Testcase {} : Failed \n Error: {}".format(
             tc_name, result
         )
 
-    # Configure neighbor for route map
+    # Configure neighbor for policy
     input_dict_4 = {
         "r3": {
             "bgp": {
@@ -527,24 +463,14 @@ def test_modify_set_match_clauses_in_rmap_p0():
                                 "r1": {
                                     "dest_link": {
                                         "r3": {
-                                            "route_maps": [
-                                                {
-                                                    "name": "rmap_match_pf_1_ipv4",
-                                                    "direction": "in",
-                                                }
-                                            ]
+                                            "import-policy": ["rmap_match_pf_1_ipv4"]
                                         }
                                     }
                                 },
                                 "r4": {
                                     "dest_link": {
                                         "r3": {
-                                            "route_maps": [
-                                                {
-                                                    "name": "rmap_match_pf_2_ipv4",
-                                                    "direction": "out",
-                                                }
-                                            ]
+                                            "export-policy": ["rmap_match_pf_2_ipv4"]
                                         }
                                     }
                                 },
@@ -557,24 +483,14 @@ def test_modify_set_match_clauses_in_rmap_p0():
                                 "r1": {
                                     "dest_link": {
                                         "r3": {
-                                            "route_maps": [
-                                                {
-                                                    "name": "rmap_match_pf_1_ipv6",
-                                                    "direction": "in",
-                                                }
-                                            ]
+                                            "import-policy": ["rmap_match_pf_1_ipv6"]
                                         }
                                     }
                                 },
                                 "r4": {
                                     "dest_link": {
                                         "r3": {
-                                            "route_maps": [
-                                                {
-                                                    "name": "rmap_match_pf_2_ipv6",
-                                                    "direction": "out",
-                                                }
-                                            ]
+                                            "export-policy": ["rmap_match_pf_2_ipv6"]
                                         }
                                     }
                                 },
@@ -606,9 +522,8 @@ def test_modify_set_match_clauses_in_rmap_p0():
     }
     # dual stack changes
     for addr_type in ADDR_TYPES:
-        rmap_name = "rmap_match_pf_1_{}".format(addr_type)
         result4 = verify_bgp_attributes(
-            tgen, addr_type, dut, routes[addr_type], rmap_name, input_dict_3
+            tgen, addr_type, dut, routes[addr_type], {"locPrf": 150}
         )
         assert result4 is True, "Testcase {} : Failed \n Error: {}".format(
             tc_name, result4
@@ -631,49 +546,40 @@ def test_modify_set_match_clauses_in_rmap_p0():
         "ipv6": ["1::1/128", "1::2/128"],
     }
     for addr_type in ADDR_TYPES:
-        rmap_name = "rmap_match_pf_2_{}".format(addr_type)
         result = verify_bgp_attributes(
-            tgen, addr_type, dut, routes[addr_type], rmap_name, input_dict_3
+            tgen, addr_type, dut, routes[addr_type], {"metric": 50}
         )
         assert result is True, "Testcase {} : Failed \n Error: {}".format(
             tc_name, result
         )
 
-    # Modify set/match clause of in-used route map
+    # Modify set/match clause of in-used policy
     for addr_type in ADDR_TYPES:
         input_dict_3 = {
             "r3": {
-                "route_maps": {
-                    "rmap_match_pf_1_{}".format(addr_type): [
-                        {
-                            "action": "permit",
-                            "seq_id": "5",
-                            "match": {
-                                addr_type: {
-                                    "prefix_lists": "pf_list_1_{}".format(addr_type)
-                                }
-                            },
-                            "set": {
-                                "locPrf": 1000,
-                            },
-                        }
-                    ],
-                    "rmap_match_pf_2_{}".format(addr_type): [
-                        {
-                            "action": "permit",
-                            "seq_id": "5",
-                            "match": {
-                                addr_type: {
-                                    "prefix_lists": "pf_list_1_{}".format(addr_type)
-                                }
-                            },
-                            "set": {"metric": 2000},
-                        }
-                    ],
+                "policy": {
+                    "policy-statement": [
+                        statement(
+                            "rmap_match_pf_1_{}".format(addr_type),
+                            entry(
+                                5,
+                                {"prefix-list": "pf_list_1_{}".format(addr_type)},
+                                {"local-preference": {"set": 1000}},
+                            ),
+                        ),
+                        statement(
+                            "rmap_match_pf_2_{}".format(addr_type),
+                            entry(
+                                5,
+                                {"prefix-list": "pf_list_1_{}".format(addr_type)},
+                                {"metric": {"set": 2000}},
+                            ),
+                        ),
+                    ]
                 }
             }
         }
-        result = create_route_maps(tgen, input_dict_3)
+        result = create_policy(tgen, input_dict_3)
         assert result is True, "Testcase {} : Failed \n Error: {}".format(
             tc_name, result
         )
@@ -694,9 +600,8 @@ def test_modify_set_match_clauses_in_rmap_p0():
         "ipv6": ["1::1/128", "1::2/128"],
     }
     for addr_type in ADDR_TYPES:
-        rmap_name = "rmap_match_pf_1_{}".format(addr_type)
         result = verify_bgp_attributes(
-            tgen, addr_type, dut, routes[addr_type], rmap_name, input_dict_3
+            tgen, addr_type, dut, routes[addr_type], {"locPrf": 1000}
         )
         assert result is True, "Testcase {} : Failed \n Error: {}".format(
             tc_name, result
@@ -718,9 +623,8 @@ def test_modify_set_match_clauses_in_rmap_p0():
         "ipv6": ["1::1/128", "1::2/128"],
     }
     for addr_type in ADDR_TYPES:
-        rmap_name = "rmap_match_pf_2_{}".format(addr_type)
         result = verify_bgp_attributes(
-            tgen, addr_type, dut, routes[addr_type], rmap_name, input_dict_3
+            tgen, addr_type, dut, routes[addr_type], {"metric": 2000}
         )
         assert result is True, "Testcase {} : Failed \n Error: {}".format(
             tc_name, result
@@ -735,7 +639,7 @@ def test_modify_set_match_clauses_in_rmap_p0():
 def test_delete_route_maps_p1():
     """
     TC_61:
-    Delete the route maps.
+    Delete the policies.
     """
 
     tgen = get_topogen()
@@ -749,31 +653,35 @@ def test_delete_route_maps_p1():
     write_test_header(tc_name)
     reset_config_on_routers(tgen)
 
-    # Create route map
+    # Create policy
     for addr_type in ADDR_TYPES:
         input_dict_3 = {
             "r3": {
-                "route_maps": {
-                    "rmap_match_tag_1_{}".format(addr_type): [
-                        {"action": "deny", "match": {addr_type: {"tag": "4001"}}}
+                "policy": {
+                    "policy-statement": [
+                        statement(
+                            "rmap_match_tag_1_{}".format(addr_type),
+                            entry(10, {"tag": 4001}, "reject"),
+                        )
                     ]
                 }
             }
         }
-        result = create_route_maps(tgen, input_dict_3)
+        result = create_policy(tgen, input_dict_3)
         assert result is True, "Testcase {} : Failed \n Error: {}".format(
             tc_name, result
         )
 
-    # Delete route maps
-    for addr_type in ADDR_TYPES:
-        input_dict = {"r3": {"route_maps": ["rmap_match_tag_1_{}".format(addr_type)]}}
-        result = delete_route_maps(tgen, input_dict)
-        assert result is True, "Testcase {} : Failed \n Error: {}".format(
-            tc_name, result
-        )
+    # Delete policies
+    names = ["rmap_match_tag_1_{}".format(addr_type) for addr_type in ADDR_TYPES]
+    input_dict = {"r3": {"policy-statement": names}}
+    result = verify_policy(tgen, input_dict)
+    assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
-    result = verify_route_maps(tgen, input_dict)
+    result = delete_policy(tgen, input_dict)
+    assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
+
+    result = verify_policy(tgen, input_dict, deleted=True)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
     write_test_footer(tc_name)
 
@@ -785,7 +693,7 @@ def test_modify_prefix_list_referenced_by_rmap_p0():
     """
     TC_50_1:
     Test modify/remove prefix-lists referenced by a
-    route-map for match statement.
+    policy for match statement.
     """
 
     tgen = get_topogen()
@@ -802,69 +710,49 @@ def test_modify_prefix_list_referenced_by_rmap_p0():
     # Create ip prefix list
     input_dict_2 = {
         "r3": {
-            "prefix_lists": {
-                "ipv4": {
-                    "pf_list_1_ipv4": [
-                        {
-                            "seqid": 10,
-                            "network": "any",
-                            "action": "permit",
-                        }
-                    ]
-                },
-                "ipv6": {
-                    "pf_list_1_ipv6": [
-                        {
-                            "seqid": 100,
-                            "network": "any",
-                            "action": "permit",
-                        }
-                    ]
-                },
+            "policy": {
+                "prefix-list": [
+                    prefix_list("pf_list_1_ipv4", ("0.0.0.0/0", "orlonger")),
+                    prefix_list("pf_list_1_ipv6", ("::/0", "orlonger")),
+                ]
             }
         }
     }
-    result = create_prefix_lists(tgen, input_dict_2)
+    result = create_policy(tgen, input_dict_2)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
-    # Create route map
+    # Create policy
     for addr_type in ADDR_TYPES:
         input_dict_3 = {
             "r3": {
-                "route_maps": {
-                    "rmap_match_pf_1_{}".format(addr_type): [
-                        {
-                            "action": "permit",
-                            "seq_id": "5",
-                            "match": {
-                                addr_type: {
-                                    "prefix_lists": "pf_list_1_{}".format(addr_type)
-                                }
-                            },
-                            "set": {"locPrf": 150, "weight": 100},
-                        }
-                    ],
-                    "rmap_match_pf_2_{}".format(addr_type): [
-                        {
-                            "action": "permit",
-                            "seq_id": "5",
-                            "match": {
-                                addr_type: {
-                                    "prefix_lists": "pf_list_1_{}".format(addr_type)
-                                }
-                            },
-                            "set": {"metric": 50},
-                        }
-                    ],
+                "policy": {
+                    "policy-statement": [
+                        statement(
+                            "rmap_match_pf_1_{}".format(addr_type),
+                            entry(
+                                5,
+                                {"prefix-list": "pf_list_1_{}".format(addr_type)},
+                                {"local-preference": {"set": 150}, "weight": 100},
+                            ),
+                        ),
+                        statement(
+                            "rmap_match_pf_2_{}".format(addr_type),
+                            entry(
+                                5,
+                                {"prefix-list": "pf_list_1_{}".format(addr_type)},
+                                {"metric": {"set": 50}},
+                            ),
+                        ),
+                    ]
                 }
             }
         }
-        result = create_route_maps(tgen, input_dict_3)
+        result = create_policy(tgen, input_dict_3)
         assert result is True, "Testcase {} : Failed \n Error: {}".format(
             tc_name, result
         )
 
-    # Configure neighbor for route map
+    # Configure neighbor for policy
     input_dict_4 = {
         "r3": {
             "bgp": {
@@ -875,24 +763,14 @@ def test_modify_prefix_list_referenced_by_rmap_p0():
                                 "r1": {
                                     "dest_link": {
                                         "r3": {
-                                            "route_maps": [
-                                                {
-                                                    "name": "rmap_match_pf_1_ipv4",
-                                                    "direction": "in",
-                                                }
-                                            ]
+                                            "import-policy": ["rmap_match_pf_1_ipv4"]
                                         }
                                     }
                                 },
                                 "r4": {
                                     "dest_link": {
                                         "r3": {
-                                            "route_maps": [
-                                                {
-                                                    "name": "rmap_match_pf_2_ipv4",
-                                                    "direction": "out",
-                                                }
-                                            ]
+                                            "export-policy": ["rmap_match_pf_2_ipv4"]
                                         }
                                     }
                                 },
@@ -905,24 +783,14 @@ def test_modify_prefix_list_referenced_by_rmap_p0():
                                 "r1": {
                                     "dest_link": {
                                         "r3": {
-                                            "route_maps": [
-                                                {
-                                                    "name": "rmap_match_pf_1_ipv6",
-                                                    "direction": "in",
-                                                }
-                                            ]
+                                            "import-policy": ["rmap_match_pf_1_ipv6"]
                                         }
                                     }
                                 },
                                 "r4": {
                                     "dest_link": {
                                         "r3": {
-                                            "route_maps": [
-                                                {
-                                                    "name": "rmap_match_pf_2_ipv6",
-                                                    "direction": "out",
-                                                }
-                                            ]
+                                            "export-policy": ["rmap_match_pf_2_ipv6"]
                                         }
                                     }
                                 },
@@ -954,9 +822,8 @@ def test_modify_prefix_list_referenced_by_rmap_p0():
         "ipv6": ["1::1/128", "1::2/128"],
     }
     for addr_type in ADDR_TYPES:
-        rmap_name = "rmap_match_pf_1_{}".format(addr_type)
         result = verify_bgp_attributes(
-            tgen, addr_type, dut, routes[addr_type], rmap_name, input_dict_3
+            tgen, addr_type, dut, routes[addr_type], {"locPrf": 150, "weight": 100}
         )
         assert result is True, "Testcase {} : Failed \n Error: {}".format(
             tc_name, result
@@ -979,32 +846,25 @@ def test_modify_prefix_list_referenced_by_rmap_p0():
     }
 
     for addr_type in ADDR_TYPES:
-        rmap_name = "rmap_match_pf_2_{}".format(addr_type)
         result = verify_bgp_attributes(
-            tgen, addr_type, dut, routes[addr_type], rmap_name, input_dict_3
+            tgen, addr_type, dut, routes[addr_type], {"metric": 50}
         )
         assert result is True, "Testcase {} : Failed \n Error: {}".format(
             tc_name, result
         )
 
-    # Modify ip prefix list
+    # The lists take no route any more
     input_dict_2 = {
         "r3": {
-            "prefix_lists": {
-                "ipv4": {
-                    "pf_list_1_ipv4": [
-                        {"seqid": 10, "network": "any", "action": "deny"}
-                    ]
-                },
-                "ipv6": {
-                    "pf_list_1_ipv6": [
-                        {"seqid": 100, "network": "any", "action": "deny"}
-                    ]
-                },
+            "policy": {
+                "prefix-list": [
+                    prefix_list("pf_list_1_ipv4"),
+                    prefix_list("pf_list_1_ipv6"),
+                ]
             }
         }
     }
-    result = create_prefix_lists(tgen, input_dict_2)
+    result = create_policy(tgen, input_dict_2)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
     sleep(5)
@@ -1043,7 +903,7 @@ def test_modify_prefix_list_referenced_by_rmap_p0():
 def test_remove_prefix_list_referenced_by_rmap_p0():
     """
     TC_50_2:
-    Remove prefix-list referencec by route-map match cluase
+    Remove prefix-list referencec by policy match cluase
     and verifying it reflecting as intended
     """
     tgen = get_topogen()
@@ -1060,63 +920,49 @@ def test_remove_prefix_list_referenced_by_rmap_p0():
     # Create ip prefix list
     input_dict_2 = {
         "r3": {
-            "prefix_lists": {
-                "ipv4": {
-                    "pf_list_1_ipv4": [
-                        {"seqid": 10, "network": "any", "action": "permit"}
-                    ]
-                },
-                "ipv6": {
-                    "pf_list_1_ipv6": [
-                        {"seqid": 100, "network": "any", "action": "permit"}
-                    ]
-                },
+            "policy": {
+                "prefix-list": [
+                    prefix_list("pf_list_1_ipv4", ("0.0.0.0/0", "orlonger")),
+                    prefix_list("pf_list_1_ipv6", ("::/0", "orlonger")),
+                ]
             }
         }
     }
-    result = create_prefix_lists(tgen, input_dict_2)
+    result = create_policy(tgen, input_dict_2)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
-    # Create route map
+    # Create policy
     for addr_type in ADDR_TYPES:
         input_dict_3 = {
             "r3": {
-                "route_maps": {
-                    "rmap_match_pf_1_{}".format(addr_type): [
-                        {
-                            "action": "permit",
-                            "seq_id": "5",
-                            "match": {
-                                addr_type: {
-                                    "prefix_lists": "pf_list_1_{}".format(addr_type)
-                                }
-                            },
-                            "set": {
-                                "locPrf": 150,
-                            },
-                        }
-                    ],
-                    "rmap_match_pf_2_{}".format(addr_type): [
-                        {
-                            "action": "permit",
-                            "seq_id": "5",
-                            "match": {
-                                addr_type: {
-                                    "prefix_lists": "pf_list_1_{}".format(addr_type)
-                                }
-                            },
-                            "set": {"metric": 50},
-                        }
-                    ],
+                "policy": {
+                    "policy-statement": [
+                        statement(
+                            "rmap_match_pf_1_{}".format(addr_type),
+                            entry(
+                                5,
+                                {"prefix-list": "pf_list_1_{}".format(addr_type)},
+                                {"local-preference": {"set": 150}},
+                            ),
+                        ),
+                        statement(
+                            "rmap_match_pf_2_{}".format(addr_type),
+                            entry(
+                                5,
+                                {"prefix-list": "pf_list_1_{}".format(addr_type)},
+                                {"metric": {"set": 50}},
+                            ),
+                        ),
+                    ]
                 }
             }
         }
-        result = create_route_maps(tgen, input_dict_3)
+        result = create_policy(tgen, input_dict_3)
         assert result is True, "Testcase {} : Failed \n Error: {}".format(
             tc_name, result
         )
 
-    # Configure neighbor for route map
+    # Configure neighbor for policy
     for addr_type in ADDR_TYPES:
         input_dict_4 = {
             "r3": {
@@ -1128,11 +974,8 @@ def test_remove_prefix_list_referenced_by_rmap_p0():
                                     "r1": {
                                         "dest_link": {
                                             "r3": {
-                                                "route_maps": [
-                                                    {
-                                                        "name": "rmap_match_pf_1_ipv4",
-                                                        "direction": "in",
-                                                    }
+                                                "import-policy": [
+                                                    "rmap_match_pf_1_ipv4"
                                                 ]
                                             }
                                         }
@@ -1140,11 +983,8 @@ def test_remove_prefix_list_referenced_by_rmap_p0():
                                     "r4": {
                                         "dest_link": {
                                             "r3": {
-                                                "route_maps": [
-                                                    {
-                                                        "name": "rmap_match_pf_2_ipv4",
-                                                        "direction": "out",
-                                                    }
+                                                "export-policy": [
+                                                    "rmap_match_pf_2_ipv4"
                                                 ]
                                             }
                                         }
@@ -1158,11 +998,8 @@ def test_remove_prefix_list_referenced_by_rmap_p0():
                                     "r1": {
                                         "dest_link": {
                                             "r3": {
-                                                "route_maps": [
-                                                    {
-                                                        "name": "rmap_match_pf_1_ipv6",
-                                                        "direction": "in",
-                                                    }
+                                                "import-policy": [
+                                                    "rmap_match_pf_1_ipv6"
                                                 ]
                                             }
                                         }
@@ -1170,11 +1007,8 @@ def test_remove_prefix_list_referenced_by_rmap_p0():
                                     "r4": {
                                         "dest_link": {
                                             "r3": {
-                                                "route_maps": [
-                                                    {
-                                                        "name": "rmap_match_pf_2_ipv6",
-                                                        "direction": "out",
-                                                    }
+                                                "export-policy": [
+                                                    "rmap_match_pf_2_ipv6"
                                                 ]
                                             }
                                         }
@@ -1208,9 +1042,8 @@ def test_remove_prefix_list_referenced_by_rmap_p0():
         "ipv6": ["1::1/128", "1::2/128"],
     }
     for addr_type in ADDR_TYPES:
-        rmap_name = "rmap_match_pf_1_{}".format(addr_type)
         result = verify_bgp_attributes(
-            tgen, addr_type, dut, routes[addr_type], rmap_name, input_dict_3
+            tgen, addr_type, dut, routes[addr_type], {"locPrf": 150}
         )
         assert result is True, "Testcase {} : Failed \n Error: {}".format(
             tc_name, result
@@ -1232,77 +1065,31 @@ def test_remove_prefix_list_referenced_by_rmap_p0():
         "ipv6": ["1::1/128", "1::2/128"],
     }
     for addr_type in ADDR_TYPES:
-        rmap_name = "rmap_match_pf_2_{}".format(addr_type)
         result = verify_bgp_attributes(
-            tgen, addr_type, dut, routes[addr_type], rmap_name, input_dict_3
+            tgen, addr_type, dut, routes[addr_type], {"metric": 50}
         )
         assert result is True, "Testcase {} : Failed \n Error: {}".format(
             tc_name, result
         )
 
-    # Remove/Delete prefix list
-    input_dict_3 = {
-        "r3": {
-            "prefix_lists": {
-                "ipv4": {
-                    "pf_list_1_ipv4": [
-                        {
-                            "seqid": 10,
-                            "network": "any",
-                            "action": "permit",
-                            "delete": True,
-                        }
-                    ]
-                },
-                "ipv6": {
-                    "pf_list_1_ipv6": [
-                        {
-                            "seqid": 100,
-                            "network": "any",
-                            "action": "permit",
-                            "delete": True,
-                        }
-                    ]
-                },
-            }
-        }
-    }
-    result = create_prefix_lists(tgen, input_dict_3)
-    assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
+    # A list that a policy names cannot be deleted
+    input_dict_3 = {"r3": {"prefix-list": ["pf_list_1_ipv4", "pf_list_1_ipv6"]}}
+    result = delete_policy(tgen, input_dict_3)
+    assert result is not True, "Testcase {} : Failed \n Error: {}".format(
+        tc_name, "the lists of a policy are deleted"
+    )
 
-    result = verify_prefix_lists(tgen, input_dict_3)
-    assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
-
-    # Api call to clear bgp, so config changes would be reflected
-    dut = "r3"
-    result = clear_bgp_and_verify(tgen, topo, dut)
+    result = verify_policy(tgen, input_dict_3)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
     # Verifying RIB routes
-    dut = "r3"
     protocol = "bgp"
-    for addr_type in ADDR_TYPES:
-        result = verify_rib(
-            tgen, addr_type, dut, input_dict, protocol=protocol, expected=False
-        )
-        assert result is not True, (
-            "Testcase {} : Failed \n "
-            "Expected: Routes should not be present in {} FIB \n "
-            "Found: {}".format(tc_name, dut, result)
-        )
-
-    # Verifying RIB routes
-    dut = "r4"
-    protocol = "bgp"
-    for addr_type in ADDR_TYPES:
-        result = verify_rib(
-            tgen, addr_type, dut, input_dict, protocol=protocol, expected=False
-        )
-        assert result is not True, (
-            "Testcase {} : Failed \n "
-            "Expected: Routes should not be present in {} FIB \n "
-            "Found: {}".format(tc_name, dut, result)
-        )
+    for dut in ("r3", "r4"):
+        for addr_type in ADDR_TYPES:
+            result = verify_rib(tgen, addr_type, dut, input_dict, protocol=protocol)
+            assert result is True, "Testcase {} : Failed \n Error: {}".format(
+                tc_name, result
+            )
 
     write_test_footer(tc_name)
 
@@ -1313,7 +1100,7 @@ def test_remove_prefix_list_referenced_by_rmap_p0():
 def test_add_and_remove_community_list_referenced_by_rmap_p0():
     """
     TC_51:
-    Add and remove community-list referencec by route-map match cluase
+    Add and remove community-list referencec by policy match cluase
     and verifying it reflecting as intended
     """
     tgen = get_topogen()
@@ -1330,28 +1117,36 @@ def test_add_and_remove_community_list_referenced_by_rmap_p0():
     # Creating configuration from JSON
     # build_config_from_json(tgen, topo)
 
-    # Create route map
+    # Create policy
     for addr_type in ADDR_TYPES:
         input_dict_5 = {
             "r1": {
-                "route_maps": {
-                    "rm_r1_out_{}".format(addr_type): [
-                        {
-                            "action": "permit",
-                            "set": {
-                                "large_community": {"num": "1:1:1 1:2:3 2:1:1 2:2:2"}
-                            },
-                        }
+                "policy": {
+                    "policy-statement": [
+                        statement(
+                            "rm_r1_out_{}".format(addr_type),
+                            entry(
+                                10,
+                                {},
+                                {
+                                    "large-community": {
+                                        "set": large_communities(
+                                            "1:1:1 1:2:3 2:1:1 2:2:2"
+                                        )
+                                    }
+                                },
+                            ),
+                        )
                     ]
                 }
             }
         }
-        result = create_route_maps(tgen, input_dict_5)
+        result = create_policy(tgen, input_dict_5)
         assert result is True, "Testcase {} : Failed \n Error: {}".format(
             tc_name, result
         )
 
-    # Configure neighbor for route map
+    # Configure neighbor for policy
     input_dict_6 = {
         "r1": {
             "bgp": {
@@ -1361,14 +1156,7 @@ def test_add_and_remove_community_list_referenced_by_rmap_p0():
                             "neighbor": {
                                 "r3": {
                                     "dest_link": {
-                                        "r1": {
-                                            "route_maps": [
-                                                {
-                                                    "name": "rm_r1_out_ipv4",
-                                                    "direction": "out",
-                                                }
-                                            ]
-                                        }
+                                        "r1": {"export-policy": ["rm_r1_out_ipv4"]}
                                     }
                                 }
                             }
@@ -1379,14 +1167,7 @@ def test_add_and_remove_community_list_referenced_by_rmap_p0():
                             "neighbor": {
                                 "r3": {
                                     "dest_link": {
-                                        "r1": {
-                                            "route_maps": [
-                                                {
-                                                    "name": "rm_r1_out_ipv6",
-                                                    "direction": "out",
-                                                }
-                                            ]
-                                        }
+                                        "r1": {"export-policy": ["rm_r1_out_ipv6"]}
                                     }
                                 }
                             }
@@ -1404,52 +1185,46 @@ def test_add_and_remove_community_list_referenced_by_rmap_p0():
         # Create standard large commumity-list
         input_dict_1 = {
             "r3": {
-                "bgp_community_lists": [
-                    {
-                        "community_type": "standard",
-                        "action": "permit",
-                        "name": "rmap_lcomm_{}".format(addr_type),
-                        "value": "1:1:1 1:2:3 2:1:1 2:2:2",
-                        "large": True,
-                    }
-                ]
+                "policy": {
+                    "large-community-list": [
+                        large_community_list(
+                            "rmap_lcomm_{}".format(addr_type), "1:1:1 1:2:3 2:1:1 2:2:2"
+                        )
+                    ]
+                }
             }
         }
-        result = create_bgp_community_lists(tgen, input_dict_1)
+        result = create_policy(tgen, input_dict_1)
         assert result is True, "Testcase {} : Failed \n Error: {}".format(
             tc_name, result
         )
 
     # Verify BGP large community is created
-    result = verify_create_community_list(tgen, input_dict_1)
+    names = ["rmap_lcomm_{}".format(addr_type) for addr_type in ADDR_TYPES]
+    result = verify_policy(tgen, {"r3": {"large-community-list": names}})
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
     for addr_type in ADDR_TYPES:
-        # Create route map
+        # Create policy
+        members = {"list": "rmap_lcomm_" + addr_type, "match": "all-members"}
         input_dict_2 = {
             "r3": {
-                "route_maps": {
-                    "rm_r3_in_{}".format(addr_type): [
-                        {
-                            "action": "permit",
-                            "match": {
-                                addr_type: {
-                                    "large-community-list": {
-                                        "id": "rmap_lcomm_" + addr_type
-                                    }
-                                }
-                            },
-                        }
+                "policy": {
+                    "policy-statement": [
+                        statement(
+                            "rm_r3_in_{}".format(addr_type),
+                            entry(10, {"large-community": members}),
+                        )
                     ]
                 }
             }
         }
-        result = create_route_maps(tgen, input_dict_2)
+        result = create_policy(tgen, input_dict_2)
         assert result is True, "Testcase {} : Failed \n Error: {}".format(
             tc_name, result
         )
 
-    # Configure neighbor for route map
+    # Configure neighbor for policy
     input_dict_3 = {
         "r3": {
             "bgp": {
@@ -1459,14 +1234,7 @@ def test_add_and_remove_community_list_referenced_by_rmap_p0():
                             "neighbor": {
                                 "r1": {
                                     "dest_link": {
-                                        "r3": {
-                                            "route_maps": [
-                                                {
-                                                    "name": "rm_r3_in_ipv4",
-                                                    "direction": "in",
-                                                }
-                                            ]
-                                        }
+                                        "r3": {"import-policy": ["rm_r3_in_ipv4"]}
                                     }
                                 }
                             }
@@ -1477,14 +1245,7 @@ def test_add_and_remove_community_list_referenced_by_rmap_p0():
                             "neighbor": {
                                 "r1": {
                                     "dest_link": {
-                                        "r3": {
-                                            "route_maps": [
-                                                {
-                                                    "name": "rm_r3_in_ipv6",
-                                                    "direction": "in",
-                                                }
-                                            ]
-                                        }
+                                        "r3": {"import-policy": ["rm_r3_in_ipv6"]}
                                     }
                                 }
                             }
@@ -1532,7 +1293,7 @@ def test_add_and_remove_community_list_referenced_by_rmap_p0():
 def test_multiple_match_statement_in_route_map_logical_ORed_p0():
     """
     TC_45:
-    Test multiple match statements as part of a route-map"s single
+    Test multiple match statements as part of a policy"s single
     sequence number. (Logical OR-ed of multiple match statements)
     """
     tgen = get_topogen()
@@ -1587,97 +1348,60 @@ def test_multiple_match_statement_in_route_map_logical_ORed_p0():
     # Create ip prefix list
     input_dict_2 = {
         "r3": {
-            "prefix_lists": {
-                "ipv4": {
-                    "pf_list_1_ipv4": [
-                        {"seqid": 10, "network": "any", "action": "permit"}
-                    ]
-                },
-                "ipv6": {
-                    "pf_list_1_ipv6": [
-                        {"seqid": 100, "network": "any", "action": "permit"}
-                    ]
-                },
+            "policy": {
+                "prefix-list": [
+                    prefix_list("pf_list_1_ipv4", "10.0.30.1/32"),
+                    prefix_list("pf_list_1_ipv6", "1::1/128"),
+                ]
             }
         }
     }
-    result = create_prefix_lists(tgen, input_dict_2)
+    result = create_policy(tgen, input_dict_2)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
     # Create ip prefix list
     input_dict_2 = {
         "r3": {
-            "prefix_lists": {
-                "ipv4": {
-                    "pf_list_2_ipv4": [
-                        {"seqid": 10, "network": "any", "action": "permit"}
-                    ]
-                },
-                "ipv6": {
-                    "pf_list_2_ipv6": [
-                        {"seqid": 100, "network": "any", "action": "permit"}
-                    ]
-                },
+            "policy": {
+                "prefix-list": [
+                    prefix_list("pf_list_2_ipv4", ("0.0.0.0/0", "orlonger")),
+                    prefix_list("pf_list_2_ipv6", ("::/0", "orlonger")),
+                ]
             }
         }
     }
-    result = create_prefix_lists(tgen, input_dict_2)
+    result = create_policy(tgen, input_dict_2)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
-    input_dict_3_addr_type = {}
-    # Create route map
+    # A route is taken by the first entry that is true for it
     for addr_type in ADDR_TYPES:
         input_dict_3 = {
             "r3": {
-                "route_maps": {
-                    "rmap_match_pf_1_{}".format(addr_type): [
-                        {
-                            "action": "permit",
-                            "seq_id": "5",
-                            "match": {
-                                addr_type: {
-                                    "prefix_lists": "pf_list_1_{}".format(addr_type)
-                                }
-                            },
-                            "set": {"locPrf": 150},
-                        }
+                "policy": {
+                    "policy-statement": [
+                        statement(
+                            "rmap_match_pf_1_{}".format(addr_type),
+                            entry(
+                                5,
+                                {"prefix-list": "pf_list_1_{}".format(addr_type)},
+                                {"local-preference": {"set": 150}},
+                            ),
+                            entry(
+                                10,
+                                {"prefix-list": "pf_list_2_{}".format(addr_type)},
+                                {"local-preference": {"set": 200}},
+                            ),
+                        )
                     ]
                 }
             }
         }
-        input_dict_3_addr_type[addr_type] = input_dict_3
-        result = create_route_maps(tgen, input_dict_3)
+        result = create_policy(tgen, input_dict_3)
         assert result is True, "Testcase {} : Failed \n Error: {}".format(
             tc_name, result
         )
 
-    # Create route map
-    for addr_type in ADDR_TYPES:
-        input_dict_3 = {
-            "r3": {
-                "route_maps": {
-                    "rmap_match_pf_1_{}".format(addr_type): [
-                        {
-                            "action": "permit",
-                            "seq_id": "5",
-                            "match": {
-                                addr_type: {
-                                    "prefix_lists": "pf_list_1_{}".format(addr_type)
-                                }
-                            },
-                            "set": {"locPrf": 200},
-                        }
-                    ]
-                }
-            }
-        }
-        input_dict_3_addr_type[addr_type] = input_dict_3
-        result = create_route_maps(tgen, input_dict_3)
-        assert result is True, "Testcase {} : Failed \n Error: {}".format(
-            tc_name, result
-        )
-
-    # Configure neighbor for route map
+    # Configure neighbor for policy
     input_dict_6 = {
         "r3": {
             "bgp": {
@@ -1688,12 +1412,7 @@ def test_multiple_match_statement_in_route_map_logical_ORed_p0():
                                 "r1": {
                                     "dest_link": {
                                         "r3": {
-                                            "route_maps": [
-                                                {
-                                                    "name": "rmap_match_pf_1_ipv4",
-                                                    "direction": "in",
-                                                }
-                                            ]
+                                            "import-policy": ["rmap_match_pf_1_ipv4"]
                                         }
                                     }
                                 }
@@ -1706,12 +1425,7 @@ def test_multiple_match_statement_in_route_map_logical_ORed_p0():
                                 "r1": {
                                     "dest_link": {
                                         "r3": {
-                                            "route_maps": [
-                                                {
-                                                    "name": "rmap_match_pf_1_ipv6",
-                                                    "direction": "in",
-                                                }
-                                            ]
+                                            "import-policy": ["rmap_match_pf_1_ipv6"]
                                         }
                                     }
                                 }
@@ -1740,14 +1454,12 @@ def test_multiple_match_statement_in_route_map_logical_ORed_p0():
     dut = "r3"
     routes = {"ipv4": ["10.0.30.1/32"], "ipv6": ["1::1/128"]}
     for addr_type in ADDR_TYPES:
-        rmap_name = "rmap_match_pf_1_{}".format(addr_type)
         result = verify_bgp_attributes(
             tgen,
             addr_type,
             dut,
             routes[addr_type],
-            rmap_name,
-            input_dict_3_addr_type[addr_type],
+            {"locPrf": 150},
         )
         assert result is True, "Testcase {} : Failed \n Error: {}".format(
             tc_name, result
@@ -1757,7 +1469,7 @@ def test_multiple_match_statement_in_route_map_logical_ORed_p0():
     routes = {"ipv4": ["20.0.30.1/32"], "ipv6": ["2::1/128"]}
     for addr_type in ADDR_TYPES:
         result = verify_bgp_attributes(
-            tgen, addr_type, dut, routes[addr_type], rmap_name, input_dict_3
+            tgen, addr_type, dut, routes[addr_type], {"locPrf": 200}
         )
         assert result is True, "Testcase {} : Failed \n Error: {}".format(
             tc_name, result
@@ -1772,7 +1484,7 @@ def test_multiple_match_statement_in_route_map_logical_ORed_p0():
 def test_multiple_match_statement_in_route_map_logical_ANDed_p1():
     """
     TC_44:
-    Test multiple match statements as part of a route-map"s single
+    Test multiple match statements as part of a policy"s single
     sequence number. (Logical AND of multiple match statements)
     """
     tgen = get_topogen()
@@ -1786,28 +1498,36 @@ def test_multiple_match_statement_in_route_map_logical_ANDed_p1():
     write_test_header(tc_name)
     reset_config_on_routers(tgen)
 
-    # Create route map
+    # Create policy
     for addr_type in ADDR_TYPES:
         input_dict_5 = {
             "r1": {
-                "route_maps": {
-                    "rm_r1_out_{}".format(addr_type): [
-                        {
-                            "action": "permit",
-                            "set": {
-                                "large_community": {"num": "1:1:1 1:2:3 2:1:1 2:2:2"}
-                            },
-                        }
+                "policy": {
+                    "policy-statement": [
+                        statement(
+                            "rm_r1_out_{}".format(addr_type),
+                            entry(
+                                10,
+                                {},
+                                {
+                                    "large-community": {
+                                        "set": large_communities(
+                                            "1:1:1 1:2:3 2:1:1 2:2:2"
+                                        )
+                                    }
+                                },
+                            ),
+                        )
                     ]
                 }
             }
         }
-        result = create_route_maps(tgen, input_dict_5)
+        result = create_policy(tgen, input_dict_5)
         assert result is True, "Testcase {} : Failed \n Error: {}".format(
             tc_name, result
         )
 
-    # Configure neighbor for route map
+    # Configure neighbor for policy
     for addr_type in ADDR_TYPES:
         input_dict_6 = {
             "r1": {
@@ -1819,13 +1539,8 @@ def test_multiple_match_statement_in_route_map_logical_ANDed_p1():
                                     "r3": {
                                         "dest_link": {
                                             "r1": {
-                                                "route_maps": [
-                                                    {
-                                                        "name": "rm_r1_out_{}".format(
-                                                            addr_type
-                                                        ),
-                                                        "direction": "out",
-                                                    }
+                                                "export-policy": [
+                                                    "rm_r1_out_{}".format(addr_type)
                                                 ]
                                             }
                                         }
@@ -1845,21 +1560,15 @@ def test_multiple_match_statement_in_route_map_logical_ANDed_p1():
     # Create ip prefix list
     input_dict_2 = {
         "r3": {
-            "prefix_lists": {
-                "ipv4": {
-                    "pf_list_1_ipv4": [
-                        {"seqid": 10, "network": "any", "action": "permit"}
-                    ]
-                },
-                "ipv6": {
-                    "pf_list_1_ipv6": [
-                        {"seqid": 100, "network": "any", "action": "permit"}
-                    ]
-                },
+            "policy": {
+                "prefix-list": [
+                    prefix_list("pf_list_1_ipv4", ("0.0.0.0/0", "orlonger")),
+                    prefix_list("pf_list_1_ipv6", ("::/0", "orlonger")),
+                ]
             }
         }
     }
-    result = create_prefix_lists(tgen, input_dict_2)
+    result = create_policy(tgen, input_dict_2)
 
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
@@ -1867,82 +1576,75 @@ def test_multiple_match_statement_in_route_map_logical_ANDed_p1():
         # Create standard large commumity-list
         input_dict_1 = {
             "r3": {
-                "bgp_community_lists": [
-                    {
-                        "community_type": "standard",
-                        "action": "permit",
-                        "name": "rmap_lcomm_{}".format(addr_type),
-                        "value": "1:1:1 1:2:3 2:1:1 2:2:2",
-                        "large": True,
-                    }
-                ]
+                "policy": {
+                    "large-community-list": [
+                        large_community_list(
+                            "rmap_lcomm_{}".format(addr_type), "1:1:1 1:2:3 2:1:1 2:2:2"
+                        )
+                    ]
+                }
             }
         }
-        result = create_bgp_community_lists(tgen, input_dict_1)
+        result = create_policy(tgen, input_dict_1)
         assert result is True, "Testcase {} : Failed \n Error: {}".format(
             tc_name, result
         )
 
     # Verify BGP large community is created
-    result = verify_create_community_list(tgen, input_dict_1)
+    names = ["rmap_lcomm_{}".format(addr_type) for addr_type in ADDR_TYPES]
+    result = verify_policy(tgen, {"r3": {"large-community-list": names}})
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
-    # Create route map
+    # Create policy
     for addr_type in ADDR_TYPES:
         input_dict_3 = {
             "r3": {
-                "route_maps": {
-                    "rmap_match_pf_1_{}".format(addr_type): [
-                        {
-                            "action": "permit",
-                            "seq_id": "5",
-                            "match": {
-                                addr_type: {
-                                    "prefix_lists": "pf_list_1_{}".format(addr_type)
-                                }
-                            },
-                            "set": {
-                                "locPrf": 150,
-                            },
-                        }
+                "policy": {
+                    "policy-statement": [
+                        statement(
+                            "rmap_match_pf_1_{}".format(addr_type),
+                            entry(
+                                5,
+                                {"prefix-list": "pf_list_1_{}".format(addr_type)},
+                                {"local-preference": {"set": 150}},
+                            ),
+                        )
                     ]
                 }
             }
         }
-        result = create_route_maps(tgen, input_dict_3)
+        result = create_policy(tgen, input_dict_3)
         assert result is True, "Testcase {} : Failed \n Error: {}".format(
             tc_name, result
         )
 
     for addr_type in ADDR_TYPES:
-        # Create route map
+        # Create policy
+        members = {"list": "rmap_lcomm_" + addr_type, "match": "all-members"}
         input_dict_3 = {
             "r3": {
-                "route_maps": {
-                    "rmap_match_pf_1_{}".format(addr_type): [
-                        {
-                            "action": "permit",
-                            "seq_id": "5",
-                            "match": {
-                                addr_type: {
-                                    "large_community_list": {
-                                        "id": "rmap_lcomm_" + addr_type
-                                    }
-                                }
-                            },
-                            "set": {
-                                "locPrf": 150,
-                            },
-                        }
+                "policy": {
+                    "policy-statement": [
+                        statement(
+                            "rmap_match_pf_1_{}".format(addr_type),
+                            entry(
+                                5,
+                                {
+                                    "prefix-list": "pf_list_1_{}".format(addr_type),
+                                    "large-community": members,
+                                },
+                                {"local-preference": {"set": 150}},
+                            ),
+                        )
                     ]
                 }
             }
         }
-        result = create_route_maps(tgen, input_dict_3)
+        result = create_policy(tgen, input_dict_3)
         assert result is True, "Testcase {} : Failed \n Error: {}".format(
             tc_name, result
         )
-    # Configure neighbor for route map
+    # Configure neighbor for policy
     for addr_type in ADDR_TYPES:
         input_dict_4 = {
             "r3": {
@@ -1954,13 +1656,10 @@ def test_multiple_match_statement_in_route_map_logical_ANDed_p1():
                                     "r1": {
                                         "dest_link": {
                                             "r3": {
-                                                "route_maps": [
-                                                    {
-                                                        "name": "rmap_match_pf_1_{}".format(
-                                                            addr_type
-                                                        ),
-                                                        "direction": "in",
-                                                    }
+                                                "import-policy": [
+                                                    "rmap_match_pf_1_{}".format(
+                                                        addr_type
+                                                    )
                                                 ]
                                             }
                                         }
@@ -1994,9 +1693,8 @@ def test_multiple_match_statement_in_route_map_logical_ANDed_p1():
         "ipv6": ["1::1/128", "1::2/128"],
     }
     for addr_type in ADDR_TYPES:
-        rmap_name = "rmap_match_pf_1_{}".format(addr_type)
         result = verify_bgp_attributes(
-            tgen, addr_type, dut, routes[addr_type], rmap_name, input_dict_3
+            tgen, addr_type, dut, routes[addr_type], {"locPrf": 150}
         )
         assert result is True, "Testcase {} : Failed \n Error: {}".format(
             tc_name, result
@@ -2011,7 +1709,7 @@ def test_multiple_match_statement_in_route_map_logical_ANDed_p1():
 def test_add_remove_rmap_to_specific_neighbor_p0():
     """
     TC_41:
-    Test add/remove route-maps to specific neighbor and see if
+    Test add/remove policies to specific neighbor and see if
     it takes effect as intended
     """
     tgen = get_topogen()
@@ -2028,51 +1726,41 @@ def test_add_remove_rmap_to_specific_neighbor_p0():
     # Create ip prefix list
     input_dict_2 = {
         "r3": {
-            "prefix_lists": {
-                "ipv4": {
-                    "pf_list_1_ipv4": [
-                        {"seqid": 10, "network": "any", "action": "deny"}
-                    ]
-                },
-                "ipv6": {
-                    "pf_list_1_ipv6": [
-                        {"seqid": 100, "network": "any", "action": "deny"}
-                    ]
-                },
+            "policy": {
+                "prefix-list": [
+                    prefix_list("pf_list_1_ipv4"),
+                    prefix_list("pf_list_1_ipv6"),
+                ]
             }
         }
     }
-    result = create_prefix_lists(tgen, input_dict_2)
+    result = create_policy(tgen, input_dict_2)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
-    # Create route map
+    # Create policy
     for addr_type in ADDR_TYPES:
         input_dict_3 = {
             "r3": {
-                "route_maps": {
-                    "rmap_match_pf_1_{}".format(addr_type): [
-                        {
-                            "action": "permit",
-                            "seq_id": "5",
-                            "match": {
-                                addr_type: {
-                                    "prefix_lists": "pf_list_1_{}".format(addr_type)
-                                }
-                            },
-                            "set": {
-                                "locPrf": 150,
-                            },
-                        }
+                "policy": {
+                    "policy-statement": [
+                        statement(
+                            "rmap_match_pf_1_{}".format(addr_type),
+                            entry(
+                                5,
+                                {"prefix-list": "pf_list_1_{}".format(addr_type)},
+                                {"local-preference": {"set": 150}},
+                            ),
+                        )
                     ]
                 }
             }
         }
-        result = create_route_maps(tgen, input_dict_3)
+        result = create_policy(tgen, input_dict_3)
         assert result is True, "Testcase {} : Failed \n Error: {}".format(
             tc_name, result
         )
 
-    # Configure neighbor for route map
+    # Configure neighbor for policy
     input_dict_4 = {
         "r3": {
             "bgp": {
@@ -2083,12 +1771,7 @@ def test_add_remove_rmap_to_specific_neighbor_p0():
                                 "r1": {
                                     "dest_link": {
                                         "r3": {
-                                            "route_maps": [
-                                                {
-                                                    "name": "rmap_match_pf_1_ipv4",
-                                                    "direction": "in",
-                                                }
-                                            ]
+                                            "import-policy": ["rmap_match_pf_1_ipv4"]
                                         }
                                     }
                                 }
@@ -2101,12 +1784,7 @@ def test_add_remove_rmap_to_specific_neighbor_p0():
                                 "r1": {
                                     "dest_link": {
                                         "r3": {
-                                            "route_maps": [
-                                                {
-                                                    "name": "rmap_match_pf_1_ipv6",
-                                                    "direction": "in",
-                                                }
-                                            ]
+                                            "import-policy": ["rmap_match_pf_1_ipv6"]
                                         }
                                     }
                                 }
@@ -2143,38 +1821,14 @@ def test_add_remove_rmap_to_specific_neighbor_p0():
                     "ipv4": {
                         "unicast": {
                             "neighbor": {
-                                "r1": {
-                                    "dest_link": {
-                                        "r3": {
-                                            "route_maps": [
-                                                {
-                                                    "name": "rmap_match_pf_1_ipv4",
-                                                    "direction": "in",
-                                                    "delete": True,
-                                                }
-                                            ]
-                                        }
-                                    }
-                                }
+                                "r1": {"dest_link": {"r3": {"import-policy": []}}}
                             }
                         }
                     },
                     "ipv6": {
                         "unicast": {
                             "neighbor": {
-                                "r1": {
-                                    "dest_link": {
-                                        "r3": {
-                                            "route_maps": [
-                                                {
-                                                    "name": "rmap_match_pf_1_ipv6",
-                                                    "direction": "in",
-                                                    "delete": True,
-                                                }
-                                            ]
-                                        }
-                                    }
-                                }
+                                "r1": {"dest_link": {"r3": {"import-policy": []}}}
                             }
                         }
                     },
@@ -2206,7 +1860,7 @@ def test_clear_bgp_and_flap_interface_to_verify_rmap_properties_p0():
     """
     TC_56:
     Test clear BGP sessions and interface flaps to see if
-    route-map properties are intact.
+    policy properties are intact.
     """
     tgen = get_topogen()
     global bgp_convergence
@@ -2222,49 +1876,41 @@ def test_clear_bgp_and_flap_interface_to_verify_rmap_properties_p0():
     # Create ip prefix list
     input_dict_2 = {
         "r3": {
-            "prefix_lists": {
-                "ipv4": {
-                    "pf_list_1_ipv4": [
-                        {"seqid": 10, "network": "any", "action": "permit"}
-                    ]
-                },
-                "ipv6": {
-                    "pf_list_1_ipv6": [
-                        {"seqid": 100, "network": "any", "action": "permit"}
-                    ]
-                },
+            "policy": {
+                "prefix-list": [
+                    prefix_list("pf_list_1_ipv4", ("0.0.0.0/0", "orlonger")),
+                    prefix_list("pf_list_1_ipv6", ("::/0", "orlonger")),
+                ]
             }
         }
     }
-    result = create_prefix_lists(tgen, input_dict_2)
+    result = create_policy(tgen, input_dict_2)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
-    # Create route map
+    # Create policy
     for addr_type in ADDR_TYPES:
         input_dict_3 = {
             "r3": {
-                "route_maps": {
-                    "rmap_match_pf_1_{}".format(addr_type): [
-                        {
-                            "action": "permit",
-                            "seq_id": "5",
-                            "match": {
-                                addr_type: {
-                                    "prefix_lists": "pf_list_1_{}".format(addr_type)
-                                }
-                            },
-                            "set": {"locPrf": 150, "weight": 100},
-                        }
+                "policy": {
+                    "policy-statement": [
+                        statement(
+                            "rmap_match_pf_1_{}".format(addr_type),
+                            entry(
+                                5,
+                                {"prefix-list": "pf_list_1_{}".format(addr_type)},
+                                {"local-preference": {"set": 150}, "weight": 100},
+                            ),
+                        )
                     ]
                 }
             }
         }
-        result = create_route_maps(tgen, input_dict_3)
+        result = create_policy(tgen, input_dict_3)
         assert result is True, "Testcase {} : Failed \n Error: {}".format(
             tc_name, result
         )
 
-    # Configure neighbor for route map
+    # Configure neighbor for policy
     input_dict_4 = {
         "r3": {
             "bgp": {
@@ -2275,12 +1921,7 @@ def test_clear_bgp_and_flap_interface_to_verify_rmap_properties_p0():
                                 "r1": {
                                     "dest_link": {
                                         "r3": {
-                                            "route_maps": [
-                                                {
-                                                    "name": "rmap_match_pf_1_ipv4",
-                                                    "direction": "in",
-                                                }
-                                            ]
+                                            "import-policy": ["rmap_match_pf_1_ipv4"]
                                         }
                                     }
                                 }
@@ -2293,12 +1934,7 @@ def test_clear_bgp_and_flap_interface_to_verify_rmap_properties_p0():
                                 "r1": {
                                     "dest_link": {
                                         "r3": {
-                                            "route_maps": [
-                                                {
-                                                    "name": "rmap_match_pf_1_ipv6",
-                                                    "direction": "in",
-                                                }
-                                            ]
+                                            "import-policy": ["rmap_match_pf_1_ipv6"]
                                         }
                                     }
                                 }
@@ -2330,9 +1966,8 @@ def test_clear_bgp_and_flap_interface_to_verify_rmap_properties_p0():
         "ipv6": ["1::1/128", "1::2/128"],
     }
     for addr_type in ADDR_TYPES:
-        rmap_name = "rmap_match_pf_1_{}".format(addr_type)
         result = verify_bgp_attributes(
-            tgen, addr_type, dut, routes[addr_type], rmap_name, input_dict_3
+            tgen, addr_type, dut, routes[addr_type], {"locPrf": 150, "weight": 100}
         )
         assert result is True, "Testcase {} : Failed \n Error: {}".format(
             tc_name, result
@@ -2360,15 +1995,14 @@ def test_clear_bgp_and_flap_interface_to_verify_rmap_properties_p0():
         "ipv6": ["1::1/128", "1::2/128"],
     }
     for addr_type in ADDR_TYPES:
-        rmap_name = "rmap_match_pf_1_{}".format(addr_type)
         result = verify_bgp_attributes(
-            tgen, addr_type, dut, routes[addr_type], rmap_name, input_dict_3
+            tgen, addr_type, dut, routes[addr_type], {"locPrf": 150, "weight": 100}
         )
         assert result is True, "Testcase {} : Failed \n Error: {}".format(
             tc_name, result
         )
 
-    # Flap interface to see if route-map properties are intact
+    # Flap interface to see if policy properties are intact
     # Shutdown interface
     dut = "r3"
     intf = "r3-r1-eth0"
@@ -2402,9 +2036,8 @@ def test_clear_bgp_and_flap_interface_to_verify_rmap_properties_p0():
         "ipv6": ["1::1/128", "1::2/128"],
     }
     for addr_type in ADDR_TYPES:
-        rmap_name = "rmap_match_pf_1_{}".format(addr_type)
         result = verify_bgp_attributes(
-            tgen, addr_type, dut, routes[addr_type], rmap_name, input_dict_3
+            tgen, addr_type, dut, routes[addr_type], {"locPrf": 150, "weight": 100}
         )
         assert result is True, "Testcase {} : Failed \n Error: {}".format(
             tc_name, result
@@ -2433,26 +2066,29 @@ def test_rmap_without_match_and_set_clause_p0():
     write_test_header(tc_name)
     reset_config_on_routers(tgen)
 
-    # Create route map
+    # Create policy
     for addr_type in ADDR_TYPES:
         input_dict_3 = {
             "r3": {
-                "route_maps": {
-                    "rmap_no_match_set_1_{}".format(addr_type): [
-                        {"action": "permit", "seq_id": "5"}
-                    ],
-                    "rmap_no_match_set_2_{}".format(addr_type): [
-                        {"action": "deny", "seq_id": "5"}
-                    ],
+                "policy": {
+                    "policy-statement": [
+                        statement(
+                            "rmap_no_match_set_1_{}".format(addr_type), entry(5, {})
+                        ),
+                        statement(
+                            "rmap_no_match_set_2_{}".format(addr_type),
+                            entry(5, {}, "reject"),
+                        ),
+                    ]
                 }
             }
         }
-        result = create_route_maps(tgen, input_dict_3)
+        result = create_policy(tgen, input_dict_3)
         assert result is True, "Testcase {} : Failed \n Error: {}".format(
             tc_name, result
         )
 
-    # Configure neighbor for route map
+    # Configure neighbor for policy
     input_dict_4 = {
         "r3": {
             "bgp": {
@@ -2463,11 +2099,8 @@ def test_rmap_without_match_and_set_clause_p0():
                                 "r1": {
                                     "dest_link": {
                                         "r3": {
-                                            "route_maps": [
-                                                {
-                                                    "name": "rmap_no_match_set_1_ipv4",
-                                                    "direction": "in",
-                                                }
+                                            "import-policy": [
+                                                "rmap_no_match_set_1_ipv4"
                                             ]
                                         }
                                     }
@@ -2475,11 +2108,8 @@ def test_rmap_without_match_and_set_clause_p0():
                                 "r4": {
                                     "dest_link": {
                                         "r3": {
-                                            "route_maps": [
-                                                {
-                                                    "name": "rmap_no_match_set_2_ipv4",
-                                                    "direction": "out",
-                                                }
+                                            "export-policy": [
+                                                "rmap_no_match_set_2_ipv4"
                                             ]
                                         }
                                     }
@@ -2493,11 +2123,8 @@ def test_rmap_without_match_and_set_clause_p0():
                                 "r1": {
                                     "dest_link": {
                                         "r3": {
-                                            "route_maps": [
-                                                {
-                                                    "name": "rmap_no_match_set_1_ipv6",
-                                                    "direction": "in",
-                                                }
+                                            "import-policy": [
+                                                "rmap_no_match_set_1_ipv6"
                                             ]
                                         }
                                     }
@@ -2505,11 +2132,8 @@ def test_rmap_without_match_and_set_clause_p0():
                                 "r4": {
                                     "dest_link": {
                                         "r3": {
-                                            "route_maps": [
-                                                {
-                                                    "name": "rmap_no_match_set_2_ipv6",
-                                                    "direction": "out",
-                                                }
+                                            "export-policy": [
+                                                "rmap_no_match_set_2_ipv6"
                                             ]
                                         }
                                     }
@@ -2556,8 +2180,8 @@ def test_rmap_without_match_and_set_clause_p0():
 def test_set_localpref_weight_to_ebgp_and_med_to_ibgp_peers_p0():
     """
     TC_48:
-    Create route map setting local preference and weight to eBGP peeer
-    and metric to ibgp peer and verifying it should not get advertised
+    A policy that sets the local preference or the weight is refused
+    towards an eBGP peer, one that sets the metric is taken from an iBGP peer
     """
     tgen = get_topogen()
     global bgp_convergence
@@ -2573,72 +2197,57 @@ def test_set_localpref_weight_to_ebgp_and_med_to_ibgp_peers_p0():
     # Create ip prefix list
     input_dict_2 = {
         "r3": {
-            "prefix_lists": {
-                "ipv4": {
-                    "pf_list_1_ipv4": [
-                        {"seqid": 10, "network": "any", "action": "permit"}
-                    ]
-                },
-                "ipv6": {
-                    "pf_list_1_ipv6": [
-                        {"seqid": 100, "network": "any", "action": "permit"}
-                    ]
-                },
+            "policy": {
+                "prefix-list": [
+                    prefix_list("pf_list_1_ipv4", ("0.0.0.0/0", "orlonger")),
+                    prefix_list("pf_list_1_ipv6", ("::/0", "orlonger")),
+                ]
             }
         }
     }
-    result = create_prefix_lists(tgen, input_dict_2)
+    result = create_policy(tgen, input_dict_2)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
-    # Create route map
-    input_dict_3_addr_type = {}
+    # Create policy
     for addr_type in ADDR_TYPES:
         input_dict_3 = {
             "r3": {
-                "route_maps": {
-                    "rmap_match_pf_1_{}".format(addr_type): [
-                        {
-                            "action": "permit",
-                            "match": {
-                                addr_type: {
-                                    "prefix_lists": "pf_list_1_{}".format(addr_type)
-                                }
-                            },
-                            "set": {"metric": 50},
-                        }
-                    ],
-                    "rmap_match_pf_2_{}".format(addr_type): [
-                        {
-                            "action": "permit",
-                            "match": {
-                                addr_type: {
-                                    "prefix_lists": "pf_list_1_{}".format(addr_type)
-                                }
-                            },
-                            "set": {"locPrf": 150},
-                        }
-                    ],
-                    "rmap_match_pf_3_{}".format(addr_type): [
-                        {
-                            "action": "permit",
-                            "match": {
-                                addr_type: {
-                                    "prefix_lists": "pf_list_1_{}".format(addr_type)
-                                }
-                            },
-                            "set": {"weight": 1000},
-                        }
-                    ],
+                "policy": {
+                    "policy-statement": [
+                        statement(
+                            "rmap_match_pf_1_{}".format(addr_type),
+                            entry(
+                                10,
+                                {"prefix-list": "pf_list_1_{}".format(addr_type)},
+                                {"metric": {"set": 50}},
+                            ),
+                        ),
+                        statement(
+                            "rmap_match_pf_2_{}".format(addr_type),
+                            entry(
+                                10,
+                                {"prefix-list": "pf_list_1_{}".format(addr_type)},
+                                {"local-preference": {"set": 150}},
+                            ),
+                        ),
+                        statement(
+                            "rmap_match_pf_3_{}".format(addr_type),
+                            entry(
+                                10,
+                                {"prefix-list": "pf_list_1_{}".format(addr_type)},
+                                {"weight": 1000},
+                            ),
+                        ),
+                    ]
                 }
             }
         }
-        input_dict_3_addr_type[addr_type] = input_dict_3
-        result = create_route_maps(tgen, input_dict_3)
+        result = create_policy(tgen, input_dict_3)
         assert result is True, "Testcase {} : Failed \n Error: {}".format(
             tc_name, result
         )
 
-    # Configure neighbor for route map
+    # Configure neighbor for policy
     input_dict_4 = {
         "r3": {
             "bgp": {
@@ -2649,36 +2258,7 @@ def test_set_localpref_weight_to_ebgp_and_med_to_ibgp_peers_p0():
                                 "r1": {
                                     "dest_link": {
                                         "r3": {
-                                            "route_maps": [
-                                                {
-                                                    "name": "rmap_match_pf_1_ipv4",
-                                                    "direction": "in",
-                                                }
-                                            ]
-                                        }
-                                    }
-                                },
-                                "r4": {
-                                    "dest_link": {
-                                        "r3": {
-                                            "route_maps": [
-                                                {
-                                                    "name": "rmap_match_pf_2_ipv4",
-                                                    "direction": "out",
-                                                }
-                                            ]
-                                        }
-                                    }
-                                },
-                                "r5": {
-                                    "dest_link": {
-                                        "r3": {
-                                            "route_maps": [
-                                                {
-                                                    "name": "rmap_match_pf_3_ipv4",
-                                                    "direction": "out",
-                                                }
-                                            ]
+                                            "import-policy": ["rmap_match_pf_1_ipv4"]
                                         }
                                     }
                                 },
@@ -2691,36 +2271,7 @@ def test_set_localpref_weight_to_ebgp_and_med_to_ibgp_peers_p0():
                                 "r1": {
                                     "dest_link": {
                                         "r3": {
-                                            "route_maps": [
-                                                {
-                                                    "name": "rmap_match_pf_1_ipv6",
-                                                    "direction": "in",
-                                                }
-                                            ]
-                                        }
-                                    }
-                                },
-                                "r4": {
-                                    "dest_link": {
-                                        "r3": {
-                                            "route_maps": [
-                                                {
-                                                    "name": "rmap_match_pf_2_ipv6",
-                                                    "direction": "out",
-                                                }
-                                            ]
-                                        }
-                                    }
-                                },
-                                "r5": {
-                                    "dest_link": {
-                                        "r3": {
-                                            "route_maps": [
-                                                {
-                                                    "name": "rmap_match_pf_3_ipv6",
-                                                    "direction": "out",
-                                                }
-                                            ]
+                                            "import-policy": ["rmap_match_pf_1_ipv6"]
                                         }
                                     }
                                 },
@@ -2751,82 +2302,40 @@ def test_set_localpref_weight_to_ebgp_and_med_to_ibgp_peers_p0():
         "ipv4": ["10.0.20.1/32", "10.0.20.2/32"],
         "ipv6": ["1::1/128", "1::2/128"],
     }
-    rmap_name = "rmap_match_pf_1"
     for addr_type in ADDR_TYPES:
-        rmap_name = "rmap_match_pf_1_{}".format(addr_type)
         result = verify_bgp_attributes(
-            tgen, addr_type, dut, routes[addr_type], rmap_name, input_dict_3
+            tgen, addr_type, dut, routes[addr_type], {"metric": 50}
         )
         assert result is True, "Testcase {} : Failed \n Error: {}".format(
             tc_name, result
         )
+
+    # The attributes stay on this router, so no export to these peers takes them
+    for peer, name in (("r4", "rmap_match_pf_2"), ("r5", "rmap_match_pf_3")):
+        for addr_type in ADDR_TYPES:
+            bound = {"export-policy": ["{}_{}".format(name, addr_type)]}
+            neighbor = {peer: {"dest_link": {"r3": bound}}}
+            input_dict_5 = {
+                "r3": {
+                    "bgp": {
+                        "address_family": {
+                            addr_type: {"unicast": {"neighbor": neighbor}}
+                        }
+                    }
+                }
+            }
+            result = create_router_bgp(tgen, topo, input_dict_5)
+            assert result is not True, "Testcase {} : Failed \n Error: {}".format(
+                tc_name, "{} is bound to {}".format(bound, peer)
+            )
 
     # Verifying RIB routes
-    dut = "r4"
-    protocol = "bgp"
-    for addr_type in ADDR_TYPES:
-        result = verify_rib(tgen, addr_type, dut, input_dict, protocol=protocol)
-        assert result is True, "Testcase {} : Failed \n Error: {}".format(
-            tc_name, result
-        )
-
-    # Verifying BGP set attributes
-    dut = "r4"
-    routes = {
-        "ipv4": ["10.0.20.1/32", "10.0.20.2/32"],
-        "ipv6": ["1::1/128", "1::2/128"],
-    }
-    rmap_name = "rmap_match_pf_2"
-    for addr_type in ADDR_TYPES:
-        rmap_name = "rmap_match_pf_2_{}".format(addr_type)
-
-        result = verify_bgp_attributes(
-            tgen,
-            addr_type,
-            dut,
-            routes[addr_type],
-            rmap_name,
-            input_dict_3_addr_type[addr_type],
-            expected=False,
-        )
-        assert result is not True, (
-            "Testcase {} : Failed \n "
-            "Expected: BGP attributes should not be set in {} FIB \n "
-            "Found: {}".format(tc_name, dut, result)
-        )
-
-    # Verifying RIB routes
-    dut = "r5"
-    protocol = "bgp"
-    for addr_type in ADDR_TYPES:
-        result = verify_rib(tgen, addr_type, dut, input_dict, protocol=protocol)
-        assert result is True, "Testcase {} : Failed \n Error: {}".format(
-            tc_name, result
-        )
-    # Verifying BGP set attributes
-    dut = "r5"
-    routes = {
-        "ipv4": ["10.0.20.1/32", "10.0.20.2/32"],
-        "ipv6": ["1::1/128", "1::2/128"],
-    }
-
-    rmap_name = "rmap_match_pf_3"
-    for addr_type in ADDR_TYPES:
-        rmap_name = "rmap_match_pf_3_{}".format(addr_type)
-        result = verify_bgp_attributes(
-            tgen,
-            addr_type,
-            dut,
-            routes[addr_type],
-            rmap_name,
-            input_dict_3_addr_type[addr_type],
-            expected=False,
-        )
-        assert result is not True, (
-            "Testcase {} : Failed \n "
-            "Expected: BGP attributes should not be set in {} FIB \n "
-            "Found: {}".format(tc_name, dut, result)
-        )
+    for dut in ("r4", "r5"):
+        for addr_type in ADDR_TYPES:
+            result = verify_rib(tgen, addr_type, dut, input_dict, protocol=protocol)
+            assert result is True, "Testcase {} : Failed \n Error: {}".format(
+                tc_name, result
+            )
 
     write_test_footer(tc_name)
 
@@ -2837,7 +2346,7 @@ def test_set_localpref_weight_to_ebgp_and_med_to_ibgp_peers_p0():
 def test_multiple_set_on_single_sequence_in_rmap_p0():
     """
     TC_43:
-    Test multiple set statements as part of a route-map"s
+    Test multiple set statements as part of a policy"s
     single sequence number.
     """
     tgen = get_topogen()
@@ -2854,48 +2363,45 @@ def test_multiple_set_on_single_sequence_in_rmap_p0():
     # Create ip prefix list
     input_dict_2 = {
         "r3": {
-            "prefix_lists": {
-                "ipv4": {
-                    "pf_list_1_ipv4": [
-                        {"seqid": 10, "network": "any", "action": "permit"}
-                    ]
-                },
-                "ipv6": {
-                    "pf_list_1_ipv6": [
-                        {"seqid": 100, "network": "any", "action": "permit"}
-                    ]
-                },
+            "policy": {
+                "prefix-list": [
+                    prefix_list("pf_list_1_ipv4", ("0.0.0.0/0", "orlonger")),
+                    prefix_list("pf_list_1_ipv6", ("::/0", "orlonger")),
+                ]
             }
         }
     }
-    result = create_prefix_lists(tgen, input_dict_2)
+    result = create_policy(tgen, input_dict_2)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
-    # Create route map
+    # Create policy
     for addr_type in ADDR_TYPES:
         input_dict_3 = {
             "r3": {
-                "route_maps": {
-                    "rmap_match_pf_1_{}".format(addr_type): [
-                        {
-                            "action": "permit",
-                            "match": {
-                                addr_type: {
-                                    "prefix_lists": "pf_list_1_{}".format(addr_type)
-                                }
-                            },
-                            "set": {"locPrf": 150, "weight": 100, "metric": 50},
-                        }
+                "policy": {
+                    "policy-statement": [
+                        statement(
+                            "rmap_match_pf_1_{}".format(addr_type),
+                            entry(
+                                10,
+                                {"prefix-list": "pf_list_1_{}".format(addr_type)},
+                                {
+                                    "local-preference": {"set": 150},
+                                    "weight": 100,
+                                    "metric": {"set": 50},
+                                },
+                            ),
+                        )
                     ]
                 }
             }
         }
-        result = create_route_maps(tgen, input_dict_3)
+        result = create_policy(tgen, input_dict_3)
         assert result is True, "Testcase {} : Failed \n Error: {}".format(
             tc_name, result
         )
 
-    # Configure neighbor for route map
+    # Configure neighbor for policy
     input_dict_4 = {
         "r3": {
             "bgp": {
@@ -2906,12 +2412,7 @@ def test_multiple_set_on_single_sequence_in_rmap_p0():
                                 "r1": {
                                     "dest_link": {
                                         "r3": {
-                                            "route_maps": [
-                                                {
-                                                    "name": "rmap_match_pf_1_ipv4",
-                                                    "direction": "in",
-                                                }
-                                            ]
+                                            "import-policy": ["rmap_match_pf_1_ipv4"]
                                         }
                                     }
                                 }
@@ -2924,12 +2425,7 @@ def test_multiple_set_on_single_sequence_in_rmap_p0():
                                 "r1": {
                                     "dest_link": {
                                         "r3": {
-                                            "route_maps": [
-                                                {
-                                                    "name": "rmap_match_pf_1_ipv6",
-                                                    "direction": "in",
-                                                }
-                                            ]
+                                            "import-policy": ["rmap_match_pf_1_ipv6"]
                                         }
                                     }
                                 }
@@ -2960,11 +2456,13 @@ def test_multiple_set_on_single_sequence_in_rmap_p0():
         "ipv6": ["1::1/128", "1::2/128"],
     }
 
-    rmap_name = "rmap_match_pf_1"
     for addr_type in ADDR_TYPES:
-        rmap_name = "rmap_match_pf_1_{}".format(addr_type)
         result = verify_bgp_attributes(
-            tgen, addr_type, dut, routes[addr_type], rmap_name, input_dict_3
+            tgen,
+            addr_type,
+            dut,
+            routes[addr_type],
+            {"locPrf": 150, "weight": 100, "metric": 50},
         )
         assert result is True, "Testcase {} : Failed \n Error: {}".format(
             tc_name, result
@@ -2979,7 +2477,7 @@ def test_multiple_set_on_single_sequence_in_rmap_p0():
 def test_route_maps_with_continue_clause_p0():
     """
     TC_54:
-    Verify route-maps continue clause functionality.
+    A route that an entry has changed goes on to the next entry.
     """
     tgen = get_topogen()
     global bgp_convergence
@@ -2995,70 +2493,47 @@ def test_route_maps_with_continue_clause_p0():
     # Create ip prefix list
     input_dict_2 = {
         "r3": {
-            "prefix_lists": {
-                "ipv4": {
-                    "pf_list_1_ipv4": [
-                        {"seqid": 10, "network": "any", "action": "permit"}
-                    ]
-                },
-                "ipv6": {
-                    "pf_list_1_ipv6": [
-                        {"seqid": 100, "network": "any", "action": "permit"}
-                    ]
-                },
+            "policy": {
+                "prefix-list": [
+                    prefix_list("pf_list_1_ipv4", ("0.0.0.0/0", "orlonger")),
+                    prefix_list("pf_list_1_ipv6", ("::/0", "orlonger")),
+                ]
             }
         }
     }
-    result = create_prefix_lists(tgen, input_dict_2)
+    result = create_policy(tgen, input_dict_2)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
-    # Create route map
+    # Create policy
     for addr_type in ADDR_TYPES:
+        taken = {"prefix-list": "pf_list_1_{}".format(addr_type)}
         input_dict_3 = {
             "r3": {
-                "route_maps": {
-                    "rmap_match_pf_1_{}".format(addr_type): [
-                        {
-                            "action": "permit",
-                            "seq_id": "10",
-                            "match": {
-                                addr_type: {
-                                    "prefix_lists": "pf_list_1_{}".format(addr_type)
-                                }
-                            },
-                            "set": {"locPrf": 150},
-                            "continue": "30",
-                        },
-                        {
-                            "action": "permit",
-                            "seq_id": "20",
-                            "match": {
-                                addr_type: {
-                                    "prefix_lists": "pf_list_1_{}".format(addr_type)
-                                }
-                            },
-                            "set": {"metric": 200},
-                        },
-                        {
-                            "action": "permit",
-                            "seq_id": "30",
-                            "match": {
-                                addr_type: {
-                                    "prefix_lists": "pf_list_1_{}".format(addr_type)
-                                }
-                            },
-                            "set": {"metric": 100},
-                        },
+                "policy": {
+                    "policy-statement": [
+                        statement(
+                            "rmap_match_pf_1_{}".format(addr_type),
+                            entry(
+                                10,
+                                taken,
+                                {
+                                    "type": "next-entry",
+                                    "local-preference": {"set": 150},
+                                },
+                            ),
+                            entry(30, taken, {"metric": {"set": 100}}),
+                            entry(20, taken, {"metric": {"set": 200}}),
+                        )
                     ]
                 }
             }
         }
-        result = create_route_maps(tgen, input_dict_3)
+        result = create_policy(tgen, input_dict_3)
         assert result is True, "Testcase {} : Failed \n Error: {}".format(
             tc_name, result
         )
 
-    # Configure neighbor for route map
+    # Configure neighbor for policy
     input_dict_4 = {
         "r3": {
             "bgp": {
@@ -3069,12 +2544,7 @@ def test_route_maps_with_continue_clause_p0():
                                 "r1": {
                                     "dest_link": {
                                         "r3": {
-                                            "route_maps": [
-                                                {
-                                                    "name": "rmap_match_pf_1_ipv4",
-                                                    "direction": "in",
-                                                }
-                                            ]
+                                            "import-policy": ["rmap_match_pf_1_ipv4"]
                                         }
                                     }
                                 }
@@ -3087,12 +2557,7 @@ def test_route_maps_with_continue_clause_p0():
                                 "r1": {
                                     "dest_link": {
                                         "r3": {
-                                            "route_maps": [
-                                                {
-                                                    "name": "rmap_match_pf_1_ipv6",
-                                                    "direction": "in",
-                                                }
-                                            ]
+                                            "import-policy": ["rmap_match_pf_1_ipv6"]
                                         }
                                     }
                                 }
@@ -3118,22 +2583,17 @@ def test_route_maps_with_continue_clause_p0():
 
     # Verifying BGP set attributes
     dut = "r3"
-    rmap_name = "rmap_match_pf_1"
     routes = {
         "ipv4": ["10.0.20.1/32", "10.0.20.2/32"],
         "ipv6": ["1::1/128", "1::2/128"],
     }
-    seq_id = {"ipv4": ["10", "30"], "ipv6": ["10", "30"]}
     for addr_type in ADDR_TYPES:
-        rmap_name = "rmap_match_pf_1_{}".format(addr_type)
         result = verify_bgp_attributes(
             tgen,
             addr_type,
             dut,
             routes[addr_type],
-            rmap_name,
-            input_dict_3,
-            seq_id[addr_type],
+            {"locPrf": 150, "metric": 100},
         )
         assert result is True, "Testcase {} : Failed \n Error: {}".format(
             tc_name, result
@@ -3148,7 +2608,7 @@ def test_route_maps_with_continue_clause_p0():
 def test_route_maps_with_goto_clause_p0():
     """
     TC_55:
-    Verify route-maps goto clause functionality.
+    Verify policies goto clause functionality.
     """
     tgen = get_topogen()
     global bgp_convergence
@@ -3164,70 +2624,41 @@ def test_route_maps_with_goto_clause_p0():
     # Create ip prefix list
     input_dict_2 = {
         "r3": {
-            "prefix_lists": {
-                "ipv4": {
-                    "pf_list_1_ipv4": [
-                        {"seqid": 10, "network": "any", "action": "permit"}
-                    ]
-                },
-                "ipv6": {
-                    "pf_list_1_ipv6": [
-                        {"seqid": 100, "network": "any", "action": "permit"}
-                    ]
-                },
+            "policy": {
+                "prefix-list": [
+                    prefix_list("pf_list_1_ipv4", ("0.0.0.0/0", "orlonger")),
+                    prefix_list("pf_list_1_ipv6", ("::/0", "orlonger")),
+                ]
             }
         }
     }
-    result = create_prefix_lists(tgen, input_dict_2)
+    result = create_policy(tgen, input_dict_2)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
-    # Create route map
+    # Create policy
     for addr_type in ADDR_TYPES:
+        taken = {"prefix-list": "pf_list_1_{}".format(addr_type)}
         input_dict_3 = {
             "r3": {
-                "route_maps": {
-                    "rmap_match_pf_1_{}".format(addr_type): [
-                        {
-                            "action": "permit",
-                            "seq_id": "10",
-                            "match": {
-                                addr_type: {
-                                    "prefix_lists": "pf_list_1_{}".format(addr_type)
-                                }
-                            },
-                            "goto": "30",
-                        },
-                        {
-                            "action": "permit",
-                            "seq_id": "20",
-                            "match": {
-                                addr_type: {
-                                    "prefix_lists": "pf_list_1_{}".format(addr_type)
-                                }
-                            },
-                            "set": {"metric": 100},
-                        },
-                        {
-                            "action": "permit",
-                            "seq_id": "30",
-                            "match": {
-                                addr_type: {
-                                    "prefix_lists": "pf_list_1_{}".format(addr_type)
-                                }
-                            },
-                            "set": {"metric": 200},
-                        },
+                "policy": {
+                    "policy-statement": [
+                        statement(
+                            "rmap_match_pf_1_{}".format(addr_type),
+                            entry(10, taken, "next-entry"),
+                            entry(30, taken, {"metric": {"set": 200}}),
+                            entry(20, taken, {"metric": {"set": 100}}),
+                        )
                     ]
                 }
             }
         }
-        result = create_route_maps(tgen, input_dict_3)
+        result = create_policy(tgen, input_dict_3)
         # tgen.mininet_cli()
         assert result is True, "Testcase {} : Failed \n Error: {}".format(
             tc_name, result
         )
 
-    # Configure neighbor for route map
+    # Configure neighbor for policy
     input_dict_4 = {
         "r3": {
             "bgp": {
@@ -3238,12 +2669,7 @@ def test_route_maps_with_goto_clause_p0():
                                 "r1": {
                                     "dest_link": {
                                         "r3": {
-                                            "route_maps": [
-                                                {
-                                                    "name": "rmap_match_pf_1_ipv4",
-                                                    "direction": "in",
-                                                }
-                                            ]
+                                            "import-policy": ["rmap_match_pf_1_ipv4"]
                                         }
                                     }
                                 }
@@ -3256,12 +2682,7 @@ def test_route_maps_with_goto_clause_p0():
                                 "r1": {
                                     "dest_link": {
                                         "r3": {
-                                            "route_maps": [
-                                                {
-                                                    "name": "rmap_match_pf_1_ipv6",
-                                                    "direction": "in",
-                                                }
-                                            ]
+                                            "import-policy": ["rmap_match_pf_1_ipv6"]
                                         }
                                     }
                                 }
@@ -3287,22 +2708,17 @@ def test_route_maps_with_goto_clause_p0():
 
     # Verifying BGP set attributes
     dut = "r3"
-    rmap_name = "rmap_match_pf_1"
     routes = {
         "ipv4": ["10.0.20.1/32", "10.0.20.2/32"],
         "ipv6": ["1::1/128", "1::2/128"],
     }
-    seq_id = {"ipv4": ["10", "30"], "ipv6": ["10", "30"]}
     for addr_type in ADDR_TYPES:
-        rmap_name = "rmap_match_pf_1_{}".format(addr_type)
         result = verify_bgp_attributes(
             tgen,
             addr_type,
             dut,
             routes[addr_type],
-            rmap_name,
-            input_dict_3,
-            seq_id[addr_type],
+            {"metric": 200},
         )
         assert result is True, "Testcase {} : Failed \n Error: {}".format(
             tc_name, result
@@ -3317,7 +2733,7 @@ def test_route_maps_with_goto_clause_p0():
 def test_route_maps_with_call_clause_p0():
     """
     TC_53:
-    Verify route-maps call clause functionality.
+    Verify policies call clause functionality.
     """
     tgen = get_topogen()
     global bgp_convergence
@@ -3333,60 +2749,44 @@ def test_route_maps_with_call_clause_p0():
     # Create ip prefix list
     input_dict_2 = {
         "r3": {
-            "prefix_lists": {
-                "ipv4": {
-                    "pf_list_1_ipv4": [
-                        {"seqid": 10, "network": "any", "action": "permit"}
-                    ]
-                },
-                "ipv6": {
-                    "pf_list_1_ipv6": [
-                        {"seqid": 100, "network": "any", "action": "permit"}
-                    ]
-                },
+            "policy": {
+                "prefix-list": [
+                    prefix_list("pf_list_1_ipv4", ("0.0.0.0/0", "orlonger")),
+                    prefix_list("pf_list_1_ipv6", ("::/0", "orlonger")),
+                ]
             }
         }
     }
-    result = create_prefix_lists(tgen, input_dict_2)
+    result = create_policy(tgen, input_dict_2)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
-    # Create route map
+    # Create policy
     for addr_type in ADDR_TYPES:
+        taken = {"prefix-list": "pf_list_1_{}".format(addr_type)}
+        called = "rmap_match_pf_2_{}".format(addr_type)
         input_dict_3 = {
             "r3": {
-                "route_maps": {
-                    "rmap_match_pf_1_{}".format(addr_type): [
-                        {
-                            "action": "permit",
-                            "match": {
-                                addr_type: {
-                                    "prefix_lists": "pf_list_1_{}".format(addr_type)
-                                }
-                            },
-                            "set": {"locPrf": 150},
-                            "call": "rmap_match_pf_2_{}".format(addr_type),
-                        }
-                    ],
-                    "rmap_match_pf_2_{}".format(addr_type): [
-                        {
-                            "action": "permit",
-                            "match": {
-                                addr_type: {
-                                    "prefix_lists": "pf_list_1_{}".format(addr_type)
-                                }
-                            },
-                            "set": {"metric": 200},
-                        }
-                    ],
+                "policy": {
+                    "policy-statement": [
+                        statement(
+                            "rmap_match_pf_1_{}".format(addr_type),
+                            entry(
+                                10,
+                                {**taken, "policy": called},
+                                {"local-preference": {"set": 150}},
+                            ),
+                        ),
+                        statement(called, entry(10, taken, {"metric": {"set": 200}})),
+                    ]
                 }
             }
         }
-        result = create_route_maps(tgen, input_dict_3)
+        result = create_policy(tgen, input_dict_3)
         assert result is True, "Testcase {} : Failed \n Error: {}".format(
             tc_name, result
         )
 
-    # Configure neighbor for route map
+    # Configure neighbor for policy
     input_dict_4 = {
         "r3": {
             "bgp": {
@@ -3397,12 +2797,7 @@ def test_route_maps_with_call_clause_p0():
                                 "r1": {
                                     "dest_link": {
                                         "r3": {
-                                            "route_maps": [
-                                                {
-                                                    "name": "rmap_match_pf_1_ipv4",
-                                                    "direction": "in",
-                                                }
-                                            ]
+                                            "import-policy": ["rmap_match_pf_1_ipv4"]
                                         }
                                     }
                                 }
@@ -3415,12 +2810,7 @@ def test_route_maps_with_call_clause_p0():
                                 "r1": {
                                     "dest_link": {
                                         "r3": {
-                                            "route_maps": [
-                                                {
-                                                    "name": "rmap_match_pf_1_ipv6",
-                                                    "direction": "in",
-                                                }
-                                            ]
+                                            "import-policy": ["rmap_match_pf_1_ipv6"]
                                         }
                                     }
                                 }
@@ -3450,21 +2840,17 @@ def test_route_maps_with_call_clause_p0():
         "ipv4": ["10.0.20.1/32", "10.0.20.2/32"],
         "ipv6": ["1::1/128", "1::2/128"],
     }
-    rmap_name = "rmap_match_pf_1"
     for addr_type in ADDR_TYPES:
-        rmap_name = "rmap_match_pf_1_{}".format(addr_type)
         result = verify_bgp_attributes(
-            tgen, addr_type, dut, routes[addr_type], rmap_name, input_dict_3
+            tgen, addr_type, dut, routes[addr_type], {"locPrf": 150}
         )
         assert result is True, "Testcase {} : Failed \n Error: {}".format(
             tc_name, result
         )
 
-    rmap_name = "rmap_match_pf_2"
     for addr_type in ADDR_TYPES:
-        rmap_name = "rmap_match_pf_2_{}".format(addr_type)
         result = verify_bgp_attributes(
-            tgen, addr_type, dut, routes[addr_type], rmap_name, input_dict_3
+            tgen, addr_type, dut, routes[addr_type], {"metric": 200}
         )
         assert result is True, "Testcase {} : Failed \n Error: {}".format(
             tc_name, result
@@ -3479,7 +2865,7 @@ def test_route_maps_with_call_clause_p0():
 def test_create_rmap_match_prefix_list_to_deny_in_and_outbound_prefixes_p0():
     """
     TC_58:
-    Create route map deny inbound and outbound prefixes on
+    Create policy deny inbound and outbound prefixes on
     match prefix list and set criteria on match
     """
     tgen = get_topogen()
@@ -3496,61 +2882,49 @@ def test_create_rmap_match_prefix_list_to_deny_in_and_outbound_prefixes_p0():
     # Create ip prefix list
     input_dict_2 = {
         "r3": {
-            "prefix_lists": {
-                "ipv4": {
-                    "pf_list_1_ipv4": [
-                        {"seqid": 10, "network": "any", "action": "permit"}
-                    ]
-                },
-                "ipv6": {
-                    "pf_list_1_ipv6": [
-                        {"seqid": 100, "network": "any", "action": "permit"}
-                    ]
-                },
+            "policy": {
+                "prefix-list": [
+                    prefix_list("pf_list_1_ipv4", ("0.0.0.0/0", "orlonger")),
+                    prefix_list("pf_list_1_ipv6", ("::/0", "orlonger")),
+                ]
             }
         }
     }
-    result = create_prefix_lists(tgen, input_dict_2)
+    result = create_policy(tgen, input_dict_2)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
-    # Create route map
+    # Create policy
     for addr_type in ADDR_TYPES:
         input_dict_3 = {
             "r3": {
-                "route_maps": {
-                    "rmap_match_pf_1_{}".format(addr_type): [
-                        {
-                            "action": "deny",
-                            "match": {
-                                addr_type: {
-                                    "prefix_lists": "pf_list_1_{}".format(addr_type)
-                                }
-                            },
-                            "set": {
-                                "locPrf": 150,
-                            },
-                        }
-                    ],
-                    "rmap_match_pf_2_{}".format(addr_type): [
-                        {
-                            "action": "deny",
-                            "match": {
-                                addr_type: {
-                                    "prefix_lists": "pf_list_1_{}".format(addr_type)
-                                }
-                            },
-                            "set": {"metric": 50},
-                        }
-                    ],
+                "policy": {
+                    "policy-statement": [
+                        statement(
+                            "rmap_match_pf_1_{}".format(addr_type),
+                            entry(
+                                10,
+                                {"prefix-list": "pf_list_1_{}".format(addr_type)},
+                                "reject",
+                            ),
+                        ),
+                        statement(
+                            "rmap_match_pf_2_{}".format(addr_type),
+                            entry(
+                                10,
+                                {"prefix-list": "pf_list_1_{}".format(addr_type)},
+                                "reject",
+                            ),
+                        ),
+                    ]
                 }
             }
         }
-        result = create_route_maps(tgen, input_dict_3)
+        result = create_policy(tgen, input_dict_3)
         assert result is True, "Testcase {} : Failed \n Error: {}".format(
             tc_name, result
         )
 
-    # Configure neighbor for route map
+    # Configure neighbor for policy
     input_dict_4 = {
         "r3": {
             "bgp": {
@@ -3561,24 +2935,14 @@ def test_create_rmap_match_prefix_list_to_deny_in_and_outbound_prefixes_p0():
                                 "r1": {
                                     "dest_link": {
                                         "r3": {
-                                            "route_maps": [
-                                                {
-                                                    "name": "rmap_match_pf_1_ipv4",
-                                                    "direction": "in",
-                                                }
-                                            ]
+                                            "import-policy": ["rmap_match_pf_1_ipv4"]
                                         }
                                     }
                                 },
                                 "r4": {
                                     "dest_link": {
                                         "r3": {
-                                            "route_maps": [
-                                                {
-                                                    "name": "rmap_match_pf_2_ipv6",
-                                                    "direction": "out",
-                                                }
-                                            ]
+                                            "export-policy": ["rmap_match_pf_2_ipv6"]
                                         }
                                     }
                                 },
@@ -3591,24 +2955,14 @@ def test_create_rmap_match_prefix_list_to_deny_in_and_outbound_prefixes_p0():
                                 "r1": {
                                     "dest_link": {
                                         "r3": {
-                                            "route_maps": [
-                                                {
-                                                    "name": "rmap_match_pf_1_ipv4",
-                                                    "direction": "in",
-                                                }
-                                            ]
+                                            "import-policy": ["rmap_match_pf_1_ipv4"]
                                         }
                                     }
                                 },
                                 "r4": {
                                     "dest_link": {
                                         "r3": {
-                                            "route_maps": [
-                                                {
-                                                    "name": "rmap_match_pf_2_ipv6",
-                                                    "direction": "out",
-                                                }
-                                            ]
+                                            "export-policy": ["rmap_match_pf_2_ipv6"]
                                         }
                                     }
                                 },
@@ -3658,7 +3012,7 @@ def test_create_rmap_match_prefix_list_to_deny_in_and_outbound_prefixes_p0():
 def test_create_rmap_to_match_tag_permit_inbound_prefixes_p0():
     """
     TC_59:
-    Create route map to permit inbound prefixes with filter
+    Create policy to permit inbound prefixes with filter
     match tag and set criteria
     """
     tgen = get_topogen()
@@ -3719,22 +3073,25 @@ def test_create_rmap_to_match_tag_permit_inbound_prefixes_p0():
             tc_name, result
         )
 
-        # Create route map
+        # Create policy
         input_dict_3 = {
             "r1": {
-                "route_maps": {
-                    "rmap_match_tag_1_{}".format(addr_type): [
-                        {"action": "permit", "match": {addr_type: {"tag": "4001"}}}
+                "policy": {
+                    "policy-statement": [
+                        statement(
+                            "rmap_match_tag_1_{}".format(addr_type),
+                            entry(10, {"tag": 4001}),
+                        )
                     ]
                 }
             }
         }
-        result = create_route_maps(tgen, input_dict_3)
+        result = create_policy(tgen, input_dict_3)
         assert result is True, "Testcase {} : Failed \n Error: {}".format(
             tc_name, result
         )
 
-    # Configure neighbor for route map
+    # Configure neighbor for policy
     input_dict_4 = {
         "r1": {
             "bgp": {
@@ -3745,12 +3102,7 @@ def test_create_rmap_to_match_tag_permit_inbound_prefixes_p0():
                                 "r3": {
                                     "dest_link": {
                                         "r1": {
-                                            "route_maps": [
-                                                {
-                                                    "name": "rmap_match_tag_1_ipv4",
-                                                    "direction": "out",
-                                                }
-                                            ]
+                                            "export-policy": ["rmap_match_tag_1_ipv4"]
                                         }
                                     }
                                 }
@@ -3763,12 +3115,7 @@ def test_create_rmap_to_match_tag_permit_inbound_prefixes_p0():
                                 "r3": {
                                     "dest_link": {
                                         "r1": {
-                                            "route_maps": [
-                                                {
-                                                    "name": "rmap_match_tag_1_ipv6",
-                                                    "direction": "out",
-                                                }
-                                            ]
+                                            "export-policy": ["rmap_match_tag_1_ipv6"]
                                         }
                                     }
                                 }
@@ -3808,7 +3155,7 @@ def test_create_rmap_to_match_tag_permit_inbound_prefixes_p0():
 def test_create_rmap_to_match_tag_deny_outbound_prefixes_p0():
     """
     TC_60
-    Create route map to deny outbound prefixes with filter match tag,
+    Create policy to deny outbound prefixes with filter match tag,
     and set criteria
     """
     tgen = get_topogen()
@@ -3869,22 +3216,25 @@ def test_create_rmap_to_match_tag_deny_outbound_prefixes_p0():
             tc_name, result
         )
 
-        # Create route map
+        # Create policy
         input_dict_3 = {
             "r1": {
-                "route_maps": {
-                    "rmap_match_tag_1_{}".format(addr_type): [
-                        {"action": "deny", "match": {addr_type: {"tag": "4001"}}}
+                "policy": {
+                    "policy-statement": [
+                        statement(
+                            "rmap_match_tag_1_{}".format(addr_type),
+                            entry(10, {"tag": 4001}, "reject"),
+                        )
                     ]
                 }
             }
         }
-        result = create_route_maps(tgen, input_dict_3)
+        result = create_policy(tgen, input_dict_3)
         assert result is True, "Testcase {} : Failed \n Error: {}".format(
             tc_name, result
         )
 
-    # Configure neighbor for route map
+    # Configure neighbor for policy
     input_dict_4 = {
         "r1": {
             "bgp": {
@@ -3895,12 +3245,7 @@ def test_create_rmap_to_match_tag_deny_outbound_prefixes_p0():
                                 "r3": {
                                     "dest_link": {
                                         "r1": {
-                                            "route_maps": [
-                                                {
-                                                    "name": "rmap_match_tag_1_ipv4",
-                                                    "direction": "out",
-                                                }
-                                            ]
+                                            "export-policy": ["rmap_match_tag_1_ipv4"]
                                         }
                                     }
                                 }
@@ -3913,12 +3258,7 @@ def test_create_rmap_to_match_tag_deny_outbound_prefixes_p0():
                                 "r3": {
                                     "dest_link": {
                                         "r1": {
-                                            "route_maps": [
-                                                {
-                                                    "name": "rmap_match_tag_1_ipv6",
-                                                    "direction": "out",
-                                                }
-                                            ]
+                                            "export-policy": ["rmap_match_tag_1_ipv6"]
                                         }
                                     }
                                 }

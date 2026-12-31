@@ -41,7 +41,8 @@
 #include "bgpd/bgp_memory.h"
 #include "bgpd/bgp_aspath.h"
 #include "bgpd/bgp_path_walk.h"
-#include "bgpd/bgp_policy_object.h"
+#include "bgpd/bgp_policy_ask.h"
+#include "bgpd/bgp_policy_clauses.h"
 #include "bgpd/bgp_vpn_export.h"
 #include "bgpd/bgp_vrf_import.h"
 #include "bgpd/bgp_vpn_label.h"
@@ -2116,36 +2117,6 @@ static bool vpn_leak_from_vrf_srv6_set(const struct bgp *from_bgp, afi_t afi)
 }
 
 /*
- * The map of an export or an import runs over attr, which has the next hop and
- * the words of the maps before it. A next hop that this map gives is written
- * whole, for others, and is in *hop: a fixed address, of the family of the
- * prefix where the map sets both. Everything else it says of a next hop is for
- * a neighbor, and a link-local address alone is for nobody: *hop is AF_UNSPEC
- * then and attr has the next hop from in front of the map.
- */
-static route_map_result_t vpn_leak_map_apply(struct route_map *map, const struct prefix *p,
-					     struct bgp_path_info *info, struct attr *attr,
-					     struct prefix *hop)
-{
-	const struct attr before = *attr;
-	route_map_result_t ret;
-
-	/* not the others: that a neighbor's map accepts GRE is read at the import */
-	UNSET_FLAG(attr->rmap_change_flags, BATTR_RMAP_OF_A_NEXT_HOP);
-	ret = route_map_apply(map, p, info);
-
-	memset(hop, 0, sizeof(*hop));
-	if (ret != RMAP_PERMITMATCH)
-		return ret;
-	bgp_attr_next_hop_given(attr, p->family, hop);
-	if (hop->family == AF_UNSPEC)
-		bgp_attr_next_hop_copy(attr, &before);
-	else
-		bgp_attr_next_hop_set(attr, hop, p->family);
-	return ret;
-}
-
-/*
  * What path_vrf should export, by the checks in their order: OUT, WAIT for
  * a reason, or EXPORT with its transports at the exporter's RD, the
  * attribute of its copies in *static_attr (its own parts, flushed by the
@@ -2162,7 +2133,8 @@ static void vpn_export_outcome(struct bgp *to_bgp, struct bgp *from_bgp,
 	int debug = BGP_DEBUG(vpn, VPN_LEAK_FROM_VRF);
 	const struct prefix *p = bgp_dest_get_prefix(path_vrf->net);
 	enum bgp_vpn_label_wait label_wait = BGP_VPN_LABEL_WAIT_LABEL;
-	route_map_result_t ret = RMAP_DENYMATCH;
+	const struct policy_chain *chain =
+		bgp_rmap_chain(&from_bgp->vpn_policy[afi].rmap[BGP_VPN_POLICY_DIR_TOVPN]);
 	struct ecommunity *old_ecom;
 	struct ecommunity *new_ecom;
 	struct ecommunity *rtlist_ecom;
@@ -2247,31 +2219,18 @@ static void vpn_export_outcome(struct bgp *to_bgp, struct bgp *from_bgp,
 
 	bgp_attr_set_ecommunity(static_attr, new_ecom);
 
-	/*
-	 * route map handling
-	 */
-	if (bgp_rmap_map(&from_bgp->vpn_policy[afi].rmap[BGP_VPN_POLICY_DIR_TOVPN])) {
-		struct bgp_policy_object asked;
-		struct peer *peer = path_vrf->peer ? path_vrf->peer : to_bgp->peer_self;
-
-		bgp_policy_object_over(&asked, path_vrf->net, path_vrf, peer, NULL, static_attr);
-		ret = vpn_leak_map_apply(bgp_rmap_map(&from_bgp->vpn_policy[afi]
-							       .rmap[BGP_VPN_POLICY_DIR_TOVPN]),
-					 p, &asked.path, static_attr, &given);
-		(*rmap_bpi)->extra->srte_color = asked.extra.srte_color;
-		if (RMAP_DENYMATCH == ret) {
-			bgp_attr_working_copy_drop(static_attr);
-			if (debug)
-				zlog_debug("%s: vrf %s route map \"%s\" says DENY, returning",
-					   __func__, from_bgp->name_pretty,
-					   from_bgp->vpn_policy[afi]
-						   .rmap[BGP_VPN_POLICY_DIR_TOVPN]
-						   .name);
-			return;
-		}
-	}
-	if (ret != RMAP_PERMITMATCH)
+	if (!chain)
 		*rmap_bpi = NULL;
+	else if (!bgp_policy_ask_leak(chain, afi, SAFI_UNICAST,
+				      path_vrf->peer ? path_vrf->peer : to_bgp->peer_self, path_vrf,
+				      static_attr, &given, &(*rmap_bpi)->extra->srte_color)) {
+		bgp_attr_working_copy_drop(static_attr);
+		if (debug)
+			zlog_debug("%s: vrf %s export-policy %s rejects, returning", __func__,
+				   from_bgp->name_pretty, chain->text);
+		*rmap_bpi = NULL;
+		return;
+	}
 
 	/* the attribute owns its lists: the flush frees what it names */
 	if (!ecommunity_has_route_target(bgp_attr_get_ecommunity(static_attr))) {
@@ -3034,7 +2993,8 @@ static enum vrf_import_answer vrf_import_ask(struct bgp *to_bgp, struct bgp *fro
 	struct interface *ifp = NULL;
 	char rd_buf[RD_ADDRSTRLEN];
 	struct aspath *new_aspath;
-	route_map_result_t ret;
+	const struct policy_chain *chain =
+		bgp_rmap_chain(&to_bgp->vpn_policy[afi].rmap[BGP_VPN_POLICY_DIR_FROMVPN]);
 	struct prefix given = {};
 	const char *debugmsg;
 
@@ -3245,31 +3205,19 @@ static enum vrf_import_answer vrf_import_ask(struct bgp *to_bgp, struct bgp *fro
 	else
 		UNSET_FLAG(attr->nh_flags, BGP_ATTR_NH_IF_OPERSTATE);
 
-	/*
-	 * route map handling
-	 */
 	q->nexthop_self_flag = 1;
-	if (bgp_rmap_map(&to_bgp->vpn_policy[afi].rmap[BGP_VPN_POLICY_DIR_FROMVPN])) {
-		struct bgp_policy_object asked;
-
-		bgp_policy_object_over(&asked, path_vpn->net, path_vpn, from, NULL, attr);
-		ret = vpn_leak_map_apply(bgp_rmap_map(&to_bgp->vpn_policy[afi]
-							       .rmap[BGP_VPN_POLICY_DIR_FROMVPN]),
-					 p, &asked.path, attr, &given);
-		q->mapped = ret == RMAP_PERMITMATCH;
-		q->rmap_extra.srte_color = asked.extra.srte_color;
+	if (chain) {
 		q->rmap_bpi.extra = &q->rmap_extra;
-		if (ret == RMAP_DENYMATCH) {
+		q->mapped = bgp_policy_ask_leak(chain, afi, SAFI_UNICAST, from, path_vpn, attr,
+						&given, &q->rmap_extra.srte_color);
+		if (!q->mapped) {
 			vrf_import_ask_done(q);
 			if (debug)
-				zlog_debug("%s: vrf %s vpn-policy route map \"%s\" says DENY, returning",
-					   __func__, to_bgp->name_pretty,
-					   to_bgp->vpn_policy[afi]
-						   .rmap[BGP_VPN_POLICY_DIR_FROMVPN]
-						   .name);
+				zlog_debug("%s: vrf %s import-policy %s rejects, returning",
+					   __func__, to_bgp->name_pretty, chain->text);
 			return VRF_IMPORT_REFUSED;
 		}
-		/* others are told this router, or the next hop that the map gave */
+		/* others are told this router, or the next hop that the policy gave */
 		q->nexthop_self_flag = given.family == AF_UNSPEC;
 	}
 
@@ -3830,78 +3778,87 @@ void vpn_leak_to_vrf_update_all(struct bgp *to_bgp, struct bgp *vpn_from,
 				vrf_import_pass(bpi, VRF_IMPORT_UPDATE, to_bgp);
 }
 
-static bool bgp_vpn_match_reads(const struct route_map_rule *rule, enum bgp_vpn_map_input input)
-{
-	const char *name = rule->cmd->str;
+struct policy_reads {
+	enum bgp_vpn_map_input input;
+	bool yes;
+};
 
-	switch (input) {
-	case BGP_VPN_MAP_PEER_GROUP:
-		return strmatch(name, "peer") || strmatch(name, "src-peer");
-	case BGP_VPN_MAP_RPKI:
-		return strmatch(name, "rpki") || strmatch(name, "aspa");
-	case BGP_VPN_MAP_LOCAL_PREF:
-	case BGP_VPN_MAP_IGP_METRIC:
-		return false;
-	}
-	return false;
+static void condition_reads(void *arg, const struct policy_condition_type *type, const void *value)
+{
+	struct policy_reads *reads = arg;
+
+	reads->yes |= reads->input == BGP_VPN_MAP_PEER_GROUP
+			      ? type == &bgp_policy_received_from_group
+			      : reads->input == BGP_VPN_MAP_RPKI &&
+					CHECK_FLAG(type->answers, 1U << POLICY_ASK_RPKI);
 }
 
-static bool bgp_vpn_set_reads(const struct route_map_rule *rule, enum bgp_vpn_map_input input)
+static void call_reads(void *arg, const struct policy_statement *called)
 {
-	const char *name = rule->cmd->str, *value = rule->rule_str;
-	bool relative = value && (value[0] == '+' || value[0] == '-');
+	struct policy_reads *reads = arg;
 
-	if (!value)
-		return false;
-	switch (input) {
-	case BGP_VPN_MAP_LOCAL_PREF:
-		/* a relative preference starts from the default where the route has none */
-		return relative && strmatch(name, "local-preference");
-	case BGP_VPN_MAP_IGP_METRIC:
-		if (strmatch(name, "aigp-metric"))
-			return strmatch(value, "igp-metric");
-		return (strmatch(name, "metric") || strmatch(name, "local-preference") ||
-			strmatch(name, "weight")) &&
-		       strmatch(value + relative, "igp");
-	case BGP_VPN_MAP_PEER_GROUP:
-	case BGP_VPN_MAP_RPKI:
-		return false;
-	}
-	return false;
+	reads->yes = true;
 }
 
-bool bgp_vpn_map_reads(const struct route_map *map, enum bgp_vpn_map_input input)
+static void action_reads(void *arg, const struct policy_action_type *type, const void *value)
 {
-	const struct route_map_index *index;
-	const struct route_map_rule *rule;
+	const bool metric = type == &bgp_policy_set_metric || type == &bgp_policy_add_metric ||
+			    type == &bgp_policy_subtract_metric;
+	const bool sum = type == &bgp_policy_add_local_preference ||
+			 type == &bgp_policy_subtract_local_preference;
+	struct policy_reads *reads = arg;
 
-	for (index = map ? map->head : NULL; index; index = index->next) {
-		if (index->nextrm)
-			return true;
-		for (rule = index->match_list.head; rule; rule = rule->next)
-			if (bgp_vpn_match_reads(rule, input))
-				return true;
-		for (rule = index->set_list.head; rule; rule = rule->next)
-			if (bgp_vpn_set_reads(rule, input))
-				return true;
+	/* a sum starts from the default where the route has no preference */
+	if (reads->input == BGP_VPN_MAP_LOCAL_PREF)
+		reads->yes |= sum;
+	if (reads->input != BGP_VPN_MAP_IGP_METRIC)
+		return;
+	if (metric || sum || type == &bgp_policy_set_local_preference)
+		reads->yes |= ((const struct bgp_policy_number *)value)->source ==
+			      BGP_POLICY_NUMBER_IGP;
+	else if (type == &bgp_policy_set_aigp_metric)
+		reads->yes |= ((const struct bgp_policy_aigp_value *)value)->igp;
+}
+
+bool bgp_vpn_policy_reads(const struct vpn_policy *policy, enum vpn_policy_direction dir,
+			  enum bgp_vpn_map_input input)
+{
+	static const struct policy_body_reader reader = {
+		.condition = condition_reads,
+		.call = call_reads,
+		.action = action_reads,
+	};
+	const struct policy_chain *chain = bgp_rmap_chain(&policy->rmap[dir]);
+	struct policy_reads reads = { .input = input };
+	unsigned int i;
+
+	for (i = 0; chain && i < chain->count && !reads.yes; i++) {
+		const struct policy_content *content =
+			policy_config_of(chain->policies[i])->content;
+
+		if (content)
+			policy_body_read(content->body, &reader, &reads);
 	}
-	return false;
+	return reads.yes;
+}
+
+bool bgp_vpn_policy_sets_rt(const struct vpn_policy *policy, afi_t afi)
+{
+	return bgp_policy_answers(bgp_rmap_chain(&policy->rmap[BGP_VPN_POLICY_DIR_TOVPN]),
+				  POLICY_ASK_ROUTE_TARGET, afi, SAFI_UNICAST);
 }
 
 static bool vpn_leak_export_reads(struct bgp *bgp, afi_t afi, enum bgp_vpn_map_input input)
 {
 	return !CHECK_FLAG(bgp->flags, BGP_FLAG_DELETE_IN_PROGRESS) &&
-	       bgp_vpn_map_reads(bgp_rmap_map(&bgp->vpn_policy[afi].rmap[BGP_VPN_POLICY_DIR_TOVPN]),
-				 input) &&
+	       bgp_vpn_policy_reads(&bgp->vpn_policy[afi], BGP_VPN_POLICY_DIR_TOVPN, input) &&
 	       vpn_leak_to_vpn_active(bgp, afi, NULL, false);
 }
 
 bool vpn_leak_import_reads(struct bgp *bgp, afi_t afi, enum bgp_vpn_map_input input)
 {
 	return !CHECK_FLAG(bgp->flags, BGP_FLAG_DELETE_IN_PROGRESS) &&
-	       bgp_vpn_map_reads(bgp_rmap_map(
-					 &bgp->vpn_policy[afi].rmap[BGP_VPN_POLICY_DIR_FROMVPN]),
-				 input) &&
+	       bgp_vpn_policy_reads(&bgp->vpn_policy[afi], BGP_VPN_POLICY_DIR_FROMVPN, input) &&
 	       vpn_leak_from_vpn_active(bgp, afi, NULL);
 }
 

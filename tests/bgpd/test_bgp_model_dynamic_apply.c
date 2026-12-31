@@ -64,7 +64,6 @@ struct event_loop *master;
 
 static const struct frr_yang_module_info *const modules[] = {
 	&frr_bgp_cli_info,
-	&frr_bgp_policy_cli_info,
 };
 
 static int failed;
@@ -189,7 +188,7 @@ static bool committed(const char *json)
 	if (args.dnode)
 		frr_bgp_info.nodes[0].cbs.apply_finish(&args);
 	bgp_model_transaction_applied(&applied);
-	policy_hold_end(NULL, running_config->dnode);
+	policy_hold_end(NULL);
 	nb_config_replace(running_config, candidate, false);
 	return true;
 }
@@ -770,8 +769,8 @@ static void move_tree(char *buf, size_t size, const char *k, const char *leaves,
 /*
  * One move case: the dynamic neighbor 192.0.2.5 of G up with 65002, then
  * the range re-pointed to K of remote-as k with leaves. stays: the same
- * peer, no NOTIFICATION, a member of K (also by the name a route-map's
- * match peer reads); resets: the same peer, one NOTIFICATION, a member of
+ * peer, no NOTIFICATION, a member of K (also by the name that the
+ * condition sent-to group reads); resets: the same peer, one NOTIFICATION, a member of
  * K; else it leaves with one NOTIFICATION.
  */
 static void move_case(const char *name, const char *k, const char *leaves, bool stays, bool resets)

@@ -9,8 +9,10 @@
 
 #include <zebra.h>
 
+#include "model_driven.h"
 #include "policy_file.h"
 #include "printfrr.h"
+#include "vty.h"
 
 #define SECTION "yang-config json\n"
 #define OLD	"{\"frr-route-map:lib\": {\"route-map\": [{\"name\": \"A\"}]}}\n"
@@ -29,6 +31,10 @@
 	"                                                                                "        \
 	"                                                                                "        \
 	"                                                                                x"
+
+#define SPACES                                                                                    \
+	"                                                                                "        \
+	"                                                                                "
 
 struct file_case {
 	const char *what;
@@ -129,6 +135,32 @@ static const struct file_case cases[] = {
 	{ "a long line that begins like the divider", "yang-config json" LONG_LINE "\n" OLD,
 	  POLICY_FILE_READ },
 
+	{ "a divider with much white space behind it", "yang-config json" SPACES "\n" OLD,
+	  POLICY_FILE_OLD_FORMAT, "frr-route-map:lib", 2 },
+	{ "a divider with much white space in front of its word",
+	  "yang-config json" SPACES "replace" SPACES "\n" OLD, POLICY_FILE_OLD_FORMAT,
+	  "frr-route-map:lib", 2 },
+
+	{ "a name with an escape", SECTION "{\"\\u0066rr-route-map:lib\": {}}",
+	  POLICY_FILE_OLD_FORMAT, "frr-route-map:lib", 2 },
+	{ "a name with an escape in either case",
+	  SECTION "{\"frr\\u002Dbgp\\u002dpolicy\\u003Abgp-policy\": {}}", POLICY_FILE_OLD_FORMAT,
+	  "frr-bgp-policy:bgp-policy", 2 },
+	{ "a binding with an escape", SECTION BGP("\"import-route\\u002dmap\": \"A\""),
+	  POLICY_FILE_OLD_FORMAT, "import-route-map", 3 },
+	{ "a value with an escape",
+	  SECTION "{\"frr-filter:lib\": {\"access-list\": [{\"type\": \"m\\u0061c\"}]}}",
+	  POLICY_FILE_OLD_FORMAT, "type", 2 },
+	{ "a backslash that has an escape of its own",
+	  SECTION "{\"\\\\u0066rr-route-map:lib\": {}, \"frr-policy:policy\": {}}",
+	  POLICY_FILE_READ },
+	{ "a quote that has an escape", SECTION "{\"a\\\"route-map\": 1}", POLICY_FILE_READ },
+	{ "an escape that is none", SECTION "{\"\\u006\": 1, \"\\u00zz\": 1, \"b-route-map\": 1}",
+	  POLICY_FILE_OLD_FORMAT, "b-route-map", 2 },
+	{ "an escape cut at the end of the file", SECTION "{\"\\u00", POLICY_FILE_READ },
+	{ "a line break in a name keeps its escape", SECTION "{\"a\\u000a-route-map\": 1}",
+	  POLICY_FILE_OLD_FORMAT, "a\\u000a-route-map", 2 },
+
 	{ "cut behind the old name", SECTION "{\"frr-route-map:lib\":", POLICY_FILE_OLD_FORMAT,
 	  "frr-route-map:lib", 2 },
 	{ "cut in the old name", SECTION "{\"frr-route-map:li", POLICY_FILE_READ },
@@ -186,6 +218,70 @@ static bool every_cut(void)
 	return ok && answer == POLICY_FILE_OLD_FORMAT;
 }
 
+/* The loader's own way to the section, as config_text_from_file() has it. */
+static bool loader_has_section(char *text, size_t len)
+{
+	char line[VTY_BUFSIZ];
+	FILE *fp = fmemopen(text, len, "r");
+	bool section = false;
+
+	assert(fp);
+	while (!section && fgets(line, sizeof(line), fp))
+		section = yang_config_section_is_divider(line, NULL);
+	fclose(fp);
+	return section;
+}
+
+/*
+ * A line with white space of every length around the size of the loader's
+ * buffer: behind the divider, in front of its word, and in front of the
+ * divider, where the loader knows it at the begin of its next piece alone.
+ */
+static bool divider_of_the_loader(void)
+{
+	static const struct {
+		const char *front, *behind;
+	} forms[] = {
+		{ "yang-config json", "" },  { "yang-config json", "replace" },
+		{ "yang-config json", "x" }, { "", "yang-config json" },
+		{ "!", "yang-config json" },
+	};
+	static const size_t around[] = { 40, 128, VTY_BUFSIZ, 2 * VTY_BUFSIZ };
+	unsigned int sections = 0, none = 0;
+	size_t len;
+	bool ok = true, section;
+	char *text;
+
+	for (size_t i = 0; i < array_size(forms) * array_size(around) * 80; i++) {
+		const size_t form = i % array_size(forms);
+		const size_t spaces = around[i / array_size(forms) % array_size(around)] - 40 +
+				      i / array_size(forms) / array_size(around);
+
+		text = asprintfrr(MTYPE_TMP, "%s%*s%s\n%s", forms[form].front, (int)spaces, "",
+				  forms[form].behind, OLD);
+		len = strlen(text);
+		section = loader_has_section(text, len);
+		ok &= policy_file_ask(text, len, NULL) ==
+		      (section ? POLICY_FILE_OLD_FORMAT : POLICY_FILE_READ);
+		sections += section;
+		none += !section;
+		XFREE(MTYPE_TMP, text);
+	}
+	return ok && sections && none;
+}
+
+/* The line that is named is that of an editor, however long the ones in front are. */
+static bool line_behind_a_long_one(void)
+{
+	char *text = asprintfrr(MTYPE_TMP, "!%*s\n" SECTION OLD, 3 * VTY_BUFSIZ, "");
+	struct policy_file_old old = {};
+	bool ok = policy_file_ask(text, strlen(text), &old) == POLICY_FILE_OLD_FORMAT &&
+		  old.line == 3;
+
+	XFREE(MTYPE_TMP, text);
+	return ok;
+}
+
 static bool long_name(void)
 {
 	char text[512], name[300];
@@ -206,11 +302,30 @@ static bool message(void)
 {
 	const struct policy_file_old old = { .name = "frr-route-map:lib", .line = 12 };
 	char buf[512];
+	bool ok;
 
-	policy_file_say(buf, sizeof(buf), "/etc/frr/frr.conf", &old);
-	return strmatch(buf,
-			"/etc/frr/frr.conf: routing policy in the format before /policy (\"frr-route-map:lib\" in line 12). Nothing of this file was loaded.\n"
-			"Convert it with: policy-migrate /etc/frr/frr.conf\n");
+	policy_file_say(buf, sizeof(buf), "/etc/frr/frr.conf", "/etc/frr/frr.conf", &old);
+	ok = strmatch(buf,
+		      "/etc/frr/frr.conf: routing policy in the format before /policy (\"frr-route-map:lib\" in line 12). Nothing of it was loaded.\n"
+		      "Convert it with: frr-convert /etc/frr/frr.conf");
+	policy_file_say(buf, sizeof(buf), "The commit 7", NULL, &old);
+	return ok &&
+	       strmatch(buf,
+			"The commit 7: routing policy in the format before /policy (\"frr-route-map:lib\" in line 12). Nothing of it was loaded.");
+}
+
+/* A section has no divider, and its first line has the number that it is given. */
+static bool section_alone(void)
+{
+	struct policy_file_old old = {};
+
+	return policy_section_is_old("\n" OLD, strlen("\n" OLD), 1, &old) &&
+	       strmatch(old.name, "frr-route-map:lib") && old.line == 2 &&
+	       policy_section_is_old(OLD, strlen(OLD), 7, &old) && old.line == 7 &&
+	       policy_section_is_old(OLD, strlen(OLD), 1, NULL) &&
+	       !policy_section_is_old(NEW, strlen(NEW), 1, &old) &&
+	       !policy_section_is_old("", 0, 1, &old) &&
+	       policy_file_ask(OLD, strlen(OLD), &old) == POLICY_FILE_READ;
 }
 
 static int failed;
@@ -260,7 +375,12 @@ int main(int argc, char **argv)
 		ok &= case_holds(&cases[i]);
 	check("every file has its answer", ok);
 	check("a cut file is old from the old name on", every_cut());
+	check("the divider is the loader's", divider_of_the_loader());
+	check("a long line in front counts as one", line_behind_a_long_one());
+	check("a length without a text is no file",
+	      policy_file_ask(NULL, 7, NULL) == POLICY_FILE_NOT_THERE);
 	check("a long name is none of them", long_name());
 	check("the message names the file and the place", message());
+	check("a section alone is asked without its divider", section_alone());
 	return failed;
 }

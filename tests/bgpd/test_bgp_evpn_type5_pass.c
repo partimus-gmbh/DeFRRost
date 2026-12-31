@@ -40,7 +40,6 @@
 #include "frrevent.h"
 #include "linklist.h"
 #include "printfrr.h"
-#include "routemap.h"
 #include "vrf.h"
 #include "workqueue.h"
 #include "zapi_evpn.h"
@@ -73,6 +72,7 @@
 #include "tests/bgpd/test_bgp_evpn_type5_pass.h"
 #include "tests/bgpd/test_bgp_model_evpn_zebra.h"
 #include "tests/bgpd/test_bgp_model_process.h"
+#include "tests/bgpd/test_bgp_policies.h"
 
 #define RED_ID	   10
 #define BLUE_ID	   20
@@ -103,7 +103,6 @@ static const char *const map_gateways[N_FAMILIES] = { "10.0.0.99", "2001:db8::99
 
 static struct bgp *base, *other, *red, *blue;
 static struct peer *first, *second, *leaf;
-static struct route_map_index *metric_rule;
 static int failed;
 /* the attributes made for IP prefix routes: with the encapsulation of a tenant's route */
 static unsigned int attrs_made;
@@ -1169,10 +1168,8 @@ static void map_gateway(void)
 static void map_edited(void)
 {
 	now.map_metric = now.map_metric == 77 ? 78 : 77;
-	given("a new metric of the map",
-	      route_map_add_set(metric_rule, "metric", now.map_metric == 77 ? "77" : "78") ==
-		      RMAP_COMPILE_SUCCESS);
-	route_map_notify_event("METRIC");
+	policy_changed("METRIC",
+		       now.map_metric == 77 ? "accept set-metric 77" : "accept set-metric 78");
 }
 
 static void map_goes_of(unsigned int f)
@@ -2581,8 +2578,7 @@ static void leaf_found(void)
 
 static void start(void)
 {
-	struct route_map_index *rule;
-	struct route_map *map;
+	char gateways[100];
 	struct prefix evpn;
 
 	vrf_enable(vrf_get(RED_ID, "RED"));
@@ -2599,34 +2595,18 @@ static void start(void)
 	red_found();
 	blue_l3vni_add();
 
-	map = route_map_get("METRIC");
-	metric_rule = route_map_index_get(map, RMAP_PERMIT, 10);
 	now.map_metric = 78;
 	map_edited();
-	map = route_map_get("DENY");
-	given("a map that denies",
-	      route_map_add_match(route_map_index_get(map, RMAP_DENY, 10), "metric", "10",
-				  RMAP_EVENT_MATCH_ADDED) == RMAP_COMPILE_SUCCESS);
-	route_map_index_get(map, RMAP_PERMIT, 20);
-	map = route_map_get("DENY0");
-	given("a map that denies routes without a metric",
-	      route_map_add_match(route_map_index_get(map, RMAP_DENY, 10), "metric", "0",
-				  RMAP_EVENT_MATCH_ADDED) == RMAP_COMPILE_SUCCESS);
-	route_map_index_get(map, RMAP_PERMIT, 20);
-	rule = route_map_index_get(route_map_get("NEXTHOP"), RMAP_PERMIT, 10);
-	given("a map that reads the next hop",
-	      route_map_add_set(rule, "metric", "igp") == RMAP_COMPILE_SUCCESS);
-	rule = route_map_index_get(route_map_get("GATEWAY"), RMAP_PERMIT, 10);
-	given("a map that sets the gateway IP",
-	      route_map_add_set(rule, "evpn gateway-ip ipv4", map_gateways[0]) ==
-			      RMAP_COMPILE_SUCCESS &&
-		      route_map_add_set(rule, "evpn gateway-ip ipv6", map_gateways[1]) ==
-			      RMAP_COMPILE_SUCCESS);
-	rule = route_map_index_get(route_map_get("HOP6"), RMAP_PERMIT, 10);
-	given("a map that gives a next hop of IPv6",
-	      route_map_add_set(rule, "ipv6 next-hop global", "2001:db8::9") ==
-		      RMAP_COMPILE_SUCCESS);
-	route_map_index_get(route_map_get("SUPPRESS"), RMAP_PERMIT, 10);
+	policy_put("DENY", "reject metric 10 accept");
+	policy_put("DENY0", "reject metric 0 accept");
+	policy_put("NEXTHOP", "accept set-metric igp");
+	/* each is written into the routes of its own family */
+	snprintfrr(gateways, sizeof(gateways),
+		   "next-entry set-gateway-ip %s accept set-gateway-ip %s", map_gateways[0],
+		   map_gateways[1]);
+	policy_put("GATEWAY", gateways);
+	policy_put("HOP6", "accept set-next-hop 2001:db8::9");
+	policy_put("SUPPRESS", "accept");
 
 	leaf_found();
 	for (unsigned int f = 0; f < N_FAMILIES; f++) {

@@ -6,7 +6,6 @@ import signal
 import socket
 import struct
 import sys
-import time
 
 
 def main():
@@ -22,6 +21,8 @@ def main():
     # ETH_P_ALL also receives outgoing packets on this interface.
     with socket.socket(socket.AF_PACKET, socket.SOCK_RAW, socket.htons(3)) as sock:
         sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 1024 * 1024)
+        # when a frame came, and not when this process gets to it (SO_TIMESTAMPNS)
+        sock.setsockopt(socket.SOL_SOCKET, 35, 1)
         sock.bind((sys.argv[1], 0))
         sock.settimeout(0.2)
         output = sys.stdout.buffer
@@ -30,13 +31,12 @@ def main():
         print("capture ready", file=sys.stderr, flush=True)
         while running:
             try:
-                frame = sock.recv(65535)
+                frame, ancillary, _, _ = sock.recvmsg(65535, 64)
             except socket.timeout:
                 continue
             if len(frame) < 34 or frame[12:14] != b"\x08\x00" or frame[23] != protocol:
                 continue
-            stamp = time.time_ns()
-            seconds, nanoseconds = divmod(stamp, 1_000_000_000)
+            seconds, nanoseconds = struct.unpack("@ll", ancillary[0][2])
             output.write(
                 struct.pack(
                     "<IIII", seconds, nanoseconds // 1000, len(frame), len(frame)

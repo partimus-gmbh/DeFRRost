@@ -19,7 +19,17 @@ import json
 import re
 
 import pytest
-from lib import policy_model
+from lib.policy_statements import (
+    ROOT,
+    as_path_list,
+    at,
+    at_prefix_list,
+    at_statement,
+    entry,
+    policy,
+    prefix_list,
+    statement,
+)
 from lib.mgmt_edit import config_loads_ok, edits_ok
 from lib.topogen import Topogen
 from munet.testing.util import retry
@@ -87,49 +97,44 @@ class Policy:
         self.there = there
 
 
-def prefix_list(name, prefix):
-    entry = policy_model.prefix(5, "permit", prefix)
-    lists = [policy_model.prefix_list("ipv4", name, entry)]
-    made = ("merge", policy_model.FILTERS, policy_model.filters(prefix_lists=lists))
-    return Policy(name, [made], [policy_model.at_prefix_list("ipv4", name)])
+def prefixes(name, prefix):
+    made = ("merge", ROOT, policy(prefix_list(name, prefix)))
+    return Policy(name, [made], [at_prefix_list(name)])
 
 
-def access_list(name, prefix):
-    entry = policy_model.entry(5, "permit", ipv4_prefix=prefix, ipv4_exact_match=True)
-    lists = [policy_model.access_list("ipv4", name, entry)]
-    made = ("merge", policy_model.FILTERS, policy_model.filters(access_lists=lists))
-    return Policy(name, [made], [policy_model.at_access_list("ipv4", name)])
-
-
-def as_path_list(name, regex):
-    entry = policy_model.entry(5, "permit", regex=regex)
-    lists = policy_model.bgp_lists(as_path=[policy_model.as_path_list(name, entry)])
-    made = ("merge", policy_model.BGP_LISTS, lists)
-    return Policy(name, [made], [policy_model.at_as_path_list(name)])
+def as_paths(name, regex):
+    made = ("merge", ROOT, policy(as_path_list(name, (5, "permit", regex))))
+    return Policy(name, [made], [at("as-path-list", name)])
 
 
 def route_map(name, prefix, metric=None):
-    """It permits what its prefix-list of the same name permits, and sets
-    a metric."""
-    named = prefix_list(name, prefix)
-    match = policy_model.match("ipv4-prefix-list", name)
-    actions = [policy_model.action("set-metric", metric)] if metric else None
-    entry = policy_model.entry(10, "permit", [match], actions)
-    maps = policy_model.route_maps(policy_model.route_map(name, entry))
-    made = [("merge", policy_model.ROUTE_MAPS, maps)]
-    return Policy(
-        name, named.made + made, [policy_model.at_route_map(name)] + named.there
-    )
+    """It accepts what its prefix-list of the same name takes, and sets a
+    metric."""
+    named = prefixes(name, prefix)
+    action = {"metric": {"set": metric}} if metric else "accept"
+    taken = entry(10, {"prefix-list": name}, action)
+    made = policy(statement(name, taken, default="reject"))
+    made = [("merge", ROOT, made)]
+    return Policy(name, named.made + made, [at_statement(name)] + named.there)
+
+
+def bind(xpath, name):
+    """The edits that bind the policy name at xpath in place of the one that
+    is bound there. A policy goes into a list of them, a list into a leaf."""
+    if xpath.endswith("policy"):
+        holder, leaf = xpath.rsplit("/", 1)
+        return [("remove", xpath, None), put(holder, {leaf: [name]})]
+    return [put(xpath, name)]
 
 
 def put(xpath, value):
     """The edit that writes value to the node of xpath, a leaf of BGP or an
     entry of one of its lists."""
-    name, key, entry = re.search(
+    name, key, held = re.search(
         r"([a-z0-9-]+)(?:\[(\w+)='([^']+)'\])?$", xpath
     ).groups()
     if key:
-        value = [dict(value, **{key: entry})]
+        value = [dict(value, **{key: held})]
     return ("merge", xpath, {"frr-bgp:" + name: value})
 
 
@@ -193,46 +198,32 @@ def one(kind, xpath, old, new):
 
 SUMMARY_ALONE = {AGGREGATE}
 PLACES = {
-    "import-route-map": (
+    "import-policy": (
         "r1",
         table,
         [],
-        one(route_map, R2_AF + "/import-route-map", A, B),
+        one(route_map, R2_AF + "/import-policy", A, B),
         ({A}, {B}, ALL),
     ),
-    "export-route-map": (
+    "export-policy": (
         "r3",
         table,
         [],
-        one(route_map, R3_AF + "/export-route-map", A, B),
+        one(route_map, R3_AF + "/export-policy", A, B),
         ({A}, {B}, ALL),
     ),
     "import-prefix-list": (
         "r1",
         table,
         [],
-        one(prefix_list, R2_AF + "/import-prefix-list", A, B),
+        one(prefixes, R2_AF + "/import-prefix-list", A, B),
         ({A}, {B}, ALL),
     ),
     "export-prefix-list": (
         "r3",
         table,
         [],
-        one(prefix_list, R3_AF + "/export-prefix-list", A, B),
-        ({A}, {B}, ALL),
-    ),
-    "import-access-list": (
-        "r1",
-        table,
-        [],
-        one(access_list, R2_AF + "/import-access-list", A, B),
-        ({A}, {B}, ALL),
-    ),
-    "export-access-list": (
-        "r3",
-        table,
-        [],
-        one(access_list, R3_AF + "/export-access-list", A, B),
+        one(prefixes, R3_AF + "/export-prefix-list", A, B),
         ({A}, {B}, ALL),
     ),
     "import-as-path-list": (
@@ -240,7 +231,7 @@ PLACES = {
         table,
         [],
         one(
-            as_path_list,
+            as_paths,
             R2_AF + "/import-as-path-list",
             "^65002$",
             "^65002 65002 65002$",
@@ -252,25 +243,25 @@ PLACES = {
         table,
         [],
         one(
-            as_path_list,
+            as_paths,
             R3_AF + "/export-as-path-list",
             "^65002$",
             "^65002 65002 65002$",
         ),
         ({A, B}, {D}, ALL),
     ),
-    "allow-own-as-route-map": (
+    "allow-own-as-policy": (
         "r1",
         table,
         [put(R2_AF + "/allow-own-as", 1)],
-        one(route_map, R2_AF + "/allow-own-as-route-map", E, F),
+        one(route_map, R2_AF + "/allow-own-as-policy", E, F),
         (ALL | {E}, ALL | {F}, ALL | {E, F}),
     ),
-    "unsuppress-route-map": (
+    "unsuppress-policy": (
         "r3",
         table,
         [put(SUMMARY, {"summary-only": True})],
-        one(route_map, R3_AF + "/unsuppress-route-map", A, B),
+        one(route_map, R3_AF + "/unsuppress-policy", A, B),
         (SUMMARY_ALONE | {A}, SUMMARY_ALONE | {B}, SUMMARY_ALONE),
     ),
     # what the advertise-map permits is held back while the condition, a
@@ -281,12 +272,12 @@ PLACES = {
         [],
         [
             (
-                CONDITION + "/advertise-route-map",
+                CONDITION + "/advertise-policy",
                 route_map("OLD", A),
                 route_map("NEW", B),
             ),
             (
-                CONDITION + "/condition-route-map",
+                CONDITION + "/condition-policy",
                 route_map("OLD-CONDITION", OWN),
                 route_map("NEW-CONDITION", OWN),
             ),
@@ -298,14 +289,14 @@ PLACES = {
         "r3",
         table,
         [put(R3_AF + "/default-originate/enabled", True)],
-        one(route_map, R3_AF + "/default-originate/route-map", A, OWN),
+        one(route_map, R3_AF + "/default-originate/policy", A, OWN),
         (ALL | {DEFAULT}, ALL, ALL | {DEFAULT}),
     ),
     "network": (
         "r3",
         table,
         [put(R1_AF + "/network[prefix='%s']" % OWN, {})],
-        one(route_map, R1_AF + "/network[prefix='%s']/route-map" % OWN, OWN, A),
+        one(route_map, R1_AF + "/network[prefix='%s']/policy" % OWN, OWN, A),
         (ALL | {OWN}, ALL, ALL | {OWN}),
     ),
     "aggregate": (
@@ -314,18 +305,18 @@ PLACES = {
         [put(SUMMARY, {})],
         [
             (
-                SUMMARY + "/route-map",
+                SUMMARY + "/policy",
                 route_map("OLD", AGGREGATE, 10),
                 route_map("NEW", AGGREGATE, 20),
             )
         ],
         ([10], [20], [0]),
     ),
-    "suppress-route-map": (
+    "suppress-policy": (
         "r3",
         table,
         [put(SUMMARY, {})],
-        one(route_map, SUMMARY + "/suppress-route-map", A, B),
+        one(route_map, SUMMARY + "/suppress-policy", A, B),
         (SUMMARY_ALONE | {B, D}, SUMMARY_ALONE | {A, D}, SUMMARY_ALONE | ALL),
     ),
     "redistribute": (
@@ -334,17 +325,17 @@ PLACES = {
         [put(R1_AF + "/redistribute[protocol='connected']", {})],
         one(
             route_map,
-            R1_AF + "/redistribute[protocol='connected']/route-map",
+            R1_AF + "/redistribute[protocol='connected']/policy",
             CONNECTED,
             A,
         ),
         (ALL | {CONNECTED}, ALL, ALL | {CONNECTED}),
     ),
-    "rib-route-map": (
+    "rib-policy": (
         "r1",
         installed,
         [],
-        one(route_map, R1_AF + "/rib-route-map", A, B),
+        one(route_map, R1_AF + "/rib-policy", A, B),
         ({A}, {B}, ALL),
     ),
 }
@@ -375,7 +366,7 @@ def test_a_policy_goes_with_its_place(tgen, name):
 
     edits = list(prepared)
     for xpath, old, _ in leaves:
-        edits += old.made + [put(xpath, old.name)]
+        edits += old.made + bind(xpath, old.name)
     if name == "conditional-advertisement":
         edits.append(put(condition, "exist"))
     edits_ok(r1, edits)
@@ -383,14 +374,14 @@ def test_a_policy_goes_with_its_place(tgen, name):
 
     edits = []
     for xpath, old, new in leaves:
-        edits += new.made + [put(xpath, new.name)]
-        edits += [("delete", policy, None) for policy in old.there]
+        edits += new.made + bind(xpath, new.name)
+        edits += [("delete", there, None) for there in old.there]
     edits_ok(r1, edits)
     wait_state(shown, state, with_new)
 
     edits = []
     for xpath, _, new in leaves:
-        edits += [("delete", policy, None) for policy in [xpath] + new.there]
+        edits += [("delete", there, None) for there in [xpath] + new.there]
     if name == "conditional-advertisement":
         edits.append(("delete", condition, None))
     edits_ok(r1, edits)

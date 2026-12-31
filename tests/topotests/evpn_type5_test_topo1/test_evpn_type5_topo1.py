@@ -16,7 +16,7 @@ Following tests are covered to test EVPN-Type5 functionality:
         secondary takes over.
 4. EVPN routes are advertised/withdrawn, based on VNFs
         advertising/withdrawing IP prefixes.
-5. Route-map operations for EVPN address family.
+5. Policy operations for EVPN address family.
 6. BGP attributes for EVPN address-family.
 """
 
@@ -40,6 +40,7 @@ sys.path.append(os.path.join(CWD, "../lib/"))
 from lib.topotest import version_cmp, platform_has_vrf, platform_has_evpn
 from lib.topogen import Topogen, get_topogen
 
+from lib.policy_statements import entry, listed, statement
 from lib.common_config import (
     start_topology,
     write_test_header,
@@ -48,16 +49,15 @@ from lib.common_config import (
     reset_config_on_routers,
     verify_rib,
     step,
-    create_route_maps,
     create_static_routes,
     create_vrf_cfg,
     check_router_status,
-    create_bgp_community_lists,
     configure_vxlan,
     configure_brctl,
     create_interface_in_kernel,
     kill_router_daemons,
     start_router_daemons,
+    create_policy,
 )
 
 from lib.topolog import logger
@@ -66,6 +66,7 @@ from lib.bgp import (
     create_router_bgp,
     verify_best_path_as_per_bgp_attribute,
     verify_attributes_for_evpn_routes,
+    verify_bgp_attributes,
     verify_evpn_routes,
 )
 from lib.topojson import build_config_from_json
@@ -1110,9 +1111,7 @@ def test_active_standby_evpn_implementation_p1(request):
     result = create_router_bgp(tgen, topo, input_dict_3)
     assert result is True, "Testcase {} :Failed \n Error: {}".format(tc_name, result)
 
-    logger.info(
-        "Creating route-map so ipv6 glpbal ip wpuld be preferred " "as next-hop"
-    )
+    logger.info("Creating policy so ipv6 glpbal ip wpuld be preferred " "as next-hop")
 
     step(
         "Verify on Edge-1 that EVPN routes are now preferred via "
@@ -1548,11 +1547,16 @@ def test_evpn_routes_from_VNFs_p1(request):
 
 
 @pytest.mark.parametrize(
-    "attribute", [{"route-type": "prefix"}, {"vni": VNI_1}, {"rt": "300:300"}]
+    "attribute",
+    [
+        {"evpn": {"route-type": ["ip-prefix"]}},
+        {"evpn": {"l3vni": VNI_1}},
+        {"extended-community": {"list": "ECOMM300", "match": "any-member"}},
+    ],
 )
 def test_route_map_operations_for_evpn_address_family_p1(request, attribute):
     """
-    Route-map operations for EVPN address family.
+    Policy operations for EVPN address family.
     """
 
     tgen = get_topogen()
@@ -1604,68 +1608,26 @@ def test_route_map_operations_for_evpn_address_family_p1(request, attribute):
 
     step(
         "Advertise VRF routes in EVPN address family from Edge-1 router."
-        " Configure a route-map on e1 to filter EVPN routes based on"
+        " Configure a policy on e1 to filter EVPN routes based on"
         " below keywords: route-type: prefix"
     )
 
-    for key, value in attribute.items():
-        if key == "rt":
-            input_dict_ecomm = {
-                "d2": {
-                    "bgp_community_lists": [
-                        {
-                            "community_type": "standard",
-                            "extended": True,
-                            "action": "permit",
-                            "name": "ECOMM300",
-                            "value": "{} {}".format(key, value),
-                        }
-                    ]
-                }
-            }
-            result = create_bgp_community_lists(tgen, input_dict_ecomm)
-            assert result is True, "Testcase {} : Failed Error: {}".format(
-                tc_name, result
-            )
-
-            input_dict_1 = {
-                "e1": {
-                    "route_maps": {
-                        "rmap_route_type": [
-                            {"action": "permit", "set": {"extcommunity": {key: value}}}
-                        ]
-                    }
-                },
-                "d2": {
-                    "route_maps": {
-                        "rmap_route_type": [
-                            {"action": "permit", "match": {"extcommunity": "ECOMM300"}}
-                        ]
-                    }
-                },
-            }
-
-        else:
-            input_dict_1 = {
-                "e1": {
-                    "route_maps": {
-                        "rmap_route_type": [
-                            {"action": "permit", "match": {"evpn": {key: value}}}
-                        ]
-                    }
-                },
-                "d2": {
-                    "route_maps": {
-                        "rmap_route_type": [
-                            {"action": "permit", "match": {"evpn": {key: value}}}
-                        ]
-                    }
-                },
-            }
-        result = create_route_maps(tgen, input_dict_1)
-        assert result is True, "Testcase {} : Failed \n Error: {}".format(
-            tc_name, result
-        )
+    sends, lists = statement("rmap_route_type", entry(10, attribute)), []
+    mark = {"local-preference": {"set": 321}}
+    takes = statement("rmap_route_type", entry(10, attribute, mark))
+    if "extended-community" in attribute:
+        target = {"as2": [{"global-admin": 300, "local-admin": 300}]}
+        change = {"extended-community": {"add": {"route-target": target}}}
+        sends = statement("rmap_route_type", entry(10, {}, change))
+        lists = [listed("extended-community-list", "ECOMM300", route_target=target)]
+    input_dict_1 = {
+        "e1": {"policy": {"policy-statement": [sends]}},
+        "d2": {
+            "policy": {"extended-community-list": lists, "policy-statement": [takes]}
+        },
+    }
+    result = create_policy(tgen, input_dict_1)
+    assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
     input_dict_2 = {
         "e1": {
@@ -1679,12 +1641,7 @@ def test_route_map_operations_for_evpn_address_family_p1(request, attribute):
                                     "d2": {
                                         "ipv4": {
                                             "e1-link1": {
-                                                "route_maps": [
-                                                    {
-                                                        "name": "rmap_route_type",
-                                                        "direction": "out",
-                                                    }
-                                                ]
+                                                "export-policy": ["rmap_route_type"]
                                             }
                                         }
                                     }
@@ -1706,12 +1663,7 @@ def test_route_map_operations_for_evpn_address_family_p1(request, attribute):
                                     "e1": {
                                         "ipv4": {
                                             "d2-link1": {
-                                                "route_maps": [
-                                                    {
-                                                        "name": "rmap_route_type",
-                                                        "direction": "in",
-                                                    }
-                                                ]
+                                                "import-policy": ["rmap_route_type"]
                                             }
                                         }
                                     }
@@ -1731,6 +1683,20 @@ def test_route_map_operations_for_evpn_address_family_p1(request, attribute):
         "Verify on router DCG-2 that EVPN routes corresponding to all "
         "VRFs are received. As all EVPN routes are type-5 only."
     )
+
+    for addr_type in ADDR_TYPES:
+        # what the policy of DCG-2 has taken, not what was there before
+        result = verify_bgp_attributes(
+            tgen,
+            addr_type,
+            "d2",
+            [NETWORK1_1[addr_type]],
+            {"locPrf": 321},
+            vrf="RED",
+        )
+        assert result is True, "Testcase {} :Failed \n Error: {}".format(
+            tc_name, result
+        )
 
     input_routes = {key: topo["routers"][key] for key in ["r1"]}
     result = verify_evpn_routes(tgen, topo, "d2", input_routes)
@@ -2229,46 +2195,34 @@ def test_bgp_attributes_for_evpn_address_family_p1(request, attribute):
         )
 
     step(
-        "Configure a route-map on Edge-1 to modify below BGP attributes "
+        "Configure a policy on Edge-1 to modify below BGP attributes "
         "for EVPN address-family:"
     )
 
     if attribute == "path":
-        input_dict_1 = {
-            "e1": {
-                "route_maps": {
-                    "rmap_d1": [
-                        {
-                            "action": "permit",
-                            "set": {
-                                attribute: {
-                                    "as_num": "123 231 321",
-                                    "as_action": "prepend",
-                                }
-                            },
-                        }
-                    ],
-                    "rmap_d2": [
-                        {
-                            "action": "permit",
-                            "set": {
-                                attribute: {"as_num": "121", "as_action": "prepend"}
-                            },
-                        }
-                    ],
-                }
-            }
-        }
+        # Each AS of the path by its place in front of what the route has
+        asns = [
+            {"name": str(place), "as-number": asn}
+            for place, asn in enumerate((123, 231, 321))
+        ]
+        first = {"as-path": {"prepend": {"sequence": asns}}}
+        second = {"as-path": {"prepend": {"as-number": 121}}}
+    elif attribute == "weight":
+        first, second = {"weight": 120}, {"weight": 150}
     else:
-        input_dict_1 = {
-            "e1": {
-                "route_maps": {
-                    "rmap_d1": [{"action": "permit", "set": {attribute: 120}}],
-                    "rmap_d2": [{"action": "permit", "set": {attribute: 150}}],
-                }
+        first = {"local-preference": {"set": 120}}
+        second = {"local-preference": {"set": 150}}
+    input_dict_1 = {
+        "e1": {
+            "policy": {
+                "policy-statement": [
+                    statement("rmap_d1", entry(10, {}, first)),
+                    statement("rmap_d2", entry(10, {}, second)),
+                ]
             }
         }
-    result = create_route_maps(tgen, input_dict_1)
+    }
+    result = create_policy(tgen, input_dict_1)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
     input_dict_2 = {
@@ -2282,26 +2236,12 @@ def test_bgp_attributes_for_evpn_address_family_p1(request, attribute):
                                 "neighbor": {
                                     "d1": {
                                         "ipv4": {
-                                            "e1-link1": {
-                                                "route_maps": [
-                                                    {
-                                                        "name": "rmap_d1",
-                                                        "direction": "in",
-                                                    }
-                                                ]
-                                            }
+                                            "e1-link1": {"import-policy": ["rmap_d1"]}
                                         }
                                     },
                                     "d2": {
                                         "ipv4": {
-                                            "e1-link1": {
-                                                "route_maps": [
-                                                    {
-                                                        "name": "rmap_d2",
-                                                        "direction": "in",
-                                                    }
-                                                ]
-                                            }
+                                            "e1-link1": {"import-policy": ["rmap_d2"]}
                                         }
                                     },
                                 }
@@ -2319,7 +2259,7 @@ def test_bgp_attributes_for_evpn_address_family_p1(request, attribute):
     step(
         "Verify on router Edge-1 that EVPN routes are preferred via"
         " DCG-1 or DCG-2 based on best path selection criteria "
-        "(according to the configured BGP attribute values in route-map)."
+        "(according to the configured BGP attribute values in policy)."
     )
 
     for addr_type in ADDR_TYPES:

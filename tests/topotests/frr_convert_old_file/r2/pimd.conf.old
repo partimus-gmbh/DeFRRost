@@ -1,0 +1,10 @@
+hostname edge2
+!
+interface r2-eth0
+ ip pim
+exit
+!
+router pim
+ rp 10.255.0.1 239.0.0.0/8
+exit
+!

@@ -12,9 +12,6 @@ class TestFilterForms(frrtest.TestMultiOut):
 FAMILIES = [
     "ipv4 access-list",
     "ipv6 access-list",
-    "mac access-list",
-    "ipv4 prefix-list",
-    "ipv6 prefix-list",
 ]
 
 for family in FAMILIES:

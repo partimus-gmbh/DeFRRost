@@ -34,8 +34,23 @@ import re
 import time
 
 import pytest
-from lib import policy_model
-from lib.mgmt_edit import config_loads_ok, edits_ok, native_edit_ok
+from lib.policy_statements import (
+    ROOT,
+    at_prefix_list,
+    at_statement,
+    communities,
+    entry,
+    policy,
+    prefix_list,
+    statement,
+    written,
+)
+from lib.mgmt_edit import (
+    config_loads_ok,
+    edits_ok,
+    native_edit_ok,
+    native_edit_refused,
+)
 from lib.topogen import Topogen
 from munet.testing.util import retry
 
@@ -108,44 +123,31 @@ def tgen(request):
     tgen.stop_topology()
 
 
-def ip(prefix):
-    "ipv4 or ipv6, the family of prefix."
-    return "ipv6" if ":" in prefix else "ipv4"
-
-
-def prefix_list(name, *prefixes):
-    "The prefix-list name of the family of prefixes, permitting them."
-    entries = [
-        policy_model.prefix(5 * (i + 1), "permit", prefix)
-        for i, prefix in enumerate(prefixes)
-    ]
-    return policy_model.prefix_list(ip(prefixes[0]), name, *entries)
-
-
-def route_map(name, plist_name, *sets, afi="ipv4"):
-    """Route-map name: entry 10 permits what the prefix-list plist_name of
-    the family afi matches, with the set actions sets."""
-    condition = policy_model.match("%s-prefix-list" % afi, plist_name)
-    entry = policy_model.entry(
-        10, "permit", matches=[condition], actions=list(sets) or None
+def route_map(name, plist_name, *changes):
+    """Route-map name: entry 10 takes what the prefix-list plist_name has and
+    makes the changes, no other route."""
+    action = {}
+    for change in changes:
+        action.update(change)
+    return statement(
+        name, entry(10, {"prefix-list": plist_name}, action), default="reject"
     )
-    return policy_model.route_map(name, entry)
 
 
 def community(value):
-    return policy_model.action("set-community", value)
+    return {"community": {"set": communities(value)}}
 
 
 def metric(value):
-    return policy_model.action("set-metric", value)
+    return {"metric": {"set": value}}
 
 
 def next_hop(address):
-    return policy_model.action("ipv4-next-hop", address)
+    return {"next-hop": {"ipv4-address": address}}
 
 
 def next_hop_v6(address):
-    return policy_model.action("ipv6-nexthop-global", address)
+    return {"next-hop": {"ipv6-global": address}}
 
 
 def instance(data):
@@ -169,17 +171,15 @@ def conditional(address, advertise, afi="ipv4", cond="COND"):
     """The conditional advertisement of neighbor address in the family afi:
     advertise while the condition route-map cond matches a route."""
     pair = {
-        "advertise-route-map": advertise,
+        "advertise-policy": [advertise],
         "condition": "exist",
-        "condition-route-map": cond,
+        "condition-policy": [cond],
     }
     return family(address, {"conditional-advertisement": pair}, afi)
 
 
-def policy(maps, plists):
-    return policy_model.together(
-        policy_model.route_maps(*maps), policy_model.filters(prefix_lists=plists)
-    )
+def policies(maps, plists):
+    return policy(*maps, *plists)
 
 
 def merge(tgen, *parts):
@@ -214,9 +214,9 @@ def r2_network(tgen, prefix, present):
 
 def r2_prepend(tgen, on):
     "r2's network B with the route-map PREPEND (one more 65002), or without."
-    xpath = BGP + "/address-family/ipv4-unicast/network[prefix='%s']/route-map" % B
+    xpath = BGP + "/address-family/ipv4-unicast/network[prefix='%s']/policy" % B
     if on:
-        net = {"ipv4-unicast": {"network": [{"prefix": B, "route-map": "PREPEND"}]}}
+        net = {"ipv4-unicast": {"network": [{"prefix": B, "policy": ["PREPEND"]}]}}
         edits = [("merge", BGP, {"frr-bgp:bgp": {"address-family": net}})]
     else:
         edits = [("remove", xpath, None)]
@@ -250,7 +250,10 @@ def attributes(router, prefix):
     """The community, MED, next hop and AS_PATH of the best path of prefix
     in router, None where the path has none; None without a best path."""
     out = json.loads(
-        router.vtysh_cmd("show bgp %s unicast %s json" % (ip(prefix), prefix))
+        router.vtysh_cmd(
+            "show bgp %s unicast %s json"
+            % ("ipv6" if ":" in prefix else "ipv4", prefix)
+        )
     )
     best = [path for path in out.get("paths", []) if path.get("bestpath")]
     if not best:
@@ -316,7 +319,7 @@ def test_every_announcement(tgen):
     r3 = tgen.gears["r3"]
     merge(
         tgen,
-        policy(
+        policies(
             [route_map("ADV", "PB", community("65000:1")), route_map("COND", "PA")],
             [prefix_list("PB", B), prefix_list("PA", A)],
         ),
@@ -331,7 +334,8 @@ def test_every_announcement(tgen):
     wait_attributes(r3, B, holds=3, community="65000:1", aspath="65001 65002")
 
     # an edit of the set clause
-    merge(tgen, policy([route_map("ADV", "PB", community("65000:2"))], []))
+    changed = route_map("ADV", "PB", community("65000:2"))
+    native_edit_ok(tgen.gears["r1"], *written(changed))
     wait_attributes(r3, B, community="65000:2")
 
     # the sense of the condition
@@ -354,51 +358,51 @@ def test_every_announcement(tgen):
     wait_prefixes(r3, ALL)
     remove(
         tgen,
-        policy_model.at_route_map("ADV"),
-        policy_model.at_route_map("COND"),
-        policy_model.at_prefix_list("ipv4", "PB"),
-        policy_model.at_prefix_list("ipv4", "PA"),
+        at_statement("ADV"),
+        at_statement("COND"),
+        at_prefix_list("PB"),
+        at_prefix_list("PA"),
     )
 
 
 def test_reflected_route(tgen):
     """r5's advertise-map sets a community on C, reflected from r4, and on
     B, from r2: B carries it whatever apply-outbound-set-actions says, C
-    only while it is true."""
+    unless it is false."""
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1 = tgen.gears["r1"]
     r5 = tgen.gears["r5"]
     merge(
         tgen,
-        policy(
+        policies(
             [route_map("ADV", "PBC", community("65000:3")), route_map("COND", "PA")],
             [prefix_list("PBC", C, B), prefix_list("PA", A)],
         ),
         conditional(R5, "ADV"),
     )
     wait_attributes(r5, B, community="65000:3")
-    wait_attributes(r5, C, holds=3, community=None, nexthop=R4)
+    wait_attributes(r5, C, community="65000:3")
 
+    outbound(r1, False)
+    wait_attributes(r5, C, holds=3, community=None, nexthop=R4)
+    wait_attributes(r5, B, community="65000:3")
     outbound(r1, True)
     wait_attributes(r5, C, community="65000:3")
     outbound(r1, False)
     wait_attributes(r5, C, holds=3, community=None)
-    wait_attributes(r5, B, community="65000:3")
-    outbound(r1, True)
-    wait_attributes(r5, C, community="65000:3")
     remove(tgen, OUTBOUND)
-    wait_attributes(r5, C, holds=3, community=None)
+    wait_attributes(r5, C, holds=3, community="65000:3")
     wait_attributes(r5, B, community="65000:3")
 
     remove(tgen, COND % R5)
     wait_attributes(r5, B, community=None)
     remove(
         tgen,
-        policy_model.at_route_map("ADV"),
-        policy_model.at_route_map("COND"),
-        policy_model.at_prefix_list("ipv4", "PBC"),
-        policy_model.at_prefix_list("ipv4", "PA"),
+        at_statement("ADV"),
+        at_statement("COND"),
+        at_prefix_list("PBC"),
+        at_prefix_list("PA"),
     )
 
 
@@ -412,7 +416,7 @@ def test_med_and_next_hop(tgen):
     r3 = tgen.gears["r3"]
     merge(
         tgen,
-        policy(
+        policies(
             [
                 route_map("ADV", "PB", metric(77), next_hop(R4)),
                 route_map("COND", "PA"),
@@ -431,10 +435,10 @@ def test_med_and_next_hop(tgen):
     remove(
         tgen,
         FAMILY % R3 + "/next-hop-self",
-        policy_model.at_route_map("ADV"),
-        policy_model.at_route_map("COND"),
-        policy_model.at_prefix_list("ipv4", "PB"),
-        policy_model.at_prefix_list("ipv4", "PA"),
+        at_statement("ADV"),
+        at_statement("COND"),
+        at_prefix_list("PB"),
+        at_prefix_list("PA"),
     )
     wait_prefixes(r3, ALL)
 
@@ -448,10 +452,10 @@ def next_hop_off_link(tgen, afi, neighbor, b, a, nexthop, set_action, own):
     others = {A, C} if v4 else {A6}
     merge(
         tgen,
-        policy(
+        policies(
             [
-                route_map("ADV", "PB", set_action(nexthop), afi=afi),
-                route_map("COND", "PA", afi=afi),
+                route_map("ADV", "PB", set_action(nexthop)),
+                route_map("COND", "PA"),
             ],
             [prefix_list("PB", b), prefix_list("PA", a)],
         ),
@@ -473,10 +477,10 @@ def next_hop_off_link(tgen, afi, neighbor, b, a, nexthop, set_action, own):
     wait_attributes(r3, b, holds=3, nexthop=own)
     remove(
         tgen,
-        policy_model.at_route_map("ADV"),
-        policy_model.at_route_map("COND"),
-        policy_model.at_prefix_list(afi, "PB"),
-        policy_model.at_prefix_list(afi, "PA"),
+        at_statement("ADV"),
+        at_statement("COND"),
+        at_prefix_list("PB"),
+        at_prefix_list("PA"),
     )
     wait_prefixes(r3, others | {b}, afi)
 
@@ -508,7 +512,7 @@ def test_unsuppress_next_hop_off_link(tgen):
     aggregate = {"prefix": AGGREGATE, "summary-only": True}
     merge(
         tgen,
-        policy(
+        policies(
             [route_map("UNSUPPRESS", "PB", next_hop(OFF_LINK))],
             [prefix_list("PB", B)],
         ),
@@ -517,23 +521,23 @@ def test_unsuppress_next_hop_off_link(tgen):
         tgen, instance({"address-family": {"ipv4-unicast": {"aggregate": [aggregate]}}})
     )
     wait_prefixes(r3, {AGGREGATE, C})
-    merge(tgen, family(R3, {"unsuppress-route-map": "UNSUPPRESS"}))
+    merge(tgen, family(R3, {"unsuppress-policy": ["UNSUPPRESS"]}))
     wait_prefixes(r3, {AGGREGATE, B, C})
     wait_attributes(r3, B, holds=3, nexthop=OFF_LINK)
 
-    remove(tgen, FAMILY % R3 + "/unsuppress-route-map")
+    remove(tgen, FAMILY % R3 + "/unsuppress-policy")
     wait_prefixes(r3, {AGGREGATE, C})
     remove(
         tgen,
         BGP + "/address-family/ipv4-unicast/aggregate[prefix='%s']" % AGGREGATE,
-        policy_model.at_route_map("UNSUPPRESS"),
-        policy_model.at_prefix_list("ipv4", "PB"),
+        at_statement("UNSUPPRESS"),
+        at_prefix_list("PB"),
     )
     wait_prefixes(r3, ALL)
 
 
 def permit_all(name):
-    return policy_model.route_map(name, policy_model.entry(10, "permit"))
+    return statement(name, entry(10, {}), default="reject")
 
 
 def next_hop_set(router, prefix):
@@ -553,8 +557,8 @@ def _wait_next_hop_set(router, prefix):
 
 def default_next_hop(tgen, router, neighbor, afi, binding, own):
     """r1 sends router (its session neighbor) the default route of the
-    family afi with a default-originate route-map that matches A (A6) and
-    sets a next hop r1 shares no subnet with, beside the policy binding
+    family afi with a default-originate policy that takes A (A6) and sets a
+    MED, beside the policy binding
     ("export", "unsuppress", "advertise" or None) of the same neighbor.
     None if router gets the default with the next hop own, or with some
     next hop where own is None (and still has it a little later), else
@@ -562,25 +566,24 @@ def default_next_hop(tgen, router, neighbor, afi, binding, own):
     v4 = afi == "ipv4"
     default = "0.0.0.0/0" if v4 else "::/0"
     held = prefixes(router, afi)
-    set_action = next_hop(OFF_LINK) if v4 else next_hop_v6(OFF_LINK_V6)
-    maps = [route_map("DEF", "PD", set_action, afi=afi)]
+    maps = [route_map("DEF", "PD", {"metric": {"set": 77}})]
     plists = [prefix_list("PD", A if v4 else A6)]
-    data = {"default-originate": {"enabled": True, "route-map": "DEF"}}
+    data = {"default-originate": {"enabled": True, "policy": ["DEF"]}}
     if binding == "export":
         maps.append(permit_all("BIND"))
-        data["export-route-map"] = "BIND"
+        data["export-policy"] = ["BIND"]
     elif binding == "unsuppress":
         maps.append(permit_all("BIND"))
-        data["unsuppress-route-map"] = "BIND"
+        data["unsuppress-policy"] = ["BIND"]
     elif binding == "advertise":
-        maps += [permit_all("BIND"), route_map("COND", "PA", afi=afi)]
+        maps += [permit_all("BIND"), route_map("COND", "PA")]
         plists.append(prefix_list("PA", A if v4 else A6))
         data["conditional-advertisement"] = {
-            "advertise-route-map": "BIND",
+            "advertise-policy": ["BIND"],
             "condition": "exist",
-            "condition-route-map": "COND",
+            "condition-policy": ["COND"],
         }
-    merge(tgen, policy(maps, plists), family(neighbor, data, afi))
+    merge(tgen, policies(maps, plists), family(neighbor, data, afi))
     if own is None:
         result = _wait_next_hop_set(router, default)
         if result is None:
@@ -597,8 +600,8 @@ def default_next_hop(tgen, router, neighbor, afi, binding, own):
     wait_prefixes(router, held, afi)
     remove(
         tgen,
-        *[policy_model.at_route_map(m["name"]) for m in maps],
-        *[policy_model.at_prefix_list(afi, p["name"]) for p in plists],
+        *[at_statement(m["name"]) for m in maps],
+        *[at_prefix_list(p["name"]) for p in plists],
     )
     if result is None:
         return None
@@ -606,14 +609,29 @@ def default_next_hop(tgen, router, neighbor, afi, binding, own):
 
 
 def test_default_originate_next_hop(tgen):
-    """The default r1 originates with a route-map that sets a next hop
-    comes with a next hop: to r5, its iBGP neighbor, and to r3, its eBGP
-    neighbor, with no policy binding, an export route-map, an
-    unsuppress-map or an advertise-map, over IPv4 and IPv6. Over IPv4 the
-    next hop is r1, the route-map's is reset as for next-hop-self."""
+    """The default r1 originates comes with a next hop: to r5, its iBGP
+    neighbor, and to r3, its eBGP neighbor, with no policy binding, an
+    export route-map, an unsuppress-map or an advertise-map, over IPv4 and
+    IPv6. Over IPv4 the next hop is r1. A policy of the default that sets
+    another one is refused."""
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
-    r3, r5 = tgen.gears["r3"], tgen.gears["r5"]
+    r1, r3, r5 = tgen.gears["r1"], tgen.gears["r3"], tgen.gears["r5"]
+    wanted = {"default-originate": {"enabled": True, "policy": ["DEF"]}}
+    for sets, afi, neighbor in (
+        (next_hop(OFF_LINK), "ipv4", R3),
+        (next_hop_v6(OFF_LINK_V6), "ipv6", R3_V6),
+    ):
+        data = policy(statement("DEF", entry(10, {}, sets), default="reject"))
+        data.update(family(neighbor, wanted, afi))
+        native_edit_refused(
+            r1,
+            "merge",
+            "/",
+            data,
+            "The next hop of the default route is this router.",
+            [ROOT, BGP],
+        )
     cases = [(r5, R5, "ipv4", None, "192.0.2.1")]
     for binding in (None, "export", "unsuppress", "advertise"):
         cases.append((r3, R3, "ipv4", binding, "192.0.2.1"))
@@ -659,19 +677,19 @@ def test_default_originate_releases_attributes(tgen):
     for med in range(1, 6):
         merge(
             tgen,
-            policy(
+            policies(
                 [route_map("DEF", "PD", metric(med))],
                 [prefix_list("PD", A)],
             ),
-            family(R5, {"default-originate": {"enabled": True, "route-map": "DEF"}}),
+            family(R5, {"default-originate": {"enabled": True, "policy": ["DEF"]}}),
         )
         wait_attributes(r5, "0.0.0.0/0", med=med)
     remove(tgen, FAMILY % R5 + "/default-originate")
     wait_prefixes(r5, held)
     remove(
         tgen,
-        policy_model.at_route_map("DEF"),
-        policy_model.at_prefix_list("ipv4", "PD"),
+        at_statement("DEF"),
+        at_prefix_list("PD"),
     )
     result = _wait_attribute_count(r1, before)
     assert result is None, result

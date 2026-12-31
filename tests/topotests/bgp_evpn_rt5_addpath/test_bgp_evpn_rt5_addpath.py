@@ -57,7 +57,7 @@ sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
 from lib import topotest
-from lib import policy_model
+from lib.policy_statements import ROOT, at_statement, entry, policy, statement
 from lib.topogen import TopoRouter, Topogen, get_topogen
 from lib.topolog import logger
 from lib.topotest import json_cmp_result
@@ -68,7 +68,7 @@ from lib.mgmt_edit import (
 )
 
 R1_IPV4 = "/frr-vrf:vrf[name='vrf100']/frr-services:l3vpn/domain[name='dc']/evpn/ip-prefix-routes/ipv4"
-IMPORT_MAP = "/neighbor[address='%s']/address-family/ipv4-unicast/import-route-map"
+IMPORT_MAP = "/neighbor[address='%s']/address-family/ipv4-unicast/import-policy"
 ADDPATH_RX = "/neighbor[address='%s']/address-family/l2vpn-evpn/addpath/receive"
 NETWORK = "/address-family/ipv4-unicast/network[prefix='10.0.0.0/24']"
 
@@ -120,7 +120,7 @@ def import_map(peer, name):
         "neighbor": [
             {
                 "address": peer,
-                "address-family": {"ipv4-unicast": {"import-route-map": name}},
+                "address-family": {"ipv4-unicast": {"import-policy": [name]}},
             }
         ]
     }
@@ -776,14 +776,12 @@ def test_bgp_evpn_rt5_addpath_route_map():
     edit_ok(
         r1,
         "merge",
-        policy_model.ROUTE_MAPS,
-        policy_model.route_maps(
-            policy_model.route_map(
+        ROOT,
+        policy(
+            statement(
                 "drop-c2",
-                policy_model.entry(
-                    10, "deny", matches=[policy_model.match("ipv4-nexthop", "10.0.0.2")]
-                ),
-                policy_model.entry(20, "permit"),
+                entry(10, {"next-hop": {"address": "10.0.0.2"}}, "reject"),
+                entry(20, {}),
             )
         ),
     )
@@ -791,7 +789,7 @@ def test_bgp_evpn_rt5_addpath_route_map():
         r1,
         "merge",
         vrf_xpath("vrf100"),
-        ipv4_prefix_routes({"export-route-map": "drop-c2"}),
+        ipv4_prefix_routes({"export-policy": ["drop-c2"]}),
     )
 
     logger.info("Check IPv4 routes on R1")
@@ -853,27 +851,27 @@ def test_bgp_evpn_rt5_addpath_route_map():
     edits_ok(
         r1,
         [
-            ("delete", policy_model.at_route_map("drop-c2"), None),
+            ("remove", R1_IPV4 + "/export-policy", None),
+            ("delete", at_statement("drop-c2"), None),
             (
                 "merge",
-                policy_model.ROUTE_MAPS,
-                policy_model.route_maps(
-                    policy_model.route_map(
+                ROOT,
+                policy(
+                    statement(
                         "set-pref",
-                        policy_model.entry(
+                        entry(
                             10,
-                            "permit",
-                            matches=[policy_model.match("ipv4-nexthop", "10.0.0.0")],
-                            actions=[policy_model.action("set-local-preference", "50")],
+                            {"next-hop": {"address": "10.0.0.0"}},
+                            {"local-preference": {"set": 50}},
                         ),
-                        policy_model.entry(20, "permit"),
+                        entry(20, {}),
                     )
                 ),
             ),
             (
                 "merge",
                 vrf_xpath("vrf100"),
-                ipv4_prefix_routes({"export-route-map": "set-pref"}),
+                ipv4_prefix_routes({"export-policy": ["set-pref"]}),
             ),
         ],
     )
@@ -1026,7 +1024,7 @@ def test_bgp_evpn_rt5_addpath_route_map():
     ), "All paths, including non-best, should be imported in overlay VRF"
 
     logger.info("Remove advertise route-map and check that it is unused")
-    edit_ok(r1, "remove", R1_IPV4 + "/export-route-map")
+    edit_ok(r1, "remove", R1_IPV4 + "/export-policy")
 
     def _check_route_map_unused():
         output = json.loads(r1.vtysh_cmd("show route-map-unused json"))
@@ -1040,7 +1038,7 @@ def test_bgp_evpn_rt5_addpath_route_map():
     )
 
     logger.info("Cleaning up")
-    edit_ok(r1, "delete", policy_model.at_route_map("set-pref"))
+    edit_ok(r1, "delete", at_statement("set-pref"))
     _ensure_baseline(tgen)
 
 
@@ -1262,16 +1260,9 @@ def test_bgp_evpn_rt5_addpath_disable_addpath_rx():
     edit_ok(
         r1,
         "merge",
-        policy_model.ROUTE_MAPS,
-        policy_model.route_maps(
-            policy_model.route_map(
-                "set-pref",
-                policy_model.entry(
-                    10,
-                    "permit",
-                    actions=[policy_model.action("set-local-preference", "200")],
-                ),
-            )
+        ROOT,
+        policy(
+            statement("set-pref", entry(10, {}, {"local-preference": {"set": 200}}))
         ),
     )
     bgp_merge(r1, "vrf100", import_map("10.0.0.2", "set-pref"))
@@ -1338,7 +1329,7 @@ def test_bgp_evpn_rt5_addpath_disable_addpath_rx():
         r1,
         [
             ("remove", bgp_xpath("vrf100") + IMPORT_MAP % "10.0.0.2", None),
-            ("delete", policy_model.at_route_map("set-pref"), None),
+            ("delete", at_statement("set-pref"), None),
         ],
     )
     edit_ok(r2, "remove", bgp_xpath("default") + ADDPATH_RX % "10.0.0.9")
@@ -1386,28 +1377,28 @@ def test_bgp_evpn_rt5_addpath_tx_bestpath():
     edit_ok(
         r1,
         "merge",
-        policy_model.ROUTE_MAPS,
-        policy_model.route_maps(
-            policy_model.route_map(
+        ROOT,
+        policy(
+            statement(
                 "prepend-as-65001",
-                policy_model.entry(
+                entry(
                     10,
-                    "permit",
-                    actions=[
-                        policy_model.action("as-path-prepend", "65001"),
-                        policy_model.action("set-local-preference", "100"),
-                    ],
+                    {},
+                    {
+                        "as-path": {"prepend": {"as-number": 65001}},
+                        "local-preference": {"set": 100},
+                    },
                 ),
             ),
-            policy_model.route_map(
+            statement(
                 "prepend-as-65002",
-                policy_model.entry(
+                entry(
                     10,
-                    "permit",
-                    actions=[
-                        policy_model.action("as-path-prepend", "65002"),
-                        policy_model.action("set-local-preference", "50"),
-                    ],
+                    {},
+                    {
+                        "as-path": {"prepend": {"as-number": 65002}},
+                        "local-preference": {"set": 50},
+                    },
                 ),
             ),
         ),
@@ -1476,8 +1467,8 @@ def test_bgp_evpn_rt5_addpath_tx_bestpath():
         [
             ("remove", bgp_xpath("vrf100") + IMPORT_MAP % "10.0.0.0", None),
             ("remove", bgp_xpath("vrf100") + IMPORT_MAP % "10.0.0.2", None),
-            ("delete", policy_model.at_route_map("prepend-as-65002"), None),
-            ("delete", policy_model.at_route_map("prepend-as-65001"), None),
+            ("delete", at_statement("prepend-as-65002"), None),
+            ("delete", at_statement("prepend-as-65001"), None),
             (
                 "merge",
                 vrf_xpath("default"),

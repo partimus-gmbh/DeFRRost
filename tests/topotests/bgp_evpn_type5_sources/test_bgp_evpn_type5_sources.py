@@ -31,7 +31,7 @@ sys.path.append(os.path.join(CWD, "../"))
 sys.path.append(CWD)
 
 # pylint: disable=C0413
-from lib import policy_model
+from lib.policy_statements import ROOT, policy, prefix_list
 from lib.mgmt_edit import edit_ok, vrf_xpath
 from sources_lib import (
     BEST,
@@ -270,17 +270,14 @@ def test_suppress_map(tgen, family):
     for prefix in (first, second):
         announce(tgen.gears["c1"], prefix)
         exported(tgen, prefix)
-    prefix_list = policy_model.prefix_list(
-        family.name, "SUPPRESS", policy_model.prefix(5, "permit", first)
-    )
     edit_ok(
         r1,
         "merge",
-        policy_model.FILTERS,
-        policy_model.filters(prefix_lists=[prefix_list]),
+        ROOT,
+        policy(prefix_list("SUPPRESS-" + family.name, first)),
     )
     try:
-        aggregate(tgen, summary, suppress_route_map="SUPPRESS-" + family.name)
+        aggregate(tgen, summary, suppress_policy=["SUPPRESS-" + family.name])
         source_is(tgen, first, suppressed=True)
         source_is(tgen, second, suppressed=None)
         not_exported(tgen, first, "suppressed by the map")
@@ -378,8 +375,9 @@ def export_map(tgen, family):
     "A function that sets the export map, none again after the case."
     r1 = tgen.gears["r1"]
     path = IP_PREFIX + "/" + family.name
-    yield lambda name: merge(r1, path, TENANT, {"export-route-map": name})
-    edit_ok(r1, "remove", vrf_xpath(TENANT, path + "/export-route-map"))
+    leaf = "export-policy"
+    yield lambda name: merge(r1, path, TENANT, {leaf: [name]}, gone=[leaf])
+    edit_ok(r1, "remove", vrf_xpath(TENANT, path + "/export-policy"))
 
 
 def test_export_map(tgen, family, export_map):
@@ -395,7 +393,7 @@ def test_export_map(tgen, family, export_map):
     export_map("DENY")
     for router in (r1, tgen.gears["r2"]):
         poll(lambda: type5(router, first), [], "%s: %s, denied" % (router.name, first))
-    path = IP_PREFIX + "/%s/export-route-map" % family.name
+    path = IP_PREFIX + "/%s/export-policy" % family.name
     edit_ok(r1, "remove", vrf_xpath(TENANT, path))
     exported(tgen, first)
 

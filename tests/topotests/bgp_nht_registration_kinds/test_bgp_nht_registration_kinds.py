@@ -48,7 +48,7 @@ sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
 from lib import topotest
-from lib.mgmt_edit import edit_ok, vrf_xpath
+from lib.mgmt_edit import edit_ok, edits_ok, vrf_xpath
 from lib.topogen import Topogen, get_topogen
 
 pytestmark = [pytest.mark.bgpd]
@@ -203,7 +203,7 @@ def edit_network(router, prefix, present, route_map=None):
         return
     entry = {"prefix": prefix}
     if route_map:
-        entry["route-map"] = route_map
+        entry["policy"] = [route_map]
     edit_ok(
         router,
         "merge",
@@ -304,13 +304,9 @@ def next_hop_filter(r1, route_map):
     if route_map is None:
         edit_ok(r1, "remove", FILTER)
         return
-    entry = {"name": "bgp", "route-map": route_map}
-    edit_ok(
-        r1,
-        "merge",
-        NHT,
-        {"frr-router:next-hop-tracking": {"ipv4-filter": {"protocol": [entry]}}},
-    )
+    entry = {"name": "bgp", "policy": [route_map]}
+    data = {"frr-router:next-hop-tracking": {"ipv4-filter": {"protocol": [entry]}}}
+    edits_ok(r1, [("remove", FILTER, None), ("merge", NHT, data)])
 
 
 #

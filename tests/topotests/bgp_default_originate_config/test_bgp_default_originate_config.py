@@ -18,11 +18,11 @@ config changes from ongoing re-evaluation:
   2. test_conditional_no_fallback: When conditional default-originate condition
      becomes unmet, the table route is NOT advertised as a fallback.
 
-  3. test_deconfig_withdraw: 'no neighbor X default-originate' withdraws the
+  3. test_deconfig_withdraw: Removing default-originate withdraws the
      synthesized default via subgroup_default_originate_unconfig().
 
-  4. test_rmap_delete_withdraw: Deleting the route-map from the library while
-     'default-originate route-map RMAP' is still configured withdraws the default.
+  4. test_policy_of_default_originate_stays: A policy that default-originate
+     names cannot be deleted, the default route stays.
 
   5. test_prefixlist_change_withdraw: Modifying the prefix-list so the route-map
      condition is no longer met withdraws the default.
@@ -62,20 +62,29 @@ sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
 from lib import topotest
-from lib import policy_model
+from lib.policy_statements import (
+    ROOT,
+    at_statement,
+    entry,
+    policy,
+    prefix_list,
+    statement,
+    written,
+)
 from lib.topogen import Topogen, get_topogen
 from lib.common_config import step
-from lib.mgmt_edit import edit_ok, edits_ok
+from lib.mgmt_edit import edit_ok, edit_refused, edits_ok, vrf_xpath
 
 pytestmark = [
     pytest.mark.bgpd,
-    pytest.mark.skip(
-        reason="needs a form the model refuses by decision: the route-map delay timer (r1/frr.conf:17)"
-    ),
 ]
 
 R1_IPV4 = "192.168.1.1"
 R2_IPV4 = "192.168.1.2"
+
+BGP = vrf_xpath("default", "/frr-bgp:bgp")
+R2 = BGP + "/neighbor[address='%s']" % R2_IPV4
+R2_DEFAULT = R2 + "/address-family/ipv4-unicast/default-originate"
 COMMUNITY = "65001:100"
 
 
@@ -95,7 +104,10 @@ def setup_module(mod):
     router_list = tgen.routers()
 
     for _, (rname, router) in enumerate(router_list.items(), 1):
-        router.load_frr_config(os.path.join(CWD, "{}/frr.conf".format(rname)))
+        router.load_frr_config(
+            os.path.join(CWD, "{}/frr.conf".format(rname)),
+            daemons=["zebra", "staticd", ("bgpd", "--model")],
+        )
 
     tgen.start_router()
 
@@ -108,6 +120,27 @@ def teardown_module(mod):
 # ---------------------------------------------------------------------------
 # Shared helpers
 # ---------------------------------------------------------------------------
+
+
+def originate(name=None):
+    """The edit that sends r2 a default route, while the policy name accepts
+    a route of the table where one is given."""
+    data = {"enabled": True}
+    if name:
+        data["policy"] = [name]
+    return "replace", R2_DEFAULT, {"frr-bgp:default-originate": data}
+
+
+def network_path(prefix):
+    return BGP + "/address-family/ipv4-unicast/network[prefix='%s']" % prefix
+
+
+def network(prefix, name=None):
+    "The edit that adds the network prefix, with the policy name if one is given."
+    data = {"prefix": prefix}
+    if name:
+        data["policy"] = [name]
+    return "merge", network_path(prefix), {"frr-bgp:network": [data]}
 
 
 def _bgp_established(router, neighbor):
@@ -226,31 +259,13 @@ def test_adjout_cache_clearing():
     assert _wait_for(functools.partial(_bgp_established, r1, R2_IPV4)) is None
 
     step("Remove default-originate so table route is advertised")
-    r1.vtysh_cmd(
-        """
-    configure
-        router bgp 65001
-            address-family ipv4 unicast
-                no neighbor {} default-originate
-    """.format(
-            R2_IPV4
-        )
-    )
+    edit_ok(r1, "delete", R2_DEFAULT)
 
     step("Wait for table route (with community) to be advertised")
     assert _wait_for(_r2_has_default_with_community) is None
 
     step("Re-add default-originate")
-    r1.vtysh_cmd(
-        """
-    configure
-        router bgp 65001
-            address-family ipv4 unicast
-                neighbor {} default-originate
-    """.format(
-            R2_IPV4
-        )
-    )
+    edit_ok(r1, *originate())
 
     step("Verify adj-out shows only synthesized route")
 
@@ -293,42 +308,19 @@ def test_conditional_no_fallback():
     r1 = tgen.gears["r1"]
 
     step("Configure conditional default-originate")
-    r1.vtysh_cmd(
-        """
-    configure
-        router bgp 65001
-            address-family ipv4 unicast
-                neighbor {} default-originate route-map CHECK_TRIGGER
-    """.format(
-            R2_IPV4
-        )
-    )
+    edit_ok(r1, *originate("CHECK_TRIGGER"))
 
     step("Verify R2 receives synthesized default (condition met)")
     assert _wait_for(_r2_has_default_no_community) is None
 
     step("Remove trigger prefix to make condition unmet")
-    r1.vtysh_cmd(
-        """
-    configure
-        router bgp 65001
-            address-family ipv4 unicast
-                no network 10.10.10.10/32
-    """
-    )
+    edit_ok(r1, "delete", network_path("10.10.10.10/32"))
 
     step("Verify R2 has NO default route (no fallback to table route)")
     assert _wait_for(_r2_has_no_default) is None
 
     step("Re-add trigger prefix")
-    r1.vtysh_cmd(
-        """
-    configure
-        router bgp 65001
-            address-family ipv4 unicast
-                network 10.10.10.10/32
-    """
-    )
+    edit_ok(r1, *network("10.10.10.10/32"))
 
     step("Verify R2 receives synthesized default again")
     assert _wait_for(_r2_has_default_no_community) is None
@@ -354,89 +346,43 @@ def test_deconfig_withdraw():
     r1 = tgen.gears["r1"]
 
     step("Remove table route so only synthesized default exists")
-    r1.vtysh_cmd(
-        """
-    configure
-        router bgp 65001
-            address-family ipv4 unicast
-                no network 0.0.0.0/0
-    """
-    )
+    edit_ok(r1, "delete", network_path("0.0.0.0/0"))
 
     step("Configure unconditional default-originate")
-    r1.vtysh_cmd(
-        """
-    configure
-        router bgp 65001
-            address-family ipv4 unicast
-                neighbor {} default-originate
-    """.format(
-            R2_IPV4
-        )
-    )
+    edit_ok(r1, *originate())
 
     step("Verify R2 receives synthesized default (no community)")
     assert _wait_for(_r2_has_default_no_community) is None
 
     step("Remove default-originate (no table route to replace it)")
-    r1.vtysh_cmd(
-        """
-    configure
-        router bgp 65001
-            address-family ipv4 unicast
-                no neighbor {} default-originate
-    """.format(
-            R2_IPV4
-        )
-    )
+    edit_ok(r1, "delete", R2_DEFAULT)
 
     step("Verify R2 has no default (explicit withdrawal sent)")
     assert _wait_for(_r2_has_no_default) is None
 
     step("Restore table route and default-originate for next case")
-    r1.vtysh_cmd(
-        """
-    configure
-        router bgp 65001
-            address-family ipv4 unicast
-                network 0.0.0.0/0 route-map SET_COMM
-                neighbor {} default-originate
-    """.format(
-            R2_IPV4
-        )
-    )
+    edits_ok(r1, [network("0.0.0.0/0", "SET_COMM"), originate()])
 
     step("Verify R2 receives default again")
     assert _wait_for(_r2_has_default) is None
 
     step("Remove default-originate (table route should be re-advertised)")
-    r1.vtysh_cmd(
-        """
-    configure
-        router bgp 65001
-            address-family ipv4 unicast
-                no neighbor {} default-originate
-    """.format(
-            R2_IPV4
-        )
-    )
+    edit_ok(r1, "delete", R2_DEFAULT)
 
     step("Verify table route (with community) is re-advertised")
     assert _wait_for(_r2_has_default_with_community) is None
 
 
 # ---------------------------------------------------------------------------
-# Test 4: deleting route-map withdraws the default route
+# Test 4: the policy of default-originate cannot be deleted
 # ---------------------------------------------------------------------------
 
 
-def test_rmap_delete_withdraw():
+def test_policy_of_default_originate_stays():
     """
-    Verify deleting the route-map from the library withdraws the default.
+    Verify a policy that default-originate names cannot be deleted.
 
-    When the map is deleted, peer->default_rmap[afi][safi].name is still set
-    but .map becomes NULL.  subgroup_default_originate() treats this as an
-    unmet condition and withdraws the default route.
+    The commit is refused and r2 keeps the default route.
     """
     tgen = get_topogen()
     if tgen.routers_have_failure():
@@ -444,42 +390,27 @@ def test_rmap_delete_withdraw():
 
     r1 = tgen.gears["r1"]
 
-    step("Configure default-originate with route-map")
-    r1.vtysh_cmd(
-        """
-    configure
-        router bgp 65001
-            address-family ipv4 unicast
-                neighbor {} default-originate route-map SET_COMM
-    """.format(
-            R2_IPV4
-        )
+    step("Configure default-originate with a policy that nothing else names")
+    edits_ok(
+        r1,
+        [
+            ("merge", ROOT, policy(statement("ONLY_DEFAULT", entry(10, {})))),
+            originate("ONLY_DEFAULT"),
+        ],
     )
 
     step("Verify R2 receives default")
-    assert _wait_for(_r2_has_default) is None
+    assert _wait_for(_r2_has_default_no_community) is None
 
-    step("Delete route-map from library")
-    edit_ok(r1, "delete", policy_model.at_route_map("SET_COMM"))
-
-    step("Verify default is withdrawn (route-map name configured but map gone)")
-    assert _wait_for(_r2_has_no_default) is None
-
-    step("Re-create route-map")
-    edit_ok(
+    step("Verify the policy cannot be deleted")
+    edit_refused(
         r1,
-        "merge",
-        policy_model.ROUTE_MAPS,
-        policy_model.route_maps(
-            policy_model.route_map(
-                "SET_COMM",
-                policy_model.entry(
-                    10,
-                    "permit",
-                    actions=[policy_model.action("set-community", "65001:100")],
-                ),
-            )
-        ),
+        "delete",
+        at_statement("ONLY_DEFAULT"),
+        None,
+        "ONLY_DEFAULT",
+        ROOT,
+        unchanged=lambda: _r2_has_default_no_community() is None,
     )
 
 
@@ -502,16 +433,7 @@ def test_prefixlist_change_withdraw():
     r1 = tgen.gears["r1"]
 
     step("Configure conditional default-originate with route-map")
-    r1.vtysh_cmd(
-        """
-    configure
-        router bgp 65001
-            address-family ipv4 unicast
-                neighbor {} default-originate route-map CHECK_TRIGGER
-    """.format(
-            R2_IPV4
-        )
-    )
+    edit_ok(r1, *originate("CHECK_TRIGGER"))
 
     step("Verify R2 receives default (condition met: 10.10.10.10/32 exists)")
     assert _wait_for(_r2_has_default_no_community) is None
@@ -519,15 +441,7 @@ def test_prefixlist_change_withdraw():
     step("Modify prefix-list to match non-existent prefix")
     edit_ok(
         r1,
-        "merge",
-        policy_model.FILTERS,
-        policy_model.filters(
-            prefix_lists=[
-                policy_model.prefix_list(
-                    "ipv4", "TRIGGER", policy_model.prefix(5, None, "10.99.99.99/32")
-                )
-            ]
-        ),
+        *written(prefix_list("TRIGGER", "10.99.99.99/32")),
     )
 
     step("Verify default is withdrawn (condition no longer met)")
@@ -536,15 +450,7 @@ def test_prefixlist_change_withdraw():
     step("Restore prefix-list to match existing prefix")
     edit_ok(
         r1,
-        "merge",
-        policy_model.FILTERS,
-        policy_model.filters(
-            prefix_lists=[
-                policy_model.prefix_list(
-                    "ipv4", "TRIGGER", policy_model.prefix(5, None, "10.10.10.10/32")
-                )
-            ]
-        ),
+        *written(prefix_list("TRIGGER", "10.10.10.10/32")),
     )
 
     step("Verify default is advertised again")
@@ -571,31 +477,13 @@ def test_table_readvertise():
     r1 = tgen.gears["r1"]
 
     step("Configure unconditional default-originate")
-    r1.vtysh_cmd(
-        """
-    configure
-        router bgp 65001
-            address-family ipv4 unicast
-                neighbor {} default-originate
-    """.format(
-            R2_IPV4
-        )
-    )
+    edit_ok(r1, *originate())
 
     step("Verify R2 receives synthesized default (no community)")
     assert _wait_for(_r2_has_default_no_community) is None
 
     step("Remove default-originate")
-    r1.vtysh_cmd(
-        """
-    configure
-        router bgp 65001
-            address-family ipv4 unicast
-                no neighbor {} default-originate
-    """.format(
-            R2_IPV4
-        )
-    )
+    edit_ok(r1, "delete", R2_DEFAULT)
 
     step("Verify table route (with community) is re-advertised")
     assert _wait_for(_r2_has_default_with_community) is None
@@ -629,43 +517,23 @@ def test_cond_withdraw_from_table():
         [
             (
                 "merge",
-                policy_model.FILTERS,
-                policy_model.filters(
-                    prefix_lists=[
-                        policy_model.prefix_list(
-                            "ipv4",
-                            "MATCH_2_0_0_0",
-                            policy_model.prefix(5, "permit", "2.0.0.0/8"),
-                        )
-                    ]
-                ),
+                ROOT,
+                policy(prefix_list("MATCH_2_0_0_0", "2.0.0.0/8")),
             ),
             (
                 "merge",
-                policy_model.ROUTE_MAPS,
-                policy_model.route_maps(
-                    policy_model.route_map(
+                ROOT,
+                policy(
+                    statement(
                         "COND_NEVER_MET",
-                        policy_model.entry(
-                            10,
-                            "permit",
-                            matches=[
-                                policy_model.match("ipv4-prefix-list", "MATCH_2_0_0_0")
-                            ],
-                        ),
+                        entry(10, {"prefix-list": "MATCH_2_0_0_0"}),
+                        default="reject",
                     )
                 ),
             ),
         ],
     )
-    r1.vtysh_cmd(
-        """
-        configure
-        router bgp 65001
-        address-family ipv4 unicast
-        neighbor 192.168.1.2 default-originate route-map COND_NEVER_MET
-        """
-    )
+    edit_ok(r1, *originate("COND_NEVER_MET"))
 
     step("Verify table route is withdrawn (condition unmet)")
     assert _wait_for(_r2_has_no_default) is None
@@ -691,14 +559,7 @@ def test_cond_never_sent():
     r1 = tgen.gears["r1"]
 
     step("Remove table route 0.0.0.0/0")
-    r1.vtysh_cmd(
-        """
-    configure
-        router bgp 65001
-            address-family ipv4 unicast
-                no network 0.0.0.0/0
-    """
-    )
+    edit_ok(r1, "delete", network_path("0.0.0.0/0"))
 
     step("Monitor for 3 seconds - default must never appear (timer fires at 1s)")
     # Poll periodically to catch any transient announcement that might be withdrawn
@@ -716,14 +577,7 @@ def test_cond_never_sent():
     assert _wait_for(_r2_has_no_default, timeout=5) is None
 
     step("Restore table route for any future tests")
-    r1.vtysh_cmd(
-        """
-    configure
-        router bgp 65001
-            address-family ipv4 unicast
-                network 0.0.0.0/0 route-map SET_COMM
-    """
-    )
+    edit_ok(r1, *network("0.0.0.0/0", "SET_COMM"))
 
 
 # ---------------------------------------------------------------------------
@@ -746,91 +600,60 @@ def test_peergroup_inheritance():
     r1 = tgen.gears["r1"]
 
     step("Remove any existing default-originate config")
-    r1.vtysh_cmd(
-        """
-    configure
-        router bgp 65001
-            address-family ipv4 unicast
-                no neighbor {} default-originate
-    """.format(
-            R2_IPV4
-        )
-    )
+    edit_ok(r1, "delete", R2_DEFAULT)
 
     step("Create peer-group with default-originate")
-    r1.vtysh_cmd(
-        """
-    configure
-        router bgp 65001
-            neighbor DEFORG peer-group
-            neighbor DEFORG remote-as external
-            neighbor DEFORG timers 1 3
-            neighbor DEFORG timers connect 1
-            address-family ipv4 unicast
-                neighbor DEFORG default-originate
-                neighbor DEFORG send-community
-    """
+    edit_ok(
+        r1,
+        "merge",
+        BGP,
+        {
+            "frr-bgp:bgp": {
+                "group": [
+                    {
+                        "name": "DEFORG",
+                        "remote-as": "external",
+                        "timers": {"keepalive": 1, "holdtime": 3, "connect-retry": 1},
+                        "address-family": {
+                            "ipv4-unicast": {
+                                "default-originate": {"enabled": True},
+                                "send-community": {"standard": True},
+                            }
+                        },
+                    }
+                ]
+            }
+        },
     )
 
     step("Add neighbor to peer-group")
-    r1.vtysh_cmd(
-        """
-    configure
-        router bgp 65001
-            neighbor {} peer-group DEFORG
-    """.format(
-            R2_IPV4
-        )
+    edit_ok(
+        r1, "merge", R2, {"frr-bgp:neighbor": [{"address": R2_IPV4, "group": "DEFORG"}]}
     )
 
     step("Verify r2 receives default (from peer-group)")
     assert _wait_for(_r2_has_default) is None
 
     step("Add neighbor-specific override with route-map")
-    r1.vtysh_cmd(
-        """
-    configure
-        router bgp 65001
-            address-family ipv4 unicast
-                neighbor {} default-originate route-map CHECK_TRIGGER
-    """.format(
-            R2_IPV4
-        )
-    )
+    edit_ok(r1, *originate("CHECK_TRIGGER"))
 
     step("Verify r2 still receives default (condition met)")
     assert _wait_for(_r2_has_default) is None
 
     step("Remove neighbor-specific override - should inherit from peer-group")
-    r1.vtysh_cmd(
-        """
-    configure
-        router bgp 65001
-            address-family ipv4 unicast
-                no neighbor {} default-originate
-    """.format(
-            R2_IPV4
-        )
-    )
+    edit_ok(r1, "delete", R2_DEFAULT)
 
     step("Verify r2 still receives default (inherited from peer-group)")
     assert _wait_for(_r2_has_default) is None
 
     step("Clean up: remove from peer-group and restore direct config")
-    r1.vtysh_cmd(
-        """
-    configure
-        router bgp 65001
-            no neighbor {} peer-group DEFORG
-            neighbor {} remote-as external
-            neighbor {} timers 1 3
-            neighbor {} timers connect 1
-            address-family ipv4 unicast
-                neighbor {} default-originate
-                neighbor {} send-community
-    """.format(
-            R2_IPV4, R2_IPV4, R2_IPV4, R2_IPV4, R2_IPV4, R2_IPV4
-        )
+    edits_ok(
+        r1,
+        [
+            ("delete", R2 + "/group", None),
+            ("delete", BGP + "/group[name='DEFORG']", None),
+            originate(),
+        ],
     )
 
 
@@ -862,33 +685,30 @@ def test_suppress_duplicate_updates():
     edit_ok(
         r1,
         "merge",
-        policy_model.ROUTE_MAPS,
-        policy_model.route_maps(
-            policy_model.route_map("RMAP_ALWAYS", policy_model.entry(10, "permit"))
-        ),
+        ROOT,
+        policy(statement("RMAP_ALWAYS", entry(10, {}))),
     )
-    r1.vtysh_cmd(
-        """
-        configure
-        router bgp 65001
-        bgp default-originate set-only-unconditional
-        address-family ipv4 unicast
-        neighbor 192.168.1.2 default-originate route-map RMAP_ALWAYS
-        """
+    edits_ok(
+        r1,
+        [
+            (
+                "merge",
+                BGP,
+                {
+                    "frr-bgp:bgp": {
+                        "default-originate": {"set-only-policy": "unconditional"}
+                    }
+                },
+            ),
+            originate("RMAP_ALWAYS"),
+        ],
     )
 
     step("Verify R2 receives default route")
     assert _wait_for(_r2_has_default) is None
 
     step("Add local route with NO_EXPORT to trigger re-evaluation")
-    r1.vtysh_cmd(
-        """
-    configure
-        router bgp 65001
-            address-family ipv4 unicast
-                network 10.99.99.99/32 route-map RMAP_LOCAL
-    """
-    )
+    edit_ok(r1, *network("10.99.99.99/32", "RMAP_LOCAL"))
 
     step("Wait for things to settle")
     time.sleep(3)
@@ -902,18 +722,11 @@ def test_suppress_duplicate_updates():
     edit_ok(
         r1,
         "merge",
-        policy_model.ROUTE_MAPS,
-        policy_model.route_maps(
-            policy_model.route_map(
-                "RMAP_LOCAL",
-                policy_model.entry(
-                    10, actions=[policy_model.action("set-metric", 200)]
-                ),
-            )
-        ),
+        ROOT,
+        policy(statement("RMAP_LOCAL", entry(10, {}, {"metric": {"set": 200}}))),
     )
 
-    step("Wait for route-map delay-timer (1s) + re-evaluation timer (1s) + margin")
+    step("Wait for the policy change (5s) + re-evaluation timer (1s) + margin")
     time.sleep(4)
 
     step("Verify duplicate count did not increase (UPDATE was suppressed)")
@@ -936,15 +749,8 @@ def test_suppress_duplicate_updates():
     edit_ok(
         r1,
         "merge",
-        policy_model.ROUTE_MAPS,
-        policy_model.route_maps(
-            policy_model.route_map(
-                "RMAP_LOCAL",
-                policy_model.entry(
-                    10, actions=[policy_model.action("set-metric", 300)]
-                ),
-            )
-        ),
+        ROOT,
+        policy(statement("RMAP_LOCAL", entry(10, {}, {"metric": {"set": 300}}))),
     )
 
     step("Wait for timers")

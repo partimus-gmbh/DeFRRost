@@ -25,8 +25,8 @@ module frr-gmp {
     prefix frr-interface;
   }
 
-  import frr-route-map {
-    prefix frr-route-map;
+  import frr-policy {
+    prefix frr-policy;
   }
 
   organization
@@ -171,10 +171,11 @@ module frr-gmp {
         "Enable IGMP proxy on the interface.";
     }
 
-    leaf proxy-route-map {
-      type frr-route-map:route-map-ref;
+    leaf proxy-policy {
+      type frr-policy:loose-policy-ref;
       description
-        "Filter proxied multicast (S,G) groups with referenced route-map.";
+        "Only the multicast (S,G) groups that this policy accepts are
+         proxied. Unset: all.";
     }
 
     leaf max-groups {
@@ -224,10 +225,11 @@ module frr-gmp {
         "Only process IGMP packets with IP Router Alert option set.";
     }
 
-    leaf route-map {
-      type frr-route-map:route-map-ref;
+    leaf policy {
+      type frr-policy:loose-policy-ref;
       description
-        "Filter multicast with referenced route-map.";
+        "Only the multicast (S,G) groups that this policy accepts are joined
+         on the interface. Unset: all.";
     }
 
     leaf access-list {

@@ -192,29 +192,11 @@ socket, etc). Work needs to be done in this area to make this possible.
 Shared configuration objects
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-One of the existing problems in FRR is that it’s hard to ensure that all
-daemons are in sync with respect to the shared configuration objects
-(e.g. interfaces, VRFs, route-maps, ACLs, etc). When a route-map is
-configured using *vtysh*, the same command is sent to all relevant
-daemons (the daemons that implement route-maps), which ensures
-synchronization among them. The problem is when a daemon starts after
-the route-maps are created. In this case this daemon wouldn’t be aware
-of the previously configured route-maps (unlike the other daemons),
-which can lead to a lot of confusion and unexpected problems.
-
-With the new northbound architecture, configuration objects can be
-manipulated using higher level abstractions, which opens more
-possibilities to solve this decades-long problem. As an example, one
-solution would be to make the FRR daemons fetch the shared configuration
-objects from zebra using the ZAPI interface during initialization. The
-shared configuration objects could be requested using a list of XPaths
-expressions in the ``ZEBRA_HELLO`` message, which zebra would respond by
-sending the shared configuration objects encoded in the JSON format.
-This solution however doesn’t address the case where zebra starts or
-restarts after the other FRR daemons. Other solution would be to store
-the shared configuration objects in the northbound SQL database and make
-all daemons fetch these objects from there. So far no work has been made
-on this area as more investigation needs to be done.
+Interfaces, VRFs, routing policies and access lists belong to several daemons.
+*mgmtd* holds them. Each daemon gets the parts that it subscribed to when it
+connects, and then every commit that changes them. So a daemon that starts after
+the configuration was made has the same as the ones before it. See
+:ref:`policy-dev` for the policies.
 
 Detecting type mismatches at compile-time
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

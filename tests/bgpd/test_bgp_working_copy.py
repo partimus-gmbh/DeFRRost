@@ -17,16 +17,17 @@ ORIGINALS = [
 
 ENDS = [
     "an accept",
-    "a deny of a later entry",
-    "a deny of a called map",
+    "a reject of a later entry",
+    "a reject of the next policy",
+    "a reject of a policy that is asked",
 ]
 
-TestBgpWorkingCopy.okfail("every set clause of bgpd has a sample")
+TestBgpWorkingCopy.okfail("every action of bgpd has a sample")
 for original in ORIGINALS:
     TestBgpWorkingCopy.okfail(
         "the parts that a copy of an attribute %s names" % original
     )
     for end in ENDS:
         TestBgpWorkingCopy.okfail(
-            "every set over an attribute %s, %s" % (original, end)
+            "every action over an attribute %s, %s" % (original, end)
         )

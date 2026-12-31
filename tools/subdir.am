@@ -65,3 +65,108 @@ EXTRA_DIST += \
 	tools/frr_babeltrace.py \
 	tools/build-debian-package.sh \
 	# end
+
+# frr-convert: the stored configuration of an older version. It finds its files
+# beside itself, so the command in the path is a link
+convertdir = $(pkgdatadir)/convert/bgp-convert
+convertolddir = $(pkgdatadir)/convert/bgp-convert/old-format
+convertoldyangdir = $(pkgdatadir)/convert/bgp-convert/old-format/yang
+convertvrfdir = $(pkgdatadir)/convert/vrf-migrate
+
+dist_convert_SCRIPTS = \
+	tools/bgp-convert/frr-convert \
+	# end
+
+dist_convert_DATA = \
+	tools/bgp-convert/bfd.py \
+	tools/bgp-convert/classic.py \
+	tools/bgp-convert/conffile.py \
+	tools/bgp-convert/daemonfiles.py \
+	tools/bgp-convert/es.py \
+	tools/bgp-convert/model.py \
+	tools/bgp-convert/oldformat.py \
+	tools/bgp-convert/policy.py \
+	tools/bgp-convert/policycheck.py \
+	tools/bgp-convert/policyfamilies.py \
+	tools/bgp-convert/policyforms.py \
+	tools/bgp-convert/policyplaces.py \
+	tools/bgp-convert/static.py \
+	tools/bgp-convert/storedfile.py \
+	tools/bgp-convert/system.py \
+	tools/bgp-convert/topolicy.py \
+	tools/bgp-convert/wholefile.py \
+	tools/bgp-convert/yangtree.py \
+	tools/bgp-convert/zebra.py \
+	# end
+
+dist_convertold_DATA = \
+	tools/bgp-convert/old-format/clauses.json \
+	tools/bgp-convert/old-format/places.tbl \
+	# end
+
+dist_convertoldyang_DATA = \
+	tools/bgp-convert/old-format/yang/frr-bgp-filter.yang \
+	tools/bgp-convert/old-format/yang/frr-bgp-policy.yang \
+	tools/bgp-convert/old-format/yang/frr-bgp-route-map.yang \
+	tools/bgp-convert/old-format/yang/frr-bgp.yang \
+	tools/bgp-convert/old-format/yang/frr-filter.yang \
+	tools/bgp-convert/old-format/yang/frr-gmp.yang \
+	tools/bgp-convert/old-format/yang/frr-isisd.yang \
+	tools/bgp-convert/old-format/yang/frr-ospf-route-map.yang \
+	tools/bgp-convert/old-format/yang/frr-ospf6-route-map.yang \
+	tools/bgp-convert/old-format/yang/frr-ospfd.yang \
+	tools/bgp-convert/old-format/yang/frr-pim-route-map.yang \
+	tools/bgp-convert/old-format/yang/frr-pim-rp.yang \
+	tools/bgp-convert/old-format/yang/frr-pim.yang \
+	tools/bgp-convert/old-format/yang/frr-route-map.yang \
+	tools/bgp-convert/old-format/yang/frr-router.yang \
+	tools/bgp-convert/old-format/yang/frr-services.yang \
+	tools/bgp-convert/old-format/yang/frr-zebra-route-map.yang \
+	# end
+
+dist_convertvrf_DATA = \
+	tools/vrf-migrate/migrate.py \
+	# end
+
+install-data-hook:
+	$(MKDIR_P) "$(DESTDIR)$(bindir)"
+	rm -f "$(DESTDIR)$(bindir)/frr-convert"
+	$(LN_S) "$(convertdir)/frr-convert" "$(DESTDIR)$(bindir)/frr-convert"
+
+uninstall-hook:
+	rm -f "$(DESTDIR)$(bindir)/frr-convert"
+
+# the converters that work on the source tree, and the tests
+EXTRA_DIST += \
+	tools/bgp-convert/convert.py \
+	tools/bgp-convert/flow.py \
+	tools/bgp-convert/policyedit.py \
+	tools/bgp-convert/runtime.py \
+	tools/bgp-convert/sites.py \
+	tools/bgp-convert/snippet.py \
+	tools/bgp-convert/suite.py \
+	tools/bgp-convert/test_bfd.py \
+	tools/bgp-convert/test_convert.py \
+	tools/bgp-convert/test_es.py \
+	tools/bgp-convert/test_policy.py \
+	tools/bgp-convert/test_policyedit.py \
+	tools/bgp-convert/test_runtime.py \
+	tools/bgp-convert/test_runtime_policy.py \
+	tools/bgp-convert/test_snippet.py \
+	tools/bgp-convert/test_static.py \
+	tools/bgp-convert/test_suite.py \
+	tools/bgp-convert/test_system.py \
+	tools/bgp-convert/test_zebra.py \
+	tools/bgp-convert/testdata/all_protocol_startup/r1/bgpd.conf \
+	tools/bgp-convert/testdata/all_protocol_startup/r1/isisd.conf \
+	tools/bgp-convert/testdata/all_protocol_startup/r1/ldpd.conf \
+	tools/bgp-convert/testdata/all_protocol_startup/r1/ospf6d.conf \
+	tools/bgp-convert/testdata/all_protocol_startup/r1/ospfd.conf \
+	tools/bgp-convert/testdata/all_protocol_startup/r1/pbrd.conf \
+	tools/bgp-convert/testdata/all_protocol_startup/r1/zebra.conf \
+	tools/bgp-convert/testdata/all_protocol_startup/test_all_protocol_startup.py \
+	tools/bgp-convert/testdata/system/plain.conf \
+	tools/bgp-convert/testdata/system/plain.out \
+	tools/bgp-convert/testdata/system/section.conf \
+	tools/bgp-convert/testdata/system/section.out \
+	# end

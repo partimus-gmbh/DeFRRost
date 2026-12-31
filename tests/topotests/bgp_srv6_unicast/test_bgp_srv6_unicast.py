@@ -37,7 +37,7 @@ import functools
 CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(os.path.join(CWD, "../"))
 
-from lib import policy_model
+from lib.policy_statements import ROOT, entry, policy, prefix_list, statement
 from lib.common_config import (
     create_interface_in_kernel,
     kill_router_daemons,
@@ -388,29 +388,17 @@ def test_bgp_srv6_sid_rmap_update():
         [
             (
                 "merge",
-                policy_model.FILTERS,
-                policy_model.filters(
-                    prefix_lists=[
-                        policy_model.prefix_list(
-                            "ipv4",
-                            "BLOCK2",
-                            policy_model.prefix(1, "permit", "10.0.0.1/32"),
-                        )
-                    ]
-                ),
+                ROOT,
+                policy(prefix_list("BLOCK2", "10.0.0.1/32")),
             ),
             (
                 "merge",
-                policy_model.ROUTE_MAPS,
-                policy_model.route_maps(
-                    policy_model.route_map(
+                ROOT,
+                policy(
+                    statement(
                         "filter2",
-                        policy_model.entry(
-                            10,
-                            "deny",
-                            matches=[policy_model.match("ipv4-prefix-list", "BLOCK2")],
-                        ),
-                        policy_model.entry(20, "permit"),
+                        entry(10, {"prefix-list": "BLOCK2"}, "reject"),
+                        entry(20, {}),
                     )
                 ),
             ),

@@ -10,7 +10,7 @@
  * route under the policy of now, nothing of the path it replaces:
  * - two paths of one prefix, told apart by their path identifier, keep each
  *   its own gateway;
- * - a gateway a route-map set goes with the route-map;
+ * - a gateway a policy set goes with the policy;
  * - a replay an inbound filter refuses withdraws the path and leaves the
  *   stored route as it came, for the replay without the filter.
  * The routes of one UPDATE share its attributes, but no gateway: each has
@@ -20,7 +20,6 @@
 
 #include <zebra.h>
 
-#include "routemap.h"
 #include "sockunion.h"
 #include "workqueue.h"
 
@@ -35,6 +34,7 @@
 #include "bgpd/bgp_route.h"
 #include "bgpd/bgp_table.h"
 
+#include "tests/bgpd/test_bgp_policies.h"
 #include "tests/bgpd/test_bgp_evpn_rt2_receive.h"
 #include "tests/bgpd/test_bgp_model_process.h"
 
@@ -235,24 +235,21 @@ static void two_paths(void)
 	withdraw(2);
 }
 
-static void route_map(void)
+static void policy(void)
 {
 	char name[] = "GATEWAY";
 	struct bgp_filter *filter = &from->filter[AFI_L2VPN][SAFI_EVPN];
-	struct route_map *map = route_map_get(name);
-	struct route_map_index *index = route_map_index_get(map, RMAP_PERMIT, 10);
 
-	given("the route-map", route_map_add_set(index, "evpn gateway-ip ipv4", "10.0.0.9") ==
-				       RMAP_COMPILE_SUCCESS);
+	policy_put(name, "accept set-gateway-ip 10.0.0.9");
 	receive(0, "10.0.0.1");
 	bgp_rmap_bind(&filter->map[RMAP_IN], name);
 	stored_replay();
-	check("a route-map sets the gateway of the path", holds(0, "10.0.0.9", "10.0.0.1"));
+	check("a policy sets the gateway of the path", holds(0, "10.0.0.9", "10.0.0.1"));
 	bgp_rmap_bind(&filter->map[RMAP_IN], NULL);
 	stored_replay();
 	check("without it the path has the gateway received", holds(0, "10.0.0.1", "10.0.0.1"));
 	withdraw(0);
-	route_map_delete(map);
+	policy_gone(name);
 }
 
 static void refused_replay(void)
@@ -342,7 +339,7 @@ int main(int argc, char **argv)
 
 	one_update();
 	two_paths();
-	route_map();
+	policy();
 	refused_replay();
 	over_the_maximum();
 

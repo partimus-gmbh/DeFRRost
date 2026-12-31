@@ -4,7 +4,7 @@
  */
 
 /*
- * One object per name for route-maps and lists (policy_object.h).
+ * One object per name for policies and lists (policy_object.h).
  */
 
 #include <zebra.h>

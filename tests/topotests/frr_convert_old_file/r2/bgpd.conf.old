@@ -1,0 +1,35 @@
+frr version 10.5
+frr defaults traditional
+hostname edge2
+log syslog informational
+!
+ip prefix-list LAN seq 5 permit 10.0.0.0/8 le 24
+!
+route-map CUSTOMERS permit 10
+ match ip address prefix-list LAN
+ set community 65001:100
+exit
+!
+route-map CUSTOMERS permit 20
+exit
+!
+router bgp 65002
+ bgp router-id 10.255.0.2
+ no bgp ebgp-requires-policy
+ neighbor 192.0.2.10 remote-as 65001
+ neighbor 192.0.2.10 timers connect 1
+ neighbor 2001:db8:1::10 remote-as 65001
+ neighbor 2001:db8:1::10 timers connect 1
+ !
+ address-family ipv4 unicast
+  redistribute static route-map CUSTOMERS
+  no neighbor 2001:db8:1::10 activate
+ exit-address-family
+ !
+ address-family ipv6 unicast
+  redistribute static
+  neighbor 2001:db8:1::10 activate
+ exit-address-family
+exit
+!
+end

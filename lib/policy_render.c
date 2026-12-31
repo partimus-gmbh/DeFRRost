@@ -33,6 +33,8 @@ struct policy_render {
 	const char *entry;
 	struct policy_builder *builder;
 	struct policy_object **names;
+	/* what policy_render_cannot() said last */
+	char why[128];
 };
 
 /* The leaves of a container of clauses, one after the other. */
@@ -40,6 +42,7 @@ struct clause_walk {
 	struct policy_render *render;
 	/* below "from", else below "action" or "default-action" */
 	bool from;
+	const struct lyd_node *container;
 	char path[POLICY_PATH_MAX];
 	const struct lyd_node *nodes[POLICY_PATH_DEPTH];
 	unsigned int depth;
@@ -143,12 +146,13 @@ void policy_render_held(struct policy_render *render, struct policy_object *obj)
 void policy_render_cannot(struct policy_render *render, const struct lyd_node *node,
 			  const char *why)
 {
+	snprintfrr(render->why, sizeof(render->why), "%s %s", node->schema->name, why);
 	if (render->entry)
-		zlog_err("policy: policy-statement %s, entry %s never matches: %s %s",
-			 render->statement, render->entry, node->schema->name, why);
+		zlog_err("policy: policy-statement %s, entry %s never matches: %s",
+			 render->statement, render->entry, render->why);
 	else
-		zlog_err("policy: policy-statement %s has no default-action: %s %s",
-			 render->statement, node->schema->name, why);
+		zlog_err("policy: policy-statement %s has no default-action: %s",
+			 render->statement, render->why);
 }
 
 struct policy_config *policy_render_name(struct policy_render *render, enum policy_kind kind,
@@ -475,8 +479,95 @@ static enum policy_type type_of(const char *name)
 	return POLICY_REJECT;
 }
 
+/* ---- what a show says of an entry ---- */
+
+/* One more instance of the leaf-list or the list of the node before it. */
+static bool is_repeated(const struct lyd_node *node)
+{
+	return node->prev->next && node->prev->schema == node->schema;
+}
+
+/* text is a darr. An empty word is that of a leaf that says all by being there. */
+static void text_add(char **text, const char *word)
+{
+	if (*text && **text && *word)
+		darr_in_strcat(*text, " ");
+	darr_in_strcat(*text, word);
+}
+
+/* The keys of an instance of a list, and the first node behind them. */
+static const struct lyd_node *text_add_keys(char **text, const struct lyd_node *instance)
+{
+	const struct lyd_node *child;
+
+	LY_LIST_FOR (lyd_child(instance), child) {
+		if (!lysc_is_key(child->schema))
+			break;
+		if (child == lyd_child(instance)) {
+			text_add(text, lyd_get_value(child));
+			continue;
+		}
+		darr_in_strcat(*text, ":");
+		darr_in_strcat(*text, lyd_get_value(child));
+	}
+	return child;
+}
+
+/*
+ * The node and those behind it, each its name and what stands in it. Of a list
+ * whose name is known the instances stand alone.
+ */
+static void text_add_nodes(char **text, const struct lyd_node *node, const char *known)
+{
+	for (; node; node = node->next) {
+		if (CHECK_FLAG(node->flags, LYD_DEFAULT))
+			continue;
+		if (!is_repeated(node) &&
+		    !(known && node->schema->nodetype == LYS_LIST &&
+		      is_below(known, LYD_NAME(node), strlen(LYD_NAME(node)))))
+			text_add(text, LYD_NAME(node));
+		if (CHECK_FLAG(node->schema->nodetype, LYD_NODE_TERM))
+			text_add(text, lyd_get_value(node));
+		else if (node->schema->nodetype == LYS_LIST)
+			text_add_nodes(text, text_add_keys(text, node), NULL);
+		else
+			text_add_nodes(text, lyd_child(node), NULL);
+	}
+}
+
+/* Say the clause at path: the values of a leaf or a leaf-list, or all that a container has. */
+static void clause_say(struct policy_render *render, bool from, const char *path,
+		       const struct lyd_node *node)
+{
+	const struct lysc_node *schema = node->schema;
+	char *text = darr_strdup("");
+
+	if (!CHECK_FLAG(schema->nodetype, LYD_NODE_TERM))
+		text_add_nodes(&text, lyd_child(node), path);
+	else
+		for (; node && node->schema == schema; node = node->next)
+			text_add(&text, lyd_get_value(node));
+	policy_builder_note(render->builder, from ? POLICY_NOTE_FROM : POLICY_NOTE_ACTION, path,
+			    text);
+	darr_free(text);
+}
+
+/* A leaf without a row, said once for all instances of the lists that it stands in. */
+static void unknown_say(const struct clause_walk *walk, const struct lyd_node *leaf)
+{
+	for (; leaf && leaf->parent; leaf = lyd_parent(leaf)) {
+		/* the entry itself has instances too */
+		if (leaf == walk->container)
+			break;
+		if (is_repeated(leaf))
+			return;
+	}
+	policy_builder_note(walk->render->builder, POLICY_NOTE_BROKEN, walk->path,
+			    "not applied by this daemon");
+}
+
 /* The leaf at walk->path is there: make the value of its row, once for a row. */
-static void clause_make(struct clause_walk *walk)
+static void clause_make(struct clause_walk *walk, const struct lyd_node *leaf)
 {
 	const struct policy_daemon *daemon = walk->render->daemon;
 	const struct policy_render_row *row;
@@ -488,6 +579,7 @@ static void clause_make(struct clause_walk *walk)
 
 	row = policy_render_row_of(daemon->rows, walk->from, walk->path);
 	if (!row) {
+		unknown_say(walk, leaf);
 		walk->broken = true;
 		return;
 	}
@@ -500,10 +592,15 @@ static void clause_make(struct clause_walk *walk)
 	for (slash = strchr(row_name(row), '/'); slash; slash = strchr(slash + 1, '/'))
 		depth++;
 	node = walk->nodes[depth];
+	walk->render->why[0] = '\0';
 	if (!row->make(walk->render, node, &value)) {
+		policy_builder_note(walk->render->builder, POLICY_NOTE_BROKEN, row_name(row),
+				    walk->render->why[0] ? walk->render->why
+							 : "its value is not one for this daemon");
 		walk->broken = true;
 		return;
 	}
+	clause_say(walk->render, walk->from, row_name(row), node);
 	if (row->action)
 		(void)policy_builder_action(walk->render->builder, row->action, value);
 	else if (strmatch(row->condition->name, "prefix-list"))
@@ -525,7 +622,7 @@ static void clauses_walk(struct clause_walk *walk, const struct lyd_node *parent
 			   length ? "/" : "", child->schema->name);
 		walk->nodes[walk->depth] = child;
 		if (CHECK_FLAG(child->schema->nodetype, LYD_NODE_TERM)) {
-			clause_make(walk);
+			clause_make(walk, child);
 		} else {
 			walk->depth++;
 			clauses_walk(walk, child);
@@ -539,7 +636,9 @@ static void clauses_walk(struct clause_walk *walk, const struct lyd_node *parent
 static void container_make(struct policy_render *render, const struct lyd_node *container,
 			   bool from)
 {
-	struct clause_walk walk = { .render = render, .from = from, .depth = 1 };
+	struct clause_walk walk = {
+		.render = render, .from = from, .container = container, .depth = 1
+	};
 	const struct lyd_node *child;
 	uint32_t families = 0;
 	const char *name;
@@ -550,6 +649,8 @@ static void container_make(struct policy_render *render, const struct lyd_node *
 		name = child->schema->name;
 		if (from && strmatch(name, "family")) {
 			families |= family_of(lyd_get_value(child));
+			if (!is_repeated(child))
+				clause_say(render, from, name, child);
 			continue;
 		}
 		if (from && strmatch(name, "policy")) {
@@ -557,6 +658,7 @@ static void container_make(struct policy_render *render, const struct lyd_node *
 					    policy_render_name(render, POLICY_STATEMENT,
 							       lyd_get_value(child))
 						    ->statement);
+			clause_say(render, from, name, child);
 			continue;
 		}
 		if (!from && strmatch(name, "type"))
@@ -564,7 +666,7 @@ static void container_make(struct policy_render *render, const struct lyd_node *
 		strlcpy(walk.path, name, sizeof(walk.path));
 		walk.nodes[0] = child;
 		if (CHECK_FLAG(child->schema->nodetype, LYD_NODE_TERM))
-			clause_make(&walk);
+			clause_make(&walk, child);
 		else
 			clauses_walk(&walk, child);
 	}

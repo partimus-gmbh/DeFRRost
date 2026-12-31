@@ -4,11 +4,11 @@
 # Copyright (c) 2026 Robin Christ for partimus GmbH
 #
 """
-The owner of the VPN export label in classic bgpd.
+The owner of the VPN export label in bgpd.
 
-r1 is a classic PE: RED exports 10.10.1.0/24 (IPv4) and 2001:db8:10:1::/64
-(IPv6) with RD 65001:1, BLUE exports 10.20.1.0/24 with RD 65001:2, both
-without a label at the start (classic exports with implicit null, label 3).
+r1 is a PE: RED has 10.10.1.0/24 (IPv4) and 2001:db8:10:1::/64 (IPv6) with RD
+65001:1, BLUE has 10.20.1.0/24 with RD 65001:2, none of them exported at the
+start.
 The default instance has RD 65001:9 and its loopback 192.0.2.1/32 staged
 for an export. r2 is the VPN peer. Each label promise is observed twice and
 apart: the label r2 receives, and what r1's zebra holds, its label manager
@@ -22,19 +22,16 @@ The tests run in this order, each from and back to the start state:
   come without a commit once the block goes (the default
   instance with a pending registration).
 - An automatic label the pool cannot give (the dynamic block is too
-  small): the route-leak show says why RED does not export, per route in
-  the per-next-hop mode; the pool asks again for its chunk.
+  small): the route-leak show says why RED does not export; the pool asks
+  again for its chunk.
 - One manual label for both families of RED: one range, the forwarding
   entry kept while one family uses it, both gone after the last.
 - The export switched off with the label kept: zebra's forwarding entry
   goes with the export, the range stays.
-- A label moved from RED to BLUE and back, in one command block each, in
+- A label moved from RED to BLUE and back, in one commit each, in
   the order where the taker asks first: the forwarding entry points to the
   new VRF only.
-- An automatic label set by hand to its own number: a manual range of it
-.
-- A per-next-hop policy whose route falls back to the per-VRF label: the
-  pool holds no VRF label of RED after a manual label.
+- An automatic label set by hand to its own number: a manual range of it.
 """
 
 import functools
@@ -43,14 +40,11 @@ import os
 
 import pytest
 from lib import topotest
-from lib.mgmt_edit import edit_ok
+from lib.mgmt_edit import edit_ok, edits_ok, vrf_xpath
 from lib.topogen import Topogen, get_topogen
 
 pytestmark = [
     pytest.mark.bgpd,
-    pytest.mark.skip(
-        reason="needs a form the model refuses by decision: a VPN export without a label (r1/labels_frr.conf:38)"
-    ),
 ]
 
 CWD = os.path.dirname(os.path.realpath(__file__))
@@ -95,7 +89,8 @@ def setup_module(mod):
 
     for rname in ["r1", "r2"]:
         tgen.gears[rname].load_frr_config(
-            os.path.join(CWD, "{}/labels_frr.conf".format(rname))
+            os.path.join(CWD, "{}/labels_frr.conf".format(rname)),
+            daemons=["zebra", ("bgpd", "--model")],
         )
     tgen.start_router()
 
@@ -110,24 +105,32 @@ def expect(func, what, count=60):
     assert result is None, "{}: {}".format(what, result)
 
 
-def configure(router, text, daemon=None):
-    "The lines of text in one configuration session of vtysh."
-    router.vtysh_cmd("configure terminal\n" + text, daemon=daemon)
-
-
-def af_config(router, instance, afi, lines):
-    "lines in the unicast family afi (ipv4, ipv6) of instance ('router bgp ...')."
-    configure(
-        router,
-        "{}\n address-family {} unicast\n{}\n".format(
-            instance, afi, "\n".join("  " + line for line in lines)
-        ),
+def leaking(vrf, afi="ipv4"):
+    return vrf_xpath(
+        vrf, "/frr-bgp:bgp/address-family/{}-unicast/vpn-leaking".format(afi)
     )
 
 
-RED = "router bgp 65001 vrf RED"
-BLUE = "router bgp 65001 vrf BLUE"
-BASE = "router bgp 65001"
+def exported(vrf, label, afi="ipv4"):
+    "The edit that exports the unicast family afi of vrf with label (a number, auto)."
+    data = {"export-label": label, "export-to-vpn": True}
+    return "merge", leaking(vrf, afi), {"frr-bgp:vpn-leaking": data}
+
+
+def label_kept(vrf, afi="ipv4"):
+    "The edit that ends the export and keeps its label."
+    return "delete", leaking(vrf, afi) + "/export-to-vpn", None
+
+
+def not_exported(vrf, afi="ipv4"):
+    "The edits that end the export and take its label away."
+    return [
+        label_kept(vrf, afi),
+        ("delete", leaking(vrf, afi) + "/export-label", None),
+    ]
+
+
+RED, BLUE, BASE = "RED", "BLUE", "default"
 
 
 def vpn_paths(router, afi, rd, prefix):
@@ -258,28 +261,33 @@ def vrf_labels_in_pool(router):
 
 
 def start_state(r2):
-    "r2 has RED's, BLUE's routes with implicit null, none of the default instance."
+    "No instance exports: r2 has no VPN route."
     for afi, rd, prefix in [
         ("ipv4", RED_RD, RED4),
         ("ipv6", RED_RD, RED6),
         ("ipv4", BLUE_RD, BLUE4),
+        ("ipv4", BASE_RD, BASE4),
     ]:
         expect(
-            functools.partial(vpn_labels, r2, afi, rd, prefix, [IMPLICIT_NULL]),
-            "{} {} at r2 with implicit null".format(rd, prefix),
+            functools.partial(vpn_labels, r2, afi, rd, prefix, None),
+            "no {} {} at r2".format(rd, prefix),
         )
-    expect(
-        functools.partial(vpn_labels, r2, "ipv4", BASE_RD, BASE4, None),
-        "no route of the default instance at r2",
-    )
+
+
+def session_up(router):
+    output = json.loads(router.vtysh_cmd("show bgp neighbors 10.0.12.1 json"))
+    expected = {"10.0.12.1": {"bgpState": "Established"}}
+    return topotest.json_cmp(output, expected)
 
 
 def test_start():
-    "The start state: the exports at r2 with implicit null."
+    "The start state: the session to r2 is up, nothing is exported."
     tgen = get_topogen()
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
-    start_state(tgen.gears["r2"])
+    r2 = tgen.gears["r2"]
+    expect(functools.partial(session_up, r2), "the session of r2")
+    start_state(r2)
 
 
 def test_refused_range_asked_again():
@@ -301,8 +309,7 @@ def test_refused_range_asked_again():
     )
     expect(functools.partial(dynamic_block, r1, 1000), "the dynamic block")
 
-    af_config(r1, RED, "ipv4", ["label vpn export 1050"])
-    af_config(r1, BASE, "ipv4", ["label vpn export 1051", "export vpn"])
+    edits_ok(r1, [exported(RED, 1050), exported(BASE, 1051)])
     for vrf in ["RED", None]:
         expect(
             functools.partial(
@@ -347,16 +354,15 @@ def test_refused_range_asked_again():
     )
     expect_mpls(r1, 1050, ["RED"], "RED's forwarding entry")
 
-    af_config(r1, RED, "ipv4", ["no label vpn export"])
-    af_config(r1, BASE, "ipv4", ["no export vpn", "no label vpn export"])
+    edits_ok(r1, not_exported(RED) + not_exported(BASE))
     expect(functools.partial(chunk_held, r1, 1050, False), "RED's range given back")
     expect(functools.partial(chunk_held, r1, 1051, False), "the default's range back")
     expect_mpls(r1, 1050, [], "RED's forwarding entry gone")
     start_state(r2)
 
 
-def test_auto_label_waits_per_route():
-    "Why nothing is exported, per route where the wait is per route."
+def test_auto_label_waits():
+    "The pool has no label for RED yet: why nothing is exported."
     tgen = get_topogen()
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
@@ -375,7 +381,7 @@ def test_auto_label_waits_per_route():
     )
     expect(functools.partial(dynamic_block, r1, 2000), "the dynamic block")
 
-    af_config(r1, RED, "ipv4", ["label vpn export auto"])
+    edit_ok(r1, *exported(RED, "auto"))
     expect(
         functools.partial(
             label_export_is,
@@ -391,22 +397,6 @@ def test_auto_label_waits_per_route():
         "RED's route not at r2 without a label",
     )
 
-    af_config(r1, RED, "ipv4", ["label vpn export allocation-mode per-nexthop"])
-    expect(
-        functools.partial(
-            label_export_is,
-            r1,
-            "RED",
-            "ipv4",
-            {
-                "allocationMode": "perNexthop",
-                "exportWaitingFor": "routes",
-                "routesWaiting": {RED4: "label"},
-            },
-        ),
-        "RED's connected route waiting for its fallback label",
-    )
-
     edit_ok(r1, "remove", "/frr-router:router/mpls/dynamic-label-block")
     expect(
         functools.partial(vpn_labels, r2, "ipv4", RED_RD, RED4, "one"),
@@ -418,20 +408,13 @@ def test_auto_label_waits_per_route():
             r1,
             "RED",
             "ipv4",
-            {"exportWaitingFor": "none", "routesWaiting": {}},
+            {"exportWaitingFor": "none"},
         ),
-        "RED exporting, no route waiting",
+        "RED exporting",
     )
 
-    af_config(
-        r1,
-        RED,
-        "ipv4",
-        ["no label vpn export allocation-mode per-nexthop", "no label vpn export"],
-    )
+    edits_ok(r1, not_exported(RED))
     start_state(r2)
-    # the mode switch asks for the per-VRF label again, the next line drops
-    # it before it is served: the chunk asked for it goes back with it
     expect(functools.partial(no_bgp_chunk, r1), "no chunk of bgp left in zebra")
 
 
@@ -442,8 +425,8 @@ def test_one_range_for_both_families():
         pytest.skip(tgen.errors)
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
 
-    af_config(r1, RED, "ipv4", ["label vpn export 100"])
-    af_config(r1, RED, "ipv6", ["label vpn export 100"])
+    edit_ok(r1, *exported(RED, 100))
+    edit_ok(r1, *exported(RED, 100, "ipv6"))
     expect(
         functools.partial(vpn_labels, r2, "ipv4", RED_RD, RED4, [100]),
         "RED's IPv4 route at r2 with 100",
@@ -455,10 +438,10 @@ def test_one_range_for_both_families():
     expect(functools.partial(chunk_held, r1, 100, True), "the range of 100")
     expect_mpls(r1, 100, ["RED"], "the forwarding entry of 100")
 
-    af_config(r1, RED, "ipv4", ["no label vpn export"])
+    edits_ok(r1, not_exported(RED))
     expect(
-        functools.partial(vpn_labels, r2, "ipv4", RED_RD, RED4, [IMPLICIT_NULL]),
-        "RED's IPv4 route at r2 without the label",
+        functools.partial(vpn_labels, r2, "ipv4", RED_RD, RED4, None),
+        "RED's IPv4 route gone at r2",
     )
     expect(
         functools.partial(vpn_labels, r2, "ipv6", RED_RD, RED6, [100]),
@@ -467,7 +450,7 @@ def test_one_range_for_both_families():
     expect(functools.partial(chunk_held, r1, 100, True), "the range kept for IPv6")
     expect_mpls(r1, 100, ["RED"], "the forwarding entry kept for IPv6")
 
-    af_config(r1, RED, "ipv6", ["no label vpn export"])
+    edits_ok(r1, not_exported(RED, "ipv6"))
     expect(functools.partial(chunk_held, r1, 100, False), "the range given back")
     expect_mpls(r1, 100, [], "the forwarding entry of 100 gone")
     start_state(r2)
@@ -480,14 +463,14 @@ def test_export_off_label_kept():
         pytest.skip(tgen.errors)
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
 
-    af_config(r1, RED, "ipv4", ["label vpn export 101"])
+    edit_ok(r1, *exported(RED, 101))
     expect(
         functools.partial(vpn_labels, r2, "ipv4", RED_RD, RED4, [101]),
         "RED's route at r2 with 101",
     )
     expect_mpls(r1, 101, ["RED"], "the forwarding entry of 101")
 
-    af_config(r1, RED, "ipv4", ["no export vpn"])
+    edit_ok(r1, *label_kept(RED))
     expect(
         functools.partial(vpn_labels, r2, "ipv4", RED_RD, RED4, None),
         "RED's route gone at r2",
@@ -505,26 +488,26 @@ def test_export_off_label_kept():
     expect_mpls(r1, 101, [], "the forwarding entry of 101 gone with the export")
     assert chunk_held(r1, 101, True) is None, "the range of the kept label"
 
-    af_config(r1, RED, "ipv4", ["export vpn"])
+    edit_ok(r1, *exported(RED, 101))
     expect(
         functools.partial(vpn_labels, r2, "ipv4", RED_RD, RED4, [101]),
         "RED's route back at r2 with 101",
     )
     expect_mpls(r1, 101, ["RED"], "the forwarding entry of 101 back")
 
-    af_config(r1, RED, "ipv4", ["no label vpn export"])
+    edits_ok(r1, not_exported(RED))
     expect(functools.partial(chunk_held, r1, 101, False), "the range given back")
     start_state(r2)
 
 
 def test_label_moves_between_vrfs():
-    "A label moved in one block forwards into the new VRF only."
+    "A label moved in one commit forwards into the new VRF only."
     tgen = get_topogen()
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
 
-    af_config(r1, RED, "ipv4", ["label vpn export 102"])
+    edit_ok(r1, *exported(RED, 102))
     expect(
         functools.partial(vpn_labels, r2, "ipv4", RED_RD, RED4, [102]),
         "RED's route at r2 with 102",
@@ -532,39 +515,31 @@ def test_label_moves_between_vrfs():
     expect_mpls(r1, 102, ["RED"], "102 forwarding into RED")
 
     # the taker first: it waits for RED to let the range go
-    configure(
-        r1,
-        "{}\n address-family ipv4 unicast\n  label vpn export 102\n"
-        "{}\n address-family ipv4 unicast\n  no label vpn export\n".format(BLUE, RED),
-    )
+    edits_ok(r1, [exported(BLUE, 102)] + not_exported(RED))
     expect(
         functools.partial(vpn_labels, r2, "ipv4", BLUE_RD, BLUE4, [102]),
         "BLUE's route at r2 with 102",
     )
     expect(
-        functools.partial(vpn_labels, r2, "ipv4", RED_RD, RED4, [IMPLICIT_NULL]),
-        "RED's route at r2 without the label",
+        functools.partial(vpn_labels, r2, "ipv4", RED_RD, RED4, None),
+        "RED's route gone at r2",
     )
     expect(functools.partial(chunk_held, r1, 102, True), "the range of 102, BLUE's")
     expect_mpls(r1, 102, ["BLUE"], "102 forwarding into BLUE only")
 
     # and back, the giver first
-    configure(
-        r1,
-        "{}\n address-family ipv4 unicast\n  no label vpn export\n"
-        "{}\n address-family ipv4 unicast\n  label vpn export 102\n".format(BLUE, RED),
-    )
+    edits_ok(r1, not_exported(BLUE) + [exported(RED, 102)])
     expect(
         functools.partial(vpn_labels, r2, "ipv4", RED_RD, RED4, [102]),
         "RED's route at r2 with 102 again",
     )
     expect(
-        functools.partial(vpn_labels, r2, "ipv4", BLUE_RD, BLUE4, [IMPLICIT_NULL]),
-        "BLUE's route at r2 without the label",
+        functools.partial(vpn_labels, r2, "ipv4", BLUE_RD, BLUE4, None),
+        "BLUE's route gone at r2",
     )
     expect_mpls(r1, 102, ["RED"], "102 forwarding into RED only")
 
-    af_config(r1, RED, "ipv4", ["no label vpn export"])
+    edits_ok(r1, not_exported(RED))
     expect(functools.partial(chunk_held, r1, 102, False), "the range given back")
     start_state(r2)
 
@@ -576,14 +551,14 @@ def test_auto_to_its_own_number():
         pytest.skip(tgen.errors)
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
 
-    af_config(r1, RED, "ipv4", ["label vpn export auto"])
+    edit_ok(r1, *exported(RED, "auto"))
     expect(
         functools.partial(vpn_labels, r2, "ipv4", RED_RD, RED4, "one"),
         "RED's route at r2 with its automatic label",
     )
     label = vpn_label_of(r2, "ipv4", RED_RD, RED4)
 
-    af_config(r1, RED, "ipv4", ["label vpn export {}".format(label)])
+    edit_ok(r1, *exported(RED, label))
     expect(
         functools.partial(
             label_export_is,
@@ -605,50 +580,8 @@ def test_auto_to_its_own_number():
     )
     expect_mpls(r1, label, ["RED"], "the forwarding entry of the label")
 
-    af_config(r1, RED, "ipv4", ["no label vpn export"])
+    edits_ok(r1, not_exported(RED))
     expect(functools.partial(chunk_held, r1, label, False), "the range given back")
-    start_state(r2)
-
-
-def test_per_nexthop_fallback_released():
-    "A per-next-hop policy gives its fallback per-VRF label back."
-    tgen = get_topogen()
-    if tgen.routers_have_failure():
-        pytest.skip(tgen.errors)
-    r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
-
-    af_config(
-        r1,
-        RED,
-        "ipv4",
-        ["label vpn export allocation-mode per-nexthop", "label vpn export auto"],
-    )
-    # a connected route has no next hop of its own: the per-VRF label
-    expect(
-        functools.partial(vpn_labels, r2, "ipv4", RED_RD, RED4, "one"),
-        "RED's route at r2 with the fallback label",
-    )
-    fallback = vpn_label_of(r2, "ipv4", RED_RD, RED4)
-    assert len(vrf_labels_in_pool(r1)) == 1, "the fallback label in the pool"
-
-    af_config(r1, RED, "ipv4", ["label vpn export 300"])
-    expect(
-        functools.partial(vpn_labels, r2, "ipv4", RED_RD, RED4, [300]),
-        "RED's route at r2 with 300",
-    )
-    expect(
-        lambda: None if vrf_labels_in_pool(r1) == [] else vrf_labels_in_pool(r1),
-        "the fallback label back in the pool",
-    )
-    expect_mpls(r1, 300, ["RED"], "the forwarding entry of 300")
-    expect_mpls(r1, fallback, [], "no forwarding entry of the fallback label")
-
-    af_config(
-        r1,
-        RED,
-        "ipv4",
-        ["no label vpn export", "no label vpn export allocation-mode per-nexthop"],
-    )
     start_state(r2)
 
 

@@ -528,9 +528,9 @@ def test_bgp_evpn_route_vni():
 
 def test_bgp_evpn_route_brief_json():
     """
-    Test 'show bgp l2vpn evpn route brief json':
+    Test 'show bgp l2vpn evpn route json brief':
     - Produces valid JSON with RD-keyed prefix list (minimal loc-rib).
-    - 'brief' without 'json' is rejected with a clear error.
+    - 'brief' is an option of 'json': without it there is no such command.
     """
     tgen = get_topogen()
     if tgen.routers_have_failure():
@@ -538,35 +538,32 @@ def test_bgp_evpn_route_brief_json():
 
     pe1 = tgen.gears["PE1"]
 
-    # 1) brief without json must fail with clear message
+    # 1) brief without json is no command
     out_no_json = pe1.vtysh_cmd("show bgp l2vpn evpn route brief", isjson=False)
-    if "% Unknown command" in out_no_json or "invalid" in out_no_json.lower():
-        pytest.skip("'brief' option not available in this build")
-    assert (
-        "brief" in out_no_json.lower()
-        and "requires" in out_no_json.lower()
-        and "json" in out_no_json.lower()
-    ), f"PE1: 'brief' without 'json' should report that brief requires json, got: {out_no_json[:300]}"
+    assert "% Unknown command" in out_no_json, out_no_json[:300]
 
     # 2) brief json: valid JSON, RD-keyed structure, no path detail
-    out = pe1.vtysh_cmd("show bgp l2vpn evpn route brief json", isjson=True)
-    if out is None:
-        # Command might not exist or returned non-JSON
-        raw = pe1.vtysh_cmd("show bgp l2vpn evpn route brief json", isjson=False)
-        if "% Unknown command" in raw or "invalid" in raw.lower():
-            pytest.skip("'brief json' not available in this build")
-        pytest.fail("Expected valid JSON from 'show bgp l2vpn evpn route brief json'")
+    out = pe1.vtysh_cmd("show bgp l2vpn evpn route json brief", isjson=True)
     assert isinstance(out, dict), "brief json output should be a JSON object"
 
     # Top-level keys are RDs; values are prefix-keyed objects (brief = no paths)
+    saw_prefix = False
     for key, val in out.items():
         if key in ("numPrefix", "numPaths"):
             continue
         assert isinstance(
             val, dict
         ), f"PE1: RD entry '{key}' in brief json should be a dict, got {type(val)}"
+        for prefix, entry in val.items():
+            if not isinstance(entry, dict):
+                continue
+            saw_prefix = True
+            assert "paths" not in entry, f"PE1: brief must omit the paths of {prefix}"
+            assert entry.get("pathCount", 0) > 0, f"PE1: no pathCount of {prefix}"
+            assert "flags" in entry, f"PE1: no flags of {prefix}"
+    assert saw_prefix, "PE1: brief json holds no prefix"
 
-    logger.info("PE1: show bgp l2vpn evpn route brief [json] tests passed")
+    logger.info("PE1: show bgp l2vpn evpn route json brief tests passed")
     bgp_copies.check("test_bgp_evpn_route_brief_json")
 
 
@@ -584,13 +581,6 @@ def test_bgp_evpn_neighbor_routes_json_brief():
 
     pe1 = tgen.gears["PE1"]
     peer = "10.30.30.30"
-
-    probe = pe1.vtysh_cmd(
-        "show bgp l2vpn evpn neighbors {} routes json brief".format(peer),
-        isjson=False,
-    )
-    if "% Unknown command" in probe or "Unknown command:" in probe:
-        pytest.skip("neighbor routes json brief not in this build")
 
     def _full_neighbor_json_ready():
         j = pe1.vtysh_cmd(

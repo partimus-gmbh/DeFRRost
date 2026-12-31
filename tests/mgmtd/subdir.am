@@ -96,7 +96,7 @@ tests_mgmtd_test_mgmt_stage_table_CFLAGS = $(TESTS_CFLAGS)
 tests_mgmtd_test_mgmt_stage_table_CPPFLAGS = $(TESTS_CPPFLAGS)
 # mgmtd's command init with its tables, without its event loop
 tests_mgmtd_test_mgmt_stage_table_LDADD = mgmtd/libmgmtd.a mgmtd/libmgmt_be_nb.la \
-	$(ALL_TESTS_LDADD) $(LIBM) $(LIBYANG_LIBS)
+	$(ALL_TESTS_LDADD) $(LIBM) $(LIBYANG_LIBS) $(LIBDL)
 tests_mgmtd_test_mgmt_stage_table_SOURCES = tests/mgmtd/test_mgmt_stage_table.c
 nodist_tests_mgmtd_test_mgmt_stage_table_SOURCES = \
 	yang/frr-router.yang.c \
@@ -106,7 +106,6 @@ nodist_tests_mgmtd_test_mgmt_stage_table_SOURCES = \
 	yang/frr-isisd.yang.c \
 	yang/frr-services.yang.c \
 	yang/frr-bgp.yang.c \
-	yang/frr-bgp-policy.yang.c \
 	yang/frr-bgp-bmp.yang.c \
 	yang/frr-bgp-rpki.yang.c \
 	yang/ietf/ietf-netconf.yang.c \
@@ -126,3 +125,32 @@ tests_mgmtd_test_mgmt_mdcli_root_list_LDADD = mgmtd/libmgmtd.a mgmtd/libmgmt_be_
 	$(ALL_TESTS_LDADD) $(LIBM) $(LIBYANG_LIBS)
 tests_mgmtd_test_mgmt_mdcli_root_list_SOURCES = tests/mgmtd/test_mgmt_mdcli_root_list.c
 EXTRA_DIST += tests/mgmtd/test_mgmt_mdcli_root_list.py
+
+if MGMTD
+check_PROGRAMS += tests/mgmtd/test_mgmt_policy_bindings
+endif
+tests_mgmtd_test_mgmt_policy_bindings_CFLAGS = $(TESTS_CFLAGS)
+tests_mgmtd_test_mgmt_policy_bindings_CPPFLAGS = $(TESTS_CPPFLAGS)
+# the check with the rules of bgpd's model, on a schema that it loads itself
+tests_mgmtd_test_mgmt_policy_bindings_LDADD = mgmtd/libmgmtd.a mgmtd/libmgmt_be_nb.la \
+	$(ALL_TESTS_LDADD) $(LIBM) $(LIBYANG_LIBS)
+tests_mgmtd_test_mgmt_policy_bindings_SOURCES = tests/mgmtd/test_mgmt_policy_bindings.c
+EXTRA_DIST += tests/mgmtd/test_mgmt_policy_bindings.py
+
+if MGMTD
+check_PROGRAMS += tests/mgmtd/test_mgmt_policy
+endif
+tests_mgmtd_test_mgmt_policy_CFLAGS = $(TESTS_CFLAGS)
+tests_mgmtd_test_mgmt_policy_CPPFLAGS = $(TESTS_CPPFLAGS)
+# the MD-CLI and the checks of a commit, without mgmtd's event loop
+tests_mgmtd_test_mgmt_policy_LDADD = mgmtd/libmgmtd.a mgmtd/libmgmt_be_nb.la \
+	$(ALL_TESTS_LDADD) $(LIBM) $(LIBYANG_LIBS)
+tests_mgmtd_test_mgmt_policy_SOURCES = tests/mgmtd/test_mgmt_policy.c
+nodist_tests_mgmtd_test_mgmt_policy_SOURCES = \
+	yang/frr-router.yang.c \
+	yang/frr-bfd.yang.c \
+	yang/frr-isisd.yang.c \
+	yang/frr-services.yang.c \
+	yang/frr-bgp.yang.c \
+	# end
+EXTRA_DIST += tests/mgmtd/test_mgmt_policy.py

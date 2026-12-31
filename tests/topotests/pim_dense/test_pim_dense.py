@@ -17,6 +17,7 @@ import functools
 # pylint: disable=C0413
 # Import topogen and topotest helpers
 from lib import topotest
+from lib.mgmt_edit import edit_ok
 from lib.topogen import Topogen, get_topogen
 from lib.topolog import logger
 from lib.common_config import step, write_test_header
@@ -1514,6 +1515,115 @@ def test_pim_dense_to_sparse_on_rp_add(request):
         )
 
     stop_all_hosts()
+
+
+def _r1_floods(tgen, group):
+    """
+    None while the dense flow of h1 to group goes from r1 towards h4, which
+    joined it. r3 has no receiver and prunes the other interface of r1.
+    """
+    result = check_mroute_oil(tgen, "r1", SRC, group, "r1-eth1", "r1-eth0")
+    if result is not None:
+        return result
+    return verify_mroute_flags(tgen, "r1", SRC, group, must_have="D")
+
+
+def _stays_dense(tgen, group, seconds=15):
+    "None when the flood of r1 lasts for the seconds, else what is there in its place."
+    result = None
+
+    def ended():
+        nonlocal result
+        result = _r1_floods(tgen, group)
+        return result is not None
+
+    topotest.run_and_expect(ended, True, count=seconds, wait=1)
+    return result
+
+
+def _start_dense_flow(tgen, group):
+    "h4 joins group, h1 sends to it, and r1 floods it, for longer than r3 takes to prune."
+    stop_all_hosts()
+    result = app_helper.run_join("h4", group, join_intf="h4-eth0")
+    assert result is True, "h4 does not join {}: {}".format(group, result)
+    result = app_helper.run_traffic("h1", group, bind_intf="h1-eth0")
+    assert result is True, "h1 does not send to {}: {}".format(group, result)
+    _, result = topotest.run_and_expect(
+        functools.partial(_r1_floods, tgen, group), None, count=30, wait=2
+    )
+    assert result is None, "No dense flow to begin with: {}".format(result)
+    _, result = topotest.run_and_expect(
+        functools.partial(
+            check_mroute_oil, tgen, "r4", SRC, group, "r4-eth0", "r4-eth1"
+        ),
+        None,
+        count=30,
+        wait=2,
+    )
+    assert result is None, "The flow does not reach h4: {}".format(result)
+    result = _stays_dense(tgen, group, 45)
+    assert result is None, "The flow ends without a change: {}".format(result)
+
+
+def test_pim_dense_flow_and_rp_of_another_range(request):
+    "An RP for a range that the group is not in leaves its dense flow alone."
+    tgen = get_topogen()
+    write_test_header(request.node.name)
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+
+    group = "239.8.8.8"
+    r1 = tgen.gears["r1"]
+    _start_dense_flow(tgen, group)
+    r1.vtysh_cmd("conf t\nrouter pim\nrp 10.0.2.1 237.0.0.0/8")
+    result = _stays_dense(tgen, group)
+    r1.vtysh_cmd("conf t\nrouter pim\nno rp 10.0.2.1 237.0.0.0/8")
+    stop_all_hosts()
+    assert result is None, "The RP of 237.0.0.0/8 ended the flow: {}".format(result)
+
+
+def test_pim_dm_prefix_list_edit(request):
+    """
+    An edit of the dm prefix-list acts on the flows that are there: one that
+    stays in the range is left alone, one that goes out of it is flooded no more.
+    """
+    tgen = get_topogen()
+    write_test_header(request.node.name)
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+
+    group = "239.9.9.9"
+    r1 = tgen.gears["r1"]
+
+    def dense(*ranges):
+        entries = [{"ip-prefix": prefix, "type": "orlonger"} for prefix in ranges]
+        edit_ok(
+            r1,
+            "replace",
+            "/frr-policy:policy/prefix-list[name='DENSE']",
+            {"frr-policy:prefix-list": [{"name": "DENSE", "prefix": entries}]},
+        )
+
+    dense("239.0.0.0/8")
+    r1.vtysh_cmd("conf t\nrouter pim\ndm prefix-list DENSE")
+    _start_dense_flow(tgen, group)
+
+    step("A range that the group is not in")
+    dense("239.0.0.0/8", "230.0.0.0/8")
+    result = _stays_dense(tgen, group)
+    assert result is None, "Another range ended the flow: {}".format(result)
+
+    step("The group goes out of the range")
+    dense("230.0.0.0/8")
+
+    def not_flooded():
+        oil = mroute_oil_names(mroute_entry(tgen, "r1", SRC, group))
+        return "r1 floods out of {}".format(oil) if oil else None
+
+    _, result = topotest.run_and_expect(not_flooded, None, count=15, wait=1)
+    r1.vtysh_cmd("conf t\nrouter pim\nno dm prefix-list DENSE")
+    stop_all_hosts()
+    assert result is None, "A group out of the range is flooded: {}".format(result)
 
 
 def test_memory_leak():

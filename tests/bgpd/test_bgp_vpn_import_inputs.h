@@ -78,10 +78,10 @@ extern struct interface *__real_if_get_vrf_loopback(vrf_id_t vrf_id);
  */
 extern unsigned int __wrap_bgp_vpn_policy_apply(struct bgp *bgp, afi_t afi,
 						const struct bgp_vpn_policy_want *want,
-						bool note_missing, struct bgp_cfg_out *out);
+						struct bgp_cfg_out *out);
 extern unsigned int __real_bgp_vpn_policy_apply(struct bgp *bgp, afi_t afi,
 						const struct bgp_vpn_policy_want *want,
-						bool note_missing, struct bgp_cfg_out *out);
+						struct bgp_cfg_out *out);
 extern struct bgp_table *__wrap_bgp_rd_first(struct bgp_rd_iter *it, struct bgp_table *root);
 extern struct bgp_table *__real_bgp_rd_first(struct bgp_rd_iter *it, struct bgp_table *root);
 extern struct bgp_table *__wrap_bgp_rd_table_lookup(struct bgp_table *root,

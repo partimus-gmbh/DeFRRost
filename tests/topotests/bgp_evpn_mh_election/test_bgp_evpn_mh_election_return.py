@@ -61,6 +61,8 @@ def as_it_was(tgen):
 def links(tgen, up=(), down=()):
     for name, state in [(n, "up") for n in up] + [(n, "down") for n in down]:
         lab.run(tgen.gears["h1"], "ip link set %s %s" % (LINK[name], state))
+    for name in down:
+        lab.has_left(tgen, name)
 
 
 def ports(leaf1, leaf2):

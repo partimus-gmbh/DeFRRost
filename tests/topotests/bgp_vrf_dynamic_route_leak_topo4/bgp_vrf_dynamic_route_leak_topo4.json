@@ -1,5 +1,8 @@
 {
-    "address_types": ["ipv4","ipv6"],
+    "address_types": [
+        "ipv4",
+        "ipv6"
+    ],
     "ipv4base": "10.0.0.0",
     "ipv4mask": 24,
     "ipv6base": "fd00::",
@@ -19,18 +22,41 @@
     "routers": {
         "r1": {
             "links": {
-                "r3-link1": {"ipv4": "13.1.1.1/24", "ipv6": "13::1:1/120", "vrf": "RED"},
-                "r3-link2": {"ipv4": "auto", "ipv6": "auto", "vrf": "BLUE"},
-                "r3-link3": {"ipv4": "13.1.1.1/24", "ipv6": "13::1:1/120", "vrf": "GREEN"},
-                "r3-link4": {"ipv4": "auto", "ipv6": "auto"}
+                "r3-link1": {
+                    "ipv4": "13.1.1.1/24",
+                    "ipv6": "13::1:1/120",
+                    "vrf": "RED"
+                },
+                "r3-link2": {
+                    "ipv4": "auto",
+                    "ipv6": "auto",
+                    "vrf": "BLUE"
+                },
+                "r3-link3": {
+                    "ipv4": "13.1.1.1/24",
+                    "ipv6": "13::1:1/120",
+                    "vrf": "GREEN"
+                },
+                "r3-link4": {
+                    "ipv4": "auto",
+                    "ipv6": "auto"
+                }
             },
-            "vrfs":[
-                {"name": "RED", "id": "1"},
-                {"name": "BLUE", "id": "2"},
-                {"name": "GREEN", "id": "3"}
+            "vrfs": [
+                {
+                    "name": "RED",
+                    "id": "1"
+                },
+                {
+                    "name": "BLUE",
+                    "id": "2"
+                },
+                {
+                    "name": "GREEN",
+                    "id": "3"
+                }
             ],
-            "bgp":
-            [
+            "bgp": [
                 {
                     "local_as": "1",
                     "vrf": "RED",
@@ -57,10 +83,9 @@
                                             "r1-link1": {
                                                 "keepalivetimer": 1,
                                                 "holddowntimer": 3,
-                                                "route_maps": [{
-                                                    "name": "rmap_global",
-                                                    "direction": "in"
-                                                }]
+                                                "import-policy": [
+                                                    "rmap_global"
+                                                ]
                                             }
                                         }
                                     }
@@ -95,10 +120,9 @@
                                             "r1-link2": {
                                                 "keepalivetimer": 1,
                                                 "holddowntimer": 3,
-                                                "route_maps": [{
-                                                    "name": "rmap_global",
-                                                    "direction": "in"
-                                                }]
+                                                "import-policy": [
+                                                    "rmap_global"
+                                                ]
                                             }
                                         }
                                     }
@@ -133,10 +157,9 @@
                                             "r1-link3": {
                                                 "keepalivetimer": 1,
                                                 "holddowntimer": 3,
-                                                "route_maps": [{
-                                                    "name": "rmap_global",
-                                                    "direction": "in"
-                                                }]
+                                                "import-policy": [
+                                                    "rmap_global"
+                                                ]
                                             }
                                         }
                                     }
@@ -170,10 +193,9 @@
                                             "r1-link4": {
                                                 "keepalivetimer": 1,
                                                 "holddowntimer": 3,
-                                                "route_maps": [{
-                                                    "name": "rmap_global",
-                                                    "direction": "in"
-                                                }]
+                                                "import-policy": [
+                                                    "rmap_global"
+                                                ]
                                             }
                                         }
                                     }
@@ -183,31 +205,64 @@
                     }
                 }
             ],
-            "route_maps": {
-                "rmap_global": [{
-                    "action": "permit",
-                    "set": {
-                        "ipv6": {
-                            "nexthop": "prefer-global"
-                        }
+            "policy": {
+                "policy-statement": [
+                    {
+                        "name": "rmap_global",
+                        "entry": [
+                            {
+                                "name": "10",
+                                "action": {
+                                    "type": "accept",
+                                    "next-hop": {
+                                        "ipv6-prefer-global": [
+                                            null
+                                        ]
+                                    }
+                                }
+                            }
+                        ]
                     }
-                }]
+                ]
             }
         },
         "r2": {
             "links": {
-                "r3-link1": {"ipv4": "auto", "ipv6": "auto", "vrf": "RED"},
-                "r3-link2": {"ipv4": "auto", "ipv6": "auto", "vrf": "BLUE"},
-                "r3-link3": {"ipv4": "auto", "ipv6": "auto", "vrf": "GREEN"},
-                "r3-link4": {"ipv4": "auto", "ipv6": "auto"}
+                "r3-link1": {
+                    "ipv4": "auto",
+                    "ipv6": "auto",
+                    "vrf": "RED"
+                },
+                "r3-link2": {
+                    "ipv4": "auto",
+                    "ipv6": "auto",
+                    "vrf": "BLUE"
+                },
+                "r3-link3": {
+                    "ipv4": "auto",
+                    "ipv6": "auto",
+                    "vrf": "GREEN"
+                },
+                "r3-link4": {
+                    "ipv4": "auto",
+                    "ipv6": "auto"
+                }
             },
-            "vrfs":[
-                {"name": "RED", "id": "1"},
-                {"name": "BLUE", "id": "2"},
-                {"name": "GREEN", "id": "3"}
+            "vrfs": [
+                {
+                    "name": "RED",
+                    "id": "1"
+                },
+                {
+                    "name": "BLUE",
+                    "id": "2"
+                },
+                {
+                    "name": "GREEN",
+                    "id": "3"
+                }
             ],
-            "bgp":
-            [
+            "bgp": [
                 {
                     "local_as": "2",
                     "vrf": "RED",
@@ -234,10 +289,9 @@
                                             "r2-link1": {
                                                 "keepalivetimer": 1,
                                                 "holddowntimer": 3,
-                                                "route_maps": [{
-                                                    "name": "rmap_global",
-                                                    "direction": "in"
-                                                }]
+                                                "import-policy": [
+                                                    "rmap_global"
+                                                ]
                                             }
                                         }
                                     }
@@ -272,10 +326,9 @@
                                             "r2-link2": {
                                                 "keepalivetimer": 1,
                                                 "holddowntimer": 3,
-                                                "route_maps": [{
-                                                    "name": "rmap_global",
-                                                    "direction": "in"
-                                                }]
+                                                "import-policy": [
+                                                    "rmap_global"
+                                                ]
                                             }
                                         }
                                     }
@@ -310,10 +363,9 @@
                                             "r2-link3": {
                                                 "keepalivetimer": 1,
                                                 "holddowntimer": 3,
-                                                "route_maps": [{
-                                                    "name": "rmap_global",
-                                                    "direction": "in"
-                                                }]
+                                                "import-policy": [
+                                                    "rmap_global"
+                                                ]
                                             }
                                         }
                                     }
@@ -347,10 +399,9 @@
                                             "r2-link4": {
                                                 "keepalivetimer": 1,
                                                 "holddowntimer": 3,
-                                                "route_maps": [{
-                                                    "name": "rmap_global",
-                                                    "direction": "in"
-                                                }]
+                                                "import-policy": [
+                                                    "rmap_global"
+                                                ]
                                             }
                                         }
                                     }
@@ -360,43 +411,121 @@
                     }
                 }
             ],
-            "route_maps": {
-                "rmap_global": [{
-                    "action": "permit",
-                    "set": {
-                        "ipv6": {
-                            "nexthop": "prefer-global"
-                        }
+            "policy": {
+                "policy-statement": [
+                    {
+                        "name": "rmap_global",
+                        "entry": [
+                            {
+                                "name": "10",
+                                "action": {
+                                    "type": "accept",
+                                    "next-hop": {
+                                        "ipv6-prefer-global": [
+                                            null
+                                        ]
+                                    }
+                                }
+                            }
+                        ]
                     }
-                }]
+                ]
             }
         },
         "r3": {
             "links": {
-                "r1-link1": {"ipv4": "13.1.1.2/24", "ipv6": "13::1:2/120", "vrf": "RED"},
-                "r1-link2": {"ipv4": "auto", "ipv6": "auto", "vrf": "BLUE"},
-                "r1-link3": {"ipv4": "13.1.1.2/24", "ipv6": "13::1:2/120", "vrf": "GREEN"},
-                "r1-link4": {"ipv4": "auto", "ipv6": "auto"},
-                "r2-link1": {"ipv4": "auto", "ipv6": "auto", "vrf": "RED"},
-                "r2-link2": {"ipv4": "auto", "ipv6": "auto", "vrf": "BLUE"},
-                "r2-link3": {"ipv4": "auto", "ipv6": "auto", "vrf": "GREEN"},
-                "r2-link4": {"ipv4": "auto", "ipv6": "auto"},
-                "r4-link1": {"ipv4": "auto", "ipv6": "auto", "vrf": "RED"},
-                "r4-link2": {"ipv4": "auto", "ipv6": "auto", "vrf": "BLUE"},
-                "r4-link3": {"ipv4": "auto", "ipv6": "auto", "vrf": "GREEN"},
-                "r4-link4": {"ipv4": "auto", "ipv6": "auto"},
-                "r5-link1": {"ipv4": "auto", "ipv6": "auto", "vrf": "RED"},
-                "r5-link2": {"ipv4": "auto", "ipv6": "auto", "vrf": "BLUE"},
-                "r5-link3": {"ipv4": "auto", "ipv6": "auto", "vrf": "GREEN"},
-                "r5-link4": {"ipv4": "auto", "ipv6": "auto"}
+                "r1-link1": {
+                    "ipv4": "13.1.1.2/24",
+                    "ipv6": "13::1:2/120",
+                    "vrf": "RED"
+                },
+                "r1-link2": {
+                    "ipv4": "auto",
+                    "ipv6": "auto",
+                    "vrf": "BLUE"
+                },
+                "r1-link3": {
+                    "ipv4": "13.1.1.2/24",
+                    "ipv6": "13::1:2/120",
+                    "vrf": "GREEN"
+                },
+                "r1-link4": {
+                    "ipv4": "auto",
+                    "ipv6": "auto"
+                },
+                "r2-link1": {
+                    "ipv4": "auto",
+                    "ipv6": "auto",
+                    "vrf": "RED"
+                },
+                "r2-link2": {
+                    "ipv4": "auto",
+                    "ipv6": "auto",
+                    "vrf": "BLUE"
+                },
+                "r2-link3": {
+                    "ipv4": "auto",
+                    "ipv6": "auto",
+                    "vrf": "GREEN"
+                },
+                "r2-link4": {
+                    "ipv4": "auto",
+                    "ipv6": "auto"
+                },
+                "r4-link1": {
+                    "ipv4": "auto",
+                    "ipv6": "auto",
+                    "vrf": "RED"
+                },
+                "r4-link2": {
+                    "ipv4": "auto",
+                    "ipv6": "auto",
+                    "vrf": "BLUE"
+                },
+                "r4-link3": {
+                    "ipv4": "auto",
+                    "ipv6": "auto",
+                    "vrf": "GREEN"
+                },
+                "r4-link4": {
+                    "ipv4": "auto",
+                    "ipv6": "auto"
+                },
+                "r5-link1": {
+                    "ipv4": "auto",
+                    "ipv6": "auto",
+                    "vrf": "RED"
+                },
+                "r5-link2": {
+                    "ipv4": "auto",
+                    "ipv6": "auto",
+                    "vrf": "BLUE"
+                },
+                "r5-link3": {
+                    "ipv4": "auto",
+                    "ipv6": "auto",
+                    "vrf": "GREEN"
+                },
+                "r5-link4": {
+                    "ipv4": "auto",
+                    "ipv6": "auto"
+                }
             },
-            "vrfs":[
-                {"name": "RED", "id": "1"},
-                {"name": "BLUE", "id": "2"},
-                {"name": "GREEN", "id": "3"}
+            "vrfs": [
+                {
+                    "name": "RED",
+                    "id": "1"
+                },
+                {
+                    "name": "BLUE",
+                    "id": "2"
+                },
+                {
+                    "name": "GREEN",
+                    "id": "3"
+                }
             ],
-            "bgp":
-            [
+            "bgp": [
                 {
                     "local_as": "3",
                     "vrf": "RED",
@@ -444,10 +573,9 @@
                                             "r3-link1": {
                                                 "keepalivetimer": 1,
                                                 "holddowntimer": 3,
-                                                "route_maps": [{
-                                                    "name": "rmap_global",
-                                                    "direction": "in"
-                                                }]
+                                                "import-policy": [
+                                                    "rmap_global"
+                                                ]
                                             }
                                         }
                                     },
@@ -456,20 +584,18 @@
                                             "r3-link1": {
                                                 "keepalivetimer": 1,
                                                 "holddowntimer": 3,
-                                                "route_maps": [{
-                                                    "name": "rmap_global",
-                                                    "direction": "in"
-                                                }]
+                                                "import-policy": [
+                                                    "rmap_global"
+                                                ]
                                             }
                                         }
                                     },
                                     "r4": {
                                         "dest_link": {
                                             "r3-link1": {
-                                                "route_maps": [{
-                                                    "name": "rmap_global",
-                                                    "direction": "in"
-                                                }]
+                                                "import-policy": [
+                                                    "rmap_global"
+                                                ]
                                             }
                                         }
                                     },
@@ -478,10 +604,9 @@
                                             "r3-link1": {
                                                 "keepalivetimer": 1,
                                                 "holddowntimer": 3,
-                                                "route_maps": [{
-                                                    "name": "rmap_global",
-                                                    "direction": "in"
-                                                }]
+                                                "import-policy": [
+                                                    "rmap_global"
+                                                ]
                                             }
                                         }
                                     }
@@ -537,20 +662,18 @@
                                             "r3-link2": {
                                                 "keepalivetimer": 1,
                                                 "holddowntimer": 3,
-                                                "route_maps": [{
-                                                    "name": "rmap_global",
-                                                    "direction": "in"
-                                                }]
+                                                "import-policy": [
+                                                    "rmap_global"
+                                                ]
                                             }
                                         }
                                     },
                                     "r2": {
                                         "dest_link": {
                                             "r3-link2": {
-                                                "route_maps": [{
-                                                    "name": "rmap_global",
-                                                    "direction": "in"
-                                                }]
+                                                "import-policy": [
+                                                    "rmap_global"
+                                                ]
                                             }
                                         }
                                     },
@@ -559,10 +682,9 @@
                                             "r3-link2": {
                                                 "keepalivetimer": 1,
                                                 "holddowntimer": 3,
-                                                "route_maps": [{
-                                                    "name": "rmap_global",
-                                                    "direction": "in"
-                                                }]
+                                                "import-policy": [
+                                                    "rmap_global"
+                                                ]
                                             }
                                         }
                                     },
@@ -571,10 +693,9 @@
                                             "r3-link2": {
                                                 "keepalivetimer": 1,
                                                 "holddowntimer": 3,
-                                                "route_maps": [{
-                                                    "name": "rmap_global",
-                                                    "direction": "in"
-                                                }]
+                                                "import-policy": [
+                                                    "rmap_global"
+                                                ]
                                             }
                                         }
                                     }
@@ -631,10 +752,9 @@
                                     "r1": {
                                         "dest_link": {
                                             "r3-link3": {
-                                                "route_maps": [{
-                                                    "name": "rmap_global",
-                                                    "direction": "in"
-                                                }]
+                                                "import-policy": [
+                                                    "rmap_global"
+                                                ]
                                             }
                                         }
                                     },
@@ -643,10 +763,9 @@
                                             "r3-link3": {
                                                 "keepalivetimer": 1,
                                                 "holddowntimer": 3,
-                                                "route_maps": [{
-                                                    "name": "rmap_global",
-                                                    "direction": "in"
-                                                }]
+                                                "import-policy": [
+                                                    "rmap_global"
+                                                ]
                                             }
                                         }
                                     },
@@ -655,10 +774,9 @@
                                             "r3-link3": {
                                                 "keepalivetimer": 1,
                                                 "holddowntimer": 3,
-                                                "route_maps": [{
-                                                    "name": "rmap_global",
-                                                    "direction": "in"
-                                                }]
+                                                "import-policy": [
+                                                    "rmap_global"
+                                                ]
                                             }
                                         }
                                     },
@@ -667,10 +785,9 @@
                                             "r3-link3": {
                                                 "keepalivetimer": 1,
                                                 "holddowntimer": 3,
-                                                "route_maps": [{
-                                                    "name": "rmap_global",
-                                                    "direction": "in"
-                                                }]
+                                                "import-policy": [
+                                                    "rmap_global"
+                                                ]
                                             }
                                         }
                                     }
@@ -728,10 +845,9 @@
                                             "r3-link4": {
                                                 "keepalivetimer": 1,
                                                 "holddowntimer": 3,
-                                                "route_maps": [{
-                                                    "name": "rmap_global",
-                                                    "direction": "in"
-                                                }]
+                                                "import-policy": [
+                                                    "rmap_global"
+                                                ]
                                             }
                                         }
                                     },
@@ -740,10 +856,9 @@
                                             "r3-link4": {
                                                 "keepalivetimer": 1,
                                                 "holddowntimer": 3,
-                                                "route_maps": [{
-                                                    "name": "rmap_global",
-                                                    "direction": "in"
-                                                }]
+                                                "import-policy": [
+                                                    "rmap_global"
+                                                ]
                                             }
                                         }
                                     },
@@ -752,10 +867,9 @@
                                             "r3-link4": {
                                                 "keepalivetimer": 1,
                                                 "holddowntimer": 3,
-                                                "route_maps": [{
-                                                    "name": "rmap_global",
-                                                    "direction": "in"
-                                                }]
+                                                "import-policy": [
+                                                    "rmap_global"
+                                                ]
                                             }
                                         }
                                     },
@@ -764,10 +878,9 @@
                                             "r3-link4": {
                                                 "keepalivetimer": 1,
                                                 "holddowntimer": 3,
-                                                "route_maps": [{
-                                                    "name": "rmap_global",
-                                                    "direction": "in"
-                                                }]
+                                                "import-policy": [
+                                                    "rmap_global"
+                                                ]
                                             }
                                         }
                                     }
@@ -777,31 +890,64 @@
                     }
                 }
             ],
-            "route_maps": {
-                "rmap_global": [{
-                    "action": "permit",
-                    "set": {
-                        "ipv6": {
-                            "nexthop": "prefer-global"
-                        }
+            "policy": {
+                "policy-statement": [
+                    {
+                        "name": "rmap_global",
+                        "entry": [
+                            {
+                                "name": "10",
+                                "action": {
+                                    "type": "accept",
+                                    "next-hop": {
+                                        "ipv6-prefer-global": [
+                                            null
+                                        ]
+                                    }
+                                }
+                            }
+                        ]
                     }
-                }]
+                ]
             }
         },
         "r4": {
             "links": {
-                "r3-link1": {"ipv4": "auto", "ipv6": "auto", "vrf": "RED"},
-                "r3-link2": {"ipv4": "auto", "ipv6": "auto", "vrf": "BLUE"},
-                "r3-link3": {"ipv4": "auto", "ipv6": "auto", "vrf": "GREEN"},
-                "r3-link4": {"ipv4": "auto", "ipv6": "auto"}
+                "r3-link1": {
+                    "ipv4": "auto",
+                    "ipv6": "auto",
+                    "vrf": "RED"
+                },
+                "r3-link2": {
+                    "ipv4": "auto",
+                    "ipv6": "auto",
+                    "vrf": "BLUE"
+                },
+                "r3-link3": {
+                    "ipv4": "auto",
+                    "ipv6": "auto",
+                    "vrf": "GREEN"
+                },
+                "r3-link4": {
+                    "ipv4": "auto",
+                    "ipv6": "auto"
+                }
             },
-            "vrfs":[
-                {"name": "RED", "id": "1"},
-                {"name": "BLUE", "id": "2"},
-                {"name": "GREEN", "id": "3"}
+            "vrfs": [
+                {
+                    "name": "RED",
+                    "id": "1"
+                },
+                {
+                    "name": "BLUE",
+                    "id": "2"
+                },
+                {
+                    "name": "GREEN",
+                    "id": "3"
+                }
             ],
-            "bgp":
-            [
+            "bgp": [
                 {
                     "local_as": "4",
                     "vrf": "RED",
@@ -938,18 +1084,41 @@
         },
         "r5": {
             "links": {
-                "r3-link1": {"ipv4": "auto", "ipv6": "auto", "vrf": "RED"},
-                "r3-link2": {"ipv4": "auto", "ipv6": "auto", "vrf": "BLUE"},
-                "r3-link3": {"ipv4": "auto", "ipv6": "auto", "vrf": "GREEN"},
-                "r3-link4": {"ipv4": "auto", "ipv6": "auto"}
+                "r3-link1": {
+                    "ipv4": "auto",
+                    "ipv6": "auto",
+                    "vrf": "RED"
+                },
+                "r3-link2": {
+                    "ipv4": "auto",
+                    "ipv6": "auto",
+                    "vrf": "BLUE"
+                },
+                "r3-link3": {
+                    "ipv4": "auto",
+                    "ipv6": "auto",
+                    "vrf": "GREEN"
+                },
+                "r3-link4": {
+                    "ipv4": "auto",
+                    "ipv6": "auto"
+                }
             },
-            "vrfs":[
-                {"name": "RED", "id": "1"},
-                {"name": "BLUE", "id": "2"},
-                {"name": "GREEN", "id": "3"}
+            "vrfs": [
+                {
+                    "name": "RED",
+                    "id": "1"
+                },
+                {
+                    "name": "BLUE",
+                    "id": "2"
+                },
+                {
+                    "name": "GREEN",
+                    "id": "3"
+                }
             ],
-            "bgp":
-            [
+            "bgp": [
                 {
                     "local_as": "3",
                     "vrf": "RED",
