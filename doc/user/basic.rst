@@ -370,6 +370,29 @@ A customer in labeled unicast can also pass on a route that has the mark of anot
 which was refused before. An ``import-policy`` that takes the customer's own prefixes alone
 keeps it out.
 
+These behave in another way with the same configuration:
+
+- *A save that would lose lines is refused.* zebra is stopped and the file has
+  ``evpn mh startup-delay 30``: ``write memory`` says ``Not saved`` and names the
+  line, and the file stays. The line was lost before. This is also so for lines of a
+  daemon that the router never runs: take them out of the file once, see
+  :ref:`integrated-configuration-file`.
+- *A daemon whose file cannot be read to its end does not run.* It ran with the lines in
+  front of the bad one.
+- *The links to the servers stay up* while a PE of a multihomed segment does not serve:
+  LACP tells the server to use its other links. A server without LACP, with a bond in mode
+  ``active-backup`` for example, hears nothing by that: set ``link-hold admin-down`` for its
+  segment, see :ref:`evpn-mh-link-hold`.
+- *A ``port-active`` PE that comes back takes its role only when the server speaks LACP with
+  it.* Until then the other PE goes on. Before, the server was dark until its LACP was ready.
+  See :ref:`evpn-mh-lacp-up`.
+- *A VPN route of another router is not sent to an external neighbor with the next hop of
+  this router and the label of the other one.* Its packets were lost here. To pass such
+  routes on, leave the next hop as it is, see :ref:`bgp-vpn-pass-on`.
+- *An import of a kernel table takes no route of another VRF.* The table is the one of VRF
+  ``red``: its routes appeared in the default VRF. *zebra* logs a warning now, see
+  :ref:`zebra-table-import`.
+
 A stored file with the line ``evpn mh redirect-off`` goes through
 ``frr-convert`` (:ref:`frr-convert`), which writes it without the line: no
 daemon knows the line, and for an unknown line ``vtysh`` hands *mgmtd* nothing
