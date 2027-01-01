@@ -328,6 +328,16 @@ bool bgp_evpn_lease_may_open(bool is_open)
 	return evpn_lease_may_open(lm.counts, lm.hears, is_open);
 }
 
+uint32_t bgp_evpn_lease_breaks(void)
+{
+	uint32_t breaks = 0;
+
+	frr_with_mutex (&lm.mtx) {
+		breaks = lm.lease.breaks;
+	}
+	return breaks;
+}
+
 void bgp_evpn_lease_deaf(void)
 {
 	lease_words_look();

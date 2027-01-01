@@ -46,6 +46,7 @@ for line in (
     "word for an EVI: ZAPI_EVPN_ES_ROLE_MAX octets are enough",
     "an EVI that is closed: it is whole or none, and fits",
     "an EVI that is closed: no number, no word, the name of an L3VNI",
+    "words for EVIs: what is in front of them is whole or none",
     "the heartbeat of the open ports: it is whole or none",
     "the heartbeat of the open ports: no such count, no such time",
     "place of an address: two are the same exactly if they say the same",

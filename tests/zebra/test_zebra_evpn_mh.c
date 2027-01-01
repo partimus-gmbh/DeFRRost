@@ -752,13 +752,12 @@ static struct zserv bgpd_new(uint32_t number)
 /* bgpd says for how long its words can be kept. The message has no word. */
 static void keep_told(struct zserv *client, uint16_t seconds)
 {
+	const struct zapi_evpn_es_roles roles = { .esi = esi, .keep_sec = seconds };
 	struct stream *s = stream_new(ZEBRA_SMALL_PACKET_SIZE);
 	struct zmsghdr hdr;
 
 	zclient_create_header(s, ZEBRA_EVPN_ES_ROLE, VRF_DEFAULT);
-	stream_put(s, &esi, sizeof(esi));
-	stream_putw(s, seconds);
-	stream_putw(s, 0);
+	zapi_evpn_es_roles_encode(s, &roles);
 	stream_putw_at(s, 0, stream_get_endp(s));
 	assert(zapi_parse_header(s, &hdr));
 	zserv_client_list_add_tail(&zrouter.client_list, client);

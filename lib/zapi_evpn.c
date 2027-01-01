@@ -262,6 +262,31 @@ bool zapi_evpn_es_evi_closed_decode(struct stream *s)
 	return stream_getc2(s, &closed) && closed == 1;
 }
 
+size_t zapi_evpn_es_roles_encode(struct stream *s, const struct zapi_evpn_es_roles *roles)
+{
+	size_t at;
+
+	stream_put(s, &roles->esi, sizeof(roles->esi));
+	stream_putw(s, roles->keep_sec);
+	stream_putl(s, roles->breaks);
+	at = stream_get_endp(s);
+	stream_putw(s, roles->count);
+	return at;
+}
+
+void zapi_evpn_es_roles_count(struct stream *s, size_t at, uint16_t count)
+{
+	stream_putw_at(s, at, count);
+}
+
+bool zapi_evpn_es_roles_decode(struct stream *s, struct zapi_evpn_es_roles *roles)
+{
+	memset(roles, 0, sizeof(*roles));
+	return stream_get2(&roles->esi, s, sizeof(roles->esi)) &&
+	       stream_getw2(s, &roles->keep_sec) && stream_getl2(s, &roles->breaks) &&
+	       stream_getw2(s, &roles->count);
+}
+
 void zapi_evpn_es_role_encode(struct stream *s, const struct zapi_evpn_es_role *role)
 {
 	zapi_evpn_name_encode(s, &role->name);

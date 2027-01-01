@@ -601,6 +601,33 @@ static void test_es_role(void)
 	test_es_closed(&role.name);
 }
 
+/* What is in front of the words of a message */
+static void test_es_roles(void)
+{
+	const struct zapi_evpn_es_roles roles = {
+		.esi.val = { 3, 1, 2, 3, 4, 5, 6, 7, 8, 9 },
+		.keep_sec = 0x0102,
+		.breaks = 0x03040506,
+	};
+	struct zapi_evpn_es_roles back;
+	struct stream *s = stream_new(64);
+	const size_t at = zapi_evpn_es_roles_encode(s, &roles), end = stream_get_endp(s);
+	bool whole;
+
+	zapi_evpn_es_roles_count(s, at, 0x0708);
+	whole = end == ZAPI_EVPN_ES_ROLES_LEN && zapi_evpn_es_roles_decode(s, &back) &&
+		!STREAM_READABLE(s) && !memcmp(&back.esi, &roles.esi, sizeof(back.esi)) &&
+		back.keep_sec == roles.keep_sec && back.breaks == roles.breaks &&
+		back.count == 0x0708;
+	for (size_t cut = 0; cut < end; cut++) {
+		stream_set_getp(s, 0);
+		stream_set_endp(s, cut);
+		whole &= !zapi_evpn_es_roles_decode(s, &back);
+	}
+	stream_free(s);
+	result("words for EVIs: what is in front of them is whole or none", whole);
+}
+
 /* bgpd's heartbeat */
 static void test_es_lease(void)
 {
@@ -905,6 +932,7 @@ int main(int argc, char **argv)
 	test_es_evi();
 	test_es_evi_closed();
 	test_es_role();
+	test_es_roles();
 	test_es_lease();
 	test_place();
 	test_l3_said();

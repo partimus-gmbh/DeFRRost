@@ -252,14 +252,14 @@ static bool zebra_reports = true;
 static void words_read(struct stream *s)
 {
 	static const char *const words[] = { "none", "not", "forwarder", "alone", "open" };
+	struct zapi_evpn_es_roles roles;
 	struct zapi_evpn_es_role role;
 	uint16_t count;
-	esi_t esi;
 
-	stream_get(&esi, s, sizeof(esi));
-	given("the words are of the segment", !memcmp(&esi, &segment, sizeof(esi)));
-	given("a word is kept for two minutes at most", stream_getw(s) == EVPN_DF_KEEP_SEC);
-	for (count = stream_getw(s); count; count--) {
+	given("the words have a beginning", zapi_evpn_es_roles_decode(s, &roles));
+	given("the words are of the segment", !memcmp(&roles.esi, &segment, sizeof(roles.esi)));
+	given("a word is kept for two minutes at most", roles.keep_sec == EVPN_DF_KEEP_SEC);
+	for (count = roles.count; count; count--) {
 		given("a word can be read", zapi_evpn_es_role_decode(s, &role));
 		snprintfrr(told_zebra + strlen(told_zebra), sizeof(told_zebra) - strlen(told_zebra),
 			   "%u %s %" PRIu64 "%s", role.name.wire.vni, words[role.word],
@@ -1557,7 +1557,7 @@ static struct stream *narrow_buffer(struct stream *was)
 	if (was)
 		stream_free(s);
 	bgp_zclient->obuf = was ? was
-				: stream_new(ZEBRA_HEADER_SIZE + sizeof(esi_t) + 2 + 2 +
+				: stream_new(ZEBRA_HEADER_SIZE + ZAPI_EVPN_ES_ROLES_LEN +
 					     ZAPI_EVPN_ES_ROLE_MAX);
 	return s;
 }

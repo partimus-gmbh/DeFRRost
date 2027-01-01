@@ -403,6 +403,8 @@ int main(int argc, char **argv)
 	assert(mkdtemp(dir));
 	snprintfrr(path, sizeof(path), "%s/zserv.api", dir);
 
+	/* as each daemon has it: bgpd writes to a connection that zebra has closed */
+	signal(SIGPIPE, SIG_IGN);
 	model_process_startup();
 	zebra_listens(path);
 	vrf_enable(vrf_get(UL_ID, "ul"));

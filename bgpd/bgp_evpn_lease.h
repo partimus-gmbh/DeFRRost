@@ -53,6 +53,13 @@ extern void bgp_evpn_lease_deaf(void);
  */
 extern bool bgp_evpn_lease_may_open(bool is_open);
 
+/*
+ * The count of breaks that a word "open" is made under. Asked before the first
+ * bgp_evpn_lease_may_open() of the look that makes it: a break meanwhile makes it an
+ * old one.
+ */
+extern uint32_t bgp_evpn_lease_breaks(void);
+
 /* No packet is left for the family: the first routes are out on this session. */
 extern void bgp_evpn_lease_routes_out(struct peer_af *paf);
 
