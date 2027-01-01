@@ -309,8 +309,8 @@ enum wq_label_types {
 struct wq_label_wrapper {
 	enum wq_label_types type;
 	vrf_id_t vrf_id;
-	/* the number of the session that said it, RIB_SESSION_ZEBRA for zebra's own */
-	uint32_t session;
+	/* the session that said it */
+	struct zebra_sayer by;
 
 	struct prefix p;
 	enum lsp_types_t ltype;
@@ -3170,7 +3170,7 @@ static void process_subq_early_label(struct listnode *lnode)
 					 w->route_instance);
 		break;
 	case WQ_LABEL_LABELS_PROCESS:
-		zebra_mpls_zapi_labels_process(w->add_p, w->replace_p, zvrf, &w->zl);
+		zebra_mpls_zapi_labels_process(w->add_p, w->replace_p, zvrf, &w->zl, &w->by);
 		break;
 	}
 
@@ -4228,7 +4228,6 @@ void mpls_ftn_uninstall(struct zebra_vrf *zvrf, enum lsp_types_t type, struct pr
 
 	w->type = WQ_LABEL_FTN_UNINSTALL;
 	w->vrf_id = zvrf->vrf->vrf_id;
-	w->session = RIB_SESSION_ZEBRA;
 	w->p = *prefix;
 	w->ltype = type;
 	w->route_type = route_type;
@@ -4242,14 +4241,14 @@ void mpls_ftn_uninstall(struct zebra_vrf *zvrf, enum lsp_types_t type, struct pr
 }
 
 void mpls_zapi_labels_process(bool add_p, bool replace_p, struct zebra_vrf *zvrf,
-			      const struct zapi_labels *zl, uint32_t session)
+			      const struct zapi_labels *zl, const struct zebra_sayer *by)
 {
 	struct wq_label_wrapper *w;
 
 	w = XCALLOC(MTYPE_WQ_WRAPPER, sizeof(struct wq_label_wrapper));
 	w->type = WQ_LABEL_LABELS_PROCESS;
 	w->vrf_id = zvrf->vrf->vrf_id;
-	w->session = session;
+	w->by = *by;
 	w->add_p = add_p;
 	w->replace_p = replace_p;
 	w->zl = *zl;
@@ -4261,11 +4260,11 @@ void mpls_zapi_labels_process(bool add_p, bool replace_p, struct zebra_vrf *zvrf
 }
 
 /*
- * The session ends, and its entries with it. An add applied after that would
+ * A session ends, and its entries with it. An add applied after that would
  * make one nobody ends, or put a label of the life before on a route the next
  * session said. A delete is done: it names what the session itself said.
  */
-void mpls_zapi_labels_client_gone(const struct zserv *client)
+void mpls_zapi_labels_end(const struct zebra_client_end *end)
 {
 	struct list *l = zrouter.mq ? zrouter.mq->subq[META_QUEUE_EARLY_LABEL] : NULL;
 	struct listnode *node, *nnode;
@@ -4274,7 +4273,7 @@ void mpls_zapi_labels_client_gone(const struct zserv *client)
 	if (!l)
 		return;
 	for (ALL_LIST_ELEMENTS(l, node, nnode, w)) {
-		if (w->session != zserv_client_number(client) || !w->add_p)
+		if (!w->add_p || !zebra_client_end_takes(end, &w->by))
 			continue;
 		XFREE(MTYPE_WQ_WRAPPER, w);
 		list_delete_node(l, node);

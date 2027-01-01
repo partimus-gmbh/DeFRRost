@@ -17,6 +17,7 @@
 #include "memory.h"
 #include "mpls.h"
 #include "zebra/rib.h"
+#include "zebra/zebra_client_kind.h"
 #include "zebra/zserv.h"
 #include "zebra/zebra_vrf.h"
 #include "zebra/zebra_fec_label.h"
@@ -49,6 +50,9 @@ struct zebra_nhlfe {
 
 	/* Backpointer to base entry. */
 	struct zebra_lsp *lsp;
+
+	/* the session that said it last */
+	struct zebra_sayer by;
 
 	/* Runtime info - flags, pointers etc. */
 	uint32_t flags;
@@ -234,11 +238,11 @@ void zebra_mpls_print_fec(struct vty *vty, struct zebra_vrf *zvrf,
  * when the meta-q item runs.
  */
 void mpls_zapi_labels_process(bool add_p, bool replace_p, struct zebra_vrf *zvrf,
-			      const struct zapi_labels *zl, uint32_t session);
-/* The session ends: its adds that wait in the meta-q go. */
-void mpls_zapi_labels_client_gone(const struct zserv *client);
+			      const struct zapi_labels *zl, const struct zebra_sayer *by);
+/* A session ends: its adds that wait in the meta-q go. */
+void mpls_zapi_labels_end(const struct zebra_client_end *end);
 void zebra_mpls_zapi_labels_process(bool add_p, bool replace_p, struct zebra_vrf *zvrf,
-				    const struct zapi_labels *zl);
+				    const struct zapi_labels *zl, const struct zebra_sayer *by);
 
 /*
  * Upon reconfiguring nexthop-resolution updates, update the
@@ -384,10 +388,11 @@ void zebra_mpls_terminate(void);
 void zebra_mpls_vty_init(void);
 
 /*
- * When cleaning up a client connection ensure that there are no
- * vrf labels that need cleaning up too
+ * The label of the VRF for a family is another one from now on, MPLS_LABEL_NONE for
+ * none: the entry of the one before goes, and the label gets its own.
  */
-void zebra_mpls_client_cleanup_vrf_label(uint8_t proto);
+void zebra_mpls_vrf_label_set(struct zebra_vrf *zvrf, afi_t afi, mpls_label_t label,
+			      const struct zebra_vrf_label_said *said);
 
 /* Inline functions. */
 

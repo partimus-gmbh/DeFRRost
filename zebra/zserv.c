@@ -698,9 +698,6 @@ DEFINE_KOOH(zserv_client_close, (struct zserv *client), (client));
  * next-hop groups go by the number of the session.
  *
  * - Deregister related internal resources (the client close hook)
- * - The VRF labels of the client's protocol go with its MPLS entries,
- *   graceful restart or not: graceful restart keeps routes stale, no
- *   MPLS entry (zebra_mpls_cleanup_zclient_labels() removes them all)
  * - Each kind of state that has a row goes by the number of the session, but for
  *   what a graceful restart of the client keeps (ZEBRA_CLIENT_KINDS())
  * - Gracefully close socket
@@ -712,12 +709,7 @@ static void zserv_client_end(struct zserv *client)
 	bool restarts = !DYNAMIC_CLIENT_GR_DISABLED(client);
 	unsigned long removed[ZEBRA_NKINDS];
 
-	/* the hooks take what is applied */
-	mpls_zapi_labels_client_gone(client);
 	hook_call(zserv_client_close, client);
-
-	if (!client->synchronous)
-		zebra_mpls_client_cleanup_vrf_label(client->proto);
 
 	zebra_client_state_ends(client, removed);
 

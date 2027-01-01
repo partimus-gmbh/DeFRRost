@@ -2062,20 +2062,24 @@ static void vrf_label_goes_with_its_session(void)
 	default_vrf();
 	zvrf_red.vrf = red;
 	red->info = &zvrf_red;
-	zvrf_red.label[AFI_IP] = 101;
-	zvrf_red.label_proto[AFI_IP] = ZEBRA_ROUTE_BGP;
-	zvrf_red.label[AFI_IP6] = 200;
-	zvrf_red.label_proto[AFI_IP6] = ZEBRA_ROUTE_OSPF;
-
 	main_s = live_session(ZEBRA_ROUTE_BGP, 31, 0, false);
 	lm = live_session(ZEBRA_ROUTE_BGP, 31, 1, true);
+	zvrf_red.label[AFI_IP] = 101;
+	zvrf_red.label_said[AFI_IP].by = zserv_sayer(main_s, vrf_labels);
+	zvrf_red.label[AFI_IP6] = 200;
+	zvrf_red.label_said[AFI_IP6].by = (struct zebra_sayer){
+		.number = zserv_client_number(main_s),
+		.proto = ZEBRA_ROUTE_OSPF,
+		.instance = 31,
+		.kind = ZEBRA_KIND_vrf_labels,
+	};
 	gr_capable(main_s);
 	zserv_close_client(main_s);
 
 	ok = main_s->ended && lm->ended && main_s->gr_stale;
 	ok = ok && zvrf_red.label[AFI_IP] == MPLS_LABEL_NONE;
 	ok = ok && zvrf_red.label[AFI_IP6] == 200 &&
-	     zvrf_red.label_proto[AFI_IP6] == ZEBRA_ROUTE_OSPF;
+	     zvrf_red.label_said[AFI_IP6].by.proto == ZEBRA_ROUTE_OSPF;
 	check("a VRF label goes with its protocol's session, another protocol's stays", ok);
 }
 

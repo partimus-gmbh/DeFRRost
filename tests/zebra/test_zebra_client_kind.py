@@ -15,6 +15,8 @@ KINDS = [
     "VRRP sets",
     "opaque registrations",
     "SR policies",
+    "MPLS entries",
+    "labels of VRFs",
     "PBR rules",
     "PBR iptable rules",
     "PBR set entries",

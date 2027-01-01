@@ -2841,6 +2841,7 @@ done:
  */
 static void zread_mpls_labels_add(ZAPI_HANDLER_ARGS)
 {
+	const struct zebra_sayer by = zserv_sayer(client, mpls_entries);
 	struct stream *s;
 	struct zapi_labels zl;
 
@@ -2860,8 +2861,7 @@ static void zread_mpls_labels_add(ZAPI_HANDLER_ARGS)
 	if (zapi_labels_validate(&zl) < 0)
 		return;
 
-	mpls_zapi_labels_process(true /*add*/, false /*replace*/, zvrf, &zl,
-				 zserv_client_number(client));
+	mpls_zapi_labels_process(true /*add*/, false /*replace*/, zvrf, &zl, &by);
 }
 
 /*
@@ -2876,6 +2876,7 @@ static void zread_mpls_labels_add(ZAPI_HANDLER_ARGS)
  */
 static void zread_mpls_labels_delete(ZAPI_HANDLER_ARGS)
 {
+	const struct zebra_sayer by = zserv_sayer(client, mpls_entries);
 	struct stream *s;
 	struct zapi_labels zl;
 
@@ -2891,8 +2892,7 @@ static void zread_mpls_labels_delete(ZAPI_HANDLER_ARGS)
 	if (!mpls_enabled)
 		return;
 
-	mpls_zapi_labels_process(false /*add*/, false /*replace*/, zvrf, &zl,
-				 zserv_client_number(client));
+	mpls_zapi_labels_process(false /*add*/, false /*replace*/, zvrf, &zl, &by);
 }
 
 /*
@@ -2909,6 +2909,7 @@ static void zread_mpls_labels_delete(ZAPI_HANDLER_ARGS)
  */
 static void zread_mpls_labels_replace(ZAPI_HANDLER_ARGS)
 {
+	const struct zebra_sayer by = zserv_sayer(client, mpls_entries);
 	struct stream *s;
 	struct zapi_labels zl;
 
@@ -2928,8 +2929,7 @@ static void zread_mpls_labels_replace(ZAPI_HANDLER_ARGS)
 	if (zapi_labels_validate(&zl) < 0)
 		return;
 
-	mpls_zapi_labels_process(true /*add*/, true /*replace*/, zvrf, &zl,
-				 zserv_client_number(client));
+	mpls_zapi_labels_process(true /*add*/, true /*replace*/, zvrf, &zl, &by);
 }
 
 static void zread_sr_policy_set(ZAPI_HANDLER_ARGS)
@@ -3604,7 +3604,6 @@ static void zread_vrf_label(ZAPI_HANDLER_ARGS)
 	mpls_label_t nlabel;
 	afi_t afi;
 	struct stream *s;
-	struct zebra_vrf *def_zvrf;
 	enum lsp_types_t ltype;
 
 	s = msg;
@@ -3617,9 +3616,9 @@ static void zread_vrf_label(ZAPI_HANDLER_ARGS)
 	}
 
 	if (nlabel == zvrf->label[afi]) {
-		/*
-		 * Nothing to do here move along
-		 */
+		/* the next session of the daemon says it again, it is that one's now */
+		if (nlabel != MPLS_LABEL_NONE)
+			zvrf->label_said[afi].by = zserv_sayer(client, vrf_labels);
 		return;
 	}
 
@@ -3636,42 +3635,12 @@ static void zread_vrf_label(ZAPI_HANDLER_ARGS)
 		return;
 	}
 
-	def_zvrf = zebra_vrf_lookup_by_id(VRF_DEFAULT);
-
-	if (zvrf->label[afi] != MPLS_LABEL_NONE) {
-		afi_t scrubber;
-		bool really_remove;
-
-		really_remove = true;
-		for (scrubber = AFI_IP; scrubber < AFI_MAX; scrubber++) {
-			if (scrubber == afi)
-				continue;
-
-			if (zvrf->label[scrubber] == MPLS_LABEL_NONE)
-				continue;
-
-			if (zvrf->label[afi] == zvrf->label[scrubber]) {
-				really_remove = false;
-				break;
-			}
-		}
-
-		if (really_remove)
-			mpls_lsp_uninstall(def_zvrf, ltype, zvrf->label[afi],
-					   NEXTHOP_TYPE_IFINDEX, NULL,
-					   ifp->ifindex, false /*backup*/);
-	}
-
-	if (nlabel != MPLS_LABEL_NONE) {
-		mpls_label_t out_label = MPLS_LABEL_IMPLICIT_NULL;
-		if (mpls_lsp_install(def_zvrf, ltype, nlabel, 1, &out_label, NEXTHOP_TYPE_IFINDEX,
-				     NULL, ifp->ifindex) < 0) {
-			zlog_debug("%s: Failed to install LSP for label %u", __func__, nlabel);
-		}
-	}
-
-	zvrf->label[afi] = nlabel;
-	zvrf->label_proto[afi] = client->proto;
+	zebra_mpls_vrf_label_set(zvrf, afi, nlabel,
+				 &(const struct zebra_vrf_label_said){
+					 .by = zserv_sayer(client, vrf_labels),
+					 .type = ltype,
+					 .ifindex = ifp->ifindex,
+				 });
 
 stream_failure:
 	return;

@@ -9,6 +9,11 @@
 
 #include "zebra/zebra_client_kind.h"
 
+/* the next session can have a label as soon as its range is back */
+static_assert(ZEBRA_KIND_mpls_entries < ZEBRA_KIND_label_ranges &&
+		      ZEBRA_KIND_vrf_labels < ZEBRA_KIND_label_ranges,
+	      "what forwards with a label goes before the range of the label");
+
 bool zebra_client_end_takes(const struct zebra_client_end *end, const struct zebra_sayer *by)
 {
 	return by->number && by->kind == end->kind && by->proto == end->proto &&

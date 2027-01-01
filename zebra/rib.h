@@ -21,6 +21,7 @@
 #include "if.h"
 #include "mpls.h"
 #include "srcdest_table.h"
+#include "zebra/zebra_client_kind.h"
 #include "zebra/zebra_nhg.h"
 
 #ifdef __cplusplus
@@ -238,6 +239,8 @@ struct route_entry {
 	 * RIB_SESSION_ZEBRA, see rib_session_is_stale().
 	 */
 	uint32_t session;
+	/* The session of another daemon that put labels on its nexthops. */
+	struct zebra_sayer labels_by;
 
 	/*
 	 * When zebra got the entry, of zebra_router_get_next_sequence(). What

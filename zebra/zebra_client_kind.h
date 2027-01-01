@@ -54,6 +54,9 @@ enum zebra_gr_keeper {
 	KIND(vrrp_sets, "VRRP sets", NOBODY, NONE)                                                \
 	KIND(opaque_registrations, "opaque registrations", NOBODY, NONE)                          \
 	KIND(sr_policies, "SR policies", NOBODY, NONE)                                            \
+	/* a graceful restart keeps routes, no label */                                           \
+	KIND(mpls_entries, "MPLS entries", NOBODY, NONE)                                          \
+	KIND(vrf_labels, "labels of VRFs", NOBODY, NONE)                                          \
 	KIND(pbr_rules, "PBR rules", NOBODY, NONE)                                                \
 	KIND(pbr_iptables, "PBR iptable rules", NOBODY, NONE)                                     \
 	KIND(pbr_set_entries, "PBR set entries", NOBODY, NONE)                                    \
