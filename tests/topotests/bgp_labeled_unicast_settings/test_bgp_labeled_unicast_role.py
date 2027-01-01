@@ -29,10 +29,12 @@ from settings_lib import (
     R1,
     SOURCES,
     edit,
+    established,
     families,
     feed,
     holds,
     paths,
+    router,
     start,
     wait_for,
 )
@@ -96,6 +98,17 @@ def role(neighbor, value):
     if value is None:
         return ("remove", path, None)
     return ("merge", path, {"frr-bgp:local-role": value})
+
+
+def new_session(neighbor):
+    "The session of r1 with this neighbor ends, and the next one is up."
+    before = established(neighbor)
+    router().vtysh_cmd("clear bgp %s" % neighbor)
+
+    def check():
+        return None if established(neighbor) > before else "no new session"
+
+    wait_for(check, "session of " + neighbor, 60)
 
 
 def marks(ip, preference=None):
@@ -186,8 +199,11 @@ def test_stored_routes_judged_again(speak, ip, value):
 @pytest.mark.parametrize("onward", [None, "customer", "provider"])
 def test_routes_of_labeled_unicast_go_on(speak, ip, onward):
     """r1 has the role peer for the neighbor in labeled unicast, and the role onward for
-    r2 in labeled unicast and r3 in unicast. What goes to r3 is judged as unicast."""
+    r2 in labeled unicast and r3 in unicast, each from the start of its session. What
+    goes to r3 is judged as unicast."""
     edit(role(LABELED, "peer"), role("10.0.0.2", onward), role("10.0.0.3", onward))
+    for neighbor in ("10.0.0.2", "10.0.0.3"):
+        new_session(neighbor)
     speak(ip, 12)
 
     def found():
