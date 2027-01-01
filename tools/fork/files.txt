@@ -926,6 +926,7 @@ tests/mgmtd/test_mgmt_stage.c
 tests/mgmtd/test_mgmt_stage_table.c
 tests/ospf6d/test_lsa_type.c
 tests/ospf6d/test_ospf6_default.c
+tests/ospf6d/test_ospf6_min_arrival.c
 tests/ospf6d/test_ospf6_policy_ask.c
 tests/ospf6d/test_ospf6_policy_bind.c
 tests/ospf6d/test_ospf6_policy_clauses.c
