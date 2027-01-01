@@ -381,7 +381,6 @@ static void check_line(unsigned int mask, const enum line_event *ev, enum vtysh_
 		.executor = x,
 		.kind = kind,
 		.mask = mask,
-		.sole = mask && !(mask & (mask - 1)),
 	};
 	struct vtysh_line_out out;
 	unsigned int took = 0, refused = 0, warned = 0, other = 0, broke = 0, ends = 0;

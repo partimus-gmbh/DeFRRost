@@ -140,7 +140,6 @@ extern bool vtysh_send_next(enum vtysh_deliver_executor executor, enum vtysh_sen
 struct vtysh_line_in {
 	enum vtysh_deliver_executor executor;
 	enum vtysh_send_kind kind;
-	bool sole;	    /* the command names one daemon */
 	bool last_answered; /* the last daemon written to answered other than CMD_SUCCESS */
 	unsigned int mask;  /* the daemons the command names */
 	unsigned int excluded;
@@ -164,7 +163,7 @@ enum vtysh_line_verdict {
 	VTYSH_LINE_REFUSED,	/* a daemon answered an error */
 	VTYSH_LINE_NO_INSTANCE, /* a daemon's instances all answered another instance's */
 	VTYSH_LINE_BROKE,	/* a daemon's answer broke off */
-	VTYSH_LINE_NO_DAEMON,	/* -c: the only daemon it names has no connection */
+	VTYSH_LINE_NO_DAEMON,	/* -c: none of the daemons it names has a connection */
 	VTYSH_LINE_ENDS,	/* a recipient lost: the load and the configuration stop */
 	VTYSH_LINE_VERDICT_COUNT,
 };

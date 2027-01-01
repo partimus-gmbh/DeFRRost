@@ -80,6 +80,14 @@ OPTIONS available for the vtysh command:
    When used in conjunction with ``-b``, prevents vtysh from forking children to handle configuring each target daemon.
 
 
+EXIT STATUS
+===========
+With -c, vtysh runs the commands in their order and stops at the first one that fails. The exit status is 0 when all of them ran, also where a daemon answered one with a warning, and 1 when one failed or no daemon could be reached. With -n it is 0.
+
+A command fails when vtysh does not know it or finds it ambiguous or incomplete, when a daemon that gets it does, and when a daemon refuses it. It also fails when none of the daemons that take it runs, or when -d names a daemon that does not take it. The reason is written to standard error as well, unless standard output is the same file.
+
+With -C no daemon is asked: a command fails only when vtysh does not know it or finds it ambiguous or incomplete.
+
 ENVIRONMENT VARIABLES
 =====================
 VTYSH_PAGER
