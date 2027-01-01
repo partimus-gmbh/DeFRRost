@@ -445,7 +445,7 @@ static mpls_label_t index2label(uint32_t index, struct sr_block srgb)
 	mpls_label_t label;
 
 	label = srgb.lower_bound + index;
-	if (label > (srgb.lower_bound + srgb.range_size)) {
+	if (index >= srgb.range_size) {
 		flog_warn(EC_OSPF_SR_SID_OVERFLOW,
 			  "%s: SID index %u falls outside SRGB range",
 			  __func__, index);
