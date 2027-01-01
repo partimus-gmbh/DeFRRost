@@ -66,6 +66,7 @@ struct zevpn_rise_facts {
 	/*
 	 * Hosts are reached by another node of the segment. With none there is nobody to
 	 * send by meanwhile, and the bond of a host uses its only link before LACP agrees.
+	 * With whole: another node can take the segment (zevpn_es_vtep_can_take()).
 	 * One whose own port waits is none, so two that come up together do not wait. With whole
 	 * also true while the other nodes are not known: nobody opens the port before they are.
 	 */

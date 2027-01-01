@@ -2097,10 +2097,12 @@ static void zebra_evpn_es_rise_ask(struct zebra_evpn_es *es)
 	zebra_evpn_es_signal_bell(es);
 }
 
-/* A node that the port can be given to: it can be elected, and hosts are reached by it. */
+/* Whether the node can take the segment, by what the bgpd that is connected has said of it */
 static bool zebra_evpn_es_vtep_takes(const struct zevpn_es_vtep_facts *facts)
 {
-	return facts->es_route && facts->next_hop;
+	const struct zserv *client = zserv_find_client(ZEBRA_ROUTE_BGP, 0);
+
+	return zevpn_es_vtep_can_take(facts, client ? zserv_client_number(client) : 0);
 }
 
 /* The node is there by its Ethernet Segment route: how long are words of silent hosts held? */
@@ -2646,14 +2648,12 @@ static bool zebra_evpn_es_elected(const struct zebra_evpn_es *es)
 	return false;
 }
 
-/* Another node would be elected if this one were not, and bgpd is there to tell it. */
+/* Another node can take the segment. Without a bgpd none can: nobody tells it. */
 static bool zebra_evpn_es_other_takes(const struct zebra_evpn_es *es)
 {
 	const struct zebra_evpn_es_vtep *es_vtep;
 	const struct listnode *node;
 
-	if (!zserv_find_client(ZEBRA_ROUTE_BGP, 0))
-		return false;
 	for (ALL_LIST_ELEMENTS_RO(es->es_vtep_list, node, es_vtep))
 		if (zebra_evpn_es_vtep_takes(&es_vtep->facts) &&
 		    !CHECK_FLAG(es_vtep->flags, ZEBRA_EVPNES_VTEP_DEL_IN_PROG))
@@ -2661,10 +2661,15 @@ static bool zebra_evpn_es_other_takes(const struct zebra_evpn_es *es)
 	return false;
 }
 
+/* The same where bgpd is new, or its first routes are not in: another node can be there. */
+static bool zebra_evpn_es_other_may_take(const struct zebra_evpn_es *es)
+{
+	return !zebra_evpn_mh_first_routes_in() || zebra_evpn_es_other_takes(es);
+}
+
 bool zebra_evpn_es_stays_away(const struct zebra_evpn_es *es)
 {
-	return zevpn_yield_stays_away(&es->yield, zebra_evpn_es_other_serves(es) ||
-							  !zebra_evpn_mh_first_routes_in());
+	return zevpn_yield_stays_away(&es->yield, zebra_evpn_es_other_may_take(es));
 }
 
 void zebra_evpn_es_yield_bell(struct zebra_evpn_es *es)
@@ -2721,10 +2726,11 @@ static bool zebra_evpn_es_yields(struct zebra_evpn_es *es, const struct zevpn_ri
  */
 static bool zebra_evpn_es_port_up(struct zebra_evpn_es *es, struct zebra_if *zif, bool up)
 {
+	const bool whole = zebra_evpn_es_whole(es);
 	struct zevpn_rise_facts facts = {
 		.link = up && zebra_evpn_es_port_link(zif),
-		.whole = zebra_evpn_es_whole(es),
-		.other = zebra_evpn_es_other_serves(es),
+		.whole = whole,
+		.other = whole ? zebra_evpn_es_other_may_take(es) : zebra_evpn_es_other_serves(es),
 		.announced = CHECK_FLAG(es->flags, ZEBRA_EVPNES_SERVES),
 		.held = zebra_evpn_es_hold_ends_up(es),
 	};
@@ -2732,10 +2738,6 @@ static bool zebra_evpn_es_port_up(struct zebra_evpn_es *es, struct zebra_if *zif
 					   !CHECK_FLAG(es->flags, ZEBRA_EVPNES_BYPASS));
 	const int64_t now = monotime_ns() / 1000000;
 	int64_t look_at, yield_at;
-
-	/* bgpd is new, or the first routes are not in: another node can be there */
-	if (facts.whole && !zebra_evpn_mh_first_routes_in())
-		facts.other = true;
 
 	es->hold.rise_held = facts.held;
 	zebra_evpn_es_hold_look(es, zif);
