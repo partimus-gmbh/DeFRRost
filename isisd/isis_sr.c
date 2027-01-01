@@ -28,6 +28,7 @@
 #include "isisd/isis_spf_private.h"
 #include "isisd/isis_adjacency.h"
 #include "isisd/isis_route.h"
+#include "isisd/isis_flex_algo.h"
 #include "isisd/isis_mt.h"
 #include "isisd/isis_sr.h"
 #include "isisd/isis_tlvs.h"
@@ -38,8 +39,6 @@
 /* Local variables and functions */
 DEFINE_MTYPE_STATIC(ISISD, ISIS_SR_INFO, "ISIS segment routing information");
 
-static void sr_local_block_delete(struct isis_area *area);
-static int sr_local_block_init(struct isis_area *area);
 static void sr_adj_sid_update(struct sr_adjacency *sra, struct sr_local_block *srlb);
 static void sr_adj_sid_del(struct sr_adjacency *sra);
 
@@ -230,6 +229,18 @@ static bool sr_prefix_is_node_sid(const struct interface *ifp, const struct pref
 	return (if_is_loopback(ifp) && is_host_route(prefix));
 }
 
+/* The configured blocks are wanted from zebra, both or none. */
+static void sr_blocks_want(struct isis_area *area)
+{
+	struct isis_sr_db *srdb = &area->srdb;
+	const struct label_range blocks[] = {
+		{ srdb->config.srlb_lower_bound, srdb->config.srlb_upper_bound },
+		{ srdb->config.srgb_lower_bound, srdb->config.srgb_upper_bound },
+	};
+
+	label_hold_want(&srdb->blocks, blocks, array_size(blocks));
+}
+
 /**
  * Update local SRGB configuration. SRGB is reserved though Label Manager.
  * This function trigger the update of local Prefix-SID installation.
@@ -237,55 +248,18 @@ static bool sr_prefix_is_node_sid(const struct interface *ifp, const struct pref
  * @param area		IS-IS area
  * @param lower_bound	Lower bound of SRGB
  * @param upper_bound	Upper bound of SRGB
- *
- * @return		0 on success, -1 otherwise
  */
-int isis_sr_cfg_srgb_update(struct isis_area *area, uint32_t lower_bound, uint32_t upper_bound)
+void isis_sr_cfg_srgb_update(struct isis_area *area, uint32_t lower_bound, uint32_t upper_bound)
 {
 	struct isis_sr_db *srdb = &area->srdb;
 
 	sr_debug("ISIS-Sr (%s): Update SRGB with new range [%u/%u]", area->area_tag, lower_bound,
 		 upper_bound);
 
-	/* Just store new SRGB values if Label Manager is not available.
-	 * SRGB will be configured later when SR start */
-	if (!isis_zebra_label_manager_ready()) {
-		srdb->config.srgb_lower_bound = lower_bound;
-		srdb->config.srgb_upper_bound = upper_bound;
-		return 0;
-	}
-
-	/* Label Manager is ready, start by releasing the old SRGB. */
-	if (srdb->srgb_active) {
-		isis_zebra_release_label_range(srdb->config.srgb_lower_bound,
-					       srdb->config.srgb_upper_bound);
-		srdb->srgb_active = false;
-	}
-
 	srdb->config.srgb_lower_bound = lower_bound;
 	srdb->config.srgb_upper_bound = upper_bound;
-
-	if (srdb->enabled) {
-		/* then request new SRGB if SR is enabled. */
-		if (isis_zebra_request_label_range(srdb->config.srgb_lower_bound,
-						   srdb->config.srgb_upper_bound -
-							   srdb->config.srgb_lower_bound + 1) < 0) {
-			srdb->srgb_active = false;
-			return -1;
-		} else
-			srdb->srgb_active = true;
-
-
-		sr_debug("  |- Got new SRGB [%u/%u]", srdb->config.srgb_lower_bound,
-			 srdb->config.srgb_upper_bound);
-
-		lsp_regenerate_schedule(area, area->is_type, 0);
-	} else if (srdb->config.enabled) {
-		/* Try to enable SR again using the new SRGB. */
-		isis_sr_start(area);
-	}
-
-	return 0;
+	if (srdb->config.enabled)
+		sr_blocks_want(area);
 }
 
 /**
@@ -296,49 +270,18 @@ int isis_sr_cfg_srgb_update(struct isis_area *area, uint32_t lower_bound, uint32
  * @param area		IS-IS area
  * @param lower_bound	Lower bound of SRLB
  * @param upper_bound	Upper bound of SRLB
- *
- * @return		0 on success, -1 otherwise
  */
-int isis_sr_cfg_srlb_update(struct isis_area *area, uint32_t lower_bound, uint32_t upper_bound)
+void isis_sr_cfg_srlb_update(struct isis_area *area, uint32_t lower_bound, uint32_t upper_bound)
 {
 	struct isis_sr_db *srdb = &area->srdb;
-	struct listnode *node;
-	struct sr_adjacency *sra;
 
 	sr_debug("ISIS-Sr (%s): Update SRLB with new range [%u/%u]", area->area_tag, lower_bound,
 		 upper_bound);
 
-	/* Just store new SRLB values if Label Manager is not available.
-	 * SRLB will be configured later when SR start */
-	if (!isis_zebra_label_manager_ready()) {
-		srdb->config.srlb_lower_bound = lower_bound;
-		srdb->config.srlb_upper_bound = upper_bound;
-		return 0;
-	}
-
-	/* LM is ready, start by deleting the old SRLB */
-	sr_local_block_delete(area);
-
 	srdb->config.srlb_lower_bound = lower_bound;
 	srdb->config.srlb_upper_bound = upper_bound;
-
-	if (srdb->enabled) {
-		/* Initialize new SRLB */
-		if (sr_local_block_init(area) != 0)
-			return -1;
-
-		/* Reinstall local Adjacency-SIDs with new labels. */
-		for (ALL_LIST_ELEMENTS_RO(area->srdb.adj_sids, node, sra))
-			sr_adj_sid_update(sra, &srdb->srlb);
-
-		/* Update and Flood LSP */
-		lsp_regenerate_schedule(area, area->is_type, 0);
-	} else if (srdb->config.enabled) {
-		/* Try to enable SR again using the new SRLB. */
-		isis_sr_start(area);
-	}
-
-	return 0;
+	if (srdb->config.enabled)
+		sr_blocks_want(area);
 }
 
 /**
@@ -477,34 +420,18 @@ void isis_area_delete_backup_adj_sids(struct isis_area *area, int level)
 
 /**
  * Initialize Segment Routing Local Block from SRDB configuration and reserve
- * block of bits to manage label allocation.
+ * block of bits to manage label allocation. zebra has given the block.
  *
  * @param area	IS-IS area
  */
-static int sr_local_block_init(struct isis_area *area)
+static void sr_local_block_init(struct isis_area *area)
 {
 	struct isis_sr_db *srdb = &area->srdb;
 	struct sr_local_block *srlb = &srdb->srlb;
 
-	/* Check if SRLB is not already configured */
-	if (srlb->active)
-		return 0;
-
-	/*
-	 * Request SRLB to the label manager. If the allocation fails, return
-	 * an error to disable SR until a new SRLB is successfully allocated.
-	 */
-	if (isis_zebra_request_label_range(srdb->config.srlb_lower_bound,
-					   srdb->config.srlb_upper_bound -
-						   srdb->config.srlb_lower_bound + 1)) {
-		srlb->active = false;
-		return -1;
-	}
-
 	sr_debug("ISIS-Sr (%s): Got new SRLB [%u/%u]", area->area_tag,
 		 srdb->config.srlb_lower_bound, srdb->config.srlb_upper_bound);
 
-	/* Initialize the SRLB */
 	srlb->start = srdb->config.srlb_lower_bound;
 	srlb->end = srdb->config.srlb_upper_bound;
 	srlb->current = 0;
@@ -513,9 +440,6 @@ static int sr_local_block_init(struct isis_area *area)
 	if (((srlb->end - srlb->start + 1) % SRLB_BLOCK_SIZE) != 0)
 		srlb->max_block++;
 	srlb->used_mark = XCALLOC(MTYPE_ISIS_SR_INFO, srlb->max_block * SRLB_BLOCK_SIZE);
-	srlb->active = true;
-
-	return 0;
 }
 
 /**
@@ -525,23 +449,11 @@ static int sr_local_block_init(struct isis_area *area)
  */
 static void sr_local_block_delete(struct isis_area *area)
 {
-	struct isis_sr_db *srdb = &area->srdb;
-	struct sr_local_block *srlb = &srdb->srlb;
-
-	/* Check if SRLB is not already delete */
-	if (!srlb->active)
-		return;
+	struct sr_local_block *srlb = &area->srdb.srlb;
 
 	sr_debug("ISIS-Sr (%s): Remove SRLB [%u/%u]", area->area_tag, srlb->start, srlb->end);
 
-	/* First release the label block */
-	isis_zebra_release_label_range(srdb->config.srlb_lower_bound,
-				       srdb->config.srlb_upper_bound);
-
-	/* Then reset SRLB structure */
-	if (srlb->used_mark != NULL)
-		XFREE(MTYPE_ISIS_SR_INFO, srlb->used_mark);
-	srlb->active = false;
+	XFREE(MTYPE_ISIS_SR_INFO, srlb->used_mark);
 }
 
 /**
@@ -1158,64 +1070,51 @@ DEFUN(show_sr_node, show_sr_node_cmd,
 
 /* --- IS-IS Segment Routing Management function ---------------------------- */
 
-/**
- * Thread function to re-attempt connection to the Label Manager and thus be
- * able to start Segment Routing.
- *
- * @param start		Thread structure that contains area as argument
- *
- * @return		1 on success
- */
-static void sr_start_label_manager(struct event *start)
+static void sr_spf_schedule(struct isis_area *area)
 {
-	struct isis_area *area;
-
-	area = EVENT_ARG(start);
-
-	/* re-attempt to start SR & Label Manager connection */
-	isis_sr_start(area);
+	for (int level = IS_LEVEL_1; level <= IS_LEVEL_2; level++)
+		if (area->is_type & level)
+			isis_spf_schedule(area, level);
 }
 
-/**
- * Enable SR on the given IS-IS area.
- *
- * @param area	IS-IS area
- *
- * @return	0 on success, -1 otherwise
- */
-int isis_sr_start(struct isis_area *area)
+static void sr_spftree_sids_uninstall(struct isis_area *area, struct isis_spftree *spftree)
 {
-	struct isis_sr_db *srdb = &area->srdb;
+	if (!spftree)
+		return;
+	isis_route_table_uninstall_sids(area, spftree->route_table);
+	isis_route_table_uninstall_sids(area, spftree->route_table_backup);
+}
+
+/* The labels of all Prefix-SIDs, at once: the next SPF would be too late. */
+static void sr_prefix_sids_uninstall(struct isis_area *area)
+{
+#ifndef FABRICD
+	struct isis_flex_algo_data *data;
+	struct listnode *node;
+	struct flex_algo *fa;
+#endif /* ifndef FABRICD */
+
+	for (int tree = 0; tree < SPFTREE_COUNT; tree++) {
+		for (int level = 0; level < ISIS_LEVELS; level++) {
+			sr_spftree_sids_uninstall(area, area->spftree[tree][level]);
+#ifndef FABRICD
+			for (ALL_LIST_ELEMENTS_RO(area->flex_algos->flex_algos, node, fa)) {
+				data = fa->data;
+				sr_spftree_sids_uninstall(area, data->spftree[tree][level]);
+			}
+#endif /* ifndef FABRICD */
+		}
+	}
+}
+
+/* zebra gave both blocks: announce and install. */
+static void sr_start(struct isis_area *area)
+{
 	struct isis_adjacency *adj;
 
-	/* First start Label Manager if not ready */
-	if (!isis_zebra_label_manager_ready())
-		if (isis_zebra_label_manager_connect() < 0) {
-			/* Re-attempt to connect to Label Manager in 1 sec. */
-			event_add_timer(master, sr_start_label_manager, area, 1, &srdb->t_start_lm);
-			return -1;
-		}
-
-	/* Label Manager is ready, initialize the SRLB */
-	if (sr_local_block_init(area) < 0)
-		return -1;
-
-	/*
-	 * Request SGRB to the label manager if not already active. If the
-	 * allocation fails, return an error to disable SR until a new SRGB
-	 * is successfully allocated.
-	 */
-	if (!srdb->srgb_active) {
-		if (isis_zebra_request_label_range(srdb->config.srgb_lower_bound,
-						   srdb->config.srgb_upper_bound -
-							   srdb->config.srgb_lower_bound + 1) < 0) {
-			srdb->srgb_active = false;
-			return -1;
-		} else
-			srdb->srgb_active = true;
-	}
-
 	sr_debug("ISIS-Sr: Starting Segment Routing for area %s", area->area_tag);
+
+	sr_local_block_init(area);
 
 	/* Create Adjacency-SIDs from existing IS-IS Adjacencies. */
 	frr_each (isis_area_adj_list, &area->adjacency_list, adj) {
@@ -1230,7 +1129,72 @@ int isis_sr_start(struct isis_area *area)
 	/* Regenerate LSPs to advertise Segment Routing capabilities. */
 	lsp_regenerate_schedule(area, area->is_type, 0);
 
-	return 0;
+	/* and the labels of the Prefix-SIDs, which sr_stop() took from the routes */
+	sr_spf_schedule(area);
+}
+
+static void sr_stop(struct isis_area *area)
+{
+	struct sr_adjacency *sra;
+	struct listnode *node, *nnode;
+
+	sr_debug("ISIS-Sr: Stopping Segment Routing for area %s", area->area_tag);
+
+	/* Uninstall all local Adjacency-SIDs. */
+	for (ALL_LIST_ELEMENTS(area->srdb.adj_sids, node, nnode, sra))
+		sr_adj_sid_del(sra);
+
+	sr_prefix_sids_uninstall(area);
+
+	sr_local_block_delete(area);
+
+	area->srdb.enabled = false;
+
+	/* Regenerate LSPs to advertise that the Node is no more SR enable. */
+	lsp_regenerate_schedule(area, area->is_type, 0);
+}
+
+/*
+ * zebra gave the same blocks again and has none of their labels. Those of the
+ * Prefix-SIDs go with the routes (isis_zebra_connected()).
+ */
+static void sr_install_again(struct isis_area *area)
+{
+	struct sr_adjacency *sra;
+	struct listnode *node;
+
+	for (ALL_LIST_ELEMENTS_RO(area->srdb.adj_sids, node, sra))
+		if (sra->input_label != MPLS_INVALID_LABEL)
+			isis_zebra_send_adjacency_sid(ZEBRA_MPLS_LABELS_ADD, sra);
+}
+
+static void sr_blocks_use(void *arg, enum label_use use)
+{
+	struct isis_area *area = arg;
+
+	switch (use) {
+	case LABEL_USE_NONE:
+		break;
+	case LABEL_USE_START:
+		sr_start(area);
+		break;
+	case LABEL_USE_AGAIN:
+		sr_install_again(area);
+		break;
+	case LABEL_USE_STOP:
+		sr_stop(area);
+		break;
+	}
+}
+
+/**
+ * Enable SR on the given IS-IS area, as soon as zebra gives its label blocks.
+ *
+ * @param area	IS-IS area
+ */
+void isis_sr_start(struct isis_area *area)
+{
+	sr_blocks_want(area);
 }
 
 /**
@@ -1240,33 +1204,7 @@ int isis_sr_start(struct isis_area *area)
  */
 void isis_sr_stop(struct isis_area *area)
 {
-	struct isis_sr_db *srdb = &area->srdb;
-	struct sr_adjacency *sra;
-	struct listnode *node, *nnode;
-
-	sr_debug("ISIS-Sr: Stopping Segment Routing for area %s", area->area_tag);
-
-	/* Disable any re-attempt to connect to Label Manager */
-	event_cancel(&srdb->t_start_lm);
-
-	/* Uninstall all local Adjacency-SIDs. */
-	for (ALL_LIST_ELEMENTS(area->srdb.adj_sids, node, nnode, sra))
-		sr_adj_sid_del(sra);
-
-	/* Release SRGB if active. */
-	if (srdb->srgb_active) {
-		isis_zebra_release_label_range(srdb->config.srgb_lower_bound,
-					       srdb->config.srgb_upper_bound);
-		srdb->srgb_active = false;
-	}
-
-	/* Delete SRLB */
-	sr_local_block_delete(area);
-
-	area->srdb.enabled = false;
-
-	/* Regenerate LSPs to advertise that the Node is no more SR enable. */
-	lsp_regenerate_schedule(area, area->is_type, 0);
+	label_hold_unwant(&area->srdb.blocks);
 }
 
 /**
@@ -1283,6 +1221,7 @@ void isis_sr_area_init(struct isis_area *area)
 	/* Initialize Segment Routing Data Base */
 	memset(srdb, 0, sizeof(*srdb));
 	srdb->adj_sids = list_new();
+	isis_zebra_label_hold_init(&srdb->blocks, sr_blocks_use, area);
 
 	/* Pull defaults from the YANG module. */
 #ifndef FABRICD
@@ -1316,8 +1255,8 @@ void isis_sr_area_term(struct isis_area *area)
 	struct isis_sr_db *srdb = &area->srdb;
 
 	/* Stop Segment Routing */
-	if (area->srdb.enabled)
-		isis_sr_stop(area);
+	isis_sr_stop(area);
+	label_hold_fini(&srdb->blocks);
 
 	/* Free Adjacency SID list */
 	list_delete(&srdb->adj_sids);

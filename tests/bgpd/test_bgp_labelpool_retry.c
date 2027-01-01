@@ -17,8 +17,11 @@
  * - One label in use from a chunk that filled the block exactly, the size
  *   of the next chunk grown past the block, zebra goes and comes back with
  *   the same block: the label is invalidated at the loss, before the
- *   connection; at the connection the grown size refused is followed by
- *   the smallest, the request gets a label of the new session.
+ *   connection; at the connection the smallest chunk is asked for, and the
+ *   request gets a label of the new session.
+ * - zebra restarts again and again: each time the pool asks for one chunk
+ *   that holds the labels in use. A grown size refused is followed by the
+ *   smallest.
  * - Requests made while the sessions are away: the chunk the connection
  *   asks for serves them, no retry is left to ask for a second one (the
  *   upstream suite bgp_vpnv4_ebgp_vpn_auto counts one chunk).
@@ -289,8 +292,8 @@ static void reconnect_case(void)
 	bgp_lp_event_zebra_up();
 	run_callbacks();
 	due("nothing invalidated at the connection", invalidations == 0);
-	due("the grown size refused, then the smallest asked for",
-	    chunk_requests == 2 && chunk_sizes[0] > CHUNK_MIN && chunk_sizes[1] == CHUNK_MIN);
+	due("the smallest asked for, not the grown size",
+	    chunk_requests == 1 && chunk_sizes[0] == CHUNK_MIN);
 	serve();
 	due("a label of the new session", label_of[0] != MPLS_LABEL_NONE &&
 						  label_of[0] >= new_first &&
@@ -318,6 +321,53 @@ static void connection_chunk_case(void)
 	due("the requests served", served(5) == 5 && waiting() == 0);
 	due("one chunk in the pool", listcount(bm->labelpool.chunks) == 1);
 	cancel(5);
+	end();
+}
+
+/* zebra restarts: what the pool asks the next one for */
+static void restart(uint32_t block)
+{
+	manager_up = false;
+	bgp_lp_event_zebra_down();
+	run_callbacks();
+	manager_up = true;
+	block_left = block;
+	chunk_requests = 0;
+	bgp_lp_event_zebra_up();
+	run_callbacks();
+	serve();
+}
+
+static void restarts_case(void)
+{
+	int i;
+
+	begin("each of eight restarts asks for the labels in use, for no more each time");
+	block_left = 64 * CHUNK_MIN;
+	ask(1);
+	serve();
+	for (i = 0; i < 8; i++) {
+		restart(1024 * CHUNK_MIN);
+		due("one chunk, the smallest, for one label",
+		    chunk_requests == 1 && chunk_sizes[0] == CHUNK_MIN && served(1) == 1);
+	}
+	cancel(1);
+
+	ask(REQUESTS);
+	serve();
+	due("more labels than the smallest chunk has", served(REQUESTS) == REQUESTS);
+	for (i = 0; i < 8; i++) {
+		restart(1024 * CHUNK_MIN);
+		due("one chunk that holds them all", chunk_requests == 1 &&
+							     chunk_sizes[0] == 2 * CHUNK_MIN &&
+							     served(REQUESTS) == REQUESTS);
+	}
+
+	restart(CHUNK_MIN);
+	due("a block too small for it: the smallest asked for behind it",
+	    chunk_requests >= 2 && chunk_sizes[0] == 2 * CHUNK_MIN &&
+		    chunk_sizes[1] == CHUNK_MIN && served(REQUESTS) == CHUNK_MIN);
+	cancel(REQUESTS);
 	end();
 }
 
@@ -461,6 +511,7 @@ int main(void)
 	reconnect_case();
 	connection_chunk_case();
 	cancelled_before_served_case();
+	restarts_case();
 	queued_grant_case();
 	chunk_of_new_session_case();
 

@@ -14,7 +14,6 @@
 #include "darr.h"
 #include "memory.h"
 #include "route_opaque.h"
-#include "lib/bfd.h"
 #include "lib_errors.h"
 
 #include "ospf6_proto.h"
@@ -183,7 +182,7 @@ static void ospf6_zebra_import_check_update(struct vrf *vrf, struct prefix *matc
 	struct ospf6 *ospf6;
 
 	ospf6 = (struct ospf6 *)vrf->info;
-	if (ospf6 == NULL || !IS_OSPF6_ASBR(ospf6))
+	if (ospf6 == NULL)
 		return;
 
 	if (matched->family != AF_INET6 || matched->prefixlen != 0 ||
@@ -769,13 +768,13 @@ static void ospf6_zebra_connected(struct zclient *zclient)
 	struct ospf6 *ospf6;
 	struct listnode *node;
 
-	/* Send the client registration */
-	bfd_client_sendmsg(zclient, ZEBRA_BFD_CLIENT_REGISTER, VRF_DEFAULT);
-
 	zclient_send_reg_requests(zclient, VRF_DEFAULT);
-	for (ALL_LIST_ELEMENTS_RO(om6->ospf6, node, ospf6))
+	for (ALL_LIST_ELEMENTS_RO(om6->ospf6, node, ospf6)) {
 		if (ospf6->vrf_id != VRF_DEFAULT)
 			ospf6_zebra_vrf_register(ospf6);
+		if (ospf6->nssa_default_import_check.refcnt)
+			ospf6_zebra_import_default_route(ospf6, false);
+	}
 
 	/* Activate graceful restart if configured. */
 	for (ALL_LIST_ELEMENTS_RO(om6->ospf6, node, ospf6)) {

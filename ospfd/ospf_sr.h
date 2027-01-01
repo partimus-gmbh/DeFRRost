@@ -15,6 +15,8 @@
 #ifndef _FRR_OSPF_SR_H
 #define _FRR_OSPF_SR_H
 
+#include "label_hold.h"
+
 /* macros and constants for segment routing */
 #define SET_RANGE_SIZE_MASK             0xffffff00
 #define GET_RANGE_SIZE_MASK             0x00ffffff
@@ -190,16 +192,18 @@ struct sr_block {
 
 /* Segment Routing Global Block allocation */
 struct sr_global_block {
-	bool reserved;
 	uint32_t start;
 	uint32_t size;
 };
 
 /* Segment Routing Local Block allocation */
 struct sr_local_block {
-	bool reserved;
+	/* as configured */
 	uint32_t start;
 	uint32_t end;
+	/* in use, which used_mark is of: none where last is below first */
+	uint32_t first;
+	uint32_t last;
 	uint32_t current;
 	uint32_t max_block;
 	uint64_t *used_mark;
@@ -242,8 +246,8 @@ struct ospf_sr_db {
 	/* Maximum SID Depth supported by the node */
 	uint8_t msd;
 
-	/* Thread timer to start Label Manager */
-	struct event *t_start_lm;
+	/* SRLB & SRGB, held from zebra's label manager */
+	struct label_hold blocks;
 };
 
 /* Structure aggregating all received SR info from LSAs by node */

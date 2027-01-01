@@ -9,6 +9,7 @@
 
 #include "vty.h"
 #include "hook.h"
+#include "label_hold.h"
 
 struct external_info;
 struct ospf_given_route;
@@ -102,6 +103,7 @@ extern int ospf_distribute_list_out_unset(struct ospf *ospf, int type, const cha
 extern int ospf_zebra_gr_enable(struct ospf *ospf, uint32_t stale_time);
 extern int ospf_zebra_gr_disable(struct ospf *ospf);
 extern void ospf_zebra_init(struct event_loop *m, unsigned short instance);
+extern void ospf_zebra_stop(void);
 extern void ospf_zebra_vrf_register(struct ospf *ospf);
 extern void ospf_zebra_vrf_deregister(struct ospf *ospf);
 bool ospf_external_default_routemap_apply_walk(
@@ -114,8 +116,6 @@ int ospf_external_info_apply_default_routemap(struct ospf *ospf, const struct ex
 
 extern void ospf_zebra_send_arp(const struct interface *ifp,
 				const struct prefix *p);
-bool ospf_zebra_label_manager_ready(void);
-int ospf_zebra_label_manager_connect(void);
-int ospf_zebra_request_label_range(uint32_t base, uint32_t chunk_size);
-int ospf_zebra_release_label_range(uint32_t start, uint32_t end);
+extern void ospf_zebra_label_hold_init(struct label_hold *hold,
+				       void (*use)(void *arg, enum label_use use));
 #endif /* _ZEBRA_OSPF_ZEBRA_H */

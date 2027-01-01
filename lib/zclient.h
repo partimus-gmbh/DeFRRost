@@ -584,6 +584,8 @@ struct zclient {
 	 */
 	struct zclient *sync;
 	struct zclient *owner;
+	/* of sync: nobody wants it yet, the ordinary session connects alone */
+	bool unwanted;
 
 	/* Socket to zebra daemon. */
 	int sock;
@@ -678,6 +680,8 @@ struct zclient {
 
 /* lib handlers added in bfd.c */
 extern int zclient_bfd_session_replay(ZAPI_CALLBACK_ARGS);
+/* A new session: the daemon registers with bfdd and asks for its BFD sessions again. */
+extern void zclient_bfd_connected(struct zclient *zclient);
 extern int zclient_bfd_session_update(ZAPI_CALLBACK_ARGS);
 
 /* Zebra API message flag. */
@@ -1298,6 +1302,17 @@ extern void zclient_stop(struct zclient *zclient);
  * Called before zclient connects.
  */
 extern void zclient_share_fate(struct zclient *zclient, struct zclient *sync);
+/*
+ * The same for a daemon that may never want a label: sync does not connect before
+ * the first zclient_sync_want(), and from then on the two share fate as above.
+ */
+extern void zclient_share_fate_wanted(struct zclient *zclient, struct zclient *sync);
+/*
+ * The daemon is about to ask sync for labels. Where its ordinary session is up
+ * without sync, sync connects now, and a failure of that fails both. Otherwise
+ * both are to come.
+ */
+extern void zclient_sync_want(struct zclient *sync);
 extern void zclient_reset(struct zclient *zclient);
 extern void zclient_free(struct zclient *zclient);
 

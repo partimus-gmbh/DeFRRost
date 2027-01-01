@@ -13,7 +13,6 @@
 #include "stream.h"
 #include "network.h"
 #include "vty.h"
-#include "lib/bfd.h"
 
 #include "pimd.h"
 #include "pim_pim.h"
@@ -403,12 +402,13 @@ void sched_rpf_cache_refresh(struct pim_instance *pim)
 
 static void pim_zebra_connected(struct zclient *zclient)
 {
-#if PIM_IPV == 4
-	/* Send the client registration */
-	bfd_client_sendmsg(zclient, ZEBRA_BFD_CLIENT_REGISTER, router->vrf_id);
-#endif
+	struct vrf *vrf;
 
 	zclient_send_reg_requests(zclient, router->vrf_id);
+
+	/* the next hops, which pim_vrf_enable() registered with the zebra before */
+	RB_FOREACH (vrf, vrf_name_head, &vrfs_by_name)
+		pim_nht_reregister_all(vrf->info);
 
 #if PIM_IPV == 4
 	/* request for VxLAN BUM group addresses */

@@ -737,6 +737,32 @@ void ospf_ldp_sync_if_write_config(struct vty *vty,
  */
 #include "ospfd/ospf_ldp_sync_clippy.c"
 
+/*
+ * Register with zebra for the messages of LDP-IGP Sync, where it is on, and ask LDP for
+ * the state of each interface: what it said while nobody was registered is lost. An LDP
+ * that is not there announces itself when it comes.
+ */
+void ospf_ldp_sync_register(struct ospf *ospf)
+{
+	struct vrf *vrf = vrf_lookup_by_id(ospf->vrf_id);
+	struct ldp_sync_info *ldp_sync_info;
+	struct interface *ifp;
+
+	if (!CHECK_FLAG(ospf->ldp_sync_cmd.flags, LDP_SYNC_FLAG_ENABLE))
+		return;
+	zclient_register_opaque(ospf_zclient, LDP_IGP_SYNC_IF_STATE_UPDATE);
+	zclient_register_opaque(ospf_zclient, LDP_IGP_SYNC_ANNOUNCE_UPDATE);
+
+	if (!vrf)
+		return;
+	FOR_ALL_INTERFACES (vrf, ifp) {
+		ldp_sync_info = IF_DEF_PARAMS(ifp)->ldp_sync_info;
+		if (ldp_sync_info && ldp_sync_info->enabled == LDP_IGP_SYNC_ENABLED &&
+		    ldp_sync_info->state != LDP_IGP_SYNC_STATE_NOT_REQUIRED)
+			ospf_ldp_sync_state_req_msg(ifp);
+	}
+}
+
 DEFPY (ospf_mpls_ldp_sync,
        ospf_mpls_ldp_sync_cmd,
        "mpls ldp-sync",
@@ -752,12 +778,9 @@ DEFPY (ospf_mpls_ldp_sync,
 		return CMD_ERR_NOTHING_TODO;
 	}
 
-	/* register with opaque client to recv LDP-IGP Sync msgs */
-	zclient_register_opaque(ospf_zclient, LDP_IGP_SYNC_IF_STATE_UPDATE);
-	zclient_register_opaque(ospf_zclient, LDP_IGP_SYNC_ANNOUNCE_UPDATE);
-
 	if (!CHECK_FLAG(ospf->ldp_sync_cmd.flags, LDP_SYNC_FLAG_ENABLE)) {
 		SET_FLAG(ospf->ldp_sync_cmd.flags, LDP_SYNC_FLAG_ENABLE);
+		ospf_ldp_sync_register(ospf);
 		/* turn on LDP-IGP Sync on all ptop OSPF interfaces */
 		FOR_ALL_INTERFACES (vrf, ifp)
 			ospf_if_set_ldp_sync_enable(ospf, ifp);

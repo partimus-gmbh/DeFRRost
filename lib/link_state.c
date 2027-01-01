@@ -2149,25 +2149,38 @@ struct ls_element *ls_stream2ted(struct ls_ted *ted, struct stream *s,
 	return lse;
 }
 
+static void ls_msg_data_del(struct ls_message *msg)
+{
+	switch (msg->type) {
+	case LS_MSG_TYPE_NODE:
+		ls_node_del(msg->data.node);
+		break;
+	case LS_MSG_TYPE_ATTRIBUTES:
+		ls_attributes_del(msg->data.attr);
+		break;
+	case LS_MSG_TYPE_PREFIX:
+		ls_prefix_del(msg->data.prefix);
+		break;
+	}
+}
+
 void ls_delete_msg(struct ls_message *msg)
 {
 	if (msg == NULL)
 		return;
 
-	if (msg->event == LS_MSG_EVENT_DELETE) {
-		switch (msg->type) {
-		case LS_MSG_TYPE_NODE:
-			ls_node_del(msg->data.node);
-			break;
-		case LS_MSG_TYPE_ATTRIBUTES:
-			ls_attributes_del(msg->data.attr);
-			break;
-		case LS_MSG_TYPE_PREFIX:
-			ls_prefix_del(msg->data.prefix);
-			break;
-		}
-	}
+	if (msg->event == LS_MSG_EVENT_DELETE)
+		ls_msg_data_del(msg);
 
+	XFREE(MTYPE_LS_DB, msg);
+}
+
+void ls_drop_msg(struct ls_message *msg)
+{
+	if (msg == NULL)
+		return;
+
+	ls_msg_data_del(msg);
 	XFREE(MTYPE_LS_DB, msg);
 }
 

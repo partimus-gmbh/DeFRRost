@@ -986,21 +986,17 @@ void bfd_sess_show(struct vty *vty, struct json_object *json,
  * Zebra communication related.
  */
 
-/**
- * Callback for reinstallation of all registered BFD sessions.
- *
- * Use this as `zclient` `bfd_dest_replay` callback.
- */
-int zclient_bfd_session_replay(ZAPI_CALLBACK_ARGS)
+/* bfdd has neither the client nor any session of it. */
+static void bfd_sessions_replay(struct zclient *zclient, vrf_id_t vrf_id)
 {
 	struct bfd_session_params *bsp;
 
 	if (!zclient->bfd_integration)
-		return 0;
+		return;
 
 	/* Do nothing when shutting down. */
 	if (bsglobal.shutting_down)
-		return 0;
+		return;
 
 	if (bsglobal.debugging)
 		zlog_debug("%s: sending all sessions registered", __func__);
@@ -1014,8 +1010,12 @@ int zclient_bfd_session_replay(ZAPI_CALLBACK_ARGS)
 		if (!bsp->installed && bsp->lastev != BSE_VALID_FOR_INSTALL)
 			continue;
 
-		/* We are reconnecting, so we must send installation. */
+		/* Nothing of it is known there. */
 		bsp->installed = false;
+
+		/* Its end is asked for, and with nothing installed it is reached. */
+		if (bsp->lastev == BSE_UNINSTALL)
+			continue;
 
 		/* Cancel any pending installation request. */
 		event_cancel(&bsp->installev);
@@ -1024,8 +1024,22 @@ int zclient_bfd_session_replay(ZAPI_CALLBACK_ARGS)
 		bsp->lastev = BSE_INSTALL;
 		event_execute(bsglobal.tm, _bfd_sess_send, bsp, 0, NULL);
 	}
+}
 
+/**
+ * Callback for reinstallation of all registered BFD sessions.
+ *
+ * Use this as `zclient` `bfd_dest_replay` callback.
+ */
+int zclient_bfd_session_replay(ZAPI_CALLBACK_ARGS)
+{
+	bfd_sessions_replay(zclient, vrf_id);
 	return 0;
+}
+
+void zclient_bfd_connected(struct zclient *zclient)
+{
+	bfd_sessions_replay(zclient, VRF_DEFAULT);
 }
 
 /* What becomes of a state bfdd reports for a session. */

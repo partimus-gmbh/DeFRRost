@@ -11,6 +11,7 @@
 #ifndef _FRR_ISIS_SR_H
 #define _FRR_ISIS_SR_H
 
+#include "lib/label_hold.h"
 #include "lib/linklist.h"
 #include "lib/mpls.h"
 #include "lib/nexthop.h"
@@ -70,7 +71,6 @@ struct isis_sr_psid_info {
 
 /* Segment Routing Local Block allocation */
 struct sr_local_block {
-	bool active;
 	uint32_t start;
 	uint32_t end;
 	uint32_t current;
@@ -159,18 +159,16 @@ struct sr_prefix_cfg {
 
 /* Per-area IS-IS Segment Routing Data Base (SRDB). */
 struct isis_sr_db {
-	/* Global Operational status of Segment Routing. */
+	/* Global Operational status of Segment Routing: the blocks are in use. */
 	bool enabled;
-
-	/* Thread timer to start Label Manager */
-	struct event *t_start_lm;
 
 	/* List of local Adjacency-SIDs. */
 	struct list *adj_sids;
 
-	/* Management of SRLB & SRGB allocation */
+	/* SRLB & SRGB, held from zebra's label manager */
+	struct label_hold blocks;
+	/* The labels taken of the SRLB, while the blocks are in use */
 	struct sr_local_block srlb;
-	bool srgb_active;
 
 	/* Area Segment Routing configuration. */
 	struct {
@@ -202,10 +200,10 @@ extern mpls_label_t sr_prefix_in_label(struct isis_area *area,
 extern mpls_label_t sr_prefix_out_label(struct lspdb_head *lspdb, int family,
 					struct isis_prefix_sid *psid,
 					const uint8_t *nh_sysid, bool last_hop);
-extern int isis_sr_cfg_srgb_update(struct isis_area *area, uint32_t lower_bound,
-				   uint32_t upper_bound);
-extern int isis_sr_cfg_srlb_update(struct isis_area *area, uint32_t lower_bound,
-				   uint32_t upper_bound);
+extern void isis_sr_cfg_srgb_update(struct isis_area *area, uint32_t lower_bound,
+				    uint32_t upper_bound);
+extern void isis_sr_cfg_srlb_update(struct isis_area *area, uint32_t lower_bound,
+				    uint32_t upper_bound);
 extern struct sr_prefix_cfg *isis_sr_cfg_prefix_add(struct isis_area *area,
 						    const struct prefix *prefix,
 						    uint8_t algorithm);
@@ -225,7 +223,7 @@ extern void isis_area_delete_backup_adj_sids(struct isis_area *area, int level);
 extern int sr_if_addr_update(struct interface *ifp);
 extern char *sr_op2str(char *buf, size_t size, mpls_label_t label_in,
 		       mpls_label_t label_out);
-extern int isis_sr_start(struct isis_area *area);
+extern void isis_sr_start(struct isis_area *area);
 extern void isis_sr_stop(struct isis_area *area);
 extern void isis_sr_area_init(struct isis_area *area);
 extern void isis_sr_area_term(struct isis_area *area);

@@ -1525,11 +1525,12 @@ void ospf6_abr_task(struct ospf6 *ospf6)
 		if (IS_OSPF6_DEBUG_ABR)
 			zlog_debug("%s : announce stub defaults", __func__);
 		ospf6_abr_defaults_to_stub(ospf6);
-
-		if (IS_OSPF6_DEBUG_ABR)
-			zlog_debug("%s : announce NSSA Type-7 defaults", __func__);
-		ospf6_abr_nssa_type_7_defaults(ospf6);
 	}
+
+	/* An ASBR that is no ABR announces them too, while it has a default route itself. */
+	if (IS_OSPF6_DEBUG_ABR)
+		zlog_debug("%s : announce NSSA Type-7 defaults", __func__);
+	ospf6_abr_nssa_type_7_defaults(ospf6);
 
 	if (IS_OSPF6_DEBUG_ABR)
 		zlog_debug("%s : remove unapproved summaries", __func__);

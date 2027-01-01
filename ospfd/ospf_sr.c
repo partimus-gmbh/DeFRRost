@@ -70,7 +70,8 @@
 static struct ospf_sr_db OspfSR;
 static void ospf_sr_register_vty(void);
 static inline void del_adj_sid(struct sr_nhlfe nhlfe);
-static int ospf_sr_start(struct ospf *ospf);
+static void ospf_sr_stop(void);
+static void sr_blocks_use(void *arg, enum label_use use);
 
 /*
  * Segment Routing Data Base functions
@@ -243,122 +244,34 @@ static struct sr_node *get_sr_node_by_nexthop(struct ospf *ospf,
  */
 
 /**
- * Initialize Segment Routing Local Block from SRDB configuration and reserve
- * block of bits to manage label allocation.
- *
- * @param lower_bound	The lower bound of the SRLB range
- * @param upper_bound	The upper bound of the SRLB range
- *
- * @return		0 on success, -1 otherwise
+ * Initialize Segment Routing Local Block from SRDB configuration: the block of
+ * bits to manage label allocation. zebra has given the range.
  */
-static int sr_local_block_init(uint32_t lower_bound, uint32_t upper_bound)
+static void sr_local_block_init(void)
 {
 	struct sr_local_block *srlb = &OspfSR.srlb;
-	uint32_t size;
+	uint32_t size = srlb->end - srlb->start + 1;
 
-	/* Check if SRLB is not already configured */
-	if (srlb->reserved)
-		return 0;
+	osr_debug("SR: Got new SRLB [%u/%u], %u labels", srlb->start, srlb->end, size);
 
-	/*
-	 * Request SRLB to the label manager. If the allocation fails, return
-	 * an error to disable SR until a new SRLB is successfully allocated.
-	 */
-	size = upper_bound - lower_bound + 1;
-	if (ospf_zebra_request_label_range(lower_bound, size)) {
-		flog_err(EC_OSPF_SR_SID_OVERFLOW, "SR: Error reserving SRLB [%u/%u] %u labels",
-			 lower_bound, upper_bound, size);
-		return -1;
-	}
-
-	osr_debug("SR: Got new SRLB [%u/%u], %u labels", lower_bound,
-		  upper_bound, size);
-
-	/* Initialize the SRLB */
-	srlb->start = lower_bound;
-	srlb->end = upper_bound;
+	srlb->first = srlb->start;
+	srlb->last = srlb->end;
 	srlb->current = 0;
 
 	/* Compute the needed Used Mark number and allocate them */
 	srlb->max_block = size / SRLB_BLOCK_SIZE;
 	if ((size % SRLB_BLOCK_SIZE) != 0)
 		srlb->max_block++;
-	srlb->used_mark = XCALLOC(MTYPE_OSPF_SR_PARAMS,
-				  srlb->max_block * SRLB_BLOCK_SIZE);
-	srlb->reserved = true;
-
-	return 0;
+	srlb->used_mark = XCALLOC(MTYPE_OSPF_SR_PARAMS, srlb->max_block * SRLB_BLOCK_SIZE);
 }
 
-static int sr_global_block_init(uint32_t start, uint32_t size)
-{
-	struct sr_global_block *srgb = &OspfSR.srgb;
-
-	/* Check if already configured */
-	if (srgb->reserved)
-		return 0;
-
-	/* request chunk */
-	uint32_t end = start + size - 1;
-	if (ospf_zebra_request_label_range(start, size) < 0) {
-		flog_err(EC_OSPF_SR_SID_OVERFLOW, "SR: Error reserving SRGB [%u/%u], %u labels",
-			 start, end, size);
-		return -1;
-	}
-
-	osr_debug("SR: Got new SRGB [%u/%u], %u labels", start, end, size);
-
-	/* success */
-	srgb->start = start;
-	srgb->size = size;
-	srgb->reserved = true;
-	return 0;
-}
-
-/**
- * Remove Segment Routing Local Block.
- *
- */
 static void sr_local_block_delete(void)
 {
-	struct sr_local_block *srlb = &OspfSR.srlb;
-
-	/* Check if SRLB is not already delete */
-	if (!srlb->reserved)
-		return;
-
-	osr_debug("SR (%s): Remove SRLB [%u/%u]", __func__, srlb->start,
-		  srlb->end);
-
-	/* First release the label block */
-	ospf_zebra_release_label_range(srlb->start, srlb->end);
-
-	/* Then reset SRLB structure */
-	if (srlb->used_mark != NULL)
-		XFREE(MTYPE_OSPF_SR_PARAMS, srlb->used_mark);
-
-	srlb->reserved = false;
+	XFREE(MTYPE_OSPF_SR_PARAMS, OspfSR.srlb.used_mark);
+	OspfSR.srlb.first = 1;
+	OspfSR.srlb.last = 0;
+	OspfSR.srlb.current = 0;
 }
-
-/**
- * Remove Segment Routing Global block
- */
-static void sr_global_block_delete(void)
-{
-	struct sr_global_block *srgb = &OspfSR.srgb;
-
-	if (!srgb->reserved)
-		return;
-
-	osr_debug("SR (%s): Remove SRGB [%u/%u]", __func__, srgb->start,
-		  srgb->start + srgb->size - 1);
-
-	ospf_zebra_release_label_range(srgb->start,
-				       srgb->start + srgb->size - 1);
-
-	srgb->reserved = false;
-}
-
 
 /**
  * Request a label from the Segment Routing Local Block.
@@ -372,14 +285,14 @@ mpls_label_t ospf_sr_local_block_request_label(void)
 	mpls_label_t label;
 	uint32_t index;
 	uint64_t pos;
-	uint32_t size = srlb->end - srlb->start + 1;
+	uint32_t size = srlb->last - srlb->first + 1;
 
 	/* Check if we ran out of available labels */
 	if (srlb->current >= size)
 		return MPLS_INVALID_LABEL;
 
 	/* Get first available label and mark it used */
-	label = srlb->current + srlb->start;
+	label = srlb->current + srlb->first;
 	index = srlb->current / SRLB_BLOCK_SIZE;
 	pos = 1ULL << (srlb->current % SRLB_BLOCK_SIZE);
 	srlb->used_mark[index] |= pos;
@@ -419,15 +332,14 @@ int ospf_sr_local_block_release_label(mpls_label_t label)
 	uint64_t pos;
 
 	/* Check that label falls inside the SRLB */
-	if ((label < srlb->start) || (label > srlb->end)) {
-		flog_warn(EC_OSPF_SR_SID_OVERFLOW,
-			  "%s: Returning label %u is outside SRLB [%u/%u]",
-			  __func__, label, srlb->start, srlb->end);
+	if ((label < srlb->first) || (label > srlb->last)) {
+		flog_warn(EC_OSPF_SR_SID_OVERFLOW, "%s: Returning label %u is outside SRLB [%u/%u]",
+			  __func__, label, srlb->first, srlb->last);
 		return -1;
 	}
 
-	index = (label - srlb->start) / SRLB_BLOCK_SIZE;
-	pos = 1ULL << ((label - srlb->start) % SRLB_BLOCK_SIZE);
+	index = (label - srlb->first) / SRLB_BLOCK_SIZE;
+	pos = 1ULL << ((label - srlb->first) % SRLB_BLOCK_SIZE);
 	srlb->used_mark[index] &= ~pos;
 	/* Reset current to the first available position */
 	for (index = 0; index < srlb->max_block; index++) {
@@ -449,140 +361,6 @@ int ospf_sr_local_block_release_label(mpls_label_t label)
  * Segment Routing Initialization functions
  */
 
-/**
- * Thread function to re-attempt connection to the Label Manager and thus be
- * able to start Segment Routing.
- *
- * @param start		Thread structure that contains area as argument
- *
- * @return		1 on success
- */
-static void sr_start_label_manager(struct event *start)
-{
-	struct ospf *ospf;
-
-	ospf = EVENT_ARG(start);
-
-	/* re-attempt to start SR & Label Manager connection */
-	ospf_sr_start(ospf);
-}
-
-/* Segment Routing starter function */
-static int ospf_sr_start(struct ospf *ospf)
-{
-	struct route_node *rn;
-	struct ospf_lsa *lsa;
-	struct sr_node *srn;
-	int rc = 0;
-
-	osr_debug("SR (%s): Start Segment Routing", __func__);
-
-	/* Initialize self SR Node if not already done */
-	if (OspfSR.self == NULL) {
-		srn = hash_get(OspfSR.neighbors, (void *)&(ospf->router_id),
-			       (void *)sr_node_new);
-
-		/* Complete & Store self SR Node */
-		srn->srgb.range_size = OspfSR.srgb.size;
-		srn->srgb.lower_bound = OspfSR.srgb.start;
-		srn->srlb.lower_bound = OspfSR.srlb.start;
-		srn->srlb.range_size = OspfSR.srlb.end - OspfSR.srlb.start + 1;
-		srn->algo[0] = OspfSR.algo[0];
-		srn->msd = OspfSR.msd;
-		OspfSR.self = srn;
-	}
-
-	/* Then, start Label Manager if not ready */
-	if (!ospf_zebra_label_manager_ready())
-		if (ospf_zebra_label_manager_connect() < 0) {
-			/* Re-attempt to connect to Label Manager in 1 sec. */
-			event_add_timer(master, sr_start_label_manager, ospf, 1,
-					&OspfSR.t_start_lm);
-			osr_debug("  |- Failed to start the Label Manager");
-			return -1;
-		}
-
-	/*
-	 * Request SRLB & SGRB to the label manager if not already reserved.
-	 * If the allocation fails, return an error to disable SR until a new
-	 * SRLB and/or SRGB are successfully allocated.
-	 */
-	if (sr_local_block_init(OspfSR.srlb.start, OspfSR.srlb.end) < 0)
-		return -1;
-
-	if (sr_global_block_init(OspfSR.srgb.start, OspfSR.srgb.size) < 0)
-		return -1;
-
-	/* SR is UP and ready to flood LSA */
-	OspfSR.status = SR_UP;
-
-	/* Set Router Information SR parameters */
-	osr_debug("SR: Activate SR for Router Information LSA");
-
-	ospf_router_info_update_sr(true, OspfSR.self);
-
-	/* Update Ext LSA */
-	osr_debug("SR: Activate SR for Extended Link/Prefix LSA");
-
-	ospf_ext_update_sr(true);
-
-	osr_debug("SR (%s): Update SR-DB from LSDB", __func__);
-
-	/* Start by looking to Router Info & Extended LSA in lsdb */
-	if ((ospf != NULL) && (ospf->backbone != NULL)) {
-		LSDB_LOOP (OPAQUE_AREA_LSDB(ospf->backbone), rn, lsa) {
-			if (IS_LSA_MAXAGE(lsa) || IS_LSA_SELF(lsa))
-				continue;
-			int lsa_id =
-				GET_OPAQUE_TYPE(ntohl(lsa->data->id.s_addr));
-			switch (lsa_id) {
-			case OPAQUE_TYPE_ROUTER_INFORMATION_LSA:
-				ospf_sr_ri_lsa_update(lsa);
-				break;
-			case OPAQUE_TYPE_EXTENDED_PREFIX_LSA:
-				ospf_sr_ext_prefix_lsa_update(lsa);
-				break;
-			case OPAQUE_TYPE_EXTENDED_LINK_LSA:
-				ospf_sr_ext_link_lsa_update(lsa);
-				break;
-			default:
-				break;
-			}
-		}
-	}
-
-	rc = 1;
-	return rc;
-}
-
-/* Stop Segment Routing */
-static void ospf_sr_stop(void)
-{
-
-	if (OspfSR.status == SR_OFF)
-		return;
-
-	osr_debug("SR (%s): Stop Segment Routing", __func__);
-
-	/* Disable any re-attempt to connect to Label Manager */
-	event_cancel(&OspfSR.t_start_lm);
-
-	/* Release SRGB if active */
-	sr_global_block_delete();
-
-	/* Release SRLB if active */
-	sr_local_block_delete();
-
-	/*
-	 * Remove all SR Nodes from the Hash table. Prefix and Link SID will
-	 * be remove though list_delete() call. See sr_node_del()
-	 */
-	hash_clean(OspfSR.neighbors, (void *)sr_node_del);
-	OspfSR.self = NULL;
-	OspfSR.status = SR_OFF;
-	OspfSR.msd = 0;
-}
-
 /*
  * Segment Routing initialize function
  *
@@ -597,6 +375,7 @@ int ospf_sr_init(void)
 	osr_debug("SR (%s): Initialize SR Data Base", __func__);
 
 	memset(&OspfSR, 0, sizeof(OspfSR));
+	ospf_zebra_label_hold_init(&OspfSR.blocks, sr_blocks_use);
 	OspfSR.status = SR_OFF;
 	/* Only AREA flooding is supported in this release */
 	OspfSR.scope = OSPF_OPAQUE_AREA_LSA;
@@ -609,11 +388,10 @@ int ospf_sr_init(void)
 
 	OspfSR.srgb.size = DEFAULT_SRGB_SIZE;
 	OspfSR.srgb.start = DEFAULT_SRGB_LABEL;
-	OspfSR.srgb.reserved = false;
 
 	OspfSR.srlb.start = DEFAULT_SRLB_LABEL;
 	OspfSR.srlb.end = DEFAULT_SRLB_END;
-	OspfSR.srlb.reserved = false;
+	OspfSR.srlb.first = 1;
 	OspfSR.msd = 0;
 
 	/* Initialize Hash table for neighbor SR nodes */
@@ -639,6 +417,7 @@ void ospf_sr_term(void)
 
 	/* Stop Segment Routing */
 	ospf_sr_stop();
+	label_hold_fini(&OspfSR.blocks);
 
 	hash_clean_and_free(&OspfSR.neighbors, (void *)sr_node_del);
 }
@@ -666,7 +445,7 @@ static mpls_label_t index2label(uint32_t index, struct sr_block srgb)
 	mpls_label_t label;
 
 	label = srgb.lower_bound + index;
-	if (label > (srgb.lower_bound + srgb.range_size)) {
+	if (index >= srgb.range_size) {
 		flog_warn(EC_OSPF_SR_SID_OVERFLOW,
 			  "%s: SID index %u falls outside SRGB range",
 			  __func__, index);
@@ -965,14 +744,14 @@ static int compute_prefix_nhlfe(struct sr_prefix *srp)
 /* Add new NHLFE entry for Adjacency SID */
 static inline void add_adj_sid(struct sr_nhlfe nhlfe)
 {
-	if (nhlfe.label_in != 0)
+	if (nhlfe.label_in != 0 && nhlfe.label_in != MPLS_INVALID_LABEL)
 		ospf_zebra_send_adjacency_sid(ZEBRA_MPLS_LABELS_ADD, nhlfe);
 }
 
 /* Remove NHLFE entry for Adjacency SID */
 static inline void del_adj_sid(struct sr_nhlfe nhlfe)
 {
-	if (nhlfe.label_in != 0)
+	if (nhlfe.label_in != 0 && nhlfe.label_in != MPLS_INVALID_LABEL)
 		ospf_zebra_send_adjacency_sid(ZEBRA_MPLS_LABELS_DELETE, nhlfe);
 }
 
@@ -1353,36 +1132,6 @@ static void update_ext_prefix_sid(struct sr_node *srn, struct sr_prefix *srp)
 			 */
 			XFREE(MTYPE_OSPF_SR_PARAMS, srp);
 		}
-	}
-}
-
-/*
- * When change the FRR Self SRGB, update the NHLFE Input Label
- * for all Extended Prefix with SID index through hash_iterate()
- */
-static void update_in_nhlfe(struct hash_bucket *bucket, void *args)
-{
-	struct listnode *node;
-	struct sr_node *srn = (struct sr_node *)bucket->data;
-	struct sr_prefix *srp;
-
-	/* Process Every Extended Prefix for this SR-Node */
-	for (ALL_LIST_ELEMENTS_RO(srn->ext_prefix, node, srp)) {
-		/* Process Self SRN only if NO-PHP is requested */
-		if ((srn == OspfSR.self)
-		    && !CHECK_FLAG(srp->flags, EXT_SUBTLV_PREFIX_SID_NPFLG))
-			continue;
-
-		/* Process only SID Index */
-		if (CHECK_FLAG(srp->flags, EXT_SUBTLV_PREFIX_SID_VFLG))
-			continue;
-
-		/* First, remove old MPLS table entries ... */
-		ospf_zebra_delete_prefix_sid(srp);
-		/* ... then compute new input label ... */
-		srp->label_in = index2label(srp->sid, OspfSR.self->srgb);
-		/* ... and install new MPLS LFIB */
-		ospf_zebra_update_prefix_sid(srp);
 	}
 }
 
@@ -2171,6 +1920,221 @@ void ospf_sr_update_task(struct ospf *ospf)
 
 /*
  * --------------------------------------
+ * Segment Routing is started and stopped, with the label blocks that
+ * zebra gives.
+ * --------------------------------------
+ */
+
+/* The configured blocks are wanted from zebra, both or none. */
+static void sr_blocks_want(void)
+{
+	const struct label_range blocks[] = {
+		{ OspfSR.srlb.start, OspfSR.srlb.end },
+		{ OspfSR.srgb.start, OspfSR.srgb.start + OspfSR.srgb.size - 1 },
+	};
+
+	label_hold_want(&OspfSR.blocks, blocks, array_size(blocks));
+}
+
+/* The own SR Node announces the blocks that are in use. */
+static void sr_self_set_blocks(void)
+{
+	OspfSR.self->srgb.range_size = OspfSR.srgb.size;
+	OspfSR.self->srgb.lower_bound = OspfSR.srgb.start;
+	OspfSR.self->srlb.lower_bound = OspfSR.srlb.start;
+	OspfSR.self->srlb.range_size = OspfSR.srlb.end - OspfSR.srlb.start + 1;
+}
+
+/* Whether this router has an entry of its own for the SID of its prefix. */
+static bool sr_self_prefix_has_entry(const struct sr_prefix *srp)
+{
+	return srp->nhlfe.ifindex && CHECK_FLAG(srp->flags, EXT_SUBTLV_PREFIX_SID_NPFLG) &&
+	       !CHECK_FLAG(srp->flags, EXT_SUBTLV_PREFIX_SID_EFLG);
+}
+
+/* Segment Routing starter function */
+static void ospf_sr_start(struct ospf *ospf)
+{
+	struct sr_node *srn;
+
+	osr_debug("SR (%s): Start Segment Routing", __func__);
+
+	/* Initialize self SR Node if not already done */
+	if (OspfSR.self == NULL) {
+		srn = hash_get(OspfSR.neighbors, (void *)&(ospf->router_id), (void *)sr_node_new);
+
+		/* Complete & Store self SR Node */
+		srn->algo[0] = OspfSR.algo[0];
+		srn->msd = OspfSR.msd;
+		OspfSR.self = srn;
+		sr_self_set_blocks();
+	}
+
+	sr_blocks_want();
+}
+
+/* zebra gave both blocks: SR is UP and ready to flood LSA */
+static void sr_up(void)
+{
+	struct ospf *ospf = ospf_lookup_by_vrf_id(VRF_DEFAULT);
+	struct ospf_area *area;
+	struct interface *ifp;
+	struct route_node *rn;
+	struct ospf_lsa *lsa;
+	struct sr_prefix *srp;
+	struct listnode *node;
+
+	sr_local_block_init();
+	sr_self_set_blocks();
+	OspfSR.status = SR_UP;
+
+	/* Set Router Information SR parameters */
+	osr_debug("SR: Activate SR for Router Information LSA");
+
+	ospf_router_info_update_sr(true, OspfSR.self);
+
+	/* Update Ext LSA */
+	osr_debug("SR: Activate SR for Extended Link/Prefix LSA");
+
+	ospf_ext_update_sr(true);
+
+	/* The prefixes that were configured before. */
+	for (ALL_LIST_ELEMENTS_RO(OspfSR.self->ext_prefix, node, srp)) {
+		ifp = if_lookup_by_index(srp->nhlfe.ifindex, VRF_DEFAULT);
+		if (srp->instance == 0 && ifp)
+			srp->instance = ospf_ext_schedule_prefix_index(ifp, srp->sid, &srp->prefv4,
+								       srp->flags);
+		if (sr_self_prefix_has_entry(srp)) {
+			srp->label_in = index2label(srp->sid, OspfSR.self->srgb);
+			srp->nhlfe.label_out = MPLS_LABEL_IMPLICIT_NULL;
+			ospf_zebra_update_prefix_sid(srp);
+		}
+	}
+
+	osr_debug("SR (%s): Update SR-DB from LSDB", __func__);
+
+	/* Start by looking to Router Info & Extended LSA in lsdb */
+	if (ospf == NULL)
+		return;
+	for (ALL_LIST_ELEMENTS_RO(ospf->areas, node, area)) {
+		LSDB_LOOP (OPAQUE_AREA_LSDB(area), rn, lsa) {
+			if (IS_LSA_MAXAGE(lsa) || IS_LSA_SELF(lsa))
+				continue;
+			int lsa_id = GET_OPAQUE_TYPE(ntohl(lsa->data->id.s_addr));
+
+			switch (lsa_id) {
+			case OPAQUE_TYPE_ROUTER_INFORMATION_LSA:
+				ospf_sr_ri_lsa_update(lsa);
+				break;
+			case OPAQUE_TYPE_EXTENDED_PREFIX_LSA:
+				ospf_sr_ext_prefix_lsa_update(lsa);
+				break;
+			case OPAQUE_TYPE_EXTENDED_LINK_LSA:
+				ospf_sr_ext_link_lsa_update(lsa);
+				break;
+			default:
+				break;
+			}
+		}
+	}
+}
+
+static void sr_node_down(struct hash_bucket *bucket, void *args)
+{
+	struct sr_node *srn = bucket->data;
+
+	if (srn == OspfSR.self)
+		return;
+	hash_release(OspfSR.neighbors, srn);
+	sr_node_del(srn);
+}
+
+/*
+ * The blocks are not in use any more, while Segment Routing stays configured: the
+ * own SR Node keeps the prefixes, all else is learned again by sr_up().
+ */
+static void sr_down(void)
+{
+	struct sr_prefix *srp;
+	struct listnode *node;
+
+	osr_debug("SR (%s): Segment Routing: UP -> ON", __func__);
+
+	ospf_ext_update_sr(false);
+	ospf_router_info_update_sr(false, OspfSR.self);
+
+	for (ALL_LIST_ELEMENTS_RO(OspfSR.self->ext_prefix, node, srp))
+		if (sr_self_prefix_has_entry(srp))
+			ospf_zebra_delete_prefix_sid(srp);
+	hash_iterate(OspfSR.neighbors, sr_node_down, NULL);
+
+	OspfSR.status = SR_ON;
+}
+
+static void sr_node_install_again(struct hash_bucket *bucket, void *args)
+{
+	struct sr_node *srn = bucket->data;
+	struct sr_prefix *srp;
+	struct sr_link *srl;
+	struct listnode *node;
+
+	for (ALL_LIST_ELEMENTS_RO(srn->ext_prefix, node, srp))
+		if (srn == OspfSR.self ? sr_self_prefix_has_entry(srp) : srp->route != NULL)
+			ospf_zebra_update_prefix_sid(srp);
+
+	for (ALL_LIST_ELEMENTS_RO(srn->ext_link, node, srl)) {
+		/* none that had no entry before, and none to a neighbor that is gone */
+		if ((!srl->nhlfe[0].label_in && !srl->nhlfe[1].label_in) ||
+		    !compute_link_nhlfe(srl))
+			continue;
+		add_adj_sid(srl->nhlfe[0]);
+		add_adj_sid(srl->nhlfe[1]);
+	}
+}
+
+static void sr_blocks_use(void *arg, enum label_use use)
+{
+	switch (use) {
+	case LABEL_USE_NONE:
+		break;
+	case LABEL_USE_START:
+		sr_up();
+		break;
+	case LABEL_USE_AGAIN:
+		hash_iterate(OspfSR.neighbors, sr_node_install_again, NULL);
+		break;
+	case LABEL_USE_STOP:
+		/* ospf_sr_stop() has taken all of it down already */
+		if (OspfSR.status == SR_UP)
+			sr_down();
+		sr_local_block_delete();
+		break;
+	}
+}
+
+/* Stop Segment Routing */
+static void ospf_sr_stop(void)
+{
+	if (OspfSR.status == SR_OFF)
+		return;
+
+	osr_debug("SR (%s): Stop Segment Routing", __func__);
+
+	/*
+	 * Remove all SR Nodes from the Hash table. Prefix and Link SID will
+	 * be remove though list_delete() call. See sr_node_del()
+	 */
+	hash_clean(OspfSR.neighbors, (void *)sr_node_del);
+	OspfSR.self = NULL;
+	OspfSR.status = SR_OFF;
+	OspfSR.msd = 0;
+
+	/* Give SRGB and SRLB back */
+	label_hold_unwant(&OspfSR.blocks);
+}
+
+/*
+ * --------------------------------------
  * Following are vty command functions.
  * --------------------------------------
  */
@@ -2192,7 +2156,8 @@ void ospf_sr_config_write_router(struct vty *vty)
 	struct sr_prefix *srp;
 	uint32_t upper;
 
-	if (OspfSR.status == SR_UP)
+	/* configured, whether zebra gave the blocks or not */
+	if (OspfSR.status != SR_OFF)
 		vty_out(vty, " segment-routing on\n");
 
 	upper = OspfSR.srgb.start + OspfSR.srgb.size - 1;
@@ -2320,90 +2285,15 @@ static bool sr_range_is_valid(uint32_t lower, uint32_t upper, uint32_t min_size)
 static int update_sr_blocks(uint32_t gb_lower, uint32_t gb_upper,
 			    uint32_t lb_lower, uint32_t lb_upper)
 {
-
-	/* Check if values have changed */
-	bool gb_changed, lb_changed;
-	uint32_t gb_size = gb_upper - gb_lower + 1;
-	uint32_t lb_size = lb_upper - lb_lower + 1;
-
-	gb_changed =
-		(OspfSR.srgb.size != gb_size || OspfSR.srgb.start != gb_lower);
-	lb_changed =
-		(OspfSR.srlb.end != lb_upper || OspfSR.srlb.start != lb_lower);
-	if (!gb_changed && !lb_changed)
+	OspfSR.srgb.start = gb_lower;
+	OspfSR.srgb.size = gb_upper - gb_lower + 1;
+	OspfSR.srlb.start = lb_lower;
+	OspfSR.srlb.end = lb_upper;
+	if (OspfSR.status == SR_OFF)
 		return 0;
 
-	/* Check if SR is correctly started i.e. Label Manager connected */
-	if (OspfSR.status != SR_UP) {
-		OspfSR.srgb.size = gb_size;
-		OspfSR.srgb.start = gb_lower;
-		OspfSR.srlb.end = lb_upper;
-		OspfSR.srlb.start = lb_lower;
-		return 0;
-	}
-
-	/* Release old SRGB if it has changed and is active. */
-	if (gb_changed) {
-
-		sr_global_block_delete();
-
-		/* Set new SRGB values - but do not reserve yet (we need to
-		 * release the SRLB too) */
-		OspfSR.srgb.size = gb_size;
-		OspfSR.srgb.start = gb_lower;
-		if (OspfSR.self != NULL) {
-			OspfSR.self->srgb.range_size = gb_size;
-			OspfSR.self->srgb.lower_bound = gb_lower;
-		}
-	}
-	/* Release old SRLB if it has changed and reserve new block as needed.
-	 */
-	if (lb_changed) {
-
-		sr_local_block_delete();
-
-		/* Set new SRLB values */
-		if (sr_local_block_init(lb_lower, lb_upper) < 0) {
-			ospf_sr_stop();
-			return -1;
-		}
-		if (OspfSR.self != NULL) {
-			OspfSR.self->srlb.lower_bound = lb_lower;
-			OspfSR.self->srlb.range_size = lb_size;
-		}
-	}
-
-	/*
-	 * Try to reserve the new SRGB from the Label Manager. If the
-	 * allocation fails, disable SR until new blocks are successfully
-	 * allocated.
-	 */
-	if (gb_changed) {
-		if (sr_global_block_init(OspfSR.srgb.start, OspfSR.srgb.size)
-		    < 0) {
-			ospf_sr_stop();
-			return -1;
-		}
-	}
-
-	/* Update Self SR-Node */
-	if (OspfSR.self != NULL) {
-		/* SRGB is reserved, set Router Information parameters */
-		ospf_router_info_update_sr(true, OspfSR.self);
-
-		/* and update NHLFE entries */
-		if (gb_changed)
-			hash_iterate(OspfSR.neighbors,
-				     (void (*)(struct hash_bucket *,
-					       void *))update_in_nhlfe,
-				     NULL);
-
-		/* and update (LAN)-Adjacency SID */
-		if (lb_changed)
-			ospf_ext_link_srlb_update();
-	}
-
-	return 0;
+	sr_blocks_want();
+	return OspfSR.blocks.state == LABEL_HOLD_REFUSED ? -1 : 0;
 }
 
 DEFUN(sr_global_label_range, sr_global_label_range_cmd,

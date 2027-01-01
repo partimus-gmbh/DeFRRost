@@ -4885,6 +4885,12 @@ DEFUN (no_ospf_mpls_te_inter_as,
 	return CMD_SUCCESS;
 }
 
+void ospf_te_ls_register(void)
+{
+	if (OspfMplsTE.export && ls_register(ospf_zclient, true) != 0)
+		zlog_warn("MPLS-TE: Unable to register Link State");
+}
+
 DEFUN (ospf_mpls_te_export,
        ospf_mpls_te_export_cmd,
        "mpls-te export",

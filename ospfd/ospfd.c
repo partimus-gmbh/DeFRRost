@@ -695,10 +695,7 @@ void ospf_terminate(void)
 	 * One or more ospf_finish()'s may have deferred shutdown to a timer
 	 * thread
 	 */
-	zclient_stop(ospf_zclient);
-	zclient_free(ospf_zclient);
-	zclient_stop(zclient_sync);
-	zclient_free(zclient_sync);
+	ospf_zebra_stop();
 
 	frr_fini();
 }
