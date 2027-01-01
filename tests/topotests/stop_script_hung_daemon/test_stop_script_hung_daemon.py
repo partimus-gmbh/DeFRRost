@@ -125,8 +125,21 @@ def goes_on(process, seconds):
     return timer
 
 
-def test_watchfrr_starts_a_new_one(r1):
-    "bgpd hangs, and r1 has a new one without anybody's help. The other daemons go on."
+@pytest.mark.parametrize("core", [False, True], ids=["plain", "collect-core"])
+def test_watchfrr_starts_a_new_one(r1, core):
+    """bgpd hangs, and r1 has a new one without anybody's help. The other daemons go on.
+    collect-core: watchfrr has bgpd get SIGABRT, and that does not end it either."""
+    if core:
+        r1.cmd_raises("sed -i 's/--interval 1/--collect-core &/' /etc/frr/daemons")
+        try:
+            _, status, _ = init(r1, "restart")
+        finally:
+            r1.cmd_raises("sed -i 's/--collect-core //' /etc/frr/daemons")
+        assert status == 0
+        expect_within(lambda: all_run(r1), True, 60, "FRR runs")
+        assert "--collect-core" in r1.cmd_raises(
+            "tr '\\0' ' ' < /proc/$(cat /var/run/frr/watchfrr.pid)/cmdline"
+        )
     before = {name: one.pid for name, one in running(r1).items()}
     with hung(r1, "bgpd") as (bgpd,):
         expect_within(

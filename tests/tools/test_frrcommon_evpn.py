@@ -1640,36 +1640,70 @@ def test_zebra_has_120_s(daemon):
     assert "local cnt=1200 " in end
 
 
-@pytest.mark.parametrize("through", [True, False], ids=["whole", "hangs"])
-def test_the_core_of_a_daemon_is_collected(daemon, through):
-    "The signal for a core: it has 120 s for it."
-    (daemon.path / "daemons").write_text("bgpd=yes\nFRR_COLLECT_CORE=1\n")
-    daemon.common("cnt=300", "cnt=5")
-    daemon.start("bgpd", ends_after(3, "ABRT") if through else "trap '' ABRT")
-    if not through:
-        daemon.common("cnt=1200", "cnt=30")
+COLLECTS = "bgpd=yes\nFRR_COLLECT_CORE=1\n"
+
+
+@pytest.mark.parametrize("how", ["stopped", "handler"])
+def test_a_daemon_hangs_and_leaves_no_core(daemon, how):
+    "The signal for a core does not end it. It is killed like any other that hangs."
+    (daemon.path / "daemons").write_text(COLLECTS)
+    daemon.start("bgpd", "trap '' ABRT" if how == "handler" else "true")
+    if how == "stopped":
+        daemon.process.send_signal(signal.SIGSTOP)
     code, said, seconds = daemon.stop("bgpd")
     assert not daemon.lives()
-    assert (daemon.path / "through").exists() == through
-    assert (KILLED % (daemon.process.pid, 120, "ABRT") in said) != through
+    assert KILLED % (daemon.process.pid, 30, "ABRT") in said
     assert code == 0
-    assert seconds >= 3
+    assert 30 <= seconds < 45
 
 
+@pytest.mark.parametrize("sig", ["INT", "ABRT"], ids=["its-own", "collected"])
 @pytest.mark.parametrize("through", [True, False], ids=["whole", "hangs"])
-def test_a_daemon_writes_a_core_of_its_own(daemon, through):
-    "It has crashed. The core has the 120 s that one has that is asked for."
+def test_a_daemon_writes_a_core(daemon, through, sig):
+    "It has crashed, or got the signal for a core. It has 120 s for what it has begun in 30."
+    if sig == "ABRT":
+        (daemon.path / "daemons").write_text(COLLECTS)
     (daemon.path / "status").write_text(DUMPS)
     daemon.common("cnt=300", "cnt=5")
     if not through:
         daemon.common("cnt=900", "cnt=20")
-    daemon.start("bgpd", ends_after(3) if through else STANDS)
+    daemon.start("bgpd", ends_after(3, sig) if through else "trap '' %s" % sig)
     code, said, seconds = daemon.stop("bgpd")
     assert not daemon.lives()
     assert (daemon.path / "through").exists() == through
-    assert (KILLED % (daemon.process.pid, 120, "INT") in said) != through
+    assert (KILLED % (daemon.process.pid, 120, sig) in said) != through
     assert code == 0
     assert seconds >= 2.5
+
+
+def test_watchfrr_ends_the_script_beside_a_core(daemon):
+    """
+    watchfrr ends its command after 90 s, with all that the command has started. The core is
+    written on. The next restart finds the same daemon, waits for its end and starts a new one.
+    """
+    (daemon.path / "daemons").write_text(COLLECTS)
+    (daemon.path / "status").write_text(DUMPS)
+    daemon.common("cnt=300", "cnt=5")
+    daemon.start("bgpd", "trap 'touch dumps; sleep 6; touch through; exit 0' ABRT")
+    daemon.put_tool("bgpd", "touch begun")
+    restart = ". ./frrcommon.sh; frrcommon_main restart bgpd"
+    with subprocess.Popen(
+        ["bash", "-c", restart],
+        cwd=daemon.path,
+        env={"PATH": os.environ["PATH"], "FRR_NO_ROOT": "yes"},
+        start_new_session=True,
+    ) as first:
+        while not (daemon.path / "dumps").exists():
+            time.sleep(0.01)
+        time.sleep(2)
+        os.killpg(first.pid, signal.SIGTERM)
+    assert daemon.lives()
+    assert not (daemon.path / "begun").exists()
+    _, said, _ = daemon.script("frrcommon_main restart bgpd")
+    assert "Stopped bgpd" in said
+    assert "killed" not in said
+    assert (daemon.path / "through").exists()
+    assert (daemon.path / "begun").exists()
 
 
 def test_a_reload_kills_nobody(daemon):
