@@ -34,7 +34,13 @@ sys.path.append(os.path.join(CWD, "../"))
 from lib import topotest
 from lib.topogen import Topogen, get_topogen
 from lib.topotest import sysctl_assure
-from lib.zapi_sessions import Stopped, end_zapi_sessions, sessions_new, zapi_sessions
+from lib.zapi_sessions import (
+    Stopped,
+    daemon_pid,
+    end_zapi_sessions,
+    sessions_new,
+    zapi_sessions,
+)
 
 pytestmark = [pytest.mark.isisd, pytest.mark.ospfd, pytest.mark.pathd]
 
@@ -83,6 +89,8 @@ def setup_module(mod):
     tgen.start_topology()
     for name, daemons in (("r1", DAEMONS), ("r2", DAEMONS[:3])):
         tgen.gears[name].load_frr_config(os.path.join(CWD, name, "frr.conf"), daemons)
+    # r2 also announces what no command of it would
+    tgen.gears["r2"].net.daemons_options["ospfd"] = "--apiserver"
     tgen.start_router()
 
     r1, r2, h1 = (tgen.gears[name] for name in ("r1", "r2", "h1"))
@@ -364,6 +372,144 @@ def test_range_taken_other_numbers():
     config(r1, "mgmtd", ISIS_BLOCK % (16000, 23999))
     wait_for(forwards("isisd"), "isisd with its first block")
     assert zapi_sessions(r1, "isisd") == sessions, "isisd connected again"
+
+
+OSPF_BLOCK = "router ospf\nsegment-routing global-block %d %d"
+BLOCK = {
+    # daemon: who takes its configuration, the words, its usual block
+    "isisd": ("mgmtd", ISIS_BLOCK, (16000, 23999)),
+    "ospfd": ("ospfd", OSPF_BLOCK, (30000, 37999)),
+}
+
+
+@pytest.mark.parametrize("daemon", list(BLOCK))
+def test_other_block(daemon):
+    """Another block for one in use, first a block that nobody has, then one of which
+    somebody else has a label: no label of the old block stays, in zebra nor on the
+    wire."""
+    r1 = get_topogen().gears["r1"]
+    who, words, usual = BLOCK[daemon]
+    before = labels_of(daemon, mpls_table())
+    old = {label for label in before if usual[0] <= label <= usual[1]}
+    assert old, "%s has no label of its block: %s" % (daemon, before)
+
+    def moved():
+        now = mpls_table()
+        if old & set(now) or 40020 not in now:
+            return "labels %s" % sorted(now)
+        return None
+
+    config(r1, who, words % (40000, 47999))
+    wait_for(moved, "the labels in the other block")
+    wait_for(r2_hears(daemon, True), "r2 with the other block")
+    config(r1, who, words % usual)
+    wait_for(forwards(daemon, before), "%s with its usual block" % daemon)
+
+    config(r1, "pathd", policy(40500))
+    config(r1, who, words % (40000, 47999))
+
+    def none_left():
+        now = set(mpls_table()) & set(before)
+        return "labels %s, ranges %s" % (sorted(now), chunks(daemon)) if now else None
+
+    wait_for(none_left, "no label behind the refusal")
+    wait_for(r2_hears(daemon, False), "r2 behind the refusal")
+    config(r1, "pathd", NO_POLICY)
+    config(r1, who, words % usual)
+    wait_for(forwards(daemon, before), "%s with its usual block again" % daemon)
+
+
+# What r2 announces of its own, as the octets of the TLVs behind the LSA's header
+# A label that counts everywhere (flag V without L), of a link to 192.168.2.2
+GLOBAL_LINK_LABEL = 45000
+LINK_LSA = "add,10,0.0.0.0,8,4242," + (
+    "00010020"
+    + "01000000"
+    + "02020202"
+    + "c0a80202"
+    # the Adjacency SID: 7 octets and their padding
+    + "00020007"
+    + "40000000"
+    + "%06x00" % GLOBAL_LINK_LABEL
+    # and the address at the other end
+    + "80000004"
+    + "c0a80202"
+)
+
+
+def prefix_lsa(number, index):
+    "2.2.2.2/32 with the index of a prefix SID"
+    return "add,10,0.0.0.0,7,%d," % number + (
+        "00010014" + "01200000" + "02020202" + "00020008" + "00000000" + "%08x" % index
+    )
+
+
+def announce(r2, *lsas):
+    "r2 announces lsas as long as the process that this returns runs."
+    client = os.path.join(CWD, "../../../ospfclient/ospfclient.py")
+    if not os.path.exists(client):
+        client = "/usr/lib/frr/ospfclient.py"
+    return r2.popen([client, "-v", *lsas])
+
+
+def has_label(label, there=True):
+    "A check: r1 has an entry for label, or has none."
+
+    def check():
+        now = sorted(mpls_table())
+        return None if (label in now) == there else "labels %s" % now
+
+    return check
+
+
+def test_index_behind_the_block():
+    "The index of the last label of a block is used, the next one is not."
+    client = announce(
+        get_topogen().gears["r2"], prefix_lsa(4243, 8000), prefix_lsa(4244, 7999)
+    )
+    try:
+        wait_for(has_label(37999), "the last label of the block")
+        assert 38000 not in mpls_table(), "a label behind the block"
+    finally:
+        client.terminate()
+        client.wait()
+    wait_for(has_label(37999, False), "the last label of the block goes")
+
+
+def test_neighbor_gone_meanwhile():
+    """A neighbor goes while zebra is away, and what it announced is still in the
+    database: the next zebra gets no label to that neighbor."""
+    tgen = get_topogen()
+    r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
+    client = announce(r2, LINK_LSA)
+    try:
+        wait_for(has_label(GLOBAL_LINK_LABEL), "the label of r2's link")
+
+        sessions = zapi_sessions(r1, "ospfd")
+        r1.net.killRouterDaemons(["zebra"])
+        # killed: it takes back nothing that it announced
+        r2.net.killRouterDaemons(["ospfd"])
+
+        def no_neighbor():
+            out = r1.vtysh_cmd("show ip ospf neighbor json", daemon="ospfd")
+            return out if json.loads(out).get("neighbors") else None
+
+        wait_for(no_neighbor, "r1 without a neighbor")
+        out = r1.vtysh_cmd("show ip ospf database opaque-area", daemon="ospfd")
+        assert "8.0.16.146" in out, "r1 has not kept r2's LSA: %s" % out
+
+        error = r1.net.startRouterDaemons(["zebra"], replay_config=False)
+        assert error == "", "r1: starting zebra: %s" % error
+        wait_for(sessions_new(r1, "ospfd", sessions), "the sessions of ospfd")
+        wait_for(has_label(30010), "ospfd's own label in the new zebra")
+        assert GLOBAL_LINK_LABEL not in mpls_table(), "a label to nobody"
+    finally:
+        client.kill()
+        client.wait()
+        for router, daemon in ((r1, "zebra"), (r2, "ospfd")):
+            if daemon_pid(router, daemon) is None:
+                router.net.startRouterDaemons([daemon], replay_config=daemon == "ospfd")
+    wait_for(forwards("ospfd"), "ospfd with its neighbor again", count=90)
 
 
 def test_policy_label_taken():
