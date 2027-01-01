@@ -212,9 +212,9 @@ static void table_range_says(const struct life *life, unsigned int n)
 	/* the first word to the table manager, once */
 	if (!life->client->nh_reg_time) {
 		life->client->nh_reg_time = 1;
-		release_daemon_table_chunks(life->client);
+		table_manager_connect(life->client);
 	}
-	assert(assign_table_chunk(life->client->proto, life->client->instance, 10 + n, zvrf()));
+	assert(assign_table_chunk(life->client, 10 + n, zvrf()));
 }
 
 static bool table_range_there(unsigned int n)
@@ -223,7 +223,7 @@ static bool table_range_there(unsigned int n)
 	struct listnode *node;
 
 	for (ALL_LIST_ELEMENTS_RO(zvrf()->tbl_mgr->lc_list, node, tmc))
-		if (tmc->end - tmc->start + 1 == 10 + n && tmc->proto)
+		if (tmc->end - tmc->start + 1 == 10 + n && tmc->by.proto)
 			return true;
 	return false;
 }

@@ -27,6 +27,7 @@ KINDS = [
     "pseudowires",
     "labels asked for a prefix",
     "label ranges",
+    "table ranges",
     "SRv6 SIDs",
     "SRv6 locator chunks",
     "BFD requests",

@@ -68,6 +68,7 @@ enum zebra_gr_keeper {
 	KIND(fec_labels, "labels asked for a prefix", NOBODY, NONE)                               \
 	/* behind all that forwards with them */                                                  \
 	KIND(label_ranges, "label ranges", NOBODY, NONE)                                          \
+	KIND(table_ranges, "table ranges", NOBODY, NONE)                                          \
 	KIND(srv6_sids, "SRv6 SIDs", NOBODY, NONE)                                                \
 	KIND(srv6_locator_chunks, "SRv6 locator chunks", NOBODY, NONE)                            \
 	KIND(bfd_requests, "BFD requests", NOBODY, NONE)                                          \

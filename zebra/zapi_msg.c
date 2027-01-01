@@ -3100,10 +3100,10 @@ static void zread_table_manager_connect(struct zserv *client,
 	client->instance = instance;
 
 	/*
-	 * Release previous labels of same protocol and instance.
-	 * This is done in case it restarted from an unexpected shutdown.
+	 * Release what the sessions before it of its protocol and instance have:
+	 * it can be here before zebra saw the end of the last one.
 	 */
-	release_daemon_table_chunks(client);
+	table_manager_connect(client);
 
 	zsend_table_manager_connect_response(client, vrf_id, 0);
 
@@ -3252,7 +3252,7 @@ static void zread_get_table_chunk(struct zserv *client, struct stream *msg,
 	/* Get data. */
 	STREAM_GETL(s, size);
 
-	tmc = assign_table_chunk(client->proto, client->instance, size, zvrf);
+	tmc = assign_table_chunk(client, size, zvrf);
 	if (!tmc)
 		flog_err(EC_ZEBRA_TM_CANNOT_ASSIGN_CHUNK,
 			 "%s: Unable to assign Table Chunk of size %u",

@@ -30,20 +30,15 @@ extern "C" {
 
 /*
  * Table chunk struct
- * Client daemon which the chunk belongs to can be identified by either
- * proto (daemon protocol) + instance + VRF.
- * If the client then passes a non-empty value to keep field when it requests
- * for chunks, the chunks won't be garbage collected and the client will be
- * responsible of its release.
- * Otherwise, if the keep field is not set (value 0) for the chunk, it will be
- * automatically released when the client disconnects or when it reconnects
- * (in case it died unexpectedly, we can know it's the same because it will have
- * the same proto and instance values)
+ * It belongs to the session that asked for it and goes back with the end of that, or
+ * when the next session of the daemon with the same session id connects to the table
+ * manager.
  */
 struct table_manager_chunk {
 	vrf_id_t vrf_id;
-	uint8_t proto;
-	uint16_t instance;
+	/* the session that has it, NO_PROTO: nobody */
+	struct zebra_sayer by;
+	uint32_t session_id;
 	uint32_t start; /* First table RT ID of the chunk */
 	uint32_t end;   /* Last table RT ID of the chunk */
 };
@@ -59,12 +54,12 @@ struct table_manager {
 };
 
 void table_manager_enable(struct zebra_vrf *zvrf);
-struct table_manager_chunk *assign_table_chunk(uint8_t proto, uint16_t instance,
-					       uint32_t size,
+/* The client connects: what the sessions before it had is free, as if they had ended. */
+void table_manager_connect(const struct zserv *client);
+struct table_manager_chunk *assign_table_chunk(const struct zserv *client, uint32_t size,
 					       struct zebra_vrf *zvrf);
-int release_table_chunk(uint8_t proto, uint16_t instance, uint32_t start,
-			uint32_t end, struct zebra_vrf *zvrf);
-int release_daemon_table_chunks(struct zserv *client);
+int release_table_chunk(uint8_t proto, uint16_t instance, uint32_t start, uint32_t end,
+			struct zebra_vrf *zvrf);
 void table_manager_disable(struct zebra_vrf *zvrf);
 void table_manager_range(bool add, struct zebra_vrf *zvrf, uint32_t start,
 			 uint32_t end);

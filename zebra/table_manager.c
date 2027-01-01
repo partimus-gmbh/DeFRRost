@@ -62,13 +62,11 @@ void table_manager_enable(struct zebra_vrf *zvrf)
  * It first searches through the list to check if there's one available
  * (previously released). Otherwise it creates and assigns a new one
  *
- * @param proto Daemon protocol of client, to identify the owner
- * @param instance Instance, to identify the owner
- * @para size Size of the table chunk
+ * @param client Session that asks, the owner from now on
+ * @param size Size of the table chunk
  * @return Pointer to the assigned table chunk
  */
-struct table_manager_chunk *assign_table_chunk(uint8_t proto, uint16_t instance,
-					       uint32_t size,
+struct table_manager_chunk *assign_table_chunk(const struct zserv *client, uint32_t size,
 					       struct zebra_vrf *zvrf)
 {
 	struct table_manager_chunk *tmc;
@@ -81,10 +79,9 @@ struct table_manager_chunk *assign_table_chunk(uint8_t proto, uint16_t instance,
 
 	/* first check if there's one available */
 	for (ALL_LIST_ELEMENTS_RO(zvrf->tbl_mgr->lc_list, node, tmc)) {
-		if (tmc->proto == NO_PROTO
-		    && tmc->end - tmc->start + 1 == size) {
-			tmc->proto = proto;
-			tmc->instance = instance;
+		if (tmc->by.proto == NO_PROTO && tmc->end - tmc->start + 1 == size) {
+			tmc->by = zserv_sayer(client, table_ranges);
+			tmc->session_id = client->session_id;
 			return tmc;
 		}
 	}
@@ -136,8 +133,8 @@ struct table_manager_chunk *assign_table_chunk(uint8_t proto, uint16_t instance,
 		}
 	}
 	tmc->end = tmc->start + size - 1;
-	tmc->proto = proto;
-	tmc->instance = instance;
+	tmc->by = zserv_sayer(client, table_ranges);
+	tmc->session_id = client->session_id;
 	listnode_add(zvrf->tbl_mgr->lc_list, tmc);
 
 	return tmc;
@@ -174,13 +171,12 @@ int release_table_chunk(uint8_t proto, uint16_t instance, uint32_t start,
 			continue;
 		if (tmc->end != end)
 			continue;
-		if (tmc->proto != proto || tmc->instance != instance) {
+		if (tmc->by.proto != proto || tmc->by.instance != instance) {
 			flog_err(EC_ZEBRA_TM_DAEMON_MISMATCH,
 				 "%s: Daemon mismatch!!", __func__);
 			continue;
 		}
-		tmc->proto = NO_PROTO;
-		tmc->instance = 0;
+		tmc->by = (struct zebra_sayer){ .proto = NO_PROTO };
 		ret = 0;
 		break;
 	}
@@ -191,46 +187,47 @@ int release_table_chunk(uint8_t proto, uint16_t instance, uint32_t start,
 	return ret;
 }
 
-/**
- * Release table chunks from a client.
- *
- * Called on client disconnection or reconnection. It only releases chunks
- * with empty keep value.
- *
- * @param client the client to release chunks from
- * @return Number of chunks released
+/*
+ * The ranges that the end takes are nobody's. With session_id only those of sessions
+ * with that one. Returns how many.
  */
-int release_daemon_table_chunks(struct zserv *client)
+static unsigned long table_ranges_end(const struct zebra_client_end *end,
+				      const uint32_t *session_id)
 {
-	uint8_t proto = client->proto;
-	uint16_t instance = client->instance;
-	struct listnode *node;
+	/* all VRFs share the one of the default VRF */
+	struct zebra_vrf *zvrf = zebra_vrf_lookup_by_id(VRF_DEFAULT);
 	struct table_manager_chunk *tmc;
-	int count = 0;
-	int ret;
-	struct vrf *vrf;
-	struct zebra_vrf *zvrf;
+	struct listnode *node;
+	unsigned long n = 0;
 
-	RB_FOREACH (vrf, vrf_name_head, &vrfs_by_name) {
-		zvrf = vrf->info;
-
-		if (!zvrf)
+	if (!zvrf || !zvrf->tbl_mgr)
+		return 0;
+	for (ALL_LIST_ELEMENTS_RO(zvrf->tbl_mgr->lc_list, node, tmc)) {
+		if (!zebra_client_end_takes(end, &tmc->by) ||
+		    (session_id && tmc->session_id != *session_id))
 			continue;
-		if (vrf->vrf_id != VRF_DEFAULT)
-			continue;
-		for (ALL_LIST_ELEMENTS_RO(zvrf->tbl_mgr->lc_list, node, tmc)) {
-			if (tmc->proto == proto && tmc->instance == instance) {
-				ret = release_table_chunk(
-					tmc->proto, tmc->instance, tmc->start,
-					tmc->end, zvrf);
-				if (ret == 0)
-					count++;
-			}
-		}
+		tmc->by = (struct zebra_sayer){ .proto = NO_PROTO };
+		n++;
 	}
-	zlog_debug("%s: Released %d table chunks", __func__, count);
+	return n;
+}
 
-	return count;
+unsigned long zebra_client_end_table_ranges(struct zserv *client,
+					    const struct zebra_client_end *end)
+{
+	return table_ranges_end(end, NULL);
+}
+
+void table_manager_connect(const struct zserv *client)
+{
+	const struct zebra_client_end end = {
+		.proto = client->proto,
+		.instance = client->instance,
+		.said.last = zserv_client_number(client),
+		.kind = ZEBRA_KIND_table_ranges,
+	};
+
+	table_ranges_end(&end, &client->session_id);
 }
 
 static void table_range_add(struct zebra_vrf *zvrf, uint32_t start,
