@@ -15,6 +15,7 @@
 
 #include "lib/command.h"
 #include "lib/debug.h"
+#include "lib/frr_pthread.h"
 #include "lib/frrevent.h"
 #include "lib/lib_vty.h"
 #include "lib/northbound.h"
@@ -34,6 +35,7 @@
 #include "zebra/zebra_dplane.h"
 #include "zebra/zebra_mpls.h"
 #include "zebra/zebra_nhg.h"
+#include "zebra/zebra_opaque.h"
 #include "zebra/zebra_pbr.h"
 #include "zebra/zebra_router.h"
 #include "zebra/zebra_srte.h"
@@ -83,11 +85,21 @@ static void check(const char *what, const char *name, bool ok)
 /* who got the last message */
 static struct zserv *told;
 
+/* the opaque messages that got somewhere, by their type, in the thread that hands them on */
+static _Atomic unsigned int opaque_got[256];
+
 __typeof__(zserv_send_message) __wrap_zserv_send_message;
 
 int __wrap_zserv_send_message(struct zserv *client, struct stream *msg)
 {
-	told = client;
+	struct zmsghdr hdr;
+
+	stream_set_getp(msg, 0);
+	zapi_parse_header(msg, &hdr);
+	if (hdr.command == ZEBRA_OPAQUE_MESSAGE)
+		opaque_got[stream_getl(msg) % array_size(opaque_got)]++;
+	else
+		told = client;
 	stream_free(msg);
 	return 0;
 }
@@ -429,6 +441,58 @@ static bool tc_filter_there(unsigned int n)
 	return hash_lookup(zrouter.filter_hash, &filter);
 }
 
+/* the type of the messages that the observer alone asked for */
+#define OPAQUE_LAST 200
+
+static struct zserv *observer;
+
+static void opaque_says(const struct life *life, unsigned int n)
+{
+	struct stream *s = message(ZEBRA_OPAQUE_REGISTER);
+
+	stream_putl(s, 10 + n);
+	stream_putc(s, life->client->proto);
+	stream_putw(s, life->client->instance);
+	stream_putl(s, life->client->session_id);
+	says(life->client, s);
+}
+
+static void opaque_sent(uint32_t type)
+{
+	struct stream *s = message(ZEBRA_OPAQUE_MESSAGE);
+
+	stream_putl(s, type);
+	stream_putw(s, 0);
+	stream_putc(s, observer->proto);
+	stream_putw(s, observer->instance);
+	stream_putl(s, observer->session_id);
+	says(observer, s);
+}
+
+/* Whether a message of the type gets to anybody. The one behind it tells when it was sent. */
+static bool opaque_there(unsigned int n)
+{
+	unsigned int before = opaque_got[10 + n], last = opaque_got[OPAQUE_LAST];
+
+	opaque_sent(10 + n);
+	opaque_sent(OPAQUE_LAST);
+	for (unsigned int i = 0; i < 10000 && opaque_got[OPAQUE_LAST] == last; i++)
+		usleep(1000);
+	assert(opaque_got[OPAQUE_LAST] != last);
+	return opaque_got[10 + n] != before;
+}
+
+static void opaque_begins(void)
+{
+	struct life life = { .client = session(ZEBRA_ROUTE_ISIS, 0, 0, false) };
+
+	frr_pthread_init();
+	zebra_opaque_init();
+	zebra_opaque_start();
+	observer = life.client;
+	opaque_says(&life, OPAQUE_LAST - 10);
+}
+
 static const struct kind {
 	const char *name;
 	uint8_t proto;
@@ -441,6 +505,7 @@ static const struct kind {
 	{ "PBR set", ZEBRA_ROUTE_BGP, ipset_says, ipset_there },
 	{ "PBR set entry", ZEBRA_ROUTE_BGP, ipset_entry_says, ipset_entry_there },
 	{ "PBR iptable", ZEBRA_ROUTE_BGP, iptable_says, iptable_there },
+	{ "opaque registration", ZEBRA_ROUTE_LDP, opaque_says, opaque_there },
 	{ "tc qdisc", ZEBRA_ROUTE_SHARP, tc_qdisc_says, tc_qdisc_there },
 	{ "tc class", ZEBRA_ROUTE_SHARP, tc_class_says, tc_class_there },
 	{ "tc filter", ZEBRA_ROUTE_SHARP, tc_filter_says, tc_filter_there },
@@ -568,6 +633,7 @@ int main(int argc, char **argv)
 	zebra_vrf_init();
 	zebra_mpls_turned_on();
 	label_manager_init();
+	opaque_begins();
 	lo = if_get_by_name("lo", VRF_DEFAULT, VRF_DEFAULT_NAME);
 	if_set_index(lo, 1);
 
@@ -588,6 +654,8 @@ int main(int argc, char **argv)
 		late_end(&kinds[i]);
 	}
 	late_answer();
+	zebra_opaque_stop();
+	zebra_opaque_finish();
 
 	printf("end.\n");
 	/* the dataplane's provider and the requests it queued stay: no thread runs it */

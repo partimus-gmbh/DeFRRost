@@ -16,6 +16,7 @@ KINDS = [
     "PBR set",
     "PBR set entry",
     "PBR iptable",
+    "opaque registration",
     "tc qdisc",
     "tc class",
     "tc filter",
