@@ -186,6 +186,35 @@ def test_sessions_as_they_are(daemon):
     follows(daemon)
 
 
+@pytest.mark.parametrize("daemon", ["ospfd", "ospf6d"])
+def test_no_external_routes_meanwhile(daemon):
+    """r1 redistributes nothing for a while: it announces no default route, and the
+    one that it gets itself meanwhile as soon as it redistributes again."""
+    r1 = get_topogen().gears["r1"]
+    config = "configure terminal\nrouter %s\n%%sredistribute kernel\nend" % (
+        {"ospfd": "ospf", "ospf6d": "ospf6"}[daemon]
+    )
+
+    r1.vtysh_multicmd(config % "no ")
+    wait_for(default_at_r2(daemon, False), "%s redistributes nothing" % daemon)
+    r1.vtysh_multicmd(config % "")
+    wait_for(default_at_r2(daemon, True), "%s redistributes again" % daemon)
+
+    default_route(daemon, False)
+    wait_for(default_at_r2(daemon, False), "%s, no default route" % daemon)
+    r1.vtysh_multicmd(config % "no ")
+    default_route(daemon, True)
+    command = "show %s route %s json" % (
+        ("ip", "0.0.0.0/0") if daemon == "ospfd" else ("ipv6", "::/0")
+    )
+    wait_for(
+        lambda: None if "static" in r1.vtysh_cmd(command) else "none",
+        "r1's default route",
+    )
+    r1.vtysh_multicmd(config % "")
+    wait_for(default_at_r2(daemon, True), "%s, a default route by now" % daemon)
+
+
 @pytest.mark.parametrize("daemon", DAEMONS)
 def test_sessions_end(daemon):
     "The daemon's sessions to zebra end, nothing else does."
