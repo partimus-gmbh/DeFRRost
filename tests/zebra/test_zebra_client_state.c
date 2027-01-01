@@ -179,6 +179,145 @@ static struct zebra_vrf *zvrf(void)
 /* each thing is about number n, 0 to 2 */
 #define NTHINGS 3
 
+static void vrf_label_says(const struct life *life, unsigned int n)
+{
+	static const afi_t afis[NTHINGS] = { AFI_IP, AFI_IP6, AFI_L2VPN };
+	struct stream *s = message(ZEBRA_VRF_LABEL);
+
+	stream_putl(s, 100 + n);
+	stream_putc(s, afis[n]);
+	stream_putc(s, ZEBRA_LSP_BGP);
+	says(life->client, s);
+}
+
+static bool vrf_label_there(unsigned int n)
+{
+	static const afi_t afis[NTHINGS] = { AFI_IP, AFI_IP6, AFI_L2VPN };
+	struct zebra_lsp *lsp = mpls_lsp_find(zvrf(), 100 + n);
+
+	return zvrf()->label[afis[n]] == 100 + n && lsp && nhlfe_list_first(&lsp->nhlfe_list);
+}
+
+/* What waits in zebra's queue is done. */
+static void queue_done(void)
+{
+	struct event event;
+
+	while (zebra_rib_meta_queue_size() && event_fetch(zrouter.master, &event))
+		event_call(&event);
+}
+
+static void table_range_says(const struct life *life, unsigned int n)
+{
+	/* the first word to the table manager, once */
+	if (!life->client->nh_reg_time) {
+		life->client->nh_reg_time = 1;
+		release_daemon_table_chunks(life->client);
+	}
+	assert(assign_table_chunk(life->client->proto, life->client->instance, 10 + n, zvrf()));
+}
+
+static bool table_range_there(unsigned int n)
+{
+	struct table_manager_chunk *tmc;
+	struct listnode *node;
+
+	for (ALL_LIST_ELEMENTS_RO(zvrf()->tbl_mgr->lc_list, node, tmc))
+		if (tmc->end - tmc->start + 1 == 10 + n && tmc->proto)
+			return true;
+	return false;
+}
+
+/* The daemon forwards label to 192.0.2.2, and with fec labels the route of that as well. */
+static void mpls_says(struct zserv *client, mpls_label_t label, const struct prefix *fec)
+{
+	struct zapi_labels zl = {
+		.type = lsp_type_from_re_type(client->proto),
+		.local_label = label,
+		.nexthop_num = 1,
+	};
+	struct stream *s = stream_new(ZEBRA_MAX_PACKET_SIZ);
+
+	zl.nexthops[0].type = NEXTHOP_TYPE_IPV4;
+	zl.nexthops[0].gate.ipv4.s_addr = htonl(0xc0000202);
+	zl.nexthops[0].label_num = 1;
+	zl.nexthops[0].labels[0] = label + 1000;
+	if (fec) {
+		SET_FLAG(zl.message, ZAPI_LABELS_FTN);
+		zl.route.prefix = *fec;
+		zl.route.type = ZEBRA_ROUTE_OSPF;
+	}
+	zapi_labels_encode(s, ZEBRA_MPLS_LABELS_ADD, &zl);
+	says(client, s);
+	queue_done();
+}
+
+static bool mpls_there(mpls_label_t label)
+{
+	struct zebra_lsp *lsp = mpls_lsp_find(zvrf(), label);
+	struct zebra_nhlfe *nhlfe;
+
+	if (lsp)
+		frr_each (nhlfe_list, &lsp->nhlfe_list, nhlfe)
+			if (!CHECK_FLAG(nhlfe->flags, NHLFE_FLAG_DELETED))
+				return true;
+	return false;
+}
+
+static void mpls_entry_says(const struct life *life, unsigned int n)
+{
+	mpls_says(life->client, 500 + n, NULL);
+}
+
+static bool mpls_entry_there(unsigned int n)
+{
+	return mpls_there(500 + n);
+}
+
+/* The route of another daemon to 10.0.n.0/24. */
+static struct route_entry *labelled_route(unsigned int n, struct prefix *p)
+{
+	struct nexthop nh = {
+		.type = NEXTHOP_TYPE_IPV4,
+		.vrf_id = VRF_DEFAULT,
+		.gate.ipv4.s_addr = htonl(0xc0000202),
+	};
+	struct route_entry *re = NULL;
+	struct route_node *rn;
+
+	*p = (struct prefix){ .family = AF_INET, .prefixlen = 24 };
+	p->u.prefix4.s_addr = htonl(0x0a000000 + (n << 8));
+	rn = route_node_lookup(zvrf()->table[AFI_IP][SAFI_UNICAST], p);
+	if (!rn) {
+		rib_add(AFI_IP, SAFI_UNICAST, VRF_DEFAULT, ZEBRA_ROUTE_OSPF, 0, 0, p, NULL, &nh, 0,
+			zvrf()->table_id, 0, 0, 110, 0, false, true);
+		queue_done();
+		rn = route_node_lookup(zvrf()->table[AFI_IP][SAFI_UNICAST], p);
+	}
+	assert(rn);
+	RNODE_FOREACH_RE (rn, re)
+		if (!CHECK_FLAG(re->status, ROUTE_ENTRY_REMOVED))
+			break;
+	assert(re);
+	route_unlock_node(rn);
+	return re;
+}
+
+static void route_label_says(const struct life *life, unsigned int n)
+{
+	struct prefix p;
+
+	(void)labelled_route(n, &p);
+	mpls_says(life->client, 600 + n, &p);
+}
+
+static bool route_label_there(unsigned int n)
+{
+	struct prefix p;
+
+	return labelled_route(n, &p)->nhe->nhg.nexthop->nh_label;
+}
+
 static void label_range_says(const struct life *life, unsigned int n)
 {
 	struct label_manager_chunk *lmc = NULL;
@@ -202,6 +341,20 @@ static bool label_range_there(unsigned int n)
 	return false;
 }
 
+/* The entry of the first segment of the policies, which nobody installs. */
+static void first_segment(void)
+{
+	union g_addr gate = { .ipv4.s_addr = htonl(0xc0000202) };
+	const mpls_label_t out = 3000;
+	struct zebra_lsp *lsp;
+
+	mpls_lsp_install(zvrf(), ZEBRA_LSP_STATIC, 3000, 1, &out, NEXTHOP_TYPE_IPV4, &gate, 0);
+	lsp = mpls_lsp_find(zvrf(), 3000);
+	lsp->best_nhlfe = nhlfe_list_first(&lsp->nhlfe_list);
+	SET_FLAG(lsp->best_nhlfe->flags, NHLFE_FLAG_SELECTED);
+	lsp->addr_family = AF_INET;
+}
+
 static void sr_policy_says(const struct life *life, unsigned int n)
 {
 	struct zapi_sr_policy zp = {
@@ -215,6 +368,7 @@ static void sr_policy_says(const struct life *life, unsigned int n)
 	};
 	struct stream *s = stream_new(ZEBRA_MAX_PACKET_SIZ);
 
+	first_segment();
 	zapi_sr_policy_encode(s, ZEBRA_SR_POLICY_SET, &zp);
 	says(life->client, s);
 }
@@ -531,6 +685,10 @@ static const struct kind {
 	void (*says)(const struct life *life, unsigned int n);
 	bool (*there)(unsigned int n);
 } kinds[] = {
+	{ "VRF label", ZEBRA_ROUTE_BGP, vrf_label_says, vrf_label_there },
+	{ "MPLS entry", ZEBRA_ROUTE_OSPF, mpls_entry_says, mpls_entry_there },
+	{ "label on a route", ZEBRA_ROUTE_LDP, route_label_says, route_label_there },
+	{ "table range", ZEBRA_ROUTE_BGP, table_range_says, table_range_there },
 	{ "label range", ZEBRA_ROUTE_OSPF, label_range_says, label_range_there },
 	{ "SR policy", ZEBRA_ROUTE_SRTE, sr_policy_says, sr_policy_there },
 	{ "PBR rule", ZEBRA_ROUTE_PBR, pbr_rule_says, pbr_rule_there },
@@ -677,6 +835,41 @@ static void restart_keeps_ra(void)
 	check("router advertisement", "it goes with its session", !ra_asked(1));
 }
 
+static void vrf_label(struct zserv *client, vrf_id_t vrf_id, afi_t afi, mpls_label_t label)
+{
+	struct stream *s = stream_new(ZEBRA_MAX_PACKET_SIZ);
+
+	zclient_create_header(s, ZEBRA_VRF_LABEL, vrf_id);
+	stream_putl(s, label);
+	stream_putc(s, afi);
+	stream_putc(s, ZEBRA_LSP_BGP);
+	says(client, s);
+}
+
+/* The next bgpd has other labels for its VRFs, among them those of the last one. */
+static void vrf_labels_move(void)
+{
+	struct vrf *red = vrf_get(10, "red");
+	struct life old = begins(ZEBRA_ROUTE_BGP, 0), new;
+
+	vrf_enable(red);
+	if_set_index(if_get_by_name("red", 10, "red"), 10);
+	vrf_label(old.client, 10, AFI_IP, 300);
+	vrf_label(old.client, VRF_DEFAULT, AFI_IP, 301);
+	vrf_label(old.client, VRF_DEFAULT, AFI_IP6, 301);
+	assert(mpls_there(300) && mpls_there(301));
+	new = begins(ZEBRA_ROUTE_BGP, 0);
+	vrf_label(new.client, VRF_DEFAULT, AFI_L2VPN, 300);
+	vrf_label(new.client, VRF_DEFAULT, AFI_IP6, 301);
+	ends(&old);
+	check("VRF label", "the late end leaves the label that another VRF has now",
+	      mpls_there(300) && zebra_vrf_lookup_by_id(10)->label[AFI_IP] == MPLS_LABEL_NONE);
+	check("VRF label", "the late end leaves the label that another family has still",
+	      mpls_there(301) && zvrf()->label[AFI_IP] == MPLS_LABEL_NONE);
+	ends(&new);
+	check("VRF label", "both go with the next session", !mpls_there(300) && !mpls_there(301));
+}
+
 static const struct label_manager_chunk *range_from(uint32_t start)
 {
 	struct label_manager_chunk *lmc;
@@ -781,8 +974,6 @@ static const struct frr_yang_module_info *const modules[] = { ZEBRA_YANG_MODULES
 
 int main(int argc, char **argv)
 {
-	union g_addr gate = { .ipv4.s_addr = htonl(0xc0000202) };
-	const mpls_label_t out = 3000;
 	struct interface *lo;
 	struct vrf *vrf;
 
@@ -811,6 +1002,8 @@ int main(int argc, char **argv)
 	table_manager_enable(zebra_vrf_alloc(vrf));
 	vrf_enable(vrf);
 	zebra_vrf_init();
+	zvrf()->table[AFI_IP][SAFI_UNICAST] = zebra_router_get_table(zvrf(), zvrf()->table_id,
+								     AFI_IP, SAFI_UNICAST);
 	zebra_mpls_turned_on();
 	label_manager_init();
 	zebra_srv6_init();
@@ -818,16 +1011,6 @@ int main(int argc, char **argv)
 	lo = if_get_by_name("lo", VRF_DEFAULT, VRF_DEFAULT_NAME);
 	if_set_index(lo, 1);
 	if_set_index(if_get_by_name("eth0", VRF_DEFAULT, VRF_DEFAULT_NAME), 2);
-
-	/* the first segment of the policies */
-	mpls_lsp_install(zvrf(), ZEBRA_LSP_STATIC, 3000, 1, &out, NEXTHOP_TYPE_IPV4, &gate, 0);
-	{
-		struct zebra_lsp *lsp = mpls_lsp_find(zvrf(), 3000);
-
-		lsp->best_nhlfe = nhlfe_list_first(&lsp->nhlfe_list);
-		SET_FLAG(lsp->best_nhlfe->flags, NHLFE_FLAG_SELECTED);
-		lsp->addr_family = AF_INET;
-	}
 
 	for (unsigned int i = 0; i < array_size(kinds); i++) {
 		goes_with_its_session(&kinds[i]);
@@ -838,6 +1021,7 @@ int main(int argc, char **argv)
 	late_answer();
 	restart_keeps_ra();
 	same_range_again();
+	vrf_labels_move();
 	two_daemons();
 	zebra_opaque_stop();
 	zebra_opaque_finish();

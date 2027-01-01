@@ -10,6 +10,10 @@ class TestZebraClientState(frrtest.TestMultiOut):
 
 
 KINDS = [
+    "VRF label",
+    "MPLS entry",
+    "label on a route",
+    "table range",
     "label range",
     "SR policy",
     "PBR rule",
@@ -48,6 +52,12 @@ for case in [
     "and the late end takes nothing of it",
 ]:
     TestZebraClientState.okfail("label range, " + case)
+for case in [
+    "the late end leaves the label that another VRF has now",
+    "the late end leaves the label that another family has still",
+    "both go with the next session",
+]:
+    TestZebraClientState.okfail("VRF label, " + case)
 for case in [
     "the older one that lives on is warned of",
     "one that has ended is not",
