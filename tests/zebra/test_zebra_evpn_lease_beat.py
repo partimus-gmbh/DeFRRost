@@ -15,6 +15,7 @@ CASES = [
     "nor while bgpd and zebra begin",
     "no port closes while a main thread is busy",
     "nor while an older bgpd goes on beside a newer one, and ends",
+    "nor one that the lease or the loss of LACP holds closed when the other one ends",
     "from each state the port opens again",
 ]
 
@@ -34,6 +35,8 @@ PLANTS = [
     "the clock stands while the machine sleeps",
     "bgpd takes leave without a last heartbeat",
     "the rest of a message is never written",
+    "the lease comes back and opens a port that is given away",
+    "a port that was given away keeps its word",
 ]
 
 for case in CASES + ["it is seen when " + plant for plant in PLANTS]:
