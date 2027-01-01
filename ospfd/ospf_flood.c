@@ -423,27 +423,15 @@ int ospf_flood(struct ospf *ospf, struct ospf_neighbor *nbr,
 	/* If there is already a database copy, and if the
 	   database copy was received via flooding and installed less
 	   than MinLSArrival seconds ago, discard the new LSA
-	   (without acknowledging it). */
-	if (current != NULL) /* -- endo. */
-	{
-		if (IS_LSA_SELF(current)
-		    && LS_AGE_RAW(current) == OSPF_LSA_INITIAL_AGE
-		    && ntohl(current->data->ls_seqnum)
-					== OSPF_INITIAL_SEQUENCE_NUMBER) {
-			if (IS_DEBUG_OSPF_EVENT)
-				zlog_debug(
-					"%s:LSA[Flooding]: Got a self-originated LSA, while local one is initial instance.",
-					ospf_get_name(ospf));
-			; /* Accept this LSA for quick LSDB resynchronization.
-			     */
-		} else if (monotime_since(&current->tv_recv, NULL)
-			   < ospf->min_ls_arrival * 1000LL) {
-			if (IS_DEBUG_OSPF_EVENT)
-				zlog_debug(
-					"%s:LSA[Flooding]: LSA is received recently.",
-					ospf_get_name(ospf));
-			return -1;
-		}
+	   (without acknowledging it). A copy that this router made
+	   itself never keeps the new one out: that one has to be
+	   answered (section 13.4). */
+	if (current && CHECK_FLAG(current->flags, OSPF_LSA_RECEIVED) &&
+	    monotime_since(&current->tv_recv, NULL) < ospf->min_ls_arrival * 1000LL) {
+		if (IS_DEBUG_OSPF_EVENT)
+			zlog_debug("%s:LSA[Flooding]: LSA is received recently.",
+				   ospf_get_name(ospf));
+		return -1;
 	}
 
 	/* Flood the new LSA out some subset of the router's interfaces.
