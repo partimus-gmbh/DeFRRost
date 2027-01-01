@@ -16,11 +16,16 @@ like :abbr:`OSPF`. ISIS is widely used in large networks such as :abbr:`ISP
 Configuring isisd
 =================
 
-There are no *isisd* specific options. Common options can be specified
-(:ref:`common-invocation-options`) to *isisd*. *isisd* needs to acquire
-interface information from *zebra* in order to function. Therefore *zebra* must
-be running before invoking *isisd*. Also, if *zebra* is restarted then *isisd*
-must be too.
+Common options can be specified (:ref:`common-invocation-options`) to *isisd*.
+The option ``-I`` (``--int_num``), once the instance of the session to the label
+manager, is accepted without effect, and *isisd* logs a warning.
+
+*isisd* needs to acquire interface information from *zebra* in order to function.
+When *zebra* is restarted, *isisd* connects to it again and asks for its label
+blocks again with the same numbers, and the labels are installed again. When
+somebody else holds a part of a block by then, *isisd* logs an error, stops
+segment routing in that area and withdraws what it has announced of it. It asks
+again when the blocks are configured and at the next connection to *zebra*.
 
 .. include:: config-include.rst
 
@@ -694,6 +699,16 @@ Known limitations:
    Set the Segment Routing Global Block i.e. the label range used by MPLS
    to store label in the MPLS FIB for Prefix SID. Optionally sets also the
    Segment Routing Local Block. The negative command always unsets both.
+
+   Labels that bgpd, ldpd and others take as they need them come from the
+   lowest free ones on, unless ``/configure router mpls dynamic-label-block``
+   names a block for them (:ref:`zebra-mpls`). With such a daemon on the router
+   set that block, outside of the blocks given here. Without it the other daemon
+   can have a label of these blocks first, behind a restart of zebra for
+   example. Then Segment Routing is withdrawn from the neighbors, its labels are
+   not installed, and one log line says so. It is tried again when the blocks are
+   configured and at the next connection to zebra, not when the other daemon
+   gives its labels back.
 
 .. clicmd:: segment-routing node-msd (1-16)
 
