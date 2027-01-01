@@ -645,6 +645,36 @@ static void restart_keeps_ra(void)
 	check("router advertisement", "it goes with its session", !ra_asked(1));
 }
 
+/* The daemon starts again. The process of its last life has ended before that, or lives. */
+static bool older_warned(bool lives)
+{
+	struct zserv *old = session(ZEBRA_ROUTE_SHARP, 7, 0, false), *new;
+	bool warned;
+	int ends[2];
+
+	close(old->sock);
+	assert(!socketpair(AF_UNIX, SOCK_STREAM, 0, ends));
+	old->sock = ends[0];
+	/* what it said last is not read yet */
+	assert(write(ends[1], "x", 1) == 1);
+	if (!lives)
+		close(ends[1]);
+	new = session(ZEBRA_ROUTE_SHARP, 7, 0, false);
+	warned = old->older_warned;
+	assert(!new->older_warned);
+	zserv_close_client(old);
+	zserv_close_client(new);
+	if (lives)
+		close(ends[1]);
+	return warned;
+}
+
+static void two_daemons(void)
+{
+	check("two daemons", "the older one that lives on is warned of", older_warned(true));
+	check("two daemons", "one that has ended is not", !older_warned(false));
+}
+
 /* The answer to a daemon that is gone goes to nobody. */
 static void late_answer(void)
 {
@@ -736,6 +766,7 @@ int main(int argc, char **argv)
 	}
 	late_answer();
 	restart_keeps_ra();
+	two_daemons();
 	zebra_opaque_stop();
 	zebra_opaque_finish();
 

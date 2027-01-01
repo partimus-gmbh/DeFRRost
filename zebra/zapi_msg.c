@@ -4425,6 +4425,7 @@ void zserv_handle_commands(struct zserv *client, struct stream_fifo *fifo)
 		 * its routes cannot say that they are complete.
 		 */
 		if (!zserv_client_is_newest(client)) {
+			zserv_client_older_check(client);
 			if (IS_ZEBRA_DEBUG_PACKET && IS_ZEBRA_DEBUG_RECV)
 				zlog_debug("%s of an older session of %s dropped",
 					   zserv_command_string(hdr.command),

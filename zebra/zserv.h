@@ -144,6 +144,9 @@ struct zserv {
 	 */
 	bool followed;
 
+	/* The warning is out that this one is not heard and its daemon lives on. */
+	bool older_warned;
+
 	/* For managing this node in the client list */
 	struct zserv_client_list_item client_list_entry;
 
@@ -514,6 +517,12 @@ extern bool zserv_session_is_open(uint32_t number);
  * ended before its own HELLO and is kept for its restart.
  */
 extern bool zserv_client_is_newest(const struct zserv *client);
+
+/*
+ * Warn, once for a session, when a session that is not heard any more has a daemon that
+ * lives on: two of one protocol and instance run, which zebra cannot serve.
+ */
+extern void zserv_client_older_check(struct zserv *client);
 
 /*
  * The session said who it is (its HELLO named a protocol): it joins the life

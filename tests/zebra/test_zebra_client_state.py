@@ -42,3 +42,8 @@ for case in [
     "it goes with its session",
 ]:
     TestZebraClientState.okfail("router advertisement, " + case)
+for case in [
+    "the older one that lives on is warned of",
+    "one that has ended is not",
+]:
+    TestZebraClientState.okfail("two daemons, " + case)

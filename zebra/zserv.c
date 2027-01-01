@@ -931,7 +931,7 @@ void zserv_client_identified(struct zserv *client)
 {
 	/* the last name given, 0 is none */
 	static uint32_t last;
-	struct zserv *other;
+	struct zserv *other, *older;
 	uint32_t before = 0, behind = 0;
 
 	if (client->generation)
@@ -944,10 +944,9 @@ void zserv_client_identified(struct zserv *client)
 				continue;
 			/* whichever of the two HELLOs is handled last */
 			if (other->session_id == client->session_id) {
-				if (other->number < client->number)
-					other->followed = true;
-				else
-					client->followed = true;
+				older = other->number < client->number ? other : client;
+				older->followed = true;
+				zserv_client_older_check(older);
 			}
 			if (other->number < client->number)
 				before = other->generation;
@@ -1904,6 +1903,21 @@ bool zserv_session_is_open(uint32_t number)
 bool zserv_client_is_newest(const struct zserv *client)
 {
 	return !client->followed && !zebra_gr_is_older_than_stale(client);
+}
+
+void zserv_client_older_check(struct zserv *client)
+{
+	struct pollfd peer = { .fd = client->sock, .events = POLLRDHUP };
+
+	if (client->older_warned || client->sock < 0 || zserv_client_is_newest(client))
+		return;
+	/* a daemon that ended is there until what it said is read */
+	if (poll(&peer, 1, 0) < 0 || CHECK_FLAG(peer.revents, POLLRDHUP | POLLHUP | POLLERR))
+		return;
+
+	client->older_warned = true;
+	zlog_warn("Two %s daemons of instance %u are connected. The one that connected first, session %u, is not heard any more: stop it.",
+		  zebra_route_string(client->proto), client->instance, zserv_client_number(client));
 }
 
 /* This command is for debugging purpose. */
