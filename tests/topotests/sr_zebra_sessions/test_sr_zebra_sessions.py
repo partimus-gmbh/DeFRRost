@@ -445,6 +445,13 @@ def prefix_lsa(number, index):
     )
 
 
+def no_neighbor():
+    "A check: r1's ospfd has no neighbor."
+    r1 = get_topogen().gears["r1"]
+    out = r1.vtysh_cmd("show ip ospf neighbor json", daemon="ospfd")
+    return out if json.loads(out).get("neighbors") else None
+
+
 @contextlib.contextmanager
 def announced(*lsas):
     """r2 announces lsas. At the end another ospfd runs there: the one that knows the
@@ -461,6 +468,8 @@ def announced(*lsas):
             r2.net.killRouterDaemons(["ospfd"])
         process.kill()
         process.wait()
+        # one that is back at once gets other labels for its link
+        wait_for(no_neighbor, "r1 without a neighbor")
         r2.net.startRouterDaemons(["ospfd"])
         if daemon_pid(r1, "zebra") is None:
             r1.net.startRouterDaemons(["zebra"], replay_config=False)
@@ -489,10 +498,6 @@ def test_neighbor_gone_meanwhile():
     database: the next zebra gets no label to that neighbor."""
     tgen = get_topogen()
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
-
-    def no_neighbor():
-        out = r1.vtysh_cmd("show ip ospf neighbor json", daemon="ospfd")
-        return out if json.loads(out).get("neighbors") else None
 
     with announced(LINK_LSA):
         wait_for(has_label(GLOBAL_LINK_LABEL), "the label of r2's link")
