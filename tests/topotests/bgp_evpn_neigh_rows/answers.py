@@ -7,7 +7,7 @@
 """
 Many hosts behind one device that say nothing by themselves and answer when asked.
 
-argv: device, seconds. An ARP request or neighbor solicitation to the MAC of a host is
+argv: device, seconds, and the MACs of hosts that do not answer. An ARP request or neighbor solicitation to the MAC of a host is
 answered with that MAC, whatever address it asks for. Prints how many came in each
 second and how many frames came at all, as JSON, when the seconds are over or it is
 told to end (SIGTERM).
@@ -34,10 +34,10 @@ def checksum(data):
     return ~total & 0xFFFF
 
 
-def answer(frame):
+def answer(frame, dead):
     "The answer to the question in frame, None if it is none to a host here"
     to, sender, kind = frame[:6], frame[6:12], frame[12:14]
-    if not to.startswith(PREFIX):
+    if not to.startswith(PREFIX) or to in dead:
         return None
     if kind == ARP and frame[20:22] == b"\x00\x01":
         head = frame[14:20] + b"\x00\x02"
@@ -71,6 +71,7 @@ def main():
     mreq = struct.pack("IHH8s", socket.if_nametoindex(sys.argv[1]), 1, 0, b"")
     sock.setsockopt(263, 1, mreq)
     sock.settimeout(0.2)
+    dead = {bytes.fromhex(mac.replace(":", "")) for mac in sys.argv[3:]}
     seconds, seen = [0] * int(sys.argv[2]), 0
     begin = time.monotonic()
     try:
@@ -82,7 +83,7 @@ def main():
             if where[2] == socket.PACKET_OUTGOING:
                 continue
             seen += 1
-            reply = answer(frame)
+            reply = answer(frame, dead)
             if reply:
                 sock.send(reply)
                 seconds[min(int(time.monotonic() - begin), len(seconds) - 1)] += 1

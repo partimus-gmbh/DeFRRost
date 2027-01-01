@@ -198,11 +198,13 @@ def graceful(leaf, on):
         edit_ok(leaf, "remove", "%s/graceful-restart/%s" % (INSTANCES, name))
 
 
-def restart(tgen, name, daemons, away, seconds, kept=False):
-    """The daemons of the leaf are away for away seconds. The hold time is not stored.
-    kept: the spine keeps the routes of the leaf meanwhile."""
+def restart(tgen, name, daemons, away, seconds, kept=False, meanwhile=None):
+    """The daemons of the leaf are away for away seconds, behind what meanwhile() does. The
+    hold time is not stored. kept: the spine keeps the routes of the leaf meanwhile."""
     kill_router_daemons(tgen, name, daemons, save_config=False)
     try:
+        if meanwhile:
+            meanwhile()
         log = stays_announced(tgen, away, "%s of %s are away" % (daemons, name))
         gone = [line for line in log if "'%s': None" % name in line]
         assert bool(gone) != kept, "what the spine has of %s: %s" % (name, log)
