@@ -985,6 +985,8 @@ struct bgp {
 	struct bgp_table *connected_table[AFI_MAX];
 
 	struct hash *address_hash;
+	/* the sessions derive their next hops again (bgp_peers_nexthop_refresh()) */
+	struct event *t_nexthop_refresh;
 
 	/* DB for all local tunnel-ips - used mainly for martian checks
 	   Currently it only has all VxLan tunnel IPs*/
