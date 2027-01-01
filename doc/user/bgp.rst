@@ -522,9 +522,9 @@ bottom until one of the factors can be used.
    aggregated or received from another BGP speaker, prefer the route with a
    lower admin distance. Where the two have the same local preference and have
    passed a different number of domains, the one with the fewer domains is
-   preferred before that (:ref:`bgp-domain-path`), unless the other one has the
-   higher weight. The best of the redistributed
-   routes is compared with the best of all others.
+   preferred before that, unless the other one has the higher weight. This rule is
+   FRR's own and not one of :rfc:`10039` (:ref:`bgp-domain-path`). The best of the
+   redistributed routes is compared with the best of all others.
 
 1. **Weight check**
 
@@ -534,10 +534,10 @@ bottom until one of the factors can be used.
 
    Prefer higher local preference routes to lower.
 
-   Then prefer the route that has passed fewer domains (D-PATH). In a VRF with a
-   domain id prefer the VRF's own route to one that this router leaked into it, and
-   that one to a route that another router leaked (:ref:`bgp-domain-path`). This last
-   comparison is FRR's own and not in :rfc:`10039`.
+   Then, in the table of a VRF, prefer the route that had passed fewer domains when it
+   came to this router (D-PATH, :rfc:`10039`, section 6.1). The domain that this router
+   writes when it leaks a route does not count here. In the EVPN and the VPN table
+   domains are not compared (:ref:`bgp-domain-path`).
 
 3. **Local route check**
 
@@ -2541,10 +2541,9 @@ have the ids ``4001:1`` and ``4002:1``, and an id that is written goes before:
 
 With an id
 
-- a tenant prefers its own route to one that this leaf leaked into it, and that one to
-  one that another leaf leaked, where the three have passed as many domains. That is
-  a step of this router beside "locally originated first" and not one of :rfc:`10039`.
-  A tenant without an id has it not;
+- a tenant prefers what this leaf leaked into it to the copy of the same route that
+  another leaf leaked: the second one has passed a domain when it comes. Beside its
+  own route a leaked one has no such handicap (:ref:`bgp-domain-path-own-route`);
 - a leaf writes the id only where a route leaks from one tenant to another. A route
   that a tenant announces into its own fabric has no mark of it;
 - a route that has been in a tenant before is used there when nothing better is
@@ -2579,6 +2578,18 @@ What an id does not do:
   routes for ever and lose packets. Set the same on both, or none. One leaf with such a
   policy is enough where a tenant takes the route targets of another one from the
   fabric (:ref:`bgp-vrf-leak-both-ways`).
+- **A policy that lowers MED** where a leaf announces a route can make two leaves change
+  their routes in step, if ``s`` and ``t`` both have the prefix. Example: ``s`` has
+  ``0.0.0.0/0`` from a router on leaf 1 and ``t`` from one on leaf 2, both routers are in one
+  AS and say MED 20, the tenants have the AS of the fabric, and both leaves announce with
+  MED 5. On leaf 1 ``s`` then finds the route of ``t`` better, which has come from leaf 2
+  with MED 5, and leaf 1 withdraws its own. If leaf 2 does the same with ``t`` at that
+  moment, both routes with MED 5 are gone, each leaf takes its own again, and all begins
+  anew. Nothing but chance ends it: in a test it went on for up to 5 seconds, after 1 of 15
+  times that both routers came back together. Then both tenants leave by one of the two
+  routers, the one whose route came first. Two leaves that both have the prefix in one
+  tenant do that without any leak. Leave MED as it is, or give every leak a lower local
+  preference, the same on all leaves that leak: then each tenant stays with its own router.
 - Two leaves that redistribute one prefix from an IGP into a tenant and hear each other
   by eBGP can go on changing their best route, with and without ids: a route by eBGP
   has distance 20, one of OSPF 110. That takes no leak. Set the distances so that
@@ -2627,9 +2638,11 @@ the route has passed first, each with the kind of route it was there:
 
 .. code-block:: frr
 
-   D-PATH: 65000:101:evpn
+   D-PATH: 65000:101:evpn, 1 written here
 
-In JSON a path has ``dPath``, and in a VRF with an id ``dPathOrigin`` (``home``,
+``1 written here`` says that this router wrote the first domain when it leaked the route.
+Neighbors get it with the others, and the choice of the best route on this router does not
+count it. In JSON a path has ``dPath`` with the number in ``writtenHere``, and in a VRF with an id ``dPathOrigin`` (``home``,
 ``thisDomain``, ``leakedHere`` or ``gateway``). ``dPathLoopedBy`` names the id of this VRF
 where the route has it already. ``dPathNotAnnounced`` and ``dPathNotLeaked`` say why it
 does not go out: ``domainPathLoop``, ``domainPathNotBest`` for a leaked route that is not
@@ -2639,6 +2652,42 @@ the same words in a line ``D-PATH keeps it here``.
 An UPDATE whose D-PATH is malformed, or that has one beside a route that is neither of
 EVPN nor of an IP VPN, is treated as a withdrawal of its routes. The session stays. The
 routes of a neighbor in IPv4 or IPv6 unicast are sent without the attribute.
+
+.. _bgp-domain-path-own-route:
+
+A tenant with a route of its own and a leaked one
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+Domain ids say nothing where a route of the tenant itself and one that this leaf leaked
+into it meet: neither had passed a domain when it came. The steps behind decide, the AS
+path, MED and the rest (:ref:`bgp-route-selection`). Example: ``t`` has ``0.0.0.0/0`` from its
+own firewall and imports from ``s``, which has ``0.0.0.0/0`` from another one.
+
+- The firewall of ``s`` announces the AS path ``64601`` and the one of ``t`` ``64601 64601``. Then
+  ``t`` leaves by the firewall of ``s``, on every leaf that leaks.
+- All steps are equal. Then the router ID and the steps behind it decide. If the own route
+  is the best one, it is used alone, and if the leaked one is, both share the load
+  (:ref:`bgp-vrf-leak-load-sharing`).
+
+To keep each tenant on its own route, give what leaks a lower local preference, the same on
+all leaves that leak. A policy that is on some of them alone can make two leaves change
+their routes for ever:
+
+.. code-block:: json
+
+   {"frr-policy:policy":{"policy-statement":[{"name":"LEAKED","entry":[
+     {"name":"10","action":{"type":"accept","local-preference":{"set":50}}}]}]},
+    "frr-vrf:vrf":[{"name":"t","frr-bgp:bgp":{"address-family":{"ipv4-unicast":{
+      "vpn-leaking":{"import-policy":["LEAKED"]}}}}}]}
+
+Two rules are FRR's own and not those of :rfc:`10039`, which speaks of routes that came from
+a neighbor:
+
+- a leaked route does not share the load with the tenant's own best one. Else two tenants
+  that import from each other send a part of their packets back and forth;
+- a redistributed route, from OSPF for example, is compared with another one by the number of
+  domains before the administrative distance, and there the domain of a leak on this
+  router counts. So what a router has from its IGP stays in front of a copy by a leak.
 
 .. _bgp-vrf-leak-load-sharing:
 
@@ -2677,8 +2726,8 @@ sum or the number of the paths, and with ``generate-as-set`` the merged AS path
 with its communities and origin.
 
 There is no setting for this. For load sharing between two places give both of
-them the prefix in one VRF. In a VRF with a domain id its own route is the best one,
-and none shares the load with a leaked one (:ref:`bgp-domain-path`).
+them the prefix in one VRF. Domain ids change nothing here
+(:ref:`bgp-domain-path-own-route`).
 
 .. _bgp-l3-service-over-srv6:
 

@@ -82,33 +82,9 @@ enum bgp_dpath_door bgp_dpath_announce(const struct bgp_dpath_tenant *tenant,
 	return BGP_DPATH_AS_IT_IS;
 }
 
-/*
- * Among paths of one length: the tenant's own first, then what this node leaked,
- * then what another gateway leaked. Two gateways that each took the other's would
- * both withdraw their own, and take it back.
- */
-static int dpath_rank(const struct bgp_dpath_from *from)
+int bgp_dpath_cmp(const struct bgp_dpath *a, const struct bgp_dpath *b)
 {
-	switch (from->origin) {
-	case BGP_DPATH_HOME:
-	case BGP_DPATH_THIS_DOMAIN:
-		return 0;
-	case BGP_DPATH_BY_GATEWAY:
-		return from->leaked ? 1 : 2;
-	case BGP_DPATH_NOT_KNOWN:
-	case BGP_DPATH_ORIGINS:
-		break;
-	}
-	return 3;
-}
-
-int bgp_dpath_cmp(const struct bgp_dpath_tenant *tenant, const struct bgp_dpath_from *a_from,
-		  const struct bgp_dpath *a, const struct bgp_dpath_from *b_from,
-		  const struct bgp_dpath *b)
-{
-	if (a->length != b->length)
-		return a->length < b->length ? -1 : 1;
-	return tenant->has_id ? dpath_rank(a_from) - dpath_rank(b_from) : 0;
+	return numcmp(a->length - a->written, b->length - b->written);
 }
 
 /* The order and the number of times do not count */

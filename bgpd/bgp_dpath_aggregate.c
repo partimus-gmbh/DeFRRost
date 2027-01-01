@@ -21,7 +21,8 @@ static int group_cmp(const struct bgp_dpath_group *group, enum bgp_dpath_way way
 		return numcmp(group->way, way);
 	if (has != size)
 		return numcmp(has, size);
-	return size ? memcmp(group->path->octets, path->octets, size) : 0;
+	return (size ? memcmp(group->path->octets, path->octets, size) : 0)
+		       ?: numcmp(bgp_dpath_of(group->path)->written, bgp_dpath_of(path)->written);
 }
 
 static void contributors_ask(struct bgp_dpath_contributors *all)

@@ -445,6 +445,8 @@ static bool some_ids(void)
 
 /* A map gives what leaks or what is announced another LOCAL_PREF or MED */
 static uint8_t maps;
+/* and every leak on every leaf gives a lower LOCAL_PREF than a route has without it */
+static bool leaks_lower;
 
 static void tune_maps(struct net *net)
 {
@@ -462,8 +464,18 @@ static void tune_maps(struct net *net)
 			}
 			if (map & 8 && tenant == S)
 				net->leak_pref[leaf][tenant] = 50;
+			if (leaks_lower)
+				net->leak_pref[leaf][tenant] = 50;
 		}
 }
+
+/*
+ * Two customers of one AS, one in S and one in T, and two leaves that announce a lower
+ * MED than they got: each leaf can prefer what the other one announces, and withdraws its
+ * own. Two leaves do that without any leak as well. So many of the fabrics have an order
+ * of arrival in which they never rest.
+ */
+#define MED_RESTLESS 56
 
 static void tune_weights(struct net *net)
 {
@@ -476,7 +488,7 @@ static void tune_weights(struct net *net)
 static bool with_maps(void)
 {
 	struct family family = family_of(2, FABRIC_IBGP, MODE_BEST, false, SOURCE_CUSTOMER);
-	struct found med = {}, pref = {}, weight = {};
+	struct found med = {}, lower = {}, pref = {}, weight = {};
 	bool same;
 
 	family.tune = tune_maps;
@@ -490,7 +502,19 @@ static bool with_maps(void)
 		if (!(map & 0xbb) || (all && !(map % 17)))
 			family_walk(&family, map & 0xbb ? &pref : &med);
 	}
-	same = right("maps that set MED", &med);
+	found_print("maps that set MED", &med);
+	same = med.restless == MED_RESTLESS;
+	med.restless = 0;
+	same &= clean(&med);
+	printf(": %s\n", same ? "OK" : "failed");
+	leaks_lower = true;
+	for (unsigned int map = 0; map < 256; map += map & 4 ? 60 : 4) {
+		maps = map;
+		for (family.leaves = 2; family.leaves < 4; family.leaves++)
+			family_walk(&family, &lower);
+	}
+	leaks_lower = false;
+	same &= right("maps that set MED, and a lower LOCAL_PREF at every leak", &lower);
 	/* LOCAL_PREF stands in front of the D-PATH: what an operator asks for he gets */
 	found_print("maps that set LOCAL_PREF", &pref);
 	printf(": %s\n", !pref.stays && !pref.astray ? "OK" : "failed");
@@ -511,7 +535,8 @@ static bool with_maps(void)
 
 /*
  * The best of three paths of one table, in each order in which they can stand there. In
- * front of MED, which compares some pairs alone, no order may count.
+ * front of MED, which compares some pairs alone, no order may count. A leaf has written
+ * the first domain of what it leaked itself.
  */
 static struct model_path order_path(unsigned int number)
 {
@@ -530,9 +555,10 @@ static struct model_path order_path(unsigned int number)
 		path.distance = 110;
 		path.from = bgp_dpath_from(BGP_DPATH_WAY_MADE_HERE, path_view(0));
 	} else {
-		dpath.length = length[number % 3];
-		path.dpath = path_index(&dpath);
 		path.leaked = number / 3 % 2;
+		dpath.length = length[number % 3];
+		dpath.written = path.leaked && dpath.length;
+		path.dpath = path_index(&dpath);
 		path.ebgp = number / 6 % 2;
 		path.fabric = !path.leaked;
 		path.distance = path.ebgp ? 20 : 200;
@@ -544,6 +570,20 @@ static struct model_path order_path(unsigned int number)
 	path.as = path.source_as = as_index(&as[number / 24 % 2], 1);
 	path.med = path.source_med = number / 48 % 2 ? 10 : 20;
 	return path;
+}
+
+static uint16_t received(const struct model_path *path)
+{
+	const struct bgp_dpath *dpath = path_view(path->dpath);
+
+	return dpath->length - dpath->written;
+}
+
+/* Nothing in front of the AS path tells the two apart */
+static bool order_alike(const struct model_path *a, const struct model_path *b)
+{
+	return a->redistributed == b->redistributed && a->pref == b->pref &&
+	       received(a) == received(b);
 }
 
 static unsigned long orders_count(uint32_t faults)
@@ -564,8 +604,7 @@ static unsigned long orders_count(uint32_t faults)
 		for (int i = 0; i < 3; i++)
 			of[i] = order_path(number[i]);
 		/* these three are left to the steps behind it */
-		alike = of[0].dpath == of[1].dpath && of[1].dpath == of[2].dpath &&
-			of[0].leaked == of[1].leaked && of[1].leaked == of[2].leaked;
+		alike = order_alike(&of[0], &of[1]) && order_alike(&of[1], &of[2]);
 		for (int i = 0; i < 6 && !alike; i++) {
 			for (int k = 0; k < 3; k++)
 				stand[k] = of[order[i][k]];
@@ -612,8 +651,6 @@ static bool order_of_paths(void)
 		{ "three paths in every order", 0 },
 		{ "WRONG: a redistributed route is compared with each path on its own",
 		  BIT(FAULT_DISTANCE_PAIRWISE) },
-		{ "WRONG: the step for the own copy between paths that MED does not compare",
-		  BIT(FAULT_RANK_BEHIND_MED) },
 	};
 	bool same = weight_in_front(0) && !weight_in_front(BIT(FAULT_DOMAINS_OVER_WEIGHT)) &&
 		    !weight_in_front(BIT(FAULT_DISTANCE_FIRST));
@@ -714,10 +751,14 @@ static void aggregate_case(const struct family *family, struct net *net, bool su
 		const uint8_t l = place / family->tenants, t = place % family->tenants;
 
 		aggregate = (struct bgp_dpath_aggregate){};
-		for (int which = 0; which < 2; which++)
-			if (whole[which].present[l] & BIT(t))
-				bgp_dpath_aggregate_add(&aggregate, &whole[which].from[l][t],
-							path_view(whole[which].dpath[l][t]));
+		/* bgpd adds what this leaf leaked behind the others */
+		for (int pass = 0; pass < 4; pass++) {
+			const struct verdict *route = &whole[pass % 2];
+
+			if (route->present[l] & BIT(t) && route->from[l][t].leaked == pass / 2)
+				bgp_dpath_aggregate_add(&aggregate, &route->from[l][t],
+							path_view(route->dpath[l][t]));
+		}
 		if (!aggregate.begun)
 			continue;
 		out = aggregate.from.origin != BGP_DPATH_NOT_KNOWN;
@@ -843,16 +884,17 @@ static const struct wrong wrongs[] = {
 	{ "all tenants of the fabric have one id", BIT(FAULT_ONE_ID), SHOWS(missing) },
 	{ "a route of the fabric in VPN form counts as made here, and leaks without a mark",
 	  BIT(FAULT_FABRIC_AS_HOME) | BIT(FAULT_HOME_LEAKS_BARE), SHOWS(stays) },
-	{ "the step for the own copy stands behind MED", BIT(FAULT_RANK_BEHIND_MED),
-	  SHOWS(restless), .tune = tune_maps, .maps = 0x44 },
 	{ "a route at home leaks with an id that is not its tenant's",
 	  BIT(FAULT_HOME_LEAKS_FOREIGN), SHOWS(astray) },
 	{ "a leaked EVPN route is not announced again", BIT(FAULT_NOT_AGAIN), SHOWS(missing) },
-	{ "a route at home leaks without a mark", BIT(FAULT_HOME_LEAKS_BARE), SHOWS(restless) },
-	{ "the same with gateway-ip, and every leaked path is announced",
-	  BIT(FAULT_HOME_LEAKS_BARE) | BIT(FAULT_GATEWAY_TELLS_ALL), SHOWS(lost),
-	  .mode = MODE_GATEWAY },
-	{ "no step for the own copy", BIT(FAULT_NO_RANK), SHOWS(restless) },
+	{ "a route at home leaks without a mark", BIT(FAULT_HOME_LEAKS_BARE), SHOWS(astray) },
+	{ "the domain of the own leak counts like the others", BIT(FAULT_OWN_DOMAIN_COUNTS),
+	  SHOWS(restless) },
+	{ "a leaked copy shares the load with the tenant's own route", BIT(FAULT_COPY_SHARES),
+	  SHOWS(lost) },
+	{ "the domain of the own leak does not count against a redistributed route",
+	  BIT(FAULT_RECEIVED_BEFORE_DISTANCE), SHOWS(restless), .fabric = FABRIC_SPINE,
+	  .source = SOURCE_IGP },
 	{ "a leaked copy stands behind what another gateway leaked", BIT(FAULT_COPY_LAST),
 	  SHOWS(restless) },
 	{ "a leak is refused where the route has been in the target", BIT(FAULT_TARGET_REFUSES),

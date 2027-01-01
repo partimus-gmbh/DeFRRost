@@ -15,6 +15,7 @@ for line in [
     "rows of segments: ",
     "the longest attribute: ",
     "shared copies: ",
+    "the domains that this node wrote: ",
     "one key for two: ",
     "families: ",
 ]:

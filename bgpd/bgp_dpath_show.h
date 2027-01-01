@@ -27,8 +27,9 @@ struct bgp_dpath_shown {
 
 /*
  * Into the object of the path: dPath with string, length and segments where it has a
- * D-PATH, and where its tenant has an id dPathOrigin, and dPathLoopedBy for a looped
- * path. Nothing for a path without a D-PATH of a tenant without an id.
+ * D-PATH, with writtenHere where this node wrote domains of it, and where its tenant has
+ * an id dPathOrigin, and dPathLoopedBy for a looped path. Nothing for a path without a
+ * D-PATH of a tenant without an id.
  */
 extern void bgp_dpath_show_json(json_object *json_path, const struct bgp_dpath_shown *shown);
 

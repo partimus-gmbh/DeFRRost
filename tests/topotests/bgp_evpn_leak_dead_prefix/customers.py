@@ -108,8 +108,8 @@ def leads_to_the_other(ways, pair):
 
 
 class Customers(fabric.Fabric):
-    def __init__(self, pairs, ids=None):
-        super().__init__("mesh", pairs, ids)
+    def __init__(self, pairs, ids=None, kind="mesh"):
+        super().__init__(kind, pairs, ids)
         self.answers = None
 
     def routers(self, leaf=None):

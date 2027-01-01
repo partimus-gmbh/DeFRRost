@@ -17,7 +17,8 @@ DEFINE_MTYPE(BGPD, BGP_DPATH, "BGP D-PATH");
 
 static int dpath_wire_cmp(const struct bgp_dpath_wire *a, const struct bgp_dpath_wire *b)
 {
-	return numcmp(a->size, b->size) ?: memcmp(a->octets, b->octets, a->size);
+	return numcmp(a->size, b->size) ?: memcmp(a->octets, b->octets, a->size)
+						   ?: numcmp(a->path.written, b->path.written);
 }
 
 uint32_t bgp_dpath_wire_key(const struct bgp_dpath_wire *wire)
@@ -140,6 +141,14 @@ struct bgp_dpath_wire *bgp_dpath_wire_read(const uint8_t *octets, size_t size)
 	return wire;
 }
 
+struct bgp_dpath_wire *bgp_dpath_wire_dup(const struct bgp_dpath_wire *wire)
+{
+	struct bgp_dpath_wire *dup = bgp_dpath_wire_read(wire->octets, wire->size);
+
+	dup->path.written = wire->path.written;
+	return dup;
+}
+
 struct bgp_dpath_wire *bgp_dpath_wire_prepend(const struct bgp_dpath_wire *in,
 					      const struct bgp_dpath_domain *domain)
 {
@@ -157,6 +166,7 @@ struct bgp_dpath_wire *bgp_dpath_wire_prepend(const struct bgp_dpath_wire *in,
 	if (left)
 		memcpy(wire->octets + BGP_DPATH_MIN_SIZE, behind, left);
 	dpath_wire_index(wire);
+	wire->path.written = bgp_dpath_of(in)->written + 1;
 	return wire;
 }
 
