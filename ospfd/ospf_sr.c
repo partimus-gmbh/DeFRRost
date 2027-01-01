@@ -2083,6 +2083,10 @@ static void sr_node_install_again(struct hash_bucket *bucket, void *args)
 			ospf_zebra_update_prefix_sid(srp);
 
 	for (ALL_LIST_ELEMENTS_RO(srn->ext_link, node, srl)) {
+		/* none that had no entry before, and none to a neighbor that is gone */
+		if ((!srl->nhlfe[0].label_in && !srl->nhlfe[1].label_in) ||
+		    !compute_link_nhlfe(srl))
+			continue;
 		add_adj_sid(srl->nhlfe[0]);
 		add_adj_sid(srl->nhlfe[1]);
 	}
