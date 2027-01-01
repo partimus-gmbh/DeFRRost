@@ -6041,7 +6041,7 @@ static const struct peer_flag_action peer_flag_action_list[] = {
 	{ PEER_FLAG_LOCAL_AS_REPLACE_AS, 0, peer_change_reset },
 	{ PEER_FLAG_DUAL_AS, 0, peer_change_reset },
 	{ PEER_FLAG_UPDATE_SOURCE, 0, peer_change_none },
-	{ PEER_FLAG_DISABLE_LINK_BW_ENCODING_IEEE, 0, peer_change_none },
+	{ PEER_FLAG_DISABLE_LINK_BW_ENCODING_IEEE, 0, peer_change_reset_out },
 	{ PEER_FLAG_EXTENDED_OPT_PARAMS, 0, peer_change_reset },
 	{ PEER_FLAG_ROLE_STRICT_MODE, 0, peer_change_none },
 	{ PEER_FLAG_ROLE, 0, peer_change_none },
@@ -6058,7 +6058,7 @@ static const struct peer_flag_action peer_flag_action_list[] = {
 	{ PEER_FLAG_CAPABILITY_LINK_LOCAL, 0, peer_change_none },
 	{ PEER_FLAG_BFD_STRICT, 0, peer_change_none },
 	{ PEER_FLAG_RPKI_STRICT, 0, peer_change_none },
-	{ PEER_FLAG_SEND_NHC_ATTRIBUTE, 0, peer_change_none },
+	{ PEER_FLAG_SEND_NHC_ATTRIBUTE, 0, peer_change_reset_out },
 	{ PEER_FLAG_IP_TRANSPARENT, 0, peer_change_reset },
 	{ 0, 0, 0 }
 };
@@ -6372,6 +6372,21 @@ void bgp_shutdown_disable(struct bgp *bgp)
 		bgp_timer_set(peer->connection);
 }
 
+/*
+ * A flag of the whole neighbor that says how routes are written for it, and is part of the
+ * key of its update groups: every family goes out again, also where the attributes are the
+ * same (the characteristics of the next hop are written beside them).
+ */
+static void peer_flag_out_again(struct peer *peer)
+{
+	afi_t afi;
+	safi_t safi;
+
+	FOREACH_AFI_SAFI (afi, safi)
+		if (peer_af_find(peer, afi, safi))
+			bgp_peer_out_redo(peer, afi, safi, true);
+}
+
 /* Change specified peer flag. */
 static int peer_flag_modify(struct peer *peer, uint64_t flag, int set)
 {
@@ -6438,6 +6453,8 @@ static int peer_flag_modify(struct peer *peer, uint64_t flag, int set)
 		/* Execute flag action on peer. */
 		if (action.type == peer_change_reset)
 			peer_flag_modify_action(peer, flag);
+		else if (action.type == peer_change_reset_out)
+			peer_flag_out_again(peer);
 
 		/* Skip peer-group mechanics for regular peers. */
 		return 0;
@@ -6478,6 +6495,8 @@ static int peer_flag_modify(struct peer *peer, uint64_t flag, int set)
 		/* Execute flag action on peer-group member. */
 		if (action.type == peer_change_reset)
 			peer_flag_modify_action(member, flag);
+		else if (action.type == peer_change_reset_out)
+			peer_flag_out_again(member);
 	}
 
 	return 0;

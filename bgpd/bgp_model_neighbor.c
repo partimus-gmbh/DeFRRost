@@ -205,9 +205,9 @@ static bool capability_owner_here(const char *path, enum bgp_model_owner *owner)
  * own, the others are flags of bgp_neighbor_flag_set(). action: what the
  * setter records on a change, read from it: the flags with
  * peer_change_reset in peer_flag_action_list (bgpd.c) record a reset in
- * peer_flag_modify_action(), without a reason of their own; the others are
- * peer_change_none, and the soft clear of graceful shutdown and the
- * reannouncement of solo act on no session.
+ * peer_flag_modify_action(), without a reason of their own; the others act on
+ * no session: peer_change_none, peer_change_reset_out, which sends the routes
+ * again, the soft clear of graceful shutdown and the reannouncement of solo.
  */
 static const struct switch_row {
 	const char *path;
