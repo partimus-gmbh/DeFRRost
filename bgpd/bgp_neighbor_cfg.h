@@ -425,9 +425,9 @@ extern enum bgp_cfg_result bgp_neighbor_oad_unset(struct peer *peer);
 /* Making, removing and listening. */
 
 /*
- * Making a neighbor or a peer-group and binding a member. A check reads
- * the instance and what the lookups of bgpd.c find there (peer_lookup(),
- * peer_lookup_by_conf_if(), peer_group_lookup()) and changes nothing. It
+ * Making a neighbor. A check reads the instance and what the lookups of
+ * bgpd.c find there (peer_lookup(), peer_lookup_by_conf_if()) and changes
+ * nothing. It
  * takes no const instance because those lookups take none. The parse of
  * an AS (asn_str2asn() and the keywords internal, external, auto) stays in
  * the classic helper, which passes the parsed value and as_str, the text
@@ -445,8 +445,6 @@ extern enum bgp_cfg_result bgp_neighbor_dynamic_rule(bool dynamic, struct bgp_cf
 /* Rule: a name is a neighbor on an interface or a peer-group. found: it is. */
 extern enum bgp_cfg_result bgp_neighbor_interface_or_group_rule(bool found,
 								struct bgp_cfg_out *out);
-/* Rule: the peer-group to bind to is there. found: it is. */
-extern enum bgp_cfg_result bgp_neighbor_group_found_rule(bool found, struct bgp_cfg_out *out);
 
 /*
  * bgp_need_listening(), then peer_remote_as() with the address: a new
@@ -463,13 +461,10 @@ extern enum bgp_cfg_result bgp_neighbor_remote_as_set(struct bgp *bgp, union soc
 						      enum peer_asn_type as_type,
 						      const char *as_str, struct bgp_cfg_out *out);
 /*
- * A name of a neighbor on an interface: peer_remote_as() with it. Else the
- * name of a peer-group: peer_group_remote_as() (the group and its members
- * without an AS of their own). In both cases the listener then follows the
- * neighbors of the instance (bgp_listen_follow(), also when
- * peer_remote_as() refuses): a neighbor on an interface with its AS or a
- * member with the group's AS opens it, the group alone does not. Else the
- * interface or group rule, which the check asked before.
+ * A name of a neighbor on an interface: peer_remote_as() with it. The
+ * listener then follows the neighbors of the instance (bgp_listen_follow(),
+ * also when peer_remote_as() refuses). Any other name: the interface or
+ * group rule, which the check asked before.
  */
 extern enum bgp_cfg_result bgp_neighbor_remote_as_name_set(struct bgp *bgp, const char *name,
 							   as_t as, enum peer_asn_type as_type,
@@ -486,23 +481,14 @@ extern enum bgp_cfg_result bgp_neighbor_remote_as_name_set(struct bgp *bgp, cons
  * v6only, the flag is set or removed, the reset cause written, and
  * peer_notify_config_change() called and, when it answers false,
  * bgp_session_reset(). Extended next-hop is set as a default the neighbor
- * did not configure, unless it was configured. When group_name is given
- * (NULL: not given, the classic forms give it or as_str, never both) the
- * group is looked up, and peer_group_bind() binds the neighbor. Last the
- * listener follows the neighbors of the instance (one whose AS is known
+ * did not configure, unless it was configured. Last the listener follows the neighbors of the instance (one whose AS is known
  * opens it; the base instance listens anyway).
  *
- * Kept, refusals behind the steps above: a group that is not there gives
- * the text of the group rule and BGP_CFG_STORED_REFUSED, behind the
- * listener. A refusal of peer_group_bind() (another group, or
- * ebgp-multihop against ttl-security) gives BGP_CFG_STORED_REFUSED with the
- * text of the classic CLI, behind the listener. In both the
- * neighbor is in place with its v6only flag as given. peer_create() makes
- * a neighbor in every case: the classic text for a NULL answer stays, as
- * BGP_CFG_REFUSED.
+ * peer_create() makes a neighbor in every case: the classic text for a NULL
+ * answer stays, as BGP_CFG_REFUSED.
  */
 extern enum bgp_cfg_result bgp_neighbor_interface_set(struct bgp *bgp, const char *conf_if,
-						      bool v6only, const char *group_name, as_t as,
+						      bool v6only, as_t as,
 						      enum peer_asn_type as_type,
 						      const char *as_str, struct bgp_cfg_out *out);
 

@@ -95,8 +95,7 @@ static struct peer *peer_setup(const char *addr)
 	struct peer_af *paf;
 
 	str2sockunion(addr, &su);
-	peer = peer_create(&su, NULL, bgp, asn, AS_SPECIFIED, NULL, true, NULL,
-			   CONNECTION_OUTGOING);
+	peer = peer_create(&su, NULL, bgp, asn, AS_SPECIFIED, true, NULL, CONNECTION_OUTGOING);
 	assert(peer);
 	peer_activate(peer, AFI_IP, SAFI_UNICAST);
 

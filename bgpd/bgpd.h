@@ -2987,12 +2987,8 @@ enum bgp_create_error_code {
 	BGP_ERR_INVALID_VALUE = -1,
 	BGP_ERR_INVALID_FLAG = -2,
 	BGP_ERR_INVALID_AS = -3,
-	BGP_ERR_PEER_GROUP_NO_REMOTE_AS = -5,
-	BGP_ERR_PEER_GROUP_CANT_CHANGE = -6,
-	BGP_ERR_PEER_GROUP_MISMATCH = -7,
 	BGP_ERR_AS_MISMATCH = -9,
 	BGP_ERR_PEER_FLAG_CONFLICT = -10,
-	BGP_ERR_PEER_GROUP_SHUTDOWN = -11,
 	BGP_ERR_PEER_FILTER_CONFLICT = -12,
 	BGP_ERR_NOT_INTERNAL_PEER = -13,
 	BGP_ERR_REMOVE_PRIVATE_AS = -14,
@@ -3195,9 +3191,8 @@ extern bool peer_afc_received(struct peer *peer);
 extern bool peer_afc_advertised(struct peer *peer);
 extern void bgp_recalculate_all_bestpaths(struct bgp *bgp);
 extern struct peer *peer_create(union sockunion *su, const char *conf_if, struct bgp *bgp,
-				as_t remote_as, enum peer_asn_type as_type,
-				struct peer_group *group, bool config_node, const char *as_str,
-				enum connection_direction dir);
+				as_t remote_as, enum peer_asn_type as_type, bool config_node,
+				const char *as_str, enum connection_direction dir);
 extern struct peer *peer_create_accept(struct bgp *bgp, union sockunion *su);
 /*
  * The defaults of the instance a new peer takes, in the classic creators
@@ -3343,11 +3338,8 @@ extern bool peer_remote_as_keeps_session(struct peer *peer, as_t as, enum peer_a
 /* peer_as_change() for a session peer_remote_as_keeps_session() keeps: no session action. */
 extern void peer_as_keep(struct peer *peer, as_t as, enum peer_asn_type as_type,
 			 const char *as_str);
-extern int peer_remote_as(struct bgp *bgp, union sockunion *su,
-			  const char *conf_if, as_t *as,
+extern int peer_remote_as(struct bgp *bgp, union sockunion *su, const char *conf_if, as_t *as,
 			  enum peer_asn_type as_type, const char *as_str);
-extern int peer_group_remote_as(struct bgp *bgp, const char *peer_str, as_t *as,
-				enum peer_asn_type as_type, const char *as_str);
 extern int peer_delete(struct peer *peer);
 extern void peer_notify_unconfig(struct peer_connection *connection);
 extern bool peer_notify_config_change(struct peer_connection *connection);
@@ -3361,8 +3353,6 @@ extern int peer_deactivate(struct peer *peer, afi_t afi, safi_t safi);
 extern void peer_orf_plist_name(const struct peer *peer, afi_t afi, safi_t safi, char *buf,
 				size_t size);
 
-extern int peer_group_bind(struct bgp *bgp, union sockunion *su, struct peer *peer,
-			   struct peer_group *group, as_t *as);
 
 extern int peer_flag_set(struct peer *peer, uint64_t flag);
 extern int peer_flag_unset(struct peer *peer, uint64_t flag);

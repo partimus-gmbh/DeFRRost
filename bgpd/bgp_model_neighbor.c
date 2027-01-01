@@ -977,8 +977,8 @@ static void v6only_apply(struct bgp *bgp, const struct neighbor_want *want)
 	if (!v6only_differs(want->peer, want))
 		return;
 	applied(want->address, "ipv6-only",
-		bgp_neighbor_interface_set(bgp, want->conf_if, want->v6only, NULL, 0,
-					   AS_UNSPECIFIED, NULL, &out),
+		bgp_neighbor_interface_set(bgp, want->conf_if, want->v6only, 0, AS_UNSPECIFIED,
+					   NULL, &out),
 		&out);
 }
 
@@ -2101,7 +2101,7 @@ static void neighbor_make(struct bgp *bgp, struct neighbor_want *want)
 	 * (bgp_model_extended_next_hop_unset()).
 	 */
 	if (want->conf_if) {
-		ret = bgp_neighbor_interface_set(bgp, want->conf_if, want->v6only, NULL, want->as,
+		ret = bgp_neighbor_interface_set(bgp, want->conf_if, want->v6only, want->as,
 						 want->as_type,
 						 want->as_str[0] ? want->as_str : NULL, &out);
 		applied(want->address, "remote-as", ret, &out);
@@ -2671,7 +2671,7 @@ struct peer *bgp_model_dynamic_neighbor_make(struct bgp *bgp, const char *group,
 		return NULL;
 	}
 
-	peer = peer_create(su, NULL, bgp, want.as, want.as_type, NULL, true,
+	peer = peer_create(su, NULL, bgp, want.as, want.as_type, true,
 			   want.as_str[0] ? want.as_str : NULL, CONNECTION_INCOMING);
 	if (!peer)
 		return NULL;

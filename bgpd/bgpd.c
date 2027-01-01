@@ -2703,8 +2703,8 @@ void bgp_recalculate_all_bestpaths(struct bgp *bgp)
  * one from the config ).
  */
 struct peer *peer_create(union sockunion *su, const char *conf_if, struct bgp *bgp, as_t remote_as,
-			 enum peer_asn_type as_type, struct peer_group *group, bool config_node,
-			 const char *as_str, enum connection_direction dir)
+			 enum peer_asn_type as_type, bool config_node, const char *as_str,
+			 enum connection_direction dir)
 {
 	enum bgp_peer_active active;
 	struct peer *peer;
@@ -2738,7 +2738,6 @@ struct peer *peer_create(union sockunion *su, const char *conf_if, struct bgp *b
 		peer->shut_during_cfg = true;
 
 	peer = peer_lock(peer); /* bgp peer list reference */
-	peer->group = group;
 	listnode_add_sort(bgp->peer, peer);
 	bgp_ra_schedule();
 
@@ -2800,25 +2799,23 @@ struct peer *peer_create(union sockunion *su, const char *conf_if, struct bgp *b
  * software-version-capability, link-local-capability and
  * dynamic-capability, the shutdown of bgp default shutdown and the address
  * families of bgp default <afi>-<safi>. The one place a peer samples them.
- * Called by the classic creators right after peer_create() or peer_new()
- * and before the copy of a group: a neighbor by its address
- * (peer_remote_as()) or interface (bgp_neighbor_interface_set()), a new
- * member (peer_group_bind()). The peer of an incoming
+ * Called by the classic creators right after peer_create() or peer_new():
+ * a neighbor by its address (peer_remote_as()) or interface
+ * (bgp_neighbor_interface_set()). The peer of an incoming
  * connection (bgp_accept()) does not call it: it takes the configured
  * peer's values (peer_xfer_config()).
  *
  * The flags are written without the override marks of peer_flag_set():
- * they are the instance's default, not the peer's own setting, so the copy
- * of a group replaces them. enforce-first-as keeps its inverted mark, by
- * which "no neighbor M enforce-first-as" is a member's own setting (what
- * the writer prints of these flags: bgpd.h, peer_default_flag_line()).
+ * they are the instance's default, not the peer's own setting.
+ * enforce-first-as keeps its inverted mark (what the writer prints of these
+ * flags: bgpd.h, peer_default_flag_line()).
  * The shutdown is the peer's own: bgp
  * default shutdown configures it on each new neighbor, which shows it as
- * "neighbor X shutdown" and keeps it through a later group. No session
+ * "neighbor X shutdown". No session
  * action: the peer is new and Idle, its shutdown only keeps it from
  * starting. The families go through peer_activate(), so the first peer of
  * a family takes what the instance does for it (MPLS labels, flowspec,
- * BGP-LS). A group's template takes them as configuration only.
+ * BGP-LS).
  *
  * bgpd sets every value of a configured neighbor from the tree: there it
  * does nothing for one.
@@ -3072,11 +3069,7 @@ int peer_remote_as(struct bgp *bgp, union sockunion *su, const char *conf_if,
 		    (peer->as_type != as_type))
 			peer_as_change(peer, *as, as_type, as_str);
 
-		/*
-		 * Mark that this peer has an explicit remote-as configured, so
-		 * peer_group2peer_config_copy() skips overwriting it if the peer
-		 * is (or later becomes) a group member.
-		 */
+		/* the peer has an explicit remote-as */
 		SET_FLAG(peer->flags_override, PEER_FLAG_REMOTE_AS);
 	} else {
 		if (conf_if)
@@ -3087,7 +3080,7 @@ int peer_remote_as(struct bgp *bgp, union sockunion *su, const char *conf_if,
 			return BGP_ERR_PEER_ADDRESS_OTHER_INSTANCE;
 
 		/* the AS it is sent: peer_local_as_derive() */
-		peer = peer_create(su, conf_if, bgp, *as, as_type, NULL, true, as_str,
+		peer = peer_create(su, conf_if, bgp, *as, as_type, true, as_str,
 				   CONNECTION_OUTGOING);
 		peer_defaults_apply(peer);
 	}
@@ -3308,126 +3301,6 @@ static bool peer_own_as_write(struct peer *peer, afi_t afi, safi_t safi,
 	return !same;
 }
 
-static void peer_group2peer_config_copy_af(struct peer_group *group,
-					   struct peer *peer, afi_t afi,
-					   safi_t safi)
-{
-	int in = FILTER_IN;
-	int out = FILTER_OUT;
-	uint64_t flags_tmp;
-	uint64_t pflags_ovrd;
-	uint8_t *pfilter_ovrd;
-	struct peer *conf;
-
-	conf = group->conf;
-	pflags_ovrd = peer->af_flags_override[afi][safi];
-	pfilter_ovrd = &peer->filter_override[afi][safi][in];
-
-	/* peer af_flags apply */
-	flags_tmp = conf->af_flags[afi][safi] & ~pflags_ovrd;
-	flags_tmp ^= conf->af_flags_invert[afi][safi]
-		     ^ peer->af_flags_invert[afi][safi];
-	UNSET_FLAG(flags_tmp, pflags_ovrd);
-
-	UNSET_FLAG(peer->af_flags[afi][safi], ~pflags_ovrd);
-	SET_FLAG(peer->af_flags[afi][safi], flags_tmp);
-	SET_FLAG(peer->af_flags_invert[afi][safi],
-		 conf->af_flags_invert[afi][safi]);
-
-	/* maximum-prefix */
-	if (!CHECK_FLAG(pflags_ovrd, PEER_FLAG_MAX_PREFIX)) {
-		PEER_ATTR_INHERIT(peer, group, pmax[afi][safi]);
-		PEER_ATTR_INHERIT(peer, group, pmax_threshold[afi][safi]);
-		PEER_ATTR_INHERIT(peer, group, pmax_restart[afi][safi]);
-	}
-
-	/* maximum-prefix-out */
-	if (!CHECK_FLAG(pflags_ovrd, PEER_FLAG_MAX_PREFIX_OUT))
-		PEER_ATTR_INHERIT(peer, group, pmax_out[afi][safi]);
-
-	/* allowas-in */
-	if (!CHECK_FLAG(pflags_ovrd, PEER_FLAG_ALLOWAS_IN))
-		peer_own_as_write(peer, afi, safi, &conf->own_as[afi][safi].allowance,
-				  conf->allowas_in_rmap[afi][safi].name);
-
-	/* soo */
-	if (!CHECK_FLAG(pflags_ovrd, PEER_FLAG_SOO)) {
-		ecommunity_free(&peer->soo[afi][safi]);
-		if (group->conf->soo[afi][safi])
-			peer->soo[afi][safi] = ecommunity_dup(group->conf->soo[afi][safi]);
-	}
-
-	/* weight */
-	if (!CHECK_FLAG(pflags_ovrd, PEER_FLAG_WEIGHT))
-		PEER_ATTR_INHERIT(peer, group, weight[afi][safi]);
-
-	/* default-originate policy */
-	if (!CHECK_FLAG(pflags_ovrd, PEER_FLAG_DEFAULT_ORIGINATE))
-		PEER_RMAP_ATTR_INHERIT(peer, group, default_rmap[afi][safi]);
-
-	/* inbound filter apply */
-	if (!CHECK_FLAG(pfilter_ovrd[in], PEER_FT_DISTRIBUTE_LIST)) {
-		bgp_dlist_bind(&peer->filter[afi][safi].dlist[in], afi,
-			       group->conf->filter[afi][safi].dlist[in].name);
-	}
-
-	if (!CHECK_FLAG(pfilter_ovrd[in], PEER_FT_PREFIX_LIST)) {
-		bgp_plist_bind(&peer->filter[afi][safi].plist[in],
-			       group->conf->filter[afi][safi].plist[in].name);
-	}
-
-	if (!CHECK_FLAG(pfilter_ovrd[in], PEER_FT_FILTER_LIST)) {
-		bgp_aslist_bind(&peer->filter[afi][safi].aslist[in],
-				group->conf->filter[afi][safi].aslist[in].name);
-	}
-
-	if (!CHECK_FLAG(pfilter_ovrd[RMAP_IN], PEER_FT_ROUTE_MAP))
-		PEER_RMAP_ATTR_INHERIT(peer, group, filter[afi][safi].map[RMAP_IN]);
-
-	/* outbound filter apply */
-	if (!CHECK_FLAG(pfilter_ovrd[out], PEER_FT_DISTRIBUTE_LIST)) {
-		bgp_dlist_bind(&peer->filter[afi][safi].dlist[out], afi,
-			       group->conf->filter[afi][safi].dlist[out].name);
-	}
-
-	if (!CHECK_FLAG(pfilter_ovrd[out], PEER_FT_PREFIX_LIST)) {
-		bgp_plist_bind(&peer->filter[afi][safi].plist[out],
-			       group->conf->filter[afi][safi].plist[out].name);
-	}
-
-	if (!CHECK_FLAG(pfilter_ovrd[out], PEER_FT_FILTER_LIST)) {
-		bgp_aslist_bind(&peer->filter[afi][safi].aslist[out],
-				group->conf->filter[afi][safi].aslist[out].name);
-	}
-
-	if (!CHECK_FLAG(pfilter_ovrd[RMAP_OUT], PEER_FT_ROUTE_MAP))
-		PEER_RMAP_ATTR_INHERIT(peer, group, filter[afi][safi].map[RMAP_OUT]);
-
-	/* nondirectional filter apply */
-	if (!CHECK_FLAG(pfilter_ovrd[0], PEER_FT_UNSUPPRESS_MAP))
-		PEER_RMAP_ATTR_INHERIT(peer, group, filter[afi][safi].usmap);
-
-	/* Conditional Advertisements */
-	if (!CHECK_FLAG(pfilter_ovrd[RMAP_OUT], PEER_FT_ADVERTISE_MAP)) {
-		bool had_advmap = !!peer->filter[afi][safi].advmap.amap.name;
-
-		PEER_RMAP_ATTR_INHERIT(peer, group, filter[afi][safi].advmap.amap);
-		PEER_RMAP_ATTR_INHERIT(peer, group, filter[afi][safi].advmap.cmap);
-		PEER_ATTR_INHERIT(peer, group,
-				  filter[afi][safi].advmap.condition);
-		if (had_advmap != !!peer->filter[afi][safi].advmap.amap.name) {
-			peer->filter[afi][safi].advmap.update_type = UPDATE_TYPE_NONE;
-			peer->advmap_config_change[afi][safi] = true;
-			bgp_conditional_adv_recount(peer->bgp);
-		}
-	}
-
-	if (peer->addpath_type[afi][safi] == BGP_ADDPATH_NONE) {
-		peer->addpath_type[afi][safi] = conf->addpath_type[afi][safi];
-		bgp_addpath_type_changed(conf->bgp);
-	}
-}
-
 bool peer_af_change_resets(const struct peer *peer)
 {
 	return BGP_IS_VALID_STATE_FOR_NOTIF(peer->connection->status);
@@ -3479,9 +3352,6 @@ static int peer_activate_af(struct peer *peer, afi_t afi, safi_t safi)
 	peer->afc[afi][safi] = 1;
 	bgp_evpn_df_neighbors_ask();
 	bgp_gr_peer_expect_family(peer, afi, safi);
-
-	if (peer->group)
-		peer_group2peer_config_copy_af(peer->group, peer, afi, safi);
 
 	if (active != BGP_PEER_ACTIVE && peer_active(peer->connection) == BGP_PEER_ACTIVE) {
 		bgp_timer_set(peer->connection);
@@ -4043,193 +3913,6 @@ struct peer_group *peer_group_lookup(struct bgp *bgp, const char *name)
 	return NULL;
 }
 
-static void peer_group2peer_config_copy(struct peer_group *group,
-					struct peer *peer)
-{
-	uint64_t flags_tmp;
-	struct peer *conf;
-	/* what the peer is, not configuration: the copy keeps them */
-	uint64_t identity = CHECK_FLAG(peer->flags,
-				       PEER_FLAG_CONFIG_NODE | PEER_FLAG_DYNAMIC_NEIGHBOR);
-
-	conf = group->conf;
-
-	/* remote-as */
-	if (conf->as && !CHECK_FLAG(peer->flags_override, PEER_FLAG_REMOTE_AS))
-		peer->as = conf->as;
-	peer_local_as_update(peer);
-
-	/* local-as */
-	if (!CHECK_FLAG(peer->flags_override, PEER_FLAG_LOCAL_AS)) {
-		peer->change_local_as = conf->change_local_as;
-		peer->change_local_as_cfg = conf->change_local_as_cfg;
-	}
-
-	/*
-	 * TTL/GTSM propagation (both are inputs to peer_ttl_update(), so copy
-	 * before deriving). ebgp-multihop and ttl-security are mutually
-	 * exclusive, so a member that owns its ebgp-multihop config
-	 * (PEER_FLAG_EBGP_MULTIHOP) keeps its own cfg_ttl AND must not inherit
-	 * the group's gtsm_hops (which would force MAXTTL and silently override
-	 * the member's multihop). Otherwise the member inherits both from the
-	 * group. Then derive the effective TTL from the now-current sort,
-	 * gtsm_hops and cfg_ttl (the copied remote-as/local-as may have flipped
-	 * the member iBGP<->eBGP, and GTSM forces MAXTTL).
-	 */
-	if (!CHECK_FLAG(peer->flags, PEER_FLAG_EBGP_MULTIHOP)) {
-		peer->gtsm_hops = conf->gtsm_hops;
-		peer->cfg_ttl = conf->cfg_ttl;
-	}
-	peer_ttl_update(peer);
-
-	/* peer flags apply */
-	peer_flag_invert_as_group(peer, conf);
-	flags_tmp = CHECK_FLAG(conf->flags, ~peer->flags_override);
-	flags_tmp ^= conf->flags_invert ^ peer->flags_invert;
-	UNSET_FLAG(flags_tmp, peer->flags_override);
-
-	UNSET_FLAG(peer->flags, ~peer->flags_override);
-	SET_FLAG(peer->flags, flags_tmp);
-	SET_FLAG(peer->flags_invert, conf->flags_invert);
-	SET_FLAG(peer->flags, identity);
-
-	/* peer timers apply */
-	if (!CHECK_FLAG(peer->flags_override, PEER_FLAG_TIMER)) {
-		PEER_ATTR_INHERIT(peer, group, holdtime);
-		PEER_ATTR_INHERIT(peer, group, keepalive);
-	}
-
-	if (!CHECK_FLAG(peer->flags_override, PEER_FLAG_TIMER_CONNECT)) {
-		PEER_ATTR_INHERIT(peer, group, connect);
-		peer->v_connect = peer_cfg_connect_retry(peer);
-	}
-
-	if (!CHECK_FLAG(peer->flags_override, PEER_FLAG_TIMER_DELAYOPEN)) {
-		PEER_ATTR_INHERIT(peer, group, delayopen);
-		if (CHECK_FLAG(conf->flags, PEER_FLAG_TIMER_DELAYOPEN))
-			peer->v_delayopen = conf->delayopen;
-		else
-			peer->v_delayopen = peer->bgp->default_delayopen;
-	}
-
-	/* advertisement-interval apply */
-	if (!CHECK_FLAG(peer->flags_override, PEER_FLAG_ROUTEADV)) {
-		PEER_ATTR_INHERIT(peer, group, routeadv);
-		if (CHECK_FLAG(conf->flags, PEER_FLAG_ROUTEADV))
-			peer->v_routeadv = conf->routeadv;
-		else
-			peer->v_routeadv = (peer_sort(peer) == BGP_PEER_IBGP)
-						   ? BGP_DEFAULT_IBGP_ROUTEADV
-						   : BGP_DEFAULT_EBGP_ROUTEADV;
-	}
-
-	/* capability extended-nexthop apply */
-	if (!CHECK_FLAG(peer->flags_override, PEER_FLAG_CAPABILITY_ENHE))
-		if (CHECK_FLAG(conf->flags, PEER_FLAG_CAPABILITY_ENHE)) {
-			SET_FLAG(peer->flags, PEER_FLAG_CAPABILITY_ENHE);
-			bgp_ra_schedule();
-		}
-
-	/* capability software-version apply */
-	if (!CHECK_FLAG(peer->flags_override, PEER_FLAG_CAPABILITY_SOFT_VERSION_OLD))
-		if (CHECK_FLAG(conf->flags, PEER_FLAG_CAPABILITY_SOFT_VERSION_OLD))
-			SET_FLAG(peer->flags, PEER_FLAG_CAPABILITY_SOFT_VERSION_OLD);
-	if (!CHECK_FLAG(peer->flags_override, PEER_FLAG_CAPABILITY_SOFT_VERSION_NEW))
-		if (CHECK_FLAG(conf->flags, PEER_FLAG_CAPABILITY_SOFT_VERSION_NEW))
-			SET_FLAG(peer->flags, PEER_FLAG_CAPABILITY_SOFT_VERSION_NEW);
-
-	/* capability dynamic apply */
-	if (!CHECK_FLAG(peer->flags_override,
-			PEER_FLAG_DYNAMIC_CAPABILITY))
-		if (CHECK_FLAG(conf->flags, PEER_FLAG_DYNAMIC_CAPABILITY))
-			SET_FLAG(peer->flags,
-				 PEER_FLAG_DYNAMIC_CAPABILITY);
-
-	/* capability link-local apply */
-	if (!CHECK_FLAG(peer->flags_override, PEER_FLAG_CAPABILITY_LINK_LOCAL))
-		if (CHECK_FLAG(conf->flags, PEER_FLAG_CAPABILITY_LINK_LOCAL))
-			SET_FLAG(peer->flags, PEER_FLAG_CAPABILITY_LINK_LOCAL);
-
-	/* password apply */
-	if (!CHECK_FLAG(peer->flags_override, PEER_FLAG_PASSWORD))
-		PEER_STR_ATTR_INHERIT(peer, group, password,
-				      MTYPE_PEER_PASSWORD);
-
-	if (!BGP_CONNECTION_SU_UNSPEC(peer->connection))
-		bgp_md5_set(peer->connection);
-
-	/* update-source apply */
-	if (!CHECK_FLAG(peer->flags_override, PEER_FLAG_UPDATE_SOURCE)) {
-		if (conf->update_source) {
-			XFREE(MTYPE_PEER_UPDATE_SOURCE, peer->update_if);
-			PEER_SU_ATTR_INHERIT(peer, group, update_source);
-		} else if (conf->update_if) {
-			sockunion_free(peer->update_source);
-			PEER_STR_ATTR_INHERIT(peer, group, update_if,
-					      MTYPE_PEER_UPDATE_SOURCE);
-		}
-	}
-
-	/* role */
-	PEER_ATTR_INHERIT(peer, group, local_role);
-
-	/* Update GR flags for the peer. */
-	PEER_ATTR_INHERIT(peer, group, peer_gr_new_status_flag);
-	bgp_peer_gr_flags_update(peer);
-
-	/* peer tcp-mss */
-	if (!CHECK_FLAG(peer->flags_override, PEER_FLAG_TCP_MSS))
-		PEER_ATTR_INHERIT(peer, group, tcp_mss);
-	/* the listeners count the MSS and passive taken */
-	if (CHECK_FLAG(peer->flags, PEER_FLAG_TCP_MSS))
-		bgp_tcp_mss_set(peer);
-}
-
-/* Peer group's remote AS configuration.  */
-int peer_group_remote_as(struct bgp *bgp, const char *group_name, as_t *as,
-			 enum peer_asn_type as_type, const char *as_str)
-{
-	struct peer_group *group;
-	struct peer *peer;
-	struct listnode *node, *nnode;
-
-	group = peer_group_lookup(bgp, group_name);
-	if (!group)
-		return -1;
-
-	if ((as_type == group->conf->as_type) && (group->conf->as == *as))
-		return 0;
-
-
-	/* When we setup peer-group AS number all peer group member's AS
-	   number must be updated to same number.  */
-	peer_as_change(group->conf, *as, as_type, as_str);
-
-	for (ALL_LIST_ELEMENTS(group->peer, node, nnode, peer)) {
-		/* Skip peers with an explicit per-peer remote-as override */
-		if (CHECK_FLAG(peer->flags_override, PEER_FLAG_REMOTE_AS))
-			continue;
-		if (((peer->as_type == AS_SPECIFIED) && peer->as != *as) ||
-		    (peer->as_type != as_type)) {
-			peer_as_change(peer, *as, as_type, as_str);
-			if (bgp_debug_neighbor_events(peer))
-				zlog_debug("%s peer %s set to as_type %u curr status %s trigger BGP_Start",
-					   __func__, peer->host, peer->as_type,
-					   lookup_msg(bgp_status_msg,
-						      peer->connection->status, NULL));
-			/* Start Peer FSM to form neighbor using new as,
-			 * NOTE: the connection is triggered upon start
-			 * timer expiry.
-			 */
-			if (!BGP_PEER_START_SUPPRESSED(peer) &&
-			    !bgp_session_record(peer, BGP_SESSION_START, PEER_DOWN_NONE))
-				BGP_EVENT_ADD(peer->connection, BGP_Start);
-		}
-	}
-
-	return 0;
-}
-
 bool peer_notify_config_change(struct peer_connection *connection)
 {
 	if (BGP_IS_VALID_STATE_FOR_NOTIF(connection->status)) {
@@ -4317,181 +4000,6 @@ int peer_group_delete(struct peer_group *group)
 
 	peer_group_free(group);
 
-	return 0;
-}
-
-/* Bind specified peer to peer group.  */
-int peer_group_bind(struct bgp *bgp, union sockunion *su, struct peer *peer,
-		    struct peer_group *group, as_t *as)
-{
-	int first_member = 0;
-	afi_t afi;
-	safi_t safi;
-	bool taken;
-	enum bgp_peer_sort ptype, gtype;
-
-	/* Lookup the peer: an address neighbor.  */
-	if (!peer)
-		peer = peer_lookup_address(bgp, su);
-
-	/* The peer exist, bind it to the peer-group */
-	if (peer) {
-		/* When the peer already belongs to a peer-group, check the
-		 * consistency.  */
-		if (peer_group_active(peer)) {
-
-			/* The peer is already bound to the peer-group,
-			 * nothing to do
-			 */
-			if (strcmp(peer->group->name, group->name) == 0)
-				return 0;
-			else
-				return BGP_ERR_PEER_GROUP_CANT_CHANGE;
-		}
-
-		/*
-		 * ebgp-multihop and ttl-security are mutually exclusive. Reject a
-		 * bind that would mix them across peer and group, in EITHER
-		 * direction. Allowing it produces a running-config that cannot be
-		 * reloaded: on reload the bind inherits the group's setting before
-		 * the member's own line is parsed, and the vty conflict check then
-		 * rejects that line. Rejecting the bind keeps config reloadable.
-		 *
-		 * Check BEFORE inheriting the group's remote-as/sort below, so a
-		 * rejected bind leaves the (non-member) peer's AS/sort untouched.
-		 */
-		if ((CHECK_FLAG(peer->flags, PEER_FLAG_EBGP_MULTIHOP) &&
-		     group->conf->gtsm_hops != BGP_GTSM_HOPS_DISABLED) ||
-		    (peer->gtsm_hops != BGP_GTSM_HOPS_DISABLED && group->conf->cfg_ttl != 0))
-			return BGP_ERR_NO_EBGP_MULTIHOP_WITH_TTLHACK;
-
-		/* The peer has not specified a remote-as, inherit it from the
-		 * peer-group */
-		if (peer->as_type == AS_UNSPECIFIED) {
-			peer->as_type = group->conf->as_type;
-			peer->as = group->conf->as;
-			peer->sort = group->conf->sort;
-			peer->sub_sort = group->conf->sub_sort;
-		}
-
-		ptype = peer_sort(peer);
-		if (!group->conf->as && ptype != BGP_PEER_UNSPECIFIED) {
-			gtype = peer_sort(group->conf);
-			if ((gtype != BGP_PEER_INTERNAL) && (gtype != ptype)) {
-				if (as)
-					*as = peer->as;
-			}
-
-			if (gtype == BGP_PEER_INTERNAL)
-				first_member = 1;
-		}
-
-		peer_group2peer_config_copy(group, peer);
-
-		FOREACH_AFI_SAFI (afi, safi) {
-			if (group->conf->afc[afi][safi]) {
-				taken = !peer->afc[afi][safi];
-				peer->afc[afi][safi] = 1;
-
-				if (peer_af_find(peer, afi, safi)
-				    || peer_af_create(peer, afi, safi)) {
-					peer_group2peer_config_copy_af(
-						group, peer, afi, safi);
-				}
-				if (taken)
-					bgp_afi_safi_take(bgp, peer, afi, safi);
-			} else if (peer->afc[afi][safi])
-				peer_deactivate(peer, afi, safi);
-		}
-
-		if (peer->group) {
-			assert(group && peer->group == group);
-		} else {
-			listnode_delete(bgp->peer, peer);
-
-			peer->group = group;
-			listnode_add_sort(bgp->peer, peer);
-
-			peer = peer_lock(peer); /* group->peer list reference */
-			listnode_add(group->peer, peer);
-		}
-
-		if (first_member) {
-			gtype = peer_sort(group->conf);
-			/* Advertisement-interval reset */
-			if (!CHECK_FLAG(group->conf->flags,
-					PEER_FLAG_ROUTEADV)) {
-				group->conf->v_routeadv =
-					(gtype == BGP_PEER_IBGP)
-						? BGP_DEFAULT_IBGP_ROUTEADV
-						: BGP_DEFAULT_EBGP_ROUTEADV;
-			}
-
-			/* re-derive group TTL for the new sort */
-			peer_ttl_update(group->conf);
-		}
-
-		SET_FLAG(peer->flags, PEER_FLAG_CONFIG_NODE);
-
-		peer_set_last_reset(peer, PEER_DOWN_RMAP_BIND);
-
-		if (!peer_notify_config_change(peer->connection))
-			bgp_session_reset(peer);
-
-		/*
-		 * The session reset above recreates the BGP socket with the new
-		 * TTL, but BFD is tracked separately: inheriting the group's
-		 * remote-as, local-as or TTL can change its hop count and mode.
-		 */
-		if (peer->bfd_config)
-			bgp_peer_bfd_update_source(peer);
-	}
-
-	/* Create a new peer. */
-	else {
-		if ((group->conf->as_type == AS_SPECIFIED)
-		    && (!group->conf->as)) {
-			return BGP_ERR_PEER_GROUP_NO_REMOTE_AS;
-		}
-
-		/* an address of the default VRF is one instance's */
-		if (peer_address_other_instance(bgp, su))
-			return BGP_ERR_PEER_ADDRESS_OTHER_INSTANCE;
-
-		peer = peer_create(su, NULL, bgp, group->conf->as, group->conf->as_type, group,
-				   true, NULL, CONNECTION_OUTGOING);
-		peer_defaults_apply(peer);
-
-		peer = peer_lock(peer); /* group->peer list reference */
-		listnode_add(group->peer, peer);
-
-		peer_group2peer_config_copy(group, peer);
-
-		/* If the peer-group is active for this afi/safi then activate
-		 * for this peer */
-		FOREACH_AFI_SAFI (afi, safi) {
-			if (group->conf->afc[afi][safi]) {
-				taken = !peer->afc[afi][safi];
-				peer->afc[afi][safi] = 1;
-
-				if (!peer_af_find(peer, afi, safi))
-					peer_af_create(peer, afi, safi);
-
-				peer_group2peer_config_copy_af(group, peer, afi,
-							       safi);
-				if (taken)
-					bgp_afi_safi_take(bgp, peer, afi, safi);
-			} else if (peer->afc[afi][safi])
-				peer_deactivate(peer, afi, safi);
-		}
-
-		/* Set up peer's events and timers. */
-		if (peer_active(peer->connection) == BGP_PEER_ACTIVE)
-			bgp_timer_set(peer->connection);
-	}
-
-	/* the families of the group are the neighbor's */
-	bgp_evpn_df_neighbors_ask();
 	return 0;
 }
 

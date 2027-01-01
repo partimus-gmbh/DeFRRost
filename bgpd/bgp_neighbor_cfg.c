@@ -532,16 +532,6 @@ enum bgp_cfg_result bgp_neighbor_interface_or_group_rule(bool found, struct bgp_
 	return BGP_CFG_OK;
 }
 
-enum bgp_cfg_result bgp_neighbor_group_found_rule(bool found, struct bgp_cfg_out *out)
-{
-	if (!found) {
-		bgp_cfg_out_add(out, "%% Configure the peer-group first\n");
-		return BGP_CFG_REFUSED;
-	}
-
-	return BGP_CFG_OK;
-}
-
 /* The body of upstream FRR's peer_remote_as_vty() (bgp_vty.c), the address. */
 enum bgp_cfg_result bgp_neighbor_remote_as_set(struct bgp *bgp, union sockunion su, as_t as,
 					       enum peer_asn_type as_type, const char *as_str,
@@ -571,14 +561,8 @@ enum bgp_cfg_result bgp_neighbor_remote_as_name_set(struct bgp *bgp, const char 
 
 	ret = peer_remote_as(bgp, NULL, name, &as, as_type, as_str);
 
-	/* if not interface peer, check peer-group settings */
-	if (ret < 0 && !peer) {
-		ret = peer_group_remote_as(bgp, name, &as, as_type, as_str);
-		if (ret < 0)
-			return bgp_neighbor_interface_or_group_rule(false, out);
-		/* a group alone is no neighbor, its members with its AS are */
-		return bgp_listen_follow(bgp, BGP_CFG_OK);
-	}
+	if (ret < 0 && !peer)
+		return bgp_neighbor_interface_or_group_rule(false, out);
 
 	/* the neighbor on an interface has its AS now */
 	return bgp_listen_follow(bgp, bgp_neighbor_refused(ret, out));
@@ -586,12 +570,10 @@ enum bgp_cfg_result bgp_neighbor_remote_as_name_set(struct bgp *bgp, const char 
 
 /* The body of upstream FRR's peer_conf_interface_get() (bgp_vty.c). */
 enum bgp_cfg_result bgp_neighbor_interface_set(struct bgp *bgp, const char *conf_if, bool v6only,
-					       const char *group_name, as_t as,
-					       enum peer_asn_type as_type, const char *as_str,
-					       struct bgp_cfg_out *out)
+					       as_t as, enum peer_asn_type as_type,
+					       const char *as_str, struct bgp_cfg_out *out)
 {
 	struct peer *peer;
-	struct peer_group *group;
 	int ret = 0;
 
 	peer = peer_lookup_by_conf_if(bgp, conf_if);
@@ -599,7 +581,7 @@ enum bgp_cfg_result bgp_neighbor_interface_set(struct bgp *bgp, const char *conf
 		if (as_str)
 			ret = peer_remote_as(bgp, NULL, conf_if, &as, as_type, as_str);
 	} else {
-		peer = peer_create(NULL, conf_if, bgp, as, as_type, NULL, true, as_str,
+		peer = peer_create(NULL, conf_if, bgp, as, as_type, true, as_str,
 				   CONNECTION_OUTGOING);
 
 		if (!peer) {
@@ -632,26 +614,10 @@ enum bgp_cfg_result bgp_neighbor_interface_set(struct bgp *bgp, const char *conf
 		SET_FLAG(peer->flags_override, PEER_FLAG_CAPABILITY_ENHE);
 	}
 
-	if (group_name) {
-		group = peer_group_lookup(bgp, group_name);
-		if (!group) {
-			/* kept: refused behind the neighbor and its flags */
-			bgp_neighbor_group_found_rule(false, out);
-			/* the neighbor is there */
-			return bgp_listen_follow(bgp, BGP_CFG_STORED_REFUSED);
-		}
-
-		ret = peer_group_bind(bgp, NULL, peer, group, &as);
-	}
-
 	/* the listener follows the neighbors: one without an AS needs none */
 	bgp_listen_follow(bgp, BGP_CFG_OK);
 
-	/*
-	 * kept: a refusal of peer_group_bind() comes behind the neighbor, its
-	 * flags and the listener. peer_remote_as() of a neighbor on
-	 * an interface that is there answers 0.
-	 */
+	/* peer_remote_as() of a neighbor on an interface that is there answers 0 */
 	if (bgp_neighbor_refused(ret, out) != BGP_CFG_OK)
 		return BGP_CFG_STORED_REFUSED;
 

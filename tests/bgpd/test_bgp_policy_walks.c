@@ -794,8 +794,7 @@ static void neighbor(void)
 	union sockunion su;
 
 	assert(str2sockunion("192.0.2.2", &su) == 0);
-	peer = peer_create(&su, NULL, bgp, 65000, AS_SPECIFIED, NULL, true, NULL,
-			   CONNECTION_OUTGOING);
+	peer = peer_create(&su, NULL, bgp, 65000, AS_SPECIFIED, true, NULL, CONNECTION_OUTGOING);
 	assert(peer);
 	peer_activate(peer, AFI_IP, SAFI_UNICAST);
 	peer_activate(peer, AFI_L2VPN, SAFI_EVPN);
@@ -808,8 +807,7 @@ static void neighbor(void)
 	subgroup_walk_stop(subgroup());
 
 	assert(str2sockunion("192.0.2.3", &su) == 0);
-	second = peer_create(&su, NULL, bgp, 65000, AS_SPECIFIED, NULL, true, NULL,
-			     CONNECTION_OUTGOING);
+	second = peer_create(&su, NULL, bgp, 65000, AS_SPECIFIED, true, NULL, CONNECTION_OUTGOING);
 	assert(second);
 	peer_activate(second, AFI_IP, SAFI_UNICAST);
 	second->connection->status = Established;

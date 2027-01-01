@@ -1008,8 +1008,8 @@ static void bgp_accept(struct event *event)
 	 * doppelganger takes the configured peer's values. A default shutdown
 	 * on it would queue a stop that deletes it in Active.
 	 */
-	doppelganger = peer_create(&su, peer->conf_if, bgp, peer->as, peer->as_type, NULL, false,
-				   NULL, CONNECTION_INCOMING);
+	doppelganger = peer_create(&su, peer->conf_if, bgp, peer->as, peer->as_type, false, NULL,
+				   CONNECTION_INCOMING);
 
 	incoming = doppelganger->connection;
 
