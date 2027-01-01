@@ -332,6 +332,50 @@ void ospf6_install_lsa(struct ospf6_lsa *lsa)
 	return;
 }
 
+/* What was asked for with req is here: take it out, and go on with what is left. */
+static void ospf6_request_answered(struct ospf6_neighbor *on, struct ospf6_lsa *req)
+{
+	if (req == on->last_ls_req) {
+		/* sanity check refcount */
+		assert(req->lock >= 2);
+		ospf6_lsa_unlock(&on->last_ls_req);
+		on->last_ls_req = NULL;
+	}
+	ospf6_lsdb_remove(req, on->request_list);
+	ospf6_check_nbr_loading(on);
+}
+
+/*
+ * An own LSA that from sent is not flooded, so nothing else takes it off the
+ * request lists (RFC 2328 section 13.3, step (1) (b)): that of from, and those
+ * of the other neighbors that offered it.
+ */
+static void ospf6_own_lsa_answered(struct ospf6_neighbor *from, struct ospf6_lsa *lsa)
+{
+	struct listnode *i, *j, *k;
+	struct ospf6_area *oa;
+	struct ospf6_interface *oi;
+	struct ospf6_neighbor *on;
+	struct ospf6_lsa *req;
+
+	for (ALL_LIST_ELEMENTS_RO(from->ospf6_if->area->ospf6->area_list, i, oa)) {
+		if (OSPF6_LSA_SCOPE(lsa->header->type) != OSPF6_SCOPE_AS &&
+		    oa != from->ospf6_if->area)
+			continue;
+		for (ALL_LIST_ELEMENTS_RO(oa->if_list, j, oi)) {
+			if (OSPF6_LSA_SCOPE(lsa->header->type) == OSPF6_SCOPE_LINKLOCAL &&
+			    oi != from->ospf6_if)
+				continue;
+			for (ALL_LIST_ELEMENTS_RO(oi->neighbor_list, k, on)) {
+				req = ospf6_lsdb_lookup(lsa->header->type, lsa->header->id,
+							lsa->header->adv_router, on->request_list);
+				if (req && ospf6_lsa_compare(lsa, req) <= 0)
+					ospf6_request_answered(on, req);
+			}
+		}
+	}
+}
+
 /* RFC2740 section 3.5.2. Sending Link State Update packets */
 /* RFC2328 section 13.3 Next step in the flooding procedure */
 void ospf6_flood_interface(struct ospf6_neighbor *from, struct ospf6_lsa *lsa,
@@ -393,16 +437,7 @@ void ospf6_flood_interface(struct ospf6_neighbor *from, struct ospf6_lsa *lsa,
 					if (is_debug)
 						zlog_debug(
 							"Requesting the same, remove it, next neighbor");
-					if (req == on->last_ls_req) {
-						/* sanity check refcount */
-						assert(req->lock >= 2);
-						ospf6_lsa_unlock(&req);
-						on->last_ls_req = NULL;
-					}
-					if (req)
-						ospf6_lsdb_remove(
-							req, on->request_list);
-					ospf6_check_nbr_loading(on);
+					ospf6_request_answered(on, req);
 					continue;
 				}
 
@@ -412,14 +447,7 @@ void ospf6_flood_interface(struct ospf6_neighbor *from, struct ospf6_lsa *lsa,
 					if (is_debug)
 						zlog_debug(
 							"Received is newer, remove requesting");
-					if (req == on->last_ls_req) {
-						ospf6_lsa_unlock(&req);
-						on->last_ls_req = NULL;
-					}
-					if (req)
-						ospf6_lsdb_remove(req,
-							on->request_list);
-					ospf6_check_nbr_loading(on);
+					ospf6_request_answered(on, req);
 					/* fall through */
 				}
 			}
@@ -1093,6 +1121,8 @@ void ospf6_receive_lsa(struct ospf6_neighbor *from,
 		 */
 		if (!self_originated)
 			ospf6_flood(from, new);
+		else
+			ospf6_own_lsa_answered(from, new);
 
 		/* (d), installing lsdb, which may cause routing
 			table calculation (replacing database copy) */
