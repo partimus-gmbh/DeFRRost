@@ -853,6 +853,21 @@ static void rib_left_ends(struct route_node *rn, int type)
 		re->left = re->left && re->type != type;
 }
 
+/*
+ * The kernel refused the route that ctx asked for, and has the one before it
+ * still. But without nexthop objects zebra asks for the place of an IPv6 route by
+ * a delete and an add, see netlink_put_route_update_msg(): that one is gone.
+ */
+static void rib_left_refused(struct route_node *rn, const struct zebra_dplane_ctx *ctx)
+{
+	bool objects = zrouter.zav.supports_nhgs && zebra_nhg_kernel_nexthops_enabled();
+	int old_type = dplane_ctx_get_old_type(ctx);
+
+	if (dplane_ctx_is_update(ctx) && rn->p.family == AF_INET6 && !objects &&
+	    !zrouter.zav.v6_rr_semantics && !RSYSTEM_ROUTE(old_type))
+		rib_left_ends(rn, old_type);
+}
+
 static enum rib_unclaimed_does rib_left_does(const struct route_node *rn,
 					     const struct route_entry *re)
 {
@@ -2198,6 +2213,16 @@ static void rib_node_lost(struct route_node *rn)
 	}
 }
 
+/* The kernel dropped its route of the prefix, whatever entry it was of */
+static void rib_node_dropped(struct route_node *rn)
+{
+	struct route_entry *re;
+
+	rib_node_lost(rn);
+	RNODE_FOREACH_RE (rn, re)
+		re->left = false;
+}
+
 /*
  * The kernel took or refused the route that ctx asked for, with re the entry
  * that asked. An IPv6 route takes the place of another one by a delete and an
@@ -2383,8 +2408,12 @@ static void rib_process_result(struct zebra_dplane_ctx *ctx)
 		bool dropped = re && status == ZEBRA_DPLANE_REQUEST_SUCCESS &&
 			       zebra_nhg_lost_since(re->nhe, seq);
 
+		if (status == ZEBRA_DPLANE_REQUEST_SUCCESS)
+			rib_left_answered(rn, ctx);
+		else
+			rib_left_refused(rn, ctx);
 		if (dropped)
-			rib_node_lost(rn);
+			rib_node_dropped(rn);
 		else
 			rib_node_result(rn, re, ctx, status == ZEBRA_DPLANE_REQUEST_SUCCESS);
 
@@ -2508,8 +2537,6 @@ static void rib_process_result(struct zebra_dplane_ctx *ctx)
 				  VRF_LOGNAME(vrf), dplane_ctx_get_vrf(ctx),
 				  dplane_ctx_get_table(ctx), rn);
 		}
-		if (status == ZEBRA_DPLANE_REQUEST_SUCCESS)
-			rib_left_answered(rn, ctx);
 		rib_answer_done(rn, dropped ? re : NULL);
 		if (dest && re && re == dest->selected_fib && !dropped &&
 		    status == ZEBRA_DPLANE_REQUEST_SUCCESS)
@@ -5992,12 +6019,12 @@ static void rib_update_route_node(struct nhg_walk *walk, struct route_node *rn,
 	bool went = event == RIB_UPDATE_INTERFACE_DOWN && rib_node_went_with_device(walk, rn);
 
 	if (went)
-		rib_node_lost(rn);
+		rib_node_dropped(rn);
 
 	RNODE_FOREACH_RE_SAFE (rn, re, next) {
 		if (event == RIB_UPDATE_INTERFACE_DOWN &&
 		    (went ? rib_route_is_installed(re) : rib_route_went_with_device(walk, re))) {
-			rib_node_lost(rn);
+			rib_node_dropped(rn);
 			UNSET_FLAG(re->status, ROUTE_ENTRY_INSTALLED);
 			went = true;
 		} else if (event == RIB_UPDATE_KERNEL && rib_route_may_find_way(walk, re)) {
