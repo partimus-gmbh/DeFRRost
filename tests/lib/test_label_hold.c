@@ -205,6 +205,10 @@ static bool other_has(const struct label_range *range)
 	return false;
 }
 
+static void model_want(struct zclient *sync)
+{
+}
+
 static bool model_ready(struct zclient *sync)
 {
 	return now.up;
@@ -258,6 +262,7 @@ static void model_give_back(struct zclient *sync, const struct label_range *rang
 }
 
 static const struct label_manager_calls model = {
+	.want = model_want,
 	.ready = model_ready,
 	.ask = model_ask,
 	.give_back = model_give_back,
@@ -540,6 +545,7 @@ static void two_give_back(struct zclient *sync, const struct label_range *range)
 }
 
 static const struct label_manager_calls two_calls = {
+	.want = model_want,
 	.ready = two_ready,
 	.ask = two_ask,
 	.give_back = two_give_back,

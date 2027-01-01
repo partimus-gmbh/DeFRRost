@@ -2134,7 +2134,7 @@ void ospf_zebra_init(struct event_loop *mst, unsigned short instance)
 	 */
 	zclient_sync->session_id = 1;
 	zclient_sync->privs = &ospfd_privs;
-	zclient_share_fate(ospf_zclient, zclient_sync);
+	zclient_share_fate_wanted(ospf_zclient, zclient_sync);
 
 	access_list_add_hook(ospf_filter_update);
 	access_list_delete_hook(ospf_filter_update);

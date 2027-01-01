@@ -137,6 +137,13 @@ def silent_neighbor_goes(daemon):
     r2.cmd_raises("ip link set r2-eth%d up" % LINKS[daemon])
 
 
+@pytest.mark.parametrize("daemon", ["isisd", "ospfd"])
+def test_no_label_wanted(daemon):
+    "Without segment routing a daemon has no session to the label manager."
+    sessions = zapi_sessions(get_topogen().gears["r1"], daemon)
+    assert len(sessions) == 1, "sessions of %s to zebra: %s" % (daemon, sessions)
+
+
 @pytest.mark.parametrize("daemon", list(LINKS))
 def test_sessions_end(daemon):
     "The daemon's sessions to zebra end, nothing else does."

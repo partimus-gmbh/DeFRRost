@@ -338,7 +338,7 @@ void path_zebra_init(struct event_loop *loop)
 	/* other than the 0 of the ordinary session */
 	zclient_sync->session_id = 1;
 	zclient_sync->privs = &pathd_privs;
-	zclient_share_fate(pathd_zclient, zclient_sync);
+	zclient_share_fate_wanted(pathd_zclient, zclient_sync);
 }
 
 void path_zebra_stop(void)

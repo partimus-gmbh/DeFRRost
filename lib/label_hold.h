@@ -131,6 +131,8 @@ struct label_range {
 
 /* How zebra is asked: zebra's label manager but for a test. */
 struct label_manager_calls {
+	/* the daemon wants labels: a session to ask is to be there, now or later */
+	void (*want)(struct zclient *sync);
 	bool (*ready)(struct zclient *sync);
 	enum label_answer (*ask)(struct zclient *sync, const struct label_range *range);
 	void (*give_back)(struct zclient *sync, const struct label_range *range);
@@ -165,7 +167,8 @@ struct label_hold {
 };
 
 /*
- * name and sync outlive the hold. use() gets what the daemon has to do with its
+ * name and sync outlive the hold. sync need not connect before a hold of it wants
+ * something (zclient_share_fate_wanted()). use() gets what the daemon has to do with its
  * labels, within the calls below.
  */
 extern void label_hold_init(struct label_hold *hold, const char *name, struct zclient *sync,

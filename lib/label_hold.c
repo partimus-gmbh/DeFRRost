@@ -141,6 +141,7 @@ enum label_answer label_range_ask(struct zclient *sync, const struct label_range
 {
 	uint32_t start, end;
 
+	zclient_sync_want(sync);
 	if (sync->sock < 0)
 		return LABEL_ANSWER_LOST;
 	if (lm_get_label_chunk(sync, 0, range->start, range->end - range->start + 1, &start,
@@ -164,6 +165,7 @@ static bool label_manager_ready(struct zclient *sync)
 }
 
 static const struct label_manager_calls label_manager_zebra = {
+	.want = zclient_sync_want,
 	.ready = label_manager_ready,
 	.ask = label_range_ask,
 	.give_back = label_range_give_back,
@@ -311,6 +313,7 @@ void label_hold_want(struct label_hold *hold, const struct label_range *ranges, 
 		other = other || !label_range_same(&hold->ranges[i].wanted, &ranges[i]);
 		hold->ranges[i].wanted = ranges[i];
 	}
+	hold->calls->want(hold->sync);
 	label_hold_event(hold, other ? LABEL_HOLD_EV_OTHER : LABEL_HOLD_EV_WANT);
 }
 

@@ -313,6 +313,7 @@ frr_northbound*
 /lib/test_vrrp_users
 /lib/test_zapi_evpn
 /lib/test_zclient_inventory
+/lib/test_zclient_sync_want
 /lib/test_zclient_opaque_notify
 /lib/test_zclient_refused_encode
 /lib/test_zclient_vrf_end

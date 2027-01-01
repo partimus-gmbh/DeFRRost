@@ -903,6 +903,7 @@ tests/lib/test_zclient_opaque_notify.c
 tests/lib/test_zclient_read_turn.c
 tests/lib/test_zclient_redist_vrf.c
 tests/lib/test_zclient_refused_encode.c
+tests/lib/test_zclient_sync_want.c
 tests/lib/test_zclient_vrf_default.c
 tests/lib/test_zclient_vrf_end.c
 tests/lib/test_zclient_vrf_session.c

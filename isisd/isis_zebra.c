@@ -1668,7 +1668,7 @@ void isis_zebra_init(struct event_loop *mst)
 	 */
 	zclient_sync->session_id = 1;
 	zclient_sync->privs = &isisd_privs;
-	zclient_share_fate(isis_zclient, zclient_sync);
+	zclient_share_fate_wanted(isis_zclient, zclient_sync);
 }
 
 void isis_zebra_stop(void)
