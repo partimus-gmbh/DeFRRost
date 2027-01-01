@@ -32,6 +32,32 @@ TestEvpnNeighAsk.okfail(
     "one gateway MAC: fault is found: a peer that says less is no reason"
 )
 TestEvpnNeighAsk.okfail(
+    "one gateway MAC: fault is found: the short time beside a lost node"
+)
+TestEvpnNeighAsk.okfail(
+    "one gateway MAC: fault is found: the long time beside a node that is there"
+)
+TestEvpnNeighAsk.okfail(
+    "one gateway MAC: fault is found: a node that goes changes no time"
+)
+TestEvpnNeighAsk.okfail(
+    "one gateway MAC: fault is found: a node that comes changes no time"
+)
+TestEvpnNeighAsk.okfail(
+    "one gateway MAC: fault is found: a node that comes gets no time"
+)
+TestEvpnNeighAsk.okfail(
+    "one gateway MAC, its bond turns to a node whose routes are kept: the host is withdrawn"
+)
+TestEvpnNeighAsk.okfail(
+    "three nodes, one gateway MAC, daemons: a host that is there stays announced"
+)
+TestEvpnNeighAsk.okfail(
+    "three nodes, one gateway MAC, ports: a host that is there stays announced"
+)
+TestEvpnNeighAsk.okfail("three nodes, one gateway MAC: all blows at random")
+TestEvpnNeighAsk.okfail("three nodes, one gateway MAC: any order at random")
+TestEvpnNeighAsk.okfail(
     "a gateway MAC for each node, daemons: a host that is there stays announced"
 )
 TestEvpnNeighAsk.okfail(
@@ -52,3 +78,11 @@ TestEvpnNeighAsk.okfail(
 TestEvpnNeighAsk.okfail("a gateway MAC for each node: all blows at random")
 TestEvpnNeighAsk.okfail("a gateway MAC for each node: any order at random")
 TestEvpnNeighAsk.okfail("a gateway MAC for each node: fault is found: a proxy asks too")
+TestEvpnNeighAsk.okfail(
+    "three nodes, a gateway MAC for each node, daemons: a host that is there stays announced"
+)
+TestEvpnNeighAsk.okfail(
+    "three nodes, a gateway MAC for each node, ports: a host that is there stays announced"
+)
+TestEvpnNeighAsk.okfail("three nodes, a gateway MAC for each node: all blows at random")
+TestEvpnNeighAsk.okfail("three nodes, a gateway MAC for each node: any order at random")

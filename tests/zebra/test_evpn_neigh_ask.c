@@ -1,33 +1,45 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 /*
- * Two nodes at a segment and one host that says nothing by itself: every order of what
- * can happen, with the rule and the judge that zebra calls.
+ * Nodes at a segment and one host that says nothing by itself: every order of what can
+ * happen, with the rule and the judge that zebra calls.
  *
- * The host's bond sends each answer to one of the nodes. With one gateway MAC on both
+ * The host's bond sends each answer to one of the nodes. With one gateway MAC on all of them
  * that node keeps it, whoever has asked. The host leaves and comes back without a word,
  * daemons end and start with their routes kept or not, the port of a node goes down, a
- * row is deleted, the kernel asks for traffic of its own, the hold time ends, and all of
- * it while routes, questions and answers are on their way.
+ * row is deleted, the kernel asks for traffic of its own, the Ethernet Segment route of a node
+ * goes and comes, the hold times end, and all of it while routes, questions and answers are
+ * on their way.
  *
- * The promise: a host that is there, and that both nodes have announced, stays announced
- * by one of them. No world is left out of it. What is not promised is an event that this
- * walk does not have:
+ * The promises:
+ *
+ * - A host that is there, and that all nodes have announced, stays announced by one of them.
+ * - A word is held for the long time only while a node is lost. So with all of them there
+ *   a host that is gone is withdrawn behind the short time and one more question.
+ *
+ * No world is left out of it. What is not promised is an event that this walk does not have:
  *
  * - A second blow in front of the end of the first: a node, its daemons or its port are
- *   lost, or its row is deleted, while the other node does not work, has its port down,
- *   does not announce the host, or does so by a word alone that it has held for half the
- *   hold time already. covered() says so.
- * - Half a hold time in which a question, a route or a restart is not over: EV_TIME. With
- *   the default that is 9 minutes. A question waits for that with 270,000 silent hosts.
+ *   lost, or its row is deleted, while no other node works, has its port up and announces the
+ *   host. Nor if that one says it by a word alone for which the short time is over, or has
+ *   not heard yet that the node was back from the blow before. covers() says so.
+ * - The bond turns to a node whose routes are kept over its restart: turns_to_kept. That is
+ *   walked by itself, to show what comes of it.
+ * - A short time in which a question, a route or the hosts of a node that says its segment
+ *   are not through: soon_done().
+ * - Half a long time in which a restart is not over: EV_TIME. With the default that is 9
+ *   minutes.
  *
- * The blows to the daemons and those to the ports have a walk each, and traffic comes while
- * a word is held. All of it together is walked at random: once with the promise, once with
- * second blows and any time, for what holds in any world: the nodes come to rest, and a
- * host that is gone is withdrawn.
+ * Two nodes are walked from the start on. The blows to the daemons and those to the ports have
+ * a walk each, and traffic comes while a word is held. All of it together is walked at random:
+ * once with the promise, once with second blows and any time, for what holds in any world:
+ * the nodes come to rest, and a host that is gone is withdrawn.
+ *
+ * Three nodes have too many worlds for that. They are walked from a host on that stays and that
+ * all of them announce, with one blow, and at random like two.
  *
  * Also not here: another MAC, segment, instance or SVI for the address, an operation that
- * fails, the queue and its delay, and messages that wait (test_evpn_neigh_ask_turn), a
- * third node at the segment, the numbers of the routes, the row of the MAC in the bridge.
+ * fails, the queue and its delay, and messages that wait (test_evpn_neigh_ask_turn), the
+ * numbers of the routes, the row of the MAC in the bridge.
  *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
  */
@@ -65,6 +77,16 @@ enum fault {
 	FAULT_TWO_ASK,
 	/* the end of a peer's word is no reason to ask again */
 	FAULT_PEER_LESS,
+	/* the short time counts beside a node that is lost */
+	FAULT_SHORT_ALONE,
+	/* the long time counts beside a node that is there */
+	FAULT_LONG_BESIDE,
+	/* a node that goes while a word is held changes nothing of its time */
+	FAULT_GOES_UNSEEN,
+	/* nor does one that comes */
+	FAULT_COMES_UNSEEN,
+	/* a node that comes gets no time to hear the host */
+	FAULT_COMES_AT_ONCE,
 };
 
 static enum fault fault;
@@ -89,13 +111,27 @@ enum phase {
 	PHASE_REPLAY,
 };
 
+/* What a node knows of another one by its Ethernet Segment route */
+enum other {
+	OTHER_THERE = 0,
+	/* it went, or was never there since this node has begun */
+	OTHER_GONE,
+	/* for half of the long time at least, and for all of it */
+	OTHER_GONE_HALF,
+	OTHER_GONE_LONG,
+};
+
+#define NODES_MAX 3
+
 struct node {
 	/* zebra's: gone when it ends */
 	enum zaddr_host host;
 	bool since; /* the word is of the time since the port came up last */
 	bool asked; /* the judge has had its question for that */
 	bool held;
-	uint8_t half_times; /* that have begun since it is held. It ends behind the second one */
+	bool short_over; /* the short time since it is held, and since a node came last */
+	bool turned_not; /* by a fault alone: its time is the long one whoever is there */
+	enum other others[NODES_MAX - 1]; /* the node behind this one first */
 	struct zask ask;
 	enum word peer;
 
@@ -107,22 +143,34 @@ struct node {
 	bool zebra;
 	enum phase phase;
 	enum word kept; /* the route of before the restart that the others keep */
+	bool kept_segment; /* and that of the segment */
 	bool long_away;
 };
 
 struct world {
-	struct node node[2];
+	struct node node[NODES_MAX];
 	bool there;
 	uint8_t way;
-	/* the host is there and both have announced it. It ends when the host leaves */
+	uint8_t blows; /* so far, where a walk has a most of them */
+	/* the host is there and all have announced it. It ends when the host leaves */
 	bool known;
 };
 
+static int nodes = 2;
 static bool one_mac;
 /* with the blows and the times that nobody promises anything for */
 static bool any_order;
-/* the blows of a walk */
+/* the blows of a walk, and the most of them one after the other. 0: any number */
 static bool with_daemons, with_ports;
+static uint32_t most_blows;
+/* a walk begins with a host that all nodes announce. It stays, and no traffic is for it */
+static bool from_rest;
+/*
+ * The bond turns to a node whose routes are kept over its restart, or has done so since the
+ * host has answered last. Nothing is promised for that: a kept route of the segment counts as
+ * that of a node that is there, so the other node gives the host up behind the short time
+ */
+static bool turns_to_kept;
 
 /* ---- one node ---- */
 
@@ -207,6 +255,13 @@ static struct zask_facts facts_of(const struct node *n)
 	};
 }
 
+static void hold(struct node *n, bool held)
+{
+	n->held = held;
+	n->short_over = false;
+	n->turned_not = false;
+}
+
 /* there: the kernel has a row of the host still */
 static void tell_row(struct node *n, enum zask_event event, bool there)
 {
@@ -214,6 +269,8 @@ static void tell_row(struct node *n, enum zask_event event, bool there)
 	struct zask_do todo;
 
 	if (event == ZASK_EV_PEER_LESS && fault == FAULT_PEER_LESS)
+		event = ZASK_EV_FACTS;
+	if (event == ZASK_EV_OTHER_GOES && fault == FAULT_GOES_UNSEEN)
 		event = ZASK_EV_FACTS;
 	todo = zask_step(&n->ask, &facts, event, n->ask.number);
 	/* here an operation has ended before anything else happens */
@@ -225,14 +282,10 @@ static void tell_row(struct node *n, enum zask_event event, bool there)
 		todo.hold_ends = true;
 	}
 	n->host = zask_host(n->host, event, there, &todo);
-	if (todo.hold) {
-		n->held = true;
-		n->half_times = 0;
-	}
-	if (todo.hold_ends) {
-		n->held = false;
-		n->half_times = 0;
-	}
+	if (todo.hold)
+		hold(n, true);
+	if (todo.hold_ends)
+		hold(n, false);
 }
 
 static void tell(struct node *n, enum zask_event event)
@@ -253,10 +306,8 @@ static void look(struct node *n)
 		verdict = verdict_of(n);
 		if (n->host == ZADDR_HOST_SILENT && !verdict.active)
 			n->host = ZADDR_HOST_OLD;
-		if (!verdict.held) {
-			n->held = false;
-			n->half_times = 0;
-		}
+		if (!verdict.held)
+			hold(n, false);
 		if (verdict.who == ZADDR_NOBODY) {
 			n->ask = (struct zask){};
 			n->since = n->asked = false;
@@ -291,14 +342,69 @@ static void peer_says(struct node *n, enum word word)
 
 	/* the word of an active peer is held behind its end */
 	if (counted && !n->held) {
-		n->held = true;
-		n->half_times = 0;
+		hold(n, true);
 		n->ask.own = false;
 	}
 	n->peer = word;
 	if (less)
 		tell(n, ZASK_EV_PEER_LESS);
 	look(n);
+}
+
+/* The times of a hold are only long and short here, and now is 0 */
+#define SHORT_MSEC 10
+#define LONG_MSEC  1000
+
+static bool hold_is_over(const struct node *n)
+{
+	static const int64_t since[] = {
+		[OTHER_GONE] = 0,
+		[OTHER_GONE_HALF] = -LONG_MSEC / 2,
+		[OTHER_GONE_LONG] = -LONG_MSEC,
+	};
+	const int64_t held = n->short_over ? -SHORT_MSEC : 0;
+	struct zask_other others[NODES_MAX - 1];
+
+	if (n->turned_not)
+		return false;
+	for (int k = 0; k < nodes - 1; k++) {
+		others[k].there = n->others[k] == OTHER_THERE;
+		others[k].since_msec = others[k].there ? held : since[n->others[k]];
+		if (fault == FAULT_SHORT_ALONE && !others[k].there)
+			others[k] = (struct zask_other){ .there = true, .since_msec = held };
+		if (fault == FAULT_LONG_BESIDE && others[k].there)
+			others[k].there = false;
+	}
+	return zask_hold_until(held, others, nodes - 1, SHORT_MSEC, LONG_MSEC) <= 0;
+}
+
+/* The k-th of the others goes, or comes */
+static void other_is(struct node *n, int k, bool there)
+{
+	const bool was_held = n->held;
+
+	n->others[k] = there ? OTHER_THERE : OTHER_GONE;
+	if (was_held && !there && fault == FAULT_GOES_UNSEEN)
+		n->others[k] = OTHER_GONE_LONG;
+	if (was_held && there && fault == FAULT_COMES_UNSEEN)
+		n->turned_not = true;
+	else if (there && fault != FAULT_COMES_AT_ONCE)
+		n->short_over = false;
+	tell(n, there ? ZASK_EV_OTHER_COMES : ZASK_EV_OTHER_GOES);
+	look(n);
+}
+
+static void nobody_there(struct node *n)
+{
+	for (int k = 0; k < nodes - 1; k++)
+		n->others[k] = OTHER_GONE;
+}
+
+static void others_go(struct node *n)
+{
+	for (int k = 0; k < nodes - 1; k++)
+		if (n->others[k] == OTHER_THERE)
+			other_is(n, k, false);
 }
 
 /* ---- the world ---- */
@@ -309,10 +415,13 @@ enum happening {
 	EV_ASK,
 	EV_RESULT,
 	EV_ROUTE,
+	EV_SEGMENT,
+	EV_SEGMENT_2,
 	EV_REPLAYED,
 	EV_KEPT_OVER,
 	EV_HOLD_OVER,
 	EV_LEFTOVER_GOES,
+	EV_SHORT_TIME,
 	EV_TIME,
 	/* what happens to the nodes and to the host */
 	EV_ALL_END,
@@ -338,11 +447,14 @@ static const char *const names[] = {
 	[EV_ASK] = "asked",
 	[EV_RESULT] = "result",
 	[EV_ROUTE] = "route read",
+	[EV_SEGMENT] = "segment's route read",
+	[EV_SEGMENT_2] = "segment's route of the other read",
 	[EV_REPLAYED] = "replay over",
 	[EV_KEPT_OVER] = "kept route over",
 	[EV_HOLD_OVER] = "hold over",
 	[EV_LEFTOVER_GOES] = "leftover goes",
-	[EV_TIME] = "half a hold time",
+	[EV_SHORT_TIME] = "the short time",
+	[EV_TIME] = "half the long time",
 	[EV_ALL_END] = "zebra and bgpd end",
 	[EV_ALL_END_KEPT] = "both end, routes kept",
 	[EV_BGPD_ENDS] = "bgpd ends",
@@ -363,6 +475,43 @@ static bool works(const struct node *n)
 	return n->zebra && n->phase == PHASE_UP;
 }
 
+/* The k-th of the others of node i */
+static int other_of(int i, int k)
+{
+	return (i + 1 + k) % nodes;
+}
+
+/* What the others say of the host together, as bgpd gives it to zebra */
+static enum word others_say(const struct world *w, int i)
+{
+	enum word most = WORD_NONE;
+
+	for (int k = 0; k < nodes - 1; k++)
+		most = MAX2(most, says(&w->node[other_of(i, k)]));
+	return most;
+}
+
+/* By its Ethernet Segment route the node is there */
+static bool says_segment(const struct node *n)
+{
+	return n->kept_segment || (n->phase != PHASE_AWAY && n->zebra && n->port_up);
+}
+
+/* A route of another node that node i has not read yet */
+static bool unread(const struct world *w, int i)
+{
+	const struct node *n = &w->node[i];
+
+	if (!n->zebra || n->phase == PHASE_AWAY)
+		return false;
+	if (n->peer != others_say(w, i))
+		return true;
+	for (int k = 0; k < nodes - 1; k++)
+		if ((n->others[k] == OTHER_THERE) != says_segment(&w->node[other_of(i, k)]))
+			return true;
+	return false;
+}
+
 /* The node that hears an answer to a question of node n, or -1 */
 static int hears(const struct world *w, int n)
 {
@@ -370,7 +519,10 @@ static int hears(const struct world *w, int n)
 		return -1;
 	if (!one_mac)
 		return n;
-	return w->node[w->way].port_up ? w->way : !w->way;
+	for (int k = 0; k < nodes; k++)
+		if (w->node[(w->way + k) % nodes].port_up)
+			return (w->way + k) % nodes;
+	return -1;
 }
 
 static bool hears_now(const struct node *n)
@@ -379,14 +531,27 @@ static bool hears_now(const struct node *n)
 }
 
 /*
- * The host stays announced if something happens to the other node. A word that is held for
- * more than half its time is of an earlier blow, and can end before the other node is back
+ * The host stays announced by node i if something happens to node lost: what i says by a word
+ * that is held it says for the long time from then on. Not if the time of that is over, or if
+ * i does not know yet that the node was back from an earlier blow
  */
-static bool covered(const struct node *n)
+static bool covers(const struct world *w, int i, int lost)
 {
-	return works(n) && n->port_up &&
-	       (says(n) == WORD_ACTIVE ||
-		(says(n) == WORD_PROXY && (n->peer == WORD_ACTIVE || !n->half_times)));
+	const struct node *n = &w->node[i];
+	const enum other other = n->others[(lost - i - 1 + nodes) % nodes];
+
+	if (!works(n) || !n->port_up || (other != OTHER_THERE && other != OTHER_GONE))
+		return false;
+	return says(n) == WORD_ACTIVE ||
+	       (says(n) == WORD_PROXY && (n->peer == WORD_ACTIVE || !n->short_over));
+}
+
+static bool covered(const struct world *w, int lost)
+{
+	for (int k = 0; k < nodes - 1; k++)
+		if (covers(w, other_of(lost, k), lost))
+			return true;
+	return false;
 }
 
 static void result(struct world *w, int i)
@@ -420,36 +585,99 @@ static void result(struct world *w, int i)
 }
 
 /*
- * Nothing is on its way that ends by itself within seconds or, a restart, minutes. So at
- * most one half time begins while a node is away, and two while a word is held
+ * Nothing is on its way that ends by itself within the short time. A node that says its
+ * segment says its hosts in that time too
  */
-static bool all_is_done(const struct world *w)
+static bool soon_done(const struct world *w)
 {
-	if (!w->node[0].held && !w->node[1].held)
-		return false;
-	for (int i = 0; i < 2; i++) {
-		const struct node *n = &w->node[i], *other = &w->node[!i];
+	for (int i = 0; i < nodes; i++) {
+		const struct node *n = &w->node[i];
 
-		if (n->long_away || n->phase == PHASE_REPLAY || n->row == ROW_ASKED || n->leftover)
-			return false;
-		if (n->zebra &&
-		    (n->ask.state == ZASK_DUE || (n->phase == PHASE_UP && n->peer != says(other))))
+		if (n->row == ROW_ASKED || unread(w, i) || (n->zebra && n->ask.state == ZASK_DUE) ||
+		    (n->phase == PHASE_REPLAY && !n->kept_segment && says_segment(n)))
 			return false;
 	}
 	return true;
 }
 
+/*
+ * Nor within seconds or, a restart, minutes. So at most one half of the long time begins
+ * while a node is away
+ */
+static bool all_is_done(const struct world *w)
+{
+	if (!soon_done(w))
+		return false;
+	for (int i = 0; i < nodes; i++) {
+		const struct node *n = &w->node[i];
+
+		if (n->long_away || n->phase == PHASE_REPLAY || n->leftover)
+			return false;
+		if (n->held && (!n->short_over || (!n->ask.over && hold_is_over(n))))
+			return false;
+	}
+	return true;
+}
+
+/* A word is held for the long time, and there is nobody who is lost */
+static bool held_for_nobody(const struct world *w)
+{
+	if (!all_is_done(w))
+		return false;
+	for (int i = 0; i < nodes; i++) {
+		bool lost = false;
+
+		for (int k = 0; k < nodes - 1; k++)
+			lost |= w->node[i].others[k] != OTHER_THERE;
+		if (w->node[i].held && !w->node[i].ask.over && !lost)
+			return true;
+	}
+	return false;
+}
+
 static void bgpd_ends(struct node *n, bool kept)
 {
+	n->kept_segment = kept && says_segment(n);
 	n->kept = kept ? says(n) : WORD_NONE;
 	n->phase = PHASE_AWAY;
 }
 
+/* Can a node restart now with its routes kept: nobody waits, and its bond has not turned */
+static bool may_be_kept(const struct world *w)
+{
+	if (!one_mac || turns_to_kept || any_order)
+		return true;
+	for (int i = 0; i < nodes; i++)
+		if (w->node[i].held)
+			return false;
+	return soon_done(w) && (!w->there || says(&w->node[w->way]) == WORD_ACTIVE);
+}
+
+static bool one_is_kept(const struct world *w)
+{
+	for (int i = 0; i < nodes; i++)
+		if (w->node[i].kept_segment)
+			return true;
+	return false;
+}
+
+static bool is_of_the_host(enum happening ev)
+{
+	return ev == EV_TALKS || ev == EV_TRAFFIC || ev == EV_LEAVES || ev == EV_COMES;
+}
+
+static bool is_blow(enum happening ev)
+{
+	return (ev >= EV_ALL_END && ev <= EV_BGPD_ENDS_KEPT) || ev == EV_PORT_DOWN ||
+	       ev == EV_DELETED;
+}
+
 static bool step(struct world *w, enum happening ev, int i)
 {
-	struct node *n = &w->node[i], *other = &w->node[!i];
-	const bool blow = any_order || covered(other);
-	bool moves = false;
+	struct node *n = &w->node[i];
+	const bool blow = any_order || (covered(w, i) && (!most_blows || w->blows < most_blows));
+	bool moves = false, known = true, hears_one = false;
+	int k;
 
 	switch (ev) {
 	case EV_EXPIRE:
@@ -473,23 +701,33 @@ static bool step(struct world *w, enum happening ev, int i)
 		result(w, i);
 		break;
 	case EV_ROUTE:
-		if (!n->zebra || n->phase == PHASE_AWAY || n->peer == says(other))
+		if (!n->zebra || n->phase == PHASE_AWAY || n->peer == others_say(w, i))
 			return false;
-		peer_says(n, says(other));
+		peer_says(n, others_say(w, i));
+		break;
+	case EV_SEGMENT:
+	case EV_SEGMENT_2:
+		k = ev - EV_SEGMENT;
+		if (k >= nodes - 1 || !n->zebra || n->phase == PHASE_AWAY ||
+		    (n->others[k] == OTHER_THERE) == says_segment(&w->node[other_of(i, k)]))
+			return false;
+		other_is(n, k, n->others[k] != OTHER_THERE);
 		break;
 	case EV_REPLAYED:
 		if (n->phase != PHASE_REPLAY)
 			return false;
 		n->phase = PHASE_UP;
 		n->kept = WORD_NONE;
+		n->kept_segment = false;
 		break;
 	case EV_KEPT_OVER:
-		if (n->phase == PHASE_UP || n->kept == WORD_NONE)
+		if (n->phase == PHASE_UP || (n->kept == WORD_NONE && !n->kept_segment))
 			return false;
 		n->kept = WORD_NONE;
+		n->kept_segment = false;
 		break;
 	case EV_HOLD_OVER:
-		if (!n->zebra || !n->held || n->ask.over || (n->half_times < 2 && !any_order))
+		if (!n->zebra || !n->held || n->ask.over || (!hold_is_over(n) && !any_order))
 			return false;
 		event_at(n, ZASK_EV_HOLD_OVER);
 		break;
@@ -499,15 +737,29 @@ static bool step(struct world *w, enum happening ev, int i)
 		n->leftover = false;
 		n->row = ROW_NONE;
 		break;
+	case EV_SHORT_TIME:
+		if (i || any_order || !soon_done(w))
+			return false;
+		for (k = 0; k < nodes; k++) {
+			moves |= w->node[k].held && !w->node[k].short_over;
+			w->node[k].short_over = w->node[k].held;
+		}
+		if (!moves)
+			return false;
+		break;
 	case EV_TIME:
 		if (i || any_order || !all_is_done(w))
 			return false;
-		for (int k = 0; k < 2; k++) {
-			struct node *each = &w->node[k];
+		for (int j = 0; j < nodes; j++) {
+			struct node *each = &w->node[j];
 
-			moves |= each->held && each->half_times < 2;
-			if (each->held && each->half_times < 2)
-				each->half_times++;
+			for (k = 0; each->zebra && k < nodes - 1; k++) {
+				if (each->others[k] == OTHER_THERE ||
+				    each->others[k] == OTHER_GONE_LONG)
+					continue;
+				each->others[k]++;
+				moves = true;
+			}
 			each->long_away = each->phase == PHASE_AWAY;
 		}
 		if (!moves)
@@ -517,6 +769,8 @@ static bool step(struct world *w, enum happening ev, int i)
 	case EV_ALL_END_KEPT:
 		if (!with_daemons || !works(n) || !blow)
 			return false;
+		if (ev == EV_ALL_END_KEPT && !may_be_kept(w))
+			return false;
 		bgpd_ends(n, ev == EV_ALL_END_KEPT);
 		*n = (struct node){
 			.row = n->row,
@@ -524,15 +778,20 @@ static bool step(struct world *w, enum happening ev, int i)
 			.port_up = n->port_up,
 			.phase = n->phase,
 			.kept = n->kept,
+			.kept_segment = n->kept_segment,
 		};
 		break;
 	case EV_BGPD_ENDS:
 	case EV_BGPD_ENDS_KEPT:
 		if (!with_daemons || !works(n) || !blow)
 			return false;
+		if (ev == EV_BGPD_ENDS_KEPT && !may_be_kept(w))
+			return false;
 		bgpd_ends(n, ev == EV_BGPD_ENDS_KEPT);
-		if (ev == EV_BGPD_ENDS)
+		if (ev == EV_BGPD_ENDS) {
+			others_go(n);
 			peer_says(n, WORD_NONE);
+		}
 		break;
 	case EV_START:
 		if (n->phase != PHASE_AWAY)
@@ -542,6 +801,7 @@ static bool step(struct world *w, enum happening ev, int i)
 		if (n->zebra)
 			break;
 		n->zebra = true;
+		nobody_there(n);
 		if (n->row == ROW_REACHABLE) {
 			n->host = ZADDR_HOST_ANSWERED;
 			n->since = true;
@@ -597,18 +857,20 @@ static bool step(struct world *w, enum happening ev, int i)
 		w->there = !w->there;
 		break;
 	case EV_OTHER_WAY:
-		if (i || !one_mac)
+		if (i || !one_mac || (one_is_kept(w) && !turns_to_kept && !any_order))
 			return false;
-		w->way = !w->way;
+		w->way = (w->way + 1) % nodes;
 		break;
 	case EV_MAX:
 		return false;
 	}
-	if (!w->there)
-		w->known = false;
-	else if (says(n) != WORD_NONE && says(other) != WORD_NONE && works(n) && works(other) &&
-		 (hears_now(n) || hears_now(other)))
-		w->known = true;
+	if (most_blows && is_blow(ev))
+		w->blows++;
+	for (k = 0; k < nodes; k++) {
+		known &= says(&w->node[k]) != WORD_NONE && works(&w->node[k]);
+		hears_one |= hears_now(&w->node[k]);
+	}
+	w->known = w->there && (w->known || (known && hears_one));
 	return true;
 }
 
@@ -622,7 +884,7 @@ static bool lets_it_go(const struct node *n, enum word before)
 /* A node says that the host answers there, and no answer can come to it */
 static bool hears_by_a_dead_port(const struct world *w)
 {
-	for (int i = 0; i < 2; i++)
+	for (int i = 0; i < nodes; i++)
 		if (works(&w->node[i]) && !w->node[i].port_up && says(&w->node[i]) == WORD_ACTIVE)
 			return true;
 	return false;
@@ -630,26 +892,34 @@ static bool hears_by_a_dead_port(const struct world *w)
 
 static bool announced(const struct world *w)
 {
-	return says(&w->node[0]) != WORD_NONE || says(&w->node[1]) != WORD_NONE;
+	for (int i = 0; i < nodes; i++)
+		if (says(&w->node[i]) != WORD_NONE)
+			return true;
+	return false;
 }
 
 /* ---- every way ---- */
 
-static uint64_t put(uint64_t key, uint32_t field, int bits)
+#define NODE_BITS 32
+
+static uint32_t put(uint32_t key, uint32_t field, int bits)
 {
 	assert(field < 1U << bits);
 	return key << bits | field;
 }
 
-static uint64_t pack_node(const struct node *n)
+static uint32_t pack_node(const struct node *n)
 {
-	uint64_t key = 0;
+	uint32_t key = 0;
 
 	key = put(key, n->host, 3);
 	key = put(key, n->since, 1);
 	key = put(key, n->asked, 1);
 	key = put(key, n->held, 1);
-	key = put(key, n->half_times, 2);
+	key = put(key, n->short_over, 1);
+	key = put(key, n->turned_not, 1);
+	for (int k = 0; k < NODES_MAX - 1; k++)
+		key = put(key, n->others[k], 2);
 	key = put(key, n->ask.state, 3);
 	key = put(key, n->ask.over, 1);
 	key = put(key, n->ask.decides, 1);
@@ -662,23 +932,35 @@ static uint64_t pack_node(const struct node *n)
 	key = put(key, n->zebra, 1);
 	key = put(key, n->phase, 2);
 	key = put(key, n->kept, 2);
+	key = put(key, n->kept_segment, 1);
 	return put(key, n->long_away, 1);
 }
 
-#define NODE_BITS 27
-
-/* The nodes are alike: of a world and the one with the nodes the other way round one is kept */
-static uint64_t pack(const struct world *w)
+/*
+ * The way, the nodes, the blows, and of the host whether it is known and there.
+ *
+ * The nodes are alike: of a world and those with the nodes counted from another one, one is kept
+ */
+static unsigned __int128 pack(const struct world *w)
 {
-	const uint64_t a = pack_node(&w->node[0]), b = pack_node(&w->node[1]);
-	const uint64_t all = w->there | w->known << 1;
-	const uint64_t one = ((a << NODE_BITS | b) << 1 | w->way) << 2 | all;
-	const uint64_t two = ((b << NODE_BITS | a) << 1 | (one_mac && !w->way)) << 2 | all;
+	uint32_t keys[NODES_MAX];
+	unsigned __int128 least = 0;
 
-	return one < two ? one : two;
+	for (int i = 0; i < nodes; i++)
+		keys[i] = pack_node(&w->node[i]);
+	for (int first = 0; first < nodes; first++) {
+		unsigned __int128 key = one_mac ? (w->way - first + nodes) % nodes : 0;
+
+		for (int i = 0; i < nodes; i++)
+			key = key << NODE_BITS | keys[(first + i) % nodes];
+		key = key << 4 | w->blows << 2 | w->known << 1 | w->there;
+		if (!first || key < least)
+			least = key;
+	}
+	return least;
 }
 
-static uint32_t take(uint64_t *key, int bits)
+static uint32_t take(uint32_t *key, int bits)
 {
 	const uint32_t field = *key & ((1U << bits) - 1);
 
@@ -687,11 +969,12 @@ static uint32_t take(uint64_t *key, int bits)
 }
 
 /* From the last field to the first */
-static struct node unpack_node(uint64_t key)
+static struct node unpack_node(uint32_t key)
 {
 	struct node n = {};
 
 	n.long_away = take(&key, 1);
+	n.kept_segment = take(&key, 1);
 	n.kept = take(&key, 2);
 	n.phase = take(&key, 2);
 	n.zebra = take(&key, 1);
@@ -704,7 +987,10 @@ static struct node unpack_node(uint64_t key)
 	n.ask.decides = take(&key, 1);
 	n.ask.over = take(&key, 1);
 	n.ask.state = take(&key, 3);
-	n.half_times = take(&key, 2);
+	for (int k = NODES_MAX - 1; k--;)
+		n.others[k] = take(&key, 2);
+	n.turned_not = take(&key, 1);
+	n.short_over = take(&key, 1);
 	n.held = take(&key, 1);
 	n.asked = take(&key, 1);
 	n.since = take(&key, 1);
@@ -712,22 +998,24 @@ static struct node unpack_node(uint64_t key)
 	return n;
 }
 
-static struct world unpack(uint64_t key)
+static struct world unpack(unsigned __int128 key)
 {
 	struct world w = {};
 
-	w.there = take(&key, 1);
-	w.known = take(&key, 1);
-	w.way = take(&key, 1);
-	w.node[1] = unpack_node(take(&key, NODE_BITS));
-	w.node[0] = unpack_node(take(&key, NODE_BITS));
+	w.there = key & 1;
+	w.known = key >> 1 & 1;
+	w.blows = key >> 2 & 3;
+	key >>= 4;
+	for (int i = nodes; i--; key >>= NODE_BITS)
+		w.node[i] = unpack_node(key & UINT32_MAX);
+	w.way = key;
 	return w;
 }
 
 static struct {
 	uint32_t *slots;
 	uint32_t slot_count;
-	uint64_t *keys;
+	unsigned __int128 *keys;
 	uint32_t *from; /* the world before, for the first way there */
 	uint8_t *by;
 	/* where each event leads that happens by itself: the number of the world + 1 */
@@ -735,9 +1023,16 @@ static struct {
 	uint32_t count, room;
 } walk;
 
-static uint32_t slot_of(uint64_t key)
+#define EVENTS	      (EV_MAX * nodes)
+#define EVENTS_ITSELF (BY_ITSELF * nodes)
+
+static uint32_t slot_of(unsigned __int128 key)
 {
-	return key * UINT64_C(0x9e3779b97f4a7c15) >> 32 & (walk.slot_count - 1);
+	const uint64_t mixed = ((uint64_t)key ^
+				(uint64_t)(key >> 64) * UINT64_C(0xff51afd7ed558ccd)) *
+			       UINT64_C(0x9e3779b97f4a7c15);
+
+	return mixed >> 32 & (walk.slot_count - 1);
 }
 
 static void more_room(void)
@@ -746,11 +1041,14 @@ static void more_room(void)
 	walk.keys = realloc(walk.keys, walk.room * sizeof(*walk.keys));
 	walk.from = realloc(walk.from, walk.room * sizeof(*walk.from));
 	walk.by = realloc(walk.by, walk.room);
-	walk.next = realloc(walk.next, (size_t)walk.room * BY_ITSELF * 2 * sizeof(*walk.next));
+	/* the walk of three nodes alone is too long to be looked at again */
+	if (nodes == 2)
+		walk.next = realloc(walk.next,
+				    (size_t)walk.room * EVENTS_ITSELF * sizeof(*walk.next));
 	free(walk.slots);
 	walk.slot_count = walk.room * 2;
 	walk.slots = calloc(walk.slot_count, sizeof(*walk.slots));
-	assert(walk.keys && walk.from && walk.by && walk.next && walk.slots);
+	assert(walk.keys && walk.from && walk.by && (walk.next || nodes > 2) && walk.slots);
 	for (uint32_t at = 0; at < walk.count; at++) {
 		uint32_t slot = slot_of(walk.keys[at]);
 
@@ -760,8 +1058,18 @@ static void more_room(void)
 	}
 }
 
+static void walk_ends(void)
+{
+	free(walk.slots);
+	free(walk.keys);
+	free(walk.from);
+	free(walk.by);
+	free(walk.next);
+	memset(&walk, 0, sizeof(walk));
+}
+
 /* The number of the world, a new one if it was not seen */
-static uint32_t number_of(uint64_t key)
+static uint32_t number_of(unsigned __int128 key)
 {
 	uint32_t slot;
 
@@ -788,15 +1096,20 @@ static void print_world(const struct world *w)
 	static const char *const rows[] = { "none", "stale", "asked", "reachable" };
 	static const char *const phases[] = { "", "away ", "replay " };
 	static const char *const asks[] = { "", " due", " turn", " out", " waits" };
+	static const char others[] = "TGHL";
 
-	for (int i = 0; i < 2; i++) {
+	for (int i = 0; i < nodes; i++) {
 		const struct node *n = &w->node[i];
 
-		printf(" [%s%s%s host, row %s, says %s, hears %s%s%s%s%s%s]",
+		printf(" [%s%s%s host, row %s, says %s, hears %s%s%s%s%s%s%s",
 		       n->zebra ? "" : "dead ", phases[n->phase], hosts[n->host], rows[n->row],
 		       words[says(n)], words[n->peer], asks[n->ask.state], n->held ? " held" : "",
-		       n->ask.over ? " over" : "", n->ask.unanswered ? " unanswered" : "",
-		       n->port_up ? "" : " port down");
+		       n->short_over ? " short" : "", n->ask.over ? " over" : "",
+		       n->ask.unanswered ? " unanswered" : "", n->port_up ? "" : " port down");
+		printf(" others ");
+		for (int k = 0; k < nodes - 1; k++)
+			putchar(others[n->others[k]]);
+		printf("]");
 	}
 	printf("%s%s way %d\n", w->there ? " there" : " gone", w->known ? " known" : "", w->way);
 }
@@ -811,65 +1124,120 @@ static void print_way(uint32_t at)
 	while (len--) {
 		const struct world w = unpack(walk.keys[way[len]]);
 
-		printf("  %s, node %d:", names[walk.by[way[len]] / 2], walk.by[way[len]] % 2);
+		printf("  %s, node %d:", names[walk.by[way[len]] / nodes],
+		       walk.by[way[len]] % nodes);
 		print_world(&w);
 	}
 }
 
-/* All worlds that can be. False: in one a host that is there is announced by nobody */
-static bool walk_all(bool verbose)
+static struct world all_works(void)
 {
 	struct world w = {};
 
-	for (int i = 0; i < 2; i++)
+	for (int i = 0; i < nodes; i++) {
 		w.node[i] = (struct node){ .port_up = true, .zebra = true };
+		nobody_there(&w.node[i]);
+	}
+	return w;
+}
+
+/* The host has spoken to node 0, and all has followed that follows by itself */
+static struct world all_rest(void)
+{
+	struct world w = all_works();
+
+	step(&w, EV_COMES, 0);
+	step(&w, EV_TALKS, 0);
+	for (bool more = true; more;) {
+		more = false;
+		for (int i = 0; i < nodes; i++) {
+			more |= step(&w, EV_RESULT, i);
+			more |= step(&w, EV_ROUTE, i);
+			more |= step(&w, EV_SEGMENT, i);
+			more |= step(&w, EV_SEGMENT_2, i);
+		}
+	}
+	assert(w.known);
+	return w;
+}
+
+static uint32_t *next_at(uint32_t at, int ev)
+{
+	return &walk.next[(size_t)at * EVENTS_ITSELF + ev];
+}
+
+/*
+ * All worlds that can be. False: in one a host that is there is announced by nobody, or a
+ * word is held for the long time and no node is lost
+ */
+static bool walk_all(bool verbose)
+{
+	struct world w = from_rest ? all_rest() : all_works();
+
 	/* a fault can be one of the judge's */
 	memset(judged, 0, sizeof(judged));
-	if (walk.slots)
-		memset(walk.slots, 0, walk.slot_count * sizeof(*walk.slots));
-	walk.count = 0;
+	walk_ends();
 	number_of(pack(&w));
 
-	for (uint32_t at = 0; at < walk.count; at++)
-		for (int ev = 0; ev < EV_MAX * 2; ev++) {
+	for (uint32_t at = 0; at < walk.count; at++) {
+		const struct world here = unpack(walk.keys[at]);
+
+		for (int ev = 0; ev < EVENTS; ev++) {
 			const uint32_t before = walk.count;
-			enum word peers[2];
+			enum word peers[NODES_MAX];
+			bool lost = false;
 			uint32_t now;
 
-			w = unpack(walk.keys[at]);
-			if (ev < BY_ITSELF * 2)
-				walk.next[(size_t)at * BY_ITSELF * 2 + ev] = 0;
-			peers[0] = w.node[0].peer;
-			peers[1] = w.node[1].peer;
-			if (!step(&w, ev / 2, ev % 2))
+			if (from_rest && is_of_the_host(ev / nodes))
+				continue;
+			w = here;
+			if (walk.next && ev < EVENTS_ITSELF)
+				*next_at(at, ev) = 0;
+			for (int i = 0; i < nodes; i++)
+				peers[i] = w.node[i].peer;
+			if (!step(&w, ev / nodes, ev % nodes))
 				continue;
 			now = number_of(pack(&w));
-			if (lets_it_go(&w.node[0], peers[0]) || lets_it_go(&w.node[1], peers[1])) {
+			for (int i = 0; i < nodes; i++)
+				lost |= lets_it_go(&w.node[i], peers[i]);
+			if (lost) {
 				if (verbose) {
-					printf("  nobody asks behind: %s\n", names[ev / 2]);
+					printf("  nobody asks behind: %s\n", names[ev / nodes]);
 					print_way(at);
 				}
 				return false;
 			}
-			if (ev < BY_ITSELF * 2)
-				walk.next[(size_t)at * BY_ITSELF * 2 + ev] = now + 1;
+			if (walk.next && ev < EVENTS_ITSELF)
+				*next_at(at, ev) = now + 1;
 			if (now < before)
 				continue;
 			walk.by[now] = ev;
 			walk.from[now] = at;
-			if ((!w.known || announced(&w)) && !hears_by_a_dead_port(&w))
+			if ((!w.known || announced(&w)) && !hears_by_a_dead_port(&w) &&
+			    !held_for_nobody(&w))
 				continue;
-			if (verbose)
+			if (verbose) {
+				printf("  %s\n", held_for_nobody(&w) ? "held for nobody" : "lost");
 				print_way(now);
+			}
 			return false;
 		}
+	}
 	return true;
 }
 
 /* The world behind event ev, which happens by itself, or UINT32_MAX */
 static uint32_t next_of(uint32_t at, int ev)
 {
-	return walk.next[(size_t)at * BY_ITSELF * 2 + ev] - 1;
+	return *next_at(at, ev) - 1;
+}
+
+static bool one_is_away(const struct world *w)
+{
+	for (int i = 0; i < nodes; i++)
+		if (w->node[i].phase == PHASE_AWAY)
+			return true;
+	return false;
 }
 
 /*
@@ -890,7 +1258,7 @@ static bool gone_ends(bool verbose, uint32_t *most)
 		if (there(at))
 			continue;
 		gone++;
-		for (int ev = 0; ev < BY_ITSELF * 2; ev++) {
+		for (int ev = 0; ev < EVENTS_ITSELF; ev++) {
 			next = next_of(at, ev);
 			if (next != UINT32_MAX)
 				before[next]++;
@@ -903,12 +1271,12 @@ static bool gone_ends(bool verbose, uint32_t *most)
 		const uint32_t at = order[i];
 		bool last = true;
 
-		for (int ev = 0; ev < BY_ITSELF * 2; ev++) {
+		for (int ev = 0; ev < EVENTS_ITSELF; ev++) {
 			next = next_of(at, ev);
 			if (next == UINT32_MAX)
 				continue;
 			last = false;
-			asked[next] = MAX2(asked[next], asked[at] + (ev / 2 == EV_ASK));
+			asked[next] = MAX2(asked[next], asked[at] + (ev / nodes == EV_ASK));
 			*most = MAX2(*most, asked[next]);
 			if (!--before[next])
 				order[done++] = next;
@@ -917,8 +1285,7 @@ static bool gone_ends(bool verbose, uint32_t *most)
 			const struct world w = unpack(walk.keys[at]);
 
 			/* the time of a hold does not end while a node is away for good */
-			ok = !announced(&w) || w.node[0].phase == PHASE_AWAY ||
-			     w.node[1].phase == PHASE_AWAY;
+			ok = !announced(&w) || one_is_away(&w);
 			if (!ok && verbose)
 				print_way(at);
 		}
@@ -939,19 +1306,46 @@ static bool gone_ends(bool verbose, uint32_t *most)
 	return ok;
 }
 
-/* One node hears the host and is the one that asks, the other one announces it for that */
+/* One node hears the host and is the one that asks, the others announce it for that */
+static bool rests_at(const struct world *w, int i)
+{
+	const struct node *asks = &w->node[i];
+
+	if (!works(asks) || hears(w, i) != i || says(asks) != WORD_ACTIVE ||
+	    asks->peer != WORD_PROXY || asks->row == ROW_NONE || asks->ask.unanswered)
+		return false;
+	for (int k = 0; k < nodes - 1; k++) {
+		const struct node *other = &w->node[other_of(i, k)];
+
+		if (!works(other) || says(other) != WORD_PROXY || other->peer != WORD_ACTIVE ||
+		    other->row != ROW_STALE || other->ask.state != ZASK_NONE)
+			return false;
+	}
+	return true;
+}
+
 static bool at_rest(const struct world *w)
 {
-	for (int i = 0; i < 2; i++) {
-		const struct node *asks = &w->node[i], *other = &w->node[!i];
-
-		if (works(asks) && works(other) && hears(w, i) == i && says(asks) == WORD_ACTIVE &&
-		    says(other) == WORD_PROXY && asks->peer == WORD_PROXY &&
-		    other->peer == WORD_ACTIVE && asks->row != ROW_NONE &&
-		    other->row == ROW_STALE && other->ask.state == ZASK_NONE &&
-		    !asks->ask.unanswered)
+	for (int i = 0; i < nodes; i++)
+		if (rests_at(w, i))
 			return true;
-	}
+	return false;
+}
+
+/* A node says something of the host itself, not by a route that is kept */
+static bool one_says(const struct world *w)
+{
+	for (int i = 0; i < nodes; i++)
+		if (w->node[i].phase == PHASE_UP && says(&w->node[i]) != WORD_NONE)
+			return true;
+	return false;
+}
+
+static bool one_port_is_down(const struct world *w)
+{
+	for (int i = 0; i < nodes; i++)
+		if (!w->node[i].port_up)
+			return true;
 	return false;
 }
 
@@ -971,12 +1365,12 @@ static bool comes_to_rest(bool verbose)
 		mark[at] = w.there && at_rest(&w);
 	}
 	for (uint32_t at = 0; at < walk.count && ok; at++)
-		for (int ev = 0; mark[at] && ev < BY_ITSELF * 2 && ok; ev++) {
+		for (int ev = 0; mark[at] && ev < EVENTS_ITSELF && ok; ev++) {
 			const uint32_t next = next_of(at, ev);
 
 			ok = next == UINT32_MAX || mark[next];
 			if (!ok && verbose) {
-				printf("  no rest behind: %s\n", names[ev / 2]);
+				printf("  no rest behind: %s\n", names[ev / nodes]);
 				print_way(next);
 			}
 		}
@@ -985,7 +1379,7 @@ static bool comes_to_rest(bool verbose)
 		for (uint32_t at = walk.count; at--;) {
 			if (mark[at] || !there(at))
 				continue;
-			for (int ev = 0; ev < BY_ITSELF * 2 && !mark[at]; ev++) {
+			for (int ev = 0; ev < EVENTS_ITSELF && !mark[at]; ev++) {
 				const uint32_t next = next_of(at, ev);
 
 				mark[at] = next != UINT32_MAX && mark[next];
@@ -996,8 +1390,8 @@ static bool comes_to_rest(bool verbose)
 	for (uint32_t at = 0; at < walk.count && ok; at++) {
 		const struct world w = unpack(walk.keys[at]);
 
-		if (mark[at] || !w.there || !announced(&w) || w.node[0].phase == PHASE_AWAY ||
-		    w.node[1].phase == PHASE_AWAY || !w.node[0].port_up || !w.node[1].port_up)
+		if (mark[at] || !w.there || !(w.known || one_says(&w)) || one_is_away(&w) ||
+		    one_port_is_down(&w))
 			continue;
 		ok = false;
 		if (verbose)
@@ -1022,14 +1416,14 @@ static uint32_t roll(uint32_t sides)
 /* Both nodes work again, and then only what happens by itself. True: it ends as it is to */
 static bool calms_down(struct world w)
 {
-	for (int i = 0; i < 2; i++) {
+	for (int i = 0; i < nodes; i++) {
 		step(&w, EV_START, i);
 		step(&w, EV_PORT_UP, i);
 	}
 	for (int turns = 0; turns < 5000; turns++) {
 		if (w.there ? at_rest(&w) || !announced(&w) : !announced(&w))
 			return true;
-		step(&w, roll(BY_ITSELF), roll(2));
+		step(&w, roll(BY_ITSELF), roll(nodes));
 	}
 	print_world(&w);
 	return false;
@@ -1037,16 +1431,14 @@ static bool calms_down(struct world w)
 
 static void at_random(const char *mac, const char *name, bool any)
 {
-	struct world w = {};
+	struct world w = all_works();
 	bool ok = true;
 
 	any_order = any;
 	with_daemons = with_ports = true;
-	for (int i = 0; i < 2; i++)
-		w.node[i] = (struct node){ .port_up = true, .zebra = true };
-	for (int turns = 0; turns < 3000000 && ok; turns++) {
+	for (int turns = 0; turns < 6000000 / nodes / nodes * 2 && ok; turns++) {
 		/* what happens by itself is more than half of it, else blows are all there is */
-		if (!step(&w, roll(roll(3) ? BY_ITSELF : EV_MAX), roll(2)))
+		if (!step(&w, roll(roll(3) ? BY_ITSELF : EV_MAX), roll(nodes)))
 			continue;
 		if (!any && ((w.known && !announced(&w)) || hears_by_a_dead_port(&w))) {
 			print_world(&w);
@@ -1077,6 +1469,11 @@ static const struct planted planted[] = {
 	{ FAULT_PORT_HEARS, "a port that is down hears", BY_PROMISE },
 	{ FAULT_TWO_ASK, "a proxy asks too", BY_REST, true },
 	{ FAULT_PEER_LESS, "a peer that says less is no reason", BY_PROMISE },
+	{ FAULT_SHORT_ALONE, "the short time beside a lost node", BY_PROMISE },
+	{ FAULT_LONG_BESIDE, "the long time beside a node that is there", BY_PROMISE },
+	{ FAULT_GOES_UNSEEN, "a node that goes changes no time", BY_PROMISE },
+	{ FAULT_COMES_UNSEEN, "a node that comes changes no time", BY_PROMISE },
+	{ FAULT_COMES_AT_ONCE, "a node that comes gets no time", BY_PROMISE },
 };
 
 static void walks(const char *mac, const char *blows)
@@ -1092,6 +1489,46 @@ static void walks(const char *mac, const char *blows)
 	check(name, "one node asks and hears the answer", comes_to_rest(true));
 	check(name, "a host that is gone is withdrawn", gone_ends(true, &most));
 	printf("  at most %u questions\n", most);
+}
+
+/* What is not promised, and how it comes */
+static void check_turn(const char *mac)
+{
+	char name[96];
+
+	with_daemons = true;
+	with_ports = false;
+	turns_to_kept = true;
+	from_rest = true;
+	most_blows = 1;
+	snprintfrr(name, sizeof(name), "%s, its bond turns to a node whose routes are kept", mac);
+	check(name, "the host is withdrawn", !walk_all(true));
+	turns_to_kept = false;
+	from_rest = false;
+	most_blows = 0;
+}
+
+static void check_three(const char *mac)
+{
+	char name[96];
+
+	nodes = 3;
+	from_rest = true;
+	most_blows = 1;
+	for (int ports = 0; ports < 2; ports++) {
+		with_ports = ports;
+		with_daemons = !ports;
+		snprintfrr(name, sizeof(name), "three nodes, %s, %s", mac,
+			   ports ? "ports" : "daemons");
+		check(name, "a host that is there stays announced", walk_all(true));
+		printf("  %u worlds\n", walk.count);
+	}
+	from_rest = false;
+	most_blows = 0;
+	snprintfrr(name, sizeof(name), "three nodes, %s", mac);
+	at_random(name, "all blows at random", false);
+	at_random(name, "any order at random", true);
+	nodes = 2;
 }
 
 static void check_all(const char *mac)
@@ -1137,12 +1574,11 @@ int main(int argc, char **argv)
 	setvbuf(stdout, NULL, _IOLBF, 0);
 	one_mac = true;
 	check_all("one gateway MAC");
+	check_turn("one gateway MAC");
+	check_three("one gateway MAC");
 	one_mac = false;
 	check_all("a gateway MAC for each node");
-	free(walk.slots);
-	free(walk.keys);
-	free(walk.from);
-	free(walk.by);
-	free(walk.next);
+	check_three("a gateway MAC for each node");
+	walk_ends();
 	return failed;
 }
