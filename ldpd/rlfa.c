@@ -205,50 +205,80 @@ void lde_rlfa_label_update(const struct fec *fec)
 	}
 }
 
-void lde_rlfa_check(struct ldp_rlfa_client *rclient)
+/*
+ * The PQ node is the neighbor with this LSR ID, else the one that said the
+ * address. The label is the one it has for the destination.
+ */
+static uint32_t rlfa_pq_label(const struct ldp_rlfa_node *rnode)
 {
+	union ldpd_addr pq_address = { .v4 = rnode->pq_address };
 	struct lde_nbr *ln;
 	struct lde_map *me;
 	struct fec fec;
-	union ldpd_addr pq_address = {};
 
-	/* the LSR ID is known before the addresses are */
-	pq_address.v4 = rclient->node->pq_address;
-	ln = lde_nbr_find_by_lsrid(pq_address.v4);
+	ln = lde_nbr_find_by_lsrid(rnode->pq_address);
 	if (!ln)
 		ln = lde_nbr_find_by_addr(AF_INET, &pq_address);
 	if (!ln)
-		return;
+		return MPLS_INVALID_LABEL;
 
-	lde_prefix2fec(&rclient->node->destination, &fec);
+	lde_prefix2fec(&rnode->destination, &fec);
 	me = (struct lde_map *)fec_find(&ln->recv_map, &fec);
-	if (!me)
+	return me ? me->map.label : MPLS_INVALID_LABEL;
+}
+
+/* Tell the clients of a node when the PQ node has another label than before. */
+static void rlfa_node_update(struct ldp_rlfa_node *rnode)
+{
+	uint32_t label = rlfa_pq_label(rnode);
+	struct ldp_rlfa_client *rclient;
+
+	if (rnode->pq_label == label)
 		return;
 
-	rclient->node->pq_label = me->map.label;
-	lde_rlfa_client_send(rclient);
+	rnode->pq_label = label;
+	RB_FOREACH (rclient, ldp_rlfa_client_head, &rnode->clients)
+		lde_rlfa_client_send(rclient);
+}
+
+/* The first answer to a client. */
+void lde_rlfa_check(struct ldp_rlfa_client *rclient)
+{
+	rclient->node->pq_label = rlfa_pq_label(rclient->node);
+	if (rclient->node->pq_label != MPLS_INVALID_LABEL)
+		lde_rlfa_client_send(rclient);
 }
 
 /*
- * The label that a neighbor has for a prefix. Clients that have this neighbor
- * as the PQ node of the prefix are told when it is another one. The label to
+ * The label of a neighbor for a prefix was recorded or removed. The label to
  * reach a PQ node is told where it is set, fec_nh_set_remote_label().
  */
-void lde_rlfa_update_clients(struct fec *fec, struct lde_nbr *ln,
-			     uint32_t label)
+void lde_rlfa_update_clients(struct fec *fec, struct lde_nbr *ln)
 {
-	struct prefix		 rlfa_dest;
-	struct ldp_rlfa_node	*rnode;
+	struct prefix rlfa_dest;
+	struct ldp_rlfa_node *rnode;
+	struct lde_addr *lde_addr;
 
 	lde_fec2prefix(fec, &rlfa_dest);
 	rnode = rlfa_node_find(&rlfa_dest, ln->id);
-	if (rnode && rnode->pq_label != label) {
-		struct ldp_rlfa_client *rclient;
-
-		rnode->pq_label = label;
-		RB_FOREACH (rclient, ldp_rlfa_client_head, &rnode->clients)
-			lde_rlfa_client_send(rclient);
+	if (rnode)
+		rlfa_node_update(rnode);
+	TAILQ_FOREACH (lde_addr, &ln->addr_list, entry) {
+		if (lde_addr->af != AF_INET)
+			continue;
+		rnode = rlfa_node_find(&rlfa_dest, lde_addr->addr.v4);
+		if (rnode)
+			rlfa_node_update(rnode);
 	}
+}
+
+/* A neighbor came or went, or one of its addresses: each PQ node can be another one. */
+void lde_rlfa_update_pq_nodes(void)
+{
+	struct ldp_rlfa_node *rnode;
+
+	RB_FOREACH (rnode, ldp_rlfa_node_head, &rlfa_node_tree)
+		rlfa_node_update(rnode);
 }
 
 void ldpe_rlfa_init(struct ldp_rlfa_client *rclient)

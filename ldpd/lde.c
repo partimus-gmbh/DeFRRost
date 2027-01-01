@@ -1454,6 +1454,7 @@ lde_nbr_new(uint32_t peerid, struct lde_nbr *new)
 
 	if (RB_INSERT(nbr_tree, &lde_nbrs, ln) != NULL)
 		fatalx("lde_nbr_new: RB_INSERT failed");
+	lde_rlfa_update_pq_nodes();
 
 	return (ln);
 }
@@ -1473,9 +1474,6 @@ lde_nbr_del(struct lde_nbr *ln)
 	/* uninstall received mappings */
 	RB_FOREACH(f, fec_tree, &ft) {
 		fn = (struct fec_node *)f;
-
-		/* the label of a PQ node */
-		lde_rlfa_update_clients(f, ln, MPLS_INVALID_LABEL);
 
 		LIST_FOREACH(fnh, &fn->nexthops, entry) {
 			switch (f->type) {
@@ -1531,6 +1529,7 @@ lde_nbr_del(struct lde_nbr *ln)
 	fec_clear(&ln->sent_wdraw, free);
 
 	RB_REMOVE(nbr_tree, &lde_nbrs, ln);
+	lde_rlfa_update_pq_nodes();
 
 	free(ln);
 }

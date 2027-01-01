@@ -612,13 +612,13 @@ lde_check_mapping(struct map *map, struct lde_nbr *ln, int rcvd_label_mapping)
 		}
 	}
 
-	/* the label of a PQ node */
-	lde_rlfa_update_clients(&fec, ln, map->label);
-
 	/* LMp.13 & LMp.16: Record the mapping from this peer */
 	if (me == NULL)
 		me = lde_map_add(ln, fn, 0);
 	me->map = *map;
+
+	/* the label of a PQ node */
+	lde_rlfa_update_clients(&fec, ln);
 
 	/*
 	 * LMp.17 - LMp.27 are unnecessary since we don't need to implement
@@ -889,7 +889,7 @@ lde_check_withdraw(struct map *map, struct lde_nbr *ln)
 		lde_map_del(ln, me, 0);
 
 		/* the label of a PQ node */
-		lde_rlfa_update_clients(&fec, ln, MPLS_INVALID_LABEL);
+		lde_rlfa_update_clients(&fec, ln);
 	} else
 		/* LWd.13 done */
 		return;
@@ -970,7 +970,7 @@ lde_check_withdraw_wcard(struct map *map, struct lde_nbr *ln)
 			lde_map_del(ln, me, 0);
 
 			/* the label of a PQ node */
-			lde_rlfa_update_clients(f, ln, MPLS_INVALID_LABEL);
+			lde_rlfa_update_clients(f, ln);
 		} else
 			/* LWd.13 done */
 			continue;
@@ -1079,6 +1079,8 @@ lde_address_add(struct lde_nbr *ln, struct lde_addr *lde_addr)
 
 	/* reevaluate the previously received mappings from this neighbor */
 	lde_nbr_addr_update(ln, lde_addr, 0);
+	if (lde_addr->af == AF_INET)
+		lde_rlfa_update_pq_nodes();
 
 	return (0);
 }
@@ -1094,6 +1096,8 @@ lde_address_del(struct lde_nbr *ln, struct lde_addr *lde_addr)
 	lde_nbr_addr_update(ln, lde_addr, 1);
 
 	TAILQ_REMOVE(&ln->addr_list, lde_addr, entry);
+	if (lde_addr->af == AF_INET)
+		lde_rlfa_update_pq_nodes();
 	free(lde_addr);
 
 	return (0);
