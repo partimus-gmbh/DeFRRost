@@ -3,7 +3,8 @@
  * What MinLSArrival keeps out (RFC 2328 section 13, steps (5) (a) and (8)): a
  * more recent LSA has to wait only when the database copy itself was received
  * in the last MinLSArrival, and an older one is not answered when the database
- * copy has just gone out.
+ * copy has just gone out. And what a neighbor sends of an own LSA is not asked
+ * for any more.
  *
  * Copyright (c) 2027 Robin Christ for partimus GmbH
  */
@@ -35,10 +36,11 @@
 struct event_loop *master;
 struct zebra_privs_t ospf6d_privs;
 
-static const in_addr_t us = 0x01010101, neighbor = 0x02020202, third = 0x03030303;
+static const in_addr_t us = 0x01010101, neighbor = 0x02020202, second = 0x04040404,
+		       third = 0x03030303;
 
 static struct ospf6 *ospf6;
-static struct ospf6_neighbor *from;
+static struct ospf6_neighbor *from, *other;
 static bool queue_ran;
 static int failures;
 
@@ -194,6 +196,45 @@ static void test_older(void)
 	      has(4, us, 5) && answered(4, us));
 }
 
+static bool asked_for(struct ospf6_neighbor *on, uint32_t id)
+{
+	return ospf6_lsdb_lookup(htons(OSPF6_LSTYPE_AS_EXTERNAL), htonl(id), us,
+				 on->request_list) != NULL;
+}
+
+static void asks_for(struct ospf6_neighbor *on, uint32_t id, uint32_t seq)
+{
+	struct instance lsa = instance(id, us, seq, 10);
+
+	ospf6_lsdb_add(ospf6_lsa_create_headeronly(&lsa.header), on->request_list);
+}
+
+static void test_request(void)
+{
+	asks_for(from, 5, 5);
+	received(5, us, 4, 10);
+	check("an own LSA is asked for, an older one comes: asked for still", asked_for(from, 5));
+	long_ago(copy(5, us));
+	received(5, us, 6, 10);
+	check("an own LSA is asked for and comes: not asked for again", !asked_for(from, 5));
+	refreshes();
+
+	asks_for(from, 7, 5);
+	asks_for(other, 7, 5);
+	received(7, us, 5, 10);
+	check("two neighbors are asked for an own LSA, one sends it: neither is asked again",
+	      !asked_for(from, 7) && !asked_for(other, 7));
+	refreshes();
+
+	/* Nothing is made above it then. */
+	ospf6->gr_info.restart_in_progress = true;
+	asks_for(from, 6, 5);
+	received(6, us, 5, 10);
+	check("an own LSA comes in an own graceful restart: not asked for again",
+	      has(6, us, 5) && !asked_for(from, 6));
+	ospf6->gr_info.restart_in_progress = false;
+}
+
 int main(void)
 {
 	struct ospf6_interface *oi;
@@ -227,13 +268,18 @@ int main(void)
 
 	from = ospf6_neighbor_create(neighbor, oi);
 	from->state = OSPF6_NEIGHBOR_LOADING;
+	other = ospf6_neighbor_create(second, oi);
+	other->state = OSPF6_NEIGHBOR_LOADING;
 
 	test_own();
 	test_others();
 	test_older();
+	test_request();
 
 	listnode_delete(oi->neighbor_list, from);
 	ospf6_neighbor_delete(from);
+	listnode_delete(oi->neighbor_list, other);
+	ospf6_neighbor_delete(other);
 	event_cancel(&oi->thread_send_lsupdate);
 	event_cancel(&oi->thread_send_lsack);
 	event_cancel(&ospf6->maxage_remover);

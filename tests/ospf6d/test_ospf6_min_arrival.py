@@ -24,5 +24,9 @@ for case in (
     "an instance that took the place of one at MaxAge: a newer one waits",
     "own instance just made: an older one is not answered",
     "own instance made long ago: an older one is answered",
+    "an own LSA is asked for, an older one comes: asked for still",
+    "an own LSA is asked for and comes: not asked for again",
+    "two neighbors are asked for an own LSA, one sends it: neither is asked again",
+    "an own LSA comes in an own graceful restart: not asked for again",
 ):
     TestOspf6MinArrival.okfail(case)
