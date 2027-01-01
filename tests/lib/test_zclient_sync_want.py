@@ -12,3 +12,4 @@ class TestZclientSyncWant(frrtest.TestMultiOut):
 TestZclientSyncWant.okfail(
     "both sessions are there, or none, as soon as a label is wanted"
 )
+TestZclientSyncWant.okfail("an answer that can not be read ends the sessions")

@@ -11,6 +11,9 @@
  * walked: the ordinary session is asked to connect, a label is wanted, the one or the
  * other session ends, each while zebra answers, while it ends a session that
  * connects to the label manager, and while it is not there.
+ *
+ * Then a label range is asked for, and zebra gives it, does not give it, or answers
+ * what can not be read: that one is no refusal, it ends the sessions.
  */
 
 #include <zebra.h>
@@ -22,6 +25,7 @@
 #include <sys/un.h>
 
 #include "lib/frrevent.h"
+#include "lib/label_hold.h"
 #include "lib/log.h"
 #include "lib/network.h"
 #include "lib/printfrr.h"
@@ -45,6 +49,10 @@ static struct sockaddr_un here, nowhere;
 static int listener;
 static atomic_bool ends_it;
 
+/* What zebra answers to the question for a label range. */
+enum chunk_answer { CHUNK_GIVEN, CHUNK_REFUSED, CHUNK_SHORT, CHUNK_BACKWARDS, CHUNK_NO_OWNER };
+static atomic_int chunk_answer;
+
 /* What the daemon heard. */
 static unsigned int n_connected, n_disconnected;
 static const char *wrong;
@@ -63,12 +71,36 @@ struct peer {
 	size_t len;
 };
 
+/* The labels 100 to 199, whole or not. */
+static bool zebra_chunk(struct peer *peer, const uint8_t *msg)
+{
+	/* the header, protocol, instance, keep, the first label and the last one */
+	static const size_t sizes[] = {
+		[CHUNK_GIVEN] = HEADER + 12,   [CHUNK_REFUSED] = HEADER + 3,
+		[CHUNK_SHORT] = HEADER + 9,    [CHUNK_BACKWARDS] = HEADER + 12,
+		[CHUNK_NO_OWNER] = HEADER + 1,
+	};
+	enum chunk_answer how = atomic_load(&chunk_answer);
+	uint32_t first = htonl(how == CHUNK_BACKWARDS ? 199 : 100);
+	uint32_t last = htonl(how == CHUNK_BACKWARDS ? 100 : 199);
+	uint16_t len = htons(sizes[how]);
+	uint8_t answer[HEADER + 12];
+
+	memcpy(answer, msg, HEADER + 4);
+	memcpy(answer, &len, sizeof(len));
+	memcpy(answer + HEADER + 4, &first, sizeof(first));
+	memcpy(answer + HEADER + 8, &last, sizeof(last));
+	return write(peer->sock, answer, sizes[how]) == (ssize_t)sizes[how];
+}
+
 /* One message of a peer. False: its session ends. */
 static bool zebra_message(struct peer *peer, const uint8_t *msg)
 {
 	uint8_t answer[HEADER + 4];
 	uint16_t len = htons(sizeof(answer));
 
+	if ((msg[8] << 8 | msg[9]) == ZEBRA_GET_LABEL_CHUNK)
+		return zebra_chunk(peer, msg);
 	if ((msg[8] << 8 | msg[9]) != ZEBRA_LABEL_MANAGER_CONNECT)
 		return true;
 	if (atomic_load(&ends_it))
@@ -305,12 +337,65 @@ static bool row(unsigned int number, unsigned int *walked)
 	return !wrong;
 }
 
+static bool chunk_answers(void)
+{
+	static const struct {
+		const char *name;
+		enum chunk_answer how;
+		enum label_answer expect;
+	} cases[] = {
+		{ "the range", CHUNK_GIVEN, LABEL_ANSWER_GIVEN },
+		{ "no range", CHUNK_REFUSED, LABEL_ANSWER_REFUSED },
+		{ "a range that is cut off", CHUNK_SHORT, LABEL_ANSWER_LOST },
+		{ "a range that ends before it begins", CHUNK_BACKWARDS, LABEL_ANSWER_LOST },
+		{ "no instance", CHUNK_NO_OWNER, LABEL_ANSWER_LOST },
+	};
+	const struct label_range range = { 100, 199 };
+	enum label_answer got;
+	bool ok = true, up;
+
+	for (size_t i = 0; i < array_size(cases); i++) {
+		wrong = NULL;
+		zebra_is(ZEBRA_ANSWERS);
+		daemon_starts();
+		zclient_start(client);
+		run();
+
+		atomic_store(&chunk_answer, cases[i].how);
+		got = label_range_ask(sync_client, &range);
+		run();
+		up = cases[i].expect != LABEL_ANSWER_LOST;
+		if (got != cases[i].expect)
+			fail("another answer");
+		if ((client->sock >= 0) != up || (sync_client->sock >= 0) != up)
+			fail(up ? "the sessions ended" : "a session goes on");
+		if (n_disconnected != !up)
+			fail("the daemon did not hear of the end");
+
+		/* and the next session is asked again */
+		if (!up) {
+			event_cancel(&client->t_connect);
+			zclient_start(client);
+			run();
+		}
+		atomic_store(&chunk_answer, CHUNK_GIVEN);
+		if (label_range_ask(sync_client, &range) != LABEL_ANSWER_GIVEN)
+			fail("no range afterwards");
+		if (wrong) {
+			printf("  zebra answers %s: %s\n", cases[i].name, wrong);
+			ok = false;
+		}
+		daemon_ends();
+	}
+	return ok;
+}
+
 int main(int argc, char **argv)
 {
 	char dir[] = "/tmp/test_zclient_sync_want.XXXXXX";
 	unsigned int rows = 1, walked = 0;
 	pthread_t thread;
-	bool ok = true;
+	bool ok = true, answers;
 
 	if (!mkdtemp(dir)) {
 		printf("mkdtemp: %s\n", safe_strerror(errno));
@@ -338,6 +423,8 @@ int main(int argc, char **argv)
 	printf("  %u rows\n", walked);
 	printf("both sessions are there, or none, as soon as a label is wanted: %s\n",
 	       ok && walked ? "OK" : "failed");
+	answers = chunk_answers();
+	printf("an answer that can not be read ends the sessions: %s\n", answers ? "OK" : "failed");
 
 	shutdown(listener, SHUT_RDWR);
 	pthread_join(thread, NULL);
@@ -345,5 +432,5 @@ int main(int argc, char **argv)
 	unlink(here.sun_path);
 	rmdir(dir);
 	event_master_free(master);
-	return ok && walked ? 0 : 1;
+	return ok && walked && answers ? 0 : 1;
 }
