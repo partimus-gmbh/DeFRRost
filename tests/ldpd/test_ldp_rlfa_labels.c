@@ -220,6 +220,14 @@ static void address(struct lde_nbr *ln, const char *text)
 		abort();
 }
 
+static void address_withdrawn(struct lde_nbr *ln, const char *text)
+{
+	struct lde_addr addr = { .af = AF_INET, .addr.v4 = ip(text) };
+
+	if (lde_address_del(ln, &addr))
+		abort();
+}
+
 #define DESTINATION "10.0.0.2"
 #define PQ	    "10.0.0.8"
 
@@ -254,16 +262,31 @@ static void withdraw_wildcard(struct lde_nbr *ln, uint32_t label)
 	lde_check_withdraw_wcard(&map, ln);
 }
 
-/* zebra announces the route to the PQ node, through one neighbor. */
-static void route(struct lde_nbr *via)
+/* A next hop of the route zebra is about to announce, then the announcement. */
+static void next_hop(const char *prefix, struct in_addr gate, ifindex_t ifindex)
 {
-	union ldpd_addr gate = { .v4 = via->id };
+	union ldpd_addr addr = { .v4 = gate };
 	struct fec fec = { .type = FEC_TYPE_IPV4 };
 
-	fec.u.ipv4.prefix = ip(PQ);
+	fec.u.ipv4.prefix = ip(prefix);
 	fec.u.ipv4.prefixlen = IPV4_MAX_BITLEN;
-	lde_kernel_insert(&fec, AF_INET, &gate, IFINDEX, ZEBRA_ROUTE_ISIS, 0, 0, NULL);
+	lde_kernel_insert(&fec, AF_INET, &addr, ifindex, ZEBRA_ROUTE_ISIS, 0, 0, NULL);
+}
+
+static void announced(const char *prefix)
+{
+	struct fec fec = { .type = FEC_TYPE_IPV4 };
+
+	fec.u.ipv4.prefix = ip(prefix);
+	fec.u.ipv4.prefixlen = IPV4_MAX_BITLEN;
 	lde_kernel_update(&fec);
+}
+
+/* The route to the PQ node goes through one neighbor. */
+static void route(struct lde_nbr *via)
+{
+	next_hop(PQ, via->id, IFINDEX);
+	announced(PQ);
 }
 
 static struct ldp_rlfa_client *client(const char *destination, struct in_addr pq_address, int level)
@@ -296,6 +319,13 @@ static void has(const char *name, uint32_t pq_label, const struct lde_nbr *via, 
 			    last.nexthops[0].label == label);
 }
 
+/* The same with two next hops, both with this label. */
+static void has_two(const char *name, uint32_t pq_label, uint32_t label)
+{
+	check(name, told && last.pq_label == pq_label && last.nexthop_num == 2 &&
+			    last.nexthops[0].label == label && last.nexthops[1].label == label);
+}
+
 static void has_no_nexthop(const char *name)
 {
 	check(name, told && last.nexthop_num == 0);
@@ -314,6 +344,7 @@ static void hears_nothing(const char *name)
 int main(void)
 {
 	struct ldp_rlfa_client *rclient, *second;
+	struct iface iface = { .ifindex = IFINDEX };
 
 	setvbuf(stdout, NULL, _IONBF, 0);
 	master = event_master_create(NULL);
@@ -382,6 +413,29 @@ int main(void)
 	has_no_pq_label("the PQ node withdraws all labels");
 	mapping(&pq, DESTINATION, 203);
 	has("the PQ node has a label after it", 203, &nexthop, 103);
+
+	next_hop(PQ, nexthop.id, IFINDEX);
+	next_hop(PQ, nexthop.id, IFINDEX + 1);
+	announced(PQ);
+	has_two("two links to the next hop", 203, 103);
+	address_withdrawn(&nexthop, "10.0.0.3");
+	has_no_nexthop("the next hop withdraws the address on both links");
+	address(&nexthop, "10.0.0.3");
+	has_two("the next hop says the address on both links", 203, 103);
+
+	/* next hops on an interface that LDP starts to run on later */
+	route(&other);
+	address(&nexthop, "10.0.1.3");
+	ldeconf->flags = 0;
+	next_hop(PQ, nexthop.id, IFINDEX);
+	next_hop(PQ, ip("10.0.1.3"), IFINDEX);
+	announced(PQ);
+	told = 0;
+	ldeconf->flags = F_LDPD_ENABLED;
+	lde_send_all_klabel(&iface);
+	has_two("two next hops on an interface that comes up", 203, 103);
+	route(&nexthop);
+	has("one of them is left", 203, &nexthop, 103);
 
 	/* the next hop is the PQ node of somebody else, for the prefix of this PQ node */
 	second = client(PQ, nexthop.id, 2);

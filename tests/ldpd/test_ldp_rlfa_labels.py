@@ -32,6 +32,11 @@ for name in [
     "the PQ node has a label again",
     "the PQ node withdraws all labels",
     "the PQ node has a label after it",
+    "two links to the next hop",
+    "the next hop withdraws the address on both links",
+    "the next hop says the address on both links",
+    "two next hops on an interface that comes up",
+    "one of them is left",
     "the label of the next hop is one of a PQ node too",
     "the client is gone",
 ]:
