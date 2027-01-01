@@ -66,6 +66,8 @@
 
 #include <linux/neighbour.h>
 #include <linux/rtnetlink.h>
+#include <sys/wait.h>
+#include <unistd.h>
 
 #include "lib/memory.h"
 #include "lib/printfrr.h"
@@ -2111,27 +2113,35 @@ static void check_turn(const char *mac)
 	most_blows = 0;
 }
 
-static void check_three(const char *mac)
+static void check_three(const char *mac, bool ports)
 {
 	char name[96];
 
 	nodes = 3;
 	from_rest = true;
 	most_blows = 1;
-	for (int ports = 0; ports < 2; ports++) {
-		with_ports = ports;
-		with_daemons = !ports;
-		snprintfrr(name, sizeof(name), "three nodes, %s, %s", mac,
-			   ports ? "ports" : "daemons");
-		check(name, "a host that is there stays announced", walk_all(true));
-		printf("  %u worlds\n", walk.count);
-	}
+	with_ports = ports;
+	with_daemons = !ports;
+	snprintfrr(name, sizeof(name), "three nodes, %s, %s", mac, ports ? "ports" : "daemons");
+	check(name, "a host that is there stays announced", walk_all(true));
+	printf("  %u worlds\n", walk.count);
+}
+
+static void check_three_daemons(const char *mac)
+{
+	check_three(mac, false);
+}
+
+static void check_three_ports(const char *mac)
+{
+	char name[96];
+
+	check_three(mac, true);
 	from_rest = false;
 	most_blows = 0;
 	snprintfrr(name, sizeof(name), "three nodes, %s", mac);
 	at_random(name, "all blows at random", false);
 	at_random(name, "any order at random", true);
-	nodes = 2;
 }
 
 /* The daemons start on kernels that have rows of the host, or not */
@@ -2164,18 +2174,26 @@ static void check_starts(const char *mac)
 	nodes = 2;
 }
 
-static void check_all(const char *mac)
+static void check_daemons(const char *mac)
 {
-	uint32_t most;
-
 	with_daemons = true;
 	with_ports = false;
 	walks(mac, "daemons");
+}
+
+static void check_ports(const char *mac)
+{
 	with_daemons = false;
 	with_ports = true;
 	walks(mac, "ports");
 	at_random(mac, "all blows at random", false);
 	at_random(mac, "any order at random", true);
+}
+
+static void check_faults(const char *mac)
+{
+	uint32_t most;
+
 	for (size_t i = 0; i < sizeof(planted) / sizeof(planted[0]); i++) {
 		char name[96];
 		bool found = false;
@@ -2202,20 +2220,90 @@ static void check_all(const char *mac)
 	fault = FAULT_NONE;
 }
 
+/* ---- the parts, each in a process of its own ---- */
+
+#define ONE_MAC	    "one gateway MAC"
+#define MAC_OF_EACH "a gateway MAC for each node"
+
+static const struct part {
+	void (*run)(const char *mac);
+	const char *mac;
+} parts[] = {
+	{ check_clock, ONE_MAC },	    { check_starts, ONE_MAC },
+	{ check_daemons, ONE_MAC },	    { check_ports, ONE_MAC },
+	{ check_faults, ONE_MAC },	    { check_turn, ONE_MAC },
+	{ check_three_daemons, ONE_MAC },   { check_three_ports, ONE_MAC },
+	{ check_clock, MAC_OF_EACH },	    { check_starts, MAC_OF_EACH },
+	{ check_daemons, MAC_OF_EACH },	    { check_ports, MAC_OF_EACH },
+	{ check_faults, MAC_OF_EACH },	    { check_three_daemons, MAC_OF_EACH },
+	{ check_three_ports, MAC_OF_EACH },
+};
+
+/* So many run at the same time */
+#define AT_ONCE 4
+
+static struct {
+	pid_t pid;
+	FILE *says;
+	bool ended;
+} runs[array_size(parts)];
+
+static void part_starts(size_t i)
+{
+	runs[i].says = tmpfile();
+	assert(runs[i].says);
+	fflush(stdout);
+	runs[i].pid = fork();
+	assert(runs[i].pid >= 0);
+	if (runs[i].pid)
+		return;
+	if (dup2(fileno(runs[i].says), STDOUT_FILENO) < 0)
+		exit(1);
+	one_mac = !strcmp(parts[i].mac, ONE_MAC);
+	parts[i].run(parts[i].mac);
+	walk_ends();
+	exit(failed);
+}
+
+static void one_ends(void)
+{
+	int status;
+	const pid_t pid = wait(&status);
+
+	assert(pid > 0);
+	for (size_t i = 0; i < array_size(parts); i++) {
+		if (runs[i].pid != pid)
+			continue;
+		runs[i].ended = true;
+		if (!WIFEXITED(status) || WEXITSTATUS(status))
+			failed = 1;
+	}
+}
+
+static void part_is_shown(size_t i)
+{
+	char line[512];
+
+	rewind(runs[i].says);
+	while (fgets(line, sizeof(line), runs[i].says))
+		fputs(line, stdout);
+	fclose(runs[i].says);
+}
+
 int main(int argc, char **argv)
 {
+	size_t started = 0, shown = 0;
+
 	setvbuf(stdout, NULL, _IOLBF, 0);
-	one_mac = true;
-	check_clock("one gateway MAC");
-	check_starts("one gateway MAC");
-	check_all("one gateway MAC");
-	check_turn("one gateway MAC");
-	check_three("one gateway MAC");
-	one_mac = false;
-	check_clock("a gateway MAC for each node");
-	check_starts("a gateway MAC for each node");
-	check_all("a gateway MAC for each node");
-	check_three("a gateway MAC for each node");
-	walk_ends();
+	while (shown < array_size(parts)) {
+		if (started < array_size(parts)) {
+			part_starts(started++);
+			if (started < AT_ONCE)
+				continue;
+		}
+		one_ends();
+		for (; shown < started && runs[shown].ended; shown++)
+			part_is_shown(shown);
+	}
 	return failed;
 }
