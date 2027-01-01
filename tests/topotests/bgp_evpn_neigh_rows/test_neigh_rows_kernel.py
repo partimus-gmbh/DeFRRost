@@ -31,6 +31,8 @@ every case is neighx.py in a fresh network namespace, for both families.
 - A put is taken while the SVI is down, and the row is there after it is up
   again, but not across a move out of a VRF. An IPv6 put is refused with
   IPv6 off and with an MTU below 1280.
+- A read of all rows passes over some when the table grows meanwhile, and is
+  not marked as interrupted. neighx.py reads again then.
 """
 
 import json
@@ -452,6 +454,16 @@ def test_rows_through_an_event(logdir, event):
     rest = steps[first + 2 + len(keys) :]
     assert [s["errno"] for s in rest[:2]] == list(errnos), rest
     assert ["row" in s for s in rest[3:]] == list(after), rest
+
+
+@pytest.mark.parametrize("family", FAMILIES)
+def test_a_read_while_the_table_grows(logdir, family):
+    """When the table of a family grows, every row gets another place in it, and a read
+    that is under way passes over rows. The kernel does not mark that read, and neighx.py
+    answers with all rows nevertheless."""
+    count = 5000
+    step = run(logdir, "grown-%s" % family, [["grown", family, count]])[0]
+    assert step == {"lacks": 0, "marked": False}, step
 
 
 def test_ipv6_row_with_a_small_mtu(logdir):

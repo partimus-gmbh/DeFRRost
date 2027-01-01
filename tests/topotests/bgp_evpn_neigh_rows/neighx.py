@@ -35,6 +35,10 @@ object. The verbs:
   has, without leave to create a row.
 - told: the messages since the last told step: new or del, the row, and
   whether the message names this program as its sender, nobody, or another.
+- grown FAMILY COUNT: write COUNT permanent rows, read all rows, and make the
+  kernel's table of FAMILY grow while the first answer of that read is handled.
+  Answers how many of the COUNT the read lacks, and whether the kernel marked
+  it as interrupted. The last step, its rows are not in what told says.
 """
 
 import errno
@@ -50,9 +54,12 @@ import time
 REQUEST, ACK, DUMP = 1, 4, 0x300
 REPLACE, EXCL, CREATE = 0x100, 0x200, 0x400
 NEW, DEL, GET = 28, 29, 30
+GET_TABLE = 66
 NLMSG_ERROR, NLMSG_DONE = 2, 3
+DUMP_INTR = 0x10
 GROUP_NEIGH = 1 << 2
 NDA_DST, NDA_LLADDR, NDA_PROTOCOL, NDA_FLAGS_EXT = 1, 2, 12, 15
+NDTA_STATS = 7
 NTF_EXT_LEARNED, NTF_ROUTER, NTF_EXT_EXT_VALIDATED = 0x10, 0x80, 4
 STATES = {
     "NONE": 0,
@@ -134,6 +141,16 @@ def messages(data):
         data = data[(length + 3) & ~3 :]
 
 
+def marked(data):
+    "Whether the kernel says in a datagram that the dump it is part of was interrupted."
+    while len(data) >= 16:
+        length, _, flags = struct.unpack_from("IHH", data)
+        if flags & DUMP_INTR:
+            return True
+        data = data[(length + 3) & ~3 :]
+    return False
+
+
 class Netlink:
     def __init__(self, groups=0):
         self.sock = socket.socket(socket.AF_NETLINK, socket.SOCK_RAW, 0)
@@ -155,20 +172,41 @@ class Netlink:
             return decode(data)[1]
         raise RuntimeError("no answer")
 
-    def dump(self, ifindex):
-        "Every row of the device."
-        rows = []
-        data = self.ask(GET, DUMP, struct.pack("BxxxiHBB", 0, 0, 0, 0, 0))
+    def read_all(self, kind, body, heard=None):
+        "The body of each message of a dump. heard is called with each datagram."
+        data = self.ask(kind, DUMP, body)
         while True:
-            for kind, _, body in messages(data):
-                if kind == NLMSG_DONE:
-                    return rows
-                if kind == NLMSG_ERROR:
+            if heard:
+                heard(data)
+            for got, _, part in messages(data):
+                if got == NLMSG_DONE:
+                    return
+                if got == NLMSG_ERROR:
                     raise RuntimeError("the dump failed")
-                idx, row = decode(body)
-                if idx == ifindex:
-                    rows.append(row)
+                yield part
             data = self.sock.recv(1 << 20)
+
+    def dump(self, ifindex, heard=None):
+        "Every row of the device."
+        body = struct.pack("BxxxiHBB", 0, 0, 0, 0, 0)
+        found = [decode(part) for part in self.read_all(GET, body, heard)]
+        return [row for idx, row in found if idx == ifindex]
+
+    def table_grows(self):
+        """{address family: how often its table of neighbors has grown}. Linux 7.0 has one
+        table for all network namespaces, 7.4 has one for each."""
+        grows = {}
+        for body in self.read_all(GET_TABLE, struct.pack("Bxxx", 0)):
+            off = 4
+            while off + 4 <= len(body):
+                length, kind = struct.unpack_from("HH", body, off)
+                if length < 4:
+                    break
+                if kind & 0x3FFF == NDTA_STATS:
+                    # allocs, destroys, hash_grows
+                    grows[body[0]] = struct.unpack_from("QQQ", body, off + 4)[2]
+                off += (length + 3) & ~3
+        return grows
 
 
 def shell(command):
@@ -308,6 +346,42 @@ class Steps:
         body += attr(NDA_FLAGS_EXT, struct.pack("I", bits))
         return {"errno": self.request.answer(NEW, ACK, body)}
 
+    def grown(self, family, count):
+        net, af = {
+            "ipv4": ("10.%d.0.0", socket.AF_INET),
+            "ipv6": ("fd00:%d::", socket.AF_INET6),
+        }[family]
+        other = Netlink()
+        row = {"state": "PERMANENT", "mac": "02:00:00:00:00:bb"}
+
+        def write(number, wanted):
+            first = int(ipaddress.ip_address(net % number))
+            for n in range(first + 1, first + 1 + wanted):
+                ip = str(ipaddress.ip_address(n))
+                body = encode(self.ifindex, ip, row)
+                refused = other.answer(NEW, ACK | CREATE | REPLACE, body)
+                if refused:
+                    raise RuntimeError("%s: %s" % (ip, refused))
+                yield ip
+
+        marks, before = [], None
+
+        def heard(data):
+            nonlocal before
+            marks.append(marked(data))
+            if before is not None:
+                return
+            before = other.table_grows()[af]
+            # a table grows once it has more rows than places
+            for n, _ in enumerate(write(2, 1 << 17)):
+                if n % 64 == 0 and other.table_grows()[af] != before:
+                    return
+            raise RuntimeError("the table does not grow")
+
+        want = set(write(1, count))
+        found = {r["ip"] for r in self.request.dump(self.ifindex, heard)}
+        return {"lacks": len(want - found), "marked": any(marks)}
+
     def told(self):
         self.quiet()
         kept, self.kept = self.kept, []
@@ -336,6 +410,7 @@ def main():
         "cmd": steps.cmd,
         "asks": steps.asks,
         "told": steps.told,
+        "grown": steps.grown,
     }
     out = [verbs[verb](*args) for verb, *args in json.loads(sys.argv[2])]
     print(json.dumps({"kernel": os.uname().release, "steps": out}))
