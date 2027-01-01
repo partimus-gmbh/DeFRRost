@@ -476,6 +476,23 @@ def announced(*lsas):
     wait_for(forwards("ospfd"), "ospfd with its neighbor again", count=90)
 
 
+def link_lsa(number, index):
+    "A link to 192.168.2.2 with the index of an adjacency SID"
+    return "add,10,0.0.0.0,8,%d," % number + (
+        "00010020"
+        + "01000000"
+        + "02020202"
+        + "c0a80202"
+        # the Adjacency SID
+        + "00020008"
+        + "00000000"
+        + "%08x" % index
+        # and the address at the other end
+        + "80000004"
+        + "c0a80202"
+    )
+
+
 def has_label(label, there=True):
     "A check: r1 has an entry for label, or has none."
 
@@ -489,6 +506,13 @@ def has_label(label, there=True):
 def test_index_behind_the_block():
     "The index of the last label of a block is used, the next one is not."
     with announced(prefix_lsa(4243, 8000), prefix_lsa(4244, 7999)):
+        wait_for(has_label(37999), "the last label of the block")
+        assert max(mpls_table()) == 37999, "a label behind the block, or none at all"
+
+
+def test_link_index_behind_the_block():
+    "The same for the index of a link."
+    with announced(link_lsa(4243, 8000), link_lsa(4244, 7999)):
         wait_for(has_label(37999), "the last label of the block")
         assert max(mpls_table()) == 37999, "a label behind the block, or none at all"
 
