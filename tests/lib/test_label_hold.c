@@ -122,11 +122,18 @@ static bool check_table(void)
 #define N_SETS 3
 
 /* What the daemon can want: others for the first range, others for the second. */
-static const struct label_range sets[N_SETS][LABEL_HOLD_RANGES] = {
+static const struct label_range sets_of_two[N_SETS][LABEL_HOLD_RANGES] = {
 	{ { 100, 199 }, { 300, 399 } },
 	{ { 150, 249 }, { 300, 399 } },
 	{ { 100, 199 }, { 400, 499 } },
 };
+/* One range: two that overlap, and one apart. */
+static const struct label_range sets_of_one[N_SETS][LABEL_HOLD_RANGES] = {
+	{ { 100, 199 } },
+	{ { 150, 249 } },
+	{ { 400, 499 } },
+};
+static const struct label_range (*sets)[LABEL_HOLD_RANGES];
 
 /* The labels that somebody else takes and returns. */
 static const uint32_t labels[] = { 120, 170, 330, 450 };
@@ -250,6 +257,8 @@ static void model_give_back(struct zclient *sync, const struct label_range *rang
 		fail("a range given back without a session");
 		return;
 	}
+	if (now.used)
+		fail("a range given back while its labels are in use");
 	if (call_ends_session())
 		return;
 	for (size_t i = 0; i < LABEL_HOLD_RANGES; i++) {
@@ -360,9 +369,6 @@ static bool do_step(struct label_hold *hold, unsigned int step, bool own_questio
 	if (step < STEP_UNWANT) {
 		const struct label_range *ranges = sets[step - STEP_WANT];
 
-		/* the last set differs from the first one in its second range only */
-		if (n_ranges == 1 && step == STEP_WANT + N_SETS - 1)
-			return false;
 		if (own_question && now.up) {
 			/* as a commit does it: no such commit where the label is not to be had */
 			if (now.wanted == step - STEP_WANT + 1 || other_has(&ranges[0]) ||
@@ -472,6 +478,7 @@ static bool walk(size_t num, bool own_question, uint32_t *states)
 	bool ok = true;
 
 	n_ranges = num;
+	sets = num == 1 ? sets_of_one : sets_of_two;
 	num_nodes = 0;
 	*states = 0;
 	memset(&now, 0, sizeof(now));
