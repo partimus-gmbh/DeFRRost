@@ -30,7 +30,23 @@ tests_ldpd_test_ldp_session_write_SOURCES = \
 	ldpd/util.c \
 	tests/ldpd/test_ldp_session_write.c \
 	# end
+
+# what the clients of the remote LFA are told, without the engine around it
+if LDPD
+check_PROGRAMS += tests/ldpd/test_ldp_rlfa_labels
+endif
+tests_ldpd_test_ldp_rlfa_labels_CFLAGS = $(TESTS_CFLAGS)
+tests_ldpd_test_ldp_rlfa_labels_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_ldpd_test_ldp_rlfa_labels_LDADD = $(ALL_TESTS_LDADD)
+tests_ldpd_test_ldp_rlfa_labels_SOURCES = \
+	ldpd/lde_lib.c \
+	ldpd/logmsg.c \
+	ldpd/rlfa.c \
+	ldpd/util.c \
+	tests/ldpd/test_ldp_rlfa_labels.c \
+	# end
 EXTRA_DIST += \
 	tests/ldpd/test_ldp_label_message.py \
+	tests/ldpd/test_ldp_rlfa_labels.py \
 	tests/ldpd/test_ldp_session_write.py \
 	# end
