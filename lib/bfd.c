@@ -1010,8 +1010,12 @@ static void bfd_sessions_replay(struct zclient *zclient, vrf_id_t vrf_id)
 		if (!bsp->installed && bsp->lastev != BSE_VALID_FOR_INSTALL)
 			continue;
 
-		/* We are reconnecting, so we must send installation. */
+		/* Nothing of it is known there. */
 		bsp->installed = false;
+
+		/* Its end is asked for, and with nothing installed it is reached. */
+		if (bsp->lastev == BSE_UNINSTALL)
+			continue;
 
 		/* Cancel any pending installation request. */
 		event_cancel(&bsp->installev);
