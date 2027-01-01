@@ -548,9 +548,14 @@ static void session_write(struct event *event)
 	struct tcp_conn *tcp = EVENT_ARG(event);
 	struct nbr	*nbr = tcp->nbr;
 
-	if (msgbuf_write(&tcp->wbuf.wbuf) <= 0)
-		if (errno != EAGAIN && nbr)
+	if (msgbuf_write(&tcp->wbuf.wbuf) <= 0 && errno != EAGAIN) {
+		/* either one closes the connection and frees tcp */
+		if (nbr)
 			nbr_fsm(nbr, NBR_EVT_CLOSE_SESSION);
+		else
+			tcp_close(tcp);
+		return;
+	}
 
 	if (nbr == NULL && !tcp->wbuf.wbuf.queued) {
 		/*

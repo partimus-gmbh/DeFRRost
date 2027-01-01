@@ -57,8 +57,8 @@ struct ldp_rlfa_node *rlfa_node_find(const struct prefix *destination,
 void		 lde_rlfa_check(struct ldp_rlfa_client *rclient);
 void		 lde_rlfa_client_send(struct ldp_rlfa_client *rclient);
 void		 lde_rlfa_label_update(const struct fec *fec);
-void		 lde_rlfa_update_clients(struct fec *fec, struct lde_nbr *ln,
-		    uint32_t label);
+void		 lde_rlfa_update_clients(struct fec *fec, struct lde_nbr *ln);
+void		 lde_rlfa_update_pq_nodes(void);
 void		 ldpe_rlfa_init(struct ldp_rlfa_client *rclient);
 void		 ldpe_rlfa_exit(struct ldp_rlfa_client *rclient);
 
