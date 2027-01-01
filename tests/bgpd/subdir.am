@@ -2894,6 +2894,9 @@ endif
 tests_bgpd_test_bgp_nexthop_refresh_CFLAGS = $(TESTS_CFLAGS)
 tests_bgpd_test_bgp_nexthop_refresh_CPPFLAGS = $(TESTS_CPPFLAGS)
 tests_bgpd_test_bgp_nexthop_refresh_LDADD = $(BGP_TEST_LDADD)
+tests_bgpd_test_bgp_nexthop_refresh_LDFLAGS = $(AM_LDFLAGS) \
+	-Wl,--wrap=bgp_writes_on \
+	# end
 tests_bgpd_test_bgp_nexthop_refresh_SOURCES = \
 	tests/bgpd/test_bgp_nexthop_refresh.c \
 	tests/bgpd/test_bgp_schema.c \

@@ -29,9 +29,13 @@
 #include "vrf.h"
 
 #include "bgpd/bgpd.h"
+#include "bgpd/bgp_attr.h"
 #include "bgpd/bgp_memory.h"
 #include "bgpd/bgp_network.h"
 #include "bgpd/bgp_nexthop.h"
+#include "bgpd/bgp_packet.h"
+#include "bgpd/bgp_route.h"
+#include "bgpd/bgp_updgrp.h"
 #include "bgpd/bgp_zebra.h"
 
 #include "tests/bgpd/test_bgp_schema.h"
@@ -299,6 +303,112 @@ static void deleted_case(void)
 	world_end(&w);
 }
 
+/* there is no socket: what is queued for a neighbor stays there until it is read here */
+void __wrap_bgp_writes_on(struct peer_connection *connection);
+void __wrap_bgp_writes_on(struct peer_connection *connection)
+{
+}
+
+static struct bgp_path_info *path_make(struct world *w, struct bgp_dest *dest, uint32_t metric)
+{
+	struct attr attr = {};
+	struct bgp_path_info *pi;
+
+	bgp_attr_default_set(&attr, w->bgp, BGP_ORIGIN_IGP);
+	attr.mp_nexthop_len = BGP_ATTR_NHLEN_IPV6_GLOBAL;
+	bgp_attr_set_med(&attr, metric);
+	pi = info_make(ZEBRA_ROUTE_BGP, BGP_ROUTE_STATIC, 0, w->bgp->peer_self,
+		       bgp_attr_intern(&attr), dest);
+	bgp_path_info_flags_init(pi, BGP_PATH_VALID);
+	bgp_path_info_add(dest, pi);
+	return pi;
+}
+
+/* What was written to the neighbor: the updates with each of the next hops. */
+static void updates_read(struct peer_connection *connection, const char *const nexthop[2],
+			 unsigned int n[2])
+{
+	struct in6_addr address[2];
+	struct stream *s;
+
+	for (size_t i = 0; i < 2; i++) {
+		assert(inet_pton(AF_INET6, nexthop[i], &address[i]) == 1);
+		n[i] = 0;
+	}
+	while (true) {
+		frr_with_mutex (&connection->io_mtx) {
+			s = stream_fifo_pop(connection->obuf);
+		}
+		if (!s)
+			return;
+		for (size_t i = 0; i < 2; i++)
+			if (memmem(STREAM_DATA(s), stream_get_endp(s), &address[i],
+				   sizeof(address[i])))
+				n[i]++;
+		stream_free(s);
+	}
+}
+
+static void ready_writer_case(void)
+{
+	const char *const nexthop[2] = { GLOBAL, OTHER };
+	struct peer_connection *connection;
+	struct bgp_path_info *pi;
+	struct bgp_dest *dest;
+	unsigned int n[2];
+	struct peer *peer;
+	struct prefix p;
+	struct world w;
+
+	begin();
+	world_make(&w);
+	address_add(&w, GLOBAL "/64");
+	turn();
+
+	/* a neighbor that is up and has the table */
+	UNSET_FLAG(w.bgp->flags, BGP_FLAG_EBGP_REQUIRES_POLICY);
+	w.bgp->coalesce_time = 0;
+	peer = w.peer[1];
+	connection = peer->connection;
+	peer_activate(peer, AFI_IP6, SAFI_UNICAST);
+	event_cancel(&connection->t_start);
+	peer->afc_nego[AFI_IP6][SAFI_UNICAST] = 1;
+	connection->status = Established;
+	assert(str2prefix("2001:db8:99::/48", &p));
+	dest = bgp_node_get(w.bgp->rib[AFI_IP6][SAFI_UNICAST], &p);
+	bgp_dest_select(dest, path_make(&w, dest, 1));
+	update_group_adjust_peer(peer_af_find(peer, AFI_IP6, SAFI_UNICAST));
+	bgp_announce_peer(peer);
+	for (size_t i = 0; i < 10; i++)
+		turn();
+	event_cancel(&connection->t_generate_updgrp_packets);
+	event_execute(master, bgp_generate_updgrp_packets, connection, 0, NULL);
+	updates_read(connection, nexthop, n);
+	check("the neighbor has the route with the address", n[0] == 1 && n[1] == 0);
+
+	/* another update waits, and its event is ready in front of the messages */
+	pi = path_make(&w, dest, 2);
+	bgp_dest_select(dest, pi);
+	group_announce_route(w.bgp, AFI_IP6, SAFI_UNICAST, dest, pi);
+	event_cancel(&connection->t_generate_updgrp_packets);
+	event_add_event(master, bgp_generate_updgrp_packets, connection, 0,
+			&connection->t_generate_updgrp_packets);
+	address_delete(&w, GLOBAL "/64");
+	address_add(&w, OTHER "/64");
+	turn();
+	updates_read(connection, nexthop, n);
+	check("no update has the address that is gone", n[0] == 0);
+	check("the update has the new one", n[1] > 0);
+	check("all sessions send the new one", all_send(&w, OTHER));
+
+	update_group_remove_peer_afs(peer);
+	connection->status = Idle;
+	peer->afc_nego[AFI_IP6][SAFI_UNICAST] = 0;
+	bgp_dest_unlock_node(dest);
+	end("an update that was ready before the address changed");
+	world_end(&w);
+}
+
 static void interface_end_case(void)
 {
 	struct world w;
@@ -395,6 +505,7 @@ int main(void)
 	many_addresses_case();
 	back_case();
 	deleted_case();
+	ready_writer_case();
 	interface_end_case();
 	configured_interface_case();
 	other_vrf_case(false, "an interface moves to another VRF in the turn");
