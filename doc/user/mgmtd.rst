@@ -383,6 +383,14 @@ configuration. The daemons that take part apply it when they answer. A
 daemon that leaves during the commit, or connects later, gets the running
 configuration when it connects. The answer names a daemon that left during
 the commit. It does not confirm that every daemon applied the configuration.
+
+A daemon that leaves before it has checked the changes refuses the commit: the
+answer names it (``staticd went away before it validated the changes``) and
+running stays as it was. What the session had staged in the candidate stays
+there for another commit, an edit that came with its commit leaves the
+candidate as it was before. The next commit goes on without the daemon, which
+gets running when it connects again.
+
 A load that changes nothing writes no entry to the commit history.
 
 A boot file with one bad line leaves mgmtd's part unapplied and names the
