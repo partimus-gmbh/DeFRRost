@@ -827,8 +827,7 @@ void bgp_tcp_keepalive_unset(struct bgp *bgp)
  * AS is not known before its OPEN (internal, external, auto) is sent the
  * instance's own AS, as upstream FRR does when it makes such a peer: so
  * external reaches the members, and a neighbor outside the confederation
- * is given by its number. This holds for a peer-group member too, by the
- * group's remote-as. What an OPEN taught (peer_remote_as_learn()) never
+ * is given by its number. What an OPEN taught (peer_remote_as_learn()) never
  * counts.
  */
 as_t peer_local_as_derive(struct bgp *bgp, as_t as, enum peer_asn_type as_type)
@@ -2668,17 +2667,15 @@ struct peer *peer_create(union sockunion *su, const char *conf_if, struct bgp *b
  * connection (bgp_accept()) does not call it: it takes the configured
  * peer's values (peer_xfer_config()).
  *
- * The flags are written without the override marks of peer_flag_set():
- * they are the instance's default, not the peer's own setting.
- * enforce-first-as keeps its inverted mark (what the writer prints of these
- * flags: bgpd.h, peer_default_flag_line()).
- * The shutdown is the peer's own: bgp
- * default shutdown configures it on each new neighbor, which shows it as
- * "neighbor X shutdown". No session
- * action: the peer is new and Idle, its shutdown only keeps it from
- * starting. The families go through peer_activate(), so the first peer of
- * a family takes what the instance does for it (MPLS labels, flowspec,
- * BGP-LS).
+ * The flags are written without the override marks of peer_flag_set(): they
+ * are the instance's default, not the peer's own setting. enforce-first-as
+ * keeps its inverted mark (what the writer prints of these flags: bgpd.h,
+ * peer_default_flag_line()). The shutdown is the peer's own: bgp default
+ * shutdown configures it on each new neighbor, which shows it as "neighbor X
+ * shutdown". No session action: the peer is new and Idle, its shutdown only
+ * keeps it from starting. The families go through peer_activate(), so the
+ * first peer of a family takes what the instance does for it (MPLS labels,
+ * flowspec, BGP-LS).
  *
  * bgpd sets every value of a configured neighbor from the tree: there it
  * does nothing for one.
@@ -3216,12 +3213,11 @@ void peer_orf_plist_name(const struct peer *peer, afi_t afi, safi_t safi, char *
 /*
  * What an instance does for an address family while a peer is active in it:
  * MPLS labels for labeled unicast and VPN, the connection to zebra's table
- * manager for flowspec, the registration with zebra's link-state database
- * for BGP-LS. Taken where a peer or group becomes active in the family
- * (peer_activate(), and the families a member or a dynamic neighbor takes
- * from its group), released where the last one stops being active
- * (peer_deactivate(), peer_delete()). Each step does nothing when it is
- * done already. Answers -1 when the BGP-LS registration fails, else 0.
+ * manager for flowspec, the registration with zebra's link-state database for
+ * BGP-LS. Taken where a peer becomes active in the family (peer_activate()),
+ * released where the last one stops being active (peer_deactivate(),
+ * peer_delete()). Each step does nothing when it is done already. Answers -1
+ * when the BGP-LS registration fails, else 0.
  */
 static int bgp_afi_safi_take(struct bgp *bgp, struct peer *peer, afi_t afi, safi_t safi)
 {
@@ -5352,7 +5348,7 @@ static int peer_flag_action_set(const struct peer_flag_action *action_list,
 	return found;
 }
 
-/* The text of the admin shutdown of peer: its own, else its group's, else NULL. */
+/* The text of the admin shutdown of peer, NULL for none. */
 static const char *peer_shutdown_text(const struct peer *peer)
 {
 	if (peer->tx_shutdown_message)
@@ -5612,7 +5608,7 @@ static int peer_flag_modify(struct peer *peer, uint64_t flag, int set)
 
 	COND_FLAG(peer->flags, flag, set);
 
-	/* the peer's or its group's members' interfaces need RAs with it */
+	/* the peer's interface needs RAs with it */
 	if (flag == PEER_FLAG_CAPABILITY_ENHE)
 		bgp_ra_schedule();
 
@@ -6005,10 +6001,9 @@ int peer_default_originate_unset(struct peer *peer, afi_t afi, safi_t safi)
 	bgp_rmap_bind(&peer->default_rmap[afi][safi], NULL);
 
 	/*
-	 * Since default-originate affects
-	 * update-group membership, the adjust call may move the peer to a new
-	 * subgroup.  A full table walk via bgp_announce_route() follows for
-	 * the routes of the table.
+	 * Since default-originate affects update-group membership, the adjust
+	 * call may move the peer to a new subgroup. A full table walk via
+	 * bgp_announce_route() follows for the routes of the table.
 	 */
 	if (peer_established(peer->connection) && peer->afc_nego[afi][safi]) {
 		update_group_adjust_peer(peer_af_find(peer, afi, safi));
@@ -6796,9 +6791,9 @@ static int peer_ebgp_multihop_cfg(struct peer *peer)
  * too). The TTL is derived again (MAXTTL while ttl-security is on, see
  * peer_ttl_update()): where it changes, peer_ttl_apply() resets the session
  * and the next socket gets TTL and minimum from bgp_set_socket_ttl(). Where
- * it stays (an internal peer, a change of the hop count while it is on, a
- * member that falls back to its group's), the minimum goes onto the open
- * socket and onto the doppelganger's; 0 when ttl-security is off.
+ * it stays (an internal peer, a change of the hop count while it is on), the
+ * minimum goes onto the open socket and onto the doppelganger's; 0 when
+ * ttl-security is off.
  */
 static void peer_gtsm_hops_write(struct peer *peer, int gtsm_hops)
 {
@@ -7452,9 +7447,10 @@ void bgp_instances_end(void)
 }
 
 /*
- * First member of peer-group @name (bgp_membership.h). A NULL @bgp means "vrf all": search every
- * instance, as the other peer lookups do, and skip groups that have no members
- * so that an empty group of the same name does not hide a populated one.
+ * First member of peer-group @name (bgp_membership.h). A NULL @bgp means "vrf
+ * all": search every instance, as the other peer lookups do, and skip groups
+ * that have no members so that an empty group of the same name does not hide
+ * a populated one.
  */
 static struct peer *peer_group_lookup_member(struct bgp *bgp, const char *name)
 {

@@ -382,8 +382,8 @@ void bgp_addpath_type_changed(struct bgp *bgp)
  * The number of best-selected paths of peer changed in the slot afi, safi
  * (unicast for labeled unicast too), old_paths before, its type kept. The
  * number is not in the OPEN: no reset. An Established peer moves to the
- * update group of its new number and its table is announced again, which sends
- * the paths it gains and withdraws the ones it loses (the adj-out goes
+ * update group of its new number and its table is announced again, which
+ * sends the paths it gains and withdraws the ones it loses (the adj-out goes
  * with it, update_subgroup_split_peer()); for labeled unicast too, which
  * reads the unicast slot. Held, the announcement waits for the release
  * (bgp_peer_out_redo()). A peer that is not up gets its group when it is.

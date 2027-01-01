@@ -2069,63 +2069,15 @@ struct peer {
 #define PEER_CAP_PATHS_LIMIT_AF_RCV	    (1U << 18)
 
 	/* Global configuration flags. */
-	/*
-	 * Parallel array to flags that indicates whether each flag originates
-	 * from a peer-group or if it is config that is specific to this
-	 * individual peer. If a flag is set independent of the peer-group, the
-	 * same bit should be set here. If this peer is a peer-group, this
-	 * memory region should be all zeros.
-	 *
-	 * The assumption is that the default state for all flags is unset,
-	 * so if a flag is unset, the corresponding override flag is unset too.
-	 * However if a flag is set, the corresponding override flag is set.
-	 */
+	/* The flags that the neighbor's own configuration has written. */
 	uint64_t flags_override;
 	/*
-	 * Parallel array to flags that indicates whether the default behavior
-	 * of *flags_override* should be inverted. If a flag is unset and the
-	 * corresponding invert flag is set, the corresponding override flag
-	 * would be set. However if a flag is set and the corresponding invert
-	 * flag is unset, the corresponding override flag would be unset.
-	 *
-	 * This can be used for attributes like *send-community*, which are
-	 * implicitly enabled and have to be disabled explicitly, compared to
-	 * 'normal' attributes like *next-hop-self* which are implicitly set.
-	 *
-	 * All operations dealing with flags should apply the following boolean
-	 * logic to keep the internal flag system in a sane state:
-	 *
-	 * value=0 invert=0	Inherit flag if member, otherwise unset flag
-	 * value=0 invert=1	Unset flag unconditionally
-	 * value=1 invert=0	Set flag unconditionally
-	 * value=1 invert=1	Inherit flag if member, otherwise set flag
-	 *
-	 * Contrary to the implementation of *flags_override*, the flag
-	 * inversion state can be set either on the peer OR the peer *and* the
-	 * peer-group. This was done on purpose, as the inversion state of a
-	 * flag can be determined on either the peer or the peer-group.
-	 *
-	 * Example: Enabling the cisco configuration mode inverts all flags
-	 * related to *send-community* unconditionally for both peer-groups and
-	 * peers.
-	 *
-	 * This behavior is different for interface peers though, which enable
-	 * the *extended-nexthop* flag by default, which regular peers do not.
-	 * As the peer-group can contain both regular and interface peers, the
-	 * flag inversion state must be set on the peer only.
-	 *
-	 * When a peer inherits the configuration from a peer-group and the
-	 * inversion state of the flag differs between peer and peer-group, the
-	 * newly set value must equal to the inverted state of the peer-group.
+	 * The flags whose default is set, as *extended-nexthop* of a neighbor on
+	 * an interface: unset is then the neighbor's own setting, which
+	 * peergroup_flag_check() answers for the writer of the configuration.
 	 */
 	uint64_t flags_invert;
-	/*
-	 * Effective array for storing the peer/peer-group flags. In case of a
-	 * peer-group, the peer-specific overrides (see flags_override and
-	 * flags_invert) must be respected.
-	 * When changing the structure of flags/af_flags, do not forget to
-	 * change flags_invert/flags_override too.
-	 */
+	/* in effect; flags_invert and flags_override have the same bits */
 	uint64_t flags;
 #define PEER_FLAG_PASSIVE                   (1ULL << 0) /* passive mode */
 #define PEER_FLAG_SHUTDOWN                  (1ULL << 1) /* shutdown */
@@ -2460,23 +2412,7 @@ struct peer {
 	/* Filter structure. */
 	struct bgp_filter filter[AFI_MAX][SAFI_MAX];
 
-	/*
-	 * Parallel array to filter that indicates whether each filter
-	 * originates from a peer-group or if it is config that is specific to
-	 * this individual peer. If a filter is set independent of the
-	 * peer-group the appropriate bit should be set here. If this peer is a
-	 * peer-group, this memory region should be all zeros. The assumption
-	 * is that the default state for all flags is unset. Due to filters
-	 * having a direction (e.g. in/out/...), this array has a third
-	 * dimension for storing the overrides independently per direction.
-	 *
-	 * Notes:
-	 * - if a filter for an individual peer is unset, the corresponding
-	 *   override flag is unset and the peer is considered to be back in
-	 *   sync with the peer-group.
-	 * - This does *not* contain the filter values, rather it contains
-	 *   whether the filter in filter (struct bgp_filter) is peer-specific.
-	 */
+	/* The filters that the neighbor's own configuration has written, by direction. */
 	uint8_t filter_override[AFI_MAX][SAFI_MAX][FILTER_MAX];
 #define PEER_FT_DISTRIBUTE_LIST       (1U << 0) /* distribute-list */
 #define PEER_FT_FILTER_LIST           (1U << 1) /* filter-list */
@@ -3312,9 +3248,8 @@ extern int peer_af_flag_unset(struct peer *peer, afi_t afi, safi_t safi,
 extern bool peer_af_flag_check(struct peer *peer, afi_t afi, safi_t safi, uint64_t flag);
 /*
  * Whether the configuration of peer itself has flag: the flag as the peer
- * holds it, the inversion taken into account, for a peer outside a group,
- * and whether it overrides its group for a member. The writer of the
- * configuration prints such a flag.
+ * holds it, the inversion taken into account,.
+ * The writer of the configuration prints such a flag.
  */
 extern bool peergroup_flag_check(struct peer *peer, uint64_t flag);
 extern bool peergroup_af_flag_check(struct peer *peer, afi_t afi, safi_t safi, uint64_t flag);
@@ -3459,8 +3394,8 @@ extern void peer_rtt_shutdown_trip(struct peer *peer, const char *reason);
 /*
  * The release of the latch, by an act of the operator on peer: clear bgp
  * (peer_clear()), the end of an administrative shutdown, a change of
- * neighbor X shutdown rtt (bgp_neighbor_shutdown_rtt_set() and _unset()),
- * of a group for its members that do not override it. Where the latch
+ * neighbor X shutdown rtt (bgp_neighbor_shutdown_rtt_set() and _unset()).
+ * Where the latch
  * was set and nothing else suppresses the start, the session starts.
  * Answers whether the latch was set.
  */
@@ -3615,12 +3550,12 @@ static inline int afindex(afi_t afi, safi_t safi)
 }
 
 /*
- * The configured timers of a peer: its own (neighbor X timers, also the
- * copy of its group's) while PEER_FLAG_TIMER is set, else the instance's
- * (timers bgp), read when they are used and never copied into the peer.
- * The keepalive is held as set (peer_timers_set() and bgp_timers_set()
- * keep it at a third of the hold time at most). The values a session
- * runs with are v_holdtime and v_keepalive, agreed at the OPEN.
+ * The configured timers of a peer: its own (neighbor X timers) while
+ * PEER_FLAG_TIMER is set, else the instance's (timers bgp), read when they
+ * are used and never copied into the peer. The keepalive is held as set
+ * (peer_timers_set() and bgp_timers_set() keep it at a third of the hold time
+ * at most). The values a session runs with are v_holdtime and v_keepalive,
+ * agreed at the OPEN.
  */
 static inline uint32_t peer_cfg_holdtime(const struct peer *peer)
 {
@@ -3638,7 +3573,7 @@ static inline uint32_t peer_cfg_keepalive(const struct peer *peer)
 
 /*
  * The configured connect retry time of a peer: its own (neighbor X timers
- * connect, also the copy of its group's) while PEER_FLAG_TIMER_CONNECT is
+ * connect) while PEER_FLAG_TIMER_CONNECT is
  * set, else the instance's. The time in use, v_connect, starts from it
  * and grows between failed attempts (bgp_fsm.c).
  */

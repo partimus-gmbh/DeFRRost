@@ -638,12 +638,10 @@ int bgp_neighbor_delete_with_doppelganger(struct peer *peer)
 }
 
 /*
- * Whether bgp has what a listener serves: a listen range, or a neighbor
- * that can have a session, one whose AS is known. A member of a peer-group
- * without remote-as (as upstream's bind, which listens only for a group
- * with an AS) or a neighbor on an interface without one has none yet. The
- * same for a view, whose need keeps the listener it shares with the base
- * instance (bgp_handle_socket()).
+ * Whether bgp has what a listener serves: a listen range, or a neighbor that
+ * can have a session, one whose AS is known. A neighbor on an interface
+ * without one has none yet. The same for a view, whose need keeps the
+ * listener it shares with the base instance (bgp_handle_socket()).
  */
 static bool bgp_listen_wanted(const struct bgp *bgp)
 {
@@ -684,7 +682,7 @@ static void bgp_may_stop_listening(struct bgp *bgp)
  * The listener of an instance of a VRF, and the need of a view for the
  * listener of the default VRF, follow what the configuration of the
  * instance wants (bgp_listen_wanted()): a neighbor whose AS is known (with
- * an address, on an interface, a member of a group) or a listen range
+ * an address or on an interface) or a listen range
  * opens it, the last one going closes it, also when the AS goes
  * (bgp_may_stop_listening() asks the same). An instance with only its AS
  * and router-id has none. Called at the end of a setter that makes or

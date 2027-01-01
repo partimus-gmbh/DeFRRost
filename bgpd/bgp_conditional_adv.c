@@ -272,11 +272,11 @@ void bgp_conditional_adv_config_changed(struct peer *peer, afi_t afi, safi_t saf
  * The count of advertise-maps of bgp and its scanner, derived from what is
  * configured: every neighbor family of the instance that holds an
  * advertise-map counts once. The scanner runs while the count is not 0. The
- * paths that change an advertise-map (set, unset, a neighbor that goes) call this after the change; none of them
- * counts up or down, so none can skip a step. They call it when a neighbor
- * family gains or loses its advertise-map, which keeps the walk off the
- * paths that change nothing here. An instance that is being deleted has no
- * scanner.
+ * paths that change an advertise-map (set, unset, a neighbor that goes) call
+ * this after the change; none of them counts up or down, so none can skip a
+ * step. They call it when a neighbor family gains or loses its advertise-map,
+ * which keeps the walk off the paths that change nothing here. An instance
+ * that is being deleted has no scanner.
  */
 void bgp_conditional_adv_recount(struct bgp *bgp)
 {
