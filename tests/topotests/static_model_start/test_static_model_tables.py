@@ -13,6 +13,7 @@ r1 and r2 share s1 (10.0.1.0/24) and s2 (10.0.2.0/24).
 """
 
 import os
+import re
 import time
 
 import pytest
@@ -62,12 +63,16 @@ def expect(what, func, want):
     assert result is None, "%s: got %r" % (what, result)
 
 
-def all_inactive_with_a_reason(node, prefix, table):
-    """Whether every next hop of the route of prefix in table is inactive
-    with a reason in show static routes json."""
-    paths = static_reasons(node, prefix, table=table) or {}
-    reasons = [r for rs in paths.values() for r in rs]
-    return bool(reasons) and all(reasons) and "inactive" not in reasons
+def expect_reason(node, prefix, table, owner):
+    """The one next hop of the route of prefix in table is inactive, and both
+    forms of show static routes say that the table is owner's."""
+    why = "table %d is the table of %s" % (table, owner)
+    expect(
+        "the reason of %s in show static routes json" % prefix,
+        lambda: static_reasons(node, prefix, table=table),
+        {1: [why]},
+    )
+    assert "inactive reason: %s\n" % why in node.vtysh_cmd("show static routes")
 
 
 def set_static(node, tables):
@@ -85,11 +90,7 @@ def test_table_of_the_default_vrf(tgen):
     r1 = tgen.gears["r1"]
     p = "10.63.0.0/16"
     set_static(r1, [{"id": 254, "route": [{"prefix": p, "blackhole": {}}]}])
-    expect(
-        "its reason in show static routes",
-        lambda: all_inactive_with_a_reason(r1, p, table=254),
-        True,
-    )
+    expect_reason(r1, p, 254, "the default VRF")
     expect("not in zebra's main table", lambda: rib_static(r1, p), [])
     expect("not in zebra's table 254", lambda: rib_static(r1, p, table=254), [])
     set_static(r1, [])
@@ -108,11 +109,7 @@ def test_table_of_another_vrf(tgen):
             True,
         )
         set_static(r1, [{"id": 10, "route": [{"prefix": p, "blackhole": {}}]}])
-        expect(
-            "its reason in show static routes",
-            lambda: all_inactive_with_a_reason(r1, p, table=10),
-            True,
-        )
+        expect_reason(r1, p, 10, "VRF red")
         expect("not in red", lambda: rib_static(r1, p, vrf="red"), [])
         set_static(r1, [])
     finally:
@@ -190,11 +187,7 @@ def test_a_vrf_takes_the_table_of_an_explicit_route(tgen):
             [(1, ["blackhole"])],
         )
         assert kernel_has(r1, p, 10)
-        expect(
-            "the explicit route's reason in show static routes",
-            lambda: all_inactive_with_a_reason(r1, p, table=10),
-            True,
-        )
+        expect_reason(r1, p, 10, "VRF blue")
     finally:
         r1.run("ip link del blue")
     expect(
@@ -206,6 +199,49 @@ def test_a_vrf_takes_the_table_of_an_explicit_route(tgen):
         "the explicit route in the kernel again", lambda: kernel_has(r1, p, 10), True
     )
     edits_ok(r1, vrf_list_edits(vrf_entries(r1), []))
+
+
+def test_a_vrf_without_routes_takes_the_table(tgen):
+    """Routes by gateways of the default VRF are installed in table 100. VRF
+    RED is made on it and has no route of its own: they leave the kernel, are
+    not in RED, and say why. RED deleted: they are installed again, without a
+    reason."""
+    r1 = tgen.gears["r1"]
+    gateways = {"10.77.0.0/24": "10.0.1.2", "2001:db8:77::/64": "2001:db8:1::2"}
+
+    def kernel(prefix):
+        "The gateway of the route in the kernel's table 100, None without one"
+        family = "-6" if ":" in prefix else "-4"
+        out = r1.cmd("ip %s route show table 100 %s" % (family, prefix))
+        found = re.search(r"via (\S+) ", out)
+        return found.group(1) if found else None
+
+    def are_installed(when):
+        for prefix, gateway in gateways.items():
+            what = "%s, %s" % (prefix, when)
+            expect("%s: kernel" % what, lambda: kernel(prefix), gateway)
+            expect(
+                "%s: no reason" % what,
+                lambda: static_reasons(r1, prefix, table=100),
+                {1: [""]},
+            )
+
+    routes = [
+        {"prefix": prefix, "gateway": [{"address": gateway}]}
+        for prefix, gateway in gateways.items()
+    ]
+    set_static(r1, [{"id": 100, "route": routes}])
+    are_installed("before RED")
+    try:
+        r1.cmd_raises("ip link add RED type vrf table 100 && ip link set RED up")
+        for prefix in gateways:
+            expect_reason(r1, prefix, 100, "VRF RED")
+            expect("%s: kernel" % prefix, lambda: kernel(prefix), None)
+            expect("not in RED", lambda: rib_static(r1, prefix, vrf="RED"), [])
+    finally:
+        r1.run("ip link del RED")
+    are_installed("RED is gone")
+    set_static(r1, [])
 
 
 if __name__ == "__main__":
