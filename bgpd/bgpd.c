@@ -1344,17 +1344,14 @@ int peer_af_delete(struct peer *peer, afi_t afi, safi_t safi)
 /* Peer comparison function for sorting.  */
 int peer_cmp(struct peer *p1, struct peer *p2)
 {
-	if (p1->group == p2->group) {
-		if (p1->conf_if && !p2->conf_if)
-			return -1;
+	if (p1->conf_if && !p2->conf_if)
+		return -1;
 
-		if (!p1->conf_if && p2->conf_if)
-			return 1;
+	if (!p1->conf_if && p2->conf_if)
+		return 1;
 
-		if (p1->conf_if && p2->conf_if)
-			return if_cmp_name_func(p1->conf_if, p2->conf_if);
-	} else
-		return strcmp(p1->group->name, p2->group->name);
+	if (p1->conf_if && p2->conf_if)
+		return if_cmp_name_func(p1->conf_if, p2->conf_if);
 
 	return sockunion_cmp(&p1->connection->su, &p2->connection->su);
 }
@@ -1395,8 +1392,7 @@ static bool conf_if_hash_same(const void *p1, const void *p2)
 /* Whether peer belongs into its instance's conf_if_hash. */
 static bool peer_in_conf_if_hash(const struct peer *peer)
 {
-	return peer->conf_if && peer_is_config_node(peer) &&
-	       !CHECK_FLAG(peer->sflags, PEER_STATUS_GROUP);
+	return peer->conf_if && peer_is_config_node(peer);
 }
 
 bool peer_af_flag_check(struct peer *peer, afi_t afi, safi_t safi,
@@ -3639,29 +3635,6 @@ int peer_delete(struct peer *peer)
 	return 0;
 }
 
-static int peer_group_cmp(struct peer_group *g1, struct peer_group *g2)
-{
-	return strcmp(g1->name, g2->name);
-}
-
-/* Peer group configuration. */
-static void peer_group_free(struct peer_group *group)
-{
-	XFREE(MTYPE_PEER_GROUP, group);
-}
-
-struct peer_group *peer_group_lookup(struct bgp *bgp, const char *name)
-{
-	struct peer_group *group;
-	struct listnode *node, *nnode;
-
-	for (ALL_LIST_ELEMENTS(bgp->group, node, nnode, group)) {
-		if (strcmp(group->name, name) == 0)
-			return group;
-	}
-	return NULL;
-}
-
 bool peer_notify_config_change(struct peer_connection *connection)
 {
 	if (BGP_IS_VALID_STATE_FOR_NOTIF(connection->status)) {
@@ -3714,42 +3687,6 @@ static void peer_notify_shutdown(struct peer *peer)
 	if (BGP_IS_VALID_STATE_FOR_NOTIF(peer->connection->status))
 		bgp_notify_send(peer->connection, BGP_NOTIFY_CEASE,
 				BGP_NOTIFY_CEASE_ADMIN_SHUTDOWN);
-}
-
-int peer_group_delete(struct peer_group *group)
-{
-	struct bgp *bgp;
-	struct peer *peer;
-	struct peer *other;
-	struct listnode *node, *nnode;
-
-	bgp = group->bgp;
-
-	for (ALL_LIST_ELEMENTS(group->peer, node, nnode, peer)) {
-		other = peer->doppelganger;
-
-		peer_delete(peer);
-		if (other && other->connection->status != Deleted) {
-			other->group = NULL;
-			peer_delete(other);
-		}
-	}
-	list_delete(&group->peer);
-
-	bgp_listen_range_del_group(bgp, group->name);
-
-	XFREE(MTYPE_PEER_GROUP_HOST, group->name);
-	group->name = NULL;
-
-	group->conf->group = NULL;
-	peer_delete(group->conf);
-
-	/* Delete from all peer_group list. */
-	listnode_delete(bgp->group, group);
-
-	peer_group_free(group);
-
-	return 0;
 }
 
 static void bgp_startup_timer_expire(struct event *event)
@@ -3890,8 +3827,6 @@ static struct bgp *bgp_create(as_t *as, const char *name, enum bgp_instance_type
 	bgp->conf_if_hash = hash_create(conf_if_hash_key_make, conf_if_hash_same,
 					"BGP interface neighbors");
 
-	bgp->group = list_new();
-	bgp->group->cmp = (int (*)(void *, void *))peer_group_cmp;
 	bgp_listen_range_init(bgp);
 	bgp->memberships = list_new();
 
@@ -4385,7 +4320,6 @@ void bgp_instance_down(struct bgp *bgp)
 int bgp_delete(struct bgp *bgp)
 {
 	struct peer *peer;
-	struct peer_group *group;
 	struct listnode *node, *next;
 	struct vrf *vrf;
 	afi_t afi;
@@ -4581,9 +4515,7 @@ int bgp_delete(struct bgp *bgp)
 		} while (connection != NULL);
 	}
 
-	/* Free peers and peer-groups. */
-	for (ALL_LIST_ELEMENTS(bgp->group, node, next, group))
-		peer_group_delete(group);
+	/* Free peers. */
 	bgp_listen_range_del_group(bgp, NULL);
 
 	while (listcount(bgp->peer)) {
@@ -4731,7 +4663,6 @@ void bgp_free(struct bgp *bgp)
 
 	bgp_rd_tables_release_fini(bgp);
 
-	list_delete(&bgp->group);
 	bgp_listen_range_finish(bgp);
 	list_delete(&bgp->memberships);
 	list_delete(&bgp->peer);
@@ -7521,23 +7452,17 @@ void bgp_instances_end(void)
 }
 
 /*
- * First member of peer-group @name, a bgpd peer-group or else a logical one
- * (bgp_membership.h). A NULL @bgp means "vrf all": search every
+ * First member of peer-group @name (bgp_membership.h). A NULL @bgp means "vrf all": search every
  * instance, as the other peer lookups do, and skip groups that have no members
  * so that an empty group of the same name does not hide a populated one.
  */
 static struct peer *peer_group_lookup_member(struct bgp *bgp, const char *name)
 {
-	struct peer_group *group;
 	struct bgp_membership *membership;
 	struct listnode *node;
 	struct peer *peer;
 
 	if (bgp) {
-		group = peer_group_lookup(bgp, name);
-		if (group)
-			return listnode_head(group->peer);
-		/* a model neighbor is found by the name of its logical group */
 		membership = bgp_membership_lookup(bgp, name);
 		return membership ? listnode_head(membership->members) : NULL;
 	}

@@ -4,13 +4,11 @@
  */
 
 /*
- * The logical group of a model neighbor. A model neighbor is a peer in
- * no bgpd peer-group (peer->group NULL): its settings are resolved from the
- * tree. What still needs the group is its name: the conditions
+ * The peer-group of a neighbor. Its settings are resolved from the tree.
+ * What still needs the group is its name: the conditions
  * received-from group and sent-to group of a policy, the update groups (members of different groups
  * are never in one), show and clear by group, the counts and the
- * completion. Those readers ask peer_group_name(), which answers for both a
- * bgpd group and a membership, so classic answers as for a bgpd group.
+ * completion. Those readers ask peer_group_name().
  *
  * A membership belongs to one instance and is listed in bgp->memberships.
  * It is kept alive by references: the instance's list, each member and
@@ -48,8 +46,8 @@ extern struct bgp_membership *bgp_membership_lock(struct bgp_membership *members
 extern void bgp_membership_unlock(struct bgp_membership **membership);
 
 /*
- * Set, change or clear (NULL) the membership of peer, a configured peer in
- * no bgpd peer-group of the instance of the membership. A change moves the
+ * Set, change or clear (NULL) the membership of peer, a configured peer of
+ * the instance of the membership. A change moves the
  * peer per active address family to the update group of its new
  * membership (update_group_adjust_peer()) and runs its inbound policy again
  * (peer_on_policy_change()). The VPN exports and imports whose route-map
@@ -59,7 +57,7 @@ extern void peer_membership_set(struct peer *peer, struct bgp_membership *member
 /* For peer_delete(): the peer leaves its membership, without the update groups. */
 extern void peer_membership_drop(struct peer *peer);
 
-/* The name of the group of peer: its bgpd peer-group, else its membership, else NULL. */
+/* The name of the group of peer: that of its membership, else NULL. */
 extern const char *peer_group_name(const struct peer *peer);
 
 #endif /* _FRR_BGP_MEMBERSHIP_H */

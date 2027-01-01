@@ -11,7 +11,7 @@
 
 enum bgp_ra_need bgp_ra_need(const struct bgp_ra_facts *facts)
 {
-	if (!facts->wanted || !facts->vrf || facts->group || facts->temporary || facts->deleted)
+	if (!facts->wanted || !facts->vrf || facts->temporary || facts->deleted)
 		return BGP_RA_NEED_NONE;
 	if (facts->unnumbered)
 		return facts->interface ? BGP_RA_NEED_INTERFACE : BGP_RA_NEED_NONE;

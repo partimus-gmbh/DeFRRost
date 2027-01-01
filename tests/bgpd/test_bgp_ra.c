@@ -33,14 +33,13 @@
 enum {
 	WANTED = 1 << 0,
 	VRF = 1 << 1,
-	GROUP = 1 << 2,
-	TEMPORARY = 1 << 3,
-	DELETED = 1 << 4,
-	UNNUMBERED = 1 << 5,
-	INTERFACE = 1 << 6,
-	IPV6 = 1 << 7,
-	EXTENDED = 1 << 8,
-	ALL_FACTS = 1 << 9,
+	TEMPORARY = 1 << 2,
+	DELETED = 1 << 3,
+	UNNUMBERED = 1 << 4,
+	INTERFACE = 1 << 5,
+	IPV6 = 1 << 6,
+	EXTENDED = 1 << 7,
+	ALL_FACTS = 1 << 8,
 };
 
 /* the first line whose bits "of" have the values "are" counts */
@@ -50,7 +49,6 @@ static const struct {
 } need_table[] = {
 	{ WANTED, 0, BGP_RA_NEED_NONE },
 	{ VRF, 0, BGP_RA_NEED_NONE },
-	{ GROUP, GROUP, BGP_RA_NEED_NONE },
 	{ TEMPORARY, TEMPORARY, BGP_RA_NEED_NONE },
 	{ DELETED, DELETED, BGP_RA_NEED_NONE },
 	/* with extended next hop and without */
@@ -66,7 +64,6 @@ static bool need_is_the_table(void)
 		const struct bgp_ra_facts facts = {
 			.wanted = bits & WANTED,
 			.vrf = bits & VRF,
-			.group = bits & GROUP,
 			.temporary = bits & TEMPORARY,
 			.deleted = bits & DELETED,
 			.unnumbered = bits & UNNUMBERED,

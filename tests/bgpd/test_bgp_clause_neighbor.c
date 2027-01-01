@@ -8,6 +8,7 @@
 
 #include <zebra.h>
 
+#include "bgpd/bgp_membership.h"
 #include "bgpd/bgp_policy_render.h"
 
 #include "tests/bgpd/test_bgp_policy_clauses.h"
@@ -133,7 +134,7 @@ static bool plain_neighbors(void)
 	bool ok = true;
 
 	sender.conf_if = receiver.conf_if = NULL;
-	sender.group = receiver.group = NULL;
+	sender.membership = receiver.membership = NULL;
 	place_new(EXPORT, KIND_IPV4);
 	ok &= asked(&bgp_policy_received_from_interface, "eth1", false, "eth1");
 	ok &= asked(&bgp_policy_sent_to_interface, "eth2", false, "eth2");
@@ -190,12 +191,12 @@ static bool receiver_question(void)
 
 int main(void)
 {
-	static struct peer_group upstream = { .name = (char *)"UPSTREAM" };
-	static struct peer_group peers = { .name = (char *)"PEERS" };
+	static struct bgp_membership upstream = { .name = (char *)"UPSTREAM" };
+	static struct bgp_membership peers = { .name = (char *)"PEERS" };
 
 	setup("test bgp clause neighbor");
-	sender.group = &upstream;
-	receiver.group = &peers;
+	sender.membership = &upstream;
+	receiver.membership = &peers;
 	check("each form at each place", every_place());
 	check("neighbors without an interface and a group", plain_neighbors());
 	check("which conditions read the receiver", receiver_question());
