@@ -399,16 +399,16 @@ static bool heartbeats;
 
 __typeof__(evpn_lease_heard_ask) __wrap_evpn_lease_heard_ask, __real_evpn_lease_heard_ask;
 
-enum evpn_lease_answer __wrap_evpn_lease_heard_ask(struct evpn_lease_heard *heard, uint64_t now)
+enum evpn_lease_answer __wrap_evpn_lease_heard_ask(struct evpn_lease_heard *heard,
+						   const struct evpn_lease_said *said, uint64_t now)
 {
 	const enum evpn_lease_answer answer = sign;
 
 	if (heartbeats)
-		return __real_evpn_lease_heard_ask(heard, now);
+		return __real_evpn_lease_heard_ask(heard, said, now);
 	/* a break is told once */
 	if (sign == EVPN_LEASE_BROKEN)
 		sign = EVPN_LEASE_HOLDS;
-	heard->sign = evpn_lease_sign_of(0, answer == EVPN_LEASE_HOLDS ? now + 9000 : 0);
 	return answer;
 }
 

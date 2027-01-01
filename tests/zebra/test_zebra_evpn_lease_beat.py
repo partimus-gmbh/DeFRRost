@@ -16,14 +16,17 @@ CASES = [
     "no port closes while a main thread is busy",
     "nor while an older bgpd goes on beside a newer one, and ends",
     "nor one that the lease or the loss of LACP holds closed when the other one ends",
+    "nor while what a dead bgpd said waits beside the next one, and that one opens",
+    "and two that live at once never open the port beside the other node",
     "from each state the port opens again",
+    "a word that opens behind a break on its way is in them",
 ]
 
 # what is broken on purpose, each one is found
 PLANTS = [
     "a word is taken under another count",
-    "a word of another life of bgpd is taken",
-    "an older connection is heard beside a newer one",
+    "the newest connection decides, whichever bgpd has it",
+    "the older one of two bgpd decides",
     "the end of bgpd's connections says nothing",
     "the end time is not looked at",
     "a heartbeat that waits unread counts as one that holds",

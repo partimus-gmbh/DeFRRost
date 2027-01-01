@@ -41,6 +41,8 @@
 
 static struct {
 	struct zevpn_lease lease;
+	/* a darr: each open connection of a bgpd with heartbeats */
+	struct evpn_lease_said *said;
 	struct evpn_lease_heard heard;
 	struct event *t_look;
 	/* a heartbeat came, others can be right behind it */
@@ -175,10 +177,27 @@ static void lease_step(const struct zevpn_lease_event *event)
 		zebra_evpn_es_lease_moved(todo.forget);
 }
 
-/* What waits of the connection that counts is heard in front of the question. */
-static void lease_hear_waiting(void)
+/* What the life of client has said, NULL: nothing yet, or there is no client */
+static struct evpn_lease_said *lease_said_by(const struct zserv *client)
 {
-	struct zserv *client = zl.heard.open ? zserv_client_of_number(zl.heard.session) : NULL;
+	struct evpn_lease_said *said;
+
+	darr_foreach_p (zl.said, said)
+		if (client && said->life == client->generation)
+			return said;
+	return NULL;
+}
+
+/* The heartbeat that counts is that of the bgpd whose words zebra takes: zevpn_client_owns() */
+static struct evpn_lease_said *lease_said(void)
+{
+	return lease_said_by(zserv_find_client(ZEBRA_ROUTE_BGP, 0));
+}
+
+/* What waits of it is heard in front of the question. */
+static void lease_hear_waiting(struct evpn_lease_said *said)
+{
+	struct zserv *client = said ? zserv_client_of_number(said->session) : NULL;
 	struct stream *msg;
 
 	while (client && (msg = zserv_client_take(client, ZEBRA_EVPN_ES_LEASE))) {
@@ -186,7 +205,7 @@ static void lease_hear_waiting(void)
 		uint64_t sign;
 
 		if (zapi_parse_header(msg, &hdr) && zapi_evpn_es_lease_decode(msg, &sign))
-			evpn_lease_hear(&zl.heard, zl.heard.session, zl.heard.life, sign);
+			said->sign = sign;
 		stream_free(msg);
 	}
 }
@@ -194,24 +213,28 @@ static void lease_hear_waiting(void)
 void zebra_evpn_lease_look(void)
 {
 	struct zevpn_lease_event event = { .kind = ZEVPN_LEASE_LOOKED };
+	struct evpn_lease_said *said;
 
 	if (!zl.lease.wanted || zl.lease.ends)
 		return;
-	lease_hear_waiting();
+	said = lease_said();
+	lease_hear_waiting(said);
 	event.now = evpn_lease_now();
-	event.answer = evpn_lease_heard_ask(&zl.heard, event.now);
-	event.until = evpn_lease_sign_until(zl.heard.sign);
+	event.answer = evpn_lease_heard_ask(&zl.heard, said, event.now);
+	event.until = said ? evpn_lease_sign_until(said->sign) : 0;
 	lease_step(&event);
 }
 
 bool zebra_evpn_lease_takes(const struct zserv *client, uint32_t breaks)
 {
 	zebra_evpn_lease_look();
-	return evpn_lease_takes(&zl.heard, client->generation, breaks);
+	return evpn_lease_takes(&zl.heard, lease_said_by(client), breaks);
 }
 
 void zebra_evpn_lease_zapi(ZAPI_HANDLER_ARGS)
 {
+	const uint32_t session = zserv_client_number(client);
+	struct evpn_lease_said *said;
 	uint64_t sign;
 
 	if (!zebra_evpn_owner(client->proto, client->instance) ||
@@ -225,28 +248,38 @@ void zebra_evpn_lease_zapi(ZAPI_HANDLER_ARGS)
 			  zebra_route_string(client->proto));
 		return;
 	}
+	darr_foreach_p (zl.said, said)
+		if (said->session == session)
+			break;
+	if (said == darr_end(zl.said))
+		said = darr_append(zl.said);
+	*said = (struct evpn_lease_said){ .session = session,
+					  .life = client->generation,
+					  .sign = sign };
 	/*
 	 * The next ones of this turn are not heard yet. So the look is behind them: the
 	 * deadline of this one can be over, and that of the last one not. It is the one of
 	 * the timer, which begins anew with each look.
 	 */
-	if (evpn_lease_hear(&zl.heard, zserv_client_number(client), client->generation, sign))
-		event_add_event(zrouter.master, lease_timer, NULL, 0, &zl.t_heard);
+	event_add_event(zrouter.master, lease_timer, NULL, 0, &zl.t_heard);
 }
 
+/*
+ * Its own sign and no other one: an older one can be of a bgpd that lives on, since the
+ * connections of two can end in another order than they were made in.
+ */
 unsigned long zebra_client_end_evpn_lease(struct zserv *client, const struct zebra_client_end *end)
 {
-	const struct zebra_sayer by = {
-		.number = zl.heard.session,
-		.proto = ZEBRA_ROUTE_BGP,
-		.kind = end->kind,
-	};
+	unsigned int i;
 
-	if (!zl.heard.open || !zebra_client_end_takes(end, &by))
-		return 0;
-	evpn_lease_hear_end(&zl.heard, zl.heard.session);
-	zebra_evpn_lease_look();
-	return 1;
+	darr_foreach_i (zl.said, i) {
+		if (zl.said[i].session != zserv_client_number(client))
+			continue;
+		darr_remove(zl.said, i);
+		zebra_evpn_lease_look();
+		return 1;
+	}
+	return 0;
 }
 
 static void lease_timer(struct event *event)
@@ -412,6 +445,7 @@ void zebra_evpn_lease_fini(void)
 {
 	event_cancel(&zl.t_look);
 	event_cancel(&zl.t_heard);
+	darr_free(zl.said);
 	event_cancel(&zl.t_waits);
 	event_cancel(&zl.t_then);
 	zevpn_closing_fini(&zl.closing);
@@ -421,7 +455,9 @@ void zebra_evpn_lease_fini(void)
 
 static void lease_reason(char *buf, size_t len, const struct zebra_evpn_es *es)
 {
-	const uint64_t until = evpn_lease_sign_until(zl.heard.sign), now = evpn_lease_now();
+	const struct evpn_lease_said *said = lease_said();
+	const uint64_t until = said ? evpn_lease_sign_until(said->sign) : 0;
+	const uint64_t now = evpn_lease_now();
 
 	if (zl.lease.ends)
 		snprintfrr(buf, len, "zebra ends");
@@ -429,10 +465,8 @@ static void lease_reason(char *buf, size_t len, const struct zebra_evpn_es *es)
 		snprintfrr(buf, len, "a stop is asked for");
 	else if (es->yield.closes)
 		snprintfrr(buf, len, "LACP with the server is lost, another node takes over");
-	else if (!zl.heard.session)
-		snprintfrr(buf, len, "no heartbeat of bgpd yet");
-	else if (!zl.heard.open)
-		snprintfrr(buf, len, "bgpd is gone");
+	else if (!said)
+		snprintfrr(buf, len, zl.heard.told ? "bgpd is gone" : "no heartbeat of bgpd yet");
 	else if (until && until <= now)
 		snprintfrr(buf, len, "bgpd does not answer since %u s",
 			   (unsigned int)((now - until) / 1000));
@@ -448,15 +482,18 @@ static void lease_reason(char *buf, size_t len, const struct zebra_evpn_es *es)
 /* What bgpd's last heartbeat said */
 static void lease_heard_show(json_object *json)
 {
-	const uint64_t until = evpn_lease_sign_until(zl.heard.sign), now = evpn_lease_now();
+	const struct evpn_lease_said *said = lease_said();
+	const uint64_t until = said ? evpn_lease_sign_until(said->sign) : 0;
+	const uint64_t now = evpn_lease_now();
 	json_object *json_beat;
 
-	if (!zl.heard.session)
+	if (!said && !zl.heard.told)
 		return;
 	json_beat = json_object_new_object();
-	json_object_int_add(json_beat, "session", zl.heard.session);
-	json_object_boolean_add(json_beat, "connected", zl.heard.open);
-	json_object_int_add(json_beat, "breaks", evpn_lease_sign_breaks(zl.heard.sign));
+	json_object_int_add(json_beat, "session", said ? said->session : zl.heard.session);
+	json_object_boolean_add(json_beat, "connected", said);
+	json_object_int_add(json_beat, "breaks",
+			    said ? evpn_lease_sign_breaks(said->sign) : zl.heard.breaks);
 	if (until == EVPN_LEASE_FOREVER)
 		json_object_boolean_true_add(json_beat, "heldWithoutEnd");
 	else

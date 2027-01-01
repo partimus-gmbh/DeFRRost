@@ -187,36 +187,19 @@ void evpn_lease_beat_done(struct evpn_lease_beat *beat, enum evpn_lease_beat_tod
 	}
 }
 
-bool evpn_lease_hear(struct evpn_lease_heard *heard, uint32_t session, uint32_t life, uint64_t sign)
+enum evpn_lease_answer evpn_lease_heard_ask(struct evpn_lease_heard *heard,
+					    const struct evpn_lease_said *said, uint64_t now)
 {
-	if (session < heard->session || (session == heard->session && !heard->open))
-		return false;
-	if (session != heard->session)
-		heard->told = false;
-	heard->session = session;
-	heard->life = life;
-	heard->open = true;
-	heard->sign = sign;
-	return true;
-}
+	const uint64_t sign = said ? said->sign : 0;
+	const bool same = said && heard->told && heard->session == said->session;
+	const enum evpn_lease_answer answer = evpn_lease_ask(said, same, heard->breaks, sign, now);
 
-bool evpn_lease_hear_end(struct evpn_lease_heard *heard, uint32_t session)
-{
-	if (session != heard->session)
-		return false;
-	heard->open = false;
-	return true;
-}
-
-enum evpn_lease_answer evpn_lease_heard_ask(struct evpn_lease_heard *heard, uint64_t now)
-{
-	const enum evpn_lease_answer answer = evpn_lease_ask(heard->open, heard->told,
-							     heard->breaks, heard->sign, now);
-
-	if (answer == EVPN_LEASE_BROKEN) {
-		heard->told = true;
-		heard->breaks = evpn_lease_sign_breaks(heard->sign);
-	}
+	if (answer == EVPN_LEASE_BROKEN)
+		*heard = (struct evpn_lease_heard){
+			.told = true,
+			.session = said->session,
+			.breaks = evpn_lease_sign_breaks(sign),
+		};
 	return answer;
 }
 
@@ -225,7 +208,8 @@ void evpn_lease_heard_forget(struct evpn_lease_heard *heard)
 	heard->told = false;
 }
 
-bool evpn_lease_takes(const struct evpn_lease_heard *heard, uint32_t life, uint32_t breaks)
+bool evpn_lease_takes(const struct evpn_lease_heard *heard, const struct evpn_lease_said *said,
+		      uint32_t breaks)
 {
-	return heard->open && heard->told && heard->life == life && heard->breaks == breaks;
+	return said && heard->told && heard->session == said->session && heard->breaks == breaks;
 }

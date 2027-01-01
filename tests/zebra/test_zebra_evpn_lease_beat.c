@@ -73,6 +73,11 @@ struct wire {
 	bool dead;
 	/* bgpd has closed its end, and that is not read yet */
 	bool over, over_aged;
+	/* zebra: the life that it was given with its HELLO, 0: that is not read yet */
+	uint8_t life;
+	/* zebra: what it said last */
+	bool spoke;
+	uint8_t breaks, until;
 	uint8_t count;
 	struct entry entries[QUEUE];
 };
@@ -101,6 +106,8 @@ struct daemon {
 	struct evpn_lease_beat beat;
 	/* the socket did not take the last sign */
 	bool owed;
+	/* the sign of this second is not said yet */
+	bool beats_now;
 	struct wire beats, words;
 	/* what zebra told last and is not read yet, 0: nothing, PORT_GONE: the port is given away */
 	uint8_t add;
@@ -121,9 +128,7 @@ struct world {
 		/* its reading threads stand */
 		bool stuck;
 		bool look_due;
-		uint8_t sessions;
-		/* of the connection with the words */
-		uint8_t owner;
+		uint8_t sessions, lives;
 		struct evpn_lease_heard heard;
 		uint8_t answer;
 		uint8_t number;
@@ -152,6 +157,8 @@ struct world {
 	uint8_t holder, hold;
 	/* the seconds since its path went, as the other node sees it */
 	uint8_t lost;
+	/* for how many seconds there is a break that zebra has not heard of */
+	uint8_t late;
 	bool cut;
 	/* bgpd gets no connection for the heartbeat */
 	bool refused;
@@ -199,6 +206,8 @@ static const char *wrong;
 static unsigned int room;
 /* zebra's main thread is never busy for longer than its queue has room */
 static bool room_is_enough;
+/* else a second one ends at once: the first has the lock of the pid file, also while it stands */
+static bool two_may_live;
 
 static void found(const char *what)
 {
@@ -257,6 +266,75 @@ static void wire_dies(struct wire *w)
 		w->session = session;
 		w->dead = true;
 	}
+}
+
+/* The connections of both bgpd in zebra's list: those with the words, then the other ones. */
+static struct wire *wire_at(struct world *w, unsigned int i)
+{
+	return i < 2 ? &w->bgpd[i].words : &w->bgpd[i - 2].beats;
+}
+
+/*
+ * A HELLO is read: zserv_client_identified(). The connection belongs to the life of the one
+ * that came before it, or else behind it, if that life has none of its kind yet.
+ */
+static void wire_identified(struct world *w, unsigned int of)
+{
+	struct wire *wire = wire_at(w, of);
+	uint8_t before = 0, behind = 0, last = 0, next = UINT8_MAX;
+	bool has_before = false, has_behind = false;
+
+	for (unsigned int i = 0; i < 4; i++) {
+		const struct wire *other = wire_at(w, i);
+
+		if (i == of || !other->life)
+			continue;
+		if (other->session < wire->session && other->session > last) {
+			last = other->session;
+			before = other->life;
+		} else if (other->session > wire->session && other->session < next) {
+			next = other->session;
+			behind = other->life;
+		}
+	}
+	for (unsigned int i = of & 2; i < (of & 2) + 2; i++) {
+		has_before |= wire_at(w, i)->life && wire_at(w, i)->life == before;
+		has_behind |= wire_at(w, i)->life && wire_at(w, i)->life == behind;
+	}
+	if (before && !has_before)
+		wire->life = before;
+	else if (behind && !has_behind)
+		wire->life = behind;
+	else
+		wire->life = ++w->zebra.lives;
+}
+
+/* The bgpd whose words zebra takes: that of the newest connection with words. 2: none */
+static unsigned int zebra_owner(const struct world *w)
+{
+	const struct wire *a = &w->bgpd[0].words, *b = &w->bgpd[1].words;
+
+	if (!a->life && !b->life)
+		return 2;
+	return (b->life ? b->session : 0) > (a->life ? a->session : 0);
+}
+
+/* The bgpd whose sign counts: that of the same life. 2: none */
+static unsigned int zebra_beat(const struct world *w)
+{
+	const unsigned int owner = zebra_owner(w);
+	const struct wire *a = &w->bgpd[0].beats, *b = &w->bgpd[1].beats;
+
+	if (plant == PLANT_WORD_OF_ANOTHER_LIFE && (a->spoke || b->spoke))
+		return (b->spoke ? b->session : 0) > (a->spoke ? a->session : 0);
+	if (plant == PLANT_OLDER_CONNECTION_COUNTS && a->spoke && b->spoke)
+		return b->session < a->session;
+	if (owner == 2)
+		return 2;
+	for (unsigned int i = 0; i < 2; i++)
+		if (w->bgpd[i].beats.life && w->bgpd[i].beats.life == w->bgpd[owner].words.life)
+			return i;
+	return 2;
 }
 
 /* ---- bgpd ---- */
@@ -375,9 +453,8 @@ static void bgpd_connect_words(struct world *w, struct daemon *d)
 {
 	wire_drop(&d->words);
 	d->words.session = ++w->zebra.sessions;
-	w->zebra.owner = d->words.session;
-	/* zebra names what it has to each new connection */
-	d->add = w->zebra.up ? w->zebra.number : PORT_GONE;
+	wire_put(&d->words, (struct entry){ .kind = ENTRY_HELLO });
+	d->add = 0;
 	d->add_aged = false;
 	d->number = 0;
 	d->told = d->decided = false;
@@ -431,23 +508,12 @@ static void bgpd_starts(struct world *w, struct daemon *d)
 
 /* ---- zebra ---- */
 
-static struct daemon *of_session(struct world *w, uint8_t session, bool beats)
+static bool session_is_open(const struct world *w, uint8_t session)
 {
-	for (unsigned int i = 0; i < 2; i++) {
-		const struct wire *wire = beats ? &w->bgpd[i].beats : &w->bgpd[i].words;
-
-		if (session && wire->session == session && !wire->dead)
-			return &w->bgpd[i];
-	}
-	return NULL;
-}
-
-/* A number counts once in the order of the connections, whichever bgpd has it. */
-static uint8_t zebra_life(const struct world *w, uint8_t session, bool beats)
-{
-	const struct daemon *d = of_session((struct world *)w, session, beats);
-
-	return d ? (d == &w->bgpd[0] ? 1 : 2) : 0;
+	for (unsigned int i = 0; i < 2; i++)
+		if (session && w->bgpd[i].words.life && w->bgpd[i].words.session == session)
+			return true;
+	return false;
 }
 
 static void zebra_decide(struct world *w)
@@ -471,12 +537,12 @@ static void zebra_forgets(struct world *w)
 /* The port has another life, or none. */
 static void zebra_tells(struct world *w)
 {
-	struct daemon *d = of_session(w, w->zebra.owner, false);
+	const unsigned int owner = zebra_owner(w);
 
 	w->zebra.number++;
-	if (d && !d->words.over) {
-		d->add = w->zebra.up ? w->zebra.number : PORT_GONE;
-		d->add_aged = false;
+	if (owner < 2 && !w->bgpd[owner].words.over) {
+		w->bgpd[owner].add = w->zebra.up ? w->zebra.number : PORT_GONE;
+		w->bgpd[owner].add_aged = false;
 	}
 }
 
@@ -494,7 +560,7 @@ static void zebra_yields(struct world *w)
 		.up = w->zebra.up,
 		.elected = w->zebra.word == EVPN_DF_WORD_OPEN,
 		/* without a bgpd nobody tells it */
-		.other = of_session(w, w->zebra.owner, false),
+		.other = zebra_owner(w) < 2,
 		.lacp = true,
 		.hear_each_other = w->zebra.yield.hears,
 		.shut = w->zebra.yield.seen_shut && !w->zebra.open,
@@ -513,10 +579,8 @@ static void zebra_yields(struct world *w)
 		zebra_tells(w);
 	}
 	if (plant == PLANT_GIVEN_KEEPS_WORD && yield.gave && !w->zebra.yield.gave) {
-		struct daemon *d = of_session(w, w->zebra.owner, false);
-
-		if (d)
-			d->add = PORT_GONE;
+		if (zebra_owner(w) < 2)
+			w->bgpd[zebra_owner(w)].add = PORT_GONE;
 	}
 	w->zebra.yield.heard = yield.heard;
 	w->zebra.yield.closes = yield.closes;
@@ -526,17 +590,11 @@ static void zebra_yields(struct world *w)
 	zebra_decide(w);
 }
 
-static void zebra_hears(struct world *w, struct daemon *d, struct entry entry, uint8_t life)
+static void zebra_hears(struct wire *wire, struct entry entry)
 {
-	const uint64_t sign = evpn_lease_sign_of(entry.breaks, entry.value * MS);
-	struct evpn_lease_heard *heard = &w->zebra.heard;
-	const bool newer = d->beats.session != heard->session;
-
-	if (plant == PLANT_OLDER_CONNECTION_COUNTS && d->beats.session < heard->session)
-		heard->session = 0;
-	evpn_lease_hear(heard, d->beats.session, life, sign);
-	if (plant == PLANT_BREAK_NOT_COUNTED && newer && entry.breaks == heard->breaks)
-		heard->told = true;
+	wire->spoke = true;
+	wire->breaks = entry.breaks;
+	wire->until = entry.value;
 }
 
 /* hear: what waits in zebra's own queue is heard first */
@@ -545,24 +603,30 @@ static void zebra_look(struct world *w, bool hear)
 	struct evpn_lease_heard *heard = &w->zebra.heard;
 	struct zevpn_lease lease = { .wanted = true, .answer = w->zebra.answer };
 	struct zevpn_lease_event event = { .kind = ZEVPN_LEASE_LOOKED, .now = NOW * MS };
-	struct daemon *d = of_session(w, heard->session, true);
+	const unsigned int from = zebra_beat(w);
+	struct wire *wire = from < 2 ? &w->bgpd[from].beats : NULL;
+	struct evpn_lease_said said = {};
 	struct zevpn_lease_todo todo;
-	bool waits = false;
+	bool waits = false, ended;
 
-	if (hear && d && plant != PLANT_WAITING_NOT_HEARD && plant != PLANT_WAITING_IS_ALIVE)
-		while (d->beats.count && d->beats.entries[0].in &&
-		       d->beats.entries[0].kind == ENTRY_SIGN)
-			zebra_hears(w, d, wire_take(&d->beats), heard->life);
+	if (hear && wire && plant != PLANT_WAITING_NOT_HEARD && plant != PLANT_WAITING_IS_ALIVE)
+		while (wire->count && wire->entries[0].in && wire->entries[0].kind == ENTRY_SIGN)
+			zebra_hears(wire, wire_take(wire));
+	if (wire && wire->spoke) {
+		said.session = wire->session;
+		said.life = wire->life;
+		said.sign = evpn_lease_sign_of(wire->breaks, wire->until * MS);
+	}
+	if (plant == PLANT_BREAK_NOT_COUNTED && said.session && wire->breaks == heard->breaks)
+		*heard = (struct evpn_lease_heard){ true, said.session, heard->breaks };
 
-	event.answer = evpn_lease_heard_ask(heard, NOW * MS);
-	event.until = evpn_lease_sign_until(heard->sign);
-	for (unsigned int i = 0; d && i < d->beats.count; i++)
-		waits |= !d->beats.entries[i].part;
-	if (plant == PLANT_DEADLINE_IGNORED && event.answer == EVPN_LEASE_WAITS && heard->open &&
-	    event.until)
-		event.answer = EVPN_LEASE_HOLDS;
-	if (plant == PLANT_WAITING_IS_ALIVE && event.answer == EVPN_LEASE_WAITS && heard->open &&
-	    event.until && waits)
+	event.answer = evpn_lease_heard_ask(heard, said.session ? &said : NULL, NOW * MS);
+	event.until = evpn_lease_sign_until(said.sign);
+	ended = event.answer == EVPN_LEASE_WAITS && event.until;
+	for (unsigned int i = 0; wire && i < wire->count; i++)
+		waits |= !wire->entries[i].part;
+	if (ended &&
+	    (plant == PLANT_DEADLINE_IGNORED || (plant == PLANT_WAITING_IS_ALIVE && waits)))
 		event.answer = EVPN_LEASE_HOLDS;
 	zevpn_lease_step(&lease, &event, &todo);
 	w->zebra.answer = lease.answer;
@@ -575,12 +639,31 @@ static void zebra_look(struct world *w, bool hear)
 		w->zebra.open = w->zebra.word == EVPN_DF_WORD_OPEN;
 }
 
-static void zebra_word(struct world *w, struct daemon *d)
+static bool zebra_takes(const struct world *w, uint8_t breaks)
 {
-	const struct entry entry = wire_take(&d->words);
-	const uint8_t life = zebra_life(w, d->words.session, false);
+	const unsigned int from = zebra_beat(w);
+	struct evpn_lease_said said = {};
 
-	if (d->words.session != w->zebra.owner)
+	if (from == 2 || !w->bgpd[from].beats.spoke)
+		return false;
+	said.session = w->bgpd[from].beats.session;
+	return evpn_lease_takes(&w->zebra.heard, &said,
+				plant == PLANT_WORD_WITHOUT_COUNT ? w->zebra.heard.breaks : breaks);
+}
+
+static void zebra_word(struct world *w, unsigned int of)
+{
+	struct daemon *d = &w->bgpd[of];
+	const struct entry entry = wire_take(&d->words);
+
+	if (entry.kind == ENTRY_HELLO) {
+		wire_identified(w, of);
+		/* zebra names what it has to each new connection */
+		d->add = w->zebra.up ? w->zebra.number : PORT_GONE;
+		d->add_aged = false;
+		return;
+	}
+	if (of != zebra_owner(w))
 		return;
 	if (entry.kind == ENTRY_NOT) {
 		if (entry.value == w->zebra.number) {
@@ -593,21 +676,40 @@ static void zebra_word(struct world *w, struct daemon *d)
 		return;
 	}
 	zebra_look(w, true);
-	if (plant == PLANT_WORD_WITHOUT_COUNT) {
-		if (!w->zebra.heard.open || w->zebra.heard.life != life)
-			return;
-	} else if (plant == PLANT_WORD_OF_ANOTHER_LIFE) {
-		if (!evpn_lease_takes(&w->zebra.heard, w->zebra.heard.life, entry.breaks))
-			return;
-	} else if (!evpn_lease_takes(&w->zebra.heard, life, entry.breaks)) {
+	if (!zebra_takes(w, entry.breaks))
 		return;
-	}
 	w->zebra.queued = true;
 	w->zebra.queued_number = entry.value;
 	w->zebra.queued_session = d->words.session;
 	w->zebra.queued_breaks = entry.breaks;
-	w->zebra.queued_life = life;
+	w->zebra.queued_life = of + 1;
 }
+
+/* The bgpd whose sign zebra had at its last look. 2: it is gone, or none */
+static unsigned int zebra_heard(const struct world *w)
+{
+	for (unsigned int i = 0; i < 2; i++)
+		if (w->bgpd[i].beats.life && w->bgpd[i].beats.session == w->zebra.heard.session)
+			return i;
+	return 2;
+}
+
+/* A break of that bgpd is on its way to zebra. */
+static bool break_on_its_way(const struct world *w)
+{
+	const unsigned int from = zebra_heard(w);
+	const struct wire *wire = from < 2 ? &w->bgpd[from].beats : NULL;
+
+	if (!wire || !wire->spoke)
+		return false;
+	for (unsigned int i = 0; i < wire->count; i++)
+		if (wire->entries[i].breaks != wire->breaks)
+			return true;
+	return wire->over || (w->bgpd[from].owed && w->bgpd[from].breaks != wire->breaks);
+}
+
+/* How often a word opened the VLAN behind such a break */
+static unsigned long opened_behind_break;
 
 static void zebra_word_said(struct world *w)
 {
@@ -615,13 +717,14 @@ static void zebra_word_said(struct world *w)
 		.word = w->zebra.word,
 		.session = w->zebra.word_session,
 	};
+	const bool was_open = w->zebra.open;
 
 	w->zebra.queued = false;
 	zebra_look(w, true);
 	said.word = w->zebra.word;
 	said.session = w->zebra.word_session;
 	if (evpn_df_hear(&said, w->zebra.number, w->zebra.queued_number, EVPN_DF_WORD_OPEN, 0,
-			 w->zebra.queued_session, !of_session(w, w->zebra.queued_session, false)) &&
+			 w->zebra.queued_session, !session_is_open(w, w->zebra.queued_session)) &&
 	    said.word == EVPN_DF_WORD_OPEN) {
 		w->zebra.word = said.word;
 		w->zebra.word_number = w->zebra.queued_number;
@@ -633,34 +736,38 @@ static void zebra_word_said(struct world *w)
 	w->zebra.queued_number = w->zebra.queued_session = 0;
 	w->zebra.queued_breaks = w->zebra.queued_life = 0;
 	zebra_decide(w);
+	opened_behind_break += !was_open && w->zebra.open && break_on_its_way(w);
 }
 
-/* One connection of a life ends, and zebra closes the other one with it. */
-static void zebra_life_ends(struct world *w, struct daemon *d)
+/* One connection of a life ends, and zebra closes all of it. */
+static void zebra_life_ends(struct world *w, struct wire *wire)
 {
-	struct evpn_df_said said = {
-		.word = w->zebra.word,
-		.session = w->zebra.word_session,
-	};
-	const struct evpn_df_end end = { .session = d->words.session, .other = true };
-	const uint8_t beats = d->beats.dead ? 0 : d->beats.session;
+	const uint8_t life = wire->life;
 
-	if (plant == PLANT_END_IS_NOT_SEEN) {
-		wire_dies(&d->beats);
-		wire_dies(&d->words);
+	if (!life) {
+		wire_dies(wire);
 		return;
 	}
-	if (d->words.session && !d->words.dead) {
+	for (unsigned int i = 0; i < 4; i++) {
+		struct wire *one = wire_at(w, i);
+		struct evpn_df_said said = {
+			.word = w->zebra.word,
+			.session = w->zebra.word_session,
+		};
+		const struct evpn_df_end end = { .session = one->session, .other = true };
+
+		if (one->life != life)
+			continue;
+		wire_dies(one);
+		if (i >= 2 || plant == PLANT_END_IS_NOT_SEEN)
+			continue;
 		evpn_df_session_ends(&said, &end);
-		if (said.word == EVPN_DF_WORD_NONE && w->zebra.word != EVPN_DF_WORD_NONE) {
+		if (said.word == EVPN_DF_WORD_NONE && w->zebra.word != EVPN_DF_WORD_NONE)
 			zebra_forgets(w);
-		}
 	}
-	wire_dies(&d->beats);
-	wire_dies(&d->words);
-	if (beats && evpn_lease_hear_end(&w->zebra.heard, beats))
-		zebra_look(w, false);
-	zebra_decide(w);
+	if (plant == PLANT_END_IS_NOT_SEEN)
+		return;
+	zebra_look(w, false);
 }
 
 static void zebra_starts(struct world *w)
@@ -697,16 +804,11 @@ static void time_passes(struct world *w, unsigned int by)
 		/* what is over is over, however long */
 		d->has = older(d->has, by, NOW - HOLD);
 		d->until = older(d->until, by, NOW - 1);
+		d->beats.until = older(d->beats.until, by, NOW - 1);
 		for (unsigned int k = 0; k < d->beats.count; k++)
 			if (d->beats.entries[k].kind == ENTRY_SIGN)
 				d->beats.entries[k].value = older(d->beats.entries[k].value, by,
 								  NOW - 1);
-	}
-	if (evpn_lease_sign_until(w->zebra.heard.sign)) {
-		const uint32_t breaks = evpn_lease_sign_breaks(w->zebra.heard.sign);
-		const uint8_t until = evpn_lease_sign_until(w->zebra.heard.sign) / MS;
-
-		w->zebra.heard.sign = evpn_lease_sign_of(breaks, older(until, by, NOW - 1) * MS);
 	}
 	if (w->lost != NO_PATH)
 		w->lost = MIN(w->lost + by, WAIT);
@@ -744,7 +846,7 @@ static bool urgent(const struct world *w)
 		     (d->words.over && d->words.over_aged) ||
 		     (d->beats.over && d->beats.over_aged)))
 			return true;
-		if (bgpd_owes(w, d))
+		if (bgpd_owes(w, d) || (d->beats_now && bgpd_io(d)))
 			return true;
 		if (bgpd_io(d) && d->counts && !d->ended && w->holder != i + 1 && !w->cut)
 			return true;
@@ -773,6 +875,7 @@ static void all_waited(struct daemon *d)
 /* part: the sign of this second goes in two pieces */
 static void second_passes(struct world *w, bool part)
 {
+	w->late = break_on_its_way(w) ? MIN(w->late + 1, WAIT) : 0;
 	time_passes(w, 1);
 	if (w->zebra.runs == RUNS)
 		w->zebra.look_due = true;
@@ -793,7 +896,11 @@ static void second_passes(struct world *w, bool part)
 			d->has = NOW;
 		}
 		bgpd_lease(d, false);
-		bgpd_beat(w, d, part);
+		/* of two that live either one can be the first */
+		if (bgpd_io(&w->bgpd[!i]))
+			d->beats_now = true;
+		else
+			bgpd_beat(w, d, part);
 		if (d->runs == RUNS) {
 			if (!d->counts)
 				d->wait = WAIT;
@@ -835,6 +942,7 @@ enum action_kind {
 	A_LACP_BACK,
 	/* and what goes on without them */
 	A_SAY_AGAIN,
+	A_BEAT,
 	A_SEES_END,
 	A_MAIN_SEES_END,
 	A_CONNECT_WORDS,
@@ -907,7 +1015,8 @@ static bool act(struct world *w, enum action_kind kind, unsigned int who)
 		return true;
 	case A_START:
 		if (!each || d->runs != RUNS_NOT || d->beats.session || d->words.session ||
-		    w->bgpd[!who].runs == RUNS || w->bgpd[!who].runs == RUNS_HELD)
+		    w->bgpd[!who].runs == RUNS || w->bgpd[!who].runs == RUNS_HELD ||
+		    (w->bgpd[!who].runs != RUNS_NOT && !two_may_live))
 			return false;
 		bgpd_starts(w, d);
 		return true;
@@ -944,13 +1053,11 @@ static bool act(struct world *w, enum action_kind kind, unsigned int who)
 			return false;
 		if (plant == PLANT_SLEEP_NOT_COUNTED) {
 			/* the neighbor's clock goes on all the same */
-			const uint64_t sign = w->zebra.heard.sign;
 			struct daemon before[2];
 
 			memcpy(before, w->bgpd, sizeof(before));
 			time_passes(w, HOLD + WAIT);
 			memcpy(w->bgpd, before, sizeof(before));
-			w->zebra.heard.sign = sign;
 		} else {
 			time_passes(w, kind == A_SLEEP_SHORT ? WAIT - 1 : HOLD + WAIT);
 		}
@@ -992,6 +1099,12 @@ static bool act(struct world *w, enum action_kind kind, unsigned int who)
 		if (!once || !w->zebra.stuck)
 			return false;
 		w->zebra.stuck = false;
+		return true;
+	case A_BEAT:
+		if (!each || !d->beats_now || !bgpd_io(d))
+			return false;
+		d->beats_now = false;
+		bgpd_beat(w, d, false);
 		return true;
 	case A_SAY_AGAIN:
 		if (!each || !bgpd_owes(w, d))
@@ -1082,10 +1195,12 @@ static bool act(struct world *w, enum action_kind kind, unsigned int who)
 		{
 			const struct entry entry = wire_take(&d->beats);
 
-			if (entry.kind == ENTRY_HELLO)
+			if (entry.kind == ENTRY_HELLO) {
+				wire_identified(w, who + 2);
 				return true;
+			}
 			/* others can wait behind it: the look comes behind all of them */
-			zebra_hears(w, d, entry, zebra_life(w, d->beats.session, true));
+			zebra_hears(&d->beats, entry);
 			w->zebra.look_due = true;
 		}
 		return true;
@@ -1093,7 +1208,7 @@ static bool act(struct world *w, enum action_kind kind, unsigned int who)
 		if (!each || !zebra_runs || w->zebra.stuck || !d->words.count || d->words.dead ||
 		    w->zebra.queued)
 			return false;
-		zebra_word(w, d);
+		zebra_word(w, who);
 		return true;
 	case A_WORD_SAID:
 		if (!once || !zebra_runs || !w->zebra.queued)
@@ -1105,7 +1220,7 @@ static bool act(struct world *w, enum action_kind kind, unsigned int who)
 		if (who > 3 || !zebra_runs || w->zebra.stuck ||
 		    !(who < 2 ? d->beats.over : d->words.over))
 			return false;
-		zebra_life_ends(w, d);
+		zebra_life_ends(w, who < 2 ? &d->beats : &d->words);
 		return true;
 	case A_LACP_LOST:
 	case A_LACP_BACK:
@@ -1142,31 +1257,34 @@ static bool act(struct world *w, enum action_kind kind, unsigned int who)
 
 /*
  * A break that cannot come to zebra: its reading threads stand, or it stood until the socket
- * was full, and then bgpd stands too. The port closes at the end time, and not before it.
+ * was full, and then bgpd stands too.
  */
 static bool break_unread(const struct world *w)
 {
-	if (w->zebra.stuck)
-		return true;
-	for (unsigned int i = 0; i < 2; i++)
-		if (w->bgpd[i].beats.session == w->zebra.heard.session && w->bgpd[i].owed &&
-		    (w->bgpd[i].runs == RUNS_STOPPED || w->bgpd[i].runs == RUNS_CORE))
-			return true;
-	return false;
+	const unsigned int from = zebra_heard(w);
+
+	return from < 2 &&
+	       (w->zebra.stuck || (w->bgpd[from].owed && (w->bgpd[from].runs == RUNS_STOPPED ||
+							  w->bgpd[from].runs == RUNS_CORE)));
 }
 
 static void look_at(const struct world *w)
 {
-	const struct evpn_lease_heard *heard = &w->zebra.heard;
-	const struct daemon *d;
+	const unsigned int from = zebra_heard(w);
+	const struct wire *wire = from < 2 ? &w->bgpd[from].beats : NULL;
 
+	/* a port that was open before is so only while zebra has this answer too */
+	if (w->zebra.open && w->zebra.answer != EVPN_LEASE_HOLDS)
+		found("a VLAN is open for longer than one that was open before");
 	/* a look that is due is the next thing that zebra does */
 	if (!w->zebra.open || w->zebra.look_due)
 		return;
-	if (!heard->open || !heard->told ||
-	    evpn_lease_sign_breaks(heard->sign) != w->zebra.word_breaks)
+	if (!wire || !wire->spoke || !w->zebra.heard.told ||
+	    w->zebra.heard.session != wire->session || wire->breaks != w->zebra.word_breaks) {
 		found("a VLAN is open under another count than that of its word");
-	if (heard->life != w->zebra.word_life)
+		return;
+	}
+	if (from + 1 != w->zebra.word_life)
 		found("a VLAN is open by the heartbeat of another bgpd");
 	if (w->zebra.yield.closes)
 		found("a VLAN is open and the role is on its way to the other node");
@@ -1176,18 +1294,21 @@ static void look_at(const struct world *w)
 		return;
 
 	/* the second is at its end, and zebra had its turn */
-	if (evpn_lease_sign_until(heard->sign) <= NOW * MS)
+	if (wire->until <= NOW)
 		found("a VLAN is open behind the end time");
-	d = of_session((struct world *)w, heard->session, true);
-	for (unsigned int i = 0; d && i < d->beats.count; i++) {
-		const struct entry *e = &d->beats.entries[i];
+	for (unsigned int i = 0; i < wire->count; i++) {
+		const struct entry *e = &wire->entries[i];
 
 		if (e->in && e->kind == ENTRY_SIGN && e->value <= NOW && e->aged)
 			found("a VLAN is open beside a heartbeat in zebra's queue that ends it");
 	}
 	if (!w->zebra.yield.hears && w->zebra.yield.heard && !w->zebra.yield.gave)
 		found("a VLAN is open without LACP, and the other node is there");
-	if (w->lost == WAIT && !break_unread(w))
+	/*
+	 * Such a port closes at the end time. Both are open if the break is late by as much as
+	 * the other node waits, and not before.
+	 */
+	if (w->lost == WAIT && !(break_unread(w) && break_on_its_way(w) && w->late == WAIT))
 		found("two nodes are open");
 }
 
@@ -1272,6 +1393,7 @@ static const char *const action_names[A_KINDS] = {
 	[A_ZEBRA_CONTINUE] = "zebra goes on",
 	[A_ZEBRA_UNSTUCK] = "zebra's reading threads go on",
 	[A_SAY_AGAIN] = "bgpd says the sign again",
+	[A_BEAT] = "bgpd says its sign",
 	[A_SEES_END] = "bgpd sees the end of the session",
 	[A_MAIN_SEES_END] = "and its main thread",
 	[A_CONNECT_WORDS] = "bgpd connects again",
@@ -1311,9 +1433,10 @@ static void tell_way(uint32_t at)
 static void settle(struct world *w)
 {
 	static const enum action_kind order[] = {
-		A_HEAR_OVER, A_SAY_AGAIN, A_SEES_END,  A_MAIN_SEES_END, A_CONNECT_WORDS, A_UNSAY,
-		A_READ,	     A_HEAR_BEAT, A_HEAR_WORD, A_WORD_SAID,	A_HEARS_ADD,	 A_YIELD,
-		A_SEEN_SHUT, A_DECIDE,	  A_SAY,       A_LOOK,
+		A_HEAR_OVER,	 A_BEAT,      A_SAY_AGAIN, A_SEES_END,	A_MAIN_SEES_END,
+		A_CONNECT_WORDS, A_UNSAY,     A_READ,	   A_HEAR_BEAT, A_HEAR_WORD,
+		A_WORD_SAID,	 A_HEARS_ADD, A_YIELD,	   A_SEEN_SHUT, A_DECIDE,
+		A_SAY,		 A_LOOK,
 	};
 	bool any = true;
 
@@ -1351,6 +1474,7 @@ static bool comes_back(const struct world *from)
 		for (unsigned int k = 0; k < 2; k++)
 			act(&w, A_ESTABLISH, k);
 		settle(&w);
+		look_at(&w);
 		act(&w, A_SECOND, 0);
 	}
 	settle(&w);
@@ -1388,12 +1512,56 @@ static void two_lives(struct world *w)
 	settle(w);
 }
 
+/*
+ * Zebra has read nothing yet: of a bgpd that was killed the messages and the ends wait, and
+ * the next one connects.
+ */
+static void next_begins(struct world *w)
+{
+	memset(w, 0, sizeof(*w));
+	w->lost = WAIT;
+	zebra_starts(w);
+	bgpd_starts(w, &w->bgpd[0]);
+	act(w, A_ESTABLISH, 0);
+	bgpd_gone(w, &w->bgpd[0]);
+	w->refused = true;
+	w->zebra.runs = RUNS_NOT;
+	bgpd_starts(w, &w->bgpd[1]);
+	w->zebra.runs = RUNS;
+	w->refused = false;
+	w->bgpd[1].words.dead = w->bgpd[1].beats.dead = true;
+	w->bgpd[1].beats_now = true;
+}
+
+/* Two bgpd live, and zebra has taken the heartbeats of each for those of the other one. */
+static void two_begin(struct world *w)
+{
+	memset(w, 0, sizeof(*w));
+	w->lost = WAIT;
+	bgpd_starts(w, &w->bgpd[0]);
+	bgpd_starts(w, &w->bgpd[1]);
+	zebra_starts(w);
+	for (unsigned int i = 0; i < 2; i++) {
+		w->bgpd[i].words.dead = w->bgpd[i].beats.dead = true;
+		w->bgpd[i].beats_now = true;
+	}
+	settle(w);
+}
+
 struct run {
 	enum mode mode;
 	/* a bit for each kind of fault */
 	uint32_t kinds;
 	unsigned int faults;
 	bool from_nothing;
+	/* a bgpd is dead, zebra has read nothing of it yet, and the next one is there */
+	bool next;
+	/* two bgpd live, and zebra has the heartbeats of each for those of the other one */
+	bool crossed;
+	/* a second bgpd starts beside one that stands */
+	bool two;
+	/* no time passes, but in the way back */
+	bool still;
 	/* no fault ends */
 	bool lasting;
 };
@@ -1405,6 +1573,7 @@ static const char *go_through(const struct run *run, bool tell)
 	uint32_t at;
 
 	/* zebra's queue has room for all that comes while its main thread is busy */
+	two_may_live = run->two || run->crossed || run->mode == MODE_BESIDE;
 	room_is_enough = run->mode == MODE_BUSY;
 	room = room_is_enough ? QUEUE : 3;
 	wrong = NULL;
@@ -1415,6 +1584,10 @@ static const char *go_through(const struct run *run, bool tell)
 		w.lost = WAIT;
 		zebra_starts(&w);
 		bgpd_starts(&w, &w.bgpd[0]);
+	} else if (run->next) {
+		next_begins(&w);
+	} else if (run->crossed) {
+		two_begin(&w);
 	} else {
 		if (run->mode == MODE_BESIDE)
 			two_lives(&w);
@@ -1430,6 +1603,8 @@ static const char *go_through(const struct run *run, bool tell)
 		for (unsigned int kind = 0; kind < A_KINDS && !wrong; kind++) {
 			if (kind < A_FAULTS && (!CHECK_FLAG(run->kinds, 1U << kind) ||
 						nodes[at].world.faults >= run->faults))
+				continue;
+			if (run->still && kind >= A_SECOND)
 				continue;
 			if (run->lasting && kind >= A_CONTINUE && kind <= A_ZEBRA_UNSTUCK)
 				continue;
@@ -1467,11 +1642,10 @@ static const struct {
 } plants[PLANTS] = {
 	[PLANT_WORD_WITHOUT_COUNT] = { "a word is taken under another count",
 				       { MODE_SAFE, BIT(RESET) | BIT(ZEBRA_STOP), 2 } },
-	[PLANT_WORD_OF_ANOTHER_LIFE] = { "a word of another life of bgpd is taken",
+	[PLANT_WORD_OF_ANOTHER_LIFE] = { "the newest connection decides, whichever bgpd has it",
 					 { MODE_SAFE, BIT(STOP) | BIT(START) | BIT(REFUSED), 3,
-					   .lasting = true } },
-	[PLANT_OLDER_CONNECTION_COUNTS] = { "an older connection is heard beside a newer one",
-					    { MODE_BESIDE } },
+					   .lasting = true, .two = true } },
+	[PLANT_OLDER_CONNECTION_COUNTS] = { "the older one of two bgpd decides", { MODE_BESIDE } },
 	[PLANT_END_IS_NOT_SEEN] = { "the end of bgpd's connections says nothing",
 				    { MODE_SAFE, BIT(KILL), 1 } },
 	[PLANT_DEADLINE_IGNORED] = { "the end time is not looked at", { MODE_SAFE, BIT(STOP), 1 } },
@@ -1513,9 +1687,14 @@ int main(int argc, char **argv)
 		{ "nor while an older bgpd goes on beside a newer one, and ends", { MODE_BESIDE } },
 		{ "nor one that the lease or the loss of LACP holds closed when the other one ends",
 		  { MODE_SAFE, ALL_FAULTS | BIT(LACP_LOST), faults } },
+		{ "nor while what a dead bgpd said waits beside the next one, and that one opens",
+		  { MODE_BACK, 0, 0, .next = true, .still = faults < 3 } },
+		{ "and two that live at once never open the port beside the other node",
+		  { MODE_SAFE, BIT(RESET), faults - 1, .crossed = true } },
 		{ "from each state the port opens again",
 		  { MODE_BACK, ALL_FAULTS | BIT(LACP_LOST), faults - 1 } },
 	};
+	bool behind = false;
 	char text[128];
 
 	n_slots = 1 << 20;
@@ -1526,8 +1705,12 @@ int main(int argc, char **argv)
 	for (unsigned int i = 0; i < array_size(runs); i++) {
 		check(runs[i].text, !go_through(&runs[i].run, true));
 		if (argc > 1)
-			printf("  %u states\n", n_nodes);
+			printf("  %u states, a word opened %lu times behind a break on its way\n",
+			       n_nodes, opened_behind_break);
+		behind |= !!opened_behind_break;
+		opened_behind_break = 0;
 	}
+	check("a word that opens behind a break on its way is in them", behind);
 	for (plant = PLANT_NONE + 1; plant < PLANTS; plant++) {
 		const char *what = go_through(&plants[plant].run, argc > 2);
 
