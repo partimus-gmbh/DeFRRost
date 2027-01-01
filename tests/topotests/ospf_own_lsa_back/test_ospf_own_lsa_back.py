@@ -25,6 +25,7 @@ pytestmark = [pytest.mark.ospfd]
 R1_ID = "10.255.0.1"
 # the same behind a restart, which the ID of a traffic engineering LSA is not
 INFO_ID = "4.0.0.0"
+FIRST = 0x80000001
 LIMIT = 60
 AT_ONCE = 5
 
@@ -103,6 +104,24 @@ def test_old_instance_comes_back():
         AT_ONCE,
         desc="LSA of r1 above the old one",
         wait=0.1,
+    )
+
+
+def test_old_instance_flushed():
+    """
+    ospfd of r1 alone starts again. It flushes what r2 has from before, and r2 keeps
+    that at MaxAge for a minute. The instance that r1 makes has to go above it.
+    """
+    tgen = get_topogen()
+    r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
+    old = info_lsa(r2)
+    assert old > FIRST + 4
+
+    r1.net.killRouterDaemons(["ospfd"])
+    error = r1.net.startRouterDaemons(["ospfd"])
+    assert error == "", error
+    expect_within(
+        lambda: info_lsa(r2) > old, True, 20, desc="LSA of r1 above the flushed one"
     )
 
 
