@@ -26,7 +26,17 @@ sys.path.append(os.path.join(CWD, "../"))
 from lib import topotest
 from lib.evpn_segment import link_hold_ok
 from lib.topogen import get_topogen
-from port_active import MEMBER, SIGN, SYSTEM, bond, lab, one_serves, within, zebra_es
+from port_active import (
+    MEMBER,
+    SIGN,
+    SYSTEM,
+    bond,
+    lab,
+    links_come_back,
+    one_serves,
+    within,
+    zebra_es,
+)
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.evpn, pytest.mark.mgmtd]
 
@@ -42,9 +52,13 @@ def tgen(request):
     "leaf1 serves. Then the server has no bond, and its links are up."
     made = lab(request.module.__name__, "lacp")
     within(90, lambda: one_serves("leaf1", "lacp"), "leaf1 serves the port")
+    net = made.net["hm"]
+    # a link that leaves its bond is down for a moment, and leaf2 can serve then
     for member in MEMBER.values():
-        for words in ("nomaster", "up"):
-            made.net["hm"].cmd_raises("ip link set %s %s" % (member, words))
+        for words in ("nomaster", "down"):
+            net.cmd_raises("ip link set %s %s" % (member, words))
+    links_come_back(lambda leaf: net.cmd_raises("ip link set %s up" % MEMBER[leaf]))
+    within(30, lambda: signs("lacp"), "leaf2 does not serve and says so")
     yield made
     made.stop_topology()
 
