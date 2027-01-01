@@ -129,6 +129,8 @@ for case in [
     "a group: zebra makes a device for each, and holds it",
     "a group: the state before a role",
     "a group: the master serves",
+    "a group: arp_ignore of its interface is named, and left",
+    "a group: and no more when it is set",
     "a group: a backup stands by",
     "a group goes: nothing of it is left",
     "a group on an interface that is not there waits",

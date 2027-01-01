@@ -1132,8 +1132,8 @@ static void a_group(void)
 	dev = made_with(&mac_a);
 	result("a master on an ordinary interface serves without an entry of a bridge",
 	       group_master(group_a) && made_serves(&mac_a, v4) && n_open == 1 && !n_entry);
-	result("its device and the interface answer for their own addresses alone",
-	       kdev[dev].arp_ignore == 1 && kdev[SVI].arp_ignore == 1);
+	result("its device answers for its own addresses alone, the interface is left",
+	       kdev[dev].arp_ignore == 1 && !kdev[SVI].arp_ignore);
 	group_is(VRF_RED);
 	result("the interface is in another VRF: the device is made anew there",
 	       rest() && n_deleted == 1 && n_made == 2 && made_closed(&mac_a) &&
@@ -1142,7 +1142,6 @@ static void a_group(void)
 	groups_are(NULL);
 	result("a group goes with its device, and nothing is left",
 	       rest() && none_made() && !filter_in(SVI, 1) && no_file(SVI) && !zvown_count());
-	result("the interface keeps its setting", kdev[SVI].arp_ignore == 1);
 
 	/* what the operator has set counts */
 	groups_begin();
@@ -1219,7 +1218,8 @@ static void a_group_refused(void)
 	(void)group_role(group_a, VOWN_MASTER);
 	result("a setting that is refused keeps the device closed, and is told of",
 	       held(made_with(&mac)) && !n_open &&
-		       shows_refusal(&mac_a, "an address for 00:00:5e:00:01:01 (Read-only"));
+		       shows_refusal(&mac_a,
+				     "to take off protodown for 00:00:5e:00:01:01 (Read-only"));
 	sysctls_refused = false;
 	result("until it is taken", rest_until(group_serves, 3000));
 	refuse[R_LINK] = 1;
@@ -1767,7 +1767,8 @@ static void groups_together(void)
 	       rest() && !kaddr_find(&kdev[dev], &p));
 	result("IPv4 over IPv6: both devices serve",
 	       group_master(group_b) && made_serves(&mac_b, v6) && made_serves(&mac_a, v4) &&
-		       kdev[SVI].arp_ignore == 1);
+		       kdev[made_with(&mac_a)].arp_ignore == 1 &&
+		       kdev[made_with(&mac_b)].arp_ignore == 1 && !kdev[SVI].arp_ignore);
 	groups_are(NULL);
 	result("and go", rest() && none_made() && no_file(SVI));
 }
@@ -1778,13 +1779,16 @@ static void a_group_on_the_operators(void)
 	ifindex_t dev;
 
 	groups_begin();
+	/* a refusal to write is no matter here */
+	sysctls_refused = true;
 	macvlan_new(DEV, SVI, mac_a, true);
 	group_is(VRF_DEFAULT);
 	result("a macvlan of the operator's with the MAC is taken",
 	       rest() && held(DEV) && !n_made && group_master(group_a) && kdev[DEV].carrier &&
 		       has(DEV, v4));
-	result("it and the interface answer for their own addresses alone",
-	       kdev[DEV].arp_ignore == 1 && kdev[SVI].arp_ignore == 1);
+	result("its settings and those of the interface are left",
+	       !kdev[DEV].arp_ignore && !kdev[SVI].arp_ignore);
+	sysctls_refused = false;
 	groups_are(NULL);
 	result("and left without a hold and an address",
 	       rest() && kdev[DEV].there && !kdev[DEV].reasons && !has(DEV, v4) && no_file(SVI));
