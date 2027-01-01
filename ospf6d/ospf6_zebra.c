@@ -14,7 +14,6 @@
 #include "darr.h"
 #include "memory.h"
 #include "route_opaque.h"
-#include "lib/bfd.h"
 #include "lib_errors.h"
 
 #include "ospf6_proto.h"
@@ -768,9 +767,6 @@ static void ospf6_zebra_connected(struct zclient *zclient)
 {
 	struct ospf6 *ospf6;
 	struct listnode *node;
-
-	/* Send the client registration */
-	bfd_client_sendmsg(zclient, ZEBRA_BFD_CLIENT_REGISTER, VRF_DEFAULT);
 
 	zclient_send_reg_requests(zclient, VRF_DEFAULT);
 	for (ALL_LIST_ELEMENTS_RO(om6->ospf6, node, ospf6))

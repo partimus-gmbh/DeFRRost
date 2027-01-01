@@ -1099,6 +1099,9 @@ int zclient_start(struct zclient *zclient)
 	if (zclient->zebra_connected)
 		(*zclient->zebra_connected)(zclient);
 
+	/* bfdd dropped the daemon's BFD sessions with the session before */
+	zclient_bfd_connected(zclient);
+
 	return 0;
 }
 

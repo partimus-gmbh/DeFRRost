@@ -13,7 +13,6 @@
 #include "stream.h"
 #include "network.h"
 #include "vty.h"
-#include "lib/bfd.h"
 
 #include "pimd.h"
 #include "pim_pim.h"
@@ -403,11 +402,6 @@ void sched_rpf_cache_refresh(struct pim_instance *pim)
 
 static void pim_zebra_connected(struct zclient *zclient)
 {
-#if PIM_IPV == 4
-	/* Send the client registration */
-	bfd_client_sendmsg(zclient, ZEBRA_BFD_CLIENT_REGISTER, router->vrf_id);
-#endif
-
 	zclient_send_reg_requests(zclient, router->vrf_id);
 
 #if PIM_IPV == 4

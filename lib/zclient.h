@@ -678,6 +678,8 @@ struct zclient {
 
 /* lib handlers added in bfd.c */
 extern int zclient_bfd_session_replay(ZAPI_CALLBACK_ARGS);
+/* A new session: the daemon registers with bfdd and asks for its BFD sessions again. */
+extern void zclient_bfd_connected(struct zclient *zclient);
 extern int zclient_bfd_session_update(ZAPI_CALLBACK_ARGS);
 
 /* Zebra API message flag. */

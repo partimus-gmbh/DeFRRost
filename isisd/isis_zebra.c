@@ -25,7 +25,6 @@
 #include "nexthop.h"
 #include "vrf.h"
 #include "libfrr.h"
-#include "bfd.h"
 #include "link_state.h"
 
 #include "isisd/isis_constants.h"
@@ -755,7 +754,6 @@ static void isis_zebra_connected(struct zclient *zclient)
 	zclient_register_opaque(zclient, LDP_IGP_SYNC_ANNOUNCE_UPDATE);
 	/* the blocks in front of the routes, which carry labels of them */
 	label_holds_connected();
-	bfd_client_sendmsg(zclient, ZEBRA_BFD_CLIENT_REGISTER, VRF_DEFAULT);
 	isis_srv6_locators_request();
 
 	/*

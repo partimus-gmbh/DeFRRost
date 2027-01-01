@@ -23,7 +23,6 @@
 #include "policy_release.h"
 #include "log.h"
 #include "route_opaque.h"
-#include "lib/bfd.h"
 #include "lib/lib_errors.h"
 #include "nexthop.h"
 
@@ -2016,9 +2015,6 @@ static void ospf_zebra_connected(struct zclient *zclient)
 {
 	struct ospf *ospf;
 	struct listnode *node;
-
-	/* Send the client registration */
-	bfd_client_sendmsg(zclient, ZEBRA_BFD_CLIENT_REGISTER, VRF_DEFAULT);
 
 	zclient_send_reg_requests(zclient, VRF_DEFAULT);
 
