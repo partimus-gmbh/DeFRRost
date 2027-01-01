@@ -3783,6 +3783,12 @@ For example, a VM is behind PE1 and PE2, both are there, and nobody sets anythin
    * - It lives and says nothing
      - never
 
+**That somebody sends to the VM changes little.** The kernel asks by itself then, again and
+again: it waits for 5 seconds, asks for 3, and begins anew with the next packet. When the hold
+time is over the PE asks at once, and its question takes the place of one for which the kernel
+still waits. Only if the kernel asks already is the PE's question the next one, so the VM is
+withdrawn up to 3 seconds later than in the table.
+
 The first 15 to 45 seconds are the kernel's: half to one and a half of
 ``net.ipv4.neigh.DEVICE.base_reachable_time_ms`` of the gateway's device, 30000 unless the
 operator sets it, and the same for IPv6. With 10000 it is 5 to 15 seconds, for twice as many
