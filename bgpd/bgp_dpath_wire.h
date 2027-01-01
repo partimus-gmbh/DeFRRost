@@ -46,7 +46,8 @@ PREDECL_HASH(bgp_dpath_wires);
 
 /*
  * A D-PATH as it came. The octets are kept, so that a reflector sends what it got:
- * the same domains can stand in other segments.
+ * the same domains can stand in other segments. They are all that a message gets:
+ * how many domains this node wrote (path.written) is for its own selection.
  */
 struct bgp_dpath_wire {
 	/* 0: not shared, it belongs to whoever has it */
@@ -65,16 +66,19 @@ extern const char *bgp_dpath_fault_str(enum bgp_dpath_fault fault);
 /* NULL where bgp_dpath_wire_check() finds a fault */
 extern struct bgp_dpath_wire *bgp_dpath_wire_read(const uint8_t *octets, size_t size);
 
+/* One more of wire, not shared */
+extern struct bgp_dpath_wire *bgp_dpath_wire_dup(const struct bgp_dpath_wire *wire);
+
 /*
- * A new D-PATH: domain in front of in (NULL: of none), which stays as it is. NULL
- * where the result is longer than an attribute can be.
+ * A new D-PATH: domain, written by this node, in front of in (NULL: of none), which
+ * stays as it is. NULL where the result is longer than an attribute can be.
  */
 extern struct bgp_dpath_wire *bgp_dpath_wire_prepend(const struct bgp_dpath_wire *in,
 						     const struct bgp_dpath_domain *domain);
 
 /*
  * The shared copy of wire, with one reference more. One that is not shared yet
- * belongs to the table from here on, or is freed where the table has its octets.
+ * belongs to the table from here on, or is freed where the table has the same one.
  */
 extern struct bgp_dpath_wire *bgp_dpath_wire_intern(struct bgp_dpath_wire *wire);
 /* Give a reference back, or free one that is not shared. *wire is NULL then. */
@@ -82,7 +86,7 @@ extern void bgp_dpath_wire_unintern(struct bgp_dpath_wire **wire);
 /* The number of shared values */
 extern size_t bgp_dpath_wire_count(void);
 
-/* Two shared values are the same one when they have the same octets */
+/* Two shared values are the same one when they have the same octets and the same written */
 extern uint32_t bgp_dpath_wire_key(const struct bgp_dpath_wire *wire);
 
 /* The domains of wire, those of a route without a D-PATH for NULL */

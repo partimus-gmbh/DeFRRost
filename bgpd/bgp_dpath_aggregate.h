@@ -32,7 +32,7 @@ struct bgp_dpath_group {
 
 /* Zeroed memory: no contributor */
 struct bgp_dpath_contributors {
-	/* a dynamic array in the order of the way and of the octets */
+	/* a dynamic array in the order of the way, the octets and the domains written here */
 	struct bgp_dpath_group *groups;
 	/* the aggregate: where it comes from, and the D-PATH of one of the groups */
 	struct bgp_dpath_from from;

@@ -44,6 +44,8 @@ struct bgp_dpath_domain {
 struct bgp_dpath {
 	uint16_t length;
 	const struct bgp_dpath_domain *domain;
+	/* the first ones, which this node put there: the route reached it without them */
+	uint16_t written;
 };
 
 /* A tenant as a domain. Without an id it takes no part. */

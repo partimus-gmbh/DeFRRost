@@ -1357,7 +1357,7 @@ static void attr_extra_own_parts(struct attr_extra *extra)
 	if (extra->aigp_tlvs && !extra->aigp_tlvs->refcnt)
 		extra->aigp_tlvs = aigp_tlvs_dup(extra->aigp_tlvs);
 	if (extra->dpath && !extra->dpath->refcnt)
-		extra->dpath = bgp_dpath_wire_read(extra->dpath->octets, extra->dpath->size);
+		extra->dpath = bgp_dpath_wire_dup(extra->dpath);
 	if (extra->ls_attr && !extra->ls_attr->refcnt)
 		extra->ls_attr = bgp_ls_attr_copy(extra->ls_attr);
 	if (extra->srv6_vpn && !extra->srv6_vpn->refcnt)
