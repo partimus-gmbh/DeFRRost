@@ -89,8 +89,11 @@ extern bool static_pub_commit_known(const struct static_plan_nh *from, size_t nf
 				    const struct static_plan_nh *to, size_t nto, bool from_unknown,
 				    struct static_pub_added *added);
 
-/* The reasons (STATIC_PUB_R_*) as text into buf. */
-extern const char *static_pub_reasons_str(uint32_t reasons, char *buf, size_t size);
+/*
+ * The reasons (STATIC_PUB_R_*) as text into buf. table: the table that the
+ * route names by its number, 0 if it names none.
+ */
+extern const char *static_pub_reasons_str(uint32_t reasons, uint32_t table, char *buf, size_t size);
 
 /* zebra's capabilities arrived on this connection. */
 extern void static_pub_capabilities(bool mpls, uint32_t ecmp);

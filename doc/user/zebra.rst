@@ -596,7 +596,9 @@ given with :option:`--routing-table`) or the table of another VRF: that VRF
 stays down, its daemons do not see it, and *Zebra* logs a warning and shows
 the reason with :clicmd:`show vrf [json]`. Of two VRF devices on one table, the one that came
 first keeps it. The VRF comes up without a restart once its device is made
-again on a free table or the other VRF goes.
+again on a free table or the other VRF goes. A table that only static routes name
+by its number is free: the VRF takes it, and the routes leave it until the VRF
+goes (:clicmd:`show static routes [vrf NAME] [json]` names the VRF as the reason).
 
 Some commands in relationship to VRF:
 

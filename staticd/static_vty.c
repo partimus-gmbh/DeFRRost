@@ -581,7 +581,7 @@ static const char *static_nh_reason_inactive(const struct static_nexthop *nh, ch
 	struct interface *ifp;
 
 	if (reasons)
-		return static_pub_reasons_str(reasons, buf, size);
+		return static_pub_reasons_str(reasons, nh->pn->table_id, buf, size);
 	if (static_nexthop_is_active(nh))
 		return NULL;
 
