@@ -994,7 +994,7 @@ void dplane_ctx_set_rule_proto(struct zebra_dplane_ctx *ctx, uint8_t proto);
 uint8_t dplane_ctx_get_rule_proto(const struct zebra_dplane_ctx *ctx);
 void dplane_ctx_set_rule_from_pbr(struct zebra_dplane_ctx *ctx,
 				  const struct zebra_pbr_rule *rule);
-int dplane_ctx_rule_get_sock(const struct zebra_dplane_ctx *ctx);
+uint32_t dplane_ctx_rule_get_session(const struct zebra_dplane_ctx *ctx);
 int dplane_ctx_rule_get_unique(const struct zebra_dplane_ctx *ctx);
 int dplane_ctx_rule_get_seq(const struct zebra_dplane_ctx *ctx);
 const char *dplane_ctx_rule_get_ifname(const struct zebra_dplane_ctx *ctx);

@@ -184,7 +184,7 @@ uint32_t zebra_pbr_rules_hash_key(const void *arg)
 			   rule->rule.filter.dst_port,
 			   prefix_hash_key(&rule->rule.filter.dst_ip), key);
 
-	key = jhash_2words(rule->rule.unique, rule->sock, key);
+	key = jhash_2words(rule->rule.unique, rule->by.number, key);
 
 	return key;
 }
@@ -202,7 +202,7 @@ bool zebra_pbr_rules_hash_equal(const void *arg1, const void *arg2)
 	if (r1->rule.priority != r2->rule.priority)
 		return false;
 
-	if (r1->sock != r2->sock)
+	if (r1->by.number != r2->by.number)
 		return false;
 
 	if (r1->rule.unique != r2->rule.unique)
@@ -240,7 +240,7 @@ bool zebra_pbr_rules_hash_equal(const void *arg1, const void *arg2)
 
 struct pbr_rule_unique_lookup {
 	struct zebra_pbr_rule *rule;
-	int sock;
+	uint32_t session;
 	uint32_t unique;
 	char ifname[IFNAMSIZ + 1];
 	vrf_id_t vrf_id;
@@ -251,9 +251,8 @@ static int pbr_rule_lookup_unique_walker(struct hash_bucket *b, void *data)
 	struct pbr_rule_unique_lookup *pul = data;
 	struct zebra_pbr_rule *rule = b->data;
 
-	if (pul->sock == rule->sock && pul->unique == rule->rule.unique &&
-	    strmatch(pul->ifname, rule->rule.ifname) &&
-	    pul->vrf_id == rule->vrf_id) {
+	if (pul->session == rule->by.number && pul->unique == rule->rule.unique &&
+	    strmatch(pul->ifname, rule->rule.ifname) && pul->vrf_id == rule->vrf_id) {
 		pul->rule = rule;
 		return HASHWALK_ABORT;
 	}
@@ -270,7 +269,7 @@ pbr_rule_lookup_unique(struct zebra_pbr_rule *zrule)
 	strlcpy(pul.ifname, zrule->rule.ifname, IFNAMSIZ);
 	pul.rule = NULL;
 	pul.vrf_id = zrule->vrf_id;
-	pul.sock = zrule->sock;
+	pul.session = zrule->by.number;
 	hash_walk(zrouter.rules_hash, &pbr_rule_lookup_unique_walker, &pul);
 
 	return pul.rule;
@@ -826,73 +825,106 @@ void zebra_pbr_process_ipset_entry(struct zebra_dplane_ctx *ctx)
 		dplane_ctx_set_status(ctx, ZEBRA_DPLANE_REQUEST_FAILURE);
 }
 
-static void zebra_pbr_cleanup_rules(struct hash_bucket *b, void *data)
+/* the end of a session, for one kind, and how many of it went */
+struct zebra_pbr_end {
+	const struct zebra_client_end *end;
+	unsigned long n;
+};
+
+static void zebra_pbr_rule_end(struct hash_bucket *b, void *data)
 {
 	struct zebra_pbr_rule *rule = b->data;
-	int *sock = data;
+	struct zebra_pbr_end *end = data;
 
-	if (rule->sock == *sock) {
-		(void)dplane_pbr_rule_delete(rule);
-		pbr_rule_free(rule, true);
-	}
+	if (!zebra_client_end_takes(end->end, &rule->by))
+		return;
+	(void)dplane_pbr_rule_delete(rule);
+	pbr_rule_free(rule, true);
+	end->n++;
 }
 
-static void zebra_pbr_cleanup_ipset(struct hash_bucket *b, void *data)
+static void zebra_pbr_ipset_end(struct hash_bucket *b, void *data)
 {
 	struct zebra_pbr_ipset *ipset = b->data;
-	int *sock = data;
+	struct zebra_pbr_end *end = data;
 
-	if (ipset->sock == *sock) {
-		if (hash_release(zrouter.ipset_hash, ipset))
-			zebra_pbr_ipset_free(ipset);
-		else
-			hook_call(zebra_pbr_ipset_update, 0, ipset);
-	}
+	if (!zebra_client_end_takes(end->end, &ipset->by))
+		return;
+	hash_release(zrouter.ipset_hash, ipset);
+	zebra_pbr_ipset_free(ipset);
+	end->n++;
 }
 
-static void zebra_pbr_cleanup_ipset_entry(struct hash_bucket *b, void *data)
+static void zebra_pbr_ipset_entry_end(struct hash_bucket *b, void *data)
 {
-	struct zebra_pbr_ipset_entry *ipset = b->data;
-	int *sock = data;
+	struct zebra_pbr_ipset_entry *entry = b->data;
+	struct zebra_pbr_end *end = data;
 
-	if (ipset->sock == *sock) {
-		if (hash_release(zrouter.ipset_entry_hash, ipset))
-			zebra_pbr_ipset_entry_free(ipset);
-		else
-			hook_call(zebra_pbr_ipset_entry_update, 0, ipset);
-	}
+	if (!zebra_client_end_takes(end->end, &entry->by))
+		return;
+	hash_release(zrouter.ipset_entry_hash, entry);
+	zebra_pbr_ipset_entry_free(entry);
+	end->n++;
 }
 
-static void zebra_pbr_cleanup_iptable(struct hash_bucket *b, void *data)
+static void zebra_pbr_iptable_end(struct hash_bucket *b, void *data)
 {
 	struct zebra_pbr_iptable *iptable = b->data;
-	int *sock = data;
+	struct zebra_pbr_end *end = data;
 
-	if (iptable->sock == *sock) {
-		if (hash_release(zrouter.iptable_hash, iptable))
-			_zebra_pbr_iptable_free_all(iptable, true);
-		else
-			hook_call(zebra_pbr_iptable_update, 0, iptable);
-	}
+	if (!zebra_client_end_takes(end->end, &iptable->by))
+		return;
+	hash_release(zrouter.iptable_hash, iptable);
+	_zebra_pbr_iptable_free_all(iptable, true);
+	end->n++;
 }
 
-static int zebra_pbr_client_close_cleanup(struct zserv *client)
+static unsigned long zebra_pbr_end(struct hash *of_kind,
+				   void (*one)(struct hash_bucket *b, void *data),
+				   const struct zebra_client_end *end)
 {
-	int sock = client->sock;
+	struct zebra_pbr_end pbr_end = { .end = end };
 
-	if (!sock)
-		return 0;
-	hash_iterate(zrouter.rules_hash, zebra_pbr_cleanup_rules, &sock);
-	hash_iterate(zrouter.iptable_hash, zebra_pbr_cleanup_iptable, &sock);
-	hash_iterate(zrouter.ipset_entry_hash, zebra_pbr_cleanup_ipset_entry,
-		     &sock);
-	hash_iterate(zrouter.ipset_hash, zebra_pbr_cleanup_ipset, &sock);
-	return 1;
+	hash_iterate(of_kind, one, &pbr_end);
+	return pbr_end.n;
+}
+
+unsigned long zebra_client_end_pbr_rules(struct zserv *client, const struct zebra_client_end *end)
+{
+	return zebra_pbr_end(zrouter.rules_hash, zebra_pbr_rule_end, end);
+}
+
+unsigned long zebra_client_end_pbr_iptables(struct zserv *client,
+					    const struct zebra_client_end *end)
+{
+	return zebra_pbr_end(zrouter.iptable_hash, zebra_pbr_iptable_end, end);
+}
+
+unsigned long zebra_client_end_pbr_set_entries(struct zserv *client,
+					       const struct zebra_client_end *end)
+{
+	return zebra_pbr_end(zrouter.ipset_entry_hash, zebra_pbr_ipset_entry_end, end);
+}
+
+unsigned long zebra_client_end_pbr_sets(struct zserv *client, const struct zebra_client_end *end)
+{
+	return zebra_pbr_end(zrouter.ipset_hash, zebra_pbr_ipset_end, end);
 }
 
 void zebra_pbr_init(void)
 {
-	hook_register(zserv_client_close, zebra_pbr_client_close_cleanup);
+	zrouter.rules_hash = hash_create_size(8, zebra_pbr_rules_hash_key,
+					      zebra_pbr_rules_hash_equal, "Rules Hash");
+
+	zrouter.ipset_hash = hash_create_size(8, zebra_pbr_ipset_hash_key,
+					      zebra_pbr_ipset_hash_equal, "IPset Hash");
+
+	zrouter.ipset_entry_hash = hash_create_size(8, zebra_pbr_ipset_entry_hash_key,
+						    zebra_pbr_ipset_entry_hash_equal,
+						    "IPset Hash Entry");
+
+	zrouter.iptable_hash = hash_create_size(8, zebra_pbr_iptable_hash_key,
+						zebra_pbr_iptable_hash_equal, "IPtable Hash Entry");
 }
 
 static void *pbr_ipset_alloc_intern(void *arg)
@@ -911,7 +943,10 @@ static void *pbr_ipset_alloc_intern(void *arg)
 
 void zebra_pbr_create_ipset(struct zebra_pbr_ipset *ipset)
 {
-	(void)hash_get(zrouter.ipset_hash, ipset, pbr_ipset_alloc_intern);
+	struct zebra_pbr_ipset *set = hash_get(zrouter.ipset_hash, ipset, pbr_ipset_alloc_intern);
+
+	/* also one that an earlier session of the daemon said */
+	set->by = ipset->by;
 	(void)dplane_pbr_ipset_add(ipset);
 }
 
@@ -985,8 +1020,10 @@ static void *pbr_ipset_entry_alloc_intern(void *arg)
 
 void zebra_pbr_add_ipset_entry(struct zebra_pbr_ipset_entry *ipset)
 {
-	(void)hash_get(zrouter.ipset_entry_hash, ipset,
-		       pbr_ipset_entry_alloc_intern);
+	struct zebra_pbr_ipset_entry *entry = hash_get(zrouter.ipset_entry_hash, ipset,
+						       pbr_ipset_entry_alloc_intern);
+
+	entry->by = ipset->by;
 	(void)dplane_pbr_ipset_entry_add(ipset);
 }
 
@@ -1042,6 +1079,7 @@ void zebra_pbr_add_iptable(struct zebra_pbr_iptable *iptable)
 
 	ipt_hash = hash_get(zrouter.iptable_hash, iptable,
 			    pbr_iptable_alloc_intern);
+	ipt_hash->by = iptable->by;
 	(void)dplane_pbr_iptable_add(ipt_hash);
 }
 

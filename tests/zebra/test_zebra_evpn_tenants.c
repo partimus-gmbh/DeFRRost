@@ -36,6 +36,7 @@
 #include "zebra/zebra_evpn_place.h"
 #include "zebra/zebra_neigh.h"
 #include "zebra/zebra_nhg.h"
+#include "zebra/zebra_pbr.h"
 #include "zebra/zebra_router.h"
 #include "zebra/zebra_vrf.h"
 #include "zebra/zebra_vxlan.h"
@@ -781,6 +782,7 @@ int main(int argc, char **argv)
 	zebra_dplane_init(no_results);
 	zrouter.ra_wheel = wheel_init(zrouter.master, 1000, 1, ra_key, ra_run, NULL);
 	zebra_rib_init();
+	zebra_pbr_init();
 	zebra_vxlan_init();
 	zebra_neigh_init();
 	{

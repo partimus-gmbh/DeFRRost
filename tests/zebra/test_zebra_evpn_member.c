@@ -70,6 +70,7 @@
 #include "zebra/zebra_vxlan_private.h"
 #include "zebra/zebra_evpn_vxlan.h"
 #include "zebra/zapi_msg.h"
+#include "zebra/zebra_pbr.h"
 #include "zebra/zserv.h"
 
 #include "tests/zebra/test_zebra_evpn_bgpd.h"
@@ -6121,6 +6122,7 @@ int main(int argc, char **argv)
 	zebra_dplane_init(no_results);
 	zrouter.ra_wheel = wheel_init(zrouter.master, 1000, 1, ra_key, ra_run, NULL);
 	zebra_rib_init();
+	zebra_pbr_init();
 	/* the connected routes of a VRF that comes */
 	zrouter.nhgs = hash_create_size(8, zebra_nhg_hash_key, zebra_nhg_hash_equal, "groups");
 	zrouter.nhgs_id = hash_create_size(8, zebra_nhg_id_key, zebra_nhg_hash_id_equal,

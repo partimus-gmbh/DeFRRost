@@ -51,6 +51,10 @@ enum zebra_gr_keeper {
 #define ZEBRA_CLIENT_KINDS(KIND)                                                                  \
 	KIND(evpn_state, "EVPN state", EVPN_VRF, EVPN)                                            \
 	KIND(sr_policies, "SR policies", NOBODY, NONE)                                            \
+	KIND(pbr_rules, "PBR rules", NOBODY, NONE)                                                \
+	KIND(pbr_iptables, "PBR iptable rules", NOBODY, NONE)                                     \
+	KIND(pbr_set_entries, "PBR set entries", NOBODY, NONE)                                    \
+	KIND(pbr_sets, "PBR sets", NOBODY, NONE)                                                  \
 	KIND(label_ranges, "label ranges", NOBODY, NONE)                                          \
 	KIND(unicast_routes, "unicast routes", ITS_VRF, UNICAST)                                  \
 	/* no client says that they are complete */                                               \

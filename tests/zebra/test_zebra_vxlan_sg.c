@@ -23,6 +23,7 @@
 #include "zebra/zebra_evpn_domain.h"
 #include "zebra/zebra_mpls.h"
 #include "zebra/zebra_nhg.h"
+#include "zebra/zebra_pbr.h"
 #include "zebra/zebra_router.h"
 #include "zebra/zebra_vrf.h"
 #include "zebra/zebra_vxlan.h"
@@ -468,6 +469,7 @@ int main(int argc, char **argv)
 	zserv_client_list_init(&zrouter.client_list);
 	zserv_stale_client_list_init(&zrouter.stale_client_list);
 	zebra_rib_init();
+	zebra_pbr_init();
 	vrf_init_as(&zvrf_default, VRF_DEFAULT, VRF_DEFAULT_NAME);
 	vrf_init_as(&zvrf_underlay, 7, "UL");
 	zevpn_domain_declared_set(true, VRF_DEFAULT_NAME);

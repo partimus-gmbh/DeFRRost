@@ -12,6 +12,10 @@ class TestZebraClientKind(frrtest.TestMultiOut):
 KINDS = [
     "EVPN state",
     "SR policies",
+    "PBR rules",
+    "PBR iptable rules",
+    "PBR set entries",
+    "PBR sets",
     "label ranges",
     "unicast routes",
     "routes of another SAFI",

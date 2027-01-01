@@ -356,11 +356,8 @@ struct dplane_ctx_rule {
 };
 
 struct dplane_rule_info {
-	/*
-	 * Originating zclient sock fd, so we can know who to send
-	 * back to.
-	 */
-	int sock;
+	/* the number of the ZAPI session that asked, which gets the result */
+	uint32_t session;
 
 	int unique;
 	int seq;
@@ -3811,11 +3808,11 @@ void dplane_ctx_rule_get(const struct zebra_dplane_ctx *ctx,
 }
 
 /* Accessors for PBR rule information */
-int dplane_ctx_rule_get_sock(const struct zebra_dplane_ctx *ctx)
+uint32_t dplane_ctx_rule_get_session(const struct zebra_dplane_ctx *ctx)
 {
 	DPLANE_CTX_VALID(ctx);
 
-	return ctx->u.rule.sock;
+	return ctx->u.rule.session;
 }
 
 const char *dplane_ctx_rule_get_ifname(const struct zebra_dplane_ctx *ctx)
@@ -5353,7 +5350,7 @@ static int dplane_ctx_rule_init(struct zebra_dplane_ctx *ctx,
 	ctx->zd_vrf_id = new_rule->vrf_id;
 	strlcpy(ctx->zd_ifname, new_rule->ifname, sizeof(ctx->zd_ifname));
 
-	ctx->u.rule.sock = new_rule->sock;
+	ctx->u.rule.session = new_rule->by.number;
 	ctx->u.rule.unique = new_rule->rule.unique;
 	ctx->u.rule.seq = new_rule->rule.seq;
 

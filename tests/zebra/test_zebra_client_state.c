@@ -579,7 +579,6 @@ int main(int argc, char **argv)
 	vrf_enable(vrf);
 	zebra_vrf_init();
 	zebra_mpls_turned_on();
-	zebra_pbr_init();
 	label_manager_init();
 	lo = if_get_by_name("lo", VRF_DEFAULT, VRF_DEFAULT_NAME);
 	if_set_index(lo, 1);

@@ -585,7 +585,6 @@ int main(int argc, char **argv)
 	zebra_mpls_init();
 	zebra_mpls_vty_init();
 	zebra_pw_vty_init();
-	zebra_pbr_init();
 	zebra_opaque_init();
 	zebra_srv6_init();
 	zebra_srv6_vty_init();

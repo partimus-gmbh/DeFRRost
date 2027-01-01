@@ -305,21 +305,7 @@ void zebra_router_init(bool asic_offload, bool notify_on_ack, bool v6_with_v4_ne
 	zebra_services_init();
 	zebra_neigh_init();
 
-	zrouter.rules_hash = hash_create_size(8, zebra_pbr_rules_hash_key,
-					      zebra_pbr_rules_hash_equal,
-					      "Rules Hash");
-
-	zrouter.ipset_hash =
-		hash_create_size(8, zebra_pbr_ipset_hash_key,
-				 zebra_pbr_ipset_hash_equal, "IPset Hash");
-
-	zrouter.ipset_entry_hash = hash_create_size(
-		8, zebra_pbr_ipset_entry_hash_key,
-		zebra_pbr_ipset_entry_hash_equal, "IPset Hash Entry");
-
-	zrouter.iptable_hash = hash_create_size(8, zebra_pbr_iptable_hash_key,
-						zebra_pbr_iptable_hash_equal,
-						"IPtable Hash Entry");
+	zebra_pbr_init();
 
 	zrouter.nhgs =
 		hash_create_size(8, zebra_nhg_hash_key, zebra_nhg_hash_equal,

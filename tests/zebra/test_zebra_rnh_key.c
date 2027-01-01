@@ -32,6 +32,7 @@
 #include "zebra/rib.h"
 #include "zebra/zapi_msg.h"
 #include "zebra/zebra_nhg.h"
+#include "zebra/zebra_pbr.h"
 #include "zebra/zebra_pw.h"
 #include "zebra/zebra_rnh.h"
 #include "zebra/zebra_policy_bind.h"
@@ -1444,6 +1445,7 @@ static void setup(void)
 					   "next hop groups by id");
 	cmd_init(0);
 	zebra_rib_init();
+	zebra_pbr_init();
 	zebra_vxlan_init();
 	policy_hold_step_set(zebra_policy_bind_step);
 	zebra_rnh_init();

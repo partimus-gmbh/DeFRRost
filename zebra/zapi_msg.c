@@ -1019,11 +1019,7 @@ void zsend_rule_notify_owner(const struct zebra_dplane_ctx *ctx,
 		zlog_debug("%s: Notifying %u", __func__,
 			   dplane_ctx_rule_get_unique(ctx));
 
-	frr_each (zserv_client_list, &zrouter.client_list, client) {
-		if (dplane_ctx_rule_get_sock(ctx) == client->sock)
-			break;
-	}
-
+	client = zserv_client_of_number(dplane_ctx_rule_get_session(ctx));
 	if (!client)
 		return;
 
@@ -1072,11 +1068,7 @@ void zsend_iptable_notify_owner(const struct zebra_dplane_ctx *ctx,
 		zlog_debug("%s: Notifying %s id %u note %u", __func__,
 			   zserv_command_string(cmd), ipt.unique, note);
 
-	frr_each (zserv_client_list, &zrouter.client_list, client) {
-		if (ipt.sock == client->sock)
-			break;
-	}
-
+	client = zserv_client_of_number(ipt.by.number);
 	if (!client)
 		return;
 
@@ -1105,11 +1097,7 @@ void zsend_ipset_notify_owner(const struct zebra_dplane_ctx *ctx,
 		zlog_debug("%s: Notifying %s id %u note %u", __func__,
 			   zserv_command_string(cmd), ipset.unique, note);
 
-	frr_each (zserv_client_list, &zrouter.client_list, client) {
-		if (ipset.sock == client->sock)
-			break;
-	}
-
+	client = zserv_client_of_number(ipset.by.number);
 	if (!client)
 		return;
 
@@ -1140,11 +1128,7 @@ void zsend_ipset_entry_notify_owner(const struct zebra_dplane_ctx *ctx,
 		zlog_debug("%s: Notifying %s id %u note %u", __func__,
 			   zserv_command_string(cmd), ipent.unique, note);
 
-	frr_each (zserv_client_list, &zrouter.client_list, client) {
-		if (ipent.sock == client->sock)
-			break;
-	}
-
+	client = zserv_client_of_number(ipent.by.number);
 	if (!client)
 		return;
 
@@ -3708,7 +3692,7 @@ static inline void zread_rule(ZAPI_HANDLER_ARGS)
 	for (i = 0; i < total; i++) {
 		memset(&zpr, 0, sizeof(zpr));
 
-		zpr.sock = client->sock;
+		zpr.by = zserv_sayer(client, pbr_rules);
 		zpr.rule.vrf_id = hdr->vrf_id;
 
 		if (!zapi_pbr_rule_decode(s, &zpr.rule))
@@ -3991,7 +3975,7 @@ static inline void zread_ipset(ZAPI_HANDLER_ARGS)
 	for (i = 0; i < total; i++) {
 		memset(&zpi, 0, sizeof(zpi));
 
-		zpi.sock = client->sock;
+		zpi.by = zserv_sayer(client, pbr_sets);
 		zpi.vrf_id = zvrf->vrf->vrf_id;
 		STREAM_GETL(s, zpi.unique);
 		STREAM_GETL(s, zpi.type);
@@ -4022,7 +4006,7 @@ static inline void zread_ipset_entry(ZAPI_HANDLER_ARGS)
 		memset(&zpi, 0, sizeof(zpi));
 		memset(&ipset, 0, sizeof(ipset));
 
-		zpi.sock = client->sock;
+		zpi.by = zserv_sayer(client, pbr_set_entries);
 		STREAM_GETL(s, zpi.unique);
 		STREAM_GET(&ipset.ipset_name, s, ZEBRA_IPSET_NAME_SIZE);
 		ipset.ipset_name[ZEBRA_IPSET_NAME_SIZE - 1] = '\0';
@@ -4192,7 +4176,7 @@ static inline void zread_iptable(ZAPI_HANDLER_ARGS)
 
 	zpi->interface_name_list = list_new();
 	zpi->interface_name_list->del = zebra_pbr_iptable_interface_name_list_free;
-	zpi->sock = client->sock;
+	zpi->by = zserv_sayer(client, pbr_iptables);
 	zpi->vrf_id = zvrf->vrf->vrf_id;
 	STREAM_GETL(s, zpi->unique);
 	STREAM_GETL(s, zpi->type);
