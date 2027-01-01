@@ -122,7 +122,8 @@ static struct zfdb_dev_result operate(struct kernel *k, const struct zneigh_wish
 
 /*
  * The result says that the host is asked exactly when a write of the operation made the
- * kernel ask the host of the wish, and never of one that the kernel knows more of
+ * kernel ask the host of the wish, and never of one that the kernel knows more of. In
+ * NUD_DELAY it waits before it asks: the host is asked at once then
  */
 static bool asks_right(enum zneigh_want want)
 {
@@ -139,7 +140,8 @@ static bool asks_right(enum zneigh_want want)
 
 		right &= !result.questioned || !memcmp(&k.row.mac, &wish.mac, sizeof(wish.mac));
 		if (same)
-			right &= result.questioned == (before.state == NUD_STALE);
+			right &= result.questioned ==
+				 (before.state == NUD_STALE || before.state == NUD_DELAY);
 		/* the kernel asks another host in the row: the question is due again behind it */
 		right &= result.unasked ==
 			 (want == ZNEIGH_WANT_SYNC && !same && before.state == NUD_PROBE);

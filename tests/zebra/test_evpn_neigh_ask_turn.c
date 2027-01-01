@@ -5,8 +5,8 @@
  *
  * One address of one node. The operation looks at the row and then asks, and the row can
  * change between the two. It can fail, and its end can be read behind what came of the
- * question. The kernel asks for traffic of its own, tells of it in order, and each message
- * can wait. The entry can become that of another host, a peer can say that it hears it, the
+ * question. The kernel asks for traffic of its own. It waits with that for a while and tells
+ * nobody, then it tells that it asks. It tells in order, and each message can wait. The entry can become that of another host, a peer can say that it hears it, the
  * port can go down and the row can be deleted at any time.
  *
  * The kernel can have more to tell than its socket holds. Then what was told is lost, zebra
@@ -76,7 +76,8 @@ static void check(const char *name, bool ok)
 
 /* ---- the way of one question ---- */
 
-enum row { ROW_NONE = 0, ROW_STALE, ROW_ASKED, ROW_REACHABLE };
+/* ROW_WAITS: the kernel is going to ask for traffic. Zebra's question makes it ask at once */
+enum row { ROW_NONE = 0, ROW_STALE, ROW_ASKED, ROW_REACHABLE, ROW_WAITS };
 
 enum told {
 	TOLD_NOTHING = 0,
@@ -90,7 +91,7 @@ enum told {
 enum phase {
 	OP_NONE = 0,
 	OP_SENT,
-	/* the look has shown a stale row */
+	/* the look has shown a row whose host the kernel does not ask yet */
 	OP_LOOKED,
 	/* the end of it is on its way */
 	OP_SAYS_SENT,
@@ -133,6 +134,7 @@ enum happening {
 	EV_IS_SILENT,
 	EV_AGES,
 	EV_LATE,
+	EV_KERNEL_ASKS,
 	BY_ITSELF,
 	/* and the rest */
 	EV_OP_FAILS = BY_ITSELF,
@@ -160,6 +162,7 @@ static const char *const names[] = {
 	[EV_OP_FAILS] = "fails",
 	[EV_AGES] = "row grows old",
 	[EV_LATE] = "too late",
+	[EV_KERNEL_ASKS] = "the kernel asks",
 	[EV_TRAFFIC] = "traffic",
 	[EV_DELETED] = "row deleted",
 	[EV_HOLD_OVER] = "hold over",
@@ -348,7 +351,7 @@ static bool step(struct state *s, enum happening ev)
 	case EV_LOOK:
 		if (s->op != OP_SENT)
 			return false;
-		if (s->row == ROW_STALE)
+		if (s->row == ROW_STALE || s->row == ROW_WAITS)
 			s->op = OP_LOOKED;
 		else
 			operation_ends(s, OP_SAYS_LEFT);
@@ -400,7 +403,12 @@ static bool step(struct state *s, enum happening ev)
 		message(s, TOLD_AGED);
 		break;
 	case EV_TRAFFIC:
-		if (s->row != ROW_STALE || !room)
+		if (s->row != ROW_STALE)
+			return false;
+		s->row = ROW_WAITS;
+		break;
+	case EV_KERNEL_ASKS:
+		if (s->row != ROW_WAITS || !room)
 			return false;
 		asks(s);
 		message(s, TOLD_ASKS);
@@ -454,9 +462,10 @@ static bool step(struct state *s, enum happening ev)
 		if (!s->pipe[0].told)
 			return false;
 		s->pipe[0] = s->pipe[1] = (struct message){};
-		message(s, s->row == ROW_ASKED	     ? TOLD_ASKS
-			   : s->row == ROW_REACHABLE ? TOLD_ANSWER
-						     : TOLD_AGED);
+		/* of a row that waits the read says so, and that is not stale */
+		message(s, s->row == ROW_ASKED || s->row == ROW_WAITS ? TOLD_ASKS
+			   : s->row == ROW_REACHABLE		      ? TOLD_ANSWER
+								      : TOLD_AGED);
 		/* the rows are read by a question of their own */
 		s->op_behind = 0;
 		break;
@@ -487,7 +496,7 @@ static uint64_t pack(const struct state *s)
 	PUT(s->port_up, 1);
 	PUT(s->peer_active, 1);
 	PUT(s->heard, 2);
-	PUT(s->row, 2);
+	PUT(s->row, 3);
 	PUT(s->decides, 1);
 	PUT(s->op, 3);
 	PUT(s->op_number, 2);

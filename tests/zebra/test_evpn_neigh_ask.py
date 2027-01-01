@@ -9,6 +9,15 @@ class TestEvpnNeighAsk(frrtest.TestMultiOut):
     program = "./test_evpn_neigh_ask"
 
 
+def with_a_clock(mac):
+    for what in (
+        "a host that is gone is withdrawn",
+        "and in time if somebody sends to it",
+        "fault is found: a question leaves a row that waits",
+    ):
+        TestEvpnNeighAsk.okfail("with a clock, %s: %s" % (mac, what))
+
+
 def starts(mac):
     for nodes in (1, 2):
         for what in (
@@ -22,6 +31,7 @@ def starts(mac):
             )
 
 
+with_a_clock("one gateway MAC")
 starts("one gateway MAC")
 TestEvpnNeighAsk.okfail(
     "one gateway MAC, daemons: a host that is there stays announced"
@@ -77,6 +87,7 @@ TestEvpnNeighAsk.okfail(
 )
 TestEvpnNeighAsk.okfail("three nodes, one gateway MAC: all blows at random")
 TestEvpnNeighAsk.okfail("three nodes, one gateway MAC: any order at random")
+with_a_clock("a gateway MAC for each node")
 starts("a gateway MAC for each node")
 TestEvpnNeighAsk.okfail(
     "a gateway MAC for each node, daemons: a host that is there stays announced"
