@@ -342,6 +342,8 @@ lib/zapi_evpn.c
 lib/zapi_evpn.h
 mgmtd/mgmt_be_reply.c
 mgmtd/mgmt_be_reply.h
+mgmtd/mgmt_be_start.c
+mgmtd/mgmt_be_start.h
 mgmtd/mgmt_conf_files.c
 mgmtd/mgmt_conf_files.h
 mgmtd/mgmt_edit_way.c
@@ -903,6 +905,7 @@ tests/lib/test_zclient_vrf_step.c
 tests/lib/test_zlog_5424_config.c
 tests/lib/vrrp_cases.h
 tests/mgmtd/test_mgmt_be_reply.c
+tests/mgmtd/test_mgmt_be_start.c
 tests/mgmtd/test_mgmt_conf_files.c
 tests/mgmtd/test_mgmt_edit_way.c
 tests/mgmtd/test_mgmt_load.c
