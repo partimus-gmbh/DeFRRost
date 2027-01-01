@@ -22,6 +22,7 @@
 #include "printfrr.h"
 
 #include "zebra/zebra_evpn_addr_owner.h"
+#include "zebra/zebra_evpn_neigh_ask.h"
 
 /* the second MAC is at the first four alone */
 enum place { NOWHERE, SEG_1, PLAIN, AWAY, SEG_2, PLAIN_2, N_PLACES };
@@ -50,6 +51,11 @@ enum fault {
 	WORD_WITHOUT_A_PLACE_LOST,
 	READ_IS_AN_ANSWER,
 	FORM_OPENS_UNHEARD,
+	FOUND_IS_A_CLAIM,
+	FOUND_RAISES_THE_NUMBER,
+	FOUND_ANSWERS_WITH_ITS_NUMBER,
+	FOUND_OUTLIVES_THE_QUESTION,
+	FOUND_OUTLIVES_THE_PEER,
 	N_FAULTS,
 };
 
@@ -74,6 +80,11 @@ static const char *const fault_names[N_FAULTS] = {
 	[WORD_WITHOUT_A_PLACE_LOST] = "a word in front of the MAC does not count at its port",
 	[READ_IS_AN_ANSWER] = "the old row of a host whose MAC has moved is read as its answer",
 	[FORM_OPENS_UNHEARD] = "a port is shared again, and only its routes are looked at",
+	[FOUND_IS_A_CLAIM] = "a row that zebra finds at its start is taken for a claim",
+	[FOUND_RAISES_THE_NUMBER] = "a row that zebra has found goes above a route by itself",
+	[FOUND_ANSWERS_WITH_ITS_NUMBER] = "its host answers and does not go above the route",
+	[FOUND_OUTLIVES_THE_QUESTION] = "its host has not answered and keeps the address",
+	[FOUND_OUTLIVES_THE_PEER] = "its host is asked though a peer has heard it",
 };
 
 static enum fault fault;
@@ -88,6 +99,7 @@ struct world {
 	/* the words on the address */
 	uint8_t host, host_mac, since, near, asked;
 	uint8_t route, route_mac, route_seg, proxy, wins;
+	uint8_t equal; /* the route has the number of the host */
 	uint8_t refused, applied;
 	uint8_t held, held_mac, held_seg;
 	uint8_t gateway;
@@ -103,6 +115,9 @@ struct world {
 	uint8_t t_bgpd; /* what bgpd has */
 	uint8_t t_answer, t_spoke, t_since, t_near, t_claim, t_contest, t_asks, t_idle, t_robbed;
 	uint8_t t_held, t_held_mac, t_held_seg;
+	uint8_t t_found;  /* the row is from before the start, and its question is ahead or out */
+	uint8_t t_raised; /* a route was contested by such a row alone */
+	uint8_t t_beside; /* the judge has asked its host at a segment */
 };
 
 static struct world w;
@@ -153,6 +168,18 @@ static struct zaddr_place place_of(uint8_t mac)
 	};
 }
 
+/* As zneigh_route_takes(): of two equal ones the route has it, unless the host is to be asked */
+static bool route_wins(void)
+{
+	const uint8_t place = w.place[w.host_mac];
+	const bool asked = w.host == ZADDR_HOST_CLAIMED || w.host == ZADDR_HOST_CONTESTS ||
+			   w.host == ZADDR_HOST_FOUND;
+
+	if (place == NOWHERE || (asked && (place == SEG_1 || place == SEG_2)))
+		return w.wins;
+	return w.wins || w.equal;
+}
+
 static struct zaddr_verdict judge(void)
 {
 	const struct zaddr_facts facts = {
@@ -165,7 +192,7 @@ static struct zaddr_verdict judge(void)
 		.route = w.applied || fault == UNAPPLIED_ROUTE_COUNTS ? w.route : ZADDR_ROUTE_NONE,
 		.proxy = w.proxy,
 		.route_segment = w.route_seg,
-		.route_wins = w.wins,
+		.route_wins = route_wins(),
 		.route_hosts_mac = w.route_mac == w.host_mac,
 		.route_helds_mac = w.route_mac == w.held_mac,
 		.route_at = place_of(w.route_mac),
@@ -211,7 +238,7 @@ static bool waits(void)
 {
 	return w.t_spoke && w.place[w.host_mac] == NOWHERE && w.route != ZADDR_ROUTE_NONE &&
 	       (w.route == ZADDR_ROUTE_REMOTE || (!w.refused && t_on(w.route_mac, w.route_seg))) &&
-	       w.route_mac != w.host_mac && !w.wins;
+	       w.route_mac != w.host_mac && !route_wins();
 }
 
 /*
@@ -257,6 +284,8 @@ static void account(void)
 		w.t_answer = w.t_spoke = w.t_since = w.t_near = w.t_claim = w.t_asks = 0;
 	if (w.peer_active)
 		w.t_claim = 0;
+	if (w.host == ZADDR_HOST_NONE || w.host == ZADDR_HOST_WRITTEN || w.peer_active)
+		w.t_found = 0;
 	if (!w.t_claim)
 		w.t_contest = 0;
 	if (w.t_held && w.place[w.t_held_mac] != NOWHERE &&
@@ -291,7 +320,10 @@ static const char *is_wrong(void)
 					  : w.t_answer || moves());
 	/* a claim that nobody has answered, against an older route */
 	const bool claim = waits() ||
-			   (w.t_claim && up && (segment_of(place) || is_contested()) && !w.wins);
+			   (w.t_claim && up && (segment_of(place) || is_contested()) &&
+			    !route_wins()) ||
+			   (w.t_found && up && segment_of(place) && !route_wins() &&
+			    (remote || w.route_mac != w.host_mac));
 	bool again;
 
 	/* what a turn that is ahead will change is no fault yet */
@@ -306,6 +338,12 @@ static const char *is_wrong(void)
 		return "asked twice for one word at one place";
 	if (w.t_idle)
 		return "asked, and the host had only aged";
+	if (w.t_raised)
+		return "a row that zebra has found took a higher number, and nobody has answered";
+	if (w.t_beside)
+		return "a host that zebra has found is asked beside its turn";
+	if (w.t_found && w.peer_active)
+		return "a peer has heard the host, and its question is not dropped";
 	if (w.gateway)
 		return w.who == ZADDR_GATEWAY ? NULL : "a set has it, the entry is another's";
 	if (w.who == ZADDR_GATEWAY)
@@ -316,7 +354,8 @@ static const char *is_wrong(void)
 	if (w.said && w.said_proxy && !(peer_active && w.mac == w.route_mac) &&
 	    !(held && w.mac == w.t_held_mac))
 		return "said for a peer, and no active peer's word stands there";
-	if (own && !w.said && !(remote && w.wins) && !(peer && w.wins && w.route_mac != w.host_mac))
+	if (own && !w.said && !(remote && route_wins()) &&
+	    !(peer && route_wins() && w.route_mac != w.host_mac))
 		return "a host here answers, and is not said";
 	if (w.t_robbed)
 		return "an older route has taken the address from a host";
@@ -333,7 +372,8 @@ static const char *is_wrong(void)
 	if (remote && !own && w.who != ZADDR_REMOTE && !claim)
 		return "a route stands against nobody, and is not in force";
 	if (w.who == ZADDR_HOST && !w.said && up && !w.t_asks &&
-	    ((w.t_claim && (segment_of(place) || is_contested())) || (!peer && !w.t_since)))
+	    ((w.t_claim && (segment_of(place) || is_contested())) ||
+	     (!peer && !w.t_since && !(w.t_found && segment_of(place)))))
 		return "nobody knows whether the host answers, and it was not asked";
 	if (moves() && w.who == ZADDR_HOST && !w.t_asks && !(peer && w.route_mac == w.host_mac))
 		return "a host is said on at its new place, and it was not asked";
@@ -431,12 +471,12 @@ static void settle(void)
 	/* an older route against a claim: it has to be seen here, the claim is gone behind it */
 	if ((waits() || (w.t_claim && port_up(w.place[w.host_mac]) &&
 			 (segment_of(w.place[w.host_mac]) || is_contested()))) &&
-	    !w.gateway && !w.wins &&
+	    !w.gateway && !route_wins() &&
 	    (verdict.who == ZADDR_PEER || verdict.who == ZADDR_REMOTE ||
 	     (verdict.peer_active && !verdict.held)))
 		w.t_robbed = 1;
 	/* the same of a host that is on its way, whoever says another MAC */
-	if (moves() && !w.gateway && !w.wins &&
+	if (moves() && !w.gateway && !route_wins() &&
 	    (verdict.who == ZADDR_PEER || verdict.who == ZADDR_REMOTE))
 		w.t_robbed = 1;
 	/* that an active peer has heard the host is as good as an answer to its claim */
@@ -444,9 +484,18 @@ static void settle(void)
 	    (w.host == ZADDR_HOST_CLAIMED || w.host == ZADDR_HOST_CONTESTS) &&
 	    fault != CLAIM_OUTLIVES_THE_PEER)
 		w.host = ZADDR_HOST_OLD;
+	if (verdict.peer_active && w.host == ZADDR_HOST_FOUND && fault != FOUND_OUTLIVES_THE_PEER)
+		w.host = ZADDR_HOST_OLD;
+	/* the host gets the number above that of the route, and bgpd hears of it */
+	if (w.route != ZADDR_ROUTE_NONE && w.applied && w.route_mac != w.host_mac &&
+	    verdict.who == ZADDR_HOST && (verdict.newer || fault == FOUND_RAISES_THE_NUMBER)) {
+		w.t_raised |= w.t_found && !verdict.active;
+		w.equal = 0;
+	}
 	if (verdict.ask) {
 		w.asked = fault != QUESTION_NOT_NOTED;
 		w.t_idle |= w.t_since && !w.t_claim && !waits();
+		w.t_beside |= w.t_found && segment_of(w.place[w.host_mac]);
 		w.t_asks += w.t_asks < 2;
 	}
 	if (verdict.who != ZADDR_REMOTE)
@@ -495,7 +544,7 @@ static void route_ends(bool follows)
 			w.held_seg = w.route_seg;
 		}
 		/* what is older than a claim was not believed */
-		if (!w.gateway && !(w.t_claim && !w.wins && w.host_mac == w.route_mac &&
+		if (!w.gateway && !(w.t_claim && !route_wins() && w.host_mac == w.route_mac &&
 				    port_up(w.place[w.host_mac]))) {
 			w.t_held = 1;
 			w.t_held_mac = w.route_mac;
@@ -503,10 +552,13 @@ static void route_ends(bool follows)
 		}
 	}
 	w.route = w.applied = w.refused = w.route_mac = w.route_seg = w.proxy = w.wins = 0;
+	w.equal = 0;
 }
 
+enum number { LOWER, HIGHER, EQUAL };
+
 static void route_comes(enum zaddr_route route, uint8_t mac, uint8_t segment, bool proxy,
-			bool wins, bool refused)
+			enum number number, bool refused)
 {
 	const bool same = route == ZADDR_ROUTE_PEER && w.route == ZADDR_ROUTE_PEER &&
 			  w.route_mac == mac;
@@ -516,10 +568,11 @@ static void route_comes(enum zaddr_route route, uint8_t mac, uint8_t segment, bo
 	w.route_mac = mac;
 	w.route_seg = segment;
 	w.proxy = proxy;
-	w.wins = wins;
+	w.wins = number == HIGHER;
+	w.equal = number == EQUAL;
 	w.refused = refused;
 	/* what stands in the entry refuses it by its number */
-	if (route == ZADDR_ROUTE_REMOTE && !(w.said && !wins))
+	if (route == ZADDR_ROUTE_REMOTE && !(w.said && !route_wins()))
 		w.installed = 1;
 	if (may_apply())
 		route_applied();
@@ -533,6 +586,8 @@ static void host_says(uint8_t mac, bool answer)
 	const bool counts = up || w.place[mac] == NOWHERE;
 	/* the address is a host's elsewhere, and nobody here has answered for it */
 	const bool contests = w.who == ZADDR_REMOTE || w.host == ZADDR_HOST_CONTESTS;
+	/* the row that zebra has found stood against the route, and its host answers now */
+	const bool stood = w.t_found && answer && up && w.host_mac == mac && !route_wins();
 
 	if (w.gateway)
 		return;
@@ -541,8 +596,11 @@ static void host_says(uint8_t mac, bool answer)
 		return;
 	/* the word of a host with another MAC is newer than the route that is there */
 	if (w.host_mac != mac || w.who == ZADDR_REMOTE)
-		w.wins = 0;
+		w.wins = w.equal = 0;
+	if (stood && w.host == ZADDR_HOST_FOUND && fault != FOUND_ANSWERS_WITH_ITS_NUMBER)
+		w.equal = 0;
 	if (answer) {
+		w.t_found = 0;
 		w.host = ZADDR_HOST_ANSWERED;
 		w.asked = 0;
 		w.since = w.t_since = w.near = w.t_near = counts;
@@ -551,6 +609,7 @@ static void host_says(uint8_t mac, bool answer)
 		w.t_claim = w.t_asks = 0;
 	} else if (w.host == ZADDR_HOST_NONE || w.host_mac != mac) {
 		w.host = contests ? ZADDR_HOST_CONTESTS : ZADDR_HOST_CLAIMED;
+		w.t_found = 0;
 		w.asked = 0;
 		w.since = w.t_since = counts;
 		w.near = w.t_near = 0;
@@ -563,6 +622,22 @@ static void host_says(uint8_t mac, bool answer)
 		w.t_answer = w.near = w.t_near = 0;
 	}
 	w.host_mac = mac;
+	settle();
+	if (stood && (w.who == ZADDR_PEER || w.who == ZADDR_REMOTE))
+		w.t_robbed = 1;
+}
+
+/* The question to a host that zebra has found ends without an answer, and its row stays */
+static void nobody_answers(void)
+{
+	static const struct zask_do none;
+	const uint8_t place = w.place[w.host_mac];
+
+	if (w.gateway || !w.t_found || !segment_of(place) || !port_up(place))
+		return;
+	w.t_found = 0;
+	if (fault != FOUND_OUTLIVES_THE_QUESTION)
+		w.host = zask_host(w.host, ZASK_EV_NO_ANSWER, true, &none);
 	settle();
 }
 
@@ -611,6 +686,7 @@ static void zebra_restarts(void)
 	const struct world old = w;
 
 	w.route = w.applied = w.refused = w.route_mac = w.route_seg = w.proxy = w.wins = 0;
+	w.equal = w.t_found = 0;
 	no_hold();
 	no_host();
 	w.t_held = 0;
@@ -618,14 +694,16 @@ static void zebra_restarts(void)
 	w.told = w.t_bgpd = w.installed = w.peer_active = 0;
 	w.who = w.mac = w.active = w.said = w.said_proxy = 0;
 	if (old.host != ZADDR_HOST_NONE && old.host != ZADDR_HOST_WRITTEN) {
-		/* the row is read: a word of now. A claim cannot be told from one that aged */
-		w.host = old.host == ZADDR_HOST_ANSWERED ? ZADDR_HOST_ANSWERED : ZADDR_HOST_CLAIMED;
+		/* the row is read. An answer is one of now, anything else is only a row */
+		w.host = old.host == ZADDR_HOST_ANSWERED ? ZADDR_HOST_ANSWERED : ZADDR_HOST_FOUND;
+		w.t_found = w.host == ZADDR_HOST_FOUND;
+		if (w.t_found && fault == FOUND_IS_A_CLAIM)
+			w.host = ZADDR_HOST_CLAIMED;
 		w.host_mac = old.host_mac;
 		w.since = w.t_since = port_up(w.place[w.host_mac]) ||
 				      w.place[w.host_mac] == NOWHERE;
 		w.near = w.t_near = w.since && w.host == ZADDR_HOST_ANSWERED;
 		w.t_spoke = 1;
-		w.t_claim = w.host == ZADDR_HOST_CLAIMED;
 		w.t_answer = w.host == ZADDR_HOST_ANSWERED && port_up(w.place[w.host_mac]);
 	}
 	settle();
@@ -638,10 +716,12 @@ enum {
 	EV_ANSWER = EV_CLAIM + N_MACS,
 	EV_ROW_GOES = EV_ANSWER + N_MACS,
 	EV_READ,
+	EV_NO_ANSWER,
 	EV_PEER,
 	EV_PEER_REFUSED = EV_PEER + 16,
-	EV_REMOTE = EV_PEER_REFUSED + 4,
-	EV_ROUTE_ENDS = EV_REMOTE + 4,
+	EV_PEER_EQUAL = EV_PEER_REFUSED + 4,
+	EV_REMOTE = EV_PEER_EQUAL + 4,
+	EV_ROUTE_ENDS = EV_REMOTE + 6,
 	EV_ROUTE_REFUSED,
 	EV_HOLD_ENDS,
 	EV_SET,
@@ -675,25 +755,35 @@ static void step(uint8_t ev)
 		row_goes();
 	} else if (ev == EV_READ) {
 		row_is_read();
+	} else if (ev == EV_NO_ANSWER) {
+		nobody_answers();
 	} else if (ev < EV_PEER_REFUSED) {
 		const uint8_t kind = ev - EV_PEER;
 
-		route_comes(ZADDR_ROUTE_PEER, kind & 1, kind & 2 ? 2 : 1, kind & 4, kind & 8,
-			    false);
-	} else if (ev < EV_REMOTE) {
+		route_comes(ZADDR_ROUTE_PEER, kind & 1, kind & 2 ? 2 : 1, kind & 4,
+			    kind & 8 ? HIGHER : LOWER, false);
+	} else if (ev < EV_PEER_EQUAL) {
 		const uint8_t kind = ev - EV_PEER_REFUSED;
 
-		route_comes(ZADDR_ROUTE_PEER, kind & 1, kind & 2 ? 2 : 1, false, true, true);
+		route_comes(ZADDR_ROUTE_PEER, kind & 1, kind & 2 ? 2 : 1, false, HIGHER, true);
+	} else if (ev < EV_REMOTE) {
+		const uint8_t kind = ev - EV_PEER_EQUAL;
+
+		route_comes(ZADDR_ROUTE_PEER, kind & 1, kind & 2 ? 2 : 1, false, EQUAL, false);
 	} else if (ev < EV_ROUTE_ENDS) {
 		const uint8_t kind = ev - EV_REMOTE;
 
-		route_comes(ZADDR_ROUTE_REMOTE, kind & 1, 0, false, kind & 2, false);
+		route_comes(ZADDR_ROUTE_REMOTE, kind & 1, 0, false, kind / 2, false);
 	} else if (ev == EV_ROUTE_ENDS) {
 		route_ends(true);
 		settle();
 	} else if (ev == EV_ROUTE_REFUSED) {
 		if (w.route == ZADDR_ROUTE_PEER)
-			route_comes(w.route, w.route_mac, w.route_seg, w.proxy, w.wins, !w.refused);
+			route_comes(w.route, w.route_mac, w.route_seg, w.proxy,
+				    w.wins    ? HIGHER
+				    : w.equal ? EQUAL
+					      : LOWER,
+				    !w.refused);
 	} else if (ev == EV_HOLD_ENDS) {
 		no_hold();
 		w.t_held = 0;
@@ -772,17 +862,24 @@ static void event_name(char *buf, size_t len, uint8_t ev)
 		snprintfrr(buf, len, "the row goes");
 	else if (ev == EV_READ)
 		snprintfrr(buf, len, "the row is read");
+	else if (ev == EV_NO_ANSWER)
+		snprintfrr(buf, len, "the host of the row that zebra has found does not answer");
 	else if (ev < EV_PEER_REFUSED)
 		snprintfrr(buf, len, "a peer of segment %u says MAC %u%s%s",
 			   (ev - EV_PEER) & 2 ? 2 : 1, (ev - EV_PEER) & 1,
 			   (ev - EV_PEER) & 4 ? " by proxy" : "",
 			   (ev - EV_PEER) & 8 ? ", higher" : "");
-	else if (ev < EV_REMOTE)
+	else if (ev < EV_PEER_EQUAL)
 		snprintfrr(buf, len, "a peer of segment %u says MAC %u, refused",
 			   (ev - EV_PEER_REFUSED) & 2 ? 2 : 1, (ev - EV_PEER_REFUSED) & 1);
+	else if (ev < EV_REMOTE)
+		snprintfrr(buf, len, "a peer of segment %u says MAC %u, equal",
+			   (ev - EV_PEER_EQUAL) & 2 ? 2 : 1, (ev - EV_PEER_EQUAL) & 1);
 	else if (ev < EV_ROUTE_ENDS)
 		snprintfrr(buf, len, "another node says MAC %u%s", (ev - EV_REMOTE) & 1,
-			   (ev - EV_REMOTE) & 2 ? ", higher" : "");
+			   ev - EV_REMOTE < 2	? ""
+			   : ev - EV_REMOTE < 4 ? ", higher"
+						: ", equal");
 	else if (ev >= EV_PLACE && ev < EV_WRITTEN)
 		snprintfrr(buf, len, "MAC %u is at %s", (ev - EV_PLACE) / N_PLACES,
 			   places[(ev - EV_PLACE) % N_PLACES]);

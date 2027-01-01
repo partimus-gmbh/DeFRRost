@@ -16,6 +16,7 @@ static bool host_word(const struct zaddr_facts *facts)
 		return false;
 	case ZADDR_HOST_OLD:
 	case ZADDR_HOST_SILENT:
+	case ZADDR_HOST_FOUND:
 	case ZADDR_HOST_CLAIMED:
 	case ZADDR_HOST_CONTESTS:
 	case ZADDR_HOST_ANSWERED:
@@ -49,8 +50,9 @@ static bool host_active(const struct zaddr_facts *facts, bool peer)
 }
 
 /*
- * A host that has to answer has said that it has the address, and nobody has heard it
- * do so: it is asked, and what is older does not take the address from it meanwhile
+ * A host that has to answer has said that it has the address, or had it when zebra started,
+ * and nobody has heard it since: it is asked, and what is older does not take the address
+ * from it meanwhile
  */
 static bool claim_stands(const struct zaddr_facts *facts, bool peer)
 {
@@ -58,7 +60,8 @@ static bool claim_stands(const struct zaddr_facts *facts, bool peer)
 	if (facts->host_at.nowhere)
 		return host_word(facts) && !facts->route_hosts_mac &&
 		       (facts->route == ZADDR_ROUTE_REMOTE || peer);
-	if (facts->host != ZADDR_HOST_CLAIMED && facts->host != ZADDR_HOST_CONTESTS)
+	if (facts->host != ZADDR_HOST_CLAIMED && facts->host != ZADDR_HOST_CONTESTS &&
+	    facts->host != ZADDR_HOST_FOUND)
 		return false;
 	return facts->host_at.at_node && facts->host_at.port_up &&
 	       (facts->host_at.segment || contests(facts));
@@ -124,8 +127,12 @@ struct zaddr_verdict zaddr_judge(const struct zaddr_facts *facts)
 		return verdict;
 	}
 
-	/* what is older than a claim says nothing against it, nor that its host was heard */
-	if (claim && !facts->route_wins)
+	/*
+	 * What is older than a claim says nothing against it, nor that its host was heard. A
+	 * row that zebra has found is no newer than a peer that says the same host
+	 */
+	if (claim && !facts->route_wins &&
+	    !(facts->host == ZADDR_HOST_FOUND && facts->route_hosts_mac))
 		peer = false;
 	/* against another MAC a host has to be heard or asked, and to have the higher number */
 	if (peer && host && !facts->route_hosts_mac &&
@@ -164,10 +171,16 @@ struct zaddr_verdict zaddr_judge(const struct zaddr_facts *facts)
 			      (verdict.held && peer_counts(&facts->held_at, facts->held_segment));
 	verdict.said = active || verdict.peer_active;
 	verdict.said_proxy = verdict.said && !active;
+	/* a row that zebra has found says nothing against a route before its host has answered */
+	verdict.newer = host && facts->route != ZADDR_ROUTE_NONE && !facts->route_hosts_mac &&
+			(active || facts->host != ZADDR_HOST_FOUND);
 	/*
 	 * Nobody knows whether the host is there: it has only claimed the address, or it
-	 * spoke at another place. There is no question to one that has only aged.
+	 * spoke at another place. There is no question from here to one that has only aged, nor
+	 * to one of a segment that zebra has found: those wait for their turn
 	 */
+	if (facts->host == ZADDR_HOST_FOUND && facts->host_at.segment)
+		return verdict;
 	if (host && (moves || !verdict.said) && !facts->host_asked) {
 		if (facts->host_at.nowhere)
 			verdict.ask = claim &&

@@ -35,6 +35,12 @@ enum zaddr_host {
 	 * it has ended without an answer since, see zebra_evpn_neigh_ask.h
 	 */
 	ZADDR_HOST_SILENT,
+	/*
+	 * the row was there when zebra started, and its host has not answered this zebra. That
+	 * is no word of now: at a segment the host is asked once, see zebra_evpn_neigh_ask.h.
+	 * Until the outcome it keeps its row, and nobody is told anything for it
+	 */
+	ZADDR_HOST_FOUND,
 	/* a host has only said that it has the address, no answer of it was heard yet */
 	ZADDR_HOST_CLAIMED,
 	/* the same, and a route from another node had the address with another MAC */
@@ -135,6 +141,8 @@ struct zaddr_verdict {
 	bool held;
 	/* the kernel is to ask the host */
 	bool ask;
+	/* the host's word is newer than a route with another MAC, and gets the higher number */
+	bool newer;
 	/* bgpd has it as an address of this node, and for whom */
 	bool said;
 	bool said_proxy;
