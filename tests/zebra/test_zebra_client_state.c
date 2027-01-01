@@ -520,13 +520,13 @@ static bool ipset_there(unsigned int n)
 	return zebra_pbr_lookup_ipset_pername(name);
 }
 
-static void ipset_entry_says(const struct life *life, unsigned int n)
+/* the entry alone, in a set that is there */
+static void entry_alone_says(const struct life *life, unsigned int n)
 {
 	struct stream *s = message(ZEBRA_IPSET_ENTRY_ADD);
 	char name[ZEBRA_IPSET_NAME_SIZE];
 	struct prefix p;
 
-	ipset_says(life, n);
 	ipset_name(name, n);
 	str2prefix("192.0.2.0/24", &p);
 	stream_putl(s, 1);
@@ -541,6 +541,12 @@ static void ipset_entry_says(const struct life *life, unsigned int n)
 		stream_putw(s, 0);
 	stream_putc(s, 0);
 	says(life->client, s);
+}
+
+static void ipset_entry_says(const struct life *life, unsigned int n)
+{
+	ipset_says(life, n);
+	entry_alone_says(life, n);
 }
 
 static int ipset_entry_is(struct hash_bucket *b, void *arg)
@@ -2033,6 +2039,22 @@ static void given_back_by_the_old(void)
 	ends(&new);
 }
 
+/* The next life has an entry in a set that only the last one said. */
+static void entries_go_with_their_set(void)
+{
+	struct life old = begins(ZEBRA_ROUTE_BGP, 0), new;
+	bool ok;
+
+	ipset_entry_says(&old, 0);
+	new = begins(ZEBRA_ROUTE_BGP, 0);
+	entry_alone_says(&new, 0);
+	ok = ipset_entry_there(0);
+	ends(&old);
+	check("PBR set", "its entries go with it, whoever said them",
+	      ok && !ipset_there(0) && !ipset_entry_there(0));
+	ends(&new);
+}
+
 /* The daemon starts again. The process of its last life has ended before that, or lives. */
 static bool older_warned(bool lives)
 {
@@ -2162,6 +2184,7 @@ int main(int argc, char **argv)
 	restart_keeps_ra();
 	same_range_again();
 	given_back_by_the_old();
+	entries_go_with_their_set();
 	vrf_labels_move();
 	vrf_labels_of_two_types();
 	backup_alone();

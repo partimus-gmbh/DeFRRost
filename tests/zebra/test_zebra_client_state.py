@@ -81,6 +81,7 @@ for kind in ["label range", "table range"]:
     TestZebraClientState.okfail(
         kind + ", an earlier session does not give back what the next one has"
     )
+TestZebraClientState.okfail("PBR set, its entries go with it, whoever said them")
 for case in [
     "the late end leaves the label that another VRF has now",
     "the late end leaves the label that another family has still",
