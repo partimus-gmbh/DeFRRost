@@ -10,7 +10,9 @@ The leaf that serves a port-active segment loses LACP with the server, and its l
 - It gives the role to the other leaf, which is announced, whichever of the two does not hear
   the other one. It takes the role back when they hear each other.
 - When nobody hears the server each leaf gives the role away once at most.
-- A leaf that is alone keeps the role, until another one comes.
+- A leaf that is alone keeps the role, until another one comes. It is alone beside a node that hosts
+  are reached by and that has no Ethernet Segment route, and beside one that only the bgpd before the
+  one that runs has named.
 - With non-revertive the other leaf keeps the role.
 - With link-hold admin-down the silent link goes down, and the role stays where it is.
 - No route says whether the other leaf hears the server. So two cases stay as they are: a leaf that
@@ -20,6 +22,7 @@ The leaf that serves a port-active segment loses LACP with the server, and its l
 """
 
 import os
+import signal
 import sys
 
 import pytest
@@ -34,7 +37,16 @@ import lost_host as lost
 from lib import topotest
 from lib.evpn_segment import link_hold_ok
 from lib.topogen import get_topogen
-from port_active import MEMBER, announced, configured, lab, within, zebra_es
+from port_active import (
+    MEMBER,
+    announced,
+    configured,
+    lab,
+    signalled,
+    start_daemons,
+    within,
+    zebra_es,
+)
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.evpn, pytest.mark.mgmtd]
 
@@ -140,6 +152,49 @@ def test_the_other_leaf_is_back_before_the_election():
     within(5, lambda: announced("leaf1"), "leaf1 is alone")
     host.cmd("leaf2", "ip link set leaf2-eth1 up")
     within(15, lambda: host.serves_the_host("leaf2"), "leaf2 serves")
+
+
+def test_a_next_hop_that_can_not_be_elected_gets_no_role():
+    "leaf1 gives the role to leaf2 alone, and has it back when leaf2 goes."
+    with lost.NextHopAlone():
+        lost.host_link("leaf2", "down")
+        within(10, lambda: announced("leaf1"), "leaf1 is alone")
+        host.lacp_lost(True)
+        lost.stays("leaf1", 15, "the other node can not be elected")
+        lost.host_link("leaf2", "up")
+        within(15, lambda: host.serves_the_host("leaf2"), "leaf2 is back, and serves")
+        lost.host_link("leaf2", "down")
+        within(15, lambda: host.serves("leaf1"), "leaf1 is back without LACP")
+
+
+def test_a_port_comes_up_beside_a_next_hop_that_can_not_be_elected():
+    with lost.NextHopAlone():
+        host.lacp_lost(True)
+        for leaf in MEMBER:
+            lost.host_link(leaf, "down")
+        within(30, announced, "no leaf is announced")
+        lost.host_link("leaf1", "up")
+        within(15, lambda: host.serves("leaf1"), "leaf1 serves without LACP")
+
+
+def test_the_role_is_not_given_to_a_node_of_the_bgpd_before():
+    "leaf2 goes while bgpd of leaf1 restarts gracefully, and zebra has it until that is over."
+    host.graceful(True)
+    try:
+        host.in_order()
+        assert signalled("leaf1", "bgpd", signal.SIGKILL)
+        host.cmd("leaf2", "ip link set leaf2-eth0 down")
+        lost.host_link("leaf2", "down")
+        host.lacp_lost(True)
+        lost.stays("leaf1", lost.LOST[RATE] + 2, "bgpd is away")
+        start_daemons("leaf1", "bgpd")
+        lost.stays("leaf1", 30, "bgpd is back, leaf2 is not")
+        host.cmd("leaf2", "ip link set leaf2-eth0 up")
+        lost.host_link("leaf2", "up")
+        within(30, lambda: host.serves_the_host("leaf2"), "leaf2 is back, and serves")
+    finally:
+        host.cmd("leaf2", "ip link set leaf2-eth0 up")
+        host.graceful(False)
 
 
 if __name__ == "__main__":

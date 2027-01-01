@@ -10,10 +10,15 @@ LACP is lost when the kernel has heard nothing for three times the interval that
 asked for: 3 s at the fast rate, 90 s at the slow one.
 """
 
+import json
+import os
+import subprocess
+
 import late_host as host
 from lib import topotest
+from lib.mgmt_edit import edits_ok, typed_merge, vrf_xpath
 from lib.topogen import get_topogen
-from port_active import MEMBER, announced, forwards, within
+from port_active import CWD, ESI, MEMBER, VNIS, announced, forwards, within, zebra_es
 
 LOST = {"fast": 3, "slow": 90}
 # until the host has its new link, behind the end of that time
@@ -76,6 +81,64 @@ def nobody_hears(rate, record):
     for leaf in MEMBER:
         host.lacp_lost(False, leaf=leaf)
     within(SPEAKS, lambda: host.serves_the_host("leaf1"), "leaf1 serves")
+
+
+class NextHopAlone:
+    """In a with block: one more node has the Ethernet A-D routes of the segment, for leaf1, and
+    no Ethernet Segment route. So hosts are reached by it, and it can not be elected."""
+
+    ADDRESS = "10.0.0.9"
+    SPEAKER = os.path.join(CWD, "../bgp_evpn_prefix_gateway/route_speaker.py")
+
+    def _neighbor(self, there):
+        "leaf1 has it as a neighbor, or not."
+        leaf = get_topogen().gears["leaf1"]
+        if not there:
+            path = "/frr-bgp:bgp/neighbor[address='%s']" % self.ADDRESS
+            edits_ok(leaf, [("remove", vrf_xpath("default", path), None)])
+            return
+        neighbor = {
+            "address": self.ADDRESS,
+            "remote-as": "internal",
+            "address-family": {"l2vpn-evpn": {"admin-state": "enable"}},
+        }
+        content = {"frr-bgp:bgp": {"neighbor": [neighbor]}}
+        edits_ok(leaf, [typed_merge(leaf, "default", content)])
+
+    def _is_there(self):
+        vteps = zebra_es("leaf1").get("vteps", [])
+        mine = [vtep for vtep in vteps if vtep["vtep"] == self.ADDRESS]
+        if mine and mine[0].get("nexthopId") and not mine[0]["esRoute"]:
+            return None
+        return str(vteps)
+
+    def __enter__(self):
+        host.cmd("leaf3", "ip addr add %s/24 dev leaf3-eth0" % self.ADDRESS)
+        self._neighbor(True)
+        node = get_topogen().gears["leaf3"]
+        with open(os.path.join(node.logdir, "leaf3", "speaker.log"), "a") as log:
+            self.speaker = node.popen(
+                ["python3", self.SPEAKER, self.ADDRESS, "10.0.0.1", "65000", "65000"],
+                stdin=subprocess.PIPE,
+                stdout=log,
+                stderr=subprocess.STDOUT,
+                universal_newlines=True,
+            )
+        esi = ESI.replace(":", "")
+        said = {"rd": self.ADDRESS, "vtep": self.ADDRESS, "esi-label": True}
+        said["rts"] = list(VNIS)
+        said["routes"] = [{"type": "segment", "esi": esi}]
+        said["routes"] += [{"type": "evi", "esi": esi, "l2vni": vni} for vni in VNIS]
+        self.speaker.stdin.write(json.dumps(said) + "\n")
+        self.speaker.stdin.flush()
+        within(30, self._is_there, "leaf1 has the node as a next hop alone")
+        return self
+
+    def __exit__(self, *_):
+        self.speaker.terminate()
+        self.speaker.wait()
+        self._neighbor(False)
+        host.cmd("leaf3", "ip addr del %s/24 dev leaf3-eth0" % self.ADDRESS)
 
 
 def leaves_come_up_deaf():
