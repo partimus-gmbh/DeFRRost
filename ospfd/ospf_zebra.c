@@ -592,6 +592,10 @@ void ospf_zebra_update_prefix_sid(const struct sr_prefix *srp)
 	struct listnode *node;
 	struct ospf_path *path;
 
+	/* an index that the block has no label for */
+	if (srp->label_in == MPLS_INVALID_LABEL)
+		return;
+
 	/* Prepare message. */
 	memset(&zl, 0, sizeof(zl));
 	zl.type = ZEBRA_LSP_OSPF_SR;
@@ -701,6 +705,9 @@ void ospf_zebra_update_prefix_sid(const struct sr_prefix *srp)
 void ospf_zebra_delete_prefix_sid(const struct sr_prefix *srp)
 {
 	struct zapi_labels zl;
+
+	if (srp->label_in == MPLS_INVALID_LABEL)
+		return;
 
 	osr_debug("SR (%s): Delete Labels %u for Prefix (%s:%u:%u)%pFX", __func__, srp->label_in,
 		  OSPF_DEBUG_VRF_ID(VRF_DEFAULT), (struct prefix *)&srp->prefv4);
