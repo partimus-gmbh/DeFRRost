@@ -187,15 +187,17 @@ def graceful(on):
 #
 
 
-def lacp_lost(lost, hooks=("ingress", "egress")):
-    "The host does not hear LACP on this link, or does not say it, or both."
-    get_topogen().net["hm"].cmd("tc qdisc del dev %s clsact" % PORT)
+def lacp_lost(lost, hooks=("ingress", "egress"), leaf=BACK, every_frame=False):
+    """The host does not hear LACP on the link to the leaf, or does not say it, or both.
+    every_frame: nor any other frame."""
+    port = MEMBER[leaf]
+    get_topogen().net["hm"].cmd("tc qdisc del dev %s clsact" % port)
     if not lost:
         return
-    cmd("hm", "tc qdisc add dev %s clsact" % PORT)
+    cmd("hm", "tc qdisc add dev %s clsact" % port)
     for hook in hooks:
-        words = "dst_mac %s action drop" % SLOW_PROTOCOLS
-        cmd("hm", "tc filter add dev %s %s flower %s" % (PORT, hook, words))
+        what = "matchall" if every_frame else "flower dst_mac " + SLOW_PROTOCOLS
+        cmd("hm", "tc filter add dev %s %s %s action drop" % (port, hook, what))
 
 
 def updelay(ms):
@@ -213,7 +215,8 @@ def in_the_bond(inside):
 
 def as_ever():
     "The host is not late."
-    lacp_lost(False)
+    for leaf in MEMBER:
+        lacp_lost(False, leaf=leaf)
     updelay(0)
     if "master bond0" not in get_topogen().net["hm"].cmd("ip link show " + PORT):
         in_the_bond(True)
