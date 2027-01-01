@@ -472,7 +472,7 @@ extern bool zneigh_announced(const struct zneigh_facts *facts, const struct znei
 extern bool zneigh_row_answers(const struct zneigh_row *row);
 /*
  * The kernel has no answer of a host with this MAC in the row and does not ask it: the row
- * is stale, or it is another one that zebra has written over since
+ * is stale, or the kernel is going to ask, or it is another one that zebra has written over since
  */
 extern bool zneigh_row_silent(const struct zneigh_row *row, const struct ethaddr *mac);
 extern enum zaddr_spoke zneigh_row_spoke(const struct zneigh_row *row);

@@ -609,7 +609,7 @@ bool zneigh_row_answers(const struct zneigh_row *row)
 
 bool zneigh_row_silent(const struct zneigh_row *row, const struct ethaddr *mac)
 {
-	return !mac_same(&row->mac, mac) || CHECK_FLAG(row->state, NUD_STALE);
+	return !mac_same(&row->mac, mac) || CHECK_FLAG(row->state, STATES_UNASKED);
 }
 
 enum zaddr_spoke zneigh_row_spoke(const struct zneigh_row *row)

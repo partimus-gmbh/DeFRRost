@@ -72,7 +72,7 @@ struct zask_facts {
 	bool shared;
 	/* the port of the segment is up */
 	bool in_reach;
-	/* the kernel's row has the MAC and is stale, or zebra is to make it so */
+	/* the kernel's row has the MAC, no answer and no question, or zebra is to make it so */
 	bool silent;
 	/* the route of a peer says that the host answers there. A held word is none */
 	bool peer_active;
