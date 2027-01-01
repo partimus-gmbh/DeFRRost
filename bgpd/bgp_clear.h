@@ -105,6 +105,5 @@ extern void bgp_clear_named_soft_out(const struct bgp *bgp, struct bgp_cfg_out *
  * update of the graceful restart flags and no message to zebra here.
  */
 extern void bgp_clear_peer_soft_in(struct bgp *bgp, const char *name, struct bgp_cfg_out *out);
-extern void bgp_clear_group_soft_in(struct bgp *bgp, const char *name, struct bgp_cfg_out *out);
 
 #endif /* _FRR_BGP_CLEAR_H */

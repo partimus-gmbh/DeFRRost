@@ -3711,49 +3711,24 @@ static void bgp_gr_update_mode_of_all_peers(struct bgp *bgp,
 	struct listnode *node = {0};
 	struct listnode *nnode = {0};
 	enum peer_mode peer_old_state = PEER_INVALID;
-	struct peer_group *group;
-	struct peer *member;
 
 	for (ALL_LIST_ELEMENTS(bgp->peer, node, nnode, peer)) {
-		if (!CHECK_FLAG(peer->sflags, PEER_STATUS_GROUP)) {
-			peer_old_state = bgp_peer_gr_mode_get(peer);
-			if (peer_old_state != PEER_GLOBAL_INHERIT)
-				continue;
+		peer_old_state = bgp_peer_gr_mode_get(peer);
+		if (peer_old_state != PEER_GLOBAL_INHERIT)
+			continue;
 
-			bgp_peer_inherit_global_gr_mode(peer, global_new_state);
-			bgp_peer_gr_flags_update(peer);
+		bgp_peer_inherit_global_gr_mode(peer, global_new_state);
+		bgp_peer_gr_flags_update(peer);
 
-			if (BGP_DEBUG(graceful_restart, GRACEFUL_RESTART))
-				zlog_debug("%pBP: Inherited Global GR mode, GR flags 0x%x peer flags 0x%" PRIx64
-					   "...resetting session",
-					   peer, peer->peer_gr_new_status_flag, peer->flags);
+		if (BGP_DEBUG(graceful_restart, GRACEFUL_RESTART))
+			zlog_debug("%pBP: Inherited Global GR mode, GR flags 0x%x peer flags 0x%" PRIx64
+				   "...resetting session",
+				   peer, peer->peer_gr_new_status_flag, peer->flags);
 
-			peer_set_last_reset(peer, PEER_DOWN_CAPABILITY_CHANGE);
+		peer_set_last_reset(peer, PEER_DOWN_CAPABILITY_CHANGE);
 
-			if (!peer_notify_config_change(peer->connection))
-				bgp_session_reset_safe(peer, &nnode);
-		} else {
-			group = peer->group;
-			for (ALL_LIST_ELEMENTS(group->peer, node, nnode, member)) {
-				peer_old_state = bgp_peer_gr_mode_get(member);
-				if (peer_old_state != PEER_GLOBAL_INHERIT)
-					continue;
-
-				bgp_peer_inherit_global_gr_mode(member, global_new_state);
-				bgp_peer_gr_flags_update(member);
-
-				if (BGP_DEBUG(graceful_restart, GRACEFUL_RESTART))
-					zlog_debug("%pBP: Inherited Global GR mode, GR flags 0x%x peer flags 0x%" PRIx64
-						   "...resetting session",
-						   member, member->peer_gr_new_status_flag,
-						   member->flags);
-
-				peer_set_last_reset(member, PEER_DOWN_CAPABILITY_CHANGE);
-
-				if (!peer_notify_config_change(member->connection))
-					bgp_session_reset(member);
-			}
-		}
+		if (!peer_notify_config_change(peer->connection))
+			bgp_session_reset_safe(peer, &nnode);
 	}
 }
 
@@ -3914,9 +3889,6 @@ unsigned int bgp_peer_gr_action(struct peer *peer, enum peer_mode old_state,
 {
 	enum global_mode global_gr_mode;
 	bool session_reset = true;
-	struct peer_group *group;
-	struct peer *member;
-	struct listnode *node, *nnode;
 
 	if (old_state == new_state)
 		return BGP_GR_NO_OPERATION;
@@ -3962,21 +3934,10 @@ unsigned int bgp_peer_gr_action(struct peer *peer, enum peer_mode old_state,
 		if (event_is_scheduled(peer->bgp->t_startup))
 			peer->bgp->gr_select_defer_evaluated = false;
 
-		if (!CHECK_FLAG(peer->sflags, PEER_STATUS_GROUP)) {
-			peer_set_last_reset(peer, PEER_DOWN_CAPABILITY_CHANGE);
+		peer_set_last_reset(peer, PEER_DOWN_CAPABILITY_CHANGE);
 
-			if (!peer_notify_config_change(peer->connection))
-				bgp_session_reset(peer);
-		} else {
-			group = peer->group;
-			for (ALL_LIST_ELEMENTS(group->peer, node, nnode, member)) {
-				peer_set_last_reset(member, PEER_DOWN_CAPABILITY_CHANGE);
-				bgp_peer_move_to_gr_mode(member, new_state);
-
-				if (!peer_notify_config_change(member->connection))
-					bgp_session_reset(member);
-			}
-		}
+		if (!peer_notify_config_change(peer->connection))
+			bgp_session_reset(peer);
 	}
 
 	return BGP_GR_SUCCESS;

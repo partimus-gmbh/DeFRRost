@@ -8219,8 +8219,7 @@ void bgp_evpn_own_address_gone(struct event *event)
 		bool kept = CHECK_FLAG(peer->af_flags[AFI_L2VPN][SAFI_EVPN],
 				       PEER_FLAG_SOFT_RECONFIG);
 
-		if (CHECK_FLAG(peer->sflags, PEER_STATUS_GROUP) ||
-		    !peer_established(peer->connection))
+		if (!peer_established(peer->connection))
 			continue;
 		if (bgp_debug_update(peer, NULL, NULL, 1))
 			zlog_debug("%pBP: an own tunnel address has gone, its EVPN routes are %s",

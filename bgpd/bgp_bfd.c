@@ -305,8 +305,6 @@ static bool bgp_peer_bfd_sync(struct peer *p);
 
 void bgp_peer_config_apply(struct peer *p)
 {
-	assert(!CHECK_FLAG(p->sflags, PEER_STATUS_GROUP));
-
 	bfd_sess_set_timers_set(p->bfd_config->session, p->bfd_config->detection_multiplier,
 				p->bfd_config->min_rx, p->bfd_config->min_tx, p->bfd_config->set);
 	bfd_sess_set_cbit(p->bfd_config->session, p->bfd_config->cbit);
@@ -475,10 +473,6 @@ void bgp_peer_bfd_update_source(struct peer *p)
 	if (!p->bfd_config)
 		return;
 
-	/* Nothing to do for groups. */
-	if (CHECK_FLAG(p->sflags, PEER_STATUS_GROUP))
-		return;
-
 	/*
 	 * Equal parameters do not tell the session is installed: whoever
 	 * uninstalled it (bgp_stop() at a source or hop count change), the
@@ -507,7 +501,6 @@ static void bgp_peer_bfd_reset(struct peer *p)
 void bgp_peer_configure_bfd(struct peer *p, bool manual)
 {
 	/* Groups should not call this. */
-	assert(!CHECK_FLAG(p->sflags, PEER_STATUS_GROUP));
 
 	/* Already configured, skip it. */
 	if (p->bfd_config) {
@@ -551,7 +544,6 @@ void bgp_peer_configure_bfd(struct peer *p, bool manual)
 static void bgp_peer_remove_bfd(struct peer *p)
 {
 	/* Groups should not call this. */
-	assert(!CHECK_FLAG(p->sflags, PEER_STATUS_GROUP));
 
 	if (!p->bfd_config)
 		return;
@@ -579,13 +571,8 @@ void bgp_peer_remove_bfd_config(struct peer *p)
  */
 void bgp_bfd_peer_config_write(struct vty *vty, struct peer *peer, const char *addr)
 {
-	/*
-	 * Always show group BFD configuration, but peer only when explicitly
-	 * configured.
-	 */
-	if ((!CHECK_FLAG(peer->sflags, PEER_STATUS_GROUP)
-	     && peer->bfd_config->manual)
-	    || CHECK_FLAG(peer->sflags, PEER_STATUS_GROUP)) {
+	/* only when explicitly configured */
+	if (peer->bfd_config->manual) {
 #if HAVE_BFDD > 0
 		vty_out(vty, " neighbor %s bfd\n", addr);
 #else

@@ -1023,12 +1023,6 @@ void bgp_clear_peer_soft_in(struct bgp *bgp, const char *name, struct bgp_cfg_ou
 			      BGP_CLEAR_SOFT_IN, name);
 }
 
-void bgp_clear_group_soft_in(struct bgp *bgp, const char *name, struct bgp_cfg_out *out)
-{
-	bgp_clear_with_output(NULL, out, bgp, AFI_UNSPEC, SAFI_UNSPEC, clear_group,
-			      BGP_CLEAR_SOFT_IN, name);
-}
-
 #include "bgpd/bgp_vty_clippy.c"
 
 DEFUN_HIDDEN (bgp_local_mac,
@@ -8523,7 +8517,7 @@ static void bgp_config_write_redistribute(struct vty *vty, struct bgp *bgp,
 }
 
 /*
- * peer-group helpers for config-write (peergroup_flag_check() and
+ * helpers for config-write (peergroup_flag_check() and
  * peergroup_af_flag_check() are in bgpd.c)
  */
 
@@ -8532,21 +8526,6 @@ static bool peergroup_filter_check(struct peer *peer, afi_t afi, safi_t safi,
 {
 	struct bgp_filter *filter;
 	filter = &peer->filter[afi][safi];
-
-	if (peer_group_active(peer)) {
-		/* This is required because the filter_override stores only the filter type.
-		 * To determine whether exist-map or non-exist-map is configured along with adv-map filter,
-		 * 'advmap.condition == direct' is evaluated where 'direct' should be passed appropriately by the caller */
-		if (type == PEER_FT_ADVERTISE_MAP) {
-			if (CHECK_FLAG(peer->filter_override[afi][safi][RMAP_OUT], type)) {
-				/* Only return true if the condition matches what we're checking for */
-				return (filter->advmap.condition == direct);
-			}
-			return false;
-		}
-		return !!CHECK_FLAG(peer->filter_override[afi][safi][direct],
-				    type);
-	}
 
 	switch (type) {
 	case PEER_FT_DISTRIBUTE_LIST:
@@ -8567,30 +8546,15 @@ static bool peergroup_filter_check(struct peer *peer, afi_t afi, safi_t safi,
 	}
 }
 
-/* Return true if the addpath type is set for peer and different from
- * peer-group.
- */
+/* Return true if the addpath type is set for peer. */
 static bool peergroup_af_addpath_check(struct peer *peer, afi_t afi,
 				       safi_t safi)
 {
-	enum bgp_addpath_strat type, g_type;
+	enum bgp_addpath_strat type;
 
 	type = peer->addpath_type[afi][safi];
 
-	if (type != BGP_ADDPATH_NONE) {
-		if (peer_group_active(peer)) {
-			g_type = peer->group->conf->addpath_type[afi][safi];
-
-			if (type != g_type)
-				return true;
-			else
-				return false;
-		}
-
-		return true;
-	}
-
-	return false;
+	return type != BGP_ADDPATH_NONE;
 }
 
 /* This is part of the address-family block (unicast only) */
@@ -8802,9 +8766,7 @@ static void bgp_config_write_default_flag(struct vty *vty, struct peer *peer, co
 static void bgp_config_write_peer_global(struct vty *vty, struct bgp *bgp,
 					 struct peer *peer)
 {
-	struct peer *g_peer = NULL;
 	char *addr;
-	int if_pg_printed = false;
 	int if_ras_printed = false;
 
 	/* Skip dynamic neighbors. */
@@ -8825,10 +8787,7 @@ static void bgp_config_write_peer_global(struct vty *vty, struct bgp *bgp,
 		else
 			vty_out(vty, " neighbor %s interface", addr);
 
-		if (peer_group_active(peer)) {
-			vty_out(vty, " peer-group %s", peer->group->name);
-			if_pg_printed = true;
-		} else if (peer->as_type == AS_SPECIFIED) {
+		if (peer->as_type == AS_SPECIFIED) {
 			vty_out(vty, " remote-as %s", peer->as_pretty);
 			if_ras_printed = true;
 		} else if (peer->as_type == AS_INTERNAL) {
@@ -8845,60 +8804,16 @@ static void bgp_config_write_peer_global(struct vty *vty, struct bgp *bgp,
 		vty_out(vty, "\n");
 	}
 
-	/* remote-as and peer-group */
-	/* peer is a member of a peer-group */
-	if (peer_group_active(peer)) {
-		g_peer = peer->group->conf;
-
-		/* For swpX peers we displayed the peer-group
-		 * via 'neighbor swpX interface peer-group PGNAME' */
-		if (!if_pg_printed)
-			vty_out(vty, " neighbor %s peer-group %s\n", addr, peer->group->name);
-
-		if ((g_peer->as_type != peer->as_type ||
-		     (peer->as_type == AS_SPECIFIED && g_peer->as != peer->as)) &&
-		    !if_ras_printed) {
-			if (peer->as_type == AS_SPECIFIED) {
-				vty_out(vty, " neighbor %s remote-as %s\n",
-					addr, peer->as_pretty);
-			} else if (peer->as_type == AS_INTERNAL) {
-				vty_out(vty,
-					" neighbor %s remote-as internal\n",
-					addr);
-			} else if (peer->as_type == AS_EXTERNAL) {
-				vty_out(vty,
-					" neighbor %s remote-as external\n",
-					addr);
-			} else if (CHECK_FLAG(peer->as_type, AS_AUTO)) {
-				vty_out(vty, " neighbor %s remote-as auto\n",
-					addr);
-			}
-		}
-	}
-
-	/* peer is NOT a member of a peer-group */
-	else {
-		/* peer is a peer-group, declare the peer-group */
-		if (CHECK_FLAG(peer->sflags, PEER_STATUS_GROUP)) {
-			vty_out(vty, " neighbor %s peer-group\n", addr);
-		}
-
-		if (!if_ras_printed) {
-			if (peer->as_type == AS_SPECIFIED) {
-				vty_out(vty, " neighbor %s remote-as %s\n",
-					addr, peer->as_pretty);
-			} else if (peer->as_type == AS_INTERNAL) {
-				vty_out(vty,
-					" neighbor %s remote-as internal\n",
-					addr);
-			} else if (peer->as_type == AS_EXTERNAL) {
-				vty_out(vty,
-					" neighbor %s remote-as external\n",
-					addr);
-			} else if (CHECK_FLAG(peer->as_type, AS_AUTO)) {
-				vty_out(vty, " neighbor %s remote-as auto\n",
-					addr);
-			}
+	/* remote-as */
+	if (!if_ras_printed) {
+		if (peer->as_type == AS_SPECIFIED) {
+			vty_out(vty, " neighbor %s remote-as %s\n", addr, peer->as_pretty);
+		} else if (peer->as_type == AS_INTERNAL) {
+			vty_out(vty, " neighbor %s remote-as internal\n", addr);
+		} else if (peer->as_type == AS_EXTERNAL) {
+			vty_out(vty, " neighbor %s remote-as external\n", addr);
+		} else if (CHECK_FLAG(peer->as_type, AS_AUTO)) {
+			vty_out(vty, " neighbor %s remote-as auto\n", addr);
 		}
 	}
 
@@ -8975,14 +8890,10 @@ static void bgp_config_write_peer_global(struct vty *vty, struct bgp *bgp,
 	 * written, while a purely inherited value must not.
 	 */
 	if (peer->cfg_ttl != 0) {
-		if (!peer_group_active(peer) || CHECK_FLAG(peer->flags, PEER_FLAG_EBGP_MULTIHOP)) {
-			if (peer->cfg_ttl != MAXTTL)
-				vty_out(vty, " neighbor %s ebgp-multihop %d\n", addr,
-					peer->cfg_ttl);
-			else
-				vty_out(vty, " neighbor %s ebgp-multihop\n",
-					addr);
-		}
+		if (peer->cfg_ttl != MAXTTL)
+			vty_out(vty, " neighbor %s ebgp-multihop %d\n", addr, peer->cfg_ttl);
+		else
+			vty_out(vty, " neighbor %s ebgp-multihop\n", addr);
 	}
 
 	/* aigp */
@@ -9003,11 +8914,7 @@ static void bgp_config_write_peer_global(struct vty *vty, struct bgp *bgp,
 
 	/* ttl-security hops */
 	if (peer->gtsm_hops != BGP_GTSM_HOPS_DISABLED) {
-		if (!peer_group_active(peer)
-		    || g_peer->gtsm_hops != peer->gtsm_hops) {
-			vty_out(vty, " neighbor %s ttl-security hops %d\n",
-				addr, peer->gtsm_hops);
-		}
+		vty_out(vty, " neighbor %s ttl-security hops %d\n", addr, peer->gtsm_hops);
 	}
 
 	/* disable-connected-check */
@@ -9071,8 +8978,7 @@ static void bgp_config_write_peer_global(struct vty *vty, struct bgp *bgp,
 	 * "timers bgp connect"), where it is not the one of the profile that
 	 * is active now.
 	 */
-	else if (!peer_group_active(peer) &&
-		 peer_cfg_connect_retry(peer) != frr_profile_uint(&bgp_profile_connect_retry))
+	else if (peer_cfg_connect_retry(peer) != frr_profile_uint(&bgp_profile_connect_retry))
 		vty_out(vty, " neighbor %s timers connect %u\n", addr,
 			peer_cfg_connect_retry(peer));
 
@@ -9083,8 +8989,7 @@ static void bgp_config_write_peer_global(struct vty *vty, struct bgp *bgp,
 	/* Save config even though flag is not set if default values have been
 	 * changed
 	 */
-	else if (!peer_group_active(peer) && !peer->delayopen
-		 && peer->bgp->default_delayopen != BGP_DEFAULT_DELAYOPEN)
+	else if (!peer->delayopen && peer->bgp->default_delayopen != BGP_DEFAULT_DELAYOPEN)
 		vty_out(vty, " neighbor %s timers delayopen %u\n", addr,
 			peer->bgp->default_delayopen);
 
@@ -9197,7 +9102,6 @@ static void bgp_config_write_peer_global(struct vty *vty, struct bgp *bgp,
 static void bgp_config_write_peer_af(struct vty *vty, struct bgp *bgp,
 				     struct peer *peer, afi_t afi, safi_t safi)
 {
-	struct peer *g_peer = NULL;
 	char *addr;
 	bool flag_scomm, flag_secomm, flag_slcomm;
 
@@ -9213,31 +9117,14 @@ static void bgp_config_write_peer_af(struct vty *vty, struct bgp *bgp,
 	/************************************
 	 ****** Per AF to the neighbor ******
 	 ************************************/
-	if (peer_group_active(peer)) {
-		g_peer = peer->group->conf;
-
-		/* If the peer-group is active but peer is not, print a 'no
-		 * activate' */
-		if (g_peer->afc[afi][safi] && !peer->afc[afi][safi]) {
-			vty_out(vty, "  no neighbor %s activate\n", addr);
-		}
-
-		/* If the peer-group is not active but peer is, print an
-		   'activate' */
-		else if (!g_peer->afc[afi][safi] && peer->afc[afi][safi]) {
+	if (peer->afc[afi][safi]) {
+		if (safi == SAFI_ENCAP)
 			vty_out(vty, "  neighbor %s activate\n", addr);
-		}
+		else if (!bgp->default_af[afi][safi])
+			vty_out(vty, "  neighbor %s activate\n", addr);
 	} else {
-		if (peer->afc[afi][safi]) {
-			if (safi == SAFI_ENCAP)
-				vty_out(vty, "  neighbor %s activate\n", addr);
-			else if (!bgp->default_af[afi][safi])
-				vty_out(vty, "  neighbor %s activate\n", addr);
-		} else {
-			if (bgp->default_af[afi][safi])
-				vty_out(vty, "  no neighbor %s activate\n",
-					addr);
-		}
+		if (bgp->default_af[afi][safi])
+			vty_out(vty, "  no neighbor %s activate\n", addr);
 	}
 
 	/* addpath TX knobs */
@@ -9478,31 +9365,14 @@ static void bgp_config_write_peer_af(struct vty *vty, struct bgp *bgp,
 		&& peer_af_flag_check(peer, afi, safi,
 				      PEER_FLAG_NEXTHOP_UNCHANGED))
 	    || peer_af_flag_check(peer, afi, safi, PEER_FLAG_MED_UNCHANGED)) {
-
-		if (!peer_group_active(peer)
-		    || peergroup_af_flag_check(peer, afi, safi,
-					       PEER_FLAG_AS_PATH_UNCHANGED)
-		    || peergroup_af_flag_check(peer, afi, safi,
-					       PEER_FLAG_NEXTHOP_UNCHANGED)
-		    || peergroup_af_flag_check(peer, afi, safi,
-					       PEER_FLAG_MED_UNCHANGED)) {
-
-			vty_out(vty,
-				"  neighbor %s attribute-unchanged%s%s%s\n",
-				addr,
-				peer_af_flag_check(peer, afi, safi,
-						   PEER_FLAG_AS_PATH_UNCHANGED)
-					? " as-path"
-					: "",
-				peer_af_flag_check(peer, afi, safi,
-						   PEER_FLAG_NEXTHOP_UNCHANGED)
-					? " next-hop"
-					: "",
-				peer_af_flag_check(peer, afi, safi,
-						   PEER_FLAG_MED_UNCHANGED)
-					? " med"
-					: "");
-		}
+		vty_out(vty, "  neighbor %s attribute-unchanged%s%s%s\n", addr,
+			peer_af_flag_check(peer, afi, safi, PEER_FLAG_AS_PATH_UNCHANGED)
+				? " as-path"
+				: "",
+			peer_af_flag_check(peer, afi, safi, PEER_FLAG_NEXTHOP_UNCHANGED)
+				? " next-hop"
+				: "",
+			peer_af_flag_check(peer, afi, safi, PEER_FLAG_MED_UNCHANGED) ? " med" : "");
 	}
 }
 

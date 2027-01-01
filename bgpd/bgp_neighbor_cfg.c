@@ -66,22 +66,10 @@ static enum bgp_cfg_result bgp_neighbor_refused(int ret, struct bgp_cfg_out *out
 void bgp_neighbor_capability_send(struct peer *peer, afi_t afi, safi_t safi, int capability_code,
 				  int action)
 {
-	struct listnode *node;
-	struct peer *member;
-	struct peer_group *pg;
-
 	if (!peer)
 		return;
 
-	if (CHECK_FLAG(peer->sflags, PEER_STATUS_GROUP)) {
-		pg = peer->group;
-		if (!pg)
-			return;
-		for (ALL_LIST_ELEMENTS_RO(pg->peer, node, member))
-			bgp_capability_send(member->connection, afi, safi, capability_code, action);
-	} else {
-		bgp_capability_send(peer->connection, afi, safi, capability_code, action);
-	}
+	bgp_capability_send(peer->connection, afi, safi, capability_code, action);
 }
 
 /* Flags and BFD of a neighbor. */
@@ -776,29 +764,6 @@ enum bgp_cfg_result bgp_neighbor_interface_unset(struct bgp *bgp, const char *co
 	return bgp_listen_follow(bgp, BGP_CFG_OK);
 }
 
-/* The body of upstream FRR's bgp_listen_range_warn() (bgp_vty.c), the text into out. */
-static void bgp_listen_range_warn(const struct peer_group *group, const struct prefix *range,
-				  struct bgp_cfg_out *out)
-{
-	if (range->prefixlen || group->conf->password)
-		return;
-
-	bgp_cfg_out_add(out,
-			"%% Listen range %pFX of peer-group %s accepts connections from any address without a password\n",
-			range, group->name);
-}
-
-/* The body of upstream FRR's bgp_listen_range_warn_group() (bgp_vty.c), the texts into out. */
-static void bgp_listen_range_warn_group(const struct peer_group *group, struct bgp_cfg_out *out)
-{
-	struct listnode *node;
-	struct bgp_listen_range *range;
-
-	for (BGP_LISTEN_RANGES(group->bgp, node, range))
-		if (strcmp(range->group, group->name) == 0)
-			bgp_listen_range_warn(group, &range->prefix, out);
-}
-
 /* The body of upstream FRR's neighbor_password (bgp_vty.c). */
 enum bgp_cfg_result bgp_neighbor_password_set(struct peer *peer, const char *password,
 					      struct bgp_cfg_out *out)
@@ -821,9 +786,6 @@ enum bgp_cfg_result bgp_neighbor_password_unset(struct peer *peer, struct bgp_cf
 	int ret;
 
 	ret = peer_password_unset(peer);
-	if (!ret && peer->group && CHECK_FLAG(peer->sflags, PEER_STATUS_GROUP) &&
-	    !bgp_config_inprocess())
-		bgp_listen_range_warn_group(peer->group, out);
 
 	return bgp_neighbor_refused(ret, out);
 }
@@ -961,18 +923,8 @@ static void bgp_neighbor_announce_routes(struct peer *peer)
  */
 static void bgp_neighbor_soft_reset(struct peer *peer, const char *name, struct bgp_cfg_out *out)
 {
-	struct listnode *node, *nnode;
-	struct peer_group *group;
-
-	if (CHECK_FLAG(peer->sflags, PEER_STATUS_GROUP)) {
-		bgp_clear_group_soft_in(peer->bgp, name, out);
-		group = peer->group;
-		for (ALL_LIST_ELEMENTS(group->peer, node, nnode, peer))
-			bgp_neighbor_announce_routes(peer);
-	} else {
-		bgp_clear_peer_soft_in(peer->bgp, name, out);
-		bgp_neighbor_announce_routes(peer);
-	}
+	bgp_clear_peer_soft_in(peer->bgp, name, out);
+	bgp_neighbor_announce_routes(peer);
 }
 
 /* The body of upstream FRR's neighbor_graceful_shutdown (bgp_vty.c). */
@@ -1020,16 +972,7 @@ static void bgp_neighbor_role_judge(struct peer *peer)
 
 static void bgp_neighbor_role_update(struct peer *peer, int action)
 {
-	struct listnode *node;
-	struct peer *member;
-
 	bgp_neighbor_capability_send(peer, AFI_IP, SAFI_UNICAST, CAPABILITY_CODE_ROLE, action);
-
-	if (CHECK_FLAG(peer->sflags, PEER_STATUS_GROUP)) {
-		for (ALL_LIST_ELEMENTS_RO(peer->group->peer, node, member))
-			bgp_neighbor_role_judge(member);
-		return;
-	}
 
 	bgp_neighbor_role_judge(peer);
 }
@@ -1300,8 +1243,6 @@ enum bgp_cfg_result bgp_neighbor_ls_remote_link_id_unset(struct peer *peer)
 
 enum bgp_cfg_result bgp_neighbor_bfd_apply(struct peer *peer, const struct bgp_neighbor_bfd *wanted)
 {
-	assert(!peer->group && !CHECK_FLAG(peer->sflags, PEER_STATUS_GROUP));
-
 	bgp_peer_configure_bfd(peer, true);
 
 	peer->bfd_config->detection_multiplier = wanted->detect_multiplier;
@@ -1328,8 +1269,6 @@ enum bgp_cfg_result bgp_neighbor_bfd_apply(struct peer *peer, const struct bgp_n
 
 enum bgp_cfg_result bgp_neighbor_bfd_remove(struct peer *peer)
 {
-	assert(!peer->group && !CHECK_FLAG(peer->sflags, PEER_STATUS_GROUP));
-
 	/* the removal cancels the hold timer: a held connection would wait for ever */
 	bgp_peer_remove_bfd_config(peer);
 	peer_flag_unset(peer, PEER_FLAG_BFD_STRICT);
@@ -1341,8 +1280,6 @@ enum bgp_cfg_result bgp_neighbor_bfd_remove(struct peer *peer)
 
 enum bgp_cfg_result bgp_neighbor_password_install(struct peer *peer, struct bgp_cfg_out *out)
 {
-	assert(!peer->group && !CHECK_FLAG(peer->sflags, PEER_STATUS_GROUP));
-
 	if (BGP_CONNECTION_SU_UNSPEC(peer->connection))
 		return BGP_CFG_OK;
 	if (bgp_md5_set(peer->connection) < 0)

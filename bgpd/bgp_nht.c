@@ -2507,9 +2507,6 @@ void bgp_nht_input_changed(struct bgp *bgp, struct peer *peer, enum bgp_nht_inpu
 {
 	if (CHECK_FLAG(bgp->flags, BGP_FLAG_DELETE_IN_PROGRESS))
 		return;
-	/* a group sends nothing: its members are told each */
-	if (peer && CHECK_FLAG(peer->sflags, PEER_STATUS_GROUP))
-		return;
 	if (peer)
 		SET_FLAG(peer->nht_inputs, 1U << input);
 	else

@@ -272,13 +272,11 @@ void bgp_conditional_adv_config_changed(struct peer *peer, afi_t afi, safi_t saf
  * The count of advertise-maps of bgp and its scanner, derived from what is
  * configured: every neighbor family of the instance that holds an
  * advertise-map counts once. The scanner runs while the count is not 0. The
- * paths that change an advertise-map (set, unset, a member taking its
- * group's, a neighbor that goes) call this after the change; none of them
+ * paths that change an advertise-map (set, unset, a neighbor that goes) call this after the change; none of them
  * counts up or down, so none can skip a step. They call it when a neighbor
  * family gains or loses its advertise-map, which keeps the walk off the
- * paths that change nothing here. The conf of a peer-group is no
- * neighbor (the scanner walks bgp->peer) and is not counted. An instance
- * that is being deleted has no scanner.
+ * paths that change nothing here. An instance that is being deleted has no
+ * scanner.
  */
 void bgp_conditional_adv_recount(struct bgp *bgp)
 {
@@ -345,10 +343,7 @@ static void peer_advertise_map_filter_update(struct peer *peer, afi_t afi, safi_
 	if (filter->advmap.amap.name)
 		filter_exists = true;
 
-	/*
-	 * Both names also without an advertise-map: the removal on a member
-	 * whose group has none leaves the member's condition name alone.
-	 */
+	/* both names also without an advertise-map */
 	bgp_rmap_bind(&filter->advmap.amap, set ? amap_name : NULL);
 	bgp_rmap_bind(&filter->advmap.cmap, set ? cmap_name : NULL);
 
@@ -384,36 +379,12 @@ static void peer_advertise_map_filter_update(struct peer *peer, afi_t afi, safi_
 int peer_advertise_map_set(struct peer *peer, afi_t afi, safi_t safi, const char *advertise_name,
 			   const char *condition_name, bool condition)
 {
-	struct peer *member;
-	struct listnode *node, *nnode;
-
 	/* Set configuration on peer. */
 	peer_advertise_map_filter_update(peer, afi, safi, advertise_name, condition_name,
 					 condition, true);
 
-	/* Check if handling a regular peer & Skip peer-group mechanics. */
-	if (!CHECK_FLAG(peer->sflags, PEER_STATUS_GROUP)) {
-		/* Set override-flag and process peer route updates. */
-		SET_FLAG(peer->filter_override[afi][safi][RMAP_OUT],
-			 PEER_FT_ADVERTISE_MAP);
-		return 0;
-	}
-
-	/*
-	 * Set configuration on all peer-group members, unless they are
-	 * explicitly overriding peer-group configuration.
-	 */
-	for (ALL_LIST_ELEMENTS(peer->group->peer, node, nnode, member)) {
-		/* Skip peers with overridden configuration. */
-		if (CHECK_FLAG(member->filter_override[afi][safi][RMAP_OUT],
-			       PEER_FT_ADVERTISE_MAP))
-			continue;
-
-		/* Set configuration on peer-group member. */
-		peer_advertise_map_filter_update(member, afi, safi, advertise_name, condition_name,
-						 condition, true);
-	}
-
+	/* Set override-flag and process peer route updates. */
+	SET_FLAG(peer->filter_override[afi][safi][RMAP_OUT], PEER_FT_ADVERTISE_MAP);
 	return 0;
 }
 
@@ -421,9 +392,6 @@ int peer_advertise_map_set(struct peer *peer, afi_t afi, safi_t safi, const char
 int peer_advertise_map_unset(struct peer *peer, afi_t afi, safi_t safi, const char *advertise_name,
 			     const char *condition_name, bool condition)
 {
-	struct peer *member;
-	struct listnode *node, *nnode;
-
 	/* advertise-map is not configured */
 	if (!peer->filter[afi][safi].advmap.amap.name)
 		return 0;
@@ -432,52 +400,12 @@ int peer_advertise_map_unset(struct peer *peer, afi_t afi, safi_t safi, const ch
 	UNSET_FLAG(peer->filter_override[afi][safi][RMAP_OUT],
 		   PEER_FT_ADVERTISE_MAP);
 
-	/*
-	 * A member takes its group's whole condition: the advertise-map, the
-	 * condition map and the condition, or none when the group has none.
-	 */
-	if (peer_group_active(peer)) {
-		struct bgp_filter *gfilter = &peer->group->conf->filter[afi][safi];
+	peer_advertise_map_filter_update(peer, afi, safi, advertise_name, condition_name,
+					 condition, false);
 
-		if (gfilter->advmap.amap.name)
-			peer_advertise_map_filter_update(peer, afi, safi, gfilter->advmap.amap.name,
-							 gfilter->advmap.cmap.name,
-							 gfilter->advmap.condition, true);
-		else
-			peer_advertise_map_filter_update(peer, afi, safi, NULL, NULL,
-							 CONDITION_EXIST, false);
-	} else
-		peer_advertise_map_filter_update(peer, afi, safi, advertise_name, condition_name,
-						 condition, false);
-
-	/* Check if handling a regular peer and skip peer-group mechanics. */
-	if (!CHECK_FLAG(peer->sflags, PEER_STATUS_GROUP)) {
-		/* Process peer route updates. */
-		bgp_cond_adv_debug("%s: Send normal update to %s for %s",
-				   __func__, peer->host,
-				   get_afi_safi_str(afi, safi, false));
-
-		return 0;
-	}
-
-	/*
-	 * Remove configuration on all peer-group members, unless they are
-	 * explicitly overriding peer-group configuration.
-	 */
-	for (ALL_LIST_ELEMENTS(peer->group->peer, node, nnode, member)) {
-		/* Skip peers with overridden configuration. */
-		if (CHECK_FLAG(member->filter_override[afi][safi][RMAP_OUT],
-			       PEER_FT_ADVERTISE_MAP))
-			continue;
-		/* Remove configuration on peer-group member. */
-		peer_advertise_map_filter_update(member, afi, safi, advertise_name, condition_name,
-						 condition, false);
-
-		/* Process peer route updates. */
-		bgp_cond_adv_debug("%s: Send normal update to %s for %s ",
-				   __func__, member->host,
-				   get_afi_safi_str(afi, safi, false));
-	}
+	/* Process peer route updates. */
+	bgp_cond_adv_debug("%s: Send normal update to %s for %s", __func__, peer->host,
+			   get_afi_safi_str(afi, safi, false));
 
 	return 0;
 }

@@ -80,8 +80,6 @@ struct bgp_damp_config *get_active_bdc_from_pi(struct bgp_path_info *pi,
 		return NULL;
 	if (pi->peer->damp[afi][safi])
 		return pi->peer->damp[afi][safi];
-	if (peer_group_active(pi->peer) && pi->peer->group->conf->damp[afi][safi])
-		return pi->peer->group->conf->damp[afi][safi];
 	if (CHECK_FLAG(pi->peer->bgp->af_flags[afi][safi], BGP_CONFIG_DAMPENING))
 		return &pi->peer->bgp->damp[afi][safi];
 	return NULL;
