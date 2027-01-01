@@ -235,6 +235,33 @@ configuration will be lost.
 
       systemctl restart frr
 
+A daemon that hangs
+^^^^^^^^^^^^^^^^^^^
+
+A stop or a restart asks each daemon to end, and waits for all of them at the
+same time. A daemon that has not ended 30 seconds later is killed (SIGKILL), and
+the log says so:
+
+.. code-block:: console
+
+   bgpd, pid 2114, still ran 30 s behind SIGINT and was killed
+
+watchfrr does the same when it restarts a daemon that does not answer any more.
+What differs:
+
+- *watchfrr* is stopped in front of all others. If it hangs too, a stop takes 30
+  seconds longer.
+- *zebra* has 120 seconds and is not killed then, because it takes its routes out
+  of the kernel. Only an open port of a single-active Ethernet segment makes that
+  shorter, see
+  :ref:`evpn-single-active-ports`.
+- With ``FRR_COLLECT_CORE=1`` in ``/etc/frr/daemons`` a daemon gets SIGABRT and
+  has 120 seconds for its core. So has one that has crashed and still writes its
+  core.
+- A daemon that hangs in the kernel does not end when it is killed either. The
+  script says ``Failed to stop bgpd, pid 2114 still running``, goes on without it
+  and ends with status 1.
+
 Reloading
 ^^^^^^^^^
 
