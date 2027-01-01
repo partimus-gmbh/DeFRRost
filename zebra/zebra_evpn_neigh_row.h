@@ -265,9 +265,11 @@ struct zneigh_wish {
 	/* kernel, with ask: zebra's question has ended without an answer, one more is due */
 	bool again;
 	/*
-	 * sync, and kernel with a MAC: the host is asked if its row is a stale one with this
-	 * MAC, directly behind the look that shows it so. The result says whether it was. In
-	 * any other row the kernel finds something out by itself, and tells of it
+	 * sync, and kernel with a MAC: the host is asked if its row has this MAC and the kernel
+	 * does not ask it yet, directly behind the look that shows it so. The result says
+	 * whether it was. That the kernel is going to ask, as somebody sends to the host, is no
+	 * reason to wait: where packets go to the host all the time it is always so. In any
+	 * other row the kernel finds something out by itself, and tells of it
 	 */
 	uint32_t question;
 };

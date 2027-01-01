@@ -96,7 +96,7 @@ enum zask_event {
 	ZASK_EV_TURN,
 	/* the operation has ended: the kernel asks the host */
 	ZASK_EV_SENT,
-	/* the row was no stale one of this host, and was left as it is */
+	/* the kernel asks already, has an answer or has no row of this host: nothing was written */
 	ZASK_EV_LEFT,
 	/* it has failed, or nobody knows what came of it */
 	ZASK_EV_FAILED,
