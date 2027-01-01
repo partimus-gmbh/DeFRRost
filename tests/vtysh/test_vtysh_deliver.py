@@ -30,7 +30,7 @@ LINE = [
     "a line goes on to the next daemon as upstream's executor does",
     "a line a recipient was lost at stops the load and the configuration",
     "an answer that broke off fails the line",
-    "-c fails a command whose only daemon has no connection",
+    "-c fails a command none of whose daemons has a connection",
     "a line only excluded daemons take succeeds",
     "an absent daemon is named, it never fails the line on its own",
     "vtysh's own handler runs as upstream's executor says",

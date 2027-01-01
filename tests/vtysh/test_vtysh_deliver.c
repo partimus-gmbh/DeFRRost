@@ -343,7 +343,7 @@ static const char *const lcheck_names[L_COUNT] = {
 	"a line goes on to the next daemon as upstream's executor does",
 	"a line a recipient was lost at stops the load and the configuration",
 	"an answer that broke off fails the line",
-	"-c fails a command whose only daemon has no connection",
+	"-c fails a command none of whose daemons has a connection",
 	"a line only excluded daemons take succeeds",
 	"an absent daemon is named, it never fails the line on its own",
 	"vtysh's own handler runs as upstream's executor says",
@@ -455,8 +455,8 @@ static void check_line(unsigned int mask, const enum line_event *ev, enum vtysh_
 
 		if (mask & ends)
 			v = VTYSH_LINE_ENDS;
-		else if (x == VTYSH_DELIVER_COMMAND && kind == VTYSH_SEND_LINE && in.sole &&
-			 eligible && !(eligible & ~pabsent))
+		else if (x == VTYSH_DELIVER_COMMAND && kind == VTYSH_SEND_LINE && eligible &&
+			 !(eligible & ~pabsent))
 			v = VTYSH_LINE_NO_DAEMON;
 		else if (eligible & broke)
 			v = VTYSH_LINE_BROKE;
@@ -475,7 +475,7 @@ static void check_line(unsigned int mask, const enum line_event *ev, enum vtysh_
 			lhit(L_ENDS, id);
 		if (!(mask & ends) && (eligible & broke) && !out.failed)
 			lhit(L_BROKE, id);
-		if (x == VTYSH_DELIVER_COMMAND && kind == VTYSH_SEND_LINE && in.sole && eligible &&
+		if (x == VTYSH_DELIVER_COMMAND && kind == VTYSH_SEND_LINE && eligible &&
 		    pabsent == eligible && !(mask & ends) && out.verdict != VTYSH_LINE_NO_DAEMON)
 			lhit(L_NO_DAEMON, id);
 		if (!eligible && mask && !(mask & ends) &&
