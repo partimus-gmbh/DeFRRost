@@ -78,6 +78,8 @@ DEFAULTS = {
     "longer": "",
     "best_path": None,
     "maximum_paths": None,
+    "origin_of_t": None,
+    "lower": False,
 }
 PAIRS = {
     "unset": {},
@@ -220,9 +222,28 @@ GATEWAY_PAIRS = {
         TWO_LEAVES, tenants=EVERYWHERE, next_hop="direct", **GATEWAY
     ),
 }
+# A prefix that both tenants have, by routes that differ in nothing but the place, or
+# in one step of the selection. lower: every leak gives local-preference 50.
+LOWER = "LOWER"
+ORDER_PAIRS = {
+    # s has it at leaf3, t at leaf4, which comes behind by its router ID
+    "both-have-it": {"tenants": BORDERS, "origin_of_t": "leaf4"},
+    "both-have-it-lower": {"tenants": BORDERS, "origin_of_t": "leaf4", "lower": True},
+    # the AS path of the customer's router of s is the longer one
+    "s-has-it-longer": dict(
+        ONE_LEAF, tenants=EVERYWHERE, customer_as=ONE_AS, longer="s"
+    ),
+    "s-has-it-longer-lower": dict(
+        ONE_LEAF, tenants=EVERYWHERE, customer_as=ONE_AS, longer="s", lower=True
+    ),
+    # MED is compared: one AS for both customer routers, none of the tenants in the path
+    "one-as-lower": dict(
+        TWO_LEAVES, **{"tenants": TWO, "as": {}, "customer_as": ONE_AS, "lower": True}
+    ),
+}
 # a tenant with an id does not leak by the VPN table
 ID_PAIRS = tuple(pair for pair in PAIRS if PAIRS[pair].get("way") != "vpn")
-ALL_PAIRS = dict(PAIRS, **CUSTOMER_PAIRS, **GATEWAY_PAIRS)
+ALL_PAIRS = dict(PAIRS, **CUSTOMER_PAIRS, **GATEWAY_PAIRS, **ORDER_PAIRS)
 NUMBER = {name: n for n, name in enumerate(ALL_PAIRS, 1)}
 
 
@@ -340,6 +361,8 @@ class Fabric:
                 if setting(pair, "next_hop"):
                     entry["evpn-route-next-hop"] = setting(pair, "next_hop")
                 out["import-from-instance"] = [entry]
+                if setting(pair, "lower"):
+                    out["import-policy"] = [LOWER]
             return out
 
         def target(tenant):
