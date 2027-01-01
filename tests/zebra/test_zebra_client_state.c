@@ -645,6 +645,44 @@ static void restart_keeps_ra(void)
 	check("router advertisement", "it goes with its session", !ra_asked(1));
 }
 
+static const struct label_manager_chunk *range_from(uint32_t start)
+{
+	struct label_manager_chunk *lmc;
+	struct listnode *node;
+
+	for (ALL_LIST_ELEMENTS_RO(lbl_mgr.lc_list, node, lmc))
+		if (lmc->start == start)
+			return lmc;
+	return NULL;
+}
+
+/*
+ * isisd, ospfd and pathd keep their labels over a restart: the next life asks for the
+ * very numbers of the last one, whose end can come later.
+ */
+static void same_range_again(void)
+{
+	struct life old = begins(ZEBRA_ROUTE_ISIS, 0), new;
+	struct label_manager_chunk *first = NULL, *again = NULL;
+	const struct label_manager_chunk *held;
+
+	lm_client_connect_call(old.labels, VRF_DEFAULT);
+	lm_get_chunk_call(&first, old.labels, 0, 8000, 16000, VRF_DEFAULT);
+	assert(first);
+	new = begins(ZEBRA_ROUTE_ISIS, 0);
+	lm_client_connect_call(new.labels, VRF_DEFAULT);
+	lm_get_chunk_call(&again, new.labels, 0, 8000, 16000, VRF_DEFAULT);
+	check("label range", "the next session gets the same one in front of the late end",
+	      again && again->start == 16000 && again->end == 23999 &&
+		      again->by.number == zserv_client_number(new.labels));
+	ends(&old);
+	held = range_from(16000);
+	check("label range", "and the late end takes nothing of it",
+	      held && held == again && held->end == 23999);
+	ends(&new);
+	assert(!range_from(16000));
+}
+
 /* The daemon starts again. The process of its last life has ended before that, or lives. */
 static bool older_warned(bool lives)
 {
@@ -766,6 +804,7 @@ int main(int argc, char **argv)
 	}
 	late_answer();
 	restart_keeps_ra();
+	same_range_again();
 	two_daemons();
 	zebra_opaque_stop();
 	zebra_opaque_finish();

@@ -43,6 +43,11 @@ for case in [
 ]:
     TestZebraClientState.okfail("router advertisement, " + case)
 for case in [
+    "the next session gets the same one in front of the late end",
+    "and the late end takes nothing of it",
+]:
+    TestZebraClientState.okfail("label range, " + case)
+for case in [
     "the older one that lives on is warned of",
     "one that has ended is not",
 ]:
