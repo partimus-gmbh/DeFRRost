@@ -957,7 +957,7 @@ daemon_stop() {
 			continue
 		fi
 		proc_signal KILL "$pid" "$began" &&
-			log_warning_msg "$dmninst, pid $pid, still ran $had s behind SIG$sig and was killed"
+			log_warning_msg "$dmninst, pid $pid, still ran $had s behind SIG$sig, SIGKILL is sent"
 		sig=KILL cnt=100
 	done
 	if ! proc_ended "$pid" "$began"; then

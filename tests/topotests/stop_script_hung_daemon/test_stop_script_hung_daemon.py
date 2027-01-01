@@ -26,7 +26,7 @@ pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd, pytest.mark.ospfd]
 
 CWD = os.path.dirname(os.path.realpath(__file__))
 DAEMONS = ("mgmtd", "zebra", "staticd", "bgpd", "ospfd")
-KILLED = "%s, pid %d, still ran 30 s behind SIGINT and was killed"
+KILLED = "%s, pid %d, still ran 30 s behind SIGINT, SIGKILL is sent"
 # what systemd gives a stop (configure.ac, TIMEOUT_MIN), in seconds
 SYSTEMD = 120
 
@@ -177,7 +177,7 @@ def test_a_daemon_that_goes_on_in_time(r1):
         timer = goes_on(bgpd, 25)
         said, status, took = init(r1, "stop")
         timer.join()
-    assert "was killed" not in said
+    assert "SIGKILL" not in said
     assert "Stopped bgpd" in said
     nothing_runs(r1)
     assert status == 0
@@ -190,7 +190,7 @@ def test_zebra_goes_on(r1):
         timer = goes_on(zebra, 60)
         said, status, took = init(r1, "stop")
         timer.join()
-    assert "killed" not in said and "killing" not in said
+    assert "SIGKILL" not in said and "killing" not in said
     assert "Stopped zebra" in said
     nothing_runs(r1)
     assert status == 0
@@ -201,7 +201,7 @@ def test_zebra_hangs(r1):
     "Nobody kills it. The script gives up after 120 s."
     with hung(r1, "zebra") as (zebra,):
         said, status, took = init(r1, "stop")
-        assert "killed" not in said and "killing" not in said
+        assert "SIGKILL" not in said and "killing" not in said
         assert "Failed to stop zebra, pid %d still running" % zebra.pid in said
         assert list(running(r1)) == ["zebra"]
         assert status == 1

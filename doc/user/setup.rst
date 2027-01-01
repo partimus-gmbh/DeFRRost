@@ -244,7 +244,7 @@ the log says so:
 
 .. code-block:: console
 
-   bgpd, pid 2114, still ran 30 s behind SIGINT and was killed
+   bgpd, pid 2114, still ran 30 s behind SIGINT, SIGKILL is sent
 
 watchfrr does the same when it restarts a daemon that does not answer any more.
 What differs:
