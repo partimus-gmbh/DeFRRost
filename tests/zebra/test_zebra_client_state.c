@@ -40,6 +40,7 @@
 #include "zebra/zebra_pbr.h"
 #include "zebra/zebra_router.h"
 #include "zebra/zebra_srte.h"
+#include "zebra/zebra_srv6.h"
 #include "zebra/zebra_tc.h"
 #include "zebra/zebra_vrf.h"
 #include "zebra/zebra_vxlan.h"
@@ -494,6 +495,36 @@ static void opaque_begins(void)
 	opaque_says(&life, OPAQUE_LAST - 10);
 }
 
+static struct srv6_locator_chunk *locator_chunk(unsigned int n)
+{
+	struct srv6_locator *locator;
+	char name[16];
+
+	snprintfrr(name, sizeof(name), "locator%u", n);
+	locator = zebra_srv6_locator_lookup(name);
+	if (!locator) {
+		locator = srv6_locator_alloc(name);
+		listnode_add(locator->chunks, srv6_locator_chunk_alloc());
+		listnode_add(zebra_srv6_get_default()->locators, locator);
+	}
+	return listnode_head(locator->chunks);
+}
+
+static void locator_chunk_says(const struct life *life, unsigned int n)
+{
+	struct srv6_locator *locator;
+	char name[16];
+
+	(void)locator_chunk(n);
+	snprintfrr(name, sizeof(name), "locator%u", n);
+	srv6_manager_get_locator_chunk_call(&locator, life->client, name, VRF_DEFAULT);
+}
+
+static bool locator_chunk_there(unsigned int n)
+{
+	return locator_chunk(n)->proto;
+}
+
 static const struct kind {
 	const char *name;
 	uint8_t proto;
@@ -507,6 +538,7 @@ static const struct kind {
 	{ "PBR set entry", ZEBRA_ROUTE_BGP, ipset_entry_says, ipset_entry_there },
 	{ "PBR iptable", ZEBRA_ROUTE_BGP, iptable_says, iptable_there },
 	{ "opaque registration", ZEBRA_ROUTE_LDP, opaque_says, opaque_there },
+	{ "SRv6 locator chunk", ZEBRA_ROUTE_SHARP, locator_chunk_says, locator_chunk_there },
 	{ "tc qdisc", ZEBRA_ROUTE_SHARP, tc_qdisc_says, tc_qdisc_there },
 	{ "tc class", ZEBRA_ROUTE_SHARP, tc_class_says, tc_class_there },
 	{ "tc filter", ZEBRA_ROUTE_SHARP, tc_filter_says, tc_filter_there },
@@ -781,6 +813,7 @@ int main(int argc, char **argv)
 	zebra_vrf_init();
 	zebra_mpls_turned_on();
 	label_manager_init();
+	zebra_srv6_init();
 	opaque_begins();
 	lo = if_get_by_name("lo", VRF_DEFAULT, VRF_DEFAULT_NAME);
 	if_set_index(lo, 1);
