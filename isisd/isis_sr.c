@@ -28,6 +28,7 @@
 #include "isisd/isis_spf_private.h"
 #include "isisd/isis_adjacency.h"
 #include "isisd/isis_route.h"
+#include "isisd/isis_flex_algo.h"
 #include "isisd/isis_mt.h"
 #include "isisd/isis_sr.h"
 #include "isisd/isis_tlvs.h"
@@ -1069,6 +1070,43 @@ DEFUN(show_sr_node, show_sr_node_cmd,
 
 /* --- IS-IS Segment Routing Management function ---------------------------- */
 
+static void sr_spf_schedule(struct isis_area *area)
+{
+	for (int level = IS_LEVEL_1; level <= IS_LEVEL_2; level++)
+		if (area->is_type & level)
+			isis_spf_schedule(area, level);
+}
+
+static void sr_spftree_sids_uninstall(struct isis_area *area, struct isis_spftree *spftree)
+{
+	if (!spftree)
+		return;
+	isis_route_table_uninstall_sids(area, spftree->route_table);
+	isis_route_table_uninstall_sids(area, spftree->route_table_backup);
+}
+
+/* The labels of all Prefix-SIDs, at once: the next SPF would be too late. */
+static void sr_prefix_sids_uninstall(struct isis_area *area)
+{
+#ifndef FABRICD
+	struct isis_flex_algo_data *data;
+	struct listnode *node;
+	struct flex_algo *fa;
+#endif /* ifndef FABRICD */
+
+	for (int tree = 0; tree < SPFTREE_COUNT; tree++) {
+		for (int level = 0; level < ISIS_LEVELS; level++) {
+			sr_spftree_sids_uninstall(area, area->spftree[tree][level]);
+#ifndef FABRICD
+			for (ALL_LIST_ELEMENTS_RO(area->flex_algos->flex_algos, node, fa)) {
+				data = fa->data;
+				sr_spftree_sids_uninstall(area, data->spftree[tree][level]);
+			}
+#endif /* ifndef FABRICD */
+		}
+	}
+}
+
 /* zebra gave both blocks: announce and install. */
 static void sr_start(struct isis_area *area)
 {
@@ -1090,6 +1128,9 @@ static void sr_start(struct isis_area *area)
 
 	/* Regenerate LSPs to advertise Segment Routing capabilities. */
 	lsp_regenerate_schedule(area, area->is_type, 0);
+
+	/* and the labels of the Prefix-SIDs, which sr_stop() took from the routes */
+	sr_spf_schedule(area);
 }
 
 static void sr_stop(struct isis_area *area)
@@ -1102,6 +1143,8 @@ static void sr_stop(struct isis_area *area)
 	/* Uninstall all local Adjacency-SIDs. */
 	for (ALL_LIST_ELEMENTS(area->srdb.adj_sids, node, nnode, sra))
 		sr_adj_sid_del(sra);
+
+	sr_prefix_sids_uninstall(area);
 
 	sr_local_block_delete(area);
 
@@ -1125,26 +1168,6 @@ static void sr_install_again(struct isis_area *area)
 			isis_zebra_send_adjacency_sid(ZEBRA_MPLS_LABELS_ADD, sra);
 }
 
-/* Other blocks took the place of those in use, one of them or both. */
-static void sr_blocks_changed(struct isis_area *area)
-{
-	struct isis_sr_db *srdb = &area->srdb;
-	struct sr_adjacency *sra;
-	struct listnode *node;
-
-	if (srdb->srlb.start != srdb->config.srlb_lower_bound ||
-	    srdb->srlb.end != srdb->config.srlb_upper_bound) {
-		sr_local_block_delete(area);
-		sr_local_block_init(area);
-
-		/* Reinstall local Adjacency-SIDs with new labels. */
-		for (ALL_LIST_ELEMENTS_RO(srdb->adj_sids, node, sra))
-			sr_adj_sid_update(sra, &srdb->srlb);
-	}
-
-	lsp_regenerate_schedule(area, area->is_type, 0);
-}
-
 static void sr_blocks_use(void *arg, enum label_use use)
 {
 	struct isis_area *area = arg;
@@ -1157,9 +1180,6 @@ static void sr_blocks_use(void *arg, enum label_use use)
 		break;
 	case LABEL_USE_AGAIN:
 		sr_install_again(area);
-		break;
-	case LABEL_USE_OTHER:
-		sr_blocks_changed(area);
 		break;
 	case LABEL_USE_STOP:
 		sr_stop(area);

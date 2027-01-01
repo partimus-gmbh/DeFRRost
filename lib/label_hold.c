@@ -47,7 +47,8 @@ struct label_hold_result label_hold_step(enum label_hold_state state, enum label
 	case LABEL_HOLD_HELD:
 		switch (event) {
 		case LABEL_HOLD_EV_OTHER:
-			result.state = LABEL_HOLD_ASKS_OTHER;
+			result.state = LABEL_HOLD_ASKS;
+			result.use = LABEL_USE_STOP;
 			result.give_back = LABEL_GIVE_BACK_OTHER;
 			result.ask = true;
 			break;
@@ -93,32 +94,20 @@ struct label_hold_result label_hold_step(enum label_hold_state state, enum label
 
 	case LABEL_HOLD_ASKS:
 	case LABEL_HOLD_ASKS_AGAIN:
-	case LABEL_HOLD_ASKS_OTHER:
 		switch (event) {
 		case LABEL_HOLD_EV_GIVEN:
 			result.state = LABEL_HOLD_HELD;
-			if (state == LABEL_HOLD_ASKS)
-				result.use = LABEL_USE_START;
-			else if (state == LABEL_HOLD_ASKS_AGAIN)
-				result.use = LABEL_USE_AGAIN;
-			else
-				result.use = LABEL_USE_OTHER;
+			result.use = state == LABEL_HOLD_ASKS ? LABEL_USE_START : LABEL_USE_AGAIN;
 			break;
 		case LABEL_HOLD_EV_REFUSED:
 			result.state = LABEL_HOLD_REFUSED;
 			result.give_back = LABEL_GIVE_BACK_ALL;
-			if (state != LABEL_HOLD_ASKS)
+			if (state == LABEL_HOLD_ASKS_AGAIN)
 				result.use = LABEL_USE_STOP;
 			break;
 		case LABEL_HOLD_EV_LOST:
-			if (state == LABEL_HOLD_ASKS_AGAIN) {
-				result.state = LABEL_HOLD_KEPT;
-				break;
-			}
-			/* the numbers in use are given back already */
-			result.state = LABEL_HOLD_WAITS;
-			if (state == LABEL_HOLD_ASKS_OTHER)
-				result.use = LABEL_USE_STOP;
+			result.state = state == LABEL_HOLD_ASKS_AGAIN ? LABEL_HOLD_KEPT
+								      : LABEL_HOLD_WAITS;
 			break;
 		case LABEL_HOLD_EV_WANT:
 		case LABEL_HOLD_EV_OTHER:
@@ -326,8 +315,8 @@ void label_hold_want_given(struct label_hold *hold, const struct label_range *ra
 		label_hold_want(hold, range, 1);
 		return;
 	}
-	if (own->held)
-		hold->calls->give_back(hold->sync, &own->given);
+	/* what the hold had goes out of use and back before the new one counts */
+	label_hold_event(hold, LABEL_HOLD_EV_UNWANT);
 	hold->num = 1;
 	own->given = *range;
 	own->held = true;

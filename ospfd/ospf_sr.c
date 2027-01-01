@@ -254,6 +254,8 @@ static void sr_local_block_init(void)
 
 	osr_debug("SR: Got new SRLB [%u/%u], %u labels", srlb->start, srlb->end, size);
 
+	srlb->first = srlb->start;
+	srlb->last = srlb->end;
 	srlb->current = 0;
 
 	/* Compute the needed Used Mark number and allocate them */
@@ -266,6 +268,9 @@ static void sr_local_block_init(void)
 static void sr_local_block_delete(void)
 {
 	XFREE(MTYPE_OSPF_SR_PARAMS, OspfSR.srlb.used_mark);
+	OspfSR.srlb.first = 1;
+	OspfSR.srlb.last = 0;
+	OspfSR.srlb.current = 0;
 }
 
 /**
@@ -280,14 +285,14 @@ mpls_label_t ospf_sr_local_block_request_label(void)
 	mpls_label_t label;
 	uint32_t index;
 	uint64_t pos;
-	uint32_t size = srlb->end - srlb->start + 1;
+	uint32_t size = srlb->last - srlb->first + 1;
 
 	/* Check if we ran out of available labels */
 	if (srlb->current >= size)
 		return MPLS_INVALID_LABEL;
 
 	/* Get first available label and mark it used */
-	label = srlb->current + srlb->start;
+	label = srlb->current + srlb->first;
 	index = srlb->current / SRLB_BLOCK_SIZE;
 	pos = 1ULL << (srlb->current % SRLB_BLOCK_SIZE);
 	srlb->used_mark[index] |= pos;
@@ -327,15 +332,14 @@ int ospf_sr_local_block_release_label(mpls_label_t label)
 	uint64_t pos;
 
 	/* Check that label falls inside the SRLB */
-	if ((label < srlb->start) || (label > srlb->end)) {
-		flog_warn(EC_OSPF_SR_SID_OVERFLOW,
-			  "%s: Returning label %u is outside SRLB [%u/%u]",
-			  __func__, label, srlb->start, srlb->end);
+	if ((label < srlb->first) || (label > srlb->last)) {
+		flog_warn(EC_OSPF_SR_SID_OVERFLOW, "%s: Returning label %u is outside SRLB [%u/%u]",
+			  __func__, label, srlb->first, srlb->last);
 		return -1;
 	}
 
-	index = (label - srlb->start) / SRLB_BLOCK_SIZE;
-	pos = 1ULL << ((label - srlb->start) % SRLB_BLOCK_SIZE);
+	index = (label - srlb->first) / SRLB_BLOCK_SIZE;
+	pos = 1ULL << ((label - srlb->first) % SRLB_BLOCK_SIZE);
 	srlb->used_mark[index] &= ~pos;
 	/* Reset current to the first available position */
 	for (index = 0; index < srlb->max_block; index++) {
@@ -387,6 +391,7 @@ int ospf_sr_init(void)
 
 	OspfSR.srlb.start = DEFAULT_SRLB_LABEL;
 	OspfSR.srlb.end = DEFAULT_SRLB_END;
+	OspfSR.srlb.first = 1;
 	OspfSR.msd = 0;
 
 	/* Initialize Hash table for neighbor SR nodes */
@@ -1127,36 +1132,6 @@ static void update_ext_prefix_sid(struct sr_node *srn, struct sr_prefix *srp)
 			 */
 			XFREE(MTYPE_OSPF_SR_PARAMS, srp);
 		}
-	}
-}
-
-/*
- * When change the FRR Self SRGB, update the NHLFE Input Label
- * for all Extended Prefix with SID index through hash_iterate()
- */
-static void update_in_nhlfe(struct hash_bucket *bucket, void *args)
-{
-	struct listnode *node;
-	struct sr_node *srn = (struct sr_node *)bucket->data;
-	struct sr_prefix *srp;
-
-	/* Process Every Extended Prefix for this SR-Node */
-	for (ALL_LIST_ELEMENTS_RO(srn->ext_prefix, node, srp)) {
-		/* Process Self SRN only if NO-PHP is requested */
-		if ((srn == OspfSR.self)
-		    && !CHECK_FLAG(srp->flags, EXT_SUBTLV_PREFIX_SID_NPFLG))
-			continue;
-
-		/* Process only SID Index */
-		if (CHECK_FLAG(srp->flags, EXT_SUBTLV_PREFIX_SID_VFLG))
-			continue;
-
-		/* First, remove old MPLS table entries ... */
-		ospf_zebra_delete_prefix_sid(srp);
-		/* ... then compute new input label ... */
-		srp->label_in = index2label(srp->sid, OspfSR.self->srgb);
-		/* ... and install new MPLS LFIB */
-		ospf_zebra_update_prefix_sid(srp);
 	}
 }
 
@@ -2113,34 +2088,6 @@ static void sr_node_install_again(struct hash_bucket *bucket, void *args)
 	}
 }
 
-/* Other blocks took the place of those in use, one of them or both. */
-static void sr_blocks_changed(void)
-{
-	struct sr_block srgb = OspfSR.self->srgb;
-	struct sr_block srlb = OspfSR.self->srlb;
-	bool srgb_changed, srlb_changed;
-
-	sr_self_set_blocks();
-	srgb_changed = srgb.lower_bound != OspfSR.self->srgb.lower_bound ||
-		       srgb.range_size != OspfSR.self->srgb.range_size;
-	srlb_changed = srlb.lower_bound != OspfSR.self->srlb.lower_bound ||
-		       srlb.range_size != OspfSR.self->srlb.range_size;
-
-	/* Set Router Information parameters */
-	ospf_router_info_update_sr(true, OspfSR.self);
-
-	/* and update NHLFE entries */
-	if (srgb_changed)
-		hash_iterate(OspfSR.neighbors, update_in_nhlfe, NULL);
-
-	/* and update (LAN)-Adjacency SID */
-	if (srlb_changed) {
-		sr_local_block_delete();
-		sr_local_block_init();
-		ospf_ext_link_srlb_update();
-	}
-}
-
 static void sr_blocks_use(void *arg, enum label_use use)
 {
 	switch (use) {
@@ -2151,9 +2098,6 @@ static void sr_blocks_use(void *arg, enum label_use use)
 		break;
 	case LABEL_USE_AGAIN:
 		hash_iterate(OspfSR.neighbors, sr_node_install_again, NULL);
-		break;
-	case LABEL_USE_OTHER:
-		sr_blocks_changed();
 		break;
 	case LABEL_USE_STOP:
 		/* ospf_sr_stop() has taken all of it down already */

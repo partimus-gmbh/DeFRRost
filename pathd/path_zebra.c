@@ -222,15 +222,23 @@ void path_zebra_delete_sr_policy(struct srte_policy *policy)
 	(void)zebra_send_sr_policy(pathd_zclient, ZEBRA_SR_POLICY_DELETE, &zp);
 }
 
-/* A policy goes to zebra with its label or without one, by whoever changed it. */
+/*
+ * A policy goes to zebra with its label by whoever changed it. Without the label it
+ * goes at once, before somebody else can have that.
+ */
 static void path_zebra_binding_label_use(void *arg, enum label_use use)
 {
+	struct srte_policy *policy = arg;
+
+	if (use == LABEL_USE_STOP && policy->best_candidate &&
+	    policy->best_candidate->lsp->segment_list)
+		path_zebra_add_sr_policy(policy, policy->best_candidate->lsp->segment_list);
 }
 
-void path_zebra_label_hold_init(struct label_hold *hold)
+void path_zebra_label_hold_init(struct srte_policy *policy)
 {
-	label_hold_init(hold, "The binding SID of a policy", zclient_sync,
-			path_zebra_binding_label_use, NULL);
+	label_hold_init(&policy->binding_label, "The binding SID of a policy", zclient_sync,
+			path_zebra_binding_label_use, policy);
 }
 
 int path_zebra_request_label(mpls_label_t label, int *session)

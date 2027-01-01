@@ -17,6 +17,8 @@
  *   neighbor hears of it.
  * - Somebody else holds one of them by then: the daemon stops using all of
  *   them. A label it went on announcing would lead into the other one's path.
+ * - No label of a range is in use from the moment on that the range is given back:
+ *   other numbers are out of use, given back, asked for, in use.
  * - Only zebra's answer that it does not give a range is a refusal. An answer that is
  *   late is waited for, and a session that ends before it answers leaves all as it
  *   was. What an earlier session of the daemon still has is no refusal either: zebra
@@ -58,10 +60,8 @@ enum label_hold_state {
 	LABEL_HOLD_ASKS,
 	/* in use, asked for the numbers in use */
 	LABEL_HOLD_ASKS_AGAIN,
-	/* in use, asked for other numbers */
-	LABEL_HOLD_ASKS_OTHER,
 };
-#define LABEL_HOLD_STATES (LABEL_HOLD_ASKS_OTHER + 1)
+#define LABEL_HOLD_STATES (LABEL_HOLD_ASKS_AGAIN + 1)
 
 enum label_hold_event {
 	/* the daemon wants the ranges */
@@ -87,9 +87,10 @@ enum label_use {
 	LABEL_USE_START,
 	/* the same numbers, a zebra that has none of them: install every one */
 	LABEL_USE_AGAIN,
-	/* other numbers took the place of those in use */
-	LABEL_USE_OTHER,
-	/* stop: withdraw and remove */
+	/*
+	 * stop: withdraw and remove, all of it before use() returns. Other numbers
+	 * are a stop and a start.
+	 */
 	LABEL_USE_STOP,
 };
 

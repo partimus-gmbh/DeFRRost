@@ -198,8 +198,12 @@ struct sr_global_block {
 
 /* Segment Routing Local Block allocation */
 struct sr_local_block {
+	/* as configured */
 	uint32_t start;
 	uint32_t end;
+	/* in use, which used_mark is of: none where last is below first */
+	uint32_t first;
+	uint32_t last;
 	uint32_t current;
 	uint32_t max_block;
 	uint64_t *used_mark;

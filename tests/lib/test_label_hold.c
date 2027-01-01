@@ -63,7 +63,7 @@ static const struct row table[] = {
 	ROW(REFUSED,     CONNECTED, 0,   WAITS,       NONE,  NONE,  false),
 	ROW(REFUSED,     UNWANT,    ANY, OFF,         NONE,  NONE,  false),
 	ROW(REFUSED,     LOST,      ANY, WAITS,       NONE,  NONE,  false),
-	ROW(HELD,        OTHER,     ANY, ASKS_OTHER,  NONE,  OTHER, true),
+	ROW(HELD,        OTHER,     ANY, ASKS,        STOP,  OTHER, true),
 	ROW(HELD,        UNWANT,    ANY, OFF,         STOP,  ALL,   false),
 	ROW(HELD,        LOST,      ANY, KEPT,        NONE,  NONE,  false),
 	ROW(KEPT,        OTHER,     1,   ASKS,        STOP,  NONE,  true),
@@ -76,9 +76,6 @@ static const struct row table[] = {
 	ROW(ASKS_AGAIN,  GIVEN,     ANY, HELD,        AGAIN, NONE,  false),
 	ROW(ASKS_AGAIN,  REFUSED,   ANY, REFUSED,     STOP,  ALL,   false),
 	ROW(ASKS_AGAIN,  LOST,      ANY, KEPT,        NONE,  NONE,  false),
-	ROW(ASKS_OTHER,  GIVEN,     ANY, HELD,        OTHER, NONE,  false),
-	ROW(ASKS_OTHER,  REFUSED,   ANY, REFUSED,     STOP,  ALL,   false),
-	ROW(ASKS_OTHER,  LOST,      ANY, WAITS,       STOP,  NONE,  false),
 #undef ROW
 };
 /* clang-format on */
@@ -304,10 +301,6 @@ static void model_use(void *arg, enum label_use use)
 	case LABEL_USE_AGAIN:
 		if (!now.used || now.used != now.wanted || now.installed)
 			fail("labels installed again that are not in use, or are installed");
-		break;
-	case LABEL_USE_OTHER:
-		if (!now.used || now.used == now.wanted || !now.installed)
-			fail("other numbers in place of none, of the same, or behind another session");
 		break;
 	case LABEL_USE_STOP:
 		if (!now.used)

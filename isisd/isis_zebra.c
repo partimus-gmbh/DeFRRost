@@ -367,6 +367,9 @@ void isis_zebra_prefix_sid_install(struct isis_area *area,
 	struct zapi_labels zl;
 	int count = 0;
 
+	if (psid->label == MPLS_INVALID_LABEL)
+		return;
+
 	sr_debug("ISIS-Sr (%s): update label %u for prefix (%s:%u:%u)%pFX algorithm %u",
 		 area->area_tag, psid->label, ISIS_DEBUG_VRF(area->isis), prefix, psid->algorithm);
 
@@ -432,6 +435,9 @@ void isis_zebra_prefix_sid_uninstall(struct isis_area *area,
 				     struct isis_sr_psid_info *psid)
 {
 	struct zapi_labels zl;
+
+	if (psid->label == MPLS_INVALID_LABEL)
+		return;
 
 	sr_debug("ISIS-Sr (%s): delete label %u for prefix (%s:%u:%u)%pFX algorithm %u",
 		 area->area_tag, psid->label, ISIS_DEBUG_VRF(area->isis), prefix, psid->algorithm);

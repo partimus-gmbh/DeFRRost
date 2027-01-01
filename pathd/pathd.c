@@ -336,7 +336,7 @@ struct srte_policy *srte_policy_add(uint32_t color, struct ipaddr *endpoint,
 	policy->color = color;
 	policy->endpoint = *endpoint;
 	policy->binding_sid = MPLS_LABEL_NONE;
-	path_zebra_label_hold_init(&policy->binding_label);
+	path_zebra_label_hold_init(policy);
 	policy->protocol_origin = origin;
 	if (originator != NULL)
 		strlcpy(policy->originator, originator,
@@ -360,10 +360,10 @@ void srte_policy_del(struct srte_policy *policy)
 {
 	struct srte_candidate *candidate;
 
-	path_zebra_delete_sr_policy(policy);
-
 	label_hold_unwant(&policy->binding_label);
 	label_hold_fini(&policy->binding_label);
+
+	path_zebra_delete_sr_policy(policy);
 
 	while (!RB_EMPTY(srte_candidate_head, &policy->candidate_paths)) {
 		candidate =
