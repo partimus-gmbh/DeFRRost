@@ -398,6 +398,13 @@ extern void zapi_evpn_first_routes_encode(struct stream *s, enum zapi_evpn_first
 extern bool zapi_evpn_first_routes_decode(struct stream *s, enum zapi_evpn_first_routes *word);
 extern const char *zapi_evpn_first_routes_text(enum zapi_evpn_first_routes word);
 
+/* The octets of ZEBRA_EVPN_ES_LEASE: the count of breaks in four, the end time in eight. */
+#define ZAPI_EVPN_ES_LEASE_LEN 12
+
+/* sign: that of lib/evpn_lease.h */
+extern void zapi_evpn_es_lease_encode(struct stream *s, uint64_t sign);
+extern bool zapi_evpn_es_lease_decode(struct stream *s, uint64_t *sign);
+
 /* The longest text of zapi_evpn_name_str(), with its end. */
 #define ZAPI_EVPN_NAME_STRLEN (3 * ZAPI_EVPN_NAMSIZ + 64)
 

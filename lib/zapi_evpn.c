@@ -7,6 +7,7 @@
 
 #include <zebra.h>
 
+#include "evpn_lease.h"
 #include "stream.h"
 #include "vlan.h"
 #include "json.h"
@@ -507,6 +508,24 @@ bool zapi_evpn_first_routes_decode(struct stream *s, enum zapi_evpn_first_routes
 	if (!stream_getc2(s, &octet) || octet > ZAPI_EVPN_FIRST_ROUTES_NO_NEIGHBOR)
 		return false;
 	*word = octet;
+	return true;
+}
+
+void zapi_evpn_es_lease_encode(struct stream *s, uint64_t sign)
+{
+	stream_putl(s, evpn_lease_sign_breaks(sign));
+	stream_putq(s, evpn_lease_sign_until(sign));
+}
+
+bool zapi_evpn_es_lease_decode(struct stream *s, uint64_t *sign)
+{
+	uint32_t breaks;
+	uint64_t until;
+
+	if (!stream_getl2(s, &breaks) || !stream_getq2(s, &until) || breaks > EVPN_LEASE_BREAKS ||
+	    until > EVPN_LEASE_FOREVER)
+		return false;
+	*sign = evpn_lease_sign_of(breaks, until);
 	return true;
 }
 

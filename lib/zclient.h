@@ -427,6 +427,13 @@ typedef enum {
 	 * read its configuration, and with each change.
 	 */
 	ZEBRA_EVPN_STARTUP_DELAY,
+	/*
+	 * bgpd's heartbeat: up to when a neighbor is certain to hold this node, and how often
+	 * that broke off (lib/evpn_lease.h, body: zapi_evpn_es_lease_encode() in
+	 * lib/zapi_evpn.h, header VRF_DEFAULT). On the session ZCLIENT_SESSION_EVPN_LEASE,
+	 * twice a second and with each change, while a local segment is single-active.
+	 */
+	ZEBRA_EVPN_ES_LEASE,
 } zebra_message_types_t;
 
 /* The families of ZEBRA_GR_KEPT. The EVPN state is one for all VRFs, that of the EVPN VRF. */
@@ -1905,6 +1912,15 @@ enum zapi_opaque_registry {
 /* Send the hello message.
  * Returns 0 for success or -1 on an I/O error.
  */
+/*
+ * The session id of bgpd's heartbeat (ZEBRA_EVPN_ES_LEASE). 0 is the session with the
+ * routes, 1 that with the label manager.
+ */
+#define ZCLIENT_SESSION_EVPN_LEASE 2
+
+/* The whole message. synchronous: zebra does not send what every client gets */
+extern void zclient_hello_encode(struct stream *s, uint8_t proto, uint16_t instance,
+				 uint32_t session_id, bool synchronous);
 extern enum zclient_send_status zclient_send_hello(struct zclient *client);
 
 extern void zclient_register_neigh(struct zclient *zclient, vrf_id_t vrf_id,

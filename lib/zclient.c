@@ -717,25 +717,25 @@ static enum zclient_send_status zebra_message_send(struct zclient *zclient,
 	return zclient_send_message(zclient);
 }
 
+void zclient_hello_encode(struct stream *s, uint8_t proto, uint16_t instance, uint32_t session_id,
+			  bool synchronous)
+{
+	stream_reset(s);
+
+	/* The VRF ID in the HELLO message is always 0. */
+	zclient_create_header(s, ZEBRA_HELLO, VRF_DEFAULT);
+	stream_putc(s, proto);
+	stream_putw(s, instance);
+	stream_putl(s, session_id);
+	stream_putc(s, synchronous);
+	stream_putw_at(s, 0, stream_get_endp(s));
+}
+
 enum zclient_send_status zclient_send_hello(struct zclient *zclient)
 {
-	struct stream *s;
-
 	if (zclient->redist_default || zclient->synchronous) {
-		s = zclient->obuf;
-		stream_reset(s);
-
-		/* The VRF ID in the HELLO message is always 0. */
-		zclient_create_header(s, ZEBRA_HELLO, VRF_DEFAULT);
-		stream_putc(s, zclient->redist_default);
-		stream_putw(s, zclient->instance);
-		stream_putl(s, zclient->session_id);
-		if (zclient->synchronous)
-			stream_putc(s, 1);
-		else
-			stream_putc(s, 0);
-
-		stream_putw_at(s, 0, stream_get_endp(s));
+		zclient_hello_encode(zclient->obuf, zclient->redist_default, zclient->instance,
+				     zclient->session_id, zclient->synchronous);
 		return zclient_send_message(zclient);
 	}
 
