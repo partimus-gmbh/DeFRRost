@@ -222,13 +222,14 @@ bool zebra_evpn_es_signal_look(struct zebra_evpn_es *es)
 		if (!answered && (!look_at || look_at > now + ZEVPN_RISE_ASK))
 			look_at = now + ZEVPN_RISE_ASK;
 		facts.down = s->wish.down;
-		facts.other = !link && signal_held_beside(es);
+		facts.other = !link && (signal_held_beside(es) || zebra_evpn_es_stays_away(es));
 	} else {
 		facts.other = true;
 	}
 	serves = zevpn_serves_step(&s->serves, &facts, now, &serves_at);
 	COND_FLAG(es->flags, ZEBRA_EVPNES_SERVES, serves);
-	if (served && !serves && s->whole_here && !facts.other)
+	/* one that waits for LACP has its link */
+	if (served && !serves && s->whole_here && !facts.other && !es->rise.since)
 		zlog_warn("es %s: no link at the port of the segment, another node serves it until there is one",
 			  es->esi_str);
 
@@ -252,10 +253,19 @@ void zebra_evpn_es_signal_confs(void)
 		if (whole == es->signal.whole_here)
 			continue;
 		es->signal.whole_here = whole;
+		/* whether the port counts as up goes by it, and a port that closes to be given away opens */
+		zebra_evpn_mh_bond_look(es->zif);
 		/* a mode that has no other way to tell the host is held by its links */
 		zebra_evpn_es_hold_run(es);
 		zebra_evpn_es_signal_run(es);
 	}
+}
+
+void zebra_evpn_es_signal_unseen(struct zebra_evpn_es *es)
+{
+	es->signal.seen_closed = false;
+	/* where nothing is to be written a pass has to see the port closed all the same */
+	zebra_evpn_mh_dp_look();
 }
 
 void zebra_evpn_es_signal_pass(const struct zevpn_dp_view *view, int64_t now)
@@ -268,6 +278,8 @@ void zebra_evpn_es_signal_pass(const struct zevpn_dp_view *view, int64_t now)
 			continue;
 		es->signal.seen_closed = !es->df_forwarding &&
 					 zevpn_dp_shut(view, es->zif->ifp->ifindex, now);
+		if (es->yield.closes && es->signal.seen_closed)
+			zebra_evpn_es_yield_bell(es);
 		es->signal.start_over = view->loop->start_over;
 		zebra_evpn_es_signal_bell(es);
 	}

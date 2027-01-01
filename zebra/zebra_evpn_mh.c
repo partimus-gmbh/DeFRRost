@@ -73,6 +73,7 @@ static void zebra_evpn_es_rise_ask(struct zebra_evpn_es *es);
 static bool zebra_evpn_es_evi_count(struct zebra_evpn_es_evi *es_evi);
 static struct evpn_df_role zebra_evpn_es_evi_role(const struct zebra_evpn_es_evi *es_evi);
 static bool zebra_evpn_es_port_up(struct zebra_evpn_es *es, struct zebra_if *zif, bool up);
+static bool zebra_evpn_es_elected(const struct zebra_evpn_es *es);
 static void zebra_evpn_es_vtep_local_set(struct zebra_evpn_es_vtep *es_vtep);
 static void zebra_evpn_es_vtep_local_clear(struct zebra_evpn_es_vtep *es_vtep);
 
@@ -203,25 +204,33 @@ static void zebra_evpn_es_df_life_begins(struct zebra_evpn_es *es)
 	}
 }
 
+/* Whether VLANs of the single-active segment may be open is another answer now. */
+static void zebra_evpn_es_opens_moved(struct zebra_evpn_es *es, const char *caller)
+{
+	struct zebra_evpn_es_evi *es_evi;
+	struct listnode *node;
+
+	for (ALL_LIST_ELEMENTS_RO(es->es_evi_list, node, es_evi))
+		zebra_evpn_es_evi_count(es_evi);
+	es->df_moved = true;
+	zebra_evpn_es_role_eval(es, caller);
+}
+
 /*
  * Whether VLANs of single-active segments may be open is another answer now. forget: what
  * bgpd said of them counts no more, and it is asked for new words by a new number.
  */
 void zebra_evpn_es_lease_moved(bool forget)
 {
-	struct zebra_evpn_es_evi *es_evi;
-	struct listnode *node, *evi_node;
 	struct zebra_evpn_es *es;
+	struct listnode *node;
 
 	for (ALL_LIST_ELEMENTS_RO(zmh_info->local_es_list, node, es)) {
 		if (es->entry != EVPN_ES_ENTRY_SINGLE_ACTIVE)
 			continue;
 		if (forget)
 			zebra_evpn_es_df_life_begins(es);
-		for (ALL_LIST_ELEMENTS_RO(es->es_evi_list, evi_node, es_evi))
-			zebra_evpn_es_evi_count(es_evi);
-		es->df_moved = true;
-		zebra_evpn_es_role_eval(es, __func__);
+		zebra_evpn_es_opens_moved(es, __func__);
 		if (forget && CHECK_FLAG(es->flags, ZEBRA_EVPNES_READY_FOR_BGP))
 			zebra_evpn_es_send_add_to_client(es);
 	}
@@ -280,8 +289,12 @@ void zebra_evpn_es_role_said(vni_t vni, const esi_t *esi, uint64_t number, enum 
 		zlog_debug("es %s evi %u: word %u with number %" PRIu64 " %s, count %u",
 			   es->esi_str, vni, word, number, heard ? "is news" : "changes nothing",
 			   count);
-	if (heard && zebra_evpn_es_evi_count(es_evi))
+	if (!heard)
+		return;
+	if (zebra_evpn_es_evi_count(es_evi))
 		zebra_evpn_es_role_eval(es, __func__);
+	/* a node that is elected and does not hear the host gives the port away */
+	zebra_evpn_es_yield_bell(es);
 }
 
 void zebra_evpn_es_port_zapi(ZAPI_HANDLER_ARGS)
@@ -2071,11 +2084,25 @@ static void zebra_evpn_es_vtep_del(struct zebra_evpn_es *es, struct ipaddr *vtep
 }
 
 /* The facts of es_vtep are facts from now on. Without any it is freed. */
-/* The other nodes are not what they were: does the port still wait for LACP? */
+/*
+ * The other nodes are not what they were: does the port still wait for LACP, and is there a node
+ * that it can be given to, or none that keeps this one away?
+ */
 static void zebra_evpn_es_rise_ask(struct zebra_evpn_es *es)
 {
-	if (CHECK_FLAG(es->flags, ZEBRA_EVPNES_LOCAL) && es->rise.since)
-		zebra_evpn_mh_bond_look(es->zif);
+	if (!CHECK_FLAG(es->flags, ZEBRA_EVPNES_LOCAL) ||
+	    !(es->rise.since || es->signal.whole_here))
+		return;
+	zebra_evpn_mh_bond_look(es->zif);
+	zebra_evpn_es_signal_bell(es);
+}
+
+/* Whether the node can take the segment, by what the bgpd that is connected has said of it */
+static bool zebra_evpn_es_vtep_takes(const struct zevpn_es_vtep_facts *facts)
+{
+	const struct zserv *client = zserv_find_client(ZEBRA_ROUTE_BGP, 0);
+
+	return zevpn_es_vtep_can_take(facts, client ? zserv_client_number(client) : 0);
 }
 
 /* The node is there by its Ethernet Segment route: how long are words of silent hosts held? */
@@ -2098,6 +2125,10 @@ static void zebra_evpn_es_vtep_facts_set(struct zebra_evpn_es *es,
 	bool other_mode;
 
 	zebra_evpn_es_other_look(es, &es_vtep->vtep_ip, facts->es_route);
+	/* this and the word of bgpd come by one queue, in the order that bgpd has said them in */
+	if (zebra_evpn_es_vtep_takes(facts) && !zebra_evpn_es_vtep_takes(&es_vtep->facts) &&
+	    zebra_evpn_es_elected(es))
+		es->other_came = true;
 	if (!zevpn_es_vtep_there(facts)) {
 		zebra_evpn_es_vtep_del(es, &es_vtep->vtep_ip);
 		zebra_evpn_es_rise_ask(es);
@@ -2604,34 +2635,114 @@ bool zebra_evpn_es_other_serves(const struct zebra_evpn_es *es)
 	return false;
 }
 
+/* bgpd has this node serve a VLAN of the port, whether that is open or not */
+static bool zebra_evpn_es_elected(const struct zebra_evpn_es *es)
+{
+	const struct zebra_evpn_es_evi *es_evi;
+	const struct listnode *node;
+
+	for (ALL_LIST_ELEMENTS_RO(es->es_evi_list, node, es_evi))
+		if (CHECK_FLAG(es_evi->flags, ZEBRA_EVPNES_EVI_READY_FOR_BGP) &&
+		    evpn_port_forwards(&es->port_lock, es->entry, es_evi->df_said.word))
+			return true;
+	return false;
+}
+
+/* Another node can take the segment. Without a bgpd none can: nobody tells it. */
+static bool zebra_evpn_es_other_takes(const struct zebra_evpn_es *es)
+{
+	const struct zebra_evpn_es_vtep *es_vtep;
+	const struct listnode *node;
+
+	for (ALL_LIST_ELEMENTS_RO(es->es_vtep_list, node, es_vtep))
+		if (zebra_evpn_es_vtep_takes(&es_vtep->facts) &&
+		    !CHECK_FLAG(es_vtep->flags, ZEBRA_EVPNES_VTEP_DEL_IN_PROG))
+			return true;
+	return false;
+}
+
+/* The same where bgpd is new, or its first routes are not in: another node can be there. */
+static bool zebra_evpn_es_other_may_take(const struct zebra_evpn_es *es)
+{
+	return !zebra_evpn_mh_first_routes_in() || zebra_evpn_es_other_takes(es);
+}
+
+bool zebra_evpn_es_stays_away(const struct zebra_evpn_es *es)
+{
+	return zevpn_yield_stays_away(&es->yield, zebra_evpn_es_other_may_take(es));
+}
+
+void zebra_evpn_es_yield_bell(struct zebra_evpn_es *es)
+{
+	if (!CHECK_FLAG(es->flags, ZEBRA_EVPNES_LOCAL) || !es->signal.whole_here)
+		return;
+	event_cancel(&es->t_rise);
+	event_add_timer_msec(zrouter.master, zebra_evpn_es_rise_timer, es->zif, 0, &es->t_rise);
+}
+
+/*
+ * Whether the port is given to another node, since LACP with the host is lost: rise has what the
+ * kernel said of that now. Returns whether the port does not count as up any more.
+ */
+static bool zebra_evpn_es_yields(struct zebra_evpn_es *es, const struct zevpn_rise_facts *rise,
+				 int64_t now, int64_t *look_at)
+{
+	const bool closed = es->yield.closes;
+	const struct zevpn_yield_facts facts = {
+		.whole = rise->whole,
+		.link = !rise->held && (rise->link || es->signal.wish.down),
+		.up = es->rise.up,
+		.elected = zebra_evpn_es_elected(es),
+		.other = zebra_evpn_es_other_takes(es),
+		/* a link that the sign holds down is not asked */
+		.lacp = rise->link ? rise->waits : !es->hold.no_lacp,
+		.hear_each_other = rise->hear_each_other,
+		.unknown = rise->unknown,
+		.shut = es->signal.seen_closed && !es->df_forwarding,
+		.came = es->other_came,
+	};
+	const enum zevpn_yield_does does = zevpn_yield_step(&es->yield, &facts, now, look_at);
+
+	es->other_came = false;
+	if (does == ZEVPN_YIELD_GOES) {
+		zlog_warn("es %s: this node and the host do not hear each other by LACP any more, another node serves it until they do",
+			  es->esi_str);
+		/* what opens its VLANs again is the next word of bgpd, for the next life of the port */
+		return true;
+	}
+	if (closed == es->yield.closes)
+		return false;
+	zebra_evpn_es_opens_moved(es, __func__);
+	if (es->yield.closes)
+		zebra_evpn_es_signal_unseen(es);
+	return false;
+}
+
 /*
  * Whether the port counts as up, which can be later than it has a link. The kernel tells
- * of a member when its bond begins to give it frames, and then this is asked again. So it is
- * when another node of the segment comes or goes.
+ * of a member when its bond begins or ends to give it frames, and then this is asked again. So it
+ * is when another node of the segment comes or goes, and when bgpd says who serves.
  * up: the interface of the port is.
  */
 static bool zebra_evpn_es_port_up(struct zebra_evpn_es *es, struct zebra_if *zif, bool up)
 {
+	const bool whole = zebra_evpn_es_whole(es);
 	struct zevpn_rise_facts facts = {
 		.link = up && zebra_evpn_es_port_link(zif),
-		.whole = zebra_evpn_es_whole(es),
-		.other = zebra_evpn_es_other_serves(es),
+		.whole = whole,
+		.other = whole ? zebra_evpn_es_other_may_take(es) : zebra_evpn_es_other_serves(es),
 		.announced = CHECK_FLAG(es->flags, ZEBRA_EVPNES_SERVES),
 		.held = zebra_evpn_es_hold_ends_up(es),
 	};
 	const bool waits = facts.whole || (es->entry == EVPN_ES_ENTRY_ALL_ACTIVE &&
 					   !CHECK_FLAG(es->flags, ZEBRA_EVPNES_BYPASS));
 	const int64_t now = monotime_ns() / 1000000;
-	int64_t look_at;
-
-	/* bgpd is new, or the first routes are not in: another node can be there */
-	if (facts.whole && !zebra_evpn_mh_first_routes_in())
-		facts.other = true;
+	int64_t look_at, yield_at;
 
 	es->hold.rise_held = facts.held;
 	zebra_evpn_es_hold_look(es, zif);
-	/* a port that counts as up is not asked for LACP */
-	if (facts.link && !facts.held && !es->rise.up && waits) {
+	/* where all nodes serve, a port that counts as up is not asked for LACP */
+	if (facts.link && !facts.held && waits && (!es->rise.up || facts.whole)) {
 		const struct zebra_if_lacp lacp = zebra_if_bond_lacp(zif);
 
 		facts.waits = lacp.speaks;
@@ -2640,8 +2751,14 @@ static bool zebra_evpn_es_port_up(struct zebra_evpn_es *es, struct zebra_if *zif
 		facts.unknown = lacp.unknown ||
 				(facts.whole && lacp.hear_unread && !lacp.hear_each_other);
 	}
+	if (zebra_evpn_es_yields(es, &facts, now, &yield_at)) {
+		es->rise = (struct zevpn_rise){};
+		facts.announced = false;
+	}
 	up = zevpn_rise_step(&es->rise, &facts, now, &look_at);
 	event_cancel(&es->t_rise);
+	if (!look_at || (yield_at && yield_at < look_at))
+		look_at = yield_at;
 	if (look_at)
 		event_add_timer_msec(zrouter.master, zebra_evpn_es_rise_timer, zif,
 				     MAX(look_at - now, 0), &es->t_rise);
@@ -2747,6 +2864,8 @@ static void zebra_evpn_es_local_info_clear(struct zebra_evpn_es **esp)
 	zebra_evpn_es_hold_end(es);
 	event_cancel(&es->t_rise);
 	es->rise = (struct zevpn_rise){};
+	es->yield = (struct zevpn_yield){};
+	es->other_came = false;
 	zif->es_info.es = NULL;
 	if (!IS_ZEBRA_IF_BOND(zif->ifp))
 		zebra_evpn_port_bridge_leave(zif);
@@ -3523,7 +3642,7 @@ static void zebra_evpn_es_port_show(struct vty *vty, const struct zebra_evpn_es 
 		json_object_boolean_add(json, "portClosed", closed);
 		json_object_boolean_add(json, "portLocked", es->port_lock.locked);
 		json_object_int_add(json, "portNumber", es->df_newest);
-		if (es->t_rise)
+		if (es->rise.since)
 			json_object_boolean_true_add(json, "waitsForLacp");
 		if (said->newest) {
 			json_object_string_add(json, "portWord", evpn_port_word_text(said->word));
@@ -3540,7 +3659,7 @@ static void zebra_evpn_es_port_show(struct vty *vty, const struct zebra_evpn_es 
 	zebra_evpn_es_hold_show(vty, es, NULL);
 	if (ignored)
 		vty_out(vty, " LACP bypass: ignored, the segment is not all-active\n");
-	if (es->t_rise)
+	if (es->rise.since)
 		vty_out(vty, " Port: has a link, %s\n",
 			zebra_evpn_es_whole(es)
 				? "this node and the host do not hear each other by LACP yet"
