@@ -106,6 +106,40 @@ struct zebra_client_end {
 	enum zebra_client_kind_id kind;
 };
 
+/*
+ * What the dataplane was asked last for an object that a client wants, and what became
+ * of it. The answer is the object's: it goes to who wants the object by then.
+ */
+struct zebra_asked {
+	/* the number of the request to have it, which its answer brings back, 0: none */
+	uint64_t request;
+	/* that one has no answer yet */
+	bool waits;
+	/* the dataplane has the object, as it was asked for at some time */
+	bool installed;
+};
+
+enum zebra_asked_next {
+	/* the dataplane is to be asked */
+	ZEBRA_ASK,
+	/* the answer that comes is the one to this word too */
+	ZEBRA_ASK_WAITS,
+	/* there is nothing to ask, the client is answered at once */
+	ZEBRA_ASK_INSTALLED,
+};
+
+/* A client says that it wants the object, as somebody may have said before. */
+extern enum zebra_asked_next zebra_asked_again(const struct zebra_asked *asked);
+
+/* The dataplane is asked for the object by the request of this number. */
+extern void zebra_asked_by(struct zebra_asked *asked, uint64_t request);
+
+/*
+ * The answer to a request came. False: it is not the one to the last request, and says
+ * nothing about the object as it is now.
+ */
+extern bool zebra_asked_answered(struct zebra_asked *asked, uint64_t request, bool done);
+
 struct zebra_client_kind {
 	const char *name;
 	enum zebra_gr_keeper keeper;

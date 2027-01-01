@@ -45,7 +45,7 @@ struct zebra_pbr_action {
 };
 
 struct zebra_pbr_rule {
-	/* who asked for it, and is answered */
+	/* who asked for it last, and is answered. Its daemon is a part of what the rule is */
 	struct zebra_sayer by;
 
 	struct pbr_rule rule;
@@ -87,6 +87,7 @@ struct zebra_pbr_ipset_info {
 struct zebra_pbr_ipset {
 	/* who asked for it last, and is answered */
 	struct zebra_sayer by;
+	struct zebra_asked asked;
 
 	vrf_id_t vrf_id;
 
@@ -111,6 +112,7 @@ struct zebra_pbr_ipset {
 struct zebra_pbr_ipset_entry {
 	/* who asked for it last, and is answered */
 	struct zebra_sayer by;
+	struct zebra_asked asked;
 
 	uint32_t unique;
 
@@ -139,6 +141,7 @@ struct zebra_pbr_ipset_entry {
 struct zebra_pbr_iptable {
 	/* who asked for it last, and is answered */
 	struct zebra_sayer by;
+	struct zebra_asked asked;
 
 	vrf_id_t vrf_id;
 
@@ -171,9 +174,6 @@ struct zebra_pbr_iptable {
 
 	struct list *interface_name_list;
 
-#define IPTABLE_INSTALL_QUEUED 1 << 1
-#define IPTABLE_UNINSTALL_QUEUED 1 << 2
-	uint8_t internal_flags;
 	char ipset_name[ZEBRA_IPSET_NAME_SIZE];
 };
 

@@ -90,13 +90,13 @@ extern void zsend_tc_notify_owner(const struct zebra_tc_result *result);
 extern void zsend_rule_notify_owner(const struct zebra_dplane_ctx *ctx,
 				    enum zapi_rule_notify_owner note);
 
-extern void zsend_iptable_notify_owner(const struct zebra_dplane_ctx *ctx,
+extern void zsend_iptable_notify_owner(const struct zebra_pbr_iptable *iptable,
 				       enum zapi_iptable_notify_owner note);
-extern void zsend_ipset_notify_owner(const struct zebra_dplane_ctx *ctx,
+extern void zsend_ipset_notify_owner(const struct zebra_pbr_ipset *ipset,
 				     enum zapi_ipset_notify_owner note);
-extern void
-zsend_ipset_entry_notify_owner(const struct zebra_dplane_ctx *ctx,
-			       enum zapi_ipset_entry_notify_owner note);
+extern void zsend_ipset_entry_notify_owner(const struct zebra_pbr_ipset_entry *entry,
+					   const char *ipset_name,
+					   enum zapi_ipset_entry_notify_owner note);
 extern bool zserv_nexthop_num_warn(const char *caller, const struct prefix *p,
 				   const unsigned int nexthop_num);
 

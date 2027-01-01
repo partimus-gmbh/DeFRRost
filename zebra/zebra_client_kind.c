@@ -27,6 +27,29 @@ bool zebra_sayer_same_daemon(const struct zebra_sayer *a, const struct zebra_say
 	       a->instance == b->instance;
 }
 
+enum zebra_asked_next zebra_asked_again(const struct zebra_asked *asked)
+{
+	if (asked->waits)
+		return ZEBRA_ASK_WAITS;
+	return asked->installed ? ZEBRA_ASK_INSTALLED : ZEBRA_ASK;
+}
+
+void zebra_asked_by(struct zebra_asked *asked, uint64_t request)
+{
+	asked->request = request;
+	asked->waits = true;
+}
+
+bool zebra_asked_answered(struct zebra_asked *asked, uint64_t request, bool done)
+{
+	if (!asked->waits || asked->request != request)
+		return false;
+	asked->waits = false;
+	/* one that is refused leaves what there was */
+	asked->installed = asked->installed || done;
+	return true;
+}
+
 void zebra_client_kinds_end(const struct zebra_client_kind *kinds, size_t n, struct zserv *client,
 			    uint8_t proto, uint16_t instance, struct zebra_gr_sessions said,
 			    unsigned long *removed)

@@ -1036,108 +1036,51 @@ void zsend_rule_notify_owner(const struct zebra_dplane_ctx *ctx,
 	zserv_send_message(client, s);
 }
 
-void zsend_iptable_notify_owner(const struct zebra_dplane_ctx *ctx,
+/* The answer about an iptable rule, a set or an entry of one, to the session that wants it. */
+static void zsend_pbr_notify(const struct zebra_sayer *by, uint16_t cmd, uint16_t note,
+			     uint32_t unique, const char *ipset_name)
+{
+	struct zserv *client;
+	struct stream *s;
+
+	if (IS_ZEBRA_DEBUG_PACKET)
+		zlog_debug("%s: Notifying %s id %u note %u", __func__, zserv_command_string(cmd),
+			   unique, note);
+
+	client = zserv_client_of_number(by->number);
+	if (!client)
+		return;
+
+	s = stream_new(ZEBRA_SMALL_PACKET_SIZE);
+
+	zclient_create_header(s, cmd, VRF_DEFAULT);
+	stream_putw(s, note);
+	stream_putl(s, unique);
+	stream_put(s, ipset_name, ZEBRA_IPSET_NAME_SIZE);
+	stream_putw_at(s, 0, stream_get_endp(s));
+
+	zserv_send_message(client, s);
+}
+
+void zsend_iptable_notify_owner(const struct zebra_pbr_iptable *iptable,
 				enum zapi_iptable_notify_owner note)
 {
-	struct zserv *client;
-	struct stream *s;
-	struct zebra_pbr_iptable ipt;
-	uint16_t cmd = ZEBRA_IPTABLE_NOTIFY_OWNER;
-	struct zebra_pbr_iptable *ipt_hash;
-	enum dplane_op_e op = dplane_ctx_get_op(ctx);
-
-	dplane_ctx_get_pbr_iptable(ctx, &ipt);
-
-	ipt_hash = hash_lookup(zrouter.iptable_hash, &ipt);
-	if (ipt_hash) {
-		if (op == DPLANE_OP_IPTABLE_ADD &&
-		    CHECK_FLAG(ipt_hash->internal_flags,
-			       IPTABLE_INSTALL_QUEUED))
-			UNSET_FLAG(ipt_hash->internal_flags,
-				   IPTABLE_INSTALL_QUEUED);
-		else if (op == DPLANE_OP_IPTABLE_DELETE &&
-			 CHECK_FLAG(ipt_hash->internal_flags,
-				    IPTABLE_UNINSTALL_QUEUED))
-			UNSET_FLAG(ipt_hash->internal_flags,
-				   IPTABLE_UNINSTALL_QUEUED);
-	}
-	if (IS_ZEBRA_DEBUG_PACKET)
-		zlog_debug("%s: Notifying %s id %u note %u", __func__,
-			   zserv_command_string(cmd), ipt.unique, note);
-
-	client = zserv_client_of_number(ipt.by.number);
-	if (!client)
-		return;
-
-	s = stream_new(ZEBRA_SMALL_PACKET_SIZE);
-
-	zclient_create_header(s, cmd, VRF_DEFAULT);
-	stream_putw(s, note);
-	stream_putl(s, ipt.unique);
-	stream_put(s, ipt.ipset_name, ZEBRA_IPSET_NAME_SIZE);
-	stream_putw_at(s, 0, stream_get_endp(s));
-
-	zserv_send_message(client, s);
+	zsend_pbr_notify(&iptable->by, ZEBRA_IPTABLE_NOTIFY_OWNER, note, iptable->unique,
+			 iptable->ipset_name);
 }
 
-void zsend_ipset_notify_owner(const struct zebra_dplane_ctx *ctx,
+void zsend_ipset_notify_owner(const struct zebra_pbr_ipset *ipset,
 			      enum zapi_ipset_notify_owner note)
 {
-	struct zserv *client;
-	struct stream *s;
-	struct zebra_pbr_ipset ipset;
-	uint16_t cmd = ZEBRA_IPSET_NOTIFY_OWNER;
-
-	dplane_ctx_get_pbr_ipset(ctx, &ipset);
-
-	if (IS_ZEBRA_DEBUG_PACKET)
-		zlog_debug("%s: Notifying %s id %u note %u", __func__,
-			   zserv_command_string(cmd), ipset.unique, note);
-
-	client = zserv_client_of_number(ipset.by.number);
-	if (!client)
-		return;
-
-	s = stream_new(ZEBRA_SMALL_PACKET_SIZE);
-
-	zclient_create_header(s, cmd, VRF_DEFAULT);
-	stream_putw(s, note);
-	stream_putl(s, ipset.unique);
-	stream_put(s, ipset.ipset_name, ZEBRA_IPSET_NAME_SIZE);
-	stream_putw_at(s, 0, stream_get_endp(s));
-
-	zserv_send_message(client, s);
+	zsend_pbr_notify(&ipset->by, ZEBRA_IPSET_NOTIFY_OWNER, note, ipset->unique,
+			 ipset->ipset_name);
 }
 
-void zsend_ipset_entry_notify_owner(const struct zebra_dplane_ctx *ctx,
-				    enum zapi_ipset_entry_notify_owner note)
+void zsend_ipset_entry_notify_owner(const struct zebra_pbr_ipset_entry *entry,
+				    const char *ipset_name, enum zapi_ipset_entry_notify_owner note)
 {
-	struct zserv *client;
-	struct stream *s;
-	struct zebra_pbr_ipset_entry ipent;
-	struct zebra_pbr_ipset ipset;
-	uint16_t cmd = ZEBRA_IPSET_ENTRY_NOTIFY_OWNER;
-
-	dplane_ctx_get_pbr_ipset_entry(ctx, &ipent);
-	dplane_ctx_get_pbr_ipset(ctx, &ipset);
-
-	if (IS_ZEBRA_DEBUG_PACKET)
-		zlog_debug("%s: Notifying %s id %u note %u", __func__,
-			   zserv_command_string(cmd), ipent.unique, note);
-
-	client = zserv_client_of_number(ipent.by.number);
-	if (!client)
-		return;
-
-	s = stream_new(ZEBRA_SMALL_PACKET_SIZE);
-
-	zclient_create_header(s, cmd, VRF_DEFAULT);
-	stream_putw(s, note);
-	stream_putl(s, ipent.unique);
-	stream_put(s, ipset.ipset_name, ZEBRA_IPSET_NAME_SIZE);
-	stream_putw_at(s, 0, stream_get_endp(s));
-
-	zserv_send_message(client, s);
+	zsend_pbr_notify(&entry->by, ZEBRA_IPSET_ENTRY_NOTIFY_OWNER, note, entry->unique,
+			 ipset_name);
 }
 
 void zsend_neighbor_notify(int cmd, struct interface *ifp,
