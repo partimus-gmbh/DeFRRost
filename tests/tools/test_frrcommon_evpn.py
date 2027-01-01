@@ -1706,6 +1706,20 @@ def test_watchfrr_ends_the_script_beside_a_core(daemon):
     assert (daemon.path / "begun").exists()
 
 
+def test_a_reload_asks_for_no_core(daemon):
+    "watchfrr ends by itself at a reload, also where a stop is to leave a core."
+    (daemon.path / "daemons").write_text(COLLECTS)
+    daemon.start(
+        "watchfrr", "trap 'touch core' ABRT; trap 'touch through; exit 0' USR1"
+    )
+    daemon.common("cnt=1200", "cnt=20")
+    code, said, _ = daemon.stop("watchfrr", "--reload")
+    assert (daemon.path / "through").exists()
+    assert not (daemon.path / "core").exists()
+    assert "Stopped watchfrr" in said
+    assert code == 0
+
+
 def test_a_reload_kills_nobody(daemon):
     daemon.common("cnt=300", "cnt=5")
     daemon.common("cnt=1200", "cnt=20")
