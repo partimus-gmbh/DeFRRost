@@ -542,6 +542,7 @@ static enum vtysh_send_outcome vtysh_send(struct vtysh_client *vc, const char *l
 struct vtysh_line {
 	struct vtysh_send_req req;
 	const char *line;
+	bool leaves; /* it leaves vtysh's node (vtysh_line_leaves()) */
 	unsigned int mask;
 	int lineno;
 	struct vtysh_line_out out;
@@ -682,6 +683,7 @@ static void vtysh_deliver(struct vtysh_line *l)
 	struct vtysh_line_in in = {
 		.executor = l->req.executor,
 		.kind = l->req.kind,
+		.leaves = l->leaves,
 		.mask = l->mask,
 	};
 	char where[32] = "";
@@ -888,6 +890,27 @@ static int vtysh_client_send(struct vtysh_client *head_client, const char *line,
 }
 
 /*
+ * line to every connection of the daemon head, which vtysh asks for a
+ * command of its own. Returns whether one of them got it, *status: the
+ * daemon's answer.
+ */
+static bool vtysh_client_ask(struct vtysh_client *head_client, const char *line, int *status)
+{
+	struct vtysh_line l = {
+		.req = {
+			.executor = VTYSH_DELIVER_COMMAND,
+			.kind = VTYSH_SEND_QUERY,
+		},
+		.line = line,
+		.mask = head_client->flag,
+	};
+
+	vtysh_deliver(&l);
+	*status = l.status;
+	return !l.out.absent;
+}
+
+/*
  * Execute command against all daemons.
  *
  * head_client
@@ -945,26 +968,18 @@ static int vtysh_asked_add(int sofar, int answer)
 /* Execute by name: a daemon without a connection fails the command */
 static int vtysh_client_execute_name(const char *name, const char *line)
 {
-	struct vtysh_line l = {
-		.req = {
-			.executor = VTYSH_DELIVER_COMMAND,
-			.kind = VTYSH_SEND_QUERY,
-		},
-		.line = line,
-	};
 	int idx_client = vtysh_client_lookup(name);
+	int answer;
 
 	if (idx_client == -1) {
 		vty_out(gvty, "Client not found\n");
 		return CMD_WARNING;
 	}
-	l.mask = vtysh_client[idx_client].flag;
-	vtysh_deliver(&l);
-	if (l.out.absent) {
-		vtysh_say_no_daemon(l.mask, line, "");
+	if (!vtysh_client_ask(&vtysh_client[idx_client], line, &answer)) {
+		vtysh_say_no_daemon(vtysh_client[idx_client].flag, line, "");
 		return CMD_WARNING_CONFIG_FAILED;
 	}
-	return vtysh_asked_add(CMD_SUCCESS, l.status);
+	return vtysh_asked_add(CMD_SUCCESS, answer);
 }
 
 
@@ -1078,6 +1093,17 @@ static enum vtysh_send_kind vtysh_line_kind(const struct cmd_element *cmd, enum 
 	return VTYSH_SEND_LINE;
 }
 
+/*
+ * exit, quit and exit-vrf, exit-address-family and the like below the
+ * configuration node: typed, or on vtysh's way to the node of a command.
+ */
+static bool vtysh_line_leaves(const struct cmd_element *cmd, enum node_type node)
+{
+	return node > CONFIG_NODE &&
+	       (!strcmp(cmd->string, "exit") || !strcmp(cmd->string, "quit") ||
+		!strncmp(cmd->string, "exit-", strlen("exit-")));
+}
+
 /* A line cmd matched in node, ready for vtysh_deliver() */
 static void vtysh_line_prepare(struct vtysh_line *l, enum vtysh_deliver_executor executor,
 			       const struct cmd_element *cmd, const char *line,
@@ -1086,6 +1112,7 @@ static void vtysh_line_prepare(struct vtysh_line *l, enum vtysh_deliver_executor
 	memset(l, 0, sizeof(*l));
 	l->req.executor = executor;
 	l->req.kind = vtysh_line_kind(cmd, node);
+	l->leaves = vtysh_line_leaves(cmd, node);
 	l->line = line;
 	l->lineno = lineno;
 	l->mask = cmd->daemon & vtysh_client_flags();
@@ -3130,15 +3157,22 @@ static int show_per_daemon(struct vty *vty, struct cmd_token **argv, int argc,
 			   const char *headline)
 {
 	unsigned int i;
-	int ret = CMD_SUCCESS;
+	int ret = CMD_SUCCESS, answer;
+	unsigned int mask = vtysh_client_flags() & ~vtysh_deliver_excluded;
+	bool answered = false;
 	char *line = do_prepend(vty, argv, argc);
 
 	for (i = 0; i < array_size(vtysh_client); i++)
 		if (vtysh_client[i].fd >= 0 || vtysh_client[i].next) {
 			vty_out(vty, headline, vtysh_client[i].name);
-			ret = vtysh_asked_add(ret, vtysh_client_execute(&vtysh_client[i], line));
+			answered |= vtysh_client_ask(&vtysh_client[i], line, &answer);
+			ret = vtysh_asked_add(ret, answer);
 			vty_out(vty, "\n");
 		}
+	if (!answered && mask) {
+		vtysh_say_no_daemon(mask, line, "");
+		ret = CMD_WARNING_CONFIG_FAILED;
+	}
 
 	XFREE(MTYPE_TMP, line);
 

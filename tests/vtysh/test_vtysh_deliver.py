@@ -32,6 +32,7 @@ LINE = [
     "an answer that broke off fails the line",
     "-c fails a command none of whose daemons has a connection",
     "a line only excluded daemons take succeeds",
+    "vtysh leaves a node none of whose daemons has a connection",
     "an absent daemon is named, it never fails the line on its own",
     "vtysh's own handler runs as upstream's executor says",
     "a configure not taken by all is taken back",

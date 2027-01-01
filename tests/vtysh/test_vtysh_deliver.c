@@ -332,6 +332,7 @@ enum lcheck {
 	L_BROKE,
 	L_NO_DAEMON,
 	L_EXCLUDED_ONLY,
+	L_LEAVES,
 	L_ABSENT_NAMED,
 	L_HANDLER,
 	L_UNDO,
@@ -345,6 +346,7 @@ static const char *const lcheck_names[L_COUNT] = {
 	"an answer that broke off fails the line",
 	"-c fails a command none of whose daemons has a connection",
 	"a line only excluded daemons take succeeds",
+	"vtysh leaves a node none of whose daemons has a connection",
 	"an absent daemon is named, it never fails the line on its own",
 	"vtysh's own handler runs as upstream's executor says",
 	"a configure not taken by all is taken back",
@@ -375,11 +377,12 @@ static bool predict_next(enum vtysh_deliver_executor x, enum vtysh_send_kind kin
 }
 
 static void check_line(unsigned int mask, const enum line_event *ev, enum vtysh_deliver_executor x,
-		       enum vtysh_send_kind kind, unsigned long id)
+		       enum vtysh_send_kind kind, bool leaves, unsigned long id)
 {
 	struct vtysh_line_in in = {
 		.executor = x,
 		.kind = kind,
+		.leaves = leaves,
 		.mask = mask,
 	};
 	struct vtysh_line_out out;
@@ -454,8 +457,8 @@ static void check_line(unsigned int mask, const enum line_event *ev, enum vtysh_
 
 		if (mask & ends)
 			v = VTYSH_LINE_ENDS;
-		else if (x == VTYSH_DELIVER_COMMAND && kind == VTYSH_SEND_LINE && eligible &&
-			 !(eligible & ~pabsent))
+		else if (x == VTYSH_DELIVER_COMMAND && kind == VTYSH_SEND_LINE && !leaves &&
+			 !(mask & excluded) && eligible && !(eligible & ~pabsent))
 			v = VTYSH_LINE_NO_DAEMON;
 		else if (eligible & broke)
 			v = VTYSH_LINE_BROKE;
@@ -474,12 +477,16 @@ static void check_line(unsigned int mask, const enum line_event *ev, enum vtysh_
 			lhit(L_ENDS, id);
 		if (!(mask & ends) && (eligible & broke) && !out.failed)
 			lhit(L_BROKE, id);
-		if (x == VTYSH_DELIVER_COMMAND && kind == VTYSH_SEND_LINE && eligible &&
-		    pabsent == eligible && !(mask & ends) && out.verdict != VTYSH_LINE_NO_DAEMON)
+		if (x == VTYSH_DELIVER_COMMAND && kind == VTYSH_SEND_LINE && !leaves && eligible &&
+		    !(mask & excluded) && pabsent == eligible && !(mask & ends) &&
+		    out.verdict != VTYSH_LINE_NO_DAEMON)
 			lhit(L_NO_DAEMON, id);
 		if (!eligible && mask && !(mask & ends) &&
 		    (out.verdict != VTYSH_LINE_OK || out.absent))
 			lhit(L_EXCLUDED_ONLY, id);
+		if (leaves && eligible && pabsent == eligible && x == VTYSH_DELIVER_COMMAND &&
+		    kind == VTYSH_SEND_LINE && (out.verdict != VTYSH_LINE_OK || !out.handler))
+			lhit(L_LEAVES, id);
 		if (plain && pabsent && !(x == VTYSH_DELIVER_COMMAND && kind == VTYSH_SEND_LINE) &&
 		    (out.verdict != VTYSH_LINE_OK || out.failed))
 			lhit(L_ABSENT_NAMED, id);
@@ -527,8 +534,9 @@ static bool walk_lines(void)
 									s / EV_COUNT % EV_COUNT,
 									s / EV_COUNT / EV_COUNT };
 
-					check_line(mask, ev, x, k, id);
-					cases++;
+					check_line(mask, ev, x, k, false, id);
+					check_line(mask, ev, x, k, true, id);
+					cases += 2;
 				}
 	printf("line: %lu cases, %.2f s\n", cases, seconds() - t0);
 	for (int k = 0; k < L_COUNT; k++) {
