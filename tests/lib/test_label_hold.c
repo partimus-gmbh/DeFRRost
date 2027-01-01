@@ -12,7 +12,7 @@
  * each of them everything happens that can: the daemon wants other ranges or none,
  * the session ends, the daemon hears of the end, a new one is there, the other one
  * takes or returns a label. And each of it once more with the session ending in the
- * first, the second, ... call to zebra that it makes. The model judges every call,
+ * first, the second, ... call to zebra or to the daemon that it makes. The model judges every call,
  * and behind each step what must hold is checked.
  */
 
@@ -310,12 +310,14 @@ static void model_use(void *arg, enum label_use use)
 			fail("a stop of what is wanted, and nobody else holds a part of it");
 		now.used = 0;
 		now.installed = 0;
+		call_ends_session();
 		return;
 	}
 	if (!now.up || !now.wanted || !zebra_has(now.wanted))
 		fail("labels used that zebra has not given");
 	now.used = now.wanted;
 	now.installed = 1;
+	call_ends_session();
 }
 
 /* What holds behind every step. */
@@ -480,7 +482,7 @@ static bool walk(size_t num, bool own_question, uint32_t *states)
 
 	for (uint32_t at = 0; at < num_nodes && ok; at++) {
 		for (unsigned int step = 0; step < STEPS && ok; step++) {
-			for (ends_in = -1; ends_in < 8 && ok; ends_in++) {
+			for (ends_in = -1; ends_in < 12 && ok; ends_in++) {
 				now = nodes[at].world;
 				label_hold_init(&hold, "test", NULL, model_use, NULL);
 				hold.calls = &model;
