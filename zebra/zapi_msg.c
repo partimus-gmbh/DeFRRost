@@ -3615,12 +3615,8 @@ static void zread_vrf_label(ZAPI_HANDLER_ARGS)
 		return;
 	}
 
-	if (nlabel == zvrf->label[afi]) {
-		/* the next session of the daemon says it again, it is that one's now */
-		if (nlabel != MPLS_LABEL_NONE)
-			zvrf->label_said[afi].by = zserv_sayer(client, vrf_labels);
+	if (nlabel == MPLS_LABEL_NONE && zvrf->label[afi] == MPLS_LABEL_NONE)
 		return;
-	}
 
 	STREAM_GETC(s, ltype);
 

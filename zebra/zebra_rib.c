@@ -5628,6 +5628,7 @@ void zebra_rib_route_entry_free(struct route_entry *re)
 	/* it left its table, and with that the list of its group */
 	assert(!re->rn && !nhg_entries_anywhere(re));
 	zapi_re_opaque_free(re);
+	zebra_mpls_route_labels_free(re);
 	XFREE(MTYPE_RE, re);
 }
 

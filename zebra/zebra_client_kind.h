@@ -131,6 +131,9 @@ ZEBRA_CLIENT_KINDS(ZEBRA_CLIENT_KIND_END)
 extern bool zebra_client_end_takes(const struct zebra_client_end *end,
 				   const struct zebra_sayer *by);
 
+/* Whether both are of one daemon, in the same life of it or in another one. */
+extern bool zebra_sayer_same_daemon(const struct zebra_sayer *a, const struct zebra_sayer *b);
+
 /*
  * A session of proto and instance ends: each of the n kinds removes what said
  * covers, in their order. removed has n counts.

@@ -21,6 +21,12 @@ bool zebra_client_end_takes(const struct zebra_client_end *end, const struct zeb
 	       by->number <= end->said.last;
 }
 
+bool zebra_sayer_same_daemon(const struct zebra_sayer *a, const struct zebra_sayer *b)
+{
+	return a->number && b->number && a->kind == b->kind && a->proto == b->proto &&
+	       a->instance == b->instance;
+}
+
 void zebra_client_kinds_end(const struct zebra_client_kind *kinds, size_t n, struct zserv *client,
 			    uint8_t proto, uint16_t instance, struct zebra_gr_sessions said,
 			    unsigned long *removed)

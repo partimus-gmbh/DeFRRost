@@ -33,6 +33,7 @@
 #include "zebra/zebra_srte.h"
 #include "zebra/zebra_errors.h"
 
+DEFINE_MTYPE_STATIC(ZEBRA, ROUTE_LABEL, "MPLS label on a route");
 DEFINE_MTYPE_STATIC(ZEBRA, LSP, "MPLS LSP object");
 DEFINE_MTYPE_STATIC(ZEBRA, FEC, "MPLS FEC object");
 DEFINE_MTYPE_STATIC(ZEBRA, NHLFE, "MPLS nexthop object");
@@ -2632,21 +2633,126 @@ static void mpls_zebra_nhe_update(struct route_entry *re, afi_t afi,
 	route_entry_update_nhe(re, nhe);
 }
 
-static bool ftn_update_nexthop(bool add_p, struct nexthop *nexthop,
-			       enum lsp_types_t type,
-			       const struct zapi_nexthop *znh)
+/* A label that a daemon put on a next hop of a route, by the next hop that has it. */
+struct route_label {
+	struct route_label *next;
+	struct zebra_sayer by;
+
+	bool backup;
+	/* the device alone, a gateway, or both */
+	struct ipaddr gate;
+	vrf_id_t vrf_id;
+	/* 0: not known yet */
+	ifindex_t ifindex;
+};
+
+static struct ipaddr nexthop_gate(const struct nexthop *nexthop)
 {
-	if (add_p && nexthop->nh_label_type == type) {
-		/* the last word counts, the one before can be an ended session's */
-		nexthop_del_labels(nexthop);
-		nexthop_add_labels(nexthop, type, znh->label_num, znh->labels);
-	} else if (add_p && nexthop->nh_label_type == ZEBRA_LSP_NONE)
-		nexthop_add_labels(nexthop, type, znh->label_num, znh->labels);
-	else if (!add_p && nexthop->nh_label_type == type)
-		nexthop_del_labels(nexthop);
-	else
+	struct ipaddr gate = { .ipa_type = IPADDR_NONE };
+
+	switch (nexthop->type) {
+	case NEXTHOP_TYPE_IPV4:
+	case NEXTHOP_TYPE_IPV4_IFINDEX:
+		gate.ipa_type = IPADDR_V4;
+		gate.ipaddr_v4 = nexthop->gate.ipv4;
+		break;
+	case NEXTHOP_TYPE_IPV6:
+	case NEXTHOP_TYPE_IPV6_IFINDEX:
+		gate.ipa_type = IPADDR_V6;
+		gate.ipaddr_v6 = nexthop->gate.ipv6;
+		break;
+	case NEXTHOP_TYPE_IFINDEX:
+	case NEXTHOP_TYPE_BLACKHOLE:
+		break;
+	}
+	return gate;
+}
+
+/*
+ * Where the label of the next hop is, or its place behind the last one. A gateway gets
+ * its device when it resolves, in front of the label or behind it.
+ */
+static struct route_label **route_label_at(struct route_entry *re, const struct nexthop *nexthop,
+					   bool backup)
+{
+	const struct ipaddr gate = nexthop_gate(nexthop);
+	struct route_label **at;
+
+	for (at = &re->labels; *at; at = &(*at)->next)
+		if ((*at)->backup == backup && (*at)->vrf_id == nexthop->vrf_id &&
+		    !ipaddr_cmp(&(*at)->gate, &gate) &&
+		    (!(*at)->ifindex || !nexthop->ifindex || (*at)->ifindex == nexthop->ifindex))
+			break;
+	return at;
+}
+
+static void route_label_free(struct route_label **at)
+{
+	struct route_label *label = *at;
+
+	*at = label->next;
+	XFREE(MTYPE_ROUTE_LABEL, label);
+}
+
+void zebra_mpls_route_labels_free(struct route_entry *re)
+{
+	while (re->labels)
+		route_label_free(&re->labels);
+}
+
+/* Who said the label of the next hop: who put it there, else who gave the route. */
+static struct zebra_sayer route_label_sayer(struct route_entry *re, const struct nexthop *nexthop,
+					    bool backup)
+{
+	const struct route_label *label = *route_label_at(re, nexthop, backup);
+
+	return label ? label->by : route_sayer(re);
+}
+
+static void route_label_said(struct route_entry *re, const struct nexthop *nexthop, bool backup,
+			     const struct zebra_sayer *by)
+{
+	struct route_label **at = route_label_at(re, nexthop, backup);
+
+	if (!*at) {
+		*at = XCALLOC(MTYPE_ROUTE_LABEL, sizeof(**at));
+		(*at)->backup = backup;
+		(*at)->vrf_id = nexthop->vrf_id;
+		(*at)->gate = nexthop_gate(nexthop);
+	}
+	(*at)->ifindex = nexthop->ifindex;
+	(*at)->by = *by;
+}
+
+/*
+ * The daemon gives the next hop of the route a label, or takes its label back. A next
+ * hop with the label of another daemon stays as it is.
+ */
+static bool ftn_update_nexthop(bool add_p, struct route_entry *re, struct nexthop *nexthop,
+			       bool backup, enum lsp_types_t type, const struct zapi_nexthop *znh,
+			       const struct zebra_sayer *by)
+{
+	struct route_label **at;
+
+	if (nexthop->nh_label) {
+		const struct zebra_sayer said = route_label_sayer(re, nexthop, backup);
+
+		/* a VNI is no label */
+		if (nexthop->nh_label_type == ZEBRA_LSP_EVPN || !zebra_sayer_same_daemon(&said, by))
+			return false;
+	} else if (!add_p)
 		return false;
 
+	nexthop_del_labels(nexthop);
+	if (add_p)
+		nexthop_add_labels(nexthop, type, znh->label_num, znh->labels);
+	if (nexthop->nh_label) {
+		route_label_said(re, nexthop, backup, by);
+		return true;
+	}
+	at = route_label_at(re, nexthop, backup);
+	if (*at)
+		route_label_free(at);
 	return true;
 }
 
@@ -2696,6 +2802,7 @@ void zebra_mpls_ftn_uninstall(struct zebra_vrf *zvrf, enum lsp_types_t type, str
 		     nexthop = nexthop->next)
 			nexthop_del_labels(nexthop);
 	}
+	zebra_mpls_route_labels_free(re);
 
 	SET_FLAG(re->status, ROUTE_ENTRY_CHANGED);
 	SET_FLAG(re->status, ROUTE_ENTRY_LABELS_CHANGED);
@@ -2717,8 +2824,9 @@ void zebra_mpls_ftn_uninstall(struct zebra_vrf *zvrf, enum lsp_types_t type, str
  * Iterate through a list of nexthops, for a match for 'znh'. If found,
  * update its labels according to 'add_p', and return 'true' if successful.
  */
-static bool ftn_update_znh(bool add_p, enum lsp_types_t type,
-			   struct nexthop *head, const struct zapi_nexthop *znh)
+static bool ftn_update_znh(bool add_p, struct route_entry *re, enum lsp_types_t type,
+			   struct nexthop *head, bool backup, const struct zapi_nexthop *znh,
+			   const struct zebra_sayer *by)
 {
 	bool found = false, success = false;
 	struct nexthop *nexthop;
@@ -2739,7 +2847,7 @@ static bool ftn_update_znh(bool add_p, enum lsp_types_t type,
 
 			found = true;
 
-			if (!ftn_update_nexthop(add_p, nexthop, type, znh))
+			if (!ftn_update_nexthop(add_p, re, nexthop, backup, type, znh, by))
 				break;
 
 			success = true;
@@ -2758,7 +2866,7 @@ static bool ftn_update_znh(bool add_p, enum lsp_types_t type,
 
 			found = true;
 
-			if (!ftn_update_nexthop(add_p, nexthop, type, znh))
+			if (!ftn_update_nexthop(add_p, re, nexthop, backup, type, znh, by))
 				break;
 			success = true;
 			break;
@@ -2770,7 +2878,7 @@ static bool ftn_update_znh(bool add_p, enum lsp_types_t type,
 
 			found = true;
 
-			if (!ftn_update_nexthop(add_p, nexthop, type, znh))
+			if (!ftn_update_nexthop(add_p, re, nexthop, backup, type, znh, by))
 				break;
 			success = true;
 			break;
@@ -2929,8 +3037,7 @@ void zebra_mpls_zapi_labels_process(bool add_p, bool replace_p, struct zebra_vrf
 			continue;
 
 		/* Search the route's nexthops for a match, and update it. */
-		found = ftn_update_znh(add_p, zl->type, new_nhe->nhg.nexthop,
-				       znh);
+		found = ftn_update_znh(add_p, re, zl->type, new_nhe->nhg.nexthop, false, znh, by);
 		if (found) {
 			counter++;
 		} else if (IS_ZEBRA_DEBUG_RECV | IS_ZEBRA_DEBUG_MPLS) {
@@ -2978,9 +3085,8 @@ void zebra_mpls_zapi_labels_process(bool add_p, bool replace_p, struct zebra_vrf
 		/* Search the route's backup nexthops for a match
 		 * and update it.
 		 */
-		found = ftn_update_znh(add_p, zl->type,
-				       new_nhe->backup_info->nhe->nhg.nexthop,
-				       znh);
+		found = ftn_update_znh(add_p, re, zl->type, new_nhe->backup_info->nhe->nhg.nexthop,
+				       true, znh, by);
 		if (found) {
 			counter++;
 		} else if (IS_ZEBRA_DEBUG_RECV | IS_ZEBRA_DEBUG_MPLS) {
@@ -3002,8 +3108,6 @@ znh_done:
 
 		SET_FLAG(re->status, ROUTE_ENTRY_CHANGED);
 		SET_FLAG(re->status, ROUTE_ENTRY_LABELS_CHANGED);
-		if (add_p && zl->type != lsp_type_from_re_type(re->type))
-			re->labels_by = *by;
 
 		mpls_zebra_nhe_update(re, afi, new_nhe);
 
@@ -3330,64 +3434,76 @@ struct lsp_end_args {
 static void lsp_end(struct hash_bucket *bucket, void *ctxt)
 {
 	struct lsp_end_args *args = ctxt;
-	struct zebra_lsp *lsp = bucket->data;
 
-	if (nhlfe_list_first(&lsp->nhlfe_list))
-		args->n += mpls_lsp_uninstall_all(args->lsp_table, lsp, ZEBRA_LSP_NONE, args->end);
+	args->n += mpls_lsp_uninstall_all(args->lsp_table, bucket->data, ZEBRA_LSP_NONE, args->end);
 }
 
-/* Takes the labels of the type from the nexthops, true if there was one. */
-static bool nhg_labels_end(struct nexthop_group *nhg, enum lsp_types_t lsp_type)
+/*
+ * Whether next hops of the route have labels that go with the end. With remove, for a
+ * copy of them that is not shared, the labels go.
+ */
+static bool nhg_labels_end(struct route_entry *re, struct nexthop_group *nhg, bool backup,
+			   const struct zebra_client_end *end, bool remove)
 {
 	struct nexthop *nexthop;
 	bool found = false;
 
-	for (nexthop = nhg ? nhg->nexthop : NULL; nexthop; nexthop = nexthop->next)
-		if (nexthop->nh_label_type == lsp_type) {
+	for (nexthop = nhg ? nhg->nexthop : NULL; nexthop; nexthop = nexthop->next) {
+		struct zebra_sayer by;
+
+		/* the VNI of a route stays as long as the route, it is no label */
+		if (!nexthop->nh_label || nexthop->nh_label_type == ZEBRA_LSP_EVPN)
+			continue;
+		by = route_label_sayer(re, nexthop, backup);
+		if (!zebra_client_end_takes(end, &by))
+			continue;
+		found = true;
+		if (remove)
 			nexthop_del_labels(nexthop);
-			found = true;
-		}
+	}
 	return found;
 }
 
 /*
- * The labels that go with the end leave the routes: those the daemon put on its own
- * routes, and those it put on the routes of another one (ZAPI_LABELS_FTN).
+ * The labels that go with the end leave the routes: those that the daemon put there
+ * (ZAPI_LABELS_FTN), and those that its own routes came with.
  */
 static void ftn_end(struct zebra_vrf *zvrf, afi_t afi, const struct zebra_client_end *end)
 {
-	enum lsp_types_t lsp_type = lsp_type_from_re_type(end->proto);
 	struct route_table *table;
 	struct route_node *rn;
 	struct route_entry *re;
 	bool update;
 
 	table = zebra_vrf_table(afi, SAFI_UNICAST, zvrf_id(zvrf));
-	if (!table || lsp_type == ZEBRA_LSP_NONE)
+	if (!table)
 		return;
 
 	for (rn = route_top(table); rn; rn = route_next(rn)) {
 		update = false;
 
 		RNODE_FOREACH_RE (rn, re) {
-			bool own = lsp_type_from_re_type(re->type) == lsp_type;
-			const struct zebra_sayer by = own ? route_sayer(re) : re->labels_by;
+			struct route_label **at = &re->labels;
 			struct nhg_hash_entry *new_nhe;
-			bool primary, backup;
 
-			if (!zebra_client_end_takes(end, &by))
-				continue;
-
-			new_nhe = zebra_nhe_copy(re->nhe, 0);
-			primary = nhg_labels_end(&new_nhe->nhg, lsp_type);
-			backup = nhg_labels_end(zebra_nhg_get_backup_nhg(new_nhe), lsp_type);
-			if (primary || backup) {
+			if (nhg_labels_end(re, &re->nhe->nhg, false, end, false) ||
+			    nhg_labels_end(re, zebra_nhg_get_backup_nhg(re->nhe), true, end,
+					   false)) {
+				new_nhe = zebra_nhe_copy(re->nhe, 0);
+				nhg_labels_end(re, &new_nhe->nhg, false, end, true);
+				nhg_labels_end(re, zebra_nhg_get_backup_nhg(new_nhe), true, end,
+					       true);
 				SET_FLAG(re->status, ROUTE_ENTRY_CHANGED);
 				SET_FLAG(re->status, ROUTE_ENTRY_LABELS_CHANGED);
 				mpls_zebra_nhe_update(re, afi, new_nhe);
+				zebra_nhg_free(new_nhe);
 				update = true;
 			}
-			zebra_nhg_free(new_nhe);
+			while (*at)
+				if (zebra_client_end_takes(end, &(*at)->by))
+					route_label_free(at);
+				else
+					at = &(*at)->next;
 		}
 
 		if (update)
@@ -3761,7 +3877,8 @@ static void vrf_label_ends(struct zebra_vrf *zvrf, afi_t afi)
 	if (label == MPLS_LABEL_NONE || !def_zvrf)
 		return;
 	for (afi_t other = AFI_IP; other < AFI_MAX; other++)
-		if (zvrf->label[other] == label && zvrf->label_said[other].ifindex == said.ifindex)
+		if (zvrf->label[other] == label && zvrf->label_said[other].type == said.type &&
+		    zvrf->label_said[other].ifindex == said.ifindex)
 			return;
 	mpls_lsp_uninstall(def_zvrf, said.type, label, NEXTHOP_TYPE_IFINDEX, NULL, said.ifindex,
 			   false /*backup*/);
@@ -3773,6 +3890,12 @@ void zebra_mpls_vrf_label_set(struct zebra_vrf *zvrf, afi_t afi, mpls_label_t la
 	struct zebra_vrf *def_zvrf = zebra_vrf_lookup_by_id(VRF_DEFAULT);
 	const mpls_label_t out_label = MPLS_LABEL_IMPLICIT_NULL;
 
+	if (label == zvrf->label[afi] && said->type == zvrf->label_said[afi].type &&
+	    said->ifindex == zvrf->label_said[afi].ifindex) {
+		/* the next session of the daemon says it again, it is that one's now */
+		zvrf->label_said[afi].by = said->by;
+		return;
+	}
 	vrf_label_ends(zvrf, afi);
 	if (label == MPLS_LABEL_NONE)
 		return;
