@@ -1087,6 +1087,7 @@ tests/zebra/test_zebra_nhg_fib.c
 tests/zebra/test_zebra_nhg_fib.h
 tests/zebra/test_zebra_nhg_fib_state.c
 tests/zebra/test_zebra_nhg_life.c
+tests/zebra/test_zebra_nht_kernel_route.c
 tests/zebra/test_zebra_nht_no_vrf.c
 tests/zebra/test_zebra_nht_no_vrf.h
 tests/zebra/test_zebra_otable.c

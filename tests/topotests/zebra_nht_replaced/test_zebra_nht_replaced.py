@@ -14,12 +14,8 @@ result of the dataplane, or the end of the route, is the answer. A route that
 is not there is said at once.
 """
 
-import json
 import os
-import re
-import subprocess
 import sys
-import threading
 
 import pytest
 
@@ -29,19 +25,15 @@ sys.path.append(os.path.join(CWD, "../"))
 # pylint: disable=C0413
 from lib import topotest
 from lib.mgmt_edit import edit_ok
+from lib.nht_recorder import Recorder
 from lib.topogen import Topogen
 
 pytestmark = [pytest.mark.staticd]
-
-ZCLIENT_H = os.path.join(CWD, "../../../lib/zclient.h")
-ZAPI_SOCKET = "/var/run/frr/zserv.api"
-ROUTE_SHARP = 24
 
 STATIC = "/frr-vrf:vrf[name='default']/frr-static:static-routes"
 ROUTES = {"ipv4": "10.3.0.0/24", "ipv6": "2001:db8:3::/64"}
 GATEWAYS = {"ipv4": "192.168.1.12", "ipv6": "2001:db8:1::12"}
 INSIDE = {"ipv4": "10.3.0.%u", "ipv6": "2001:db8:3::%u"}
-NOWHERE = "203.0.113.%u"
 
 LATE = "10.4.0.0/24"
 
@@ -49,79 +41,6 @@ LATE = "10.4.0.0/24"
 STALE_TIME = 300
 # at once, on a loaded host
 SOON = 4
-
-
-def numbers():
-    """The ZAPI version of this tree, the size of the header of an answer, and the
-    numbers of the messages by name"""
-    with open(ZCLIENT_H, encoding="utf-8") as header:
-        text = header.read()
-    version = int(re.search(r"#define ZSERV_VERSION\s+(\d+)", text).group(1))
-    size = re.search(r"#define ZAPI_NHT_ANSWER_HEADER_SIZE\s+(\d+)", text).group(1)
-    enum = re.search(r"typedef enum \{(.*?)\} zebra_message_types_t;", text, re.S)
-    body = re.sub(r"/\*.*?\*/", "", enum.group(1), flags=re.S)
-    commands = {}
-    number = -1
-    for entry in (entry.strip() for entry in body.split(",") if entry.strip()):
-        match = re.fullmatch(r"(ZEBRA_\w+)(?:\s*=\s*(\d+))?", entry)
-        assert match, entry
-        number = int(match.group(2)) if match.group(2) else number + 1
-        commands[match.group(1)] = number
-    return version, int(size), commands
-
-
-class Recorder:
-    "A client of zebra that notes every answer"
-
-    def __init__(self, r1):
-        version, header, commands = numbers()
-        cmd = [sys.executable, os.path.join(CWD, "nht_recorder.py"), ZAPI_SOCKET]
-        cmd += [str(version), str(header)]
-        cmd += [
-            str(commands["ZEBRA_" + name])
-            for name in ("HELLO", "NEXTHOP_REGISTER", "NEXTHOP_UPDATE")
-        ]
-        self.process = r1.popen(
-            cmd + [str(ROUTE_SHARP)],
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            universal_newlines=True,
-        )
-        self.answers = []
-        self.fences = 0
-        self.reader = threading.Thread(target=self._read, daemon=True)
-        self.reader.start()
-
-    def _read(self):
-        for line in self.process.stdout:
-            self.answers.append(json.loads(line))
-
-    def ask(self, address):
-        self.process.stdin.write(address + "\n")
-        self.process.stdin.flush()
-
-    def of(self, address):
-        return [answer for answer in self.answers if answer["address"] == address]
-
-    def wait(self, address, seconds=30):
-        "The answers about the address, one at least"
-        _, got = topotest.run_and_expect(
-            lambda: bool(self.of(address)), True, count=seconds * 5, wait=0.2
-        )
-        assert got, "no answer about %s" % address
-        return self.of(address)
-
-    def fence(self):
-        "What zebra had to say so far is here: an answer comes behind the ones before"
-        self.fences += 1
-        address = NOWHERE % self.fences
-        self.ask(address)
-        return self.wait(address)[0]
-
-    def end(self):
-        self.process.terminate()
-        self.process.wait()
-        self.reader.join()
 
 
 def expect(check, what, count=60, wait=0.5):
