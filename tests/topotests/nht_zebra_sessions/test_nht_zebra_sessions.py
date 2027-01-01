@@ -13,6 +13,9 @@ NSSA between them, in which r1 originates a default route while it has one itsel
 On r1, each daemon loses its sessions, and in another case zebra restarts. Then
 the routes of r1 change: the way to the rendezvous point goes over the
 other neighbor, and the default route goes and comes back. Each daemon follows.
+
+zebra asks the dataplane to take a static default route out. For one of the
+kernel's own there is nothing to ask: each daemon follows that one as well.
 """
 
 import json
@@ -184,6 +187,44 @@ def ready(request):
 def test_sessions_as_they_are(daemon):
     "Nothing ends: each daemon follows r1's routes."
     follows(daemon)
+
+
+def rp_nowhere(daemon):
+    "A check: r1's daemon has no way to the rendezvous point."
+
+    def check():
+        ways = [rp_over(daemon, place)() for place in (0, 1)]
+        return None if None not in ways else "there is one"
+
+    return check
+
+
+@pytest.mark.parametrize("daemon", DAEMONS)
+def test_kernels_own_default_route(daemon):
+    "A default route of the kernel comes and goes, twice: daemon goes along."
+    r1 = get_topogen().gears["r1"]
+    ip = "ip" if daemon in ("ospfd", "pimd") else "ip -6"
+    gateway = GATEWAYS["pimd" if ip == "ip" else "pim6d"][1]
+    route = "default via %s dev r1-eth1 onlink" % gateway
+    checks = (default_at_r2(daemon, False), default_at_r2(daemon, True))
+    if daemon in RP:
+        checks = (rp_nowhere(daemon), rp_over(daemon, 1))
+
+    default_route("ospfd" if ip == "ip" else "ospf6d", False)
+    if daemon in RP:
+        r1.cmd_raises("%s route del %s" % (ip, RP[daemon]))
+    try:
+        wait_for(checks[False], "%s without a default route" % daemon)
+        for _ in range(2):
+            r1.cmd_raises("%s route add %s" % (ip, route))
+            wait_for(checks[True], "%s, the kernel's default route" % daemon)
+            r1.cmd_raises("%s route del %s" % (ip, route))
+            wait_for(checks[False], "%s, it is gone" % daemon, count=20)
+    finally:
+        r1.cmd("%s route del %s 2>/dev/null" % (ip, route))
+        default_route("ospfd" if ip == "ip" else "ospf6d", True)
+        if daemon in RP:
+            way_to_rp(daemon, 0)
 
 
 @pytest.mark.parametrize("daemon", ["ospfd", "ospf6d"])
