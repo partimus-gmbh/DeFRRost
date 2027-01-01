@@ -135,36 +135,26 @@ static bool ask_announce(void)
 
 /*
  * 6.1 rule 1: the fewer domains that a route came with first, and nothing else. The ones
- * that this node wrote do not count, and neither does the way or the id of the tenant.
+ * that this node wrote do not count.
  */
 static bool ask_selection(void)
 {
-	struct {
-		struct bgp_dpath_from from;
-		struct bgp_dpath path;
-	} all[BGP_DPATH_WAYS * array_size(paths) * 3];
+	struct bgp_dpath all[array_size(paths) * 3];
 	unsigned int count = 0;
 
-	for (enum bgp_dpath_way way = 0; way < BGP_DPATH_WAYS; way++)
-		for (unsigned int p = 0; p < array_size(paths); p++)
-			for (uint16_t written = 0; written <= paths[p].length; written++) {
-				all[count].from = bgp_dpath_from(way, &paths[p]);
-				all[count].path = paths[p];
-				all[count++].path.written = written;
-			}
-	for (int ids = 0; ids < 2; ids++) {
-		const struct bgp_dpath_tenant *tenant = ids ? &tenant_s : &no_id;
+	for (unsigned int p = 0; p < array_size(paths); p++)
+		for (uint16_t written = 0; written <= paths[p].length; written++) {
+			all[count] = paths[p];
+			all[count++].written = written;
+		}
+	for (unsigned int a = 0; a < count; a++)
+		for (unsigned int b = 0; b < count; b++) {
+			const int due = all[a].length - all[a].written - all[b].length +
+					all[b].written;
+			const int found = bgp_dpath_cmp(&all[a], &all[b]);
 
-		for (unsigned int a = 0; a < count; a++)
-			for (unsigned int b = 0; b < count; b++) {
-				const int due = all[a].path.length - all[a].path.written -
-						all[b].path.length + all[b].path.written;
-				const int found = bgp_dpath_cmp(tenant, &all[a].from, &all[a].path,
-								&all[b].from, &all[b].path);
-
-				expect(due < 0 ? found < 0 : due ? found > 0 : !found);
-			}
-	}
+			expect(due < 0 ? found < 0 : due ? found > 0 : !found);
+		}
 	return result("the step of the selection");
 }
 

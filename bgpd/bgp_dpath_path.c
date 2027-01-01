@@ -68,20 +68,12 @@ struct bgp_dpath_from bgp_dpath_from_of(const struct bgp_path_info *path)
 	return bgp_dpath_from(bgp_dpath_way_of(path), bgp_dpath_of(bgp_attr_get_dpath(path->attr)));
 }
 
-int bgp_dpath_path_cmp(const struct bgp *bgp, safi_t safi, const struct bgp_path_info *a,
-		       const struct bgp_path_info *b)
+int bgp_dpath_path_cmp(safi_t safi, const struct bgp_path_info *a, const struct bgp_path_info *b)
 {
-	static const struct bgp_dpath_tenant nobody = {};
-	const struct bgp_dpath_tenant *tenant = safi == SAFI_UNICAST ? &bgp->dpath : &nobody;
-	const struct bgp_dpath_wire *a_path = bgp_attr_get_dpath(a->attr);
-	const struct bgp_dpath_wire *b_path = bgp_attr_get_dpath(b->attr);
-	struct bgp_dpath_from a_from, b_from;
-
-	if (!tenant->has_id && a_path == b_path)
+	if (safi != SAFI_UNICAST)
 		return 0;
-	a_from = bgp_dpath_from_of(a);
-	b_from = bgp_dpath_from_of(b);
-	return bgp_dpath_cmp(tenant, &a_from, bgp_dpath_of(a_path), &b_from, bgp_dpath_of(b_path));
+	return bgp_dpath_cmp(bgp_dpath_of(bgp_attr_get_dpath(a->attr)),
+			     bgp_dpath_of(bgp_attr_get_dpath(b->attr)));
 }
 
 enum bgp_dpath_door bgp_dpath_path_leak(const struct bgp *source, const struct bgp_path_info *path,

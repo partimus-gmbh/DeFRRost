@@ -31,13 +31,17 @@ extern enum bgp_dpath_way bgp_dpath_way_of(const struct bgp_path_info *path);
 extern struct bgp_dpath_from bgp_dpath_from_of(const struct bgp_path_info *path);
 
 /*
- * The step of the selection behind LOCAL_PREF between two paths of a table of bgp:
- * below 0 when a is the better one. The id of bgp counts among its unicast routes
- * alone: the EVPN and the VPN table hold those of all tenants.
+ * The step of the selection behind LOCAL_PREF between two paths of a table of safi: below
+ * 0 when a is the better one. It is for a tenant's table alone, of unicast routes: a route
+ * in the EVPN or the VPN table is not imported into a tenant (section 6.1, rule 1).
  */
-extern int bgp_dpath_path_cmp(const struct bgp *bgp, safi_t safi, const struct bgp_path_info *a,
+extern int bgp_dpath_path_cmp(safi_t safi, const struct bgp_path_info *a,
 			      const struct bgp_path_info *b);
-/* The part of it that counts before the administrative distance, at equal LOCAL_PREF */
+/*
+ * Before the administrative distance, at equal LOCAL_PREF, for a redistributed route
+ * against another one: a local rule, which the RFC has not. All domains count, that of a
+ * leak on this node too: a route at home here stays in front of a copy.
+ */
 extern int bgp_dpath_length_cmp(const struct bgp_path_info *a, const struct bgp_path_info *b);
 
 /*

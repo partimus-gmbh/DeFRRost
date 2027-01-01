@@ -1511,8 +1511,8 @@ int bgp_path_info_cmp(struct bgp *bgp, struct bgp_path_info *new,
 		return 0;
 	}
 
-	/* The domains that the route has passed, and which domain is the tenant's own */
-	ret = bgp_dpath_path_cmp(bgp, safi, new, exist);
+	/* The domains that the route had passed when it came here, in a tenant's table alone */
+	ret = bgp_dpath_path_cmp(safi, new, exist);
 	if (ret) {
 		*reason = bgp_path_selection_dpath;
 		if (debug)

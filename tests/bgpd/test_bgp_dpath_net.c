@@ -395,17 +395,15 @@ static int by_number(int a, int b)
 	return a < b ? -1 : a > b;
 }
 
-static int by_dpath(const struct net *net, uint8_t leaf, uint8_t tenant,
-		    const struct model_path *a, const struct model_path *b)
+static int by_dpath(const struct net *net, const struct model_path *a, const struct model_path *b)
 {
-	struct bgp_dpath_tenant id = tenant_of(net, leaf, tenant);
 	const struct bgp_dpath *a_path = path_view(a->dpath), *b_path = path_view(b->dpath);
 
 	if (planted(net, FAULT_OWN_DOMAIN_COUNTS))
 		return by_number(a_path->length, b_path->length);
 	if (planted(net, FAULT_COPY_LAST))
 		return by_number(a_path->length, b_path->length) ?: by_number(a->leaked, b->leaked);
-	return bgp_dpath_cmp(&id, &a->from, a_path, &b->from, b_path);
+	return bgp_dpath_cmp(a_path, b_path);
 }
 
 /* How many domains count before the administrative distance: with those written here */
@@ -443,7 +441,7 @@ int model_cmp(const struct net *net, uint8_t leaf, uint8_t tenant, const struct 
 	if (!found)
 		found = -by_number(a->pref, b->pref);
 	if (!found)
-		found = by_dpath(net, leaf, tenant, a, b);
+		found = by_dpath(net, a, b);
 	if (!found)
 		found = -by_number(a->local, b->local);
 	if (!found)
