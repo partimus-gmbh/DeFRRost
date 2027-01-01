@@ -187,10 +187,14 @@ class Netlink:
             data = self.sock.recv(1 << 20)
 
     def dump(self, ifindex, heard=None):
-        "Every row of the device."
+        """Every row of the device. A table that grows gives each row another place, and
+        a read that is under way passes over some, without a mark: then read again."""
         body = struct.pack("BxxxiHBB", 0, 0, 0, 0, 0)
-        found = [decode(part) for part in self.read_all(GET, body, heard)]
-        return [row for idx, row in found if idx == ifindex]
+        while True:
+            grows = self.table_grows()
+            found = [decode(part) for part in self.read_all(GET, body, heard)]
+            if self.table_grows() == grows:
+                return [row for idx, row in found if idx == ifindex]
 
     def table_grows(self):
         """{address family: how often its table of neighbors has grown}. Linux 7.0 has one
