@@ -737,6 +737,8 @@ static bool pw_there(unsigned int n)
 
 /* the type of the messages that the observer alone asked for */
 #define OPAQUE_LAST 200
+/* how many of them were sent: one that waits at the gate counts as well */
+static unsigned int opaque_lasts;
 
 static struct zserv *observer;
 
@@ -761,6 +763,7 @@ static void opaque_sent(uint32_t type)
 {
 	struct stream *s = message(ZEBRA_OPAQUE_MESSAGE);
 
+	opaque_lasts += type == OPAQUE_LAST;
 	stream_putl(s, type);
 	stream_putw(s, 0);
 	stream_putc(s, observer->proto);
@@ -772,12 +775,10 @@ static void opaque_sent(uint32_t type)
 /* All that was sent so far is handed on. */
 static void opaque_done(void)
 {
-	unsigned int last = opaque_got[OPAQUE_LAST];
-
 	opaque_sent(OPAQUE_LAST);
-	for (unsigned int i = 0; i < 10000 && opaque_got[OPAQUE_LAST] == last; i++)
+	for (unsigned int i = 0; i < 10000 && opaque_got[OPAQUE_LAST] != opaque_lasts; i++)
 		usleep(1000);
-	assert(opaque_got[OPAQUE_LAST] != last);
+	assert(opaque_got[OPAQUE_LAST] == opaque_lasts);
 }
 
 /* Whether a message of the type gets to anybody. */
