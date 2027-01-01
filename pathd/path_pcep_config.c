@@ -125,29 +125,27 @@ struct path *candidate_to_path(struct srte_candidate *candidate)
 							 F_METRIC_IS_COMPUTED);
 		}
 	}
-	*path = (struct path){
-		.nbkey = (struct lsp_nb_key){.color = policy->color,
-					     .endpoint = policy->endpoint,
-					     .preference =
-						     candidate->preference},
-		.create_origin = lsp->protocol_origin,
-		.update_origin = update_origin,
-		.originator = originator,
-		.plsp_id = 0,
-		.name = name,
-		.type = candidate->type,
-		.srp_id = policy->srp_id,
-		.req_id = 0,
-		.binding_sid = policy->binding_sid,
-		.status = status,
-		.do_remove = false,
-		.go_active = false,
-		.was_created = false,
-		.was_removed = false,
-		.is_synching = false,
-		.is_delegated = false,
-		.first_hop = hop,
-		.first_metric = metric};
+	*path = (struct path){ .nbkey = (struct lsp_nb_key){ .color = policy->color,
+							     .endpoint = policy->endpoint,
+							     .preference = candidate->preference },
+			       .create_origin = lsp->protocol_origin,
+			       .update_origin = update_origin,
+			       .originator = originator,
+			       .plsp_id = 0,
+			       .name = name,
+			       .type = candidate->type,
+			       .srp_id = policy->srp_id,
+			       .req_id = 0,
+			       .binding_sid = srte_policy_binding_label(policy),
+			       .status = status,
+			       .do_remove = false,
+			       .go_active = false,
+			       .was_created = false,
+			       .was_removed = false,
+			       .is_synching = false,
+			       .is_delegated = false,
+			       .first_hop = hop,
+			       .first_metric = metric };
 
 	path->has_bandwidth = CHECK_FLAG(lsp->flags, F_CANDIDATE_HAS_BANDWIDTH);
 	if (path->has_bandwidth) {
@@ -315,7 +313,8 @@ int path_pcep_config_initiate_path(struct path *path)
 				path->nbkey.color, &path->nbkey.endpoint,
 				SRTE_ORIGIN_PCEP, path->originator);
 			strlcpy(policy->name, path->name, sizeof(policy->name));
-			policy->binding_sid = path->binding_sid;
+			if (path->binding_sid >= MPLS_LABEL_UNRESERVED_MIN)
+				srte_policy_update_binding_sid(policy, path->binding_sid, false);
 			SET_FLAG(policy->flags, F_POLICY_NEW);
 			candidate = srte_candidate_add(
 				policy, path->nbkey.preference,
