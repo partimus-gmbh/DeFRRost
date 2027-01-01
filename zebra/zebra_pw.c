@@ -206,11 +206,26 @@ void zebra_pw_static_unset(const char *ifname)
 		zebra_pw_del(zvrf, pw);
 }
 
+/* Whether earlier is a session of an earlier life of the daemon of client. */
+static bool pw_client_was(const struct zserv *earlier, const struct zserv *client)
+{
+	return earlier->proto == client->proto && earlier->instance == client->instance &&
+	       earlier->session_id == client->session_id &&
+	       zserv_client_number(earlier) < zserv_client_number(client);
+}
+
 struct zebra_pw *zebra_pw_client_add(struct zebra_vrf *zvrf, const char *ifname, uint8_t protocol,
 				     struct zserv *client)
 {
-	struct zebra_pw *pw;
+	struct zebra_pw *pw = zebra_pw_find(zvrf, ifname);
 	bool configured = zvrf_id(zvrf) == VRF_DEFAULT && static_conf_find(ifname);
+
+	/*
+	 * The daemon is there again and zebra did not see the end of its last session yet:
+	 * the one of that session ends here, and nothing of it is left for that end.
+	 */
+	if (pw && pw->client && pw_client_was(pw->client, client))
+		zebra_pw_client_del(zvrf, pw);
 
 	if (pw_name_next(zebra_pw_holder(zvrf, ifname, &pw), configured, PW_NAME_CLIENT_ADD,
 			 zebra_router_in_shutdown()) != PW_NAME_CLIENT_TAKE)
