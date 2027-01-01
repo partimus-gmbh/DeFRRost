@@ -1152,6 +1152,13 @@ Default global mode is helper and default peer per mode is inherit from global.
 If per peer mode is configured, the GR mode of this particular peer will
 override the global mode.
 
+A router in helper mode keeps the routes of a neighbor that restarts, and names no address
+family of its own (:rfc:`4724`, section 3). When its *bgpd* stops, or the instance is deleted,
+its neighbors get a Cease, as a Hard Reset where both sides have graceful notification
+(:rfc:`8538`), and remove its routes. In mode ``restarter``, or with a
+``long-lived-stale-time``, a neighbor with graceful restart gets no NOTIFICATION: the
+connection ends and the neighbor keeps the routes.
+
 BGP GR Support For L2VPN EVPN
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 To support GR for L2VPN EVPN AFI SAFI in BGP, following changes were made:

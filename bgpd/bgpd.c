@@ -4249,13 +4249,33 @@ void peer_notify_unconfig(struct peer_connection *connection)
 		bgp_notify_send(connection, BGP_NOTIFY_CEASE, BGP_NOTIFY_CEASE_PEER_UNCONFIG);
 }
 
+/*
+ * Whether peer keeps the routes of this node when the connection ends without a word: both
+ * sides have graceful restart, and this node named a family whose routes stay, in that
+ * capability (RFC 4724, sections 3 and 4.2) or with a long-lived stale time (RFC 9494,
+ * section 4.2). A NOTIFICATION would end that. A node that only helps names no family: its
+ * neighbor has nothing to keep and hears of a stop as any other does.
+ */
+static bool peer_keeps_our_routes(const struct peer *peer)
+{
+	afi_t afi;
+	safi_t safi;
+
+	if (!BGP_PEER_GRACEFUL_RESTART_CAPABLE(peer))
+		return false;
+	FOREACH_AFI_SAFI (afi, safi)
+		if (CHECK_FLAG(peer->af_cap[afi][safi],
+			       PEER_CAP_RESTART_AF_ADV | PEER_CAP_LLGR_AF_TIME_ADV))
+			return true;
+	return false;
+}
+
 static void peer_notify_shutdown(struct peer *peer)
 {
-	if (BGP_PEER_GRACEFUL_RESTART_CAPABLE(peer)) {
+	if (peer_keeps_our_routes(peer)) {
 		if (bgp_debug_neighbor_events(peer))
-			zlog_debug(
-				"%pBP configured Graceful-Restart, skipping shutdown notification",
-				peer);
+			zlog_debug("%pBP keeps the routes of a restart, no shutdown notification",
+				   peer);
 		return;
 	}
 
@@ -5311,20 +5331,13 @@ int bgp_delete(struct bgp *bgp)
 
 	while (listcount(bgp->peer)) {
 		peer = listnode_head(bgp->peer);
-		if (BGP_PEER_GRACEFUL_RESTART_CAPABLE(peer)) {
-			if (bgp_debug_neighbor_events(peer))
-				zlog_debug("%pBP configured Graceful-Restart, skipping unconfig notification",
-					   peer);
-			peer_delete(peer);
-		} else {
-			/*
-			 * Told once: the shutdown above went on each connection
-			 * where a NOTIFICATION may go, and the connection keeps
-			 * its state until its stop runs, so a second Cease (peer
-			 * de-configured) would go out behind it.
-			 */
-			peer_delete(peer);
-		}
+		/*
+		 * Told once: the shutdown above went on each connection
+		 * where a NOTIFICATION may go, and the connection keeps
+		 * its state until its stop runs, so a second Cease (peer
+		 * de-configured) would go out behind it.
+		 */
+		peer_delete(peer);
 	}
 
 	/*
@@ -9712,10 +9725,10 @@ void bgp_terminate(void)
 	for (ALL_LIST_ELEMENTS(bm->bgp, mnode, mnnode, bgp)) {
 		bgp_close_vrf_socket(bgp);
 		for (ALL_LIST_ELEMENTS(bgp->peer, node, nnode, peer)) {
-			if (!BGP_PEER_GRACEFUL_RESTART_CAPABLE(peer))
+			if (!peer_keeps_our_routes(peer))
 				peer_notify_unconfig(peer->connection);
 			else if (bgp_debug_neighbor_events(peer))
-				zlog_debug("%pBP configured Graceful-Restart, skipping unconfig notification",
+				zlog_debug("%pBP keeps the routes of a restart, no unconfig notification",
 					   peer);
 			/*
 			 * The end of the connection goes out now, behind the

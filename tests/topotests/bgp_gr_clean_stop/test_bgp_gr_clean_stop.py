@@ -265,9 +265,9 @@ def _ends(router, how):
 )
 def test_the_neighbors_hear_first(tgen, how, mode):
     """Each neighbor hears of the end before the first route leaves the kernel, whatever
-    ends bgpd: until then it sends its traffic here. One with graceful restart gets no
-    NOTIFICATION, its connection ends. That is so in the helper mode too, the default,
-    where zebra keeps nothing."""
+    ends bgpd: until then it sends its traffic here. One that keeps the routes gets no
+    NOTIFICATION, its connection ends. In the helper mode, the default, no neighbor does,
+    and zebra keeps nothing."""
     _ready(tgen)
     r1 = tgen.gears["r1"]
     path = MODE + "/mode"
