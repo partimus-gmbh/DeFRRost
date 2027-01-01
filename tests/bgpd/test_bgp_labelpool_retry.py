@@ -16,6 +16,7 @@ CASES = [
     "the loss invalidates the old labels at once, then the smallest chunk fits",
     "the chunk of the connection serves the requests made while away",
     "a chunk asked for a request cancelled before it was served goes back",
+    "each of eight restarts asks for the labels in use, for no more each time",
     "a grant queued before the loss never arrives after the reconnection",
     "requests before the pool hears of the connection share one chunk",
 ]
