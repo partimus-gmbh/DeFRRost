@@ -504,12 +504,13 @@ def test_evpn_goes_off(tgen, leaf):
         wait_proven(leaf, *REFLECTORS)
 
 
-MANY = range(1001, 1201)
+MANY = range(1001, 2001)
 
 
 @pytest.fixture(name="many_domains")
 def fixture_many_domains(tgen, leaf):
-    "leaf has many bridge domains more, and rr1 their routes. All gone behind the test."
+    """leaf has many bridge domains more, and rr1 their routes. All gone behind the test.
+    While bgpd takes them the port of leaf stays open."""
     batch = os.path.join(tgen.logdir, "leaf", "many-domains")
 
     def links(name, lines):
@@ -535,17 +536,29 @@ def fixture_many_domains(tgen, leaf):
         # one commit, in edits that each fit a line of the CLI
         parts = [vpls[i : i + 20] for i in range(0, len(vpls), 20)]
         path = "/frr-services:services"
-        edits_ok(
-            leaf,
-            [
-                ("merge", path, {"frr-services:services": {"vpls": part}})
-                for part in parts
-            ],
-        )
-        _, routes = topotest.run_and_expect(
-            lambda: tunnels(tgen), len(MANY) + 1, count=60, wait=1
+        with Watch(tgen, "many") as watch:
+            breaks, since = watch.now()["breaks"], watch.now()["at"]
+            edits_ok(
+                leaf,
+                [
+                    ("merge", path, {"frr-services:services": {"vpls": part}})
+                    for part in parts
+                ],
+            )
+            _, routes = topotest.run_and_expect(
+                lambda: tunnels(tgen), len(MANY) + 1, count=180, wait=1
+            )
+            seen = watch.readings(since)
+        least = min(r["until"] - r["at"] for r in seen)
+        topotest.logger.info(
+            "MEASURED %d bridge domains more in %.1f s: held for %d ms at least",
+            len(MANY),
+            (seen[-1]["at"] - since) / 1000,
+            least,
         )
         assert routes == len(MANY) + 1, "rr1 has the routes of %d domains" % routes
+        for r in seen:
+            assert held(r) and r["breaks"] == breaks, r
         yield len(MANY) + 1
     finally:
         edits_ok(leaf, [beside_segments(leaf)])
