@@ -38,6 +38,9 @@ for kind in KINDS:
     for case in CASES:
         TestZebraClientState.okfail(kind + ", " + case)
 TestZebraClientState.okfail(
+    "label on a route, each word of two daemons on it, in each state"
+)
+TestZebraClientState.okfail(
     "tc, the answer to a session that ended goes to no other one"
 )
 for case in [
@@ -58,6 +61,14 @@ for case in [
     "both go with the next session",
 ]:
     TestZebraClientState.okfail("VRF label, " + case)
+for case in [
+    "the same number with another type moves the entry",
+    "of two families with two types each ends its own entry",
+]:
+    TestZebraClientState.okfail("VRF label, " + case)
+TestZebraClientState.okfail(
+    "MPLS entry, one with a backup next hop alone goes with its session"
+)
 for case in [
     "the older one that lives on is warned of",
     "one that has ended is not",
