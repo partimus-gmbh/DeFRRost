@@ -83,8 +83,17 @@ static int handle_vrf_add(ZAPI_CALLBACK_ARGS)
 	return 0;
 }
 
+static bool marked;
+
+static int handle_mark(ZAPI_CALLBACK_ARGS)
+{
+	marked = true;
+	return 0;
+}
+
 static zclient_handler *const handlers[] = {
 	[ZEBRA_VRF_ADD] = handle_vrf_add,
+	[ZEBRA_VRF_INVENTORY_DONE] = handle_mark,
 };
 
 static void switch_alarm_off(void)
@@ -130,7 +139,7 @@ static void child(const struct client *client, const char *err_path, int tell_fd
 		exit(1);
 
 	/* the add of RED and the mark */
-	for (int i = 0; i < 2; i++) {
+	while (!marked) {
 		if (!event_fetch(master, &ev))
 			exit(1);
 		event_call(&ev);
