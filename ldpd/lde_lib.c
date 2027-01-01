@@ -1147,7 +1147,6 @@ lde_nbr_addr_update(struct lde_nbr *ln, struct lde_addr *lde_addr, int removed)
 				fec_nh_set_remote_label(fn, fnh, me->map.label);
 				lde_send_change_klabel(fn, fnh);
 			}
-			break;
 		}
 	}
 }
@@ -1188,7 +1187,6 @@ void lde_send_all_klabel(struct iface *iface)
 				me = (struct lde_map *)fec;
 				fec_nh_set_remote_label(fn, fnh, me->map.label);
 				lde_send_change_klabel(fn, fnh);
-				break;
 			}
 		}
 	}
