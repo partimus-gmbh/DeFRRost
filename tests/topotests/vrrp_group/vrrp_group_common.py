@@ -5,7 +5,8 @@
 """
 The network of the suites about VRRP on interfaces: the routers r1 and r2 and the host
 h1 on six links, each another kind of interface at the routers. Nobody makes a macvlan
-or sets a sysctl here.
+here. The interfaces of the routers answer ARP for their own addresses alone, as the
+manual asks the operator to set it.
 
 - plain:   rN-eth0, 10.0.2.0/24 and 2001:db8:2::/64.
 - bare:    rN-eth1, link-local addresses alone. The host is in 10.0.7.0/24.
@@ -106,8 +107,15 @@ def bond_link(node):
     node.cmd_raises("ip link set %s master bond0" % port)
 
 
+def quiet(node, dev, value=1):
+    "arp_ignore of the device. 1: it answers ARP for its own addresses alone."
+    node.cmd_raises("sysctl -qw net.ipv4.conf.%s.arp_ignore=%d" % (dev, value))
+
+
 def _addresses(node, link):
     spec, dev = LINKS[link], device(node, link)
+    if node.name in ROUTERS:
+        quiet(node, dev)
     if spec.vrf and node.name in ROUTERS:
         node.cmd_raises("ip link add %s type vrf table 10" % spec.vrf)
         node.cmd_raises("ip link set %s up" % spec.vrf)
