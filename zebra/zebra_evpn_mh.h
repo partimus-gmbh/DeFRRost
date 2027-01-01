@@ -27,6 +27,7 @@
 #include "zebra/zebra_evpn_mh_dp_fsm.h"
 #include "zebra/zebra_evpn_mh_hold_if.h"
 #include "zebra/zebra_evpn_mh_rise.h"
+#include "zebra/zebra_evpn_mh_yield.h"
 #include "zebra/zebra_evpn_mh_signal_if.h"
 #include "zebra/zebra_evpn_es_others.h"
 #include "zebra/zebra_evpn_es_vtep_said.h"
@@ -164,6 +165,13 @@ struct zebra_evpn_es {
 	struct zebra_evpn_es_hold hold;
 	/* [EVPNES_LOCAL] when its port counts as up, written by zebra_evpn_es_port_up() alone */
 	struct zevpn_rise rise;
+	/*
+	 * [EVPNES_LOCAL] whether this node gives the port to another one, and that one came since this
+	 * one was elected. Written by the same
+	 */
+	struct zevpn_yield yield;
+	bool other_came;
+	/* both are looked at again */
 	struct event *t_rise;
 	/* [EVPNES_READY_FOR_BGP] what bgpd was told of the port last */
 	enum zapi_evpn_es_link link_told;
@@ -575,6 +583,10 @@ extern void zebra_evpn_mh_uplink_oper_update(struct zebra_if *zif);
 extern void zebra_evpn_mh_uplinks_judge(void);
 /* Another node of the segment is announced as one that hosts are reached by. */
 extern bool zebra_evpn_es_other_serves(const struct zebra_evpn_es *es);
+/* LACP with the host is lost, and the sign that holds the link down does not bring the role back. */
+extern bool zebra_evpn_es_stays_away(const struct zebra_evpn_es *es);
+/* The port has closed, or the role is another one: is it given to another node? */
+extern void zebra_evpn_es_yield_bell(struct zebra_evpn_es *es);
 /* What the port is for bgpd can have changed: it hears it if so */
 extern void zebra_evpn_es_link_say(struct zebra_evpn_es *es);
 
