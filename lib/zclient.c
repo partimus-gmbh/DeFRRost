@@ -4762,7 +4762,7 @@ int lm_get_label_chunk(struct zclient *zclient, uint8_t keep, uint32_t base,
 	    || *end > MPLS_LABEL_UNRESERVED_MAX) {
 		flog_err(EC_LIB_ZAPI_ENCODE, "Invalid Label chunk: %u - %u",
 			 *start, *end);
-		return -1;
+		goto stream_failure;
 	}
 
 	if (zclient_debug)
@@ -4772,6 +4772,8 @@ int lm_get_label_chunk(struct zclient *zclient, uint8_t keep, uint32_t base,
 	return 0;
 
 stream_failure:
+	/* no answer: what follows in the stream is not to be trusted either */
+	zclient_sync_failed(zclient);
 	return -1;
 }
 
