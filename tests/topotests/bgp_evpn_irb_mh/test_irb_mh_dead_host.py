@@ -13,6 +13,7 @@ asked once more and withdrawn. Without the other leaf it is held for 18 minutes
 stays, whichever leaf hears it.
 """
 
+import json
 import os
 import sys
 import time
@@ -30,6 +31,7 @@ from lib.topogen import get_topogen
 from lib.topolog import logger
 
 from irb_mh_common import (
+    HM_IP,
     HM_MEMBER,
     LEAF_MEMBER,
     LEAVES,
@@ -309,14 +311,54 @@ def test_a_longer_time_while_hm_is_held():
     try:
         speaks_once(tgen, "leaf1")
         answers(tgen, False)
-        watch(tgen, GONE, lambda: held(tgen, "leaf1"))
-        assert held(tgen, "leaf1") is None
+        # the kernel calls the other address stale at another time
+        watch(tgen, GONE, lambda: held_one(tgen, HM_IP), [HM_IP])
+        assert held_one(tgen, HM_IP) is None
         for name in LEAVES:
             unanswered_hold_ok(tgen.gears[name], 120)
-        stays_announced(tgen, 30 + ASKED + ASKED_AGAIN + SLACK, "120 s are set")
+        stays_announced(
+            tgen,
+            30 + ASKED + ASKED_AGAIN + SLACK,
+            "120 s are set",
+            addresses=[HM_IP],
+        )
     finally:
         for name in LEAVES:
             unanswered_hold_ok(tgen.gears[name], None)
+        is_back(tgen)
+    speaks_once(tgen, "leaf1")
+
+
+@pytest.mark.parametrize("setting", ["unanswered-hold", "neigh-holdtime"])
+def test_a_longer_time_while_the_last_question_is_out(setting):
+    """leaf1 is alone with hm and its time is over. The question that would end its word is
+    out for 20 s, and meanwhile a longer time is set."""
+    tgen = _tgen()
+    leaf1, leaf2 = tgen.gears["leaf1"], tgen.gears["leaf2"]
+    requests = "sysctl -w net.ipv4.neigh.vlan100.ucast_solicit=%d"
+    speaks_once(tgen, "leaf1")
+    hold_time(leaf1, 1)
+    leaf2.cmd_raises("ip link set %s down" % LEAF_MEMBER["leaf2"])
+    leaf1.cmd_raises(requests % 20)
+    try:
+        expect(check_es, leaf1, peer=False, count=30)
+        answers(tgen, False)
+        log, _ = watch(tgen, GONE + 20, lambda: last_question(tgen), [HM_IP])
+        assert last_question(tgen) is None, "\n".join(log)
+        if setting == "neigh-holdtime":
+            hold_time(leaf1, 600)
+        else:
+            unanswered_hold_ok(leaf1, 600)
+        log = stays_announced(
+            tgen, 20 + 2 * SLACK, "%s is 600" % setting, addresses=[HM_IP]
+        )
+        assert held_one(tgen, HM_IP) is None, "\n".join(log)
+    finally:
+        leaf1.cmd_raises(requests % 3)
+        hold_time(leaf1, None)
+        unanswered_hold_ok(leaf1, None)
+        leaf2.cmd_raises("ip link set %s up" % LEAF_MEMBER["leaf2"])
+        expect(check_es_both, tgen, count=60)
         is_back(tgen)
     speaks_once(tgen, "leaf1")
 
@@ -350,6 +392,16 @@ def test_a_shorter_neigh_holdtime_does_not_count():
 def held_one(tgen, ip):
     said = words(tgen, ip)["leaf1"]
     return None if said == "proxy" else str(said)
+
+
+def last_question(tgen):
+    "leaf1 holds the word of hm, and its kernel asks hm once more"
+    left = held_one(tgen, HM_IP)
+    if left:
+        return left
+    rows = tgen.gears["leaf1"].cmd_raises("ip -j neigh show %s dev vlan100" % HM_IP)
+    states = [row.get("state") for row in json.loads(rows)]
+    return None if states == [["PROBE"]] else "%s: %s" % (HM_IP, states)
 
 
 @pytest.mark.parametrize("seconds", [0, 4, 86401])
