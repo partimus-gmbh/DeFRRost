@@ -28,16 +28,25 @@ CMD_ERR_INCOMPLETE = 4
 
 RUNNING = ("mgmtd", "zebra", "bgpd", "staticd")
 
+# a command of zebra at the configuration node, unknown in the nodes below it
+ABOVE = "evpn mh mac-holdtime 1550"
+
+
+# an answer: the daemon ends behind it
+ENDS = -1
+
 
 class Daemon:
-    "The stand-in for one daemon: answers holds (text, status) by line."
+    """The stand-in for one daemon: answers holds (text, status) by line, or
+    ENDS."""
 
     def __init__(self, directory, name, answers):
         self.name = name
         self.answers = answers
         self.lines = []
         self.sock = socket.socket(socket.AF_UNIX)
-        self.sock.bind(os.path.join(directory, name + ".vty"))
+        self.path = os.path.join(directory, name + ".vty")
+        self.sock.bind(self.path)
         self.sock.listen(8)
         threading.Thread(target=self.accept, daemon=True).start()
 
@@ -61,7 +70,14 @@ class Daemon:
                     line, pending = pending.split(b"\0", 1)
                     line = line.decode().strip()
                     self.lines.append(line)
-                    text, status = self.answers.get(line, ("", CMD_SUCCESS))
+                    answer = self.answers.get(line, ("", CMD_SUCCESS))
+                    if answer == ENDS:
+                        # nobody connects to it again, then the answer
+                        self.sock.close()
+                        os.unlink(self.path)
+                        conn.sendall(bytes([0, 0, 0, CMD_SUCCESS]))
+                        return
+                    text, status = answer
                     conn.sendall(text.encode() + bytes([0, 0, 0, status]))
 
 
@@ -85,9 +101,10 @@ def commands(*lines):
     return [word for line in lines for word in ("-c", line)]
 
 
-def vtysh(args, running=RUNNING, answers=None, stderr=subprocess.PIPE):
+def vtysh(args, running=RUNNING, answers=None, stderr=subprocess.PIPE, typed=()):
     """vtysh with args beside the stand-ins running; answers: by daemon,
-    what it does not answer with success and no text."""
+    what it does not answer with success and no text. typed: the lines on its
+    standard input, read by the shell where args has no -c."""
     # a unix socket's path is short: not below pytest's directory
     directory = tempfile.mkdtemp(prefix="vt")
     daemons = []
@@ -99,7 +116,7 @@ def vtysh(args, running=RUNNING, answers=None, stderr=subprocess.PIPE):
             conf.write("username %s nopassword\n" % user)
         proc = subprocess.run(
             [VTYSH, "--vty_socket", directory, "--config_dir", directory] + args,
-            stdin=subprocess.DEVNULL,
+            input="".join(line + "\n" for line in typed),
             stdout=subprocess.PIPE,
             stderr=stderr,
             universal_newlines=True,
@@ -305,3 +322,65 @@ def test_dry_run_misses_no_daemon(lines, status):
     assert got.status == status, got
     assert "running" not in got.err and "not know" not in got.err, got
     assert not any(got.lines.values()), got
+
+
+@pytest.mark.parametrize("how", ["typed", "commands"])
+@pytest.mark.parametrize(
+    "child", ["interface lo", "router ospf"], ids=["several-daemons", "one-daemon"]
+)
+def test_parent_command_after_a_node_of_no_daemon(how, child):
+    """A node none of whose daemons runs, entered in the shell or with -n. A
+    command of the node above it goes to its daemon from there: on its way
+    vtysh leaves the node, which no daemon has to know."""
+    lines = ["configure terminal", child, ABOVE]
+    if how == "typed":
+        got = vtysh([], running=("zebra",), typed=lines)
+    else:
+        got = vtysh(["-n"] + commands(*lines), running=("zebra",))
+    assert got.status == 0, got
+    assert got.lines["zebra"] == ["configure terminal", ABOVE], got
+    assert got.err.count("running") == 1, got
+
+
+@pytest.mark.parametrize("word", ["exit", "quit"])
+def test_leave_a_node_of_no_daemon(word):
+    "Typed, they leave the node as well, and say nothing of a daemon."
+    got = vtysh(
+        [],
+        running=("zebra",),
+        typed=["configure terminal", "router ospf", word, ABOVE],
+    )
+    assert got.lines["zebra"] == ["configure terminal", ABOVE], got
+    assert got.err.count("running") == 1, got
+
+
+@pytest.mark.parametrize("line", ["show memory", "show memory json", "show route-map"])
+def test_the_daemon_ends_between_two_commands(line):
+    "Nobody is left that could answer the second command: it fails and says so."
+    first = "show bgp summary"
+    got = vtysh(["-d", "bgpd"] + commands(first, line), answers={"bgpd": {first: ENDS}})
+    assert got.status == 1, got
+    assert "bgpd" in got.err.splitlines()[-1], got
+
+
+@pytest.mark.parametrize("line", ["interface lo", "vrf X"])
+def test_daemon_left_out_takes_the_line(line):
+    """--deliver-not-mgmtd: mgmtd takes the line, by another vtysh. That no
+    other daemon that takes it runs is no failure."""
+    got = vtysh(
+        ["--deliver-not-mgmtd"] + commands("configure terminal", line),
+        running=("mgmtd", "zebra"),
+    )
+    assert (got.status, got.err) == (0, ""), got
+    assert got.lines["mgmtd"] == [], got
+
+
+def test_marked_file(tmp_path):
+    "-m marks a file, whether daemons run or not: 0, and not a word of them."
+    path = tmp_path / "marked.conf"
+    path.write_text("router ospf\n ospf router-id 10.0.0.1\nexit\n")
+    for running in (RUNNING, ()):
+        got = vtysh(["-m", "-f", str(path)], running=running)
+        assert (got.status, got.err) == (0, ""), got
+        assert got.out.splitlines()[-1] == "end" and "router ospf" in got.out, got
+        assert not any(got.lines.values()), got

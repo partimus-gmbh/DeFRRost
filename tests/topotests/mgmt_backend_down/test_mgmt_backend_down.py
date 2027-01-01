@@ -13,6 +13,9 @@ mgmt backend-adapter all`, as text and as JSON.
   until a bgpd has its configuration,
 - a daemon that goes while mgmtd holds its configuration back, while it
   checks it and while it applies it: which of the three it was,
+- a backend whose connection mgmtd closes for what it sent: dropped, and why,
+- clients that mgmtd turns away when they subscribe are no backends: however
+  many they are, the next backend is shown,
 - a daemon that never connected is in neither show, and the show says that
   mgmtd knows nothing of such a one.
 
@@ -32,6 +35,7 @@ from lib.topogen import Topogen
 pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd, pytest.mark.staticd]
 
 CWD = os.path.dirname(os.path.realpath(__file__))
+RAW_CLIENT = os.path.join(CWD, "../lib/be_raw_client.py")
 
 SID = "fcbb:bbbb:1:fe70::/64"
 SHOW = "show mgmt backend-adapter "
@@ -163,8 +167,8 @@ def test_all_up(r1):
     text = r1.vtysh_cmd(SHOW + "down")
     assert re.search(r"Total: 0$", text, re.M), text
     assert re.search(
-        "neither here nor in show mgmt backend-adapter all did not connect since "
-        "mgmtd started at %s: mgmtd saw nothing of it" % TIME,
+        "neither here nor in show mgmt backend-adapter all was no backend of this "
+        "mgmtd, which started at %s: its own log tells why" % TIME,
         text,
     ), text
     assert "ospfd" not in text
@@ -195,6 +199,7 @@ def test_refused(r1):
         with pytest.raises(AssertionError, match="bgpd"):
             start(r1, "bgpd")
         down_is(r1, "bgpd", *refused)
+        before = shown_down(r1)["bgpd"]
 
         barrier = NativeSession(r1, "barrier-refused")
         barrier.ok(barrier.lock("running", "legacy"), "lock", "lock running")
@@ -211,6 +216,8 @@ def test_refused(r1):
         r1.net.killRouterDaemons(["bgpd"])
         wait(lambda: is_down(r1, "bgpd"), "the next bgpd after its stop")
         down_is(r1, "bgpd", *refused)
+        # all of it is of the bgpd that refused, its times too
+        assert shown_down(r1)["bgpd"] == before
         barrier.close()
     finally:
         if barrier:
@@ -264,6 +271,29 @@ def test_gone_on_the_way(r1, hold, end, words):
             start(r1, "staticd")
     wait(lambda: configured(r1, "staticd"), "staticd after its start")
     wait(lambda: None if has_sid(r1, SID) else "no SID", "staticd's configuration")
+
+
+def raw_client(router, args):
+    "Run the backend client that sends what it is told."
+    out = router.cmd_raises("python3 %s %s" % (RAW_CLIENT, args))
+    assert "SENT" in out, out
+
+
+def test_dropped(r1):
+    "mgmtd closes a connection for a message that no backend sends."
+    raw_client(r1, "--name raw-dropped --txn-reply")
+    wait(lambda: is_down(r1, "raw-dropped"), "the client that was dropped")
+    entry = shown_down(r1)["raw-dropped"]
+    assert entry["lastEnd"] == "dropped", entry
+    assert entry["lastEndReason"] == "it sent a message that mgmtd never asks for"
+
+
+def test_turned_away(r1):
+    "More clients without a module than there are client ids, then a backend."
+    raw_client(r1, "--name raw-away --no-modules 70")
+    assert not [name for name in shown_down(r1) if name.startswith("raw-away")]
+    raw_client(r1, "--name raw-later")
+    wait(lambda: is_down(r1, "raw-later"), "the backend behind them")
 
 
 if __name__ == "__main__":
