@@ -285,9 +285,6 @@ static int path_zebra_opaque_msg_handler(ZAPI_CALLBACK_ARGS)
 	switch (info.type) {
 	case LINK_STATE_UPDATE:
 	case LINK_STATE_SYNC:
-		/* Start receiving ls data so cancel request sync timer */
-		path_ted_timer_sync_cancel();
-
 		struct ls_message *msg = ls_parse_msg(s);
 
 		if (msg) {
@@ -323,10 +320,22 @@ static int path_zebra_opaque_msg_handler(ZAPI_CALLBACK_ARGS)
 	return ret;
 }
 
+static int path_zebra_opaque_notify_handler(ZAPI_CALLBACK_ARGS)
+{
+	struct zapi_opaque_notif_info info;
+
+	if (zclient_opaque_notif_decode(zclient->ibuf, &info) != 0)
+		return -1;
+	if (info.msg_type == LINK_STATE_SYNC && info.reg)
+		path_ted_exporter_there();
+	return 0;
+}
+
 static zclient_handler *const path_handlers[] = {
 	[ZEBRA_SR_POLICY_NOTIFY_STATUS] = path_zebra_sr_policy_notify_status,
 	[ZEBRA_ROUTER_ID_UPDATE] = path_zebra_router_id_update,
 	[ZEBRA_OPAQUE_MESSAGE] = path_zebra_opaque_msg_handler,
+	[ZEBRA_OPAQUE_NOTIFY] = path_zebra_opaque_notify_handler,
 };
 
 /**

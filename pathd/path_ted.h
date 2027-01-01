@@ -29,7 +29,7 @@ extern "C" {
 #include "link_state.h"
 
 extern struct ted_state ted_state_g;
-#define TIMER_RETRY_DELAY 5 /* Timeout in seconds between ls sync request */
+#define TIMER_RETRY_DELAY 5 /* seconds from the last message to the look at the SIDs */
 #define TED_KEY 1
 #define TED_ASN 1
 #define TED_NAME "PATHD TED"
@@ -48,12 +48,8 @@ struct ted_state {
 	enum igp_import import;
 	/* The TED itself as in link_state.h */
 	struct ls_ted *ted;
-	/* Timer for ted sync */
-	struct event *t_link_state_sync;
 	/* Timer for refresh sid in segment list */
 	struct event *t_segment_list_refresh;
-	/* delay interval in seconds */
-	uint32_t link_state_delay_interval;
 	/* delay interval refresh in seconds */
 	uint32_t segment_list_refresh_interval;
 	struct debug dbg;
@@ -76,8 +72,9 @@ bool path_ted_is_initialized(void);
 void path_ted_init(struct event_loop *master);
 /* Another zebra, or another session: it knows no import, and what was missed is asked for. */
 void path_ted_connected(void);
+/* An exporter has registered: ask for all that it has. */
+void path_ted_exporter_there(void);
 uint32_t path_ted_teardown(void);
-void path_ted_timer_sync_cancel(void);
 void path_ted_timer_refresh_cancel(void);
 int path_ted_segment_list_refresh(void);
 

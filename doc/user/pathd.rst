@@ -281,6 +281,12 @@ Configuration Commands
 
    Load data from the selected igp
 
+   When the IGP or *zebra* restarts, *pathd* keeps the data that it has, so that a
+   policy in use keeps its labels, and adds all that the IGP tells it then. What the
+   network took back in the meantime stays in the database until it changes again. To
+   begin with an empty database, enter ``no mpls-te on``, then ``mpls-te on`` and
+   ``mpls-te import`` again.
+
 .. clicmd:: segment-list NAME
 
    Delete or start a segment list definition.
