@@ -4039,7 +4039,33 @@ only a while after the link is up. The link stays up meanwhile, and the other PE
   backup yet, so the server is without a PE for up to 3 seconds more then.
 - With ``link-hold admin-down`` (:ref:`evpn-mh-link-hold`) nobody can be heard once the links are down,
   behind 10 seconds of silence. The segment is announced then, and the PE can be elected.
-- A PE that serves keeps the role for as long as it has a link, also when the server ends its LACP.
+
+**A ``port-active`` PE that serves gives the role away when LACP with the server is lost** and the
+link stays up, as with a bond driver that hangs or a transceiver that loses the frames of one
+direction. The server does not use such a link, and another PE may hear it. LACP is lost when the
+kernel says ``expired`` or ``defaulted`` for this PE, or the server says it in its frames. The PE
+closes its port, and then takes its routes of the segment back, so the next PE is elected at once.
+It logs ``this node and the host do not hear each other by LACP any more``, and ``show evpn es ESI``
+says that the port waits for LACP. When the two hear each other again the PE is announced, and takes
+the role back unless ``non-revertive`` is set.
+
+- **Set the fast rate at both ends** (``lacp_rate fast``). The time is that of LACP: three
+  times the interval that an end asks for. That is 3 seconds at the fast rate and 90 at the slow one,
+  which is the default of Linux. A server whose link passes no frame at all is without a PE for as
+  long, and 1 to 2 seconds more. Where LACP alone is lost the link is in use until then, and the
+  server is without a PE for less than 2 seconds. Where the server alone hears nothing it is its rate
+  that counts.
+- The role is given to a PE that is announced, and no route says whether that one hears the
+  server. When nobody hears it each PE gives the role away once at most, and the last one keeps
+  it. A PE that is alone keeps it too, until another one comes.
+- A PE that has not heard the server since its link came up keeps the role: the server may have no
+  LACP. So if the PEs come up together and the elected one never hears the server, it stays, though
+  another one may hear it.
+- A PE that gave the role away is announced again when no other one is there. If another PE
+  comes back in the 3 seconds before the first one is elected, the first one keeps the role until it
+  hears the server, or one more PE comes.
+- With ``link-hold admin-down`` the silent link of a PE that gave the role away goes down behind 10
+  seconds. That PE is not announced until no other one is there.
 
 .. _evpn-mh-missing-neighbor:
 

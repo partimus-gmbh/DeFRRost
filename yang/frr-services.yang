@@ -1733,7 +1733,9 @@ module frr-services {
                admin-down and nobody answers for 10 s. A host that never
                speaks LACP needs a port without it. While another node
                serves, a node whose link comes up is announced when it
-               and the host hear each other by LACP. While a node of the
+               and the host hear each other by LACP. One that serves and
+               loses LACP with the host while its link is up gives the
+               role to another node. While a node of the
                segment does not say the port-mode capability the nodes
                share the VLANs as with single-active, and the host is
                told nothing.";
