@@ -652,10 +652,11 @@ extern enum bgp_cfg_result bgp_neighbor_graceful_shutdown_unset(struct peer *pee
  * ROLE_CUSTOMER, ROLE_PEER. peer_role_set() with role and strict_mode,
  * which answers its refusal before its first write (BGP_CFG_REFUSED with
  * the text of the classic CLI, nothing more is called). Else
- * bgp_neighbor_capability_send() of the role capability (SET), then
- * peer_clear_soft() in both directions in IPv4 unicast and in IPv6
- * unicast, of peer or of each member of the group in the order of its
- * list. The answers of the clears are not looked at.
+ * bgp_neighbor_capability_send() of the role capability (SET), then in
+ * IPv4 unicast and in IPv6 unicast bgp_peer_out_redo(), which moves the
+ * neighbor to the update group of its role, and bgp_peer_in_replay() where
+ * that needs no reset, of peer or of each member of the group in the order
+ * of its list.
  */
 extern enum bgp_cfg_result bgp_neighbor_role_set(struct peer *peer, uint8_t role, bool strict_mode,
 						 struct bgp_cfg_out *out);
@@ -666,7 +667,7 @@ extern enum bgp_cfg_result bgp_neighbor_role_set(struct peer *peer, uint8_t role
 /*
  * Kept: the role the command names is not looked at. peer_role_unset()
  * (it answers CMD_SUCCESS on its one path), then the capability (UNSET)
- * and the clears as above, also when peer had no role. The role value
+ * and the routes as above, also when peer had no role. The role value
  * itself (peer->local_role) stays. BGP_CFG_OK.
  */
 extern enum bgp_cfg_result bgp_neighbor_role_unset(struct peer *peer);

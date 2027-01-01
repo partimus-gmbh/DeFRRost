@@ -2139,6 +2139,12 @@ OTC value is equal to your neighbor AS number.
 All these rules with OTC help to detect and mitigate route leaks and
 happened automatically if local-role is set.
 
+A ``local-role`` that is set, changed or removed while the session is up counts at once for
+the routes that are sent and for the ones that were received, and the session stays up. The
+neighbor learns the new role with the OPEN message of the next session, or at once where both
+sides have the dynamic capability. The routes of a neighbor that does not support route refresh
+are judged by the new role in the next session, unless ``keep-pre-policy-routes`` is set for it.
+
 They are for the families IPv4 and IPv6 unicast alone (:rfc:`9234`, section 5). A route
 that comes or goes in another family, labeled unicast for example, is neither marked nor
 refused, and an OTC attribute that it has goes on unchanged.

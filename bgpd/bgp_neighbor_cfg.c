@@ -1032,7 +1032,26 @@ enum bgp_cfg_result bgp_neighbor_graceful_shutdown_unset(struct peer *peer, cons
 	return ret;
 }
 
-/* Upstream FRR's bgp_vty_role_update() (bgp_vty.c): re-evaluate routes when the role changes. */
+/*
+ * The routes that go to peer are judged by the role of its update group, the ones that
+ * came from it by the role at their receipt (RFC 9234, section 5). Both again, in the
+ * families that the role is for. The session stays: where peer's routes are not stored and
+ * it can not be asked for them, they are judged in the next one.
+ */
+static void bgp_neighbor_role_judge(struct peer *peer)
+{
+	static const afi_t afis[] = { AFI_IP, AFI_IP6 };
+	size_t i;
+
+	for (i = 0; i < array_size(afis); i++) {
+		if (!peer->afc_nego[afis[i]][SAFI_UNICAST])
+			continue;
+		bgp_peer_out_redo(peer, afis[i], SAFI_UNICAST, false);
+		if (bgp_peer_in_replayable(peer, afis[i], SAFI_UNICAST, BGP_IN_CAUSE_REPLAY))
+			bgp_peer_in_replay(peer, afis[i], SAFI_UNICAST, BGP_IN_CAUSE_REPLAY);
+	}
+}
+
 static void bgp_neighbor_role_update(struct peer *peer, int action)
 {
 	struct listnode *node;
@@ -1041,16 +1060,12 @@ static void bgp_neighbor_role_update(struct peer *peer, int action)
 	bgp_neighbor_capability_send(peer, AFI_IP, SAFI_UNICAST, CAPABILITY_CODE_ROLE, action);
 
 	if (CHECK_FLAG(peer->sflags, PEER_STATUS_GROUP)) {
-		for (ALL_LIST_ELEMENTS_RO(peer->group->peer, node, member)) {
-			peer_clear_soft(member, AFI_IP, SAFI_UNICAST, BGP_CLEAR_SOFT_BOTH);
-			peer_clear_soft(member, AFI_IP6, SAFI_UNICAST, BGP_CLEAR_SOFT_BOTH);
-		}
-
+		for (ALL_LIST_ELEMENTS_RO(peer->group->peer, node, member))
+			bgp_neighbor_role_judge(member);
 		return;
 	}
 
-	peer_clear_soft(peer, AFI_IP, SAFI_UNICAST, BGP_CLEAR_SOFT_BOTH);
-	peer_clear_soft(peer, AFI_IP6, SAFI_UNICAST, BGP_CLEAR_SOFT_BOTH);
+	bgp_neighbor_role_judge(peer);
 }
 
 /* Upstream FRR's peer_role_set_vty() (bgp_vty.c), neighbor_role, neighbor_role_strict. */
