@@ -17,6 +17,7 @@ import json
 import os
 import re
 import sys
+import time
 
 import pytest
 
@@ -25,6 +26,7 @@ sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
 from lib import topotest
+from lib.md_cli import md_ok
 from lib.topogen import Topogen, get_topogen
 from lib.zapi_sessions import Stopped, end_zapi_sessions, sessions_new, zapi_sessions
 
@@ -255,6 +257,88 @@ def test_meanwhile(whose, last):
 
     r2.cmd_raises("ip address del 10.9.2.1/32 dev lo")
     r1.vtysh_multicmd(NO_POLICY, daemon="pathd")
+
+
+FAR = """configure terminal
+segment-routing
+traffic-eng
+segment-list far
+index 10 mpls label 900000
+index 20 nai adjacency 10.1.0.2 10.1.0.1
+exit
+policy color 2 endpoint 2.2.2.2
+binding-sid 1112
+candidate-path preference 100 name far explicit segment-list far
+end"""
+NO_FAR = """configure terminal
+segment-routing
+traffic-eng
+no policy color 2 endpoint 2.2.2.2
+no segment-list far
+end"""
+
+
+def far_labels():
+    "What the kernel and zebra of r1 send out for the binding label of the policy"
+    r1 = get_topogen().gears["r1"]
+    kernel = re.findall(
+        r"^1112 as (?:to )?(\S+)", r1.cmd("ip -f mpls route show"), re.M
+    )
+    try:
+        table = json.loads(r1.vtysh_cmd("show mpls table json", daemon="zebra"))
+    except ValueError:
+        # no zebra to ask
+        table = {}
+    hops = table.get("1112", {}).get("nexthops", [])
+    zebra = [hop.get("outLabelStack", hop.get("outLabel")) for hop in hops]
+    return kernel, zebra
+
+
+@pytest.mark.parametrize("daemons", [["isisd"], ["isisd", "zebra"]], ids="+".join)
+def test_policy_without_igp(daemons):
+    """isisd, or isisd and zebra, are killed and started again, and r2 says nothing for 15
+    seconds. The policy leaves by a static label and needs isisd for the second one only,
+    which is that of a link of r2. The kernel has it all the time, a new zebra at once.
+    """
+    tgen = get_topogen()
+    r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
+    configure("no mpls-te on\nmpls-te on\nmpls-te import isis")
+    wait_for(knows("2.2.2.2/32"), "pathd at the begin", count=90)
+    if "900000" not in r1.vtysh_cmd("show mpls table json", daemon="zebra"):
+        md_ok(
+            r1,
+            [
+                "edit-config exclusive",
+                "/configure router mpls static-lsp 900000 next-hop 10.1.1.2 out-label implicit-null",
+                "commit",
+                "exit all",
+                "quit-config",
+            ],
+        )
+    out = r1.vtysh_multicmd(FAR, daemon="pathd")
+    assert "%" not in out, out
+    wait_for(lambda: None if all(far_labels()) else far_labels(), "the policy")
+    before = far_labels()
+
+    def watch(seconds, fresh=False):
+        "The labels stay. A fresh zebra hears of them within 5 seconds."
+        begin = time.monotonic()
+        while time.monotonic() - begin < seconds:
+            at = time.monotonic() - begin
+            kernel, zebra = far_labels()
+            assert kernel == before[0], "the kernel after %.1f s" % at
+            fresh = fresh and at < 5 and not zebra
+            assert fresh or zebra == before[1], "zebra after %.1f s" % at
+            topotest.sleep(0.2, "the policy stays")
+
+    with Stopped(r2, "isisd"):
+        r1.net.killRouterDaemons(daemons)
+        error = r1.net.startRouterDaemons(daemons, replay_config=False)
+        assert error == "", "r1: starting %s: %s" % (daemons, error)
+        watch(15, "zebra" in daemons)
+    watch(15)
+    wait_for(knows("2.2.2.2/32"), "pathd behind it")
+    r1.vtysh_multicmd(NO_FAR, daemon="pathd")
 
 
 def test_other_igp():
