@@ -133,8 +133,25 @@ def start(tgen, name, options):
     assert not error, "%s does not start: %s" % (name, error)
 
 
-def quiet_hosts_come_back(tgen, leaves, options=""):
-    "The daemons of leaves end, the rows there grow old, and the daemons start again"
+def has_carrier(leaf):
+    return leaf.cmd_raises("cat /sys/class/net/%s/carrier" % SVI).strip() == "1"
+
+
+def links(tgen, leaves, state):
+    "The ports of the bridge: without one the SVI has no carrier"
+    for name in leaves:
+        for port in ("hostbond1", "vxlan100"):
+            tgen.gears[name].cmd_raises("ip link set %s %s" % (port, state))
+        soon(
+            lambda: has_carrier(tgen.gears[name]),
+            state == "up",
+            "%s: the carrier of the SVI" % name,
+        )
+
+
+def quiet_hosts_come_back(tgen, leaves, options="", dark=False):
+    """The daemons of leaves end, the rows there grow old, and the daemons start again.
+    dark: the SVIs have no carrier then, and get it when zebra has read the rows"""
     for name in leaves:
         kill_router_daemons(tgen, name, ["zebra", "bgpd"], save_config=False)
     for name in leaves:
@@ -145,8 +162,17 @@ def quiet_hosts_come_back(tgen, leaves, options=""):
     hosts = tgen.gears["hm"].popen(args, stdout=subprocess.PIPE, text=True)
     try:
         topotest.sleep(1, "the hosts answer")
+        if dark:
+            links(tgen, leaves, "down")
+            # the kernel keeps the rows with the mark without a carrier
+            for name in leaves:
+                assert not not_stale(tgen.gears[name]), name + " has lost rows"
         for name in leaves:
             start(tgen, name, options)
+        if dark:
+            topotest.sleep(10, "zebra runs without the carrier")
+            assert lacks(tgen, LIVING) == len(LIVING)
+            links(tgen, leaves, "up")
         begin = time.monotonic()
         _, left = topotest.run_and_expect(
             lambda: lacks(tgen, LIVING), 0, count=SOON, wait=1
@@ -201,6 +227,14 @@ def test_both_leaves_start(tgen, options):
         pytest.skip("the segment has one leaf")
     all_announced(tgen)
     quiet_hosts_come_back(tgen, ["leaf2", "leaf3"], options)
+
+
+def test_both_leaves_start_without_a_carrier(tgen):
+    "Nobody can be asked when zebra reads the rows, and the kernel tells nothing more of them"
+    if tgen.alone:
+        pytest.skip("the segment has one leaf")
+    all_announced(tgen)
+    quiet_hosts_come_back(tgen, ["leaf2", "leaf3"], dark=True)
 
 
 if __name__ == "__main__":

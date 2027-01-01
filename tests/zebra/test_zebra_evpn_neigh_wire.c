@@ -2521,6 +2521,23 @@ static void found_in_front_of_its_mac(void)
 	told_is("found, its port comes", 4, false);
 }
 
+/* Only the bridge's word on the MAC is missing, and nothing more is told of the row */
+static void found_until_its_mac_comes(void)
+{
+	unsigned int writes = neigh_writes;
+
+	ip = host(4);
+	segment_in_vlan();
+	row_is_found(ZNEIGH_SYNC, &mac_a, NUD_STALE);
+	pause_over();
+	wrote("found, its MAC is at no port", writes, 0);
+	mac_learned(bond, &mac_a);
+	pause_over();
+	wrote("found, its MAC comes", writes, 1);
+	state_is("found, its MAC comes, the kernel asks", NUD_PROBE);
+	told_is("found, its MAC comes", 4, false);
+}
+
 /* The route of another leaf of the segment comes in front of the turn */
 static void found_and_heard_by_a_peer(void)
 {
@@ -3825,6 +3842,26 @@ static void quiet_host_at_a_closed_form(void)
 	form_is(true);
 	settle();
 	told_is("this node serves the VLAN again", 4, true);
+}
+
+/* While this node alone can speak for the hosts a frame is enough, and then it is not */
+static void found_until_the_form_opens(void)
+{
+	unsigned int writes = neigh_writes;
+
+	ip = host(4);
+	segment_in_vlan();
+	form_is(true);
+	mac_learned(bond, &mac_a);
+	row_is_found(ZNEIGH_HOSTS, &mac_a, NUD_STALE);
+	pause_over();
+	told_is("found at a closed form", 4, true);
+	wrote("found at a closed form", writes, 0);
+	form_is(false);
+	pause_over();
+	told_is("found, the form opens", 4, false);
+	wrote("found, the form opens", writes, 1);
+	state_is("found, the form opens, the kernel asks", NUD_PROBE);
 }
 
 /* Its addresses are noted for a turn when the form closes, for another place of the MAC */
@@ -5526,6 +5563,8 @@ int main(int argc, char **argv)
 		alone(found_with_a_mark);
 		alone(found_and_dead);
 		alone(found_in_front_of_its_mac);
+		alone(found_until_its_mac_comes);
+		alone(found_until_the_form_opens);
 		alone(found_and_heard_by_a_peer);
 		alone(found_in_front_of_a_route_and_answers);
 		alone(found_in_front_of_a_route_and_dead);
