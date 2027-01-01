@@ -1085,8 +1085,11 @@ static bool step(struct world *w, enum happening ev, int i)
 		w->way = (w->way + 1) % nodes;
 		break;
 	case EV_READ:
-		/* a read of any other row says what the last message has said */
-		if (!n->zebra || n->leftover || n->row != ROW_WAITS || n->read_waits)
+		/*
+		 * A read of any other row says what the last message has said. Without the clock a row
+		 * that waits is read at a start alone: more of it makes the walks half as long again
+		 */
+		if (!with_clock || !n->zebra || n->leftover || n->row != ROW_WAITS || n->read_waits)
 			return false;
 		n->read_waits = true;
 		look(n);
