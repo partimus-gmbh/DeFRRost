@@ -28,6 +28,7 @@
 #include "zebra/rtadv.h"
 #include "zebra/zebra_evpn.h"
 #include "zebra/debug.h"
+#include "zebra/zebra_host_setting.h"
 #include "zebra/zebra_ns.h"
 #include "zebra/zebra_req_clock.h"
 #include "zebra/zebra_router.h"
@@ -635,7 +636,8 @@ static void zsvc_vrrp_idles_forget(void);
 static bool zsvc_irb_devices_used(void)
 {
 	return zsvc_ra_count || zsvc_vrrp_count || zsvc_external_count || zsvc_delivery_count() ||
-	       zsvc_kobj_count() || zvown_count() || zsvc_vrrp_idle_count() || zvgrps_count();
+	       zsvc_kobj_count() || zvown_count() || zsvc_vrrp_idle_count() || zvgrps_count() ||
+	       zhost_any();
 }
 
 static void zsvc_irb_clear(struct zsvc_vpls *vpls)
@@ -746,6 +748,7 @@ void zebra_services_terminate(void)
 	zsvc_delivery_terminate();
 	zsvc_vrrp_idles_forget();
 	zvgrps_fini();
+	zhost_fini();
 	zvown_terminate();
 	hook_unregister(zvown_word, zsvc_vrrp_word);
 	hook_unregister(zebra_tc_filter_event, zsvc_tc_filter_event);
@@ -1827,6 +1830,7 @@ static void zsvc_vrrp_configure(void)
 	}
 	darr_free(at);
 	zsvc_vrrp_idles_sweep();
+	zhost_wanted();
 	zvown_configured();
 }
 

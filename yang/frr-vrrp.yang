@@ -154,7 +154,10 @@ module frr-vrrp {
       description
         "Why the instance is in initialize: for example the interface that
          is not there, or the anycast set that has the MAC, the number or
-         an address on the interface.";
+         an address on the interface. For IPv4 in every state also a
+         value of arp_ignore with which the interface, or a macvlan of the
+         operator's on it, answers ARP for the addresses with its own MAC,
+         and what to set. FRR does not change it.";
     }
     leaf virtual-mac {
       config false;
