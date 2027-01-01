@@ -15,6 +15,22 @@ tests_ldpd_test_ldp_label_message_SOURCES = \
 	ldpd/util.c \
 	tests/ldpd/test_ldp_label_message.c \
 	# end
+
+# the write event of a transport connection, without the neighbor it is of
+if LDPD
+check_PROGRAMS += tests/ldpd/test_ldp_session_write
+endif
+tests_ldpd_test_ldp_session_write_CFLAGS = $(TESTS_CFLAGS)
+tests_ldpd_test_ldp_session_write_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_ldpd_test_ldp_session_write_LDADD = $(ALL_TESTS_LDADD)
+tests_ldpd_test_ldp_session_write_SOURCES = \
+	ldpd/imsg-buffer.c \
+	ldpd/logmsg.c \
+	ldpd/packet.c \
+	ldpd/util.c \
+	tests/ldpd/test_ldp_session_write.c \
+	# end
 EXTRA_DIST += \
 	tests/ldpd/test_ldp_label_message.py \
+	tests/ldpd/test_ldp_session_write.py \
 	# end
