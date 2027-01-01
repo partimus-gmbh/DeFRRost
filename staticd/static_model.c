@@ -334,7 +334,7 @@ static int route_runtime_check(const struct lyd_node *from, const struct lyd_nod
 		snprintfrr(errmsg, errmsg_len,
 			   "%s: distance %u and metric %u would be inactive: %s", path,
 			   added.key.distance, added.key.metric,
-			   static_pub_reasons_str(added.reasons, why, sizeof(why)));
+			   static_pub_reasons_str(added.reasons, 0, why, sizeof(why)));
 	return NB_ERR_VALIDATION;
 }
 

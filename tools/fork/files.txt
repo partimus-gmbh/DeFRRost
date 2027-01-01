@@ -1097,6 +1097,8 @@ tests/zebra/test_zebra_redist_step.c
 tests/zebra/test_zebra_redist_told.c
 tests/zebra/test_zebra_redist_told.h
 tests/zebra/test_zebra_req_clock.c
+tests/zebra/test_zebra_rib_sweep.c
+tests/zebra/test_zebra_rib_sweep.h
 tests/zebra/test_zebra_rnh_ask.c
 tests/zebra/test_zebra_rnh_key.c
 tests/zebra/test_zebra_rnh_key.h

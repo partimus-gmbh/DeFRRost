@@ -720,7 +720,8 @@ static void kernel_names_a_route_again(void)
 
 /*
  * The sweep of a route zebra read at its start, with another entry of its own
- * for the prefix: fib is the entry in the kernel, with status.
+ * for the prefix, with status. Installed, it is in the kernel, else the earlier
+ * zebra's route is.
  */
 static bool sweep_beside(uint8_t proto, uint16_t instance, uint32_t status, bool in_fib,
 			 unsigned int deletes)
@@ -737,6 +738,7 @@ static bool sweep_beside(uint8_t proto, uint16_t instance, uint32_t status, bool
 	dest = rib_dest_from_rnode(rn);
 	re_list_add_tail(&dest->routes, other);
 	SET_FLAG(other->status, status);
+	restored->left = status != ROUTE_ENTRY_INSTALLED;
 	dest->selected_fib = in_fib ? other : restored;
 	kernel_deletes = 0;
 	rib_sweep_table(table());
@@ -767,8 +769,8 @@ static void sweep_beside_a_replay(void)
 	check("the start of zebra leaves the kernel the route it is about to get", queued);
 	check("the start of zebra deletes its old route below one that waits", waits);
 	check("the start of zebra deletes its old route below one the kernel refused", failed_one);
-	check("the start of zebra deletes its old route beside one of another protocol",
-	      sweep_beside(ZEBRA_ROUTE_STATIC, 0, ROUTE_ENTRY_INSTALLED, true, 1));
+	check("the start of zebra leaves the kernel the route of another protocol",
+	      sweep_beside(ZEBRA_ROUTE_STATIC, 0, ROUTE_ENTRY_INSTALLED, true, 0));
 }
 
 /* the end of a graceful start takes no MAC that bgpd sent */
