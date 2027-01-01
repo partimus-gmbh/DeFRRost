@@ -1,7 +1,7 @@
 if !ZEBRA
 PYTEST_IGNORE += --ignore=zebra/
 endif
-ZEBRA_TEST_LDADD = zebra/label_manager.o $(ALL_TESTS_LDADD)
+ZEBRA_TEST_LDADD = zebra/label_manager.o zebra/zebra_client_kind.o $(ALL_TESTS_LDADD)
 
 
 if ZEBRA

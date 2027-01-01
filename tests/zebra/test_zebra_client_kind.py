@@ -11,6 +11,7 @@ class TestZebraClientKind(frrtest.TestMultiOut):
 
 KINDS = [
     "EVPN state",
+    "label ranges",
     "unicast routes",
     "routes of another SAFI",
     "next-hop groups",

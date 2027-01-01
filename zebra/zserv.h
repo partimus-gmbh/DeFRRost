@@ -492,6 +492,13 @@ static inline uint32_t zserv_client_number(const struct zserv *client)
 	return client->number;
 }
 
+/* Who says it, for a piece of state of the kind, which has its row in ZEBRA_CLIENT_KINDS() */
+#define zserv_sayer(client, of_kind)                                                              \
+	((struct zebra_sayer){ .number = zserv_client_number(client),                             \
+			       .instance = (client)->instance,                                    \
+			       .proto = (client)->proto,                                          \
+			       .kind = ZEBRA_KIND_##of_kind })
+
 /* Whether the session with that number is still there. */
 extern bool zserv_session_is_open(uint32_t number);
 

@@ -46,10 +46,11 @@ enum zebra_gr_keeper {
  *
  * Each needs its zebra_client_end_ID(), which removes what the end takes. zebra
  * does not link without it, and nothing can be marked with a session
- * (struct zebra_sayer) whose kind has no row here.
+ * (zserv_sayer()) whose kind has no row here.
  */
 #define ZEBRA_CLIENT_KINDS(KIND)                                                                  \
 	KIND(evpn_state, "EVPN state", EVPN_VRF, EVPN)                                            \
+	KIND(label_ranges, "label ranges", NOBODY, NONE)                                          \
 	KIND(unicast_routes, "unicast routes", ITS_VRF, UNICAST)                                  \
 	/* no client says that they are complete */                                               \
 	KIND(other_routes, "routes of another SAFI", NOBODY, NONE)                                \
