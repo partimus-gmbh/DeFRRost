@@ -365,7 +365,14 @@ def test_both_prune(family):
         echo = prunes[-1]
         assert echo["from"] == r1 and echo["upstream"] == r1, "the echo of r1"
         assert echo["time"] - prunes[-2]["time"] > OVERRIDE - 1.5
-        assert not sniffer.of_flow("join", group)
+        # the member of one goes later than that of the other, whose Prune it may
+        # answer with a Join until then
+        for join in sniffer.of_flow("join", group):
+            assert [
+                m
+                for m in prunes[:-1]
+                if m["from"] == join["from"] and m["time"] > join["time"]
+            ], "a Join of a router that has pruned"
 
         app_helper.run_join("h3", group, join_intf="h3-eth0")
         back = functools.partial(goes_out_of, family, group, ONLY_R3)

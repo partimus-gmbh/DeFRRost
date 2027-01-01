@@ -2694,9 +2694,23 @@ static void route_label_said(struct route_entry *re, bool backup, unsigned int p
 	(*at)->by = *by;
 }
 
+/* Whether the next hop has just the label that the message gives it, or both have none. */
+static bool nexthop_has_label(const struct nexthop *nexthop, enum lsp_types_t type,
+			      const struct zapi_nexthop *znh)
+{
+	const struct mpls_label_stack *stack = nexthop->nh_label;
+
+	if (!stack)
+		return znh->label_num == 0;
+	return nexthop->nh_label_type == type && stack->num_labels == znh->label_num &&
+	       memcmp(stack->label, znh->labels, stack->num_labels * sizeof(stack->label[0])) == 0;
+}
+
 /*
  * The daemon gives the next hop of the route a label, or takes its label back. A next
- * hop with the label of another daemon stays as it is.
+ * hop with the label of another daemon stays as it is. True if the next hop is another
+ * one behind it. That is told to who asked for the route, ldpd among them, and ldpd
+ * answers with the labels of the route: the same ones again have to be no change.
  */
 static bool ftn_update_nexthop(bool add_p, struct route_entry *re, struct nexthop *nexthop,
 			       bool backup, unsigned int place, enum lsp_types_t type,
@@ -2712,6 +2726,13 @@ static bool ftn_update_nexthop(bool add_p, struct route_entry *re, struct nextho
 			return false;
 	} else if (!add_p)
 		return false;
+
+	if (add_p && nexthop_has_label(nexthop, type, znh)) {
+		/* the last session that says it has it */
+		if (nexthop->nh_label)
+			route_label_said(re, backup, place, by);
+		return false;
+	}
 
 	nexthop_del_labels(nexthop);
 	if (add_p)
