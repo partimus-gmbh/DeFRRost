@@ -34,6 +34,8 @@ enum zebra_gr_keeper {
 #define GR_ENDED_BY_NONE    0
 #define GR_ENDED_BY_UNICAST (1 << ZEBRA_GR_IPV4 | 1 << ZEBRA_GR_IPV6)
 #define GR_ENDED_BY_EVPN    (1 << ZEBRA_GR_EVPN)
+/* the end of the restart in the VRF, for all families */
+#define GR_ENDED_BY_WHOLE (1 << ZEBRA_GR_WHOLE)
 
 /*
  * The kinds, in the order in which they go at the end of a session:
@@ -72,7 +74,8 @@ enum zebra_gr_keeper {
 	KIND(srv6_sids, "SRv6 SIDs", NOBODY, NONE)                                                \
 	KIND(srv6_locator_chunks, "SRv6 locator chunks", NOBODY, NONE)                            \
 	KIND(bfd_requests, "BFD requests", NOBODY, NONE)                                          \
-	KIND(router_advertisements, "router advertisements", ITS_VRF, UNICAST)                    \
+	/* a host that has a route over them has it from neither family of the client's */        \
+	KIND(router_advertisements, "router advertisements", ITS_VRF, WHOLE)                      \
 	KIND(protodown, "ports held down", NOBODY, NONE)                                          \
 	KIND(unicast_routes, "unicast routes", ITS_VRF, UNICAST)                                  \
 	/* no client says that they are complete */                                               \

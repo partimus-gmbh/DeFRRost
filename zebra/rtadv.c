@@ -2545,13 +2545,6 @@ void rtadv_restart_over(uint8_t proto, uint16_t instance, int64_t stale_up_to, v
 			   vrf_id, NULL);
 }
 
-void rtadv_client_over(struct zserv *client)
-{
-	rtadv_sessions_end(client->proto, client->instance,
-			   (struct zebra_gr_sessions){ .last = client->stale_up_to }, VRF_UNKNOWN,
-			   NULL);
-}
-
 /*
  * Handle client (BGP, VRRP) message to enable or disable IPv6 RA on an
  * interface. Note that while the client could request RA on an interface on

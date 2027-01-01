@@ -435,8 +435,8 @@ static void switched_off_in_the_restart(void)
 	stream_putl(s, VRF_DEFAULT);
 	zread_client_capabilities(client, NULL, s, NULL);
 	stream_free(s);
-	/* each family in an event of its own */
-	for (unsigned int i = 0; i < ZEBRA_GR_NFAMILIES; i++)
+	/* each family in an event of its own, and the whole */
+	for (unsigned int i = 0; i <= ZEBRA_GR_WHOLE; i++)
 		run_events_to("zebra_gr_delete_stale_route_table_afi");
 	check("graceful restart switched off in a restart: what was not sent again goes",
 	      !present(41));
@@ -567,7 +567,7 @@ static void switched_off_behind_a_complete_family(void)
 	client = session(ZEBRA_ROUTE_BGP, 33);
 	says_complete(client, AFI_IP);
 	gr_says(client, VRF_DEFAULT, ZEBRA_CLIENT_GR_DISABLE);
-	for (unsigned int i = 0; i <= ZEBRA_GR_NFAMILIES; i++)
+	for (unsigned int i = 0; i <= 1 + ZEBRA_GR_WHOLE; i++)
 		run_events_to("zebra_gr_delete_stale_route_table_afi");
 	check("a sweep that waits in the queue needs no record", !present(47));
 }
@@ -1871,16 +1871,25 @@ static void says_kinds(struct zserv *client, unsigned int items)
 			says_kind(client, kind, item);
 }
 
+/* behind the sweep of the last family comes that of what belongs to none */
+static void whole_over(void)
+{
+	run_events_to("zebra_gr_delete_stale_route_table_afi");
+	queue_is_emptied();
+}
+
 static void complete_everywhere(struct zserv *client, unsigned int restarts)
 {
 	if (restarts & IN_RED) {
 		complete_in(client, RED_ID, AFI_IP);
 		complete_in(client, RED_ID, AFI_IP6);
+		whole_over();
 	}
 	if (restarts & IN_EVPN_VRF) {
 		complete_in(client, VRF_DEFAULT, AFI_IP);
 		complete_in(client, VRF_DEFAULT, AFI_IP6);
 		complete_in(client, VRF_DEFAULT, AFI_L2VPN);
+		whole_over();
 	}
 }
 
@@ -2128,7 +2137,7 @@ static void restart_given_up(void)
 		queue_is_emptied();
 		client = kinds_session(kept);
 		gr_says(client, kept == IN_RED ? VRF_DEFAULT : RED_ID, ZEBRA_CLIENT_GR_DISABLE);
-		for (unsigned int family = 0; family < ZEBRA_GR_NFAMILIES; family++)
+		for (unsigned int family = 0; family <= ZEBRA_GR_WHOLE; family++)
 			run_events_to("zebra_gr_delete_stale_route_table_afi");
 		queue_is_emptied();
 		ok = kinds_are("given up in the other VRF", kept, ONE_SESSION, true) && ok;

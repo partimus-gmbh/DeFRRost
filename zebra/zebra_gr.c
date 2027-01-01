@@ -162,15 +162,15 @@ static void zebra_gr_stale_client_over(struct zserv *client)
 		return;
 
 	LOG_GR("%s: Stale client %s is being deleted", __func__, zebra_route_string(client->proto));
-	rtadv_client_over(client);
 	zserv_stale_client_list_del(&zrouter.stale_client_list, client);
 	zserv_client_delete(client);
 }
 
-static const afi_t zebra_gr_afis[ZEBRA_GR_NFAMILIES] = {
+static const afi_t zebra_gr_afis[] = {
 	[ZEBRA_GR_IPV4] = AFI_IP,
 	[ZEBRA_GR_IPV6] = AFI_IP6,
 	[ZEBRA_GR_EVPN] = AFI_L2VPN,
+	[ZEBRA_GR_WHOLE] = AFI_UNSPEC,
 };
 
 /* The family whose end of a restart a client says with afi, ZEBRA_GR_NFAMILIES for none. */
@@ -212,7 +212,7 @@ static void zebra_gr_do(struct client_gr_info *info, struct zebra_gr_todo todo,
 	enum zebra_gr_family family;
 
 	/* behind all that is in the queue. No sweep needs the record, it can have ended by then */
-	for (family = 0; family < ZEBRA_GR_NFAMILIES; family++)
+	for (family = 0; family <= ZEBRA_GR_WHOLE; family++)
 		if (CHECK_FLAG(todo.sweep, 1 << family) && zebra_vrf_lookup_by_id(info->vrf_id))
 			rib_add_gr_run(zebra_gr_afis[family], info->vrf_id, client->proto,
 				       client->instance, client->stale_up_to, 0);
@@ -894,7 +894,10 @@ static void zebra_gr_delete_stale_info_client(struct event *event)
 	zebra_gr_clean_free(gac);
 }
 
-/* A family of the client is complete in the VRF, or its stale time is over: sweep what that ends. */
+/*
+ * A family of the client is complete in the VRF or all are, or its stale time is over:
+ * sweep what that ends.
+ */
 static void zebra_gr_delete_stale_route_table_afi(struct event *event)
 {
 	struct zebra_gr_afi_clean *gac = EVENT_ARG(event);
@@ -910,7 +913,7 @@ static void zebra_gr_delete_stale_route_table_afi(struct event *event)
 	};
 	unsigned long max = 0;
 
-	if (!zvrf || family == ZEBRA_GR_NFAMILIES)
+	if (!zvrf)
 		goto done;
 
 	LOG_GR("GR: Deleting stale routes for %s, afi %d", zvrf->vrf->name, gac->afi);

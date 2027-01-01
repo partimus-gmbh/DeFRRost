@@ -9,7 +9,8 @@
 
 #include "zebra/zebra_gr_record.h"
 
-#define EVERY_FAMILY ((1 << ZEBRA_GR_NFAMILIES) - 1)
+#define WHOLE	   (1 << ZEBRA_GR_WHOLE)
+#define EVERYTHING ((1 << ZEBRA_GR_NFAMILIES) - 1 + WHOLE)
 
 /* a family that the client says nothing about is not complete */
 static bool all_complete(const struct zebra_gr_record *record, bool evpn)
@@ -48,6 +49,7 @@ struct zebra_gr_todo zebra_gr_record_step(struct zebra_gr_record *record, enum z
 		record->complete[family] = true;
 		todo.sweep = 1 << family;
 		if (all_complete(record, evpn)) {
+			todo.sweep |= WHOLE;
 			timer_ends(record, &todo);
 			todo.ends = !record->asked;
 		}
@@ -59,7 +61,7 @@ struct zebra_gr_todo zebra_gr_record_step(struct zebra_gr_record *record, enum z
 		record->away = false;
 		fallthrough;
 	case ZEBRA_GR_DISABLED:
-		todo.sweep = EVERY_FAMILY;
+		todo.sweep = EVERYTHING;
 		timer_ends(record, &todo);
 		todo.ends = true;
 		break;
@@ -76,7 +78,7 @@ struct zebra_gr_todo zebra_gr_record_step(struct zebra_gr_record *record, enum z
 	case ZEBRA_GR_TIME_OVER:
 		record->timer = false;
 		record->over = true;
-		todo.sweep = EVERY_FAMILY;
+		todo.sweep = EVERYTHING;
 		todo.end_waits = true;
 		break;
 	case ZEBRA_GR_END_DUE:
@@ -107,8 +109,10 @@ struct zebra_gr_todo zebra_gr_record_older_ends(struct zebra_gr_record *record,
 		for (enum zebra_gr_family family = 0; family < ZEBRA_GR_NFAMILIES; family++)
 			if (record->complete[family])
 				todo.sweep |= 1 << family;
-		if (all_complete(record, evpn))
+		if (all_complete(record, evpn)) {
+			todo.sweep |= WHOLE;
 			return todo;
+		}
 	}
 
 	if (older->timer && (!record->timer || older_first)) {

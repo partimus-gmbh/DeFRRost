@@ -1753,6 +1753,8 @@ static void restart_keeps_ra(void)
 	check("router advertisement", "the end of it for one family is not the end of it",
 	      ra_asked(1) && ra_asked(2));
 	capability(new.client, ZEBRA_CLIENT_ROUTE_UPDATE_COMPLETE, AFI_IP6);
+	/* of the VRF that has the EVPN state too */
+	capability(new.client, ZEBRA_CLIENT_ROUTE_UPDATE_COMPLETE, AFI_L2VPN);
 	events_run();
 	check("router advertisement", "the end of the restart takes what was not asked again",
 	      ra_asked(1) && !ra_asked(2));
