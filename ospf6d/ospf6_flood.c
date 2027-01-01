@@ -870,26 +870,41 @@ static int ospf6_is_maxage_lsa_drop(struct ospf6_lsa *lsa,
 	return 0;
 }
 
-static bool ospf6_lsa_check_min_arrival(struct ospf6_lsa *lsa,
-					struct ospf6_neighbor *from)
+/* Whether since is less than MinLSArrival ago. */
+static bool ospf6_within_min_arrival(const struct ospf6 *ospf6, const struct ospf6_lsa *copy,
+				     const struct timeval *since)
 {
-	struct timeval now, res;
-	unsigned int time_delta_ms;
+	int64_t ago_ms = monotime_since(since, NULL) / 1000;
 
-	monotime(&now);
-	timersub(&now, &lsa->installed, &res);
-	time_delta_ms = (res.tv_sec * 1000) + (int)(res.tv_usec / 1000);
+	if (ago_ms >= ospf6->lsa_minarrival)
+		return false;
 
-	if (time_delta_ms < from->ospf6_if->area->ospf6->lsa_minarrival) {
-		if (IS_OSPF6_DEBUG_FLOODING ||
-		    IS_OSPF6_DEBUG_FLOOD_TYPE(lsa->header->type))
-			zlog_debug(
-				"LSA can't be updated within MinLSArrival, %dms < %dms, discard",
-				time_delta_ms,
-				from->ospf6_if->area->ospf6->lsa_minarrival);
-		return true;
-	}
-	return false;
+	if (IS_OSPF6_DEBUG_FLOODING || IS_OSPF6_DEBUG_FLOOD_TYPE(copy->header->type))
+		zlog_debug("LSA %s can't be updated within MinLSArrival, %" PRId64
+			   "ms < %ums, discard",
+			   copy->name, ago_ms, ospf6->lsa_minarrival);
+	return true;
+}
+
+/*
+ * RFC 2328 section 13, step (5) (a): a database copy that came by flooding keeps
+ * a more recent instance out for MinLSArrival. One that this router made itself
+ * never does, a more recent instance of it has to be answered (section 13.4).
+ */
+static bool ospf6_lsa_arrived_just_now(const struct ospf6 *ospf6, const struct ospf6_lsa *copy)
+{
+	return timerisset(&copy->received) &&
+	       ospf6_within_min_arrival(ospf6, copy, &copy->received);
+}
+
+/*
+ * RFC 2328 section 13, step (8): the database copy is not sent back when it went
+ * out in the last MinLSArrival. An LSA is flooded when it is installed, whoever
+ * made it, so that time stands for the time it was sent.
+ */
+static bool ospf6_lsa_sent_just_now(const struct ospf6 *ospf6, const struct ospf6_lsa *copy)
+{
+	return ospf6_within_min_arrival(ospf6, copy, &copy->installed);
 }
 
 /* RFC2328 section 13 The Flooding Procedure */
@@ -917,6 +932,7 @@ void ospf6_receive_lsa(struct ospf6_neighbor *from,
 
 	/* make lsa structure for received lsa */
 	new = ospf6_lsa_create(lsa_header);
+	monotime(&new->received);
 
 	if (IS_OSPF6_DEBUG_FLOODING
 	    || IS_OSPF6_DEBUG_FLOOD_TYPE(new->header->type)) {
@@ -1011,27 +1027,10 @@ void ospf6_receive_lsa(struct ospf6_neighbor *from,
 		self_originated = (new->header->adv_router ==
 				   from->ospf6_if->area->ospf6->router_id);
 
-		/* After any restart of DUT node, receiving self-originated
-		 * LSAs with MaxAge from peers within 1 second (MinLSArrival,
-		 * default 1000 ms) can make ospf6_lsa_check_min_arrival()
-		 * return true, which prevents ospf6_install_lsa() from being
-		 * called and results in a sequence-number race.  So hardened
-		 * the check accordingly to bypass MinLSArrival only for
-		 * self-originated MaxAge LSAs.  This is in compliance with
-		 * RFC 2328 §13.4.
-		 */
-		if (old && self_originated && OSPF6_LSA_IS_MAXAGE(new)) {
-			if (IS_OSPF6_DEBUG_FLOODING || IS_OSPF6_DEBUG_FLOOD_TYPE(new->header->type))
-				zlog_debug("Bypassing MinLSArrival for self-originated MaxAge LSA %s (RFC 2328 13.4)",
-					   new->name);
-		} else if (old) {
-			if (ospf6_lsa_check_min_arrival(old, from)) {
-				ospf6_lsa_delete(new);
-				return; /* examine next lsa */
-			}
+		if (old && ospf6_lsa_arrived_just_now(from->ospf6_if->area->ospf6, old)) {
+			ospf6_lsa_delete(new);
+			return; /* examine next lsa */
 		}
-
-		monotime(&new->received);
 
 		if (is_debug)
 			zlog_debug(
@@ -1249,8 +1248,7 @@ void ospf6_receive_lsa(struct ospf6_neighbor *from,
 						__PRETTY_FUNCTION__, old->name);
 			}
 
-			/* MinLSArrival check as per RFC 2328 13 (8) */
-			if (ospf6_lsa_check_min_arrival(old, from)) {
+			if (ospf6_lsa_sent_just_now(from->ospf6_if->area->ospf6, old)) {
 				ospf6_lsa_delete(new);
 				return; /* examine next lsa */
 			}
