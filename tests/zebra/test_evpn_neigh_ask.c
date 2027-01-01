@@ -42,8 +42,11 @@
  * Three nodes have too many worlds for that. They are walked from a host on that stays and that
  * all of them announce, with one blow, and at random like two.
  *
- * A walk by itself has a clock: a host that is gone, and somebody who sends to it by any node
- * at any moment. It gives the longest time until nobody announces the host.
+ * A walk by itself has a clock: a host that is gone, somebody who sends to it by any node at
+ * any moment, and zebra reads the rows at any moment. It gives the longest time until nobody
+ * announces the host. There is none, and that is not promised, if the kernel asks with each
+ * packet at once, or if each question of zebra waits for its turn for longer than the kernel
+ * does with its own.
  *
  * Also not here: another MAC, segment, instance or SVI for the address, an operation that
  * fails, the queue and its delay, and messages that wait (test_evpn_neigh_ask_turn), the
@@ -175,8 +178,14 @@ struct node {
 	enum row row;
 	bool leftover; /* a row with the mark of an earlier zebra, no entry knows it */
 
-	/* in the walk with a clock alone: seconds, of ROW_WAITS and ROW_ASKED, and of the hold */
-	uint8_t row_left, hold_left;
+	/* zebra has read the row while it waits */
+	bool read_waits;
+
+	/*
+	 * in the walk with a clock alone: seconds, of ROW_WAITS and ROW_ASKED, of the hold, and
+	 * until the question has its turn
+	 */
+	uint8_t row_left, hold_left, ask_left;
 
 	bool port_up;
 	bool zebra;
@@ -215,10 +224,13 @@ static bool turns_to_kept;
 /* the walk with a clock */
 static bool with_clock;
 
-/* The kernel's: in front of its question, and the question. And unanswered-hold */
-#define WAITS_SECONDS 5
+/* The kernel's: in front of its question, which can be set, and the question */
+static uint8_t waits_seconds = 5;
 #define ASKED_SECONDS 3
+/* unanswered-hold */
 #define SHORT_SECONDS 10
+/* how long a question waits for its turn, as many hosts are asked */
+static uint8_t turn_seconds;
 
 /* ---- the operation that has a question ---- */
 
@@ -333,14 +345,30 @@ static bool row_marked(const struct node *n)
 	return n->leftover || (n->zebra && (n->held || n->peer != WORD_NONE));
 }
 
+/* What zebra makes of a row that it reads while the kernel waits */
+static bool is_silent_in_delay(void)
+{
+	static int silent = -1;
+
+	if (silent < 0) {
+		const struct ethaddr mac = { .octet = { 0x02, 0, 0, 0, 0, 1 } };
+		const struct zneigh_row row = zneigh_row(RTPROT_ZEBRA, 0, NTF_E_MH_PEER_SYNC,
+							 NUD_DELAY, &mac);
+
+		silent = zneigh_row_silent(&row, &mac);
+	}
+	return silent;
+}
+
 /*
- * What zebra has read of the row is that it is stale: of one that waits since then too, but not
- * of one that waits since it was reachable, or since before zebra started
+ * Nobody tells zebra that the row waits. It was stale before, as the last message says, or
+ * reachable, unless zebra has read it since
  */
 static bool row_is_silent(const struct node *n)
 {
-	return n->row == ROW_STALE || (n->row == ROW_WAITS && n->host != ZADDR_HOST_ANSWERED &&
-				       n->host != ZADDR_HOST_FOUND);
+	if (n->row == ROW_WAITS && n->read_waits)
+		return is_silent_in_delay();
+	return n->row == ROW_STALE || (n->row == ROW_WAITS && n->host != ZADDR_HOST_ANSWERED);
 }
 
 static struct zask_facts facts_of(const struct node *n)
@@ -377,6 +405,10 @@ static void tell_row(struct node *n, enum zask_event event, bool there)
 	todo = zask_step(&n->ask, &facts, event, n->ask.number);
 	/* here an operation has ended before anything else happens */
 	n->ask.number = 0;
+	if (todo.queue)
+		n->ask_left = with_clock ? turn_seconds : 0;
+	if (n->ask.state != ZASK_DUE)
+		n->ask_left = 0;
 	if (fault == FAULT_NO_HOLD)
 		todo.hold = false;
 	if (n->ask.over && fault == FAULT_NO_LAST) {
@@ -581,6 +613,7 @@ enum happening {
 	EV_LEAVES,
 	EV_COMES,
 	EV_OTHER_WAY,
+	EV_READ,
 	/* in the walk with a clock alone */
 	EV_SECOND,
 	EV_MAX,
@@ -619,6 +652,7 @@ static const char *const names[] = {
 	[EV_LEAVES] = "host leaves",
 	[EV_COMES] = "host comes",
 	[EV_OTHER_WAY] = "other way",
+	[EV_READ] = "rows read",
 	[EV_SECOND] = "a second",
 };
 
@@ -972,6 +1006,7 @@ static bool step(struct world *w, enum happening ev, int i)
 			event_at(n, ZASK_EV_ANSWERED);
 		} else if (n->row != ROW_NONE && !(n->leftover && fault == FAULT_MARKED_UNASKED)) {
 			n->host = ZADDR_HOST_FOUND;
+			n->read_waits = n->row == ROW_WAITS;
 			n->since = true;
 			n->leftover = false;
 			look(n);
@@ -1049,10 +1084,19 @@ static bool step(struct world *w, enum happening ev, int i)
 			return false;
 		w->way = (w->way + 1) % nodes;
 		break;
+	case EV_READ:
+		/* a read of any other row says what the last message has said */
+		if (!n->zebra || n->leftover || n->row != ROW_WAITS || n->read_waits)
+			return false;
+		n->read_waits = true;
+		look(n);
+		break;
 	case EV_SECOND:
 	case EV_MAX:
 		return false;
 	}
+	for (k = 0; k < nodes; k++)
+		w->node[k].read_waits &= w->node[k].row == ROW_WAITS;
 	if (most_blows && is_blow(ev))
 		w->blows++;
 	for (k = 0; k < nodes; k++) {
@@ -1089,7 +1133,8 @@ static bool announced(const struct world *w)
 
 /* ---- every way ---- */
 
-#define NODE_BITS 40
+/* The seconds are of two nodes alone */
+#define NODE_BITS (with_clock ? 46 : 35)
 
 static uint64_t put(uint64_t key, uint32_t field, int bits)
 {
@@ -1116,8 +1161,12 @@ static uint64_t pack_node(const struct node *n)
 	key = put(key, n->ask.own, 1);
 	key = put(key, n->peer, 2);
 	key = put(key, n->row, 3);
-	key = put(key, n->row_left, 3);
-	key = put(key, n->hold_left, 4);
+	key = put(key, n->read_waits, 1);
+	if (with_clock) {
+		key = put(key, n->row_left, 3);
+		key = put(key, n->hold_left, 4);
+		key = put(key, n->ask_left, 4);
+	}
 	key = put(key, n->leftover, 1);
 	key = put(key, n->port_up, 1);
 	key = put(key, n->zebra, 1);
@@ -1171,8 +1220,12 @@ static struct node unpack_node(uint64_t key)
 	n.zebra = take(&key, 1);
 	n.port_up = take(&key, 1);
 	n.leftover = take(&key, 1);
-	n.hold_left = take(&key, 4);
-	n.row_left = take(&key, 3);
+	if (with_clock) {
+		n.ask_left = take(&key, 4);
+		n.hold_left = take(&key, 4);
+		n.row_left = take(&key, 3);
+	}
+	n.read_waits = take(&key, 1);
 	n.row = take(&key, 3);
 	n.peer = take(&key, 2);
 	n.ask.own = take(&key, 1);
@@ -1741,16 +1794,10 @@ static bool starts(bool verbose)
 
 /* ---- a host that is gone, with a clock ---- */
 
-/*
- * So long at most is it announced from when its row has grown old, whoever sends to it: the
- * kernel waits and asks, the hold time, a question of the kernel that began just in front of the
- * end of that, and zebra's last one
- */
-#define GONE_SECONDS (WAITS_SECONDS + ASKED_SECONDS + SHORT_SECONDS + 2 * ASKED_SECONDS)
 #define FOR_EVER     UINT32_MAX
 
 static const enum happening of_the_clock[] = {
-	EV_SECOND, EV_TRAFFIC, EV_ASK, EV_KERNEL_ASKS, EV_RESULT, EV_ROUTE, EV_HOLD_OVER,
+	EV_SECOND, EV_TRAFFIC, EV_ASK, EV_KERNEL_ASKS, EV_RESULT, EV_ROUTE, EV_HOLD_OVER, EV_READ,
 };
 
 #define CLOCK_EVENTS (array_size(of_the_clock) * nodes)
@@ -1761,7 +1808,7 @@ static bool second_passes(struct world *w)
 	for (int i = 0; i < nodes; i++) {
 		const struct node *n = &w->node[i];
 
-		if (unread(w, i) || n->ask.state == ZASK_DUE ||
+		if (unread(w, i) || (n->ask.state == ZASK_DUE && !n->ask_left) ||
 		    ((n->row == ROW_WAITS || n->row == ROW_ASKED) && !n->row_left) ||
 		    (n->held && !n->ask.over && !n->hold_left))
 			return false;
@@ -1771,6 +1818,7 @@ static bool second_passes(struct world *w)
 
 		n->row_left -= n->row_left ? 1 : 0;
 		n->hold_left -= n->hold_left ? 1 : 0;
+		n->ask_left -= n->ask_left ? 1 : 0;
 	}
 	return true;
 }
@@ -1782,7 +1830,8 @@ static bool clock_step(struct world *w, enum happening ev, int i)
 
 	if (ev == EV_SECOND)
 		return !i && second_passes(w);
-	if ((ev == EV_KERNEL_ASKS || ev == EV_RESULT) && n->row_left)
+	if (((ev == EV_KERNEL_ASKS || ev == EV_RESULT) && n->row_left) ||
+	    (ev == EV_ASK && n->ask_left))
 		return false;
 	if (ev == EV_HOLD_OVER) {
 		if (n->hold_left)
@@ -1792,14 +1841,14 @@ static bool clock_step(struct world *w, enum happening ev, int i)
 	if (!step(w, ev, i))
 		return false;
 	if (n->row != row)
-		n->row_left = n->row == ROW_WAITS   ? WAITS_SECONDS
+		n->row_left = n->row == ROW_WAITS   ? waits_seconds
 			      : n->row == ROW_ASKED ? ASKED_SECONDS
 						    : 0;
 	return true;
 }
 
 /* Every way from here. The seconds of the longest until nobody announces the host */
-static uint32_t longest_from(struct world w, bool sends, bool verbose)
+static uint32_t longest_from(struct world w, bool sends, uint32_t limit)
 {
 	uint32_t *before, *order, *seconds;
 	uint32_t done = 0, last = 0, longest = 0;
@@ -1817,7 +1866,8 @@ static uint32_t longest_from(struct world w, bool sends, bool verbose)
 
 			w = here;
 			*next_at(at, ev) = 0;
-			if (!announced(&here) || (what == EV_TRAFFIC && !sends) ||
+			if (!announced(&here) ||
+			    ((what == EV_TRAFFIC || what == EV_READ) && !sends) ||
 			    !clock_step(&w, what, ev % nodes))
 				continue;
 			now = number_of(pack(&w));
@@ -1867,7 +1917,7 @@ static uint32_t longest_from(struct world w, bool sends, bool verbose)
 		for (last = 0; !before[last];)
 			last++;
 	}
-	if (verbose && longest > GONE_SECONDS)
+	if (longest > limit)
 		print_way(last);
 	free(before);
 	free(order);
@@ -1879,13 +1929,13 @@ static uint32_t longest_from(struct world w, bool sends, bool verbose)
  * The host has answered node 0 and leaves. Its row there grows old, or waits at once as
  * somebody sends to it. The other kernel is at any point of its own question
  */
-static uint32_t longest_gone(bool sends, bool verbose)
+static uint32_t longest_gone(bool sends, uint32_t limit)
 {
 	uint32_t longest = 0;
 
 	memset(judged, 0, sizeof(judged));
 	for (int waits = 0; waits <= sends; waits++) {
-		for (int other = 0; other <= (sends ? WAITS_SECONDS + ASKED_SECONDS : 0); other++) {
+		for (int other = 0; other <= (sends ? waits_seconds + ASKED_SECONDS : 0); other++) {
 			struct world w = all_rest();
 			struct node *n = &w.node[1];
 			uint32_t seconds;
@@ -1895,7 +1945,7 @@ static uint32_t longest_gone(bool sends, bool verbose)
 			w.known = false;
 			if (waits) {
 				w.node[0].row = ROW_WAITS;
-				w.node[0].row_left = WAITS_SECONDS;
+				w.node[0].row_left = waits_seconds;
 			} else {
 				step(&w, EV_EXPIRE, 0);
 			}
@@ -1904,7 +1954,7 @@ static uint32_t longest_gone(bool sends, bool verbose)
 				n->row = other > ASKED_SECONDS ? ROW_WAITS : ROW_ASKED;
 				n->row_left = other > ASKED_SECONDS ? other - ASKED_SECONDS : other;
 			}
-			seconds = longest_from(w, sends, verbose);
+			seconds = longest_from(w, sends, limit);
 			with_clock = false;
 			longest = MAX2(longest, seconds);
 			if (longest == FOR_EVER || early)
@@ -1916,20 +1966,34 @@ static uint32_t longest_gone(bool sends, bool verbose)
 
 static void check_clock(const char *mac)
 {
+	/* two questions of zebra and the hold time */
+	const uint32_t silence = 2 * ASKED_SECONDS + SHORT_SECONDS;
+	/* the kernel waits and asks, the hold time, the kernel asks already, zebra asks */
+	const uint32_t packets = waits_seconds + 3 * ASKED_SECONDS + SHORT_SECONDS;
 	uint32_t seconds;
 	char name[96];
 
 	snprintfrr(name, sizeof(name), "with a clock, %s", mac);
-	seconds = longest_gone(false, true);
-	check(name, "a host that is gone is withdrawn", seconds <= GONE_SECONDS);
+	seconds = longest_gone(false, silence);
+	check(name, "a host that is gone is withdrawn", seconds <= silence);
 	printf("  within %d seconds\n", (int)seconds);
-	seconds = longest_gone(true, true);
-	check(name, "and in time if somebody sends to it", seconds <= GONE_SECONDS);
+	seconds = longest_gone(true, packets);
+	check(name, "and in time if somebody sends to it", seconds <= packets);
 	printf("  within %d seconds\n", (int)seconds);
+
 	fault = FAULT_LEFT_TO_THE_KERNEL;
 	check(name, "fault is found: a question leaves a row that waits",
-	      longest_gone(true, false) > GONE_SECONDS);
+	      longest_gone(true, FOR_EVER) > packets);
 	fault = FAULT_NONE;
+
+	waits_seconds = 0;
+	check(name, "not promised: the kernel asks with each packet at once",
+	      longest_gone(true, FOR_EVER) == FOR_EVER);
+	waits_seconds = 5;
+	turn_seconds = waits_seconds + 1;
+	check(name, "not promised: each question waits for longer than the kernel does",
+	      longest_gone(true, FOR_EVER) == FOR_EVER);
+	turn_seconds = 0;
 }
 
 /* ---- at random ---- */

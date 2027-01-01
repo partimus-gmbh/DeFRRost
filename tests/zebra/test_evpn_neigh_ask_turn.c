@@ -22,7 +22,7 @@
  * end together, behind each stall of the dataplane.
  *
  * Not here: what the node says of the host, and the other node (test_evpn_neigh_ask), and
- * more than two messages that wait at once.
+ * more than three messages that wait at once.
  *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
  */
@@ -88,6 +88,9 @@ enum told {
 	TOLD_DELETED,
 };
 
+/* So many can wait: that nobody has answered, that the kernel asks again, and the same once more */
+#define PIPE 3
+
 enum phase {
 	OP_NONE = 0,
 	OP_SENT,
@@ -119,7 +122,7 @@ struct state {
 	bool op_mine;
 	/* of the messages that wait those that were told in front of its end */
 	uint8_t op_behind;
-	struct message pipe[2];
+	struct message pipe[PIPE];
 };
 
 enum happening {
@@ -194,7 +197,8 @@ static struct zask_facts facts_of(const struct state *s)
 static void new_time(struct state *s)
 {
 	s->decides = false;
-	s->pipe[0].decides = s->pipe[1].decides = false;
+	for (int i = 0; i < PIPE; i++)
+		s->pipe[i].decides = false;
 }
 
 static struct zask_do tell(struct state *s, enum zask_event event, uint32_t number)
@@ -251,8 +255,10 @@ static void look(struct state *s)
 
 static void message(struct state *s, enum told told)
 {
-	struct message *m = &s->pipe[s->pipe[0].told ? 1 : 0];
+	struct message *m = s->pipe;
 
+	while (m->told)
+		m++;
 	*m = (struct message){ .told = told, .decides = s->decides };
 }
 
@@ -265,7 +271,9 @@ static void asks(struct state *s)
 static void operation_ends(struct state *s, enum phase how)
 {
 	s->op = how;
-	s->op_behind = !!s->pipe[0].told + !!s->pipe[1].told;
+	s->op_behind = 0;
+	for (int i = 0; i < PIPE; i++)
+		s->op_behind += s->pipe[i].told != TOLD_NOTHING;
 }
 
 static void message_read(struct state *s)
@@ -274,8 +282,8 @@ static void message_read(struct state *s)
 	const bool own = s->ask.own;
 	struct zask_do todo;
 
-	s->pipe[0] = s->pipe[1];
-	s->pipe[1] = (struct message){};
+	memmove(&s->pipe[0], &s->pipe[1], sizeof(s->pipe) - sizeof(s->pipe[0]));
+	s->pipe[PIPE - 1] = (struct message){};
 	if (s->op_behind)
 		s->op_behind--;
 	switch (m.told) {
@@ -332,7 +340,7 @@ static void operation_read(struct state *s)
 
 static bool step(struct state *s, enum happening ev)
 {
-	const bool room = !s->pipe[1].told;
+	const bool room = !s->pipe[PIPE - 1].told;
 
 	switch (ev) {
 	case EV_TURN:
@@ -454,18 +462,18 @@ static bool step(struct state *s, enum happening ev)
 		new_time(s);
 		/* the row of the new one is written, and what was told in front of that is old */
 		s->row = s->heard = ROW_STALE;
-		s->pipe[0] = s->pipe[1] = (struct message){};
+		memset(s->pipe, 0, sizeof(s->pipe));
 		s->op_behind = 0;
 		look(s);
 		break;
 	case EV_OVERRUN:
 		if (!s->pipe[0].told)
 			return false;
-		s->pipe[0] = s->pipe[1] = (struct message){};
-		/* of a row that waits the read says so, and that is not stale */
-		message(s, s->row == ROW_ASKED || s->row == ROW_WAITS ? TOLD_ASKS
-			   : s->row == ROW_REACHABLE		      ? TOLD_ANSWER
-								      : TOLD_AGED);
+		memset(s->pipe, 0, sizeof(s->pipe));
+		/* of a row that waits the read says so, and its host is silent like that of a stale one */
+		message(s, s->row == ROW_ASKED	     ? TOLD_ASKS
+			   : s->row == ROW_REACHABLE ? TOLD_ANSWER
+						     : TOLD_AGED);
 		/* the rows are read by a question of their own */
 		s->op_behind = 0;
 		break;
@@ -502,7 +510,7 @@ static uint64_t pack(const struct state *s)
 	PUT(s->op_number, 2);
 	PUT(s->op_mine, 1);
 	PUT(s->op_behind, 2);
-	for (int i = 0; i < 2; i++) {
+	for (int i = 0; i < PIPE; i++) {
 		PUT(s->pipe[i].told, 3);
 		PUT(s->pipe[i].decides, 1);
 	}
@@ -510,7 +518,7 @@ static uint64_t pack(const struct state *s)
 	return key;
 }
 
-#define ROOM	   (1U << 21)
+#define ROOM	   (1U << 23)
 #define SLOT_COUNT (ROOM * 2)
 
 static struct {

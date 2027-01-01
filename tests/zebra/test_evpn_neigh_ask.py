@@ -14,6 +14,8 @@ def with_a_clock(mac):
         "a host that is gone is withdrawn",
         "and in time if somebody sends to it",
         "fault is found: a question leaves a row that waits",
+        "not promised: the kernel asks with each packet at once",
+        "not promised: each question waits for longer than the kernel does",
     ):
         TestEvpnNeighAsk.okfail("with a clock, %s: %s" % (mac, what))
 
