@@ -831,6 +831,24 @@ static void zebra_pbr_rule_end(struct hash_bucket *b, void *data)
 	end->n++;
 }
 
+static void pbr_ipset_entry_goes_with(struct hash_bucket *b, void *set)
+{
+	struct zebra_pbr_ipset_entry *entry = b->data;
+
+	if (entry->backpointer != set)
+		return;
+	hash_release(zrouter.ipset_entry_hash, entry);
+	XFREE(MTYPE_PBR_IPSET_ENTRY, entry);
+}
+
+/* The set is taken from the kernel, and the entries that are left in it go with it. */
+static void pbr_ipset_gone(struct zebra_pbr_ipset *ipset)
+{
+	hash_iterate(zrouter.ipset_entry_hash, pbr_ipset_entry_goes_with, ipset);
+	hash_release(zrouter.ipset_hash, ipset);
+	XFREE(MTYPE_PBR_IPSET, ipset);
+}
+
 static void zebra_pbr_ipset_end(struct hash_bucket *b, void *data)
 {
 	struct zebra_pbr_ipset *ipset = b->data;
@@ -839,8 +857,7 @@ static void zebra_pbr_ipset_end(struct hash_bucket *b, void *data)
 	if (!zebra_client_end_takes(end->end, &ipset->by))
 		return;
 	(void)dplane_pbr_ipset_delete(ipset);
-	hash_release(zrouter.ipset_hash, ipset);
-	XFREE(MTYPE_PBR_IPSET, ipset);
+	pbr_ipset_gone(ipset);
 	end->n++;
 }
 
@@ -957,10 +974,9 @@ void zebra_pbr_destroy_ipset(struct zebra_pbr_ipset *ipset)
 
 	lookup = hash_lookup(zrouter.ipset_hash, ipset);
 	(void)dplane_pbr_ipset_delete(ipset);
-	if (lookup) {
-		hash_release(zrouter.ipset_hash, lookup);
-		XFREE(MTYPE_PBR_IPSET, lookup);
-	} else
+	if (lookup)
+		pbr_ipset_gone(lookup);
+	else
 		zlog_debug(
 			"%s: IPSet Entry being deleted we know nothing about",
 			__func__);
