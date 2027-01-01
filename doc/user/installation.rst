@@ -253,7 +253,8 @@ options from the list below.
    Set timeout value for FRR service. The time of restarting or reloading FRR
    service should not exceed this value. This number can be from 0-999.
    Additionally if this parameter is not passed or setting X = 0, FRR will take
-   default value: 2 minutes.
+   default value: 2 minutes. 1 minute is too short for a stop when watchfrr and
+   another daemon hang, that takes 62 seconds.
 
 .. option:: --enable-numeric-version
 

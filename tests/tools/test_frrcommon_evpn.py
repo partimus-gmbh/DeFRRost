@@ -4,7 +4,8 @@
 #
 """
 How tools/frrcommon.sh stops a zebra with single-active Ethernet segments: the
-file of zebra closes their ports, once zebra is gone. zebra and tc are stand-ins.
+file of zebra closes their ports, once zebra is gone. And how it stops the other
+daemons, one that hangs too. The daemons and tc are stand-ins.
 """
 
 import fcntl
@@ -1213,10 +1214,11 @@ def test_a_pidfile_without_a_number(daemon, text):
 
 def test_nobody_asks_how_a_daemon_ended(daemon):
     "In a container without an init its entry stays for ever. It has ended all the same."
-    daemon.common("cnt=1200", "cnt=30")
+    daemon.common("cnt=300", "cnt=30")
     daemon.start("bgpd", "trap 'exit 0' INT", collected=False)
     code, said, _ = daemon.stop("bgpd")
     assert "Stopped bgpd" in said
+    assert "SIGKILL" not in said
     assert code == 0
 
 
@@ -1488,12 +1490,17 @@ def test_a_daemon_that_begins_behind_the_stop(daemon):
 
 
 def test_a_daemon_that_does_not_end(daemon):
-    daemon.common("cnt=1200", "cnt=25")
+    "One that hangs in the kernel stays when it is killed. The script says so, and ends."
+    daemon.common('kill "-$1"', '[ "$1" = KILL ] || kill "-$1"')
+    daemon.common("cnt=300", "cnt=5")
     daemon.start("bgpd", STANDS)
-    code, said, _ = daemon.script(INIT_STOP)
+    code, said, seconds = daemon.script(INIT_STOP)
+    assert daemon.lives()
+    assert "Failed to stop bgpd, pid %d still running" % daemon.process.pid in said
     assert "bgpd runs" in said
     assert (daemon.path / "bgpd.pid").exists()
     assert code == 1
+    assert 10 <= seconds < 20
 
 
 def test_an_instance_that_is_not_configured_any_more(daemon):
@@ -1555,3 +1562,169 @@ def test_a_file_without_a_port(daemon):
     code, said, _ = daemon.stop("zebra")
     assert "names no port" in said
     assert code == 3
+
+
+DUMPS = "Name:\tbgpd\nCoreDumping:\t1\n"
+KILLED = "bgpd, pid %d, still ran %d s behind SIG%s, SIGKILL is sent"
+
+
+def ends_after(seconds, sig="INT"):
+    "A daemon that needs so long for its end, and leaves a file when it is through"
+    return "trap 'sleep %s; touch through; exit 0' %s" % (seconds, sig)
+
+
+@pytest.mark.parametrize("how", [(), ("--quiet",), ("--reallyall",)])
+def test_a_daemon_hangs(daemon, how):
+    "It is killed 30 s behind its signal, and the next one can have its pidfile."
+    daemon.start("bgpd", "true")
+    daemon.process.send_signal(signal.SIGSTOP)
+    code, said, seconds = daemon.stop("bgpd", *how)
+    assert not daemon.lives()
+    assert KILLED % (daemon.process.pid, 30, "INT") in said
+    assert not (daemon.path / "bgpd.pid").exists()
+    assert code == 0
+    assert 30 <= seconds < 45
+
+
+def test_a_daemon_ends_late(daemon):
+    "It has nearly 30 s, and nobody cuts its end short."
+    daemon.start("bgpd", ends_after(27))
+    code, said, seconds = daemon.stop("bgpd")
+    assert (daemon.path / "through").exists()
+    assert "SIGKILL" not in said
+    assert "Stopped bgpd" in said
+    assert code == 0
+    assert seconds >= 27
+
+
+def test_two_daemons_hang(daemon):
+    "They are waited for together."
+    daemon.start("bgpd", STANDS)
+    daemon.start("ospfd", STANDS)
+    code, said, seconds = daemon.script(INIT_STOP)
+    assert [one.poll() for one in daemon.processes] == [-signal.SIGKILL] * 2
+    assert said.count("SIGKILL is sent") == 2
+    assert code == 0
+    assert 30 <= seconds < 45
+
+
+def test_zebra_has_longer_than_the_others(daemon):
+    "zebra without an open port: nobody kills it, however long it takes."
+    daemon.common("cnt=300", "cnt=5")
+    daemon.start("bgpd", STANDS)
+    daemon.start("zebra", ends_after(6))
+    code, said, seconds = daemon.script(INIT_STOP)
+    assert "bgpd, pid" in said
+    assert "zebra, pid" not in said
+    assert (daemon.path / "through").exists()
+    assert code == 0
+    assert seconds >= 6
+
+
+def test_zebra_hangs_without_an_open_port(daemon):
+    "The script gives up at the end of its wait, and zebra runs on."
+    daemon.common("cnt=300", "cnt=5")
+    daemon.common("cnt=1200", "cnt=30")
+    daemon.start("zebra", STANDS)
+    code, said, seconds = daemon.stop("zebra")
+    assert daemon.lives()
+    assert "Failed to stop zebra, pid %d still running" % daemon.process.pid in said
+    assert code == 1
+    assert seconds >= 3
+
+
+def test_zebra_has_120_s(daemon):
+    "What the other tests shorten"
+    text = (daemon.path / "frrcommon.sh").read_text()
+    end = text[text.index("\nzebra_end() {") : text.index("\nzebra_has_ended() {")]
+    assert "local cnt=1200 " in end
+
+
+COLLECTS = "bgpd=yes\nFRR_COLLECT_CORE=1\n"
+
+
+@pytest.mark.parametrize("how", ["stopped", "handler"])
+def test_a_daemon_hangs_and_leaves_no_core(daemon, how):
+    "The signal for a core does not end it. It is killed like any other that hangs."
+    (daemon.path / "daemons").write_text(COLLECTS)
+    daemon.start("bgpd", "trap '' ABRT" if how == "handler" else "true")
+    if how == "stopped":
+        daemon.process.send_signal(signal.SIGSTOP)
+    code, said, seconds = daemon.stop("bgpd")
+    assert not daemon.lives()
+    assert KILLED % (daemon.process.pid, 30, "ABRT") in said
+    assert code == 0
+    assert 30 <= seconds < 45
+
+
+@pytest.mark.parametrize("sig", ["INT", "ABRT"], ids=["its-own", "collected"])
+@pytest.mark.parametrize("through", [True, False], ids=["whole", "hangs"])
+def test_a_daemon_writes_a_core(daemon, through, sig):
+    "It has crashed, or got the signal for a core. It has 120 s for what it has begun in 30."
+    if sig == "ABRT":
+        (daemon.path / "daemons").write_text(COLLECTS)
+    (daemon.path / "status").write_text(DUMPS)
+    daemon.common("cnt=300", "cnt=5")
+    if not through:
+        daemon.common("cnt=900", "cnt=20")
+    daemon.start("bgpd", ends_after(3, sig) if through else "trap '' %s" % sig)
+    code, said, seconds = daemon.stop("bgpd")
+    assert not daemon.lives()
+    assert (daemon.path / "through").exists() == through
+    assert (KILLED % (daemon.process.pid, 120, sig) in said) != through
+    assert code == 0
+    assert seconds >= 2.5
+
+
+def test_watchfrr_ends_the_script_beside_a_core(daemon):
+    """
+    watchfrr ends its command after 90 s, with all that the command has started. The core is
+    written on. The next restart finds the same daemon, waits for its end and starts a new one.
+    """
+    (daemon.path / "daemons").write_text(COLLECTS)
+    (daemon.path / "status").write_text(DUMPS)
+    daemon.common("cnt=300", "cnt=5")
+    daemon.start("bgpd", "trap 'touch dumps; sleep 6; touch through; exit 0' ABRT")
+    daemon.put_tool("bgpd", "touch begun")
+    restart = ". ./frrcommon.sh; frrcommon_main restart bgpd"
+    with subprocess.Popen(
+        ["bash", "-c", restart],
+        cwd=daemon.path,
+        env={"PATH": os.environ["PATH"], "FRR_NO_ROOT": "yes"},
+        start_new_session=True,
+    ) as first:
+        while not (daemon.path / "dumps").exists():
+            time.sleep(0.01)
+        time.sleep(2)
+        os.killpg(first.pid, signal.SIGTERM)
+    assert daemon.lives()
+    assert not (daemon.path / "begun").exists()
+    _, said, _ = daemon.script("frrcommon_main restart bgpd")
+    assert "Stopped bgpd" in said
+    assert "SIGKILL" not in said
+    assert (daemon.path / "through").exists()
+    assert (daemon.path / "begun").exists()
+
+
+def test_a_reload_asks_for_no_core(daemon):
+    "watchfrr ends by itself at a reload, also where a stop is to leave a core."
+    (daemon.path / "daemons").write_text(COLLECTS)
+    daemon.start(
+        "watchfrr", "trap 'touch core' ABRT; trap 'touch through; exit 0' USR1"
+    )
+    daemon.common("cnt=1200", "cnt=20")
+    code, said, _ = daemon.stop("watchfrr", "--reload")
+    assert (daemon.path / "through").exists()
+    assert not (daemon.path / "core").exists()
+    assert "Stopped watchfrr" in said
+    assert code == 0
+
+
+def test_a_reload_kills_nobody(daemon):
+    daemon.common("cnt=300", "cnt=5")
+    daemon.common("cnt=1200", "cnt=20")
+    daemon.start("bgpd", "trap '' USR1")
+    code, said, _ = daemon.stop("bgpd", "--reload")
+    assert daemon.lives()
+    assert "Failed to stop bgpd" in said
+    assert code == 1

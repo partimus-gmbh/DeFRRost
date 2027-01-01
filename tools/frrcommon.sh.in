@@ -906,10 +906,14 @@ zebra_stop() {
 	return 3
 }
 
+# A daemon that hangs is killed 30 s behind its signal, also one that was to leave a core. One that
+# writes a core by then has 120 s: the core would be cut off. What does not end 10 s behind that
+# hangs in the kernel, and the script goes on without it. A reload asks for no core and
+# kills nobody.
 # 3: nobody can say whether the daemon runs. Then nothing is done, it can be any process. For zebra
 # see zebra_stop() too.
 daemon_stop() {
-	local dmninst daemon inst pidfile pid began cnt fail runs
+	local dmninst daemon inst pidfile pid began cnt=300 had=30 fail runs
 	daemon_inst "$1"
 
 	is_user_root || exit 1
@@ -941,13 +945,24 @@ daemon_stop() {
 		return 1
 	fi
 
-	[ "$FRR_COLLECT_CORE" = "1" ] && sig=ABRT
+	if [ "$2" = "--reload" ]; then
+		cnt=1200
+	elif [ "$FRR_COLLECT_CORE" = "1" ]; then
+		sig=ABRT
+	fi
 	proc_signal "$sig" "$pid" "$began"
 
-	cnt=1200
 	until proc_ended "$pid" "$began"; do
 		sleep .1
-		[ $(( cnt -= 1 )) -gt 0 ] || break
+		[ $(( cnt -= 1 )) -le 0 ] || continue
+		[ "$2" != "--reload" ] && [ "$sig" != KILL ] || break
+		if [ $had -eq 30 ] && core_is_written; then
+			cnt=900 had=120
+			continue
+		fi
+		proc_signal KILL "$pid" "$began" &&
+			log_warning_msg "$dmninst, pid $pid, still ran $had s behind SIG$sig, SIGKILL is sent"
+		sig=KILL cnt=100
 	done
 	if ! proc_ended "$pid" "$began"; then
 		[ "$2" = "--quiet" ] || log_failure_msg "Failed to stop $dmninst, pid $pid still running"
