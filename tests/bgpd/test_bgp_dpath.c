@@ -133,44 +133,38 @@ static bool ask_announce(void)
 	return result("an announcement");
 }
 
-/* 6.1 rule 1: the shortest first, then a total order without a circle */
+/*
+ * 6.1 rule 1: the fewer domains that a route came with first, and nothing else. The ones
+ * that this node wrote do not count, and neither does the way or the id of the tenant.
+ */
 static bool ask_selection(void)
 {
 	struct {
 		struct bgp_dpath_from from;
-		const struct bgp_dpath *path;
-	} all[BGP_DPATH_WAYS * array_size(paths)];
+		struct bgp_dpath path;
+	} all[BGP_DPATH_WAYS * array_size(paths) * 3];
 	unsigned int count = 0;
 
 	for (enum bgp_dpath_way way = 0; way < BGP_DPATH_WAYS; way++)
-		for (unsigned int p = 0; p < array_size(paths); p++) {
-			all[count].from = bgp_dpath_from(way, &paths[p]);
-			all[count++].path = &paths[p];
-		}
+		for (unsigned int p = 0; p < array_size(paths); p++)
+			for (uint16_t written = 0; written <= paths[p].length; written++) {
+				all[count].from = bgp_dpath_from(way, &paths[p]);
+				all[count].path = paths[p];
+				all[count++].path.written = written;
+			}
 	for (int ids = 0; ids < 2; ids++) {
 		const struct bgp_dpath_tenant *tenant = ids ? &tenant_s : &no_id;
-#define CMP(a, b) bgp_dpath_cmp(tenant, &all[a].from, all[a].path, &all[b].from, all[b].path)
 
 		for (unsigned int a = 0; a < count; a++)
 			for (unsigned int b = 0; b < count; b++) {
-				expect((CMP(a, b) < 0) == (CMP(b, a) > 0));
-				if (all[a].path->length < all[b].path->length)
-					expect(CMP(a, b) < 0);
-				if (!ids && all[a].path->length == all[b].path->length)
-					expect(!CMP(a, b));
-				for (unsigned int c = 0; c < count; c++)
-					if (CMP(a, b) <= 0 && CMP(b, c) <= 0)
-						expect(CMP(a, c) <= 0);
+				const int due = all[a].path.length - all[a].path.written -
+						all[b].path.length + all[b].path.written;
+				const int found = bgp_dpath_cmp(tenant, &all[a].from, &all[a].path,
+								&all[b].from, &all[b].path);
+
+				expect(due < 0 ? found < 0 : due ? found > 0 : !found);
 			}
 	}
-	/* a copy of this node behind the tenant's own route, in front of another gateway's */
-	const struct bgp_dpath_from own = bgp_dpath_from(BGP_DPATH_WAY_FABRIC, &paths[0]);
-	const struct bgp_dpath_from copy = bgp_dpath_from(BGP_DPATH_WAY_LEAKED, &paths[0]);
-	const struct bgp_dpath_from here = bgp_dpath_from(BGP_DPATH_WAY_LEAKED, &paths[2]);
-	const struct bgp_dpath_from there = bgp_dpath_from(BGP_DPATH_WAY_FABRIC, &paths[2]);
-
-	expect(bgp_dpath_cmp(&tenant_s, &own, &paths[0], &copy, &paths[0]) < 0);
-	expect(bgp_dpath_cmp(&tenant_s, &here, &paths[2], &there, &paths[2]) < 0);
 	return result("the step of the selection");
 }
 

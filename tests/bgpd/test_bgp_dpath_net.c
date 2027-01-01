@@ -38,7 +38,8 @@ uint8_t path_index(const struct bgp_dpath *path)
 	unsigned int i, d;
 
 	for (i = 0; i < dpath_count; i++) {
-		if (dpaths[i].view.length != path->length)
+		if (dpaths[i].view.length != path->length ||
+		    dpaths[i].view.written != path->written)
 			continue;
 		for (d = 0; d < path->length; d++)
 			if (dpaths[i].domain[d].id.global_admin != path->domain[d].id.global_admin ||
@@ -50,7 +51,9 @@ uint8_t path_index(const struct bgp_dpath *path)
 	}
 	assert(dpath_count < DPATHS && path->length <= DPATH_LONGEST);
 	memcpy(dpaths[i].domain, path->domain, path->length * sizeof(path->domain[0]));
-	dpaths[i].view = (struct bgp_dpath){ .length = path->length, .domain = dpaths[i].domain };
+	dpaths[i].view = (struct bgp_dpath){ .length = path->length,
+					     .domain = dpaths[i].domain,
+					     .written = path->written };
 	dpath_count++;
 	return i;
 }
@@ -59,12 +62,23 @@ static uint8_t dpath_with(uint8_t index, const struct bgp_dpath_domain *mark)
 {
 	struct bgp_dpath_domain domain[DPATH_LONGEST + 1];
 	const struct bgp_dpath *path = path_view(index);
-	struct bgp_dpath longer = { .length = path->length + 1, .domain = domain };
+	struct bgp_dpath longer = { .length = path->length + 1,
+				    .domain = domain,
+				    .written = path->written + 1 };
 
 	domain[0] = *mark;
 	if (path->length)
 		memcpy(domain + 1, path->domain, path->length * sizeof(domain[0]));
 	return path_index(&longer);
+}
+
+/* What another leaf has of it: the domains, and none that it wrote itself */
+static uint8_t dpath_received(uint8_t index)
+{
+	struct bgp_dpath path = *path_view(index);
+
+	path.written = 0;
+	return path_index(&path);
 }
 
 struct as_entry {
@@ -386,14 +400,20 @@ static int by_dpath(const struct net *net, uint8_t leaf, uint8_t tenant,
 {
 	struct bgp_dpath_tenant id = tenant_of(net, leaf, tenant);
 	const struct bgp_dpath *a_path = path_view(a->dpath), *b_path = path_view(b->dpath);
-	int found;
 
-	if (planted(net, FAULT_NO_RANK) || planted(net, FAULT_RANK_BEHIND_MED))
-		id.has_id = false;
-	found = bgp_dpath_cmp(&id, &a->from, a_path, &b->from, b_path);
-	if (planted(net, FAULT_COPY_LAST) && a_path->length == b_path->length)
-		return by_number(a->leaked, b->leaked);
-	return found;
+	if (planted(net, FAULT_OWN_DOMAIN_COUNTS))
+		return by_number(a_path->length, b_path->length);
+	if (planted(net, FAULT_COPY_LAST))
+		return by_number(a_path->length, b_path->length) ?: by_number(a->leaked, b->leaked);
+	return bgp_dpath_cmp(&id, &a->from, a_path, &b->from, b_path);
+}
+
+/* How many domains count before the administrative distance: with those written here */
+static int against_distance(const struct net *net, const struct model_path *path)
+{
+	const struct bgp_dpath *dpath = path_view(path->dpath);
+
+	return dpath->length - (planted(net, FAULT_RECEIVED_BEFORE_DISTANCE) ? dpath->written : 0);
 }
 
 int model_cmp(const struct net *net, uint8_t leaf, uint8_t tenant, const struct model_path *a,
@@ -408,8 +428,7 @@ int model_cmp(const struct net *net, uint8_t leaf, uint8_t tenant, const struct 
 	if (a->redistributed || b->redistributed) {
 		/* what is at home stays in front of what came through another domain */
 		found = a->pref == b->pref && !planted(net, FAULT_DISTANCE_FIRST)
-				? by_number(path_view(a->dpath)->length,
-					    path_view(b->dpath)->length)
+				? by_number(against_distance(net, a), against_distance(net, b))
 				: 0;
 		/* the weight goes before the domains: against it the distance decides */
 		if (found && (found < 0 ? b->weight > a->weight : a->weight > b->weight) &&
@@ -436,14 +455,6 @@ int model_cmp(const struct net *net, uint8_t leaf, uint8_t tenant, const struct 
 	if (a_first == b_first) {
 		found = net->imported_attributes ? by_number(a->med, b->med)
 						 : by_number(a->source_med, b->source_med);
-		if (found)
-			return found;
-	}
-	if (planted(net, FAULT_RANK_BEHIND_MED)) {
-		const struct bgp_dpath_tenant id = tenant_of(net, leaf, tenant);
-
-		found = bgp_dpath_cmp(&id, &a->from, path_view(a->dpath), &b->from,
-				      path_view(b->dpath));
 		if (found)
 			return found;
 	}
@@ -497,7 +508,8 @@ static bool shares(const struct net *net, uint8_t leaf, uint8_t tenant,
 	if (path == best)
 		return true;
 	model_cmp(net, leaf, tenant, path, best, &equal);
-	return equal && !(net->copy_shares_not && path->leaked && !best->leaked);
+	return equal && !(net->copy_shares_not && !planted(net, FAULT_COPY_SHARES) &&
+			  path->leaked && !best->leaked);
 }
 
 /* The place whose table says where path goes, for a customer's router: that of its address */
@@ -606,9 +618,9 @@ uint16_t told(const struct ask *ask, uint8_t leaf, uint8_t tenant, const struct 
 	if (path->leaked && path->source_fabric &&
 	    (net->disable & BIT(leaf) || planted(net, FAULT_NOT_AGAIN)))
 		return 0;
-	if (planted(net, FAULT_GATEWAY_TELLS_ALL) || planted(net, FAULT_TELLS_UNUSED))
+	if (planted(net, FAULT_TELLS_UNUSED))
 		selected = true;
-	route.dpath = path->dpath;
+	route.dpath = dpath_received(path->dpath);
 	route.vpn = path->vpn;
 	if (net->mode != MODE_BEST)
 		route.router = path->router;
@@ -617,7 +629,7 @@ uint16_t told(const struct ask *ask, uint8_t leaf, uint8_t tenant, const struct 
 	     (planted(net, FAULT_VPN_HAS_TENANT_ID) && path->vpn))) {
 		const struct bgp_dpath_domain own = { .id = id->id, .isf = BGP_DPATH_ISF_LOCAL };
 
-		route.dpath = dpath_with(path->dpath, &own);
+		route.dpath = dpath_received(dpath_with(path->dpath, &own));
 	} else if (bgp_dpath_announce(id, &path->from, path_view(path->dpath), selected) !=
 		   BGP_DPATH_AS_IT_IS)
 		return 0;
@@ -1018,8 +1030,8 @@ static void routers_find(struct ask *ask)
 
 static bool provable(const struct net *net)
 {
-	if (net->faults & (BIT(FAULT_TELLS_UNUSED) | BIT(FAULT_TELLS_MULTIPATH) |
-			   BIT(FAULT_GATEWAY_TELLS_ALL) | BIT(FAULT_DISTANCE_PAIRWISE)))
+	if (net->faults &
+	    (BIT(FAULT_TELLS_UNUSED) | BIT(FAULT_TELLS_MULTIPATH) | BIT(FAULT_DISTANCE_PAIRWISE)))
 		return false;
 	return net->mode == MODE_BEST || net->ids == BIT(net->leaves) - 1;
 }
