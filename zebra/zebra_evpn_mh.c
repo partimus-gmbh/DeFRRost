@@ -2705,8 +2705,11 @@ static bool zebra_evpn_es_yields(struct zebra_evpn_es *es, const struct zevpn_ri
 		/* what opens its VLANs again is the next word of bgpd, for the next life of the port */
 		return true;
 	}
-	if (closed != es->yield.closes)
-		zebra_evpn_es_opens_moved(es, __func__);
+	if (closed == es->yield.closes)
+		return false;
+	zebra_evpn_es_opens_moved(es, __func__);
+	if (es->yield.closes)
+		zebra_evpn_es_signal_unseen(es);
 	return false;
 }
 

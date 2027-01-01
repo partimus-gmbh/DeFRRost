@@ -73,6 +73,8 @@ extern enum zevpn_signal_there zebra_evpn_es_there(const struct zebra_evpn_es *e
  * what the port forwards by.
  */
 extern bool zebra_evpn_es_shared_now(const struct zebra_evpn_es *es);
+/* The VLANs of the port begin to close: from here on it is seen closed by another look alone. */
+extern void zebra_evpn_es_signal_unseen(struct zebra_evpn_es *es);
 /* A pass over the filters has ended. */
 extern void zebra_evpn_es_signal_pass(const struct zevpn_dp_view *view, int64_t now);
 

@@ -259,6 +259,13 @@ void zebra_evpn_es_signal_confs(void)
 	}
 }
 
+void zebra_evpn_es_signal_unseen(struct zebra_evpn_es *es)
+{
+	es->signal.seen_closed = false;
+	/* where nothing is to be written a pass has to see the port closed all the same */
+	zebra_evpn_mh_dp_look();
+}
+
 void zebra_evpn_es_signal_pass(const struct zevpn_dp_view *view, int64_t now)
 {
 	struct zebra_evpn_es *es;
