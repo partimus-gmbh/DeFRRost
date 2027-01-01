@@ -205,11 +205,28 @@ extern bool zapi_evpn_es_evi_decode(struct stream *s, struct zapi_evpn_es_evi *e
 extern void zapi_evpn_es_evi_closed_encode(struct stream *s, bool closed);
 extern bool zapi_evpn_es_evi_closed_decode(struct stream *s);
 
-/*
- * A record of ZEBRA_EVPN_ES_ROLE, bgpd's word for an EVI of a local segment. The
- * message has the ESI, the seconds for which zebra may keep EVPN_DF_WORD_ALONE behind
- * the end of the session, the number of its records, each in two octets, and the records.
- */
+/* ZEBRA_EVPN_ES_ROLE: this, and count records behind it, in two octets */
+struct zapi_evpn_es_roles {
+	/* all zeros where there is no record */
+	esi_t esi;
+	/* the seconds for which zebra may keep EVPN_DF_WORD_ALONE behind the end of the session */
+	uint16_t keep_sec;
+	/*
+	 * The count of breaks that the words were made under (lib/evpn_lease.h). One that opens
+	 * a VLAN counts only beside a heartbeat with the same one.
+	 */
+	uint32_t breaks;
+	uint16_t count;
+};
+
+#define ZAPI_EVPN_ES_ROLES_LEN (sizeof(esi_t) + 2 + 4 + 2)
+
+/* Returns where the count is, for zapi_evpn_es_roles_count() behind the last record. */
+extern size_t zapi_evpn_es_roles_encode(struct stream *s, const struct zapi_evpn_es_roles *roles);
+extern void zapi_evpn_es_roles_count(struct stream *s, size_t at, uint16_t count);
+extern bool zapi_evpn_es_roles_decode(struct stream *s, struct zapi_evpn_es_roles *roles);
+
+/* A record of it: bgpd's word for an EVI of a local segment */
 struct zapi_evpn_es_role {
 	struct zapi_evpn_name name;
 	/* evpn_df_life() of the two numbers that the word was made with */
@@ -397,6 +414,13 @@ enum zapi_evpn_first_routes {
 extern void zapi_evpn_first_routes_encode(struct stream *s, enum zapi_evpn_first_routes word);
 extern bool zapi_evpn_first_routes_decode(struct stream *s, enum zapi_evpn_first_routes *word);
 extern const char *zapi_evpn_first_routes_text(enum zapi_evpn_first_routes word);
+
+/* The octets of ZEBRA_EVPN_ES_LEASE: the count of breaks in four, the end time in eight. */
+#define ZAPI_EVPN_ES_LEASE_LEN 12
+
+/* sign: that of lib/evpn_lease.h */
+extern void zapi_evpn_es_lease_encode(struct stream *s, uint64_t sign);
+extern bool zapi_evpn_es_lease_decode(struct stream *s, uint64_t *sign);
 
 /* The longest text of zapi_evpn_name_str(), with its end. */
 #define ZAPI_EVPN_NAME_STRLEN (3 * ZAPI_EVPN_NAMSIZ + 64)

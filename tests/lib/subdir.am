@@ -738,13 +738,6 @@ tests_lib_test_evpn_lease_SOURCES = tests/lib/test_evpn_lease.c
 EXTRA_DIST += tests/lib/test_evpn_lease.py
 
 
-check_PROGRAMS += tests/lib/test_evpn_lease_file
-tests_lib_test_evpn_lease_file_CFLAGS = $(TESTS_CFLAGS)
-tests_lib_test_evpn_lease_file_CPPFLAGS = $(TESTS_CPPFLAGS)
-tests_lib_test_evpn_lease_file_LDADD = $(ALL_TESTS_LDADD)
-tests_lib_test_evpn_lease_file_SOURCES = tests/lib/test_evpn_lease_file.c
-EXTRA_DIST += tests/lib/test_evpn_lease_file.py
-
 
 # one step of the machine that hands an EVI over, from every state
 check_PROGRAMS += tests/lib/test_evpn_handover_step

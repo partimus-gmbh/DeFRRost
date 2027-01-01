@@ -4,7 +4,7 @@
  * what closes the port when zebra does not live any more, decided without I/O.
  *
  * bgpd says for how long a neighbor is certain to hold this node
- * (lib/evpn_lease_file.h). zebra looks at that sign, and no VLAN of a
+ * (lib/evpn_lease.h). zebra hears that sign, and no VLAN of a
  * single-active segment is open beside it.
  *
  * zebra closes the ports before it ends. For a zebra that is killed or stands
@@ -42,7 +42,7 @@ enum zevpn_lease_event_kind {
 	/* the first single-active segment is here, or the last one is gone */
 	ZEVPN_LEASE_WANTED,
 	ZEVPN_LEASE_UNWANTED,
-	/* evpn_lease_reader_ask() has answered */
+	/* evpn_lease_heard_ask() has answered */
 	ZEVPN_LEASE_LOOKED,
 	ZEVPN_LEASE_ENDS,
 };

@@ -869,6 +869,7 @@ static void longest_messages(void)
 	static struct zapi_route route;
 	struct zclient *zclient = zclient_new(zrouter.master, &zclient_options_default, NULL, 0);
 	struct zserv *client = session(ZEBRA_ROUTE_BGP, 0, 0, false);
+	const struct zapi_evpn_es_roles roles = { .esi = segment, .keep_sec = EVPN_DF_KEEP_SEC };
 	struct zapi_evpn_es_role role = { .number = 1, .word = EVPN_DF_WORD_FORWARDER };
 	struct stream *s = zclient->obuf;
 	unsigned int words = 0;
@@ -878,17 +879,14 @@ static void longest_messages(void)
 	default_vrf();
 	listens = true;
 	zclient_create_header(s, ZEBRA_EVPN_ES_ROLE, VRF_DEFAULT);
-	stream_put(s, &segment, sizeof(segment));
-	stream_putw(s, EVPN_DF_KEEP_SEC);
-	count_at = stream_get_endp(s);
-	stream_putw(s, 0);
+	count_at = zapi_evpn_es_roles_encode(s, &roles);
 	while (STREAM_WRITEABLE(s) >= ZAPI_EVPN_ES_ROLE_MAX) {
 		words++;
 		snprintfrr(name, sizeof(name), "bd%u", words);
 		zapi_evpn_name_l2(&role.name, "dc", name, "RED", words);
 		zapi_evpn_es_role_encode(s, &role);
 	}
-	stream_putw_at(s, count_at, words);
+	zapi_evpn_es_roles_count(s, count_at, words);
 	stream_putw_at(s, 0, stream_get_endp(s));
 	say(client, s);
 	printf("%u words in %zu octets\n", words, stream_get_endp(s));

@@ -9,23 +9,23 @@ How long bgpd says that a neighbor holds this node (lib/evpn_lease.h).
 
 leaf has sessions with the route reflectors rr1 and rr2 for L2VPN EVPN, with a
 hold time of 9 s and a KEEPALIVE each 3 s. A port of a single-active segment is
-open only while the sign of bgpd says so. The segment of leaf has no port here:
-bgpd publishes the sign for its entry in the configuration.
+open only while bgpd says so, in the heartbeat that it sends to zebra over a
+connection of its own. A dummy device is the port.
 
-sign_watch.py reads it on leaf as zebra does, fifty times a second. The tests
-look at what it wrote:
+What zebra has heard last is in its show of the segment. WATCH asks for that fifty
+times a second, and the tests look at what it wrote:
 
 - One reflector is enough. When the last one cannot have a message of leaf any
   more, the sign ends before that one gives leaf up.
 - Each moment without a neighbor is counted, also when it is over at once.
-- A bgpd that ends says so, one that is killed loses the lock on the file.
+- A bgpd that ends says so, one that is killed loses the connection.
+- A new connection begins with the heartbeat of now.
 """
 
 import datetime
 import json
 import os
 import signal
-import subprocess
 import sys
 import time
 
@@ -41,7 +41,7 @@ CWD = os.path.dirname(os.path.realpath(__file__))
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.evpn, pytest.mark.mgmtd]
 
-SIGN = "/var/run/frr/bgpd.lease"
+ESI = type3("44:38:39:ff:ff:01", 1)
 HOLD, KEEPALIVE = 9000, 3000
 # bgpd asks for acknowledgments twice a second
 RENEW = 500
@@ -82,6 +82,8 @@ def tgen(request):
         "ip link set vxlan100 master br100 addrgenmode none",
         "ip link set br100 up",
         "ip link set vxlan100 up",
+        "ip link add site type dummy",
+        "ip link set site master br100 up",
         # beside the routes zebra sees: a test takes those away, the sessions stay
         "ip rule add to 10.0.0.0/24 lookup 77 pref 100",
     )
@@ -118,21 +120,49 @@ def tgen(request):
     tgen.stop_topology()
 
 
+WATCH = """
+import json, socket, sys, time
+was = said = None
+vty = socket.socket(socket.AF_UNIX)
+vty.connect("/var/run/frr/zebra.vty")
+with open(sys.argv[1], "w", buffering=1) as out:
+    while True:
+        vty.sendall(b"show evpn es %s json\\0" % sys.argv[2].encode())
+        answer = b""
+        # three octets of zero and the status are behind the text
+        while len(answer) < 4 or answer[-4:-1] != bytes(3):
+            more = vty.recv(65536)
+            if not more:
+                sys.exit("zebra is gone")
+            answer += more
+        at = time.clock_gettime_ns(time.CLOCK_BOOTTIME) // 1000000
+        es = json.loads(answer[:-4] or b"{}")
+        es = es[0] if isinstance(es, list) and es else es
+        beat = es.get("heartbeat") if isinstance(es, dict) else None
+        reading = {"at": at, "session": None, "connected": False, "breaks": 0, "until": 0}
+        if beat:
+            left = beat.get("heldForMsecs", 1 << 44)
+            reading.update(session=beat["session"], connected=beat["connected"],
+                           breaks=beat["breaks"], until=at + left if left else 0)
+        state = [reading["until"] > 0] + [reading[k] for k in ("session", "connected", "breaks")]
+        if state != was or at - said >= 200:
+            out.write(json.dumps(reading) + "\\n")
+            was, said = state, at
+        time.sleep(0.02)
+"""
+
+
 class Watch:
-    "What sign_watch.py says while the with block runs."
+    "What zebra has heard while the with block runs."
 
     def __init__(self, tgen, name):
         self.leaf = tgen.gears["leaf"]
         self.files = InMemory(os.path.join(tgen.logdir, "leaf"))
-        self.name = "sign-%s.json" % name
+        self.name = "heard-%s.json" % name
 
     def __enter__(self):
-        self.out = open(self.files.path(self.name), "w", encoding="ascii")
-        self.proc = self.leaf.popen(
-            [sys.executable, os.path.join(CWD, "sign_watch.py"), SIGN],
-            stdout=self.out,
-            stderr=subprocess.STDOUT,
-        )
+        path = self.files.path(self.name)
+        self.proc = self.leaf.popen([sys.executable, "-c", WATCH, path, ESI])
         topotest.expect_within(
             lambda: bool(self.readings()), True, 10, "the first reading", wait=0.1
         )
@@ -141,12 +171,14 @@ class Watch:
     def __exit__(self, *_):
         self.proc.terminate()
         self.proc.wait()
-        self.out.close()
         self.files.keep()
 
     def readings(self, since=0):
-        with open(self.files.path(self.name), encoding="ascii") as lines:
-            read = [json.loads(line) for line in lines if line.endswith("\n")]
+        try:
+            with open(self.files.path(self.name), encoding="ascii") as lines:
+                read = [json.loads(line) for line in lines if line.endswith("\n")]
+        except FileNotFoundError:
+            return []
         return [r for r in read if r["at"] >= since]
 
     def now(self):
@@ -166,20 +198,19 @@ class Watch:
 
 
 def segment(mode="single-active"):
-    "The entry of a segment at a port that is not there."
-    entry = segment_entry("site", type3("44:38:39:ff:ff:01", 1))
+    entry = segment_entry("site", ESI)
     entry["frr-services:ethernet-segment"][0]["mode"] = mode
     return entry
 
 
 def wanted(leaf, yes):
-    "The segment is single-active, so bgpd publishes the sign, or it is all-active."
+    "The segment is single-active, so bgpd sends the heartbeat, or it is all-active."
     mode = "single-active" if yes else "all-active"
     edit_ok(leaf, "replace", segment_path("site"), segment(mode))
 
 
 def held(reading):
-    return reading["alive"] and reading["until"] > reading["at"]
+    return reading["connected"] and reading["until"] > reading["at"]
 
 
 def not_held(reading):
@@ -253,8 +284,14 @@ def given_up(tgen, name, since):
     return None
 
 
-def test_no_sign_without_a_need(tgen):
-    "No file and no work while no segment is single-active, one within 3 s when one is."
+def sessions_of_bgpd(leaf):
+    "The session ids of bgpd's connections to zebra."
+    out = json.loads(leaf.vtysh_cmd("show zebra client json", daemon="zebra"))
+    return sorted(client["sessionId"] for client in out["bgp"])
+
+
+def test_nothing_without_a_need(tgen):
+    "No connection and no work while no segment is single-active, one within 3 s when one is."
     leaf = tgen.gears["leaf"]
 
     def both_up():
@@ -265,16 +302,19 @@ def test_no_sign_without_a_need(tgen):
     lease = show(leaf)
     assert not lease["running"] and not lease["neighbors"], lease
     with Watch(tgen, "need") as watch:
-        assert watch.now()["file"] is None, "a file is there: %s" % watch.now()
+        assert watch.now()["session"] is None, watch.now()
+        assert sessions_of_bgpd(leaf) == [0, 1]
         since = watch.now()["at"]
         wanted(leaf, True)
         watch.expect("held", held, since, 3000)
         wait_proven(leaf, *REFLECTORS)
+        assert sessions_of_bgpd(leaf) == [0, 1, 2]
 
         since = watch.now()["at"]
         wanted(leaf, False)
-        gone = watch.expect("not held", not_held, since, 1000)
-        assert gone["until"] == 0 and gone["alive"], gone
+        watch.expect("not held", not_held, since, 1000)
+        lease = show(leaf)
+        assert not lease["running"] and not lease["held"], lease
 
 
 def test_held_by_the_last_message(tgen, leaf):
@@ -427,7 +467,7 @@ def test_bgpd_stands(tgen, leaf):
         signal_bgpd(leaf, signal.SIGSTOP)
         try:
             gone = watch.expect("not held", not_held, since, HOLD + 200)
-            assert gone["alive"] and gone["breaks"] == breaks, gone
+            assert gone["connected"] and gone["breaks"] == breaks, gone
         finally:
             signal_bgpd(leaf, signal.SIGCONT)
         on = watch.now()["at"]
@@ -464,12 +504,13 @@ def test_evpn_goes_off(tgen, leaf):
         wait_proven(leaf, *REFLECTORS)
 
 
-MANY = range(1001, 1201)
+MANY = range(1001, 2001)
 
 
 @pytest.fixture(name="many_domains")
 def fixture_many_domains(tgen, leaf):
-    "leaf has many bridge domains more, and rr1 their routes. All gone behind the test."
+    """leaf has many bridge domains more, and rr1 their routes. All gone behind the test.
+    While bgpd takes them the port of leaf stays open."""
     batch = os.path.join(tgen.logdir, "leaf", "many-domains")
 
     def links(name, lines):
@@ -495,17 +536,29 @@ def fixture_many_domains(tgen, leaf):
         # one commit, in edits that each fit a line of the CLI
         parts = [vpls[i : i + 20] for i in range(0, len(vpls), 20)]
         path = "/frr-services:services"
-        edits_ok(
-            leaf,
-            [
-                ("merge", path, {"frr-services:services": {"vpls": part}})
-                for part in parts
-            ],
-        )
-        _, routes = topotest.run_and_expect(
-            lambda: tunnels(tgen), len(MANY) + 1, count=60, wait=1
+        with Watch(tgen, "many") as watch:
+            breaks, since = watch.now()["breaks"], watch.now()["at"]
+            edits_ok(
+                leaf,
+                [
+                    ("merge", path, {"frr-services:services": {"vpls": part}})
+                    for part in parts
+                ],
+            )
+            _, routes = topotest.run_and_expect(
+                lambda: tunnels(tgen), len(MANY) + 1, count=180, wait=1
+            )
+            seen = watch.readings(since)
+        least = min(r["until"] - r["at"] for r in seen)
+        topotest.logger.info(
+            "MEASURED %d bridge domains more in %.1f s: held for %d ms at least",
+            len(MANY),
+            (seen[-1]["at"] - since) / 1000,
+            least,
         )
         assert routes == len(MANY) + 1, "rr1 has the routes of %d domains" % routes
+        for r in seen:
+            assert held(r) and r["breaks"] == breaks, r
         yield len(MANY) + 1
     finally:
         edits_ok(leaf, [beside_segments(leaf)])
@@ -576,7 +629,7 @@ def test_hold_time_0(tgen, leaf):
 
 @pytest.mark.parametrize("sig", [signal.SIGINT, signal.SIGKILL])
 def test_bgpd_ends(tgen, leaf, sig):
-    "Told to end it says so first, killed it loses its lock. The next one is another writer."
+    "Told to end it says so first, killed it loses the connection. The next one has its own."
     with Watch(tgen, "bgpd-%d" % sig) as watch:
         before, since = watch.now(), watch.now()["at"]
         signal_bgpd(leaf, sig)
@@ -585,13 +638,43 @@ def test_bgpd_ends(tgen, leaf, sig):
         if sig == signal.SIGINT:
             assert gone["until"] == 0 and gone["breaks"] == before["breaks"] + 1, gone
         else:
-            assert not gone["alive"] and gone["breaks"] == before["breaks"], gone
-        watch.expect("no lock", lambda r: not r["alive"], since, 15000)
+            assert not gone["connected"], gone
+            assert gone["breaks"] == before["breaks"], gone
+        watch.expect("no connection", lambda r: not r["connected"], since, 15000)
 
         start_router_daemons(tgen, "leaf", ["bgpd"])
         wanted(leaf, True)
         wait_proven(leaf, *REFLECTORS)
-        assert watch.now()["file"] != before["file"], watch.now()
+        assert watch.now()["session"] > before["session"], watch.now()
+
+
+@pytest.mark.parametrize("which", ["ordinary", "label-manager"])
+def test_a_session_ends(tgen, leaf, which):
+    """zebra ends all sessions of bgpd with one of them. The next heartbeat is on a new
+    connection, and no break: the neighbors held leaf all the time."""
+    with Watch(tgen, "session-" + which) as watch:
+        before = watch.now()
+        leaf.vtysh_cmd("test bgp zebra session-end " + which, daemon="bgpd")
+        after = watch.expect(
+            "held on a new connection",
+            lambda r: held(r) and r["session"] > before["session"],
+            before["at"],
+            5000,
+        )
+        assert after["breaks"] == before["breaks"], after
+        topotest.expect_within(
+            lambda: sessions_of_bgpd(leaf), [0, 1, 2], 20, "the sessions of bgpd"
+        )
+
+
+def test_zebra_starts_anew(tgen, leaf):
+    "bgpd finds the new zebra within two heartbeats."
+    assert leaf.signal_locked_pidfile("/var/run/frr/zebra.pid", signal.SIGKILL)
+    start_router_daemons(tgen, "leaf", ["zebra"])
+    wanted(leaf, True)
+    with Watch(tgen, "zebra") as watch:
+        watch.expect("held", held, watch.now()["at"], 10000)
+        wait_proven(leaf, *REFLECTORS)
 
 
 if __name__ == "__main__":

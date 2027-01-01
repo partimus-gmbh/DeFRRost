@@ -238,34 +238,36 @@ void zebra_evpn_es_lease_moved(bool forget)
 
 void zebra_evpn_es_role_zapi(ZAPI_HANDLER_ARGS)
 {
+	struct zapi_evpn_es_roles roles;
 	struct zapi_evpn_es_role role;
 	uint64_t incarnation;
-	uint16_t keep_sec, count;
-	esi_t esi;
+	bool opens;
 
-	STREAM_GET(&esi, msg, sizeof(esi));
-	STREAM_GETW(msg, keep_sec);
-	STREAM_GETW(msg, count);
+	if (!zapi_evpn_es_roles_decode(msg, &roles)) {
+		zlog_warn("EVPN_ES_ROLE from %s cannot be read", zebra_route_string(client->proto));
+		return;
+	}
 	if (!zevpn_client_owns(client)) {
 		zlog_warn("EVPN_ES_ROLE from %s instance %u ignored: not the client of zebra's EVPN messages",
 			  zebra_route_string(client->proto), client->instance);
 		return;
 	}
-	client->evpn_df_keep_sec = MIN(keep_sec, EVPN_DF_KEEP_SEC);
-	for (; count; count--) {
+	client->evpn_df_keep_sec = MIN(roles.keep_sec, EVPN_DF_KEEP_SEC);
+	opens = !roles.count || zebra_evpn_lease_takes(client, roles.breaks);
+	for (; roles.count; roles.count--) {
 		if (!zapi_evpn_es_role_decode(msg, &role)) {
 			zlog_warn("EVPN_ES_ROLE from %s: %u words cannot be read",
-				  zebra_route_string(client->proto), count);
+				  zebra_route_string(client->proto), roles.count);
 			return;
 		}
+		/* made before a break, or ahead of its heartbeat: another one is asked for */
+		if (role.word == EVPN_DF_WORD_OPEN && !opens)
+			continue;
 		incarnation = zevpn_msg_applied(ZAPI_EVPN_L2, &role.name, "EVPN_ES_ROLE");
 		if (incarnation)
-			zebra_rib_queue_evpn_es_role(role.name.wire.vni, incarnation, &esi,
+			zebra_rib_queue_evpn_es_role(role.name.wire.vni, incarnation, &roles.esi,
 						     role.number, role.word, role.count, client);
 	}
-
-stream_failure:
-	return;
 }
 
 void zebra_evpn_es_role_said(vni_t vni, const esi_t *esi, uint64_t number, enum evpn_df_word word,

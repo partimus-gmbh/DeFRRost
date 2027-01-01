@@ -258,7 +258,6 @@ frr_northbound*
 /lib/test_evpn_handover_step
 /lib/test_evpn_handover_walk
 /lib/test_evpn_lease
-/lib/test_evpn_lease_file
 /lib/test_tmp_paths
 /lib/test_frrlua
 /lib/test_frrstr_xpath
@@ -394,6 +393,7 @@ frr_northbound*
 /zebra/test_zebra_services_step
 /zebra/test_zebra_vrrp_group
 /zebra/test_zebra_evpn_lease
+/zebra/test_zebra_evpn_lease_beat
 /zebra/test_zebra_evpn_mh
 /zebra/test_zebra_evpn_mh_dp
 /zebra/test_zebra_evpn_mh_port

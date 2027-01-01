@@ -519,6 +519,18 @@ bool zserv_client_left_unread(struct zserv *client, bool (*asks)(uint16_t comman
 	return left;
 }
 
+struct stream *zserv_client_take(struct zserv *client, uint16_t command)
+{
+	struct stream *msg = NULL;
+
+	frr_with_mutex (&client->ibuf_mtx) {
+		if (client->ibuf_fifo->head &&
+		    stream_getw_from(client->ibuf_fifo->head, ZAPI_HEADER_CMD_LOCATION) == command)
+			msg = stream_fifo_pop(client->ibuf_fifo);
+	}
+	return msg;
+}
+
 static void zserv_client_event(struct zserv *client,
 			       enum zserv_client_event event)
 {

@@ -469,6 +469,7 @@ static const struct zebra_desc_table command_types[] = {
 	DESC_ENTRY(ZEBRA_EVPN_FIRST_ROUTES),
 	DESC_ENTRY(ZEBRA_GR_KEPT),
 	DESC_ENTRY(ZEBRA_EVPN_STARTUP_DELAY),
+	DESC_ENTRY(ZEBRA_EVPN_ES_LEASE),
 };
 #undef DESC_ENTRY
 
