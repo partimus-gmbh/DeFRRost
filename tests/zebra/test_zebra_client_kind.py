@@ -26,6 +26,7 @@ KINDS = [
     "labels asked for a prefix",
     "label ranges",
     "SRv6 SIDs",
+    "SRv6 locator chunks",
     "BFD requests",
     "router advertisements",
     "ports held down",

@@ -190,6 +190,8 @@ struct srv6_locator_chunk {
 	uint8_t proto;
 	uint16_t instance;
 	uint32_t session_id;
+	/* zebra alone: the number of the session that has it, 0 for nobody's */
+	uint32_t session;
 
 	uint8_t flags;
 };

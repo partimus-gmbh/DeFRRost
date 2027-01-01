@@ -66,6 +66,7 @@ enum zebra_gr_keeper {
 	/* behind all that forwards with them */                                                  \
 	KIND(label_ranges, "label ranges", NOBODY, NONE)                                          \
 	KIND(srv6_sids, "SRv6 SIDs", NOBODY, NONE)                                                \
+	KIND(srv6_locator_chunks, "SRv6 locator chunks", NOBODY, NONE)                            \
 	KIND(bfd_requests, "BFD requests", NOBODY, NONE)                                          \
 	KIND(router_advertisements, "router advertisements", ITS_VRF, UNICAST)                    \
 	KIND(protodown, "ports held down", NOBODY, NONE)                                          \
