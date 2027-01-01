@@ -201,8 +201,11 @@ static void client_reads(void)
 	end_awaited = true;
 	if (setjmp(end_jump) == 0)
 		event_call(&ev);
-	else
+	else {
 		ended = true;
+		/* the turn ended with the process */
+		client->freed = NULL;
+	}
 	end_awaited = false;
 }
 
