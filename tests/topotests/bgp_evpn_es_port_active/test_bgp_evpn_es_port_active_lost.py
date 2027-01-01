@@ -35,7 +35,7 @@ sys.path.append(os.path.join(CWD, "../"))
 import late_host as host
 import lost_host as lost
 from lib import topotest
-from lib.evpn_segment import link_hold_ok
+from lib.evpn_segment import link_hold_ok, no_segment_ok
 from lib.topogen import get_topogen
 from port_active import (
     MEMBER,
@@ -140,11 +140,13 @@ def test_a_leaf_that_never_heard_the_server_keeps_the_role():
 
 
 def test_the_other_leaf_is_back_before_the_election():
+    """The election waits 3 s for other nodes. leaf2 keeps its link, so that it does not wait for
+    LACP of the server for most of that time."""
     host.lacp_lost(True)
     within(8, lambda: host.serves_the_host("leaf2"), "leaf2 serves")
-    host.cmd("leaf2", "ip link set leaf2-eth1 down")
+    no_segment_ok(get_topogen().gears["leaf2"], "es1")
     within(5, lambda: announced("leaf1"), "leaf1 is back")
-    host.cmd("leaf2", "ip link set leaf2-eth1 up")
+    configured("leaf2")
     within(10, lambda: host.serves("leaf1"), "leaf1 is elected")
     within(10, lambda: announced("leaf1", "leaf2"), "leaf2 is back")
     lost.stays("leaf1", 15, "leaf2 alone hears the server")
