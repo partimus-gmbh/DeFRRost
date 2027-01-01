@@ -778,8 +778,8 @@ static void second_passes(struct world *w, bool part)
 		w->zebra.look_due = true;
 	w->zebra.yield.since = w->zebra.yield.hears;
 	/* zebra looks at the links once in a second, where there is something to see */
-	w->zebra.yield.bell = !w->zebra.yield.hears || !w->zebra.yield.heard ||
-			      w->zebra.yield.gave || !w->zebra.up;
+	w->zebra.yield.bell |= w->zebra.yield.closes || !w->zebra.yield.hears ||
+			       !w->zebra.yield.heard || w->zebra.yield.gave || !w->zebra.up;
 	for (unsigned int i = 0; i < 2; i++) {
 		struct daemon *d = &w->bgpd[i];
 
