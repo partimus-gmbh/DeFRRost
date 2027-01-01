@@ -11,6 +11,7 @@ class TestZebraClientKind(frrtest.TestMultiOut):
 
 KINDS = [
     "EVPN state",
+    "opaque registrations",
     "SR policies",
     "PBR rules",
     "PBR iptable rules",

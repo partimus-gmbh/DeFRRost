@@ -4469,7 +4469,7 @@ continue_loop:
 
 	/* Dispatch any special messages from the temp fifo */
 	if (stream_fifo_head(&temp_fifo) != NULL)
-		zebra_opaque_enqueue_batch(&temp_fifo);
+		zebra_opaque_enqueue_batch(client, &temp_fifo);
 
 	stream_fifo_deinit(&temp_fifo);
 }
