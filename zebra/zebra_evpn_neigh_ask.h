@@ -80,6 +80,8 @@ struct zask_facts {
 	bool active;
 	/* a word is held */
 	bool held;
+	/* and its hold time is over, by zask_hold_until() of now */
+	bool hold_over;
 	/*
 	 * a number that no question had before, of any address: an entry can be freed and made
 	 * anew while an operation of the one before is on its way
@@ -112,9 +114,11 @@ enum zask_event {
 	ZASK_EV_HOLD_OVER,
 	/* a peer says less than before: a proxy route or none */
 	ZASK_EV_PEER_LESS,
-	/* another node of the segment has gone, or has come: the hold time is another one */
-	ZASK_EV_OTHER_GOES,
-	ZASK_EV_OTHER_COMES,
+	/*
+	 * the hold time of a word can end at another time now: another node of the segment has
+	 * gone or has come, or a setting is another one
+	 */
+	ZASK_EV_TIMES,
 };
 
 /*

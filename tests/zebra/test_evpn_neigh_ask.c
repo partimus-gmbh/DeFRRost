@@ -7,7 +7,7 @@
  * that node keeps it, whoever has asked. The host leaves and comes back without a word,
  * daemons end and start with their routes kept or not, the port of a node goes down, a
  * row is deleted, the kernel asks for traffic of its own, the Ethernet Segment route of a node
- * goes and comes, the hold times end, and all of it while routes, questions and answers are
+ * goes and comes, the hold times end or are set to other ones, and all of it while routes, questions and answers are
  * on their way.
  *
  * The promises:
@@ -15,6 +15,7 @@
  * - A host that is there, and that all nodes have announced, stays announced by one of them.
  * - A word is held for the long time only while a node is lost. So with all of them there
  *   a host that is gone is withdrawn behind the short time and one more question.
+ * - A missing answer ends no word in front of the end of its hold time as it is set now.
  *
  * No world is left out of it. What is not promised is an event that this walk does not have:
  *
@@ -87,10 +88,16 @@ enum fault {
 	FAULT_COMES_UNSEEN,
 	/* a node that comes gets no time to hear the host */
 	FAULT_COMES_AT_ONCE,
+	/* a longer time does not call back the question that decides */
+	FAULT_LONGER_UNSEEN,
+	/* a shorter time does not count for a word that is held already */
+	FAULT_SHORTER_UNSEEN,
 };
 
 static enum fault fault;
 static int failed;
+/* a missing answer has ended a word in front of the end of its hold time */
+static bool early;
 
 static void check(const char *mac, const char *name, bool ok)
 {
@@ -162,6 +169,8 @@ static bool one_mac;
 static bool any_order;
 /* the blows of a walk, and the most of them one after the other. 0: any number */
 static bool with_daemons, with_ports;
+/* the operator sets other hold times, each node by itself */
+static bool with_settings = true;
 static uint32_t most_blows;
 /* a walk begins with a host that all nodes announce. It stays, and no traffic is for it */
 static bool from_rest;
@@ -173,6 +182,8 @@ static bool from_rest;
 static bool turns_to_kept;
 
 /* ---- one node ---- */
+
+static bool hold_is_over(const struct node *n);
 
 static struct zaddr_verdict judge(const struct node *n)
 {
@@ -252,6 +263,7 @@ static struct zask_facts facts_of(const struct node *n)
 		.peer_active = n->peer == WORD_ACTIVE && fault != FAULT_TWO_ASK,
 		.active = verdict_of(n).active,
 		.held = n->held,
+		.hold_over = n->held && hold_is_over(n),
 	};
 }
 
@@ -270,8 +282,6 @@ static void tell_row(struct node *n, enum zask_event event, bool there)
 
 	if (event == ZASK_EV_PEER_LESS && fault == FAULT_PEER_LESS)
 		event = ZASK_EV_FACTS;
-	if (event == ZASK_EV_OTHER_GOES && fault == FAULT_GOES_UNSEEN)
-		event = ZASK_EV_FACTS;
 	todo = zask_step(&n->ask, &facts, event, n->ask.number);
 	/* here an operation has ended before anything else happens */
 	n->ask.number = 0;
@@ -284,6 +294,7 @@ static void tell_row(struct node *n, enum zask_event event, bool there)
 	n->host = zask_host(n->host, event, there, &todo);
 	if (todo.hold)
 		hold(n, true);
+	early |= todo.hold_ends && event == ZASK_EV_NO_ANSWER && !facts.hold_over;
 	if (todo.hold_ends)
 		hold(n, false);
 }
@@ -390,8 +401,44 @@ static void other_is(struct node *n, int k, bool there)
 		n->turned_not = true;
 	else if (there && fault != FAULT_COMES_AT_ONCE)
 		n->short_over = false;
-	tell(n, there ? ZASK_EV_OTHER_COMES : ZASK_EV_OTHER_GOES);
+	tell(n, !there && fault == FAULT_GOES_UNSEEN ? ZASK_EV_FACTS : ZASK_EV_TIMES);
 	look(n);
+}
+
+/* The short time is a longer one at n, and the long time is. False: nothing changes by that */
+static bool longer_short(struct node *n)
+{
+	if (!n->held || !n->short_over)
+		return false;
+	n->short_over = false;
+	return true;
+}
+
+static bool longer_long(struct node *n)
+{
+	bool changes = false;
+
+	for (int k = 0; k < nodes - 1; k++) {
+		if (n->others[k] != OTHER_GONE_HALF && n->others[k] != OTHER_GONE_LONG)
+			continue;
+		n->others[k] = OTHER_GONE;
+		changes = true;
+	}
+	return changes;
+}
+
+/* Half the long time has passed at n */
+static bool half_passes(struct node *n)
+{
+	bool changes = false;
+
+	for (int k = 0; n->zebra && k < nodes - 1; k++) {
+		if (n->others[k] == OTHER_THERE || n->others[k] == OTHER_GONE_LONG)
+			continue;
+		n->others[k]++;
+		changes = true;
+	}
+	return changes;
 }
 
 static void nobody_there(struct node *n)
@@ -434,6 +481,10 @@ enum happening {
 	EV_TALKS,
 	EV_TRAFFIC,
 	EV_DELETED,
+	EV_LONGER_SHORT,
+	EV_LONGER_LONG,
+	EV_SHORTER_SHORT,
+	EV_SHORTER_LONG,
 	EV_LEAVES,
 	EV_COMES,
 	EV_OTHER_WAY,
@@ -465,6 +516,10 @@ static const char *const names[] = {
 	[EV_TALKS] = "host talks",
 	[EV_TRAFFIC] = "traffic",
 	[EV_DELETED] = "row deleted",
+	[EV_LONGER_SHORT] = "a longer short time is set",
+	[EV_LONGER_LONG] = "a longer long time is set",
+	[EV_SHORTER_SHORT] = "a shorter short time is set",
+	[EV_SHORTER_LONG] = "a shorter long time is set",
 	[EV_LEAVES] = "host leaves",
 	[EV_COMES] = "host comes",
 	[EV_OTHER_WAY] = "other way",
@@ -753,13 +808,7 @@ static bool step(struct world *w, enum happening ev, int i)
 		for (int j = 0; j < nodes; j++) {
 			struct node *each = &w->node[j];
 
-			for (k = 0; each->zebra && k < nodes - 1; k++) {
-				if (each->others[k] == OTHER_THERE ||
-				    each->others[k] == OTHER_GONE_LONG)
-					continue;
-				each->others[k]++;
-				moves = true;
-			}
+			moves |= half_passes(each);
 			each->long_away = each->phase == PHASE_AWAY;
 		}
 		if (!moves)
@@ -849,6 +898,31 @@ static bool step(struct world *w, enum happening ev, int i)
 		}
 		tell_row(n, ZASK_EV_ENDED, false);
 		look(n);
+		break;
+	case EV_LONGER_SHORT:
+	case EV_LONGER_LONG:
+		if (!with_settings || !n->zebra ||
+		    !(ev == EV_LONGER_SHORT ? longer_short(n) : longer_long(n)))
+			return false;
+		event_at(n, fault == FAULT_LONGER_UNSEEN ? ZASK_EV_FACTS : ZASK_EV_TIMES);
+		break;
+	case EV_SHORTER_SHORT:
+		/* to less than a question and a route need is not promised either */
+		if (!with_settings || any_order || !n->zebra || !n->held || n->short_over ||
+		    !soon_done(w))
+			return false;
+		n->short_over = true;
+		if (fault == FAULT_SHORTER_UNSEEN)
+			n->turned_not = true;
+		event_at(n, ZASK_EV_TIMES);
+		break;
+	case EV_SHORTER_LONG:
+		/* nor to less than a restart needs */
+		if (!with_settings || any_order || !all_is_done(w) || !half_passes(n))
+			return false;
+		for (k = 0; k < nodes; k++)
+			w->node[k].long_away = w->node[k].phase == PHASE_AWAY;
+		event_at(n, ZASK_EV_TIMES);
 		break;
 	case EV_LEAVES:
 	case EV_COMES:
@@ -1191,6 +1265,7 @@ static bool walk_all(bool verbose)
 			if (from_rest && is_of_the_host(ev / nodes))
 				continue;
 			w = here;
+			early = false;
 			if (walk.next && ev < EVENTS_ITSELF)
 				*next_at(at, ev) = 0;
 			for (int i = 0; i < nodes; i++)
@@ -1209,15 +1284,17 @@ static bool walk_all(bool verbose)
 			}
 			if (walk.next && ev < EVENTS_ITSELF)
 				*next_at(at, ev) = now + 1;
-			if (now < before)
+			if (now < before && !early)
 				continue;
 			walk.by[now] = ev;
 			walk.from[now] = at;
 			if ((!w.known || announced(&w)) && !hears_by_a_dead_port(&w) &&
-			    !held_for_nobody(&w))
+			    !held_for_nobody(&w) && !early)
 				continue;
 			if (verbose) {
-				printf("  %s\n", held_for_nobody(&w) ? "held for nobody" : "lost");
+				printf("  %s\n", early ? "ended in front of its time"
+						 : held_for_nobody(&w) ? "held for nobody"
+								       : "lost");
 				print_way(now);
 			}
 			return false;
@@ -1435,12 +1512,13 @@ static void at_random(const char *mac, const char *name, bool any)
 	bool ok = true;
 
 	any_order = any;
+	early = false;
 	with_daemons = with_ports = true;
 	for (int turns = 0; turns < 6000000 / nodes / nodes * 2 && ok; turns++) {
 		/* what happens by itself is more than half of it, else blows are all there is */
 		if (!step(&w, roll(roll(3) ? BY_ITSELF : EV_MAX), roll(nodes)))
 			continue;
-		if (!any && ((w.known && !announced(&w)) || hears_by_a_dead_port(&w))) {
+		if (!any && ((w.known && !announced(&w)) || hears_by_a_dead_port(&w) || early)) {
 			print_world(&w);
 			ok = false;
 		}
@@ -1474,6 +1552,8 @@ static const struct planted planted[] = {
 	{ FAULT_GOES_UNSEEN, "a node that goes changes no time", BY_PROMISE },
 	{ FAULT_COMES_UNSEEN, "a node that comes changes no time", BY_PROMISE },
 	{ FAULT_COMES_AT_ONCE, "a node that comes gets no time", BY_PROMISE },
+	{ FAULT_LONGER_UNSEEN, "a longer time leaves the last question", BY_PROMISE },
+	{ FAULT_SHORTER_UNSEEN, "a shorter time counts for new words alone", BY_PROMISE },
 };
 
 static void walks(const char *mac, const char *blows)

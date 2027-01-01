@@ -2088,7 +2088,7 @@ static void zebra_evpn_es_other_look(struct zebra_evpn_es *es, const struct ipad
 	if (IS_ZEBRA_DEBUG_EVPN_MH_ES)
 		zlog_debug("es %s vtep %pIA %s, for the hosts that are held", es->esi_str, vtep_ip,
 			   there ? "comes" : "goes");
-	zaddr_others_changed(es, there);
+	zaddr_hold_times_of_segment(es);
 }
 
 static void zebra_evpn_es_vtep_facts_set(struct zebra_evpn_es *es,

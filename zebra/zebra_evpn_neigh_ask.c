@@ -163,11 +163,12 @@ struct zask_do zask_step(struct zask *ask, const struct zask_facts *facts, enum 
 	case ZASK_EV_PEER_LESS:
 		ask->unanswered = false;
 		break;
-	case ZASK_EV_OTHER_GOES:
-	case ZASK_EV_OTHER_COMES:
+	case ZASK_EV_TIMES:
 		/* the word is held for longer, so a question that is out does not decide */
-		ask->over = false;
-		ask->decides = false;
+		if (!facts->hold_over) {
+			ask->over = false;
+			ask->decides = false;
+		}
 		break;
 	}
 	settle(ask, facts, &todo);

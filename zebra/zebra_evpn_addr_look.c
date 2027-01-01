@@ -649,6 +649,7 @@ static struct zask_facts ask_facts(const struct zebra_neigh *n)
 		.active = n->now.active &&
 			  (n->host == ZADDR_HOST_ANSWERED || n->host == ZADDR_HOST_SILENT),
 		.held = n->held,
+		.hold_over = n->held && hold_until(n) <= zaddr_msec_now(),
 		.fresh = asks.last_number == UINT32_MAX ? 1 : asks.last_number + 1,
 	};
 }
@@ -772,37 +773,39 @@ void zaddr_row_ended(struct zebra_neigh *n)
 	ask_event(n, ZASK_EV_ENDED, 0, false);
 }
 
-void zaddr_others_changed(const struct zebra_evpn_es *es, bool there)
+/* The words that are held of the addresses of mac can end at another time now */
+static void hold_times_of_mac(const struct zebra_mac *mac)
 {
-	const enum zask_event event = there ? ZASK_EV_OTHER_COMES : ZASK_EV_OTHER_GOES;
-	struct listnode *mac_node, *node;
-	const struct zebra_mac *mac;
+	struct listnode *node;
 	struct zebra_neigh *n;
 
-	for (ALL_LIST_ELEMENTS_RO(es->mac_list, mac_node, mac))
-		for (ALL_LIST_ELEMENTS_RO(mac->neigh_list, node, n)) {
-			if (!n->held || !zaddr_is_judged(n))
-				continue;
-			if (ask_event(n, event, 0, true))
-				zaddr_note(n->zevpn, &n->ip);
-			if (n->held)
-				hold_plan(n);
-		}
+	for (ALL_LIST_ELEMENTS_RO(mac->neigh_list, node, n)) {
+		if (!n->held || !zaddr_is_judged(n))
+			continue;
+		if (ask_event(n, ZASK_EV_TIMES, 0, true))
+			zaddr_note(n->zevpn, &n->ip);
+		/* where the time is over the last question is on its way */
+		if (n->held && !n->ask.over)
+			hold_plan(n);
+	}
+}
+
+void zaddr_hold_times_of_segment(const struct zebra_evpn_es *es)
+{
+	const struct zebra_mac *mac;
+	struct listnode *node;
+
+	for (ALL_LIST_ELEMENTS_RO(es->mac_list, node, mac))
+		hold_times_of_mac(mac);
 }
 
 void zaddr_hold_times_changed(void)
 {
 	const struct zebra_evpn_es *es;
-	struct listnode *es_node, *mac_node, *node;
-	const struct zebra_mac *mac;
-	struct zebra_neigh *n;
+	struct listnode *node;
 
-	for (ALL_LIST_ELEMENTS_RO(zmh_info->local_es_list, es_node, es))
-		for (ALL_LIST_ELEMENTS_RO(es->mac_list, mac_node, mac))
-			for (ALL_LIST_ELEMENTS_RO(mac->neigh_list, node, n))
-				/* where the time is over the last question is on its way */
-				if (n->held && !n->ask.over)
-					hold_plan(n);
+	for (ALL_LIST_ELEMENTS_RO(zmh_info->local_es_list, node, es))
+		zaddr_hold_times_of_segment(es);
 }
 
 /* How much the route of a peer says of the host. A held word is none */

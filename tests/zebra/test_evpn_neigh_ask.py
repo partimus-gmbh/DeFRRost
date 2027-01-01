@@ -47,6 +47,12 @@ TestEvpnNeighAsk.okfail(
     "one gateway MAC: fault is found: a node that comes gets no time"
 )
 TestEvpnNeighAsk.okfail(
+    "one gateway MAC: fault is found: a longer time leaves the last question"
+)
+TestEvpnNeighAsk.okfail(
+    "one gateway MAC: fault is found: a shorter time counts for new words alone"
+)
+TestEvpnNeighAsk.okfail(
     "one gateway MAC, its bond turns to a node whose routes are kept: the host is withdrawn"
 )
 TestEvpnNeighAsk.okfail(

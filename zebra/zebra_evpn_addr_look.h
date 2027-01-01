@@ -182,10 +182,10 @@ extern void zaddr_terminate(void);
 extern void zaddr_peer_ends(struct zebra_evpn *zevpn, const struct zebra_evpn_rcv_route *was);
 
 /*
- * Another node of the segment has come, or has gone: the words that are held for the segment are
- * held for another time. And when the operator sets another one
+ * The words that are held for the segment end at another time now: another node has come, or has
+ * gone. Those of all segments, when the operator sets another time
  */
-extern void zaddr_others_changed(const struct zebra_evpn_es *es, bool there);
+extern void zaddr_hold_times_of_segment(const struct zebra_evpn_es *es);
 extern void zaddr_hold_times_changed(void);
 
 /* The clock of the hold times */
