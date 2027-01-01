@@ -276,6 +276,8 @@ lib/filter_rules.h
 lib/keychain_model.c
 lib/keychain_time.c
 lib/keychain_time.h
+lib/label_hold.c
+lib/label_hold.h
 lib/log_plan.c
 lib/log_plan.h
 lib/mgmt_be_daemon.c
@@ -842,6 +844,7 @@ tests/lib/test_if_state.c
 tests/lib/test_key_chain_refs.c
 tests/lib/test_keychain_model.c
 tests/lib/test_keychain_time.c
+tests/lib/test_label_hold.c
 tests/lib/test_linklist.c
 tests/lib/test_log_plan.c
 tests/lib/test_model_driven_node.c

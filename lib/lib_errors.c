@@ -320,6 +320,12 @@ static struct log_ref ferr_lib_err[] = {
 		.suggestion = "A daemon that ends at this line (exit status 75) is started again by watchfrr and then has zebra's VRFs.  Without watchfrr, start it."
 	},
 	{
+		.code = EC_LIB_LABEL_RANGE_REFUSED,
+		.title = "Label range held by somebody else",
+		.description = "zebra's label manager gave a part of an MPLS label range that this daemon is configured with to another one.  The daemon neither announces nor installs the labels of the range.",
+		.suggestion = "'show debugging label-table' names the holders.  Configure ranges that do not overlap, and a dynamic-label-block outside of them in the router's mpls for the daemons that take any free label.  The range is asked for again when its configuration changes and at the next connection to zebra, not when the other daemon gives it back."
+	},
+	{
 		.code = END_FERR,
 	}
 };
