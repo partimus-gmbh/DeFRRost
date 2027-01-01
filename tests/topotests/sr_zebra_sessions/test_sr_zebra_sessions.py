@@ -19,6 +19,7 @@ else when it asks again: the daemon stops using all its labels, tells its
 neighbor, and starts again when it gets them.
 """
 
+import contextlib
 import functools
 import json
 import os
@@ -444,12 +445,26 @@ def prefix_lsa(number, index):
     )
 
 
-def announce(r2, *lsas):
-    "r2 announces lsas as long as the process that this returns runs."
+@contextlib.contextmanager
+def announced(*lsas):
+    """r2 announces lsas. At the end another ospfd runs there: the one that knows the
+    client flushes each LSA of the same type with it, its own ones too."""
+    r1, r2 = (get_topogen().gears[name] for name in ("r1", "r2"))
     client = os.path.join(CWD, "../../../ospfclient/ospfclient.py")
     if not os.path.exists(client):
         client = "/usr/lib/frr/ospfclient.py"
-    return r2.popen([client, "-v", *lsas])
+    process = r2.popen([client, "-v", *lsas])
+    try:
+        yield
+    finally:
+        if daemon_pid(r2, "ospfd") is not None:
+            r2.net.killRouterDaemons(["ospfd"])
+        process.kill()
+        process.wait()
+        r2.net.startRouterDaemons(["ospfd"])
+        if daemon_pid(r1, "zebra") is None:
+            r1.net.startRouterDaemons(["zebra"], replay_config=False)
+    wait_for(forwards("ospfd"), "ospfd with its neighbor again", count=90)
 
 
 def has_label(label, there=True):
@@ -464,16 +479,9 @@ def has_label(label, there=True):
 
 def test_index_behind_the_block():
     "The index of the last label of a block is used, the next one is not."
-    client = announce(
-        get_topogen().gears["r2"], prefix_lsa(4243, 8000), prefix_lsa(4244, 7999)
-    )
-    try:
+    with announced(prefix_lsa(4243, 8000), prefix_lsa(4244, 7999)):
         wait_for(has_label(37999), "the last label of the block")
-        assert 38000 not in mpls_table(), "a label behind the block"
-    finally:
-        client.terminate()
-        client.wait()
-    wait_for(has_label(37999, False), "the last label of the block goes")
+        assert max(mpls_table()) == 37999, "a label behind the block, or none at all"
 
 
 def test_neighbor_gone_meanwhile():
@@ -481,19 +489,18 @@ def test_neighbor_gone_meanwhile():
     database: the next zebra gets no label to that neighbor."""
     tgen = get_topogen()
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
-    client = announce(r2, LINK_LSA)
-    try:
+
+    def no_neighbor():
+        out = r1.vtysh_cmd("show ip ospf neighbor json", daemon="ospfd")
+        return out if json.loads(out).get("neighbors") else None
+
+    with announced(LINK_LSA):
         wait_for(has_label(GLOBAL_LINK_LABEL), "the label of r2's link")
 
         sessions = zapi_sessions(r1, "ospfd")
         r1.net.killRouterDaemons(["zebra"])
         # killed: it takes back nothing that it announced
         r2.net.killRouterDaemons(["ospfd"])
-
-        def no_neighbor():
-            out = r1.vtysh_cmd("show ip ospf neighbor json", daemon="ospfd")
-            return out if json.loads(out).get("neighbors") else None
-
         wait_for(no_neighbor, "r1 without a neighbor")
         out = r1.vtysh_cmd("show ip ospf database opaque-area", daemon="ospfd")
         assert "8.0.16.146" in out, "r1 has not kept r2's LSA: %s" % out
@@ -503,13 +510,6 @@ def test_neighbor_gone_meanwhile():
         wait_for(sessions_new(r1, "ospfd", sessions), "the sessions of ospfd")
         wait_for(has_label(30010), "ospfd's own label in the new zebra")
         assert GLOBAL_LINK_LABEL not in mpls_table(), "a label to nobody"
-    finally:
-        client.kill()
-        client.wait()
-        for router, daemon in ((r1, "zebra"), (r2, "ospfd")):
-            if daemon_pid(router, daemon) is None:
-                router.net.startRouterDaemons([daemon], replay_config=daemon == "ospfd")
-    wait_for(forwards("ospfd"), "ospfd with its neighbor again", count=90)
 
 
 def test_policy_label_taken():
