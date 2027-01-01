@@ -1884,17 +1884,21 @@ struct zserv *zserv_find_client_session(uint8_t proto, unsigned short instance,
 
 }
 
-bool zserv_session_is_open(uint32_t number)
+struct zserv *zserv_client_of_number(uint32_t number)
 {
-	struct zserv *client;
-	bool open = false;
+	struct zserv *client, *found = NULL;
 
 	frr_with_mutex (&client_mutex) {
 		frr_each (zserv_client_list, &zrouter.client_list, client)
 			if (zserv_client_number(client) == number)
-				open = true;
+				found = client;
 	}
-	return open;
+	return found;
+}
+
+bool zserv_session_is_open(uint32_t number)
+{
+	return zserv_client_of_number(number);
 }
 
 bool zserv_client_is_newest(const struct zserv *client)

@@ -499,6 +499,12 @@ static inline uint32_t zserv_client_number(const struct zserv *client)
 			       .proto = (client)->proto,                                          \
 			       .kind = ZEBRA_KIND_##of_kind })
 
+/*
+ * The session with that number while it is there, NULL behind its end: an answer goes
+ * to the one that asked and to none that came later. For the main pthread.
+ */
+extern struct zserv *zserv_client_of_number(uint32_t number);
+
 /* Whether the session with that number is still there. */
 extern bool zserv_session_is_open(uint32_t number);
 

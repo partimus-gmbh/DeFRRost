@@ -2509,6 +2509,9 @@ static int zebra_mpls_cleanup_zclient_labels(struct zserv *client)
 
 	if (client->synchronous)
 		return 0;
+	/* the binding label of an SR policy is zebra's own and goes with the policy */
+	if (client->proto == ZEBRA_ROUTE_SRTE)
+		return 0;
 
 	RB_FOREACH (vrf, vrf_id_head, &vrfs_by_id) {
 		struct lsp_uninstall_args args;

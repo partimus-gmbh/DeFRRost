@@ -2979,10 +2979,10 @@ static void zread_sr_policy_set(ZAPI_HANDLER_ARGS)
 		return;
 
 	policy = zebra_sr_policy_find(zp.color, &zp.endpoint);
-	if (!policy) {
+	if (!policy)
 		policy = zebra_sr_policy_add(zp.color, &zp.endpoint, zp.name);
-		policy->sock = client->sock;
-	}
+	/* also one that an earlier session of pathd said */
+	policy->by = zserv_sayer(client, sr_policies);
 	/* TODO: per-VRF list of SR-TE policies. */
 	policy->zvrf = zvrf;
 
@@ -3017,35 +3017,31 @@ static void zread_sr_policy_delete(ZAPI_HANDLER_ARGS)
 	zebra_sr_policy_del(policy);
 }
 
-int zsend_sr_policy_notify_status(uint32_t color, struct ipaddr *endpoint,
-				  char *name, int status)
+int zsend_sr_policy_notify_status(const struct zebra_sr_policy *policy, int status)
 {
-	struct zserv *client;
+	struct zserv *client = zserv_client_of_number(policy->by.number);
 	struct stream *s;
 
-	client = zserv_find_client(ZEBRA_ROUTE_SRTE, 0);
 	if (!client) {
 		if (IS_ZEBRA_DEBUG_PACKET)
-			zlog_debug(
-				"Not notifying pathd about policy %s"
-				" status change to %d",
-				name, status);
+			zlog_debug("Not notifying pathd about policy %s"
+				   " status change to %d",
+				   policy->name, status);
 		return 0;
 	}
 
 	if (IS_ZEBRA_DEBUG_PACKET)
-		zlog_debug(
-			"Notifying pathd about policy %s status change"
-			" to %d",
-			name, status);
+		zlog_debug("Notifying pathd about policy %s status change"
+			   " to %d",
+			   policy->name, status);
 
 	s = stream_new(ZEBRA_MAX_PACKET_SIZ);
 	stream_reset(s);
 
 	zclient_create_header(s, ZEBRA_SR_POLICY_NOTIFY_STATUS, VRF_DEFAULT);
-	stream_putl(s, color);
-	stream_put_ipaddr(s, endpoint);
-	stream_write(s, name, SRTE_POLICY_NAME_MAX_LENGTH);
+	stream_putl(s, policy->color);
+	stream_put_ipaddr(s, &policy->endpoint);
+	stream_write(s, policy->name, SRTE_POLICY_NAME_MAX_LENGTH);
 	stream_putl(s, status);
 
 	stream_putw_at(s, 0, stream_get_endp(s));

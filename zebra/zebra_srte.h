@@ -30,7 +30,7 @@ struct zebra_sr_policy {
 	struct zapi_srte_tunnel segment_list;
 	struct zebra_lsp *lsp;
 	struct zebra_vrf *zvrf;
-	int sock;
+	struct zebra_sayer by;
 };
 RB_HEAD(zebra_sr_policy_instance_head, zebra_sr_policy);
 RB_PROTOTYPE(zebra_sr_policy_instance_head, zebra_sr_policy, entry,
@@ -47,9 +47,7 @@ struct zebra_sr_policy *zebra_sr_policy_find_by_name(char *name);
 int zebra_sr_policy_validate(struct zebra_sr_policy *policy,
 			     struct zapi_srte_tunnel *new_tunnel);
 int zebra_sr_policy_bsid_install(struct zebra_sr_policy *policy);
-void zebra_sr_policy_bsid_uninstall(struct zebra_sr_policy *policy,
-				    mpls_label_t old_bsid);
-void zebra_srte_init(void);
+void zebra_sr_policy_bsid_uninstall(struct zebra_sr_policy *policy, mpls_label_t old_bsid);
 int zebra_sr_policy_label_update(mpls_label_t label,
 				 enum zebra_sr_policy_update_label_mode mode);
 struct rnh;

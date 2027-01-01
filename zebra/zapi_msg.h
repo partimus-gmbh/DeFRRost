@@ -107,9 +107,9 @@ extern int zsend_assign_label_chunk_response(struct zserv *client,
 extern int zsend_label_manager_connect_response(struct zserv *client,
 						vrf_id_t vrf_id,
 						unsigned short result);
-extern int zsend_sr_policy_notify_status(uint32_t color,
-					 struct ipaddr *endpoint, char *name,
-					 int status);
+struct zebra_sr_policy;
+/* Tell the session that said the policy last. */
+extern int zsend_sr_policy_notify_status(const struct zebra_sr_policy *policy, int status);
 extern void zsend_neighbor_notify(int cmd, struct interface *ifp,
 				  struct ipaddr *ipaddr, int ndm_state,
 				  union sockunion *link_layer_ipv4, int ip_len);
