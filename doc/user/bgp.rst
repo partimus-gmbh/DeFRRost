@@ -3771,8 +3771,9 @@ For example, a VM is behind PE1 and PE2, both are there, and nobody sets anythin
    * - What happens to the VM
      - When it is withdrawn
    * - It dies, the links of its server stay up
-     - 36 to 66 seconds behind its last word: 15 to 45 until it is asked, 8 for the first
-       question, 10 seconds ``unanswered-hold`` and 3 for the last question
+     - 31 to 61 seconds behind its last word: 15 to 45 until it is asked, 3 for the first
+       question, 10 seconds ``unanswered-hold`` and 3 for the last question. Up to 8 seconds
+       later if somebody sends to it
    * - It dies while PE2 is away
      - some 13 seconds after PE2 is back, or 18 minutes after PE2 went
    * - Its server loses power, and the links to both PEs go down
@@ -3782,6 +3783,18 @@ For example, a VM is behind PE1 and PE2, both are there, and nobody sets anythin
      - at once
    * - It lives and says nothing
      - never
+
+**If somebody sends to the dead VM**, it is withdrawn up to 8 seconds later, at most 69 seconds
+behind its last word, however many packets come. The kernel asks by itself then, again and
+again: it waits for 5 seconds, asks for 3, and begins anew with the next packet. The 5 seconds
+can come in front of the first question. The other 3 come if the kernel asks just when the hold
+time is over, as the PE's last question follows behind that. Two cases take longer:
+
+- ``net.ipv4.neigh.DEVICE.delay_first_probe_time`` of the gateway's device, or the same for
+  IPv6, is 0 and not 5. The kernel does not wait then, and the VM can stay announced for as long
+  as packets go to it.
+- Thousands of hosts die together. Each waits for its turn in the 500 questions a second, 10000
+  of them for about 20 seconds, and for some 10 more if packets go to all of them.
 
 The first 15 to 45 seconds are the kernel's: half to one and a half of
 ``net.ipv4.neigh.DEVICE.base_reachable_time_ms`` of the gateway's device, 30000 unless the

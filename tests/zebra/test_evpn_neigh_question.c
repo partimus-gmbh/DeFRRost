@@ -122,7 +122,8 @@ static struct zfdb_dev_result operate(struct kernel *k, const struct zneigh_wish
 
 /*
  * The result says that the host is asked exactly when a write of the operation made the
- * kernel ask the host of the wish, and never of one that the kernel knows more of
+ * kernel ask the host of the wish, and never of one that the kernel knows more of. In
+ * NUD_DELAY it waits before it asks: the host is asked at once then
  */
 static bool asks_right(enum zneigh_want want)
 {
@@ -139,7 +140,8 @@ static bool asks_right(enum zneigh_want want)
 
 		right &= !result.questioned || !memcmp(&k.row.mac, &wish.mac, sizeof(wish.mac));
 		if (same)
-			right &= result.questioned == (before.state == NUD_STALE);
+			right &= result.questioned ==
+				 (before.state == NUD_STALE || before.state == NUD_DELAY);
 		/* the kernel asks another host in the row: the question is due again behind it */
 		right &= result.unasked ==
 			 (want == ZNEIGH_WANT_SYNC && !same && before.state == NUD_PROBE);
@@ -253,6 +255,22 @@ static bool stale_right(void)
 	return ok;
 }
 
+/* Whose host zebra may ask: no answer of this MAC is there, and the kernel does not ask */
+static bool may_be_asked_right(void)
+{
+	const struct ethaddr mac = mac_of(1);
+
+	for (unsigned int n = 0; n < ROWS; n++) {
+		const struct zneigh_row row = row_of(n);
+		const bool same = !memcmp(&row.mac, &mac, sizeof(mac));
+
+		if (zneigh_row_silent(&row, &mac) !=
+		    (!same || row.state == NUD_STALE || row.state == NUD_DELAY))
+			return false;
+	}
+	return true;
+}
+
 /* A host that had answered is silent from then on, and one that never did is not */
 static bool silent_right(void)
 {
@@ -284,5 +302,6 @@ int main(int argc, char **argv)
 	check("a row that has failed, and one that is deleted", failed_right());
 	check("a row with zebra's mark that is stale", stale_right());
 	check("what a silent host is", silent_right());
+	check("whose host may be asked", may_be_asked_right());
 	return failed;
 }
