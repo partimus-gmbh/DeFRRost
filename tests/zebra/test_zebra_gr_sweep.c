@@ -33,7 +33,9 @@
 #include "zebra/zebra_evpn_rcv.h"
 #include "zebra/zebra_mpls.h"
 #include "zebra/zebra_nhg.h"
+#include "zebra/zebra_pbr.h"
 #include "zebra/zebra_router.h"
+#include "zebra/zebra_tc.h"
 #include "zebra/zebra_vrf.h"
 #include "zebra/zebra_vxlan.h"
 #include "zebra/zebra_vxlan_private.h"
@@ -433,8 +435,8 @@ static void switched_off_in_the_restart(void)
 	stream_putl(s, VRF_DEFAULT);
 	zread_client_capabilities(client, NULL, s, NULL);
 	stream_free(s);
-	/* each family in an event of its own */
-	for (unsigned int i = 0; i < ZEBRA_GR_NFAMILIES; i++)
+	/* each family in an event of its own, and the whole */
+	for (unsigned int i = 0; i <= ZEBRA_GR_WHOLE; i++)
 		run_events_to("zebra_gr_delete_stale_route_table_afi");
 	check("graceful restart switched off in a restart: what was not sent again goes",
 	      !present(41));
@@ -565,7 +567,7 @@ static void switched_off_behind_a_complete_family(void)
 	client = session(ZEBRA_ROUTE_BGP, 33);
 	says_complete(client, AFI_IP);
 	gr_says(client, VRF_DEFAULT, ZEBRA_CLIENT_GR_DISABLE);
-	for (unsigned int i = 0; i <= ZEBRA_GR_NFAMILIES; i++)
+	for (unsigned int i = 0; i <= 1 + ZEBRA_GR_WHOLE; i++)
 		run_events_to("zebra_gr_delete_stale_route_table_afi");
 	check("a sweep that waits in the queue needs no record", !present(47));
 }
@@ -1869,16 +1871,25 @@ static void says_kinds(struct zserv *client, unsigned int items)
 			says_kind(client, kind, item);
 }
 
+/* behind the sweep of the last family comes that of what belongs to none */
+static void whole_over(void)
+{
+	run_events_to("zebra_gr_delete_stale_route_table_afi");
+	queue_is_emptied();
+}
+
 static void complete_everywhere(struct zserv *client, unsigned int restarts)
 {
 	if (restarts & IN_RED) {
 		complete_in(client, RED_ID, AFI_IP);
 		complete_in(client, RED_ID, AFI_IP6);
+		whole_over();
 	}
 	if (restarts & IN_EVPN_VRF) {
 		complete_in(client, VRF_DEFAULT, AFI_IP);
 		complete_in(client, VRF_DEFAULT, AFI_IP6);
 		complete_in(client, VRF_DEFAULT, AFI_L2VPN);
+		whole_over();
 	}
 }
 
@@ -2126,7 +2137,7 @@ static void restart_given_up(void)
 		queue_is_emptied();
 		client = kinds_session(kept);
 		gr_says(client, kept == IN_RED ? VRF_DEFAULT : RED_ID, ZEBRA_CLIENT_GR_DISABLE);
-		for (unsigned int family = 0; family < ZEBRA_GR_NFAMILIES; family++)
+		for (unsigned int family = 0; family <= ZEBRA_GR_WHOLE; family++)
 			run_events_to("zebra_gr_delete_stale_route_table_afi");
 		queue_is_emptied();
 		ok = kinds_are("given up in the other VRF", kept, ONE_SESSION, true) && ok;
@@ -2233,6 +2244,97 @@ static void router_advertisements(void)
 	if_delete(&ifp);
 	check("nor one that is deleted", !rtadv_get_interfaces_configured_from_bgp());
 	session_closes(client);
+}
+
+/* A restart inside of a restart: each begins anew with what is complete. */
+static bool adverts_over_two_restarts(bool ipv6_first)
+{
+	struct zserv *client = plain_session(ZEBRA_ROUTE_BGP, 0);
+	bool ok;
+
+	gr_capable_in(client, RED_ID);
+	asks_for_adverts(client, RED_ID);
+	session_closes(client);
+	client = plain_session(ZEBRA_ROUTE_BGP, 0);
+	zebra_gr_client_reconnect(client);
+	gr_capable_in(client, RED_ID);
+	complete_in(client, RED_ID, ipv6_first ? AFI_IP6 : AFI_IP);
+	session_closes(client);
+	client = plain_session(ZEBRA_ROUTE_BGP, 0);
+	zebra_gr_client_reconnect(client);
+	gr_capable_in(client, RED_ID);
+	complete_in(client, RED_ID, ipv6_first ? AFI_IP : AFI_IP6);
+	ok = adverts(RED_ID);
+	complete_in(client, RED_ID, ipv6_first ? AFI_IP6 : AFI_IP);
+	whole_over();
+	ok = ok && !adverts(RED_ID);
+	gr_says(client, RED_ID, ZEBRA_CLIENT_GR_DISABLE);
+	session_closes(client);
+	queue_is_emptied();
+	return ok;
+}
+
+enum moved { NEVER_BACK, VRF_GONE, BACK, BACK_IN_BOTH };
+
+/*
+ * An interface leaves its VRF in the restart of that VRF. What is kept of it there
+ * ends with that restart all the same, or with the one of the VRF where it is then.
+ */
+static bool adverts_move(enum moved how)
+{
+	struct zserv *client = plain_session(ZEBRA_ROUTE_BGP, 0);
+	struct interface *ifp = advert_if(RED_ID);
+	const struct zebra_if *zif = ifp->info;
+	struct vrf *red = vrf_lookup_by_id(RED_ID);
+	void *info = red->info;
+	bool ok;
+
+	gr_capable_in(client, RED_ID);
+	if (how == BACK_IN_BOTH)
+		gr_capable_in(client, VRF_DEFAULT);
+	asks_for_adverts(client, RED_ID);
+	session_closes(client);
+	if_update_to_new_vrf(ifp, VRF_DEFAULT);
+	ok = CHECK_FLAG(zif->rtadv.ra_configured, BGP_RA_CONFIGURED);
+	if (how == NEVER_BACK || how == VRF_GONE) {
+		if (how == VRF_GONE)
+			red->info = NULL;
+		stale_time_ends(client);
+		if (how == VRF_GONE)
+			meta_queue_free(zrouter.mq, info);
+		run_events_to("zebra_gr_delete_stale_info_client");
+		red->info = info;
+	} else {
+		client = plain_session(ZEBRA_ROUTE_BGP, 0);
+		zebra_gr_client_reconnect(client);
+		complete_in(client, RED_ID, AFI_IP);
+		complete_in(client, RED_ID, AFI_IP6);
+		whole_over();
+		if (how == BACK_IN_BOTH) {
+			ok = ok && CHECK_FLAG(zif->rtadv.ra_configured, BGP_RA_CONFIGURED);
+			complete_everywhere(client, IN_EVPN_VRF);
+		}
+		gr_says(client, RED_ID, ZEBRA_CLIENT_GR_DISABLE);
+		gr_says(client, VRF_DEFAULT, ZEBRA_CLIENT_GR_DISABLE);
+	}
+	ok = ok && !CHECK_FLAG(zif->rtadv.ra_configured, BGP_RA_CONFIGURED);
+	queue_is_emptied();
+	if (how == BACK || how == BACK_IN_BOTH)
+		session_closes(client);
+	queue_is_emptied();
+	if_update_to_new_vrf(ifp, RED_ID);
+	return ok;
+}
+
+static void adverts_in_restarts(void)
+{
+	check("the router advertisements wait for both families of the last restart, IPv4 first",
+	      adverts_over_two_restarts(false));
+	check("the same, IPv6 first", adverts_over_two_restarts(true));
+	check("an interface leaves the VRF, and bgpd is never back", adverts_move(NEVER_BACK));
+	check("the same, and the VRF is gone", adverts_move(VRF_GONE));
+	check("an interface leaves the VRF, and bgpd is back", adverts_move(BACK));
+	check("the same, and the restart of its next VRF goes on", adverts_move(BACK_IN_BOTH));
 }
 
 /* a session says two of each kind, an old one too as long as zebra hears it */
@@ -2435,6 +2537,7 @@ static void routes_by_their_vrf(void)
 	old_session_closes_last();
 	restart_in_one_vrf();
 	in_a_process(router_advertisements);
+	in_a_process(adverts_in_restarts);
 	in_a_process(older_session_ends_with_its_records);
 	in_a_process(every_kind);
 	in_a_process(what_waits_when_the_session_ends);
@@ -2523,6 +2626,9 @@ static void nothing_before(void)
 			gr_says(client, VRF_DEFAULT, ZEBRA_CLIENT_GR_DISABLE);
 	rib_sweep_table(table());
 	meta_queue_free(zrouter.mq, &zvrf_default);
+	/* the end of a restart in all families is no VRF's */
+	while (zrouter.mq->size)
+		run_events_to("zebra_gr_delete_stale_route_table_afi");
 }
 
 #define KEPT_ROUTES (ZAPI_GR_KEPT_IPV4 | ZAPI_GR_KEPT_IPV6)
@@ -2742,8 +2848,9 @@ int main(int argc, char **argv)
 	zserv_client_list_init(&zrouter.client_list);
 	zserv_stale_client_list_init(&zrouter.stale_client_list);
 	zebra_rib_init();
+	zebra_pbr_init();
+	zebra_tc_init();
 	zebra_vxlan_init();
-	zebra_evpn_init();
 	rtadv_init();
 	default_vrf();
 

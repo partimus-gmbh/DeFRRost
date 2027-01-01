@@ -327,7 +327,6 @@ extern int zebra_vxlan_clear_dup_detect_vni_ip(struct zebra_vrf *zvrf,
 extern int zebra_vxlan_clear_dup_detect_vni_all(struct zebra_vrf *zvrf);
 extern int zebra_vxlan_clear_dup_detect_vni(struct zebra_vrf *zvrf, vni_t vni);
 
-extern void zebra_evpn_init(void);
 extern int vni_list_cmp(void *p1, void *p2);
 extern void zebra_tunnel_dplane_result(struct zebra_dplane_ctx *ctx);
 /* What no session behind the cut stale_up_to said goes (rib_session_is_stale()). */

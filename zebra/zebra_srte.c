@@ -252,8 +252,7 @@ static void zebra_sr_policy_activate(struct zebra_sr_policy *policy,
 	policy->status = ZEBRA_SR_POLICY_UP;
 	policy->lsp = lsp;
 	(void)zebra_sr_policy_bsid_install(policy);
-	zsend_sr_policy_notify_status(policy->color, &policy->endpoint,
-				      policy->name, ZEBRA_SR_POLICY_UP);
+	zsend_sr_policy_notify_status(policy, ZEBRA_SR_POLICY_UP);
 	zebra_sr_policy_notify_update(policy);
 }
 
@@ -281,8 +280,7 @@ static void zebra_sr_policy_update(struct zebra_sr_policy *policy,
 		(void)zebra_sr_policy_bsid_install(policy);
 	}
 
-	zsend_sr_policy_notify_status(policy->color, &policy->endpoint,
-				      policy->name, ZEBRA_SR_POLICY_UP);
+	zsend_sr_policy_notify_status(policy, ZEBRA_SR_POLICY_UP);
 
 	/* Update policy either when segment list changes or when the lsp changed. */
 	if (segment_list_changed || lsp_changed)
@@ -295,8 +293,7 @@ static void zebra_sr_policy_deactivate(struct zebra_sr_policy *policy)
 	policy->lsp = NULL;
 	zebra_sr_policy_bsid_uninstall(policy,
 				       policy->segment_list.local_label);
-	zsend_sr_policy_notify_status(policy->color, &policy->endpoint,
-				      policy->name, ZEBRA_SR_POLICY_DOWN);
+	zsend_sr_policy_notify_status(policy, ZEBRA_SR_POLICY_DOWN);
 	zebra_sr_policy_notify_update(policy);
 }
 
@@ -409,23 +406,17 @@ int zebra_sr_policy_label_update(mpls_label_t label,
 	return 0;
 }
 
-static int zebra_srte_client_close_cleanup(struct zserv *client)
+unsigned long zebra_client_end_sr_policies(struct zserv *client, const struct zebra_client_end *end)
 {
-	int sock = client->sock;
 	struct zebra_sr_policy *policy, *policy_temp;
-
-	if (!sock)
-		return 0;
+	unsigned long n = 0;
 
 	RB_FOREACH_SAFE (policy, zebra_sr_policy_instance_head,
 			 &zebra_sr_policy_instances, policy_temp) {
-		if (policy->sock == sock)
-			zebra_sr_policy_del(policy);
+		if (!zebra_client_end_takes(end, &policy->by))
+			continue;
+		zebra_sr_policy_del(policy);
+		n++;
 	}
-	return 1;
-}
-
-void zebra_srte_init(void)
-{
-	hook_register(zserv_client_close, zebra_srte_client_close_cleanup);
+	return n;
 }

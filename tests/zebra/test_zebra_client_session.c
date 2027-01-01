@@ -31,7 +31,9 @@
 #include "zebra/zebra_evpn_rcv.h"
 #include "zebra/zebra_mpls.h"
 #include "zebra/zebra_nhg.h"
+#include "zebra/zebra_pbr.h"
 #include "zebra/zebra_router.h"
+#include "zebra/zebra_tc.h"
 #include "zebra/zebra_vrf.h"
 #include "zebra/zebra_vxlan.h"
 #include "zebra/zserv.h"
@@ -205,11 +207,13 @@ static void gr_to_the_next_asynchronous_session(void)
  * stays.
  */
 /*
- * A session's close hooks, called as zserv.c calls them: hook_call() is
- * private to the file that defines the hook, the list of entries is not.
+ * What a session's close runs, as zserv.c does: its hooks and the rows of its
+ * state. hook_call() is private to the file that defines the hook, the list of
+ * entries is not.
  */
 static void close_hooks(struct zserv *client)
 {
+	unsigned long removed[ZEBRA_NKINDS];
 	struct hookent *he;
 
 	for (he = _hook_zserv_client_close.entries; he; he = he->next) {
@@ -223,6 +227,7 @@ static void close_hooks(struct zserv *client)
 			fn(client);
 		}
 	}
+	zebra_client_state_ends(client, removed);
 }
 
 enum queued_kind { QUEUED_MACIP, QUEUED_VTEP, QUEUED_ES };
@@ -2057,20 +2062,24 @@ static void vrf_label_goes_with_its_session(void)
 	default_vrf();
 	zvrf_red.vrf = red;
 	red->info = &zvrf_red;
-	zvrf_red.label[AFI_IP] = 101;
-	zvrf_red.label_proto[AFI_IP] = ZEBRA_ROUTE_BGP;
-	zvrf_red.label[AFI_IP6] = 200;
-	zvrf_red.label_proto[AFI_IP6] = ZEBRA_ROUTE_OSPF;
-
 	main_s = live_session(ZEBRA_ROUTE_BGP, 31, 0, false);
 	lm = live_session(ZEBRA_ROUTE_BGP, 31, 1, true);
+	zvrf_red.label[AFI_IP] = 101;
+	zvrf_red.label_said[AFI_IP].by = zserv_sayer(main_s, vrf_labels);
+	zvrf_red.label[AFI_IP6] = 200;
+	zvrf_red.label_said[AFI_IP6].by = (struct zebra_sayer){
+		.number = zserv_client_number(main_s),
+		.proto = ZEBRA_ROUTE_OSPF,
+		.instance = 31,
+		.kind = ZEBRA_KIND_vrf_labels,
+	};
 	gr_capable(main_s);
 	zserv_close_client(main_s);
 
 	ok = main_s->ended && lm->ended && main_s->gr_stale;
 	ok = ok && zvrf_red.label[AFI_IP] == MPLS_LABEL_NONE;
 	ok = ok && zvrf_red.label[AFI_IP6] == 200 &&
-	     zvrf_red.label_proto[AFI_IP6] == ZEBRA_ROUTE_OSPF;
+	     zvrf_red.label_said[AFI_IP6].by.proto == ZEBRA_ROUTE_OSPF;
 	check("a VRF label goes with its protocol's session, another protocol's stays", ok);
 }
 
@@ -2081,8 +2090,11 @@ int main(int argc, char **argv)
 	zrouter.master = event_master_create("test");
 	zserv_client_list_init(&zrouter.client_list);
 	zserv_stale_client_list_init(&zrouter.stale_client_list);
+	/* zebra has no next-hop group */
+	zrouter.nhgs_id = hash_create(zebra_nhg_id_key, zebra_nhg_hash_id_equal, "test");
 	zebra_rib_init();
-	zebra_evpn_init();
+	zebra_pbr_init();
+	zebra_tc_init();
 	zebra_vxlan_init();
 
 	/* first: it runs zebra's events, and no other case left a timer */
@@ -2105,8 +2117,6 @@ int main(int argc, char **argv)
 	queued_remote_work_of_a_closed_session();
 	replay_goes_on_behind_a_closed_session();
 	replay_ends_with_zebra();
-	/* zebra has no next-hop group */
-	zrouter.nhgs_id = hash_create(zebra_nhg_id_key, zebra_nhg_hash_id_equal, "test");
 	queued_labels_of_a_closed_session(true);
 	queued_labels_of_a_closed_session(false);
 

@@ -510,7 +510,6 @@ int main(int argc, char **argv)
 	zebra_dplane_init(no_results);
 	zrouter.ra_wheel = wheel_init(zrouter.master, 1000, 1, ra_key, ra_run, NULL);
 	zebra_rib_init();
-	zebra_evpn_init();
 	zebra_vxlan_init();
 	zebra_neigh_init();
 	default_vrf();

@@ -1215,7 +1215,7 @@ static void not_running(void)
 	       n_idle_said == times + 1 && darr_len(idle) == 1 && idle[0].what.priority == 90);
 	bds[0].set->vrrp_priority = 100;
 	again();
-	(void)zsvc_vrrp_client_close(&client);
+	(void)zebra_client_end_vrrp_sets(&client, NULL);
 	again();
 	zsvc_vrrp_subscribe(&client);
 	n_idle_said = 0;
@@ -1350,14 +1350,14 @@ static void before_the_session(void)
 	set_new(0, &mac4);
 	(void)rest();
 	r.what = run_of(0, AF_INET)->word.what;
-	(void)zsvc_vrrp_client_close(&client);
+	(void)zebra_client_end_vrrp_sets(&client, NULL);
 	(void)rest();
 	zsvc_vrrp_report(&early, &r);
 	r.run++;
 	zsvc_vrrp_report(&third, &r);
 	result("what another one says meanwhile is not heard",
 	       rest() && zvown_elect(BR, r.what.name)->run == 5000);
-	(void)zsvc_vrrp_client_close(&early);
+	(void)zebra_client_end_vrrp_sets(&early, NULL);
 	(void)rest();
 	for (unsigned int i = 0; i < darr_len(runs); i++)
 		zapi_vrrp_run_fini(&runs[i].word.what);
@@ -2271,7 +2271,7 @@ static void a_group_that_advertises(void)
 	result("another number on another interface in one commit: the old one has none",
 	       !made_on(PLAIN) && advertises(dev, "fe80::1/64") &&
 		       last_says(dev, "fe80::1/64", P2) && no_goodbye());
-	zsvc_vrrp_client_close(&client);
+	zebra_client_end_vrrp_sets(&client, NULL);
 	result("vrrpd goes: they end with its session", rest() && silent());
 	darr_free(runs);
 	zsvc_vrrp_subscribe(&client);

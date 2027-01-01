@@ -90,13 +90,13 @@ extern void zsend_tc_notify_owner(const struct zebra_tc_result *result);
 extern void zsend_rule_notify_owner(const struct zebra_dplane_ctx *ctx,
 				    enum zapi_rule_notify_owner note);
 
-extern void zsend_iptable_notify_owner(const struct zebra_dplane_ctx *ctx,
+extern void zsend_iptable_notify_owner(const struct zebra_pbr_iptable *iptable,
 				       enum zapi_iptable_notify_owner note);
-extern void zsend_ipset_notify_owner(const struct zebra_dplane_ctx *ctx,
+extern void zsend_ipset_notify_owner(const struct zebra_pbr_ipset *ipset,
 				     enum zapi_ipset_notify_owner note);
-extern void
-zsend_ipset_entry_notify_owner(const struct zebra_dplane_ctx *ctx,
-			       enum zapi_ipset_entry_notify_owner note);
+extern void zsend_ipset_entry_notify_owner(const struct zebra_pbr_ipset_entry *entry,
+					   const char *ipset_name,
+					   enum zapi_ipset_entry_notify_owner note);
 extern bool zserv_nexthop_num_warn(const char *caller, const struct prefix *p,
 				   const unsigned int nexthop_num);
 
@@ -107,9 +107,9 @@ extern int zsend_assign_label_chunk_response(struct zserv *client,
 extern int zsend_label_manager_connect_response(struct zserv *client,
 						vrf_id_t vrf_id,
 						unsigned short result);
-extern int zsend_sr_policy_notify_status(uint32_t color,
-					 struct ipaddr *endpoint, char *name,
-					 int status);
+struct zebra_sr_policy;
+/* Tell the session that said the policy last. */
+extern int zsend_sr_policy_notify_status(const struct zebra_sr_policy *policy, int status);
 extern void zsend_neighbor_notify(int cmd, struct interface *ifp,
 				  struct ipaddr *ipaddr, int ndm_state,
 				  union sockunion *link_layer_ipv4, int ip_len);

@@ -1132,6 +1132,7 @@ static void bgpd_gr_capable(struct zserv *client)
 
 void bgpd_close(struct zserv *client, bool gr)
 {
+	unsigned long removed[ZEBRA_NKINDS];
 	const struct hookent *he;
 
 	if (gr)
@@ -1139,6 +1140,7 @@ void bgpd_close(struct zserv *client, bool gr)
 	/* zserv.c alone can call its hook by name */
 	for (he = _hook_zserv_client_close.entries; he; he = he->next)
 		((int (*)(struct zserv *))he->hookfn)(client);
+	zebra_client_state_ends(client, removed);
 	zebra_gr_client_final_shutdown(client);
 	bgpd_disconnect(client);
 }

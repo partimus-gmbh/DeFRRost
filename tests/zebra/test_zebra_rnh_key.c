@@ -32,12 +32,15 @@
 #include "zebra/rib.h"
 #include "zebra/zapi_msg.h"
 #include "zebra/zebra_nhg.h"
+#include "zebra/zebra_pbr.h"
 #include "zebra/zebra_pw.h"
 #include "zebra/zebra_rnh.h"
 #include "zebra/zebra_policy_bind.h"
 #include "zebra/zebra_policy_clauses.h"
 #include "zebra/zebra_router.h"
+#include "zebra/zebra_tc.h"
 #include "zebra/zebra_vrf.h"
+#include "zebra/zebra_vxlan.h"
 #include "zebra/zserv.h"
 
 #include "tests/zebra/test_zebra_rnh_key.h"
@@ -220,11 +223,13 @@ static struct zserv *session(uint8_t proto, uint32_t session_id)
 }
 
 /*
- * A session's close hooks, called as zserv.c calls them: hook_call() is
- * private to the file that defines the hook, the list of entries is not.
+ * What a session's close runs, as zserv.c does: its hooks and the rows of its
+ * state. hook_call() is private to the file that defines the hook, the list of
+ * entries is not.
  */
 static void close_hooks(struct zserv *client)
 {
+	unsigned long removed[ZEBRA_NKINDS];
 	struct hookent *he;
 
 	for (he = _hook_zserv_client_close.entries; he; he = he->next) {
@@ -238,6 +243,7 @@ static void close_hooks(struct zserv *client)
 			fn(client);
 		}
 	}
+	zebra_client_state_ends(client, removed);
 }
 
 /* the one prefix every case registers, and the table it is asked of */
@@ -1440,6 +1446,9 @@ static void setup(void)
 					   "next hop groups by id");
 	cmd_init(0);
 	zebra_rib_init();
+	zebra_pbr_init();
+	zebra_tc_init();
+	zebra_vxlan_init();
 	policy_hold_step_set(zebra_policy_bind_step);
 	zebra_rnh_init();
 

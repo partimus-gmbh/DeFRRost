@@ -217,7 +217,6 @@ int main(int argc, char **argv)
 	zserv_stale_client_list_init(&zrouter.stale_client_list);
 	zrouter.nhgs_id = hash_create(zebra_nhg_id_key, zebra_nhg_hash_id_equal, "test NHGs");
 	zebra_rib_init();
-	zebra_evpn_init();
 	def = vrf_get(VRF_DEFAULT, VRF_DEFAULT_NAME);
 	zvrf.vrf = def;
 	def->info = &zvrf;

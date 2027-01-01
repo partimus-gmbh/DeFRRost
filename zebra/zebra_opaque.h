@@ -9,6 +9,8 @@
 #ifndef _ZEBRA_OPAQUE_H
 #define _ZEBRA_OPAQUE_H 1
 
+struct zserv;
+
 /* Default for number of messages to dequeue per lock cycle */
 #define ZEBRA_OPAQUE_MSG_LIMIT 1000
 
@@ -41,10 +43,10 @@ void zebra_opaque_stop(void);
 void zebra_opaque_finish(void);
 
 /*
- * Enqueue a batch of messages for processing. Returns the number dequeued
- * from the batch fifo.
+ * Enqueue a batch of messages of the client for processing. Returns the number
+ * dequeued from the batch fifo.
  */
-uint32_t zebra_opaque_enqueue_batch(struct stream_fifo *batch);
+uint32_t zebra_opaque_enqueue_batch(const struct zserv *client, struct stream_fifo *batch);
 
 
 #endif	/* _ZEBRA_OPAQUE_H */

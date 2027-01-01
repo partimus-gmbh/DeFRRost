@@ -21,6 +21,7 @@
 #include "if.h"
 #include "mpls.h"
 #include "srcdest_table.h"
+#include "zebra/zebra_client_kind.h"
 #include "zebra/zebra_nhg.h"
 
 #ifdef __cplusplus
@@ -100,6 +101,8 @@ struct re_opaque {
 	uint16_t length;
 	uint8_t data[];
 };
+
+struct route_label;
 
 struct route_entry {
 	/* Link list. */
@@ -238,6 +241,8 @@ struct route_entry {
 	 * RIB_SESSION_ZEBRA, see rib_session_is_stale().
 	 */
 	uint32_t session;
+	/* Who put which label on its nexthops, but for those that the route came with. */
+	struct route_label *labels;
 
 	/*
 	 * When zebra got the entry, of zebra_router_get_next_sequence(). What
@@ -254,6 +259,9 @@ struct route_entry {
 
 /* Define route types that are equivalent to "connected". */
 #define RIB_CONNECTED_ROUTE(R) ((R)->type == ZEBRA_ROUTE_CONNECT || (R)->type == ZEBRA_ROUTE_LOCAL)
+
+/* The entry goes: what it has of labels is freed. */
+extern void zebra_mpls_route_labels_free(struct route_entry *re);
 
 /* meta-queue structure:
  * sub-queue 0: nexthop group objects

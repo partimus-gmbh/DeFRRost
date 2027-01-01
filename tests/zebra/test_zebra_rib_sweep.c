@@ -755,7 +755,6 @@ static void setup(void)
 					   "test next-hop groups by id");
 	zrouter.ra_wheel = wheel_init(zrouter.master, 1000, 1, ra_key, ra_run, NULL);
 	zebra_rib_init();
-	zebra_evpn_init();
 	zebra_vxlan_init();
 	zebra_neigh_init();
 	/* before zebra's callbacks are there: they open a socket for it */

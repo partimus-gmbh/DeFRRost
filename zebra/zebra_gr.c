@@ -123,7 +123,7 @@ void zebra_gr_given_up_free(struct zserv *client)
 }
 
 /* The client's record of a VRF, NULL if graceful restart is off there. */
-static struct client_gr_info *zebra_gr_client_info_find(struct zserv *client, vrf_id_t vrf_id)
+static struct client_gr_info *zebra_gr_client_info_find(const struct zserv *client, vrf_id_t vrf_id)
 {
 	struct client_gr_info *info;
 
@@ -162,15 +162,15 @@ static void zebra_gr_stale_client_over(struct zserv *client)
 		return;
 
 	LOG_GR("%s: Stale client %s is being deleted", __func__, zebra_route_string(client->proto));
-	rtadv_client_over(client);
 	zserv_stale_client_list_del(&zrouter.stale_client_list, client);
 	zserv_client_delete(client);
 }
 
-static const afi_t zebra_gr_afis[ZEBRA_GR_NFAMILIES] = {
+static const afi_t zebra_gr_afis[] = {
 	[ZEBRA_GR_IPV4] = AFI_IP,
 	[ZEBRA_GR_IPV6] = AFI_IP6,
 	[ZEBRA_GR_EVPN] = AFI_L2VPN,
+	[ZEBRA_GR_WHOLE] = AFI_UNSPEC,
 };
 
 /* The family whose end of a restart a client says with afi, ZEBRA_GR_NFAMILIES for none. */
@@ -212,8 +212,9 @@ static void zebra_gr_do(struct client_gr_info *info, struct zebra_gr_todo todo,
 	enum zebra_gr_family family;
 
 	/* behind all that is in the queue. No sweep needs the record, it can have ended by then */
-	for (family = 0; family < ZEBRA_GR_NFAMILIES; family++)
-		if (CHECK_FLAG(todo.sweep, 1 << family) && zebra_vrf_lookup_by_id(info->vrf_id))
+	for (family = 0; family <= ZEBRA_GR_WHOLE; family++)
+		if (CHECK_FLAG(todo.sweep, 1 << family) &&
+		    (family == ZEBRA_GR_WHOLE || zebra_vrf_lookup_by_id(info->vrf_id)))
 			rib_add_gr_run(zebra_gr_afis[family], info->vrf_id, client->proto,
 				       client->instance, client->stale_up_to, 0);
 
@@ -329,8 +330,8 @@ static void zebra_gr_records_go_to(struct zserv *next, struct zserv *client)
 /*
  * Function to handle client when it disconnect.
  *
- * What stays stale is the client's routes. Its MPLS entries and VRF labels
- * went with the session (zserv_client_end()), and its label manager
+ * What stays stale is what has a keeper in zebra_client_kinds[]. Its MPLS
+ * entries and VRF labels went with the session, and its label manager
  * session closed with it, giving its label chunks back: an entry kept
  * stale could forward a label the label manager gives another client.
  *
@@ -629,6 +630,15 @@ static struct zserv *zebra_gr_client_of(uint8_t proto, uint16_t instance)
 		       : zebra_gr_find_stale_client(proto, instance);
 }
 
+bool zebra_gr_restart_runs(uint8_t proto, uint16_t instance, vrf_id_t vrf_id)
+{
+	const struct zserv *client = zebra_gr_client_of(proto, instance);
+	const struct client_gr_info *info = client ? zebra_gr_client_info_find(client, vrf_id)
+						   : NULL;
+
+	return info && info->record.timer;
+}
+
 /*
  * Function to check if GR is enabled for a given VRF
  */
@@ -652,53 +662,19 @@ static struct zebra_vrf *zebra_gr_evpn_vrf(void)
 	return zvrf ? zvrf : zebra_vrf_lookup_by_id(VRF_DEFAULT);
 }
 
-/* Whose record of a VRF keeps a kind of state when the session ends that said it. */
-enum zebra_gr_keeper {
-	GR_KEPT_BY_NOBODY,
-	/* that of the VRF it is in, wherever bgpd imported it from */
-	GR_KEPT_BY_ITS_VRF,
-	/* that of the EVPN VRF, which only bgpd has */
-	GR_KEPT_BY_EVPN_VRF,
-};
-
-/*
- * The kinds of state that outlive a session: who decides at its end that they
- * do, and which families end them once the client is complete, or the stale time
- * is over, in the VRF of the record. The rest of a client's state goes with the
- * session (zserv_client_end()).
- */
-static const struct zebra_gr_kind {
-	const char *name;
-	enum zebra_gr_keeper keeper;
-	/* a bit for each family, none for what nobody keeps */
-	uint8_t ended_by;
-	/* routes of these SAFIs, or the EVPN state, which has a sweep of its own */
-	bool routes;
-	enum rib_sweep_safis safis;
-} zebra_gr_kinds[] = {
-	{
-		.name = "unicast routes",
-		.keeper = GR_KEPT_BY_ITS_VRF,
-		.ended_by = 1 << ZEBRA_GR_IPV4 | 1 << ZEBRA_GR_IPV6,
-		.routes = true,
-		.safis = RIB_SWEEP_UNICAST,
-	},
-	{
-		/* no client says that they are complete */
-		.name = "routes of another SAFI",
-		.keeper = GR_KEPT_BY_NOBODY,
-		.routes = true,
-		.safis = RIB_SWEEP_NOT_UNICAST,
-	},
-	{
-		.name = "EVPN state",
-		.keeper = GR_KEPT_BY_EVPN_VRF,
-		.ended_by = 1 << ZEBRA_GR_EVPN,
-	},
+static const struct zebra_client_kind zebra_client_kinds[] = {
+#define ZEBRA_CLIENT_KIND_ROW(id, text, kept_by, ended)                                           \
+	[ZEBRA_KIND_##id] = { .name = text,                                                       \
+			      .keeper = GR_KEPT_BY_##kept_by,                                     \
+			      .ended_by = GR_ENDED_BY_##ended,                                    \
+			      .remove = zebra_client_end_##id },
+	ZEBRA_CLIENT_KINDS(ZEBRA_CLIENT_KIND_ROW)
+#undef ZEBRA_CLIENT_KIND_ROW
 };
 
 /* Whether a record of the client, whose session ends, keeps a kind of state in the VRF. */
-static bool zebra_gr_is_kept(struct zserv *client, enum zebra_gr_keeper keeper, vrf_id_t vrf_id)
+static bool zebra_gr_is_kept(const struct zserv *client, enum zebra_gr_keeper keeper,
+			     vrf_id_t vrf_id)
 {
 	struct zebra_vrf *evpn;
 
@@ -715,12 +691,12 @@ static bool zebra_gr_is_kept(struct zserv *client, enum zebra_gr_keeper keeper, 
 	return false;
 }
 
-bool zebra_gr_keeps_vrf_state(struct zserv *client, vrf_id_t vrf_id)
+bool zebra_gr_keeps_vrf_state(const struct zserv *client, vrf_id_t vrf_id)
 {
 	return zebra_gr_is_kept(client, GR_KEPT_BY_ITS_VRF, vrf_id);
 }
 
-bool zebra_gr_keeps_evpn_state(struct zserv *client)
+bool zebra_gr_keeps_evpn_state(const struct zserv *client)
 {
 	return zebra_gr_is_kept(client, GR_KEPT_BY_EVPN_VRF, VRF_UNKNOWN);
 }
@@ -828,43 +804,63 @@ void zebra_gr_kept_send(struct zserv *client)
 		zebra_gr_kept_by_kernel(client);
 }
 
-/* the kind and the client of a session that ends */
-struct zebra_gr_end {
-	const struct zebra_gr_kind *kind;
-	struct zserv *client;
-};
-
 static bool zebra_gr_is_not_kept(const struct rib_sweep *sweep, vrf_id_t vrf_id)
 {
-	const struct zebra_gr_end *end = sweep->arg;
-
 	if (zrouter.routes_stay)
 		return false;
-	return !zebra_gr_is_kept(end->client, end->kind->keeper, vrf_id);
+	return !zebra_gr_keeps_vrf_state(sweep->arg, vrf_id);
 }
 
-unsigned long zebra_gr_client_routes_end(struct zserv *client, const struct zebra_gr_sessions *said)
+static bool zebra_gr_of_any_vrf(const struct rib_sweep *sweep, vrf_id_t vrf_id)
 {
-	struct zebra_gr_end end = { .client = client };
-	struct rib_sweep sweep = {
-		.proto = client->proto,
-		.instance = client->instance,
-		.cut = said->last,
-		.first = said->first,
-		.of_vrf = zebra_gr_is_not_kept,
-		.arg = &end,
-	};
-	unsigned long n = 0;
+	return !zrouter.routes_stay;
+}
 
-	for (size_t i = 0; i < array_size(zebra_gr_kinds); i++) {
-		end.kind = &zebra_gr_kinds[i];
-		if (!end.kind->routes)
-			continue;
-		sweep.safis = end.kind->safis;
-		rib_sweep_client_queued(&sweep);
-		n += rib_sweep_client(&sweep, 0);
-	}
-	return n;
+bool zebra_gr_ends_with_zebra(const struct zserv *client)
+{
+	return zebra_router_in_shutdown() && !DYNAMIC_CLIENT_GR_DISABLED(client);
+}
+
+static unsigned long zebra_gr_routes_end(struct zserv *client, const struct zebra_client_end *end,
+					 enum rib_sweep_safis safis,
+					 bool (*of_vrf)(const struct rib_sweep *sweep,
+							vrf_id_t vrf_id))
+{
+	const struct rib_sweep sweep = {
+		.proto = end->proto,
+		.instance = end->instance,
+		.cut = end->said.last,
+		.first = end->said.first,
+		.safis = safis,
+		.of_vrf = of_vrf,
+		.arg = client,
+	};
+
+	if (zebra_gr_ends_with_zebra(client))
+		return 0;
+	rib_sweep_client_queued(&sweep);
+	return rib_sweep_client(&sweep, 0);
+}
+
+unsigned long zebra_client_end_unicast_routes(struct zserv *client,
+					      const struct zebra_client_end *end)
+{
+	return zebra_gr_routes_end(client, end, RIB_SWEEP_UNICAST, zebra_gr_is_not_kept);
+}
+
+unsigned long zebra_client_end_other_routes(struct zserv *client,
+					    const struct zebra_client_end *end)
+{
+	return zebra_gr_routes_end(client, end, RIB_SWEEP_NOT_UNICAST, zebra_gr_of_any_vrf);
+}
+
+void zebra_client_state_ends(struct zserv *client, unsigned long *removed)
+{
+	zebra_client_kinds_end(zebra_client_kinds, array_size(zebra_client_kinds), client,
+			       client->proto, client->instance,
+			       zebra_gr_session_ends(client->synchronous, client->session_id,
+						     zserv_client_number(client)),
+			       removed);
 }
 
 static bool zebra_gr_is_the_vrf(const struct rib_sweep *sweep, vrf_id_t vrf_id)
@@ -908,7 +904,10 @@ static void zebra_gr_delete_stale_info_client(struct event *event)
 	zebra_gr_clean_free(gac);
 }
 
-/* A family of the client is complete in the VRF, or its stale time is over: sweep what that ends. */
+/*
+ * A family of the client is complete in the VRF or all are, or its stale time is over:
+ * sweep what that ends.
+ */
 static void zebra_gr_delete_stale_route_table_afi(struct event *event)
 {
 	struct zebra_gr_afi_clean *gac = EVENT_ARG(event);
@@ -924,12 +923,15 @@ static void zebra_gr_delete_stale_route_table_afi(struct event *event)
 	};
 	unsigned long max = 0;
 
-	if (!zvrf || family == ZEBRA_GR_NFAMILIES)
+	/* what was kept on an interface leaves a VRF with it, and is there without the VRF */
+	if (!zvrf && family != ZEBRA_GR_WHOLE)
 		goto done;
 
-	LOG_GR("GR: Deleting stale routes for %s, afi %d", zvrf->vrf->name, gac->afi);
+	LOG_GR("GR: Deleting stale routes for %s, afi %d",
+	       VRF_LOGNAME(vrf_lookup_by_id(gac->vrf_id)), gac->afi);
 
-	frrtrace(2, frr_zebra, gr_delete_stale_route_table_afi, zvrf->vrf->name, gac->afi);
+	frrtrace(2, frr_zebra, gr_delete_stale_route_table_afi,
+		 VRF_LOGNAME(vrf_lookup_by_id(gac->vrf_id)), gac->afi);
 
 	/* the EVPN state is its owner's to sweep */
 	if (family == ZEBRA_GR_EVPN &&
@@ -939,17 +941,22 @@ static void zebra_gr_delete_stale_route_table_afi(struct event *event)
 	if (zebra_gr_enabled_for_vrf(gac->proto, gac->instance, gac->vrf_id))
 		max = ZEBRA_MAX_STALE_ROUTE_COUNT;
 
-	for (size_t i = 0; i < array_size(zebra_gr_kinds); i++) {
-		const struct zebra_gr_kind *kind = &zebra_gr_kinds[i];
+	for (size_t i = 0; i < array_size(zebra_client_kinds); i++) {
+		const struct zebra_client_kind *kind = &zebra_client_kinds[i];
 
 		if (!CHECK_FLAG(kind->ended_by, 1 << family))
 			continue;
-		if (!kind->routes) {
+		LOG_GR("%s: %s", __func__, kind->name);
+		if (i == ZEBRA_KIND_evpn_state) {
 			zebra_evpn_stale_entries_cleanup(gac->stale_up_to);
 			continue;
 		}
-		LOG_GR("%s: %s", __func__, kind->name);
-		sweep.safis = kind->safis;
+		if (i == ZEBRA_KIND_router_advertisements) {
+			rtadv_restart_over(gac->proto, gac->instance, gac->stale_up_to,
+					   gac->vrf_id);
+			continue;
+		}
+		sweep.safis = RIB_SWEEP_UNICAST;
 		if (rib_sweep_client(&sweep, max) == max && max) {
 			event_add_timer(zrouter.master, zebra_gr_delete_stale_route_table_afi, gac,
 					ZEBRA_DEFAULT_STALE_UPDATE_DELAY, &gac->t_gac);

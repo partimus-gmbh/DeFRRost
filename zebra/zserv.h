@@ -24,6 +24,7 @@
 #include "lib/workqueue.h"    /* for work_queue */
 #include "lib/hook.h"         /* for DECLARE_HOOK, DECLARE_KOOH */
 /* clang-format on */
+#include "zebra/zebra_client_kind.h"
 #include "zebra/zebra_gr_record.h"
 
 #ifdef __cplusplus
@@ -142,6 +143,9 @@ struct zserv {
 	 * (zserv_client_is_newest()). Main pthread only.
 	 */
 	bool followed;
+
+	/* The warning is out that this one is not heard and its daemon lives on. */
+	bool older_warned;
 
 	/* For managing this node in the client list */
 	struct zserv_client_list_item client_list_entry;
@@ -445,6 +449,12 @@ extern struct zserv *zserv_acquire_client(uint8_t proto,
 					  uint32_t session_id);
 
 /*
+ * The same by the number of the session (zserv_client_number()). NULL when that
+ * session is closed.
+ */
+extern struct zserv *zserv_acquire_client_of_number(uint32_t number);
+
+/*
  * The meta queue got shorter: the client that waits longest for room in it
  * goes on. For the main pthread.
  */
@@ -491,6 +501,19 @@ static inline uint32_t zserv_client_number(const struct zserv *client)
 	return client->number;
 }
 
+/* Who says it, for a piece of state of the kind, which has its row in ZEBRA_CLIENT_KINDS() */
+#define zserv_sayer(client, of_kind)                                                              \
+	((struct zebra_sayer){ .number = zserv_client_number(client),                             \
+			       .instance = (client)->instance,                                    \
+			       .proto = (client)->proto,                                          \
+			       .kind = ZEBRA_KIND_##of_kind })
+
+/*
+ * The session with that number while it is there, NULL behind its end: an answer goes
+ * to the one that asked and to none that came later. For the main pthread.
+ */
+extern struct zserv *zserv_client_of_number(uint32_t number);
+
 /* Whether the session with that number is still there. */
 extern bool zserv_session_is_open(uint32_t number);
 
@@ -500,6 +523,12 @@ extern bool zserv_session_is_open(uint32_t number);
  * ended before its own HELLO and is kept for its restart.
  */
 extern bool zserv_client_is_newest(const struct zserv *client);
+
+/*
+ * Warn, once for a session, when a session that is not heard any more has a daemon that
+ * lives on: two of one protocol and instance run, which zebra cannot serve.
+ */
+extern void zserv_client_older_check(struct zserv *client);
 
 /*
  * The session said who it is (its HELLO named a protocol): it joins the life
@@ -545,16 +574,19 @@ extern void zebra_gr_client_final_shutdown(struct zserv *client);
 extern void zebra_gr_given_up_free(struct zserv *client);
 extern bool zebra_gr_client_disconnect(struct zserv *client);
 /*
- * The session ends: the routes that the sessions said go, but for those that a
- * restart of the client keeps, before zebra_gr_client_disconnect() hands the
- * records on. Returns how many.
+ * The session ends: what it said and the ones before it goes, kind by kind, but for
+ * what a restart of the client keeps, before zebra_gr_client_disconnect() hands the
+ * records on. removed has ZEBRA_NKINDS counts.
  */
-extern unsigned long zebra_gr_client_routes_end(struct zserv *client,
-						const struct zebra_gr_sessions *said);
+extern void zebra_client_state_ends(struct zserv *client, unsigned long *removed);
+/* zebra ends, and the routes of the client are left to the next zebra */
+extern bool zebra_gr_ends_with_zebra(const struct zserv *client);
 /* Whether what the session said of a VRF stays for a restart, asked before that as well. */
-extern bool zebra_gr_keeps_vrf_state(struct zserv *client, vrf_id_t vrf_id);
+extern bool zebra_gr_keeps_vrf_state(const struct zserv *client, vrf_id_t vrf_id);
+/* Whether a restart of the client goes on in the VRF: its end will sweep there. */
+extern bool zebra_gr_restart_runs(uint8_t proto, uint16_t instance, vrf_id_t vrf_id);
 /* Whether the EVPN state that the session said stays for a restart, asked before that as well. */
-extern bool zebra_gr_keeps_evpn_state(struct zserv *client);
+extern bool zebra_gr_keeps_evpn_state(const struct zserv *client);
 extern void zebra_gr_client_reconnect(struct zserv *client);
 /* The hello of a client is answered, behind that: what is there of its earlier sessions. */
 extern void zebra_gr_kept_send(struct zserv *client);

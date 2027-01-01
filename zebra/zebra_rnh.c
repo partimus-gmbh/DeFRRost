@@ -97,9 +97,7 @@ static void copy_state(struct rnh *rnh, const struct route_entry *re,
 static bool compare_valid_nexthops(struct route_entry *r1, struct route_entry *r2);
 static bool compare_state(struct route_entry *r1, struct route_entry *r2);
 static void state_goes_by(struct route_entry *state, const struct nexthop_group *nhg);
-static void print_rnh(struct route_node *rn, struct vty *vty,
-		      json_object *json);
-static int zebra_client_cleanup_rnh(struct zserv *client);
+static void print_rnh(struct route_node *rn, struct vty *vty, json_object *json);
 static void zebra_rnh_notify_protocol_clients(struct zebra_vrf *zvrf, afi_t afi,
 					      struct route_node *nrn, struct rnh *rnh,
 					      const struct prefix *resolving,
@@ -198,7 +196,6 @@ static int zebra_rnh_resolve_via_default_sync(void)
 
 void zebra_rnh_init(void)
 {
-	hook_register(zserv_client_close, zebra_client_cleanup_rnh);
 	hook_register(frr_defaults_change, zebra_rnh_resolve_via_default_sync);
 	hook_register(nb_transaction_end, zebra_rnh_resolve_via_default_sync);
 }
@@ -2076,8 +2073,9 @@ static int zebra_cleanup_rnh_client(vrf_id_t vrf_id, afi_t afi, safi_t safi,
 	return 1;
 }
 
-/* Cleanup registered nexthops (across VRFs) upon client disconnect. */
-static int zebra_client_cleanup_rnh(struct zserv *client)
+/* The questions of the session about next hops and imports, in every VRF. */
+unsigned long zebra_client_end_nexthop_questions(struct zserv *client,
+						 const struct zebra_client_end *end)
 {
 	struct vrf *vrf;
 	struct zebra_vrf *zvrf;

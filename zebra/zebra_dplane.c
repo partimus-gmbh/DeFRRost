@@ -356,11 +356,8 @@ struct dplane_ctx_rule {
 };
 
 struct dplane_rule_info {
-	/*
-	 * Originating zclient sock fd, so we can know who to send
-	 * back to.
-	 */
-	int sock;
+	/* the number of the ZAPI session that asked, which gets the result */
+	uint32_t session;
 
 	int unique;
 	int seq;
@@ -390,17 +387,17 @@ struct dplane_netconf_info {
 };
 
 /*
- * The tc operations carry the socket of the ZAPI client that asked, so
- * that the result goes back to it. ZEBRA_TC_OWNER_ZEBRA: zebra asked.
+ * The tc operations carry the number of the ZAPI session that asked, so
+ * that the result goes back to it. 0: zebra asked.
  */
 struct dplane_tc_qdisc_info {
-	int sock;
+	uint32_t session;
 	enum tc_qdisc_kind kind;
 	const char *kind_str;
 };
 
 struct dplane_tc_class_info {
-	int sock;
+	uint32_t session;
 	uint32_t handle;
 	enum tc_qdisc_kind kind;
 	const char *kind_str;
@@ -409,7 +406,7 @@ struct dplane_tc_class_info {
 };
 
 struct dplane_tc_filter_info {
-	int sock;
+	uint32_t session;
 	enum tc_filter_parent parent;
 	uint32_t handle;
 	uint16_t priority;
@@ -2427,24 +2424,24 @@ void dplane_ctx_set_route_gw(struct zebra_dplane_ctx *ctx, const struct ipaddr *
 		memset(&ctx->u.rinfo.zd_gateway, 0, sizeof(ctx->u.rinfo.zd_gateway));
 }
 
-int dplane_ctx_tc_get_sock(const struct zebra_dplane_ctx *ctx)
+uint32_t dplane_ctx_tc_get_session(const struct zebra_dplane_ctx *ctx)
 {
 	DPLANE_CTX_VALID(ctx);
 
 	switch (ctx->zd_op) {
 	case DPLANE_OP_TC_QDISC_INSTALL:
 	case DPLANE_OP_TC_QDISC_UNINSTALL:
-		return ctx->u.tc_qdisc.sock;
+		return ctx->u.tc_qdisc.session;
 	case DPLANE_OP_TC_CLASS_ADD:
 	case DPLANE_OP_TC_CLASS_DELETE:
 	case DPLANE_OP_TC_CLASS_UPDATE:
-		return ctx->u.tc_class.sock;
+		return ctx->u.tc_class.session;
 	case DPLANE_OP_TC_FILTER_ADD:
 	case DPLANE_OP_TC_FILTER_DELETE:
 	case DPLANE_OP_TC_FILTER_UPDATE:
-		return ctx->u.tc_filter.sock;
+		return ctx->u.tc_filter.session;
 	default:
-		return ZEBRA_TC_OWNER_ZEBRA;
+		return 0;
 	}
 }
 
@@ -3811,11 +3808,11 @@ void dplane_ctx_rule_get(const struct zebra_dplane_ctx *ctx,
 }
 
 /* Accessors for PBR rule information */
-int dplane_ctx_rule_get_sock(const struct zebra_dplane_ctx *ctx)
+uint32_t dplane_ctx_rule_get_session(const struct zebra_dplane_ctx *ctx)
 {
 	DPLANE_CTX_VALID(ctx);
 
-	return ctx->u.rule.sock;
+	return ctx->u.rule.session;
 }
 
 const char *dplane_ctx_rule_get_ifname(const struct zebra_dplane_ctx *ctx)
@@ -4916,7 +4913,8 @@ static int dplane_ctx_tc_qdisc_init(struct zebra_dplane_ctx *ctx,
 	ctx->zd_op = op;
 	ctx->zd_status = ZEBRA_DPLANE_REQUEST_SUCCESS;
 	ctx->zd_ifindex = qdisc->qdisc.ifindex;
-	ctx->u.tc_qdisc.sock = qdisc->sock;
+	ctx->zd_seq = qdisc->asked.request;
+	ctx->u.tc_qdisc.session = qdisc->by.number;
 	ctx->u.tc_qdisc.kind = qdisc->qdisc.kind;
 	ctx->u.tc_qdisc.kind_str = tc_qdisc_kind2str(qdisc->qdisc.kind);
 
@@ -4938,7 +4936,8 @@ static int dplane_ctx_tc_class_init(struct zebra_dplane_ctx *ctx,
 	ctx->zd_status = ZEBRA_DPLANE_REQUEST_SUCCESS;
 	ctx->zd_ifindex = class->class.ifindex;
 
-	ctx->u.tc_class.sock = class->sock;
+	ctx->zd_seq = class->asked.request;
+	ctx->u.tc_class.session = class->by.number;
 	ctx->u.tc_class.handle = class->class.handle;
 	ctx->u.tc_class.kind = class->class.kind;
 	ctx->u.tc_class.kind_str = tc_qdisc_kind2str(class->class.kind);
@@ -4962,7 +4961,8 @@ static int dplane_ctx_tc_filter_init(struct zebra_dplane_ctx *ctx,
 	ctx->zd_status = ZEBRA_DPLANE_REQUEST_SUCCESS;
 	ctx->zd_ifindex = filter->filter.ifindex;
 
-	ctx->u.tc_filter.sock = filter->sock;
+	ctx->zd_seq = filter->asked.request;
+	ctx->u.tc_filter.session = filter->by.number;
 	ctx->zd_req_id = filter->req_id;
 	dplane_ctx_set_track(ctx, filter->track);
 	ctx->u.tc_filter.eth_proto = filter->filter.protocol;
@@ -5353,7 +5353,7 @@ static int dplane_ctx_rule_init(struct zebra_dplane_ctx *ctx,
 	ctx->zd_vrf_id = new_rule->vrf_id;
 	strlcpy(ctx->zd_ifname, new_rule->ifname, sizeof(ctx->zd_ifname));
 
-	ctx->u.rule.sock = new_rule->sock;
+	ctx->u.rule.session = new_rule->by.number;
 	ctx->u.rule.unique = new_rule->rule.unique;
 	ctx->u.rule.seq = new_rule->rule.seq;
 
@@ -7055,17 +7055,6 @@ iptable_update_internal(enum dplane_op_e op, struct zebra_pbr_iptable *iptable)
 	struct zebra_dplane_ctx *ctx;
 	int ret;
 
-	if ((op == DPLANE_OP_IPTABLE_ADD &&
-	     CHECK_FLAG(iptable->internal_flags, IPTABLE_INSTALL_QUEUED)) ||
-	    (op == DPLANE_OP_IPTABLE_DELETE &&
-	     CHECK_FLAG(iptable->internal_flags, IPTABLE_UNINSTALL_QUEUED))) {
-		if (IS_ZEBRA_DEBUG_DPLANE_DETAIL)
-			zlog_debug(
-				"update dplane ctx %s: iptable %s already in progress",
-				dplane_op2str(op), iptable->ipset_name);
-		return result;
-	}
-
 	ctx = dplane_ctx_alloc();
 
 	ret = dplane_ctx_iptable_init(ctx, op, iptable);
@@ -7080,12 +7069,6 @@ done:
 
 	if (ret == AOK) {
 		result = ZEBRA_DPLANE_REQUEST_QUEUED;
-		if (op == DPLANE_OP_IPTABLE_ADD)
-			SET_FLAG(iptable->internal_flags,
-				 IPTABLE_INSTALL_QUEUED);
-		else
-			SET_FLAG(iptable->internal_flags,
-				 IPTABLE_UNINSTALL_QUEUED);
 	} else {
 		atomic_fetch_add_explicit(&zdplane_info.dg_iptable_errors, 1,
 					  memory_order_relaxed);

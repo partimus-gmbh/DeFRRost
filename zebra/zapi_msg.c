@@ -991,10 +991,7 @@ void zsend_tc_notify_owner(const struct zebra_tc_result *result)
 	struct zserv *client;
 	struct stream *s;
 
-	frr_each (zserv_client_list, &zrouter.client_list, client) {
-		if (client->sock == result->sock)
-			break;
-	}
+	client = zserv_client_of_number(result->session);
 	if (!client)
 		return;
 
@@ -1019,11 +1016,7 @@ void zsend_rule_notify_owner(const struct zebra_dplane_ctx *ctx,
 		zlog_debug("%s: Notifying %u", __func__,
 			   dplane_ctx_rule_get_unique(ctx));
 
-	frr_each (zserv_client_list, &zrouter.client_list, client) {
-		if (dplane_ctx_rule_get_sock(ctx) == client->sock)
-			break;
-	}
-
+	client = zserv_client_of_number(dplane_ctx_rule_get_session(ctx));
 	if (!client)
 		return;
 
@@ -1043,120 +1036,51 @@ void zsend_rule_notify_owner(const struct zebra_dplane_ctx *ctx,
 	zserv_send_message(client, s);
 }
 
-void zsend_iptable_notify_owner(const struct zebra_dplane_ctx *ctx,
+/* The answer about an iptable rule, a set or an entry of one, to the session that wants it. */
+static void zsend_pbr_notify(const struct zebra_sayer *by, uint16_t cmd, uint16_t note,
+			     uint32_t unique, const char *ipset_name)
+{
+	struct zserv *client;
+	struct stream *s;
+
+	if (IS_ZEBRA_DEBUG_PACKET)
+		zlog_debug("%s: Notifying %s id %u note %u", __func__, zserv_command_string(cmd),
+			   unique, note);
+
+	client = zserv_client_of_number(by->number);
+	if (!client)
+		return;
+
+	s = stream_new(ZEBRA_SMALL_PACKET_SIZE);
+
+	zclient_create_header(s, cmd, VRF_DEFAULT);
+	stream_putw(s, note);
+	stream_putl(s, unique);
+	stream_put(s, ipset_name, ZEBRA_IPSET_NAME_SIZE);
+	stream_putw_at(s, 0, stream_get_endp(s));
+
+	zserv_send_message(client, s);
+}
+
+void zsend_iptable_notify_owner(const struct zebra_pbr_iptable *iptable,
 				enum zapi_iptable_notify_owner note)
 {
-	struct zserv *client;
-	struct stream *s;
-	struct zebra_pbr_iptable ipt;
-	uint16_t cmd = ZEBRA_IPTABLE_NOTIFY_OWNER;
-	struct zebra_pbr_iptable *ipt_hash;
-	enum dplane_op_e op = dplane_ctx_get_op(ctx);
-
-	dplane_ctx_get_pbr_iptable(ctx, &ipt);
-
-	ipt_hash = hash_lookup(zrouter.iptable_hash, &ipt);
-	if (ipt_hash) {
-		if (op == DPLANE_OP_IPTABLE_ADD &&
-		    CHECK_FLAG(ipt_hash->internal_flags,
-			       IPTABLE_INSTALL_QUEUED))
-			UNSET_FLAG(ipt_hash->internal_flags,
-				   IPTABLE_INSTALL_QUEUED);
-		else if (op == DPLANE_OP_IPTABLE_DELETE &&
-			 CHECK_FLAG(ipt_hash->internal_flags,
-				    IPTABLE_UNINSTALL_QUEUED))
-			UNSET_FLAG(ipt_hash->internal_flags,
-				   IPTABLE_UNINSTALL_QUEUED);
-	}
-	if (IS_ZEBRA_DEBUG_PACKET)
-		zlog_debug("%s: Notifying %s id %u note %u", __func__,
-			   zserv_command_string(cmd), ipt.unique, note);
-
-	frr_each (zserv_client_list, &zrouter.client_list, client) {
-		if (ipt.sock == client->sock)
-			break;
-	}
-
-	if (!client)
-		return;
-
-	s = stream_new(ZEBRA_SMALL_PACKET_SIZE);
-
-	zclient_create_header(s, cmd, VRF_DEFAULT);
-	stream_putw(s, note);
-	stream_putl(s, ipt.unique);
-	stream_put(s, ipt.ipset_name, ZEBRA_IPSET_NAME_SIZE);
-	stream_putw_at(s, 0, stream_get_endp(s));
-
-	zserv_send_message(client, s);
+	zsend_pbr_notify(&iptable->by, ZEBRA_IPTABLE_NOTIFY_OWNER, note, iptable->unique,
+			 iptable->ipset_name);
 }
 
-void zsend_ipset_notify_owner(const struct zebra_dplane_ctx *ctx,
+void zsend_ipset_notify_owner(const struct zebra_pbr_ipset *ipset,
 			      enum zapi_ipset_notify_owner note)
 {
-	struct zserv *client;
-	struct stream *s;
-	struct zebra_pbr_ipset ipset;
-	uint16_t cmd = ZEBRA_IPSET_NOTIFY_OWNER;
-
-	dplane_ctx_get_pbr_ipset(ctx, &ipset);
-
-	if (IS_ZEBRA_DEBUG_PACKET)
-		zlog_debug("%s: Notifying %s id %u note %u", __func__,
-			   zserv_command_string(cmd), ipset.unique, note);
-
-	frr_each (zserv_client_list, &zrouter.client_list, client) {
-		if (ipset.sock == client->sock)
-			break;
-	}
-
-	if (!client)
-		return;
-
-	s = stream_new(ZEBRA_SMALL_PACKET_SIZE);
-
-	zclient_create_header(s, cmd, VRF_DEFAULT);
-	stream_putw(s, note);
-	stream_putl(s, ipset.unique);
-	stream_put(s, ipset.ipset_name, ZEBRA_IPSET_NAME_SIZE);
-	stream_putw_at(s, 0, stream_get_endp(s));
-
-	zserv_send_message(client, s);
+	zsend_pbr_notify(&ipset->by, ZEBRA_IPSET_NOTIFY_OWNER, note, ipset->unique,
+			 ipset->ipset_name);
 }
 
-void zsend_ipset_entry_notify_owner(const struct zebra_dplane_ctx *ctx,
-				    enum zapi_ipset_entry_notify_owner note)
+void zsend_ipset_entry_notify_owner(const struct zebra_pbr_ipset_entry *entry,
+				    const char *ipset_name, enum zapi_ipset_entry_notify_owner note)
 {
-	struct zserv *client;
-	struct stream *s;
-	struct zebra_pbr_ipset_entry ipent;
-	struct zebra_pbr_ipset ipset;
-	uint16_t cmd = ZEBRA_IPSET_ENTRY_NOTIFY_OWNER;
-
-	dplane_ctx_get_pbr_ipset_entry(ctx, &ipent);
-	dplane_ctx_get_pbr_ipset(ctx, &ipset);
-
-	if (IS_ZEBRA_DEBUG_PACKET)
-		zlog_debug("%s: Notifying %s id %u note %u", __func__,
-			   zserv_command_string(cmd), ipent.unique, note);
-
-	frr_each (zserv_client_list, &zrouter.client_list, client) {
-		if (ipent.sock == client->sock)
-			break;
-	}
-
-	if (!client)
-		return;
-
-	s = stream_new(ZEBRA_SMALL_PACKET_SIZE);
-
-	zclient_create_header(s, cmd, VRF_DEFAULT);
-	stream_putw(s, note);
-	stream_putl(s, ipent.unique);
-	stream_put(s, ipset.ipset_name, ZEBRA_IPSET_NAME_SIZE);
-	stream_putw_at(s, 0, stream_get_endp(s));
-
-	zserv_send_message(client, s);
+	zsend_pbr_notify(&entry->by, ZEBRA_IPSET_ENTRY_NOTIFY_OWNER, note, entry->unique,
+			 ipset_name);
 }
 
 void zsend_neighbor_notify(int cmd, struct interface *ifp,
@@ -2860,6 +2784,7 @@ done:
  */
 static void zread_mpls_labels_add(ZAPI_HANDLER_ARGS)
 {
+	const struct zebra_sayer by = zserv_sayer(client, mpls_entries);
 	struct stream *s;
 	struct zapi_labels zl;
 
@@ -2879,8 +2804,7 @@ static void zread_mpls_labels_add(ZAPI_HANDLER_ARGS)
 	if (zapi_labels_validate(&zl) < 0)
 		return;
 
-	mpls_zapi_labels_process(true /*add*/, false /*replace*/, zvrf, &zl,
-				 zserv_client_number(client));
+	mpls_zapi_labels_process(true /*add*/, false /*replace*/, zvrf, &zl, &by);
 }
 
 /*
@@ -2895,6 +2819,7 @@ static void zread_mpls_labels_add(ZAPI_HANDLER_ARGS)
  */
 static void zread_mpls_labels_delete(ZAPI_HANDLER_ARGS)
 {
+	const struct zebra_sayer by = zserv_sayer(client, mpls_entries);
 	struct stream *s;
 	struct zapi_labels zl;
 
@@ -2910,8 +2835,7 @@ static void zread_mpls_labels_delete(ZAPI_HANDLER_ARGS)
 	if (!mpls_enabled)
 		return;
 
-	mpls_zapi_labels_process(false /*add*/, false /*replace*/, zvrf, &zl,
-				 zserv_client_number(client));
+	mpls_zapi_labels_process(false /*add*/, false /*replace*/, zvrf, &zl, &by);
 }
 
 /*
@@ -2928,6 +2852,7 @@ static void zread_mpls_labels_delete(ZAPI_HANDLER_ARGS)
  */
 static void zread_mpls_labels_replace(ZAPI_HANDLER_ARGS)
 {
+	const struct zebra_sayer by = zserv_sayer(client, mpls_entries);
 	struct stream *s;
 	struct zapi_labels zl;
 
@@ -2947,8 +2872,7 @@ static void zread_mpls_labels_replace(ZAPI_HANDLER_ARGS)
 	if (zapi_labels_validate(&zl) < 0)
 		return;
 
-	mpls_zapi_labels_process(true /*add*/, true /*replace*/, zvrf, &zl,
-				 zserv_client_number(client));
+	mpls_zapi_labels_process(true /*add*/, true /*replace*/, zvrf, &zl, &by);
 }
 
 static void zread_sr_policy_set(ZAPI_HANDLER_ARGS)
@@ -2979,10 +2903,10 @@ static void zread_sr_policy_set(ZAPI_HANDLER_ARGS)
 		return;
 
 	policy = zebra_sr_policy_find(zp.color, &zp.endpoint);
-	if (!policy) {
+	if (!policy)
 		policy = zebra_sr_policy_add(zp.color, &zp.endpoint, zp.name);
-		policy->sock = client->sock;
-	}
+	/* also one that an earlier session of pathd said */
+	policy->by = zserv_sayer(client, sr_policies);
 	/* TODO: per-VRF list of SR-TE policies. */
 	policy->zvrf = zvrf;
 
@@ -3017,35 +2941,31 @@ static void zread_sr_policy_delete(ZAPI_HANDLER_ARGS)
 	zebra_sr_policy_del(policy);
 }
 
-int zsend_sr_policy_notify_status(uint32_t color, struct ipaddr *endpoint,
-				  char *name, int status)
+int zsend_sr_policy_notify_status(const struct zebra_sr_policy *policy, int status)
 {
-	struct zserv *client;
+	struct zserv *client = zserv_client_of_number(policy->by.number);
 	struct stream *s;
 
-	client = zserv_find_client(ZEBRA_ROUTE_SRTE, 0);
 	if (!client) {
 		if (IS_ZEBRA_DEBUG_PACKET)
-			zlog_debug(
-				"Not notifying pathd about policy %s"
-				" status change to %d",
-				name, status);
+			zlog_debug("Not notifying pathd about policy %s"
+				   " status change to %d",
+				   policy->name, status);
 		return 0;
 	}
 
 	if (IS_ZEBRA_DEBUG_PACKET)
-		zlog_debug(
-			"Notifying pathd about policy %s status change"
-			" to %d",
-			name, status);
+		zlog_debug("Notifying pathd about policy %s status change"
+			   " to %d",
+			   policy->name, status);
 
 	s = stream_new(ZEBRA_MAX_PACKET_SIZ);
 	stream_reset(s);
 
 	zclient_create_header(s, ZEBRA_SR_POLICY_NOTIFY_STATUS, VRF_DEFAULT);
-	stream_putl(s, color);
-	stream_put_ipaddr(s, endpoint);
-	stream_write(s, name, SRTE_POLICY_NAME_MAX_LENGTH);
+	stream_putl(s, policy->color);
+	stream_put_ipaddr(s, &policy->endpoint);
+	stream_write(s, policy->name, SRTE_POLICY_NAME_MAX_LENGTH);
 	stream_putl(s, status);
 
 	stream_putw_at(s, 0, stream_get_endp(s));
@@ -3123,10 +3043,10 @@ static void zread_table_manager_connect(struct zserv *client,
 	client->instance = instance;
 
 	/*
-	 * Release previous labels of same protocol and instance.
-	 * This is done in case it restarted from an unexpected shutdown.
+	 * Release what the sessions before it of its protocol and instance have:
+	 * it can be here before zebra saw the end of the last one.
 	 */
-	release_daemon_table_chunks(client);
+	table_manager_connect(client);
 
 	zsend_table_manager_connect_response(client, vrf_id, 0);
 
@@ -3275,7 +3195,7 @@ static void zread_get_table_chunk(struct zserv *client, struct stream *msg,
 	/* Get data. */
 	STREAM_GETL(s, size);
 
-	tmc = assign_table_chunk(client->proto, client->instance, size, zvrf);
+	tmc = assign_table_chunk(client, size, zvrf);
 	if (!tmc)
 		flog_err(EC_ZEBRA_TM_CANNOT_ASSIGN_CHUNK,
 			 "%s: Unable to assign Table Chunk of size %u",
@@ -3627,7 +3547,6 @@ static void zread_vrf_label(ZAPI_HANDLER_ARGS)
 	mpls_label_t nlabel;
 	afi_t afi;
 	struct stream *s;
-	struct zebra_vrf *def_zvrf;
 	enum lsp_types_t ltype;
 
 	s = msg;
@@ -3639,12 +3558,8 @@ static void zread_vrf_label(ZAPI_HANDLER_ARGS)
 		return;
 	}
 
-	if (nlabel == zvrf->label[afi]) {
-		/*
-		 * Nothing to do here move along
-		 */
+	if (nlabel == MPLS_LABEL_NONE && zvrf->label[afi] == MPLS_LABEL_NONE)
 		return;
-	}
 
 	STREAM_GETC(s, ltype);
 
@@ -3659,42 +3574,12 @@ static void zread_vrf_label(ZAPI_HANDLER_ARGS)
 		return;
 	}
 
-	def_zvrf = zebra_vrf_lookup_by_id(VRF_DEFAULT);
-
-	if (zvrf->label[afi] != MPLS_LABEL_NONE) {
-		afi_t scrubber;
-		bool really_remove;
-
-		really_remove = true;
-		for (scrubber = AFI_IP; scrubber < AFI_MAX; scrubber++) {
-			if (scrubber == afi)
-				continue;
-
-			if (zvrf->label[scrubber] == MPLS_LABEL_NONE)
-				continue;
-
-			if (zvrf->label[afi] == zvrf->label[scrubber]) {
-				really_remove = false;
-				break;
-			}
-		}
-
-		if (really_remove)
-			mpls_lsp_uninstall(def_zvrf, ltype, zvrf->label[afi],
-					   NEXTHOP_TYPE_IFINDEX, NULL,
-					   ifp->ifindex, false /*backup*/);
-	}
-
-	if (nlabel != MPLS_LABEL_NONE) {
-		mpls_label_t out_label = MPLS_LABEL_IMPLICIT_NULL;
-		if (mpls_lsp_install(def_zvrf, ltype, nlabel, 1, &out_label, NEXTHOP_TYPE_IFINDEX,
-				     NULL, ifp->ifindex) < 0) {
-			zlog_debug("%s: Failed to install LSP for label %u", __func__, nlabel);
-		}
-	}
-
-	zvrf->label[afi] = nlabel;
-	zvrf->label_proto[afi] = client->proto;
+	zebra_mpls_vrf_label_set(zvrf, afi, nlabel,
+				 &(const struct zebra_vrf_label_said){
+					 .by = zserv_sayer(client, vrf_labels),
+					 .type = ltype,
+					 .ifindex = ifp->ifindex,
+				 });
 
 stream_failure:
 	return;
@@ -3712,7 +3597,7 @@ static inline void zread_rule(ZAPI_HANDLER_ARGS)
 	for (i = 0; i < total; i++) {
 		memset(&zpr, 0, sizeof(zpr));
 
-		zpr.sock = client->sock;
+		zpr.by = zserv_sayer(client, pbr_rules);
 		zpr.rule.vrf_id = hdr->vrf_id;
 
 		if (!zapi_pbr_rule_decode(s, &zpr.rule))
@@ -3784,7 +3669,7 @@ static inline void zread_tc_qdisc(ZAPI_HANDLER_ARGS)
 	for (i = 0; i < total; i++) {
 		memset(&qdisc, 0, sizeof(qdisc));
 
-		qdisc.sock = client->sock;
+		qdisc.by = zserv_sayer(client, tc_qdiscs);
 		STREAM_GETL(s, qdisc.qdisc.ifindex);
 		STREAM_GETL(s, qdisc.qdisc.kind);
 
@@ -3810,7 +3695,7 @@ static inline void zread_tc_class(ZAPI_HANDLER_ARGS)
 	for (i = 0; i < total; i++) {
 		memset(&class, 0, sizeof(class));
 
-		class.sock = client->sock;
+		class.by = zserv_sayer(client, tc_classes);
 		STREAM_GETL(s, class.class.ifindex);
 		STREAM_GETL(s, class.class.handle);
 		STREAM_GETL(s, class.class.kind);
@@ -3841,7 +3726,7 @@ static inline void zread_tc_filter(ZAPI_HANDLER_ARGS)
 	for (i = 0; i < total; i++) {
 		memset(&filter, 0, sizeof(filter));
 
-		filter.sock = client->sock;
+		filter.by = zserv_sayer(client, tc_filters);
 		STREAM_GETL(s, filter.filter.ifindex);
 		STREAM_GETL(s, filter.filter.handle);
 		STREAM_GETL(s, filter.filter.priority);
@@ -3960,7 +3845,7 @@ static inline void zread_tc_filter(ZAPI_HANDLER_ARGS)
 				.op = hdr->command == ZEBRA_TC_FILTER_ADD
 					      ? DPLANE_OP_TC_FILTER_ADD
 					      : DPLANE_OP_TC_FILTER_DELETE,
-				.sock = client->sock,
+				.session = zserv_client_number(client),
 				.error = EPERM,
 				.ifindex = filter.filter.ifindex,
 				.filter = &filter.filter,
@@ -3995,7 +3880,7 @@ static inline void zread_ipset(ZAPI_HANDLER_ARGS)
 	for (i = 0; i < total; i++) {
 		memset(&zpi, 0, sizeof(zpi));
 
-		zpi.sock = client->sock;
+		zpi.by = zserv_sayer(client, pbr_sets);
 		zpi.vrf_id = zvrf->vrf->vrf_id;
 		STREAM_GETL(s, zpi.unique);
 		STREAM_GETL(s, zpi.type);
@@ -4026,7 +3911,7 @@ static inline void zread_ipset_entry(ZAPI_HANDLER_ARGS)
 		memset(&zpi, 0, sizeof(zpi));
 		memset(&ipset, 0, sizeof(ipset));
 
-		zpi.sock = client->sock;
+		zpi.by = zserv_sayer(client, pbr_set_entries);
 		STREAM_GETL(s, zpi.unique);
 		STREAM_GET(&ipset.ipset_name, s, ZEBRA_IPSET_NAME_SIZE);
 		ipset.ipset_name[ZEBRA_IPSET_NAME_SIZE - 1] = '\0';
@@ -4196,7 +4081,7 @@ static inline void zread_iptable(ZAPI_HANDLER_ARGS)
 
 	zpi->interface_name_list = list_new();
 	zpi->interface_name_list->del = zebra_pbr_iptable_interface_name_list_free;
-	zpi->sock = client->sock;
+	zpi->by = zserv_sayer(client, pbr_iptables);
 	zpi->vrf_id = zvrf->vrf->vrf_id;
 	STREAM_GETL(s, zpi->unique);
 	STREAM_GETL(s, zpi->type);
@@ -4448,6 +4333,7 @@ void zserv_handle_commands(struct zserv *client, struct stream_fifo *fifo)
 		 * its routes cannot say that they are complete.
 		 */
 		if (!zserv_client_is_newest(client)) {
+			zserv_client_older_check(client);
 			if (IS_ZEBRA_DEBUG_PACKET && IS_ZEBRA_DEBUG_RECV)
 				zlog_debug("%s of an older session of %s dropped",
 					   zserv_command_string(hdr.command),
@@ -4492,7 +4378,7 @@ continue_loop:
 
 	/* Dispatch any special messages from the temp fifo */
 	if (stream_fifo_head(&temp_fifo) != NULL)
-		zebra_opaque_enqueue_batch(&temp_fifo);
+		zebra_opaque_enqueue_batch(client, &temp_fifo);
 
 	stream_fifo_deinit(&temp_fifo);
 }

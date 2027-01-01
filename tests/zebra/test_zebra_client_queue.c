@@ -33,7 +33,9 @@
 #include "zebra/zebra_dplane.h"
 #include "zebra/zebra_evpn.h"
 #include "zebra/zebra_nb.h"
+#include "zebra/zebra_pbr.h"
 #include "zebra/zebra_router.h"
+#include "zebra/zebra_tc.h"
 #include "zebra/zebra_vrf.h"
 #include "zebra/zebra_vxlan.h"
 #include "zebra/zserv.h"
@@ -873,7 +875,8 @@ int main(int argc, char **argv)
 	zserv_stale_client_list_init(&zrouter.stale_client_list);
 	zrouter.nhgs_id = hash_create(nhg_id_key, nhg_id_equal, "test NHGs");
 	zebra_rib_init();
-	zebra_evpn_init();
+	zebra_pbr_init();
+	zebra_tc_init();
 	def = vrf_get(VRF_DEFAULT, VRF_DEFAULT_NAME);
 	zvrf_default.vrf = def;
 	def->info = &zvrf_default;

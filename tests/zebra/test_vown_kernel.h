@@ -623,7 +623,6 @@ static void answer(const struct says *s)
 		const struct tc_filter f = { .ifindex = r->ifindex, .handle = r->handle };
 		const struct zebra_tc_result res = {
 			.op = r->on ? DPLANE_OP_TC_FILTER_ADD : DPLANE_OP_TC_FILTER_DELETE,
-			.sock = ZEBRA_TC_OWNER_ZEBRA,
 			.req_id = r->number,
 			.done = s->ok,
 			.error = s->error,

@@ -14,7 +14,6 @@
 extern struct label_manager lbl_mgr;
 
 /* shim out unused functions/variables to allow the lablemanager to compile*/
-DEFINE_KOOH(zserv_client_close, (struct zserv * client), (client));
 unsigned long zebra_debug_packet = 0;
 struct zserv *zserv_find_client_session(uint8_t proto, unsigned short instance,
 					uint32_t session_id)
@@ -40,10 +39,12 @@ static int test_client_connect(struct zserv *client, vrf_id_t vrf_id)
 	return 0;
 }
 
-static int test_client_disconnect(struct zserv *client)
+static int test_client_disconnect(struct zserv *client, const struct zebra_client_end *end)
 {
 	return 0;
 }
+
+static const struct zebra_sayer by = { .number = 1, .proto = 10, .instance = 55 };
 
 /* external test hook functions */
 static int lm_get_chunk_pi(struct label_manager_chunk **lmc,
@@ -51,9 +52,9 @@ static int lm_get_chunk_pi(struct label_manager_chunk **lmc,
 			   uint32_t base, vrf_id_t vrf_id)
 {
 	if (base == 0)
-		*lmc = create_label_chunk(10, 55, 0, 1, 50, 50 + size, true);
+		*lmc = create_label_chunk(&by, 0, 1, 50, 50 + size, true);
 	else
-		*lmc = assign_label_chunk(10, 55, 0, 1, size, base);
+		*lmc = assign_label_chunk(&by, 0, 1, size, base);
 
 	return 0;
 }
@@ -92,19 +93,17 @@ static void test_lp_plugin(void)
 {
 	struct label_manager_chunk *lmc;
 
-	lmc = assign_label_chunk(10, 55, 0, 1, 50, 0);
-	fprintf(stdout,
-		"chunk: start %u end %u proto %u instance %u session %u keep %s\n",
-		lmc->start, lmc->end, lmc->proto, lmc->instance,
-		lmc->session_id, lmc->keep ? "yes" : "no");
+	lmc = assign_label_chunk(&by, 0, 1, 50, 0);
+	fprintf(stdout, "chunk: start %u end %u proto %u instance %u session %u keep %s\n",
+		lmc->start, lmc->end, lmc->by.proto, lmc->by.instance, lmc->session_id,
+		lmc->keep ? "yes" : "no");
 	list_delete_node(lbl_mgr.lc_list, listnode_lookup(lbl_mgr.lc_list, lmc));
 	delete_label_chunk(lmc);
 
-	lmc = assign_label_chunk(10, 55, 0, 1, 50, 100);
-	fprintf(stdout,
-		"chunk: start %u end %u proto %u instance %u session %u keep %s\n",
-		lmc->start, lmc->end, lmc->proto, lmc->instance,
-		lmc->session_id, lmc->keep ? "yes" : "no");
+	lmc = assign_label_chunk(&by, 0, 1, 50, 100);
+	fprintf(stdout, "chunk: start %u end %u proto %u instance %u session %u keep %s\n",
+		lmc->start, lmc->end, lmc->by.proto, lmc->by.instance, lmc->session_id,
+		lmc->keep ? "yes" : "no");
 	release_label_chunk(10, 55, 0, lmc->start, lmc->end);
 }
 
@@ -122,7 +121,5 @@ int main(int argc, char **argv)
 	test_lp_plugin();
 	lp_plugin_cleanup();
 
-	/* this keeps the compiler happy */
-	hook_call(zserv_client_close, NULL);
 	return 0;
 }

@@ -846,7 +846,6 @@ int main(int argc, char **argv)
 	zrouter.nhgs = hash_create_size(8, zebra_nhg_hash_key, zebra_nhg_hash_equal, "groups");
 	zrouter.nhgs_id = hash_create_size(8, zebra_nhg_id_key, zebra_nhg_hash_id_equal,
 					   "groups by id");
-	zebra_evpn_init();
 	zebra_vxlan_init();
 	vrf = vrf_get(VRF_DEFAULT, VRF_DEFAULT_NAME);
 	/* enabled before zebra's callbacks are there, which open a socket for it */

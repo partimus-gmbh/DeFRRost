@@ -134,11 +134,10 @@ void srv6_manager_get_locator_call(struct srv6_locator **locator,
 	hook_call(srv6_manager_get_locator, locator, client, locator_name);
 }
 
-static int zebra_srv6_cleanup(struct zserv *client)
+unsigned long zebra_client_end_srv6_sids(struct zserv *client, const struct zebra_client_end *end)
 {
 	/* Client has disconnected, let's release all the SIDs allocated by it. */
-	release_daemon_srv6_sids(client);
-	return 0;
+	return release_daemon_srv6_sids(client);
 }
 
 /* --- Zebra SRv6 SID context management functions -------------------------- */
@@ -1126,18 +1125,13 @@ struct zebra_srv6 *zebra_srv6_get_default(void)
  * It first searches through the list to check if there's one available
  * (previously released). Otherwise it creates and assigns a new one
  *
- * @param proto Daemon protocol of client, to identify the owner
- * @param instance Instance, to identify the owner
- * @param session_id SessionID of client
- * @param name Name of SRv6-locator
+ * @param client Session that asks, the owner from now on
+ * @param locator_name Name of SRv6-locator
  * @return Pointer to the assigned srv6-locator chunk,
  *         or NULL if the request could not be satisfied
  */
-static struct srv6_locator *
-assign_srv6_locator_chunk(uint8_t proto,
-			  uint16_t instance,
-			  uint32_t session_id,
-			  const char *locator_name)
+static struct srv6_locator *assign_srv6_locator_chunk(const struct zserv *client,
+						      const char *locator_name)
 {
 	bool chunk_found = false;
 	struct listnode *node = NULL;
@@ -1152,7 +1146,8 @@ assign_srv6_locator_chunk(uint8_t proto,
 	}
 
 	for (ALL_LIST_ELEMENTS_RO((struct list *)loc->chunks, node, chunk)) {
-		if (chunk->proto != NO_PROTO && chunk->proto != proto)
+		if (chunk->proto != NO_PROTO &&
+		    (chunk->proto != client->proto || chunk->instance != client->instance))
 			continue;
 		chunk_found = true;
 		break;
@@ -1163,9 +1158,10 @@ assign_srv6_locator_chunk(uint8_t proto,
 		return NULL;
 	}
 
-	chunk->proto = proto;
-	chunk->instance = instance;
-	chunk->session_id = session_id;
+	chunk->proto = client->proto;
+	chunk->instance = client->instance;
+	chunk->session_id = client->session_id;
+	chunk->session = zserv_client_number(client);
 	return loc;
 }
 
@@ -1176,8 +1172,7 @@ static int zebra_srv6_manager_get_locator_chunk(struct srv6_locator **loc,
 {
 	int ret = 0;
 
-	*loc = assign_srv6_locator_chunk(client->proto, client->instance,
-					 client->session_id, locator_name);
+	*loc = assign_srv6_locator_chunk(client, locator_name);
 
 	if (!*loc)
 		flog_err(EC_ZEBRA_SRV6_ALLOCATION_FAIL,
@@ -1193,6 +1188,15 @@ static int zebra_srv6_manager_get_locator_chunk(struct srv6_locator **loc,
 								    vrf_id,
 								    *loc);
 	return ret;
+}
+
+static void srv6_locator_chunk_unowned(struct srv6_locator_chunk *chunk)
+{
+	chunk->proto = NO_PROTO;
+	chunk->instance = 0;
+	chunk->session_id = 0;
+	chunk->session = 0;
+	chunk->keep = 0;
 }
 
 /**
@@ -1226,10 +1230,7 @@ static int release_srv6_locator_chunk(uint8_t proto, uint16_t instance,
 		    chunk->instance != instance ||
 		    chunk->session_id != session_id)
 			continue;
-		chunk->proto = NO_PROTO;
-		chunk->instance = 0;
-		chunk->session_id = 0;
-		chunk->keep = 0;
+		srv6_locator_chunk_unowned(chunk);
 		ret = 0;
 		break;
 	}
@@ -1254,51 +1255,29 @@ static int zebra_srv6_manager_release_locator_chunk(struct zserv *client,
 					  client->session_id, locator_name);
 }
 
-/**
- * Release srv6-locator chunks from a client.
- *
- * Called on client disconnection or reconnection. It only releases chunks
- * with empty keep value.
- *
- * @param proto Daemon protocol of client, to identify the owner
- * @param instance Instance, to identify the owner
- * @return Number of chunks released
- */
-int release_daemon_srv6_locator_chunks(struct zserv *client)
+unsigned long zebra_client_end_srv6_locator_chunks(struct zserv *client,
+						   const struct zebra_client_end *end)
 {
-	int ret;
-	int count = 0;
-	struct zebra_srv6 *srv6 = zebra_srv6_get_default();
-	struct listnode *loc_node;
-	struct listnode *chunk_node;
-	struct srv6_locator *loc;
+	struct listnode *loc_node, *chunk_node;
 	struct srv6_locator_chunk *chunk;
+	struct srv6_locator *loc;
+	unsigned long n = 0;
 
-	if (IS_ZEBRA_DEBUG_SRV6)
-		zlog_debug("%s: Releasing chunks for client proto %s, instance %d, session %u",
-			   __func__, zebra_route_string(client->proto),
-			   client->instance, client->session_id);
-
-	for (ALL_LIST_ELEMENTS_RO(srv6->locators, loc_node, loc)) {
+	for (ALL_LIST_ELEMENTS_RO(zebra_srv6_get_default()->locators, loc_node, loc))
 		for (ALL_LIST_ELEMENTS_RO(loc->chunks, chunk_node, chunk)) {
-			if (chunk->proto == client->proto &&
-			    chunk->instance == client->instance &&
-			    chunk->session_id == client->session_id &&
-			    chunk->keep == 0) {
-				ret = release_srv6_locator_chunk(
-						chunk->proto, chunk->instance,
-						chunk->session_id, loc->name);
-				if (ret == 0)
-					count++;
-			}
+			const struct zebra_sayer by = {
+				.number = chunk->session,
+				.proto = chunk->proto,
+				.instance = chunk->instance,
+				.kind = ZEBRA_KIND_srv6_locator_chunks,
+			};
+
+			if (chunk->keep || !zebra_client_end_takes(end, &by))
+				continue;
+			srv6_locator_chunk_unowned(chunk);
+			n++;
 		}
-	}
-
-	if (IS_ZEBRA_DEBUG_SRV6)
-		zlog_debug("%s: Released %d srv6-locator chunks",
-			   __func__, count);
-
-	return count;
+	return n;
 }
 
 void zebra_srv6_encap_src_addr_set(struct in6_addr *encap_src_addr)
@@ -2999,7 +2978,6 @@ void zebra_srv6_terminate(void)
 
 void zebra_srv6_init(void)
 {
-	hook_register(zserv_client_close, zebra_srv6_cleanup);
 	hook_register(srv6_manager_get_chunk,
 		      zebra_srv6_manager_get_locator_chunk);
 	hook_register(srv6_manager_release_chunk,

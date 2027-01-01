@@ -90,7 +90,6 @@ static int zebra_ptm_handle_msg_cb(void *arg, void *in_ctxt);
 void zebra_bfd_peer_replay_req(void);
 void zebra_ptm_send_status_req(void);
 void zebra_ptm_reset_status(int ptm_disable);
-static int zebra_ptm_bfd_client_deregister(struct zserv *client);
 
 const char ZEBRA_PTM_SOCK_NAME[] = "\0/var/run/ptmd.socket";
 
@@ -123,8 +122,6 @@ void zebra_ptm_init(void)
 	ptm_cb.reconnect_time = ZEBRA_PTM_RECONNECT_TIME_INITIAL;
 
 	ptm_cb.ptm_sock = -1;
-
-	hook_register(zserv_client_close, zebra_ptm_bfd_client_deregister);
 }
 
 void zebra_ptm_finish(void)
@@ -1246,7 +1243,11 @@ static void zebra_ptm_send_clients(struct stream *msg)
 	stream_free(msg);
 }
 
-static int _zebra_ptm_bfd_client_deregister(struct zserv *zs)
+/*
+ * The BFD daemon is told that the daemon of the session is gone, which ends what it
+ * asked for.
+ */
+unsigned long zebra_client_end_bfd_requests(struct zserv *zs, const struct zebra_client_end *end)
 {
 	struct stream *msg;
 	struct ptm_process *pp;
@@ -1259,7 +1260,7 @@ static int _zebra_ptm_bfd_client_deregister(struct zserv *zs)
 	if (pp == NULL) {
 		flog_err(EC_ZEBRA_PTM_BFD_PID_TRACKING_FAILED,
 			 "%s:%d failed to find process pid registration", __FILE__, __LINE__);
-		return -1;
+		return 0;
 	}
 
 	/* Generate, send message and free() daemon related data. */
@@ -1294,19 +1295,11 @@ void zebra_ptm_init(void)
 {
 	/* Initialize the ptm process information list. */
 	TAILQ_INIT(&ppqueue);
-
-	/*
-	 * Send deregistration messages to BFD daemon when some other
-	 * daemon closes. This will help avoid sending daemons
-	 * unnecessary notification messages.
-	 */
-	hook_register(zserv_client_close, _zebra_ptm_bfd_client_deregister);
 }
 
 void zebra_ptm_finish(void)
 {
-	/* Remove the client disconnect hook and free all memory. */
-	hook_unregister(zserv_client_close, _zebra_ptm_bfd_client_deregister);
+	/* Free all memory. */
 	pp_free_all();
 }
 

@@ -1627,13 +1627,13 @@ static int if_pd_session_end(struct interface *ifp, void *arg)
  * of the daemon is there. That one says for itself what it wants. The end of
  * zebra is no end of a client, the kernel keeps what it holds.
  */
-static int if_pd_client_close(struct zserv *client)
+unsigned long zebra_client_end_protodown(struct zserv *client, const struct zebra_client_end *end)
 {
-	struct pd_session_end end = { .who = ZEBRA_PD_SHARP, .session = client->number };
+	struct pd_session_end pd_end = { .who = ZEBRA_PD_SHARP, .session = client->number };
 
 	if (zebra_router_in_shutdown() || client->proto != ZEBRA_ROUTE_SHARP)
 		return 0;
-	zebra_ns_ifp_walk_all(if_pd_session_end, &end);
+	zebra_ns_ifp_walk_all(if_pd_session_end, &pd_end);
 	return 0;
 }
 
@@ -4989,7 +4989,6 @@ void zebra_if_init(void)
 	/* Initialize interface and new hook. */
 	hook_register_prio(if_add, 0, if_zebra_new_hook);
 	hook_register_prio(if_del, 0, if_zebra_delete_hook);
-	hook_register(zserv_client_close, if_pd_client_close);
 
 	install_element(VIEW_NODE, &show_interface_cmd);
 	install_element(VIEW_NODE, &show_interface_vrf_all_cmd);
