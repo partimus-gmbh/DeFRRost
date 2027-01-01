@@ -39,6 +39,7 @@ from lib.evpn_segment import link_hold_ok
 from lib.topogen import get_topogen
 from port_active import (
     MEMBER,
+    VTEP,
     announced,
     configured,
     lab,
@@ -178,7 +179,15 @@ def test_a_port_comes_up_beside_a_next_hop_that_can_not_be_elected():
 
 
 def test_the_role_is_not_given_to_a_node_of_the_bgpd_before():
-    "leaf2 goes while bgpd of leaf1 restarts gracefully, and zebra has it until that is over."
+    """leaf2 goes while bgpd of leaf1 restarts gracefully, and zebra has it until that is over.
+    The VLANs of leaf1 are closed without a bgpd, and it stays announced."""
+
+    def stays_announced(seconds, what):
+        for _ in range(seconds * 2):
+            es = zebra_es("leaf1")
+            assert es.get("canServe"), "%s: %s" % (what, es)
+            topotest.sleep(0.5, what)
+
     host.graceful(True)
     try:
         host.in_order()
@@ -186,9 +195,12 @@ def test_the_role_is_not_given_to_a_node_of_the_bgpd_before():
         host.cmd("leaf2", "ip link set leaf2-eth0 down")
         lost.host_link("leaf2", "down")
         host.lacp_lost(True)
-        lost.stays("leaf1", lost.LOST[RATE] + 2, "bgpd is away")
+        stays_announced(lost.LOST[RATE] + 2, "bgpd is away")
+        vteps = [vtep["vtep"] for vtep in zebra_es("leaf1").get("vteps", [])]
+        assert vteps == [VTEP["leaf2"]], vteps
         start_daemons("leaf1", "bgpd")
-        lost.stays("leaf1", 30, "bgpd is back, leaf2 is not")
+        stays_announced(30, "bgpd is back, leaf2 is not")
+        lost.stays("leaf1", 5, "leaf1 is alone")
         host.cmd("leaf2", "ip link set leaf2-eth0 up")
         lost.host_link("leaf2", "up")
         within(30, lambda: host.serves_the_host("leaf2"), "leaf2 is back, and serves")
