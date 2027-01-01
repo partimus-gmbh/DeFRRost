@@ -94,11 +94,14 @@ static char **mgmt_be_client_names;
 struct mgmt_be_record {
 	char *name; /* darr */
 	struct mgmt_be_start start;
-	char *now_reason; /* darr, of the connection it has now */
-	char *reason;	  /* darr, of start.last */
-	time_t connected; /* when it connected, now or at last */
-	time_t ended;	  /* when its last connection ended */
-	time_t ran;	  /* when it last had its configuration, 0: never, at the end of that */
+	char *now_reason;     /* darr, of the connection it has now */
+	time_t now_connected; /* when it began */
+	/* of the connection whose end is start.last */
+	char *reason; /* darr */
+	time_t connected;
+	time_t ended;
+	/* when a connection ended on which it had its configuration, 0: none did */
+	time_t ran;
 };
 static struct mgmt_be_record *be_records; /* darr */
 static time_t be_records_since;
@@ -626,9 +629,13 @@ int mgmt_be_adapter_send(struct mgmt_be_client_adapter *adapter, void *_msg)
 	     txn_id);
 
 	ret = mgmt_msg_native_send_msg(adapter->conn, msg, false);
-	if (ret)
+	if (ret) {
 		_log_err("Failed sending %s to '%s' txn-id: %" PRIu64,
 			 mgmt_msg_code_name(msg->code), adapter->name, txn_id);
+		/* the connection ends by it: here, so that no caller has to tell why */
+		mgmt_be_adapter_start_event(adapter, MGMT_BE_START_DROPPED,
+					    "mgmtd could not send it a message");
+	}
 	return ret;
 }
 
@@ -668,7 +675,7 @@ static void be_start_event(const char *name, enum mgmt_be_start_event event, con
 		return;
 	record = be_record_find(name);
 	if (!record) {
-		/* a name comes from a subscribe: as many as there are client ids */
+		/* it has a client id: there are as many records at most */
 		if (event != MGMT_BE_START_CONNECTED ||
 		    darr_len(be_records) >= MGMTD_BE_CLIENT_ID_MAX)
 			return;
@@ -679,12 +686,13 @@ static void be_start_event(const char *name, enum mgmt_be_start_event event, con
 	was = record->start.step;
 	takes = mgmt_be_start_step(&record->start, event);
 	if (event == MGMT_BE_START_CONNECTED) {
-		record->connected = time(NULL);
+		record->now_connected = time(NULL);
 		darr_free(record->now_reason);
 	} else if (event == MGMT_BE_START_GONE) {
 		if (was == MGMT_BE_STEP_CONFIGURED)
 			record->ran = time(NULL);
 		if (takes) {
+			record->connected = record->now_connected;
 			record->ended = time(NULL);
 			darr_free(record->reason);
 			if (mgmt_be_end_has_reason(record->start.last)) {
@@ -701,13 +709,15 @@ static void be_start_event(const char *name, enum mgmt_be_start_event event, con
 		darr_free(record->reason);
 }
 
-/* A subscribe of name that mgmtd does not take: a start that ended with it */
+/*
+ * A subscribe of name that mgmtd does not take. It makes no backend, so only
+ * one that is known and down has a start that failed by it.
+ */
 static void be_record_refused(const char *name, const char *why)
 {
 	const struct mgmt_be_record *record = be_record_find(name);
 
-	/* another connection of that name is up */
-	if (record && record->start.step != MGMT_BE_STEP_DOWN)
+	if (!record || record->start.step != MGMT_BE_STEP_DOWN)
 		return;
 	be_start_event(name, MGMT_BE_START_CONNECTED, NULL);
 	be_start_event(name, MGMT_BE_START_DROPPED, why);
@@ -1055,7 +1065,7 @@ void mgmt_be_adapter_down_write(struct vty *vty, bool uj)
 	}
 	vty_out(vty, "  Total: %u\n", be_records_down());
 	vty_out(vty,
-		"  A daemon that is neither here nor in show mgmt backend-adapter all did not connect since mgmtd started at %s: mgmtd saw nothing of it, its own log tells why\n",
+		"  A daemon that is neither here nor in show mgmt backend-adapter all was no backend of this mgmtd, which started at %s: its own log tells why, or mgmtd's when mgmtd turned it away\n",
 		be_time_str(be_records_since, buf, sizeof(buf)));
 }
 
