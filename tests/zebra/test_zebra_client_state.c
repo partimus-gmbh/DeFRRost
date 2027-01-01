@@ -122,6 +122,8 @@ static bool says_installed(uint16_t command, struct stream *msg)
 /* the opaque messages that got somewhere, by their type, in the thread that hands them on */
 static _Atomic unsigned int opaque_got[256];
 static struct zserv *_Atomic opaque_to[256];
+/* how often it was said that a type has a receiver, and that it has none any more */
+static _Atomic unsigned int opaque_notified[2];
 
 /*
  * While closed the thread of the opaque messages waits at the next one that it hands on,
@@ -161,6 +163,9 @@ int __wrap_zserv_send_message(struct zserv *client, struct stream *msg)
 
 		opaque_to[type] = client;
 		opaque_got[type]++;
+	} else if (hdr.command == ZEBRA_OPAQUE_NOTIFY) {
+		(void)stream_getc(msg);
+		opaque_notified[!stream_getc(msg)]++;
 	} else {
 		told = client;
 	}
@@ -809,6 +814,79 @@ static void opaque_for_another_session(void)
 	check("opaque registration", "the message goes to the session that it names",
 	      ok && opaque_to[11] == life.client);
 	ends(&life);
+}
+
+/* A message of the type for the session of that name alone. */
+static void opaque_sent_to(const struct zserv *receiver, uint32_t type)
+{
+	struct stream *s = message(ZEBRA_OPAQUE_MESSAGE);
+
+	stream_putl(s, type);
+	stream_putw(s, ZAPI_OPAQUE_FLAG_UNICAST);
+	stream_putc(s, observer->proto);
+	stream_putw(s, observer->instance);
+	stream_putl(s, observer->session_id);
+	stream_putc(s, receiver->proto);
+	stream_putw(s, receiver->instance);
+	stream_putl(s, receiver->session_id);
+	says(observer, s);
+}
+
+/* Whether those who ask about the type heard so often of a receiver, and of none any more. */
+static bool opaque_heard(unsigned int receiver, unsigned int none)
+{
+	opaque_done();
+	return opaque_notified[0] == receiver && opaque_notified[1] == none;
+}
+
+/* The observer hears of a receiver and sends to it. That one ends in between. */
+static void opaque_receiver_ends(void)
+{
+	struct life old = begins(ZEBRA_ROUTE_LDP, 0), new;
+	struct stream *s = message(ZEBRA_OPAQUE_NOTIFY);
+	bool ok;
+
+	stream_putc(s, 1);
+	stream_putc(s, 1);
+	stream_putl(s, 10);
+	stream_putc(s, observer->proto);
+	stream_putw(s, observer->instance);
+	stream_putl(s, observer->session_id);
+	says(observer, s);
+	opaque_says(&old, 0);
+	ok = opaque_heard(1, 0);
+
+	/* the thread sees the message behind the end, and the next session has the name */
+	gate_closed = true;
+	opaque_sent(OPAQUE_LAST);
+	while (sem_wait(&at_gate))
+		;
+	opaque_got[10] = 0;
+	opaque_sent_to(old.client, 10);
+	ends(&old);
+	new = begins(ZEBRA_ROUTE_LDP, 0);
+	sem_post(&gate_opens);
+	ok = opaque_heard(1, 1) && ok && !opaque_got[10];
+	opaque_says(&new, 0);
+	ok = opaque_heard(2, 1) && ok;
+	opaque_sent_to(new.client, 10);
+	opaque_done();
+	check("opaque registration", "who is told of a receiver sends to that one alone",
+	      ok && opaque_got[10] == 1 && opaque_to[10] == new.client);
+
+	/* the next session registers in front of the late end: nothing was without a receiver */
+	old = new;
+	new = begins(ZEBRA_ROUTE_LDP, 0);
+	opaque_says(&new, 0);
+	opaque_sent_to(new.client, 10);
+	opaque_done();
+	ok = opaque_got[10] == 2 && opaque_to[10] == new.client;
+	ends(&old);
+	opaque_sent_to(new.client, 10);
+	check("opaque registration", "a late end is no end of the receiver",
+	      opaque_heard(2, 1) && ok && opaque_got[10] == 3);
+	ends(&new);
+	check("opaque registration", "the end of the last one is told", opaque_heard(2, 2));
 }
 
 /* One client sends more than the thread takes in a turn, at once. */
@@ -2055,6 +2133,38 @@ static void entries_go_with_their_set(void)
 	ends(&new);
 }
 
+/*
+ * The same, and the kernel has not answered for the entry: old and next session asked,
+ * and the set goes in front of the answer.
+ */
+static void entries_go_before_the_answer(void)
+{
+	struct life old = begins(ZEBRA_ROUTE_BGP, 0), new;
+	bool ok;
+
+	ipset_entry_says(&old, 0);
+	requests_come();
+	new = begins(ZEBRA_ROUTE_BGP, 0);
+	entry_alone_says(&new, 0);
+	entry_alone_says(&new, 1);
+	ends(&old);
+	requests_come();
+	ok = nrequests && !ipset_entry_there(0) && !ipset_entry_there(1);
+	kernel_done();
+	check("PBR set", "it goes in front of the answers about its entries",
+	      ok && !kernel[IPSETS] && !ipset_there(0));
+	ipset_entry_says(&new, 0);
+	requests_come();
+	kernel_done();
+	check("PBR set", "the next session has it anew behind that",
+	      kernel[IPSETS] == 1 && kernel[IPSET_ENTRIES] == 1 && ipset_entry_there(0));
+	ends(&new);
+	requests_come();
+	kernel_done();
+	check("PBR set", "nothing is left in the kernel",
+	      !kernel[IPSETS] && !kernel[IPSET_ENTRIES]);
+}
+
 /* The daemon starts again. The process of its last life has ended before that, or lives. */
 static bool older_warned(bool lives)
 {
@@ -2175,11 +2285,13 @@ int main(int argc, char **argv)
 	for (unsigned int i = 0; i < array_size(kinds); i++)
 		if (kinds[i].in_kernel)
 			every_path(&kinds[i]);
+	entries_go_before_the_answer();
 	kernel_over = true;
 	labels_of_two();
 	late_answer();
 	opaque_to_an_ended_one();
 	opaque_for_another_session();
+	opaque_receiver_ends();
 	opaque_in_turns();
 	restart_keeps_ra();
 	same_range_again();

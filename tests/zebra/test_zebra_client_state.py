@@ -52,6 +52,12 @@ for kind in KINDS:
         TestZebraClientState.okfail(
             kind + ", each path of a restart ends with what the kernel should have"
         )
+for case in [
+    "it goes in front of the answers about its entries",
+    "the next session has it anew behind that",
+    "nothing is left in the kernel",
+]:
+    TestZebraClientState.okfail("PBR set, " + case)
 TestZebraClientState.okfail(
     "label on a route, each word of two daemons on it, in each state"
 )
@@ -61,6 +67,9 @@ TestZebraClientState.okfail(
 for case in [
     "a message for one that ended does not go to the next one",
     "the message goes to the session that it names",
+    "who is told of a receiver sends to that one alone",
+    "a late end is no end of the receiver",
+    "the end of the last one is told",
     "a turn has an end inside of what one client sent",
 ]:
     TestZebraClientState.okfail("opaque registration, " + case)
