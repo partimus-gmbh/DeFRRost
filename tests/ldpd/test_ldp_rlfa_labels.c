@@ -37,7 +37,7 @@ static int failed;
 static unsigned int told;
 static struct zapi_rlfa_response last;
 
-static struct lde_nbr nexthop, other, pq;
+static struct lde_nbr nexthop, other, pq, late;
 
 static int lde_nbr_cmp(const struct lde_nbr *a, const struct lde_nbr *b)
 {
@@ -343,7 +343,7 @@ static void hears_nothing(const char *name)
 
 int main(void)
 {
-	struct ldp_rlfa_client *rclient, *second;
+	struct ldp_rlfa_client *rclient, *second, *third;
 	struct iface iface = { .ifindex = IFINDEX };
 
 	setvbuf(stdout, NULL, _IONBF, 0);
@@ -443,6 +443,34 @@ int main(void)
 	mapping(&nexthop, PQ, 104);
 	has("the label of the next hop is one of a PQ node too", 203, &nexthop, 104);
 
+	/* the address of a PQ node that has another LSR ID */
+	next_hop("10.0.9.9", nexthop.id, IFINDEX);
+	announced("10.0.9.9");
+	mapping(&nexthop, "10.0.9.9", 300);
+	mapping(&other, DESTINATION, 400);
+	address(&other, "10.0.9.9");
+	third = client(DESTINATION, ip("10.0.9.9"), 1);
+	told = 0;
+	lde_rlfa_check(third);
+	has("a PQ node by its address", 400, &nexthop, 300);
+	mapping(&other, DESTINATION, 401);
+	has("another label of it", 401, &nexthop, 300);
+	withdraw(&other, DESTINATION, 401);
+	has_no_pq_label("it withdraws its label");
+	mapping(&other, DESTINATION, 402);
+	has("it has a label again", 402, &nexthop, 300);
+	address_withdrawn(&other, "10.0.9.9");
+	has_no_pq_label("it withdraws the address");
+	address(&other, "10.0.9.9");
+	has("it says the address again", 402, &nexthop, 300);
+	neighbor(&late, 4, "10.0.9.9");
+	mapping(&late, DESTINATION, 500);
+	has("a neighbor that has the address as its LSR ID", 500, &nexthop, 300);
+	mapping(&other, DESTINATION, 403);
+	hears_nothing("another label of the one before");
+
+	rlfa_client_del(third);
+	withdraw_wildcard(&late, NO_LABEL);
 	rlfa_client_del(second);
 	rlfa_client_del(rclient);
 	withdraw_wildcard(&pq, NO_LABEL);

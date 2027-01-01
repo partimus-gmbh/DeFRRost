@@ -38,6 +38,14 @@ for name in [
     "two next hops on an interface that comes up",
     "one of them is left",
     "the label of the next hop is one of a PQ node too",
+    "a PQ node by its address",
+    "another label of it",
+    "it withdraws its label",
+    "it has a label again",
+    "it withdraws the address",
+    "it says the address again",
+    "a neighbor that has the address as its LSR ID",
+    "another label of the one before",
     "the client is gone",
 ]:
     TestLdpRlfaLabels.okfail(name)
