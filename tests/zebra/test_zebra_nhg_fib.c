@@ -43,6 +43,7 @@
 #include "zebra/zebra_nhg_private.h"
 #include "zebra/zebra_pbr.h"
 #include "zebra/zebra_router.h"
+#include "zebra/zebra_tc.h"
 #include "zebra/zebra_vrf.h"
 #include "zebra/zserv.h"
 
@@ -2152,6 +2153,7 @@ static void setup(void)
 	cmd_init(0);
 	zebra_rib_init();
 	zebra_pbr_init();
+	zebra_tc_init();
 
 	vrf = vrf_get(VRF_DEFAULT, VRF_DEFAULT_NAME);
 	zvrf_default.vrf = vrf;

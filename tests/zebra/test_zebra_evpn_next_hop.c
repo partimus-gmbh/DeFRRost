@@ -79,6 +79,7 @@
 #include "zebra/zebra_vxlan_private.h"
 #include "zebra/zebra_evpn_vxlan.h"
 #include "zebra/zebra_pbr.h"
+#include "zebra/zebra_tc.h"
 #include "zebra/zserv.h"
 
 #include "tests/zebra/test_zebra_evpn_bgpd.h"
@@ -4239,6 +4240,7 @@ int main(int argc, char **argv)
 	zrouter.ra_wheel = wheel_init(zrouter.master, 1000, 1, ra_key, ra_run, NULL);
 	zebra_rib_init();
 	zebra_pbr_init();
+	zebra_tc_init();
 	/* no wait before a run, and none for the dataplane, whose thread does not run */
 	zrouter.ribq->spec.hold = 0;
 	dplane_set_in_queue_limit(UINT32_MAX, true);

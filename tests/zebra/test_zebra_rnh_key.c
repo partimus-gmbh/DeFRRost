@@ -38,6 +38,7 @@
 #include "zebra/zebra_policy_bind.h"
 #include "zebra/zebra_policy_clauses.h"
 #include "zebra/zebra_router.h"
+#include "zebra/zebra_tc.h"
 #include "zebra/zebra_vrf.h"
 #include "zebra/zebra_vxlan.h"
 #include "zebra/zserv.h"
@@ -1446,6 +1447,7 @@ static void setup(void)
 	cmd_init(0);
 	zebra_rib_init();
 	zebra_pbr_init();
+	zebra_tc_init();
 	zebra_vxlan_init();
 	policy_hold_step_set(zebra_policy_bind_step);
 	zebra_rnh_init();

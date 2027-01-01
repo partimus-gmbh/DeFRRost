@@ -55,6 +55,9 @@ enum zebra_gr_keeper {
 	KIND(pbr_iptables, "PBR iptable rules", NOBODY, NONE)                                     \
 	KIND(pbr_set_entries, "PBR set entries", NOBODY, NONE)                                    \
 	KIND(pbr_sets, "PBR sets", NOBODY, NONE)                                                  \
+	KIND(tc_filters, "tc filters", NOBODY, NONE)                                              \
+	KIND(tc_classes, "tc classes", NOBODY, NONE)                                              \
+	KIND(tc_qdiscs, "tc qdiscs", NOBODY, NONE)                                                \
 	KIND(label_ranges, "label ranges", NOBODY, NONE)                                          \
 	KIND(unicast_routes, "unicast routes", ITS_VRF, UNICAST)                                  \
 	/* no client says that they are complete */                                               \

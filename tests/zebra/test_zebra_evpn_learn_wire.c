@@ -52,6 +52,7 @@
 #include "zebra/zebra_neigh.h"
 #include "zebra/zebra_pbr.h"
 #include "zebra/zebra_router.h"
+#include "zebra/zebra_tc.h"
 #include "zebra/zebra_vrf.h"
 #include "zebra/zebra_vxlan.h"
 #include "zebra/zebra_vxlan_if.h"
@@ -622,6 +623,7 @@ int main(int argc, char **argv)
 	zrouter.ra_wheel = wheel_init(zrouter.master, 1000, 1, ra_key, ra_run, NULL);
 	zebra_rib_init();
 	zebra_pbr_init();
+	zebra_tc_init();
 	dplane_set_in_queue_limit(UINT32_MAX, true);
 	zebra_vxlan_init();
 	zebra_neigh_init();

@@ -991,10 +991,7 @@ void zsend_tc_notify_owner(const struct zebra_tc_result *result)
 	struct zserv *client;
 	struct stream *s;
 
-	frr_each (zserv_client_list, &zrouter.client_list, client) {
-		if (client->sock == result->sock)
-			break;
-	}
+	client = zserv_client_of_number(result->session);
 	if (!client)
 		return;
 
@@ -3764,7 +3761,7 @@ static inline void zread_tc_qdisc(ZAPI_HANDLER_ARGS)
 	for (i = 0; i < total; i++) {
 		memset(&qdisc, 0, sizeof(qdisc));
 
-		qdisc.sock = client->sock;
+		qdisc.by = zserv_sayer(client, tc_qdiscs);
 		STREAM_GETL(s, qdisc.qdisc.ifindex);
 		STREAM_GETL(s, qdisc.qdisc.kind);
 
@@ -3790,7 +3787,7 @@ static inline void zread_tc_class(ZAPI_HANDLER_ARGS)
 	for (i = 0; i < total; i++) {
 		memset(&class, 0, sizeof(class));
 
-		class.sock = client->sock;
+		class.by = zserv_sayer(client, tc_classes);
 		STREAM_GETL(s, class.class.ifindex);
 		STREAM_GETL(s, class.class.handle);
 		STREAM_GETL(s, class.class.kind);
@@ -3821,7 +3818,7 @@ static inline void zread_tc_filter(ZAPI_HANDLER_ARGS)
 	for (i = 0; i < total; i++) {
 		memset(&filter, 0, sizeof(filter));
 
-		filter.sock = client->sock;
+		filter.by = zserv_sayer(client, tc_filters);
 		STREAM_GETL(s, filter.filter.ifindex);
 		STREAM_GETL(s, filter.filter.handle);
 		STREAM_GETL(s, filter.filter.priority);
@@ -3940,7 +3937,7 @@ static inline void zread_tc_filter(ZAPI_HANDLER_ARGS)
 				.op = hdr->command == ZEBRA_TC_FILTER_ADD
 					      ? DPLANE_OP_TC_FILTER_ADD
 					      : DPLANE_OP_TC_FILTER_DELETE,
-				.sock = client->sock,
+				.session = zserv_client_number(client),
 				.error = EPERM,
 				.ifindex = filter.filter.ifindex,
 				.filter = &filter.filter,

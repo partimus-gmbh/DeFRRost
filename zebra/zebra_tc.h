@@ -13,6 +13,7 @@
 #include "rt.h"
 #include "tc.h"
 #include "hook.h"
+#include "zebra/zebra_client_kind.h"
 #include "zebra/zebra_dplane.h"
 
 #ifdef __cplusplus
@@ -27,23 +28,21 @@ extern "C" {
  */
 #define TC_QDISC_MAJOR_ZEBRA (0xbeef0000u)
 
-/* the sock of a tc object that zebra asks for itself, not a ZAPI client */
-#define ZEBRA_TC_OWNER_ZEBRA (-1)
-
+/* by: the ZAPI session that asked last, and is answered. Number 0: zebra asks for itself. */
 struct zebra_tc_qdisc {
-	int sock;
+	struct zebra_sayer by;
 
 	struct tc_qdisc qdisc;
 };
 
 struct zebra_tc_class {
-	int sock;
+	struct zebra_sayer by;
 
 	struct tc_class class;
 };
 
 struct zebra_tc_filter {
-	int sock;
+	struct zebra_sayer by;
 	/* the requester's identity of the operation, in its result: 0 none */
 	uint32_t req_id;
 	/* tells the requester where the operation is, NULL if it does not ask */
@@ -51,6 +50,9 @@ struct zebra_tc_filter {
 
 	struct tc_filter filter;
 };
+
+/* the tables of what the clients asked for. zebra_router_terminate() frees them. */
+void zebra_tc_init(void);
 
 const char *tc_qdisc_kind2str(uint32_t type);
 enum tc_qdisc_kind tc_qdisc_str2kind(const char *type);
@@ -148,11 +150,12 @@ void zebra_tc_qdisc_read_result(struct zebra_dplane_ctx *ctx);
  * The result of a tc operation (DPLANE_OP_TC_QDISC_INSTALL to
  * DPLANE_OP_TC_FILTER_UPDATE). A ZAPI client that asked gets it as
  * ZEBRA_TC_NOTIFY_OWNER, the hook gets every result: a user takes those
- * of sock ZEBRA_TC_OWNER_ZEBRA that it recognizes as its own.
+ * of session 0 that it recognizes as its own.
  */
 struct zebra_tc_result {
 	enum dplane_op_e op;
-	int sock;
+	/* the number of the ZAPI session that asked, 0: zebra did */
+	uint32_t session;
 	uint32_t req_id; /* the filter's req_id */
 	/* false: the kernel refused it, for the reason in error (an errno) */
 	bool done;

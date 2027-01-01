@@ -4116,7 +4116,6 @@ static void zsvc_tc_filter_init(struct zebra_tc_filter *f, ifindex_t svi, uint32
 				struct zreq_track *track)
 {
 	memset(f, 0, sizeof(*f));
-	f->sock = ZEBRA_TC_OWNER_ZEBRA;
 	f->req_id = req_id;
 	f->track = track;
 	f->filter.ifindex = svi;
@@ -4141,7 +4140,6 @@ void zsvc_tc_filter_in(ifindex_t svi, uint32_t handle, const struct ethaddr *mac
 		       struct zreq_track *track)
 {
 	struct zebra_tc_qdisc q = {
-		.sock = ZEBRA_TC_OWNER_ZEBRA,
 		.qdisc = { .ifindex = svi, .kind = TC_QDISC_CLSACT },
 	};
 	struct zebra_tc_filter f;
@@ -5265,8 +5263,7 @@ static int zsvc_tc_result(const struct zebra_tc_result *r)
 	struct zsvc_kobj *o;
 	int error;
 
-	if (r->sock != ZEBRA_TC_OWNER_ZEBRA ||
-	    (r->op != DPLANE_OP_TC_FILTER_ADD && r->op != DPLANE_OP_TC_FILTER_DELETE))
+	if (r->session || (r->op != DPLANE_OP_TC_FILTER_ADD && r->op != DPLANE_OP_TC_FILTER_DELETE))
 		return 0;
 	o = zsvc_kobj_answered(&(struct zsvc_kobj){ .ifindex = r->ifindex,
 						    .handle = r->filter->handle },

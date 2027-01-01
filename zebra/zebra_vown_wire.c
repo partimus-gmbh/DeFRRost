@@ -1440,7 +1440,7 @@ int zvown_filter_answer(const struct zebra_tc_result *r)
 	struct ask *a = NULL;
 	int error;
 
-	if (!z || r->sock != ZEBRA_TC_OWNER_ZEBRA || (!del && r->op != DPLANE_OP_TC_FILTER_ADD))
+	if (!z || r->session || (!del && r->op != DPLANE_OP_TC_FILTER_ADD))
 		return 0;
 	for (unsigned int i = 0; i < darr_len(z->asks) && !a; i++)
 		if (z->asks[i].obj == VOWN_FILTER && z->asks[i].req.op &&

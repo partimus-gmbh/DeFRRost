@@ -506,7 +506,7 @@ static void late_answer(void)
 	struct life asked = begins(ZEBRA_ROUTE_SHARP, 0), other;
 	struct zebra_tc_result result = {
 		.op = DPLANE_OP_TC_QDISC_INSTALL,
-		.sock = asked.client->sock,
+		.session = zserv_client_number(asked.client),
 		.done = true,
 	};
 	bool ok;
@@ -558,20 +558,8 @@ int main(int argc, char **argv)
 	zrouter.nhgs = hash_create_size(8, zebra_nhg_hash_key, zebra_nhg_hash_equal, "groups");
 	zrouter.nhgs_id = hash_create_size(8, zebra_nhg_id_key, zebra_nhg_hash_id_equal,
 					   "groups by id");
-	zrouter.rules_hash = hash_create_size(8, zebra_pbr_rules_hash_key,
-					      zebra_pbr_rules_hash_equal, "rules");
-	zrouter.ipset_hash = hash_create_size(8, zebra_pbr_ipset_hash_key,
-					      zebra_pbr_ipset_hash_equal, "sets");
-	zrouter.ipset_entry_hash = hash_create_size(8, zebra_pbr_ipset_entry_hash_key,
-						    zebra_pbr_ipset_entry_hash_equal, "entries");
-	zrouter.iptable_hash = hash_create_size(8, zebra_pbr_iptable_hash_key,
-						zebra_pbr_iptable_hash_equal, "iptables");
-	zrouter.qdisc_hash = hash_create_size(8, zebra_tc_qdisc_hash_key,
-					      zebra_tc_qdisc_hash_equal, "qdiscs");
-	zrouter.class_hash = hash_create_size(8, zebra_tc_class_hash_key,
-					      zebra_tc_class_hash_equal, "classes");
-	zrouter.filter_hash = hash_create_size(8, zebra_tc_filter_hash_key,
-					       zebra_tc_filter_hash_equal, "filters");
+	zebra_pbr_init();
+	zebra_tc_init();
 	zebra_rib_init();
 	zebra_vxlan_init();
 	vrf = vrf_get(VRF_DEFAULT, VRF_DEFAULT_NAME);

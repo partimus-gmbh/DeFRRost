@@ -749,6 +749,7 @@ int main(int argc, char **argv)
 					   "groups by id");
 	zebra_rib_init();
 	zebra_pbr_init();
+	zebra_tc_init();
 	zebra_evpn_mh_dp_init();
 	zebra_vxlan_init();
 	zebra_neigh_init();

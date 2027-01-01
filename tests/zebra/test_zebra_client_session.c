@@ -33,6 +33,7 @@
 #include "zebra/zebra_nhg.h"
 #include "zebra/zebra_pbr.h"
 #include "zebra/zebra_router.h"
+#include "zebra/zebra_tc.h"
 #include "zebra/zebra_vrf.h"
 #include "zebra/zebra_vxlan.h"
 #include "zebra/zserv.h"
@@ -2089,6 +2090,7 @@ int main(int argc, char **argv)
 	zrouter.nhgs_id = hash_create(zebra_nhg_id_key, zebra_nhg_hash_id_equal, "test");
 	zebra_rib_init();
 	zebra_pbr_init();
+	zebra_tc_init();
 	zebra_vxlan_init();
 
 	/* first: it runs zebra's events, and no other case left a timer */
