@@ -20,6 +20,7 @@ from pathlib import Path
 import lib.fixtures
 import pytest
 from lib.common_config import generate_support_bundle
+from lib.own_cgroup import own_cgroup
 from lib.topogen import diagnose_env, get_topogen
 from lib.topolog import get_test_logdir, logger
 from lib.topotest import gdb_core, json_cmp_result
@@ -907,10 +908,12 @@ def session_autouse():
     logger.debug("Before the run (is_main: %s)", is_main)
     if is_main:
         cleanup_previous()
-    yield
-    # Stop what is left of this worker's munet processes on xdist workers
-    # too, their owners reap them
-    cleanup_current()
+    with own_cgroup() as cgroup:
+        logger.debug("The cgroup of this process: %s", cgroup)
+        yield
+        # Stop what is left of this worker's munet processes on xdist workers
+        # too, their owners reap them
+        cleanup_current()
     logger.debug("After the run (is_main: %s)", is_main)
 
 
