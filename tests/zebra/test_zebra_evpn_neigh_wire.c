@@ -2191,6 +2191,20 @@ static void segment_peer_ends(const struct ipaddr *addr, const struct ethaddr *m
 	zebra_evpn_rem_macip_del(evpn->vni, mac, addr ? IPADDRSZ(addr) : 0, addr, &none, 1);
 }
 
+/* Of a word that is held, whether the other nodes of the segment are there or not */
+static void hold_times(uint32_t seconds)
+{
+	zmh_info->neigh_hold_time = seconds;
+	zmh_info->unanswered_hold_time = seconds;
+}
+
+/* The same, set by the operator: the words that are held already hear of it */
+static void hold_times_set(uint32_t seconds)
+{
+	zebra_evpn_mh_neigh_holdtime_update(NULL, seconds, false);
+	zebra_evpn_mh_unanswered_hold_set(seconds);
+}
+
 /* It says a host with this address, and is believed for no time when it has ended */
 static void segment_peer_has(uint8_t last, const struct ethaddr *mac)
 {
@@ -2200,7 +2214,7 @@ static void segment_peer_has(uint8_t last, const struct ethaddr *mac)
 
 	SET_FLAG(zif->es_info.es->flags, ZEBRA_EVPNES_READY_FOR_BGP);
 	segment_in_vlan();
-	zmh_info->neigh_hold_time = 0;
+	hold_times(0);
 	zmh_info->mac_hold_time = 0;
 	segment_peer(NULL, mac, 0, ++sequence);
 	segment_peer(&addr, mac, 0, sequence);
@@ -2300,6 +2314,54 @@ static void nothing_comes_of_a_question(void)
 	kernel_has(svi10, 4, ZNEIGH_SYNC, &mac_a, NUD_STALE);
 	settle();
 	host_is("nobody answers the second question", 4, "none");
+}
+
+/* A longer time is set while the question is out that ends the word without an answer */
+static void longer_time_behind_the_question(void)
+{
+	const struct ipaddr addr = host(4);
+
+	segment_peer_has(4, &mac_a);
+	segment_peer_ends(&addr, &mac_a);
+	segment_peer_ends(NULL, &mac_a);
+	pause_over();
+	ip = addr;
+	state_is("a longer time is to be set, the kernel asks", NUD_PROBE);
+	hold_times_set(1000);
+	kernel_has(svi10, 4, ZNEIGH_SYNC, &mac_a, NUD_STALE);
+	settle();
+	host_is("a longer time is set, nobody answers", 4, "local a by the peer not active");
+	hold_times_set(0);
+	pause_over();
+	state_is("a shorter time is set, the kernel asks", NUD_PROBE);
+	kernel_has(svi10, 4, ZNEIGH_SYNC, &mac_a, NUD_STALE);
+	settle();
+	host_is("a shorter time is set, nobody answers", 4, "none");
+}
+
+/* A shorter time is set while nobody has the MAC of a word that is held */
+static void shorter_time_without_the_mac(void)
+{
+	const struct ipaddr addr = host(4);
+
+	segment_peer_has(4, &mac_a);
+	mac_learned(bond, &mac_a);
+	hold_times(1000);
+	segment_peer_ends(&addr, &mac_a);
+	segment_peer_ends(NULL, &mac_a);
+	settle();
+	zebra_evpn_del_local_mac(evpn, zebra_evpn_mac_lookup(evpn, &mac_a), true);
+	settle();
+	told_is("nobody has the MAC of a word that is held", 4, false);
+	hold_times_set(0);
+	mac_learned(bond, &mac_a);
+	pause_over();
+	ip = addr;
+	told_is("the MAC of a word that is held is back", 4, true);
+	state_is("the MAC of a word that is held is back, the kernel asks", NUD_PROBE);
+	kernel_has(svi10, 4, ZNEIGH_SYNC, &mac_a, NUD_STALE);
+	settle();
+	told_is("the MAC of a word that is held is back, nobody answers", 4, false);
 }
 
 /* The kernel asks the host by itself when the question comes, and that is lost too */
@@ -2489,7 +2551,7 @@ static void answers_while_a_peers_word_is_held(void)
 
 	segment_peer_has(4, &mac_a);
 	mac_learned(bond, &mac_a);
-	zmh_info->neigh_hold_time = 1000;
+	hold_times(1000);
 	segment_peer_ends(&addr, &mac_a);
 	settle();
 	host_is("the word of a peer is held", 4, "local a by the peer not active");
@@ -2539,7 +2601,7 @@ static void believed_for_another_mac(void)
 	const struct ipaddr addr = host(4);
 
 	segment_peer_has(4, &mac_a);
-	zmh_info->neigh_hold_time = 1000;
+	hold_times(1000);
 	segment_peer(NULL, &mac_b, ZEBRA_MACIP_TYPE_PROXY_ADVERT, ++sequence);
 	segment_peer(&addr, &mac_b, ZEBRA_MACIP_TYPE_PROXY_ADVERT, sequence);
 	settle();
@@ -2562,7 +2624,7 @@ static void waits_for_the_segment(void)
 	const struct ipaddr addr = host(4), held = host(5);
 
 	segment_in_vlan();
-	zmh_info->neigh_hold_time = 1000;
+	hold_times(1000);
 	zmh_info->mac_hold_time = 1000;
 	bgpd_has_the_segment(true);
 	bgpd_has_the_segment(false);
@@ -2694,7 +2756,7 @@ static void router_that_is_held(void)
 	const char *router = ipv6 ? "svi10 4 sync a router" : "svi10 4 sync a";
 
 	segment_peer_has(4, &mac_a);
-	zmh_info->neigh_hold_time = 1000;
+	hold_times(1000);
 	segment_peer_with(4, &mac_a, 0, ZEBRA_MACIP_ARP_ND_SEND | ZEBRA_MACIP_ARP_ND_ROUTER);
 	settle();
 	rows("a peer hears a router", router);
@@ -3228,7 +3290,7 @@ static void port_goes_with_a_learned_mac(void)
 	settle();
 	told_is("a learned MAC, the port is back", 4, true);
 	state_is("a learned MAC, the port is back, the kernel asks", NUD_PROBE);
-	zmh_info->neigh_hold_time = 0;
+	hold_times(0);
 	question_ends(&ip);
 	told_is("a learned MAC, the port is back and nobody answers", 4, true);
 	question_behind_the_hold_time("a learned MAC, the port is back");
@@ -3291,7 +3353,7 @@ static void old_answer_is_read_without_a_peer(void)
 	row_is_read(ZNEIGH_HOSTS, &mac_a, NUD_REACHABLE);
 	settle();
 	state_is("the row is read in front of the question, the kernel asks", NUD_PROBE);
-	zmh_info->neigh_hold_time = 0;
+	hold_times(0);
 	question_ends(&ip);
 	told_is("the row is read in front of the question, nobody answers", 4, true);
 	question_behind_the_hold_time("the row is read in front of the question");
@@ -3340,7 +3402,7 @@ static void peer_says_another_segment(void)
 	zebra_evpn_vl_mbr_ref(10, zif);
 	segment_peer_has(4, &mac_a);
 	mac_learned(bond, &mac_a);
-	zmh_info->neigh_hold_time = 1000;
+	hold_times(1000);
 	settle();
 	host_is("a peer hears a host at a segment", 4, "local a by the peer not active");
 	zebra_evpn_rem_macip_add(evpn->vni, &mac_a, IPADDRSZ(&addr), &addr,
@@ -3418,7 +3480,7 @@ static void form_closes_over_a_held_word(void)
 	const struct ipaddr addr = host(4);
 
 	segment_peer_has(4, &mac_a);
-	zmh_info->neigh_hold_time = 1000;
+	hold_times(1000);
 	zmh_info->mac_hold_time = 1000;
 	segment_peer_ends(&addr, &mac_a);
 	segment_peer_ends(NULL, &mac_a);
@@ -3439,7 +3501,7 @@ static void form_closes_over_a_held_address(void)
 
 	segment_peer_has(4, &mac_a);
 	mac_learned(bond, &mac_a);
-	zmh_info->neigh_hold_time = 1000;
+	hold_times(1000);
 	segment_peer_ends(&addr, &mac_a);
 	settle();
 	told_is("a MAC is here too, a peer's word on its address is held", 4, true);
@@ -3454,7 +3516,7 @@ static void form_closes_while_the_mac_is_away(void)
 	const struct ipaddr addr = host(4);
 
 	segment_peer_has(4, &mac_a);
-	zmh_info->neigh_hold_time = 1000;
+	hold_times(1000);
 	segment_peer_ends(NULL, &mac_a);
 	mac_learned(bond, &mac_a);
 	settle();
@@ -3596,7 +3658,7 @@ static void form_closes_over_a_last_neighbor(void)
 	const struct ipaddr first = host(4), second = host(5);
 
 	segment_peer_has(6, &mac_b);
-	zmh_info->neigh_hold_time = 1000;
+	hold_times(1000);
 	segment_peer(&first, &mac_a, 0, ++sequence);
 	segment_peer(&second, &mac_a, 0, sequence);
 	settle();
@@ -3631,7 +3693,7 @@ static void form_closes_behind_bgpd(void)
 	const struct ipaddr addr = host(4);
 
 	segment_in_vlan();
-	zmh_info->neigh_hold_time = 1000;
+	hold_times(1000);
 	zmh_info->mac_hold_time = 1000;
 	bgpd_has_the_segment(true);
 	segment_peer(NULL, &mac_a, 0, ++sequence);
@@ -4785,7 +4847,7 @@ static void announced_and_heard_by_a_peer(void)
 	ip = host(1);
 	clean();
 	zneigh_start_ends();
-	zmh_info->neigh_hold_time = 0;
+	hold_times(0);
 	bond_macs_learned();
 	kernel_has(svi10, 1, ZNEIGH_HOSTS, &mac_b, NUD_STALE);
 	peer_has(1, &mac_b);
@@ -5269,6 +5331,8 @@ int main(int argc, char **argv)
 		alone(peer_and_place);
 		alone(last_word_ends);
 		alone(nothing_comes_of_a_question);
+		alone(longer_time_behind_the_question);
+		alone(shorter_time_without_the_mac);
 		alone(nothing_comes_of_what_the_kernel_asks);
 		alone(many_grow_old_and_are_late);
 		alone(many_grow_old_and_are_heard);
