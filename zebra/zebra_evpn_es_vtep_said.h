@@ -50,6 +50,13 @@ static inline bool zevpn_es_vtep_there(const struct zevpn_es_vtep_facts *facts)
 	return facts->es_route || facts->next_hop;
 }
 
+/*
+ * The VTEP can take the segment from this node: it stands in the election by its ES route, and hosts
+ * are reached by it. Both as session has said, the one of the bgpd that is connected, 0: none is.
+ * What is left of an earlier one can be of a node that is gone.
+ */
+extern bool zevpn_es_vtep_can_take(const struct zevpn_es_vtep_facts *facts, uint32_t session);
+
 extern void zevpn_es_vtep_hear(struct zevpn_es_vtep_facts *facts,
 			       const struct zevpn_es_vtep_word *word);
 

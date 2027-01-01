@@ -26,6 +26,8 @@ CASES = [
     "fault: the ES route goes before the port is closed",
     "fault: the role is given away with no other node there",
     "fault: the role is given to a node that is gone by what zebra has not read yet",
+    "fault: the role is given to a node of the session before",
+    "fault: a node stays away for one that is a next hop and no more",
     "fault: a node comes back beside another one without LACP",
     "fault: a node that gave the role away forgets that the host speaks LACP",
     "fault: a host that was never heard has lost LACP",

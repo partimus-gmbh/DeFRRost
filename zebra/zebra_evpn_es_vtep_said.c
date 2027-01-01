@@ -24,6 +24,12 @@ static void next_hop_ends(struct zevpn_es_vtep_facts *facts)
 	facts->single_active = facts->single_active_said;
 }
 
+bool zevpn_es_vtep_can_take(const struct zevpn_es_vtep_facts *facts, uint32_t session)
+{
+	return session && facts->es_route && facts->es_route_session == session &&
+	       facts->next_hop && facts->next_hop_session == session;
+}
+
 void zevpn_es_vtep_hear(struct zevpn_es_vtep_facts *facts, const struct zevpn_es_vtep_word *word)
 {
 	const bool gives = word->session >= facts->session;

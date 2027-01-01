@@ -249,6 +249,16 @@ int main(void)
 	says(5, NONE);
 	check("the last fact", is(false, false) && !zevpn_es_vtep_there(&facts));
 
+	says(6, BOTH);
+	check("it can take the segment by both facts", zevpn_es_vtep_can_take(&facts, 6));
+	check("not by what the session before said, and not without one",
+	      !zevpn_es_vtep_can_take(&facts, 7) && !zevpn_es_vtep_can_take(&facts, 0));
+	says(7, ROUTE);
+	check("not while the session has said one of them alone",
+	      is(true, true) && !zevpn_es_vtep_can_take(&facts, 7));
+	says(7, HOP);
+	check("not without the ES route", !zevpn_es_vtep_can_take(&facts, 7));
+
 	check("every order of five events", every_order());
 	check_fault("fault: a word of a later session takes what it does not have",
 		    LATER_SESSION_TAKES);

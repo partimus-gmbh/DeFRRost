@@ -13,6 +13,7 @@
 
 #include <linux/if_bonding.h>
 
+#include "zebra/zebra_evpn_es_vtep_said.h"
 #include "zebra/zebra_evpn_mh_rise.h"
 #include "zebra/zebra_evpn_mh_yield.h"
 
@@ -33,6 +34,8 @@ enum fault {
 	FAULT_NOT_CLOSED,
 	FAULT_TO_NOBODY,
 	FAULT_OLD_ROUTE,
+	FAULT_OLD_SESSION,
+	FAULT_NEXT_HOP_ALONE,
 	FAULT_BACK_UNHEARD,
 	FAULT_FORGETS,
 	FAULT_NEVER_HEARD,
@@ -57,6 +60,8 @@ static const char *const fault_names[FAULT_MAX] = {
 	[FAULT_TO_NOBODY] = "the role is given away with no other node there",
 	[FAULT_OLD_ROUTE] =
 		"the role is given to a node that is gone by what zebra has not read yet",
+	[FAULT_OLD_SESSION] = "the role is given to a node of the session before",
+	[FAULT_NEXT_HOP_ALONE] = "a node stays away for one that is a next hop and no more",
 	[FAULT_BACK_UNHEARD] = "a node comes back beside another one without LACP",
 	[FAULT_FORGETS] = "a node that gave the role away forgets that the host speaks LACP",
 	[FAULT_NEVER_HEARD] = "a host that was never heard has lost LACP",
@@ -294,13 +299,17 @@ struct node {
 	bool knows;
 	/* non-revertive: who came first has the lowest, and so the role */
 	uint8_t place;
-	/* of the others, a bit for each: bgpd has the route, zebra has it, nothing is known yet */
-	uint8_t routes, hops, unheard;
+	/* its A-D routes stay though it goes: somebody holds them */
+	bool held;
+	/* of the others, a bit for each: bgpd has the ES route, and has it as a next hop by the A-D routes */
+	uint8_t routes, hops;
+	/* and it does not know yet whether they are there */
+	uint8_t unheard, unhopped;
 	uint8_t places[NODES_MAX];
+	/* what zebra has of both */
+	struct zevpn_es_vtep_facts peers[NODES_MAX];
 	/* the word of bgpd */
 	bool elected;
-	/* that came behind a route that zebra has read and not taken over yet */
-	bool queued;
 	/* another node came since zebra has looked, and since this one gave the role away */
 	bool came, newer;
 	/* it was heard on this link, by what is so and not by what zebra has of it */
@@ -332,6 +341,12 @@ static struct {
 	 * hears of a route apart from the word of bgpd, and each look and the port come alone
 	 */
 	bool coarse;
+	/*
+	 * The ES route and the A-D routes of a node come and go apart from each other, and bgpd
+	 * starts while the other nodes go on with what it said (graceful restart). In place of what else
+	 * happens to zebra and of routes that are later than the election
+	 */
+	bool apart;
 } setup;
 
 enum act {
@@ -342,6 +357,8 @@ enum act {
 	A_ZEBRA_STARTS,
 	A_NO_ANSWER,
 	A_LATE,
+	A_BGPD_STARTS,
+	A_HELD,
 	/* what the nodes do */
 	A_LOOK,
 	A_PASS,
@@ -349,9 +366,11 @@ enum act {
 	A_WORD,
 	A_HOPS,
 	A_SILENT,
-	/* and one for each of the others */
+	A_SWEEP,
+	/* and two for each of the others */
 	A_ROUTE,
-	ACTS = A_ROUTE + NODES_MAX,
+	A_REACH = A_ROUTE + NODES_MAX,
+	ACTS = A_REACH + NODES_MAX,
 };
 
 static const char *const act_names[ACTS] = {
@@ -361,15 +380,21 @@ static const char *const act_names[ACTS] = {
 	[A_ZEBRA_STARTS] = "zebra starts",
 	[A_NO_ANSWER] = "zebra looks, the kernel does not answer",
 	[A_LATE] = "3 s are over and a route is late",
+	[A_BGPD_STARTS] = "bgpd starts gracefully",
+	[A_HELD] = "its A-D routes stay though it goes, or go",
 	[A_LOOK] = "zebra looks",
 	[A_PASS] = "the port opens or closes",
 	[A_KNOWS] = "3 s are over",
 	[A_WORD] = "bgpd says who serves",
 	[A_HOPS] = "zebra hears who is there",
 	[A_SILENT] = "nobody has answered for 10 s, the link goes down",
-	[A_ROUTE] = "bgpd has what the first one says",
-	[A_ROUTE + 1] = "bgpd has what the second one says",
-	[A_ROUTE + 2] = "bgpd has what the third one says",
+	[A_SWEEP] = "what the bgpd before said ends",
+	[A_ROUTE] = "bgpd has the ES route of the first one, or not",
+	[A_ROUTE + 1] = "bgpd has the ES route of the second one, or not",
+	[A_ROUTE + 2] = "bgpd has the ES route of the third one, or not",
+	[A_REACH] = "bgpd has the A-D routes of the first one, or not",
+	[A_REACH + 1] = "bgpd has the A-D routes of the second one, or not",
+	[A_REACH + 2] = "bgpd has the A-D routes of the third one, or not",
 };
 
 #define WORLDS (1 << 22)
@@ -381,7 +406,7 @@ static const char *const act_names[ACTS] = {
 #define GIVEN_MOST    1
 #define GIVEN_TO_LATE 1
 struct key {
-	uint64_t a, b;
+	uint64_t node[NODES_MAX];
 };
 static struct key *keys;
 static uint32_t *slots, *parents;
@@ -406,25 +431,33 @@ static uint64_t node_pack(const struct node *n, int self)
 		       (n->yield.heard_since && (!n->yield.heard || n->yield.gave)) << 4 |
 		       n->rise.up << 5 | !!n->rise.since << 6 | !!n->rise.heard_since << 7 |
 		       n->announced << 8 | n->knows << 9 | n->elected << 10 | n->open << 11 |
-		       n->place << 12;
-	int at = 15;
+		       n->place << 12 | (n->came && n->yield.gave) << 15 |
+		       (n->newer && (n->yield.gave || n->spoke)) << 16 | n->yield.gave << 17 |
+		       n->spoke << 18 | n->given << 19 | n->down << 21 | n->held << 22;
+	int at = 23;
 
 	for (int i = 0; i < NODES_MAX; i++) {
+		const struct zevpn_es_vtep_facts *peer = &n->peers[i];
 		const uint8_t bit = 1 << i;
 
 		if (i == self)
 			continue;
 		key |= (uint64_t)((n->routes & bit ? 1 : 0) | (n->hops & bit ? 2 : 0) |
-				  (n->unheard & bit ? 4 : 0) | n->places[i] << 3)
+				  (n->unheard & bit ? 4 : 0) | (n->unhopped & bit ? 8 : 0) |
+				  n->places[i] << 4 | peer->es_route_session << 7 |
+				  peer->next_hop_session << 9)
 		       << at;
-		at += 6;
+		at += 11;
 	}
 	return key;
 }
 
 /* Times do not count but for "longer than the kernel shows an old state": a look comes 1 s later */
-#define NOW    ((int64_t)1000000)
-#define BEFORE (NOW - ZEVPN_YIELD_LOOK)
+#define NOW ((int64_t)1000000)
+/* The bgpd that is connected, and the one before */
+#define SESSION	       2
+#define SESSION_BEFORE 1
+#define BEFORE	       (NOW - ZEVPN_YIELD_LOOK)
 
 static struct node node_unpack(uint64_t key, int self)
 {
@@ -433,6 +466,7 @@ static struct node node_unpack(uint64_t key, int self)
 		.hears = key >> 1 & 1,
 		.yield = { .heard = key >> 2 & 1,
 			   .closes = key >> 3 & 1,
+			   .gave = key >> 17 & 1,
 			   .heard_since = key >> 4 & 1 ? BEFORE : 0 },
 		.rise = { .up = key >> 5 & 1,
 			  .since = key >> 6 & 1 ? BEFORE : 0,
@@ -442,71 +476,58 @@ static struct node node_unpack(uint64_t key, int self)
 		.elected = key >> 10 & 1,
 		.open = key >> 11 & 1,
 		.place = key >> 12 & 7,
+		.came = key >> 15 & 1,
+		.newer = key >> 16 & 1,
+		.spoke = key >> 18 & 1,
+		.given = key >> 19 & 3,
+		.down = key >> 21 & 1,
+		.held = key >> 22 & 1,
 	};
-	int at = 15;
+	int at = 23;
 
 	for (int i = 0; i < NODES_MAX; i++) {
+		struct zevpn_es_vtep_facts *peer = &n.peers[i];
+
 		if (i == self)
 			continue;
 		n.routes |= (key >> at & 1) << i;
 		n.hops |= (key >> (at + 1) & 1) << i;
 		n.unheard |= (key >> (at + 2) & 1) << i;
-		n.places[i] = key >> (at + 3) & 7;
-		at += 6;
+		n.unhopped |= (key >> (at + 3) & 1) << i;
+		n.places[i] = key >> (at + 4) & 7;
+		peer->session = SESSION;
+		peer->es_route_session = key >> (at + 7) & 3;
+		peer->es_route = peer->es_route_session;
+		peer->next_hop_session = key >> (at + 9) & 3;
+		peer->next_hop = peer->next_hop_session;
+		at += 11;
 	}
 	return n;
 }
 
-/* That one came counts for a node alone that has given the role away */
-static uint64_t came_pack(const struct node *n)
-{
-	return n->came && n->yield.gave;
-}
-
-static uint64_t newer_pack(const struct node *n)
-{
-	return n->newer && (n->yield.gave || n->spoke);
-}
-
-/* 27 bits for each node */
+/* 45 bits for each node, and one for all */
+#define KEY_LATE 45
 static struct key world_pack(const struct world *w)
 {
-	return (struct key){
-		.a = node_pack(&w->node[0], 0) | node_pack(&w->node[1], 1) << 27 |
-		     (uint64_t)w->node[0].queued << 54 | (uint64_t)w->node[1].queued << 55 |
-		     (uint64_t)w->node[2].queued << 56 | came_pack(&w->node[0]) << 57 |
-		     came_pack(&w->node[1]) << 58 | came_pack(&w->node[2]) << 59 |
-		     (uint64_t)w->node[0].yield.gave << 60 |
-		     (uint64_t)w->node[1].yield.gave << 61 | (uint64_t)w->node[2].yield.gave << 62,
-		.b = node_pack(&w->node[2], 2) | (uint64_t)w->late << 31 |
-		     newer_pack(&w->node[0]) << 32 | newer_pack(&w->node[1]) << 33 |
-		     newer_pack(&w->node[2]) << 34 | (uint64_t)w->node[0].spoke << 35 |
-		     (uint64_t)w->node[1].spoke << 36 | (uint64_t)w->node[2].spoke << 37 |
-		     (uint64_t)w->node[0].given << 40 | (uint64_t)w->node[1].given << 42 |
-		     (uint64_t)w->node[2].given << 44 | (uint64_t)w->node[0].down << 46 |
-		     (uint64_t)w->node[1].down << 47 | (uint64_t)w->node[2].down << 48 |
-		     (uint64_t)1 << 63,
-	};
+	struct key key;
+
+	for (int i = 0; i < NODES_MAX; i++)
+		key.node[i] = node_pack(&w->node[i], i);
+	key.node[0] |= (uint64_t)w->late << KEY_LATE;
+	return key;
+}
+
+static bool key_same(const struct key *a, const struct key *b)
+{
+	return a->node[0] == b->node[0] && a->node[1] == b->node[1] && a->node[2] == b->node[2];
 }
 
 static struct world world_unpack(struct key key)
 {
-	const uint64_t mask = (1 << 27) - 1;
-	struct world w = {
-		.node = { node_unpack(key.a & mask, 0), node_unpack(key.a >> 27 & mask, 1),
-			  node_unpack(key.b & mask, 2) },
-		.late = key.b >> 31 & 1,
-	};
+	struct world w = { .late = key.node[0] >> KEY_LATE & 1 };
 
-	for (int i = 0; i < NODES_MAX; i++) {
-		w.node[i].queued = key.a >> (54 + i) & 1;
-		w.node[i].came = key.a >> (57 + i) & 1;
-		w.node[i].yield.gave = key.a >> (60 + i) & 1;
-		w.node[i].newer = key.b >> (32 + i) & 1;
-		w.node[i].spoke = key.b >> (35 + i) & 1;
-		w.node[i].given = key.b >> (40 + 2 * i) & 3;
-		w.node[i].down = key.b >> (46 + i) & 1;
-	}
+	for (int i = 0; i < NODES_MAX; i++)
+		w.node[i] = node_unpack(key.node[i], i);
 	return w;
 }
 
@@ -572,12 +593,14 @@ static bool world_note(struct world *w, uint32_t from, int act)
 	if (setup.election == NON_REVERTIVE)
 		places_settle(w);
 	key = world_pack(w);
-	slot = (key.a * 0x9e3779b97f4a7c15 ^ key.b * 0xc2b2ae3d27d4eb4f) >> 32;
+	slot = (key.node[0] * 0x9e3779b97f4a7c15 ^ key.node[1] * 0xc2b2ae3d27d4eb4f ^
+		key.node[2] * 0x165667b19e3779f9) >>
+	       32;
 	for (;; slot++) {
 		slot &= WORLDS * 2 - 1;
 		if (!slots[slot])
 			break;
-		if (keys[slots[slot] - 1].a == key.a && keys[slots[slot] - 1].b == key.b)
+		if (key_same(&keys[slots[slot] - 1], &key))
 			return false;
 	}
 	assert(count < WORLDS);
@@ -594,7 +617,7 @@ static bool elects(const struct node *n, int i)
 	const uint8_t there = n->routes | 1 << i;
 	int best = -1, nth = 0;
 
-	if (!n->announced || !n->knows || n->unheard)
+	if (!n->announced || !n->knows || n->unheard || n->unhopped)
 		return false;
 	for (int j = 0; j < setup.nodes; j++)
 		nth += !!(there & 1 << j);
@@ -622,21 +645,33 @@ static bool passes(const struct node *n)
 	return n->link && !n->down && n->announced && n->elected && !n->yield.closes;
 }
 
+/* zebra has what this bgpd has of the others */
+static bool zebra_has(const struct node *n)
+{
+	for (int j = 0; j < setup.nodes; j++)
+		if ((n->peers[j].es_route_session == SESSION) != !!(n->routes & 1 << j) ||
+		    (n->peers[j].next_hop_session == SESSION) != !!(n->hops & 1 << j))
+			return false;
+	return true;
+}
+
 /* All that i and the others say of each other is there, and who does not serve is closed */
 static bool settled(const struct world *w, int i)
 {
+	const struct node *own = &w->node[i];
+
 	for (int j = 0; j < setup.nodes; j++) {
 		const struct node *n = &w->node[j];
 
 		if (j == i)
 			continue;
-		if (!(n->routes & 1 << i) || n->hops != n->routes ||
-		    n->places[i] != w->node[i].place ||
-		    !!(w->node[i].routes & 1 << j) != n->announced ||
+		if (!(n->routes & n->hops & 1 << i) || !zebra_has(n) || !zebra_has(own) ||
+		    n->places[i] != own->place || !!(own->routes & 1 << j) != n->announced ||
+		    !!(own->hops & 1 << j) != (n->announced || n->held) ||
 		    ((n->open || n->elected) && !elects(n, j)))
 			return false;
 	}
-	return !w->node[i].unheard;
+	return !own->unheard && !own->unhopped;
 }
 
 /* The routes are in, and one node serves at most */
@@ -668,6 +703,35 @@ static void withdrawn(struct world *w, struct node *n)
 	n->announced = n->knows = n->elected = n->open = false;
 }
 
+/* This bgpd has named another node in zebra, by both of its routes, and has not taken that back */
+static bool named(const struct node *n)
+{
+	for (int j = 0; j < setup.nodes; j++)
+		if (n->peers[j].es_route_session == SESSION &&
+		    n->peers[j].next_hop_session == SESSION)
+			return true;
+	return false;
+}
+
+/* Whether there is another node by what zebra has: for the handover, and for the way back */
+static bool takes(const struct node *n)
+{
+	for (int j = 0; j < setup.nodes; j++)
+		if (zevpn_es_vtep_can_take(&n->peers[j], SESSION) ||
+		    (fault == FAULT_OLD_SESSION && n->peers[j].es_route && n->peers[j].next_hop))
+			return true;
+	return false;
+}
+
+static bool keeps_away(const struct node *n)
+{
+	for (int j = 0; j < setup.nodes; j++)
+		if (fault == FAULT_NEXT_HOP_ALONE ? n->peers[j].next_hop
+						  : zevpn_es_vtep_can_take(&n->peers[j], SESSION))
+			return true;
+	return n->unheard || n->unhopped;
+}
+
 static void looks(struct world *w, int i, bool unknown, uint32_t at)
 {
 	/* in each of these the two do not hear each other */
@@ -678,8 +742,7 @@ static void looks(struct world *w, int i, bool unknown, uint32_t at)
 	};
 	struct node *n = &w->node[i];
 	const bool link = n->link && !n->down;
-	/* a route that waits in zebra can be one that comes */
-	const bool other = n->hops || n->unheard;
+	const bool other = keeps_away(n);
 	const uint8_t own = n->hears ? 0 : deaf[i][0], host = n->hears ? 0 : deaf[i][1];
 	const bool hear = !unknown && link &&
 			  zevpn_rise_hear_each_other(own, fault == FAULT_ONE_WAY ? 0 : host);
@@ -688,7 +751,7 @@ static void looks(struct world *w, int i, bool unknown, uint32_t at)
 		.link = n->link || n->down,
 		.up = n->rise.up,
 		.elected = n->elected,
-		.other = other && (!n->queued || fault == FAULT_OLD_ROUTE),
+		.other = takes(n),
 		.lacp = !unknown,
 		.hear_each_other = hear,
 		.unknown = unknown,
@@ -712,10 +775,8 @@ static void looks(struct world *w, int i, bool unknown, uint32_t at)
 			segment_say("the role is given away and LACP is there", at);
 		if (n->open)
 			segment_say("the ES route goes and the port is open", at);
-		if (!n->hops)
-			segment_say("the role is given to nobody", at);
-		if (n->queued && !n->routes)
-			segment_say("the role is given to a node that was gone by then", at);
+		if (!named(n))
+			segment_say("the role is given to a node that bgpd does not name", at);
 		withdrawn(w, n);
 		n->rise = (struct zevpn_rise){};
 		n->newer = false;
@@ -744,22 +805,50 @@ static void looks(struct world *w, int i, bool unknown, uint32_t at)
 /* zebra takes over what bgpd has said of the others */
 static void hops_follow(struct node *n)
 {
-	if (n->elected && !n->queued && (n->routes & ~n->hops))
-		n->came = n->newer = true;
-	n->hops = n->routes;
-	n->queued = false;
+	for (int j = 0; j < setup.nodes; j++) {
+		const struct zevpn_es_vtep_word word = {
+			.session = SESSION,
+			.es_route = n->routes & 1 << j,
+			.next_hop = n->hops & 1 << j,
+		};
+		struct zevpn_es_vtep_facts *peer = &n->peers[j];
+		const bool before = zevpn_es_vtep_can_take(peer, SESSION);
+
+		/* of one that it does not have and has not named it says nothing */
+		if (!word.es_route && !word.next_hop && peer->es_route_session != SESSION &&
+		    peer->next_hop_session != SESSION)
+			continue;
+		peer->session = SESSION;
+		zevpn_es_vtep_hear(peer, &word);
+		if (n->elected && !before && zevpn_es_vtep_can_take(peer, SESSION))
+			n->came = n->newer = true;
+	}
+}
+
+/* The word of bgpd, and what it has said in front of that */
+static void word_follows(struct node *n, int i)
+{
+	if (fault != FAULT_OLD_ROUTE)
+		hops_follow(n);
+	n->elected = elects(n, i);
+}
+
+static uint8_t others_of(int i)
+{
+	return ((1 << setup.nodes) - 1) & ~(1 << i);
 }
 
 /* Returns false if that can not happen now */
 static bool acts(struct world *w, int i, int act, uint32_t at)
 {
-	const int other = act - A_ROUTE;
+	const bool reach = act >= A_REACH;
+	const int other = act - (reach ? A_REACH : A_ROUTE);
 	struct node *n = &w->node[i];
 	const struct node *from;
 
 	switch (act) {
 	case A_LINK:
-		if (setup.coarse)
+		if (setup.coarse || setup.apart)
 			return false;
 		n->link = !n->link;
 		/* the link is back later than zebra and the port hear that it went */
@@ -775,36 +864,53 @@ static bool acts(struct world *w, int i, int act, uint32_t at)
 		withdrawn(w, n);
 		*n = (struct node){ .link = n->link,
 				    .hears = n->hears,
-				    .unheard = ((1 << setup.nodes) - 1) & ~(1 << i) };
+				    .held = n->held,
+				    .unheard = others_of(i),
+				    .unhopped = others_of(i) };
+		break;
+	case A_BGPD_STARTS:
+		if (!setup.apart || n->unheard || n->unhopped)
+			return false;
+		for (int j = 0; j < setup.nodes; j++) {
+			n->peers[j].es_route_session = n->peers[j].es_route ? SESSION_BEFORE : 0;
+			n->peers[j].next_hop_session = n->peers[j].next_hop ? SESSION_BEFORE : 0;
+			n->places[j] = 0;
+		}
+		n->routes = n->hops = 0;
+		n->unheard = n->unhopped = others_of(i);
+		break;
+	case A_HELD:
+		if (!setup.apart || (!n->held && !n->announced))
+			return false;
+		n->held = !n->held;
 		break;
 	case A_ZEBRA_STARTS:
-		if (setup.coarse)
+		if (setup.coarse || setup.apart)
 			return false;
 		n->yield = (struct zevpn_yield){};
 		n->spoke = false;
 		n->rise = (struct zevpn_rise){ .up = n->rise.up };
 		break;
 	case A_NO_ANSWER:
-		if (setup.coarse)
+		if (setup.coarse || setup.apart)
 			return false;
 		looks(w, i, true, at);
 		break;
 	case A_LATE:
 	case A_KNOWS:
-		if (setup.coarse && act == A_LATE)
+		if ((setup.coarse || setup.apart) && act == A_LATE)
 			return false;
 		if (!n->announced || n->knows || n->unheard || (act == A_KNOWS) != settled(w, i))
 			return false;
 		w->late |= act == A_LATE;
 		n->knows = true;
-		n->elected = elects(n, i);
-		n->queued = n->hops != n->routes;
-		if (setup.coarse)
+		word_follows(n, i);
+		if (setup.coarse || setup.apart)
 			n->open = passes(n);
 		break;
 	case A_LOOK:
 		looks(w, i, false, at);
-		for (int again = 0; setup.coarse && again < 2; again++) {
+		for (int again = 0; (setup.coarse || setup.apart) && again < 2; again++) {
 			n->open = passes(n);
 			looks(w, i, false, at);
 		}
@@ -813,8 +919,12 @@ static bool acts(struct world *w, int i, int act, uint32_t at)
 		n->open = passes(n);
 		break;
 	case A_WORD:
-		n->elected = elects(n, i);
-		n->queued = n->hops != n->routes;
+		/* a bgpd that starts says nothing before it has the first routes */
+		if (n->unheard || n->unhopped)
+			return false;
+		word_follows(n, i);
+		if (setup.apart)
+			n->open = passes(n);
 		break;
 	case A_HOPS:
 		hops_follow(n);
@@ -826,17 +936,31 @@ static bool acts(struct world *w, int i, int act, uint32_t at)
 		n->down = true;
 		looks(w, i, false, at);
 		break;
+	case A_SWEEP:
+		if (!setup.apart || n->unheard || n->unhopped)
+			return false;
+		for (int j = 0; j < setup.nodes; j++)
+			zevpn_es_vtep_sweep(&n->peers[j], SESSION_BEFORE);
+		break;
 	default:
-		if (other == i || other >= setup.nodes)
+		if (other == i || other >= setup.nodes || (reach && !setup.apart))
 			return false;
 		from = &w->node[other];
-		n->routes = (n->routes & ~(1 << other)) | from->announced << other;
-		n->places[other] = from->announced ? from->place : 0;
-		n->unheard &= ~(1 << other);
+		if (reach || !setup.apart) {
+			n->hops = (n->hops & ~(1 << other)) | (from->announced || from->held)
+								      << other;
+			n->unhopped &= ~(1 << other);
+		}
+		if (!reach) {
+			n->routes = (n->routes & ~(1 << other)) | from->announced << other;
+			n->places[other] = from->announced ? from->place : 0;
+			n->unheard &= ~(1 << other);
+		}
 		if (setup.coarse) {
-			hops_follow(n);
-			n->elected = elects(n, i);
+			word_follows(n, i);
 			n->open = passes(n);
+		} else if (setup.apart) {
+			hops_follow(n);
 		}
 	}
 	/* the node is elected, so the sign is over */
@@ -884,7 +1008,7 @@ static void segment_ends(const struct world *w, uint32_t at)
 }
 
 static void segment_walk(int nodes, enum election election, unsigned int v, bool no_lacp,
-			 bool coarse, bool silent_down)
+			 bool coarse, bool silent_down, bool apart)
 {
 	struct world w = {};
 
@@ -894,13 +1018,14 @@ static void segment_walk(int nodes, enum election election, unsigned int v, bool
 	setup.no_lacp = no_lacp;
 	setup.coarse = coarse;
 	setup.silent_down = silent_down;
+	setup.apart = apart;
 	memset(slots, 0, WORLDS * 2 * sizeof(*slots));
 	count = 0;
 	most_given = 0;
 	darks = ends = 0;
 	for (int i = 0; i < nodes; i++) {
-		w.node[i].unheard = ((1 << nodes) - 1) & ~(1 << i);
-		w.node[i].link = coarse;
+		w.node[i].unheard = w.node[i].unhopped = others_of(i);
+		w.node[i].link = coarse || apart;
 	}
 	world_note(&w, 0, 0);
 	for (uint32_t at = 0; at < count && !failures; at++) {
@@ -927,15 +1052,15 @@ static void segment_walk(int nodes, enum election election, unsigned int v, bool
 			for (int act = 0; act < ACTS; act++) {
 				struct key key;
 
-				if (coarse && (act == A_WORD || act == A_HOPS || act == A_PASS))
+				if ((coarse && act == A_WORD) ||
+				    ((coarse || apart) && (act == A_HOPS || act == A_PASS)))
 					continue;
 				w = from;
 				if (!acts(&w, i, act, at))
 					continue;
 				key = world_pack(&w);
 				world_note(&w, at, i * ACTS + act);
-				moves |= act >= A_LOOK &&
-					 (key.a != keys[at].a || key.b != keys[at].b);
+				moves |= act >= A_LOOK && !key_same(&key, &keys[at]);
 			}
 		if (!moves)
 			segment_ends(&from, at);
@@ -948,29 +1073,32 @@ static void segments(bool say)
 		int nodes;
 		enum election election;
 		unsigned int v;
-		bool no_lacp, coarse, silent_down;
+		bool no_lacp, coarse, silent_down, apart;
 	} walks[] = {
-		{ 3, MODULO, 2, false, true, false },
-		{ 2, PREFERENCE, 0, true, false, false },
-		{ 2, NON_REVERTIVE, 0, true, false, false },
-		{ 2, PREFERENCE, 0, true, false, true },
-		{ 3, PREFERENCE, 0, true, true, false },
-		{ 2, PREFERENCE, 0, false, false, false },
-		{ 2, PREFERENCE, 0, false, false, true },
-		{ 2, NON_REVERTIVE, 0, false, false, false },
-		{ 2, MODULO, 0, false, false, false },
-		{ 3, PREFERENCE, 0, false, true, false },
+		{ 3, MODULO, 2, false, true, false, false },
+		{ 2, PREFERENCE, 0, true, false, false, false },
+		{ 2, NON_REVERTIVE, 0, true, false, false, false },
+		{ 2, PREFERENCE, 0, true, false, true, false },
+		{ 3, PREFERENCE, 0, true, true, false, false },
+		{ 2, PREFERENCE, 0, false, false, false, true },
+		{ 2, PREFERENCE, 0, false, false, false, false },
+		{ 2, PREFERENCE, 0, false, false, true, false },
+		{ 2, NON_REVERTIVE, 0, false, false, false, false },
+		{ 2, MODULO, 0, false, false, false, false },
+		{ 3, PREFERENCE, 0, false, true, false, false },
 	};
 
 	for (size_t i = 0; i < array_size(walks) && !failures; i++) {
 		segment_walk(walks[i].nodes, walks[i].election, walks[i].v, walks[i].no_lacp,
-			     walks[i].coarse, walks[i].silent_down);
+			     walks[i].coarse, walks[i].silent_down, walks[i].apart);
 		if (say)
 			printf("%d nodes, %s %u%s%s: %u states, %lu ends, given away %u times, %lu ends with a node that hears and does not serve\n",
 			       walks[i].nodes, election_names[walks[i].election], walks[i].v,
 			       walks[i].no_lacp ? ", no LACP" : "",
-			       walks[i].silent_down ? ", silent links down" : "", count, ends,
-			       most_given, darks);
+			       walks[i].silent_down ? ", silent links down"
+			       : walks[i].apart	    ? ", routes apart"
+						    : "",
+			       count, ends, most_given, darks);
 	}
 }
 
@@ -982,8 +1110,8 @@ static void segments(bool say)
 static bool not_to_be_told(void)
 {
 	kept_count = alike = 0;
-	segment_walk(2, PREFERENCE, 0, true, false, false);
-	segment_walk(2, PREFERENCE, 0, false, false, false);
+	segment_walk(2, PREFERENCE, 0, true, false, false, false);
+	segment_walk(2, PREFERENCE, 0, false, false, false, false);
 	if (alike)
 		path_say(alike);
 	return alike && !failures;
