@@ -46,6 +46,13 @@ def stays(leaf, seconds, what):
         topotest.sleep(1, what)
 
 
+def given_away(leaf):
+    "How often the leaf has given the port away, by the log of zebra."
+    node = get_topogen().gears[leaf]
+    with open(os.path.join(node.logdir, leaf, "zebra.log"), encoding="utf-8") as log:
+        return log.read().count("do not hear each other by LACP any more")
+
+
 def the_role_moves(way, rate, record):
     "To the leaf that hears the host, and back when the other one does too."
     with host.Watch() as watch:

@@ -11,8 +11,8 @@ The leaf that serves a port-active segment loses LACP with the server, and its l
   the other one. It takes the role back when they hear each other.
 - When nobody hears the server each leaf gives the role away once at most.
 - A leaf that is alone keeps the role, until another one comes. It is alone beside a node that hosts
-  are reached by and that has no Ethernet Segment route, and beside one that only the bgpd before the
-  one that runs has named.
+  are reached by and that has no Ethernet Segment route.
+- A leaf whose bgpd restarts gracefully while the other leaf goes does not give the role away.
 - With non-revertive the other leaf keeps the role.
 - With link-hold admin-down the silent link goes down, and the role stays where it is.
 - No route says whether the other leaf hears the server. So two cases stay as they are: a leaf that
@@ -178,34 +178,27 @@ def test_a_port_comes_up_beside_a_next_hop_that_can_not_be_elected():
         within(15, lambda: host.serves("leaf1"), "leaf1 serves without LACP")
 
 
-def test_the_role_is_not_given_to_a_node_of_the_bgpd_before():
-    """leaf2 goes while bgpd of leaf1 restarts gracefully, and zebra has it until that is over.
-    The VLANs of leaf1 are closed without a bgpd, and it stays announced."""
-
-    def stays_announced(seconds, what):
-        for _ in range(seconds * 2):
-            es = zebra_es("leaf1")
-            assert es.get("canServe"), "%s: %s" % (what, es)
-            topotest.sleep(0.5, what)
-
+def test_the_other_leaf_goes_while_bgpd_restarts():
+    """leaf1 restarts bgpd gracefully and has lost LACP. Its VLANs are closed without a
+    bgpd. It does not give the port away to leaf2, which is gone, and serves again."""
     host.graceful(True)
     try:
         host.in_order()
+        before = lost.given_away("leaf1")
         assert signalled("leaf1", "bgpd", signal.SIGKILL)
-        host.cmd("leaf2", "ip link set leaf2-eth0 down")
         lost.host_link("leaf2", "down")
         host.lacp_lost(True)
-        stays_announced(lost.LOST[RATE] + 2, "bgpd is away")
+        topotest.sleep(lost.LOST[RATE] + 2, "bgpd is away, and LACP is lost")
         vteps = [vtep["vtep"] for vtep in zebra_es("leaf1").get("vteps", [])]
         assert vteps == [VTEP["leaf2"]], vteps
         start_daemons("leaf1", "bgpd")
-        stays_announced(30, "bgpd is back, leaf2 is not")
+        within(30, lambda: host.serves("leaf1"), "leaf1 serves")
         lost.stays("leaf1", 5, "leaf1 is alone")
-        host.cmd("leaf2", "ip link set leaf2-eth0 up")
+        assert lost.given_away("leaf1") == before, "leaf1 has given the port away"
         lost.host_link("leaf2", "up")
-        within(30, lambda: host.serves_the_host("leaf2"), "leaf2 is back, and serves")
+        within(15, lambda: host.serves_the_host("leaf2"), "leaf2 is back, and serves")
+        assert lost.given_away("leaf1") == before + 1, "this is how zebra says it"
     finally:
-        host.cmd("leaf2", "ip link set leaf2-eth0 up")
         host.graceful(False)
 
 
