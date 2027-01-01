@@ -394,6 +394,16 @@ These behave in another way with the same configuration:
   rejects the route, the tenant does not take it: it did so where the number of
   ``allow-own-as`` was large enough. With ``allow-own-as origin`` it takes a route that the
   policy accepts and that has 65001 as its origin, the last AS of the path: it took none.
+- *The unit ``frr-hold-link@.service`` and its script are gone.* It set the link to a server
+  down at the boot until *zebra* holds the port. Where it was enabled, the link is as the network
+  configuration of the host leaves it now, and if it is up the server can send before the port is
+  held: that is lost, see :ref:`evpn-mh-startup-delay`. Disable the unit before the upgrade, for
+  each link that ``systemctl list-units --all 'frr-hold-link@*'`` shows::
+
+     systemctl disable frr-hold-link@ens1f0.service
+
+  The package does not do it: a symbolic link to the missing unit would stay in
+  ``/etc/systemd/system/multi-user.target.wants``.
 - *An import of a kernel table takes no route of another VRF.* The table is the one of VRF
   ``red``: its routes appeared in the default VRF. *zebra* logs a warning now, see
   :ref:`zebra-table-import`.
