@@ -269,7 +269,8 @@ enum zaddr_host zask_host(enum zaddr_host was, enum zask_event event, bool there
 	if (!there && (event == ZASK_EV_NO_ANSWER || event == ZASK_EV_ENDED))
 		return ZADDR_HOST_NONE;
 	/* one that has only claimed the address is a silent host from now on */
-	if (todo->own_ends || (event == ZASK_EV_NO_ANSWER && was == ZADDR_HOST_CLAIMED))
+	if (todo->own_ends ||
+	    (event == ZASK_EV_NO_ANSWER && (was == ZADDR_HOST_CLAIMED || was == ZADDR_HOST_FOUND)))
 		return ZADDR_HOST_OLD;
 	return was;
 }

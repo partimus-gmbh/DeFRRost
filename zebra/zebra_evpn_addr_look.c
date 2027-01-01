@@ -306,13 +306,13 @@ static struct zaddr_place place_of(const struct zebra_mac *mac, struct numbers *
  */
 static bool route_wins(const struct zebra_neigh *n, const struct zebra_evpn_rcv_route *r)
 {
-	/* a host whose MAC nobody knows has to answer, as one that has only claimed */
+	/* a host whose MAC nobody knows has to answer, as one that has only claimed or was found */
 	const bool nowhere = !n->mac || stay_now(n->mac).at == ZADDR_AT_NOWHERE;
 	const struct zneigh_facts facts = {
 		.kind = ZNEIGH_KIND_LOCAL,
 		.mac = n->emac,
 		.announced = nowhere || n->host == ZADDR_HOST_CLAIMED ||
-			     n->host == ZADDR_HOST_CONTESTS,
+			     n->host == ZADDR_HOST_CONTESTS || n->host == ZADDR_HOST_FOUND,
 		.at_segment = nowhere || zebra_evpn_mac_is_es_local(n->mac),
 	};
 
@@ -880,6 +880,20 @@ static void number_above(struct zebra_neigh *n, const struct zebra_evpn_rcv_rout
 }
 
 /*
+ * The row of n was there when zebra started, and its host answers now: that is newer than a
+ * route that has not taken the address from the row meanwhile. With the number that the host
+ * has so far an equal one would
+ */
+void zaddr_found_answers(struct zebra_neigh *n)
+{
+	const struct zebra_evpn_rcv_route *r = zebra_evpn_rcv_of_address(n->zevpn, &n->ip);
+
+	if (n->host == ZADDR_HOST_FOUND && r && r->applied != ZEBRA_EVPN_RCV_NONE &&
+	    memcmp(&n->emac, &r->mac, ETH_ALEN) && !route_wins(n, r))
+		number_above(n, r);
+}
+
+/*
  * n is a local neighbor with the MAC of the word that has the address. True: what follows
  * for the question to its host is another word, and it is looked at again
  */
@@ -896,14 +910,13 @@ static bool take_verdict(struct zebra_neigh *n, const struct zaddr_verdict *verd
 		n->now.who = was.who;
 
 	take_route(n, verdict, r);
-	if (verdict->who == ZADDR_HOST && r && r->applied != ZEBRA_EVPN_RCV_NONE &&
-	    memcmp(&n->emac, &r->mac, ETH_ALEN))
+	if (verdict->newer)
 		number_above(n, r);
 	if (!verdict->held)
 		zaddr_hold_ends(n);
-	/* that an active peer has heard the host is as good as an answer to its claim */
-	if (verdict->peer_active &&
-	    (n->host == ZADDR_HOST_CLAIMED || n->host == ZADDR_HOST_CONTESTS))
+	/* that an active peer has heard the host is as good as an answer here */
+	if (verdict->peer_active && (n->host == ZADDR_HOST_CLAIMED ||
+				     n->host == ZADDR_HOST_CONTESTS || n->host == ZADDR_HOST_FOUND))
 		n->host = ZADDR_HOST_OLD;
 	/* a peer hears it, or no port here can: with that its word is over */
 	if (n->host == ZADDR_HOST_SILENT && !verdict->active)

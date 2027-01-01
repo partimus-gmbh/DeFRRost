@@ -92,6 +92,12 @@ enum fault {
 	FAULT_LONGER_UNSEEN,
 	/* a shorter time does not count for a word that is held already */
 	FAULT_SHORTER_UNSEEN,
+	/* nobody asks a host whose row was there when zebra started */
+	FAULT_FOUND_UNASKED,
+	/* nor one whose row has the mark of an earlier zebra: it goes at the end of the start */
+	FAULT_MARKED_UNASKED,
+	/* no answer leaves the host as it was found, and the row is asked for anew */
+	FAULT_FOUND_FOR_EVER,
 };
 
 static enum fault fault;
@@ -259,7 +265,8 @@ static struct zask_facts facts_of(const struct node *n)
 		.shared = true,
 		.in_reach = n->port_up || fault == FAULT_PORT_HEARS,
 		.silent = n->row == ROW_STALE && n->host != ZADDR_HOST_CLAIMED &&
-			  fault != FAULT_NO_QUESTION,
+			  fault != FAULT_NO_QUESTION &&
+			  !(n->host == ZADDR_HOST_FOUND && fault == FAULT_FOUND_UNASKED),
 		.peer_active = n->peer == WORD_ACTIVE && fault != FAULT_TWO_ASK,
 		.active = verdict_of(n).active,
 		.held = n->held,
@@ -634,6 +641,12 @@ static void result(struct world *w, int i)
 	if (!n->zebra || n->leftover)
 		return;
 	/* the kernel's own row has failed: there is no host in it any more */
+	if (fault == FAULT_FOUND_FOR_EVER && n->host == ZADDR_HOST_FOUND) {
+		n->row = ROW_STALE;
+		n->ask = (struct zask){};
+		look(n);
+		return;
+	}
 	tell_row(n, marked || fault != FAULT_FAILED_IS_DELETED ? ZASK_EV_NO_ANSWER : ZASK_EV_ENDED,
 		 marked);
 	look(n);
@@ -856,9 +869,10 @@ static bool step(struct world *w, enum happening ev, int i)
 			n->since = true;
 			n->leftover = false;
 			event_at(n, ZASK_EV_ANSWERED);
-		} else if (n->row != ROW_NONE && !n->leftover) {
-			n->host = ZADDR_HOST_OLD;
+		} else if (n->row != ROW_NONE && !(n->leftover && fault == FAULT_MARKED_UNASKED)) {
+			n->host = ZADDR_HOST_FOUND;
 			n->since = true;
+			n->leftover = false;
 			look(n);
 		}
 		break;
@@ -1116,7 +1130,7 @@ static void more_room(void)
 	walk.from = realloc(walk.from, walk.room * sizeof(*walk.from));
 	walk.by = realloc(walk.by, walk.room);
 	/* the walk of three nodes alone is too long to be looked at again */
-	if (nodes == 2)
+	if (nodes <= 2)
 		walk.next = realloc(walk.next,
 				    (size_t)walk.room * EVENTS_ITSELF * sizeof(*walk.next));
 	free(walk.slots);
@@ -1164,8 +1178,8 @@ static bool there(uint32_t at)
 
 static void print_world(const struct world *w)
 {
-	static const char *const hosts[] = { "none",	"written",  "old",     "silent",
-					     "claimed", "contests", "answered" };
+	static const char *const hosts[] = { "none",  "written", "old",	     "silent",
+					     "found", "claimed", "contests", "answered" };
 	static const char *const words[] = { "nothing", "proxy", "active" };
 	static const char *const rows[] = { "none", "stale", "asked", "reachable" };
 	static const char *const phases[] = { "", "away ", "replay " };
@@ -1478,6 +1492,148 @@ static bool comes_to_rest(bool verbose)
 	return ok;
 }
 
+/* ---- zebra starts on a kernel that has rows ---- */
+
+/* The world in which a start went wrong */
+static uint32_t wrong_at;
+
+/* What the nodes have when their daemons start, all of them at any time */
+static struct world starts_with(const uint8_t *kinds, bool there, uint8_t way)
+{
+	struct world w = { .there = there, .way = way };
+
+	for (int i = 0; i < nodes; i++) {
+		const enum row row = kinds[i] % 4;
+
+		w.node[i] = (struct node){
+			.row = row,
+			.leftover = row != ROW_NONE && kinds[i] & 4,
+			.port_up = !(kinds[i] & 8),
+			.phase = PHASE_AWAY,
+		};
+	}
+	return w;
+}
+
+static bool is_of_the_start(enum happening ev)
+{
+	return ev < BY_ITSELF || ev == EV_START || ev == EV_PORT_UP;
+}
+
+/* Nothing is on its way any more. The row of a host that is there grows old again and again */
+static bool is_quiet(const struct world *w)
+{
+	for (int ev = 0; ev < EVENTS; ev++) {
+		struct world next = *w;
+
+		if (is_of_the_start(ev / nodes) && !(w->there && ev / nodes == EV_EXPIRE) &&
+		    step(&next, ev / nodes, ev % nodes))
+			return false;
+	}
+	return true;
+}
+
+/*
+ * The host of a row answers a node that has the row. Where the bond chooses the node, each of
+ * them needs one: a kernel makes none of an answer that it has not asked for
+ */
+static bool is_to_be_found(const uint8_t *kinds)
+{
+	bool one = false, all = true;
+
+	for (int i = 0; i < nodes; i++) {
+		const bool row = kinds[i] % 4 != ROW_NONE &&
+				 !(kinds[i] % 4 == ROW_ASKED && kinds[i] & 8);
+
+		one |= row;
+		all &= row;
+	}
+	return one_mac ? all : one;
+}
+
+/*
+ * From one set of rows every order in which the nodes start, their ports come up, and the
+ * questions, answers and routes are read. *most: the questions of zebra to a host that is gone
+ */
+static const char *start_is_wrong(const uint8_t *kinds, bool there, uint8_t way, uint32_t *most)
+{
+	struct world w = starts_with(kinds, there, way);
+
+	walk_ends();
+	number_of(pack(&w));
+	for (uint32_t at = 0; at < walk.count; at++) {
+		const struct world here = unpack(walk.keys[at]);
+
+		wrong_at = at;
+		if (is_quiet(&here)) {
+			if (!there && announced(&here))
+				return "a host that is gone is announced";
+			if (there && is_to_be_found(kinds) && !announced(&here))
+				return "a host that answers is announced by nobody";
+		}
+		for (int ev = 0; ev < EVENTS; ev++) {
+			const uint32_t before = walk.count;
+			uint32_t now;
+
+			w = here;
+			if (!is_of_the_start(ev / nodes) || !step(&w, ev / nodes, ev % nodes))
+				continue;
+			/* the blows are none here, so their place counts the questions */
+			if (!there && ev / nodes == EV_ASK && w.blows < 3)
+				w.blows++;
+			*most = MAX2(*most, w.blows);
+			now = number_of(pack(&w));
+			if (now >= before) {
+				walk.by[now] = ev;
+				walk.from[now] = at;
+			}
+		}
+	}
+	return NULL;
+}
+
+/* Every set of rows that the nodes can have */
+static bool starts(bool verbose)
+{
+	uint32_t sets = 1;
+
+	memset(judged, 0, sizeof(judged));
+	for (int i = 0; i < nodes; i++)
+		sets *= 16;
+	for (uint32_t set = 0; set < sets * 2 * nodes; set++) {
+		const bool there = set % 2;
+		const uint8_t way = set / 2 % nodes;
+		uint8_t kinds[NODES_MAX];
+		uint32_t left = set / 2 / nodes, most = 0, rows = 0;
+		bool heard = false;
+		const char *wrong;
+
+		for (int i = 0; i < nodes; i++, left /= 16) {
+			kinds[i] = left % 16;
+			/* what the kernel asks can have ended when zebra starts */
+			rows += kinds[i] % 4 == ROW_STALE || kinds[i] % 4 == ROW_ASKED;
+			heard |= kinds[i] % 4 == ROW_REACHABLE;
+		}
+		if (!one_mac && way)
+			continue;
+		wrong = start_is_wrong(kinds, there, way, &most);
+		/* one that has answered lately is asked again behind the time of its word */
+		if (!wrong && !heard && most > rows)
+			wrong = "a host that is gone is asked more than once by a node";
+		if (!wrong)
+			continue;
+		if (verbose) {
+			const struct world w = starts_with(kinds, there, way);
+
+			printf("  %s, from:", wrong);
+			print_world(&w);
+			print_way(wrong_at);
+		}
+		return false;
+	}
+	return true;
+}
+
 /* ---- at random ---- */
 
 static uint64_t dice = 88172645463325252;
@@ -1611,6 +1767,36 @@ static void check_three(const char *mac)
 	nodes = 2;
 }
 
+/* The daemons start on kernels that have rows of the host, or not */
+static void check_starts(const char *mac)
+{
+	static const struct {
+		enum fault fault;
+		const char *name;
+	} wrong[] = {
+		{ FAULT_FOUND_UNASKED, "a host that was found is not asked" },
+		{ FAULT_MARKED_UNASKED, "the host of a row with a mark is not asked" },
+		{ FAULT_FOUND_FOR_EVER, "without an answer it is found anew" },
+	};
+	char name[96];
+
+	with_daemons = with_ports = true;
+	for (nodes = 1; nodes <= 2; nodes++) {
+		snprintfrr(name, sizeof(name), "%d of the nodes start, %s", nodes, mac);
+		check(name, "a host that answers is announced, one that is gone is asked once",
+		      starts(true));
+		for (size_t i = 0; i < sizeof(wrong) / sizeof(wrong[0]); i++) {
+			char what[96];
+
+			fault = wrong[i].fault;
+			snprintfrr(what, sizeof(what), "fault is found: %s", wrong[i].name);
+			check(name, what, !starts(false));
+		}
+		fault = FAULT_NONE;
+	}
+	nodes = 2;
+}
+
 static void check_all(const char *mac)
 {
 	uint32_t most;
@@ -1653,10 +1839,12 @@ int main(int argc, char **argv)
 {
 	setvbuf(stdout, NULL, _IOLBF, 0);
 	one_mac = true;
+	check_starts("one gateway MAC");
 	check_all("one gateway MAC");
 	check_turn("one gateway MAC");
 	check_three("one gateway MAC");
 	one_mac = false;
+	check_starts("a gateway MAC for each node");
 	check_all("a gateway MAC for each node");
 	check_three("a gateway MAC for each node");
 	walk_ends();

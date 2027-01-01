@@ -3816,6 +3816,16 @@ its bond sends routes to it, or when the host speaks to its gateway again. A nod
 only host routes, and none that covers the subnet, has no route to the host until then, so
 its packets do not arrive.
 
+**When FRR starts**, the kernel can still have neighbor entries of hosts that have said nothing
+for a while. No host is announced for such an entry alone: the PE asks each of them once, as
+part of the 500 a second. A host that answers is announced then, one that does not is
+announced when it speaks. If another PE of the segment says first that it hears the host, the
+host is not asked. If a node elsewhere has the address with another MAC, its route stands until
+the host has answered here. For example, FRR on PE1 and PE2 restarts at the same time, and 400
+VMs had been quiet for a minute: they are asked within a second, and the ones that live are
+announced. After a reboot the kernel has no entries. A host is announced then when it speaks,
+or with the first packet that a PE sends to it.
+
 If the bond of a host sends its answers to another PE from now on, and no port went down
 with that, the PE there can have asked in vain just before, and hears the host only when
 its hold time is over. For example, a printer is behind PE1 and PE2 and PE1 is

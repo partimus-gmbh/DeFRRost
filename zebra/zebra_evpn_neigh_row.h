@@ -113,6 +113,8 @@ struct zneigh_facts {
 	bool next_hop;
 	struct ethaddr next_hop_mac;
 
+	/* zebra starts: the rows that a read finds are from before it */
+	bool starting;
 	/* zebra ends, and its tables with it */
 	bool stopping;
 	/* an L2 instance has the SVI, in this service (struct zebra_evpn) */
