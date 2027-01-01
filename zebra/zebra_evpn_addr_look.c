@@ -403,6 +403,35 @@ void zaddr_hold_ends(struct zebra_neigh *n)
 
 static bool ask_event(struct zebra_neigh *n, enum zask_event event, uint32_t number, bool there);
 
+int64_t zaddr_msec_now(void)
+{
+	struct timeval now;
+
+	monotime(&now);
+	return now.tv_sec * 1000LL + now.tv_usec / 1000;
+}
+
+/* By now the word of n is held until then. Its MAC can have no segment for a moment */
+static int64_t hold_until(const struct zebra_neigh *n)
+{
+	const struct zebra_evpn_es *es = zebra_evpn_es_find(&n->held_esi);
+	const struct zask_other *others = es ? es->others.nodes : NULL;
+
+	return zask_hold_until(n->held_msec, others, darr_len(others),
+			       zmh_info->unanswered_hold_time * 1000LL,
+			       zmh_info->neigh_hold_time * 1000LL);
+}
+
+static void hold_expired(struct event *event);
+
+static void hold_plan(struct zebra_neigh *n)
+{
+	const int64_t left = hold_until(n) - zaddr_msec_now();
+
+	event_cancel(&n->hold_timer);
+	event_add_timer_msec(zrouter.master, hold_expired, n, left > 0 ? left : 0, &n->hold_timer);
+}
+
 static void hold_expired(struct event *event)
 {
 	struct zebra_neigh *n = EVENT_ARG(event);
@@ -416,6 +445,11 @@ static void hold_expired(struct event *event)
 	n = zebra_evpn_neigh_lookup(zevpn, &ip);
 	if (!n || !n->held)
 		return;
+	/* it is another word since the turn, or a node went while the MAC had no segment */
+	if (hold_until(n) > zaddr_msec_now()) {
+		hold_plan(n);
+		return;
+	}
 	/* the host is asked once more, and the word stays until it has not answered */
 	ask_event(n, ZASK_EV_HOLD_OVER, 0, true);
 	zaddr_look(zevpn, &ip);
@@ -446,12 +480,12 @@ uint8_t zaddr_peers_arp_nd(const struct zebra_neigh *n)
 static void hold_begins(struct zebra_neigh *n, const esi_t *esi)
 {
 	n->held = true;
+	n->held_msec = zaddr_msec_now();
 	n->held_esi = *esi;
 	if (IS_ZEBRA_DEBUG_EVPN_MH_NEIGH)
 		zlog_debug("sync-neigh vni %u ip %pIA mac %pEA %s hold start", n->zevpn->vni,
 			   &n->ip, &n->emac, ZADDR_TEXT(n));
-	event_cancel(&n->hold_timer);
-	event_add_timer(zrouter.master, hold_expired, n, zmh_info->neigh_hold_time, &n->hold_timer);
+	hold_plan(n);
 }
 
 void zaddr_peer_ends(struct zebra_evpn *zevpn, const struct zebra_evpn_rcv_route *was)
@@ -736,6 +770,39 @@ void zaddr_host_answers_not(struct zebra_evpn *zevpn, const struct ipaddr *addr,
 void zaddr_row_ended(struct zebra_neigh *n)
 {
 	ask_event(n, ZASK_EV_ENDED, 0, false);
+}
+
+void zaddr_others_changed(const struct zebra_evpn_es *es, bool there)
+{
+	const enum zask_event event = there ? ZASK_EV_OTHER_COMES : ZASK_EV_OTHER_GOES;
+	struct listnode *mac_node, *node;
+	const struct zebra_mac *mac;
+	struct zebra_neigh *n;
+
+	for (ALL_LIST_ELEMENTS_RO(es->mac_list, mac_node, mac))
+		for (ALL_LIST_ELEMENTS_RO(mac->neigh_list, node, n)) {
+			if (!n->held || !zaddr_is_judged(n))
+				continue;
+			if (ask_event(n, event, 0, true))
+				zaddr_note(n->zevpn, &n->ip);
+			if (n->held)
+				hold_plan(n);
+		}
+}
+
+void zaddr_hold_times_changed(void)
+{
+	const struct zebra_evpn_es *es;
+	struct listnode *es_node, *mac_node, *node;
+	const struct zebra_mac *mac;
+	struct zebra_neigh *n;
+
+	for (ALL_LIST_ELEMENTS_RO(zmh_info->local_es_list, es_node, es))
+		for (ALL_LIST_ELEMENTS_RO(es->mac_list, mac_node, mac))
+			for (ALL_LIST_ELEMENTS_RO(mac->neigh_list, node, n))
+				/* where the time is over the last question is on its way */
+				if (n->held && !n->ask.over)
+					hold_plan(n);
 }
 
 /* How much the route of a peer says of the host. A held word is none */

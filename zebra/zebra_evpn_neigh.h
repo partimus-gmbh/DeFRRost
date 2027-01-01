@@ -157,6 +157,7 @@ struct zebra_neigh {
 	 * timer ends: an active peer, or this one before the host was silent (ask.own)
 	 */
 	bool held;
+	int64_t held_msec; /* since then. How long follows from the other nodes of the segment */
 	esi_t held_esi;
 	/* the ARP/ND community of its route, ZEBRA_MACIP_ARP_ND_*, and the R that it gave */
 	uint8_t held_arp_nd;

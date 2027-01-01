@@ -2078,12 +2078,26 @@ static void zebra_evpn_es_rise_ask(struct zebra_evpn_es *es)
 		zebra_evpn_mh_bond_look(es->zif);
 }
 
+/* The node is there by its Ethernet Segment route: how long are words of silent hosts held? */
+static void zebra_evpn_es_other_look(struct zebra_evpn_es *es, const struct ipaddr *vtep_ip,
+				     bool there)
+{
+	if (!zevpn_es_others_hear(&es->others, vtep_ip, there, zaddr_msec_now(),
+				  zmh_info->neigh_hold_time * 1000LL))
+		return;
+	if (IS_ZEBRA_DEBUG_EVPN_MH_ES)
+		zlog_debug("es %s vtep %pIA %s, for the hosts that are held", es->esi_str, vtep_ip,
+			   there ? "comes" : "goes");
+	zaddr_others_changed(es, there);
+}
+
 static void zebra_evpn_es_vtep_facts_set(struct zebra_evpn_es *es,
 					 struct zebra_evpn_es_vtep *es_vtep,
 					 const struct zevpn_es_vtep_facts *facts)
 {
 	bool other_mode;
 
+	zebra_evpn_es_other_look(es, &es_vtep->vtep_ip, facts->es_route);
 	if (!zevpn_es_vtep_there(facts)) {
 		zebra_evpn_es_vtep_del(es, &es_vtep->vtep_ip);
 		zebra_evpn_es_rise_ask(es);
@@ -2151,6 +2165,8 @@ static struct zebra_evpn_es *zebra_evpn_es_new(const esi_t *esi)
 	listset_app_node_mem(es->es_vtep_list);
 	es->es_vtep_list->cmp = zebra_evpn_es_vtep_cmp;
 
+	zevpn_es_others_begin(&es->others, zaddr_msec_now());
+
 	/* mac entries associated with the ES */
 	es->mac_list = list_new();
 	listset_app_node_mem(es->mac_list);
@@ -2194,6 +2210,7 @@ static void zebra_evpn_es_free(struct zebra_evpn_es **esp)
 	/* cleanup resources maintained against the ES */
 	list_delete(&es->es_evi_list);
 	list_delete(&es->es_vtep_list);
+	zevpn_es_others_end(&es->others);
 	list_delete(&es->mac_list);
 	list_delete(&es->fwd_list);
 
@@ -3917,6 +3934,7 @@ void zebra_evpn_mh_json(json_object *json)
 {
 	json_object_int_add(json, "macHoldtime", zmh_info->mac_hold_time);
 	json_object_int_add(json, "neighHoldtime", zmh_info->neigh_hold_time);
+	json_object_int_add(json, "unansweredHold", zmh_info->unanswered_hold_time);
 	zebra_evpn_mh_hold_show_json(json);
 	json_object_int_add(json, "uplinkConfigCount", zmh_info->uplinks.configured);
 	json_object_int_add(json, "uplinkActiveCount", zmh_info->uplinks.good);
@@ -3930,8 +3948,8 @@ void zebra_evpn_mh_json(json_object *json)
 void zebra_evpn_mh_print(struct vty *vty)
 {
 	vty_out(vty, "EVPN MH:\n");
-	vty_out(vty, "  mac-holdtime: %ds, neigh-holdtime: %ds\n",
-		zmh_info->mac_hold_time, zmh_info->neigh_hold_time);
+	vty_out(vty, "  mac-holdtime: %ds, neigh-holdtime: %ds, unanswered-hold: %us\n",
+		zmh_info->mac_hold_time, zmh_info->neigh_hold_time, zmh_info->unanswered_hold_time);
 	zebra_evpn_mh_hold_show(vty);
 	vty_out(vty, "  uplink-cfg-cnt: %u, uplink-active-cnt: %u%s\n",
 		zmh_info->uplinks.configured, zmh_info->uplinks.good,
@@ -4362,6 +4380,7 @@ int zebra_evpn_mh_neigh_holdtime_update(struct vty *vty,
 		duration = ZEBRA_EVPN_MH_NEIGH_HOLD_TIME_DEF;
 
 	zmh_info->neigh_hold_time = duration;
+	zaddr_hold_times_changed();
 
 	return 0;
 }
@@ -4396,6 +4415,7 @@ void zebra_evpn_mh_init(void)
 
 	zmh_info->mac_hold_time = ZEBRA_EVPN_MH_MAC_HOLD_TIME_DEF;
 	zmh_info->neigh_hold_time = ZEBRA_EVPN_MH_NEIGH_HOLD_TIME_DEF;
+	zmh_info->unanswered_hold_time = ZEBRA_EVPN_MH_UNANSWERED_HOLD_DEF;
 	/* setup ES tables */
 	RB_INIT(zebra_es_rb_head, &zmh_info->es_rb_tree);
 	zmh_info->local_es_list = list_new();

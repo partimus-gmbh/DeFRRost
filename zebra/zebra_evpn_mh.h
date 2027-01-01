@@ -28,6 +28,7 @@
 #include "zebra/zebra_evpn_mh_hold_if.h"
 #include "zebra/zebra_evpn_mh_rise.h"
 #include "zebra/zebra_evpn_mh_signal_if.h"
+#include "zebra/zebra_evpn_es_others.h"
 #include "zebra/zebra_evpn_es_vtep_said.h"
 #include "zebra/zebra_evpn_mh_hosts_wire.h"
 #include "zebra/zebra_evpn_nhg_wire.h"
@@ -87,6 +88,8 @@ struct zebra_evpn_es {
 
 	/* [!EVPNES_LOCAL] List of remote VTEPs (zebra_evpn_es_vtep) */
 	struct list *es_vtep_list;
+	/* which of them are there, for how long the word of a silent host is held */
+	struct zevpn_es_others others;
 
 	/* list of zebra_mac entries using this ES as destination */
 	struct list *mac_list;
@@ -389,6 +392,9 @@ struct zebra_evpn_mh_info {
 #define ZEBRA_EVPN_MH_MAC_HOLD_TIME_DEF (18 * 60)
 	int neigh_hold_time;
 #define ZEBRA_EVPN_MH_NEIGH_HOLD_TIME_DEF (18 * 60)
+	/* and while no other node of the segment is lost, see zask_hold_until() */
+	uint32_t unanswered_hold_time;
+#define ZEBRA_EVPN_MH_UNANSWERED_HOLD_DEF 10
 
 	/* the longest hold of the ports of a node that is new, zebra_evpn_mh_hold.h */
 	int startup_delay_time; /* seconds */
