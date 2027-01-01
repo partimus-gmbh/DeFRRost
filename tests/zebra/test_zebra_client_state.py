@@ -62,6 +62,9 @@ TestZebraClientState.okfail(
     "label on a route, each word of two daemons on it, in each state"
 )
 TestZebraClientState.okfail(
+    "label on a route, the same with one gateway, alone and with a device"
+)
+TestZebraClientState.okfail(
     "tc, the answer to a session that ended goes to no other one"
 )
 for case in [

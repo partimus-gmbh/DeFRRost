@@ -301,6 +301,19 @@ static bool table_range_there(unsigned int n)
  * The daemon forwards label to 192.0.2.(2 + n), and with fec labels that next hop of a
  * route of the daemon ospfd of the instance as well.
  */
+/*
+ * The two next hops that a word of a label can name. With one_gateway they have the same
+ * gateway, and the route has the first one with the gateway alone.
+ */
+static bool one_gateway;
+static const struct {
+	in_addr_t gate;
+	ifindex_t ifindex;
+} hops[2][2] = {
+	[false] = { { 0xc0000202, 2 }, { 0xc0000203, 2 } },
+	[true] = { { 0xcb007102, 2 }, { 0xcb007102, 3 } },
+};
+
 static void mpls_word(struct zserv *client, uint16_t command, mpls_label_t label, unsigned int n,
 		      const struct prefix *fec, uint16_t instance, mpls_label_t out)
 {
@@ -312,8 +325,8 @@ static void mpls_word(struct zserv *client, uint16_t command, mpls_label_t label
 	struct stream *s = stream_new(ZEBRA_MAX_PACKET_SIZ);
 
 	zl.nexthops[0].type = NEXTHOP_TYPE_IPV4_IFINDEX;
-	zl.nexthops[0].ifindex = 2;
-	zl.nexthops[0].gate.ipv4.s_addr = htonl(0xc0000202 + n);
+	zl.nexthops[0].ifindex = hops[one_gateway][n].ifindex;
+	zl.nexthops[0].gate.ipv4.s_addr = htonl(hops[one_gateway][n].gate);
 	zl.nexthops[0].label_num = 1;
 	zl.nexthops[0].labels[0] = out;
 	if (fec) {
@@ -1490,6 +1503,8 @@ struct label_of {
 
 struct labels {
 	bool route;
+	/* with one gateway: the route to it is there, and the first next hop has no device yet */
+	bool gateway, no_device;
 	uint8_t lives[LABELLING];
 	struct label_of on[ON_NEXTHOPS];
 };
@@ -1506,6 +1521,9 @@ enum word {
 	ROUTE_COMES = NWORDS_OF_ONE * LABELLING,
 	ROUTE_COMES_LABELLED,
 	ROUTE_GOES,
+	/* the connected route of the one gateway */
+	GATEWAY_COMES,
+	GATEWAY_GOES,
 	NWORDS
 };
 
@@ -1526,6 +1544,7 @@ static bool labels_next(struct labels *l, unsigned int word)
 	case ROUTE_COMES_LABELLED:
 		memset(l->on, 0, sizeof(l->on));
 		l->route = true;
+		l->no_device = one_gateway && !l->gateway;
 		if (word == ROUTE_COMES_LABELLED)
 			labels_say(&l->on[1], OF_THE_ROUTE);
 		return true;
@@ -1533,7 +1552,18 @@ static bool labels_next(struct labels *l, unsigned int word)
 		if (!l->route)
 			return false;
 		memset(l->on, 0, sizeof(l->on));
-		l->route = false;
+		l->route = l->no_device = false;
+		return true;
+	case GATEWAY_COMES:
+		if (!one_gateway || l->gateway)
+			return false;
+		l->gateway = true;
+		l->no_device = false;
+		return true;
+	case GATEWAY_GOES:
+		if (!l->gateway)
+			return false;
+		l->gateway = false;
 		return true;
 	}
 
@@ -1566,7 +1596,8 @@ static bool labels_next(struct labels *l, unsigned int word)
 		labels_say(&l->on[0], daemon);
 		break;
 	case SAYS_SECOND:
-		labels_say(&l->on[1], daemon);
+		/* a next hop without a device is the one with any */
+		labels_say(&l->on[!l->no_device], daemon);
 		break;
 	case TAKES_BACK_FIRST:
 		if (l->on[0].daemon == daemon)
@@ -1612,8 +1643,12 @@ static void route_comes(struct zserv *client, bool labelled)
 
 	re->session = zserv_client_number(client);
 	for (unsigned int n = 0; n < ON_NEXTHOPS; n++) {
-		struct in_addr gate = { .s_addr = htonl(0xc0000202 + n) };
-		struct nexthop *nh = nexthop_from_ipv4(&gate, NULL, VRF_DEFAULT);
+		struct in_addr gate = { .s_addr = htonl(hops[one_gateway][n].gate) };
+		struct nexthop *nh = one_gateway && n
+					     ? nexthop_from_ipv4_ifindex(&gate, NULL,
+									 hops[true][n].ifindex,
+									 VRF_DEFAULT)
+					     : nexthop_from_ipv4(&gate, NULL, VRF_DEFAULT);
 
 		if (labelled && n)
 			nexthop_add_labels(nh, lsp_type_from_re_type(client->proto), 1, &own);
@@ -1621,6 +1656,25 @@ static void route_comes(struct zserv *client, bool labelled)
 	}
 	rib_add_multipath(AFI_IP, SAFI_UNICAST, &p, NULL, re, ng, false, true);
 	nexthop_group_delete(&ng);
+	queue_done();
+}
+
+static void gateway_comes(bool comes)
+{
+	const struct nexthop nh = { .type = NEXTHOP_TYPE_IFINDEX,
+				    .vrf_id = VRF_DEFAULT,
+				    .ifindex = 2 };
+	struct prefix p;
+
+	assert(str2prefix("203.0.113.0/24", &p));
+	if (comes)
+		rib_add(AFI_IP, SAFI_UNICAST, VRF_DEFAULT, ZEBRA_ROUTE_CONNECT, 0, 0, &p, NULL,
+			&nh, 0, zvrf()->table_id, 0, 0, 0, 0, false, true);
+	else
+		rib_delete(AFI_IP, SAFI_UNICAST, VRF_DEFAULT, ZEBRA_ROUTE_CONNECT, 0, 0, &p, NULL,
+			   &nh, 0, zvrf()->table_id, 0, 0, false);
+	queue_done();
+	rib_update_table(zvrf()->table[AFI_IP][SAFI_UNICAST], RIB_UPDATE_OTHER, ZEBRA_ROUTE_ALL);
 	queue_done();
 }
 
@@ -1640,6 +1694,10 @@ static void labels_word(struct labels_run *run, unsigned int word)
 			   run->route->instance, 0, &p, NULL, NULL, 0, zvrf()->table_id, 0, 110,
 			   false);
 		queue_done();
+		return;
+	case GATEWAY_COMES:
+	case GATEWAY_GOES:
+		gateway_comes(word == GATEWAY_COMES);
 		return;
 	}
 
@@ -1684,10 +1742,13 @@ static bool labels_are(const struct labels *l, const struct labels_run *run)
 		return !re && !l->route;
 
 	for (nh = re->nhe->nhg.nexthop; nh; nh = nh->next) {
-		unsigned int n = ntohl(nh->gate.ipv4.s_addr) - 0xc0000202;
-		const struct label_of *on = &l->on[n];
+		const struct label_of *on = &l->on[found];
 		const struct zserv *client;
 
+		if (found == ON_NEXTHOPS ||
+		    ntohl(nh->gate.ipv4.s_addr) != hops[one_gateway][found].gate ||
+		    nh->ifindex != (found || !l->no_device ? hops[one_gateway][found].ifindex : 0))
+			return false;
 		found++;
 		if (!on->there) {
 			if (nh->nh_label)
@@ -1724,7 +1785,9 @@ static const char *word_name(unsigned int word)
 	if (word >= ROUTE_COMES)
 		return word == ROUTE_COMES	      ? "the route comes"
 		       : word == ROUTE_COMES_LABELLED ? "the route comes with a label"
-						      : "the route goes";
+		       : word == ROUTE_GOES	      ? "the route goes"
+		       : word == GATEWAY_COMES	      ? "the gateway comes"
+						      : "the gateway goes";
 	snprintfrr(name, sizeof(name), "%s %s", word / NWORDS_OF_ONE ? "ospfd-2" : "ldpd",
 		   of_one[word % NWORDS_OF_ONE]);
 	return name;
@@ -1749,13 +1812,16 @@ static bool labels_hold(const struct labels_state *state, unsigned int word)
 			labels_word(&run, daemon * NWORDS_OF_ONE + ENDS);
 	zserv_close_client(run.route);
 	queue_done();
+	if (l.gateway)
+		gateway_comes(false);
 	return ok;
 }
 
-static void labels_of_two(void)
+static void labels_of_two(const char *name)
 {
 	unsigned int nstates = 1, nsteps = 0, wrong = 0;
 
+	memset(labels_states, 0, sizeof(labels_states));
 	for (unsigned int i = 0; i < nstates; i++) {
 		const struct labels_state *state = &labels_states[i];
 
@@ -1788,7 +1854,7 @@ static void labels_of_two(void)
 	}
 	fprintf(stderr, "labels of two daemons: %u states, %u steps, %u wrong\n", nstates, nsteps,
 		wrong);
-	check("label on a route", "each word of two daemons on it, in each state", !wrong);
+	check("label on a route", name, !wrong);
 }
 
 /* Run zebra's events, and what they queue, for as long as nothing of it takes time. */
@@ -2287,7 +2353,10 @@ int main(int argc, char **argv)
 			every_path(&kinds[i]);
 	entries_go_before_the_answer();
 	kernel_over = true;
-	labels_of_two();
+	labels_of_two("each word of two daemons on it, in each state");
+	one_gateway = true;
+	labels_of_two("the same with one gateway, alone and with a device");
+	one_gateway = false;
 	late_answer();
 	opaque_to_an_ended_one();
 	opaque_for_another_session();
