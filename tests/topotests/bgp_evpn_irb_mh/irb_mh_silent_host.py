@@ -18,6 +18,7 @@ import time
 
 from lib import topotest
 from lib.common_config import kill_router_daemons, start_router_daemons
+from lib.evpn_segment import unanswered_hold_ok
 from lib.mgmt_edit import config, edit_ok
 from lib.topolog import logger
 
@@ -61,12 +62,15 @@ def hold_time(leaf, seconds):
 
 
 def configure_silent(tgen, seconds):
+    "seconds: how long hm is held without an answer, with the other leaf and without it"
     case_config(tgen, 1, 2)
     for name in LEAVES:
         leaf = tgen.gears[name]
         # the kernel's collection takes no row of a silent host
         topotest.neigh_gc_stale_time(leaf)
         hold_time(leaf, seconds)
+        if seconds is not None:
+            unanswered_hold_ok(leaf, seconds)
 
 
 def words(tgen, ip):

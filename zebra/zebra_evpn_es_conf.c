@@ -268,12 +268,18 @@ static int es_conf_load(const struct lyd_node *dnode, void *arg)
 void zebra_evpn_es_conf_commit(const struct lyd_node *tree)
 {
 	static const char node_hold[] = "/frr-services:services/evpn/multihoming/link-hold";
+	static const char node_unanswered[] =
+		"/frr-services:services/evpn/multihoming/unanswered-hold";
+	uint32_t unanswered = ZEBRA_EVPN_MH_UNANSWERED_HOLD_DEF;
 	enum zevpn_hold_method hold = ZEVPN_HOLD_LACP_OUT_OF_SYNC;
 	struct zebra_es_conf *before = es_confs;
 
 	es_confs = NULL;
 	if (tree && yang_dnode_exists(tree, node_hold))
 		hold = yang_dnode_get_enum(tree, node_hold);
+	if (tree && yang_dnode_exists(tree, node_unanswered))
+		unanswered = yang_dnode_get_uint32(tree, node_unanswered);
+	zebra_evpn_mh_unanswered_hold_set(unanswered);
 	if (tree)
 		yang_dnode_iterate(es_conf_load, &hold, tree,
 				   "/frr-services:services/ethernet-segment");

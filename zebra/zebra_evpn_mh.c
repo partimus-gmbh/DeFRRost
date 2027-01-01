@@ -4385,6 +4385,14 @@ int zebra_evpn_mh_neigh_holdtime_update(struct vty *vty,
 	return 0;
 }
 
+void zebra_evpn_mh_unanswered_hold_set(uint32_t seconds)
+{
+	if (zmh_info->unanswered_hold_time == seconds)
+		return;
+	zmh_info->unanswered_hold_time = seconds;
+	zaddr_hold_times_changed();
+}
+
 int zebra_evpn_mh_mac_holdtime_update(struct vty *vty,
 		uint32_t duration, bool set_default)
 {

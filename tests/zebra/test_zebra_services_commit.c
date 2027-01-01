@@ -44,6 +44,7 @@
 #include "zebra/zebra_dplane.h"
 #include "zebra/zebra_evpn.h"
 #include "zebra/zebra_evpn_es_conf.h"
+#include "zebra/zebra_evpn_mh.h"
 #include "zebra/zebra_evpn_neigh.h"
 #include "zebra/zebra_evpn_rcv.h"
 #include "zebra/zebra_neigh.h"
@@ -471,6 +472,27 @@ static void rows_holds(void)
 	commit_domains("bd", 0, "", "");
 }
 
+static void check_unanswered(const char *name, const char *multihoming, const char *want)
+{
+	char json[256], text[16];
+
+	snprintfrr(json, sizeof(json),
+		   "{\"frr-services:services\":{\"evpn\":{\"multihoming\":{%s}}}}", multihoming);
+	commit(json);
+	snprintfrr(text, sizeof(text), "%u", zmh_info->unanswered_hold_time);
+	check(name, text, want);
+}
+
+static void rows_unanswered(void)
+{
+	check_unanswered("unanswered-hold: not set", "", "10");
+	check_unanswered("unanswered-hold: set", "\"unanswered-hold\":60", "60");
+	check_unanswered("unanswered-hold: another value", "\"unanswered-hold\":5", "5");
+	check_unanswered("unanswered-hold: only its neighbor is set", "\"link-hold\":\"none\"",
+			 "10");
+	commit_domains("bd", 0, "", "");
+}
+
 static void rows_tenants(void)
 {
 	commit_domains("bd", MANY, "", "");
@@ -626,6 +648,7 @@ int main(int argc, char **argv)
 	rows_routers();
 	rows_settings();
 	rows_holds();
+	rows_unanswered();
 	printf("end.\n");
 	/* the dataplane's provider and the requests it queued stay: no thread runs it */
 	_exit(failed);

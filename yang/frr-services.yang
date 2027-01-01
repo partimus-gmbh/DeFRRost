@@ -80,6 +80,11 @@ module frr-services {
      (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
      OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.";
 
+  revision 2027-01-01 {
+    description
+      "evpn/multihoming/unanswered-hold: how long a silent host of a
+       segment stays announced without an answer.";
+  }
   revision 2026-12-30 {
     description
       "The ids of the BGP Domain Path (RFC 10039): domain-path-id of a
@@ -1347,6 +1352,28 @@ module frr-services {
              serve its hosts: when FRR is stopped and another node
              serves the segment, while no uplink has a link, and at a
              start until the first routes are in.";
+        }
+        leaf unanswered-hold {
+          type uint32 {
+            range "5..86400";
+          }
+          units "seconds";
+          default "10";
+          description
+            "How long a silent host of an all-active segment stays
+             announced after it gave no answer, while all other nodes of
+             the segment are there by their Ethernet Segment routes.
+             Then it is asked once more, and its route is withdrawn if
+             it does not answer. Another node that hears the host
+             instead says so within 8 s. A lower value withdraws a host
+             that is gone sooner. A higher one keeps a host that does
+             not answer for a while, as one that sleeps. Until that one
+             speaks again, a node with routes to hosts alone and none to
+             their subnet can not reach it: 60 fits such a network.
+             After a node of the segment went, hosts are held for
+             longer: for 18 minutes from then on, unless the command
+             'evpn mh neigh-holdtime' sets another time. If that is
+             below unanswered-hold, unanswered-hold counts.";
         }
       }
     }
