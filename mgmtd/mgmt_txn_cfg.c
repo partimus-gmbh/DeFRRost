@@ -318,7 +318,8 @@ void txn_cfg_cleanup(struct txn_req *txn_req)
 					      txn_id) == MGMT_BE_REPLY_END_CLOSE) {
 				_log_err("backend '%s' owes answers to more than %d ended commits, it is not serving: resetting connection",
 					 adapter->name, MGMT_BE_REPLY_ENDED_MAX);
-				msg_conn_disconnect(adapter->conn, false);
+				mgmt_be_adapter_drop(adapter,
+						     "it does not answer commits any more");
 				continue;
 			}
 			if (!txn_cfg_send_txn_delete(adapter, txn_id))
@@ -679,6 +680,16 @@ done:
 /* APPLY_CFG phase */
 /* --------------- */
 
+/* event happens to each backend of clients, with the text that came with it */
+static void txn_cfg_start_event(uint64_t clients, enum mgmt_be_start_event event, const char *text)
+{
+	struct mgmt_be_client_adapter *adapter;
+	mgmt_be_client_id_t id;
+
+	FOREACH_BE_ADAPTER_BITS (id, adapter, clients)
+		mgmt_be_adapter_start_event(adapter, event, text);
+}
+
 /* Add what a daemon could not apply to the notes of the commit's answer. */
 static void txn_cfg_add_info(struct txn_req_commit *ccreq, const char *name, const char *errmsg)
 {
@@ -835,8 +846,11 @@ static void txn_finish_commit(struct txn_req_commit *ccreq, enum mgmt_result res
 		if (success)
 			FOREACH_BE_ADAPTER_BITS (id, adapter, ccreq->clients & ~ccreq->clients_wait)
 				mgmt_be_adapter_send_cfg_init_done(adapter);
-		else
+		else {
 			retry = ccreq->clients;
+			/* the reason where the backend gave none: mgmtd could not send it */
+			txn_cfg_start_event(retry, MGMT_BE_START_DROPPED, error_if_any);
+		}
 		TXN_DECREF(txn);
 	} else if (load) {
 		/*
@@ -927,6 +941,8 @@ static void txn_cfg_next_phase(struct txn_req_commit *ccreq)
 			/* every backend validated it: running takes it from here */
 			mgmt_ds_owner_step(&event, &answer, NULL);
 		}
+		if (ccreq->init)
+			txn_cfg_start_event(ccreq->clients, MGMT_BE_START_ACCEPTED, NULL);
 		if (ccreq->load)
 			ccreq->load->prepared(ccreq->req.txn->txn_id, &ccreq->load_end);
 		txn_cfg_send_cfg_apply(ccreq);
@@ -983,6 +999,12 @@ static void txn_cfg_apply_ends(struct txn_req_commit *ccreq, const char *why)
 	txn_cfg_apply_problem(ccreq, MGMT_LOAD_APPLY_TIMEOUT);
 	FOREACH_BE_ADAPTER_BITS (id, adapter, ccreq->clients_wait)
 		txn_cfg_add_info(ccreq, adapter->name, why);
+	/* the cleanup closes their connections */
+	if (ccreq->init)
+		txn_cfg_start_event(ccreq->clients_wait, MGMT_BE_START_LATE, NULL);
+	else
+		txn_cfg_start_event(ccreq->clients_wait, MGMT_BE_START_DROPPED,
+				    "it did not apply a commit in time");
 	txn_finish_commit(ccreq, MGMTD_SUCCESS, ccreq->info_msgs);
 }
 
@@ -1006,6 +1028,8 @@ static void txn_cfg_timeout(struct event *event)
 		_log_err("Backend timeout validating txn-id: %" PRIu64 " waiting: 0x%" PRIx64
 			 " aborting commit",
 			 txn_req->txn->txn_id, ccreq->clients_wait);
+		if (ccreq->init)
+			txn_cfg_start_event(ccreq->clients_wait, MGMT_BE_START_LATE, NULL);
 		txn_finish_commit(ccreq, MGMTD_INTERNAL_ERROR,
 				  "Some backend clients taking too long to validate the changes.");
 	} else {
@@ -1118,7 +1142,7 @@ static struct txn_req_commit *txn_cfg_reply_check(uint64_t txn_id,
 	_log_err("%s from '%s' for txn-id: %" PRIu64 " %s, resetting connection",
 		 mgmt_be_reply_kind_name(kind), adapter->name, txn_id,
 		 mgmt_be_reply_txn_name(state));
-	msg_conn_disconnect(adapter->conn, false);
+	mgmt_be_adapter_drop(adapter, "its answer fits no commit that mgmtd sent it");
 	return NULL;
 }
 
@@ -1141,6 +1165,8 @@ static void txn_cfg_handle_cfg_reply(struct txn_req_commit *ccreq, bool success,
 		UNSET_IDBIT(ccreq->clients_wait, adapter->id);
 		ccreq->load_end.prepare = MGMT_LOAD_COMMIT_REFUSED;
 		SET_IDBIT(ccreq->load_end.refusers.ids, adapter->id);
+		if (ccreq->init)
+			mgmt_be_adapter_start_event(adapter, MGMT_BE_START_REFUSED, error_if_any);
 		txn_finish_commit(ccreq, MGMTD_VALIDATION_ERROR,
 				  error_if_any ?: "config validation failed by backend daemon");
 		return;
@@ -1175,6 +1201,8 @@ void mgmt_txn_handle_cfg_apply_reply(uint64_t txn_id, struct mgmt_be_client_adap
 	if (errmsg && errmsg[0]) {
 		SET_IDBIT(ccreq->load_end.problems.ids, adapter->id);
 		txn_cfg_apply_problem(ccreq, MGMT_LOAD_APPLY_ERROR);
+		if (ccreq->init)
+			mgmt_be_adapter_start_event(adapter, MGMT_BE_START_TROUBLE, errmsg);
 	}
 	txn_cfg_adapter_acked(ccreq, adapter);
 }
@@ -1257,6 +1285,7 @@ int txn_cfg_be_client_connect(struct mgmt_be_client_adapter *adapter)
 	/*
 	 * Apply the initial changes.
 	 */
+	mgmt_be_adapter_start_event(adapter, MGMT_BE_START_SENT, NULL);
 	return txn_cfg_send_config_changes(ccreq, &adapter_cfgs, IDBIT_MASK(adapter->id));
 }
 

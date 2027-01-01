@@ -23,6 +23,14 @@ and `hold-apply`, lib/mgmt_be_client.c) keep it where the test wants.
   Once zebra ended, the validation succeeds.
 - A validate-only commit is held in staticd's validation, zebra starts
   meanwhile: its first configuration waits until the commit ended.
+- staticd goes before it validated: the client gets a refusal that names
+  it, be it an edit with its commit, a commit or a validation of the
+  candidate, or a commit in the MD-CLI. running is as before, the candidate
+  too after an edit with its commit, and keeps what was staged for the
+  others. No lock and no transaction is left, and the next edit works
+  while staticd is away and reaches it when it starts.
+- staticd is connected again before mgmtd saw its old connection close:
+  the commit ends as above, the new connection has no part in it.
 
 The commit timer of mgmtd (600 s) is out of reach of a test.
 """
@@ -31,11 +39,13 @@ import copy
 import json
 import os
 import re
+import signal
+import subprocess
 
 import pytest
 from lib.fe_session import NativeSession, transactions
 from lib.mgmt_apply_order import HOLD, RELEASE, apply_state, held, hook, wait
-from lib.mgmt_edit import config_subscribers, datastore
+from lib.mgmt_edit import config_subscribers, datastore, edit_ok
 from lib.static_sids import has_sid, sid_text, sids_text
 from lib.topogen import Topogen
 
@@ -48,7 +58,9 @@ RELEASE_VALIDATE = "mgmt backend test release-validate"
 BASE = "fcbb:bbbb:1:fe60::/64"
 ROUTING = "/frr-routing:routing"
 INTERFACES = "/frr-interface:lib"
+SYSTEM = "/frr-system:system"
 LOST_APPLYING = "STATICD: went away before it applied the changes"
+LOST_VALIDATING = "staticd went away before it validated the changes"
 INIT_BUSY = "held by mgmtd for the initial configuration of a backend"
 INIT_RETRY = "Unable to lock DS:running for init config of BE client '%s'"
 
@@ -403,3 +415,189 @@ def test_first_config_waits_for_validate_only_commit(tgen):
         release_all(r1)
         back_to_base(r1, [prefix])
     wait(lambda: staticd_sid(r1, BASE), "the base SID after the restart")
+
+
+def nothing_is_held(node):
+    """No transaction runs, and a new session can lock the candidate and
+    running of both engines at once."""
+    wait(
+        lambda: None if transactions(node) == 0 else "a transaction runs",
+        "the commit left a transaction",
+    )
+    session = NativeSession(node, "locks")
+    try:
+        for name in ("candidate", "running"):
+            for engine in ("legacy", "md"):
+                session.ok(
+                    session.lock(name, engine), "lock", "lock %s, %s" % (name, engine)
+                )
+        session.close()
+    finally:
+        session.stop()
+
+
+def refused_for_staticd(session, req, why):
+    "The answer to req is a refusal that names staticd."
+    answer = session.wait_answer(req, why)
+    assert answer["code"] == "error", answer
+    assert LOST_VALIDATING in answer["text"], answer
+
+
+def next_edit_works(node, session, prefix):
+    """session commits the SID while staticd is away, staticd runs it after
+    its start."""
+    answer = session.ok(
+        session.edit("merge", "/", sid_data(node, prefix), "running", True),
+        "edit",
+        "the next edit",
+    )
+    assert answer["changed"], answer
+    assert prefix in routing(node)
+    start(node, ["staticd"])
+    wait(lambda: first_config(node, "staticd"), "staticd's first configuration")
+    wait(lambda: staticd_sid(node, prefix), "staticd's SID after its start")
+
+
+@pytest.mark.parametrize("action", ["edit", "apply", "validate"])
+def test_client_after_a_lost_validation(tgen, action):
+    """staticd goes before it validated an edit with its commit, or the
+    commit or the validation of what the session staged."""
+    r1 = tgen.gears["r1"]
+    lost, later = "fcbb:bbbb:1:fe65::/64", "fcbb:bbbb:1:fe66::/64"
+    running, candidate = routing(r1), routing(r1, "candidate")
+    session = NativeSession(r1, "lost-" + action)
+    try:
+        if action != "edit":
+            for name in ("candidate", "running"):
+                session.ok(session.lock(name, "legacy"), "lock", "lock " + name)
+            staged = session.edit("merge", ROUTING, sid_data(r1, lost))
+            session.ok(staged, "edit", "stage the SID")
+            candidate = routing(r1, "candidate")
+            assert lost in candidate
+        hook(r1, "staticd", HOLD_VALIDATE)
+        if action == "edit":
+            req = session.edit("merge", "/", sid_data(r1, lost), "running", True)
+        else:
+            req = session.commit(action)
+        wait(lambda: kept(r1, "staticd", "validate"), "staticd keeps no validation")
+        r1.net.killRouterDaemons(["staticd"])
+        refused_for_staticd(session, req, action)
+        assert routing(r1) == running
+        assert routing(r1, "candidate") == candidate
+
+        if action != "edit":
+            # the candidate is still the session's: what it staged it can commit
+            session.ok(session.commit("apply"), "commit", "the commit once more")
+            assert lost in routing(r1)
+            for name in ("running", "candidate"):
+                session.ok(session.lock(name, "legacy", False), "lock", "unlock")
+        nothing_is_held(r1)
+        next_edit_works(r1, session, later)
+        if action != "edit":
+            wait(lambda: staticd_sid(r1, lost), "the SID of the commit")
+        session.close()
+    finally:
+        session.stop()
+        if "staticd" in r1.daemons_not_running():
+            start(r1, ["staticd"])
+        release_all(r1)
+        back_to_base(r1, [lost, later])
+
+
+def test_md_cli_after_a_lost_validation(tgen):
+    """staticd goes before it validated a commit of the MD-CLI, of the
+    logging that every backend takes: the operator reads that it went, and
+    the next commit works."""
+    r1 = tgen.gears["r1"]
+
+    def data(value):
+        return {"frr-system:system": {"logging": {"timestamp-precision": value}}}
+
+    def precision(name):
+        tree = datastore(r1, name, SYSTEM)
+        return tree["frr-system:system"]["logging"]["timestamp-precision"]
+
+    assert precision("running") == 6
+    args = ["vtysh"]
+    for line in (
+        "/!md-cli",
+        "edit-config exclusive",
+        "edit merge %s %s" % (SYSTEM, json.dumps(data(3), separators=(",", ":"))),
+        "commit",
+    ):
+        args += ["-c", line]
+    hook(r1, "staticd", HOLD_VALIDATE)
+    proc = r1.net.popen(
+        args,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+    )
+    try:
+        wait(lambda: kept(r1, "staticd", "validate"), "staticd keeps no validation")
+        r1.net.killRouterDaemons(["staticd"])
+        out, _ = proc.communicate(timeout=60)
+        assert proc.returncode != 0, out
+        assert LOST_VALIDATING in out, out
+        assert precision("running") == 6 and precision("candidate") == 6
+        nothing_is_held(r1)
+        edit_ok(r1, "merge", SYSTEM, data(3))
+        assert precision("running") == 3
+        start(r1, ["staticd"])
+        wait(lambda: first_config(r1, "staticd"), "staticd's first configuration")
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()
+        if "staticd" in r1.daemons_not_running():
+            start(r1, ["staticd"])
+        release_all(r1)
+        edit_ok(r1, "merge", SYSTEM, data(6))
+
+
+@pytest.mark.parametrize("phase", ["validate", "apply"])
+def test_lost_backend_is_back_at_once(tgen, phase):
+    """mgmtd is stopped while staticd goes and comes back: it finds the old
+    connection closed and the new one waiting. The commit ends for the old
+    one, the new one gets running as its first configuration."""
+    r1 = tgen.gears["r1"]
+    prefix = "fcbb:bbbb:1:fe68::/64"
+    running = routing(r1)
+    mgmtd = r1.claim_locked_pidfile("/var/run/frr/mgmtd.pid")
+    session = NativeSession(r1, "back-at-once-" + phase)
+    try:
+        hook(r1, "staticd", HOLD_VALIDATE if phase == "validate" else HOLD)
+        req = session.edit("merge", "/", sid_data(r1, prefix), "running", True)
+        wait(lambda: kept(r1, "staticd", phase), "staticd keeps nothing")
+        assert mgmtd.signal(signal.SIGSTOP), "mgmtd is not there"
+        try:
+            r1.net.killRouterDaemons(["staticd"])
+            start(r1, ["staticd"])
+        finally:
+            mgmtd.signal(signal.SIGCONT)
+        if phase == "validate":
+            refused_for_staticd(session, req, "the edit")
+            assert routing(r1) == running and routing(r1, "candidate") == running
+        else:
+            answer = session.ok(req, "edit", "the edit")
+            assert answer["changed"] and LOST_APPLYING in answer["text"], answer
+            assert prefix in routing(r1)
+        wait(lambda: first_config(r1, "staticd"), "staticd's first configuration")
+        nothing_is_held(r1)
+        if phase == "validate":
+            assert staticd_sid(r1, prefix) is not None, "staticd runs the refused SID"
+            answer = session.ok(
+                session.edit("merge", "/", sid_data(r1, prefix), "running", True),
+                "edit",
+                "the next edit",
+            )
+            assert answer["changed"] and "STATICD" not in answer["text"], answer
+        wait(lambda: staticd_sid(r1, prefix), "staticd's SID")
+        session.close()
+    finally:
+        session.stop()
+        if "staticd" in r1.daemons_not_running():
+            start(r1, ["staticd"])
+        release_all(r1)
+        back_to_base(r1, [prefix])

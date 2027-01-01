@@ -10,6 +10,8 @@ then sends one message. It prints SENT and ends.
 
 Messages:
   --txn-reply: a TXN_REPLY, which no backend sends.
+  --no-modules COUNT: nothing but the SUBSCRIBE of COUNT clients, NAME-0 and
+    so on, that name no YANG module: mgmtd closes the connection of each.
   --notify XPATH: a NOTIFY at XPATH, with --notify-data TEXT of
     --notify-format and the session-id --refer-id (0: to every session
     that selected it).
@@ -39,11 +41,23 @@ def send(sock, mdata):
 
 
 def subscribe(sock, name, module):
-    "SUBSCRIBE as name, implementing module, with no path."
-    strings = name.encode() + b"\0" + module.encode() + b"\0"
+    "SUBSCRIBE as name, implementing module (None: naming none), with no path."
+    strings = name.encode() + b"\0"
+    if module is not None:
+        strings += module.encode() + b"\0"
     mdata = struct.pack(FMT_HDR, CODE_SUBSCRIBE, 0, 0, 0)
-    mdata += struct.pack(FMT_SUBSCRIBE, 0, 0, 0, 0, 0, 0, 1)
+    mdata += struct.pack(FMT_SUBSCRIBE, 0, 0, 0, 0, 0, 0, module is not None)
     send(sock, mdata + strings)
+
+
+def turned_away(server, name):
+    "Subscribe as name without a module: mgmtd closes the connection."
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+        sock.settimeout(30)
+        sock.connect(server)
+        subscribe(sock, name, None)
+        while sock.recv(4096):
+            pass
 
 
 def main():
@@ -52,11 +66,18 @@ def main():
     parser.add_argument("--name", default="test-backend")
     parser.add_argument("--module", default="frr-interface")
     parser.add_argument("--txn-reply", action="store_true")
+    parser.add_argument("--no-modules", type=int, metavar="COUNT")
     parser.add_argument("--notify", metavar="XPATH")
     parser.add_argument("--notify-data", default="")
     parser.add_argument("--notify-format", choices=list(FORMATS), default="json")
     parser.add_argument("--refer-id", type=int, default=0)
     args = parser.parse_args()
+
+    if args.no_modules is not None:
+        for n in range(args.no_modules):
+            turned_away(args.server, "%s-%d" % (args.name, n))
+        print("SENT", flush=True)
+        return
 
     sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     sock.connect(args.server)

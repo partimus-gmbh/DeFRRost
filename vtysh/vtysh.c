@@ -542,6 +542,7 @@ static enum vtysh_send_outcome vtysh_send(struct vtysh_client *vc, const char *l
 struct vtysh_line {
 	struct vtysh_send_req req;
 	const char *line;
+	bool leaves; /* it leaves vtysh's node (vtysh_line_leaves()) */
 	unsigned int mask;
 	int lineno;
 	struct vtysh_line_out out;
@@ -550,6 +551,125 @@ struct vtysh_line {
 };
 
 static void vtysh_stop(const char *daemon, int lineno, const char *line, bool lost);
+
+/* The flags of the daemons vtysh talks to. */
+static unsigned int vtysh_client_flags(void)
+{
+	unsigned int flags = 0;
+
+	for (unsigned int i = 0; i < vtysh_client_count; i++)
+		flags |= vtysh_client[i].flag;
+	return flags;
+}
+
+/* The names of the daemons of mask, "a, b or c", in buf */
+static const char *vtysh_daemon_names(unsigned int mask, char *buf, size_t size)
+{
+	const char *last = NULL;
+
+	buf[0] = '\0';
+	for (unsigned int i = 0; i < array_size(vtysh_client); i++) {
+		if (!(mask & vtysh_client[i].flag))
+			continue;
+		if (last) {
+			if (buf[0])
+				strlcat(buf, ", ", size);
+			strlcat(buf, last, size);
+		}
+		last = vtysh_client[i].name;
+	}
+	if (last) {
+		if (buf[0])
+			strlcat(buf, " or ", size);
+		strlcat(buf, last, size);
+	}
+	return buf;
+}
+
+/*
+ * -c: why a command did not run goes to standard error as well, for a
+ * script that reads it apart from the output. Not where both are one file,
+ * it would be there twice.
+ */
+static bool vtysh_errors_apart;
+
+void vtysh_errors_apart_begin(void)
+{
+	vtysh_errors_apart = !stderr_stdout_same;
+}
+
+static void vtysh_error(const char *fmt, ...) PRINTFRR(1, 2);
+static void vtysh_error(const char *fmt, ...)
+{
+	va_list ap;
+	char *text;
+
+	if (!vtysh_errors_apart)
+		return;
+	va_start(ap, fmt);
+	text = vasprintfrr(MTYPE_TMP, fmt, ap);
+	va_end(ap);
+	fputs(text, stderr);
+	XFREE(MTYPE_TMP, text);
+}
+
+/* line as it was typed, *len its length: without the do of do_prepend() */
+static const char *vtysh_line_typed(const char *line, int *len)
+{
+	if (!strncmp(line, "do ", 3))
+		line += 3;
+	*len = strlen(line);
+	while (*len && line[*len - 1] == ' ')
+		(*len)--;
+	return line;
+}
+
+/* daemon could not parse line: its own words need not name the two */
+static void vtysh_error_daemon(const char *daemon, int status, const char *line)
+{
+	const char *why;
+	int len;
+
+	switch (status) {
+	case CMD_ERR_NO_MATCH:
+		why = "does not know the command";
+		break;
+	case CMD_ERR_AMBIGUOUS:
+		why = "finds the command ambiguous";
+		break;
+	case CMD_ERR_INCOMPLETE:
+		why = "finds the command incomplete";
+		break;
+	default:
+		return;
+	}
+	line = vtysh_line_typed(line, &len);
+	vtysh_error("%% %s %s: %.*s\n", daemon, why, len, line);
+}
+
+/*
+ * None of the daemons of mask has a connection, so nobody gets line: they do
+ * not run, or -d leaves them out.
+ */
+static void vtysh_say_no_daemon(unsigned int mask, const char *line, const char *where)
+{
+	unsigned int reached = mask & ~vtysh_deliver_unreachable;
+	char names[256], own[32];
+	int len;
+
+	line = vtysh_line_typed(line, &len);
+	if (!reached)
+		fprintf(stderr, "%s%% %s does not know the command, it is one of %s: %.*s\n", where,
+			vtysh_daemon_names(vtysh_client_flags() & ~vtysh_deliver_unreachable, own,
+					   sizeof(own)),
+			vtysh_daemon_names(mask, names, sizeof(names)), len, line);
+	else if (reached & (reached - 1))
+		fprintf(stderr, "%snone of %s is running\n", where,
+			vtysh_daemon_names(reached, names, sizeof(names)));
+	else
+		fprintf(stderr, "%s%s is not running\n", where,
+			vtysh_daemon_names(reached, names, sizeof(names)));
+}
 
 /*
  * Send l->line to every connection of the daemons of l->mask, in the order
@@ -563,8 +683,8 @@ static void vtysh_deliver(struct vtysh_line *l)
 	struct vtysh_line_in in = {
 		.executor = l->req.executor,
 		.kind = l->req.kind,
+		.leaves = l->leaves,
 		.mask = l->mask,
-		.sole = l->mask && !(l->mask & (l->mask - 1)),
 	};
 	char where[32] = "";
 	int refusal = CMD_SUCCESS;
@@ -594,6 +714,8 @@ static void vtysh_deliver(struct vtysh_line *l)
 					fprintf(stderr,
 						"%sFailure to communicate[%d] to %s, line: %s\n",
 						where, rc, vc->name, l->line);
+				else
+					vtysh_error_daemon(vc->name, rc, l->line);
 			}
 			if (o == VTYSH_SENT_BROKE)
 				fprintf(stderr, "%s%% The answer of %s broke off, line: %s\n",
@@ -619,9 +741,9 @@ static void vtysh_deliver(struct vtysh_line *l)
 			vty_out(gvty,
 				"%% [%s]: command ignored as it targets an instance that is not running\n",
 				vtysh_client[i].name);
-		if (l->out.verdict == VTYSH_LINE_NO_DAEMON && (l->mask & bit))
-			fprintf(stderr, "%s is not running\n", vtysh_client[i].name);
 	}
+	if (l->out.verdict == VTYSH_LINE_NO_DAEMON)
+		vtysh_say_no_daemon(l->mask & ~vtysh_deliver_excluded, l->line, where);
 
 	switch (l->out.verdict) {
 	case VTYSH_LINE_OK:
@@ -747,16 +869,6 @@ bool vtysh_load_stopped(void)
 	return vtysh_load_halted;
 }
 
-/* The flags of the daemons vtysh talks to. */
-static unsigned int vtysh_client_flags(void)
-{
-	unsigned int flags = 0;
-
-	for (unsigned int i = 0; i < vtysh_client_count; i++)
-		flags |= vtysh_client[i].flag;
-	return flags;
-}
-
 /* line to every connection of the daemon head as kind: its status. */
 static int vtysh_client_send(struct vtysh_client *head_client, const char *line,
 			     enum vtysh_send_kind kind, void (*callback)(void *, const char *),
@@ -775,6 +887,27 @@ static int vtysh_client_send(struct vtysh_client *head_client, const char *line,
 
 	vtysh_deliver(&l);
 	return l.status;
+}
+
+/*
+ * line to every connection of the daemon head, which vtysh asks for a
+ * command of its own. Returns whether one of them got it, *status: the
+ * daemon's answer.
+ */
+static bool vtysh_client_ask(struct vtysh_client *head_client, const char *line, int *status)
+{
+	struct vtysh_line l = {
+		.req = {
+			.executor = VTYSH_DELIVER_COMMAND,
+			.kind = VTYSH_SEND_QUERY,
+		},
+		.line = line,
+		.mask = head_client->flag,
+	};
+
+	vtysh_deliver(&l);
+	*status = l.status;
+	return !l.out.absent;
 }
 
 /*
@@ -818,21 +951,35 @@ static int vtysh_marker_all(const char *line, enum vtysh_send_kind kind)
 	return l.status;
 }
 
-/* Execute by name */
+/*
+ * The status of a command that asks its daemons itself, sofar with one more
+ * answer: an error of one fails it. Not by the daemon's own code: that is
+ * about the line the daemon got, and for CMD_ERR_NO_MATCH vtysh would look
+ * for the command in the nodes above.
+ */
+static int vtysh_asked_add(int sofar, int answer)
+{
+	if (answer == CMD_SUCCESS || answer == CMD_NOT_MY_INSTANCE ||
+	    sofar == CMD_WARNING_CONFIG_FAILED)
+		return sofar;
+	return answer == CMD_WARNING ? CMD_WARNING : CMD_WARNING_CONFIG_FAILED;
+}
+
+/* Execute by name: a daemon without a connection fails the command */
 static int vtysh_client_execute_name(const char *name, const char *line)
 {
-	int ret = CMD_SUCCESS;
-	int idx_client = -1;
+	int idx_client = vtysh_client_lookup(name);
+	int answer;
 
-	idx_client = vtysh_client_lookup(name);
-	if (idx_client != -1)
-		ret = vtysh_client_execute(&vtysh_client[idx_client], line);
-	else {
+	if (idx_client == -1) {
 		vty_out(gvty, "Client not found\n");
-		ret = CMD_WARNING;
+		return CMD_WARNING;
 	}
-
-	return ret;
+	if (!vtysh_client_ask(&vtysh_client[idx_client], line, &answer)) {
+		vtysh_say_no_daemon(vtysh_client[idx_client].flag, line, "");
+		return CMD_WARNING_CONFIG_FAILED;
+	}
+	return vtysh_asked_add(CMD_SUCCESS, answer);
 }
 
 
@@ -930,30 +1077,6 @@ static void vtysh_client_config_ask(struct vtysh_client *head, struct vtysh_conf
 		parts->gave |= head->flag;
 }
 
-/* The names of the daemons of mask, "a, b or c", in buf */
-static const char *vtysh_daemon_names(unsigned int mask, char *buf, size_t size)
-{
-	const char *last = NULL;
-
-	buf[0] = '\0';
-	for (unsigned int i = 0; i < array_size(vtysh_client); i++) {
-		if (!(mask & vtysh_client[i].flag))
-			continue;
-		if (last) {
-			if (buf[0])
-				strlcat(buf, ", ", size);
-			strlcat(buf, last, size);
-		}
-		last = vtysh_client[i].name;
-	}
-	if (last) {
-		if (buf[0])
-			strlcat(buf, " or ", size);
-		strlcat(buf, last, size);
-	}
-	return buf;
-}
-
 /* Command execution over the vty interface: the legacy CLI engine. */
 /*
  * The kind of a line an executor sends: configure opens the configuration,
@@ -970,6 +1093,17 @@ static enum vtysh_send_kind vtysh_line_kind(const struct cmd_element *cmd, enum 
 	return VTYSH_SEND_LINE;
 }
 
+/*
+ * exit, quit and exit-vrf, exit-address-family and the like below the
+ * configuration node: typed, or on vtysh's way to the node of a command.
+ */
+static bool vtysh_line_leaves(const struct cmd_element *cmd, enum node_type node)
+{
+	return node > CONFIG_NODE &&
+	       (!strcmp(cmd->string, "exit") || !strcmp(cmd->string, "quit") ||
+		!strncmp(cmd->string, "exit-", strlen("exit-")));
+}
+
 /* A line cmd matched in node, ready for vtysh_deliver() */
 static void vtysh_line_prepare(struct vtysh_line *l, enum vtysh_deliver_executor executor,
 			       const struct cmd_element *cmd, const char *line,
@@ -978,6 +1112,7 @@ static void vtysh_line_prepare(struct vtysh_line *l, enum vtysh_deliver_executor
 	memset(l, 0, sizeof(*l));
 	l->req.executor = executor;
 	l->req.kind = vtysh_line_kind(cmd, node);
+	l->leaves = vtysh_line_leaves(cmd, node);
 	l->line = line;
 	l->lineno = lineno;
 	l->mask = cmd->daemon & vtysh_client_flags();
@@ -1088,12 +1223,15 @@ static int vtysh_execute_legacy_func(const char *line, int pager)
 		break;
 	case CMD_ERR_AMBIGUOUS:
 		vty_out(gvty, "%% Ambiguous command: %s\n", line);
+		vtysh_error("%% Ambiguous command: %s\n", line);
 		break;
 	case CMD_ERR_NO_MATCH:
 		vty_out(gvty, "%% Unknown command: %s\n", line);
+		vtysh_error("%% Unknown command: %s\n", line);
 		break;
 	case CMD_ERR_INCOMPLETE:
 		vty_out(gvty, "%% Command incomplete: %s\n", line);
+		vtysh_error("%% Command incomplete: %s\n", line);
 		break;
 	case CMD_SUCCESS_DAEMON: {
 		struct vtysh_line l;
@@ -3019,15 +3157,22 @@ static int show_per_daemon(struct vty *vty, struct cmd_token **argv, int argc,
 			   const char *headline)
 {
 	unsigned int i;
-	int ret = CMD_SUCCESS;
+	int ret = CMD_SUCCESS, answer;
+	unsigned int mask = vtysh_client_flags() & ~vtysh_deliver_excluded;
+	bool answered = false;
 	char *line = do_prepend(vty, argv, argc);
 
 	for (i = 0; i < array_size(vtysh_client); i++)
 		if (vtysh_client[i].fd >= 0 || vtysh_client[i].next) {
 			vty_out(vty, headline, vtysh_client[i].name);
-			ret = vtysh_client_execute(&vtysh_client[i], line);
+			answered |= vtysh_client_ask(&vtysh_client[i], line, &answer);
+			ret = vtysh_asked_add(ret, answer);
 			vty_out(vty, "\n");
 		}
+	if (!answered && mask) {
+		vtysh_say_no_daemon(mask, line, "");
+		ret = CMD_WARNING_CONFIG_FAILED;
+	}
 
 	XFREE(MTYPE_TMP, line);
 
@@ -3197,7 +3342,7 @@ DEFUN (vtysh_show_error_code,
 
 	/* If it's not a shared code, send it to all the daemons */
 	if (arg < LIB_FERR_START || arg > LIB_FERR_END) {
-		show_per_daemon(vty, argv, argc, "");
+		return show_per_daemon(vty, argv, argc, "");
 		/* Otherwise, print it ourselves to avoid duplication */
 	} else {
 		bool json = strmatch(argv[argc - 1]->text, "json");
@@ -3347,12 +3492,15 @@ static void vtysh_client_procname(const struct vtysh_client *client, char *buf, 
  * Send command_line to every connected process of the daemons that have a
  * flag of flags (all when 0) or are named daemon, each instance of a daemon
  * one process. With json, collate their answers into one object keyed by
- * process name.
+ * process name. The status of the command: it fails when none of the daemons
+ * is there to answer.
  */
-static void show_collate_send(int flags, const char *daemon, const char *command_line, bool json)
+static int show_collate_send(int flags, const char *daemon, const char *command_line, bool json)
 {
 	struct vtysh_client *client;
 	char procname[MAXPATHLEN];
+	int ret = CMD_SUCCESS;
+	unsigned int mask = 0;
 	bool first = true;
 	unsigned int i;
 
@@ -3365,7 +3513,10 @@ static void show_collate_send(int flags, const char *daemon, const char *command
 		if (daemon && !strmatch(daemon, vtysh_client[i].name))
 			continue;
 
+		mask |= vtysh_client[i].flag;
 		for (client = &vtysh_client[i]; client; client = client->next) {
+			int answer;
+
 			if (client->fd < 0)
 				continue;
 			if (json) {
@@ -3373,13 +3524,22 @@ static void show_collate_send(int flags, const char *daemon, const char *command
 				vty_out(gvty, "%s\"%s\":", first ? "" : ",", procname);
 			}
 			first = false;
-			vtysh_send_conn(client, command_line, VTYSH_SEND_QUERY, false, NULL, NULL,
-					NULL);
+			answer = vtysh_send_conn(client, command_line, VTYSH_SEND_QUERY, false,
+						 NULL, NULL, NULL);
+			vtysh_error_daemon(client->name, answer, command_line);
+			ret = vtysh_asked_add(ret, answer);
 		}
 	}
 
 	if (json)
 		vty_out(gvty, "}\n");
+
+	mask &= ~vtysh_deliver_excluded;
+	if (first && mask) {
+		vtysh_say_no_daemon(mask, command_line, "");
+		return CMD_WARNING_CONFIG_FAILED;
+	}
+	return ret;
 }
 
 /* A helper function that is needed because we need to send
@@ -3388,9 +3548,9 @@ static void show_collate_send(int flags, const char *daemon, const char *command
  * Without this helper, each daemon would print its own
  * JSON object, leading to invalid JSON output.
  */
-static void show_collate_json_send(const char *daemon, const char *command_line)
+static int show_collate_json_send(const char *daemon, const char *command_line)
 {
-	show_collate_send(0, daemon, command_line, true);
+	return show_collate_send(0, daemon, command_line, true);
 }
 
 /* Memory */
@@ -3423,13 +3583,10 @@ DEFUN (vtysh_show_memory,
 	/* E.g., `show memory bgpd json` */
 	if (argc == 4) {
 		argc--;
-		show_collate_json_send(argv[argc - 1]->text, cmd);
-	} else {
-		/* E.g., `show memory json` */
-		show_collate_json_send(NULL, cmd);
+		return show_collate_json_send(argv[argc - 1]->text, cmd);
 	}
-
-	return CMD_SUCCESS;
+	/* E.g., `show memory json` */
+	return show_collate_json_send(NULL, cmd);
 }
 
 /*
@@ -3655,7 +3812,7 @@ DEFUN (vtysh_show_running_config,
 /* Room for a show of a policy or a list, the words around its name are fewer than 64. */
 #define SHOW_NAME_LINE (64 + POLICY_NAME_MAX)
 
-static void show_route_map_send(const char *route_map, bool unused, bool json)
+static int show_route_map_send(const char *route_map, bool unused, bool json)
 {
 	char command_line[SHOW_NAME_LINE];
 
@@ -3669,7 +3826,7 @@ static void show_route_map_send(const char *route_map, bool unused, bool json)
 	if (json)
 		strlcat(command_line, " json", sizeof(command_line));
 
-	show_collate_send(VTYSH_RMAP_SHOW, NULL, command_line, json);
+	return show_collate_send(VTYSH_RMAP_SHOW, NULL, command_line, json);
 }
 
 DEFPY (show_route_map,
@@ -3680,9 +3837,7 @@ DEFPY (show_route_map,
        "route-map name\n"
        JSON_STR)
 {
-	show_route_map_send(route_map, false, !!json);
-
-	return CMD_SUCCESS;
+	return show_route_map_send(route_map, false, !!json);
 }
 
 DEFPY (show_route_map_unused,
@@ -3692,13 +3847,11 @@ DEFPY (show_route_map_unused,
        "unused route-map information\n"
        JSON_STR)
 {
-	show_route_map_send(NULL, true, !!json);
-
-	return CMD_SUCCESS;
+	return show_route_map_send(NULL, true, !!json);
 }
 
-static void show_prefix_list_send(afi_t afi, const char *prefix_list, enum display_type dtype,
-				  bool json)
+static int show_prefix_list_send(afi_t afi, const char *prefix_list, enum display_type dtype,
+				 bool json)
 {
 	char command_line[SHOW_NAME_LINE];
 
@@ -3717,7 +3870,7 @@ static void show_prefix_list_send(afi_t afi, const char *prefix_list, enum displ
 	if (json)
 		strlcat(command_line, " json", sizeof(command_line));
 
-	show_collate_send(VTYSH_PREFIX_LIST_SHOW, NULL, command_line, json);
+	return show_collate_send(VTYSH_PREFIX_LIST_SHOW, NULL, command_line, json);
 }
 
 DEFPY (show_ip_prefix_list,
@@ -3729,8 +3882,7 @@ DEFPY (show_ip_prefix_list,
        "Name of a prefix list\n"
        JSON_STR)
 {
-	show_prefix_list_send(AFI_IP, name, normal_display, !!uj);
-	return CMD_SUCCESS;
+	return show_prefix_list_send(AFI_IP, name, normal_display, !!uj);
 }
 
 DEFPY (show_ip_prefix_list_summary,
@@ -3743,8 +3895,7 @@ DEFPY (show_ip_prefix_list_summary,
        "Name of a prefix list\n"
        JSON_STR)
 {
-	show_prefix_list_send(AFI_IP, name, summary_display, !!uj);
-	return CMD_SUCCESS;
+	return show_prefix_list_send(AFI_IP, name, summary_display, !!uj);
 }
 
 DEFPY (show_ip_prefix_list_detail,
@@ -3757,8 +3908,7 @@ DEFPY (show_ip_prefix_list_detail,
        "Name of a prefix list\n"
        JSON_STR)
 {
-	show_prefix_list_send(AFI_IP, name, detail_display, !!uj);
-	return CMD_SUCCESS;
+	return show_prefix_list_send(AFI_IP, name, detail_display, !!uj);
 }
 
 DEFPY (show_ipv6_prefix_list,
@@ -3770,8 +3920,7 @@ DEFPY (show_ipv6_prefix_list,
        "Name of a prefix list\n"
        JSON_STR)
 {
-	show_prefix_list_send(AFI_IP6, name, normal_display, !!uj);
-	return CMD_SUCCESS;
+	return show_prefix_list_send(AFI_IP6, name, normal_display, !!uj);
 }
 
 DEFPY (show_ipv6_prefix_list_summary,
@@ -3784,8 +3933,7 @@ DEFPY (show_ipv6_prefix_list_summary,
        "Name of a prefix list\n"
        JSON_STR)
 {
-	show_prefix_list_send(AFI_IP6, name, summary_display, !!uj);
-	return CMD_SUCCESS;
+	return show_prefix_list_send(AFI_IP6, name, summary_display, !!uj);
 }
 
 DEFPY (show_ipv6_prefix_list_detail,
@@ -3798,11 +3946,10 @@ DEFPY (show_ipv6_prefix_list_detail,
        "Name of a prefix list\n"
        JSON_STR)
 {
-	show_prefix_list_send(AFI_IP6, name, detail_display, !!uj);
-	return CMD_SUCCESS;
+	return show_prefix_list_send(AFI_IP6, name, detail_display, !!uj);
 }
 
-static void show_access_list_send(afi_t afi, const char *access_list, bool json)
+static int show_access_list_send(afi_t afi, const char *access_list, bool json)
 {
 	char command_line[128];
 
@@ -3817,7 +3964,7 @@ static void show_access_list_send(afi_t afi, const char *access_list, bool json)
 	if (json)
 		strlcat(command_line, " json", sizeof(command_line));
 
-	show_collate_send(VTYSH_ACCESS_LIST_SHOW, NULL, command_line, json);
+	return show_collate_send(VTYSH_ACCESS_LIST_SHOW, NULL, command_line, json);
 }
 
 DEFPY (show_ip_access_list,
@@ -3828,8 +3975,7 @@ DEFPY (show_ip_access_list,
        "List IP access lists\n"
        JSON_STR)
 {
-	show_access_list_send(AFI_IP, NULL, !!uj);
-	return CMD_SUCCESS;
+	return show_access_list_send(AFI_IP, NULL, !!uj);
 }
 
 DEFPY (show_ip_access_list_name,
@@ -3841,8 +3987,7 @@ DEFPY (show_ip_access_list_name,
        "IP access-list name\n"
        JSON_STR)
 {
-	show_access_list_send(AFI_IP, name, !!uj);
-	return CMD_SUCCESS;
+	return show_access_list_send(AFI_IP, name, !!uj);
 }
 
 DEFPY (show_ipv6_access_list,
@@ -3853,8 +3998,7 @@ DEFPY (show_ipv6_access_list,
        "List IPv6 access lists\n"
        JSON_STR)
 {
-	show_access_list_send(AFI_IP6, NULL, !!uj);
-	return CMD_SUCCESS;
+	return show_access_list_send(AFI_IP6, NULL, !!uj);
 }
 
 DEFPY (show_ipv6_access_list_name,
@@ -3866,8 +4010,7 @@ DEFPY (show_ipv6_access_list_name,
        "IPv6 access-list name\n"
        JSON_STR)
 {
-	show_access_list_send(AFI_IP6, name, !!uj);
-	return CMD_SUCCESS;
+	return show_access_list_send(AFI_IP6, name, !!uj);
 }
 
 DEFUN (vtysh_integrated_config,

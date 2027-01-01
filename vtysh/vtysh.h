@@ -108,6 +108,8 @@ void vtysh_user_init(void);
 
 int vtysh_execute(const char *line);
 int vtysh_execute_no_pager(const char *line);
+/* from here on a command that does not run says why on standard error as well */
+void vtysh_errors_apart_begin(void);
 int vtysh_execute_command_questionmark(char *input);
 
 char *vtysh_prompt(void);
@@ -135,9 +137,11 @@ extern bool vtysh_load_stopped(void);
 
 /*
  * The daemons (VTYSH_* flags) this vtysh leaves out: it writes nothing to
- * them. Excluded: a line only they take succeeds. Unreachable (outside -d,
- * a dry run, a marked file): never connected; -c fails a command only one
- * of them takes, the file reader leaves them out as excluded ones.
+ * them. Excluded (all of them in a dry run, for a marked file and for
+ * vtysh.conf): a line that one of them takes is not missing a daemon, -c does
+ * not fail it when nobody else who takes it runs. Unreachable (outside -d):
+ * never connected; -c fails a command only they take, the file reader leaves
+ * them out as excluded ones.
  */
 extern unsigned int vtysh_deliver_excluded;
 extern unsigned int vtysh_deliver_unreachable;

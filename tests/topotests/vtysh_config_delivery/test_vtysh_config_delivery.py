@@ -255,7 +255,7 @@ def test_absent_daemon(tgen):
 
     status, out = vtysh(r1, "-d zebra -c configure -c 'router ospf'")
     assert status != 0, out
-    assert "ospfd is not running" in out, out
+    assert "zebra does not know the command, it is one of ospfd" in out, out
 
     status, out = vtysh(r1, "-C -c configure -c 'interface lo'")
     assert status == 0, out

@@ -5,6 +5,7 @@ endif
 if MGMTD
 check_PROGRAMS += tests/mgmtd/test_mgmt_owner
 check_PROGRAMS += tests/mgmtd/test_mgmt_be_reply
+check_PROGRAMS += tests/mgmtd/test_mgmt_be_start
 check_PROGRAMS += tests/mgmtd/test_mgmt_edit_way
 check_PROGRAMS += tests/mgmtd/test_mgmt_conf_files
 endif
@@ -27,6 +28,16 @@ tests_mgmtd_test_mgmt_be_reply_SOURCES = \
 	mgmtd/mgmt_be_reply.c \
 	# end
 EXTRA_DIST += tests/mgmtd/test_mgmt_be_reply.py
+
+tests_mgmtd_test_mgmt_be_start_CFLAGS = $(TESTS_CFLAGS)
+tests_mgmtd_test_mgmt_be_start_CPPFLAGS = $(TESTS_CPPFLAGS)
+# the decision alone: it calls nothing of libfrr
+tests_mgmtd_test_mgmt_be_start_LDADD =
+tests_mgmtd_test_mgmt_be_start_SOURCES = \
+	tests/mgmtd/test_mgmt_be_start.c \
+	mgmtd/mgmt_be_start.c \
+	# end
+EXTRA_DIST += tests/mgmtd/test_mgmt_be_start.py
 
 tests_mgmtd_test_mgmt_edit_way_CFLAGS = $(TESTS_CFLAGS)
 tests_mgmtd_test_mgmt_edit_way_CPPFLAGS = $(TESTS_CPPFLAGS)
