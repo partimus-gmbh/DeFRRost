@@ -21,6 +21,7 @@
 #include "mgmtd/mgmt_memory.h"
 #include "mgmt_be_client.h"
 #include "mgmtd/mgmt_be_adapter.h"
+#include "mgmtd/mgmt_be_start.h"
 #include "mgmtd/mgmt_startup.h"
 
 #define _dbg_nf(fmt, ...)   DEBUGD(&mgmt_debug_be, "BE-ADAPTER: " fmt, ##__VA_ARGS__)
@@ -47,6 +48,7 @@ struct mgmt_be_xpath_map {
 /* Forward declarations */
 static void be_adapter_sched_init_event(struct mgmt_be_client_adapter *adapter);
 static const char *be_adapter_init_state(const struct mgmt_be_client_adapter *adapter);
+static void be_start_event(const char *name, enum mgmt_be_start_event event, const char *text);
 
 static void be_adapter_delete(struct mgmt_be_client_adapter *adapter);
 
@@ -83,6 +85,23 @@ LIST_HEAD(be_adapter_list_head, mgmt_be_client_adapter) be_adapters;
 
 typedef uint mgmt_be_client_id_t;
 static char **mgmt_be_client_names;
+
+/*
+ * What mgmtd saw of each backend that ever subscribed to it, by its name:
+ * the connection it has now and the last one that ended. Shown while the
+ * backend is down or does not have its configuration.
+ */
+struct mgmt_be_record {
+	char *name; /* darr */
+	struct mgmt_be_start start;
+	char *now_reason; /* darr, of the connection it has now */
+	char *reason;	  /* darr, of start.last */
+	time_t connected; /* when it connected, now or at last */
+	time_t ended;	  /* when its last connection ended */
+	time_t ran;	  /* when it last had its configuration, 0: never, at the end of that */
+};
+static struct mgmt_be_record *be_records; /* darr */
+static time_t be_records_since;
 struct mgmt_be_client_adapter **mgmt_be_adapters_by_id;
 
 /*
@@ -623,6 +642,104 @@ struct msg_conn *mgmt_be_get_notify_conn(uint client_id, LYD_FORMAT *format)
 	return adapter->conn;
 }
 
+/* ----------------------------- */
+/* What mgmtd saw of its backends */
+/* ----------------------------- */
+
+static struct mgmt_be_record *be_record_find(const char *name)
+{
+	struct mgmt_be_record *record;
+
+	darr_foreach_p (be_records, record)
+		if (!strcmp(record->name, name))
+			return record;
+	return NULL;
+}
+
+/* event happens to the backend name, text is the reason that came with it */
+static void be_start_event(const char *name, enum mgmt_be_start_event event, const char *text)
+{
+	struct mgmt_be_record *record;
+	enum mgmt_be_start_step was;
+	bool takes;
+
+	/* mgmtd's own client gets no configuration and ends with mgmtd */
+	if (!strcmp(name, mgmt_be_client_names[MGMTD_BE_CLIENT_ID_MGMTD]))
+		return;
+	record = be_record_find(name);
+	if (!record) {
+		/* a name comes from a subscribe: as many as there are client ids */
+		if (event != MGMT_BE_START_CONNECTED ||
+		    darr_len(be_records) >= MGMTD_BE_CLIENT_ID_MAX)
+			return;
+		record = darr_appendz(be_records);
+		record->name = darr_strdup(name);
+	}
+
+	was = record->start.step;
+	takes = mgmt_be_start_step(&record->start, event);
+	if (event == MGMT_BE_START_CONNECTED) {
+		record->connected = time(NULL);
+		darr_free(record->now_reason);
+	} else if (event == MGMT_BE_START_GONE) {
+		if (was == MGMT_BE_STEP_CONFIGURED)
+			record->ran = time(NULL);
+		if (takes) {
+			record->ended = time(NULL);
+			darr_free(record->reason);
+			if (mgmt_be_end_has_reason(record->start.last)) {
+				record->reason = record->now_reason;
+				record->now_reason = NULL;
+			}
+		}
+		darr_free(record->now_reason);
+	} else if (takes) {
+		darr_free(record->now_reason);
+		record->now_reason = text && text[0] ? darr_strdup(text) : NULL;
+	}
+	if (record->start.last == MGMT_BE_END_NONE)
+		darr_free(record->reason);
+}
+
+/* A subscribe of name that mgmtd does not take: a start that ended with it */
+static void be_record_refused(const char *name, const char *why)
+{
+	const struct mgmt_be_record *record = be_record_find(name);
+
+	/* another connection of that name is up */
+	if (record && record->start.step != MGMT_BE_STEP_DOWN)
+		return;
+	be_start_event(name, MGMT_BE_START_CONNECTED, NULL);
+	be_start_event(name, MGMT_BE_START_DROPPED, why);
+	be_start_event(name, MGMT_BE_START_GONE, NULL);
+}
+
+static void be_records_free(void)
+{
+	struct mgmt_be_record *record;
+
+	darr_foreach_p (be_records, record) {
+		darr_free(record->name);
+		darr_free(record->now_reason);
+		darr_free(record->reason);
+	}
+	darr_free(be_records);
+}
+
+void mgmt_be_adapter_start_event(struct mgmt_be_client_adapter *adapter,
+				 enum mgmt_be_start_event event, const char *text)
+{
+	/* before its subscribe the backend has no name */
+	if (adapter->id < MGMTD_BE_CLIENT_ID_MAX)
+		be_start_event(adapter->name, event, text);
+}
+
+void mgmt_be_adapter_drop(struct mgmt_be_client_adapter *adapter, const char *why)
+{
+	mgmt_be_adapter_start_event(adapter, MGMT_BE_START_DROPPED, why);
+	msg_conn_disconnect(adapter->conn, false);
+}
+
 static void be_adapter_handle_subscribe(struct mgmt_msg_subscribe *msg, size_t msg_len,
 					struct mgmt_be_client_adapter *adapter)
 {
@@ -639,13 +756,13 @@ static void be_adapter_handle_subscribe(struct mgmt_msg_subscribe *msg, size_t m
 	s = mgmt_msg_native_strings_decode(msg, msg_len, msg->strings);
 	if (!s) {
 		_log_err("Corrupt subscribe msg from '%s'", adapter->name);
-		msg_conn_disconnect(adapter->conn, false);
+		mgmt_be_adapter_drop(adapter, "its subscribe message is corrupt");
 		return;
 	}
 	if (darr_len(s) !=
 	    (1u + msg->nconfig + msg->noper + msg->nnotify + msg->nrpc + msg->nmodules)) {
 		_log_err("Corrupt subscribe msg from '%s': len == %u", adapter->name, darr_len(s));
-		msg_conn_disconnect(adapter->conn, false);
+		mgmt_be_adapter_drop(adapter, "its subscribe message is corrupt");
 		goto done;
 	}
 
@@ -656,6 +773,8 @@ static void be_adapter_handle_subscribe(struct mgmt_msg_subscribe *msg, size_t m
 	if (!msg->nmodules) {
 		_log_err("Backend '%s' names no YANG modules, it could take no configuration: disconnecting",
 			 s[i]);
+		be_record_refused(s[i],
+				  "it names no YANG modules, it is of another version than mgmtd");
 		msg_conn_disconnect(adapter->conn, false);
 		goto done;
 	}
@@ -693,6 +812,7 @@ static void be_adapter_handle_subscribe(struct mgmt_msg_subscribe *msg, size_t m
 		be_adapter_delete(old);
 	}
 	mgmt_be_adapters_by_id[adapter->id] = adapter;
+	be_start_event(adapter->name, MGMT_BE_START_CONNECTED, NULL);
 
 	/*
 	 * Nothing but the full configuration until CFG_INIT_DONE. mgmtd's own
@@ -766,7 +886,7 @@ static void be_adapter_process_msg(uint8_t version, uint8_t *data, size_t msg_le
 	if (msg_len < mgmt_msg_get_min_size(msg->code)) {
 		_log_err("%s from adapter %s too short %zu", mgmt_msg_code_name(msg->code),
 			 adapter->name, msg_len);
-		msg_conn_disconnect(adapter->conn, false);
+		mgmt_be_adapter_drop(adapter, "it sent a message that is too short");
 		return;
 	}
 
@@ -795,7 +915,7 @@ static void be_adapter_process_msg(uint8_t version, uint8_t *data, size_t msg_le
 	case MGMT_MSG_CODE_TXN_REPLY:
 		/* mgmtd never asks for one */
 		_log_err("backend client '%s' sent a TXN_REPLY, disconnecting", adapter->name);
-		msg_conn_disconnect(adapter->conn, false);
+		mgmt_be_adapter_drop(adapter, "it sent a message that mgmtd never asks for");
 		return;
 	case MGMT_MSG_CODE_CFG_REPLY:
 		mgmt_txn_handle_cfg_reply(msg->refer_id, adapter);
@@ -807,7 +927,7 @@ static void be_adapter_process_msg(uint8_t version, uint8_t *data, size_t msg_le
 			if (!MGMT_MSG_VALIDATE_NUL_TERM((struct mgmt_msg_cfg_apply_reply *)msg,
 							msg_len)) {
 				_log_err("Corrupt CFG_APPLY_REPLY from adapter %s", adapter->name);
-				msg_conn_disconnect(adapter->conn, false);
+				mgmt_be_adapter_drop(adapter, "its answer to a commit is corrupt");
 				return;
 			}
 			errmsg = (const char *)(msg + 1);
@@ -842,8 +962,117 @@ static void be_adapter_process_msg(uint8_t version, uint8_t *data, size_t msg_le
 /* Backend VTY support */
 /* =================== */
 
+/* A time of day, with the date and the offset */
+static const char *be_time_str(time_t t, char *buf, size_t size)
+{
+	struct tm tm;
+
+	localtime_r(&t, &tm);
+	strftime(buf, size, "%Y-%m-%dT%H:%M:%S%z", &tm);
+	return buf;
+}
+
+/* A backend that is down */
+static bool be_record_down(const struct mgmt_be_record *record)
+{
+	return record->start.step == MGMT_BE_STEP_DOWN && record->start.last != MGMT_BE_END_NONE;
+}
+
+static uint be_records_down(void)
+{
+	struct mgmt_be_record *record;
+	uint count = 0;
+
+	darr_foreach_p (be_records, record)
+		count += be_record_down(record);
+	return count;
+}
+
+/* How the last connection of the backend ended, in an object of JSON */
+static void be_record_end_json(const struct mgmt_be_record *record, struct json_object *json)
+{
+	char buf[64];
+
+	json_object_string_add(json, "lastEnd", mgmt_be_end_name(record->start.last));
+	json_object_string_add(json, "lastEndText", mgmt_be_end_text(record->start.last));
+	if (record->reason)
+		json_object_string_add(json, "lastEndReason", record->reason);
+	json_object_string_add(json, "lastEndTime", be_time_str(record->ended, buf, sizeof(buf)));
+	if (record->ran)
+		json_object_string_add(json, "lastRanTime",
+				       be_time_str(record->ran, buf, sizeof(buf)));
+}
+
+static void be_record_end_write(const struct mgmt_be_record *record, struct vty *vty)
+{
+	char buf[64];
+
+	vty_out(vty, "    Last-Ran: \t\t\t%s\n",
+		record->ran ? be_time_str(record->ran, buf, sizeof(buf))
+			    : "not since mgmtd started");
+	vty_out(vty, "    Last-End: \t\t\t%s: %s%s%s\n",
+		be_time_str(record->ended, buf, sizeof(buf)), mgmt_be_end_text(record->start.last),
+		record->reason ? ": " : "", record->reason ?: "");
+}
+
+void mgmt_be_adapter_down_write(struct vty *vty, bool uj)
+{
+	struct json_object *json = NULL, *jdown = NULL, *jrecord;
+	struct mgmt_be_record *record;
+	char buf[64];
+
+	if (uj) {
+		json = json_object_new_object();
+		jdown = json_object_new_array();
+		json_object_string_add(json, "mgmtdStartTime",
+				       be_time_str(be_records_since, buf, sizeof(buf)));
+		json_object_object_add(json, "down", jdown);
+	} else {
+		vty_out(vty, "MGMTD Backends that are down\n");
+	}
+
+	darr_foreach_p (be_records, record) {
+		if (!be_record_down(record))
+			continue;
+		if (uj) {
+			jrecord = json_object_new_object();
+			json_object_string_add(jrecord, "name", record->name);
+			json_object_string_add(jrecord, "lastConnectTime",
+					       be_time_str(record->connected, buf, sizeof(buf)));
+			be_record_end_json(record, jrecord);
+			json_object_array_add(jdown, jrecord);
+			continue;
+		}
+		vty_out(vty, "  Backend: \t\t\t%s\n", record->name);
+		vty_out(vty, "    Last-Connect: \t\t%s\n",
+			be_time_str(record->connected, buf, sizeof(buf)));
+		be_record_end_write(record, vty);
+	}
+
+	if (uj) {
+		vty_json(vty, json);
+		return;
+	}
+	vty_out(vty, "  Total: %u\n", be_records_down());
+	vty_out(vty,
+		"  A daemon that is neither here nor in show mgmt backend-adapter all did not connect since mgmtd started at %s: mgmtd saw nothing of it, its own log tells why\n",
+		be_time_str(be_records_since, buf, sizeof(buf)));
+}
+
+/* The record of a backend that is connected and whose last start failed */
+static const struct mgmt_be_record *be_adapter_failed(const struct mgmt_be_client_adapter *adapter)
+{
+	const struct mgmt_be_record *record = be_record_find(adapter->name);
+
+	return record && adapter->id < MGMTD_BE_CLIENT_ID_MAX &&
+			       record->start.last != MGMT_BE_END_NONE
+		       ? record
+		       : NULL;
+}
+
 void mgmt_be_adapter_status_write(struct vty *vty, bool uj)
 {
+	const struct mgmt_be_record *failed;
 	struct mgmt_be_client_adapter *adapter;
 	struct json_object *json, *jstartup, *jadapters, *jadapter;
 	uint count = 0;
@@ -861,9 +1090,13 @@ void mgmt_be_adapter_status_write(struct vty *vty, bool uj)
 			json_object_string_add(jadapter, "initialConfig",
 					       be_adapter_init_state(adapter));
 			json_object_boolean_add(jadapter, "holdsConfig", adapter->holds_config);
+			failed = be_adapter_failed(adapter);
+			if (failed)
+				be_record_end_json(failed, jadapter);
 			json_object_array_add(jadapters, jadapter);
 		}
 		json_object_object_add(json, "adapters", jadapters);
+		json_object_int_add(json, "downCount", be_records_down());
 		vty_json(vty, json);
 		return;
 	}
@@ -877,6 +1110,9 @@ void mgmt_be_adapter_status_write(struct vty *vty, bool uj)
 		vty_out(vty, "    Client-Id: \t\t\t%d\n", adapter->id);
 		vty_out(vty, "    Holds-Config: \t\t%s\n", adapter->holds_config ? "yes" : "no");
 		vty_out(vty, "    Initial-Config: \t\t%s\n", be_adapter_init_state(adapter));
+		failed = be_adapter_failed(adapter);
+		if (failed)
+			be_record_end_write(failed, vty);
 		vty_out(vty, "    Msg-Recvd: \t\t\t%" PRIu64 "\n", adapter->conn->mstate.nrxm);
 		vty_out(vty, "    Bytes-Recvd: \t\t%" PRIu64 "\n", adapter->conn->mstate.nrxb);
 		vty_out(vty, "    Msg-Sent: \t\t\t%" PRIu64 "\n", adapter->conn->mstate.ntxm);
@@ -884,6 +1120,8 @@ void mgmt_be_adapter_status_write(struct vty *vty, bool uj)
 		count++;
 	}
 	vty_out(vty, "  Total: %u\n", count);
+	if (be_records_down())
+		vty_out(vty, "  Down: %u, see show mgmt backend-adapter down\n", be_records_down());
 }
 
 static void _show_xpath_map(struct vty *vty, const char *tag, const char *xpath, uint64_t clients)
@@ -1066,6 +1304,7 @@ static void be_adapter_delete(struct mgmt_be_client_adapter *adapter)
 		mgmt_fe_ns_string_remove_be_client(adapter->id);
 		mgmt_txn_handle_be_adapter_connect(adapter, false);
 		mgmt_be_adapters_by_id[adapter->id] = NULL;
+		be_start_event(adapter->name, MGMT_BE_START_GONE, NULL);
 	}
 	darr_free_free(adapter->notify_xpaths);
 	darr_free_free(adapter->modules);
@@ -1129,6 +1368,7 @@ void mgmt_be_adapter_send_cfg_init_done(struct mgmt_be_client_adapter *adapter)
 		/* queued behind the configuration: commits may follow it now */
 		adapter->cfg_pending = false;
 		adapter->cfg_init_sent = true;
+		be_start_event(adapter->name, MGMT_BE_START_CONFIGURED, NULL);
 	}
 	mgmt_msg_native_free_msg(msg);
 }
@@ -1238,6 +1478,7 @@ void mgmt_be_adapter_init(struct event_loop *tm)
 	mgmt_loop = tm;
 
 	*darr_append(mgmt_be_client_names) = darr_strdup("mgmtd"); /* reserve ID 0 */
+	be_records_since = time(NULL);
 	be_adapter_xpath_maps_init();
 
 	snprintf(server_path, sizeof(server_path), MGMTD_BE_SOCK_NAME);
@@ -1262,4 +1503,5 @@ void mgmt_be_adapter_destroy(void)
 	be_adapter_xpath_maps_cleanup();
 	darr_free_free(mgmt_be_client_names);
 	darr_free(mgmt_be_adapters_by_id);
+	be_records_free();
 }

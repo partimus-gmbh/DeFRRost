@@ -479,6 +479,36 @@ MGMT Show commands
     ``adapters`` (``name``, ``clientId``, ``initialConfig``,
     ``holdsConfig``).
 
+    A backend that is connected and did not get its configuration on the
+    connection before shows why until it has it: ``Last-Ran`` and
+    ``Last-End`` as below. Backends that are not connected are not listed,
+    only counted (``Down``, with ``json`` ``downCount``).
+
+.. clicmd:: show mgmt backend-adapter down [json]
+
+    This command shows each backend that was connected to this MGMTd and is
+    not now: when it connected last (``Last-Connect``), until when it last
+    ran with its configuration (``Last-Ran``), and when and how its last
+    connection ended (``Last-End``). With ``json`` the same as ``down``
+    (``name``, ``lastConnectTime``, ``lastRanTime``, ``lastEndTime``,
+    ``lastEnd``, ``lastEndText`` and ``lastEndReason``, the words of the
+    backend or of MGMTd where there are any). ``lastEnd`` is
+
+    - ``ran``: the backend had its configuration. MGMTd does not know whether
+      it was stopped or failed.
+    - ``ran-partly``: the same, but it could not apply all of it.
+    - ``refused``: it refused its configuration when it checked it.
+    - ``validation-timeout``, ``apply-timeout``: it did not answer in time.
+    - ``closed-while-validating``, ``closed-while-applying``: the connection
+      closed meanwhile, most likely the daemon ended.
+    - ``closed-before-configuration``: the connection closed before MGMTd sent
+      the configuration. When an earlier start failed, that one stays shown.
+    - ``dropped``: MGMTd closed the connection for what the backend did.
+
+    All of it is what MGMTd saw on its own connections since it started. A
+    daemon that ends before it connects is in neither of the two shows, its
+    own log tells why.
+
 .. clicmd:: show mgmt backend-yang-xpath-registry
 
     This command shows which Backend adapters are registered for which YANG
