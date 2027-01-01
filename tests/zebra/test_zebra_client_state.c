@@ -121,6 +121,7 @@ static bool says_installed(uint16_t command, struct stream *msg)
 
 /* the opaque messages that got somewhere, by their type, in the thread that hands them on */
 static _Atomic unsigned int opaque_got[256];
+static struct zserv *_Atomic opaque_to[256];
 
 /*
  * While closed the thread of the opaque messages waits at the next one that it hands on,
@@ -155,10 +156,14 @@ int __wrap_zserv_send_message(struct zserv *client, struct stream *msg)
 		while (sem_wait(&gate_opens))
 			;
 	}
-	if (hdr.command == ZEBRA_OPAQUE_MESSAGE)
-		opaque_got[stream_getl(msg) % array_size(opaque_got)]++;
-	else
+	if (hdr.command == ZEBRA_OPAQUE_MESSAGE) {
+		const uint32_t type = stream_getl(msg) % array_size(opaque_got);
+
+		opaque_to[type] = client;
+		opaque_got[type]++;
+	} else {
 		told = client;
+	}
 	if (client == heard.client && hdr.command == heard.command) {
 		heard.n++;
 		heard.installed = says_installed(hdr.command, msg);
@@ -711,15 +716,21 @@ static bool pw_there(unsigned int n)
 
 static struct zserv *observer;
 
-static void opaque_says(const struct life *life, unsigned int n)
+/* The client asks for messages, for itself or for another session. */
+static void opaque_registers(struct zserv *client, const struct zserv *receiver, uint32_t type)
 {
 	struct stream *s = message(ZEBRA_OPAQUE_REGISTER);
 
-	stream_putl(s, 10 + n);
-	stream_putc(s, life->client->proto);
-	stream_putw(s, life->client->instance);
-	stream_putl(s, life->client->session_id);
-	says(life->client, s);
+	stream_putl(s, type);
+	stream_putc(s, receiver->proto);
+	stream_putw(s, receiver->instance);
+	stream_putl(s, receiver->session_id);
+	says(client, s);
+}
+
+static void opaque_says(const struct life *life, unsigned int n)
+{
+	opaque_registers(life->client, life->client, 10 + n);
 }
 
 static void opaque_sent(uint32_t type)
@@ -775,6 +786,23 @@ static void opaque_to_an_ended_one(void)
 	check("opaque registration", "a message for one that ended does not go to the next one",
 	      opaque_got[10] == before);
 	ends(&new);
+}
+
+static void opaque_for_another_session(void)
+{
+	struct life life = begins(ZEBRA_ROUTE_LDP, 0);
+	bool ok;
+
+	opaque_registers(life.client, life.labels, 10);
+	opaque_sent(10);
+	opaque_done();
+	ok = opaque_to[10] == life.labels;
+	opaque_registers(life.client, life.client, 11);
+	opaque_sent(11);
+	opaque_done();
+	check("opaque registration", "the message goes to the session that it names",
+	      ok && opaque_to[11] == life.client);
+	ends(&life);
 }
 
 /* One client sends more than the thread takes in a turn, at once. */
@@ -1967,6 +1995,44 @@ static void same_range_again(void)
 	assert(!range_from(16000));
 }
 
+/*
+ * The last life gives back what the next one has by now: it said that in front of its
+ * end, and zebra comes to it behind what the next life said.
+ */
+static void given_back_by_the_old(void)
+{
+	struct life old = begins(ZEBRA_ROUTE_BGP, 0), new;
+	const struct table_manager_chunk *tmc;
+	struct listnode *node;
+	struct stream *s;
+
+	label_range_says(&old, 0);
+	table_range_says(&old, 0);
+	new = begins(ZEBRA_ROUTE_BGP, 0);
+	label_range_says(&new, 0);
+	table_range_says(&new, 0);
+	s = message(ZEBRA_RELEASE_LABEL_CHUNK);
+	stream_putc(s, ZEBRA_ROUTE_BGP);
+	stream_putw(s, 0);
+	stream_putl(s, 1000);
+	stream_putl(s, 1009);
+	says(old.labels, s);
+	check("label range", "an earlier session does not give back what the next one has",
+	      label_range_there(0));
+	for (ALL_LIST_ELEMENTS_RO(zvrf()->tbl_mgr->lc_list, node, tmc)) {
+		if (tmc->by.number != zserv_client_number(new.client))
+			continue;
+		s = message(ZEBRA_RELEASE_TABLE_CHUNK);
+		stream_putl(s, tmc->start);
+		stream_putl(s, tmc->end);
+		says(old.client, s);
+	}
+	check("table range", "an earlier session does not give back what the next one has",
+	      table_range_there(0));
+	ends(&old);
+	ends(&new);
+}
+
 /* The daemon starts again. The process of its last life has ended before that, or lives. */
 static bool older_warned(bool lives)
 {
@@ -2091,9 +2157,11 @@ int main(int argc, char **argv)
 	labels_of_two();
 	late_answer();
 	opaque_to_an_ended_one();
+	opaque_for_another_session();
 	opaque_in_turns();
 	restart_keeps_ra();
 	same_range_again();
+	given_back_by_the_old();
 	vrf_labels_move();
 	vrf_labels_of_two_types();
 	backup_alone();

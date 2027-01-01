@@ -55,3 +55,4 @@ for kind in KINDS:
 TestZebraClientKind.okfail("the walks reached more than a few states")
 for fault in FAULTS:
     TestZebraClientKind.okfail("a fault is found, " + fault)
+TestZebraClientKind.okfail("an object and its answers, every order")

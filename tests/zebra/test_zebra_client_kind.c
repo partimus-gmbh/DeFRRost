@@ -833,6 +833,61 @@ static bool next_setup(unsigned int *way)
 	return false;
 }
 
+#define NREQUESTS 4
+
+/*
+ * An object that is asked for some times while the answers come in their order, each of
+ * them good or bad, behind the good answer about an object that had the same key before.
+ * bit i of refused: request i is refused. bit i of asks: the next thing that happens is a
+ * request, else an answer.
+ */
+static const char *one_object(unsigned int asks, unsigned int refused)
+{
+	struct zebra_asked asked = {};
+	unsigned int nasked = 0, nanswered = 0;
+	bool installed = false;
+
+	if (zebra_asked_answered(&asked, 0, true) || zebra_asked_again(&asked) != ZEBRA_ASK)
+		return "an answer without a request";
+	for (unsigned int i = 0; i < 2 * NREQUESTS; i++) {
+		if (CHECK_FLAG(asks, 1 << i)) {
+			if (nasked == NREQUESTS)
+				return NULL;
+			zebra_asked_by(&asked, 10 + nasked++);
+			if (zebra_asked_answered(&asked, 9, true))
+				return "an answer about an earlier object";
+		} else {
+			const bool done = !CHECK_FLAG(refused, 1 << nanswered);
+
+			if (nanswered == nasked)
+				return NULL;
+			nanswered++;
+			installed = installed || done;
+			if (zebra_asked_answered(&asked, 9 + nanswered, done) !=
+			    (nanswered == nasked))
+				return "not the last answer";
+		}
+		if (nanswered < nasked && zebra_asked_again(&asked) != ZEBRA_ASK_WAITS)
+			return "a request without an answer";
+		if (nanswered == nasked &&
+		    zebra_asked_again(&asked) != (installed ? ZEBRA_ASK_INSTALLED : ZEBRA_ASK))
+			return "what there is";
+	}
+	return NULL;
+}
+
+static void every_object(void)
+{
+	const char *fault = NULL;
+
+	for (unsigned int asks = 0; !fault && asks < 1 << 2 * NREQUESTS; asks++)
+		for (unsigned int refused = 0; !fault && refused < 1 << NREQUESTS; refused++)
+			fault = one_object(asks, refused);
+	if (fault)
+		printf("  %s\n", fault);
+	check("an object and its answers, every order", !fault);
+}
+
 int main(int argc, char **argv)
 {
 	unsigned int states = 0, fewest = UINT_MAX;
@@ -869,6 +924,7 @@ int main(int argc, char **argv)
 		check(name, found);
 	}
 
+	every_object();
 	free(nodes);
 	free(slots);
 	printf("end.\n");

@@ -60,6 +60,7 @@ TestZebraClientState.okfail(
 )
 for case in [
     "a message for one that ended does not go to the next one",
+    "the message goes to the session that it names",
     "a turn has an end inside of what one client sent",
 ]:
     TestZebraClientState.okfail("opaque registration, " + case)
@@ -76,6 +77,10 @@ for case in [
     "and the late end takes nothing of it",
 ]:
     TestZebraClientState.okfail("label range, " + case)
+for kind in ["label range", "table range"]:
+    TestZebraClientState.okfail(
+        kind + ", an earlier session does not give back what the next one has"
+    )
 for case in [
     "the late end leaves the label that another VRF has now",
     "the late end leaves the label that another family has still",
