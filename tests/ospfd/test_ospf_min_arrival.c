@@ -2,8 +2,8 @@
 /*
  * What MinLSArrival keeps out (RFC 2328 section 13, step (5) (a)): a more recent
  * LSA has to wait only when the database copy itself was received in the last
- * MinLSArrival. An application of opaque LSAs stands for what this router
- * originates.
+ * MinLSArrival. And what follows when an own opaque LSA comes back flushed. An
+ * application of opaque LSAs stands for what this router originates.
  *
  * Copyright (c) 2027 Robin Christ for partimus GmbH
  */
@@ -34,6 +34,9 @@
 #define MIN_ARRIVAL_MS 60000
 #define LONG_AGO       100 /* seconds */
 
+/* as a distance from the first number */
+#define MAX_SEQ ((uint32_t)OSPF_MAX_SEQUENCE_NUMBER - (uint32_t)OSPF_INITIAL_SEQUENCE_NUMBER)
+
 #define OPAQUE_TYPE_TEST 200
 #define BODY_LEN	 8
 
@@ -45,6 +48,8 @@ static struct ospf_area *area;
 static struct ospf_neighbor *nbr;
 static struct in_addr us, third;
 static bool application_silent;
+static bool queue_ran;
+static int made;
 static int failures;
 
 static void check(const char *what, bool ok)
@@ -80,6 +85,7 @@ static struct ospf_lsa *originated(uint32_t id, uint32_t seq)
 
 static struct ospf_lsa *refreshed(struct ospf_lsa *lsa)
 {
+	made++;
 	if (application_silent)
 		return NULL;
 	return originated(GET_OPAQUE_ID(ntohl(lsa->data->id.s_addr)),
@@ -138,6 +144,66 @@ static void test_others(void)
 	      has(1, third, 2));
 }
 
+/* An own LSA comes at MaxAge, the way the packet takes. */
+static void flushed(uint32_t id, uint32_t seq)
+{
+	struct ospf_lsa *lsa = instance(id, us, seq, OSPF_LSA_MAXAGE);
+
+	made = 0;
+	ospf_opaque_self_flushed_lsa_received(nbr, copy(id, us), lsa);
+	ospf_lsa_discard(lsa);
+}
+
+static void end_of_queue(struct event *event)
+{
+	queue_ran = true;
+}
+
+/* Runs what is due now: the delay of a refresh is 0 here. */
+static void due(void)
+{
+	struct event event;
+
+	queue_ran = false;
+	event_add_timer_msec(master, end_of_queue, NULL, 50, NULL);
+	while (!queue_ran && event_fetch(master, &event))
+		event_call(&event);
+}
+
+static void test_flushed(void)
+{
+	struct ospf_lsa *req, *asked;
+
+	originated(4, 1);
+	flushed(4, 5);
+	check("own instance, a newer one comes flushed: made again above it at once",
+	      has(4, us, 6) && made == 1);
+
+	originated(5, 1);
+	ospf_opaque_lsa_refresh_schedule(copy(5, us));
+	flushed(5, 5);
+	due();
+	check("own instance that waits for its refresh, a newer one comes flushed: made once",
+	      has(5, us, 6) && made == 1);
+
+	originated(6, 1);
+	flushed(6, MAX_SEQ);
+	check("own instance, one with the last number comes flushed: nothing goes above it",
+	      has(6, us, 1) && !IS_LSA_MAXAGE(copy(6, us)));
+	due();
+	check("own instance, one with the last number comes flushed: the own numbers go on",
+	      has(6, us, 2) && !IS_LSA_MAXAGE(copy(6, us)));
+
+	req = instance(7, us, 5, 10);
+	asked = ospf_ls_request_new(req->data);
+	ospf_ls_request_add(nbr, asked);
+	ospf_lsa_discard(asked);
+	flushed(7, 5);
+	check("an own LSA is asked for and comes flushed: not asked for again",
+	      ospf_ls_request_lookup(nbr, req) == NULL);
+	ospf_lsa_discard(req);
+}
+
 int main(void)
 {
 	struct in_addr area_id = { .s_addr = OSPF_AREA_BACKBONE };
@@ -163,6 +229,7 @@ int main(void)
 	ospf = ospf_new_alloc(0, VRF_DEFAULT_NAME);
 	ospf->router_id = us;
 	ospf->min_ls_arrival = MIN_ARRIVAL_MS;
+	ospf->min_ls_interval = 0;
 	area = ospf_area_new(ospf, area_id);
 	listnode_add_sort(ospf->areas, area);
 
@@ -181,5 +248,6 @@ int main(void)
 
 	test_own();
 	test_others();
+	test_flushed();
 	return failures ? 1 : 0;
 }

@@ -15,5 +15,10 @@ for case in (
     "own instance just received: a newer one waits",
     "another router's instance just received: a newer one waits",
     "another router's instance received long ago: a newer one is taken",
+    "own instance, a newer one comes flushed: made again above it at once",
+    "own instance that waits for its refresh, a newer one comes flushed: made once",
+    "own instance, one with the last number comes flushed: nothing goes above it",
+    "own instance, one with the last number comes flushed: the own numbers go on",
+    "an own LSA is asked for and comes flushed: not asked for again",
 ):
     TestOspfMinArrival.okfail(case)
