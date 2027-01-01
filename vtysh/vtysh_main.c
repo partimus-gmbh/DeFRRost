@@ -726,7 +726,8 @@ int main(int argc, char **argv, char **env)
 				"-f option MUST be specified with -m option\n");
 			return 1;
 		}
-		/* the marked file goes to no daemon */
+		/* the marked file goes to no daemon, none is missing */
+		vtysh_deliver_excluded = VTYSH_REALLYALL;
 		vtysh_deliver_unreachable = VTYSH_REALLYALL;
 		return vtysh_mark_file(inputfile);
 	}

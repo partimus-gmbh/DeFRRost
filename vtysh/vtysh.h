@@ -137,11 +137,11 @@ extern bool vtysh_load_stopped(void);
 
 /*
  * The daemons (VTYSH_* flags) this vtysh leaves out: it writes nothing to
- * them. Excluded (all of them in a dry run and for vtysh.conf): a line that
- * one of them takes is not missing a daemon, -c does not fail it when nobody
- * else who takes it runs. Unreachable (outside -d, a marked file): never
- * connected; -c fails a command only they take, the file reader leaves them
- * out as excluded ones.
+ * them. Excluded (all of them in a dry run, for a marked file and for
+ * vtysh.conf): a line that one of them takes is not missing a daemon, -c does
+ * not fail it when nobody else who takes it runs. Unreachable (outside -d):
+ * never connected; -c fails a command only they take, the file reader leaves
+ * them out as excluded ones.
  */
 extern unsigned int vtysh_deliver_excluded;
 extern unsigned int vtysh_deliver_unreachable;
