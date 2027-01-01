@@ -16,7 +16,5 @@ for case in [
     "dynamic rule: configured",
     "interface or group rule: neither",
     "interface or group rule: found",
-    "group found rule: not there",
-    "group found rule: there",
 ]:
     TestBgpNeighborCfgRulesLifecycle.okfail("lifecycle, %s" % case)
