@@ -12,4 +12,3 @@
 /frr.init
 /frr.service
 /frr@.service
-/frr-hold-link@.service
