@@ -8610,10 +8610,12 @@ static void write_during_table_read(void)
 static void neighbor_written_during_table_read(void)
 {
 	const struct zneigh_wish wish = { .want = ZNEIGH_WANT_REMOTE, .mac = neigh_mac(0xa) };
+	const struct znh_wish to = nh_to("10.0.0.9");
 
 	for (int tagged = 0; tagged < 2; tagged++) {
 		turns_begin();
 		turns.neighbors = true;
+		turns.goes_on = true;
 		if (tagged)
 			turns.own = neigh_key("10.0.0.8");
 		turns_read();
@@ -8621,6 +8623,11 @@ static void neighbor_written_during_table_read(void)
 			neigh_send("10.0.0.8", &wish, 1);
 		else
 			fdb_many_neigh(1);
+		/* the dump ends when the write waits for it: a next hop behind that is answered */
+		nh_send(NH_HOP(6), &to, "", 2);
+		turns_until(TURNS_GROUP, 1);
+		assert(!turns_got[TURNS_READ] && !turns_got[TURNS_WRITTEN]);
+		turns_look(1, 0, false);
 		turns_until(TURNS_WRITTEN, 1);
 		assert(!turns.at_write);
 		turns_until(TURNS_READ, 1);
