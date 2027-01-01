@@ -63,7 +63,8 @@ void zebra_finalize(struct event *event)
 	_exit(1);
 }
 
-enum device { UP, DOWN, DEVICES };
+/* the one of the system's route stays */
+enum device { UP, DOWN, STEADY, DEVICES };
 #define IFINDEX(device) ((ifindex_t)(device) + 10)
 #define DEVICE_UP	(IFF_UP | IFF_RUNNING | IFF_LOWER_UP)
 
@@ -94,6 +95,8 @@ struct request {
 	int old_type;
 	/* it is for the entry that zebra read from the kernel */
 	bool restored;
+	/* its nexthops went before the kernel came to it */
+	bool lost;
 	/* the clients that wanted their route when zebra asked */
 	bool wanted[SENDERS];
 };
@@ -114,6 +117,8 @@ static struct {
 	struct queue requests, told;
 	/* a delete for the restored route ended another one */
 	bool took_another;
+	/* zebra asked for the end of a route that it knew to be gone */
+	bool asked_for_none;
 	bool refused;
 } kernel;
 
@@ -190,12 +195,20 @@ static enum zebra_dplane_result route_request(enum dplane_op_e op, struct route_
 					      struct route_entry *re, struct route_entry *old_re)
 {
 	struct request request = { .ctx = dplane_ctx_alloc(), .restored = is_restored(re) };
+	bool knows_all = !waits(&kernel.requests) && !waits(&kernel.told);
 
+	/* one in the FIB goes as every entry does: rib_process() asks, whatever became of it */
+	if (op == DPLANE_OP_ROUTE_DELETE && request.restored && knows_all && !kernel.route.there &&
+	    !(CHECK_FLAG(re->status, ROUTE_ENTRY_REMOVED) &&
+	      rib_dest_from_rnode(rn)->selected_fib == re))
+		kernel.asked_for_none = true;
 	assert(dplane_ctx_route_init(request.ctx, op, rn, re) == 0);
 	re->dplane_sequence = request.seq = zebra_router_get_next_sequence();
 	if (old_re && old_re != re) {
 		old_re->dplane_sequence = request.old_seq = zebra_router_get_next_sequence();
 		request.old_type = old_re->type;
+	} else {
+		request.old_type = re->type;
 	}
 	memcpy(request.wanted, sent, sizeof(sent));
 	put(&kernel.requests, &request);
@@ -248,7 +261,7 @@ static void kernel_takes(const struct request *request)
 	if (dplane_ctx_get_op(request->ctx) == DPLANE_OP_ROUTE_DELETE) {
 		kernel_ends(type, request);
 	} else if (type == ZEBRA_ROUTE_KERNEL) {
-		if (request->old_type && request->old_type != ZEBRA_ROUTE_KERNEL)
+		if (request->old_type != ZEBRA_ROUTE_KERNEL)
 			kernel_ends(request->old_type, request);
 	} else {
 		kernel.route.there = true;
@@ -258,6 +271,14 @@ static void kernel_takes(const struct request *request)
 	}
 }
 
+/* without nexthop objects an IPv6 route takes a place by a delete and an add */
+static bool ends_the_old_first(const struct request *request)
+{
+	return dplane_ctx_get_afi(request->ctx) == AFI_IP6 && !zrouter.zav.supports_nhgs &&
+	       dplane_ctx_get_op(request->ctx) == DPLANE_OP_ROUTE_UPDATE &&
+	       request->old_type != ZEBRA_ROUTE_KERNEL;
+}
+
 /* the kernel comes to the next request for a route */
 static void kernel_answers(bool takes)
 {
@@ -265,8 +286,11 @@ static void kernel_answers(bool takes)
 
 	do {
 		request = &kernel.requests.of[kernel.requests.first++];
+		takes = takes && !request->lost;
 		if (takes && is_route(request))
 			kernel_takes(request);
+		else if (is_route(request) && ends_the_old_first(request))
+			kernel_ends(request->old_type, request);
 		kernel.refused = kernel.refused || (!takes && is_route(request));
 		dplane_ctx_set_status(request->ctx, takes || !is_route(request)
 							    ? ZEBRA_DPLANE_REQUEST_SUCCESS
@@ -369,6 +393,11 @@ static void next_prefix(void)
 	prefix.u.prefix6.s6_addr32[3] = htonl(n);
 }
 
+static enum device device_of(enum sender sender)
+{
+	return sender == SYSTEM ? STEADY : UP;
+}
+
 static void sends(enum sender sender, enum device device)
 {
 	bool restored = sender == RESTORED;
@@ -389,13 +418,49 @@ static void sends(enum sender sender, enum device device)
 
 static void withdraws(enum sender sender)
 {
-	struct nexthop *nh = nexthop_from_ifindex(IFINDEX(UP), VRF_DEFAULT);
+	enum device device = device_of(sender);
+	struct nexthop *nh = nexthop_from_ifindex(IFINDEX(device), VRF_DEFAULT);
 
 	rib_delete(afi, SAFI_UNICAST, VRF_DEFAULT, senders[sender].type, senders[sender].instance,
 		   0, &prefix, NULL, nh, 0, RT_TABLE_MAIN, 0, senders[sender].distance,
 		   sender == SYSTEM);
 	nexthop_free(nh);
 	sent[sender] = false;
+	settle();
+}
+
+static void requests_lose_nexthops(void)
+{
+	struct request *request;
+	size_t i;
+
+	for (i = kernel.requests.first; i < kernel.requests.end; i++) {
+		request = &kernel.requests.of[i];
+		if (is_route(request) &&
+		    dplane_ctx_get_op(request->ctx) != DPLANE_OP_ROUTE_DELETE &&
+		    dplane_ctx_get_type(request->ctx) != ZEBRA_ROUTE_KERNEL)
+			request->lost = true;
+	}
+}
+
+/*
+ * The device goes and comes back. What goes by it leaves the kernel in silence,
+ * and what was on its way there is refused. Zebra hears of the device ahead of
+ * the answers that wait.
+ */
+static void device_flaps(enum device mode_device)
+{
+	struct interface *ifp = devices[UP];
+
+	/* the earlier zebra's route by a device that is down the kernel has anyway */
+	if (mode_device == UP || !kernel.route.restored)
+		kernel.route.there = false;
+	requests_lose_nexthops();
+	UNSET_FLAG(ifp->flags, DEVICE_UP);
+	if_down(ifp);
+	settle();
+	SET_FLAG(ifp->flags, DEVICE_UP);
+	if_up(ifp, true);
 	settle();
 }
 
@@ -408,6 +473,7 @@ enum happens {
 	ZEBRA,			       /* zebra hears the next answer */
 	SWEEP,			       /* the sweep of zebra's start */
 	COMPLETE,		       /* the client of the restored route is complete */
+	FLAPS,			       /* the device of the clients' routes goes and comes */
 	HAPPENS,
 };
 
@@ -423,6 +489,8 @@ static const struct mode {
 	afi_t afi;
 	enum device device;
 	enum before before;
+	/* zebra asks the kernel for no nexthop objects */
+	bool no_objects;
 } modes[] = {
 	{ "IPv4", AFI_IP, UP, READ },
 	{ "IPv4, installed again", AFI_IP, UP, INSTALLED },
@@ -431,12 +499,14 @@ static const struct mode {
 	{ "IPv4, the device is down, replaced", AFI_IP, DOWN, REPLACED },
 	{ "IPv6", AFI_IP6, UP, READ },
 	{ "IPv6, replaced", AFI_IP6, UP, REPLACED },
+	{ "IPv6, no nexthop objects", AFI_IP6, UP, INSTALLED, true },
 };
 
 enum promise {
 	PROMISE_REST,
 	PROMISE_SWEPT,
 	PROMISE_OTHERS,
+	PROMISE_GONE,
 	PROMISE_BEST,
 	PROMISE_TRUE,
 	PROMISE_NODE,
@@ -447,6 +517,7 @@ static const char *const promise_names[PROMISES] = {
 	[PROMISE_REST] = "the requests come to an end",
 	[PROMISE_SWEPT] = "behind the sweep the kernel has no route of the earlier zebra",
 	[PROMISE_OTHERS] = "the sweep takes no route of a client from the kernel",
+	[PROMISE_GONE] = "the sweep asks for no end of a route that zebra knows to be gone",
 	[PROMISE_BEST] = "the kernel has the best route of the clients when it refused none",
 	[PROMISE_TRUE] = "zebra says installed of what the kernel has and of nothing else",
 	[PROMISE_NODE] = "no entry waits for anything in the end",
@@ -454,10 +525,10 @@ static const char *const promise_names[PROMISES] = {
 
 static bool broken[array_size(modes)][PROMISES];
 
-static bool swept, claimed;
+static bool swept, claimed, flapped;
 
 /* false: it cannot happen now */
-static bool happens(enum happens what)
+static bool happens(enum happens what, enum device device)
 {
 	const struct rib_sweep complete = {
 		.proto = ZEBRA_ROUTE_OSPF,
@@ -470,7 +541,7 @@ static bool happens(enum happens what)
 		if (sent[what])
 			return false;
 		claimed = claimed || what == (enum happens)AGAIN;
-		sends((enum sender)what, UP);
+		sends((enum sender)what, device_of((enum sender)what));
 		return true;
 	}
 	if (what < KERNEL) {
@@ -506,6 +577,12 @@ static bool happens(enum happens what)
 			rib_sweep_client(&complete, 0);
 		settle();
 		return true;
+	case FLAPS:
+		if (flapped)
+			return false;
+		flapped = true;
+		device_flaps(device);
+		return true;
 	case SENDS:
 	case WITHDRAWS:
 	case HAPPENS:
@@ -516,7 +593,8 @@ static bool happens(enum happens what)
 
 static void row_told(const char *why, size_t mode, const enum happens *row, size_t count)
 {
-	static const char *const names[] = { "taken", "refused", "heard", "sweep", "complete" };
+	static const char *const names[] = { "taken", "refused",  "heard",
+					     "sweep", "complete", "flap" };
 	size_t i;
 
 	fprintf(stderr, "%s: not so: %s:", modes[mode].name, why);
@@ -566,6 +644,8 @@ static void check_row(size_t mode, const enum happens *row, size_t count)
 		breaks(mode, PROMISE_SWEPT, row, count);
 	if (kernel.took_another)
 		breaks(mode, PROMISE_OTHERS, row, count);
+	if (kernel.asked_for_none)
+		breaks(mode, PROMISE_GONE, row, count);
 	if (!kernel.refused && !kernel_has_the_best())
 		breaks(mode, PROMISE_BEST, row, count);
 	if (!rn)
@@ -594,8 +674,8 @@ static bool run_row(size_t mode, const enum happens *row, size_t count)
 	afi = modes[mode].afi;
 	next_prefix();
 	memset(sent, 0, sizeof(sent));
-	swept = claimed = false;
-	kernel.took_another = kernel.refused = false;
+	swept = claimed = flapped = false;
+	kernel.took_another = kernel.asked_for_none = kernel.refused = false;
 	kernel.route.there = kernel.route.restored = true;
 	kernel.route.type = senders[RESTORED].type;
 	kernel.route.instance = senders[RESTORED].instance;
@@ -606,10 +686,10 @@ static bool run_row(size_t mode, const enum happens *row, size_t count)
 		assert(rest());
 
 	for (i = 0; i < count && possible; i++)
-		possible = happens(row[i]);
+		possible = happens(row[i], modes[mode].device);
 
 	if (possible && !swept)
-		happens(SWEEP);
+		happens(SWEEP, modes[mode].device);
 	rests = rest();
 	if (possible && !rests)
 		breaks(mode, PROMISE_REST, row, count);
@@ -617,7 +697,7 @@ static bool run_row(size_t mode, const enum happens *row, size_t count)
 		check_row(mode, row, count);
 
 	if (!swept)
-		happens(SWEEP);
+		happens(SWEEP, modes[mode].device);
 	for (i = 0; i < RESTORED; i++)
 		if (sent[i])
 			withdraws(i);
@@ -654,7 +734,7 @@ static const struct frr_yang_module_info *const modules[] = { ZEBRA_YANG_MODULES
 
 static void setup(void)
 {
-	static const char *const names[DEVICES] = { "up", "down" };
+	static const char *const names[DEVICES] = { "up", "down", "steady" };
 	struct zebra_vrf *zvrf;
 	enum device device;
 	struct vrf *def;
@@ -692,14 +772,12 @@ static void setup(void)
 	/* nothing else takes the requests, the route queue is not to wait for that */
 	dplane_set_in_queue_limit(UINT32_MAX, true);
 	zrouter.ribq->spec.hold = 0;
-	zebra_router_set_supports_nhgs(true);
-	zebra_nhg_enable_kernel_nexthops(true);
 
 	for (device = 0; device < DEVICES; device++) {
 		devices[device] = if_get_by_name(names[device], VRF_DEFAULT, VRF_DEFAULT_NAME);
 		if_set_index(devices[device], IFINDEX(device));
 		SET_FLAG(devices[device]->status, ZEBRA_INTERFACE_ACTIVE);
-		if (device == UP)
+		if (device != DOWN)
 			SET_FLAG(devices[device]->flags, DEVICE_UP);
 	}
 }
@@ -717,6 +795,8 @@ int main(int argc, char **argv)
 	setup();
 
 	for (mode = 0; mode < array_size(modes); mode++) {
+		zebra_router_set_supports_nhgs(!modes[mode].no_objects);
+		zebra_nhg_enable_kernel_nexthops(!modes[mode].no_objects);
 		fprintf(stderr, "%s: %lu rows\n", modes[mode].name, every_row(mode, row, 0, most));
 		for (promise = 0; promise < PROMISES; promise++) {
 			printf("%s: %s: %s\n", modes[mode].name, promise_names[promise],

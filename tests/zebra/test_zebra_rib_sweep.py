@@ -18,11 +18,13 @@ for mode in (
     "IPv4, the device is down, replaced",
     "IPv6",
     "IPv6, replaced",
+    "IPv6, no nexthop objects",
 ):
     for promise in (
         "the requests come to an end",
         "behind the sweep the kernel has no route of the earlier zebra",
         "the sweep takes no route of a client from the kernel",
+        "the sweep asks for no end of a route that zebra knows to be gone",
         "the kernel has the best route of the clients when it refused none",
         "zebra says installed of what the kernel has and of nothing else",
         "no entry waits for anything in the end",
