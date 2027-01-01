@@ -106,6 +106,27 @@ int isis_ldp_sync_announce_update(struct ldp_igp_sync_announce announce)
 	return 0;
 }
 
+/*
+ * Ask LDP for the state of each interface where LDP-IGP Sync is on: what it said while
+ * isisd was not registered with zebra is lost. An LDP that is not there announces
+ * itself when it comes.
+ */
+void isis_ldp_sync_ask(struct isis *isis)
+{
+	struct isis_area *area;
+	struct isis_circuit *circuit;
+
+	frr_each (isis_area_list, &isis->area_list, area) {
+		if (!CHECK_FLAG(area->ldp_sync_cmd.flags, LDP_SYNC_FLAG_ENABLE))
+			continue;
+		frr_each (isis_circuit_list, &area->circuit_list, circuit)
+			if (circuit->ldp_sync_info &&
+			    circuit->ldp_sync_info->enabled == LDP_IGP_SYNC_ENABLED &&
+			    circuit->ldp_sync_info->state != LDP_IGP_SYNC_STATE_NOT_REQUIRED)
+				isis_ldp_sync_state_req_msg(circuit);
+	}
+}
+
 void isis_ldp_sync_state_req_msg(struct isis_circuit *circuit)
 {
 	struct ldp_igp_sync_if_state_req request;

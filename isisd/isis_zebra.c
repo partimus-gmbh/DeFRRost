@@ -791,6 +791,8 @@ static void isis_zebra_connected(struct zclient *zclient)
 	frr_each (isis_instance_list, &im->isis, isis) {
 		if (isis->vrf_id != VRF_DEFAULT)
 			isis_zebra_vrf_register(isis);
+		else
+			isis_ldp_sync_ask(isis);
 
 		frr_each (isis_area_list, &isis->area_list, area) {
 			for (int tree = 0; tree < SPFTREE_COUNT; tree++) {
