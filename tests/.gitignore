@@ -314,6 +314,7 @@ frr_northbound*
 /lib/test_zclient_opaque_notify
 /lib/test_zclient_refused_encode
 /lib/test_zclient_vrf_end
+/lib/test_zclient_read_turn
 /lib/test_zclient_vrf_session
 /lib/test_zclient_vrf_step
 /lib/test_zlog
