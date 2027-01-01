@@ -255,9 +255,10 @@ What differs:
   of the kernel. Only an open port of a single-active Ethernet segment makes that
   shorter, see
   :ref:`evpn-single-active-ports`.
-- With ``FRR_COLLECT_CORE=1`` in ``/etc/frr/daemons`` a daemon gets SIGABRT and
-  has 120 seconds for its core. So has one that has crashed and still writes its
-  core.
+- With ``FRR_COLLECT_CORE=1`` in ``/etc/frr/daemons``, or ``--collect-core`` in
+  ``watchfrr_options`` for a restart by watchfrr, a daemon gets SIGABRT. It has 30
+  seconds as well. If it writes a core by then, it has 120 seconds in total. So
+  has one that has crashed and still writes its core.
 - A daemon that hangs in the kernel does not end when it is killed either. The
   script says ``Failed to stop bgpd, pid 2114 still running``, goes on without it
   and ends with status 1.
