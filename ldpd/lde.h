@@ -182,7 +182,6 @@ void lde_change_expnull_for_filter(int af);
 void lde_route_update(struct iface *iface, int af);
 void lde_route_update_release(struct iface *iface, int af);
 void lde_route_update_release_all(int af);
-struct lde_addr *lde_address_find(struct lde_nbr *ln, int af, union ldpd_addr *addr);
 void		 lde_allow_broken_lsp_update(int new_config);
 
 /* lde_lib.c */
@@ -210,6 +209,11 @@ void lde_check_release(struct map *map, struct lde_nbr *ln);
 void lde_check_release_wcard(struct map *map, struct lde_nbr *ln);
 void lde_check_withdraw(struct map *map, struct lde_nbr *ln);
 void lde_check_withdraw_wcard(struct map *map, struct lde_nbr *ln);
+struct lde_addr *lde_address_find(struct lde_nbr *ln, int af, union ldpd_addr *addr);
+int lde_address_add(struct lde_nbr *ln, struct lde_addr *lde_addr);
+int lde_address_del(struct lde_nbr *ln, struct lde_addr *lde_addr);
+void lde_address_list_free(struct lde_nbr *ln);
+void lde_send_all_klabel(struct iface *iface);
 int lde_wildcard_apply(struct map *wcard, struct fec *fec, struct lde_map *me);
 void lde_gc_timer(struct event *event);
 void		 lde_gc_start_timer(void);

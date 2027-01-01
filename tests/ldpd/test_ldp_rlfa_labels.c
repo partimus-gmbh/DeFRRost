@@ -80,19 +80,14 @@ struct lde_nbr *lde_nbr_find_by_lsrid(struct in_addr addr)
 	return NULL;
 }
 
-/* The address of a neighbor is its LSR ID, the PQ node did not say it. */
 struct lde_nbr *lde_nbr_find_by_addr(int af, union ldpd_addr *addr)
 {
-	struct lde_nbr *ln = lde_nbr_find_by_lsrid(addr->v4);
+	struct lde_nbr *ln;
 
-	return ln == &pq ? NULL : ln;
-}
-
-struct lde_addr *lde_address_find(struct lde_nbr *ln, int af, union ldpd_addr *addr)
-{
-	static struct lde_addr found;
-
-	return ln->id.s_addr == addr->v4.s_addr ? &found : NULL;
+	RB_FOREACH (ln, nbr_tree, &lde_nbrs)
+		if (lde_address_find(ln, af, addr))
+			return ln;
+	return NULL;
 }
 
 int lde_acl_check(char *acl_name, int af, union ldpd_addr *addr, uint8_t prefixlen)
@@ -213,7 +208,16 @@ static void neighbor(struct lde_nbr *ln, uint32_t peerid, const char *id)
 	fec_init(&ln->recv_req);
 	fec_init(&ln->sent_req);
 	fec_init(&ln->sent_wdraw);
+	TAILQ_INIT(&ln->addr_list);
 	RB_INSERT(nbr_tree, &lde_nbrs, ln);
+}
+
+static void address(struct lde_nbr *ln, const char *text)
+{
+	struct lde_addr addr = { .af = AF_INET, .addr.v4 = ip(text) };
+
+	if (lde_address_add(ln, &addr))
+		abort();
 }
 
 #define DESTINATION "10.0.0.2"
@@ -318,6 +322,9 @@ int main(void)
 	ldeconf->flags = F_LDPD_ENABLED;
 	neighbor(&nexthop, 1, "10.0.0.3");
 	neighbor(&other, 2, "10.0.0.4");
+	address(&nexthop, "10.0.0.3");
+	address(&other, "10.0.0.4");
+	/* the PQ node has not said its address */
 	neighbor(&pq, 3, PQ);
 
 	route(&nexthop);
@@ -389,6 +396,8 @@ int main(void)
 	withdraw_wildcard(&other, NO_LABEL);
 	hears_nothing("the client is gone");
 
+	lde_address_list_free(&nexthop);
+	lde_address_list_free(&other);
 	fec_tree_clear();
 	lde_gc_stop_timer();
 	free(ldeconf);

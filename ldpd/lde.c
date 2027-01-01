@@ -39,14 +39,9 @@ static struct lde_nbr	*lde_nbr_new(uint32_t, struct lde_nbr *);
 static void		 lde_nbr_del(struct lde_nbr *);
 static struct lde_nbr	*lde_nbr_find(uint32_t);
 static void		 lde_nbr_clear(void);
-static void		 lde_nbr_addr_update(struct lde_nbr *,
-			    struct lde_addr *, int);
 static __inline int	 lde_map_compare(const struct lde_map *,
 			    const struct lde_map *);
 static void		 lde_map_free(void *);
-static int		 lde_address_add(struct lde_nbr *, struct lde_addr *);
-static int		 lde_address_del(struct lde_nbr *, struct lde_addr *);
-static void		 lde_address_list_free(struct lde_nbr *);
 static void              zclient_sync_init(void);
 static void		 zclient_sync_cleanup(void);
 static void lde_lm_failed(struct zclient *zclient);
@@ -415,49 +410,6 @@ static void lde_dispatch_imsg(struct event *event)
 		event_cancel(&iev->ev_read);
 		event_cancel(&iev->ev_write);
 		lde_shutdown();
-	}
-}
-
-/* ARGSUSED */
-static void lde_send_all_klabel(struct iface *iface)
-{
-	struct fec *fec;
-	struct fec_node *fn;
-	struct fec_nh *fnh;
-	struct lde_map *me;
-	struct lde_nbr *ln;
-
-	RB_FOREACH (ln, nbr_tree, &lde_nbrs) {
-		RB_FOREACH (fec, fec_tree, &ln->recv_map) {
-			switch (fec->type) {
-			case FEC_TYPE_IPV4:
-				break;
-			case FEC_TYPE_IPV6:
-				break;
-			case FEC_TYPE_PWID:
-			default:
-				continue;
-			}
-
-			fn = (struct fec_node *)fec_find(&ft, fec);
-			if (fn == NULL) {
-				/* shouldn't happen */
-				continue;
-			}
-
-			LIST_FOREACH (fnh, &fn->nexthops, entry) {
-				if (fnh->ifindex != iface->ifindex)
-					continue;
-
-				if (lde_address_find(ln, fnh->af, &fnh->nexthop) == NULL)
-					continue;
-
-				me = (struct lde_map *)fec;
-				fec_nh_set_remote_label(fn, fnh, me->map.label);
-				lde_send_change_klabel(fn, fnh);
-				break;
-			}
-		}
 	}
 }
 
@@ -1629,50 +1581,6 @@ lde_nbr_clear(void)
 	}
 }
 
-static void
-lde_nbr_addr_update(struct lde_nbr *ln, struct lde_addr *lde_addr, int removed)
-{
-	struct fec		*fec;
-	struct fec_node		*fn;
-	struct fec_nh		*fnh;
-	struct lde_map		*me;
-
-	RB_FOREACH(fec, fec_tree, &ln->recv_map) {
-		switch (fec->type) {
-		case FEC_TYPE_IPV4:
-			if (lde_addr->af != AF_INET)
-				continue;
-			break;
-		case FEC_TYPE_IPV6:
-			if (lde_addr->af != AF_INET6)
-				continue;
-			break;
-		case FEC_TYPE_PWID:
-			continue;
-		}
-
-		fn = (struct fec_node *)fec_find(&ft, fec);
-		if (fn == NULL)
-			/* shouldn't happen */
-			continue;
-
-		LIST_FOREACH(fnh, &fn->nexthops, entry) {
-			if (ldp_addrcmp(fnh->af, &fnh->nexthop, &lde_addr->addr))
-				continue;
-
-			if (removed) {
-				lde_send_delete_klabel(fn, fnh);
-				fec_nh_set_remote_label(fn, fnh, NO_LABEL);
-			} else {
-				me = (struct lde_map *)fec;
-				fec_nh_set_remote_label(fn, fnh, me->map.label);
-				lde_send_change_klabel(fn, fnh);
-			}
-			break;
-		}
-	}
-}
-
 void
 lde_allow_broken_lsp_update(int new_config)
 {
@@ -2140,65 +2048,6 @@ lde_change_expnull_for_filter(int af)
 	RB_FOREACH(ln, nbr_tree, &lde_nbrs)
 		lde_imsg_compose_ldpe(IMSG_MAPPING_ADD_END, ln->peerid, 0,
 		    NULL, 0);
-}
-
-static int
-lde_address_add(struct lde_nbr *ln, struct lde_addr *lde_addr)
-{
-	struct lde_addr		*new;
-
-	if (lde_address_find(ln, lde_addr->af, &lde_addr->addr) != NULL)
-		return (-1);
-
-	if ((new = calloc(1, sizeof(*new))) == NULL)
-		fatal(__func__);
-
-	new->af = lde_addr->af;
-	new->addr = lde_addr->addr;
-	TAILQ_INSERT_TAIL(&ln->addr_list, new, entry);
-
-	/* reevaluate the previously received mappings from this neighbor */
-	lde_nbr_addr_update(ln, lde_addr, 0);
-
-	return (0);
-}
-
-static int
-lde_address_del(struct lde_nbr *ln, struct lde_addr *lde_addr)
-{
-	lde_addr = lde_address_find(ln, lde_addr->af, &lde_addr->addr);
-	if (lde_addr == NULL)
-		return (-1);
-
-	/* reevaluate the previously received mappings from this neighbor */
-	lde_nbr_addr_update(ln, lde_addr, 1);
-
-	TAILQ_REMOVE(&ln->addr_list, lde_addr, entry);
-	free(lde_addr);
-
-	return (0);
-}
-
-struct lde_addr *
-lde_address_find(struct lde_nbr *ln, int af, union ldpd_addr *addr)
-{
-	struct lde_addr		*lde_addr;
-
-	TAILQ_FOREACH(lde_addr, &ln->addr_list, entry)
-		if (lde_addr->af == af &&
-		    ldp_addrcmp(af, &lde_addr->addr, addr) == 0)
-			return (lde_addr);
-
-	return (NULL);
-}
-
-static void
-lde_address_list_free(struct lde_nbr *ln)
-{
-	struct lde_addr		*lde_addr;
-
-	while ((lde_addr = TAILQ_POP_FIRST(&ln->addr_list, entry)) != NULL)
-		free(lde_addr);
 }
 
 /*
