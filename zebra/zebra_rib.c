@@ -817,6 +817,53 @@ static void rib_kernel_last(struct route_node *rn, const struct route_entry *re)
 		each->kernel_last = each == re;
 }
 
+/* Whether zebra has the entry from the kernel alone: no client sent it to this zebra */
+static bool rib_is_restored(const struct route_entry *re)
+{
+	return CHECK_FLAG(re->flags, ZEBRA_FLAG_SELFROUTE) && re->session == RIB_SESSION_KERNEL;
+}
+
+/*
+ * The kernel took the route that ctx asked for. That of the earlier zebra is
+ * replaced by it, if it is not the same entry's: a later request can have given
+ * the entry another number, so ctx says what it was for. The kernel has a route
+ * of the system already, zebra asks for the end of the one before it alone.
+ */
+static void rib_left_answered(struct route_node *rn, const struct zebra_dplane_ctx *ctx)
+{
+	int type = dplane_ctx_get_type(ctx);
+	struct route_entry *re;
+
+	RNODE_FOREACH_RE (rn, re) {
+		if (RSYSTEM_ROUTE(type))
+			re->left = re->left && re->type != dplane_ctx_get_old_type(ctx);
+		else
+			re->left = rib_is_restored(re) && re->type == type &&
+				   re->instance == dplane_ctx_get_instance(ctx) &&
+				   CHECK_FLAG(dplane_ctx_get_flags(ctx), ZEBRA_FLAG_SELFROUTE);
+	}
+}
+
+/* The kernel is asked for the end of its route of the type, whatever entry it is of */
+static void rib_left_ends(struct route_node *rn, int type)
+{
+	struct route_entry *re;
+
+	RNODE_FOREACH_RE (rn, re)
+		re->left = re->left && re->type != type;
+}
+
+static enum rib_unclaimed_does rib_left_does(const struct route_node *rn,
+					     const struct route_entry *re)
+{
+	const struct route_entry *other;
+	bool others = false;
+
+	RNODE_FOREACH_RE (rn, other)
+		others = others || (other != re && CHECK_FLAG(other->status, ROUTE_ENTRY_QUEUED));
+	return rib_unclaimed_does(re->left || CHECK_FLAG(re->status, ROUTE_ENTRY_QUEUED), others);
+}
+
 /* Uninstall the route from kernel. */
 void rib_uninstall_kernel(struct route_node *rn, struct route_entry *re)
 {
@@ -829,6 +876,8 @@ void rib_uninstall_kernel(struct route_node *rn, struct route_entry *re)
 	/* zebra let go of it */
 	rib_kernel_last(rn, NULL);
 	rib_dest_from_rnode(rn)->kernel_as_told = false;
+	rib_left_ends(rn, re->type);
+	re->unclaimed = false;
 
 	frrtrace(3, frr_zebra, rib_uninstall_kernel_route, srcdest_rnode2str(rn, buf, sizeof(buf)),
 		 re->nhe, result);
@@ -850,6 +899,27 @@ void rib_uninstall_kernel(struct route_node *rn, struct route_entry *re)
 	}
 
 	return;
+}
+
+/*
+ * Whether re, which is marked removed, can be unlinked. One that a sweep took
+ * may have to wait for an answer, see rib_unclaimed_answered().
+ */
+static bool rib_unclaimed_settled(struct route_node *rn, struct route_entry *re)
+{
+	if (!re->unclaimed)
+		return true;
+
+	switch (rib_left_does(rn, re)) {
+	case RIB_UNCLAIMED_WAITS:
+		return false;
+	case RIB_UNCLAIMED_ENDS:
+		rib_uninstall_kernel(rn, re);
+		break;
+	case RIB_UNCLAIMED_GOES:
+		break;
+	}
+	return true;
 }
 
 /*
@@ -1691,6 +1761,8 @@ static void rib_process(struct route_node *rn)
 	/* Remove all RE entries queued for removal */
 	RNODE_FOREACH_RE_SAFE (rn, re, next) {
 		if (CHECK_FLAG(re->status, ROUTE_ENTRY_REMOVED)) {
+			if (!rib_unclaimed_settled(rn, re))
+				continue;
 			if (IS_ZEBRA_DEBUG_RIB) {
 				rnode_debug(rn, vrf_id, "rn %p, removing re %p",
 					    (void *)rn, (void *)re);
@@ -2160,6 +2232,27 @@ static void rib_node_result(struct route_node *rn, const struct route_entry *re,
 }
 
 /*
+ * An entry that waited for the answer goes now. Not by rib_process(): that would
+ * ask again for a route which the kernel refused, and wait for the next answer.
+ * The entry in the FIB is left to it: the sweep queued the node.
+ */
+static void rib_unclaimed_answered(struct route_node *rn)
+{
+	const rib_dest_t *dest = rib_dest_from_rnode(rn);
+	struct route_entry *re, *next;
+	bool gone = false;
+
+	RNODE_FOREACH_RE_SAFE (rn, re, next) {
+		if (!re->unclaimed || re == dest->selected_fib || !rib_unclaimed_settled(rn, re))
+			continue;
+		rib_unlink(rn, re);
+		gone = true;
+	}
+	if (gone)
+		rib_gc_dest(rn);
+}
+
+/*
  * Route-update results processing after async dataplane update.
  */
 static void rib_process_result(struct zebra_dplane_ctx *ctx)
@@ -2415,6 +2508,8 @@ static void rib_process_result(struct zebra_dplane_ctx *ctx)
 				  VRF_LOGNAME(vrf), dplane_ctx_get_vrf(ctx),
 				  dplane_ctx_get_table(ctx), rn);
 		}
+		if (status == ZEBRA_DPLANE_REQUEST_SUCCESS)
+			rib_left_answered(rn, ctx);
 		rib_answer_done(rn, dropped ? re : NULL);
 		if (dest && re && re == dest->selected_fib && !dropped &&
 		    status == ZEBRA_DPLANE_REQUEST_SUCCESS)
@@ -2470,6 +2565,7 @@ static void rib_process_result(struct zebra_dplane_ctx *ctx)
 		UNSET_FLAG(re->status, ROUTE_ENTRY_SEND_NHT_REMOVAL);
 
 	zebra_rib_evaluate_mpls(rn);
+	rib_unclaimed_answered(rn);
 done:
 
 	if (rn)
@@ -3311,6 +3407,7 @@ static void process_subq_early_route_add(struct zebra_early_route *ere)
 		SET_FLAG(re->flags, CHECK_FLAG(same->flags, ZEBRA_FLAG_GATEWAY_SOURCE));
 	if (same)
 		re->session = rib_session_in_place_of(re->session, same->session);
+	re->left = rib_is_restored(re) && (ere->startup || (same && same->left));
 
 	/* Set default distance by route type. */
 	if (re->distance == 0) {
@@ -3377,6 +3474,9 @@ static void process_subq_early_route_add(struct zebra_early_route *ere)
 		if (CHECK_FLAG(re->status, ROUTE_ENTRY_REMOVED)) {
 			/* If the route was used earlier, must retain it. */
 			if (dest && re == dest->selected_fib)
+				continue;
+			/* rib_process() knows whether it has to wait */
+			if (re->unclaimed)
 				continue;
 
 			if (IS_ZEBRA_DEBUG_RIB)
@@ -6281,21 +6381,6 @@ void rib_update(enum rib_update_event event, int type)
 			   rib_update_event2str(event));
 }
 
-/*
- * Whether the kernel's route of re is another entry's by now. The kernel knows
- * zebra's routes by prefix, table, protocol and metric, and zebra installs all
- * its own with one metric: of the entries of one protocol, whatever their
- * instance or distance, it holds the one installed last, and a delete for any
- * of them takes that one.
- */
-static bool rib_kernel_route_is_anothers(const rib_dest_t *dest, const struct route_entry *re)
-{
-	const struct route_entry *fib = dest->selected_fib;
-
-	return fib && fib != re && fib->type == re->type &&
-	       CHECK_FLAG(fib->status, ROUTE_ENTRY_INSTALLED | ROUTE_ENTRY_QUEUED);
-}
-
 /* Delete self installed routes after zebra is relaunched.  */
 void rib_sweep_table(struct route_table *table)
 {
@@ -6351,7 +6436,12 @@ void rib_sweep_table(struct route_table *table)
 			for (ALL_NEXTHOPS(re->nhe->nhg, nexthop))
 				SET_FLAG(nexthop->flags, NEXTHOP_FLAG_FIB);
 
-			if (!rib_kernel_route_is_anothers(rib_dest_from_rnode(rn), re))
+			/*
+			 * At once, where nothing else is on its way: what the
+			 * routes go by is swept behind them.
+			 */
+			re->unclaimed = true;
+			if (rib_left_does(rn, re) == RIB_UNCLAIMED_ENDS)
 				rib_uninstall_kernel(rn, re);
 			rib_delnode(rn, re);
 		}
@@ -6437,6 +6527,7 @@ static unsigned long rib_sweep_table_of_client(const struct rib_sweep *sweep,
 				SET_FLAG(re->status, ROUTE_ENTRY_INSTALLED);
 				for (ALL_NEXTHOPS(re->nhe->nhg, nexthop))
 					SET_FLAG(nexthop->flags, NEXTHOP_FLAG_FIB);
+				re->unclaimed = rib_is_restored(re);
 			}
 			rib_delnode(rn, re);
 			if (++n == max) {

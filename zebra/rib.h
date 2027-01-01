@@ -217,6 +217,14 @@ struct route_entry {
 	 * refused request leaves it, also where the entry itself asked again.
 	 */
 	bool kernel_last : 1;
+	/*
+	 * Of an entry that zebra read from the kernel at its start: the kernel has the
+	 * route of the earlier zebra still, or this zebra's install of the entry, and
+	 * was not asked for its end. rib_left_answered() and rib_left_ends() say when.
+	 */
+	bool left : 1;
+	/* A sweep took such an entry: it goes when rib_unclaimed_does() says so */
+	bool unclaimed : 1;
 
 	/* Tag */
 	route_tag_t tag;
@@ -896,6 +904,27 @@ static inline int64_t rib_cut_raise(int64_t cut, uint32_t session)
 static inline bool rib_session_is_stale(uint32_t session, int64_t cut)
 {
 	return session <= cut;
+}
+
+/* What is done about an entry of an earlier zebra's route that nobody claims */
+enum rib_unclaimed_does {
+	RIB_UNCLAIMED_GOES,  /* alone: the kernel's route of the prefix is another one, or none */
+	RIB_UNCLAIMED_ENDS,  /* with its route */
+	RIB_UNCLAIMED_WAITS, /* not before the kernel's answer: that decides which it is */
+};
+
+/*
+ * The kernel has one route of zebra for a prefix. A delete names its protocol
+ * alone, so it must not come behind the install of another entry. If the kernel
+ * refuses that, the earlier zebra's is there still.
+ * there: the kernel has the route of the entry, or gets it by a request that is out.
+ * others: a request for another entry of the prefix is out.
+ */
+static inline enum rib_unclaimed_does rib_unclaimed_does(bool there, bool others)
+{
+	if (!there)
+		return RIB_UNCLAIMED_GOES;
+	return others ? RIB_UNCLAIMED_WAITS : RIB_UNCLAIMED_ENDS;
 }
 
 /*
