@@ -143,6 +143,9 @@ extern bool zaddr_host_is_shared(const struct zebra_neigh *n);
 /* It has answered now. In front of the look */
 extern void zaddr_host_answered(struct zebra_neigh *n);
 
+/* The same, of a host whose row was there when zebra started. In front of its new word */
+extern void zaddr_found_answers(struct zebra_neigh *n);
+
 /* The kernel has asked it and heard nothing. there: it has a row still */
 extern void zaddr_host_answers_not(struct zebra_evpn *zevpn, const struct ipaddr *ip, bool there);
 

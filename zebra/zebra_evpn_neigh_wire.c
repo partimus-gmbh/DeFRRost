@@ -222,6 +222,7 @@ static void facts_l2(struct zneigh_facts *facts, struct zebra_evpn *zevpn, const
 	struct zebra_neigh *n = zebra_evpn_neigh_lookup(zevpn, ip);
 
 	facts->has_l2 = true;
+	facts->starting = !rows.start_over;
 	facts->service = zevpn->service;
 	if (!is_zero_mac(noted)) {
 		facts->refused = zebra_evpn_rcv_local_neigh_refusal(zevpn, n, ip, noted);
