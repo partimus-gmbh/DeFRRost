@@ -2494,9 +2494,10 @@ static void rtadv_client_stops(struct interface *ifp, uint8_t mark)
 }
 
 /*
- * End what these sessions of the client of proto and instance asked for, in vrf_id or
- * with VRF_UNKNOWN in every VRF, but for where a graceful restart of keeper keeps its
- * state. NULL: none does. What a later session asked for is its own.
+ * End what these sessions of the client of proto and instance asked for. keeper is the
+ * session that ends: where a graceful restart of it keeps its state it stays. NULL: a
+ * restart is over in vrf_id. That ends what was kept there, and what left a VRF with
+ * its interface to where no restart goes on. What a later session asked for is its own.
  */
 static void rtadv_sessions_end(uint8_t proto, uint16_t instance, struct zebra_gr_sessions said,
 			       vrf_id_t vrf_id, const struct zserv *keeper)
@@ -2512,9 +2513,9 @@ static void rtadv_sessions_end(uint8_t proto, uint16_t instance, struct zebra_gr
 		return;
 
 	RB_FOREACH (vrf, vrf_name_head, &vrfs_by_name) {
-		if (vrf_id != VRF_UNKNOWN && vrf->vrf_id != vrf_id)
-			continue;
-		if (keeper && zebra_gr_keeps_vrf_state(keeper, vrf->vrf_id))
+		if (keeper ? zebra_gr_keeps_vrf_state(keeper, vrf->vrf_id)
+			   : vrf->vrf_id != vrf_id &&
+				     zebra_gr_restart_runs(proto, instance, vrf->vrf_id))
 			continue;
 		FOR_ALL_INTERFACES (vrf, ifp) {
 			const struct rtadv_asked *asked;

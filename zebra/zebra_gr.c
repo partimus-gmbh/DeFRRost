@@ -213,7 +213,8 @@ static void zebra_gr_do(struct client_gr_info *info, struct zebra_gr_todo todo,
 
 	/* behind all that is in the queue. No sweep needs the record, it can have ended by then */
 	for (family = 0; family <= ZEBRA_GR_WHOLE; family++)
-		if (CHECK_FLAG(todo.sweep, 1 << family) && zebra_vrf_lookup_by_id(info->vrf_id))
+		if (CHECK_FLAG(todo.sweep, 1 << family) &&
+		    (family == ZEBRA_GR_WHOLE || zebra_vrf_lookup_by_id(info->vrf_id)))
 			rib_add_gr_run(zebra_gr_afis[family], info->vrf_id, client->proto,
 				       client->instance, client->stale_up_to, 0);
 
@@ -629,6 +630,15 @@ static struct zserv *zebra_gr_client_of(uint8_t proto, uint16_t instance)
 		       : zebra_gr_find_stale_client(proto, instance);
 }
 
+bool zebra_gr_restart_runs(uint8_t proto, uint16_t instance, vrf_id_t vrf_id)
+{
+	const struct zserv *client = zebra_gr_client_of(proto, instance);
+	const struct client_gr_info *info = client ? zebra_gr_client_info_find(client, vrf_id)
+						   : NULL;
+
+	return info && info->record.timer;
+}
+
 /*
  * Function to check if GR is enabled for a given VRF
  */
@@ -913,12 +923,15 @@ static void zebra_gr_delete_stale_route_table_afi(struct event *event)
 	};
 	unsigned long max = 0;
 
-	if (!zvrf)
+	/* what was kept on an interface leaves a VRF with it, and is there without the VRF */
+	if (!zvrf && family != ZEBRA_GR_WHOLE)
 		goto done;
 
-	LOG_GR("GR: Deleting stale routes for %s, afi %d", zvrf->vrf->name, gac->afi);
+	LOG_GR("GR: Deleting stale routes for %s, afi %d",
+	       VRF_LOGNAME(vrf_lookup_by_id(gac->vrf_id)), gac->afi);
 
-	frrtrace(2, frr_zebra, gr_delete_stale_route_table_afi, zvrf->vrf->name, gac->afi);
+	frrtrace(2, frr_zebra, gr_delete_stale_route_table_afi,
+		 VRF_LOGNAME(vrf_lookup_by_id(gac->vrf_id)), gac->afi);
 
 	/* the EVPN state is its owner's to sweep */
 	if (family == ZEBRA_GR_EVPN &&

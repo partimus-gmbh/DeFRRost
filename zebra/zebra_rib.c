@@ -4958,8 +4958,11 @@ static void rib_meta_queue_gr_run_free(struct meta_queue *mq, struct list *l,
 	struct listnode *node, *nnode;
 
 	for (ALL_LIST_ELEMENTS(l, node, nnode, gr_run)) {
-		/* what is left of a client goes also when the VRF is gone by then */
-		if (zvrf && (gr_run->stale_over || gr_run->groups))
+		/*
+		 * what is left of a client goes also when the VRF is gone by then: with
+		 * the end of a stale time, or of a restart in all families
+		 */
+		if (zvrf && (gr_run->stale_over || gr_run->afi == AFI_UNSPEC || gr_run->groups))
 			continue;
 		if (!meta_queue_vrf_ends(zvrf, gr_run->vrf_id))
 			continue;

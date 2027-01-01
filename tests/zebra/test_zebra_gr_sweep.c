@@ -2626,6 +2626,9 @@ static void nothing_before(void)
 			gr_says(client, VRF_DEFAULT, ZEBRA_CLIENT_GR_DISABLE);
 	rib_sweep_table(table());
 	meta_queue_free(zrouter.mq, &zvrf_default);
+	/* the end of a restart in all families is no VRF's */
+	while (zrouter.mq->size)
+		run_events_to("zebra_gr_delete_stale_route_table_afi");
 }
 
 #define KEPT_ROUTES (ZAPI_GR_KEPT_IPV4 | ZAPI_GR_KEPT_IPV6)

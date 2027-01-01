@@ -583,6 +583,8 @@ extern void zebra_client_state_ends(struct zserv *client, unsigned long *removed
 extern bool zebra_gr_ends_with_zebra(const struct zserv *client);
 /* Whether what the session said of a VRF stays for a restart, asked before that as well. */
 extern bool zebra_gr_keeps_vrf_state(const struct zserv *client, vrf_id_t vrf_id);
+/* Whether a restart of the client goes on in the VRF: its end will sweep there. */
+extern bool zebra_gr_restart_runs(uint8_t proto, uint16_t instance, vrf_id_t vrf_id);
 /* Whether the EVPN state that the session said stays for a restart, asked before that as well. */
 extern bool zebra_gr_keeps_evpn_state(const struct zserv *client);
 extern void zebra_gr_client_reconnect(struct zserv *client);
