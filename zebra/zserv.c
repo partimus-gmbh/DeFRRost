@@ -701,15 +701,16 @@ DEFINE_KOOH(zserv_client_close, (struct zserv *client), (client));
  * - The VRF labels of the client's protocol go with its MPLS entries,
  *   graceful restart or not: graceful restart keeps routes stale, no
  *   MPLS entry (zebra_mpls_cleanup_zclient_labels() removes them all)
- * - Gracefully close socket, the routes removed that no graceful restart of
- *   the client keeps (zebra_gr_kinds[]), and its holds on NHGs, graceful
- *   restart or not: a route that is kept holds the NHG it is on
+ * - Each kind of state that has a row goes by the number of the session, but for
+ *   what a graceful restart of the client keeps (ZEBRA_CLIENT_KINDS())
+ * - Gracefully close socket
  * - A client with graceful restart goes onto the stale client list, where
  *   its successor finds it
  */
 static void zserv_client_end(struct zserv *client)
 {
 	bool restarts = !DYNAMIC_CLIENT_GR_DISABLED(client);
+	unsigned long removed[ZEBRA_NKINDS];
 
 	/* the hooks take what is applied */
 	mpls_zapi_labels_client_gone(client);
@@ -718,27 +719,18 @@ static void zserv_client_end(struct zserv *client)
 	if (!client->synchronous)
 		zebra_mpls_client_cleanup_vrf_label(client->proto);
 
+	zebra_client_state_ends(client, removed);
+
 	/* Close file descriptor. */
 	if (client->sock) {
-		unsigned long nroutes = 0;
-		unsigned long nnhgs = 0;
-
 		close(client->sock);
-
-		if (!(restarts && zebra_router_in_shutdown())) {
-			struct zebra_gr_sessions said =
-				zebra_gr_session_ends(client->synchronous, client->session_id,
-						      zserv_client_number(client));
-
-			nroutes = zebra_gr_client_routes_end(client, &said);
-			nnhgs = zebra_nhg_session_ended(client->proto, client->instance,
-							said.first, said.last);
-		}
 		zlog_notice("client %d disconnected %lu %s routes removed from the rib",
-			    client->sock, nroutes, zebra_route_string(client->proto));
+			    client->sock,
+			    removed[ZEBRA_KIND_unicast_routes] + removed[ZEBRA_KIND_other_routes],
+			    zebra_route_string(client->proto));
 
-		zlog_notice("client %d disconnected %lu %s nhgs removed from the rib",
-			    client->sock, nnhgs, zebra_route_string(client->proto));
+		zlog_notice("client %d disconnected %lu %s nhgs removed from the rib", client->sock,
+			    removed[ZEBRA_KIND_nexthop_groups], zebra_route_string(client->proto));
 		client->sock = -1;
 	}
 

@@ -6125,7 +6125,6 @@ int main(int argc, char **argv)
 	zrouter.nhgs = hash_create_size(8, zebra_nhg_hash_key, zebra_nhg_hash_equal, "groups");
 	zrouter.nhgs_id = hash_create_size(8, zebra_nhg_id_key, zebra_nhg_hash_id_equal,
 					   "groups by id");
-	zebra_evpn_init();
 	zebra_vxlan_init();
 	zebra_neigh_init();
 	vrfs_make();

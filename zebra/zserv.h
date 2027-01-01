@@ -24,6 +24,7 @@
 #include "lib/workqueue.h"    /* for work_queue */
 #include "lib/hook.h"         /* for DECLARE_HOOK, DECLARE_KOOH */
 /* clang-format on */
+#include "zebra/zebra_client_kind.h"
 #include "zebra/zebra_gr_record.h"
 
 #ifdef __cplusplus
@@ -545,16 +546,17 @@ extern void zebra_gr_client_final_shutdown(struct zserv *client);
 extern void zebra_gr_given_up_free(struct zserv *client);
 extern bool zebra_gr_client_disconnect(struct zserv *client);
 /*
- * The session ends: the routes that the sessions said go, but for those that a
- * restart of the client keeps, before zebra_gr_client_disconnect() hands the
- * records on. Returns how many.
+ * The session ends: what it said and the ones before it goes, kind by kind, but for
+ * what a restart of the client keeps, before zebra_gr_client_disconnect() hands the
+ * records on. removed has ZEBRA_NKINDS counts.
  */
-extern unsigned long zebra_gr_client_routes_end(struct zserv *client,
-						const struct zebra_gr_sessions *said);
+extern void zebra_client_state_ends(struct zserv *client, unsigned long *removed);
+/* zebra ends, and the routes of the client are left to the next zebra */
+extern bool zebra_gr_ends_with_zebra(const struct zserv *client);
 /* Whether what the session said of a VRF stays for a restart, asked before that as well. */
-extern bool zebra_gr_keeps_vrf_state(struct zserv *client, vrf_id_t vrf_id);
+extern bool zebra_gr_keeps_vrf_state(const struct zserv *client, vrf_id_t vrf_id);
 /* Whether the EVPN state that the session said stays for a restart, asked before that as well. */
-extern bool zebra_gr_keeps_evpn_state(struct zserv *client);
+extern bool zebra_gr_keeps_evpn_state(const struct zserv *client);
 extern void zebra_gr_client_reconnect(struct zserv *client);
 /* The hello of a client is answered, behind that: what is there of its earlier sessions. */
 extern void zebra_gr_kept_send(struct zserv *client);

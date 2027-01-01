@@ -2743,7 +2743,6 @@ int main(int argc, char **argv)
 	zserv_stale_client_list_init(&zrouter.stale_client_list);
 	zebra_rib_init();
 	zebra_vxlan_init();
-	zebra_evpn_init();
 	rtadv_init();
 	default_vrf();
 

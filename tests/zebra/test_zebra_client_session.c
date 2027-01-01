@@ -205,11 +205,13 @@ static void gr_to_the_next_asynchronous_session(void)
  * stays.
  */
 /*
- * A session's close hooks, called as zserv.c calls them: hook_call() is
- * private to the file that defines the hook, the list of entries is not.
+ * What a session's close runs, as zserv.c does: its hooks and the rows of its
+ * state. hook_call() is private to the file that defines the hook, the list of
+ * entries is not.
  */
 static void close_hooks(struct zserv *client)
 {
+	unsigned long removed[ZEBRA_NKINDS];
 	struct hookent *he;
 
 	for (he = _hook_zserv_client_close.entries; he; he = he->next) {
@@ -223,6 +225,7 @@ static void close_hooks(struct zserv *client)
 			fn(client);
 		}
 	}
+	zebra_client_state_ends(client, removed);
 }
 
 enum queued_kind { QUEUED_MACIP, QUEUED_VTEP, QUEUED_ES };
@@ -2081,8 +2084,9 @@ int main(int argc, char **argv)
 	zrouter.master = event_master_create("test");
 	zserv_client_list_init(&zrouter.client_list);
 	zserv_stale_client_list_init(&zrouter.stale_client_list);
+	/* zebra has no next-hop group */
+	zrouter.nhgs_id = hash_create(zebra_nhg_id_key, zebra_nhg_hash_id_equal, "test");
 	zebra_rib_init();
-	zebra_evpn_init();
 	zebra_vxlan_init();
 
 	/* first: it runs zebra's events, and no other case left a timer */
@@ -2105,8 +2109,6 @@ int main(int argc, char **argv)
 	queued_remote_work_of_a_closed_session();
 	replay_goes_on_behind_a_closed_session();
 	replay_ends_with_zebra();
-	/* zebra has no next-hop group */
-	zrouter.nhgs_id = hash_create(zebra_nhg_id_key, zebra_nhg_hash_id_equal, "test");
 	queued_labels_of_a_closed_session(true);
 	queued_labels_of_a_closed_session(false);
 

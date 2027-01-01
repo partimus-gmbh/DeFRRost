@@ -625,7 +625,6 @@ int main(int argc, char **argv)
 	zebra_rnh_init();
 
 	/* Config handler Init */
-	zebra_evpn_init();
 
 	/* Error init */
 	zebra_error_init();

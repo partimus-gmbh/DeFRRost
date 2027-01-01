@@ -5809,6 +5809,14 @@ unsigned long zebra_nhg_session_ended(int type, uint16_t instance, uint32_t firs
 	return count;
 }
 
+unsigned long zebra_client_end_nexthop_groups(struct zserv *client,
+					      const struct zebra_client_end *end)
+{
+	if (zebra_gr_ends_with_zebra(client))
+		return 0;
+	return zebra_nhg_session_ended(end->proto, end->instance, end->said.first, end->said.last);
+}
+
 printfrr_ext_autoreg_p("NG", printfrr_nhghe);
 static ssize_t printfrr_nhghe(struct fbuf *buf, struct printfrr_eargs *ea,
 			      const void *ptr)
