@@ -1554,6 +1554,7 @@ static void rib_process(struct route_node *rn)
 	struct route_entry *proto_re_changed = NULL;
 	vrf_id_t vrf_id = VRF_UNKNOWN;
 	safi_t safi = SAFI_UNICAST;
+	bool unanswered;
 
 	if (IS_ZEBRA_DEBUG_RIB || IS_ZEBRA_DEBUG_RIB_DETAILED) {
 		struct rib_table_info *info = srcdest_rnode_table_info(rn);
@@ -1771,6 +1772,17 @@ static void rib_process(struct route_node *rn)
 	else if (old_fib && CHECK_FLAG(old_fib->status, ROUTE_ENTRY_REMOVED))
 		rib_process_import_table_del_kernel(rn, old_fib);
 
+	/*
+	 * A route of the kernel's own ends with the word of the kernel, and nothing is
+	 * asked of the dataplane for it. Nor is there an answer to come when the request
+	 * for the next route could not be made, or for a route that went already.
+	 */
+	if (new_fib)
+		unanswered = old_fib && old_fib != new_fib && RIB_KERNEL_ROUTE(old_fib) &&
+			     !CHECK_FLAG(new_fib->status, ROUTE_ENTRY_QUEUED);
+	else
+		unanswered = !old_fib || RIB_KERNEL_ROUTE(old_fib);
+
 	zebra_redistribute_route(rn, ZEBRA_REDIST_DECIDED, new_fib);
 
 	/* Remove all RE entries queued for removal */
@@ -1788,10 +1800,12 @@ static void rib_process(struct route_node *rn)
 
 	/*
 	 * Check if the dest can be deleted now. The node was in one sub-queue,
-	 * and is out of it.
+	 * and is out of it. It stays for the default prefix, for an entry that is not in
+	 * use and for the FPM: who tracks a next hop here hears of the end all the same.
 	 */
 	UNSET_FLAG(dest->flags, MQ_BIT_MASK);
-	rib_gc_dest(rn);
+	if (!rib_gc_dest(rn) && unanswered)
+		zebra_rib_evaluate_rn_nexthops(rn, zebra_router_get_next_sequence(), true);
 }
 
 static void zebra_rib_evaluate_mpls(struct route_node *rn)
