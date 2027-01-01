@@ -3735,15 +3735,80 @@ the host. This holdtime is configurable via the following zebra commands -
 
 .. clicmd:: evpn mh mac-holdtime (0-86400)
 
-Both are in seconds, 1080 (18 minutes) unless set.
+Both are in seconds, 1080 (18 minutes) unless set. ``mac-holdtime`` is for a route with the
+MAC alone.
 
+.. _evpn-mh-silent-hosts:
+
+Silent hosts
+""""""""""""
 A host of an all-active segment that says nothing keeps its route as long as it answers.
 When the kernel has heard nothing of it for 15 to 45 seconds, the PE that hears the host
 asks it by an ARP request or a neighbor solicitation. Without an answer the PE goes on as
-a proxy for the ``neigh-holdtime`` and then asks once more: only when that question has
-no answer either is the route withdrawn. So a host that is really gone stays announced
-for the ``neigh-holdtime`` and about 2 minutes more. zebra asks at most 500 hosts a
-second.
+a proxy, as the bond of the host can have sent the answer to another PE. Behind a hold time
+it asks once more: only when that question has no answer either is the route withdrawn.
+
+How long the hold time is follows from the other PEs of the segment:
+
+- **All of them are there**, which their Ethernet Segment routes say: ``unanswered-hold``, 10
+  seconds unless set. A PE that hears the host says so within 8 seconds.
+- **One has gone, less than the** ``neigh-holdtime`` **ago, and is not back.** The host can
+  answer to that one still, as its port can be up. So the host is held until the
+  ``neigh-holdtime`` is over since that PE went. When the PE is back, the host is held for
+  ``unanswered-hold`` from then on.
+
+A PE that has just been started counts as one from which another has gone, until it has the
+Ethernet Segment route of another one. A change of either time counts for hosts that are held
+already. No host is held for less than ``unanswered-hold``, also where the
+``neigh-holdtime`` is shorter.
+
+For example, a VM is behind PE1 and PE2, both are there, and nobody sets anything:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 46 54
+
+   * - What happens to the VM
+     - When it is withdrawn
+   * - It dies, the links of its server stay up
+     - 36 to 66 seconds behind its last word: 15 to 45 until it is asked, 8 for the first
+       question, 10 seconds ``unanswered-hold`` and 3 for the last question
+   * - It dies while PE2 is away
+     - some 13 seconds after PE2 is back, or 18 minutes after PE2 went
+   * - Its server loses power, and the links to both PEs go down
+     - 18 minutes later. Each PE has lost the other one's route of the segment and can not tell
+       that from a restart
+   * - It moves to another PE and speaks there
+     - at once
+   * - It lives and says nothing
+     - never
+
+The first 15 to 45 seconds are the kernel's: half to one and a half of
+``net.ipv4.neigh.DEVICE.base_reachable_time_ms`` of the gateway's device, 30000 unless the
+operator sets it, and the same for IPv6. With 10000 it is 5 to 15 seconds, for twice as many
+questions. zebra asks at most 500 hosts a second.
+
+.. code-block:: frr
+
+   /configure services evpn multihoming unanswered-hold 60
+
+``unanswered-hold`` is in seconds, 5 to 86400, for all segments of the PE. **Set it to 60
+where other nodes have only routes to hosts and none to the subnet.** A host that sleeps, or a
+switch that drops ARP for some 20 seconds, misses both questions, and the host is withdrawn
+though it is there. It is back with its first packet, or with the first packet that a PE sends
+to it. A node with a route to the subnet sends such a packet to a PE. One without has no way
+to the host until that speaks by itself.
+
+**A PE that restarts with graceful restart counts as one that is there**: its Ethernet Segment
+route is kept, and no PE can tell that from the route of one that runs. That matters for a
+silent host whose bond turns to this PE meanwhile. For example, PE2 hears a printer, FRR on PE1
+restarts, and the bond sends the answers of the printer to PE1 from then on. PE2 asks twice in
+vain and withdraws the printer, some 15 to 60 seconds after the turn. Packets go on by the kept
+route of PE1. When FRR runs again there, PE1 announces the printer by the neighbor entry of its
+kernel, and nothing is lost. Only if the kernel has lost that entry meanwhile, no PE
+announces the printer until it speaks, or until a PE has a packet for it. Nodes without a route
+to the subnet do not reach it until then. An ``unanswered-hold`` above the time that FRR needs
+to restart prevents that.
 
 A host that comes back in the last second of the last question, speaks then and says
 nothing more is announced by no PE. That ends with the first packet that the PE to which
@@ -3753,10 +3818,10 @@ its packets do not arrive.
 
 If the bond of a host sends its answers to another PE from now on, and no port went down
 with that, the PE there can have asked in vain just before, and hears the host only when
-the ``neigh-holdtime`` is over. For example, a printer is behind PE1 and PE2 and PE1 is
+its hold time is over. For example, a printer is behind PE1 and PE2 and PE1 is
 being restarted: PE2 asks while the bond still answers to PE1, the bond turns to PE2 a
-second later, and PE2 announces the printer as a proxy for 18 minutes and as its own from
-then on, so it is reached all the time.
+second later, and PE2 announces the printer as a proxy until PE1 is back or 18 minutes are
+over, and as its own from then on, so it is reached all the time.
 
 .. _evpn-mh-startup-delay:
 

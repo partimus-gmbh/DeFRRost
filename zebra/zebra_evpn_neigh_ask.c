@@ -7,6 +7,8 @@
 
 #include <string.h>
 
+#include "lib/compiler.h"
+
 #include "zebra/zebra_evpn_neigh_ask.h"
 
 /* What comes back about the question of now is for nobody any more */
@@ -161,9 +163,27 @@ struct zask_do zask_step(struct zask *ask, const struct zask_facts *facts, enum 
 	case ZASK_EV_PEER_LESS:
 		ask->unanswered = false;
 		break;
+	case ZASK_EV_TIMES:
+		/* the word is held for longer, so a question that is out does not decide */
+		if (!facts->hold_over) {
+			ask->over = false;
+			ask->decides = false;
+		}
+		break;
 	}
 	settle(ask, facts, &todo);
 	return todo;
+}
+
+int64_t zask_hold_until(int64_t held_msec, const struct zask_other *others, uint32_t count,
+			int64_t short_msec, int64_t long_msec)
+{
+	int64_t until = held_msec + short_msec;
+
+	for (uint32_t i = 0; i < count; i++)
+		until = MAX(until,
+			    others[i].since_msec + (others[i].there ? short_msec : long_msec));
+	return until;
 }
 
 /* ---- the pace ---- */

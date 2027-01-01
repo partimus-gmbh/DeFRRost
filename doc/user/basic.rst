@@ -394,6 +394,14 @@ These behave in another way with the same configuration:
   rejects the route, the tenant does not take it: it did so where the number of
   ``allow-own-as`` was large enough. With ``allow-own-as origin`` it takes a route that the
   policy accepts and that has 65001 as its origin, the last AS of the path: it took none.
+- *A silent host of an Ethernet segment that is gone is withdrawn within a minute or so, not after
+  18 minutes.* While all PEs of the segment are there, a host without an answer is held for
+  ``unanswered-hold``, 10 seconds unless set, see :ref:`evpn-mh-silent-hosts`. **Where other
+  nodes have only routes to hosts and none to the subnet, set it to 60 before hosts that sleep are
+  out of reach:** ``/configure services evpn multihoming unanswered-hold 60``. The
+  ``neigh-holdtime`` counts only after a PE of the segment went. One below
+  ``unanswered-hold`` has no effect any more: with ``evpn mh neigh-holdtime 3`` a host was held
+  for 3 seconds and is held for 10 now. Set ``unanswered-hold 5``, the least, to come near it.
 - *The unit ``frr-hold-link@.service`` and its script are gone.* It set the link to a server
   down at the boot until *zebra* holds the port. Where it was enabled, the link is as the network
   configuration of the host leaves it now, and if it is up the server can send before the port is

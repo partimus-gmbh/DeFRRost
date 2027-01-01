@@ -18,6 +18,7 @@ import time
 
 from lib import topotest
 from lib.common_config import kill_router_daemons, start_router_daemons
+from lib.evpn_segment import unanswered_hold_ok
 from lib.mgmt_edit import config, edit_ok
 from lib.topolog import logger
 
@@ -61,12 +62,15 @@ def hold_time(leaf, seconds):
 
 
 def configure_silent(tgen, seconds):
+    "seconds: how long hm is held without an answer, with the other leaf and without it"
     case_config(tgen, 1, 2)
     for name in LEAVES:
         leaf = tgen.gears[name]
         # the kernel's collection takes no row of a silent host
         topotest.neigh_gc_stale_time(leaf)
         hold_time(leaf, seconds)
+        if seconds is not None:
+            unanswered_hold_ok(leaf, seconds)
 
 
 def words(tgen, ip):
@@ -198,11 +202,13 @@ def graceful(leaf, on):
         edit_ok(leaf, "remove", "%s/graceful-restart/%s" % (INSTANCES, name))
 
 
-def restart(tgen, name, daemons, away, seconds, kept=False):
-    """The daemons of the leaf are away for away seconds. The hold time is not stored.
-    kept: the spine keeps the routes of the leaf meanwhile."""
+def restart(tgen, name, daemons, away, seconds, kept=False, meanwhile=None):
+    """The daemons of the leaf are away for away seconds, behind what meanwhile() does. The
+    hold time is not stored. kept: the spine keeps the routes of the leaf meanwhile."""
     kill_router_daemons(tgen, name, daemons, save_config=False)
     try:
+        if meanwhile:
+            meanwhile()
         log = stays_announced(tgen, away, "%s of %s are away" % (daemons, name))
         gone = [line for line in log if "'%s': None" % name in line]
         assert bool(gone) != kept, "what the spine has of %s: %s" % (name, log)

@@ -684,6 +684,7 @@ const struct zsvc_evpn_row zsvc_evpn_rows[] = {
 	{ "evpn/rt2-irb-model/send", SVC_B },
 	{ "evpn/rt2-irb-model/receive", SVC_B },
 	{ "evpn/multihoming/link-hold", SVC_Z },
+	{ "evpn/multihoming/unanswered-hold", SVC_Z },
 
 	/* a domain */
 	{ "domain", SVC_Z | SVC_B },
