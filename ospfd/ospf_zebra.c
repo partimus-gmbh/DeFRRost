@@ -1679,7 +1679,7 @@ static void ospf_zebra_import_check_update(struct vrf *vrf, struct prefix *match
 {
 	struct ospf *ospf = vrf->info;
 
-	if (ospf == NULL || !IS_OSPF_ASBR(ospf))
+	if (ospf == NULL)
 		return;
 
 	if (match->family != AF_INET || match->prefixlen != 0 ||

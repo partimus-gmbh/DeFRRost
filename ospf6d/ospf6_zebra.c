@@ -182,7 +182,7 @@ static void ospf6_zebra_import_check_update(struct vrf *vrf, struct prefix *matc
 	struct ospf6 *ospf6;
 
 	ospf6 = (struct ospf6 *)vrf->info;
-	if (ospf6 == NULL || !IS_OSPF6_ASBR(ospf6))
+	if (ospf6 == NULL)
 		return;
 
 	if (matched->family != AF_INET6 || matched->prefixlen != 0 ||
