@@ -222,7 +222,7 @@ struct ospf6_lsa {
 
 	struct timeval birth;      /* tv_sec when LS age 0 */
 	struct timeval originated; /* used by MinLSInterval check */
-	struct timeval received;   /* used by MinLSArrival check */
+	struct timeval received;   /* by flooding, unset for an LSA made here */
 	struct timeval installed;
 
 	struct event *expire;

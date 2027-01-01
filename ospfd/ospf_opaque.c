@@ -2190,6 +2190,46 @@ out:
 	return;
 }
 
+/*
+ * An own opaque LSA came from nbr at MaxAge, current is the database copy or NULL.
+ *
+ * RFC 2328 section 13.4: the next instance goes one past the sequence number that
+ * came. With a lower one each neighbor that still has the flushed instance sends
+ * that back. Nothing is past MaxSequenceNumber: the flush has to leave the domain
+ * first (section 12.1.6), and the instances that are made until then are not taken.
+ */
+void ospf_opaque_self_flushed_lsa_received(struct ospf_neighbor *nbr, struct ospf_lsa *current,
+					   struct ospf_lsa *lsa)
+{
+	struct ospf_lsa *ls_req = ospf_ls_request_lookup(nbr, lsa);
+	struct opaque_info_per_type *oipt;
+	struct opaque_info_per_id *oipi;
+
+	if (ls_req) {
+		ospf_ls_request_delete(nbr, ls_req);
+		ospf_check_nbr_loading(nbr);
+	}
+
+	if (current == NULL || IS_LSA_MAXAGE(current))
+		return;
+
+	if (ospf_lsa_more_recent(lsa, current) <= 0 || IS_LSA_MAX_SEQ(lsa) ||
+	    nbr->oi->ospf->gr_info.restart_in_progress) {
+		ospf_opaque_lsa_refresh_schedule(current);
+		return;
+	}
+
+	/* what waits to be made is made now */
+	oipt = lookup_opaque_info_by_type(current);
+	oipi = oipt ? lookup_opaque_info_by_id(oipt, current) : NULL;
+	if (oipi)
+		event_cancel(&oipi->t_opaque_lsa_self);
+
+	current->data->ls_seqnum = lsa->data->ls_seqnum;
+	ospf_lsa_checksum(current->data);
+	ospf_opaque_lsa_refresh(current);
+}
+
 void ospf_opaque_self_originated_lsa_received(struct ospf_neighbor *nbr,
 					      struct ospf_lsa *lsa)
 {

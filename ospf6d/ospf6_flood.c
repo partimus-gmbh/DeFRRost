@@ -332,6 +332,50 @@ void ospf6_install_lsa(struct ospf6_lsa *lsa)
 	return;
 }
 
+/* What was asked for with req is here: take it out, and go on with what is left. */
+static void ospf6_request_answered(struct ospf6_neighbor *on, struct ospf6_lsa *req)
+{
+	if (req == on->last_ls_req) {
+		/* sanity check refcount */
+		assert(req->lock >= 2);
+		ospf6_lsa_unlock(&on->last_ls_req);
+		on->last_ls_req = NULL;
+	}
+	ospf6_lsdb_remove(req, on->request_list);
+	ospf6_check_nbr_loading(on);
+}
+
+/*
+ * An own LSA that from sent is not flooded, so nothing else takes it off the
+ * request lists (RFC 2328 section 13.3, step (1) (b)): that of from, and those
+ * of the other neighbors that offered it.
+ */
+static void ospf6_own_lsa_answered(struct ospf6_neighbor *from, struct ospf6_lsa *lsa)
+{
+	struct listnode *i, *j, *k;
+	struct ospf6_area *oa;
+	struct ospf6_interface *oi;
+	struct ospf6_neighbor *on;
+	struct ospf6_lsa *req;
+
+	for (ALL_LIST_ELEMENTS_RO(from->ospf6_if->area->ospf6->area_list, i, oa)) {
+		if (OSPF6_LSA_SCOPE(lsa->header->type) != OSPF6_SCOPE_AS &&
+		    oa != from->ospf6_if->area)
+			continue;
+		for (ALL_LIST_ELEMENTS_RO(oa->if_list, j, oi)) {
+			if (OSPF6_LSA_SCOPE(lsa->header->type) == OSPF6_SCOPE_LINKLOCAL &&
+			    oi != from->ospf6_if)
+				continue;
+			for (ALL_LIST_ELEMENTS_RO(oi->neighbor_list, k, on)) {
+				req = ospf6_lsdb_lookup(lsa->header->type, lsa->header->id,
+							lsa->header->adv_router, on->request_list);
+				if (req && ospf6_lsa_compare(lsa, req) <= 0)
+					ospf6_request_answered(on, req);
+			}
+		}
+	}
+}
+
 /* RFC2740 section 3.5.2. Sending Link State Update packets */
 /* RFC2328 section 13.3 Next step in the flooding procedure */
 void ospf6_flood_interface(struct ospf6_neighbor *from, struct ospf6_lsa *lsa,
@@ -393,16 +437,7 @@ void ospf6_flood_interface(struct ospf6_neighbor *from, struct ospf6_lsa *lsa,
 					if (is_debug)
 						zlog_debug(
 							"Requesting the same, remove it, next neighbor");
-					if (req == on->last_ls_req) {
-						/* sanity check refcount */
-						assert(req->lock >= 2);
-						ospf6_lsa_unlock(&req);
-						on->last_ls_req = NULL;
-					}
-					if (req)
-						ospf6_lsdb_remove(
-							req, on->request_list);
-					ospf6_check_nbr_loading(on);
+					ospf6_request_answered(on, req);
 					continue;
 				}
 
@@ -412,14 +447,7 @@ void ospf6_flood_interface(struct ospf6_neighbor *from, struct ospf6_lsa *lsa,
 					if (is_debug)
 						zlog_debug(
 							"Received is newer, remove requesting");
-					if (req == on->last_ls_req) {
-						ospf6_lsa_unlock(&req);
-						on->last_ls_req = NULL;
-					}
-					if (req)
-						ospf6_lsdb_remove(req,
-							on->request_list);
-					ospf6_check_nbr_loading(on);
+					ospf6_request_answered(on, req);
 					/* fall through */
 				}
 			}
@@ -870,26 +898,41 @@ static int ospf6_is_maxage_lsa_drop(struct ospf6_lsa *lsa,
 	return 0;
 }
 
-static bool ospf6_lsa_check_min_arrival(struct ospf6_lsa *lsa,
-					struct ospf6_neighbor *from)
+/* Whether since is less than MinLSArrival ago. */
+static bool ospf6_within_min_arrival(const struct ospf6 *ospf6, const struct ospf6_lsa *copy,
+				     const struct timeval *since)
 {
-	struct timeval now, res;
-	unsigned int time_delta_ms;
+	int64_t ago_ms = monotime_since(since, NULL) / 1000;
 
-	monotime(&now);
-	timersub(&now, &lsa->installed, &res);
-	time_delta_ms = (res.tv_sec * 1000) + (int)(res.tv_usec / 1000);
+	if (ago_ms >= ospf6->lsa_minarrival)
+		return false;
 
-	if (time_delta_ms < from->ospf6_if->area->ospf6->lsa_minarrival) {
-		if (IS_OSPF6_DEBUG_FLOODING ||
-		    IS_OSPF6_DEBUG_FLOOD_TYPE(lsa->header->type))
-			zlog_debug(
-				"LSA can't be updated within MinLSArrival, %dms < %dms, discard",
-				time_delta_ms,
-				from->ospf6_if->area->ospf6->lsa_minarrival);
-		return true;
-	}
-	return false;
+	if (IS_OSPF6_DEBUG_FLOODING || IS_OSPF6_DEBUG_FLOOD_TYPE(copy->header->type))
+		zlog_debug("LSA %s can't be updated within MinLSArrival, %" PRId64
+			   "ms < %ums, discard",
+			   copy->name, ago_ms, ospf6->lsa_minarrival);
+	return true;
+}
+
+/*
+ * RFC 2328 section 13, step (5) (a): a database copy that came by flooding keeps
+ * a more recent instance out for MinLSArrival. One that this router made itself
+ * never does, a more recent instance of it has to be answered (section 13.4).
+ */
+static bool ospf6_lsa_arrived_just_now(const struct ospf6 *ospf6, const struct ospf6_lsa *copy)
+{
+	return timerisset(&copy->received) &&
+	       ospf6_within_min_arrival(ospf6, copy, &copy->received);
+}
+
+/*
+ * RFC 2328 section 13, step (8): the database copy is not sent back when it went
+ * out in the last MinLSArrival. An LSA is flooded when it is installed, whoever
+ * made it, so that time stands for the time it was sent.
+ */
+static bool ospf6_lsa_sent_just_now(const struct ospf6 *ospf6, const struct ospf6_lsa *copy)
+{
+	return ospf6_within_min_arrival(ospf6, copy, &copy->installed);
 }
 
 /* RFC2328 section 13 The Flooding Procedure */
@@ -917,6 +960,7 @@ void ospf6_receive_lsa(struct ospf6_neighbor *from,
 
 	/* make lsa structure for received lsa */
 	new = ospf6_lsa_create(lsa_header);
+	monotime(&new->received);
 
 	if (IS_OSPF6_DEBUG_FLOODING
 	    || IS_OSPF6_DEBUG_FLOOD_TYPE(new->header->type)) {
@@ -1011,27 +1055,10 @@ void ospf6_receive_lsa(struct ospf6_neighbor *from,
 		self_originated = (new->header->adv_router ==
 				   from->ospf6_if->area->ospf6->router_id);
 
-		/* After any restart of DUT node, receiving self-originated
-		 * LSAs with MaxAge from peers within 1 second (MinLSArrival,
-		 * default 1000 ms) can make ospf6_lsa_check_min_arrival()
-		 * return true, which prevents ospf6_install_lsa() from being
-		 * called and results in a sequence-number race.  So hardened
-		 * the check accordingly to bypass MinLSArrival only for
-		 * self-originated MaxAge LSAs.  This is in compliance with
-		 * RFC 2328 §13.4.
-		 */
-		if (old && self_originated && OSPF6_LSA_IS_MAXAGE(new)) {
-			if (IS_OSPF6_DEBUG_FLOODING || IS_OSPF6_DEBUG_FLOOD_TYPE(new->header->type))
-				zlog_debug("Bypassing MinLSArrival for self-originated MaxAge LSA %s (RFC 2328 13.4)",
-					   new->name);
-		} else if (old) {
-			if (ospf6_lsa_check_min_arrival(old, from)) {
-				ospf6_lsa_delete(new);
-				return; /* examine next lsa */
-			}
+		if (old && ospf6_lsa_arrived_just_now(from->ospf6_if->area->ospf6, old)) {
+			ospf6_lsa_delete(new);
+			return; /* examine next lsa */
 		}
-
-		monotime(&new->received);
 
 		if (is_debug)
 			zlog_debug(
@@ -1094,6 +1121,8 @@ void ospf6_receive_lsa(struct ospf6_neighbor *from,
 		 */
 		if (!self_originated)
 			ospf6_flood(from, new);
+		else
+			ospf6_own_lsa_answered(from, new);
 
 		/* (d), installing lsdb, which may cause routing
 			table calculation (replacing database copy) */
@@ -1249,8 +1278,7 @@ void ospf6_receive_lsa(struct ospf6_neighbor *from,
 						__PRETTY_FUNCTION__, old->name);
 			}
 
-			/* MinLSArrival check as per RFC 2328 13 (8) */
-			if (ospf6_lsa_check_min_arrival(old, from)) {
+			if (ospf6_lsa_sent_just_now(from->ospf6_if->area->ospf6, old)) {
 				ospf6_lsa_delete(new);
 				return; /* examine next lsa */
 			}
