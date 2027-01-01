@@ -2415,6 +2415,195 @@ static unsigned int questions_out(void)
 	return count;
 }
 
+/* zebra starts, and reads the row that a quiet host has since before */
+static void row_is_found(enum zneigh_whose whose, const struct ethaddr *mac, uint16_t state)
+{
+	rows_are_read = true;
+	kernel_has(svi10, 4, whose, mac, state);
+	rows_are_read = false;
+	settle();
+}
+
+static void number_is(const char *name, uint32_t want)
+{
+	const struct zebra_neigh *n = zebra_evpn_neigh_lookup(evpn, &ip);
+	const bool ok = n && n->loc_seq == want && n->mac && n->mac->own.seq == want;
+
+	printf("%s, %s, its number: %s\n", ipv6 ? "IPv6" : "IPv4", name, ok ? "OK" : "failed");
+	failed |= !ok;
+}
+
+static void kernel_hears_nobody(void)
+{
+	const struct zneigh_row row = { .there = true, .state = NUD_FAILED };
+
+	kernel_put(svi10->ifindex, &ip, row);
+	row_told(svi10, &ip, &row, true);
+	settle();
+}
+
+/* Asked once in the start, by a question that has its turn. An earlier zebra may have marked it */
+static void found_and_asked(enum zneigh_whose whose, const char *how)
+{
+	unsigned int writes = neigh_writes;
+	char name[128];
+
+	ip = host(4);
+	segment_in_vlan();
+	mac_learned(bond, &mac_a);
+	row_is_found(whose, &mac_a, NUD_STALE);
+	pause_over();
+	snprintfrr(name, sizeof(name), "found at the start%s", how);
+	check(name, "local a not active");
+	told_is(name, 4, false);
+	wrote(name, writes, 1);
+	state_is(name, NUD_PROBE);
+	/* the table is read more than once in a start */
+	row_is_found(ZNEIGH_HOSTS, &mac_a, NUD_PROBE);
+	pause_over();
+	snprintfrr(name, sizeof(name), "found at the start%s, read again", how);
+	wrote(name, writes, 1);
+	kernel_has(svi10, 4, ZNEIGH_HOSTS, &mac_a, NUD_REACHABLE);
+	settle();
+	snprintfrr(name, sizeof(name), "found at the start%s, it answers", how);
+	check(name, "local a");
+	told_is(name, 4, true);
+}
+
+static void found_with_its_own_row(void)
+{
+	found_and_asked(ZNEIGH_HOSTS, "");
+}
+
+static void found_with_a_mark(void)
+{
+	found_and_asked(ZNEIGH_SYNC, " with a mark");
+}
+
+static void found_and_dead(void)
+{
+	unsigned int writes = neigh_writes;
+
+	ip = host(4);
+	segment_in_vlan();
+	mac_learned(bond, &mac_a);
+	row_is_found(ZNEIGH_SYNC, &mac_a, NUD_STALE);
+	pause_over();
+	kernel_hears_nobody();
+	check("found at the start, nobody answers", "none");
+	zneigh_start_ends();
+	pause_over();
+	wrote("found at the start, nobody answers and the start is over", writes, 1);
+}
+
+/* The bridge tells of the MAC later, or the port comes later */
+static void found_in_front_of_its_mac(void)
+{
+	struct zebra_if *zif = bond->info;
+	unsigned int writes = neigh_writes;
+
+	ip = host(4);
+	segment_in_vlan();
+	UNSET_FLAG(bond->flags, IFF_RUNNING | IFF_LOWER_UP);
+	zebra_evpn_es_if_oper_state_change(zif, false);
+	row_is_found(ZNEIGH_SYNC, &mac_a, NUD_STALE);
+	pause_over();
+	wrote("found in front of its MAC", writes, 0);
+	mac_learned(bond, &mac_a);
+	pause_over();
+	wrote("found, its port is down", writes, 0);
+	told_is("found, its port is down", 4, false);
+	SET_FLAG(bond->flags, IFF_RUNNING | IFF_LOWER_UP);
+	zebra_evpn_es_if_oper_state_change(zif, true);
+	pause_over();
+	wrote("found, its port comes", writes, 1);
+	state_is("found, its port comes, the kernel asks", NUD_PROBE);
+	told_is("found, its port comes", 4, false);
+}
+
+/* The route of another leaf of the segment comes in front of the turn */
+static void found_and_heard_by_a_peer(void)
+{
+	ip = host(4);
+	segment_in_vlan();
+	mac_learned(bond, &mac_a);
+	rows_are_read = true;
+	kernel_has(svi10, 4, ZNEIGH_SYNC, &mac_a, NUD_STALE);
+	rows_are_read = false;
+	segment_peer_has(4, &mac_a);
+	pause_over();
+	check("found, a peer has heard it", "local a by the peer not active");
+	state_is("found, a peer has heard it, nobody asks", NUD_STALE);
+}
+
+/*
+ * A node elsewhere says the address with another MAC and the number that the host has: the
+ * host is asked, and goes above it when it answers, not before
+ */
+static void found_in_front_of_a_route(bool answers)
+{
+	ip = host(4);
+	segment_in_vlan();
+	mac_learned(bond, &mac_a);
+	row_is_found(ZNEIGH_HOSTS, &mac_a, NUD_STALE);
+	route_with(evpn, 4, &mac_c, 0, 0, 0);
+	pause_over();
+	check("found in front of a route", "local a not active");
+	told_is("found in front of a route", 4, false);
+	number_is("found in front of a route", 0);
+	state_is("found in front of a route, the kernel asks", NUD_PROBE);
+	if (answers) {
+		kernel_has(svi10, 4, ZNEIGH_HOSTS, &mac_a, NUD_REACHABLE);
+		settle();
+		check("found in front of a route, it answers", "local a");
+		told_is("found in front of a route, it answers", 4, true);
+		number_is("found in front of a route, it answers", 1);
+		return;
+	}
+	kernel_hears_nobody();
+	pause_over();
+	check("found in front of a route, nobody answers", "remote c");
+	rows("found in front of a route, nobody answers", "svi10 4 remote c");
+}
+
+static void found_in_front_of_a_route_and_answers(void)
+{
+	found_in_front_of_a_route(true);
+}
+
+static void found_in_front_of_a_route_and_dead(void)
+{
+	found_in_front_of_a_route(false);
+}
+
+/* The write for the route is on its way when the row is read: it is the one from before */
+static void found_behind_a_route(void)
+{
+	ip = host(4);
+	segment_in_vlan();
+	mac_learned(bond, &mac_a);
+	kernel_put(svi10->ifindex, &ip,
+		   (struct zneigh_row){ .whose = ZNEIGH_HOSTS, .state = NUD_STALE, .mac = mac_a });
+	route_with(evpn, 4, &mac_c, 0, 0, 0);
+	row_is_found(ZNEIGH_HOSTS, &mac_a, NUD_STALE);
+	pause_over();
+	check("found behind a route", "remote c");
+	rows("found behind a route", "svi10 4 remote c");
+}
+
+/* The route has the higher number: what the host would answer changes nothing */
+static void found_beside_a_newer_route(void)
+{
+	ip = host(4);
+	segment_in_vlan();
+	mac_learned(bond, &mac_a);
+	row_is_found(ZNEIGH_HOSTS, &mac_a, NUD_STALE);
+	route_with(evpn, 4, &mac_c, 0, 0, 5);
+	pause_over();
+	check("found beside a newer route", "remote c");
+	rows("found beside a newer route", "svi10 4 remote c");
+}
+
 /* Several turns of the questions, and the dataplane stands still */
 static void turns_in_a_stall(void)
 {
@@ -5333,6 +5522,15 @@ int main(int argc, char **argv)
 		alone(longer_time_behind_the_question);
 		alone(shorter_time_without_the_mac);
 		alone(nothing_comes_of_what_the_kernel_asks);
+		alone(found_with_its_own_row);
+		alone(found_with_a_mark);
+		alone(found_and_dead);
+		alone(found_in_front_of_its_mac);
+		alone(found_and_heard_by_a_peer);
+		alone(found_in_front_of_a_route_and_answers);
+		alone(found_in_front_of_a_route_and_dead);
+		alone(found_behind_a_route);
+		alone(found_beside_a_newer_route);
 		alone(many_grow_old_and_are_late);
 		alone(many_grow_old_and_are_heard);
 		alone(answers_while_its_word_is_held);

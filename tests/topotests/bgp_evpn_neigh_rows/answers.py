@@ -9,8 +9,8 @@ Many hosts behind one device that say nothing by themselves and answer when aske
 
 argv: device, seconds, and the MACs of hosts that do not answer. An ARP request or neighbor solicitation to the MAC of a host is
 answered with that MAC, whatever address it asks for. Prints how many came in each
-second and how many frames came at all, as JSON, when the seconds are over or it is
-told to end (SIGTERM).
+second, how many frames came at all, and how many for each address of a host that does
+not answer, as JSON, when the seconds are over or it is told to end (SIGTERM).
 """
 
 import json
@@ -54,6 +54,15 @@ def answer(frame, dead):
     return None
 
 
+def address_of(frame):
+    "The address that the question in frame asks for, None if it is none"
+    if frame[12:14] == ARP and frame[20:22] == b"\x00\x01":
+        return socket.inet_ntop(socket.AF_INET, frame[38:42])
+    if frame[12:14] == IP6 and frame[20] == 58 and frame[54] == 135:
+        return socket.inet_ntop(socket.AF_INET6, frame[62:78])
+    return None
+
+
 class Ends(Exception):
     pass
 
@@ -73,6 +82,7 @@ def main():
     sock.settimeout(0.2)
     dead = {bytes.fromhex(mac.replace(":", "")) for mac in sys.argv[3:]}
     seconds, seen = [0] * int(sys.argv[2]), 0
+    unanswered = {}
     begin = time.monotonic()
     try:
         while time.monotonic() - begin < len(seconds):
@@ -84,12 +94,15 @@ def main():
                 continue
             seen += 1
             reply = answer(frame, dead)
+            asked_for = address_of(frame) if frame[:6] in dead else None
+            if asked_for:
+                unanswered[asked_for] = unanswered.get(asked_for, 0) + 1
             if reply:
                 sock.send(reply)
                 seconds[min(int(time.monotonic() - begin), len(seconds) - 1)] += 1
     except Ends:
         pass
-    print(json.dumps({"asked": seconds, "seen": seen}))
+    print(json.dumps({"asked": seconds, "seen": seen, "unanswered": unanswered}))
 
 
 if __name__ == "__main__":
