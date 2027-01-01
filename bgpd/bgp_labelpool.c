@@ -1130,6 +1130,8 @@ void bgp_lp_event_zebra_down(void)
 
 	list_delete_all_node(lp->chunks);
 	lp->pending_count = 0;
+	/* the next zebra is asked for what waits by then, not for the next size */
+	lp->next_chunksize = LP_CHUNK_SIZE_MIN;
 }
 
 /*
