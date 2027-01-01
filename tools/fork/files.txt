@@ -1047,6 +1047,7 @@ tests/zebra/test_zebra_evpn_l2_nhg.c
 tests/zebra/test_zebra_evpn_l2_nhg.h
 tests/zebra/test_zebra_evpn_learn_wire.c
 tests/zebra/test_zebra_evpn_lease.c
+tests/zebra/test_zebra_evpn_lease_beat.c
 tests/zebra/test_zebra_evpn_look.c
 tests/zebra/test_zebra_evpn_member.c
 tests/zebra/test_zebra_evpn_member.h

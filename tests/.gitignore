@@ -394,6 +394,7 @@ frr_northbound*
 /zebra/test_zebra_services_step
 /zebra/test_zebra_vrrp_group
 /zebra/test_zebra_evpn_lease
+/zebra/test_zebra_evpn_lease_beat
 /zebra/test_zebra_evpn_mh
 /zebra/test_zebra_evpn_mh_dp
 /zebra/test_zebra_evpn_mh_port

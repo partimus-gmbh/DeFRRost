@@ -152,6 +152,11 @@ extern void evpn_lease_break(struct evpn_lease *lease, bool final);
 
 extern uint64_t evpn_lease_sign(const struct evpn_lease *lease);
 
+static inline uint64_t evpn_lease_sign_of(uint32_t breaks, uint64_t until)
+{
+	return ((uint64_t)breaks << EVPN_LEASE_TIME_BITS) | until;
+}
+
 static inline uint32_t evpn_lease_sign_breaks(uint64_t sign)
 {
 	return (uint32_t)(sign >> EVPN_LEASE_TIME_BITS);
@@ -177,6 +182,106 @@ enum evpn_lease_answer {
  */
 extern enum evpn_lease_answer evpn_lease_ask(bool alive, bool same, uint32_t breaks, uint64_t sign,
 					     uint64_t now);
+
+/* ------------------------------------------------------------------ */
+/* The heartbeat: bgpd says the sign over a connection of its own     */
+/* ------------------------------------------------------------------ */
+
+/*
+ * bgpd says the sign each EVPN_LEASE_LOOK_MS and at each change, over a ZAPI
+ * connection that carries nothing else: on the one with the routes it would wait
+ * behind them. The sign has an end in itself, so a heartbeat that is late, or never
+ * comes, closes the ports and never opens them.
+ *
+ * Two connections can overtake each other. So the word "open" has the count of
+ * breaks with it that it was made under, and zebra takes it only beside a
+ * heartbeat with the same count, of the same life of bgpd. One that is not taken
+ * is asked for again: the heartbeat that is still to come is a break for zebra.
+ */
+
+/* bgpd's end of that connection. Zeroed at first. */
+struct evpn_lease_beat {
+	bool connected;
+	/* zebra knows whose connection it is */
+	bool greeted;
+	/* a message is in the socket in part */
+	bool rest;
+	/* the sign is to be said, and a new connection was tried for it */
+	bool due;
+	bool tried;
+	/* the sign that was due last is in the socket */
+	bool said;
+};
+
+enum evpn_lease_beat_todo {
+	EVPN_LEASE_BEAT_NOTHING,
+	EVPN_LEASE_BEAT_CONNECT,
+	EVPN_LEASE_BEAT_HELLO,
+	/* the rest of the message that is in the socket in part */
+	EVPN_LEASE_BEAT_REST,
+	/* the sign as it is now */
+	EVPN_LEASE_BEAT_SAY,
+};
+
+enum evpn_lease_beat_result {
+	EVPN_LEASE_BEAT_WHOLE,
+	EVPN_LEASE_BEAT_PART,
+	/* the socket takes nothing, zebra does not listen: at the next heartbeat again */
+	EVPN_LEASE_BEAT_LATER,
+	/* there is no connection, the caller has closed its socket */
+	EVPN_LEASE_BEAT_LOST,
+};
+
+/* A change, or the time for the next heartbeat. No message waits: the newest sign is said. */
+extern void evpn_lease_beat_due(struct evpn_lease_beat *beat);
+/* To be done until it is EVPN_LEASE_BEAT_NOTHING. */
+extern enum evpn_lease_beat_todo evpn_lease_beat_next(const struct evpn_lease_beat *beat);
+/* What evpn_lease_beat_next() said was tried. */
+extern void evpn_lease_beat_done(struct evpn_lease_beat *beat, enum evpn_lease_beat_todo what,
+				 enum evpn_lease_beat_result result);
+
+/* zebra's end. Zeroed at first. */
+struct evpn_lease_heard {
+	/* the newest connection that said a sign, 0: none did. Each one has a higher number */
+	uint32_t session;
+	/* the life of bgpd that the connection belongs to */
+	uint32_t life;
+	/* it is open */
+	bool open;
+	uint64_t sign;
+	/* a break of this connection was told, with this count */
+	bool told;
+	uint32_t breaks;
+};
+
+/* False: a newer connection has spoken, this one counts no more. */
+extern bool evpn_lease_hear(struct evpn_lease_heard *heard, uint32_t session, uint32_t life,
+			    uint64_t sign);
+/* False: that is not the connection that counts. */
+extern bool evpn_lease_hear_end(struct evpn_lease_heard *heard, uint32_t session);
+
+/*
+ * What the sign says at now. EVPN_LEASE_BROKEN comes once for each break and for each
+ * new connection, the caller forgets its words then.
+ *
+ * It is asked behind each heartbeat and each end of a connection, each
+ * EVPN_LEASE_LOOK_MS, at the deadline if that is earlier, and before a word "open" is
+ * taken. On any answer but EVPN_LEASE_HOLDS the caller closes at once.
+ *
+ * Heartbeats can wait in zebra's own queue, behind a main thread that was busy. The
+ * caller hears all of them in their order before it asks: the deadline of an old one
+ * would close a healthy port, and a break that waits would leave an open one open.
+ */
+extern enum evpn_lease_answer evpn_lease_heard_ask(struct evpn_lease_heard *heard, uint64_t now);
+
+/* Nobody asks any more. The next one who does begins with a break. */
+extern void evpn_lease_heard_forget(struct evpn_lease_heard *heard);
+
+/*
+ * Behind evpn_lease_heard_ask(): a word "open" that bgpd made in this life under this
+ * count is for the sign that zebra has.
+ */
+extern bool evpn_lease_takes(const struct evpn_lease_heard *heard, uint32_t life, uint32_t breaks);
 
 #ifdef __cplusplus
 }

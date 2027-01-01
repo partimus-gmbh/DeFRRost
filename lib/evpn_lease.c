@@ -105,7 +105,7 @@ void evpn_lease_break(struct evpn_lease *lease, bool final)
 
 uint64_t evpn_lease_sign(const struct evpn_lease *lease)
 {
-	return ((uint64_t)lease->breaks << EVPN_LEASE_TIME_BITS) | lease->until;
+	return evpn_lease_sign_of(lease->breaks, lease->until);
 }
 
 enum evpn_lease_answer evpn_lease_ask(bool alive, bool same, uint32_t breaks, uint64_t sign,
@@ -116,4 +116,103 @@ enum evpn_lease_answer evpn_lease_ask(bool alive, bool same, uint32_t breaks, ui
 	if (!same || evpn_lease_sign_breaks(sign) != breaks)
 		return EVPN_LEASE_BROKEN;
 	return now < evpn_lease_sign_until(sign) ? EVPN_LEASE_HOLDS : EVPN_LEASE_WAITS;
+}
+
+void evpn_lease_beat_due(struct evpn_lease_beat *beat)
+{
+	beat->due = true;
+	beat->tried = false;
+	beat->said = false;
+}
+
+enum evpn_lease_beat_todo evpn_lease_beat_next(const struct evpn_lease_beat *beat)
+{
+	if (!beat->due)
+		return EVPN_LEASE_BEAT_NOTHING;
+	if (!beat->connected)
+		return EVPN_LEASE_BEAT_CONNECT;
+	if (beat->rest)
+		return EVPN_LEASE_BEAT_REST;
+	return beat->greeted ? EVPN_LEASE_BEAT_SAY : EVPN_LEASE_BEAT_HELLO;
+}
+
+void evpn_lease_beat_done(struct evpn_lease_beat *beat, enum evpn_lease_beat_todo what,
+			  enum evpn_lease_beat_result result)
+{
+	if (result == EVPN_LEASE_BEAT_LOST) {
+		/* a zebra that is back is tried at once, one that is not at the next heartbeat */
+		const bool again = what != EVPN_LEASE_BEAT_CONNECT && !beat->tried;
+
+		*beat = (struct evpn_lease_beat){ .due = again, .tried = beat->tried };
+		return;
+	}
+	if (result == EVPN_LEASE_BEAT_LATER) {
+		beat->due = false;
+		return;
+	}
+
+	switch (what) {
+	case EVPN_LEASE_BEAT_CONNECT:
+		beat->connected = true;
+		beat->tried = true;
+		break;
+	case EVPN_LEASE_BEAT_HELLO:
+		beat->greeted = true;
+		beat->rest = result == EVPN_LEASE_BEAT_PART;
+		break;
+	case EVPN_LEASE_BEAT_REST:
+		beat->rest = result == EVPN_LEASE_BEAT_PART;
+		break;
+	case EVPN_LEASE_BEAT_SAY:
+		/* behind its rest the sign can be another one, and is said again */
+		beat->rest = result == EVPN_LEASE_BEAT_PART;
+		beat->due = beat->rest;
+		beat->said = !beat->rest;
+		break;
+	case EVPN_LEASE_BEAT_NOTHING:
+		break;
+	}
+}
+
+bool evpn_lease_hear(struct evpn_lease_heard *heard, uint32_t session, uint32_t life, uint64_t sign)
+{
+	if (session < heard->session || (session == heard->session && !heard->open))
+		return false;
+	if (session != heard->session)
+		heard->told = false;
+	heard->session = session;
+	heard->life = life;
+	heard->open = true;
+	heard->sign = sign;
+	return true;
+}
+
+bool evpn_lease_hear_end(struct evpn_lease_heard *heard, uint32_t session)
+{
+	if (session != heard->session)
+		return false;
+	heard->open = false;
+	return true;
+}
+
+enum evpn_lease_answer evpn_lease_heard_ask(struct evpn_lease_heard *heard, uint64_t now)
+{
+	const enum evpn_lease_answer answer = evpn_lease_ask(heard->open, heard->told,
+							     heard->breaks, heard->sign, now);
+
+	if (answer == EVPN_LEASE_BROKEN) {
+		heard->told = true;
+		heard->breaks = evpn_lease_sign_breaks(heard->sign);
+	}
+	return answer;
+}
+
+void evpn_lease_heard_forget(struct evpn_lease_heard *heard)
+{
+	heard->told = false;
+}
+
+bool evpn_lease_takes(const struct evpn_lease_heard *heard, uint32_t life, uint32_t breaks)
+{
+	return heard->open && heard->told && heard->life == life && heard->breaks == breaks;
 }
