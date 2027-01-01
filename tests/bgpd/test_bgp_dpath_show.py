@@ -22,6 +22,7 @@ for case in [
     "by a gateway",
     "leaked here",
     "looped",
+    "written here",
     "a long one",
 ]:
     TestBgpDpathShow.okfail(case + ", JSON: ")
