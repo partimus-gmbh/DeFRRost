@@ -2467,9 +2467,9 @@ void ipv6_nd_interval_set(struct interface *ifp, uint32_t interval)
 }
 
 /* The bit in ra_configured of a client that asks for RAs: bgpd or vrrpd */
-static uint8_t rtadv_client_mark(const struct zserv *client)
+static uint8_t rtadv_client_mark(uint8_t proto)
 {
-	return client->proto == ZEBRA_ROUTE_VRRP ? VRRP_RA_CONFIGURED : BGP_RA_CONFIGURED;
+	return proto == ZEBRA_ROUTE_VRRP ? VRRP_RA_CONFIGURED : BGP_RA_CONFIGURED;
 }
 
 static struct rtadv_asked *rtadv_asked_by(struct zebra_if *zif, uint8_t mark)
@@ -2494,21 +2494,27 @@ static void rtadv_client_stops(struct interface *ifp, uint8_t mark)
 }
 
 /*
- * End what the sessions first to last of the client asked for, with in_restart
- * only where no graceful restart of it keeps its state. What a later session
- * asked for is its own.
+ * End what these sessions of the client of proto and instance asked for, in vrf_id or
+ * with VRF_UNKNOWN in every VRF, but for where a graceful restart of keeper keeps its
+ * state. NULL: none does. What a later session asked for is its own.
  */
-static void rtadv_sessions_end(struct zserv *client, struct zebra_gr_sessions said, bool in_restart)
+static void rtadv_sessions_end(uint8_t proto, uint16_t instance, struct zebra_gr_sessions said,
+			       vrf_id_t vrf_id, const struct zserv *keeper)
 {
-	uint8_t mark = rtadv_client_mark(client);
+	uint8_t mark = rtadv_client_mark(proto);
 	struct interface *ifp;
 	struct vrf *vrf;
 
-	if (client->proto != ZEBRA_ROUTE_BGP && client->proto != ZEBRA_ROUTE_VRRP)
+	/* zebra ends: rtadv_stop_ra_all() has told the hosts */
+	if (rtadv_stopping || zebra_router_in_shutdown())
+		return;
+	if (proto != ZEBRA_ROUTE_BGP && proto != ZEBRA_ROUTE_VRRP)
 		return;
 
 	RB_FOREACH (vrf, vrf_name_head, &vrfs_by_name) {
-		if (in_restart && zebra_gr_keeps_vrf_state(client, vrf->vrf_id))
+		if (vrf_id != VRF_UNKNOWN && vrf->vrf_id != vrf_id)
+			continue;
+		if (keeper && zebra_gr_keeps_vrf_state(keeper, vrf->vrf_id))
 			continue;
 		FOR_ALL_INTERFACES (vrf, ifp) {
 			const struct rtadv_asked *asked;
@@ -2516,30 +2522,34 @@ static void rtadv_sessions_end(struct zserv *client, struct zebra_gr_sessions sa
 			if (!ifp->info)
 				continue;
 			asked = rtadv_asked_by(ifp->info, mark);
-			if (asked->instance == client->instance && asked->session >= said.first &&
+			if (asked->instance == instance && asked->session >= said.first &&
 			    asked->session <= said.last)
 				rtadv_client_stops(ifp, mark);
 		}
 	}
 }
 
-static int rtadv_client_close(struct zserv *client)
+unsigned long zebra_client_end_router_advertisements(struct zserv *client,
+						     const struct zebra_client_end *end)
 {
-	/* zebra ends: rtadv_stop_ra_all() has told the hosts */
-	if (!rtadv_stopping && !zebra_router_in_shutdown())
-		rtadv_sessions_end(client,
-				   zebra_gr_session_ends(client->synchronous, client->session_id,
-							 zserv_client_number(client)),
-				   true);
+	rtadv_sessions_end(end->proto, end->instance, end->said, VRF_UNKNOWN, client);
 	return 0;
+}
+
+void rtadv_restart_over(uint8_t proto, uint16_t instance, int64_t stale_up_to, vrf_id_t vrf_id)
+{
+	/* no session of it ended */
+	if (stale_up_to == RIB_CUT_NONE)
+		return;
+	rtadv_sessions_end(proto, instance, (struct zebra_gr_sessions){ .last = stale_up_to },
+			   vrf_id, NULL);
 }
 
 void rtadv_client_over(struct zserv *client)
 {
-	if (!rtadv_stopping && !zebra_router_in_shutdown())
-		rtadv_sessions_end(client,
-				   (struct zebra_gr_sessions){ .last = client->stale_up_to },
-				   false);
+	rtadv_sessions_end(client->proto, client->instance,
+			   (struct zebra_gr_sessions){ .last = client->stale_up_to }, VRF_UNKNOWN,
+			   NULL);
 }
 
 /*
@@ -2556,7 +2566,7 @@ static void zebra_interface_radv_set(ZAPI_HANDLER_ARGS, int enable)
 	struct interface *ifp;
 	struct zebra_if *zif;
 	uint32_t ra_interval;
-	uint8_t mark = rtadv_client_mark(client);
+	uint8_t mark = rtadv_client_mark(client->proto);
 
 	s = msg;
 
@@ -4328,7 +4338,6 @@ uint32_t rtadv_get_interfaces_configured_from_bgp(void)
 
 void rtadv_init(void)
 {
-	hook_register(zserv_client_close, rtadv_client_close);
 	if (CMSG_SPACE(sizeof(struct in6_pktinfo)) > RTADV_ADATA_SIZE) {
 		zlog_debug("%s: RTADV_ADATA_SIZE chosen will not work on this platform, please use a larger size",
 			   __func__);

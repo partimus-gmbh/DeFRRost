@@ -935,6 +935,11 @@ static void zebra_gr_delete_stale_route_table_afi(struct event *event)
 			zebra_evpn_stale_entries_cleanup(gac->stale_up_to);
 			continue;
 		}
+		if (i == ZEBRA_KIND_router_advertisements) {
+			rtadv_restart_over(gac->proto, gac->instance, gac->stale_up_to,
+					   gac->vrf_id);
+			continue;
+		}
 		sweep.safis = RIB_SWEEP_UNICAST;
 		if (rib_sweep_client(&sweep, max) == max && max) {
 			event_add_timer(zrouter.master, zebra_gr_delete_stale_route_table_afi, gac,

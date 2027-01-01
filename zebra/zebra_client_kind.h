@@ -67,6 +67,7 @@ enum zebra_gr_keeper {
 	KIND(label_ranges, "label ranges", NOBODY, NONE)                                          \
 	KIND(srv6_sids, "SRv6 SIDs", NOBODY, NONE)                                                \
 	KIND(bfd_requests, "BFD requests", NOBODY, NONE)                                          \
+	KIND(router_advertisements, "router advertisements", ITS_VRF, UNICAST)                    \
 	KIND(protodown, "ports held down", NOBODY, NONE)                                          \
 	KIND(unicast_routes, "unicast routes", ITS_VRF, UNICAST)                                  \
 	/* no client says that they are complete */                                               \

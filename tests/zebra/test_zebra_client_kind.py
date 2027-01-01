@@ -27,6 +27,7 @@ KINDS = [
     "label ranges",
     "SRv6 SIDs",
     "BFD requests",
+    "router advertisements",
     "ports held down",
     "unicast routes",
     "routes of another SAFI",
