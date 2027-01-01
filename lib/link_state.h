@@ -964,6 +964,14 @@ extern struct ls_message *ls_parse_msg(struct stream *s);
 extern void ls_delete_msg(struct ls_message *msg);
 
 /**
+ * Delete a parsed message that no Link State Database took, with its data, whatever
+ * its event.
+ *
+ * @param msg	Link State Message to be deleted
+ */
+extern void ls_drop_msg(struct ls_message *msg);
+
+/**
  * Send Link State Message as new ZAPI Opaque message of type Link State.
  * If destination is not NULL, message is sent as Unicast otherwise it is
  * broadcast to all registered daemon.

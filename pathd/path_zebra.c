@@ -298,7 +298,11 @@ static int path_zebra_opaque_msg_handler(ZAPI_CALLBACK_ARGS)
 		}
 
 		ret = path_ted_rcvd_message(msg);
-		ls_delete_msg(msg);
+		/* the database has the data of a message that it took */
+		if (ret)
+			ls_drop_msg(msg);
+		else
+			ls_delete_msg(msg);
 		/* Update local configuration after process update. */
 		path_ted_segment_list_refresh();
 		break;
