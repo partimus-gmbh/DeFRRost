@@ -33,3 +33,6 @@ for where in ["the VPN table", "a tenant that imports from it"]:
     TestBgpEvpnOutdated.okfail(
         "evpn outdated, two tenants are not compared, %s" % where
     )
+TestBgpEvpnOutdated.okfail(
+    "evpn outdated, two tenants import from each other, each of them"
+)
