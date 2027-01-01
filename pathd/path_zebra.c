@@ -90,6 +90,7 @@ static void path_zebra_connected(struct zclient *zclient)
 	zclient_send_reg_requests(zclient, VRF_DEFAULT);
 	zclient_send_router_id_update(zclient, ZEBRA_ROUTER_ID_ADD, AFI_IP6,
 				      VRF_DEFAULT);
+	path_ted_connected();
 
 	/* the binding labels in front of the policies, which go out with them */
 	path_label_session++;

@@ -2017,11 +2017,13 @@ static void ospf_zebra_connected(struct zclient *zclient)
 	struct listnode *node;
 
 	zclient_send_reg_requests(zclient, VRF_DEFAULT);
+	ospf_te_ls_register();
 
 	for (ALL_LIST_ELEMENTS_RO(om->ospf, node, ospf)) {
 		if (ospf->vrf_id != VRF_DEFAULT)
 			ospf_zebra_vrf_register(ospf);
 
+		ospf_ldp_sync_register(ospf);
 		if (ospf->nssa_default_import_check.refcnt)
 			ospf_zebra_import_default_route(ospf, false);
 

@@ -738,6 +738,24 @@ static void isis_zebra_redistribute_given(vrf_id_t vrf_id, afi_t afi)
 		isis_redist_given(isis, afi2family(afi));
 }
 
+/* One registration for the daemon: an area that exports its link state is enough. */
+static void isis_zebra_ls_exporter_register(void)
+{
+	struct isis *isis;
+	struct isis_area *area;
+
+	frr_each (isis_instance_list, &im->isis, isis) {
+		frr_each (isis_area_list, &isis->area_list, area) {
+			if (!IS_DISTRIBUTE_LS(area) &&
+			    !(IS_MPLS_TE(area->mta) && IS_EXPORT_TE(area->mta)))
+				continue;
+			if (isis_zebra_ls_register(true) != 0)
+				zlog_warn("Unable to register Link State");
+			return;
+		}
+	}
+}
+
 static void isis_zebra_disconnected(struct zclient *zclient)
 {
 	label_holds_lost();
@@ -755,6 +773,7 @@ static void isis_zebra_connected(struct zclient *zclient)
 	/* the blocks in front of the routes, which carry labels of them */
 	label_holds_connected();
 	isis_srv6_locators_request();
+	isis_zebra_ls_exporter_register();
 
 	/*
 	 * A (re)connected zebra has none of the routes we previously

@@ -74,6 +74,8 @@ struct ted_state {
 /* TED management functions */
 bool path_ted_is_initialized(void);
 void path_ted_init(struct event_loop *master);
+/* Another zebra, or another session: it knows no import, and what was missed is asked for. */
+void path_ted_connected(void);
 uint32_t path_ted_teardown(void);
 void path_ted_timer_sync_cancel(void);
 void path_ted_timer_refresh_cancel(void);
@@ -158,10 +160,8 @@ bool path_is_ted_enabled(void);
 
 /**
  * Turn mpls_te off
- *
- * @return		0 on success, 1 if could not unregister Link state
  */
-uint32_t path_ted_mpls_te_off(void);
+void path_ted_mpls_te_off(void);
 
 #ifdef __cplusplus
 }
