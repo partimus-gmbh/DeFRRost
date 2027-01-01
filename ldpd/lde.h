@@ -196,6 +196,7 @@ void fec_snap(struct lde_nbr *ln);
 void		 fec_tree_clear(void);
 struct fec_nh *fec_nh_find(struct fec_node *fn, int af, union ldpd_addr *nexthop,
 			   ifindex_t ifindex, uint8_t route_type, unsigned short route_instance);
+void fec_nh_set_remote_label(struct fec_node *fn, struct fec_nh *fnh, uint32_t label);
 void lde_kernel_insert(struct fec *fec, int af, union ldpd_addr *nexthop, ifindex_t ifindex,
 		       uint8_t priority, unsigned short route_type, int route_instance,
 		       void *zclient);

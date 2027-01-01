@@ -453,7 +453,7 @@ static void lde_send_all_klabel(struct iface *iface)
 					continue;
 
 				me = (struct lde_map *)fec;
-				fnh->remote_label = me->map.label;
+				fec_nh_set_remote_label(fn, fnh, me->map.label);
 				lde_send_change_klabel(fn, fnh);
 				break;
 			}
@@ -1522,7 +1522,7 @@ lde_nbr_del(struct lde_nbr *ln)
 	RB_FOREACH(f, fec_tree, &ft) {
 		fn = (struct fec_node *)f;
 
-		/* Update RLFA clients. */
+		/* the label of a PQ node */
 		lde_rlfa_update_clients(f, ln, MPLS_INVALID_LABEL);
 
 		LIST_FOREACH(fnh, &fn->nexthops, entry) {
@@ -1565,7 +1565,7 @@ lde_nbr_del(struct lde_nbr *ln)
 			}
 
 			lde_send_delete_klabel(fn, fnh);
-			fnh->remote_label = NO_LABEL;
+			fec_nh_set_remote_label(fn, fnh, NO_LABEL);
 		}
 	}
 
@@ -1662,10 +1662,10 @@ lde_nbr_addr_update(struct lde_nbr *ln, struct lde_addr *lde_addr, int removed)
 
 			if (removed) {
 				lde_send_delete_klabel(fn, fnh);
-				fnh->remote_label = NO_LABEL;
+				fec_nh_set_remote_label(fn, fnh, NO_LABEL);
 			} else {
 				me = (struct lde_map *)fec;
-				fnh->remote_label = me->map.label;
+				fec_nh_set_remote_label(fn, fnh, me->map.label);
 				lde_send_change_klabel(fn, fnh);
 			}
 			break;

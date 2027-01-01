@@ -196,6 +196,9 @@ void lde_rlfa_label_update(const struct fec *fec)
 
 		if (!IPV4_ADDR_SAME(&rnode->pq_address, &fec->u.ipv4.prefix))
 			continue;
+		/* without the label of the PQ node the clients have no path */
+		if (rnode->pq_label == MPLS_INVALID_LABEL)
+			continue;
 
 		RB_FOREACH (rclient, ldp_rlfa_client_head, &rnode->clients)
 			lde_rlfa_client_send(rclient);
@@ -209,8 +212,11 @@ void lde_rlfa_check(struct ldp_rlfa_client *rclient)
 	struct fec fec;
 	union ldpd_addr pq_address = {};
 
+	/* the LSR ID is known before the addresses are */
 	pq_address.v4 = rclient->node->pq_address;
-	ln = lde_nbr_find_by_addr(AF_INET, &pq_address);
+	ln = lde_nbr_find_by_lsrid(pq_address.v4);
+	if (!ln)
+		ln = lde_nbr_find_by_addr(AF_INET, &pq_address);
 	if (!ln)
 		return;
 
@@ -224,8 +230,9 @@ void lde_rlfa_check(struct ldp_rlfa_client *rclient)
 }
 
 /*
- * Check if there's any registered RLFA client for this prefix/neighbor (PQ
- * node) and notify about the updated label.
+ * The label that a neighbor has for a prefix. Clients that have this neighbor
+ * as the PQ node of the prefix are told when it is another one. The label to
+ * reach a PQ node is told where it is set, fec_nh_set_remote_label().
  */
 void lde_rlfa_update_clients(struct fec *fec, struct lde_nbr *ln,
 			     uint32_t label)
@@ -235,14 +242,13 @@ void lde_rlfa_update_clients(struct fec *fec, struct lde_nbr *ln,
 
 	lde_fec2prefix(fec, &rlfa_dest);
 	rnode = rlfa_node_find(&rlfa_dest, ln->id);
-	if (rnode) {
+	if (rnode && rnode->pq_label != label) {
 		struct ldp_rlfa_client *rclient;
 
 		rnode->pq_label = label;
 		RB_FOREACH (rclient, ldp_rlfa_client_head, &rnode->clients)
 			lde_rlfa_client_send(rclient);
-	} else
-		lde_rlfa_label_update(fec);
+	}
 }
 
 void ldpe_rlfa_init(struct ldp_rlfa_client *rclient)
