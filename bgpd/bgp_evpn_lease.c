@@ -80,44 +80,41 @@ static void lease_error(int error)
 	lm.error = error;
 }
 
-/*
- * The socket never makes the one wait who writes, and zebra sends nothing on it. Not a
- * struct zclient: that one belongs to a thread, and this connection to the mutex.
- */
-static enum evpn_lease_beat_result lease_connect(void)
+static enum evpn_lease_beat_result lease_lost(int *error)
 {
-	int error = 0;
-
-	lm.sock = socket(zclient_addr.ss_family, SOCK_STREAM, 0);
-	if (lm.sock < 0) {
-		lease_error(errno);
-		return EVPN_LEASE_BEAT_LOST;
-	}
-	set_cloexec(lm.sock);
-	if (set_nonblocking(lm.sock) < 0 ||
-	    (connect(lm.sock, (struct sockaddr *)&zclient_addr, zclient_addr_len) < 0 &&
-	     errno != EINPROGRESS))
-		error = errno;
-	lease_error(error);
-	if (!error)
-		return EVPN_LEASE_BEAT_WHOLE;
-	close(lm.sock);
+	*error = errno;
+	if (lm.sock >= 0)
+		close(lm.sock);
 	lm.sock = -1;
 	return EVPN_LEASE_BEAT_LOST;
 }
 
+/*
+ * The socket never makes the one wait who writes, and zebra sends nothing on it. Not a
+ * struct zclient: that one belongs to a thread, and this connection to the mutex.
+ */
+static enum evpn_lease_beat_result lease_connect(int *error)
+{
+	lm.sock = socket(zclient_addr.ss_family, SOCK_STREAM, 0);
+	if (lm.sock < 0)
+		return lease_lost(error);
+	set_cloexec(lm.sock);
+	if (set_nonblocking(lm.sock) < 0 ||
+	    (connect(lm.sock, (struct sockaddr *)&zclient_addr, zclient_addr_len) < 0 &&
+	     errno != EINPROGRESS))
+		return lease_lost(error);
+	return EVPN_LEASE_BEAT_WHOLE;
+}
+
 /* What is left of the message, as far as the socket takes it */
-static enum evpn_lease_beat_result lease_write(void)
+static enum evpn_lease_beat_result lease_write(int *error)
 {
 	const ssize_t num = write(lm.sock, lm.msg + lm.msg_at, lm.msg_len - lm.msg_at);
 
 	if (num < 0 && ERRNO_IO_RETRY(errno))
 		return EVPN_LEASE_BEAT_LATER;
-	if (num < 0) {
-		close(lm.sock);
-		lm.sock = -1;
-		return EVPN_LEASE_BEAT_LOST;
-	}
+	if (num < 0)
+		return lease_lost(error);
 	lm.msg_at += num;
 	return lm.msg_at < lm.msg_len ? EVPN_LEASE_BEAT_PART : EVPN_LEASE_BEAT_WHOLE;
 }
@@ -147,6 +144,7 @@ static void lease_publish(void)
 {
 	enum evpn_lease_beat_result result;
 	enum evpn_lease_beat_todo what;
+	int error = 0;
 
 	if (!evpn_lease_now()) {
 		lease_error(ENOTSUP);
@@ -155,14 +153,17 @@ static void lease_publish(void)
 	evpn_lease_beat_due(&lm.beat);
 	while ((what = evpn_lease_beat_next(&lm.beat)) != EVPN_LEASE_BEAT_NOTHING) {
 		if (what == EVPN_LEASE_BEAT_CONNECT) {
-			result = lease_connect();
+			result = lease_connect(&error);
 		} else {
 			if (what != EVPN_LEASE_BEAT_REST)
 				lease_message(what);
-			result = lease_write();
+			result = lease_write(&error);
 		}
 		evpn_lease_beat_done(&lm.beat, what, result);
 	}
+	/* until zebra has taken a HELLO again */
+	if (lm.beat.greeted || error)
+		lease_error(lm.beat.greeted ? 0 : error);
 }
 
 /* Under the mutex. */
