@@ -4913,6 +4913,7 @@ static int dplane_ctx_tc_qdisc_init(struct zebra_dplane_ctx *ctx,
 	ctx->zd_op = op;
 	ctx->zd_status = ZEBRA_DPLANE_REQUEST_SUCCESS;
 	ctx->zd_ifindex = qdisc->qdisc.ifindex;
+	ctx->zd_seq = qdisc->asked.request;
 	ctx->u.tc_qdisc.session = qdisc->by.number;
 	ctx->u.tc_qdisc.kind = qdisc->qdisc.kind;
 	ctx->u.tc_qdisc.kind_str = tc_qdisc_kind2str(qdisc->qdisc.kind);
@@ -4935,6 +4936,7 @@ static int dplane_ctx_tc_class_init(struct zebra_dplane_ctx *ctx,
 	ctx->zd_status = ZEBRA_DPLANE_REQUEST_SUCCESS;
 	ctx->zd_ifindex = class->class.ifindex;
 
+	ctx->zd_seq = class->asked.request;
 	ctx->u.tc_class.session = class->by.number;
 	ctx->u.tc_class.handle = class->class.handle;
 	ctx->u.tc_class.kind = class->class.kind;
@@ -4959,6 +4961,7 @@ static int dplane_ctx_tc_filter_init(struct zebra_dplane_ctx *ctx,
 	ctx->zd_status = ZEBRA_DPLANE_REQUEST_SUCCESS;
 	ctx->zd_ifindex = filter->filter.ifindex;
 
+	ctx->zd_seq = filter->asked.request;
 	ctx->u.tc_filter.session = filter->by.number;
 	ctx->zd_req_id = filter->req_id;
 	dplane_ctx_set_track(ctx, filter->track);

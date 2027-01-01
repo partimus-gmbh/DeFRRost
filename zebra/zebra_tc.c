@@ -228,6 +228,29 @@ static struct zebra_tc_qdisc *tc_qdisc_release(struct zebra_tc_qdisc *qdisc,
 	return tc_qdisc_free(lookup, free_data);
 }
 
+/* A client says that it wants the qdisc, as somebody may have said before. */
+static void tc_qdisc_wanted(struct zebra_tc_qdisc *qdisc)
+{
+	const struct zebra_tc_result result = {
+		.op = DPLANE_OP_TC_QDISC_INSTALL,
+		.session = qdisc->by.number,
+		.done = true,
+		.ifindex = qdisc->qdisc.ifindex,
+	};
+
+	switch (zebra_asked_again(&qdisc->asked)) {
+	case ZEBRA_ASK:
+		zebra_asked_by(&qdisc->asked, zebra_router_get_next_sequence());
+		(void)dplane_tc_qdisc_install(qdisc);
+		break;
+	case ZEBRA_ASK_WAITS:
+		break;
+	case ZEBRA_ASK_INSTALLED:
+		zsend_tc_notify_owner(&result);
+		break;
+	}
+}
+
 void zebra_tc_qdisc_install(struct zebra_tc_qdisc *qdisc)
 {
 	if (IS_ZEBRA_DEBUG_TC)
@@ -247,15 +270,16 @@ void zebra_tc_qdisc_install(struct zebra_tc_qdisc *qdisc)
 			(void)dplane_tc_qdisc_uninstall(old);
 			new = hash_get(zrouter.qdisc_hash, qdisc,
 				       tc_qdisc_alloc_intern);
-			(void)dplane_tc_qdisc_install(new);
+			tc_qdisc_wanted(new);
 			zebra_tc_qdisc_free(old);
 		} else {
 			found->by = qdisc->by;
+			tc_qdisc_wanted(found);
 		}
 	} else {
 		new = hash_get(zrouter.qdisc_hash, qdisc,
 			       tc_qdisc_alloc_intern);
-		(void)dplane_tc_qdisc_install(new);
+		tc_qdisc_wanted(new);
 	}
 }
 
@@ -358,6 +382,7 @@ void zebra_tc_class_add(struct zebra_tc_class *class)
 
 	struct zebra_tc_class *found;
 	struct zebra_tc_class *new;
+	struct zebra_asked asked;
 
 	/*
 	 * We find the class in the hash by (ifindex, handle) directly, and by
@@ -369,7 +394,10 @@ void zebra_tc_class_add(struct zebra_tc_class *class)
 	found = hash_lookup(zrouter.class_hash, class);
 	new = hash_get(zrouter.class_hash, class, tc_class_alloc_intern);
 	/* who asks for it again has it, as it is asked for now */
+	asked = new->asked;
 	*new = *class;
+	new->asked = asked;
+	zebra_asked_by(&new->asked, zebra_router_get_next_sequence());
 
 	if (found)
 		(void)dplane_tc_class_update(new);
@@ -496,10 +524,14 @@ void zebra_tc_filter_add(struct zebra_tc_filter *filter)
 
 	struct zebra_tc_filter *found;
 	struct zebra_tc_filter *new;
+	struct zebra_asked asked;
 
 	found = hash_lookup(zrouter.filter_hash, filter);
 	new = hash_get(zrouter.filter_hash, filter, tc_filter_alloc_intern);
+	asked = new->asked;
 	*new = *filter;
+	new->asked = asked;
+	zebra_asked_by(&new->asked, zebra_router_get_next_sequence());
 
 	if (found)
 		(void)dplane_tc_filter_update(new);
@@ -636,35 +668,52 @@ void zebra_tc_filter_handle_notify(struct zebra_dplane_ctx *ctx)
 }
 
 /*
- * A ZAPI client's add the kernel refused left nothing in the kernel:
- * its entry leaves the client's table, so that the table holds what is
- * installed.
+ * The answer to a request of a ZAPI client to have an object. The last one is for who
+ * wants the object now, and what the kernel does not have leaves the client's table with
+ * it, so that the table holds what is installed. Any other is for who asked.
  */
-static void tc_result_release(const struct zebra_tc_result *result)
+static void tc_result_settle(struct zebra_tc_result *result, uint64_t request)
 {
 	switch (result->op) {
 	case DPLANE_OP_TC_QDISC_INSTALL: {
-		struct zebra_tc_qdisc qdisc = {
+		const struct zebra_tc_qdisc key = {
 			.qdisc.ifindex = result->ifindex,
 			.qdisc.kind = result->qdisc_kind,
 		};
+		struct zebra_tc_qdisc *qdisc = hash_lookup(zrouter.qdisc_hash, &key);
 
-		tc_qdisc_release(&qdisc, true);
+		if (!qdisc || !zebra_asked_answered(&qdisc->asked, request, result->done))
+			return;
+		result->session = qdisc->by.number;
+		if (!qdisc->asked.installed)
+			tc_qdisc_free(qdisc, true);
 		break;
 	}
-	case DPLANE_OP_TC_CLASS_ADD: {
-		struct zebra_tc_class class = {
+	case DPLANE_OP_TC_CLASS_ADD:
+	case DPLANE_OP_TC_CLASS_UPDATE: {
+		const struct zebra_tc_class key = {
 			.class.ifindex = result->ifindex,
 			.class.handle = result->class_handle,
 		};
+		struct zebra_tc_class *class = hash_lookup(zrouter.class_hash, &key);
 
-		tc_class_release(&class, true);
+		if (!class || !zebra_asked_answered(&class->asked, request, result->done))
+			return;
+		result->session = class->by.number;
+		if (!class->asked.installed)
+			tc_class_free(class, true);
 		break;
 	}
-	case DPLANE_OP_TC_FILTER_ADD: {
-		struct zebra_tc_filter filter = { .filter = *result->filter };
+	case DPLANE_OP_TC_FILTER_ADD:
+	case DPLANE_OP_TC_FILTER_UPDATE: {
+		const struct zebra_tc_filter key = { .filter = *result->filter };
+		struct zebra_tc_filter *filter = hash_lookup(zrouter.filter_hash, &key);
 
-		tc_filter_release(&filter, true);
+		if (!filter || !zebra_asked_answered(&filter->asked, request, result->done))
+			return;
+		result->session = filter->by.number;
+		if (!filter->asked.installed)
+			tc_filter_free(filter, true);
 		break;
 	}
 	default:
@@ -712,8 +761,7 @@ void zebra_tc_dplane_result(struct zebra_dplane_ctx *ctx)
 			   result.done ? "done" : safe_strerror(result.error));
 
 	if (result.session) {
-		if (!result.done)
-			tc_result_release(&result);
+		tc_result_settle(&result, dplane_ctx_get_seq(ctx));
 		zsend_tc_notify_owner(&result);
 	}
 

@@ -111,9 +111,9 @@ struct zebra_client_end {
  * of it. The answer is the object's: it goes to who wants the object by then.
  */
 struct zebra_asked {
-	/* the number of the request to have it, which its answer brings back, 0: none */
-	uint64_t request;
-	/* that one has no answer yet */
+	/* the numbers of the first and the last request to have it, which the answers bring back */
+	uint64_t first, request;
+	/* the last one has no answer yet */
 	bool waits;
 	/* the dataplane has the object, as it was asked for at some time */
 	bool installed;
@@ -135,8 +135,8 @@ extern enum zebra_asked_next zebra_asked_again(const struct zebra_asked *asked);
 extern void zebra_asked_by(struct zebra_asked *asked, uint64_t request);
 
 /*
- * The answer to a request came. False: it is not the one to the last request, and says
- * nothing about the object as it is now.
+ * The answer to a request to have the object came. False: it is not the one to the last
+ * request, which is still to come, or it is about an object that was there before.
  */
 extern bool zebra_asked_answered(struct zebra_asked *asked, uint64_t request, bool done);
 

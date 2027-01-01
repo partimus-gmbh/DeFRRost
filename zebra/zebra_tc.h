@@ -31,18 +31,21 @@ extern "C" {
 /* by: the ZAPI session that asked last, and is answered. Number 0: zebra asks for itself. */
 struct zebra_tc_qdisc {
 	struct zebra_sayer by;
+	struct zebra_asked asked;
 
 	struct tc_qdisc qdisc;
 };
 
 struct zebra_tc_class {
 	struct zebra_sayer by;
+	struct zebra_asked asked;
 
 	struct tc_class class;
 };
 
 struct zebra_tc_filter {
 	struct zebra_sayer by;
+	struct zebra_asked asked;
 	/* the requester's identity of the operation, in its result: 0 none */
 	uint32_t req_id;
 	/* tells the requester where the operation is, NULL if it does not ask */

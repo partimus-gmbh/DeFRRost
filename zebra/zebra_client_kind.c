@@ -36,17 +36,21 @@ enum zebra_asked_next zebra_asked_again(const struct zebra_asked *asked)
 
 void zebra_asked_by(struct zebra_asked *asked, uint64_t request)
 {
+	if (!asked->first)
+		asked->first = request;
 	asked->request = request;
 	asked->waits = true;
 }
 
 bool zebra_asked_answered(struct zebra_asked *asked, uint64_t request, bool done)
 {
-	if (!asked->waits || asked->request != request)
+	if (!asked->waits || request < asked->first || request > asked->request)
 		return false;
-	asked->waits = false;
 	/* one that is refused leaves what there was */
 	asked->installed = asked->installed || done;
+	if (request != asked->request)
+		return false;
+	asked->waits = false;
 	return true;
 }
 
