@@ -73,6 +73,10 @@ for case in [
     "who is told of a receiver sends to that one alone",
     "a late end is no end of the receiver",
     "the end of the last one is told",
+    "who asks is told once of each session that receives, whenever the old ones end",
+    "a receiver in the name of another, each order of three",
+    "one that asks in the name of another, each order of three",
+    "the next session takes back what the one before said",
     "a turn has an end inside of what one client sent",
 ]:
     TestZebraClientState.okfail("opaque registration, " + case)

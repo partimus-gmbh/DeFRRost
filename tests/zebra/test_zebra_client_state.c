@@ -124,6 +124,12 @@ static _Atomic unsigned int opaque_got[256];
 static struct zserv *_Atomic opaque_to[256];
 /* how often it was said that a type has a receiver, and that it has none any more */
 static _Atomic unsigned int opaque_notified[2];
+/* the same for each of some sessions that asked */
+#define OPAQUE_ASKERS 8
+static struct {
+	struct zserv *_Atomic client;
+	_Atomic unsigned int told[2];
+} opaque_askers[OPAQUE_ASKERS];
 
 /*
  * While closed the thread of the opaque messages waits at the next one that it hands on,
@@ -164,8 +170,14 @@ int __wrap_zserv_send_message(struct zserv *client, struct stream *msg)
 		opaque_to[type] = client;
 		opaque_got[type]++;
 	} else if (hdr.command == ZEBRA_OPAQUE_NOTIFY) {
+		bool none;
+
 		(void)stream_getc(msg);
-		opaque_notified[!stream_getc(msg)]++;
+		none = !stream_getc(msg);
+		opaque_notified[none]++;
+		for (size_t i = 0; i < array_size(opaque_askers); i++)
+			if (opaque_askers[i].client == client)
+				opaque_askers[i].told[none]++;
 	} else {
 		told = client;
 	}
@@ -742,16 +754,22 @@ static unsigned int opaque_lasts;
 
 static struct zserv *observer;
 
-/* The client asks for messages, for itself or for another session. */
-static void opaque_registers(struct zserv *client, const struct zserv *receiver, uint32_t type)
+/* The client asks for messages or takes that back, for itself or for another session. */
+static void opaque_registration(struct zserv *client, const struct zserv *receiver, uint32_t type,
+				bool on)
 {
-	struct stream *s = message(ZEBRA_OPAQUE_REGISTER);
+	struct stream *s = message(on ? ZEBRA_OPAQUE_REGISTER : ZEBRA_OPAQUE_UNREGISTER);
 
 	stream_putl(s, type);
 	stream_putc(s, receiver->proto);
 	stream_putw(s, receiver->instance);
 	stream_putl(s, receiver->session_id);
 	says(client, s);
+}
+
+static void opaque_registers(struct zserv *client, const struct zserv *receiver, uint32_t type)
+{
+	opaque_registration(client, receiver, type, true);
 }
 
 static void opaque_says(const struct life *life, unsigned int n)
@@ -853,20 +871,32 @@ static bool opaque_heard(unsigned int receiver, unsigned int none)
 	return opaque_notified[0] == receiver && opaque_notified[1] == none;
 }
 
+/* The client wants that whose hears of the receivers of the type, or takes that back. */
+static void opaque_question(struct zserv *client, const struct zserv *whose, uint32_t type, bool on)
+{
+	struct stream *s = message(ZEBRA_OPAQUE_NOTIFY);
+
+	stream_putc(s, 1);
+	stream_putc(s, on);
+	stream_putl(s, type);
+	stream_putc(s, whose->proto);
+	stream_putw(s, whose->instance);
+	stream_putl(s, whose->session_id);
+	says(client, s);
+}
+
+static void opaque_asks(struct zserv *client, uint32_t type)
+{
+	opaque_question(client, client, type, true);
+}
+
 /* The observer hears of a receiver and sends to it. That one ends in between. */
 static void opaque_receiver_ends(void)
 {
 	struct life old = begins(ZEBRA_ROUTE_LDP, 0), new;
-	struct stream *s = message(ZEBRA_OPAQUE_NOTIFY);
 	bool ok;
 
-	stream_putc(s, 1);
-	stream_putc(s, 1);
-	stream_putl(s, 10);
-	stream_putc(s, observer->proto);
-	stream_putw(s, observer->instance);
-	stream_putl(s, observer->session_id);
-	says(observer, s);
+	opaque_asks(observer, 10);
 	opaque_says(&old, 0);
 	ok = opaque_heard(1, 0);
 
@@ -888,7 +918,7 @@ static void opaque_receiver_ends(void)
 	check("opaque registration", "who is told of a receiver sends to that one alone",
 	      ok && opaque_got[10] == 1 && opaque_to[10] == new.client);
 
-	/* the next session registers in front of the late end: nothing was without a receiver */
+	/* the next session registers in front of the late end: it is another receiver */
 	old = new;
 	new = begins(ZEBRA_ROUTE_LDP, 0);
 	opaque_says(&new, 0);
@@ -898,9 +928,289 @@ static void opaque_receiver_ends(void)
 	ends(&old);
 	opaque_sent_to(new.client, 10);
 	check("opaque registration", "a late end is no end of the receiver",
-	      opaque_heard(2, 1) && ok && opaque_got[10] == 3);
+	      opaque_heard(3, 1) && ok && opaque_got[10] == 3);
 	ends(&new);
-	check("opaque registration", "the end of the last one is told", opaque_heard(2, 2));
+	check("opaque registration", "the end of the last one is told", opaque_heard(3, 2));
+}
+
+/* what the sessions of a daemon that receives and of one that asks do */
+enum opaque_thing {
+	/* the next session, which says what it wants. The one before can be there still. */
+	RECEIVER_COMES,
+	ASKER_COMES,
+	/* the last session says it once more */
+	RECEIVER_AGAIN,
+	ASKER_AGAIN,
+	/* zebra sees the end of the first session that is there */
+	RECEIVER_ENDS,
+	ASKER_ENDS,
+	OPAQUE_THINGS,
+};
+#define OPAQUE_ROW 5
+static_assert(OPAQUE_ROW < OPAQUE_ASKERS, "a session for each step, and the observer");
+#define OPAQUE_OBSERVER (OPAQUE_ASKERS - 1)
+#define OPAQUE_ASKED	20
+
+/*
+ * Whether each session that asks is told of each session that receives once, and of
+ * the end of the last one. So is the observer, which asked before and hears nothing of
+ * the others that ask. possible: there was a session for each step.
+ */
+static bool opaque_row_holds(const enum opaque_thing *row, size_t count, bool *possible)
+{
+	/* of the receiver and of the asker, by the step */
+	struct life lives[2][OPAQUE_ROW];
+	size_t first[2] = {}, next[2] = {};
+	unsigned int due[OPAQUE_ASKERS][2] = {};
+	bool ok = true;
+
+	*possible = true;
+	for (size_t i = 0; i < array_size(opaque_askers); i++) {
+		opaque_askers[i].client = NULL;
+		opaque_askers[i].told[0] = opaque_askers[i].told[1] = 0;
+	}
+	opaque_askers[OPAQUE_OBSERVER].client = observer;
+	for (size_t i = 0; i < count && *possible; i++) {
+		const size_t who = row[i] % 2;
+		const bool receives = first[0] < next[0], asks = first[1] < next[1];
+
+		switch (row[i]) {
+		case RECEIVER_COMES:
+			lives[0][next[0]] = begins(ZEBRA_ROUTE_OSPF, 0);
+			opaque_says(&lives[0][next[0]++], OPAQUE_ASKED - 10);
+			due[OPAQUE_OBSERVER][0]++;
+			if (asks)
+				due[next[1] - 1][0]++;
+			break;
+		case ASKER_COMES:
+			lives[1][next[1]] = begins(ZEBRA_ROUTE_SRTE, 0);
+			opaque_askers[next[1]].client = lives[1][next[1]].client;
+			opaque_asks(lives[1][next[1]++].client, OPAQUE_ASKED);
+			if (receives)
+				due[next[1] - 1][0]++;
+			break;
+		case RECEIVER_AGAIN:
+			*possible = receives;
+			if (receives)
+				opaque_says(&lives[0][next[0] - 1], OPAQUE_ASKED - 10);
+			break;
+		case ASKER_AGAIN:
+			*possible = asks;
+			if (asks)
+				opaque_asks(lives[1][next[1] - 1].client, OPAQUE_ASKED);
+			break;
+		case RECEIVER_ENDS:
+		case ASKER_ENDS:
+			*possible = first[who] < next[who];
+			if (!*possible)
+				break;
+			/* what is on its way to one that ends is not told */
+			opaque_done();
+			ends(&lives[who][first[who]++]);
+			if (who || first[0] < next[0])
+				break;
+			due[OPAQUE_OBSERVER][1]++;
+			if (asks)
+				due[next[1] - 1][1]++;
+			break;
+		case OPAQUE_THINGS:
+			break;
+		}
+	}
+	opaque_done();
+	for (size_t i = 0; i < array_size(opaque_askers); i++)
+		ok = ok && opaque_askers[i].told[0] == due[i][0] &&
+		     opaque_askers[i].told[1] == due[i][1];
+	for (size_t who = 0; who < 2; who++)
+		while (first[who] < next[who])
+			ends(&lives[who][first[who]++]);
+	opaque_done();
+	return ok || !*possible;
+}
+
+/* Every order of what two sessions of each do, and of when zebra sees their ends. */
+static void opaque_each_session_once(void)
+{
+	static const char *const names[OPAQUE_THINGS] = {
+		"a receiver",	  "one asks",	     "the receiver again",
+		"one asks again", "a receiver ends", "one that asks ends",
+	};
+	enum opaque_thing row[OPAQUE_ROW];
+	unsigned int broken = 0;
+	size_t rows = 1, tried = 0;
+	bool possible;
+
+	opaque_asks(observer, OPAQUE_ASKED);
+	for (size_t count = 1; count <= OPAQUE_ROW; count++) {
+		rows *= OPAQUE_THINGS;
+		for (size_t number = 0; number < rows; number++) {
+			size_t rest = number;
+
+			for (size_t i = count; i; i--, rest /= OPAQUE_THINGS)
+				row[i - 1] = rest % OPAQUE_THINGS;
+			/* before one comes there is nothing */
+			if (row[0] > ASKER_COMES)
+				continue;
+			if (!opaque_row_holds(row, count, &possible) && broken++ < 5)
+				for (size_t i = 0; i < count; i++)
+					printf("%s%s", names[row[i]], i + 1 < count ? ", " : "\n");
+			tried += possible;
+		}
+	}
+	printf("%zu rows, %u broken\n", tried, broken);
+	check("opaque registration",
+	      "who asks is told once of each session that receives, whenever the old ones end",
+	      !broken);
+}
+
+/*
+ * One session has a name, and two others say things in that name as well. Each of the
+ * three registers, and takes back. Or the named one ends and the next one begins.
+ */
+enum opaque_name_thing {
+	NAMED_SAYS,
+	FIRST_SAYS,
+	SECOND_SAYS,
+	NAMED_TAKES_BACK,
+	FIRST_TAKES_BACK,
+	SECOND_TAKES_BACK,
+	NAMED_BEGINS_ANEW,
+	NAME_THINGS,
+};
+#define NAME_ROW      4
+#define NAME_SESSIONS 3
+#define NAME_RECEIVES 21
+#define NAME_ASKS     22
+
+/* A session of the name says that it receives, or that it wants to hear of receivers. */
+static void name_says(struct zserv *client, const struct zserv *named, bool asks, bool on)
+{
+	if (asks)
+		opaque_question(client, named, NAME_ASKS, on);
+	else
+		opaque_registration(client, named, NAME_RECEIVES, on);
+}
+
+/*
+ * asks: the name asks about receivers, and the observer is one. Otherwise the name is
+ * the receiver, and the observer asked. Who registered last holds the registration, and
+ * it alone can take it back. An answer goes to the session that asks. That there is a
+ * receiver is told when another session gets the messages than before.
+ */
+static bool name_row_holds(const enum opaque_name_thing *row, size_t count, bool asks)
+{
+	struct life named = begins(ZEBRA_ROUTE_OSPF, 0);
+	struct zserv *sessions[NAME_SESSIONS] = {
+		named.client,
+		session(ZEBRA_ROUTE_BFD, 0, 0, false),
+		session(ZEBRA_ROUTE_VRRP, 0, 0, false),
+	};
+	unsigned int due[OPAQUE_ASKERS][2] = {};
+	/* the place of the one that holds the registration */
+	size_t holder = NAME_SESSIONS;
+	/* the lives of the name, and the one that was told */
+	unsigned int life = 1, told_life = 0;
+	bool ok = true;
+
+	for (size_t i = 0; i < array_size(opaque_askers); i++) {
+		opaque_askers[i].client = i < NAME_SESSIONS ? sessions[i] : NULL;
+		opaque_askers[i].told[0] = opaque_askers[i].told[1] = 0;
+	}
+	opaque_askers[OPAQUE_OBSERVER].client = observer;
+	for (size_t i = 0; i < count; i++) {
+		const size_t who = row[i] % NAME_SESSIONS;
+
+		if (row[i] == NAMED_BEGINS_ANEW) {
+			opaque_done();
+			ends(&named);
+			named = begins(ZEBRA_ROUTE_OSPF, 0);
+			opaque_done();
+			opaque_askers[0].client = sessions[0] = named.client;
+			life++;
+			if (holder == 0) {
+				holder = NAME_SESSIONS;
+				due[OPAQUE_OBSERVER][1] += !asks;
+			}
+		} else if (row[i] >= NAMED_TAKES_BACK) {
+			name_says(sessions[who], named.client, asks, false);
+			if (holder == who) {
+				holder = NAME_SESSIONS;
+				due[OPAQUE_OBSERVER][1] += !asks;
+			}
+		} else {
+			name_says(sessions[who], named.client, asks, true);
+			if (asks)
+				due[who][0] += holder != who;
+			else
+				due[OPAQUE_OBSERVER][0] += holder == NAME_SESSIONS ||
+							   told_life != life;
+			told_life = life;
+			holder = who;
+		}
+	}
+	if (asks) {
+		/* one more receiver: the name hears of it if it is still registered */
+		opaque_registration(sessions[1], sessions[1], NAME_ASKS, true);
+		due[0][0] += holder < NAME_SESSIONS;
+	}
+	opaque_done();
+	for (size_t i = 0; i < array_size(opaque_askers); i++)
+		ok = ok && opaque_askers[i].told[0] == due[i][0] &&
+		     opaque_askers[i].told[1] == due[i][1];
+	ends(&named);
+	zserv_close_client(sessions[1]);
+	zserv_close_client(sessions[2]);
+	opaque_done();
+	return ok;
+}
+
+static void opaque_name_of_another(bool asks, const char *what)
+{
+	static const char *const names[NAME_THINGS] = {
+		"it says",	  "one says",		"another says",	  "it takes back",
+		"one takes back", "another takes back", "it begins anew",
+	};
+	enum opaque_name_thing row[NAME_ROW];
+	unsigned int broken = 0;
+	size_t rows = 1, tried = 0;
+
+	if (asks)
+		opaque_registers(observer, observer, NAME_ASKS);
+	else
+		opaque_asks(observer, NAME_RECEIVES);
+	for (size_t count = 1; count <= NAME_ROW; count++) {
+		rows *= NAME_THINGS;
+		for (size_t number = 0; number < rows; number++, tried++) {
+			size_t rest = number;
+
+			for (size_t i = count; i; i--, rest /= NAME_THINGS)
+				row[i - 1] = rest % NAME_THINGS;
+			if (!name_row_holds(row, count, asks) && broken++ < 5)
+				for (size_t i = 0; i < count; i++)
+					printf("%s%s", names[row[i]], i + 1 < count ? ", " : "\n");
+		}
+	}
+	printf("%zu rows, %u broken\n", tried, broken);
+	check("opaque registration", what, !broken);
+}
+
+/* The next session takes back what the one before registered, which is there still. */
+static void opaque_next_takes_back(void)
+{
+	struct life old = begins(ZEBRA_ROUTE_OSPF, 0), new;
+
+	opaque_askers[OPAQUE_OBSERVER].told[0] = opaque_askers[OPAQUE_OBSERVER].told[1] = 0;
+	opaque_registration(old.client, old.client, NAME_RECEIVES, true);
+	opaque_done();
+	new = begins(ZEBRA_ROUTE_OSPF, 0);
+	opaque_registration(new.client, new.client, NAME_RECEIVES, false);
+	opaque_done();
+	check("opaque registration", "the next session takes back what the one before said",
+	      opaque_askers[OPAQUE_OBSERVER].told[0] == 1 &&
+		      opaque_askers[OPAQUE_OBSERVER].told[1] == 1);
+	ends(&old);
+	ends(&new);
+	opaque_done();
 }
 
 /* One client sends more than the thread takes in a turn, at once. */
@@ -2433,6 +2743,10 @@ int main(int argc, char **argv)
 	opaque_to_an_ended_one();
 	opaque_for_another_session();
 	opaque_receiver_ends();
+	opaque_each_session_once();
+	opaque_name_of_another(false, "a receiver in the name of another, each order of three");
+	opaque_name_of_another(true, "one that asks in the name of another, each order of three");
+	opaque_next_takes_back();
 	opaque_in_turns();
 	restart_keeps_ra();
 	same_range_again();
