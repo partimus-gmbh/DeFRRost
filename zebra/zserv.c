@@ -1108,6 +1108,21 @@ struct zserv *zserv_acquire_client(uint8_t proto, unsigned short instance,
 	return client;
 }
 
+struct zserv *zserv_acquire_client_of_number(uint32_t number)
+{
+	struct zserv *client, *found = NULL;
+
+	frr_with_mutex (&client_mutex) {
+		frr_each (zserv_client_list, &zrouter.client_list, client)
+			if (zserv_client_number(client) == number && !client->is_closed)
+				found = client;
+		if (found)
+			found->busy_count++;
+	}
+
+	return found;
+}
+
 /*
  * Release a client object that was acquired with the acquire_client() api.
  * After this has been called, the caller must not use the client pointer -

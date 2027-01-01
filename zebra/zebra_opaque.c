@@ -25,9 +25,12 @@ struct opq_client_reg {
 	/* the session that registered it last */
 	struct zebra_sayer by;
 
+	/* the session that gets the messages, by its name */
 	int proto;
 	int instance;
 	uint32_t session_id;
+	/* it is the one that registered, and no other one of that name */
+	bool for_itself;
 
 	int flags;
 
@@ -61,11 +64,17 @@ static struct opq_regh_head opq_reg_hash;
 
 PREDECL_DLIST(opq_work);
 
+/* The session that sent messages. */
+struct opq_sender {
+	struct zebra_sayer by;
+	uint32_t session_id;
+};
+
 /* What a session sent, or its end behind all that it sent. */
 struct opq_work {
 	struct opq_work_item item;
 
-	struct zebra_sayer by;
+	struct opq_sender from;
 	struct stream_fifo msgs;
 
 	bool ended;
@@ -121,11 +130,11 @@ static const char LOG_NAME[] = "Zebra Opaque";
 static void process_messages(struct event *event);
 static void opq_work_free(struct opq_work *work);
 static void opq_session_ended(const struct zebra_client_end *end);
-static int handle_opq_registration(const struct zebra_sayer *by, struct stream *msg);
+static int handle_opq_registration(const struct opq_sender *from, struct stream *msg);
 static int handle_opq_unregistration(struct stream *msg);
-static int handle_opq_notif_req(const struct zebra_sayer *by, struct stream *msg);
+static int handle_opq_notif_req(const struct opq_sender *from, struct stream *msg);
 static int handle_opq_notif_unreg(const struct zapi_opaque_notif_info *info);
-static int dispatch_opq_messages(const struct zebra_sayer *by, struct stream_fifo *msg_fifo);
+static int dispatch_opq_messages(const struct opq_sender *from, struct stream_fifo *msg_fifo);
 static struct opq_msg_reg *opq_reg_lookup(uint32_t type);
 static bool opq_client_match(const struct opq_client_reg *client,
 			     const struct zapi_opaque_reg_info *info);
@@ -133,7 +142,7 @@ static bool opq_client_notif_match(const struct opq_client_reg *client,
 				   const struct zapi_opaque_notif_info *info);
 static struct opq_msg_reg *opq_reg_alloc(uint32_t type);
 static void opq_reg_free(struct opq_msg_reg **reg);
-static struct opq_client_reg *opq_client_alloc(const struct zebra_sayer *by, uint8_t proto,
+static struct opq_client_reg *opq_client_alloc(const struct opq_sender *from, uint8_t proto,
 					       uint16_t instance, uint32_t session_id);
 static void opq_client_free(struct opq_client_reg **client);
 static const char *opq_client2str(char *buf, size_t buflen,
@@ -278,7 +287,8 @@ uint32_t zebra_opaque_enqueue_batch(const struct zserv *client, struct stream_fi
 		return 0;
 
 	work = XCALLOC(MTYPE_OPQ, sizeof(*work));
-	work->by = zserv_sayer(client, opaque_registrations);
+	work->from.by = zserv_sayer(client, opaque_registrations);
+	work->from.session_id = client->session_id;
 	stream_fifo_init(&work->msgs);
 	while ((msg = stream_fifo_pop(batch))) {
 		stream_fifo_push(&work->msgs, msg);
@@ -318,6 +328,18 @@ static void opq_work_free(struct opq_work *work)
 	XFREE(MTYPE_OPQ, work);
 }
 
+/* The first n messages of work, as work of their own. */
+static struct opq_work *opq_work_split(struct opq_work *work, size_t n)
+{
+	struct opq_work *first = XCALLOC(MTYPE_OPQ, sizeof(*first));
+
+	first->from = work->from;
+	stream_fifo_init(&first->msgs);
+	while (n--)
+		stream_fifo_push(&first->msgs, stream_fifo_pop(&work->msgs));
+	return first;
+}
+
 /*
  * Pthread event loop, process the incoming message queue.
  */
@@ -339,8 +361,17 @@ static void process_messages(struct event *event)
 	 * one turn, and the ends of sessions between them.
 	 */
 	frr_with_mutex (&zo_info.mutex) {
-		while (i < zo_info.msgs_per_cycle && (work = opq_work_pop(&zo_info.in_queue))) {
-			i += stream_fifo_count_safe(&work->msgs);
+		while (i < zo_info.msgs_per_cycle && (work = opq_work_first(&zo_info.in_queue))) {
+			size_t left = zo_info.msgs_per_cycle - i;
+
+			if (stream_fifo_count_safe(&work->msgs) > left) {
+				/* the rest of it keeps its place */
+				work = opq_work_split(work, left);
+				i += left;
+			} else {
+				opq_work_del(&zo_info.in_queue, work);
+				i += stream_fifo_count_safe(&work->msgs);
+			}
 			opq_work_add_tail(&todo, work);
 		}
 
@@ -369,7 +400,7 @@ static void process_messages(struct event *event)
 		else if (work->ended)
 			opq_session_ended(&work->end);
 		else
-			dispatch_opq_messages(&work->by, &work->msgs);
+			dispatch_opq_messages(&work->from, &work->msgs);
 		opq_work_free(work);
 	}
 	opq_work_fini(&todo);
@@ -383,12 +414,13 @@ static void process_messages(struct event *event)
 }
 
 /*
- * Helper to acquire/lock a client session and send the message in 's'.
+ * Helper to acquire/lock the client session that is registered and send the message
+ * in 's'. One that registered for itself is the receiver and no later one of its name,
+ * which says for itself what it wants to get.
  * Note that 's' is enqueued for an io pthread, so don't free it
  * or touch it if this returns 'true'.
  */
-static bool opq_send_message(uint8_t proto, uint16_t instance,
-			     uint32_t session_id, struct stream *s)
+static bool opq_send_message(const struct opq_client_reg *reg, struct stream *s)
 {
 	bool ret = false;
 	struct zserv *zclient;
@@ -398,7 +430,9 @@ static bool opq_send_message(uint8_t proto, uint16_t instance,
 	 * acquire/release cycle for each client for each
 	 * message. Replace this with a batching version.
 	 */
-	zclient = zserv_acquire_client(proto, instance, session_id);
+	zclient = reg->for_itself
+			  ? zserv_acquire_client_of_number(reg->by.number)
+			  : zserv_acquire_client(reg->proto, reg->instance, reg->session_id);
 	if (zclient) {
 		/*
 		 * Sending a message actually means enqueuing
@@ -417,7 +451,7 @@ static bool opq_send_message(uint8_t proto, uint16_t instance,
 /*
  * Process (dispatch) or drop opaque messages.
  */
-static int dispatch_opq_messages(const struct zebra_sayer *by, struct stream_fifo *msg_fifo)
+static int dispatch_opq_messages(const struct opq_sender *from, struct stream_fifo *msg_fifo)
 {
 	struct stream *msg, *dup;
 	struct zmsghdr hdr;
@@ -433,13 +467,13 @@ static int dispatch_opq_messages(const struct zebra_sayer *by, struct stream_fif
 
 		/* Handle client registration messages */
 		if (hdr.command == ZEBRA_OPAQUE_REGISTER) {
-			handle_opq_registration(by, msg);
+			handle_opq_registration(from, msg);
 			continue;
 		} else if (hdr.command == ZEBRA_OPAQUE_UNREGISTER) {
 			handle_opq_unregistration(msg);
 			continue;
 		} else if (hdr.command == ZEBRA_OPAQUE_NOTIFY) {
-			handle_opq_notif_req(by, msg);
+			handle_opq_notif_req(from, msg);
 			continue;
 		}
 
@@ -506,9 +540,7 @@ static int dispatch_opq_messages(const struct zebra_sayer *by, struct stream_fif
 			 * acquire/release cycle for each client for each
 			 * message. Replace this with a batching version.
 			 */
-			if (opq_send_message(client->proto, client->instance,
-					     client->session_id,
-					     (dup ? dup : msg))) {
+			if (opq_send_message(client, dup ? dup : msg)) {
 				/* Message is gone - don't touch it */
 				if (dup)
 					dup = NULL;
@@ -591,13 +623,21 @@ static void opq_send_notifications(const struct opq_msg_reg *reg,
 			}
 
 			/* Locate zebra client and enqueue message to it */
-			if (ret < 0 || !opq_send_message(client->proto, client->instance,
-							 client->session_id, msg)) {
+			if (ret < 0 || !opq_send_message(client, msg)) {
 				/* Error - need to free the message */
 				stream_free(msg);
 			}
 		}
 	}
+}
+
+/* The session says, or says again, that the client is registered. */
+static void opq_client_said(struct opq_client_reg *client, const struct opq_sender *from)
+{
+	client->by = from->by;
+	client->for_itself = client->proto == from->by.proto &&
+			     client->instance == from->by.instance &&
+			     client->session_id == from->session_id;
 }
 
 /*
@@ -643,7 +683,7 @@ static void opq_session_ended(const struct zebra_client_end *end)
 /*
  * Process a register/unregister message
  */
-static int handle_opq_registration(const struct zebra_sayer *by, struct stream *msg)
+static int handle_opq_registration(const struct opq_sender *from, struct stream *msg)
 {
 	int ret = 0;
 	struct zapi_opaque_reg_info info;
@@ -673,7 +713,7 @@ static int handle_opq_registration(const struct zebra_sayer *by, struct stream *
 
 		if (client) {
 			/* the next session of the daemon says it again, it is that one's now */
-			client->by = *by;
+			opq_client_said(client, from);
 			/* Oops - duplicate registration? */
 			if (IS_ZEBRA_DEBUG_RECV)
 				zlog_debug("%s: duplicate opq reg for client %s",
@@ -683,7 +723,7 @@ static int handle_opq_registration(const struct zebra_sayer *by, struct stream *
 			goto done;
 		}
 
-		client = opq_client_alloc(by, info.proto, info.instance, info.session_id);
+		client = opq_client_alloc(from, info.proto, info.instance, info.session_id);
 		SET_FLAG(client->flags, OPQ_CLIENT_FLAG_RECV);
 
 		if (IS_ZEBRA_DEBUG_RECV)
@@ -704,7 +744,7 @@ static int handle_opq_registration(const struct zebra_sayer *by, struct stream *
 		 * client, and add registration to hash.
 		 */
 		reg = opq_reg_alloc(info.type);
-		client = opq_client_alloc(by, info.proto, info.instance, info.session_id);
+		client = opq_client_alloc(from, info.proto, info.instance, info.session_id);
 		SET_FLAG(client->flags, OPQ_CLIENT_FLAG_RECV);
 
 		if (IS_ZEBRA_DEBUG_RECV)
@@ -787,7 +827,7 @@ done:
 /*
  * Handle requests about opaque notifications.
  */
-static int handle_opq_notif_req(const struct zebra_sayer *by, struct stream *msg)
+static int handle_opq_notif_req(const struct opq_sender *from, struct stream *msg)
 {
 	int ret;
 	struct zapi_opaque_notif_info info = {};
@@ -819,7 +859,7 @@ static int handle_opq_notif_req(const struct zebra_sayer *by, struct stream *msg
 		}
 
 		if (client) {
-			client->by = *by;
+			opq_client_said(client, from);
 			/* Oops - duplicate ? */
 			if (IS_ZEBRA_DEBUG_RECV)
 				zlog_debug("%s: duplicate opq notif reg client %s",
@@ -829,7 +869,7 @@ static int handle_opq_notif_req(const struct zebra_sayer *by, struct stream *msg
 			goto done;
 		}
 
-		client = opq_client_alloc(by, info.proto, info.instance, info.session_id);
+		client = opq_client_alloc(from, info.proto, info.instance, info.session_id);
 		SET_FLAG(client->flags, OPQ_CLIENT_FLAG_NOTIFY);
 
 		if (IS_ZEBRA_DEBUG_RECV)
@@ -857,7 +897,7 @@ static int handle_opq_notif_req(const struct zebra_sayer *by, struct stream *msg
 		 * client, and add registration to hash.
 		 */
 		reg = opq_reg_alloc(info.msg_type);
-		client = opq_client_alloc(by, info.proto, info.instance, info.session_id);
+		client = opq_client_alloc(from, info.proto, info.instance, info.session_id);
 		SET_FLAG(client->flags, OPQ_CLIENT_FLAG_NOTIFY);
 
 		if (IS_ZEBRA_DEBUG_RECV)
@@ -985,17 +1025,17 @@ static void opq_reg_free(struct opq_msg_reg **reg)
 	XFREE(MTYPE_OPQ, (*reg));
 }
 
-static struct opq_client_reg *opq_client_alloc(const struct zebra_sayer *by, uint8_t proto,
+static struct opq_client_reg *opq_client_alloc(const struct opq_sender *from, uint8_t proto,
 					       uint16_t instance, uint32_t session_id)
 {
 	struct opq_client_reg *client;
 
 	client = XCALLOC(MTYPE_OPQ, sizeof(struct opq_client_reg));
 
-	client->by = *by;
 	client->proto = proto;
 	client->instance = instance;
 	client->session_id = session_id;
+	opq_client_said(client, from);
 
 	return client;
 }

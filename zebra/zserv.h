@@ -449,6 +449,12 @@ extern struct zserv *zserv_acquire_client(uint8_t proto,
 					  uint32_t session_id);
 
 /*
+ * The same by the number of the session (zserv_client_number()). NULL when that
+ * session is closed.
+ */
+extern struct zserv *zserv_acquire_client_of_number(uint32_t number);
+
+/*
  * The meta queue got shorter: the client that waits longest for room in it
  * goes on. For the main pthread.
  */
