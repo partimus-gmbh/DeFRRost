@@ -635,7 +635,8 @@ endif
 tests_zebra_test_zebra_client_state_CFLAGS = $(TESTS_CFLAGS)
 tests_zebra_test_zebra_client_state_CPPFLAGS = $(TESTS_CPPFLAGS)
 tests_zebra_test_zebra_client_state_LDFLAGS = $(AM_LDFLAGS) \
-	-Wl,--wrap=dplane_get_in_queue_len -Wl,--wrap=zserv_send_message
+	-Wl,--wrap=dplane_get_in_queue_len -Wl,--wrap=zserv_send_message \
+	-Wl,--wrap=_event_add_event
 tests_zebra_test_zebra_client_state_LDADD = \
 	$(filter-out zebra/main.$(OBJEXT),$(am_zebra_zebra_OBJECTS)) \
 	$(nodist_zebra_zebra_OBJECTS) $(zebra_zebra_LDADD) -ldl

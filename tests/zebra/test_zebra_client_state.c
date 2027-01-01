@@ -11,6 +11,8 @@
 #include <zebra.h>
 
 #include <fcntl.h>
+#include <semaphore.h>
+#include <linux/if.h>
 #include <linux/rtnetlink.h>
 
 #include "lib/command.h"
@@ -24,6 +26,7 @@
 #include "lib/stream.h"
 #include "lib/tc.h"
 #include "lib/wheel.h"
+#include "lib/workqueue.h"
 #include "lib/zclient.h"
 
 #include "zebra/interface.h"
@@ -36,8 +39,10 @@
 #include "zebra/zebra_dplane.h"
 #include "zebra/zebra_mpls.h"
 #include "zebra/zebra_nhg.h"
+#include "zebra/zebra_ns.h"
 #include "zebra/zebra_opaque.h"
 #include "zebra/zebra_pbr.h"
+#include "zebra/zebra_pw.h"
 #include "zebra/zebra_router.h"
 #include "zebra/zebra_srte.h"
 #include "zebra/zebra_srv6.h"
@@ -87,8 +92,55 @@ static void check(const char *what, const char *name, bool ok)
 /* who got the last message */
 static struct zserv *told;
 
+/* the answers of one command that one client got, and the last one of them */
+static struct {
+	const struct zserv *client;
+	uint16_t command;
+	unsigned int n;
+	bool installed;
+} heard;
+
+/* Whether the answer says that the thing is installed. */
+static bool says_installed(uint16_t command, struct stream *msg)
+{
+	enum zapi_rule_notify_owner rule;
+	struct zapi_tc_notify tc;
+
+	switch (command) {
+	case ZEBRA_TC_NOTIFY_OWNER:
+		assert(zapi_tc_notify_decode(msg, &tc));
+		return tc.done;
+	case ZEBRA_RULE_NOTIFY_OWNER:
+		stream_get(&rule, msg, sizeof(rule));
+		return rule == ZAPI_RULE_INSTALLED;
+	default:
+		/* the numbers of the three are the same */
+		return stream_getw(msg) == ZAPI_IPTABLE_INSTALLED;
+	}
+}
+
 /* the opaque messages that got somewhere, by their type, in the thread that hands them on */
 static _Atomic unsigned int opaque_got[256];
+
+/*
+ * While closed the thread of the opaque messages waits at the next one that it hands on,
+ * at_gate tells that it is there. opaque_turns: how often that thread put work off.
+ */
+static _Atomic bool gate_closed;
+static sem_t at_gate, gate_opens;
+static pthread_t main_thread;
+static _Atomic unsigned int opaque_turns;
+
+__typeof__(_event_add_event) __real__event_add_event, __wrap__event_add_event;
+
+void __wrap__event_add_event(const struct xref_eventsched *xref, struct event_loop *master,
+			     void (*fn)(struct event *), void *arg, int val, struct event **tref)
+{
+	if (!pthread_equal(pthread_self(), main_thread) &&
+	    strmatch(xref->funcname, "process_messages"))
+		opaque_turns++;
+	__real__event_add_event(xref, master, fn, arg, val, tref);
+}
 
 __typeof__(zserv_send_message) __wrap_zserv_send_message;
 
@@ -98,10 +150,19 @@ int __wrap_zserv_send_message(struct zserv *client, struct stream *msg)
 
 	stream_set_getp(msg, 0);
 	zapi_parse_header(msg, &hdr);
+	if (hdr.command == ZEBRA_OPAQUE_MESSAGE && atomic_exchange(&gate_closed, false)) {
+		sem_post(&at_gate);
+		while (sem_wait(&gate_opens))
+			;
+	}
 	if (hdr.command == ZEBRA_OPAQUE_MESSAGE)
 		opaque_got[stream_getl(msg) % array_size(opaque_got)]++;
 	else
 		told = client;
+	if (client == heard.client && hdr.command == heard.command) {
+		heard.n++;
+		heard.installed = says_installed(hdr.command, msg);
+	}
 	stream_free(msg);
 	return 0;
 }
@@ -240,7 +301,8 @@ static void mpls_word(struct zserv *client, uint16_t command, mpls_label_t label
 	};
 	struct stream *s = stream_new(ZEBRA_MAX_PACKET_SIZ);
 
-	zl.nexthops[0].type = NEXTHOP_TYPE_IPV4;
+	zl.nexthops[0].type = NEXTHOP_TYPE_IPV4_IFINDEX;
+	zl.nexthops[0].ifindex = 2;
 	zl.nexthops[0].gate.ipv4.s_addr = htonl(0xc0000202 + n);
 	zl.nexthops[0].label_num = 1;
 	zl.nexthops[0].labels[0] = out;
@@ -605,6 +667,45 @@ static bool tc_filter_there(unsigned int n)
 	return hash_lookup(zrouter.filter_hash, &filter);
 }
 
+static void pw_name(char *name, unsigned int n)
+{
+	memset(name, 0, IFNAMSIZ);
+	snprintfrr(name, IFNAMSIZ, "pw%u", n);
+}
+
+static void pw_says(const struct life *life, unsigned int n)
+{
+	static const uint16_t commands[] = { ZEBRA_PW_ADD, ZEBRA_PW_SET };
+	union pw_protocol_fields data = {};
+	char name[IFNAMSIZ];
+
+	pw_name(name, n);
+	for (unsigned int i = 0; i < array_size(commands); i++) {
+		struct stream *s = message(commands[i]);
+
+		stream_put(s, name, sizeof(name));
+		stream_putl(s, 1);
+		stream_putl(s, PW_TYPE_ETHERNET);
+		stream_putl(s, AF_INET);
+		stream_putl(s, htonl(0xc0000202));
+		stream_putl(s, 800 + n);
+		stream_putl(s, 900 + n);
+		stream_putc(s, 0);
+		stream_put(s, &data, sizeof(data));
+		says(life->client, s);
+	}
+}
+
+static bool pw_there(unsigned int n)
+{
+	const struct zebra_pw *pw;
+	char name[IFNAMSIZ];
+
+	pw_name(name, n);
+	pw = zebra_pw_find(zvrf(), name);
+	return pw && pw->enabled;
+}
+
 /* the type of the messages that the observer alone asked for */
 #define OPAQUE_LAST 200
 
@@ -633,17 +734,70 @@ static void opaque_sent(uint32_t type)
 	says(observer, s);
 }
 
-/* Whether a message of the type gets to anybody. The one behind it tells when it was sent. */
-static bool opaque_there(unsigned int n)
+/* All that was sent so far is handed on. */
+static void opaque_done(void)
 {
-	unsigned int before = opaque_got[10 + n], last = opaque_got[OPAQUE_LAST];
+	unsigned int last = opaque_got[OPAQUE_LAST];
 
-	opaque_sent(10 + n);
 	opaque_sent(OPAQUE_LAST);
 	for (unsigned int i = 0; i < 10000 && opaque_got[OPAQUE_LAST] == last; i++)
 		usleep(1000);
 	assert(opaque_got[OPAQUE_LAST] != last);
+}
+
+/* Whether a message of the type gets to anybody. */
+static bool opaque_there(unsigned int n)
+{
+	unsigned int before = opaque_got[10 + n];
+
+	opaque_sent(10 + n);
+	opaque_done();
 	return opaque_got[10 + n] != before;
+}
+
+/* A message waits for a daemon that ends and is there again when its turn comes. */
+static void opaque_to_an_ended_one(void)
+{
+	struct life old = begins(ZEBRA_ROUTE_LDP, 0), new;
+	const unsigned int before = opaque_got[10];
+
+	opaque_says(&old, 0);
+	opaque_done();
+	gate_closed = true;
+	opaque_sent(OPAQUE_LAST);
+	while (sem_wait(&at_gate))
+		;
+	opaque_sent(10);
+	ends(&old);
+	new = begins(ZEBRA_ROUTE_LDP, 0);
+	sem_post(&gate_opens);
+	opaque_done();
+	check("opaque registration", "a message for one that ended does not go to the next one",
+	      opaque_got[10] == before);
+	ends(&new);
+}
+
+/* One client sends more than the thread takes in a turn, at once. */
+static void opaque_in_turns(void)
+{
+	struct stream_fifo *fifo = stream_fifo_new();
+	unsigned int turns;
+
+	opaque_done();
+	turns = opaque_turns;
+	for (unsigned int i = 0; i < 2 * ZEBRA_OPAQUE_MSG_LIMIT + 1; i++) {
+		struct stream *s = message(ZEBRA_OPAQUE_MESSAGE);
+
+		stream_putl(s, 99);
+		stream_putw(s, 0);
+		stream_putw_at(s, 0, stream_get_endp(s));
+		stream_fifo_push(fifo, s);
+	}
+	zserv_handle_commands(observer, fifo);
+	stream_fifo_free(fifo);
+	opaque_done();
+	check("opaque registration", "a turn has an end inside of what one client sent",
+	      opaque_turns - turns >= 2);
 }
 
 static void opaque_begins(void)
@@ -687,27 +841,266 @@ static bool locator_chunk_there(unsigned int n)
 	return locator_chunk(n)->proto;
 }
 
+/*
+ * The kernel. Each thing has a place there, which says how often the kernel has it: two
+ * equal rules are two. 0 is the place of what is of no interest.
+ */
+enum {
+	RULES = 10,
+	IPSETS = 20,
+	IPSET_ENTRIES = 30,
+	IPTABLES = 40,
+	QDISCS = 50,
+	CLASSES = 60,
+	FILTERS = 70,
+	LSPS = 100,
+	PLACES = 10000,
+};
+#define LSP_AT(label) (LSPS + (label))
+
+static unsigned int kernel[PLACES];
+
+/* the requests that wait for the kernel, in their order, and how many it did */
+static struct zebra_dplane_ctx *requests[1000];
+static unsigned int nrequests, ndone;
+/* nobody looks at the kernel any more */
+static _Atomic bool kernel_over;
+static pthread_mutex_t requests_mtx = PTHREAD_MUTEX_INITIALIZER;
+
+/* In the dataplane's thread: nothing goes on to the real kernel. */
+static int requests_taken(struct zebra_dplane_provider *prov)
+{
+	struct zebra_dplane_ctx *ctx;
+
+	while ((ctx = dplane_provider_dequeue_in_ctx(prov))) {
+		if (kernel_over) {
+			dplane_ctx_fini(&ctx);
+			continue;
+		}
+		frr_with_mutex (&requests_mtx) {
+			assert(nrequests < array_size(requests));
+			requests[nrequests++] = ctx;
+		}
+	}
+	return 0;
+}
+
+static sem_t dplane_passed;
+
+static void dplane_passes(struct event *event)
+{
+	sem_post(&dplane_passed);
+}
+
+/* All that zebra asked for so far is in requests. */
+static void requests_come(void)
+{
+	struct event event;
+
+	queue_done();
+	while (!work_queue_empty(zrouter.lsp_process_q) && event_fetch(zrouter.master, &event))
+		event_call(&event);
+	event_add_event(dplane_get_thread_master(), dplane_passes, NULL, 0, NULL);
+	while (sem_wait(&dplane_passed))
+		;
+}
+
+/* The next hop 192.0.2.2 and the devices forward, or no entry would go to the kernel. */
+static void devices_forward(void)
+{
+	struct prefix p = { .family = AF_INET, .prefixlen = 24 };
+	struct nexthop nh = { .type = NEXTHOP_TYPE_IFINDEX, .vrf_id = VRF_DEFAULT, .ifindex = 2 };
+
+	for (ifindex_t i = 1; i <= 2; i++) {
+		struct interface *ifp = if_lookup_by_index(i, VRF_DEFAULT);
+
+		SET_FLAG(ifp->flags, IFF_UP | IFF_RUNNING | IFF_LOWER_UP);
+		zebra_ns_link_ifp(zebra_ns_get(), ifp);
+	}
+	p.u.prefix4.s_addr = htonl(0xc0000200);
+	rib_add(AFI_IP, SAFI_UNICAST, VRF_DEFAULT, ZEBRA_ROUTE_CONNECT, 0, 0, &p, NULL, &nh, 0,
+		zvrf()->table_id, 0, 0, 0, 0, false, true);
+	queue_done();
+}
+
+static void kernel_begins(void)
+{
+	devices_forward();
+	sem_init(&dplane_passed, 0, 0);
+	dplane_provider_register("kernel of the test", DPLANE_PRIO_PRE_KERNEL,
+				 DPLANE_PROV_FLAGS_DEFAULT, NULL, requests_taken, NULL, NULL, NULL);
+	zebra_dplane_start();
+}
+
+/* what the kernel does for a request */
+enum does {
+	/* it has one more, whatever there is */
+	ADDS_ONE = 1,
+	/* it has one more in place of one */
+	REPLACES_ONE,
+	/* it has it, if it had it not */
+	MAKES,
+	/* it has it */
+	SETS,
+	TAKES_AWAY,
+};
+
+static const struct {
+	unsigned int places;
+	enum does does;
+} kernel_ops[] = {
+	[DPLANE_OP_RULE_ADD] = { RULES, ADDS_ONE },
+	[DPLANE_OP_RULE_UPDATE] = { RULES, REPLACES_ONE },
+	[DPLANE_OP_RULE_DELETE] = { RULES, TAKES_AWAY },
+	[DPLANE_OP_IPSET_ADD] = { IPSETS, MAKES },
+	[DPLANE_OP_IPSET_DELETE] = { IPSETS, TAKES_AWAY },
+	[DPLANE_OP_IPSET_ENTRY_ADD] = { IPSET_ENTRIES, MAKES },
+	[DPLANE_OP_IPSET_ENTRY_DELETE] = { IPSET_ENTRIES, TAKES_AWAY },
+	[DPLANE_OP_IPTABLE_ADD] = { IPTABLES, ADDS_ONE },
+	[DPLANE_OP_IPTABLE_DELETE] = { IPTABLES, TAKES_AWAY },
+	[DPLANE_OP_TC_QDISC_INSTALL] = { QDISCS, SETS },
+	[DPLANE_OP_TC_QDISC_UNINSTALL] = { QDISCS, TAKES_AWAY },
+	[DPLANE_OP_TC_CLASS_ADD] = { CLASSES, MAKES },
+	[DPLANE_OP_TC_CLASS_UPDATE] = { CLASSES, SETS },
+	[DPLANE_OP_TC_CLASS_DELETE] = { CLASSES, TAKES_AWAY },
+	[DPLANE_OP_TC_FILTER_ADD] = { FILTERS, MAKES },
+	[DPLANE_OP_TC_FILTER_UPDATE] = { FILTERS, SETS },
+	[DPLANE_OP_TC_FILTER_DELETE] = { FILTERS, TAKES_AWAY },
+	[DPLANE_OP_LSP_INSTALL] = { LSPS, SETS },
+	[DPLANE_OP_LSP_UPDATE] = { LSPS, SETS },
+	[DPLANE_OP_LSP_DELETE] = { LSPS, TAKES_AWAY },
+	/* the last one there is */
+	[DPLANE_OP_STARTUP_STAGE] = {},
+};
+
+static unsigned int place_of(const struct zebra_dplane_ctx *ctx)
+{
+	const enum dplane_op_e op = dplane_ctx_get_op(ctx);
+	const unsigned int places = op < array_size(kernel_ops) ? kernel_ops[op].places : 0;
+	struct zebra_pbr_ipset_entry entry;
+	struct zebra_pbr_iptable iptable;
+	struct zebra_pbr_ipset set;
+
+	switch (places) {
+	case 0:
+		return 0;
+	case RULES:
+		return places + dplane_ctx_rule_get_priority(ctx) - 300;
+	case IPSETS:
+		dplane_ctx_get_pbr_ipset(ctx, &set);
+		return places + set.unique - 1;
+	case IPSET_ENTRIES:
+		dplane_ctx_get_pbr_ipset_entry(ctx, &entry);
+		return places + entry.unique - 1;
+	case IPTABLES:
+		dplane_ctx_get_pbr_iptable(ctx, &iptable);
+		return places + iptable.unique - 1;
+	case LSPS:
+		return LSP_AT(dplane_ctx_get_in_label(ctx));
+	default:
+		return places + dplane_ctx_get_ifindex(ctx) - 1;
+	}
+}
+
+static enum does does(const struct zebra_dplane_ctx *ctx)
+{
+	return place_of(ctx) ? kernel_ops[dplane_ctx_get_op(ctx)].does : 0;
+}
+
+/* Does what ctx asks for and returns whether that went well. */
+static bool kernel_does(const struct zebra_dplane_ctx *ctx, bool takes)
+{
+	unsigned int *has = &kernel[place_of(ctx)];
+
+	switch (does(ctx)) {
+	case REPLACES_ONE:
+		/* the old one goes in any case, as in netlink_put_rule_update_msg() */
+		if (*has)
+			--*has;
+		*has += takes;
+		return takes;
+	case ADDS_ONE:
+		*has += takes;
+		return takes;
+	case MAKES:
+		if (*has || !takes)
+			return false;
+		*has = 1;
+		return true;
+	case SETS:
+		if (takes)
+			*has = 1;
+		return takes;
+	case TAKES_AWAY:
+		if (!*has)
+			return false;
+		--*has;
+		return true;
+	}
+	return takes;
+}
+
+/* The kernel comes to the next request, and zebra hears what became of it. */
+static void kernel_next(bool takes)
+{
+	struct zebra_dplane_ctx *ctx = requests[0];
+	const unsigned int place = place_of(ctx);
+
+	ndone++;
+	frr_with_mutex (&requests_mtx) {
+		memmove(requests, requests + 1, --nrequests * sizeof(requests[0]));
+	}
+	dplane_ctx_set_status(ctx, kernel_does(ctx, takes) ? ZEBRA_DPLANE_REQUEST_SUCCESS
+							   : ZEBRA_DPLANE_REQUEST_FAILURE);
+	if (place >= LSPS)
+		zebra_mpls_lsp_dplane_result(ctx);
+	else if (place >= QDISCS)
+		zebra_tc_dplane_result(ctx);
+	else if (place)
+		zebra_pbr_dplane_result(ctx);
+	dplane_ctx_fini(&ctx);
+	requests_come();
+}
+
+static void kernel_done(void)
+{
+	requests_come();
+	while (nrequests)
+		kernel_next(true);
+}
+
 static const struct kind {
 	const char *name;
 	uint8_t proto;
 	void (*says)(const struct life *life, unsigned int n);
 	bool (*there)(unsigned int n);
+	/* the kernel's place of number 0, 0: the kernel has nothing of it */
+	unsigned int in_kernel;
+	/* the command of the answers, 0: the daemon hears nothing of it */
+	uint16_t answer;
 } kinds[] = {
-	{ "VRF label", ZEBRA_ROUTE_BGP, vrf_label_says, vrf_label_there },
-	{ "MPLS entry", ZEBRA_ROUTE_OSPF, mpls_entry_says, mpls_entry_there },
-	{ "label on a route", ZEBRA_ROUTE_LDP, route_label_says, route_label_there },
+	{ "VRF label", ZEBRA_ROUTE_BGP, vrf_label_says, vrf_label_there, LSP_AT(100) },
+	{ "MPLS entry", ZEBRA_ROUTE_OSPF, mpls_entry_says, mpls_entry_there, LSP_AT(500) },
+	{ "label on a route", ZEBRA_ROUTE_LDP, route_label_says, route_label_there, LSP_AT(600) },
 	{ "table range", ZEBRA_ROUTE_BGP, table_range_says, table_range_there },
 	{ "label range", ZEBRA_ROUTE_OSPF, label_range_says, label_range_there },
-	{ "SR policy", ZEBRA_ROUTE_SRTE, sr_policy_says, sr_policy_there },
-	{ "PBR rule", ZEBRA_ROUTE_PBR, pbr_rule_says, pbr_rule_there },
-	{ "PBR set", ZEBRA_ROUTE_BGP, ipset_says, ipset_there },
-	{ "PBR set entry", ZEBRA_ROUTE_BGP, ipset_entry_says, ipset_entry_there },
-	{ "PBR iptable", ZEBRA_ROUTE_BGP, iptable_says, iptable_there },
+	{ "SR policy", ZEBRA_ROUTE_SRTE, sr_policy_says, sr_policy_there, LSP_AT(2000) },
+	{ "PBR rule", ZEBRA_ROUTE_PBR, pbr_rule_says, pbr_rule_there, RULES,
+	  ZEBRA_RULE_NOTIFY_OWNER },
+	{ "PBR set", ZEBRA_ROUTE_BGP, ipset_says, ipset_there, IPSETS, ZEBRA_IPSET_NOTIFY_OWNER },
+	{ "PBR set entry", ZEBRA_ROUTE_BGP, ipset_entry_says, ipset_entry_there, IPSET_ENTRIES,
+	  ZEBRA_IPSET_ENTRY_NOTIFY_OWNER },
+	{ "PBR iptable", ZEBRA_ROUTE_BGP, iptable_says, iptable_there, IPTABLES,
+	  ZEBRA_IPTABLE_NOTIFY_OWNER },
 	{ "opaque registration", ZEBRA_ROUTE_LDP, opaque_says, opaque_there },
 	{ "SRv6 locator chunk", ZEBRA_ROUTE_SHARP, locator_chunk_says, locator_chunk_there },
-	{ "tc qdisc", ZEBRA_ROUTE_SHARP, tc_qdisc_says, tc_qdisc_there },
-	{ "tc class", ZEBRA_ROUTE_SHARP, tc_class_says, tc_class_there },
-	{ "tc filter", ZEBRA_ROUTE_SHARP, tc_filter_says, tc_filter_there },
+	{ "pseudowire", ZEBRA_ROUTE_LDP, pw_says, pw_there },
+	{ "tc qdisc", ZEBRA_ROUTE_SHARP, tc_qdisc_says, tc_qdisc_there, QDISCS,
+	  ZEBRA_TC_NOTIFY_OWNER },
+	{ "tc class", ZEBRA_ROUTE_SHARP, tc_class_says, tc_class_there, CLASSES,
+	  ZEBRA_TC_NOTIFY_OWNER },
+	{ "tc filter", ZEBRA_ROUTE_SHARP, tc_filter_says, tc_filter_there, FILTERS,
+	  ZEBRA_TC_NOTIFY_OWNER },
 };
 
 /* Nothing is left of an earlier case, whatever that did. */
@@ -762,6 +1155,204 @@ static void late_end(const struct kind *k)
 	ok = k->there(0) && !k->there(1) && k->there(2);
 	ends(&new);
 	check(k->name, "a late end leaves what the next session said", ok && none(k));
+}
+
+/*
+ * What can happen to one thing that a daemon says, and the next life of the daemon says it
+ * again. The first life says it in front of all.
+ */
+enum step {
+	/* the next life is there and says it */
+	AGAIN,
+	OLD_ENDS,
+	NEW_ENDS,
+	/* the kernel comes to the next request, takes it or refuses it */
+	KERNEL_TAKES,
+	KERNEL_REFUSES,
+	NSTEPS,
+};
+
+/* one path of steps, and what it comes to */
+struct path {
+	enum step steps[8];
+	unsigned int n;
+	/* a step was not possible */
+	bool impossible;
+	const char *wrong;
+};
+
+static bool path_has(const struct path *path, enum step step)
+{
+	for (unsigned int i = 0; i < path->n; i++)
+		if (path->steps[i] == step)
+			return true;
+	return false;
+}
+
+/* Take the path, let the kernel come to the end of its requests and look at all. */
+static void path_taken(const struct kind *k, struct path *path)
+{
+	const unsigned int *has = &kernel[k->in_kernel];
+	struct life old = begins(k->proto, 0), new = {};
+	const bool refused = path_has(path, KERNEL_REFUSES);
+	const bool new_ends = path_has(path, NEW_ENDS);
+	/* the next life is there in front of the end of the last one */
+	bool gone = false, late = false, wanted;
+	/* the kernel refuses what the next life asked for: what the last one had can stay */
+	bool own_refused = false;
+	unsigned int asked_before = 0;
+
+	path->impossible = false;
+	path->wrong = NULL;
+	heard.client = NULL;
+	heard.command = k->answer;
+	heard.n = 0;
+	heard.installed = false;
+	k->says(&old, 0);
+	requests_come();
+	for (unsigned int i = 0; i < path->n && !path->impossible; i++) {
+		const bool had = *has;
+
+		switch (path->steps[i]) {
+		case AGAIN:
+			new = begins(k->proto, 0);
+			heard.client = new.client;
+			late = !old.client->ended;
+			requests_come();
+			asked_before = ndone + nrequests;
+			k->says(&new, 0);
+			break;
+		case OLD_ENDS:
+			ends(&old);
+			break;
+		case NEW_ENDS:
+			if (new.client)
+				ends(&new);
+			else
+				path->impossible = true;
+			break;
+		case KERNEL_TAKES:
+		case KERNEL_REFUSES:
+			if (nrequests &&
+			    (path->steps[i] == KERNEL_TAKES ||
+			     (place_of(requests[0]) && does(requests[0]) != TAKES_AWAY))) {
+				if (path->steps[i] == KERNEL_REFUSES)
+					own_refused = ndone >= asked_before && new.client;
+				kernel_next(path->steps[i] == KERNEL_TAKES);
+			} else {
+				path->impossible = true;
+			}
+			break;
+		case NSTEPS:
+			assert(0);
+		}
+		requests_come();
+		gone = gone || (had && !*has);
+	}
+	while (!path->impossible && nrequests) {
+		const bool had = *has;
+
+		kernel_next(true);
+		gone = gone || (had && !*has);
+	}
+	kernel_done();
+
+	if (!path->impossible) {
+		/* somebody that is there said it */
+		wanted = new.client ? !new_ends : !path_has(path, OLD_ENDS);
+		if (*has > 1)
+			path->wrong = "the kernel has it twice";
+		else if (!wanted && *has)
+			path->wrong = "the kernel keeps it";
+		else if (!wanted && k->there(0))
+			path->wrong = "zebra keeps it";
+		else if (wanted && !refused && !*has)
+			path->wrong = "the kernel does not have it";
+		else if (wanted && !refused && !k->there(0))
+			path->wrong = "zebra does not have it";
+		else if (wanted && *has && !k->there(0))
+			path->wrong = "zebra does not know what the kernel has";
+		else if (wanted && late && !refused && gone)
+			path->wrong = "the kernel was without it in between";
+		else if (k->answer && new.client && !new_ends && heard.n != 1)
+			path->wrong = heard.n ? "more than one answer" : "no answer";
+		else if (k->answer && new.client && !new_ends && heard.installed && !*has)
+			path->wrong = "the answer that it is installed";
+		else if (k->answer && new.client && !new_ends && !heard.installed && *has &&
+			 !own_refused)
+			path->wrong = "the answer that it is not installed";
+	}
+
+	heard.client = NULL;
+	if (!old.client->ended)
+		ends(&old);
+	if (new.client && !new.client->ended)
+		ends(&new);
+	kernel_done();
+	if (!path->impossible && !path->wrong && (*has || k->there(0)))
+		path->wrong = "it is there behind the end of all";
+	*(unsigned int *)has = 0;
+}
+
+static void every_path(const struct kind *k)
+{
+	static const char *const words[NSTEPS] = {
+		[AGAIN] = "said again",
+		[OLD_ENDS] = "the old session ends",
+		[NEW_ENDS] = "the new ends",
+		[KERNEL_TAKES] = "the kernel takes",
+		[KERNEL_REFUSES] = "the kernel refuses",
+	};
+	struct path path = {};
+	unsigned int taken = 0, wrong = 0;
+
+	kernel_done();
+	memset(kernel, 0, sizeof(kernel));
+	for (;;) {
+		bool deeper = false;
+
+		if (path.n) {
+			path_taken(k, &path);
+			deeper = !path.impossible && path.n < array_size(path.steps);
+			taken += !path.impossible;
+		} else {
+			deeper = true;
+		}
+		if (path.wrong && ++wrong <= 5) {
+			fprintf(stderr, "%s: %s:", k->name, path.wrong);
+			for (unsigned int i = 0; i < path.n; i++)
+				fprintf(stderr, " %s%s", words[path.steps[i]],
+					i + 1 < path.n ? "," : "\n");
+		}
+		/* the next path: one step more, else the next last step */
+		if (deeper)
+			path.steps[path.n++] = 0;
+		else
+			path.steps[path.n - 1]++;
+		for (;;) {
+			const enum step last = path.steps[path.n - 1];
+
+			if (last == NSTEPS) {
+				if (--path.n == 0)
+					break;
+				path.steps[path.n - 1]++;
+				continue;
+			}
+			/* each of them once, and a refusal needs somebody who hears it */
+			path.n--;
+			deeper = !(last != KERNEL_TAKES && path_has(&path, last)) &&
+				 !(last == KERNEL_REFUSES && !k->answer);
+			path.n++;
+			if (deeper)
+				break;
+			path.steps[path.n - 1]++;
+		}
+		if (!path.n)
+			break;
+	}
+	fprintf(stderr, "%s: %u paths, %u wrong\n", k->name, taken, wrong);
+	check(k->name, "each path of a restart ends with what the kernel should have",
+	      taken > 20 && !wrong);
 }
 
 /*
@@ -1158,6 +1749,9 @@ static void restart_keeps_ra(void)
 	check("router advertisement", "a graceful restart keeps it",
 	      ok && ra_asked(1) && ra_asked(2));
 	capability(new.client, ZEBRA_CLIENT_ROUTE_UPDATE_COMPLETE, AFI_IP);
+	events_run();
+	check("router advertisement", "the end of it for one family is not the end of it",
+	      ra_asked(1) && ra_asked(2));
 	capability(new.client, ZEBRA_CLIENT_ROUTE_UPDATE_COMPLETE, AFI_IP6);
 	events_run();
 	check("router advertisement", "the end of the restart takes what was not asked again",
@@ -1243,6 +1837,70 @@ static void backup_alone(void)
 	ends(&life);
 	check("MPLS entry", "one with a backup next hop alone goes with its session",
 	      ok && !backup_there(700));
+}
+
+static struct nexthop *nexthop_of(const struct prefix *p)
+{
+	struct route_node *rn = route_node_lookup(zvrf()->table[AFI_IP][SAFI_UNICAST], p);
+	struct route_entry *re;
+
+	assert(rn);
+	route_unlock_node(rn);
+	RNODE_FOREACH_RE (rn, re)
+		if (!CHECK_FLAG(re->status, ROUTE_ENTRY_REMOVED))
+			return re->nhe->nhg.nexthop;
+	return NULL;
+}
+
+static void route_of(int type, const char *prefix, const struct nexthop *nh)
+{
+	struct prefix p;
+
+	assert(str2prefix(prefix, &p));
+	rib_add(AFI_IP, SAFI_UNICAST, VRF_DEFAULT, type, 0, 0, &p, NULL, nh, 0, zvrf()->table_id,
+		0, 0, 110, 0, false, true);
+	queue_done();
+}
+
+/* A next hop gets its device when it resolves: its label is still that of who said it. */
+static void label_of_a_gateway(void)
+{
+	const struct nexthop gateway = { .type = NEXTHOP_TYPE_IPV4,
+					 .vrf_id = VRF_DEFAULT,
+					 .gate.ipv4.s_addr = htonl(0xc6336402) };
+	const struct nexthop device = { .type = NEXTHOP_TYPE_IFINDEX,
+					.vrf_id = VRF_DEFAULT,
+					.ifindex = 2 };
+	struct zapi_labels zl = {
+		.message = ZAPI_LABELS_FTN,
+		.type = ZEBRA_LSP_LDP,
+		.local_label = 650,
+		.nexthop_num = 1,
+		.route.type = ZEBRA_ROUTE_OSPF,
+	};
+	struct stream *s = stream_new(ZEBRA_MAX_PACKET_SIZ);
+	struct life life = begins(ZEBRA_ROUTE_LDP, 0);
+	bool ok;
+
+	assert(str2prefix("10.8.0.0/24", &zl.route.prefix));
+	route_of(ZEBRA_ROUTE_OSPF, "10.8.0.0/24", &gateway);
+	zl.nexthops[0].type = NEXTHOP_TYPE_IPV4;
+	zl.nexthops[0].gate.ipv4 = gateway.gate.ipv4;
+	zl.nexthops[0].label_num = 1;
+	zl.nexthops[0].labels[0] = 1650;
+	zapi_labels_encode(s, ZEBRA_MPLS_LABELS_ADD, &zl);
+	says(life.client, s);
+	queue_done();
+	ok = nexthop_of(&zl.route.prefix)->nh_label && !nexthop_of(&zl.route.prefix)->ifindex;
+	route_of(ZEBRA_ROUTE_CONNECT, "198.51.100.0/24", &device);
+	rib_update_table(zvrf()->table[AFI_IP][SAFI_UNICAST], RIB_UPDATE_OTHER, ZEBRA_ROUTE_ALL);
+	queue_done();
+	ok = ok && nexthop_of(&zl.route.prefix)->nh_label &&
+	     nexthop_of(&zl.route.prefix)->ifindex == 2;
+	ends(&life);
+	queue_done();
+	check("label on a route", "it goes when the next hop got its device behind it",
+	      ok && !nexthop_of(&zl.route.prefix)->nh_label);
 }
 
 /* The next bgpd has other labels for its VRFs, among them those of the last one. */
@@ -1376,6 +2034,9 @@ int main(int argc, char **argv)
 	struct interface *lo;
 	struct vrf *vrf;
 
+	main_thread = pthread_self();
+	sem_init(&at_gate, 0, 0);
+	sem_init(&gate_opens, 0, 0);
 	/* a crash keeps the results before it */
 	setvbuf(stdout, NULL, _IOLBF, 0);
 	zrouter.master = event_master_create("test");
@@ -1406,6 +2067,7 @@ int main(int argc, char **argv)
 	zvrf()->table[AFI_IP][SAFI_UNICAST] = zebra_router_get_table(zvrf(), zvrf()->table_id,
 								     AFI_IP, SAFI_UNICAST);
 	zebra_mpls_turned_on();
+	zrouter.lsp_process_q->spec.hold = 0;
 	label_manager_init();
 	zebra_srv6_init();
 	opaque_begins();
@@ -1419,13 +2081,21 @@ int main(int argc, char **argv)
 		another_instance_stays(&kinds[i], false);
 		late_end(&kinds[i]);
 	}
+	kernel_begins();
+	for (unsigned int i = 0; i < array_size(kinds); i++)
+		if (kinds[i].in_kernel)
+			every_path(&kinds[i]);
+	kernel_over = true;
 	labels_of_two();
 	late_answer();
+	opaque_to_an_ended_one();
+	opaque_in_turns();
 	restart_keeps_ra();
 	same_range_again();
 	vrf_labels_move();
 	vrf_labels_of_two_types();
 	backup_alone();
+	label_of_a_gateway();
 	two_daemons();
 	zebra_opaque_stop();
 	zebra_opaque_finish();

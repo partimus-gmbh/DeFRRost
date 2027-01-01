@@ -22,9 +22,19 @@ KINDS = [
     "PBR iptable",
     "opaque registration",
     "SRv6 locator chunk",
+    "pseudowire",
     "tc qdisc",
     "tc class",
     "tc filter",
+]
+
+# what the kernel has nothing of, or what another program looks at
+NOT_IN_KERNEL = [
+    "table range",
+    "label range",
+    "opaque registration",
+    "SRv6 locator chunk",
+    "pseudowire",
 ]
 
 CASES = [
@@ -37,6 +47,11 @@ CASES = [
 for kind in KINDS:
     for case in CASES:
         TestZebraClientState.okfail(kind + ", " + case)
+for kind in KINDS:
+    if kind not in NOT_IN_KERNEL:
+        TestZebraClientState.okfail(
+            kind + ", each path of a restart ends with what the kernel should have"
+        )
 TestZebraClientState.okfail(
     "label on a route, each word of two daemons on it, in each state"
 )
@@ -44,8 +59,14 @@ TestZebraClientState.okfail(
     "tc, the answer to a session that ended goes to no other one"
 )
 for case in [
+    "a message for one that ended does not go to the next one",
+    "a turn has an end inside of what one client sent",
+]:
+    TestZebraClientState.okfail("opaque registration, " + case)
+for case in [
     "it stays when the client is complete",
     "a graceful restart keeps it",
+    "the end of it for one family is not the end of it",
     "the end of the restart takes what was not asked again",
     "it goes with its session",
 ]:
@@ -68,6 +89,9 @@ for case in [
     TestZebraClientState.okfail("VRF label, " + case)
 TestZebraClientState.okfail(
     "MPLS entry, one with a backup next hop alone goes with its session"
+)
+TestZebraClientState.okfail(
+    "label on a route, it goes when the next hop got its device behind it"
 )
 for case in [
     "the older one that lives on is warned of",
