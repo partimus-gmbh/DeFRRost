@@ -1414,6 +1414,16 @@ dataplane.
    Block, i.e. the label range used for Adjacency SID. The negative version
    of the command always unsets both ranges.
 
+   Labels that bgpd, ldpd and others take as they need them come from the
+   lowest free ones on, unless ``/configure router mpls dynamic-label-block``
+   names a block for them (:ref:`zebra-mpls`). With such a daemon on the router
+   set that block, outside of the blocks given here. Without it the other daemon
+   can have a label of these blocks first, behind a restart of zebra for
+   example. Then Segment Routing is withdrawn from the neighbors, its labels are
+   not installed, and one log line says so. It is tried again when the blocks are
+   configured and at the next connection to zebra, not when the other daemon
+   gives its labels back.
+
 .. clicmd:: segment-routing node-msd (1-16)
    :daemon: ospfd
 
