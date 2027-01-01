@@ -744,14 +744,14 @@ static int compute_prefix_nhlfe(struct sr_prefix *srp)
 /* Add new NHLFE entry for Adjacency SID */
 static inline void add_adj_sid(struct sr_nhlfe nhlfe)
 {
-	if (nhlfe.label_in != 0)
+	if (nhlfe.label_in != 0 && nhlfe.label_in != MPLS_INVALID_LABEL)
 		ospf_zebra_send_adjacency_sid(ZEBRA_MPLS_LABELS_ADD, nhlfe);
 }
 
 /* Remove NHLFE entry for Adjacency SID */
 static inline void del_adj_sid(struct sr_nhlfe nhlfe)
 {
-	if (nhlfe.label_in != 0)
+	if (nhlfe.label_in != 0 && nhlfe.label_in != MPLS_INVALID_LABEL)
 		ospf_zebra_send_adjacency_sid(ZEBRA_MPLS_LABELS_DELETE, nhlfe);
 }
 
