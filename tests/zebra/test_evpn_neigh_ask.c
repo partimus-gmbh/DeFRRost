@@ -1794,7 +1794,7 @@ static bool starts(bool verbose)
 
 /* ---- a host that is gone, with a clock ---- */
 
-#define FOR_EVER     UINT32_MAX
+#define FOR_EVER UINT32_MAX
 
 static const enum happening of_the_clock[] = {
 	EV_SECOND, EV_TRAFFIC, EV_ASK, EV_KERNEL_ASKS, EV_RESULT, EV_ROUTE, EV_HOLD_OVER, EV_READ,
