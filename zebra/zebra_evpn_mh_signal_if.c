@@ -253,6 +253,8 @@ void zebra_evpn_es_signal_confs(void)
 		if (whole == es->signal.whole_here)
 			continue;
 		es->signal.whole_here = whole;
+		/* whether the port counts as up goes by it, and a port that closes to be given away opens */
+		zebra_evpn_mh_bond_look(es->zif);
 		/* a mode that has no other way to tell the host is held by its links */
 		zebra_evpn_es_hold_run(es);
 		zebra_evpn_es_signal_run(es);
