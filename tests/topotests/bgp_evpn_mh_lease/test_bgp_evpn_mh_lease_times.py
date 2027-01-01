@@ -164,7 +164,7 @@ def test_one_leaf_is_open(tgen, driver, hold, fault):
 
 
 @pytest.mark.parametrize("hold", [180], indirect=True)
-@pytest.mark.parametrize("fault", [Killed, Stands, LineIsCut])
+@pytest.mark.parametrize("fault", [Killed, ToldToEnd, Stands, WritesCore, LineIsCut])
 def test_a_long_hold_time(tgen, driver, hold, fault):
     "The neighbors hold a leaf that is gone for up to three minutes."
     fails(tgen, driver, hold, fault)
