@@ -104,6 +104,8 @@ void bgp_dpath_show_json(json_object *json_path, const struct bgp_dpath_shown *s
 		json_object_string_add(json_dpath, "string", text);
 		json_object_int_add(json_dpath, "length", path->length);
 		json_object_object_add(json_dpath, "segments", dpath_segments_json(shown->wire));
+		if (path->written)
+			json_object_int_add(json_dpath, "writtenHere", path->written);
 		json_object_object_add(json_path, "dPath", json_dpath);
 		XFREE(MTYPE_TMP, text);
 	}
@@ -130,6 +132,8 @@ char *bgp_dpath_show_text(const struct bgp_dpath_shown *shown)
 	buf = (struct fbuf){ .buf = text, .pos = text, .len = size - 1 };
 	bprintfrr(&buf, "      D-PATH: ");
 	dpath_domains(&buf, path, true);
+	if (path->written)
+		bprintfrr(&buf, ", %u written here", path->written);
 	if (dpath_shown_looped(shown))
 		bprintfrr(&buf, ", looped: %u:%u is of this VRF, not leaked and not announced",
 			  shown->tenant->id.global_admin, shown->tenant->id.local_admin);
