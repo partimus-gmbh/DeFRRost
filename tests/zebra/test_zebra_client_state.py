@@ -35,3 +35,10 @@ for kind in KINDS:
 TestZebraClientState.okfail(
     "tc, the answer to a session that ended goes to no other one"
 )
+for case in [
+    "it stays when the client is complete",
+    "a graceful restart keeps it",
+    "the end of the restart takes what was not asked again",
+    "it goes with its session",
+]:
+    TestZebraClientState.okfail("router advertisement, " + case)

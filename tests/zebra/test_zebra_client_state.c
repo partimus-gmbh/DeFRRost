@@ -29,6 +29,7 @@
 #include "zebra/interface.h"
 #include "zebra/label_manager.h"
 #include "zebra/rib.h"
+#include "zebra/rtadv.h"
 #include "zebra/table_manager.h"
 #include "zebra/zapi_msg.h"
 #include "zebra/zebra_backend.h"
@@ -565,6 +566,85 @@ static void late_end(const struct kind *k)
 	check(k->name, "a late end leaves what the next session said", ok && none(k));
 }
 
+/* Run zebra's events, and what they queue, for as long as nothing of it takes time. */
+static void time_is_over(struct event *event)
+{
+	*(bool *)EVENT_ARG(event) = true;
+}
+
+static void events_run(void)
+{
+	struct event event;
+	bool over = false;
+
+	event_add_timer_msec(zrouter.master, time_is_over, &over, 100, NULL);
+	while (!over && event_fetch(zrouter.master, &event))
+		event_call(&event);
+}
+
+static void capability(struct zserv *client, uint32_t cap, afi_t afi)
+{
+	struct stream *s = message(ZEBRA_CLIENT_CAPABILITIES);
+
+	stream_putl(s, cap);
+	if (cap == ZEBRA_CLIENT_GR_CAPABILITIES)
+		stream_putl(s, 120); /* the stale time */
+	if (cap == ZEBRA_CLIENT_ROUTE_UPDATE_COMPLETE) {
+		stream_putl(s, afi);
+		stream_putl(s, SAFI_UNICAST);
+	}
+	stream_putl(s, VRF_DEFAULT);
+	says(client, s);
+}
+
+static void asks_for_ra(struct zserv *client, ifindex_t ifindex)
+{
+	struct stream *s = message(ZEBRA_INTERFACE_ENABLE_RADV);
+
+	stream_putl(s, ifindex);
+	stream_putl(s, 10);
+	says(client, s);
+}
+
+static bool ra_asked(ifindex_t ifindex)
+{
+	const struct zebra_if *zif = if_lookup_by_index(ifindex, VRF_DEFAULT)->info;
+
+	return CHECK_FLAG(zif->rtadv.ra_configured, BGP_RA_CONFIGURED);
+}
+
+/* bgpd restarts gracefully and asks for one of its two router advertisements again. */
+static void restart_keeps_ra(void)
+{
+	struct life old = begins(ZEBRA_ROUTE_BGP, 0), new;
+	bool ok;
+
+	capability(old.client, ZEBRA_CLIENT_GR_CAPABILITIES, 0);
+	asks_for_ra(old.client, 1);
+	asks_for_ra(old.client, 2);
+	capability(old.client, ZEBRA_CLIENT_ROUTE_UPDATE_COMPLETE, AFI_IP);
+	capability(old.client, ZEBRA_CLIENT_ROUTE_UPDATE_COMPLETE, AFI_IP6);
+	events_run();
+	check("router advertisement", "it stays when the client is complete",
+	      ra_asked(1) && ra_asked(2));
+	ends(&old);
+	ok = ra_asked(1) && ra_asked(2);
+	new = begins(ZEBRA_ROUTE_BGP, 0);
+	zebra_gr_client_reconnect(new.client);
+	capability(new.client, ZEBRA_CLIENT_GR_CAPABILITIES, 0);
+	asks_for_ra(new.client, 1);
+	check("router advertisement", "a graceful restart keeps it",
+	      ok && ra_asked(1) && ra_asked(2));
+	capability(new.client, ZEBRA_CLIENT_ROUTE_UPDATE_COMPLETE, AFI_IP);
+	capability(new.client, ZEBRA_CLIENT_ROUTE_UPDATE_COMPLETE, AFI_IP6);
+	events_run();
+	check("router advertisement", "the end of the restart takes what was not asked again",
+	      ra_asked(1) && !ra_asked(2));
+	capability(new.client, ZEBRA_CLIENT_GR_DISABLE, 0);
+	ends(&new);
+	check("router advertisement", "it goes with its session", !ra_asked(1));
+}
+
 /* The answer to a daemon that is gone goes to nobody. */
 static void late_answer(void)
 {
@@ -636,6 +716,7 @@ int main(int argc, char **argv)
 	opaque_begins();
 	lo = if_get_by_name("lo", VRF_DEFAULT, VRF_DEFAULT_NAME);
 	if_set_index(lo, 1);
+	if_set_index(if_get_by_name("eth0", VRF_DEFAULT, VRF_DEFAULT_NAME), 2);
 
 	/* the first segment of the policies */
 	mpls_lsp_install(zvrf(), ZEBRA_LSP_STATIC, 3000, 1, &out, NEXTHOP_TYPE_IPV4, &gate, 0);
@@ -654,6 +735,7 @@ int main(int argc, char **argv)
 		late_end(&kinds[i]);
 	}
 	late_answer();
+	restart_keeps_ra();
 	zebra_opaque_stop();
 	zebra_opaque_finish();
 
