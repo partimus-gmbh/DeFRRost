@@ -1,0 +1,36 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# Copyright (c) 2027 Robin Christ for partimus GmbH
+#
+import frrtest
+
+
+class TestZebraClientState(frrtest.TestMultiOut):
+    program = "./test_zebra_client_state"
+
+
+KINDS = [
+    "label range",
+    "SR policy",
+    "PBR rule",
+    "PBR set",
+    "PBR set entry",
+    "PBR iptable",
+    "tc qdisc",
+    "tc class",
+    "tc filter",
+]
+
+CASES = [
+    "it goes with its session",
+    "the end of the first instance leaves the second",
+    "the end of the second instance leaves the first",
+    "a late end leaves what the next session said",
+]
+
+for kind in KINDS:
+    for case in CASES:
+        TestZebraClientState.okfail(kind + ", " + case)
+TestZebraClientState.okfail(
+    "tc, the answer to a session that ended goes to no other one"
+)

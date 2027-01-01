@@ -628,6 +628,21 @@ tests_zebra_test_zebra_client_kind_SOURCES = \
 EXTRA_DIST += \
 	tests/zebra/test_zebra_client_kind.py \
 	# end
+# what daemons say to zebra goes with their connections, all of zebra but its main()
+if ZEBRA
+check_PROGRAMS += tests/zebra/test_zebra_client_state
+endif
+tests_zebra_test_zebra_client_state_CFLAGS = $(TESTS_CFLAGS)
+tests_zebra_test_zebra_client_state_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_zebra_test_zebra_client_state_LDFLAGS = $(AM_LDFLAGS) \
+	-Wl,--wrap=dplane_get_in_queue_len -Wl,--wrap=zserv_send_message
+tests_zebra_test_zebra_client_state_LDADD = \
+	$(filter-out zebra/main.$(OBJEXT),$(am_zebra_zebra_OBJECTS)) \
+	$(nodist_zebra_zebra_OBJECTS) $(zebra_zebra_LDADD) -ldl
+tests_zebra_test_zebra_client_state_SOURCES = tests/zebra/test_zebra_client_state.c
+EXTRA_DIST += \
+	tests/zebra/test_zebra_client_state.py \
+	# end
 # what an address of the configuration waits for, every state and every sequence of events
 if ZEBRA
 check_PROGRAMS += tests/zebra/test_zebra_if_addr

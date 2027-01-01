@@ -1016,6 +1016,7 @@ tests/zebra/test_zebra_bd_tenant.c
 tests/zebra/test_zebra_client_kind.c
 tests/zebra/test_zebra_client_queue.c
 tests/zebra/test_zebra_client_session.c
+tests/zebra/test_zebra_client_state.c
 tests/zebra/test_zebra_command_queues.c
 tests/zebra/test_zebra_connected.c
 tests/zebra/test_zebra_connected_rib.c

@@ -1,0 +1,609 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+/*
+ * What daemons say to zebra, kind by kind, through the production code: their
+ * messages, and the close of their connections. A piece of state goes with the
+ * connection that said it, and with no other one: neither with that of another
+ * instance, nor with one before it whose end comes late.
+ *
+ * Copyright (c) 2027 Robin Christ for partimus GmbH
+ */
+
+#include <zebra.h>
+
+#include <fcntl.h>
+#include <linux/rtnetlink.h>
+
+#include "lib/command.h"
+#include "lib/debug.h"
+#include "lib/frrevent.h"
+#include "lib/lib_vty.h"
+#include "lib/northbound.h"
+#include "lib/pbr.h"
+#include "lib/privs.h"
+#include "lib/stream.h"
+#include "lib/tc.h"
+#include "lib/wheel.h"
+#include "lib/zclient.h"
+
+#include "zebra/interface.h"
+#include "zebra/label_manager.h"
+#include "zebra/rib.h"
+#include "zebra/table_manager.h"
+#include "zebra/zapi_msg.h"
+#include "zebra/zebra_backend.h"
+#include "zebra/zebra_dplane.h"
+#include "zebra/zebra_mpls.h"
+#include "zebra/zebra_nhg.h"
+#include "zebra/zebra_pbr.h"
+#include "zebra/zebra_router.h"
+#include "zebra/zebra_srte.h"
+#include "zebra/zebra_tc.h"
+#include "zebra/zebra_vrf.h"
+#include "zebra/zebra_vxlan.h"
+#include "zebra/zserv.h"
+
+extern struct label_manager lbl_mgr;
+
+/* what zebra/main.c has for the rest of zebra */
+struct zebra_privs_t zserv_privs;
+uint32_t rt_table_main_id = RT_TABLE_MAIN;
+uint32_t rcvbufsize = 128 * 1024;
+
+void zebra_main_router_started(void)
+{
+}
+
+void zebra_finalize(struct event *event)
+{
+	_exit(1);
+}
+
+__typeof__(dplane_get_in_queue_len) __wrap_dplane_get_in_queue_len;
+
+/* nothing takes from the dataplane's queue here, a full one would stop zebra's */
+uint32_t __wrap_dplane_get_in_queue_len(void)
+{
+	return 0;
+}
+
+static int no_results(struct dplane_ctx_list_head *ctxlist)
+{
+	return 0;
+}
+
+static int failed;
+
+static void check(const char *what, const char *name, bool ok)
+{
+	printf("%s, %s: %s\n", what, name, ok ? "OK" : "failed");
+	if (!ok)
+		failed = 1;
+}
+
+/* who got the last message */
+static struct zserv *told;
+
+__typeof__(zserv_send_message) __wrap_zserv_send_message;
+
+int __wrap_zserv_send_message(struct zserv *client, struct stream *msg)
+{
+	told = client;
+	stream_free(msg);
+	return 0;
+}
+
+/* a life of a daemon: its ordinary connection and the one for the label manager */
+struct life {
+	struct zserv *client, *labels;
+};
+
+/*
+ * A session that is running, listed as zserv_client_create() does and named by its
+ * HELLO. Another user holds it, so its close leaves the object, which is not freed.
+ * Nobody is at the other end of its descriptor, whose number goes to a later session
+ * once it is closed.
+ */
+static struct zserv *session(uint8_t proto, uint16_t instance, uint32_t session_id,
+			     bool synchronous)
+{
+	static struct zserv sessions[512];
+	static unsigned int n;
+	struct zserv *client = &sessions[n++];
+
+	assert(n < array_size(sessions));
+	client->proto = proto;
+	client->instance = instance;
+	client->session_id = session_id;
+	client->synchronous = synchronous;
+	client->sock = open("/dev/null", O_WRONLY);
+	client->busy_count = 1;
+	client->stale_up_to = RIB_CUT_NONE;
+	TAILQ_INIT(&client->gr_info_queue);
+	zserv_client_connected(client);
+	zserv_client_identified(client);
+	return client;
+}
+
+static struct life begins(uint8_t proto, uint16_t instance)
+{
+	return (struct life){
+		.client = session(proto, instance, 0, false),
+		.labels = session(proto, instance, 1, true),
+	};
+}
+
+static void ends(const struct life *life)
+{
+	zserv_close_client(life->client);
+	assert(life->client->ended && life->labels->ended);
+}
+
+/* The client sends the message. */
+static void says(struct zserv *client, struct stream *s)
+{
+	struct stream_fifo *fifo = stream_fifo_new();
+
+	stream_putw_at(s, 0, stream_get_endp(s));
+	stream_fifo_push(fifo, s);
+	zserv_handle_commands(client, fifo);
+	stream_fifo_free(fifo);
+}
+
+static struct stream *message(uint16_t command)
+{
+	struct stream *s = stream_new(ZEBRA_MAX_PACKET_SIZ);
+
+	zclient_create_header(s, command, VRF_DEFAULT);
+	return s;
+}
+
+static struct zebra_vrf *zvrf(void)
+{
+	return zebra_vrf_lookup_by_id(VRF_DEFAULT);
+}
+
+/* each thing is about number n, 0 to 2 */
+#define NTHINGS 3
+
+static void label_range_says(const struct life *life, unsigned int n)
+{
+	struct label_manager_chunk *lmc = NULL;
+
+	/* the first word of a label manager session, once */
+	if (!life->labels->nh_reg_time) {
+		life->labels->nh_reg_time = 1;
+		lm_client_connect_call(life->labels, VRF_DEFAULT);
+	}
+	lm_get_chunk_call(&lmc, life->labels, 0, 10, 1000 + 10 * n, VRF_DEFAULT);
+}
+
+static bool label_range_there(unsigned int n)
+{
+	struct label_manager_chunk *lmc;
+	struct listnode *node;
+
+	for (ALL_LIST_ELEMENTS_RO(lbl_mgr.lc_list, node, lmc))
+		if (lmc->start == 1000 + 10 * n)
+			return true;
+	return false;
+}
+
+static void sr_policy_says(const struct life *life, unsigned int n)
+{
+	struct zapi_sr_policy zp = {
+		.color = 1 + n,
+		.endpoint = { .ipa_type = IPADDR_V4, .ipaddr_v4.s_addr = htonl(0xc0000202) },
+		.name = "policy",
+		.segment_list = { .type = ZEBRA_LSP_SRTE,
+				  .local_label = 2000 + n,
+				  .label_num = 2,
+				  .labels = { 3000, 3001 } },
+	};
+	struct stream *s = stream_new(ZEBRA_MAX_PACKET_SIZ);
+
+	zapi_sr_policy_encode(s, ZEBRA_SR_POLICY_SET, &zp);
+	says(life->client, s);
+}
+
+static bool sr_policy_there(unsigned int n)
+{
+	struct ipaddr endpoint = { .ipa_type = IPADDR_V4, .ipaddr_v4.s_addr = htonl(0xc0000202) };
+	struct zebra_sr_policy *policy = zebra_sr_policy_find(1 + n, &endpoint);
+	struct zebra_lsp *lsp = mpls_lsp_find(zvrf(), 2000 + n);
+
+	/* it is up, and its binding label forwards */
+	return policy && policy->status == ZEBRA_SR_POLICY_UP && lsp &&
+	       nhlfe_list_first(&lsp->nhlfe_list);
+}
+
+static void pbr_rule_says(const struct life *life, unsigned int n)
+{
+	struct pbr_rule rule = {
+		.family = AF_INET,
+		.seq = 10 + n,
+		.priority = 300 + n,
+		.unique = 1 + n,
+		.filter = { .src_ip.family = AF_INET, .dst_ip.family = AF_INET },
+		.action.table = 10000 + n,
+	};
+	struct stream *s = message(ZEBRA_RULE_ADD);
+
+	zapi_pbr_rule_encode(s, &rule);
+	says(life->client, s);
+}
+
+static int pbr_rule_is(struct hash_bucket *b, void *arg)
+{
+	const struct zebra_pbr_rule *rule = b->data;
+	unsigned int *n = arg;
+
+	if (rule->rule.unique != 1 + *n)
+		return HASHWALK_CONTINUE;
+	*n = UINT_MAX;
+	return HASHWALK_ABORT;
+}
+
+static bool pbr_rule_there(unsigned int n)
+{
+	hash_walk(zrouter.rules_hash, pbr_rule_is, &n);
+	return n == UINT_MAX;
+}
+
+static void ipset_name(char *name, unsigned int n)
+{
+	memset(name, 0, ZEBRA_IPSET_NAME_SIZE);
+	snprintfrr(name, ZEBRA_IPSET_NAME_SIZE, "match%u", n);
+}
+
+static void ipset_says(const struct life *life, unsigned int n)
+{
+	struct stream *s = message(ZEBRA_IPSET_CREATE);
+	char name[ZEBRA_IPSET_NAME_SIZE];
+
+	ipset_name(name, n);
+	stream_putl(s, 1);
+	stream_putl(s, 1 + n);
+	stream_putl(s, IPSET_NET_NET);
+	stream_putc(s, AF_INET);
+	stream_put(s, name, sizeof(name));
+	says(life->client, s);
+}
+
+static bool ipset_there(unsigned int n)
+{
+	char name[ZEBRA_IPSET_NAME_SIZE];
+
+	ipset_name(name, n);
+	return zebra_pbr_lookup_ipset_pername(name);
+}
+
+static void ipset_entry_says(const struct life *life, unsigned int n)
+{
+	struct stream *s = message(ZEBRA_IPSET_ENTRY_ADD);
+	char name[ZEBRA_IPSET_NAME_SIZE];
+	struct prefix p;
+
+	ipset_says(life, n);
+	ipset_name(name, n);
+	str2prefix("192.0.2.0/24", &p);
+	stream_putl(s, 1);
+	stream_putl(s, 1 + n);
+	stream_put(s, name, sizeof(name));
+	for (unsigned int i = 0; i < 2; i++) {
+		stream_putc(s, p.family);
+		stream_putc(s, p.prefixlen);
+		stream_put(s, &p.u.prefix, prefix_blen(&p));
+	}
+	for (unsigned int i = 0; i < 4; i++)
+		stream_putw(s, 0);
+	stream_putc(s, 0);
+	says(life->client, s);
+}
+
+static int ipset_entry_is(struct hash_bucket *b, void *arg)
+{
+	const struct zebra_pbr_ipset_entry *entry = b->data;
+	unsigned int *n = arg;
+
+	if (entry->unique != 1 + *n)
+		return HASHWALK_CONTINUE;
+	*n = UINT_MAX;
+	return HASHWALK_ABORT;
+}
+
+static bool ipset_entry_there(unsigned int n)
+{
+	hash_walk(zrouter.ipset_entry_hash, ipset_entry_is, &n);
+	return n == UINT_MAX;
+}
+
+static void iptable_says(const struct life *life, unsigned int n)
+{
+	struct stream *s = message(ZEBRA_IPTABLE_ADD);
+	char name[ZEBRA_IPSET_NAME_SIZE];
+
+	ipset_name(name, n);
+	stream_putl(s, 1 + n);
+	stream_putl(s, IPSET_NET_NET);
+	stream_putl(s, 0);
+	stream_putl(s, ZEBRA_IPTABLES_DROP);
+	stream_putl(s, 0);
+	stream_put(s, name, sizeof(name));
+	stream_putc(s, AF_INET);
+	for (unsigned int i = 0; i < 4; i++)
+		stream_putw(s, 0);
+	for (unsigned int i = 0; i < 3; i++)
+		stream_putc(s, 0);
+	stream_putw(s, 0);
+	stream_putl(s, 0);
+	says(life->client, s);
+}
+
+static int iptable_is(struct hash_bucket *b, void *arg)
+{
+	const struct zebra_pbr_iptable *table = b->data;
+	unsigned int *n = arg;
+
+	if (table->unique != 1 + *n)
+		return HASHWALK_CONTINUE;
+	*n = UINT_MAX;
+	return HASHWALK_ABORT;
+}
+
+static bool iptable_there(unsigned int n)
+{
+	hash_walk(zrouter.iptable_hash, iptable_is, &n);
+	return n == UINT_MAX;
+}
+
+static struct tc_qdisc tc_qdisc(unsigned int n)
+{
+	return (struct tc_qdisc){ .ifindex = 1 + n, .kind = TC_QDISC_HTB };
+}
+
+static void tc_qdisc_says(const struct life *life, unsigned int n)
+{
+	struct stream *s = stream_new(ZEBRA_MAX_PACKET_SIZ);
+	struct tc_qdisc qdisc = tc_qdisc(n);
+
+	zapi_tc_qdisc_encode(ZEBRA_TC_QDISC_INSTALL, s, &qdisc);
+	says(life->client, s);
+}
+
+static bool tc_qdisc_there(unsigned int n)
+{
+	struct zebra_tc_qdisc qdisc = { .qdisc = tc_qdisc(n) };
+
+	return hash_lookup(zrouter.qdisc_hash, &qdisc);
+}
+
+static struct tc_class tc_class(unsigned int n)
+{
+	return (struct tc_class){ .ifindex = 1 + n, .handle = 0x10001, .kind = TC_QDISC_HTB };
+}
+
+static void tc_class_says(const struct life *life, unsigned int n)
+{
+	struct stream *s = stream_new(ZEBRA_MAX_PACKET_SIZ);
+	struct tc_class class = tc_class(n);
+
+	zapi_tc_class_encode(ZEBRA_TC_CLASS_ADD, s, &class);
+	says(life->client, s);
+}
+
+static bool tc_class_there(unsigned int n)
+{
+	struct zebra_tc_class class = { .class = tc_class(n) };
+
+	return hash_lookup(zrouter.class_hash, &class);
+}
+
+static struct tc_filter tc_filter(unsigned int n)
+{
+	return (struct tc_filter){
+		.ifindex = 1 + n,
+		.handle = 1,
+		.priority = 1,
+		.protocol = ETH_P_IP,
+		.kind = TC_FILTER_FLOWER,
+		.parent = TC_FILTER_PARENT_ZEBRA_HTB,
+		.u.flower = { .filter_bm = TC_FLOWER_IP_PROTOCOL,
+			      .ip_proto = IPPROTO_UDP,
+			      .action = TC_FLOWER_ACTION_DROP },
+	};
+}
+
+static void tc_filter_says(const struct life *life, unsigned int n)
+{
+	struct stream *s = stream_new(ZEBRA_MAX_PACKET_SIZ);
+	struct tc_filter filter = tc_filter(n);
+
+	zapi_tc_filter_encode(ZEBRA_TC_FILTER_ADD, s, &filter);
+	says(life->client, s);
+}
+
+static bool tc_filter_there(unsigned int n)
+{
+	struct zebra_tc_filter filter = { .filter = tc_filter(n) };
+
+	return hash_lookup(zrouter.filter_hash, &filter);
+}
+
+static const struct kind {
+	const char *name;
+	uint8_t proto;
+	void (*says)(const struct life *life, unsigned int n);
+	bool (*there)(unsigned int n);
+} kinds[] = {
+	{ "label range", ZEBRA_ROUTE_OSPF, label_range_says, label_range_there },
+	{ "SR policy", ZEBRA_ROUTE_SRTE, sr_policy_says, sr_policy_there },
+	{ "PBR rule", ZEBRA_ROUTE_PBR, pbr_rule_says, pbr_rule_there },
+	{ "PBR set", ZEBRA_ROUTE_BGP, ipset_says, ipset_there },
+	{ "PBR set entry", ZEBRA_ROUTE_BGP, ipset_entry_says, ipset_entry_there },
+	{ "PBR iptable", ZEBRA_ROUTE_BGP, iptable_says, iptable_there },
+	{ "tc qdisc", ZEBRA_ROUTE_SHARP, tc_qdisc_says, tc_qdisc_there },
+	{ "tc class", ZEBRA_ROUTE_SHARP, tc_class_says, tc_class_there },
+	{ "tc filter", ZEBRA_ROUTE_SHARP, tc_filter_says, tc_filter_there },
+};
+
+/* Nothing is left of an earlier case, whatever that did. */
+static bool none(const struct kind *k)
+{
+	return !k->there(0) && !k->there(1) && !k->there(2);
+}
+
+static void goes_with_its_session(const struct kind *k)
+{
+	struct life life = begins(k->proto, 0);
+	bool ok = none(k);
+
+	k->says(&life, 0);
+	k->says(&life, 1);
+	ok = ok && k->there(0) && k->there(1);
+	ends(&life);
+	check(k->name, "it goes with its session", ok && none(k));
+}
+
+static void another_instance_stays(const struct kind *k, bool first_ends)
+{
+	struct life first = begins(k->proto, 1), second = begins(k->proto, 2);
+	bool ok;
+
+	k->says(&first, 0);
+	k->says(&second, 1);
+	ends(first_ends ? &first : &second);
+	ok = k->there(first_ends) && !k->there(!first_ends);
+	ends(first_ends ? &second : &first);
+	check(k->name,
+	      first_ends ? "the end of the first instance leaves the second"
+			 : "the end of the second instance leaves the first",
+	      ok && none(k));
+}
+
+/*
+ * The daemon is there again and said one thing again and another one not, and one that
+ * is new. The end of its old connection comes behind that.
+ */
+static void late_end(const struct kind *k)
+{
+	struct life old = begins(k->proto, 0), new;
+	bool ok;
+
+	k->says(&old, 0);
+	k->says(&old, 1);
+	new = begins(k->proto, 0);
+	k->says(&new, 0);
+	k->says(&new, 2);
+	ends(&old);
+	ok = k->there(0) && !k->there(1) && k->there(2);
+	ends(&new);
+	check(k->name, "a late end leaves what the next session said", ok && none(k));
+}
+
+/* The answer to a daemon that is gone goes to nobody. */
+static void late_answer(void)
+{
+	struct life asked = begins(ZEBRA_ROUTE_SHARP, 0), other;
+	struct zebra_tc_result result = {
+		.op = DPLANE_OP_TC_QDISC_INSTALL,
+		.sock = asked.client->sock,
+		.done = true,
+	};
+	bool ok;
+
+	told = NULL;
+	zsend_tc_notify_owner(&result);
+	ok = told == asked.client;
+	ends(&asked);
+	other = begins(ZEBRA_ROUTE_PBR, 0);
+	told = NULL;
+	zsend_tc_notify_owner(&result);
+	check("tc", "the answer to a session that ended goes to no other one", ok && !told);
+	ends(&other);
+}
+
+static unsigned int ra_key(const void *arg)
+{
+	return 0;
+}
+
+static void ra_run(void *arg)
+{
+}
+
+/* zebra's modules with its callbacks, as zebra/main.c has them */
+static const struct frr_yang_module_info *const modules[] = { ZEBRA_YANG_MODULES };
+
+int main(int argc, char **argv)
+{
+	union g_addr gate = { .ipv4.s_addr = htonl(0xc0000202) };
+	const mpls_label_t out = 3000;
+	struct interface *lo;
+	struct vrf *vrf;
+
+	/* a crash keeps the results before it */
+	setvbuf(stdout, NULL, _IOLBF, 0);
+	zrouter.master = event_master_create("test");
+	zserv_client_list_init(&zrouter.client_list);
+	zserv_stale_client_list_init(&zrouter.stale_client_list);
+	cmd_init(1);
+	cmd_hostname_set("test");
+	vty_init(zrouter.master, false);
+	lib_cmd_init();
+	debug_init();
+	nb_init(zrouter.master, modules, array_size(modules), false);
+	zebra_if_init();
+	zebra_dplane_init(no_results);
+	zrouter.ra_wheel = wheel_init(zrouter.master, 1000, 1, ra_key, ra_run, NULL);
+	zrouter.nhgs = hash_create_size(8, zebra_nhg_hash_key, zebra_nhg_hash_equal, "groups");
+	zrouter.nhgs_id = hash_create_size(8, zebra_nhg_id_key, zebra_nhg_hash_id_equal,
+					   "groups by id");
+	zrouter.rules_hash = hash_create_size(8, zebra_pbr_rules_hash_key,
+					      zebra_pbr_rules_hash_equal, "rules");
+	zrouter.ipset_hash = hash_create_size(8, zebra_pbr_ipset_hash_key,
+					      zebra_pbr_ipset_hash_equal, "sets");
+	zrouter.ipset_entry_hash = hash_create_size(8, zebra_pbr_ipset_entry_hash_key,
+						    zebra_pbr_ipset_entry_hash_equal, "entries");
+	zrouter.iptable_hash = hash_create_size(8, zebra_pbr_iptable_hash_key,
+						zebra_pbr_iptable_hash_equal, "iptables");
+	zrouter.qdisc_hash = hash_create_size(8, zebra_tc_qdisc_hash_key,
+					      zebra_tc_qdisc_hash_equal, "qdiscs");
+	zrouter.class_hash = hash_create_size(8, zebra_tc_class_hash_key,
+					      zebra_tc_class_hash_equal, "classes");
+	zrouter.filter_hash = hash_create_size(8, zebra_tc_filter_hash_key,
+					       zebra_tc_filter_hash_equal, "filters");
+	zebra_rib_init();
+	zebra_vxlan_init();
+	vrf = vrf_get(VRF_DEFAULT, VRF_DEFAULT_NAME);
+	table_manager_enable(zebra_vrf_alloc(vrf));
+	vrf_enable(vrf);
+	zebra_vrf_init();
+	zebra_mpls_turned_on();
+	zebra_pbr_init();
+	zebra_srte_init();
+	label_manager_init();
+	lo = if_get_by_name("lo", VRF_DEFAULT, VRF_DEFAULT_NAME);
+	if_set_index(lo, 1);
+
+	/* the first segment of the policies */
+	mpls_lsp_install(zvrf(), ZEBRA_LSP_STATIC, 3000, 1, &out, NEXTHOP_TYPE_IPV4, &gate, 0);
+	{
+		struct zebra_lsp *lsp = mpls_lsp_find(zvrf(), 3000);
+
+		lsp->best_nhlfe = nhlfe_list_first(&lsp->nhlfe_list);
+		SET_FLAG(lsp->best_nhlfe->flags, NHLFE_FLAG_SELECTED);
+		lsp->addr_family = AF_INET;
+	}
+
+	for (unsigned int i = 0; i < array_size(kinds); i++) {
+		goes_with_its_session(&kinds[i]);
+		another_instance_stays(&kinds[i], true);
+		another_instance_stays(&kinds[i], false);
+		late_end(&kinds[i]);
+	}
+	late_answer();
+
+	printf("end.\n");
+	/* the dataplane's provider and the requests it queued stay: no thread runs it */
+	_exit(failed);
+}
