@@ -41,6 +41,7 @@
 #include "bgpd/bgp_ecommunity.h"
 #include "bgpd/bgp_lcommunity.h"
 #include "bgpd/bgp_network.h"
+#include "bgpd/bgp_nexthop.h"
 #include "bgpd/bgp_mplsvpn.h"
 #include "bgpd/bgp_nht.h"
 #include "bgpd/bgp_evpn.h"
@@ -530,6 +531,9 @@ void bgp_generate_updgrp_packets(struct event *event)
 
 	wpq = atomic_load_explicit(&peer->bgp->wpkt_quanta,
 				   memory_order_relaxed);
+
+	/* Can move the peer to other update groups: before any of them is read. */
+	bgp_peers_nexthop_settle(peer->bgp);
 
 	/*
 	 * The code beyond this part deals with update packets, proceed only

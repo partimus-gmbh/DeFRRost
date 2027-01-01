@@ -668,9 +668,8 @@ static void bgp_peer_nexthop_refresh(struct peer *peer)
 		bgp_announce_route(peer, afi, safi, true);
 }
 
-static void bgp_peers_nexthop_refresh_event(struct event *event)
+static void bgp_peers_nexthop_refresh_now(struct bgp *bgp)
 {
-	struct bgp *bgp = EVENT_ARG(event);
 	struct listnode *node, *nnode;
 	struct peer *peer;
 
@@ -680,6 +679,11 @@ static void bgp_peers_nexthop_refresh_event(struct event *event)
 	}
 }
 
+static void bgp_peers_nexthop_refresh_event(struct event *event)
+{
+	bgp_peers_nexthop_refresh_now(EVENT_ARG(event));
+}
+
 /*
  * The addresses bgpd knows on the interfaces of bgp's VRF changed: every
  * peer with a connection derives its next hops again, and every peer brings
@@ -687,7 +691,9 @@ static void bgp_peers_nexthop_refresh_event(struct event *event)
  *
  * Each derivation looks through the interfaces of the VRF. It is done once
  * behind all that zebra told in this turn, from what the interfaces have by
- * then. A new connection derives its own at once (bgp_getsockname()).
+ * then. A new connection derives its own at once (bgp_getsockname()), and who
+ * writes the next hops into an UPDATE settles them first
+ * (bgp_peers_nexthop_settle()).
  */
 void bgp_peers_nexthop_refresh(struct bgp *bgp)
 {
@@ -695,6 +701,19 @@ void bgp_peers_nexthop_refresh(struct bgp *bgp)
 		return;
 	event_add_event(bm->master, bgp_peers_nexthop_refresh_event, bgp, 0,
 			&bgp->t_nexthop_refresh);
+}
+
+/*
+ * The sessions' next hops are those of the addresses bgpd knows: a derivation
+ * that is due is done now. An event that was ready before the address changed
+ * runs in front of the one that derives.
+ */
+void bgp_peers_nexthop_settle(struct bgp *bgp)
+{
+	if (!event_is_scheduled(bgp->t_nexthop_refresh))
+		return;
+	event_cancel(&bgp->t_nexthop_refresh);
+	bgp_peers_nexthop_refresh_now(bgp);
 }
 
 /*
