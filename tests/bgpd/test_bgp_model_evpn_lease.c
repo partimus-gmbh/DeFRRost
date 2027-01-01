@@ -22,6 +22,8 @@
 #include <sys/socket.h>
 #include <sys/un.h>
 
+#include "buffer.h"
+#include "command.h"
 #include "evpn_lease.h"
 #include "network.h"
 #include "printfrr.h"
@@ -134,6 +136,7 @@ static void zebra_reads(void)
 {
 	static bool first;
 	struct zmsghdr hdr;
+	ssize_t got;
 
 	while (true) {
 		if (zebra.sock < 0) {
@@ -145,7 +148,13 @@ static void zebra_reads(void)
 			first = true;
 		}
 		stream_reset(zebra.in);
-		if (stream_read_try(zebra.in, zebra.sock, ZEBRA_HEADER_SIZE) != ZEBRA_HEADER_SIZE)
+		got = stream_read_try(zebra.in, zebra.sock, ZEBRA_HEADER_SIZE);
+		if (!got) {
+			/* bgpd has closed it, and the next one can be there */
+			zebra_closes();
+			continue;
+		}
+		if (got != ZEBRA_HEADER_SIZE)
 			return;
 		given("a header", zapi_parse_header(zebra.in, &hdr));
 		given("a whole message",
@@ -362,6 +371,37 @@ static void deaf_cases(void)
 	      !bgp_evpn_lease_may_open(false) && !bgp_evpn_lease_may_open(true));
 }
 
+/* zebra goes away between the connection and the HELLO */
+static bool writes_fail;
+
+__typeof__(write) __wrap_write, __real_write;
+
+ssize_t __wrap_write(int fd, const void *buf, size_t count)
+{
+	if (!writes_fail)
+		return __real_write(fd, buf, count);
+	errno = EPIPE;
+	return -1;
+}
+
+/* Whether the show says why there is no connection, for which reason */
+static bool shows_error(int error)
+{
+	struct vty *vty = vty_new();
+	char *text;
+	bool is;
+
+	vty->type = VTY_TERM;
+	vty->node = VIEW_NODE;
+	given("the show runs",
+	      cmd_execute(vty, "show bgp l2vpn evpn es-lease json", NULL, 0) == CMD_SUCCESS);
+	text = buffer_getstr(vty->obuf);
+	is = error ? !!strstr(text, safe_strerror(error)) : !strstr(text, "zebraError");
+	XFREE(MTYPE_TMP, text);
+	vty_close(vty);
+	return is;
+}
+
 static void connection_cases(void)
 {
 	uint32_t before;
@@ -376,6 +416,17 @@ static void connection_cases(void)
 	check("zebra closes it: the next change is said on another one",
 	      breaks() == before + 1 && zebra.connections == 2 && zebra.hellos == 2 &&
 		      !zebra.wrong);
+
+	check("with a connection the show has no error", shows_error(0));
+	commit("default", "");
+	writes_fail = true;
+	commit(NULL, "");
+	check("a connection is made and cannot be written to: the show says why",
+	      shows_error(EPIPE));
+	writes_fail = false;
+	commit("default", "");
+	commit(NULL, "");
+	check("the next one can: no error any more", shows_error(0) && !zebra.wrong);
 }
 
 /* Nothing of the lease runs behind it. */
@@ -408,6 +459,7 @@ int main(int argc, char **argv)
 	model_process_startup();
 	zebra_listens(path);
 	vrf_enable(vrf_get(UL_ID, "ul"));
+	bgp_evpn_lease_init();
 
 	commit("default", "");
 	peer = neighbor();

@@ -54,9 +54,12 @@
 #include "zebra/zebra_evpn_mh_signal_if.h"
 #include "zebra/zebra_l2_bridge_if.h"
 #include "zebra/zebra_neigh.h"
+#include "zebra/zebra_nhg.h"
 #include "zebra/zebra_ns.h"
+#include "zebra/zebra_pbr.h"
 #include "zebra/zebra_router.h"
 #include "zebra/zebra_run_file.h"
+#include "zebra/zebra_tc.h"
 #include "zebra/zebra_vrf.h"
 #include "zebra/zebra_vxlan.h"
 #include "zebra/zebra_vxlan_private.h"
@@ -262,9 +265,8 @@ static void segment_new(void)
 #define VNI_10 1010
 #define VNI_20 1020
 
-static struct zebra_evpn *instance_new(vni_t vni, struct interface *bridge, vlanid_t vid)
+static void instance_place(struct zebra_evpn *zevpn, struct interface *bridge, vlanid_t vid)
 {
-	struct zebra_evpn *zevpn = zebra_evpn_add(vni);
 	/* where it stands is the plan's to write, and none runs here */
 	struct zevpn_binding *at = (struct zevpn_binding *)zevpn->binding;
 
@@ -274,6 +276,13 @@ static struct zebra_evpn *instance_new(vni_t vni, struct interface *bridge, vlan
 	at->held.place.vlan = vid;
 	SET_FLAG(zevpn->flags, ZEVPN_READY_FOR_BGP);
 	zebra_evpn_acc_bd_follow(zevpn, bridge, vid);
+}
+
+static struct zebra_evpn *instance_new(vni_t vni, struct interface *bridge, vlanid_t vid)
+{
+	struct zebra_evpn *zevpn = zebra_evpn_add(vni);
+
+	instance_place(zevpn, bridge, vid);
 	return zevpn;
 }
 
@@ -385,12 +394,17 @@ const struct zebra_es_conf *__wrap_zebra_evpn_es_conf_find(const esi_t *segment)
 /* What bgpd says of the neighbors: one holds this node, until a case has it otherwise */
 static enum evpn_lease_answer sign = EVPN_LEASE_HOLDS;
 
-__typeof__(evpn_lease_heard_ask) __wrap_evpn_lease_heard_ask;
+/* and a case has the heartbeats themselves */
+static bool heartbeats;
+
+__typeof__(evpn_lease_heard_ask) __wrap_evpn_lease_heard_ask, __real_evpn_lease_heard_ask;
 
 enum evpn_lease_answer __wrap_evpn_lease_heard_ask(struct evpn_lease_heard *heard, uint64_t now)
 {
 	const enum evpn_lease_answer answer = sign;
 
+	if (heartbeats)
+		return __real_evpn_lease_heard_ask(heard, now);
 	/* a break is told once */
 	if (sign == EVPN_LEASE_BROKEN)
 		sign = EVPN_LEASE_HOLDS;
@@ -1135,6 +1149,307 @@ static void mode_rows(void)
 	check_form("mode: an earlier zebra left it closed", "closed, locked");
 	port_word(EVPN_PORT_FREE, 0);
 	check_form("mode: and bgpd frees it", "open");
+}
+
+static void events_run(void);
+
+/* A bgpd with its two connections: that of its words, and that of its heartbeats */
+struct one_bgpd {
+	struct zserv *words, *beats;
+	/* how often no neighbor held it, and up to when one does */
+	uint32_t breaks;
+	uint64_t until;
+};
+
+/* zebra frees none of them: others hold them, and no thread and no socket is behind them */
+static struct zserv connections[16384];
+static unsigned int n_connections;
+
+static struct zserv *connects(void)
+{
+	struct zserv *client = &connections[n_connections++];
+
+	assert(n_connections <= array_size(connections));
+	client->sock = -1;
+	client->busy_count = 1;
+	client->ibuf_fifo = stream_fifo_new();
+	pthread_mutex_init(&client->ibuf_mtx, NULL);
+	TAILQ_INIT(&client->gr_info_queue);
+	zserv_client_connected(client);
+	/* the session of the other cases has a number that zserv did not give */
+	while (zserv_client_number(client) <= session) {
+		zserv_client_list_del(&zrouter.client_list, client);
+		zserv_client_connected(client);
+	}
+	session = zserv_client_number(client);
+	return client;
+}
+
+static void hello(struct zserv *client, uint32_t session_id)
+{
+	if (client->ended)
+		return;
+	client->proto = ZEBRA_ROUTE_BGP;
+	client->session_id = session_id;
+	/* bgpd's other sessions say so */
+	client->synchronous = !!session_id;
+	zserv_client_identified(client);
+}
+
+/* A heartbeat as zebra's reading thread gives it on, for its main thread */
+static void beat_is_read(const struct one_bgpd *one)
+{
+	struct stream *s = stream_new(ZEBRA_SMALL_PACKET_SIZE);
+
+	zclient_create_header(s, ZEBRA_EVPN_ES_LEASE, VRF_DEFAULT);
+	zapi_evpn_es_lease_encode(s, evpn_lease_sign_of(one->breaks, one->until));
+	stream_putw_at(s, 0, stream_get_endp(s));
+	stream_fifo_push(one->beats->ibuf_fifo, s);
+}
+
+static void beat(const struct one_bgpd *one)
+{
+	struct zmsghdr hdr;
+	struct stream *s;
+
+	if (one->beats->ended)
+		return;
+	beat_is_read(one);
+	s = stream_fifo_pop(one->beats->ibuf_fifo);
+	assert(zapi_parse_header(s, &hdr));
+	zebra_evpn_lease_zapi(one->beats, &hdr, s, zebra_vrf_lookup_by_id(VRF_DEFAULT));
+	stream_free(s);
+	/* as its event does */
+	zebra_evpn_lease_look();
+}
+
+/*
+ * The heartbeats count, from here to there. What zebra does beside it when a bgpd comes or goes
+ * runs at the end: also the plan, and that one knows of no place for VNI_10.
+ */
+static void heartbeats_count(bool from_here)
+{
+	struct zebra_evpn *evpn_10 = zebra_evpn_lookup(VNI_10);
+
+	heartbeats = from_here;
+	configure(from_here, false);
+	if (from_here)
+		return;
+	events_run();
+	if (!CHECK_FLAG(evpn_10->flags, ZEVPN_READY_FOR_BGP))
+		instance_place(evpn_10, port->brslave_info.br_if, 10);
+	/* the last one is over, none of its words counts */
+	session++;
+}
+
+/* A word is heard that one made under this count, as zebra_evpn_es_role_zapi() hears it */
+static void says_open(const struct one_bgpd *one, vni_t vni, uint32_t breaks)
+{
+	if (!one->words->ended && zevpn_client_owns(one->words) &&
+	    zebra_evpn_lease_takes(one->words, breaks))
+		zebra_evpn_es_role_said(vni, &esi, life(vni), EVPN_DF_WORD_OPEN, 0,
+					zserv_client_number(one->words));
+}
+
+static bool vlan_is_open(vlanid_t vid)
+{
+	struct zevpn_dp_vlans vlans;
+
+	zebra_evpn_es_dp_answers(port->es_info.es, &vlans);
+	return zebra_tc_vlans_has(&vlans.answers, vid);
+}
+
+/*
+ * The words and the heartbeats of bgpd have a connection each, so a word can be heard before
+ * a break that bgpd said ahead of it: what zebra's reading thread has not read, nobody knows.
+ */
+static void word_overtakes_break_rows(void)
+{
+	struct zebra_evpn *evpn_20 = instance_new(VNI_20, port->brslave_info.br_if, 20);
+	struct one_bgpd bgpd = { .words = connects(), .beats = connects(), .breaks = 7 };
+
+	heartbeats_count(true);
+	hello(bgpd.words, 0);
+	hello(bgpd.beats, ZCLIENT_SESSION_EVPN_LEASE);
+	bgpd.until = evpn_lease_now() + 60000;
+	beat(&bgpd);
+	says_open(&bgpd, VNI_20, 7);
+	check_form("heartbeat: a VLAN is open", "closed, locked, 20");
+
+	/* the break 8 is said, and the reading thread stands */
+	says_open(&bgpd, VNI_10, 7);
+	check_form("heartbeat: a word overtakes a break, and its VLAN opens beside that one",
+		   "closed, locked, 10, 20");
+	bgpd.breaks = 8;
+	bgpd.until = 0;
+	beat_is_read(&bgpd);
+	zebra_evpn_lease_look();
+	check_form("heartbeat: the break is read, one look closes both", "closed, locked");
+	says_open(&bgpd, VNI_10, 7);
+	says_open(&bgpd, VNI_20, 7);
+	check_form("heartbeat: words of before it open nothing", "closed, locked");
+
+	bgpd.until = evpn_lease_now() + 300;
+	beat(&bgpd);
+	says_open(&bgpd, VNI_20, 8);
+	/* the break 9 is said, and never read */
+	says_open(&bgpd, VNI_10, 8);
+	zebra_evpn_lease_look();
+	check_form("heartbeat: another word overtakes a break", "closed, locked, 10, 20");
+	while (evpn_lease_now() < bgpd.until)
+		poll(NULL, 0, 10);
+	zebra_evpn_lease_look();
+	check_form("heartbeat: the break is not read, the end time closes both", "closed, locked");
+	says_open(&bgpd, VNI_10, 8);
+	check_form("heartbeat: no word opens one behind it", "closed, locked");
+
+	zserv_close_client(bgpd.words);
+	heartbeats_count(false);
+	zebra_evpn_acc_bd_follow(evpn_20, NULL, 0);
+	zebra_evpn_del(evpn_20);
+	settle();
+	told[0] = '\0';
+}
+
+/* What of a dead bgpd, and of the next one, waits for zebra */
+enum waits {
+	OLD_WORDS,
+	OLD_WORDS_END,
+	OLD_BEATS,
+	OLD_BEATS_END,
+	NEXT_WORDS,
+	NEXT_BEATS,
+	WAITS,
+};
+
+/* One that zebra has closed connects again. */
+static void connects_again(struct one_bgpd *one)
+{
+	if (one->words->ended) {
+		one->words = connects();
+		hello(one->words, 0);
+	}
+	if (one->beats->ended) {
+		one->beats = connects();
+		hello(one->beats, ZCLIENT_SESSION_EVPN_LEASE);
+		beat(one);
+	}
+}
+
+static void waits_done(enum waits what, struct one_bgpd *old, struct one_bgpd *next)
+{
+	switch (what) {
+	case OLD_WORDS:
+		hello(old->words, 0);
+		break;
+	case OLD_BEATS:
+		hello(old->beats, ZCLIENT_SESSION_EVPN_LEASE);
+		beat(old);
+		break;
+	case OLD_WORDS_END:
+		if (!old->words->ended)
+			zserv_close_client(old->words);
+		break;
+	case OLD_BEATS_END:
+		if (!old->beats->ended)
+			zserv_close_client(old->beats);
+		break;
+	case NEXT_WORDS:
+		hello(next->words, 0);
+		break;
+	case NEXT_BEATS:
+		hello(next->beats, ZCLIENT_SESSION_EVPN_LEASE);
+		beat(next);
+		break;
+	case WAITS:
+		break;
+	}
+}
+
+/* The heartbeat of another bgpd comes on a newer connection than that of zebra's one. */
+static void newer_heartbeat_row(void)
+{
+	struct one_bgpd other = { .words = connects(), .breaks = 3, .until = 1 };
+	struct one_bgpd one = { .words = connects(), .beats = connects(), .breaks = 5 };
+
+	one.until = evpn_lease_now() + 60000;
+	other.beats = connects();
+	hello(other.words, 0);
+	hello(one.words, 0);
+	hello(one.beats, ZCLIENT_SESSION_EVPN_LEASE);
+	hello(other.beats, ZCLIENT_SESSION_EVPN_LEASE);
+	beat(&one);
+	beat(&other);
+	says_open(&one, VNI_10, 5);
+	check_form("next bgpd: a heartbeat of another one that comes later closes nothing",
+		   "closed, locked, 10");
+	zserv_close_client(other.words);
+	zserv_close_client(other.beats);
+	check_form("next bgpd: nor does the end of that one", "closed, locked, 10");
+	zserv_close_client(one.words);
+	check_form("next bgpd: its own end does", "closed, locked");
+}
+
+/*
+ * bgpd was killed and the next one is there, and zebra, which is slow, has read nothing of
+ * both. It comes to their HELLOs and to the ends in any order, the connections themselves were
+ * made one bgpd behind the other.
+ */
+static void next_bgpd_rows(void)
+{
+	unsigned int orders = 0, opens = 0, early = 0;
+
+	heartbeats_count(true);
+	for (unsigned int order = 0; order < 4 * 6 * 6 * 6 * 6 * 6 * 6; order++) {
+		struct one_bgpd old = { .breaks = 3 }, next = { .breaks = 5 };
+		unsigned int left = order / 4, seen = 0;
+		enum waits nth[WAITS];
+
+		for (unsigned int i = 0; i < WAITS; i++, left /= WAITS) {
+			nth[i] = left % WAITS;
+			seen |= 1U << nth[i];
+		}
+		if (seen != (1U << WAITS) - 1)
+			continue;
+		orders++;
+
+		if (order & 1)
+			old.beats = connects();
+		old.words = connects();
+		if (!(order & 1))
+			old.beats = connects();
+		if (order & 2)
+			next.beats = connects();
+		next.words = connects();
+		if (!(order & 2))
+			next.beats = connects();
+		old.until = next.until = evpn_lease_now() + 60000;
+
+		for (unsigned int i = 0; i < WAITS; i++) {
+			waits_done(nth[i], &old, &next);
+			says_open(&next, VNI_10, 5);
+			early += vlan_is_open(10) &&
+				 next.beats->generation != next.words->generation;
+		}
+		connects_again(&next);
+		says_open(&next, VNI_10, 5);
+		opens += vlan_is_open(10);
+		if (!vlan_is_open(10))
+			printf("  it stays closed: order %u\n", order);
+
+		zserv_close_client(next.words);
+		zserv_close_client(next.beats);
+		early += vlan_is_open(10);
+	}
+	check_form("next bgpd: none is there", "closed, locked");
+	snprintfrr(told, sizeof(told), "%u of %u, %u", opens, orders, early);
+	check("next bgpd: in each order of the ends and the HELLOs it opens the VLAN",
+	      "2880 of 2880, 0");
+
+	newer_heartbeat_row();
+	heartbeats_count(false);
+	settle();
+	told[0] = '\0';
 }
 
 /* A VLAN of a single-active segment is open while a neighbor holds this node */
@@ -2797,6 +3112,10 @@ int main(int argc, char **argv)
 	dplane_set_in_queue_limit(UINT32_MAX, true);
 	zebra_vxlan_init();
 	zebra_neigh_init();
+	/* what the end of a session looks at */
+	zrouter.nhgs_id = hash_create(zebra_nhg_id_key, zebra_nhg_hash_id_equal, "test");
+	zebra_pbr_init();
+	zebra_tc_init();
 	vrf = vrf_get(VRF_DEFAULT, VRF_DEFAULT_NAME);
 	table_manager_enable(zebra_vrf_alloc(vrf));
 	vrf_enable(vrf);
@@ -2815,6 +3134,8 @@ int main(int argc, char **argv)
 	old_file_rows();
 	mode_rows();
 	lease_rows();
+	word_overtakes_break_rows();
+	next_bgpd_rows();
 	one_domain_rows();
 	replaced_domain_rows();
 	left_rows();

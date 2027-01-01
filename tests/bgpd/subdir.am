@@ -3801,7 +3801,7 @@ endif
 tests_bgpd_test_bgp_model_evpn_lease_CFLAGS = $(TESTS_CFLAGS)
 tests_bgpd_test_bgp_model_evpn_lease_CPPFLAGS = $(TESTS_CPPFLAGS)
 tests_bgpd_test_bgp_model_evpn_lease_LDADD = $(BGP_TEST_LDADD)
-tests_bgpd_test_bgp_model_evpn_lease_LDFLAGS = $(AM_LDFLAGS) \
+tests_bgpd_test_bgp_model_evpn_lease_LDFLAGS = $(AM_LDFLAGS) -Wl,--wrap=write \
 	-Wl,--wrap=bgp_zebra_evpn_connected \
 	-Wl,--wrap=bgp_zebra_evpn_replay_request \
 	-Wl,--wrap=bgp_process \
