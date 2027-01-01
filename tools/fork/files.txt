@@ -1013,6 +1013,7 @@ tests/zebra/test_vown_name.c
 tests/zebra/test_vown_wire.c
 tests/zebra/test_zebra_admin.c
 tests/zebra/test_zebra_bd_tenant.c
+tests/zebra/test_zebra_client_kind.c
 tests/zebra/test_zebra_client_queue.c
 tests/zebra/test_zebra_client_session.c
 tests/zebra/test_zebra_command_queues.c
@@ -1163,6 +1164,8 @@ zebra/zebra_admin_if.h
 zebra/zebra_backend.h
 zebra/zebra_bd_tenant.c
 zebra/zebra_bd_tenant.h
+zebra/zebra_client_kind.c
+zebra/zebra_client_kind.h
 zebra/zebra_dvni_src.c
 zebra/zebra_dvni_src.h
 zebra/zebra_evpn_adapter.c

@@ -613,6 +613,21 @@ tests_zebra_test_zebra_gr_record_SOURCES = \
 EXTRA_DIST += \
 	tests/zebra/test_zebra_gr_record.py \
 	# end
+# what each kind of a client's state is over every order of its connections
+if ZEBRA
+check_PROGRAMS += tests/zebra/test_zebra_client_kind
+endif
+tests_zebra_test_zebra_client_kind_CFLAGS = $(TESTS_CFLAGS)
+tests_zebra_test_zebra_client_kind_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_zebra_test_zebra_client_kind_LDADD = $(ALL_TESTS_LDADD)
+tests_zebra_test_zebra_client_kind_SOURCES = \
+	tests/zebra/test_zebra_client_kind.c \
+	zebra/zebra_client_kind.c \
+	zebra/zebra_gr_record.c \
+	# end
+EXTRA_DIST += \
+	tests/zebra/test_zebra_client_kind.py \
+	# end
 # what an address of the configuration waits for, every state and every sequence of events
 if ZEBRA
 check_PROGRAMS += tests/zebra/test_zebra_if_addr

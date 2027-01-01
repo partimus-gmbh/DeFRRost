@@ -1,0 +1,29 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+/*
+ * What goes when a session of a client of zebra ends. No I/O.
+ *
+ * Copyright (c) 2027 Robin Christ for partimus GmbH
+ */
+
+#include <zebra.h>
+
+#include "zebra/zebra_client_kind.h"
+
+bool zebra_client_end_takes(const struct zebra_client_end *end, const struct zebra_sayer *by)
+{
+	return by->number && by->kind == end->kind && by->proto == end->proto &&
+	       by->instance == end->instance && by->number >= end->said.first &&
+	       by->number <= end->said.last;
+}
+
+void zebra_client_kinds_end(const struct zebra_client_kind *kinds, size_t n, struct zserv *client,
+			    uint8_t proto, uint16_t instance, struct zebra_gr_sessions said,
+			    unsigned long *removed)
+{
+	struct zebra_client_end end = { .proto = proto, .instance = instance, .said = said };
+
+	for (size_t i = 0; i < n; i++) {
+		end.kind = i;
+		removed[i] = kinds[i].remove(client, &end);
+	}
+}
