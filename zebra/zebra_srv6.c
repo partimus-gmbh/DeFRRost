@@ -134,11 +134,10 @@ void srv6_manager_get_locator_call(struct srv6_locator **locator,
 	hook_call(srv6_manager_get_locator, locator, client, locator_name);
 }
 
-static int zebra_srv6_cleanup(struct zserv *client)
+unsigned long zebra_client_end_srv6_sids(struct zserv *client, const struct zebra_client_end *end)
 {
 	/* Client has disconnected, let's release all the SIDs allocated by it. */
-	release_daemon_srv6_sids(client);
-	return 0;
+	return release_daemon_srv6_sids(client);
 }
 
 /* --- Zebra SRv6 SID context management functions -------------------------- */
@@ -2999,7 +2998,6 @@ void zebra_srv6_terminate(void)
 
 void zebra_srv6_init(void)
 {
-	hook_register(zserv_client_close, zebra_srv6_cleanup);
 	hook_register(srv6_manager_get_chunk,
 		      zebra_srv6_manager_get_locator_chunk);
 	hook_register(srv6_manager_release_chunk,

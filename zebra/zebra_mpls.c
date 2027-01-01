@@ -2443,17 +2443,19 @@ int zebra_mpls_fec_unregister(struct zebra_vrf *zvrf, struct prefix *p,
 	return 0;
 }
 
-/*
- * Cleanup any FECs registered by this client.
- */
-static int zebra_mpls_cleanup_fecs_for_client(struct zserv *client)
+/* The labels that the session asked for a prefix. */
+unsigned long zebra_client_end_fec_labels(struct zserv *client, const struct zebra_client_end *end)
 {
 	struct zebra_vrf *zvrf = zebra_vrf_lookup_by_id(VRF_DEFAULT);
 	struct route_node *rn;
 	struct zebra_fec *fec;
 	struct listnode *node;
 	struct zserv *fec_client;
+	unsigned long n = 0;
 	int af;
+
+	if (!zvrf)
+		return 0;
 
 	for (af = AFI_IP; af < AFI_MAX; af++) {
 		if (zvrf->fec_table[af] == NULL)
@@ -2470,6 +2472,7 @@ static int zebra_mpls_cleanup_fecs_for_client(struct zserv *client)
 				if (fec_client == client) {
 					listnode_delete(fec->client_list,
 							fec_client);
+					n++;
 					/*
 					 * While zebra shuts down no binding
 					 * takes a label: the FECs go with
@@ -2482,10 +2485,10 @@ static int zebra_mpls_cleanup_fecs_for_client(struct zserv *client)
 			}
 		}
 	}
-	if (!zebra_router_in_shutdown())
+	if (n && !zebra_router_in_shutdown())
 		zebra_mpls_fec_settle(zvrf);
 
-	return 0;
+	return n;
 }
 
 struct lsp_uninstall_args {
@@ -3883,8 +3886,6 @@ void zebra_mpls_turned_on(void)
 		mpls_enabled = true;
 
 		hook_register(zserv_client_close,
-			      zebra_mpls_cleanup_fecs_for_client);
-		hook_register(zserv_client_close,
 			      zebra_mpls_cleanup_zclient_labels);
 
 		/* the LSPs configured while the kernel had no MPLS */
@@ -3913,6 +3914,5 @@ void zebra_mpls_init(void)
 
 void zebra_mpls_terminate(void)
 {
-	hook_unregister(zserv_client_close, zebra_mpls_cleanup_fecs_for_client);
 	hook_unregister(zserv_client_close, zebra_mpls_cleanup_zclient_labels);
 }

@@ -445,27 +445,26 @@ static int zebra_pw_check_reachability(const struct zebra_pw *pw)
 	return -1;
 }
 
-static int zebra_pw_client_close(struct zserv *client)
+unsigned long zebra_client_end_pseudowires(struct zserv *client, const struct zebra_client_end *end)
 {
 	struct vrf *vrf;
 	struct zebra_vrf *zvrf;
 	struct zebra_pw *pw, *tmp;
+	unsigned long n = 0;
 
 	RB_FOREACH (vrf, vrf_id_head, &vrfs_by_id) {
 		zvrf = vrf->info;
+		if (!zvrf)
+			continue;
 		RB_FOREACH_SAFE (pw, zebra_pw_head, &zvrf->pseudowires, tmp) {
 			if (pw->client != client)
 				continue;
 			zebra_pw_client_del(zvrf, pw);
+			n++;
 		}
 	}
 
-	return 0;
-}
-
-static void zebra_pw_init(void)
-{
-	hook_register(zserv_client_close, zebra_pw_client_close);
+	return n;
 }
 
 void zebra_pw_init_vrf(struct zebra_vrf *zvrf)
@@ -487,7 +486,6 @@ void zebra_pw_exit_vrf(struct zebra_vrf *zvrf)
 void zebra_pw_terminate(void)
 {
 	darr_free(static_confs);
-	hook_unregister(zserv_client_close, zebra_pw_client_close);
 }
 
 DEFUN (show_pseudowires,
@@ -688,6 +686,4 @@ void zebra_pw_vty_init(void)
 {
 	install_element(VIEW_NODE, &show_pseudowires_cmd);
 	install_element(VIEW_NODE, &show_pseudowires_detail_cmd);
-
-	zebra_pw_init();
 }

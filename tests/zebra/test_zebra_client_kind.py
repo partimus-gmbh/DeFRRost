@@ -11,6 +11,8 @@ class TestZebraClientKind(frrtest.TestMultiOut):
 
 KINDS = [
     "EVPN state",
+    "questions about next hops",
+    "VRRP sets",
     "opaque registrations",
     "SR policies",
     "PBR rules",
@@ -20,7 +22,12 @@ KINDS = [
     "tc filters",
     "tc classes",
     "tc qdiscs",
+    "pseudowires",
+    "labels asked for a prefix",
     "label ranges",
+    "SRv6 SIDs",
+    "BFD requests",
+    "ports held down",
     "unicast routes",
     "routes of another SAFI",
     "next-hop groups",

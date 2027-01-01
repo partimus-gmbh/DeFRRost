@@ -50,6 +50,8 @@ enum zebra_gr_keeper {
  */
 #define ZEBRA_CLIENT_KINDS(KIND)                                                                  \
 	KIND(evpn_state, "EVPN state", EVPN_VRF, EVPN)                                            \
+	KIND(nexthop_questions, "questions about next hops", NOBODY, NONE)                        \
+	KIND(vrrp_sets, "VRRP sets", NOBODY, NONE)                                                \
 	KIND(opaque_registrations, "opaque registrations", NOBODY, NONE)                          \
 	KIND(sr_policies, "SR policies", NOBODY, NONE)                                            \
 	KIND(pbr_rules, "PBR rules", NOBODY, NONE)                                                \
@@ -59,7 +61,13 @@ enum zebra_gr_keeper {
 	KIND(tc_filters, "tc filters", NOBODY, NONE)                                              \
 	KIND(tc_classes, "tc classes", NOBODY, NONE)                                              \
 	KIND(tc_qdiscs, "tc qdiscs", NOBODY, NONE)                                                \
+	KIND(pseudowires, "pseudowires", NOBODY, NONE)                                            \
+	KIND(fec_labels, "labels asked for a prefix", NOBODY, NONE)                               \
+	/* behind all that forwards with them */                                                  \
 	KIND(label_ranges, "label ranges", NOBODY, NONE)                                          \
+	KIND(srv6_sids, "SRv6 SIDs", NOBODY, NONE)                                                \
+	KIND(bfd_requests, "BFD requests", NOBODY, NONE)                                          \
+	KIND(protodown, "ports held down", NOBODY, NONE)                                          \
 	KIND(unicast_routes, "unicast routes", ITS_VRF, UNICAST)                                  \
 	/* no client says that they are complete */                                               \
 	KIND(other_routes, "routes of another SAFI", NOBODY, NONE)                                \
