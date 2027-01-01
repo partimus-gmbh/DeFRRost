@@ -101,10 +101,10 @@ class Stopped:
     "with Stopped(router, daemon): the daemon stands still."
 
     def __init__(self, router, daemon):
-        self.pid = daemon_pid(router, daemon)
+        self.process = dict(router.net.listDaemons())[daemon]
 
     def __enter__(self):
-        os.kill(self.pid, signal.SIGSTOP)
+        assert self.process.signal(signal.SIGSTOP)
 
     def __exit__(self, *_args):
-        os.kill(self.pid, signal.SIGCONT)
+        self.process.signal(signal.SIGCONT)
