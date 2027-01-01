@@ -2082,6 +2082,19 @@ EXTRA_DIST += \
 	tests/zebra/test_vown.py \
 	# end
 
+# what zebra says of settings that are the operator's. The program has the code in itself
+if ZEBRA
+check_PROGRAMS += tests/zebra/test_host_setting
+endif
+tests_zebra_test_host_setting_CFLAGS = $(TESTS_CFLAGS)
+tests_zebra_test_host_setting_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_zebra_test_host_setting_LDADD = $(ALL_TESTS_LDADD)
+tests_zebra_test_host_setting_SOURCES = tests/zebra/test_host_setting.c
+EXTRA_DIST += \
+	tests/zebra/test_host_setting.py \
+	# end
+
+
 # whose a device is, by its name. The program has the rules in itself
 if ZEBRA
 check_PROGRAMS += tests/zebra/test_vown_name

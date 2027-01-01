@@ -47,6 +47,7 @@
 #include "zebra/zebra_evpn_adapter.h"
 #include "zebra/zebra_evpn_undeclared_wire.h"
 #include "zebra/zebra_services.h"
+#include "zebra/zebra_host_setting.h"
 #include "zebra/zebra_vown_wire.h"
 #include "zebra/zebra_trace.h"
 #include "zebra/zebra_l2.h"
@@ -1897,8 +1898,10 @@ static void zebra_if_netconf_update_ctx(struct zebra_dplane_ctx *ctx,
 		return;
 	}
 
-	if (dplane_ctx_get_netconf_rp_filter(ctx))
+	if (dplane_ctx_get_netconf_rp_filter(ctx)) {
 		zebra_services_rp_filter_told(ifindex);
+		zhost_rp_filter_told(ifindex);
+	}
 
 	afi = dplane_ctx_get_afi(ctx);
 	mpls = dplane_ctx_get_netconf_mpls(ctx);
@@ -3193,6 +3196,8 @@ static void zebra_if_dplane_ifp_handling(struct zebra_dplane_ctx *ctx)
 	}
 
 	zvown_link_told(ifindex);
+	if (!if_lookup_by_index_per_ns(zebra_ns_get(), ifindex))
+		zhost_gone(ifindex);
 	if (op != DPLANE_OP_INTF_DELETE && dplane_ctx_get_ifp_family(ctx) != AF_BRIDGE)
 		zvown_hold_told(ctx);
 

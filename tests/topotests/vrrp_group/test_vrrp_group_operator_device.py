@@ -5,8 +5,8 @@
 #
 """
 A macvlan with the virtual MAC that the operator made is the device of the group, and stays
-when the group goes. One that cannot be used makes the group wait, and FRR changes no
-setting of it.
+when the group goes. One that cannot be used makes the group wait. FRR changes no setting
+of either.
 """
 
 import json
@@ -23,7 +23,7 @@ sys.path.append(CWD)
 from lib.keepalived import vrrp_mac
 from lib.topogen import get_topogen
 
-from vrrp_group_common import LINKS, ROUTERS, device, macvlans, plain_ip, start
+from vrrp_group_common import LINKS, ROUTERS, device, macvlans, plain_ip, quiet, start
 
 # numbers is a fixture
 from vrrp_group_config import (  # pylint: disable=W0611
@@ -70,7 +70,7 @@ def without_groups():
         until(lambda n=name: macvlans(node_of(n)) or None)
 
 
-def make(node, link, family, mode="bridge", up=True, vrf=None):
+def make(node, link, family, mode="bridge", up=True, vrf=None, arp_ignore=1):
     "The operator's device for the family's MAC. Its ifindex."
     dev, mac = NAME[family], vrrp_mac(LINKS[link].number, FAMILY[family])
     node.cmd_raises(
@@ -78,6 +78,7 @@ def make(node, link, family, mode="bridge", up=True, vrf=None):
         % (device(node, link), dev, mac, mode)
     )
     node.cmd_raises("ip link set %s addrgenmode none" % dev)
+    quiet(node, dev, arp_ignore)
     vrf = vrf or LINKS[link].vrf
     if vrf:
         node.cmd_raises("ip link set %s master %s" % (dev, vrf))
@@ -150,11 +151,11 @@ def test_other_family_is_quiet(link):
 
 @pytest.mark.parametrize("where,value", [("op6", "2"), ("all", "1")])
 def test_operators_value_stays(where, value):
-    """What the operator has set is not changed: arp_ignore 2 on his device stays 2, and with
-    a value for all interfaces the one of the device stays 0."""
+    """What the operator has set is enough, and is not changed: arp_ignore 2 on their device
+    stays 2, and with a value for all interfaces the one of the device stays 0."""
     link, knob = "plain", "net.ipv4.conf.%s.arp_ignore"
     for name in ROUTERS:
-        make(node_of(name), link, "ipv6")
+        make(node_of(name), link, "ipv6", arp_ignore=0)
         node_of(name).cmd_raises("sysctl -w %s=%s" % (knob % where, value))
     everywhere((link,))
     master_is("r1", (link,))

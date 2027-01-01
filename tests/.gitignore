@@ -434,6 +434,7 @@ frr_northbound*
 /zebra/test_zebra_rnh_ask
 /zebra/test_zebra_rnh_key
 /zebra/test_zebra_rnh_word
+/zebra/test_host_setting
 /zebra/test_vown
 /zebra/test_vown_name
 /zebra/test_vown_wire

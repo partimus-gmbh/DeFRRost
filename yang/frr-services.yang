@@ -3497,7 +3497,10 @@ module frr-services {
                 "Why a family is in initialize. With standby-forwarding
                  also, for each family with this node as backup, why the
                  node cannot route for it, or what of its device zebra
-                 cannot bring about.";
+                 cannot bring about. Also a strict reverse path filter
+                 (rp_filter 1) of the SVI, with which two nodes can be
+                 master of the IPv4 addresses, and what to set. FRR does
+                 not change it.";
             }
           }
           container advertise {

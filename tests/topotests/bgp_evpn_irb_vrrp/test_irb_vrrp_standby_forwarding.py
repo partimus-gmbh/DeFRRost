@@ -545,6 +545,12 @@ def test_reverse_path_filter_keeps_it_closed(both_on, where, value):
     expect(check_forwarding, tgen, gw2, "gw1", count=30)
 
 
+def svi_warnings(node):
+    "How many lines of zebra's log say that the filter of the SVI is strict."
+    log = node.cmd_raises("cat %s/zebra.log" % node.gearlogdir)
+    return log.count("virtual router: %s drops IPv4 packets" % SVI)
+
+
 @pytest.mark.parametrize("where", ["all", SVI])
 def test_strict_filter_on_the_svi_gives_two_masters(where):
     """Not what anybody wants, and no fault of the backup: with symmetric IRB
@@ -552,17 +558,24 @@ def test_strict_filter_on_the_svi_gives_two_masters(where):
     strict filter on the SVI drops gw1's advertisements, which come over the
     VNI of the bridge domain, so gw2 becomes master beside gw1 and stays it.
     IPv6 has no such filter. The manual asks for 0 or 2 on the SVI, and the
-    route that the test above adds is there because of this."""
+    route that the test above adds is there because of this. FRR says so in the
+    state and once in the log, and leaves the value as it is."""
     tgen = _tgen()
     gw1, gw2 = tgen.gears["gw1"], tgen.gears["gw2"]
     path = "net.ipv4.conf.%s.rp_filter" % where
+    says = "%s is 1, set net.ipv4.conf.%s.rp_filter to 2" % (path, SVI)
+    begin = svi_warnings(gw2)
     expect(check_master, tgen, "gw1", count=60)
     route = gw2.cmd_raises("ip route get %s vrf t10" % unique_ip("gw1", VNI))
     assert " dev %s " % SVI not in route, route
     try:
         gw2.cmd_raises("sysctl -qw %s=2" % path)
         holds(check_role, gw2, "backup", seconds=6)
+        assert svi_warnings(gw2) == begin
         gw2.cmd_raises("sysctl -qw %s=1" % path)
+        # the kernel tells of it, nobody has to ask
+        expect(lambda: None if svi_warnings(gw2) == begin + 1 else "no line")
+        assert says in vrrp_oper(gw2).get("state-detail", "")
         expect(check_role, gw2, "master", ("ipv4",))
 
         def two_ipv4_masters():
@@ -570,9 +583,42 @@ def test_strict_filter_on_the_svi_gives_two_masters(where):
 
         holds(two_ipv4_masters, seconds=6)
         assert check_role(gw2, "backup", ("ipv6",)) is None
+        assert says in vrrp_oper(gw2).get("state-detail", "")
+        assert svi_warnings(gw2) == begin + 1
+        assert gw2.cmd_raises("sysctl -n %s" % path).strip() == "1"
+        # what the line says is enough, whichever of the two has the 1
+        gw2.cmd_raises("sysctl -qw net.ipv4.conf.%s.rp_filter=2" % SVI)
+        expect(check_role, gw2, "backup")
+        assert "rp_filter" not in vrrp_oper(gw2).get("state-detail", "")
+        assert svi_warnings(gw2) == begin + 1
     finally:
         gw2.cmd_raises("sysctl -qw %s=0" % path)
+        gw2.cmd_raises("sysctl -qw net.ipv4.conf.%s.rp_filter=0" % SVI)
     expect(check_master, tgen, "gw1", count=60)
+
+
+def test_strict_filter_of_a_set_that_does_not_run():
+    "The value counts once it does: the state has the reason, and the setting behind it."
+    gw2 = _tgen().gears["gw2"]
+    path = "net.ipv4.conf.%s.rp_filter" % SVI
+
+    def detail_is_not(end):
+        got = vrrp_oper(gw2).get("state-detail", "")
+        if got.startswith("admin-state disable") and got.endswith(end):
+            return None
+        return "gw2: %r, expected %r at the end" % (got, end)
+
+    set_vrrp(gw2, **{"admin-state": "disable"})
+    try:
+        expect(detail_is_not, "admin-state disable")
+        gw2.cmd_raises("sysctl -qw %s=1" % path)
+        expect(detail_is_not, "%s is 1, set %s to 2" % (path, path))
+        gw2.cmd_raises("sysctl -qw %s=2" % path)
+        expect(detail_is_not, "admin-state disable")
+    finally:
+        gw2.cmd_raises("sysctl -qw %s=0" % path)
+        set_vrrp(gw2, **{"admin-state": "enable"})
+    expect(check_master, _tgen(), "gw1", count=60)
 
 
 def test_refused_filter_gives_the_entry_up(both_on):

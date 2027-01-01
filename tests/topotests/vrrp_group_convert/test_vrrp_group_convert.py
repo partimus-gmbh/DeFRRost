@@ -80,6 +80,8 @@ def setup_module(mod):
         path = os.path.join(node.logdir, name, "frr.conf.converted")
         with open(path, "w", encoding="utf-8") as f:
             f.write(text)
+        for dev in (name + "-eth0", name + "-eth1"):
+            node.cmd_raises("sysctl -w net.ipv4.conf.%s.arp_ignore=1" % dev)
         node.load_frr_config(path, extra_daemons=["vrrpd"])
         node.start()
 

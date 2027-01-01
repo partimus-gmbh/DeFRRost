@@ -22,6 +22,7 @@
 #include "zebra/interface.h"
 #include "zebra/zebra_dplane.h"
 #include "zebra/zebra_evpn_fdb_wire.h"
+#include "zebra/zebra_host_setting.h"
 #include "zebra/zebra_ns.h"
 #include "zebra/zebra_req_clock.h"
 #include "zebra/zebra_router.h"
@@ -875,36 +876,23 @@ static int setting_put(const char *ifname, const char *knob, int value)
 }
 
 /*
+ * Before a device that zebra made for a group is open. The settings of the interface and of a
+ * device that the operator made are theirs (zebra_host_setting.h).
+ *
  * The kernel answers an ARP request on each device that it reaches, for any address of the
- * node: not so where the interface or "all" has a value of arp_ignore already.
- */
-static int arp_quiet(const struct interface *ifp)
-{
-	int value, own, error = setting(ifp->name, "arp_ignore", &value, &own);
-
-	return !error && !value ? setting_put(ifp->name, "arp_ignore", 1) : error;
-}
-
-/* Before an IPv4 address of a group is anywhere: its interface does not answer for it */
-static int parent_put(const struct zvown *z, const struct prefix *list)
-{
-	const struct interface *parent = if_of(z->parent);
-
-	for (unsigned int i = 0; parent && i < darr_len(list); i++)
-		if (list[i].family == AF_INET)
-			return arp_quiet(parent);
-	return 0;
-}
-
-/*
- * Before a group's device is open: it does not answer for the address of another one. One that
- * zebra made takes what comes in for its own, too, whose way back is through the interface
+ * node: this one does not, unless "all" has a value of arp_ignore already. And it takes what
+ * comes in for its own address, whose way back is through the interface.
  */
 static int open_put(const struct interface *ifp)
 {
-	int value, own, error = arp_quiet(ifp);
+	int value, own, error;
 
-	if (error || !dev_made(ifp->ifindex))
+	if (!dev_made(ifp->ifindex))
+		return 0;
+	error = setting(ifp->name, "arp_ignore", &value, &own);
+	if (!error && !value)
+		error = setting_put(ifp->name, "arp_ignore", 1);
+	if (error)
 		return error;
 	error = setting(ifp->name, "rp_filter", &value, &own);
 	return !error && value == 1 ? setting_put(ifp->name, "rp_filter", 2) : error;
@@ -1086,17 +1074,14 @@ static void addr_ask(struct zvown *z, struct ask *a)
 	struct interface *ifp = zvown_if(z, a->ifindex, &a->mac);
 	struct dev_more *d = dev_get(z, a->ifindex, &a->mac);
 	struct connected *c;
-	int error;
 
 	if (!ifp) {
 		ask_answered(z, a, false, true, ENODEV);
 		return;
 	}
-	error = list && mac_of_group(z, &a->mac) ? parent_put(z, list) : 0;
-	if (error) {
-		ask_answered(z, a, false, true, error);
-		return;
-	}
+	/* from now on the interface can answer for them as well */
+	if (list && mac_of_group(z, &a->mac))
+		zhost_look(z->parent, ZHOST_ARP_ANSWERS);
 	frr_each (if_connected, ifp->connected, c)
 		if (CHECK_FLAG(c->conf, ZEBRA_IFC_REAL) &&
 		    addr_zebras(z, a->ifindex, &a->mac, c->address) &&

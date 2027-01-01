@@ -781,6 +781,12 @@ static struct log_ref ferr_zebra_err[] = {
 		.suggestion = "Set evpn arp-nd-community send to gateway-only or always for the bridge domain, unless no node of the domain suppresses neighbor discovery. The IRB's router-advertisement warning leaf shows the case.",
 	},
 	{
+		.code = EC_ZEBRA_HOST_SETTING,
+		.title = "A kernel setting is in the way of a virtual router",
+		.description = "An interface beside a virtual router has a value of arp_ignore with which it answers ARP for the virtual address with its own MAC, or the SVI of a bridge domain with a vrrp set has a strict rp_filter, with which two nodes can be master of its IPv4 addresses. Zebra does not change the setting, it is the operator's.",
+		.suggestion = "Set what the line names, with sysctl and in /etc/sysctl.d for the next boot. The state-detail leaf of the group or the set has the line for as long as the value stands.",
+	},
+	{
 		.code = EC_ZEBRA_FPM_ENCODE_FAIL,
 		.title = "FPM message encoding failed",
 		.description = "Zebra FPM module failed to encode netlink message for forwarding plane (route multipath, MAC FDB, nexthop, LSP, or prefix encoding)",

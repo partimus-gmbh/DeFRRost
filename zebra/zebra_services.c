@@ -28,6 +28,7 @@
 #include "zebra/rtadv.h"
 #include "zebra/zebra_evpn.h"
 #include "zebra/debug.h"
+#include "zebra/zebra_host_setting.h"
 #include "zebra/zebra_ns.h"
 #include "zebra/zebra_req_clock.h"
 #include "zebra/zebra_router.h"
@@ -635,7 +636,8 @@ static void zsvc_vrrp_idles_forget(void);
 static bool zsvc_irb_devices_used(void)
 {
 	return zsvc_ra_count || zsvc_vrrp_count || zsvc_external_count || zsvc_delivery_count() ||
-	       zsvc_kobj_count() || zvown_count() || zsvc_vrrp_idle_count() || zvgrps_count();
+	       zsvc_kobj_count() || zvown_count() || zsvc_vrrp_idle_count() || zvgrps_count() ||
+	       zhost_any();
 }
 
 static void zsvc_irb_clear(struct zsvc_vpls *vpls)
@@ -746,6 +748,7 @@ void zebra_services_terminate(void)
 	zsvc_delivery_terminate();
 	zsvc_vrrp_idles_forget();
 	zvgrps_fini();
+	zhost_fini();
 	zvown_terminate();
 	hook_unregister(zvown_word, zsvc_vrrp_word);
 	hook_unregister(zebra_tc_filter_event, zsvc_tc_filter_event);
@@ -1760,6 +1763,20 @@ void zsvc_vrrp_groups_changed(void)
 }
 
 /*
+ * A set of the bridge domain hears the other node's IPv4 advertisements on the SVI. That
+ * one's address can be known by its MAC/IP route, whose way is over the L3VNI
+ */
+static bool zsvc_vrrp_hears_ipv4(const struct zsvc_vpls *vpls)
+{
+	const struct zsvc_anycast *set;
+
+	darr_foreach_p (vpls->anycasts, set)
+		if (set->redundancy == ZSVC_VRRP && set->has4 && !set->vrrp_ipv4_over_ipv6)
+			return true;
+	return false;
+}
+
+/*
  * In each pass over every IRB: what the vrrp sets on each SVI and the groups on each
  * interface want, all of one interface at once. Before mgmtd has applied the configuration
  * the owner keeps closed what it found.
@@ -1800,6 +1817,8 @@ static void zsvc_vrrp_configure(void)
 		struct interface *ifp = zsvc_if_lookup(svi);
 
 		zsvc_vrrp_wants(at[i], ifp, &wants);
+		if (zsvc_vrrp_hears_ipv4(at[i]))
+			zhost_want(svi, svi, ZHOST_RPF_STRICT);
 		n++;
 		if (i + 1 < darr_len(at) && at[i + 1]->vrrp_at.svi == svi)
 			continue;
@@ -1827,6 +1846,7 @@ static void zsvc_vrrp_configure(void)
 	}
 	darr_free(at);
 	zsvc_vrrp_idles_sweep();
+	zhost_wanted();
 	zvown_configured();
 }
 
@@ -5538,20 +5558,20 @@ static bool zsvc_vrrp_host_addr(const struct zsvc_vpls *vpls, const struct zsvc_
 /*
  * The text of the show on a vrrp set: why the first family in initialize is there, else
  * what each family has to tell, by its name: what the kernel refuses, what keeps a backup
- * from routing, or an address of the master that is in no subnet. False if there is
- * nothing to tell.
+ * from routing, an address of the master that is in no subnet, or a setting of the SVI that
+ * keeps the advertisements away. False if there is nothing to tell.
  */
 static bool zsvc_vrrp_detail(const struct zsvc_vpls *vpls, const struct zsvc_anycast *set,
 			     char *buf, size_t len)
 {
-	bool told = false;
-	char why[2][640], trouble[320];
+	const struct interface *svi = zsvc_vpls_svi(vpls);
+	bool told = false, ipv4_runs = false;
+	char why[2][640 + ZHOST_DETAIL], trouble[320], setting[ZHOST_DETAIL - 2];
 	size_t n = 0;
 
 	for (int ipv6 = 0; ipv6 < 2; ipv6++) {
 		const struct ethaddr *mac = ipv6 ? &set->mac6 : &set->mac4;
-		const struct interface *svi = zsvc_vpls_svi(vpls);
-		size_t size = sizeof(why[ipv6]);
+		size_t size = 640;
 		enum zsvc_vrrp_state state;
 
 		why[ipv6][0] = '\0';
@@ -5560,6 +5580,7 @@ static bool zsvc_vrrp_detail(const struct zsvc_vpls *vpls, const struct zsvc_any
 		state = zsvc_vrrp_state(set, ipv6 ? AF_INET6 : AF_INET, why[ipv6], size);
 		if (state == ZSVC_VRRP_INITIALIZE)
 			continue;
+		ipv4_runs = ipv4_runs || !ipv6;
 		if (state == ZSVC_VRRP_BACKUP && set->standby_forwarding &&
 		    zsvc_standby_state(vpls, set, ipv6, why[ipv6], size) != ZSVC_STANDBY_BLOCKED)
 			why[ipv6][0] = '\0';
@@ -5574,6 +5595,14 @@ static bool zsvc_vrrp_detail(const struct zsvc_vpls *vpls, const struct zsvc_any
 		    !zsvc_vrrp_host_addr(vpls, set, ipv6, why[ipv6], size))
 			why[ipv6][0] = '\0';
 		told = told || why[ipv6][0];
+	}
+	/* it counts as soon as the instance runs, so one that does not run has it too */
+	if (svi && set->has4 && !set->vrrp_ipv4_over_ipv6 &&
+	    zhost_detail(svi->ifindex, ZHOST_RPF_STRICT, setting, sizeof(setting))) {
+		if (why[0][0])
+			strlcat(why[0], "; ", sizeof(why[0]));
+		strlcat(why[0], setting, sizeof(why[0]));
+		told = told || ipv4_runs;
 	}
 	if (!told)
 		return strlcpy(buf, why[0][0] ? why[0] : why[1], len) != 0;
@@ -6733,7 +6762,7 @@ zsvc_anycast_vrrp_ipv6_standby_state_get_elem(struct nb_cb_get_elem_args *args)
 static struct yang_data *zsvc_anycast_vrrp_state_detail_get_elem(struct nb_cb_get_elem_args *args)
 {
 	const struct zsvc_anycast *set = args->list_entry;
-	char detail[1300];
+	char detail[2 * (640 + ZHOST_DETAIL) + 20];
 
 	if (set->redundancy != ZSVC_VRRP ||
 	    !zsvc_vrrp_detail(set->vpls, set, detail, sizeof(detail)))
