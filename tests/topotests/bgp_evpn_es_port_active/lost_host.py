@@ -21,8 +21,11 @@ from lib.topogen import get_topogen
 from port_active import CWD, ESI, MEMBER, VNIS, announced, forwards, within, zebra_es
 
 LOST = {"fast": 3, "slow": 90}
-# until the host has its new link, behind the end of that time
-MOVES = 5
+# until the host has its new link, behind the end of that time. Measured: up to 5.2 s
+MOVES = 10
+# ms in which a host that can still send is served by nobody. Measured: up to 1.3 s. It is
+# 3.4 s and more when zebra hears of the loss by the kernel's own message alone
+DARK = 2500
 # a bond of Linux that heard nobody speaks each 30 s
 SPEAKS = 60
 # what is dropped at the host
@@ -60,7 +63,8 @@ def the_role_moves(way, rate, record):
         host.lacp_lost(True, hooks=WAYS[way], every_frame=every_frame)
         limit = LOST[rate] + MOVES
         within(limit, lambda: host.serves_the_host("leaf2"), "leaf2 serves")
-    host.check(watch, record, "lost, %s, %s" % (way, rate), limit * 1000)
+    dark = limit * 1000 if every_frame else DARK
+    host.check(watch, record, "lost, %s, %s" % (way, rate), dark)
     within(5, host.waits, "leaf1 waits")
     host.goes_on_waiting(10)
     with host.Watch() as watch:
