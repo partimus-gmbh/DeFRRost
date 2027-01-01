@@ -7,7 +7,20 @@
 
 #include <zebra.h>
 
+#include <time.h>
+
 #include "lib/evpn_lease.h"
+
+uint64_t evpn_lease_now(void)
+{
+#ifdef CLOCK_BOOTTIME
+	struct timespec ts;
+
+	if (clock_gettime(CLOCK_BOOTTIME, &ts) == 0)
+		return (uint64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+#endif
+	return 0;
+}
 
 bool evpn_lease_counts(const struct evpn_lease_session *session)
 {

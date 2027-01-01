@@ -9,7 +9,7 @@
 #include <zebra.h>
 
 #include "lib/darr.h"
-#include "lib/evpn_lease_file.h"
+#include "lib/evpn_lease.h"
 
 #include "zebra/zebra_evpn_lease_fsm.h"
 #include "zebra/zebra_tc_ident.h"

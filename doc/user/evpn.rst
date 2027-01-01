@@ -4299,10 +4299,10 @@ When a VLAN of a single-active segment is open
 
 Another node opens a VLAN 3 s after its last path to this one is gone. So the VLAN is
 open here only while bgpd says so, and while bgpd is certain that a neighbor still
-has the routes of this node. bgpd writes the time up to which that is certain into
-``bgpd.lease`` in the run directory, and zebra looks at it twice a second. The VLANs
-of all single-active segments of the node close when that time is over, when the last
-session ends, and when bgpd ends or is killed. They open again by a new word of bgpd.
+has the routes of this node. bgpd tells zebra twice a second, and at each change, up to when
+that is certain. It has a connection to zebra for that alone. The VLANs of all
+single-active segments of the node close when that time is over, when the last session
+ends, and when bgpd ends or is killed. They open again by a new word of bgpd.
 ``show evpn es`` says why no VLAN may be open, and ``show bgp l2vpn evpn es-lease`` has
 the neighbors.
 

@@ -65,7 +65,6 @@ from mode_lab import (
 pytestmark = [pytest.mark.bgpd, pytest.mark.evpn, pytest.mark.mgmtd]
 
 CLOSING = RUN + "evpn-closed.tc"
-SIGN = RUN + "bgpd.lease"
 HOLD = 3
 ROUTES = 400000
 PART = 20000
@@ -349,11 +348,11 @@ def test_frr_is_stopped(tgen, driver):
 
 
 def test_all_active_has_nothing_of_it(tgen, driver):
-    """No sign, no file and nothing to wait for without a single-active segment.
+    """No heartbeat, no file and nothing to wait for without a single-active segment.
     With one both are there, and the file goes with it."""
     cases.start(tgen, driver, "all-active")
     leaf1 = tgen.gears["leaf1"]
-    assert not has(leaf1, SIGN) or not held(leaf1), "bgpd says something"
+    assert not held(leaf1), "bgpd says something"
     assert not has(leaf1, CLOSING), "zebra has a file"
     assert "mayOpen" not in zebra_says(leaf1), zebra_says(leaf1)
     within(20, known_unicast_passes(tgen, "leaf1", "leaf2"), "both ports are open")
@@ -361,7 +360,8 @@ def test_all_active_has_nothing_of_it(tgen, driver):
     for name in ("leaf1", "leaf2"):
         driver.set(name, mode="single-active")
     within(30, one_forwarder(tgen), "one forwards")
-    assert has(leaf1, SIGN) and has(leaf1, CLOSING), "no files"
+    assert zebra_says(leaf1)["heartbeat"]["heldForMsecs"] > 0, zebra_says(leaf1)
+    assert has(leaf1, CLOSING), "no file"
     for name in ("leaf1", "leaf2"):
         driver.set(name, mode="all-active")
     within(30, known_unicast_passes(tgen, "leaf1", "leaf2"), "both ports are open")

@@ -41,7 +41,6 @@ lib_libfrr_la_SOURCES = \
 	lib/evpn_handover.c \
 	lib/evpn_port_step.c \
 	lib/evpn_lease.c \
-	lib/evpn_lease_file.c \
 	lib/explicit_bzero.c \
 	lib/ferr.c \
 	lib/filter.c \
@@ -258,7 +257,6 @@ nobase_pkginclude_HEADERS += \
 	lib/evpn_handover.h \
 	lib/evpn_port_step.h \
 	lib/evpn_lease.h \
-	lib/evpn_lease_file.h \
 	lib/ferr.h \
 	lib/filter.h \
 	lib/filter_rules.h \

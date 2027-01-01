@@ -267,8 +267,6 @@ lib/evpn_handover.c
 lib/evpn_handover.h
 lib/evpn_lease.c
 lib/evpn_lease.h
-lib/evpn_lease_file.c
-lib/evpn_lease_file.h
 lib/evpn_port_step.c
 lib/evpn_port_step.h
 lib/filter_rules.c
@@ -828,7 +826,6 @@ tests/lib/test_evpn_handover.c
 tests/lib/test_evpn_handover_step.c
 tests/lib/test_evpn_handover_walk.c
 tests/lib/test_evpn_lease.c
-tests/lib/test_evpn_lease_file.c
 tests/lib/test_evpn_port_step.c
 tests/lib/test_filter_build.c
 tests/lib/test_filter_forms.c

@@ -487,6 +487,13 @@ extern void zserv_close_client(struct zserv *client);
 extern bool zserv_client_left_unread(struct zserv *client, bool (*asks)(uint16_t command));
 
 /*
+ * The next message of client, if it is command and waits for its turn. The caller acts on it
+ * in front of that turn, and frees it. NULL: nothing waits, or something else does. Not from
+ * a handler of client's own messages: others of the same turn are older.
+ */
+extern struct stream *zserv_client_take(struct zserv *client, uint16_t command);
+
+/*
  * A session is there: its daemon connected. It gets its number and is the last
  * of the client list from now on, which is in the order of the numbers.
  */

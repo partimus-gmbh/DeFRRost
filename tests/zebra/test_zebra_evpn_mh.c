@@ -10,6 +10,8 @@
 
 #include <zebra.h>
 
+#include <sys/stat.h>
+
 #include <net/if.h>
 #include <linux/if.h>
 #include <linux/if_bonding.h>
@@ -18,7 +20,7 @@
 
 #include "lib/command.h"
 #include "lib/debug.h"
-#include "lib/evpn_lease_file.h"
+#include "lib/evpn_lease.h"
 #include "lib/frrevent.h"
 #include "lib/if.h"
 #include "lib/lib_vty.h"
@@ -383,17 +385,16 @@ const struct zebra_es_conf *__wrap_zebra_evpn_es_conf_find(const esi_t *segment)
 /* What bgpd says of the neighbors: one holds this node, until a case has it otherwise */
 static enum evpn_lease_answer sign = EVPN_LEASE_HOLDS;
 
-__typeof__(evpn_lease_reader_ask) __wrap_evpn_lease_reader_ask;
+__typeof__(evpn_lease_heard_ask) __wrap_evpn_lease_heard_ask;
 
-enum evpn_lease_answer __wrap_evpn_lease_reader_ask(struct evpn_lease_reader *reader,
-						    const char *path, uint64_t now)
+enum evpn_lease_answer __wrap_evpn_lease_heard_ask(struct evpn_lease_heard *heard, uint64_t now)
 {
 	const enum evpn_lease_answer answer = sign;
 
 	/* a break is told once */
 	if (sign == EVPN_LEASE_BROKEN)
 		sign = EVPN_LEASE_HOLDS;
-	reader->until = answer == EVPN_LEASE_HOLDS ? now + 9000 : 0;
+	heard->sign = evpn_lease_sign_of(0, answer == EVPN_LEASE_HOLDS ? now + 9000 : 0);
 	return answer;
 }
 

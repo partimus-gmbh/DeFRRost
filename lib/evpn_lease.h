@@ -9,7 +9,7 @@
  * Another node of the segment takes the VLAN 3 s after its last path to this
  * node is gone. The path is there while a BGP neighbor holds this node, that
  * is until the neighbor's hold time is over. bgpd works out up to when that is
- * certain and publishes one number, the sign. zebra closes at it.
+ * certain and says it in one number, the sign. zebra closes at it.
  *
  * The evidence is a KEEPALIVE or an UPDATE that the neighbor's TCP has: it
  * came later than the time before its write, so the neighbor holds this node
@@ -28,15 +28,15 @@
  * - One of bgpd and zebra lives. If both are killed at once, the port is closed
  *   by the stop script only.
  *
- * The functions do no I/O, take no lock and ask no clock. A struct evpn_lease
- * and the connections in it are bgpd's, under one mutex: its main thread and
- * its I/O thread both change them. evpn_lease_ask() is for zebra. Times are ms
- * of a clock that goes on while the machine sleeps, and never 0.
+ * The functions do no I/O, take no lock and ask no clock, but for evpn_lease_now().
+ * A struct evpn_lease and the connections in it are bgpd's, under one mutex: its
+ * main thread and its I/O thread both change them. evpn_lease_ask() is for zebra.
+ * Times are ms of a clock that goes on while the machine sleeps, and never 0.
  *
- * What zebra has is the sign as it was stored last. So bgpd stores
- * evpn_lease_sign() behind each evpn_lease_step() and each evpn_lease_break(),
- * before it lets the mutex go: a break that waits is one that zebra does not
- * know, and the old deadline goes on.
+ * What zebra has is the sign as it was said last. So bgpd says evpn_lease_sign()
+ * behind each evpn_lease_step() and each evpn_lease_break(), before it lets the
+ * mutex go: a break that waits is one that zebra does not know, and the old
+ * deadline goes on.
  */
 
 #ifndef _FRR_EVPN_LEASE_H
@@ -52,6 +52,16 @@ extern "C" {
 #define EVPN_LEASE_TIME_BITS 44
 #define EVPN_LEASE_FOREVER   ((UINT64_C(1) << EVPN_LEASE_TIME_BITS) - 1)
 #define EVPN_LEASE_BREAKS    ((UINT32_C(1) << (64 - EVPN_LEASE_TIME_BITS)) - 1)
+
+/* The longest time between two heartbeats, and between two questions of zebra. */
+#define EVPN_LEASE_LOOK_MS 500
+
+/*
+ * The clock of both daemons, in ms. 0: this system has none that goes on while the machine
+ * sleeps. bgpd says nothing then: a deadline would still hold behind a sleep, when the
+ * neighbors have given this node up.
+ */
+extern uint64_t evpn_lease_now(void);
 
 PREDECL_DLIST(evpn_lease_conns);
 
@@ -139,14 +149,14 @@ extern void evpn_lease_set_counts(struct evpn_lease_conn *conn, bool counts);
 
 /*
  * Behind every change of a connection, and each EVPN_LEASE_LOOK_MS for the
- * renewal. The sign is stored under the same mutex.
+ * renewal. The sign is said under the same mutex.
  */
 extern void evpn_lease_step(struct evpn_lease *lease, uint64_t now);
 
 /*
  * A break by itself: before EVPN moves to another instance or changes its
  * identity, and, final, before bgpd takes leave of its neighbors. The sign is
- * stored under the same mutex.
+ * said under the same mutex.
  */
 extern void evpn_lease_break(struct evpn_lease *lease, bool final);
 
@@ -170,15 +180,15 @@ static inline uint64_t evpn_lease_sign_until(uint64_t sign)
 enum evpn_lease_answer {
 	/* a word "open" counts */
 	EVPN_LEASE_HOLDS,
-	/* closed, the words stay: whoever writes the sign stands or is gone */
+	/* closed, the words stay: bgpd stands or is gone, or nobody holds this node */
 	EVPN_LEASE_WAITS,
 	/* closed, every word is forgotten and asked for again under a new number */
 	EVPN_LEASE_BROKEN,
 };
 
 /*
- * alive: the writer of the sign lives. same: it is the writer that was seen
- * last, with this count of breaks. When to ask: evpn_lease_reader_ask().
+ * alive: the connection of the sign is open. same: a break of it was told, with this
+ * count. When to ask: evpn_lease_heard_ask().
  */
 extern enum evpn_lease_answer evpn_lease_ask(bool alive, bool same, uint32_t breaks, uint64_t sign,
 					     uint64_t now);
