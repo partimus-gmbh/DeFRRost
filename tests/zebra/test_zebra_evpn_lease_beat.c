@@ -1059,7 +1059,10 @@ static bool act(struct world *w, enum action_kind kind, unsigned int who)
 			time_passes(w, HOLD + WAIT);
 			memcpy(w->bgpd, before, sizeof(before));
 		} else {
-			time_passes(w, kind == A_SLEEP_SHORT ? WAIT - 1 : HOLD + WAIT);
+			const unsigned int by = kind == A_SLEEP_SHORT ? WAIT - 1 : HOLD + WAIT;
+
+			w->late = break_on_its_way(w) ? MIN(w->late + by, WAIT) : 0;
+			time_passes(w, by);
 		}
 		all_waited(&w->bgpd[0]);
 		all_waited(&w->bgpd[1]);
