@@ -18,7 +18,6 @@
 
 #define DYNAMIC	 "% Operation not allowed on a dynamic neighbor\n"
 #define NOT_BOTH "% Create the peer-group or interface first\n"
-#define NO_GROUP "% Configure the peer-group first\n"
 
 static void lifecycle_rule_case(const char *name, enum bgp_cfg_result got,
 				enum bgp_cfg_result want, struct bgp_cfg_out *out, const char *text)
@@ -43,11 +42,6 @@ static void lifecycle_rules(void)
 	lifecycle_rule_case("lifecycle, interface or group rule: found",
 			    bgp_neighbor_interface_or_group_rule(true, &out), BGP_CFG_OK, &out,
 			    NULL);
-	lifecycle_rule_case("lifecycle, group found rule: not there",
-			    bgp_neighbor_group_found_rule(false, &out), BGP_CFG_REFUSED, &out,
-			    NO_GROUP);
-	lifecycle_rule_case("lifecycle, group found rule: there",
-			    bgp_neighbor_group_found_rule(true, &out), BGP_CFG_OK, &out, NULL);
 }
 
 /* Part 2: removal. */

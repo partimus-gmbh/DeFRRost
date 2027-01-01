@@ -353,7 +353,7 @@ static void accept_one(void)
 
 	if (peer->doppelganger)
 		peer_delete(peer->doppelganger);
-	incoming = peer_create(&su, NULL, red, peer->as, peer->as_type, NULL, false, NULL,
+	incoming = peer_create(&su, NULL, red, peer->as, peer->as_type, false, NULL,
 			       CONNECTION_INCOMING);
 	peer_xfer_config(incoming, peer);
 	incoming->doppelganger = peer;

@@ -1877,6 +1877,7 @@ static void bgp_peer_send_gr_capability(struct stream *s, struct peer_connection
 			frrtrace(5, frr_bgp, gr_send_fbit_capability, bgp->name_pretty, peer->host,
 				 afi, safi, f_bit);
 			stream_putc(s, f_bit ? GRACEFUL_RESTART_F_BIT : 0);
+			SET_FLAG(peer->af_cap[afi][safi], PEER_CAP_RESTART_AF_ADV);
 		}
 	}
 
@@ -1932,6 +1933,8 @@ static void bgp_peer_send_llgr_capability(struct stream *s, struct peer_connecti
 		stream_put3(s, peer->bgp->llgr_stale_time);
 
 		SET_FLAG(peer->af_cap[afi][safi], PEER_CAP_LLGR_AF_ADV);
+		COND_FLAG(peer->af_cap[afi][safi], PEER_CAP_LLGR_AF_TIME_ADV,
+			  peer->bgp->llgr_stale_time);
 	}
 
 	/* Total Long-lived Graceful Restart capability Len. */

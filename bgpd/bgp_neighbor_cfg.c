@@ -66,22 +66,10 @@ static enum bgp_cfg_result bgp_neighbor_refused(int ret, struct bgp_cfg_out *out
 void bgp_neighbor_capability_send(struct peer *peer, afi_t afi, safi_t safi, int capability_code,
 				  int action)
 {
-	struct listnode *node;
-	struct peer *member;
-	struct peer_group *pg;
-
 	if (!peer)
 		return;
 
-	if (CHECK_FLAG(peer->sflags, PEER_STATUS_GROUP)) {
-		pg = peer->group;
-		if (!pg)
-			return;
-		for (ALL_LIST_ELEMENTS_RO(pg->peer, node, member))
-			bgp_capability_send(member->connection, afi, safi, capability_code, action);
-	} else {
-		bgp_capability_send(peer->connection, afi, safi, capability_code, action);
-	}
+	bgp_capability_send(peer->connection, afi, safi, capability_code, action);
 }
 
 /* Flags and BFD of a neighbor. */
@@ -532,16 +520,6 @@ enum bgp_cfg_result bgp_neighbor_interface_or_group_rule(bool found, struct bgp_
 	return BGP_CFG_OK;
 }
 
-enum bgp_cfg_result bgp_neighbor_group_found_rule(bool found, struct bgp_cfg_out *out)
-{
-	if (!found) {
-		bgp_cfg_out_add(out, "%% Configure the peer-group first\n");
-		return BGP_CFG_REFUSED;
-	}
-
-	return BGP_CFG_OK;
-}
-
 /* The body of upstream FRR's peer_remote_as_vty() (bgp_vty.c), the address. */
 enum bgp_cfg_result bgp_neighbor_remote_as_set(struct bgp *bgp, union sockunion su, as_t as,
 					       enum peer_asn_type as_type, const char *as_str,
@@ -571,14 +549,8 @@ enum bgp_cfg_result bgp_neighbor_remote_as_name_set(struct bgp *bgp, const char 
 
 	ret = peer_remote_as(bgp, NULL, name, &as, as_type, as_str);
 
-	/* if not interface peer, check peer-group settings */
-	if (ret < 0 && !peer) {
-		ret = peer_group_remote_as(bgp, name, &as, as_type, as_str);
-		if (ret < 0)
-			return bgp_neighbor_interface_or_group_rule(false, out);
-		/* a group alone is no neighbor, its members with its AS are */
-		return bgp_listen_follow(bgp, BGP_CFG_OK);
-	}
+	if (ret < 0 && !peer)
+		return bgp_neighbor_interface_or_group_rule(false, out);
 
 	/* the neighbor on an interface has its AS now */
 	return bgp_listen_follow(bgp, bgp_neighbor_refused(ret, out));
@@ -586,12 +558,10 @@ enum bgp_cfg_result bgp_neighbor_remote_as_name_set(struct bgp *bgp, const char 
 
 /* The body of upstream FRR's peer_conf_interface_get() (bgp_vty.c). */
 enum bgp_cfg_result bgp_neighbor_interface_set(struct bgp *bgp, const char *conf_if, bool v6only,
-					       const char *group_name, as_t as,
-					       enum peer_asn_type as_type, const char *as_str,
-					       struct bgp_cfg_out *out)
+					       as_t as, enum peer_asn_type as_type,
+					       const char *as_str, struct bgp_cfg_out *out)
 {
 	struct peer *peer;
-	struct peer_group *group;
 	int ret = 0;
 
 	peer = peer_lookup_by_conf_if(bgp, conf_if);
@@ -599,7 +569,7 @@ enum bgp_cfg_result bgp_neighbor_interface_set(struct bgp *bgp, const char *conf
 		if (as_str)
 			ret = peer_remote_as(bgp, NULL, conf_if, &as, as_type, as_str);
 	} else {
-		peer = peer_create(NULL, conf_if, bgp, as, as_type, NULL, true, as_str,
+		peer = peer_create(NULL, conf_if, bgp, as, as_type, true, as_str,
 				   CONNECTION_OUTGOING);
 
 		if (!peer) {
@@ -632,26 +602,10 @@ enum bgp_cfg_result bgp_neighbor_interface_set(struct bgp *bgp, const char *conf
 		SET_FLAG(peer->flags_override, PEER_FLAG_CAPABILITY_ENHE);
 	}
 
-	if (group_name) {
-		group = peer_group_lookup(bgp, group_name);
-		if (!group) {
-			/* kept: refused behind the neighbor and its flags */
-			bgp_neighbor_group_found_rule(false, out);
-			/* the neighbor is there */
-			return bgp_listen_follow(bgp, BGP_CFG_STORED_REFUSED);
-		}
-
-		ret = peer_group_bind(bgp, NULL, peer, group, &as);
-	}
-
 	/* the listener follows the neighbors: one without an AS needs none */
 	bgp_listen_follow(bgp, BGP_CFG_OK);
 
-	/*
-	 * kept: a refusal of peer_group_bind() comes behind the neighbor, its
-	 * flags and the listener. peer_remote_as() of a neighbor on
-	 * an interface that is there answers 0.
-	 */
+	/* peer_remote_as() of a neighbor on an interface that is there answers 0 */
 	if (bgp_neighbor_refused(ret, out) != BGP_CFG_OK)
 		return BGP_CFG_STORED_REFUSED;
 
@@ -684,12 +638,10 @@ int bgp_neighbor_delete_with_doppelganger(struct peer *peer)
 }
 
 /*
- * Whether bgp has what a listener serves: a listen range, or a neighbor
- * that can have a session, one whose AS is known. A member of a peer-group
- * without remote-as (as upstream's bind, which listens only for a group
- * with an AS) or a neighbor on an interface without one has none yet. The
- * same for a view, whose need keeps the listener it shares with the base
- * instance (bgp_handle_socket()).
+ * Whether bgp has what a listener serves: a listen range, or a neighbor that
+ * can have a session, one whose AS is known. A neighbor on an interface
+ * without one has none yet. The same for a view, whose need keeps the
+ * listener it shares with the base instance (bgp_handle_socket()).
  */
 static bool bgp_listen_wanted(const struct bgp *bgp)
 {
@@ -730,7 +682,7 @@ static void bgp_may_stop_listening(struct bgp *bgp)
  * The listener of an instance of a VRF, and the need of a view for the
  * listener of the default VRF, follow what the configuration of the
  * instance wants (bgp_listen_wanted()): a neighbor whose AS is known (with
- * an address, on an interface, a member of a group) or a listen range
+ * an address or on an interface) or a listen range
  * opens it, the last one going closes it, also when the AS goes
  * (bgp_may_stop_listening() asks the same). An instance with only its AS
  * and router-id has none. Called at the end of a setter that makes or
@@ -810,29 +762,6 @@ enum bgp_cfg_result bgp_neighbor_interface_unset(struct bgp *bgp, const char *co
 	return bgp_listen_follow(bgp, BGP_CFG_OK);
 }
 
-/* The body of upstream FRR's bgp_listen_range_warn() (bgp_vty.c), the text into out. */
-static void bgp_listen_range_warn(const struct peer_group *group, const struct prefix *range,
-				  struct bgp_cfg_out *out)
-{
-	if (range->prefixlen || group->conf->password)
-		return;
-
-	bgp_cfg_out_add(out,
-			"%% Listen range %pFX of peer-group %s accepts connections from any address without a password\n",
-			range, group->name);
-}
-
-/* The body of upstream FRR's bgp_listen_range_warn_group() (bgp_vty.c), the texts into out. */
-static void bgp_listen_range_warn_group(const struct peer_group *group, struct bgp_cfg_out *out)
-{
-	struct listnode *node;
-	struct bgp_listen_range *range;
-
-	for (BGP_LISTEN_RANGES(group->bgp, node, range))
-		if (strcmp(range->group, group->name) == 0)
-			bgp_listen_range_warn(group, &range->prefix, out);
-}
-
 /* The body of upstream FRR's neighbor_password (bgp_vty.c). */
 enum bgp_cfg_result bgp_neighbor_password_set(struct peer *peer, const char *password,
 					      struct bgp_cfg_out *out)
@@ -855,9 +784,6 @@ enum bgp_cfg_result bgp_neighbor_password_unset(struct peer *peer, struct bgp_cf
 	int ret;
 
 	ret = peer_password_unset(peer);
-	if (!ret && peer->group && CHECK_FLAG(peer->sflags, PEER_STATUS_GROUP) &&
-	    !bgp_config_inprocess())
-		bgp_listen_range_warn_group(peer->group, out);
 
 	return bgp_neighbor_refused(ret, out);
 }
@@ -995,18 +921,8 @@ static void bgp_neighbor_announce_routes(struct peer *peer)
  */
 static void bgp_neighbor_soft_reset(struct peer *peer, const char *name, struct bgp_cfg_out *out)
 {
-	struct listnode *node, *nnode;
-	struct peer_group *group;
-
-	if (CHECK_FLAG(peer->sflags, PEER_STATUS_GROUP)) {
-		bgp_clear_group_soft_in(peer->bgp, name, out);
-		group = peer->group;
-		for (ALL_LIST_ELEMENTS(group->peer, node, nnode, peer))
-			bgp_neighbor_announce_routes(peer);
-	} else {
-		bgp_clear_peer_soft_in(peer->bgp, name, out);
-		bgp_neighbor_announce_routes(peer);
-	}
+	bgp_clear_peer_soft_in(peer->bgp, name, out);
+	bgp_neighbor_announce_routes(peer);
 }
 
 /* The body of upstream FRR's neighbor_graceful_shutdown (bgp_vty.c). */
@@ -1032,25 +948,31 @@ enum bgp_cfg_result bgp_neighbor_graceful_shutdown_unset(struct peer *peer, cons
 	return ret;
 }
 
-/* Upstream FRR's bgp_vty_role_update() (bgp_vty.c): re-evaluate routes when the role changes. */
+/*
+ * The routes that go to peer are judged by the role of its update group, the ones that
+ * came from it by the role at their receipt (RFC 9234, section 5). Both again, in the
+ * families that the role is for. The session stays: where peer's routes are not stored and
+ * it can not be asked for them, they are judged in the next one.
+ */
+static void bgp_neighbor_role_judge(struct peer *peer)
+{
+	static const afi_t afis[] = { AFI_IP, AFI_IP6 };
+	size_t i;
+
+	for (i = 0; i < array_size(afis); i++) {
+		if (!peer->afc_nego[afis[i]][SAFI_UNICAST])
+			continue;
+		bgp_peer_out_redo(peer, afis[i], SAFI_UNICAST, false);
+		if (bgp_peer_in_replayable(peer, afis[i], SAFI_UNICAST, BGP_IN_CAUSE_REPLAY))
+			bgp_peer_in_replay(peer, afis[i], SAFI_UNICAST, BGP_IN_CAUSE_REPLAY);
+	}
+}
+
 static void bgp_neighbor_role_update(struct peer *peer, int action)
 {
-	struct listnode *node;
-	struct peer *member;
-
 	bgp_neighbor_capability_send(peer, AFI_IP, SAFI_UNICAST, CAPABILITY_CODE_ROLE, action);
 
-	if (CHECK_FLAG(peer->sflags, PEER_STATUS_GROUP)) {
-		for (ALL_LIST_ELEMENTS_RO(peer->group->peer, node, member)) {
-			peer_clear_soft(member, AFI_IP, SAFI_UNICAST, BGP_CLEAR_SOFT_BOTH);
-			peer_clear_soft(member, AFI_IP6, SAFI_UNICAST, BGP_CLEAR_SOFT_BOTH);
-		}
-
-		return;
-	}
-
-	peer_clear_soft(peer, AFI_IP, SAFI_UNICAST, BGP_CLEAR_SOFT_BOTH);
-	peer_clear_soft(peer, AFI_IP6, SAFI_UNICAST, BGP_CLEAR_SOFT_BOTH);
+	bgp_neighbor_role_judge(peer);
 }
 
 /* Upstream FRR's peer_role_set_vty() (bgp_vty.c), neighbor_role, neighbor_role_strict. */
@@ -1319,8 +1241,6 @@ enum bgp_cfg_result bgp_neighbor_ls_remote_link_id_unset(struct peer *peer)
 
 enum bgp_cfg_result bgp_neighbor_bfd_apply(struct peer *peer, const struct bgp_neighbor_bfd *wanted)
 {
-	assert(!peer->group && !CHECK_FLAG(peer->sflags, PEER_STATUS_GROUP));
-
 	bgp_peer_configure_bfd(peer, true);
 
 	peer->bfd_config->detection_multiplier = wanted->detect_multiplier;
@@ -1347,8 +1267,6 @@ enum bgp_cfg_result bgp_neighbor_bfd_apply(struct peer *peer, const struct bgp_n
 
 enum bgp_cfg_result bgp_neighbor_bfd_remove(struct peer *peer)
 {
-	assert(!peer->group && !CHECK_FLAG(peer->sflags, PEER_STATUS_GROUP));
-
 	/* the removal cancels the hold timer: a held connection would wait for ever */
 	bgp_peer_remove_bfd_config(peer);
 	peer_flag_unset(peer, PEER_FLAG_BFD_STRICT);
@@ -1360,8 +1278,6 @@ enum bgp_cfg_result bgp_neighbor_bfd_remove(struct peer *peer)
 
 enum bgp_cfg_result bgp_neighbor_password_install(struct peer *peer, struct bgp_cfg_out *out)
 {
-	assert(!peer->group && !CHECK_FLAG(peer->sflags, PEER_STATUS_GROUP));
-
 	if (BGP_CONNECTION_SU_UNSPEC(peer->connection))
 		return BGP_CFG_OK;
 	if (bgp_md5_set(peer->connection) < 0)

@@ -425,7 +425,6 @@ static void peer_versions_anew(struct peer *peer)
 
 static void instance_versions_anew(struct bgp *bgp)
 {
-	struct peer_group *group;
 	struct listnode *node;
 	struct peer *peer;
 	afi_t afi;
@@ -436,8 +435,6 @@ static void instance_versions_anew(struct bgp *bgp)
 		rib_versions_anew(bgp->rib[afi][safi], afi, safi);
 	for (ALL_LIST_ELEMENTS_RO(bgp->peer, node, peer))
 		peer_versions_anew(peer);
-	for (ALL_LIST_ELEMENTS_RO(bgp->group, node, group))
-		peer_versions_anew(group->conf);
 }
 
 void bgp_own_as_versions_open(struct own_as_versions *versions)

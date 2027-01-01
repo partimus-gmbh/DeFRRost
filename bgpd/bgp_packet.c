@@ -1552,6 +1552,9 @@ void bgp_capability_send(struct peer_connection *connection, afi_t afi, safi_t s
 
 		stream_putw(s, gr_restart_time);
 
+		/* the message takes the place of what the neighbor was told before */
+		FOREACH_AFI_SAFI (afi, safi)
+			UNSET_FLAG(peer->af_cap[afi][safi], PEER_CAP_RESTART_AF_ADV);
 		if (CHECK_FLAG(peer->flags, PEER_FLAG_GRACEFUL_RESTART)) {
 			FOREACH_AFI_SAFI (afi, safi) {
 				if (!peer->afc_nego[afi][safi])
@@ -1564,6 +1567,8 @@ void bgp_capability_send(struct peer_connection *connection, afi_t afi, safi_t s
 				stream_putc(s, bgp_gr_says_forwarding(peer->bgp, afi, safi)
 						       ? GRACEFUL_RESTART_F_BIT
 						       : 0);
+				COND_FLAG(peer->af_cap[afi][safi], PEER_CAP_RESTART_AF_ADV,
+					  action == CAPABILITY_ACTION_SET);
 			}
 		}
 
@@ -1603,6 +1608,8 @@ void bgp_capability_send(struct peer_connection *connection, afi_t afi, safi_t s
 			stream_put3(s, peer->bgp->llgr_stale_time);
 
 			SET_FLAG(peer->af_cap[afi][safi], PEER_CAP_LLGR_AF_ADV);
+			COND_FLAG(peer->af_cap[afi][safi], PEER_CAP_LLGR_AF_TIME_ADV,
+				  action == CAPABILITY_ACTION_SET && peer->bgp->llgr_stale_time);
 		}
 
 		len = stream_get_endp(s) - cap_len - 1;

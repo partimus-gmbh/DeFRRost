@@ -820,7 +820,7 @@ static void start(void)
 
 		snprintfrr(address, sizeof(address), "192.0.2.%zu", i + 2);
 		str2sockunion(address, &su);
-		peer = peer_create(&su, NULL, bgp, asn, AS_SPECIFIED, NULL, true, NULL,
+		peer = peer_create(&su, NULL, bgp, asn, AS_SPECIFIED, true, NULL,
 				   CONNECTION_OUTGOING);
 		assert(peer);
 		peer_activate(peer, AFI_IP, SAFI_UNICAST);

@@ -751,7 +751,7 @@ static struct peer *incoming_make(struct peer *configured, enum bgp_fsm_status s
 	struct peer *other;
 
 	other = peer_create(&configured->connection->su, NULL, bgp, configured->as,
-			    configured->as_type, NULL, false, NULL, CONNECTION_INCOMING);
+			    configured->as_type, false, NULL, CONNECTION_INCOMING);
 	peer_xfer_config(other, configured);
 	other->doppelganger = configured;
 	configured->doppelganger = other;
@@ -2258,8 +2258,7 @@ static struct peer *new_peer_make(void)
 	struct peer *peer;
 
 	assert(str2sockunion("192.0.2.9", &su) == 0);
-	peer = peer_create(&su, NULL, bgp, 65009, AS_SPECIFIED, NULL, true, NULL,
-			   CONNECTION_INCOMING);
+	peer = peer_create(&su, NULL, bgp, 65009, AS_SPECIFIED, true, NULL, CONNECTION_INCOMING);
 	SET_FLAG(peer->flags, PEER_FLAG_DYNAMIC_NEIGHBOR);
 	return peer;
 }

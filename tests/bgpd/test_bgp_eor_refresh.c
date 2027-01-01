@@ -86,8 +86,7 @@ static void start(void)
 	if (bgp_get(&bgp, &asn, NULL, BGP_INSTANCE_TYPE_DEFAULT, NULL, ASNOTATION_PLAIN) < 0)
 		exit(2);
 	str2sockunion("192.0.2.2", &su);
-	peer = peer_create(&su, NULL, bgp, asn, AS_SPECIFIED, NULL, true, NULL,
-			   CONNECTION_OUTGOING);
+	peer = peer_create(&su, NULL, bgp, asn, AS_SPECIFIED, true, NULL, CONNECTION_OUTGOING);
 	assert(peer);
 	peer_activate(peer, AFI_IP, SAFI_UNICAST);
 	peer->afc_nego[AFI_IP][SAFI_UNICAST] = 1;

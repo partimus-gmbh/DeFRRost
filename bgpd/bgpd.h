@@ -701,10 +701,7 @@ struct bgp {
 	 */
 	struct hash *conf_if_hash;
 
-	/* BGP peer group.  */
-	struct list *group;
-
-	/* The logical peer-groups of the model (struct bgp_membership), by name. */
+	/* The peer-groups of the model (struct bgp_membership), by name. */
 	struct list *memberships;
 
 	/* The listen ranges (struct bgp_listen_range, bgp_listen_range.h) */
@@ -1373,21 +1370,6 @@ static inline bool bgp_instance_originates(const struct bgp *bgp)
 	(CHECK_FLAG(bgp->flags, BGP_FLAG_SUPPRESS_FIB_PENDING)                 \
 	 || bm->wait_for_fib)
 
-/* BGP peer-group support. */
-struct peer_group {
-	/* Name of the peer-group. */
-	char *name;
-
-	/* Pointer to BGP.  */
-	struct bgp *bgp;
-
-	/* Peer-group client list. */
-	struct list *peer;
-
-	/* Peer-group config */
-	struct peer *conf;
-};
-
 /* BGP Notify message format. */
 struct bgp_notify {
 	uint8_t code;
@@ -1864,14 +1846,7 @@ struct peer {
 	 */
 	int lock;
 
-	/* BGP peer group.  */
-	struct peer_group *group;
-
-	/*
-	 * The logical peer-group of a model neighbor, which is in no bgpd
-	 * peer-group (bgp_membership.h). NULL in classic and for a peer in
-	 * no group. Never set together with group.
-	 */
+	/* The peer-group of the neighbor (bgp_membership.h), NULL for none. */
 	struct bgp_membership *membership;
 
 	/* BGP peer_af structures, per configured AF on this peer */
@@ -2073,6 +2048,12 @@ struct peer {
 #define PEER_CAP_ORF_PREFIX_RM_ADV          (1U << 1) /* receive-mode advertised */
 #define PEER_CAP_ORF_PREFIX_SM_RCV          (1U << 2) /* send-mode received */
 #define PEER_CAP_ORF_PREFIX_RM_RCV          (1U << 3) /* receive-mode received */
+/*
+ * What this node told the neighbor of its own restart: the routes of the family stay in the
+ * meantime, by graceful restart or for a long-lived stale time above 0.
+ */
+#define PEER_CAP_RESTART_AF_ADV		    (1U << 4)
+#define PEER_CAP_LLGR_AF_TIME_ADV	    (1U << 5)
 #define PEER_CAP_RESTART_AF_RCV             (1U << 6) /* graceful restart afi/safi received */
 #define PEER_CAP_RESTART_AF_PRESERVE_RCV    (1U << 7) /* graceful restart afi/safi F-bit received */
 #define PEER_CAP_ADDPATH_AF_TX_ADV          (1U << 8) /* addpath tx advertised */
@@ -2088,63 +2069,15 @@ struct peer {
 #define PEER_CAP_PATHS_LIMIT_AF_RCV	    (1U << 18)
 
 	/* Global configuration flags. */
-	/*
-	 * Parallel array to flags that indicates whether each flag originates
-	 * from a peer-group or if it is config that is specific to this
-	 * individual peer. If a flag is set independent of the peer-group, the
-	 * same bit should be set here. If this peer is a peer-group, this
-	 * memory region should be all zeros.
-	 *
-	 * The assumption is that the default state for all flags is unset,
-	 * so if a flag is unset, the corresponding override flag is unset too.
-	 * However if a flag is set, the corresponding override flag is set.
-	 */
+	/* The flags that the neighbor's own configuration has written. */
 	uint64_t flags_override;
 	/*
-	 * Parallel array to flags that indicates whether the default behavior
-	 * of *flags_override* should be inverted. If a flag is unset and the
-	 * corresponding invert flag is set, the corresponding override flag
-	 * would be set. However if a flag is set and the corresponding invert
-	 * flag is unset, the corresponding override flag would be unset.
-	 *
-	 * This can be used for attributes like *send-community*, which are
-	 * implicitly enabled and have to be disabled explicitly, compared to
-	 * 'normal' attributes like *next-hop-self* which are implicitly set.
-	 *
-	 * All operations dealing with flags should apply the following boolean
-	 * logic to keep the internal flag system in a sane state:
-	 *
-	 * value=0 invert=0	Inherit flag if member, otherwise unset flag
-	 * value=0 invert=1	Unset flag unconditionally
-	 * value=1 invert=0	Set flag unconditionally
-	 * value=1 invert=1	Inherit flag if member, otherwise set flag
-	 *
-	 * Contrary to the implementation of *flags_override*, the flag
-	 * inversion state can be set either on the peer OR the peer *and* the
-	 * peer-group. This was done on purpose, as the inversion state of a
-	 * flag can be determined on either the peer or the peer-group.
-	 *
-	 * Example: Enabling the cisco configuration mode inverts all flags
-	 * related to *send-community* unconditionally for both peer-groups and
-	 * peers.
-	 *
-	 * This behavior is different for interface peers though, which enable
-	 * the *extended-nexthop* flag by default, which regular peers do not.
-	 * As the peer-group can contain both regular and interface peers, the
-	 * flag inversion state must be set on the peer only.
-	 *
-	 * When a peer inherits the configuration from a peer-group and the
-	 * inversion state of the flag differs between peer and peer-group, the
-	 * newly set value must equal to the inverted state of the peer-group.
+	 * The flags whose default is set, as *extended-nexthop* of a neighbor on
+	 * an interface: unset is then the neighbor's own setting, which
+	 * peergroup_flag_check() answers for the writer of the configuration.
 	 */
 	uint64_t flags_invert;
-	/*
-	 * Effective array for storing the peer/peer-group flags. In case of a
-	 * peer-group, the peer-specific overrides (see flags_override and
-	 * flags_invert) must be respected.
-	 * When changing the structure of flags/af_flags, do not forget to
-	 * change flags_invert/flags_override too.
-	 */
+	/* in effect; flags_invert and flags_override have the same bits */
 	uint64_t flags;
 #define PEER_FLAG_PASSIVE                   (1ULL << 0) /* passive mode */
 #define PEER_FLAG_SHUTDOWN                  (1ULL << 1) /* shutdown */
@@ -2322,7 +2255,6 @@ struct peer {
 	uint16_t sflags;
 #define PEER_STATUS_PREFIX_OVERFLOW   (1U << 0) /* prefix-overflow */
 #define PEER_STATUS_CAPABILITY_OPEN   (1U << 1) /* capability open send */
-#define PEER_STATUS_GROUP             (1U << 2) /* peer-group conf */
 #define PEER_STATUS_NSF_MODE          (1U << 3) /* NSF aware peer */
 #define PEER_STATUS_NSF_WAIT          (1U << 4) /* wait comeback peer */
 /* received extended format encoding for OPEN message */
@@ -2480,23 +2412,7 @@ struct peer {
 	/* Filter structure. */
 	struct bgp_filter filter[AFI_MAX][SAFI_MAX];
 
-	/*
-	 * Parallel array to filter that indicates whether each filter
-	 * originates from a peer-group or if it is config that is specific to
-	 * this individual peer. If a filter is set independent of the
-	 * peer-group the appropriate bit should be set here. If this peer is a
-	 * peer-group, this memory region should be all zeros. The assumption
-	 * is that the default state for all flags is unset. Due to filters
-	 * having a direction (e.g. in/out/...), this array has a third
-	 * dimension for storing the overrides independently per direction.
-	 *
-	 * Notes:
-	 * - if a filter for an individual peer is unset, the corresponding
-	 *   override flag is unset and the peer is considered to be back in
-	 *   sync with the peer-group.
-	 * - This does *not* contain the filter values, rather it contains
-	 *   whether the filter in filter (struct bgp_filter) is peer-specific.
-	 */
+	/* The filters that the neighbor's own configuration has written, by direction. */
 	uint8_t filter_override[AFI_MAX][SAFI_MAX][FILTER_MAX];
 #define PEER_FT_DISTRIBUTE_LIST       (1U << 0) /* distribute-list */
 #define PEER_FT_FILTER_LIST           (1U << 1) /* filter-list */
@@ -2719,30 +2635,6 @@ struct peer {
 	QOBJ_FIELDS;
 };
 DECLARE_QOBJ_TYPE(peer);
-
-/* Inherit peer attribute from peer-group. */
-/* A policy: the member is a user of the group's map like the group. */
-#define PEER_RMAP_ATTR_INHERIT(peer, group, attr)                                                 \
-	bgp_rmap_bind(&(peer)->attr, (group)->conf->attr.name)
-#define PEER_ATTR_INHERIT(peer, group, attr)                                   \
-	((peer)->attr = (group)->conf->attr)
-#define PEER_STR_ATTR_INHERIT(peer, group, attr, mt)                           \
-	do {                                                                   \
-		XFREE(mt, (peer)->attr);                                       \
-		if ((group)->conf->attr)                                       \
-			(peer)->attr = XSTRDUP(mt, (group)->conf->attr);       \
-		else                                                           \
-			(peer)->attr = NULL;                                   \
-	} while (0)
-#define PEER_SU_ATTR_INHERIT(peer, group, attr)                                \
-	do {                                                                   \
-		if ((peer)->attr)                                              \
-			sockunion_free((peer)->attr);                          \
-		if ((group)->conf->attr)                                       \
-			(peer)->attr = sockunion_dup((group)->conf->attr);     \
-		else                                                           \
-			(peer)->attr = NULL;                                   \
-	} while (0)
 
 /* bgp_gr_kept.h */
 extern bool bgp_gr_kept_awaited(const struct peer *peer);
@@ -2981,12 +2873,8 @@ enum bgp_create_error_code {
 	BGP_ERR_INVALID_VALUE = -1,
 	BGP_ERR_INVALID_FLAG = -2,
 	BGP_ERR_INVALID_AS = -3,
-	BGP_ERR_PEER_GROUP_NO_REMOTE_AS = -5,
-	BGP_ERR_PEER_GROUP_CANT_CHANGE = -6,
-	BGP_ERR_PEER_GROUP_MISMATCH = -7,
 	BGP_ERR_AS_MISMATCH = -9,
 	BGP_ERR_PEER_FLAG_CONFLICT = -10,
-	BGP_ERR_PEER_GROUP_SHUTDOWN = -11,
 	BGP_ERR_PEER_FILTER_CONFLICT = -12,
 	BGP_ERR_NOT_INTERNAL_PEER = -13,
 	BGP_ERR_REMOVE_PRIVATE_AS = -14,
@@ -3142,7 +3030,6 @@ extern struct peer *peer_lookup_shared(struct bgp *bgp, union sockunion *su);
  * with a listen range that takes su makes the dynamic neighbor.
  */
 extern struct peer *peer_lookup_dynamic_shared(struct bgp *bgp, union sockunion *su);
-extern struct peer_group *peer_group_lookup(struct bgp *bgp, const char *name);
 extern struct peer *peer_lookup_dynamic_neighbor(struct bgp *bgp,
 						 union sockunion *su);
 
@@ -3189,9 +3076,8 @@ extern bool peer_afc_received(struct peer *peer);
 extern bool peer_afc_advertised(struct peer *peer);
 extern void bgp_recalculate_all_bestpaths(struct bgp *bgp);
 extern struct peer *peer_create(union sockunion *su, const char *conf_if, struct bgp *bgp,
-				as_t remote_as, enum peer_asn_type as_type,
-				struct peer_group *group, bool config_node, const char *as_str,
-				enum connection_direction dir);
+				as_t remote_as, enum peer_asn_type as_type, bool config_node,
+				const char *as_str, enum connection_direction dir);
 extern struct peer *peer_create_accept(struct bgp *bgp, union sockunion *su);
 /*
  * The defaults of the instance a new peer takes, in the classic creators
@@ -3337,15 +3223,11 @@ extern bool peer_remote_as_keeps_session(struct peer *peer, as_t as, enum peer_a
 /* peer_as_change() for a session peer_remote_as_keeps_session() keeps: no session action. */
 extern void peer_as_keep(struct peer *peer, as_t as, enum peer_asn_type as_type,
 			 const char *as_str);
-extern int peer_remote_as(struct bgp *bgp, union sockunion *su,
-			  const char *conf_if, as_t *as,
+extern int peer_remote_as(struct bgp *bgp, union sockunion *su, const char *conf_if, as_t *as,
 			  enum peer_asn_type as_type, const char *as_str);
-extern int peer_group_remote_as(struct bgp *bgp, const char *peer_str, as_t *as,
-				enum peer_asn_type as_type, const char *as_str);
 extern int peer_delete(struct peer *peer);
 extern void peer_notify_unconfig(struct peer_connection *connection);
 extern bool peer_notify_config_change(struct peer_connection *connection);
-extern int peer_group_delete(struct peer_group *group);
 
 extern void bgp_zebra_suppress_fib_pending_config_retry(void);
 extern void bgp_zebra_route_notify_sync(void);
@@ -3355,26 +3237,19 @@ extern int peer_deactivate(struct peer *peer, afi_t afi, safi_t safi);
 extern void peer_orf_plist_name(const struct peer *peer, afi_t afi, safi_t safi, char *buf,
 				size_t size);
 
-extern int peer_group_bind(struct bgp *bgp, union sockunion *su, struct peer *peer,
-			   struct peer_group *group, as_t *as);
 
 extern int peer_flag_set(struct peer *peer, uint64_t flag);
 extern int peer_flag_unset(struct peer *peer, uint64_t flag);
-extern void peer_flag_inherit(struct peer *peer, uint64_t flag);
 
 extern int peer_af_flag_set(struct peer *peer, afi_t afi, safi_t safi,
 			    uint64_t flag);
 extern int peer_af_flag_unset(struct peer *peer, afi_t afi, safi_t safi,
 			      uint64_t flag);
-extern bool peer_af_flag_check(struct peer *peer, afi_t afi, safi_t safi,
-			       uint64_t flag);
-extern void peer_af_flag_inherit(struct peer *peer, afi_t afi, safi_t safi,
-				 uint64_t flag);
+extern bool peer_af_flag_check(struct peer *peer, afi_t afi, safi_t safi, uint64_t flag);
 /*
  * Whether the configuration of peer itself has flag: the flag as the peer
- * holds it, the inversion taken into account, for a peer outside a group,
- * and whether it overrides its group for a member. The writer of the
- * configuration prints such a flag.
+ * holds it, the inversion taken into account,.
+ * The writer of the configuration prints such a flag.
  */
 extern bool peergroup_flag_check(struct peer *peer, uint64_t flag);
 extern bool peergroup_af_flag_check(struct peer *peer, afi_t afi, safi_t safi, uint64_t flag);
@@ -3387,60 +3262,14 @@ extern bool peergroup_af_flag_check(struct peer *peer, afi_t afi, safi_t safi, u
  * software-version-capability [latest-encoding]) and
  * PEER_FLAG_ENFORCE_FIRST_AS (bgp enforce-first-as).
  *
- * Held: peer->flags. A neighbor in no group and a group hold their own
- * setting, else the instance's default at the time they were made (a later
- * change of the default touches no peer). A member, static or dynamic,
- * holds its own setting (flags_override), else what its group holds. The
- * session reads what is held: the OPEN writer (bgp_open.c) and
+ * Held: peer->flags, the neighbor's own setting, else the instance's default
+ * at the time it was made (a later change of the default touches no peer).
+ * The session reads what is held: the OPEN writer (bgp_open.c) and
  * bgp_capability_send() for the capabilities, the UPDATE parser
- * (bgp_attr.c) for enforce-first-as. peergroup_flag_check() answers
- * whether a peer has a line of its own, not what it holds: no reader of
- * the session asks it for these flags.
+ * (bgp_attr.c) for enforce-first-as.
  *
- * Printed (peer_default_flag_line()): a neighbor in no group and a group
- * the value they hold where it differs from the instance's default as it
- * is now, which a read-back makes them with. A member its own setting as
- * its value. A dynamic member nothing (it is not written). The running
- * configuration read back gives every peer the value it held.
- *
- * Capabilities. I the instance's default, G the group (unset: as made
- * under I), M the member's own setting. Sent = held:
- *
- *   I    G      M      held  printed for G        printed for M
- *   off  unset  unset  off   -                    -
- *   off  unset  on     on    -                    neighbor M cmd
- *   off  on     unset  on    neighbor G cmd       -
- *   off  on     on     on    neighbor G cmd       neighbor M cmd
- *   off  off    unset  off   -                    -
- *   off  off    on     on    -                    neighbor M cmd
- *   on   unset  unset  on    -                    -
- *   on   unset  on     on    -                    neighbor M cmd
- *   on   on     unset  on    -                    -
- *   on   on     on     on    -                    neighbor M cmd
- *   on   off    unset  off   no neighbor G cmd    -
- *   on   off    on     on    no neighbor G cmd    neighbor M cmd
- *
- * M off cannot be made: "no neighbor M cmd" on a member is "as its group"
- * (peer_flag_modify(), tests/bgpd/test_peer_attr.c), the row of M unset.
- * A dynamic member has the rows of M unset. A neighbor in no group holds
- * its setting X, else I, and is printed X where X differs from I.
- *
- * enforce-first-as: the same, except for a member made under the default
- * on, which holds the flag inverted (flags_invert, also its group): there
- * "no neighbor M enforce-first-as" is its own off and the positive line is
- * "as its group", so M on cannot be made and M off can:
- *
- *   on   unset  off    off   -                    no neighbor M enforce-first-as
- *   on   on     off    off   -                    no neighbor M enforce-first-as
- *   on   off    off    off   no neighbor G ...    no neighbor M enforce-first-as
- *
- * A member takes its group's inversion when it joins without a setting of
- * its own (peer_group2peer_config_copy()), so it holds what its group
- * holds also when the default changed between the two. Out of reach of the
- * two forms of the command: a member's own setting made under the other
- * default (bgp enforce-first-as changed after it was made). The writer
- * prints it as its value, the read-back under the default now reads the
- * line as "as its group".
+ * Printed (peer_default_flag_line()): the value held where it differs from
+ * the instance's default as it is now.
  */
 enum peer_default_line {
 	PEER_DEFAULT_LINE_NONE,
@@ -3565,8 +3394,8 @@ extern void peer_rtt_shutdown_trip(struct peer *peer, const char *reason);
 /*
  * The release of the latch, by an act of the operator on peer: clear bgp
  * (peer_clear()), the end of an administrative shutdown, a change of
- * neighbor X shutdown rtt (bgp_neighbor_shutdown_rtt_set() and _unset()),
- * of a group for its members that do not override it. Where the latch
+ * neighbor X shutdown rtt (bgp_neighbor_shutdown_rtt_set() and _unset()).
+ * Where the latch
  * was set and nothing else suppresses the start, the session starts.
  * Answers whether the latch was set.
  */
@@ -3720,21 +3549,13 @@ static inline int afindex(afi_t afi, safi_t safi)
 	return BGP_AF_MAX;
 }
 
-/* If the peer is not a peer-group but is bound to a peer-group return 1 */
-static inline int peer_group_active(struct peer *peer)
-{
-	if (!CHECK_FLAG(peer->sflags, PEER_STATUS_GROUP) && peer->group)
-		return 1;
-	return 0;
-}
-
 /*
- * The configured timers of a peer: its own (neighbor X timers, also the
- * copy of its group's) while PEER_FLAG_TIMER is set, else the instance's
- * (timers bgp), read when they are used and never copied into the peer.
- * The keepalive is held as set (peer_timers_set() and bgp_timers_set()
- * keep it at a third of the hold time at most). The values a session
- * runs with are v_holdtime and v_keepalive, agreed at the OPEN.
+ * The configured timers of a peer: its own (neighbor X timers) while
+ * PEER_FLAG_TIMER is set, else the instance's (timers bgp), read when they
+ * are used and never copied into the peer. The keepalive is held as set
+ * (peer_timers_set() and bgp_timers_set() keep it at a third of the hold time
+ * at most). The values a session runs with are v_holdtime and v_keepalive,
+ * agreed at the OPEN.
  */
 static inline uint32_t peer_cfg_holdtime(const struct peer *peer)
 {
@@ -3752,7 +3573,7 @@ static inline uint32_t peer_cfg_keepalive(const struct peer *peer)
 
 /*
  * The configured connect retry time of a peer: its own (neighbor X timers
- * connect, also the copy of its group's) while PEER_FLAG_TIMER_CONNECT is
+ * connect) while PEER_FLAG_TIMER_CONNECT is
  * set, else the instance's. The time in use, v_connect, starts from it
  * and grows between failed attempts (bgp_fsm.c).
  */
@@ -3798,20 +3619,6 @@ static inline int peer_afi_active_nego(const struct peer *peer, afi_t afi)
 	    peer->afc_nego[afi][SAFI_ENCAP] || peer->afc_nego[afi][SAFI_FLOWSPEC] ||
 	    peer->afc_nego[afi][SAFI_UNREACH] || peer->afc_nego[afi][SAFI_EVPN])
 		return 1;
-	return 0;
-}
-
-/* If at least one address family activated for group, return 1. */
-static inline int peer_group_af_configured(struct peer_group *group)
-{
-	struct peer *peer = group->conf;
-	afi_t afi;
-	safi_t safi;
-
-	/* every family, as peer_active(): a list by hand missed one before */
-	FOREACH_AFI_SAFI (afi, safi)
-		if (peer->afc[afi][safi])
-			return 1;
 	return 0;
 }
 
