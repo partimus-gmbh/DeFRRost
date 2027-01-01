@@ -2887,6 +2887,25 @@ nodist_tests_bgpd_test_bgp_connected_SOURCES = \
 	# end
 EXTRA_DIST += tests/bgpd/test_bgp_connected.py
 
+# when the sessions derive their next hops again while addresses come and go
+if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_nexthop_refresh
+endif
+tests_bgpd_test_bgp_nexthop_refresh_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_nexthop_refresh_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_nexthop_refresh_LDADD = $(BGP_TEST_LDADD)
+tests_bgpd_test_bgp_nexthop_refresh_SOURCES = \
+	tests/bgpd/test_bgp_nexthop_refresh.c \
+	tests/bgpd/test_bgp_schema.c \
+	tests/bgpd/test_bgp_schema.h \
+	# end
+nodist_tests_bgpd_test_bgp_nexthop_refresh_SOURCES = \
+	yang/frr-bgp.yang.c \
+	yang/frr-bfd.yang.c \
+	yang/frr-services.yang.c \
+	# end
+EXTRA_DIST += tests/bgpd/test_bgp_nexthop_refresh.py
+
 # the end of the dampening information of a path against the end of the path
 if BGPD
 check_PROGRAMS += tests/bgpd/test_bgp_damp_end

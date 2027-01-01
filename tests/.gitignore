@@ -146,6 +146,7 @@ frr_northbound*
 /bgpd/test_bgp_conditional_adv
 /bgpd/test_packet
 /bgpd/test_unencodable_withdraw
+/bgpd/test_bgp_nexthop_refresh
 /bgpd/test_bgp_nhc_nexthop
 /bgpd/test_bgp_nhg_wait
 /bgpd/test_bgp_evpn_imet_receive
