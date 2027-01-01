@@ -116,7 +116,7 @@ enum zask_event {
 	ZASK_EV_PEER_LESS,
 	/*
 	 * the hold time of a word can end at another time now: another node of the segment has
-	 * gone or has come, or a setting is another one
+	 * gone or has come, a setting is another one, or the MAC is at its segment again
 	 */
 	ZASK_EV_TIMES,
 };

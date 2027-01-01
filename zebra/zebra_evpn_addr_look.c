@@ -197,6 +197,8 @@ static struct zaddr_stay stay_now(const struct zebra_mac *mac)
 	return stay;
 }
 
+static void hold_times_of_mac(const struct zebra_mac *mac);
+
 void zaddr_mac_placed(struct zebra_mac *mac)
 {
 	struct zaddr_stay now = stay_now(mac);
@@ -217,8 +219,12 @@ void zaddr_mac_placed(struct zebra_mac *mac)
 		now.words_since = was->since;
 	mac->stay = now;
 	/* one that is made or ends has no neighbors */
-	if (mac->neigh_list)
-		zaddr_mac_changed(mac);
+	if (!mac->neigh_list)
+		return;
+	/* while it was at no place, nobody has found it by its segment */
+	if (now.at == ZADDR_AT_SEGMENT)
+		hold_times_of_mac(mac);
+	zaddr_mac_changed(mac);
 }
 
 void zaddr_mac_heard(struct zebra_mac *mac)
