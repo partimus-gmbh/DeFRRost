@@ -1344,12 +1344,6 @@ int peer_af_delete(struct peer *peer, afi_t afi, safi_t safi)
 /* Peer comparison function for sorting.  */
 int peer_cmp(struct peer *p1, struct peer *p2)
 {
-	if (p1->group && !p2->group)
-		return -1;
-
-	if (!p1->group && p2->group)
-		return 1;
-
 	if (p1->group == p2->group) {
 		if (p1->conf_if && !p2->conf_if)
 			return -1;
@@ -1405,78 +1399,28 @@ static bool peer_in_conf_if_hash(const struct peer *peer)
 	       !CHECK_FLAG(peer->sflags, PEER_STATUS_GROUP);
 }
 
-/*
- * enforce-first-as is inverted on a peer made under the instance's default
- * on (peer_defaults_apply()). A member without a setting of its own takes
- * the inversion of its group, so it holds what its group holds also where
- * the default changed between the making of the two (bgpd.h,
- * peer_default_flag_line()). The inversion of a kind of peer
- * (extended-nexthop of an interface neighbor) stays the member's.
- */
-static void peer_flag_invert_as_group(struct peer *peer, const struct peer *conf)
-{
-	if (CHECK_FLAG(peer->flags_override, PEER_FLAG_ENFORCE_FIRST_AS))
-		return;
-	COND_FLAG(peer->flags_invert, PEER_FLAG_ENFORCE_FIRST_AS,
-		  CHECK_FLAG(conf->flags_invert, PEER_FLAG_ENFORCE_FIRST_AS));
-}
-
-void peer_flag_inherit(struct peer *peer, uint64_t flag)
-{
-	bool group_val;
-
-	/* Skip if peer is not a peer-group member. */
-	if (!peer_group_active(peer))
-		return;
-
-	/* Unset override flag to signal inheritance from peer-group. */
-	UNSET_FLAG(peer->flags_override, flag);
-	if (flag == PEER_FLAG_ENFORCE_FIRST_AS)
-		peer_flag_invert_as_group(peer, peer->group->conf);
-
-	/*
-	 * Inherit flag state from peer-group. If the flag of the peer-group is
-	 * not being inverted, the peer must inherit the inverse of the current
-	 * peer-group flag state.
-	 */
-	group_val = CHECK_FLAG(peer->group->conf->flags, flag);
-	if (!CHECK_FLAG(peer->group->conf->flags_invert, flag)
-	    && CHECK_FLAG(peer->flags_invert, flag))
-		COND_FLAG(peer->flags, flag, !group_val);
-	else
-		COND_FLAG(peer->flags, flag, group_val);
-}
-
 bool peer_af_flag_check(struct peer *peer, afi_t afi, safi_t safi,
 			uint64_t flag)
 {
 	return !!CHECK_FLAG(peer->af_flags[afi][safi], flag);
 }
 
-/* peer-group helpers for config-write */
+/* helpers for config-write */
 
 bool peergroup_flag_check(struct peer *peer, uint64_t flag)
 {
-	if (!peer_group_active(peer)) {
-		if (CHECK_FLAG(peer->flags_invert, flag))
-			return !CHECK_FLAG(peer->flags, flag);
-		else
-			return !!CHECK_FLAG(peer->flags, flag);
-	}
-
-	return !!CHECK_FLAG(peer->flags_override, flag);
+	if (CHECK_FLAG(peer->flags_invert, flag))
+		return !CHECK_FLAG(peer->flags, flag);
+	else
+		return !!CHECK_FLAG(peer->flags, flag);
 }
 
 bool peergroup_af_flag_check(struct peer *peer, afi_t afi, safi_t safi, uint64_t flag)
 {
-	if (!peer_group_active(peer)) {
-		if (CHECK_FLAG(peer->af_flags_invert[afi][safi], flag))
-			return !peer_af_flag_check(peer, afi, safi, flag);
-		else
-			return peer_af_flag_check(peer, afi, safi, flag);
-	}
-
-	return !!CHECK_FLAG(peer->af_flags_override[afi][safi], flag);
+	if (CHECK_FLAG(peer->af_flags_invert[afi][safi], flag))
+		return !peer_af_flag_check(peer, afi, safi, flag);
+	else
+		return peer_af_flag_check(peer, afi, safi, flag);
 }
 
 /* The rule and its table: bgpd.h, above the declaration. */
@@ -1485,41 +1429,12 @@ enum peer_default_line peer_default_flag_line(struct peer *peer, uint64_t flag,
 {
 	bool held = CHECK_FLAG(peer->flags, flag);
 
-	if (peer_group_active(peer)) {
-		/* a member: its own setting, as the value it gives */
-		if (!CHECK_FLAG(peer->flags_override, flag))
-			return PEER_DEFAULT_LINE_NONE;
-	} else if (held == instance_default) {
-		/* a neighbor in no group, a group: a read-back makes it so */
+	if (held == instance_default) {
+		/* a read-back makes it so */
 		return PEER_DEFAULT_LINE_NONE;
 	}
 
 	return held ? PEER_DEFAULT_LINE_SET : PEER_DEFAULT_LINE_NO;
-}
-
-void peer_af_flag_inherit(struct peer *peer, afi_t afi, safi_t safi,
-			  uint64_t flag)
-{
-	bool group_val;
-
-	/* Skip if peer is not a peer-group member. */
-	if (!peer_group_active(peer))
-		return;
-
-	/* Unset override flag to signal inheritance from peer-group. */
-	UNSET_FLAG(peer->af_flags_override[afi][safi], flag);
-
-	/*
-	 * Inherit flag state from peer-group. If the flag of the peer-group is
-	 * not being inverted, the peer must inherit the inverse of the current
-	 * peer-group flag state.
-	 */
-	group_val = CHECK_FLAG(peer->group->conf->af_flags[afi][safi], flag);
-	if (!CHECK_FLAG(peer->group->conf->af_flags_invert[afi][safi], flag)
-	    && CHECK_FLAG(peer->af_flags_invert[afi][safi], flag))
-		COND_FLAG(peer->af_flags[afi][safi], flag, !group_val);
-	else
-		COND_FLAG(peer->af_flags[afi][safi], flag, group_val);
 }
 
 /* peer_calc_sort() with the remote AS as and the remote-as mode as_type in place of peer's. */
@@ -1534,39 +1449,6 @@ static enum bgp_peer_sort peer_calc_sort_as(struct peer *peer, as_t as, enum pee
 		local_as = peer->change_local_as;
 	else
 		local_as = peer->local_as;
-
-	/* Peer-group */
-	if (CHECK_FLAG(peer->sflags, PEER_STATUS_GROUP)) {
-		if (CHECK_FLAG(as_type, AS_INTERNAL))
-			return BGP_PEER_IBGP;
-
-		if (CHECK_FLAG(as_type, AS_EXTERNAL))
-			return BGP_PEER_EBGP;
-
-		else if (as_type == AS_SPECIFIED && as) {
-			assert(bgp);
-			return (local_as == as ? BGP_PEER_IBGP : BGP_PEER_EBGP);
-		}
-
-		else {
-			struct peer *peer1;
-
-			assert(peer->group);
-			peer1 = listnode_head(peer->group->peer);
-
-			if (peer1) {
-				/* AS_AUTO without INTERNAL/EXTERNAL bits means
-				 * the type is not yet resolved (no session up).
-				 * Treat as unestablished so it doesn't block
-				 * other members from being configured.
-				 */
-				if (peer1->as_type == AS_AUTO)
-					return BGP_PEER_INTERNAL;
-				return peer1->sort;
-			}
-		}
-		return BGP_PEER_INTERNAL;
-	}
 
 	/* Normal peer */
 	if (bgp && CHECK_FLAG(bgp->config, BGP_CONFIG_CONFEDERATION)) {
@@ -1608,21 +1490,6 @@ static enum bgp_peer_sort peer_calc_sort_as(struct peer *peer, as_t as, enum pee
 		return BGP_PEER_EBGP;
 	} else {
 		if (as_type == AS_UNSPECIFIED) {
-			/* check if in peer-group with AS information */
-			if (peer->group
-			    && (peer->group->conf->as_type != AS_UNSPECIFIED)) {
-				if (peer->group->conf->as_type
-				    == AS_SPECIFIED) {
-					if (local_as == peer->group->conf->as)
-						return BGP_PEER_IBGP;
-					else
-						return BGP_PEER_EBGP;
-				} else if (CHECK_FLAG(peer->group->conf->as_type,
-						      AS_INTERNAL))
-					return BGP_PEER_IBGP;
-				else
-					return BGP_PEER_EBGP;
-			}
 			/* no AS information anywhere, let caller know */
 			return BGP_PEER_UNSPECIFIED;
 		} else if (as_type != AS_SPECIFIED) {
@@ -2845,14 +2712,6 @@ void peer_defaults_apply(struct peer *peer)
 	if (CHECK_FLAG(bgp->flags, BGP_FLAG_CONNECT_RETRY_BACKOFF))
 		SET_FLAG(peer->flags, PEER_FLAG_CONNECT_RETRY_BACKOFF);
 
-	if (CHECK_FLAG(peer->sflags, PEER_STATUS_GROUP)) {
-		FOREACH_AFI_SAFI (afi, safi) {
-			if (bgp->default_af[afi][safi])
-				peer->afc[afi][safi] = 1;
-		}
-		return;
-	}
-
 	/* before the families: a shut down peer gets no start timer */
 	if (bgp->autoshutdown) {
 		SET_FLAG(peer->flags, PEER_FLAG_SHUTDOWN);
@@ -2990,7 +2849,7 @@ static void peer_as_set(struct peer *peer, as_t as, enum peer_asn_type as_type, 
 	 */
 	peer_ttl_update(peer);
 
-	if (!CHECK_FLAG(peer->sflags, PEER_STATUS_GROUP) && !keep_session) {
+	if (!keep_session) {
 		peer_set_last_reset(peer, PEER_DOWN_REMOTE_AS_CHANGE);
 		if (!peer_notify_config_change(peer->connection))
 			bgp_session_reset(peer);
@@ -3155,8 +3014,6 @@ static void peer_ttl_derive(struct peer *peer)
 
 	/* eBGP: own configured ebgp-multihop, else the group's, else default. */
 	cfg_ttl = peer->cfg_ttl;
-	if (!cfg_ttl && peer_group_active(peer))
-		cfg_ttl = peer->group->conf->cfg_ttl;
 
 	peer->ttl = cfg_ttl ? cfg_ttl : BGP_DEFAULT_TTL;
 }
@@ -3192,10 +3049,6 @@ static bool peer_ttl_apply(struct peer *peer, bool old_multihop)
 
 	peer_ttl_update(peer);
 
-	/* No session/BFD work for a peer-group template (no connection). */
-	if (CHECK_FLAG(peer->sflags, PEER_STATUS_GROUP))
-		return false;
-
 	/*
 	 * Act when EITHER the numeric TTL or the effective multihop state
 	 * changed. The latter can flip while peer->ttl stays the same: e.g. an
@@ -3228,56 +3081,21 @@ static bool peer_ttl_apply(struct peer *peer, bool old_multihop)
  * Record the operator-configured ebgp-multihop hop count (0 to clear) as the
  * source of truth, then re-derive and apply the effective peer->ttl. Called
  * from peer_ebgp_multihop_set()/_unset(); ttl-security has its own path
- * (peer_gtsm_hops_write()). For a peer-group the value applies to
- * all members (mirroring 'neighbor PG ebgp-multihop'), but a member that has its
- * own configured value (cfg_ttl) is left untouched: setting a group value does
- * not override a member's own, and clearing the group value must not wipe it.
- * peer_ttl_update() re-derives members from the group's conf->cfg_ttl anyway.
+ * (peer_gtsm_hops_write()).
  */
 void peer_cfg_ttl_set(struct peer *peer, int cfg_ttl)
 {
-	struct peer *member;
-	struct listnode *node, *nnode;
-
 	peer->cfg_ttl = cfg_ttl;
 
-	if (!CHECK_FLAG(peer->sflags, PEER_STATUS_GROUP)) {
-		/*
-		 * Mark explicit per-peer ownership with a flag rather than
-		 * inferring it from the cfg_ttl value: a member can legitimately
-		 * be configured with the same hop count as its group, so value
-		 * comparison cannot tell "own" from "inherited". The flag lives
-		 * only on real peers; a group's configured multihop is tracked
-		 * by conf->cfg_ttl.
-		 *
-		 * Always mirror the flag into flags_override so the ownership
-		 * survives a later peer-group bind: peer_group2peer_config_copy()
-		 * clears every non-overridden flag, which would otherwise drop a
-		 * multihop configured before the peer joined the group.
-		 */
-		if (cfg_ttl) {
-			SET_FLAG(peer->flags, PEER_FLAG_EBGP_MULTIHOP);
-			SET_FLAG(peer->flags_override, PEER_FLAG_EBGP_MULTIHOP);
-		} else {
-			UNSET_FLAG(peer->flags, PEER_FLAG_EBGP_MULTIHOP);
-			UNSET_FLAG(peer->flags_override, PEER_FLAG_EBGP_MULTIHOP);
-		}
-		peer_ttl_apply(peer, PEER_IS_MULTIHOP(peer));
-		return;
+	if (cfg_ttl) {
+		SET_FLAG(peer->flags, PEER_FLAG_EBGP_MULTIHOP);
+		SET_FLAG(peer->flags_override, PEER_FLAG_EBGP_MULTIHOP);
+	} else {
+		UNSET_FLAG(peer->flags, PEER_FLAG_EBGP_MULTIHOP);
+		UNSET_FLAG(peer->flags_override, PEER_FLAG_EBGP_MULTIHOP);
 	}
 
 	peer_ttl_apply(peer, PEER_IS_MULTIHOP(peer));
-
-	for (ALL_LIST_ELEMENTS(peer->group->peer, node, nnode, member)) {
-		/* A member that owns its multihop keeps its own cfg_ttl. */
-		if (CHECK_FLAG(member->flags, PEER_FLAG_EBGP_MULTIHOP)) {
-			peer_ttl_apply(member, PEER_IS_MULTIHOP(member));
-			continue;
-		}
-
-		member->cfg_ttl = cfg_ttl;
-		peer_ttl_apply(member, PEER_IS_MULTIHOP(member));
-	}
 }
 
 /*
@@ -3328,12 +3146,6 @@ static void peer_af_incoming_tell(struct peer *peer)
 static int peer_activate_af(struct peer *peer, afi_t afi, safi_t safi)
 {
 	enum bgp_peer_active active;
-
-	if (CHECK_FLAG(peer->sflags, PEER_STATUS_GROUP)) {
-		flog_err(EC_BGP_PEER_GROUP, "%s was called for peer-group %s",
-			 __func__, peer->host);
-		return 1;
-	}
 
 	/* Do not activate a peer for both SAFI_UNICAST and SAFI_LABELED_UNICAST
 	 */
@@ -3499,9 +3311,6 @@ static void bgp_afi_safi_release(struct bgp *bgp, struct peer *peer, afi_t afi, 
 int peer_activate(struct peer *peer, afi_t afi, safi_t safi)
 {
 	int ret = 0;
-	struct peer_group *group;
-	struct listnode *node, *nnode;
-	struct peer *tmp_peer;
 	struct bgp *bgp;
 
 	/* Nothing to do if we've already activated this peer */
@@ -3510,24 +3319,7 @@ int peer_activate(struct peer *peer, afi_t afi, safi_t safi)
 
 	bgp = peer->bgp;
 
-	/* This is a peer-group so activate all of the members of the
-	 * peer-group as well */
-	if (CHECK_FLAG(peer->sflags, PEER_STATUS_GROUP)) {
-		/* Do not activate a peer for both SAFI_UNICAST and
-		 * SAFI_LABELED_UNICAST */
-		if ((safi == SAFI_UNICAST && peer->afc[afi][SAFI_LABELED_UNICAST]) ||
-		    (safi == SAFI_LABELED_UNICAST && peer->afc[afi][SAFI_UNICAST]))
-			return BGP_ERR_PEER_SAFI_CONFLICT;
-
-		peer->afc[afi][safi] = 1;
-		group = peer->group;
-
-		for (ALL_LIST_ELEMENTS(group->peer, node, nnode, tmp_peer)) {
-			SET_FLAG(ret, peer_activate_af(tmp_peer, afi, safi));
-		}
-	} else {
-		SET_FLAG(ret, peer_activate_af(peer, afi, safi));
-	}
+	SET_FLAG(ret, peer_activate_af(peer, afi, safi));
 
 	/* the conflict is of unicast and labeled unicast: no family was taken */
 	if (ret != BGP_ERR_PEER_SAFI_CONFLICT && bgp_afi_safi_take(bgp, peer, afi, safi))
@@ -3541,12 +3333,6 @@ static bool peer_maximum_prefix_clear_overflow(struct peer *peer);
 static bool non_peergroup_deactivate_af(struct peer *peer, afi_t afi,
 					safi_t safi)
 {
-	if (CHECK_FLAG(peer->sflags, PEER_STATUS_GROUP)) {
-		flog_err(EC_BGP_PEER_GROUP, "%s was called for peer-group %s",
-			 __func__, peer->host);
-		return true;
-	}
-
 	/* Nothing to do if we've already deactivated this peer */
 	if (!peer->afc[afi][safi])
 		return false;
@@ -3589,27 +3375,12 @@ static bool non_peergroup_deactivate_af(struct peer *peer, afi_t afi,
 int peer_deactivate(struct peer *peer, afi_t afi, safi_t safi)
 {
 	int ret = 0;
-	struct peer_group *group;
-	struct peer *tmp_peer;
-	struct listnode *node, *nnode;
 
 	/* Nothing to do if we've already de-activated this peer */
 	if (!peer->afc[afi][safi])
 		return ret;
 
-	/* This is a peer-group so de-activate all of the members of the
-	 * peer-group as well */
-	if (CHECK_FLAG(peer->sflags, PEER_STATUS_GROUP)) {
-		peer->afc[afi][safi] = 0;
-		group = peer->group;
-
-		for (ALL_LIST_ELEMENTS(group->peer, node, nnode, tmp_peer)) {
-			SET_FLAG(ret, non_peergroup_deactivate_af(tmp_peer, afi,
-								  safi));
-		}
-	} else {
-		SET_FLAG(ret, non_peergroup_deactivate_af(peer, afi, safi));
-	}
+	SET_FLAG(ret, non_peergroup_deactivate_af(peer, afi, safi));
 
 	bgp_afi_safi_release(peer->bgp, peer, afi, safi);
 
@@ -3722,26 +3493,6 @@ int peer_delete(struct peer *peer)
 	if (peer_dynamic_neighbor(peer) && !accept_peer)
 		peer_drop_dynamic_neighbor(peer);
 
-	/* If this peer belongs to peer group, clear up the
-	   relationship.  */
-	if (peer->group) {
-		/* CID 109492: Save peer->group pointer BEFORE peer_unlock().
-		 * peer_unlock() can free the peer structure if refcount reaches
-		 * zero, making any subsequent access to peer->group a
-		 * use-after-free bug. We must:
-		 * 1. Save group pointer while peer is valid
-		 * 2. Delete from group->peer list
-		 * 3. Unlock peer LAST (may free peer structure)
-		 * This prevents NULL dereference if peer_unlock() returns NULL.
-		 */
-		struct peer_group *group = peer->group;
-
-		if ((pn = listnode_lookup(group->peer, peer))) {
-			list_delete_node(group->peer, pn);
-			peer_unlock(peer); /* group->peer list reference */
-		}
-		peer->group = NULL;
-	}
 	peer_membership_drop(peer);
 
 	/* Withdraw all information from routing table.  We can not use
@@ -3774,16 +3525,14 @@ int peer_delete(struct peer *peer)
 	/* Password configuration */
 	if (CHECK_FLAG(peer->flags, PEER_FLAG_PASSWORD)) {
 		XFREE(MTYPE_PEER_PASSWORD, peer->password);
-		if (!accept_peer && !BGP_CONNECTION_SU_UNSPEC(peer->connection) &&
-		    !CHECK_FLAG(peer->sflags, PEER_STATUS_GROUP))
+		if (!accept_peer && !BGP_CONNECTION_SU_UNSPEC(peer->connection))
 			bgp_md5_unset(peer->connection);
 	}
 
 	bgp_timer_set(peer->connection); /* stops all timers for Deleted */
 
 	/* Delete from all peer list. */
-	if (!CHECK_FLAG(peer->sflags, PEER_STATUS_GROUP)
-	    && (pn = listnode_lookup(bgp->peer, peer))) {
+	if ((pn = listnode_lookup(bgp->peer, peer))) {
 		/*
 		 * Removing from the list node first because
 		 * peer_unlock *can* call peer_delete( I know,
@@ -5375,9 +5124,6 @@ static void peer_change_reset_session(struct peer *peer)
 void peer_change_action(struct peer *peer, afi_t afi, safi_t safi,
 			       enum peer_change_type type)
 {
-	if (CHECK_FLAG(peer->sflags, PEER_STATUS_GROUP))
-		return;
-
 	if (!peer_established(peer->connection))
 		return;
 
@@ -5484,7 +5230,7 @@ void bgp_peer_out_redo(struct peer *peer, afi_t afi, safi_t safi, bool force)
 {
 	struct peer_af *paf;
 
-	if (!CHECK_FLAG(peer->sflags, PEER_STATUS_GROUP) && peer_established(peer->connection) &&
+	if (peer_established(peer->connection) &&
 	    bgp_session_record_af(peer, afi, safi,
 				  force ? BGP_SESSION_AF_OUT_FORCE : BGP_SESSION_AF_OUT))
 		return;
@@ -5521,7 +5267,7 @@ void bgp_peer_pmax_check(struct peer *peer, afi_t afi, safi_t safi)
 void peer_open_carried_change(struct peer *peer)
 {
 	/* a group has no session; a peer freed has none left (peer_free() unsets its types) */
-	if (CHECK_FLAG(peer->sflags, PEER_STATUS_GROUP) || peer->connection->status == Deleted)
+	if (peer->connection->status == Deleted)
 		return;
 	if (peer->connection->status == OpenSent || peer->connection->status == OpenConfirm)
 		peer_notify_config_change(peer->connection);
@@ -5532,100 +5278,97 @@ struct peer_flag_action {
 	/* Peer's flag.  */
 	uint64_t flag;
 
-	/* This flag can be set for peer-group member.  */
-	uint8_t not_for_member;
-
 	/* Action when the flag is changed.  */
 	enum peer_change_type type;
 };
 
 static const struct peer_flag_action peer_flag_action_list[] = {
-	{ PEER_FLAG_PASSIVE, 0, peer_change_reset },
-	{ PEER_FLAG_SHUTDOWN, 0, peer_change_reset },
-	{ PEER_FLAG_RTT_SHUTDOWN, 0, peer_change_none },
-	{ PEER_FLAG_DONT_CAPABILITY, 0, peer_change_none },
-	{ PEER_FLAG_OVERRIDE_CAPABILITY, 0, peer_change_none },
-	{ PEER_FLAG_STRICT_CAP_MATCH, 0, peer_change_none },
-	{ PEER_FLAG_DYNAMIC_CAPABILITY, 0, peer_change_none },
-	{ PEER_FLAG_DISABLE_CONNECTED_CHECK, 0, peer_change_reset },
-	{ PEER_FLAG_CAPABILITY_ENHE, 0, peer_change_reset },
-	{ PEER_FLAG_ENFORCE_FIRST_AS, 0, peer_change_reset_in },
-	{ PEER_FLAG_IFPEER_V6ONLY, 0, peer_change_reset },
-	{ PEER_FLAG_ROUTEADV, 0, peer_change_none },
-	{ PEER_FLAG_TIMER, 0, peer_change_none },
-	{ PEER_FLAG_TIMER_CONNECT, 0, peer_change_none },
-	{ PEER_FLAG_CONNECT_RETRY_BACKOFF, 0, peer_change_none },
-	{ PEER_FLAG_TIMER_DELAYOPEN, 0, peer_change_none },
-	{ PEER_FLAG_PASSWORD, 0, peer_change_none },
-	{ PEER_FLAG_LOCAL_AS, 0, peer_change_reset },
-	{ PEER_FLAG_LOCAL_AS_NO_PREPEND, 0, peer_change_reset },
-	{ PEER_FLAG_LOCAL_AS_REPLACE_AS, 0, peer_change_reset },
-	{ PEER_FLAG_DUAL_AS, 0, peer_change_reset },
-	{ PEER_FLAG_UPDATE_SOURCE, 0, peer_change_none },
-	{ PEER_FLAG_DISABLE_LINK_BW_ENCODING_IEEE, 0, peer_change_reset_out },
-	{ PEER_FLAG_EXTENDED_OPT_PARAMS, 0, peer_change_reset },
-	{ PEER_FLAG_ROLE_STRICT_MODE, 0, peer_change_none },
-	{ PEER_FLAG_ROLE, 0, peer_change_none },
-	{ PEER_FLAG_PORT, 0, peer_change_reset },
-	{ PEER_FLAG_AIGP, 0, peer_change_reset },
-	{ PEER_FLAG_GRACEFUL_SHUTDOWN, 0, peer_change_none },
-	{ PEER_FLAG_CAPABILITY_SOFT_VERSION_OLD, 0, peer_change_none },
-	{ PEER_FLAG_CAPABILITY_SOFT_VERSION_NEW, 0, peer_change_none },
-	{ PEER_FLAG_CAPABILITY_FQDN, 0, peer_change_none },
-	{ PEER_FLAG_AS_LOOP_DETECTION, 0, peer_change_reset },
-	{ PEER_FLAG_EXTENDED_LINK_BANDWIDTH, 0, peer_change_reset },
-	{ PEER_FLAG_LONESOUL, 0, peer_change_reset_out },
-	{ PEER_FLAG_TCP_MSS, 0, peer_change_none },
-	{ PEER_FLAG_CAPABILITY_LINK_LOCAL, 0, peer_change_none },
-	{ PEER_FLAG_BFD_STRICT, 0, peer_change_none },
-	{ PEER_FLAG_RPKI_STRICT, 0, peer_change_none },
-	{ PEER_FLAG_SEND_NHC_ATTRIBUTE, 0, peer_change_reset_out },
-	{ PEER_FLAG_IP_TRANSPARENT, 0, peer_change_reset },
-	{ 0, 0, 0 }
+	{ PEER_FLAG_PASSIVE, peer_change_reset },
+	{ PEER_FLAG_SHUTDOWN, peer_change_reset },
+	{ PEER_FLAG_RTT_SHUTDOWN, peer_change_none },
+	{ PEER_FLAG_DONT_CAPABILITY, peer_change_none },
+	{ PEER_FLAG_OVERRIDE_CAPABILITY, peer_change_none },
+	{ PEER_FLAG_STRICT_CAP_MATCH, peer_change_none },
+	{ PEER_FLAG_DYNAMIC_CAPABILITY, peer_change_none },
+	{ PEER_FLAG_DISABLE_CONNECTED_CHECK, peer_change_reset },
+	{ PEER_FLAG_CAPABILITY_ENHE, peer_change_reset },
+	{ PEER_FLAG_ENFORCE_FIRST_AS, peer_change_reset_in },
+	{ PEER_FLAG_IFPEER_V6ONLY, peer_change_reset },
+	{ PEER_FLAG_ROUTEADV, peer_change_none },
+	{ PEER_FLAG_TIMER, peer_change_none },
+	{ PEER_FLAG_TIMER_CONNECT, peer_change_none },
+	{ PEER_FLAG_CONNECT_RETRY_BACKOFF, peer_change_none },
+	{ PEER_FLAG_TIMER_DELAYOPEN, peer_change_none },
+	{ PEER_FLAG_PASSWORD, peer_change_none },
+	{ PEER_FLAG_LOCAL_AS, peer_change_reset },
+	{ PEER_FLAG_LOCAL_AS_NO_PREPEND, peer_change_reset },
+	{ PEER_FLAG_LOCAL_AS_REPLACE_AS, peer_change_reset },
+	{ PEER_FLAG_DUAL_AS, peer_change_reset },
+	{ PEER_FLAG_UPDATE_SOURCE, peer_change_none },
+	{ PEER_FLAG_DISABLE_LINK_BW_ENCODING_IEEE, peer_change_reset_out },
+	{ PEER_FLAG_EXTENDED_OPT_PARAMS, peer_change_reset },
+	{ PEER_FLAG_ROLE_STRICT_MODE, peer_change_none },
+	{ PEER_FLAG_ROLE, peer_change_none },
+	{ PEER_FLAG_PORT, peer_change_reset },
+	{ PEER_FLAG_AIGP, peer_change_reset },
+	{ PEER_FLAG_GRACEFUL_SHUTDOWN, peer_change_none },
+	{ PEER_FLAG_CAPABILITY_SOFT_VERSION_OLD, peer_change_none },
+	{ PEER_FLAG_CAPABILITY_SOFT_VERSION_NEW, peer_change_none },
+	{ PEER_FLAG_CAPABILITY_FQDN, peer_change_none },
+	{ PEER_FLAG_AS_LOOP_DETECTION, peer_change_reset },
+	{ PEER_FLAG_EXTENDED_LINK_BANDWIDTH, peer_change_reset },
+	{ PEER_FLAG_LONESOUL, peer_change_reset_out },
+	{ PEER_FLAG_TCP_MSS, peer_change_none },
+	{ PEER_FLAG_CAPABILITY_LINK_LOCAL, peer_change_none },
+	{ PEER_FLAG_BFD_STRICT, peer_change_none },
+	{ PEER_FLAG_RPKI_STRICT, peer_change_none },
+	{ PEER_FLAG_SEND_NHC_ATTRIBUTE, peer_change_reset_out },
+	{ PEER_FLAG_IP_TRANSPARENT, peer_change_reset },
+	{ 0, 0 }
 };
 
 static const struct peer_flag_action peer_af_flag_action_list[] = {
-	{ PEER_FLAG_SEND_COMMUNITY, 1, peer_change_reset_out },
-	{ PEER_FLAG_SEND_EXT_COMMUNITY, 1, peer_change_reset_out },
-	{ PEER_FLAG_SEND_LARGE_COMMUNITY, 1, peer_change_reset_out },
-	{ PEER_FLAG_NEXTHOP_SELF, 1, peer_change_reset_out },
-	{ PEER_FLAG_REFLECTOR_CLIENT, 1, peer_change_reset },
-	{ PEER_FLAG_RSERVER_CLIENT, 1, peer_change_reset },
-	{ PEER_FLAG_SOFT_RECONFIG, 0, peer_change_reset_in },
-	{ PEER_FLAG_AS_PATH_UNCHANGED, 1, peer_change_reset_out },
-	{ PEER_FLAG_NEXTHOP_UNCHANGED, 1, peer_change_reset_out },
-	{ PEER_FLAG_MED_UNCHANGED, 1, peer_change_reset_out },
-	{ PEER_FLAG_DEFAULT_ORIGINATE, 0, peer_change_none },
-	{ PEER_FLAG_REMOVE_PRIVATE_AS, 1, peer_change_reset_out },
+	{ PEER_FLAG_SEND_COMMUNITY, peer_change_reset_out },
+	{ PEER_FLAG_SEND_EXT_COMMUNITY, peer_change_reset_out },
+	{ PEER_FLAG_SEND_LARGE_COMMUNITY, peer_change_reset_out },
+	{ PEER_FLAG_NEXTHOP_SELF, peer_change_reset_out },
+	{ PEER_FLAG_REFLECTOR_CLIENT, peer_change_reset },
+	{ PEER_FLAG_RSERVER_CLIENT, peer_change_reset },
+	{ PEER_FLAG_SOFT_RECONFIG, peer_change_reset_in },
+	{ PEER_FLAG_AS_PATH_UNCHANGED, peer_change_reset_out },
+	{ PEER_FLAG_NEXTHOP_UNCHANGED, peer_change_reset_out },
+	{ PEER_FLAG_MED_UNCHANGED, peer_change_reset_out },
+	{ PEER_FLAG_DEFAULT_ORIGINATE, peer_change_none },
+	{ PEER_FLAG_REMOVE_PRIVATE_AS, peer_change_reset_out },
 	/*
 	 * allowas-in and weight: their setters replay once where the value
 	 * changes (peer_on_policy_change()); an action of the flag besides
 	 * replayed twice, the first time with the old value
 	 */
-	{ PEER_FLAG_ALLOWAS_IN, 0, peer_change_none },
-	{ PEER_FLAG_ORF_PREFIX_SM, 1, peer_change_reset },
-	{ PEER_FLAG_ORF_PREFIX_RM, 1, peer_change_reset },
-	{ PEER_FLAG_MAX_PREFIX, 0, peer_change_none },
-	{ PEER_FLAG_MAX_PREFIX_WARNING, 0, peer_change_none },
-	{ PEER_FLAG_MAX_PREFIX_FORCE, 0, peer_change_none },
-	{ PEER_FLAG_MAX_PREFIX_OUT, 0, peer_change_none },
-	{ PEER_FLAG_NEXTHOP_LOCAL_UNCHANGED, 0, peer_change_reset_out },
-	{ PEER_FLAG_FORCE_NEXTHOP_SELF, 1, peer_change_reset_out },
-	{ PEER_FLAG_REMOVE_PRIVATE_AS_ALL, 1, peer_change_reset_out },
-	{ PEER_FLAG_REMOVE_PRIVATE_AS_REPLACE, 1, peer_change_reset_out },
-	{ PEER_FLAG_AS_OVERRIDE, 1, peer_change_reset_out },
-	{ PEER_FLAG_REMOVE_PRIVATE_AS_ALL_REPLACE, 1, peer_change_reset_out },
-	{ PEER_FLAG_WEIGHT, 0, peer_change_none },
-	{ PEER_FLAG_DISABLE_ADDPATH_RX, 0, peer_change_reset },
-	{ PEER_FLAG_SOO, 0, peer_change_reset },
-	{ PEER_FLAG_ACCEPT_OWN, 0, peer_change_reset },
-	{ PEER_FLAG_SEND_EXT_COMMUNITY_RPKI, 1, peer_change_reset_out },
-	{ PEER_FLAG_ADDPATH_RX_PATHS_LIMIT, 0, peer_change_none },
-	{ PEER_FLAG_CONFIG_ENCAPSULATION_SRV6, 0, peer_change_best_path },
-	{ PEER_FLAG_CONFIG_ENCAPSULATION_SRV6_RELAX, 0, peer_change_best_path },
-	{ PEER_FLAG_CONFIG_ENCAPSULATION_MPLS, 0, peer_change_best_path },
-	{ PEER_FLAG_UPA, 1, peer_change_reset_out },
-	{ 0, 0, 0 }
+	{ PEER_FLAG_ALLOWAS_IN, peer_change_none },
+	{ PEER_FLAG_ORF_PREFIX_SM, peer_change_reset },
+	{ PEER_FLAG_ORF_PREFIX_RM, peer_change_reset },
+	{ PEER_FLAG_MAX_PREFIX, peer_change_none },
+	{ PEER_FLAG_MAX_PREFIX_WARNING, peer_change_none },
+	{ PEER_FLAG_MAX_PREFIX_FORCE, peer_change_none },
+	{ PEER_FLAG_MAX_PREFIX_OUT, peer_change_none },
+	{ PEER_FLAG_NEXTHOP_LOCAL_UNCHANGED, peer_change_reset_out },
+	{ PEER_FLAG_FORCE_NEXTHOP_SELF, peer_change_reset_out },
+	{ PEER_FLAG_REMOVE_PRIVATE_AS_ALL, peer_change_reset_out },
+	{ PEER_FLAG_REMOVE_PRIVATE_AS_REPLACE, peer_change_reset_out },
+	{ PEER_FLAG_AS_OVERRIDE, peer_change_reset_out },
+	{ PEER_FLAG_REMOVE_PRIVATE_AS_ALL_REPLACE, peer_change_reset_out },
+	{ PEER_FLAG_WEIGHT, peer_change_none },
+	{ PEER_FLAG_DISABLE_ADDPATH_RX, peer_change_reset },
+	{ PEER_FLAG_SOO, peer_change_reset },
+	{ PEER_FLAG_ACCEPT_OWN, peer_change_reset },
+	{ PEER_FLAG_SEND_EXT_COMMUNITY_RPKI, peer_change_reset_out },
+	{ PEER_FLAG_ADDPATH_RX_PATHS_LIMIT, peer_change_none },
+	{ PEER_FLAG_CONFIG_ENCAPSULATION_SRV6, peer_change_best_path },
+	{ PEER_FLAG_CONFIG_ENCAPSULATION_SRV6_RELAX, peer_change_best_path },
+	{ PEER_FLAG_CONFIG_ENCAPSULATION_MPLS, peer_change_best_path },
+	{ PEER_FLAG_UPA, peer_change_reset_out },
+	{ 0, 0 }
 };
 
 /* Proper action set. */
@@ -5660,8 +5403,6 @@ static int peer_flag_action_set(const struct peer_flag_action *action_list,
 			}
 			if (match->type == peer_change_best_path)
 				bestpath_rerun = 1;
-			if (match->not_for_member)
-				action->not_for_member = 1;
 		}
 	}
 
@@ -5685,8 +5426,6 @@ static const char *peer_shutdown_text(const struct peer *peer)
 {
 	if (peer->tx_shutdown_message)
 		return peer->tx_shutdown_message;
-	if (!CHECK_FLAG(peer->sflags, PEER_STATUS_GROUP) && peer->group)
-		return peer->group->conf->tx_shutdown_message;
 	return NULL;
 }
 
@@ -5758,9 +5497,6 @@ static void peer_flag_modify_action(struct peer *peer, uint64_t flag)
 				size_t msglen;
 				uint8_t msgbuf[BGP_ADMIN_SHUTDOWN_MSG_LEN + 1];
 
-				if (!msg && peer_group_active(peer))
-					msg = peer->group->conf
-						      ->tx_shutdown_message;
 				msglen = msg ? strlen(msg) : 0;
 				if (msglen > BGP_ADMIN_SHUTDOWN_MSG_LEN)
 					msglen = BGP_ADMIN_SHUTDOWN_MSG_LEN;
@@ -5913,9 +5649,7 @@ static int peer_flag_modify(struct peer *peer, uint64_t flag, int set)
 {
 	int found;
 	int size;
-	bool invert, member_invert;
-	struct peer *member;
-	struct listnode *node, *nnode;
+	bool invert;
 	struct peer_flag_action action;
 
 	memset(&action, 0, sizeof(struct peer_flag_action));
@@ -5935,90 +5669,39 @@ static int peer_flag_modify(struct peer *peer, uint64_t flag, int set)
 		return BGP_ERR_PEER_FLAG_CONFLICT;
 
 	/* Handle flag updates where desired state matches current state. */
-	if (!CHECK_FLAG(peer->sflags, PEER_STATUS_GROUP)) {
-		if (set && CHECK_FLAG(peer->flags, flag)) {
-			COND_FLAG(peer->flags_override, flag, !invert);
-			return 0;
-		}
-
-		if (!set && !CHECK_FLAG(peer->flags, flag)) {
-			COND_FLAG(peer->flags_override, flag, invert);
-			return 0;
-		}
+	if (set && CHECK_FLAG(peer->flags, flag)) {
+		COND_FLAG(peer->flags_override, flag, !invert);
+		return 0;
 	}
 
-	/* Inherit from peer-group or set/unset flags accordingly. */
-	if (peer_group_active(peer) && set == invert)
-		peer_flag_inherit(peer, flag);
-	else
-		COND_FLAG(peer->flags, flag, set);
+	if (!set && !CHECK_FLAG(peer->flags, flag)) {
+		COND_FLAG(peer->flags_override, flag, invert);
+		return 0;
+	}
+
+	COND_FLAG(peer->flags, flag, set);
 
 	/* the peer's or its group's members' interfaces need RAs with it */
 	if (flag == PEER_FLAG_CAPABILITY_ENHE)
 		bgp_ra_schedule();
 
-	/* Check if handling a regular peer. */
-	if (!CHECK_FLAG(peer->sflags, PEER_STATUS_GROUP)) {
-		/* Update flag override state accordingly. */
-		COND_FLAG(peer->flags_override, flag, set != invert);
+	/* Update flag override state accordingly. */
+	COND_FLAG(peer->flags_override, flag, set != invert);
 
-		if ((flag == PEER_FLAG_SHUTDOWN) && set)
-			peer_set_last_reset(peer, PEER_DOWN_USER_SHUTDOWN);
+	if ((flag == PEER_FLAG_SHUTDOWN) && set)
+		peer_set_last_reset(peer, PEER_DOWN_USER_SHUTDOWN);
 
-		if (flag == PEER_FLAG_CONNECT_RETRY_BACKOFF && !CHECK_FLAG(peer->flags, flag))
-			peer_connect_retry_backoff_off(peer);
+	if (flag == PEER_FLAG_CONNECT_RETRY_BACKOFF && !CHECK_FLAG(peer->flags, flag))
+		peer_connect_retry_backoff_off(peer);
 
-		if (flag == PEER_FLAG_CAPABILITY_LINK_LOCAL)
-			bgp_nht_input_changed(peer->bgp, peer, BGP_NHT_INPUT_CAPABILITY);
+	if (flag == PEER_FLAG_CAPABILITY_LINK_LOCAL)
+		bgp_nht_input_changed(peer->bgp, peer, BGP_NHT_INPUT_CAPABILITY);
 
-		/* Execute flag action on peer. */
-		if (action.type == peer_change_reset)
-			peer_flag_modify_action(peer, flag);
-		else if (action.type == peer_change_reset_out)
-			peer_flag_out_again(peer);
-
-		/* Skip peer-group mechanics for regular peers. */
-		return 0;
-	}
-
-	/*
-	 * Update peer-group members, unless they are explicitly overriding
-	 * peer-group configuration.
-	 */
-	for (ALL_LIST_ELEMENTS(peer->group->peer, node, nnode, member)) {
-		/* Skip peers with overridden configuration. */
-		if (CHECK_FLAG(member->flags_override, flag))
-			continue;
-
-		/* Check if only member without group is inverted. */
-		member_invert =
-			CHECK_FLAG(member->flags_invert, flag) && !invert;
-
-		/* Skip peers with equivalent configuration. */
-		if (set != member_invert && CHECK_FLAG(member->flags, flag))
-			continue;
-
-		if (set == member_invert && !CHECK_FLAG(member->flags, flag))
-			continue;
-
-		/* Update flag on peer-group member. */
-		COND_FLAG(member->flags, flag, set != member_invert);
-
-		if ((flag == PEER_FLAG_SHUTDOWN) && set)
-			peer_set_last_reset(member, PEER_DOWN_USER_SHUTDOWN);
-
-		if (flag == PEER_FLAG_CONNECT_RETRY_BACKOFF && !CHECK_FLAG(member->flags, flag))
-			peer_connect_retry_backoff_off(member);
-
-		if (flag == PEER_FLAG_CAPABILITY_LINK_LOCAL)
-			bgp_nht_input_changed(member->bgp, member, BGP_NHT_INPUT_CAPABILITY);
-
-		/* Execute flag action on peer-group member. */
-		if (action.type == peer_change_reset)
-			peer_flag_modify_action(member, flag);
-		else if (action.type == peer_change_reset_out)
-			peer_flag_out_again(member);
-	}
+	/* Execute flag action on peer. */
+	if (action.type == peer_change_reset)
+		peer_flag_modify_action(peer, flag);
+	else if (action.type == peer_change_reset_out)
+		peer_flag_out_again(peer);
 
 	return 0;
 }
@@ -6060,9 +5743,7 @@ static int peer_af_flag_modify(struct peer *peer, afi_t afi, safi_t safi,
 {
 	int found;
 	int size;
-	bool invert, member_invert;
-	struct peer *member;
-	struct listnode *node, *nnode;
+	bool invert;
 	struct peer_flag_action action;
 	enum bgp_peer_sort ptype;
 
@@ -6094,18 +5775,14 @@ static int peer_af_flag_modify(struct peer *peer, afi_t afi, safi_t safi,
 		return BGP_ERR_AS_OVERRIDE;
 
 	/* Handle flag updates where desired state matches current state. */
-	if (!CHECK_FLAG(peer->sflags, PEER_STATUS_GROUP)) {
-		if (set && CHECK_FLAG(peer->af_flags[afi][safi], flag)) {
-			COND_FLAG(peer->af_flags_override[afi][safi], flag,
-				  !invert);
-			return 0;
-		}
+	if (set && CHECK_FLAG(peer->af_flags[afi][safi], flag)) {
+		COND_FLAG(peer->af_flags_override[afi][safi], flag, !invert);
+		return 0;
+	}
 
-		if (!set && !CHECK_FLAG(peer->af_flags[afi][safi], flag)) {
-			COND_FLAG(peer->af_flags_override[afi][safi], flag,
-				  invert);
-			return 0;
-		}
+	if (!set && !CHECK_FLAG(peer->af_flags[afi][safi], flag)) {
+		COND_FLAG(peer->af_flags_override[afi][safi], flag, invert);
+		return 0;
 	}
 
 	/*
@@ -6150,17 +5827,12 @@ static int peer_af_flag_modify(struct peer *peer, afi_t afi, safi_t safi,
 				   PEER_FLAG_NEXTHOP_UNCHANGED);
 	}
 
-	/* Inherit from peer-group or set/unset flags accordingly. */
-	if (peer_group_active(peer) && set == invert)
-		peer_af_flag_inherit(peer, afi, safi, flag);
-	else
-		COND_FLAG(peer->af_flags[afi][safi], flag, set);
+	COND_FLAG(peer->af_flags[afi][safi], flag, set);
 	if (flag == PEER_FLAG_REFLECTOR_CLIENT)
 		bgp_nht_input_changed(peer->bgp, peer, BGP_NHT_INPUT_CLIENT);
 
 	/* Execute action when peer is established.  */
-	if (!CHECK_FLAG(peer->sflags, PEER_STATUS_GROUP) &&
-	    peer_established(peer->connection)) {
+	if (peer_established(peer->connection)) {
 		if (!set && flag == PEER_FLAG_SOFT_RECONFIG) {
 			/* keep the Adj-RIB-In while another consumer (BMP
 			 * pre-policy monitoring) still needs it
@@ -6195,87 +5867,7 @@ static int peer_af_flag_modify(struct peer *peer, afi_t afi, safi_t safi,
 	if (flag == PEER_FLAG_DISABLE_ADDPATH_RX)
 		peer_open_carried_change(peer);
 
-	/* Check if handling a regular peer. */
-	if (!CHECK_FLAG(peer->sflags, PEER_STATUS_GROUP)) {
-		COND_FLAG(peer->af_flags_override[afi][safi], flag,
-			  set != invert);
-	} else {
-		/*
-		 * Update peer-group members, unless they are explicitly
-		 * overriding peer-group configuration.
-		 */
-		for (ALL_LIST_ELEMENTS(peer->group->peer, node, nnode,
-				       member)) {
-			/* Skip peers with overridden configuration. */
-			if (CHECK_FLAG(member->af_flags_override[afi][safi],
-				       flag))
-				continue;
-
-			/* Check if only member without group is inverted. */
-			member_invert =
-				CHECK_FLAG(member->af_flags_invert[afi][safi],
-					   flag)
-				&& !invert;
-
-			/* Skip peers with equivalent configuration. */
-			if (set != member_invert
-			    && CHECK_FLAG(member->af_flags[afi][safi], flag))
-				continue;
-
-			if (set == member_invert
-			    && !CHECK_FLAG(member->af_flags[afi][safi], flag))
-				continue;
-
-			/* Update flag on peer-group member. */
-			COND_FLAG(member->af_flags[afi][safi], flag,
-				  set != member_invert);
-			if (flag == PEER_FLAG_REFLECTOR_CLIENT)
-				bgp_nht_input_changed(member->bgp, member, BGP_NHT_INPUT_CLIENT);
-
-			/* Execute flag action on peer-group member. */
-			if (peer_established(member->connection)) {
-				if (!set && flag == PEER_FLAG_SOFT_RECONFIG) {
-					/* keep the Adj-RIB-In while another
-					 * consumer (BMP pre-policy monitoring)
-					 * still needs it
-					 */
-					if (!bgp_adj_in_kept(member, afi, safi))
-						bgp_clear_adj_in(member, afi, safi);
-				} else {
-					if (flag == PEER_FLAG_REFLECTOR_CLIENT)
-						peer_set_last_reset(member,
-								    PEER_DOWN_RR_CLIENT_CHANGE);
-					else if (flag == PEER_FLAG_RSERVER_CLIENT)
-						peer_set_last_reset(member,
-								    PEER_DOWN_RS_CLIENT_CHANGE);
-					else if (flag == PEER_FLAG_ORF_PREFIX_SM)
-						peer_set_last_reset(member,
-								    PEER_DOWN_CAPABILITY_CHANGE);
-					else if (flag == PEER_FLAG_ORF_PREFIX_RM)
-						peer_set_last_reset(member,
-								    PEER_DOWN_CAPABILITY_CHANGE);
-
-					/* We should not reset the session if
-					 * dynamic capability is enabled and we
-					 * are changing the ORF prefix flags.
-					 */
-					if ((CHECK_FLAG(peer->cap,
-							PEER_CAP_DYNAMIC_RCV) &&
-					     CHECK_FLAG(peer->cap,
-							PEER_CAP_DYNAMIC_ADV)) &&
-					    (flag == PEER_FLAG_ORF_PREFIX_RM ||
-					     flag == PEER_FLAG_ORF_PREFIX_SM))
-						action.type = peer_change_none;
-
-					peer_change_action(member, afi, safi,
-							   peer_af_flag_change(member, afi, safi,
-									       flag, action.type));
-				}
-			}
-			if (flag == PEER_FLAG_DISABLE_ADDPATH_RX)
-				peer_open_carried_change(member);
-		}
-	}
+	COND_FLAG(peer->af_flags_override[afi][safi], flag, set != invert);
 
 	return 0;
 }
@@ -6311,31 +5903,13 @@ void peer_tx_shutdown_message_unset(struct peer *peer)
  */
 int peer_ebgp_multihop_set(struct peer *peer, int ttl)
 {
-	struct peer_group *group;
-	struct listnode *node, *nnode;
-	struct peer *member;
-
 	if (peer->conf_if)
 		return BGP_SUCCESS;
 
 	/* see comment in peer_ttl_security_hops_set() */
 	if (ttl != MAXTTL) {
-		if (CHECK_FLAG(peer->sflags, PEER_STATUS_GROUP)) {
-			group = peer->group;
-			if (group->conf->gtsm_hops != BGP_GTSM_HOPS_DISABLED)
-				return BGP_ERR_NO_EBGP_MULTIHOP_WITH_TTLHACK;
-
-			for (ALL_LIST_ELEMENTS(group->peer, node, nnode, member)) {
-				if (member->sort == BGP_PEER_IBGP)
-					continue;
-
-				if (member->gtsm_hops != BGP_GTSM_HOPS_DISABLED)
-					return BGP_ERR_NO_EBGP_MULTIHOP_WITH_TTLHACK;
-			}
-		} else {
-			if (peer->gtsm_hops != BGP_GTSM_HOPS_DISABLED)
-				return BGP_ERR_NO_EBGP_MULTIHOP_WITH_TTLHACK;
-		}
+		if (peer->gtsm_hops != BGP_GTSM_HOPS_DISABLED)
+			return BGP_ERR_NO_EBGP_MULTIHOP_WITH_TTLHACK;
 	}
 
 	peer_cfg_ttl_set(peer, ttl);
@@ -6351,46 +5925,16 @@ int peer_ebgp_multihop_unset(struct peer *peer)
 /* Set Open Policy Role and check its correctness */
 int peer_role_set(struct peer *peer, uint8_t role, bool strict_mode)
 {
-	struct peer *member;
-	struct listnode *node, *nnode;
+	if (peer->sort != BGP_PEER_EBGP)
+		return BGP_ERR_INVALID_INTERNAL_ROLE;
 
-	if (!CHECK_FLAG(peer->sflags, PEER_STATUS_GROUP)) {
-		if (peer->sort != BGP_PEER_EBGP)
-			return BGP_ERR_INVALID_INTERNAL_ROLE;
-
-		/* Restart the session to throw a Role Mismatch Notification if
-		 * strict mode is being turned on while the peer did not send
-		 * us a Role. Decided before the flag is changed.
-		 */
-		if (strict_mode && !CHECK_FLAG(peer->flags, PEER_FLAG_ROLE_STRICT_MODE) &&
-		    !CHECK_FLAG(peer->cap, PEER_CAP_ROLE_RCV))
-			bgp_session_reset(peer);
-
-		peer_flag_set(peer, PEER_FLAG_ROLE);
-		peer->local_role = role;
-
-		if (strict_mode)
-			peer_flag_set(peer, PEER_FLAG_ROLE_STRICT_MODE);
-		else
-			peer_flag_unset(peer, PEER_FLAG_ROLE_STRICT_MODE);
-
-		return CMD_SUCCESS;
-	}
-
-	/* Validate every member up front, so that a rejected member does not
-	 * leave the group half configured.
+	/* Restart the session to throw a Role Mismatch Notification if
+	 * strict mode is being turned on while the peer did not send
+	 * us a Role. Decided before the flag is changed.
 	 */
-	for (ALL_LIST_ELEMENTS(peer->group->peer, node, nnode, member))
-		if (member->sort != BGP_PEER_EBGP)
-			return BGP_ERR_INVALID_INTERNAL_ROLE;
-
-	for (ALL_LIST_ELEMENTS(peer->group->peer, node, nnode, member)) {
-		member->local_role = role;
-
-		if (strict_mode && !CHECK_FLAG(member->flags, PEER_FLAG_ROLE_STRICT_MODE) &&
-		    !CHECK_FLAG(member->cap, PEER_CAP_ROLE_RCV))
-			bgp_session_reset(member);
-	}
+	if (strict_mode && !CHECK_FLAG(peer->flags, PEER_FLAG_ROLE_STRICT_MODE) &&
+	    !CHECK_FLAG(peer->cap, PEER_CAP_ROLE_RCV))
+		bgp_session_reset(peer);
 
 	peer_flag_set(peer, PEER_FLAG_ROLE);
 	peer->local_role = role;
@@ -6427,9 +5971,6 @@ void peer_description_unset(struct peer *peer)
 /* Neighbor update-source. */
 int peer_update_source_if_set(struct peer *peer, const char *ifname)
 {
-	struct peer *member;
-	struct listnode *node, *nnode;
-
 	/* Set flag and configuration on peer. */
 	peer_flag_set(peer, PEER_FLAG_UPDATE_SOURCE);
 	if (peer->update_if) {
@@ -6441,61 +5982,20 @@ int peer_update_source_if_set(struct peer *peer, const char *ifname)
 	sockunion_free(peer->update_source);
 	peer->update_source = NULL;
 
-	/* Check if handling a regular peer. */
-	if (!CHECK_FLAG(peer->sflags, PEER_STATUS_GROUP)) {
-		peer_set_last_reset(peer, PEER_DOWN_UPDATE_SOURCE_CHANGE);
-		/* Send notification or reset peer depending on state. */
-		if (!peer_notify_config_change(peer->connection))
-			bgp_session_reset(peer);
+	peer_set_last_reset(peer, PEER_DOWN_UPDATE_SOURCE_CHANGE);
+	/* Send notification or reset peer depending on state. */
+	if (!peer_notify_config_change(peer->connection))
+		bgp_session_reset(peer);
 
-		/* Apply new source configuration to BFD session. */
-		if (peer->bfd_config)
-			bgp_peer_bfd_update_source(peer);
-
-		/* Skip peer-group mechanics for regular peers. */
-		return 0;
-	}
-
-	/*
-	 * Set flag and configuration on all peer-group members, unless they are
-	 * explicitly overriding peer-group configuration.
-	 */
-	for (ALL_LIST_ELEMENTS(peer->group->peer, node, nnode, member)) {
-		/* Skip peers with overridden configuration. */
-		if (CHECK_FLAG(member->flags_override, PEER_FLAG_UPDATE_SOURCE))
-			continue;
-
-		/* Skip peers with the same configuration. */
-		if (member->update_if) {
-			if (strcmp(member->update_if, ifname) == 0)
-				continue;
-			XFREE(MTYPE_PEER_UPDATE_SOURCE, member->update_if);
-		}
-
-		/* Set flag and configuration on peer-group member. */
-		SET_FLAG(member->flags, PEER_FLAG_UPDATE_SOURCE);
-		member->update_if = XSTRDUP(MTYPE_PEER_UPDATE_SOURCE, ifname);
-		sockunion_free(member->update_source);
-		member->update_source = NULL;
-		peer_set_last_reset(member, PEER_DOWN_UPDATE_SOURCE_CHANGE);
-
-		/* Send notification or reset peer depending on state. */
-		if (!peer_notify_config_change(member->connection))
-			bgp_session_reset(member);
-
-		/* Apply new source configuration to BFD session. */
-		if (member->bfd_config)
-			bgp_peer_bfd_update_source(member);
-	}
+	/* Apply new source configuration to BFD session. */
+	if (peer->bfd_config)
+		bgp_peer_bfd_update_source(peer);
 
 	return 0;
 }
 
 void peer_update_source_addr_set(struct peer *peer, const union sockunion *su)
 {
-	struct peer *member;
-	struct listnode *node, *nnode;
-
 	/* Set flag and configuration on peer. */
 	peer_flag_set(peer, PEER_FLAG_UPDATE_SOURCE);
 	if (peer->update_source) {
@@ -6506,139 +6006,39 @@ void peer_update_source_addr_set(struct peer *peer, const union sockunion *su)
 	peer->update_source = sockunion_dup(su);
 	XFREE(MTYPE_PEER_UPDATE_SOURCE, peer->update_if);
 
-	/* Check if handling a regular peer. */
-	if (!CHECK_FLAG(peer->sflags, PEER_STATUS_GROUP)) {
-		peer_set_last_reset(peer, PEER_DOWN_UPDATE_SOURCE_CHANGE);
-		/* Send notification or reset peer depending on state. */
-		if (!peer_notify_config_change(peer->connection))
-			bgp_session_reset(peer);
+	peer_set_last_reset(peer, PEER_DOWN_UPDATE_SOURCE_CHANGE);
+	/* Send notification or reset peer depending on state. */
+	if (!peer_notify_config_change(peer->connection))
+		bgp_session_reset(peer);
 
-		/* Apply new source configuration to BFD session. */
-		if (peer->bfd_config)
-			bgp_peer_bfd_update_source(peer);
-
-		/* Skip peer-group mechanics for regular peers. */
-		return;
-	}
-
-	/*
-	 * Set flag and configuration on all peer-group members, unless they are
-	 * explicitly overriding peer-group configuration.
-	 */
-	for (ALL_LIST_ELEMENTS(peer->group->peer, node, nnode, member)) {
-		/* Skip peers with overridden configuration. */
-		if (CHECK_FLAG(member->flags_override, PEER_FLAG_UPDATE_SOURCE))
-			continue;
-
-		/* Skip peers with the same configuration. */
-		if (member->update_source) {
-			if (sockunion_cmp(member->update_source, su) == 0)
-				continue;
-			sockunion_free(member->update_source);
-		}
-
-		/* Set flag and configuration on peer-group member. */
-		SET_FLAG(member->flags, PEER_FLAG_UPDATE_SOURCE);
-		member->update_source = sockunion_dup(su);
-		XFREE(MTYPE_PEER_UPDATE_SOURCE, member->update_if);
-		peer_set_last_reset(member, PEER_DOWN_UPDATE_SOURCE_CHANGE);
-
-		/* Send notification or reset peer depending on state. */
-		if (!peer_notify_config_change(member->connection))
-			bgp_session_reset(member);
-
-		/* Apply new source configuration to BFD session. */
-		if (member->bfd_config)
-			bgp_peer_bfd_update_source(member);
-	}
+	/* Apply new source configuration to BFD session. */
+	if (peer->bfd_config)
+		bgp_peer_bfd_update_source(peer);
 }
 
 void peer_update_source_unset(struct peer *peer)
 {
-	struct peer *member;
-	struct listnode *node, *nnode;
-	bool src_unchanged = false;
-
 	if (!CHECK_FLAG(peer->flags, PEER_FLAG_UPDATE_SOURCE))
 		return;
 
-	/* Inherit configuration from peer-group if peer is member. */
-	if (peer_group_active(peer)) {
-		/* Don't reset peer if the update_source we'll inherit from
-		 * the peer-group matches the peer's existing update_source
-		 */
-		src_unchanged =
-			(peer->update_source &&
-			 peer->group->conf->update_source &&
-			 sockunion_cmp(peer->update_source,
-				       peer->group->conf->update_source) == 0);
+	/* Remove flag and configuration from peer. */
+	peer_flag_unset(peer, PEER_FLAG_UPDATE_SOURCE);
+	sockunion_free(peer->update_source);
+	peer->update_source = NULL;
+	XFREE(MTYPE_PEER_UPDATE_SOURCE, peer->update_if);
 
-		peer_flag_inherit(peer, PEER_FLAG_UPDATE_SOURCE);
-		PEER_SU_ATTR_INHERIT(peer, peer->group, update_source);
-		PEER_STR_ATTR_INHERIT(peer, peer->group, update_if,
-				      MTYPE_PEER_UPDATE_SOURCE);
+	peer_set_last_reset(peer, PEER_DOWN_UPDATE_SOURCE_CHANGE);
+	/* Send notification or reset peer depending on state. */
+	if (!peer_notify_config_change(peer->connection))
+		bgp_session_reset(peer);
 
-		if (src_unchanged)
-			return;
-	} else {
-		/* Otherwise remove flag and configuration from peer. */
-		peer_flag_unset(peer, PEER_FLAG_UPDATE_SOURCE);
-		sockunion_free(peer->update_source);
-		peer->update_source = NULL;
-		XFREE(MTYPE_PEER_UPDATE_SOURCE, peer->update_if);
-	}
-
-	/* Check if handling a regular peer. */
-	if (!CHECK_FLAG(peer->sflags, PEER_STATUS_GROUP)) {
-		peer_set_last_reset(peer, PEER_DOWN_UPDATE_SOURCE_CHANGE);
-		/* Send notification or reset peer depending on state. */
-		if (!peer_notify_config_change(peer->connection))
-			bgp_session_reset(peer);
-
-		/* Apply new source configuration to BFD session. */
-		if (peer->bfd_config)
-			bgp_peer_bfd_update_source(peer);
-
-		/* Skip peer-group mechanics for regular peers. */
-		return;
-	}
-
-	/*
-	 * Set flag and configuration on all peer-group members, unless they are
-	 * explicitly overriding peer-group configuration.
-	 */
-	for (ALL_LIST_ELEMENTS(peer->group->peer, node, nnode, member)) {
-		/* Skip peers with overridden configuration. */
-		if (CHECK_FLAG(member->flags_override, PEER_FLAG_UPDATE_SOURCE))
-			continue;
-
-		/* Skip peers with the same configuration. */
-		if (!CHECK_FLAG(member->flags, PEER_FLAG_UPDATE_SOURCE)
-		    && !member->update_source && !member->update_if)
-			continue;
-
-		/* Remove flag and configuration on peer-group member. */
-		UNSET_FLAG(member->flags, PEER_FLAG_UPDATE_SOURCE);
-		sockunion_free(member->update_source);
-		member->update_source = NULL;
-		XFREE(MTYPE_PEER_UPDATE_SOURCE, member->update_if);
-		peer_set_last_reset(member, PEER_DOWN_UPDATE_SOURCE_CHANGE);
-
-		/* Send notification or reset peer depending on state. */
-		if (!peer_notify_config_change(member->connection))
-			bgp_session_reset(member);
-
-		/* Apply new source configuration to BFD session. */
-		if (member->bfd_config)
-			bgp_peer_bfd_update_source(member);
-	}
+	/* Apply new source configuration to BFD session. */
+	if (peer->bfd_config)
+		bgp_peer_bfd_update_source(peer);
 }
 
 int peer_default_originate_set(struct peer *peer, afi_t afi, safi_t safi, const char *rmap)
 {
-	struct peer *member;
-	struct listnode *node, *nnode;
-
 	/* Set flag and configuration on peer. */
 	peer_af_flag_set(peer, afi, safi, PEER_FLAG_DEFAULT_ORIGINATE);
 
@@ -6652,56 +6052,16 @@ int peer_default_originate_set(struct peer *peer, afi_t afi, safi_t safi, const 
 		bgp_rmap_bind(&peer->default_rmap[afi][safi], NULL);
 	}
 
-	/* Check if handling a regular peer. */
-	if (!CHECK_FLAG(peer->sflags, PEER_STATUS_GROUP)) {
-		/*
-		 * Originate the synthesized default.  Since default-originate
-		 * affects update-group membership, the adjust call may move the
-		 * peer to a new subgroup.  A full table walk via
-		 * bgp_announce_route() follows for the routes of the table.
-		 */
-		if (peer_established(peer->connection) &&
-		    peer->afc_nego[afi][safi]) {
-			update_group_adjust_peer(peer_af_find(peer, afi, safi));
-			bgp_default_originate_config(peer, afi, safi);
-			bgp_peer_out_redo(peer, afi, safi, false);
-		}
-
-		/* Skip peer-group mechanics for regular peers. */
-		return 0;
-	}
-
 	/*
-	 * Set flag and configuration on all peer-group members, unless they are
-	 * explicitly overriding peer-group configuration.
+	 * Originate the synthesized default.  Since default-originate
+	 * affects update-group membership, the adjust call may move the
+	 * peer to a new subgroup.  A full table walk via
+	 * bgp_announce_route() follows for the routes of the table.
 	 */
-	for (ALL_LIST_ELEMENTS(peer->group->peer, node, nnode, member)) {
-		/* Skip peers with overridden configuration. */
-		if (CHECK_FLAG(member->af_flags_override[afi][safi],
-			       PEER_FLAG_DEFAULT_ORIGINATE))
-			continue;
-
-		/* Set flag and configuration on peer-group member. */
-		SET_FLAG(member->af_flags[afi][safi],
-			 PEER_FLAG_DEFAULT_ORIGINATE);
-		if (rmap) {
-			if (!member->bgp->rmap_def_originate_eval_timer)
-				member->bgp->rmap_def_originate_eval_timer =
-					RMAP_DEFAULT_ORIGINATE_EVAL_TIMER;
-
-			bgp_rmap_bind(&member->default_rmap[afi][safi], rmap);
-		}
-
-		/*
-		 * Originate the synthesized default, then announce the table
-		 * to the update-group the peer is in now.
-		 */
-		if (peer_established(member->connection) &&
-		    member->afc_nego[afi][safi]) {
-			update_group_adjust_peer(peer_af_find(member, afi, safi));
-			bgp_default_originate_config(member, afi, safi);
-			bgp_peer_out_redo(member, afi, safi, false);
-		}
+	if (peer_established(peer->connection) && peer->afc_nego[afi][safi]) {
+		update_group_adjust_peer(peer_af_find(peer, afi, safi));
+		bgp_default_originate_config(peer, afi, safi);
+		bgp_peer_out_redo(peer, afi, safi, false);
 	}
 
 	return 0;
@@ -6709,69 +6069,21 @@ int peer_default_originate_set(struct peer *peer, afi_t afi, safi_t safi, const 
 
 int peer_default_originate_unset(struct peer *peer, afi_t afi, safi_t safi)
 {
-	struct peer *member;
-	struct listnode *node, *nnode;
-
-	/* Inherit configuration from peer-group if peer is member. */
-	if (peer_group_active(peer)) {
-		peer_af_flag_inherit(peer, afi, safi,
-				     PEER_FLAG_DEFAULT_ORIGINATE);
-		PEER_RMAP_ATTR_INHERIT(peer, peer->group, default_rmap[afi][safi]);
-	} else {
-		/* Otherwise remove flag and configuration from peer. */
-		peer_af_flag_unset(peer, afi, safi,
-				   PEER_FLAG_DEFAULT_ORIGINATE);
-		bgp_rmap_bind(&peer->default_rmap[afi][safi], NULL);
-	}
+	/* Remove flag and configuration from peer. */
+	peer_af_flag_unset(peer, afi, safi, PEER_FLAG_DEFAULT_ORIGINATE);
+	bgp_rmap_bind(&peer->default_rmap[afi][safi], NULL);
 
 	/*
-	 * Check if handling a regular peer.  Since default-originate affects
+	 * Since default-originate affects
 	 * update-group membership, the adjust call may move the peer to a new
 	 * subgroup.  A full table walk via bgp_announce_route() follows for
 	 * the routes of the table.
 	 */
-	if (!CHECK_FLAG(peer->sflags, PEER_STATUS_GROUP)) {
-		if (peer_established(peer->connection) &&
-		    peer->afc_nego[afi][safi]) {
-			update_group_adjust_peer(peer_af_find(peer, afi, safi));
-			if (CHECK_FLAG(peer->af_flags[afi][safi], PEER_FLAG_DEFAULT_ORIGINATE))
-				/* Inherited from peer-group, re-originate */
-				bgp_default_originate_config(peer, afi, safi);
-			else
-				/* Fully removed, withdraw and advertise table */
-				bgp_default_originate_unconfig(peer, afi, safi);
-			bgp_peer_out_redo(peer, afi, safi, false);
-		}
-
-		/* Skip peer-group mechanics for regular peers. */
-		return 0;
-	}
-
-	/*
-	 * Remove flag and configuration from all peer-group members, unless
-	 * they are explicitly overriding peer-group configuration.
-	 */
-	for (ALL_LIST_ELEMENTS(peer->group->peer, node, nnode, member)) {
-		/* Skip peers with overridden configuration. */
-		if (CHECK_FLAG(member->af_flags_override[afi][safi],
-			       PEER_FLAG_DEFAULT_ORIGINATE))
-			continue;
-
-		/* Remove flag and configuration on peer-group member. */
-		UNSET_FLAG(member->af_flags[afi][safi],
-			   PEER_FLAG_DEFAULT_ORIGINATE);
-		bgp_rmap_bind(&member->default_rmap[afi][safi], NULL);
-
-		/*
-		 * Withdraw the synthesized default, then announce the table to
-		 * the update-group the peer is in now.
-		 */
-		if (peer_established(member->connection) &&
-		    member->afc_nego[afi][safi]) {
-			update_group_adjust_peer(peer_af_find(member, afi, safi));
-			bgp_default_originate_unconfig(member, afi, safi);
-			bgp_peer_out_redo(member, afi, safi, false);
-		}
+	if (peer_established(peer->connection) && peer->afc_nego[afi][safi]) {
+		update_group_adjust_peer(peer_af_find(peer, afi, safi));
+		/* Fully removed, withdraw and advertise table */
+		bgp_default_originate_unconfig(peer, afi, safi);
+		bgp_peer_out_redo(peer, afi, safi, false);
 	}
 
 	return 0;
@@ -6795,27 +6107,10 @@ void peer_port_unset(struct peer *peer)
  */
 void peer_tcp_mss_set(struct peer *peer, uint32_t tcp_mss)
 {
-	struct peer *member;
-	struct listnode *node, *nnode;
-
 	peer_flag_set(peer, PEER_FLAG_TCP_MSS);
 	peer->tcp_mss = tcp_mss;
 
-	if (!CHECK_FLAG(peer->sflags, PEER_STATUS_GROUP)) {
-		bgp_tcp_mss_set(peer);
-		return;
-	}
-
-	for (ALL_LIST_ELEMENTS(peer->group->peer, node, nnode, member)) {
-		/* Skip peers with overridden configuration. */
-		if (CHECK_FLAG(member->flags_override, PEER_FLAG_TCP_MSS))
-			continue;
-
-		/* Set flag and configuration on peer-group member. */
-		SET_FLAG(member->flags, PEER_FLAG_TCP_MSS);
-		PEER_ATTR_INHERIT(member, peer->group, tcp_mss);
-		bgp_tcp_mss_set(member);
-	}
+	bgp_tcp_mss_set(peer);
 }
 
 /* Reset the TCP-MSS value in the peer structure,
@@ -6824,39 +6119,11 @@ void peer_tcp_mss_set(struct peer *peer, uint32_t tcp_mss)
  */
 void peer_tcp_mss_unset(struct peer *peer)
 {
-	struct peer *member;
-	struct listnode *node, *nnode;
+	/* Remove flag and configuration from peer. */
+	peer_flag_unset(peer, PEER_FLAG_TCP_MSS);
+	peer->tcp_mss = 0;
 
-	/* Inherit configuration from peer-group if peer is member. */
-	if (peer_group_active(peer)) {
-		peer_flag_inherit(peer, PEER_FLAG_TCP_MSS);
-		PEER_ATTR_INHERIT(peer, peer->group, tcp_mss);
-	} else {
-		/* Otherwise remove flag and configuration from peer. */
-		peer_flag_unset(peer, PEER_FLAG_TCP_MSS);
-		peer->tcp_mss = 0;
-	}
-
-	/* Skip peer-group mechanics for regular peers. */
-	if (!CHECK_FLAG(peer->sflags, PEER_STATUS_GROUP)) {
-		bgp_tcp_mss_set(peer);
-		return;
-	}
-
-	/*
-	 * Remove flag and configuration from all peer-group members, unless
-	 * they are explicitly overriding peer-group configuration.
-	 */
-	for (ALL_LIST_ELEMENTS(peer->group->peer, node, nnode, member)) {
-		/* Skip peers with overridden configuration. */
-		if (CHECK_FLAG(member->flags_override, PEER_FLAG_TCP_MSS))
-			continue;
-
-		/* Remove flag and configuration on peer-group member. */
-		UNSET_FLAG(member->flags, PEER_FLAG_TCP_MSS);
-		member->tcp_mss = 0;
-		bgp_tcp_mss_set(member);
-	}
+	bgp_tcp_mss_set(peer);
 }
 
 /*
@@ -6878,9 +6145,6 @@ void peer_on_policy_change(struct peer *peer, afi_t afi, safi_t safi,
 /* neighbor weight. */
 int peer_weight_set(struct peer *peer, afi_t afi, safi_t safi, uint16_t weight)
 {
-	struct peer *member;
-	struct listnode *node, *nnode;
-
 	/* Set flag and configuration on peer. */
 	peer_af_flag_set(peer, afi, safi, PEER_FLAG_WEIGHT);
 	if (peer->weight[afi][safi] != weight) {
@@ -6888,107 +6152,30 @@ int peer_weight_set(struct peer *peer, afi_t afi, safi_t safi, uint16_t weight)
 		peer_on_policy_change(peer, afi, safi, 0);
 	}
 
-	/* Skip peer-group mechanics for regular peers. */
-	if (!CHECK_FLAG(peer->sflags, PEER_STATUS_GROUP))
-		return 0;
-
-	/*
-	 * Set flag and configuration on all peer-group members, unless they are
-	 * explicitly overriding peer-group configuration.
-	 */
-	for (ALL_LIST_ELEMENTS(peer->group->peer, node, nnode, member)) {
-		/* Skip peers with overridden configuration. */
-		if (CHECK_FLAG(member->af_flags_override[afi][safi],
-			       PEER_FLAG_WEIGHT))
-			continue;
-
-		/* Set flag and configuration on peer-group member. */
-		SET_FLAG(member->af_flags[afi][safi], PEER_FLAG_WEIGHT);
-		if (member->weight[afi][safi] != weight) {
-			member->weight[afi][safi] = weight;
-			peer_on_policy_change(member, afi, safi, 0);
-		}
-	}
-
 	return 0;
 }
 
 int peer_weight_unset(struct peer *peer, afi_t afi, safi_t safi)
 {
-	struct peer *member;
-	struct listnode *node, *nnode;
-
 	if (!CHECK_FLAG(peer->af_flags[afi][safi], PEER_FLAG_WEIGHT))
 		return 0;
-
-	/* Inherit configuration from peer-group if peer is member. */
-	if (peer_group_active(peer)) {
-		peer_af_flag_inherit(peer, afi, safi, PEER_FLAG_WEIGHT);
-		PEER_ATTR_INHERIT(peer, peer->group, weight[afi][safi]);
-
-		peer_on_policy_change(peer, afi, safi, 0);
-		return 0;
-	}
 
 	/* Remove flag and configuration from peer. */
 	peer_af_flag_unset(peer, afi, safi, PEER_FLAG_WEIGHT);
 	peer->weight[afi][safi] = 0;
 	peer_on_policy_change(peer, afi, safi, 0);
 
-	/* Skip peer-group mechanics for regular peers. */
-	if (!CHECK_FLAG(peer->sflags, PEER_STATUS_GROUP))
-		return 0;
-
-	/*
-	 * Remove flag and configuration from all peer-group members, unless
-	 * they are explicitly overriding peer-group configuration.
-	 */
-	for (ALL_LIST_ELEMENTS(peer->group->peer, node, nnode, member)) {
-		/* Skip peers with overridden configuration. */
-		if (CHECK_FLAG(member->af_flags_override[afi][safi],
-			       PEER_FLAG_WEIGHT))
-			continue;
-
-		/* Skip peers where flag is already disabled. */
-		if (!CHECK_FLAG(member->af_flags[afi][safi], PEER_FLAG_WEIGHT))
-			continue;
-
-		/* Remove flag and configuration on peer-group member. */
-		UNSET_FLAG(member->af_flags[afi][safi], PEER_FLAG_WEIGHT);
-		member->weight[afi][safi] = 0;
-		peer_on_policy_change(member, afi, safi, 0);
-	}
-
 	return 0;
 }
 
 int peer_soo_set(struct peer *peer, afi_t afi, safi_t safi, struct ecommunity *soo)
 {
-	struct peer *member;
-	struct listnode *node, *nnode;
-
 	/* Same value: only record that it is explicitly configured. */
 	if (ecommunity_match(peer->soo[afi][safi], soo))
 		return peer_af_flag_set(peer, afi, safi, PEER_FLAG_SOO);
 
 	ecommunity_free(&peer->soo[afi][safi]);
 	peer->soo[afi][safi] = ecommunity_dup(soo);
-
-	/*
-	 * Set the value on peer-group members before touching the flag: the
-	 * flag change resets their sessions, and routes learned afterwards
-	 * must be tagged with the new value.
-	 */
-	if (CHECK_FLAG(peer->sflags, PEER_STATUS_GROUP)) {
-		for (ALL_LIST_ELEMENTS(peer->group->peer, node, nnode, member)) {
-			/* Skip peers with overridden configuration. */
-			if (CHECK_FLAG(member->af_flags_override[afi][safi], PEER_FLAG_SOO))
-				continue;
-
-			ecommunity_free(&member->soo[afi][safi]);
-			member->soo[afi][safi] = ecommunity_dup(soo);
-		}
-	}
 
 	/* Toggle the flag so that the change action runs for a new value too. */
 	peer_af_flag_unset(peer, afi, safi, PEER_FLAG_SOO);
@@ -6998,39 +6185,13 @@ int peer_soo_set(struct peer *peer, afi_t afi, safi_t safi, struct ecommunity *s
 
 int peer_soo_unset(struct peer *peer, afi_t afi, safi_t safi)
 {
-	struct peer *member;
-	struct listnode *node, *nnode;
-	struct ecommunity *group_soo;
-
 	ecommunity_free(&peer->soo[afi][safi]);
-
-	/* Inherit configuration from peer-group if peer is member. */
-	if (peer_group_active(peer)) {
-		group_soo = peer->group->conf->soo[afi][safi];
-		if (group_soo)
-			peer->soo[afi][safi] = ecommunity_dup(group_soo);
-
-		return peer_af_flag_unset(peer, afi, safi, PEER_FLAG_SOO);
-	}
-
-	if (CHECK_FLAG(peer->sflags, PEER_STATUS_GROUP)) {
-		for (ALL_LIST_ELEMENTS(peer->group->peer, node, nnode, member)) {
-			/* Skip peers with overridden configuration. */
-			if (CHECK_FLAG(member->af_flags_override[afi][safi], PEER_FLAG_SOO))
-				continue;
-
-			ecommunity_free(&member->soo[afi][safi]);
-		}
-	}
 
 	return peer_af_flag_unset(peer, afi, safi, PEER_FLAG_SOO);
 }
 
 int peer_timers_set(struct peer *peer, uint32_t keepalive, uint32_t holdtime)
 {
-	struct peer *member;
-	struct listnode *node, *nnode;
-
 	if (keepalive > UINT16_MAX)
 		return BGP_ERR_INVALID_VALUE;
 
@@ -7045,33 +6206,11 @@ int peer_timers_set(struct peer *peer, uint32_t keepalive, uint32_t holdtime)
 	peer->holdtime = holdtime;
 	peer->keepalive = (keepalive < holdtime / 3 ? keepalive : holdtime / 3);
 
-	/* Skip peer-group mechanics for regular peers. */
-	if (!CHECK_FLAG(peer->sflags, PEER_STATUS_GROUP))
-		return 0;
-
-	/*
-	 * Set flag and configuration on all peer-group members, unless they are
-	 * explicitly overriding peer-group configuration.
-	 */
-	for (ALL_LIST_ELEMENTS(peer->group->peer, node, nnode, member)) {
-		/* Skip peers with overridden configuration. */
-		if (CHECK_FLAG(member->flags_override, PEER_FLAG_TIMER))
-			continue;
-
-		/* Set flag and configuration on peer-group member. */
-		SET_FLAG(member->flags, PEER_FLAG_TIMER);
-		PEER_ATTR_INHERIT(member, peer->group, holdtime);
-		PEER_ATTR_INHERIT(member, peer->group, keepalive);
-	}
-
 	return 0;
 }
 
 int peer_timers_connect_set(struct peer *peer, uint32_t connect)
 {
-	struct peer *member;
-	struct listnode *node, *nnode;
-
 	if (connect > UINT16_MAX)
 		return BGP_ERR_INVALID_VALUE;
 
@@ -7080,37 +6219,12 @@ int peer_timers_connect_set(struct peer *peer, uint32_t connect)
 	peer->connect = connect;
 	peer->v_connect = connect;
 
-	/* Skip peer-group mechanics for regular peers. */
-	if (!CHECK_FLAG(peer->sflags, PEER_STATUS_GROUP)) {
-		/* held: the restart is a start at the release */
-		if (!peer_established(peer->connection) &&
-		    !bgp_session_record(peer, BGP_SESSION_START, PEER_DOWN_NONE)) {
-			if (peer_active(peer->connection) == BGP_PEER_ACTIVE)
-				BGP_EVENT_ADD(peer->connection, BGP_Stop);
-			BGP_EVENT_ADD(peer->connection, BGP_Start);
-		}
-		return 0;
-	}
-	/*
-	 * Set flag and configuration on all peer-group members, unless they are
-	 * explicitly overriding peer-group configuration.
-	 */
-	for (ALL_LIST_ELEMENTS(peer->group->peer, node, nnode, member)) {
-		/* Skip peers with overridden configuration. */
-		if (CHECK_FLAG(member->flags_override, PEER_FLAG_TIMER_CONNECT))
-			continue;
-
-		/* Set flag and configuration on peer-group member. */
-		SET_FLAG(member->flags, PEER_FLAG_TIMER_CONNECT);
-		member->connect = connect;
-		member->v_connect = connect;
-
-		if (!peer_established(member->connection) &&
-		    !bgp_session_record(member, BGP_SESSION_START, PEER_DOWN_NONE)) {
-			if (peer_active(member->connection) == BGP_PEER_ACTIVE)
-				BGP_EVENT_ADD(member->connection, BGP_Stop);
-			BGP_EVENT_ADD(member->connection, BGP_Start);
-		}
+	/* held: the restart is a start at the release */
+	if (!peer_established(peer->connection) &&
+	    !bgp_session_record(peer, BGP_SESSION_START, PEER_DOWN_NONE)) {
+		if (peer_active(peer->connection) == BGP_PEER_ACTIVE)
+			BGP_EVENT_ADD(peer->connection, BGP_Stop);
+		BGP_EVENT_ADD(peer->connection, BGP_Start);
 	}
 
 	return 0;
@@ -7118,9 +6232,6 @@ int peer_timers_connect_set(struct peer *peer, uint32_t connect)
 
 int peer_advertise_interval_set(struct peer *peer, uint32_t routeadv)
 {
-	struct peer *member;
-	struct listnode *node, *nnode;
-
 	if (routeadv > 600)
 		return BGP_ERR_INVALID_VALUE;
 
@@ -7129,52 +6240,18 @@ int peer_advertise_interval_set(struct peer *peer, uint32_t routeadv)
 	peer->routeadv = routeadv;
 	peer->v_routeadv = routeadv;
 
-	/* Check if handling a regular peer. */
-	if (!CHECK_FLAG(peer->sflags, PEER_STATUS_GROUP)) {
-		/* Update peer route announcements. */
-		/* held: once per family at the release */
-		bgp_peer_out_redo_all(peer);
-
-		/* Skip peer-group mechanics for regular peers. */
-		return 0;
-	}
-
-	/*
-	 * Set flag and configuration on all peer-group members, unless they are
-	 * explicitly overriding peer-group configuration.
-	 */
-	for (ALL_LIST_ELEMENTS(peer->group->peer, node, nnode, member)) {
-		/* Skip peers with overridden configuration. */
-		if (CHECK_FLAG(member->flags_override, PEER_FLAG_ROUTEADV))
-			continue;
-
-		/* Set flag and configuration on peer-group member. */
-		SET_FLAG(member->flags, PEER_FLAG_ROUTEADV);
-		member->routeadv = routeadv;
-		member->v_routeadv = routeadv;
-
-		/* Update peer route announcements. */
-		/* held: once per family at the release */
-		bgp_peer_out_redo_all(member);
-	}
+	/* Update peer route announcements. */
+	/* held: once per family at the release */
+	bgp_peer_out_redo_all(peer);
 
 	return 0;
 }
 
 int peer_advertise_interval_unset(struct peer *peer)
 {
-	struct peer *member;
-	struct listnode *node, *nnode;
-
-	/* Inherit configuration from peer-group if peer is member. */
-	if (peer_group_active(peer)) {
-		peer_flag_inherit(peer, PEER_FLAG_ROUTEADV);
-		PEER_ATTR_INHERIT(peer, peer->group, routeadv);
-	} else {
-		/* Otherwise remove flag and configuration from peer. */
-		peer_flag_unset(peer, PEER_FLAG_ROUTEADV);
-		peer->routeadv = 0;
-	}
+	/* Remove flag and configuration from peer. */
+	peer_flag_unset(peer, PEER_FLAG_ROUTEADV);
+	peer->routeadv = 0;
 
 	/* Set timer with fallback to default value. */
 	if (peer->routeadv)
@@ -7184,36 +6261,9 @@ int peer_advertise_interval_unset(struct peer *peer)
 					   ? BGP_DEFAULT_IBGP_ROUTEADV
 					   : BGP_DEFAULT_EBGP_ROUTEADV;
 
-	/* Check if handling a regular peer. */
-	if (!CHECK_FLAG(peer->sflags, PEER_STATUS_GROUP)) {
-		/* Update peer route announcements. */
-		/* held: once per family at the release */
-		bgp_peer_out_redo_all(peer);
-
-		/* Skip peer-group mechanics for regular peers. */
-		return 0;
-	}
-
-	/*
-	 * Remove flag and configuration from all peer-group members, unless
-	 * they are explicitly overriding peer-group configuration.
-	 */
-	for (ALL_LIST_ELEMENTS(peer->group->peer, node, nnode, member)) {
-		/* Skip peers with overridden configuration. */
-		if (CHECK_FLAG(member->flags_override, PEER_FLAG_ROUTEADV))
-			continue;
-
-		/* Remove flag and configuration on peer-group member. */
-		UNSET_FLAG(member->flags, PEER_FLAG_ROUTEADV);
-		member->routeadv = 0;
-		member->v_routeadv = (member->sort == BGP_PEER_IBGP)
-					     ? BGP_DEFAULT_IBGP_ROUTEADV
-					     : BGP_DEFAULT_EBGP_ROUTEADV;
-
-		/* Update peer route announcements. */
-		/* held: once per family at the release */
-		bgp_peer_out_redo_all(member);
-	}
+	/* Update peer route announcements. */
+	/* held: once per family at the release */
+	bgp_peer_out_redo_all(peer);
 
 	return 0;
 }
@@ -7223,34 +6273,10 @@ int peer_advertise_interval_unset(struct peer *peer)
  */
 int peer_timers_delayopen_set(struct peer *peer, uint32_t delayopen)
 {
-	struct peer *member;
-	struct listnode *node;
-
 	/* Set peers session attribute flag and timer interval. */
 	peer_flag_set(peer, PEER_FLAG_TIMER_DELAYOPEN);
 	peer->delayopen = delayopen;
 	peer->v_delayopen = delayopen;
-
-	/* Skip group mechanics for regular peers. */
-	if (!CHECK_FLAG(peer->sflags, PEER_STATUS_GROUP))
-		return 0;
-
-	/* Set flag and configuration on all peer-group members, unless they are
-	 * explicitly overriding peer-group configuration.
-	 */
-	for (ALL_LIST_ELEMENTS_RO(peer->group->peer, node, member)) {
-		/* Skip peers with overridden configuration. */
-		if (CHECK_FLAG(member->flags_override,
-			       PEER_FLAG_TIMER_DELAYOPEN))
-			continue;
-
-		/* Set session attribute flag and timer intervals on peer-group
-		 * member.
-		 */
-		SET_FLAG(member->flags, PEER_FLAG_TIMER_DELAYOPEN);
-		member->delayopen = delayopen;
-		member->v_delayopen = delayopen;
-	}
 
 	return 0;
 }
@@ -7260,44 +6286,14 @@ int peer_timers_delayopen_set(struct peer *peer, uint32_t delayopen)
  */
 int peer_timers_delayopen_unset(struct peer *peer)
 {
-	struct peer *member;
-	struct listnode *node;
-
-	/* Inherit configuration from peer-group if peer is member. */
-	if (peer_group_active(peer)) {
-		peer_flag_inherit(peer, PEER_FLAG_TIMER_DELAYOPEN);
-		PEER_ATTR_INHERIT(peer, peer->group, delayopen);
-	} else {
-		/* Otherwise remove session attribute flag and set timer
-		 * interval to default value.
-		 */
-		peer_flag_unset(peer, PEER_FLAG_TIMER_DELAYOPEN);
-		peer->delayopen = peer->bgp->default_delayopen;
-	}
+	/* Remove session attribute flag and set timer
+	 * interval to default value.
+	 */
+	peer_flag_unset(peer, PEER_FLAG_TIMER_DELAYOPEN);
+	peer->delayopen = peer->bgp->default_delayopen;
 
 	/* Set timer value to zero */
 	peer->v_delayopen = 0;
-
-	/* Skip peer-group mechanics for regular peers. */
-	if (!CHECK_FLAG(peer->sflags, PEER_STATUS_GROUP))
-		return 0;
-
-	/* Remove flag and configuration from all peer-group members, unless
-	 * they are explicitly overriding peer-group configuration.
-	 */
-	for (ALL_LIST_ELEMENTS_RO(peer->group->peer, node, member)) {
-		/* Skip peers with overridden configuration. */
-		if (CHECK_FLAG(member->flags_override,
-			       PEER_FLAG_TIMER_DELAYOPEN))
-			continue;
-
-		/* Remove session attribute flag, reset the timer interval to
-		 * the default value and set the timer value to zero.
-		 */
-		UNSET_FLAG(member->flags, PEER_FLAG_TIMER_DELAYOPEN);
-		member->delayopen = peer->bgp->default_delayopen;
-		member->v_delayopen = 0;
-	}
 
 	return 0;
 }
@@ -7350,55 +6346,22 @@ bool peer_own_as_receiver_follow(struct peer *peer, bool routes_kept)
 	return true;
 }
 
-/* The same for the members of a group that have no setting of their own. */
-static void peer_own_as_change_members(struct peer *peer, afi_t afi, safi_t safi, bool set,
-				       const struct own_as_allowance *allowance,
-				       const char *rmap_name)
-{
-	struct peer *member;
-	struct listnode *node, *nnode;
-
-	if (!CHECK_FLAG(peer->sflags, PEER_STATUS_GROUP))
-		return;
-	for (ALL_LIST_ELEMENTS(peer->group->peer, node, nnode, member)) {
-		if (CHECK_FLAG(member->af_flags_override[afi][safi], PEER_FLAG_ALLOWAS_IN))
-			continue;
-		if (set)
-			SET_FLAG(member->af_flags[afi][safi], PEER_FLAG_ALLOWAS_IN);
-		else
-			UNSET_FLAG(member->af_flags[afi][safi], PEER_FLAG_ALLOWAS_IN);
-		peer_own_as_change(member, afi, safi, allowance, rmap_name);
-	}
-}
-
 void peer_allowas_in_set(struct peer *peer, afi_t afi, safi_t safi,
 			 const struct own_as_allowance *allowance, const char *rmap_name)
 {
 	peer_af_flag_set(peer, afi, safi, PEER_FLAG_ALLOWAS_IN);
 	peer_own_as_change(peer, afi, safi, allowance, rmap_name);
-	peer_own_as_change_members(peer, afi, safi, true, allowance, rmap_name);
 }
 
 void peer_allowas_in_unset(struct peer *peer, afi_t afi, safi_t safi)
 {
 	static const struct own_as_allowance nothing = {};
-	const struct peer *conf;
 
 	if (!CHECK_FLAG(peer->af_flags[afi][safi], PEER_FLAG_ALLOWAS_IN))
 		return;
 
-	/* a member has what its group says */
-	if (peer_group_active(peer)) {
-		conf = peer->group->conf;
-		peer_af_flag_inherit(peer, afi, safi, PEER_FLAG_ALLOWAS_IN);
-		peer_own_as_change(peer, afi, safi, &conf->own_as[afi][safi].allowance,
-				   conf->allowas_in_rmap[afi][safi].name);
-		return;
-	}
-
 	peer_af_flag_unset(peer, afi, safi, PEER_FLAG_ALLOWAS_IN);
 	peer_own_as_change(peer, afi, safi, &nothing, NULL);
-	peer_own_as_change_members(peer, afi, safi, false, &nothing, NULL);
 }
 
 int peer_local_as_set(struct peer *peer, as_t as, bool no_prepend,
@@ -7407,8 +6370,6 @@ int peer_local_as_set(struct peer *peer, as_t as, bool no_prepend,
 	bool old_no_prepend, old_replace_as, old_dual_as;
 	bool local_as_already;
 	struct bgp *bgp = peer->bgp;
-	struct peer *member;
-	struct listnode *node, *nnode;
 	bool same_as_str = false;
 	bool old_multihop = PEER_IS_MULTIHOP(peer);
 
@@ -7463,128 +6424,33 @@ int peer_local_as_set(struct peer *peer, as_t as, bool no_prepend,
 	else if (peer->bfd_config)
 		bgp_peer_bfd_update_source(peer);
 
-	/* Check if handling a regular peer. */
-	if (!CHECK_FLAG(peer->sflags, PEER_STATUS_GROUP))
-		return 0;
-
-	/*
-	 * Set flag and configuration on all peer-group members, unless they are
-	 * explicitly overriding peer-group configuration.
-	 */
-	for (ALL_LIST_ELEMENTS(peer->group->peer, node, nnode, member)) {
-		bool member_old_multihop = PEER_IS_MULTIHOP(member);
-
-		/* Skip peers with overridden configuration. */
-		if (CHECK_FLAG(member->flags_override, PEER_FLAG_LOCAL_AS))
-			continue;
-
-		/* Skip peers with the same configuration. */
-		old_no_prepend = CHECK_FLAG(member->flags,
-					    PEER_FLAG_LOCAL_AS_NO_PREPEND);
-		old_replace_as = CHECK_FLAG(member->flags,
-					    PEER_FLAG_LOCAL_AS_REPLACE_AS);
-		old_dual_as = !!CHECK_FLAG(member->flags, PEER_FLAG_DUAL_AS);
-		if (member->change_local_as == as &&
-		    CHECK_FLAG(member->flags, PEER_FLAG_LOCAL_AS) &&
-		    old_no_prepend == no_prepend &&
-		    old_replace_as == replace_as && old_dual_as == dual_as)
-			continue;
-
-		/* Set flag and configuration on peer-group member. */
-		member->change_local_as = as;
-		member->change_local_as_cfg = as;
-		if (as_str) {
-			if (member->change_local_as_pretty)
-				XFREE(MTYPE_BGP_NAME, member->change_local_as_pretty);
-			member->change_local_as_pretty = XSTRDUP(MTYPE_BGP_NAME,
-								 as_str);
-		}
-		peer_ttl_update(member);
-
-		SET_FLAG(member->flags, PEER_FLAG_LOCAL_AS);
-		COND_FLAG(member->flags, PEER_FLAG_LOCAL_AS_NO_PREPEND, no_prepend);
-		COND_FLAG(member->flags, PEER_FLAG_LOCAL_AS_REPLACE_AS, replace_as);
-		COND_FLAG(member->flags, PEER_FLAG_DUAL_AS, dual_as);
-
-		/* Re-derive the member's TTL and refresh its session/BFD. */
-		peer_ttl_apply(member, member_old_multihop);
-	}
-
 	return 0;
 }
 
 int peer_local_as_unset(struct peer *peer)
 {
-	struct peer *member;
-	struct listnode *node, *nnode;
-
 	if (!CHECK_FLAG(peer->flags, PEER_FLAG_LOCAL_AS))
 		return 0;
 
-	/* Inherit configuration from peer-group if peer is member. */
-	if (peer_group_active(peer)) {
-		peer_flag_inherit(peer, PEER_FLAG_LOCAL_AS);
-		peer_flag_inherit(peer, PEER_FLAG_LOCAL_AS_NO_PREPEND);
-		peer_flag_inherit(peer, PEER_FLAG_LOCAL_AS_REPLACE_AS);
-		peer_flag_inherit(peer, PEER_FLAG_DUAL_AS);
-		PEER_ATTR_INHERIT(peer, peer->group, change_local_as);
-		PEER_ATTR_INHERIT(peer, peer->group, change_local_as_cfg);
-	} else {
-		/* Otherwise remove flag and configuration from peer. */
-		peer_flag_unset(peer, PEER_FLAG_LOCAL_AS);
-		peer_flag_unset(peer, PEER_FLAG_LOCAL_AS_NO_PREPEND);
-		peer_flag_unset(peer, PEER_FLAG_LOCAL_AS_REPLACE_AS);
-		peer_flag_unset(peer, PEER_FLAG_DUAL_AS);
-		peer->change_local_as = 0;
-		peer->change_local_as_cfg = 0;
-		XFREE(MTYPE_BGP_NAME, peer->change_local_as_pretty);
-	}
+	/* Remove flag and configuration from peer. */
+	peer_flag_unset(peer, PEER_FLAG_LOCAL_AS);
+	peer_flag_unset(peer, PEER_FLAG_LOCAL_AS_NO_PREPEND);
+	peer_flag_unset(peer, PEER_FLAG_LOCAL_AS_REPLACE_AS);
+	peer_flag_unset(peer, PEER_FLAG_DUAL_AS);
+	peer->change_local_as = 0;
+	peer->change_local_as_cfg = 0;
+	XFREE(MTYPE_BGP_NAME, peer->change_local_as_pretty);
 
 	peer_ttl_update(peer);
 
-	/* Check if handling a regular peer. */
-	if (!CHECK_FLAG(peer->sflags, PEER_STATUS_GROUP)) {
-		peer_set_last_reset(peer, PEER_DOWN_LOCAL_AS_CHANGE);
-		/* Send notification or stop peer depending on state. */
-		if (!peer_notify_config_change(peer->connection) &&
-		    !bgp_session_record(peer, BGP_SESSION_RESET, PEER_DOWN_NONE))
-			BGP_EVENT_ADD(peer->connection, BGP_Stop);
+	peer_set_last_reset(peer, PEER_DOWN_LOCAL_AS_CHANGE);
+	/* Send notification or stop peer depending on state. */
+	if (!peer_notify_config_change(peer->connection) &&
+	    !bgp_session_record(peer, BGP_SESSION_RESET, PEER_DOWN_NONE))
+		BGP_EVENT_ADD(peer->connection, BGP_Stop);
 
-		if (peer->bfd_config)
-			bgp_peer_bfd_update_source(peer);
-
-		/* Skip peer-group mechanics for regular peers. */
-		return 0;
-	}
-
-	/*
-	 * Remove flag and configuration from all peer-group members, unless
-	 * they are explicitly overriding peer-group configuration.
-	 */
-	for (ALL_LIST_ELEMENTS(peer->group->peer, node, nnode, member)) {
-		/* Skip peers with overridden configuration. */
-		if (CHECK_FLAG(member->flags_override, PEER_FLAG_LOCAL_AS))
-			continue;
-
-		/* Remove flag and configuration on peer-group member. */
-		UNSET_FLAG(member->flags, PEER_FLAG_LOCAL_AS);
-		UNSET_FLAG(member->flags, PEER_FLAG_LOCAL_AS_NO_PREPEND);
-		UNSET_FLAG(member->flags, PEER_FLAG_LOCAL_AS_REPLACE_AS);
-		UNSET_FLAG(member->flags, PEER_FLAG_DUAL_AS);
-		member->change_local_as = 0;
-		member->change_local_as_cfg = 0;
-		XFREE(MTYPE_BGP_NAME, member->change_local_as_pretty);
-		peer_set_last_reset(member, PEER_DOWN_LOCAL_AS_CHANGE);
-
-		peer_ttl_update(member);
-
-		/* Send notification or stop peer depending on state. */
-		if (!peer_notify_config_change(member->connection))
-			bgp_session_reset(member);
-
-		if (member->bfd_config)
-			bgp_peer_bfd_update_source(member);
-	}
+	if (peer->bfd_config)
+		bgp_peer_bfd_update_source(peer);
 
 	return 0;
 }
@@ -7592,10 +6458,7 @@ int peer_local_as_unset(struct peer *peer)
 /* Set password for authenticating with the peer. */
 int peer_password_set(struct peer *peer, const char *password)
 {
-	struct peer *member;
-	struct listnode *node, *nnode;
 	int len = password ? strlen(password) : 0;
-	int ret = BGP_SUCCESS;
 
 	if ((len < PEER_PASSWORD_MINLEN) || (len > PEER_PASSWORD_MAXLEN))
 		return BGP_ERR_INVALID_VALUE;
@@ -7607,117 +6470,33 @@ int peer_password_set(struct peer *peer, const char *password)
 	XFREE(MTYPE_PEER_PASSWORD, peer->password);
 	peer->password = XSTRDUP(MTYPE_PEER_PASSWORD, password);
 
-	/* Check if handling a regular peer. */
-	if (!CHECK_FLAG(peer->sflags, PEER_STATUS_GROUP)) {
-		peer_set_last_reset(peer, PEER_DOWN_PASSWORD_CHANGE);
-		/* Send notification or reset peer depending on state. */
-		if (!peer_notify_config_change(peer->connection))
-			bgp_session_reset(peer);
+	peer_set_last_reset(peer, PEER_DOWN_PASSWORD_CHANGE);
+	/* Send notification or reset peer depending on state. */
+	if (!peer_notify_config_change(peer->connection))
+		bgp_session_reset(peer);
 
-		/*
-		 * Attempt to install password on socket and skip peer-group
-		 * mechanics.
-		 */
-		if (BGP_CONNECTION_SU_UNSPEC(peer->connection))
-			return BGP_SUCCESS;
-		return (bgp_md5_set(peer->connection) >= 0)
-			       ? BGP_SUCCESS
-			       : BGP_ERR_TCPSIG_FAILED;
-	}
-
-	/*
-	 * Set flag and configuration on all peer-group members, unless they are
-	 * explicitly overriding peer-group configuration.
-	 */
-	for (ALL_LIST_ELEMENTS(peer->group->peer, node, nnode, member)) {
-		/* Skip peers with overridden configuration. */
-		if (CHECK_FLAG(member->flags_override, PEER_FLAG_PASSWORD))
-			continue;
-
-		/* Skip peers with the same password. */
-		if (member->password && strcmp(member->password, password) == 0)
-			continue;
-
-		/* Set flag and configuration on peer-group member. */
-		SET_FLAG(member->flags, PEER_FLAG_PASSWORD);
-		if (member->password)
-			XFREE(MTYPE_PEER_PASSWORD, member->password);
-		member->password = XSTRDUP(MTYPE_PEER_PASSWORD, password);
-
-		peer_set_last_reset(member, PEER_DOWN_PASSWORD_CHANGE);
-		/* Send notification or reset peer depending on state. */
-		if (!peer_notify_config_change(member->connection))
-			bgp_session_reset(member);
-
-		/* Attempt to install password on socket. */
-		if (!BGP_CONNECTION_SU_UNSPEC(member->connection) &&
-		    bgp_md5_set(member->connection) < 0)
-			ret = BGP_ERR_TCPSIG_FAILED;
-	}
-
-	/* Set the password on all peer-group listen ranges */
-	bgp_listen_range_password_set(peer->bgp, peer->group->name, password);
-
-	return ret;
+	/* Attempt to install password on socket. */
+	if (BGP_CONNECTION_SU_UNSPEC(peer->connection))
+		return BGP_SUCCESS;
+	return (bgp_md5_set(peer->connection) >= 0) ? BGP_SUCCESS : BGP_ERR_TCPSIG_FAILED;
 }
 
 int peer_password_unset(struct peer *peer)
 {
-	struct peer *member;
-	struct listnode *node, *nnode;
-
 	if (!CHECK_FLAG(peer->flags, PEER_FLAG_PASSWORD))
 		return 0;
 
-	/* Inherit configuration from peer-group if peer is member. */
-	if (peer_group_active(peer)) {
-		peer_flag_inherit(peer, PEER_FLAG_PASSWORD);
-		PEER_STR_ATTR_INHERIT(peer, peer->group, password,
-				      MTYPE_PEER_PASSWORD);
-	} else {
-		/* Otherwise remove flag and configuration from peer. */
-		peer_flag_unset(peer, PEER_FLAG_PASSWORD);
-		XFREE(MTYPE_PEER_PASSWORD, peer->password);
-	}
+	/* Remove flag and configuration from peer. */
+	peer_flag_unset(peer, PEER_FLAG_PASSWORD);
+	XFREE(MTYPE_PEER_PASSWORD, peer->password);
 
-	/* Check if handling a regular peer. */
-	if (!CHECK_FLAG(peer->sflags, PEER_STATUS_GROUP)) {
-		/* Send notification or reset peer depending on state. */
-		if (!peer_notify_config_change(peer->connection))
-			bgp_session_reset(peer);
+	/* Send notification or reset peer depending on state. */
+	if (!peer_notify_config_change(peer->connection))
+		bgp_session_reset(peer);
 
-		/* Attempt to uninstall password on socket. */
-		if (!BGP_CONNECTION_SU_UNSPEC(peer->connection))
-			bgp_md5_unset(peer->connection);
-		/* Skip peer-group mechanics for regular peers. */
-		return 0;
-	}
-
-	/*
-	 * Remove flag and configuration from all peer-group members, unless
-	 * they are explicitly overriding peer-group configuration.
-	 */
-	for (ALL_LIST_ELEMENTS(peer->group->peer, node, nnode, member)) {
-		/* Skip peers with overridden configuration. */
-		if (CHECK_FLAG(member->flags_override, PEER_FLAG_PASSWORD))
-			continue;
-
-		/* Remove flag and configuration on peer-group member. */
-		UNSET_FLAG(member->flags, PEER_FLAG_PASSWORD);
-		XFREE(MTYPE_PEER_PASSWORD, member->password);
-
-		/* Send notification or reset peer depending on state. */
-		if (!peer_notify_config_change(member->connection))
-			bgp_session_reset(member);
-
-		/* Attempt to uninstall password on socket. */
-		if (!BGP_CONNECTION_SU_UNSPEC(member->connection))
-			bgp_md5_unset(member->connection);
-	}
-
-	/* Remove the password from all peer-group listen ranges */
-	bgp_listen_range_password_set(peer->bgp, peer->group->name, NULL);
-
+	/* Attempt to uninstall password on socket. */
+	if (!BGP_CONNECTION_SU_UNSPEC(peer->connection))
+		bgp_md5_unset(peer->connection);
 	return 0;
 }
 
@@ -7726,9 +6505,7 @@ int peer_password_unset(struct peer *peer)
 int peer_distribute_set(struct peer *peer, afi_t afi, safi_t safi, int direct,
 			const char *name)
 {
-	struct peer *member;
 	struct bgp_filter *filter;
-	struct listnode *node, *nnode;
 
 	if (direct != FILTER_IN && direct != FILTER_OUT)
 		return BGP_ERR_INVALID_VALUE;
@@ -7739,45 +6516,16 @@ int peer_distribute_set(struct peer *peer, afi_t afi, safi_t safi, int direct,
 		return BGP_ERR_PEER_FILTER_CONFLICT;
 	bgp_dlist_bind(&filter->dlist[direct], afi, name);
 
-	/* Check if handling a regular peer. */
-	if (!CHECK_FLAG(peer->sflags, PEER_STATUS_GROUP)) {
-		/* Set override-flag and process peer route updates. */
-		SET_FLAG(peer->filter_override[afi][safi][direct],
-			 PEER_FT_DISTRIBUTE_LIST);
-		peer_on_policy_change(peer, afi, safi,
-				      (direct == FILTER_OUT) ? 1 : 0);
-
-		/* Skip peer-group mechanics for regular peers. */
-		return 0;
-	}
-
-	/*
-	 * Set configuration on all peer-group members, un less they are
-	 * explicitly overriding peer-group configuration.
-	 */
-	for (ALL_LIST_ELEMENTS(peer->group->peer, node, nnode, member)) {
-		/* Skip peers with overridden configuration. */
-		if (CHECK_FLAG(member->filter_override[afi][safi][direct],
-			       PEER_FT_DISTRIBUTE_LIST))
-			continue;
-
-		/* Set configuration on peer-group member. */
-		filter = &member->filter[afi][safi];
-		bgp_dlist_bind(&filter->dlist[direct], afi, name);
-
-		/* Process peer route updates. */
-		peer_on_policy_change(member, afi, safi,
-				      (direct == FILTER_OUT) ? 1 : 0);
-	}
+	/* Set override-flag and process peer route updates. */
+	SET_FLAG(peer->filter_override[afi][safi][direct], PEER_FT_DISTRIBUTE_LIST);
+	peer_on_policy_change(peer, afi, safi, (direct == FILTER_OUT) ? 1 : 0);
 
 	return 0;
 }
 
 int peer_distribute_unset(struct peer *peer, afi_t afi, safi_t safi, int direct)
 {
-	struct peer *member;
 	struct bgp_filter *filter;
-	struct listnode *node, *nnode;
 
 	if (direct != FILTER_IN && direct != FILTER_OUT)
 		return BGP_ERR_INVALID_VALUE;
@@ -7786,44 +6534,12 @@ int peer_distribute_unset(struct peer *peer, afi_t afi, safi_t safi, int direct)
 	UNSET_FLAG(peer->filter_override[afi][safi][direct],
 		   PEER_FT_DISTRIBUTE_LIST);
 
-	/* Inherit configuration from peer-group if peer is member. */
-	if (peer_group_active(peer)) {
-		bgp_dlist_bind(&peer->filter[afi][safi].dlist[direct], afi,
-			       peer->group->conf->filter[afi][safi].dlist[direct].name);
-	} else {
-		/* Otherwise remove configuration from peer. */
-		filter = &peer->filter[afi][safi];
-		bgp_dlist_bind(&filter->dlist[direct], afi, NULL);
-	}
+	/* Remove configuration from peer. */
+	filter = &peer->filter[afi][safi];
+	bgp_dlist_bind(&filter->dlist[direct], afi, NULL);
 
-	/* Check if handling a regular peer. */
-	if (!CHECK_FLAG(peer->sflags, PEER_STATUS_GROUP)) {
-		/* Process peer route updates. */
-		peer_on_policy_change(peer, afi, safi,
-				      (direct == FILTER_OUT) ? 1 : 0);
-
-		/* Skip peer-group mechanics for regular peers. */
-		return 0;
-	}
-
-	/*
-	 * Remove configuration on all peer-group members, unless they are
-	 * explicitly overriding peer-group configuration.
-	 */
-	for (ALL_LIST_ELEMENTS(peer->group->peer, node, nnode, member)) {
-		/* Skip peers with overridden configuration. */
-		if (CHECK_FLAG(member->filter_override[afi][safi][direct],
-			       PEER_FT_DISTRIBUTE_LIST))
-			continue;
-
-		/* Remove configuration on peer-group member. */
-		filter = &member->filter[afi][safi];
-		bgp_dlist_bind(&filter->dlist[direct], afi, NULL);
-
-		/* Process peer route updates. */
-		peer_on_policy_change(member, afi, safi,
-				      (direct == FILTER_OUT) ? 1 : 0);
-	}
+	/* Process peer route updates. */
+	peer_on_policy_change(peer, afi, safi, (direct == FILTER_OUT) ? 1 : 0);
 
 	return 0;
 }
@@ -7841,9 +6557,7 @@ static void peer_prefix_list_act(struct peer *peer, afi_t afi, safi_t safi, int 
 int peer_prefix_list_set(struct peer *peer, afi_t afi, safi_t safi, int direct,
 			 const char *name)
 {
-	struct peer *member;
 	struct bgp_filter *filter;
-	struct listnode *node, *nnode;
 
 	if (direct != FILTER_IN && direct != FILTER_OUT)
 		return BGP_ERR_INVALID_VALUE;
@@ -7854,34 +6568,9 @@ int peer_prefix_list_set(struct peer *peer, afi_t afi, safi_t safi, int direct,
 		return BGP_ERR_PEER_FILTER_CONFLICT;
 	bgp_plist_bind(&filter->plist[direct], name);
 
-	/* Check if handling a regular peer. */
-	if (!CHECK_FLAG(peer->sflags, PEER_STATUS_GROUP)) {
-		/* Set override-flag and process peer route updates. */
-		SET_FLAG(peer->filter_override[afi][safi][direct],
-			 PEER_FT_PREFIX_LIST);
-		peer_prefix_list_act(peer, afi, safi, direct);
-
-		/* Skip peer-group mechanics for regular peers. */
-		return 0;
-	}
-
-	/*
-	 * Set configuration on all peer-group members, unless they are
-	 * explicitly overriding peer-group configuration.
-	 */
-	for (ALL_LIST_ELEMENTS(peer->group->peer, node, nnode, member)) {
-		/* Skip peers with overridden configuration. */
-		if (CHECK_FLAG(member->filter_override[afi][safi][direct],
-			       PEER_FT_PREFIX_LIST))
-			continue;
-
-		/* Set configuration on peer-group member. */
-		filter = &member->filter[afi][safi];
-		bgp_plist_bind(&filter->plist[direct], name);
-
-		/* Process peer route updates. */
-		peer_prefix_list_act(member, afi, safi, direct);
-	}
+	/* Set override-flag and process peer route updates. */
+	SET_FLAG(peer->filter_override[afi][safi][direct], PEER_FT_PREFIX_LIST);
+	peer_prefix_list_act(peer, afi, safi, direct);
 
 	return 0;
 }
@@ -7889,9 +6578,7 @@ int peer_prefix_list_set(struct peer *peer, afi_t afi, safi_t safi, int direct,
 int peer_prefix_list_unset(struct peer *peer, afi_t afi, safi_t safi,
 			   int direct)
 {
-	struct peer *member;
 	struct bgp_filter *filter;
-	struct listnode *node, *nnode;
 
 	if (direct != FILTER_IN && direct != FILTER_OUT)
 		return BGP_ERR_INVALID_VALUE;
@@ -7900,42 +6587,12 @@ int peer_prefix_list_unset(struct peer *peer, afi_t afi, safi_t safi,
 	UNSET_FLAG(peer->filter_override[afi][safi][direct],
 		   PEER_FT_PREFIX_LIST);
 
-	/* Inherit configuration from peer-group if peer is member. */
-	if (peer_group_active(peer)) {
-		bgp_plist_bind(&peer->filter[afi][safi].plist[direct],
-			       peer->group->conf->filter[afi][safi].plist[direct].name);
-	} else {
-		/* Otherwise remove configuration from peer. */
-		filter = &peer->filter[afi][safi];
-		bgp_plist_bind(&filter->plist[direct], NULL);
-	}
+	/* Remove configuration from peer. */
+	filter = &peer->filter[afi][safi];
+	bgp_plist_bind(&filter->plist[direct], NULL);
 
-	/* Check if handling a regular peer. */
-	if (!CHECK_FLAG(peer->sflags, PEER_STATUS_GROUP)) {
-		/* Process peer route updates. */
-		peer_prefix_list_act(peer, afi, safi, direct);
-
-		/* Skip peer-group mechanics for regular peers. */
-		return 0;
-	}
-
-	/*
-	 * Remove configuration on all peer-group members, unless they are
-	 * explicitly overriding peer-group configuration.
-	 */
-	for (ALL_LIST_ELEMENTS(peer->group->peer, node, nnode, member)) {
-		/* Skip peers with overridden configuration. */
-		if (CHECK_FLAG(member->filter_override[afi][safi][direct],
-			       PEER_FT_PREFIX_LIST))
-			continue;
-
-		/* Remove configuration on peer-group member. */
-		filter = &member->filter[afi][safi];
-		bgp_plist_bind(&filter->plist[direct], NULL);
-
-		/* Process peer route updates. */
-		peer_prefix_list_act(member, afi, safi, direct);
-	}
+	/* Process peer route updates. */
+	peer_prefix_list_act(peer, afi, safi, direct);
 
 	return 0;
 }
@@ -7943,9 +6600,7 @@ int peer_prefix_list_unset(struct peer *peer, afi_t afi, safi_t safi,
 int peer_aslist_set(struct peer *peer, afi_t afi, safi_t safi, int direct,
 		    const char *name)
 {
-	struct peer *member;
 	struct bgp_filter *filter;
-	struct listnode *node, *nnode;
 
 	if (direct != FILTER_IN && direct != FILTER_OUT)
 		return BGP_ERR_INVALID_VALUE;
@@ -7954,45 +6609,16 @@ int peer_aslist_set(struct peer *peer, afi_t afi, safi_t safi, int direct,
 	filter = &peer->filter[afi][safi];
 	bgp_aslist_bind(&filter->aslist[direct], name);
 
-	/* Check if handling a regular peer. */
-	if (!CHECK_FLAG(peer->sflags, PEER_STATUS_GROUP)) {
-		/* Set override-flag and process peer route updates. */
-		SET_FLAG(peer->filter_override[afi][safi][direct],
-			 PEER_FT_FILTER_LIST);
-		peer_on_policy_change(peer, afi, safi,
-				      (direct == FILTER_OUT) ? 1 : 0);
-
-		/* Skip peer-group mechanics for regular peers. */
-		return 0;
-	}
-
-	/*
-	 * Set configuration on all peer-group members, unless they are
-	 * explicitly overriding peer-group configuration.
-	 */
-	for (ALL_LIST_ELEMENTS(peer->group->peer, node, nnode, member)) {
-		/* Skip peers with overridden configuration. */
-		if (CHECK_FLAG(member->filter_override[afi][safi][direct],
-			       PEER_FT_FILTER_LIST))
-			continue;
-
-		/* Set configuration on peer-group member. */
-		filter = &member->filter[afi][safi];
-		bgp_aslist_bind(&filter->aslist[direct], name);
-
-		/* Process peer route updates. */
-		peer_on_policy_change(member, afi, safi,
-				      (direct == FILTER_OUT) ? 1 : 0);
-	}
+	/* Set override-flag and process peer route updates. */
+	SET_FLAG(peer->filter_override[afi][safi][direct], PEER_FT_FILTER_LIST);
+	peer_on_policy_change(peer, afi, safi, (direct == FILTER_OUT) ? 1 : 0);
 
 	return 0;
 }
 
 int peer_aslist_unset(struct peer *peer, afi_t afi, safi_t safi, int direct)
 {
-	struct peer *member;
 	struct bgp_filter *filter;
-	struct listnode *node, *nnode;
 
 	if (direct != FILTER_IN && direct != FILTER_OUT)
 		return BGP_ERR_INVALID_VALUE;
@@ -8001,53 +6627,19 @@ int peer_aslist_unset(struct peer *peer, afi_t afi, safi_t safi, int direct)
 	UNSET_FLAG(peer->filter_override[afi][safi][direct],
 		   PEER_FT_FILTER_LIST);
 
-	/* Inherit configuration from peer-group if peer is member. */
-	if (peer_group_active(peer)) {
-		bgp_aslist_bind(&peer->filter[afi][safi].aslist[direct],
-				peer->group->conf->filter[afi][safi].aslist[direct].name);
-	} else {
-		/* Otherwise remove configuration from peer. */
-		filter = &peer->filter[afi][safi];
-		bgp_aslist_bind(&filter->aslist[direct], NULL);
-	}
+	/* Remove configuration from peer. */
+	filter = &peer->filter[afi][safi];
+	bgp_aslist_bind(&filter->aslist[direct], NULL);
 
-	/* Check if handling a regular peer. */
-	if (!CHECK_FLAG(peer->sflags, PEER_STATUS_GROUP)) {
-		/* Process peer route updates. */
-		peer_on_policy_change(peer, afi, safi,
-				      (direct == FILTER_OUT) ? 1 : 0);
-
-		/* Skip peer-group mechanics for regular peers. */
-		return 0;
-	}
-
-	/*
-	 * Remove configuration on all peer-group members, unless they are
-	 * explicitly overriding peer-group configuration.
-	 */
-	for (ALL_LIST_ELEMENTS(peer->group->peer, node, nnode, member)) {
-		/* Skip peers with overridden configuration. */
-		if (CHECK_FLAG(member->filter_override[afi][safi][direct],
-			       PEER_FT_FILTER_LIST))
-			continue;
-
-		/* Remove configuration on peer-group member. */
-		filter = &member->filter[afi][safi];
-		bgp_aslist_bind(&filter->aslist[direct], NULL);
-
-		/* Process peer route updates. */
-		peer_on_policy_change(member, afi, safi,
-				      (direct == FILTER_OUT) ? 1 : 0);
-	}
+	/* Process peer route updates. */
+	peer_on_policy_change(peer, afi, safi, (direct == FILTER_OUT) ? 1 : 0);
 
 	return 0;
 }
 
 int peer_route_map_set(struct peer *peer, afi_t afi, safi_t safi, int direct, const char *name)
 {
-	struct peer *member;
 	struct bgp_filter *filter;
-	struct listnode *node, *nnode;
 
 	if (direct != RMAP_IN && direct != RMAP_OUT)
 		return BGP_ERR_INVALID_VALUE;
@@ -8062,45 +6654,17 @@ int peer_route_map_set(struct peer *peer, afi_t afi, safi_t safi, int direct, co
 		return 0;
 	bgp_rmap_bind(&filter->map[direct], name);
 
-	/* Check if handling a regular peer. */
-	if (!CHECK_FLAG(peer->sflags, PEER_STATUS_GROUP)) {
-		/* Set override-flag and process peer route updates. */
-		SET_FLAG(peer->filter_override[afi][safi][direct],
-			 PEER_FT_ROUTE_MAP);
-		peer_on_policy_change(peer, afi, safi,
-				      (direct == RMAP_OUT) ? 1 : 0);
+	/* Set override-flag and process peer route updates. */
+	SET_FLAG(peer->filter_override[afi][safi][direct], PEER_FT_ROUTE_MAP);
+	peer_on_policy_change(peer, afi, safi, (direct == RMAP_OUT) ? 1 : 0);
 
-		/* Skip peer-group mechanics for regular peers. */
-		return 0;
-	}
-
-	/*
-	 * Set configuration on all peer-group members, unless they are
-	 * explicitly overriding peer-group configuration.
-	 */
-	for (ALL_LIST_ELEMENTS(peer->group->peer, node, nnode, member)) {
-		/* Skip peers with overridden configuration. */
-		if (CHECK_FLAG(member->filter_override[afi][safi][direct],
-			       PEER_FT_ROUTE_MAP))
-			continue;
-
-		/* Set configuration on peer-group member. */
-		filter = &member->filter[afi][safi];
-		bgp_rmap_bind(&filter->map[direct], name);
-
-		/* Process peer route updates. */
-		peer_on_policy_change(member, afi, safi,
-				      (direct == RMAP_OUT) ? 1 : 0);
-	}
 	return 0;
 }
 
 /* Unset policy from the peer. */
 int peer_route_map_unset(struct peer *peer, afi_t afi, safi_t safi, int direct)
 {
-	struct peer *member;
 	struct bgp_filter *filter;
-	struct listnode *node, *nnode;
 
 	if (direct != RMAP_IN && direct != RMAP_OUT)
 		return BGP_ERR_INVALID_VALUE;
@@ -8108,43 +6672,12 @@ int peer_route_map_unset(struct peer *peer, afi_t afi, safi_t safi, int direct)
 	/* Unset override-flag unconditionally. */
 	UNSET_FLAG(peer->filter_override[afi][safi][direct], PEER_FT_ROUTE_MAP);
 
-	/* Inherit configuration from peer-group if peer is member. */
-	if (peer_group_active(peer)) {
-		PEER_RMAP_ATTR_INHERIT(peer, peer->group, filter[afi][safi].map[direct]);
-	} else {
-		/* Otherwise remove configuration from peer. */
-		filter = &peer->filter[afi][safi];
-		bgp_rmap_bind(&filter->map[direct], NULL);
-	}
+	/* Remove configuration from peer. */
+	filter = &peer->filter[afi][safi];
+	bgp_rmap_bind(&filter->map[direct], NULL);
 
-	/* Check if handling a regular peer. */
-	if (!CHECK_FLAG(peer->sflags, PEER_STATUS_GROUP)) {
-		/* Process peer route updates. */
-		peer_on_policy_change(peer, afi, safi,
-				      (direct == RMAP_OUT) ? 1 : 0);
-
-		/* Skip peer-group mechanics for regular peers. */
-		return 0;
-	}
-
-	/*
-	 * Remove configuration on all peer-group members, unless they are
-	 * explicitly overriding peer-group configuration.
-	 */
-	for (ALL_LIST_ELEMENTS(peer->group->peer, node, nnode, member)) {
-		/* Skip peers with overridden configuration. */
-		if (CHECK_FLAG(member->filter_override[afi][safi][direct],
-			       PEER_FT_ROUTE_MAP))
-			continue;
-
-		/* Remove configuration on peer-group member. */
-		filter = &member->filter[afi][safi];
-		bgp_rmap_bind(&filter->map[direct], NULL);
-
-		/* Process peer route updates. */
-		peer_on_policy_change(member, afi, safi,
-				      (direct == RMAP_OUT) ? 1 : 0);
-	}
+	/* Process peer route updates. */
+	peer_on_policy_change(peer, afi, safi, (direct == RMAP_OUT) ? 1 : 0);
 
 	return 0;
 }
@@ -8152,42 +6685,15 @@ int peer_route_map_unset(struct peer *peer, afi_t afi, safi_t safi, int direct)
 /* Set unsuppress-map to the peer. */
 int peer_unsuppress_map_set(struct peer *peer, afi_t afi, safi_t safi, const char *name)
 {
-	struct peer *member;
 	struct bgp_filter *filter;
-	struct listnode *node, *nnode;
 
 	/* Set configuration on peer. */
 	filter = &peer->filter[afi][safi];
 	bgp_rmap_bind(&filter->usmap, name);
 
-	/* Check if handling a regular peer. */
-	if (!CHECK_FLAG(peer->sflags, PEER_STATUS_GROUP)) {
-		/* Set override-flag and process peer route updates. */
-		SET_FLAG(peer->filter_override[afi][safi][0],
-			 PEER_FT_UNSUPPRESS_MAP);
-		peer_on_policy_change(peer, afi, safi, 1);
-
-		/* Skip peer-group mechanics for regular peers. */
-		return 0;
-	}
-
-	/*
-	 * Set configuration on all peer-group members, unless they are
-	 * explicitly overriding peer-group configuration.
-	 */
-	for (ALL_LIST_ELEMENTS(peer->group->peer, node, nnode, member)) {
-		/* Skip peers with overridden configuration. */
-		if (CHECK_FLAG(member->filter_override[afi][safi][0],
-			       PEER_FT_UNSUPPRESS_MAP))
-			continue;
-
-		/* Set configuration on peer-group member. */
-		filter = &member->filter[afi][safi];
-		bgp_rmap_bind(&filter->usmap, name);
-
-		/* Process peer route updates. */
-		peer_on_policy_change(member, afi, safi, 1);
-	}
+	/* Set override-flag and process peer route updates. */
+	SET_FLAG(peer->filter_override[afi][safi][0], PEER_FT_UNSUPPRESS_MAP);
+	peer_on_policy_change(peer, afi, safi, 1);
 
 	return 0;
 }
@@ -8195,48 +6701,17 @@ int peer_unsuppress_map_set(struct peer *peer, afi_t afi, safi_t safi, const cha
 /* Unset policy from the peer. */
 int peer_unsuppress_map_unset(struct peer *peer, afi_t afi, safi_t safi)
 {
-	struct peer *member;
 	struct bgp_filter *filter;
-	struct listnode *node, *nnode;
 
 	/* Unset override-flag unconditionally. */
 	UNSET_FLAG(peer->filter_override[afi][safi][0], PEER_FT_UNSUPPRESS_MAP);
 
-	/* Inherit configuration from peer-group if peer is member. */
-	if (peer_group_active(peer)) {
-		PEER_RMAP_ATTR_INHERIT(peer, peer->group, filter[afi][safi].usmap);
-	} else {
-		/* Otherwise remove configuration from peer. */
-		filter = &peer->filter[afi][safi];
-		bgp_rmap_bind(&filter->usmap, NULL);
-	}
+	/* Remove configuration from peer. */
+	filter = &peer->filter[afi][safi];
+	bgp_rmap_bind(&filter->usmap, NULL);
 
-	/* Check if handling a regular peer. */
-	if (!CHECK_FLAG(peer->sflags, PEER_STATUS_GROUP)) {
-		/* Process peer route updates. */
-		peer_on_policy_change(peer, afi, safi, 1);
-
-		/* Skip peer-group mechanics for regular peers. */
-		return 0;
-	}
-
-	/*
-	 * Remove configuration on all peer-group members, unless they are
-	 * explicitly overriding peer-group configuration.
-	 */
-	for (ALL_LIST_ELEMENTS(peer->group->peer, node, nnode, member)) {
-		/* Skip peers with overridden configuration. */
-		if (CHECK_FLAG(member->filter_override[afi][safi][0],
-			       PEER_FT_UNSUPPRESS_MAP))
-			continue;
-
-		/* Remove configuration on peer-group member. */
-		filter = &member->filter[afi][safi];
-		bgp_rmap_bind(&filter->usmap, NULL);
-
-		/* Process peer route updates. */
-		peer_on_policy_change(member, afi, safi, 1);
-	}
+	/* Process peer route updates. */
+	peer_on_policy_change(peer, afi, safi, 1);
 
 	return 0;
 }
@@ -8286,9 +6761,6 @@ int peer_maximum_prefix_set(struct peer *peer, afi_t afi, safi_t safi,
 			    uint32_t max, uint8_t threshold, int warning,
 			    uint16_t restart, bool force)
 {
-	struct peer *member;
-	struct listnode *node, *nnode;
-
 	/* Set flags and configuration on peer. */
 	peer_af_flag_set(peer, afi, safi, PEER_FLAG_MAX_PREFIX);
 
@@ -8307,78 +6779,17 @@ int peer_maximum_prefix_set(struct peer *peer, afi_t afi, safi_t safi,
 	peer->pmax_threshold[afi][safi] = threshold;
 	peer->pmax_restart[afi][safi] = restart;
 
-	/* Check if handling a regular peer. */
-	if (!CHECK_FLAG(peer->sflags, PEER_STATUS_GROUP)) {
-		/* Re-check if peer violates maximum-prefix. */
-		if ((peer_established(peer->connection)) &&
-		    (peer->afc[afi][safi]))
-			bgp_peer_pmax_check(peer, afi, safi);
-		else if (!peer_established(peer->connection))
-			peer_maximum_prefix_change_overflow(peer, afi, safi);
-
-		/* Skip peer-group mechanics for regular peers. */
-		return 0;
-	}
-
-	/*
-	 * Set flags and configuration on all peer-group members, unless they
-	 * are explicitly overriding peer-group configuration.
-	 */
-	for (ALL_LIST_ELEMENTS(peer->group->peer, node, nnode, member)) {
-		/* Skip peers with overridden configuration. */
-		if (CHECK_FLAG(member->af_flags_override[afi][safi],
-			       PEER_FLAG_MAX_PREFIX))
-			continue;
-
-		/* Set flag and configuration on peer-group member. */
-		member->pmax[afi][safi] = max;
-		member->pmax_threshold[afi][safi] = threshold;
-		member->pmax_restart[afi][safi] = restart;
-
-		if (force)
-			SET_FLAG(member->af_flags[afi][safi],
-				 PEER_FLAG_MAX_PREFIX_FORCE);
-		else
-			UNSET_FLAG(member->af_flags[afi][safi],
-				   PEER_FLAG_MAX_PREFIX_FORCE);
-
-		if (warning)
-			SET_FLAG(member->af_flags[afi][safi],
-				 PEER_FLAG_MAX_PREFIX_WARNING);
-		else
-			UNSET_FLAG(member->af_flags[afi][safi],
-				   PEER_FLAG_MAX_PREFIX_WARNING);
-
-		/* Re-check if peer violates maximum-prefix. */
-		if ((peer_established(member->connection)) &&
-		    (member->afc[afi][safi]))
-			bgp_peer_pmax_check(member, afi, safi);
-		else if (!peer_established(member->connection))
-			peer_maximum_prefix_change_overflow(member, afi, safi);
-	}
+	/* Re-check if peer violates maximum-prefix. */
+	if ((peer_established(peer->connection)) && (peer->afc[afi][safi]))
+		bgp_peer_pmax_check(peer, afi, safi);
+	else if (!peer_established(peer->connection))
+		peer_maximum_prefix_change_overflow(peer, afi, safi);
 
 	return 0;
 }
 
 int peer_maximum_prefix_unset(struct peer *peer, afi_t afi, safi_t safi)
 {
-	/* Inherit configuration from peer-group if peer is member. */
-	if (peer_group_active(peer)) {
-		peer_af_flag_inherit(peer, afi, safi, PEER_FLAG_MAX_PREFIX);
-		peer_af_flag_inherit(peer, afi, safi,
-				     PEER_FLAG_MAX_PREFIX_FORCE);
-		peer_af_flag_inherit(peer, afi, safi,
-				     PEER_FLAG_MAX_PREFIX_WARNING);
-		PEER_ATTR_INHERIT(peer, peer->group, pmax[afi][safi]);
-		PEER_ATTR_INHERIT(peer, peer->group, pmax_threshold[afi][safi]);
-		PEER_ATTR_INHERIT(peer, peer->group, pmax_restart[afi][safi]);
-
-		/* Trigger peer FSM to form neighborship using updated config */
-		peer_maximum_prefix_change_overflow(peer, afi, safi);
-
-		return 0;
-	}
-
 	/* Remove flags and configuration from peer. */
 	peer_af_flag_unset(peer, afi, safi, PEER_FLAG_MAX_PREFIX);
 	peer_af_flag_unset(peer, afi, safi, PEER_FLAG_MAX_PREFIX_FORCE);
@@ -8387,37 +6798,7 @@ int peer_maximum_prefix_unset(struct peer *peer, afi_t afi, safi_t safi)
 	peer->pmax_threshold[afi][safi] = 0;
 	peer->pmax_restart[afi][safi] = 0;
 
-	/*
-	 * Remove flags and configuration from all peer-group members, unless
-	 * they are explicitly overriding peer-group configuration.
-	 */
-	if (CHECK_FLAG(peer->sflags, PEER_STATUS_GROUP)) {
-		struct peer *member;
-		struct listnode *node;
-
-		for (ALL_LIST_ELEMENTS_RO(peer->group->peer, node, member)) {
-			/* Skip peers with overridden configuration. */
-			if (CHECK_FLAG(member->af_flags_override[afi][safi],
-				       PEER_FLAG_MAX_PREFIX))
-				continue;
-
-			/* Remove flag and configuration on peer-group member.
-			 */
-			UNSET_FLAG(member->af_flags[afi][safi],
-				   PEER_FLAG_MAX_PREFIX);
-			UNSET_FLAG(member->af_flags[afi][safi],
-				   PEER_FLAG_MAX_PREFIX_FORCE);
-			UNSET_FLAG(member->af_flags[afi][safi],
-				   PEER_FLAG_MAX_PREFIX_WARNING);
-			member->pmax[afi][safi] = 0;
-			member->pmax_threshold[afi][safi] = 0;
-			member->pmax_restart[afi][safi] = 0;
-
-			peer_maximum_prefix_change_overflow(member, afi, safi);
-		}
-	} else {
-		peer_maximum_prefix_change_overflow(peer, afi, safi);
-	}
+	peer_maximum_prefix_change_overflow(peer, afi, safi);
 
 	return 0;
 }
@@ -8431,81 +6812,21 @@ void peer_maximum_prefix_out_refresh_routes(struct peer *peer, afi_t afi,
 int peer_maximum_prefix_out_set(struct peer *peer, afi_t afi, safi_t safi,
 				uint32_t max)
 {
-	struct peer *member;
-	struct listnode *node, *nnode;
-
-	/* Set flag on peer and peer-group member if any */
 	peer_af_flag_set(peer, afi, safi, PEER_FLAG_MAX_PREFIX_OUT);
 	/* Set configuration on peer. */
 	peer->pmax_out[afi][safi] = max;
 
-	/* Check if handling a regular peer. */
-	if (!CHECK_FLAG(peer->sflags, PEER_STATUS_GROUP)) {
-		/* Skip peer-group mechanics for regular peers. */
-		peer_maximum_prefix_out_refresh_routes(peer, afi, safi);
-		return 0;
-	}
-
-	/*
-	 * Set flag and configuration on all peer-group members, unless they
-	 * are explicitly overriding peer-group configuration.
-	 */
-	for (ALL_LIST_ELEMENTS(peer->group->peer, node, nnode, member)) {
-		/* Skip peers with overridden configuration. */
-		if (CHECK_FLAG(member->af_flags_override[afi][safi],
-			       PEER_FLAG_MAX_PREFIX_OUT))
-			continue;
-
-		/* Set configuration on peer-group member. */
-		member->pmax_out[afi][safi] = max;
-
-		peer_maximum_prefix_out_refresh_routes(member, afi, safi);
-	}
+	peer_maximum_prefix_out_refresh_routes(peer, afi, safi);
 	return 0;
 }
 
 int peer_maximum_prefix_out_unset(struct peer *peer, afi_t afi, safi_t safi)
 {
-	struct peer *member;
-	struct listnode *node;
-	/* Inherit configuration from peer-group if peer is member. */
-	if (peer_group_active(peer)) {
-		peer_af_flag_inherit(peer, afi, safi, PEER_FLAG_MAX_PREFIX_OUT);
-		PEER_ATTR_INHERIT(peer, peer->group, pmax_out[afi][safi]);
-
-		peer_maximum_prefix_out_refresh_routes(peer, afi, safi);
-		return 0;
-	}
-
 	/* Remove flag and configuration from peer. */
 	peer_af_flag_unset(peer, afi, safi, PEER_FLAG_MAX_PREFIX_OUT);
 	peer->pmax_out[afi][safi] = 0;
 
-	/* Check if handling a regular peer. */
-	if (!CHECK_FLAG(peer->sflags, PEER_STATUS_GROUP)) {
-		/* Skip peer-group mechanics for regular peers. */
-		peer_maximum_prefix_out_refresh_routes(peer, afi, safi);
-		return 0;
-	}
-
-	/*
-	 * Remove flag and configuration from all peer-group members, unless
-	 * they are explicitly overriding peer-group configuration.
-	 */
-	for (ALL_LIST_ELEMENTS_RO(peer->group->peer, node, member)) {
-		/* Skip peers with overridden configuration. */
-		if (CHECK_FLAG(member->af_flags_override[afi][safi],
-			       PEER_FLAG_MAX_PREFIX_OUT))
-			continue;
-
-		/* Remove flag and configuration on peer-group member.
-		 */
-		UNSET_FLAG(member->af_flags[afi][safi],
-			   PEER_FLAG_MAX_PREFIX_OUT);
-		member->pmax_out[afi][safi] = 0;
-
-		peer_maximum_prefix_out_refresh_routes(member, afi, safi);
-	}
+	peer_maximum_prefix_out_refresh_routes(peer, afi, safi);
 	return 0;
 }
 
@@ -8519,23 +6840,8 @@ int peer_maximum_prefix_out_unset(struct peer *peer, afi_t afi, safi_t safi)
  */
 int is_ebgp_multihop_configured(struct peer *peer)
 {
-	struct peer_group *group;
-	struct listnode *node, *nnode;
-	struct peer *peer1;
-
-	if (CHECK_FLAG(peer->sflags, PEER_STATUS_GROUP)) {
-		group = peer->group;
-		if ((peer_sort(peer) != BGP_PEER_IBGP) && (group->conf->ttl != BGP_DEFAULT_TTL))
-			return 1;
-
-		for (ALL_LIST_ELEMENTS(group->peer, node, nnode, peer1)) {
-			if ((peer_sort(peer1) != BGP_PEER_IBGP) && (peer1->ttl != BGP_DEFAULT_TTL))
-				return 1;
-		}
-	} else {
-		if ((peer_sort(peer) != BGP_PEER_IBGP) && (peer->ttl != BGP_DEFAULT_TTL))
-			return 1;
-	}
+	if ((peer_sort(peer) != BGP_PEER_IBGP) && (peer->ttl != BGP_DEFAULT_TTL))
+		return 1;
 	return 0;
 }
 
@@ -8547,22 +6853,7 @@ int is_ebgp_multihop_configured(struct peer *peer)
  */
 static int peer_ebgp_multihop_cfg(struct peer *peer)
 {
-	struct peer_group *group;
-	struct listnode *node, *nnode;
-	struct peer *member;
-
-	if (CHECK_FLAG(peer->sflags, PEER_STATUS_GROUP)) {
-		group = peer->group;
-		if (group->conf->cfg_ttl != 0)
-			return 1;
-
-		for (ALL_LIST_ELEMENTS(group->peer, node, nnode, member))
-			if (member->cfg_ttl != 0)
-				return 1;
-	} else if (peer->cfg_ttl != 0) {
-		return 1;
-	} else if (peer_group_active(peer) && peer->group->conf->cfg_ttl != 0) {
-		/* Member with no own multihop but inheriting it from the group. */
+	if (peer->cfg_ttl != 0) {
 		return 1;
 	}
 	return 0;
@@ -8601,24 +6892,9 @@ static void peer_gtsm_hops_write(struct peer *peer, int gtsm_hops)
 /* Set # of hops between us and BGP peer. */
 int peer_ttl_security_hops_set(struct peer *peer, int gtsm_hops)
 {
-	struct peer_group *group;
-	struct peer *member;
-	struct listnode *node, *nnode;
-
 	if (bgp_debug_neighbor_events(peer))
 		zlog_debug("%s: set gtsm_hops to %d for %s", __func__,
 			   gtsm_hops, peer->host);
-
-	/* We cannot configure ttl-security hops when ebgp-multihop is already
-	   set.  For non peer-groups, the check is simple.  For peer-groups,
-	   it's
-	   slightly messy, because we need to check both the peer-group
-	   structure
-	   and all peer-group members for any trace of ebgp-multihop
-	   configuration
-	   before actually applying the ttl-security rules.  Cisco really made a
-	   mess of this configuration parameter, and OpenBGPD got it right.
-	*/
 
 	/*
 	 * ebgp-multihop and ttl-security are mutually exclusive. Reject here
@@ -8629,45 +6905,18 @@ int peer_ttl_security_hops_set(struct peer *peer, int gtsm_hops)
 	if (peer->gtsm_hops == BGP_GTSM_HOPS_DISABLED && peer_ebgp_multihop_cfg(peer))
 		return BGP_ERR_NO_EBGP_MULTIHOP_WITH_TTLHACK;
 
-	if (!CHECK_FLAG(peer->sflags, PEER_STATUS_GROUP)) {
-		peer_gtsm_hops_write(peer, gtsm_hops);
-		return 0;
-	}
-
-	/* the group's hop count, written over every member's */
-	group = peer->group;
-	group->conf->gtsm_hops = gtsm_hops;
-	for (ALL_LIST_ELEMENTS(group->peer, node, nnode, member))
-		peer_gtsm_hops_write(member, gtsm_hops);
-
+	peer_gtsm_hops_write(peer, gtsm_hops);
 	return 0;
 }
 
-/*
- * A member takes its group's hop count, any other peer none; removed on a
- * group, it is removed from every member. It has no refusal.
- */
+/* It has no refusal. */
 int peer_ttl_security_hops_unset(struct peer *peer)
 {
-	struct peer_group *group;
-	struct peer *member;
-	struct listnode *node, *nnode;
-
 	if (bgp_debug_neighbor_events(peer))
 		zlog_debug("%s: set gtsm_hops to zero for %s", __func__,
 			   peer->host);
 
-	if (!CHECK_FLAG(peer->sflags, PEER_STATUS_GROUP)) {
-		peer_gtsm_hops_write(peer, peer_group_active(peer) ? peer->group->conf->gtsm_hops
-								   : BGP_GTSM_HOPS_DISABLED);
-		return 0;
-	}
-
-	group = peer->group;
-	group->conf->gtsm_hops = BGP_GTSM_HOPS_DISABLED;
-	for (ALL_LIST_ELEMENTS(group->peer, node, nnode, member))
-		peer_gtsm_hops_write(member, BGP_GTSM_HOPS_DISABLED);
-
+	peer_gtsm_hops_write(peer, BGP_GTSM_HOPS_DISABLED);
 	return 0;
 }
 
@@ -8741,18 +6990,6 @@ void peer_rtt_shutdown_trip(struct peer *peer, const char *reason)
 
 bool peer_rtt_shutdown_release(struct peer *peer)
 {
-	struct peer *member;
-	struct listnode *node, *nnode;
-	bool released = false;
-
-	if (CHECK_FLAG(peer->sflags, PEER_STATUS_GROUP)) {
-		for (ALL_LIST_ELEMENTS(peer->group->peer, node, nnode, member))
-			if (!CHECK_FLAG(member->flags_override, PEER_FLAG_RTT_SHUTDOWN) &&
-			    peer_rtt_shutdown_release(member))
-				released = true;
-		return released;
-	}
-
 	if (!CHECK_FLAG(peer->sflags, PEER_STATUS_RTT_SHUTDOWN))
 		return false;
 
