@@ -769,9 +769,12 @@ static void ospf6_zebra_connected(struct zclient *zclient)
 	struct listnode *node;
 
 	zclient_send_reg_requests(zclient, VRF_DEFAULT);
-	for (ALL_LIST_ELEMENTS_RO(om6->ospf6, node, ospf6))
+	for (ALL_LIST_ELEMENTS_RO(om6->ospf6, node, ospf6)) {
 		if (ospf6->vrf_id != VRF_DEFAULT)
 			ospf6_zebra_vrf_register(ospf6);
+		if (ospf6->nssa_default_import_check.refcnt)
+			ospf6_zebra_import_default_route(ospf6, false);
+	}
 
 	/* Activate graceful restart if configured. */
 	for (ALL_LIST_ELEMENTS_RO(om6->ospf6, node, ospf6)) {

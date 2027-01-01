@@ -2022,6 +2022,9 @@ static void ospf_zebra_connected(struct zclient *zclient)
 		if (ospf->vrf_id != VRF_DEFAULT)
 			ospf_zebra_vrf_register(ospf);
 
+		if (ospf->nssa_default_import_check.refcnt)
+			ospf_zebra_import_default_route(ospf, false);
+
 		/* Replay existing OSPF routes to the (re)connected Zebra so a
 		 * restarted Zebra rebuilds its OSPF RIB state.
 		 */
