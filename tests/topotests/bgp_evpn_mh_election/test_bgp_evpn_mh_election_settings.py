@@ -157,3 +157,28 @@ def test_refused(tgen, election, message):
     entry["frr-services:ethernet-segment"][0]["df-election"].update(settings)
     path = segment_path(lab.ONE.port)
     edits_refused(tgen.gears["leaf1"], [("replace", path, entry)], message, [path])
+
+
+RANGES = {"evi-range": [{"start": 1, "end": 5}]}
+STAYS = {"non-revertive": True}
+
+
+@pytest.mark.parametrize(
+    "before, then",
+    ((RANGES, STAYS), (STAYS, RANGES), ({}, dict(RANGES, **STAYS))),
+    ids=("ranges-first", "stay-first", "at-once"),
+)
+def test_non_revertive_beside_ranges(tgen, before, then):
+    "One segment has one of the two, whichever comes first."
+    leaf = tgen.gears["leaf1"]
+    path = segment_path(lab.ONE.port)
+    lab.edit_segment(leaf, lab.ONE, **before)
+    try:
+        edits_refused(
+            leaf,
+            [("merge", path + "/df-election", {"frr-services:df-election": then})],
+            "non-revertive does not work beside evi-range yet",
+            [path],
+        )
+    finally:
+        lab.edit_segment(leaf, lab.ONE)

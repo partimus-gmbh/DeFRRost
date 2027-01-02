@@ -21,6 +21,7 @@ for case in [
     "another ESI and election, zebra first",
     "ranges are taken and not said",
     "ranges are refused",
+    "a node that is to stay beside ranges is refused",
     "a policy takes the community out",
     "two communities say what none does",
     "the members are shown",
