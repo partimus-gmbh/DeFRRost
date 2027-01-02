@@ -4838,11 +4838,16 @@ static void bgp_show_peer_afi(struct vty *vty, struct peer *p, afi_t afi, safi_t
 						     "privateAsNumsRemovedInUpdatesToNbr");
 
 		if (CHECK_FLAG(p->af_flags[afi][safi], PEER_FLAG_ALLOWAS_IN)) {
-			if (CHECK_FLAG(p->af_flags[afi][safi], PEER_FLAG_ALLOWAS_IN_ORIGIN))
+			if (p->own_as[afi][safi].allowance.kind == OWN_AS_ORIGIN)
 				json_object_boolean_true_add(json_addr, "allowAsInOrigin");
+			else if (p->own_as[afi][safi].allowance.kind == OWN_AS_UNLIMITED)
+				json_object_boolean_true_add(json_addr, "allowAsInUnlimited");
 			else
 				json_object_int_add(json_addr, "allowAsInCount",
-						    p->allowas_in[afi][safi]);
+						    p->own_as[afi][safi].allowance.number);
+
+			if (p->own_as[afi][safi].allowance.only_consecutive)
+				json_object_boolean_true_add(json_addr, "allowAsInOnlyConsecutive");
 
 			if (p->allowas_in_rmap[afi][safi].name)
 				json_object_string_add(json_addr, "allowAsInRouteMap",
@@ -5105,11 +5110,17 @@ static void bgp_show_peer_afi(struct vty *vty, struct peer *p, afi_t afi, safi_t
 			vty_out(vty, "  Private AS numbers removed in updates to this neighbor\n");
 
 		if (CHECK_FLAG(p->af_flags[afi][safi], PEER_FLAG_ALLOWAS_IN)) {
-			if (CHECK_FLAG(p->af_flags[afi][safi], PEER_FLAG_ALLOWAS_IN_ORIGIN))
+			if (p->own_as[afi][safi].allowance.kind == OWN_AS_ORIGIN)
 				vty_out(vty, "  Local AS allowed as path origin\n");
+			else if (p->own_as[afi][safi].allowance.kind == OWN_AS_UNLIMITED)
+				vty_out(vty, "  Local AS allowed in path, unlimited occurrences\n");
 			else
 				vty_out(vty, "  Local AS allowed in path, %d occurrences\n",
-					p->allowas_in[afi][safi]);
+					p->own_as[afi][safi].allowance.number);
+
+			if (p->own_as[afi][safi].allowance.only_consecutive)
+				vty_out(vty,
+					"  Local AS allowed in consecutive occurrences only\n");
 
 			if (p->allowas_in_rmap[afi][safi].name)
 				vty_out(vty, "  Local AS allowed with route-map: %s\n",
@@ -9383,32 +9394,22 @@ static void bgp_config_write_peer_af(struct vty *vty, struct bgp *bgp,
 		vty_out(vty, "  neighbor %s nexthop-local unchanged\n", addr);
 	}
 
-	/* allowas-in <1-10> */
+	/* allowas-in */
 	if (peergroup_af_flag_check(peer, afi, safi, PEER_FLAG_ALLOWAS_IN)) {
-		if (peer->allowas_in_rmap[afi][safi].name) {
-			/* allowas-in with route-map */
-			if (peer_af_flag_check(peer, afi, safi, PEER_FLAG_ALLOWAS_IN_ORIGIN)) {
-				vty_out(vty, "  neighbor %s allowas-in route-map %s origin\n",
-					addr, peer->allowas_in_rmap[afi][safi].name);
-			} else if (peer->allowas_in[afi][safi] == BGP_ALLOWAS_IN_DEFAULT) {
-				vty_out(vty, "  neighbor %s allowas-in route-map %s\n", addr,
-					peer->allowas_in_rmap[afi][safi].name);
-			} else {
-				vty_out(vty, "  neighbor %s allowas-in route-map %s %d\n", addr,
-					peer->allowas_in_rmap[afi][safi].name,
-					peer->allowas_in[afi][safi]);
-			}
-		} else {
-			/* regular allowas-in without filtering */
-			if (peer_af_flag_check(peer, afi, safi, PEER_FLAG_ALLOWAS_IN_ORIGIN)) {
-				vty_out(vty, "  neighbor %s allowas-in origin\n", addr);
-			} else if (peer->allowas_in[afi][safi] == BGP_ALLOWAS_IN_DEFAULT) {
-				vty_out(vty, "  neighbor %s allowas-in\n", addr);
-			} else {
-				vty_out(vty, "  neighbor %s allowas-in %d\n", addr,
-					peer->allowas_in[afi][safi]);
-			}
-		}
+		const struct own_as_allowance *own_as = &peer->own_as[afi][safi].allowance;
+
+		vty_out(vty, "  neighbor %s allowas-in", addr);
+		if (peer->allowas_in_rmap[afi][safi].name)
+			vty_out(vty, " route-map %s", peer->allowas_in_rmap[afi][safi].name);
+		if (own_as->kind == OWN_AS_ORIGIN)
+			vty_out(vty, " origin");
+		else if (own_as->kind == OWN_AS_UNLIMITED)
+			vty_out(vty, " unlimited");
+		else if (own_as->number != BGP_ALLOWAS_IN_DEFAULT)
+			vty_out(vty, " %u", own_as->number);
+		if (own_as->only_consecutive)
+			vty_out(vty, " only-consecutive");
+		vty_out(vty, "\n");
 	}
 
 	/* accept-own */

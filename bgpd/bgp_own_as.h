@@ -1,0 +1,196 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+/*
+ * Copyright (c) 2026 Robin Christ for partimus GmbH
+ */
+
+/*
+ * How often an AS of this router may stand in the path of a route: where an AS
+ * stands in a path, what an allowance says to it, what a receipt asks for, and
+ * what follows for the VRFs when a neighbor's setting changes. Functions
+ * without I/O and without state, but for those that begin with bgp_.
+ *
+ * The elements of a path are the ASes of its sequences and its sets, a set as a
+ * whole. An AS that stands in a set twice counts twice. Where one segment of a
+ * sequence ends and the next begins says nothing, and an empty segment is no
+ * element. A run is a row of the same AS side by side, as long as it goes. A
+ * set is always a run of its own.
+ */
+
+#ifndef _FRR_BGP_OWN_AS_H
+#define _FRR_BGP_OWN_AS_H
+
+#include "asn.h"
+
+struct aspath;
+struct attr;
+struct bgp_dest;
+struct bgp_labels;
+struct peer;
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+enum aspath_scope {
+	/* every segment, a confederation's as the others */
+	ASPATH_SCOPE_ALL,
+	/* the segments of a confederation taken out first, the rest is one path */
+	ASPATH_SCOPE_PUBLIC,
+};
+
+/* What a path says of one AS */
+struct aspath_as_facts {
+	/* its members of the path */
+	uint32_t count;
+	/* the runs of it */
+	uint32_t separate;
+	/* the members of its longest run */
+	uint32_t longest;
+	/* it stands in the first run, in one before the last, in the last */
+	bool neighbor;
+	bool transit;
+	bool origin;
+};
+
+/* No path is an empty one. */
+extern struct aspath_as_facts aspath_as_facts(const struct aspath *aspath, as_t as,
+					      enum aspath_scope scope);
+
+enum own_as_kind {
+	OWN_AS_NONE = 0,
+	/* in as many elements as the number */
+	OWN_AS_COUNT,
+	OWN_AS_UNLIMITED,
+	/* in any number where the AS is the origin */
+	OWN_AS_ORIGIN,
+};
+
+/* What is allowed. All zero: nothing. */
+struct own_as_allowance {
+	enum own_as_kind kind;
+	/* of OWN_AS_COUNT */
+	uint8_t number;
+	/* and only in one run */
+	bool only_consecutive;
+};
+
+/* A route whose path says facts of an AS of this router is accepted. */
+extern bool own_as_accepts(const struct aspath_as_facts *facts,
+			   const struct own_as_allowance *allowance);
+
+extern bool own_as_allowance_same(const struct own_as_allowance *a,
+				  const struct own_as_allowance *b);
+
+/* The ASes of this router that a received path is asked for */
+struct own_as_receiver {
+	/* of the instance */
+	as_t as;
+	/* the other one toward this neighbor, 0: none */
+	as_t local_as;
+	/* receipt has put local_as in front of the path */
+	bool prepended;
+	/* 0: no confederation */
+	as_t confed_id;
+};
+
+/* The policy that says for which routes the allowance is */
+enum own_as_gate {
+	/* there is one, and it has not run for this route */
+	OWN_AS_GATE_UNASKED,
+	/* or there is none */
+	OWN_AS_GATE_PERMITS,
+	OWN_AS_GATE_DENIES,
+};
+
+enum own_as_receipt {
+	OWN_AS_ACCEPTED,
+	OWN_AS_REFUSED,
+	OWN_AS_REFUSED_CONFED,
+	/* OWN_AS_GATE_UNASKED alone: its answer decides */
+	OWN_AS_ASK_GATE,
+};
+
+/*
+ * The decision of a receipt about a path: of the one that arrives, and of one
+ * that is stored when the setting it was accepted with is another now.
+ */
+extern enum own_as_receipt own_as_receipt(const struct aspath *aspath,
+					  const struct own_as_receiver *receiver,
+					  const struct own_as_allowance *allowance,
+					  enum own_as_gate gate);
+
+/*
+ * The same for attr as a route of peer to dest, with the setting it has now.
+ * Runs the route-map of the setting where that decides, on a copy.
+ */
+extern enum own_as_receipt bgp_own_as_receipt(struct peer *peer, afi_t afi, safi_t safi,
+					      struct bgp_dest *dest, struct attr *attr,
+					      struct bgp_labels *labels);
+
+/*
+ * The version of a setting: it says whether a stored path was judged with the
+ * setting of now. One counter gives them all, so none comes twice, and at its
+ * end it gives none: a path without a version, or at a setting without one, is
+ * not judged.
+ */
+#define OWN_AS_VERSION_NONE 0
+/* of a setting that has not changed since its neighbor was made */
+#define OWN_AS_VERSION_MADE 1
+#define OWN_AS_VERSION_BITS 24
+#define OWN_AS_VERSION_MAX  ((1U << OWN_AS_VERSION_BITS) - 1)
+
+struct own_as_versions {
+	/* the last one given, OWN_AS_VERSION_NONE: at its end */
+	uint32_t last;
+	/* the first one of the transition that is open */
+	uint32_t first;
+};
+
+/* A neighbor's setting in one family */
+struct own_as_setting {
+	struct own_as_allowance allowance;
+	uint32_t version;
+	/* the version in front of the transition that gave version */
+	uint32_t before;
+};
+
+extern void own_as_versions_open(struct own_as_versions *versions);
+extern void own_as_setting_changed(struct own_as_setting *setting,
+				   struct own_as_versions *versions);
+extern bool own_as_setting_is_new(const struct own_as_setting *setting, uint32_t first);
+extern bool own_as_judged(const struct own_as_setting *setting, uint32_t version);
+
+/* Whose imports of a stored path a changed setting concerns */
+enum own_as_ask {
+	/* a receipt would refuse it now: nobody has it any more */
+	OWN_AS_ASK_NOBODY,
+	/* the VRFs whose AS stands in the path: the others never refused it */
+	OWN_AS_ASK_IN_PATH,
+	/* it may have been kept from every one */
+	OWN_AS_ASK_EVERYBODY,
+};
+
+/*
+ * version: the one receipt judged the path with. receipt: its decision with the
+ * setting of now. without: its decision where nothing is allowed, which no
+ * setting refuses more than.
+ */
+extern enum own_as_ask own_as_change_asks(const struct own_as_setting *setting, uint32_t version,
+					  enum own_as_receipt receipt, enum own_as_receipt without);
+/*
+ * A stored route with attr whose version is not the one of peer's setting: a
+ * change may have kept it from the VRFs since. The same route again is then a
+ * new one for them.
+ */
+extern bool bgp_own_as_may_be_held_back(const struct peer *peer, afi_t afi, safi_t safi,
+					const struct attr *attr, uint32_t version);
+/* own_as_change_asks() for attr as a stored route of peer to dest */
+extern enum own_as_ask bgp_own_as_change_asks(struct peer *peer, afi_t afi, safi_t safi,
+					      struct bgp_dest *dest, struct attr *attr,
+					      struct bgp_labels *labels, uint32_t version);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* _FRR_BGP_OWN_AS_H */

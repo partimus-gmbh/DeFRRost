@@ -158,6 +158,8 @@ bgpd/bgp_neighbor_cfg.c
 bgpd/bgp_neighbor_cfg.h
 bgpd/bgp_nhg_wait.c
 bgpd/bgp_nhg_wait.h
+bgpd/bgp_own_as.c
+bgpd/bgp_own_as.h
 bgpd/bgp_path.c
 bgpd/bgp_path.h
 bgpd/bgp_path_nht.c
@@ -514,6 +516,7 @@ tests/bgpd/test_bgp_nht_search.h
 tests/bgpd/test_bgp_nht_told.c
 tests/bgpd/test_bgp_nht_vrf_link.c
 tests/bgpd/test_bgp_nht_vrf_link.h
+tests/bgpd/test_bgp_own_as.c
 tests/bgpd/test_bgp_own_macs.c
 tests/bgpd/test_bgp_own_macs.h
 tests/bgpd/test_bgp_path_answer.c
@@ -559,6 +562,8 @@ tests/bgpd/test_bgp_vpn_label.c
 tests/bgpd/test_bgp_vpn_label.h
 tests/bgpd/test_bgp_vpn_leak.c
 tests/bgpd/test_bgp_vpn_leak.h
+tests/bgpd/test_bgp_vpn_own_as.c
+tests/bgpd/test_bgp_vpn_own_as.h
 tests/bgpd/test_bgp_vpn_policy.c
 tests/bgpd/test_bgp_vpn_policy.h
 tests/bgpd/test_bgp_vrf_device.c

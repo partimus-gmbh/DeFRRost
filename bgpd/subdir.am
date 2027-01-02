@@ -77,6 +77,7 @@ bgpd_libbgp_a_SOURCES = \
 	bgpd/bgp_nexthop.c \
 	bgpd/bgp_nht.c \
 	bgpd/bgp_open.c \
+	bgpd/bgp_own_as.c \
 	bgpd/bgp_packet.c \
 	bgpd/bgp_path.c \
 	bgpd/bgp_path_walk.c \
@@ -233,6 +234,7 @@ noinst_HEADERS += \
 	bgpd/bgp_nexthop.h \
 	bgpd/bgp_nht.h \
 	bgpd/bgp_open.h \
+	bgpd/bgp_own_as.h \
 	bgpd/bgp_packet.h \
 	bgpd/bgp_path.h \
 	bgpd/bgp_path_walk.h \

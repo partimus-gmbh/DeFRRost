@@ -1370,14 +1370,63 @@ Configuring Peers
    This is because the conditional advertisement feature has its own timers to
    trigger the advertisement/scanning of desired routes.
 
-In the model, ``allow-own-as`` of a neighbor's address family accepts
-routes whose AS path holds this router's AS up to that many times, or
-``origin``: when the AS is the origin AS. ``allow-own-as-route-map`` limits
-it to the routes the route-map permits; the route-map only matches, its
-set actions are refused. The route-map needs ``allow-own-as``, written at
-the neighbor or inherited from its group, and a route-map that is bound
-cannot be deleted. A group's values reach its members, a member's own
-value wins.
+In the model, ``allow-own-as`` of a neighbor's address family says how often
+an AS of this router may stand in the AS path of a route:
+
+- a number from 0 to 255: up to that many times. 0 allows none, as no value
+  does, and hides the number of the group.
+- ``unlimited``: in any number.
+- ``origin``: in any number where the AS is the origin AS, the last one of the
+  path. An AS set at the end of a path is its origin as a whole.
+
+With ``allow-own-as-only-consecutive`` true a route is accepted only if the
+occurrences stand side by side, as prepending writes them. ``unlimited`` with
+it means that the route came through the AS once, prepended as often as it
+likes.
+
+Each AS of this router is asked for by itself: on receipt the AS of the
+instance, a ``local-as`` toward the neighbor and the confederation identifier,
+and when a VRF imports the route the AS of that VRF. A ``local-as`` that is
+prepended on receipt counts as one occurrence. Without ``allow-own-as``, or
+with 0, that one is accepted. Behind the prepended ``local-as`` a route that
+has the AS once more is refused by ``allow-own-as-only-consecutive``, because
+the neighbor's AS stands between the two.
+
+A VRF takes the setting of the neighbor that sent the route: the one of the VPN
+family for a route received by VPN, and the one of the unicast family for a
+route that another instance received and exports. For a route that came by EVPN
+it is the setting of the EVPN neighbor in the VPN or the unicast family, not the
+one in EVPN, and ``origin`` allows nothing there.
+
+A change takes effect with the commit, without a new route from the neighbor.
+The routes that are stored are judged by the new setting: a VRF gets those that
+receipt and the VRF accept now and loses the others, also while the neighbor is
+away and its routes are kept by graceful restart. The neighbor's routes are then
+received again, from the stored input or by a route refresh. If an import policy
+writes an AS of this router into a path, or takes one out, the stored path
+answers until then, so a VRF can lose such a route for that time. A commit that
+changes the setting of any number of neighbors walks the VPN table of the family
+once, in which time bgpd does nothing else: about half a second for 1,000,000
+routes and 100 VRFs, a quarter of what one more route target of a VRF costs.
+
+.. note::
+
+   A VRF accepts its AS at the origin where the neighbor has ``origin``. A
+   stored configuration with ``origin`` can so bring routes into a VRF that it
+   did not import before.
+
+In a confederation this router sends no neighbor a route whose path holds the
+confederation identifier outside of confederation segments, whatever the
+receiver allows.
+
+``allow-own-as-route-map`` limits ``allow-own-as`` to the routes the
+route-map permits; the route-map only matches, its set actions are refused. It
+is asked on receipt. A VRF does not know its answer: it takes a number or
+``unlimited`` as it stands, and ``origin`` beside a route-map allows nothing
+there. The route-map and ``allow-own-as-only-consecutive`` need
+``allow-own-as``, written at the neighbor or inherited from its group, and a
+route-map that is bound cannot be deleted. A group's values reach its members, a
+member's own value wins.
 
 ``orf-prefix-list`` of a neighbor's unicast, multicast or labeled unicast
 family is the address prefix Outbound Route Filtering capability (RFC 5291,
