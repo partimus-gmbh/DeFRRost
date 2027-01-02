@@ -4755,6 +4755,8 @@ static void bgp_show_neighbor_graceful_restart_time(struct vty *vty, struct peer
 static void bgp_show_peer_afi(struct vty *vty, struct peer *p, afi_t afi, safi_t safi,
 			      bool use_json, json_object *json_neigh)
 {
+	const enum bgp_addpath_strat addpath =
+		p->addpath_type[afi][bgp_cfg_safi(BGP_CFG_ADDPATH_TX, safi)];
 	int pfx_rcd_safi;
 	struct bgp_filter *filter;
 	struct peer_af *paf;
@@ -4843,27 +4845,30 @@ static void bgp_show_peer_afi(struct vty *vty, struct peer *p, afi_t afi, safi_t
 			json_object_boolean_true_add(json_addr,
 						     "privateAsNumsRemovedInUpdatesToNbr");
 
-		if (CHECK_FLAG(p->af_flags[afi][safi], PEER_FLAG_ALLOWAS_IN)) {
-			if (p->own_as[afi][safi].allowance.kind == OWN_AS_ORIGIN)
+		if (CHECK_FLAG(p->af_flags[afi][bgp_cfg_safi(BGP_CFG_RX_PATH, safi)],
+			       PEER_FLAG_ALLOWAS_IN)) {
+			const struct own_as_setting *own_as = bgp_peer_own_as(p, afi, safi);
+			const struct bgp_rmap *own_as_policy = bgp_peer_own_as_policy(p, afi, safi);
+
+			if (own_as->allowance.kind == OWN_AS_ORIGIN)
 				json_object_boolean_true_add(json_addr, "allowAsInOrigin");
-			else if (p->own_as[afi][safi].allowance.kind == OWN_AS_UNLIMITED)
+			else if (own_as->allowance.kind == OWN_AS_UNLIMITED)
 				json_object_boolean_true_add(json_addr, "allowAsInUnlimited");
 			else
 				json_object_int_add(json_addr, "allowAsInCount",
-						    p->own_as[afi][safi].allowance.number);
+						    own_as->allowance.number);
 
-			if (p->own_as[afi][safi].allowance.only_consecutive)
+			if (own_as->allowance.only_consecutive)
 				json_object_boolean_true_add(json_addr, "allowAsInOnlyConsecutive");
 
-			if (p->allowas_in_rmap[afi][safi].name)
+			if (own_as_policy->name)
 				json_object_string_add(json_addr, "allowAsInRouteMap",
-						       p->allowas_in_rmap[afi][safi].name);
+						       own_as_policy->name);
 		}
 
-		if (p->addpath_type[afi][safi] != BGP_ADDPATH_NONE)
+		if (addpath != BGP_ADDPATH_NONE)
 			json_object_boolean_true_add(json_addr,
-						     bgp_addpath_names(p->addpath_type[afi][safi])
-							     ->type_json_name);
+						     bgp_addpath_names(addpath)->type_json_name);
 
 		if (CHECK_FLAG(p->af_flags[afi][safi], PEER_FLAG_AS_OVERRIDE))
 			json_object_string_add(json_addr, "overrideASNsInOutboundUpdates",
@@ -5117,27 +5122,30 @@ static void bgp_show_peer_afi(struct vty *vty, struct peer *p, afi_t afi, safi_t
 		else if (CHECK_FLAG(p->af_flags[afi][safi], PEER_FLAG_REMOVE_PRIVATE_AS))
 			vty_out(vty, "  Private AS numbers removed in updates to this neighbor\n");
 
-		if (CHECK_FLAG(p->af_flags[afi][safi], PEER_FLAG_ALLOWAS_IN)) {
-			if (p->own_as[afi][safi].allowance.kind == OWN_AS_ORIGIN)
+		if (CHECK_FLAG(p->af_flags[afi][bgp_cfg_safi(BGP_CFG_RX_PATH, safi)],
+			       PEER_FLAG_ALLOWAS_IN)) {
+			const struct own_as_setting *own_as = bgp_peer_own_as(p, afi, safi);
+			const struct bgp_rmap *own_as_policy = bgp_peer_own_as_policy(p, afi, safi);
+
+			if (own_as->allowance.kind == OWN_AS_ORIGIN)
 				vty_out(vty, "  Local AS allowed as path origin\n");
-			else if (p->own_as[afi][safi].allowance.kind == OWN_AS_UNLIMITED)
+			else if (own_as->allowance.kind == OWN_AS_UNLIMITED)
 				vty_out(vty, "  Local AS allowed in path, unlimited occurrences\n");
 			else
 				vty_out(vty, "  Local AS allowed in path, %d occurrences\n",
-					p->own_as[afi][safi].allowance.number);
+					own_as->allowance.number);
 
-			if (p->own_as[afi][safi].allowance.only_consecutive)
+			if (own_as->allowance.only_consecutive)
 				vty_out(vty,
 					"  Local AS allowed in consecutive occurrences only\n");
 
-			if (p->allowas_in_rmap[afi][safi].name)
+			if (own_as_policy->name)
 				vty_out(vty, "  Local AS allowed with route-map: %s\n",
-					p->allowas_in_rmap[afi][safi].name);
+					own_as_policy->name);
 		}
 
-		if (p->addpath_type[afi][safi] != BGP_ADDPATH_NONE)
-			vty_out(vty, "  %s\n",
-				bgp_addpath_names(p->addpath_type[afi][safi])->human_description);
+		if (addpath != BGP_ADDPATH_NONE)
+			vty_out(vty, "  %s\n", bgp_addpath_names(addpath)->human_description);
 
 		if (CHECK_FLAG(p->af_flags[afi][safi], PEER_FLAG_AS_OVERRIDE))
 			vty_out(vty,
@@ -8135,9 +8143,9 @@ static void show_bgp_updgrps_adj_info_aux(struct vty *vty, const char *name, afi
 
 DEFPY(show_ip_bgp_instance_updgrps_adj_s,
       show_ip_bgp_instance_updgrps_adj_s_cmd,
-      "show [ip]$ip bgp [<view|vrf> VIEWVRFNAME$vrf] [<ipv4|ipv6>$afi <unicast|multicast|vpn>$safi] update-groups [SUBGROUP-ID]$sgid <advertise-queue|advertised-routes|packet-queue>$rtq",
+      "show [ip]$ip bgp [<view|vrf> VIEWVRFNAME$vrf] [<ipv4|ipv6>$afi <unicast|multicast|vpn|labeled-unicast>$safi] update-groups [SUBGROUP-ID]$sgid <advertise-queue|advertised-routes|packet-queue>$rtq",
       SHOW_STR IP_STR BGP_STR BGP_INSTANCE_HELP_STR BGP_AFI_HELP_STR
-	      BGP_SAFI_HELP_STR
+	      BGP_SAFI_HELP_STR BGP_AF_MODIFIER_STR
       "Detailed info about dynamic update groups\n"
       "Specific subgroup to display info for\n"
       "Advertisement queue\n"

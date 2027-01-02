@@ -312,12 +312,7 @@ void aspath_free(struct aspath *aspath)
 		return;
 	if (aspath->segments)
 		assegment_free_all(aspath->segments);
-	XFREE(MTYPE_AS_STR, aspath->str);
-
-	if (aspath->json) {
-		json_object_free(aspath->json);
-		aspath->json = NULL;
-	}
+	aspath_text_drop(aspath);
 
 	XFREE(MTYPE_AS_PATH, aspath);
 }
@@ -520,7 +515,8 @@ bool aspath_has_as4(struct aspath *aspath)
 }
 
 /* Convert aspath structure to string expression. */
-static void aspath_make_str_count(struct aspath *as)
+/* The text of the path as it is now, to be kept in as->text. NULL for a segment of no known type. */
+static char *aspath_text_make(const struct aspath *as)
 {
 	struct assegment *seg;
 	int str_size;
@@ -528,12 +524,8 @@ static void aspath_make_str_count(struct aspath *as)
 	char *str_buf;
 
 	/* Empty aspath. */
-	if (!as->segments) {
-		as->str = XMALLOC(MTYPE_AS_STR, 1);
-		as->str[0] = '\0';
-		as->str_len = 0;
-		return;
-	}
+	if (!as->segments)
+		return XSTRDUP(MTYPE_AS_STR, "");
 
 	seg = as->segments;
 
@@ -569,9 +561,7 @@ static void aspath_make_str_count(struct aspath *as)
 			break;
 		default:
 			XFREE(MTYPE_AS_STR, str_buf);
-			as->str = NULL;
-			as->str_len = 0;
-			return;
+			return NULL;
 		}
 
 /* We might need to increase str_buf, particularly if path has
@@ -620,25 +610,20 @@ static void aspath_make_str_count(struct aspath *as)
 	assert(len < str_size);
 
 	str_buf[len] = '\0';
-	as->str = str_buf;
-	as->str_len = len;
-
-	return;
+	return str_buf;
 }
 
-void aspath_str_update(struct aspath *as)
+void aspath_text_drop(struct aspath *as)
 {
-	XFREE(MTYPE_AS_STR, as->str);
+	XFREE(MTYPE_AS_STR, as->text);
 
 	if (as->json) {
 		json_object_free(as->json);
 		as->json = NULL;
 	}
-
-	aspath_make_str_count(as);
 }
 
-/* Build the JSON representation, leaving as->str untouched. */
+/* Build the JSON representation. */
 void aspath_json_update(struct aspath *as)
 {
 	struct assegment *seg;
@@ -664,7 +649,7 @@ void aspath_json_update(struct aspath *as)
 		json_object_array_add(jaspath_segments, jseg);
 	}
 
-	json_object_string_add(as->json, "string", as->segments ? as->str : "Local");
+	json_object_string_add(as->json, "string", as->segments ? aspath_print(as) : "Local");
 	json_object_object_add(as->json, "segments", jaspath_segments);
 	json_object_int_add(as->json, "length", aspath_count_hops(as));
 }
@@ -674,10 +659,8 @@ struct aspath *aspath_intern(struct aspath *aspath)
 {
 	struct aspath *find;
 
-	/* Assert this AS path structure is not interned and has the string
-	   representation built. */
+	/* Assert this AS path structure is not interned. */
 	assert(aspath->refcnt == 0);
-	assert(aspath->str);
 
 	/* Check AS path hash. */
 	find = hash_get(ashash, aspath, hash_alloc_intern);
@@ -693,7 +676,6 @@ struct aspath *aspath_intern(struct aspath *aspath)
    reference count and AS path string is cleared. */
 struct aspath *aspath_dup(struct aspath *aspath)
 {
-	unsigned short buflen = aspath->str_len + 1;
 	struct aspath *new;
 
 	new = XCALLOC(MTYPE_AS_PATH, sizeof(struct aspath));
@@ -702,19 +684,7 @@ struct aspath *aspath_dup(struct aspath *aspath)
 	if (aspath->segments)
 		new->segments = assegment_dup_all(aspath->segments);
 
-	if (!aspath->str)
-		return new;
-
-	new->str = XMALLOC(MTYPE_AS_STR, buflen);
-	new->str_len = aspath->str_len;
 	new->asnotation = aspath->asnotation;
-
-	/* copy the string data */
-	if (aspath->str_len > 0)
-		memcpy(new->str, aspath->str, buflen);
-	else
-		new->str[0] = '\0';
-
 	new->count = aspath->count;
 	return new;
 }
@@ -724,18 +694,14 @@ static void *aspath_hash_alloc(void *arg)
 	const struct aspath *aspath = arg;
 	struct aspath *new;
 
-	/* Malformed AS path value. */
-	assert(aspath->str);
-
 	/* New aspath structure is needed. */
 	new = XMALLOC(MTYPE_AS_PATH, sizeof(struct aspath));
 
-	/* Reuse segments and string representation */
+	/* Reuse the segments */
 	new->refcnt = 0;
 	new->segments = aspath->segments;
-	new->str = aspath->str;
-	new->str_len = aspath->str_len;
-	new->json = aspath->json;
+	new->text = NULL;
+	new->json = NULL;
 	new->asnotation = aspath->asnotation;
 	new->count = aspath->count;
 
@@ -871,15 +837,8 @@ struct aspath *aspath_parse(struct stream *s, size_t length, int use32bit,
 	find = hash_get(ashash, &as, aspath_hash_alloc);
 
 	/* if the aspath was already hashed free temporary memory. */
-	if (find->refcnt) {
+	if (find->refcnt)
 		assegment_free_all(as.segments);
-		/* aspath_key_make() always updates the string */
-		XFREE(MTYPE_AS_STR, as.str);
-		if (as.json) {
-			json_object_free(as.json);
-			as.json = NULL;
-		}
-	}
 
 	find->refcnt++;
 
@@ -920,7 +879,7 @@ static struct aspath *aspath_add_asns_rightmost(struct aspath *aspath, as_t asno
 		}
 	}
 
-	aspath_str_update(aspath);
+	aspath_text_drop(aspath);
 	aspath->count = aspath_count_hops_internal(aspath);
 	return aspath;
 }
@@ -1148,7 +1107,7 @@ struct aspath *aspath_aggregate(struct aspath *as1, struct aspath *as2)
 	}
 
 	assegment_normalise(aspath->segments);
-	aspath_str_update(aspath);
+	aspath_text_drop(aspath);
 	aspath->count = aspath_count_hops_internal(aspath);
 
 	return aspath;
@@ -1303,7 +1262,7 @@ struct aspath *aspath_replace_regex_asn(struct aspath *aspath,
 		cur_seg = cur_seg->next;
 	}
 
-	aspath_str_update(new);
+	aspath_text_drop(new);
 	new->count = aspath_count_hops_internal(new);
 	return new;
 }
@@ -1329,7 +1288,7 @@ struct aspath *aspath_replace_specific_asn(struct aspath *aspath,
 		seg = seg->next;
 	}
 
-	aspath_str_update(new);
+	aspath_text_drop(new);
 	new->count = aspath_count_hops_internal(new);
 
 	return new;
@@ -1353,7 +1312,7 @@ struct aspath *aspath_replace_all_asn(struct aspath *aspath, as_t our_asn)
 		seg = seg->next;
 	}
 
-	aspath_str_update(new);
+	aspath_text_drop(new);
 	new->count = aspath_count_hops_internal(new);
 
 	return new;
@@ -1381,7 +1340,7 @@ struct aspath *aspath_replace_private_asns(struct aspath *aspath, as_t asn,
 		seg = seg->next;
 	}
 
-	aspath_str_update(new);
+	aspath_text_drop(new);
 	new->count = aspath_count_hops_internal(new);
 
 	return new;
@@ -1467,7 +1426,7 @@ struct aspath *aspath_remove_private_asns(struct aspath *aspath, as_t peer_asn)
 		aspath_free(aspath);
 	/* Dropping segments can leave AS_SEQUENCEs adjacent; merge them */
 	new->segments = assegment_normalise(new->segments);
-	aspath_str_update(new);
+	aspath_text_drop(new);
 	new->count = aspath_count_hops_internal(new);
 	return new;
 }
@@ -1524,7 +1483,7 @@ static struct aspath *aspath_merge(struct aspath *as1, struct aspath *as2)
 	if (last)
 		last->next = as2->segments;
 	as2->segments = new;
-	aspath_str_update(as2);
+	aspath_text_drop(as2);
 	as2->count = aspath_count_hops_internal(as2);
 	return as2;
 }
@@ -1542,7 +1501,7 @@ struct aspath *aspath_prepend(struct aspath *as1, struct aspath *as2)
 	/* If as2 is empty, only need to dupe as1's chain onto as2 */
 	if (as2->segments == NULL) {
 		as2->segments = assegment_dup_all(as1->segments);
-		aspath_str_update(as2);
+		aspath_text_drop(as2);
 		as2->count = aspath_count_hops_internal(as2);
 		return as2;
 	}
@@ -1563,7 +1522,7 @@ struct aspath *aspath_prepend(struct aspath *as1, struct aspath *as2)
 
 	if (!as2->segments) {
 		as2->segments = assegment_dup_all(as1->segments);
-		aspath_str_update(as2);
+		aspath_text_drop(as2);
 		as2->count = aspath_count_hops_internal(as2);
 		return as2;
 	}
@@ -1609,7 +1568,7 @@ struct aspath *aspath_prepend(struct aspath *as1, struct aspath *as2)
 		/* we've now prepended as1's segment chain to as2, merging
 		 * the in between AS_SEQUENCE of seg2 in the process
 		 */
-		aspath_str_update(as2);
+		aspath_text_drop(as2);
 		as2->count = aspath_count_hops_internal(as2);
 		return as2;
 	} else {
@@ -1689,7 +1648,7 @@ struct aspath *aspath_filter_exclude(struct aspath *source,
 			lastseg->next = newseg;
 		lastseg = newseg;
 	}
-	aspath_str_update(newpath);
+	aspath_text_drop(newpath);
 	newpath->count = aspath_count_hops_internal(newpath);
 	/* We are happy returning even an empty AS_PATH, because the
 	 * administrator
@@ -1708,7 +1667,7 @@ struct aspath *aspath_filter_exclude_all(struct aspath *source)
 
 	newpath = aspath_new(source->asnotation);
 
-	aspath_str_update(newpath);
+	aspath_text_drop(newpath);
 	newpath->count = aspath_count_hops_internal(newpath);
 	/* We are happy returning even an empty AS_PATH, because the
 	 * administrator
@@ -1797,7 +1756,7 @@ struct aspath *aspath_filter_exclude_acl(struct aspath *source,
 	}
 
 
-	aspath_str_update(source);
+	aspath_text_drop(source);
 	source->count = aspath_count_hops_internal(source);
 	/* We are happy returning even an empty AS_PATH, because the
 	 * administrator
@@ -1834,7 +1793,7 @@ static struct aspath *aspath_add_asns(struct aspath *aspath, as_t asno, uint8_t 
 		aspath->segments = newsegment;
 	}
 
-	aspath_str_update(aspath);
+	aspath_text_drop(aspath);
 	aspath->count = aspath_count_hops_internal(aspath);
 	return aspath;
 }
@@ -1923,15 +1882,14 @@ struct aspath *aspath_reconcile_as4(struct aspath *aspath,
 
 	if (!hops) {
 		newpath = aspath_dup(as4path);
-		aspath_str_update(newpath);
+		aspath_text_drop(newpath);
 		/* dup sets the count properly */
 		return newpath;
 	}
 
 	if (BGP_DEBUG(as4, AS4))
-		zlog_debug(
-			"[AS4] got AS_PATH %s and AS4_PATH %s synthesizing now",
-			aspath->str, as4path->str);
+		zlog_debug("[AS4] got AS_PATH %s and AS4_PATH %s synthesizing now",
+			   aspath_print(aspath), aspath_print(as4path));
 
 	while (seg && hops > 0) {
 		switch (seg->type) {
@@ -1985,12 +1943,11 @@ struct aspath *aspath_reconcile_as4(struct aspath *aspath,
 	mergedpath = aspath_merge(newpath, aspath_dup(as4path));
 	aspath_free(newpath);
 	mergedpath->segments = assegment_normalise(mergedpath->segments);
-	aspath_str_update(mergedpath);
+	aspath_text_drop(mergedpath);
 	mergedpath->count = aspath_count_hops_internal(mergedpath);
 
 	if (BGP_DEBUG(as4, AS4))
-		zlog_debug("[AS4] result of synthesizing is %s",
-			   mergedpath->str);
+		zlog_debug("[AS4] result of synthesizing is %s", aspath_print(mergedpath));
 
 	return mergedpath;
 }
@@ -2058,7 +2015,7 @@ struct aspath *aspath_delete_confed_seq(struct aspath *aspath)
 	}
 
 	if (removed_confed_segment) {
-		aspath_str_update(aspath);
+		aspath_text_drop(aspath);
 		aspath->count = aspath_count_hops_internal(aspath);
 	}
 
@@ -2108,11 +2065,7 @@ struct aspath *aspath_empty(enum asnotation_mode asnotation)
 
 struct aspath *aspath_empty_get(void)
 {
-	struct aspath *aspath;
-
-	aspath = aspath_new(bgp_get_asnotation(NULL));
-	aspath_make_str_count(aspath);
-	return aspath;
+	return aspath_new(bgp_get_asnotation(NULL));
 }
 
 unsigned long aspath_count(void)
@@ -2252,21 +2205,28 @@ struct aspath *aspath_str2aspath(const char *str,
 		}
 	}
 
-	aspath_make_str_count(aspath);
-
 	return aspath;
 }
 
-/* Make hash value by raw aspath data. */
+/*
+ * A key of the numbers and of the types of their segments. Not of the place where
+ * a segment ends and one of its type begins: a long sequence comes in two, and it
+ * has the key of the one that was made here.
+ */
 unsigned int aspath_key_make(const void *p)
 {
 	const struct aspath *aspath = p;
-	unsigned int key = 0;
+	const struct assegment *seg;
+	unsigned int key = 2334325;
+	uint8_t type = 0;
 
-	if (!aspath->str)
-		aspath_str_update((struct aspath *)aspath);
-
-	key = jhash(aspath->str, aspath->str_len, 2334325);
+	for (seg = aspath->segments; seg; seg = seg->next) {
+		if (seg->type != type)
+			key = jhash_1word(seg->type, key);
+		type = seg->type;
+		for (int i = 0; i < seg->length; i++)
+			key = jhash_1word(seg->as[i], key);
+	}
 
 	return key;
 }
@@ -2312,10 +2272,14 @@ void aspath_finish(void)
 		stream_free(snmp_stream);
 }
 
-/* return and as path value */
-const char *aspath_print(struct aspath *as)
+const char *aspath_print(const struct aspath *as)
 {
-	return as ? as->str : "(null)";
+	if (!as)
+		return "(null)";
+	/* the path says the same with and without its text */
+	if (!as->text)
+		((struct aspath *)as)->text = aspath_text_make(as);
+	return as->text;
 }
 
 /* Printing functions */
@@ -2324,7 +2288,9 @@ const char *aspath_print(struct aspath *as)
  */
 void aspath_print_vty(struct vty *vty, struct aspath *as)
 {
-	vty_out(vty, "%s%s", as->str, as->str_len ? " " : "");
+	const char *text = aspath_print(as);
+
+	vty_out(vty, "%s%s", text, *text ? " " : "");
 }
 
 static void aspath_show_all_iterator(struct hash_bucket *bucket,
@@ -2335,7 +2301,7 @@ static void aspath_show_all_iterator(struct hash_bucket *bucket,
 	as = (struct aspath *)bucket->data;
 
 	vty_out(vty, "[%p:%u] (%ld) ", (void *)bucket, bucket->key, as->refcnt);
-	vty_out(vty, "%s\n", as->str);
+	vty_out(vty, "%s\n", aspath_print(as));
 }
 
 /* Print all aspath and hash information.  This function is used from
@@ -2502,7 +2468,7 @@ struct aspath *aspath_delete_as_set_seq(struct aspath *aspath)
 	}
 
 	if (removed) {
-		aspath_str_update(aspath);
+		aspath_text_drop(aspath);
 		aspath->count = aspath_count_hops_internal(aspath);
 	}
 

@@ -68,8 +68,8 @@ static void begin(void)
 	UNSET_FLAG(peer->af_sflags[AFI_IP][SAFI_UNICAST], PEER_STATUS_EOR_SEND);
 	update_group_adjust_peer(paf);
 	assert(PAF_SUBGRP(paf));
-	event_cancel(&PAF_SUBGRP(paf)->t_coalesce);
-	bgp_stop_announce_route_timer(paf);
+	subgroup_walk_stop(PAF_SUBGRP(paf));
+	bgp_announce_route_end(paf);
 	event_cancel(&peer->connection->t_generate_updgrp_packets);
 }
 
@@ -132,7 +132,7 @@ int main(int argc, char **argv)
 	failed |= result("behind it, also when it has no route",
 			 !event_is_scheduled(paf->t_announce_route) && told());
 
-	bgp_stop_announce_route_timer(paf);
+	bgp_announce_route_end(paf);
 	update_group_remove_peer_afs(peer);
 	peer->connection->status = Idle;
 	bgp_delete(bgp);

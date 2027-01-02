@@ -383,11 +383,6 @@ struct attr {
 #define BATTR_RMAP_VPNV4_NHOP_CHANGED (1 << 9)
 #define BATTR_RMAP_VPNV6_GLOBAL_NHOP_CHANGED (1 << 10)
 #define BATTR_RMAP_L3VPN_ACCEPT_GRETAP	      (1 << 11)
-/*
- * A policy kept the next hop of a VPN route or named another one: the label is
- * the one the route came with, not that of a binding (bgp_path_adv_labels()).
- */
-#define BATTR_RMAP_LABEL_RECEIVED (1 << 12)
 
 /* Router Reflector related structure. */
 struct cluster_list {
@@ -471,6 +466,8 @@ extern enum bgp_attr_parse_ret bgp_attr_parse(struct peer_connection *connection
 					      bgp_size_t size, struct bgp_nlri *mp_update,
 					      struct bgp_nlri *mp_withdraw, bool has_nlri);
 extern struct attr *bgp_attr_intern(struct attr *attr);
+/* One more reference to attributes that bgp_attr_intern() returned, without a look at the table. */
+extern struct attr *bgp_attr_ref(struct attr *attr);
 extern struct bgp_attr_srv6_service *
 bgp_attr_srv6_l2service_intern(struct bgp_attr_srv6_service *l2service);
 extern struct bgp_attr_srv6_service *

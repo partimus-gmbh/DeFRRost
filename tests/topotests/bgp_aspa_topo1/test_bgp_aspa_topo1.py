@@ -38,7 +38,7 @@ from lib.policy_statements import ROOT, entry, found, policy, running, statement
 from lib.topogen import Topogen, get_topogen
 from lib.common_config import step
 from lib.topolog import logger
-from lib.mgmt_edit import config_loads_ok, edit_ok
+from lib.mgmt_edit import config_loads_ok, edit_ok, edits_ok, vrf_xpath
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.staticd]
 
@@ -473,6 +473,56 @@ def test_aspa_match_survives_config_write():
     assert held["from"] == want, "ASPA-IN 10 asks {}, expected {}".format(
         held["from"], want
     )
+
+
+@pytest.mark.parametrize(
+    "leaves, front",
+    [({}, "65600 "), ({"prepend-on-receive": False}, "")],
+    ids=["prepended", "not-prepended"],
+)
+def test_aspa_beside_a_local_as(leaves, front):
+    """r2 has the local-as 65600 toward r1. The path that is judged is the one
+    that r1 sent: the AS that r1 has as its neighbor is no part of it. 65001 has
+    a record without 65600, so with that AS in front no path would be valid or
+    unknown."""
+    tgen = get_topogen()
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+
+    neighbor = vrf_xpath("default", "/frr-bgp:bgp/neighbor[address='%s']")
+    remote_as = neighbor % "10.0.0.2" + "/remote-as"
+    local_as = neighbor % "10.0.0.1" + "/local-as"
+    paths = {
+        PREFIX_VALID: (front + "65001 65002 65003", LOCPRF_VALID, "valid"),
+        PREFIX_INVALID: (front + "65001 65004", LOCPRF_INVALID, "invalid"),
+        PREFIX_UNKNOWN: (front + "65001 65100", LOCPRF_UNKNOWN, "unknown"),
+    }
+
+    def _path(prefix):
+        show = "show bgp ipv4 unicast {} json".format(prefix)
+        path = tgen.gears["r2"].vtysh_cmd(show, isjson=True).get("paths", [{}])[0]
+        return (
+            path.get("aspath", {}).get("string"),
+            path.get("locPrf"),
+            path.get("aspaUpstreamState"),
+        )
+
+    upstream = [entry(n, {"aspa": {"direction": "upstream"}}) for n in (10, 20, 30)]
+    asks = policy(statement("ASPA-IN", *upstream))
+    try:
+        edit_ok(tgen.gears["r2"], "merge", ROOT, asks)
+        edits_ok(tgen.gears["r1"], [("merge", remote_as, {"frr-bgp:remote-as": 65600})])
+        edits_ok(
+            tgen.gears["r2"],
+            [("merge", local_as, {"frr-bgp:local-as": {"as-number": 65600, **leaves}})],
+        )
+        for prefix, want in paths.items():
+            test_func = functools.partial(_path, prefix)
+            _, result = topotest.run_and_expect(test_func, want, count=60, wait=1)
+            assert result == want, "{}: {}, expected {}".format(prefix, result, want)
+    finally:
+        edits_ok(tgen.gears["r2"], [("remove", local_as, None)])
+        edits_ok(tgen.gears["r1"], [("merge", remote_as, {"frr-bgp:remote-as": 65500})])
 
 
 if __name__ == "__main__":

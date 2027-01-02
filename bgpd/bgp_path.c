@@ -384,10 +384,13 @@ void bgp_path_info_flags_init(struct bgp_path_info *pi, uint32_t flags)
 	SET_FLAG(pi->flags_w, flags);
 }
 
-/* The flags of src for a copy of it: whether src is selected, from its destination. */
+/*
+ * The flags of src for a copy of it: whether src is selected, from its destination.
+ * What receipt did to the path of src says nothing of the attribute of the copy.
+ */
 static uint32_t bgp_path_flags_for_copy(const struct bgp_path_info *src)
 {
-	uint32_t flags = src->flags & ~BGP_PATH_COPY_OF_SELECTED;
+	uint32_t flags = src->flags & ~(BGP_PATH_COPY_OF_SELECTED | BGP_PATH_OWN_AS_IN_FRONT);
 
 	if (bgp_path_is_selected(src))
 		SET_FLAG(flags, BGP_PATH_COPY_OF_SELECTED);

@@ -1135,8 +1135,7 @@ static void bgp_unreach_path_summary_json(json_object *json_path,
 	bgp_unreach_reporters_to_json(ud, json_path, false, false);
 
 	if (pi->attr && pi->attr->aspath)
-		json_object_string_add(json_path, "path",
-				       pi->attr->aspath->str);
+		json_object_string_add(json_path, "path", aspath_print(pi->attr->aspath));
 
 	if (pi->attr)
 		json_object_string_add(json_path, "origin",

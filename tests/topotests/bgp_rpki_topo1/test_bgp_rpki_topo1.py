@@ -1154,6 +1154,79 @@ def test_rpki_of_a_vrf_deleted_takes_the_verdicts():
     _verdict_goes_with_the_rpki(VRF10, "192.0.2.3", "192.0.2.3", "vrf10")
 
 
+@pytest.mark.parametrize(
+    "leaves, path",
+    [({}, "65530"), ({"prepend-on-receive": False}, "")],
+    ids=["prepended", "not-prepended"],
+)
+def test_rpki_of_an_empty_path_beside_a_local_as(leaves, path):
+    """r2 has the AS of r1 as its local-as, so the session is internal and r1
+    sends an empty path. Such a route is of the instance's AS, 65002, which has no
+    record for the prefix: invalid. The policy and each show say so, also with
+    65530, which has one, in front of the stored path."""
+    r1, r2 = [get_topogen().gears[name] for name in ("r1", "r2")]
+    prefix = "198.51.100.0/24"
+    names = BASE + "/neighbor[address='192.0.2.1']/address-family/ipv4-unicast"
+    local_as = BASE + "/neighbor[address='192.0.2.1']/local-as"
+    entries = [
+        {
+            "name": "invalid",
+            "from": {"rpki": "invalid"},
+            "action": {"type": "accept", "local-preference": {"set": 50}},
+        },
+        {"name": "rest", "action": {"type": "accept"}},
+    ]
+    judges = {"name": "EMPTY-PATH", "entry": entries}
+    want = {"path": path, "locPrf": 50, "valid": None, "invalid": True}
+
+    def of_r1(paths):
+        "The path by this session among those of the prefix, {}: there is none."
+        from_r1 = [p for p in paths if p.get("peerId") == "192.0.2.1"]
+        return from_r1[0] if from_r1 else {}
+
+    def route(state):
+        show = "show bgp ipv4 unicast%s json" % state
+        routes = r2.vtysh_cmd(show, isjson=True).get("routes", {})
+        return of_r1(routes.get(prefix, []))
+
+    def check():
+        path = route("")
+        have = {
+            "path": path.get("path"),
+            "locPrf": path.get("locPrf"),
+            "valid": path.get("rpkiValid"),
+            "invalid": path.get("rpkiInvalid"),
+        }
+        lists = [bool(route(" rpki " + state)) for state in ("valid", "invalid")]
+        show = "show bgp ipv4 unicast %s json" % prefix
+        detail = [
+            p.get("rpkiValidationState")
+            for p in r2.vtysh_cmd(show, isjson=True).get("paths", [])
+            if p["peer"]["peerId"] == "192.0.2.1"
+        ]
+        if have == want and lists == [False, True] and detail == ["invalid"]:
+            return None
+        return "%s, listed as valid and invalid: %s, detail: %s" % (have, lists, detail)
+
+    try:
+        edit_ok(
+            r2,
+            "merge",
+            "/frr-policy:policy",
+            {"frr-policy:policy": {"policy-statement": [judges]}},
+        )
+        import_route_map(r2, "192.0.2.1", "EMPTY-PATH")
+        neighbor_merge(r1, "192.0.2.2", {"remote-as": 65530})
+        neighbor_merge(r2, "192.0.2.1", {"local-as": {"as-number": 65530, **leaves}})
+        _, result = topotest.run_and_expect(check, None, count=60, wait=1)
+        assert result is None, result
+    finally:
+        edits_ok(
+            r2, [("remove", local_as, None), ("remove", names + "/import-policy", None)]
+        )
+        neighbor_merge(r1, "192.0.2.2", {"remote-as": 65002})
+
+
 if __name__ == "__main__":
     args = ["-s"] + sys.argv[1:]
     sys.exit(pytest.main(args))

@@ -9,6 +9,7 @@
 #include "memory.h"
 #include "prefix.h"
 #include "hash.h"
+#include "jhash.h"
 #include "frrevent.h"
 #include "queue.h"
 #include "filter.h"
@@ -54,11 +55,12 @@ static void *bgp_advertise_attr_hash_alloc(void *p)
 	return baa;
 }
 
+/* The attributes are interned: the same ones are at the same address. */
 unsigned int bgp_advertise_attr_hash_key(const void *p)
 {
 	const struct bgp_advertise_attr *baa = p;
 
-	return attrhash_key_make(baa->attr);
+	return jhash(&baa->attr, sizeof(baa->attr), 0x3c1a55e7);
 }
 
 bool bgp_advertise_attr_hash_cmp(const void *p1, const void *p2)
@@ -66,7 +68,7 @@ bool bgp_advertise_attr_hash_cmp(const void *p1, const void *p2)
 	const struct bgp_advertise_attr *baa1 = p1;
 	const struct bgp_advertise_attr *baa2 = p2;
 
-	return attrhash_cmp(baa1->attr, baa2->attr);
+	return baa1->attr == baa2->attr;
 }
 
 /* BGP update and withdraw information is stored in BGP advertise

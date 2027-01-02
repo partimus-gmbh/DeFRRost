@@ -1317,6 +1317,53 @@ static int validate(struct aspath *as, const struct test_spec *sp)
 	return fails;
 }
 
+/*
+ * The text of a path is made for its first reader, and it is the text of what the
+ * path is then: also behind a change, and for a path that was found in the table.
+ */
+static void path_text_test(void)
+{
+	struct aspath *made = aspath_str2aspath("8466 3 {4096,52737}", ASNOTATION_PLAIN);
+	struct aspath *dots = aspath_str2aspath("8466 3 {4096,52737}", ASNOTATION_DOT);
+	struct aspath *path, *again, *other;
+	const char *fault = NULL;
+
+	path = aspath_intern(aspath_dup(made));
+	if (path->text)
+		fault = "a path in the table has a text nobody read";
+	again = aspath_intern(aspath_add_seq(aspath_dup(made), 70000));
+	if (again->text)
+		fault = "a prepended path has a text nobody read";
+	other = aspath_intern(aspath_dup(dots));
+
+	if (strcmp(aspath_print(path), "8466 3 {4096,52737}"))
+		fault = "wrong text of the path";
+	if (strcmp(aspath_print(again), "70000 8466 3 {4096,52737}"))
+		fault = "wrong text of the prepended path";
+	if (other == path)
+		fault = "two notations are one path";
+
+	/* read, changed and read */
+	aspath_print(made);
+	made = aspath_add_seq(made, 70000);
+	if (strcmp(aspath_print(made), "70000 8466 3 {4096,52737}"))
+		fault = "the text is the one from before the change";
+	made = aspath_intern(made);
+	if (made != again)
+		fault = "the same path is there twice";
+
+	printf("path text: %s\n", fault ? fault : "as read");
+	printf("%s\n", fault ? FAILED : OK);
+	if (fault)
+		failed++;
+
+	aspath_unintern(&path);
+	aspath_unintern(&again);
+	aspath_unintern(&made);
+	aspath_unintern(&other);
+	aspath_free(dots);
+}
+
 static void empty_get_test(void)
 {
 	struct aspath *as = aspath_empty_get();
@@ -1503,7 +1550,7 @@ static void put_pack_test(struct put_pack_tests *t)
 		last = seg;
 		hops += seg->length;
 	}
-	aspath_str_update(as);
+	aspath_text_drop(as);
 
 	s = stream_new(BGP_MAX_PACKET_SIZE);
 	for (use32bit = 0; use32bit <= 1; use32bit++) {
@@ -1654,16 +1701,15 @@ static int handle_attr_test(struct aspath_tests *t)
 		printf("aspath is NULL, but should be: %s\n", t->shouldbe);
 		failed++;
 	}
-	if (t->shouldbe && attr.aspath
-	    && strcmp(attr.aspath->str, t->shouldbe)) {
+	if (t->shouldbe && attr.aspath && strcmp(aspath_print(attr.aspath), t->shouldbe)) {
 		printf("attr str and 'shouldbe' mismatched!\n"
 		       "attr str:  %s\n"
 		       "shouldbe:  %s\n",
-		       attr.aspath->str, t->shouldbe);
+		       aspath_print(attr.aspath), t->shouldbe);
 		failed++;
 	}
 	if (!t->shouldbe && attr.aspath) {
-		printf("aspath should be NULL, but is: %s\n", attr.aspath->str);
+		printf("aspath should be NULL, but is: %s\n", aspath_print(attr.aspath));
 		failed++;
 	}
 
@@ -1830,6 +1876,8 @@ int main(void)
 	i = 0;
 
 	empty_get_test();
+
+	path_text_test();
 
 	i = 0;
 

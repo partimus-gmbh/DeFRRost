@@ -716,6 +716,56 @@ static void choices_case(void)
 	end("which path wins where only its source is left");
 }
 
+/*
+ * Two reflectors send one VPN route, and accept-own is on. The route that came with
+ * ACCEPT_OWN wins (RFC 7611, section 3), also where the import policy has taken the
+ * community off it.
+ */
+static void accept_own_case(void)
+{
+	enum bgp_path_selection_reason reason;
+	struct bgp_path_info *plain, *own;
+	struct prefix_rd prd = {};
+	struct community *com;
+	struct bgp_dest *dest;
+	struct attr attr;
+
+	assert(str2prefix_rd("65000:7", &prd));
+	dest = bgp_afi_node_get(bgp->rib[AFI_IP][SAFI_MPLS_VPN], AFI_IP, SAFI_MPLS_VPN,
+				&the_prefix, &prd);
+	plain = path_add(dest, ibgp[0], ZEBRA_ROUTE_BGP, BGP_ROUTE_NORMAL, 0, NULL, 0, 0);
+	/* each path_drop() gives one lock back */
+	bgp_dest_lock_node(dest);
+	own = path_add(dest, ibgp[1], ZEBRA_ROUTE_BGP, BGP_ROUTE_IMPORTED, 0, NULL, 0, 0);
+	SET_FLAG(ibgp[1]->af_flags[AFI_IP][SAFI_MPLS_VPN], PEER_FLAG_ACCEPT_OWN);
+	if (!better(bgp, plain, own, AFI_IP, SAFI_MPLS_VPN, &reason))
+		bad("the first neighbor loses without ACCEPT_OWN");
+
+	bgp_path_info_note_set(own, BGP_PATH_ACCEPT_OWN);
+	if (!better(bgp, own, plain, AFI_IP, SAFI_MPLS_VPN, &reason) ||
+	    reason != bgp_path_selection_accept_own)
+		bad("taken off by the policy: loses (%s)", bgp_path_selection_reason2str(reason));
+	if (better(bgp, plain, own, AFI_IP, SAFI_MPLS_VPN, &reason) ||
+	    reason != bgp_path_selection_accept_own)
+		bad("taken off by the policy, the other way round: loses (%s)",
+		    bgp_path_selection_reason2str(reason));
+
+	/* one that is not from here and has the community */
+	bgp_path_info_note_unset(own, BGP_PATH_ACCEPT_OWN);
+	bgp_attr_dup_into(&attr, own->attr);
+	com = community_str2com("accept-own");
+	bgp_attr_set_community(&attr, community_intern(com));
+	bgp_path_attr_set(dest, own, bgp_attr_intern(&attr), BGP_PATH_ATTR_SET_ROUTE);
+	if (!better(bgp, own, plain, AFI_IP, SAFI_MPLS_VPN, &reason) ||
+	    reason != bgp_path_selection_accept_own)
+		bad("with the community: loses (%s)", bgp_path_selection_reason2str(reason));
+
+	UNSET_FLAG(ibgp[1]->af_flags[AFI_IP][SAFI_MPLS_VPN], PEER_FLAG_ACCEPT_OWN);
+	path_drop(own);
+	path_drop(plain);
+	end("the route that came with ACCEPT_OWN");
+}
+
 /* domains: how many the route has passed */
 static struct attr *attr_with(uint8_t distance, uint32_t local_pref, unsigned int domains,
 			      uint32_t weight)
@@ -1360,6 +1410,7 @@ int main(void)
 	recipes_make();
 
 	choices_case();
+	accept_own_case();
 	domain_case();
 	circle_case();
 	length_case();

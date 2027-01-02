@@ -17,6 +17,8 @@
  *
  * And what is sent as it was sent before: nothing, unless a neighbor asks for all
  * routes again. Then it has each one once, and only this neighbor.
+ *
+ * And which sessions are of one group by their links, in each family.
  */
 
 #include <zebra.h>
@@ -41,6 +43,7 @@
 #include "bgpd/bgp_updgrp.h"
 #include "tests/bgpd/test_bgp_policies.h"
 #include "tests/bgpd/test_bgp_schema.h"
+#include "tests/bgpd/test_bgp_walks.h"
 
 /* bgpd's privileges are defined in bgp_main.c, which a test program does not link */
 struct zebra_privs_t bgpd_privs = {};
@@ -248,6 +251,7 @@ static void scan(void)
 	neighbors[0].peer->advmap_table_change = true;
 	event_cancel(&bgp->t_condition_check);
 	scanner(&ev);
+	walks_end();
 }
 
 /* The route that the condition asks for is there or not. The scan finds it. */
@@ -263,7 +267,7 @@ static void begin(size_t count, bool met)
 		struct peer *peer = neighbors[i].peer;
 
 		update_group_remove_peer_afs(peer);
-		bgp_stop_announce_route_timer(neighbors[i].paf);
+		bgp_announce_route_end(neighbors[i].paf);
 		SET_FLAG(peer->af_flags[AFI_IP][SAFI_UNICAST], PEER_FLAG_SEND_COMMUNITY);
 		peer->advmap_config_change[AFI_IP][SAFI_UNICAST] = false;
 		/* as for a session that is up: its routes wait for no End-of-RIB */
@@ -288,7 +292,8 @@ static void table_sent(size_t count)
 	for (size_t i = 0; i < ROUTES; i++)
 		if (i % ROUTE_STATES != QUEUED_NEW)
 			bgp_dest_select(routes[i].dest, routes[i].paths[0]);
-	subgroup_announce_table(PAF_SUBGRP(neighbors[0].paf));
+	subgroup_announce_route(PAF_SUBGRP(neighbors[0].paf), false);
+	walks_end();
 	send_all(count);
 	counts_from_0();
 }
@@ -673,6 +678,106 @@ static bool shared_after_configuration(void)
 	       (PAF_SUBGRP(neighbors[0].paf) == PAF_SUBGRP(neighbors[1].paf));
 }
 
+/* ---- the links of two neighbors ---- */
+
+/* The two sessions with these links are in one update group of the family. NULL: on no link. */
+static bool one_group(afi_t afi, safi_t safi, const char *first, const char *second)
+{
+	const char *const links[NEIGHBORS] = { first, second };
+	const struct update_group *groups[NEIGHBORS];
+
+	for (size_t i = 0; i < NEIGHBORS; i++) {
+		struct peer *peer = neighbors[i].peer;
+		struct peer_af *paf = peer_af_find(peer, afi, safi);
+
+		memset(&peer->nexthop.link, 0, sizeof(peer->nexthop.link));
+		if (links[i])
+			assert(str2prefix(links[i], &peer->nexthop.link));
+		update_group_adjust_peer(paf);
+		groups[i] = PAF_SUBGRP(paf)->update_group;
+	}
+	return groups[0] == groups[1];
+}
+
+/*
+ * The link of a session tells groups apart where it decides which routes the neighbor
+ * gets: that of an external neighbor of a VPN family without a setting for the next hop.
+ * A session whose link changes while it is up moves.
+ */
+static bool links_tell_apart(void)
+{
+	static const struct {
+		afi_t afi;
+		safi_t safi;
+	} families[] = {
+		{ AFI_IP, SAFI_UNICAST },	  { AFI_IP6, SAFI_UNICAST },
+		{ AFI_IP, SAFI_LABELED_UNICAST }, { AFI_IP6, SAFI_LABELED_UNICAST },
+		{ AFI_IP, SAFI_MPLS_VPN },	  { AFI_IP6, SAFI_MPLS_VPN },
+	};
+	static const uint64_t settings[] = { 0, PEER_FLAG_NEXTHOP_SELF,
+					     PEER_FLAG_FORCE_NEXTHOP_SELF,
+					     PEER_FLAG_NEXTHOP_UNCHANGED };
+	/* one longer than the other, one of the other family, none */
+	static const char *const others[] = { "10.0.2.0/24", "10.0.1.0/25", "2001:db8:1::/64",
+					      NULL };
+	bool ok = true;
+
+	/* unicast and labeled unicast exclude each other */
+	for (size_t i = 0; i < NEIGHBORS; i++) {
+		update_group_remove_peer_afs(neighbors[i].peer);
+		neighbors[i].peer->connection->status = Idle;
+		peer_deactivate(neighbors[i].peer, AFI_IP, SAFI_UNICAST);
+	}
+	for (size_t n = 0; n < 2 * array_size(families) * array_size(settings); n++) {
+		const afi_t afi = families[n % array_size(families)].afi;
+		const safi_t safi = families[n % array_size(families)].safi;
+		const size_t setting = n / array_size(families) % array_size(settings);
+		const bool external = n < array_size(families) * array_size(settings);
+		const bool decides = safi == SAFI_MPLS_VPN && !settings[setting] && external;
+		uint64_t flags_before[NEIGHBORS];
+		bool right;
+
+		for (size_t i = 0; i < NEIGHBORS; i++) {
+			struct peer *peer = neighbors[i].peer;
+
+			update_group_remove_peer_afs(peer);
+			peer->connection->status = Idle;
+			peer_activate(peer, afi, safi);
+			event_cancel(&peer->connection->t_start);
+			peer->afc_nego[afi][safi] = 1;
+			flags_before[i] = peer->af_flags[afi][safi];
+			UNSET_FLAG(peer->af_flags[afi][safi], PEER_FLAG_NEXTHOP_UNCHANGED);
+			SET_FLAG(peer->af_flags[afi][safi], settings[setting]);
+			peer->as = external ? asn + 1 : asn;
+			peer_sort(peer);
+			peer->connection->status = Established;
+		}
+		right = one_group(afi, safi, "10.0.1.0/24", "10.0.1.0/24");
+		for (size_t i = 0; i < array_size(others); i++)
+			right &= one_group(afi, safi, "10.0.1.0/24", others[i]) != decides;
+		/* they were apart, and come together on the other link and on none */
+		right &= one_group(afi, safi, "10.0.2.0/24", "10.0.2.0/24");
+		right &= one_group(afi, safi, NULL, NULL);
+		if (!right) {
+			printf("  %s %s, setting %zu, %s\n", afi2str(afi), safi2str(safi), setting,
+			       external ? "external" : "internal");
+			ok = false;
+		}
+		for (size_t i = 0; i < NEIGHBORS; i++) {
+			struct peer *peer = neighbors[i].peer;
+
+			update_group_remove_peer_afs(peer);
+			peer->as = asn;
+			peer_sort(peer);
+			peer->af_flags[afi][safi] = flags_before[i];
+			peer->connection->status = Idle;
+			peer->afc_nego[afi][safi] = 0;
+			peer_deactivate(peer, afi, safi);
+		}
+	}
+	return ok;
+}
+
 static void many_make(struct many *route, const char *text, route_tag_t tag)
 {
 	struct prefix p;
@@ -772,6 +877,7 @@ int main(int argc, char **argv)
 	result("one of two neighbors asks for all again and moves", asks_and_moves());
 	result("two neighbors, the configuration changes, one subgroup",
 	       shared_after_configuration());
+	result("the link of a session, where it decides which routes go out", links_tell_apart());
 
 	for (size_t i = 0; i < NEIGHBORS; i++) {
 		update_group_remove_peer_afs(neighbors[i].peer);

@@ -285,7 +285,7 @@ static int group_announce_route_walkcb(struct update_group *updgrp, void *arg)
 			/* Send withdrawals without waiting for coalesting timer
 			 * to expire.
 			 */
-			if (event_is_scheduled(subgrp->t_coalesce)) {
+			if (!bgp_walk_takes_change(&subgrp->walk, false)) {
 				subgrp_withdraw_stale_addpath(ctx, subgrp);
 
 				continue;
@@ -297,7 +297,7 @@ static int group_announce_route_walkcb(struct update_group *updgrp, void *arg)
 			/* Send withdrawals without waiting for coalesting timer
 			 * to expire.
 			 */
-			if (event_is_scheduled(subgrp->t_coalesce)) {
+			if (!bgp_walk_takes_change(&subgrp->walk, false)) {
 				if (!ctx->pi || CHECK_FLAG(ctx->pi->flags, BGP_PATH_UNUSEABLE)) {
 					RB_FOREACH_SAFE (adj, bgp_adj_out_rb, &ctx->dest->adj_out,
 							 adj_next) {
@@ -342,25 +342,16 @@ static int group_announce_route_walkcb(struct update_group *updgrp, void *arg)
 	return UPDWALK_CONTINUE;
 }
 
-static void subgrp_show_adjq_vty(struct update_subgroup *subgrp,
-				 struct vty *vty, uint8_t flags)
+/* The rows of one RIB, below its version. */
+static unsigned long subgrp_show_adjq_rib(struct update_subgroup *subgrp, struct vty *vty,
+					  uint8_t flags, struct bgp_table *table)
 {
-	struct bgp_table *table;
+	struct bgp *bgp = SUBGRP_INST(subgrp);
+	unsigned long output_count = 0;
+	bool headers = true;
 	struct bgp_adj_out *adj;
-	unsigned long output_count;
 	struct bgp_rib_iter it;
 	struct bgp_dest *dest;
-	int header1 = 1;
-	struct bgp *bgp;
-	int header2 = 1;
-
-	bgp = SUBGRP_INST(subgrp);
-	if (!bgp)
-		return;
-
-	table = bgp->rib[SUBGRP_AFI(subgrp)][SUBGRP_SAFI(subgrp)];
-
-	output_count = 0;
 
 	/* the routes of a two-level RIB are in the tables of its RDs */
 	for (dest = bgp_rib_first(&it, table); dest; dest = bgp_rib_next(&it)) {
@@ -370,18 +361,15 @@ static void subgrp_show_adjq_vty(struct update_subgroup *subgrp,
 			if (adj->subgroup != subgrp)
 				continue;
 
-			if (header1) {
+			if (headers) {
 				vty_out(vty,
 					"BGP table version is %" PRIu64
 					", local router ID is %pI4\n",
 					bgp_table_version(table), &bgp->router_id);
 				vty_out(vty, BGP_SHOW_SCODE_HEADER);
 				vty_out(vty, BGP_SHOW_OCODE_HEADER);
-				header1 = 0;
-			}
-			if (header2) {
 				vty_out(vty, BGP_SHOW_HEADER);
-				header2 = 0;
+				headers = false;
 			}
 			if ((flags & UPDWALK_FLAGS_ADVQUEUE) && adj->adv &&
 			    adj->adv->baa) {
@@ -400,6 +388,24 @@ static void subgrp_show_adjq_vty(struct update_subgroup *subgrp,
 		}
 	}
 	bgp_rib_iter_done(&it);
+	return output_count;
+}
+
+static void subgrp_show_adjq_vty(struct update_subgroup *subgrp, struct vty *vty, uint8_t flags)
+{
+	const afi_t afi = SUBGRP_AFI(subgrp);
+	const safi_t safi = SUBGRP_SAFI(subgrp);
+	struct bgp *bgp = SUBGRP_INST(subgrp);
+	unsigned long output_count = 0;
+
+	if (!bgp)
+		return;
+
+	/* a prefix of labeled unicast is sent out of one of two RIBs (bgp_lu_out_owner()) */
+	if (safi != bgp_rib_safi(safi))
+		output_count += subgrp_show_adjq_rib(subgrp, vty, flags,
+						     bgp->rib[afi][bgp_rib_safi(safi)]);
+	output_count += subgrp_show_adjq_rib(subgrp, vty, flags, bgp->rib[afi][safi]);
 	if (output_count != 0)
 		vty_out(vty, "\nTotal number of prefixes %ld\n", output_count);
 }
@@ -431,49 +437,6 @@ static void updgrp_show_adj(struct bgp *bgp, afi_t afi, safi_t safi,
 	ctx.flags = flags;
 
 	update_group_af_walk(bgp, afi, safi, updgrp_show_adj_walkcb, &ctx);
-}
-
-static void subgroup_coalesce_timer(struct event *event)
-{
-	struct update_subgroup *subgrp;
-	struct bgp *bgp;
-	safi_t safi;
-
-	subgrp = EVENT_ARG(event);
-	if (bgp_debug_update(NULL, NULL, subgrp->update_group, 0))
-		zlog_debug("u%" PRIu64 ":s%" PRIu64" announcing routes upon coalesce timer expiry(%u ms)",
-			   (SUBGRP_UPDGRP(subgrp))->id, subgrp->id,
-			   subgrp->v_coalesce);
-
-	frrtrace(3, frr_bgp, upd_announce_route_on_coalesce_timer_expiry,
-		 (SUBGRP_UPDGRP(subgrp))->id, subgrp->id, subgrp->v_coalesce);
-
-	subgrp->v_coalesce = 0;
-	bgp = SUBGRP_INST(subgrp);
-	subgroup_announce_route(subgrp, false);
-	safi = SUBGRP_SAFI(subgrp);
-
-	/* While the announce_route() may kick off the route advertisement timer
-	 * for
-	 * the members of the subgroup, we'd like to send the initial updates
-	 * much
-	 * faster (i.e., without enforcing MRAI). Also, if there were no routes
-	 * to
-	 * announce, this is the method currently employed to trigger the EOR.
-	 */
-	if (!bgp_update_delay_active(SUBGRP_INST(subgrp)) && !bgp_waits_for_fib(bgp, safi)) {
-		struct peer_af *paf;
-		struct peer *peer;
-
-		SUBGRP_FOREACH_PEER (subgrp, paf) {
-			peer = PAF_PEER(paf);
-			struct peer_connection *connection = peer->connection;
-
-			event_cancel(&connection->t_routeadv);
-			BGP_TIMER_ON(connection->t_routeadv, bgp_routeadv_timer,
-				     0);
-		}
-	}
 }
 
 static int update_group_announce_walkcb(struct update_group *updgrp, void *arg)
@@ -565,6 +528,8 @@ bgp_advertise_clean_subgroup(struct update_subgroup *subgrp,
 
 
 	/* Unlink myself from advertisement FIFO.  */
+	if (subgrp->walk_held == adv)
+		subgrp->walk_held = bgp_adv_fifo_next(fhead, adv);
 	bgp_adv_fifo_del(fhead, adv);
 
 	/* Free memory.  */
@@ -572,6 +537,61 @@ bgp_advertise_clean_subgroup(struct update_subgroup *subgrp,
 	adj->adv = NULL;
 
 	return next;
+}
+
+/*
+ * Whether what goes into fifo now starts the writers of the receivers. The first of the
+ * queue does. While a walk is on the way the queue can hold what it announced, so each
+ * change does. The walk starts them itself, subgroup_walk_write().
+ */
+static bool subgroup_change_starts_writers(const struct update_subgroup *subgrp,
+					   const struct bgp_adv_fifo_head *fifo)
+{
+	if (subgrp->walk_at_work)
+		return false;
+	return !bgp_adv_fifo_count(fifo) || subgrp->walk.state == BGP_WALK_OPEN;
+}
+
+/* The writers come for updates, by the MRAI. */
+static void subgroup_updates_start_writers(struct update_subgroup *subgrp)
+{
+	const bool waits = bgp_waits_for_fib(SUBGRP_INST(subgrp), SUBGRP_SAFI(subgrp));
+	struct peer_af *paf;
+
+	SUBGRP_FOREACH_PEER (subgrp, paf) {
+		/* without a withdrawal they wait, for more routes in one update */
+		if (waits)
+			COND_FLAG(PAF_PEER(paf)->thread_flags, PEER_THREAD_SUBGRP_ADV_DELAY,
+				  !bgp_adv_fifo_count(&subgrp->sync->withdraw));
+		bgp_adjust_routeadv(PAF_PEER(paf));
+	}
+}
+
+/*
+ * adv joins queue, the one of updates or of withdrawals: both kinds of change come by
+ * here. One beside the walk waits for no later piece, and no more does what is queued:
+ * the writers that it starts take all of it. What the walk announces waits, from the
+ * first update on that comes behind the last time that it started them.
+ */
+static void subgroup_queue_change(struct update_subgroup *subgrp, struct bgp_adv_fifo_head *queue,
+				  struct bgp_advertise *adv)
+{
+	const bool update = queue == &subgrp->sync->update;
+	struct peer_af *paf;
+
+	if (subgroup_change_starts_writers(subgrp, queue)) {
+		if (update)
+			subgroup_updates_start_writers(subgrp);
+		else
+			SUBGRP_FOREACH_PEER (subgrp, paf)
+				bgp_adjust_routeadv(PAF_PEER(paf));
+	}
+
+	bgp_adv_fifo_add_tail(queue, adv);
+	if (!subgrp->walk_at_work)
+		subgrp->walk_held = NULL;
+	else if (update && !subgrp->walk_held)
+		subgrp->walk_held = adv;
 }
 
 bool bgp_adj_out_set_subgroup(struct bgp_dest *dest,
@@ -583,7 +603,6 @@ bool bgp_adj_out_set_subgroup(struct bgp_dest *dest,
 	struct peer *peer;
 	afi_t afi;
 	safi_t safi;
-	struct peer *adv_peer;
 	struct peer_af *paf;
 	struct bgp *bgp;
 	struct attr *attr_new;
@@ -747,31 +766,7 @@ bool bgp_adj_out_set_subgroup(struct bgp_dest *dest,
 			   dv.id, dv.table_id, dest, afi2str(afi), safi2str(safi));
 	}
 
-	/*
-	 * If the update adv list is empty, trigger the member peers'
-	 * mrai timers so the socket writes can happen.
-	 */
-	if (!bgp_adv_fifo_count(&subgrp->sync->update)) {
-		SUBGRP_FOREACH_PEER (subgrp, paf) {
-			/* If there are no routes in the withdraw list, set
-			 * the flag PEER_STATUS_ADV_DELAY which will allow
-			 * more routes to be sent in the update message
-			 */
-			if (bgp_waits_for_fib(bgp, safi)) {
-				adv_peer = PAF_PEER(paf);
-				if (!bgp_adv_fifo_count(
-						&subgrp->sync->withdraw))
-					SET_FLAG(adv_peer->thread_flags,
-						 PEER_THREAD_SUBGRP_ADV_DELAY);
-				else
-					UNSET_FLAG(adv_peer->thread_flags,
-						PEER_THREAD_SUBGRP_ADV_DELAY);
-			}
-			bgp_adjust_routeadv(PAF_PEER(paf));
-		}
-	}
-
-	bgp_adv_fifo_add_tail(&subgrp->sync->update, adv);
+	subgroup_queue_change(subgrp, &subgrp->sync->update, adv);
 
 	subgrp->version = MAX(subgrp->version, dest->version);
 
@@ -786,7 +781,6 @@ void bgp_adj_out_unset_subgroup(struct bgp_dest *dest, struct update_subgroup *s
 	afi_t afi;
 	safi_t safi;
 	struct peer *peer;
-	struct peer_af *paf;
 
 	if (DISABLE_BGP_ANNOUNCE)
 		return;
@@ -814,18 +808,7 @@ void bgp_adj_out_unset_subgroup(struct bgp_dest *dest, struct update_subgroup *s
 			adv = adj->adv;
 			adv->adj = adj;
 
-			/*
-			 * If the update withdraw list is empty, trigger the MRAI
-			 * timer for socket writes.
-			 */
-			if (!bgp_adv_fifo_count(&subgrp->sync->withdraw)) {
-				SUBGRP_FOREACH_PEER(subgrp, paf)
-					bgp_adjust_routeadv(PAF_PEER(paf));
-			}
-
-			/* Add to synchronization entry for withdraw
-			 * announcement.  */
-			bgp_adv_fifo_add_tail(&subgrp->sync->withdraw, adv);
+			subgroup_queue_change(subgrp, &subgrp->sync->withdraw, adv);
 
 			if (BGP_DEBUG(update, UPDATE_OUT)) {
 				struct bgp_debug_vrf dv = bgp_dest_debug_vrf(dest);
@@ -915,99 +898,313 @@ void subgroup_announce_dest(struct update_subgroup *subgrp, struct bgp_dest *des
 	}
 }
 
-/*
- * The selected paths of table, a table of the routes of subgrp's family
- * (bgp_family_tables_walk()) of the RIB of safi_rib, to subgrp. A
- * labeled-unicast receiver gets of each prefix the paths of the RIB that
- * has its record (bgp_lu_out_owner()) only.
- */
-static bool subgroup_announce_dests(struct bgp_table *table, safi_t safi_rib, void *arg)
-{
-	struct update_subgroup *subgrp = arg;
-	struct bgp_dest *dest;
+/* ---- the walk of the table for a subgroup, in pieces (bgp_updgrp_walk.h) ---- */
 
-	for (dest = bgp_table_top(table); dest; dest = bgp_route_next(dest))
-		subgroup_announce_dest(subgrp, dest);
-	return false;
+/* unicast, or the one RIB of another family, and behind it that of labeled unicast */
+#define SUBGROUP_WALK_RIBS 2
+
+/* The RIBs of subgrp's family in the order of bgp_family_tables_walk(), NULL for none. */
+static struct bgp_table *subgroup_walk_rib(const struct update_subgroup *subgrp, uint8_t rib)
+{
+	const struct bgp *bgp = SUBGRP_INST(subgrp);
+	const afi_t afi = SUBGRP_AFI(subgrp);
+	const safi_t safi = SUBGRP_SAFI(subgrp);
+
+	if (rib == 0)
+		return bgp->rib[afi][bgp_rib_safi(safi)];
+	return safi == SAFI_LABELED_UNICAST ? bgp->rib[afi][SAFI_LABELED_UNICAST] : NULL;
+}
+
+static void walk_place_clear(struct subgroup_walk_place *place)
+{
+	bgp_rib_key_free(&place->key);
+	memset(place, 0, sizeof(*place));
 }
 
 /*
- * subgroup_announce_table
- *
- * The routes of subgrp's family to subgrp: every table of
- * bgp_family_tables_walk(). Its version is the RIB's version once all is
- * walked.
+ * What the pieces announced goes to the receivers: for a table that a neighbor waits
+ * for at once, without the MRAI. The end of a walk asks the writers in each case,
+ * also when it announced nothing: End-of-RIB or EoRR can be all that is left.
  */
-void subgroup_announce_table(struct update_subgroup *subgrp)
+static void subgroup_walk_write(struct update_subgroup *subgrp, bool finished)
 {
-	struct peer *peer;
-	afi_t afi;
-	safi_t safi;
-	struct bgp_table *rib;
+	const bool queued = !advertise_list_is_empty(subgrp);
+	struct peer_af *paf;
 
-	peer = SUBGRP_PEER(subgrp);
-	afi = SUBGRP_AFI(subgrp);
-	safi = SUBGRP_SAFI(subgrp);
-
-	/* the RIB of the family (bgp_rib_safi()) */
-	rib = peer->bgp->rib[afi][bgp_rib_safi(safi)];
-	if (!rib)
+	if (!finished && !queued)
 		return;
+	subgrp->walk_held = NULL;
+	if (subgrp->walk_writes && !bgp_update_delay_active(SUBGRP_INST(subgrp)) &&
+	    !bgp_waits_for_fib(SUBGRP_INST(subgrp), SUBGRP_SAFI(subgrp))) {
+		SUBGRP_FOREACH_PEER (subgrp, paf) {
+			struct peer_connection *connection = PAF_PEER(paf)->connection;
 
-	if (!bgp_table_rd_root(rib) &&
-	    CHECK_FLAG(peer->af_flags[afi][safi], PEER_FLAG_DEFAULT_ORIGINATE))
-		subgroup_default_originate(subgrp);
+			/* a timer that each piece starts again would never come between two */
+			event_cancel(&connection->t_routeadv);
+			PAF_PEER(paf)->synctime = monotime(NULL);
+			BGP_TIMER_ON(connection->t_generate_updgrp_packets,
+				     bgp_generate_updgrp_packets, 0);
+		}
+	} else if (queued) {
+		subgroup_updates_start_writers(subgrp);
+	} else {
+		subgroup_trigger_write(subgrp);
+	}
+}
+
+/* The whole table went to subgrp, as it is and under the policies of now. */
+static void subgroup_walk_finish(struct update_subgroup *subgrp)
+{
+	const struct bgp_table *rib = subgroup_walk_rib(subgrp, 0);
 
 	/*
-	 * Of labeled unicast, the walk without the RIB of labeled unicast
-	 * would never send a labeled-unicast network made before the session
-	 * came up, or before a refresh.
+	 * The version is the one of the RIB, also where the destination with
+	 * the greatest one is no longer there, or no destination at all: so
+	 * subgroups merge.
 	 */
-	bgp_family_tables_walk(peer->bgp, afi, safi, subgroup_announce_dests, subgrp);
-
-	/*
-	 * We walked through the whole RIB -- make sure our version number
-	 * is consistent with the one of the RIB. This should allow
-	 * subgroups to merge sooner if a peer comes up when the route node
-	 * with the largest version is no longer in the table. This also
-	 * covers the pathological case where all routes in the table have
-	 * now been deleted, and a two-level RIB that holds no RD.
-	 */
-	subgrp->version = MAX(subgrp->version, bgp_table_version(rib));
-
-	/*
-	 * Start a task to merge the subgroup if necessary.
-	 */
+	if (rib)
+		subgrp->version = MAX(subgrp->version, bgp_table_version(rib));
+	subgroup_walk_write(subgrp, true);
+	subgrp->walk_writes = false;
 	update_subgroup_trigger_merge_check(subgrp, 0);
 }
 
+static void subgroup_coalesce_timer(struct event *event);
+
+/* What a step of the walk of subgrp says is to be done, in its order. */
+static void subgroup_walk_do(struct update_subgroup *subgrp, unsigned int todo)
+{
+	assert(!CHECK_FLAG(todo, BGP_WALK_INVALID));
+	if (CHECK_FLAG(todo, BGP_WALK_DO_TIMER_STOP))
+		event_cancel(&subgrp->t_coalesce);
+	if (CHECK_FLAG(todo, BGP_WALK_DO_TIMER_START))
+		event_add_timer_msec(bm->master, subgroup_coalesce_timer, subgrp,
+				     subgrp->v_coalesce, &subgrp->t_coalesce);
+	if (CHECK_FLAG(todo, BGP_WALK_DO_MARK)) {
+		subgrp->walk_mark.rib = subgrp->walk_place.rib;
+		bgp_rib_key_copy(&subgrp->walk_mark.key, &subgrp->walk_place.key);
+	}
+	if (CHECK_FLAG(todo, BGP_WALK_DO_REWIND))
+		walk_place_clear(&subgrp->walk_place);
+	if (CHECK_FLAG(todo, BGP_WALK_DO_JOIN)) {
+		bgp_walk_turns_add_tail(&bm->walk_turns, &subgrp->walk);
+		event_add_event(bm->master, bgp_walks_turn, NULL, 0, &bm->t_walks);
+	}
+	if (CHECK_FLAG(todo, BGP_WALK_DO_LEAVE))
+		bgp_walk_turns_del(&bm->walk_turns, &subgrp->walk);
+	if (!bgp_walk_owes(&subgrp->walk)) {
+		walk_place_clear(&subgrp->walk_place);
+		walk_place_clear(&subgrp->walk_mark);
+		subgrp->walk_pieces = 0;
+		subgrp->walk_held = NULL;
+	}
+	if (CHECK_FLAG(todo, BGP_WALK_DO_FINISH))
+		subgroup_walk_finish(subgrp);
+}
+
+/* One piece of the walk of a subgroup. */
+struct walk_piece {
+	struct update_subgroup *subgrp;
+	/* the event it runs in, for its time */
+	struct event *event;
+	bool entered;
+	uint8_t rib;
+	struct bgp_rib_iter it;
+};
+
+/* The first destination behind the place of the walk, or behind the one of this piece. */
+static struct bgp_dest *walk_piece_step(struct walk_piece *piece)
+{
+	const struct subgroup_walk_place *place = &piece->subgrp->walk_place;
+	struct bgp_table *rib;
+
+	if (piece->entered)
+		return bgp_rib_next(&piece->it);
+	piece->entered = true;
+	piece->rib = place->rib;
+	rib = subgroup_walk_rib(piece->subgrp, piece->rib);
+	if (!rib)
+		return NULL;
+	return place->key.set ? bgp_rib_resume(&piece->it, rib, &place->key, BGP_RIB_RESUME_AFTER)
+			      : bgp_rib_first(&piece->it, rib);
+}
+
+static bool walk_piece_next(void *arg, bool *behind)
+{
+	struct walk_piece *piece = arg;
+	const struct subgroup_walk_place *mark = &piece->subgrp->walk_mark;
+	struct bgp_dest *dest = walk_piece_step(piece);
+	struct bgp_table *rib;
+
+	while (!dest) {
+		if (++piece->rib >= SUBGROUP_WALK_RIBS)
+			return false;
+		rib = subgroup_walk_rib(piece->subgrp, piece->rib);
+		dest = rib ? bgp_rib_first(&piece->it, rib) : NULL;
+	}
+	if (piece->subgrp->walk.wrapped)
+		*behind = piece->rib != mark->rib ? piece->rib > mark->rib
+						  : bgp_rib_iter_cmp(&piece->it, &mark->key) > 0;
+	return true;
+}
+
+static void walk_piece_visit(void *arg)
+{
+	struct walk_piece *piece = arg;
+
+	subgroup_announce_dest(piece->subgrp, piece->it.dest);
+}
+
+static bool walk_piece_spent(void *arg)
+{
+	struct walk_piece *piece = arg;
+
+	return event_should_yield(piece->event);
+}
+
+static const struct bgp_walk_table walk_piece_table = {
+	.next = walk_piece_next,
+	.visit = walk_piece_visit,
+	.spent = walk_piece_spent,
+};
+
 /*
- * subgroup_announce_route
- *
- * Refresh all routes out to a subgroup: what changed, or with all_routes also
- * what is as it was sent.
+ * The walk that has its turn: one piece, of EVENT_YIELD_TIME_SLOT. It is one event for
+ * all walks of bgpd. With one for each, a piece of every subgroup would run before
+ * bgpd looks at its sockets again.
+ */
+void bgp_walks_turn(struct event *event)
+{
+	struct bgp_walk *walk = bgp_walk_turns_pop(&bm->walk_turns);
+	struct walk_piece piece = { .event = event };
+	struct update_subgroup *subgrp;
+	enum bgp_walk_event over;
+
+	if (!walk)
+		return;
+	subgrp = container_of(walk, struct update_subgroup, walk);
+	piece.subgrp = subgrp;
+
+	COND_FLAG(subgrp->sflags, SUBGRP_STATUS_FORCE_UPDATES, walk->force);
+	subgrp->walk_at_work = true;
+	over = bgp_walk_piece(walk, &walk_piece_table, &piece);
+	subgrp->walk_at_work = false;
+	UNSET_FLAG(subgrp->sflags, SUBGRP_STATUS_FORCE_UPDATES);
+
+	if (over == BGP_WALK_PIECE) {
+		subgrp->walk_place.rib = piece.rib;
+		bgp_rib_iter_save(&piece.it, &subgrp->walk_place.key);
+		if (bgp_walk_writes(++subgrp->walk_pieces))
+			subgroup_walk_write(subgrp, false);
+	}
+	bgp_rib_iter_done(&piece.it);
+	subgroup_walk_do(subgrp, bgp_walk_step(walk, over));
+
+	if (bgp_walk_turns_count(&bm->walk_turns))
+		event_add_event(bm->master, bgp_walks_turn, NULL, 0, &bm->t_walks);
+}
+
+/* The first update is deferred until ORF or ROUTE-REFRESH is received. */
+static bool subgroup_waits_for_orf(const struct update_subgroup *subgrp)
+{
+	return SUBGRP_PCOUNT(subgrp) == 1 &&
+	       CHECK_FLAG(SUBGRP_PFIRST(subgrp)
+				  ->peer->af_sflags[SUBGRP_AFI(subgrp)][SUBGRP_SAFI(subgrp)],
+			  PEER_STATUS_ORF_WAIT_REFRESH);
+}
+
+/* The walk of the table begins, or it begins again where it is on the way. */
+static void subgroup_walk_begin(struct update_subgroup *subgrp, enum bgp_walk_event event)
+{
+	const struct peer *peer = SUBGRP_PEER(subgrp);
+	const struct bgp_table *rib = subgroup_walk_rib(subgrp, 0);
+
+	/* the time to wait for other neighbors is over for good */
+	subgrp->v_coalesce = 0;
+	subgroup_walk_do(subgrp, bgp_walk_step(&subgrp->walk, event));
+	/*
+	 * Who asks waits for the first routes again. Not counted anew, the writers would come
+	 * ever less often to a neighbor that asks again and again.
+	 */
+	subgrp->walk_pieces = 0;
+
+	/* the route that is in no table */
+	if (rib && !bgp_table_rd_root(rib) &&
+	    CHECK_FLAG(peer->af_flags[SUBGRP_AFI(subgrp)][SUBGRP_SAFI(subgrp)],
+		       PEER_FLAG_DEFAULT_ORIGINATE)) {
+		COND_FLAG(subgrp->sflags, SUBGRP_STATUS_FORCE_UPDATES, subgrp->walk.force);
+		subgroup_default_originate(subgrp);
+		UNSET_FLAG(subgrp->sflags, SUBGRP_STATUS_FORCE_UPDATES);
+	}
+}
+
+/*
+ * All routes to subgrp: what changed, or with all_routes also what is as it was
+ * sent. It goes out in pieces, from the next turn of the walks on.
  */
 void subgroup_announce_route(struct update_subgroup *subgrp, bool all_routes)
 {
-	struct peer *onlypeer;
-
-	if (update_subgroup_needs_refresh(subgrp)) {
-		update_subgroup_set_needs_refresh(subgrp, 0);
-	}
-
-	/*
-	 * First update is deferred until ORF or ROUTE-REFRESH is received
-	 */
-	onlypeer = ((SUBGRP_PCOUNT(subgrp) == 1) ? (SUBGRP_PFIRST(subgrp))->peer
-						 : NULL);
-	if (onlypeer && CHECK_FLAG(onlypeer->af_sflags[SUBGRP_AFI(subgrp)]
-						      [SUBGRP_SAFI(subgrp)],
-				   PEER_STATUS_ORF_WAIT_REFRESH))
+	if (subgroup_waits_for_orf(subgrp))
 		return;
+	subgroup_walk_begin(subgrp, all_routes ? BGP_WALK_ASK_FORCE : BGP_WALK_ASK);
+}
 
-	COND_FLAG(subgrp->sflags, SUBGRP_STATUS_FORCE_UPDATES, all_routes);
-	subgroup_announce_table(subgrp);
-	UNSET_FLAG(subgrp->sflags, SUBGRP_STATUS_FORCE_UPDATES);
+/* The same for a neighbor that waits for it: each piece is written behind it. */
+void subgroup_announce_route_now(struct update_subgroup *subgrp, bool all_routes)
+{
+	subgrp->walk_writes = true;
+	subgroup_announce_route(subgrp, all_routes);
+}
+
+static void subgroup_coalesce_timer(struct event *event)
+{
+	struct update_subgroup *subgrp = EVENT_ARG(event);
+
+	if (bgp_debug_update(NULL, NULL, subgrp->update_group, 0))
+		zlog_debug("u%" PRIu64 ":s%" PRIu64
+			   " announcing routes upon coalesce timer expiry(%u ms)",
+			   (SUBGRP_UPDGRP(subgrp))->id, subgrp->id, subgrp->v_coalesce);
+
+	frrtrace(3, frr_bgp, upd_announce_route_on_coalesce_timer_expiry,
+		 (SUBGRP_UPDGRP(subgrp))->id, subgrp->id, subgrp->v_coalesce);
+
+	/* the first updates go out faster than the MRAI has it */
+	subgrp->walk_writes = true;
+	if (subgroup_waits_for_orf(subgrp)) {
+		subgrp->v_coalesce = 0;
+		subgroup_walk_stop(subgrp);
+		subgroup_walk_write(subgrp, true);
+		subgrp->walk_writes = false;
+		return;
+	}
+	subgroup_walk_begin(subgrp, BGP_WALK_TIMER);
+}
+
+/* subgrp came to another update group, with its queue and its walk. */
+void subgroup_walk_moved(struct update_subgroup *subgrp)
+{
+	subgroup_walk_do(subgrp, bgp_walk_step(&subgrp->walk, BGP_WALK_MOVED));
+}
+
+/* subgrp, a new one, was split off from and has its queue. */
+void subgroup_walk_split(struct update_subgroup *subgrp, const struct update_subgroup *from)
+{
+	subgrp->walk_writes = from->walk_writes;
+	subgroup_walk_do(subgrp, bgp_walk_split(&subgrp->walk, &from->walk));
+}
+
+/* subgrp waits for no other neighbors: neither from now on nor for a table it is owed. */
+void subgroup_walk_now(struct update_subgroup *subgrp)
+{
+	subgrp->v_coalesce = 0;
+	if (subgrp->walk.state == BGP_WALK_WAIT)
+		subgroup_announce_route_now(subgrp, false);
+}
+
+/* No table is owed to subgrp any more. */
+void subgroup_walk_stop(struct update_subgroup *subgrp)
+{
+	subgroup_walk_do(subgrp, bgp_walk_step(&subgrp->walk, BGP_WALK_STOP));
 }
 
 /*
@@ -1466,14 +1663,8 @@ void subgroup_announce_all(struct update_subgroup *subgrp)
 		return;
 	}
 
-	/*
-	 * We should wait for the coalesce timer. Arm the timer if not done.
-	 */
-	if (!event_is_scheduled(subgrp->t_coalesce)) {
-		event_add_timer_msec(bm->master, subgroup_coalesce_timer,
-				     subgrp, subgrp->v_coalesce,
-				     &subgrp->t_coalesce);
-	}
+	/* the time runs once, the table is asked for already where it does */
+	subgroup_walk_do(subgrp, bgp_walk_step(&subgrp->walk, BGP_WALK_ASK_LATER));
 }
 
 /*

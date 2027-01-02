@@ -12,6 +12,7 @@ class TestBgpBestPathOrder(frrtest.TestMultiOut):
 # The cases in the order the program prints them.
 for case in [
     "which path wins where only its source is left",
+    "the route that came with ACCEPT_OWN",
     "a tenant with a domain id prefers its own routes",
     "a redistributed route and two neighbors, in every order",
     "the fewer domains before the distance",

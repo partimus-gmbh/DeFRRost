@@ -36,6 +36,7 @@
 #include "bgpd/bgp_evpn_private.h"
 #include "bgpd/bgp_label.h"
 #include "bgpd/bgp_network.h"
+#include "bgpd/bgp_nexthop.h"
 #include "bgpd/bgp_packet.h"
 #include "bgpd/bgp_policy_ask.h"
 #include "bgpd/bgp_route.h"
@@ -112,6 +113,8 @@ static void sender_start(afi_t afi, safi_t safi, const char *prefix)
 	bgp.as = 65010;
 	bgp.default_subgroup_pkt_queue_max = 100;
 	SET_FLAG(bgp.flags, BGP_FLAG_SUPPRESS_DUPLICATES | BGP_FLAG_DELETE_IN_PROGRESS);
+	bgp_address_init(&bgp);
+	bgp_tip_hash_init(&bgp);
 	from.bgp = &bgp;
 	from.as = 65001;
 	from.local_as = 65010;
@@ -122,6 +125,9 @@ static void sender_start(afi_t afi, safi_t safi, const char *prefix)
 	to = from;
 	to.as = 65020;
 	to.host = (char *)"receiver";
+	/* the label of a VPN route goes with its own next hop */
+	if (safi == SAFI_MPLS_VPN)
+		SET_FLAG(to.af_flags[afi][safi], PEER_FLAG_NEXTHOP_UNCHANGED);
 
 	group.bgp = &bgp;
 	group.conf = &to;
@@ -168,6 +174,8 @@ static void sender_end(void)
 			bgp_rd_table_detach(rd_table);
 	}
 	bgp_table_finish(&table);
+	bgp_tip_hash_destroy(&bgp);
+	bgp_address_destroy(&bgp);
 }
 
 static void route_labels_set(struct route *route, struct values values)

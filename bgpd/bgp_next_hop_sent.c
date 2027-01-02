@@ -124,10 +124,39 @@ struct bgp_next_hop_sent bgp_next_hop_sent(struct peer *peer, afi_t afi, safi_t 
 	return sent;
 }
 
-bool bgp_next_hop_is_this_router(const struct attr *attr, struct peer *peer, afi_t afi, safi_t safi)
+static struct prefix address_of(const struct bgp_next_hop_field *field)
+{
+	struct prefix address = { .family = AF_INET, .prefixlen = IPV4_MAX_BITLEN };
+
+	if (field->afi == AFI_IP) {
+		address.u.prefix4 = field->ipv4;
+	} else if (IS_MAPPED_IPV6(&field->global)) {
+		ipv4_mapped_ipv6_to_ipv4(&field->global, &address.u.prefix4);
+	} else {
+		address.family = AF_INET6;
+		address.prefixlen = IPV6_MAX_BITLEN;
+		address.u.prefix6 = field->global;
+	}
+	return address;
+}
+
+bool bgp_next_hop_named(const struct attr *attr, struct peer *peer, afi_t afi, safi_t safi,
+			struct prefix *address)
 {
 	const struct bgp_next_hop_field field = bgp_next_hop_field_of(attr, peer, afi, safi);
 	const struct bgp_next_hop_sent sent = bgp_next_hop_sent(peer, afi, safi, &field);
 
-	return sent.session || sent.link_local_alone;
+	if (sent.session || sent.link_local_alone)
+		return false;
+	*address = address_of(&field);
+	return true;
+}
+
+bool bgp_next_hop_is_this_router(const struct attr *attr, struct peer *peer, afi_t afi, safi_t safi)
+{
+	struct prefix address;
+
+	/* a policy can name an address of this router, which goes out as it is in the field */
+	return !bgp_next_hop_named(attr, peer, afi, safi, &address) ||
+	       bgp_nexthop_is_own(peer->bgp, &address, false);
 }

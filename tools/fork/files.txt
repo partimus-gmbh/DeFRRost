@@ -60,6 +60,8 @@ bgpd/bgp_dpath_show.c
 bgpd/bgp_dpath_show.h
 bgpd/bgp_dpath_wire.c
 bgpd/bgp_dpath_wire.h
+bgpd/bgp_dual_as.c
+bgpd/bgp_dual_as.h
 bgpd/bgp_evpn_attach.c
 bgpd/bgp_evpn_attach.h
 bgpd/bgp_evpn_attach_decide.c
@@ -132,6 +134,7 @@ bgpd/bgp_evpn_vpn_table.c
 bgpd/bgp_evpn_vpn_table.h
 bgpd/bgp_evpn_vrf_import.c
 bgpd/bgp_evpn_vrf_import.h
+bgpd/bgp_family_slot.h
 bgpd/bgp_global_cfg.c
 bgpd/bgp_global_cfg.h
 bgpd/bgp_gr_kept.c
@@ -142,6 +145,8 @@ bgpd/bgp_gr_words.c
 bgpd/bgp_gr_words.h
 bgpd/bgp_instance_cfg.c
 bgpd/bgp_instance_cfg.h
+bgpd/bgp_label_pair.c
+bgpd/bgp_label_pair.h
 bgpd/bgp_leak_hold.c
 bgpd/bgp_leak_hold.h
 bgpd/bgp_listen_range.c
@@ -212,6 +217,9 @@ bgpd/bgp_select_wait.c
 bgpd/bgp_select_wait.h
 bgpd/bgp_session_hold.c
 bgpd/bgp_session_hold.h
+bgpd/bgp_told_back.h
+bgpd/bgp_updgrp_walk.c
+bgpd/bgp_updgrp_walk.h
 bgpd/bgp_vpn_cfg.c
 bgpd/bgp_vpn_cfg.h
 bgpd/bgp_vpn_export.c
@@ -483,6 +491,7 @@ tests/bgpd/test_bgp_dpath_show.c
 tests/bgpd/test_bgp_dpath_update.c
 tests/bgpd/test_bgp_dpath_walk.c
 tests/bgpd/test_bgp_dpath_wire.c
+tests/bgpd/test_bgp_dual_as.c
 tests/bgpd/test_bgp_eor_refresh.c
 tests/bgpd/test_bgp_eor_refresh.h
 tests/bgpd/test_bgp_evpn_attach.c
@@ -550,6 +559,7 @@ tests/bgpd/test_bgp_evpn_vtep_address.c
 tests/bgpd/test_bgp_evpn_withdraw_ahead.c
 tests/bgpd/test_bgp_evpn_withdraw_ahead.h
 tests/bgpd/test_bgp_exact_match_tables.c
+tests/bgpd/test_bgp_family_slot.c
 tests/bgpd/test_bgp_gr_deferred.c
 tests/bgpd/test_bgp_gr_evpn_wait.c
 tests/bgpd/test_bgp_gr_evpn_wait.h
@@ -576,8 +586,10 @@ tests/bgpd/test_bgp_instance_cli_process.h
 tests/bgpd/test_bgp_instance_life.c
 tests/bgpd/test_bgp_instances_end.c
 tests/bgpd/test_bgp_instances_end.h
+tests/bgpd/test_bgp_io_writes.c
 tests/bgpd/test_bgp_label_next_hop.c
 tests/bgpd/test_bgp_label_owner.c
+tests/bgpd/test_bgp_label_pair.c
 tests/bgpd/test_bgp_labelpool_retry.c
 tests/bgpd/test_bgp_labelpool_retry.h
 tests/bgpd/test_bgp_listen_range.c
@@ -643,6 +655,7 @@ tests/bgpd/test_bgp_nht_vrf_link.h
 tests/bgpd/test_bgp_own_as.c
 tests/bgpd/test_bgp_own_macs.c
 tests/bgpd/test_bgp_own_macs.h
+tests/bgpd/test_bgp_own_prepend.c
 tests/bgpd/test_bgp_path_answer.c
 tests/bgpd/test_bgp_path_hop.c
 tests/bgpd/test_bgp_path_hop_readers.c
@@ -687,13 +700,18 @@ tests/bgpd/test_bgp_session_hold.c
 tests/bgpd/test_bgp_session_hold.h
 tests/bgpd/test_bgp_show_vrfs.c
 tests/bgpd/test_bgp_show_vrfs.h
+tests/bgpd/test_bgp_states.h
 tests/bgpd/test_bgp_static_networks.c
 tests/bgpd/test_bgp_static_networks.h
 tests/bgpd/test_bgp_told_back.c
+tests/bgpd/test_bgp_told_back_states.c
 tests/bgpd/test_bgp_update_attr.c
 tests/bgpd/test_bgp_update_attr.h
 tests/bgpd/test_bgp_updgrp_move.c
+tests/bgpd/test_bgp_updgrp_owed.c
+tests/bgpd/test_bgp_updgrp_pieces.c
 tests/bgpd/test_bgp_updgrp_policies.c
+tests/bgpd/test_bgp_updgrp_walk.c
 tests/bgpd/test_bgp_vpn_export_plan.c
 tests/bgpd/test_bgp_vpn_import_inputs.c
 tests/bgpd/test_bgp_vpn_import_inputs.h
@@ -708,6 +726,7 @@ tests/bgpd/test_bgp_vpn_policy.h
 tests/bgpd/test_bgp_vrf_device.c
 tests/bgpd/test_bgp_vrf_import_plan.c
 tests/bgpd/test_bgp_vty_return.c
+tests/bgpd/test_bgp_walks.h
 tests/bgpd/test_bgp_working_copy.c
 tests/bgpd/test_bgp_zebra_assoc.c
 tests/bgpd/test_bgp_zebra_assoc_model.c

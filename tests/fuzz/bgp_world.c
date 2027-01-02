@@ -19,6 +19,7 @@
 #include "zapi_evpn.h"
 
 #include "bgpd/bgpd.h"
+#include "bgpd/bgp_aspath.h"
 #include "bgpd/bgp_debug.h"
 #include "bgpd/bgp_evpn.h"
 #include "bgpd/bgp_fsm.h"
@@ -227,6 +228,7 @@ void bgp_world_start(void)
 	struct ethaddr vrr = { .octet = { 0x02, 0, 0, 0, 2, 1 } };
 	struct zapi_evpn_l2_said said = { .linux_vrf = "RED", .svi = ZAPI_EVPN_SVI_ROUTED };
 	struct zapi_evpn_name name;
+	struct aspath *own;
 	struct ipaddr vtep;
 	struct bgp *bgp;
 
@@ -259,6 +261,11 @@ void bgp_world_start(void)
 	/* made with the first next hop group: its command node and the identifiers */
 	bgp_nhg_window_told((struct nhg_window){ .first = 1, .last = 4096 });
 	bgp_nhg_id_free(bgp_nhg_id_alloc());
+
+	/* the path of bgpd's own routes keeps the text it was asked for once */
+	own = aspath_empty(bgp->asnotation);
+	aspath_print(own);
+	aspath_unintern(&own);
 
 	started = true;
 	settle();

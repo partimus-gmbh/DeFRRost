@@ -39,6 +39,7 @@
 #include "bgpd/bgp_table.h"
 #include "bgpd/bgp_updgrp.h"
 #include "tests/bgpd/test_bgp_schema.h"
+#include "tests/bgpd/test_bgp_walks.h"
 
 /* bgpd's privileges are defined in bgp_main.c, which a test program does not link */
 struct zebra_privs_t bgpd_privs = {};
@@ -189,7 +190,8 @@ static void step_do(enum step step)
 	} else if (step == S_SEND) {
 		send_queued();
 	} else if (step == S_AGAIN) {
-		subgroup_announce_table(subgroup());
+		subgroup_announce_route(subgroup(), false);
+		walks_end();
 		announced_again();
 	} else {
 		maximum_set(step == S_MAX_1 ? 1 : step == S_MAX_2 ? 2 : 0);

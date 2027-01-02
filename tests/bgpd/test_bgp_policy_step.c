@@ -75,6 +75,8 @@ static const char *const act_name[ACTS] = {
 };
 
 static bool counting;
+/* a scan of conditional advertisement runs */
+static bool scanning;
 static unsigned int seen[ACTS];
 /* a group was announced while the sessions were still held, or not in the group of its policy */
 static bool too_early;
@@ -101,7 +103,9 @@ void __wrap_bgp_conditional_adv_config_changed(struct peer *peer, afi_t afi, saf
 {
 	if (counting && peer->advmap_config_change[afi][safi])
 		seen[SCAN]++;
+	scanning = true;
 	__real_bgp_conditional_adv_config_changed(peer, afi, safi);
+	scanning = false;
 }
 
 void __wrap_bgp_route_refresh_send(struct peer_connection *connection, afi_t afi, safi_t safi,
@@ -117,7 +121,8 @@ void __wrap_subgroup_announce_route(struct update_subgroup *subgrp, bool all_rou
 	const struct peer *conf = SUBGRP_PEER(subgrp);
 	const struct peer_af *paf = peer_af_find(neighbor, AFI_IP, SAFI_UNICAST);
 
-	if (!counting)
+	/* what the scan asks for is part of the scan */
+	if (!counting || scanning)
 		return;
 	seen[ANNOUNCE]++;
 	if (bgp_session_held() || PAF_SUBGRP(paf) != subgrp ||

@@ -331,8 +331,6 @@ void bgp_evpn_lease_routes_out(struct peer_af *paf)
 {
 	struct peer_connection *connection = paf->peer->connection;
 
-	if (paf->afi != AFI_L2VPN || paf->safi != SAFI_EVPN || connection->evpn_routes_out)
-		return;
 	connection->evpn_routes_out = true;
 	bgp_evpn_lease_session(paf->peer);
 }

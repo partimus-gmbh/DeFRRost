@@ -1903,6 +1903,16 @@ void bgp_attr_next_hop_copy(struct attr *to, const struct attr *from)
 		  CHECK_FLAG(from->nh_flags, BGP_ATTR_NH_MP_PREFER_GLOBAL));
 }
 
+struct attr *bgp_attr_ref(struct attr *attr)
+{
+	assert(attr->refcnt);
+
+	/* one more of each part too: bgp_attr_unintern() takes one of each */
+	bgp_attr_intern_sub(attr);
+	attr->refcnt++;
+	return attr;
+}
+
 /* Internet argument attribute. */
 struct attr *bgp_attr_intern(struct attr *attr)
 {
@@ -2639,7 +2649,7 @@ static int bgp_attr_aspath(struct bgp_attr_parser_args *args)
 			 peer);
 		if (attr->aspath)
 			zlog_warn("`bgp reject-as-sets` is enabled, and AS-path (%s) contains AS_SET/AS_CONFED_SET",
-				  attr->aspath->str);
+				  aspath_print(attr->aspath));
 		return bgp_attr_malformed(args, BGP_NOTIFY_UPDATE_MAL_AS_PATH,
 					  0);
 	}
@@ -2670,7 +2680,6 @@ static enum bgp_attr_parse_ret bgp_attr_aspath_check(struct peer *const peer,
 	 * not right.
 	 * So do the checks later, i.e. here
 	 */
-	struct aspath *aspath;
 
 	/* Refresh peer's type. If we set e.g.: AS_EXTERNAL/AS_INTERNAL,
 	 * then peer->sort remains BGP_PEER_EBGP/IBGP, hence we need to
@@ -2699,15 +2708,6 @@ static enum bgp_attr_parse_ret bgp_attr_aspath_check(struct peer *const peer,
 				 peer->host, peer->as);
 			return BGP_ATTR_PARSE_WITHDRAW;
 		}
-	}
-
-	/* local-as prepend */
-	if (peer->change_local_as
-	    && !CHECK_FLAG(peer->flags, PEER_FLAG_LOCAL_AS_NO_PREPEND)) {
-		aspath = aspath_dup(attr->aspath);
-		aspath = aspath_add_seq(aspath, peer->change_local_as);
-		aspath_unintern(&attr->aspath);
-		attr->aspath = aspath_intern(aspath);
 	}
 
 	return BGP_ATTR_PARSE_PROCEED;
@@ -2774,7 +2774,7 @@ static int bgp_attr_as4_path(struct bgp_attr_parser_args *args,
 			 "AS_SET and AS_CONFED_SET are deprecated from %pBP",
 			 peer);
 		zlog_warn("`bgp reject-as-sets` is enabled, and AS-path (%s) contains AS_SET/AS_CONFED_SET",
-			  (*as4_path)->str);
+			  aspath_print(*as4_path));
 		return bgp_attr_malformed(args, BGP_NOTIFY_UPDATE_MAL_AS_PATH,
 					  0);
 	}
@@ -2788,7 +2788,7 @@ static int bgp_attr_as4_path(struct bgp_attr_parser_args *args,
 
 		flog_warn(EC_BGP_ATTRIBUTE_PARSE_ERROR,
 			  "%pBP: AS4_PATH (%s) has segments of a confederation, discarding these",
-			  peer, (*as4_path)->str);
+			  peer, aspath_print(*as4_path));
 		aspath_unintern(as4_path);
 		/* others can hold it still: this UPDATE has no part in it any more */
 		*as4_path = NULL;

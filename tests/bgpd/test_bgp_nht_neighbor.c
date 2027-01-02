@@ -1006,6 +1006,7 @@ static struct peer *accepted(struct peer *peer, enum bgp_fsm_status status)
 	peer->doppelganger = incoming;
 	event_cancel(&incoming->connection->t_start);
 	incoming->connection->status = status;
+	incoming->connection->open_local_as = incoming->change_local_as;
 	zebra_answers();
 	return incoming;
 }
@@ -1114,6 +1115,7 @@ static bool refuses_as_in(struct peer *peer, enum bgp_fsm_status status)
 {
 	bool waits;
 
+	peer->connection->open_local_as = peer->change_local_as;
 	refusal_received(peer, status);
 	waits = event_is_scheduled(peer->connection->t_start) && peer->connection->status == Idle;
 	event_cancel(&peer->connection->t_start);
@@ -1336,6 +1338,83 @@ static void refused_open_incoming_case(void)
 	check("the neighbor is as before", peer->sort == BGP_PEER_EBGP && peer->ttl == 1);
 	check("and asks as before", asked(LEARNED, true) && !asked(LEARNED, false));
 	check("and nothing starts", dials(peer) == before);
+	end();
+}
+
+/* the neighbor's own connection is closed at the collision, or it never dials */
+static void incoming_refused_case(void)
+{
+	struct peer *peer, *incoming;
+
+	begin("only the OPEN of an incoming connection is refused");
+	fixture_as("", "\"remote-as\":\"auto\"" DUAL_AS);
+	peer = neighbor(NEIGHBOR);
+	starts(peer);
+	peer_remote_as_learn(peer, 65001);
+	for (int i = 0; i < 2; i++) {
+		event_cancel(&peer->connection->t_connect);
+		peer->connection->status = i ? Active : Idle;
+		incoming = accepted(peer, OpenSent);
+		refusal_received(incoming, OpenSent);
+		check("the incoming connection goes", !peer->doppelganger);
+		if (!i)
+			check("the next attempt is internal",
+			      holds(peer, BGP_PEER_IBGP, 65001, MAXTTL));
+		else
+			check("and external after the next refusal",
+			      holds(peer, BGP_PEER_EBGP, 65009, 1));
+		events_run();
+		zebra_answers();
+		events_run();
+	}
+	check("a neighbor that waits for a connection asks by the rule of now",
+	      asked(NEIGHBOR, true) && !asked(NEIGHBOR, false));
+	end();
+}
+
+/* the refusal of one attempt comes when the next one has begun */
+static void late_refusal_case(void)
+{
+	struct peer *peer, *incoming;
+
+	begin("a refusal comes after the next attempt has begun");
+	fixture_as("", "\"remote-as\":\"auto\"" DUAL_AS);
+	peer = neighbor(NEIGHBOR);
+	starts(peer);
+	peer_remote_as_learn(peer, 65001);
+	incoming = accepted(peer, OpenSent);
+	refuses_as(peer);
+	starts(peer);
+	event_cancel(&peer->connection->t_connect);
+	refusal_received(incoming, OpenSent);
+	check("the attempt keeps its AS", holds(peer, BGP_PEER_IBGP, 65001, MAXTTL));
+	end();
+}
+
+/* its own connection is kept, the refusal of the other one comes before its KEEPALIVE */
+static void own_kept_case(void)
+{
+	struct peer *peer, *incoming;
+
+	begin("the neighbor's own connection is kept after a refusal on the other");
+	fixture_as("", "\"remote-as\":65001" DUAL_AS);
+	peer = neighbor(NEIGHBOR);
+	starts(peer);
+	event_cancel(&peer->connection->t_connect);
+	incoming = accepted(peer, OpenSent);
+	peer->connection->status = OpenConfirm;
+	peer->connection->open_local_as = 65009;
+	socket_made(peer);
+	refusal_received(incoming, OpenSent);
+	check("the next attempt would be internal", holds(peer, BGP_PEER_IBGP, 65001, MAXTTL));
+	bgp_event_update(peer->connection, Receive_KEEPALIVE_message);
+	check("the neighbor has what it opened with",
+	      peer->connection->status == Established && holds(peer, BGP_PEER_EBGP, 65009, 1));
+	check("its hop limit", hop_limit(peer) == BGP_DEFAULT_TTL);
+	events_run();
+	zebra_answers();
+	check("its question", asked(NEIGHBOR, true) && !asked(NEIGHBOR, false));
+	socket_gone(peer);
 	end();
 }
 
@@ -1783,6 +1862,9 @@ int main(void)
 	refused_as_case("\"remote-as\":\"auto\"" DUAL_AS,
 			"a neighbor with automatic AS refuses the AS of our OPEN");
 	both_refused_case();
+	incoming_refused_case();
+	late_refusal_case();
+	own_kept_case();
 	refused_open_case();
 	refused_open_incoming_case();
 	kept_connection_case();
