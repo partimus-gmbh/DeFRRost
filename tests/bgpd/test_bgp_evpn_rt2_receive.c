@@ -4100,9 +4100,9 @@ static bool told_once(const struct routes_told *t, ifindex_t ifindex)
 }
 
 /*
- * RED's L3VNI is added again, with the number of its SVI or with another one:
- * the routes that name the SVI go to zebra again, each once. Those are RED's and
- * what BLUE imports direct, not what it imports through RED's VRF device.
+ * RED's L3VNI is added again, with the number of its SVI or with another one.
+ * No route names the SVI, neither RED's nor what BLUE imports from it: zebra
+ * finds it from the L3VNI, so there is nothing to tell.
  */
 static void svi_import_cases(void)
 {
@@ -4126,17 +4126,18 @@ static void svi_import_cases(void)
 		receive(&from_peer[i]);
 	drain_all();
 	drain_to_zebra();
-	given("the routes of both tenants",
-	      told_once(&red_told, 1000) && told_once(&blue_told, 1000));
+	check("the routes of both tenants name no SVI",
+	      told_once(&red_told, 0) && told_once(&blue_told, 0));
 
 	red_svi_set(1000);
 	check("the SVI has its number: zebra is told nothing",
 	      !memcmp(&red_told, &nothing, sizeof(nothing)) &&
 		      !memcmp(&blue_told, &nothing, sizeof(nothing)));
 	red_svi_set(1002);
-	check("the SVI has another number: the routes of its tenant", told_once(&red_told, 1002));
-	check("the SVI has another number: the routes imported direct",
-	      told_once(&blue_told, 1002));
+	check("the SVI has another number: the routes of its tenant stay",
+	      !memcmp(&red_told, &nothing, sizeof(nothing)));
+	check("the SVI has another number: the routes imported direct stay",
+	      !memcmp(&blue_told, &nothing, sizeof(nothing)));
 
 	given("BLUE imports through RED", blue_committed("", ""));
 	drain_all();
@@ -4144,7 +4145,8 @@ static void svi_import_cases(void)
 	given("RED's device", blue_told.ifindex[0] == 110 && blue_told.ifindex[1] == 110);
 	red_svi_set(1003);
 	check("the SVI has another number: the routes imported through the VRF device stay",
-	      told_once(&red_told, 1003) && !memcmp(&blue_told, &nothing, sizeof(nothing)));
+	      !memcmp(&red_told, &nothing, sizeof(nothing)) &&
+		      !memcmp(&blue_told, &nothing, sizeof(nothing)));
 
 	for (size_t i = 0; i < array_size(from_peer); i++)
 		withdraw(&from_peer[i]);

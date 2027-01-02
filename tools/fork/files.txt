@@ -660,6 +660,7 @@ tests/zebra/test_zebra_l2_ports.h
 tests/zebra/test_zebra_nhg_fib.c
 tests/zebra/test_zebra_nhg_fib.h
 tests/zebra/test_zebra_nhg_fib_state.c
+tests/zebra/test_zebra_nhg_life.c
 tests/zebra/test_zebra_nht_no_vrf.c
 tests/zebra/test_zebra_nht_no_vrf.h
 tests/zebra/test_zebra_otable.c
@@ -805,6 +806,8 @@ zebra/zebra_gr_record.c
 zebra/zebra_gr_record.h
 zebra/zebra_nhg_fib.c
 zebra/zebra_nhg_fib.h
+zebra/zebra_nhg_life.c
+zebra/zebra_nhg_life.h
 zebra/zebra_pd.c
 zebra/zebra_pd.h
 zebra/zebra_pw_name.c

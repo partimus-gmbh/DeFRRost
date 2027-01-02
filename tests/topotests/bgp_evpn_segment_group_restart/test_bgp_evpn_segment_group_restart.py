@@ -778,6 +778,9 @@ def test_zebra_restarts_alone():
     _finish(HIGH_FIRST, since)
     after = _groups("after")
     assert after == before, "the numbers are %s, not %s" % (after, before)
+    # the kernel forwards by what the zebra before it left until bgpd has said all again
+    lost, sent, last = _lost(HIGH_FIRST, since, ())
+    assert lost < 5, "%d of %d packets lost, the last after %.1f s" % (lost, sent, last)
 
 
 def _by_group(state):

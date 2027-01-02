@@ -99,11 +99,12 @@ struct evpn_way_offer {
 	bool single;
 };
 
-/* The work of a look at the routes */
+/* The work of a look. The groups whose members name the tenant are always the first. */
 #define EVPN_LOOK_TENANT 0x1 /* those with a next hop that names the tenant */
 #define EVPN_LOOK_ALL	 0x2 /* those with a downstream VNI, whomever they name */
 #define EVPN_LOOK_SETTLE                                                                          \
 	0x4 /* first, from the RIB, what the tenant's routes hold in its instance */
+#define EVPN_LOOK_GROUPS 0x8 /* the groups alone, no route by itself */
 
 /* The work that follows from what an instance offered and offers now, 0 for none */
 extern unsigned int evpn_way_offer_asks(const struct evpn_way_offer *held,

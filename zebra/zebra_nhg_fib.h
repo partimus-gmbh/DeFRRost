@@ -140,26 +140,6 @@ extern void nhg_fib_take_over(struct nhg_fib *fib, struct nhg_fib *before);
  */
 extern bool nhg_fib_holds(struct nhg_fib *fib, bool (*dropped)(uint32_t id));
 
-/* A member of a daemon's group: does the daemon need this next hop for something? */
-struct nhg_kept_member {
-	uint32_t id;
-	bool held;
-};
-
-/*
- * A daemon does not need the next hop of the member gone any more. What is
- * left of a group that has it: gone is taken out of members, which stay in
- * their order, and the number of those left is returned, count when the group
- * stays as it is.
- *
- * said: a session of the daemon holds the group. Then its members are what the
- * daemon says and nothing else. used: a route is on it. A group that is only
- * kept for its routes goes on without a member that the daemon has let go, as
- * long as there is another one that the daemon holds.
- */
-extern uint16_t nhg_kept_left(bool said, bool used, struct nhg_kept_member *members,
-			      uint16_t count, uint32_t gone);
-
 #ifdef __cplusplus
 }
 #endif

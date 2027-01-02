@@ -131,7 +131,7 @@ void __wrap_zserv_handle_commands(struct zserv *client, struct stream_fifo *fifo
 				zebra_rib_queue_evpn_rem_vtep_add(VRF_DEFAULT, 1, 1, &vtep, 0,
 								  client);
 			else
-				zebra_rib_queue_evpn_leaf_look(VRF_DEFAULT, &vtep);
+				rib_add_gr_run(AFI_IP, VRF_DEFAULT, ZEBRA_ROUTE_SHARP, 0, 0, 0);
 		}
 		stream_free(msg);
 	}

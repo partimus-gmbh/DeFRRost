@@ -1276,7 +1276,7 @@ static void segment_without_tenant(void)
 	      hops_at_end ? "there" : "gone", "there");
 	assert(str2ipaddr(VTEP, &vtep) == 0);
 	assert(str2prefix("203.0.113.0/24", &holder.p));
-	zebra_vxlan_evpn_l3vni_nh_add(L3VNI, zl3vni->incarnation, &vtep_mac, &vtep, &holder,
+	zebra_vxlan_evpn_l3vni_nh_add(L3VNI, zl3vni->tenancy, &vtep_mac, &vtep, &holder,
 				      bgpd->number);
 	check("next hop without a tenant: it is not taken",
 	      zebra_neigh_db_count(zl3vni->nh_table) ? "taken" : "none", "none");

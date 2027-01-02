@@ -29,6 +29,7 @@
 #include "zebra/zebra_router.h"
 #include "zebra/zebra_vrf.h"
 #include "zebra/zebra_vxlan.h"
+#include "zebra/zebra_evpn_mh.h"
 #include "zebra/zserv.h"
 
 /* above every command there is */
@@ -114,7 +115,7 @@ void __wrap_zebra_vxlan_sg_replay(ZAPI_HANDLER_ARGS)
 	struct ipaddr vtep = { .ipa_type = IPADDR_V4 };
 
 	if (handler_queues)
-		zebra_rib_queue_evpn_leaf_look(VRF_DEFAULT, &vtep);
+		zebra_rib_queue_evpn_rem_es_del(zero_esi, &vtep, client);
 }
 
 static void say(uint16_t command, size_t body)
