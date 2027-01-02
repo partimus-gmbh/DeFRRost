@@ -99,6 +99,11 @@ module frr-zebra {
       "Using an external PTM daemon that implements BFD.";
   }
 
+  feature scripting {
+    description
+      "Lua scripts that run at hook calls of zebra.";
+  }
+
   identity zebra-interface-type {
     description
       "zebra interface type.";
@@ -3269,6 +3274,90 @@ module frr-zebra {
              unbalanced, in seconds.";
         }
       }
+      leaf kernel-install {
+        type boolean;
+        default "true";
+        description
+          "Install nexthop groups in the kernel as nexthop objects when
+           the kernel has them. When false, every route the kernel gets
+           carries its nexthops itself.";
+      }
+      leaf kernel-install-protocol-only {
+        type boolean;
+        default "false";
+        description
+          "Install in the kernel only the nexthop groups that a routing
+           protocol created. A route over a nexthop group zebra created
+           carries its nexthops itself.";
+      }
+      leaf keep-time {
+        type uint16 {
+          range "1..3600";
+        }
+        units "seconds";
+        default "180";
+        description
+          "How long a nexthop group that no route uses any more is kept
+           before it is removed.";
+      }
+    }
+    leaf resolve-via-backup {
+      type boolean;
+      default "true";
+      description
+        "Use the backup nexthops of a route that resolves a recursive
+         nexthop.";
+    }
+    leaf pbr-nexthop-resolve {
+      type boolean;
+      default "false";
+      description
+        "Resolve the nexthop of a policy-based routing rule's table into
+         the rule's action for the dataplane.";
+    }
+    container netlink-batch-tx-buffer {
+      presence
+        "Batch the netlink messages to the kernel in a buffer of the size
+         and with the send threshold below instead of the defaults.";
+      description
+        "The buffer that batches the netlink messages to the kernel.";
+      leaf size {
+        type uint32 {
+          range "1..1048576";
+        }
+        units "bytes";
+        mandatory true;
+        description
+          "The size of the buffer.";
+      }
+      leaf send-threshold {
+        type uint32 {
+          range "1..1048576";
+        }
+        units "bytes";
+        mandatory true;
+        description
+          "The fill level of the buffer at which it is sent.";
+      }
+    }
+    leaf protodown-reason-bit {
+      type uint8 {
+        range "0..31";
+      }
+      default "7";
+      description
+        "The bit of an interface's protodown reason that FRR sets, and that
+         marks a protodown as FRR's.";
+    }
+    leaf on-rib-process-script {
+      if-feature scripting;
+      type string {
+        length "1..251";
+      }
+      description
+        "The Lua script that runs when zebra processes the results of the
+         dataplane (the hook call on_rib_process_dplane_results), named
+         by its file name in the script directory without .lua.";
     }
     leaf ptm-enable {
       if-feature ptm-bfd;

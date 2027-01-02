@@ -210,25 +210,6 @@ struct nl_batch {
 	struct dplane_ctx_list_head *ctx_out_q;
 };
 
-int netlink_config_write_helper(struct vty *vty)
-{
-	uint32_t size =
-		atomic_load_explicit(&nl_batch_bufsize, memory_order_relaxed);
-	uint32_t threshold = atomic_load_explicit(&nl_batch_send_threshold,
-						  memory_order_relaxed);
-
-	if (size != NL_DEFAULT_BATCH_BUFSIZE
-	    || threshold != NL_DEFAULT_BATCH_SEND_THRESHOLD)
-		vty_out(vty, "zebra kernel netlink batch-tx-buf %u %u\n", size,
-			threshold);
-
-	if (if_netlink_frr_protodown_r_bit_is_set())
-		vty_out(vty, "zebra protodown reason-bit %u\n",
-			if_netlink_get_frr_protodown_r_bit());
-
-	return 0;
-}
-
 void netlink_set_batch_buffer_size(uint32_t size, uint32_t threshold, bool set)
 {
 	if (!set) {
@@ -239,6 +220,12 @@ void netlink_set_batch_buffer_size(uint32_t size, uint32_t threshold, bool set)
 	atomic_store_explicit(&nl_batch_bufsize, size, memory_order_relaxed);
 	atomic_store_explicit(&nl_batch_send_threshold, threshold,
 			      memory_order_relaxed);
+}
+
+void netlink_get_batch_buffer_size(uint32_t *size, uint32_t *threshold)
+{
+	*size = atomic_load_explicit(&nl_batch_bufsize, memory_order_relaxed);
+	*threshold = atomic_load_explicit(&nl_batch_send_threshold, memory_order_relaxed);
 }
 
 int netlink_talk_filter(struct nlmsghdr *h, int startup, void *arg)
