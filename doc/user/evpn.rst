@@ -4276,7 +4276,8 @@ when the server speaks LACP by then: one that boots comes up with one link.
 
 A node whose link comes up is announced when it and the server hear each other by LACP, not
 before, while another node serves the segment (:ref:`evpn-mh-lacp-up`). ``show evpn es ESI`` says
-that it waits, with ``json`` as ``waitsForLacp``.
+that it waits, with ``json`` as ``waitsForLacp``. So does a node that served and has lost LACP with the
+server while its link is up: it gives the role to another node that is announced.
 
 A node whose links are down by this alone stays announced. When it is to serve, its link
 has 10 s to come up. Without one the node leaves the segment, another one serves, and it

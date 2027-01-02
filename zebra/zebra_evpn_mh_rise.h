@@ -27,7 +27,8 @@ extern "C" {
  *
  * That holds back a port that comes up and no other: one that counts as up stays so for as
  * long as it has a link and this node does not keep the host off it, whatever becomes of LACP
- * and of the other nodes. A host that speaks none is waited for as long as for its answer to
+ * and of the other nodes. Only where one node serves the whole port can that one give it to
+ * another node when LACP is lost (zebra_evpn_mh_yield.h). A host that speaks none is waited for as long as for its answer to
  * the sign of a port-active segment.
  *
  * Where one node serves the whole port (RFC 9786) the one that serves gives it away as soon as a
@@ -65,6 +66,7 @@ struct zevpn_rise_facts {
 	/*
 	 * Hosts are reached by another node of the segment. With none there is nobody to
 	 * send by meanwhile, and the bond of a host uses its only link before LACP agrees.
+	 * With whole: another node can take the segment (zevpn_es_vtep_can_take()).
 	 * One whose own port waits is none, so two that come up together do not wait. With whole
 	 * also true while the other nodes are not known: nobody opens the port before they are.
 	 */
