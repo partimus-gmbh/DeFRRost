@@ -32,7 +32,9 @@
 #include "zebra/zebra_backend.h"
 #include "zebra/zebra_dplane.h"
 #include "zebra/zebra_evpn.h"
+#include "zebra/zebra_evpn_adapter.h"
 #include "zebra/zebra_evpn_domain.h"
+#include "zebra/zebra_evpn_fdb_wire.h"
 #include "zebra/zebra_evpn_mh.h"
 #include "zebra/zebra_l2_bridge_if.h"
 #include "zebra/zebra_neigh.h"
@@ -67,8 +69,10 @@ __typeof__(dplane_br_port_update) __wrap_dplane_br_port_update;
 /* the group of the segment's peers is told there too, in the order of the messages */
 static bool groups_too;
 
-__typeof__(dplane_nhg_fdb_add) __wrap_dplane_nhg_fdb_add;
-__typeof__(dplane_nh_fdb_del) __wrap_dplane_nh_fdb_del;
+__typeof__(dplane_tagged_enqueue) __wrap_dplane_tagged_enqueue;
+
+static struct zebra_dplane_ctx *asked[16];
+static unsigned int n_asked;
 
 static void group_told(const char *what, uint32_t count)
 {
@@ -81,17 +85,39 @@ static void group_told(const char *what, uint32_t count)
 		snprintfrr(told + strlen(told), sizeof(told) - strlen(told), " of %u", count);
 }
 
-enum zebra_dplane_result __wrap_dplane_nhg_fdb_add(uint32_t nhg_id, uint32_t nh_cnt,
-						   const struct nh_grp *nh_ids)
+void __wrap_dplane_tagged_enqueue(struct zebra_dplane_ctx **ctx)
 {
-	group_told("group", nh_cnt);
-	return ZEBRA_DPLANE_REQUEST_QUEUED;
+	const struct dplane_nh_fdb_set *set;
+
+	assert(dplane_ctx_get_op(*ctx) == DPLANE_OP_NH_FDB_SET);
+	set = dplane_ctx_get_nh_fdb_set(*ctx);
+	if (set->op.wish.what == ZNH_GROUP)
+		group_told("group", set->op.wish.n);
+	else if (set->op.wish.what == ZNH_NONE)
+		group_told(set->op.kind == ZNH_GROUP ? "group ends" : "nexthop ends", 0);
+	assert(n_asked < array_size(asked));
+	asked[n_asked++] = *ctx;
+	*ctx = NULL;
 }
 
-enum zebra_dplane_result __wrap_dplane_nh_fdb_del(uint32_t id)
+/* The turns that zebra has planned, and the kernel takes all it is asked */
+static void settle(void)
 {
-	group_told(id >> NHG_ID_TYPE_POS == NHG_TYPE_L2 ? "group ends" : "nexthop ends", 0);
-	return ZEBRA_DPLANE_REQUEST_QUEUED;
+	struct zebra_dplane_ctx *now[array_size(asked)];
+	unsigned int n;
+
+	for (zfdb_rows_take(); n_asked; zfdb_rows_take()) {
+		n = n_asked;
+		memcpy(now, asked, sizeof(now));
+		n_asked = 0;
+		for (unsigned int i = 0; i < n; i++) {
+			struct znh_operation *op = &dplane_ctx_get_nh_fdb_set(now[i])->op;
+
+			op->result.outcome = op->wish.what == ZNH_NONE ? ZNH_ENDED : ZNH_STANDS;
+			zevpn_req_route(now[i]);
+			dplane_ctx_fini(&now[i]);
+		}
+	}
 }
 
 enum zebra_dplane_result __wrap_dplane_br_port_update(const struct interface *ifp, bool non_df,
@@ -108,8 +134,10 @@ enum zebra_dplane_result __wrap_dplane_br_port_update(const struct interface *if
 
 static void check(const char *name, const char *want)
 {
-	bool ok = strmatch(told, want);
+	bool ok;
 
+	settle();
+	ok = strmatch(told, want);
 	printf("%s: %s\n", name, ok ? "OK" : "failed");
 	if (!ok) {
 		printf("  got:  %s\n  want: %s\n", told, want);
@@ -264,6 +292,7 @@ static void check_vlans(const char *name, const char *want)
 	unsigned int vid;
 
 	zebra_evpn_es_dp_answers(port->es_info.es, &answers, &evis);
+	settle();
 	told[0] = '\0';
 	for (vid = 1; vid < VLANID_MAX; vid++)
 		if (zebra_tc_vlans_has(&evis, vid))
@@ -303,7 +332,7 @@ static void rows(void)
 	check("bgpd says it again", "");
 
 	peer(7, true);
-	check("the first peer, with the group behind it", "open, 1 peers, group");
+	check("the first peer, with the group behind it", "open, 1 peers | open, 1 peers, group");
 	peer(7, true);
 	check("the peer again", "");
 	word(VNI_10, EVPN_DF_WORD_NOT);
@@ -320,7 +349,7 @@ static void rows(void)
 	check("the word is taken back", "closed, 0 peers");
 
 	peer(7, true);
-	check("a first peer while there is no word", "closed, 1 peers, group");
+	check("a first peer while there is no word", "closed, 1 peers | closed, 1 peers, group");
 	zebra_evpn_es_bypass_update(port->es_info.es, port->ifp, true);
 	check("the bond goes into bypass", "open, 0 peers, group");
 	check_vlans("bypass needs no word", "10 open");
@@ -426,7 +455,7 @@ static void order_rows(void)
 {
 	groups_too = true;
 	peer(8, true);
-	check("order: a second peer joins the group", "group of 2 | closed, 2 peers, group");
+	check("order: a second peer joins the group", "closed, 2 peers, group | group of 2");
 	peer(8, false);
 	check("order: it goes, the port is told before the group",
 	      "closed, 1 peers, group | group of 1 | nexthop ends");
@@ -435,7 +464,7 @@ static void order_rows(void)
 	      "closed, 0 peers | group ends | nexthop ends");
 	peer(7, true);
 	check("order: a first peer, the group is there before the port refers to it",
-	      "group of 1 | closed, 1 peers, group");
+	      "closed, 1 peers | group of 1 | closed, 1 peers, group");
 	groups_too = false;
 }
 
@@ -482,6 +511,7 @@ static void ten_peers_rows(void)
 
 	for (i = 0; i < 8; i++)
 		peer(20 + i, true);
+	settle();
 	told[0] = '\0';
 	peer_said(28, NEXT_HOP);
 	check("ten peers: a tenth next hop without an ES route", "");
@@ -493,6 +523,7 @@ static void ten_peers_rows(void)
 	check("ten peers: it goes, the next hop stays", "closed, 10 peers, group");
 	for (i = 0; i < 10; i++)
 		peer(20 + i, false);
+	settle();
 	told[0] = '\0';
 }
 
@@ -539,6 +570,7 @@ static void restart_rows(void)
 	check("restart: the session that said the next hop takes it back",
 	      "closed, 1 peers | group ends | nexthop ends");
 	peer_said(7, ES_ROUTE | NEXT_HOP);
+	settle();
 	told[0] = '\0';
 	groups_too = false;
 }
@@ -738,6 +770,7 @@ static void alone_rows(void)
 	check("not alone: the word goes with the session", "closed, 0 peers");
 	word(VNI_10, EVPN_DF_WORD_ALONE);
 	peer(7, true);
+	settle();
 	told[0] = '\0';
 	session_ends(0, true);
 	check("alone by the word and not by the peers: it goes", "closed, 1 peers, group");

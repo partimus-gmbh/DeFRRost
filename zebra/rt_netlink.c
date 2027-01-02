@@ -3491,6 +3491,75 @@ static int netlink_nexthop_process_group(struct rtattr **tb,
 	return count;
 }
 
+static bool netlink_nh_fdb_members(const struct rtattr *attr, struct znh_found *found)
+{
+	const struct nexthop_grp *grp = RTA_DATA(attr);
+	size_t n = RTA_PAYLOAD(attr) / sizeof(*grp);
+
+	if (!n || RTA_PAYLOAD(attr) % sizeof(*grp))
+		return false;
+	found->members.more = n > ZNH_FOUND_MAX;
+	for (size_t i = 0; i < n; i++) {
+		if (memcmp(&grp[i].weight, &grp[0].weight, sizeof(*grp) - sizeof(grp->id)))
+			found->weights = true;
+		if (i < ZNH_FOUND_MAX)
+			found->members.ids[found->members.n++] = grp[i].id;
+	}
+	return true;
+}
+
+/* What a message says is there. One without the FDB mark, or not for frames, is another thing */
+static bool netlink_nh_fdb_found(const struct nhmsg *nhm, struct rtattr **tb,
+				 struct znh_found *found)
+{
+	size_t len;
+
+	*found = (struct znh_found){ .what = ZNH_OTHER };
+	if (!tb[NHA_FDB])
+		return true;
+	if (tb[NHA_GROUP]) {
+		if (tb[NHA_GROUP_TYPE] &&
+		    (RTA_PAYLOAD(tb[NHA_GROUP_TYPE]) != sizeof(uint16_t) ||
+		     *(uint16_t *)RTA_DATA(tb[NHA_GROUP_TYPE]) != NEXTHOP_GRP_TYPE_MPATH))
+			return true;
+		found->what = ZNH_GROUP;
+		return netlink_nh_fdb_members(tb[NHA_GROUP], found);
+	}
+	if (!tb[NHA_GATEWAY] || (nhm->nh_family != AF_INET && nhm->nh_family != AF_INET6))
+		return true;
+	found->what = ZNH_HOP;
+	SET_IPADDR_NONE(&found->gateway);
+	found->gateway.ipa_type = nhm->nh_family == AF_INET ? IPADDR_V4 : IPADDR_V6;
+	len = IPADDRSZ(&found->gateway);
+	if (RTA_PAYLOAD(tb[NHA_GATEWAY]) != len)
+		return false;
+	memcpy(&found->gateway.ip.addr, RTA_DATA(tb[NHA_GATEWAY]), len);
+	return true;
+}
+
+/*
+ * About a number of zebra's for a segment's next hops and groups: the groups of
+ * routes have nothing to do with it.
+ */
+static int netlink_nh_fdb_told(struct nlmsghdr *h, struct rtattr **tb, uint32_t number,
+			       bool startup)
+{
+	const struct nhmsg *nhm = NLMSG_DATA(h);
+	struct dplane_nh_fdb_told told = {
+		.number = number,
+		.read = startup,
+		.of_zebra = nhm->nh_protocol == RTPROT_ZEBRA,
+		.deleted = h->nlmsg_type == RTM_DELNEXTHOP,
+	};
+
+	if (!told.deleted && !netlink_nh_fdb_found(nhm, tb, &told.found))
+		told.found = (struct znh_found){ .what = ZNH_OTHER };
+	if (IS_ZEBRA_DEBUG_KERNEL)
+		zlog_debug("%s ID (%u) of a segment", nl_msg_type_to_str(h->nlmsg_type), number);
+	dplane_provider_enqueue_to_zebra(dplane_nh_fdb_told_ctx(&told));
+	return 0;
+}
+
 /**
  * netlink_nexthop_change() - Read in change about nexthops from the kernel
  *
@@ -3549,19 +3618,8 @@ int netlink_nexthop_change(struct nlmsghdr *h, int startup, void *arg)
 	/* We use the ID key'd nhg table for kernel updates */
 	id = *((uint32_t *)RTA_DATA(tb[NHA_ID]));
 
-	if (zebra_evpn_mh_is_fdb_nh(id)) {
-		if (!startup) {
-			if (IS_ZEBRA_DEBUG_KERNEL || IS_ZEBRA_DEBUG_EVPN_MH_NH)
-				zlog_debug("In non startup scenario, ignore kernel update (%u) for fdb-nh 0x%x",
-					   h->nlmsg_type, id);
-			frrtrace(2, frr_zebra, netlink_nexthop_change_err, h->nlmsg_type, id);
-			return 0;
-		}
-		/* startup: fall through to process stale FDB NH/NHGs from
-		 * previous zebra instance are added to the NHG hash table so
-		 * the sweep can uninstall them via the standard cleanup path.
-		 */
-	}
+	if (zebra_evpn_mh_is_fdb_nh(id))
+		return netlink_nh_fdb_told(h, tb, id, startup);
 
 	family = nhm->nh_family;
 	afi = family2afi(family);
@@ -3604,20 +3662,7 @@ int netlink_nexthop_change(struct nlmsghdr *h, int startup, void *arg)
 				nh.type = NEXTHOP_TYPE_BLACKHOLE;
 				nh.bh_type = BLACKHOLE_UNSPEC;
 				has_nh = true;
-			} else if (tb[NHA_OIF] || zebra_evpn_mh_is_fdb_nh(id)) {
-				/**
-				 * Ordinary nexthops have NHA_OIF (and optional
-				 * gateway). FDB nexthops have a gateway (remote
-				 * VTEP IP) but no outgoing interface.
-				 */
-				if (zebra_evpn_mh_is_fdb_nh(id) && !tb[NHA_GATEWAY] &&
-				    !tb[NHA_OIF]) {
-					if (IS_ZEBRA_DEBUG_KERNEL || IS_ZEBRA_DEBUG_EVPN_MH_NH)
-						zlog_debug("FDB Nexthop message received from the kernel with ID (%u) is missing NHA_GATEWAY",
-							   id);
-					dplane_ctx_fini(&ctx);
-					return -1;
-				}
+			} else if (tb[NHA_OIF]) {
 				if (netlink_nexthop_parse_nh(tb, family, &nh, labels,
 							     &label_count) < 0) {
 					dplane_ctx_fini(&ctx);
@@ -5196,120 +5241,6 @@ ssize_t netlink_mpls_multipath_msg_encode(int cmd, struct zebra_dplane_ctx *ctx,
 	return NLMSG_ALIGN(req->n.nlmsg_len);
 }
 
-/*
- * Encode an EVPN-MH FDB (L2) nexthop / nexthop-group update from a dplane ctx.
- *
- * A single encoder covers both DPLANE_OP_NH_FDB_INSTALL and
- * DPLANE_OP_NH_FDB_DELETE, and within install both the single-nexthop and the
- * nexthop-group case (distinguished by the fdb-nh grp count):
- *   - DELETE            -> RTM_DELNEXTHOP with NHA_ID
- *   - INSTALL, cnt == 0 -> RTM_NEWNEXTHOP with NHA_FDB + NHA_GATEWAY
- *   - INSTALL, cnt  > 0 -> RTM_NEWNEXTHOP with NHA_FDB + NHA_GROUP
- */
-static ssize_t netlink_fdb_nh_msg_encode(struct zebra_dplane_ctx *ctx, void *buf, size_t buflen)
-{
-	struct {
-		struct nlmsghdr n;
-		struct nhmsg nhm;
-		char buf[];
-	} *req = buf;
-	int cmd;
-	uint32_t nh_id = dplane_ctx_get_fdb_nh_id(ctx);
-	uint16_t nh_cnt = dplane_ctx_get_fdb_nh_grp_count(ctx);
-	const struct nh_grp *nh_ids = nh_cnt ? dplane_ctx_get_fdb_nh_grp(ctx) : NULL;
-	const struct ipaddr *vtep_ip = NULL;
-	enum dplane_op_e op = dplane_ctx_get_op(ctx);
-
-	if (buflen < sizeof(*req))
-		return 0;
-
-	/* Defensive: never write past the on-stack group array below. */
-	if (nh_cnt > ES_VTEP_MAX_CNT)
-		nh_cnt = ES_VTEP_MAX_CNT;
-
-	memset(req, 0, sizeof(*req));
-
-	req->n.nlmsg_len = NLMSG_LENGTH(sizeof(struct nhmsg));
-	req->n.nlmsg_flags = NLM_F_REQUEST;
-
-	if (op == DPLANE_OP_NH_FDB_INSTALL) {
-		cmd = RTM_NEWNEXTHOP;
-		req->n.nlmsg_flags |= (NLM_F_CREATE | NLM_F_REPLACE);
-		req->nhm.nh_protocol = RTPROT_ZEBRA;
-		if (nh_cnt) {
-			/* nexthop-group install: family is unspec */
-			req->nhm.nh_family = AF_UNSPEC;
-		} else {
-			/* single-nexthop install: family from the VTEP IP */
-			vtep_ip = dplane_ctx_get_fdb_nh_vtep_ip(ctx);
-			req->nhm.nh_family = ipaddr_family(vtep_ip);
-		}
-	} else {
-		cmd = RTM_DELNEXTHOP;
-		req->nhm.nh_family = AF_UNSPEC;
-	}
-	req->n.nlmsg_type = cmd;
-
-	if (!nl_attr_put32(&req->n, buflen, NHA_ID, nh_id))
-		return 0;
-
-	if (cmd == RTM_NEWNEXTHOP) {
-		if (!nl_attr_put(&req->n, buflen, NHA_FDB, NULL, 0))
-			return 0;
-		if (nh_cnt) {
-			struct nexthop_grp grp[ES_VTEP_MAX_CNT];
-			uint16_t i;
-
-			/* memset zeroes the reserved fields not set below */
-			memset(grp, 0, sizeof(grp));
-			for (i = 0; i < nh_cnt; ++i) {
-				grp[i].id = nh_ids[i].id;
-				grp[i].weight = nh_ids[i].weight;
-			}
-			if (!nl_attr_put(&req->n, buflen, NHA_GROUP, grp,
-					 nh_cnt * sizeof(struct nexthop_grp)))
-				return 0;
-		} else if (req->nhm.nh_family == AF_INET) {
-			if (!nl_attr_put(&req->n, buflen, NHA_GATEWAY, &vtep_ip->ipaddr_v4,
-					 IPV4_MAX_BYTELEN))
-				return 0;
-		} else {
-			if (!nl_attr_put(&req->n, buflen, NHA_GATEWAY, &vtep_ip->ipaddr_v6,
-					 IPV6_MAX_BYTELEN))
-				return 0;
-		}
-	}
-
-	if (IS_ZEBRA_DEBUG_KERNEL || IS_ZEBRA_DEBUG_EVPN_MH_NH) {
-		if (nh_cnt) {
-			char vtep_str[ES_VTEP_LIST_STR_SZ];
-			char nh_buf[16];
-			uint16_t i;
-
-			vtep_str[0] = '\0';
-			for (i = 0; i < nh_cnt; ++i) {
-				snprintf(nh_buf, sizeof(nh_buf), "%u ", nh_ids[i].id);
-				strlcat(vtep_str, nh_buf, sizeof(vtep_str));
-			}
-			zlog_debug("Tx %s fdb-nhg 0x%x %s", nl_msg_type_to_str(cmd), nh_id,
-				   vtep_str);
-		} else if (vtep_ip) {
-			zlog_debug("Tx %s fdb-nh 0x%x %pIA", nl_msg_type_to_str(cmd), nh_id,
-				   vtep_ip);
-		} else {
-			zlog_debug("Tx %s fdb-nh 0x%x", nl_msg_type_to_str(cmd), nh_id);
-		}
-	}
-
-	return NLMSG_ALIGN(req->n.nlmsg_len);
-}
-
-enum netlink_msg_status netlink_put_nh_fdb_update_msg(struct nl_batch *bth,
-						      struct zebra_dplane_ctx *ctx)
-{
-	return netlink_batch_add_msg(bth, ctx, netlink_fdb_nh_msg_encode, false);
-}
-
 /* A message about one row in an FDB, or about a neighbor */
 union fdb_buf {
 	struct nlmsghdr n;
@@ -5609,6 +5540,68 @@ static bool netlink_neigh_set_row(struct nlmsghdr *h, const struct zfdb_key *key
 	return true;
 }
 
+static const char *const fdb_msg_names[] = {
+	[ZFDB_DEV_MSG_LOOK] = "look",
+	[ZFDB_DEV_MSG_CREATE] = "create",
+	[ZFDB_DEV_MSG_PUT] = "put",
+	[ZFDB_DEV_MSG_DELETE] = "delete",
+};
+
+/* The FDB next hop or group at a number. It is made or replaced, never both by one message */
+static size_t netlink_nh_fdb_encode(uint32_t number, enum zfdb_dev_msg msg,
+				    const struct znh_wish *put, union fdb_buf *req)
+{
+	bool write = msg == ZFDB_DEV_MSG_CREATE || msg == ZFDB_DEV_MSG_PUT;
+	struct nexthop_grp members[ZNH_MEMBERS_MAX] = {};
+	struct nhmsg *nhm = NLMSG_DATA(&req->n);
+
+	memset(req, 0, sizeof(*req));
+	req->n.nlmsg_len = NLMSG_LENGTH(sizeof(*nhm));
+	req->n.nlmsg_flags = NLM_F_REQUEST;
+	req->n.nlmsg_type = write ? RTM_NEWNEXTHOP
+				  : (msg == ZFDB_DEV_MSG_LOOK ? RTM_GETNEXTHOP : RTM_DELNEXTHOP);
+	nhm->nh_family = AF_UNSPEC;
+	if (!nl_attr_put32(&req->n, sizeof(*req), NHA_ID, number))
+		return 0;
+	if (!write)
+		return req->n.nlmsg_len;
+
+	req->n.nlmsg_flags |= msg == ZFDB_DEV_MSG_CREATE ? NLM_F_CREATE | NLM_F_EXCL
+							 : NLM_F_REPLACE;
+	nhm->nh_protocol = RTPROT_ZEBRA;
+	if (!nl_attr_put(&req->n, sizeof(*req), NHA_FDB, NULL, 0))
+		return 0;
+	if (put->what == ZNH_GROUP) {
+		for (unsigned int i = 0; i < put->n; i++)
+			members[i].id = put->members[i];
+		if (!nl_attr_put(&req->n, sizeof(*req), NHA_GROUP, members,
+				 put->n * sizeof(members[0])))
+			return 0;
+		return req->n.nlmsg_len;
+	}
+	nhm->nh_family = ipaddr_family(&put->gateway);
+	if (!nl_attr_put(&req->n, sizeof(*req), NHA_GATEWAY, &put->gateway.ip.addr,
+			 IPADDRSZ(&put->gateway)))
+		return 0;
+	return req->n.nlmsg_len;
+}
+
+/* The thing that answers a look at number, false if it cannot be read */
+static bool netlink_nh_fdb_row(struct nlmsghdr *h, uint32_t number, struct znh_found *found)
+{
+	int len = h->nlmsg_len - NLMSG_LENGTH(sizeof(struct nhmsg));
+	const struct nhmsg *nhm = NLMSG_DATA(h);
+	struct rtattr *tb[NHA_MAX + 1];
+
+	if (h->nlmsg_type != RTM_NEWNEXTHOP || len < 0)
+		return false;
+	netlink_parse_rtattr_flags(tb, NHA_MAX, RTM_NHA(nhm), len, NLA_F_NESTED);
+	if (!tb[NHA_ID] || RTA_PAYLOAD(tb[NHA_ID]) != sizeof(uint32_t) ||
+	    *(uint32_t *)RTA_DATA(tb[NHA_ID]) != number)
+		return false;
+	return netlink_nh_fdb_found(nhm, tb, found);
+}
+
 /* The most operations that go to the kernel together */
 #define FDB_TOGETHER 64
 
@@ -5620,8 +5613,9 @@ struct fdb_run {
 		struct dplane_fdb_dev *dev;
 		struct dplane_fdb_br *br;
 		struct dplane_neigh_set *neigh;
+		struct dplane_nh_fdb_set *nh;
 	};
-	/* of a device's row and of a neighbor, that of a bridge's row is in its context */
+	/* of a device's row and of a neighbor, that of the others is in the context */
 	union {
 		struct zfdb_dev_operation op;
 		struct zneigh_operation neigh_op;
@@ -5636,11 +5630,12 @@ struct fdb_run {
 		struct zfdb_dev_row dev_row;
 		struct zfdb_br_row br_row;
 		struct zneigh_row neigh_row;
+		struct znh_found nh_found;
 		bool br_vxlan;
 	};
 };
 
-/* What differs between the rows of a VXLAN device, those of a bridge and neighbors */
+/* What differs between the rows of a VXLAN device, those of a bridge, neighbors and next hops */
 struct fdb_run_kind {
 	/* the message reads: its answer is a row or a device, and it is no write */
 	bool (*reads)(int msg);
@@ -5680,18 +5675,12 @@ static bool fdb_dev_row(struct fdb_run *run, struct nlmsghdr *h)
 
 static void fdb_dev_log(const struct fdb_run *run, const char *said)
 {
-	static const char *const names[] = {
-		[ZFDB_DEV_MSG_LOOK] = "look",
-		[ZFDB_DEV_MSG_CREATE] = "create",
-		[ZFDB_DEV_MSG_PUT] = "put",
-		[ZFDB_DEV_MSG_DELETE] = "delete",
-	};
 	const struct zfdb_key *key = &run->dev->key;
 	const struct zfdb_dev_wish *wish = &run->op.wish;
 
 	zlog_debug("Tx IF %u MAC %pEA VNI %u device row, seq %u, %s %pIA nhg %u%s: %s",
-		   key->ifindex, &key->mac, key->vni, run->seq, names[run->msg], &wish->vtep,
-		   wish->group, wish->is_static ? " sticky" : "", said);
+		   key->ifindex, &key->mac, key->vni, run->seq, fdb_msg_names[run->msg],
+		   &wish->vtep, wish->group, wish->is_static ? " sticky" : "", said);
 }
 
 static void fdb_dev_next(struct fdb_run *run)
@@ -5812,23 +5801,17 @@ static bool neigh_row(struct fdb_run *run, struct nlmsghdr *h)
 
 static void neigh_log(const struct fdb_run *run, const char *said)
 {
-	static const char *const names[] = {
-		[ZFDB_DEV_MSG_LOOK] = "look",
-		[ZFDB_DEV_MSG_CREATE] = "create",
-		[ZFDB_DEV_MSG_PUT] = "put",
-		[ZFDB_DEV_MSG_DELETE] = "delete",
-	};
 	const struct zneigh_write *put = &run->neigh_op.write;
 	const struct zfdb_key *key = &run->neigh->key;
 
 	if (run->msg == ZFDB_DEV_MSG_CREATE || run->msg == ZFDB_DEV_MSG_PUT)
 		zlog_debug("Tx IF %u IP %pIA neighbor row, seq %u, %s MAC %pEA state 0x%x%s%s%s: %s",
-			   key->ifindex, &key->ip, run->seq, names[run->msg], &put->mac,
+			   key->ifindex, &key->ip, run->seq, fdb_msg_names[run->msg], &put->mac,
 			   put->state, put->learned ? " extern_learn" : "",
 			   put->synced ? " peer_sync" : "", put->router ? " router" : "", said);
 	else
 		zlog_debug("Tx IF %u IP %pIA neighbor row, seq %u, %s: %s", key->ifindex, &key->ip,
-			   run->seq, names[run->msg], said);
+			   run->seq, fdb_msg_names[run->msg], said);
 }
 
 static void neigh_next(struct fdb_run *run)
@@ -5848,6 +5831,61 @@ static void neigh_end(struct fdb_run *run)
 	/* there is no socket */
 	if (run->msg != ZFDB_DEV_MSG_END)
 		run->neigh->result.outcome = ZFDB_DEV_NOT_KNOWN;
+}
+
+static void nh_begin(struct fdb_run *run, struct zebra_dplane_ctx *ctx)
+{
+	run->nh = dplane_ctx_get_nh_fdb_set(ctx);
+	run->nh->op.result = (struct znh_result){};
+	if (dplane_ctx_is_skip_kernel(ctx))
+		run->nh->op.result.outcome = ZNH_NO_KERNEL;
+	else
+		run->msg = znh_next(&run->nh->op, NULL);
+}
+
+static size_t nh_encode(const struct fdb_run *run, union fdb_buf *req)
+{
+	return netlink_nh_fdb_encode(run->nh->number, run->msg, &run->nh->op.put, req);
+}
+
+static bool nh_row(struct fdb_run *run, struct nlmsghdr *h)
+{
+	return netlink_nh_fdb_row(h, run->nh->number, &run->nh_found);
+}
+
+static void nh_log(const struct fdb_run *run, const char *said)
+{
+	const struct znh_wish *put = &run->nh->op.put;
+	bool write = run->msg == ZFDB_DEV_MSG_CREATE || run->msg == ZFDB_DEV_MSG_PUT;
+	char members[ZNH_MEMBERS_MAX * 11 + 1] = "";
+	size_t used = 0;
+
+	for (unsigned int i = 0; write && i < put->n; i++)
+		used += snprintfrr(members + used, sizeof(members) - used, " %u", put->members[i]);
+	if (write && put->what == ZNH_HOP)
+		zlog_debug("Tx FDB next hop %u, seq %u, %s %pIA: %s", run->nh->number, run->seq,
+			   fdb_msg_names[run->msg], &put->gateway, said);
+	else
+		zlog_debug("Tx FDB next hop or group %u, seq %u, %s%s: %s", run->nh->number,
+			   run->seq, fdb_msg_names[run->msg], members, said);
+}
+
+static void nh_next(struct fdb_run *run)
+{
+	const struct znh_answer answer = {
+		.kind = run->said,
+		.err = run->err,
+		.found = run->nh_found,
+	};
+
+	run->msg = znh_next(&run->nh->op, &answer);
+}
+
+static void nh_end(struct fdb_run *run)
+{
+	/* there is no socket */
+	if (run->msg != ZFDB_DEV_MSG_END)
+		run->nh->op.result.outcome = ZNH_NOT_KNOWN;
 }
 
 static const struct fdb_run_kind fdb_run_dev = {
@@ -5880,12 +5918,26 @@ static const struct fdb_run_kind fdb_run_neigh = {
 	.end = neigh_end,
 };
 
+static const struct fdb_run_kind fdb_run_nh = {
+	.reads = fdb_dev_reads,
+	.begin = nh_begin,
+	.encode = nh_encode,
+	.row = nh_row,
+	.log = nh_log,
+	.next = nh_next,
+	.end = nh_end,
+};
+
 /* The kind of the operation of a context */
 static const struct fdb_run_kind *fdb_run_kind_of(const struct zebra_dplane_ctx *ctx)
 {
-	if (dplane_ctx_get_op(ctx) == DPLANE_OP_FDB_BR_SET)
+	enum dplane_op_e op = dplane_ctx_get_op(ctx);
+
+	if (op == DPLANE_OP_FDB_BR_SET)
 		return &fdb_run_br;
-	return dplane_ctx_get_op(ctx) == DPLANE_OP_NEIGH_SET ? &fdb_run_neigh : &fdb_run_dev;
+	if (op == DPLANE_OP_NH_FDB_SET)
+		return &fdb_run_nh;
+	return op == DPLANE_OP_NEIGH_SET ? &fdb_run_neigh : &fdb_run_dev;
 }
 
 static_assert((int)ZFDB_DEV_MSG_END == 0 && (int)ZFDB_BR_MSG_END == 0, "a run has ended at 0");
@@ -5951,7 +6003,8 @@ static bool fdb_run_round(struct nlsock *nl, struct fdb_run *runs, size_t n)
 	if (!more)
 		return false;
 
-	if (last && last->nlmsg_type != RTM_GETNEIGH && last->nlmsg_type != RTM_GETLINK)
+	if (last && last->nlmsg_type != RTM_GETNEIGH && last->nlmsg_type != RTM_GETLINK &&
+	    last->nlmsg_type != RTM_GETNEXTHOP)
 		last->nlmsg_flags |= NLM_F_ACK;
 	for (i = 0; i < asked; i++)
 		dplane_ctx_to_kernel(((struct fdb_run *)msgs[i].owner)->ctx);

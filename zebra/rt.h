@@ -80,8 +80,8 @@ extern void kernel_read_tc_filters(struct zebra_dplane_ctx *ctx);
 extern void kernel_tc_own(struct zebra_dplane_ctx *ctx);
 /*
  * The operations on rows of the contexts, which are all DPLANE_OP_FDB_DEV_SET,
- * all DPLANE_OP_FDB_BR_SET or all DPLANE_OP_NEIGH_SET. No two of them may
- * touch one row: they go together.
+ * all DPLANE_OP_FDB_BR_SET, all DPLANE_OP_NEIGH_SET or all DPLANE_OP_NH_FDB_SET.
+ * No two of them may touch one row or one number: they go together.
  */
 extern void kernel_fdb_set(struct dplane_ctx_list_head *ctxs);
 extern void kernel_read_intf_speed(struct zebra_dplane_ctx *ctx);

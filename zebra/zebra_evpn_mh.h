@@ -24,6 +24,9 @@
 #include "zebra/zebra_evpn_mh_dp.h"
 #include "zebra/zebra_evpn_mh_dp_fsm.h"
 #include "zebra/zebra_evpn_es_vtep_said.h"
+#include "zebra/zebra_evpn_nhg_wire.h"
+
+#include "lib/evpn_es_forward.h"
 
 /* Ethernet Segment entry -
  * - Local and remote ESs are maintained in a global RB tree,
@@ -45,7 +48,6 @@ struct zebra_evpn_es {
 #define ZEBRA_EVPNES_REMOTE        (1 << 1) /* added by bgp */
 #define ZEBRA_EVPNES_OPER_UP       (1 << 2) /* es->ifp is oper-up */
 #define ZEBRA_EVPNES_READY_FOR_BGP (1 << 3) /* ready to be sent to BGP */
-#define ZEBRA_EVPNES_NHG_ACTIVE	   (1 << 4) /* NHG has been installed */
 /* When the ES becomes a bridge port we need to activate the BUM non-DF
  * filter, SPH filter and backup NHG for fast-failover
  */
@@ -77,8 +79,11 @@ struct zebra_evpn_es {
 	/* list of zebra_mac entries using this ES as destination */
 	struct list *mac_list;
 
-	/* Nexthop group id */
-	uint32_t nhg_id;
+	/* the group of all peers */
+	union {
+		struct zebra_evpn_es_group;
+		struct zebra_evpn_es_group group;
+	};
 
 	/* the VTEPs with single_active, written with evpn_es_say(): the ES's mode is evpn_es_mode() */
 	unsigned int single_active_cnt;
@@ -168,8 +173,12 @@ struct zebra_evpn_es_evi {
 	struct listnode es_listnode;
 };
 
-/* A single L2 nexthop is allocated across all ESs with the same PE/VTEP
- * nexthop
+PREDECL_RBTREE_UNIQ(peer_nhs);
+PREDECL_DLIST(zebra_evpn_nh_peers);
+
+/*
+ * One nexthop for all segments with the same VTEP, there while a peer of one has
+ * it. See zebra_evpn_nhg_wire.h
  */
 struct zebra_evpn_l2_nh {
 	struct ipaddr vtep_ip;
@@ -177,12 +186,9 @@ struct zebra_evpn_l2_nh {
 	/* MAC nexthop id */
 	uint32_t nh_id;
 
-	/* es_vtep and es_fwd entries using this nexthop */
-	uint32_t ref_cnt;
-
-	uint16_t flags;
-	/* NH has been confirmed installed by the dataplane */
-#define ZEBRA_EVPN_L2_NH_INSTALLED (1 << 0)
+	/* the peers of segments that have it */
+	struct zebra_evpn_nh_peers_head peers;
+	struct peer_nhs_item item;
 };
 
 PREDECL_SORTLIST_UNIQ(mh_vtep_list);
@@ -211,10 +217,11 @@ struct zebra_evpn_es_fwd {
 	struct zebra_evpn_es *es;
 	struct evpn_es_way way;
 
-	/* taken when it is made, also while the kernel has no such group */
-	uint32_t nhg_id;
-	/* the nexthop in the group, which it holds. NULL: the kernel has no group */
-	struct zebra_evpn_l2_nh *nh;
+	/* the group with the nexthop of that node */
+	union {
+		struct zebra_evpn_es_group;
+		struct zebra_evpn_es_group group;
+	};
 
 	/* the MACs with this es_fwd, counted by zebra_evpn_mac_es_fwd_set() alone */
 	uint32_t mac_cnt;
@@ -240,6 +247,7 @@ struct zebra_evpn_es_vtep {
 
 	/* MAC nexthop info, while facts say that the VTEP is a next hop */
 	struct zebra_evpn_l2_nh *nh;
+	struct zebra_evpn_nh_peers_item nh_item;
 
 	/* memory used for adding the entry to es->es_vtep_list */
 	struct listnode es_listnode;
@@ -318,20 +326,13 @@ struct zebra_evpn_mh_info {
 	 */
 	unsigned int ports_held;
 
-	/* L2 NH and NHG ids -
-	 * Most significant 4 bits is type. Lower 28 bits is the value
-	 * allocated from the nh_id_bitmap.
-	 */
-	bitfield_t nh_id_bitmap;
+	/* L2 NH and NHG ids: most significant 4 bits is type, lower 28 bits is the value */
 #define EVPN_NH_ID_MAX       (16*1024)
-#define EVPN_NH_ID_VAL_MASK  0xffffff
-/* The purpose of using different types for NHG and NH is NOT to manage the
- * id space separately. It is simply to make debugging easier.
+/* An id counts as a whole: the NH and the NHG of one value are two ids, see
+ * zebra_evpn_nhg_number.h
  */
 #define EVPN_NH_ID_TYPE_BIT (NHG_TYPE_L2_NH << NHG_ID_TYPE_POS)
 #define EVPN_NHG_ID_TYPE_BIT (NHG_TYPE_L2 << NHG_ID_TYPE_POS)
-	/* L2-NH table - key: vtep_up, data: zebra_evpn_nh */
-	struct hash *nh_ip_table;
 
 	/* List of ES peer VTEPs (zebra_evpn_mh_vtep) - peers on local ESs */
 	struct mh_vtep_list_head mh_vtep_list;
@@ -390,9 +391,14 @@ static inline bool zebra_evpn_mh_do_adv_reachable_neigh_only(void)
 extern esi_t *zero_esi;
 extern void zebra_evpn_mh_init(void);
 extern void zebra_evpn_mh_terminate(void);
-extern void zebra_evpn_mh_reserve_stale_nhid(uint32_t nh_id);
-extern void zebra_evpn_mh_release_stale_nhid(uint32_t nh_id);
-extern void zebra_evpn_l2_nh_dplane_result(struct zebra_dplane_ctx *ctx);
+/* The dataplane is told what the segment's port is to have, if that has changed */
+extern void zebra_evpn_es_port_sync(struct zebra_evpn_es *es, const char *caller);
+extern bool zebra_evpn_es_is_single_active(const struct zebra_evpn_es *es);
+/* The peer that the frames of the way go to, NULL: none */
+extern const struct ipaddr *zebra_evpn_es_fwd_to(const struct zebra_evpn_es_fwd *fwd,
+						 enum evpn_es_answer *answer);
+/* The group of the MAC's segment or way, NULL if it has none */
+extern struct zebra_evpn_es_group *zebra_evpn_mac_group(const struct zebra_mac *mac);
 extern bool zebra_evpn_is_if_es_capable(struct zebra_if *zif);
 extern void zebra_evpn_if_init(struct zebra_if *zif);
 extern void zebra_evpn_if_cleanup(struct zebra_if *zif);
@@ -502,7 +508,6 @@ extern bool zebra_evpn_is_es_bond(struct interface *ifp);
 extern bool zebra_evpn_is_es_bond_member(struct interface *ifp);
 extern void zebra_evpn_mh_print(struct vty *vty);
 extern void zebra_evpn_mh_json(json_object *json);
-extern void zebra_evpn_l2_nh_show(struct vty *vty, bool uj);
 extern void zebra_evpn_access_bd_bridge_cleanup(vlanid_t vid, struct interface *br_if,
 						struct zebra_evpn_access_bd *acc_bd);
 extern void zebra_evpn_es_bypass_update(struct zebra_evpn_es *es,

@@ -26,6 +26,7 @@
 #include "zebra/zebra_evpn_mac.h"
 #include "zebra/zebra_evpn_mh.h"
 #include "zebra/zebra_evpn_neigh_wire.h"
+#include "zebra/zebra_evpn_nhg_wire.h"
 #include "zebra/zebra_evpn_rcv.h"
 #include "zebra/zebra_router.h"
 #include "zebra/zebra_services.h"
@@ -214,6 +215,7 @@ static const struct zfdb_dev_calls calls = {
 	.wake_at = call_wake_at,
 	.refused = call_refused,
 	.turned = call_turned,
+	.names = zebra_evpn_group_named,
 };
 
 static void answered(uint32_t id, struct zebra_dplane_ctx *ctx, void *arg)
@@ -221,6 +223,9 @@ static void answered(uint32_t id, struct zebra_dplane_ctx *ctx, void *arg)
 	const struct dplane_fdb_dev *op = dplane_ctx_get_fdb_dev(ctx);
 
 	zfdb_dev_table_answer(&dev_rows.table, &op->key, id, &op->result);
+	/* the group can have gone without a word that zebra heard */
+	if (op->result.outcome == ZFDB_DEV_REFUSED && op->wish.to == ZFDB_DEV_TO_GROUP)
+		zebra_evpn_group_kick(op->wish.group);
 }
 
 /* NULL once zebra has ended */
@@ -262,11 +267,12 @@ static struct zfdb_turns *turns_get(void)
 		.plan = sending_plan,
 	};
 	struct zfdb_table *device = table_get(), *bridge = zfdb_br_table();
+	struct znh_tables *things = zebra_evpn_nh_tables();
 	struct zfdb_table *neigh = zneigh_table();
 
-	if (!device || !bridge || !neigh)
+	if (!device || !bridge || !neigh || !things)
 		return NULL;
-	if (!sending.turns.calls)
+	if (!sending.turns.calls) {
 		sending.turns = (struct zfdb_turns){
 			.calls = &turns_calls,
 			.out_max = ZFDB_OUT_MAX,
@@ -274,6 +280,8 @@ static struct zfdb_turns *turns_get(void)
 			.device = device,
 			.neigh = neigh,
 		};
+		zfdb_turns_things(&sending.turns, &things->hops, &things->groups);
+	}
 	return &sending.turns;
 }
 
@@ -293,17 +301,6 @@ void zfdb_rows_take(void)
 		return;
 	zfdb_br_round(true);
 	zfdb_turns_take(turns);
-	zfdb_br_round(false);
-}
-
-void zfdb_rows_group_ends(uint32_t group)
-{
-	struct zfdb_turns *turns = turns_get();
-
-	if (!turns)
-		return;
-	zfdb_br_round(true);
-	zfdb_turns_group(turns, group);
 	zfdb_br_round(false);
 }
 
@@ -452,7 +449,7 @@ const struct zfdb_dev_obj *zfdb_dev_find(const struct interface *ifp, vni_t vni,
 
 /* ---- the show ---- */
 
-static const char *row_state(const struct zfdb_shown *row)
+const char *zfdb_row_state(const struct zfdb_shown *row)
 {
 	if (!row->obj)
 		return "none";
@@ -466,7 +463,7 @@ static const char *row_state(const struct zfdb_shown *row)
 void zfdb_row_show(struct vty *vty, struct json_object *json, const struct zfdb_shown *row)
 {
 	const struct zfdb_obj *obj = row->obj;
-	const char *state = row_state(row);
+	const char *state = zfdb_row_state(row);
 	/* a row that was read at the start stands without an answer */
 	bool answered = obj && obj->since;
 	int64_t now = now_usec();
@@ -803,13 +800,14 @@ void zfdb_dev_stop(void)
 	/*
 	 * The last words, all of them: no turn comes any more. A bridge's row
 	 * that leads to a device goes in front of the device's, the neighbors
-	 * are the last.
+	 * and what the rows name are the last.
 	 */
 	looking_ends();
 	zfdb_br_stop();
 	if (table)
 		zfdb_table_stop(table);
 	zneigh_stop();
+	zebra_evpn_nh_stop();
 	sending_ends();
 	event_cancel(&dev_rows.turn);
 }
@@ -825,4 +823,5 @@ void zfdb_dev_terminate(void)
 	dev_rows.over = true;
 	zfdb_br_terminate();
 	zneigh_terminate();
+	zebra_evpn_nh_terminate();
 }

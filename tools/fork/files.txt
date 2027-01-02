@@ -626,6 +626,8 @@ tests/zebra/test_evpn_l3_place.h
 tests/zebra/test_evpn_mac_owner.c
 tests/zebra/test_evpn_neigh_row.c
 tests/zebra/test_evpn_neigh_table.c
+tests/zebra/test_evpn_nhg.c
+tests/zebra/test_evpn_nhg_number.c
 tests/zebra/test_evpn_own.c
 tests/zebra/test_evpn_own_ask.c
 tests/zebra/test_evpn_vlan.c
@@ -659,6 +661,8 @@ tests/zebra/test_zebra_evpn_full.c
 tests/zebra/test_zebra_evpn_inst.c
 tests/zebra/test_zebra_evpn_l2.c
 tests/zebra/test_zebra_evpn_l2.h
+tests/zebra/test_zebra_evpn_l2_nhg.c
+tests/zebra/test_zebra_evpn_l2_nhg.h
 tests/zebra/test_zebra_evpn_learn_wire.c
 tests/zebra/test_zebra_evpn_look.c
 tests/zebra/test_zebra_evpn_member.c
@@ -815,6 +819,12 @@ zebra/zebra_evpn_neigh_row.c
 zebra/zebra_evpn_neigh_row.h
 zebra/zebra_evpn_neigh_wire.c
 zebra/zebra_evpn_neigh_wire.h
+zebra/zebra_evpn_nhg.c
+zebra/zebra_evpn_nhg.h
+zebra/zebra_evpn_nhg_number.c
+zebra/zebra_evpn_nhg_number.h
+zebra/zebra_evpn_nhg_wire.c
+zebra/zebra_evpn_nhg_wire.h
 zebra/zebra_evpn_own.c
 zebra/zebra_evpn_own.h
 zebra/zebra_evpn_own_wire.c

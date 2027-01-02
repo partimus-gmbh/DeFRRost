@@ -662,9 +662,10 @@ static unsigned int say_on_port(struct zfdb_br_say *say, bool install, ifindex_t
 }
 
 unsigned int zfdb_br_words(struct zfdb_br_told *told, const struct zfdb_br_wish *wish,
-			   ifindex_t unlearn, bool shared, bool port_lives,
+			   ifindex_t unlearn, const struct zfdb_br_others *others, bool port_lives,
 			   struct zfdb_br_say say[ZFDB_BR_SAY_MAX])
 {
+	bool shared = others && others->shared;
 	struct zfdb_br_told now = {};
 	unsigned int n = 0;
 
@@ -687,10 +688,13 @@ unsigned int zfdb_br_words(struct zfdb_br_told *told, const struct zfdb_br_wish 
 			.vni = wish->vni,
 			.to = wish->to,
 		};
-		if (told->what == ZFDB_BR_NET && to_same(told, &now))
+		/* the device's row was told by another key since then: it leads here again */
+		if (told->what == ZFDB_BR_NET && to_same(told, &now) && !shared)
 			break;
 		if (told->what == ZFDB_BR_NET && !to_replaces(told, &now))
 			n += say_to_gone(&say[n], told, true, shared);
+		if (others && others->last.what == ZFDB_BR_NET && !to_replaces(&others->last, &now))
+			n += say_to_gone(&say[n], &others->last, false, false);
 		say[n++] = (struct zfdb_br_say){
 			.install = true,
 			.bridge = true,
@@ -756,9 +760,10 @@ unsigned int zfdb_br_last_words(const struct zfdb_br_told *told, bool shared,
 				struct zfdb_br_say say[ZFDB_BR_SAY_MAX])
 {
 	const struct zfdb_br_wish none = { .want = ZFDB_BR_NONE };
+	const struct zfdb_br_others others = { .shared = shared };
 	struct zfdb_br_told last = *told;
 
-	return zfdb_br_words(&last, &none, 0, shared, false, say);
+	return zfdb_br_words(&last, &none, 0, &others, false, say);
 }
 
 /* ---- the object ---- */
@@ -961,7 +966,7 @@ static void obj_words(struct zfdb_br_obj *obj, const struct zfdb_br_event *ev,
 	if (ev->kind == ZFDB_EV_STOP && obj->told.what == ZFDB_BR_OWN)
 		return;
 	todo->n_say = zfdb_br_words(&todo->tells, own ? &entry : &ev->wish, obj->unlearn.port,
-				    ev->shared, ev->port_lives, todo->say);
+				    &ev->others, ev->port_lives, todo->say);
 }
 
 /* pause_runs: that of the last operation, before this one is sent */
@@ -1028,11 +1033,9 @@ struct zfdb_br_do zfdb_br_step(struct zfdb_br_obj *obj, const struct zfdb_br_eve
 		/* a port to unlearn does not wait for a wish that is refused */
 		base.same = !woken && !obj->unlearn.port && zfdb_br_wish_same(&obj->sent, &wish);
 		base.keeps = !woken && obj_entry_was_refused(obj);
-		if (ev->asleep && ev->no_vlan) {
-			memset(&obj->told, 0, sizeof(obj->told));
-			/* what becomes of the row meanwhile is not heard */
+		/* what becomes of the row meanwhile is not heard */
+		if (ev->asleep && ev->no_vlan)
 			obj->own = no_place;
-		}
 		break;
 	case ZFDB_EV_PASS:
 		/*
@@ -1105,7 +1108,25 @@ bool zfdb_br_keys_overlap(const struct zfdb_key *a, const struct zfdb_key *b)
 struct br_entry {
 	struct zfdb_entry entry;
 	struct zfdb_br_obj obj;
+	/*
+	 * A remote FIB has one row of the device for all keys of the MAC, and this
+	 * key spoke of it last: no other one takes it back. It is in the tree then.
+	 */
+	bool speaks;
+	struct zfdb_spoken_item spoken_item;
 };
+
+/* By the device's row that was told */
+static int br_spoken_cmp(const struct br_entry *a, const struct br_entry *b)
+{
+	int ret = numcmp(a->obj.told.port, b->obj.told.port);
+
+	if (!ret)
+		ret = numcmp(a->obj.told.vni, b->obj.told.vni);
+	return ret ? ret : memcmp(&a->entry.key.mac, &b->entry.key.mac, sizeof(a->entry.key.mac));
+}
+
+DECLARE_RBTREE_UNIQ(zfdb_spoken, struct br_entry, spoken_item, br_spoken_cmp);
 
 /* Few MACs are a gateway's, so the record is no part of the object */
 struct br_gw {
@@ -1205,6 +1226,69 @@ struct holds_arg {
 	const struct zfdb_key *key;
 };
 
+/* Another key has told of the device's row since this one did */
+static bool br_shared(const struct zfdb_entry *entry)
+{
+	const struct br_entry *br = container_of(entry, struct br_entry, entry);
+
+	return br->obj.told.what == ZFDB_BR_NET && !br->speaks;
+}
+
+/* What another key has told last of the device's row that is wished */
+static struct zfdb_br_told br_last_told(const struct zfdb_table *table,
+					const struct zfdb_entry *entry,
+					const struct zfdb_br_wish *wish)
+{
+	const struct br_entry ref = {
+		.entry.key.mac = entry->key.mac,
+		.obj.told = { .port = wish->port, .vni = wish->vni },
+	};
+	const struct br_entry *last;
+
+	if (wish->want != ZFDB_BR_NET)
+		return (struct zfdb_br_told){};
+	last = zfdb_spoken_const_find(&table->spoken, &ref);
+	return last && &last->entry != entry ? last->obj.told : (struct zfdb_br_told){};
+}
+
+/* The key's word is not what a remote FIB has of the device's row any more: no group is held for it */
+static void br_silent(struct zfdb_table *table, struct br_entry *br)
+{
+	if (br->speaks)
+		zfdb_spoken_del(&table->spoken, br);
+	br->speaks = false;
+	zfdb_table_names(table, &br->entry, 0);
+}
+
+static void br_leaves(struct zfdb_table *table, struct zfdb_entry *entry)
+{
+	br_silent(table, container_of(entry, struct br_entry, entry));
+}
+
+/* A remote FIB is told this of the key: the group is held, and whoever tells of the device's row */
+static void br_told(struct zfdb_table *table, struct zfdb_entry *entry,
+		    const struct zfdb_br_told *told)
+{
+	struct br_entry *br = container_of(entry, struct br_entry, entry), *before;
+
+	if (told->what != ZFDB_BR_NET) {
+		br_silent(table, br);
+		br->obj.told = *told;
+		return;
+	}
+	/* its place among those that speak is by what it told */
+	if (br->speaks)
+		zfdb_spoken_del(&table->spoken, br);
+	br->obj.told = *told;
+	br->speaks = true;
+	/* the new group first: it can be the one that is given back */
+	zfdb_table_names(table, entry, told->to.to == ZFDB_DEV_TO_GROUP ? told->to.group : 0);
+	before = zfdb_spoken_find(&table->spoken, br);
+	if (before)
+		br_silent(table, before);
+	zfdb_spoken_add(&table->spoken, br);
+}
+
 static bool br_holds(void *arg, const struct zfdb_br_place *place)
 {
 	const struct holds_arg *ask = arg;
@@ -1225,6 +1309,8 @@ static void br_send(struct zfdb_table *table, struct zfdb_entry *entry, enum zfd
 	ev.port_lives = zfdb_br_places_hold(obj, br_holds, &ask);
 	if (kind != ZFDB_EV_STOP || obj->state != ZFDB_SETTLED || obj->asleep)
 		calls->wish(table->arg, &key, obj, &ev);
+	ev.others.shared = br_shared(entry);
+	ev.others.last = br_last_told(table, entry, &ev.wish);
 	if (!zfdb_table_step(table, entry, &ev.base, &todo.base))
 		entry = NULL;
 	else
@@ -1233,27 +1319,22 @@ static void br_send(struct zfdb_table *table, struct zfdb_entry *entry, enum zfd
 		todo.op.all_vlans = !key.vlan;
 		request = calls->send(table->arg, &key, &todo);
 		if (request)
-			obj->told = todo.tells;
+			br_told(table, entry, &todo.tells);
 		zfdb_table_queued(table, entry, request);
 	}
 	if (todo.read)
 		calls->read(table->arg, &key);
 }
 
-static bool br_to_group(const struct zfdb_entry *entry, uint32_t group)
+/* The bridge has no row at the key any more, which nobody tells a remote FIB else */
+static void br_takes_back(struct zfdb_table *table, struct zfdb_entry *entry)
 {
-	const struct zfdb_br_wish *sent = &container_of(entry, struct br_entry, entry)->obj.sent;
+	const struct zfdb_br_told told = br_obj(entry)->told, none = {};
 
-	return sent->want == ZFDB_BR_NET && sent->to.to == ZFDB_DEV_TO_GROUP &&
-	       sent->to.group == group;
-}
-
-static void br_ended(struct zfdb_table *table, const struct zfdb_entry *entry)
-{
-	const struct zfdb_br_told *told = &container_of(entry, struct br_entry, entry)->obj.told;
-
-	if (told->what != ZFDB_BR_NONE)
-		br_calls(table)->ended(table->arg, &entry->key, told);
+	if (told.what == ZFDB_BR_NONE)
+		return;
+	br_calls(table)->last_words(table->arg, &entry->key, &told, br_shared(entry));
+	br_told(table, entry, &none);
 }
 
 static const struct zfdb_kind br_kind = {
@@ -1263,8 +1344,8 @@ static const struct zfdb_kind br_kind = {
 	.step = br_step,
 	.doubt = br_doubt,
 	.send = br_send,
-	.to_group = br_to_group,
-	.ended = br_ended,
+	.ended = br_takes_back,
+	.leaves = br_leaves,
 	.waits = true,
 };
 
@@ -1272,6 +1353,7 @@ void zfdb_br_table_init(struct zfdb_table *table, const struct zfdb_br_calls *ca
 {
 	zfdb_table_setup(table, &br_kind, &calls->base, arg);
 	zfdb_gws_init(&table->gws);
+	zfdb_spoken_init(&table->spoken);
 }
 
 void zfdb_br_table_kick(struct zfdb_table *table, const struct zfdb_key *key,
@@ -1293,10 +1375,22 @@ void zfdb_br_table_send_first(struct zfdb_table *table, const struct zfdb_key *k
 	struct zfdb_entry *entry = zfdb_table_entry(table, key);
 	const struct zfdb_br_obj *obj = entry ? br_obj(entry) : NULL;
 
-	if (obj && obj->state == ZFDB_OUT && obj->sent.want == ZFDB_BR_NET)
+	if (obj && obj->state == ZFDB_OUT && obj->sent.want == ZFDB_BR_NET) {
+		zfdb_table_front(table);
 		br_send(table, entry, ZFDB_EV_PASS);
-	else
+	} else {
 		zfdb_table_send_key(table, key);
+	}
+}
+
+void zfdb_br_table_filters(struct zfdb_table *table, ifindex_t ifindex, int64_t incarnation)
+{
+	struct zfdb_entry *entry = zfdb_table_from(table, ifindex, incarnation, 0);
+
+	for (; entry && entry->key.ifindex == ifindex && entry->key.incarnation == incarnation &&
+	       !entry->key.vlan;
+	     entry = zfdb_table_next(table, entry))
+		br_takes_back(table, entry);
 }
 
 void zfdb_br_table_answer(struct zfdb_table *table, const struct zfdb_key *key, uint32_t request,

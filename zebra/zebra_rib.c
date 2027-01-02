@@ -5985,6 +5985,7 @@ void rib_sweep_route(struct event *t)
 
 	zebra_router_sweep_route();
 	zebra_router_sweep_nhgs();
+	zebra_evpn_nh_sweep();
 	zebra_evpn_stale_entries_cleanup(RIB_CUT_ZEBRA_START);
 
 	/* the owners had their grace to add their routes back */
@@ -6354,15 +6355,6 @@ static void zebra_nhg_process_kernel_notif(struct zebra_dplane_ctx *ctx)
 	uint16_t grp_count = dplane_ctx_get_nhe_nh_grp_count(ctx);
 	const struct nhg_resilience *nhgr = dplane_ctx_get_nhe_resilience(ctx);
 
-	if (zebra_evpn_mh_is_fdb_nh(id) && !startup) {
-		/* Runtime FDB NH updates are owned by EVPN-MH, not kernel notifs */
-		if (IS_ZEBRA_DEBUG_KERNEL || IS_ZEBRA_DEBUG_EVPN_MH_NH)
-			zlog_debug("Ignore kernel update (%u) for fdb-nh 0x%x", op, id);
-
-		frrtrace(2, frr_zebra, netlink_nexthop_change_err, op, id);
-		return;
-	}
-
 	if (op == DPLANE_OP_NH_DELETE) {
 		zebra_nhg_kernel_del(id, vrf_id);
 		return;
@@ -6409,7 +6401,7 @@ static void zebra_nhg_process_kernel_notif(struct zebra_dplane_ctx *ctx)
 				nh.vrf_id = VRF_DEFAULT;
 			}
 		} else {
-			/* FDB / gateway-only nexthops have no OIF */
+			/* a gateway alone has no interface */
 			nh.vrf_id = vrf_id;
 		}
 
@@ -6552,9 +6544,8 @@ static void rib_process_dplane_results(struct event *event)
 				rib_process_sys_route(ctx);
 				break;
 
-			case DPLANE_OP_NH_FDB_INSTALL:
-			case DPLANE_OP_NH_FDB_DELETE:
-				zebra_evpn_l2_nh_dplane_result(ctx);
+			case DPLANE_OP_NH_FDB_NOTIFY:
+				zebra_evpn_nh_told(ctx);
 				break;
 
 			case DPLANE_OP_RULE_ADD:
@@ -6670,6 +6661,7 @@ static void rib_process_dplane_results(struct event *event)
 			case DPLANE_OP_FDB_DEV_SET:
 			case DPLANE_OP_FDB_BR_SET:
 			case DPLANE_OP_NEIGH_SET:
+			case DPLANE_OP_NH_FDB_SET:
 				/* a tagged one, its requester had it above */
 				break;
 			case DPLANE_OP_INTF_PROTODOWN_READ:

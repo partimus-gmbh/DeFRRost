@@ -924,6 +924,36 @@ tests_zebra_test_evpn_fdb_turns_SOURCES = \
 EXTRA_DIST += \
 	tests/zebra/test_evpn_fdb_turns.py \
 	# end
+# the next hops and groups of segments, without I/O
+if ZEBRA
+check_PROGRAMS += tests/zebra/test_evpn_nhg
+endif
+tests_zebra_test_evpn_nhg_CFLAGS = $(TESTS_CFLAGS)
+tests_zebra_test_evpn_nhg_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_zebra_test_evpn_nhg_LDADD = $(ALL_TESTS_LDADD)
+tests_zebra_test_evpn_nhg_SOURCES = \
+	tests/zebra/test_evpn_nhg.c \
+	zebra/zebra_evpn_fdb_obj.c \
+	zebra/zebra_evpn_nhg.c \
+	zebra/zebra_evpn_pace.c \
+	# end
+EXTRA_DIST += \
+	tests/zebra/test_evpn_nhg.py \
+	# end
+# who has which number of them
+if ZEBRA
+check_PROGRAMS += tests/zebra/test_evpn_nhg_number
+endif
+tests_zebra_test_evpn_nhg_number_CFLAGS = $(TESTS_CFLAGS)
+tests_zebra_test_evpn_nhg_number_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_zebra_test_evpn_nhg_number_LDADD = $(ALL_TESTS_LDADD)
+tests_zebra_test_evpn_nhg_number_SOURCES = \
+	tests/zebra/test_evpn_nhg_number.c \
+	zebra/zebra_evpn_nhg_number.c \
+	# end
+EXTRA_DIST += \
+	tests/zebra/test_evpn_nhg_number.py \
+	# end
 # the neighbor row of an address on an SVI, without I/O
 if ZEBRA
 check_PROGRAMS += tests/zebra/test_evpn_neigh_row
@@ -1147,7 +1177,7 @@ endif
 tests_zebra_test_zebra_evpn_mh_CFLAGS = $(TESTS_CFLAGS)
 tests_zebra_test_zebra_evpn_mh_CPPFLAGS = $(TESTS_CPPFLAGS)
 tests_zebra_test_zebra_evpn_mh_LDFLAGS = $(AM_LDFLAGS) -Wl,--wrap=dplane_br_port_update \
-	-Wl,--wrap=dplane_nhg_fdb_add -Wl,--wrap=dplane_nh_fdb_del
+	-Wl,--wrap=dplane_tagged_enqueue
 tests_zebra_test_zebra_evpn_mh_LDADD = \
 	$(filter-out zebra/main.$(OBJEXT),$(am_zebra_zebra_OBJECTS)) \
 	$(nodist_zebra_zebra_OBJECTS) $(zebra_zebra_LDADD) -ldl
@@ -1181,7 +1211,7 @@ endif
 tests_zebra_test_zebra_evpn_fdb_wire_CFLAGS = $(TESTS_CFLAGS)
 tests_zebra_test_zebra_evpn_fdb_wire_CPPFLAGS = $(TESTS_CPPFLAGS)
 tests_zebra_test_zebra_evpn_fdb_wire_LDFLAGS = $(AM_LDFLAGS) -Wl,--wrap=dplane_tagged_enqueue \
-	-Wl,--wrap=dplane_nh_fdb_add -Wl,--wrap=dplane_nhg_fdb_add -Wl,--wrap=dplane_nh_fdb_del -Wl,--wrap=zsvc_vni_mac_delivery -Wl,--wrap=zsvc_irb_devices_schedule \
+	-Wl,--wrap=zsvc_vni_mac_delivery -Wl,--wrap=zsvc_irb_devices_schedule \
 	-Wl,--wrap=dplane_fdb_read_specific_mac -Wl,--wrap=zsvc_vni_default_gateway_as_static -Wl,--wrap=zsvc_adv_begin \
 	-Wl,--wrap=zsvc_adv_warn_delay -Wl,--wrap=zsvc_adv_desired -Wl,--wrap=zebra_evpn_vni_admitted \
 	-Wl,--wrap=dplane_fdb_read -Wl,--wrap=_event_add_timer -Wl,--wrap=dplane_ctx_get_evpn_replay_read \
@@ -1538,6 +1568,24 @@ tests_zebra_test_zebra_device_walks_SOURCES = \
 	# end
 EXTRA_DIST += \
 	tests/zebra/test_zebra_device_walks.py \
+	# end
+
+if ZEBRA
+check_PROGRAMS += tests/zebra/test_zebra_evpn_l2_nhg
+endif
+tests_zebra_test_zebra_evpn_l2_nhg_CFLAGS = $(TESTS_CFLAGS)
+tests_zebra_test_zebra_evpn_l2_nhg_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_zebra_test_zebra_evpn_l2_nhg_LDFLAGS = $(AM_LDFLAGS) \
+	-Wl,--wrap=dplane_tagged_enqueue -Wl,--wrap=dplane_nexthop_delete
+tests_zebra_test_zebra_evpn_l2_nhg_LDADD = \
+	$(filter-out zebra/main.$(OBJEXT),$(am_zebra_zebra_OBJECTS)) \
+	$(nodist_zebra_zebra_OBJECTS) $(zebra_zebra_LDADD) -ldl
+tests_zebra_test_zebra_evpn_l2_nhg_SOURCES = \
+	tests/zebra/test_zebra_evpn_l2_nhg.c \
+	tests/zebra/test_zebra_evpn_l2_nhg.h \
+	# end
+EXTRA_DIST += \
+	tests/zebra/test_zebra_evpn_l2_nhg.py \
 	# end
 
 if ZEBRA

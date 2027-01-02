@@ -420,6 +420,12 @@ extern uint32_t zevpn_req_fdb_br(uint8_t cls, const struct zfdb_key *key,
 extern uint32_t zevpn_req_neigh(uint8_t cls, const struct zfdb_key *key,
 				const struct zneigh_wish *wish);
 
+/*
+ * The same for the FDB next hop or group at a number. The answer is in
+ * dplane_ctx_get_nh_fdb_set() of the result's context.
+ */
+extern uint32_t zevpn_req_nh_fdb(uint8_t cls, uint32_t number, const struct znh_operation *op);
+
 /* Where the request id is on its way */
 extern struct zreq_look zevpn_req_look(uint8_t cls, uint32_t id);
 

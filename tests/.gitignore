@@ -280,6 +280,7 @@ frr_northbound*
 /zebra/test_zebra_device_walks
 /zebra/test_zebra_evpn_tenants
 /zebra/test_zebra_evpn_member
+/zebra/test_zebra_evpn_l2_nhg
 /zebra/test_zebra_pd
 /zebra/test_zebra_evpn_next_hop
 /zebra/test_zebra_evpn_binding
@@ -297,6 +298,7 @@ frr_northbound*
 /zebra/test_evpn_neigh_row
 /zebra/test_evpn_neigh_table
 /zebra/test_evpn_l3_bind
+/zebra/test_evpn_nhg
 /zebra/test_zebra_evpn_fdb_read
 /zebra/test_evpn_own
 /zebra/test_zebra_evpn_full

@@ -88,8 +88,6 @@ netlink_put_route_update_msg(struct nl_batch *bth,
 			     struct zebra_dplane_ctx *ctx);
 extern enum netlink_msg_status netlink_put_nexthop_update_msg(struct nl_batch *bth,
 							      struct zebra_dplane_ctx *ctx);
-extern enum netlink_msg_status netlink_put_nh_fdb_update_msg(struct nl_batch *bth,
-							     struct zebra_dplane_ctx *ctx);
 extern enum netlink_msg_status netlink_put_neigh_update_msg(struct nl_batch *bth,
 							    struct zebra_dplane_ctx *ctx);
 extern enum netlink_msg_status

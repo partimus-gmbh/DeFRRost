@@ -502,6 +502,15 @@ Do not write flood entries (MAC ``00:00:00:00:00:00``) on the device by hand or
 with another program: after a graceful start (``zebra -K``) zebra cannot tell
 them from its own and removes those bgpd does not announce.
 
+The next hops and nexthop groups that such entries name have numbers of zebra's
+own: 268435457 to 268451839 for a next hop and 536870913 to 536887295 for a group,
+as ``ip nexthop`` shows them. Give the next hops of another program numbers
+outside of both ranges. While zebra runs it leaves a number alone that another
+program has. When it starts, a number that the zebra before had is taken for a left
+over of that one until it is deleted, at the end of the start or after the time
+given with ``zebra -K``. If another program has written its own next hop there in
+between, it loses it.
+
 bgpd, zebra and mgmtd of one node have to be of the same build. Upgrade and
 restart them together, also on the way back to an older build.
 
@@ -4007,6 +4016,30 @@ with optional ``json`` and ``json brief``) is documented in the BGP chapter,
    are flooded then, because nothing says which of the others forwards. Which
    node a MAC is for is told with ``show bgp l2vpn evpn es-evi``.
 
+   ``nexthopGroup`` is the number of the kernel's nexthop group for the MACs of the
+   segment, 0 while it has none, and ``nexthopGroupState`` says what became of it.
+   Each of ``forwarders`` has the same of its own group. ``state`` is one of:
+
+   - ``stands``: the kernel has the group with the nodes that zebra wants, the first
+     ten by their address.
+   - ``waiting``: the kernel has not answered yet.
+   - ``kept``: the kernel refused the change, ``errno`` and ``error`` say why. The
+     group has those of its nodes from before that are still in the segment. Nodes
+     with addresses of both families in one segment end here.
+   - ``refused``: the kernel refused the group, and there is no node from before.
+     Frames to the MACs are flooded.
+   - ``inTheWay``: another program has something else at that number. zebra takes it
+     away and writes its own.
+   - ``notKnown``: the kernel gave no clear answer.
+   - ``noKernel``: another dataplane has the group in the kernel's place.
+   - ``asleep``: zebra wants the group no more, and it ends once no entry of a MAC
+     leads to it.
+   - ``none``: zebra has no group for the segment, because no other node is a next
+     hop for it.
+
+   ``answeredSecondsAgo`` is the time since the last answer. What the kernel did
+   not take is tried again, ``nextTryMsecs`` says when.
+
    A segment that is configured and not attached is shown too, with its ``name``
    and ``attachmentState``, whether other nodes have it or not. In the list its
    row has the configured interface, and the attachment state as ``State``.
@@ -4015,6 +4048,15 @@ with optional ``json`` and ``json brief``) is documented in the BGP chapter,
    port that goes down to the segment's other nodes by itself. Zebra does it, MAC
    by MAC: the entry of a MAC that another node has too leads to the segment's
    nexthop group until the port is back.
+
+.. clicmd:: show evpn l2-nh [json]
+
+   Display the next hops of Ethernet segments, one for each node that is in at
+   least one: ``vtep``, the number ``nhId`` of the kernel's next hop, and ``refCnt``,
+   the number of segments the node is in. ``namedBy`` is the number of nexthop
+   groups that have it. ``installed`` is true when the kernel had it at its last
+   answer, and ``nexthopState`` is as ``nexthopGroupState`` of ``show evpn es``,
+   without ``kept``.
 
 .. clicmd:: show evpn es-filter [json]
 

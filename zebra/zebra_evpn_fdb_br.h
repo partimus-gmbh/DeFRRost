@@ -387,14 +387,24 @@ struct zfdb_br_say {
 
 #define ZFDB_BR_SAY_MAX 3
 
+/* What other keys of the MAC have told of a row of the device, which has no VLAN */
+struct zfdb_br_others {
+	/*
+	 * One has told of the row that this key has told of, since then: it stays,
+	 * and a destination here is told again
+	 */
+	bool shared;
+	/* what was told last of the row that is wished, NONE if that was not another key */
+	struct zfdb_br_told last;
+};
+
 /*
- * What is to be said for the wish, in order, and what is told then. shared:
- * the key at the VNI's present place has told the same device's row, which
- * has no VLAN: it stays. port_lives: the port that was told is there.
+ * What is to be said for the wish, in order, and what is told then. others: NULL if
+ * there are none. port_lives: the port that was told is there.
  */
 extern unsigned int zfdb_br_words(struct zfdb_br_told *told, const struct zfdb_br_wish *wish,
-				  ifindex_t unlearn, bool shared, bool port_lives,
-				  struct zfdb_br_say say[ZFDB_BR_SAY_MAX]);
+				  ifindex_t unlearn, const struct zfdb_br_others *others,
+				  bool port_lives, struct zfdb_br_say say[ZFDB_BR_SAY_MAX]);
 /* The bridge has ended, and its rows with it: what was told is taken back */
 extern unsigned int zfdb_br_last_words(const struct zfdb_br_told *told, bool shared,
 				       struct zfdb_br_say say[ZFDB_BR_SAY_MAX]);
@@ -424,7 +434,10 @@ struct zfdb_br_obj {
 	struct zfdb_br_wish sent;
 	/* the service of the L2 instance that a row was last wished in, 0: none since the last read */
 	uint32_t service;
-	/* the caller sets it to what zfdb_br_do tells, once the operation is queued */
+	/*
+	 * The caller sets it to what zfdb_br_do tells, once the operation is
+	 * queued, and takes it back when the bridge begins to filter by VLAN
+	 */
 	struct zfdb_br_told told;
 };
 
@@ -457,7 +470,7 @@ struct zfdb_br_event {
 	ifindex_t vxlan[ZFDB_BR_BEFORE];
 	/* and the service of the L2 instance, 0 without one */
 	uint32_t service;
-	bool shared;
+	struct zfdb_br_others others;
 	bool port_lives;
 	/*
 	 * send, answer: the key has no VLAN and the bridge filters. The key with
@@ -508,9 +521,8 @@ struct zfdb_br_calls {
 	bool (*holds)(void *arg, const struct zfdb_key *key, const struct zfdb_br_place *place);
 	/*
 	 * What a sending is made of, from today's tables: the wish, whether the
-	 * key is asleep and why, the VXLAN ports and the service of its
-	 * instances, and whether the device's row that was told is told of
-	 * elsewhere
+	 * key is asleep and why, and the VXLAN ports and the service of its
+	 * instances
 	 */
 	void (*wish)(void *arg, const struct zfdb_key *key, const struct zfdb_br_obj *obj,
 		     struct zfdb_br_event *send);
@@ -532,8 +544,12 @@ struct zfdb_br_calls {
 	/* the first refusal with this errno in the table, of the row beneath or of an own entry */
 	void (*refused)(void *arg, const struct zfdb_key *key, const struct zfdb_br_wish *wish,
 			int err);
-	/* the bridge has ended: a remote FIB is to hear the last words about this */
-	void (*ended)(void *arg, const struct zfdb_key *key, const struct zfdb_br_told *told);
+	/*
+	 * The bridge has ended, or begins to filter and the key has no VLAN: a
+	 * remote FIB is to hear the last words about this
+	 */
+	void (*last_words)(void *arg, const struct zfdb_key *key, const struct zfdb_br_told *told,
+			   bool shared);
 };
 
 extern void zfdb_br_table_init(struct zfdb_table *table, const struct zfdb_br_calls *calls,
@@ -549,6 +565,11 @@ extern void zfdb_br_table_kick(struct zfdb_table *table, const struct zfdb_key *
  * if an operation is out that still leads to the VXLAN port.
  */
 extern void zfdb_br_table_send_first(struct zfdb_table *table, const struct zfdb_key *key);
+/*
+ * The bridge is about to filter by VLAN: what its keys without a VLAN have told
+ * is taken back, also where an operation is out. Those with a VLAN tell their own.
+ */
+extern void zfdb_br_table_filters(struct zfdb_table *table, ifindex_t ifindex, int64_t incarnation);
 extern void zfdb_br_table_answer(struct zfdb_table *table, const struct zfdb_key *key,
 				 uint32_t request, const struct zfdb_br_result *result);
 /*
