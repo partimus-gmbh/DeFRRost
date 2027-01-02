@@ -3983,13 +3983,16 @@ static bool netlink_fdb_br_row_read(const struct ndmsg *ndm, struct rtattr *cons
 	return true;
 }
 
-/* A VXLAN device's row has NTF_SELF and a destination, a bridge's has neither and names it */
+/*
+ * A device's own row has NTF_SELF, a bridge's has not and names the bridge. One
+ * of a VXLAN device to no address says no destination.
+ */
 static struct dplane_fdb_row netlink_fdb_row(const struct ndmsg *ndm, struct rtattr *const *tb)
 {
 	struct dplane_fdb_row row = {};
 
 	if (ndm->ndm_flags & NTF_SELF) {
-		if ((tb[NDA_DST] || tb[NDA_NH_ID]) && netlink_fdb_dev_row_read(ndm, tb, &row.dev))
+		if (netlink_fdb_dev_row_read(ndm, tb, &row.dev))
 			row.of = DPLANE_FDB_ROW_OF_DEVICE;
 	} else if (tb[NDA_MASTER] && RTA_PAYLOAD(tb[NDA_MASTER]) == sizeof(uint32_t) &&
 		   netlink_fdb_br_row_read(ndm, tb, *(uint32_t *)RTA_DATA(tb[NDA_MASTER]),
@@ -4720,6 +4723,11 @@ bool kernel_read_table_still(bool neighbors)
 {
 	return table_walk && neighbors == (table_walk_family != AF_BRIDGE) &&
 	       netlink_table_walk_still(table_walk);
+}
+
+bool kernel_read_table_begun(void)
+{
+	return table_walk;
 }
 
 bool kernel_read_table_waits(bool room)
@@ -5663,7 +5671,9 @@ static void fdb_br_log(const struct fdb_run *run, const char *said)
 
 	zlog_debug("Tx bridge %u MAC %pEA VLAN %u row, seq %u, %s port %u%s%s%s%s: %s",
 		   key->ifindex, &key->mac, key->vlan, run->seq, names[run->msg],
-		   run->msg == ZFDB_BR_MSG_LOOK ? 0 : run->br->op.port,
+		   run->msg == ZFDB_BR_MSG_LOOK ? 0
+		   : is_put && put->on_bridge	? key->ifindex
+						: run->br->op.port,
 		   is_put && put->state == ZFDB_BR_ROW_STATIC ? " static" : "",
 		   is_put && put->sticky ? " sticky" : "",
 		   is_put && put->extern_learn ? " extern_learn" : "",

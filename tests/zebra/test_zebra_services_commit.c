@@ -417,6 +417,9 @@ static void rows_tenants(void)
 	commit_tenants_gone(MANY - 2, MANY, true);
 	check("three tenants go, their bridge domains stay: each is told", tenants(),
 	      "read for the commit, 3 without their tenant");
+	commit_tenants_gone(MANY - 3, MANY, true);
+	check("one more goes: the others were told when theirs went", tenants(),
+	      "read for the commit, 1 without their tenant");
 	commit_domains("bd", 0, "", "");
 }
 

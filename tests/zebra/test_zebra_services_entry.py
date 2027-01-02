@@ -169,6 +169,120 @@ TestZebraServicesEntry.okfail("it is late, and that is said")
 TestZebraServicesEntry.okfail("it is still waited for")
 TestZebraServicesEntry.okfail("the late answer counts")
 TestZebraServicesEntry.okfail("nothing is waited for")
+TestZebraServicesEntry.okfail("a filter that drops some frames: the node was ready")
+TestZebraServicesEntry.okfail(
+    "a filter that drops some frames: the node waits if it may drop"
+)
+TestZebraServicesEntry.okfail("a filter that drops some frames: it is taken out")
+TestZebraServicesEntry.okfail("a filter that drops some frames: that is refused")
+TestZebraServicesEntry.okfail("a filter that drops some frames: it is out")
+TestZebraServicesEntry.okfail(
+    "a filter that drops some frames to the MAC: the node was ready"
+)
+TestZebraServicesEntry.okfail(
+    "a filter that drops some frames to the MAC: the node waits if it may drop"
+)
+TestZebraServicesEntry.okfail(
+    "a filter that drops some frames to the MAC: it is taken out"
+)
+TestZebraServicesEntry.okfail(
+    "a filter that drops some frames to the MAC: that is refused"
+)
+TestZebraServicesEntry.okfail("a filter that drops some frames to the MAC: it is out")
+TestZebraServicesEntry.okfail("a filter with another action: the node was ready")
+TestZebraServicesEntry.okfail(
+    "a filter with another action: the node waits if it may drop"
+)
+TestZebraServicesEntry.okfail("a filter with another action: it is taken out")
+TestZebraServicesEntry.okfail("a filter with another action: that is refused")
+TestZebraServicesEntry.okfail("a filter with another action: it is out")
+TestZebraServicesEntry.okfail("a filter for another MAC: the node was ready")
+TestZebraServicesEntry.okfail("a filter for another MAC: the node waits if it may drop")
+TestZebraServicesEntry.okfail("a filter for another MAC: it is taken out")
+TestZebraServicesEntry.okfail("a filter for another MAC: that is refused")
+TestZebraServicesEntry.okfail("a filter for another MAC: it is out")
+TestZebraServicesEntry.okfail(
+    "a filter that drops some frames under the SVI: the node was ready"
+)
+TestZebraServicesEntry.okfail(
+    "a filter that drops some frames under the SVI: the node waits if it may drop"
+)
+TestZebraServicesEntry.okfail(
+    "a filter that drops some frames under the SVI: it is taken out"
+)
+TestZebraServicesEntry.okfail(
+    "a filter that drops some frames under the SVI: that is refused"
+)
+TestZebraServicesEntry.okfail(
+    "a filter that drops some frames under the SVI: it is out"
+)
+TestZebraServicesEntry.okfail(
+    "a filter that drops some frames to the MAC under the SVI: the node was ready"
+)
+TestZebraServicesEntry.okfail(
+    "a filter that drops some frames to the MAC under the SVI: the node waits if it may drop"
+)
+TestZebraServicesEntry.okfail(
+    "a filter that drops some frames to the MAC under the SVI: it is taken out"
+)
+TestZebraServicesEntry.okfail(
+    "a filter that drops some frames to the MAC under the SVI: that is refused"
+)
+TestZebraServicesEntry.okfail(
+    "a filter that drops some frames to the MAC under the SVI: it is out"
+)
+TestZebraServicesEntry.okfail(
+    "a filter with another action under the SVI: the node was ready"
+)
+TestZebraServicesEntry.okfail(
+    "a filter with another action under the SVI: the node waits if it may drop"
+)
+TestZebraServicesEntry.okfail(
+    "a filter with another action under the SVI: it is taken out"
+)
+TestZebraServicesEntry.okfail(
+    "a filter with another action under the SVI: that is refused"
+)
+TestZebraServicesEntry.okfail("a filter with another action under the SVI: it is out")
+TestZebraServicesEntry.okfail(
+    "a filter for another MAC under the SVI: the node was ready"
+)
+TestZebraServicesEntry.okfail(
+    "a filter for another MAC under the SVI: the node waits if it may drop"
+)
+TestZebraServicesEntry.okfail("a filter for another MAC under the SVI: it is taken out")
+TestZebraServicesEntry.okfail("a filter for another MAC under the SVI: that is refused")
+TestZebraServicesEntry.okfail("a filter for another MAC under the SVI: it is out")
+TestZebraServicesEntry.okfail(
+    "a left filter and a set that serves: it stays until the gateway is there"
+)
+TestZebraServicesEntry.okfail("a left filter and a set that serves: then it goes")
+TestZebraServicesEntry.okfail("a left filter and a set that serves: the node is ready")
+TestZebraServicesEntry.okfail(
+    "a left filter under the SVI and a set that serves: it stays until the gateway is there"
+)
+TestZebraServicesEntry.okfail(
+    "a left filter under the SVI and a set that serves: then it goes"
+)
+TestZebraServicesEntry.okfail(
+    "a left filter under the SVI and a set that serves: the node is ready"
+)
+TestZebraServicesEntry.okfail(
+    "a left filter and a vrrp set that serves: it stays until the gateway is there"
+)
+TestZebraServicesEntry.okfail("a left filter and a vrrp set that serves: then it goes")
+TestZebraServicesEntry.okfail(
+    "a left filter and a vrrp set that serves: the node is ready"
+)
+TestZebraServicesEntry.okfail(
+    "a left filter under the SVI and a vrrp set that serves: it stays until the gateway is there"
+)
+TestZebraServicesEntry.okfail(
+    "a left filter under the SVI and a vrrp set that serves: then it goes"
+)
+TestZebraServicesEntry.okfail(
+    "a left filter under the SVI and a vrrp set that serves: the node is ready"
+)
 TestZebraServicesEntry.okfail("a set that serves goes: the entry is as the node")
 TestZebraServicesEntry.okfail("a set that serves goes: its entry is still looked after")
 TestZebraServicesEntry.okfail("a set that serves goes: no entry is left")

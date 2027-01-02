@@ -78,9 +78,12 @@ enum zfdb_heard_sent zfdb_heard_br_sent(const struct zfdb_br_obj *obj)
 
 enum zfdb_heard_row zfdb_heard_br_row(const struct zfdb_br_row *row, const struct zfdb_br_obj *obj)
 {
+	enum zfdb_heard_sent sent;
+
 	if (!row)
 		return ZFDB_HEARD_NO_ROW;
-	if (zfdb_heard_br_sent(obj) == ZFDB_HEARD_SENT_NET &&
+	sent = zfdb_heard_br_sent(obj);
+	if ((sent == ZFDB_HEARD_SENT_NET || sent == ZFDB_HEARD_SENT_ACCESS) &&
 	    zfdb_br_row_as_wished(row, &obj->sent))
 		return ZFDB_HEARD_AS_SENT;
 	return row->extern_learn || row->sticky ? ZFDB_HEARD_MARKED : ZFDB_HEARD_UNMARKED;
