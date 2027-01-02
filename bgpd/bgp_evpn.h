@@ -165,12 +165,26 @@ static inline bool bgp_path_forwards_by_evpn(const struct bgp_path_info *pi)
  * route (its overlay index), which a MAC/IP route must resolve. An imported
  * type-5 route without one has the VTEP as an ordinary next hop.
  */
-static inline bool is_route_nexthop_evpn_gateway_ip(struct bgp_path_info *pi)
+static inline bool is_route_nexthop_evpn_gateway_ip(const struct bgp_path_info *pi)
 {
 	const struct bgp_route_evpn *bre = bgp_attr_get_evpn_overlay(pi->attr);
 
 	return bre && bre->type == OVERLAY_INDEX_GATEWAY_IP && bgp_path_forwards_by_evpn(pi);
 }
+
+/* A gateway: an address, and the instance of the tenant where that is one */
+struct bgp_evpn_gateway {
+	struct bgp *tenant;
+	const struct ipaddr *address;
+};
+
+/*
+ * The gateway that the path goes through, true: it has one. zebra is asked about this
+ * address in this instance, and is given both as the next hop. The next hop attributes
+ * of the path can say something else: the VTEP, or what a route-map made of it. A copy
+ * that another instance has of the tenant's path goes through the tenant's gateway.
+ */
+extern bool bgp_path_evpn_gateway(const struct bgp_path_info *pi, struct bgp_evpn_gateway *gateway);
 
 #define IS_PATH_IMPORTED_FROM_EVPN_TABLE(pi)                                                      \
 	(pi->sub_type == BGP_ROUTE_IMPORTED && is_route_parent_evpn(pi))

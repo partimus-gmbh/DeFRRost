@@ -4624,6 +4624,52 @@ static void export_invalid_evpn_case(void)
 }
 
 /*
+ * GREEN imports from RED, with the EVPN forwarding of the route itself and not by RED's
+ * device. RED has a type-5 route with a gateway IP. The gateway is
+ * an address of RED: GREEN's copy depends on what RED's import depends on, whatever
+ * GREEN has under that address.
+ */
+static void leaked_gateway_case(void)
+{
+	struct bgp_route_evpn *overlay = XCALLOC(MTYPE_BGP_EVPN_OVERLAY, sizeof(*overlay));
+	struct bgp_path_info *copy;
+	struct bgp *importer;
+	struct type5_import im;
+	struct attr attr;
+
+	made[I_GREEN] = true;
+	leak[I_RED] = RD(7);
+	leak[I_GREEN] = IMPORT_FROM("{\"instance\":\"RED\",\"evpn-route-next-hop\":\"direct\"}");
+	tree_setup();
+	importer = bgp_lookup_by_name("GREEN");
+	assert(importer);
+	red->vrf_id = FAKE_VRF_ID;
+	importer->vrf_id = FAKE_VRF_ID + 1;
+	im = type5_import_make(red, "10.22.4.0/24", "65001:3");
+	overlay->type = OVERLAY_INDEX_GATEWAY_IP;
+	assert(str2ipaddr("10.9.9.9", &overlay->gw_ip) == 0);
+	bgp_attr_dup_into(&attr, im.pi->attr);
+	bgp_attr_set_evpn_overlay(&attr, overlay);
+	bgp_path_attr_set(im.dest, im.pi, bgp_attr_intern(&attr), BGP_PATH_ATTR_SET_ROUTE);
+	bgp_path_nht_sync(im.pi);
+
+	probe_call("RED's import of a type-5 route with a gateway IP, imported in GREEN");
+	vpn_leak_from_vrf_update(def, red, im.pi);
+	run_queues();
+	copy = path_in(importer, "10.22.4.0/24", BGP_ROUTE_IMPORTED);
+	probe_due("after it", "GREEN's copy", !!copy, true);
+	probe_due("after it", "RED's import has an entry of RED",
+		  im.pi->nexthop && im.pi->nexthop->bgp == red, true);
+	probe_due("after it", "GREEN's copy is on that entry",
+		  copy && copy->nexthop && copy->nexthop == im.pi->nexthop, true);
+	probe_end_case("a gateway IP", "leaked to another instance");
+
+	type5_import_end(red, &im);
+	importer->vrf_id = VRF_UNKNOWN;
+	red_end();
+}
+
+/*
  * RED's export map sets the MED to the IGP metric of the source's next hop
  * ("set metric igp"). An answer of zebra that changes only that metric
  * passes each source of the entry once, its copy on the same entry adds no
@@ -8654,6 +8700,8 @@ int main(void)
 	export_invalid_label_case();
 	export_invalid_evpn_case();
 	copy_audit("a source without a valid next hop");
+	leaked_gateway_case();
+	copy_audit("a gateway IP");
 	next_hop_metric_case();
 	next_hop_metric_network_case();
 	copy_audit("the metric of a next hop");

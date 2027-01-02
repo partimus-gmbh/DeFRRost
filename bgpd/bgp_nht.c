@@ -827,6 +827,7 @@ static void bgp_path_nht_look(struct bgp_path_info *pi, struct bgp_path_nht_fact
 	const struct prefix *p = bgp_dest_get_prefix(pi->net);
 	struct bgp_table *table = bgp_dest_table(pi->net);
 	struct bgp_path_info *source = NULL;
+	struct bgp_evpn_gateway gateway;
 	const struct peer *sender = pi->peer;
 
 	*facts = (struct bgp_path_nht_facts){
@@ -834,8 +835,7 @@ static void bgp_path_nht_look(struct bgp_path_info *pi, struct bgp_path_nht_fact
 		.table = bgp_path_nht_table_of(pi->net),
 		.removed = CHECK_FLAG(pi->flags, BGP_PATH_REMOVED),
 		.import_check = CHECK_FLAG(table->bgp->flags, BGP_FLAG_IMPORT_CHECK),
-		.gateway = is_route_nexthop_evpn_gateway_ip(pi) &&
-			   !ipaddr_is_zero(&bgp_attr_get_evpn_overlay(pi->attr)->gw_ip),
+		.gateway = bgp_path_evpn_gateway(pi, &gateway),
 	};
 	*key = (struct bgp_nht_key){ .bgp = table->bgp };
 
@@ -857,7 +857,8 @@ static void bgp_path_nht_look(struct bgp_path_info *pi, struct bgp_path_nht_fact
 		facts->single_hop = bgp_peer_needs_connected(sender);
 		break;
 	case BGP_PNHT_EVPN_IMPORT:
-		key->gateway = facts->gateway;
+		if (!facts->gateway)
+			return;
 		break;
 	case BGP_PNHT_RECEIVED:
 		if (facts->table == BGP_PNHT_TABLE_EVPN_OTHER ||
@@ -872,6 +873,23 @@ static void bgp_path_nht_look(struct bgp_path_info *pi, struct bgp_path_nht_fact
 	case BGP_PNHT_AGGREGATE:
 	case BGP_PNHT_OWN:
 	case BGP_PNHT_KINDS:
+		return;
+	}
+
+	if (facts->gateway) {
+		/* an address of the tenant: no color steers it, it has no link */
+		key->bgp = gateway.tenant;
+		key->gateway = true;
+		key->afi = IS_IPADDR_V6(gateway.address) ? AFI_IP6 : AFI_IP;
+		if (IS_IPADDR_V6(gateway.address)) {
+			key->p.family = AF_INET6;
+			key->p.prefixlen = IPV6_MAX_BITLEN;
+			key->p.u.prefix6 = gateway.address->ipaddr_v6;
+		} else {
+			key->p.family = AF_INET;
+			key->p.prefixlen = IPV4_MAX_BITLEN;
+			key->p.u.prefix4 = gateway.address->ipaddr_v4;
+		}
 		return;
 	}
 

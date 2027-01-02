@@ -1251,6 +1251,57 @@ static void own_mac_cases(void)
 		}
 }
 
+/*
+ * The copy of a route with a gateway IP: the gateway is all that it says of its next
+ * hop, whatever addresses the VTEP had.
+ */
+static void gateway_cases(void)
+{
+	static const struct form form = { .name = "a gateway IP",
+					  .prefix_route = true,
+					  .l3label = L3VNI,
+					  .rmac = &peer_rmac,
+					  .encaps = VXLAN,
+					  .gateway = true };
+	static const struct in6_addr none;
+
+	for (int v6 = 0; v6 < FAMILIES; v6++) {
+		const char *family = v6 ? "IPv6" : "IPv4";
+		const struct route r = { &form, 211, v6 };
+		const struct bgp_path_info *copy;
+		struct bgp_path_info *parent;
+		struct attr attr;
+		char name[200];
+
+		receive(&r);
+		drain_all();
+		parent = received(&r);
+		given("a route with a gateway", !!parent);
+		bgp_attr_dup_into(&attr, parent->attr);
+		given("a global address",
+		      inet_pton(AF_INET6, "2001:db8:1::1", &attr.mp_nexthop_global));
+		given("a link local one", inet_pton(AF_INET6, "fe80::1", &attr.mp_nexthop_local));
+		attr.mp_nexthop_len = BGP_ATTR_NHLEN_IPV6_GLOBAL_AND_LL;
+		attr.nh_lla_ifindex = 7;
+		SET_FLAG(attr.nh_flags, BGP_ATTR_NH_MP_PREFER_GLOBAL);
+		bgp_path_attr_set(parent->net, parent, bgp_attr_intern(&attr),
+				  BGP_PATH_ATTR_SET_ROUTE);
+		red_asks_again();
+		copy = copy_in(red, &r);
+		given("the copy", !!copy);
+		snprintfrr(name, sizeof(name), "a gateway, %s: no address of the VTEP is left",
+			   family);
+		check(name,
+		      !memcmp(&copy->attr->mp_nexthop_local, &none, sizeof(none)) &&
+			      !copy->attr->nh_lla_ifindex &&
+			      !CHECK_FLAG(copy->attr->nh_flags, BGP_ATTR_NH_MP_PREFER_GLOBAL) &&
+			      copy->attr->mp_nexthop_len == (v6 ? IPV6_MAX_BYTELEN : 0) &&
+			      (v6 || !memcmp(&copy->attr->mp_nexthop_global, &none, sizeof(none))));
+
+		withdraw(&r);
+	}
+}
+
 /* A copy that is removed and not reaped yet, and what comes next. */
 static void unreaped_cases(void)
 {
@@ -2597,6 +2648,7 @@ int main(int argc, char **argv)
 	no_vrf_id_cases();
 	nothing_changed_cases();
 	own_mac_cases();
+	gateway_cases();
 	unreaped_cases();
 	two_path_cases();
 	route_target_cases();
