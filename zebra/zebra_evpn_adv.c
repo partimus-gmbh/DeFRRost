@@ -29,6 +29,7 @@
 #include "zebra/zebra_evpn_mac.h"
 #include "zebra/zebra_evpn_neigh.h"
 #include "zebra/zebra_evpn_mh.h"
+#include "zebra/zebra_evpn_adapter_dev.h"
 #include "zebra/zebra_services.h"
 #include "zebra/zserv.h"
 
@@ -123,7 +124,8 @@ static void zebra_evpn_adv_hold_send(struct zebra_evpn *zevpn, const struct etha
 	uint n = darr_len(ips), off = 0;
 	struct stream *s;
 
-	if (!client)
+	/* bgpd holds no other instance of the VNI than the selected one */
+	if (!client || !zevpn_bgp_holds(zevpn))
 		return;
 	if (IS_ZEBRA_DEBUG_VXLAN)
 		zlog_debug("Send IRB HOLD VNI %u MAC %pEA%s addresses %u to %s", zevpn->vni, mac,
@@ -244,7 +246,7 @@ static void zebra_evpn_adv_desired_add(const struct zsvc_adv_entry *e, void *arg
 static struct zebra_mac *zebra_evpn_adv_mac_set(struct zebra_evpn *zevpn,
 						const struct zebra_evpn_adv_entry *entry)
 {
-	struct zebra_if *zif = zevpn->vxlan_if ? zevpn->vxlan_if->info : NULL;
+	struct zebra_if *zif = zevpn->binding->vxlan_if ? zevpn->binding->vxlan_if->info : NULL;
 	struct zebra_vxlan_vni *vni = zif ? zebra_vxlan_if_vni_find(zif, zevpn->vni) : NULL;
 	struct zebra_mac *mac;
 

@@ -396,6 +396,9 @@ void dplane_ctx_set_status(struct zebra_dplane_ctx *ctx,
 int dplane_ctx_get_errno(const struct zebra_dplane_ctx *ctx);
 /* the identity the requester gave the operation, 0 for none */
 uint32_t dplane_ctx_get_req_id(const struct zebra_dplane_ctx *ctx);
+/* The requester class and id of a tagged request, 0 for every other */
+uint8_t dplane_ctx_get_tag_class(const struct zebra_dplane_ctx *ctx);
+uint32_t dplane_ctx_get_tag_id(const struct zebra_dplane_ctx *ctx);
 void dplane_ctx_set_errno(struct zebra_dplane_ctx *ctx, int err);
 
 const char *dplane_res2str(enum zebra_dplane_result res);
@@ -1197,6 +1200,18 @@ enum zebra_dplane_result dplane_rem_mac_net_del(const struct interface *ifp,
 						const struct interface *bridge_ifp,
 						const struct ethaddr *mac, vni_t vni,
 						const struct ipaddr *vtep_ip);
+
+/*
+ * A tagged MAC request (zebra_evpn_adapter.c alone builds and publishes
+ * them): built by dplane_tagged_mac_ctx(), NULL when refused, then put on
+ * the update list by dplane_tagged_enqueue(), which takes the context.
+ */
+struct zebra_dplane_ctx *
+dplane_tagged_mac_ctx(enum dplane_op_e op, uint32_t update_flags, const struct interface *ifp,
+		      const struct interface *br_ifp, vlanid_t vid, const struct ethaddr *mac,
+		      vni_t vni, const struct ipaddr *vtep_ip, bool sticky, uint32_t nhg_id,
+		      uint8_t tag_class, uint32_t tag_id);
+void dplane_tagged_enqueue(struct zebra_dplane_ctx **pctx);
 
 /* Helper api to init an empty or new context for a MAC update */
 void dplane_mac_init(struct zebra_dplane_ctx *ctx, const struct interface *ifp,

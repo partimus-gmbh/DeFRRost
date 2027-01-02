@@ -1,0 +1,605 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+/*
+ * The realization seam of zebra's EVPN instances (zebra_evpn_adapter.h).
+ *
+ * Copyright (c) 2026 Robin Christ for partimus GmbH
+ */
+
+#include <zebra.h>
+
+#include "lib/darr.h"
+#include "lib/jhash.h"
+#include "lib/memory.h"
+
+#include "zebra/interface.h"
+#include "zebra/rib.h"
+#include "zebra/zebra_evpn.h"
+#include "zebra/zebra_evpn_adapter_dev.h"
+#include "zebra/zebra_evpn_binding.h"
+#include "zebra/zebra_evpn_req.h"
+#include "zebra/zebra_ns.h"
+#include "zebra/zebra_router.h"
+#include "zebra/zebra_vxlan.h"
+#include "zebra/zebra_vxlan_if.h"
+
+DEFINE_MTYPE_STATIC(ZEBRA, ZEVPN_BINDING, "EVPN instance binding");
+DEFINE_MTYPE_STATIC(ZEBRA, ZEVPN_REQ_ID, "EVPN tagged request id");
+
+DECLARE_DLIST(zevpn_bindings, struct zevpn_binding, item);
+
+/* every live binding, usable before zebra's EVPN init */
+static struct zevpn_bindings_head bindings = INIT_DLIST(bindings);
+
+/* the change mark's counter and the selection's value */
+static uint64_t mark_counter;
+static uint64_t selection_mark;
+/* the source of the pulls when the selection last settled */
+static struct zevpn_source source_answered;
+
+static uint64_t mark_take(struct zevpn_mark_event *event)
+{
+	struct zevpn_mark_answer ans;
+
+	event->selection_value = selection_mark;
+	ans = zevpn_mark_step(&mark_counter, event);
+	assert(!ans.exhausted);
+	return ans.value;
+}
+
+/* The binding the adapter alone writes */
+static struct zevpn_binding *writable(const struct zevpn_binding *binding)
+{
+	return (struct zevpn_binding *)binding;
+}
+
+static const struct zevpn_binding *binding_start(enum zevpn_inst_kind kind)
+{
+	struct zevpn_binding *binding = XCALLOC(MTYPE_ZEVPN_BINDING, sizeof(*binding));
+	struct zevpn_mark_event start = { .kind = ZEVPN_MARK_START };
+
+	binding->kind = kind;
+	binding->mark = mark_take(&start);
+	/* no device yet */
+	binding->answered.gap = ZEVPN_GAP_NO_DEVICE;
+	zevpn_bindings_add_tail(&bindings, binding);
+	return binding;
+}
+
+const struct zevpn_binding *zevpn_binding_start_l2(struct zebra_evpn *zevpn)
+{
+	const struct zevpn_binding *binding = binding_start(ZEVPN_INST_L2);
+
+	writable(binding)->inst.l2 = zevpn;
+	return binding;
+}
+
+const struct zevpn_binding *zevpn_binding_start_l3(struct zebra_l3vni *zl3vni)
+{
+	const struct zevpn_binding *binding = binding_start(ZEVPN_INST_L3);
+
+	writable(binding)->inst.l3 = zl3vni;
+	return binding;
+}
+
+void zevpn_binding_end(const struct zevpn_binding **binding)
+{
+	struct zevpn_binding *gone = writable(*binding);
+
+	if (!gone)
+		return;
+	zevpn_bindings_del(&bindings, gone);
+	XFREE(MTYPE_ZEVPN_BINDING, gone);
+	*binding = NULL;
+}
+
+/*
+ * An L2 binding settles: a change of what its pull answers, from the facts
+ * as they are now, takes a mark through zevpn_mark_step(). The facts are
+ * read through the binding's own VXLAN device, alive while it names it.
+ */
+static void l2_settle(struct zevpn_binding *b)
+{
+	struct zevpn_mark_event settle = { .kind = ZEVPN_MARK_SETTLE };
+	struct zevpn_mark_answer ans;
+	struct zevpn_facts f;
+
+	if (b->kind != ZEVPN_INST_L2 || !b->inst.l2)
+		return;
+	f = zevpn_dev_facts(b->vxlan_if, b->inst.l2->vni);
+	settle.value_before = b->answered;
+	settle.value_now = (struct zevpn_l2_value){ .gap = f.gap, .tuple = f.tuple };
+	settle.selection_value = selection_mark;
+	ans = zevpn_mark_step(&mark_counter, &settle);
+	assert(!ans.exhausted);
+	if (ans.take)
+		b->mark = ans.value;
+	b->answered = settle.value_now;
+}
+
+/* A field write: its mark through zevpn_mark_step() */
+static void field_written(struct zevpn_binding *binding, enum zevpn_mark_field field, bool differs)
+{
+	struct zevpn_mark_event write = {
+		.kind = ZEVPN_MARK_WRITE,
+		.field = field,
+		.differs = differs,
+	};
+	struct zevpn_mark_answer ans;
+
+	write.selection_value = selection_mark;
+	ans = zevpn_mark_step(&mark_counter, &write);
+	assert(!ans.exhausted);
+	if (ans.take)
+		binding->mark = ans.value;
+}
+
+void zevpn_set_vxlan(const struct zevpn_binding *binding, struct interface *ifp)
+{
+	struct zevpn_binding *b = writable(binding);
+
+	field_written(b, ZEVPN_FIELD_VXLAN, b->vxlan_if != ifp);
+	b->vxlan_if = ifp;
+	l2_settle(b);
+}
+
+void zevpn_set_bridge(const struct zevpn_binding *binding, struct interface *ifp)
+{
+	struct zevpn_binding *b = writable(binding);
+
+	field_written(b, ZEVPN_FIELD_BRIDGE, b->bridge_if != ifp);
+	b->bridge_if = ifp;
+	l2_settle(b);
+}
+
+void zevpn_set_vid(const struct zevpn_binding *binding, vlanid_t vid)
+{
+	struct zevpn_binding *b = writable(binding);
+
+	field_written(b, ZEVPN_FIELD_VLAN, b->vid != vid);
+	b->vid = vid;
+	l2_settle(b);
+}
+
+void zevpn_set_svi(const struct zevpn_binding *binding, struct interface *ifp)
+{
+	struct zevpn_binding *b = writable(binding);
+
+	field_written(b, ZEVPN_FIELD_SVI, b->svi_if != ifp);
+	b->svi_if = ifp;
+}
+
+void zevpn_set_macvlan(const struct zevpn_binding *binding, struct interface *ifp)
+{
+	struct zevpn_binding *b = writable(binding);
+
+	field_written(b, ZEVPN_FIELD_MACVLAN, b->mac_vlan_if != ifp);
+	b->mac_vlan_if = ifp;
+}
+
+void zevpn_set_table(const struct zevpn_binding *binding, struct hash *table)
+{
+	writable(binding)->table = table;
+}
+
+bool zevpn_bgp_holds(const struct zebra_evpn *zevpn)
+{
+	struct zebra_vrf *zvrf = zebra_vrf_get_evpn();
+
+	return zvrf && zevpn->binding->table == zvrf->evpn_table;
+}
+
+void zevpn_mark_unmapped(const struct zevpn_binding *binding)
+{
+	struct zevpn_mark_event unmapped = { .kind = ZEVPN_MARK_UNMAPPED };
+
+	writable(binding)->mark = mark_take(&unmapped);
+	l2_settle(writable(binding));
+}
+
+void zevpn_bridge_settle(const struct interface *br_ifp)
+{
+	const struct zebra_if *zif;
+	struct zevpn_binding *b;
+
+	frr_each (zevpn_bindings, &bindings, b) {
+		zif = b->vxlan_if ? b->vxlan_if->info : NULL;
+		if (b->bridge_if == br_ifp ||
+		    (zif && zif->brslave_info.bridge_ifindex == br_ifp->ifindex))
+			l2_settle(b);
+	}
+}
+
+void zevpn_source_settle(void)
+{
+	struct zebra_vrf *zvrf = zebra_vrf_get_evpn();
+	struct zevpn_mark_event source = { .kind = ZEVPN_MARK_SOURCE };
+	struct zevpn_mark_answer ans;
+
+	source.source_before = source_answered;
+	source.source_now = (struct zevpn_source){
+		.table = zvrf ? zvrf->evpn_table : NULL,
+		.on = zebra_evpn_on(),
+	};
+	source.selection_value = selection_mark;
+	ans = zevpn_mark_step(&mark_counter, &source);
+	assert(!ans.exhausted);
+	if (ans.take)
+		selection_mark = ans.value;
+	source_answered = source.source_now;
+}
+
+void zevpn_evpn_vrf_set(struct zebra_vrf *zvrf)
+{
+	zrouter.evpn_vrf = zvrf;
+	zevpn_source_settle();
+}
+
+/* ---- a device's end ---- */
+
+static enum zevpn_end_ref end_ref(const struct interface *field, const struct interface *x)
+{
+	if (!field)
+		return ZEVPN_REF_NONE;
+	return field == x ? ZEVPN_REF_X : ZEVPN_REF_OTHER;
+}
+
+static struct zevpn_end_facts end_facts(const struct zevpn_binding *b, enum zevpn_end_event event,
+					const struct interface *x, vni_t vni,
+					const struct hash *selected)
+{
+	struct zevpn_end_facts f = {
+		.event = event,
+		.kind = b->kind,
+		.vxlan = end_ref(b->vxlan_if, x),
+		.bridge = end_ref(b->bridge_if, x),
+		.svi = end_ref(b->svi_if, x),
+		.macvlan = end_ref(b->mac_vlan_if, x),
+	};
+
+	if (b->kind == ZEVPN_INST_L2) {
+		f.vni_match = b->inst.l2->vni == vni;
+		f.selected = b->table == selected;
+	}
+	return f;
+}
+
+struct zevpn_end_item *zevpn_device_ends(const struct interface *ifp, vni_t vni, bool freed)
+{
+	struct zebra_vrf *zvrf = zebra_vrf_get_evpn();
+	const struct hash *selected = zvrf ? zvrf->evpn_table : NULL;
+	enum zevpn_end_event event = freed ? ZEVPN_END_HOOK : ZEVPN_END_VNI;
+	struct zevpn_end_item *ends = NULL, *last = NULL, *e;
+	struct zevpn_end_item item;
+	struct zevpn_end_facts facts;
+	struct zevpn_binding *b;
+
+	frr_each (zevpn_bindings, &bindings, b) {
+		facts = end_facts(b, event, ifp, vni, selected);
+		item.answer = zevpn_end_rule(&facts);
+		if (item.answer.action != ZEVPN_END_END)
+			continue;
+		assert(b->kind == ZEVPN_INST_L2);
+		item.zevpn = b->inst.l2;
+		if (item.answer.last)
+			darr_push(last, item);
+		else
+			darr_push(ends, item);
+	}
+	darr_foreach_p (last, e)
+		darr_push(ends, *e);
+	darr_free(last);
+	return ends;
+}
+
+/* A field cleared by the free walk: its mark through zevpn_mark_step() */
+static void field_clear(struct zevpn_binding *b, enum zevpn_mark_field field)
+{
+	switch (field) {
+	case ZEVPN_FIELD_VXLAN:
+		field_written(b, field, b->vxlan_if != NULL);
+		b->vxlan_if = NULL;
+		break;
+	case ZEVPN_FIELD_BRIDGE:
+		field_written(b, field, b->bridge_if != NULL);
+		b->bridge_if = NULL;
+		break;
+	case ZEVPN_FIELD_VLAN:
+		field_written(b, field, b->vid != 0);
+		b->vid = 0;
+		break;
+	case ZEVPN_FIELD_SVI:
+		field_written(b, field, b->svi_if != NULL);
+		b->svi_if = NULL;
+		break;
+	case ZEVPN_FIELD_MACVLAN:
+		field_written(b, field, b->mac_vlan_if != NULL);
+		b->mac_vlan_if = NULL;
+		break;
+	}
+}
+
+void zevpn_free_walk(const struct interface *ifp)
+{
+	struct zevpn_end_answer answer;
+	struct zevpn_end_facts facts;
+	struct zevpn_binding *b;
+
+	frr_each (zevpn_bindings, &bindings, b) {
+		facts = end_facts(b, ZEVPN_END_FREE_WALK, ifp, 0, NULL);
+		answer = zevpn_end_rule(&facts);
+		assert(answer.action != ZEVPN_END_VIOLATION);
+		if (answer.action != ZEVPN_END_CLEAR)
+			continue;
+		if (answer.clear_vxlan)
+			field_clear(b, ZEVPN_FIELD_VXLAN);
+		if (answer.clear_svi && b->kind == ZEVPN_INST_L2)
+			zebra_evpn_svi_bind(b->inst.l2, NULL);
+		else if (answer.clear_svi)
+			field_clear(b, ZEVPN_FIELD_SVI);
+		if (answer.clear_macvlan)
+			field_clear(b, ZEVPN_FIELD_MACVLAN);
+		if (answer.clear_bridge) {
+			field_clear(b, ZEVPN_FIELD_BRIDGE);
+			field_clear(b, ZEVPN_FIELD_VLAN);
+		}
+	}
+}
+
+/* ---- the facts of the remote MAC writes ---- */
+
+struct zevpn_facts zevpn_dev_facts(struct interface *ifp, vni_t vni)
+{
+	struct zevpn_facts f = { .ifp = ifp };
+	const struct zebra_if *br_zif;
+
+	f.zif = ifp ? ifp->info : NULL;
+	f.br_ifp = f.zif ? f.zif->brslave_info.br_if : NULL;
+	/* the VNI entry only on a VXLAN device, a single one with its table */
+	if (f.zif && f.zif->zif_type == ZEBRA_IF_VXLAN &&
+	    (!IS_ZEBRA_VXLAN_IF_SVD(f.zif) || VNI_INFO_FROM_ZEBRA_IF(f.zif)->vni_table))
+		f.vnip = zebra_vxlan_if_vni_find(f.zif, vni);
+	f.fdb_vid = f.vnip ? zebra_vxlan_if_fdb_vid(f.zif, f.vnip) : 0;
+	br_zif = f.br_ifp ? f.br_ifp->info : NULL;
+	f.vlan_unmapped = br_zif && IS_ZEBRA_IF_BRIDGE_VLAN_AWARE(br_zif) && f.vnip &&
+			  !f.vnip->access_vlan;
+
+	if (!f.ifp)
+		f.gap = ZEVPN_GAP_NO_DEVICE;
+	else if (!f.zif)
+		f.gap = ZEVPN_GAP_NO_INFO;
+	else if (!f.br_ifp)
+		f.gap = ZEVPN_GAP_NO_BRIDGE;
+	else if (!f.vnip)
+		f.gap = ZEVPN_GAP_NO_VNI_ENTRY;
+	else if (f.vlan_unmapped)
+		f.gap = ZEVPN_GAP_VLAN_UNMAPPED;
+	if (f.gap == ZEVPN_GAP_NONE)
+		f.tuple = (struct zevpn_tuple){
+			.bridge = f.br_ifp->ifindex,
+			.vid = f.fdb_vid,
+			.vxlan = f.ifp->ifindex,
+			.vni = vni,
+		};
+	return f;
+}
+
+struct zevpn_facts zevpn_l2_dev_facts(const struct zebra_evpn *zevpn)
+{
+	return zevpn_dev_facts(zevpn->binding->vxlan_if, zevpn->vni);
+}
+
+struct zevpn_target zevpn_l2_target(vni_t vni)
+{
+	struct zevpn_target t = {};
+	struct zevpn_mark_event answer = { .kind = ZEVPN_MARK_ANSWER };
+	struct zebra_evpn *zevpn = NULL;
+
+	/* what changed unseen by a settle is seen here */
+	zevpn_source_settle();
+	answer.evpn_on = zebra_evpn_on();
+	if (answer.evpn_on)
+		zevpn = zebra_evpn_lookup(vni);
+	if (zevpn) {
+		l2_settle(writable(zevpn->binding));
+		t.facts = zevpn_l2_dev_facts(zevpn);
+		answer.live = true;
+		answer.binding_value = zevpn->binding->mark;
+	} else {
+		t.facts.gap = answer.evpn_on ? ZEVPN_GAP_NO_INSTANCE : ZEVPN_GAP_EVPN_OFF;
+	}
+	answer.selection_value = selection_mark;
+	t.mark = zevpn_mark_step(&mark_counter, &answer).value;
+	return t;
+}
+
+struct zevpn_facts zevpn_dev_target(ifindex_t ifindex, vni_t vni)
+{
+	return zevpn_dev_facts(if_lookup_by_index_per_ns(zebra_ns_get(), ifindex), vni);
+}
+
+/* ---- tagged requests: the router over zevpn_req_step() ---- */
+
+/* The most requester classes */
+#define REQ_CLASSES 4
+
+PREDECL_HASH(req_ids);
+
+/* an id held by a class, LIVE or FORGOTTEN */
+struct req_id {
+	struct req_ids_item item;
+	uint8_t cls;
+	uint32_t id;
+	enum zevpn_req_slot slot;
+};
+
+static int req_id_cmp(const struct req_id *a, const struct req_id *b)
+{
+	if (a->cls != b->cls)
+		return numcmp(a->cls, b->cls);
+	return numcmp(a->id, b->id);
+}
+
+static uint32_t req_id_hash(const struct req_id *a)
+{
+	return jhash_2words(a->cls, a->id, 0x7a91);
+}
+
+DECLARE_HASH(req_ids, struct req_id, item, req_id_cmp, req_id_hash);
+
+static struct req_ids_head req_held = INIT_HASH(req_held);
+
+static struct req_id *req_id_find(uint8_t cls, uint32_t id)
+{
+	struct req_id ref = { .cls = cls, .id = id };
+
+	return req_ids_find(&req_held, &ref);
+}
+
+static enum zevpn_req_slot req_store_get(void *arg, uint8_t cls, uint32_t id)
+{
+	struct req_id *held = req_id_find(cls, id);
+
+	return held ? held->slot : ZEVPN_REQ_FREE;
+}
+
+static void req_store_set(void *arg, uint8_t cls, uint32_t id, enum zevpn_req_slot slot)
+{
+	struct req_id *held = req_id_find(cls, id);
+
+	if (slot == ZEVPN_REQ_FREE) {
+		if (held) {
+			req_ids_del(&req_held, held);
+			XFREE(MTYPE_ZEVPN_REQ_ID, held);
+		}
+		return;
+	}
+	if (!held) {
+		held = XCALLOC(MTYPE_ZEVPN_REQ_ID, sizeof(*held));
+		held->cls = cls;
+		held->id = id;
+		req_ids_add(&req_held, held);
+	}
+	held->slot = slot;
+}
+
+static void req_store_clear(void *arg)
+{
+	struct req_id *held;
+
+	while ((held = req_ids_pop(&req_held)))
+		XFREE(MTYPE_ZEVPN_REQ_ID, held);
+}
+
+static struct zevpn_req_table req_table;
+static bool req_table_made;
+
+static struct {
+	zevpn_req_result_fn result;
+	void *arg;
+} req_classes[REQ_CLASSES + 1];
+
+static struct zevpn_req_table *req_table_get(void)
+{
+	static const struct zevpn_req_store store = {
+		.get = req_store_get,
+		.set = req_store_set,
+		.clear = req_store_clear,
+	};
+
+	if (!req_table_made) {
+		zevpn_req_table_init(&req_table, REQ_CLASSES, UINT32_MAX, &store);
+		req_table_made = true;
+	}
+	return &req_table;
+}
+
+static struct zevpn_req_answer req_step(enum zevpn_req_event_kind kind, uint8_t cls, uint32_t id)
+{
+	struct zevpn_req_event event = { .kind = kind, .cls = cls, .id = id };
+
+	return zevpn_req_step(req_table_get(), &event);
+}
+
+uint8_t zevpn_req_register(zevpn_req_result_fn result, void *arg)
+{
+	struct zevpn_req_answer ans;
+
+	/* a class whose results go nowhere would hold its ids for nothing */
+	if (!result)
+		return ZEVPN_REQ_CLASS_NONE;
+	ans = req_step(ZEVPN_REQ_REGISTER, 0, 0);
+	if (ans.verdict != ZEVPN_REQ_DONE)
+		return ZEVPN_REQ_CLASS_NONE;
+	req_classes[ans.cls].result = result;
+	req_classes[ans.cls].arg = arg;
+	return ans.cls;
+}
+
+uint32_t zevpn_req_mac(uint8_t cls, enum dplane_op_e op, uint32_t update_flags,
+		       const struct interface *ifp, const struct interface *br_ifp, vlanid_t vid,
+		       const struct ethaddr *mac, vni_t vni, const struct ipaddr *vtep_ip,
+		       bool sticky, uint32_t nhg_id)
+{
+	struct zevpn_req_answer ans = req_step(ZEVPN_REQ_RESERVE, cls, 0);
+	struct zebra_dplane_ctx *ctx;
+
+	if (ans.verdict != ZEVPN_REQ_DONE)
+		return 0;
+	ctx = dplane_tagged_mac_ctx(op, update_flags, ifp, br_ifp, vid, mac, vni, vtep_ip, sticky,
+				    nhg_id, cls, ans.id);
+	if (!ctx) {
+		/* refused before publication: the id is FREE again, no result */
+		req_step(ZEVPN_REQ_REFUSED, cls, ans.id);
+		return 0;
+	}
+	dplane_tagged_enqueue(&ctx);
+	return ans.id;
+}
+
+void zevpn_req_forget(uint8_t cls, uint32_t id)
+{
+	req_step(ZEVPN_REQ_FORGET, cls, id);
+}
+
+bool zevpn_req_route(struct zebra_dplane_ctx *ctx)
+{
+	uint8_t cls = dplane_ctx_get_tag_class(ctx);
+	uint32_t id = dplane_ctx_get_tag_id(ctx);
+	struct zevpn_req_answer ans;
+
+	if (cls == ZEVPN_REQ_CLASS_NONE)
+		return false;
+	ans = req_step(ZEVPN_REQ_RESULT, cls, id);
+	if (ans.verdict == ZEVPN_REQ_DELIVER && req_classes[cls].result)
+		req_classes[cls].result(id, ctx, req_classes[cls].arg);
+	return true;
+}
+
+uint64_t zevpn_req_discarded(uint8_t cls)
+{
+	struct zevpn_req_table *table = req_table_get();
+
+	if (cls == ZEVPN_REQ_CLASS_NONE || cls > REQ_CLASSES)
+		return table->discarded;
+	return table->cls[cls].discarded;
+}
+
+uint32_t zevpn_req_held(uint8_t cls)
+{
+	struct zevpn_req_table *table = req_table_get();
+
+	if (cls == ZEVPN_REQ_CLASS_NONE || cls > REQ_CLASSES)
+		return 0;
+	return table->cls[cls].held;
+}
+
+void zevpn_adapter_terminate(void)
+{
+	struct zevpn_binding *binding;
+
+	while ((binding = zevpn_bindings_pop(&bindings)))
+		XFREE(MTYPE_ZEVPN_BINDING, binding);
+
+	req_step(ZEVPN_REQ_TERMINATE, 0, 0);
+	memset(req_classes, 0, sizeof(req_classes));
+}

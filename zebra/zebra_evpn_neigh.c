@@ -31,6 +31,7 @@
 #include "zebra/zebra_evpn_rcv.h"
 #include "zebra/zebra_services.h"
 #include "zebra/zebra_evpn_mac.h"
+#include "zebra/zebra_evpn_adapter_dev.h"
 
 DEFINE_MTYPE_STATIC(ZEBRA, NEIGH, "EVI Neighbor");
 
@@ -317,6 +318,9 @@ int zebra_evpn_neigh_send_add_to_client(const struct zebra_neigh *n)
 	if (CHECK_FLAG(n->flags, ZEBRA_NEIGH_SVI_IP))
 		SET_FLAG(flags, ZEBRA_MACIP_TYPE_SVI_IP);
 
+	/* bgpd holds no other instance of the VNI than the selected one */
+	if (!zevpn_bgp_holds(n->zevpn))
+		return 0;
 	return zebra_evpn_macip_send_msg_to_client(n->zevpn->vni, &n->emac, &n->ip, flags,
 						   zebra_evpn_neigh_arp_nd(n), n->loc_seq,
 						   ZEBRA_NEIGH_ACTIVE, n->mac ? n->mac->es : NULL,
@@ -335,6 +339,8 @@ int zebra_evpn_neigh_send_del_to_client(struct zebra_neigh *n, int state, bool f
 			return 0;
 	}
 
+	if (!zevpn_bgp_holds(n->zevpn))
+		return 0;
 	return zebra_evpn_macip_send_msg_to_client(n->zevpn->vni, &n->emac, &n->ip, 0, 0, 0, state,
 						   NULL, ZEBRA_MACIP_DEL);
 }
@@ -1420,11 +1426,11 @@ int zebra_evpn_local_neigh_update(struct zebra_evpn *zevpn,
 		}
 	}
 
-	zvrf = zevpn->vxlan_if->vrf->info;
+	zvrf = zevpn->binding->vxlan_if->vrf->info;
 	if (!zvrf) {
 		if (IS_ZEBRA_DEBUG_VXLAN)
 			zlog_debug("        Unable to find vrf for: %d",
-				   zevpn->vxlan_if->vrf->vrf_id);
+				   zevpn->binding->vxlan_if->vrf->vrf_id);
 		return -1;
 	}
 
@@ -1891,7 +1897,7 @@ void zebra_evpn_print_neigh(const struct zebra_neigh *n, void *ctxt, json_object
 		vty_out(vty, " Uptime: %s\n", up_str);
 		vty_out(vty, " MAC: %s\n",
 			prefix_mac2str(&n->emac, buf1, sizeof(buf1)));
-		vty_out(vty, " VLAN: %d\n", n->zevpn->vid);
+		vty_out(vty, " VLAN: %d\n", n->zevpn->binding->vid);
 		vty_out(vty, " Sync-info:");
 		if (CHECK_FLAG(n->flags, ZEBRA_NEIGH_LOCAL_INACTIVE)) {
 			vty_out(vty, " local-inactive");
@@ -1921,7 +1927,7 @@ void zebra_evpn_print_neigh(const struct zebra_neigh *n, void *ctxt, json_object
 		json_object_string_add(json, "type", type_str);
 		json_object_string_add(json, "state", state_str);
 		json_object_string_add(json, "mac", buf1);
-		json_object_int_add(json, "vlan", n->zevpn->vid);
+		json_object_int_add(json, "vlan", n->zevpn->binding->vid);
 		if (CHECK_FLAG(n->flags, ZEBRA_NEIGH_LOCAL_INACTIVE))
 			json_object_boolean_true_add(json, "localInactive");
 		if (CHECK_FLAG(n->flags, ZEBRA_NEIGH_ES_PEER_PROXY))
@@ -2322,8 +2328,8 @@ static void zebra_evpn_neigh_local_release(struct zebra_evpn *zevpn, struct zebr
 		zebra_evpn_neigh_send_del_to_client(n, n->state, false /* force */);
 	zebra_evpn_neigh_clear_sync_info(n);
 	UNSET_FLAG(n->flags, ZEBRA_NEIGH_LOCAL_INACTIVE);
-	if (zevpn->svi_if)
-		dplane_rem_neigh_delete(zevpn->svi_if, &n->ip);
+	if (zevpn->binding->svi_if)
+		dplane_rem_neigh_delete(zevpn->binding->svi_if, &n->ip);
 }
 
 /*
@@ -2548,7 +2554,7 @@ int zebra_evpn_neigh_del_ip(struct zebra_evpn *zevpn, const struct ipaddr *ip)
 		return 0;
 	}
 
-	zvrf = zevpn->vxlan_if->vrf->info;
+	zvrf = zevpn->binding->vxlan_if->vrf->info;
 	if (!zvrf) {
 		zlog_debug("%s: VNI %u vrf lookup failed.", __func__,
 			   zevpn->vni);

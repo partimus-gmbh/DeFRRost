@@ -176,7 +176,10 @@ frr_northbound*
 /zebra/test_nhg_resolved
 /zebra/test_rib_update
 /zebra/test_zebra_services_rules
+/zebra/test_zebra_evpn_adapter
+/zebra/test_zebra_evpn_binding
 /zebra/test_zebra_evpn_full
 /zebra/test_zebra_evpn_inst
+/zebra/test_zebra_evpn_req
 /zebra/test_zebra_client_session
 /zebra/test_zebra_errors

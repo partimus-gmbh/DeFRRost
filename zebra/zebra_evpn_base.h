@@ -21,6 +21,8 @@
 
 PREDECL_HASH(zebra_neigh_db);
 
+struct zevpn_binding;
+
 RB_HEAD(zebra_es_evi_rb_head, zebra_evpn_es_evi);
 RB_PROTOTYPE(zebra_es_evi_rb_head, zebra_evpn_es_evi, rb_node, zebra_es_evi_rb_cmp);
 
@@ -41,21 +43,14 @@ struct zebra_evpn {
 	uint32_t flags;
 #define ZEVPN_READY_FOR_BGP (1 << 0) /* ready to be sent to BGP */
 
-	/* Corresponding Bridge information */
-	vlanid_t vid;
-	struct interface *bridge_if;
+	/* The devices it is realized on, see zebra_evpn_adapter.h */
+	const struct zevpn_binding *binding;
 
 	/* Flag for advertising the SVI subnet */
 	uint8_t advertise_subnet;
 	/* The subnets BGP has and their VRF, see zebra_evpn_subnets_sync() */
 	struct prefix *subnets; /* darr */
 	vrf_id_t subnets_vrf_id;
-
-	/* Corresponding VxLAN interface. */
-	struct interface *vxlan_if;
-
-	/* Corresponding SVI interface. */
-	struct interface *svi_if;
 
 	/* List of remote VTEPs */
 	struct zebra_vtep *vteps;
