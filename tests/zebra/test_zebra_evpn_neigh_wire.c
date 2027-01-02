@@ -667,11 +667,12 @@ static void filtering(bool on)
 static void vlan_of(struct interface *vxlan, vni_t vni, vlanid_t vlan)
 {
 	struct zebra_if *zif = vxlan->info;
-	const vlanid_t was = zif->l2info.vxl.vni_info.vni.access_vlan;
+	struct zebra_vxlan_vni *vnip = zebra_vxlan_if_vni_find(zif, vni);
+	const vlanid_t was = vnip->access_vlan;
 
 	if (was)
 		zebra_evpn_vl_vxl_deref(was, vni, zif);
-	zif->l2info.vxl.vni_info.vni.access_vlan = vlan;
+	vnip->access_vlan = vlan;
 	zebra_evpn_vl_vxl_ref(vlan, vni, zif);
 	zfdb_br_kick_vlan(br, was);
 	zfdb_dev_kick_device(vxlan);
@@ -1047,6 +1048,99 @@ static void old_row_and_route(void)
 	     "svi10 1 remote b, svi10 2 remote b, svi10 3 remote b");
 }
 
+/* What the kernel says of a synchronized row is a word of its host's only if it is a new one */
+static void row_of_an_earlier_zebra(void)
+{
+	/* the row was there before this zebra has started */
+	peer_has(1, &mac_b);
+	kernel_has(svi10, 1, ZNEIGH_SYNC, &mac_a, NUD_STALE);
+	check("an earlier zebra's row, read behind the peer's word",
+	      "local b by the peer not active");
+
+	kernel_has(svi10, 2, ZNEIGH_SYNC, &mac_a, NUD_STALE);
+	peer_has(2, &mac_b);
+	kernel_has(svi10, 2, ZNEIGH_SYNC, &mac_a, NUD_PROBE);
+	check("an earlier zebra's row, told again behind the peer's word",
+	      "local b by the peer not active");
+
+	kernel_has(svi10, 3, ZNEIGH_SYNC, &mac_a, NUD_REACHABLE);
+	ip = host(3);
+	check("an earlier zebra's row, its host answers", "local a");
+	peer_has(3, &mac_b);
+	kernel_has(svi10, 3, ZNEIGH_SYNC, &mac_a, NUD_STALE);
+	check("an earlier zebra's row, its host does not answer behind the peer's word",
+	      "local b by the peer not active");
+
+	kernel_has(svi10, 4, ZNEIGH_SYNC, &mac_a, NUD_STALE);
+	peer_has(4, &mac_b);
+	work();
+	kernel_has(svi10, 4, ZNEIGH_SYNC, &mac_a, NUD_PROBE);
+	check("an earlier zebra's row, told while the write is out",
+	      "local b by the peer not active");
+
+	settle();
+	rows("the kernel has what the peer says",
+	     "svi10 1 sync b, svi10 2 sync b, svi10 3 sync b, svi10 4 sync b");
+
+	/* the kernel has had the new MAC, so any other is newer */
+	ip = host(1);
+	kernel_has(svi10, 1, ZNEIGH_SYNC, &mac_c, NUD_STALE);
+	check("the host says a new MAC", "local c not active");
+	ip = host(2);
+	kernel_has(svi10, 2, ZNEIGH_SYNC, &mac_a, NUD_STALE);
+	check("the host says the MAC from before the start", "local a not active");
+	ip = host(3);
+	row_told(svi10, &ip, &(struct zneigh_row){ .state = NUD_FAILED }, true);
+	peer_has(3, &mac_b);
+	kernel_has(svi10, 3, ZNEIGH_SYNC, &mac_c, NUD_STALE);
+	check("the host says a new MAC behind a time without an answer", "local c not active");
+
+	/* the MAC that it said is the row's by then */
+	peer_has(1, &mac_b);
+	kernel_has(svi10, 1, ZNEIGH_SYNC, &mac_c, NUD_PROBE);
+	check("a step of the row with the host's MAC, behind the peer's word",
+	      "local b by the peer not active");
+
+	/* nothing was written for this one */
+	kernel_has(svi10, 5, ZNEIGH_SYNC, &mac_a, NUD_REACHABLE);
+	kernel_has(svi10, 5, ZNEIGH_SYNC, &mac_c, NUD_STALE);
+	ip = host(5);
+	check("the host of an earlier zebra's row says a new MAC", "local c not active");
+}
+
+static void active(const char *name, bool want)
+{
+	const struct ipaddr addr = host(1);
+	const struct zebra_neigh *n = zebra_evpn_neigh_lookup(evpn2, &addr);
+	bool ok = n && IS_ZEBRA_NEIGH_ACTIVE(n) == want;
+
+	printf("%s, %s: %s\n", ipv6 ? "IPv6" : "IPv4", name, ok ? "OK" : "failed");
+	failed |= !ok;
+}
+
+/* A remote host is active once the kernel can have its row */
+static void before_its_svi(void)
+{
+	const struct ipaddr addr = host(1);
+	struct zebra_neigh *n;
+
+	vlan_of(vx2, 200, 40);
+	route_in(evpn2, 1, &mac_a, 0);
+	active("a remote host without an SVI is not active", false);
+	n = zebra_evpn_neigh_lookup(evpn2, &addr);
+	zebra_vrf_get_evpn()->dad_freeze = true;
+	n->dad_duplicate = true;
+	zebra_evpn_neigh_dad_policy(evpn2, n, false);
+	zebra_evpn_neigh_dad_release(evpn2, n);
+	active("nor when it is held and let go", false);
+	zebra_vxlan_svi_up(svi_new("svi40", 40), br);
+	active("it is when the SVI comes", true);
+	settle();
+	rows("the SVI comes behind the route", "svi40 1 remote a");
+	route_in(evpn2, 1, &mac_b, 0);
+	active("and stays so with a new MAC", true);
+}
+
 /* Each change of one entry brings the row to it, whatever the kernel had */
 static void one_entry(void)
 {
@@ -1304,7 +1398,79 @@ static void asks_no_instance(void)
 	settle();
 	no_walk("a host", svi10, 1, &mac_a);
 	no_walk("a next hop", svi30, 3, &mac_c);
+	/* the first neighbor there can look, not each one */
+	kernel_has(svi40, 2, ZNEIGH_HOSTS, &mac_b, NUD_REACHABLE);
 	no_walk("an SVI of no instance", svi40, 1, &mac_b);
+}
+
+/* ---- a VLAN that has had two VNIs ---- */
+
+/* The table of the bridge's VLANs names the VNI that was there first, and none once that has gone */
+static void rows_of_the_second(const char *devices)
+{
+	const struct ipaddr addr = host(1);
+	char name[128];
+
+	zevpn_set_svi(evpn2->binding, svi10);
+	zfdb_dev_kick_instance(evpn2->binding, evpn2->binding->vxlan_if);
+	route_in(evpn2, 1, &mac_a, 0);
+	settle();
+	snprintfrr(name, sizeof(name), "the first VNI of a VLAN has gone, %s", devices);
+	rows(name, "svi10 1 remote a");
+	kernel_has(svi10, 1, ZNEIGH_HOSTS, &mac_b, NUD_REACHABLE);
+	kernel_has(svi10, 2, ZNEIGH_HOSTS, &mac_c, NUD_REACHABLE);
+	settle();
+	snprintfrr(name, sizeof(name), "a host is heard there, %s", devices);
+	rows(name, "svi10 1 host b, svi10 2 host c");
+	snprintfrr(name, sizeof(name), "there, %s", devices);
+	no_walk(name, svi10, 3, &mac_c);
+	zebra_evpn_neigh_del(evpn2, zebra_evpn_neigh_lookup(evpn2, &addr));
+	route_in(evpn2, 1, &mac_a, 0);
+	settle();
+	route_ends(evpn2, 1, &mac_a);
+	settle();
+	snprintfrr(name, sizeof(name), "a route ends there, %s", devices);
+	rows(name, "svi10 2 host c, svi10 3 host c");
+}
+
+static void two_in_a_vlan(void)
+{
+	const struct ipaddr addr = host(9);
+
+	zevpn_set_vxlan(evpn2->binding, NULL);
+	vlan_of(vx2, 200, 10);
+	vlan_of(vx, 100, 0);
+	vlan_of(vx, 100, 10);
+	vlan_of(vx, 100, 0);
+	/* no instance yet has the device: nobody has this neighbor */
+	kernel_has(svi10, 9, ZNEIGH_HOSTS, &mac_c, NUD_REACHABLE);
+	kernel_drop(kernel_find(svi10->ifindex, &addr));
+	zevpn_set_vxlan(evpn2->binding, vx2);
+	rows_of_the_second("a device for each");
+}
+
+static void two_in_a_vlan_single(void)
+{
+	struct zebra_vxlan_vni vnis[] = { { .vni = 100 }, { .vni = 200 } };
+	struct interface *single = dev_new("vxs", ZEBRA_IF_VXLAN);
+	struct hash *table = zebra_vxlan_vni_table_create();
+	struct zebra_if *zif = single->info;
+
+	for (unsigned int i = 0; i < array_size(vnis); i++)
+		(void)hash_get(table, &vnis[i], zebra_vxlan_vni_alloc);
+	zif->l2info.vxl.vni_info.iftype = ZEBRA_VXLAN_IF_SVD;
+	zif->l2info.vxl.vni_info.vni_table = table;
+	port_in(single);
+	vlan_of(vx, 100, 0);
+	vlan_of(vx2, 200, 0);
+	zevpn_set_vxlan(evpn->binding, single);
+	zevpn_set_vxlan(evpn2->binding, single);
+	vlan_of(single, 100, 10);
+	vlan_of(single, 200, 10);
+	vlan_of(single, 100, 40);
+	vlan_of(single, 100, 10);
+	vlan_of(single, 100, 40);
+	rows_of_the_second("a single one");
 }
 
 /* zebra stops in the time of its start: no route comes any more for the rows that wait */
@@ -1533,6 +1699,10 @@ int main(int argc, char **argv)
 		alone(svi_anew);
 		alone(index_again);
 		alone(old_row_and_route);
+		alone(row_of_an_earlier_zebra);
+		alone(before_its_svi);
+		alone(two_in_a_vlan);
+		alone(two_in_a_vlan_single);
 		alone(more_than_are_out);
 		orders("HCTO", 0);
 	}

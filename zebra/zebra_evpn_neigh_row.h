@@ -58,9 +58,16 @@ enum zneigh_whose {
 	ZNEIGH_SYNC,
 };
 
-/* A row the kernel has. One that is all zero is no row */
+/*
+ * What the kernel has at an address. All zero: there is no row. Whether there
+ * is one and whose it is are two facts: a row that nobody has is there while
+ * the kernel resolves and behind that, and it keeps the marks it has.
+ */
 struct zneigh_row {
 	enum zneigh_whose whose : 8;
+	bool there;
+	/* the row of nobody has the marks of a row of zebra's */
+	bool marks_left;
 	/* the mark of a synchronized row, one that is remote may have it too */
 	bool synced;
 	bool router;
@@ -101,7 +108,6 @@ struct zneigh_facts {
 	bool has_l3;
 	/* the address is one of its next hops */
 	bool next_hop;
-	bool next_hop_router;
 	struct ethaddr next_hop_mac;
 
 	/* an L2 instance has the SVI */
@@ -186,15 +192,6 @@ enum zneigh_news {
 	ZNEIGH_NEWS_GONE,
 };
 
-/*
- * What a message that shows the row says. The kernel asks a synchronized host
- * by itself and tells of each step: that is a word about zebra's own row, and
- * it can come behind the route that made the row an old one. wrote has the
- * last MACs zebra wrote for the address, zero for none.
- */
-extern enum zneigh_news zneigh_news(const struct zneigh_facts *facts, const struct zneigh_row *row,
-				    const struct ethaddr wrote[ZNEIGH_WROTE]);
-
 /* ---- the operation ---- */
 
 /* Where an operation is: the message that is out and why it was sent */
@@ -273,6 +270,10 @@ struct zneigh_obj {
 	struct zneigh_wish sent;
 	/* the MACs that were sent last, the last one first */
 	struct ethaddr wrote[ZNEIGH_WROTE];
+	/* the MAC the row had last, by a message or an answer. Zero: nothing is known of it */
+	struct ethaddr shown;
+	/* a message was read since the last operation was sent: it can be newer than its write */
+	bool told;
 	/* the MAC with which zebra refused or gave up a host here last, zero for none */
 	struct ethaddr noted;
 };
@@ -296,6 +297,19 @@ struct zneigh_event {
  * of the event.
  */
 extern struct zfdb_do zneigh_step(struct zneigh_obj *obj, const struct zneigh_event *ev);
+
+/*
+ * What a message that shows the row says, obj is that of the address or NULL.
+ * The kernel asks a synchronized host by itself and tells of each step. Such a
+ * message is a word about the row, not of a host: it can be about a row that is
+ * older than what the tables have, also one of an earlier zebra. A MAC in it is
+ * a host's word if the row had another one before. The messages about a row and
+ * the answers to its operations come in the order in which it happened.
+ */
+extern enum zneigh_news zneigh_news(const struct zneigh_facts *facts, const struct zneigh_row *row,
+				    const struct zneigh_obj *obj);
+/* The message has been read: what zneigh_news() knows of the row from now on */
+extern void zneigh_shown(struct zneigh_obj *obj, const struct zneigh_row *row);
 
 /* A host with this MAC was refused, or let go for a gateway. The object has been kicked for it */
 extern void zneigh_note(struct zneigh_obj *obj, const struct ethaddr *mac);

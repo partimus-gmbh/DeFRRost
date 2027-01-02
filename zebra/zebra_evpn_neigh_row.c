@@ -30,10 +30,9 @@ static bool mac_same(const struct ethaddr *a, const struct ethaddr *b)
 
 /* ---- a row ---- */
 
-enum zneigh_whose zneigh_whose(uint8_t protocol, uint8_t flags, uint32_t ext_flags, uint16_t state)
+/* Whose marks a row has, there is somebody at the address or not */
+static enum zneigh_whose marks_of(uint8_t protocol, uint8_t flags, uint32_t ext_flags)
 {
-	if (!CHECK_FLAG(state, STATES_WITH_MAC))
-		return ZNEIGH_NOBODYS;
 	if (protocol != RTPROT_ZEBRA)
 		return ZNEIGH_HOSTS;
 	if (CHECK_FLAG(flags, NTF_EXT_LEARNED))
@@ -41,25 +40,35 @@ enum zneigh_whose zneigh_whose(uint8_t protocol, uint8_t flags, uint32_t ext_fla
 	return CHECK_FLAG(ext_flags, NTF_E_MH_PEER_SYNC) ? ZNEIGH_SYNC : ZNEIGH_HOSTS;
 }
 
+enum zneigh_whose zneigh_whose(uint8_t protocol, uint8_t flags, uint32_t ext_flags, uint16_t state)
+{
+	return CHECK_FLAG(state, STATES_WITH_MAC) ? marks_of(protocol, flags, ext_flags)
+						  : ZNEIGH_NOBODYS;
+}
+
 struct zneigh_row zneigh_row(uint8_t protocol, uint8_t flags, uint32_t ext_flags, uint16_t state,
 			     const struct ethaddr *mac)
 {
 	struct zneigh_row row = {
 		.whose = mac ? zneigh_whose(protocol, flags, ext_flags, state) : ZNEIGH_NOBODYS,
+		.there = true,
 		.state = state,
 	};
 
-	if (row.whose == ZNEIGH_NOBODYS)
+	if (row.whose == ZNEIGH_NOBODYS) {
+		row.marks_left = marks_of(protocol, flags, ext_flags) != ZNEIGH_HOSTS;
 		return row;
+	}
 	row.synced = !!CHECK_FLAG(ext_flags, NTF_E_MH_PEER_SYNC);
 	row.router = !!CHECK_FLAG(flags, NTF_ROUTER);
 	row.mac = *mac;
 	return row;
 }
 
+/* zebra has made it, whether there is somebody at the address or not */
 static bool row_zebras(const struct zneigh_row *row)
 {
-	return row->whose == ZNEIGH_REMOTE || row->whose == ZNEIGH_SYNC;
+	return row->whose == ZNEIGH_REMOTE || row->whose == ZNEIGH_SYNC || row->marks_left;
 }
 
 /* ---- the wish ---- */
@@ -112,7 +121,6 @@ struct zneigh_wish zneigh_wish(const struct zneigh_facts *facts)
 	case ZNEIGH_OWNER_L3:
 		wish.want = ZNEIGH_WANT_REMOTE;
 		wish.mac = facts->next_hop_mac;
-		wish.router = facts->next_hop_router;
 		break;
 
 	case ZNEIGH_OWNER_L2:
@@ -145,7 +153,7 @@ static bool wish_is_row(const struct zneigh_wish *wish)
 static bool row_goes(const struct zneigh_row *row, const struct zneigh_wish *wish)
 {
 	if (row->whose == ZNEIGH_NOBODYS)
-		return false;
+		return row->marks_left || (row->there && wish->want == ZNEIGH_WANT_EMPTY);
 	if (wish->want == ZNEIGH_WANT_EMPTY)
 		return true;
 	if (!is_zero_mac(&wish->refused) && mac_same(&row->mac, &wish->refused))
@@ -182,16 +190,27 @@ bool zneigh_as_wished(const struct zneigh_row *row, const struct zneigh_wish *wi
 
 /* ---- a message about the row ---- */
 
-static bool zebra_wrote(const struct ethaddr *mac, const struct ethaddr wrote[ZNEIGH_WROTE])
+static bool zebra_wrote(const struct ethaddr *mac, const struct zneigh_obj *obj)
 {
 	for (unsigned int i = 0; i < ZNEIGH_WROTE; i++)
-		if (!is_zero_mac(&wrote[i]) && mac_same(mac, &wrote[i]))
+		if (mac_same(mac, &obj->wrote[i]))
 			return true;
 	return false;
 }
 
+/*
+ * A host has put this MAC into a synchronized row. It has not if the row had
+ * the MAC before, or if nothing is known of the row yet: then it is an earlier
+ * zebra's, and the tables have what is newer.
+ */
+static bool host_said(const struct ethaddr *mac, const struct zneigh_obj *obj)
+{
+	return obj && !is_zero_mac(&obj->shown) && !mac_same(mac, &obj->shown) &&
+	       !zebra_wrote(mac, obj);
+}
+
 enum zneigh_news zneigh_news(const struct zneigh_facts *facts, const struct zneigh_row *row,
-			     const struct ethaddr wrote[ZNEIGH_WROTE])
+			     const struct zneigh_obj *obj)
 {
 	if (zneigh_claim(facts) != ZNEIGH_OWNER_L2)
 		return ZNEIGH_NEWS_NONE;
@@ -207,11 +226,20 @@ enum zneigh_news zneigh_news(const struct zneigh_facts *facts, const struct znei
 		if (row->state == NUD_REACHABLE)
 			return ZNEIGH_NEWS_ANSWERED;
 		if (facts->kind == ZNEIGH_KIND_LOCAL &&
-		    (mac_same(&row->mac, &facts->mac) || !zebra_wrote(&row->mac, wrote)))
+		    (mac_same(&row->mac, &facts->mac) || host_said(&row->mac, obj)))
 			return ZNEIGH_NEWS_NOT_ACTIVE;
 		break;
 	}
 	return ZNEIGH_NEWS_NONE;
+}
+
+void zneigh_shown(struct zneigh_obj *obj, const struct zneigh_row *row)
+{
+	/* a row that nobody has any more says nothing about who had it */
+	if (row->whose == ZNEIGH_NOBODYS)
+		return;
+	obj->shown = row->mac;
+	obj->told = true;
 }
 
 /* ---- the operation ---- */
@@ -440,6 +468,7 @@ struct zfdb_do zneigh_step(struct zneigh_obj *obj, const struct zneigh_event *ev
 
 	if (todo.send) {
 		obj->sent = ev->wish;
+		obj->told = false;
 		obj_wrote(obj, &ev->wish.mac);
 	}
 	if (queued && ev->request)
@@ -448,6 +477,9 @@ struct zfdb_do zneigh_step(struct zneigh_obj *obj, const struct zneigh_event *ev
 		obj->last = (struct zfdb_dev_result){ .outcome = ZFDB_DEV_NOT_KNOWN };
 	if (todo.answered)
 		obj->last = ev->result;
+	/* what the kernel told in front of the write was read by now */
+	if (todo.answered && base.stands && !obj->told)
+		obj->shown = obj->sent.mac;
 	/* the host's row was replaced or taken away, or the host is here again */
 	if (obj->given_up && (obj->state == ZFDB_SETTLED || obj->state == ZFDB_NONE)) {
 		obj->given_up = false;
@@ -617,11 +649,18 @@ void zneigh_table_heard(struct zfdb_table *table, const struct zfdb_key *key,
 
 	if (table->stopped || !neigh_is_key(key))
 		return;
+	if (entry)
+		zneigh_shown(obj_of(entry), row);
 	wish = facts && (!obj || is_zero_mac(&obj->noted)) ? zneigh_wish(facts)
 							   : wish_now(table, key, obj);
 	if (zneigh_as_wished(row, &wish) && (entry || !row_zebras(row)))
 		return;
 	zfdb_table_kick_found(table, key, entry);
+	if (entry)
+		return;
+	entry = zfdb_table_entry(table, key);
+	if (entry)
+		zneigh_shown(obj_of(entry), row);
 }
 
 void zneigh_table_answer(struct zfdb_table *table, const struct zfdb_key *key, uint32_t request,

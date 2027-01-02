@@ -275,6 +275,12 @@ int remote_neigh_count(struct zebra_mac *zmac);
  * detection (no freeze) installs it.
  */
 bool zebra_evpn_neigh_frozen(const struct zebra_neigh *n);
+
+/*
+ * A remote neighbor that is not frozen is active if its VLAN has an SVI: else
+ * the kernel cannot have a row for it. Any other neighbor stays as it is.
+ */
+void zebra_evpn_neigh_remote_settle(struct zebra_neigh *n, bool has_svi);
 /*
  * BGP has n: a local neighbor that is ready for it
  * (zebra_evpn_neigh_is_ready_for_bgp()) and that the freeze does not

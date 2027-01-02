@@ -109,6 +109,16 @@ static void zebra_evpn_neigh_row_changed(const struct zebra_neigh *n)
 	zneigh_kick(n->zevpn->binding, &n->ip);
 }
 
+void zebra_evpn_neigh_remote_settle(struct zebra_neigh *n, bool has_svi)
+{
+	if (!CHECK_FLAG(n->flags, ZEBRA_NEIGH_REMOTE) || zebra_evpn_neigh_frozen(n))
+		return;
+	if (has_svi)
+		ZEBRA_NEIGH_SET_ACTIVE(n);
+	else
+		ZEBRA_NEIGH_SET_INACTIVE(n);
+}
+
 /*
  * Callback to allocate neighbor hash entry.
  */
@@ -291,7 +301,7 @@ static void zebra_evpn_neigh_dad_settle(struct zebra_evpn *zevpn, struct zebra_n
 			ZEBRA_NEIGH_SET_INACTIVE(n);
 			n->loc_seq = 0;
 		} else if (!frozen && was_frozen) {
-			ZEBRA_NEIGH_SET_ACTIVE(n);
+			zebra_evpn_neigh_remote_settle(n, zneigh_has_svi(zevpn->binding));
 		}
 		zebra_evpn_neigh_row_changed(n);
 		return;
@@ -1992,8 +2002,7 @@ void zebra_evpn_neigh_remote_macip_add(struct zebra_evpn *zevpn, const struct ip
 		/* Check duplicate address detection for IP */
 		zebra_evpn_dup_addr_detect_for_neigh(n, &n->r_vtep_ip, do_dad, &is_dup_detect,
 						     false);
-		if (!zebra_evpn_neigh_frozen(n))
-			ZEBRA_NEIGH_SET_ACTIVE(n);
+		zebra_evpn_neigh_remote_settle(n, zneigh_has_svi(zevpn->binding));
 		/* a duplicate that is held still leaves the host its row */
 		if (!is_zero_mac(&host_mac) && !zebra_evpn_neigh_frozen(n))
 			zneigh_given_up(zevpn->binding, &n->ip, &host_mac);
