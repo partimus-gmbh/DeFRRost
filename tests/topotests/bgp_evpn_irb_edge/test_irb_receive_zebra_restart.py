@@ -81,7 +81,7 @@ def test_restarted_zebra_makes_retained_static_mac_dynamic():
         assert check_fdb_remote(leaf2, mac, 100, True) is None
         reload_injector(tgen, [route(mac, static=False)])
         expect(check_injected_paths, leaf2, INJ_RD % 100, {mac: False})
-        leaf2.net.daemons_options["zebra"] = (options + " -K 60").strip()
+        leaf2.net.daemons_options["zebra"] = (options + " -K60").strip()
         start_router_daemons(tgen, "leaf2", ["zebra"])
         expect(check_fdb_remote, leaf2, mac, 100, False, count=90)
         expect(check_remote_mac, leaf2, 100, mac, True)
@@ -125,7 +125,7 @@ def test_restarted_zebra_makes_a_static_entry_read_after_bgp_dynamic():
             leaf2.cmd_raises(cmd)
         assert not fdb_rows(leaf2, mac), fdb_rows(leaf2, mac)
 
-        leaf2.net.daemons_options["zebra"] = (options + " -K 60").strip()
+        leaf2.net.daemons_options["zebra"] = (options + " -K60").strip()
         start_router_daemons(tgen, "leaf2", ["zebra"])
         expect(check_remote_mac, leaf2, 100, mac, True, count=90)
         expect(check_fdb_remote, leaf2, mac, 100, False)
@@ -182,7 +182,7 @@ def test_restarted_zebra_makes_retained_static_es_mac_dynamic():
         assert entries(True) is None
         reload_injector(tgen, [dict(route(mac, static=False), esi=ESI[2])])
         expect(check_injected_paths, leaf2, INJ_RD % 100, {mac: False})
-        leaf2.net.daemons_options["zebra"] = (options + " -K 60").strip()
+        leaf2.net.daemons_options["zebra"] = (options + " -K60").strip()
         start_router_daemons(tgen, "leaf2", ["zebra"])
         expect(entries, False, count=90)
     finally:
