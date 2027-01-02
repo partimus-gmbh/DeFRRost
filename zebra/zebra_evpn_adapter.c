@@ -778,6 +778,7 @@ static struct zevpn_dev_event dev_event(const struct zebra_dplane_ctx *ctx)
 		.link_other_ns = dplane_ctx_get_ifp_link_other_ns(ctx),
 		.typed_link_read = dplane_ctx_get_ifp_typed_link_read(ctx),
 		.generic_link = dplane_ctx_get_ifp_link_ifindex(ctx),
+		.facts = *dplane_ctx_get_ifp_link_facts(ctx),
 	};
 
 	strlcpy(ev.name, dplane_ctx_get_ifname(ctx), sizeof(ev.name));

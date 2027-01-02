@@ -83,6 +83,12 @@ CASES = [
     "text: a device that comes up has one line with its flags, up and running, another one than before",
     "text: the counters of classes and changes are the ones of the records",
     "text: so are the counters of families and of unseen masters",
+    "facts: a VXLAN device's are in its record and in both outputs",
+    "facts: a change counts under each changed fact and no other",
+    "facts: a single VXLAN device shows no VNI and its IPv6 source",
+    "facts: a message that says none of them leaves unknown in both outputs",
+    "facts: a device shows its kind's only: a bridge its filtering, a VLAN device its id",
+    "facts: a bridge whose message does not say its filtering shows unknown, not false",
     "record: after terminate no record is left and a context is refused, twice changes nothing",
 ]
 

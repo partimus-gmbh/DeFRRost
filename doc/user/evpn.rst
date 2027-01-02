@@ -3442,6 +3442,21 @@ with optional ``json`` and ``json brief``) is documented in the BGP chapter,
    (with its ``ifindex``), ``unknown`` (the kind holds its link in its own
    data, which zebra did not read) or ``otherNamespace``.
 
+   What the message says of the device's address and of its kind's own data
+   follows. A fact is a value, null where the message says that there is
+   none, or the word ``unknown`` where it does not say or cannot be read. A
+   message that no longer says a fact makes it unknown again.
+
+   - every device: ``mac``, its Ethernet address.
+   - a VLAN device: ``vlanId``.
+   - a bridge: ``vlanFiltering``, true or false.
+   - a VXLAN device: ``vxlanMode``, ``perVni`` for a device that carries the
+     one VNI of its own data or ``single`` for one that takes the VNI from
+     each packet's metadata, ``vni`` and ``remoteAddress`` of a ``perVni``
+     device (null for a ``single`` one), ``sourceAddress`` and ``udpPort``,
+     the destination port. ``remoteAddress`` is the IPv4 remote, multicast or
+     unicast, and null too for a device whose remote is an IPv6 address.
+
    ``master`` is null without a master, else its ``ifindex`` and its
    ``state``: ``unseen`` (no record held that index when the device named
    it), ``lost`` (that index was deleted before a record came) or

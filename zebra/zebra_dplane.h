@@ -497,6 +497,11 @@ bool dplane_ctx_get_ifp_link_other_ns(const struct zebra_dplane_ctx *ctx);
 /* A VXLAN or GRE kind's own data, which holds its link, was read in full */
 void dplane_ctx_set_ifp_typed_link_read(struct zebra_dplane_ctx *ctx, bool read);
 bool dplane_ctx_get_ifp_typed_link_read(const struct zebra_dplane_ctx *ctx);
+/* What an interface install says of the device's address and its kind's data */
+struct zevpn_link_facts;
+void dplane_ctx_set_ifp_link_facts(struct zebra_dplane_ctx *ctx,
+				   const struct zevpn_link_facts *facts);
+const struct zevpn_link_facts *dplane_ctx_get_ifp_link_facts(const struct zebra_dplane_ctx *ctx);
 void dplane_ctx_set_ifp_family(struct zebra_dplane_ctx *ctx, uint8_t family);
 uint8_t dplane_ctx_get_ifp_family(const struct zebra_dplane_ctx *ctx);
 struct zebra_vxlan_vni_array;

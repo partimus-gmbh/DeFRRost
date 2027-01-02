@@ -93,12 +93,36 @@ static void take_facts(struct zevpn_dev_record *r, const struct zevpn_dev_event 
 	r->slave_type = event->slave_type;
 	r->flags = event->flags;
 	zevpn_dev_lower_link(event, &r->link_state, &r->link);
+	r->facts = event->facts;
+}
+
+static uint32_t fact_changes(const struct zevpn_link_facts *a, const struct zevpn_link_facts *b)
+{
+	uint32_t changes = 0;
+
+	if (a->mac_fact != b->mac_fact || memcmp(&a->mac, &b->mac, sizeof(a->mac)))
+		changes |= ZEVPN_DEV_CHG_MAC;
+	if (a->vlan_id_fact != b->vlan_id_fact || a->vlan_id != b->vlan_id)
+		changes |= ZEVPN_DEV_CHG_VLAN_ID;
+	if (a->filtering != b->filtering)
+		changes |= ZEVPN_DEV_CHG_FILTERING;
+	if (a->vxlan_mode != b->vxlan_mode)
+		changes |= ZEVPN_DEV_CHG_VXLAN_MODE;
+	if (a->vni_fact != b->vni_fact || a->vni != b->vni)
+		changes |= ZEVPN_DEV_CHG_VNI;
+	if (a->source_fact != b->source_fact || !ipaddr_is_same(&a->source, &b->source))
+		changes |= ZEVPN_DEV_CHG_SOURCE;
+	if (a->udp_port_fact != b->udp_port_fact || a->udp_port != b->udp_port)
+		changes |= ZEVPN_DEV_CHG_UDP_PORT;
+	if (a->remote_fact != b->remote_fact || a->remote.s_addr != b->remote.s_addr)
+		changes |= ZEVPN_DEV_CHG_REMOTE;
+	return changes;
 }
 
 static uint32_t changes_of(const struct zevpn_dev_record *before,
 			   const struct zevpn_dev_record *after)
 {
-	uint32_t changes = 0;
+	uint32_t changes = fact_changes(&before->facts, &after->facts);
 
 	if (!attachment_same(&before->attachment, &after->attachment))
 		changes |= ZEVPN_DEV_CHG_ATTACHMENT;
