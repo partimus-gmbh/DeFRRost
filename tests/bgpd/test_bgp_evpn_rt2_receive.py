@@ -98,6 +98,7 @@ CHECKS += [
     "a segment local since the site of origin left the paths out: the selection",
     "paths the site of origin left out from the start: each is imported once",
     "paths the site of origin left out from the start: the selection",
+    "a host that moved away, its site is let in again: the path is imported once",
     "committed: another import route target and strip-symmetric",
     "committed: the import route target back and accept-symmetric",
     "committed: another import route target and accept-symmetric",
@@ -110,5 +111,29 @@ CHECKS += [
     "committed: the IP-VRF of a stripping tenant removed",
     "committed: the IP-VRF back without a value",
 ]
+for what, sources in (
+    (
+        "BLUE imports from RED",
+        (
+            "an IPv4 prefix with a segment",
+            "an IPv6 prefix with a segment",
+            "an IPv4 prefix with a gateway",
+            "an IPv6 prefix with a gateway",
+            "a host on a segment",
+        ),
+    ),
+    (
+        "BLUE has gateway-ip",
+        ("an IPv4 prefix with a segment", "an IPv4 prefix with a gateway"),
+    ),
+):
+    for source in sources:
+        CHECKS += [
+            "%s: %s, BLUE advertises it" % (what, source),
+            "%s: %s, BLUE's route has its own overlay index" % (what, source),
+            "%s: %s, BLUE's route has no segment" % (what, source),
+        ]
+        if source != "a host on a segment":
+            CHECKS.append("%s: %s, the received route keeps its own" % (what, source))
 for check in CHECKS:
     TestBgpEvpnRt2Receive.okfail(check)
