@@ -32,6 +32,7 @@ from fdb_rows_common import (  # noqa: E402
     LO,
     NO_ROWS,
     SPARE_VLAN,
+    VLAN,
     arrive,
     carrier,
     comes,
@@ -837,6 +838,39 @@ def test_two_vnis_exchange_their_vlans(leaves, device):
         exchange(leaf1, device, 10, 20)
     behind(leaf1, mac, 100, device, leaf2)
     behind(leaf1, mac, 200, device_of(device, 200), leaf3)
+
+
+def test_a_hosts_port_goes_to_another_bridge(leaves, device):
+    """The operator wrote a static row on leaf1's port, then the port goes to a
+    bridge without a VNI. The kernel tells the end of the row behind that of the
+    port. The host is not kept, here or at a peer, and nothing is written to the
+    other bridge. The next one with its MAC comes to leaf2."""
+    leaf1, leaf2, _ = leaves
+    mac = "00:00:5e:00:53:1b"
+    run(leaf1, "bridge fdb add %s dev p1 vlan 10 master static" % mac)
+    expect(is_here(leaf1, mac, 100, intf="p1"), "%s on p1" % mac)
+    expect(
+        is_behind(leaf2, mac, 100, remoteVtep=LO["leaf1"]),
+        "%s behind leaf1 at leaf2" % mac,
+    )
+    try:
+        run(
+            leaf1,
+            "ip link add br9 type bridge vlan_filtering 1 vlan_default_pvid 0",
+            "ip link set br9 up",
+            "ip link set p1 master br9",
+            "bridge vlan add vid 10 dev p1",
+        )
+        nowhere(leaf1, mac, 100, device)
+        others = [r for r in fdb(leaf1) if r["mac"] == mac]
+        assert not others, "rows of %s in the other bridge: %s" % (mac, others)
+        expect(is_gone(leaf2, mac, 100), "%s is gone at leaf2" % mac)
+        speak(leaf2, mac)
+        behind(leaf1, mac, 100, device, leaf2)
+    finally:
+        run(leaf1, "ip link set p1 master br0", "ip link del br9")
+        for vlan in list(VLAN.values()) + [SPARE_VLAN]:
+            run(leaf1, "bridge vlan add vid %d dev p1" % vlan)
 
 
 def test_a_host_speaks_after_an_exchange(leaves, device):

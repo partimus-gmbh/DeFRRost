@@ -1034,6 +1034,9 @@ static int netlink_read_datagram(struct nlsock *nl, struct netlink_reply *r, boo
 	return status;
 }
 
+/* The bytes a netlink socket holds unless it is told otherwise (net.core.rmem_default) */
+#define NETLINK_BUFFER_DEFAULT 212992
+
 /* One reading, see kernel_dplane_read(). *bytes: what was read, added */
 static int read_events(struct zebra_dplane_info *info, size_t *bytes)
 {
@@ -1089,13 +1092,20 @@ void kernel_dplane_read_waiting(struct zebra_dplane_info *info)
 	uint32_t holds = 0;
 	socklen_t len = sizeof(holds);
 	size_t bytes = 0;
+	uint64_t bound;
 
 	if (!read_events(info, &bytes))
 		return;
-	/* a sender that never stops: what was there at the start is no more than the buffer */
+	/*
+	 * A sender that never stops: what was there at the start is no more than
+	 * the buffer. If the socket does not say its size, it is no more than
+	 * twice what zebra has asked for, or than the kernel's default.
+	 */
 	if (getsockopt(info->sock, SOL_SOCKET, SO_RCVBUF, &holds, &len) < 0)
-		return;
-	while (bytes < holds && read_events(info, &bytes))
+		bound = MAX(2 * (uint64_t)rcvbufsize, NETLINK_BUFFER_DEFAULT);
+	else
+		bound = holds;
+	while (bytes < bound && read_events(info, &bytes))
 		;
 }
 

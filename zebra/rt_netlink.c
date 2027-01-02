@@ -5220,6 +5220,42 @@ static size_t netlink_fdb_br_encode(const struct dplane_fdb_br *br, enum zfdb_br
 	return req->n.nlmsg_len;
 }
 
+/* A device by its index, for what it is. What it counts is not asked for */
+static size_t netlink_fdb_kind_encode(ifindex_t ifindex, union fdb_buf *req)
+{
+	struct ifinfomsg *ifi = NLMSG_DATA(&req->n);
+
+	memset(req, 0, sizeof(*req));
+	req->n.nlmsg_len = NLMSG_LENGTH(sizeof(*ifi));
+	req->n.nlmsg_type = RTM_GETLINK;
+	req->n.nlmsg_flags = NLM_F_REQUEST;
+	ifi->ifi_family = AF_UNSPEC;
+	ifi->ifi_index = ifindex;
+	if (!nl_attr_put32(&req->n, sizeof(*req), IFLA_EXT_MASK, RTEXT_FILTER_SKIP_STATS))
+		return 0;
+	return req->n.nlmsg_len;
+}
+
+/* The device that answers it, false if it cannot be read */
+static bool netlink_fdb_kind(struct nlmsghdr *h, ifindex_t ifindex, bool *vxlan)
+{
+	struct rtattr *tb[IFLA_MAX + 1], *info[IFLA_INFO_MAX + 1] = {};
+	int len = h->nlmsg_len - NLMSG_LENGTH(sizeof(struct ifinfomsg));
+	const struct ifinfomsg *ifi = NLMSG_DATA(h);
+	const struct rtattr *kind;
+
+	if (h->nlmsg_type != RTM_NEWLINK || len < 0 || ifi->ifi_index != ifindex)
+		return false;
+	netlink_parse_rtattr_flags(tb, IFLA_MAX, IFLA_RTA(ifi), len, NLA_F_NESTED);
+	/* a device of hardware has none */
+	if (tb[IFLA_LINKINFO])
+		netlink_parse_rtattr_nested(info, IFLA_INFO_MAX, tb[IFLA_LINKINFO]);
+	kind = info[IFLA_INFO_KIND];
+	*vxlan = kind && RTA_PAYLOAD(kind) >= sizeof("vxlan") - 1 &&
+		 !strncmp(RTA_DATA(kind), "vxlan", RTA_PAYLOAD(kind));
+	return true;
+}
+
 /* The row that answers a look at key, false if it cannot be read */
 static bool netlink_fdb_br_row(struct nlmsghdr *h, const struct zfdb_key *key,
 			       struct zfdb_br_row *found)
@@ -5237,12 +5273,16 @@ static bool netlink_fdb_br_row(struct nlmsghdr *h, const struct zfdb_key *key,
 	    memcmp(RTA_DATA(tb[NDA_LLADDR]), &key->mac, ETH_ALEN) || !tb[NDA_MASTER] ||
 	    RTA_PAYLOAD(tb[NDA_MASTER]) != sizeof(uint32_t) ||
 	    *(uint32_t *)RTA_DATA(tb[NDA_MASTER]) != key->ifindex ||
+	    (tb[NDA_VLAN] && RTA_PAYLOAD(tb[NDA_VLAN]) != sizeof(uint16_t)) ||
 	    (tb[NDA_VLAN] ? *(uint16_t *)RTA_DATA(tb[NDA_VLAN]) : 0) != key->vlan)
 		return false;
 	if (tb[NDA_FDB_EXT_ATTRS])
 		netlink_parse_rtattr_nested(nfea, NFEA_MAX, tb[NDA_FDB_EXT_ATTRS]);
-	if (nfea[NFEA_ACTIVITY_NOTIFY])
+	if (nfea[NFEA_ACTIVITY_NOTIFY]) {
+		if (RTA_PAYLOAD(nfea[NFEA_ACTIVITY_NOTIFY]) != sizeof(uint8_t))
+			return false;
 		notify = *(uint8_t *)RTA_DATA(nfea[NFEA_ACTIVITY_NOTIFY]);
+	}
 
 	*found = (struct zfdb_br_row){
 		.port = ndm->ndm_ifindex,
@@ -5333,12 +5373,14 @@ struct fdb_run {
 	union {
 		struct zfdb_dev_row dev_row;
 		struct zfdb_br_row br_row;
+		bool br_vxlan;
 	};
 };
 
 /* What differs between the rows of a VXLAN device and those of a bridge */
 struct fdb_run_kind {
-	int look;
+	/* the message reads: its answer is a row or a device, and it is no write */
+	bool (*reads)(int msg);
 	void (*begin)(struct fdb_run *run, struct zebra_dplane_ctx *ctx);
 	size_t (*encode)(const struct fdb_run *run, union fdb_buf *req);
 	bool (*row)(struct fdb_run *run, struct nlmsghdr *h);
@@ -5346,6 +5388,11 @@ struct fdb_run_kind {
 	void (*next)(struct fdb_run *run);
 	void (*end)(struct fdb_run *run);
 };
+
+static bool fdb_dev_reads(int msg)
+{
+	return msg == ZFDB_DEV_MSG_LOOK;
+}
 
 static void fdb_dev_begin(struct fdb_run *run, struct zebra_dplane_ctx *ctx)
 {
@@ -5403,23 +5450,35 @@ static void fdb_dev_end(struct fdb_run *run)
 		run->dev->result.outcome = ZFDB_DEV_NOT_KNOWN;
 }
 
+static bool fdb_br_reads(int msg)
+{
+	return msg == ZFDB_BR_MSG_LOOK || msg == ZFDB_BR_MSG_KIND;
+}
+
 static void fdb_br_begin(struct fdb_run *run, struct zebra_dplane_ctx *ctx)
 {
 	run->br = dplane_ctx_get_fdb_br(ctx);
 	run->br->op.result = (struct zfdb_br_result){};
 	if (dplane_ctx_is_skip_kernel(ctx))
-		run->br->op.result.outcome = ZFDB_BR_NO_KERNEL;
+		run->br->op.result = (struct zfdb_br_result){
+			.outcome = ZFDB_BR_NO_KERNEL,
+			.unlearn_again = run->br->op.unlearn,
+		};
 	else
 		run->msg = zfdb_br_next(&run->br->op, NULL);
 }
 
 static size_t fdb_br_encode(const struct fdb_run *run, union fdb_buf *req)
 {
+	if (run->msg == ZFDB_BR_MSG_KIND)
+		return netlink_fdb_kind_encode(run->br->op.port, req);
 	return netlink_fdb_br_encode(run->br, run->msg, req);
 }
 
 static bool fdb_br_row(struct fdb_run *run, struct nlmsghdr *h)
 {
+	if (run->msg == ZFDB_BR_MSG_KIND)
+		return netlink_fdb_kind(h, run->br->op.port, &run->br_vxlan);
 	return netlink_fdb_br_row(h, &run->br->key, &run->br_row);
 }
 
@@ -5429,6 +5488,7 @@ static void fdb_br_log(const struct fdb_run *run, const char *said)
 		[ZFDB_BR_MSG_LOOK] = "look",
 		[ZFDB_BR_MSG_PUT] = "put",
 		[ZFDB_BR_MSG_DELETE] = "delete",
+		[ZFDB_BR_MSG_KIND] = "kind of the device",
 	};
 	const struct zfdb_key *key = &run->br->key;
 	const struct zfdb_br_row *put = &run->br->op.put;
@@ -5445,11 +5505,12 @@ static void fdb_br_log(const struct fdb_run *run, const char *said)
 
 static void fdb_br_next(struct fdb_run *run)
 {
-	const struct zfdb_br_answer answer = {
-		.kind = run->said,
-		.err = run->err,
-		.row = run->br_row,
-	};
+	struct zfdb_br_answer answer = { .kind = run->said, .err = run->err };
+
+	if (run->msg == ZFDB_BR_MSG_KIND)
+		answer.vxlan = run->br_vxlan;
+	else
+		answer.row = run->br_row;
 
 	run->msg = zfdb_br_next(&run->br->op, &answer);
 }
@@ -5465,7 +5526,7 @@ static void fdb_br_end(struct fdb_run *run)
 }
 
 static const struct fdb_run_kind fdb_run_dev = {
-	.look = ZFDB_DEV_MSG_LOOK,
+	.reads = fdb_dev_reads,
 	.begin = fdb_dev_begin,
 	.encode = fdb_dev_encode,
 	.row = fdb_dev_row,
@@ -5475,7 +5536,7 @@ static const struct fdb_run_kind fdb_run_dev = {
 };
 
 static const struct fdb_run_kind fdb_run_br = {
-	.look = ZFDB_BR_MSG_LOOK,
+	.reads = fdb_br_reads,
 	.begin = fdb_br_begin,
 	.encode = fdb_br_encode,
 	.row = fdb_br_row,
@@ -5497,9 +5558,9 @@ static bool fdb_run_said(void *owner, struct nlmsghdr *h, int err)
 	if (err) {
 		run->said = ZFDB_DEV_ANSWER_ERROR;
 		run->err = err;
-	} else if (run->msg != run->kind->look && h->nlmsg_type == NLMSG_ERROR) {
+	} else if (!run->kind->reads(run->msg) && h->nlmsg_type == NLMSG_ERROR) {
 		run->said = ZFDB_DEV_ANSWER_TAKEN;
-	} else if (run->msg == run->kind->look && run->kind->row(run, h)) {
+	} else if (run->kind->reads(run->msg) && run->kind->row(run, h)) {
 		run->said = ZFDB_DEV_ANSWER_ROW;
 	} else {
 		/* it stays lost, a write is not taken by silence behind this */
@@ -5547,7 +5608,7 @@ static bool fdb_run_round(struct nlsock *nl, struct fdb_run *runs, size_t n)
 	if (!more)
 		return false;
 
-	if (last && last->nlmsg_type != RTM_GETNEIGH)
+	if (last && last->nlmsg_type != RTM_GETNEIGH && last->nlmsg_type != RTM_GETLINK)
 		last->nlmsg_flags |= NLM_F_ACK;
 	if (asked)
 		ret = netlink_talk_together(nl, buf, len, msgs, asked, fdb_run_said);
@@ -5558,7 +5619,7 @@ static bool fdb_run_round(struct nlsock *nl, struct fdb_run *runs, size_t n)
 			continue;
 		if (ret)
 			run->err = -ret;
-		else if (run->msg != run->kind->look)
+		else if (!run->kind->reads(run->msg))
 			run->said = ZFDB_DEV_ANSWER_TAKEN;
 	}
 

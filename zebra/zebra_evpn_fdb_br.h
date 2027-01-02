@@ -10,7 +10,8 @@
  *
  * That needs a host's word to be told from an echo of zebra's write:
  *
- * - One operation of a key is out at a time.
+ * - One operation of a key is out at a time. One to the VXLAN port can be
+ *   passed by the next one: it writes no row that a host could have.
  * - The messages an operation causes are read in front of its answer.
  * - A key is open while an operation that can touch its row is out: its own,
  *   or one of the MAC at VLAN 0, a write without a VLAN reaches the row in
@@ -33,6 +34,19 @@
 extern "C" {
 #endif
 
+/* ---- the place ---- */
+
+/*
+ * A port as the place of a row. The rows go when the port leaves the bridge,
+ * and its index can be given to another device then. So a place is the port
+ * for as long as it stays: entered is the number of the stay, see
+ * zebra_l2_port_bridge_set(). No place: port 0.
+ */
+struct zfdb_br_place {
+	ifindex_t port;
+	uint32_t entered;
+};
+
 /* ---- the wish ---- */
 
 enum zfdb_br_want {
@@ -54,8 +68,13 @@ struct zfdb_br_wish {
 	bool sticky;
 	/* access and host: nobody has spoken there */
 	bool inactive;
-	/* net, access and host: the port */
-	ifindex_t port;
+	/* release: zebra has a host on a port that is not in the bridge. It is gone */
+	bool host_gone;
+	/* net, access and host */
+	union {
+		struct zfdb_br_place;
+		struct zfdb_br_place at;
+	};
 	/* net: the device's row, for what a remote FIB is told */
 	vni_t vni;
 	struct zfdb_dev_wish to;
@@ -77,7 +96,7 @@ struct zfdb_br_claim {
 	bool there;
 	enum zfdb_dev_place place;
 	/* its VXLAN port */
-	ifindex_t vxlan;
+	struct zfdb_br_place vxlan;
 	vni_t vni;
 	/* what is wished in the device's row, and whether the kernel refused that */
 	struct zfdb_dev_wish to;
@@ -92,7 +111,11 @@ struct zfdb_br_claim {
 	/* static by a peer: where its frames go */
 	struct zfdb_place goes;
 	bool inactive;
-	ifindex_t port;
+	/* the port, no place if it is not in the bridge */
+	union {
+		struct zfdb_br_place;
+		struct zfdb_br_place at;
+	};
 };
 
 struct zfdb_br_facts {
@@ -139,15 +162,19 @@ enum zfdb_br_msg {
 	ZFDB_BR_MSG_PUT,
 	/* take the row away if it is on op->port */
 	ZFDB_BR_MSG_DELETE,
+	/* ask for the device op->port: whether it is a VXLAN device */
+	ZFDB_BR_MSG_KIND,
 };
 
 /* The most messages one operation sends */
 #define ZFDB_BR_MSG_MAX 6
 
 struct zfdb_br_answer {
+	/* a device that was asked for is a row here */
 	enum zfdb_dev_answer_kind kind;
 	int err;
 	struct zfdb_br_row row;
+	bool vxlan;
 };
 
 enum zfdb_br_outcome {
@@ -187,6 +214,8 @@ enum zfdb_br_phase {
 	ZFDB_BR_PHASE_UNLEARN,
 	ZFDB_BR_PHASE_DELETE_OWN,
 	ZFDB_BR_PHASE_LOOK,
+	/* what the port of the row is that was found */
+	ZFDB_BR_PHASE_KIND,
 	/* a row that a put cannot turn into the wish, or that has to go */
 	ZFDB_BR_PHASE_DELETE_FOUND,
 	ZFDB_BR_PHASE_PUT,
@@ -209,19 +238,27 @@ struct zfdb_br_operation {
 	 */
 	ifindex_t before[ZFDB_BR_BEFORE];
 	ifindex_t vxlan[ZFDB_BR_BEFORE];
+	/* the access port on which zebra has put the row, or 0 */
+	ifindex_t access;
 	/* take the row off this port first, or 0 */
 	ifindex_t unlearn;
 	/* a local row on the bridge may make room */
 	bool local_goes;
+	/* the key has no VLAN: a delete takes copies too, and says so if only one was there */
+	bool all_vlans;
+	/* the kernel is not asked, only a remote FIB is told */
+	bool words_alone;
 
 	/* of the message that is asked for */
 	ifindex_t port;
 	struct zfdb_br_row put;
 
 	enum zfdb_br_phase phase;
+	/* what the look found */
+	struct zfdb_br_row row;
 	/* the port of zebra's row that was found and still stands, or 0 */
 	ifindex_t found;
-	/* release: the access port of a static row, which gets one that ages */
+	/* release: the access port of a row that does not age, and gets one that does */
 	ifindex_t ages;
 	int refused;
 	struct zfdb_br_result result;
@@ -294,7 +331,10 @@ struct zfdb_br_told {
 	enum zfdb_br_want what : 8;
 	bool sticky;
 	bool inactive;
-	ifindex_t port;
+	union {
+		struct zfdb_br_place;
+		struct zfdb_br_place at;
+	};
 	vni_t vni;
 	struct zfdb_dev_wish to;
 };
@@ -321,6 +361,9 @@ struct zfdb_br_say {
 extern unsigned int zfdb_br_words(struct zfdb_br_told *told, const struct zfdb_br_wish *wish,
 				  ifindex_t unlearn, bool shared, bool port_lives,
 				  struct zfdb_br_say say[ZFDB_BR_SAY_MAX]);
+/* The bridge has ended, and its rows with it: what was told is taken back */
+extern unsigned int zfdb_br_last_words(const struct zfdb_br_told *told, bool shared,
+				       struct zfdb_br_say say[ZFDB_BR_SAY_MAX]);
 
 /* ---- the object ---- */
 
@@ -331,17 +374,26 @@ struct zfdb_br_obj {
 	};
 	/* read the MAC once the key is settled or ends */
 	bool read_again;
-	ifindex_t own;
-	ifindex_t before[ZFDB_BR_BEFORE];
+	/* places are asked for whether they hold at each sending, see zfdb_br_places_hold() */
+	struct zfdb_br_place own;
+	struct zfdb_br_place before[ZFDB_BR_BEFORE];
 	/* the row has to go from this port, and the one an operation has with it */
-	ifindex_t unlearn;
-	ifindex_t unlearn_out;
+	struct zfdb_br_place unlearn;
+	struct zfdb_br_place unlearn_out;
 	struct zfdb_br_result last;
 	struct zfdb_br_wish sent;
+	/* the caller sets it to what zfdb_br_do tells, once the operation is queued */
 	struct zfdb_br_told told;
-	/* what is told once the operation is queued */
-	struct zfdb_br_told tells;
 };
+
+/*
+ * In front of a sending: forget each place that does not hold any more, its
+ * row went with it. The answer is whether that of the row that was told
+ * holds.
+ */
+extern bool zfdb_br_places_hold(struct zfdb_br_obj *obj,
+				bool (*holds)(void *arg, const struct zfdb_br_place *place),
+				void *arg);
 
 struct zfdb_br_event {
 	union {
@@ -349,9 +401,9 @@ struct zfdb_br_event {
 		struct zfdb_event base;
 	};
 	/* kick */
-	ifindex_t unlearn;
+	struct zfdb_br_place unlearn;
 	bool read_again;
-	/* send and stop: the wish, and the VXLAN ports of the L2 and the L3 instance */
+	/* send, pass and stop: the wish, and the VXLAN ports of the L2 and the L3 instance */
 	struct zfdb_br_wish wish;
 	ifindex_t vxlan[ZFDB_BR_BEFORE];
 	bool shared;
@@ -368,13 +420,17 @@ struct zfdb_br_do {
 		struct zfdb_do;
 		struct zfdb_do base;
 	};
-	/* send: the operation, but for local_goes, and the words with it */
+	/*
+	 * send: the operation, but for local_goes and all_vlans, the words with
+	 * it, and what is told once it is queued
+	 */
 	struct zfdb_br_operation op;
+	struct zfdb_br_told tells;
 	struct zfdb_br_say say[ZFDB_BR_SAY_MAX];
 	unsigned int n_say;
 	/* read the MAC now */
 	bool read;
-	/* the port takes no row of the host, and nothing has changed since: it is gone */
+	/* the host's port takes no row or is no place, and nothing has changed since: it is gone */
 	bool host_ends;
 };
 
@@ -391,10 +447,12 @@ struct zfdb_br_calls {
 		struct zfdb_calls;
 		struct zfdb_calls base;
 	};
+	/* whether the port is still in the bridge of the key, and has been all the time */
+	bool (*holds)(void *arg, const struct zfdb_key *key, const struct zfdb_br_place *place);
 	/*
 	 * What a sending is made of, from today's tables: the wish, whether the
-	 * key is asleep and why, the VXLAN ports of its instances, and for the
-	 * words what became of the place that was told
+	 * key is asleep and why, the VXLAN ports of its instances, and whether
+	 * the device's row that was told is told of elsewhere
 	 */
 	void (*wish)(void *arg, const struct zfdb_key *key, const struct zfdb_br_told *told,
 		     struct zfdb_br_event *send);
@@ -404,21 +462,31 @@ struct zfdb_br_calls {
 	bool (*keep)(void *arg, const struct zfdb_key *key);
 	/* read the MAC in the bridge: what a read said while the key was open is asked again */
 	void (*read)(void *arg, const struct zfdb_key *key);
-	/* the port takes no row of the host, nor has one: it is gone if zebra still has it there */
+	/*
+	 * The port takes no row of the host, nor has one, or it is 0 and the
+	 * host's is not in the bridge: it is gone if zebra still has it there
+	 */
 	void (*host_ends)(void *arg, const struct zfdb_key *key, ifindex_t port);
 	/* the first refusal with this errno in the table */
 	void (*refused)(void *arg, const struct zfdb_key *key, const struct zfdb_br_wish *wish,
 			int err);
+	/* the bridge has ended: a remote FIB is to hear the last words about this */
+	void (*ended)(void *arg, const struct zfdb_key *key, const struct zfdb_br_told *told);
 };
 
 extern void zfdb_br_table_init(struct zfdb_table *table, const struct zfdb_br_calls *calls,
 			       void *arg);
 /*
- * A kick with what goes with it: the row has to go from the port unlearn, or
- * the MAC is to be read again. An object is made if there is none.
+ * A kick with what goes with it: the row has to go from the place unlearn
+ * if it is not NULL, or the MAC is to be read again. An object is made if there is none.
  */
 extern void zfdb_br_table_kick(struct zfdb_table *table, const struct zfdb_key *key,
-			       ifindex_t unlearn, bool read_again);
+			       const struct zfdb_br_place *unlearn, bool read_again);
+/*
+ * The device's row goes behind this: send the wish now if the key is due, or
+ * if an operation is out that still leads to the VXLAN port.
+ */
+extern void zfdb_br_table_send_first(struct zfdb_table *table, const struct zfdb_key *key);
 /* A row on a VXLAN port that an earlier zebra wrote, and told a remote FIB of. Nothing is sent */
 extern void zfdb_br_table_take_in(struct zfdb_table *table, const struct zfdb_key *key,
 				  const struct zfdb_br_told *told);
