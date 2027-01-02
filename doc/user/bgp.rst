@@ -104,6 +104,17 @@ be specified (:ref:`common-invocation-options`).
    restart or a bgpd-only graceful restart, and this will drive the BGP
    GR restarting router procedures.
 
+   All VRFs restart together then. No neighbor gets an update before the
+   configuration is read and no address family of any VRF waits for its
+   neighbors any more (:ref:`bgp-route-selection-deferral-timer`), so the VRF
+   that waits longest holds back the others. In a VRF with neighbors over more
+   than one hop the unicast families go ahead when they are selected. A VRF that
+   a commit deletes in that time is not waited for any more, and one that a
+   commit creates is from the moment on that one of its address families waits.
+
+   Without the option each VRF restarts for itself if graceful restart is
+   configured for it.
+
 .. option:: --model
 
    bgpd takes its BGP configuration from mgmtd and not from classic commands,

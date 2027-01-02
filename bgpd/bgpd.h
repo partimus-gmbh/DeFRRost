@@ -256,6 +256,8 @@ struct bgp_master {
 #define BM_FLAG_GR_COMPLETE		 (1 << 7)
 #define BM_FLAG_IPV6_NO_AUTO_RA		 (1 << 8)
 #define BM_FLAG_CONFIG_LOADED		 (1 << 9)
+/* the load has ended, by its end mark or by its time, and the instances heard of it */
+#define BM_FLAG_LOAD_OVER (1 << 10)
 
 #define BM_FLAG_GR_CONFIGURED (BM_FLAG_GR_RESTARTER | BM_FLAG_GR_DISABLED)
 
@@ -932,9 +934,6 @@ struct bgp {
 	bool gr_select_defer_evaluated;
 
 	bool gr_multihop_peer_exists;
-
-	/* Is deferred path selection still not complete? */
-	bool gr_route_sync_pending;
 
 	/*
 	 * at the last look it had the EVPN role and a written neighbor that a
@@ -2718,7 +2717,8 @@ DECLARE_QOBJ_TYPE(peer);
 	 CHECK_FLAG((P)->sflags, PEER_STATUS_PREFIX_OVERFLOW) ||                                  \
 	 CHECK_FLAG((P)->sflags, PEER_STATUS_RTT_SHUTDOWN) ||                                     \
 	 CHECK_FLAG((P)->bgp->flags, BGP_FLAG_SHUTDOWN) || (P)->shut_during_cfg ||                \
-	 (bgp_in_graceful_restart() && !CHECK_FLAG(bm->flags, BM_FLAG_CONFIG_LOADED)))
+	 (bgp_in_graceful_restart() &&                                                            \
+	  !CHECK_FLAG(bm->flags, BM_FLAG_CONFIG_LOADED | BM_FLAG_LOAD_OVER)))
 
 #define PEER_ROUTE_ADV_DELAY(peer)					       \
 	(CHECK_FLAG(peer->thread_flags, PEER_THREAD_SUBGRP_ADV_DELAY))

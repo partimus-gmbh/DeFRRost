@@ -17,6 +17,8 @@
  *   says when it closes, it is looked at again (bgp_gr_look_again()).
  * - Its own wait has ended when also the copies that its routes make in other
  *   tables are in the queues of those (bgp_gr_own_ended()).
+ * - A wait can open in the window of its instance (bgp_gr_window_open()). When
+ *   all of bgpd restarts, that is over when no table waits (bgp_gr_restart_over()).
  * - A word is due when the table and the tables that feed it have ended
  *   (bgp_gr_word_due()). A due word goes the way of the routes, through the
  *   selection queue and the queue to zebra (bgp_gr_word_step()).
@@ -109,6 +111,31 @@ enum bgp_gr_opener {
 	BGP_GR_OPENER_EVPN_MOVE,
 };
 
+/* What lets a wait of an instance open. */
+struct bgp_gr_window {
+	/* the startup time of the instance runs */
+	bool startup;
+	/* all of bgpd restarts, and has not read its configuration yet */
+	bool loading;
+	/* it restarts, and a table of the instance waits for neighbors */
+	bool neighbors_awaited;
+};
+
+/*
+ * Whether a wait of the instance can open. That the rest of bgpd still restarts
+ * is no reason: the restart waits for the tables that are open. If they could
+ * wait for one that can open because of the restart, nothing would end the two.
+ */
+extern bool bgp_gr_window_open(const struct bgp_gr_window *window);
+
+/*
+ * Whether the restart of all of bgpd is over: the configuration is read, or the
+ * time for that is up, and no table of an instance that stays is open. Nobody
+ * has to say that one of the two became true, it is looked at again
+ * (bgp_gr_look_again()).
+ */
+extern bool bgp_gr_restart_over(bool load_over, bool table_open);
+
 struct bgp_gr_wait {
 	/* the wait has opened in this life of bgpd */
 	bool opened;
@@ -132,7 +159,8 @@ struct bgp_gr_wait {
 };
 
 /*
- * Whether the wait opens, for the second tier whether its timer starts. A tier
+ * Whether the wait opens, for the second tier whether its timer starts: that one
+ * is a part of a wait that opened. A tier
  * that has ended does not open again: no neighbor sends another End-of-RIB
  * that would end it. A table that ended without a wait can still open one.
  *

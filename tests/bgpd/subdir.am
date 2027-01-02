@@ -1952,6 +1952,16 @@ tests_bgpd_test_bgp_gr_wait_moves_LDADD = $(BGP_TEST_LDADD)
 tests_bgpd_test_bgp_gr_wait_moves_SOURCES = tests/bgpd/test_bgp_gr_wait_moves.c
 EXTRA_DIST += tests/bgpd/test_bgp_gr_wait_moves.py
 
+# the end of a restart of all of bgpd: every order of events of three instances
+if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_gr_restart
+endif
+tests_bgpd_test_bgp_gr_restart_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_gr_restart_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_gr_restart_LDADD = $(BGP_TEST_LDADD)
+tests_bgpd_test_bgp_gr_restart_SOURCES = tests/bgpd/test_bgp_gr_restart.c
+EXTRA_DIST += tests/bgpd/test_bgp_gr_restart.py
+
 # what zebra hears of a graceful restart
 if BGPD
 check_PROGRAMS += tests/bgpd/test_bgp_gr_words

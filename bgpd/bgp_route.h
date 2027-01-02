@@ -1287,6 +1287,18 @@ extern void bgp_process_gr_deferral_complete(struct bgp *bgp, afi_t afi, safi_t 
  * (bgp_gr_work_open()): it goes on if that is over. Whether it still waits.
  */
 extern bool bgp_gr_answers_look(struct bgp *bgp, afi_t afi, safi_t safi);
+/* Whether the wait of a table opened and the table is not complete. */
+static inline bool bgp_gr_table_open(const struct bgp *bgp, afi_t afi, safi_t safi)
+{
+	return bgp->gr_info[afi][safi].af_enabled && !bgp->gr_info[afi][safi].route_sync_tier2;
+}
+/* The same of any table of an instance that is not being deleted. */
+extern bool bgp_gr_tables_open(const struct bgp *bgp);
+/*
+ * A look at the restart of all of bgpd (bgp_gr_restart_over()): what it held
+ * back goes if it is over. Whether it still runs.
+ */
+extern bool bgp_gr_restart_look(void);
 extern bool bgp_update_martian_nexthop(struct bgp *bgp, afi_t afi, safi_t safi,
 				       uint8_t type, uint8_t stype,
 				       struct attr *attr, struct bgp_dest *dest);

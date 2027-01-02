@@ -307,6 +307,7 @@ tests/bgpd/test_bgp_exact_match_tables.c
 tests/bgpd/test_bgp_gr_deferred.c
 tests/bgpd/test_bgp_gr_evpn_wait.c
 tests/bgpd/test_bgp_gr_evpn_wait.h
+tests/bgpd/test_bgp_gr_restart.c
 tests/bgpd/test_bgp_gr_retention.c
 tests/bgpd/test_bgp_gr_table.c
 tests/bgpd/test_bgp_gr_timers.c

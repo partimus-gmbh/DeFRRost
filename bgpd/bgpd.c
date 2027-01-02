@@ -10047,13 +10047,12 @@ static int peer_unshut_after_cfg(struct bgp *bgp)
 		 bgp_in_graceful_restart(), global_gr_mode, gr_cfgd_at_nbr);
 
 	/*
-	 * If BGP is not in GR and startup timer is not running
+	 * If no wait of this VRF can open any more
 	 * OR
 	 * If this VRF doesn't have GR configured at global and neighbor level
 	 * then return
 	 */
-	if ((!bgp_in_graceful_restart() && !event_is_scheduled(bgp->t_startup)) ||
-	    !bgp_gr_restarter(bgp))
+	if (!bgp_gr_window(bgp) || !bgp_gr_restarter(bgp))
 		return 0;
 
 	/*
