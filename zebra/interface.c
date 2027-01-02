@@ -40,6 +40,8 @@
 #include "zebra/zebra_evpn_fdb_read_wire.h"
 #include "zebra/zebra_evpn_rcv.h"
 #include "zebra/zebra_evpn_adv.h"
+#include "zebra/zebra_evpn_mac.h"
+#include "zebra/zebra_evpn_neigh_wire.h"
 #include "zebra/zebra_evpn_adapter.h"
 #include "zebra/zebra_evpn_undeclared_wire.h"
 #include "zebra/zebra_services.h"
@@ -2213,6 +2215,23 @@ static void zebra_if_device_deleted(struct interface *ifp)
 }
 
 /*
+ * The kernel has deleted the device. Its rows are gone too, and with them the
+ * hosts on it. The messages about the rows can be behind this one: they wait
+ * while a table is read, those about devices do not, and none of them finds the
+ * device any more. ifp is NULL if zebra has none: another device got the name
+ * before the end of this one was told, then the hosts are known by its index.
+ */
+static void zebra_if_device_rows_end(struct interface *ifp, ifindex_t ifindex)
+{
+	if (!ifp) {
+		zebra_evpn_index_deleted(ifindex);
+	} else if (ifp->info) {
+		zebra_evpn_mac_port_deleted(ifp->info);
+		zneigh_svi_deleted(ifp);
+	}
+}
+
+/*
  * A link message at the interface it names, the record of the device has it
  * already. An interface with a device has the index of the message, see
  * zebra_if_dplane_ifp_named().
@@ -2230,6 +2249,7 @@ static void zebra_if_dplane_ifp_apply(struct zebra_dplane_ctx *ctx)
 	if (op == DPLANE_OP_INTF_DELETE) {
 		/* Delete interface notification from kernel */
 		ifp = if_lookup_by_index_per_ns(zns, ifindex);
+		zebra_if_device_rows_end(ifp, ifindex);
 		if (ifp == NULL) {
 			if (IS_ZEBRA_DEBUG_EVENT)
 				zlog_debug(
@@ -2765,6 +2785,21 @@ static void zebra_if_device_renamed(struct zebra_dplane_ctx *ctx, struct interfa
 }
 
 /*
+ * Another device has the name of ifp. Whether that of ifp is deleted or has a
+ * new name as well is not said yet: its hosts stay until its own end is told,
+ * and those behind a port are read anew, for the interface it may have then.
+ */
+static void zebra_if_name_taken(struct interface *ifp)
+{
+	const struct zebra_if *zif = ifp->info;
+	struct interface *br_if = zif && !IS_ZEBRA_IF_VXLAN(ifp) ? zif->brslave_info.br_if : NULL;
+
+	zebra_if_device_deleted(ifp);
+	if (br_if && zebra_evpn_on())
+		zfdb_read_hosts(br_if, 0);
+}
+
+/*
  * A link message has an index and a name, and the index is the device: it has
  * one name, and a name has one device. What zebra has otherwise ends here, in
  * front of everything that looks at the interface.
@@ -2784,7 +2819,7 @@ static void zebra_if_dplane_ifp_named(struct zebra_dplane_ctx *ctx)
 	named = if_lookup_by_name_per_ns(zns, name);
 	if (named && CHECK_FLAG(named->status, ZEBRA_INTERFACE_ACTIVE) &&
 	    named->ifindex != dplane_ctx_get_ifindex(ctx))
-		zebra_if_device_deleted(named);
+		zebra_if_name_taken(named);
 
 	known = if_lookup_by_index_per_ns(zns, dplane_ctx_get_ifindex(ctx));
 	if (known && strcmp(known->name, name))

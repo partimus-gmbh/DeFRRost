@@ -4630,6 +4630,109 @@ static void ra_run(void *arg)
 {
 }
 
+/* The kernel's message about the device with this index and name */
+static void kernel_link(enum dplane_op_e op, const char *name, ifindex_t ifindex)
+{
+	struct zebra_dplane_ctx *ctx = dplane_ctx_alloc();
+
+	dplane_ctx_set_op(ctx, op);
+	dplane_ctx_set_status(ctx, ZEBRA_DPLANE_REQUEST_QUEUED);
+	dplane_ctx_set_ifname(ctx, name);
+	dplane_ctx_set_ifindex(ctx, ifindex);
+	dplane_ctx_set_ifp_vrf_id(ctx, VRF_DEFAULT);
+	dplane_ctx_set_ifp_family(ctx, AF_UNSPEC);
+	dplane_ctx_set_ifp_zif_type(ctx, ZEBRA_IF_OTHER);
+	zebra_if_dplane_result(ctx);
+	dplane_ctx_fini(&ctx);
+}
+
+/* The kernel's message that a row on the device with this index is gone: a host's, or its address's */
+static void row_gone(ifindex_t ifindex, vlanid_t vid, uint8_t host, bool address)
+{
+	struct zebra_dplane_ctx *ctx = dplane_ctx_alloc();
+	struct ipaddr ip = { .ipa_type = IPADDR_V4 };
+	struct ethaddr mac = host_mac(host);
+
+	ip.ipaddr_v4.s_addr = htonl(0x0a010000 | host);
+	dplane_ctx_set_op(ctx, address ? DPLANE_OP_NEIGH_IP_DELETE : DPLANE_OP_NEIGH_DELETE);
+	dplane_ctx_set_status(ctx, ZEBRA_DPLANE_REQUEST_QUEUED);
+	dplane_ctx_set_ifindex(ctx, ifindex);
+	if (address) {
+		dplane_ctx_neigh_set_ipaddr(ctx, &ip);
+	} else {
+		dplane_ctx_mac_set_addr(ctx, &mac);
+		dplane_ctx_mac_set_vid(ctx, vid);
+	}
+	zebra_neigh_dplane_update(ctx);
+	dplane_ctx_fini(&ctx);
+}
+
+/*
+ * What the kernel tells about rows waits while a table is read, what it tells
+ * about devices does not: the end of a device is in front of that of its rows.
+ */
+static void device_before_rows(void)
+{
+	struct interface *svi;
+	ifindex_t ifindex;
+
+	both_told(true);
+	host_port = port_new();
+	svi = svi_new("svi11", 11, RED_ID, "10.1.0.254/24");
+	mac_told(11, 1);
+	neigh_told(svi, 1);
+	mac_told(11, 2);
+	check_bgpd_has("rows behind their device: the hosts are there", 101,
+		       "there: 02:00:00:00:01:01, 02:00:00:00:01:01 10.1.0.1, 02:00:00:00:01:02");
+
+	ifindex = svi->ifindex;
+	kernel_link(DPLANE_OP_INTF_DELETE, "svi11", ifindex);
+	row_gone(ifindex, 0, 1, true);
+	check_bgpd_has("rows behind their device: the SVI goes, the hosts have no address", 101,
+		       "there: 02:00:00:00:01:01, 02:00:00:00:01:02");
+
+	ifindex = host_port->ifindex;
+	kernel_link(DPLANE_OP_INTF_DELETE, "host-port", ifindex);
+	row_gone(ifindex, 11, 1, false);
+	row_gone(ifindex, 11, 2, false);
+	check_bgpd_has("rows behind their device: the port goes, and the hosts with it", 101,
+		       "there");
+	/* the entry of the MAC that bgpd told of is there still */
+	check_held("rows behind their device: only a peer's hosts are left", BOTH_TOLD);
+}
+
+/*
+ * A link message can give the name of a device to another one before anything
+ * is said of the first: that is deleted, or has a new name.
+ */
+static void name_taken_rows(void)
+{
+	struct interface *svi;
+	ifindex_t on_svi, on_port;
+
+	both_told(true);
+	host_port = port_new();
+	svi = svi_new("svi11", 11, RED_ID, "10.1.0.254/24");
+	mac_told(11, 1);
+	neigh_told(svi, 1);
+	on_svi = svi->ifindex;
+	on_port = host_port->ifindex;
+
+	kernel_link(DPLANE_OP_INTF_INSTALL, "svi11", 901);
+	kernel_link(DPLANE_OP_INTF_INSTALL, "host-port", 902);
+	check_bgpd_has("name taken: the hosts of the old devices stay", 101,
+		       "there: 02:00:00:00:01:01, 02:00:00:00:01:01 10.1.0.1");
+	kernel_link(DPLANE_OP_INTF_DELETE, "svi11", on_svi);
+	check_bgpd_has("name taken: the old SVI goes, and the address with it", 101,
+		       "there: 02:00:00:00:01:01");
+	kernel_link(DPLANE_OP_INTF_DELETE, "host-port", on_port);
+	check_bgpd_has("name taken: the old port goes, and the host with it", 101, "there");
+	check("name taken: the new devices are there",
+	      if_lookup_by_index(901, VRF_DEFAULT) && if_lookup_by_index(902, VRF_DEFAULT) ? "yes"
+											   : "no",
+	      "yes");
+}
+
 /* zebra's modules with its callbacks, as zebra/main.c has them */
 static const struct frr_yang_module_info *const modules[] = { ZEBRA_YANG_MODULES };
 
@@ -4777,6 +4880,10 @@ int main(int argc, char **argv)
 	in_child("session: ran to the end", ep_session_rows);
 	in_child("many: ran to the end", ep_many_rows);
 	in_child("underlay: ran to the end", ep_underlay_rows);
+
+	printf("-- a device that goes in front of its rows\n");
+	in_child("rows behind their device: ran to the end", device_before_rows);
+	in_child("name taken: ran to the end", name_taken_rows);
 
 	printf("end.\n");
 	/* the dataplane's provider and the requests it queued stay: no thread runs it */

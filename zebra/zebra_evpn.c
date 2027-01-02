@@ -1394,3 +1394,32 @@ void zebra_evpn_cfg_cleanup(struct zebra_evpn *zevpn, void *ctxt)
 	zebra_evpn_remote_end(zevpn, cut, wctx->left);
 	zebra_evpn_rcv_peers_end(zevpn, cut, wctx->left);
 }
+
+static int mac_on_index_ends(struct hash_bucket *bucket, void *arg)
+{
+	struct zebra_mac *mac = bucket->data;
+	const ifindex_t *ifindex = arg;
+
+	if (CHECK_FLAG(mac->flags, ZEBRA_MAC_LOCAL) && !CHECK_FLAG(mac->flags, ZEBRA_MAC_IRB) &&
+	    !mac->es && mac->fwd_info.local.ifindex == *ifindex)
+		zebra_evpn_del_local_mac(mac->zevpn, mac, false);
+	return HASHWALK_CONTINUE;
+}
+
+static void hosts_on_index_end(struct zebra_evpn *zevpn, void *arg)
+{
+	const ifindex_t *ifindex = arg;
+	struct zebra_neigh *n;
+
+	frr_each_safe (zebra_neigh_db, zevpn->neigh_table, n)
+		if (CHECK_FLAG(n->flags, ZEBRA_NEIGH_LOCAL) && n->ifindex == *ifindex)
+			zebra_evpn_neigh_del_ip(zevpn, &n->ip);
+	if (zevpn->mac_table)
+		hash_walk(zevpn->mac_table, mac_on_index_ends, arg);
+}
+
+void zebra_evpn_index_deleted(ifindex_t ifindex)
+{
+	if (ifindex > 0)
+		zevpn_l2_walk(hosts_on_index_end, &ifindex);
+}

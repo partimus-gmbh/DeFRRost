@@ -291,6 +291,11 @@ void zebra_evpn_mac_not_here(struct zebra_mac *mac);
 /* The port has entered or left a bridge: the MACs of its segment and those linked to it */
 void zebra_evpn_mac_port_changed(const struct zebra_if *zif);
 /*
+ * The kernel has deleted the device of the port, that still has all it had: the
+ * hosts on it end, those of its segment too.
+ */
+void zebra_evpn_mac_port_deleted(const struct zebra_if *zif);
+/*
  * BGP has mac: a local MAC that is ready for it
  * (zebra_evpn_mac_is_ready_for_bgp()) and that the freeze does not hold.
  * Every update keeps BGP at that, and the replay to BGP sends by it.

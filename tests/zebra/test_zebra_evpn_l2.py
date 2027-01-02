@@ -738,6 +738,16 @@ for case in [
     "underlay: an address that was not read, no group",
     "underlay: the VNI keeps the address it told",
     "underlay: ran to the end",
+    "rows behind their device: the hosts are there",
+    "rows behind their device: the SVI goes, the hosts have no address",
+    "rows behind their device: the port goes, and the hosts with it",
+    "rows behind their device: only a peer's hosts are left",
+    "rows behind their device: ran to the end",
+    "name taken: the hosts of the old devices stay",
+    "name taken: the old SVI goes, and the address with it",
+    "name taken: the old port goes, and the host with it",
+    "name taken: the new devices are there",
+    "name taken: ran to the end",
 ]:
     TestZebraEvpnL2.okfail(case)
 
