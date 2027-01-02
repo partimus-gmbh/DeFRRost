@@ -4752,6 +4752,14 @@ static void bgp_show_neighbor_graceful_restart_time(struct vty *vty, struct peer
 	}
 }
 
+/* The policy beside allow-own-as is why the neighbor is not told what came from it. */
+static bool own_as_policy_keeps_back(const struct peer *peer, afi_t afi, safi_t safi)
+{
+	return !bgp_peer_told_back(peer, afi, safi) &&
+	       !CHECK_FLAG(peer->flags, PEER_FLAG_LONESOUL) &&
+	       bgp_peer_own_as(peer, afi, safi)->allowance.kind != OWN_AS_UNLIMITED;
+}
+
 static void bgp_show_peer_afi(struct vty *vty, struct peer *p, afi_t afi, safi_t safi,
 			      bool use_json, json_object *json_neigh)
 {
@@ -4864,6 +4872,9 @@ static void bgp_show_peer_afi(struct vty *vty, struct peer *p, afi_t afi, safi_t
 			if (own_as_policy->name)
 				json_object_string_add(json_addr, "allowAsInRouteMap",
 						       own_as_policy->name);
+			if (own_as_policy_keeps_back(p, afi, safi))
+				json_object_boolean_true_add(json_addr,
+							     "routesFromNeighborNotToldBack");
 		}
 
 		if (addpath != BGP_ADDPATH_NONE)
@@ -5141,6 +5152,10 @@ static void bgp_show_peer_afi(struct vty *vty, struct peer *p, afi_t afi, safi_t
 
 			if (own_as_policy->name)
 				vty_out(vty, "  Local AS allowed with route-map: %s\n",
+					own_as_policy->name);
+			if (own_as_policy_keeps_back(p, afi, safi))
+				vty_out(vty,
+					"  The neighbor is not told the routes that came from it: allow-own-as-policy %s can allow unlimited occurrences\n",
 					own_as_policy->name);
 		}
 
@@ -10711,6 +10726,18 @@ DEFUN (show_extcommunity_list_arg,
 	return policy_vty_show_lists(vty, POLICY_EXT_COMMUNITIES, argv[3]->arg, false);
 }
 
+DEFPY (show_as_number_list,
+       show_bgp_as_number_list_cmd,
+       "show bgp as-number-list [AS_NUMBER_LIST_NAME$name] [json$uj]",
+       SHOW_STR
+       BGP_STR
+       "The lists of AS numbers of /policy\n"
+       "The name of a list\n"
+       JSON_STR)
+{
+	return policy_vty_show_lists(vty, POLICY_AS_NUMBERS, name, !!uj);
+}
+
 static void community_list_vty(void)
 {
 	/* Community-list.  */
@@ -10724,4 +10751,6 @@ static void community_list_vty(void)
 	/* Large Community List */
 	install_element(VIEW_NODE, &show_bgp_lcommunity_list_cmd);
 	install_element(VIEW_NODE, &show_bgp_lcommunity_list_arg_cmd);
+
+	install_element(VIEW_NODE, &show_bgp_as_number_list_cmd);
 }

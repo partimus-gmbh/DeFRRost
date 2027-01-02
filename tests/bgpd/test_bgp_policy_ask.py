@@ -43,6 +43,10 @@ CASES = [
     "the next hop of a flowspec rule",
     "which path a default route is made of",
     "the questions without a route",
+    "what is said of the own AS",
+    "the gateway IP of a route with the own AS",
+    "a chain that can allow the own AS in any number",
+    "nothing is held of what was allowed",
 ]
 
 for case in CASES:

@@ -11,6 +11,8 @@
 #include "frrstr.h"
 #include "jhash.h"
 #include "memory.h"
+#include "policy_number_set.h"
+#include "policy_render.h"
 #include "typesafe.h"
 
 #include "bgpd/bgp_model.h"
@@ -201,6 +203,55 @@ static bool may_miss(const struct lysc_node *snode)
 	       !((const struct lysc_type_leafref *)type)->require_instance;
 }
 
+/* The AS of the instance that node stands in, 0 for none. */
+static uint32_t instance_as_of(const struct lyd_node *node)
+{
+	for (; node && lyd_parent(node); node = lyd_parent(node))
+		if (strmatch(LYD_NAME(node), "bgp") || strmatch(LYD_NAME(node), "view"))
+			return bgp_model_instance_as(node);
+	/* below the settings for every instance */
+	return 0;
+}
+
+/*
+ * An EVPN route is imported into a VRF by its own AS where that is not the AS of
+ * the instance with the neighbor, and no setting of the neighbor is about it: a
+ * list that names it is refused, whatever the action allows. binding is the one of
+ * allow-own-as-policy in l2vpn-evpn, as the AS of its instance.
+ */
+static bool tenants_check(const struct walk *walk, const struct policy_binding *binding,
+			  const char *const *chain, size_t count, uint32_t as)
+{
+	struct policy_own_as_list *lists, *named;
+	const struct lyd_node *vrf, *node;
+	struct policy_number_set *numbers;
+	uint32_t vrf_as;
+	bool ok = true;
+
+	lists = policy_check_own_as_lists(walk->tree, binding, chain, count);
+	darr_foreach_p (lists, named) {
+		node = yang_dnode_getf(walk->tree, "/frr-policy:policy/as-number-list[name=%pSX]",
+				       named->list);
+		numbers = node ? policy_render_as_numbers(node) : NULL;
+		for (vrf = bgp_model_tenant_next_bgp(walk->tree, NULL); vrf && ok;
+		     vrf = bgp_model_tenant_next_bgp(walk->tree, vrf)) {
+			vrf_as = bgp_model_instance_as(bgp_model_tenant_bgp(vrf));
+			if (vrf_as == as || !policy_number_set_has(numbers, vrf_as))
+				continue;
+			snprintfrr(walk->errmsg, walk->errmsg_len,
+				   "%s: AS %u is the AS of vrf \"%s\", and as-number-list \"%s\" of policy \"%s\" names it for l2vpn-evpn. Name the AS of the fabric alone, or leave out as-number-list: the action then holds for the AS of the fabric.",
+				   binding->name, vrf_as, yang_dnode_get_string(vrf, "name"),
+				   named->list, named->statement);
+			ok = false;
+		}
+		policy_number_set_release(numbers);
+		if (!ok)
+			break;
+	}
+	darr_free(lists);
+	return ok;
+}
+
 /* Check the chain whose first name is node. */
 static bool chain_check(struct walk *walk, const struct lyd_node *node, bool external)
 {
@@ -210,14 +261,19 @@ static bool chain_check(struct walk *walk, const struct lyd_node *node, bool ext
 	char path[XPATH_MAXLEN];
 	const char **chain = NULL;
 	const char *why;
-	bool ok;
+	uint32_t as = 0;
+	bool tenants, ok;
 
 	if (!mgmt_policy_binding_of(node, &binding, &why)) {
 		binding_path(node, path, sizeof(path));
 		snprintfrr(walk->errmsg, walk->errmsg_len, "%s: %s", path, why);
 		return false;
 	}
-	darr_in_sprintf(lookup.key, "%d %d %d", binding.place, binding.family, external);
+	tenants = binding.place == POLICY_PLACE_ALLOW_OWN_AS &&
+		  binding.family == POLICY_FAMILY_EVPN;
+	if (tenants)
+		as = instance_as_of(node);
+	darr_in_sprintf(lookup.key, "%d %d %d %u", binding.place, binding.family, external, as);
 	for (item = node; item; item = item->next) {
 		if (item->schema != node->schema)
 			continue;
@@ -236,7 +292,8 @@ static bool chain_check(struct walk *walk, const struct lyd_node *node, bool ext
 		binding.name = path;
 		binding.external = external;
 		ok = policy_check_chain(walk->tree, &binding, chain, darr_len(chain), walk->errmsg,
-					walk->errmsg_len);
+					walk->errmsg_len) &&
+		     (!tenants || tenants_check(walk, &binding, chain, darr_len(chain), as));
 		if (ok) {
 			seen = XCALLOC(MTYPE_POLICY_CHAIN_SEEN, sizeof(*seen));
 			seen->key = lookup.key;

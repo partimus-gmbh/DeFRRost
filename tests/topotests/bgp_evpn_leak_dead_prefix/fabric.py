@@ -433,6 +433,10 @@ class Fabric:
             and setting(pair, "origin") == leaf
         )
 
+    def policies(self, node):
+        "The policy statements of node."
+        return []
+
     def config(self, node):
         "frr.conf of node."
         vrfs = [
@@ -443,6 +447,9 @@ class Fabric:
             }
         ]
         tree = {"frr-vrf:vrf": vrfs}
+        policies = self.policies(node)
+        if policies:
+            tree["frr-policy:policy"] = {"policy-statement": policies}
         if node != MIDDLE:
             for pair in self.pairs:
                 vrfs += [self.tenant(pair, side, node) for side in sides(pair, node)]

@@ -12,6 +12,8 @@
 
 #include "bgpd/bgp_aspath.h"
 #include "bgpd/bgp_attr_evpn.h"
+#include "bgpd/bgp_memory.h"
+#include "bgpd/bgp_own_as_grant.h"
 #include "bgpd/bgp_policy_ask.h"
 #include "bgpd/bgp_policy_object.h"
 
@@ -80,15 +82,27 @@ bool bgp_policy_ask_import(const struct policy_chain *chain, afi_t afi, safi_t s
 	return true;
 }
 
-bool bgp_policy_ask_own_as(const struct policy_chain *chain, afi_t afi, safi_t safi,
-			   struct peer *peer, struct bgp_dest *dest, struct bgp_labels *labels,
-			   const struct attr *attr)
+struct own_as_answer bgp_policy_ask_own_as(const struct policy_chain *chain, afi_t afi,
+					   safi_t safi, struct peer *peer, struct bgp_dest *dest,
+					   struct bgp_labels *labels,
+					   const struct bgp_route_evpn *overlay,
+					   const struct attr *attr)
 {
 	struct bgp_policy_object asked;
+	struct bgp_route_evpn *beside;
+	bool accept;
 
 	bgp_policy_object_make(&asked, dest, NULL, peer, NULL, attr);
 	asked.extra.labels = labels;
-	return chain_decides(chain, afi, safi, bgp_dest_get_prefix(dest), &asked);
+	if (overlay) {
+		beside = XMALLOC(MTYPE_BGP_EVPN_OVERLAY, sizeof(*beside));
+		*beside = *overlay;
+		/* a part of its own, for the end of the object to free */
+		beside->refcnt = 0;
+		bgp_attr_set_evpn_overlay(&asked.attr, beside);
+	}
+	accept = chain_decides(chain, afi, safi, bgp_dest_get_prefix(dest), &asked);
+	return own_as_answer_of(accept, asked.own_as_grant ? &asked.own_as_grant->grant : NULL);
 }
 
 bool bgp_policy_ask_export(const struct policy_chain *chain, afi_t afi, safi_t safi,

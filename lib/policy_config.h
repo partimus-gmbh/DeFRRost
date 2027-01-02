@@ -6,7 +6,7 @@
  *
  * A name has its thing, which a condition, an action, a calling statement or a
  * chain keeps a pointer to: a struct policy_statement, policy_prefix_list,
- * policy_value_list or policy_vrf. A commit exchanges what the thing holds. A
+ * policy_value_list, policy_number_list or policy_vrf. A commit exchanges what the thing holds. A
  * statement holds the names that its content has a pointer to, for as long as
  * the content is there: a list that goes in the commit that stops to name it
  * ends behind the old content.
@@ -20,6 +20,7 @@
 #define _FRR_POLICY_CONFIG_H
 
 #include "policy_chain.h"
+#include "policy_number_set.h"
 #include "policy_object.h"
 #include "policy_statement.h"
 
@@ -41,6 +42,7 @@ struct policy_config {
 		struct policy_statement *statement;
 		struct policy_prefix_list prefixes;
 		struct policy_value_list values;
+		struct policy_number_list numbers;
 		struct policy_vrf vrf;
 	};
 	/* what the thing holds now, of a statement a struct policy_content. NULL for none */
@@ -72,6 +74,7 @@ extern void policy_config_prefixes_set(struct policy_config *config, struct poli
 extern void policy_config_values_set(struct policy_config *config, struct policy_value_set *values);
 extern void policy_config_patterns_set(struct policy_config *config,
 				       struct policy_pattern_set *patterns);
+extern void policy_config_numbers_set(struct policy_config *config, struct policy_number_set *set);
 /* It copies the name. False for the same name as before, which changes nothing. */
 extern bool policy_config_vrf_set(struct policy_config *config, const char *linux_name);
 /* names is a dynamic array of objects that are held, both are the statement's from then on. */

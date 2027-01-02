@@ -345,6 +345,31 @@ A route with the community ``no-llgr`` goes at once when the session of its peer
 ends and the peer announced a restart time of 0, see :ref:`bgp-long-lived-graceful-restart`.
 Before, it could stay for the whole long-lived stale time.
 
+``local-role`` of a neighbor does nothing to its routes in labeled unicast any more, see
+:ref:`bgp-roles-and-only-to-customers`. Before, such a route got the attribute "only to
+customers" at receipt, or was refused for the one it had. Example: a route comes from a
+provider in ``ipv4-labeled-unicast``, and another provider is a neighbor in
+``ipv4-unicast``, both with ``local-role customer``. The mark kept the route from the second
+provider, now it is announced there. A router that relied on this needs a policy: mark the
+routes with a community where they come in, and reject them where they must not go::
+
+   /configure policy community-list "FROM-PROVIDER" community 64500:20
+   /configure policy policy-statement "PROVIDER-IN"
+   entry "mark" action type accept
+   entry "mark" action community add community 64500:20
+   /configure policy policy-statement "PROVIDER-OUT"
+   entry "leak" from community list "FROM-PROVIDER"
+   entry "leak" from community match any-member
+   entry "leak" action type reject
+   entry "rest" action type accept
+   /configure vrf "default" bgp neighbor 192.0.2.1 address-family ipv4-labeled-unicast import-policy ["PROVIDER-IN"]
+   /configure vrf "default" bgp neighbor 198.51.100.1 address-family ipv4-unicast export-policy ["PROVIDER-OUT"]
+   commit
+
+A customer in labeled unicast can also pass on a route that has the mark of another provider,
+which was refused before. An ``import-policy`` that takes the customer's own prefixes alone
+keeps it out.
+
 A stored file with the line ``evpn mh redirect-off`` goes through
 ``frr-convert`` (:ref:`frr-convert`), which writes it without the line: no
 daemon knows the line, and for an unknown line ``vtysh`` hands *mgmtd* nothing

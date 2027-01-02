@@ -36,6 +36,8 @@ bgpd/bgp_accept_decide.c
 bgpd/bgp_accept_decide.h
 bgpd/bgp_af_cfg.c
 bgpd/bgp_af_cfg.h
+bgpd/bgp_aspath_ask.c
+bgpd/bgp_aspath_ask.h
 bgpd/bgp_bmp_fanq.c
 bgpd/bgp_bmp_fanq.h
 bgpd/bgp_bmp_model.c
@@ -178,6 +180,10 @@ bgpd/bgp_nhg_wait.c
 bgpd/bgp_nhg_wait.h
 bgpd/bgp_own_as.c
 bgpd/bgp_own_as.h
+bgpd/bgp_own_as_answer.c
+bgpd/bgp_own_as_answer.h
+bgpd/bgp_own_as_grant.c
+bgpd/bgp_own_as_grant.h
 bgpd/bgp_path.c
 bgpd/bgp_path.h
 bgpd/bgp_path_nht.c
@@ -302,6 +308,8 @@ lib/policy_index.c
 lib/policy_index.h
 lib/policy_module.c
 lib/policy_module.h
+lib/policy_number_set.c
+lib/policy_number_set.h
 lib/policy_object.c
 lib/policy_object.h
 lib/policy_prefix_set.c
@@ -419,6 +427,7 @@ tests/bgpd/test_bgp_adv_labels.c
 tests/bgpd/test_bgp_af_cfg_rules.c
 tests/bgpd/test_bgp_af_cfg_rules.h
 tests/bgpd/test_bgp_af_cfg_rules_networks.c
+tests/bgpd/test_bgp_aspath_ask.c
 tests/bgpd/test_bgp_attr_owner.c
 tests/bgpd/test_bgp_attr_owner.h
 tests/bgpd/test_bgp_best_path_order.c
@@ -653,6 +662,8 @@ tests/bgpd/test_bgp_nht_told.c
 tests/bgpd/test_bgp_nht_vrf_link.c
 tests/bgpd/test_bgp_nht_vrf_link.h
 tests/bgpd/test_bgp_own_as.c
+tests/bgpd/test_bgp_own_as_answer.c
+tests/bgpd/test_bgp_own_as_grant.c
 tests/bgpd/test_bgp_own_macs.c
 tests/bgpd/test_bgp_own_macs.h
 tests/bgpd/test_bgp_own_prepend.c
@@ -844,6 +855,7 @@ tests/lib/test_policy_flow.c
 tests/lib/test_policy_hold_no_engine.c
 tests/lib/test_policy_index.c
 tests/lib/test_policy_model.c
+tests/lib/test_policy_number_set.c
 tests/lib/test_policy_object.c
 tests/lib/test_policy_prefix_orf.c
 tests/lib/test_policy_prefix_set.c

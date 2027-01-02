@@ -326,7 +326,7 @@ void vpn_leak_hold_take(void)
 		vpn_leak_hold_recs = list_new();
 	/* the interest before anything of the hold is written */
 	if (vpn_leak_hold_depth == 1) {
-		own_as_versions_open(&vpn_leak_own_as);
+		bgp_own_as_versions_open(&vpn_leak_own_as);
 		vpn_leak_interest_take();
 		vpn_leak_export_take();
 	}

@@ -22,6 +22,11 @@ and flowspec, and EVPN. The session ends with it.
 With restart, a restart time and a long-lived stale time in seconds, it
 announces graceful restart and the long-lived one for all of these families,
 and the forwarding state as kept: stop() then leaves its routes to the router.
+The end of a table is sent by the test or not at all.
+
+With refresh it takes a ROUTE-REFRESH and does nothing for it. With listen it
+waits for the connection of the router. With refuse, an AS, it answers an OPEN
+of that AS with "Bad Peer AS" and tries again.
 """
 
 import ipaddress
@@ -104,24 +109,37 @@ def traffic_rate(rate):
     return struct.pack("!BBHf", 0x80, 0x06, 0, rate)
 
 
-def ip_prefix(prefix, label, rd):
-    "The NLRI of an EVPN IP prefix route without a gateway."
+def ip_prefix(prefix, label, rd, gateway=None):
+    "The NLRI of an EVPN IP prefix route."
     network = ipaddress.ip_network(prefix)
     value = rd + b"\x00" * 10 + struct.pack("!I", 0)
     value += struct.pack("!B", network.prefixlen) + network.network_address.packed
-    value += b"\x00" * len(network.network_address.packed)
+    if gateway:
+        value += ipaddress.ip_address(gateway).packed
+    else:
+        value += b"\x00" * len(network.network_address.packed)
     return wire.route(5, value + _label(label))
 
 
 def attributes(
-    as_path=(), local_pref=None, med=None, communities=(), originator=None, targets=()
+    as_path=(),
+    local_pref=None,
+    med=None,
+    communities=(),
+    originator=None,
+    targets=(),
+    members=(),
 ):
-    "The attributes of a route apart from its next hop and NLRI."
+    """The attributes of a route apart from its next hop and NLRI. members are the
+    ASes of the confederation in front of as_path."""
     out = wire.attribute(0x40, 1, b"\x00")
-    segment = b"".join(struct.pack("!I", number) for number in as_path)
-    if as_path:
-        segment = struct.pack("!BB", 2, len(as_path)) + segment
-    out += wire.attribute(0x40, 2, segment)
+    segments = b""
+    for kind, numbers in ((3, members), (2, as_path)):
+        if numbers:
+            segments += struct.pack(
+                "!BB%dI" % len(numbers), kind, len(numbers), *numbers
+            )
+    out += wire.attribute(0x40, 2, segments)
     if med is not None:
         out += wire.attribute(0x80, 4, struct.pack("!I", med))
     if local_pref is not None:
@@ -208,9 +226,9 @@ def withdraw_evpn(route):
     return _unreach(wire.AFI_L2VPN, wire.SAFI_EVPN, [route])
 
 
-def announce_ip_prefix(prefix, next_hop, label, rd, **attrs):
+def announce_ip_prefix(prefix, next_hop, label, rd, gateway=None, **attrs):
     "The UPDATE that announces an EVPN IP prefix route."
-    route = ip_prefix(prefix, label, rd)
+    route = ip_prefix(prefix, label, rd, gateway)
     return _reach(wire.AFI_L2VPN, wire.SAFI_EVPN, next_hop, [route], **attrs)
 
 
@@ -222,14 +240,15 @@ def withdraw_ip_prefix(prefix, label, rd):
 class Feed:
     "The speaker of a node, from local to the router's address peer."
 
-    def __init__(self, node, local, peer, asn, restart=()):
+    def __init__(self, node, local, peer, asn, restart=(), **options):
         # in the directory of the test: other tests run at the same time
         self.pipe = os.path.join(node.tgen.logdir, node.name, "feed-" + local)
         node.cmd_raises("rm -f %s && mkfifo %s" % (self.pipe, self.pipe))
         self.node = node
         self.process = node.popen(
             ["python3", os.path.realpath(__file__), local, peer, str(asn), self.pipe]
-            + [str(seconds) for seconds in restart]
+            + [",".join(str(seconds) for seconds in restart)]
+            + ["%s=%d" % option for option in options.items()]
         )
 
     def send(self, *messages):
@@ -255,18 +274,71 @@ def restart_capabilities(restart_time, stale_time):
     ) + wire.capability(71, b"".join(family + stale for family in kept))
 
 
-def open_message(local, asn, restart=()):
+def open_message(local, asn, restart=(), refresh=0):
     "The OPEN with every family and AS numbers of four octets."
     caps = b"".join(
         wire.capability(1, struct.pack("!HBB", afi, 0, safi)) for afi, safi in FAMILIES
     )
     caps += wire.capability(65, struct.pack("!I", asn))
+    if refresh:
+        caps += wire.capability(2, b"")
     if restart:
         caps += restart_capabilities(*restart)
     options = struct.pack("!BB", 2, len(caps)) + caps
     body = struct.pack("!BHH", 4, asn if asn < 65536 else 23456, wire.HOLD)
     body += socket.inet_aton(local) + struct.pack("!B", len(options)) + options
     return wire.message(wire.OPEN, body)
+
+
+def _asn(body):
+    "The AS of an OPEN, of four octets where it says one."
+    options, asn = body[10:], struct.unpack("!H", body[1:3])[0]
+    while options:
+        caps, options = options[2 : 2 + options[1]], options[2 + options[1] :]
+        while caps:
+            if caps[0] == 65:
+                asn = struct.unpack("!I", caps[2:6])[0]
+            caps = caps[2 + caps[1] :]
+    return asn
+
+
+def _listener(local):
+    sock = socket.create_server((local, 179))
+    sock.settimeout(60)
+    return sock
+
+
+def _establish(sock, local, asn, options):
+    "The handshake on a new connection."
+    sock.sendall(open_message(local, asn, options["restart"], options["refresh"]))
+    while True:
+        kind, body = wire.recv_message(sock)
+        if kind == wire.OPEN:
+            if _asn(body) == options["refuse"]:
+                sock.sendall(wire.message(wire.NOTIFICATION, b"\x02\x02"))
+                sock.close()
+                raise RuntimeError("an OPEN of AS %d" % _asn(body))
+            sock.sendall(wire.message(wire.KEEPALIVE, b""))
+        elif kind == wire.KEEPALIVE:
+            wire.log("session established")
+            return sock
+        elif kind == wire.NOTIFICATION:
+            raise RuntimeError("NOTIFICATION %s in the handshake" % body[:2].hex())
+
+
+def _session(local, peer, asn, options):
+    "The session, tried again until it is up."
+    listener = _listener(local) if options["listen"] else None
+    while True:
+        try:
+            if listener:
+                sock = listener.accept()[0]
+            else:
+                sock = socket.create_connection((peer, 179), 60, (local, 0))
+            return _establish(sock, local, asn, options)
+        except (OSError, EOFError, RuntimeError) as err:
+            wire.log("handshake failed (%s), again", err)
+            time.sleep(1)
 
 
 def _drain(sock):
@@ -292,10 +364,12 @@ def _keepalives(sock, lock):
 def main():
     "The speaker."
     local, peer, asn, pipe = sys.argv[1:5]
-    restart = [int(seconds) for seconds in sys.argv[5:]]
-    # the handshake of the module it takes the rest from, with this OPEN
-    wire.open_message = lambda *who: open_message(*who, restart)
-    sock = wire.establish_with_retry(local, peer, int(asn), float("inf"))
+    restart = [int(seconds) for seconds in sys.argv[5].split(",") if seconds]
+    options = {"restart": restart, "refresh": 0, "listen": 0, "refuse": None}
+    for option in sys.argv[6:]:
+        name, value = option.split("=")
+        options[name] = int(value)
+    sock = _session(local, peer, int(asn), options)
     sock.settimeout(None)
     lock = threading.Lock()
     threading.Thread(target=_keepalives, args=(sock, lock), daemon=True).start()

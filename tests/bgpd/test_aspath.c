@@ -1607,6 +1607,286 @@ static void aggregate_test(struct tests *t)
 	/*  aspath_unintern (ascratch);*/
 }
 
+/*
+ * The path of an aggregate is one of the set of its paths: which of them came
+ * first, and which two were taken together first, does not show in it.
+ */
+static const char *const any_order_paths[] = {
+	"",
+	"800",
+	"900",
+	"900 800",
+	"900 800 800",
+	"800 900",
+	"900 {700,800}",
+	"900 {700,800} 600",
+	"900 {700} {800}",
+	"{800,900}",
+	"{800,900} 700",
+	"(65506 65507) 800",
+	"(65506) (65507) 800",
+	"(65506) 900 800",
+	"(65506) 900",
+	"(65507 800) 900",
+	"[65506,65508] 900 {800}",
+	"900 (65506) 800",
+};
+
+static struct aggregate_set_test {
+	const char *paths[3];
+	const char *shouldbe;
+	unsigned int hops;
+	unsigned int confeds;
+} aggregate_set_tests[] = {
+	/* the confederation's part is in front, then one set of the others */
+	{ { "900 800", "(65506 65507) 800" }, "[65506,65507] {800,900}", 1, 1 },
+	{ { "(65501 65506) 900", "(65501 65507) 900" }, "(65501) [65506,65507] {900}", 1, 2 },
+	{ { "900 700", "900 (65506) 800" }, "900 [65506] {700,800}", 2, 1 },
+	/* the common part gets shorter with the third path */
+	{ { "100 200 300", "100 200 400", "100 500" }, "100 {200,300,400,500}", 2, 0 },
+	{ { "(65506) 100 200", "(65506) 100 300", "(65506) 400" },
+	  "(65506) {100,200,300,400}",
+	  1,
+	  1 },
+	/* what the common part has is in no set */
+	{ { "100 200", "100 200 200" }, "100 200", 2, 0 },
+	{ { "100 200", "100 300 100" }, "100 {200,300}", 2, 0 },
+	/* a set at the end of the common part is one with the rest */
+	{ { "900 {700,800} 600", "900 {700,800} 500" }, "900 {500,600,700,800}", 2, 0 },
+	{ { "900 {700,800} 600 1", "900 {700,800} 600 2" }, "900 {700,800} 600 {1,2}", 4, 0 },
+	/* a number is in the confederation and outside of it: two ASes */
+	{ { "(800) 900", "(900) 800" }, "[800,900] {800,900}", 1, 1 },
+	/* equal paths stay what they are */
+	{ { "900 {700} {800}", "900 {700} {800}" }, "900 {700} {800}", 3, 0 },
+	{ { "", "100 200" }, "{100,200}", 1, 0 },
+	{ { NULL }, NULL, 0, 0 },
+};
+
+static bool segment_is_confed(const struct assegment *seg)
+{
+	return seg->type == AS_CONFED_SEQUENCE || seg->type == AS_CONFED_SET;
+}
+
+static bool segments_have(const struct assegment *seg, const struct assegment *end, bool confed,
+			  as_t asno)
+{
+	for (; seg && seg != end; seg = seg->next)
+		for (int i = 0; segment_is_confed(seg) == confed && i < seg->length; i++)
+			if (seg->as[i] == asno)
+				return true;
+	return false;
+}
+
+/* As a neighbor sends it */
+static struct aspath *text_path(const char *text)
+{
+	struct aspath *as = aspath_str2aspath(text, ASNOTATION_PLAIN), *received;
+	struct stream *s = stream_new(BGP_MAX_PACKET_SIZE);
+
+	aspath_put(s, as, 1);
+	received = make_aspath(STREAM_DATA(s), stream_get_endp(s), 1, ASNOTATION_PLAIN);
+	stream_free(s);
+	aspath_free(as);
+	return received;
+}
+
+/* What is wrong with the path of an aggregate of different paths */
+static const char *aggregate_fault(const struct aspath *as, struct aspath *const *paths, int num)
+{
+	const struct assegment *seg, *sets = as->segments;
+	unsigned int hops = 0;
+
+	for (seg = as->segments; seg; seg = seg->next) {
+		if (seg->type == AS_SEQUENCE || seg->type == AS_CONFED_SEQUENCE)
+			sets = seg->next;
+		if (seg->type == AS_SEQUENCE)
+			hops += seg->length;
+		else if (seg->type == AS_SET)
+			hops++;
+	}
+	if (hops != aspath_count_hops(as))
+		return "the count is not the one of its segments";
+
+	if (sets && sets->next && (sets->type != AS_CONFED_SET || sets->next->type != AS_SET))
+		return "two sets that are not one of the confederation and one of the others";
+	if (sets && sets->next && sets->next->next)
+		return "a third set";
+
+	for (seg = sets; seg; seg = seg->next)
+		for (int i = 0; i < seg->length; i++) {
+			if (i && seg->as[i - 1] >= seg->as[i])
+				return "a set out of order, or with an AS twice";
+			if (segments_have(as->segments, sets, segment_is_confed(seg), seg->as[i]))
+				return "an AS of the common part in a set";
+		}
+
+	for (int p = 0; p < num; p++)
+		for (seg = paths[p]->segments; seg; seg = seg->next)
+			for (int i = 0; i < seg->length; i++)
+				if (!segments_have(as->segments, NULL, segment_is_confed(seg),
+						   seg->as[i]))
+					return "an AS is lost";
+	return NULL;
+}
+
+/* (a, b), c or a, (b, c) */
+static struct aspath *aggregate_three(struct aspath *a, struct aspath *b, struct aspath *c,
+				      bool last_first)
+{
+	struct aspath *two = last_first ? aspath_aggregate(b, c) : aspath_aggregate(a, b);
+	struct aspath *all = last_first ? aspath_aggregate(a, two) : aspath_aggregate(two, c);
+
+	aspath_free(two);
+	return all;
+}
+
+/* Every order and grouping of three paths, a path can be there twice: the number of faults */
+static int aggregate_orders(struct aspath *const *paths, const char *shouldbe, unsigned int hops,
+			    unsigned int confeds)
+{
+	static const int orders[][3] = { { 0, 1, 2 }, { 0, 2, 1 }, { 1, 0, 2 },
+					 { 1, 2, 0 }, { 2, 0, 1 }, { 2, 1, 0 } };
+	int faults = 0;
+
+	for (unsigned int o = 0; o < array_size(orders) * 2; o++) {
+		const int *order = orders[o / 2];
+		struct aspath *as = aggregate_three(paths[order[0]], paths[order[1]],
+						    paths[order[2]], o % 2);
+
+		if (strcmp(aspath_print(as), shouldbe) || aspath_count_hops(as) != hops ||
+		    aspath_count_confeds(as) != confeds) {
+			if (!faults)
+				printf("  \"%s\", \"%s\", \"%s\": got \"%s\" (%u, %u), should be \"%s\" (%u, %u)\n",
+				       aspath_print(paths[order[0]]), aspath_print(paths[order[1]]),
+				       aspath_print(paths[order[2]]), aspath_print(as),
+				       aspath_count_hops(as), aspath_count_confeds(as), shouldbe,
+				       hops, confeds);
+			faults++;
+		}
+		aspath_free(as);
+	}
+	return faults;
+}
+
+static void aggregate_test_end(int faults)
+{
+	printf("%s\n\n", faults ? FAILED : OK);
+	if (faults)
+		failed++;
+}
+
+static void aggregate_set_test(const struct aggregate_set_test *t)
+{
+	struct aspath *paths[3];
+
+	/* two paths are three, with one of them there twice */
+	for (int i = 0; i < 3; i++)
+		paths[i] = text_path(t->paths[i] ? t->paths[i] : t->paths[0]);
+
+	printf("aggregate of a set: %s\n", t->shouldbe);
+	aggregate_test_end(aggregate_orders(paths, t->shouldbe, t->hops, t->confeds));
+
+	for (int i = 0; i < 3; i++)
+		aspath_unintern(&paths[i]);
+}
+
+static void aggregate_any_order_test(void)
+{
+	struct aspath *all[array_size(any_order_paths)];
+	int sets = 0, bad = 0;
+
+	for (unsigned int i = 0; i < array_size(all); i++)
+		all[i] = text_path(any_order_paths[i]);
+
+	printf("aggregate in any order: two and three of %zu paths\n", array_size(all));
+	for (unsigned int i = 0; i < array_size(all); i++)
+		for (unsigned int j = i; j < array_size(all); j++)
+			for (unsigned int k = j; k < array_size(all); k++) {
+				struct aspath *paths[] = { all[i], all[j], all[k] };
+				struct aspath *as = aggregate_three(all[i], all[j], all[k], false);
+				const char *fault = NULL;
+
+				if (i != k)
+					fault = aggregate_fault(as, paths, 3);
+				if (fault && bad < 10)
+					printf("  \"%s\", \"%s\", \"%s\": \"%s\": %s\n",
+					       any_order_paths[i], any_order_paths[j],
+					       any_order_paths[k], aspath_print(as), fault);
+				if (aggregate_orders(paths, aspath_print(as), aspath_count_hops(as),
+						     aspath_count_confeds(as)))
+					fault = "another order";
+				if (fault)
+					bad++;
+				sets++;
+				aspath_free(as);
+			}
+	printf("%d of %d sets of paths are wrong\n", bad, sets);
+	aggregate_test_end(bad);
+
+	for (unsigned int i = 0; i < array_size(all); i++)
+		aspath_unintern(&all[i]);
+}
+
+/* A path of one sequence from first on, in segments of at most seglen, then the AS last */
+static struct aspath *long_path(as_t first, int num, int seglen, as_t last)
+{
+	struct stream *s = stream_new(4096);
+	struct aspath *as;
+
+	for (int i = 0; i <= num; i++) {
+		if (i % seglen == 0) {
+			stream_putc(s, AS_SEQUENCE);
+			stream_putc(s, MIN(seglen, num + 1 - i));
+		}
+		stream_putl(s, i == num ? last : first + i);
+	}
+	as = make_aspath(STREAM_DATA(s), stream_get_endp(s), 1, ASNOTATION_PLAIN);
+	stream_free(s);
+	return as;
+}
+
+/* More ASes than a segment can hold: in the common part, and in the set */
+static void aggregate_long_test(void)
+{
+	struct aspath *one = long_path(1000, 300, 200, 1);
+	struct aspath *two = long_path(1000, 300, 255, 2);
+	struct aspath *other = long_path(2000, 300, 255, 3);
+	struct aspath *a = aspath_aggregate(one, two);
+	struct aspath *b = aspath_aggregate(two, one);
+	struct aspath *wide = aggregate_three(one, two, other, false);
+	struct aspath *wide_again = aggregate_three(other, one, two, true);
+	const struct assegment *seg;
+	int faults = 0;
+
+	printf("aggregate of long paths:\n");
+	if (!aspath_cmp(a, b) || aspath_count_hops(a) != 301) {
+		printf("  300 common ASes and one set: counts %u and %u\n", aspath_count_hops(a),
+		       aspath_count_hops(b));
+		faults++;
+	}
+	/* 603 ASes, in three sets on the wire */
+	if (!aspath_cmp(wide, wide_again) || aspath_count_hops(wide) != 3) {
+		printf("  603 ASes in sets: counts %u and %u\n", aspath_count_hops(wide),
+		       aspath_count_hops(wide_again));
+		faults++;
+	}
+	for (seg = wide->segments; seg; seg = seg->next)
+		if (seg->length > 255 ||
+		    (seg->next && seg->as[seg->length - 1] >= seg->next->as[0])) {
+			printf("  a set that is too long, or not in order with the next\n");
+			faults++;
+		}
+	aggregate_test_end(faults);
+
+	aspath_free(a);
+	aspath_free(b);
+	aspath_free(wide);
+	aspath_free(wide_again);
+	aspath_unintern(&one);
+	aspath_unintern(&two);
+	aspath_unintern(&other);
+}
+
 /* cmp_left tests  */
 static void cmp_test(void)
 {
@@ -1847,6 +2127,11 @@ int main(void)
 		printf("aggregate test %u\n", i);
 		aggregate_test(&aggregate_tests[i++]);
 	}
+
+	for (i = 0; aggregate_set_tests[i].shouldbe; i++)
+		aggregate_set_test(&aggregate_set_tests[i]);
+	aggregate_any_order_test();
+	aggregate_long_test();
 
 	i = 0;
 

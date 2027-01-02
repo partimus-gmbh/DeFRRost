@@ -1408,7 +1408,9 @@ likes.
 
 An eBGP neighbor with ``unlimited`` is not told the routes that came from it, as
 with ``advertise-routes-back`` false: where both ends have it no one would refuse
-a route that goes to and fro. Such a neighbor is alone in its update group.
+a route that goes to and fro. Such a neighbor is alone in its update group. The
+same holds for a neighbor whose ``allow-own-as-policy`` can allow ``unlimited`` for
+some route, and ``show bgp neighbors`` says so.
 
 Set ``unlimited`` on the leaves of a fabric only, never on its spines. What ends the way
 of a route round a ring is a router that refuses its own AS. Without one a prefix
@@ -1437,8 +1439,10 @@ where all leaves and tenants have one AS, imports a route from another tenant wi
 as often as the setting says. A tenant with an AS of its own never imports a route
 from another tenant or from the VPN table that came by EVPN and has the tenant's
 AS in its path, whatever the setting is. So give each of two tenants that import
-from each other an AS of its own: a route then does not come back to the tenant it
-is from.
+from each other an AS of its own: an import on a leaf then does not bring a route
+back to the tenant it is from. A tenant that takes the route targets of the other
+one from the fabric can still get it back that way
+(:ref:`bgp-vrf-leak-both-ways`).
 
 A change takes effect with the commit, without a new route from the neighbor.
 The routes that are stored are judged by the new setting: a VRF gets those that
@@ -1448,7 +1452,11 @@ received again, from the stored input or by a route refresh. The instance that
 received them, and the tenant that an EVPN route comes to, keep what they have
 until then. If an import policy writes an AS of this router into a path, or
 takes one out, the stored path answers until then, so a VRF can lose such a
-route for that time. A commit that changes the setting of any number of
+route for that time. Another AS of this router counts as another setting: a
+session that comes back with the other AS of ``dual-as`` over routes that graceful
+restart has kept, and another confederation identifier. The sessions inside the
+confederation stay up over another identifier: without stored input and route
+refresh the instance keeps the routes until the neighbor sends them again. A commit that changes the setting of any number of
 neighbors walks the VPN table of the family once, those of IPv4 and IPv6 for a
 setting in EVPN, in which time bgpd does nothing else: about half a second for
 1,000,000 routes and 100 VRFs, a quarter of what one more route target of a VRF
@@ -1474,13 +1482,67 @@ In a confederation this router sends no neighbor a route whose path holds the
 confederation identifier outside of confederation segments, whatever the
 receiver allows.
 
-``allow-own-as-policy`` limits ``allow-own-as`` to the routes that the policies
-accept. They only decide: a commit refuses an entry with a change. They are asked on
-receipt. A VRF does not know their answer: it takes a number or ``unlimited`` as it
-stands, and ``origin`` beside a policy allows nothing there. The policy and
+``allow-own-as-policy`` decides about each route. There are three answers:
+
+- the policies reject the route: no AS of this router may stand in its path. A
+  route without one is taken all the same;
+- they accept it: ``allow-own-as`` holds as it stands;
+- they accept it, and the entry has the action ``allow-own-as``: that says how often
+  an AS may stand in the path of this route, with ``occurrences`` and
+  ``only-consecutive`` as the leaves of the neighbor, and it can be more or less than
+  they say. With an ``as-number-list`` it is for the ASes of the list, and for the
+  others ``allow-own-as`` holds (:ref:`policy-allow-own-as`).
+
+The answer counts at the receipt and in every VRF that imports the route. A spine sends
+the prefixes of other sites back with the AS of this fabric in them, and no other route
+may have it::
+
+   /configure policy as-number-list "FABRIC" as-number [ 65000 ]
+   /configure policy policy-statement "LOOPS" entry "sites" from community list "OTHER-SITES"
+   /configure policy policy-statement "LOOPS" entry "sites" action type accept
+   /configure policy policy-statement "LOOPS" entry "sites" action allow-own-as occurrences 1
+   /configure policy policy-statement "LOOPS" entry "sites" action allow-own-as as-number-list "FABRIC"
+   /configure policy policy-statement "LOOPS" default-action type reject
+   /configure vrf "default" bgp neighbor 192.0.2.1 address-family l2vpn-evpn allow-own-as 0
+   /configure vrf "default" bgp neighbor 192.0.2.1 address-family l2vpn-evpn allow-own-as-policy [ "LOOPS" ]
+   commit
+
+The policies are asked once each time that a route comes, also when no AS of this
+router is in its path: an import policy can put one there, and a VRF then reads what
+they said. They see the route as the neighbor sent it. Their answer stays with the
+route until it comes again, and ``show bgp`` of the route has it::
+
+   allow-own-as by LOOPS entry sites: occurrences 1 as-number-list FABRIC
+
+A change of the policies or of a list asks for the routes again. Until they come the
+old answer holds, with the numbers of now where it was "as it stands". Where there was
+no policy when a route came, ``allow-own-as`` holds for it until then.
+
+The policies only decide: a commit refuses an entry with another change. The policy and
 ``allow-own-as-only-consecutive`` need ``allow-own-as``, written at the neighbor or
 inherited from its group, and a policy that is bound cannot be deleted. A group's
 values reach its members, a member's own value wins.
+
+In ``l2vpn-evpn`` neither the leaves nor a policy can allow the AS of a tenant that has
+another one than the instance with the neighbor. A commit is refused where an
+``as-number-list`` of an action ``allow-own-as`` there names the AS of such a tenant.
+That counts each policy of the chain and each policy that one of them asks, also one
+that an earlier one never lets come to its turn. An action without a list is taken, and
+says nothing for the AS of a tenant.
+
+.. warning::
+
+   ``allow-own-as`` counts the AS in the path, for a neighbor and in a policy. Where a
+   policy takes the AS out of the path, at the import here or at the export of the
+   neighbor, there is nothing to count. A prefix that is withdrawn can then stay between
+   the two routers.
+
+.. note::
+
+   In a stored configuration with ``allow-own-as-policy`` two things are other than
+   before. A route that the policy rejects goes into no VRF with an AS that stands in its
+   path. It was imported by the number of the neighbor. And beside ``origin`` a VRF takes a
+   route that the policy accepts, where it took none.
 
 .. _bgp-local-as-on-receipt:
 
@@ -1627,6 +1689,21 @@ and will share updates.
               ]
            }
          }
+
+.. _bgp-as-number-lists:
+
+AS Number Lists
+---------------
+
+An ``as-number-list`` of ``/policy`` is a set of ASes, see :ref:`policy-as-number-list`. A
+policy asks with it where an AS stands in the path (:ref:`policy-as-places`).
+
+.. clicmd:: show bgp as-number-list [NAME] [json]
+
+   Display the lists of AS numbers, or the one with the name, as *bgpd* asks
+   them: sorted, with ranges that overlap or touch as one member.
+
+   If the ``json`` option is specified, output is displayed in JSON format.
 
 .. _bgp-as-path-access-lists:
 
@@ -2056,6 +2133,10 @@ OTC value is equal to your neighbor AS number.
 All these rules with OTC help to detect and mitigate route leaks and
 happened automatically if local-role is set.
 
+They are for the families IPv4 and IPv6 unicast alone (:rfc:`9234`, section 5). A route
+that comes or goes in another family, labeled unicast for example, is neither marked nor
+refused, and an OTC attribute that it has goes on unchanged.
+
 Labeled unicast
 ---------------
 
@@ -2370,6 +2451,43 @@ comparison. With ``"best-path":{"use-imported-attributes":true}`` in both
 tenants it counts, and each one leaves by its own router, except on a leaf where
 only the other tenant has its router.
 
+.. warning::
+
+   Do not let an import policy prefer the routes of the fabric in a tenant whose
+   prefixes can come back through another tenant. Two leaves can then change their
+   routes for ever and lose packets, also with an AS of its own for each tenant.
+
+   Example: ``s`` is on both leaves and ``t`` is on leaf 2, where it imports from ``s``.
+   Leaf 1 has ``10.1.0.0/24`` in ``s`` from the router of a customer. It also takes the
+   route targets of ``t`` into ``s``, and the ``import-policy`` of its ``l2vpn-evpn`` neighbor
+   gives the routes of the fabric ``local-preference`` 200.
+
+   1. Leaf 1 announces the prefix. On leaf 2 ``t`` imports it from ``s`` and announces it.
+   2. Leaf 1 gets it back, and with 200 it wins over the customer's. The customer's route
+      is not the best one any more, so leaf 1 withdraws the prefix.
+   3. Leaf 2 has no source any more and withdraws its route.
+   4. The customer's route wins again on leaf 1, and all begins anew.
+
+   The AS path does not stop it. The AS of ``s`` stands in the path of each route that
+   another leaf announces for ``s``, so a tenant does not refuse its own AS in a route that
+   its route targets take. Domain ids (:ref:`bgp-domain-path`) do not stop it either, since
+   the local preference counts before the domains.
+
+   Do one of these instead:
+
+   - Leave the local preference and the weight of the fabric's routes as they are. The
+     customer's route then wins, and nothing goes round.
+   - To prefer a certain way out, raise the local preference where that route comes in:
+     in the import policy of the customer's session. The fabric and the imports between
+     tenants carry it on, so the route is as good when it comes back and the shorter AS
+     path decides.
+   - Between two tenants, use one way only: import from the other tenant on the leaf, or
+     take its route targets from the fabric, not both. With three or more tenants that
+     import from each other and a preference this is not enough.
+   - Set ``readvertise-evpn-routes disable`` for the ``ip-prefix-routes`` of the tenants that
+     import from another one. No leaf then announces again what it has from the fabric. A
+     leaf that has the other tenant alone does not learn these prefixes.
+
 .. _bgp-domain-path:
 
 Domain ids: a route says which tenants it has passed
@@ -2380,7 +2498,8 @@ has passed. In an EVPN fabric each tenant is a domain. A leaf that leaks a route
 from one tenant to another one is a gateway between the two and writes the id of
 the tenant it leaves into the route. No leaf hands a route on into a tenant whose
 id it has already, so a withdrawn prefix goes from every tenant, and two leaves do
-not prefer each other's copies.
+not prefer each other's copies as long as no policy changes the local preference or
+the weight.
 
 A tenant takes part where it has an id. Write the same one on every leaf that has
 the tenant, and another one for each tenant:
@@ -2438,7 +2557,9 @@ What an id does not do:
 - **A policy that sets the local preference or the weight** of leaked or announced
   routes stands in front of the domains. If leaf 1 makes what leaf 2 leaked the better
   route, and leaf 2 what leaf 1 leaked, the two can prefer each other, change their
-  routes for ever and lose packets. Set the same on both, or none.
+  routes for ever and lose packets. Set the same on both, or none. One leaf with such a
+  policy is enough where a tenant takes the route targets of another one from the
+  fabric (:ref:`bgp-vrf-leak-both-ways`).
 - Two leaves that redistribute one prefix from an IGP into a tenant and hear each other
   by eBGP can go on changing their best route, with and without ids: a route by eBGP
   has distance 20, one of OSPF 110. That takes no leak. Set the distances so that

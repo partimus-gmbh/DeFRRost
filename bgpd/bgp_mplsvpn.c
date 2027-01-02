@@ -26,6 +26,7 @@
 #include "bgpd/bgp_attr.h"
 #include "bgpd/bgp_label.h"
 #include "bgpd/bgp_mplsvpn.h"
+#include "bgpd/bgp_own_as_answer.h"
 #include "bgpd/bgp_packet.h"
 #include "bgpd/bgp_vty.h"
 #include "bgpd/bgp_vpn.h"
@@ -2828,6 +2829,8 @@ struct vrf_import_question {
 	int nexthop_self_flag;
 	/* an import map permitted it: rmap_bpi has what the map set */
 	bool mapped;
+	/* refused, since a receipt of now would not take this route */
+	struct bgp_path_info *held_back;
 	struct bgp_path_info_extra rmap_extra;
 	struct bgp_path_info rmap_bpi;
 };
@@ -2914,30 +2917,18 @@ static const struct own_as_setting *vpn_path_own_as(const struct vpn_path_origin
 	return bgp_peer_own_as(origin->peer, origin->afi, origin->safi);
 }
 
-/*
- * The question of a VRF about allow-own-as, for its AS in the path. It has no
- * answer of the route-map beside the setting, so "origin" with one allows
- * nothing here, a number what it says.
- *
- * In EVPN the setting is about the AS of the instance that has the neighbor alone,
- * not a local-as, which a session can change under stored routes. In a fabric
- * with one AS for all leaves that AS stands in each route and says nothing. The
- * AS of a tenant with another one is in a path that the tenant's routes went, at
- * this leaf or at another one. Two tenants that import from each other on two
- * leaves would hand such a route round, and a large number does not end it.
- */
-static struct own_as_allowance vrf_import_allowance(const struct bgp *to_bgp,
-						    const struct vpn_path_origin *origin)
+static bool vpn_path_has_own_as_policy(const struct vpn_path_origin *origin)
 {
-	static const struct own_as_allowance nothing = {};
-	const struct own_as_allowance *allowance = &vpn_path_own_as(origin)->allowance;
+	return !!bgp_peer_own_as_policy(origin->peer, origin->afi, origin->safi)->name;
+}
 
-	if (allowance->kind == OWN_AS_ORIGIN &&
-	    bgp_peer_own_as_policy(origin->peer, origin->afi, origin->safi)->name)
-		return nothing;
-	if (origin->safi == SAFI_EVPN && to_bgp->as != origin->peer->bgp->as)
-		return nothing;
-	return *allowance;
+/* The way of a VPN path into to_bgp, for the rules about the AS of to_bgp in it */
+static enum own_as_door vrf_import_door(const struct bgp *to_bgp,
+					const struct vpn_path_origin *origin)
+{
+	return origin->safi == SAFI_EVPN && to_bgp->as != origin->peer->bgp->as
+		       ? OWN_AS_DOOR_VPN_FROM_EVPN
+		       : OWN_AS_DOOR_VPN;
 }
 
 /*
@@ -2960,22 +2951,31 @@ static bool vpn_path_passes_receipt(const struct vpn_path_origin *origin)
 	       OWN_AS_ACCEPTED;
 }
 
-static bool vrf_import_own_as_accepts(const struct bgp *to_bgp, struct bgp_path_info *path_vpn)
+static bool vrf_import_own_as_accepts(const struct bgp *to_bgp, struct bgp_path_info *path_vpn,
+				      struct vrf_import_question *q)
 {
 	const struct vpn_path_origin origin = vpn_path_origin(path_vpn);
-	const struct own_as_allowance allowance = vrf_import_allowance(to_bgp, &origin);
 	const struct aspath_as_facts facts = aspath_as_facts(path_vpn->attr->aspath, to_bgp->as,
 							     ASPATH_SCOPE_ALL);
+	struct own_as_answer answer;
 
-	return own_as_accepts(&facts, &allowance) && vpn_path_passes_receipt(&origin);
+	if (!vpn_path_passes_receipt(&origin)) {
+		q->held_back = origin.received;
+		return false;
+	}
+	/* a route of this router has no answer, nor has the copy of one that is reaped */
+	answer = origin.received ? bgp_own_as_kept(origin.received) : own_as_answer_of(true, NULL);
+	return own_as_door_admits(vrf_import_door(to_bgp, &origin), to_bgp->as, &facts,
+				  &vpn_path_own_as(&origin)->allowance,
+				  vpn_path_has_own_as_policy(&origin), &answer);
 }
 
 /*
  * Whether to_bgp imports path_vpn, a path of the VPN table of from_bgp: the
  * one decision, which changes nothing. q is zero before and is filled where
- * the answer is WANTED. The RD is the one of the path's destination. from is
- * the peer the import policy sees: the one the path came from, for a local
- * export the peer of its source.
+ * the answer is WANTED, held_back where it is REFUSED. The RD is the one of the
+ * path's destination. from is the peer the import policy sees: the one the path
+ * came from, for a local export the peer of its source.
  */
 static enum vrf_import_answer vrf_import_ask(struct bgp *to_bgp, struct bgp *from_bgp,
 					     struct bgp_path_info *path_vpn, struct peer *from,
@@ -3088,7 +3088,7 @@ static enum vrf_import_answer vrf_import_ask(struct bgp *to_bgp, struct bgp *fro
 	}
 
 	/* the AS of the VRF in the path, more often than the neighbor's setting allows */
-	if (!vrf_import_own_as_accepts(to_bgp, path_vpn)) {
+	if (!vrf_import_own_as_accepts(to_bgp, path_vpn, q)) {
 		if (debug)
 			zlog_debug("%s: blocking import of %p into %s, as-path match", __func__,
 				   path_vpn, to_bgp->name_pretty);
@@ -3414,6 +3414,8 @@ static void vpn_leak_to_vrf_update_onevrf(struct bgp *to_bgp, struct bgp *from_b
 	enum vrf_import_answer answer;
 
 	answer = vrf_import_ask(to_bgp, from_bgp, path_vpn, from, debug, &q);
+	if (q.held_back)
+		bgp_own_as_held_back(q.held_back);
 	vrf_import_apply(to_bgp, path_vpn, run, VRF_IMPORT_GATE_ASK, answer, &q, debug);
 	if (answer == VRF_IMPORT_WANTED)
 		vrf_import_ask_done(&q);
@@ -4004,8 +4006,9 @@ static void own_as_ask(struct bgp_path_info *path_vpn, const struct vpn_path_ori
 	/* the reap of an EVPN route takes its copy along */
 	if (!received)
 		return;
-	switch (bgp_own_as_change_asks(origin->peer, origin->afi, origin->safi, received)) {
+	switch (bgp_own_as_stored_asks(origin->peer, origin->afi, origin->safi, received)) {
 	case OWN_AS_ASK_NOBODY:
+		bgp_own_as_held_back(received);
 		vrf_import_pass(path_vpn, VRF_IMPORT_OUT, NULL);
 		break;
 	case OWN_AS_ASK_EVERYBODY:

@@ -59,6 +59,7 @@ enum policy_kind {
 	POLICY_LARGE_COMMUNITY_NAMED,
 	POLICY_EXT_COMMUNITIES,
 	POLICY_EXT_COMMUNITY_PATTERNS,
+	POLICY_AS_NUMBERS,
 	/* the Linux name of a VRF that a statement asks for */
 	POLICY_VRF,
 	/* the first value that is not a kind */

@@ -205,7 +205,7 @@ schema all-patterns belongs to a regex-list.
 case allow-own-as-changes
 data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e","action":{"type":"accept","local-preference":{"set":50}}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
 bind allow-own-as-policy ipv4-unicast P
-refused This policy only decides.
+refused This policy decides and gives allow-own-as. It changes no route.
 
 case as-path-length-crossed
 data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e1","from":{"as-path":{"min-length":9,"max-length":3}},"action":{"type":"accept"}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
@@ -1459,3 +1459,174 @@ case next-hop-of-the-default-route-of-multicast
 data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e","action":{"type":"accept","next-hop":{"ipv4-address":"192.0.2.1"}}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
 bind default-originate ipv4-multicast P
 refused The next hop of the default route is this router.
+
+case as-number-lists
+data {"frr-policy:policy":{"as-number-list":[{"name":"ONE","as-number":[1,64500,64501,4294967295]},{"name":"RANGES","description":"r","range":[{"first":1,"last":2},{"first":2,"last":9},{"first":10,"last":11},{"first":4294967294,"last":4294967295}]},{"name":"WORDS","well-known":["private","documentation","reserved","as-trans"]},{"name":"PRIVATE","as-number":[65535],"well-known":["private"]}],"policy-statement":[{"name":"P","entry":[{"name":"e1","from":{"as-path":{"anywhere":{"as-number-list":"ONE"}}},"action":{"type":"accept"}},{"name":"e2","from":{"as-path":{"anywhere":{"as-number-list":"RANGES"}}},"action":{"type":"accept"}},{"name":"e3","from":{"as-path":{"anywhere":{"as-number-list":"WORDS"}}},"action":{"type":"accept"}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind import-policy ipv4-unicast P
+
+case places-in-an-as-path
+data {"frr-policy:policy":{"as-number-list":[{"name":"CUSTOMERS","as-number":[64510,4200000000],"range":[{"first":65536,"last":65551},{"first":64508,"last":64511}],"well-known":["private"]}],"policy-statement":[{"name":"P","entry":[{"name":"neighbor","from":{"as-path":{"neighbor":{"as-number":[64510,64501]}}},"action":{"type":"accept"}},{"name":"neighbor-list","from":{"as-path":{"neighbor":{"as-number-list":"CUSTOMERS"}}},"action":{"type":"accept"}},{"name":"transit","from":{"as-path":{"transit":{"as-number":[64510,64501]}}},"action":{"type":"accept"}},{"name":"transit-list","from":{"as-path":{"transit":{"as-number-list":"CUSTOMERS"}}},"action":{"type":"accept"}},{"name":"origin","from":{"as-path":{"origin":{"as-number":[64510,64501]}}},"action":{"type":"accept"}},{"name":"origin-list","from":{"as-path":{"origin":{"as-number-list":"CUSTOMERS"}}},"action":{"type":"accept"}},{"name":"anywhere","from":{"as-path":{"anywhere":{"as-number":[64510,64501]}}},"action":{"type":"accept"}},{"name":"anywhere-list","from":{"as-path":{"anywhere":{"as-number-list":"CUSTOMERS"}}},"action":{"type":"accept"}},{"name":"two","from":{"as-path":{"transit":{"as-number":[64500]},"origin":{"as-number-list":"CUSTOMERS"}}},"action":{"type":"accept"}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind import-policy ipv4-unicast P
+bind export-policy l2vpn-evpn P
+
+case occurrences-in-an-as-path
+data {"frr-policy:policy":{"as-number-list":[{"name":"CUSTOMERS","as-number":[64510,4200000000],"range":[{"first":65536,"last":65551},{"first":64508,"last":64511}],"well-known":["private"]}],"policy-statement":[{"name":"P","entry":[{"name":"e1","from":{"as-path":{"occurrences":{"as-number":[64500],"counting":"separate","min-count":2}}},"action":{"type":"accept"}},{"name":"e2","from":{"as-path":{"occurrences":{"as-number-list":"CUSTOMERS","counting":"total","min-count":1,"max-count":3}}},"action":{"type":"accept"}},{"name":"e3","from":{"as-path":{"occurrences":{"counting":"consecutive","max-count":0}}},"action":{"type":"accept"}},{"name":"e4","from":{"as-path":{"occurrences":{"counting":"separate","max-count":1}}},"action":{"type":"accept"}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind import-policy ipv4-unicast P
+
+case as-path-without-prepends
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e1","from":{"as-path":{"min-length-without-prepends":2,"max-length-without-prepends":3}},"action":{"type":"accept"}},{"name":"e2","from":{"as-path":{"max-length-without-prepends":0}},"action":{"type":"accept"}},{"name":"e3","from":{"as-path":{"as-set":[null]}},"action":{"type":"accept"}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind import-policy ipv4-unicast P
+
+case as-numbers-taken-out-by-a-list
+data {"frr-policy:policy":{"as-number-list":[{"name":"CUSTOMERS","as-number":[64510,4200000000],"range":[{"first":65536,"last":65551},{"first":64508,"last":64511}],"well-known":["private"]}],"policy-statement":[{"name":"P","entry":[{"name":"e1","action":{"type":"accept","as-path":{"exclude":{"as-number-list":"CUSTOMERS"}}}},{"name":"e2","action":{"type":"accept","as-path":{"replace":{"as-number-list":"CUSTOMERS","with":"local-as"}}}},{"name":"e3","action":{"type":"accept","as-path":{"replace":{"as-number-list":"CUSTOMERS","with":64502}}}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind export-policy ipv4-unicast P
+
+case as-number-list-without-a-member
+data {"frr-policy:policy":{"as-number-list":[{"name":"L","description":"none"}]},"frr-vrf:vrf":[{"name":"default"}]}
+schema The list has no member: give it an as-number, a range or a well-known word.
+
+case as-number-range-of-one
+data {"frr-policy:policy":{"as-number-list":[{"name":"L","range":[{"first":64500,"last":64500}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+schema For one AS write as-number.
+
+case as-number-range-backwards
+data {"frr-policy:policy":{"as-number-list":[{"name":"L","range":[{"first":64501,"last":64500}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+schema The first AS of a range is below the last one.
+
+case as-number-zero
+data {"frr-policy:policy":{"as-number-list":[{"name":"L","as-number":[0]}]},"frr-vrf:vrf":[{"name":"default"}]}
+schema is out of the allowed range
+
+case as-number-word-unknown
+data {"frr-policy:policy":{"as-number-list":[{"name":"L","well-known":["public"]}]},"frr-vrf:vrf":[{"name":"default"}]}
+schema Invalid enumeration value "public"
+
+case as-path-neighbor-of-nothing
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e1","from":{"as-path":{"neighbor":{}}},"action":{"type":"accept"}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+schema neighbor needs an as-number or an as-number-list.
+
+case as-path-transit-of-nothing
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e1","from":{"as-path":{"transit":{}}},"action":{"type":"accept"}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+schema transit needs an as-number or an as-number-list.
+
+case as-path-origin-of-nothing
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e1","from":{"as-path":{"origin":{}}},"action":{"type":"accept"}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+schema origin needs an as-number or an as-number-list.
+
+case as-path-anywhere-of-nothing
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e1","from":{"as-path":{"anywhere":{}}},"action":{"type":"accept"}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+schema anywhere needs an as-number or an as-number-list.
+
+case as-path-origin-of-both
+data {"frr-policy:policy":{"as-number-list":[{"name":"CUSTOMERS","as-number":[64510,4200000000],"range":[{"first":65536,"last":65551},{"first":64508,"last":64511}],"well-known":["private"]}],"policy-statement":[{"name":"P","entry":[{"name":"e1","from":{"as-path":{"origin":{"as-number":[1],"as-number-list":"CUSTOMERS"}}},"action":{"type":"accept"}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+schema Data for both cases
+
+case as-path-origin-of-a-list-not-there
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e1","from":{"as-path":{"origin":{"as-number-list":"NOBODY"}}},"action":{"type":"accept"}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+schema no target instance
+
+case as-path-occurrences-without-counting
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e1","from":{"as-path":{"occurrences":{"as-number":[64500],"min-count":2}}},"action":{"type":"accept"}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+schema Say how the occurrences count: counting total, separate or consecutive.
+
+case as-path-occurrences-without-a-bound
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e1","from":{"as-path":{"occurrences":{"as-number":[64500],"counting":"total"}}},"action":{"type":"accept"}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+schema occurrences needs a min-count or a max-count.
+
+case as-path-occurrences-crossed
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e1","from":{"as-path":{"occurrences":{"counting":"total","min-count":3,"max-count":2}}},"action":{"type":"accept"}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+schema min-count is above max-count.
+
+case as-path-occurrences-from-zero
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e1","from":{"as-path":{"occurrences":{"counting":"total","min-count":0}}},"action":{"type":"accept"}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+schema write max-count 0 for an AS that is not there.
+
+case as-path-without-prepends-from-zero
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e1","from":{"as-path":{"min-length-without-prepends":0}},"action":{"type":"accept"}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+schema write 1 for a path that is not empty.
+
+case as-path-without-prepends-crossed
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e1","from":{"as-path":{"min-length-without-prepends":3,"max-length-without-prepends":2}},"action":{"type":"accept"}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+schema min-length-without-prepends is above max-length-without-prepends.
+
+case exclude-by-two-lists
+data {"frr-policy:policy":{"as-number-list":[{"name":"CUSTOMERS","as-number":[64510,4200000000],"range":[{"first":65536,"last":65551},{"first":64508,"last":64511}],"well-known":["private"]}],"policy-statement":[{"name":"P","entry":[{"name":"e1","action":{"type":"accept","as-path":{"exclude":{"as-number":[1],"as-number-list":"CUSTOMERS"}}}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+schema Data for both cases
+
+case replace-by-a-list-without-with
+data {"frr-policy:policy":{"as-number-list":[{"name":"CUSTOMERS","as-number":[64510,4200000000],"range":[{"first":65536,"last":65551},{"first":64508,"last":64511}],"well-known":["private"]}],"policy-statement":[{"name":"P","entry":[{"name":"e1","action":{"type":"accept","as-path":{"replace":{"as-number-list":"CUSTOMERS"}}}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+schema replace needs what is replaced and with.
+
+case exclude-by-a-list-on-reject
+data {"frr-policy:policy":{"as-number-list":[{"name":"CUSTOMERS","as-number":[64510,4200000000],"range":[{"first":65536,"last":65551},{"first":64508,"last":64511}],"well-known":["private"]}],"policy-statement":[{"name":"P","entry":[{"name":"e1","action":{"type":"reject","as-path":{"exclude":{"as-number-list":"CUSTOMERS"}}}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+schema An entry that rejects changes nothing.
+
+case as-path-place-on-a-route-of-the-table
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e1","from":{"as-path":{"origin":{"as-number":[64510]}}},"action":{"type":"accept"}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind install-filter ipv4-unicast P
+refused The place sees a route of the routing table, not of BGP.
+
+case as-path-occurrences-on-ospf
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e1","from":{"as-path":{"occurrences":{"counting":"total","min-count":2}}},"action":{"type":"accept"}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind ospf-redistribute ipv4-unicast P
+refused ospf-redistribute "P", entry "e1"
+
+case allow-own-as-for-a-route
+data {"frr-policy:policy":{"as-number-list":[{"name":"OUR-ASES","as-number":[64500,65001]}],"policy-statement":[{"name":"P","entry":[{"name":"e1","action":{"type":"accept","allow-own-as":{"occurrences":2,"only-consecutive":true,"as-number-list":"OUR-ASES"}}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind allow-own-as-policy ipv4-unicast P
+bind allow-own-as-policy ipv6-labeled-unicast P
+bind allow-own-as-policy ipv4-vpn P
+bind allow-own-as-policy l2vpn-evpn P
+bind allow-own-as-policy ipv6-unreachability P
+
+case allow-own-as-without-a-limit
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e1","action":{"type":"accept","allow-own-as":{"occurrences":"unlimited"}}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind allow-own-as-policy ipv4-vpn P
+
+case allow-own-as-by-the-default-action
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","default-action":{"type":"accept","allow-own-as":{"occurrences":0}}}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind allow-own-as-policy ipv4-unicast P
+
+case allow-own-as-without-occurrences
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e1","action":{"type":"accept","allow-own-as":{"only-consecutive":true}}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+schema allow-own-as needs occurrences: a number or unlimited.
+
+case allow-own-as-of-a-list-without-occurrences
+data {"frr-policy:policy":{"as-number-list":[{"name":"OUR-ASES","as-number":[64500,65001]}],"policy-statement":[{"name":"P","entry":[{"name":"e1","action":{"type":"accept","allow-own-as":{"as-number-list":"OUR-ASES"}}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+schema allow-own-as needs occurrences: a number or unlimited.
+
+case allow-own-as-by-origin
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e1","action":{"type":"accept","allow-own-as":{"occurrences":"origin"}}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+schema Invalid union value "origin"
+
+case allow-own-as-of-a-list-that-is-missing
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e1","action":{"type":"accept","allow-own-as":{"occurrences":1,"as-number-list":"OUR-ASES"}}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+schema OUR-ASES
+
+case allow-own-as-on-reject
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e1","action":{"type":"reject","allow-own-as":{"occurrences":1}}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+schema An entry that rejects changes nothing.
+
+case allow-own-as-by-a-default-action-that-rejects
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","default-action":{"type":"reject","allow-own-as":{"occurrences":1}}}]},"frr-vrf:vrf":[{"name":"default"}]}
+schema A default action that rejects changes nothing.
+
+case allow-own-as-in-an-import-policy
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e1","action":{"type":"accept","allow-own-as":{"occurrences":1}}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind import-policy ipv4-unicast P
+refused This is decided before the import policies run. Bind the policy to allow-own-as-policy.
+
+case allow-own-as-in-an-export-policy
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e1","action":{"type":"accept","allow-own-as":{"occurrences":1}}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind export-policy l2vpn-evpn P
+refused This is decided before the import policies run. Bind the policy to allow-own-as-policy.
+
+case allow-own-as-where-a-policy-only-decides
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e1","action":{"type":"accept","allow-own-as":{"occurrences":1}}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind condition-policy ipv4-unicast P
+refused This is decided before the import policies run. Bind the policy to allow-own-as-policy.
+
+case allow-own-as-beside-another-action
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e1","action":{"type":"accept","allow-own-as":{"occurrences":1},"tag":7}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind allow-own-as-policy ipv4-unicast P
+refused This policy decides and gives allow-own-as. It changes no route.

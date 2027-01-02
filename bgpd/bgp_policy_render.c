@@ -13,6 +13,7 @@
 #include "ipaddr.h"
 #include "vxlan.h"
 
+#include "bgpd/bgp_own_as_grant.h"
 #include "bgpd/bgpd.h"
 #include "bgpd/bgp_aspath.h"
 #include "bgpd/bgp_encap_types.h"
@@ -444,6 +445,58 @@ static bool make_as_path_list(struct policy_render *render, const struct lyd_nod
 	return true;
 }
 
+/* The thing of the list that the leaf as-number-list names, NULL where there is none. */
+static const struct policy_number_list *number_list_named(struct policy_render *render,
+							  const struct lyd_node *node)
+{
+	const char *name = policy_render_leaf(node, "as-number-list");
+
+	return name ? &policy_render_name(render, POLICY_AS_NUMBERS, name)->numbers : NULL;
+}
+
+static bool make_as_numbers(struct policy_render *render, const struct lyd_node *node, void **value)
+{
+	struct bgp_policy_as_numbers *ases = policy_render_value(render, sizeof(*ases));
+
+	ases->list = number_list_named(render, node);
+	ases->own = policy_render_as_numbers(node);
+	*value = ases;
+	return true;
+}
+
+static struct policy_number_set *every_as(void)
+{
+	struct policy_number_builder *builder = policy_number_builder_new();
+
+	(void)policy_number_builder_add(builder, 0, UINT32_MAX);
+	return policy_number_builder_finish(builder);
+}
+
+static bool make_as_occurrences(struct policy_render *render, const struct lyd_node *node,
+				void **value)
+{
+	static const struct word words[] = { { "total", ASPATH_COUNTING_TOTAL },
+					     { "separate", ASPATH_COUNTING_SEPARATE },
+					     { "consecutive", ASPATH_COUNTING_CONSECUTIVE },
+					     {} };
+	struct bgp_policy_as_occurrences *asked;
+	uint32_t counting;
+
+	if (!word_find(words, policy_render_leaf(node, "counting"), &counting))
+		return false;
+	asked = policy_render_value(render, sizeof(*asked));
+	asked->counting = counting;
+	asked->ases.list = number_list_named(render, node);
+	asked->ases.own = policy_render_as_numbers(node);
+	if (!asked->ases.list && !asked->ases.own)
+		asked->ases.own = every_as();
+	asked->min_count = leaf_number(node, "min-count");
+	asked->max_count = leaf_number(node, "max-count");
+	asked->has_max = policy_render_leaf(node, "max-count");
+	*value = asked;
+	return true;
+}
+
 static bool make_exclude(struct policy_render *render, const struct lyd_node *node, void **value)
 {
 	struct bgp_policy_as_path_exclude *exclude = policy_render_value(render, sizeof(*exclude));
@@ -453,6 +506,7 @@ static bool make_exclude(struct policy_render *render, const struct lyd_node *no
 	exclude->all = policy_render_child(node, "all");
 	if (list)
 		exclude->list = as_list_named(render, list);
+	exclude->as_number_list = number_list_named(render, node);
 	LY_LIST_FOR (lyd_child(node), one) {
 		if (!strmatch(one->schema->name, "as-number"))
 			continue;
@@ -472,6 +526,7 @@ static bool make_replace(struct policy_render *render, const struct lyd_node *no
 	replace->any = policy_render_child(node, "any");
 	if (list)
 		replace->list = as_list_named(render, list);
+	replace->as_number_list = number_list_named(render, node);
 	replace->as_number = leaf_number(node, "as-number");
 	/* the word local-as is no number, and 0 stands for it */
 	replace->with = leaf_number(node, "with");
@@ -504,6 +559,38 @@ static bool make_prepend(struct policy_render *render, const struct lyd_node *no
 	return true;
 }
 
+static bool make_own_as(struct policy_render *render, const struct lyd_node *node, void **value)
+{
+	const struct lyd_node *action = lyd_parent(node), *above = lyd_parent(action);
+	const bool fallback = strmatch(LYD_NAME(action), "default-action");
+	const struct bgp_own_as_giver by = {
+		.policy = policy_render_leaf(fallback ? above : lyd_parent(above), "name"),
+		.entry = fallback ? NULL : policy_render_leaf(above, "name"),
+		.list = policy_render_leaf(node, "as-number-list"),
+	};
+	const char *occurrences = policy_render_leaf(node, "occurrences");
+	const char *only_consecutive = policy_render_leaf(node, "only-consecutive");
+	struct own_as_allowance allowance = {};
+	struct bgp_policy_own_as *own_as;
+
+	if (!occurrences)
+		return false;
+	if (strmatch(occurrences, "unlimited")) {
+		allowance.kind = OWN_AS_UNLIMITED;
+	} else {
+		allowance.kind = OWN_AS_COUNT;
+		allowance.number = number_of(occurrences);
+	}
+	allowance.only_consecutive = only_consecutive && strmatch(only_consecutive, "true");
+
+	own_as = policy_render_value(render, sizeof(*own_as));
+	own_as->list = number_list_named(render, node);
+	own_as->grant = bgp_own_as_grant_new(&allowance, &by,
+					     own_as->list ? own_as->list->set : NULL);
+	*value = own_as;
+	return true;
+}
+
 static void as_path_list_set(const char *name, const struct lyd_node *list)
 {
 	struct bgp_as_path_entry *entries = NULL, *entry;
@@ -527,6 +614,7 @@ static void as_path_list_set(const char *name, const struct lyd_node *list)
 	darr_free(entries);
 }
 
+#define AS_NUMBERS	"as-number as-number-list"
 #define LIST_AND_COUNTS "list regex-list match min-count max-count"
 #define EXT_COMMUNITIES                                                                           \
 	"route-target/as2 route-target/ipv4 route-target/as4 "                                    \
@@ -552,6 +640,18 @@ static const struct policy_render_row rows[] = {
 	  .leaves = LIST_AND_COUNTS },
 	{ .condition = &bgp_policy_as_path_min_length, .make = policy_make_uint32 },
 	{ .condition = &bgp_policy_as_path_max_length, .make = policy_make_uint32 },
+	{ .condition = &bgp_policy_as_path_min_length_without_prepends,
+	  .make = policy_make_uint32 },
+	{ .condition = &bgp_policy_as_path_max_length_without_prepends,
+	  .make = policy_make_uint32 },
+	{ .condition = &bgp_policy_as_path_neighbor, .make = make_as_numbers, .leaves = AS_NUMBERS },
+	{ .condition = &bgp_policy_as_path_transit, .make = make_as_numbers, .leaves = AS_NUMBERS },
+	{ .condition = &bgp_policy_as_path_origin, .make = make_as_numbers, .leaves = AS_NUMBERS },
+	{ .condition = &bgp_policy_as_path_anywhere, .make = make_as_numbers, .leaves = AS_NUMBERS },
+	{ .condition = &bgp_policy_as_path_occurrences,
+	  .make = make_as_occurrences,
+	  .leaves = AS_NUMBERS " counting min-count max-count" },
+	{ .condition = &bgp_policy_as_path_as_set, .make = policy_make_none },
 	{ .condition = &bgp_policy_received_from_address, .make = policy_make_address },
 	{ .condition = &bgp_policy_received_from_interface, .make = policy_make_text },
 	{ .condition = &bgp_policy_received_from_group, .make = policy_make_text },
@@ -588,13 +688,16 @@ static const struct policy_render_row rows[] = {
 	{ .condition = &bgp_policy_rpki_extended_community, .make = make_rpki_ext_community },
 	{ .action = &bgp_policy_exclude_as_path,
 	  .make = make_exclude,
-	  .leaves = "all as-number list" },
+	  .leaves = "all as-number as-number-list list" },
 	{ .action = &bgp_policy_replace_as_path,
 	  .make = make_replace,
-	  .leaves = "any as-number list with" },
+	  .leaves = "any as-number as-number-list list with" },
 	{ .action = &bgp_policy_prepend_as_path,
 	  .make = make_prepend,
 	  .leaves = "as-number last-as sequence repeat" },
+	{ .action = &bgp_policy_allow_own_as,
+	  .make = make_own_as,
+	  .leaves = "occurrences only-consecutive as-number-list" },
 	{ .action = &bgp_policy_set_gateway_ip, .make = policy_make_address },
 	{ .action = &bgp_policy_set_router_mac, .make = make_mac },
 	{ .action = &bgp_policy_set_community,

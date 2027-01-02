@@ -30,7 +30,7 @@
 #include "bgpd/bgp_route.h"
 #include "bgpd/bgp_vty.h"
 #include "bgpd/bgp_network.h"
-#include "bgpd/bgp_own_as.h"
+#include "bgpd/bgp_own_as_answer.h"
 #include "bgpd/bgp_label.h"
 #include "tests/bgpd/test_bgp_policies.h"
 #include "tests/bgpd/test_bgp_schema.h"
@@ -59,6 +59,7 @@ int main(void)
 	struct prefix p;
 	enum bgp_attr_parse_ret ret;
 	enum own_as_receipt labeled, unicast;
+	struct own_as_answer answer;
 	struct policy_builder *builder;
 	struct bgp_dest *dest;
 	int afi, safi;
@@ -132,9 +133,9 @@ int main(void)
 				    policy_builder_finish(builder), NULL);
 	policy_config_settle();
 	dest = bgp_node_get(bgp->rib[AFI_IP][SAFI_UNICAST], &p);
-	labeled = bgp_own_as_receipt(peer, AFI_IP, SAFI_UNICAST, dest, &attr, NULL);
+	labeled = bgp_own_as_receipt(peer, AFI_IP, SAFI_UNICAST, dest, &attr, NULL, NULL, &answer);
 	peer->afc[AFI_IP][SAFI_LABELED_UNICAST] = 0;
-	unicast = bgp_own_as_receipt(peer, AFI_IP, SAFI_UNICAST, dest, &attr, NULL);
+	unicast = bgp_own_as_receipt(peer, AFI_IP, SAFI_UNICAST, dest, &attr, NULL, NULL, &answer);
 	bgp_dest_unlock_node(dest);
 	printf("allow-own-as-policy: the family of the session is the one it is asked in: %s\n",
 	       labeled == OWN_AS_ACCEPTED && unicast == OWN_AS_REFUSED ? "OK" : "failed");

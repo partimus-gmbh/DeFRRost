@@ -19,6 +19,9 @@ for case in [
     "each alone in its group",
     "another setting for a while in a commit",
     "labeled unicast",
+    "another policy beside the setting",
+    "another body of the policy",
+    "another body and another update group",
 ]:
     TestBgpToldBack.okfail("told back, %s" % case)
 for reason in [

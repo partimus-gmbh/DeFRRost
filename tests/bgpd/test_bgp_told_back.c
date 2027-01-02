@@ -19,6 +19,10 @@
  *
  * A neighbor of labeled unicast has the setting beside those of unicast.
  *
+ * A policy beside the setting that can allow it without a limit counts as the setting
+ * does: by its binding, by a new body, and by both and another update group in one
+ * commit.
+ *
  * A neighbor that has to be alone in its update group is kept apart from another
  * one with the same settings by the comparison of the two groups too, not by the
  * hash alone, which can be the same for both.
@@ -43,6 +47,7 @@
 #include "bgpd/bgp_session_hold.h"
 #include "bgpd/bgp_table.h"
 #include "bgpd/bgp_updgrp.h"
+#include "tests/bgpd/test_bgp_policies.h"
 #include "tests/bgpd/test_bgp_schema.h"
 #include "tests/bgpd/test_bgp_walks.h"
 
@@ -311,6 +316,101 @@ static bool commits(void)
 	return ok;
 }
 
+/* The policy beside the setting, NULL: none */
+static const char *const policies[] = { NULL, "ACCEPTS", "TWO", "ANY" };
+
+static void policy_bind(const struct own_as_allowance *allowance, const char *policy)
+{
+	peer_allowas_in_set(peers[0], AFI_IP, SAFI_UNICAST, allowance, policy);
+}
+
+static enum own_as_kind kind_with(const struct own_as_allowance *allowance, bool any)
+{
+	return any ? OWN_AS_UNLIMITED : allowance->kind;
+}
+
+static bool is_any(const char *policy)
+{
+	return policy && strmatch(policy, "ANY");
+}
+
+/* Every binding of the first neighbor to every other one. */
+static bool policy_bindings(void)
+{
+	bool ok = true;
+
+	for (size_t i = 1; i < array_size(settings); i++)
+		for (size_t from = 0; from < array_size(policies); from++)
+			for (size_t to = 0; to < array_size(policies); to++) {
+				enum own_as_kind before = kind_with(&settings[i],
+								    is_any(policies[from]));
+				enum own_as_kind kinds[NEIGHBORS] = { before };
+
+				policy_bind(&settings[i], policies[from]);
+				announced_again(0);
+				ok &= as_wanted(kinds);
+				policy_bind(&settings[i], policies[to]);
+				kinds[0] = kind_with(&settings[i], is_any(policies[to]));
+				ok &= announced_again(0) ==
+				      (told_back(0, before) != told_back(0, kinds[0]));
+				ok &= as_wanted(kinds);
+			}
+	return ok;
+}
+
+static const char *const bodies[] = {
+	"accept",
+	"accept allow-own-as 2",
+	"accept allow-own-as unlimited",
+	"reject metric 7 accept allow-own-as unlimited",
+};
+
+static bool body_is_any(size_t body)
+{
+	return !!strstr(bodies[body], "unlimited");
+}
+
+/*
+ * The policy of the binding gets another body. In the same commit, moved, the neighbor
+ * comes into another update group while the old one is still there.
+ */
+static bool policy_bodies(bool moved)
+{
+	const struct own_as_allowance *two = &settings[1];
+	bool ok = true;
+
+	for (size_t from = 0; from < array_size(bodies); from++)
+		for (size_t to = 0; to < array_size(bodies); to++) {
+			enum own_as_kind before = kind_with(two, body_is_any(from));
+			enum own_as_kind kinds[NEIGHBORS] = { before };
+
+			policy_put("CHANGES", bodies[from]);
+			policy_bind(two, NULL);
+			policy_bind(two, "CHANGES");
+			announced_again(0);
+			ok &= as_wanted(kinds);
+			if (moved) {
+				bgp_session_hold();
+				/* what a commit does to a neighbor that it changes besides */
+				update_group_adjust_peer(paf_of(0));
+			}
+			policy_changed("CHANGES", bodies[to]);
+			if (moved)
+				bgp_session_release();
+			kinds[0] = kind_with(two, body_is_any(to));
+			ok &= announced_again(0) ==
+			      (told_back(0, before) != told_back(0, kinds[0]));
+			ok &= as_wanted(kinds);
+		}
+	return ok;
+}
+
+static void policies_end(void)
+{
+	setting_write(0, &settings[0]);
+	announced_again(0);
+}
+
 /* A neighbor of labeled unicast: every change of its setting, which is in the slot of unicast. */
 static bool labeled(void)
 {
@@ -434,6 +534,13 @@ int main(int argc, char **argv)
 	ok &= result("each alone in its group", run_all_alone());
 	ok &= result("another setting for a while in a commit", commits());
 	ok &= result("labeled unicast", labeled());
+	policy_put("ACCEPTS", "accept");
+	policy_put("TWO", "accept allow-own-as 2");
+	policy_put("ANY", "reject metric 7 accept allow-own-as unlimited");
+	ok &= result("another policy beside the setting", policy_bindings());
+	ok &= result("another body of the policy", policy_bodies(false));
+	ok &= result("another body and another update group", policy_bodies(true));
+	policies_end();
 	for (enum reason reason = 0; reason < ALONE_COUNT; reason++) {
 		bool apart = alone(reason);
 

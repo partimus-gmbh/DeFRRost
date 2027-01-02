@@ -11,6 +11,7 @@
 #include "memory.h"
 #include "policy_community_set.h"
 #include "policy_config.h"
+#include "policy_number_set.h"
 #include "policy_prefix_set.h"
 #include "policy_release.h"
 #include "policy_value_set.h"
@@ -111,6 +112,19 @@ static void patterns_free(struct policy_object *obj, void *part)
 	policy_pattern_set_free(part);
 }
 
+static void numbers_exchange(struct policy_object *obj, void *out, void *in)
+{
+	struct policy_config *config = policy_config_of(obj);
+
+	config->content = in;
+	config->numbers.set = in;
+}
+
+static void numbers_free(struct policy_object *obj, void *part)
+{
+	policy_number_set_release(part);
+}
+
 static void vrf_exchange(struct policy_object *obj, void *out, void *in)
 {
 	struct policy_config *config = policy_config_of(obj);
@@ -139,6 +153,8 @@ static const struct policy_object_ops values_ops = { config_new, config_free, va
 						     values_free };
 static const struct policy_object_ops patterns_ops = { config_new, config_free, patterns_exchange,
 						       patterns_free };
+static const struct policy_object_ops numbers_ops = { config_new, config_free, numbers_exchange,
+						      numbers_free };
 static const struct policy_object_ops vrf_ops = { config_new, vrf_free, vrf_exchange,
 						  vrf_part_free };
 
@@ -157,6 +173,7 @@ static const struct {
 	{ POLICY_LARGE_COMMUNITY_NAMED, &values_ops },
 	{ POLICY_EXT_COMMUNITIES, &values_ops },
 	{ POLICY_EXT_COMMUNITY_PATTERNS, &patterns_ops },
+	{ POLICY_AS_NUMBERS, &numbers_ops },
 	{ POLICY_VRF, &vrf_ops },
 };
 
@@ -231,6 +248,11 @@ void policy_config_patterns_set(struct policy_config *config, struct policy_patt
 	content_set(config, patterns);
 }
 
+void policy_config_numbers_set(struct policy_config *config, struct policy_number_set *set)
+{
+	content_set(config, set);
+}
+
 bool policy_config_vrf_set(struct policy_config *config, const char *linux_name)
 {
 	const char *now = config->vrf.linux_name;
@@ -256,8 +278,8 @@ void policy_config_statement_set(struct policy_config *config, struct policy_bod
 	     obj = policy_object_next(POLICY_STATEMENT, 0, POLICY_SPACE_CONFIG, obj))
 
 /*
- * Whether the commit changed something that the content names: a prefix list,
- * or with all anything.
+ * Whether the commit changed something that the content names: a list that the
+ * statement keeps something of, prefixes or ASes, or with all anything.
  */
 static bool names_changed(const struct policy_config *config, bool all)
 {
@@ -267,7 +289,8 @@ static bool names_changed(const struct policy_config *config, bool all)
 	if (!content)
 		return false;
 	darr_foreach_p (content->names, name)
-		if ((*name)->waiting && (all || (*name)->kind == POLICY_PREFIXES))
+		if ((*name)->waiting && (all || (*name)->kind == POLICY_PREFIXES ||
+					 (*name)->kind == POLICY_AS_NUMBERS))
 			return true;
 	return false;
 }
