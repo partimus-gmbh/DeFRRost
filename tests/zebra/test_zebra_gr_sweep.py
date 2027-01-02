@@ -52,7 +52,7 @@ CASES = [
     "the start of zebra leaves the kernel the route it is about to get",
     "the start of zebra deletes its old route below one that waits",
     "the start of zebra deletes its old route below one the kernel refused",
-    "the start of zebra deletes its old route beside one of another protocol",
+    "the start of zebra leaves the kernel the route of another protocol",
     "in every order of two sessions a live one keeps its routes, an ended one loses them",
     "in every order of two sessions another instance keeps its routes",
     "the routes of a session beside the main one go with it",

@@ -104,6 +104,12 @@ Showing Static Route Status
       - *interface is not active*
       - *BFD session is down*
       - *rejected by zebra (e.g. another route with lower distance exists)*
+      - *table 100 is the table of VRF RED*
+
+      The last one is for a route of a kernel table that the route names by
+      its number. The table belongs to the kernel's VRF device that names it:
+      when such a device comes, *staticd* takes its routes out of the table,
+      and they are not routes of the VRF. They are back when the device goes.
 
    The optional ``json`` keyword produces machine-readable JSON output.
 

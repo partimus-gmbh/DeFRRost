@@ -334,6 +334,12 @@ static enum static_pub_result send_one(const struct static_pub_dest *dest,
 	return STATIC_PUB_FAILED;
 }
 
+/* Whether vrf has a table of its own as zebra last told it, the default one aside */
+static bool holds_table(struct vrf *vrf)
+{
+	return vrf->vrf_id != VRF_DEFAULT && vrf_is_enabled(vrf) && vrf->data.l.table_id;
+}
+
 static const struct {
 	uint32_t bit;
 	const char *text;
@@ -347,14 +353,40 @@ static const struct {
 	{ STATIC_PUB_R_BLACKHOLE, "blackhole beside forwarding next hops" },
 };
 
-const char *static_pub_reasons_str(uint32_t reasons, char *buf, size_t size)
+/* The VRF whose own table it is, by its name in buf. NULL: none that is known. */
+static const char *table_owner(uint32_t table, char *buf, size_t size)
 {
+	struct vrf *vrf;
+
+	if (table && global.default_table_known && table == global.default_table)
+		return "the default VRF";
+	RB_FOREACH (vrf, vrf_id_head, &vrfs_by_id)
+		if (holds_table(vrf) && vrf->data.l.table_id == table) {
+			snprintfrr(buf, size, "VRF %s", vrf->name);
+			return buf;
+		}
+	return NULL;
+}
+
+const char *static_pub_reasons_str(uint32_t reasons, uint32_t table, char *buf, size_t size)
+{
+	char owner[VRF_NAMSIZ + 8], owned[VRF_NAMSIZ + 64];
+	const char *of = NULL, *text;
+
+	if (reasons & STATIC_PUB_R_TABLE)
+		of = table_owner(table, owner, sizeof(owner));
+	if (of)
+		snprintfrr(owned, sizeof(owned), "table %u is the table of %s", table, of);
+
 	buf[0] = '\0';
 	for (size_t i = 0; i < array_size(reason_texts); i++)
 		if (reasons & reason_texts[i].bit) {
+			text = of && reason_texts[i].bit == STATIC_PUB_R_TABLE
+				       ? owned
+				       : reason_texts[i].text;
 			if (buf[0])
 				strlcat(buf, ", ", size);
-			strlcat(buf, reason_texts[i].text, size);
+			strlcat(buf, text, size);
 		}
 	return buf;
 }
@@ -370,7 +402,7 @@ static void reasons_changed(const struct static_pub_dest *dest,
 	zlog_info("Static route %pFX vrf %s table %u distance %u metric %u: %s%s", &dest->dst,
 		  dest->vrf, dest->table, rec->key.distance, rec->key.metric,
 		  rec->reasons ? "inactive, " : "active again",
-		  static_pub_reasons_str(rec->reasons, now, sizeof(now)));
+		  static_pub_reasons_str(rec->reasons, dest->table, now, sizeof(now)));
 }
 
 /* The path record of key in d, NULL if none. */
@@ -632,7 +664,7 @@ static uint32_t *vrf_tables(size_t *n)
 	tables = XCALLOC(MTYPE_STATIC_PUB_WORK, (*n + 1) * sizeof(*tables));
 	*n = 0;
 	RB_FOREACH (vrf, vrf_id_head, &vrfs_by_id)
-		if (vrf->vrf_id != VRF_DEFAULT && vrf_is_enabled(vrf) && vrf->data.l.table_id)
+		if (holds_table(vrf))
 			tables[(*n)++] = vrf->data.l.table_id;
 	return tables;
 }
