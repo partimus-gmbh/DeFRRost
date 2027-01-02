@@ -59,6 +59,7 @@
 #include "bgpd/bgp_model_neighbor.h"
 #include "bgpd/bgp_neighbor_cfg.h"
 #include "bgpd/bgp_network.h"
+#include "bgpd/bgp_profile.h"
 #include "bgpd/bgp_session_hold.h"
 #include "bgpd/bgp_vty.h"
 
@@ -79,8 +80,8 @@ static const struct flag_row {
 	const char *path;
 	uint64_t flag;
 	bool dflt;
-	/* the default depends on the profile, dflt does not count */
-	enum bgp_profile_bool profile;
+	/* the unset value is the profile's, dflt does not count */
+	const struct frr_profile_key *profile;
 	enum bgp_cfg_result (*set)(struct peer *peer, struct bgp_cfg_out *out);
 	enum bgp_cfg_result (*unset)(struct peer *peer, struct bgp_cfg_out *out);
 	enum bgp_session_action action;
@@ -92,10 +93,13 @@ static const struct flag_row {
 	  .reason = PEER_DOWN_PASSIVE_CHANGE },
 	{ .path = "enforce-first-as",
 	  .flag = PEER_FLAG_ENFORCE_FIRST_AS,
-	  .profile = BGP_PROFILE_BOOL_ENFORCE_FIRST_AS },
+	  .profile = &bgp_profile_enforce_first_as },
 	{ .path = "capability/dynamic",
 	  .flag = PEER_FLAG_DYNAMIC_CAPABILITY,
-	  .profile = BGP_PROFILE_BOOL_DYNAMIC_CAPABILITY },
+	  .profile = &bgp_profile_dynamic_capability },
+	{ .path = "timers/connect-retry-backoff",
+	  .flag = PEER_FLAG_CONNECT_RETRY_BACKOFF,
+	  .profile = &bgp_profile_connect_retry_backoff },
 	{ .path = "capability/link-local-next-hop",
 	  .flag = PEER_FLAG_CAPABILITY_LINK_LOCAL,
 	  .set = bgp_neighbor_capability_link_local_set,
@@ -1025,13 +1029,15 @@ static void want_resolve(const struct lyd_node *entry, struct neighbor_want *wan
 	want->message = bgp_model_inherited_string(layers, "shutdown-message", NULL);
 
 	/* each resolves alone and raw, then the keepalive is clamped once */
-	want->holdtime = bgp_model_inherited_number(layers, "timers/holdtime", DFLT_BGP_HOLDTIME);
-	keepalive = bgp_model_inherited_number(layers, "timers/keepalive", DFLT_BGP_KEEPALIVE);
+	want->holdtime = bgp_model_inherited_number(layers, "timers/holdtime",
+						    frr_profile_uint(&bgp_profile_holdtime));
+	keepalive = bgp_model_inherited_number(layers, "timers/keepalive",
+					       frr_profile_uint(&bgp_profile_keepalive));
 	want->keepalive = MIN(keepalive, want->holdtime / 3);
 
 	/* enablement and encoding resolve alone, the flags follow from both, as for the instance */
 	on = bgp_model_inherited_bool(layers, "capability/software-version",
-				      bgp_profile_bool(BGP_PROFILE_BOOL_SOFT_VERSION));
+				      frr_profile_bool(&bgp_profile_software_version));
 	latest = bgp_model_inherited_bool(layers, "capability/software-version-latest-encoding",
 					  false);
 	bgp_model_soft_version_flags(on, latest, &want->soft_version_old, &want->soft_version_new);
@@ -1053,12 +1059,13 @@ static void want_resolve(const struct lyd_node *entry, struct neighbor_want *wan
 	for (i = 0; i < array_size(flag_rows); i++) {
 		row = &flag_rows[i];
 		want->flags[i] = bgp_model_inherited_bool(layers, row->path,
-							  row->profile != BGP_PROFILE_BOOL_NONE
-								  ? bgp_profile_bool(row->profile)
+							  row->profile
+								  ? frr_profile_bool(row->profile)
 								  : row->dflt);
 	}
-	want->connect_retry = bgp_model_inherited_number(layers, CONNECT_RETRY,
-							 DFLT_BGP_CONNECT_RETRY);
+	want->connect_retry =
+		bgp_model_inherited_number(layers, CONNECT_RETRY,
+					   frr_profile_uint(&bgp_profile_connect_retry));
 	if (!transport_resolve(layers, want))
 		want->skip = true;
 	session_resolve(layers, want);

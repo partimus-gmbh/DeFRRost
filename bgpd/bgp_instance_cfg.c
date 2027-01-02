@@ -969,6 +969,19 @@ enum bgp_cfg_result bgp_instance_dynamic_capability_unset(struct bgp *bgp)
 	return BGP_CFG_OK;
 }
 
+/* The instance's flag is the default a new peer takes (peer_defaults_apply()). */
+enum bgp_cfg_result bgp_instance_connect_retry_backoff_set(struct bgp *bgp)
+{
+	SET_FLAG(bgp->flags, BGP_FLAG_CONNECT_RETRY_BACKOFF);
+	return BGP_CFG_OK;
+}
+
+enum bgp_cfg_result bgp_instance_connect_retry_backoff_unset(struct bgp *bgp)
+{
+	UNSET_FLAG(bgp->flags, BGP_FLAG_CONNECT_RETRY_BACKOFF);
+	return BGP_CFG_OK;
+}
+
 enum bgp_cfg_result bgp_instance_default_shutdown_set(struct bgp *bgp)
 {
 	bgp->autoshutdown = true;

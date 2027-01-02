@@ -13,6 +13,7 @@
 #include <sys/wait.h>
 #include <sys/resource.h>
 #include <sys/stat.h>
+#include <fcntl.h>
 
 /* readline carries some ancient definitions around */
 #pragma GCC diagnostic push
@@ -3359,6 +3360,7 @@ DEFUN (vtysh_write_terminal,
 {
 	unsigned int i;
 	char line[] = "do write terminal";
+	bool whole = true;
 
 	if (!strcmp(argv[argc - 1]->arg, "no-header"))
 		argc--;
@@ -3369,9 +3371,12 @@ DEFUN (vtysh_write_terminal,
 	}
 
 	for (i = 0; i < array_size(vtysh_client); i++)
-		if ((argc < 3)
-		    || (strmatch(vtysh_client[i].name, argv[2]->text)))
-			vtysh_client_config(&vtysh_client[i], line);
+		if ((argc < 3) || (strmatch(vtysh_client[i].name, argv[2]->text))) {
+			int ret = vtysh_client_config(&vtysh_client[i], line);
+
+			if (!vtysh_client_config_whole(&vtysh_client[i], ret))
+				whole = false;
+		}
 
 	/* Integrate vtysh specific configuration. */
 	vty_open_pager(vty);
@@ -3381,6 +3386,12 @@ DEFUN (vtysh_write_terminal,
 	vty_out(vty, "end\n");
 	vtysh_config_dump_yang_section();
 
+	/* what was shown is no configuration to compare with or to save */
+	if (!whole) {
+		vty_out(vty,
+			"%% Error: mgmtd did not give its configuration, the model-driven configuration is missing above\n");
+		return CMD_WARNING_CONFIG_FAILED;
+	}
 	return CMD_SUCCESS;
 }
 
@@ -4587,16 +4598,22 @@ static void vtysh_install_default(enum node_type node)
 
 /* A YANG section mgmtd refused is saved next to the file it came from, so
  * that a later "write memory" cannot lose it, behind the divider the file
- * had (file_replace).
+ * had (file_replace). The copy is configuration: the owner's alone,
+ * whatever the umask and an older copy had.
  */
 static void vtysh_yang_section_save_rejected(const char *path, bool file_replace, const char *data,
 					     size_t len)
 {
 	char rejected[MAXPATHLEN];
-	FILE *fp;
+	FILE *fp = NULL;
+	int fd;
 
 	snprintfrr(rejected, sizeof(rejected), "%s.yang-rejected", path);
-	fp = fopen(rejected, "w");
+	fd = open(rejected, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+	if (fd >= 0 && fchmod(fd, 0600) == 0)
+		fp = fdopen(fd, "w");
+	if (!fp && fd >= 0)
+		close(fd);
 	if (!fp) {
 		fprintf(stderr, "%% Could not save the refused YANG section to %s: %s\n", rejected,
 			safe_strerror(errno));
@@ -4614,14 +4631,44 @@ static void vtysh_yang_section_save_rejected(const char *path, bool file_replace
 /* a multiple of 3, so that every chunk encodes on its own */
 #define YANG_SECTION_CHUNK 3000
 
-int vtysh_yang_section_load(FILE *fp, const char *path, bool file_replace, bool replace)
+/*
+ * Send a section to mgmtd in chunks, which gather in the vty of mgmtd's
+ * connection. The caller holds the connection (mgmtd->held).
+ */
+static int yang_section_send(struct vtysh_client *mgmtd, const char *data, size_t len,
+			     const char *path)
 {
 	struct base64_encodestate state;
+	char *line;
+	int w, ret = CMD_SUCCESS;
+
+	line = XMALLOC(MTYPE_TMP, 64 + YANG_SECTION_CHUNK * 2);
+	for (size_t off = 0; off < len && ret == CMD_SUCCESS; off += YANG_SECTION_CHUNK) {
+		size_t clen = MIN(len - off, (size_t)YANG_SECTION_CHUNK);
+
+		w = snprintfrr(line, 64, "XFRR_yang_section_data ");
+		base64_init_encodestate(&state);
+		w += base64_encode_block(data + off, clen, line + w, &state);
+		w += base64_encode_blockend(line + w, &state);
+		line[w] = '\0';
+		ret = vtysh_client_execute(mgmtd, line);
+		if (mgmtd->fd < 0) {
+			fprintf(stderr,
+				"%% The connection to mgmtd was lost while the YANG section of %s was sent\n",
+				path);
+			ret = CMD_WARNING_CONFIG_FAILED;
+		}
+	}
+	XFREE(MTYPE_TMP, line);
+	return ret;
+}
+
+int vtysh_yang_section_load(FILE *fp, const char *path, bool file_replace, bool replace)
+{
 	struct vtysh_client *mgmtd;
 	char *data;
 	size_t len;
-	char *line;
-	int idx, w, ret = CMD_SUCCESS;
+	int idx, ret;
 
 	/* the file still has the section, a part of it would be no sidecar */
 	data = yang_config_read(fp, &len);
@@ -4646,25 +4693,7 @@ int vtysh_yang_section_load(FILE *fp, const char *path, bool file_replace, bool 
 	 * lost connection answers CMD_SUCCESS: it is checked after each line.
 	 */
 	mgmtd->held = true;
-	line = XMALLOC(MTYPE_TMP, 64 + YANG_SECTION_CHUNK * 2);
-	for (size_t off = 0; off < len && ret == CMD_SUCCESS; off += YANG_SECTION_CHUNK) {
-		size_t clen = MIN(len - off, (size_t)YANG_SECTION_CHUNK);
-
-		w = snprintfrr(line, 64, "XFRR_yang_section_data ");
-		base64_init_encodestate(&state);
-		w += base64_encode_block(data + off, clen, line + w, &state);
-		w += base64_encode_blockend(line + w, &state);
-		line[w] = '\0';
-		ret = vtysh_client_execute(mgmtd, line);
-		if (mgmtd->fd < 0) {
-			fprintf(stderr,
-				"%% The connection to mgmtd was lost while the YANG section of %s was sent\n",
-				path);
-			ret = CMD_WARNING_CONFIG_FAILED;
-		}
-	}
-	XFREE(MTYPE_TMP, line);
-
+	ret = yang_section_send(mgmtd, data, len, path);
 	if (ret == CMD_SUCCESS) {
 		ret = vtysh_client_execute(mgmtd, replace ? "XFRR_yang_section_load replace"
 							  : "XFRR_yang_section_load");
@@ -4684,6 +4713,57 @@ int vtysh_yang_section_load(FILE *fp, const char *path, bool file_replace, bool 
 	if (ret != CMD_SUCCESS)
 		vtysh_yang_section_save_rejected(path, file_replace, data, len);
 
+	XFREE(MTYPE_TMP, data);
+	return ret;
+}
+
+/*
+ * The YANG section a file holds (nothing but the section), printed by mgmtd
+ * in the form of the running configuration (XFRR_yang_section_print), so
+ * that frr-reload compares the two in one form.
+ */
+DEFUN_HIDDEN(vtysh_yang_section_canonical, vtysh_yang_section_canonical_cmd,
+	     "XFRR_yang_section_canonical FILE",
+	     "Print a YANG section in the form of the running configuration\n"
+	     "The file that holds the section\n")
+{
+	const char *path = argv[1]->arg;
+	struct vtysh_client *mgmtd;
+	char *data;
+	size_t len;
+	FILE *fp;
+	int idx, ret;
+
+	fp = fopen(path, "r");
+	if (!fp) {
+		vty_out(vty, "%% Could not open %s: %s\n", path, safe_strerror(errno));
+		return CMD_WARNING;
+	}
+	data = yang_config_read(fp, &len);
+	fclose(fp);
+	if (!data) {
+		vty_out(vty, "%% Could not read %s: %s\n", path, safe_strerror(errno));
+		return CMD_WARNING;
+	}
+	idx = vtysh_client_lookup("mgmtd");
+	if (idx < 0 || vtysh_client[idx].fd < 0) {
+		vty_out(vty, "%% mgmtd is not running\n");
+		XFREE(MTYPE_TMP, data);
+		return CMD_WARNING;
+	}
+	mgmtd = &vtysh_client[idx];
+
+	/* the chunks and the print on one connection, as for a load */
+	mgmtd->held = true;
+	ret = yang_section_send(mgmtd, data, len, path);
+	if (ret == CMD_SUCCESS) {
+		ret = vtysh_client_execute(mgmtd, "XFRR_yang_section_print");
+		if (mgmtd->fd < 0) {
+			vty_out(vty, "%% The connection to mgmtd was lost\n");
+			ret = CMD_WARNING;
+		}
+	}
+	mgmtd->held = false;
 	XFREE(MTYPE_TMP, data);
 	return ret;
 }
@@ -5450,6 +5530,7 @@ void vtysh_init_vty(void)
 	/* northbound */
 	install_element(ENABLE_NODE, &show_config_running_cmd);
 	install_element(ENABLE_NODE, &show_yang_operational_data_cmd);
+	install_element(ENABLE_NODE, &vtysh_yang_section_canonical_cmd);
 	install_element(ENABLE_NODE, &show_yang_module_cmd);
 	install_element(ENABLE_NODE, &show_yang_module_detail_cmd);
 	install_element(ENABLE_NODE, &debug_nb_cmd);

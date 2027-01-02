@@ -521,6 +521,10 @@ extern enum bgp_cfg_result bgp_instance_link_local_capability_unset(struct bgp *
 extern enum bgp_cfg_result bgp_instance_dynamic_capability_set(struct bgp *bgp);
 extern enum bgp_cfg_result bgp_instance_dynamic_capability_unset(struct bgp *bgp);
 
+/* No CLI: the model's neighbor-defaults timers/connect-retry-backoff */
+extern enum bgp_cfg_result bgp_instance_connect_retry_backoff_set(struct bgp *bgp);
+extern enum bgp_cfg_result bgp_instance_connect_retry_backoff_unset(struct bgp *bgp);
+
 /* CLI: [no] bgp default shutdown */
 extern enum bgp_cfg_result bgp_instance_default_shutdown_set(struct bgp *bgp);
 extern enum bgp_cfg_result bgp_instance_default_shutdown_unset(struct bgp *bgp);

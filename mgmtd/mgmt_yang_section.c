@@ -118,6 +118,42 @@ int mgmt_md_config_parse(const char *data, size_t len, const char *what, struct 
 	return 0;
 }
 
+/*
+ * The section that XFRR_yang_section_data gathered, parsed and printed back as
+ * "write" prints running: frr-reload compares a file's section with running
+ * in this one form, which only the schema gives (an identity named with or
+ * without its module, numbers and lists as libyang keeps them). Nothing is
+ * loaded. "{}" for a section without data.
+ */
+DEFUN_HIDDEN(yang_section_print, yang_section_print_cmd,
+	     "XFRR_yang_section_print",
+	     "Print the YANG section sent before in the form of the running configuration\n")
+{
+	struct lyd_node *tree;
+	char errmsg[BUFSIZ];
+	char *json = NULL;
+	int ret;
+
+	ret = mgmt_md_config_parse(vty->mgmt_yang_section ? vty->mgmt_yang_section : "",
+				   vty->mgmt_yang_section_len, SECTION, &tree, errmsg,
+				   sizeof(errmsg));
+	mgmt_yang_section_free(vty);
+	if (ret) {
+		vty_out(vty, "%% %s\n", errmsg);
+		return CMD_WARNING;
+	}
+	if (tree &&
+	    lyd_print_mem(&json, tree, LYD_JSON, LYD_PRINT_SIBLINGS | LYD_PRINT_WD_EXPLICIT)) {
+		lyd_free_all(tree);
+		vty_out(vty, "%% %s could not be printed\n", SECTION);
+		return CMD_WARNING;
+	}
+	lyd_free_all(tree);
+	vty_out(vty, "%s\n", json && memchr(json, '"', strlen(json)) ? json : "{}");
+	free(json);
+	return CMD_SUCCESS;
+}
+
 void mgmt_yang_section_free(struct vty *vty)
 {
 	XFREE(MTYPE_MGMTD, vty->mgmt_yang_section);
@@ -312,6 +348,7 @@ void mgmt_yang_section_init(void)
 
 	install_element(ENABLE_NODE, &yang_section_data_cmd);
 	install_element(ENABLE_NODE, &yang_section_load_cmd);
+	install_element(ENABLE_NODE, &yang_section_print_cmd);
 	/* a file load sends its section before "end", under the file's lock */
 	install_element(CONFIG_NODE, &yang_section_data_cmd);
 	install_element(CONFIG_NODE, &yang_section_load_cmd);

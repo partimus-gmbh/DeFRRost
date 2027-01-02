@@ -32,6 +32,32 @@ def is_divider(line):
     return line.split()[:2] == ["yang-config", "json"]
 
 
+SECTION_NOT_JSON = "the YANG section is no JSON object"
+
+
+class SectionError(ValueError):
+    "A YANG section that is no configuration, at the line of its divider."
+
+    def __init__(self, lineno):
+        super().__init__(SECTION_NOT_JSON)
+        self.lineno = lineno
+
+
+def section_data(body, lineno):
+    """The document of the YANG section body whose divider is the line
+    lineno: {} for nothing but JSON's white space, an empty configuration
+    to mgmtd. SectionError for anything else that is no JSON object."""
+    if not body.strip(" \t\n\r"):
+        return {}
+    try:
+        data = json.loads(body)
+    except ValueError:
+        raise SectionError(lineno) from None
+    if not isinstance(data, dict):
+        raise SectionError(lineno)
+    return data
+
+
 def text_lines(text):
     """The lines of a file's classic text: those before its divider."""
     out = []
@@ -40,6 +66,32 @@ def text_lines(text):
             break
         out.append(line)
     return out
+
+
+FRR_VERSION_NOTE = (
+    "dropped, a configuration means the defaults of the release that reads it"
+)
+FRR_TRADITIONAL_NOTE = (
+    "dropped, traditional is the profile of a configuration that does not set it"
+)
+FRR_PROFILE_UNKNOWN = "a profile of defaults the model does not know"
+
+
+def frr_line(text):
+    """A line frr version or frr defaults, which no daemon takes: (the
+    profile it chooses, datacenter, traditional or None, the note on what
+    is dropped or None, the reason it is refused or None). None for every
+    other line."""
+    words = text.split()
+    if words[:2] == ["frr", "version"]:
+        return None, FRR_VERSION_NOTE, None
+    if words[:2] != ["frr", "defaults"]:
+        return None
+    if words[2:] == ["datacenter"]:
+        return "datacenter", None, None
+    if words[2:] == ["traditional"]:
+        return "traditional", FRR_TRADITIONAL_NOTE, None
+    return None, None, FRR_PROFILE_UNKNOWN
 
 
 # The families of `address-family AFI [SAFI]` and of `bgp default FAMILY`.
@@ -362,6 +414,14 @@ class Result:
         self.refusals = []
         self.bgp_lines = 0
         self.comments_dropped = 0
+        # the profile of defaults the file chose (frr defaults), None for
+        # traditional (the last line decides, as it did in the daemons),
+        # what was dropped of the frr lines and how many there were
+        self.profile = None
+        # (lineno, text) of the line that chose the profile, None for none
+        self.profile_line = None
+        self.notes = []
+        self.frr_lines = 0
         # the policy objects the BGP names: (lineno, text, kind, key, the
         # context of a route-map's binding or None)
         self.refs = []
@@ -1414,8 +1474,31 @@ class Reader:
 
     # ----------------------------------------------------------- top level
 
+    def _frr(self, lineno, text):
+        """The lines frr defaults and frr version (frr_line()): the profile
+        becomes the leaf of frr-defaults, the rest is dropped with a note.
+        False for another frr line."""
+        line = frr_line(text)
+        if line is None:
+            return False
+        self.res.frr_lines += 1
+        profile, note, refusal = line
+        if note:
+            self.res.notes.append("%d: %s: %s" % (lineno, text, note))
+        if refusal:
+            self.res.refuse(lineno, text, refusal)
+        if profile == "datacenter":
+            self.res.profile = profile
+            self.res.profile_line = (lineno, text)
+        elif profile == "traditional":
+            self.res.profile = None
+            self.res.profile_line = None
+        return True
+
     def _top(self, lineno, raw, text):
         words = text.split()
+        if words[:1] == ["frr"] and self._frr(lineno, text):
+            return
         if words[:2] == ["router", "bgp"]:
             self.res.bgp_lines += 1
             self.interface = None

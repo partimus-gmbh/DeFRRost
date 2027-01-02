@@ -5016,7 +5016,7 @@ void bgp_config_write_evpn_info(struct vty *vty, struct bgp *bgp, afi_t afi, saf
 						       sizeof(buf)));
 			}
 			vty_out(vty, "\n");
-		} else if (bgp->evpn_info->advertise_pip != SAVE_BGP_EVPN_ADVERTISE_PIP) {
+		} else if (bgp->evpn_info->advertise_pip != BGP_EVPN_ADVERTISE_PIP_DEFAULT) {
 			vty_out(vty, "  %sadvertise-pip\n",
 				bgp->evpn_info->advertise_pip ? "" : "no ");
 		}

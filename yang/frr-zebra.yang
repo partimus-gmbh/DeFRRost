@@ -44,6 +44,10 @@ module frr-zebra {
     prefix frr-vrf;
   }
 
+  import frr-defaults {
+    prefix frr-def;
+  }
+
   organization
     "FRRouting";
   contact
@@ -3071,18 +3075,34 @@ module frr-zebra {
 
       leaf resolve-via-default {
         type boolean;
+        frr-def:profile "frr-def:traditional" {
+          frr-def:value "true";
+        }
+        frr-def:profile "frr-def:datacenter" {
+          frr-def:value "false";
+        }
         description
-          "Resolve IPv4 nexthops via the default route. This is true by default
-           for traditional profile and false by default for datacenter profile.
-           Removing the leaf sets it back to the default value for the profile.";
+          "Next hop tracking and recursive routes resolve IPv4 next hops
+           through the default route ('ip nht resolve-via-default').
+           Profile default: traditional true, datacenter false. Unset, the
+           VRF follows the active profile, also when the profile
+           changes.";
       }
 
       leaf ipv6-resolve-via-default {
         type boolean;
+        frr-def:profile "frr-def:traditional" {
+          frr-def:value "true";
+        }
+        frr-def:profile "frr-def:datacenter" {
+          frr-def:value "false";
+        }
         description
-          "Resolve IPv6 nexthops via the default route. This is true by default
-           for traditional profile and false by default for datacenter profile.
-           Removing the leaf sets it back to the default value for the profile.";
+          "Next hop tracking and recursive routes resolve IPv6 next hops
+           through the default route ('ipv6 nht resolve-via-default').
+           Profile default: traditional true, datacenter false. Unset, the
+           VRF follows the active profile, also when the profile
+           changes.";
       }
 
       container table-range {

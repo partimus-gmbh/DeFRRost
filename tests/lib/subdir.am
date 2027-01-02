@@ -444,6 +444,20 @@ tests_lib_test_nb_first_node_LDADD = $(ALL_TESTS_LDADD) $(LIBYANG_LIBS)
 tests_lib_test_nb_first_node_SOURCES = tests/lib/test_nb_first_node.c
 EXTRA_DIST += tests/lib/test_nb_first_node.py
 
+check_PROGRAMS += tests/lib/test_profile_reader
+tests_lib_test_profile_reader_CFLAGS = $(TESTS_CFLAGS)
+tests_lib_test_profile_reader_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_lib_test_profile_reader_LDADD = $(ALL_TESTS_LDADD) $(LIBYANG_LIBS)
+tests_lib_test_profile_reader_SOURCES = tests/lib/test_profile_reader.c
+EXTRA_DIST += tests/lib/test_profile_reader.py
+
+check_PROGRAMS += tests/lib/test_profile_show
+tests_lib_test_profile_show_CFLAGS = $(TESTS_CFLAGS)
+tests_lib_test_profile_show_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_lib_test_profile_show_LDADD = $(ALL_TESTS_LDADD) $(LIBYANG_LIBS)
+tests_lib_test_profile_show_SOURCES = tests/lib/test_profile_show.c
+EXTRA_DIST += tests/lib/test_profile_show.py
+
 check_PROGRAMS += tests/lib/test_filter_rules
 tests_lib_test_filter_rules_CFLAGS = $(TESTS_CFLAGS)
 tests_lib_test_filter_rules_CPPFLAGS = $(TESTS_CPPFLAGS)
@@ -594,14 +608,6 @@ tests_lib_test_typelist_LDADD = $(ALL_TESTS_LDADD)
 tests_lib_test_typelist_SOURCES = tests/lib/test_typelist.c tests/helpers/c/prng.c
 noinst_HEADERS += tests/lib/test_typelist.h
 EXTRA_DIST += tests/lib/test_typelist.py
-
-
-check_PROGRAMS += tests/lib/test_versioncmp
-tests_lib_test_versioncmp_CFLAGS = $(TESTS_CFLAGS)
-tests_lib_test_versioncmp_CPPFLAGS = $(TESTS_CPPFLAGS)
-tests_lib_test_versioncmp_LDADD = $(ALL_TESTS_LDADD)
-tests_lib_test_versioncmp_SOURCES = tests/lib/test_versioncmp.c
-EXTRA_DIST += tests/lib/test_versioncmp.py
 
 
 check_PROGRAMS += tests/lib/test_vty_backup

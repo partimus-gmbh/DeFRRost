@@ -89,6 +89,8 @@ struct mgmt_be_client_adapter **mgmt_be_adapters_by_id;
  */
 static const char *const mgmtd_config_xpaths[] = {
 	"/frr-logging:logging",
+	/* the profile of defaults, also mgmtd's (defaults_nb.h) */
+	"/frr-defaults:defaults",
 };
 
 

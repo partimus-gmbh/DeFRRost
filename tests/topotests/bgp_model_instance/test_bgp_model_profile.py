@@ -4,44 +4,65 @@
 # Copyright (c) 2026 Robin Christ for partimus GmbH
 #
 """
-The profile of defaults (`frr defaults`) and its version (`frr version`)
-against the instances of the BGP model that exist already.
+The profile of defaults, the leaf /frr-defaults:defaults/profile, at run
+time.
 
-r1 runs bgpd in model mode (bgpd --model). What the tree does not write is
-the default of the profile as it is now: a change of the profile or its
-version reaches every instance of the model in the same step, the base
-instance and a view, and a value the tree writes stays. That also holds
-when bgpd restarts, takes the instance from mgmtd and only then the profile
-from the configuration file.
+r1 runs bgpd in model mode (bgpd --model) and zebra. The leaf is set and
+deleted through the native edit and the MD-CLI, and through the YANG
+section of a file (vtysh -f): unset means traditional, a change reaches
+bgpd and zebra at once (profile_lib.py says how each is read). What the
+bgp tree does not write is the default of the profile as it is now: the
+base instance and a view follow a change, a value the tree writes stays.
+A file with `yang-config json replace` and no leaf puts the profile back
+to traditional. The text line `frr defaults` exists in no daemon: a file
+that carries it fails, the profile stays. A profile the identities do not
+know is refused.
 
-bgpd's state is read from `show bgp state-text`. It compares with the
-profile as it is now (the SAVE_ values of bgpd/bgp_vty.c): a value that
-follows the profile is not shown, one that does not is shown as the
-classic line.
+bgpd's switches are also read from `show bgp state-text`: it compares
+with the profile as it is now, so a value that follows the profile is not
+shown, one that does not is shown as the classic line.
 """
 
-import json
+import os
+import sys
 
 import pytest
-from lib.mgmt_edit import config, edit_ok, edits_ok
+from lib.md_cli import md_ok
+from lib.mgmt_edit import edit_ok, edit_refused
 from lib.topogen import Topogen
 from lib.topotest import write_daemon_file
 from munet.testing.util import retry
+
+CWD = os.path.dirname(os.path.realpath(__file__))
+sys.path.append(CWD)
+
+# pylint: disable=C0413
+from profile_lib import (
+    BGP,
+    DEFAULTS,
+    FRR_CONF,
+    MODULE,
+    PEER_BASE,
+    PEER_VIEW,
+    VIEW,
+    backoff,
+    hold,
+    instances_ok,
+    running_profile,
+    section,
+    set_profile,
+    wait_bgpd,
+    with_section,
+    zebra_ok,
+)
 
 pytestmark = [
     pytest.mark.bgpd,
     pytest.mark.mgmtd,
 ]
 
-# the BGP of l3vpn default, the instance of the default VRF
-BGP = "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp"
-# the top of the model: the views and all-instances, never an instance
-TOP = "/frr-bgp:bgp"
-MODULE = "frr-bgp:bgp"
 # the key of the base instance in blocks()
 BASE = ""
-VIEW = "v1"
-FRR_CONF = "/etc/frr/frr.conf"
 
 
 @pytest.fixture(scope="module")
@@ -55,20 +76,6 @@ def tgen(request):
     tgen.stop_topology()
 
 
-def local_as(router):
-    "The AS of the base instance of router, None when it has none."
-    try:
-        return json.loads(router.vtysh_cmd("show ip bgp json")).get("localAS")
-    except ValueError:
-        return None
-
-
-@retry(retry_timeout=30)
-def wait_local_as(router, want):
-    got = local_as(router)
-    return None if got == want else "AS %s where %s was due" % (got, want)
-
-
 def adapters(router):
     return router.vtysh_cmd("show mgmt backend-adapter all")
 
@@ -77,12 +84,6 @@ def adapters(router):
 def wait_backend(router):
     out = adapters(router)
     return None if "bgpd" in out else "bgpd is no backend of mgmtd: %s" % out
-
-
-@retry(retry_timeout=30)
-def wait_no_backend(router):
-    out = adapters(router)
-    return None if "bgpd" not in out else "bgpd is still a backend of mgmtd: %s" % out
 
 
 def blocks(router):
@@ -132,39 +133,36 @@ NOT_FOLLOWED_DATACENTER = [
     "no bgp deterministic-med",
 ]
 
-# Lines the classic writer prints for an instance that follows the profile
-# traditional of a configuration written by FRR 7.0: each of these defaults
-# changed after 7.0 (bgpd/bgp_vty.c, the FRR_CFG_DEFAULT_BOOL with a
-# match_version), and the writer compares with the defaults of this version.
-FOLLOWED_VERSION_7_0 = [
-    "no bgp network import-check",
-    "no bgp ebgp-requires-policy",
-    "no bgp suppress-duplicates",
-    "no bgp graceful-restart notification",
-    "no bgp hard-administrative-reset",
-    "no bgp enforce-first-as",
-]
+
+# the bgp tree of instances_ok(), for a section that replaces the model
+TREE = {
+    "frr-services:services": {
+        "l3vpn": [
+            {
+                "name": "default",
+                "frr-bgp:bgp": {
+                    "autonomous-system": 65001,
+                    "neighbor": [{"address": "192.0.2.2", "remote-as": 65002}],
+                },
+            }
+        ]
+    },
+    "frr-bgp:bgp": {
+        "view": [
+            {
+                "name": VIEW,
+                "autonomous-system": 65100,
+                "neighbor": [{"address": "192.0.2.3", "remote-as": 65003}],
+            }
+        ]
+    },
+}
 
 
-def profile(router, name):
-    "Set the profile of defaults in every daemon of router."
-    config(router, "configure terminal\nfrr defaults %s\n" % name)
-
-
-def version(router, number):
-    "Set the version of the defaults in every daemon of router."
-    config(router, "configure terminal\nfrr version %s\n" % number)
-
-
-def running_version(router):
-    "The version the running configuration is written by (lib/command.c)."
-    found = [
-        line.split()[2]
-        for line in router.vtysh_cmd("show running-config").splitlines()
-        if line.startswith("frr version ")
-    ]
-    assert found, "no frr version line in the running configuration"
-    return found[0]
+def profile_is(router, profile):
+    "bgpd and zebra hold profile, mgmtd's running holds the leaf as set."
+    assert wait_bgpd(router, profile) is None
+    zebra_ok(router, profile)
 
 
 def test_bgpd_is_a_backend_in_model_mode(tgen):
@@ -173,34 +171,90 @@ def test_bgpd_is_a_backend_in_model_mode(tgen):
     assert wait_backend(tgen.gears["r1"]) is None
 
 
-def test_the_instances_follow_a_change_of_the_profile(tgen):
-    """No timers are written: after `frr defaults datacenter` the base
-    instance and the view hold the timers and switches of datacenter, and
-    after `frr defaults traditional` those of traditional again."""
+def test_unset_is_traditional(tgen):
+    """No leaf: bgpd and zebra hold traditional."""
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1 = tgen.gears["r1"]
-    view = {"name": VIEW, "autonomous-system": 65100}
-    edits_ok(
+    instances_ok(r1)
+    assert wait_instances(r1) is None
+    assert running_profile(r1) is None
+    profile_is(r1, "traditional")
+
+
+def test_each_profile_and_unset_again(tgen):
+    """datacenter, traditional written, then the leaf deleted: bgpd and
+    zebra follow each step."""
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    r1 = tgen.gears["r1"]
+    for profile in ("datacenter", "traditional", "datacenter"):
+        set_profile(r1, profile)
+        assert running_profile(r1) == profile
+        profile_is(r1, profile)
+    set_profile(r1, None)
+    assert running_profile(r1) is None
+    profile_is(r1, "traditional")
+
+
+def test_the_md_cli_sets_and_deletes_it(tgen):
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    r1 = tgen.gears["r1"]
+    md_ok(
         r1,
         [
-            ("merge", BGP, {MODULE: {"autonomous-system": 65001}}),
-            ("merge", TOP, {MODULE: {"view": [view]}}),
+            "edit-config exclusive",
+            "/configure defaults profile datacenter",
+            "commit",
+            "quit-config",
         ],
     )
-    assert wait_instances(r1) is None
+    assert running_profile(r1) == "datacenter"
+    profile_is(r1, "datacenter")
+    md_ok(
+        r1,
+        [
+            "edit-config exclusive",
+            "delete /configure defaults profile",
+            "commit",
+            "quit-config",
+        ],
+    )
+    assert running_profile(r1) is None
+    profile_is(r1, "traditional")
+
+
+def test_an_unknown_profile_is_refused(tgen):
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    r1 = tgen.gears["r1"]
+    data = {"frr-defaults:defaults": {"profile": "frr-defaults:bogus"}}
+    edit_refused(r1, "merge", DEFAULTS, data, "bogus", DEFAULTS)
+    assert running_profile(r1) is None
+    profile_is(r1, "traditional")
+
+
+def test_the_instances_follow_a_change_of_the_profile(tgen):
+    """No timers are written: under datacenter the base instance and the
+    view hold the timers and switches of datacenter, under traditional
+    those of traditional again."""
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    r1 = tgen.gears["r1"]
     for name, lines in blocks(r1).items():
         assert timers(lines) == [], (name, lines)
 
-    profile(r1, "datacenter")
+    set_profile(r1, "datacenter")
+    assert wait_bgpd(r1, "datacenter") is None
     got = blocks(r1)
     for name in (BASE, VIEW):
-        # no "timers bgp 60 180" and no switches
         shown = [line for line in NOT_FOLLOWED_DATACENTER if line in got[name]]
         assert shown == [], (name, got[name])
         assert timers(got[name]) == [], (name, got[name])
 
-    profile(r1, "traditional")
+    set_profile(r1, None)
+    assert wait_bgpd(r1, "traditional") is None
     got = blocks(r1)
     for name in (BASE, VIEW):
         assert timers(got[name]) == [], (name, got[name])
@@ -216,80 +270,140 @@ def test_a_written_timer_stays_at_a_change_of_the_profile(tgen):
     edit_ok(r1, "merge", BGP, {MODULE: written})
     assert timers(blocks(r1)[BASE]) == ["timers bgp 10 30"]
 
-    profile(r1, "datacenter")
+    set_profile(r1, "datacenter")
+    assert wait_bgpd_view(r1, 9) is None
     got = blocks(r1)
     assert timers(got[BASE]) == ["timers bgp 10 30"], got[BASE]
-    # no "timers bgp 60 180"
     assert timers(got[VIEW]) == [], got[VIEW]
 
-    profile(r1, "traditional")
+    set_profile(r1, "traditional")
+    assert wait_bgpd_view(r1, 180) is None
     got = blocks(r1)
     assert timers(got[BASE]) == ["timers bgp 10 30"], got[BASE]
     assert timers(got[VIEW]) == [], got[VIEW]
     edit_ok(r1, "delete", BGP + "/neighbor-defaults/timers")
+    set_profile(r1, None)
     assert timers(blocks(r1)[BASE]) == []
+    assert wait_bgpd(r1, "traditional") is None
 
 
-def test_the_instances_follow_a_change_of_the_version(tgen):
-    """`frr version 7.0` gives the defaults of a configuration written by
-    7.0, and the instances take them; the version of the running build gives
-    those of now again."""
+@retry(retry_timeout=30)
+def wait_bgpd_view(router, seconds):
+    got = hold(router, VIEW, PEER_VIEW)
+    return None if got == seconds else "the view's neighbor holds %s s" % got
+
+
+@retry(retry_timeout=30)
+def wait_backoff(router, want):
+    "The neighbors of the base instance and the view resolve the backoff as want."
+    got = (backoff(router, None, PEER_BASE), backoff(router, VIEW, PEER_VIEW))
+    return None if got == want else "the neighbors resolve the backoff as %s" % (got,)
+
+
+def test_a_neighbor_default_follows_the_profile(tgen):
+    """The connect retry backoff of neighbor-defaults, a leaf the neighbors
+    inherit: unset, the neighbors of the base instance (an l3vpn) and of
+    the view follow the profile. Written on the base instance, its
+    neighbor keeps it and the view's follows."""
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1 = tgen.gears["r1"]
-    now = running_version(r1)
-    got = blocks(r1)
-    for name in (BASE, VIEW):
-        shown = [line for line in FOLLOWED_VERSION_7_0 if line in got[name]]
-        assert shown == [], (name, got[name])
+    assert wait_backoff(r1, (True, True)) is None
+    set_profile(r1, "datacenter")
+    assert wait_backoff(r1, (False, False)) is None
+    written = {"neighbor-defaults": {"timers": {"connect-retry-backoff": True}}}
+    edit_ok(r1, "merge", BGP, {MODULE: written})
+    assert wait_backoff(r1, (True, False)) is None
+    set_profile(r1, "traditional")
+    assert wait_backoff(r1, (True, True)) is None
+    edit_ok(
+        r1,
+        "merge",
+        BGP,
+        {MODULE: {"neighbor-defaults": {"timers": {"connect-retry-backoff": False}}}},
+    )
+    assert wait_backoff(r1, (False, True)) is None
+    edit_ok(r1, "delete", BGP + "/neighbor-defaults/timers/connect-retry-backoff")
+    set_profile(r1, None)
+    assert wait_backoff(r1, (True, True)) is None
 
-    version(r1, "7.0")
-    got = blocks(r1)
-    for name in (BASE, VIEW):
-        # all of them are shown
-        missing = [line for line in FOLLOWED_VERSION_7_0 if line not in got[name]]
-        assert missing == [], (name, got[name])
 
-    version(r1, now)
-    got = blocks(r1)
-    for name in (BASE, VIEW):
-        shown = [line for line in FOLLOWED_VERSION_7_0 if line in got[name]]
-        assert shown == [], (name, got[name])
+def load(router, text):
+    "vtysh -f a file with text: (exit status, output)."
+    path = "/tmp/profile.conf"
+    write_daemon_file(router, path, text)
+    status, out, err = router.net.cmd_status("vtysh -f %s" % path, warn=False)
+    return status, out + err
 
 
-def test_the_profile_of_the_file_after_a_restart_of_bgpd(tgen):
-    """The order of a restart of bgpd alone: bgpd takes the instance from
-    mgmtd with the profile it starts with (traditional), then the load of
-    frr.conf gives it `frr defaults datacenter`. The load of the file is
-    held back (skip_unified_vtysh) until the instances run, so the order is
-    forced. The instances hold the timers of datacenter after the load."""
+def test_the_section_of_a_file_sets_it(tgen):
+    """A file whose section sets datacenter: bgpd and zebra follow. The
+    same file with `yang-config json replace` and no leaf: traditional
+    again, which is what a replace of the model-driven part means."""
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1 = tgen.gears["r1"]
-    original = r1.cmd_raises("cat %s" % FRR_CONF)
-    write_daemon_file(r1, FRR_CONF, "frr defaults datacenter\n" + original)
-    try:
-        r1.net.skip_unified_vtysh = True
-        try:
-            r1.net.killRouterDaemons(["bgpd"])
-            assert wait_no_backend(r1) is None
-            r1.net.startRouterDaemons(["bgpd"])
-        finally:
-            r1.net.skip_unified_vtysh = False
-        assert wait_backend(r1) is None
-        assert wait_local_as(r1, 65001) is None
-        assert wait_instances(r1) is None
+    status, out = load(r1, with_section("!", section("datacenter")))
+    assert status == 0, out
+    assert running_profile(r1) == "datacenter"
+    profile_is(r1, "datacenter")
 
-        status, out, err = r1.net.cmd_status("vtysh -f %s" % FRR_CONF, warn=False)
-        what = "the load of %s: exit %s" % (FRR_CONF, status)
-        assert status == 0, "%s\n%s" % (what, out + err)
-        got = blocks(r1)
-        for name in (BASE, VIEW):
-            # no "timers bgp 60 180"
-            assert timers(got[name]) == [], (name, got[name])
-    finally:
-        write_daemon_file(r1, FRR_CONF, original)
-        profile(r1, "traditional")
-    got = blocks(r1)
-    for name in (BASE, VIEW):
-        assert timers(got[name]) == [], (name, got[name])
+    # the replace takes the bgp tree too: give it back in the same section
+    status, out = load(r1, with_section("!", TREE, replace=True))
+    assert status == 0, out
+    assert running_profile(r1) is None
+    profile_is(r1, "traditional")
+
+
+def test_the_text_line_fails(tgen):
+    """`frr defaults datacenter` in a file is an unknown command: the load
+    fails and names it, the profile stays."""
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    r1 = tgen.gears["r1"]
+    status, out = load(r1, "frr defaults datacenter\n")
+    assert status != 0, out
+    assert "Unknown command" in out and "frr defaults" in out, out
+    assert running_profile(r1) is None
+    profile_is(r1, "traditional")
+    status, out = load(r1, "frr version 10.0\n")
+    assert status != 0, out
+    assert "Unknown command" in out, out
+
+
+RELOAD = "/usr/lib/frr/frr-reload.py"
+
+
+def reload(router, mode, text):
+    "frr-reload.py --mode on a file with text: (exit status, output)."
+    path = "/tmp/profile-reload.conf"
+    write_daemon_file(router, path, text)
+    status, out, err = router.net.cmd_status(
+        "%s --%s %s" % (RELOAD, mode, path), warn=False
+    )
+    return status, out + err
+
+
+def test_frr_reload_keeps_the_profile(tgen):
+    """A reload of a file whose section sets datacenter: bgpd and zebra
+    follow, and a preview of the same file finds nothing to load, so the
+    leaf makes no perpetual difference. The file without the leaf puts the
+    profile back to traditional."""
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    r1 = tgen.gears["r1"]
+    text = r1.cmd_raises("cat " + FRR_CONF)
+    data = dict(TREE)
+    data.update(section("datacenter"))
+    status, out = reload(r1, "reload", with_section(text, data))
+    assert status == 0, out
+    assert running_profile(r1) == "datacenter"
+    profile_is(r1, "datacenter")
+    status, out = reload(r1, "test", with_section(text, data))
+    assert status == 0, out
+    assert "YANG Section To Load" not in out, out
+
+    status, out = reload(r1, "reload", with_section(text, TREE))
+    assert status == 0, out
+    assert running_profile(r1) is None
+    profile_is(r1, "traditional")

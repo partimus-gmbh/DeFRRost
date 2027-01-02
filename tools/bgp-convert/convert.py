@@ -21,7 +21,7 @@ gets its policy converted alone ("policy only"), its BGP and its test
 programs left as they are. -o DIR writes the converted files
 under DIR/SUITE/, --write writes them into the suites. --validate checks
 every section with yanglint against the YANG modules in the given
-directories (frr-bgp, frr-services and what they import). --black BLACK
+directories (the modules the section names and what they import). --black BLACK
 formats the test programs written with that black (the edits the
 run-time stage writes are one line each).
 """
@@ -37,6 +37,7 @@ import tempfile
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import conffile  # noqa: E402
+import model  # noqa: E402
 import suite  # noqa: E402
 
 SECTION_SPLIT = "\n" + conffile.DIVIDER + "\n"
@@ -56,28 +57,21 @@ def cmd_file(args):
 
 
 def validate(text, yang_dirs):
-    """yanglint's complaint about a section, or None when it validates."""
+    """yanglint's complaint about a section, or None when it validates. A
+    section that holds configuration of a module that is not model-driven
+    is refused before, as mgmtd refuses it, whatever the schema says."""
     doc = text.split(SECTION_SPLIT, 1)[1]
+    data = json.loads(doc)
+    modules = {name.split(":", 1)[0] for name in data}
+    legacy = sorted(m for m in modules if not model.model_driven(m, yang_dirs))
+    if legacy:
+        return "the section holds configuration of %s, not model-driven" % ", ".join(
+            legacy
+        )
     paths = []
     for d in yang_dirs:
         paths += ["-p", d]
-    mods = []
-    for name in (
-        "frr-bgp.yang",
-        "frr-services.yang",
-        "frr-route-map.yang",
-        "frr-bgp-route-map.yang",
-        "frr-filter.yang",
-        "frr-bgp-policy.yang",
-        "frr-ospf-route-map.yang",
-        "frr-ospf6-route-map.yang",
-        "frr-pim-route-map.yang",
-        "frr-zebra-route-map.yang",
-    ):
-        for d in yang_dirs:
-            if os.path.exists(os.path.join(d, name)):
-                mods.append(os.path.join(d, name))
-                break
+    mods = model.module_files(data, yang_dirs)
     with tempfile.NamedTemporaryFile("w", suffix=".json") as tmp:
         tmp.write(doc)
         tmp.flush()
