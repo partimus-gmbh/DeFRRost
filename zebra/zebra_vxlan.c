@@ -2476,6 +2476,7 @@ static int zl3vni_send_add_to_client(struct zebra_l3vni *zl3vni)
 			   &vrr_rmac, &source, zebra_route_string(client->proto));
 
 	client->l3vniadd_cnt++;
+	zl3vni->told = true;
 	return zserv_send_message(client, s);
 }
 
@@ -2486,6 +2487,8 @@ static int zl3vni_send_del_to_client(struct zebra_l3vni *zl3vni)
 {
 	struct stream *s = NULL;
 	struct zserv *client = NULL;
+
+	zl3vni->told = false;
 
 	client = zserv_find_client(ZEBRA_ROUTE_BGP, 0);
 	/* BGP may not be running. */
@@ -6798,6 +6801,7 @@ static int zebra_evpn_cfg_clean_up(struct zserv *client)
 			return 0;
 		/* what it asked for and did not get yet goes with it, nothing of another session */
 		zevpn_book_client_gone(&zevpn_full, client);
+		zevpn_told_end();
 		if (DYNAMIC_CLIENT_GR_DISABLED(client)) {
 			if (IS_ZEBRA_DEBUG_EVENT)
 				zlog_debug(

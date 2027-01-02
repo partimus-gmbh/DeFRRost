@@ -430,8 +430,12 @@ static void zevpn_l2_state(const struct zebra_evpn_why *why, const struct zevpn_
 		st->reason = "carrier not a bridge port";
 		return;
 	}
-	if (zebra_vxlan_if_vlan_unmapped(zif, e->vni))
+	if (zebra_vxlan_if_vlan_unmapped(zif, e->vni)) {
 		st->reason = "no access VLAN";
+		return;
+	}
+	if (!zevpn->pair.held)
+		st->reason = "bridge unsettled";
 }
 
 static void zevpn_l3_state(const struct zebra_evpn_why *why, const struct zevpn_inst_entry *e,

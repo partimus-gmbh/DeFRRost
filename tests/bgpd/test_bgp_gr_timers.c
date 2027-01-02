@@ -295,6 +295,30 @@ static void run_for(long msec)
 		event_call(&event);
 }
 
+/*
+ * A selection deferral that ends by its timer gives back what the timer
+ * carried, also where nothing is left to select and a route is advertised
+ * only after its installation.
+ */
+static void deferral_expires_case(void)
+{
+	struct bgp *bgp = made(BGP(""));
+	struct graceful_restart_info *gr_info = &bgp->gr_info[AFI_IP][SAFI_UNICAST];
+	size_t before = mtype_stats_alloc(MTYPE_TMP);
+
+	SET_FLAG(bgp->flags, BGP_FLAG_SUPPRESS_FIB_PENDING);
+	bgp->select_defer_time = 0;
+	bgp_gr_start_all_deferral_timers(bgp);
+	run_for(100);
+	check("selection deferral that expires: the wait ended",
+	      gr_info->select_defer_over && !gr_info->t_select_deferral);
+	check("selection deferral that expires: its argument is freed",
+	      mtype_stats_alloc(MTYPE_TMP) == before);
+	UNSET_FLAG(bgp->flags, BGP_FLAG_SUPPRESS_FIB_PENDING);
+	if (!model_committed(NULL))
+		exit(1);
+}
+
 /* The session of peer ends as one that can restart, with a restart time of 0. */
 static void session_ends_with_restart(struct peer *peer, uint32_t llgr_stale_time)
 {
@@ -358,6 +382,7 @@ int main(void)
 	other_instance_case();
 	walk_at_the_end_case();
 	start_after_the_end_case();
+	deferral_expires_case();
 	restart_expiry_case(false, 0);
 	restart_expiry_case(false, 1);
 	restart_expiry_case(true, 0);

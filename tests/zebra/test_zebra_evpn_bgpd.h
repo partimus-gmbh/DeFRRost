@@ -68,6 +68,11 @@ extern void link_gone(const struct interface *vx);
 struct link_says {
 	const char *name;
 	ifindex_t ifindex;
+	/* it is deleted */
+	bool gone;
+	/* a bridge: it filters VLANs, and its MAC address ends with mac, 0: with its index */
+	bool filters;
+	uint8_t mac;
 	/* 0: a bridge, else the VNI, the local address and the group, NULL for none */
 	vni_t vni;
 	/* a single VXLAN device, which has no VNI and no group of its own */

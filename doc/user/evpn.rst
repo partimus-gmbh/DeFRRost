@@ -3517,7 +3517,9 @@ with optional ``json`` and ``json brief``) is documented in the BGP chapter,
    VRF``, ``no instance``, ``carrier down``,
    ``carrier not a bridge port``, ``no access VLAN`` (the carrier's bridge
    filters VLANs and the VNI has no VLAN on the port, zebra then withdraws
-   the instance), and for an L3 instance ``Linux VRF not active``, ``Linux
+   the instance), ``bridge unsettled`` (the carrier was bound while its last
+   message named a bridge that zebra did not know yet, zebra announces the
+   instance once it does), and for an L3 instance ``Linux VRF not active``, ``Linux
    VRF not found by its id`` (another VRF has the same ID), ``Linux VRF not
    taken up yet`` (as for the underlay) or the L3VNI's down reason. Live is a local
    state: it says nothing about what bgpd has. An L2 instance also shows

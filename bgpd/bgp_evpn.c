@@ -7296,8 +7296,7 @@ uint16_t bgp_deferred_path_selection(struct bgp *bgp, afi_t afi, safi_t safi,
 		if (!CHECK_FLAG(dest->flags, BGP_NODE_SELECT_DEFER))
 			continue;
 
-		UNSET_FLAG(dest->flags, BGP_NODE_SELECT_DEFER);
-		bgp->gr_info[afi][safi].gr_deferred--;
+		bgp_dest_defer_end(dest);
 
 		if (evpn_select) {
 			struct bgp_path_info *pi = bgp_dest_get_bgp_path_info(dest);
@@ -7314,7 +7313,10 @@ uint16_t bgp_deferred_path_selection(struct bgp *bgp, afi_t afi, safi_t safi,
 				pi = pi->next;
 			}
 
-			evpn_route_select_install(bgp, vpn, dest, bgp_dest_get_bgp_path_info(dest));
+			/* its last path can be gone while another user holds dest */
+			pi = bgp_dest_get_bgp_path_info(dest);
+			if (pi)
+				evpn_route_select_install(bgp, vpn, dest, pi);
 		} else
 			bgp_process_main_one(bgp, dest, afi, safi);
 
@@ -7352,9 +7354,8 @@ static void bgp_evpn_handle_deferred_bestpath_per_vni(struct hash_bucket *bucket
 	if (!bgp->gr_info[afi][safi].gr_deferred || ctx->cnt >= BGP_MAX_BEST_ROUTE_SELECT)
 		return;
 
-	ctx->cnt += bgp_deferred_path_selection(bgp, afi, safi, vpn->mac_table, ctx->cnt, vpn,
-						true);
-	ctx->cnt += bgp_deferred_path_selection(bgp, afi, safi, vpn->ip_table, ctx->cnt, vpn, true);
+	ctx->cnt = bgp_deferred_path_selection(bgp, afi, safi, vpn->mac_table, ctx->cnt, vpn, true);
+	ctx->cnt = bgp_deferred_path_selection(bgp, afi, safi, vpn->ip_table, ctx->cnt, vpn, true);
 }
 
 void bgp_evpn_handle_deferred_bestpath_for_vnis(struct bgp *bgp, uint16_t cnt)

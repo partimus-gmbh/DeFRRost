@@ -2194,6 +2194,7 @@ static struct bgp_evpn_es *bgp_evpn_es_new(struct bgp *bgp, const esi_t *esi)
 	/* Initialize the ES routing table */
 	es->route_table = bgp_table_init(bgp, AFI_L2VPN, SAFI_EVPN);
 	es->route_table->owner_selects = true;
+	es->route_table->never_defers = true;
 
 	/* Add to rb_tree */
 	RB_INSERT(bgp_es_rb_head, &bgp_mh_info->es_rb_tree, es);

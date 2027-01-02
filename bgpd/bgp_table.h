@@ -97,6 +97,13 @@ struct bgp_table {
 	 * Every other table queues the destination (bgp_process()).
 	 */
 	bool owner_selects;
+	/*
+	 * No destination of the table waits for the end of a graceful restart
+	 * (bgp_dest_set_defer_flag()): the walk of that end does not come to
+	 * this table. Set for the table of an ES, whose routes are selected as
+	 * they come.
+	 */
+	bool never_defers;
 };
 
 DECLARE_LIST(bgp_emptied_rd_tables, struct bgp_table, emptied_item);
@@ -190,7 +197,17 @@ struct bgp_dest {
 
 DECLARE_LIST(zebra_announce, struct bgp_bp_install_node, zai);
 
-extern void bgp_delete_listnode(struct bgp_dest *dest);
+/*
+ * The selection of dest waits for the end of a graceful restart, or no
+ * longer: the mark BGP_NODE_SELECT_DEFER of dest and the count of its table's
+ * instance and family (gr_deferred) change in these two functions only, so
+ * the count is the number of marked destinations. The wait of the family ends
+ * when it is 0. bgp_dest_free() takes a marked destination out, whichever way
+ * its last lock goes.
+ */
+extern void bgp_dest_defer(struct bgp_dest *dest);
+extern void bgp_dest_defer_end(struct bgp_dest *dest);
+
 /*
  * bgp_table_iter_t
  *

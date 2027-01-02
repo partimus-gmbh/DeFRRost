@@ -499,6 +499,27 @@ def test_router_mac_after_the_source_family_changed():
     _expect(functools.partial(_hops, pe1), both, "next hops of red with both VTEPs")
 
 
+def test_l3vni_that_is_down_gets_another_address():
+    """br500 is the SVI of red's L3VNI until it filters VLANs. The device of the
+    L3VNI gets another address then: pe2 keeps no route of red from the address
+    before. It is the SVI again, and the routes come from the address of now"""
+    tgen = get_topogen()
+    pe1, pe2 = tgen.gears["pe1"], tgen.gears["pe2"]
+    route = functools.partial(_next_hops, pe2, 5, "[10.100.1.1]")
+
+    _expect(route, ["10.0.0.1"], "red's route of pe1 at pe2")
+    pe1.cmd_raises("ip link set br500 type bridge vlan_filtering 1")
+    pe1.cmd_raises("ip link set vx500 type vxlan local 10.0.0.21")
+    _expect(route, [], "red's route of pe1, its L3VNI has no SVI")
+    assert _vni(pe1, 500, "downReason") == "no-svi", "the L3VNI is down"
+
+    pe1.cmd_raises("ip link set br500 type bridge vlan_filtering 0")
+    for source in ("10.0.0.31", "10.0.0.1"):
+        pe1.cmd_raises("ip link set vx500 type vxlan local " + source)
+        _expect(route, [source], "red's route of pe1 at pe2, the SVI is back")
+    _expect(functools.partial(_hops, pe1), ["10.0.0.2", "10.0.0.3"], "next hops of red")
+
+
 def _underlay(pe, vni):
     end = _vni(pe, vni, "endpoint") or {}
     return tuple(end.get(k) for k in ("underlay", "underlayVrf", "declaredUnderlayVrf"))

@@ -129,7 +129,7 @@ static void decide_vrf(struct zevpn_ep *ep, const struct zevpn_ep_facts *f)
 		return;
 
 	at = f->record(ep->link, f->arg);
-	for (int steps = 0; at && steps <= ZEVPN_EP_MASTERS_MAX; steps++) {
+	for (int masters = 0; at; masters++) {
 		if (at->kind == ZEBRA_IF_VRF) {
 			ep->vrf_known = true;
 			ep->vrf = at->ifindex;
@@ -140,6 +140,8 @@ static void decide_vrf(struct zevpn_ep *ep, const struct zevpn_ep_facts *f)
 			ep->vrf = VRF_DEFAULT;
 			return;
 		}
+		if (masters == ZEVPN_EP_MASTERS_MAX)
+			return;
 		at = master_of(f, at);
 	}
 }
@@ -225,7 +227,8 @@ struct zevpn_ep_look zevpn_ep_effects(const struct zevpn_ep_pair *held, const st
 {
 	struct zevpn_ep_look look = { .before = *held, .now = *held };
 	bool l3 = state->kind == ZEVPN_INST_L3;
-	bool source_differs, group_differs;
+	bool can_be_told = state->bound && state->up && state->selected;
+	bool source_differs, group_differs, withdraw;
 
 	if (state->bound && !state->settled)
 		return look;
@@ -246,9 +249,9 @@ struct zevpn_ep_look zevpn_ep_effects(const struct zevpn_ep_pair *held, const st
 	if (!look.changed)
 		return look;
 
-	if (l3 && source_differs && held->held && state->up &&
-	    state->announcer != ZEVPN_EP_BY_CALLER)
-		effect_add(&look, ZEVPN_EP_L3_WITHDRAW);
+	withdraw = state->told && (l3 ? source_differs || !state->bound : !can_be_told);
+	if (withdraw)
+		effect_add(&look, ZEVPN_EP_WITHDRAW);
 	if (!l3 && (source_differs || group_differs)) {
 		if (zevpn_ep_pim(held))
 			effect_add(&look, ZEVPN_EP_PIM_LEAVE);
@@ -260,7 +263,9 @@ struct zevpn_ep_look zevpn_ep_effects(const struct zevpn_ep_pair *held, const st
 		effect_add(&look, ZEVPN_EP_RMACS);
 	if (!l3 && source_differs)
 		effect_add(&look, ZEVPN_EP_BASE);
-	if (state->bound && state->up && state->selected && state->announcer == ZEVPN_EP_BY_LOOK)
+	/* an L3 instance that was withdrawn can have another SVI now, and be up on that */
+	if (state->announcer == ZEVPN_EP_BY_LOOK &&
+	    (can_be_told || (l3 && withdraw && state->bound && state->selected)))
 		effect_add(&look, ZEVPN_EP_ANNOUNCE);
 	if (l3 && source_differs && state->single)
 		effect_add(&look, ZEVPN_EP_NEXTHOPS);
