@@ -23,9 +23,9 @@ extern void route_delete(struct pbr_nexthop_group_cache *pnhgc,
 
 extern void pbr_send_rnh(struct nexthop *nhop, bool reg);
 
-extern bool pbr_send_pbr_map(struct pbr_map_sequence *pbrms,
-			     struct pbr_map_interface *pmi, bool install,
-			     bool changed);
+/* Bring zebra to install, or to no rule. changed: also over the same rule */
+extern void pbr_send_pbr_map(struct pbr_map_sequence *pbrms, struct pbr_map_interface *pmi,
+			     bool install, bool changed);
 
 extern struct pbr_interface *pbr_if_new(struct interface *ifp);
 

@@ -28,6 +28,7 @@
 #include "pbr_nht.h"
 #include "pbr_map.h"
 #include "pbr_memory.h"
+#include "pbr_rule_state.h"
 #include "pbr_zebra.h"
 #include "pbr_debug.h"
 #include "pbr_vrf.h"
@@ -181,7 +182,6 @@ static int rule_notify_owner(ZAPI_CALLBACK_ARGS)
 	struct pbr_map_sequence *pbrms;
 	struct pbr_map_interface *pmi;
 	char ifname[IFNAMSIZ + 1];
-	uint64_t installed;
 
 	if (!zapi_rule_notify_decode(zclient->ibuf, &seqno, &priority, &unique,
 				     ifname, &note))
@@ -196,25 +196,10 @@ static int rule_notify_owner(ZAPI_CALLBACK_ARGS)
 		return 0;
 	}
 
-	installed = 1ULL << pmi->install_bit;
-
-	switch (note) {
-	case ZAPI_RULE_FAIL_INSTALL:
-		pbrms->installed &= ~installed;
-		break;
-	case ZAPI_RULE_INSTALLED:
-		pbrms->installed |= installed;
-		break;
-	case ZAPI_RULE_FAIL_REMOVE:
-		/* Don't change state on rule removal failure */
-		break;
-	case ZAPI_RULE_REMOVED:
-		pbrms->installed &= ~installed;
-		break;
-	}
+	pbr_rule_answered(pbrms_rule(pbrms, pmi), note);
 
 	DEBUGD(&pbr_dbg_zebra, "%s: Received %s: %" PRIu64, __func__,
-	       zapi_rule_notify_owner2str(note), pbrms->installed);
+	       zapi_rule_notify_owner2str(note), pbrms_installed(pbrms));
 
 	pbr_map_final_interface_deletion(pbrms->parent, pmi);
 
@@ -227,6 +212,7 @@ static void zebra_connected(struct zclient *zclient)
 
 	zebra_route_notify_send(ZEBRA_ROUTE_NOTIFY_REQUEST, zclient, true);
 	zclient_send_reg_requests(zclient, VRF_DEFAULT);
+	pbr_map_session_begins();
 }
 
 static void route_add_helper(struct zapi_route *api, struct nexthop_group nhg,
@@ -596,27 +582,16 @@ static bool pbr_encode_pbr_map_sequence(struct stream *s,
 	return true;
 }
 
-bool pbr_send_pbr_map(struct pbr_map_sequence *pbrms,
-		      struct pbr_map_interface *pmi, bool install, bool changed)
+void pbr_send_pbr_map(struct pbr_map_sequence *pbrms, struct pbr_map_interface *pmi, bool install,
+		      bool changed)
 {
 	struct pbr_map *pbrm = pbrms->parent;
+	struct pbr_rule_state *rule = pbrms_rule(pbrms, pmi);
+	enum pbr_rule_message message = pbr_rule_next(rule, install, changed);
 	struct stream *s;
-	uint64_t is_installed = (uint64_t)1 << pmi->install_bit;
 
-	is_installed &= pbrms->installed;
-
-	/*
-	 * If we are installed and asked to do so again and the config
-	 * has not changed, just return.
-	 *
-	 * If we are not installed and asked
-	 * to delete just return.
-	 */
-	if (install && is_installed && !changed)
-		return false;
-
-	if (!install && !is_installed)
-		return false;
+	if (message == PBR_RULE_SEND_NOTHING)
+		return;
 
 	s = pbr_zclient->obuf;
 	stream_reset(s);
@@ -631,11 +606,10 @@ bool pbr_send_pbr_map(struct pbr_map_sequence *pbrms,
 
 	if (pbr_encode_pbr_map_sequence(s, pbrms, pmi->ifp)) {
 		stream_putw_at(s, 0, stream_get_endp(s));
-		zclient_send_message(pbr_zclient);
+		if (zclient_send_message(pbr_zclient) != ZCLIENT_SEND_FAILURE)
+			pbr_rule_sent(rule, message);
 	} else {
 		DEBUGD(&pbr_dbg_zebra, "%s: %s seq %u encode failed, skipped",
 		       __func__, pbrm->name, pbrms->seqno);
 	}
-
-	return true;
 }

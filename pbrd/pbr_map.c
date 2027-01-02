@@ -23,6 +23,7 @@
 
 #include "pbr_nht.h"
 #include "pbr_map.h"
+#include "pbr_rule_state.h"
 #include "pbr_zebra.h"
 #include "pbr_memory.h"
 #include "pbr_debug.h"
@@ -31,6 +32,7 @@
 DEFINE_MTYPE_STATIC(PBRD, PBR_MAP, "PBR Map");
 DEFINE_MTYPE_STATIC(PBRD, PBR_MAP_SEQNO, "PBR Map Sequence");
 DEFINE_MTYPE_STATIC(PBRD, PBR_MAP_INTERFACE, "PBR Map Interface");
+DEFINE_MTYPE_STATIC(PBRD, PBR_MAP_RULES, "PBR Map Sequence rules");
 
 static uint32_t pbr_map_sequence_unique;
 
@@ -65,6 +67,7 @@ static int pbr_map_sequence_compare(const struct pbr_map_sequence *pbrms1,
 void pbr_map_sequence_delete(struct pbr_map_sequence *pbrms)
 {
 	XFREE(MTYPE_TMP, pbrms->internal_nhg_name);
+	XFREE(MTYPE_PBR_MAP_RULES, pbrms->rules);
 
 	QOBJ_UNREG(pbrms);
 	XFREE(MTYPE_PBR_MAP_SEQNO, pbrms);
@@ -89,35 +92,43 @@ static void pbr_map_interface_list_delete(struct pbr_map_interface *pmi)
 	XFREE(MTYPE_PBR_MAP_INTERFACE, pmi);
 }
 
-static bool pbrms_is_installed(const struct pbr_map_sequence *pbrms,
-			       const struct pbr_map_interface *pmi)
+/* The state of the rule of pbrms on the interface of pmi */
+struct pbr_rule_state *pbrms_rule(struct pbr_map_sequence *pbrms,
+				  const struct pbr_map_interface *pmi)
 {
-	uint64_t is_installed = (uint64_t)1 << pmi->install_bit;
+	uint32_t count = pmi->install_bit + 1;
 
-	is_installed &= pbrms->installed;
-
-	if (is_installed)
-		return true;
-
-	return false;
+	if (pbrms->rule_count < count) {
+		pbrms->rules = XREALLOC(MTYPE_PBR_MAP_RULES, pbrms->rules,
+					count * sizeof(*pbrms->rules));
+		memset(&pbrms->rules[pbrms->rule_count], 0,
+		       (count - pbrms->rule_count) * sizeof(*pbrms->rules));
+		pbrms->rule_count = count;
+	}
+	return &pbrms->rules[pmi->install_bit];
 }
 
-/* If any sequence is installed on the interface, assume installed */
-static bool
-pbr_map_interface_is_installed(const struct pbr_map *pbrm,
-			       const struct pbr_map_interface *check_pmi)
+uint64_t pbrms_installed(const struct pbr_map_sequence *pbrms)
 {
+	uint64_t installed = 0;
 
+	for (uint32_t i = 0; i < pbrms->rule_count; i++)
+		if (pbrms->rules[i].installed)
+			installed |= UINT64_C(1) << (i % 64);
+	return installed;
+}
+
+/* zebra has no rule on the interface, of no sequence, and is asked for none */
+static bool pbr_map_interface_is_gone(const struct pbr_map *pbrm,
+				      const struct pbr_map_interface *pmi)
+{
 	struct pbr_map_sequence *pbrms;
-	struct pbr_map_interface *pmi;
-	struct listnode *node, *inode;
+	struct listnode *node;
 
 	for (ALL_LIST_ELEMENTS_RO(pbrm->seqnumbers, node, pbrms))
-		for (ALL_LIST_ELEMENTS_RO(pbrm->incoming, inode, pmi))
-			if (pmi == check_pmi && pbrms_is_installed(pbrms, pmi))
-				return true;
-
-	return false;
+		if (!pbr_rule_gone(pbrms_rule(pbrms, pmi)))
+			return false;
+	return true;
 }
 
 static bool pbr_map_interface_is_valid(const struct pbr_map_interface *pmi)
@@ -133,36 +144,39 @@ static bool pbr_map_interface_is_valid(const struct pbr_map_interface *pmi)
 	return false;
 }
 
-static void pbr_map_pbrms_update_common(struct pbr_map_sequence *pbrms,
-					bool install, bool changed)
+/*
+ * Bring the rule of pbrms on the interface of pmi to what it has to be now.
+ * Everything that changes a fact of pbr_rule_wanted() ends here, for each
+ * sequence alone: an invalid one keeps no other one of its map out. The
+ * reason of pbrms is up to date.
+ */
+static void pbr_map_rule_update(struct pbr_map_sequence *pbrms, struct pbr_map_interface *pmi,
+				bool changed)
 {
-	struct pbr_map *pbrm;
-	struct listnode *node;
-	struct pbr_map_interface *pmi;
+	const struct pbr_rule_facts facts = {
+		.interface = pbr_map_interface_is_valid(pmi) && !pmi->delete,
+		.sequence = pbrms->reason == PBR_MAP_VALID_SEQUENCE_NUMBER,
+	};
 
-	pbrm = pbrms->parent;
-
-	if (pbrms->nhs_installed && pbrm->incoming->count) {
-		for (ALL_LIST_ELEMENTS_RO(pbrm->incoming, node, pmi)) {
-			if (!pmi->ifp)
-				continue;
-
-			if (install && !pbr_map_interface_is_valid(pmi))
-				continue;
-
-			pbr_send_pbr_map(pbrms, pmi, install, changed);
-		}
-	}
+	pbr_send_pbr_map(pbrms, pmi, pbr_rule_wanted(&facts), changed);
 }
 
-static void pbr_map_pbrms_install(struct pbr_map_sequence *pbrms, bool changed)
+static void pbr_map_pbrms_update(struct pbr_map_sequence *pbrms, bool changed)
 {
-	pbr_map_pbrms_update_common(pbrms, true, changed);
+	struct pbr_map_interface *pmi;
+	struct listnode *node;
+
+	for (ALL_LIST_ELEMENTS_RO(pbrms->parent->incoming, node, pmi))
+		pbr_map_rule_update(pbrms, pmi, changed);
 }
 
 static void pbr_map_pbrms_uninstall(struct pbr_map_sequence *pbrms)
 {
-	pbr_map_pbrms_update_common(pbrms, false, false);
+	struct pbr_map_interface *pmi;
+	struct listnode *node;
+
+	for (ALL_LIST_ELEMENTS_RO(pbrms->parent->incoming, node, pmi))
+		pbr_send_pbr_map(pbrms, pmi, false, false);
 }
 
 static const char *const pbr_map_reason_str[] = {
@@ -191,7 +205,7 @@ void pbr_map_reason_string(unsigned int reason, char *buf, int size)
 void pbr_map_final_interface_deletion(struct pbr_map *pbrm,
 				      struct pbr_map_interface *pmi)
 {
-	if (pmi->delete && !pbr_map_interface_is_installed(pbrm, pmi)) {
+	if (pmi->delete && pbr_map_interface_is_gone(pbrm, pmi)) {
 		listnode_delete(pbrm->incoming, pmi);
 		pmi->pbrm = NULL;
 
@@ -219,21 +233,25 @@ void pbr_map_add_interface(struct pbr_map *pbrm, struct interface *ifp_add)
 {
 	struct listnode *node;
 	struct pbr_map_interface *pmi;
+	struct pbr_map_sequence *pbrms;
 
-	for (ALL_LIST_ELEMENTS_RO(pbrm->incoming, node, pmi)) {
+	for (ALL_LIST_ELEMENTS_RO(pbrm->incoming, node, pmi))
 		if (ifp_add == pmi->ifp)
-			return;
+			break;
+
+	if (!pmi) {
+		pmi = XCALLOC(MTYPE_PBR_MAP_INTERFACE, sizeof(*pmi));
+		pmi->ifp = ifp_add;
+		pmi->pbrm = pbrm;
+		listnode_add_sort(pbrm->incoming, pmi);
+		bf_assign_index(pbrm->ifi_bitfield, pmi->install_bit);
 	}
+	/* taken off the map before, and zebra has not removed all rules yet */
+	pmi->delete = false;
 
-	pmi = XCALLOC(MTYPE_PBR_MAP_INTERFACE, sizeof(*pmi));
-	pmi->ifp = ifp_add;
-	pmi->pbrm = pbrm;
-	listnode_add_sort(pbrm->incoming, pmi);
-
-	bf_assign_index(pbrm->ifi_bitfield, pmi->install_bit);
-	pbr_map_check_valid(pbrm->name);
-	if (pbrm->valid)
-		pbr_map_install(pbrm);
+	pbr_map_check_valid_internal(pbrm);
+	for (ALL_LIST_ELEMENTS_RO(pbrm->seqnumbers, node, pbrms))
+		pbr_map_rule_update(pbrms, pmi, false);
 }
 
 static int
@@ -284,12 +302,34 @@ void pbr_map_policy_interface_update(const struct interface *ifp, bool state_up)
 	 * Walk the list and install/remove maps on the interface.
 	 */
 	for (ALL_LIST_ELEMENTS_RO(pbrm->seqnumbers, node, pbrms))
-		for (ALL_LIST_ELEMENTS_RO(pbrm->incoming, inode, pmi))
-			if (pmi->ifp == ifp && pbr_map_interface_is_valid(pmi)) {
-				if (state_up && pbrms->reason != PBR_MAP_VALID_SEQUENCE_NUMBER)
-					continue;
-				pbr_send_pbr_map(pbrms, pmi, state_up, true);
+		for (ALL_LIST_ELEMENTS_RO(pbrm->incoming, inode, pmi)) {
+			if (pmi->ifp != ifp)
+				continue;
+			if (state_up)
+				pbr_map_rule_update(pbrms, pmi, true);
+			else
+				pbr_send_pbr_map(pbrms, pmi, false, false);
+		}
+}
+
+void pbr_map_session_begins(void)
+{
+	struct listnode *node, *inode, *nnode;
+	struct pbr_map_sequence *pbrms;
+	struct pbr_map_interface *pmi;
+	struct pbr_map *pbrm;
+
+	RB_FOREACH (pbrm, pbr_map_entry_head, &pbr_maps) {
+		pbr_map_check_valid_internal(pbrm);
+		for (ALL_LIST_ELEMENTS(pbrm->incoming, inode, nnode, pmi)) {
+			for (ALL_LIST_ELEMENTS_RO(pbrm->seqnumbers, node, pbrms)) {
+				pbr_rule_session_begins(pbrms_rule(pbrms, pmi));
+				pbr_map_rule_update(pbrms, pmi, false);
 			}
+			/* its delete has lost the answer */
+			pbr_map_final_interface_deletion(pbrm, pmi);
+		}
+	}
 }
 
 static void pbrms_vrf_update(struct pbr_map_sequence *pbrms,
@@ -753,54 +793,16 @@ void pbr_map_schedule_policy_from_nhg(const char *nh_group, bool installed)
 	}
 }
 
-void pbr_map_policy_install(const char *name)
-{
-	struct pbr_map_sequence *pbrms;
-	struct pbr_map *pbrm;
-	struct listnode *node, *inode;
-	struct pbr_map_interface *pmi;
-
-	DEBUGD(&pbr_dbg_map, "%s: for %s", __func__, name);
-	pbrm = pbrm_find(name);
-	if (!pbrm)
-		return;
-
-	for (ALL_LIST_ELEMENTS_RO(pbrm->seqnumbers, node, pbrms)) {
-		DEBUGD(&pbr_dbg_map,
-		       "%s: Looking at what to install %s(%u) %d %d", __func__,
-		       name, pbrms->seqno, pbrm->valid, pbrms->nhs_installed);
-
-		if (pbrm->valid && pbrms->nhs_installed
-		    && pbrm->incoming->count) {
-			DEBUGD(&pbr_dbg_map, "    Installing %s %u", pbrm->name,
-			       pbrms->seqno);
-			for (ALL_LIST_ELEMENTS_RO(pbrm->incoming, inode, pmi))
-				if (pbr_map_interface_is_valid(pmi))
-					pbr_send_pbr_map(pbrms, pmi, true,
-							 false);
-		}
-	}
-}
-
 void pbr_map_policy_delete(struct pbr_map *pbrm, struct pbr_map_interface *pmi)
 {
 	struct listnode *node;
 	struct pbr_map_sequence *pbrms;
-	bool sent = false;
-
-	for (ALL_LIST_ELEMENTS_RO(pbrm->seqnumbers, node, pbrms))
-		if (pbr_send_pbr_map(pbrms, pmi, false, true))
-			sent = true; /* rule removal sent to zebra */
 
 	pmi->delete = true;
+	for (ALL_LIST_ELEMENTS_RO(pbrm->seqnumbers, node, pbrms))
+		pbr_map_rule_update(pbrms, pmi, false);
 
-	/*
-	 * If we actually sent something for deletion, wait on zapi callback
-	 * before clearing data.
-	 */
-	if (sent)
-		return;
-
+	/* at once, or with zebra's last answer */
 	pbr_map_final_interface_deletion(pbrm, pmi);
 }
 
@@ -814,8 +816,7 @@ void pbr_map_check_nh_group_change(const char *nh_group)
 {
 	struct pbr_map_sequence *pbrms;
 	struct pbr_map *pbrm;
-	struct listnode *node, *inode;
-	struct pbr_map_interface *pmi;
+	struct listnode *node;
 	bool found_name;
 
 	RB_FOREACH (pbrm, pbr_map_entry_head, &pbr_maps) {
@@ -829,8 +830,6 @@ void pbr_map_check_nh_group_change(const char *nh_group)
 						     pbrms->internal_nhg_name);
 
 			if (found_name) {
-				bool original = pbrm->valid;
-
 				/* Set data we were waiting on */
 				if (pbrms->nhgrp_name)
 					pbr_nht_set_seq_nhg_data(
@@ -838,16 +837,7 @@ void pbr_map_check_nh_group_change(const char *nh_group)
 						nhgc_find(pbrms->nhgrp_name));
 
 				pbr_map_check_valid_internal(pbrm);
-
-				if (pbrm->valid && (original != pbrm->valid))
-					pbr_map_install(pbrm);
-
-				if (pbrm->valid == false)
-					for (ALL_LIST_ELEMENTS_RO(
-						     pbrm->incoming, inode,
-						     pmi))
-						pbr_send_pbr_map(pbrms, pmi,
-								 false, false);
+				pbr_map_pbrms_update(pbrms, false);
 			}
 		}
 	}
@@ -917,7 +907,6 @@ void pbr_map_check_interface_nh_group_change(const char *nh_group,
 void pbr_map_check(struct pbr_map_sequence *pbrms, bool changed)
 {
 	struct pbr_map *pbrm;
-	bool install;
 
 	pbrm = pbrms->parent;
 	DEBUGD(&pbr_dbg_map, "%s: for %s(%u)", __func__, pbrm->name,
@@ -926,34 +915,11 @@ void pbr_map_check(struct pbr_map_sequence *pbrms, bool changed)
 		DEBUGD(&pbr_dbg_map, "We are totally valid %s",
 		       pbrm->name);
 
-	if (pbrms->reason == PBR_MAP_VALID_SEQUENCE_NUMBER) {
-		install = true;
-		DEBUGD(&pbr_dbg_map, "%s: Installing %s(%u) reason: %" PRIu64,
-		       __func__, pbrm->name, pbrms->seqno, pbrms->reason);
-		DEBUGD(&pbr_dbg_map,
-		       "    Sending PBR_MAP_POLICY_INSTALL event");
-	} else {
-		install = false;
-		DEBUGD(&pbr_dbg_map, "%s: Removing %s(%u) reason: %" PRIu64,
-		       __func__, pbrm->name, pbrms->seqno, pbrms->reason);
-	}
+	DEBUGD(&pbr_dbg_map, "%s: %s %s(%u) reason: %" PRIu64, __func__,
+	       pbrms->reason == PBR_MAP_VALID_SEQUENCE_NUMBER ? "Installing" : "Removing",
+	       pbrm->name, pbrms->seqno, pbrms->reason);
 
-	if (install)
-		pbr_map_pbrms_install(pbrms, changed);
-	else
-		pbr_map_pbrms_uninstall(pbrms);
-}
-
-void pbr_map_install(struct pbr_map *pbrm)
-{
-	struct pbr_map_sequence *pbrms;
-	struct listnode *node;
-
-	if (!pbrm->incoming->count)
-		return;
-
-	for (ALL_LIST_ELEMENTS_RO(pbrm->seqnumbers, node, pbrms))
-		pbr_map_pbrms_install(pbrms, false);
+	pbr_map_pbrms_update(pbrms, changed);
 }
 
 void pbr_map_init(void)
