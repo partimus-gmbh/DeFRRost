@@ -3662,6 +3662,15 @@ with optional ``json`` and ``json brief``) is documented in the BGP chapter,
    graceful restart the ``nexthopId`` from before stays, until bgpd knows whether the
    node is a next hop or the restart ends.
 
+   ``redundancyMode`` is what the other nodes say of the segment:
+   ``single-active`` when at least one of them says that one node alone forwards,
+   else ``all-active``. The MACs behind the network then go to one node.
+   ``forwarders`` has an entry for each node that reports MACs: the ``reporter``,
+   the ``vtep`` that the frames go to, the ``nexthopGroup`` of these MACs and
+   ``macCount``. ``answer`` is ``reporter``, ``backup`` when the reporter has
+   left the segment and one other node is there, or ``none``: frames are flooded
+   then, because nothing says which of the others forwards.
+
    ``redirect`` is ``not enforced``: the kernel does not send the frames of a
    port that goes down to the segment's other nodes by itself. Zebra does it, MAC
    by MAC: the entry of a MAC that another node has too leads to the segment's
@@ -3695,7 +3704,8 @@ with optional ``json`` and ``json brief``) is documented in the BGP chapter,
 
 .. clicmd:: show evpn mac vni (1-16777215) mac X:X:X:X:X:X [json]
 
-   Display one MAC address of a VNI.
+   Display one MAC address of a VNI. ``forwardingVtep`` is the node that the
+   frames for a MAC of a single-active Ethernet segment go to.
 
    A MAC behind the network has two entries in the kernel, one in the bridge
    and one in the VXLAN device, which names the VTEP or the nexthop group of an

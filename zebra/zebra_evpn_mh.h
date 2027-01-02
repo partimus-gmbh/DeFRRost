@@ -76,6 +76,11 @@ struct zebra_evpn_es {
 	/* Nexthop group id */
 	uint32_t nhg_id;
 
+	/* the VTEPs with single_active, written with evpn_es_say(): the ES's mode is evpn_es_mode() */
+	unsigned int single_active_cnt;
+	/* the zebra_evpn_es_fwd of a single-active ES */
+	struct list *fwd_list;
+
 	/* Preference config for BUM-DF election. Sent to BGP and
 	 * advertised via the ESR
 	 */
@@ -150,7 +155,7 @@ struct zebra_evpn_l2_nh {
 	/* MAC nexthop id */
 	uint32_t nh_id;
 
-	/* es_vtep entries using this nexthop */
+	/* es_vtep and es_fwd entries using this nexthop */
 	uint32_t ref_cnt;
 
 	uint16_t flags;
@@ -172,6 +177,30 @@ struct zebra_evpn_mh_vtep {
 
 	/* Link in zmh_info->mh_vtep_list */
 	struct mh_vtep_list_item listnode;
+};
+
+/*
+ * The way to the MACs that one node reports on a single-active ES: a group of
+ * their own with one nexthop, the node that reports them or its backup
+ * (evpn_es_forward()). It is there as long as a remote MAC goes by it, so that
+ * a node that leaves the ES changes one group and no MAC.
+ */
+struct zebra_evpn_es_fwd {
+	struct zebra_evpn_es *es;
+	struct ipaddr reporter;
+
+	/* taken when it is made, also while the kernel has no such group */
+	uint32_t nhg_id;
+	/* the nexthop in the group, which it holds. NULL: the kernel has no group */
+	struct zebra_evpn_l2_nh *nh;
+
+	/* the MACs with this es_fwd, counted by zebra_evpn_mac_es_fwd_set() alone */
+	uint32_t mac_cnt;
+	/* the last of them has left, it ends behind their rows */
+	struct event *t_end;
+
+	/* memory used for adding the entry to es->fwd_list */
+	struct listnode es_listnode;
 };
 
 /* PE attached to an ES */
@@ -196,6 +225,9 @@ struct zebra_evpn_es_vtep {
 	/* [LOCAL ES only] backpointer to global MH VTEP; link in mh_vtep->es_vtep_list */
 	struct zebra_evpn_mh_vtep *mh_vtep;
 	struct mh_vtep_es_list_item vtep_listnode;
+
+	/* facts.single_active, as the ES counts it */
+	bool single_active;
 
 	/* XXX - maintain a backpointer to struct zebra_vtep */
 };
@@ -267,8 +299,6 @@ struct zebra_evpn_mh_info {
  */
 #define EVPN_NH_ID_TYPE_BIT (NHG_TYPE_L2_NH << NHG_ID_TYPE_POS)
 #define EVPN_NHG_ID_TYPE_BIT (NHG_TYPE_L2 << NHG_ID_TYPE_POS)
-	/* L2-NHG table - key: nhg_id, data: zebra_evpn_es */
-	struct hash *nhg_table;
 	/* L2-NH table - key: vtep_up, data: zebra_evpn_nh */
 	struct hash *nh_ip_table;
 
@@ -377,6 +407,10 @@ extern void zebra_evpn_es_evi_show(struct vty *vty, bool uj, int detail);
 extern void zebra_evpn_es_evi_show_vni(struct vty *vty, bool uj,
 		vni_t vni, int detail);
 extern void zebra_evpn_es_mac_deref_entry(struct zebra_mac *mac);
+/* mac's ES, the node that reports it or its being remote can have changed */
+extern void zebra_evpn_mac_es_fwd_set(struct zebra_mac *mac);
+/* The group a remote MAC goes by, 0: the kernel has none */
+extern uint32_t zebra_evpn_mac_es_group(const struct zebra_mac *mac);
 extern bool zebra_evpn_es_mac_ref_entry(struct zebra_mac *mac,
 					struct zebra_evpn_es *es);
 extern bool zebra_evpn_es_mac_ref(struct zebra_mac *mac, const esi_t *esi);

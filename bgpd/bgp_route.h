@@ -158,6 +158,10 @@ struct bgp_path_evpn_nh_info {
 	struct bgp_evpn_nh *nh;
 	/* memory used for linking the path to the nexthop */
 	struct listnode nh_listnode;
+	/* on a single-active segment: how all hosts of the path's VTEP are reached */
+	struct bgp_evpn_es_fwd *fwd;
+	/* memory used for linking the path to fwd->nh_info_list */
+	struct listnode fwd_listnode;
 };
 
 struct bgp_path_mh_info {

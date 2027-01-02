@@ -126,6 +126,10 @@ struct zebra_mac {
 	struct zebra_evpn_es *es;
 	/* memory used to link the mac to the es */
 	struct listnode es_listnode;
+	/* remote and on a single-active ES: the way to it, one of es->fwd_list */
+	struct zebra_evpn_es_fwd *es_fwd;
+	/* remote: the VTEP whose route it is, also on an ES, where fwd_info names none */
+	struct ipaddr reporter;
 
 	/* access-port/bridge member. only relevant for local macs that
 	 * are associated with a zero-ESI,
@@ -351,8 +355,8 @@ void zebra_evpn_print_dad_mac_hash(struct hash_bucket *bucket, void *ctxt);
 void zebra_evpn_print_dad_mac_hash_detail(struct hash_bucket *bucket,
 					  void *ctxt);
 int zebra_evpn_mac_remote_macip_add(struct zebra_evpn *zevpn, const struct ethaddr *macaddr,
-				    struct ipaddr *vtep_ip, uint8_t flags, uint32_t seq,
-				    const esi_t *esi);
+				    struct ipaddr *vtep_ip, const struct ipaddr *reporter,
+				    uint8_t flags, uint32_t seq, const esi_t *esi);
 
 int zebra_evpn_add_update_local_mac(struct zebra_evpn *zevpn, struct interface *ifp,
 				    const struct ethaddr *macaddr, vlanid_t vid, bool sticky,

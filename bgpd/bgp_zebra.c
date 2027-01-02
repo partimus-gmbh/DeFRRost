@@ -1346,6 +1346,7 @@ static void bgp_zebra_announce_parse_nexthop(struct bgp_path_info *info, const s
 	uint32_t ttl = 0;
 	uint32_t bos = 0;
 	uint32_t exp = 0;
+	bool alone;
 
 	struct bgp_route_evpn *bre = NULL;
 
@@ -1370,7 +1371,15 @@ static void bgp_zebra_announce_parse_nexthop(struct bgp_path_info *info, const s
 		mpinfo = info;
 	}
 
-	for (; mpinfo; mpinfo = bgp_path_info_mpath_next(mpinfo)) {
+	/*
+	 * A host on a single-active segment has one node that forwards, the one
+	 * whose route was selected. So it has one next hop, whatever its weight.
+	 */
+	alone = bgp_evpn_path_es_single_active(info);
+	if (alone)
+		do_wt_ecmp = BGP_WECMP_BEHAVIOR_NONE;
+
+	for (; mpinfo; mpinfo = alone ? NULL : bgp_path_info_mpath_next(mpinfo)) {
 		struct zapi_nexthop *same;
 		uint64_t nh_weight;
 		bool is_evpn;

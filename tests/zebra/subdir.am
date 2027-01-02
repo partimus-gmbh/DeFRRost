@@ -828,7 +828,7 @@ endif
 tests_zebra_test_zebra_evpn_fdb_wire_CFLAGS = $(TESTS_CFLAGS)
 tests_zebra_test_zebra_evpn_fdb_wire_CPPFLAGS = $(TESTS_CPPFLAGS)
 tests_zebra_test_zebra_evpn_fdb_wire_LDFLAGS = $(AM_LDFLAGS) -Wl,--wrap=dplane_tagged_enqueue \
-	-Wl,--wrap=dplane_nh_fdb_del -Wl,--wrap=zsvc_bridge_entry \
+	-Wl,--wrap=dplane_nh_fdb_add -Wl,--wrap=dplane_nhg_fdb_add -Wl,--wrap=dplane_nh_fdb_del -Wl,--wrap=zsvc_bridge_entry \
 	-Wl,--wrap=dplane_fdb_read_specific_mac -Wl,--wrap=zsvc_vni_default_gateway_as_static -Wl,--wrap=zsvc_adv_begin \
 	-Wl,--wrap=zsvc_adv_warn_delay -Wl,--wrap=zsvc_adv_desired
 tests_zebra_test_zebra_evpn_fdb_wire_LDADD = \

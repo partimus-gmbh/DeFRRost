@@ -34,6 +34,7 @@ lib_libfrr_la_SOURCES = \
 	lib/defaults_nb.c \
 	lib/defaults_show.c \
 	lib/defaults_yang.c \
+	lib/evpn_es_forward.c \
 	lib/explicit_bzero.c \
 	lib/ferr.c \
 	lib/filter.c \
@@ -231,6 +232,7 @@ nobase_pkginclude_HEADERS += \
 	lib/defaults_nb.h \
 	lib/defaults_show.h \
 	lib/defaults_yang.h \
+	lib/evpn_es_forward.h \
 	lib/ferr.h \
 	lib/filter.h \
 	lib/filter_rules.h \

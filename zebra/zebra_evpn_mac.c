@@ -211,8 +211,8 @@ struct zfdb_place zebra_evpn_mac_place(struct zebra_mac *mac)
 	if (es) {
 		facts.has_segment = true;
 		facts.port_up = CHECK_FLAG(es->flags, ZEBRA_EVPNES_OPER_UP);
-		facts.group_active = CHECK_FLAG(es->flags, ZEBRA_EVPNES_NHG_ACTIVE);
-		facts.group = es->nhg_id;
+		facts.group = zebra_evpn_mac_es_group(mac);
+		facts.group_active = facts.group;
 	}
 	if (!facts.remote)
 		facts.port_in_bridge =
@@ -239,6 +239,7 @@ static bool zebra_evpn_mac_by_bridge(struct zebra_mac *mac)
 
 static void zebra_evpn_mac_reached_by(struct zebra_mac *mac)
 {
+	zebra_evpn_mac_es_fwd_set(mac);
 	mac->by_device = zebra_evpn_mac_by_device(mac);
 	mac->by_bridge = zebra_evpn_mac_by_bridge(mac);
 }
@@ -733,6 +734,9 @@ void zebra_evpn_print_mac(struct zebra_mac *mac, struct vty *vty, json_object *j
 			else
 				json_object_string_addf(json_mac, "remoteVtep", "%pIA",
 							&mac->fwd_info.r_vtep_ip);
+			if (mac->es_fwd && mac->es_fwd->nh)
+				json_object_string_addf(json_mac, "forwardingVtep", "%pIA",
+							&mac->es_fwd->nh->vtep_ip);
 		} else if (CHECK_FLAG(mac->flags, ZEBRA_MAC_AUTO))
 			json_object_string_add(json_mac, "type", "auto");
 
@@ -838,6 +842,8 @@ void zebra_evpn_print_mac(struct zebra_mac *mac, struct vty *vty, json_object *j
 			else
 				vty_out(vty, " Remote VTEP: %pIA",
 					&mac->fwd_info.r_vtep_ip);
+			if (mac->es_fwd && mac->es_fwd->nh)
+				vty_out(vty, " Forwarding VTEP: %pIA", &mac->es_fwd->nh->vtep_ip);
 		} else if (CHECK_FLAG(mac->flags, ZEBRA_MAC_AUTO)) {
 			vty_out(vty, " Auto Mac ");
 		}
@@ -1923,9 +1929,10 @@ void zebra_evpn_print_dad_mac_hash_detail(struct hash_bucket *bucket, void *ctxt
 		zebra_evpn_print_mac_hash_detail(bucket, ctxt);
 }
 
+/* vtep_ip is the next hop, zero on an ES. reporter is the VTEP whose route it is. */
 int zebra_evpn_mac_remote_macip_add(struct zebra_evpn *zevpn, const struct ethaddr *macaddr,
-				    struct ipaddr *vtep_ip, uint8_t flags, uint32_t seq,
-				    const esi_t *esi)
+				    struct ipaddr *vtep_ip, const struct ipaddr *reporter,
+				    uint8_t flags, uint32_t seq, const esi_t *esi)
 {
 	bool sticky;
 	bool remote_gw;
@@ -2040,6 +2047,7 @@ int zebra_evpn_mac_remote_macip_add(struct zebra_evpn *zevpn, const struct ethad
 		UNSET_FLAG(mac->flags, ZEBRA_MAC_ALL_LOCAL_FLAGS);
 		SET_FLAG(mac->flags, ZEBRA_MAC_REMOTE);
 		mac->fwd_info.r_vtep_ip = *vtep_ip;
+		mac->reporter = *reporter;
 
 		zebra_evpn_mac_sticky_set(mac, sticky);
 		if (remote_gw)
@@ -2059,6 +2067,10 @@ int zebra_evpn_mac_remote_macip_add(struct zebra_evpn *zevpn, const struct ethad
 		zebra_evpn_process_neigh_on_remote_mac_add(zevpn, mac);
 		if (!is_dup_detect)
 			zebra_evpn_mac_write(mac);
+	} else if (!ipaddr_is_same(&mac->reporter, reporter)) {
+		/* the nodes of an ES report a host with one sequence number */
+		mac->reporter = *reporter;
+		zebra_evpn_mac_fwd_changed(mac);
 	}
 
 	/* Update seq number. */
