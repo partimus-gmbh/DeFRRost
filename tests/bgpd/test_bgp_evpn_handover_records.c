@@ -70,9 +70,11 @@
 #define US   "192.0.2.1"
 #define ESI  "03:00:00:5e:00:53:00:00:00:01"
 #define MANY 4000
-/* the events in an order of what the next zebra tells. One more takes four times as long */
-#define ORDER_MOST    5
-#define ORDER_PLANTED 4
+/*
+ * The events in an order of what the next zebra tells. One more takes four to six times as long, so
+ * all orders of five are behind the argument 5
+ */
+#define ORDER_MOST 4
 #ifndef ORDERS_OF_A_REPLAY
 #define ORDERS_OF_A_REPLAY 0
 #endif
@@ -2158,6 +2160,13 @@ static unsigned int next_came(unsigned int came, enum next_event event)
 	return came | 1U << event;
 }
 
+/* What is planted is found once: no other order is needed */
+static bool next_is_found(void)
+{
+	return next_form && atomic_load_explicit(&shared->broken[next_planted[next_form].breaks],
+						 memory_order_relaxed);
+}
+
 /*
  * Each event that did not come yet is the next one, in a process of its own that has all that came
  * before. In the first two places these run beside each other. When all that can follow is done the
@@ -2168,7 +2177,7 @@ static void next_orders(const char *before, unsigned int came, unsigned int dept
 {
 	pid_t child;
 
-	for (enum next_event event = 0; event < NEXT_EVENTS; event++) {
+	for (enum next_event event = 0; event < NEXT_EVENTS && !next_is_found(); event++) {
 		if (came & 1U << event || !next_can(event))
 			continue;
 		fflush(stdout);
@@ -2332,7 +2341,7 @@ static void next_cases(unsigned int most)
 	for (enum next_form with = NEXT_AS_IT_IS + 1; with < NEXT_FORMS; with++) {
 		memset(shared, 0, sizeof(*shared));
 		for (enum before before = 0; before < BEFORES; before++)
-			next_walk(before, with, ORDER_PLANTED);
+			next_walk(before, with, most);
 		check(next_planted[with].name, shared->broken[next_planted[with].breaks]);
 	}
 	next_random();
@@ -2546,9 +2555,9 @@ static void all_cases(void)
 
 /*
  * Without ORDERS_OF_A_REPLAY all cases but the orders of what the next zebra tells, with it these
- * alone. Then one argument is how many events an order has. Several are the number of a start and
- * those of events (enum before, enum next_event): that order alone, with what the routes say
- * behind each.
+ * alone. Then one argument is how many events an order has, ORDER_MOST without one. Several are
+ * the number of a start and those of events (enum before, enum next_event): that order alone,
+ * with what the routes say behind each.
  */
 int main(int argc, char **argv)
 {
