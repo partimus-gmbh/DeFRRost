@@ -673,6 +673,7 @@ tests/zebra/test_evpn_mac_owner.c
 tests/zebra/test_evpn_neigh_here.c
 tests/zebra/test_evpn_neigh_row.c
 tests/zebra/test_evpn_neigh_table.c
+tests/zebra/test_evpn_neigh_word.c
 tests/zebra/test_evpn_nhg.c
 tests/zebra/test_evpn_nhg_number.c
 tests/zebra/test_evpn_own.c
