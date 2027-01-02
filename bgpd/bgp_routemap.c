@@ -2663,6 +2663,11 @@ route_set_aspath_exclude(void *rule, const struct prefix *dummy, void *object)
 		return RMAP_NOOP;
 	}
 
+	/* an AS path list not defined yet takes nothing out */
+	if (!ase->aspath && !ase->exclude_all && !ase->exclude_aspath_acl)
+		return RMAP_OKAY;
+
+	/* a filter consumes the path it is given: an interned one is copied first */
 	if (path->attr->aspath->refcnt)
 		new_path = aspath_dup(path->attr->aspath);
 	else
@@ -2673,12 +2678,8 @@ route_set_aspath_exclude(void *rule, const struct prefix *dummy, void *object)
 			aspath_filter_exclude(new_path, ase->aspath);
 	else if (ase->exclude_all)
 		path->attr->aspath = aspath_filter_exclude_all(new_path);
-	else if (ase->exclude_aspath_acl)
-		path->attr->aspath =
-			aspath_filter_exclude_acl(new_path,
-						  ase->exclude_aspath_acl);
 	else
-		aspath_free(new_path);
+		path->attr->aspath = aspath_filter_exclude_acl(new_path, ase->exclude_aspath_acl);
 
 	return RMAP_OKAY;
 }
