@@ -13,6 +13,10 @@
 #include "lib/if.h"
 #include "lib/prefix.h"
 
+#include "zebra/connected_rules.h"
+
+struct nexthop;
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -37,6 +41,12 @@ extern void connected_delete_ipv4_unnumbered(struct connected *ifc);
 
 extern void connected_up(struct interface *ifp, struct connected *ifc);
 extern void connected_down(struct interface *ifp, struct connected *ifc);
+
+extern enum connected_kernel_route connected_kernel_route_comes(vrf_id_t vrf_id, uint32_t table_id,
+								const struct prefix *p,
+								const struct nexthop *nh);
+extern void connected_kernel_route_goes(vrf_id_t vrf_id, uint32_t table_id, afi_t afi,
+					const struct prefix *p, const struct nexthop *nh);
 
 extern void connected_add_ipv6(struct interface *ifp, int flags,
 			       const struct in6_addr *address,

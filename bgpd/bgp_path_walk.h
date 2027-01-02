@@ -27,9 +27,11 @@
  *	while ((pi = bgp_path_walk_next(&walk)))
  *		...
  *
- * A walk for the paths of one peer starts with bgp_path_walk_start_peer(). It
- * runs once per peer over a whole table where many sessions go at once, so it
- * takes a lock on the paths of its peer only, not on those of all the others.
+ * A walk for what one peer sent in the family of the table (bgp_path_sent_by(),
+ * no copies of its routes of other tables) starts with
+ * bgp_path_walk_start_peer(). It runs once per peer over a whole table where
+ * many sessions go at once, so it takes a lock on the paths of its peer only,
+ * not on those of all the others.
  *
  * The caller holds a lock on dest from the start to the end of the walk. A
  * walk that is left early ends with bgp_path_walk_end().

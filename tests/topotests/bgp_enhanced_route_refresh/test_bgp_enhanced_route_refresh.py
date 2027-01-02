@@ -37,14 +37,9 @@ sys.path.append(os.path.join(CWD, "../"))
 from lib import topotest
 from lib.topogen import Topogen, get_topogen
 from lib.topolog import logger
-from lib.mgmt_edit import edit_ok
+from lib.mgmt_edit import edit_ok, edits_ok, typed_merge, vrf_xpath
 
-pytestmark = [
-    pytest.mark.bgpd,
-    pytest.mark.skip(
-        reason="needs a form the model refuses by decision: the route-map delay timer (test line 281)"
-    ),
-]
+pytestmark = [pytest.mark.bgpd]
 
 R1 = "192.168.1.1"
 R2 = "192.168.1.2"
@@ -281,12 +276,17 @@ def test_refresh_survives_unchanged_egress_attributes(change):
         pytest.skip("the bgp test commands need --enable-dev-build")
 
     prefix = "10.0.0.1/32"
-    r1.vtysh_cmd("configure terminal\nbgp route-map delay-timer 1\nend")
-    _refresh_map(r1, local_pref=100, metric=100)
-    r1.vtysh_cmd(
-        "configure terminal\nrouter bgp 65001\naddress-family ipv4 unicast\n"
-        "network {} route-map REFRESH_TEST\nend".format(prefix)
+    network = "/frr-bgp:bgp/address-family/ipv4-unicast/network[prefix='{}']".format(
+        prefix
     )
+
+    def network_with_map():
+        family = {"network": [{"prefix": prefix, "route-map": "REFRESH_TEST"}]}
+        bgp = {"address-family": {"ipv4-unicast": family}}
+        edits_ok(r1, [typed_merge(r1, "default", {"frr-bgp:bgp": bgp})])
+
+    _refresh_map(r1, local_pref=100, metric=100)
+    network_with_map()
 
     def route_matches(router, expected):
         route = router.vtysh_cmd(
@@ -306,14 +306,11 @@ def test_refresh_survives_unchanged_egress_attributes(change):
         return None
 
     def reprocess(change, expected):
-        """change: BGP text, or a callable that makes the change."""
+        """change: a callable that makes the change."""
         version = r1.vtysh_cmd("show bgp ipv4 unicast json", isjson=True)[
             "tableVersion"
         ]
-        if callable(change):
-            change()
-        else:
-            r1.vtysh_cmd("configure terminal\n{}\nend".format(change))
+        change()
 
         def processed():
             if not route_matches(r1, expected):
@@ -347,8 +344,6 @@ def test_refresh_survives_unchanged_egress_attributes(change):
 
         ok, _ = topotest.run_and_expect(queued_metric, 100, count=30, wait=1)
         assert ok, "The forced refresh reply was not queued"
-        network = "router bgp 65001\naddress-family ipv4 unicast\n"
-        network += "network {} route-map REFRESH_TEST".format(prefix)
         if change == "local_preference":
             # Local preference changes best-path state but is not sent over eBGP.
             reprocess(
@@ -361,12 +356,11 @@ def test_refresh_survives_unchanged_egress_attributes(change):
             reprocess(lambda: _refresh_map(r1, metric=100), {"metric": 100})
         else:
             reprocess(
-                "router bgp 65001\naddress-family ipv4 unicast\n"
-                "no network {}".format(prefix),
+                lambda: edit_ok(r1, "delete", vrf_xpath("default", network)),
                 None,
             )
             assert queued_metric() is None, "The refresh reply was not withdrawn"
-            reprocess(network, {"metric": 100})
+            reprocess(network_with_map, {"metric": 100})
 
         r1.vtysh_cmd("no bgp test updates disable neighbor {}".format(R2))
         _wait_refresh_received(r2, before + 2)
@@ -381,11 +375,8 @@ def test_refresh_survives_unchanged_egress_attributes(change):
         assert all(path.get("metric") == 100 for path in paths), "Incorrect metric"
     finally:
         r1.vtysh_cmd("no bgp test updates disable neighbor {}".format(R2))
-        r1.vtysh_cmd(
-            "configure terminal\nrouter bgp 65001\naddress-family ipv4 unicast\n"
-            "network {}\nexit-address-family\nexit\n"
-            "no bgp route-map delay-timer 1\nend".format(prefix)
-        )
+        network_with_map()
+        edit_ok(r1, "delete", vrf_xpath("default", network + "/route-map"))
         edit_ok(r1, "delete", "/frr-route-map:lib/route-map[name='REFRESH_TEST']")
 
 

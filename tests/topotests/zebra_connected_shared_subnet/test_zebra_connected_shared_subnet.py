@@ -1,0 +1,470 @@
+#!/usr/bin/env python
+# SPDX-License-Identifier: ISC
+#
+# Copyright (c) 2026 Robin Christ for partimus GmbH
+#
+"""
+Two addresses of one subnet on one interface: zebra has one connected route
+of the subnet as long as one of them is usable, and the local route of each
+address as long as that address is there.
+
+What zebra must have is read from the kernel each time: the routes it has of
+its own on the interface say which subnets are connected, its addresses which
+hosts are local.
+
+Each case runs with IPv4 (a primary and a secondary address) and with IPv6:
+
+- both addresses in the file zebra starts with, and both in one commit, in
+  both orders, on an interface that is up, is shut down, or comes later
+- both configured one after the other, and both added with `ip`, removed in
+  both orders
+- the interface goes down and comes up, moves into a VRF
+- zebra restarts with and without graceful restart (-K), and an address goes and
+  comes back while it is away
+- the first address has no route of its own in the kernel (noprefixroute), and
+  a route somebody adds for its subnet is the connected one until it is deleted
+- one IPv4 address with two prefix lengths
+- IPv6 with duplicate address detection
+- a static route through the subnet, with one address and with two
+
+r1 runs mgmtd, zebra and staticd. Each case has an interface of its own and
+runs also when another one failed.
+"""
+
+import functools
+import ipaddress
+import json
+import os
+import sys
+
+import pytest
+from lib import static_model, topotest
+from lib.mgmt_edit import config
+from lib.topogen import Topogen
+from munet.testing.util import retry
+
+CWD = os.path.dirname(os.path.realpath(__file__))
+sys.path.append(os.path.join(CWD, "../"))
+
+pytestmark = [pytest.mark.mgmtd, pytest.mark.staticd]
+
+VRF = "red"
+BOTH = pytest.mark.parametrize("af", [4, 6])
+
+
+@pytest.fixture(scope="module")
+def tgen(request):
+    tgen = Topogen({"s1": ("r1",)}, request.module.__name__)
+    tgen.start_topology()
+    r1 = tgen.gears["r1"]
+    # the removal of a primary address leaves the secondaries of its subnet
+    r1.cmd_raises("sysctl -w net.ipv4.conf.all.promote_secondaries=1")
+    r1.cmd_raises("ip link add %s type vrf table 1000" % VRF)
+    r1.cmd_raises("ip link set %s up" % VRF)
+    r1.load_frr_config(os.path.join(CWD, "r1/frr.conf"), daemons=["zebra", "staticd"])
+    tgen.start_router()
+    yield tgen
+    tgen.stop_topology()
+
+
+class Case:
+    """An interface with the addresses a and b of one subnet, and what was
+    wrong with zebra's routes in each step."""
+
+    count = 0
+
+    def __init__(self, tgen, af, ifname=None, create=True):
+        self.r1 = tgen.gears["r1"]
+        self.af = af
+        self.vrf = None
+        self.wrong = []
+        number = 0
+        if ifname is None:
+            Case.count += 1
+            number = Case.count
+            ifname = "d%d" % number
+        self.ifname = ifname
+        if af == 4:
+            self.a, self.b = ("10.77.%d.%d/24" % (number, host) for host in (1, 2))
+            self.gateway = "10.77.%d.9" % number
+            self.far = "198.51.100.%d/32" % number
+        else:
+            net = "2001:db8:77:%x::" % number if number else "2001:db8:77::"
+            self.a, self.b = ("%s%d/64" % (net, host) for host in (1, 2))
+            self.gateway = net + "9"
+            self.far = "2001:db8:99::%x/128" % number
+        if number and create:
+            self.create()
+
+    def create(self):
+        self.r1.cmd_raises("ip link add %s type dummy" % self.ifname)
+        self.r1.cmd_raises("ip link set %s up" % self.ifname)
+
+    def ip(self, what):
+        self.r1.cmd_raises("ip -%d %s" % (self.af, what))
+
+    def add(self, address, extra=""):
+        self.ip("addr add %s dev %s %s" % (address, self.ifname, extra))
+
+    def delete(self, address):
+        self.ip("addr del %s dev %s" % (address, self.ifname))
+
+    def line(self, address):
+        return "%s address %s" % ("ip" if self.af == 4 else "ipv6", address)
+
+    def one_commit(self, *lines):
+        "lines under the interface in one commit."
+        path = "/tmp/%s-v%d.conf" % (self.ifname, self.af)
+        text = "interface %s\n%s\nexit\n" % (self.ifname, "\n".join(lines))
+        self.r1.cmd_raises("cat > %s <<'EOF'\n%sEOF\n" % (path, text))
+        status, out, err = self.r1.net.cmd_status("vtysh -f " + path, warn=False)
+        assert status == 0 and "%" not in out, "%s: %s%s" % (lines, out, err)
+
+    def commit(self, line):
+        config(
+            self.r1,
+            "configure terminal\ninterface %s\n%s\nend\n" % (self.ifname, line),
+        )
+
+    def kernel(self):
+        "The link's flags and the kernel's global addresses on the interface."
+        link = json.loads(
+            self.r1.cmd_raises("ip -j -%d addr show dev %s" % (self.af, self.ifname))
+            or "[]"
+        )
+        link = [entry for entry in link if entry]
+        if not link:
+            return [], []
+        return link[0]["flags"], [
+            info for info in link[0]["addr_info"] if info["scope"] == "global"
+        ]
+
+    def has(self, addresses):
+        """None when the kernel has addresses and no other, and has found no
+        duplicate of them (which it does not look for on a link that is down)."""
+        flags, infos = self.kernel()
+        got = sorted(
+            "%s/%d" % (info["local"], info["prefixlen"])
+            for info in infos
+            if not ("UP" in flags and info.get("tentative"))
+        )
+        return None if got == sorted(addresses) else got
+
+    def differs(self):
+        """None when zebra has a connected route for each one the kernel has
+        and a local route for each address, else what is missing and what is
+        there without them."""
+        flags, infos = self.kernel()
+        want = {"connected": set(), "local": set()}
+        if "LOWER_UP" in flags:
+            routes = json.loads(
+                self.r1.cmd_raises(
+                    "ip -j -%d route show %s dev %s"
+                    % (self.af, "vrf " + self.vrf if self.vrf else "", self.ifname)
+                )
+                or "[]"
+            )
+            want["connected"] = {
+                route["dst"]
+                for route in routes
+                if "/" in route["dst"] and not route["dst"].startswith("f")
+            }
+            for info in infos:
+                host = ipaddress.ip_interface(
+                    "%s/%d" % (info["local"], info["prefixlen"])
+                )
+                want["local"].add("%s/%d" % (host.ip, host.max_prefixlen))
+        shown = json.loads(
+            self.r1.vtysh_cmd(
+                "show %s route%s json"
+                % (
+                    "ip" if self.af == 4 else "ipv6",
+                    " vrf " + self.vrf if self.vrf else "",
+                )
+            )
+        )
+        got = {"connected": set(), "local": set()}
+        for prefix, entries in shown.items():
+            for entry in entries:
+                if entry["protocol"] not in got or not entry.get("selected"):
+                    continue
+                if prefix.startswith("fe80"):
+                    continue
+                # an address that is its own subnet: only its local route is used
+                if entry["protocol"] == "connected" and prefix in want["local"]:
+                    continue
+                if any(
+                    hop.get("interfaceName") == self.ifname for hop in entry["nexthops"]
+                ):
+                    got[entry["protocol"]].add(prefix)
+        wrong = {}
+        for kind in want:
+            if want[kind] - got[kind]:
+                wrong["no " + kind] = sorted(want[kind] - got[kind])
+            if got[kind] - want[kind]:
+                wrong["stale " + kind] = sorted(got[kind] - want[kind])
+        return wrong or None
+
+    def check(self, step, *addresses):
+        """The kernel has addresses. What is wrong with zebra's routes then
+        is kept for done(), so that each step of a case is seen."""
+        ok, got = topotest.run_and_expect(
+            functools.partial(self.has, addresses), None, count=40, wait=0.5
+        )
+        assert ok, "%s: the kernel has %s, not %s" % (step, got, addresses)
+
+        # right three times in a row: a route may go late
+        right = []
+
+        def settled():
+            wrong = self.differs()
+            right.append(wrong is None)
+            return wrong if wrong else (None if all(right[-3:]) else "not settled")
+
+        wrong = retry(retry_timeout=10, retry_sleep=0.5)(settled)()
+        if wrong:
+            self.wrong.append("%s: %s" % (step, wrong))
+
+    def done(self):
+        assert not self.wrong, "zebra's routes on %s: %s" % (
+            self.ifname,
+            "; ".join(self.wrong),
+        )
+
+
+@BOTH
+def test_startup_file(tgen, af):
+    "Both are in the file zebra starts with."
+    case = Case(tgen, af, ifname="r1-eth0")
+    case.check("started", case.a, case.b)
+    case.done()
+
+
+@BOTH
+@pytest.mark.parametrize("swap", [False, True])
+def test_one_commit(tgen, af, swap):
+    "Both come in one commit, then the interface goes down and comes up."
+    case = Case(tgen, af)
+    first, second = (case.b, case.a) if swap else (case.a, case.b)
+    case.one_commit(case.line(first), case.line(second))
+    case.check("both in one commit", first, second)
+    case.r1.cmd_raises("ip link set %s down" % case.ifname)
+    case.check("down", first, second)
+    case.r1.cmd_raises("ip link set %s up" % case.ifname)
+    case.check("up again", first, second)
+    case.done()
+
+
+@BOTH
+def test_one_commit_shutdown(tgen, af):
+    "Both come in one commit on an interface that is shut down."
+    case = Case(tgen, af)
+    case.commit("shutdown")
+    case.one_commit(case.line(case.a), case.line(case.b))
+    case.check("shut down")
+    case.commit("no shutdown")
+    case.check("no longer shut down", case.a, case.b)
+    case.done()
+
+
+@BOTH
+def test_interface_comes_later(tgen, af):
+    "Both are configured before the interface exists."
+    case = Case(tgen, af, create=False)
+    case.one_commit(case.line(case.a), case.line(case.b))
+    case.create()
+    case.check("interface created", case.a, case.b)
+    case.done()
+
+
+@BOTH
+@pytest.mark.parametrize("how", ["configured", "kernel"])
+@pytest.mark.parametrize("first_out", ["first", "second"])
+def test_one_by_one(tgen, af, how, first_out):
+    "One comes after the other, they go in either order."
+    case = Case(tgen, af)
+    if how == "configured":
+        add = lambda address: case.commit(case.line(address))
+        delete = lambda address: case.commit("no " + case.line(address))
+    else:
+        add, delete = case.add, case.delete
+    add(case.a)
+    case.check("first added", case.a)
+    add(case.b)
+    case.check("second added", case.a, case.b)
+    out, stays = (case.a, case.b) if first_out == "first" else (case.b, case.a)
+    delete(out)
+    case.check("%s removed" % first_out, stays)
+    delete(stays)
+    case.check("both removed")
+    case.done()
+
+
+@BOTH
+def test_replaced_in_one_commit(tgen, af):
+    "One commit takes the address and brings another of its subnet."
+    case = Case(tgen, af)
+    case.commit(case.line(case.a))
+    case.check("first added", case.a)
+    case.one_commit("no " + case.line(case.a), case.line(case.b))
+    case.check("replaced", case.b)
+    case.done()
+
+
+def test_primary_takes_secondary(tgen):
+    "The removal of the primary takes the secondary, without promote_secondaries."
+    case = Case(tgen, 4)
+    case.r1.cmd_raises("sysctl -w net.ipv4.conf.all.promote_secondaries=0")
+    try:
+        case.r1.cmd_raises(
+            "sysctl -w net.ipv4.conf.%s.promote_secondaries=0" % case.ifname
+        )
+        case.add(case.a)
+        case.add(case.b)
+        case.check("both added", case.a, case.b)
+        case.delete(case.a)
+        case.check("primary removed")
+    finally:
+        case.r1.cmd_raises("sysctl -w net.ipv4.conf.all.promote_secondaries=1")
+    case.done()
+
+
+@BOTH
+def test_down_up_and_vrf(tgen, af):
+    "Both are in the kernel: the interface goes down, comes up, moves into a VRF."
+    case = Case(tgen, af)
+    case.add(case.a)
+    case.add(case.b)
+    case.check("both added", case.a, case.b)
+    case.r1.cmd_raises("ip link set %s down" % case.ifname)
+    case.check("down", case.a, case.b)
+    case.r1.cmd_raises("ip link set %s up" % case.ifname)
+    case.check("up again", case.a, case.b)
+    case.r1.cmd_raises("ip link set %s master %s" % (case.ifname, VRF))
+    case.vrf = VRF
+    case.check("in the VRF", case.a, case.b)
+    case.done()
+
+
+@BOTH
+def test_first_without_route(tgen, af):
+    "The first has no route of its own in the kernel, the second has."
+    case = Case(tgen, af)
+    case.add(case.a, "noprefixroute")
+    case.check("first added", case.a)
+    case.add(case.b)
+    case.check("second added", case.a, case.b)
+    case.done()
+
+
+@BOTH
+def test_route_added_for_subnet(tgen, af):
+    """The address has no route of its own in the kernel. One added by hand is
+    the connected route, and is gone when it is deleted."""
+    case = Case(tgen, af)
+    subnet = str(ipaddress.ip_interface(case.a).network)
+    case.add(case.a, "noprefixroute")
+    case.check("address added", case.a)
+    case.ip("route add %s dev %s" % (subnet, case.ifname))
+    case.check("route added", case.a)
+    case.ip("route del %s dev %s" % (subnet, case.ifname))
+    case.check("route deleted", case.a)
+    case.done()
+
+
+def test_two_prefix_lengths(tgen):
+    "An address with two prefix lengths has one local route until both are gone."
+    # IPv6 takes an address once
+    case = Case(tgen, 4)
+    alone = case.a.split("/")[0] + "/32"
+    case.add(case.a)
+    case.add(alone)
+    case.check("both added", case.a, alone)
+    case.delete(alone)
+    case.check("the longer one removed", case.a)
+    case.delete(case.a)
+    case.check("both removed")
+    case.done()
+
+
+def test_duplicate_address_detection(tgen):
+    "Both come in one commit on an interface that looks for duplicates first."
+    case = Case(tgen, 6, create=False)
+    case.r1.cmd_raises("ip link add %s type veth peer name peer6" % case.ifname)
+    case.r1.cmd_raises("sysctl -w net.ipv6.conf.%s.accept_dad=1" % case.ifname)
+    case.r1.cmd_raises("sysctl -w net.ipv6.conf.%s.dad_transmits=1" % case.ifname)
+    case.r1.cmd_raises("ip link set peer6 up")
+    case.r1.cmd_raises("ip link set %s up" % case.ifname)
+    case.one_commit(case.line(case.a), case.line(case.b))
+    case.check("both in one commit", case.a, case.b)
+    case.done()
+
+
+@BOTH
+@pytest.mark.parametrize("number", [1, 2])
+def test_static_route(tgen, af, number):
+    "A static route through the subnet is installed, with one address and with two."
+    case = Case(tgen, af)
+    addresses = [case.a, case.b][:number]
+    case.one_commit(*[case.line(address) for address in addresses])
+    ok, got = topotest.run_and_expect(
+        functools.partial(case.has, addresses), None, count=40, wait=0.5
+    )
+    assert ok, "the kernel has %s" % got
+    family = "ip" if af == 4 else "ipv6"
+    static_model.lines_ok(case.r1, "%s route %s %s" % (family, case.far, case.gateway))
+
+    def installed():
+        shown = json.loads(
+            case.r1.vtysh_cmd("show %s route %s json" % (family, case.far))
+        )
+        entries = shown.get(case.far, [])
+        return None if any(e.get("installed") for e in entries) else entries
+
+    got = retry(retry_timeout=10, retry_sleep=0.5)(installed)()
+    assert got is None, "the static route through %s is not installed: %s" % (
+        case.gateway,
+        got or "zebra has none",
+    )
+
+
+@BOTH
+@pytest.mark.parametrize("graceful", [False, True])
+def test_zebra_restarts(tgen, af, graceful):
+    """zebra restarts with both in the kernel, configured and not configured.
+    On a third interface the first address goes and comes back, on a fourth the
+    second goes, while zebra is away."""
+    kernel, configured, back, gone = (Case(tgen, af) for _ in range(4))
+    for case in (kernel, back, gone):
+        case.add(case.a)
+        case.add(case.b)
+    configured.one_commit(configured.line(configured.a), configured.line(configured.b))
+    for case in (kernel, configured, back, gone):
+        case.check("before", case.a, case.b)
+        # what was wrong before is for the other cases
+        case.wrong = []
+
+    net = kernel.r1.net
+    net.killRouterDaemons(["zebra"])
+    back.delete(back.a)
+    back.add(back.a)
+    gone.delete(gone.b)
+    options = net.daemons_options["zebra"]
+    try:
+        if graceful:
+            net.daemons_options["zebra"] = options + " -K10"
+        error = net.startRouterDaemons(["zebra"], replay_config=False)
+    finally:
+        net.daemons_options["zebra"] = options
+    assert error == "", "starting zebra: %s" % error
+    kernel.check("restarted, in the kernel", kernel.a, kernel.b)
+    configured.check("restarted, configured", configured.a, configured.b)
+    back.check("restarted, one came back", back.a, back.b)
+    gone.check("restarted, one is gone", gone.a)
+    kernel.wrong += configured.wrong + back.wrong + gone.wrong
+    kernel.done()
+
+
+if __name__ == "__main__":
+    args = ["-s"] + sys.argv[1:]
+    sys.exit(pytest.main(args))

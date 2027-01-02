@@ -27,13 +27,16 @@ from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib.topolog import logger
 from lib.checkping import check_ping
 from lib import bgp_copies
+from lib.mgmt_edit import edit_ok, edits_ok, typed_merge, vrf_xpath
 
-pytestmark = [
-    pytest.mark.bgpd,
-    pytest.mark.skip(
-        reason="needs a form the model has not built: an import from a VRF without an instance (test line 108); deleting an instance another imports from is refused (line 545)"
-    ),
-]
+pytestmark = [pytest.mark.bgpd]
+
+
+# An import of an instance from another one, by the name of the other.
+IMPORT = (
+    "/frr-bgp:bgp/address-family/ipv4-unicast"
+    "/vpn-leaking/import-from-instance[instance='%s']"
+)
 
 
 def build_topo(tgen):
@@ -75,6 +78,9 @@ def teardown_module(mod):
     tgen.stop_topology()
 
 
+@pytest.mark.skip(
+    reason="checks the text of BGP in the running configuration of vtysh, where it is not"
+)
 def test_router_bgp_as_pretty():
     tgen = get_topogen()
     # Don't run this test if we have any failure.
@@ -99,15 +105,7 @@ def test_vrf_bgp_list():
     r1.cmd("ip link add MARIA type vrf table 1009")
 
     # Attempt to remove ANNA VRF that is not present
-    r1.vtysh_cmd(
-        """
-configure
-
-router bgp 99 vrf DONNA
-  address-family ipv4 unicast
-    no import vrf ANNA
-"""
-    )
+    edit_ok(r1, "remove", vrf_xpath("DONNA", IMPORT % "ANNA"))
 
     expect = {"vrfs": {"DONNA": {}, "default": {}, "EVA": {}}, "totalVrfs": 3}
 
@@ -426,16 +424,29 @@ def test_vrf_route_leak_donna_add_vrf_zita():
     r1 = tgen.gears["r1"]
     r1.cmd("ip link add ZITA type vrf table 1003")
 
-    r1.vtysh_cmd(
-        """
-configure
-
-router bgp 65500 vrf ZITA
-  no bgp ebgp-requires-policy
-  no bgp network import-check
-  address-family ipv4 unicast
-    network 172.16.101.0/24
-"""
+    # An import names an instance that exists, one with a route distinguisher:
+    # ZITA's instance and the imports from it come in one commit.
+    rd = {"as2": {"administrator": 65500, "assigned-number": 103}}
+    zita = {
+        "autonomous-system": 65500,
+        "ebgp-requires-policy": False,
+        "network-requires-rib-route": False,
+        "address-family": {
+            "ipv4-unicast": {
+                "network": [{"prefix": "172.16.101.0/24"}],
+                "vpn-leaking": {"export-route-distinguisher": rd},
+            }
+        },
+    }
+    imports = {"vpn-leaking": {"import-from-instance": [{"instance": "ZITA"}]}}
+    importer = {"address-family": {"ipv4-unicast": imports}}
+    edits_ok(
+        r1,
+        [
+            typed_merge(r1, "ZITA", {"frr-bgp:bgp": zita}),
+            typed_merge(r1, "DONNA", {"frr-bgp:bgp": importer}),
+            typed_merge(r1, "EVA", {"frr-bgp:bgp": importer}),
+        ],
     )
 
     # Test DONNA VRF.
@@ -547,61 +558,34 @@ def test_show_bgp_rd_json_output():
 
 
 def test_vrf_route_leak_donna_delete_eva_instance():
-    logger.info("Delete EVA's BGP instance and ensure that DONNA keeps importing")
+    # An instance that another one imports from cannot be deleted: the import
+    # goes in the same commit.
+    logger.info(
+        "Delete EVA's BGP instance with DONNA's import from it, other imports must stay"
+    )
     tgen = get_topogen()
     # Don't run this test if we have any failure.
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
 
     r1 = tgen.gears["r1"]
-    r1.vtysh_cmd(
-        """
-configure
-no router bgp 65500 vrf EVA
-"""
+    edits_ok(
+        r1,
+        [
+            ("delete", vrf_xpath("DONNA", IMPORT % "EVA"), None),
+            ("delete", vrf_xpath("EVA", "/frr-bgp:bgp"), None),
+        ],
     )
 
     # EVA's prefixes leave DONNA, the prefix imported from the default VRF stays.
+    # Removing an import withdraws every prefix DONNA imported before it
+    # re-imports the ones the remaining imports still select. A withdrawn path
+    # is only flagged "removed" until bgpd processes it, so do not accept such a
+    # path as the kept prefix imported from the default VRF.
     expect = {
         "routes": {
             "10.0.1.0/24": None,
             "10.0.3.0/24": None,
-            "10.0.4.0/24": [{"valid": True, "removed": None, "nhVrfName": "default"}],
-        }
-    }
-
-    test_func = partial(
-        topotest.router_json_cmp, r1, "show bgp vrf DONNA ipv4 unicast json", expect
-    )
-    result, diff = topotest.run_and_expect(test_func, None, count=15, wait=1)
-    assert result, "BGP VRF DONNA check failed:\n{}".format(diff)
-    bgp_copies.check("test_vrf_route_leak_donna_delete_eva_instance")
-
-
-def test_vrf_route_leak_donna_unimport_deleted_eva():
-    logger.info("Unimport EVA once its BGP instance is gone, other imports must stay")
-    tgen = get_topogen()
-    # Don't run this test if we have any failure.
-    if tgen.routers_have_failure():
-        pytest.skip(tgen.errors)
-
-    r1 = tgen.gears["r1"]
-    r1.vtysh_cmd(
-        """
-configure
-router bgp 65500 vrf DONNA
- address-family ipv4 unicast
-  no import vrf EVA
-"""
-    )
-
-    # Removing an import withdraws every prefix DONNA imported before it
-    # re-imports the ones the remaining "import vrf" statements still select.
-    # A withdrawn path is only flagged "removed" until bgpd processes it, so
-    # do not accept such a path as the kept prefix imported from the default
-    # VRF.
-    expect = {
-        "routes": {
             "10.0.4.0/24": [{"valid": True, "removed": None, "nhVrfName": "default"}],
         }
     }
@@ -619,7 +603,7 @@ router bgp 65500 vrf DONNA
     )
     result, diff = topotest.run_and_expect(test_func, None, count=15, wait=1)
     assert result, "Zebra VRF DONNA check failed:\n{}".format(diff)
-    bgp_copies.check("test_vrf_route_leak_donna_unimport_deleted_eva")
+    bgp_copies.check("test_vrf_route_leak_donna_delete_eva_instance")
 
 
 def test_memory_leak():

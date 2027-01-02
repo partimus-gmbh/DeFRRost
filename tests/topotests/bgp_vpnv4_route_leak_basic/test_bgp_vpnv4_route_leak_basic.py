@@ -27,13 +27,9 @@ from lib import topotest
 from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib.topolog import logger
 from lib.checkping import check_ping
+from lib.mgmt_edit import edit_ok, edits_ok, typed_merge, vrf_xpath
 
-pytestmark = [
-    pytest.mark.bgpd,
-    pytest.mark.skip(
-        reason="needs a form the model refuses by decision: a VPN export without a label (r1/frr.conf:43)"
-    ),
-]
+pytestmark = [pytest.mark.bgpd]
 
 
 def build_topo(tgen):
@@ -554,14 +550,8 @@ def test_vrf_route_leak_default_delete_prefix():
         pytest.skip(tgen.errors)
 
     r1 = tgen.gears["r1"]
-    r1.vtysh_cmd(
-        """
-configure
-router bgp 99 vrf DONNA
- address-family ipv4 unicast
-  no network 172.16.3.0/24
-"""
-    )
+    network = "/address-family/ipv4-unicast/network[prefix='172.16.3.0/24']"
+    edit_ok(r1, "delete", vrf_xpath("DONNA", "/frr-bgp:bgp" + network))
 
     # Test default VRF.
     expect = {
@@ -591,14 +581,9 @@ def test_vrf_route_leak_default_prefix_back():
         pytest.skip(tgen.errors)
 
     r1 = tgen.gears["r1"]
-    r1.vtysh_cmd(
-        """
-configure
-router bgp 99 vrf DONNA
- address-family ipv4 unicast
-  network 172.16.3.0/24
-"""
-    )
+    family = {"network": [{"prefix": "172.16.3.0/24"}]}
+    bgp = {"address-family": {"ipv4-unicast": family}}
+    edits_ok(r1, [typed_merge(r1, "DONNA", {"frr-bgp:bgp": bgp})])
 
     # Test default VRF.
     expect = {

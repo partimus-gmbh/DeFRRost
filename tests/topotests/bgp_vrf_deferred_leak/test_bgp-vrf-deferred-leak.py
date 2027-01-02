@@ -27,7 +27,7 @@ from lib.topolog import logger
 pytestmark = [
     pytest.mark.bgpd,
     pytest.mark.skip(
-        reason="needs a form the model refuses by decision: a VPN export without a label (r1/frr.conf:16)"
+        reason="its subject is a VPN export configured before the default instance, which the model refuses"
     ),
 ]
 

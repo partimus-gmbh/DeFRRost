@@ -39,6 +39,7 @@ frr_northbound*
 /bgpd/test_bgp_evpn_bd_link
 /bgpd/test_bgp_evpn_rt2_receive
 /bgpd/test_bgp_evpn_stored_routes
+/bgpd/test_bgp_peer_family_clear
 /bgpd/test_bgp_evpn_link_bind
 /bgpd/test_bgp_evpn_type5_safi
 /bgpd/test_bgp_evpn_nlri_label
@@ -236,6 +237,7 @@ frr_northbound*
 /zebra/test_zebra_gr_sweep
 /zebra/test_zebra_vrf_inventory
 /zebra/test_zebra_vrf_told
+/zebra/test_zebra_connected
 /zebra/test_zebra_errors
 /zebra/test_zebra_nhg_fib
 /zebra/test_zebra_nhg_fib_state
