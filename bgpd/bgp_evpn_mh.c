@@ -47,7 +47,6 @@
 #include "bgpd/bgp_aspath.h"
 #include "bgpd/bgp_gr_words.h"
 #include "bgpd/bgp_zebra.h"
-#include "bgpd/bgp_addpath.h"
 #include "bgpd/bgp_label.h"
 #include "bgpd/bgp_nhg.h"
 #include "bgpd/bgp_mpath.h"
@@ -212,8 +211,7 @@ static int bgp_evpn_es_route_select_install_now(struct bgp *bgp, struct bgp_evpn
 	if (old_select && old_select == new_select && old_select->type == ZEBRA_ROUTE_BGP &&
 	    old_select->sub_type == BGP_ROUTE_IMPORTED &&
 	    !CHECK_FLAG(dest->flags, BGP_NODE_USER_CLEAR) &&
-	    !CHECK_FLAG(old_select->flags, BGP_PATH_ATTR_CHANGED) &&
-	    !bgp_addpath_is_addpath_used(&bgp->tx_addpath, afi, safi)) {
+	    !CHECK_FLAG(old_select->flags, BGP_PATH_ATTR_CHANGED)) {
 		bgp_zebra_clear_route_change_flags(dest);
 		return ret;
 	}
