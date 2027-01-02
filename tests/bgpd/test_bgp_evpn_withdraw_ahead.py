@@ -18,7 +18,6 @@ CASES = [
     ("its two leaves withdraw it", True),
     ("its leaf withdraws the address and keeps the MAC", True),
     ("its leaf withdraws it, it is here now", True),
-    ("it came here and goes back to its leaf", False),
     ("on a segment, a leaf of it withdraws it", False),
     ("its leaf withdraws it before its End-of-RIB", True),
     ("the session of its leaf ends", True),
@@ -29,6 +28,21 @@ CASES = [
     ("a leaf withdraws a prefix", True),
 ]
 
+# What happens behind it when the host came here and went back to its leaf in the
+# wait, and whether that is judged without the leaf's withdrawal too.
+BACK_CASES = [
+    ("it stays there", True),
+    ("its leaf announces the MAC alone", False),
+    ("its leaf announces the MAC alone too", True),
+    ("its leaf announces it with other communities", True),
+    ("its leaf withdraws it and announces it again", True),
+    ("a commit adds an import route target", True),
+    ("it goes on to another leaf", True),
+    ("its leaf withdraws it", True),
+    ("the session of its leaf ends", True),
+    ("the next hop to its leaf is lost", True),
+]
+
 for host in ["an IPv4 host", "an IPv6 host"]:
     for case, end in CASES:
         TestBgpEvpnWithdrawAhead.okfail("in the wait, %s: %s" % (host, case))
@@ -37,5 +51,13 @@ for host in ["an IPv4 host", "an IPv6 host"]:
                 "in the wait, %s: %s, the wait ends" % (host, case)
             )
     TestBgpEvpnWithdrawAhead.okfail("behind the wait, %s: its leaf withdraws it" % host)
+
+for host in ["an IPv4 host", "an IPv6 host"]:
+    for case, unnoticed in BACK_CASES:
+        for came in ["came here"] + ["came here unnoticed"] * unnoticed:
+            title = "in the wait, %s %s and goes back: %s" % (host, came, case)
+            for text in [title, title + ", the wait ends"]:
+                TestBgpEvpnWithdrawAhead.okfail(text)
+                TestBgpEvpnWithdrawAhead.okfail(text + ", announced here")
 
 TestBgpEvpnWithdrawAhead.onesimple("end.")
