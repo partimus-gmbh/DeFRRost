@@ -633,7 +633,7 @@ static void start(void)
 	struct ipaddr vtep;
 	union sockunion su;
 
-	vrf_get(RED_ID, "RED");
+	vrf_enable(vrf_get(RED_ID, "RED"));
 	if (!committed("")) {
 		printf("refused: %s\n", model_refusal());
 		exit(2);

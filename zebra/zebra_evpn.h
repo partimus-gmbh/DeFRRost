@@ -247,6 +247,16 @@ void zebra_evpn_rem_macip_install(struct zebra_evpn *zevpn, const struct ethaddr
 void zebra_evpn_rem_macip_uninstall(struct zebra_evpn *zevpn, const struct ethaddr *macaddr,
 				    uint16_t ipa_len, const struct ipaddr *ipaddr,
 				    const struct ipaddr *vtep_ip);
+/*
+ * What bgpd told of the VNI's hosts and VTEPs in its sessions up to the cut
+ * (RIB_CUT_ALL: in each) goes from zebra and from the kernel, with it the
+ * remote entries no session told. What is local stays, without the marks of
+ * the peers. The peers of an IRB MAC are not among it
+ * (zebra_evpn_rcv_peers_end()). left: as in struct l2vni_walk_ctx.
+ */
+extern void zebra_evpn_remote_end(struct zebra_evpn *zevpn, int64_t cut, unsigned int *left);
+/* The end of that by bgpd's word, from zebra's queue: of session and those before it */
+extern void zebra_evpn_remote_end_vni(vni_t vni, uint32_t session);
 void zebra_evpn_cfg_cleanup(struct zebra_evpn *zevpn, void *ctxt);
 
 #ifdef __cplusplus

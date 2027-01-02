@@ -184,7 +184,9 @@ extern enum bgp_cfg_result bgp_instance_l3vni_rule(vni_t l3vni, struct bgp_cfg_o
  * evpn_advertise: the default instance that is to end is the EVPN instance
  * of the process, and this one advertises IPv4 or IPv6 unicast in EVPN,
  * with or without a gateway address.
- * l3vni: it has an L3VNI.
+ * l3vni: the default instance that is to end is the EVPN instance of the
+ * process, and this one has an L3VNI. What an L3VNI takes, it takes from
+ * the EVPN instance: another default instance has no part in it.
  */
 extern enum bgp_cfg_result bgp_instance_dependent_vrf_rule(bool vpn_leak, bool evpn_advertise,
 							   bool l3vni, struct bgp_cfg_out *out);

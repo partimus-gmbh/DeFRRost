@@ -171,7 +171,7 @@ static void commit(unsigned int index)
 		return;
 	}
 	bgp_model_evpn_reserve(dnode);
-	bgp_model_evpn_release(dnode);
+	bgp_model_evpn_release(dnode, NULL);
 	bgp_model_evpn_apply(dnode);
 	bgp_model_evpn_requests();
 	lyd_free_all(dnode);
@@ -326,7 +326,7 @@ static bool commit_router_id(const char *router_id, const char *extra, const cha
 	}
 	bgp_model_evpn_reserve(dnode);
 	reserved = bgp_rd_index_reserved(index);
-	bgp_model_evpn_release(dnode);
+	bgp_model_evpn_release(dnode, NULL);
 	if (router_id)
 		inet_pton(AF_INET, router_id, &rid);
 	bgp_router_id_static_set(base, rid);
@@ -495,7 +495,7 @@ static void commit_ipvrf(void)
 		return;
 	}
 	bgp_model_evpn_reserve(dnode);
-	bgp_model_evpn_release(dnode);
+	bgp_model_evpn_release(dnode, NULL);
 	bgp_model_evpn_apply(dnode);
 	bgp_model_evpn_requests();
 	lyd_free_all(dnode);

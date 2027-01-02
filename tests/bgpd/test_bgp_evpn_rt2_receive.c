@@ -3001,7 +3001,7 @@ static void own_index_cases(void)
 
 	given("a segment", str_to_esi("03:00:00:5e:00:53:00:00:00:09", &esi));
 	red_device_make();
-	vrf_get(BLUE_ID, "BLUE");
+	vrf_enable(vrf_get(BLUE_ID, "BLUE"));
 	if (!blue_committed("", "")) {
 		printf("refused: %s\n", model_refusal());
 		exit(2);
@@ -3035,7 +3035,7 @@ static void start(void)
 	struct ipaddr vtep;
 	union sockunion su;
 
-	vrf_get(RED_ID, "RED");
+	vrf_enable(vrf_get(RED_ID, "RED"));
 	if (!committed("", IPVRF(""))) {
 		printf("refused: %s\n", model_refusal());
 		exit(2);

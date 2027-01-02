@@ -818,6 +818,16 @@ extern struct bgp_model_tenant_index *bgp_model_tenant_index_new(const struct ly
 extern const struct lyd_node *bgp_model_tenant_index_find(const struct bgp_model_tenant_index *idx,
 							  const char *vrf);
 extern void bgp_model_tenant_index_free(struct bgp_model_tenant_index **idx);
+/*
+ * Whether the apply that change describes (bgp_model.c) ends bgp: the
+ * default instance where vrf default loses its BGP, the instance of a
+ * tenant unless the same service has BGP on its VRF before and after. The
+ * one answer for every pass that ends something with an instance or before
+ * it. Never a view, and never an instance that EVPN made: those go with the
+ * default instance. change NULL: nothing ends.
+ */
+struct bgp_model_change;
+extern bool bgp_model_instance_ends(const struct bgp_model_change *change, const struct bgp *bgp);
 /* A refusal in errmsg as one of the vrf entry: "vrf NAME: " in front. */
 extern int bgp_model_tenant_refused(const struct lyd_node *vrf, char *errmsg, size_t errmsg_len);
 

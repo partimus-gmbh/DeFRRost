@@ -243,8 +243,32 @@ def _hosts(tgen):
             )
 
 
-def start(mod):
-    "The topology of mod, a generator for its fixture"
+def _svi_of_its_own(pe):
+    """br100 becomes a VLAN-aware bridge with svi100 as the SVI of its one VLAN:
+    what the kernel does to an SVI does not touch the bridge"""
+    pe.cmd_raises(
+        " && ".join(
+            [
+                "ip addr del 10.10.100.1/24 dev br100",
+                "ip link set br100 nomaster",
+                "ip link set br100 type bridge vlan_default_pvid 100",
+                "ip link set br100 type bridge vlan_filtering 1",
+                "bridge vlan add dev br100 vid 100 self",
+                "ip link add link br100 name svi100 type vlan id 100",
+                "ip link set svi100 addrgenmode none",
+                "ip link set svi100 master t1",
+                "ip link set svi100 up",
+                "ip addr add 10.10.100.1/24 dev svi100",
+            ]
+        )
+    )
+    SVI["pe1"] = "svi100"
+
+
+def start(mod, svi_of_its_own=False):
+    """The topology of mod, a generator for its fixture. br100 is its own SVI,
+    or at pe1 a bridge with an SVI on it"""
+    SVI["pe1"] = "br100"
     if not topotest.platform_has_vrf() or not topotest.platform_has_evpn():
         pytest.skip("platform does not support VRF or EVPN")
     if required_linux_kernel_version("5.15") is not True:
@@ -254,6 +278,8 @@ def start(mod):
     _hosts(tgen)
     for name in PES:
         _linux(tgen.gears[name])
+        if svi_of_its_own and name == "pe1":
+            _svi_of_its_own(tgen.gears[name])
         tgen.gears[name].load_frr_config(
             os.path.join(CWD, name, "frr.conf"), extra_daemons=[("bgpd", "--model")]
         )
@@ -452,7 +478,7 @@ def tenant_routes():
 ROUTED = {"route": 1, "neighbors": ["pe2", "pe3"], "router MACs": ["pe2", "pe3"]}
 
 
-def _echoes(host):
+def echoes(host):
     "The echo requests host's kernel has received so far"
     lines = get_topogen().gears[host].cmd_raises("cat /proc/net/snmp").splitlines()
     names, values = [line.split() for line in lines if line.startswith("IcmpMsg:")] or (
@@ -465,11 +491,11 @@ def _echoes(host):
 def arrived(host, sender="h1", broadcast=False):
     """How many of three echo requests of sender arrive at host: to host's
     own address, or to all of the subnet"""
-    before = _echoes(host)
+    before = echoes(host)
     get_topogen().gears[sender].cmd(
         "ping -c 3 -i 0.2 -W 1 %s" % ("-b 10.10.100.255" if broadcast else IPS[host])
     )
-    return _echoes(host) - before
+    return echoes(host) - before
 
 
 def frames():
@@ -515,7 +541,7 @@ def _local_macs(pe):
     return [mac for mac, entry in macs.items() if entry.get("type") == "local"]
 
 
-def _has_routes_of(pe, what):
+def has_routes_of(pe, what):
     """Whether pe's bgpd has a MAC/IP route of the host or MAC address what,
     or a multicast route of the VTEP what"""
     key = "[32]:[%s]" % VTEP[what] if what in VTEP else "[%s]" % MACS[what]
@@ -530,7 +556,7 @@ def leaves(what):
     _leaves(tgen, what)
     for name in PES:
         expect(
-            lambda pe=tgen.gears[name]: _has_routes_of(pe, what),
+            lambda pe=tgen.gears[name]: has_routes_of(pe, what),
             False,
             "a route of %s at %s" % (what, name),
         )
@@ -599,13 +625,35 @@ def underlay_bgp(there):
 
 
 BGP_OF = {}
+# the SVI of bd100, set by start()
+SVI = {}
 
 
 def svi_vrf(vrf):
-    "br100 of pe1 is in vrf, another than the tenant's or none too"
+    "The SVI of bd100 at pe1 is in vrf, another than the tenant's or none too"
     pe1 = get_topogen().gears["pe1"]
     pe1.cmd_raises(
-        "ip link set br100 master %s" % vrf if vrf else "ip link set br100 nomaster"
+        "ip link set %s %s" % (SVI["pe1"], "master %s" % vrf if vrf else "nomaster")
+    )
+
+
+def tenant_vrf(there, svi=True):
+    """pe1 has the VRF device of the tenant, with the devices of the tenant in
+    it, or has it not: the kernel puts them into the default VRF then. svi:
+    the SVI of bd100 goes back into it with the others"""
+    pe1 = get_topogen().gears["pe1"]
+    has = "t1" in [
+        row["ifname"] for row in json.loads(pe1.cmd_raises("ip -j link show type vrf"))
+    ]
+    if there == has:
+        return
+    if not there:
+        pe1.cmd_raises("ip link del t1")
+        return
+    devices = ["br4001", "pe1-eth2"] + ([SVI["pe1"]] if svi else [])
+    pe1.cmd_raises(
+        "ip link add t1 type vrf table 1001 && ip link set t1 up && "
+        + " && ".join("ip link set %s master t1" % device for device in devices)
     )
 
 
@@ -704,7 +752,7 @@ def _put_right(tgen):
     _all_there(tgen)
 
 
-def _complete():
+def complete():
     "All that pe1 has while everything is there"
     return (
         told(),
@@ -740,7 +788,7 @@ def begin():
         assert not tgen.gears[name].check_router_running() or name == "pe1"
     _put_right(tgen)
     for put_right in (_device_again, _bgpd_again):
-        if topotest.run_and_expect(_complete, COMPLETE, count=20, wait=1)[0]:
+        if topotest.run_and_expect(complete, COMPLETE, count=20, wait=1)[0]:
             break
         pe1 = tgen.gears["pe1"]
         for command in (
@@ -749,7 +797,7 @@ def begin():
         ):
             logger.info("pe1, %s: %s", command, pe1.vtysh_cmd(command))
         put_right(pe1)
-    expect(_complete, COMPLETE, "all of pe1's state", count=30)
+    expect(complete, COMPLETE, "all of pe1's state", count=30)
     expect(frames, ALL_ARRIVE, "frames of h1", count=5)
     expect(lambda: arrived("hm"), 3, "frames of h1 at hm", count=10)
     expect(lambda: arrived("hm", "hr"), 3, "packets of hr at hm", count=10)
