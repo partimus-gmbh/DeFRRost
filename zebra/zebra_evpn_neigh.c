@@ -31,6 +31,7 @@
 #include "zebra/zebra_evpn_mh.h"
 #include "zebra/zebra_evpn_neigh.h"
 #include "zebra/zebra_evpn_rcv.h"
+#include "zebra/zebra_services.h"
 #include "zebra/zebra_evpn_mac.h"
 
 DEFINE_MTYPE_STATIC(ZEBRA, NEIGH, "EVI Neighbor");
@@ -257,6 +258,29 @@ void zebra_evpn_neigh_kernel_restore(struct zebra_evpn *zevpn, struct interface 
 }
 
 /*
+ * The ARP/ND community of a local neighbor's route (RFC 9047 3.1): an IRB
+ * address's as frr-services decided it for its set. A learned host's
+ * IPv6 routes carry one with evpn/arp-nd-community/send always: R as its
+ * neighbor advertisements say (the kernel's router flag, or the ES
+ * peer's for a proxy route), O 1, I 0. Its IPv4 routes carry none, an
+ * IPv4 binding has no R or O. The proxy flag of a proxy route is bgpd's
+ * to add.
+ */
+static uint8_t zebra_evpn_neigh_arp_nd(const struct zebra_neigh *n)
+{
+	uint8_t arp_nd;
+
+	if (CHECK_FLAG(n->flags, ZEBRA_NEIGH_IRB))
+		return n->irb_arp_nd;
+	if (!IS_IPADDR_V6(&n->ip) || !zsvc_vni_arp_nd_hosts(n->zevpn->vni))
+		return 0;
+	arp_nd = ZEBRA_MACIP_ARP_ND_SEND | ZEBRA_MACIP_ARP_ND_OVERRIDE;
+	if (CHECK_FLAG(n->flags, ZEBRA_NEIGH_ROUTER_FLAG))
+		SET_FLAG(arp_nd, ZEBRA_MACIP_ARP_ND_ROUTER);
+	return arp_nd;
+}
+
+/*
  * Inform BGP about local neighbor addition.
  */
 int zebra_evpn_neigh_send_add_to_client(const struct zebra_neigh *n)
@@ -292,15 +316,13 @@ int zebra_evpn_neigh_send_add_to_client(const struct zebra_neigh *n)
 	 */
 	if (CHECK_FLAG(n->flags, ZEBRA_NEIGH_IRB))
 		SET_FLAG(flags, ZEBRA_MACIP_TYPE_STICKY | ZEBRA_MACIP_TYPE_IRB);
-	/* Set router flag (R-bit) based on local neigh entry add */
-	if (CHECK_FLAG(n->flags, ZEBRA_NEIGH_ROUTER_FLAG))
-		SET_FLAG(flags, ZEBRA_MACIP_TYPE_ROUTER_FLAG);
 	if (CHECK_FLAG(n->flags, ZEBRA_NEIGH_SVI_IP))
 		SET_FLAG(flags, ZEBRA_MACIP_TYPE_SVI_IP);
 
 	return zebra_evpn_macip_send_msg_to_client(n->zevpn->vni, &n->emac, &n->ip, flags,
-						   n->loc_seq, ZEBRA_NEIGH_ACTIVE,
-						   n->mac ? n->mac->es : NULL, ZEBRA_MACIP_ADD);
+						   zebra_evpn_neigh_arp_nd(n), n->loc_seq,
+						   ZEBRA_NEIGH_ACTIVE, n->mac ? n->mac->es : NULL,
+						   ZEBRA_MACIP_ADD);
 }
 
 /*
@@ -315,7 +337,7 @@ int zebra_evpn_neigh_send_del_to_client(struct zebra_neigh *n, int state, bool f
 			return 0;
 	}
 
-	return zebra_evpn_macip_send_msg_to_client(n->zevpn->vni, &n->emac, &n->ip, 0, 0, state,
+	return zebra_evpn_macip_send_msg_to_client(n->zevpn->vni, &n->emac, &n->ip, 0, 0, 0, state,
 						   NULL, ZEBRA_MACIP_DEL);
 }
 
@@ -708,10 +730,11 @@ void zebra_evpn_sync_neigh_del(struct zebra_neigh *n)
 			false /*defer_mac_dp*/, __func__);
 }
 
-struct zebra_neigh *zebra_evpn_proc_sync_neigh_update(
-	struct zebra_evpn *zevpn, struct zebra_neigh *n, uint16_t ipa_len,
-	const struct ipaddr *ipaddr, uint8_t flags, uint32_t seq,
-	const esi_t *esi, struct zebra_mac *mac)
+struct zebra_neigh *zebra_evpn_proc_sync_neigh_update(struct zebra_evpn *zevpn,
+						      struct zebra_neigh *n, uint16_t ipa_len,
+						      const struct ipaddr *ipaddr, uint8_t flags,
+						      uint8_t arp_nd, uint32_t seq,
+						      const esi_t *esi, struct zebra_mac *mac)
 {
 	struct interface *ifp = NULL;
 	bool is_router;
@@ -732,7 +755,7 @@ struct zebra_neigh *zebra_evpn_proc_sync_neigh_update(
 	if (ifp)
 		ifindex = ifp->ifindex;
 
-	is_router = !!CHECK_FLAG(flags, ZEBRA_MACIP_TYPE_ROUTER_FLAG);
+	is_router = zebra_evpn_rcv_router(zevpn, ipaddr, flags, arp_nd);
 	old_mac_static = zebra_evpn_mac_is_static(mac);
 
 	if (!n) {
@@ -861,13 +884,17 @@ struct zebra_neigh *zebra_evpn_proc_sync_neigh_update(
 	}
 
 	/* Mark Router flag (R-bit) */
+	n->rem_arp_nd = arp_nd;
 	if (is_router)
 		SET_FLAG(n->flags, ZEBRA_NEIGH_ROUTER_FLAG);
 	else
 		UNSET_FLAG(n->flags, ZEBRA_NEIGH_ROUTER_FLAG);
 
-	if (old_router != is_router)
+	/* the kernel's entry and the R of the route BGP has for it */
+	if (old_router != is_router) {
 		inform_dataplane = true;
+		inform_bgp = true;
+	}
 
 	new_bgp_ready = zebra_evpn_neigh_is_ready_for_bgp(n);
 	if (old_bgp_ready != new_bgp_ready)
@@ -1764,6 +1791,21 @@ void zebra_evpn_clear_dup_neigh_hash(struct zebra_evpn *zevpn, struct zebra_neig
 /*
  * Print a specific neighbor entry.
  */
+/*
+ * routerFlag: the R zebra gives the neighbor (NTF_ROUTER). arpNdCommunity,
+ * of a neighbor from a peer's route (remote, or the ES peer's of a sync
+ * neighbor): whether that route carried the ARP/ND community, else the R
+ * is the Default Gateway community's or the default's.
+ */
+static void zebra_evpn_neigh_json_arp_nd(const struct zebra_neigh *n, json_object *json)
+{
+	json_object_boolean_add(json, "routerFlag",
+				!!CHECK_FLAG(n->flags, ZEBRA_NEIGH_ROUTER_FLAG));
+	if (CHECK_FLAG(n->flags, ZEBRA_NEIGH_REMOTE | ZEBRA_NEIGH_ALL_PEER_FLAGS))
+		json_object_boolean_add(json, "arpNdCommunity",
+					!!CHECK_FLAG(n->rem_arp_nd, ZEBRA_MACIP_ARP_ND_SEND));
+}
+
 void zebra_evpn_print_neigh(const struct zebra_neigh *n, void *ctxt, json_object *json)
 {
 	struct vty *vty;
@@ -1876,6 +1918,8 @@ void zebra_evpn_print_neigh(const struct zebra_neigh *n, void *ctxt, json_object
 			flags_present = true;
 		}
 	}
+	if (json)
+		zebra_evpn_neigh_json_arp_nd(n, json);
 	if (json == NULL) {
 		if (flags_present)
 			vty_out(vty, "\n");
@@ -1966,6 +2010,7 @@ void zebra_evpn_print_neigh_hash(struct neigh_walk_ctx *wctx, const struct zebra
 			json_object_string_add(json_row, "mac", buf1);
 			if (CHECK_FLAG(n->flags, ZEBRA_NEIGH_IRB))
 				json_object_boolean_true_add(json_row, "irb");
+			zebra_evpn_neigh_json_arp_nd(n, json_row);
 			json_object_int_add(json_row, "localSequence",
 					    n->loc_seq);
 			json_object_int_add(json_row, "remoteSequence",
@@ -2013,6 +2058,7 @@ void zebra_evpn_print_neigh_hash(struct neigh_walk_ctx *wctx, const struct zebra
 							&n->r_vtep_ip);
 			if (CHECK_FLAG(n->flags, ZEBRA_NEIGH_IRB))
 				json_object_boolean_true_add(json_row, "irb");
+			zebra_evpn_neigh_json_arp_nd(n, json_row);
 			json_object_int_add(json_row, "localSequence",
 					    n->loc_seq);
 			json_object_int_add(json_row, "remoteSequence",
@@ -2079,7 +2125,8 @@ void zebra_evpn_print_dad_neigh_hash_detail(struct neigh_walk_ctx *ctxt,
 
 void zebra_evpn_neigh_remote_macip_add(struct zebra_evpn *zevpn, struct zebra_vrf *zvrf,
 				       const struct ipaddr *ipaddr, struct zebra_mac *mac,
-				       struct ipaddr *vtep_ip, uint8_t flags, uint32_t seq)
+				       struct ipaddr *vtep_ip, uint8_t flags, uint8_t arp_nd,
+				       uint32_t seq)
 {
 	struct zebra_neigh *n;
 	int update_neigh = 0;
@@ -2091,7 +2138,7 @@ void zebra_evpn_neigh_remote_macip_add(struct zebra_evpn *zevpn, struct zebra_vr
 	bool is_old_mac_dup = false;
 
 	assert(mac);
-	is_router = !!CHECK_FLAG(flags, ZEBRA_MACIP_TYPE_ROUTER_FLAG);
+	is_router = zebra_evpn_rcv_router(zevpn, ipaddr, flags, arp_nd);
 
 	/* Check if the remote neighbor itself is unknown or has a
 	 * change. If so, create or update and then install the entry.
@@ -2183,7 +2230,7 @@ void zebra_evpn_neigh_remote_macip_add(struct zebra_evpn *zevpn, struct zebra_vr
 		SET_FLAG(n->flags, ZEBRA_NEIGH_REMOTE);
 
 		/* Set router flag (R-bit) to this Neighbor entry */
-		if (CHECK_FLAG(flags, ZEBRA_MACIP_TYPE_ROUTER_FLAG))
+		if (is_router)
 			SET_FLAG(n->flags, ZEBRA_NEIGH_ROUTER_FLAG);
 		else
 			UNSET_FLAG(n->flags, ZEBRA_NEIGH_ROUTER_FLAG);
@@ -2207,6 +2254,7 @@ void zebra_evpn_neigh_remote_macip_add(struct zebra_evpn *zevpn, struct zebra_vr
 
 	/* Update seq number. */
 	n->rem_seq = seq;
+	n->rem_arp_nd = arp_nd;
 }
 
 /*
@@ -2255,11 +2303,12 @@ void zebra_evpn_neigh_release_mac(struct zebra_evpn *zevpn, struct zebra_mac *ma
  * remote entry for the same IP, e.g. a peer's route for a shared anycast
  * address, is taken back and uninstalled, a local one is released. flags are the IRB flags to set
  * (ZEBRA_NEIGH_IRB plus ZEBRA_NEIGH_SVI_IP and ZEBRA_NEIGH_ROUTER_FLAG as
- * wanted). Nothing is sent to BGP, see zebra_evpn_adv.
+ * wanted), arp_nd the ARP/ND community of its route. Nothing is sent to
+ * BGP, see zebra_evpn_adv.
  */
 struct zebra_neigh *zebra_evpn_neigh_irb_set(struct zebra_evpn *zevpn, const struct ipaddr *ip,
 					     struct zebra_mac *mac, ifindex_t ifindex,
-					     uint32_t flags)
+					     uint32_t flags, uint8_t arp_nd)
 {
 	struct zebra_neigh *n = zebra_evpn_neigh_lookup(zevpn, ip);
 
@@ -2286,10 +2335,49 @@ struct zebra_neigh *zebra_evpn_neigh_irb_set(struct zebra_evpn *zevpn, const str
 	UNSET_FLAG(n->flags, ZEBRA_NEIGH_IRB | ZEBRA_NEIGH_SVI_IP | ZEBRA_NEIGH_ROUTER_FLAG |
 				     ZEBRA_NEIGH_IRB_HELD);
 	SET_FLAG(n->flags, flags);
+	n->irb_arp_nd = arp_nd;
 	ZEBRA_NEIGH_SET_ACTIVE(n);
 	n->ifindex = ifindex;
 	n->loc_seq = 0;
 	return n;
+}
+
+/* A learned host's route is sent to bgpd again with its ARP/ND community. */
+static void zebra_evpn_neigh_arp_nd_resend(struct zebra_evpn *zevpn)
+{
+	struct zebra_neigh *n;
+
+	frr_each (zebra_neigh_db, zevpn->neigh_table, n) {
+		if (CHECK_FLAG(n->flags, ZEBRA_NEIGH_IRB) || !IS_IPADDR_V6(&n->ip) ||
+		    !zebra_evpn_neigh_is_ready_for_bgp(n))
+			continue;
+		zebra_evpn_neigh_send_add_to_client(n);
+	}
+}
+
+static void zebra_evpn_neigh_arp_nd_reconcile_evpn(struct hash_bucket *bucket, void *arg)
+{
+	struct zebra_evpn *zevpn = bucket->data;
+	bool hosts = zsvc_vni_arp_nd_hosts(zevpn->vni);
+
+	if (hosts == zevpn->arp_nd_hosts)
+		return;
+	zevpn->arp_nd_hosts = hosts;
+	zebra_evpn_neigh_arp_nd_resend(zevpn);
+}
+
+/*
+ * evpn/arp-nd-community/send changed at some level: the EVPNs whose
+ * learned hosts' routes now carry the community, or no longer do, send
+ * them to bgpd again. The IRB's routes follow through the advertisement
+ * engine (zebra_evpn_adv).
+ */
+void zebra_evpn_neigh_arp_nd_reconcile(void)
+{
+	struct zebra_vrf *zvrf = zebra_vrf_get_evpn();
+
+	if (zvrf && zvrf->evpn_table)
+		hash_iterate(zvrf->evpn_table, zebra_evpn_neigh_arp_nd_reconcile_evpn, NULL);
 }
 
 void zebra_evpn_neigh_remote_uninstall(struct zebra_evpn *zevpn,

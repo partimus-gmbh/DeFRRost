@@ -208,7 +208,7 @@ static bool zebra_evpn_adv_entry_same(const struct zebra_evpn_adv_entry *a,
 {
 	return a->ifindex == b->ifindex && !memcmp(&a->macaddr, &b->macaddr, ETH_ALEN) &&
 	       a->unique == b->unique && a->anycast == b->anycast && a->router == b->router &&
-	       a->export == b->export;
+	       a->export == b->export && a->arp_nd == b->arp_nd;
 }
 
 /*
@@ -236,6 +236,7 @@ static void zebra_evpn_adv_desired_add(const struct zsvc_adv_entry *e, void *arg
 	entry->unique = e->unique;
 	entry->anycast = e->anycast;
 	entry->router = e->router && IS_IPADDR_V6(&e->ip);
+	entry->arp_nd = e->arp_nd;
 	zebra_evpn_adv_list_add_tail(desired, entry);
 }
 
@@ -334,7 +335,7 @@ static void zebra_evpn_adv_macip_add(struct zebra_evpn *zevpn,
 		SET_FLAG(flags, ZEBRA_NEIGH_ROUTER_FLAG);
 	if (!entry->export)
 		SET_FLAG(flags, ZEBRA_NEIGH_IRB_HELD);
-	n = zebra_evpn_neigh_irb_set(zevpn, &entry->ip, mac, entry->ifindex, flags);
+	n = zebra_evpn_neigh_irb_set(zevpn, &entry->ip, mac, entry->ifindex, flags, entry->arp_nd);
 
 	if (IS_ZEBRA_DEBUG_VXLAN)
 		zlog_debug("VNI %u: %s IRB %s MAC %pEA IP %pIA", zevpn->vni,
@@ -420,6 +421,8 @@ static bool zebra_evpn_adv_entry_is_current(struct zebra_evpn *zevpn,
 	if (n->ifindex != entry->ifindex)
 		return false;
 	if (entry->unique != !!CHECK_FLAG(n->flags, ZEBRA_NEIGH_SVI_IP))
+		return false;
+	if (entry->arp_nd != n->irb_arp_nd)
 		return false;
 	return entry->router == !!CHECK_FLAG(n->flags, ZEBRA_NEIGH_ROUTER_FLAG);
 }

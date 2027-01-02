@@ -3691,6 +3691,7 @@ static int bgp_zebra_process_local_macip(ZAPI_CALLBACK_ARGS)
 	struct ipaddr ip;
 	int ipa_len;
 	uint8_t flags = 0;
+	uint8_t arp_nd = 0;
 	uint32_t seqnum = 0;
 	int state = 0;
 	char buf2[ESI_STR_LEN];
@@ -3719,6 +3720,7 @@ static int bgp_zebra_process_local_macip(ZAPI_CALLBACK_ARGS)
 		flags = stream_getc(s);
 		seqnum = stream_getl(s);
 		stream_get(&esi, s, sizeof(esi_t));
+		arp_nd = stream_getc(s); /* ZEBRA_MACIP_ARP_ND_* */
 	} else {
 		state = stream_getl(s);
 		memset(&esi, 0, sizeof(esi_t));
@@ -3729,24 +3731,19 @@ static int bgp_zebra_process_local_macip(ZAPI_CALLBACK_ARGS)
 		return 0;
 
 	if (BGP_DEBUG(zebra, ZEBRA))
-		zlog_debug(
-			"%u:Recv MACIP %s f 0x%x MAC %pEA IP %pIA VNI %u seq %u state %d ESI %s",
-			vrf_id, (cmd == ZEBRA_MACIP_ADD) ? "Add" : "Del", flags,
-			&mac, &ip, vni, seqnum, state,
-			esi_to_str(&esi, buf2, sizeof(buf2)));
+		zlog_debug("%u:Recv MACIP %s f 0x%x arp-nd 0x%x MAC %pEA IP %pIA VNI %u seq %u state %d ESI %s",
+			   vrf_id, (cmd == ZEBRA_MACIP_ADD) ? "Add" : "Del", flags, arp_nd, &mac,
+			   &ip, vni, seqnum, state, esi_to_str(&esi, buf2, sizeof(buf2)));
 
 	if (cmd == ZEBRA_MACIP_ADD) {
 		frrtrace(6, frr_bgp, evpn_local_macip_add_zrecv, vni, &mac, &ip,
 			 flags, seqnum, &esi);
 
-		return bgp_evpn_local_macip_add(bgp, vni, &mac, &ip,
-						flags, seqnum, &esi);
-	} else {
-		frrtrace(4, frr_bgp, evpn_local_macip_del_zrecv, vni, &mac, &ip,
-			 state);
-
-		return bgp_evpn_local_macip_del(bgp, vni, &mac, &ip, state);
+		return bgp_evpn_local_macip_add(bgp, vni, &mac, &ip, flags, arp_nd, seqnum, &esi);
 	}
+
+	frrtrace(4, frr_bgp, evpn_local_macip_del_zrecv, vni, &mac, &ip, state);
+	return bgp_evpn_local_macip_del(bgp, vni, &mac, &ip, state);
 }
 
 static int bgp_zebra_process_local_ip_prefix(ZAPI_CALLBACK_ARGS)

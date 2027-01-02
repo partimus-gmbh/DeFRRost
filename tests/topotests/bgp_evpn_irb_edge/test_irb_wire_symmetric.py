@@ -88,6 +88,7 @@ from irb_wire_common import (
     LL200,
     VNIS,
     apply,
+    arp_nd,
     check_rd,
     check_rd_is,
     check_session,
@@ -225,7 +226,7 @@ def want_of(leaf, router_flag=None, unique=None, anycast=None):
                     ip,
                     static=False,
                     seq=seq,
-                    router=router and ":" in ip,
+                    nd=arp_nd(ip, "host", router=router),
                     l3=l3("host", ip),
                 )
             )
@@ -418,8 +419,8 @@ def test_irb_routes():
 
 def test_irb_routes_router_flag():
     """advertise-router-flag enable together with the L3 attributes: the
-    IPv6 MAC/IP routes carry the ARP/ND community with only the router
-    flag besides them, disable leaves the routes as unset."""
+    ARP/ND community of the IPv6 MAC/IP routes has R set besides them,
+    disable leaves the routes as unset."""
     _tgen()
     apply("enable")
     check_state("enable")
@@ -536,11 +537,11 @@ def test_host_routes():
     """A learnt host is advertised dynamic: a MAC-only route and one MAC/IP
     route per address, no static flag, no MAC Mobility community at
     sequence number 0. Its IPv4 and global IPv6 routes carry the L3
-    attributes, its link-local route does not. h1 sits in bd100 (mode 2)
-    behind leaf1 and is a plain host: no ARP/ND community. h2 sits in
-    bd200 (mode 1) behind leaf2 and is an IPv6 router (forwarding, the
-    topotest default): its IPv6 routes carry the ARP/ND community with the
-    router flag of its NAs (RFC 9047 3.1), its IPv4 route none."""
+    attributes, its link-local route does not. Its IPv6 routes carry the
+    ARP/ND community with the router flag of its NAs and O (RFC 9047 3.1),
+    its IPv4 route none. h1 sits in bd100 (mode 2) behind leaf1 and is a
+    plain host, h2 sits in bd200 (mode 1) behind leaf2 and is an IPv6
+    router (forwarding, the topotest default)."""
     tgen = _tgen()
     tgen.gears["h1"].cmd_raises("sysctl -w net.ipv6.conf.all.forwarding=0")
     for host in ("h1", "h2"):

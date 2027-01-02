@@ -4504,7 +4504,8 @@ int zebra_vxlan_handle_kernel_neigh_update(struct interface *ifp, struct interfa
 static int32_t zebra_vxlan_remote_macip_helper(bool add, struct stream *s, vni_t *vni,
 					       struct ethaddr *macaddr, uint16_t *ipa_len,
 					       struct ipaddr *ip, struct ipaddr *vtep_ip,
-					       uint8_t *flags, uint32_t *seq, esi_t *esi)
+					       uint8_t *flags, uint32_t *seq, esi_t *esi,
+					       uint8_t *arp_nd)
 {
 	uint16_t l = 0;
 
@@ -4544,6 +4545,10 @@ static int32_t zebra_vxlan_remote_macip_helper(bool add, struct stream *s, vni_t
 		l += 5;
 		STREAM_GET(esi, s, sizeof(esi_t));
 		l += sizeof(esi_t);
+		/* ZEBRA_MACIP_ARP_ND_* of the peer's route */
+		if (!stream_getc2(s, arp_nd))
+			return -1;
+		l += 1;
 	}
 
 	return l;
@@ -4568,9 +4573,9 @@ void zebra_vxlan_remote_macip_del(ZAPI_HANDLER_ARGS)
 	s = msg;
 
 	while (l < hdr->length) {
-		int res_length = zebra_vxlan_remote_macip_helper(
-			false, s, &vni, &macaddr, &ipa_len, &ip, &vtep_ip, NULL,
-			NULL, NULL);
+		int res_length = zebra_vxlan_remote_macip_helper(false, s, &vni, &macaddr,
+								 &ipa_len, &ip, &vtep_ip, NULL,
+								 NULL, NULL, NULL);
 
 		if (res_length == -1)
 			goto stream_failure;
@@ -4607,6 +4612,7 @@ void zebra_vxlan_remote_macip_add(ZAPI_HANDLER_ARGS)
 	struct ipaddr vtep_ip;
 	uint16_t l = 0, ipa_len;
 	uint8_t flags = 0;
+	uint8_t arp_nd = 0;
 	uint32_t seq;
 	char buf1[INET6_ADDRSTRLEN];
 	esi_t esi;
@@ -4621,10 +4627,9 @@ void zebra_vxlan_remote_macip_add(ZAPI_HANDLER_ARGS)
 	s = msg;
 
 	while (l < hdr->length) {
-
-		int res_length = zebra_vxlan_remote_macip_helper(
-			true, s, &vni, &macaddr, &ipa_len, &ip, &vtep_ip,
-			&flags, &seq, &esi);
+		int res_length = zebra_vxlan_remote_macip_helper(true, s, &vni, &macaddr, &ipa_len,
+								 &ip, &vtep_ip, &flags, &seq, &esi,
+								 &arp_nd);
 
 		if (res_length == -1)
 			goto stream_failure;
@@ -4635,17 +4640,19 @@ void zebra_vxlan_remote_macip_add(ZAPI_HANDLER_ARGS)
 				esi_to_str(&esi, esi_buf, sizeof(esi_buf));
 			else
 				strlcpy(esi_buf, "-", ESI_STR_LEN);
-			zlog_debug("Recv %sMACIP ADD VNI %u MAC %pEA%s%s flags 0x%x seq %u VTEP %pIA ESI %s from %s",
+			zlog_debug("Recv %sMACIP ADD VNI %u MAC %pEA%s%s flags 0x%x arp-nd 0x%x seq %u VTEP %pIA ESI %s from %s",
 				   (flags & ZEBRA_MACIP_TYPE_SYNC_PATH) ? "sync-" : "", vni,
 				   &macaddr, ipa_len ? " IP " : "",
-				   ipa_len ? ipaddr2str(&ip, buf1, sizeof(buf1)) : "", flags, seq,
-				   &vtep_ip, esi_buf, zebra_route_string(client->proto));
+				   ipa_len ? ipaddr2str(&ip, buf1, sizeof(buf1)) : "", flags,
+				   arp_nd, seq, &vtep_ip, esi_buf,
+				   zebra_route_string(client->proto));
 		}
 		frrtrace(6, frr_zebra, zebra_vxlan_remote_macip_add, &macaddr, &ip, vni, &vtep_ip,
 			 flags, &esi);
 
 		/* Enqueue to workqueue for processing */
-		zebra_rib_queue_evpn_rem_macip_add(vni, &macaddr, &ip, flags, seq, &vtep_ip, &esi);
+		zebra_rib_queue_evpn_rem_macip_add(vni, &macaddr, &ip, flags, arp_nd, seq,
+						   &vtep_ip, &esi);
 	}
 
 stream_failure:

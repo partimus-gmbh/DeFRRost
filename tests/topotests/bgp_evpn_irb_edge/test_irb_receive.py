@@ -82,9 +82,13 @@ from irb_edge_common import (
     MODULE,
     VPLS,
     bd,
+    check_oper_setting,
+    effective,
     irb_mode1,
     services,
     set_leaf,
+    set_levels,
+    set_setting,
     vni_map,
     vpls,
     vpls_merge,
@@ -791,23 +795,13 @@ def check_refused(leaf, vni, counter, minimum=1, last=None):
     return None
 
 
-def set_default_gateway_community(leaf, value, vni=None):
-    """Set evpn/receive/default-gateway-community of the domain, or of
-    bridge domain bd<vni>. None takes it away, set or not."""
-    if vni is None:
-        xpath = ROOT + "/domain[name='dc']/evpn"
-        data = {MODULE: {"domain": [{"name": "dc", "evpn": {"receive": {}}}]}}
-        node = data[MODULE]["domain"][0]["evpn"]["receive"]
-    else:
-        xpath = VPLS.format(bd(vni)) + "/domain[name='dc']/evpn/receive"
-        node = {}
-        data = vpls_merge(vni, {"domain": [{"name": "dc", "evpn": {"receive": node}}]})
-    if value is None:
-        # "remove": the knob may be unset already, the edit itself must work
-        edit_ok(leaf, "remove", xpath)
-        return
-    node["default-gateway-community"] = value
-    edit_ok(leaf, "merge", ROOT, data)
+def set_default_gateway_community(leaf, value, vni=None, level=None):
+    """Set evpn/default-gateway-community/receive of the domain, or of
+    bridge domain bd<vni>, or at level (global). None takes it away, set
+    or not."""
+    if level is None:
+        level = "domain" if vni is None else "bridge-domain"
+    set_setting(leaf, "default-gateway-community/receive", value, level, vni)
 
 
 def test_anycast_peers_listed():
@@ -921,30 +915,34 @@ def test_refusals_counted():
     expect(check_refused, leaf1, 100, "local-remote-static")
 
 
-# (domain, bridge domain) states of evpn/receive/default-gateway-community,
-# in an order that turns the effective value on and off at both levels
+# (global, domain, bridge domain) states of
+# evpn/default-gateway-community/receive, in an order that turns the
+# effective value on and off at every level and has each value at each
 DG_STATES = [
-    (None, None),
-    ("as-static", None),
-    ("as-static", "ignore"),
-    ("as-static", "as-static"),
-    ("ignore", "as-static"),
-    ("ignore", "ignore"),
-    ("ignore", None),
-    (None, "ignore"),
-    (None, "as-static"),
-    (None, None),
+    (None, None, None),
+    ("as-static", None, None),
+    ("as-static", "ignore", None),
+    ("ignore", "as-static", None),
+    ("ignore", "as-static", "ignore"),
+    ("as-static", "as-static", "as-static"),
+    (None, "ignore", "as-static"),
+    ("as-static", None, "ignore"),
+    (None, None, "as-static"),
+    ("ignore", "ignore", "ignore"),
+    (None, None, None),
 ]
 
 
 def test_default_gateway_community_knob():
-    """In every state of the domain default and the bridge domain override,
-    a route with the default gateway community and without the static flag
-    installs static exactly where the effective value is as-static, and a
-    peer's anycast route with it is a static peer there. Routes with the
-    static flag stay static and routes with neither stay dynamic whatever
-    the knob says. Bridge domain 200 has no override and follows the
-    domain. Each change applies in place, both ways."""
+    """In every state of the node and domain defaults and the bridge domain
+    override, a route with the default gateway community and without the
+    static flag installs static exactly where the effective value is
+    as-static, and a peer's anycast route with it is a static peer there.
+    Routes with the static flag stay static and routes with neither stay
+    dynamic whatever the knob says. Bridge domain 200 has no override and
+    follows the domain, then the node. oper-receive and receive-origin of
+    both bridge domains say the value in use and its level. Each change
+    applies in place, both ways."""
     tgen = _tgen()
     leaf2 = tgen.gears["leaf2"]
     dg_only = route(
@@ -959,12 +957,26 @@ def test_default_gateway_community_knob():
     anycast_dg = route(VMAC4, vip(100), static=False, default_gateway=True)
     inject(tgen, [dg_only, dg_static, static_only, plain, dg_only_200, anycast_dg])
 
-    for domain, bridge in DG_STATES:
-        set_default_gateway_community(leaf2, domain)
-        set_default_gateway_community(leaf2, bridge, vni=100)
-        on100 = (bridge or domain) == "as-static"
-        on200 = domain == "as-static"
-        state = "domain %s, bd100 %s" % (domain, bridge)
+    for glob, domain, bridge in DG_STATES:
+        values = {"global": glob, "domain": domain, "bridge-domain": bridge}
+        set_levels(leaf2, "default-gateway-community/receive", values)
+        v100 = effective(values, default="ignore")
+        v200 = effective(values, ("global", "domain"), default="ignore")
+        on100 = v100[0] == "as-static"
+        on200 = v200[0] == "as-static"
+        state = "global %s, domain %s, bd100 %s" % (glob, domain, bridge)
+        for vni, (value, origin) in ((100, v100), (200, v200)):
+            expect(
+                check_oper_setting,
+                leaf2,
+                vni,
+                "default-gateway-community",
+                "oper-receive",
+                value,
+                "receive-origin",
+                origin,
+                count=15,
+            )
         for r, vni, static in (
             (dg_only, 100, on100),
             (dg_static, 100, True),
