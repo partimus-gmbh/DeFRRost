@@ -27,6 +27,10 @@
  *
  * The third one is the one of the addresses of a VNI: the paths of an address by
  * MAC, two of three MACs bound to it, each by one path with the immutable flag.
+ *
+ * Besides, the label field of a path that forwards by EVPN holds a VNI: which
+ * number it is says nothing about the order of two paths, nor whether both
+ * can be ways of one route.
  */
 
 #include <zebra.h>
@@ -40,6 +44,7 @@
 #include "bgpd/bgp_attr.h"
 #include "bgpd/bgp_community.h"
 #include "bgpd/bgp_copy.h"
+#include "bgpd/bgp_evpn.h"
 #include "bgpd/bgp_evpn_binding.h"
 #include "bgpd/bgp_evpn_private.h"
 #include "bgpd/bgp_label.h"
@@ -768,6 +773,157 @@ static void address_cases(void)
 	bgp_table_unlock(vni);
 }
 
+/* A VNI with the bit that marks an MPLS label, one without, and no label at all. */
+static const vni_t vnis[] = { 2234, 2236, 0 };
+
+/* A path, and what its label field and the one of the route it comes from hold. */
+struct labelled {
+	const char *name;
+	struct bgp_path_info *pi;
+	/* the EVPN route it comes from, NULL: from no EVPN route */
+	struct bgp_path_info *route;
+	bool evpn; /* it forwards by EVPN: a VNI */
+	bool mpls; /* an MPLS label */
+};
+
+static void label_set(struct bgp_path_info *pi, mpls_label_t label)
+{
+	struct bgp_labels labels = { .num_labels = label ? 1 : 0, .label = { label } };
+
+	bgp_path_labels_set(pi->net, pi, &labels);
+	bgp_path_dest_selection_taken(pi->net);
+}
+
+static void vni_set(const struct labelled *l, vni_t vni)
+{
+	mpls_label_t label = 0;
+
+	vni2label(vni, &label);
+	if (l->route)
+		label_set(l->route, label);
+	if (l->evpn)
+		label_set(l->pi, label);
+}
+
+struct verdict {
+	bool wins;
+	int equal;
+	enum bgp_path_selection_reason reason;
+};
+
+static struct verdict compare(const struct labelled *a, const struct labelled *b)
+{
+	struct verdict v = { .reason = bgp_path_selection_none };
+	char buf[PREFIX2STR_BUFFER] = "";
+
+	v.wins = bgp_path_info_cmp(green, a->pi, b->pi, &v.equal, NULL, false, buf, AFI_IP,
+				   SAFI_UNICAST, &v.reason);
+	return v;
+}
+
+/*
+ * What a VNI in the label field changes in the verdict on two paths: nothing,
+ * whatever its number is. An MPLS label keeps a path apart from one without.
+ */
+static void vni_pair(const char *where, const struct labelled *a, const struct labelled *b)
+{
+	struct verdict none, got;
+	unsigned int i, k;
+
+	vni_set(a, 0);
+	vni_set(b, 0);
+	none = compare(a, b);
+	if (none.equal && a->mpls != b->mpls)
+		bad("%s: %s and %s are equal, one of them has an MPLS label", where, a->name,
+		    b->name);
+
+	for (i = 0; i < array_size(vnis); i++)
+		for (k = 0; k < array_size(vnis); k++) {
+			vni_set(a, vnis[i]);
+			vni_set(b, vnis[k]);
+			got = compare(a, b);
+			if (got.equal != none.equal)
+				bad("%s: %s with VNI %u and %s with VNI %u: %s", where, a->name,
+				    vnis[i], b->name, b->route ? vnis[k] : 0,
+				    got.equal ? "equal" : "not equal");
+			if (got.wins != none.wins || got.reason != none.reason)
+				bad("%s: %s with VNI %u and %s with VNI %u: the %s wins (%s), without a label the %s (%s)",
+				    where, a->name, vnis[i], b->name, b->route ? vnis[k] : 0,
+				    got.wins ? "first" : "second",
+				    bgp_path_selection_reason2str(got.reason),
+				    none.wins ? "first" : "second",
+				    bgp_path_selection_reason2str(none.reason));
+		}
+	vni_set(a, 0);
+	vni_set(b, 0);
+}
+
+static void vni_cases(void)
+{
+	/* a copy out of another tenant that keeps the forwarding of its EVPN source */
+	static const char *const kept = "the evpn route over BLUE";
+	struct labelled l[PATHS_MAX] = {};
+	struct bgp_dest *dest = bgp_node_get(table, &the_prefix);
+	uint64_t flags = green->flags;
+	unsigned int i, k, s, n_equal = 0, n_mpls = 0;
+	mpls_label_t mpls = mpls_lse_encode(80, 0, 0, 1);
+
+	bgp_set_valid_label(&mpls);
+	for (i = 0; i < n_recipes; i++) {
+		struct bgp_path_info *route;
+		safi_t safi;
+
+		l[i].name = recipes[i].name;
+		l[i].pi = cook(dest, &recipes[i]);
+		route = bgp_get_imported_bpi_ultimate(l[i].pi);
+		safi = bgp_dest_table(route->net)->safi;
+		if (safi == SAFI_EVPN)
+			l[i].route = route;
+		if (!strcmp(l[i].name, kept))
+			l[i].pi->extra->vrfleak->evpn_forwarding = true;
+		l[i].evpn = bgp_path_forwards_by_evpn(l[i].pi);
+		/* the VPN copy of an EVPN route has one, as a route a VPN peer sent */
+		l[i].mpls = !l[i].evpn && (safi == SAFI_EVPN || safi == SAFI_MPLS_VPN);
+		if (l[i].mpls) {
+			label_set(l[i].pi, mpls);
+			n_mpls++;
+		}
+	}
+	if (!n_mpls)
+		bad("no path with an MPLS label");
+
+	for (i = 0; i < n_recipes; i++)
+		for (k = 0; k < array_size(vnis); k++) {
+			vni_set(&l[i], vnis[k]);
+			if (bgp_path_info_has_valid_label(l[i].pi) != l[i].mpls)
+				bad("%s with VNI %u: %s", l[i].name, vnis[k],
+				    l[i].mpls ? "no MPLS label" : "an MPLS label");
+			vni_set(&l[i], 0);
+		}
+	end("a VNI is no MPLS label");
+
+	for (s = 0; s < array_size(states); s++) {
+		if (states[s].stale || states[s].stale_first || states[s].llgr)
+			continue;
+		green->flags = flags | states[s].bgp_flags;
+		for (i = 0; i < n_recipes; i++)
+			for (k = 0; l[i].evpn && k < n_recipes; k++) {
+				if (k == i)
+					continue;
+				vni_pair(states[s].name, &l[i], &l[k]);
+				n_equal += compare(&l[i], &l[k]).equal;
+			}
+	}
+	green->flags = flags;
+	if (!n_equal)
+		bad("no two paths are equal");
+	end("the number of a VNI and the order of two paths");
+
+	for (i = 0; i < n_recipes; i++)
+		path_drop(l[i].pi);
+	bgp_dest_unlock_node(dest);
+}
+
 static struct peer *lookup(const char *address)
 {
 	union sockunion su;
@@ -833,6 +989,7 @@ int main(void)
 	unicast_cases();
 	mac_cases();
 	address_cases();
+	vni_cases();
 
 	while (n_sources)
 		path_drop(sources[--n_sources]);
