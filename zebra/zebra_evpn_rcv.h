@@ -308,6 +308,26 @@ extern bool zebra_evpn_rcv_router(const struct zebra_evpn *zevpn, const struct i
 extern bool zebra_evpn_rcv_immutable(const struct ipaddr *ip, uint8_t arp_nd);
 
 /*
+ * No host here has the address any more, and its neighbor has gone: the route
+ * that is kept for the address has it again. bgpd still has that route selected if
+ * the host never answered, since then it was not told of the host, and says nothing.
+ */
+extern void zebra_evpn_rcv_address_let_go(struct zebra_evpn *zevpn, const struct ipaddr *ip);
+
+/*
+ * Whether a host here has only claimed the address of the local neighbor: it has
+ * not answered yet, and the route that is kept for the address has another MAC.
+ */
+extern bool zebra_evpn_rcv_neigh_claimed(struct zebra_evpn *zevpn, const struct zebra_neigh *n);
+
+/*
+ * Whether the peer of a remote neighbor binds its address to its MAC, static or
+ * immutable: zebra_evpn_rcv_local_neigh_refused() lets no host here have the
+ * address with another MAC. Who changes what this reads kicks the neighbor's row.
+ */
+extern bool zebra_evpn_rcv_neigh_bound(const struct zebra_evpn *zevpn, const struct zebra_neigh *n);
+
+/*
  * A receive setting changed somewhere (evpn/default-gateway-community/
  * receive, evpn/arp-nd-community/default-router-flag): in every EVPN whose
  * value differs from the one its routes were installed with, apply it to the

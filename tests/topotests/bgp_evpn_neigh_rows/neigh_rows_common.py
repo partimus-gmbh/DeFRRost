@@ -48,8 +48,10 @@ def kind(row):
     "Whose row it is: zebra's remote or synchronized one, or the kernel's."
     if row is None:
         return "none"
-    if row["proto"] == ZEBRA_PROTO and row["learned"] and row["state"] == "NOARP":
-        return "remote"
+    if row["proto"] == ZEBRA_PROTO and row["learned"]:
+        # the kernel hears the hosts of a row that has the mark, one with
+        # neither keeps its MAC against them
+        return "remote" if row["valid"] != (row["state"] == "NOARP") else "half remote"
     if row["proto"] == ZEBRA_PROTO and row["valid"]:
         return "synchronized"
     return "the kernel's"

@@ -73,6 +73,11 @@ int netlink_route_notify_read_ctx(struct nlmsghdr *h, struct zebra_dplane_ctx *c
 
 extern int netlink_nexthop_change(struct nlmsghdr *h, int startup, void *arg);
 extern void netlink_nexthop_read(struct zebra_ns *zns);
+/*
+ * Ask the kernel once whether it knows the mark of a neighbor that zebra
+ * vouches for, see zrouter.zav.neigh_mark.
+ */
+extern void netlink_neigh_mark_ask(struct zebra_ns *zns);
 extern ssize_t netlink_nexthop_msg_encode(uint16_t cmd,
 					  const struct zebra_dplane_ctx *ctx,
 					  void *buf, size_t buflen, bool fpm);

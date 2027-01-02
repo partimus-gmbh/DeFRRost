@@ -2329,6 +2329,7 @@ void kernel_init(struct zebra_ns *zns)
 	/* Initialize route and generic netlink subsystems */
 	rt_netlink_init();
 	ge_netlink_init(zns);
+	netlink_neigh_mark_ask(zns);
 }
 
 /* Helper to clean up an nlsock */

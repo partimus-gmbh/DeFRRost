@@ -1274,6 +1274,54 @@ mode 2 with learning disabled: the reply goes to the asking node's unique
 MAC, and the other node forwards it over VXLAN, at the price of one
 unique address per node.
 
+An address that comes up here with another MAC
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+A host here can take the address of a host behind another node: a virtual
+machine made anew, a standby that takes over, a replaced server. At its first
+ARP message or neighbor solicitation this node asks the host, and when it
+answers advertises the address with the new MAC and a higher MAC Mobility
+sequence. If it does not answer within three seconds, the address stays with
+the other node, and no other node has heard of it. A move counts for duplicate
+address detection. An address that the other node advertises as static or
+immutable does not move.
+
+For this the kernel has to hear the hosts of a remote neighbor. zebra writes
+such an entry of the SVI as ``STALE`` and marks it as externally validated,
+so the kernel uses it whether the host answers or not. The kernel knows the
+mark since Linux 6.17. On an older one the entries are ``NOARP``, and the
+address stays with its old MAC until the other node withdraws the route: when
+its own entry of the host fails or the MAC ages out of its bridge, which can
+take minutes, or never while the old host is alive with another address.
+``show evpn`` says which it is (``Kernel validates neighbors``, in JSON
+``kernelValidatesNeighbors``). Static and immutable addresses are ``NOARP``
+on every kernel, and so are the next hops of an L3VNI.
+
+The cost: the kernel asks the host of an entry in use, with unicast ARP
+requests and neighbor solicitations over the overlay. These are three
+messages every 8 to 9 seconds for each entry that this node sends through,
+never a broadcast. They often stay without an answer, since the reply to an
+anycast gateway ends at the host's own node. That is no fault, and no packet
+is lost for it. How many entries are in use depends on the routing:
+
+- Symmetric IRB: next to none. The traffic takes the host route over the
+  L3VNI.
+- Asymmetric IRB: one for each remote host that this node sends to. 1,000
+  such hosts are about 360 messages a second.
+- An entry that nothing is sent through costs nothing.
+
+With very many hosts and asymmetric IRB, make the kernel wait longer before it
+asks. It is a setting of the SVI, here 60 seconds in place of 5, which leaves
+about one message in seven:
+
+.. code-block:: shell
+
+   sysctl -w net.ipv4.neigh.vlan100.delay_first_probe_time=60
+   sysctl -w net.ipv6.neigh.vlan100.delay_first_probe_time=60
+
+The kernel then also notices that much later that a host of this node is gone.
+zebra does not change the setting.
+
 What is advertised
 ^^^^^^^^^^^^^^^^^^
 

@@ -3576,6 +3576,7 @@ void zebra_vxlan_print_evpn(struct vty *vty, bool uj)
 				    zvrf->dad_freeze_time);
 		json_object_boolean_add(json, "isDetectionFreeze",
 					zvrf->dad_freeze);
+		json_object_boolean_add(json, "kernelValidatesNeighbors", zrouter.zav.neigh_mark);
 		zebra_evpn_mh_json(json);
 	} else {
 		vty_out(vty, "L2 VNIs: %u\n", num_l2vnis);
@@ -3595,6 +3596,10 @@ void zebra_vxlan_print_evpn(struct vty *vty, bool uj)
 				vty_out(vty, "  Detection freeze %s\n",
 					"permanent");
 		}
+		vty_out(vty, "Kernel validates neighbors: %s\n",
+			zrouter.zav.neigh_mark
+				? "yes"
+				: "no, an address keeps its MAC until the old node withdraws it");
 		zebra_evpn_mh_print(vty);
 	}
 	zfdb_look_show(vty, json);

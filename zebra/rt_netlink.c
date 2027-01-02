@@ -5602,6 +5602,48 @@ static bool netlink_nh_fdb_row(struct nlmsghdr *h, uint32_t number, struct znh_f
 	return netlink_nh_fdb_found(nhm, tb, found);
 }
 
+/*
+ * The write names a device that nobody has. A kernel that knows the mark
+ * misses the device, an older one refuses the attribute before it looks.
+ * Without NLM_F_CREATE nothing comes of it, should a device have the number.
+ */
+void netlink_neigh_mark_ask(struct zebra_ns *zns)
+{
+	struct {
+		struct nlmsghdr n;
+		struct ndmsg ndm;
+		char buf[64];
+	} req = {
+		.n.nlmsg_len = NLMSG_LENGTH(sizeof(struct ndmsg)),
+		.n.nlmsg_type = RTM_NEWNEIGH,
+		.n.nlmsg_flags = NLM_F_REQUEST | NLM_F_ACK,
+		.ndm.ndm_family = AF_INET,
+		.ndm.ndm_ifindex = INT_MAX,
+		.ndm.ndm_state = NUD_STALE,
+		.ndm.ndm_type = RTN_UNICAST,
+	};
+	const struct in_addr any_host = { .s_addr = htonl(0xc0000201) };
+	struct nlsock *nl = &zns->netlink_cmd;
+	struct netlink_read rd = netlink_read_next(nl, NETLINK_EXPECT_ONE);
+	struct zebra_dplane_info dp_info;
+	int err = 0;
+
+	if (!nl_attr_put(&req.n, sizeof(req), NDA_DST, &any_host, sizeof(any_host)) ||
+	    !nl_attr_put32(&req.n, sizeof(req), NDA_EXT_FLAGS, NTF_E_MH_PEER_SYNC))
+		return;
+	zebra_dplane_info_from_zns(&dp_info, zns, true);
+	dp_info.seq = rd.seq;
+	/* each answer is an error */
+	rd.errors_told = true;
+	if (netlink_request(nl, &req, &rd) >= 0)
+		netlink_parse_read(NULL, nl, &dp_info, &rd, true, NULL, &err);
+	zrouter.zav.neigh_mark = abs(err) == ENODEV || abs(err) == ENOENT;
+	if (IS_ZEBRA_DEBUG_KERNEL)
+		zlog_debug("The kernel %s the mark of a neighbor that is validated: %s",
+			   zrouter.zav.neigh_mark ? "knows" : "does not know",
+			   safe_strerror(abs(err)));
+}
+
 /* The most operations that go to the kernel together */
 #define FDB_TOGETHER 64
 

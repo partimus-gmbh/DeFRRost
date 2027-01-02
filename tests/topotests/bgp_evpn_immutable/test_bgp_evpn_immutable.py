@@ -242,17 +242,18 @@ def test_host_does_not_get_them_back(tgen):
 
 
 def test_ignore_leaves_them_to_the_host(tgen):
-    """Under ignore I is not read. The kernel keeps a binding of pe1 against what
-    the host says, so the host has the addresses when pe1 withdraws. pe1
-    announces again, and the host has the lower VTEP."""
+    """Under ignore I is not read: a binding of pe1 is that of any other host, and
+    the host takes the addresses when it speaks, with a higher number. They stay
+    with it when pe1 withdraws and announces again."""
     pe1, pe2 = tgen.gears["pe1"], tgen.gears["pe2"]
-    set_flag(pe2, "ignore")
     for _ in range(3):
         host_speaks(tgen)
         assert check_owner(pe2, "remote", GATEWAY_MAC) is None
+    set_flag(pe2, "ignore")
+    expect(host_has_it, tgen)
     announce(pe1, False)
     expect(check_not_received, pe2)
-    expect(host_has_it, tgen)
+    assert host_has_it(tgen) is None
     announce(pe1, True)
     expect(check_received, pe2, False)
     assert host_has_it(tgen) is None
