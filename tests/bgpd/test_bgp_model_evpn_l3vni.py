@@ -78,7 +78,7 @@ for check in [
     "the tenant's own default route goes with its setting",
     "a commit that removes the only bridge domain with the default prefix withdraws it",
     "a domain of another name takes the L3VNI of the IP-VRF that was published",
-    "a domain of another name asks the IP-VRF's replay",
+    "a domain of another name asks the full replay",
     "zebra's delete and add after its own commit publish it",
     "an entry without an L3VNI and without a route target is taken",
     "it imports nothing and asks zebra for nothing",

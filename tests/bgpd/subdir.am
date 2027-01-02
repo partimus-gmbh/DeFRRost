@@ -1152,6 +1152,7 @@ tests_bgpd_test_bgp_cfg_stored_SOURCES = \
 	tests/bgpd/test_bgp_cfg_stored_instance_timers.c \
 	tests/bgpd/test_bgp_cfg_stored_instance_process.c \
 	tests/bgpd/test_bgp_cfg_stored_instance_lifecycle.c \
+	tests/bgpd/test_bgp_evpn_attached.h \
 	tests/bgpd/test_bgp_cfg_stored_neighbor_flags.c \
 	tests/bgpd/test_bgp_cfg_stored_neighbor_transport.c \
 	tests/bgpd/test_bgp_cfg_stored_neighbor_lifecycle.c \
@@ -1684,6 +1685,7 @@ tests_bgpd_test_bgp_commit_hold_LDFLAGS = $(AM_LDFLAGS) \
 tests_bgpd_test_bgp_commit_hold_SOURCES = \
 	tests/bgpd/test_bgp_commit_hold.c \
 	tests/bgpd/test_bgp_commit_hold.h \
+	tests/bgpd/test_bgp_evpn_attached.h \
 	# end
 EXTRA_DIST += tests/bgpd/test_bgp_commit_hold.py
 
@@ -1695,6 +1697,7 @@ tests_bgpd_test_bgp_gr_evpn_wait_CFLAGS = $(TESTS_CFLAGS)
 tests_bgpd_test_bgp_gr_evpn_wait_CPPFLAGS = $(TESTS_CPPFLAGS)
 tests_bgpd_test_bgp_gr_evpn_wait_LDADD = $(BGP_TEST_LDADD)
 tests_bgpd_test_bgp_gr_evpn_wait_LDFLAGS = $(AM_LDFLAGS) \
+	-Wl,--wrap=bgp_commit_held \
 	-Wl,--wrap=bgp_config_inprocess \
 	-Wl,--wrap=bgp_process_main_one \
 	-Wl,--wrap=bgp_process_mark \
@@ -1707,6 +1710,7 @@ tests_bgpd_test_bgp_gr_evpn_wait_LDFLAGS = $(AM_LDFLAGS) \
 	# end
 tests_bgpd_test_bgp_gr_evpn_wait_SOURCES = \
 	tests/bgpd/test_bgp_gr_evpn_wait.c \
+	tests/bgpd/test_bgp_evpn_attached.h \
 	tests/bgpd/test_bgp_gr_evpn_wait.h \
 	# end
 EXTRA_DIST += tests/bgpd/test_bgp_gr_evpn_wait.py
@@ -2258,6 +2262,7 @@ tests_bgpd_test_bgp_gr_words_LDFLAGS = $(AM_LDFLAGS) \
 	# end
 tests_bgpd_test_bgp_gr_words_SOURCES = \
 	tests/bgpd/test_bgp_gr_words.c \
+	tests/bgpd/test_bgp_evpn_attached.h \
 	tests/bgpd/test_bgp_gr_words.h \
 	# end
 EXTRA_DIST += tests/bgpd/test_bgp_gr_words.py
@@ -2278,6 +2283,7 @@ tests_bgpd_test_bgp_gr_vrf_record_LDFLAGS = $(AM_LDFLAGS) \
 	# end
 tests_bgpd_test_bgp_gr_vrf_record_SOURCES = \
 	tests/bgpd/test_bgp_gr_vrf_record.c \
+	tests/bgpd/test_bgp_evpn_attached.h \
 	tests/bgpd/test_bgp_gr_vrf_record.h \
 	# end
 EXTRA_DIST += tests/bgpd/test_bgp_gr_vrf_record.py
@@ -2630,15 +2636,41 @@ nodist_tests_bgpd_test_bgp_nht_device_SOURCES = \
 	# end
 EXTRA_DIST += tests/bgpd/test_bgp_nht_device.py
 
-# what a commit does to the instance of the EVPN underlay, every state against every commit
+# what happens to the attachment of a domain, for every set of facts
 if BGPD
-check_PROGRAMS += tests/bgpd/test_bgp_evpn_base_fate
+check_PROGRAMS += tests/bgpd/test_bgp_evpn_attach
 endif
-tests_bgpd_test_bgp_evpn_base_fate_CFLAGS = $(TESTS_CFLAGS)
-tests_bgpd_test_bgp_evpn_base_fate_CPPFLAGS = $(TESTS_CPPFLAGS)
-tests_bgpd_test_bgp_evpn_base_fate_LDADD = $(BGP_TEST_LDADD)
-tests_bgpd_test_bgp_evpn_base_fate_SOURCES = tests/bgpd/test_bgp_evpn_base_fate.c
-EXTRA_DIST += tests/bgpd/test_bgp_evpn_base_fate.py
+tests_bgpd_test_bgp_evpn_attach_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_evpn_attach_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_evpn_attach_LDADD = $(BGP_TEST_LDADD)
+tests_bgpd_test_bgp_evpn_attach_SOURCES = tests/bgpd/test_bgp_evpn_attach.c
+EXTRA_DIST += tests/bgpd/test_bgp_evpn_attach.py
+
+# which instance a domain is attached to, in every state of a small world
+if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_evpn_attach_model
+endif
+tests_bgpd_test_bgp_evpn_attach_model_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_evpn_attach_model_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_evpn_attach_model_LDADD = $(BGP_TEST_LDADD)
+tests_bgpd_test_bgp_evpn_attach_model_SOURCES = \
+	tests/bgpd/test_bgp_evpn_attach_model.c \
+	tests/bgpd/test_bgp_evpn_attach_model.h \
+	# end
+EXTRA_DIST += tests/bgpd/test_bgp_evpn_attach_model.py
+
+# the segments and the paths of a host on one, while a domain comes and goes
+if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_evpn_attach_segment_model
+endif
+tests_bgpd_test_bgp_evpn_attach_segment_model_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_evpn_attach_segment_model_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_evpn_attach_segment_model_LDADD = $(BGP_TEST_LDADD)
+tests_bgpd_test_bgp_evpn_attach_segment_model_SOURCES = \
+	tests/bgpd/test_bgp_evpn_attach_segment_model.c \
+	tests/bgpd/test_bgp_evpn_attach_model.h \
+	# end
+EXTRA_DIST += tests/bgpd/test_bgp_evpn_attach_segment_model.py
 
 # the binding of a bridge domain to zebra, every state against every input
 if BGPD
@@ -3027,6 +3059,7 @@ tests_bgpd_test_bgp_evpn_es_elect_LDFLAGS = $(AM_LDFLAGS) \
 	-Wl,--wrap=clock_gettime \
 	-Wl,--wrap=bgp_zebra_evpn_connected \
 	-Wl,--wrap=bgp_zebra_evpn_replay_request \
+	-Wl,--wrap=bgp_zebra_num_connects \
 	-Wl,--wrap=bgp_evpn_first_routes \
 	-Wl,--wrap=bgp_evpn_lease_may_open \
 	-Wl,--wrap=bgp_attr_esi_single_active \

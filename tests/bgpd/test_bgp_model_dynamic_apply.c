@@ -860,6 +860,7 @@ int main(int argc, char **argv)
 	move_cases();
 
 	printf("end.\n");
+	bm->terminating = true;
 	bgp_model_evpn_terminate();
 	bgp_pthreads_finish();
 	zprivs_terminate(&bgpd_privs);

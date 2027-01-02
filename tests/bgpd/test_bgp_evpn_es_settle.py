@@ -46,7 +46,7 @@ for case in [
     "ours goes and comes beside it",
     "our address becomes that of another route",
     "the same with the routes of the neighbor",
-    "the limit of a fragment goes with the role",
+    "the limit of a fragment goes with the domain",
     "no multipath in the table of the segment",
 ]:
     TestBgpEvpnEsSettle.okfail(case)

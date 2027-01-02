@@ -30,6 +30,7 @@
 #include "bgpd/bgp_table.h"
 #include "bgpd/bgp_zebra.h"
 
+#include "tests/bgpd/test_bgp_evpn_attached.h"
 #include "tests/bgpd/test_bgp_gr_words.h"
 
 /* need these to link in libbgp */
@@ -38,6 +39,8 @@ struct zebra_privs_t bgpd_privs = {};
 static struct event_loop *master;
 static struct bgp_master test_bm;
 static struct bgp dflt, red;
+/* it does not restart and is in no list: a domain over it holds nothing back */
+static struct bgp plain;
 static struct vrf red_vrf;
 static struct peer neighbor = { .flags = PEER_FLAG_CONFIG_NODE };
 static struct peer another = { .flags = PEER_FLAG_CONFIG_NODE };
@@ -226,7 +229,7 @@ static void begin(const char *name)
 	}
 	SET_FLAG(bm->flags, BM_FLAG_GRACEFUL_RESTART | BM_FLAG_LOAD_OVER);
 	UNSET_FLAG(bm->flags, BM_FLAG_GR_COMPLETE);
-	bm->bgp_evpn = &dflt;
+	test_evpn_attached(&dflt);
 	bgp_zclient = &session;
 	session.sock = 1;
 	red_vrf.vrf_id = red.vrf_id = 3;
@@ -389,12 +392,12 @@ static void a_tenant(void)
 	listnode_add(dflt.peer, &neighbor);
 	bgp_gr_commit_ends();
 	zebra_hears("when a neighbor of the EVPN instance restarts", "record@0 record@3");
-	bm->bgp_evpn = NULL;
+	test_evpn_attached(&plain);
 	bgp_gr_commit_ends();
-	zebra_hears("without an EVPN instance", "no-record@3");
-	bm->bgp_evpn = &dflt;
+	zebra_hears("when the domain runs over an instance that does not restart", "no-record@3");
+	test_evpn_attached(&dflt);
 	bgp_gr_commit_ends();
-	zebra_hears("with one", "record@3");
+	zebra_hears("when it is back", "record@3");
 	red.l3vni = 0;
 	bgp_gr_commit_ends();
 	zebra_hears("when it is no tenant any more", "no-record@3");
@@ -540,7 +543,7 @@ static void another_evpn_instance(void)
 	wait_opens(&dflt, AFI_L2VPN, SAFI_EVPN);
 	wait_opens(&red, AFI_L2VPN, SAFI_EVPN);
 	zebra_hears("in the wait", "waits/evpn@0");
-	bm->bgp_evpn = &red;
+	test_evpn_attached(&red);
 	bgp_gr_evpn_wait_check();
 	zebra_hears("behind the commit", "waits/evpn@3");
 	ends(&dflt, AFI_L2VPN, SAFI_EVPN);
@@ -582,8 +585,8 @@ static void behind_the_sources(void)
 	end();
 
 	red_waits_for_default("the import goes in the wait");
-	/* the look would open the EVPN wait of an instance with the role */
-	bm->bgp_evpn = NULL;
+	/* the look would open the EVPN wait of the instance a domain runs over */
+	test_evpn_attached(&plain);
 	awaited.afc[AFI_IP][SAFI_UNICAST] = 1;
 	SET_FLAG(awaited.af_sflags[AFI_IP][SAFI_UNICAST], PEER_STATUS_GR_WAIT_EOR);
 	listnode_add(dflt.peer, &awaited);
@@ -596,7 +599,7 @@ static void behind_the_sources(void)
 	SET_FLAG(*red_flags, BGP_CONFIG_MPLSVPN_TO_VRF_IMPORT);
 	red_waits_for_default("an import by target waits for no instance that exports nothing");
 	/* its own wait can open yet, and its routes with a label come by the VPN table */
-	bm->bgp_evpn = NULL;
+	test_evpn_attached(&plain);
 	zebra_hears("at the end", "complete/ipv4@3");
 	end();
 
@@ -711,7 +714,7 @@ static void behind_the_routes(void)
 
 	begin("a table whose routes are held is complete behind them");
 	bgp_instance_gr_tell_zebra(&red);
-	bm->bgp_evpn = &red;
+	test_evpn_attached(&red);
 	wait_opens(&red, AFI_IP, SAFI_UNICAST);
 	wait_opens(&red, AFI_L2VPN, SAFI_EVPN);
 	zebra_hears("in the wait", "record@3 waits/ipv4@3 waits/evpn@3");
@@ -1030,6 +1033,9 @@ int main(void)
 	instance(&dflt, "VRF default", BGP_INSTANCE_TYPE_DEFAULT, VRF_DEFAULT);
 	instance(&red, "VRF RED", BGP_INSTANCE_TYPE_VRF, 3);
 	red_vrf.info = &red;
+	instance(&plain, "VRF PLAIN", BGP_INSTANCE_TYPE_VRF, 5);
+	listnode_delete(bm->bgp, &plain);
+	plain.global_gr_present_state = GLOBAL_HELPER;
 
 	who_has_a_record();
 	a_tenant();

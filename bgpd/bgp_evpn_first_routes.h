@@ -139,7 +139,7 @@ struct bgp_evpn_word_facts {
 	bool reachable;
 	/* a graceful restart: the EVPN table waits, and none of its routes is selected before */
 	bool table_waits;
-	/* an instance has EVPN, and the configuration no neighbor and no range of them for it */
+	/* no domain runs, or the configuration has no neighbor and no range of them for it */
 	bool nobody;
 	/* the configuration is read */
 	bool loaded;

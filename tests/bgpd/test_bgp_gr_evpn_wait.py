@@ -67,5 +67,9 @@ for case in [
     "a table ends in every order, no neighbor, fib suppress",
     "a table ends in every order, a neighbor",
     "a table ends in every order, a neighbor, fib suppress",
+    "the domain leaves in its wait and is attached nowhere",
+    "the domain leaves behind its wait and is attached nowhere",
+    "the domain leaves in its wait and is attached again",
+    "the domain leaves behind its wait and is attached again",
 ]:
     TestBgpGrEvpnWait.okfail("gr evpn wait, %s" % case)

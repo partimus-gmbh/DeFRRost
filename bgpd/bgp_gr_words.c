@@ -65,9 +65,24 @@ static struct bgp_gr_retention_facts own_retention_facts(const struct bgp *bgp)
 	return facts;
 }
 
+/*
+ * An attachment first. Without one, so also with the transport of the domain
+ * disabled, vrf default speaks for EVPN, whichever VRF the underlay and its
+ * neighbors are in. zebra then hears nothing for the VRF of the underlay and
+ * keeps the entries from before the restart until its time is over, and a first
+ * EVPN neighbor that vrf default gets meanwhile is not waited for. The manual
+ * names both (doc/user/evpn.rst, "EVPN over a non-default underlay VRF").
+ */
+struct bgp *bgp_gr_evpn_instance(void)
+{
+	const struct bgp_evpn_attachment *att = bgp_evpn_attachment_next(NULL);
+
+	return att ? att->transport : bgp_get_default();
+}
+
 enum bgp_gr_retention bgp_gr_retention_of(const struct bgp *bgp)
 {
-	const struct bgp *bgp_evpn = bgp_get_evpn();
+	const struct bgp *bgp_evpn = bgp_gr_evpn_instance();
 	struct bgp_gr_retention_facts facts = own_retention_facts(bgp);
 
 	if (bgp_evpn && bgp_evpn != bgp &&
@@ -112,10 +127,10 @@ static bool neighbors_have_word(afi_t afi, safi_t safi)
 	       (safi == SAFI_MPLS_VPN && afi != AFI_L2VPN);
 }
 
-/* zebra knows one L2VPN EVPN table, that of the EVPN instance */
+/* zebra knows one L2VPN EVPN table (bgp_gr_evpn_instance()) */
 static bool zebra_knows_table(const struct bgp *bgp, afi_t afi)
 {
-	return afi != AFI_L2VPN || bgp == bgp_get_evpn();
+	return afi != AFI_L2VPN || bgp == bgp_gr_evpn_instance();
 }
 
 static bool pending_can_go(struct bgp *bgp, afi_t afi, safi_t safi)
@@ -238,7 +253,7 @@ static bool leaks_to(const struct bgp *src, const struct bgp *dst, afi_t afi)
  */
 static bool evpn_leaks_to(const struct bgp *dst, afi_t afi)
 {
-	return bgp_get_evpn() &&
+	return bgp_gr_evpn_instance() &&
 	       CHECK_FLAG(dst->af_flags[afi][SAFI_UNICAST], BGP_CONFIG_MPLSVPN_TO_VRF_IMPORT);
 }
 
@@ -269,13 +284,13 @@ static bool evpn_replay_open(void)
  */
 static size_t evpn_walk_left(void)
 {
-	return bgp_evpn_import_open(bgp_get_evpn());
+	return bgp_evpn_import_open(bgp_gr_evpn_instance());
 }
 
 /* What the nodes of the segments say is told to zebra, and the ways of the hosts follow it. */
 static bool evpn_work_open(const struct bgp *bgp, afi_t afi)
 {
-	return afi == AFI_L2VPN && bgp == bgp_get_evpn() &&
+	return afi == AFI_L2VPN && bgp == bgp_gr_evpn_instance() &&
 	       (evpn_replay_open() || evpn_walk_left() || bgp_evpn_es_words_wait());
 }
 
@@ -329,14 +344,14 @@ static void open_table_add(struct bgp_gr_open_tables *open, const struct open_ta
 static bool feeds(const struct open_table *feed, const struct bgp *bgp, afi_t afi, safi_t safi,
 		  enum bgp_gr_hearer hearer)
 {
-	const bool evpn = feed->afi == AFI_L2VPN && feed->bgp == bgp_get_evpn();
+	const bool evpn = feed->afi == AFI_L2VPN && feed->bgp == bgp_gr_evpn_instance();
 
 	/* the neighbors of a tenant wait by its own wait for EVPN */
 	if (evpn && hearer == BGP_GR_ZEBRA && safi == SAFI_UNICAST && bgp_gr_evpn_tenant(bgp))
 		return true;
 
 	if (afi == AFI_L2VPN)
-		return hearer == BGP_GR_NEIGHBORS && bgp == bgp_get_evpn() &&
+		return hearer == BGP_GR_NEIGHBORS && bgp == bgp_gr_evpn_instance() &&
 		       feed->afi != AFI_L2VPN && sends_type5(feed->bgp, feed->afi);
 	if (safi == SAFI_MPLS_VPN)
 		return bgp == bgp_get_default() &&
@@ -481,7 +496,7 @@ static struct bgp_gr_due word_facts(struct bgp *bgp, afi_t afi, safi_t safi,
 		due.feeds_owing = feeds_owing(bgp, afi, safi, open);
 		due.installing = install_awaited(bgp, afi, safi);
 		due.words_unsaid = afi == AFI_L2VPN && safi == SAFI_EVPN &&
-				   bgp == bgp_get_evpn() && bgp_evpn_df_route_held();
+				   bgp == bgp_gr_evpn_instance() && bgp_evpn_df_route_held();
 		/*
 		 * The time is that of the installation alone. What a feed that
 		 * is still open brings has a time of its own behind it.
@@ -497,7 +512,7 @@ static struct bgp_gr_due word_facts(struct bgp *bgp, afi_t afi, safi_t safi,
 		/* bgp_zebra_route_install() passes no route on meanwhile, but EVPN's */
 		due.held_back = bgp->main_zebra_update_hold && afi != AFI_L2VPN;
 		due.words_unsaid = afi == AFI_L2VPN && safi == SAFI_EVPN &&
-				   bgp == bgp_get_evpn() && bgp_evpn_df_words_unsaid();
+				   bgp == bgp_gr_evpn_instance() && bgp_evpn_df_words_unsaid();
 		due.told = gr_info->zebra_word.told;
 		due.pending_can_go = pending_can_go(bgp, afi, safi);
 		due.complete_can_go = complete_can_go(bgp, afi, safi);
@@ -527,7 +542,7 @@ static void open_table_look(struct bgp_gr_open_tables *open, struct bgp *bgp, af
 static bool word_due_now(struct bgp *bgp, afi_t afi, safi_t safi, enum bgp_gr_hearer hearer)
 {
 	const bool zebra = hearer == BGP_GR_ZEBRA;
-	struct bgp *bgp_evpn = bgp_get_evpn();
+	struct bgp *bgp_evpn = bgp_gr_evpn_instance();
 	struct bgp_gr_open_tables open = {};
 	struct bgp_gr_due due;
 
@@ -850,7 +865,7 @@ static void look_at_all(bool by_itself)
 		    !CHECK_FLAG(bgp->flags, BGP_FLAG_DELETE_IN_PROGRESS))
 			work_ended(bgp);
 
-	bgp = bgp_get_evpn();
+	bgp = bgp_gr_evpn_instance();
 	bgp_evpn_df_table_look(bgp && bgp_gr_table_waits(bgp, AFI_L2VPN, SAFI_EVPN));
 
 	open_tables_find(&open, owed);
@@ -900,7 +915,7 @@ void bgp_gr_words_ask(void)
 }
 
 /*
- * Whether bgp has the EVPN role and a neighbor of the configuration that its
+ * Whether bgp stands for EVPN (bgp_gr_evpn_instance()) and has a neighbor of the configuration that its
  * L2VPN EVPN table waits for after a restart. One of a listen range is none: it
  * comes and goes without a commit.
  */
@@ -909,7 +924,7 @@ static bool evpn_awaits(const struct bgp *bgp)
 	const struct listnode *node;
 	struct peer *peer;
 
-	if (bgp != bgp_get_evpn())
+	if (bgp != bgp_gr_evpn_instance())
 		return false;
 	for (ALL_LIST_ELEMENTS_RO(bgp->peer, node, peer))
 		if (peer_is_config_node(peer) && !peer_dynamic_neighbor(peer) &&
@@ -930,7 +945,7 @@ static void evpn_wait_look(void)
 		const bool awaited = bgp->gr_evpn_awaits;
 
 		bgp->gr_evpn_awaits = evpn_awaits(bgp);
-		if (bgp != bgp_get_evpn())
+		if (bgp != bgp_gr_evpn_instance())
 			continue;
 		if (!bgp_gr_wait_open(bgp, AFI_L2VPN, SAFI_EVPN, BGP_GR_OPENER_EVPN_ROLE, true) &&
 		    bgp->gr_evpn_awaits && !awaited)
@@ -1058,7 +1073,7 @@ static void retention_show(struct vty *vty, const struct bgp *bgp, json_object *
 		if (!json)
 			vty_out(vty,
 				"zebra keeps the routes in a restart, as those of the EVPN VRF %s\n",
-				instance_name(bgp_get_evpn()));
+				instance_name(bgp_gr_evpn_instance()));
 		break;
 	}
 	if (json)

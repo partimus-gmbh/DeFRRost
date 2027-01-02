@@ -70,3 +70,5 @@ for host in ["an IPv4 host", "an IPv6 host"]:
                 TestBgpEvpnWithdrawAhead.okfail(text + ", announced here")
 
 TestBgpEvpnWithdrawAhead.onesimple("end.")
+TestBgpEvpnWithdrawAhead.okfail("bgpd ends with a host on its way to zebra")
+TestBgpEvpnWithdrawAhead.exit_cleanly()

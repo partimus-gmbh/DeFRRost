@@ -204,7 +204,7 @@ static void selected_path(struct bgp *bgp, const char *prefix)
 }
 
 /*
- * The instance has the EVPN role, whose own wait is over. Its IPv4 table is
+ * The instance stands for EVPN, whose own wait is over. Its IPv4 table is
  * selected, its IPv6 table waits for an End-of-RIB with a deferred route: the
  * end of the last IPv4 route completes that table, and the completion walks
  * the tables with deferred routes.
@@ -218,7 +218,6 @@ static void walk_at_the_end_case(void)
 	struct graceful_restart_info *evpn = &bgp->gr_info[AFI_L2VPN][SAFI_EVPN];
 	size_t args = mtype_stats_alloc(MTYPE_TMP);
 
-	bgp_set_evpn(bgp);
 	evpn->af_enabled = true;
 	evpn->select_defer_over = true;
 	evpn->route_sync = true;

@@ -13,7 +13,9 @@
  * value the apply reads (route targets, RDs, flooding and the other
  * settings of a bridge domain or a link stay with the apply alone). It
  * keeps no pointer into a tree, holds no BGP instance, bridge domain or
- * IP-VRF and takes no lock: it declares, it drives nothing.
+ * IP-VRF and takes no lock: it declares, it drives nothing. Which instance the
+ * domain runs over is its attachment (bgp_evpn_attach.h), which points back to
+ * the object: a domain is left before an update frees it.
  *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
  */
@@ -44,6 +46,8 @@ struct bgp_evpn_domain_bd {
 	char vrf[VRF_NAMSIZ];
 };
 
+struct bgp_evpn_attachment;
+
 /* An IP-VRF the tree declares in a domain: a vrf entry's link with its L3VNI. */
 struct bgp_evpn_domain_link {
 	vni_t l3vni;
@@ -64,6 +68,8 @@ struct bgp_evpn_domain {
 	/* darr, in the order of the tree */
 	struct bgp_evpn_domain_bd *bds;
 	struct bgp_evpn_domain_link *links;
+	/* where it runs, NULL: nowhere. bgp_evpn_attach.c alone writes it */
+	struct bgp_evpn_attachment *attachment;
 	/* not declared by the update in progress */
 	bool stale;
 };
@@ -91,7 +97,8 @@ extern void bgp_evpn_domain_add_link(struct bgp_evpn_domain *dom, vni_t l3vni, c
 				     const char *vrf);
 extern void bgp_evpn_domain_update_end(void);
 
-/* Whether a link of any domain is of the Linux VRF vrf. */
+/* The domain that has a link of the Linux VRF vrf, NULL: none. */
+extern const struct bgp_evpn_domain *bgp_evpn_domain_of_vrf(const char *vrf);
 extern bool bgp_evpn_domain_vrf_linked(const char *vrf);
 /* The links bgp_evpn_domain_vrf_linked() compared so far, for its unit test. */
 extern size_t bgp_evpn_domain_links_compared(void);

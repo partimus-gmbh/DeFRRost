@@ -32,6 +32,12 @@
  */
 extern bool bgp_gr_evpn_tenant(const struct bgp *bgp);
 
+/*
+ * The instance whose L2VPN EVPN table stands for EVPN at the end of a graceful
+ * restart, for zebra, for the neighbors and for the tables that hold imports.
+ */
+extern struct bgp *bgp_gr_evpn_instance(void);
+
 /* bgp_gr_retention() of bgp as it is now. */
 extern enum bgp_gr_retention bgp_gr_retention_of(const struct bgp *bgp);
 

@@ -14,9 +14,9 @@ default without EVPN. r2 runs dc over vrf default with the tunnel address
 10.0.0.2. One session, 10.0.0.0/30, between r2 and the BGP of fabric.
 
 - the routes of the neighbor of fabric are shown by the commands that name no
-  VRF, also while the transport of dc is disabled: its session stays. Enabled
-  again dc serves. They are shown too when vrf default has no BGP then, and no
-  instance is the one of EVPN;
+  VRF, also while the transport of dc is disabled: its session stays, and so
+  does the EVPN table that is shown. Enabled again dc serves. They are shown too
+  when vrf default has no BGP then, and EVPN runs in no instance;
 - another domain takes the place of dc over the same instance in one commit;
 - the Linux VRF goes and comes: dc serves again. It goes while zebra is away:
   bgpd ends what the zebra before had told it all the same;
@@ -246,7 +246,7 @@ def test_another_domain_takes_the_place(tgen):
 
 def test_transport_disabled_and_enabled(tgen):
     """The transport of dc is disabled: r1's route is gone at r2, and r2's
-    stays with its neighbor in fabric, whose session is up. Enabled again."""
+    stays in the EVPN table of fabric, whose session is up. Enabled again."""
     r1 = tgen.gears["r1"]
 
     def has_the_route():
@@ -254,10 +254,15 @@ def test_transport_disabled_and_enabled(tgen):
         peer = out.get("peers", {}).get("10.0.0.2", {})
         return None if peer.get("pfxRcd") else "the neighbor of fabric: %s" % peer
 
+    def shows_the_route():
+        out = imet_paths(r1, "r2")
+        return None if out else "the EVPN table shown has of r2: %s" % out
+
     transport(r1, "disable")
     try:
         expect(r1_gone_at_r2(tgen), "r1's route with the transport disabled")
         expect(has_the_route, "r2's route in fabric")
+        expect(shows_the_route, "the table of fabric")
         expect(neighbor_has_the_route(r1), "r2's route by its neighbor")
     finally:
         transport(r1, "enable")
@@ -265,25 +270,36 @@ def test_transport_disabled_and_enabled(tgen):
 
 
 def test_routes_of_a_neighbor_without_the_evpn_instance(tgen):
-    """The transport of dc is disabled and vrf default has no BGP, so no
-    instance is the one of EVPN: the shows find the neighbor in fabric all the
-    same. One that is no neighbor of anybody has no instance to answer for it."""
+    """The transport of dc is disabled and vrf default has no BGP, so EVPN runs
+    in no instance: the shows find the neighbor in fabric all the same. For one
+    that is no neighbor of anybody the instance answers that dc names. Without
+    that one too nobody is there to answer."""
     r1 = tgen.gears["r1"]
 
-    def nobody_has_it():
-        for rd in ("", "rd all "):
-            cmd = "show bgp l2vpn evpn %sneighbors 10.9.9.9 routes json" % rd
-            out = r1.vtysh_cmd(cmd)
-            if "Default BGP instance not found" not in out:
-                return "%s: %s" % (cmd, out)
-        return None
+    def nobody_has_it(answer):
+        def check():
+            for rd in ("", "rd all "):
+                cmd = "show bgp l2vpn evpn %sneighbors 10.9.9.9 routes json" % rd
+                out = r1.vtysh_cmd(cmd)
+                if answer not in out:
+                    return "%s: %s" % (cmd, out)
+            return None
+
+        return check
 
     transport(r1, "disable")
     try:
         bgp_goes(r1, "default")
         try:
             expect(neighbor_has_the_route(r1), "r2's route by its neighbor")
-            expect(nobody_has_it, "a neighbor that nobody has")
+            has_none = "No such neighbor in this view/vrf"
+            expect(nobody_has_it(has_none), "a neighbor that nobody has")
+            bgp_goes(r1, "fabric")
+            try:
+                no_bgp = "Default BGP instance not found"
+                expect(nobody_has_it(no_bgp), "a neighbor without any BGP")
+            finally:
+                bgp_comes(r1, "fabric")
         finally:
             bgp_comes(r1, "default")
     finally:

@@ -4916,7 +4916,7 @@ static void bgp_show_peer_afi(struct vty *vty, struct peer *p, afi_t afi, safi_t
 		}
 
 		if (afi == AFI_L2VPN && safi == SAFI_EVPN) {
-			if (is_evpn_enabled())
+			if (p->bgp->evpn_attachment)
 				json_object_boolean_true_add(json_addr, "advertiseAllVnis");
 		}
 
@@ -5167,7 +5167,7 @@ static void bgp_show_peer_afi(struct vty *vty, struct peer *p, afi_t afi, safi_t
 
 		/* advertise-vni-all */
 		if (afi == AFI_L2VPN && safi == SAFI_EVPN) {
-			if (is_evpn_enabled())
+			if (p->bgp->evpn_attachment)
 				vty_out(vty, "  advertise-all-vni\n");
 		}
 

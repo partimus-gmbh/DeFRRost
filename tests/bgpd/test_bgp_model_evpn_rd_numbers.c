@@ -320,7 +320,7 @@ static struct bgp *fresh(const struct tree *tree, const char *vtep)
 	given("no segment is left", !bgp_evpn_es_find(&esi));
 	commit(tree);
 	bgp = instance("ul");
-	given("fabric's instance runs EVPN", bgp && bgp_get_evpn() == bgp);
+	given("fabric's instance runs EVPN", bgp && model_evpn_instance() == bgp);
 	bd_add(bgp, 100, vtep);
 	bd_add(bgp, 200, vtep);
 	return bgp;
@@ -540,7 +540,7 @@ static void instance_cases(void)
 	given("the segment has its routes in fabric's instance", segment_beside(bgp, ""));
 	tree.underlay = "other";
 	commit(&tree);
-	given("EVPN moved to other's instance", other && bgp_get_evpn() == other);
+	given("EVPN moved to other's instance", other && model_evpn_instance() == other);
 	check("the domain moved: nothing of the segment is left in the old instance",
 	      any(bgp, "") == 0);
 	/* zebra sent this one before it heard of the move */

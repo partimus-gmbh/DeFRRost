@@ -33,7 +33,7 @@ struct evpn_domain_facts {
 	bool transport_disabled;
 	/* a BGP instance runs in the VRF of the domain's underlay */
 	bool underlay_bgp_runs;
-	/* that instance holds the EVPN role and EVPN is on in it */
+	/* the domain is attached to that instance */
 	bool on_in_bgp;
 	/* bgpd knows the underlay's VRF as active */
 	bool vrf_active;

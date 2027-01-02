@@ -1503,7 +1503,7 @@ static void old_route_returns(uint8_t type, const char *name, unsigned int (*cop
 }
 
 /*
- * The EVPN role moved here from old, and old's neighbor restarts gracefully:
+ * The EVPN domain moved here from old, and old's neighbor restarts gracefully:
  * its routes stay as stale. The walks for a target do not see them, so no
  * target takes them.
  */

@@ -886,7 +886,7 @@ void bgp_evpn_df_keep_say(const struct bgp *bgp)
 	struct stream *s = bgp_zclient ? bgp_zclient->obuf : NULL;
 	const esi_t of_all = {};
 
-	if (!s || bm->terminating || bgp != bgp_get_evpn() || !bgp_zebra_evpn_connected())
+	if (!s || bm->terminating || !bgp->evpn_attachment || !bgp_zebra_evpn_connected())
 		return;
 	stream_reset(s);
 	zclient_create_header(s, ZEBRA_EVPN_ES_ROLE, bgp->vrf_id);
@@ -1295,14 +1295,14 @@ struct df_received {
  */
 static void df_received_look(struct df_received *received, const struct evpn_df_timer *wait)
 {
-	struct bgp *bgp = bgp_get_evpn();
+	const struct bgp_evpn_attachment *att = bgp_evpn_attachment_next(NULL);
 
 	if ((wait->wait != EVPN_DF_WAIT_RUNS && wait->wait != EVPN_DF_WAIT_WORK) ||
-	    received->asked || !bgp)
+	    received->asked || !att)
 		return;
-	received->what.until = df_parsed_until(bgp);
+	received->what.until = df_parsed_until(att->transport);
 	/* behind that answer an ES or A-D route counts at once */
-	received->what.owed = bgp_nht_election_waits_since(bgp);
+	received->what.owed = bgp_nht_election_waits_since(att->transport);
 	received->asked = true;
 }
 
@@ -1987,9 +1987,9 @@ static void df_neighbors_changed(struct event *event)
 
 void bgp_evpn_df_neighbors_look(void)
 {
-	struct bgp *bgp = bgp_get_evpn();
-	const bool waits = bgp && df_neighbors_count(bgp);
-	const bool told = bgp && df_neighbors_have_told(bgp);
+	const struct bgp_evpn_attachment *att = bgp_evpn_attachment_next(NULL);
+	const bool waits = att && df_neighbors_count(att->transport);
+	const bool told = att && df_neighbors_have_told(att->transport);
 
 	event_cancel(&t_df_neighbors_again);
 	if (waits && !bm->terminating)
@@ -2011,12 +2011,12 @@ void bgp_evpn_df_neighbors_ask(void)
 
 void bgp_evpn_df_instance_moved(void)
 {
-	const struct bgp *bgp = bgp_get_evpn();
+	const struct bgp_evpn_attachment *att = bgp_evpn_attachment_next(NULL);
 	const struct listnode *node;
 	struct peer *peer;
 
-	if (bgp)
-		for (ALL_LIST_ELEMENTS_RO(bgp->peer, node, peer))
+	if (att)
+		for (ALL_LIST_ELEMENTS_RO(att->transport->peer, node, peer))
 			peer->evpn_told = false;
 	bgp_evpn_first_routes_finish();
 	df_neighbors_told = false;
@@ -2388,14 +2388,14 @@ static enum bgp_evpn_absent df_shown_wait(const struct bgp_evpn_es *es)
  */
 static const struct peer *df_awaited(const struct bgp_evpn_es *es, const struct listnode **node)
 {
+	const struct bgp_evpn_attachment *att = bgp_evpn_attachment_next(NULL);
 	const enum bgp_evpn_absent shown = df_shown_wait(es);
-	const struct bgp *bgp = bgp_get_evpn();
 	const bool table = df_table_waits(es);
 	const struct peer *peer;
 
-	if (!bgp || (bgp_evpn_first_routes_in(shown) && !table))
+	if (!att || (bgp_evpn_first_routes_in(shown) && !table))
 		return NULL;
-	for (*node = *node ? listnextnode(*node) : listhead(bgp->peer); *node;
+	for (*node = *node ? listnextnode(*node) : listhead(att->transport->peer); *node;
 	     *node = listnextnode(*node)) {
 		peer = listgetdata(*node);
 		if (!table && !CHECK_FLAG(peer->evpn_awaited, 1U << shown))

@@ -155,7 +155,7 @@ static void committed(const char *json)
 	exit(2);
 }
 
-/* The VRF of the domain's underlay. Another one than the default takes the EVPN role along. */
+/* The VRF of the domain's underlay. The domain runs over the instance of it. */
 static const char *underlay = "default";
 
 #define OTHER_VRF                                                                                 \
@@ -809,13 +809,13 @@ static void domain_goes(void)
 }
 
 /*
- * The domain goes in one commit and comes in another, and with it the EVPN role
- * and the settings, which were not the defaults. zebra has said nothing of the
- * segment meanwhile.
+ * The domain goes in one commit and comes in another, and with it the
+ * settings, which were not the defaults. The segment goes with it, and
+ * zebra tells it again.
  */
 static bool domain_comes_back(void)
 {
-	static const size_t before[] = { 0, 19, 22, 9 }, behind[] = { 14, 9, 10 };
+	static const size_t before[] = { 0, 19, 22, 9 }, behind[] = { 14, 0, 9, 10 };
 
 	if (!runs(before, array_size(before)))
 		return false;
@@ -826,6 +826,7 @@ static bool domain_comes_back(void)
 		printf("a route is out without the domain\n");
 		return false;
 	}
+	now.local = now.evi[0] = now.evi[1] = false;
 	now.no_evi_send = false;
 	now.targets_for_all = 0;
 	configured();
@@ -834,14 +835,13 @@ static bool domain_comes_back(void)
 }
 
 /*
- * The EVPN role goes to another instance in the commit that takes the limit
- * back, while the segment has a fragment for each of its EVIs: under the limit
- * of now one fragment has them all.
+ * The domain goes to another instance in the commit that takes the limit back,
+ * while the segment has a fragment for each of its EVIs. It comes back, and zebra
+ * tells the segment again: one fragment has them all.
  */
-static bool limit_goes_with_the_role(void)
+static bool limit_goes_with_the_domain(void)
 {
-	static const size_t before[] = { 0, 9, 10, 17 };
-	unsigned int fragments, evis;
+	static const size_t before[] = { 0, 9, 10, 17 }, behind[] = { 0, 9, 10 };
 	struct bgp_evpn_es *es;
 
 	if (!runs(before, array_size(before)))
@@ -855,18 +855,18 @@ static bool limit_goes_with_the_role(void)
 	now.limit = 128;
 	underlay = "OTHER";
 	configured();
-	given("another instance has the role", bgp_get_evpn() && bgp_get_evpn() != base);
-	es = bgp_evpn_es_find(&segment);
-	given("the segment of the one before", !!es);
-	fragments = listcount(es->es_frag_list);
-	evis = listcount(es->es_evi_list);
-	printf("%u EVIs of the segment in %u fragments\n", evis, fragments);
+	given("another instance runs EVPN", model_evpn_instance() && model_evpn_instance() != base);
+	given("the segment went with the domain", !bgp_evpn_es_find(&segment));
+	now.local = now.evi[0] = now.evi[1] = false;
 
 	underlay = "default";
 	configured();
-	given("the role is back", bgp_get_evpn() == base);
+	given("the domain is back", model_evpn_instance() == base);
 	drain();
-	return evis == EVIS && fragments == 1;
+	if (!runs(behind, array_size(behind)))
+		return false;
+	es = bgp_evpn_es_find(&segment);
+	return es && listcount(es->es_evi_list) == EVIS && listcount(es->es_frag_list) == 1;
 }
 
 static void process_start(void)
@@ -876,7 +876,7 @@ static void process_start(void)
 	str_to_esi(ESI, &segment);
 	configured();
 	base = bgp_get_default();
-	given("the instance has the EVPN role", base && base == bgp_get_evpn());
+	given("the instance runs EVPN", base && base == model_evpn_instance());
 	bgp_zclient->sock = open("/dev/null", O_WRONLY | O_CLOEXEC);
 	given("a zebra", bgp_zclient->sock >= 0);
 
@@ -966,7 +966,7 @@ int main(int argc, char **argv)
 	}
 	check("the same with the routes of the neighbor", events_go_on(EVENTS, 2000));
 	start_over();
-	check("the limit of a fragment goes with the role", limit_goes_with_the_role());
+	check("the limit of a fragment goes with the domain", limit_goes_with_the_domain());
 	printf("paths in one row at most: %u\n", multipath_most);
 	check("no multipath in the table of the segment", !multipath_left && multipath_most == 1);
 	process_stop();

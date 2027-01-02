@@ -195,7 +195,6 @@ struct life_call {
 	bool create;
 	/* the process at the call */
 	unsigned int instances;
-	struct bgp *evpn;
 };
 
 #define CALLS_KEPT 16
@@ -246,7 +245,6 @@ static struct life_call *note(enum callee callee, struct bgp *bgp)
 		}
 	}
 	call->instances = listcount(bm->bgp);
-	call->evpn = bm->bgp_evpn;
 	return call;
 }
 
@@ -874,8 +872,6 @@ static void model_made_cases(void)
 	call = lookup_due(0, 65001, "65001", ASNOTATION_UNDEFINED, NULL, BGP_INSTANCE_TYPE_DEFAULT);
 	if (call) {
 		due("the number of instances at the lookup", call->instances, 0);
-		due("the EVPN instance of the process being there at the lookup",
-		    call->evpn != NULL, false);
 	}
 	call = socket_due(1, bgp, vrf);
 	if (call) {
@@ -886,10 +882,8 @@ static void model_made_cases(void)
 		due("the default of suppressed duplicates at the socket",
 		    CHECK_FLAG(call->flags, BGP_FLAG_SUPPRESS_DUPLICATES),
 		    BGP_FLAG_SUPPRESS_DUPLICATES);
-		due("the EVPN instance of the process at the socket being another",
-		    call->evpn != bgp, false);
 	}
-	due("the EVPN instance of the process being another", bm->bgp_evpn != bgp, false);
+	due("an EVPN domain that runs over it", !!bgp->evpn_attachment, false);
 	end();
 	want = shot_of(bgp);
 

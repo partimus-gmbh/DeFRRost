@@ -46,10 +46,12 @@
 #include "bgpd/bgp_aspath.h"
 #include "bgpd/bgp_attr.h"
 #include "bgpd/bgp_attr_evpn.h"
+#include "bgpd/bgp_commit_hold.h"
 #include "bgpd/bgp_copy.h"
 #include "bgpd/bgp_damp.h"
 #include "bgpd/bgp_ecommunity.h"
 #include "bgpd/bgp_evpn.h"
+#include "bgpd/bgp_evpn_attach.h"
 #include "bgpd/bgp_evpn_cfg.h"
 #include "bgpd/bgp_evpn_hold.h"
 #include "bgpd/bgp_evpn_private.h"
@@ -242,7 +244,7 @@ static struct found *routes_of(const struct bgp *tenant, unsigned int *strays)
 				if (!route_live(pi) ||
 				    pi->extra->evpn->publisher.number != tenant->generation)
 					continue;
-				*strays += instances[i] != bgp_get_evpn();
+				*strays += instances[i] != model_evpn_instance();
 				*darr_append(found) = (struct found){
 					.evp = *(const struct prefix_evpn *)bgp_dest_get_prefix(
 						dest),
@@ -1128,18 +1130,26 @@ static void zebra_goes(void)
 }
 
 /*
- * A commit ends each L3VNI before the role moves, and with it the routes
- * without a path. Those of the paths are left here for the move itself.
+ * A commit ends each L3VNI before the domain moves, and with it the routes
+ * without a path. Those of the paths are left here, for the L3VNI in the other one.
  */
 static void role_move(struct bgp *to)
 {
-	if (bgp_get_evpn() == to)
+	struct bgp_evpn_attachment *att = model_evpn_instance()->evpn_attachment;
+	struct bgp_evpn_domain *dom = att->domain;
+
+	if (att->transport == to)
 		return;
 	default_off();
 	zebra_goes();
-	bgp_set_evpn(to);
-	/* a commit switches EVPN on where the role goes */
-	to->advertise_all_vni = 1;
+	bgp_commit_hold_take();
+	bgp_evpn_attach_leaves(att, BGP_EVPN_ATTACH_LEAVE_STAYING);
+	bgp_evpn_attach_left(att);
+	bgp_evpn_attach_take(dom, to);
+	/* as each L3VNI does that comes */
+	bgp_evpn_type5_vrf_pass(red);
+	bgp_evpn_type5_vrf_pass(blue);
+	bgp_commit_hold_release();
 }
 
 static void role_other(void)
@@ -1259,8 +1269,8 @@ static const struct happening events[] = {
 	{ "no prefix of zebra", zebra_goes },
 	{ "another export route target", export_target_moves },
 	{ "another primary IP", primary_ip_moves },
-	{ "the role moves", role_other },
-	{ "the role is back", role_back },
+	{ "the domain moves", role_other },
+	{ "the domain is back", role_back },
 };
 
 /* The start of a sequence. */
@@ -2401,7 +2411,7 @@ static void start(void)
 	base = bgp_get_default();
 	blue = bgp_lookup_by_vrf_id(BLUE_ID);
 	other = bgp_lookup_by_vrf_id(OTHER_ID);
-	given("the instances", base && blue && other && bgp_get_evpn() == base);
+	given("the instances", base && blue && other && model_evpn_instance() == base);
 	red_found();
 	blue_l3vni_add();
 
@@ -2488,13 +2498,13 @@ static void tenant_end_case(void)
 
 /*
  * A commit gives the domain another underlay, while the tenants have routes of
- * paths and without one: no route is left in the table of the instance that
- * had the role, and the other one has them once zebra names the L3VNIs and the
+ * paths and without one: no route is left in the table of the instance it ran
+ * over, and the other one has them once zebra names the L3VNIs and the
  * subnet of RED's bridge domain again.
  */
 static bool role_committed(struct bgp *to, const char *what)
 {
-	struct bgp *from = bgp_get_evpn();
+	struct bgp *from = model_evpn_instance();
 	struct bgp_path_info *pi;
 	struct bgp_rib_iter it;
 	struct bgp_dest *dest;
@@ -2506,7 +2516,7 @@ static bool role_committed(struct bgp *to, const char *what)
 	red_open();
 	/* the tree names none */
 	now.rd = red->vrf_prd;
-	given("the role moved", bgp_get_evpn() == to);
+	given("the domain moved", model_evpn_instance() == to);
 	for (dest = bgp_rib_first(&it, from->rib[AFI_L2VPN][SAFI_EVPN]); dest;
 	     dest = bgp_rib_next(&it))
 		for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next)
@@ -2532,18 +2542,18 @@ static void role_case(void)
 			default_on();
 			zebra_comes();
 			drain_all();
-			ok = role_committed(other, "a commit moves the role");
+			ok = role_committed(other, "a commit moves the domain");
 			/* a path that changed waits for its selection */
 			path_changes();
-			ok = role_committed(base, "a commit moves the role back") && ok;
-			ok = ends_as_due("the role moved twice") && ok;
+			ok = role_committed(base, "a commit moves the domain back") && ok;
+			ok = ends_as_due("the domain moved twice") && ok;
 			default_off();
 			mode_off();
 			given("a tree without an export", tree_committed(true, "default", M_OFF));
 			red_open();
 			check_mode(mode,
-				   deferred ? "a commit moves the role and back, paths deferred"
-					    : "a commit moves the role and back",
+				   deferred ? "a commit moves the domain and back, paths deferred"
+					    : "a commit moves the domain and back",
 				   ok);
 		}
 }
@@ -2988,7 +2998,7 @@ int main(int argc, char **argv)
 	vrf_end("OTHER");
 	vrf_end("BLUE");
 	vrf_end("RED");
-	check("the EVPN instance ends with its tenants", !bgp_get_evpn());
+	check("the EVPN instance ends with its tenants", !model_evpn_instance());
 	printf("end.\n");
 	model_process_shutdown();
 	return failed;

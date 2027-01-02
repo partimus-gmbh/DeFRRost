@@ -311,7 +311,7 @@ bool bgp_gr_table_kept_nothing(const struct bgp *bgp, afi_t afi, safi_t safi)
 	facts.installs_nothing = bgp->inst_type == BGP_INSTANCE_TYPE_VIEW ||
 				 bgp_option_check(BGP_OPT_NO_FIB);
 	facts.evpn = afi == AFI_L2VPN && safi == SAFI_EVPN;
-	facts.evpn_domain = facts.evpn && bgp_evpn_enabled(bgp);
+	facts.evpn_domain = facts.evpn && bgp->evpn_attachment;
 	facts.clients = has_clients(bgp, afi, safi);
 	return bgp_gr_kept_nothing(&facts);
 }

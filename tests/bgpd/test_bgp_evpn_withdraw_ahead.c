@@ -371,7 +371,7 @@ static void wait_open(void)
 }
 
 /* The selections that waited run, the bridge domain's first. */
-static void wait_end(void)
+static void wait_over(void)
 {
 	struct graceful_restart_info *evpn = &base->gr_info[AFI_L2VPN][SAFI_EVPN];
 
@@ -380,6 +380,13 @@ static void wait_end(void)
 	bgp_do_deferred_path_selection(base, AFI_L2VPN, SAFI_EVPN);
 	bgp_do_deferred_path_selection(red, AFI_IP, SAFI_UNICAST);
 	bgp_do_deferred_path_selection(red, AFI_IP6, SAFI_UNICAST);
+	drain(base);
+	drain(red);
+}
+
+static void wait_end(void)
+{
+	wait_over();
 	turn();
 }
 
@@ -857,16 +864,6 @@ static void back_host_cases(void)
 	}
 }
 
-static void vrf_end(const char *name)
-{
-	struct vrf *vrf = vrf_lookup_by_name(name);
-	struct bgp *held = vrf->info;
-
-	vrf_delete(vrf);
-	if (held)
-		bgp_unlock(held);
-}
-
 static void table_maps(void)
 {
 	struct route_map_index *index;
@@ -922,6 +919,17 @@ static void start(void)
 	told[0] = '\0';
 }
 
+/* A route of the bridge domain is in the queue to zebra. */
+static bool waits_in(const struct evpn_bd *bd)
+{
+	struct bgp_bp_install_node *inode;
+
+	frr_each (zebra_announce, &bm->zebra_announce_head, inode)
+		if (inode->vpn == bd)
+			return true;
+	return false;
+}
+
 int main(int argc, char **argv)
 {
 	/* each line out at once, also before an abort */
@@ -933,14 +941,18 @@ int main(int argc, char **argv)
 	host_cases();
 	back_host_cases();
 
+	/* bgpd ends with a host on its way to zebra: what waits goes with its bridge domain */
+	wait_open();
+	receive(&hosts[0]);
+	turn();
+	wait_over();
+	given("the host waits for its turn", waits_in(bd100) && !told[0]);
 	from->connection->status = Idle;
 	from->afc_nego[AFI_L2VPN][SAFI_EVPN] = 0;
 	close(bgp_zclient->sock);
 	bgp_zclient->sock = -1;
-	turn();
-	model_committed(NULL);
-	vrf_end("RED");
 	printf("end.\n");
 	model_process_shutdown();
+	printf("bgpd ends with a host on its way to zebra: OK\n");
 	return failed;
 }

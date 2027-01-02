@@ -390,7 +390,7 @@ enum zapi_evpn_first_routes {
 	ZAPI_EVPN_FIRST_ROUTES_AWAITED,
 	/* and at least one of the neighbors can be reached */
 	ZAPI_EVPN_FIRST_ROUTES_IN,
-	/* an instance has EVPN, and no neighbor to hear anything from */
+	/* no EVPN domain runs, or it has no neighbor to hear anything from */
 	ZAPI_EVPN_FIRST_ROUTES_NO_NEIGHBOR,
 };
 

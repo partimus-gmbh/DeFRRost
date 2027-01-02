@@ -643,6 +643,8 @@ one, and so is its underlay.
 - The settings of an IP-VRF give its vrf entry a BGP, so they need an
   autonomous system there or in ``vrf default``, and the commit that removes
   the last of the two is refused while they are there.
+- The BGP of ``vrf default`` can be removed while no domain runs over it, also if a
+  VRF advertises its unicast routes as IP prefix routes.
 
 A change of ``underlay-vrf`` at run time ends EVPN in the old underlay and
 starts it in the new one, as if the domain were removed and added: bgpd
@@ -653,6 +655,20 @@ new one, and the new instance originates again. The same happens when the
 underlay's BGP instance ends (EVPN is off until it comes back) and when its
 VRF is deleted from the kernel (EVPN is off in zebra until a VRF of the name
 is created again).
+
+While the transport is disabled bgpd has no bridge domain and no Ethernet segment,
+and originates no EVPN route. The BGP sessions of the underlay stay up with the
+routes of its EVPN neighbors, and the ``show bgp l2vpn evpn`` commands go on
+showing them from the underlay's BGP. Two limits concern a graceful restart of
+bgpd:
+
+- With the transport disabled zebra is not told that the EVPN state is complete, if
+  the underlay is another VRF than the default one. The EVPN entries that zebra
+  kept from before the restart then stay until its stale time is over (500
+  seconds unless ``rib-stale-time`` is set).
+- A tenant's tables that wait for EVPN do not wait for the first EVPN neighbor of
+  the default VRF where a commit adds it in the minutes of the restart. The
+  routes from before the restart can go before that neighbor has sent its own.
 
 A domain is known by its name. A commit that renames it removes one domain
 and adds another: each VNI of its bridge domains and each of its L3VNIs goes

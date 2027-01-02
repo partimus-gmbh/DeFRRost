@@ -33,5 +33,6 @@ extern uint8_t __wrap_bgp_distance_apply(const struct prefix *p, struct bgp_path
 					 afi_t afi, safi_t safi, struct bgp *bgp);
 extern int __wrap_bgp_zebra_num_connects(void);
 extern bool __wrap_bgp_config_inprocess(void);
+extern bool __wrap_bgp_commit_held(void);
 
 #endif /* _FRR_TEST_BGP_GR_EVPN_WAIT_H */

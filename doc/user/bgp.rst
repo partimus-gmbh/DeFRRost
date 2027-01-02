@@ -3074,7 +3074,9 @@ It ends with the first of these:
   since it can be the one that serves. It is 10 seconds if a neighbor that is up passes on
   routes of other nodes, or if there is no route to the missing one
   (:ref:`evpn-mh-missing-neighbor`).
-- EVPN is configured without a single neighbor for it.
+- No EVPN domain runs, or none of its neighbors is configured, a second after the
+  configuration is read. A PE that runs without a domain and gets its first one later
+  does not hold the ports of the segments that come with it.
 - The startup delay is over. This is so too when bgpd does not run, when no session
   comes up, or when the only neighbors are those of a listen range and none comes.
 

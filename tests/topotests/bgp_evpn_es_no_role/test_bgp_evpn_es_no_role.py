@@ -6,8 +6,7 @@
 
 """
 A local Ethernet segment of a bgpd that runs no EVPN. EVPN runs over the VRF
-UNDER, whose BGP instance is the only one, so a commit that takes EVPN away
-leaves no instance with the EVPN role:
+UNDER, whose BGP instance is the only one. A commit takes EVPN away:
 
 - transport: the VXLAN transport is disabled;
 - domain: the domain goes;
@@ -19,7 +18,7 @@ bond, the bond itself, the segment out of the configuration, zebra), behind
 the commit or right before it. bgpd lives on, and with EVPN and the port back
 pe2 hears of the segment again.
 
-The same with a BGP in vrf default, which has the EVPN role meanwhile. And
+The same with a BGP in vrf default, over which no EVPN runs either. And
 the BGP of UNDER goes in a commit of its own behind EVPN, both while zebra is
 away: nobody but the end of that instance ends its segment.
 
@@ -277,7 +276,7 @@ def port_goes(tgen, off, event, order):
 @pytest.mark.parametrize("event", list(EVENTS))
 @pytest.mark.parametrize("off", list(OFF))
 def test_port_goes(tgen, off, event, order):
-    "No instance has the EVPN role meanwhile."
+    "EVPN runs over no instance meanwhile."
     port_goes(tgen, off, event, order)
 
 
@@ -301,7 +300,7 @@ def test_instance_ends_later(tgen):
 
 @pytest.fixture(scope="module")
 def default_bgp(tgen):
-    "pe1 with a BGP in vrf default, which has the EVPN role without EVPN."
+    "pe1 with a BGP in vrf default."
     pe1 = tgen.gears["pe1"]
     bgp = {"autonomous-system": 65000, "router-id": "192.0.2.1"}
     edits_ok(pe1, [typed_merge(pe1, "default", {"frr-bgp:bgp": bgp})])
@@ -312,7 +311,7 @@ def default_bgp(tgen):
 @pytest.mark.parametrize("event", list(EVENTS))
 @pytest.mark.parametrize("off", list(OFF))
 def test_port_goes_beside_default(tgen, default_bgp, off, event):
-    "The default instance has the EVPN role meanwhile."
+    "A default instance is there, and EVPN runs over none meanwhile."
     port_goes(tgen, off, event, "behind")
 
 
