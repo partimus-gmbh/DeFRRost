@@ -3490,7 +3490,8 @@ with optional ``json`` and ``json brief``) is documented in the BGP chapter,
 .. clicmd:: show evpn device [json]
 
    Display zebra's record of every kernel device of its namespace, by
-   index. The command only reads; nothing in zebra acts on a record.
+   index. The command only reads; nothing in zebra acts on a record or on what
+   was seen of a port.
 
    A record is made by the first link message zebra takes for an index and
    ends with the next delete of that index. Its ``incarnation`` is a number
@@ -3527,6 +3528,35 @@ with optional ``json`` and ``json brief``) is documented in the BGP chapter,
    changes exactly when a message changes the master, its state from the
    message or its incarnation.
 
+   A VXLAN device has ``port``, its VLANs as zebra has last seen them. zebra
+   asks the kernel for them twice in a row and takes an answer only if both
+   reads say the same. A message of the kernel about the port makes zebra ask
+   soon, and without one every port is asked again after 30 seconds: the state
+   of a VLAN on a bridge with several spanning trees changes without a message.
+   What is shown is what was seen at that time. It is no proof of what the
+   kernel has now.
+
+   - ``standing``: ``current`` for a port of a bridge, ``none`` for a device in
+     no bridge, ``waiting`` while zebra has no record of the bridge,
+     ``ended`` when the bridge the port was in is gone, ``contradiction`` when
+     its master is no bridge, ``refused`` when zebra has no number left for a
+     new attachment.
+   - ``seen``, false before the first answer that was taken, and
+     ``seenMsecAgo``, the age of what is shown.
+   - ``pvid``, null for none, and ``vlans``: ranges from ``vlan`` to ``end``
+     with the ``vni`` of the first VLAN (the others follow it, null for no
+     VNI) and the ``state`` ``forwarding``, ``blocking``, ``other`` or
+     ``unknown``. Both are null before the first answer.
+   - ``askedAgain``: null, or since when (``msecAgo``) and ``why`` zebra has a
+     reason to doubt what it shows: a message since then, or an answer that was
+     not taken.
+   - ``unreadable``: null, or how many answers since the last one that was
+     taken could not be read (``count``) and ``what`` was wrong with the last
+     one. A VLAN with the tunnel ID 0 or one above 16777215 does that: the
+     kernel takes them, but they are no VNI. The port stays as last seen until
+     that VLAN is gone.
+   - ``error``: null, or the kernel's error if the last answer was one.
+
    ``counters`` holds the messages taken by ``classes`` (``made``,
    ``ended``, ``attachment``, ``kind``, ``renamed``, ``updated``,
    ``unchanged``, ``unknownDelete``, ``ignored`` for another family or an
@@ -3534,8 +3564,8 @@ with optional ``json`` and ``json brief``) is documented in the BGP chapter,
    ``changes`` per fact, the ``families`` per operation, and the unseen
    masters ``resolved`` and ``lost`` with the ``resolverVisits``.
 
-   The text output has the same facts, one line per device, and the
-   counters by the same names below the devices.
+   The text output has the same facts, one line per device with the lines of
+   its port below it, and the counters by the same names below the devices.
 
 .. clicmd:: show vrf [<NAME$vrf_name|all$vrf_all>] vni [json]
 

@@ -28,6 +28,7 @@
 #include "zebra/zebra_evpn_inst.h"
 #include "zebra/zebra_evpn_device.h"
 #include "zebra/zebra_evpn_endpoint.h"
+#include "zebra/zebra_evpn_port.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -229,6 +230,23 @@ extern void zevpn_dev_walk(void (*fn)(const struct zevpn_dev_record *record, voi
 
 /* The incarnation of the record of ifindex, 0 for none */
 extern int64_t zevpn_dev_live_incarnation(ifindex_t ifindex);
+
+/*
+ * The VLANs of the VXLAN devices in a bridge as zebra has last seen them
+ * (zebra_evpn_port.h). The intake makes and ends the part of a device with
+ * its attachment, the adapter asks the dataplane for them by itself.
+ *
+ * zevpn_port_bell(): the kernel told something about the VLANs of the device
+ * ifindex. It is asked soon, what the message says is not looked at.
+ * zevpn_port_answer(): a question of dplane_port_vlan_read() is back, read or
+ * not. The context stays the caller's.
+ * zevpn_port_view_of(): the VXLAN device ifindex as a reader sees it, false
+ * if the record of that index is none. The view is good until the next
+ * message or answer is handled.
+ */
+extern void zevpn_port_bell(ifindex_t ifindex);
+extern void zevpn_port_answer(struct zebra_dplane_ctx *ctx);
+extern bool zevpn_port_view_of(ifindex_t ifindex, struct zevpn_port_view *view);
 
 /*
  * Tagged dataplane requests. A requester class registers once, at start,

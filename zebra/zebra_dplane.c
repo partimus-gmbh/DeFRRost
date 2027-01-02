@@ -40,6 +40,7 @@ DEFINE_MTYPE_STATIC(ZEBRA, DP_INTF, "Zebra DPlane Intf");
 DEFINE_MTYPE_STATIC(ZEBRA, DP_PROV, "Zebra DPlane Provider");
 DEFINE_MTYPE_STATIC(ZEBRA, DP_NETFILTER, "Zebra Netfilter Internal Object");
 DEFINE_MTYPE_STATIC(ZEBRA, DP_NS, "DPlane NSes");
+DEFINE_MTYPE_STATIC(ZEBRA, DP_PORT_VLANS, "DPlane port VLANs");
 
 DEFINE_MTYPE(ZEBRA, VLAN_CHANGE_ARR, "Vlan Change Array");
 
@@ -52,7 +53,7 @@ DEFINE_MTYPE(ZEBRA, VLAN_CHANGE_ARR, "Vlan Change Array");
  * are made. The minor version (at least) should be updated when new APIs
  * are introduced.
  */
-static uint32_t zdplane_version = MAKE_FRRVERSION(5, 0, 0);
+static uint32_t zdplane_version = MAKE_FRRVERSION(5, 1, 0);
 
 /* Control for collection of extra interface info with route updates; a plugin
  * can enable the extra info via a dplane api.
@@ -470,6 +471,15 @@ struct dplane_neigh_read_info {
 };
 
 /*
+ * The bridge ports whose VLANs are read, and what came of it
+ */
+struct dplane_port_vlan_read_info {
+	struct dplane_port_vlan *ports;
+	unsigned int count;
+	int64_t read_usec;
+};
+
+/*
  * Kernel TC qdisc notification info for the dataplane. Filled by the
  * dplane thread when it parses an RTM_NEWQDISC/RTM_DELQDISC message,
  * consumed by the zebra master thread which decides what to do.
@@ -603,6 +613,7 @@ struct zebra_dplane_ctx {
 		struct dplane_srv6_encap_ctx srv6_encap;
 		struct dplane_macfdb_read_info macfdb_read;
 		struct dplane_neigh_read_info neigh_read;
+		struct dplane_port_vlan_read_info port_vlan_read;
 		struct dplane_tc_qdisc_notify_info tc_qdisc_notify;
 		struct dplane_tc_filter_notify_info tc_filter_notify;
 		struct dplane_tunnel_notify_info tunnel_notify;
@@ -1076,6 +1087,13 @@ static void dplane_ctx_free_internal(struct zebra_dplane_ctx *ctx)
 	case DPLANE_OP_TC_FILTER_NOTIFY:
 	case DPLANE_OP_TUNNEL_NOTIFY:
 		break;
+	case DPLANE_OP_PORT_VLAN_READ:
+		for (unsigned int i = 0; i < ctx->u.port_vlan_read.count; i++)
+			for (int n = 0; n < DPLANE_PORT_VLAN_READS; n++)
+				XFREE(MTYPE_DP_PORT_VLANS,
+				      ctx->u.port_vlan_read.ports[i].reads[n].msgs);
+		XFREE(MTYPE_DP_PORT_VLANS, ctx->u.port_vlan_read.ports);
+		break;
 	}
 }
 
@@ -1430,6 +1448,8 @@ const char *dplane_op2str(enum dplane_op_e op)
 		return "TC_QDISC_READ";
 	case DPLANE_OP_TC_FILTER_READ:
 		return "TC_FILTER_READ";
+	case DPLANE_OP_PORT_VLAN_READ:
+		return "PORT_VLAN_READ";
 	case DPLANE_OP_TC_QDISC_NOTIFY:
 		return "TC_QDISC_NOTIFY";
 	case DPLANE_OP_TC_FILTER_NOTIFY:
@@ -4268,6 +4288,42 @@ bool dplane_ctx_get_macfdb_read_is_vxlan(const struct zebra_dplane_ctx *ctx)
 	return ctx->u.macfdb_read.is_vxlan;
 }
 
+struct dplane_port_vlan *dplane_ctx_get_port_vlans(struct zebra_dplane_ctx *ctx,
+						   unsigned int *count)
+{
+	DPLANE_CTX_VALID(ctx);
+
+	*count = ctx->u.port_vlan_read.count;
+	return ctx->u.port_vlan_read.ports;
+}
+
+int64_t dplane_ctx_get_port_vlan_read_usec(const struct zebra_dplane_ctx *ctx)
+{
+	DPLANE_CTX_VALID(ctx);
+
+	return ctx->u.port_vlan_read.read_usec;
+}
+
+void dplane_ctx_set_port_vlan_read_usec(struct zebra_dplane_ctx *ctx, int64_t usec)
+{
+	DPLANE_CTX_VALID(ctx);
+
+	ctx->u.port_vlan_read.read_usec = usec;
+}
+
+void dplane_port_vlan_dump_add(struct dplane_port_vlan_dump *dump, const struct nlmsghdr *h)
+{
+	size_t len = NLMSG_ALIGN(h->nlmsg_len);
+
+	if (dump->len + len > dump->size) {
+		dump->size = MAX(MAX(dump->size * 2, dump->len + len), (size_t)1024);
+		dump->msgs = XREALLOC(MTYPE_DP_PORT_VLANS, dump->msgs, dump->size);
+	}
+	memset(dump->msgs + dump->len, 0, len);
+	memcpy(dump->msgs + dump->len, h, h->nlmsg_len);
+	dump->len += len;
+}
+
 ifindex_t dplane_ctx_get_neigh_read_ifindex(const struct zebra_dplane_ctx *ctx)
 {
 	DPLANE_CTX_VALID(ctx);
@@ -4426,16 +4482,26 @@ static int dplane_ctx_ns_init(struct zebra_dplane_ctx *ctx,
 }
 
 /*
- * The same for a context that reads from the kernel: a table is read again
- * when a read misses part of it, each time with a number of its own.
+ * The same for a context that reads from the kernel, with the numbers of
+ * all its requests.
  */
-static void dplane_ctx_ns_init_read(struct zebra_dplane_ctx *ctx, struct zebra_ns *zns)
+static void dplane_ctx_ns_init_requests(struct zebra_dplane_ctx *ctx, struct zebra_ns *zns,
+					unsigned int requests)
 {
 	ctx_info_from_zns(&(ctx->zd_ns_info), zns);
 
 	ctx->zd_is_update = false;
 
-	ctx->zd_ns_info.seq = netlink_seq_reserve(&zns->netlink_dplane_out, NETLINK_TABLE_TRIES);
+	ctx->zd_ns_info.seq = netlink_seq_reserve(&zns->netlink_dplane_out, requests);
+}
+
+/*
+ * One table, which is read again when a read misses part of it, each time
+ * with a number of its own.
+ */
+static void dplane_ctx_ns_init_read(struct zebra_dplane_ctx *ctx, struct zebra_ns *zns)
+{
+	dplane_ctx_ns_init_requests(ctx, zns, NETLINK_TABLE_TRIES);
 }
 
 int dplane_ctx_route_init_basic(struct zebra_dplane_ctx *ctx,
@@ -7262,6 +7328,34 @@ enum zebra_dplane_result dplane_tc_filter_read(ifindex_t ifindex)
 	return result;
 }
 
+enum zebra_dplane_result dplane_port_vlan_read(const struct dplane_port_vlan_ask *asks,
+					       unsigned int count)
+{
+	enum zebra_dplane_result result = ZEBRA_DPLANE_REQUEST_FAILURE;
+	struct zebra_dplane_ctx *ctx;
+
+	assert(count && count <= DPLANE_PORT_VLAN_PORTS);
+
+	ctx = dplane_ctx_alloc();
+	ctx->zd_op = DPLANE_OP_PORT_VLAN_READ;
+	ctx->zd_status = ZEBRA_DPLANE_REQUEST_SUCCESS;
+
+	dplane_ctx_ns_init_requests(ctx, zebra_ns_get(), count * DPLANE_PORT_VLAN_READS);
+
+	ctx->u.port_vlan_read.count = count;
+	ctx->u.port_vlan_read.ports = XCALLOC(MTYPE_DP_PORT_VLANS,
+					      count * sizeof(struct dplane_port_vlan));
+	for (unsigned int i = 0; i < count; i++)
+		ctx->u.port_vlan_read.ports[i].ask = asks[i];
+
+	if (dplane_update_enqueue(ctx) == AOK)
+		result = ZEBRA_DPLANE_REQUEST_QUEUED;
+	else
+		dplane_ctx_free(&ctx);
+
+	return result;
+}
+
 enum zebra_dplane_result dplane_tc_qdisc_notify_enqueue(enum dplane_tc_qdisc_notify_e notify_type,
 							bool startup, int kind, ifindex_t ifindex,
 							uint32_t major_handle)
@@ -8065,6 +8159,11 @@ static void kernel_dplane_log_detail(struct zebra_dplane_ctx *ctx)
 		zlog_debug("Dplane %s ifindex %d", dplane_op2str(dplane_ctx_get_op(ctx)),
 			   dplane_ctx_get_ifindex(ctx));
 		break;
+	case DPLANE_OP_PORT_VLAN_READ:
+		zlog_debug("Dplane %s, %u ports from ifindex %u on",
+			   dplane_op2str(dplane_ctx_get_op(ctx)), ctx->u.port_vlan_read.count,
+			   ctx->u.port_vlan_read.ports[0].ask.ifindex);
+		break;
 	case DPLANE_OP_TC_QDISC_NOTIFY:
 		zlog_debug("Dplane %s, ifindex %u, %s, major 0x%x, startup %d",
 			   dplane_op2str(dplane_ctx_get_op(ctx)),
@@ -8284,6 +8383,7 @@ static void kernel_dplane_handle_result(struct zebra_dplane_ctx *ctx)
 	case DPLANE_OP_NEIGH_READ:
 	case DPLANE_OP_TC_QDISC_READ:
 	case DPLANE_OP_TC_FILTER_READ:
+	case DPLANE_OP_PORT_VLAN_READ:
 	case DPLANE_OP_TC_QDISC_NOTIFY:
 	case DPLANE_OP_TC_FILTER_NOTIFY:
 	case DPLANE_OP_TUNNEL_NOTIFY:
@@ -8327,6 +8427,16 @@ static void kernel_dplane_process_neigh_read(struct zebra_dplane_provider *prov,
 	kernel_read_neigh(ctx);
 	if (!dplane_ctx_read_again(ctx))
 		dplane_provider_enqueue_out_ctx(prov, ctx);
+}
+
+/*
+ * The answer goes the way of the kernel's events and not through the
+ * providers behind the kernel, which have no use for it.
+ */
+static void kernel_dplane_process_port_vlan_read(struct zebra_dplane_ctx *ctx)
+{
+	kernel_read_port_vlans(ctx);
+	dplane_provider_enqueue_to_zebra(ctx);
 }
 
 static void kernel_dplane_process_tc_filter_read(struct zebra_dplane_provider *prov,
@@ -8405,6 +8515,8 @@ static int kernel_dplane_process_func(struct zebra_dplane_provider *prov)
 			kernel_dplane_process_tc_qdisc_read(prov, ctx);
 		else if (dplane_ctx_get_op(ctx) == DPLANE_OP_TC_FILTER_READ)
 			kernel_dplane_process_tc_filter_read(prov, ctx);
+		else if (dplane_ctx_get_op(ctx) == DPLANE_OP_PORT_VLAN_READ)
+			kernel_dplane_process_port_vlan_read(ctx);
 		else if (dplane_ctx_get_op(ctx) == DPLANE_OP_INTF_SPEED_GET)
 			kernel_dplane_process_if_speed(prov, ctx);
 		else
