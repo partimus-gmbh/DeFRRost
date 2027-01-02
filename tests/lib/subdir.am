@@ -1111,6 +1111,13 @@ tests_lib_test_zclient_vrf_step_LDADD = $(ALL_TESTS_LDADD)
 tests_lib_test_zclient_vrf_step_SOURCES = tests/lib/test_zclient_vrf_step.c
 EXTRA_DIST += tests/lib/test_zclient_vrf_step.py
 
+check_PROGRAMS += tests/lib/test_frr_getopt
+tests_lib_test_frr_getopt_CFLAGS = $(TESTS_CFLAGS)
+tests_lib_test_frr_getopt_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_lib_test_frr_getopt_LDADD = $(ALL_TESTS_LDADD)
+tests_lib_test_frr_getopt_SOURCES = tests/lib/test_frr_getopt.c
+EXTRA_DIST += tests/lib/test_frr_getopt.py
+
 check_PROGRAMS += tests/lib/test_bfd_timer
 tests_lib_test_bfd_timer_CFLAGS = $(TESTS_CFLAGS)
 tests_lib_test_bfd_timer_CPPFLAGS = $(TESTS_CPPFLAGS)

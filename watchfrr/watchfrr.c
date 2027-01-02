@@ -1307,7 +1307,8 @@ static struct frr_signal_t watchfrr_signals[] = {
 /* clang-format off */
 FRR_DAEMON_INFO(watchfrr, WATCHFRR,
 	.flags = FRR_NO_PRIVSEP | FRR_NO_TCPVTY | FRR_LIMITED_CLI
-		 | FRR_NO_CFG_PID_DRY | FRR_NO_ZCLIENT | FRR_DETACH_LATER,
+		 | FRR_NO_CFG_PID_DRY | FRR_NO_ZCLIENT | FRR_DETACH_LATER
+		 | FRR_TAKES_WORDS,
 
 	.printhelp = printhelp,
 	.copyright = "Copyright 2004 Andrew J. Schorr",

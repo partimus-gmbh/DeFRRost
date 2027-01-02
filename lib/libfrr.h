@@ -51,6 +51,10 @@ extern "C" {
  * normally only be done from mgmtd.
  */
 #define FRR_LOAD_YANG_LIBRARY (1 << 8)
+/* Set FRR_TAKES_WORDS when the daemon has a use for the words of its command
+ * line that belong to no option. Else frr_run() logs that they are not used.
+ */
+#define FRR_TAKES_WORDS (1 << 9)
 /* Set FRR_POLICY_BACKEND when the daemon has no paths of its own in mgmtd
  * (no frr_daemon_info.mgmt_backend) and takes from it what every client
  * takes: its host, logging, profile of defaults and, where it loads their
@@ -125,6 +129,10 @@ struct frr_daemon_info {
 	bool terminal;
 	bool graceful_restart;
 	int gr_cleanup_time;
+
+	/* the words of the command line that belong to no option */
+	char *const *spare_words;
+	int n_spare_words;
 
 	struct event *read_in;
 	const char *config_file;

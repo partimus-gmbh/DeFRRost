@@ -23,12 +23,15 @@ Besides the common invocation options (:ref:`common-invocation-options`), the
    Runs in batch mode. *zebra* parses configuration file and terminates
    immediately.
 
-.. option:: -K TIME, --graceful_restart TIME
+.. option:: -K [TIME], --graceful_restart [TIME]
 
-   If this option is specified, the graceful restart time is TIME seconds.
-   Zebra, when started, will read in routes.  Those routes that Zebra
-   identifies that it was the originator of will be swept in TIME seconds.
-   If no time is specified then we will sweep those routes immediately.
+   If this option is specified, the graceful restart time is TIME seconds, 500
+   if no time is given. Zebra, when started, will read in routes. Those routes
+   that Zebra identifies that it was the originator of will be swept in TIME
+   seconds. Without the option they are swept immediately.
+
+   The time may be attached or be the next word: ``-K120``, ``-K 120``,
+   ``--graceful_restart=120`` and ``--graceful_restart 120`` are the same.
 
 .. option:: -a, --allow_delete
 

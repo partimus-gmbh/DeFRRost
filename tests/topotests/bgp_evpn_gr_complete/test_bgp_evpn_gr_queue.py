@@ -639,6 +639,8 @@ def test_zebra_comes_back_behind_the_wait(tgen, relay):
             options["zebra"] = before
         assert not error, "starting zebra: %s" % error
         expect(backends(r1), "zebra is no backend again", count=90)
+        start = r1.vtysh_cmd("show evpn json", isjson=True)["leftoverRows"]
+        assert start["startEndsInSeconds"] <= STALE_TIME, start
         # the debugs of the configuration, for the tests behind this one
         r1.vtysh_cmd("debug zebra events")
         complete = zebra_complete(r1, "default", ("ipv4", "l2vpn"))
