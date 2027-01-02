@@ -27,9 +27,9 @@ OPTIONS available for the |DAEMON| command:
 
 .. option:: -s, --nl-bufsize <netlink-buffer-size>
 
-   Set netlink receive buffer size. There are cases where zebra daemon can't handle flood of netlink messages from kernel. If you ever see "recvmsg overrun" messages in zebra log, you are in trouble.
+   Set the receive buffer size of the netlink sockets, in bytes. The default is 90000000. If a flood of netlink messages from the kernel overruns the buffer, zebra logs "lost events of the kernel" and stops. The solution is a larger buffer.
 
-   Solution is to increase receive buffer of netlink socket. Note that kernel < 2.6.14 doesn't allow increasing it over maximum value defined in /proc/sys/net/core/rmem_max. If you want to do it, you have to increase maximum before starting zebra.
+   zebra may exceed the maximum in /proc/sys/net/core/rmem_max because it has the capability CAP_NET_ADMIN. Without the capability, increase that maximum before starting zebra.
 
    Note that this affects Linux only.
 

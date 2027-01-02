@@ -68,14 +68,14 @@ This error message means that "capability support" has to be built
 into the kernel.
 
 
-* Error message "netlink-listen: overrun: No buffer space available":
-=====================================================================
+* Error message "lost events of the kernel (No buffer space available)":
+=======================================================================
 
-If this message occurs the receive buffer should be increased by adding the
-following to /etc/sysctl.conf and "--nl-bufsize" to /etc/frr/daemons.
-> net.core.rmem_default = 262144
-> net.core.rmem_max = 262144
-See message #4525 from 2005-05-09 in the quagga-users mailing list.
+The kernel had more events for zebra than its receive buffer holds. zebra
+stops, and reads the kernel's state again when it is started again. If this
+happens, increase the value of "-s" (--nl-bufsize) in zebra_options in
+/etc/frr/daemons, 90000000 bytes by default. The sysctl net.core.rmem_max does
+not limit it as long as zebra has the capability CAP_NET_ADMIN.
 
 
 * vtysh immediately exists:

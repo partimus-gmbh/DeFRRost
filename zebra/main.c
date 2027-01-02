@@ -66,9 +66,15 @@ struct event_loop *master;
 /* Route retain mode flag. */
 int retain_mode = 0;
 
-/* Receive buffer size for kernel control sockets */
-#define RCVBUFSIZE_MIN 4194304
-uint32_t rcvbufsize = RCVBUFSIZE_MIN;
+/*
+ * Receive buffer size for kernel control sockets. A burst of kernel events
+ * that overruns it ends zebra (kernel_dplane_read()), so the default is large.
+ * The kernel charges the memory only for messages that wait.
+ */
+#define RCVBUFSIZE_DEFAULT 90000000
+/* zebra warns about a smaller one */
+#define RCVBUFSIZE_RECOMMENDED_MIN 4194304
+uint32_t rcvbufsize = RCVBUFSIZE_DEFAULT;
 
 uint32_t rt_table_main_id = RT_TABLE_MAIN;
 
@@ -354,6 +360,24 @@ void zebra_main_router_started(void)
 	zserv_start(zserv_path);
 }
 
+/*
+ * The argument of -s: bytes, as setsockopt() takes them in an int. 0 leaves
+ * the sockets the kernel's own default size.
+ */
+static bool rcvbufsize_parse(const char *arg, uint32_t *size)
+{
+	long long value;
+	char *end;
+
+	errno = 0;
+	value = strtoll(arg, &end, 10);
+	if (end == arg || *end != '\0' || errno || value < 0 || value > INT_MAX)
+		return false;
+
+	*size = value;
+	return true;
+}
+
 /* Main startup routine. */
 int main(int argc, char **argv)
 {
@@ -428,11 +452,16 @@ int main(int argc, char **argv)
 			retain_mode = 1;
 			break;
 		case 's':
-			rcvbufsize = atoi(optarg);
-			if (rcvbufsize < RCVBUFSIZE_MIN)
+			if (!rcvbufsize_parse(optarg, &rcvbufsize)) {
+				fprintf(stderr,
+					"Invalid netlink receive buffer size: %s (0 to %d bytes)\n",
+					optarg, INT_MAX);
+				exit(1);
+			}
+			if (rcvbufsize < RCVBUFSIZE_RECOMMENDED_MIN)
 				fprintf(stderr,
 					"Rcvbufsize is smaller than recommended value: %d\n",
-					RCVBUFSIZE_MIN);
+					RCVBUFSIZE_RECOMMENDED_MIN);
 			break;
 		case 'R':
 			rt_table_main_id = atoi(optarg);
