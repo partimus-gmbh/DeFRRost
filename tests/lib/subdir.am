@@ -220,6 +220,20 @@ EXTRA_DIST += \
 	tests/lib/northbound/test_edit_tree_del.refout \
 	# end
 
+check_PROGRAMS += tests/lib/northbound/test_edit_data_engines
+tests_lib_northbound_test_edit_data_engines_CFLAGS = $(TESTS_CFLAGS)
+tests_lib_northbound_test_edit_data_engines_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_lib_northbound_test_edit_data_engines_LDADD = $(ALL_TESTS_LDADD)
+tests_lib_northbound_test_edit_data_engines_SOURCES = tests/lib/northbound/test_edit_data_engines.c
+EXTRA_DIST += tests/lib/northbound/test_edit_data_engines.py
+
+check_PROGRAMS += tests/lib/northbound/test_edit_tree_undo
+tests_lib_northbound_test_edit_tree_undo_CFLAGS = $(TESTS_CFLAGS)
+tests_lib_northbound_test_edit_tree_undo_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_lib_northbound_test_edit_tree_undo_LDADD = $(ALL_TESTS_LDADD) $(LIBDL)
+tests_lib_northbound_test_edit_tree_undo_SOURCES = tests/lib/northbound/test_edit_tree_undo.c
+EXTRA_DIST += tests/lib/northbound/test_edit_tree_undo.py
+
 
 check_PROGRAMS += tests/lib/northbound/test_finish_object
 tests_lib_northbound_test_finish_object_CFLAGS = $(TESTS_CFLAGS)

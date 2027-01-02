@@ -1434,14 +1434,13 @@ static void fe_session_handle_edit(struct mgmt_fe_session_ctx *session, void *_m
 	};
 	struct mgmt_owner_effects effects;
 	struct mgmt_owner_answer answer;
-	struct mgmt_edit_way_answer way;
+	struct mgmt_ds_edit ds_edit;
 	struct mgmt_edit_req *edit;
-	struct nb_config *nb_config;
 	uint64_t txn_id = MGMTD_TXN_ID_NONE;
 	enum cli_engine engine;
 	const char *xpath, *data;
 	char errstr[BUFSIZ];
-	bool commit, whole, freed;
+	bool commit, whole, outside;
 	int ret;
 
 	/* grab the deprecated commit flag -- the lock flag isn't required at all */
@@ -1500,61 +1499,48 @@ static void fe_session_handle_edit(struct mgmt_fe_session_ctx *session, void *_m
 	 */
 
 	errstr[0] = '\0';
-	nb_config = mgmt_ds_get_nb_config(can_ds);
-
-	/*
-	 * The copy of the candidate that a failed edit, or its failed commit,
-	 * puts back. A delete below the root that the fast way takes needs
-	 * none: it frees its node in the one engine named, or nothing.
-	 */
-	way = mgmt_ds_edit_way(nb_config, msg->operation, xpath, commit);
-	edit = XCALLOC(MTYPE_MGMTD_TXN_REQ, sizeof(struct mgmt_edit_req));
-	if (way.way == MGMT_EDIT_WAY_NORMAL)
-		edit->nb_backup = nb_config_dup(nb_config);
-
-	/* Make edits to the candidate DS */
-	if (way.way == MGMT_EDIT_WAY_REFUSE) {
-		ret = NB_ERR;
-		strlcpy(errstr, "The xpath lies outside the engines the edit is admitted for",
-			sizeof(errstr));
-	} else {
-		ret = nb_candidate_edit_tree(nb_config, msg->operation, msg->request_type, xpath,
-					     data, &edit->created, edit->xpath_created, errstr,
-					     sizeof(errstr));
-	}
-	freed = ret == NB_OK;
-	if (ret && ret == NB_ERR_NO_CHANGES)
+	/* a failed commit puts the copy of the candidate back */
+	ds_edit = (struct mgmt_ds_edit){
+		.op = msg->operation,
+		.format = msg->request_type,
+		.xpath = xpath,
+		.data = data,
+		.backup_outlives = commit,
+	};
+	ret = mgmt_ds_edit_apply(&ds_edit, errstr, sizeof(errstr));
+	if (ret == NB_ERR_NO_CHANGES)
 		ret = NB_OK;
 	else if (ret)
-		_dbg("Edit failed for req-id %" PRIu64 ": %s: restoring candidate", msg->req_id,
+		_dbg("Edit failed for req-id %" PRIu64 ": %s", msg->req_id,
 		     errstr[0] ? errstr : "unknown reason");
 
-	/*
-	 * What the edit changed, whatever its xpath: data at a top-level xpath
-	 * merges every sibling it holds. A change beyond the engines it was
-	 * admitted for is undone at once, as a failed edit is.
-	 */
+	edit = XCALLOC(MTYPE_MGMTD_TXN_REQ, sizeof(struct mgmt_edit_req));
+	edit->nb_backup = ds_edit.backup;
+	edit->created = ds_edit.created;
+	strlcpy(edit->xpath_created, ds_edit.xpath_created, sizeof(edit->xpath_created));
+
+	/* a change beyond the engines the edit was admitted for is undone at once */
 	done.ok = ret == NB_OK;
-	if (edit->nb_backup)
-		done.changed = yang_dnode_engines_differ(edit->nb_backup->dnode, nb_config->dnode);
-	else
-		done.changed = freed ? way.engines : 0;
+	done.changed = ds_edit.changed;
 	/* the transaction of the commit, mgmt_owner's op under its id */
 	if (commit && ret == NB_OK)
 		txn_id = mgmt_create_txn(session->session_id, MGMTD_TXN_TYPE_CONFIG);
 	done.txn = txn_id;
 	mgmt_ds_owner_step(&done, &answer, &effects);
 	mgmt_ds_owner_apply(&effects, NULL, false, edit->nb_backup);
+	outside = ds_edit.outside[0];
 	if (answer.verdict != MGMT_OWNER_ADMIT) {
 		assert(answer.reason == MGMT_OWNER_OUT_OF_MASK);
 		if (txn_id)
 			mgmt_destroy_txn(&txn_id);
 		ret = NB_ERR;
-		snprintfrr(errstr, sizeof(errstr),
-			   "The data of the edit reaches modules outside the %s of its xpath, the edit is undone",
-			   whole ? "engines" : cli_engine_name(engine));
+		outside = true;
 		txn_id = MGMTD_TXN_ID_NONE;
 	}
+	if (outside)
+		snprintfrr(errstr, sizeof(errstr),
+			   "The edit reaches modules outside the %s of its xpath, nothing is changed",
+			   whole ? "engines" : cli_engine_name(engine));
 
 	if (ret == NB_OK && commit) {
 		session->cfg_txn_id = txn_id;

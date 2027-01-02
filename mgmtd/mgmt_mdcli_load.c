@@ -189,13 +189,11 @@ static bool create_parent(struct vty *vty, const char *xpath, LYD_FORMAT format,
 
 int mdcli_cmd_edit(struct mdcli_session *s, const char *args)
 {
-	struct nb_config *candidate = mdcli_candidate(), *backup;
-	char word[16], xpath[XPATH_MAXLEN], xpath_created[XPATH_MAXLEN], at[XPATH_MAXLEN];
+	char word[16], xpath[XPATH_MAXLEN], at[XPATH_MAXLEN];
 	LYD_FORMAT format = LYD_JSON;
 	const char *data, *rest;
-	struct mgmt_edit_way_answer way;
+	struct mgmt_ds_edit edit;
 	char errmsg[BUFSIZ] = "";
-	bool created = false, ok;
 	size_t k;
 	int ret;
 
@@ -245,23 +243,25 @@ int mdcli_cmd_edit(struct mdcli_session *s, const char *args)
 
 	if (!mdcli_change_begin(s, false, false))
 		return CMD_WARNING;
-	way = mgmt_ds_edit_way(candidate, edit_ops[k].op, at, false);
-	if (way.way == MGMT_EDIT_WAY_REFUSE)
-		return change_done(s, 0, NULL,
-				   "The xpath lies outside the engines the edit is admitted for");
-	backup = way.way == MGMT_EDIT_WAY_NORMAL ? nb_config_dup(candidate) : NULL;
-	ret = nb_candidate_edit_tree(candidate, edit_ops[k].op, format, at, data, &created,
-				     xpath_created, errmsg, sizeof(errmsg));
-	ok = ret == NB_OK || ret == NB_ERR_NO_CHANGES;
-	if (!ok && !errmsg[0])
+	edit = (struct mgmt_ds_edit){
+		.op = edit_ops[k].op,
+		.format = format,
+		.xpath = at,
+		.data = data,
+	};
+	ret = mgmt_ds_edit_apply(&edit, errmsg, sizeof(errmsg));
+	if (edit.outside[0])
+		snprintfrr(errmsg, sizeof(errmsg),
+			   "The data holds configuration of %s, which is not model-driven, the legacy CLI configures it",
+			   edit.outside);
+	else if (ret == NB_OK || ret == NB_ERR_NO_CHANGES)
+		errmsg[0] = '\0';
+	else if (!errmsg[0])
 		strlcpy(errmsg, "The edit failed", sizeof(errmsg));
-	if (backup)
-		return change_end(s, backup, ok ? NULL : errmsg);
-	/*
-	 * The fast way: the delete freed its node in the one engine named, or
-	 * it changed nothing, also when it failed. No copy to put back.
-	 */
-	return change_done(s, ret == NB_OK ? way.engines : 0, NULL, ok ? NULL : errmsg);
+	ret = change_done(s, edit.changed, edit.backup, errmsg[0] ? errmsg : NULL);
+	if (edit.backup)
+		nb_config_free(edit.backup);
+	return ret;
 }
 
 /*

@@ -30,11 +30,12 @@ EXTRA_DIST += tests/mgmtd/test_mgmt_be_reply.py
 
 tests_mgmtd_test_mgmt_edit_way_CFLAGS = $(TESTS_CFLAGS)
 tests_mgmtd_test_mgmt_edit_way_CPPFLAGS = $(TESTS_CPPFLAGS)
-# the decision alone: it calls nothing of libfrr
+# the decision and the owner's step: they call nothing of libfrr
 tests_mgmtd_test_mgmt_edit_way_LDADD =
 tests_mgmtd_test_mgmt_edit_way_SOURCES = \
 	tests/mgmtd/test_mgmt_edit_way.c \
 	mgmtd/mgmt_edit_way.c \
+	mgmtd/mgmt_owner.c \
 	# end
 EXTRA_DIST += tests/mgmtd/test_mgmt_edit_way.py
 

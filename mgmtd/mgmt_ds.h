@@ -222,12 +222,6 @@ extern unsigned int mgmt_ds_candidate_differs(unsigned int engines);
 extern bool mgmt_ds_md_candidate_differs(void);
 
 /*
- * Which way an edit by xpath of config, the candidate, goes (mgmt_edit_way.h): asked
- * right after mgmt_owner admitted the edit and before the candidate
- * changes. backup_outlives: the copy of the candidate is needed after the
- * edit's end (an edit with its commit).
- */
-/*
  * The data an exact read of xpath in tree gives: the one node it selects
  * or, when it selects several (the entries of a list path without keys),
  * yang_dnode_select()'s copy of them with their parents in *copy, which
@@ -236,9 +230,38 @@ extern bool mgmt_ds_md_candidate_differs(void);
 extern struct lyd_node *mgmt_ds_exact_data(struct lyd_node *tree, const char *xpath,
 					   struct lyd_node **copy);
 
-extern struct mgmt_edit_way_answer mgmt_ds_edit_way(const struct nb_config *config,
-						    enum nb_operation op, const char *xpath,
-						    bool backup_outlives);
+/* An edit of the candidate by an XPath, admitted by mgmt_owner. */
+struct mgmt_ds_edit {
+	enum nb_operation op;
+	LYD_FORMAT format;
+	const char *xpath;
+	const char *data;
+	/* the caller needs backup after the edit's end: an edit with its commit */
+	bool backup_outlives;
+
+	/* what mgmt_ds_edit_apply() answers */
+	bool created;
+	char xpath_created[XPATH_MAXLEN];
+	/* the engines (CLI_ENGINE_BIT) for mgmt_owner's EDIT_DONE, see changed there */
+	unsigned int changed;
+	/*
+	 * The candidate before the edit, the caller frees it. NULL when
+	 * nothing will have to be put back.
+	 */
+	struct nb_config *backup;
+	/* the first root of the data, as module:name, of an engine the edit
+	 * is not admitted for: the edit is refused. Else empty.
+	 */
+	char outside[256];
+};
+
+/*
+ * Make the edit, between mgmt_owner's admission and its EDIT_DONE. It goes
+ * the way mgmt_edit_way.h decides. The result of nb_candidate_edit_tree(),
+ * and NB_ERR for an edit that reaches outside the engines it is admitted
+ * for. An edit that fails changes nothing.
+ */
+extern int mgmt_ds_edit_apply(struct mgmt_ds_edit *edit, char *errmsg, size_t errmsg_len);
 
 /* mgmt_owner's name of a configuration datastore. */
 extern enum mgmt_owner_ds mgmt_ds_owner_id(enum mgmt_ds_id ds_id);
