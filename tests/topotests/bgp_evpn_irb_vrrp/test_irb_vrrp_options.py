@@ -259,11 +259,14 @@ def failover_seconds(tgen):
     return took
 
 
-@pytest.mark.parametrize("interval,low,high", [(20, 0.0, 3.0), (300, 9.0, 16.0)])
+@pytest.mark.parametrize("interval,low,high", [(20, 0.0, 3.0), (300, 7.5, 16.0)])
 def test_advertisement_interval(interval, low, high):
     """advertisement-interval on both: show vrrp json carries it, gw2
     learns the master's and its master down interval follows, and with
-    the advertisements lost gw2 takes over after about that time."""
+    the advertisements lost gw2 takes over after about that time. gw2's
+    timer runs from the last advertisement it received, up to one
+    interval before the loss begins: the lower bound is the master down
+    interval (10.8 s at 3 s) less one interval."""
     tgen = _tgen()
     set_vrrp(tgen, "advertisement-interval", both(interval))
 
