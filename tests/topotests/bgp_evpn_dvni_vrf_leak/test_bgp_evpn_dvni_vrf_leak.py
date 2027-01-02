@@ -15,9 +15,9 @@ evpn-route-next-hop sets it.
 r1 and r2 are VTEPs with one VXLAN device each (vxlan48, VLAN to VNI
 mapping on the bridge br_default). r2 has the vrf entry hub (L3VNI 1000,
 SVI vlan100, 203.0.113.0/24 and 2001:db8:113::/64 on a dummy) and tenant
-(L3VNI 3000, SVI vlan300, 203.0.120.0/24 and 2001:db8:120::/64 on a
+(L3VNI 3002, SVI vlan300, 203.0.120.0/24 and 2001:db8:120::/64 on a
 dummy, it imports 65000:1000 too). r1 has hub (L3VNI 1000, SVI vlan100,
-it imports 65000:1000 and 65000:3000), t2 (no L3VNI, h1's subnets
+it imports 65000:1000 and 65000:3002), t2 (no L3VNI, h1's subnets
 192.168.2.0/24 and 2001:db8:2::/64 on r1-eth1) and t3 (L3VNI 4000, SVI
 vlan400, no host). hub and t2 import from each other, t3 imports from
 hub (import-from-instance), in both families, and advertises what it has
@@ -25,7 +25,7 @@ as EVPN IP prefix routes. The kernel routes "default dev hub" in t2 send
 everything else of t2 through hub.
 
 In hub on r1, 203.0.113.0/24 is an ordinary EVPN route (VNI 1000, hub's
-own) and 203.0.120.0/24 a downstream VNI route (VNI 3000), the same for
+own) and 203.0.120.0/24 a downstream VNI route (VNI 3002), the same for
 the IPv6 prefixes. All are leaked into t2 and t3. An nftables rule on r1
 that drops what t2 sends out of hub's interfaces (vlan100, the VRF device
 hub) stands in for a filter of hub.
@@ -34,7 +34,7 @@ The setting, of t2's family and of its entry for hub, decides how both
 leaked routes forward: source-instance (the default) as "dev hub", so
 their traffic passes hub's VRF device and is looked up again in hub;
 direct with the route's own EVPN forwarding, the ordinary route to r2's
-VTEP on hub's SVI vlan100, the downstream VNI route with VNI 3000 on
+VTEP on hub's SVI vlan100, the downstream VNI route with VNI 3002 on
 vxlan48, past hub's filter. The tests run in order and change the setting
 at run time.
 
@@ -74,7 +74,8 @@ R2_VTEP = "10.0.0.2"
 R1_SECOND = "10.0.1.1"
 R2_SECOND = "10.0.1.2"
 HUB_L3VNI = 1000
-TENANT_L3VNI = 3000
+# read as an MPLS label this one has the bit of a valid label, HUB_L3VNI does not
+TENANT_L3VNI = 3002
 T3_L3VNI = 4000
 # hub's own EVPN route and the downstream VNI route of each family, as r2
 # originates them in hub and in tenant, and the address r2 answers on in
@@ -559,7 +560,7 @@ def _set(vrf="t2", family_value=None, entry_value=None):
 
 def _nft_counters_r2(r2):
     """Counters on r2 of the echo requests that arrive for each address on
-    the SVI of its own VNI: vlan100 is VNI 1000 (hub), vlan300 VNI 3000
+    the SVI of its own VNI: vlan100 is VNI 1000 (hub), vlan300 VNI 3002
     (tenant). Prerouting sees the SVI before the VRF device."""
     commands = [
         "nft add table inet m",
@@ -663,7 +664,7 @@ def _expect_pings(form):
     route. direct: the ordinary route's requests leave t2 straight out of
     hub's SVI, where hub's filter drops them as well, the downstream VNI
     route's out of vxlan48, past hub's filter, and reach tenant with VNI
-    3000."""
+    3002."""
     r1 = get_topogen().gears["r1"]
     for family, prefixes in FAMILIES.items():
         for kind, host, counter in (
@@ -835,7 +836,7 @@ def _dump_state():
 
 def test_hub_kernel_routes():
     """In hub, the ordinary EVPN route goes out hub's SVI vlan100 without an
-    encap, the downstream VNI route out vxlan48 with encap id 3000: the
+    encap, the downstream VNI route out vxlan48 with encap id 3002: the
     source of every leak below."""
     tgen = _skip_on_failure()
     r1 = tgen.gears["r1"]
@@ -846,7 +847,7 @@ def test_hub_kernel_routes():
 
 
 def test_hub_bgp_routes():
-    """bgpd's view in hub: the downstream VNI path shows VNI 3000, the
+    """bgpd's view in hub: the downstream VNI path shows VNI 3002, the
     ordinary one VNI 1000, neither has a label of an L3VPN."""
     tgen = _skip_on_failure()
     r1 = tgen.gears["r1"]
@@ -893,7 +894,7 @@ def test_ping_default_source_instance():
 
 def test_family_direct():
     """direct at the family layer, the entry unset: t2's copies take the
-    routes' own forwarding, the downstream VNI one keeps VNI 3000 on
+    routes' own forwarding, the downstream VNI one keeps VNI 3002 on
     vxlan48 and its traffic bypasses hub's filter, the ordinary one goes
     to r2's VTEP on hub's SVI. t3 does not change."""
     _skip_on_failure()
@@ -1210,7 +1211,7 @@ def test_two_paths_source_instance():
 
 
 def test_two_paths_direct():
-    """direct with two paths: one next hop, VNI 3000 to r2's VTEP on
+    """direct with two paths: one next hop, VNI 3002 to r2's VTEP on
     vxlan48, in both families."""
     _skip_on_failure()
     _set(family_value="direct")
@@ -1235,7 +1236,7 @@ def test_two_paths_back_to_default():
 
 
 def _t3_imports_tenant(add):
-    """t3 imports r2's tenant routes (route target 65000:3000) from EVPN
+    """t3 imports r2's tenant routes (route target 65000:3002) from EVPN
     as well, or no more."""
     xpath = (
         "/frr-vrf:vrf[name='t3']/frr-services:l3vpn/domain[name='dc']/evpn/route-target"
@@ -1293,7 +1294,7 @@ def _sorted_nexthops(router, vrf, prefix):
 
 def test_multipath_with_a_copy_through_the_source_vrf():
     """t3 imports the downstream VNI route of each family from EVPN as well:
-    its own path (VNI 3000 on vxlan48) and the copy from hub through hub's
+    its own path (VNI 3002 on vxlan48) and the copy from hub through hub's
     VRF device are multipaths, and zebra installs both next hops, whichever
     path is the best one."""
     tgen = _skip_on_failure()
@@ -1336,6 +1337,143 @@ def test_gateway_ip_withdraw_announce():
     _t3_gateway_ip(False)
     _expect_t3_type5()
     bgp_copies.check("test_gateway_ip_withdraw_announce")
+
+
+def _labeled_neighbor(add):
+    """r1's default instance imports hub and forwards by EVPN as hub does, and r2 is a
+    neighbor of it for labeled unicast over the second link. Or no more."""
+    tgen = get_topogen()
+    families = "/frr-vrf:vrf[name='default']/frr-bgp:bgp"
+    neighbor = families + "/neighbor[address='%s']"
+    leaking = families + "/address-family/ipv4-unicast/vpn-leaking"
+    if not add:
+        edits_ok(
+            tgen.gears["r1"],
+            [
+                ("remove", neighbor % R2_SECOND, None),
+                ("remove", leaking, None),
+            ],
+        )
+        edits_ok(tgen.gears["r2"], [("remove", neighbor % R1_SECOND, None)])
+        return
+    for name, peer in (("r1", R2_SECOND), ("r2", R1_SECOND)):
+        bgp = {
+            "neighbor": [
+                {
+                    "address": peer,
+                    "remote-as": 65000,
+                    "address-family": {
+                        "ipv4-labeled-unicast": {"admin-state": "enable"}
+                    },
+                }
+            ]
+        }
+        if name == "r1":
+            bgp["address-family"] = {
+                "ipv4-unicast": {
+                    "vpn-leaking": {
+                        "import-from-instance": [{"instance": "hub", LEAF: "direct"}],
+                    },
+                }
+            }
+        content = {"frr-vrf:vrf": [{"name": "default", "frr-bgp:bgp": bgp}]}
+        edits_ok(tgen.gears[name], vrf_edits("merge", content))
+
+
+def test_labeled_neighbor_hears_no_vni():
+    """The default instance has the EVPN routes of hub, which forward by EVPN: the
+    label of the downstream one is a VNI. A neighbor for labeled unicast hears them
+    with r1 as the next hop and r1's own labels. Where the next hop is to stay there is
+    no label to send, and so no route. A VNI in its place is a label without the bottom
+    of the stack, for which r2 ends the session each time."""
+    tgen = _skip_on_failure()
+    r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
+    show = "show bgp ipv4 labeled-unicast %s json"
+    prefixes = [FAMILIES["ipv4"][kind] for kind in ("ordinary", "dvni")]
+
+    def heard():
+        "{prefix: its labels} of what r2 has from r1"
+        out = r2.vtysh_cmd(
+            "show bgp ipv4 labeled-unicast neighbors %s routes json" % R1_SECOND,
+            isjson=True,
+        )
+        found = {}
+        for prefix in out.get("routes", {}):
+            for path in r2.vtysh_cmd(show % prefix, isjson=True).get("paths", []):
+                found.setdefault(prefix, []).extend(path.get("remoteLabels", []))
+        return found
+
+    def own_labels():
+        "The same with the labels that r1 has for the prefixes"
+        return {
+            prefix: [r1.vtysh_cmd(show % prefix, isjson=True).get("localLabel")]
+            for prefix in prefixes
+        }
+
+    def check():
+        found = {p: labels for p, labels in heard().items() if p in prefixes}
+        due = own_labels()
+        return None if found == due else "r2 has %s, not %s" % (found, due)
+
+    def sent():
+        "The prefixes that r1 has sent to r2"
+        out = r1.vtysh_cmd(
+            "show bgp ipv4 labeled-unicast neighbors %s advertised-routes json"
+            % R2_SECOND,
+            isjson=True,
+        )
+        return set(prefixes) & set(out.get("advertisedRoutes", {}))
+
+    _labeled_neighbor(True)
+    for prefix in prefixes:
+        _expect_bgp_paths(r1, "default", prefix, 1)
+    _, result = topotest.run_and_expect(check, None, count=60, wait=1)
+    assert result is None, result
+    assert sent() == set(prefixes)
+
+    unchanged = {
+        "address": R2_SECOND,
+        "remote-as": 65000,
+        "address-family": {
+            "ipv4-labeled-unicast": {"send-unchanged": {"next-hop": True}}
+        },
+    }
+    content = {
+        "frr-vrf:vrf": [{"name": "default", "frr-bgp:bgp": {"neighbor": [unchanged]}}]
+    }
+    # r2 would refuse them, the next hop is its own address: what r1 sends counts
+
+    def nothing_sent():
+        found = sent()
+        return "r1 sends %s, and has no label for them" % found if found else None
+
+    def session():
+        "How often the session has ended, and r1's word for the last time"
+        out = r1.vtysh_cmd("show bgp neighbors %s json" % R2_SECOND, isjson=True)
+        return [
+            out[R2_SECOND].get(key)
+            for key in ("connectionsDropped", "lastNotificationReason")
+        ]
+
+    before = session()
+    edits_ok(r1, vrf_edits("merge", content))
+    _, result = topotest.run_and_expect(nothing_sent, None, count=60, wait=1)
+    assert result is None, result
+    assert session() == before, "r2 has refused what r1 sends"
+
+    _labeled_neighbor(False)
+    for prefix in prefixes:
+        _expect_bgp_paths(r1, "default", prefix, 0)
+    bgp_copies.check("test_labeled_neighbor_hears_no_vni")
+
+
+def test_tags_name_the_vni():
+    "The show of the tags has the routes of r2 with their VNIs. No JSON there."
+    tgen = _skip_on_failure()
+    out = tgen.gears["r1"].vtysh_cmd("show bgp l2vpn evpn all tags")
+    for vni in (HUB_L3VNI, TENANT_L3VNI):
+        assert " vni/%d\n" % vni in out.replace("\r", ""), out
+    assert "notag/" not in out, out
 
 
 def test_memory_leak():

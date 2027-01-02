@@ -25,6 +25,7 @@
 #include "bgpd/bgp_packet.h"
 #include "bgpd/bgp_debug.h"
 #include "bgpd/bgp_errors.h"
+#include "bgpd/bgp_evpn.h"
 
 extern struct zclient *bgp_zclient;
 
@@ -228,7 +229,8 @@ void bgp_adv_label(struct bgp_dest *dest, struct bgp_path_info *pi, struct peer 
 		*num_labels = 1;
 		labels[0] = dest->local_label;
 	} else {
-		*num_labels = BGP_PATH_INFO_NUM_LABELS(pi);
+		/* what the label field of a path that forwards by EVPN holds is a VNI */
+		*num_labels = bgp_path_forwards_by_evpn(pi) ? 0 : BGP_PATH_INFO_NUM_LABELS(pi);
 		for (i = 0; i < *num_labels; i++)
 			labels[i] = pi->extra->labels->label[i];
 	}

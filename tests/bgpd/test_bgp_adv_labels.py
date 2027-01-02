@@ -17,6 +17,8 @@ CASES = [
     "EVPN: a new label without a map is an update of its own",
     "VPN: a new label is an update of its own",
     "labeled unicast: a new local label is an update of its own",
+    "labeled unicast: a VNI is never sent as a label",
+    "EVPN: the tags and the overlays show each path, a label is no VNI",
 ]
 
 for case in CASES:
