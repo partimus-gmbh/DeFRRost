@@ -25,6 +25,7 @@ from handover_events import (
     GONE,
     ONE_HANDOVER,
     Held,
+    Unseen,
     WordsOfVlans,
     begin,
     end,
@@ -221,6 +222,42 @@ def test_zebra_starts_without_the_vlan(tgen):
     assert not frames.two_open(), str(frames)
     assert words[-1][1] == "gone", words
     assert "goodbye" not in [w[1] for w in words], words
+
+
+def test_zebra_starts_without_a_vlan_that_is_gone(tgen):
+    """The segment of leaf1 is disabled and all its routes are gone. No zebra is there when
+    a VLAN leaves the port, and the next one looks for long at the others: the segment is
+    enabled, and their routes come back. That of the VLAN that left does not."""
+    leaf1, left = tgen.gears["leaf1"], VLANS[0]
+    said = WordsOfVlans(tgen, "leaf1")
+
+    def last_word(vlans, gone):
+        def check():
+            last = {vlan: words[-1:] for vlan, words in said.so_far().items()}
+            wrong = [
+                (vlan, last[vlan])
+                for vlan in vlans
+                if not last[vlan] or (last[vlan][0][1] == "gone") != gone
+            ]
+            return wrong or None
+
+        return check
+
+    enable(leaf1, False)
+    within(20, last_word(VLANS, True), "the routes of leaf1 are gone")
+    came = len(said.so_far()[left])
+    try:
+        end(tgen, "leaf1", "zebra")
+        vlan_at_port(leaf1, left, False)
+        enable(leaf1, True)
+        with Unseen(leaf1):
+            begin(tgen, "leaf1", "zebra")
+            within(60, last_word(VLANS[1:], False), "the others are back")
+        time.sleep(2)
+        words = said.so_far()[left]
+    finally:
+        vlan_at_port(leaf1, left, True)
+    assert len(words) == came, words
 
 
 if __name__ == "__main__":

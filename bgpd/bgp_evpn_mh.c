@@ -1207,16 +1207,19 @@ bool bgp_evpn_es_evi_is_out(const struct bgp_evpn_es_evi *es_evi)
 
 /*
  * A route of es_evi that is not out may come. It waits for what this node can say of itself.
- * While the other routes of a single-active segment are out it does not come for an EVI that is
- * given up, nor while nobody knows whether it is.
+ * While the other routes of a single-active segment are out it comes for an EVI that is known to
+ * be at an open port alone. BGP_EVPNES_ADV_EVI follows behind the step of the segment: in between
+ * nothing comes for one whose routes go.
  */
 static bool es_evi_may_come(const struct bgp_evpn_es_evi *es_evi)
 {
 	const struct bgp_evpn_es *es = es_evi->es;
 
-	return !bgp_evpn_handover_first_waits(es_evi) &&
-	       (!es->out.out || !es->out.single_active ||
-		bgp_evpn_df_es_use(es, true) == EVPN_HO_USE_KEPT);
+	if (bgp_evpn_handover_first_waits(es_evi))
+		return false;
+	if (!es->out.out)
+		return bgp_evpn_es_wants(es).evis;
+	return !es->out.single_active || bgp_evpn_df_es_use(es, es_evi) == EVPN_HO_USE_KEPT;
 }
 
 bool bgp_evpn_es_evi_misses(const struct bgp_evpn_es_evi *es_evi)

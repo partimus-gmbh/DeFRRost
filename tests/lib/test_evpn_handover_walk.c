@@ -94,6 +94,7 @@ enum form {
 	BYE_WITH_WORD,
 	BYE_STAYS,
 	BYE_BY_GUESS,
+	LEFT_OUT_IS_KEPT,
 	FORMS,
 };
 
@@ -159,7 +160,8 @@ struct evi {
 	/* the last question, also behind its end */
 	uint8_t newest;
 	uint8_t left[NODES];
-	uint8_t pad;
+	/* bgpd has it, and the zebra that is there did not name it */
+	uint8_t left_out;
 	uint16_t out;
 };
 
@@ -883,9 +885,13 @@ static bool farewell(struct world *w, unsigned int i, unsigned int e,
 							     : EVPN_HO_PORT_DOWN,
 		.disabled = node->disabled && form != BYE_STAYS,
 	};
+	const enum evpn_ho_evi place = detached ? EVPN_HO_EVI_GONE
+				       : evi->left_out && form != LEFT_OUT_IS_KEPT
+					       ? EVPN_HO_EVI_UNKNOWN
+					       : EVPN_HO_EVI_AT_PORT;
 	const struct evpn_ho_farewell_facts facts = {
 		.now = NOW,
-		.use = evpn_ho_use(!detached, &es),
+		.use = evpn_ho_use(place, &es),
 		.closed = state && (evpn_ho_is_closed(state) ||
 				    (form == BYE_WITH_WORD && state->where == EVPN_HO_CLOSING)),
 		.out = evi->out,
@@ -912,6 +918,8 @@ static bool farewell(struct world *w, unsigned int i, unsigned int e,
 	case EVPN_HO_FAREWELL_ENDS:
 		if (!node->port)
 			broke("a goodbye is taken back while the port is down");
+		if (evi->left_out)
+			broke("a goodbye is taken back for an EVI that zebra did not name");
 		evi->past &= ~FAREWELL;
 		return false;
 	case EVPN_HO_FAREWELL_KEEPS:
@@ -1002,6 +1010,8 @@ static bool evi_pass(struct world *w, unsigned int i, unsigned int e)
 	if (goes_out) {
 		const bool was_out = evi->out && !(evi->out & BYE);
 
+		if (row->farewell && !evi->out && evi->left_out)
+			broke("a route comes for an EVI that zebra did not name");
 		evi_sends(w, i, e,
 			  WORD(p, asks, (out.answer & EVPN_HO_COUNT_MASK) >> 16,
 			       (unsigned int)(out.answer & 0xffff)));
@@ -1136,9 +1146,11 @@ static void zebra_drops(struct world *w, unsigned int i, unsigned int e)
 
 	evi->word = NONE;
 	evi->look = 1;
-	evi->leaves = 0;
-	if (evi->under_way != DELETED)
-		evi->under_way = NO_REPORT;
+	/* it is a new one when bgpd has read that this one ended */
+	if (evi->under_way == DELETED || evi->report == DELETED)
+		return;
+	evi->leaves = evi->left_out = 0;
+	evi->under_way = NO_REPORT;
 	if (!evi->known)
 		return;
 	evi->forgot = 1;
@@ -1162,9 +1174,11 @@ static void zebra_begins(struct world *w, unsigned int i)
 		} else if (evi->vlan) {
 			zebra_drops(w, i, e);
 		} else if (form == OMITTED_IS_CLOSED) {
+			evi->left_out = 1;
 			evi->under_way = DELETED;
 			evi->leaves = HAS_LEFT;
 		} else {
+			evi->left_out = 1;
 			evi->leaves = LEAVES;
 		}
 	}
@@ -2231,6 +2245,16 @@ static const struct row rows[] = {
 	  .count = 3,
 	  .spares = true,
 	  .fails = { OMITTED_IS_CLOSED } },
+	/* the ES route is out again before zebra has looked at the port */
+	{ .name = "with a goodbye: a node alone, its port, a VLAN and zebra",
+	  .nodes = 1,
+	  .evis = 1,
+	  .paths = 1,
+	  .foreign = -1,
+	  .farewell = true,
+	  .events = { ON(PORT) | ON(VLAN) | ON(ZEBRA) },
+	  .count = 4,
+	  .fails = { LEFT_OUT_IS_KEPT } },
 	{ .name = "with a goodbye: three nodes, a segment is disabled",
 	  .nodes = 3,
 	  .evis = 1,
@@ -2437,6 +2461,7 @@ static const char *const form_names[FORMS] = {
 	[BYE_STAYS] = "a port that is back takes the goodbye of a disabled segment back",
 	[BYE_BY_GUESS] = "a port that nobody knows takes a goodbye back",
 	[OMITTED_IS_CLOSED] = "an EVI that a new zebra does not tell of is closed",
+	[LEFT_OUT_IS_KEPT] = "an EVI that a new zebra does not tell of is at the port",
 };
 
 static int failed;
@@ -2820,15 +2845,16 @@ static bool farewell_right(void)
 /* What this node has with an EVI, by every port, setting and place. */
 static bool use_right(void)
 {
-	for (unsigned int n = 0; n < 3 * 4; n++) {
-		const struct evpn_ho_es_facts facts = { .port = n % 3, .disabled = n / 3 & 1 };
-		const bool at_port = n / 3 & 2;
-		const enum evpn_ho_use use = evpn_ho_use(at_port, &facts);
+	for (unsigned int n = 0; n < 3 * 3 * 2; n++) {
+		const struct evpn_ho_es_facts facts = { .port = n % 3, .disabled = n / 9 };
+		const enum evpn_ho_evi evi = n / 3 % 3;
+		const enum evpn_ho_use use = evpn_ho_use(evi, &facts);
 
 		if ((use == EVPN_HO_USE_KEPT) !=
-			    (at_port && facts.port == EVPN_HO_PORT_UP && !facts.disabled) ||
+			    (evi == EVPN_HO_EVI_AT_PORT && facts.port == EVPN_HO_PORT_UP &&
+			     !facts.disabled) ||
 		    (use == EVPN_HO_USE_UNKNOWN) !=
-			    (at_port && facts.port == EVPN_HO_PORT_UNKNOWN && !facts.disabled))
+			    (evi == EVPN_HO_EVI_UNKNOWN || facts.port == EVPN_HO_PORT_UNKNOWN))
 			return false;
 	}
 	return true;
