@@ -342,3 +342,13 @@ def check_set(tgen, master, lay, other="backup", other_lay=None):
 
 def set_admin(node, value):
     set_leaf(node, VNI, ADMIN_LEAF, value)
+
+
+def arp_replies(host, ip):
+    "The Ethernet sources of the ARP replies host gets to one resolution of ip."
+    dev = "%s-eth0" % host.name
+    host.cmd("ip neigh flush dev %s" % dev)
+    cap = NeighCapture(host, dev)
+    host.cmd("ping -c 1 -w 1 %s" % ip)
+    arps, _ = cap.stop()
+    return [src for src, _, psrc in arps if psrc == ip]

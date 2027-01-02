@@ -19,7 +19,6 @@
 
 #include "vrrp.h"
 #include "vrrp_debug.h"
-#include "vrrp_services.h"
 #include "vrrp_vty.h"
 #include "vrrp_zebra.h"
 #include "vrrpd/vrrp_vty_clippy.c"
@@ -27,6 +26,17 @@
 
 #define VRRP_STR "Virtual Router Redundancy Protocol\n"
 #define VRRP_VRID_STR "Virtual Router ID\n"
+
+static const char *if_name(const struct interface *ifp, const char *none)
+{
+	return ifp ? ifp->name : none;
+}
+
+/* What the election of r is over: one over IPv6 can decide for the IPv4 addresses too */
+static const char *family_name(const struct vrrp_router *r)
+{
+	return r->family == AF_INET6 ? "ipv6" : "ipv4";
+}
 
 /*
  * Build JSON representation of VRRP instance.
@@ -39,11 +49,11 @@
  */
 static struct json_object *vrrp_build_json(struct vrrp_vrouter *vr)
 {
-	char why[256];
 	char ethstr4[ETHER_ADDR_STRLEN];
 	char ethstr6[ETHER_ADDR_STRLEN];
 	char ipstr[INET6_ADDRSTRLEN];
-	const char *stastr4 = vrrp_state_names[vr->v4->fsm.state];
+	const struct vrrp_router *ip4 = vrrp_ip4_router(vr);
+	const char *stastr4 = vrrp_state_names[ip4->fsm.state];
 	const char *stastr6 = vrrp_state_names[vr->v6->fsm.state];
 	char sipstr4[INET6_ADDRSTRLEN] = {};
 	char sipstr6[INET6_ADDRSTRLEN] = {};
@@ -56,60 +66,59 @@ static struct json_object *vrrp_build_json(struct vrrp_vrouter *vr)
 	struct json_object *v6 = json_object_new_object();
 	struct json_object *v6_stats = json_object_new_object();
 	struct json_object *v6_addrs = json_object_new_array();
+	const struct list *addrs4 = ip4->family == AF_INET ? ip4->addrs : ip4->addrs4;
+	const struct zapi_vrrp_run *key = &vr->of;
+	struct json_object *of = json_object_new_object();
 
-	prefix_mac2str(&vr->v4->vmac, ethstr4, sizeof(ethstr4));
+	prefix_mac2str(ip4->family == AF_INET ? &ip4->vmac : &ip4->vmac4, ethstr4, sizeof(ethstr4));
 	prefix_mac2str(&vr->v6->vmac, ethstr6, sizeof(ethstr6));
 
 	json_object_int_add(j, "vrid", vr->vrid);
-	if (vr->services) {
-		const struct zapi_svc_vrrp_key *key = vrrp_services_key(vr);
-		struct json_object *set = json_object_new_object();
-
-		json_object_string_add(set, "vpls", key->vpls);
+	if (vr->interface[0]) {
+		json_object_string_add(of, "interface", vr->interface);
+		json_object_int_add(of, "id", vr->vrid);
+	} else {
+		json_object_string_add(of, "vpls", key->vpls);
 		if (key->tenant[0])
-			json_object_string_add(set, "vrf", key->tenant);
-		json_object_string_add(set, "anycast", key->set);
-		json_object_object_add(j, "servicesSet", set);
+			json_object_string_add(of, "vrf", key->tenant);
+		json_object_string_add(of, "anycast", key->set);
 	}
-	if (vrrp_vrouter_held_reason(vr, why, sizeof(why)))
-		json_object_string_add(j, "inactiveReason", why);
+	json_object_object_add(j, vr->interface[0] ? "group" : "servicesSet", of);
 	json_object_int_add(j, "version", vr->version);
-	json_object_boolean_add(j, "shutdown", vr->shutdown);
+	json_object_boolean_add(j, "shutdown", !vr->v4->number && !vr->v6->number);
 	json_object_boolean_add(j, "preemptMode", vr->preempt_mode);
 	json_object_boolean_add(j, "acceptMode", vr->accept_mode);
 	json_object_boolean_add(j, "checksumWithIpv4Pseudoheader",
 				vr->checksum_with_ipv4_pseudoheader);
-	json_object_string_add(j, "interface", vr->ifp->name);
+	json_object_string_add(j, "interface", if_name(vrrp_if_parent(vr), ""));
 	json_object_int_add(j, "advertisementInterval",
 			    vr->advertisement_interval * CS2MS);
 	json_object_int_add(j, "priority", vr->priority);
 	/* v4 */
-	json_object_string_add(v4, "interface",
-			       vr->v4->mvl_ifp ? vr->v4->mvl_ifp->name : "");
+	json_object_string_add(v4, "interface", if_name(vrrp_if_ip4(ip4), ""));
 	json_object_string_add(v4, "vmac", ethstr4);
-	ipaddr2str(&vr->v4->src, sipstr4, sizeof(sipstr4));
+	ipaddr2str(&ip4->src, sipstr4, sizeof(sipstr4));
 	json_object_string_add(v4, "primaryAddress", sipstr4);
 	json_object_string_add(v4, "status", stastr4);
-	/* the instances of a services router speak versions of their own */
-	if (vr->services)
-		json_object_int_add(v4, "version", vr->v4->version);
-	json_object_int_add(v4, "effectivePriority", vr->v4->priority);
-	json_object_int_add(v4, "masterAdverInterval",
-			    vr->v4->master_adver_interval * CS2MS);
-	json_object_int_add(v4, "skewTime", vr->v4->skew_time * CS2MS);
-	json_object_int_add(v4, "masterDownInterval",
-			    vr->v4->master_down_interval * CS2MS);
+	if (ip4->shut[0])
+		json_object_string_add(v4, "shutdownReason", ip4->shut);
+	/* the instances speak versions of their own */
+	json_object_int_add(v4, "version", ip4->version);
+	json_object_string_add(v4, "advertisementFamily", family_name(ip4));
+	json_object_int_add(v4, "effectivePriority", ip4->priority);
+	json_object_int_add(v4, "masterAdverInterval", ip4->master_adver_interval * CS2MS);
+	json_object_int_add(v4, "skewTime", ip4->skew_time * CS2MS);
+	json_object_int_add(v4, "masterDownInterval", ip4->master_down_interval * CS2MS);
 	/* v4 stats */
-	json_object_int_add(v4_stats, "adverTx", vr->v4->stats.adver_tx_cnt);
-	json_object_int_add(v4_stats, "adverRx", vr->v4->stats.adver_rx_cnt);
-	json_object_int_add(v4_stats, "garpTx", vr->v4->stats.garp_tx_cnt);
-	json_object_int_add(v4_stats, "transitions", vr->v4->stats.trans_cnt);
+	json_object_int_add(v4_stats, "adverTx", ip4->stats.adver_tx_cnt);
+	json_object_int_add(v4_stats, "adverRx", ip4->stats.adver_rx_cnt);
+	json_object_int_add(v4_stats, "garpTx", ip4->stats.garp_tx_cnt);
+	json_object_int_add(v4_stats, "transitions", ip4->stats.trans_cnt);
 	json_object_object_add(v4, "stats", v4_stats);
 	/* v4 addrs */
-	if (vr->v4->addrs->count) {
-		for (ALL_LIST_ELEMENTS_RO(vr->v4->addrs, ln, ip)) {
-			inet_ntop(vr->v4->family, &ip->ipaddr_v4, ipstr,
-				  sizeof(ipstr));
+	if (addrs4->count) {
+		for (ALL_LIST_ELEMENTS_RO(addrs4, ln, ip)) {
+			inet_ntop(AF_INET, &ip->ipaddr_v4, ipstr, sizeof(ipstr));
 			json_object_array_add(v4_addrs,
 					      json_object_new_string(ipstr));
 		}
@@ -118,16 +127,17 @@ static struct json_object *vrrp_build_json(struct vrrp_vrouter *vr)
 	json_object_object_add(j, "v4", v4);
 
 	/* v6 */
-	json_object_string_add(v6, "interface",
-			       vr->v6->mvl_ifp ? vr->v6->mvl_ifp->name : "");
+	json_object_string_add(v6, "interface", if_name(vrrp_if_mvl(vr->v6), ""));
 	json_object_string_add(v6, "vmac", ethstr6);
 	ipaddr2str(&vr->v6->src, sipstr6, sizeof(sipstr6));
 	if (strlen(sipstr6) == 0 && vr->v6->src.ip.addr == 0x00)
 		strlcat(sipstr6, "::", sizeof(sipstr6));
 	json_object_string_add(v6, "primaryAddress", sipstr6);
 	json_object_string_add(v6, "status", stastr6);
-	if (vr->services)
-		json_object_int_add(v6, "version", vr->v6->version);
+	if (vr->v6->shut[0])
+		json_object_string_add(v6, "shutdownReason", vr->v6->shut);
+	json_object_int_add(v6, "version", vr->v6->version);
+	json_object_string_add(v6, "advertisementFamily", family_name(vr->v6));
 	json_object_int_add(v6, "effectivePriority", vr->v6->priority);
 	json_object_int_add(v6, "masterAdverInterval",
 			    vr->v6->master_adver_interval * CS2MS);
@@ -167,42 +177,42 @@ static struct json_object *vrrp_build_json(struct vrrp_vrouter *vr)
  */
 static void vrrp_show(struct vty *vty, struct vrrp_vrouter *vr)
 {
-	char why[256];
 	char ethstr4[ETHER_ADDR_STRLEN];
 	char ethstr6[ETHER_ADDR_STRLEN];
 	char ipstr[INET6_ADDRSTRLEN];
-	const char *stastr4 = vrrp_state_names[vr->v4->fsm.state];
+	const struct vrrp_router *ip4 = vrrp_ip4_router(vr);
+	const char *stastr4 = vrrp_state_names[ip4->fsm.state];
 	const char *stastr6 = vrrp_state_names[vr->v6->fsm.state];
 	char sipstr4[INET6_ADDRSTRLEN] = {};
 	char sipstr6[INET6_ADDRSTRLEN] = {};
 	struct listnode *ln;
 	struct ipaddr *ip;
 
+	const struct list *addrs4 = ip4->family == AF_INET ? ip4->addrs : ip4->addrs4;
+	const struct zapi_vrrp_run *key = &vr->of;
 	struct ttable *tt = ttable_new(&ttable_styles[TTSTYLE_BLANK]);
 
 	ttable_add_row(tt, "%s|%u", "Virtual Router ID", vr->vrid);
-	if (vr->services) {
-		const struct zapi_svc_vrrp_key *key = vrrp_services_key(vr);
-
+	if (vr->interface[0])
+		ttable_add_row(tt, "%s|%s %u", "Group", vr->interface, vr->vrid);
+	else
 		ttable_add_row(tt, "%s|vpls %s%s%s anycast %s", "Services Set", key->vpls,
 			       key->tenant[0] ? " vrf " : "", key->tenant, key->set);
-	}
-	if (vrrp_vrouter_held_reason(vr, why, sizeof(why)))
-		ttable_add_row(tt, "%s|%s", "Inactive", why);
-	if (vr->services)
-		ttable_add_row(tt, "%s|IPv4 %hhu, IPv6 %hhu", "Protocol Version", vr->v4->version,
-			       vr->v6->version);
-	else
-		ttable_add_row(tt, "%s|%hhu", "Protocol Version", vr->version);
-	ttable_add_row(tt, "%s|%s", "Shutdown", vr->shutdown ? "Yes" : "No");
-	ttable_add_row(tt, "%s|%s", "Interface", vr->ifp->name);
-	prefix_mac2str(&vr->v4->vmac, ethstr4, sizeof(ethstr4));
+	ttable_add_row(tt, "%s|IPv4 %hhu, IPv6 %hhu", "Protocol Version", ip4->version,
+		       vr->v6->version);
+	ttable_add_row(tt, "%s|%s", "Advertisements for IPv4 over",
+		       ip4->family == AF_INET6 ? "IPv6" : "IPv4");
+	ttable_add_row(tt, "%s|%s", "Shutdown", vr->v4->number || vr->v6->number ? "No" : "Yes");
+	if (ip4->shut[0])
+		ttable_add_row(tt, "%s|%s", "Shutdown Reason (v4)", ip4->shut);
+	if (vr->v6->shut[0])
+		ttable_add_row(tt, "%s|%s", "Shutdown Reason (v6)", vr->v6->shut);
+	ttable_add_row(tt, "%s|%s", "Interface", if_name(vrrp_if_parent(vr), ""));
+	prefix_mac2str(ip4->family == AF_INET ? &ip4->vmac : &ip4->vmac4, ethstr4, sizeof(ethstr4));
 	prefix_mac2str(&vr->v6->vmac, ethstr6, sizeof(ethstr6));
-	ttable_add_row(tt, "%s|%s", "VRRP interface (v4)",
-		       vr->v4->mvl_ifp ? vr->v4->mvl_ifp->name : "None");
-	ttable_add_row(tt, "%s|%s", "VRRP interface (v6)",
-		       vr->v6->mvl_ifp ? vr->v6->mvl_ifp->name : "None");
-	ipaddr2str(&vr->v4->src, sipstr4, sizeof(sipstr4));
+	ttable_add_row(tt, "%s|%s", "VRRP interface (v4)", if_name(vrrp_if_ip4(ip4), "None"));
+	ttable_add_row(tt, "%s|%s", "VRRP interface (v6)", if_name(vrrp_if_mvl(vr->v6), "None"));
+	ipaddr2str(&ip4->src, sipstr4, sizeof(sipstr4));
 	ipaddr2str(&vr->v6->src, sipstr6, sizeof(sipstr6));
 	if (strlen(sipstr6) == 0 && vr->v6->src.ip.addr == 0x00)
 		strlcat(sipstr6, "::", sizeof(sipstr6));
@@ -213,8 +223,7 @@ static void vrrp_show(struct vty *vty, struct vrrp_vrouter *vr)
 	ttable_add_row(tt, "%s|%s", "Status (v4)", stastr4);
 	ttable_add_row(tt, "%s|%s", "Status (v6)", stastr6);
 	ttable_add_row(tt, "%s|%hhu", "Priority", vr->priority);
-	ttable_add_row(tt, "%s|%hhu", "Effective Priority (v4)",
-		       vr->v4->priority);
+	ttable_add_row(tt, "%s|%hhu", "Effective Priority (v4)", ip4->priority);
 	ttable_add_row(tt, "%s|%hhu", "Effective Priority (v6)",
 		       vr->v6->priority);
 	ttable_add_row(tt, "%s|%s", "Preempt Mode",
@@ -225,46 +234,39 @@ static void vrrp_show(struct vty *vty, struct vrrp_vrouter *vr)
 		       vr->checksum_with_ipv4_pseudoheader ? "Yes" : "No");
 	ttable_add_row(tt, "%s|%d ms", "Advertisement Interval",
 		       vr->advertisement_interval * CS2MS);
-	ttable_add_row(tt, "%s|%d ms (stale)",
-		       "Master Advertisement Interval (v4) Rx",
-		       vr->v4->master_adver_interval * CS2MS);
+	ttable_add_row(tt, "%s|%d ms (stale)", "Master Advertisement Interval (v4) Rx",
+		       ip4->master_adver_interval * CS2MS);
 	ttable_add_row(tt, "%s|%d ms (stale)",
 		       "Master Advertisement Interval (v6) Rx",
 		       vr->v6->master_adver_interval * CS2MS);
-	ttable_add_row(tt, "%s|%u", "Advertisements Tx (v4)",
-		       vr->v4->stats.adver_tx_cnt);
+	ttable_add_row(tt, "%s|%u", "Advertisements Tx (v4)", ip4->stats.adver_tx_cnt);
 	ttable_add_row(tt, "%s|%u", "Advertisements Tx (v6)",
 		       vr->v6->stats.adver_tx_cnt);
-	ttable_add_row(tt, "%s|%u", "Advertisements Rx (v4)",
-		       vr->v4->stats.adver_rx_cnt);
+	ttable_add_row(tt, "%s|%u", "Advertisements Rx (v4)", ip4->stats.adver_rx_cnt);
 	ttable_add_row(tt, "%s|%u", "Advertisements Rx (v6)",
 		       vr->v6->stats.adver_rx_cnt);
-	ttable_add_row(tt, "%s|%u", "Gratuitous ARP Tx (v4)",
-		       vr->v4->stats.garp_tx_cnt);
+	ttable_add_row(tt, "%s|%u", "Gratuitous ARP Tx (v4)", ip4->stats.garp_tx_cnt);
 	ttable_add_row(tt, "%s|%u", "Neigh. Adverts Tx (v6)",
 		       vr->v6->stats.una_tx_cnt);
-	ttable_add_row(tt, "%s|%u", "State transitions (v4)",
-		       vr->v4->stats.trans_cnt);
+	ttable_add_row(tt, "%s|%u", "State transitions (v4)", ip4->stats.trans_cnt);
 	ttable_add_row(tt, "%s|%u", "State transitions (v6)",
 		       vr->v6->stats.trans_cnt);
-	ttable_add_row(tt, "%s|%d ms", "Skew Time (v4)",
-		       vr->v4->skew_time * CS2MS);
+	ttable_add_row(tt, "%s|%d ms", "Skew Time (v4)", ip4->skew_time * CS2MS);
 	ttable_add_row(tt, "%s|%d ms", "Skew Time (v6)",
 		       vr->v6->skew_time * CS2MS);
 	ttable_add_row(tt, "%s|%d ms", "Master Down Interval (v4)",
-		       vr->v4->master_down_interval * CS2MS);
+		       ip4->master_down_interval * CS2MS);
 	ttable_add_row(tt, "%s|%d ms", "Master Down Interval (v6)",
 		       vr->v6->master_down_interval * CS2MS);
-	ttable_add_row(tt, "%s|%u", "IPv4 Addresses", vr->v4->addrs->count);
+	ttable_add_row(tt, "%s|%u", "IPv4 Addresses", addrs4->count);
 
 	char fill[35];
 
 	memset(fill, '.', sizeof(fill));
 	fill[sizeof(fill) - 1] = 0x00;
-	if (vr->v4->addrs->count) {
-		for (ALL_LIST_ELEMENTS_RO(vr->v4->addrs, ln, ip)) {
-			inet_ntop(vr->v4->family, &ip->ipaddr_v4, ipstr,
-				  sizeof(ipstr));
+	if (addrs4->count) {
+		for (ALL_LIST_ELEMENTS_RO(addrs4, ln, ip)) {
+			inet_ntop(AF_INET, &ip->ipaddr_v4, ipstr, sizeof(ipstr));
 			ttable_add_row(tt, "%s|%s", fill, ipstr);
 		}
 	}
@@ -297,7 +299,7 @@ static int vrrp_instance_display_sort_cmp(const void **d1, const void **d2)
 	const struct vrrp_vrouter *vr2 = *d2;
 	int result;
 
-	result = strcmp(vr1->ifp->name, vr2->ifp->name);
+	result = strcmp(vrrp_if_name(vr1), vrrp_if_name(vr2));
 	result += !result * (vr1->vrid - vr2->vrid);
 
 	return result;
@@ -317,13 +319,13 @@ DEFPY_YANG(vrrp_vrid_show,
 {
 	struct vrrp_vrouter *vr;
 	struct listnode *ln;
-	struct list *ll = vrrp_vrouters_list();
+	struct list *ll = hash_to_list(vrrp_vrouters_hash);
 	struct json_object *j = json_object_new_array();
 
 	list_sort(ll, vrrp_instance_display_sort_cmp);
 
 	for (ALL_LIST_ELEMENTS_RO(ll, ln, vr)) {
-		if (ifn && !strmatch(ifn, vr->ifp->name))
+		if (ifn && !strmatch(ifn, vrrp_if_name(vr)))
 			continue;
 		if (vrid && ((uint8_t) vrid) != vr->vrid)
 			continue;
@@ -356,9 +358,10 @@ DEFPY_YANG(vrrp_vrid_show_summary,
       VRRP_VRID_STR
       "Summarize all VRRP instances\n")
 {
+	const struct vrrp_router *ip4;
 	struct vrrp_vrouter *vr;
 	struct listnode *ln;
-	struct list *ll = vrrp_vrouters_list();
+	struct list *ll = hash_to_list(vrrp_vrouters_hash);
 
 	list_sort(ll, vrrp_instance_display_sort_cmp);
 
@@ -369,19 +372,18 @@ DEFPY_YANG(vrrp_vrid_show_summary,
 	ttable_rowseps(tt, 0, BOTTOM, true, '-');
 
 	for (ALL_LIST_ELEMENTS_RO(ll, ln, vr)) {
-		if (ifn && !strmatch(ifn, vr->ifp->name))
+		if (ifn && !strmatch(ifn, vrrp_if_name(vr)))
 			continue;
 		if (vrid && ((uint8_t)vrid) != vr->vrid)
 			continue;
 
+		ip4 = vrrp_ip4_router(vr);
 		ttable_add_row(
 			tt, "%s|%u|%hhu|%d|%d|%s|%s",
-			vr->ifp->name, vr->vrid, vr->priority,
-			vr->v4->addrs->count, vr->v6->addrs->count,
-			vr->v4->fsm.state == VRRP_STATE_MASTER ? "Master"
-							       : "Backup",
-			vr->v6->fsm.state == VRRP_STATE_MASTER ? "Master"
-							       : "Backup");
+			vrrp_if_name(vr), vr->vrid, vr->priority,
+			ip4->family == AF_INET ? ip4->addrs->count : ip4->addrs4->count,
+			vr->v6->addrs->count, vrrp_state_names[ip4->fsm.state],
+			vrrp_state_names[vr->v6->fsm.state]);
 	}
 
 	char *table = ttable_dump(tt, "\n");

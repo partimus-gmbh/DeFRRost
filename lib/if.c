@@ -710,33 +710,6 @@ struct interface *if_lookup_prefix(const struct prefix *prefix, vrf_id_t vrf_id)
 	return NULL;
 }
 
-size_t if_lookup_by_hwaddr(const uint8_t *hw_addr, size_t addrsz,
-			   struct interface ***result, vrf_id_t vrf_id)
-{
-	struct vrf *vrf = vrf_lookup_by_id(vrf_id);
-
-	struct list *rs = list_new();
-	struct interface *ifp;
-
-	FOR_ALL_INTERFACES (vrf, ifp) {
-		if (ifp->hw_addr_len == (int)addrsz
-		    && !memcmp(hw_addr, ifp->hw_addr, addrsz))
-			listnode_add(rs, ifp);
-	}
-
-	if (rs->count) {
-		*result = XCALLOC(MTYPE_TMP,
-				  sizeof(struct interface *) * rs->count);
-		list_to_array(rs, (void **)*result, rs->count);
-	}
-
-	int count = rs->count;
-
-	list_delete(&rs);
-
-	return count;
-}
-
 /* Get the VRF loopback interface, i.e. the loopback on the default VRF
  * or the VRF interface.
  */

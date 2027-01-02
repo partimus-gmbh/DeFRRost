@@ -2324,7 +2324,7 @@ void rtadv_delete_prefix(struct zebra_if *zif, const struct prefix *p)
  */
 static void rtadv_rests_warn(const struct interface *ifp)
 {
-	zlog_warn("%s(%s:%u): an IRB has the router advertisements of this link, the interface's own \"ipv6 nd\" configuration rests",
+	zlog_warn("%s(%s:%u): an IRB or a virtual router has the router advertisements of this link, the interface's own \"ipv6 nd\" configuration rests",
 		  ifp->name, ifp->vrf->name, ifp->ifindex);
 	rtadv_flush_clear(ifp->info);
 }
@@ -2877,7 +2877,7 @@ static int nd_dump_vty(struct vty *vty, json_object *json_if, struct interface *
 						&zif->ra_sender->src);
 		else
 			vty_out(vty,
-				"  ND router advertisements are sent for an IRB, from %pI6. The interface's own settings rest.\n",
+				"  ND router advertisements are sent for an IRB or a virtual router, from %pI6. The interface's own settings rest.\n",
 				&zif->ra_sender->src);
 	} else if (!json_if && rtadv_if_rests(ifp)) {
 		/* with settings of its own, what follows reads as if it advertised */

@@ -93,6 +93,18 @@ CASES += [
     "segment: one ESI at two entries, in the order of their names",
     "segment: one ESI in both cases of letters",
     "segment: one interface at two entries",
+    "interval: 4095 of both families",
+    "interval: 25500 of version 2",
+    "interval: 25500 of version 2 for IPv4",
+    "interval: 4000 of version 2 beside IPv6",
+    "interval: 25500 of version 2, no IPv6 instance",
+    "interval: 4096 of version 3",
+    "interval: 4100 of version 3 for IPv4",
+    "interval: 4096 of IPv6",
+    "interval: 4100 of version 2 beside IPv6",
+    "interval: 4100 of version 2 beside a link-local",
+    "interval: 25600",
+    "interval: 25450 of version 2",
 ]
 
 CASES += [

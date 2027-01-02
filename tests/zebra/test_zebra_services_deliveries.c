@@ -141,131 +141,6 @@ static void deliveries_new(void)
 	}
 }
 
-/* ---- who else has a gateway's address ---- */
-
-#define SETS 1000
-/* the names that a question compares and the devices that it looks up, with some room */
-#define CALLS_MAX (32UL * SETS)
-
-static unsigned long calls;
-
-int __real_strcmp(const char *a, const char *b);
-int __wrap_strcmp(const char *a, const char *b);
-int __wrap_strcmp(const char *a, const char *b)
-{
-	calls++;
-	return __real_strcmp(a, b);
-}
-
-struct interface *__real_if_lookup_by_index_per_ns(struct zebra_ns *zns, uint32_t ifindex);
-struct interface *__wrap_if_lookup_by_index_per_ns(struct zebra_ns *zns, uint32_t ifindex);
-struct interface *__wrap_if_lookup_by_index_per_ns(struct zebra_ns *zns, uint32_t ifindex)
-{
-	calls++;
-	return __real_if_lookup_by_index_per_ns(zns, ifindex);
-}
-
-static struct interface *dev_new(const char *kind, unsigned int n, enum zebra_iftype type,
-				 struct interface *link)
-{
-	static ifindex_t next_index = 20;
-	struct interface *ifp;
-	struct zebra_if *zif;
-	char name[IFNAMSIZ];
-
-	snprintfrr(name, sizeof(name), "%s%u", kind, n);
-	ifp = if_get_by_name(name, VRF_DEFAULT, VRF_DEFAULT_NAME);
-	zif = ifp->info;
-	if_set_index(ifp, next_index++);
-	zebra_ns_link_ifp(zebra_ns_get(), ifp);
-	zif->zif_type = type;
-	zif->link = link;
-	zif->link_ifindex = link ? link->ifindex : IFINDEX_INTERNAL;
-	zebra_l2_upper_set(zif);
-	SET_FLAG(ifp->status, ZEBRA_INTERFACE_ACTIVE);
-	return ifp;
-}
-
-/* The kernel has a set's address on dev, by zebra */
-static struct zsvc_kobj *address_on(const struct interface *dev)
-{
-	struct zsvc_kobj key = { .kind = ZSVC_KA, .ifindex = dev->ifindex };
-	struct zsvc_kobj *o;
-
-	key.addr.family = AF_INET;
-	key.addr.prefixlen = IPV4_MAX_BITLEN;
-	key.addr.u.prefix4.s_addr = htonl(0x0a000001);
-	o = zsvc_kobj_get(&key);
-	o->claimed = true;
-	o->seen = ZSVC_K_IN;
-	return o;
-}
-
-/*
- * Each tenant has the same gateway address on a device of its own. Whether another
- * device of the bridge domain has it is asked about the devices of that bridge
- * domain, so the names and devices of the other tenants cost nothing.
- */
-static bool same_address_everywhere(void)
-{
-	static struct zsvc_kobj *objects[SETS];
-	static struct zsvc_real before[SETS];
-	static struct zsvc_delivery *of[SETS];
-	static bool bound[SETS];
-	struct zsvc_delivery *d;
-	struct interface *last = NULL;
-	unsigned int asked = 0;
-	bool right = true, found, ok;
-
-	/* the first of each bridge domain */
-	d = zsvc_deliveries_first(&zsvc_deliveries);
-	for (unsigned int i = 0; i < SETS; i++) {
-		of[i] = d;
-		d = zsvc_deliveries_next(&zsvc_deliveries,
-					 zsvc_deliveries_next(&zsvc_deliveries, d));
-	}
-	for (unsigned int i = 0; i < SETS; i++) {
-		struct zsvc_real *cur = &of[i]->cur;
-		struct interface *svi = dev_new("svi", i, ZEBRA_IF_VLAN, NULL);
-		struct interface *dev = dev_new("gw", i, ZEBRA_IF_MACVLAN, svi);
-
-		before[i] = *cur;
-		bound[i] = of[i]->bound;
-		zsvc_real_leave(cur);
-		*cur = (struct zsvc_real){ .dev = dev->ifindex, .svi = svi->ifindex, .vrrp = true };
-		of[i]->bound = true;
-		zsvc_real_place(of[i], cur);
-		objects[i] = address_on(dev);
-		last = svi;
-	}
-
-	calls = 0;
-	for (; asked < SETS && right && calls <= CALLS_MAX; asked++)
-		right = !zsvc_addr_elsewhere(of[asked], objects[asked]);
-	ok = right && asked == SETS && calls <= CALLS_MAX;
-	printf("no other device of the bridge domain has the address: %s\n",
-	       right ? "OK" : "failed");
-	printf("  %u questions made %lu calls, %lu are allowed for %u\n", asked, calls, CALLS_MAX,
-	       SETS);
-	printf("1,000 tenants with one address ask about their own devices: %s\n",
-	       ok ? "OK" : "failed");
-
-	(void)address_on(dev_new("other", SETS, ZEBRA_IF_MACVLAN, last));
-	found = zsvc_addr_elsewhere(of[SETS - 1], objects[SETS - 1]);
-	printf("another device of the bridge domain has the address: %s\n",
-	       found ? "OK" : "failed");
-
-	while (zsvc_kobjs_count(&zsvc_kobjs))
-		zsvc_kobj_free(zsvc_kobjs_first(&zsvc_kobjs));
-	for (unsigned int i = 0; i < SETS; i++) {
-		zsvc_real_leave(&of[i]->cur);
-		of[i]->cur = before[i];
-		of[i]->bound = bound[i];
-		zsvc_real_place(of[i], &of[i]->cur);
-	}
-	return ok && found;
-}
-
 /* zebra's modules with its callbacks, as zebra/main.c has them */
 static const struct frr_yang_module_info *const modules[] = { ZEBRA_YANG_MODULES };
 
@@ -273,7 +148,7 @@ int main(int argc, char **argv)
 {
 	struct sigaction act = { .sa_sigaction = delivery_read, .sa_flags = SA_SIGINFO };
 	unsigned int asked = 0;
-	bool right = true, addresses;
+	bool right = true;
 	struct vrf *vrf;
 
 	setvbuf(stdout, NULL, _IOLBF, 0);
@@ -299,8 +174,6 @@ int main(int argc, char **argv)
 	printf("8,000 deliveries: %s\n",
 	       n_pages == DELIVERIES && zsvc_delivery_count() == DELIVERIES ? "OK" : "failed");
 
-	addresses = same_address_everywhere();
-
 	sigaction(SIGSEGV, &act, NULL);
 	if (mprotect(pages, page_size * DELIVERIES, PROT_NONE))
 		return 1;
@@ -319,5 +192,5 @@ int main(int argc, char **argv)
 	printf("100,000 questions look at the deliveries of their key: %s\n",
 	       asked == QUESTIONS && looks <= LOOKS_MAX ? "OK" : "failed");
 	/* the deliveries and what the interfaces queued stay */
-	_exit(!addresses || !right || asked != QUESTIONS || looks > LOOKS_MAX);
+	_exit(!right || asked != QUESTIONS || looks > LOOKS_MAX);
 }

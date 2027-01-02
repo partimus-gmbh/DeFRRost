@@ -6,7 +6,6 @@
  */
 #include <zebra.h>
 
-#include "lib/darr.h"
 #include "lib/if.h"
 #include "lib/linklist.h"
 #include "lib/log.h"
@@ -16,7 +15,7 @@
 
 #include "vrrp.h"
 #include "vrrp_debug.h"
-#include "vrrp_services.h"
+#include "vrrp_words.h"
 #include "vrrp_zebra.h"
 
 #define VRRP_LOGPFX "[ZEBRA] "
@@ -63,42 +62,43 @@ static void vrrp_zebra_debug_if_dump_address(struct interface *ifp,
 }
 
 
-/*
- * The devices whose protodown this session asked zebra for, by ifindex: zebra
- * keeps what was asked until it hears that no router has the device any more.
- */
-static ifindex_t *vrrp_protodown_asked; /* darr */
-
 static void vrrp_zebra_connected(struct zclient *zclient)
 {
 	/* what the earlier zebra reported is no longer known */
 	vrrp_zebra_session++;
-	darr_reset(vrrp_protodown_asked);
 	zclient_send_reg_requests(zclient, VRF_DEFAULT);
-	vrrp_services_zebra_connected();
+	vrrp_words_session();
 }
 
-void vrrp_zebra_svc_subscribe(void)
+void vrrp_zebra_subscribe(void)
 {
 	zapi_svc_vrrp_subscribe_send(vrrp_zclient);
 }
 
-int vrrp_zebra_svc_state_send(const struct zapi_svc_vrrp_state *st)
+bool vrrp_zebra_is_there(void)
 {
-	if (!vrrp_zclient || vrrp_zclient->sock < 0)
-		return -1;
-	return zapi_svc_vrrp_state_send(vrrp_zclient, st) == ZCLIENT_SEND_FAILURE ? -1 : 0;
+	return vrrp_zclient && vrrp_zclient->sock >= 0;
 }
 
-static int vrrp_zebra_svc_binding(ZAPI_CALLBACK_ARGS)
+/* Without a session nothing is lost: the next one begins with what runs */
+void vrrp_zebra_report(const struct zapi_vrrp_report *report)
 {
-	struct zapi_svc_vrrp_binding b;
+	if (!vrrp_zebra_is_there())
+		return;
+	zapi_vrrp_report_encode(vrrp_zclient->obuf, report);
+	(void)zclient_send_message(vrrp_zclient);
+}
 
-	if (zapi_svc_vrrp_binding_decode(zclient->ibuf, &b) < 0) {
-		zlog_warn(VRRP_LOGPFX "malformed VRRP binding from zebra");
+static int vrrp_zebra_word(ZAPI_CALLBACK_ARGS)
+{
+	struct zapi_vrrp_word word;
+
+	if (zapi_vrrp_word_decode(zclient->ibuf, &word) < 0) {
+		zlog_warn(VRRP_LOGPFX "malformed word about a VRRP election from zebra");
 		return -1;
 	}
-	vrrp_services_binding(&b);
+	vrrp_words_read(&word);
+	zapi_vrrp_run_fini(&word.what);
 	return 0;
 }
 
@@ -136,8 +136,8 @@ static void vrrp_if_report(struct interface *ifp, bool known)
 /* lib frees ifp for good: a configured object without a device included */
 static int vrrp_ifp_freed(struct interface *ifp)
 {
-	vrrp_if_freed(ifp);
 	XFREE(MTYPE_VRRP_IF, ifp->info);
+	vrrp_if_change(ifp);
 
 	return 0;
 }
@@ -147,7 +147,7 @@ int vrrp_ifp_create(struct interface *ifp)
 	vrrp_zebra_debug_if_state(ifp, __func__);
 
 	vrrp_if_report(ifp, true);
-	vrrp_if_add(ifp);
+	vrrp_if_change(ifp);
 
 	return 0;
 }
@@ -157,7 +157,7 @@ int vrrp_ifp_destroy(struct interface *ifp)
 	vrrp_zebra_debug_if_state(ifp, __func__);
 
 	vrrp_if_report(ifp, false);
-	vrrp_if_del(ifp);
+	vrrp_if_change(ifp);
 
 	return 0;
 }
@@ -166,7 +166,7 @@ int vrrp_ifp_up(struct interface *ifp)
 {
 	vrrp_zebra_debug_if_state(ifp, __func__);
 
-	vrrp_if_up(ifp);
+	vrrp_if_change(ifp);
 
 	return 0;
 }
@@ -175,7 +175,7 @@ int vrrp_ifp_down(struct interface *ifp)
 {
 	vrrp_zebra_debug_if_state(ifp, __func__);
 
-	vrrp_if_down(ifp);
+	vrrp_if_change(ifp);
 
 	return 0;
 }
@@ -201,7 +201,7 @@ static int vrrp_zebra_if_address_add(int command, struct zclient *zclient,
 	vrrp_zebra_debug_if_state(c->ifp, __func__);
 	vrrp_zebra_debug_if_dump_address(c->ifp, __func__);
 
-	vrrp_if_address_add(c->ifp);
+	vrrp_if_change(c->ifp);
 
 	return 0;
 }
@@ -227,78 +227,17 @@ static int vrrp_zebra_if_address_del(int command, struct zclient *client,
 	vrrp_zebra_debug_if_state(c->ifp, __func__);
 	vrrp_zebra_debug_if_dump_address(c->ifp, __func__);
 
-	vrrp_if_address_del(c->ifp);
+	vrrp_if_change(c->ifp);
 	connected_free(&c);
 
 	return 0;
-}
-
-void vrrp_zebra_radv_set(struct vrrp_router *r, bool enable)
-{
-	if (!vrrp_if_known(r->mvl_ifp)) {
-		DEBUGD(&vrrp_dbg_zebra,
-		       VRRP_LOGPFX VRRP_LOGPFX_VRID
-		       "Not asking zebra for router advertisements %s on %s: zebra has not reported it since it connected",
-		       r->vr->vrid, enable ? "on" : "off", r->mvl_ifp ? r->mvl_ifp->name : "-");
-		return;
-	}
-
-	DEBUGD(&vrrp_dbg_zebra,
-	       VRRP_LOGPFX VRRP_LOGPFX_VRID
-	       "Requesting Zebra to turn router advertisements %s for %s",
-	       r->vr->vrid, enable ? "on" : "off", r->mvl_ifp->name);
-
-	zclient_send_interface_radv_req(vrrp_zclient, r->mvl_ifp->vrf->vrf_id,
-					r->mvl_ifp, enable, VRRP_RADV_INT);
-}
-
-void vrrp_zclient_send_interface_protodown(struct interface *ifp, bool down)
-{
-	ifindex_t *asked;
-	bool known = false;
-
-	if (!vrrp_if_known(ifp)) {
-		DEBUGD(&vrrp_dbg_zebra,
-		       VRRP_LOGPFX
-		       "Not asking zebra for protodown %s of %s: zebra has not reported it since it connected",
-		       down ? "on" : "off", ifp->name);
-		return;
-	}
-
-	DEBUGD(&vrrp_dbg_zebra,
-	       VRRP_LOGPFX "Requesting Zebra to set %s protodown %s", ifp->name,
-	       down ? "on" : "off");
-
-	darr_foreach_p (vrrp_protodown_asked, asked)
-		known = known || *asked == ifp->ifindex;
-	if (!known)
-		*darr_append(vrrp_protodown_asked) = ifp->ifindex;
-	/* zebra goes by the ifindex: a message of a VRF that is gone is dropped */
-	zclient_send_interface_protodown(vrrp_zclient, VRF_DEFAULT, ifp, down);
-}
-
-void vrrp_zebra_protodown_leave(void)
-{
-	for (uint i = 0; i < darr_len(vrrp_protodown_asked);) {
-		ifindex_t ifindex = vrrp_protodown_asked[i];
-
-		if (vrrp_device_has_classic(ifindex)) {
-			i++;
-			continue;
-		}
-		darr_remove(vrrp_protodown_asked, i);
-		DEBUGD(&vrrp_dbg_zebra,
-		       VRRP_LOGPFX "Telling Zebra that no group has the device %u any more",
-		       ifindex);
-		zclient_send_interface_protodown_leave(vrrp_zclient, ifindex);
-	}
 }
 
 static zclient_handler *const vrrp_handlers[] = {
 	[ZEBRA_ROUTER_ID_UPDATE] = vrrp_router_id_update_zebra,
 	[ZEBRA_INTERFACE_ADDRESS_ADD] = vrrp_zebra_if_address_add,
 	[ZEBRA_INTERFACE_ADDRESS_DELETE] = vrrp_zebra_if_address_del,
-	[ZEBRA_SVC_VRRP_BINDING] = vrrp_zebra_svc_binding,
+	[ZEBRA_VRRP_WORD] = vrrp_zebra_word,
 };
 
 void vrrp_zebra_init(void)
@@ -326,6 +265,5 @@ void vrrp_zebra_terminate(void)
 		return;
 	zclient_stop(vrrp_zclient);
 	zclient_free(vrrp_zclient);
-	darr_free(vrrp_protodown_asked);
 	vrrp_zclient = NULL;
 }

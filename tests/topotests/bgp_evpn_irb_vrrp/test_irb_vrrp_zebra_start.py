@@ -32,6 +32,7 @@ from lib.topolog import logger
 from vrrp_common import (
     GATEWAYS,
     ROOT,
+    VNI,
     VRRP_DEV4,
     VRRP_DEV6,
     check_held,
@@ -46,6 +47,9 @@ from vrrp_common import (
     start,
     vrrp_set,
 )
+
+# vrrp_common has its directory in the path
+from irb_edge_common import vni_map
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
@@ -166,6 +170,33 @@ def test_backup_takes_over_after_zebra_started(backup, end, bit):
     expect(check_master, tgen, "gw2", count=60)
     records = LinkWatch(gw2, *DEVS).stop()
     assert [r["reasons"] for r in records] == [[], []], records
+
+
+@pytest.mark.parametrize("bit", [DEFAULT_BIT])
+@pytest.mark.parametrize("end", [end_zebra, kill_zebra], ids=["ended", "killed"])
+def test_backup_is_held_without_its_bridge_domain(backup, end, bit):
+    """The VNI of the bridge domain is on no VLAN when zebra starts, so zebra does not know
+    the SVI of the set. The devices are held, and what is sent to their MACs is dropped.
+    """
+    tgen, gw2 = backup
+    links = LinkWatch(gw2, *DEVS)
+    try:
+        end(gw2)
+        begin = time.time()
+        vni_map(gw2, VNI, add=False)
+        error = gw2.net.startRouterDaemons(["zebra"])
+        assert error == "", error
+        time.sleep(25)
+        held = check_held(gw2)
+        vni_map(gw2, VNI)
+        expect(check_master, tgen, "gw1", count=60)
+        again = check_held(gw2)
+    finally:
+        records = links.stop()
+    logger.info("from the start of zebra: %s", brief(records, begin))
+    assert not let_go(records), brief(records, begin)
+    assert not with_carrier(records), brief(records, begin)
+    assert (held, again) == (None, None)
 
 
 if __name__ == "__main__":

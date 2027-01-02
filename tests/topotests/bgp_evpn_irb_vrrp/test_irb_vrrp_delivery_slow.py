@@ -618,7 +618,7 @@ def test_master_address_changed_by_hand():
 
         def named():
             oper = anycast_oper(gw1, VNI)
-            if "adds it again" not in (oper.get("advertise-detail") or ""):
+            if "%s is not on" % ip not in (oper.get("advertise-detail") or ""):
                 return "gw1: advertise-detail %r" % oper.get("advertise-detail")
             states.append(oper.get("advertise-state"))
             return None

@@ -1007,6 +1007,7 @@ static int fpm_nl_enqueue(struct fpm_nl_ctx *fnc, struct zebra_dplane_ctx *ctx)
 	case DPLANE_OP_NEIGH_SET:
 	case DPLANE_OP_NH_FDB_SET:
 	case DPLANE_OP_INTF_PROTODOWN_READ:
+	case DPLANE_OP_MACVLAN:
 	case DPLANE_OP_TC_QDISC_NOTIFY:
 	case DPLANE_OP_TC_FILTER_NOTIFY:
 	case DPLANE_OP_TUNNEL_NOTIFY:

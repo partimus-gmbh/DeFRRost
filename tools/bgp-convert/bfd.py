@@ -42,6 +42,7 @@ import tempfile
 
 import classic
 import conffile
+import groups
 import model
 
 DIVIDER = classic.DIVIDER
@@ -641,6 +642,21 @@ def _has_bfd(doc):
 def convert_text(text):
     """A file converted: (the new text or None, Result). None where the
     file has no bfd block or is refused."""
+    new, res = _convert(text)
+    if new is None:
+        return None, res
+    found, routers = conffile.take_groups(text, new)
+    res.notes += found.notes
+    res.refusals += found.refusals
+    if found.refusals:
+        return None, res
+    if found.taken:
+        new = groups.without_lines(new, found)
+    return conffile.with_groups(new, routers), res
+
+
+def _convert(text):
+    "convert_text() without the VRRP groups."
     res = read(text)
     if not res.converts or not res.ok:
         return None, res
@@ -668,7 +684,11 @@ def convert_text(text):
         if not doc:
             return kept, res
         return _with_section(kept, doc), res
-    section = classic.section_data(body, divider)
+    try:
+        section = classic.section_data(body, divider)
+    except classic.SectionError as err:
+        res.refusals.append((err.lineno, DIVIDER, str(err)))
+        return None, res
     if body.strip() and model.dumps(section) != body.strip():
         res.refusals.append((divider, DIVIDER, SECTION_NOT_TREE))
         return None, res

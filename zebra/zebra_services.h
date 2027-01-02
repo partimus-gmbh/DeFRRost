@@ -19,6 +19,7 @@
 /* the inventory's entries */
 #include "zebra/zebra_evpn_fdb_br.h"
 #include "zebra/zebra_evpn_inst.h"
+#include "zebra/zebra_services_step.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -251,22 +252,24 @@ extern bool zsvc_vni_arp_nd_hosts(vni_t vni);
 extern bool zsvc_vni_arp_nd_default_router(vni_t vni);
 
 /*
- * Whether a pass over the devices of the sets is about to run. What it is due
- * for can be the end of a set's service: until it ran, no device is let go.
+ * The handle for a drop filter of zebra's on the SVI for a MAC that is no VRRP MAC: that of
+ * the one that is there, or one that nobody has. 0: the filters are not read yet
  */
-extern bool zebra_services_pass_due(void);
+extern uint32_t zsvc_tc_handle(ifindex_t svi, const struct ethaddr *mac);
 
-struct zebra_dplane_ctx;
-/* The result of an address request (DPLANE_OP_ADDR_INSTALL or _UNINSTALL). */
-extern void zebra_services_addr_result(struct zebra_dplane_ctx *ctx);
-/* The kernel added (present) or deleted the address p of ifp, with its ZEBRA_IFA_* flags. */
-extern void zebra_services_addr_seen(struct interface *ifp, const struct prefix *p, bool present,
-				     uint32_t flags);
 /*
- * Whether p is an address of a vrrp set and ifp a device of the vrrp sets of the same
- * bridge domain. The set decides whether it is there, the interface configuration does not.
+ * Whether a set that no virtual router of FRR's serves has the MAC on the SVI: the drop
+ * filter that is there for it is that set's once the owner of the virtual routers lets go
  */
-extern bool zebra_services_has_addr(const struct interface *ifp, const struct prefix *p);
+extern bool zsvc_mac_taken(ifindex_t svi, const struct ethaddr *mac);
+/* Whether mac is a VRRP MAC: its filter's handle follows from it. */
+extern bool zsvc_mac_vrrp(const struct ethaddr *mac);
+struct zreq_track;
+/* The drop filter for mac on the SVI's ingress, the answer comes by zebra_tc_result */
+extern void zsvc_tc_filter_in(ifindex_t svi, uint32_t handle, const struct ethaddr *mac,
+			      uint32_t req_id, struct zreq_track *track);
+extern void zsvc_tc_filter_out(ifindex_t svi, uint32_t handle, uint32_t req_id,
+			       struct zreq_track *track);
 struct tc_filter;
 /*
  * Whether a filter request reaches a key zebra keeps for its own drop
@@ -277,30 +280,29 @@ struct tc_filter;
 extern bool zebra_services_tc_reserved(const struct tc_filter *f, bool delete);
 /* ifp left the kernel, and what the kernel had on it went with it. */
 extern void zebra_services_if_gone(struct interface *ifp);
-/*
- * The device of ifp goes on under another name, with all the kernel has on it. ifp
- * still has its index.
- */
-extern void zebra_services_if_renamed(const struct interface *ifp);
-
 /* Set up what frr-services needs of zebra's clients (zebra_router_init()). */
 extern void zebra_services_init(void);
 /* Free all frr-services objects at shutdown. */
 extern void zebra_services_terminate(void);
 
 struct zserv;
-/*
- * ZEBRA_SVC_VRRP_SUBSCRIBE: client (vrrpd) takes the bindings of the VRRP
- * instances of the vrrp sets, all of them now and every change.
- */
+/* ZEBRA_SVC_VRRP_SUBSCRIBE: vrrpd has said all that it runs of a session before */
 extern void zsvc_vrrp_subscribe(struct zserv *client);
+struct zapi_vrrp_report;
+extern void zsvc_vrrp_report(struct zserv *client, const struct zapi_vrrp_report *r);
+
+/* What this node is in an election of the owner's, with why it is in initialize into why */
+extern enum zsvc_vrrp_state zsvc_vrrp_elect_state(ifindex_t parent, const char *name, uint8_t vrid,
+						  const struct ethaddr *macs, uint8_t n, char *why,
+						  size_t whylen);
+extern const char *zsvc_vrrp_state_str(enum zsvc_vrrp_state state);
+extern void zsvc_vrrp_groups_changed(void);
 /*
- * ZEBRA_SVC_VRRP_STATE: the state of a VRRP instance, from the client that
- * subscribed. zebra serves a family of a vrrp set only while it reports
- * master, and drops every state when the client goes.
+ * The interface has the address, and the kernel uses it. owned: as one that zebra has put
+ * there for a virtual router. plen 0: with whatever length
  */
-struct zapi_svc_vrrp_state;
-extern void zsvc_vrrp_state_report(struct zserv *client, const struct zapi_svc_vrrp_state *st);
+extern bool zsvc_if_has_addr(struct interface *ifp, int family, const void *addr, uint8_t plen,
+			     bool owned);
 
 /*
  * The inventory of the EVPN instances declared in the tree of any node of

@@ -111,12 +111,8 @@ void vrrp_garp_send(struct vrrp_router *r, struct interface *ifp, const struct i
 		return;
 	}
 
-	/*
-	 * The IPv4 instance has the virtual MAC of the IPv4 addresses, also
-	 * when the IPv6 one elects for them. Not ifp's: vrrpd's copy of a
-	 * device can have an older one.
-	 */
-	garpbuf_len = vrrp_build_garp(garpbuf, &r->vr->v4->vmac, v4);
+	/* not the MAC of ifp: vrrpd's copy of a device can have an older one */
+	garpbuf_len = vrrp_build_garp(garpbuf, r->family == AF_INET ? &r->vmac : &r->vmac4, v4);
 
 	/* Send garp */
 	inet_ntop(AF_INET, v4, astr, sizeof(astr));
@@ -168,7 +164,7 @@ void vrrp_garp_init(void)
 				 htons(ETH_P_RARP));
 	}
 
-	if (garp_fd > 0) {
+	if (garp_fd >= 0) {
 		DEBUGD(&vrrp_dbg_sock,
 		       VRRP_LOGPFX "Initialized gratuitous ARP socket");
 		DEBUGD(&vrrp_dbg_arp,
@@ -190,5 +186,5 @@ void vrrp_garp_fini(void)
 
 bool vrrp_garp_is_init(void)
 {
-	return garp_fd > 0;
+	return garp_fd >= 0;
 }

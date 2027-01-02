@@ -18,7 +18,7 @@
 /* a write this long after the one before is a first one again */
 #define PD_CALM_MS 20000
 
-static bool pd_client_asks(const struct zebra_pd *pd)
+static bool pd_asked(const struct zebra_pd *pd)
 {
 	for (unsigned int i = 0; i < ZEBRA_PD_CLIENTS; i++)
 		if (pd->client[i].ask != ZEBRA_PD_ASK_NONE)
@@ -26,29 +26,11 @@ static bool pd_client_asks(const struct zebra_pd *pd)
 	return false;
 }
 
-static bool pd_asked(const struct zebra_pd *pd)
+enum zebra_pd_want zebra_pd_want(const struct zebra_pd *pd)
 {
-	return pd->set != ZEBRA_PD_SET_NONE || pd_client_asks(pd);
-}
-
-enum zebra_pd_want zebra_pd_want(const struct zebra_pd *pd, bool pass_due)
-{
-	switch (pd->set) {
-	case ZEBRA_PD_SET_HOLD:
-		return ZEBRA_PD_IN;
-	case ZEBRA_PD_SET_FREE:
-		/* what the pass is due for can be the end of the release */
-		return pass_due ? ZEBRA_PD_KEEP : ZEBRA_PD_OUT;
-	case ZEBRA_PD_SET_KEEP:
-		return ZEBRA_PD_KEEP;
-	case ZEBRA_PD_SET_NONE:
-		break;
-	}
 	for (unsigned int i = 0; i < ZEBRA_PD_CLIENTS; i++)
 		if (pd->client[i].ask == ZEBRA_PD_ASK_DOWN)
 			return ZEBRA_PD_IN;
-	if (pd_client_asks(pd))
-		return ZEBRA_PD_OUT;
 	switch (pd->last) {
 	case ZEBRA_PD_LAST_IN:
 		return ZEBRA_PD_IN;
@@ -86,7 +68,7 @@ static void pd_read(struct zebra_pd *pd, const struct zebra_pd_event *ev, int64_
 static void pd_take(struct zebra_pd *pd, const struct zebra_pd_event *ev,
 		    const struct zebra_pd_env *env, int64_t now)
 {
-	bool set = pd->set != ZEBRA_PD_SET_NONE, client = pd_client_asks(pd);
+	bool asked = pd_asked(pd);
 
 	switch (ev->type) {
 	case ZEBRA_PD_EV_CHECK:
@@ -94,36 +76,21 @@ static void pd_take(struct zebra_pd *pd, const struct zebra_pd_event *ev,
 	case ZEBRA_PD_EV_TIMER:
 		pd->timer_at = 0;
 		break;
-	case ZEBRA_PD_EV_SET:
-		pd->set = ev->set;
-		if (set && !pd_asked(pd))
-			pd->last = ZEBRA_PD_LAST_OUT;
-		break;
 	case ZEBRA_PD_EV_DOWN:
 		pd->client[ev->client].ask = ZEBRA_PD_ASK_DOWN;
 		pd->client[ev->client].session = ev->session;
 		break;
 	case ZEBRA_PD_EV_UP:
-		if (ev->client == ZEBRA_PD_VRRP) {
-			pd->client[ev->client].ask = ZEBRA_PD_ASK_UP;
-			pd->client[ev->client].session = ev->session;
-			break;
-		}
 		pd->client[ev->client].ask = ZEBRA_PD_ASK_NONE;
 		/* the later word counts, also against a hold that is not seen yet */
 		if (!pd_asked(pd))
 			pd->last = ZEBRA_PD_LAST_OUT;
 		break;
-	case ZEBRA_PD_EV_LEAVE:
-		pd->client[ev->client].ask = ZEBRA_PD_ASK_NONE;
-		if (client && !pd_asked(pd))
-			pd->last = ZEBRA_PD_LAST_IN;
-		break;
 	case ZEBRA_PD_EV_SESSION_END:
 		if (pd->client[ev->client].session != ev->session)
 			break;
 		pd->client[ev->client].ask = ZEBRA_PD_ASK_NONE;
-		if (client && !pd_asked(pd))
+		if (asked && !pd_asked(pd))
 			pd->last = ZEBRA_PD_LAST_IN;
 		break;
 	case ZEBRA_PD_EV_START:
@@ -194,7 +161,7 @@ static struct zebra_pd_action pd_decide(struct zebra_pd *pd, const struct zebra_
 	/* the end of a wish on a segment's port went the segment's way */
 	if (env->port && pd->last == ZEBRA_PD_LAST_IN)
 		pd->last = ZEBRA_PD_LAST_NONE;
-	want = zebra_pd_want(pd, env->pass_due);
+	want = zebra_pd_want(pd);
 	if (want == ZEBRA_PD_NOBODY) {
 		pd->dir = ZEBRA_PD_NOBODY;
 		return nothing;
@@ -203,8 +170,6 @@ static struct zebra_pd_action pd_decide(struct zebra_pd *pd, const struct zebra_
 		pd->timer_at = timer_at > now ? timer_at : now + PD_READING_MS;
 		return nothing;
 	}
-	if (want == ZEBRA_PD_KEEP)
-		return nothing;
 
 	/* what one direction had to wait for is nothing to the other */
 	dir = pd->dir;
@@ -252,8 +217,8 @@ struct zebra_pd_action zebra_pd_step(struct zebra_pd *pd, const struct zebra_pd_
 	 * now, that release went once. One write, in front of any request the
 	 * segment's code makes from now on.
 	 */
-	want = zebra_pd_want(pd, env->pass_due);
-	if (want == ZEBRA_PD_IN || want == ZEBRA_PD_KEEP)
+	want = zebra_pd_want(pd);
+	if (want == ZEBRA_PD_IN)
 		return act;
 	return pd_write(pd, ZEBRA_PD_OUT, false, env, now);
 }

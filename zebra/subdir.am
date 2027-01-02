@@ -71,7 +71,6 @@ zebra_zebra_SOURCES = \
 	zebra/zebra_router_nb.c \
 	zebra/zebra_services_model.c \
 	zebra/zebra_services_resolve.c \
-	zebra/zebra_services_addr.c \
 	zebra/zebra_services_step.c \
 	zebra/zebra_bd_tenant.c \
 	zebra/zebra_evpn_inst.c \
@@ -92,7 +91,13 @@ zebra_zebra_SOURCES = \
 	zebra/zebra_evpn_consumer_wire.c \
 	zebra/zebra_evpn_own.c \
 	zebra/zebra_evpn_own_wire.c \
-	zebra/zebra_vrrp_inst.c \
+	zebra/zebra_vown.c \
+	zebra/zebra_vown_file.c \
+	zebra/zebra_vown_name.c \
+	zebra/zebra_vown_wire.c \
+	zebra/zebra_vrrp_group.c \
+	zebra/zebra_vrrp_ra.c \
+	zebra/zebra_vrrp_serve.c \
 	zebra/zebra_vrf_settings.c \
 	zebra/zebra_evpn_addr_owner.c \
 	zebra/zebra_evpn_addr_look.c \
@@ -291,10 +296,14 @@ nobase_pkginclude_HEADERS += \
 	zebra/zebra_evpn_consumer_wire.h \
 	zebra/zebra_evpn_own.h \
 	zebra/zebra_evpn_own_wire.h \
-	zebra/zebra_vrrp_inst.h \
+	zebra/zebra_vown.h \
+	zebra/zebra_vown_name.h \
+	zebra/zebra_vown_wire.h \
+	zebra/zebra_vrrp_group.h \
+	zebra/zebra_vrrp_ra.h \
+	zebra/zebra_vrrp_serve.h \
 	zebra/zebra_router_model.h \
 	zebra/zebra_services.h \
-	zebra/zebra_services_addr.h \
 	zebra/zebra_services_resolve.h \
 	zebra/zebra_services_step.h \
 	zebra/zebra_vrf_settings.h \
@@ -400,6 +409,7 @@ endif
 nodist_zebra_zebra_SOURCES = \
 	yang/frr-router.yang.c \
 	yang/frr-services.yang.c \
+	yang/frr-vrrp.yang.c \
 	yang/frr-zebra.yang.c \
 	# end
 

@@ -338,16 +338,14 @@ typedef enum {
 	 */
 	ZEBRA_REDISTRIBUTE_SNAPSHOT_DONE = 151,
 	/*
-	 * The VRRP instances of the redundancy-mode vrrp sets of frr-services
-	 * (struct zapi_svc_vrrp_key). vrrpd asks for the bindings with
-	 * ZEBRA_SVC_VRRP_SUBSCRIBE (no body) at every connect. zebra answers
-	 * with a ZEBRA_SVC_VRRP_BINDING of every instance it has, then one for
-	 * each change. vrrpd sends ZEBRA_SVC_VRRP_STATE at every state change
-	 * of an instance it knows from mgmtd.
+	 * The elections of the virtual routers. zebra has their configuration and is the one
+	 * owner of their devices, vrrpd speaks the protocol. At each connect vrrpd says what
+	 * it runs, one ZEBRA_VRRP_REPORT for each run, and ZEBRA_SVC_VRRP_SUBSCRIBE behind
+	 * them. zebra's words are struct zapi_vrrp_word, vrrpd's struct zapi_vrrp_report.
 	 */
 	ZEBRA_SVC_VRRP_SUBSCRIBE,
-	ZEBRA_SVC_VRRP_BINDING,
-	ZEBRA_SVC_VRRP_STATE,
+	ZEBRA_VRRP_WORD,
+	ZEBRA_VRRP_REPORT,
 	/*
 	 * The result of a client's tc request (struct zapi_tc_notify). New
 	 * commands go here, at the end: a command's number never moves, so a
@@ -1355,23 +1353,13 @@ zclient_send_router_id_update(struct zclient *zclient,
 			      zebra_message_types_t type, afi_t afi,
 			      vrf_id_t vrf_id);
 
-extern enum zclient_send_status
-zclient_send_interface_radv_req(struct zclient *zclient, vrf_id_t vrf_id,
-				struct interface *ifp, int enable,
-				uint32_t ra_interval);
-/* What ZEBRA_INTERFACE_SET_PROTODOWN says of a device, as it is on the wire. */
-enum zapi_protodown {
-	ZAPI_PROTODOWN_UP = 0,
-	ZAPI_PROTODOWN_DOWN = 1,
-	/* the client has nothing to do with the device any more: nothing to hold or to free */
-	ZAPI_PROTODOWN_LEAVE = 2,
-};
-extern enum zclient_send_status
-zclient_send_interface_protodown(struct zclient *zclient, vrf_id_t vrf_id,
-				 struct interface *ifp, bool down);
-/* The same with ZAPI_PROTODOWN_LEAVE, for a device that can be gone already. */
-extern enum zclient_send_status zclient_send_interface_protodown_leave(struct zclient *zclient,
-								       ifindex_t ifindex);
+extern enum zclient_send_status zclient_send_interface_radv_req(struct zclient *zclient,
+								vrf_id_t vrf_id,
+								struct interface *ifp, int enable,
+								uint32_t ra_interval);
+extern enum zclient_send_status zclient_send_interface_protodown(struct zclient *zclient,
+								 vrf_id_t vrf_id,
+								 struct interface *ifp, bool down);
 
 /* Send redistribute command to zebra daemon. Do not update zclient state. */
 extern enum zclient_send_status
@@ -1407,82 +1395,85 @@ extern int zapi_redistribute_snapshot_done_decode(struct stream *s, afi_t *afi, 
 #define ZAPI_SVC_NAMSIZ	     65
 #define ZAPI_SVC_REASON_SIZE 160
 
-/*
- * A VRRP instance of a redundancy-mode vrrp set: the set by its model key,
- * the tenant its bridge domain names and the address family of the
- * instance (AF_INET, AF_INET6), which is not always the family of the
- * addresses it carries. The tenant is a fixed value of a bridge domain: a
- * bridge domain that names another one is another bridge domain, and its
- * sets are other sets, with other bindings and other states.
- */
-struct zapi_svc_vrrp_key {
-	char vpls[ZAPI_SVC_NAMSIZ];
-	char tenant[ZAPI_SVC_NAMSIZ]; /* vpls/vrf, "" for none */
-	char set[ZAPI_SVC_NAMSIZ];
-	uint8_t family;
-};
-
-/*
- * ZEBRA_SVC_VRRP_BINDING: where an instance runs. bound: parent is the
- * SVI (the VRRP parent), device the macvlan the instance advertises from,
- * device4 0 or the macvlan of the set's IPv4 addresses that an IPv6
- * instance carries. vrid is the group-id zebra bound for, mac and mac4 are
- * the virtual MACs it found device and device4 by: an interface keeps its
- * index when its MAC changes. Not bound: the instance cannot run, reason
- * says why.
- *
- * held, in either case: the devices whose protodown zebra decides for the
- * instance. No other router than the set's may use them. A device of the
- * set is held also while the instance is not bound, because another device
- * of it is missing for example, and so is one the set had before, until
- * zebra lets it go.
- */
-#define ZAPI_SVC_HELD_MAX 16
-
-struct zapi_svc_vrrp_binding {
-	struct zapi_svc_vrrp_key key;
-	/*
-	 * zebra's number of this binding, new for every change of it, but for
-	 * one of held alone, and for every new subscriber. vrrpd echoes it in
-	 * its state reports: zebra takes a report only for the binding it sent
-	 * last.
-	 */
-	uint32_t generation;
-	bool bound;
-	ifindex_t parent;
-	ifindex_t device;
-	ifindex_t device4;
-	uint8_t vrid;
-	struct ethaddr mac;
-	struct ethaddr mac4;
-	char reason[ZAPI_SVC_REASON_SIZE];
-	uint8_t n_held;
-	ifindex_t held[ZAPI_SVC_HELD_MAX];
-};
-
-/* ZEBRA_SVC_VRRP_STATE: the RFC 5798 state of an instance */
+/* The RFC 5798 state of an election on this node */
 enum zapi_svc_vrrp_fsm {
 	ZAPI_SVC_VRRP_INITIALIZE = 0,
 	ZAPI_SVC_VRRP_BACKUP = 1,
 	ZAPI_SVC_VRRP_MASTER = 2,
 };
 
-struct zapi_svc_vrrp_state {
-	struct zapi_svc_vrrp_key key;
-	uint32_t generation; /* of the binding the instance runs on */
-	enum zapi_svc_vrrp_fsm state;
-	/* why the instance is in initialize, "" otherwise */
-	char reason[ZAPI_SVC_REASON_SIZE];
+extern enum zclient_send_status zapi_svc_vrrp_subscribe_send(struct zclient *zclient);
+#define ZAPI_VRRP_NAMSIZ 256
+/* An IPv6 election can elect for IPv4 too, with another MAC */
+#define ZAPI_VRRP_LEGS 2
+
+/* What a run of an election is made of */
+struct zapi_vrrp_run {
+	char name[ZAPI_VRRP_NAMSIZ]; /* zebra's, vrrpd says it again at a new session */
+	/* for the show: the bridge domain, its tenant and the gateway, "": none */
+	char vpls[ZAPI_SVC_NAMSIZ];
+	char tenant[ZAPI_SVC_NAMSIZ];
+	char set[ZAPI_SVC_NAMSIZ];
+	uint8_t family; /* of the advertisements, AF_INET or AF_INET6 */
+	uint8_t vrid;
+	uint8_t n;
+	struct {
+		struct ethaddr mac;
+		ifindex_t ifindex;
+		struct prefix *addrs; /* darr, as zebra puts them on the device */
+	} leg[ZAPI_VRRP_LEGS];	      /* it advertises from the first one */
+	/* these can change while it runs */
+	uint8_t version;
+	uint8_t priority;
+	uint16_t interval; /* centiseconds */
+	bool preempt;
+	bool checksum_pseudo; /* VRRPv3 over IPv4 with the pseudo-header */
 };
 
-extern bool zapi_svc_vrrp_key_same(const struct zapi_svc_vrrp_key *a,
-				   const struct zapi_svc_vrrp_key *b);
-extern enum zclient_send_status zapi_svc_vrrp_subscribe_send(struct zclient *zclient);
-extern int zapi_svc_vrrp_binding_encode(struct stream *s, const struct zapi_svc_vrrp_binding *b);
-extern int zapi_svc_vrrp_binding_decode(struct stream *s, struct zapi_svc_vrrp_binding *b);
-extern enum zclient_send_status zapi_svc_vrrp_state_send(struct zclient *zclient,
-							 const struct zapi_svc_vrrp_state *st);
-extern int zapi_svc_vrrp_state_decode(struct stream *s, struct zapi_svc_vrrp_state *st);
+enum zapi_vrrp_word_kind {
+	ZAPI_VRRP_RUN,	/* take part in the election. Of a run that goes on: what can change has */
+	ZAPI_VRRP_OPEN, /* the devices serve: advertise from now on */
+	ZAPI_VRRP_HELD, /* the devices are held or gone: say goodbye */
+	ZAPI_VRRP_SHUT, /* they do not serve, but they are not held: say nothing any more */
+	/*
+	 * For the show alone, of no run (0): what is configured and does not run, with the
+	 * reason. ends: no more, by the name
+	 */
+	ZAPI_VRRP_IDLE,
+};
+
+struct zapi_vrrp_word {
+	enum zapi_vrrp_word_kind kind;
+	ifindex_t parent;
+	uint32_t run; /* its number, never the same one again in the life of a zebra */
+	bool ends;    /* HELD, SHUT: the run is over with that, else this node is backup */
+	struct zapi_vrrp_run what;	   /* RUN, IDLE */
+	char reason[ZAPI_SVC_REASON_SIZE]; /* IDLE */
+};
+
+enum zapi_vrrp_report_kind {
+	ZAPI_VRRP_RUNS,	 /* role, what: it runs that, of a session before */
+	ZAPI_VRRP_ROLE,	 /* role, reason: it is that now */
+	ZAPI_VRRP_RENEW, /* a master goes on advertising */
+	ZAPI_VRRP_ENDED, /* the run is over */
+	ZAPI_VRRP_ENDS,	 /* vrrpd is told to end, it waits for the last word of each run */
+};
+
+struct zapi_vrrp_report {
+	enum zapi_vrrp_report_kind kind;
+	ifindex_t parent;
+	uint32_t run;
+	enum zapi_svc_vrrp_fsm role;
+	char reason[ZAPI_SVC_REASON_SIZE]; /* of ZAPI_SVC_VRRP_INITIALIZE */
+	struct zapi_vrrp_run what;	   /* RUNS */
+};
+
+extern void zapi_vrrp_run_fini(struct zapi_vrrp_run *run);
+extern void zapi_vrrp_word_encode(struct stream *s, const struct zapi_vrrp_word *word);
+/* 0, or -1 with nothing left to free. What a run has goes with zapi_vrrp_run_fini() */
+extern int zapi_vrrp_word_decode(struct stream *s, struct zapi_vrrp_word *word);
+extern void zapi_vrrp_report_encode(struct stream *s, const struct zapi_vrrp_report *report);
+extern int zapi_vrrp_report_decode(struct stream *s, struct zapi_vrrp_report *report);
 
 /* If state has changed, update state and call zebra_redistribute_send. */
 extern void zclient_redistribute(int command, struct zclient *zclient, afi_t afi, int type,

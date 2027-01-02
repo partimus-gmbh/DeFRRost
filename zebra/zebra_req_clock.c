@@ -34,6 +34,13 @@ int64_t zreq_now_ms(void)
 	return (int64_t)tv.tv_sec * 1000 + tv.tv_usec / 1000;
 }
 
+uint32_t zreq_number(void)
+{
+	static uint32_t last;
+
+	return ++last ?: ++last;
+}
+
 struct zreq_track *zreq_track_new(void)
 {
 	struct zreq_track *track = XCALLOC(MTYPE_ZREQ_TRACK, sizeof(*track));

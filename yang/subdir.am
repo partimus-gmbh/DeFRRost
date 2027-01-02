@@ -32,6 +32,7 @@ dist_yangmodels_DATA += yang/frr-test-module.yang
 dist_yangmodels_DATA += yang/frr-test-config.yang
 dist_yangmodels_DATA += yang/frr-interface.yang
 dist_yangmodels_DATA += yang/frr-vrf.yang
+dist_yangmodels_DATA += yang/frr-vrrp.yang
 dist_yangmodels_DATA += yang/frr-route-types.yang
 dist_yangmodels_DATA += yang/frr-routing.yang
 dist_yangmodels_DATA += yang/ietf/ietf-routing-types.yang
@@ -54,10 +55,6 @@ dist_yangmodels_DATA += yang/frr-vpn-types.yang
 
 if ISISD
 dist_yangmodels_DATA += yang/frr-isisd.yang
-endif
-
-if VRRPD
-dist_yangmodels_DATA += yang/frr-vrrpd.yang
 endif
 
 if STATICD

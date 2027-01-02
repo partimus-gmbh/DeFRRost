@@ -24,6 +24,7 @@
 #include "zebra/zebra_nb.h"
 #include "zebra/zebra_router_model.h"
 #include "zebra/zebra_services.h"
+#include "zebra/zebra_vrrp_serve.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -32,15 +33,15 @@ extern "C" {
 #define ZEBRA_YANG_MODULES                                                                        \
 	&frr_backend_info, &frr_filter_info, &frr_interface_info, &frr_policy_info,               \
 		&frr_zebra_info, &frr_router_info, &frr_vrf_zebra_info, &frr_routing_info,        \
-		&frr_affinity_map_info, &frr_services_info
+		&frr_affinity_map_info, &frr_services_info, &frr_vrrp_info
 
 #define ZEBRA_CONFIG_XPATHS                                                                       \
 	"/frr-affinity-map:lib", "/frr-router:router", "/frr-interface:lib", "/frr-vrf:lib",      \
-		"/frr-vrf:vrf", "/frr-services:services"
+		"/frr-vrf:vrf", "/frr-services:services", "/frr-vrrp:vrrp"
 
 #define ZEBRA_OPER_XPATHS                                                                         \
 	"/frr-backend:clients", "/frr-interface:lib/interface", "/frr-vrf:lib/vrf",               \
-		"/frr-vrf:vrf", "/frr-router:router", "/frr-services:services"
+		"/frr-vrf:vrf", "/frr-router:router", "/frr-services:services", "/frr-vrrp:vrrp"
 
 #ifdef __cplusplus
 }

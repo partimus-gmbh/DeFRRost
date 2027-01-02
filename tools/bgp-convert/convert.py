@@ -13,8 +13,9 @@ suite with a refused file is left as it is.
 
   convert.py file [--skip-invalid-segments] FILE
                                       print FILE converted, its BGP and its
-                                      Ethernet segments, and on standard
-                                      error what was dropped
+                                      Ethernet segments, without the VRRP
+                                      groups of its interfaces, and on
+                                      standard error what was dropped
   convert.py bfd [--write] [--report FILE] [--validate YANGDIR[:YANGDIR...]]
                  TOPOTESTS [SUITE...]
   convert.py suites [-o DIR] [--write] [--report FILE] [--list FILE]
@@ -25,7 +26,8 @@ suite with a refused file is left as it is.
 suites converts the named suites (every suite with a .conf file when none
 are named, or the names in --list). A suite whose BGP is not converted
 gets its policy converted alone ("policy only"), its BGP and its test
-programs left as they are. -o DIR writes the converted files
+programs left as they are. The VRRP groups of interfaces leave every file
+that a mode writes, and suites writes each file that has one. -o DIR writes the converted files
 under DIR/SUITE/, --write writes them into the suites. --validate checks
 every section with yanglint against the YANG modules in the given
 directories (the modules the section names and what they import). --black BLACK
@@ -299,6 +301,8 @@ def report(results, args):
         lines.append("- %s: %s%s" % (s.name, s.state, extra))
         for note in s.notes:
             lines.append("  - note: %s" % note)
+        if s.state == "policy only":
+            lines += ["  - note: %s" % note for note in s.policy_only.notes]
         lines += _refusal_lines(s.refusals, "BGP: " if s.policy_only else "")
         if s.policy_only:
             lines += _refusal_lines(s.policy_only.refusals, "policy: ")

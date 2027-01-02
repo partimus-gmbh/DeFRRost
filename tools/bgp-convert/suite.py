@@ -10,7 +10,8 @@ An integrated file (frr.conf and its variants) gets its section at its
 end. A per-daemon bgpd.conf gives its BGP lines to the section at the end
 of the zebra.conf beside it, the file the test library hands to mgmtd as
 its own (tests/topotests/lib/topotest.py, loadConf()). bgpd is started with
---model where the test program starts it.
+--model where the test program starts it. The VRRP groups in the files of a
+router go into the same section.
 """
 
 import ast
@@ -19,6 +20,7 @@ import re
 
 import conffile
 import classic
+import groups
 import policy
 import runtime
 import sites
@@ -34,6 +36,10 @@ UNPAIRED_POLICY = (
 )
 UNPAIRED_PROFILE = (
     "frr lines in a per-daemon file whose pairing with mgmtd's file is not known"
+)
+NO_SECTION = "a VRRP group of a per-daemon router and no zebra.conf for the section"
+UNPAIRED_GROUP = (
+    "a VRRP group in a per-daemon file whose pairing with mgmtd's file is not known"
 )
 PROFILES_DIFFER = (
     "the daemon files of the router run with different profiles of defaults"
@@ -198,7 +204,31 @@ def convert_suite(suite_dir):
                 if any(policy.BGP_POLICY in doc for doc in docs.values()):
                     sres.policy_only.refuse(router, 0, "", MIXED_MODES)
         _policy_programs(suite_dir, sres.policy_only, modes, model_suite)
+    _vrrp_groups(sres if sres.ok else sres.policy_only, texts)
     return sres
+
+
+def _vrrp_groups(res, texts):
+    """The VRRP groups in the files of each router moved into its section,
+    of the new texts that the rest of the conversion made."""
+    found, unpaired = routers(texts)
+    found = [(section, rel) for section, files in found for rel in files]
+    for section, rel in found + [(None, rel) for rel in unpaired]:
+        home = res.outputs.get(section, texts.get(section))
+        lines, value = conffile.take_groups(texts[rel], home or "")
+        if not lines.taken:
+            continue
+        if value is not None and home is None:
+            lines.refuse(lines.entries[0][0], NO_SECTION if section else UNPAIRED_GROUP)
+        for lineno, line, why in lines.refusals:
+            res.refuse(rel, lineno, line, why)
+        res.notes += ["%s: %d: %s: %s" % ((rel,) + note) for note in lines.notes]
+        if lines.refusals:
+            continue
+        res.outputs[rel] = groups.without_lines(res.outputs.get(rel, texts[rel]), lines)
+        if value is not None:
+            home = res.outputs.get(section, texts[section])
+            res.outputs[section] = conffile.with_groups(home, value)
 
 
 def convert_policy(texts, model_bgp=False):
@@ -531,6 +561,9 @@ def _convert_model(suite_dir, classic_texts):
             continue
         # the objects hold those of the section of zebra.conf already
         doc, texts, objects = _router_policy(sres, rel, fres, classic_texts)
+        for beside in conffile.BESIDE_BGP:
+            if beside in (zdoc or {}):
+                doc[beside] = zdoc[beside]
         _start_policy(sres, zrel, objects)
         sres.outputs[rel] = (
             fres.kept_text or "! BGP: the YANG section of zebra.conf (bgpd --model)\n"

@@ -2707,11 +2707,10 @@ static void zebra_ends_with_a_vrf_retained(void)
 		says_hello_as(client, ZEBRA_ROUTE_SHARP, 0, beside, beside);
 		sends(client, route);
 		atomic_store_explicit(&zrouter.in_shutdown, true, memory_order_relaxed);
-		if (retained)
-			SET_FLAG(zvrf_default.flags, ZEBRA_VRF_RETAIN);
+		zrouter.routes_stay = retained;
 		session_closes(client);
 		ok[retained] = present(route) == retained && ok[retained];
-		UNSET_FLAG(zvrf_default.flags, ZEBRA_VRF_RETAIN);
+		zrouter.routes_stay = false;
 		atomic_store_explicit(&zrouter.in_shutdown, false, memory_order_relaxed);
 	}
 	check("zebra ends: the routes of its clients go", ok[false]);

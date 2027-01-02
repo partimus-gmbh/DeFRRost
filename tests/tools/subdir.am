@@ -11,4 +11,5 @@ EXTRA_DIST += \
 	tests/tools/test_to_policy.py \
 	tests/tools/test_to_policy_alone.py \
 	tests/tools/test_vrf_migrate.py \
+	tests/tools/test_vrrp_convert.py \
 	# end

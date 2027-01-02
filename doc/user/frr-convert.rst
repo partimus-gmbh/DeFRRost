@@ -6,8 +6,8 @@ Coming From An Older Version
 
 What older versions had as commands is now a part of the YANG section
 at the end of ``frr.conf``: BGP, BFD, static routes, the route-maps and lists,
-the settings of *zebra* for the router and its VRFs, the host's name, the logging
-and the key chains. No daemon knows the old lines any more. A file that has one is
+the settings of *zebra* for the router and its VRFs, the VRRP groups of interfaces, the
+host's name, the logging and the key chains. No daemon knows the old lines any more. A file that has one is
 not loaded, and FRR starts without interfaces, VRFs and services. The old format
 of the routing policy is refused with a line that says so::
 

@@ -16,6 +16,7 @@ import pytest
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import bfd  # noqa: E402
+import classic  # noqa: E402
 
 IFACES = (
     "interface eth0\n"
@@ -287,6 +288,15 @@ def test_section_joined_and_text_kept():
         "frr-bgp:bgp": {"autonomous-system": 1},
         "frr-bfd:bfd": {"single-hop": [{"address": "10.0.1.2", "interface": "eth0"}]},
     }
+
+
+@pytest.mark.parametrize("body", ["{", "[]", "no json"])
+def test_a_section_that_is_no_configuration_refuses_the_file(body):
+    text = IFACES + "bfd\n peer 10.0.1.2\n exit\nexit\n!\n"
+    line = text.count("\n") + 1
+    new, res = bfd.convert_text(text + "yang-config json\n%s\n" % body)
+    assert new is None
+    assert [(r[0], r[2]) for r in res.refusals] == [(line, classic.SECTION_NOT_JSON)]
 
 
 def test_section_written_by_hand_refuses_the_file():

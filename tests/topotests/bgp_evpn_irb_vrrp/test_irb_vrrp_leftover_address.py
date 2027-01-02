@@ -22,8 +22,8 @@ has them there, on the master gw1 and on the backup gw2.
 - The set gets another MAC before a device with it exists: the device with the
   old MAC, which is no set's any more, has no address of the set.
 - Two addresses change places: each one is on its new device alone.
-- The kernel refuses to take the address off the old device: the new one does
-  not get it before, and the set names the refusal.
+- The kernel refuses to take the address off the old device: that one stays held,
+  so that the new one alone answers for it, and the set names the refusal.
 - The same while the SVI, with the devices that are on it, goes to another bridge
   domain, over one without a set, and back.
 - Somebody puts an address of the set on the set's other device, on the master
@@ -87,13 +87,13 @@ from vrrp_common import (
     vrrpd_instance,
 )
 from irb_edge_common import keep_bgp, vni_map
-from vrrp_group_common import arp_replies
 from vrrp_mac_common import (
     ADDRS,
     MAC_M,
     MAC_N,
     Layout,
     Setting,
+    arp_replies,
     check_node,
     check_set,
     configure,
@@ -113,7 +113,7 @@ OTHER_SVI = "vlan%d" % OTHER_VNI
 OTHER_DEV = "other4"
 OTHER_MAC = "02:aa:00:00:01:04"
 # the kernel refuses zebra's request to take an address off while FAULT exists: it
-# names a device that there is not
+# names a family that there is not
 FAULT = "/tmp/no_address_delete"
 FAULT_C = """
 #define _GNU_SOURCE
@@ -138,7 +138,7 @@ ssize_t sendmsg(int fd, const struct msghdr *msg, int flags)
 		len = msg->msg_iov[0].iov_len;
 		for (; NLMSG_OK(h, len); h = NLMSG_NEXT(h, len))
 			if (h->nlmsg_type == RTM_DELADDR)
-				((struct ifaddrmsg *)NLMSG_DATA(h))->ifa_index = 0x7ffffff0;
+				((struct ifaddrmsg *)NLMSG_DATA(h))->ifa_family = 200;
 	}
 	return next(fd, msg, flags);
 }
@@ -213,6 +213,15 @@ def check_gone(node, dev, addrs):
     if left:
         return "%s %s: still has %s" % (node.name, dev, left)
     return None
+
+
+def check_one_answers(node, addrs):
+    "One device at most that has one of addrs is not held."
+    have = [
+        d for d in (VRRP_DEV4, VRRP_DEV6) if set(addrs) & set(device_addrs(node, d))
+    ]
+    up = [d for d in have if not protodown(node, d)[0]]
+    return None if len(up) < 2 else "%s: %s on %s, all open" % (node.name, addrs, up)
 
 
 def check_there(node, lay, family):
@@ -726,8 +735,9 @@ def test_split_while_zebra_is_away(case):
 @pytest.mark.parametrize("case", list(SPLITS))
 def test_old_device_keeps_the_address(case):
     """The kernel refuses to take the address off the old device of the master:
-    at no moment does the new one have it too, a host gets one answer, and the
-    set names the refusal. The kernel lets go: the address moves."""
+    that one is held for as long, at no moment do two answer, a host gets one
+    answer, and the set names the refusal. The kernel lets go: the address
+    moves, and the old device serves the other family again."""
     tgen = _tgen()
     single, double, family = SPLITS[case]
     gw1, h1 = tgen.gears["gw1"], tgen.gears["h1"]
@@ -737,24 +747,19 @@ def test_old_device_keeps_the_address(case):
         preload=fault_library(gw1.gearlogdir, "no_address_delete", FAULT_C % FAULT),
     )
     expect(check_set, tgen, "gw1", single.lay, count=90)
-    new = double.lay.dev[family]
 
     def refused():
         detail = anycast_oper(gw1, VNI).get("advertise-detail") or ""
-        ok = "the kernel refused" in detail and "off %s " % VRRP_DEV6 in detail
+        ok = "the kernel refused" in detail and "address" in detail
         return None if ok else repr(detail)
-
-    def vrrpd_is_master():
-        inst = vrrpd_instance(gw1, "ipv6")
-        return None if inst.get("status") == "Master" else inst.get("status")
 
     gw1.cmd_raises("touch %s" % FAULT)
     try:
         for gw in ("gw2", "gw1"):
             configure(tgen, gw, [double.set(PRIORITY[gw])])
-        expect(vrrpd_is_master, count=60)
-        holds(lambda: check_gone(gw1, new, ADDRS[family]), seconds=12)
-        expect(refused, count=5)
+        holds(check_one_answers, gw1, ADDRS[family], seconds=20)
+        expect(refused, count=20)
+        assert protodown(gw1, VRRP_DEV6)[0], "%s is open" % VRRP_DEV6
         if family == "ipv4":
             replies = set(arp_replies(h1, vip(VNI)))
             assert len(replies) == 1, "h1: replies from %s" % replies
@@ -790,8 +795,8 @@ MOVES = {
 def test_devices_go_to_another_bridge_domain(how, family):
     """The SVI of the master, with the set's devices on it, goes to another bridge
     domain, whose set has the same addresses with a second MAC, and the kernel
-    refuses to take the address off the old device. At no moment do two devices have
-    it. The kernel lets go: the address moves."""
+    refuses to take the address off the old device. At no moment do two devices answer
+    for it. The kernel lets go: the address moves."""
     tgen = _tgen()
     single, double, family = SPLITS["%s-moves" % family]
     gw1 = tgen.gears["gw1"]
@@ -801,19 +806,6 @@ def test_devices_go_to_another_bridge_domain(how, family):
         preload=fault_library(gw1.gearlogdir, "no_address_delete", FAULT_C % FAULT),
     )
     expect(check_set, tgen, "gw1", single.lay, count=90)
-    new = double.lay.dev[family]
-
-    def vrrpd_is_master():
-        inst = vrrpd_instance(gw1, "ipv6")
-        return None if inst.get("status") == "Master" else inst.get("status")
-
-    def one_has_it():
-        have = [
-            d
-            for d in (VRRP_DEV4, VRRP_DEV6)
-            if set(ADDRS[family]) & set(device_addrs(gw1, d))
-        ]
-        return None if have == [VRRP_DEV6] else "gw1: %s on %s" % (ADDRS[family], have)
 
     configure(tgen, "gw2", [double.set(PRIORITY["gw2"])])
     gw1.cmd_raises("touch %s" % FAULT)
@@ -821,12 +813,7 @@ def test_devices_go_to_another_bridge_domain(how, family):
         for name in MOVES[how]:
             bare = name.endswith("without-set")
             configure_named(gw1, name, [] if bare else [double.set(PRIORITY["gw1"])])
-            if bare:
-                holds(one_has_it, seconds=3)
-                continue
-            expect(vrrpd_is_master, count=60)
-            holds(one_has_it, seconds=12)
-        assert check_gone(gw1, new, ADDRS[family]) is None
+            holds(check_one_answers, gw1, ADDRS[family], seconds=3 if bare else 20)
     finally:
         gw1.cmd_raises("rm -f %s" % FAULT)
     expect(check_there, gw1, double.lay, family, count=60)

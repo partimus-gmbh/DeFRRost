@@ -157,17 +157,8 @@ def _segment_words(words):
 def read(text):
     "The lines of segments in the classic text of a file."
     res = Lines()
-    port = None
-    for lineno, raw in enumerate(classic.text_lines(text), 1):
-        words = raw.split()
-        if words[:1] in (["interface"], ["int"]) and len(words) > 1:
-            # a name is one interface, whatever VRF the block names
-            port = words[1]
-            continue
-        if words and words[0] in classic.BLOCK_WORDS:
-            port = None
-            continue
-        segment = _segment_words(words)
+    for lineno, raw, port in classic.interface_lines(text):
+        segment = _segment_words(raw.split())
         if segment is None:
             continue
         res.taken[lineno] = raw

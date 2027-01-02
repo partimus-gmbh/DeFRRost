@@ -305,6 +305,8 @@ frr_northbound*
 /lib/test_vrf_model_names
 /lib/test_vrf_model_yang
 /lib/test_vrf_zapi_add_case
+/lib/test_vrrp_model
+/lib/test_vrrp_users
 /lib/test_zapi_evpn
 /lib/test_zclient_inventory
 /lib/test_zclient_opaque_notify
@@ -383,6 +385,7 @@ frr_northbound*
 /zebra/test_zebra_services_addr
 /zebra/test_zebra_services_entry
 /zebra/test_zebra_services_step
+/zebra/test_zebra_vrrp_group
 /zebra/test_zebra_evpn_lease
 /zebra/test_zebra_evpn_mh
 /zebra/test_zebra_evpn_mh_dp
@@ -428,3 +431,7 @@ frr_northbound*
 /zebra/test_zebra_rnh_ask
 /zebra/test_zebra_rnh_key
 /zebra/test_zebra_rnh_word
+/zebra/test_vown
+/zebra/test_vown_name
+/zebra/test_vown_wire
+/zebra/test_zebra_end

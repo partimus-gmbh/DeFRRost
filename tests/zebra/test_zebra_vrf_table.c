@@ -361,11 +361,9 @@ static void zebra_ends_at_the_start(void)
 	rib_add_finished_startup();
 
 	atomic_store_explicit(&zrouter.in_shutdown, true, memory_order_relaxed);
-	for (enum who who = DEF; who <= RED; who++) {
-		if (routes_stay)
-			SET_FLAG(zvrf_of(who)->flags, ZEBRA_VRF_RETAIN);
+	zrouter.routes_stay = routes_stay;
+	for (enum who who = DEF; who <= RED; who++)
 		vrf_disable(vrf_lookup_by_id(vrfs[who].vrf_id));
-	}
 	queue_waits = false;
 	settle();
 	check(routes_stay ? "end of zebra at its start, its routes stay: the start is not finished"

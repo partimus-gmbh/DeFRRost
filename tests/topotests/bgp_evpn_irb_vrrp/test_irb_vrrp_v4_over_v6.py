@@ -338,11 +338,12 @@ def check_over6(tgen, master, dual=True, routes="mac-ip", extra=None, other="bac
         v6 = v4 = None
         if role != "initialize":
             v6 = vrrpd_instance(node, "ipv6").get("status")
-            v4 = vrrpd_instance(node, "ipv4").get("status")
+            v4 = vrrpd_instance(node, "ipv4")
+            v4 = (v4.get("status"), v4.get("advertisementFamily"))
         if role != "initialize" and (
-            v6 != role.capitalize() or v4 not in (None, "Initialize")
+            v6 != role.capitalize() or v4 != (role.capitalize(), "ipv6")
         ):
-            return "%s: vrrpd v6 %s, v4 %s, expected %s and no IPv4 instance" % (
+            return "%s: vrrpd v6 %s, v4 %s, expected %s, IPv4 with it over IPv6" % (
                 gw,
                 v6,
                 v4,

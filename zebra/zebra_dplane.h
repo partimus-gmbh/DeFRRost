@@ -257,6 +257,9 @@ enum dplane_op_e {
 
 	/* the neighbor row of an address on an SVI is to be as wished */
 	DPLANE_OP_NEIGH_SET,
+
+	/* a macvlan of zebra's own is made, set up or deleted */
+	DPLANE_OP_MACVLAN,
 };
 
 /* Operational status of Bridge Ports */
@@ -852,6 +855,8 @@ dplane_ctx_get_pw_backup_nhg(const struct zebra_dplane_ctx *ctx);
 uint32_t dplane_ctx_get_intf_metric(const struct zebra_dplane_ctx *ctx);
 void dplane_ctx_set_intf_metric(struct zebra_dplane_ctx *ctx, uint32_t metric);
 uint32_t dplane_ctx_get_intf_pd_reason_val(const struct zebra_dplane_ctx *ctx);
+/* The bits of the reason that a request is about, 0: FRR's own one, and what they become */
+uint32_t dplane_ctx_get_intf_pd_reasons(const struct zebra_dplane_ctx *ctx, uint32_t *value);
 void dplane_ctx_set_intf_pd_reason_val(struct zebra_dplane_ctx *ctx, bool val);
 bool dplane_ctx_intf_is_protodown(const struct zebra_dplane_ctx *ctx);
 uint32_t dplane_ctx_get_intf_pd_seq(const struct zebra_dplane_ctx *ctx);
@@ -1186,6 +1191,9 @@ enum zebra_dplane_result dplane_intf_addr_request(const struct interface *ifp,
  */
 enum zebra_dplane_result dplane_intf_protodown(const struct interface *ifp, bool down,
 					       bool frr_reason, uint32_t seq);
+/* The same with the bits of the reason, mask is not 0: they become what value has of them */
+enum zebra_dplane_result dplane_intf_protodown_bits(const struct interface *ifp, bool down,
+						    uint32_t mask, uint32_t value, uint32_t seq);
 /*
  * Look at ifp's protodown in the kernel. The look shows what every request
  * made before it did, and nothing of those after it. The answer goes from the
@@ -1198,6 +1206,31 @@ enum zebra_dplane_result dplane_intf_protodown(const struct interface *ifp, bool
  */
 enum zebra_dplane_result dplane_intf_protodown_read(const struct interface *ifp, uint32_t number);
 enum zebra_dplane_result dplane_intf_speed_get(const struct interface *ifp);
+
+/*
+ * A macvlan that zebra makes for itself. It is made in mode bridge and down: the kernel does
+ * not look at a protodown in that request. Set up, the kernel gives it no IPv6 address.
+ * The requests go in the order in which they are made, those for the protodown of the
+ * device too.
+ */
+enum dplane_macvlan_act {
+	DPLANE_MACVLAN_MAKE,
+	DPLANE_MACVLAN_UP,
+	DPLANE_MACVLAN_DELETE,
+};
+
+struct dplane_macvlan_ask {
+	enum dplane_macvlan_act act;
+	uint32_t number;   /* of the request, it comes back with the answer */
+	ifindex_t ifindex; /* for the log alone, the kernel is told the name */
+	char name[IFNAMSIZ]; /* the whole one. Where another device has it none is made */
+	/* what is to be made */
+	struct ethaddr mac;
+	ifindex_t parent;
+	ifindex_t master; /* the device of the VRF, 0: the default one */
+};
+extern enum zebra_dplane_result dplane_macvlan_ask(const struct dplane_macvlan_ask *ask);
+extern const struct dplane_macvlan_ask *dplane_ctx_get_macvlan(const struct zebra_dplane_ctx *ctx);
 
 /*
  * Enqueue tc link changes for the dataplane.
