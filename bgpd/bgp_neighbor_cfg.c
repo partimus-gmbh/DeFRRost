@@ -609,17 +609,6 @@ enum bgp_cfg_result bgp_neighbor_interface_set(struct bgp *bgp, const char *conf
 
 		if (v6only)
 			peer_flag_set(peer, PEER_FLAG_IFPEER_V6ONLY);
-
-		/* Request zebra to initiate IPv6 RAs on this interface. We do
-		 * this
-		 * any unnumbered peer in order to not worry about run-time
-		 * transitions
-		 * (e.g., peering is initially IPv4, but the IPv4 /30 or /31
-		 * address
-		 * gets deleted later etc.)
-		 */
-		if (peer->ifp)
-			bgp_zebra_initiate_radv(bgp, peer);
 	}
 
 	if ((v6only && !CHECK_FLAG(peer->flags, PEER_FLAG_IFPEER_V6ONLY)) ||
@@ -769,9 +758,6 @@ enum bgp_cfg_result bgp_listen_follow(struct bgp *bgp, enum bgp_cfg_result resul
 /* The body of upstream FRR's no_neighbor and no_neighbor_interface_config (bgp_vty.c). */
 static void bgp_neighbor_interface_delete(struct peer *peer)
 {
-	/* Request zebra to terminate IPv6 RAs on this interface. */
-	if (peer->ifp)
-		bgp_zebra_terminate_radv(peer->bgp, peer);
 	bgp_neighbor_delete_with_doppelganger(peer);
 }
 
@@ -786,9 +772,6 @@ enum bgp_cfg_result bgp_neighbor_address_unset(struct bgp *bgp, union sockunion 
 	if (peer) {
 		if (peer_dynamic_neighbor(peer))
 			return bgp_neighbor_dynamic_rule(true, out);
-
-		if (CHECK_FLAG(peer->flags, PEER_FLAG_CAPABILITY_ENHE))
-			bgp_zebra_terminate_radv(peer->bgp, peer);
 
 		bgp_neighbor_delete_with_doppelganger(peer);
 	}

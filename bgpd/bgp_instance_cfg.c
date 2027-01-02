@@ -35,6 +35,7 @@
 #include "bgpd/bgp_session_hold.h"
 #include "bgpd/bgp_updgrp.h"
 #include "bgpd/bgp_zebra.h"
+#include "bgpd/bgp_ra_pass.h"
 
 /* A flag of the instance, nothing else. */
 
@@ -1313,6 +1314,7 @@ enum bgp_cfg_result bgp_instance_default_afi_safi_unset(struct bgp *bgp, afi_t a
 enum bgp_cfg_result bgp_instance_ipv6_auto_ra_set(struct bgp *bgp)
 {
 	UNSET_FLAG(bgp->flags, BGP_FLAG_IPV6_NO_AUTO_RA);
+	bgp_ra_schedule();
 
 	return BGP_CFG_OK;
 }
@@ -1320,6 +1322,7 @@ enum bgp_cfg_result bgp_instance_ipv6_auto_ra_set(struct bgp *bgp)
 enum bgp_cfg_result bgp_instance_ipv6_auto_ra_unset(struct bgp *bgp)
 {
 	SET_FLAG(bgp->flags, BGP_FLAG_IPV6_NO_AUTO_RA);
+	bgp_ra_schedule();
 
 	return BGP_CFG_OK;
 }

@@ -281,12 +281,19 @@ struct rtadvconf {
 
 	uint8_t inFastRexmit; /* True if we're rexmits faster than usual */
 
-	/* Track if RA was configured by BGP or by the Operator or both */
+	/*
+	 * Who asks for RAs here: each client by a bit of its own, and the
+	 * operator. They go on while one of them asks.
+	 */
 	uint8_t ra_configured;	   /* Was RA configured? */
 #define BGP_RA_CONFIGURED (1 << 0) /* BGP configured RA? */
 #define VTY_RA_CONFIGURED (1 << 1) /* Operator configured RA? */
 #define VTY_RA_INTERVAL_CONFIGURED                                             \
 	(1 << 2)		  /* Operator configured RA interval */
+/* VRRP configured RA? */
+#define VRRP_RA_CONFIGURED (1 << 3)
+/* a client configured RA */
+#define CLIENT_RA_CONFIGURED (BGP_RA_CONFIGURED | VRRP_RA_CONFIGURED)
 	int NumFastReXmitsRemain; /* Loaded first with number of fast
 				     rexmits to do */
 

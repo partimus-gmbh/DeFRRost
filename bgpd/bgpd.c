@@ -66,6 +66,7 @@
 #include "bgpd/bgp_vty.h"
 #include "bgpd/bgp_mpath.h"
 #include "bgpd/bgp_nht.h"
+#include "bgpd/bgp_ra_pass.h"
 #include "bgpd/bgp_nhg.h"
 #include "bgpd/bgp_updgrp.h"
 #include "bgpd/bgp_bfd.h"
@@ -2688,6 +2689,7 @@ struct peer *peer_create(union sockunion *su, const char *conf_if, struct bgp *b
 	peer = peer_lock(peer); /* bgp peer list reference */
 	peer->group = group;
 	listnode_add_sort(bgp->peer, peer);
+	bgp_ra_schedule();
 
 	if (config_node)
 		SET_FLAG(peer->flags, PEER_FLAG_CONFIG_NODE);
@@ -3771,6 +3773,7 @@ int peer_delete(struct peer *peer)
 
 	bgp = peer->bgp;
 	accept_peer = !peer_is_config_node(peer);
+	bgp_ra_schedule();
 
 	bgp_soft_reconfig_table_task_cancel(bgp, NULL, peer);
 
@@ -4085,8 +4088,10 @@ static void peer_group2peer_config_copy(struct peer_group *group,
 
 	/* capability extended-nexthop apply */
 	if (!CHECK_FLAG(peer->flags_override, PEER_FLAG_CAPABILITY_ENHE))
-		if (CHECK_FLAG(conf->flags, PEER_FLAG_CAPABILITY_ENHE))
+		if (CHECK_FLAG(conf->flags, PEER_FLAG_CAPABILITY_ENHE)) {
 			SET_FLAG(peer->flags, PEER_FLAG_CAPABILITY_ENHE);
+			bgp_ra_schedule();
+		}
 
 	/* capability software-version apply */
 	if (!CHECK_FLAG(peer->flags_override, PEER_FLAG_CAPABILITY_SOFT_VERSION_OLD))
@@ -4167,15 +4172,6 @@ int peer_group_remote_as(struct bgp *bgp, const char *group_name, as_t *as,
 		/* Skip peers with an explicit per-peer remote-as override */
 		if (CHECK_FLAG(peer->flags_override, PEER_FLAG_REMOTE_AS))
 			continue;
-		/*
-		 * Re-initiate RA for BGP unnumbered peers when peer group gets
-		 * remote-as configured. This ensures RA is restored after
-		 * the removal of the group's remote-as terminated it
-		 */
-		if (peer->conf_if && peer->ifp &&
-		    CHECK_FLAG(peer->flags, PEER_FLAG_CAPABILITY_ENHE))
-			bgp_zebra_initiate_radv(peer->bgp, peer);
-
 		if (((peer->as_type == AS_SPECIFIED) && peer->as != *as) ||
 		    (peer->as_type != as_type)) {
 			peer_as_change(peer, *as, as_type, as_str);
@@ -4242,9 +4238,6 @@ int peer_group_delete(struct peer_group *group)
 
 	for (ALL_LIST_ELEMENTS(group->peer, node, nnode, peer)) {
 		other = peer->doppelganger;
-
-		if (CHECK_FLAG(peer->flags, PEER_FLAG_CAPABILITY_ENHE))
-			bgp_zebra_terminate_radv(bgp, peer);
 
 		peer_delete(peer);
 		if (other && other->connection->status != Deleted) {
@@ -4824,6 +4817,7 @@ void bgp_vrf_unlink(struct bgp *bgp, struct vrf *vrf)
 		bgp_gr_relation_ends(bgp);
 	}
 	bgp->vrf_id = VRF_UNKNOWN;
+	bgp_ra_schedule();
 	/* the aggregates over routes of peers that are still there */
 	bgp_aggregate_route_all(bgp);
 	if (vrf->info == (void *)bgp) {
@@ -5335,9 +5329,6 @@ int bgp_delete(struct bgp *bgp)
 
 	while (listcount(bgp->peer)) {
 		peer = listnode_head(bgp->peer);
-		if (peer->ifp || CHECK_FLAG(peer->flags, PEER_FLAG_CAPABILITY_ENHE))
-			bgp_zebra_terminate_radv(peer->bgp, peer);
-
 		if (BGP_PEER_GRACEFUL_RESTART_CAPABLE(peer)) {
 			if (bgp_debug_neighbor_events(peer))
 				zlog_debug("%pBP configured Graceful-Restart, skipping unconfig notification",
@@ -6495,29 +6486,14 @@ static int peer_flag_modify(struct peer *peer, uint64_t flag, int set)
 	else
 		COND_FLAG(peer->flags, flag, set);
 
+	/* the peer's or its group's members' interfaces need RAs with it */
+	if (flag == PEER_FLAG_CAPABILITY_ENHE)
+		bgp_ra_schedule();
+
 	/* Check if handling a regular peer. */
 	if (!CHECK_FLAG(peer->sflags, PEER_STATUS_GROUP)) {
 		/* Update flag override state accordingly. */
 		COND_FLAG(peer->flags_override, flag, set != invert);
-
-		/*
-		 * For the extended next-hop encoding flag we need to turn RAs
-		 * on if flag is being set, but only turn RAs off if the flag
-		 * is being unset on this peer and if this peer is a member of a
-		 * peer-group, the peer-group also doesn't have the flag set.
-		 */
-		if (flag == PEER_FLAG_CAPABILITY_ENHE) {
-			if (set) {
-				bgp_zebra_initiate_radv(peer->bgp, peer);
-			} else if (peer_group_active(peer)) {
-				if (!CHECK_FLAG(peer->group->conf->flags,
-						flag) &&
-				    !peer->conf_if)
-					bgp_zebra_terminate_radv(peer->bgp,
-								 peer);
-			} else
-				bgp_zebra_terminate_radv(peer->bgp, peer);
-		}
 
 		if ((flag == PEER_FLAG_SHUTDOWN) && set)
 			peer_set_last_reset(peer, PEER_DOWN_USER_SHUTDOWN);
@@ -6555,10 +6531,6 @@ static int peer_flag_modify(struct peer *peer, uint64_t flag, int set)
 
 		/* Update flag on peer-group member. */
 		COND_FLAG(member->flags, flag, set != member_invert);
-
-		if (flag == PEER_FLAG_CAPABILITY_ENHE && !member->conf_if)
-			set ? bgp_zebra_initiate_radv(member->bgp, member)
-			    : bgp_zebra_terminate_radv(member->bgp, member);
 
 		if ((flag == PEER_FLAG_SHUTDOWN) && set)
 			peer_set_last_reset(member, PEER_DOWN_USER_SHUTDOWN);
@@ -10234,6 +10206,9 @@ void bgp_instances_end(void)
 	if (bgp_default)
 		bgp_delete(bgp_default);
 	vpn_leak_hold_release();
+
+	/* the connection to zebra is still there */
+	bgp_ra_finish();
 }
 
 /*

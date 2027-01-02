@@ -138,6 +138,10 @@ bgpd/bgp_path_walk.c
 bgpd/bgp_path_walk.h
 bgpd/bgp_profile.c
 bgpd/bgp_profile.h
+bgpd/bgp_ra.c
+bgpd/bgp_ra.h
+bgpd/bgp_ra_pass.c
+bgpd/bgp_ra_pass.h
 bgpd/bgp_rd_entry.c
 bgpd/bgp_rd_entry.h
 bgpd/bgp_rd_index.c
@@ -454,6 +458,7 @@ tests/bgpd/test_bgp_peer_timers.c
 tests/bgpd/test_bgp_prefix_out_count.c
 tests/bgpd/test_bgp_process_queue.c
 tests/bgpd/test_bgp_profile_defaults.c
+tests/bgpd/test_bgp_ra.c
 tests/bgpd/test_bgp_rd_assign.c
 tests/bgpd/test_bgp_rd_entry_model.c
 tests/bgpd/test_bgp_rd_table_release.c

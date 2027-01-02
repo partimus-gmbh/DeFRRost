@@ -44,6 +44,7 @@
 #include "bgpd/bgp_mpath.h"
 #include "bgpd/bgp_nexthop.h"
 #include "bgpd/bgp_nht.h"
+#include "bgpd/bgp_ra_pass.h"
 #include "bgpd/bgp_nhc.h"
 #include "bgpd/bgp_nhg.h"
 #include "bgpd/bgp_bfd.h"
@@ -114,10 +115,7 @@ static int bgp_router_id_update(ZAPI_CALLBACK_ARGS)
 	return 0;
 }
 
-/* Set or clear interface on which unnumbered neighbor is configured. This
- * would in turn cause BGP to initiate or turn off IPv6 RAs on this
- * interface.
- */
+/* Set or clear the interface of the unnumbered neighbors configured on it */
 static void bgp_update_interface_nbrs(struct bgp *bgp, struct interface *ifp,
 				      struct interface *upd_ifp)
 {
@@ -125,15 +123,8 @@ static void bgp_update_interface_nbrs(struct bgp *bgp, struct interface *ifp,
 	struct peer *peer;
 
 	for (ALL_LIST_ELEMENTS(bgp->peer, node, nnode, peer)) {
-		if (peer->conf_if && (strcmp(peer->conf_if, ifp->name) == 0)) {
-			if (upd_ifp) {
-				peer->ifp = upd_ifp;
-				bgp_zebra_initiate_radv(bgp, peer);
-			} else {
-				bgp_zebra_terminate_radv(bgp, peer);
-				peer->ifp = upd_ifp;
-			}
-		}
+		if (peer->conf_if && (strcmp(peer->conf_if, ifp->name) == 0))
+			peer->ifp = upd_ifp;
 	}
 }
 
@@ -232,6 +223,7 @@ static int bgp_ifp_destroy(struct interface *ifp)
 	}
 
 	bgp_mac_del_mac_entry(ifp);
+	bgp_ra_interface_gone(ifp);
 
 	return 0;
 }
@@ -2989,53 +2981,6 @@ void bgp_zebra_instance_deregister(struct bgp *bgp)
 		bgp_zebra_default_router_id_register();
 }
 
-void bgp_zebra_initiate_radv(struct bgp *bgp, struct peer *peer)
-{
-	uint32_t ra_interval = BGP_UNNUM_DEFAULT_RA_INTERVAL;
-
-	if (CHECK_FLAG(bgp->flags, BGP_FLAG_IPV6_NO_AUTO_RA))
-		return;
-
-	/* Don't try to initiate if we're not connected to Zebra */
-	if (bgp_zclient->sock < 0)
-		return;
-
-	frrtrace(3, frr_bgp, bgp_zebra_radv_operation, 1, bgp->vrf_id, peer->host);
-	if (BGP_DEBUG(zebra, ZEBRA))
-		zlog_debug("%u: Initiating RA for peer %s", bgp->vrf_id,
-			   peer->host);
-
-	/*
-	 * If unnumbered peer (peer->ifp) call thru zapi to start RAs.
-	 * If we don't have an ifp pointer, call function to find the
-	 * ifps for a numbered enhe peer to turn RAs on.
-	 */
-	peer->ifp ? zclient_send_interface_radv_req(bgp_zclient, bgp->vrf_id,
-						    peer->ifp, 1, ra_interval)
-		  : bgp_nht_reg_enhe_cap_intfs(peer);
-}
-
-void bgp_zebra_terminate_radv(struct bgp *bgp, struct peer *peer)
-{
-	/* Don't try to terminate if we're not connected to Zebra */
-	if (bgp_zclient->sock < 0)
-		return;
-
-	frrtrace(3, frr_bgp, bgp_zebra_radv_operation, 2, bgp->vrf_id, peer->host);
-	if (BGP_DEBUG(zebra, ZEBRA))
-		zlog_debug("%u: Terminating RA for peer %s", bgp->vrf_id,
-			   peer->host);
-
-	/*
-	 * If unnumbered peer (peer->ifp) call thru zapi to stop RAs.
-	 * If we don't have an ifp pointer, call function to find the
-	 * ifps for a numbered enhe peer to turn RAs off.
-	 */
-	peer->ifp ? zclient_send_interface_radv_req(bgp_zclient, bgp->vrf_id,
-						    peer->ifp, 0, 0)
-		  : bgp_nht_dereg_enhe_cap_intfs(peer);
-}
-
 static int rule_notify_owner(ZAPI_CALLBACK_ARGS)
 {
 	uint32_t seqno, priority, unique;
@@ -3605,6 +3550,8 @@ static void bgp_zebra_connected(struct zclient *zclient)
 	safi_t safi;
 
 	zclient_num_connects++; /* increment even if not responding */
+	if (zclient_num_connects == 1)
+		bgp_ra_settle_wait();
 
 	/* Send the client registration */
 	bfd_client_sendmsg(zclient, ZEBRA_BFD_CLIENT_REGISTER, VRF_DEFAULT);
@@ -3712,6 +3659,7 @@ static void bgp_zebra_disconnected(struct zclient *zclient)
 
 	/* zebra forgets the route notifications of this connection */
 	bm->route_notify_requested = false;
+	bgp_ra_zebra_lost();
 
 	/*
 	 * and the MPLS entries it holds: VRF labels, next-hop labels, swaps;
@@ -4179,6 +4127,7 @@ static int bgp_ifp_create(struct interface *ifp)
 	 * to the hash table as the tenant VRF might not have the BGP instance.
 	 */
 	bgp_mac_add_mac_entry(ifp);
+	bgp_ra_interface_reported(ifp);
 
 	bgp = ifp->vrf->info;
 	if (!bgp)

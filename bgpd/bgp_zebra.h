@@ -79,11 +79,7 @@ extern void bgp_zebra_announce_table_all_subtypes(struct bgp *bgp, afi_t afi,
 						  safi_t safi);
 
 /* Withdraw all entries of any subtype in a BGP instances RIB table from Zebra */
-extern void bgp_zebra_withdraw_table_all_subtypes(struct bgp *bgp, afi_t afi,
-						  safi_t safi);
-
-extern void bgp_zebra_initiate_radv(struct bgp *bgp, struct peer *peer);
-extern void bgp_zebra_terminate_radv(struct bgp *bgp, struct peer *peer);
+extern void bgp_zebra_withdraw_table_all_subtypes(struct bgp *bgp, afi_t afi, safi_t safi);
 
 extern void bgp_zebra_instance_register(struct bgp *bgp);
 extern void bgp_zebra_instance_deregister(struct bgp *bgp);

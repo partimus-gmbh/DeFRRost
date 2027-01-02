@@ -990,11 +990,11 @@ TRACEPOINT_LOGLEVEL(frr_bgp, bgp_zebra_dup_addr_detection, TRACE_INFO)
 TRACEPOINT_EVENT(
 	frr_bgp,
 	bgp_zebra_radv_operation,
-	TP_ARGS(uint8_t, location, vrf_id_t, vrf_id, const char *, peer_host),
+	TP_ARGS(uint8_t, location, vrf_id_t, vrf_id, const char *, interface),
 	TP_FIELDS(
 		ctf_integer(uint8_t, location, location)
 		ctf_integer(vrf_id_t, vrf_id, vrf_id)
-		ctf_string(peer_host, peer_host)
+		ctf_string(interface, interface)
 	)
 )
 TRACEPOINT_LOGLEVEL(frr_bgp, bgp_zebra_radv_operation, TRACE_INFO)
