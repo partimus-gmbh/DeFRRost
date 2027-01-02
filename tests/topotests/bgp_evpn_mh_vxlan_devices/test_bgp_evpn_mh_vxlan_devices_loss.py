@@ -48,6 +48,7 @@ from mh_devices_common import (  # noqa: E402
     stop,
 )
 from mh_df_common import role  # noqa: E402
+from mh_df_filters import NON_DF_DROP, filters  # noqa: E402
 from mh_host_common import bond, host_bond, told, traffic  # noqa: E402
 from mh_leaf_common import (  # noqa: E402
     LONG,
@@ -280,11 +281,9 @@ def test_what_is_lost(mode, es_mode, event, record_property):
     leaf2_serves()
 
 
-def test_a_static_bond(record_property):
-    """Such a host speaks no LACP and hears nothing of a stop. It goes on sending to leaf2 in any
-    case, so zebra has nothing to give up, and leaf1 takes the broadcasts over behind the end.
-    """
-    leaf = running().gears["leaf2"]
+def _static_bond(leaf, ends, record_property):
+    """What a host without LACP loses when leaf2 ends in this way and starts again. The
+    broadcasts to it that came twice."""
     host_bond("balance-xor")
     set_delay(leaf, LONG)
     with leaf2_elected():
@@ -295,7 +294,7 @@ def test_a_static_bond(record_property):
     file_is(leaf, False)
 
     def _event():
-        assert stop_all(leaf) is None
+        ends()
         topotest.sleep(5, "nobody is there")
         leaf.start()
         _serves(leaf)
@@ -310,6 +309,40 @@ def test_a_static_bond(record_property):
     topotest.logger.info("balance-xor all-active stop: %s", lost)
     assert lost["broadcast to the host"] <= LACP + LINK, lost
     assert lost["unicast to the host"] <= ROUTES, lost
+    return back["broadcast"]["twice"]
+
+
+def test_a_static_bond(record_property):
+    """Such a host speaks no LACP and hears nothing of a stop. It goes on sending to leaf2 in any
+    case, so zebra has nothing to give up, and leaf1 takes the broadcasts over behind the end.
+    """
+    leaf = running().gears["leaf2"]
+
+    def _ends():
+        assert stop_all(leaf) is None
+
+    _static_bond(leaf, _ends, record_property)
+
+
+def test_a_block_that_zebra_left(record_property):
+    """bgpd ends first, so zebra blocks the broadcasts at the port and leaves the filter there at
+    its own end. The next zebra takes it away as soon as its bgpd says that leaf2 forwards: leaf1
+    ends then, and nobody else lets them through."""
+    leaf = running().gears["leaf2"]
+
+    def _blocked():
+        return NON_DF_DROP in filters(leaf, [ES_IF])
+
+    def _ends():
+        assert not _blocked()
+        leaf.net.stopRouterDaemons("bgpd")
+        topotest.expect_within(_blocked, True, 10, "the port is blocked")
+        assert stop_all(leaf) is None
+        assert _blocked()
+
+    twice = _static_bond(leaf, _ends, record_property)
+    assert not twice, twice
+    topotest.expect_within(_blocked, False, 10, "the port is not blocked")
 
 
 if __name__ == "__main__":

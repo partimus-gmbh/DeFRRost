@@ -62,12 +62,14 @@ struct zevpn_role_facts {
 	bool bypass;
 	bool up;
 	/*
-	 * The EVIs at the port, those bgpd was told of, those it has a word for, and
-	 * those this node forwards for
+	 * The EVIs at the port, those bgpd was told of, those it has a word for, those of
+	 * them whose word is kept from a session that is over, and those this node
+	 * forwards for
 	 */
 	unsigned int evis;
 	unsigned int evis_announced;
 	unsigned int evis_said;
+	unsigned int evis_kept;
 	unsigned int evis_forwarding;
 	unsigned int peer_count;
 	const struct zevpn_role_peer *peers;
@@ -79,6 +81,8 @@ struct zevpn_role_answer {
 	enum zevpn_role_reason reason;
 	/* it is not, but it is for some of the EVIs (zebra_evpn_es_dp_answers()) */
 	bool some;
+	/* ELECTED, each EVI at the port has a word, and none is kept from a session that is over */
+	bool said_all;
 	/*
 	 * The split horizon peers, those with an ES route: broadcast that comes
 	 * from them does not go to the port, whatever the role is. Above ES_VTEP_MAX_CNT there are too
@@ -650,7 +654,8 @@ struct zevpn_dp_loop {
 	/*
 	 * The start: filters nobody wants yet are kept until it is over, for a peer that
 	 * is still to be heard of. The drop by index is for one peer alone: it goes when
-	 * that one was heard of and has left the segment.
+	 * that one was heard of and has left the segment. The drops of a node that is not
+	 * DF are for one port: they go when bgpd has said all of that.
 	 */
 	bool start_over;
 	/* a darr, of the start alone. In doubt a peer is not in it, and its drop stays */
