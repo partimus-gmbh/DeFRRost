@@ -315,6 +315,7 @@ static void zebra_evpn_neigh_words_end(struct zebra_neigh *n)
 	n->asked = 0;
 	n->now = (struct zaddr_verdict){};
 	zaddr_hold_ends(n);
+	zaddr_ask_ends(n);
 	zebra_evpn_sync_neigh_static_chg(n, was_static, false, __func__);
 }
 
@@ -407,6 +408,7 @@ int zebra_evpn_neigh_del(struct zebra_evpn *zevpn, struct zebra_neigh *n)
 	event_cancel(&n->dad_ip_auto_recovery_timer);
 
 	zaddr_hold_ends(n);
+	zaddr_ask_ends(n);
 
 	/* Free the VNI hash entry and allocated memory. */
 	zebra_neigh_db_del(zevpn->neigh_table, n);
@@ -864,6 +866,8 @@ static void zebra_evpn_local_neigh_learn(struct zebra_evpn *zevpn, struct interf
 				n->host_permanent = spoke == ZADDR_SPOKE_PERMANENT;
 				n->host = host;
 				n->host_router = is_router;
+				if (spoke == ZADDR_SPOKE)
+					zaddr_host_answered(n);
 				zebra_evpn_local_neigh_update_log(n, "heard");
 				zaddr_look(zevpn, ip);
 				return;
@@ -1652,7 +1656,7 @@ void zebra_evpn_neigh_del_ip(struct zebra_evpn *zevpn, const struct ipaddr *ip)
 		return;
 	}
 	if (n)
-		n->host = ZADDR_HOST_NONE;
+		zaddr_row_ended(n);
 	zaddr_look(zevpn, ip);
 }
 

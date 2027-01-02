@@ -255,6 +255,9 @@ static void facts_l2(struct zneigh_facts *facts, struct zebra_evpn *zevpn, const
 	facts->in_reach = zaddr_host_in_reach(n);
 	facts->elsewhere = n->host == ZADDR_HOST_ANSWERED && !zaddr_host_answers(n);
 	facts->announced = n->host == ZADDR_HOST_CLAIMED || n->host == ZADDR_HOST_CONTESTS;
+	facts->shared = zaddr_host_is_shared(n);
+	facts->question = n->ask.state == ZASK_TURN ? n->ask.number : 0;
+	facts->questioned = n->ask.state == ZASK_TURN || n->ask.state == ZASK_OUT;
 }
 
 /* ---- what the table asks for ---- */
@@ -302,12 +305,16 @@ static uint32_t call_send(void *arg, const struct zfdb_key *key, const struct zn
 {
 	static const char *const wants[] = { "none", "the kernel's own", "remote", "synchronized",
 					     "empty" };
+	uint32_t request;
 
 	if (IS_ZEBRA_DEBUG_VXLAN || IS_ZEBRA_DEBUG_EVPN_MH_NEIGH)
 		zlog_debug("neighbor row of %pIA on %u: %s MAC %pEA%s, refused MAC %pEA", &key->ip,
 			   key->ifindex, wants[wish->want], &wish->mac,
 			   wish->router ? " router" : "", &wish->refused);
-	return zevpn_req_neigh(rows.req_class, key, wish);
+	request = zevpn_req_neigh(rows.req_class, key, wish);
+	if (request && wish->question)
+		zaddr_question_sent(wish->question);
+	return request;
 }
 
 static void call_forget(void *arg, uint32_t request)
@@ -345,6 +352,22 @@ static void call_refused(void *arg, const struct zfdb_key *key, const struct zne
 		  safe_strerror(err));
 }
 
+static void call_question_over(void *arg, const struct zfdb_key *key, uint32_t question,
+			       const struct zfdb_dev_result *result)
+{
+	const struct interface *svi = if_lookup_by_index_per_ns(zebra_ns_get(), key->ifindex);
+	struct zebra_evpn *zevpn = svi ? l2_on(svi) : NULL;
+	enum zask_event event = ZASK_EV_LEFT;
+
+	if (!zevpn)
+		return;
+	if (!result || zfdb_dev_failed(result->outcome) || result->unasked)
+		event = ZASK_EV_FAILED;
+	else if (result->questioned)
+		event = ZASK_EV_SENT;
+	zaddr_question_over(zevpn, &key->ip, question, event);
+}
+
 static const struct zneigh_calls calls = {
 	.now = call_now,
 	.device_lives = call_device_lives,
@@ -355,12 +378,15 @@ static const struct zneigh_calls calls = {
 	.start_over = call_start_over,
 	.send = call_send,
 	.refused = call_refused,
+	.question_over = call_question_over,
 };
 
 static void answered(uint32_t id, struct zebra_dplane_ctx *ctx, void *arg)
 {
 	const struct dplane_neigh_set *op = dplane_ctx_get_neigh_set(ctx);
 
+	if (op->wish.question)
+		zaddr_question_ended(op->wish.question);
 	zneigh_table_answer(&rows.table, &op->key, id, &op->result);
 }
 
@@ -525,6 +551,9 @@ static void news(struct zebra_evpn *zevpn, struct interface *ifp, const struct i
 	case ZNEIGH_NEWS_GONE:
 		zebra_evpn_neigh_del_ip(zevpn, ip);
 		break;
+	case ZNEIGH_NEWS_NO_ANSWER:
+		zaddr_host_answers_not(zevpn, ip, row->whose != ZNEIGH_NOBODYS);
+		break;
 	}
 }
 
@@ -538,9 +567,12 @@ static void note_heard(struct zebra_evpn *zevpn, const struct ipaddr *ip,
 		n->heard = *row;
 }
 
-void zneigh_row_heard(struct interface *ifp, const struct ipaddr *ip, const struct zneigh_row *row)
+void zneigh_row_heard(struct interface *ifp, const struct ipaddr *ip, const struct zneigh_row *told)
 {
 	static const struct ethaddr none;
+	static const struct zneigh_row no_row;
+	/* why nobody has the address any more is news of the host, for the rest it is no row */
+	const struct zneigh_row *row = told->whose == ZNEIGH_NOBODYS ? &no_row : told;
 	enum zneigh_news what = ZNEIGH_NEWS_NONE;
 	const struct zneigh_obj *obj;
 	enum zaddr_host host;
@@ -573,7 +605,8 @@ void zneigh_row_heard(struct interface *ifp, const struct ipaddr *ip, const stru
 			zebra_evpn_adv_settle(zevpn);
 		zaddr_take_turn(zevpn, ip);
 		facts_l2(&facts, zevpn, ip, &none, &row->mac);
-		facts.at_segment = host_at_segment(zevpn, &row->mac);
+		if (row->whose != ZNEIGH_NOBODYS)
+			facts.at_segment = host_at_segment(zevpn, &row->mac);
 		/* the bridge tells of the host's MAC before the SVI hears the host */
 		if ((row->whose == ZNEIGH_REMOTE || row->whose == ZNEIGH_SYNC) &&
 		    facts.kind == ZNEIGH_KIND_REMOTE && memcmp(&row->mac, &facts.mac, ETH_ALEN))
@@ -581,7 +614,7 @@ void zneigh_row_heard(struct interface *ifp, const struct ipaddr *ip, const stru
 		obj = zneigh_table_find(table, &key);
 		if (zneigh_is_old(&facts, row, obj))
 			return;
-		what = zneigh_news(&facts, row, obj);
+		what = zneigh_news(&facts, told, obj);
 		n = zebra_evpn_neigh_lookup(zevpn, ip);
 		host = zneigh_host_word(&facts, row, obj, what, n ? n->host : ZADDR_HOST_NONE);
 		/* before the news, which can ask for it, and for an entry that they make */

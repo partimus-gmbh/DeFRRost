@@ -15,6 +15,7 @@ static bool host_word(const struct zaddr_facts *facts)
 	case ZADDR_HOST_WRITTEN:
 		return false;
 	case ZADDR_HOST_OLD:
+	case ZADDR_HOST_SILENT:
 	case ZADDR_HOST_CLAIMED:
 	case ZADDR_HOST_CONTESTS:
 	case ZADDR_HOST_ANSWERED:
@@ -30,7 +31,8 @@ static bool contests(const struct zaddr_facts *facts)
 	       !facts->route_hosts_mac;
 }
 
-static bool host_active(const struct zaddr_facts *facts)
+/* peer: a peer of the segment says that the host answers there */
+static bool host_active(const struct zaddr_facts *facts, bool peer)
 {
 	/* an answer that came over the network is none of a host here */
 	if (!host_word(facts) || !facts->host_at.at_node || !facts->host_at.port_up)
@@ -39,7 +41,9 @@ static bool host_active(const struct zaddr_facts *facts)
 		return false;
 	/* others can speak for a host of a segment, so it has to answer here */
 	if (facts->host_at.segment)
-		return facts->host == ZADDR_HOST_ANSWERED && facts->host_since;
+		return (facts->host == ZADDR_HOST_ANSWERED ||
+			(facts->host == ZADDR_HOST_SILENT && !peer)) &&
+		       facts->host_since;
 	/* nobody else can: a frame of the host says that it is there with its addresses */
 	return facts->host_at.heard || facts->host_since;
 }
@@ -102,15 +106,17 @@ struct zaddr_verdict zaddr_judge(const struct zaddr_facts *facts)
 	bool peer = facts->route == ZADDR_ROUTE_PEER &&
 		    peer_counts(&facts->route_at, facts->route_segment);
 	const bool claim = claim_stands(facts, peer);
-	bool active = host_active(facts), host = host_word(facts), held, moves;
+	bool active = host_active(facts, peer && facts->route_hosts_mac && !facts->proxy);
+	bool host = host_word(facts), held, moves;
 	struct zaddr_verdict verdict = {};
 
 	/*
 	 * A host that had answered goes with its MAC: it is said on while it is asked at its
 	 * new place. With no word for that time the network would go on to the old one
 	 */
-	moves = host && !active && facts->host == ZADDR_HOST_ANSWERED && facts->host_near &&
-		facts->host_at.segment && facts->host_at.port_up;
+	moves = host && !active &&
+		(facts->host == ZADDR_HOST_ANSWERED || facts->host == ZADDR_HOST_SILENT) &&
+		facts->host_near && facts->host_at.segment && facts->host_at.port_up;
 
 	if (facts->gateway) {
 		verdict.who = ZADDR_GATEWAY;

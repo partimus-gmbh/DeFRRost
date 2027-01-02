@@ -1,0 +1,184 @@
+# SPDX-License-Identifier: ISC
+#
+# Copyright (c) 2026 Robin Christ for partimus GmbH
+#
+
+"""
+hm of the segment says nothing by itself: what the leaves say of it meanwhile.
+
+hm answers when it is asked, and its answers go to the leaf of its active member. The
+spine sees which leaf announces it. A look every half second, so a gap of a second in
+which no leaf announces hm is found.
+"""
+
+import time
+
+from lib import topotest
+from lib.common_config import kill_router_daemons, start_router_daemons
+from lib.mgmt_edit import config, edit_ok
+from lib.topolog import logger
+
+from irb_mh_common import (
+    HM_BOND,
+    HM_IP,
+    HM_IP6,
+    HM_MAC,
+    LEAF_LO,
+    LEAVES,
+    case_config,
+    check_claimed,
+    ecomm,
+    expect,
+    hm_announce,
+    paths,
+    ping,
+    set_active,
+    type2,
+    vip6,
+)
+
+ADDRESSES = (HM_IP, HM_IP6)
+INSTANCES = "/frr-bgp:bgp/all-instances"
+
+# The longest time for which the kernel calls a neighbor REACHABLE
+AGE = 45
+# three questions of the kernel, a second apart, and the way to the spine
+ANSWER = 8
+
+
+def hold_time(leaf, seconds):
+    "None: the default, 18 minutes."
+    if seconds is None:
+        config(leaf, "configure terminal\nno evpn mh neigh-holdtime 1\n")
+    else:
+        config(leaf, "configure terminal\nevpn mh neigh-holdtime %d\n" % seconds)
+
+
+def configure_silent(tgen, seconds):
+    case_config(tgen, 1, 2)
+    for name in LEAVES:
+        leaf = tgen.gears[name]
+        # the kernel's collection takes no row of a silent host
+        topotest.neigh_gc_stale_time(leaf)
+        hold_time(leaf, seconds)
+
+
+def words(tgen, ip):
+    """What each leaf says of ip by the routes of the spine: None, proxy or active. A leaf
+    whose bgpd is away is not asked for its route distinguisher."""
+    said = {}
+    for leaf in LEAVES:
+        rd = "%s:100" % LEAF_LO[leaf]
+        routes = type2(tgen.gears["spine"], tgen.gears[leaf], 100, rd=rd) or {}
+        ps = paths(routes.get((HM_MAC, ip), {}))
+        said[leaf] = None
+        if ps:
+            proxy = all("Proxy" in ecomm(p) for p in ps)
+            said[leaf] = "proxy" if proxy else "active"
+    return said
+
+
+def heard_by(tgen, leaf):
+    "leaf alone says that hm answers there, the other one announces it for that"
+    other = "leaf2" if leaf == "leaf1" else "leaf1"
+    for ip in ADDRESSES:
+        said = words(tgen, ip)
+        if said != {leaf: "active", other: "proxy"}:
+            return "%s: %s, expected that %s hears it" % (ip, said, leaf)
+    return None
+
+
+def speaks_once(tgen, leaf):
+    "hm speaks to its gateways through its member to leaf, and not again by itself."
+    set_active(tgen, leaf)
+    hm_announce(tgen)
+    expect(ping, tgen.gears["hm"], vip6(100))
+    expect(heard_by, tgen, leaf, count=120)
+
+
+def watch(tgen, seconds, until=None):
+    """Look for seconds, or until until() is None. Returns what each leaf said with the
+    time of each change, and the longest time without anybody, by address."""
+    begin = time.monotonic()
+    said = {ip: None for ip in ADDRESSES}
+    gone_since = {ip: None for ip in ADDRESSES}
+    longest = {ip: 0.0 for ip in ADDRESSES}
+    log = []
+
+    while time.monotonic() - begin < seconds:
+        for ip in ADDRESSES:
+            now = words(tgen, ip)
+            at = time.monotonic() - begin
+            if now != said[ip]:
+                log.append("%5.1f s %s: %s" % (at, ip, now))
+                said[ip] = now
+            if any(now.values()):
+                gone_since[ip] = None
+                continue
+            if gone_since[ip] is None:
+                gone_since[ip] = at
+            longest[ip] = max(longest[ip], at - gone_since[ip] + 0.1)
+        if until and until() is None:
+            break
+        topotest.sleep(0.5, "hm says nothing")
+    logger.info("what the leaves said:\n%s", "\n".join(log))
+    return log, longest
+
+
+def stays_announced(tgen, seconds, what, until=None):
+    log, longest = watch(tgen, seconds, until)
+    assert not any(longest.values()), "%s: nobody announced hm for %s s:\n%s" % (
+        what,
+        longest,
+        "\n".join(log),
+    )
+    return log
+
+
+def answers(tgen, on):
+    "hm goes away without a word, or is back without one."
+    hm = tgen.gears["hm"]
+    hm.cmd_raises(
+        "ip link set dev %s arp %s && sysctl -qw net.ipv6.conf.%s.disable_ipv6=%d"
+        % (HM_BOND, "on" if on else "off", HM_BOND, 0 if on else 1)
+    )
+    if on:
+        hm.run("ip -6 addr add %s/64 dev %s nodad" % (HM_IP6, HM_BOND))
+        hm.run("ip -6 route add default via %s" % vip6(100))
+
+
+def restarts_gracefully(leaf):
+    spine = LEAF_LO["spine"]
+    shown = leaf.vtysh_cmd("show bgp neighbors %s json" % spine, isjson=True)
+    peer = shown.get(spine, {})
+    able = peer.get("neighborCapabilities", {}).get("gracefulRestart")
+    got = (peer.get("bgpState"), able)
+    return None if got == ("Established", "advertisedAndReceived") else str(got)
+
+
+def graceful(leaf, on):
+    "bgpd's routes stay at the spine while it restarts, or they do not."
+    if on:
+        restart = {"mode": "restarter", "preserve-forwarding-state": True}
+        tree = {"frr-bgp:bgp": {"all-instances": {"graceful-restart": restart}}}
+        edit_ok(leaf, "merge", "/frr-bgp:bgp", tree)
+        # the change starts the session anew
+        expect(restarts_gracefully, leaf, count=60)
+        return
+    for name in ("mode", "preserve-forwarding-state"):
+        edit_ok(leaf, "remove", "%s/graceful-restart/%s" % (INSTANCES, name))
+
+
+def restart(tgen, name, daemons, away, seconds, kept=False):
+    """The daemons of the leaf are away for away seconds. The hold time is not stored.
+    kept: the spine keeps the routes of the leaf meanwhile."""
+    kill_router_daemons(tgen, name, daemons, save_config=False)
+    try:
+        log = stays_announced(tgen, away, "%s of %s are away" % (daemons, name))
+        gone = [line for line in log if "'%s': None" % name in line]
+        assert bool(gone) != kept, "what the spine has of %s: %s" % (name, log)
+    finally:
+        start_router_daemons(tgen, name, daemons)
+        if "zebra" in daemons:
+            hold_time(tgen.gears[name], seconds)
+    return log

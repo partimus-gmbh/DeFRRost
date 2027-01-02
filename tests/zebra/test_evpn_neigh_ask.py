@@ -1,0 +1,54 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# Copyright (c) 2026 Robin Christ for partimus GmbH
+#
+import frrtest
+
+
+class TestEvpnNeighAsk(frrtest.TestMultiOut):
+    program = "./test_evpn_neigh_ask"
+
+
+TestEvpnNeighAsk.okfail(
+    "one gateway MAC, daemons: a host that is there stays announced"
+)
+TestEvpnNeighAsk.okfail("one gateway MAC, daemons: one node asks and hears the answer")
+TestEvpnNeighAsk.okfail("one gateway MAC, daemons: a host that is gone is withdrawn")
+TestEvpnNeighAsk.okfail("one gateway MAC, ports: a host that is there stays announced")
+TestEvpnNeighAsk.okfail("one gateway MAC, ports: one node asks and hears the answer")
+TestEvpnNeighAsk.okfail("one gateway MAC, ports: a host that is gone is withdrawn")
+TestEvpnNeighAsk.okfail("one gateway MAC: all blows at random")
+TestEvpnNeighAsk.okfail("one gateway MAC: any order at random")
+TestEvpnNeighAsk.okfail("one gateway MAC: fault is found: nobody asks")
+TestEvpnNeighAsk.okfail(
+    "one gateway MAC: fault is found: a missing answer ends the word"
+)
+TestEvpnNeighAsk.okfail("one gateway MAC: fault is found: the hold time ends the word")
+TestEvpnNeighAsk.okfail(
+    "one gateway MAC: fault is found: a failed row is a deleted one"
+)
+TestEvpnNeighAsk.okfail("one gateway MAC: fault is found: a port that is down hears")
+TestEvpnNeighAsk.okfail(
+    "one gateway MAC: fault is found: a peer that says less is no reason"
+)
+TestEvpnNeighAsk.okfail(
+    "a gateway MAC for each node, daemons: a host that is there stays announced"
+)
+TestEvpnNeighAsk.okfail(
+    "a gateway MAC for each node, daemons: one node asks and hears the answer"
+)
+TestEvpnNeighAsk.okfail(
+    "a gateway MAC for each node, daemons: a host that is gone is withdrawn"
+)
+TestEvpnNeighAsk.okfail(
+    "a gateway MAC for each node, ports: a host that is there stays announced"
+)
+TestEvpnNeighAsk.okfail(
+    "a gateway MAC for each node, ports: one node asks and hears the answer"
+)
+TestEvpnNeighAsk.okfail(
+    "a gateway MAC for each node, ports: a host that is gone is withdrawn"
+)
+TestEvpnNeighAsk.okfail("a gateway MAC for each node: all blows at random")
+TestEvpnNeighAsk.okfail("a gateway MAC for each node: any order at random")
+TestEvpnNeighAsk.okfail("a gateway MAC for each node: fault is found: a proxy asks too")
