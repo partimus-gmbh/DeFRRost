@@ -2505,6 +2505,21 @@ forward BUM traffic received via the overlay network. The settings are in
    ``end``, for which the lowest preference is the DF. Two PEs with one range
    for half of the EVIs share the traffic.
 
+``ac-influenced``
+   ``true`` by default: this PE says that a PE counts for an EVI only while both its
+   Ethernet A-D routes for it are there, per ES and per EVI (AC-DF, RFC 8584
+   section 4). A VLAN that one PE alone has at its port is forwarded there, whatever
+   the preferences are. All PEs of this version go by it as soon as one PE of the
+   segment says so. A PE with ``ead-evi-send`` or ``ead-evi-receive`` at ``disable``
+   does not say it.
+
+   SR OS goes by its own setting ``ac-df``, which is on by default. Set
+   ``ac-influenced`` to ``false`` beside an SR OS with ``ac-df exclude``, and beside a
+   PE that knows RFC 7432 only: else the lists of the PEs differ for an EVI that one
+   of them lacks, and with ``modulo`` and three PEs two of them can forward it. Beside
+   an SR OS with ``ac-df include`` leave ``ead-evi-send`` on: a PE that sends no A-D
+   routes per EVI forwards nothing there.
+
 The number of an EVI in the election is the leaf ``evi`` in
 ``services/vpls/domain/evpn``, by default the VLAN ID of the bridge domain. With
 SR OS on the segment it is the EVI of SR OS.
@@ -2518,13 +2533,19 @@ say another one, all use ``modulo``.
 why, and what each PE says. If they do not say the same algorithm or the same
 capabilities (``AC-DF`` for AC-influenced election, ``DP`` for "do not preempt",
 others by their bit), a line ``Mismatch`` names who says what and whether the
-algorithm is kept or not, in JSON ``mismatch``. The list of all segments marks
+algorithm is kept or not, whether AC-DF is in use, and whether two PEs can forward an
+EVI for it, in JSON ``mismatch``. The list of all segments marks
 such a one with ``M``. bgpd logs a warning when a mismatch comes or changes and a
 line when it is over. ``show bgp l2vpn evpn es-evi detail`` has the primary (the
-DF) and the backup of each EVI.
+DF) and the backup of each EVI, and for each PE whether it counts for the EVI
+(``stands``), or which of its Ethernet A-D routes is missing.
 
-A PE that comes to a segment waits 3 seconds for the routes of the others before
-it forwards. After a graceful restart of bgpd every port stays as it is until the
+A PE that comes to a segment waits before it forwards, for each EVI 3 seconds from
+the moment its own routes for it are out: so the others have them, and it has theirs.
+That is so at the beginning of a segment, until each EVI it has got had this wait, and
+for a minute at most. An EVI that is configured later, or whose port or VLAN comes back,
+is opened at once, and it can have two DFs for as long as the routes take to the others.
+After a graceful restart of bgpd every port stays as it is until the
 routes of the neighbors are back. ``show bgp l2vpn evpn es ESI`` has both with the
 time that is left, in JSON ``wait`` (``not begun``, ``runs`` or ``over``),
 ``waitRemainingSec``, ``tableWaits`` and ``tableRemainingSec``.
@@ -2535,13 +2556,28 @@ time that is left, in JSON ``wait`` (``not begun``, ``runs`` or ``over``),
 
 Without bgpd nobody elects. When bgpd ends without graceful restart, the PE lets
 no BUM traffic of the overlay out to its segments until bgpd is back and has
-waited its 3 seconds. Another PE of the segment forwards it meanwhile. If there is
-none, because the PE is alone on the segment or the port of the other one is down,
-the hosts of the segment get no broadcast of the overlay for that time. With
-ingress replication the other PEs would not send it to a PE without bgpd anyway.
-Where the underlay replicates by a multicast group the traffic does arrive, and is
-dropped. Graceful restart avoids this: nothing changes until the new bgpd has the
-routes or the restart time is over.
+waited its 3 seconds. Another PE of the segment forwards it meanwhile. With graceful
+restart nothing changes until the new bgpd has the routes or the restart time is over.
+If the preference is changed meanwhile so that another PE is the DF, both forward until
+the new bgpd has the End-of-RIB of its neighbors, for ``select-defer-time`` at most.
+
+A PE that was alone at an all-active segment when bgpd ended forwards on without
+graceful restart too, until the new bgpd knows better. It was alone if bgpd knew no
+other PE of the segment, not even by an Ethernet A-D route, and each established EVPN
+neighbor had sent its End-of-RIB: ``show bgp l2vpn evpn es-evi detail`` says
+``forwarder, alone``, in JSON ``toldAlone``. This matters where the underlay replicates
+by a multicast group. With ingress replication the other PEs do not send to a PE
+without bgpd. The limits:
+
+- It ends 120 seconds after bgpd did, or after ``rib-stale-time`` if that is less.
+  ``show evpn es-evi detail`` has the time that is left (``alone when bgpd ended``).
+  Then the segment is closed until bgpd is back. A bgpd that ends again before it had
+  its 3 seconds closes it at once.
+- **A PE that comes up while bgpd is away forwards beside this one**, and the hosts of
+  the segment get the overlay's broadcast twice for the rest of that time.
+- A PE whose other PE goes away after bgpd ended stays closed: nobody tells it.
+- An EVI, or a port, that comes while bgpd is away is closed, and a restart of zebra
+  ends it for all.
 
 When the PEs of a segment are updated one after the other, leave ``algorithm``
 unset until all of them have a version with ``modulo`` and ``hrw``: update both,

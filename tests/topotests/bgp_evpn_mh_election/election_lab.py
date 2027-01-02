@@ -26,6 +26,7 @@ leaf, from the address of no member, and the hosts say where it came out.
 import collections
 import json
 import os
+import re
 import shlex
 import signal
 import time
@@ -33,7 +34,7 @@ import time
 import pytest
 from lib import evpn_wire as wire
 from lib import exabgp6_peer, topotest
-from lib.evpn_df_election import HIGHEST, HRW, LOWEST, MODULO, elect, say
+from lib.evpn_df_election import AC_DF, HIGHEST, HRW, LOWEST, MODULO, elect, say
 from lib.evpn_segment import segment_entry, segment_path
 from lib.mgmt_edit import edits_ok
 from lib.topogen import Topogen
@@ -47,6 +48,7 @@ LEAVES = ("leaf1", "leaf2", "leaf3")
 PAIR = ("leaf1", "leaf2")
 LO = {"leaf1": "10.0.0.11", "leaf2": "10.0.0.12", "leaf3": "10.0.0.13"}
 PEER, PROBE = "10.0.0.9", "10.0.0.8"
+ASN = 65000
 SROS1, SROS2 = "192.0.2.1", "192.0.2.2"
 VLANS = tuple(range(101, 121))
 ALL = frozenset(VLANS)
@@ -83,6 +85,12 @@ SOON, START = 5, 15
 def run(node, *commands):
     for command in commands:
         node.cmd_raises(command)
+
+
+def has_sanitizer(leaf):
+    "bgpd is built with the address sanitizer, and takes several times as long."
+    bgpd = os.path.join(leaf.net.daemondir, "bgpd")
+    return leaf.cmd("grep -c __asan_init %s" % bgpd).strip() not in ("", "0")
 
 
 def build_topo(tgen):
@@ -223,6 +231,38 @@ def scripted_route(originator, *communities, nexthop=None):
     }
 
 
+def ad_routes(node, vlans=VLANS, per_es=True):
+    """The Ethernet A-D routes of node for ONE: per ES, for all VLANs, and per EVI for
+    vlans. Its Ethernet Segment route has the same next hop."""
+
+    def route(rd, etag, label, vnis, *communities):
+        targets = [wire.rt_ec(ASN, vni) for vni in vnis] + [wire.encap_ec()]
+        nlri = wire.type1_nlri(rd, wire.esi_bytes(ONE.esi), etag, label)
+        return {
+            "rd": rd,
+            "nlri": nlri.hex(),
+            "ecom": b"".join(targets + list(communities)).hex(),
+            "nexthop": node,
+        }
+
+    out = [
+        route("%s:%d" % (node, vlan), 0, VNI[vlan], (VNI[vlan],))
+        for vlan in sorted(vlans)
+    ]
+    if per_es:
+        out.append(
+            route(
+                node + ":5", wire.MAX_ET, 0, sorted(VNI.values()), wire.esi_label_ec()
+            )
+        )
+    return out
+
+
+def member(route):
+    "An Ethernet Segment route with the Ethernet A-D routes of a node that has all VLANs."
+    return [route] + ad_routes(route["nexthop"])
+
+
 def df_communities(attributes):
     ecom = bytes(attributes[16][1])
     each = [ecom[at : at + 8] for at in range(0, len(ecom), 8)]
@@ -353,6 +393,77 @@ def _send(tgen, node, what, args, leaves):
         settled = now
 
 
+class Stream:
+    """Broadcasts of the overlay to both leaves, one in each of vlans every so many ms,
+    and what comes out at the two ports of h1. vlans: {VLAN: VNI}."""
+
+    def __init__(self, tgen, vlans, every):
+        self.path = tgen.heard["h1"]
+        self.host = tgen.gears["h1"]
+        self.vlans, self.every = vlans, every
+        tgen.probes += 1
+        self.first = tgen.probes << 16
+        self.sent = "%s-sent-%d" % (self.path, tgen.probes)
+        self.sender = tgen.gears["peer"].popen(
+            "exec python3 -I %s stream %d %d %s %s %s %s"
+            % (
+                shlex.quote(FRAMES),
+                self.first,
+                every,
+                shlex.quote(self.sent),
+                PROBE,
+                ",".join("%d:%d" % pair for pair in vlans.items()),
+                " ".join(LO[name] for name in PAIR),
+            )
+        )
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        self.sender.send_signal(signal.SIGTERM)
+        self.sender.wait(timeout=10)
+
+    def lost(self):
+        "How many frames h1 had no room for, they look as if no leaf had sent them."
+        sockets = self.host.cmd_raises("ss -0 -m")
+        return sum(map(int, re.findall(r",d(\d+)\)", sockets)))
+
+    def rounds(self):
+        """{VLAN: for each round so far the ports of h1 that had it}, but for the last
+        ones. A round that nobody let out is there too, also at the end."""
+        got = {vlan: {} for vlan in self.vlans}
+        last = self.first
+        if os.path.exists(self.sent):
+            with open(self.sent, encoding="utf-8") as lines:
+                last += sum(line.endswith("\n") for line in lines)
+        with open(self.path, encoding="utf-8") as lines:
+            for line in lines:
+                words = line.split()
+                if len(words) != 3 or not line.endswith("\n"):
+                    continue
+                port, number, vlan = words[0], int(words[1]), int(words[2])
+                if number >= self.first and vlan in got:
+                    got[vlan].setdefault(number, []).append(port)
+        ends = last - max(2, 100 // self.every)
+        return {
+            vlan: [ports.get(number, []) for number in range(self.first, ends)]
+            for vlan, ports in got.items()
+        }
+
+    def steady(self, port=None):
+        """None when h1 had each round of the last second once in each VLAN, and at
+        port, if one is given. Else how many VLANs are not so."""
+        count = max(2, 1000 // self.every)
+        bad = 0
+        for rounds in self.rounds().values():
+            end = rounds[-count:]
+            bad += len(end) < count or any(
+                len(ports) != 1 or port not in (None, ports[0]) for ports in end
+            )
+        return bad or None
+
+
 def openings(tgen, names=PAIR):
     "{(leaf, host): the VLANs whose broadcast from the overlay leaves the port}."
     vnis = ",".join("%d:%d" % pair for pair in VNI.items())
@@ -445,10 +556,10 @@ def elected(members, segment=ONE, numbers=None, ranges=()):
 
 
 def own_say(name, segment=ONE, algorithm=None, preference=None):
-    "The communities of a leaf with these settings."
+    "The communities of a leaf with these settings, it says AC-DF by default."
     if preference is None:
         preference = PREFERENCE[segment][name]
-    return [say(ALGORITHM[algorithm], 0, preference)]
+    return [say(ALGORITHM[algorithm], AC_DF, preference)]
 
 
 def said(body):

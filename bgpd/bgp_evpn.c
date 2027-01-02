@@ -31,6 +31,7 @@
 #include "bgpd/bgp_evpn_private.h"
 #include "bgpd/bgp_evpn_vrf_import.h"
 #include "bgpd/bgp_evpn_bd_link.h"
+#include "bgpd/bgp_evpn_df.h"
 #include "bgpd/bgp_evpn_mh.h"
 #include "bgpd/bgp_ecommunity.h"
 #include "bgpd/bgp_encap_types.h"
@@ -1903,8 +1904,10 @@ int evpn_route_select_install(struct bgp *bgp, struct evpn_bd *vpn, struct bgp_d
 {
 	int ret = evpn_route_select_install_now(bgp, vpn, dest, pi);
 
-	if (vpn)
+	if (vpn) {
 		bgp_evpn_own_settle(bgp, vpn, dest);
+		bgp_evpn_df_route_look(vpn, (const struct prefix_evpn *)bgp_dest_get_prefix(dest));
+	}
 	bgp_path_dest_selection_taken(dest);
 	return ret;
 }
@@ -4918,8 +4921,10 @@ static void evpn_bds_import_walk(struct bgp *bgp, struct event *e)
 	}
 	bgp_rib_iter_save(&it, &info->import_key);
 	bgp_rib_iter_done(&it);
-	if (!dest)
+	if (!dest) {
 		evpn_import_end(&info->import);
+		bgp_evpn_df_ask();
+	}
 	bgp_path_dest_selections_check();
 }
 
@@ -4971,6 +4976,7 @@ static void evpn_bd_import_ask(struct bgp *bgp, struct evpn_bd *vpn)
 static void evpn_bd_import_leave(struct bgp *bgp, struct evpn_bd *vpn)
 {
 	evpn_import_leave(&bgp->evpn_info->import, &vpn->import);
+	bgp_evpn_df_ask();
 	evpn_import_schedule(bgp);
 }
 
@@ -6754,6 +6760,7 @@ void bgp_evpn_handle_rd_change(struct bgp *bgp, struct evpn_bd *vpn, int withdra
 		delete_withdraw_vni_routes(bgp, vpn);
 	else
 		update_advertise_vni_routes(bgp, vpn);
+	bgp_evpn_df_bd_mark(vpn);
 }
 
 static void bgp_evpn_log_martian_discard(struct bgp *bgp, struct bgp_path_info *pi,

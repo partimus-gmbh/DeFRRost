@@ -4381,15 +4381,6 @@ void zserv_handle_commands(struct zserv *client, struct stream_fifo *fifo)
 	while (stream_fifo_head(fifo)) {
 		msg = stream_fifo_pop(fifo);
 
-		if (STREAM_READABLE(msg) > ZEBRA_MAX_PACKET_SIZ) {
-			if (IS_ZEBRA_DEBUG_PACKET && IS_ZEBRA_DEBUG_RECV)
-				zlog_debug(
-					"ZAPI message is %zu bytes long but the maximum packet size is %u; dropping",
-					STREAM_READABLE(msg),
-					ZEBRA_MAX_PACKET_SIZ);
-			goto continue_loop;
-		}
-
 		zapi_parse_header(msg, &hdr);
 
 		if (IS_ZEBRA_DEBUG_PACKET && IS_ZEBRA_DEBUG_RECV

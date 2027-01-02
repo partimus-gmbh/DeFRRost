@@ -1352,6 +1352,8 @@ static struct bgp_evpn_es_vtep *bgp_evpn_es_vtep_new(struct bgp_evpn_es *es, str
 	ipaddr2str(&es_vtep->vtep_ip, es_vtep->vtep_str, sizeof(es_vtep->vtep_str));
 	listnode_init(&es_vtep->es_listnode, es_vtep);
 	listnode_add_sort(es->es_vtep_list, &es_vtep->es_listnode);
+	/* another node, also where no ES route of it is here */
+	bgp_evpn_df_mark(es);
 
 	return es_vtep;
 }
@@ -1367,6 +1369,7 @@ static void bgp_evpn_es_vtep_free(struct bgp_evpn_es_vtep *es_vtep)
 
 	list_delete_node(es->es_vtep_list, &es_vtep->es_listnode);
 	XFREE(MTYPE_BGP_EVPN_ES_VTEP, es_vtep);
+	bgp_evpn_df_mark(es);
 }
 
 /* check if VTEP is already part of the list */
@@ -1815,6 +1818,7 @@ static void bgp_evpn_es_frag_rd_leave(struct bgp_evpn_es_frag *es_frag)
 		return;
 	bgp_evpn_es_frag_settle(es_frag, &bgp_evpn_es_want_nothing);
 	es_frag->rd_held = false;
+	bgp_evpn_df_mark(es_frag->es);
 }
 
 static void bgp_evpn_es_frag_free(struct bgp_evpn_es_frag *es_frag)
@@ -1883,6 +1887,7 @@ static void bgp_evpn_es_frag_rd_enter(struct bgp_evpn_es_frag *es_frag)
 		zlog_debug("es %s frag %u has the RD %pRDP", es_frag->es->esi_str, es_frag->place,
 			   &es_frag->prd);
 	bgp_evpn_es_frag_settle(es_frag, &want);
+	bgp_evpn_df_mark(es_frag->es);
 }
 
 struct bgp_evpn_es_frag **bgp_evpn_es_frags_rd_want(bool evpn_on, const struct bgp *evpn,
@@ -6367,10 +6372,11 @@ void bgp_evpn_mh_config_reset(void)
 	bgp_mh_info->host_routes_use_l3nhg = BGP_EVPN_MH_USE_ES_L3NHG_DEF;
 	list_delete_all_node(bgp_mh_info->ead_es_export_rtl);
 
-	if (settles)
-		bgp_evpn_local_es_settle_all();
+	/* the second one settles too */
 	if (rx_changed)
 		bgp_evpn_switch_ead_evi_rx();
+	else if (settles)
+		bgp_evpn_local_es_settle_all();
 }
 
 /* This function is called when disable-ead-evi-tx knob flaps */
@@ -6391,6 +6397,8 @@ void bgp_evpn_switch_ead_evi_rx(void)
 	struct listnode *vtep_node = NULL;
 	struct listnode *vtep_next = NULL;
 
+	/* whether this node says AC-DF */
+	bgp_evpn_local_es_settle_all();
 	bgp = bgp_get_evpn();
 	if (!bgp)
 		return;

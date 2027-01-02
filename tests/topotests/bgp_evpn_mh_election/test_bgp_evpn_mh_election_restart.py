@@ -74,7 +74,7 @@ def test_bgpd_restart_keeps_every_role(tgen):
     graceful(leaf, True)
     try:
         topotest.expect_within(lambda: lab.sessions(tgen), None, 60, "the sessions")
-        lab.announce(tgen, lab.recorded_route(recorded.PREFERENCE_300))
+        lab.announce(tgen, *lab.member(lab.recorded_route(recorded.PREFERENCE_300)))
         tgen.exabgp.end_of_rib()
         lab.opened(tgen, standby(NONE, ALL), "the peer forwards", 30)
         kill_router_daemons(tgen, "leaf2", ["bgpd"], save_config=False)
@@ -117,7 +117,7 @@ def test_a_segment_during_a_restart(tgen):
     graceful(leaf, True)
     try:
         topotest.expect_within(lambda: lab.sessions(tgen), None, 60, "the sessions")
-        lab.announce(tgen, lab.recorded_route(recorded.PREFERENCE_300))
+        lab.announce(tgen, *lab.member(lab.recorded_route(recorded.PREFERENCE_300)))
         tgen.exabgp.end_of_rib()
         lab.opened(tgen, {("leaf2", "h1"): NONE}, "the peer forwards", 30)
         kill_router_daemons(tgen, "leaf2", ["bgpd"], save_config=False)

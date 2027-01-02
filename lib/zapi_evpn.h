@@ -182,12 +182,12 @@ extern bool zapi_evpn_replay_done_decode(struct stream *s, struct zapi_evpn_repl
 /*
  * What ZEBRA_LOCAL_ES_EVI_ADD has behind the ESI and the name: the number of the
  * EVI at the segment (lib/evpn_df_word.h), its VLAN ID, 0 on a bridge without
- * VLANs, and whether zebra holds a word of an earlier session for it.
+ * VLANs, and what zebra has of an earlier session's word for it.
  */
 struct zapi_evpn_es_evi {
 	uint64_t number;
 	uint16_t vid;
-	bool held;
+	enum evpn_df_older older;
 };
 
 extern void zapi_evpn_es_evi_encode(struct stream *s, const struct zapi_evpn_es_evi *evi);
@@ -195,7 +195,8 @@ extern bool zapi_evpn_es_evi_decode(struct stream *s, struct zapi_evpn_es_evi *e
 
 /*
  * A record of ZEBRA_EVPN_ES_ROLE, bgpd's word for an EVI of a local segment. The
- * message has the ESI, the number of its records in two octets, and the records.
+ * message has the ESI, the seconds for which zebra may keep EVPN_DF_WORD_ALONE behind
+ * the end of the session, the number of its records, each in two octets, and the records.
  */
 struct zapi_evpn_es_role {
 	struct zapi_evpn_name name;

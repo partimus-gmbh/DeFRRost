@@ -370,6 +370,7 @@ static void zserv_read(struct event *event)
 				if (IS_ZEBRA_DEBUG_EVENT)
 					zlog_debug("connection closed socket [%d]",
 						   sock);
+				client->read_to_end = !already;
 				goto zread_fail;
 			}
 			if (nb != (ssize_t)(ZEBRA_HEADER_SIZE - already)) {
@@ -491,8 +492,27 @@ static void zserv_read(struct event *event)
 	return;
 
 zread_fail:
+	/* nobody acts on them any more, but the end can ask what they were */
+	frr_with_mutex (&client->ibuf_mtx) {
+		while (cache->head)
+			stream_fifo_push(client->ibuf_fifo, stream_fifo_pop(cache));
+	}
 	stream_fifo_free(cache);
 	zserv_client_fail(client);
+}
+
+bool zserv_client_left_unread(struct zserv *client, bool (*asks)(uint16_t command))
+{
+	struct stream *msg;
+	bool left = false;
+
+	if (!client->read_to_end)
+		return true;
+	frr_with_mutex (&client->ibuf_mtx) {
+		for (msg = client->ibuf_fifo->head; msg && !left; msg = msg->next)
+			left = asks(stream_getw_from(msg, ZAPI_HEADER_CMD_LOCATION));
+	}
+	return left;
 }
 
 static void zserv_client_event(struct zserv *client,
@@ -983,8 +1003,6 @@ void zserv_client_connected(struct zserv *client)
 static struct zserv *zserv_client_create(int sock)
 {
 	struct zserv *client;
-	size_t stream_size =
-		MAX(ZEBRA_MAX_PACKET_SIZ, sizeof(struct zapi_route));
 	int i;
 	afi_t afi;
 
@@ -994,8 +1012,8 @@ static struct zserv *zserv_client_create(int sock)
 	client->sock = sock;
 	client->ibuf_fifo = stream_fifo_new();
 	client->obuf_fifo = stream_fifo_new();
-	client->ibuf_work = stream_new(stream_size);
-	client->obuf_work = stream_new(stream_size);
+	client->ibuf_work = stream_new(ZAPI_MESSAGE_MAX);
+	client->obuf_work = stream_new(ZAPI_MESSAGE_MAX);
 	client->connect_time = monotime(NULL);
 	pthread_mutex_init(&client->ibuf_mtx, NULL);
 	pthread_mutex_init(&client->obuf_mtx, NULL);

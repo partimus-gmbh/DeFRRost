@@ -22,6 +22,8 @@
 struct attr;
 struct bgp_evpn_es;
 struct bgp_evpn_es_evi;
+struct evpn_bd;
+struct prefix_evpn;
 struct vty;
 struct zapi_evpn_es_evi;
 
@@ -36,6 +38,8 @@ struct bgp_evpn_df_conf {
 	esi_t esi;
 	enum evpn_df_alg alg;
 	uint16_t pref;
+	/* the Ethernet A-D routes are to decide who counts for an EVI (AC-DF) */
+	bool ac_influenced;
 	/* darr, in the order of their starts, no two overlap */
 	struct bgp_evpn_df_range *ranges;
 };
@@ -105,6 +109,14 @@ extern void bgp_evpn_df_evi_end(struct bgp_evpn_es_evi *es_evi);
  */
 extern void bgp_evpn_df_mark(struct bgp_evpn_es *es);
 extern void bgp_evpn_df_mark_all(void);
+/* evp was selected anew in a table of vpn, or is selected no more: one EVI is marked. */
+extern void bgp_evpn_df_route_look(struct evpn_bd *vpn, const struct prefix_evpn *evp);
+/* The local EVIs of vpn: its RD came or went, and their routes with it. */
+extern void bgp_evpn_df_bd_mark(struct evpn_bd *vpn);
+/* A session came up or went down, or gave its End-of-RIB: whether all neighbors told all. */
+extern void bgp_evpn_df_neighbors_look(void);
+/* bgp has another time for which zebra keeps what its bgpd said. */
+extern void bgp_evpn_df_keep_say(const struct bgp *bgp);
 /* What held a word back is over. The segment kept its mark. */
 extern void bgp_evpn_df_ask(void);
 /* waits: the table of L2VPN EVPN still does, after a restart (bgp_gr_table_waits()) */

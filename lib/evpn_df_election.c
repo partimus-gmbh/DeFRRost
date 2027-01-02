@@ -85,16 +85,17 @@ uint32_t evpn_df_weight(uint32_t digest, const struct ipaddr *originator)
 	return next_random(next_random(ntohl(low)) ^ digest);
 }
 
-/* The algorithm in use, and why. */
+/* The algorithm in use, and why, and whether the routes of the members count. */
 static void agree(const struct evpn_df_member *members, unsigned int count,
 		  struct evpn_df_answer *answer)
 {
 	const struct evpn_df_say *first = &members[0].say;
 	bool algs_differ = false;
 
-	for (unsigned int i = 1; i < count; i++) {
+	for (unsigned int i = 0; i < count; i++) {
 		algs_differ |= members[i].say.alg != first->alg;
 		answer->caps_differ |= members[i].say.caps ^ first->caps;
+		answer->ac_df |= !!CHECK_FLAG(members[i].say.caps, EVPN_DF_CAP_AC_INFLUENCED);
 	}
 
 	if (algs_differ)
@@ -109,18 +110,33 @@ static void agree(const struct evpn_df_member *members, unsigned int count,
 	}
 }
 
-/* The member with this ordinal in the order of the addresses, without the one left out. */
+enum evpn_df_seen evpn_df_seen(bool per_es, bool per_evi, bool table_waits)
+{
+	if (per_es && per_evi)
+		return EVPN_DF_SEEN_BOTH;
+	return table_waits ? EVPN_DF_SEEN_UNKNOWN : EVPN_DF_SEEN_NOT;
+}
+
+static bool stands(const struct evpn_df_member *member, const struct evpn_df_answer *answer)
+{
+	return member->routes || !answer->ac_df;
+}
+
+/*
+ * The one with this ordinal in the order of the addresses, among those that
+ * stand and without the forwarder, if there is one already.
+ */
 static unsigned int at_ordinal(const struct evpn_df_member *members, unsigned int count,
-			       unsigned int left_out, unsigned int ordinal)
+			       const struct evpn_df_answer *answer, unsigned int ordinal)
 {
 	unsigned int lower;
 
 	for (unsigned int i = 0; i < count; i++) {
-		if (i == left_out)
+		if (i == answer->forwarder || !stands(&members[i], answer))
 			continue;
 		lower = 0;
 		for (unsigned int j = 0; j < count; j++)
-			lower += j != left_out &&
+			lower += j != answer->forwarder && stands(&members[j], answer) &&
 				 ipaddr_cmp(&members[j].originator, &members[i].originator) < 0;
 		if (lower == ordinal)
 			return i;
@@ -131,9 +147,14 @@ static unsigned int at_ordinal(const struct evpn_df_member *members, unsigned in
 static void elect_modulo(const struct evpn_df_member *members, unsigned int count, uint32_t v,
 			 struct evpn_df_answer *answer)
 {
-	answer->forwarder = at_ordinal(members, count, EVPN_DF_NONE, v % count);
-	if (count > 1)
-		answer->backup = at_ordinal(members, count, answer->forwarder, v % (count - 1));
+	unsigned int standing = 0;
+
+	for (unsigned int i = 0; i < count; i++)
+		standing += stands(&members[i], answer);
+	if (standing)
+		answer->forwarder = at_ordinal(members, count, answer, v % standing);
+	if (standing > 1)
+		answer->backup = at_ordinal(members, count, answer, v % (standing - 1));
 }
 
 /* The highest rank wins, of equal ones the lower address, and the next one is the backup. */
@@ -148,6 +169,8 @@ static void elect_ranked(const struct evpn_df_member *members, unsigned int coun
 		const struct evpn_df_say *say = &members[i].say;
 		const struct ipaddr *address = &members[i].originator;
 
+		if (!stands(&members[i], answer))
+			continue;
 		if (hrw)
 			rank = evpn_df_weight(digest, address);
 		else

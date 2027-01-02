@@ -102,6 +102,11 @@ struct zserv {
 	 * Main pthread only.
 	 */
 	bool ended;
+	/*
+	 * The socket was read up to its end, so ibuf_fifo has all that was not looked at.
+	 * Written by the client's pthread before it tells of the end.
+	 */
+	bool read_to_end;
 	bool released;
 	bool gr_stale;
 	bool delete_pending;
@@ -113,6 +118,12 @@ struct zserv {
 	 * session is listed (zserv_client_connected()), 0 before that.
 	 */
 	uint32_t number;
+
+	/*
+	 * The seconds for which bgpd lets a word of this session be kept behind its end
+	 * (EVPN_DF_WORD_ALONE), 0: it said none.
+	 */
+	uint16_t evpn_df_keep_sec;
 
 	/*
 	 * The name of the daemon's life the session is of. The sessions of one
@@ -455,6 +466,12 @@ extern void zserv_release_client(struct zserv *client);
  *    the client to close
  */
 extern void zserv_close_client(struct zserv *client);
+
+/*
+ * At the end of the session: whether client said something that nobody acts on any more
+ * and that asks for, by its command. Also true where its socket was not read to the end.
+ */
+extern bool zserv_client_left_unread(struct zserv *client, bool (*asks)(uint16_t command));
 
 /*
  * A session is there: its daemon connected. It gets its number and is the last

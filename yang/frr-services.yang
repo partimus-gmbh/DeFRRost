@@ -84,8 +84,9 @@ module frr-services {
       "endpoint: the VXLAN endpoints of a domain by name, each an
        address and a UDP port, and the one that a bridge domain or a
        tenant uses.
-       ethernet-segment/df-election: the algorithm of the election and
-       the EVIs for which the lowest preference forwards. vpls/domain/
+       ethernet-segment/df-election: the algorithm of the election, the
+       EVIs for which the lowest preference forwards, and whether the
+       Ethernet A-D routes of a node decide if it counts. vpls/domain/
        evpn/evi: the number of a bridge domain in it.";
   }
   revision 2026-12-24 {
@@ -1410,6 +1411,17 @@ module frr-services {
             "The preference of this node for the algorithms preference and
              lowest-preference (RFC 9785). It has no effect with the
              others.";
+        }
+        leaf ac-influenced {
+          type boolean;
+          default "true";
+          description
+            "This node says that a node of the segment counts for an EVI
+             only while both its Ethernet A-D routes for it are there, per
+             ES and per EVI (AC-DF, RFC 8584 section 4). All nodes go by
+             that as soon as one says so. A node that sends no A-D routes
+             per EVI, or was told that the others send none, does not say
+             it.";
         }
         list evi-range {
           key "start";

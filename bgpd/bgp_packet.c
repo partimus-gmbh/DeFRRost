@@ -43,6 +43,7 @@
 #include "bgpd/bgp_network.h"
 #include "bgpd/bgp_mplsvpn.h"
 #include "bgpd/bgp_evpn.h"
+#include "bgpd/bgp_evpn_df.h"
 #include "bgpd/bgp_advertise.h"
 #include "bgpd/bgp_vty.h"
 #include "bgpd/bgp_updgrp.h"
@@ -2490,6 +2491,7 @@ static void bgp_update_receive_eor(struct peer_connection *connection, afi_t afi
 	/* End-of-RIB received */
 	if (!CHECK_FLAG(peer->af_sflags[afi][safi], PEER_STATUS_EOR_RECEIVED)) {
 		SET_FLAG(peer->af_sflags[afi][safi], PEER_STATUS_EOR_RECEIVED);
+		bgp_evpn_df_neighbors_look();
 
 		/* update-delay related processing */
 		bgp_update_explicit_eors(connection);

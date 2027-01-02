@@ -18,15 +18,18 @@ topology):
   on the DF too. So it does while bgpd has no session to its neighbor yet.
 - bgpd alone, with and without graceful restart: the filters are right at the
   end, and how long the host had frames twice is written down.
-- bgpd of the only node in service: without graceful restart nobody forwards until
-  it is back, with it nothing changes.
+- bgpd of the only node in service: it forwards on, with graceful restart or without,
+  until a new bgpd knows better or two minutes are over. One that had another node
+  when bgpd ended does not.
 - bgpd alone, in the wait of a graceful restart: the other node is the segment's
   next hop all the time, though bgpd says its ES route first.
 """
 
 import os
 import signal
+import subprocess
 import sys
+import time
 
 import pytest
 
@@ -57,6 +60,7 @@ from mh_df_common import (
     set_pref,
     start,
     stop,
+    vtep,
 )
 from irb_edge_common import holds
 from mh_df_filters import (
@@ -532,35 +536,76 @@ def test_bgpd_alone(graceful, name):
         assert lost < DF_DELAY + 2
 
 
+def _told_alone(leaf):
+    "Whether leaf's bgpd told zebra that no other node is at the segment."
+    evis = leaf.vtysh_cmd("show bgp l2vpn evpn es-evi json detail", isjson=True)
+    told = [
+        evi.get("election", {}).get("toldAlone") for evi in evis if evi["esi"] == ESI
+    ]
+    return bool(told) and all(told)
+
+
+def _alone(tgen):
+    "leaf1's port is down, and leaf2 knows that nobody else is there."
+    leaf = tgen.gears["leaf2"]
+    port_down(tgen, "leaf1", "bond")
+    filters_are(leaf, OF_LONE_DF)
+    topotest.expect_within(
+        lambda: _told_alone(leaf), True, SOON, "leaf2 says that it is alone"
+    )
+
+
+def _stay(leaf, want):
+    return lambda: None if filters(leaf) == want else filters(leaf)
+
+
+class Group:
+    """leaf4 goes on sending broadcast to leaf2 without a route of it, as with a
+    multicast group in the underlay: its own flood row to leaf2 goes with that route."""
+
+    def __init__(self, tgen):
+        row = (
+            "while sleep 0.1; do bridge fdb append 00:00:00:00:00:00 dev vxlan0 "
+            "src_vni 100 dst %s self permanent 2>/dev/null; done" % vtep("leaf2")
+        )
+        self.proc = tgen.gears["leaf4"].popen(
+            ["sh", "-c", row], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
+        )
+
+    def stop(self):
+        self.proc.kill()
+        self.proc.wait()
+
+
 @pytest.mark.parametrize("graceful", [False, True], ids=["plain", "graceful"])
 def test_bgpd_of_the_last_node_in_service(graceful):
-    """The other node's port is down when bgpd of leaf2 ends. Without graceful
-    restart nobody forwards until bgpd is back and has waited for the routes of
-    others. With it leaf2 stays the DF and no frame is lost."""
+    """The other node's port is down when bgpd of leaf2 ends. leaf2 goes on as the DF,
+    with graceful restart or without, and what reaches it by a multicast group is let
+    out all the time."""
     tgen = _whole()
     leaf = tgen.gears["leaf2"]
     if graceful:
         _restarter(tgen, leaf)
     try:
-        port_down(tgen, "leaf1", "bond")
-        filters_are(leaf, OF_LONE_DF)
-        stream = Stream(tgen, ES_LEAVES)
+        _alone(tgen)
+        group, stream = Group(tgen), None
         try:
+            stream = Stream(tgen, ES_LEAVES)
             kill_router_daemons(tgen, "leaf2", ["bgpd"], save_config=False)
             try:
-                if graceful:
-                    # the end of a session that is not kept closes within that time
-                    holds(
-                        lambda: None if filters(leaf) == OF_LONE_DF else filters(leaf),
-                        seconds=SOON,
-                    )
-                else:
-                    filters_are(leaf, OF_LONE_CLOSED)
+                # the end of a session that is not kept closes within that time
+                holds(_stay(leaf, OF_LONE_DF), seconds=SOON)
             finally:
                 start_router_daemons(tgen, "leaf2", ["bgpd"])
-            filters_are(leaf, OF_LONE_DF, DF_DELAY + 5)
+            # also while the new bgpd has not said a word
+            holds(_stay(leaf, OF_LONE_DF), seconds=DF_DELAY + 5)
+            topotest.expect_within(
+                lambda: _told_alone(leaf), True, START, "leaf2 is alone again"
+            )
         finally:
-            stream.stop()
+            if stream:
+                stream.stop()
+            group.stop()
     finally:
         port_up(tgen, "leaf1", "bond")
         settled(tgen)
@@ -568,8 +613,70 @@ def test_bgpd_of_the_last_node_in_service(graceful):
             _no_restarter(tgen, leaf)
     lost, doubled = stream.lost_and_doubled()
     assert doubled == 0
-    if graceful:
-        assert lost == 0
+    assert lost == 0 if graceful else lost < 0.5, "%.2f s lost" % lost
+
+
+def test_the_other_node_goes_behind_the_end_of_bgpd():
+    """leaf1's port goes down 3 s behind the end of leaf2's bgpd. leaf2 had another node
+    when bgpd ended, and nobody tells it that this one went: it stays closed."""
+    tgen = _whole()
+    leaf = tgen.gears["leaf2"]
+    try:
+        kill_router_daemons(tgen, "leaf2", ["bgpd"], save_config=False)
+        try:
+            filters_are(leaf, OF_LONE_CLOSED)
+            time.sleep(3)
+            port_down(tgen, "leaf1", "bond")
+            holds(_stay(leaf, OF_LONE_CLOSED), seconds=SOON)
+        finally:
+            start_router_daemons(tgen, "leaf2", ["bgpd"])
+        filters_are(leaf, OF_LONE_DF, START)
+    finally:
+        port_up(tgen, "leaf1", "bond")
+        settled(tgen)
+    state_is(leaf, ENFORCED)
+
+
+@pytest.mark.parametrize("back", (True, False), ids=("bgpd-comes", "bgpd-stays-away"))
+def test_another_node_comes_while_bgpd_is_away(back):
+    """leaf2 was alone and has no bgpd to hear that leaf1 came. A new bgpd hears it and
+    closes leaf2. Without one leaf2 closes when its time is over, here 20 s."""
+    tgen = _whole()
+    leaf = tgen.gears["leaf2"]
+    keep = {"rib-stale-time": 120 if back else 20}
+    stale_time = INSTANCES + "/graceful-restart/rib-stale-time"
+    started = False
+    edit_ok(
+        leaf,
+        "merge",
+        "/frr-bgp:bgp",
+        {"frr-bgp:bgp": {"all-instances": {"graceful-restart": keep}}},
+    )
+    try:
+        _alone(tgen)
+        kill_router_daemons(tgen, "leaf2", ["bgpd"], save_config=False)
+        ended = time.monotonic()
+        port_up(tgen, "leaf1", "bond")
+        filters_are(tgen.gears["leaf1"], OF_LONE_DF, START)
+        if back:
+            start_router_daemons(tgen, "leaf2", ["bgpd"])
+            started = True
+            topotest.expect_within(
+                lambda: NON_DF_DROP in filters(leaf), True, START, "leaf2 closes"
+            )
+            assert time.monotonic() - ended < 100, "its time was over, not its word"
+        else:
+            topotest.expect_within(
+                lambda: filters(leaf), OF_LONE_CLOSED, 20 + SOON, "leaf2 closes"
+            )
+            assert time.monotonic() - ended > 18, "it closed before its time"
+    finally:
+        if not started:
+            start_router_daemons(tgen, "leaf2", ["bgpd"])
+        port_up(tgen, "leaf1", "bond")
+        edit_ok(leaf, "remove", stale_time)
+        settled(tgen)
+    state_is(leaf, ENFORCED)
 
 
 def _the_other_node(leaf):

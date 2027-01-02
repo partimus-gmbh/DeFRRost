@@ -450,8 +450,8 @@ static void test_es_evi(void)
 {
 	static const struct zapi_evpn_es_evi good[] = {
 		{ .number = 1 },
-		{ .number = 0x0102030405060708, .vid = 4094, .held = true },
-		{ .number = UINT64_MAX, .vid = 1 },
+		{ .number = 0x0102030405060708, .vid = 4094, .older = EVPN_DF_OLDER_HELD },
+		{ .number = UINT64_MAX, .vid = 1, .older = EVPN_DF_OLDER_KEPT },
 	};
 	struct zapi_evpn_es_evi back;
 	bool whole = true, refused = true;
@@ -469,19 +469,19 @@ static void test_es_evi(void)
 		stream_set_endp(s, 11);
 		whole &= zapi_evpn_es_evi_decode(s, &back) && !STREAM_READABLE(s) &&
 			 back.number == good[k].number && back.vid == good[k].vid &&
-			 back.held == good[k].held;
+			 back.older == good[k].older;
 		stream_free(s);
 	}
 	for (unsigned int k = 0; k < 3; k++) {
 		s = stream_new(64);
 		stream_putq(s, k == 0 ? 0 : 5);
 		stream_putw(s, k == 1 ? 4095 : 10);
-		stream_putc(s, k == 2 ? 2 : 1);
+		stream_putc(s, k == 2 ? EVPN_DF_OLDER_KEPT + 1 : EVPN_DF_OLDER_HELD);
 		refused &= !zapi_evpn_es_evi_decode(s, &back);
 		stream_free(s);
 	}
 	result("EVI of a segment: it is whole or none", whole);
-	result("EVI of a segment: no number, no such VLAN, neither held nor not", refused);
+	result("EVI of a segment: no number, no such VLAN, no such word before it", refused);
 }
 
 /* bgpd's word for an EVI of a segment */
@@ -497,7 +497,7 @@ static void test_es_role(void)
 		s = stream_new(ZAPI_EVPN_ES_ROLE_MAX);
 		role.word = word;
 		zapi_evpn_es_role_encode(s, &role);
-		if (word > EVPN_DF_WORD_FORWARDER) {
+		if (word > EVPN_DF_WORD_ALONE) {
 			refused &= !zapi_evpn_es_role_decode(s, &back);
 			stream_free(s);
 			continue;

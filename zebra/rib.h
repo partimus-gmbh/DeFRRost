@@ -624,6 +624,11 @@ extern int zebra_rib_queue_evpn_es_role(vni_t vni, uint64_t incarnation, const e
 /* Whether such words of another session than this one wait in the queue. */
 extern bool rib_evpn_df_words_wait(uint32_t session);
 /*
+ * Whether session said that this node is not alone at esi, by a word or by the ES route
+ * of another one, and that waits in the queue.
+ */
+extern bool rib_evpn_df_other_waits(const esi_t *esi, uint32_t session);
+/*
  * The session client ended and no graceful restart keeps its EVPN state: the
  * remote EVPN adds it queued are not applied.
  */
