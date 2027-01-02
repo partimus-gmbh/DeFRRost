@@ -220,7 +220,11 @@ static bool outdated_asks(const struct bgp *bgp, struct bgp_dest *dest)
 	return false;
 }
 
-void bgp_evpn_outdated_mark(struct bgp *bgp, struct bgp_dest *dest, safi_t safi,
+/*
+ * Judges the paths of dest as they are now. True: one has another mark than the
+ * answer. set, which can be NULL, is called for each of those.
+ */
+static bool outdated_settle(struct bgp *bgp, struct bgp_dest *dest, safi_t safi,
 			    void (*set)(struct bgp_dest *dest, struct bgp_path_info *pi,
 					bool outdated))
 {
@@ -229,9 +233,10 @@ void bgp_evpn_outdated_mark(struct bgp *bgp, struct bgp_dest *dest, safi_t safi,
 	struct outdated_paths of = { .paths = few, .tenants = few_tenants, .turn = few_turn };
 	struct bgp_path_info *pi;
 	struct bgp_path_walk walk;
+	bool differs = false;
 
 	if ((safi != SAFI_UNICAST && safi != SAFI_MPLS_VPN) || !outdated_asks(bgp, dest))
-		return;
+		return false;
 	bgp_path_walk_start(&walk, dest);
 	of.n = walk.count;
 	if (of.n > array_size(few)) {
@@ -247,8 +252,11 @@ void bgp_evpn_outdated_mark(struct bgp *bgp, struct bgp_dest *dest, safi_t safi,
 	outdated_judge(dest, &of);
 	/* nothing is reaped on the way: each path of the walk comes, in its order */
 	for (size_t i = 0; (pi = bgp_path_walk_next(&walk)); i++) {
-		if (!CHECK_FLAG(pi->flags, BGP_PATH_REMOVED) &&
-		    of.paths[i].outdated != bgp_evpn_outdated(pi))
+		if (CHECK_FLAG(pi->flags, BGP_PATH_REMOVED) ||
+		    of.paths[i].outdated == bgp_evpn_outdated(pi))
+			continue;
+		differs = true;
+		if (set)
 			set(dest, pi, of.paths[i].outdated);
 	}
 	bgp_path_walk_end(&walk);
@@ -257,22 +265,42 @@ void bgp_evpn_outdated_mark(struct bgp *bgp, struct bgp_dest *dest, safi_t safi,
 		XFREE(MTYPE_EVPN_MOBILITY_PATHS, of.tenants);
 		XFREE(MTYPE_EVPN_MOBILITY_PATHS, of.turn);
 	}
+	return differs;
 }
 
-/* dest, and where the copies of its paths are, are selected again */
-static void outdated_ask(struct bgp_dest *dest)
+void bgp_evpn_outdated_mark(struct bgp *bgp, struct bgp_dest *dest, safi_t safi,
+			    void (*set)(struct bgp_dest *dest, struct bgp_path_info *pi,
+					bool outdated))
+{
+	outdated_settle(bgp, dest, safi, set);
+}
+
+/* dest is selected again if that changes a mark */
+static void outdated_dest_ask(struct bgp_dest *dest)
 {
 	const struct bgp_table *table = bgp_dest_table(dest);
-	struct bgp_copy_link *link;
-	struct bgp_path_info *pi;
 
-	bgp_process(table->bgp, dest, NULL, table->afi, table->safi);
-	for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next) {
-		if (!pi->copies)
+	if (outdated_settle(table->bgp, dest, table->safi, NULL))
+		bgp_process(table->bgp, dest, NULL, table->afi, table->safi);
+}
+
+/*
+ * The destinations of the copies of pi, and of theirs. The copies of one path are a
+ * tree: each has one source, and what a VRF imported is not exported again. The
+ * other paths beside a copy are of other sources and are not asked for: two VRFs
+ * that import from each other have their paths side by side in both.
+ */
+static void outdated_copies_ask(const struct bgp_path_info *pi)
+{
+	struct bgp_copy_link *link;
+
+	if (!pi->copies)
+		return;
+	frr_each (bgp_copy_links, &pi->copies->links, link) {
+		if (link->kind != BGP_COPY_VPN_EXPORT && link->kind != BGP_COPY_VRF_IMPORT)
 			continue;
-		frr_each (bgp_copy_links, &pi->copies->links, link)
-			if (link->kind == BGP_COPY_VPN_EXPORT || link->kind == BGP_COPY_VRF_IMPORT)
-				outdated_ask(link->copy->net);
+		outdated_dest_ask(link->copy->net);
+		outdated_copies_ask(link->copy);
 	}
 }
 
@@ -281,7 +309,6 @@ void bgp_evpn_outdated_host_changed(const struct bgp *tenant, const struct prefi
 	struct prefix p = {};
 	struct bgp_path_info *pi;
 	struct bgp_dest *dest;
-	bool marked = false, copy = false;
 	afi_t afi;
 
 	if (!tenant || CHECK_FLAG(tenant->flags, BGP_FLAG_DELETE_IN_PROGRESS))
@@ -292,14 +319,10 @@ void bgp_evpn_outdated_host_changed(const struct bgp *tenant, const struct prefi
 					      : NULL;
 	if (!dest)
 		return;
-	for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next) {
-		marked |= bgp_evpn_outdated(pi);
-		copy |= outdated_last_choice(pi) ||
-			(pi->sub_type == BGP_ROUTE_IMPORTED && outdated_source(pi));
-	}
 	/* a peer's route that comes or goes brings its copy, and that a selection */
-	if (marked || (copy && outdated_own(tenant, dest).judged))
-		outdated_ask(dest);
+	outdated_dest_ask(dest);
+	for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next)
+		outdated_copies_ask(pi);
 	bgp_dest_unlock_node(dest);
 }
 

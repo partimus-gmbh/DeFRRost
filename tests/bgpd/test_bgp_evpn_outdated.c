@@ -19,16 +19,21 @@
  * Last a host of this node has the address in a bridge domain of GREEN. Where
  * its route is the newest and is what this node announces, no copy is in use. A
  * route that is beaten, waits, stands for a peer or is of another tenant changes
- * nothing. And the numbers of two tenants are not compared.
+ * nothing. And the numbers of two tenants are not compared. Where the two import
+ * from each other, a host that comes or goes is asked where its tenant's route has
+ * a copy, once, and nowhere where that changes nothing.
  *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
  */
 
 #include <zebra.h>
 
+#include "frrevent.h"
 #include "memory.h"
+#include "monotime.h"
 #include "prefix.h"
 #include "printfrr.h"
+#include "workqueue.h"
 
 #include "bgpd/bgpd.h"
 #include "bgpd/bgp_attr.h"
@@ -36,6 +41,7 @@
 #include "bgpd/bgp_copy.h"
 #include "bgpd/bgp_evpn.h"
 #include "bgpd/bgp_evpn_mobility.h"
+#include "bgpd/bgp_evpn_outdated.h"
 #include "bgpd/bgp_evpn_private.h"
 #include "bgpd/bgp_mpath.h"
 #include "bgpd/bgp_path.h"
@@ -640,6 +646,159 @@ static void tenants_case(void)
 	own_end();
 }
 
+/* The processing of every instance, until no destination waits */
+static void run_queues(void)
+{
+	struct event ev = { .master = bm->master, .yield = ULONG_MAX };
+	struct listnode *node;
+	struct bgp *instance;
+	bool ran;
+
+	monotime(&ev.real);
+	do {
+		ran = false;
+		for (ALL_LIST_ELEMENTS_RO(bm->bgp, node, instance)) {
+			if (!instance->process_queue || work_queue_empty(instance->process_queue))
+				continue;
+			ev.arg = instance->process_queue;
+			work_queue_run(&ev);
+			ran = true;
+		}
+	} while (ran);
+}
+
+/* Two tenants that import from each other, each with a route of its own for the address */
+struct both {
+	struct fabric f;
+	/* imports[i]: the copy of leaf i's route in the other tenant */
+	struct bgp_path_info *imports[2];
+	/* by tenant, the destination in its table and that of its export */
+	struct bgp_dest *unicast[2], *vpn[2];
+};
+
+/* The places that wait for a selection, a bit each: GREEN, RED, the export of GREEN and of RED */
+static unsigned int waiting(const struct both *b)
+{
+	unsigned int got = 0;
+
+	for (unsigned int i = 0; i < 2; i++) {
+		if (CHECK_FLAG(b->unicast[i]->flags, BGP_NODE_PROCESS_SCHEDULED))
+			got |= 1U << i;
+		if (CHECK_FLAG(b->vpn[i]->flags, BGP_NODE_PROCESS_SCHEDULED))
+			got |= 4U << i;
+	}
+	return got;
+}
+
+/* The places where a copy of leaf i's route is outdated, in the order of waiting() */
+static unsigned int outdated_in(const struct both *b, unsigned int i)
+{
+	const struct bgp_path_info *here = b->f.routes[1][i];
+	unsigned int got = 0;
+
+	if (bgp_evpn_outdated(here))
+		got |= 1U << i;
+	if (bgp_evpn_outdated(b->imports[i]))
+		got |= 1U << !i;
+	if (bgp_evpn_outdated(b->f.routes[2][i]))
+		got |= 4U << i;
+	return got;
+}
+
+static void both_start(struct both *b, const struct leaf *leaves)
+{
+	fabric_start(&b->f, leaves, 2);
+	for (unsigned int i = 0; i < 2; i++) {
+		b->unicast[i] = b->f.routes[1][i]->net;
+		b->vpn[i] = b->f.routes[2][i]->net;
+	}
+	for (unsigned int i = 0; i < 2; i++)
+		b->imports[i] = path_add(b->unicast[!i], tenants[!i]->peer_self,
+					 BGP_ROUTE_IMPORTED, leaf_attr(&leaves[i], i, false),
+					 b->f.routes[2][i], BGP_COPY_VRF_IMPORT);
+	for (unsigned int i = 0; i < 2; i++) {
+		bgp_process(tenants[i], b->unicast[i], NULL, AFI_IP, SAFI_UNICAST);
+		bgp_process(bgp, b->vpn[i], NULL, AFI_IP, SAFI_MPLS_VPN);
+	}
+	run_queues();
+}
+
+static void both_end(struct both *b)
+{
+	for (unsigned int i = 0; i < 2; i++) {
+		bgp_dest_select(b->unicast[i], NULL);
+		bgp_dest_select(b->vpn[i], NULL);
+	}
+	for (unsigned int i = 0; i < 2; i++)
+		path_drop(b->imports[i]);
+	fabric_end(&b->f);
+}
+
+/*
+ * The host of one tenant comes here and goes. Selected again are its destination and
+ * those of the copies of its route, each where the event changes what is outdated, and
+ * the route of the other tenant is asked nowhere.
+ */
+static void both_ways_case(void)
+{
+	static const struct leaf leaves[] = {
+		{ .mac = 1, .number = 1 },
+		{ .mac = 1, .number = 1, .tenant = 1 },
+	};
+	const struct prefix_evpn *evp;
+	struct bgp_dest *host_dest;
+	struct both b;
+
+	own_start();
+	own_says(3, 0);
+	host_dest = own->net;
+	evp = (const struct prefix_evpn *)bgp_dest_get_prefix(host_dest);
+	both_start(&b, leaves);
+	for (unsigned int i = 0; i < 2; i++) {
+		const unsigned int places = 3 | 4U << i;
+
+		if (i) {
+			listnode_delete(tenants[0]->l2vnis, &own_bd);
+			listnode_add(tenants[1]->l2vnis, &own_bd);
+		}
+		bgp_evpn_outdated_host_changed(tenants[i], evp);
+		check("a host that is not selected", waiting(&b), 0);
+		bgp_dest_select(host_dest, own);
+		bgp_evpn_outdated_host_changed(tenants[i], evp);
+		check("the host comes", waiting(&b), places);
+		run_queues();
+		check("its tenant's route is outdated", outdated_in(&b, i), places);
+		check("the other tenant's route is not", outdated_in(&b, !i), 0);
+		bgp_evpn_outdated_host_changed(tenants[i], evp);
+		check("the host comes again", waiting(&b), 0);
+		own_says(4, 0);
+		bgp_evpn_outdated_host_changed(tenants[i], evp);
+		check("it has a higher number", waiting(&b), 0);
+		own_says(1, 0);
+		bgp_evpn_outdated_host_changed(tenants[i], evp);
+		check("it has the number of the route", waiting(&b), places);
+		run_queues();
+		check("no route is outdated", outdated_in(&b, i) | outdated_in(&b, !i), 0);
+		own_says(3, 0);
+		bgp_evpn_outdated_host_changed(tenants[i], evp);
+		check("it has a higher one again", waiting(&b), places);
+		run_queues();
+		bgp_dest_select(host_dest, NULL);
+		bgp_evpn_outdated_host_changed(tenants[i], evp);
+		check("the host goes", waiting(&b), places);
+		run_queues();
+		check("no route is outdated behind it", outdated_in(&b, i) | outdated_in(&b, !i),
+		      0);
+		bgp_evpn_outdated_host_changed(tenants[i], evp);
+		check("the host goes again", waiting(&b), 0);
+	}
+	listnode_delete(tenants[1]->l2vnis, &own_bd);
+	listnode_add(tenants[0]->l2vnis, &own_bd);
+	both_end(&b);
+	own_end();
+	end("two tenants import from each other", "each of them");
+}
+
 int main(void)
 {
 	static const char *const tree[] = {
@@ -715,6 +874,7 @@ int main(void)
 	own_cases();
 	last_choice_cases();
 	tenants_case();
+	both_ways_case();
 
 	for (unsigned int i = 0; i < 2; i++) {
 		session(reflector[i], false);

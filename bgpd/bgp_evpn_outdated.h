@@ -56,8 +56,9 @@ extern void bgp_evpn_outdated_mark(struct bgp *bgp, struct bgp_dest *dest, safi_
 /*
  * The host of evp, a MAC/IP route in a bridge domain of tenant (NULL: linked to
  * none), was selected, came or went. If it is this node's own, or was, the
- * tenant's destination of the address is selected again, and those of the copies
- * of its paths. A peer's route that comes or goes brings its copies itself.
+ * tenant's destination of the address and those of the copies of its paths are
+ * judged again, and each where a mark changes by that is selected again. A
+ * peer's route that comes or goes brings its copies itself.
  */
 extern void bgp_evpn_outdated_host_changed(const struct bgp *tenant, const struct prefix_evpn *evp);
 

@@ -19,7 +19,9 @@ domain bd100 (VNI 100, br100 with 10.30.0.1/24 and 2001:db8:30::1/64). vrf-red
 imports the routes of vrf-blue. ce (AS 65010) is a neighbor of vrf-blue. h1 is a
 host of bd100: each test gives it a MAC and addresses of its own, which the
 leaf a has announced before. vrf-green (L3VNI 2235) imports the leaves' routes
-of vrf-blue too, and some tests give it bd100.
+of vrf-blue too, and some tests give it bd100. In the last tests vrf-blue and
+another tenant import from each other, and each has a route of its own for the
+address.
 """
 
 import json
@@ -35,18 +37,23 @@ sys.path.append(CWD)
 
 # pylint: disable=C0413
 from lib import topotest
-from lib.mgmt_edit import edit_ok
+from lib.mgmt_edit import edit_ok, edits_ok, typed_merge, vrf_xpath
 from lib.topogen import Topogen, get_topogen
 
 from address_moved_common import (
     Address,
     FAMILIES,
+    L2VNI,
+    RMAC,
     TABLES,
+    VTEP,
     l3_devices,
     leaves_start,
     leaves_stop,
     neighbor_paths,
     paths_of,
+    send,
+    show,
 )
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.evpn, pytest.mark.mgmtd]
@@ -58,6 +65,12 @@ RD = "/frr-services:services/vpls[name='bd100']/domain[name='dc']/evpn/rd"
 # the automatic one of bd200
 RD_TAKEN = {"ipv4": {"administrator": "10.100.0.1", "assigned-number": 200}}
 L3VPN = "/frr-vrf:vrf[name='vrf-blue']/frr-services:l3vpn/domain[name='dc']/evpn/l3vni"
+L3VNI_GREEN = 2235
+GREEN_IMPORT = (
+    "/frr-vrf:vrf[name='vrf-green']/frr-services:l3vpn/domain[name='dc']/evpn"
+    "/route-target/import"
+)
+LEAKING = "/frr-bgp:bgp/address-family/%s-unicast/vpn-leaking"
 
 
 def build_topo(tgen):
@@ -406,6 +419,225 @@ def test_tenant_loses_its_l3vni(host):
     finally:
         edit_ok(r1, "replace", L3VPN, {"frr-services:l3vni": 2234})
     host.expect_local("the L3VNI is there again")
+
+
+def route_target(number):
+    return {"as2": [{"global-admin": 65000, "local-admin": number}]}
+
+
+def leaks(r1, vrf, data):
+    "The edit that adds data to the leaks of vrf, in both families."
+    families = {family + "-unicast": {"vpn-leaking": data} for family in FAMILIES}
+    return typed_merge(r1, vrf, {"frr-bgp:bgp": {"address-family": families}})
+
+
+def distinguisher(number):
+    return {"ipv4": {"administrator": "10.100.0.1", "assigned-number": number}}
+
+
+class ByName:
+    "vrf-red and vrf-blue import from each other by name. vrf-red has a network."
+
+    vrf = "vrf-red"
+
+    def __init__(self, r1):
+        self.r1 = r1
+        self.nets = {}
+
+    def start(self, address):
+        self.nets = {family: address.net(family) for family in FAMILIES}
+        networks = {
+            family + "-unicast": {"network": [{"prefix": net}]}
+            for family, net in self.nets.items()
+        }
+        other = {"import-from-instance": [{"instance": self.vrf}]}
+        edits_ok(
+            self.r1,
+            [
+                leaks(
+                    self.r1,
+                    self.vrf,
+                    {"export-route-distinguisher": distinguisher(20)},
+                ),
+                leaks(self.r1, "vrf-blue", other),
+                typed_merge(
+                    self.r1,
+                    self.vrf,
+                    {
+                        "frr-bgp:bgp": {
+                            "network-requires-rib-route": False,
+                            "address-family": networks,
+                        }
+                    },
+                ),
+            ],
+        )
+
+    def end(self):
+        bgp = vrf_xpath(self.vrf, "/frr-bgp:bgp")
+        edits = [("remove", bgp + "/network-requires-rib-route", None)]
+        for family, net in self.nets.items():
+            leak = LEAKING % family
+            edits += [
+                (
+                    "remove",
+                    vrf_xpath("vrf-blue", leak)
+                    + "/import-from-instance[instance='%s']" % self.vrf,
+                    None,
+                ),
+                (
+                    "remove",
+                    vrf_xpath(self.vrf, leak) + "/export-route-distinguisher",
+                    None,
+                ),
+                (
+                    "remove",
+                    "%s/address-family/%s-unicast/network[prefix='%s']"
+                    % (bgp, family, net),
+                    None,
+                ),
+            ]
+        edits_ok(self.r1, edits)
+
+
+class ByRouteTarget:
+    """vrf-green and vrf-blue import from each other by route targets. vrf-green has the
+    route of a host of its own, of the leaf c."""
+
+    vrf = "vrf-green"
+
+    def __init__(self, r1):
+        self.r1 = r1
+        self.routes = []
+
+    def _way(self, number, other):
+        return {
+            "export-to-vpn": True,
+            "import-from-vpn": True,
+            "export-label": 1000 + number,
+            "export-route-target": route_target(number),
+            "import-route-target": route_target(other),
+            "evpn-route-next-hop": "direct",
+        }
+
+    def start(self, address):
+        # a family that is imported by name leaks nothing by route target
+        edits = [
+            (
+                "remove",
+                vrf_xpath("vrf-red", LEAKING % family) + "/import-from-instance",
+                None,
+            )
+            for family in FAMILIES
+        ]
+        green = dict(self._way(20, 10))
+        green["export-route-distinguisher"] = distinguisher(20)
+        edits += [
+            leaks(self.r1, self.vrf, green),
+            leaks(self.r1, "vrf-blue", self._way(10, 20)),
+            (
+                "replace",
+                GREEN_IMPORT,
+                {"frr-services:import": route_target(L3VNI_GREEN)},
+            ),
+        ]
+        edits_ok(self.r1, edits)
+        for family in FAMILIES:
+            route = {"type": "mac-ip", "mac": "02:00:00:00:31:01"}
+            route.update({"l2vni": L2VNI + 1, "l3vni": L3VNI_GREEN})
+            route["ip"] = address.net(family).split("/", maxsplit=1)[0]
+            self.routes.append(route)
+        line = {"rd": VTEP["c"], "vtep": VTEP["c"], "rmac": RMAC["c"]}
+        line.update({"rts": [L3VNI_GREEN], "routes": self.routes})
+        send(line)
+
+    def end(self):
+        send({"withdraw": True, "rd": VTEP["c"], "routes": self.routes})
+        edits = []
+        for family in FAMILIES:
+            edits.append(
+                ("remove", vrf_xpath(self.vrf, LEAKING % family), None),
+            )
+            edits += [
+                (
+                    "remove",
+                    vrf_xpath("vrf-blue", LEAKING % family) + "/" + leaf,
+                    None,
+                )
+                for leaf in self._way(10, 20)
+            ]
+        edits += [
+            (
+                "replace",
+                GREEN_IMPORT,
+                {"frr-services:import": route_target(2234)},
+            ),
+            leaks(
+                self.r1,
+                "vrf-red",
+                {
+                    "import-from-instance": [
+                        {"instance": "vrf-blue", "evpn-route-next-hop": "direct"}
+                    ]
+                },
+            ),
+        ]
+        edits_ok(self.r1, edits)
+
+
+@pytest.fixture(name="partner", params=[ByName, ByRouteTarget])
+def fixture_partner(host, request):
+    "A tenant that has a route of its own for the address, and leaks to vrf-blue and back."
+    r1 = get_topogen().gears["r1"]
+    partner = request.param(r1)
+    try:
+        partner.start(host.address)
+        yield partner
+    finally:
+        if not r1.check_router_running():
+            partner.end()
+
+
+def paths_there(vrf, family, net):
+    "The paths of net in vrf: (it leads to the leaf a, it is outdated)."
+    out = show("show bgp vrf %s %s unicast %s" % (vrf, family, net))
+    return sorted(
+        (
+            any(VTEP["a"] in hop["ip"] for hop in path["nexthops"]),
+            bool(path.get("outdated")),
+        )
+        for path in out.get("paths", [])
+    )
+
+
+def test_host_of_two_tenants_moves_here(host, partner):
+    """Two tenants import from each other and each has a route of its own for the
+    address. The host of vrf-blue moves here and goes again: the route of a is outdated
+    in both tenants meanwhile, and the route of the other tenant in none."""
+    r1 = get_topogen().gears["r1"]
+
+    def expect(outdated, what):
+        def look():
+            return {
+                (vrf, family): paths_there(vrf, family, host.address.net(family))
+                for vrf in ("vrf-blue", partner.vrf)
+                for family in FAMILIES
+            }
+
+        want = {
+            (vrf, family): [(False, False), (True, outdated)]
+            for vrf in ("vrf-blue", partner.vrf)
+            for family in FAMILIES
+        }
+        assert not r1.check_router_running(), what
+        topotest.expect_within(look, want, 15, what)
+
+    host.announce("a", 4)
+    expect(False, "the host is at a")
+    host.comes_unanswered()
+    expect(True, "the host is here")
+    host.goes()
+    expect(False, "the host has gone")
 
 
 def test_memory_leak():
