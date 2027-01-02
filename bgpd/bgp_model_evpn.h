@@ -58,6 +58,7 @@
 #include "bgpd/bgp_evpn_domain_status.h"
 
 struct bgp;
+struct evpn_bd;
 
 /*
  * Whether the object of a bridge domain with vni is live (model mode):
@@ -164,6 +165,15 @@ extern int bgp_model_evpn_vni_add(struct bgp *bgp, vni_t vni, struct ipaddr *vte
 				  vrf_id_t tenant_vrf_id, struct in_addr mcast_grp,
 				  ifindex_t svi_ifindex);
 extern int bgp_model_evpn_vni_del(struct bgp *bgp, vni_t vni);
+
+/*
+ * The echo of zebra's full replay (bgp_evpn_zebra_replay_synced()) for the
+ * VNIs vpns (a darr) of the EVPN instance bgp: a published object whose
+ * add the replay brought sweeps what the replay left out of its local MACs
+ * and neighbors (complete: zebra read them all) and IRB entries; one whose
+ * add it did not bring is gone with the old zebra. None of vpns is freed.
+ */
+extern void bgp_model_evpn_vnis_synced(struct bgp *bgp, struct evpn_bd **vpns, bool complete);
 
 /*
  * Whether the L2VNI vni links to the IP-VRF of the instance bgp_vrf

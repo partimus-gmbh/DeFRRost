@@ -1562,3 +1562,36 @@ nodist_tests_bgpd_test_bgp_nht_vrf_link_SOURCES = \
 	yang/frr-services.yang.c \
 	# end
 EXTRA_DIST += tests/bgpd/test_bgp_nht_vrf_link.py
+
+# the binding of a bridge domain to zebra, every state against every input
+if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_evpn_bd_bind
+endif
+tests_bgpd_test_bgp_evpn_bd_bind_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_evpn_bd_bind_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_evpn_bd_bind_LDADD = $(BGP_TEST_LDADD)
+tests_bgpd_test_bgp_evpn_bd_bind_SOURCES = tests/bgpd/test_bgp_evpn_bd_bind.c
+EXTRA_DIST += tests/bgpd/test_bgp_evpn_bd_bind.py
+
+# a model bridge domain's binding through zebra's messages
+if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_model_evpn_zebra
+endif
+tests_bgpd_test_bgp_model_evpn_zebra_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_model_evpn_zebra_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_model_evpn_zebra_LDADD = $(BGP_TEST_LDADD)
+tests_bgpd_test_bgp_model_evpn_zebra_LDFLAGS = $(AM_LDFLAGS) \
+	-Wl,--wrap=bgp_zebra_evpn_connected \
+	-Wl,--wrap=bgp_zebra_evpn_replay_request \
+	# end
+tests_bgpd_test_bgp_model_evpn_zebra_SOURCES = \
+	tests/bgpd/test_bgp_model_evpn_zebra.c \
+	tests/bgpd/test_bgp_model_evpn_zebra.h \
+	# end
+nodist_tests_bgpd_test_bgp_model_evpn_zebra_SOURCES = \
+	yang/frr-bgp.yang.c \
+	yang/frr-bfd.yang.c \
+	yang/frr-bgp-policy.yang.c \
+	yang/frr-services.yang.c \
+	# end
+EXTRA_DIST += tests/bgpd/test_bgp_model_evpn_zebra.py
