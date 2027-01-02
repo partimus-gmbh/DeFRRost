@@ -21,6 +21,7 @@ static const char *const names[ZEVPN_PLACE_WORDS] = {
 	[ZEVPN_PLACE_NO_BRIDGE] = "no-bridge",
 	[ZEVPN_PLACE_VLAN_BLOCKED] = "vlan-blocked",
 	[ZEVPN_PLACE_NO_VLAN] = "no-vlan",
+	[ZEVPN_PLACE_VLAN_CLAIMED_TWICE] = "vlan-claimed-twice",
 	[ZEVPN_PLACE_NO_SVI] = "no-svi",
 	[ZEVPN_PLACE_SVI_DOWN] = "svi-down",
 	[ZEVPN_PLACE_VRF_MISMATCH] = "vrf-mismatch",
@@ -36,6 +37,7 @@ bool zevpn_place_claims(enum zevpn_word word)
 {
 	switch (word) {
 	case ZEVPN_PLACE_UP:
+	case ZEVPN_PLACE_VLAN_CLAIMED_TWICE:
 	case ZEVPN_PLACE_NO_SVI:
 	case ZEVPN_PLACE_SVI_DOWN:
 	case ZEVPN_PLACE_VRF_MISMATCH:
@@ -139,6 +141,8 @@ static enum zevpn_word word_of(const struct zevpn_place_facts *f, const struct s
 	/* a single device takes the VNI from the VLAN, which only a bridge that filters gives */
 	if (f->bridge.filters ? !f->vxlan.vlan : f->vxlan.single)
 		return ZEVPN_PLACE_NO_VLAN;
+	if (f->vlan_taken)
+		return ZEVPN_PLACE_VLAN_CLAIMED_TWICE;
 	if (l2)
 		return l2_svi_word(f, svi);
 	if (!svi->id.ifindex)
@@ -177,6 +181,7 @@ struct zevpn_place zevpn_place_decide(const struct zevpn_place_facts *f)
 	if (f->kind == ZEVPN_INST_L3)
 		place.macvlan = macvlan_on(f, &svi);
 	place.word = word_of(f, &svi);
+	place.has = zevpn_place_claims(place.word) && !f->vlan_taken;
 	return place;
 }
 
@@ -207,11 +212,15 @@ static bool same_if(struct zevpn_if_id a, struct zevpn_if_id b)
 	return a.ifindex == b.ifindex && a.incarnation == b.incarnation;
 }
 
-/* The rows of the instance on the device and the bridge are at another place */
+/*
+ * The rows of the instance on the device and the bridge are at another place. One
+ * that does not have its place has none there.
+ */
 static bool rows_move(const struct zevpn_place *h, const struct zevpn_place *n)
 {
 	return !same_if(h->vxlan, n->vxlan) || !same_if(h->bridge, n->bridge) ||
-	       h->filters != n->filters || h->stay != n->stay || h->vlan != n->vlan;
+	       h->filters != n->filters || h->stay != n->stay || h->vlan != n->vlan ||
+	       h->has != n->has;
 }
 
 struct zevpn_l3_moves zevpn_l3_moves(const struct zevpn_stand *held, const struct zevpn_stand *now)
@@ -222,7 +231,7 @@ struct zevpn_l3_moves zevpn_l3_moves(const struct zevpn_stand *held, const struc
 	bool was = h->word == ZEVPN_PLACE_UP, is = n->word == ZEVPN_PLACE_UP;
 	struct zevpn_l3_moves m = {};
 
-	m.release = device && held->single && h->vxlan.ifindex;
+	m.release = held->single && h->vxlan.ifindex && (device || (h->has && !n->has));
 	m.macs = rows_move(h, n);
 	m.write = m.macs || svi || h->macvlan != n->macvlan || h->word != n->word;
 	m.hops = svi || held->svi_vrf != now->svi_vrf ||

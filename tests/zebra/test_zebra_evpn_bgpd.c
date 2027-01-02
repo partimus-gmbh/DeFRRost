@@ -978,6 +978,37 @@ static void settled(struct event *event)
 	*(bool *)EVENT_ARG(event) = true;
 }
 
+static struct blocked_vlan {
+	ifindex_t port;
+	vlanid_t vlan;
+} *blocked_vlans;
+
+__typeof__(zevpn_port_blocked) __wrap_zevpn_port_blocked;
+
+bool __wrap_zevpn_port_blocked(ifindex_t port, vlanid_t vlan)
+{
+	const struct blocked_vlan *b;
+
+	darr_foreach_p (blocked_vlans, b)
+		if (b->port == port && b->vlan == vlan)
+			return true;
+	return false;
+}
+
+void vlans_told(const struct interface *port, vlanid_t first, vlanid_t last, uint8_t state)
+{
+	struct blocked_vlan *b;
+
+	darr_foreach_p (blocked_vlans, b)
+		if (b->port == port->ifindex && b->vlan >= first && b->vlan <= last)
+			b->port = 0;
+	for (vlanid_t vlan = first; state != ZEBRA_DPLANE_BR_STATE_FORWARDING && vlan <= last;
+	     vlan++)
+		*darr_append(blocked_vlans) = (struct blocked_vlan){ port->ifindex, vlan };
+	zevpn_touched(port->ifindex);
+	zevpn_look_due();
+}
+
 void zebra_settle(void)
 {
 	struct event event;

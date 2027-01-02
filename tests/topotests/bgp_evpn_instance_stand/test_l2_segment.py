@@ -26,8 +26,10 @@ sys.path.append(CWD)
 
 # pylint: disable=C0413
 from stand import (
+    ESI,
     HM_IP,
     HM_MAC,
+    LO,
     SEGMENT,
     alias_seen,
     announced,
@@ -349,6 +351,71 @@ def test_first_vlan_while_down(tgen):
         sh(r1, "bridge vlan add vid 10 dev vxlan100 pvid untagged")
         bounce(r1, "vxlan100")
         expect(serves, r1, 100)
+
+
+def peer_has_segment(router, peer, there):
+    "bgpd of router has the segment of peer on VNI 100, by the route of that VNI."
+    out = show(router, "show bgp l2vpn evpn es-evi vni 100 json")
+    if out is None:
+        return "%s: no answer for the ES-EVIs of bgpd" % router.name
+    got = any(
+        "ead-per-evi" in vtep.get("flags", [])
+        for entry in out
+        if entry.get("esi") == ESI
+        for vtep in entry.get("vteps", [])
+        if vtep.get("vtep_ip") == LO[peer.name]
+    )
+    return (
+        None if got == there else "%s: the segment on VNI 100: %s" % (router.name, out)
+    )
+
+
+def to_vlan(router, vni, old, new):
+    "The device of the VNI is an access port of new, no more of old."
+    sh(
+        router,
+        "bridge vlan add vid %d dev vxlan%d pvid untagged" % (new, vni),
+        "bridge vlan del vid %d dev vxlan%d" % (old, vni),
+    )
+
+
+@pytest.mark.parametrize("filtering", [True, False], ids=["filtering", "plain"])
+def test_two_on_the_vlan_of_a_segment(tgen, filtering):
+    """Another L2 VNI is on the VLAN of the segment's port, or on the bridge that does
+    not filter any more: neither has the segment while none serves. The one that is
+    left has it again."""
+    r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
+    expect(serves, r1, 100)
+    expect(attached, r1, True)
+    expect(peer_has_segment, r2, r1, True)
+    try:
+        if filtering:
+            to_vlan(r1, 200, 20, 10)
+        else:
+            sh(r1, "ip link set br0 type bridge vlan_filtering 0")
+        for vni in (100, 200):
+            expect(stands, r1, vni, state="Down", downReason="vlan-claimed-twice")
+        expect(attached, r1, False)
+        assert 200 not in segment_vnis(r1)
+        expect(peer_has_segment, r2, r1, False)
+        if filtering:
+            to_vlan(r1, 200, 10, 20)
+        else:
+            sh(r1, "ip link set vxlan200 nomaster")
+        expect(stands, r1, 100, state="Up")
+        expect(attached, r1, True)
+        expect(peer_has_segment, r2, r1, True)
+    finally:
+        sh(
+            r1,
+            "ip link set vxlan200 master br0",
+            "bridge link set dev vxlan200 learning off",
+            "ip link set br0 type bridge vlan_filtering 1",
+        )
+        r1.run("bridge vlan del vid 10 dev vxlan200")
+        sh(r1, "bridge vlan add vid 20 dev vxlan200 pvid untagged")
+        for vni in (100, 200):
+            expect(serves, r1, vni)
 
 
 def test_memory_leaks(tgen):

@@ -836,9 +836,18 @@ via `ip link`, `bridge link` and `bridge vlan` commands:
 
    ::
 
-      VLAN         SVI             L2-VNI   VXLAN-IF        # Members
-      bridge.20    vlan20          20       vxlan0          0
-      bridge.10    vlan10          0        vxlan0          0
+      VLAN                  SVI             L2-VNI   VXLAN-IF        VNI-count       # Members
+      bridge.20             vlan20          20       vxlan0          1               0
+      bridge.10             vlan10          0        vxlan0          1               0
+
+   ``L2-VNI`` is the L2VNI that serves on the VLAN, 0 if there is none.
+   ``VNI-count`` counts the configured VNIs whose frames the kernel passes on
+   the VLAN, those of L3VNIs too. The text output lists them with ``detail``
+   and for one VLAN, the JSON output always does, as ``vnis``: each with
+   ``vni``, its ``type`` (``L2`` or ``L3``), ``vxlanIf`` and ``holds``, whether
+   the VLAN is its own. Of two or more of one type the one that was there
+   first has it for 10 more seconds, then none (``vlan-claimed-twice`` in
+   ``show vrf vni``).
 
 .. _zebra-mpls:
 

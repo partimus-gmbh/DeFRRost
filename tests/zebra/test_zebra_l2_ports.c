@@ -339,21 +339,18 @@ static void member_event(enum member_event ev)
 /* The domain of the VLAN in every bridge has its ports, and one that ended has none. */
 static bool domains_have_their_ports(void)
 {
-	struct zebra_if *bond_zif = bond->info, *vxlan_zif = vxlan->info;
+	struct zebra_if *bond_zif = bond->info;
 	bool ok = true;
 
 	for (unsigned int b = 0; b < BRIDGES; b++) {
 		struct zebra_evpn_access_bd *bd = zebra_evpn_acc_vl_find_index(VLAN, 10 + b);
 		bool member = bd && listnode_lookup(bd->mbr_zifs, bond_zif);
-		bool device = bd && bd->vxlan_zif == vxlan_zif && bd->vni == VNI;
 		bool there = !!bridges[b];
 
 		ok = ok &&
 		     member == (there && bond_has_vlan &&
 				bond_zif->brslave_info.bridge_ifindex == 10 + (ifindex_t)b) &&
-		     device == (there &&
-				vxlan_zif->brslave_info.bridge_ifindex == 10 + (ifindex_t)b) &&
-		     !!bd == (member || device);
+		     !!bd == member;
 	}
 	return ok;
 }

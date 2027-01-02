@@ -223,6 +223,7 @@ for case in [
     "flood row: the kernel has one of an instance that does not serve",
     "flood row: it goes, it is not put back",
     "flood row: it serves, a row that goes is put back",
+    "flood row: the instance has no VLAN any more, it goes",
     "flood row: ran to the end",
 ]:
     TestZebraEvpnL2.okfail(case)

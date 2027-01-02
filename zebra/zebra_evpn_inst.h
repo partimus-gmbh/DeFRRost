@@ -410,60 +410,6 @@ extern void zevpn_l2_plan(const struct zevpn_l2_elem *set, unsigned int n_set,
 extern void zevpn_l2_plan_free(struct zevpn_l2_plan *plan);
 
 /*
- * The VLAN of a VNI on the VXLAN device that carries the VNI. Two facts of
- * it are kept with the VNI of the device, by nothing else: whether the
- * kernel blocks the VLAN, and whether the device's reference on it is given
- * back. A VNI that starts, and one that gets another VLAN, has neither.
- */
-
-/* What the kernel tells of the VLAN */
-enum zevpn_vlan_told {
-	/* its state on the device's port */
-	ZEVPN_VLAN_TOLD_FORWARDING,
-	ZEVPN_VLAN_TOLD_BLOCKING,
-	/* disabled, listening or learning */
-	ZEVPN_VLAN_TOLD_OTHER,
-	/* the VLAN of the VNI: the one it has, or another one */
-	ZEVPN_VLAN_TOLD_SAME,
-	ZEVPN_VLAN_TOLD_ANOTHER,
-};
-
-/*
- * Whether the VLAN is blocked after the kernel's message. A VLAN no message
- * told of forwards: that is the kernel's default for a VLAN that joins a
- * port, and zebra reads the states of those that are there when it starts.
- * Only blocking blocks, only forwarding ends it.
- */
-extern bool zevpn_vlan_blocked(bool blocked, enum zevpn_vlan_told told);
-
-/*
- * The device counts once for its VLAN, from the VLAN's start to its end.
- * An instance of the VNI may give that reference back meanwhile (GIVE: an
- * L2 instance whose port goes down, an L3 instance on a single VXLAN device
- * that ends), and one that comes takes it again (TAKE).
- */
-enum zevpn_vlan_ref_event {
-	ZEVPN_VLAN_REF_GIVE,
-	ZEVPN_VLAN_REF_TAKE,
-};
-
-struct zevpn_vlan_ref_answer {
-	/* the reference is given back after the event */
-	bool given_back;
-	/* the VLAN's record is to be told: of the release at GIVE, of the reference at TAKE */
-	bool tell;
-};
-
-/*
- * other_holds: the VLAN names another VNI, which counts every reference it
- * is told of. A VLAN that names this VNI or none is told of a reference that
- * was not given back too: it counts none twice, and one that lost its name
- * (the device joined the bridge late) gets it.
- */
-extern struct zevpn_vlan_ref_answer
-zevpn_vlan_ref_step(bool given_back, enum zevpn_vlan_ref_event event, bool other_holds);
-
-/*
  * The life of an instance that a message of bgpd is for: the incarnation of
  * entry, the inventory's of the VNI in name, if name is the name of entry. 0
  * if it is not in one part, or entry is NULL: the message is for an instance

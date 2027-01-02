@@ -13,6 +13,7 @@
 #include "typesafe.h"
 #include "vlan.h"
 #include "vxlan.h"
+#include "zebra/zebra_evpn_claim.h"
 #include "zebra/zebra_vrf.h"
 
 #ifdef __cplusplus
@@ -67,6 +68,8 @@ struct zebra_l2_bridge_if {
 	uint8_t vlan_aware;
 	struct zebra_if *br_zif;
 	struct hash *vlan_table;
+	/* who has the bridge while it does not filter, begins and ends with the table */
+	struct zevpn_vlan place;
 };
 
 /* zebra L2 interface information - bridge interface */
@@ -131,19 +134,6 @@ struct zebra_vxlan_vni {
 	struct in_addr mcast_grp;
 	uint16_t flags;
 	/*
-	 * The device's reference on the access VLAN (zebra_evpn_vl_vxl_ref())
-	 * is given back while the VNI has the VLAN. Moved by
-	 * zebra_vxlan_if_vlan_give() and zebra_vxlan_if_vlan_take() alone, and
-	 * gone with the VLAN.
-	 */
-	bool vlan_given_back;
-	/*
-	 * The kernel blocks the access VLAN on the device's port, moved by its
-	 * messages alone (zevpn_vlan_blocked()), whether EVPN is on or not. A
-	 * device per VNI is told of no state of its VLAN and has none.
-	 */
-	bool vlan_blocked;
-	/*
 	 * The device carries the VNI no more, and what hangs on it is about to
 	 * end. Until that is through the entry is in the device's table: who has
 	 * its VNI finds it (zebra_vxlan_if_vni_find()), for the VLAN that it had.
@@ -160,11 +150,6 @@ struct zebra_vxlan_vni_array {
 enum {
 	ZEBRA_VXLAN_IF_VNI = 0, /* per vni vxlan if */
 	ZEBRA_VXLAN_IF_SVD	/* single vxlan device */
-};
-
-struct zebra_vxlan_if_vlan_ctx {
-	vlanid_t vid;
-	struct zebra_vxlan_vni *vni;
 };
 
 struct zebra_vxlan_if_ctx {

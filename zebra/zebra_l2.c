@@ -503,9 +503,7 @@ void zebra_l2_vxlanif_update_access_vlan(struct interface *ifp,
 	vni->access_vlan = access_vlan;
 	zebra_vxlan_if_vni_written(zif, vni);
 
-	zebra_evpn_vl_vxl_deref(old_access_vlan, vni->vni, zif);
-	zebra_evpn_vl_vxl_ref(access_vlan, vni->vni, zif);
-	zebra_vxlan_if_vlan_changed(ifp, old_access_vlan);
+	zevpn_due_vni(vni->vni);
 }
 
 /*

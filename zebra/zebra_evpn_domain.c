@@ -421,6 +421,7 @@ static void zevpn_l2_state(const struct zebra_evpn_why *why, const struct zevpn_
 		[ZEVPN_PLACE_NO_BRIDGE] = "carrier not a bridge port",
 		[ZEVPN_PLACE_VLAN_BLOCKED] = "access VLAN blocked",
 		[ZEVPN_PLACE_NO_VLAN] = "no access VLAN",
+		[ZEVPN_PLACE_VLAN_CLAIMED_TWICE] = "other VNIs on its VLAN",
 		[ZEVPN_PLACE_VRF_MISMATCH] = "SVI in the VRF of another tenant",
 		[ZEVPN_PLACE_BRIDGE_UNSETTLED] = "bridge unsettled",
 	};

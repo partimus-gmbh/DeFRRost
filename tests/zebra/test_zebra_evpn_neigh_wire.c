@@ -673,15 +673,10 @@ static void vlan_of(struct interface *vxlan, vni_t vni, vlanid_t vlan)
 {
 	struct zebra_if *zif = vxlan->info;
 	struct zebra_vxlan_vni *vnip = zebra_vxlan_if_vni_find(zif, vni);
-	const vlanid_t was = vnip->access_vlan;
 
-	if (was)
-		zebra_evpn_vl_vxl_deref(was, vni, zif);
 	vnip->access_vlan = vlan;
 	zebra_vxlan_if_vni_written(zif, vnip);
-	zebra_evpn_vl_vxl_ref(vlan, vni, zif);
 	device_moved(vxlan);
-	zfdb_br_kick_vlan(br, was);
 	zfdb_dev_kick_device(vxlan);
 }
 
@@ -990,7 +985,7 @@ static void svi_anew(void)
 	memset(kernel, 0, sizeof(kernel));
 	device_told(svi10);
 	settle();
-	zebra_vxlan_svi_up(svi10, br);
+	zebra_vxlan_svi_up(svi10);
 	settle();
 	rows("an SVI of both is made again", "svi10 1 remote a, svi10 3 remote c");
 }
@@ -1139,7 +1134,7 @@ static void before_its_svi(void)
 	active("nor when it is held and let go", false);
 	svi40 = svi_new("svi40", 40);
 	device_moved(vx2);
-	zebra_vxlan_svi_up(svi40, br);
+	zebra_vxlan_svi_up(svi40);
 	active("it is when the SVI comes", true);
 	settle();
 	rows("the SVI comes behind the route", "svi40 1 remote a");

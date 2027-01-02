@@ -301,9 +301,7 @@ static void svi_up(struct interface *svi, bool up)
 {
 	set_up(svi, up);
 	if (up)
-		zebra_vxlan_svi_up(svi, bridge);
-	else
-		zebra_vxlan_svi_down(svi, bridge);
+		zebra_vxlan_svi_up(svi);
 	device_looked_at(svi);
 }
 
@@ -899,21 +897,10 @@ static void device_underlay_renamed_rows(void)
 	check_held("underlay renamed: beside the others", BOTH_NEW);
 }
 
-/* The kernel tells the state of a VLAN on a bridge port. */
+/* The kernel has the VLAN of a port in this state. */
 static void vlan_told(struct interface *port, vlanid_t vid, uint8_t state)
 {
-	struct zebra_dplane_ctx *ctx = dplane_ctx_alloc();
-	struct zebra_vxlan_vlan_array *vlans;
-
-	vlans = XCALLOC(MTYPE_VLAN_CHANGE_ARR, sizeof(*vlans) + sizeof(vlans->vlans[0]));
-	vlans->count = 1;
-	vlans->vlans[0].vid = vid;
-	vlans->vlans[0].state = state;
-	dplane_ctx_set_op(ctx, DPLANE_OP_VLAN_INSTALL);
-	dplane_ctx_set_vlan_ifindex(ctx, port->ifindex);
-	dplane_ctx_set_vxlan_vlan_array(ctx, vlans);
-	zebra_vlan_dplane_result(ctx);
-	dplane_ctx_fini(&ctx);
+	vlans_told(port, vid, vid, state);
 }
 
 /* An instance made again over a VLAN the kernel blocks is not announced until it forwards. */
@@ -1022,7 +1009,7 @@ static void word_waits_made_again_rows(void)
 	check_held("word waits: what is told of the new one is", BOTH_TOLD);
 }
 
-static unsigned int floods;
+static unsigned int floods, floods_gone;
 
 __typeof__(dplane_vtep_add) __wrap_dplane_vtep_add;
 
@@ -1030,6 +1017,15 @@ enum zebra_dplane_result __wrap_dplane_vtep_add(const struct interface *ifp,
 						const struct ipaddr *ip, vni_t vni)
 {
 	floods++;
+	return ZEBRA_DPLANE_REQUEST_QUEUED;
+}
+
+__typeof__(dplane_vtep_delete) __wrap_dplane_vtep_delete;
+
+enum zebra_dplane_result __wrap_dplane_vtep_delete(const struct interface *ifp,
+						   const struct ipaddr *ip, vni_t vni)
+{
+	floods_gone++;
 	return ZEBRA_DPLANE_REQUEST_QUEUED;
 }
 
@@ -1057,6 +1053,11 @@ static void flood_row_rows(void)
 	zebra_vxlan_check_readd_vtep(vx, 101, &vtep);
 	check("flood row: it serves, a row that goes is put back",
 	      floods == 1 ? "put back" : "not", "put back");
+	floods_gone = 0;
+	vlan_told(vx, 11, ZEBRA_DPLANE_BR_STATE_BLOCKING);
+	zebra_settle();
+	check("flood row: the instance has no VLAN any more, it goes",
+	      floods_gone == 1 ? "deleted" : "not", "deleted");
 }
 
 /* ------------------------------------------------------------------ */
@@ -1748,16 +1749,16 @@ static void edit_rows(void)
 /* the VLAN and the devices of an instance that starts                */
 /* ------------------------------------------------------------------ */
 
-/* The VLAN 11: the VNI it names, how many the device counts, and whether its reference is there */
-static void check_vlan(const char *name, const struct interface *vx, const char *want)
+/* The VLAN 11: the L2VNI that has it, and how many claim it */
+static void check_vlan(const char *name, const char *want)
 {
 	const struct zebra_l2_bridge_vlan *vlan = zebra_l2_bridge_if_vlan_find(bridge->info, 11);
 	const struct zebra_evpn_access_bd *bd = vlan ? vlan->access_bd : NULL;
-	const struct zebra_vxlan_vni *vnip = zebra_vxlan_if_vni_find(vx->info, 101);
 	char got[64];
 
-	snprintfrr(got, sizeof(got), "VNI %u, count %u%s", bd ? bd->vni : 0,
-		   bd ? bd->vni_refcnt : 0, vnip->vlan_given_back ? ", given back" : "");
+	snprintfrr(got, sizeof(got), "VNI %u, count %u",
+		   bd ? bd->place.kinds[ZEVPN_INST_L2].state.holder : 0,
+		   bd ? zevpn_vlan_count(&bd->place) : 0);
 	check(name, got, want);
 }
 
@@ -1770,17 +1771,16 @@ static void vlan_rows(void)
 	both_told(true);
 	host_port = port_new();
 	vx = if_lookup_by_name("vxs", VRF_DEFAULT);
-	check_vlan("VLAN: held by the first instance", vx, "VNI 101, count 1");
+	check_vlan("VLAN: held by the first instance", "VNI 101, count 1");
 	for (round = 0; round < 2; round++) {
 		vlan_told(vx, 11, ZEBRA_DPLANE_BR_STATE_BLOCKING);
-		check_vlan("VLAN: blocked, it is given back", vx, "VNI 0, count 0, given back");
+		check_vlan("VLAN: blocked, it is given back", "VNI 0, count 0");
 		declare(round ? RED_BD("bd1", "101") : BD("bd1", "101"));
 		zebra_settle();
 		/* it does not serve */
-		check_vlan("VLAN: made again while it is blocked, not held", vx,
-			   "VNI 0, count 0, given back");
+		check_vlan("VLAN: made again while it is blocked, not held", "VNI 0, count 0");
 		vlan_told(vx, 11, ZEBRA_DPLANE_BR_STATE_FORWARDING);
-		check_vlan("VLAN: forwarding, held once", vx, "VNI 101, count 1");
+		check_vlan("VLAN: forwarding, held once", "VNI 101, count 1");
 		check("VLAN: the lookup by it finds the instance",
 		      zebra_evpn_lookup(101) &&
 				      zfdb_br_speakers(bridge, 11).l2 == zebra_evpn_lookup(101)
@@ -1793,7 +1793,7 @@ static void vlan_rows(void)
 		zebra_settle();
 		declare(RED_BD("bd1", "101"));
 		zebra_settle();
-		check_vlan("VLAN: behind an L3VNI, held once", vx, "VNI 101, count 1");
+		check_vlan("VLAN: behind an L3VNI, held once", "VNI 101, count 1");
 	}
 }
 
@@ -1846,7 +1846,7 @@ static void device_bridge_late_rows(void)
 	zebra_l2if_update_bridge_slave(vx, bridge->ifindex);
 	zebra_l2_vxlanif_update_access_vlan(vx, 11);
 	check_told("bridge late: told with it", first, "start 101");
-	check_vlan("bridge late: its VLAN held once", vx, "VNI 101, count 1");
+	check_vlan("bridge late: its VLAN held once", "VNI 101, count 1");
 }
 
 /* An interface goes without its deletion before it: the hook that frees it is all there is. */
@@ -4858,7 +4858,8 @@ static void ep_session_rows(void)
 	check_pim("session: PIM has nothing left", 0, "");
 }
 
-#define EP_MANY 4000
+/* each with a VLAN of its own: a bridge has 4094 */
+#define EP_MANY 3900
 
 /* One address of a single device with many VNIs changes and goes. */
 static void ep_many_rows(void)
@@ -4876,7 +4877,7 @@ static void ep_many_rows(void)
 	declare(BD("bd1", "101") "," BD("bd2", "102"));
 	kernel_reads_end();
 	for (i = 0; i < EP_MANY; i++) {
-		struct zebra_vxlan_vni tmp = { .vni = 10000 + i, .access_vlan = 100 + i % 3000 };
+		struct zebra_vxlan_vni tmp = { .vni = 10000 + i, .access_vlan = 150 + i };
 
 		(void)hash_get(zif->l2info.vxl.vni_info.vni_table, &tmp, zebra_vxlan_vni_alloc);
 		zebra_vxlan_if_vni_written(zif, &tmp);

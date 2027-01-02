@@ -284,15 +284,18 @@ def test_link_detection(r1, link_detect):
 
 def test_vlan_blocked_by_spanning_tree(r1):
     """Several spanning trees on the bridge: the kernel tells no change of a
-    VLAN's state, zebra sees it with its next look at the port."""
+    VLAN's state, zebra sees it with its next look at the port. In a new tree
+    each port is disabled until somebody sets its state."""
     gone(r1)
     bridge(r1, "br9", extra="mst_enabled 1")
     port(r1, "h99", "br9", 99)
     svi(r1, "br9", 99)
     vxlan(r1, L3_VNI, "br9", 99)
     sh(r1, "bridge vlan global set dev br9 vid 99 msti 2")
+    for dev in ("h99", "vxlan1000"):
+        sh(r1, f"bridge mst set dev {dev} msti 2 state forwarding")
     try:
-        expect(serves, r1, L3_VNI)
+        expect(serves, r1, L3_VNI, count=45)
         sh(r1, "bridge mst set dev vxlan1000 msti 2 state blocking")
         expect(withdrawn, r1, L3_VNI, count=45)
         sh(r1, "bridge mst set dev vxlan1000 msti 2 state forwarding")

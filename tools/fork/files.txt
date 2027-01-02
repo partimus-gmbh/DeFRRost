@@ -592,6 +592,7 @@ tests/zebra/test_evpn_neigh_row.c
 tests/zebra/test_evpn_neigh_table.c
 tests/zebra/test_evpn_own.c
 tests/zebra/test_evpn_own_ask.c
+tests/zebra/test_evpn_vlan.c
 tests/zebra/test_fec_label.c
 tests/zebra/test_label_chunks.c
 tests/zebra/test_netlink_dplane.c
@@ -712,6 +713,8 @@ zebra/zebra_evpn_adv.c
 zebra/zebra_evpn_adv.h
 zebra/zebra_evpn_binding.c
 zebra/zebra_evpn_binding.h
+zebra/zebra_evpn_claim.c
+zebra/zebra_evpn_claim.h
 zebra/zebra_evpn_device.c
 zebra/zebra_evpn_device.h
 zebra/zebra_evpn_domain.c
@@ -778,6 +781,8 @@ zebra/zebra_evpn_undeclared.c
 zebra/zebra_evpn_undeclared.h
 zebra/zebra_evpn_undeclared_wire.c
 zebra/zebra_evpn_undeclared_wire.h
+zebra/zebra_evpn_vlan.c
+zebra/zebra_evpn_vlan.h
 zebra/zebra_fec_label.c
 zebra/zebra_fec_label.h
 zebra/zebra_fpm_conf.c

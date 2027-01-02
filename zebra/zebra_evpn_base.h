@@ -104,6 +104,8 @@ struct zebra_evpn {
 
 	/* List of local ESs */
 	struct list *local_es_evi_list;
+	/* the VLAN on whose ports they are, while it serves (zebra_evpn_acc_bd_follow()) */
+	struct zebra_evpn_access_bd *access_bd;
 
 	/* Advertisement of the frr-services IRB sets, see zebra_evpn_adv.h */
 	struct zebra_evpn_adv adv;

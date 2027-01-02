@@ -387,6 +387,42 @@ def test_other_vlan_without_bgpd(r1, r2, bgpd_away):
         sh(r2, "ip link del vlan97", "bridge vlan del vid 97 dev br0 self")
 
 
+def to_bridge(router, vni, br, vid):
+    "The device of the VNI is a port of br, an access port of vid."
+    sh(
+        router,
+        "ip link set vxlan%d nomaster" % vni,
+        "ip link set vxlan%d master %s" % (vni, br),
+        "bridge link set dev vxlan%d learning off" % vni,
+        "bridge vlan add vid %d dev vxlan%d pvid untagged" % (vid, vni),
+    )
+
+
+def test_two_on_a_vlan_without_bgpd(r1, r2, bgpd_away):
+    """The other L3VNI comes to the VLAN while bgpd is away. When none of the two
+    has the VLAN any more, no router MAC and no next hop of the routes that stayed
+    is in the kernel. The one that is left has its own again."""
+    expect(serves, r1, L3_VNI)
+    expect(serves, r1, OTHER_L3_VNI)
+    mac, other = mac_of(r2, "vlan99"), mac_of(r2, "vlan98")
+    expect(placed, r1, mac, "vxlan1000", [99], ["vlan99"])
+    expect(placed, r1, other, "vxlan2000", [98], ["vlan98"], vrf="BLUE")
+    bgpd_away(r1)
+    to_bridge(r1, OTHER_L3_VNI, "br9", 99)
+    try:
+        for vni in (L3_VNI, OTHER_L3_VNI):
+            expect(stands, r1, vni, state="Down", downReason="vlan-claimed-twice")
+        expect(placed, r1, mac, "vxlan1000", [], [], count=20)
+        expect(placed, r1, other, "vxlan2000", [], [], vrf="BLUE", count=20)
+    finally:
+        to_bridge(r1, OTHER_L3_VNI, "br8", 98)
+    for vni, svi_name in ((L3_VNI, "vlan99"), (OTHER_L3_VNI, "vlan98")):
+        expect(stands, r1, vni, state="Up", svi=svi_name)
+    expect(placed, r1, mac, "vxlan1000", [99], ["vlan99"], count=20)
+    expect(placed, r1, other, "vxlan2000", [98], ["vlan98"], vrf="BLUE", count=20)
+    both_ping(r1, r2, "RED")
+
+
 def test_memory_leaks(tgen):
     "Run the memory leak test and report results."
     if not tgen.is_memleak_enabled():

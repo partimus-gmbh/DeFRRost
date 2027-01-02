@@ -447,6 +447,7 @@ void zevpn_l3_let_go(struct zebra_l3vni *zl3vni, const struct interface *ifp)
 					       .bridge = b->bridge_if,
 					       .filters = b->filters,
 					       .vlan = b->vid,
+					       .has = b->has,
 					       .svi = b->svi_if };
 		place->macvlan = 0;
 		zevpn_bind(b, &left, false);
@@ -457,8 +458,9 @@ void zevpn_l3_let_go(struct zebra_l3vni *zl3vni, const struct interface *ifp)
 	hops_kick(b);
 	if (up && held->single)
 		zebra_nhg_svd_changed(b->vxlan_if);
+	/* it loses its place, so the next look finds nothing to give back */
+	zl3vni_svd_release(zl3vni);
 	if (b->vxlan_if == ifp) {
-		zl3vni_svd_release(zl3vni);
 		*held = (struct zevpn_stand){ .place.word = ZEVPN_PLACE_NO_VXLAN_DEVICE };
 	} else {
 		/* the device stays, and with it the pair: what bgpd was told can hold again */
@@ -478,7 +480,6 @@ static void zevpn_l3_gain(struct zevpn_l3_item *item, const struct zevpn_l3_acti
 {
 	struct zebra_l3vni *zl3vni = item->zl3vni;
 	struct vrf *vrf = vrf_lookup_by_id(act->vrf.id);
-	struct interface *vxlan = zebra_vxlan_vni_device(zl3vni->vni, NULL);
 	struct zebra_vrf *zvrf;
 
 	/* the plan's VRF is usable: its id leads to it */
@@ -491,18 +492,12 @@ static void zevpn_l3_gain(struct zevpn_l3_item *item, const struct zevpn_l3_acti
 	item->elem.selection = act->selection;
 	zl3vni->vrf_id = vrf->vrf_id;
 	zvrf->l3vni = zl3vni->vni;
-
-	/* a port that went down before the VNI was an L3VNI gave its VLAN back */
-	if (vxlan)
-		zebra_vxlan_if_vlan_take(vxlan->info,
-					 zebra_vxlan_if_vni_find(vxlan->info, zl3vni->vni));
 }
 
 static void zevpn_l3_loss(struct zevpn_l3_item *item)
 {
 	struct zebra_l3vni *zl3vni = item->zl3vni;
 	struct zebra_vrf *zvrf = item->vrf->info;
-	struct zebra_vni_carriers carriers;
 
 	/* bgpd hears of the end before anything goes that it counts on */
 	zl3vni_withdraw(zl3vni);
@@ -510,15 +505,6 @@ static void zevpn_l3_loss(struct zevpn_l3_item *item)
 	zl3vni_remote_flush(zl3vni);
 	/* no member finds the list any more, one that is freed would stay in it */
 	list_delete_all_node(zl3vni->l2vnis);
-	/*
-	 * A single VXLAN device's VLAN goes to the next VNI that has it, a
-	 * device of one VNI keeps its own. An L2 instance of the VNI is bound
-	 * after every loss.
-	 */
-	zebra_vxlan_vni_carriers(zl3vni->vni, NULL, &carriers);
-	if (carriers.count == 1 && IS_ZEBRA_VXLAN_IF_SVD((struct zebra_if *)carriers.ifp[0]->info))
-		zebra_vxlan_if_vlan_give(carriers.ifp[0]->info, carriers.vnip[0]);
-
 	zvrf->l3vni = 0;
 	zl3vni->vrf_id = VRF_UNKNOWN;
 	item->vrf = NULL;

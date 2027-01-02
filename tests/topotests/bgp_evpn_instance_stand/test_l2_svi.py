@@ -162,6 +162,34 @@ def test_neighbor_written_while_down(r1, r2):
         r1.run("ip neigh del %s dev vlan30" % ip)
 
 
+def test_another_device_has_the_name(r1, r2):
+    """The SVI gets another name and another device its old one. The instance stands
+    on the SVI, with the address of the host on it, and none is on the other device."""
+    ip, write = host(r1, 0x54)
+    sh(r1, write)
+    expect(neighbor, r2, 300, ip, "remote")
+    try:
+        sh(
+            r1,
+            "ip link set vlan30 name svi30",
+            "ip link add vlan30 type dummy",
+            "ip link set vlan30 up",
+        )
+        handled(r1, "renamed")
+        expect(serves, r1, 300, "svi30", count=20)
+        expect(neighbor, r1, 300, ip, "local", count=20)
+        expect(neighbor, r2, 300, ip, "remote", count=20)
+        same_after_restart(r1, 300)
+        expect(neighbor, r1, 300, ip, "local", count=20)
+    finally:
+        r1.run("ip link del vlan30")
+        r1.run("ip link set svi30 name vlan30")
+    expect(serves, r1, 300, "vlan30")
+    expect(neighbor, r2, 300, ip, "remote")
+    sh(r1, "ip neigh del %s dev vlan30" % ip)
+    expect(neighbor, r2, 300, ip, None)
+
+
 def no_carrier(router, dev):
     out = router.cmd_raises("cat /sys/class/net/%s/carrier" % dev).strip()
     return None if out == "0" else "%s has a carrier" % dev

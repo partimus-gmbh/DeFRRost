@@ -1014,7 +1014,6 @@ void zebra_if_usable_from_now(struct interface *ifp)
 static void if_up_users(struct interface *ifp, bool install_connected)
 {
 	struct zebra_if *zif;
-	struct interface *link_if;
 
 	zif = ifp->info;
 	zif->up_count++;
@@ -1053,14 +1052,8 @@ static void if_up_users(struct interface *ifp, bool install_connected)
 	 */
 	if (IS_ZEBRA_IF_VXLAN(ifp))
 		zebra_vxlan_if_up(ifp);
-	else if (IS_ZEBRA_IF_BRIDGE(ifp)) {
-		link_if = ifp;
-		zebra_vxlan_svi_up(ifp, link_if);
-	} else if (IS_ZEBRA_IF_VLAN(ifp)) {
-		link_if = zif->link;
-		if (link_if)
-			zebra_vxlan_svi_up(ifp, link_if);
-	}
+	else if (IS_ZEBRA_IF_BRIDGE(ifp) || (IS_ZEBRA_IF_VLAN(ifp) && zif->link))
+		zebra_vxlan_svi_up(ifp);
 	zebra_evpn_adv_schedule_if(ifp);
 
 	if (zif->es_info.es)
@@ -1091,7 +1084,6 @@ void if_up(struct interface *ifp, bool install_connected)
 static void if_down_users(struct interface *ifp)
 {
 	struct zebra_if *zif;
-	struct interface *link_if;
 
 	zif = ifp->info;
 	zif->down_count++;
@@ -1099,19 +1091,6 @@ static void if_down_users(struct interface *ifp)
 
 	rtadv_stop_ra(ifp, true);
 
-	/* Handle interface down for specific types for EVPN. Non-VxLAN
-	 * interfaces
-	 * are checked to see if (remote) neighbor entries need to be purged
-	 * for ARP suppression.
-	 */
-	if (IS_ZEBRA_IF_BRIDGE(ifp)) {
-		link_if = ifp;
-		zebra_vxlan_svi_down(ifp, link_if);
-	} else if (IS_ZEBRA_IF_VLAN(ifp)) {
-		link_if = zif->link;
-		if (link_if)
-			zebra_vxlan_svi_down(ifp, link_if);
-	}
 	zevpn_touched(ifp->ifindex);
 	zebra_evpn_adv_schedule_if(ifp);
 
@@ -1180,11 +1159,6 @@ static int zif_link_fixup_cb(struct interface *ifp, void *arg)
 				   zif->link ? zif->link->name : "unk",
 				   zif->link_ifindex);
 	}
-
-	/* Update VLAN<=>SVI map */
-	if (IS_ZEBRA_IF_VLAN(ifp))
-		zebra_evpn_acc_bd_svi_set(zif, NULL,
-					  !!if_is_operative(ifp));
 
 	return ZNS_WALK_CONTINUE;
 }
@@ -1896,8 +1870,6 @@ static void interface_update_l2info(struct zebra_dplane_ctx *ctx, struct interfa
 		break;
 	case ZEBRA_IF_VLAN:
 		zebra_l2_vlanif_update(ifp, dplane_ctx_get_ifp_vlan_info(ctx));
-		zebra_evpn_acc_bd_svi_set(ifp->info, NULL,
-					  !!if_is_operative(ifp));
 		break;
 	case ZEBRA_IF_VXLAN:
 		vxlan_info = dplane_ctx_get_ifp_vxlan_info(ctx);
@@ -2607,8 +2579,7 @@ static void zebra_if_dplane_ifp_apply(struct zebra_dplane_ctx *ctx)
 						link_if = if_lookup_by_index_per_ns(zns,
 										    link_ifindex);
 						if (link_if)
-							zebra_vxlan_svi_up(
-								ifp, link_if);
+							zebra_vxlan_svi_up(ifp);
 					} else if (mac_updated &&
 						   IS_ZEBRA_IF_BRIDGE(ifp)) {
 						zlog_debug(

@@ -3943,7 +3943,8 @@ with optional ``json`` and ``json brief``) is documented in the BGP chapter,
 
    ``state`` is ``Up`` while the VNI serves, else ``Down`` with ``downReason``.
    The reasons are those of ``show vrf vni``, but an L2VNI serves without an SVI
-   too, and on one that is down. ``vrf-mismatch`` of an L2VNI: the SVI is up in a
+   too, and on one that is down. With ``vlan-claimed-twice`` it is other L2VNIs
+   that have the VLAN, an L3VNI on it does not count. ``vrf-mismatch`` of an L2VNI: the SVI is up in a
    VRF that is neither that of its vpls nor the default one. bgpd has an L2VNI
    exactly while it is ``Up``.
 
@@ -4181,11 +4182,13 @@ with optional ``json`` and ``json brief``) is documented in the BGP chapter,
    another one), ``ambiguous``, ``no-vxlan-device``,
    ``link-other-namespace`` (the lower link of the VXLAN device is in another
    network namespace), ``vxlan-device-down``, ``no-bridge`` (the VXLAN device is
-   no port of a bridge), ``vlan-blocked`` (the kernel blocks the VNI's VLAN on the VXLAN
-   device's port, as with spanning tree per VLAN: it stays down until the
+   no port of a bridge), ``vlan-blocked`` (the bridge filters by VLAN and the
+   kernel has the VNI's VLAN on the VXLAN device's port in any state but
+   forwarding, as with a spanning tree per VLAN: it stays down until the
    kernel forwards the VLAN again), ``no-vlan`` (the bridge filters by VLAN and
    the device has none for the VNI, or a single VXLAN device is in a bridge
-   that does not filter: no frame leaves it), ``no-svi`` (no SVI on the
+   that does not filter: no frame leaves it), ``vlan-claimed-twice`` (another
+   L3VNI has the same VLAN, see below), ``no-svi`` (no SVI on the
    device's bridge and VLAN), ``svi-down``, ``vrf-mismatch`` (the SVI is in
    another VRF) or
    ``bridge-unsettled`` (the VXLAN device was bound while its last message
@@ -4201,6 +4204,22 @@ with optional ``json`` and ``json brief``) is documented in the BGP chapter,
    evpn vni`` shows an L2VNI so too, alone and in the list of all VNIs,
    where it is configured). When one device is left, the VNI comes up on it
    as on a new device. No device is preferred.
+
+   A VLAN of a bridge has at most one L2VNI and one L3VNI, and a bridge that
+   does not filter by VLAN is one VLAN as a whole: the kernel mixes the frames
+   of two VNIs of one kind there. When a second one comes, the first one goes
+   on for 10 seconds, long enough for a device that is on the default VLAN
+   until it gets its own. After that all of them are down with the reason
+   ``vlan-claimed-twice`` and a warning in the log names them. The last one
+   that is left comes up at once. Of several that come at the same time, or
+   that are there when zebra starts, none is up. A VNI counts here while it is
+   configured, its VXLAN device is up in the bridge and the VLAN is
+   forwarded, also when it has no usable SVI.
+
+   Such a VNI has ``claimedBy`` in the JSON output, here and in ``show evpn
+   vni``: the other VNIs of its kind on the VLAN, each with ``vni`` and
+   ``vxlanIf``. The one that still goes on has ``contestedSeconds`` beside it,
+   the time since the second one came.
    User can get that information as JSON format when ``json`` keyword
    at the end of cli is presented.
 

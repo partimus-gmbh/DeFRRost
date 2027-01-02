@@ -245,16 +245,14 @@ struct zebra_evpn_access_bd {
 	ifindex_t bridge_ifindex;
 	struct zebra_if *bridge_zif; /* associated bridge */
 
-	vni_t vni;		    /* vni associated with the vxlan device */
-	struct zebra_if *vxlan_zif; /* vxlan device */
+	/* the instances that claim the VLAN, each kind for itself, and which one has it */
+	struct zevpn_vlan place;
 	/* list of members associated with the BD i.e. (potential) ESs */
 	struct list *mbr_zifs;
-	/* presence of zevpn activates the EVI on all the ESs in mbr_zifs */
+	/* it has the EVIs of the segments of mbr_zifs (zebra_evpn_acc_bd_follow()) */
 	struct zebra_evpn *zevpn;
-	/* SVI associated with the VLAN */
-	struct zebra_if *vlan_zif;
-	/* the VNIs that have the VLAN, vni is one of them */
-	uint32_t vni_refcnt;
+	/* the instances that serve with this VLAN: a moment two, one that leaves and one that comes */
+	unsigned int serving;
 };
 
 /* multihoming information stored in zrouter */
@@ -373,21 +371,20 @@ extern void zebra_evpn_if_cleanup(struct zebra_if *zif);
 extern void zebra_evpn_if_renamed(struct zebra_if *zif);
 extern void zebra_evpn_es_evi_init(struct zebra_evpn *zevpn);
 extern void zebra_evpn_es_evi_cleanup(struct zebra_evpn *zevpn);
-extern void zebra_evpn_vxl_evpn_set(struct zebra_if *zif, struct zebra_evpn *zevpn);
-extern void zebra_evpn_acc_bd_evpn_release(struct zebra_evpn *zevpn);
+/*
+ * The instance serves on the bridge, whose table or whose port's table has this
+ * VLAN for the VNI: it has the EVIs of the segments on the ports of the VLAN, also
+ * on a bridge that does not filter. Without a bridge or a VLAN it has none. One
+ * that comes waits for the one that has them: that one gives them on when it leaves.
+ */
+extern void zebra_evpn_acc_bd_follow(struct zebra_evpn *zevpn, struct interface *br_if,
+				     vlanid_t vid);
 extern void zebra_evpn_es_set_base_evpn(struct zebra_evpn *zevpn);
 extern void zebra_evpn_es_clear_base_evpn(struct zebra_evpn *zevpn);
 extern void zebra_evpn_es_base_settle(void);
 extern void zebra_evpn_es_base_seek(void);
 extern void zebra_evpn_es_ports_hold(void);
 extern void zebra_evpn_es_ports_release(void);
-extern void zebra_evpn_vl_vxl_ref(uint16_t vid, vni_t vni_id,
-				  struct zebra_if *vxlan_zif);
-extern void zebra_evpn_vl_vxl_deref(uint16_t vid, vni_t vni_id,
-				    struct zebra_if *vxlan_zif);
-/* Whether the VLAN vid of vxlan_zif's bridge names another VNI than vni_id, one that is carried. */
-extern bool zebra_evpn_vl_other_vni_holds(uint16_t vid, vni_t vni_id,
-					  const struct zebra_if *vxlan_zif);
 extern void zebra_evpn_vl_mbr_ref(uint16_t vid, struct zebra_if *zif);
 extern void zebra_evpn_vl_mbr_deref(uint16_t vid, struct zebra_if *zif);
 extern void zebra_evpn_port_bridge_join(struct zebra_if *zif);
@@ -428,6 +425,10 @@ extern struct zebra_evpn_access_bd *
 zebra_evpn_acc_vl_find(vlanid_t vid, struct interface *br_if);
 struct zebra_evpn_access_bd *
 zebra_evpn_acc_vl_find_index(vlanid_t vid, ifindex_t bridge_ifindex);
+/* The record of the VLAN, made if there is none: the caller claims it, or serves with it */
+extern struct zebra_evpn_access_bd *zebra_evpn_acc_vl_get(vlanid_t vid, struct interface *br_if);
+/* Nothing is to come for the place of a record: it goes if nobody has it */
+extern void zebra_evpn_acc_vl_settle(struct zevpn_vlan *place);
 extern void zebra_evpn_acc_vl_show_vid(struct vty *vty, bool uj, vlanid_t vid,
 				       struct interface *br_if);
 extern void zebra_evpn_es_cleanup(void);
@@ -450,16 +451,13 @@ extern bool zebra_evpn_is_es_bond_member(struct interface *ifp);
 extern void zebra_evpn_mh_print(struct vty *vty);
 extern void zebra_evpn_mh_json(json_object *json);
 extern void zebra_evpn_l2_nh_show(struct vty *vty, bool uj);
-extern void zebra_evpn_acc_bd_svi_set(struct zebra_if *vlan_zif, struct zebra_if *br_zif,
-				      bool is_up);
 extern void zebra_evpn_access_bd_bridge_cleanup(vlanid_t vid, struct interface *br_if,
 						struct zebra_evpn_access_bd *acc_bd);
 extern void zebra_evpn_es_bypass_update(struct zebra_evpn_es *es,
 					struct interface *ifp, bool bypass);
 extern void zebra_evpn_proc_remote_nh(ZAPI_HANDLER_ARGS);
-extern struct zebra_evpn_es_evi *
-zebra_evpn_es_evi_find(struct zebra_evpn_es *es, struct zebra_evpn *zevpn);
-extern int zebra_evpn_vl_vxl_bridge_lookup(uint16_t vid, struct zebra_if *vxlan_zif);
+extern struct zebra_evpn_es_evi *zebra_evpn_es_evi_find(struct zebra_evpn_es *es,
+							struct zebra_evpn *zevpn);
 
 /* The steps of zebra_evpn_es_plan.h, taken by zebra_evpn_es_conf.c */
 void zebra_evpn_es_attach(struct zebra_if *zif, const esi_t *esi, uint16_t df_pref);

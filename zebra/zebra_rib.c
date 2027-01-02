@@ -6324,7 +6324,6 @@ static void rib_process_dplane_results(struct event *event)
 
 			case DPLANE_OP_VLAN_INSTALL:
 				zevpn_port_bell(dplane_ctx_get_vlan_ifindex(ctx));
-				zebra_vlan_dplane_result(ctx);
 				zsvc_irb_devices_schedule();
 				break;
 
