@@ -52,6 +52,7 @@
 #include "zebra/zebra_evpn.h"
 #include "zebra/zebra_evpn_adapter.h"
 #include "zebra/zebra_evpn_domain.h"
+#include "zebra/zebra_evpn_fdb_wire.h"
 #include "zebra/zebra_evpn_mh.h"
 #include "zebra/zebra_l2.h"
 #include "zebra/zebra_l2_bridge_if.h"
@@ -66,6 +67,7 @@
 #include "zebra/zebra_evpn_vxlan.h"
 #include "zebra/zserv.h"
 
+#include "tests/zebra/test_evpn_fdb_answer.h"
 #include "tests/zebra/test_zebra_evpn_bgpd.h"
 #include "tests/zebra/test_zebra_evpn_l2.h"
 
@@ -1484,9 +1486,8 @@ static void vlan_rows(void)
 		zebra_settle();
 		check_vlan("VLAN: made again, held once", vx, "VNI 101, count 1");
 		check("VLAN: the lookup by it finds the instance",
-		      zebra_evpn_map_vlan(host_port, bridge, 11) &&
-				      zebra_evpn_map_vlan(host_port, bridge, 11) ==
-					      zebra_evpn_lookup(101)
+		      zebra_evpn_lookup(101) &&
+				      zfdb_br_speakers(bridge, 11).l2 == zebra_evpn_lookup(101)
 			      ? "yes"
 			      : "no",
 		      "yes");
@@ -3437,29 +3438,64 @@ static void row_new(enum row_kind kind, const struct interface *ifp, uint32_t ke
 	rows[nr_rows++] = (struct row){ .kind = kind, .ifp = ifp, .key = key };
 }
 
-enum zebra_dplane_result __wrap_dplane_rem_mac_add(const struct interface *ifp,
-						   const struct interface *bridge_ifp,
-						   vlanid_t vid, const struct ethaddr *mac,
-						   vni_t vni, struct ipaddr *vtep_ip, bool sticky,
-						   uint32_t nhg_id, bool was_static)
+__typeof__(dplane_tagged_enqueue) __real_dplane_tagged_enqueue;
+__typeof__(dplane_tagged_enqueue) __wrap_dplane_tagged_enqueue;
+
+/* The operations on the rows of MACs that have no answer yet */
+static struct dplane_ctx_list_head asked;
+
+/* The bridge has one row of the MAC in a VLAN: on a VXLAN port, or none here */
+static void bridge_row_set(const struct dplane_fdb_br *br)
 {
-	row_new(ROW_DEVICE, ifp, vni);
-	row_new(ROW_BRIDGE, ifp, vid);
-	return __real_dplane_rem_mac_add(ifp, bridge_ifp, vid, mac, vni, vtep_ip, sticky, nhg_id,
-					 was_static);
+	const struct zebra_if *zif;
+	unsigned int i, n = 0;
+
+	for (i = 0; i < nr_rows; i++) {
+		zif = rows[i].ifp->info;
+		if (rows[i].kind != ROW_BRIDGE || rows[i].key != br->key.vlan ||
+		    zif->brslave_info.bridge_ifindex != br->key.ifindex)
+			rows[n++] = rows[i];
+	}
+	nr_rows = n;
+	if (br->op.wish.want == ZFDB_BR_NET)
+		row_new(ROW_BRIDGE, if_lookup_by_index_per_ns(zebra_ns_get(), br->op.wish.port),
+			br->key.vlan);
 }
 
-/* a delete without a VLAN is one of every VLAN of the port, where the bridge filters */
-enum zebra_dplane_result __wrap_dplane_rem_mac_del(const struct interface *ifp,
-						   const struct interface *bridge_ifp,
-						   vlanid_t vid, const struct ethaddr *mac,
-						   vni_t vni, struct ipaddr *vtep_ip)
+static void device_row_set(const struct dplane_fdb_dev *dev)
 {
-	const struct zebra_if *br_zif = bridge_ifp->info;
+	const struct interface *ifp = if_lookup_by_index_per_ns(zebra_ns_get(), dev->key.ifindex);
 
-	row_end(ROW_DEVICE, ifp, vni, false);
-	row_end(ROW_BRIDGE, ifp, vid, !vid && IS_ZEBRA_IF_BRIDGE_VLAN_AWARE(br_zif));
-	return __real_dplane_rem_mac_del(ifp, bridge_ifp, vid, mac, vni, vtep_ip);
+	if (dev->wish.to == ZFDB_DEV_TO_NONE)
+		row_end(ROW_DEVICE, ifp, dev->key.vni, false);
+	else
+		row_new(ROW_DEVICE, ifp, dev->key.vni);
+}
+
+void __wrap_dplane_tagged_enqueue(struct zebra_dplane_ctx **ctx)
+{
+	if (!fdb_asked(*ctx)) {
+		__real_dplane_tagged_enqueue(ctx);
+		return;
+	}
+	dplane_ctx_enqueue_tail(&asked, *ctx);
+	*ctx = NULL;
+}
+
+/* zebra sends what is due for the rows of MACs and the kernel takes it all */
+static void mac_rows_settle(void)
+{
+	struct zebra_dplane_ctx *ctx;
+
+	zfdb_rows_take();
+	while ((ctx = dplane_ctx_dequeue(&asked))) {
+		if (dplane_ctx_get_op(ctx) == DPLANE_OP_FDB_BR_SET)
+			bridge_row_set(dplane_ctx_get_fdb_br(ctx));
+		else
+			device_row_set(dplane_ctx_get_fdb_dev(ctx));
+		fdb_answer(&ctx);
+		zfdb_rows_take();
+	}
 }
 
 enum zebra_dplane_result __wrap_dplane_rem_mac_net_del(const struct interface *ifp,
@@ -3492,6 +3528,8 @@ static void check_rows(const char *name, const char *want)
 {
 	char got[256] = "";
 	unsigned int i;
+
+	mac_rows_settle();
 
 	for (i = 0; i < nr_rows; i++) {
 		size_t n = strlen(got);
@@ -3535,7 +3573,8 @@ static void remote_host(vni_t vni, bool there)
 /*
  * A bridge without a filter has remote hosts of a VNI, then it begins to
  * filter and the VNI has no VLAN. Its rows have none either, and no SVI is
- * found any more: they go with whatever ends them, none is left to nobody.
+ * found any more: they go with whatever ends them, but the bridge's row. No
+ * frame finds that one while the bridge filters.
  */
 enum rows_end { END_ADDRESS, END_DOWN, END_UNDECLARED, END_WITHDRAWN, END_VLAN, ROWS_ENDS };
 
@@ -3580,13 +3619,16 @@ static void ep_filter_host_rows(void)
 	nr_rows = 0;
 	remote_host(101, true);
 	check_rows("filter, hosts: the kernel has the remote host",
-		   "VNI 101 on ep101, VLAN 0 on ep101, neighbor on epbr701");
+		   "neighbor on epbr701, VNI 101 on ep101, VLAN 0 on ep101");
 	ep_filters(701, RED_ID, true);
 
 	rows_end_happens();
-	snprintfrr(name, sizeof(name), "filter, hosts: %s, no row is left behind",
+	/* a delete without a VLAN would take the rows of every VLAN of the port */
+	snprintfrr(name, sizeof(name), "filter, hosts: %s, only the row without a VLAN is left",
 		   rows_end_name[rows_end]);
-	check_rows(name, rows_end == END_VLAN ? "VNI 101 on ep101, VLAN 10 on ep101" : "");
+	check_rows(name, rows_end == END_VLAN
+				 ? "VLAN 0 on ep101, VNI 101 on ep101, VLAN 10 on ep101"
+				 : "VLAN 0 on ep101");
 }
 
 static bool neighbor_on(const struct interface *ifp)
@@ -3947,6 +3989,7 @@ static void ep_filter_single_host_rows(void)
 
 	br_zif->l2info.br.bridge.vlan_aware = false;
 	set_up(bridge, true);
+	link_told(bridge);
 	vx = vxlan_dev("vxs", true);
 	link_told(vx);
 	zebra_vxlan_if_add(vx);
@@ -3960,7 +4003,7 @@ static void ep_filter_single_host_rows(void)
 	br_zif->l2info.br.bridge.vlan_aware = true;
 	remote_host(102, true);
 	check_rows("filter, hosts, a single device: the kernel has both",
-		   "VNI 101 on vxs, VLAN 0 on vxs, neighbor on br, VNI 102 on vxs, VLAN 12 on vxs");
+		   "neighbor on br, VNI 101 on vxs, VLAN 0 on vxs, VNI 102 on vxs, VLAN 12 on vxs");
 	ep_source(vx, 101, true, EP_B);
 	check_rows("filter, hosts, a single device: the other VNI keeps its rows",
 		   "VLAN 0 on vxs, VNI 102 on vxs, VLAN 12 on vxs");
@@ -4437,6 +4480,7 @@ int main(int argc, char **argv)
 	nb_init(zrouter.master, modules, array_size(modules), false);
 	zebra_if_init();
 	zebra_dplane_init(no_results);
+	dplane_ctx_q_init(&asked);
 	zrouter.ra_wheel = wheel_init(zrouter.master, 1000, 1, ra_key, ra_run, NULL);
 	zebra_rib_init();
 	zebra_evpn_init();

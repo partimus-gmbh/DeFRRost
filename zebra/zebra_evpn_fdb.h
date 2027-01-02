@@ -18,8 +18,8 @@
  *   last outcome. It has no wish of its own: the claims are read when an
  *   operation is sent.
  *
- * The table holds the objects. It reads the claims, sends and wakes up
- * through the caller's functions.
+ * The table of zebra_evpn_fdb_obj.h holds the objects. It reads the claims,
+ * sends and wakes up through the caller's functions.
  *
  * Times are microseconds of the monotonic clock.
  *
@@ -32,11 +32,9 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-#include "lib/if.h"
 #include "lib/ipaddr.h"
-#include "lib/prefix.h"
-#include "lib/typesafe.h"
-#include "lib/vxlan.h"
+
+#include "zebra/zebra_evpn_fdb_obj.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -55,7 +53,7 @@ enum zfdb_dev_to {
 
 /* The row zebra wants. A field its destination does not use is zero */
 struct zfdb_dev_wish {
-	enum zfdb_dev_to to;
+	enum zfdb_dev_to to : 8;
 	bool is_static;
 	struct ipaddr vtep;
 	uint32_t group;
@@ -186,11 +184,11 @@ enum zfdb_dev_outcome {
 };
 
 struct zfdb_dev_result {
-	enum zfdb_dev_outcome outcome;
-	/* refused: the errno of the write. Not known: the last answer's or 0 */
-	int err;
+	enum zfdb_dev_outcome outcome : 8;
 	/* a row without a mark of zebra was taken away for the wish */
 	bool replaced;
+	/* refused: the errno of the write. Not known: the last answer's or 0 */
+	int err;
 };
 
 /* Whether an operation with this outcome is to be repeated */
@@ -242,187 +240,70 @@ extern enum zfdb_dev_msg zfdb_dev_next(struct zfdb_dev_operation *op,
 
 /* ---- the object ---- */
 
-struct zfdb_dev_key {
-	ifindex_t ifindex;
-	/* the device's incarnation, see zebra_evpn_device.h */
-	int64_t incarnation;
-	vni_t vni;
-	struct ethaddr mac;
-};
-
-extern bool zfdb_dev_key_same(const struct zfdb_dev_key *a, const struct zfdb_dev_key *b);
-
-/* The pause behind a failure doubles from ZEVPN_PACE_HOLD_FIRST up to here */
-#define ZFDB_DEV_PAUSE_MAX 10000000
-
-enum zfdb_dev_state {
-	/* no object */
-	ZFDB_DEV_NONE = 0,
-	/* an operation is to be sent */
-	ZFDB_DEV_DUE,
-	/* the answer to the last operation is to come */
-	ZFDB_DEV_OUT,
-	/* answered, nothing to do before the next kick */
-	ZFDB_DEV_SETTLED,
-	/* failed, the next try is behind a pause */
-	ZFDB_DEV_HOLD,
-	/* zebra stops: nothing is sent any more */
-	ZFDB_DEV_STOPPED,
-};
-
 struct zfdb_dev_obj {
-	enum zfdb_dev_state state;
+	union {
+		struct zfdb_obj;
+		struct zfdb_obj base;
+	};
 	/* the last operation sent ended with zebra's row there */
 	bool ours;
-	/* the number of the operation that is out, else 0 */
-	uint32_t request;
-	/* the last outcome and when it came */
+	/* the last outcome */
 	struct zfdb_dev_result last;
-	int64_t since;
-	/*
-	 * The wish that was sent last. If it failed, pause is how long it waits
-	 * and next_try when it may be sent again, else pause is 0.
-	 */
+	/* the wish that was sent last */
 	struct zfdb_dev_wish sent;
-	int64_t pause;
-	int64_t next_try;
-};
-
-enum zfdb_dev_event_kind {
-	/* something the wish is made of has changed */
-	ZFDB_DEV_EV_KICK,
-	/* the caller sends what is due and has read the claims */
-	ZFDB_DEV_EV_SEND,
-	/* what came of a send: the operation's number, 0 if it was not queued */
-	ZFDB_DEV_EV_QUEUED,
-	ZFDB_DEV_EV_ANSWER,
-	/* the timer: the pause is over */
-	ZFDB_DEV_EV_PAUSE_OVER,
-	/* the kernel's device is gone */
-	ZFDB_DEV_EV_DEVICE_ENDED,
-	/* zebra stops, the claims are read a last time */
-	ZFDB_DEV_EV_STOP,
 };
 
 struct zfdb_dev_event {
-	enum zfdb_dev_event_kind kind;
-	int64_t now;
-	/* kick: the device of this incarnation is there */
-	bool device_lives;
+	union {
+		struct zfdb_event;
+		struct zfdb_event base;
+	};
 	/* send and stop */
 	struct zfdb_dev_wish wish;
-	/* queued and answer */
-	uint32_t request;
 	/* answer */
 	struct zfdb_dev_result result;
 };
 
 struct zfdb_dev_do {
-	/* send an operation with this wish and hint, then tell what came of it */
-	bool send;
+	union {
+		struct zfdb_do;
+		struct zfdb_do base;
+	};
+	/* send an operation with this wish and hint */
 	struct zfdb_dev_wish wish;
 	bool ours;
-	/* no result of this number is waited for any more, 0 for none */
-	uint32_t forget;
-	/* the answer was that of the operation that is out */
-	bool answered;
 };
 
-/* One event of an object. An object in the state none is to be freed */
+/* One event of an object, see zfdb_step() */
 extern struct zfdb_dev_do zfdb_dev_step(struct zfdb_dev_obj *obj, const struct zfdb_dev_event *ev);
 
-/* ---- the table ---- */
-
-/* The timer takes at most this many a turn, and a turn has a pause for each */
-#define ZFDB_DEV_TURN	   100
-#define ZFDB_DEV_TURN_EACH 1000
+/* ---- the table, see zebra_evpn_fdb_obj.h ---- */
 
 struct zfdb_dev_calls {
-	int64_t (*now)(void *arg);
-	bool (*device_lives)(void *arg, ifindex_t ifindex, int64_t incarnation);
+	union {
+		struct zfdb_calls;
+		struct zfdb_calls base;
+	};
 	/* the claims of today's tables, made into a wish */
-	struct zfdb_dev_wish (*wish)(void *arg, const struct zfdb_dev_key *key);
+	struct zfdb_dev_wish (*wish)(void *arg, const struct zfdb_key *key);
 	/* queue an operation: its number, 0 if it could not be queued */
-	uint32_t (*send)(void *arg, const struct zfdb_dev_key *key,
-			 const struct zfdb_dev_wish *wish, bool ours);
-	void (*forget)(void *arg, uint32_t request);
-	/* call zfdb_dev_table_send_due() behind the work in hand */
-	void (*wake)(void *arg);
-	/*
-	 * call zfdb_dev_table_turn() at that time or before. A call that is
-	 * planned stays if it is early enough, a later one is moved up.
-	 */
-	void (*wake_at)(void *arg, int64_t when);
+	uint32_t (*send)(void *arg, const struct zfdb_key *key, const struct zfdb_dev_wish *wish,
+			 bool ours);
 	/* the first refusal with this errno in the table */
-	void (*refused)(void *arg, const struct zfdb_dev_key *key,
-			const struct zfdb_dev_wish *wish, int err);
+	void (*refused)(void *arg, const struct zfdb_key *key, const struct zfdb_dev_wish *wish,
+			int err);
+	/* nothing may be sent for the key now. NULL: nothing sleeps */
+	bool (*asleep)(void *arg, const struct zfdb_key *key);
+	/* the row is refused, or is no longer: the bridge's follows. NULL: nobody asks */
+	void (*turned)(void *arg, const struct zfdb_key *key);
 };
 
-PREDECL_RBTREE_UNIQ(zfdb_dev_rows);
-PREDECL_DLIST(zfdb_dev_due);
-PREDECL_RBTREE_UNIQ(zfdb_dev_held);
-
-struct zfdb_dev_entry {
-	struct zfdb_dev_key key;
-	struct zfdb_dev_obj obj;
-	/* which of two with the same next try waits for longer */
-	uint64_t order;
-	struct zfdb_dev_rows_item rows_item;
-	struct zfdb_dev_due_item due_item;
-	struct zfdb_dev_held_item held_item;
-};
-
-/* The errnos that are told apart, any other is counted with the last one */
-#define ZFDB_DEV_KINDS 16
-
-struct zfdb_dev_table {
-	const struct zfdb_dev_calls *calls;
-	void *arg;
-	bool stopped;
-	struct zfdb_dev_rows_head rows;
-	/* the objects that are due, in the order they became so */
-	struct zfdb_dev_due_head due;
-	/* those on hold, by their next try */
-	struct zfdb_dev_held_head held;
-	uint64_t orders;
-	/* the timer takes nothing before */
-	int64_t turn_from;
-	struct {
-		int err;
-		uint64_t count;
-	} refusals[ZFDB_DEV_KINDS];
-};
-
-extern void zfdb_dev_table_init(struct zfdb_dev_table *table, const struct zfdb_dev_calls *calls,
+extern void zfdb_dev_table_init(struct zfdb_table *table, const struct zfdb_dev_calls *calls,
 				void *arg);
-/* Free every object. Nothing is sent */
-extern void zfdb_dev_table_fini(struct zfdb_dev_table *table);
-
-/* Something the wish of the key is made of has changed */
-extern void zfdb_dev_table_kick(struct zfdb_dev_table *table, const struct zfdb_dev_key *key);
-/* The same for each object of the device's VNI */
-extern void zfdb_dev_table_kick_vni(struct zfdb_dev_table *table, ifindex_t ifindex,
-				    int64_t incarnation, vni_t vni);
-/* A kick, and the operation is sent now: something else goes behind it */
-extern void zfdb_dev_table_write(struct zfdb_dev_table *table, const struct zfdb_dev_key *key);
-/* Send all that is due */
-extern void zfdb_dev_table_send_due(struct zfdb_dev_table *table);
-/* The timer: send what has been on hold for long enough, the oldest first */
-extern void zfdb_dev_table_turn(struct zfdb_dev_table *table);
-extern void zfdb_dev_table_answer(struct zfdb_dev_table *table, const struct zfdb_dev_key *key,
+extern void zfdb_dev_table_answer(struct zfdb_table *table, const struct zfdb_key *key,
 				  uint32_t request, const struct zfdb_dev_result *result);
-/* The record of the device's incarnation ends, and all its objects */
-extern void zfdb_dev_table_device_ended(struct zfdb_dev_table *table, ifindex_t ifindex,
-					int64_t incarnation);
-/* Send all that is not settled once more, then nothing */
-extern void zfdb_dev_table_stop(struct zfdb_dev_table *table);
-
-extern const struct zfdb_dev_obj *zfdb_dev_table_find(struct zfdb_dev_table *table,
-						      const struct zfdb_dev_key *key);
-extern size_t zfdb_dev_table_count(const struct zfdb_dev_table *table);
-/* How many objects of the device's VNI are not known to have their row, or none */
-extern unsigned int zfdb_dev_table_open(struct zfdb_dev_table *table, ifindex_t ifindex,
-					int64_t incarnation, vni_t vni);
+extern const struct zfdb_dev_obj *zfdb_dev_table_find(struct zfdb_table *table,
+						      const struct zfdb_key *key);
 
 #ifdef __cplusplus
 }

@@ -19,6 +19,7 @@
 #include "zebra/zserv.h"
 #include "zebra/zebra_mpls.h"
 #include "zebra/zebra_evpn_fdb.h"
+#include "zebra/zebra_evpn_fdb_br.h"
 #include "zebra/zebra_nhg.h"
 #include "zebra/zebra_tc_ident.h"
 #include "zebra/ge_netlink.h"
@@ -244,6 +245,9 @@ enum dplane_op_e {
 
 	/* one look at a device's protodown */
 	DPLANE_OP_INTF_PROTODOWN_READ,
+
+	/* the bridge's row of a MAC is to be as wished */
+	DPLANE_OP_FDB_BR_SET,
 };
 
 /* Operational status of Bridge Ports */
@@ -274,17 +278,14 @@ enum dplane_op_e {
 #define DPLANE_NUD_FAILED         0x40
 
 /* MAC update flags - dplane_mac_info.update_flags */
-#define DPLANE_MAC_REMOTE       (1 << 0)
-#define DPLANE_MAC_WAS_STATIC   (1 << 1)
-#define DPLANE_MAC_SET_STATIC   (1 << 2)
-#define DPLANE_MAC_SET_INACTIVE (1 << 3)
+#define DPLANE_MAC_REMOTE (1 << 0)
 /* Address the VXLAN device's own FDB only (NTF_SELF), not the bridge's */
-#define DPLANE_MAC_SELF_ONLY (1 << 4)
+#define DPLANE_MAC_SELF_ONLY (1 << 1)
 /*
  * The bridge's own local entry (NTF_SELF on the bridge, permanent): the
  * bridge hands frames for the MAC up its own stack and floods them nowhere
  */
-#define DPLANE_MAC_BRIDGE_LOCAL (1 << 5)
+#define DPLANE_MAC_BRIDGE_LOCAL (1 << 2)
 
 /* Neigh update flags - dplane_neigh_info.update_flags */
 #define DPLANE_NEIGH_REMOTE       (1 << 0)
@@ -893,6 +894,9 @@ ifindex_t dplane_ctx_mac_get_br_ifindex(const struct zebra_dplane_ctx *ctx);
 uint32_t dplane_ctx_mac_get_dst_present(const struct zebra_dplane_ctx *ctx);
 bool dplane_ctx_mac_get_local_inactive(const struct zebra_dplane_ctx *ctx);
 bool dplane_ctx_mac_get_dp_static(const struct zebra_dplane_ctx *ctx);
+/* the kernel tells of the row's activity, and the row came in a read and in no message */
+bool dplane_ctx_mac_get_dp_watched(const struct zebra_dplane_ctx *ctx);
+bool dplane_ctx_mac_get_of_read(const struct zebra_dplane_ctx *ctx);
 uint16_t dplane_ctx_mac_get_ndm_state(const struct zebra_dplane_ctx *ctx);
 uint8_t dplane_ctx_mac_get_ndm_flags(const struct zebra_dplane_ctx *ctx);
 
@@ -905,6 +909,8 @@ void dplane_ctx_mac_set_is_sticky(struct zebra_dplane_ctx *ctx, bool is_sticky);
 void dplane_ctx_mac_set_vtep_ip(struct zebra_dplane_ctx *ctx, const struct ipaddr *vtep_ip);
 void dplane_ctx_mac_set_local_inactive(struct zebra_dplane_ctx *ctx, bool local_inactive);
 void dplane_ctx_mac_set_dp_static(struct zebra_dplane_ctx *ctx, bool dp_static);
+void dplane_ctx_mac_set_dp_watched(struct zebra_dplane_ctx *ctx, bool watched);
+void dplane_ctx_mac_set_of_read(struct zebra_dplane_ctx *ctx, bool of_read);
 void dplane_ctx_mac_set_ndm_state(struct zebra_dplane_ctx *ctx, uint16_t ndm_state); //__u16
 void dplane_ctx_mac_set_ndm_flags(struct zebra_dplane_ctx *ctx, uint8_t ndm_flags);
 
@@ -1200,28 +1206,6 @@ dplane_tunnel_notify_enqueue(enum dplane_tunnel_notify_e notify_type, bool start
 			     const struct in_addr *mcast_grp, const struct in6_addr *mcast_grp6);
 
 /*
- * Enqueue evpn mac operations for the dataplane.
- */
-enum zebra_dplane_result dplane_rem_mac_add(const struct interface *ifp,
-					    const struct interface *bridge_ifp, vlanid_t vid,
-					    const struct ethaddr *mac, vni_t vni,
-					    struct ipaddr *vtep_ip, bool sticky, uint32_t nhg_id,
-					    bool was_static);
-
-enum zebra_dplane_result dplane_local_mac_add(const struct interface *ifp,
-					const struct interface *bridge_ifp,
-					vlanid_t vid,
-					const struct ethaddr *mac,
-					bool sticky,
-					uint32_t set_static,
-					uint32_t set_inactive);
-
-enum zebra_dplane_result
-dplane_local_mac_del(const struct interface *ifp,
-		     const struct interface *bridge_ifp, vlanid_t vid,
-		     const struct ethaddr *mac);
-
-/*
  * The bridge's own local entry of mac in VLAN vid (0: none), added or
  * deleted. req_id comes back with the result (dplane_ctx_get_req_id()).
  */
@@ -1230,26 +1214,17 @@ enum zebra_dplane_result dplane_bridge_local_mac_update(enum dplane_op_e op,
 							vlanid_t vid, const struct ethaddr *mac,
 							uint32_t req_id);
 
-enum zebra_dplane_result dplane_rem_mac_del(const struct interface *ifp,
-					    const struct interface *bridge_ifp, vlanid_t vid,
-					    const struct ethaddr *mac, vni_t vni,
-					    struct ipaddr *vtep_ip);
-
+/* News for a remote FIB alone: a device's row that has none in the bridge goes */
 enum zebra_dplane_result dplane_rem_mac_net_del(const struct interface *ifp,
 						const struct interface *bridge_ifp,
 						const struct ethaddr *mac, vni_t vni,
 						const struct ipaddr *vtep_ip);
 
 /*
- * A tagged MAC request (zebra_evpn_adapter.c alone builds and publishes
- * them): built by dplane_tagged_mac_ctx(), NULL when refused, then put on
- * the update list by dplane_tagged_enqueue(), which takes the context.
+ * Publish a tagged request (zebra_evpn_adapter.c alone does): built by one of
+ * the functions below, NULL when refused, put on the update list by this one,
+ * which takes the context.
  */
-struct zebra_dplane_ctx *
-dplane_tagged_mac_ctx(enum dplane_op_e op, uint32_t update_flags, const struct interface *ifp,
-		      const struct interface *br_ifp, vlanid_t vid, const struct ethaddr *mac,
-		      vni_t vni, const struct ipaddr *vtep_ip, bool sticky, uint32_t nhg_id,
-		      uint8_t tag_class, uint32_t tag_id);
 void dplane_tagged_enqueue(struct zebra_dplane_ctx **pctx);
 
 /* What is asked about the hooks of a device. */
@@ -1300,11 +1275,11 @@ struct dplane_tc_own *dplane_ctx_get_tc_own(struct zebra_dplane_ctx *ctx);
  * The VXLAN device's row of a MAC and what it is to be. The kernel provider
  * looks and writes until it is so, zfdb_dev_next() says how. What was queued
  * before is in the kernel first, and what is queued behind comes after it.
- * Only entries of the bridge and neighbors are passed by the operations that
- * go with one in front of them, see kernel_dplane_process_func().
+ * Only neighbors are passed by the operations that go with one in front of
+ * them, see kernel_dplane_process_func().
  */
 struct dplane_fdb_dev {
-	struct zfdb_dev_key key;
+	struct zfdb_key key;
 	struct zfdb_dev_wish wish;
 	/* the last operation on the key ended with zebra's row there */
 	bool ours;
@@ -1317,16 +1292,44 @@ struct dplane_fdb_dev {
  * 0. The answer is the context itself. A refused one and one whose end is not
  * known are failed contexts, they do not pass the providers behind the kernel.
  */
-struct zebra_dplane_ctx *dplane_tagged_fdb_dev_ctx(const struct zfdb_dev_key *key,
+struct zebra_dplane_ctx *dplane_tagged_fdb_dev_ctx(const struct zfdb_key *key,
 						   const struct zfdb_dev_wish *wish, bool ours,
 						   uint8_t tag_class, uint32_t tag_id);
 struct dplane_fdb_dev *dplane_ctx_get_fdb_dev(struct zebra_dplane_ctx *ctx);
 
-/* Helper api to init an empty or new context for a MAC update */
-void dplane_mac_init(struct zebra_dplane_ctx *ctx, const struct interface *ifp,
-		     const struct interface *br_ifp, vlanid_t vid, const struct ethaddr *mac,
-		     vni_t vni, const struct ipaddr *vtep_ip, bool sticky, uint32_t nhg_id,
-		     uint32_t update_flags);
+/*
+ * The bridge's row of a MAC, in the same way: zfdb_br_next() says how. With it
+ * go the words for a provider that keeps a remote FIB. They do not depend on
+ * what the kernel says.
+ */
+struct dplane_fdb_br {
+	struct zfdb_key key;
+	/*
+	 * Not known from the start: its result stays so if nobody asked the
+	 * kernel. The row to unlearn may be there then.
+	 */
+	struct zfdb_br_operation op;
+	struct zfdb_br_say say[ZFDB_BR_SAY_MAX];
+	unsigned int n_say;
+};
+
+/*
+ * A tagged request for it, as the one above. Its context never fails in the
+ * kernel, so the providers behind have each word in its order: whether the
+ * kernel took the row says the result of its operation.
+ */
+struct zebra_dplane_ctx *dplane_tagged_fdb_br_ctx(const struct zfdb_key *key,
+						  const struct zfdb_br_operation *op,
+						  const struct zfdb_br_say *say, unsigned int n_say,
+						  uint8_t tag_class, uint32_t tag_id);
+/*
+ * The same for a remote FIB that connects now and knows nothing of the key:
+ * an empty or new context with the words for what was told of it last. It is
+ * for that FIB's provider alone and is not enqueued.
+ */
+void dplane_fdb_br_told_init(struct zebra_dplane_ctx *ctx, const struct zfdb_key *key,
+			     const struct zfdb_br_told *told);
+struct dplane_fdb_br *dplane_ctx_get_fdb_br(struct zebra_dplane_ctx *ctx);
 
 /*
  * Enqueue EVPN-MH FDB (L2) nexthop / nexthop-group operations for the

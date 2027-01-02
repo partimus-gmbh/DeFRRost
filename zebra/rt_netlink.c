@@ -3737,6 +3737,18 @@ int kernel_neigh_update(int add, int ifindex, void *addr, char *lla, int llalen,
 				    family, permanent, RTPROT_ZEBRA);
 }
 
+/* Whether the kernel is to tell of the activity of a bridge's row, which the write leaves alone */
+static bool netlink_fdb_put_activity(struct nlmsghdr *n, size_t len, uint8_t notify)
+{
+	struct rtattr *nest = nl_attr_nest(n, len, NDA_FDB_EXT_ATTRS | NLA_F_NESTED);
+
+	if (!nest || !nl_attr_put8(n, len, NFEA_ACTIVITY_NOTIFY, notify) ||
+	    !nl_attr_put(n, len, NFEA_DONT_REFRESH, NULL, 0))
+		return false;
+	nl_attr_nest_end(n, nest);
+	return true;
+}
+
 /**
  * netlink_neigh_update_msg_encode() - Common helper api for encoding
  * evpn neighbor update as netlink messages using dataplane context object.
@@ -3807,23 +3819,8 @@ static ssize_t netlink_neigh_update_msg_encode(
 			return 0;
 	}
 
-	if (nfy) {
-		struct rtattr *nest;
-
-		nest = nl_attr_nest(&req->n, datalen,
-				    NDA_FDB_EXT_ATTRS | NLA_F_NESTED);
-		if (!nest)
-			return 0;
-
-		if (!nl_attr_put(&req->n, datalen, NFEA_ACTIVITY_NOTIFY,
-				 &nfy_flags, sizeof(nfy_flags)))
-			return 0;
-		if (!nl_attr_put(&req->n, datalen, NFEA_DONT_REFRESH, NULL, 0))
-			return 0;
-
-		nl_attr_nest_end(&req->n, nest);
-	}
-
+	if (nfy && !netlink_fdb_put_activity(&req->n, datalen, nfy_flags))
+		return 0;
 
 	if (ext) {
 		if (!nl_attr_put(&req->n, datalen, NDA_EXT_FLAGS, &ext_flags,
@@ -3921,7 +3918,8 @@ netlink_vxlan_flood_update_ctx(const struct zebra_dplane_ctx *ctx, int cmd,
 	((struct rtattr *)(((char *)(r)) + NLMSG_ALIGN(sizeof(struct ndmsg))))
 #endif
 
-static int netlink_macfdb_change(struct nlmsghdr *h, int len)
+/* read: a row of a read, which passes the messages that wait on the listening socket */
+static int netlink_macfdb_change(struct nlmsghdr *h, int len, bool read)
 {
 	struct ndmsg *ndm;
 	struct rtattr *tb[NDA_MAX + 1];
@@ -3934,6 +3932,7 @@ static int netlink_macfdb_change(struct nlmsghdr *h, int len)
 	bool sticky;
 	bool local_inactive = false;
 	bool dp_static = false;
+	bool watched = false;
 	vni_t vni = 0;
 	uint32_t nhg_id = 0;
 	enum dplane_op_e op;
@@ -4003,8 +4002,8 @@ static int netlink_macfdb_change(struct nlmsghdr *h, int len)
 
 			nfy_flags = *(uint8_t *)RTA_DATA(
 				nfea_tb[NFEA_ACTIVITY_NOTIFY]);
-			if ((nfy_flags & FDB_NOTIFY_BIT) && (ndm->ndm_state & NUD_NOARP))
-				dp_static = true;
+			watched = nfy_flags & FDB_NOTIFY_BIT;
+			dp_static = watched && (ndm->ndm_state & NUD_NOARP);
 			if (nfy_flags & FDB_NOTIFY_INACTIVE_BIT)
 				local_inactive = true;
 		}
@@ -4049,6 +4048,8 @@ static int netlink_macfdb_change(struct nlmsghdr *h, int len)
 	dplane_ctx_mac_set_vid(ctx, vid);
 	dplane_ctx_mac_set_nhg_id(ctx, nhg_id);
 	dplane_ctx_mac_set_dp_static(ctx, dp_static);
+	dplane_ctx_mac_set_dp_watched(ctx, watched);
+	dplane_ctx_mac_set_of_read(ctx, read);
 	dplane_ctx_mac_set_local_inactive(ctx, local_inactive);
 	dplane_ctx_mac_set_vni(ctx, vni);
 	dplane_ctx_mac_set_is_sticky(ctx, sticky);
@@ -4076,7 +4077,7 @@ static int netlink_macfdb_table(struct nlmsghdr *h, int startup, void *arg)
 	if (ndm->ndm_family != AF_BRIDGE)
 		return 0;
 
-	return netlink_macfdb_change(h, len);
+	return netlink_macfdb_change(h, len, true);
 }
 
 /* Request for MAC FDB information from the kernel */
@@ -4264,8 +4265,7 @@ void kernel_read_macfdb(struct zebra_dplane_ctx *ctx)
 /*
  * Netlink-specific handler for MAC updates using dataplane context object.
  */
-ssize_t netlink_macfdb_update_ctx(struct zebra_dplane_ctx *ctx, enum netlink_macfdb_rows rows,
-				  void *data, size_t datalen)
+ssize_t netlink_macfdb_update_ctx(struct zebra_dplane_ctx *ctx, void *data, size_t datalen)
 {
 	struct ipaddr vtep_ip;
 	vlanid_t vid;
@@ -4275,8 +4275,6 @@ ssize_t netlink_macfdb_update_ctx(struct zebra_dplane_ctx *ctx, enum netlink_mac
 	uint16_t state;
 	uint32_t nhg_id;
 	uint32_t update_flags;
-	bool nfy = false;
-	uint8_t nfy_flags = 0;
 	int proto = RTPROT_ZEBRA;
 
 	if (dplane_ctx_get_type(ctx) != 0)
@@ -4285,12 +4283,10 @@ ssize_t netlink_macfdb_update_ctx(struct zebra_dplane_ctx *ctx, enum netlink_mac
 	cmd = dplane_ctx_get_op(ctx) == DPLANE_OP_MAC_INSTALL
 			  ? RTM_NEWNEIGH : RTM_DELNEIGH;
 
-	flags = NTF_MASTER;
-	state = NUD_REACHABLE;
-
 	update_flags = dplane_ctx_mac_get_update_flags(ctx);
 	if (update_flags & DPLANE_MAC_REMOTE) {
-		flags |= NTF_SELF;
+		flags = NTF_MASTER | NTF_SELF;
+		state = NUD_REACHABLE;
 		if (dplane_ctx_mac_is_sticky(ctx)) {
 			/* NUD_NOARP prevents the entry from expiring */
 			state |= NUD_NOARP;
@@ -4299,34 +4295,13 @@ ssize_t netlink_macfdb_update_ctx(struct zebra_dplane_ctx *ctx, enum netlink_mac
 		} else {
 			flags |= NTF_EXT_LEARNED;
 		}
-		/* if it was static-local previously we need to clear the
-		 * notify flags on replace with remote
-		 */
-		if (update_flags & DPLANE_MAC_WAS_STATIC)
-			nfy = true;
 		if (update_flags & DPLANE_MAC_SELF_ONLY)
 			flags &= ~NTF_MASTER;
-		else if (rows == NETLINK_MACFDB_BRIDGE)
-			flags &= ~NTF_SELF;
-	} else if (update_flags & DPLANE_MAC_BRIDGE_LOCAL) {
+	} else {
 		/* bridge fdb add MAC dev BRIDGE self local [vlan VID] */
+		assert(update_flags & DPLANE_MAC_BRIDGE_LOCAL);
 		flags = NTF_SELF;
 		state = NUD_PERMANENT;
-	} else {
-		/*
-		 * local mac: static with activity tracking, and inactive only
-		 * tracked, static or not, so that the kernel tells zebra when
-		 * traffic makes it active (the kernel refuses inactive alone).
-		 */
-		if (update_flags & DPLANE_MAC_SET_STATIC) {
-			nfy_flags |= FDB_NOTIFY_BIT;
-			state |= NUD_NOARP;
-		}
-
-		if (update_flags & DPLANE_MAC_SET_INACTIVE)
-			nfy_flags |= FDB_NOTIFY_BIT | FDB_NOTIFY_INACTIVE_BIT;
-
-		nfy = true;
 	}
 
 	nhg_id = dplane_ctx_mac_get_nhg_id(ctx);
@@ -4342,17 +4317,13 @@ ssize_t netlink_macfdb_update_ctx(struct zebra_dplane_ctx *ctx, enum netlink_mac
 		else
 			vid_buf[0] = '\0';
 
-		zlog_debug("Tx %s family %s IF %s(%u)%s %sMAC %pEA dst %pIA nhg %u%s%s%s%s%s%s%s seq %d",
+		zlog_debug("Tx %s family %s IF %s(%u)%s %sMAC %pEA dst %pIA nhg %u%s%s%s seq %d",
 			   nl_msg_type_to_str(cmd), nl_family_to_str(AF_BRIDGE),
 			   dplane_ctx_get_ifname(ctx), dplane_ctx_get_ifindex(ctx), vid_buf,
 			   dplane_ctx_mac_is_sticky(ctx) ? "sticky " : "", mac, &vtep_ip, nhg_id,
 			   (update_flags & DPLANE_MAC_REMOTE) ? " rem" : "",
-			   (update_flags & DPLANE_MAC_WAS_STATIC) ? " clr_sync" : "",
-			   (update_flags & DPLANE_MAC_SET_STATIC) ? " static" : "",
-			   (update_flags & DPLANE_MAC_SET_INACTIVE) ? " inactive" : "",
 			   (update_flags & DPLANE_MAC_SELF_ONLY) ? " self_only" : "",
 			   (update_flags & DPLANE_MAC_BRIDGE_LOCAL) ? " bridge_local" : "",
-			   nfy ? " nfy" : "",
 			   /* netlink_batch_add_msg() stamps this seq on the
 			    * message, so a kernel error for it can be matched
 			    * to this line (the kernel text carries no MAC).
@@ -4360,11 +4331,12 @@ ssize_t netlink_macfdb_update_ctx(struct zebra_dplane_ctx *ctx, enum netlink_mac
 			   dplane_ctx_get_ns(ctx)->seq);
 	}
 
-	total = netlink_neigh_update_msg_encode(
-		ctx, cmd, (const void *)dplane_ctx_mac_get_addr(ctx), ETH_ALEN,
-		&vtep_ip, true, AF_BRIDGE, 0, flags, state, nhg_id, nfy,
-		nfy_flags, false /*ext*/, 0 /*ext_flags*/, data, datalen,
-		proto);
+	total = netlink_neigh_update_msg_encode(ctx, cmd,
+						(const void *)dplane_ctx_mac_get_addr(ctx),
+						ETH_ALEN, &vtep_ip, true, AF_BRIDGE, 0, flags,
+						state, nhg_id, false /*nfy*/, 0 /*nfy_flags*/,
+						false /*ext*/, 0 /*ext_flags*/, data, datalen,
+						proto);
 
 	return total;
 }
@@ -4683,7 +4655,7 @@ int netlink_neigh_change(struct nlmsghdr *h)
 	/* Is this a notification for the MAC FDB or IP neighbor table? */
 	ndm = NLMSG_DATA(h);
 	if (ndm->ndm_family == AF_BRIDGE)
-		return netlink_macfdb_change(h, len);
+		return netlink_macfdb_change(h, len, false);
 
 	if (ndm->ndm_type != RTN_UNICAST)
 		return 0;
@@ -4805,11 +4777,11 @@ static ssize_t netlink_neigh_msg_encoder(struct zebra_dplane_ctx *ctx,
  * Update MAC, using dataplane context object.
  */
 
-/* of a remote MAC the bridge's row, the device's has kernel_fdb_dev_set() */
+/* the bridge's own entry of a gateway: a MAC's other rows have kernel_fdb_set() */
 static ssize_t netlink_macfdb_kernel_encoder(struct zebra_dplane_ctx *ctx, void *data,
 					     size_t datalen)
 {
-	return netlink_macfdb_update_ctx(ctx, NETLINK_MACFDB_BRIDGE, data, datalen);
+	return netlink_macfdb_update_ctx(ctx, data, datalen);
 }
 
 enum netlink_msg_status netlink_put_mac_update_msg(struct nl_batch *bth,
@@ -5098,17 +5070,18 @@ enum netlink_msg_status netlink_put_nh_fdb_update_msg(struct nl_batch *bth,
 	return netlink_batch_add_msg(bth, ctx, netlink_fdb_nh_msg_encode, false);
 }
 
-/*
- * The VXLAN device's row of a MAC, asked for and written alone: no VLAN and
- * no bridge is named, which are the bridge's.
- */
-union fdb_dev_buf {
+/* A message about one row in an FDB */
+union fdb_buf {
 	struct nlmsghdr n;
 	char data[NLMSG_ALIGN(256)];
 };
 
+/*
+ * The VXLAN device's row of a MAC, asked for and written alone: no VLAN and
+ * no bridge is named, which are the bridge's.
+ */
 static size_t netlink_fdb_dev_encode(const struct dplane_fdb_dev *op, enum zfdb_dev_msg msg,
-				     union fdb_dev_buf *req)
+				     union fdb_buf *req)
 {
 	const struct zfdb_dev_wish *wish = &op->wish;
 	bool write = msg == ZFDB_DEV_MSG_CREATE || msg == ZFDB_DEV_MSG_PUT;
@@ -5155,7 +5128,7 @@ static size_t netlink_fdb_dev_encode(const struct dplane_fdb_dev *op, enum zfdb_
 }
 
 /* The row that answers a look at key, false if it cannot be read */
-static bool netlink_fdb_dev_row(struct nlmsghdr *h, const struct zfdb_dev_key *key,
+static bool netlink_fdb_dev_row(struct nlmsghdr *h, const struct zfdb_key *key,
 				struct zfdb_dev_row *found)
 {
 	int len = h->nlmsg_len - NLMSG_LENGTH(sizeof(struct ndmsg));
@@ -5200,61 +5173,340 @@ static bool netlink_fdb_dev_row(struct nlmsghdr *h, const struct zfdb_dev_key *k
 	return true;
 }
 
-static const char *const fdb_dev_msg_names[] = {
-	[ZFDB_DEV_MSG_LOOK] = "look",
-	[ZFDB_DEV_MSG_CREATE] = "create",
-	[ZFDB_DEV_MSG_PUT] = "put",
-	[ZFDB_DEV_MSG_DELETE] = "delete",
-};
+/*
+ * The bridge's row of a MAC. A read names the bridge, a write the port of the
+ * row, and a row of the bridge itself has no port.
+ */
+static size_t netlink_fdb_br_encode(const struct dplane_fdb_br *br, enum zfdb_br_msg msg,
+				    union fdb_buf *req)
+{
+	const struct zfdb_br_row *put = &br->op.put;
+	struct ndmsg *ndm = NLMSG_DATA(&req->n);
+
+	memset(req, 0, sizeof(*req));
+	req->n.nlmsg_len = NLMSG_LENGTH(sizeof(*ndm));
+	req->n.nlmsg_flags = NLM_F_REQUEST;
+	ndm->ndm_family = AF_BRIDGE;
+	if (!nl_attr_put(&req->n, sizeof(*req), NDA_LLADDR, &br->key.mac, ETH_ALEN) ||
+	    (br->key.vlan && !nl_attr_put16(&req->n, sizeof(*req), NDA_VLAN, br->key.vlan)))
+		return 0;
+
+	if (msg == ZFDB_BR_MSG_LOOK) {
+		req->n.nlmsg_type = RTM_GETNEIGH;
+		if (!nl_attr_put32(&req->n, sizeof(*req), NDA_MASTER, br->key.ifindex))
+			return 0;
+		return req->n.nlmsg_len;
+	}
+
+	ndm->ndm_ifindex = br->op.port;
+	ndm->ndm_flags = br->op.port == br->key.ifindex ? NTF_SELF : NTF_MASTER;
+	if (!nl_attr_put8(&req->n, sizeof(*req), NDA_PROTOCOL, RTPROT_ZEBRA))
+		return 0;
+	if (msg == ZFDB_BR_MSG_DELETE) {
+		req->n.nlmsg_type = RTM_DELNEIGH;
+		return req->n.nlmsg_len;
+	}
+
+	req->n.nlmsg_type = RTM_NEWNEIGH;
+	req->n.nlmsg_flags |= NLM_F_CREATE | NLM_F_REPLACE;
+	ndm->ndm_state = NUD_REACHABLE | (put->state == ZFDB_BR_ROW_STATIC ? NUD_NOARP : 0);
+	ndm->ndm_flags |= (put->sticky ? NTF_STICKY : 0) |
+			  (put->extern_learn ? NTF_EXT_LEARNED : 0);
+	if (put->watched &&
+	    !netlink_fdb_put_activity(&req->n, sizeof(*req),
+				      FDB_NOTIFY_BIT |
+					      (put->inactive ? FDB_NOTIFY_INACTIVE_BIT : 0)))
+		return 0;
+	return req->n.nlmsg_len;
+}
+
+/* The row that answers a look at key, false if it cannot be read */
+static bool netlink_fdb_br_row(struct nlmsghdr *h, const struct zfdb_key *key,
+			       struct zfdb_br_row *found)
+{
+	struct rtattr *tb[NDA_MAX + 1], *nfea[NFEA_MAX + 1] = {};
+	int len = h->nlmsg_len - NLMSG_LENGTH(sizeof(struct ndmsg));
+	const struct ndmsg *ndm = NLMSG_DATA(h);
+	uint8_t notify = 0;
+
+	if (h->nlmsg_type != RTM_NEWNEIGH || len < 0)
+		return false;
+	netlink_parse_rtattr_flags(tb, NDA_MAX, NDA_RTA(ndm), len, NLA_F_NESTED);
+	if (ndm->ndm_family != AF_BRIDGE || !ndm->ndm_ifindex || !tb[NDA_LLADDR] ||
+	    RTA_PAYLOAD(tb[NDA_LLADDR]) != ETH_ALEN ||
+	    memcmp(RTA_DATA(tb[NDA_LLADDR]), &key->mac, ETH_ALEN) || !tb[NDA_MASTER] ||
+	    RTA_PAYLOAD(tb[NDA_MASTER]) != sizeof(uint32_t) ||
+	    *(uint32_t *)RTA_DATA(tb[NDA_MASTER]) != key->ifindex ||
+	    (tb[NDA_VLAN] ? *(uint16_t *)RTA_DATA(tb[NDA_VLAN]) : 0) != key->vlan)
+		return false;
+	if (tb[NDA_FDB_EXT_ATTRS])
+		netlink_parse_rtattr_nested(nfea, NFEA_MAX, tb[NDA_FDB_EXT_ATTRS]);
+	if (nfea[NFEA_ACTIVITY_NOTIFY])
+		notify = *(uint8_t *)RTA_DATA(nfea[NFEA_ACTIVITY_NOTIFY]);
+
+	*found = (struct zfdb_br_row){
+		.port = ndm->ndm_ifindex,
+		.state = ndm->ndm_state & NUD_PERMANENT ? ZFDB_BR_ROW_LOCAL
+			 : ndm->ndm_state & NUD_NOARP	? ZFDB_BR_ROW_STATIC
+							: ZFDB_BR_ROW_DYNAMIC,
+		.sticky = ndm->ndm_flags & NTF_STICKY,
+		.extern_learn = ndm->ndm_flags & NTF_EXT_LEARNED,
+		.watched = notify & FDB_NOTIFY_BIT,
+		.inactive = notify & FDB_NOTIFY_INACTIVE_BIT,
+		.on_bridge = (ifindex_t)ndm->ndm_ifindex == key->ifindex,
+	};
+	return true;
+}
+
+ssize_t netlink_fdb_br_say_encode(const struct dplane_fdb_br *br, const struct zfdb_br_say *say,
+				  void *data, size_t datalen)
+{
+	const struct zfdb_br_told *row = &say->row;
+	bool net = row->what == ZFDB_BR_NET;
+	/* a delete names no mark and no group, and on a port no address */
+	bool sticky = say->install && net && row->sticky;
+	bool is_static = say->install && !net && say->is_static;
+	bool inactive = say->install && !net && row->inactive;
+	struct ipaddr vtep = {};
+	struct nlmsghdr *n = data;
+	struct ndmsg *ndm = NLMSG_DATA(n);
+
+	if (datalen < NLMSG_SPACE(sizeof(*ndm)))
+		return 0;
+	memset(data, 0, NLMSG_SPACE(sizeof(*ndm)));
+	n->nlmsg_len = NLMSG_LENGTH(sizeof(*ndm));
+	n->nlmsg_type = say->install ? RTM_NEWNEIGH : RTM_DELNEIGH;
+	n->nlmsg_flags = NLM_F_REQUEST | (say->install ? NLM_F_CREATE | NLM_F_REPLACE : 0);
+	ndm->ndm_family = AF_BRIDGE;
+	ndm->ndm_ifindex = row->port;
+	ndm->ndm_state = NUD_REACHABLE | (sticky || is_static ? NUD_NOARP : 0);
+	ndm->ndm_flags = (say->bridge ? NTF_MASTER : 0) | (say->device ? NTF_SELF : 0);
+	if (net)
+		ndm->ndm_flags |= sticky ? NTF_STICKY : NTF_EXT_LEARNED;
+
+	if (!nl_attr_put8(n, datalen, NDA_PROTOCOL, RTPROT_ZEBRA) ||
+	    !nl_attr_put(n, datalen, NDA_LLADDR, &br->key.mac, ETH_ALEN))
+		return 0;
+	if ((!net || say->clears) &&
+	    !netlink_fdb_put_activity(n, datalen,
+				      (is_static || inactive ? FDB_NOTIFY_BIT : 0) |
+					      (inactive ? FDB_NOTIFY_INACTIVE_BIT : 0)))
+		return 0;
+
+	if (net && row->to.to == ZFDB_DEV_TO_ADDRESS)
+		vtep = row->to.vtep;
+	if (say->install && net && row->to.to == ZFDB_DEV_TO_GROUP) {
+		if (!nl_attr_put32(n, datalen, NDA_NH_ID, row->to.group))
+			return 0;
+	} else if (!nl_attr_put(n, datalen, NDA_DST, &vtep.ip.addr,
+				IS_IPADDR_V4(&vtep) ? IPV4_MAX_BYTELEN : IPV6_MAX_BYTELEN)) {
+		return 0;
+	}
+	/* the device's row has no VLAN */
+	if (say->bridge && br->key.vlan && !nl_attr_put16(n, datalen, NDA_VLAN, br->key.vlan))
+		return 0;
+	if (net && !nl_attr_put32(n, datalen, NDA_SRC_VNI, row->vni))
+		return 0;
+	if (!nl_attr_put32(n, datalen, NDA_MASTER, br->key.ifindex))
+		return 0;
+	return NLMSG_ALIGN(n->nlmsg_len);
+}
 
 /* The most operations that go to the kernel together */
-#define FDB_DEV_TOGETHER 64
+#define FDB_TOGETHER 64
 
 /* One of them, with the message that is out and what the kernel said to it */
-struct fdb_dev_run {
-	struct dplane_fdb_dev *set;
+struct fdb_run {
+	const struct fdb_run_kind *kind;
+	union {
+		struct dplane_fdb_dev *dev;
+		struct dplane_fdb_br *br;
+	};
+	/* of a device's row, that of a bridge's is in its context */
 	struct zfdb_dev_operation op;
-	enum zfdb_dev_msg msg;
+	/* enum zfdb_dev_msg or enum zfdb_br_msg, 0: it has its end */
+	int msg;
 	/* the number of the next message, reserved with the context */
 	uint32_t seq;
-	struct zfdb_dev_answer answer;
+	enum zfdb_dev_answer_kind said;
+	int err;
+	union {
+		struct zfdb_dev_row dev_row;
+		struct zfdb_br_row br_row;
+	};
 };
+
+/* What differs between the rows of a VXLAN device and those of a bridge */
+struct fdb_run_kind {
+	int look;
+	void (*begin)(struct fdb_run *run, struct zebra_dplane_ctx *ctx);
+	size_t (*encode)(const struct fdb_run *run, union fdb_buf *req);
+	bool (*row)(struct fdb_run *run, struct nlmsghdr *h);
+	void (*log)(const struct fdb_run *run, const char *said);
+	void (*next)(struct fdb_run *run);
+	void (*end)(struct fdb_run *run);
+};
+
+static void fdb_dev_begin(struct fdb_run *run, struct zebra_dplane_ctx *ctx)
+{
+	run->dev = dplane_ctx_get_fdb_dev(ctx);
+	run->op.wish = run->dev->wish;
+	run->op.ours = run->dev->ours;
+	if (dplane_ctx_is_skip_kernel(ctx))
+		run->op.result.outcome = ZFDB_DEV_NO_KERNEL;
+	else
+		run->msg = zfdb_dev_next(&run->op, NULL);
+}
+
+static size_t fdb_dev_encode(const struct fdb_run *run, union fdb_buf *req)
+{
+	return netlink_fdb_dev_encode(run->dev, run->msg, req);
+}
+
+static bool fdb_dev_row(struct fdb_run *run, struct nlmsghdr *h)
+{
+	return netlink_fdb_dev_row(h, &run->dev->key, &run->dev_row);
+}
+
+static void fdb_dev_log(const struct fdb_run *run, const char *said)
+{
+	static const char *const names[] = {
+		[ZFDB_DEV_MSG_LOOK] = "look",
+		[ZFDB_DEV_MSG_CREATE] = "create",
+		[ZFDB_DEV_MSG_PUT] = "put",
+		[ZFDB_DEV_MSG_DELETE] = "delete",
+	};
+	const struct zfdb_key *key = &run->dev->key;
+	const struct zfdb_dev_wish *wish = &run->op.wish;
+
+	zlog_debug("Tx IF %u MAC %pEA VNI %u device row, seq %u, %s %pIA nhg %u%s: %s",
+		   key->ifindex, &key->mac, key->vni, run->seq, names[run->msg], &wish->vtep,
+		   wish->group, wish->is_static ? " sticky" : "", said);
+}
+
+static void fdb_dev_next(struct fdb_run *run)
+{
+	const struct zfdb_dev_answer answer = {
+		.kind = run->said,
+		.err = run->err,
+		.row = run->dev_row,
+	};
+
+	run->msg = zfdb_dev_next(&run->op, &answer);
+}
+
+static void fdb_dev_end(struct fdb_run *run)
+{
+	run->dev->result = run->op.result;
+	/* there is no socket */
+	if (run->msg != ZFDB_DEV_MSG_END)
+		run->dev->result.outcome = ZFDB_DEV_NOT_KNOWN;
+}
+
+static void fdb_br_begin(struct fdb_run *run, struct zebra_dplane_ctx *ctx)
+{
+	run->br = dplane_ctx_get_fdb_br(ctx);
+	run->br->op.result = (struct zfdb_br_result){};
+	if (dplane_ctx_is_skip_kernel(ctx))
+		run->br->op.result.outcome = ZFDB_BR_NO_KERNEL;
+	else
+		run->msg = zfdb_br_next(&run->br->op, NULL);
+}
+
+static size_t fdb_br_encode(const struct fdb_run *run, union fdb_buf *req)
+{
+	return netlink_fdb_br_encode(run->br, run->msg, req);
+}
+
+static bool fdb_br_row(struct fdb_run *run, struct nlmsghdr *h)
+{
+	return netlink_fdb_br_row(h, &run->br->key, &run->br_row);
+}
+
+static void fdb_br_log(const struct fdb_run *run, const char *said)
+{
+	static const char *const names[] = {
+		[ZFDB_BR_MSG_LOOK] = "look",
+		[ZFDB_BR_MSG_PUT] = "put",
+		[ZFDB_BR_MSG_DELETE] = "delete",
+	};
+	const struct zfdb_key *key = &run->br->key;
+	const struct zfdb_br_row *put = &run->br->op.put;
+	bool is_put = run->msg == ZFDB_BR_MSG_PUT;
+
+	zlog_debug("Tx bridge %u MAC %pEA VLAN %u row, seq %u, %s port %u%s%s%s%s: %s",
+		   key->ifindex, &key->mac, key->vlan, run->seq, names[run->msg],
+		   run->msg == ZFDB_BR_MSG_LOOK ? 0 : run->br->op.port,
+		   is_put && put->state == ZFDB_BR_ROW_STATIC ? " static" : "",
+		   is_put && put->sticky ? " sticky" : "",
+		   is_put && put->extern_learn ? " extern_learn" : "",
+		   is_put && put->inactive ? " inactive" : "", said);
+}
+
+static void fdb_br_next(struct fdb_run *run)
+{
+	const struct zfdb_br_answer answer = {
+		.kind = run->said,
+		.err = run->err,
+		.row = run->br_row,
+	};
+
+	run->msg = zfdb_br_next(&run->br->op, &answer);
+}
+
+static void fdb_br_end(struct fdb_run *run)
+{
+	/* there is no socket */
+	if (run->msg != ZFDB_BR_MSG_END)
+		run->br->op.result = (struct zfdb_br_result){
+			.outcome = ZFDB_BR_NOT_KNOWN,
+			.unlearn_again = run->br->op.unlearn,
+		};
+}
+
+static const struct fdb_run_kind fdb_run_dev = {
+	.look = ZFDB_DEV_MSG_LOOK,
+	.begin = fdb_dev_begin,
+	.encode = fdb_dev_encode,
+	.row = fdb_dev_row,
+	.log = fdb_dev_log,
+	.next = fdb_dev_next,
+	.end = fdb_dev_end,
+};
+
+static const struct fdb_run_kind fdb_run_br = {
+	.look = ZFDB_BR_MSG_LOOK,
+	.begin = fdb_br_begin,
+	.encode = fdb_br_encode,
+	.row = fdb_br_row,
+	.log = fdb_br_log,
+	.next = fdb_br_next,
+	.end = fdb_br_end,
+};
+
+static_assert((int)ZFDB_DEV_MSG_END == 0 && (int)ZFDB_BR_MSG_END == 0, "a run has ended at 0");
 
 /*
  * The kernel's errno, never whether the socket's reader takes it for a
  * failure: that one lets some pass.
  */
-static bool fdb_dev_said(void *owner, struct nlmsghdr *h, int err)
+static bool fdb_run_said(void *owner, struct nlmsghdr *h, int err)
 {
-	struct fdb_dev_run *run = owner;
+	struct fdb_run *run = owner;
 
 	if (err) {
-		run->answer.kind = ZFDB_DEV_ANSWER_ERROR;
-		run->answer.err = err;
-	} else if (run->msg != ZFDB_DEV_MSG_LOOK && h->nlmsg_type == NLMSG_ERROR) {
-		run->answer.kind = ZFDB_DEV_ANSWER_TAKEN;
-	} else if (run->msg == ZFDB_DEV_MSG_LOOK &&
-		   netlink_fdb_dev_row(h, &run->set->key, &run->answer.row)) {
-		run->answer.kind = ZFDB_DEV_ANSWER_ROW;
+		run->said = ZFDB_DEV_ANSWER_ERROR;
+		run->err = err;
+	} else if (run->msg != run->kind->look && h->nlmsg_type == NLMSG_ERROR) {
+		run->said = ZFDB_DEV_ANSWER_TAKEN;
+	} else if (run->msg == run->kind->look && run->kind->row(run, h)) {
+		run->said = ZFDB_DEV_ANSWER_ROW;
 	} else {
 		/* it stays lost, a write is not taken by silence behind this */
-		run->answer.err = EBADMSG;
+		run->err = EBADMSG;
 		return false;
 	}
 	return true;
-}
-
-static void fdb_dev_log(const struct fdb_dev_run *run)
-{
-	const struct zfdb_dev_key *key = &run->set->key;
-	const struct zfdb_dev_wish *wish = &run->op.wish;
-
-	zlog_debug("Tx IF %u MAC %pEA VNI %u device row, seq %u, %s %pIA nhg %u%s: %s",
-		   key->ifindex, &key->mac, key->vni, run->seq, fdb_dev_msg_names[run->msg],
-		   &wish->vtep, wish->group, wish->is_static ? " sticky" : "",
-		   run->answer.kind == ZFDB_DEV_ANSWER_LOST    ? "no answer"
-		   : run->answer.kind == ZFDB_DEV_ANSWER_ERROR ? safe_strerror(run->answer.err)
-							       : "ok");
 }
 
 /*
@@ -5263,24 +5515,25 @@ static void fdb_dev_log(const struct fdb_dev_run *run)
  * works on the messages in their order, and only the last write asks for an
  * answer: once that is there, one in front of it without an error was taken.
  */
-static bool fdb_dev_round(struct nlsock *nl, struct fdb_dev_run *runs, size_t n)
+static bool fdb_run_round(struct nlsock *nl, struct fdb_run *runs, size_t n)
 {
-	static union fdb_dev_buf buf[FDB_DEV_TOGETHER];
-	struct netlink_batch_msg msgs[FDB_DEV_TOGETHER];
+	static union fdb_buf buf[FDB_TOGETHER];
+	struct netlink_batch_msg msgs[FDB_TOGETHER];
 	struct nlmsghdr *last = NULL;
 	size_t len = 0, asked = 0, i;
 	bool more = false;
 	int ret = 0;
 
 	for (i = 0; i < n; i++) {
-		struct fdb_dev_run *run = &runs[i];
-		union fdb_dev_buf *req = (union fdb_dev_buf *)((char *)buf + len);
+		struct fdb_run *run = &runs[i];
+		union fdb_buf *req = (union fdb_buf *)((char *)buf + len);
 
-		if (run->msg == ZFDB_DEV_MSG_END)
+		if (!run->msg)
 			continue;
 		more = true;
-		run->answer = (struct zfdb_dev_answer){ .kind = ZFDB_DEV_ANSWER_LOST };
-		if (!netlink_fdb_dev_encode(run->set, run->msg, req))
+		run->said = ZFDB_DEV_ANSWER_LOST;
+		run->err = 0;
+		if (!run->kind->encode(run, req))
 			continue;
 		last = &req->n;
 		last->nlmsg_seq = run->seq;
@@ -5297,32 +5550,37 @@ static bool fdb_dev_round(struct nlsock *nl, struct fdb_dev_run *runs, size_t n)
 	if (last && last->nlmsg_type != RTM_GETNEIGH)
 		last->nlmsg_flags |= NLM_F_ACK;
 	if (asked)
-		ret = netlink_talk_together(nl, buf, len, msgs, asked, fdb_dev_said);
+		ret = netlink_talk_together(nl, buf, len, msgs, asked, fdb_run_said);
 	for (i = 0; i < asked; i++) {
-		struct fdb_dev_run *run = msgs[i].owner;
+		struct fdb_run *run = msgs[i].owner;
 
-		if (run->answer.kind != ZFDB_DEV_ANSWER_LOST || run->answer.err)
+		if (run->said != ZFDB_DEV_ANSWER_LOST || run->err)
 			continue;
 		if (ret)
-			run->answer.err = -ret;
-		else if (run->msg != ZFDB_DEV_MSG_LOOK)
-			run->answer.kind = ZFDB_DEV_ANSWER_TAKEN;
+			run->err = -ret;
+		else if (run->msg != run->kind->look)
+			run->said = ZFDB_DEV_ANSWER_TAKEN;
 	}
 
 	for (i = 0; i < n; i++) {
-		if (runs[i].msg == ZFDB_DEV_MSG_END)
+		struct fdb_run *run = &runs[i];
+
+		if (!run->msg)
 			continue;
 		if (IS_ZEBRA_DEBUG_KERNEL)
-			fdb_dev_log(&runs[i]);
-		runs[i].msg = zfdb_dev_next(&runs[i].op, &runs[i].answer);
-		runs[i].seq++;
+			run->kind->log(run, run->said == ZFDB_DEV_ANSWER_LOST ? "no answer"
+					    : run->said == ZFDB_DEV_ANSWER_ERROR
+						    ? safe_strerror(run->err)
+						    : "ok");
+		run->kind->next(run);
+		run->seq++;
 	}
 	return true;
 }
 
-void kernel_fdb_dev_set(struct dplane_ctx_list_head *ctxs)
+void kernel_fdb_set(struct dplane_ctx_list_head *ctxs)
 {
-	static struct fdb_dev_run runs[FDB_DEV_TOGETHER];
+	static struct fdb_run runs[FDB_TOGETHER];
 	struct zebra_dplane_ctx *ctx = dplane_ctx_get_head(ctxs);
 	struct nlsock *nl;
 	size_t n, i;
@@ -5331,27 +5589,20 @@ void kernel_fdb_dev_set(struct dplane_ctx_list_head *ctxs)
 		/* all contexts are of the one namespace zebra has */
 		nl = kernel_netlink_nlsock_lookup(dplane_ctx_get_ns_sock(ctx));
 		for (n = 0; ctx && n < array_size(runs); n++) {
-			struct fdb_dev_run *run = &runs[n];
+			struct fdb_run *run = &runs[n];
 
-			*run = (struct fdb_dev_run){
-				.set = dplane_ctx_get_fdb_dev(ctx),
+			*run = (struct fdb_run){
+				.kind = dplane_ctx_get_op(ctx) == DPLANE_OP_FDB_BR_SET
+						? &fdb_run_br
+						: &fdb_run_dev,
 				.seq = dplane_ctx_get_ns(ctx)->seq,
 			};
-			run->op.wish = run->set->wish;
-			run->op.ours = run->set->ours;
-			if (dplane_ctx_is_skip_kernel(ctx))
-				run->op.result.outcome = ZFDB_DEV_NO_KERNEL;
-			else
-				run->msg = zfdb_dev_next(&run->op, NULL);
+			run->kind->begin(run, ctx);
 			ctx = dplane_ctx_get_next(ctxs, ctx);
 		}
-		while (nl && fdb_dev_round(nl, runs, n))
+		while (nl && fdb_run_round(nl, runs, n))
 			;
-		for (i = 0; i < n; i++) {
-			runs[i].set->result = runs[i].op.result;
-			/* there is no socket */
-			if (runs[i].msg != ZFDB_DEV_MSG_END)
-				runs[i].set->result.outcome = ZFDB_DEV_NOT_KNOWN;
-		}
+		for (i = 0; i < n; i++)
+			runs[i].kind->end(&runs[i]);
 	}
 }

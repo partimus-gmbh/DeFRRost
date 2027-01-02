@@ -76,6 +76,7 @@
 #include "zebra/zserv.h"
 
 #include "tests/zebra/test_zebra_evpn_bgpd.h"
+#include "tests/zebra/test_evpn_fdb_answer.h"
 #include "tests/zebra/test_zebra_evpn_next_hop.h"
 
 /* what zebra/main.c has for the rest of zebra */
@@ -220,25 +221,26 @@ static void mac_written(char how, const struct ipaddr *vtep_ip)
 }
 
 /* zebra's writes to the dataplane, in place of its own functions (-Wl,--wrap) */
-enum zebra_dplane_result __wrap_dplane_rem_mac_add(const struct interface *ifp,
-						   const struct interface *bridge_ifp,
-						   vlanid_t vid, const struct ethaddr *mac,
-						   vni_t vni, struct ipaddr *vtep_ip, bool sticky,
-						   uint32_t nhg_id, bool was_static)
+/*
+ * The rows of a remote MAC in the bridge and on the device are one here. What
+ * has changed of both the operation says for a remote FIB.
+ */
+static void mac_rows_set(const struct dplane_fdb_br *br)
 {
-	kernel_write(ifp, false, mac, vtep_ip);
-	mac_written('=', vtep_ip);
-	return ZEBRA_DPLANE_REQUEST_QUEUED;
-}
+	const struct zfdb_br_wish *wish = &br->op.wish;
+	struct kernel_row *row;
+	unsigned int i;
 
-enum zebra_dplane_result __wrap_dplane_rem_mac_del(const struct interface *ifp,
-						   const struct interface *bridge_ifp,
-						   vlanid_t vid, const struct ethaddr *mac,
-						   vni_t vni, struct ipaddr *vtep_ip)
-{
-	kernel_remove(ifp, false, mac, vtep_ip);
-	mac_written('-', vtep_ip);
-	return ZEBRA_DPLANE_REQUEST_QUEUED;
+	for (i = 0; i < br->n_say; i++)
+		mac_written(br->say[i].install ? '=' : '-', &br->say[i].row.to.vtep);
+	if (wish->want == ZFDB_BR_NET) {
+		kernel_write(if_lookup_by_index_per_ns(zebra_ns_get(), wish->port), false,
+			     &br->key.mac, &wish->to.vtep);
+		return;
+	}
+	for (row = kernel; row < kernel + array_size(kernel); row++)
+		if (row->ifp && !row->neighbor && !memcmp(&row->mac, &br->key.mac, ETH_ALEN))
+			row->ifp = NULL;
 }
 
 enum zebra_dplane_result __wrap_dplane_rem_neigh_add(const struct interface *ifp,
@@ -258,7 +260,7 @@ enum zebra_dplane_result __wrap_dplane_rem_neigh_delete(const struct interface *
 }
 
 /* the VLAN-aware bridge, and the SVI of RED's L3VNI on it */
-/* What zebra has asked for of the VXLAN devices' own rows, not answered yet */
+/* What zebra has asked for of the rows of MACs, not answered yet */
 static struct dplane_ctx_list_head asked;
 
 __typeof__(dplane_tagged_enqueue) __real_dplane_tagged_enqueue;
@@ -266,10 +268,12 @@ __typeof__(dplane_tagged_enqueue) __wrap_dplane_tagged_enqueue;
 
 void __wrap_dplane_tagged_enqueue(struct zebra_dplane_ctx **ctx)
 {
-	if (dplane_ctx_get_op(*ctx) != DPLANE_OP_FDB_DEV_SET) {
+	if (!fdb_asked(*ctx)) {
 		__real_dplane_tagged_enqueue(ctx);
 		return;
 	}
+	if (dplane_ctx_get_op(*ctx) == DPLANE_OP_FDB_BR_SET)
+		mac_rows_set(dplane_ctx_get_fdb_br(*ctx));
 	dplane_ctx_enqueue_tail(&asked, *ctx);
 	*ctx = NULL;
 }
@@ -283,14 +287,11 @@ static void device_rows_settle(void)
 {
 	struct zebra_dplane_ctx *ctx;
 
-	zfdb_dev_send_due();
+	zfdb_rows_take();
 	while ((ctx = dplane_ctx_dequeue(&asked))) {
-		struct dplane_fdb_dev *op = dplane_ctx_get_fdb_dev(ctx);
-
-		op->result.outcome = op->wish.to == ZFDB_DEV_TO_NONE ? ZFDB_DEV_NO_ROW
-								     : ZFDB_DEV_STANDS;
-		zevpn_req_route(ctx);
-		dplane_ctx_fini(&ctx);
+		fdb_answer(&ctx);
+		/* what has changed meanwhile */
+		zfdb_rows_take();
 	}
 }
 
@@ -363,6 +364,7 @@ static void devices_make(void)
 	zif = bridge->info;
 	zif->l2info.br.bridge.vlan_aware = true;
 	zebra_l2_bridge_if_add(bridge);
+	link_told(bridge);
 
 	red_svi = svi_new("svi-l3", RED_ID, RED_VLAN);
 }
@@ -800,6 +802,7 @@ static void next_hop_text(const char *device, char *got, size_t size)
 	bool up;
 
 	assert(l3);
+	device_rows_settle();
 	vx = l3->binding->vxlan_if;
 	up = zl3vni_oper_up(l3);
 	got[0] = '\0';
@@ -1273,6 +1276,7 @@ static void rmac_step(const char *device, const char *name, const char *next_hop
 		   : strmatch(next_hop, NH_2) ? "203.0.113.2/32"
 					      : "203.0.113.3/32",
 		   &host.p);
+	device_rows_settle();
 	mac_writes[0] = '\0';
 	if (rmac) {
 		prefix_str2mac(rmac, &mac);
@@ -1281,6 +1285,7 @@ static void rmac_step(const char *device, const char *name, const char *next_hop
 		zebra_vxlan_evpn_vrf_route_del(RED_ID, &nh, &host);
 	}
 	snprintfrr(text, sizeof(text), "%s: router MAC: %s", device, name);
+	device_rows_settle();
 	check(text, mac_writes, want);
 }
 
@@ -1296,14 +1301,17 @@ static void rmac_source(const char *device, const char *name, struct interface *
 				  .in = bridge->ifindex };
 	char text[128], *twice;
 
+	device_rows_settle();
 	mac_writes[0] = '\0';
 	link_message(&says);
 	/* the L3VNI is announced again, which writes its table */
+	device_rows_settle();
 	twice = strchr(mac_writes, ' ');
 	if (twice && strlen(twice + 1) == (size_t)(twice - mac_writes) &&
 	    !strncmp(mac_writes, twice + 1, strlen(twice + 1)))
 		*twice = '\0';
 	snprintfrr(text, sizeof(text), "%s: router MAC: %s", device, name);
+	device_rows_settle();
 	check(text, mac_writes, want);
 }
 
@@ -1331,7 +1339,7 @@ static void rmac_rows(const char *device)
 		rmac_step(device, "the first next hop", NH_1, RMAC_A, "=" NH_1);
 		rmac_step(device, "the last one that comes is chosen", NH_2, RMAC_A, "=" NH_2);
 		rmac_step(device, "its mapped form is chosen, the same row", NH_2_MAPPED, RMAC_A,
-			  "=" NH_2);
+			  "");
 		if (moves)
 			rmac_step(device, "the IPv4 form moves to another router MAC, no write",
 				  NH_2, RMAC_B, "=" NH_2);
@@ -1371,10 +1379,12 @@ static void rmac_rows(const char *device)
 	rmac_step(device, "it leaves, the row goes", NH_2_MAPPED, NULL, "-" NH_2);
 	device_rows_settle();
 	zebra_vxlan_stale_remote_mac_add_l3vni(zl3vni, &mac, row);
+	device_rows_settle();
 	mac_writes[0] = '\0';
 	zl3vni_remote_flush(zl3vni);
 	snprintfrr(text, sizeof(text),
 		   "%s: router MAC: one read from the kernel goes in the form it had", device);
+	device_rows_settle();
 	check(text, mac_writes, "-" NH_2_MAPPED);
 }
 
@@ -1556,6 +1566,7 @@ static void sweep_wrote(const char *device, const char *family, const char *name
 	char text[128];
 
 	snprintfrr(text, sizeof(text), "%s: router MAC, %s: %s", device, family, name);
+	device_rows_settle();
 	check(text, mac_writes, want);
 	mac_writes[0] = '\0';
 }
@@ -1597,6 +1608,7 @@ static void rmac_sweeps(const char *device)
 		restart = bgpd_restarts();
 		segment_hold(nh[1], true);
 		segment_hold(nh[2], true);
+		device_rows_settle();
 		mac_writes[0] = '\0';
 		zebra_evpn_stale_entries_cleanup(restart);
 		sweep_wrote(device, family, "a sweep ends one that is not chosen", "");
@@ -1612,10 +1624,12 @@ static void rmac_sweeps(const char *device)
 		segment_hold(nh[2], true);
 		segment_hold(nh[0], true);
 		segment_hold(nh[0], false);
+		device_rows_settle();
 		mac_writes[0] = '\0';
 		zebra_evpn_stale_entries_cleanup(restart);
 		sweep_wrote(device, family, "a sweep ends the chosen one", third);
 		segment_hold(nh[2], false);
+		device_rows_settle();
 		mac_writes[0] = '\0';
 
 		/* the only one that was told again left before the sweep */
@@ -1624,10 +1638,12 @@ static void rmac_sweeps(const char *device)
 		restart = bgpd_restarts();
 		segment_hold(nh[1], true);
 		segment_hold(nh[1], false);
+		device_rows_settle();
 		mac_writes[0] = '\0';
 		zebra_evpn_stale_entries_cleanup(restart);
 		sweep_wrote(device, family, "a sweep ends the last one", gone_first);
 		zl3vni_remote_flush(zl3vni);
+		device_rows_settle();
 		mac_writes[0] = '\0';
 
 		/* nothing was told again: a route has the first, only a segment had the chosen one */
@@ -1635,16 +1651,20 @@ static void rmac_sweeps(const char *device)
 		route_hold(nh[0], true);
 		segment_hold(nh[1], true);
 		restart = bgpd_restarts();
+		device_rows_settle();
 		mac_writes[0] = '\0';
 		zebra_evpn_stale_entries_cleanup(restart);
 		sweep_wrote(device, family, "a sweep ends a segment's, a route's is left", first);
 		vxlan_up(vx, false);
+		device_rows_settle();
 		mac_writes[0] = '\0';
 		vxlan_up(vx, true);
-		sweep_wrote(device, family, "then the device was down", first);
+		/* a remote FIB is told nothing again */
+		sweep_wrote(device, family, "then the device was down", "");
 		route_hold(nh[0], false);
 		sweep_wrote(device, family, "then the route's leaves", gone_first);
 		zl3vni_remote_flush(zl3vni);
+		device_rows_settle();
 		mac_writes[0] = '\0';
 
 		/*
@@ -1662,10 +1682,12 @@ static void rmac_sweeps(const char *device)
 		for (unsigned int j = 0; j < 3; j++)
 			zebra_evpn_stale_entries_cleanup(restart);
 		turn_rows = 1000;
+		device_rows_settle();
 		snprintfrr(mac_writes, sizeof(mac_writes), "%zu next hops",
 			   zebra_neigh_db_count(zl3vni->nh_table));
 		sweep_wrote(device, family, "a sweep in turns leaves", "0 next hops");
 		zl3vni_remote_flush(zl3vni);
+		device_rows_settle();
 		mac_writes[0] = '\0';
 
 		/* two next hops from before zebra's start, which no route has told yet */
@@ -1874,9 +1896,10 @@ static void rmac_sweep_forms(const char *device)
 	rmac_step(device, "a sweep, two forms: a route's next hop", NH_1, RMAC_A, "=" NH_1);
 	rmac_step(device, "a sweep, two forms: another route's, mapped", NH_2_MAPPED, RMAC_A,
 		  "=" NH_2);
+	device_rows_settle();
 	mac_writes[0] = '\0';
 	segment_hold(NH_2, true);
-	sweep_wrote(device, "two forms", "a segment has the same as IPv4", "=" NH_2);
+	sweep_wrote(device, "two forms", "a segment has the same as IPv4", "");
 	zebra_evpn_stale_entries_cleanup(bgpd_restarts());
 	sweep_wrote(device, "two forms", "the sweep ends the segment's, the first is chosen",
 		    "=" NH_1);
@@ -1950,6 +1973,7 @@ static void rmacs_text(const struct interface *vx, char *got, size_t size)
 	struct vty *vty;
 	char *out;
 
+	device_rows_settle();
 	got[0] = '\0';
 	for (unsigned int i = 0; i < array_size(rmacs); i++) {
 		prefix_str2mac(rmacs[i], &mac);
@@ -2012,6 +2036,7 @@ static void check_wrote(const char *where, const char *name, const char *want)
 	char title[256];
 
 	snprintfrr(title, sizeof(title), "%s: %s", where, name);
+	device_rows_settle();
 	check(title, mac_writes, want);
 	mac_writes[0] = '\0';
 }
@@ -2028,17 +2053,19 @@ static void kernel_read(struct zebra_l3vni *zl3vni, struct interface *vx, const 
 		if (i < 2)
 			kernel_reads(f->nh[i]);
 	}
+	device_rows_settle();
 	mac_writes[0] = '\0';
 }
 
 /*
  * The L3VNI's VLAN is gone when a router MAC ends: a delete without a VLAN
- * takes the MAC from all VLANs of the port. On a single device those are the
- * VLANs of other VNIs.
+ * takes the MAC from all VLANs of the port. The row goes with the VLAN, where
+ * it has one.
  */
 static void rmac_no_vlan(const char *device)
 {
 	struct interface *vx;
+	char text[128];
 
 	declare_red();
 	vx = vxlan_new("vx-no-vlan", is_svd(device), RED_L3VNI, RED_VLAN);
@@ -2047,9 +2074,21 @@ static void rmac_no_vlan(const char *device)
 	assert(is_l3vni_oper_up(zl3vni_lookup(RED_L3VNI)));
 
 	rmac_step(device, "no VLAN: a route's next hop", NH_1, RMAC_A, "=" NH_1);
-	zebra_vxlan_if_vni_find(vx->info, RED_L3VNI)->access_vlan = 0;
-	zevpn_set_vid(zl3vni_lookup(RED_L3VNI)->binding, 0);
-	rmac_step(device, "no VLAN: it leaves", NH_1, NULL, is_svd(device) ? "" : "-" NH_1);
+	device_rows_settle();
+	mac_writes[0] = '\0';
+	if (is_svd(device)) {
+		/* as the device's table of VNIs says it */
+		zebra_vxlan_if_vni_find(vx->info, RED_L3VNI)->access_vlan = 0;
+		zevpn_set_vid(zl3vni_lookup(RED_L3VNI)->binding, 0);
+		zfdb_br_kick_vlan(bridge, RED_VLAN);
+	} else {
+		zebra_l2_vxlanif_update_access_vlan(vx, 0);
+	}
+	device_rows_settle();
+	snprintfrr(text, sizeof(text), "%s: router MAC: no VLAN: its row goes from the old one",
+		   device);
+	check(text, mac_writes, "-" NH_1);
+	rmac_step(device, "no VLAN: it leaves", NH_1, NULL, "");
 }
 
 static void rmac_reads(const char *device)
@@ -2086,6 +2125,7 @@ static void rmac_reads(const char *device)
 
 		/* no route has the second: the walk of an L3VNI that comes up leaves it out */
 		vxlan_up(vx, false);
+		device_rows_settle();
 		mac_writes[0] = '\0';
 		vxlan_up(vx, true);
 		check_wrote(where, "the device was down, no route has the second", "");
@@ -2127,12 +2167,14 @@ static void rmac_reads(const char *device)
 		/* claimed or not, the device was down with both in the list */
 		kernel_read(zl3vni, vx, f, order);
 		vxlan_up(vx, false);
+		device_rows_settle();
 		mac_writes[0] = '\0';
 		vxlan_up(vx, true);
 		check_wrote(where, "the device was down, no route has any", "");
 		named(P1, nh[0], RMAC_A);
 		check_rmacs(where, vx, "the device was down, a route has the first",
 			    RMAC_A " > %s (%s %s)", row[0], nh[0], nh[1]);
+		device_rows_settle();
 		mac_writes[0] = '\0';
 		named(P2, nh[0], RMAC_A);
 		check_wrote(where, "a second route has the first", "");
@@ -2206,23 +2248,26 @@ static void down_rows(const char *device)
 	for (unsigned int i = 0; i < array_size(families); i++) {
 		const struct family *f = &families[i];
 		const char *const *nh = f->nh, *const *row = f->row;
-		char where[128], ended[64];
+		char where[128], want[128];
 
 		snprintfrr(where, sizeof(where), "%s: while down, %s", device, f->name);
-		snprintfrr(ended, sizeof(ended), "-%s", row[0]);
 
+		/* the rows need the VXLAN device alone, which is up */
 		svi_up(red_svi, false);
+		device_rows_settle();
 		mac_writes[0] = '\0';
 		named(P1, nh[0], RMAC_A);
-		check_wrote(where, "a route is not written", "");
+		snprintfrr(want, sizeof(want), "=%s", row[0]);
+		check_wrote(where, "a route's router MAC is written", want);
 		svi_up(red_svi, true);
 		check_rmacs(where, vx, "a route, then up", RMAC_A " > %s (%s)", row[0], nh[0]);
 
-		/* the row leaves the first for the second, and is in the kernel for neither */
 		svi_up(red_svi, false);
+		device_rows_settle();
 		mac_writes[0] = '\0';
 		named(P2, nh[1], RMAC_A);
-		check_wrote(where, "a second next hop takes the row", ended);
+		snprintfrr(want, sizeof(want), "=%s", row[1]);
+		check_wrote(where, "a second next hop takes the row", want);
 		svi_up(red_svi, true);
 		check_rmacs(where, vx, "a second next hop, then up", RMAC_A " > %s (%s %s)",
 			    row[1], nh[0], nh[1]);
@@ -2237,9 +2282,11 @@ static void down_rows(const char *device)
 
 		named(P1, nh[0], RMAC_A);
 		svi_up(red_svi, false);
+		device_rows_settle();
 		mac_writes[0] = '\0';
 		named(P1, nh[0], RMAC_B);
-		check_wrote(where, "another router MAC", ended);
+		snprintfrr(want, sizeof(want), "-%s =%s", row[0], row[0]);
+		check_wrote(where, "another router MAC", want);
 		svi_up(red_svi, true);
 		check_rmacs(where, vx, "another router MAC, then up", RMAC_B " > %s (%s)", row[0],
 			    nh[0]);

@@ -70,8 +70,13 @@ void zebra_l2_port_bridge_set(struct zebra_if *zif, struct interface *br_if)
 		zebra_brports_add(br_zif->brports, zif);
 		zebra_evpn_port_bridge_join(zif);
 	}
-	if (zif->zif_type == ZEBRA_IF_VXLAN)
+	if (zif->zif_type == ZEBRA_IF_VXLAN) {
+		if (old)
+			zfdb_br_kick_bridge(old);
 		zfdb_dev_kick_device(zif->ifp);
+	} else {
+		zebra_evpn_mac_port_changed(zif);
+	}
 }
 
 /*
@@ -91,7 +96,7 @@ void zebra_l2_bridge_ports_release(struct zebra_if *br_zif)
  * The ports of the bridge br_if, by ifindex, until func says ZNS_WALK_STOP.
  * func moves no port.
  */
-void zebra_l2_bridge_port_walk(struct interface *br_if,
+void zebra_l2_bridge_port_walk(const struct interface *br_if,
 			       int (*func)(struct interface *ifp, void *arg), void *arg)
 {
 	struct zebra_if *br_zif = br_if->info, *zif;
@@ -307,11 +312,13 @@ void zebra_l2_bridge_add_update(struct interface *ifp,
 {
 	struct zebra_if *zif;
 	struct zebra_l2_bridge_if *br;
+	bool switched;
 
 	zif = ifp->info;
 	assert(zif);
 
 	br = BRIDGE_FROM_ZEBRA_IF(zif);
+	switched = br->vlan_aware != bridge_info->bridge.vlan_aware;
 	br->vlan_aware = bridge_info->bridge.vlan_aware;
 	zebra_l2_bridge_if_add(ifp);
 
@@ -319,6 +326,8 @@ void zebra_l2_bridge_add_update(struct interface *ifp,
 	map_slaves_to_bridge(ifp, 1, false, ZEBRA_BRIDGE_NO_ACTION);
 	/* its ports' EVPN instances see its VLAN filtering and its link */
 	zevpn_bridge_settle(ifp);
+	if (switched)
+		zfdb_br_filtering_switched(ifp);
 }
 
 /*

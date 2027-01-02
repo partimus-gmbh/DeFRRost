@@ -428,6 +428,8 @@ static int zebra_vxlan_if_del_vni(struct interface *ifp,
 	if (zl3vni && zl3vni->binding->vxlan_if == ifp)
 		zl3vni_device_unbind(zl3vni);
 	vni_device_rebind(vni, ifp);
+	/* nobody or another VNI speaks for the rows of its VLAN */
+	zfdb_br_kick_vlan(zif->brslave_info.br_if, vnip->access_vlan);
 	return 0;
 }
 
@@ -459,6 +461,10 @@ static int zebra_vxlan_if_update_vni(struct interface *ifp,
 	vxl = &zif->l2info.vxl;
 	vni = vnip->vni;
 	chgflags = ctx->chgflags;
+
+	/* nobody or another VNI speaks for the rows of the old VLAN */
+	if (CHECK_FLAG(chgflags, ZEBRA_VXLIF_VLAN_CHANGE))
+		zfdb_br_kick_vlan(zif->brslave_info.br_if, ctx->old_vni.access_vlan);
 
 	/* Check if EVPN is enabled. */
 	if (!zebra_evpn_on())
@@ -582,7 +588,6 @@ static int zebra_vxlan_if_update_vni(struct interface *ifp,
 			if (ctx->old_vni.access_vlan != access_vlan)
 				frr_each (zebra_neigh_db, zevpn->neigh_table, n)
 					zebra_evpn_neigh_uninstall(zevpn, n);
-			zebra_evpn_rem_mac_uninstall_all(zevpn);
 			vnip->access_vlan = access_vlan;
 
 			/* No VLAN left: the VNI is gone from the bridge for now. */
@@ -636,7 +641,7 @@ static int zebra_vxlan_if_update_vni(struct interface *ifp,
 
 			zebra_evpn_read_mac_neigh(zevpn, ifp);
 
-			zebra_evpn_rem_mac_install_all(zevpn);
+			zfdb_dev_kick_instance(zevpn->binding, ifp);
 
 			frr_each (zebra_neigh_db, zevpn->neigh_table, n)
 				zebra_evpn_install_neigh_hash(zevpn, n);

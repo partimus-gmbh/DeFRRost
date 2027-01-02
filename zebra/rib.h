@@ -784,6 +784,9 @@ extern int rib_add_gr_run(afi_t afi, vrf_id_t vrf_id, uint8_t proto, uint16_t in
 extern void rib_add_finished_startup(void);
 
 extern void zebra_vty_init(void);
+/* So many results of the dataplane may wait for zebra before the meta queue waits for them */
+#define ZEBRA_DPLANE_RESULTS_MAX 1000
+
 extern uint32_t zebra_rib_dplane_results_count(void);
 extern uint32_t zebra_rib_dplane_results_max(void);
 #ifdef DEV_BUILD

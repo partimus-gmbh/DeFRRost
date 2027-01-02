@@ -206,6 +206,49 @@ def speak(leaf, *macs, port="p1", vlan=10):
     )
 
 
+# Counts the frames to a MAC that come out of a port, up to a broadcast of the
+# same sender behind them, which every leaf floods.
+LISTEN = """
+import socket, sys
+s = socket.socket(socket.AF_PACKET, socket.SOCK_RAW, socket.htons(3))
+s.bind((sys.argv[1], 0))
+s.settimeout(10)
+print("ready", flush=True)
+to, sender = [bytes.fromhex(m.replace(":", "")) for m in sys.argv[2:]]
+got = 0
+try:
+    while True:
+        frame = s.recv(2048)
+        if frame[6:12] == sender and frame[:6] == to:
+            got += 1
+        elif frame[6:12] == sender and frame[:6] == b"\\xff" * 6:
+            s.settimeout(1)
+except socket.timeout:
+    print(got)
+"""
+SEND = """
+import socket, struct, sys, time
+s = socket.socket(socket.AF_PACKET, socket.SOCK_RAW)
+s.bind((sys.argv[1], 0))
+to, sender = [bytes.fromhex(m.replace(":", "")) for m in sys.argv[3:]]
+tag = struct.pack("!HHH", 0x8100, int(sys.argv[2]), 0x88B5)
+for dst in [to] * 5 + [b"\\xff" * 6]:
+    s.send(dst + sender + tag + bytes(46))
+    time.sleep(0.05)
+"""
+
+
+def arrive(source, target, mac, sender, vlan=10):
+    """How many of five frames for mac come out of target's port p1. A host
+    with the MAC sender behind source's port p1 sends them."""
+    ear = target.popen(["python3", "-c", LISTEN, "p1h", mac, sender])
+    assert "ready" in str(ear.stdout.readline()), ear.communicate()
+    run(source, "python3 -c '%s' p1h %d %s %s" % (SEND, vlan, mac, sender))
+    out, err = ear.communicate(timeout=30)
+    assert ear.returncode == 0, err
+    return int(out)
+
+
 def write_static(leaf, mac, port="p1", vlan=10):
     "The operator of leaf writes mac on the port as a static MAC."
     run(

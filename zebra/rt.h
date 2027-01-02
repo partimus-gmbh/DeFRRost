@@ -57,8 +57,12 @@ extern void kernel_read_intf_protodown(struct zebra_dplane_ctx *ctx);
 extern void kernel_read_tc_qdisc(struct zebra_dplane_ctx *ctx);
 extern void kernel_read_tc_filters(struct zebra_dplane_ctx *ctx);
 extern void kernel_tc_own(struct zebra_dplane_ctx *ctx);
-/* DPLANE_OP_FDB_DEV_SET of the contexts, no two for one key: they go together */
-extern void kernel_fdb_dev_set(struct dplane_ctx_list_head *ctxs);
+/*
+ * The operations on rows of MACs of the contexts, which are all
+ * DPLANE_OP_FDB_DEV_SET or all DPLANE_OP_FDB_BR_SET. No two of them may touch
+ * one row: they go together.
+ */
+extern void kernel_fdb_set(struct dplane_ctx_list_head *ctxs);
 extern void kernel_read_intf_speed(struct zebra_dplane_ctx *ctx);
 extern void nexthop_read(struct zebra_ns *zns);
 extern void route_read(struct zebra_ns *zns);
@@ -72,6 +76,8 @@ extern void kernel_update_multi(struct dplane_ctx_list_head *ctx_list);
  * Called by the dplane pthread to read incoming OS messages and dispatch them.
  */
 int kernel_dplane_read(struct zebra_dplane_info *info);
+/* The same, but every message that waits now is read when it returns */
+void kernel_dplane_read_waiting(struct zebra_dplane_info *info);
 extern void vlan_read(struct zebra_ns *zns);
 
 #ifdef __cplusplus

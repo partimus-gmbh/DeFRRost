@@ -216,7 +216,7 @@ struct zebra_vxlan_vlan_array {
 
 extern void zebra_l2_port_bridge_set(struct zebra_if *zif, struct interface *br_if);
 extern void zebra_l2_bridge_ports_release(struct zebra_if *br_zif);
-extern void zebra_l2_bridge_port_walk(struct interface *br_if,
+extern void zebra_l2_bridge_port_walk(const struct interface *br_if,
 				      int (*func)(struct interface *ifp, void *arg), void *arg);
 extern void zebra_l2_map_slave_to_bridge(struct zebra_if *zif, struct zebra_ns *zns);
 extern void

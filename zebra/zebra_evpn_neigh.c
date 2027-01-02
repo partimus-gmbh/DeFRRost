@@ -158,10 +158,8 @@ static void *zebra_evpn_neigh_alloc(void *p)
 	return ((void *)n);
 }
 
-static void zebra_evpn_local_neigh_ref_mac(struct zebra_neigh *n,
-					   const struct ethaddr *macaddr,
-					   struct zebra_mac *mac,
-					   bool send_mac_update)
+static void zebra_evpn_local_neigh_ref_mac(struct zebra_neigh *n, const struct ethaddr *macaddr,
+					   struct zebra_mac *mac)
 {
 	bool old_static;
 	bool new_static;
@@ -189,15 +187,8 @@ static void zebra_evpn_local_neigh_ref_mac(struct zebra_neigh *n,
 		if (old_static != new_static)
 			zebra_evpn_mac_fwd_changed(mac);
 		if (IS_ZEBRA_DEBUG_EVPN_MH_NEIGH)
-			zlog_debug(
-				"sync-neigh ref mac vni %u ip %pIA mac %pEA ref %d",
-				n->zevpn->vni, &n->ip, &n->emac,
-				mac->sync_neigh_cnt);
-		if ((old_static != new_static) && send_mac_update)
-			/* program the local mac in the kernel */
-			zebra_evpn_sync_mac_dp_install(
-				mac, false /*set_inactive*/,
-				false /*force_clear_static*/, __func__);
+			zlog_debug("sync-neigh ref mac vni %u ip %pIA mac %pEA ref %d",
+				   n->zevpn->vni, &n->ip, &n->emac, mac->sync_neigh_cnt);
 	}
 }
 
@@ -424,9 +415,8 @@ void zebra_evpn_neigh_dad_release(struct zebra_evpn *zevpn, struct zebra_neigh *
  * to update the sync-neigh references against the MAC
  * and inform the dataplane about the static flag changes.
  */
-void zebra_evpn_sync_neigh_static_chg(struct zebra_neigh *n, bool old_n_static,
-				      bool new_n_static, bool defer_n_dp,
-				      bool defer_mac_dp, const char *caller)
+void zebra_evpn_sync_neigh_static_chg(struct zebra_neigh *n, bool old_n_static, bool new_n_static,
+				      bool defer_n_dp, const char *caller)
 {
 	struct zebra_mac *mac = n->mac;
 	bool old_mac_static;
@@ -458,12 +448,6 @@ void zebra_evpn_sync_neigh_static_chg(struct zebra_neigh *n, bool old_n_static,
 	new_mac_static = zebra_evpn_mac_is_static(mac);
 	if (old_mac_static != new_mac_static)
 		zebra_evpn_mac_fwd_changed(mac);
-
-	/* update the mac sync references in the dataplane */
-	if ((old_mac_static != new_mac_static) && !defer_mac_dp)
-		zebra_evpn_sync_mac_dp_install(mac, false /* set_inactive */,
-					       false /* force_clear_static */,
-					       __func__);
 
 	if (IS_ZEBRA_DEBUG_EVPN_MH_NEIGH)
 		zlog_debug(
@@ -511,9 +495,8 @@ static void zebra_evpn_neigh_hold_exp_cb(struct event *t)
 	 * longer static
 	 */
 	if (old_n_static != new_n_static)
-		zebra_evpn_sync_neigh_static_chg(
-			n, old_n_static, new_n_static, false /*defer_n_dp*/,
-			false /*defer_mac_dp*/, __func__);
+		zebra_evpn_sync_neigh_static_chg(n, old_n_static, new_n_static,
+						 false /*defer_n_dp*/, __func__);
 
 	/* inform bgp if needed */
 	if (old_bgp_ready != new_bgp_ready)
@@ -537,7 +520,7 @@ static inline void zebra_evpn_neigh_start_hold_timer(struct zebra_neigh *n)
  * membership. Does not drop the ip2mac reference; use
  * zebra_evpn_local_neigh_deref_mac for that.
  */
-static void zebra_evpn_local_neigh_unlink_mac(struct zebra_neigh *n, bool send_mac_update)
+static void zebra_evpn_local_neigh_unlink_mac(struct zebra_neigh *n)
 {
 	struct zebra_mac *mac = n->mac;
 	bool old_static;
@@ -554,26 +537,19 @@ static void zebra_evpn_local_neigh_unlink_mac(struct zebra_neigh *n, bool send_m
 		if (old_static != new_static)
 			zebra_evpn_mac_fwd_changed(mac);
 		if (IS_ZEBRA_DEBUG_EVPN_MH_NEIGH)
-			zlog_debug(
-				"sync-neigh deref mac vni %u ip %pIA mac %pEA ref %d",
-				n->zevpn->vni, &n->ip, &n->emac,
-				mac->sync_neigh_cnt);
-		if ((old_static != new_static) && send_mac_update)
-			/* program the local mac in the kernel */
-			zebra_evpn_sync_mac_dp_install(
-				mac, false /* set_inactive */,
-				false /* force_clear_static */, __func__);
+			zlog_debug("sync-neigh deref mac vni %u ip %pIA mac %pEA ref %d",
+				   n->zevpn->vni, &n->ip, &n->emac, mac->sync_neigh_cnt);
 	}
 
 	listnode_delete(mac->neigh_list, n);
 }
 
-static void zebra_evpn_local_neigh_deref_mac(struct zebra_neigh *n, bool send_mac_update)
+static void zebra_evpn_local_neigh_deref_mac(struct zebra_neigh *n)
 {
 	struct zebra_mac *mac = n->mac;
 	struct zebra_evpn *zevpn = n->zevpn;
 
-	zebra_evpn_local_neigh_unlink_mac(n, send_mac_update);
+	zebra_evpn_local_neigh_unlink_mac(n);
 	if (mac)
 		zebra_evpn_deref_ip2mac(zevpn, mac);
 }
@@ -657,7 +633,7 @@ static struct zebra_neigh *zebra_evpn_neigh_add(struct zebra_evpn *zevpn,
 		 * existing entry is ever reused it must be unlinked from
 		 * its old MAC before the flags are reset below.
 		 */
-		zebra_evpn_local_neigh_deref_mac(n, false /* send_mac_update */);
+		zebra_evpn_local_neigh_deref_mac(n);
 	}
 
 	n->state = ZEBRA_NEIGH_INACTIVE;
@@ -669,8 +645,7 @@ static struct zebra_neigh *zebra_evpn_neigh_add(struct zebra_evpn *zevpn,
 
 	if (!zmac)
 		zmac = zebra_evpn_mac_lookup(zevpn, mac);
-	zebra_evpn_local_neigh_ref_mac(n, mac, zmac,
-				       false /* send_mac_update */);
+	zebra_evpn_local_neigh_ref_mac(n, mac, zmac);
 
 	return n;
 }
@@ -680,7 +655,7 @@ static struct zebra_neigh *zebra_evpn_neigh_add(struct zebra_evpn *zevpn,
  */
 int zebra_evpn_neigh_del(struct zebra_evpn *zevpn, struct zebra_neigh *n)
 {
-	zebra_evpn_local_neigh_unlink_mac(n, false /* send_mac_update */);
+	zebra_evpn_local_neigh_unlink_mac(n);
 
 	/* Cancel auto recovery */
 	event_cancel(&n->dad_ip_auto_recovery_timer);
@@ -738,9 +713,8 @@ void zebra_evpn_sync_neigh_del(struct zebra_neigh *n)
 	new_n_static = zebra_evpn_neigh_is_static(n);
 
 	if (old_n_static != new_n_static && n->zevpn)
-		zebra_evpn_sync_neigh_static_chg(
-			n, old_n_static, new_n_static, false /*defer-dp*/,
-			false /*defer_mac_dp*/, __func__);
+		zebra_evpn_sync_neigh_static_chg(n, old_n_static, new_n_static, false /*defer-dp*/,
+						 __func__);
 }
 
 /*
@@ -826,8 +800,7 @@ struct zebra_neigh *zebra_evpn_proc_sync_neigh_update(struct zebra_evpn *zevpn,
 				zebra_evpn_neigh_send_del_to_client(n, n->state, false /*force*/);
 				old_bgp_ready = false;
 			}
-			zebra_evpn_local_neigh_deref_mac(n,
-							 false /*send_mac_update*/);
+			zebra_evpn_local_neigh_deref_mac(n);
 		}
 		/* clear old fwd info */
 		n->rem_seq = 0;
@@ -878,19 +851,15 @@ struct zebra_neigh *zebra_evpn_proc_sync_neigh_update(struct zebra_evpn *zevpn,
 			set_dp_inactive = true;
 			n->flags |= ZEBRA_NEIGH_LOCAL_INACTIVE;
 			inform_dataplane = true;
-			zebra_evpn_local_neigh_ref_mac(
-				n, &mac->macaddr, mac,
-				false /*send_mac_update*/);
+			zebra_evpn_local_neigh_ref_mac(n, &mac->macaddr, mac);
 		} else if (old_n_static != new_n_static) {
 			inform_dataplane = true;
 			/* if static flags have changed without a mac change
 			 * we need to create the correct sync-refs against
 			 * the existing mac
 			 */
-			zebra_evpn_sync_neigh_static_chg(
-				n, old_n_static, new_n_static,
-				true /*defer_dp*/, true /*defer_mac_dp*/,
-				__func__);
+			zebra_evpn_sync_neigh_static_chg(n, old_n_static, new_n_static,
+							 true /*defer_dp*/, __func__);
 		}
 
 		/* Update the forwarding info. */
@@ -937,9 +906,7 @@ struct zebra_neigh *zebra_evpn_proc_sync_neigh_update(struct zebra_evpn *zevpn,
 
 	new_mac_static = zebra_evpn_mac_is_static(mac);
 	if (old_mac_static != new_mac_static)
-		zebra_evpn_sync_mac_dp_install(mac, false /* set_inactive */,
-					       false /* force_clear_static */,
-					       __func__);
+		zebra_evpn_mac_fwd_changed(mac);
 
 	if (IS_ZEBRA_DEBUG_EVPN_MH_NEIGH)
 		zlog_debug(
@@ -1558,8 +1525,7 @@ int zebra_evpn_local_neigh_update(struct zebra_evpn *zevpn,
 						      ? old_zmac->rem_seq
 						      : old_zmac->loc_seq;
 				neigh_mac_change = upd_mac_seq = true;
-				zebra_evpn_local_neigh_deref_mac(
-					n, true /* send_mac_update */);
+				zebra_evpn_local_neigh_deref_mac(n);
 			}
 
 			/* if mac changes abandon peer flags and tell
@@ -1571,8 +1537,7 @@ int zebra_evpn_local_neigh_update(struct zebra_evpn *zevpn,
 			n->ifindex = ifp->ifindex;
 
 			/* Link to new MAC */
-			zebra_evpn_local_neigh_ref_mac(
-				n, macaddr, zmac, true /* send_mac_update */);
+			zebra_evpn_local_neigh_ref_mac(n, macaddr, zmac);
 		} else if (CHECK_FLAG(n->flags, ZEBRA_NEIGH_REMOTE)) {
 			/*
 			 * Neighbor has moved from remote to local. Its
@@ -1589,13 +1554,11 @@ int zebra_evpn_local_neigh_update(struct zebra_evpn *zevpn,
 							? old_zmac->rem_seq
 							: old_zmac->loc_seq;
 					neigh_mac_change = upd_mac_seq = true;
-					zebra_evpn_local_neigh_deref_mac(
-						n, true /* send_update */);
+					zebra_evpn_local_neigh_deref_mac(n);
 				}
 
 				/* Link to new MAC */
-				zebra_evpn_local_neigh_ref_mac(
-					n, macaddr, zmac, true /*send_update*/);
+				zebra_evpn_local_neigh_ref_mac(n, macaddr, zmac);
 			}
 			/* Based on Mobility event Scenario-B from the
 			 * draft, neigh's previous state was remote treat this
@@ -2280,9 +2243,8 @@ void zebra_evpn_neigh_remote_macip_add(struct zebra_evpn *zevpn, const struct ip
 				old_mac = n->mac;
 				if (old_mac)
 					is_old_mac_dup = old_mac->dad_duplicate;
-				zebra_evpn_local_neigh_deref_mac(n, false /* send_mac_update */);
-				zebra_evpn_local_neigh_ref_mac(n, &mac->macaddr, mac,
-							       false /* send_mac_update */);
+				zebra_evpn_local_neigh_deref_mac(n);
+				zebra_evpn_local_neigh_ref_mac(n, &mac->macaddr, mac);
 
 				/* Check Neigh's current state is local
 				 * (this is the case where neigh/host has  moved
@@ -2407,9 +2369,8 @@ struct zebra_neigh *zebra_evpn_neigh_irb_set(struct zebra_evpn *zevpn, const str
 		zebra_evpn_neigh_dad_clear(n);
 		zebra_evpn_neigh_local_release(zevpn, n);
 		if (n->mac != mac) {
-			zebra_evpn_local_neigh_deref_mac(n, false /* send_mac_update */);
-			zebra_evpn_local_neigh_ref_mac(n, &mac->macaddr, mac,
-						       false /* send_mac_update */);
+			zebra_evpn_local_neigh_deref_mac(n);
+			zebra_evpn_local_neigh_ref_mac(n, &mac->macaddr, mac);
 		}
 		if (CHECK_FLAG(n->flags, ZEBRA_NEIGH_REMOTE)) {
 			zebra_evpn_neigh_uninstall(zevpn, n);
