@@ -1754,7 +1754,9 @@ static void base_address_rows(void)
 	event_cancel(&zif->es_info.es->df_delay_timer);
 	zebra_evpn_vl_mbr_ref(12, zif);
 	inet_pton(AF_INET, "192.0.2.99", &peer.ipaddr_v4);
-	zebra_evpn_remote_es_add(&esi, &peer, true, EVPN_MH_DF_ALG_PREF, 65535, 1);
+	zebra_evpn_remote_es_add(&esi, &peer,
+				 ZAPI_ES_VTEP_FLAG_ESR_RXED | ZAPI_ES_VTEP_FLAG_NEXT_HOP,
+				 EVPN_MH_DF_ALG_PREF, 65535, 1);
 
 	first = sent_count();
 	declare(both);
@@ -3853,7 +3855,9 @@ static void ep_segment(void)
 	event_cancel(&ep_es->df_delay_timer);
 	zebra_evpn_vl_mbr_ref(11, zif);
 	inet_pton(AF_INET, "192.0.2.99", &peer.ipaddr_v4);
-	zebra_evpn_remote_es_add(&esi, &peer, true, EVPN_MH_DF_ALG_PREF, 65535, 1);
+	zebra_evpn_remote_es_add(&esi, &peer,
+				 ZAPI_ES_VTEP_FLAG_ESR_RXED | ZAPI_ES_VTEP_FLAG_NEXT_HOP,
+				 EVPN_MH_DF_ALG_PREF, 65535, 1);
 }
 
 static const char *ep_df(void)
@@ -4108,7 +4112,7 @@ static void segment_peer_told(vrf_id_t vrf_id, bool add)
 	stream_put(s, &ep_es->esi, sizeof(ep_es->esi));
 	stream_put_ipaddr(s, &peer);
 	if (add) {
-		stream_putl(s, ZAPI_ES_VTEP_FLAG_ESR_RXED);
+		stream_putl(s, ZAPI_ES_VTEP_FLAG_ESR_RXED | ZAPI_ES_VTEP_FLAG_NEXT_HOP);
 		stream_putc(s, EVPN_MH_DF_ALG_PREF);
 		stream_putw(s, 65535);
 	}

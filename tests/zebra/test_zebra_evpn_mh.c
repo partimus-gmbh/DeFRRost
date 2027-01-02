@@ -137,16 +137,25 @@ static struct interface *dev_new(const char *name, enum zebra_iftype type)
 
 static const esi_t esi = { { 0x00, 1, 2, 3, 4, 5, 6, 7, 8, 9 } };
 
-/* 192.0.2.last is a peer of the segment with the preference pref, or is none any more for 0 */
-static void peer(uint8_t last, uint16_t pref)
+#define ES_ROUTE ZAPI_ES_VTEP_FLAG_ESR_RXED
+#define NEXT_HOP ZAPI_ES_VTEP_FLAG_NEXT_HOP
+
+/* What bgpd says of 192.0.2.last, no flags: it is no VTEP of the segment any more */
+static void peer_said(uint8_t last, uint32_t flags, uint16_t pref)
 {
 	struct ipaddr ip = { .ipa_type = IPADDR_V4 };
 
 	ip.ipaddr_v4.s_addr = htonl(0xc0000200 | last);
-	if (pref)
-		zebra_evpn_remote_es_add(&esi, &ip, true, EVPN_MH_DF_ALG_PREF, pref, 1);
+	if (flags)
+		zebra_evpn_remote_es_add(&esi, &ip, flags, EVPN_MH_DF_ALG_PREF, pref, 1);
 	else
 		zebra_evpn_remote_es_del(&esi, &ip);
+}
+
+/* 192.0.2.last is a peer of the segment with the preference pref, or is none any more for 0 */
+static void peer(uint8_t last, uint16_t pref)
+{
+	peer_said(last, pref ? ES_ROUTE | NEXT_HOP : 0, pref);
 }
 
 static struct zebra_if *port;
@@ -306,6 +315,42 @@ static void order_rows(void)
 	groups_too = false;
 }
 
+/*
+ * A peer takes part in the election by its ES route, and the group has it as long
+ * as it is a next hop. Each of the two comes and goes without the other.
+ */
+static void next_hop_rows(void)
+{
+	groups_too = true;
+	peer_said(8, ES_ROUTE, STRONG);
+	check("next hop: a peer with its ES route alone", "closed, 2 peers, group");
+	peer_said(8, ES_ROUTE | NEXT_HOP, STRONG);
+	check("next hop: it becomes one", "group of 2");
+	peer_said(8, ES_ROUTE | NEXT_HOP, STRONG);
+	check("next hop: said again", "");
+	peer_said(8, ES_ROUTE, STRONG);
+	check("next hop: it is none any more", "group of 1 | nexthop ends");
+	peer_said(8, 0, 0);
+	check("next hop: its ES route goes too", "closed, 1 peers, group");
+
+	peer_said(7, ES_ROUTE, STRONG);
+	check("next hop: the only one ends, the peer stays",
+	      "closed, 1 peers | group ends | nexthop ends");
+	peer_said(7, ES_ROUTE, WEAK);
+	check("next hop: this node is elected without any", "open, 1 peers");
+	peer_said(7, ES_ROUTE, STRONG);
+	check("next hop: and is not", "closed, 1 peers");
+	peer_said(7, 0, 0);
+	check("next hop: a peer that was none goes", "open, 0 peers");
+
+	peer_said(7, NEXT_HOP, 0);
+	check("next hop: one without an ES route is not elected",
+	      "group of 1 | open, 1 peers, group");
+	peer_said(7, ES_ROUTE | NEXT_HOP, STRONG);
+	check("next hop: its ES route comes behind", "closed, 1 peers, group");
+	groups_too = false;
+}
+
 /* The kernel replaced the bond and zebra did not hear of the old one's end */
 static void replaced_rows(void)
 {
@@ -399,6 +444,7 @@ int main(int argc, char **argv)
 
 	rows();
 	order_rows();
+	next_hop_rows();
 	replaced_rows();
 	configured_first_rows();
 

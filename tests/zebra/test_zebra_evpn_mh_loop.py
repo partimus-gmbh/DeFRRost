@@ -72,6 +72,7 @@ for case in [
     "fault: the sixty seconds run without a configuration, condition 9",
     "fault: an old drop holds the start for good, condition 9",
     "fault: an old drop does not hold the start, condition 9",
+    "fault: a forwarder's old drops do not hold the start, condition 9",
     "fault: a failed look at the bridge is a missing clear, condition 9",
     "fault: the start keeps the drop of this run, condition 9",
     "fault: the start keeps a marker on an access port, condition 9",

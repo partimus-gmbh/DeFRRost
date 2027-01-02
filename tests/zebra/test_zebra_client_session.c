@@ -36,6 +36,9 @@
 #include "zebra/zebra_vxlan.h"
 #include "zebra/zserv.h"
 
+/* a node of a segment, by its ES route and as a next hop */
+#define PEER_FLAGS (ZAPI_ES_VTEP_FLAG_ESR_RXED | ZAPI_ES_VTEP_FLAG_NEXT_HOP)
+
 /* what zebra/main.c has for the rest of zebra */
 struct zebra_privs_t zserv_privs;
 uint32_t rt_table_main_id = RT_TABLE_MAIN;
@@ -234,7 +237,7 @@ static void queue_remote(enum queued_kind kind, bool add, struct zserv *client)
 		break;
 	case QUEUED_ES:
 		if (add)
-			zebra_rib_queue_evpn_rem_es_add(&esi, &vtep, true, 0, 0, client);
+			zebra_rib_queue_evpn_rem_es_add(&esi, &vtep, PEER_FLAGS, 0, 0, client);
 		else
 			zebra_rib_queue_evpn_rem_es_del(&esi, &vtep, client);
 		break;
@@ -712,7 +715,7 @@ static void say_evpn(struct zserv *client, struct zebra_evpn *zevpn, struct evpn
 {
 	zebra_evpn_rcv_remote_add(zevpn, &w->host, NULL, 0, 0, 0, &w->vtep, zero_esi, &w->vtep,
 				  zserv_client_number(client));
-	zebra_evpn_remote_es_add(&segment, &w->vtep, true, 0, 0, zserv_client_number(client));
+	zebra_evpn_remote_es_add(&segment, &w->vtep, PEER_FLAGS, 0, 0, zserv_client_number(client));
 	say_gateway_path(client, &w->gateway, &w->vtep);
 }
 
@@ -827,7 +830,7 @@ static void say_turn_rows(struct zserv *client, struct zebra_evpn *zevpn, unsign
 		if (!CHECK_FLAG(rows, 1 << row))
 			continue;
 		if (row % 2)
-			zebra_evpn_remote_es_add(&segment, &vtep, true, 0, 0,
+			zebra_evpn_remote_es_add(&segment, &vtep, PEER_FLAGS, 0, 0,
 						 zserv_client_number(client));
 		else
 			zebra_evpn_rcv_remote_add(zevpn, &host, NULL, 0, 0, 0, &vtep, zero_esi,
@@ -1027,7 +1030,7 @@ static struct stream *message(uint16_t command)
 		stream_put(s, &esi, sizeof(esi));
 		stream_put_ipaddr(s, &vtep);
 		if (command == ZEBRA_REMOTE_ES_VTEP_ADD) {
-			stream_putl(s, 0);
+			stream_putl(s, ZAPI_ES_VTEP_FLAG_NEXT_HOP);
 			stream_putc(s, 0);
 			stream_putw(s, 0);
 		}
