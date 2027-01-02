@@ -15,6 +15,10 @@ the file again: they apply nothing under the roots they replace on a new
 connection, the profile, the lists and the route-maps. They validate each
 commit of the load as the whole configuration it would give them, what
 they prepare of it is aborted.
+
+Last, mgmtd restarts again and frr.conf is gone when `vtysh -b` opens it:
+the load ends at mgmtd as one that cannot be read, the startup gate is
+complete at once, not at the bound, and vtysh exits 1.
 """
 
 import os
@@ -22,12 +26,14 @@ import sys
 
 import pytest
 from lib.topogen import Topogen
+from lib.topotest import run_and_expect
 
 CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(CWD)
 
 # pylint: disable=C0413
 from startup_lib import (
+    FRR_CONF,
     LOADED,
     WAITING,
     applied_once,
@@ -91,3 +97,23 @@ def test_mgmtd_alone_and_its_boot_load(tgen):
         sid_ok(r1)
     finally:
         debug_off(r1)
+
+
+def test_boot_load_of_a_file_that_does_not_open(tgen):
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    r1 = tgen.gears["r1"]
+    restart_mgmtd(r1)
+    held_ok(r1)
+    # mgmtd saw the file at its start: it waits for a load of it
+    assert startup_config(r1).startswith(WAITING), startup_config(r1)
+    r1.cmd_raises("mv %s %s.away" % (FRR_CONF, FRR_CONF))
+    try:
+        status, out, err = r1.net.cmd_status("timeout 30 vtysh -b", warn=False)
+    finally:
+        r1.cmd_raises("mv %s.away %s" % (FRR_CONF, FRR_CONF))
+    assert status == 1, "vtysh -b exited %s\n%s%s" % (status, out, err)
+    # at once, not at the bound: running is not whole after the restart,
+    # the backends keep what they hold, the gate is complete
+    ok, _ = run_and_expect(lambda: startup_config(r1), LOADED, count=20, wait=0.5)
+    assert ok, startup_config(r1)

@@ -166,12 +166,6 @@ def test_lost_at_start_marker(tgen):
         "/tmp/marker.conf",
         "evpn mh mac-holdtime 1570\n" + sid_text(sid(13)),
     )
-    source = os.path.join(CWD, "../../../vtysh/vtysh_config.c")
-    with open(source) as f:
-        marker = [
-            n for n, text in enumerate(f, 1) if '"XFRR_start_configuration"' in text
-        ]
-    assert len(marker) == 1, "the start marker of the file reader: %s" % marker
     stopped, go = "/tmp/marker.stopped", "/tmp/marker.go"
     r1.cmd_raises("rm -f %s %s" % (stopped, go))
     zebra_before = logged(r1, "zebra", "evpn mh mac-holdtime 1570")
@@ -185,8 +179,10 @@ def test_lost_at_start_marker(tgen):
             "-ex",
             "handle SIGPIPE nostop noprint pass",
             "-ex",
-            # vtysh reads its own vtysh.conf through the same reader first
-            "break vtysh_config.c:%d if path[1] == 't'" % marker[0],
+            # the start marker of the load: vtysh reads its own vtysh.conf
+            # through the same reader first, before it connects
+            "break vtysh_execute_no_pager if line[0] == 'X' && line[5] == 's'"
+            " && vtysh_client[1].fd > 2",
             "-ex",
             "run",
             "-ex",
@@ -266,19 +262,6 @@ def test_absent_daemon(tgen):
     assert "is not running" not in out, out
 
 
-def source_line(name, text, after=None):
-    "The line number of the one line of vtysh/name that holds text."
-    with open(os.path.join(CWD, "../../../vtysh", name)) as f:
-        lines = list(enumerate(f, 1))
-    if after is not None:
-        start = [n for n, line in lines if after in line]
-        assert len(start) == 1, "%s: %s" % (after, start)
-        lines = [(n, line) for n, line in lines if n > start[0]][:5]
-    found = [n for n, line in lines if text in line]
-    assert len(found) >= 1, "%s: %s" % (text, found)
-    return found[0]
-
-
 def gdb_vtysh(node, breaks, args):
     """vtysh args on node under gdb: at each breakpoint of breaks it waits
     for the test (stopped_go() of its index)."""
@@ -320,48 +303,46 @@ def go_on(node, i):
 ABANDON = "closed in a load of configuration, the load ends here"
 
 
-def test_lost_in_copy_releases_the_load(tgen):
-    """A daemon lost at the configure of a copy, after the others got the
-    load's first marker: the load stops, names the daemon, and the shell
-    that lives on leaves no daemon holding the load (ospfd sends no Hello
-    while it holds one). vtysh runs under gdb: it stops before the
-    configure of the copy, staticd is killed, and it stops again when the
-    copy returned to the shell."""
+def test_lost_at_configure_releases_the_load(tgen):
+    """A daemon lost at the configure of a file's load, after the others
+    got the load's first marker: the load stops, names the daemon, applies
+    nothing of the file, and leaves no daemon holding the load (ospfd sends
+    no Hello while it holds one). vtysh runs under gdb and stops before the
+    configure of the load, staticd is killed."""
     r1 = tgen.gears["r1"]
-    write_file(r1, "/tmp/copy.conf", "evpn mh mac-holdtime 1580\n")
-    back = source_line(
-        "vtysh.c", 'vtysh_execute_no_pager("enable")', "vtysh_apply_config(fname"
-    )
+    write_file(r1, "/tmp/stop.conf", "evpn mh mac-holdtime 1580\n")
     abandoned = daemon_log(r1, "ospfd").count(ABANDON)
 
     p = gdb_vtysh(
         r1,
         [
-            # "configure terminal" of the copy, not the bare "configure"
+            # "configure terminal" of the load, not the bare "configure"
             # of vtysh.conf read before vtysh connects to the daemons
             "vtysh_execute_no_pager if line[0] == 'c' && line[9] == ' '"
             " && line[10] == 't' && vtysh_client[1].fd > 2",
-            "vtysh.c:%d" % back,
         ],
-        ["-c", "copy /tmp/copy.conf running-config"],
+        ["--no-fork", "-f", "/tmp/stop.conf"],
     )
     try:
         ok = stopped_at(r1, 0)
         if ok:
             r1.net.killRouterDaemons(["staticd"])
         go_on(r1, 0)
-        back_ok = stopped_at(r1, 1)
-        held = daemon_log(r1, "ospfd").count(ABANDON) == abandoned
-        go_on(r1, 1)
         out, _ = p.communicate(timeout=60)
     finally:
         if p.poll() is None:
             p.kill()
         r1.net.startRouterDaemons(["staticd"], replay_config=False)
 
-    assert ok and back_ok, "vtysh never stopped at its breakpoints:\n" + out
+    assert ok, "vtysh never stopped at its breakpoint:\n" + out
     assert ends_configuration(out, "staticd", "configure terminal"), out
-    assert not held, "ospfd still holds the load after the copy stopped:\n" + out
+    released, _ = run_and_expect(
+        lambda: daemon_log(r1, "ospfd").count(ABANDON) > abandoned,
+        True,
+        count=30,
+        wait=1,
+    )
+    assert released, "ospfd still holds the load after vtysh ended:\n" + out
     assert "evpn mh mac-holdtime 1580" not in running(r1, "zebra"), out
 
 

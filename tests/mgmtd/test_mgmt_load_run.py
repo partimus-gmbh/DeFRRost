@@ -45,7 +45,26 @@ COMMIT_CHECKS = [
 for check in COMMIT_CHECKS:
     TestMgmtLoadRun.okfail("commit end, %s: " % check)
 TestMgmtLoadRun.okfail("reserved, a do line and a pipe action, nothing else: ")
-TestMgmtLoadRun.okfail("frames, a bare word and a pipe action are not whole: ")
+TestMgmtLoadRun.okfail(
+    "line classes, every line in one, a frame exactly when the codec's: "
+)
+
+# The checks of the decision of a line of mgmtd's vty, in their order.
+LINE_CHECKS = [
+    "every cell has one of the actions",
+    "a request that waits for its answer runs nothing, in every node",
+    "outside the enable node a frame word is an ordinary line",
+    "without a request no line ends one, only a begin in the enable node makes one",
+    "a chunk or a submit without a request is refused, only in the enable node",
+    "with an open request a frame goes to the codec, a blank line leaves it, any other ends it",
+    "a line ends at most one request, a refusal and a hold none",
+]
+
+for check in LINE_CHECKS:
+    TestMgmtLoadRun.okfail("line decision, %s: " % check)
+TestMgmtLoadRun.okfail(
+    "line cases, each decided as written, its requests ended once or not: "
+)
 
 # The checks of the direct lines, in their order.
 DIRECT_CHECKS = [

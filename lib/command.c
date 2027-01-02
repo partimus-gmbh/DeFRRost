@@ -89,6 +89,8 @@ const struct message tokennames[] = {
    each daemon maintains each own cmdvec. */
 vector cmdvec = NULL;
 
+bool (*cmd_local_runs)(const struct cmd_element *el);
+
 /* Host information structure. */
 struct host host;
 
@@ -969,6 +971,8 @@ static int cmd_execute_command_real(vector vline, struct vty *vty,
 	int ret;
 	if (matched_element->daemon)
 		ret = CMD_SUCCESS_DAEMON;
+	else if (cmd_local_runs && !cmd_local_runs(matched_element))
+		ret = CMD_SUCCESS;
 	else {
 		/*
 		 * Outside a batch a failed commit that no command reported is

@@ -2666,26 +2666,46 @@ def get_failed_line_nums(stderr):
     return failed_line_nums
 
 
-def get_read_stop_line_num(stderr):
+def get_read_stop(stderr):
     """
-    Return the last line vtysh -f read of the file when it stopped reading
-    before the end of the file, or None.
+    How vtysh -f ended its read of the file, from its stderr: the last
+    line it read whole when it stopped before the end of the file (0: it
+    began no line, None: it read to the end), and whether a recipient was
+    lost, an interrupted delivery.
 
     vtysh stops at an "exit" at the top level, where it is after it
-    rejected the line that enters a context, and at a read error:
+    rejected the line that enters a context, at a read error, and when a
+    daemon it delivers to goes away (at a line of the file, or at a
+    command around them, then without a line number):
       line 5: exit ends the read, the lines behind it are not read
       % Could not read the configuration file after line 5: ...
+      line 6: % zebra went away, the configuration ends at: ...
+      % The configuration of FILE did not begin, nothing of it is sent
+
+    A lost recipient leaves every line of the file unknown, not only the
+    lines behind it: a line before it may have waited in a batch the lost
+    connection took with it. A forked vtysh reads the file once per daemon,
+    the first stop of them all counts.
     """
-    patterns = (
-        r"^line (\d+): \S+ ends the read, the lines behind it are not read$",
-        r"^% Could not read the configuration file after line (\d+):",
+    read = (
+        (r"^line (\d+): \S+ ends the read, the lines behind it are not read$", 0),
+        (r"^% Could not read the configuration file after line (\d+):", 0),
+        (r"^line (\d+): % \S+ went away, the configuration ends at: ", 1),
+        (r"^% The configuration of .* (did not begin), nothing of it is sent$", None),
     )
-    line_nums = [
-        int(match.group(1))
-        for pattern in patterns
-        for match in re.finditer(pattern, stderr or "", re.M)
-    ]
-    return min(line_nums) if line_nums else None
+    line_nums = []
+    for pattern, before in read:
+        for match in re.finditer(pattern, stderr or "", re.M):
+            line_nums.append(0 if before is None else int(match.group(1)) - before)
+    interrupted = (
+        re.search(
+            r"^(line \d+: )?% \S+ went away, the configuration ends at: ",
+            stderr or "",
+            re.M,
+        )
+        is not None
+    )
+    return (min(line_nums) if line_nums else None), interrupted
 
 
 def exec_delete_lines(vtysh, rundir, entries):
@@ -2697,10 +2717,12 @@ def exec_delete_lines(vtysh, rundir, entries):
     On failure, only the entries whose file lines vtysh reported as failed are
     retried through delete_line_with_vtysh(), which trims trailing words until
     a "picky" no is accepted. If vtysh failed without naming a line (e.g. the
-    commit at the end of the file was rejected and rolled back), every entry
-    is retried that way. If vtysh stopped reading the file early (a rejected
-    context line, a read error), the entries it never read are applied again
-    as a new file: they are neither done nor failed.
+    commit at the end of the file was rejected and rolled back), or a daemon
+    went away during the delivery (get_read_stop()), every entry is retried
+    that way: none of them is known to be applied. If vtysh stopped reading
+    the file early (a rejected context line, a read error), the entries it
+    never read are applied again as a new file: they are neither done nor
+    failed.
 
     Returns True on success, False if any line could not be removed.
     """
@@ -2723,12 +2745,12 @@ def exec_delete_lines(vtysh, rundir, entries):
             return True
         except VtyshException as e:
             failed_line_nums = get_failed_line_nums(e.stderr)
-            stop_line_num = get_read_stop_line_num(e.stderr)
+            stop_line_num, interrupted = get_read_stop(e.stderr)
             commit_failed = "% Configuration failed." in (e.stdout or "")
             log.info("Failed to execute deletion script due to\n%s" % (e,))
 
     unread = []
-    if failed_line_nums and not commit_failed:
+    if failed_line_nums and not commit_failed and not interrupted:
         failed = [
             any(first <= num <= last for num in failed_line_nums)
             for first, last in entry_lines

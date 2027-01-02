@@ -359,6 +359,8 @@ def test_load_errors(tgen):
     r1 = tgen.gears["r1"]
     set_entries(r1, "A")
     write_daemon_file(r1, FILE, "{")
+    refused(r1, ["load replace " + FILE], FILE + " is not one JSON object")
+    write_daemon_file(r1, FILE, '{"no-such-module:x": 1}')
     refused(r1, ["load replace " + FILE], FILE + " does not parse")
     write_daemon_file(
         r1, FILE, dumps({"frr-interface:lib": {"interface": [{"name": "d9"}]}})

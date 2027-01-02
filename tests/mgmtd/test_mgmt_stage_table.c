@@ -922,27 +922,36 @@ struct section_case {
 	const char *data;
 	size_t len; /* 0: up to the NUL */
 	bool ok;
+	const char *says; /* a refusal's reason: the strict check's, or libyang's */
 };
+
+#define NOT_JSON "is not one JSON object"
+#define NOT_YANG "does not parse"
+#define NUL_BYTE "holds a NUL byte"
 
 static const struct section_case section_cases[] = {
 	{ "a section of one object parses", "{}", 0, true },
 	{ "a section of one object in white space parses", " \r\n\t{}\x20\n\t\r ", 0, true },
 	{ "an empty section parses to nothing", "", 0, true },
 	{ "a section of white space parses to nothing", "\x20\n\t\r\n", 0, true },
-	{ "a section with bytes behind its object is refused", "{}GARBAGE\n", 0, false },
-	{ "a section of two objects is refused", "{}{}\n", 0, false },
-	{ "a section of two objects on two lines is refused", "{}\n{}\n", 0, false },
+	{ "a section with bytes behind its object is refused", "{}GARBAGE\n", 0, false, NOT_JSON },
+	{ "a section of two objects is refused", "{}{}\n", 0, false, NOT_JSON },
+	{ "a section of two objects on two lines is refused", "{}\n{}\n", 0, false, NOT_JSON },
 	{ "a section with a divider behind its object is refused", "{}\nyang-config json\n{}\n", 0,
-	  false },
-	{ "a section with a byte order mark is refused", "\xef\xbb\xbf{}\n", 0, false },
-	{ "a section with text before its object is refused", "x{}\n", 0, false },
-	{ "a section of an array is refused", "[]\n", 0, false },
-	{ "a section of a number is refused", "0\n", 0, false },
-	{ "a section of null is refused", "null\n", 0, false },
-	{ "a section of a form feed is refused", "\f\n", 0, false },
-	{ "a section with a NUL byte is refused", "\n\0{}", 4, false },
+	  false, NOT_JSON },
+	{ "a section with a byte order mark is refused", "\xef\xbb\xbf{}\n", 0, false, NOT_JSON },
+	{ "a section with text before its object is refused", "x{}\n", 0, false, NOT_JSON },
+	{ "a section of an array is refused", "[]\n", 0, false, NOT_JSON },
+	{ "a section of a number is refused", "0\n", 0, false, NOT_JSON },
+	{ "a section of null is refused", "null\n", 0, false, NOT_JSON },
+	{ "a section of a form feed is refused", "\f\n", 0, false, NOT_JSON },
+	{ "a section with a NUL byte is refused", "\n\0{}", 4, false, NUL_BYTE },
 	{ "a section of an open object is refused", "{\n  \"frr-services:services\":\x20\n", 0,
-	  false },
+	  false, NOT_JSON },
+	{ "a section with a trailing comma is refused before libyang", "{\"a\": 1,}\n", 0, false,
+	  NOT_JSON },
+	{ "a section of strict JSON libyang refuses is refused", "{\"no-such-module:x\": 1}\n", 0,
+	  false, NOT_YANG },
 };
 
 static bool run_section(const struct section_case *c, char *why, size_t why_len)
@@ -966,11 +975,33 @@ static bool run_section(const struct section_case *c, char *why, size_t why_len)
 		snprintfrr(why, why_len, "taken");
 		return false;
 	}
-	if (!c->ok && !errmsg[0]) {
-		snprintfrr(why, why_len, "refused without a reason");
+	if (!c->ok && !strstr(errmsg, c->says)) {
+		snprintfrr(why, why_len, "refused, not as \"%s\": %s", c->says, errmsg);
 		return false;
 	}
 	return true;
+}
+
+/*
+ * A section of objects nested depth deep: the strict check takes as many
+ * as its bound, libyang then refuses the made-up member. One more and the
+ * strict check refuses it before libyang sees it.
+ */
+static bool run_depth(int depth, const char *says, char *why, size_t why_len)
+{
+	struct section_case c = { .ok = false, .says = says };
+	char *data = XCALLOC(MTYPE_TMP, (size_t)depth * 6 + 2);
+	char *p = data;
+	bool ok;
+
+	for (int i = 0; i < depth; i++)
+		p += sprintf(p, i + 1 < depth ? "{\"a\":" : "{");
+	for (int i = 0; i < depth; i++)
+		*p++ = '}';
+	c.data = data;
+	ok = run_section(&c, why, why_len);
+	XFREE(MTYPE_TMP, data);
+	return ok;
 }
 
 int main(int argc, char **argv)
@@ -1010,6 +1041,19 @@ int main(int argc, char **argv)
 		if (!ok)
 			printf("  %s\n", why);
 		printf("stage table, %s: %s\n", section_cases[i].name, ok ? "OK" : "failed");
+		bad |= !ok;
+	}
+	for (int extra = 0; extra < 2; extra++) {
+		char why[BUFSIZ] = "";
+		bool ok = run_depth(YANG_CONFIG_JSON_DEPTH_MAX + extra,
+				    extra ? NOT_JSON : NOT_YANG, why, sizeof(why));
+
+		if (!ok)
+			printf("  %s\n", why);
+		printf("stage table, a section nested %s: %s\n",
+		       extra ? "one deeper than the bound is refused before libyang"
+			     : "as deep as the bound passes the strict check",
+		       ok ? "OK" : "failed");
 		bad |= !ok;
 	}
 	return bad ? 1 : 0;

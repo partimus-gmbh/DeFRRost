@@ -23,6 +23,7 @@
 
 #include <zebra.h>
 
+#include <ctype.h>
 #include <time.h>
 
 #include "lib/config_load.h"
@@ -1096,49 +1097,320 @@ static bool check_reserved(void)
 	return !hits;
 }
 
+/* ------------------------------------------------------------------ */
+/* The lines of mgmtd's vty                                            */
+/* ------------------------------------------------------------------ */
+
+static const char *const class_names[MGMT_LOAD_LINE_CLASS_COUNT] = {
+	"blank", "begin", "chunk", "submit", "other",
+};
+
+static const char *const vty_req_names[MGMT_LOAD_VTY_REQ_COUNT] = {
+	"none",
+	"open",
+	"waiting",
+};
+
+static const char *const line_to_names[MGMT_LOAD_TO_COUNT] = {
+	"cli", "drop-cli", "new-request", "request", "refuse", "hold",
+};
+
+static const char *const frame_words[] = {
+	CONFIG_LOAD_WORD_BEGIN,
+	CONFIG_LOAD_WORD_CHUNK,
+	CONFIG_LOAD_WORD_SUBMIT,
+};
+
+/* The class written here: the first word up to a space or the end, exactly */
+static enum mgmt_load_line_class ref_class(const char *line)
+{
+	const char *p;
+
+	for (size_t i = 0; i < array_size(frame_words); i++) {
+		size_t len = strlen(frame_words[i]);
+
+		if (!strncmp(line, frame_words[i], len) && (!line[len] || line[len] == ' '))
+			return MGMT_LOAD_LINE_BEGIN + i;
+	}
+	for (p = line; *p; p++)
+		if (!isspace((unsigned char)*p))
+			return MGMT_LOAD_LINE_OTHER;
+	return MGMT_LOAD_LINE_BLANK;
+}
+
+static bool is_frame(enum mgmt_load_line_class cls)
+{
+	return cls == MGMT_LOAD_LINE_BEGIN || cls == MGMT_LOAD_LINE_CHUNK ||
+	       cls == MGMT_LOAD_LINE_SUBMIT;
+}
+
 /*
- * The frames as the sender's vty gets them: a word of the three with its
- * arguments is whole; a bare word or one with a pipe action is a frame the
- * request refuses; any other line is no frame.
+ * One line against the class written here and against the codec: a line
+ * of a frame class is the codec's, any other line is not.
  */
-static bool check_frames(void)
+static void class_case(const char *line, unsigned long *hits, unsigned long *cases)
+{
+	enum mgmt_load_line_class cls = mgmt_load_line_class(line);
+	struct config_load_rx rx;
+	bool codec;
+
+	config_load_rx_init(&rx);
+	codec = config_load_rx_frame(&rx, line) != CONFIG_LOAD_RX_NOT_MINE;
+	config_load_rx_reset(&rx);
+	if (cls >= MGMT_LOAD_LINE_CLASS_COUNT || cls != ref_class(line) || is_frame(cls) != codec) {
+		if (!*hits) {
+			printf("  first: \"");
+			for (const char *p = line; *p; p++)
+				printf(isprint((unsigned char)*p) ? "%c" : "\\x%02x",
+				       (unsigned char)*p);
+			printf("\": class %d, written here %d, codec's %d\n", cls, ref_class(line),
+			       codec);
+		}
+		(*hits)++;
+	}
+	(*cases)++;
+}
+
+/*
+ * Every line falls in one class, the codec's word rule's: each frame word
+ * followed by every byte, every byte before it, every abbreviation, and
+ * every line of up to four bytes of white space and a letter.
+ */
+static bool walk_line_classes(void)
+{
+	static const char space[] = { ' ', '\t', '\r', '\n', '\v', '\f', 'a' };
+	unsigned long hits = 0, cases = 0;
+	char line[64];
+
+	for (size_t i = 0; i < array_size(frame_words); i++) {
+		const char *w = frame_words[i];
+		size_t len = strlen(w);
+
+		class_case(w, &hits, &cases);
+		for (int b = 1; b < 256; b++) {
+			snprintfrr(line, sizeof(line), "%s%cx", w, b);
+			class_case(line, &hits, &cases);
+			snprintfrr(line, sizeof(line), "%s%c", w, b);
+			class_case(line, &hits, &cases);
+			snprintfrr(line, sizeof(line), "%c%s", b, w);
+			class_case(line, &hits, &cases);
+		}
+		for (size_t n = 1; n < len; n++) {
+			snprintfrr(line, sizeof(line), "%.*s", (int)n, w);
+			class_case(line, &hits, &cases);
+			snprintfrr(line, sizeof(line), "%.*s 0 QUFB", (int)n, w);
+			class_case(line, &hits, &cases);
+		}
+	}
+	for (int n = 0; n <= 4; n++) {
+		unsigned int all = 1;
+
+		for (int k = 0; k < n; k++)
+			all *= array_size(space);
+		for (unsigned int v = 0; v < all; v++) {
+			unsigned int x = v;
+
+			for (int k = 0; k < n; k++, x /= array_size(space))
+				line[k] = space[x % array_size(space)];
+			line[n] = '\0';
+			class_case(line, &hits, &cases);
+		}
+	}
+	printf("lines: %lu classified\n", cases);
+	printf("line classes, every line in one, a frame exactly when the codec's: %s\n",
+	       hits ? "failed" : "OK");
+	return !hits;
+}
+
+enum line_check {
+	LC_RANGE,
+	LC_WAITING,
+	LC_NODE,
+	LC_NONE,
+	LC_REFUSE,
+	LC_OPEN,
+	LC_ONE_END,
+	LC_COUNT,
+};
+
+static const char *const line_check_names[LC_COUNT] = {
+	"every cell has one of the actions",
+	"a request that waits for its answer runs nothing, in every node",
+	"outside the enable node a frame word is an ordinary line",
+	"without a request no line ends one, only a begin in the enable node makes one",
+	"a chunk or a submit without a request is refused, only in the enable node",
+	"with an open request a frame goes to the codec, a blank line leaves it, any other ends it",
+	"a line ends at most one request, a refusal and a hold none",
+};
+
+/* The requests a line can end, and the gate events of them */
+static unsigned int line_ends(enum mgmt_load_line_to to)
+{
+	return to == MGMT_LOAD_TO_DROP_CLI || to == MGMT_LOAD_TO_REQUEST ||
+	       to == MGMT_LOAD_TO_NEW_REQUEST;
+}
+
+/* Every node, request state and class against the rules of the decision */
+static bool walk_line_decisions(void)
+{
+	unsigned long hits[LC_COUNT] = {};
+	char first[LC_COUNT][96] = {};
+	bool ok = true;
+
+	for (int enable = 0; enable < 2; enable++)
+		for (int req = 0; req < MGMT_LOAD_VTY_REQ_COUNT; req++)
+			for (int cls = 0; cls < MGMT_LOAD_LINE_CLASS_COUNT; cls++) {
+				enum mgmt_load_line_to to = mgmt_load_line_decide(enable, req, cls);
+				enum mgmt_load_line_to as_other =
+					mgmt_load_line_decide(enable, req, MGMT_LOAD_LINE_OTHER);
+				bool frame = is_frame(cls);
+				bool bad[LC_COUNT] = {};
+
+				bad[LC_RANGE] = to >= MGMT_LOAD_TO_COUNT;
+				bad[LC_WAITING] = (req == MGMT_LOAD_VTY_WAITING) !=
+						  (to == MGMT_LOAD_TO_HOLD);
+				bad[LC_NODE] = !enable && frame && to != as_other;
+				bad[LC_NONE] = req == MGMT_LOAD_VTY_NONE &&
+					       (to == MGMT_LOAD_TO_DROP_CLI ||
+						to == MGMT_LOAD_TO_REQUEST ||
+						(to == MGMT_LOAD_TO_NEW_REQUEST) !=
+							(enable && cls == MGMT_LOAD_LINE_BEGIN));
+				bad[LC_REFUSE] = (to == MGMT_LOAD_TO_REFUSE) !=
+						 (enable && req == MGMT_LOAD_VTY_NONE &&
+						  (cls == MGMT_LOAD_LINE_CHUNK ||
+						   cls == MGMT_LOAD_LINE_SUBMIT));
+				if (req == MGMT_LOAD_VTY_OPEN)
+					bad[LC_OPEN] = to != (cls == MGMT_LOAD_LINE_BLANK
+								      ? MGMT_LOAD_TO_CLI
+							      : enable && frame
+								      ? MGMT_LOAD_TO_REQUEST
+								      : MGMT_LOAD_TO_DROP_CLI);
+				bad[LC_ONE_END] = line_ends(to) > 1 ||
+						  (req == MGMT_LOAD_VTY_NONE &&
+						   to != MGMT_LOAD_TO_NEW_REQUEST && line_ends(to));
+				for (int c = 0; c < LC_COUNT; c++) {
+					if (!bad[c])
+						continue;
+					if (!hits[c])
+						snprintfrr(first[c], sizeof(first[c]),
+							   " %s node, request %s, class %s: %s",
+							   enable ? "enable" : "other",
+							   vty_req_names[req], class_names[cls],
+							   to < MGMT_LOAD_TO_COUNT
+								   ? line_to_names[to]
+								   : "?");
+					hits[c]++;
+				}
+			}
+	for (int c = 0; c < LC_COUNT; c++) {
+		printf("line decision, %s: %s\n", line_check_names[c], hits[c] ? "failed" : "OK");
+		if (hits[c]) {
+			printf("  %lu cells, the first:%s\n", hits[c], first[c]);
+			ok = false;
+		}
+	}
+	return ok;
+}
+
+/*
+ * Lines that the CLI, an earlier check of every line and the codec each
+ * read their own way, decided and then run against the codec: the
+ * requests the line ends.
+ */
+static bool check_line_cases(void)
 {
 	static const struct {
-		const char *text;
-		bool frame, whole;
-	} lines[] = {
-		{ "XFRR_load_begin replace direct-skip", true, true },
-		{ "  XFRR_load_begin merge direct-run", true, true },
-		{ "XFRR_load_chunk 0 aGVsbG8K", true, true },
-		{ "XFRR_load_submit 6 5891b5b522d5df086d0ff0b110fbd9d21bb4fc7163af34d08286a2e846f6be03",
-		  true, true },
-		{ "XFRR_load_begin", true, false },
-		{ "XFRR_load_chunk", true, false },
-		{ "XFRR_load_chunk   ", true, false },
-		{ "XFRR_load_submit", true, false },
-		{ "XFRR_load_submit 6 abc | include x", true, false },
-		{ "XFRR_load_begin replace direct-skip | count", true, false },
-		{ "XFRR_load_chunk 0 aGVsbG8K| begin x", true, false },
-		{ "XFRR_load_chunked 0 x", false, false },
-		{ "XFRR_load_beginx", false, false },
-		{ "do XFRR_load_submit 6 abc", false, false },
-		{ "show version | include x", false, false },
-		{ "", false, false },
+		const char *name;
+		bool enable;
+		enum mgmt_load_vty_req req;
+		const char *line;
+		enum mgmt_load_line_class cls;
+		enum mgmt_load_line_to to;
+		unsigned int ends;
+	} cases[] = {
+		{ "a bare chunk word in the view node", false, MGMT_LOAD_VTY_NONE,
+		  "XFRR_load_chunk", MGMT_LOAD_LINE_CHUNK, MGMT_LOAD_TO_CLI, 0 },
+		{ "a piped submit in the view node", false, MGMT_LOAD_VTY_NONE,
+		  "XFRR_load_submit 0 x | include y", MGMT_LOAD_LINE_SUBMIT, MGMT_LOAD_TO_CLI, 0 },
+		{ "a begin in the view node", false, MGMT_LOAD_VTY_NONE,
+		  "XFRR_load_begin replace direct-skip", MGMT_LOAD_LINE_BEGIN, MGMT_LOAD_TO_CLI,
+		  0 },
+		{ "a chunk word, a tab and a carriage return", true, MGMT_LOAD_VTY_OPEN,
+		  "XFRR_load_chunk\t\r", MGMT_LOAD_LINE_OTHER, MGMT_LOAD_TO_DROP_CLI, 1 },
+		{ "the submit after it, without a request", true, MGMT_LOAD_VTY_NONE,
+		  "XFRR_load_submit 0 e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+		  MGMT_LOAD_LINE_SUBMIT, MGMT_LOAD_TO_REFUSE, 0 },
+		{ "a bare chunk word without a request", true, MGMT_LOAD_VTY_NONE,
+		  "XFRR_load_chunk", MGMT_LOAD_LINE_CHUNK, MGMT_LOAD_TO_REFUSE, 0 },
+		{ "do with a piped begin", true, MGMT_LOAD_VTY_NONE,
+		  "do XFRR_load_begin replace direct-skip | include x", MGMT_LOAD_LINE_OTHER,
+		  MGMT_LOAD_TO_CLI, 0 },
+		{ "do with a piped begin, a request open", true, MGMT_LOAD_VTY_OPEN,
+		  "do XFRR_load_begin replace direct-skip | include x", MGMT_LOAD_LINE_OTHER,
+		  MGMT_LOAD_TO_DROP_CLI, 1 },
+		{ "a carriage return before a piped begin", true, MGMT_LOAD_VTY_NONE,
+		  "\rXFRR_load_begin replace direct-skip | include x", MGMT_LOAD_LINE_OTHER,
+		  MGMT_LOAD_TO_CLI, 0 },
+		{ "a piped begin", true, MGMT_LOAD_VTY_NONE,
+		  "XFRR_load_begin replace direct-skip | include x", MGMT_LOAD_LINE_BEGIN,
+		  MGMT_LOAD_TO_NEW_REQUEST, 1 },
+		{ "a bare begin", true, MGMT_LOAD_VTY_NONE, "XFRR_load_begin",
+		  MGMT_LOAD_LINE_BEGIN, MGMT_LOAD_TO_NEW_REQUEST, 1 },
+		{ "a begin", true, MGMT_LOAD_VTY_NONE, "XFRR_load_begin replace direct-skip",
+		  MGMT_LOAD_LINE_BEGIN, MGMT_LOAD_TO_NEW_REQUEST, 0 },
+		{ "a second begin", true, MGMT_LOAD_VTY_OPEN, "XFRR_load_begin merge direct-run",
+		  MGMT_LOAD_LINE_BEGIN, MGMT_LOAD_TO_REQUEST, 1 },
+		{ "an abbreviated chunk word", true, MGMT_LOAD_VTY_OPEN, "XFRR_load_ch 0 QUFB",
+		  MGMT_LOAD_LINE_OTHER, MGMT_LOAD_TO_DROP_CLI, 1 },
+		{ "a chunk with tabs", true, MGMT_LOAD_VTY_OPEN, "XFRR_load_chunk\t0\tQUFB",
+		  MGMT_LOAD_LINE_OTHER, MGMT_LOAD_TO_DROP_CLI, 1 },
+		{ "a chunk with two spaces", true, MGMT_LOAD_VTY_OPEN, "XFRR_load_chunk  0 QUFB",
+		  MGMT_LOAD_LINE_CHUNK, MGMT_LOAD_TO_REQUEST, 1 },
+		{ "a chunk behind a space", true, MGMT_LOAD_VTY_OPEN, " XFRR_load_chunk 0 QUFB",
+		  MGMT_LOAD_LINE_OTHER, MGMT_LOAD_TO_DROP_CLI, 1 },
+		{ "a chunk", true, MGMT_LOAD_VTY_OPEN, "XFRR_load_chunk 0 QUFB",
+		  MGMT_LOAD_LINE_CHUNK, MGMT_LOAD_TO_REQUEST, 0 },
+		{ "a chunk with a carriage return behind it", true, MGMT_LOAD_VTY_OPEN,
+		  "XFRR_load_chunk 0 QUFB\r", MGMT_LOAD_LINE_CHUNK, MGMT_LOAD_TO_REQUEST, 1 },
+		{ "a chunk with a line feed in it", true, MGMT_LOAD_VTY_OPEN,
+		  "XFRR_load_chunk 0 QU\nFB", MGMT_LOAD_LINE_CHUNK, MGMT_LOAD_TO_REQUEST, 1 },
+		{ "a piped chunk", true, MGMT_LOAD_VTY_OPEN, "XFRR_load_chunk 0 QUFB | count",
+		  MGMT_LOAD_LINE_CHUNK, MGMT_LOAD_TO_REQUEST, 1 },
+		{ "a blank line", true, MGMT_LOAD_VTY_OPEN, " \t\r\n", MGMT_LOAD_LINE_BLANK,
+		  MGMT_LOAD_TO_CLI, 0 },
+		{ "a comment", true, MGMT_LOAD_VTY_OPEN, "! XFRR_load_chunk 0 QUFB",
+		  MGMT_LOAD_LINE_OTHER, MGMT_LOAD_TO_DROP_CLI, 1 },
+		{ "a command", true, MGMT_LOAD_VTY_OPEN, "show version", MGMT_LOAD_LINE_OTHER,
+		  MGMT_LOAD_TO_DROP_CLI, 1 },
+		{ "a chunk while the answer is waited for", true, MGMT_LOAD_VTY_WAITING,
+		  "XFRR_load_chunk 1 QUFB", MGMT_LOAD_LINE_CHUNK, MGMT_LOAD_TO_HOLD, 0 },
 	};
 	unsigned long hits = 0;
 
-	for (size_t i = 0; i < array_size(lines); i++) {
-		bool whole = !lines[i].whole;
-		bool frame = mgmt_load_frame_line(lines[i].text, &whole);
+	for (size_t i = 0; i < array_size(cases); i++) {
+		enum mgmt_load_line_class cls = mgmt_load_line_class(cases[i].line);
+		enum mgmt_load_line_to to = mgmt_load_line_decide(cases[i].enable, cases[i].req,
+								  cls);
+		struct config_load_rx rx;
+		unsigned int ends = 0;
 
-		if (frame != lines[i].frame || (frame && whole != lines[i].whole)) {
+		config_load_rx_init(&rx);
+		if (cases[i].req != MGMT_LOAD_VTY_NONE)
+			config_load_rx_frame(&rx, "XFRR_load_begin replace direct-skip");
+		if (to == MGMT_LOAD_TO_DROP_CLI)
+			ends += config_load_rx_other(&rx) == CONFIG_LOAD_RX_REFUSED;
+		else if (to == MGMT_LOAD_TO_REQUEST || to == MGMT_LOAD_TO_NEW_REQUEST)
+			ends += config_load_rx_frame(&rx, cases[i].line) == CONFIG_LOAD_RX_REFUSED;
+		config_load_rx_reset(&rx);
+		if (cls != cases[i].cls || to != cases[i].to || ends != cases[i].ends) {
 			if (!hits)
-				printf("  first: \"%s\": frame %d whole %d\n", lines[i].text,
-				       frame, whole);
+				printf("  first: %s: class %d, action %d, ends %u\n",
+				       cases[i].name, cls, to, ends);
 			hits++;
 		}
 	}
-	printf("frames, a bare word and a pipe action are not whole: %s\n", hits ? "failed" : "OK");
+	printf("line cases, each decided as written, its requests ended once or not: %s\n",
+	       hits ? "failed" : "OK");
 	return !hits;
 }
 
@@ -1338,7 +1610,9 @@ int main(void)
 	ok &= walk_outcomes();
 	ok &= walk_commit_ends();
 	ok &= check_reserved();
-	ok &= check_frames();
+	ok &= walk_line_classes();
+	ok &= walk_line_decisions();
+	ok &= check_line_cases();
 	ok &= walk_direct();
 	ok &= check_divider();
 	return ok ? 0 : 1;

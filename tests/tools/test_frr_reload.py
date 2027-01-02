@@ -978,3 +978,189 @@ def test_a_warning_said_is_logged_as_a_warning(tmp_path, capsys):
     out, err = capsys.readouterr()
     assert err == "reloads the text of bgpd alone\n" and out == ""
     assert "WARNING" in logged(args)
+
+
+#
+# How the reload reads a vtysh -f that ended early
+#
+
+
+@pytest.mark.parametrize(
+    "stderr, stop",
+    [
+        ("", (None, False)),
+        ("line 7: % Unknown command[4]: foo\n", (None, False)),
+        ("line 5: exit ends the read, the lines behind it are not read\n", (5, False)),
+        (
+            "% Could not read the configuration file after line 9: Input/output error\n",
+            (9, False),
+        ),
+        (
+            "line 3: % zebra went away, the configuration ends at: no evpn mh x\n",
+            (2, True),
+        ),
+        (
+            "% zebra went away, the configuration ends at: XFRR_end_configuration\n",
+            (None, True),
+        ),
+        (
+            "% staticd went away, the configuration ends at: configure terminal\n"
+            "% The configuration of /tmp/x did not begin, nothing of it is sent\n",
+            (0, True),
+        ),
+        (
+            "line 4: exit ends the read, the lines behind it are not read\n"
+            "line 2: % ospfd went away, the configuration ends at: router ospf\n",
+            (1, True),
+        ),
+    ],
+)
+def test_read_stop(stderr, stop):
+    """Every way vtysh ends a file's read early, read at one place: the
+    last line it read whole (None when it read to the end) and whether a
+    recipient was lost, which leaves every line of the file unknown."""
+    assert R.get_read_stop(stderr) == stop
+
+
+@pytest.fixture
+def quiet_log(monkeypatch):
+    "The reload's log without the handlers an earlier case left behind."
+    monkeypatch.setattr(R.log, "handlers", [])
+    monkeypatch.setattr(R.log, "propagate", False)
+
+
+class LoadedDaemon:
+    """A vtysh to a daemon whose configuration is the set of lines it
+    holds. A file's lines take effect at its end, as in a batch, or each
+    at once; the daemon goes away once, at the first line lose_at of a
+    file: what the file applied before it is lost with a batch. A command
+    of its own (`vtysh -c`) takes effect at once, or fails with
+    retry_fails."""
+
+    def __init__(self, held, lose_at, batched, retry_fails=False):
+        self.config = set(held)
+        self.known = set(held)
+        self.lose_at = lose_at
+        self.batched = batched
+        self.retry_fails = retry_fails
+
+    def apply(self, config, line):
+        text = line.strip()
+        if text.startswith("no ") and text[3:] in self.known:
+            config.discard(text[3:])
+        elif text in self.known:
+            config.add(text)
+
+    def exec_file(self, filename):
+        with open(filename) as f:
+            lines = f.read().splitlines()
+        config = set(self.config)
+        for n, line in enumerate(lines, 1):
+            if self.lose_at is not None and line.strip() == self.lose_at:
+                self.lose_at = None
+                if not self.batched:
+                    self.config = config
+                raise R.VtyshException(
+                    "vtysh (exec file) exited with status 13",
+                    stderr="line %d: %% zebra went away, the configuration ends at: %s\n"
+                    "Configuration file[%s] processing failure: 13\n"
+                    % (n, line, filename),
+                    stdout="",
+                )
+            self.apply(config, line)
+        self.config = config
+
+    def __call__(self, args, *rest, **kw):
+        assert args[0] == "configure", args
+        if self.retry_fails:
+            raise R.VtyshException("% Unknown command", stderr="", stdout="")
+        for line in args[1:]:
+            self.apply(self.config, line)
+        return ""
+
+
+# two entries of each kind of delete a reload runs through a file, and the
+# lines they hold in running
+DELETES = {
+    "lines": (
+        [
+            (("evpn mh mac-holdtime 1580",), None),
+            (("evpn mh neigh-holdtime 1590",), None),
+        ],
+        ["evpn mh mac-holdtime 1580", "evpn mh neigh-holdtime 1590"],
+    ),
+    "batch": (
+        [(("route-map A permit 10",), None), (("route-map B permit 10",), None)],
+        ["route-map A permit 10", "route-map B permit 10"],
+    ),
+    "entries": (
+        [(("interface a",), None), (("interface b",), None)],
+        ["interface a", "interface b"],
+    ),
+}
+
+
+def first_line(entry, delete):
+    return R.lines_to_config(entry[0], entry[1], delete)[0].strip()
+
+
+@pytest.mark.parametrize("batched", [True, False])
+@pytest.mark.parametrize("lost", [0, 1])
+def test_delete_lines_lost_recipient_is_an_interrupted_delivery(
+    tmp_path, quiet_log, batched, lost
+):
+    """Two deletes in one file, the daemon lost at one of them, the retry
+    by a command of its own succeeds: both deletes are applied and the
+    deletes succeed. A delete before the loss may have waited in a batch
+    the lost connection took with it."""
+    entries, held = DELETES["lines"]
+    daemon = LoadedDaemon(held, first_line(entries[lost], True), batched)
+    assert R.exec_delete_lines(daemon, str(tmp_path), entries)
+    assert daemon.config == set(), daemon.config
+
+
+@pytest.mark.parametrize("batched", [True, False])
+@pytest.mark.parametrize("lost", [0, 1])
+def test_delete_lines_lost_recipient_retry_fails(tmp_path, quiet_log, batched, lost):
+    "The same with every retry refused: the deletes fail."
+    entries, held = DELETES["lines"]
+    daemon = LoadedDaemon(
+        held, first_line(entries[lost], True), batched, retry_fails=True
+    )
+    assert not R.exec_delete_lines(daemon, str(tmp_path), entries)
+
+
+class Newconf:
+    def get_lines(self):
+        return []
+
+
+@pytest.mark.parametrize("kind", sorted(DELETES) + ["adds"])
+@pytest.mark.parametrize("batched", [True, False])
+@pytest.mark.parametrize("lost", [0, 1, None])
+@pytest.mark.parametrize("retry_fails", [False, True])
+def test_apply_text_never_succeeds_with_lines_unapplied(
+    tmp_path, monkeypatch, quiet_log, kind, batched, lost, retry_fails
+):
+    """Every part of a reload that runs a file, its daemon lost at the
+    first or the second of two lines or not at all, the retry taken or
+    refused: the text either ends applied or its part is named failed.
+    With the retry taken, the deletes end applied and succeed."""
+    if kind == "adds":
+        entries, held = DELETES["lines"]
+        daemon = LoadedDaemon([], None, batched, retry_fails)
+        daemon.known = set(held)
+        delta, want = (entries, []), set(held)
+    else:
+        entries, held = DELETES[kind]
+        daemon = LoadedDaemon(held, None, batched, retry_fails)
+        delta, want = ([], entries), set()
+    if lost is not None:
+        daemon.lose_at = first_line(entries[lost], kind != "adds")
+    monkeypatch.setattr(R, "load_running", lambda vtysh, args: Newconf())
+    monkeypatch.setattr(R, "compare_context_objects", lambda new, running: ([], []))
+    args = type("Args", (), {"rundir": str(tmp_path)})()
+    failed = R.apply_text(None, daemon, args, Newconf(), delta)
+    assert failed or daemon.config == want, (failed, daemon.config)
+    if kind != "adds" and not retry_fails:
+        assert failed == [] and daemon.config == want, (failed, daemon.config)

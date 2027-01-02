@@ -588,6 +588,18 @@ static void vtysh_read_capture_section(struct vtysh_load_capture *capture,
 	vtysh_load_capture_file_section(capture, section, divider, in->data + off, in->len - off);
 }
 
+/* The commands of enum vtysh_load_pre */
+static const char *const vtysh_load_pre_cmd[VTYSH_LOAD_PRE_LINES] = {
+	[VTYSH_LOAD_PRE_ENABLE] = "enable",
+	/*
+	 * A daemon that waits for its first configuration from mgmtd gets it
+	 * before the first line of the load (lib/vty.c).
+	 */
+	[VTYSH_LOAD_PRE_AWAIT] = "XFRR_await_configuration",
+	[VTYSH_LOAD_PRE_CONFIGURE] = "configure terminal",
+	[VTYSH_LOAD_PRE_START] = "XFRR_start_configuration",
+};
+
 /*
  * The load of a file in lvty, between vtysh_load_begin() and
  * vtysh_load_finish(), for the daemons other than mgmtd: mgmtd's share is
@@ -596,28 +608,21 @@ static void vtysh_read_capture_section(struct vtysh_load_capture *capture,
  */
 static int vtysh_read_load(struct vty *lvty, FILE *confp, bool dry_run, const char *path)
 {
+	enum vtysh_load_pre pre = VTYSH_LOAD_PRE_ENABLE;
 	int ret, saved_ret = CMD_SUCCESS;
 	int section;
 	bool replace;
 
-	vtysh_execute_no_pager("enable");
-	/*
-	 * A daemon that waits for its first configuration from mgmtd gets it
-	 * before the first line of the load (lib/vty.c).
-	 */
-	if (!dry_run)
-		vtysh_execute_no_pager("XFRR_await_configuration");
-	/* a configure that lost a daemon entered nobody: nothing of the file is sent */
-	ret = vtysh_load_stopped() ? CMD_WARNING_CONFIG_FAILED
-				   : vtysh_execute_no_pager("configure terminal");
-	if (ret != CMD_SUCCESS || vtysh_load_stopped()) {
+	/* the stop is asked after each command: a load that stopped sends no more */
+	while (pre != VTYSH_LOAD_PRE_LINES && pre != VTYSH_LOAD_PRE_NOT_BEGUN) {
+		ret = vtysh_execute_no_pager(vtysh_load_pre_cmd[pre]);
+		pre = vtysh_load_pre_next(pre, dry_run, vtysh_load_stopped(), ret);
+	}
+	if (pre == VTYSH_LOAD_PRE_NOT_BEGUN) {
 		fprintf(stderr,
 			"%% The configuration of %s did not begin, nothing of it is sent\n", path);
 		return CMD_WARNING_CONFIG_FAILED;
 	}
-
-	if (!dry_run)
-		vtysh_execute_no_pager("XFRR_start_configuration");
 
 	/* Execute configuration file. */
 	ret = vtysh_config_from_file(lvty, confp, NULL, &section, &replace);
@@ -679,7 +684,11 @@ static int vtysh_read_file(FILE *confp, bool dry_run, const char *path)
 	return ret;
 }
 
-/* CMD_SUCCESS, CMD_ERR_NO_FILE when the file does not open, else CMD_WARNING_CONFIG_FAILED */
+/*
+ * The whole input, once. CMD_SUCCESS, CMD_ERR_NO_FILE when the file does
+ * not open, else CMD_WARNING_CONFIG_FAILED: a read that failed, or an
+ * input with a NUL byte (vtysh_load_input_whole()).
+ */
 static int vtysh_input_read(const char *path, struct vtysh_input *in)
 {
 	size_t cap = 4096, n;
@@ -708,6 +717,12 @@ static int vtysh_input_read(const char *path, struct vtysh_input *in)
 		return CMD_WARNING_CONFIG_FAILED;
 	}
 	fclose(fp);
+	if (!vtysh_load_input_whole(in->data, in->len)) {
+		fprintf(stderr,
+			"%% Could not read the configuration file %s: it holds a NUL byte\n", path);
+		XFREE(MTYPE_TMP, in->data);
+		return CMD_WARNING_CONFIG_FAILED;
+	}
 	return CMD_SUCCESS;
 }
 
@@ -748,8 +763,10 @@ static int vtysh_read_config(const char *config_file_path, const struct vtysh_in
 }
 
 /*
- * mgmtd's share of the input, captured by a parse that sends nothing: no
- * daemon is reachable while it runs. false: the capture is refused.
+ * mgmtd's share of the input, captured by a parse that sends nothing and
+ * has no effect: no daemon is reachable while it runs, and vtysh runs
+ * none of its own handlers but those that move the node
+ * (vtysh_local_cmds). false: the capture is refused.
  */
 static bool vtysh_capture_share(const struct vtysh_input *in, struct vtysh_load_capture *capture)
 {
@@ -772,7 +789,10 @@ static bool vtysh_capture_share(const struct vtysh_input *in, struct vtysh_load_
 
 	vtysh_deliver_unreachable = VTYSH_REALLYALL;
 	vtysh_add_timestamp = false;
+	/* of vtysh's own handlers only those that move the node run */
+	cmd_local_runs = vtysh_local_capture_runs;
 	vtysh_config_from_file(lvty, confp, capture, &section, &replace);
+	cmd_local_runs = NULL;
 	if (section)
 		vtysh_read_capture_section(capture, in, confp, section, lvty->buf);
 	vtysh_add_timestamp = save;
@@ -780,7 +800,8 @@ static bool vtysh_capture_share(const struct vtysh_input *in, struct vtysh_load_
 
 	vty_close(lvty);
 	fclose(confp);
-	return !capture->refused;
+	/* a capture that did not get to its end is not mgmtd's whole share */
+	return vtysh_load_capture_complete(capture);
 }
 
 /*
@@ -990,8 +1011,8 @@ int vtysh_apply_config(const char *config_file_path, bool dry_run, bool do_fork,
 			ev.status = ret;
 			break;
 		case VTYSH_LOAD_DO_CONNECT:
-			ev.kind = vtysh_load_hold(true) ? VTYSH_LOAD_EV_CONNECTED
-							: VTYSH_LOAD_EV_UNSENT;
+			ev.kind = vtysh_load_hold() ? VTYSH_LOAD_EV_CONNECTED
+						    : VTYSH_LOAD_EV_UNSENT;
 			break;
 		case VTYSH_LOAD_DO_BEGIN:
 		case VTYSH_LOAD_DO_CHUNK:
@@ -1007,8 +1028,8 @@ int vtysh_apply_config(const char *config_file_path, bool dry_run, bool do_fork,
 			usleep(VTYSH_LOAD_BUSY_RETRY_MS * 1000);
 			ev.kind = VTYSH_LOAD_EV_WAITED;
 			break;
-		case VTYSH_LOAD_DO_DROP:
-			vtysh_load_drop();
+		case VTYSH_LOAD_DO_CLOSE:
+			vtysh_load_close();
 			ev.kind = VTYSH_LOAD_EV_CLOSED;
 			break;
 		case VTYSH_LOAD_DO_LINES:
@@ -1028,7 +1049,6 @@ int vtysh_apply_config(const char *config_file_path, bool dry_run, bool do_fork,
 		act = vtysh_load_step(&run, &ev);
 		if (request && !told && (act == VTYSH_LOAD_DO_LINES || act == VTYSH_LOAD_DO_EXIT)) {
 			told = true;
-			vtysh_load_hold(false);
 			vtysh_load_tell(config_file_path, &run, answer);
 		}
 	}

@@ -255,8 +255,6 @@ char *yang_config_read(FILE *fp, size_t *lenp)
  * trailing commas, which json-c accepts. Each json_*() takes p at the start
  * of its token and returns the position after it, NULL on a syntax error.
  */
-#define JSON_MAX_DEPTH 512
-
 static const char *json_value(const char *p, int depth);
 
 static const char *json_ws(const char *p)
@@ -360,7 +358,8 @@ static const char *json_container(const char *p, int depth)
 	char close = *p == '{' ? '}' : ']';
 	bool object = *p == '{';
 
-	if (depth > JSON_MAX_DEPTH)
+	/* the section's own object is at depth 0 */
+	if (depth >= YANG_CONFIG_JSON_DEPTH_MAX)
 		return NULL;
 	p = json_ws(p + 1);
 	if (*p == close)

@@ -23,11 +23,12 @@ administrator with an external editor.
    in :file:`vtysh.conf`.
 
 
-.. clicmd:: copy FILENAME running-config
-
-   Process and load a configuration file manually; each line in the
-   file is read and processed as if it were being typed (or piped) to
-   vtysh.
+A configuration file is loaded by a vtysh process of its own:
+``vtysh -f FILE`` (``vtysh -b`` for the startup file, ``vtysh
+--load-mgmtd-replace -f FILE`` for mgmtd's share alone). The interactive
+shell has no command that loads a file: a load ends with its process,
+which closes every connection the load used. The MD-CLI loads a file into
+its candidate with its own ``load`` command.
 
 
 Live logs
