@@ -299,12 +299,13 @@ def test_routes_installed():
 
 def _behind_zebras_back(router, commands):
     "The output of the commands, which zebra hears of only when all have run."
-    pid = router.cmd_raises("cat /var/run/frr/zebra.pid").strip()
-    router.cmd_raises("kill -STOP %s" % pid)
+    zebra = router.claim_locked_pidfile("/var/run/frr/zebra.pid")
+    assert zebra and zebra.signal("STOP"), "%s: zebra does not run" % router.name
     try:
         return [router.cmd_raises(command) for command in commands]
     finally:
-        router.cmd_raises("kill -CONT %s" % pid)
+        zebra.signal("CONT")
+        zebra.close()
 
 
 def _members(router, group):
