@@ -5093,7 +5093,7 @@ static void zevpn_subnets_end_undue_in(struct zebra_evpn *zevpn, void *arg)
  * - the settings and tenants of those that stay (flooding, subnets, DAD);
  * - the L2 instances that start. In an EVPN VRF that is new its full read
  *   makes them;
- * - the look at each of them, which reads the hosts of the new ones;
+ * - one look at each instance, which reads the hosts of the new ones;
  * - what is left of all that for the ports of the segments.
  * The caller asks zevpn_full_next() behind it. for_all: the pass is that of a
  * request for everything. Unless a full read runs one follows, so no L2
@@ -5291,6 +5291,7 @@ void zebra_evpn_vrf_changed(struct vrf *vrf)
 	if (!all)
 		zevpn_l2_walk(zevpn_due_in, vrf);
 	zevpn_l3_run_starts(&run);
+	zevpn_look_due();
 }
 
 void zebra_vxlan_evpn_replay(ZAPI_HANDLER_ARGS)

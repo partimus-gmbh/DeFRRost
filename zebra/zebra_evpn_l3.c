@@ -621,7 +621,6 @@ void zevpn_l3_run_starts(struct zevpn_l3_run *run)
 		/* what a gain has bound, and what follows from the selection and the transport */
 		zevpn_due_all(false);
 	}
-	zevpn_look_due();
 }
 
 void zevpn_l3_terminate(void)
