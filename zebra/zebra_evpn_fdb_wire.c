@@ -7,6 +7,7 @@
 
 #include <zebra.h>
 
+#include "lib/darr.h"
 #include "lib/debug.h"
 #include "lib/frrevent.h"
 #include "lib/hash.h"
@@ -543,6 +544,8 @@ static struct {
 	struct zfdb_look look;
 	/* the end of the start, or of a pause */
 	struct event *timer;
+	/* the places it has to look at beside those of the instances */
+	struct zfdb_left left;
 	/* the MACs it has found since zebra started */
 	unsigned int found;
 } looking;
@@ -565,8 +568,8 @@ static void look_does(enum zfdb_look_event event)
 	enum zfdb_look_do todo = zfdb_look_step(&looking.look, event);
 
 	if (todo == ZFDB_LOOK_DO_READ) {
-		/* without EVPN no key is its, and who becomes it asks */
-		if (!is_evpn_enabled())
+		/* without EVPN no key is its, but for what was, and who becomes it asks */
+		if (!is_evpn_enabled() && !zfdb_look_left())
 			todo = zfdb_look_step(&looking.look, ZFDB_LOOK_EV_READ);
 		else if (dplane_fdb_read(zebra_ns_get(), 0) == ZEBRA_DPLANE_REQUEST_FAILURE)
 			todo = zfdb_look_step(&looking.look, ZFDB_LOOK_EV_READ_FAILED);
@@ -574,6 +577,36 @@ static void look_does(enum zfdb_look_event event)
 	if (todo == ZFDB_LOOK_DO_PAUSE)
 		event_add_timer(zrouter.master, look_pause_ends, NULL, looking.look.pause,
 				&looking.timer);
+	zfdb_left_follow(&looking.left, &looking.look);
+}
+
+bool zfdb_look_left(void)
+{
+	return darr_len(looking.left.places);
+}
+
+static struct zfdb_place_key place_of(const struct interface *ifp, vni_t vni, vlanid_t vlan)
+{
+	return (struct zfdb_place_key){
+		.ifindex = ifp->ifindex,
+		.incarnation = zevpn_dev_live_incarnation(ifp->ifindex),
+		.vni = vni,
+		.vlan = vlan,
+	};
+}
+
+void zfdb_device_left(const struct interface *vxlan_if, vni_t vni)
+{
+	const struct zfdb_place_key place = place_of(vxlan_if, vni, 0);
+
+	zfdb_left_note(&looking.left, &looking.look, &place);
+}
+
+void zfdb_vlan_left(const struct interface *br_if, vlanid_t vlan)
+{
+	const struct zfdb_place_key place = place_of(br_if, 0, vlan);
+
+	zfdb_left_note(&looking.left, &looking.look, &place);
 }
 
 void zfdb_look_start(unsigned int seconds)
@@ -662,12 +695,18 @@ static void dev_ring(const struct interface *vxlan_if, vni_t vni, const struct e
 		zfdb_table_heard(table, &key);
 }
 
-/* What counts for a key without an object. Only a marked row has to know it */
-static enum zfdb_heard_ring heard(struct zfdb_heard *say, vni_t vni, const struct ethaddr *mac)
+/*
+ * What counts for a key without an object. Only a marked row has to know it. place
+ * is where the row is, vni the VNI that it is for, 0 if the bridge's VLAN has none.
+ */
+static enum zfdb_heard_ring heard(struct zfdb_heard *say, const struct zfdb_place_key *place,
+				  vni_t vni, const struct ethaddr *mac)
 {
 	if (say->sent == ZFDB_HEARD_SENT_BY_NOBODY && say->row == ZFDB_HEARD_MARKED) {
-		say->of_evpn = vni && vni_of_evpn(vni);
-		say->known = say->of_evpn && vni_has_mac(vni, mac);
+		bool now = vni && vni_of_evpn(vni);
+
+		say->of_evpn = now || zfdb_left_has(&looking.left, place);
+		say->known = now && vni_has_mac(vni, mac);
 		say->started = zfdb_look_started(&looking.look);
 	}
 	return zfdb_heard(say);
@@ -691,7 +730,8 @@ static void dev_row_heard(struct interface *vxlan_if, vni_t vni, const struct et
 		.sent = zfdb_heard_dev_sent(sent),
 		.row = zfdb_heard_dev_row(row, sent),
 	};
-	enum zfdb_heard_ring ring = heard(&say, vni, mac);
+	const struct zfdb_place_key place = place_of(vxlan_if, vni, 0);
+	enum zfdb_heard_ring ring = heard(&say, &place, vni, mac);
 	struct zevpn_facts facts;
 
 	if (ring == ZFDB_HEARD_NOTHING)
@@ -714,6 +754,7 @@ static void br_row_heard(const struct interface *vxlan_if, const struct interfac
 {
 	const struct zebra_if *zif = vxlan_if->info;
 	const struct zfdb_br_obj *obj;
+	struct zfdb_place_key place;
 	enum zfdb_heard_ring ring;
 	struct zfdb_heard say;
 	vni_t vni = 0;
@@ -730,13 +771,16 @@ static void br_row_heard(const struct interface *vxlan_if, const struct interfac
 	};
 	if (!obj && say.row == ZFDB_HEARD_MARKED && zif->brslave_info.br_if == br_if)
 		vni = vni_in_vlan(vxlan_if, br_if, vlan);
-	ring = heard(&say, vni, mac);
+	place = place_of(br_if, 0, vlan);
+	ring = heard(&say, &place, vni, mac);
 	if (ring == ZFDB_HEARD_NOTHING)
 		return;
 	zfdb_br_ring(br_if, vlan, mac);
 	if (ring != ZFDB_HEARD_BOTH_KEYS)
 		return;
-	dev_ring(vxlan_if, vni, mac);
+	/* a VLAN that has no VNI any more does not lead to a row of the device */
+	if (vni)
+		dev_ring(vxlan_if, vni, mac);
 	leftover_found(vxlan_if, vni, mac);
 }
 

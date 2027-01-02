@@ -680,6 +680,7 @@ static void zebra_neigh_macfdb_update(struct zebra_dplane_ctx *ctx)
 							  dplane_ctx_get_ifindex(ctx));
 	const struct ethaddr *mac = dplane_ctx_mac_get_addr(ctx);
 	bool there = dplane_ctx_get_op(ctx) == DPLANE_OP_NEIGH_INSTALL;
+	bool station;
 
 	if (ifp && !ifp->info)
 		return;
@@ -701,8 +702,9 @@ static void zebra_neigh_macfdb_update(struct zebra_dplane_ctx *ctx)
 		return;
 	}
 
-	/* the rest is EVPN's */
-	if (!is_evpn_enabled())
+	station = ifp && IS_ZEBRA_IF_VXLAN(ifp) && !is_zero_mac(mac) && !is_mcast_mac(mac);
+	/* the rest is EVPN's, or was until a moment ago */
+	if (!is_evpn_enabled() && !(station && zfdb_look_left()))
 		return;
 
 	/*
@@ -711,7 +713,7 @@ static void zebra_neigh_macfdb_update(struct zebra_dplane_ctx *ctx)
 	 */
 	if (!ifp || !IS_ZEBRA_IF_VXLAN(ifp))
 		zebra_neigh_bridge_row(ctx, ifp);
-	else if (is_zero_mac(mac) || is_mcast_mac(mac))
+	else if (!station)
 		zebra_neigh_flood_row(ctx, ifp);
 	else
 		zfdb_row_heard(ifp, dplane_ctx_mac_get_vni(ctx), dplane_ctx_mac_get_vlan(ctx), mac,
