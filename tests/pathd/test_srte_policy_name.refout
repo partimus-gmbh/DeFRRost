@@ -1,0 +1,16 @@
+== a policy and its name in one commit
+   commit: ok
+   policy 1: name "one"
+== a policy without a name, the name in a later commit
+   commit: ok
+   policy 2: name ""
+   commit: ok
+   policy 2: name "two"
+== two policies and their names in one commit
+   commit: ok
+   policy 3: name "three"
+   policy 4: name "four"
+== a name changed once set
+   commit: validation
+   policy 1: name "one"
+end.
