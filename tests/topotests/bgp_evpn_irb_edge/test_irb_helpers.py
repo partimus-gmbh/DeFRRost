@@ -182,7 +182,7 @@ def test_receive_policy_reset_is_checked():
     a vtysh that fails it fails the test, the reset does not pass
     silently and leave the policy to the next check."""
     # pylint: disable=C0415
-    from test_irb_receive import set_default_gateway_community
+    from irb_receive_common import set_default_gateway_community
 
     for vni in (None, 100):
         set_default_gateway_community(Node(), None, vni=vni)

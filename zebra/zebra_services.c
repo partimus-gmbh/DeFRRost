@@ -482,6 +482,9 @@ static void zsvc_peers_free(struct zsvc_peer **peers)
 
 /* The pass over the router advertisements, see zsvc_ra_run(). */
 static struct event *zsvc_ra_ev;
+static void zsvc_ra_schedule_run(void);
+/* the pending pass was asked for by a commit (see zsvc_snapshot_refresh()) */
+static bool zsvc_ra_commit;
 static uint zsvc_ra_count; /* bridge domains with router-advertisement */
 
 static void zsvc_irb_clear(struct zsvc_vpls *vpls)
@@ -528,8 +531,11 @@ static void zsvc_vpls_schedule(const struct zsvc_vpls *vpls)
 
 	darr_foreach_p (vpls->domains, dom)
 		if (dom->vni)
-			zebra_evpn_adv_schedule_vni(dom->vni);
-	zsvc_ra_schedule();
+			zebra_evpn_adv_schedule_vni(dom->vni, true);
+	if (zsvc_ra_count) {
+		zsvc_ra_commit = true;
+		zsvc_ra_schedule_run();
+	}
 }
 
 static void zsvc_ra_unload(struct zsvc_vpls *vpls);
@@ -693,9 +699,11 @@ static int zsvc_macvlan_cmp(const void *a, const void *b)
  * every operative VLAN SVI by bridge and VLAN, and every macvlan by the
  * device it is stacked on and its MAC, in one interface walk.
  * Binding a bridge domain then only does indexed lookups. Taken once per
- * operational read (and per reconciliation run).
+ * operational read (and per reconciliation run). cause says which, for the
+ * debug log: what a commit costs is told apart from what device events and
+ * reads cost.
  */
-static void zsvc_snapshot_refresh(void)
+static void zsvc_snapshot_refresh(const char *cause)
 {
 	darr_reset(zsvc_vni_devs);
 	darr_reset(zsvc_vlan_svis);
@@ -712,8 +720,8 @@ static void zsvc_snapshot_refresh(void)
 		qsort(zsvc_vlan_svis, darr_len(zsvc_vlan_svis), sizeof(*zsvc_vlan_svis),
 		      zsvc_vlan_svi_cmp);
 	if (IS_ZEBRA_DEBUG_VXLAN)
-		zlog_debug("frr-services: device snapshot, %u VNIs on VXLAN devices, %u VLAN SVIs",
-			   darr_len(zsvc_vni_devs), darr_len(zsvc_vlan_svis));
+		zlog_debug("frr-services: device snapshot for %s, %u VNIs on VXLAN devices, %u VLAN SVIs",
+			   cause, darr_len(zsvc_vni_devs), darr_len(zsvc_vlan_svis));
 }
 
 /* The VXLAN devices carrying vni: the first one, and how many there are. */
@@ -1717,9 +1725,10 @@ static void zsvc_peer_warn(const struct zsvc_vpls *vpls, const char *set_name, s
 		  vpls->l3vpn->name, vpls->name, set_name, ZSVC_WARN_HOLD_SECS, summary);
 }
 
-void zsvc_adv_begin(bool all)
+void zsvc_adv_begin(bool all, bool commit)
 {
-	zsvc_snapshot_refresh();
+	zsvc_snapshot_refresh(commit ? "EVPN advertisement after a commit"
+				     : "EVPN advertisement after other changes");
 	if (all)
 		zsvc_warn_next = 0;
 }
@@ -1916,7 +1925,6 @@ static void zsvc_ra_load_conf(const struct zsvc_vpls *vpls, struct rtadvconf *co
 	}
 }
 
-static void zsvc_ra_schedule_run(void);
 
 /* The IRB no longer advertises a router: it leaves this node. */
 static void zsvc_ra_unload(struct zsvc_vpls *vpls)
@@ -1974,6 +1982,7 @@ static void zsvc_ra_load(struct zsvc_vpls *vpls, const struct lyd_node *dnode)
 	zsvc_ra_load_conf(vpls, &ra->next, dnode);
 	ra->has_next = true;
 
+	zsvc_ra_commit = true;
 	zsvc_ra_schedule_run();
 }
 
@@ -2131,7 +2140,15 @@ static void zsvc_ra_run(struct event *ev)
 
 	if (!zsvc_ra_count)
 		return;
-	zsvc_snapshot_refresh();
+	/*
+	 * Only the queued pass consumes the commit's marker. zsvc_ra_sync()
+	 * walks for a device that came up, the queued pass still follows.
+	 */
+	if (ev && zsvc_ra_commit) {
+		zsvc_snapshot_refresh("router advertisements after a commit");
+		zsvc_ra_commit = false;
+	} else
+		zsvc_snapshot_refresh("router advertisements after a device change");
 	frr_each (zsvc_l3vpns, &zsvc_l3vpns, l3vpn) {
 		frr_each (zsvc_vplss, &l3vpn->vplss, vpls) {
 			if (!vpls->ra.configured)
@@ -2221,7 +2238,7 @@ static void zsvc_settings_changed(void)
 static void zsvc_node_evpn_finish(struct nb_cb_apply_finish_args *args)
 {
 	zsvc_settings_load(&zsvc_node_settings, args->deleted ? NULL : args->dnode);
-	zebra_evpn_adv_schedule_all();
+	zebra_evpn_adv_schedule_all(true);
 	zsvc_settings_changed();
 }
 
@@ -2235,7 +2252,7 @@ static void zsvc_domain_finish(struct nb_cb_apply_finish_args *args)
 			zsvc_domains_del(&zsvc_domains, dom);
 			XFREE(MTYPE_ZSVC_DOMAIN, dom);
 		}
-		zebra_evpn_adv_schedule_all();
+		zebra_evpn_adv_schedule_all(true);
 		zsvc_settings_changed();
 		return;
 	}
@@ -2250,7 +2267,7 @@ static void zsvc_domain_finish(struct nb_cb_apply_finish_args *args)
 	zsvc_settings_load(&dom->settings, yang_dnode_get(args->dnode, "evpn"));
 
 	/* The transport's admin-state gates every bridge domain in it. */
-	zebra_evpn_adv_schedule_all();
+	zebra_evpn_adv_schedule_all(true);
 	zsvc_settings_changed();
 }
 
@@ -2464,7 +2481,7 @@ static const char *zsvc_origin(bool configured, bool fallback)
 static const void *zsvc_l3vpn_get_next(struct nb_cb_get_next_args *args)
 {
 	if (!args->list_entry) {
-		zsvc_snapshot_refresh();
+		zsvc_snapshot_refresh("a read");
 		return zsvc_l3vpns_first(&zsvc_l3vpns);
 	}
 	return zsvc_l3vpns_next(&zsvc_l3vpns, (struct zsvc_l3vpn *)args->list_entry);
@@ -2481,7 +2498,7 @@ static int zsvc_l3vpn_get_keys(struct nb_cb_get_keys_args *args)
 
 static const void *zsvc_l3vpn_lookup_entry(struct nb_cb_lookup_entry_args *args)
 {
-	zsvc_snapshot_refresh();
+	zsvc_snapshot_refresh("a read");
 	return zsvc_l3vpn_find(args->keys->key[0]);
 }
 
