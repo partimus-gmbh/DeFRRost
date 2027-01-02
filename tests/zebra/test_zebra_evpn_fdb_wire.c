@@ -169,6 +169,8 @@ static const char *wish_text(const struct zfdb_dev_wish *wish)
 		return "none";
 	if (wish->to == ZFDB_DEV_TO_GROUP)
 		snprintfrr(buf, sizeof(buf), "group");
+	else if (IS_IPADDR_V6(&wish->vtep))
+		snprintfrr(buf, sizeof(buf), "mapped .%u", wish->vtep.ipaddr_v6.s6_addr[15]);
 	else
 		snprintfrr(buf, sizeof(buf), ".%u", ntohl(wish->vtep.ipaddr_v4.s_addr) & 0xff);
 	if (wish->is_static)
@@ -943,21 +945,27 @@ static void vlan_is(vlanid_t vlan)
 	device_moved(vx);
 }
 
-/* Another VNI of its kind is on the VLAN of the instance too, or on its bridge without filtering */
-static void vlan_shared(const struct zevpn_binding *b, bool shared)
+/* The instance gets the place on its device or loses it, and no key is kicked for it */
+static void place_is(const struct zevpn_binding *b, bool has)
 {
 	const struct zevpn_devices to = {
 		.vxlan = b->vxlan_if,
 		.bridge = b->bridge_if,
 		.filters = b->filters,
 		.vlan = b->vid,
-		.has = !shared,
+		.has = has,
 		.svi = b->svi_if,
 		.macvlan = b->mac_vlan_if,
 	};
 
 	zevpn_bind(b, &to, false);
-	zfdb_dev_kick_instance(b, vx);
+}
+
+/* Another VNI of its kind is on the VLAN of the instance too, or on its bridge without filtering */
+static void vlan_shared(const struct zevpn_binding *b, bool shared)
+{
+	place_is(b, !shared);
+	zfdb_dev_kick_instance(b, b->vxlan_if);
 }
 
 static void device_changes(void)
@@ -1030,20 +1038,27 @@ static void device_changes(void)
 }
 
 /* A route of the VTEP's gives its router MAC to the L3 instance, or takes it back */
-static void router_mac_told(struct zebra_l3vni *zl3vni, const struct ethaddr *rmac, uint8_t last,
-			    bool there)
+static void router_mac_at(struct zebra_l3vni *zl3vni, const struct ethaddr *rmac,
+			  const struct ipaddr *ip, bool there)
 {
 	struct zebra_vrf *zvrf = zebra_vrf_lookup_by_id(VRF_DEFAULT);
 	struct evpn_nh_holder holder = { .vrf_id = VRF_DEFAULT };
-	const struct ipaddr ip = vtep(last);
 
 	str2prefix("10.9.0.0/24", &holder.p);
 	zvrf->l3vni = zl3vni->vni;
 	if (there)
-		zebra_vxlan_evpn_vrf_route_add(VRF_DEFAULT, rmac, &ip, &holder, 1);
+		zebra_vxlan_evpn_vrf_route_add(VRF_DEFAULT, rmac, ip, &holder, 1);
 	else
-		zebra_vxlan_evpn_vrf_route_del(VRF_DEFAULT, &ip, &holder);
+		zebra_vxlan_evpn_vrf_route_del(VRF_DEFAULT, ip, &holder);
 	zvrf->l3vni = 0;
+}
+
+static void router_mac_told(struct zebra_l3vni *zl3vni, const struct ethaddr *rmac, uint8_t last,
+			    bool there)
+{
+	const struct ipaddr ip = vtep(last);
+
+	router_mac_at(zl3vni, rmac, &ip, there);
 }
 
 static void router_mac(void)
@@ -3612,7 +3627,8 @@ static bool has_502;
 /* The VNIs that the model has here, for what is asked about a row of nobody */
 bool __wrap_zebra_evpn_vni_admitted(vni_t vni)
 {
-	return vni == 100 || vni == 500 || vni == 501 || vni == 503 || (vni == 502 && has_502);
+	return vni == 100 || vni == 500 || vni == 501 || vni == 503 || vni == 504 ||
+	       (vni == 502 && has_502);
 }
 
 __typeof__(zebra_evpn_on) __real_zebra_evpn_on;
@@ -3994,6 +4010,143 @@ static void left_is_over(void)
 	zebra_l2_port_bridge_set(left_on->info, NULL);
 }
 
+/*
+ * An earlier zebra has left rows for a VNI that nobody serves for now: it is on
+ * two devices, or another one has its VLAN too. bgpd names the MAC, but that says
+ * nothing of the row: it waits for the end of the start like one of nobody.
+ */
+static struct interface *undecided_on;
+static struct zebra_l3vni *undecided;
+
+static void undecided_told(void)
+{
+	const struct dplane_fdb_row dev = to_vtep(7), bridge = on_port(undecided_on);
+
+	told_in(undecided_on, 504, 0, &dev, true);
+	told_in(undecided_on, 0, br_vlan, &bridge, true);
+}
+
+static void source_is(struct zebra_l3vni *zl3vni, const struct ipaddr *source)
+{
+	const struct ipaddr before = zl3vni->pair.source;
+
+	zl3vni->pair.source = *source;
+	zl3vni_rmacs_source_changed(zl3vni, &before);
+}
+
+/*
+ * The source of the endpoint decides how the kernel is told of a next hop that is
+ * an IPv4 address in an IPv6 one: a change writes the rows of its router MACs.
+ */
+static void undecided_source_changes(void)
+{
+	const struct ipaddr none = undecided->pair.source;
+	const struct in_addr there = vtep(7).ipaddr_v4;
+	struct ipaddr mapped = { .ipa_type = IPADDR_V6 }, source;
+
+	ipv4_to_ipv4_mapped_ipv6(&mapped.ipaddr_v6, there);
+	str2ipaddr("2001:db8::1", &source);
+	vlan_shared(undecided->binding, true);
+	router_mac_at(undecided, &addr, &mapped, true);
+	undecided_told();
+	source_is(undecided, &source);
+	check_br("the look: another source, and the instance has no place", "", "none", "none");
+	vlan_shared(undecided->binding, false);
+	check_br("the look: it has the place", "dev mapped .7, br net", "none", "settled");
+	source_is(undecided, &none);
+	check_br("the look: another source, and it has the place", "dev .7, br net", "none",
+		 "settled");
+	place_is(undecided->binding, false);
+	source_is(undecided, &source);
+	check_br("the look: another source, and rows of this zebra without a place",
+		 "dev none, br none", "none", "none");
+	router_mac_at(undecided, &addr, &mapped, false);
+	source_is(undecided, &none);
+	vlan_shared(undecided->binding, false);
+	check_br("the look: nothing is left of the sources", "", "none", "none");
+}
+
+/* The next hop that a router MAC's row is for goes, another one has the router MAC too */
+static void undecided_next_hop_leaves(void)
+{
+	vlan_shared(undecided->binding, true);
+	router_mac_told(undecided, &addr, 7, true);
+	router_mac_told(undecided, &addr, 8, true);
+	undecided_told();
+	router_mac_told(undecided, &addr, 8, false);
+	check_br("the look: a next hop leaves, and the instance has no place", "", "none", "none");
+	vlan_shared(undecided->binding, false);
+	check_br("the look: the next hop that is left has the place", "dev .7, br net", "none",
+		 "settled");
+	router_mac_told(undecided, &addr, 7, false);
+	check_br("the look: the last next hop leaves", "br none, dev none", "none", "none");
+}
+
+static void undecided_in_the_start(void)
+{
+	undecided_on = vxlan_new("vxu", 504);
+	undecided = l3_new(504, NULL);
+	router_mac_told(undecided, &addr, 7, true);
+	undecided_told();
+	check_br("the look: rows of a router MAC whose VNI has two devices", "", "none", "none");
+	l3_on_vxlan(undecided, undecided_on);
+	check_br("the look: one device is left", "dev .7, br net", "none", "settled");
+	router_mac_told(undecided, &addr, 7, false);
+	check_br("the look: bgpd takes the router MAC back", "br none, dev none", "none", "none");
+
+	vlan_shared(undecided->binding, true);
+	router_mac_told(undecided, &addr, 7, true);
+	undecided_told();
+	check_br("the look: rows of a router MAC whose VLAN two instances have", "", "none",
+		 "none");
+	vlan_shared(undecided->binding, false);
+	check_br("the look: one instance is left", "dev .7, br net", "none", "settled");
+	router_mac_told(undecided, &addr, 7, false);
+	check_br("the look: bgpd takes it back again", "br none, dev none", "none", "none");
+	undecided_source_changes();
+	undecided_next_hop_leaves();
+	l3_on_vxlan(undecided, NULL);
+
+	l2_on_vxlan(evpn, NULL);
+	route(7, 0, zero_esi);
+	told_of(to_vtep(7));
+	told_of(on_port(vx));
+	check_br("the look: rows of a peer's host whose VNI has two devices", "", "remote", "none");
+	route_goes();
+	l2_on_vxlan(evpn, vx);
+	check_br("the look: bgpd takes the host back", "", "none", "none");
+
+	vlan_shared(evpn->binding, true);
+	route(7, 0, zero_esi);
+	told_of(to_vtep(7));
+	told_of(on_port(vx));
+	check_br("the look: rows of a peer's host whose VLAN two instances have", "", "remote",
+		 "none");
+	vlan_shared(evpn->binding, false);
+	check_br("the look: the host's instance is left", "dev .7, br net", "remote", "settled");
+	route_goes();
+	check_br("the look: the peer's host goes", "br none, dev none", "none", "none");
+
+	row_told(access_port, "learned");
+	told_of(to_vtep(7));
+	check_br("the look: a device's row of a host here", "br host p1, dev none", "p1", "none");
+	row_told(access_port, "gone");
+	check_br("the look: the host here goes", "", "none", "none");
+	router_mac_told(undecided, &addr, 7, true);
+}
+
+static void undecided_is_found(void)
+{
+	undecided_told();
+	check_br("the look: rows of a router MAC on two devices, behind the start",
+		 "br none, dev none", "none", "none");
+	zl3vni_remote_flush(undecided);
+	undecided->vrf_id = VRF_UNKNOWN;
+	zl3vni_del(undecided);
+	zebra_l2_port_bridge_set(undecided_on->info, NULL);
+	ops[0] = '\0';
+}
+
 static void looks(void)
 {
 	struct zebra_l3vni *zl3vni;
@@ -4006,11 +4159,12 @@ static void looks(void)
 	l2_on_vxlan(evpn, vx);
 	read_ends(0, true);
 	check_br("the look: nothing within the start", "", "none", "none");
+	undecided_in_the_start();
 	zfdb_look_start(ZFDB_START_SEC);
 	check_br("the look: the start has its time", "start 120", "none", "none");
 	look_shown("the look: shown in the start",
 		   "{\"startOver\":false,\"startEndsInSeconds\":0,\"look\":\"waits\","
-		   "\"wholeReads\":0,\"found\":1}");
+		   "\"wholeReads\":0,\"found\":2}");
 	/* the start's time runs out with the next work, all of this is before it */
 	left_in_the_start();
 	has_domain = false;
@@ -4018,17 +4172,18 @@ static void looks(void)
 	check_br("the look: the start is over", "read all", "none", "none");
 	left_is_found();
 	has_domain = true;
+	undecided_is_found();
 	told_of(to_vtep(7));
 	told_of(to_vtep(7));
 	check_br("the look: a row that it finds", "br none, dev none", "none", "none");
 	read_ends(77, true);
 	check_br("the look: another read ends", "", "none", "none");
 	look_shown("the look: shown while it reads",
-		   "{\"startOver\":true,\"look\":\"reads\",\"wholeReads\":0,\"found\":6}");
+		   "{\"startOver\":true,\"look\":\"reads\",\"wholeReads\":0,\"found\":8}");
 	read_ends(0, false);
 	check_br("the look: the read fails", "pause 1", "none", "none");
 	look_shown("the look: shown in a pause",
-		   "{\"startOver\":true,\"look\":\"pauses\",\"wholeReads\":0,\"found\":6}");
+		   "{\"startOver\":true,\"look\":\"pauses\",\"wholeReads\":0,\"found\":8}");
 	time_is_over();
 	told_of(on_port(vx));
 	read_ends(0, true);
@@ -4053,7 +4208,7 @@ static void looks(void)
 	read_ends(0, true);
 	check_br("the look: it is over", "", "none", "none");
 	look_shown("the look: shown when it is over",
-		   "{\"startOver\":true,\"look\":\"over\",\"wholeReads\":2,\"found\":8}");
+		   "{\"startOver\":true,\"look\":\"over\",\"wholeReads\":2,\"found\":10}");
 	left_is_over();
 	look_ends();
 

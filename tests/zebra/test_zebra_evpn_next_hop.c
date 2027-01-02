@@ -815,14 +815,14 @@ static void segment_next_hop(bool add)
  * What "show evpn next-hops" says of VTEP in JSON without its white space,
  * for vni 0 of the single VXLAN devices. The caller frees it.
  */
-static char *next_hop_show(vni_t vni)
+static char *next_hop_show_ip(vni_t vni, const char *ip)
 {
 	struct ipaddr vtep = { .ipa_type = IPADDR_V4 };
 	struct vty *vty = vty_new();
 	char *out, *to;
 
 	vty->type = VTY_TERM;
-	inet_pton(AF_INET, VTEP, &vtep.ipaddr_v4);
+	inet_pton(AF_INET, ip, &vtep.ipaddr_v4);
 	zebra_vxlan_print_specific_nh_l3vni(vty, vni, &vtep, true);
 	out = to = buffer_getstr(vty->obuf);
 	for (const char *from = out; *from; from++)
@@ -831,6 +831,52 @@ static char *next_hop_show(vni_t vni)
 	*to = '\0';
 	vty_close(vty);
 	return out;
+}
+
+static char *next_hop_show(vni_t vni)
+{
+	return next_hop_show_ip(vni, VTEP);
+}
+
+/* The arrays made for a show, each with a reference of the test's own */
+static struct json_object *arrays[8];
+static unsigned int n_arrays;
+static bool arrays_counted;
+
+__typeof__(json_object_new_array) __real_json_object_new_array;
+__typeof__(json_object_new_array) __wrap_json_object_new_array;
+
+struct json_object *__wrap_json_object_new_array(void)
+{
+	struct json_object *array = __real_json_object_new_array();
+
+	if (arrays_counted) {
+		assert(n_arrays < array_size(arrays));
+		arrays[n_arrays++] = json_object_get(array);
+	}
+	return array;
+}
+
+/* The show of the next hop ip leaves nothing behind: the test's references are the last */
+static void show_frees(const char *device, vni_t vni, const char *ip)
+{
+	unsigned int left = 0;
+	char name[128];
+	char *out;
+
+	n_arrays = 0;
+	arrays_counted = true;
+	out = next_hop_show_ip(vni, ip);
+	arrays_counted = false;
+	for (unsigned int i = 0; i < n_arrays; i++)
+		if (!json_object_put(arrays[i]))
+			left++;
+	snprintfrr(name, sizeof(name), "%s: the show of %s", device,
+		   vni ? "an L3VNI's next hop" : "a single device's next hop");
+	check(name, strstr(out, "routerMac") ? "shown" : "no next hop", "shown");
+	snprintfrr(name, sizeof(name), "%s: it frees what it made", device);
+	check(name, left ? "arrays left" : "all", "all");
+	XFREE(MTYPE_TMP, out);
 }
 
 /* zebra has a neighbor VTEP of a single VXLAN device */
@@ -1453,6 +1499,9 @@ static void rmac_rows(const char *device)
 	life_before = bgpd_restarts();
 	life = bgp_session.number;
 	rmac_step(device, "bgpd is there again", NH_1, RMAC_A, "=" NH_1);
+	show_frees(device, RED_L3VNI, NH_1);
+	if (is_svd(device))
+		show_frees(device, 0, NH_1);
 	bgp_session.number = life_before;
 	rmac_step(device, "a late one of the life before is not chosen", NH_2, RMAC_A, "");
 	bgp_session.number = life;

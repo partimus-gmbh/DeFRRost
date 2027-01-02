@@ -102,6 +102,13 @@ for device in ["own device", "svd"]:
         "router MAC: the other router MAC goes",
         "router MAC: the last one leaves, the row goes",
         "router MAC: bgpd is there again",
+        "the show of an L3VNI's next hop",
+        "it frees what it made",
+        *(
+            ["the show of a single device's next hop", "it frees what it made"]
+            if device == "svd"
+            else []
+        ),
         "router MAC: a late one of the life before is not chosen",
         "router MAC: the one of this life leaves, the late one is left",
         "router MAC: the late one leaves, the row goes",
