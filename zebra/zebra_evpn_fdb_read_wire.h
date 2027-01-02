@@ -28,6 +28,9 @@ struct zebra_dplane_ctx;
  */
 extern void zfdb_read_hosts(const struct interface *br_if, vlanid_t vid);
 
+/* Such a read of the bridge is due or under way: zebra can lack a host that it has */
+extern bool zfdb_read_open(const struct interface *br_if);
+
 /* A read of the forwarding table ended, behind its rows. One of another kind is passed over */
 extern void zfdb_read_ended(const struct zebra_dplane_ctx *ctx);
 

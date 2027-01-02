@@ -3831,9 +3831,13 @@ __typeof__(dplane_tagged_enqueue) __wrap_dplane_tagged_enqueue;
 /* The operations on the rows of MACs and neighbors that have no answer yet */
 static struct dplane_ctx_list_head asked;
 
+/* What was wished of the bridge's rows since the last check */
+static char bridge_asked[256];
+
 /* The bridge has one row of the MAC in a VLAN: on a VXLAN port, or none here */
 static void bridge_row_set(const struct dplane_fdb_br *br)
 {
+	static const char *const wants[] = { "none", "net", "access", "host", "release", "own" };
 	const struct zebra_if *zif;
 	unsigned int i, n = 0;
 
@@ -3844,6 +3848,8 @@ static void bridge_row_set(const struct dplane_fdb_br *br)
 			rows[n++] = rows[i];
 	}
 	nr_rows = n;
+	snprintfrr(bridge_asked + strlen(bridge_asked), sizeof(bridge_asked) - strlen(bridge_asked),
+		   "%s%s", *bridge_asked ? ", " : "", wants[br->op.wish.want]);
 	if (br->op.wish.want == ZFDB_BR_NET)
 		row_new(ROW_BRIDGE, if_lookup_by_index_per_ns(zebra_ns_get(), br->op.wish.port),
 			br->key.vlan);
@@ -4457,6 +4463,141 @@ static void ep_segment_rows(void)
 	vxlan_up(vx102, false);
 	check_base("segment: the last one went down", "none");
 	check("segment: it does not stay blocked then", ep_df(), "forwards");
+}
+
+/* How an instance ends what it has of the hosts and serves again before a turn of the rows */
+enum serves_again {
+	AGAIN_TENANT,
+	AGAIN_DEVICE,
+	AGAIN_DECLARED,
+	SERVES_AGAINS,
+};
+
+static const char *const serves_again_name[SERVES_AGAINS] = {
+	[AGAIN_TENANT] = "the SVI was in another tenant's VRF",
+	[AGAIN_DEVICE] = "the device was down",
+	[AGAIN_DECLARED] = "it was not declared",
+};
+static enum serves_again serves_again;
+static struct interface *ep_svi;
+
+/* The bridge domain on VLAN 11 of a bridge that filters, and its SVI */
+static void ep_vlan(void)
+{
+	ep_devices();
+	ep_declare(false, RED_BD("bd1", "101"));
+	ep_filters(701, RED_ID, true);
+	zebra_l2_vxlanif_update_access_vlan(if_lookup_by_name("ep101", VRF_DEFAULT), 11);
+	bridge = if_lookup_by_name("epbr701", RED_ID);
+	ep_svi = svi_new("svi11", 11, RED_ID, "10.1.0.254/24");
+	queue_settle();
+}
+
+static void ep_serves(bool serves)
+{
+	switch (serves_again) {
+	case AGAIN_TENANT:
+		if_update_to_new_vrf(ep_svi, serves ? RED_ID : BLUE_ID);
+		device_looked_at(ep_svi);
+		break;
+	case AGAIN_DEVICE:
+		ep_101.down = !serves;
+		link_message(&ep_101);
+		break;
+	case AGAIN_DECLARED:
+		declare_as("dc", "default", true, "", serves ? RED_BD("bd1", "101") : "");
+		break;
+	case SERVES_AGAINS:
+		break;
+	}
+}
+
+/* bgpd tells a host that a peer of the segment has too, or that the peer has it no more */
+static void shared_host(bool there, uint8_t flags)
+{
+	const struct ethaddr mac = host_mac(1);
+	struct ipaddr peer = { .ipa_type = IPADDR_V4, .ipaddr_v4.s_addr = inet_addr("192.0.2.99") };
+	const struct zserv *client = bgpd_session();
+	struct ipaddr no_ip = {};
+
+	if (there)
+		zebra_rib_queue_evpn_rem_macip_add(101, bgpd_life(101), &mac, &no_ip,
+						   ZEBRA_MACIP_TYPE_SYNC_PATH | flags, 0, 0, &peer,
+						   &ep_es->esi, &peer, client);
+	else
+		zebra_rib_queue_evpn_rem_macip_del(101, bgpd_life(101), &mac, &no_ip, &peer,
+						   client);
+	queue_settle();
+}
+
+static void check_bridge_asked(const char *what, const char *want)
+{
+	char name[160];
+
+	mac_rows_settle();
+	snprintfrr(name, sizeof(name), "silent host, %s: %s", serves_again_name[serves_again],
+		   what);
+	check(name, bridge_asked, want);
+	bridge_asked[0] = '\0';
+}
+
+/* Its hosts end and it serves again, no row has a turn in between */
+static void ep_serves_again(void)
+{
+	unsigned int first = sent_count();
+
+	ep_serves(false);
+	ep_serves(true);
+	check_told("silent host: the instance ended and serves", first, "end 101, start 101");
+}
+
+/*
+ * A host that does not speak again is found by the read of the kernel's rows
+ * alone. The rows have their turn behind the withdrawal, when the instance
+ * serves already and that read has not ended: its row has to stand then.
+ */
+static void silent_host_rows(void)
+{
+	ep_vlan();
+	ep_segment();
+	host_port = ep_es->zif->ifp;
+	host_reads_end(0);
+	mac_told(11, 1);
+	shared_host(true, 0);
+	check_bridge_asked("a peer of the segment has the host too", "access");
+
+	ep_serves_again();
+	check_bridge_asked("the row of the host is let go", "release");
+	mac_told(11, 1);
+	host_reads_end(0);
+	check_bgpd_has("silent host: the read brings it back", 101, "there: 02:00:00:00:01:01");
+	shared_host(true, 0);
+	check_bridge_asked("the peer has it too again", "access");
+
+	/* a peer that has not seen it itself comes and goes before the read: zebra ends no host */
+	ep_serves_again();
+	shared_host(true, ZEBRA_MACIP_TYPE_PROXY_ADVERT);
+	check_bridge_asked("the peer has it before the read", "release, access");
+	shared_host(false, 0);
+	check_bridge_asked("the peer has it no more, the row is left to the kernel", "host");
+}
+
+/* The same for a host behind a tunnel: nobody else takes its row away */
+static void remote_host_rows(void)
+{
+	static const char *const has = "VNI 101 on ep101, VLAN 11 on ep101, neighbor on svi11";
+
+	ep_vlan();
+	host_reads_end(0);
+	nr_rows = 0;
+	remote_host(101, true);
+	check_rows("remote host: the kernel has it", has);
+	ep_serves_again();
+	check_rows("remote host: its rows went with the instance", "");
+	remote_host(101, true);
+	check_rows("remote host: bgpd tells it again while the hosts are read", has);
+	remote_host(101, false);
+	check_rows("remote host: and takes it back, before the read has ended", "");
 }
 
 /* The address of the last base goes with its bridge, in one message. */
@@ -5346,6 +5487,10 @@ int main(int argc, char **argv)
 	in_child("segment, no bgpd: ran to the end", ep_segment_rows);
 	ep_no_bgpd = false;
 	in_child("segment moves: ran to the end", ep_segment_move_rows);
+	for (serves_again = 0; serves_again < SERVES_AGAINS; serves_again++) {
+		in_child("silent host: ran to the end", silent_host_rows);
+		in_child("remote host: ran to the end", remote_host_rows);
+	}
 	in_child("segment's port: ran to the end", segment_port_rows);
 	in_child("renamed bond: ran to the end", segment_rename_rows);
 	rename_to_segment = true;

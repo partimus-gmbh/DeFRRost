@@ -28,6 +28,7 @@ CASES = [
     "wish: every value of what it is made of",
     "message: every one, operation that is out and place of the MAC",
     "words: three wishes in any order, a FIB has the last one",
+    "ends: a host that is gone and one that is silent",
     "orders: each that is written down",
     "faults: each is found, by the check it is meant for",
     "all: three segments, a host and a flush",
@@ -37,6 +38,7 @@ CASES = [
     "all: the MAC of a router, a sticky one and the stop",
     "all: answers that do not come",
     "all: bgpd is away, a VNI without a VLAN, a restart",
+    "all: an instance that serves again, and a read that is refused",
     "all: filtering, a refresh and the stop",
 ]
 

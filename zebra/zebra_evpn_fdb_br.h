@@ -19,6 +19,12 @@
  *   the operation makes of the row, so it ends nothing. A read, whose rows
  *   pass the messages that wait, is asked again.
  *
+ * A MAC that zebra lacks is no host that is gone: an instance that serves
+ * again has forgotten its hosts, and the kernel's rows are how it finds them.
+ * So zebra deletes a row on an access port only if it knows that the host
+ * ended, see zfdb_br_host_ended(). Any other one it lets go and reads: the
+ * host is known again, or the row ages.
+ *
  * The object and the table are those of zebra_evpn_fdb_obj.h.
  *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
@@ -75,6 +81,8 @@ struct zfdb_br_wish {
 	bool inactive : 1;
 	/* release: zebra has a host on a port that is not in the bridge. It is gone */
 	bool host_gone : 1;
+	/* release: zebra does not know whose row it leaves on an access port, and reads it */
+	bool unread : 1;
 	/* net, access and host */
 	union {
 		struct zfdb_br_place;
@@ -89,6 +97,10 @@ struct zfdb_br_wish {
 struct zfdb_br_claim {
 	/* the instance is there. Its place is none if it has not the MAC */
 	bool there;
+	/* it had the MAC and has not any more, see zfdb_br_host_ended() */
+	bool ended;
+	/* a read of the bridge is due or under way, the host can be in it */
+	bool reads;
 	enum zfdb_dev_place place;
 	/* its VXLAN port */
 	struct zfdb_br_place vxlan;
@@ -404,6 +416,8 @@ struct zfdb_br_obj {
 	struct zfdb_br_place unlearn;
 	struct zfdb_br_place unlearn_out;
 	struct zfdb_br_wish sent;
+	/* the service of the L2 instance that a row was last wished in, 0: none since the last read */
+	uint32_t service;
 	/* the caller sets it to what zfdb_br_do tells, once the operation is queued */
 	struct zfdb_br_told told;
 };
@@ -417,6 +431,13 @@ extern bool zfdb_br_places_hold(struct zfdb_br_obj *obj,
 				bool (*holds)(void *arg, const struct zfdb_br_place *place),
 				void *arg);
 
+/*
+ * Whether the host of a MAC that the L2 instance lacks has ended: zebra had it
+ * while the instance served as it does now, and has heard since all that the
+ * kernel said of the row.
+ */
+extern bool zfdb_br_host_ended(const struct zfdb_br_obj *obj, uint32_t service);
+
 struct zfdb_br_event {
 	union {
 		struct zfdb_event;
@@ -428,6 +449,8 @@ struct zfdb_br_event {
 	/* send, pass and stop: the wish, and the VXLAN ports of the L2 and the L3 instance */
 	struct zfdb_br_wish wish;
 	ifindex_t vxlan[ZFDB_BR_BEFORE];
+	/* and the service of the L2 instance, 0 without one */
+	uint32_t service;
 	bool shared;
 	bool port_lives;
 	/*
@@ -479,10 +502,11 @@ struct zfdb_br_calls {
 	bool (*holds)(void *arg, const struct zfdb_key *key, const struct zfdb_br_place *place);
 	/*
 	 * What a sending is made of, from today's tables: the wish, whether the
-	 * key is asleep and why, the VXLAN ports of its instances, and whether
-	 * the device's row that was told is told of elsewhere
+	 * key is asleep and why, the VXLAN ports and the service of its
+	 * instances, and whether the device's row that was told is told of
+	 * elsewhere
 	 */
-	void (*wish)(void *arg, const struct zfdb_key *key, const struct zfdb_br_told *told,
+	void (*wish)(void *arg, const struct zfdb_key *key, const struct zfdb_br_obj *obj,
 		     struct zfdb_br_event *send);
 	/* whether the key has no VLAN and the bridge filters, asked for one with a gateway's record */
 	bool (*no_vlan)(void *arg, const struct zfdb_key *key);

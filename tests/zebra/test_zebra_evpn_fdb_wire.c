@@ -1009,7 +1009,7 @@ static void router_mac(void)
 	router_mac_told(zl3vni, &addr, 7, true);
 	check("a route gives a router MAC", "dev .7, br net", ".7", "none");
 	router_mac_told(zl3vni, &addr, 7, false);
-	check("the route takes it back", "br none, dev none", "none", "none");
+	check("the route takes it back", "br release, dev none", "none", "none");
 	router_mac_told(zl3vni, &addr, 7, true);
 	check("a route gives one again", "dev .7, br net", ".7", "none");
 	vlan_shared(zl3vni->binding, true);
@@ -1017,7 +1017,7 @@ static void router_mac(void)
 	vlan_shared(zl3vni->binding, false);
 	check("one L3VNI alone is left on it", "dev .7, br net", ".7", "none");
 	zl3vni_remote_flush(zl3vni);
-	check("the L3 instance forgets its router MACs", "br none, dev none", "none", "none");
+	check("the L3 instance forgets its router MACs", "br release, dev none", "none", "none");
 	router_mac_told(zl3vni, &addr, 7, true);
 	check("a route gives one once more", "dev .7, br net", ".7", "none");
 	l3_on_vxlan(zl3vni, NULL);
