@@ -304,14 +304,16 @@ def test_mode_changes_during_the_wait(tgen, commits):
 
 
 def test_zebra_restarts_during_the_wait(tgen):
-    "zebra starts again during the wait and hears of its end."
+    """zebra starts again during the wait. It says that it kept nothing, so
+    there is nothing to protect: the wait ends without r2's End-of-RIB, and
+    zebra hears of its end."""
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
     restarter(tgen, "instances")
     waiting_bgpd(tgen)
     restart_zebra(r1)
-    expect(deferred(r1, net_of(1)), "the wait is over too early", count=5)
-    r2_end_of_rib(r2, True)
+    expect(selected(r1, net_of(1)), "waits at a zebra that kept nothing", count=30)
     expect(selected(r1, RED_KEPT, "RED"), "RED's import", count=30)
+    r2_end_of_rib(r2, True)
     expect(r1_holds(r1, SIZE, gone=True), "after the wait", count=60)
     expect(zebra_complete(r1, "default", ("ipv4", "l2vpn")), "its end", count=20)
 
