@@ -87,13 +87,13 @@ def into_table(r1, table):
     "r1 puts the IPv4 routes of r2 into table."
     action = policy_model.action("table", table)
     entry = policy_model.entry(10, "permit", actions=[action])
-    lib = {"route-map": [policy_model.route_map("table", entry)]}
+    maps = policy_model.route_maps(policy_model.route_map("table", entry))
     family = {"ipv4-unicast": {"import-route-map": "table"}}
     neighbor = {"address": "192.168.1.2", "address-family": family}
     edits_ok(
         r1,
         [
-            ("merge", policy_model.ROUTE_MAPS, {policy_model.ROUTE_MAP: lib}),
+            ("merge", policy_model.ROUTE_MAPS, maps),
             ("merge", DEFAULT_BGP, {"frr-bgp:bgp": {"neighbor": [neighbor]}}),
         ],
     )

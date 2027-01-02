@@ -40,10 +40,9 @@ def tgen(request):
     tgen.stop_topology()
 
 
-def access_list_entry(rule):
+def access_list_entry(**rule):
     "The data of access-list test with entry 1 permitting rule."
-    entry = {"sequence": 1, "action": "permit"}
-    entry.update(rule)
+    entry = policy_model.entry(1, "permit", **rule)
     return policy_model.filters(
         access_lists=[policy_model.access_list("ipv4", "test", entry)]
     )
@@ -55,7 +54,7 @@ def test_access_list_config_ordering(tgen):
 
     r1 = tgen.gears["r1"]
 
-    edit_ok(r1, "merge", policy_model.FILTERS, access_list_entry({"host": "10.0.0.1"}))
+    edit_ok(r1, "merge", policy_model.FILTERS, access_list_entry(host="10.0.0.1"))
     output = r1.vtysh_cmd("show ip access-list test json")
     got = json.loads(output)
     expected = json.loads(
@@ -74,7 +73,7 @@ def test_access_list_config_ordering(tgen):
         r1,
         "merge",
         policy_model.FILTERS,
-        access_list_entry({"ipv4-prefix": "10.0.0.0/8"}),
+        access_list_entry(ipv4_prefix="10.0.0.0/8"),
     )
     output = r1.vtysh_cmd("show ip access-list test json")
     got = json.loads(output)

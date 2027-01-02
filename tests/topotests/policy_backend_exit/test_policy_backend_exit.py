@@ -48,7 +48,7 @@ DAEMON_ARGS = {"bgpd": "--model"}
 LIST_HOLDERS = ["zebra"] + DAEMONS
 
 FILTER = policy_model.FILTERS
-EMPTIED_ENTRY = FILTER + "/access-list[type='ipv4'][name='EMPTIED']/entry[sequence='5']"
+EMPTIED_ENTRY = policy_model.at_access_list("ipv4", "EMPTIED", 5)
 
 # The line of a memory report at exit (lib/memory.c, log_memstats()).
 MEMSTATS_REPORT = "showing active allocations in memory group"

@@ -60,9 +60,7 @@ def router(tgen):
 
 def route_maps(router):
     "The names of the route-maps in mgmtd's running data."
-    return [
-        m["name"] for m in running(router, policy_model.ROUTE_MAP).get("route-map", [])
-    ]
+    return policy_model.names(running(router, policy_model.ROUTE_MAP), "route-map")
 
 
 def import_filter():

@@ -47,17 +47,11 @@ def set_metric_in_running(router, rmap, sequence):
     running configuration, None if the map, the entry or its set-metric is
     not there."""
     tree = datastore(router, "running", policy_model.ROUTE_MAPS)
-    for rm in tree.get(policy_model.ROUTE_MAP, {}).get("route-map", []):
-        if rm["name"] != rmap:
-            continue
-        for entry in rm.get("entry", []):
-            if entry["sequence"] != sequence:
-                continue
-            for action in entry.get("set-action", []):
-                # mgmtd prints an identity of the list's own module bare
-                if action["action"].split(":")[-1] == "set-metric":
-                    return policy_model.value_of(action)
-    return None
+    entry = policy_model.entry_at(tree, "route-map", rmap, sequence)
+    if entry is None:
+        return None
+    values = policy_model.action_values(entry, "set-metric")
+    return values[0] if values else None
 
 
 #####################################################

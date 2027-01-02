@@ -97,7 +97,7 @@ def test_list_edit_changes_labels(tgen):
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
     native_edit_ok(r2, "merge", "/", adv((10, SECOND)))
     assert wait_labels(r1, [FIRST, SECOND], []) is None
-    native_edit_ok(r2, "remove", ADV_XPATH + "/entry[sequence='10']")
+    native_edit_ok(r2, "remove", policy_model.at_access_list("ipv4", "ADV", 10))
     assert wait_labels(r1, [FIRST], [SECOND]) is None
 
 

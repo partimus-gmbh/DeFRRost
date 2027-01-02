@@ -138,16 +138,8 @@ def classic(router, text):
     config(router, "configure terminal\n" + text)
 
 
-def bgp_set(action, leaf, value):
-    "A set-action of bgpd's route-map clauses (frr-bgp-route-map)."
-    return policy_model.change(
-        "frr-bgp-route-map:" + action, {"frr-bgp-route-map:" + leaf: value}
-    )
-
-
 def policy(router, route_maps, prefix_lists=()):
-    """Merge route_maps and prefix_lists (entries of frr-route-map's and
-    frr-filter's lists) into router's mgmtd in one commit. Every daemon of
+    """Merge route_maps and prefix_lists (of lib/policy_model.py) into router's mgmtd in one commit. Every daemon of
     router, a classic bgpd too, takes its policy from there."""
     edits = []
     if prefix_lists:

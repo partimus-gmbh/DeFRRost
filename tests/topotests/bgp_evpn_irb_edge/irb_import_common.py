@@ -54,7 +54,6 @@ BROADCAST = "ff:ff:ff:ff:ff:ff"
 # tunnel types of the encapsulation community
 RESERVED, GRE, VXLAN, MPLS = 0, 2, 8, 10
 
-ROUTE_MAPS = policy_model.ROUTE_MAP
 IMPORT_MAP = "address-family/l2vpn-evpn/import-route-map"
 
 # what new_hosts() and new_prefixes() gave out, for each test file: its topology is new
@@ -271,27 +270,21 @@ def import_map():
     name = "set-at-import"
 
     def bind(route_type, *sets):
-        kind = "frr-bgp-route-map:evpn-route-type"
         entries = [
             policy_model.entry(
                 10 * number,
                 "permit",
                 exit_policy="next",
-                matches=[policy_model.condition(kind, {kind: route_type})],
-                actions=[
-                    policy_model.change(
-                        "frr-bgp-route-map:set-" + leaf,
-                        {"frr-bgp-route-map:" + leaf: value},
-                    )
-                ],
+                matches=[policy_model.match("evpn-route-type", route_type)],
+                actions=[policy_model.action("set-" + leaf, value)],
             )
             for number, (leaf, value) in enumerate(sets, 1)
         ]
-        entries.append({"sequence": 1000, "action": "permit"})
+        entries.append(policy_model.entry(1000, "permit"))
         edit_ok(
             leaf2(),
             "merge",
-            "/" + ROUTE_MAPS,
+            policy_model.ROUTE_MAPS,
             policy_model.route_maps(policy_model.route_map(name, *entries)),
         )
         family = {"l2vpn-evpn": {"import-route-map": name}}
@@ -301,4 +294,4 @@ def import_map():
 
     yield bind
     neighbor_set(leaf2(), INJ_IP, IMPORT_MAP, None)
-    edit_ok(leaf2(), "delete", "/%s/route-map[name='%s']" % (ROUTE_MAPS, name))
+    edit_ok(leaf2(), "delete", policy_model.at_route_map(name))

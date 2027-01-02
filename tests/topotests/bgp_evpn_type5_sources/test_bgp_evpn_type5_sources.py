@@ -270,8 +270,9 @@ def test_suppress_map(tgen, family):
     for prefix in (first, second):
         announce(tgen.gears["c1"], prefix)
         exported(tgen, prefix)
-    prefix_list = policy_model.prefix_list(family.name, "SUPPRESS")
-    prefix_list["entry"].append(policy_model.prefix(5, "permit", first))
+    prefix_list = policy_model.prefix_list(
+        family.name, "SUPPRESS", policy_model.prefix(5, "permit", first)
+    )
     edit_ok(
         r1,
         "merge",

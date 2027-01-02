@@ -28,7 +28,8 @@ from lib.common_config import (
     reset_config_on_routers,
     start_topology,
 )
-from lib.policy_model import BGP_POLICY, FILTER, ROUTE_MAP, identity, running
+from lib import policy_model
+from lib.policy_model import running
 from lib.topojson import build_config_from_json, create_tgen_from_json
 from munet.testing.util import retry
 
@@ -80,23 +81,21 @@ def wait_ospfd_map(router, name, present):
     return None if (name in maps) == present else "ospfd shows %s" % maps
 
 
-def entries(router, module, kind, name):
+def entries(router, kind, name):
     "The entries of list or map name in mgmtd's running data, None for none."
-    for obj in running(router, module).get(kind, []):
-        if obj["name"] == name:
-            return obj.get("entry", [])
-    return None
+    data = running(router, policy_model.KINDS[kind])
+    return policy_model.entries(data, kind, name)
 
 
-def sequences(router, module, kind, name):
-    found = entries(router, module, kind, name)
-    return None if found is None else sorted(e["sequence"] for e in found)
+def sequences(router, kind, name):
+    data = running(router, policy_model.KINDS[kind])
+    return policy_model.sequences(data, kind, name)
 
 
 def test_the_build_reaches_ospfd(tgen):
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
-    assert sequences(r1, FILTER, "prefix-list", "PL") == [10]
-    assert sequences(r1, ROUTE_MAP, "route-map", "RM") == [10]
+    assert sequences(r1, "prefix-list", "PL") == [10]
+    assert sequences(r1, "route-map", "RM") == [10]
     assert wait_ospfd_map(r1, "RM", True) is None
     assert wait_externals(r2, {ONE: "N E2"}) is None
 
@@ -113,7 +112,7 @@ def test_the_helpers_change_the_policy(tgen):
         }
     }
     assert create_prefix_lists(tgen, plist) is True
-    assert sequences(r1, FILTER, "prefix-list", "PL") == [10, 20]
+    assert sequences(r1, "prefix-list", "PL") == [10, 20]
     assert wait_externals(r2, {ONE: "N E2", TWO: "N E2"}) is None
 
     # a clause more for the entry: the match and the metric stay
@@ -127,11 +126,11 @@ def test_the_helpers_change_the_policy(tgen):
         }
     }
     assert create_route_maps(tgen, rmap) is True
-    (entry,) = entries(r1, ROUTE_MAP, "route-map", "RM")
-    assert len(entry["match-condition"]) == 1
-    assert sorted(identity(c["action"]) for c in entry["set-action"]) == [
-        "frr-ospf-route-map:metric-type",
-        "frr-route-map:set-metric",
+    (entry,) = entries(r1, "route-map", "RM")
+    assert len(policy_model.match_names(entry)) == 1
+    assert sorted(policy_model.action_names(entry)) == [
+        policy_model.action_name("metric-type"),
+        policy_model.action_name("set-metric"),
     ]
     assert wait_externals(r2, {ONE: "N E1", TWO: "N E1"}) is None
 
@@ -149,7 +148,7 @@ def test_the_helpers_change_the_policy(tgen):
             }
         }
         assert create_bgp_community_lists(tgen, clist) is True
-    assert sequences(r1, BGP_POLICY, "community-list", "C") == [5, 10]
+    assert sequences(r1, "community-list", "C") == [5, 10]
 
 
 def test_the_helpers_delete_the_policy(tgen):
@@ -171,7 +170,7 @@ def test_the_helpers_delete_the_policy(tgen):
         }
     }
     assert create_prefix_lists(tgen, plist) is True
-    assert sequences(r1, FILTER, "prefix-list", "PL") == [10]
+    assert sequences(r1, "prefix-list", "PL") == [10]
     assert wait_externals(r2, {ONE: "N E1"}) is None
 
     for value, left in (("1:1", [10]), ("2:2", None)):
@@ -189,10 +188,10 @@ def test_the_helpers_delete_the_policy(tgen):
             }
         }
         assert create_bgp_community_lists(tgen, clist) is True
-        assert sequences(r1, BGP_POLICY, "community-list", "C") == left
+        assert sequences(r1, "community-list", "C") == left
 
     assert delete_route_maps(tgen, {"r1": {"route_maps": ["RM"]}}) is True
-    assert entries(r1, ROUTE_MAP, "route-map", "RM") is None
+    assert entries(r1, "route-map", "RM") is None
     assert wait_ospfd_map(r1, "RM", False) is None
     assert wait_externals(r2, {}) is None
 
@@ -204,17 +203,15 @@ def test_a_refused_input_is_returned(tgen):
     }
     result = create_route_maps(tgen, rmap)
     assert result is not True and "not built" in result, result
-    assert entries(r1, ROUTE_MAP, "route-map", "BAD") is None
+    assert entries(r1, "route-map", "BAD") is None
 
 
 def test_a_reset_brings_the_build_back(tgen):
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
     reset_config_on_routers(tgen)
-    assert sequences(r1, FILTER, "prefix-list", "PL") == [10]
-    (entry,) = entries(r1, ROUTE_MAP, "route-map", "RM")
-    assert [identity(c["action"]) for c in entry["set-action"]] == [
-        "frr-route-map:set-metric"
-    ]
+    assert sequences(r1, "prefix-list", "PL") == [10]
+    (entry,) = entries(r1, "route-map", "RM")
+    assert policy_model.action_names(entry) == [policy_model.action_name("set-metric")]
     assert wait_ospfd_map(r1, "RM", True) is None
     assert wait_externals(r2, {ONE: "N E2"}) is None
 

@@ -306,11 +306,11 @@ def _start(tenant):
 def _set(pe2, tenant, number, action, value):
     "pe2 sends its route of number in tenant with the value of action"
     entry = policy_model.entry(
-        10, "permit", actions=[policy_model.change(action, value)]
+        10, "permit", actions=[policy_model.action(action, value)]
     )
     name = "%s-%d" % (tenant, number)
-    route_map = {"route-map": [policy_model.route_map(name, entry)]}
-    edit_ok(pe2, "merge", RMAP, {policy_model.ROUTE_MAP: route_map})
+    route_maps = policy_model.route_maps(policy_model.route_map(name, entry))
+    edit_ok(pe2, "merge", RMAP, route_maps)
 
 
 def _metric(pe1, tenant, number):
@@ -323,8 +323,7 @@ def _metric(pe1, tenant, number):
 
 
 def _change_metric(pe1, pe2, tenant, number, metric):
-    value = {"value": metric}
-    _set(pe2, tenant, number, "frr-route-map:set-metric", value)
+    _set(pe2, tenant, number, "set-metric", metric)
     _expect(
         functools.partial(_metric, pe1, tenant, number),
         metric,
@@ -360,8 +359,7 @@ def test_metric_changes(tenant):
 @both_tenants
 def test_community_changes(tenant):
     pe1, pe2 = _start(tenant)
-    value = {"frr-bgp-route-map:community-string": "65000:77"}
-    _set(pe2, tenant, 2, "frr-bgp-route-map:set-community", value)
+    _set(pe2, tenant, 2, "set-community", "65000:77")
     _expect(
         lambda: [p.get("community", {}).get("string") for p in _paths(pe1, tenant)],
         ["65000:77"],

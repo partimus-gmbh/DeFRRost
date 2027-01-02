@@ -101,14 +101,11 @@ def red(evpn):
 def deny_map(name, plist, kind="ipv4", sets=None):
     """The route-map name: entry 10 denies what the prefix-list plist of
     kind matches, entry 20 permits the rest with the set clauses sets."""
-    condition = policy_model.condition(
-        "frr-route-map:%s-prefix-list" % kind, {"list-name": plist}
-    )
-    permit = {"sequence": 20, "action": "permit"}
-    if sets:
-        permit["set-action"] = sets
+    condition = policy_model.match("%s-prefix-list" % kind, plist)
     return policy_model.route_map(
-        name, policy_model.entry(10, "deny", matches=[condition]), permit
+        name,
+        policy_model.entry(10, "deny", matches=[condition]),
+        policy_model.entry(20, "permit", actions=sets),
     )
 
 
@@ -141,7 +138,7 @@ POLICY = policy_model.together(
 
 
 def map_xpath(name):
-    return RMAP + "/route-map[name='%s']" % name
+    return policy_model.at_route_map(name)
 
 
 def add_l3vni(router, vni, vrf):
@@ -401,7 +398,7 @@ def test_set_clause_kept_across_exports(tgen):
     native_edit_ok(r1, "merge", "/", policy_model.route_maps(entry))
     expect(nets_at_r2(tgen, [NET1, NET6_1, NET6_3]), "COMM with entry 30")
     expect(community_at_r2(tgen, NET1, COMMUNITY), "community with entry 30")
-    native_edit_ok(r1, "remove", map_xpath("COMM") + "/entry[sequence='30']")
+    native_edit_ok(r1, "remove", policy_model.at_route_map("COMM", 30))
     expect(nets_at_r2(tgen, [NET1, NET6_1, NET6_3]), "COMM without entry 30")
     expect(community_at_r2(tgen, NET1, COMMUNITY), "community without entry 30")
 

@@ -63,22 +63,18 @@ WARN = (
 )
 
 
-def list_xpath(kind, name):
-    "The xpath of the IPv4 list kind (prefix-list, access-list) name."
-    return "%s/%s[type='ipv4'][name='%s']" % (policy_model.FILTERS, kind, name)
+def list_xpath(kind, name, sequence=None):
+    "The xpath of the IPv4 list kind (prefix-list, access-list) name or its entry."
+    return policy_model.at_filter_list(kind, "ipv4", name, sequence)
 
 
 def list_entry(kind, name, sequence, prefix, action="permit"):
     """Entry sequence of the IPv4 list kind name as model data: prefix
     "any" for an access-list entry that matches every prefix."""
-    entry = {"sequence": sequence, "action": action}
-    if prefix == "any":
-        entry["any"] = [None]
-    else:
-        entry["ipv4-prefix"] = prefix
-    return {
-        policy_model.FILTER: {kind: [{"type": "ipv4", "name": name, "entry": [entry]}]}
-    }
+    entry = policy_model.prefix(sequence, action, prefix)
+    return policy_model.of_kind(
+        kind, policy_model.filter_list(kind, "ipv4", name, entry)
+    )
 
 
 @pytest.fixture(scope="module")
@@ -263,7 +259,7 @@ def test_foreign_clause_never_matches(tgen):
     assert rule is not None, "ospfd has no entry 5 of RS"
     assert rule.get("inactiveClauses") == [
         {
-            "clause": "frr-zebra-route-map:src-address",
+            "clause": policy_model.action_name("src-address"),
             "reason": "not applied by this daemon",
         }
     ], rule
@@ -352,10 +348,9 @@ def without_policy(text, maps=None):
         doc.pop(policy_model.ROUTE_MAP, None)
         doc.pop(policy_model.FILTER, None)
     else:
-        rmaps = doc.get(policy_model.ROUTE_MAP, {}).get("route-map", [])
-        kept = [rmap for rmap in rmaps if rmap["name"] not in maps]
-        assert len(kept) < len(rmaps), "no route-map of %s in %s" % (maps, text)
-        doc[policy_model.ROUTE_MAP]["route-map"] = kept
+        there = policy_model.names(doc, "route-map")
+        assert set(there) & set(maps), "no route-map of %s in %s" % (maps, text)
+        policy_model.drop(doc, "route-map", *maps)
     if not doc:
         return head
     return head + DIVIDER + "\n" + json.dumps(doc, indent=2) + "\n"
@@ -414,9 +409,7 @@ def test_replacement_interrupted_then_commit(tgen):
     assert wait_ospfd_map(r1, "RS", True) is None
     assert wait_ospfd_map(r1, "RC", True) is None
     assert wait_externals(r2, "1.1.1.1", [A, B, C, LO1], [Z, E, LO2]) is None
-    native_edit_ok(
-        r1, "remove", list_xpath("prefix-list", "PL") + "/entry[sequence='20']"
-    )
+    native_edit_ok(r1, "remove", list_xpath("prefix-list", "PL", 20))
     assert wait_externals(r2, "1.1.1.1", [B, C, LO1], [A, Z, E, LO2]) is None
 
 

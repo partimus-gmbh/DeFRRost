@@ -545,7 +545,7 @@ FULL_LINES = [
     "deletions,want",
     [
         pytest.param(
-            [POLICY + "/as-path-list[name='A']"],
+            [policy_model.at_as_path_list("A")],
             {
                 BASE_KEY: INSTANCE,
                 **policy_model.bgp_lists(as_path=[LIST_B], community_alias=[ALIAS]),

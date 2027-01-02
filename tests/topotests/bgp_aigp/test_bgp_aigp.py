@@ -403,19 +403,17 @@ def test_bgp_aigp_running_config():
     ), "r7, neighbor 192.168.7.101 aigp not in running: {}".format(bgp)
 
     running = datastore(r7, "running", policy_model.ROUTE_MAPS)
-    metrics = {
-        (rmap["name"], entry["sequence"]): policy_model.value_of(action).get(
-            "frr-bgp-route-map:aigp-metric"
+    for sequence, value in ((10, "igp-metric"), (20, "72")):
+        entry = policy_model.entry_at(running, "route-map", "rmap", sequence)
+        assert entry is not None, "r7, rmap {} not in running: {}".format(
+            sequence, running
         )
-        for rmap in running[policy_model.ROUTE_MAP]["route-map"]
-        for entry in rmap.get("entry", [])
-        for action in entry.get("set-action", [])
-        if action["action"] == "frr-bgp-route-map:aigp-metric"
-    }
-    for key, value in ((("rmap", 10), "igp-metric"), (("rmap", 20), "72")):
-        assert (
-            metrics.get(key) == value
-        ), "r7, {} set aigp-metric {} not in running: {}".format(key, value, metrics)
+        want = policy_model.value_of(policy_model.action("aigp-metric", value))
+        assert policy_model.action_values(entry, "aigp-metric") == [
+            want
+        ], "r7, rmap {} set aigp-metric {} not in running: {}".format(
+            sequence, value, entry
+        )
     assert not neighbors["192.168.7.102"].get(
         "aigp"
     ), "r7, neighbor 192.168.7.102 aigp in running: {}".format(bgp)

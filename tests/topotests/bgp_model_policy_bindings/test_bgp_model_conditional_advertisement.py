@@ -77,11 +77,25 @@ def tgen(request):
     tgen.stop_topology()
 
 
-def route_map(name, plist_name):
-    "Route-map name: entry 10 permits what the IPv4 prefix-list plist_name matches."
+def route_map(name, plist_name, *sets):
+    """Route-map name: entry 10 permits what the IPv4 prefix-list plist_name
+    matches, with the set actions sets."""
     condition = policy_model.match("ipv4-prefix-list", plist_name)
-    entry = policy_model.entry(10, "permit", matches=[condition])
+    entry = policy_model.entry(
+        10, "permit", matches=[condition], actions=list(sets) or None
+    )
     return policy_model.route_map(name, entry)
+
+
+def deny_then_permit(name, plist_name):
+    "Route-map name: what plist_name matches is denied, the rest permitted."
+    return policy_model.route_map(
+        name,
+        policy_model.entry(
+            10, "deny", matches=[policy_model.match("ipv4-prefix-list", plist_name)]
+        ),
+        policy_model.entry(20, "permit"),
+    )
 
 
 def prefix_list(name, prefix):
@@ -244,10 +258,10 @@ def test_conditional_advertisement(tgen):
             (remove(COND), ALL, ALL),
             (
                 remove(
-                    RMAP + "/route-map[name='ADV']",
-                    RMAP + "/route-map[name='COND']",
-                    FILTER + "/prefix-list[type='ipv4'][name='PA']",
-                    FILTER + "/prefix-list[type='ipv4'][name='PC']",
+                    policy_model.at_route_map("ADV"),
+                    policy_model.at_route_map("COND"),
+                    policy_model.at_prefix_list("ipv4", "PA"),
+                    policy_model.at_prefix_list("ipv4", "PC"),
                 ),
                 ALL,
                 ALL,
@@ -287,8 +301,7 @@ def test_the_sets_of_the_advertise_map(tgen):
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1 = tgen.gears["r1"]
-    adv = route_map("ADV", "PA")
-    adv["entry"][0]["set-action"] = [policy_model.action("set-community", "65000:1")]
+    adv = route_map("ADV", "PA", policy_model.action("set-community", "65000:1"))
     data = policy_model.route_maps(adv, route_map("COND", "PC"))
     data.update(lists(prefix_list("PA", B), prefix_list("PC", A)))
     pair = {
@@ -303,10 +316,10 @@ def test_the_sets_of_the_advertise_map(tgen):
     wait_prefixes(tgen.gears["r3"], ALL)
     remove(
         COND,
-        RMAP + "/route-map[name='ADV']",
-        RMAP + "/route-map[name='COND']",
-        FILTER + "/prefix-list[type='ipv4'][name='PA']",
-        FILTER + "/prefix-list[type='ipv4'][name='PC']",
+        policy_model.at_route_map("ADV"),
+        policy_model.at_route_map("COND"),
+        policy_model.at_prefix_list("ipv4", "PA"),
+        policy_model.at_prefix_list("ipv4", "PC"),
     )(tgen)
     assert wait_communities(tgen.gears["r3"], B, None) is None
 
@@ -386,9 +399,7 @@ def test_advertised_routes_outlast_announcements(tgen):
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1, r3 = tgen.gears["r1"], tgen.gears["r3"]
-    out = route_map("OUT", "PA")
-    out["entry"][0]["action"] = "deny"
-    out["entry"].append({"sequence": 20, "action": "permit"})
+    out = deny_then_permit("OUT", "PA")
     maps = [out, route_map("ADV", "PA"), route_map("COND", "PC")]
     data = policy_model.route_maps(*maps)
     data.update(lists(prefix_list("PA", B), prefix_list("PC", ABSENT)))
@@ -481,10 +492,10 @@ def test_condition_met_by_a_local_route(tgen):
             (
                 remove(
                     COND,
-                    RMAP + "/route-map[name='ADV']",
-                    RMAP + "/route-map[name='COND']",
-                    FILTER + "/prefix-list[type='ipv4'][name='PA']",
-                    FILTER + "/prefix-list[type='ipv4'][name='PC']",
+                    policy_model.at_route_map("ADV"),
+                    policy_model.at_route_map("COND"),
+                    policy_model.at_prefix_list("ipv4", "PA"),
+                    policy_model.at_prefix_list("ipv4", "PC"),
                 ),
                 ALL,
                 ALL,

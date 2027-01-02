@@ -949,18 +949,14 @@ def _plist(afi, name, prefix):
 def _entry(seq, action, plist=None, afi="ipv4", prepend=None, exclude=None):
     """A route-map entry: match the prefix-list plist of afi, set as-path
     prepend or exclude."""
-    entry = {"sequence": seq, "action": action}
+    matches = actions = None
     if plist:
-        entry["match-condition"] = [
-            policy_model.condition(
-                "frr-route-map:%s-prefix-list" % afi, {"list-name": plist}
-            )
-        ]
+        matches = [policy_model.match("%s-prefix-list" % afi, plist)]
     if prepend:
-        entry["set-action"] = [policy_model.action("as-path-prepend", prepend)]
+        actions = [policy_model.action("as-path-prepend", prepend)]
     if exclude:
-        entry["set-action"] = [policy_model.action("as-path-exclude", exclude)]
-    return entry
+        actions = [policy_model.action("as-path-exclude", exclude)]
+    return policy_model.entry(seq, action, matches=matches, actions=actions)
 
 
 def _policy_add(router, prefix_lists, route_maps):

@@ -42,9 +42,8 @@ def join_filter(name, family, prefix_list):
             10,
             "permit",
             matches=[
-                policy_model.condition(
-                    "frr-pim-route-map:%s-multicast-group-prefix-list" % family,
-                    {"frr-pim-route-map:list-name": prefix_list},
+                policy_model.match(
+                    "%s-multicast-group-prefix-list" % family, prefix_list
                 )
             ],
         ),
@@ -64,8 +63,8 @@ def map_xpath(name):
     return policy_model.at_route_map(name)
 
 
-def list_xpath(family, name):
-    return policy_model.at_prefix_list(family, name)
+def list_xpath(family, name, sequence=None):
+    return policy_model.at_prefix_list(family, name, sequence)
 
 
 @pytest.fixture(scope="module")
@@ -150,8 +149,8 @@ def test_list_edit_changes_joins(tgen):
     )
     for family in (V4, V6):
         assert wait_joins(r2, family, family[2:], []) is None
-    native_edit_ok(r2, "remove", list_xpath("ipv4", "PL") + "/entry[sequence='10']")
-    native_edit_ok(r2, "remove", list_xpath("ipv6", "PL6") + "/entry[sequence='10']")
+    native_edit_ok(r2, "remove", list_xpath("ipv4", "PL", 10))
+    native_edit_ok(r2, "remove", list_xpath("ipv6", "PL6", 10))
     for family in (V4, V6):
         assert wait_joins(r2, family, [family[2]], [family[3]]) is None
 
@@ -184,8 +183,8 @@ def test_bound_boundary_list_removed_denies(tgen):
     r2 = tgen.gears["r2"]
     native_edit_ok(r2, "remove", list_xpath("ipv4", "BND"))
     assert wait_joins(r2, V4, [], V4[2:]) is None
-    bnd = prefix_list("ipv4", "BND", (5, "224.0.0.0/4"))
-    bnd["entry"][0]["ipv4-prefix-length-lesser-or-equal"] = 32
+    entry = policy_model.prefix(5, "permit", "224.0.0.0/4", le=32)
+    bnd = policy_model.prefix_list("ipv4", "BND", entry)
     native_edit_ok(r2, "merge", "/", policy_model.filters(prefix_lists=[bnd]))
     assert wait_joins(r2, V4, [V4[2]], [V4[3]]) is None
 

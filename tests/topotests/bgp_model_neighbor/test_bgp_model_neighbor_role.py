@@ -37,6 +37,7 @@ sys.path.append(CWD)
 
 # pylint: disable=C0413
 from identity_lib import clear, path_has, refused_by, reopened, start_dual_stack
+from lib import policy_model
 from lib.mgmt_edit import config_loads_ok, edit_refused
 from neighbor_lib import (
     BGP,
@@ -46,7 +47,6 @@ from neighbor_lib import (
     R2,
     R3,
     backend,
-    bgp_set,
     commit,
     established,
     loads_ok,
@@ -98,16 +98,13 @@ def test_sessions_come_up(tgen):
         pytest.skip(tgen.errors)
     r1, r2, r3 = tgen.gears["r1"], tgen.gears["r2"], tgen.gears["r3"]
     peer(r2, 65002, {"one-administrative-domain": True})
-    local_pref = [bgp_set("set-local-preference", "local-pref", "200")]
+    local_pref = [policy_model.action("set-local-preference", "200")]
     policy(
         r3,
         [
-            {
-                "name": "LP",
-                "entry": [
-                    {"sequence": 10, "action": "permit", "set-action": local_pref}
-                ],
-            }
+            policy_model.route_map(
+                "LP", policy_model.entry(10, "permit", actions=local_pref)
+            )
         ],
     )
     commit(

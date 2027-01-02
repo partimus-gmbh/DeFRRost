@@ -822,21 +822,14 @@ def test_shutdown_multipath_check_next_hops():
     bgp_copies.check("test_shutdown_multipath_check_next_hops")
 
 
-RMAC = "frr-bgp-route-map:set-extcommunity-evpn-rmac"
-
-
 def _rmap_r1_entry(seq, action="permit", vni=None, rmac=None):
     "An entry of r1's route-map rmap_r1 with match evpn vni and set evpn rmac."
-    entry = {"sequence": seq, "action": action}
+    matches = actions = None
     if vni is not None:
-        entry["match-condition"] = [policy_model.match("evpn-vni", vni)]
+        matches = [policy_model.match("evpn-vni", vni)]
     if rmac is not None:
-        entry["set-action"] = [
-            policy_model.change(
-                RMAC, {"frr-bgp-route-map:extcommunity-evpn-rmac": rmac}
-            )
-        ]
-    return entry
+        actions = [policy_model.action("set-extcommunity-evpn-rmac", rmac)]
+    return policy_model.entry(seq, action, matches=matches, actions=actions)
 
 
 def _rmap_r1(tgen, *entries):
@@ -960,8 +953,7 @@ def test_rmap_set_extcommunity_evpn_rmac():
         [
             (
                 "delete",
-                policy_model.at_route_map("rmap_r1", seq)
-                + "/set-action[action='%s']" % RMAC,
+                policy_model.at_action("rmap_r1", seq, "set-extcommunity-evpn-rmac"),
                 None,
             )
             for seq in (1, 2)
@@ -1009,7 +1001,7 @@ def test_rmap_match_evpn_vni_101_deny():
         pytest.skip(tgen.errors)
 
     # change route-map and test
-    _rmap_r1(tgen, {"sequence": 1, "action": "deny"})
+    _rmap_r1(tgen, policy_model.entry(1, "deny"))
 
     r1 = tgen.gears["r1"]
     nb_prefix = 0
@@ -1165,11 +1157,7 @@ def test_evpn_l3vpn_import():
                     policy_model.entry(
                         seq,
                         "permit",
-                        matches=[
-                            policy_model.condition(
-                                "frr-route-map:%s-prefix-list" % afi, {"list-name": vrf}
-                            )
-                        ],
+                        matches=[policy_model.match("%s-prefix-list" % afi, vrf)],
                         actions=[policy_model.action("set-origin", "incomplete")],
                     )
                     for seq, afi in ((1, "ipv4"), (2, "ipv6"))

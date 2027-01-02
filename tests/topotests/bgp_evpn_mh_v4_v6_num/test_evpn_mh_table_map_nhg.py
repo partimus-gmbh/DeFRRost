@@ -173,17 +173,15 @@ def expect(tgen, use_nhg, expected, message):
     assert result is None, "{}: {}".format(message, result)
 
 
-TMAP = policy_model.at_route_map("TMAP")
-
-
 def tmap_entry(seq, action, match=False, metric=None):
     "An entry of route-map TMAP: match the prefix-list TMAP_DENY, set metric."
-    entry = {"sequence": seq, "action": action}
-    if match:
-        entry["match-condition"] = [policy_model.match("ipv4-prefix-list", "TMAP_DENY")]
-    if metric is not None:
-        entry["set-action"] = [policy_model.action("set-metric", metric)]
-    return entry
+    denied = policy_model.match("ipv4-prefix-list", "TMAP_DENY")
+    return policy_model.entry(
+        seq,
+        action,
+        matches=[denied] if match else None,
+        actions=None if metric is None else [policy_model.action("set-metric", metric)],
+    )
 
 
 def tmap_merge(*entries):
@@ -201,7 +199,7 @@ def apply_deny(dut, restore):
     set before applies to the installed routes too.
     """
     if restore:
-        edits = [("remove", TMAP + "/entry[sequence='5']", None)]
+        edits = [("remove", policy_model.at_route_map("TMAP", 5), None)]
         entries = [tmap_entry(10, "deny", match=True)]
     else:
         edits = [
@@ -234,7 +232,7 @@ def apply_permit(dut):
     edits_ok(
         dut,
         [
-            ("delete", TMAP + "/entry[sequence='10']", None),
+            ("delete", policy_model.at_route_map("TMAP", 10), None),
             tmap_merge(tmap_entry(5, "permit", match=True, metric=PERMITTED_METRIC)),
         ],
     )

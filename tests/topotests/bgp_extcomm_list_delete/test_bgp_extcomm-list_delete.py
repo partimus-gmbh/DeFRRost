@@ -124,18 +124,13 @@ def _set_extcomm_list(gear, ecom_t, ecom):
     """Set the extended community for deletion: a standard list of a route
     target or a route origin (an IPv4 global administrator)."""
     admin, local = ecom.split(":")
-    container = {"rt": "route-target", "soo": "route-origin"}[ecom_t]
+    container = {"rt": "route_target", "soo": "route_origin"}[ecom_t]
+    values = {"ipv4": [{"global-admin": admin, "local-admin": int(local)}]}
     _delete_with_list(
         gear,
         policy_model.community_list(
             f"r1-{ecom_t}",
-            {
-                "sequence": 5,
-                "action": "permit",
-                container: {
-                    "ipv4": [{"global-admin": admin, "local-admin": int(local)}]
-                },
-            },
+            policy_model.entry(5, "permit", **{container: values}),
             form="standard",
         ),
     )

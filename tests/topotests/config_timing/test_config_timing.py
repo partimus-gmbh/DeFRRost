@@ -280,7 +280,7 @@ def test_static_timing(tgen):
 # The cost of one MD-CLI line by the size of the configuration
 #
 
-FILTER = "/configure " + policy_model.FILTER
+CONFIGURE = "/configure "
 
 # A model-driven list as the line gate uses it: the data of entries
 # first..first+count-1 for a load, the path line and the edit line that add
@@ -302,15 +302,21 @@ PREFIX_LIST = {
             )
         ]
     ),
-    "line": lambda n: FILTER + ' prefix-list ipv4 "SCALE" entry %d action permit' % n,
+    "line": lambda n: CONFIGURE
+    + policy_model.words_at_prefix_list("ipv4", "SCALE", n)
+    + " action permit",
     "edit_merge": lambda n: "edit merge %s "
     % policy_model.at_prefix_list("ipv4", "SCALE", n)
     + json.dumps(
-        {"frr-filter:entry": [policy_model.prefix(n, "permit", "11.0.0.0/8")]}
+        policy_model.entry_alone(
+            "prefix-list", policy_model.prefix(n, "permit", "11.0.0.0/8")
+        )
     ),
     "edit_remove": lambda n: "edit remove "
     + policy_model.at_prefix_list("ipv4", "SCALE", n),
-    "remove": "delete " + FILTER + ' prefix-list ipv4 "SCALE"',
+    "remove": "delete "
+    + CONFIGURE
+    + policy_model.words_at_prefix_list("ipv4", "SCALE"),
 }
 
 LOAD_FILE = "/tmp/line-cost.json"

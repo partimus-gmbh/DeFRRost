@@ -1921,10 +1921,7 @@ def check_move_residual(tgen, saved):
     if MOVE_ROUTE_MAP in obs.vtysh_cmd("show running-config"):
         return "%s: route-map %s still bound" % (obs.name, MOVE_ROUTE_MAP)
     maps = datastore(obs, "running", policy_model.ROUTE_MAPS)
-    if any(
-        rmap["name"] == MOVE_ROUTE_MAP
-        for rmap in maps.get(policy_model.ROUTE_MAP, {}).get("route-map", [])
-    ):
+    if MOVE_ROUTE_MAP in policy_model.names(maps, "route-map"):
         return "%s: route-map %s still configured" % (obs.name, MOVE_ROUTE_MAP)
     for name, before in saved["debugging"].items():
         now = tgen.gears[name].vtysh_cmd("show debugging")

@@ -37,7 +37,6 @@ from neighbor_af_lib import (
     R1,
     R2,
     backend,
-    bgp_set,
     established,
     family_lines,
     lines_are,
@@ -132,7 +131,7 @@ def test_the_routes_come(tgen):
         10,
         "permit",
         matches=[policy_model.match("ipv4-prefix-list", "OWN")],
-        actions=[bgp_set("as-path-prepend", "prepend-as-path", "65001")],
+        actions=[policy_model.action("as-path-prepend", "65001")],
     )
     policy(
         r2,

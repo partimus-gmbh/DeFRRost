@@ -1122,12 +1122,12 @@ def test_skip_evpn_imported_coexists_with_route_map():
             edits_ok(r2, edits)
             return
         permit = policy_model.prefix(10, "permit", allowed_prefix)
-        prefix_lists = {
-            "prefix-list": [policy_model.prefix_list("ipv4", prefix_list, permit)]
-        }
+        prefix_lists = policy_model.filters(
+            prefix_lists=[policy_model.prefix_list("ipv4", prefix_list, permit)]
+        )
         match = policy_model.match("ipv4-prefix-list", prefix_list)
         entry = policy_model.entry(10, "permit", matches=[match])
-        route_maps = {"route-map": [policy_model.route_map(route_map, entry)]}
+        route_maps = policy_model.route_maps(policy_model.route_map(route_map, entry))
         leaves = {
             "advertise": "enable",
             "export-route-map": route_map,
@@ -1136,11 +1136,11 @@ def test_skip_evpn_imported_coexists_with_route_map():
         edits_ok(
             r2,
             [
-                ("merge", policy_model.FILTERS, {policy_model.FILTER: prefix_lists}),
+                ("merge", policy_model.FILTERS, prefix_lists),
                 (
                     "merge",
                     policy_model.ROUTE_MAPS,
-                    {policy_model.ROUTE_MAP: route_maps},
+                    route_maps,
                 ),
             ]
             + [_prefix_routes_merge(vrf, leaves) for vrf in PE_VRFS],

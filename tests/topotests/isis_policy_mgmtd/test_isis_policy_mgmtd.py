@@ -25,7 +25,6 @@ pytestmark = [pytest.mark.isisd, pytest.mark.mgmtd]
 CWD = os.path.dirname(os.path.realpath(__file__))
 
 A, B, C = "10.1.1.0/24", "10.1.2.0/24", "10.1.3.0/24"
-PL_XPATH = policy_model.at_prefix_list("ipv4", "PL")
 RS_XPATH = policy_model.at_route_map("RS")
 RS = policy_model.route_maps(
     policy_model.route_map(
@@ -110,7 +109,7 @@ def test_list_edit_changes_routes(tgen):
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
     native_edit_ok(r1, "merge", "/", pl((15, B)))
     assert wait_routes(r2, [A, B, C], []) is None
-    native_edit_ok(r1, "remove", PL_XPATH + "/entry[sequence='15']")
+    native_edit_ok(r1, "remove", policy_model.at_prefix_list("ipv4", "PL", 15))
     assert wait_routes(r2, [A, C], [B]) is None
 
 

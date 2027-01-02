@@ -112,8 +112,7 @@ def with_section(section):
 
 def maps(router):
     "The names of the route-maps of mgmtd's running datastore."
-    lib = datastore(router, "running", RMAP).get(policy_model.ROUTE_MAP, {})
-    return sorted(m["name"] for m in lib.get("route-map", []))
+    return policy_model.names(datastore(router, "running", RMAP), "route-map")
 
 
 def interfaces(router):

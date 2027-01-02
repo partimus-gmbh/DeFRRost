@@ -31,6 +31,7 @@ CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(CWD)
 
 # pylint: disable=C0413
+from lib import policy_model
 from lib.mgmt_edit import edit_ok
 from neighbor_lib import (
     BGP,
@@ -39,7 +40,6 @@ from neighbor_lib import (
     R1,
     R2,
     backend,
-    bgp_set,
     commit,
     established,
     loads_ok,
@@ -182,14 +182,13 @@ def test_the_routes_come(tgen):
     loads_ok(tgen)
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
     wait_for(backend(r1), "bgpd is no backend of mgmtd")
-    mark = [bgp_set("set-community", "community-string", "65002:1")]
+    mark = [policy_model.action("set-community", "65002:1")]
     policy(
         r2,
         [
-            {
-                "name": "MARK",
-                "entry": [{"sequence": 10, "action": "permit", "set-action": mark}],
-            }
+            policy_model.route_map(
+                "MARK", policy_model.entry(10, "permit", actions=mark)
+            )
         ],
     )
     marked = {"address-family": {"ipv4-unicast": {"export-route-map": "MARK"}}}

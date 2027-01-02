@@ -146,13 +146,6 @@ def restart_mgmtd(router, text):
     assert not restarted, "restarted with mgmtd: %s" % restarted
 
 
-def entries(doc, kind, name):
-    for obj in doc[FILTER][kind]:
-        if obj["name"] == name:
-            return obj["entry"]
-    raise AssertionError("no %s %s in %s" % (kind, name, doc))
-
-
 def drop_entries_and_map(doc):
     "The first entry of each list and the route-map GONE go."
     for kind, name in (
@@ -160,9 +153,8 @@ def drop_entries_and_map(doc):
         ("prefix-list", "PL"),
         ("prefix-list", "PL6"),
     ):
-        entries(doc, kind, name).pop(0)
-    maps = doc[ROUTE_MAP]["route-map"]
-    doc[ROUTE_MAP]["route-map"] = [m for m in maps if m["name"] != "GONE"]
+        policy_model.entries(doc, kind, name).pop(0)
+    policy_model.drop(doc, "route-map", "GONE")
 
 
 def drop_policy(doc):

@@ -443,9 +443,7 @@ def _hide_from_bgpd(router, prefix):
         edit_ok(router, "remove", policy_model.at_route_map("TRACKED"))
         edit_ok(router, "remove", policy_model.at_prefix_list("ipv4", "HIDDEN"))
         return
-    hidden = policy_model.condition(
-        "frr-route-map:ipv4-next-hop-prefix-list", {"list-name": "HIDDEN"}
-    )
+    hidden = policy_model.match("ipv4-next-hop-prefix-list", "HIDDEN")
     tracked = policy_model.route_map(
         "TRACKED",
         policy_model.entry(10, "deny", matches=[hidden]),
@@ -615,7 +613,7 @@ def _rib_route_map(router, name):
     path = vrf_xpath(VRF, "/frr-bgp:bgp/address-family/ipv4-unicast/rib-route-map")
     if name is None:
         edit_ok(router, "remove", path)
-        edit_ok(router, "remove", "/frr-route-map:lib/route-map[name='TO-RIB']")
+        edit_ok(router, "remove", policy_model.at_route_map("TO-RIB"))
         return
     rib_map = {"address-family": {"ipv4-unicast": {"rib-route-map": name}}}
     entry = {"name": VRF, "frr-bgp:bgp": rib_map}
@@ -633,40 +631,27 @@ def test_rib_route_map_keeps_the_gateway(fabric):
     _expect_kernel(r1, gateway + "/32", over_l3vni("a"), "the gateway's host route")
     _expect_kernel(r1, "10.20.0.124/32", over_l3vni("b"), "the other host route")
     actions = [
-        {
-            "action": "frr-route-map:ipv4-next-hop",
-            "rmap-set-action": {"ipv4-address": "10.20.0.124"},
-        },
-        {"action": "frr-route-map:set-metric", "rmap-set-action": {"value": 321}},
+        policy_model.action("ipv4-next-hop", "10.20.0.124"),
+        policy_model.action("set-metric", 321),
     ]
-    match = {
-        "condition": "frr-route-map:ipv4-prefix-list",
-        "rmap-match-condition": {"list-name": "BEHIND"},
-    }
+    match = policy_model.match("ipv4-prefix-list", "BEHIND")
     entries = [
-        {
-            "sequence": 10,
-            "action": "permit",
-            "match-condition": [match],
-            "set-action": actions,
-        },
-        {"sequence": 20, "action": "permit"},
+        policy_model.entry(10, "permit", matches=[match], actions=actions),
+        policy_model.entry(20, "permit"),
     ]
-    plist = {
-        "type": "ipv4",
-        "name": "BEHIND",
-        "entry": [{"sequence": 5, "action": "permit", "ipv4-prefix": net}],
-    }
-    maps = {"route-map": [{"name": "TO-RIB", "entry": entries}]}
+    plist = policy_model.prefix_list(
+        "ipv4", "BEHIND", policy_model.prefix(5, "permit", net)
+    )
+    maps = policy_model.route_maps(policy_model.route_map("TO-RIB", *entries))
     edits_ok(
         r1,
         [
             (
                 "merge",
-                "/frr-filter:lib",
-                {"frr-filter:lib": {"prefix-list": [plist]}},
+                policy_model.FILTERS,
+                policy_model.filters(prefix_lists=[plist]),
             ),
-            ("merge", "/frr-route-map:lib", {"frr-route-map:lib": maps}),
+            ("merge", policy_model.ROUTE_MAPS, maps),
         ],
     )
     _rib_route_map(r1, "TO-RIB")

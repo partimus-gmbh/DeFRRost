@@ -31,7 +31,6 @@ from munet.testing.util import retry
 pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
 POLICY = policy_model.BGP_LISTS
-MODULE = policy_model.BGP_POLICY
 
 
 @pytest.fixture(scope="module")
@@ -69,9 +68,7 @@ def state_is(router, start, want):
 
 
 def entry(sequence, action, **values):
-    out = {"sequence": sequence, "action": action}
-    out.update({name.replace("_", "-"): value for name, value in values.items()})
-    return out
+    return policy_model.entry(sequence, action, **values)
 
 
 def community(high, low):
@@ -96,7 +93,7 @@ def test_the_kind_of_an_extended_community_is_kept(tgen):
     r1 = tgen.gears["r1"]
     assert wait_backend(r1) is None
     start = "bgp extcommunity-list standard EK"
-    here = POLICY + "/extended-community-list[name='EK']"
+    here = policy_model.at_community_list("EK", kind="extended-community-list")
     edit_ok(
         r1,
         "merge",
@@ -144,7 +141,9 @@ def test_a_color_is_kept_with_its_color_only_bits(tgen):
     r1 = tgen.gears["r1"]
     assert wait_backend(r1) is None
     start = "bgp extcommunity-list standard EC"
-    here = POLICY + "/extended-community-list[name='EC']"
+    kind = "extended-community-list"
+    here = policy_model.at_community_list("EC", kind=kind)
+    old_color = "/color[co-bits='0'][value='100']"
     edit_ok(
         r1,
         "merge",
@@ -201,7 +200,7 @@ def test_a_color_is_kept_with_its_color_only_bits(tgen):
     edit_refused(
         r1,
         "delete",
-        here + "/entry[sequence='5']/color[co-bits='0'][value='100']",
+        policy_model.at_community_list("EC", 5, kind=kind) + old_color,
         None,
         "A standard entry holds at least one value and no regex.",
         POLICY,
@@ -218,7 +217,7 @@ def test_a_color_is_kept_with_its_color_only_bits(tgen):
             ),
             (
                 "delete",
-                here + "/entry[sequence='5']/color[co-bits='0'][value='100']",
+                policy_model.at_community_list("EC", 5, kind=kind) + old_color,
                 None,
             ),
         ],
@@ -228,7 +227,8 @@ def test_a_color_is_kept_with_its_color_only_bits(tgen):
     edit_ok(
         r1,
         "delete",
-        here + "/entry[sequence='15']/color[co-bits='3'][value='4294967295']",
+        policy_model.at_community_list("EC", 15, kind=kind)
+        + "/color[co-bits='3'][value='4294967295']",
     )
     kept[2] = start + " seq 15 deny rt 65000:7"
     assert lines(r1, start) == kept
@@ -269,24 +269,21 @@ def test_a_sequence_number_above_31_bits_is_kept(tgen, node, start, one, two, th
         pytest.skip(tgen.errors)
     r1 = tgen.gears["r1"]
     assert wait_backend(r1) is None
-    here = "%s/%s[name='SQ']" % (POLICY, node)
+    here = policy_model.at_community_list("SQ", kind=node)
     edit_ok(
         r1,
         "merge",
         POLICY,
-        {
-            MODULE: {
-                node: [
-                    policy_model.community_list(
-                        "SQ",
-                        entry(2147483647, "permit", **one[0]),
-                        entry(2147483648, "permit", **two[0]),
-                        entry(4294967295, "deny", **three[0]),
-                        form="standard",
-                    )
-                ]
-            }
-        },
+        policy_model.of_kind(
+            node,
+            policy_model.community_list(
+                "SQ",
+                entry(2147483647, "permit", **one[0]),
+                entry(2147483648, "permit", **two[0]),
+                entry(4294967295, "deny", **three[0]),
+                form="standard",
+            ),
+        ),
     )
     assert lines(r1, start) == [
         "%s seq 2147483647 permit %s" % (start, one[1]),
