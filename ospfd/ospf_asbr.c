@@ -18,6 +18,7 @@
 
 #include "ospfd/ospfd.h"
 #include "ospfd/ospf_interface.h"
+#include "ospfd/ospf_abr.h"
 #include "ospfd/ospf_asbr.h"
 #include "ospfd/ospf_lsa.h"
 #include "ospfd/ospf_lsdb.h"
@@ -333,6 +334,10 @@ void ospf_asbr_status_update(struct ospf *ospf, uint8_t status)
 	/* Transition from/to status ASBR, schedule timer. */
 	ospf_spf_calculate_schedule(ospf, SPF_FLAG_ASBR_STATUS_CHANGE);
 	ospf_router_lsa_update(ospf);
+
+	/* an ASBR that is no ABR announces a default route into an NSSA */
+	if (ospf->nssa_default_import_check.refcnt && !ospf->gr_info.prepare_in_progress)
+		ospf_abr_nssa_type7_defaults(ospf);
 }
 
 static void ospf_nssa_lsa_refresh_type(struct ospf *ospf, uint8_t type, unsigned short instance)

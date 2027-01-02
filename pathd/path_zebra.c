@@ -29,16 +29,8 @@ static int path_zebra_opaque_msg_handler(ZAPI_CALLBACK_ARGS);
 struct zclient *pathd_zclient;
 static struct zclient *zclient_sync;
 
-/* Event to retry synch zapi setup for label-manager */
-static struct event *t_sync_connect;
-
-enum path_sync_level {
-	PATH_SYNC_NONE = 0,
-	PATH_SYNC_CONN,
-	PATH_SYNC_HELLO,
-	PATH_SYNC_DONE
-};
-static enum path_sync_level path_sync_client_level;
+/* The number of the session to the label manager, 0 before the first one. */
+static int path_label_session;
 
 /* Global Variables */
 bool g_has_router_id_v4 = false;
@@ -86,6 +78,11 @@ bool get_ipv6_router_id(struct in6_addr *router_id)
 	return retval;
 }
 
+static void path_zebra_disconnected(struct zclient *zclient)
+{
+	label_holds_lost();
+}
+
 static void path_zebra_connected(struct zclient *zclient)
 {
 	struct srte_policy *policy;
@@ -93,6 +90,11 @@ static void path_zebra_connected(struct zclient *zclient)
 	zclient_send_reg_requests(zclient, VRF_DEFAULT);
 	zclient_send_router_id_update(zclient, ZEBRA_ROUTER_ID_ADD, AFI_IP6,
 				      VRF_DEFAULT);
+	path_ted_connected();
+
+	/* the binding labels in front of the policies, which go out with them */
+	path_label_session++;
+	label_holds_connected();
 
 	RB_FOREACH (policy, srte_policy_head, &srte_policies) {
 		struct srte_candidate *candidate;
@@ -182,7 +184,7 @@ void path_zebra_add_sr_policy(struct srte_policy *policy,
 	zp.endpoint = policy->endpoint;
 	strlcpy(zp.name, policy->name, sizeof(zp.name));
 	zp.segment_list.type = ZEBRA_LSP_SRTE;
-	zp.segment_list.local_label = policy->binding_sid;
+	zp.segment_list.local_label = srte_policy_binding_label(policy);
 	zp.segment_list.label_num = 0;
 	RB_FOREACH (segment, srte_segment_entry_head, &segment_list->segments) {
 		if (zp.segment_list.label_num >= MPLS_MAX_LABELS) {
@@ -213,91 +215,60 @@ void path_zebra_delete_sr_policy(struct srte_policy *policy)
 	zp.endpoint = policy->endpoint;
 	strlcpy(zp.name, policy->name, sizeof(zp.name));
 	zp.segment_list.type = ZEBRA_LSP_SRTE;
-	zp.segment_list.local_label = policy->binding_sid;
+	zp.segment_list.local_label = srte_policy_binding_label(policy);
 	zp.segment_list.label_num = 0;
 	policy->status = SRTE_POLICY_STATUS_DOWN;
 
 	(void)zebra_send_sr_policy(pathd_zclient, ZEBRA_SR_POLICY_DELETE, &zp);
 }
 
-/**
- * Allocates a label from Zebra's label manager.
- *
- * @param label the label to be allocated
- * @return 0 if the label has been allocated, -1 otherwise
+/*
+ * A policy goes to zebra with its label by whoever changed it. Without the label it
+ * goes at once, before somebody else can have that.
  */
-int path_zebra_request_label(mpls_label_t label)
+static void path_zebra_binding_label_use(void *arg, enum label_use use)
 {
-	int ret;
-	uint32_t start, end;
+	struct srte_policy *policy = arg;
 
-	ret = lm_get_label_chunk(zclient_sync, 0, label, 1, &start, &end);
-	if (ret < 0) {
-		zlog_warn("%s: error getting label range!", __func__);
+	if (use == LABEL_USE_STOP && policy->best_candidate &&
+	    policy->best_candidate->lsp->segment_list)
+		path_zebra_add_sr_policy(policy, policy->best_candidate->lsp->segment_list);
+}
+
+void path_zebra_label_hold_init(struct srte_policy *policy)
+{
+	label_hold_init(&policy->binding_label, "The binding SID of a policy", zclient_sync,
+			path_zebra_binding_label_use, policy);
+}
+
+int path_zebra_request_label(mpls_label_t label, int *session)
+{
+	const struct label_range range = { label, label };
+
+	switch (label_range_ask(zclient_sync, &range)) {
+	case LABEL_ANSWER_GIVEN:
+		*session = path_label_session;
+		return 0;
+	case LABEL_ANSWER_REFUSED:
 		return -1;
+	case LABEL_ANSWER_LOST:
+		break;
 	}
-
+	*session = 0;
 	return 0;
 }
 
-/**
- * Releases a previously allocated label from Zebra's label manager.
- *
- * @param label The label to release
- * @return 0 ifthe label has beel released, -1 otherwise
- */
-void path_zebra_release_label(mpls_label_t label)
+bool path_zebra_label_given(int session)
 {
-	int ret;
-
-	ret = lm_release_label_chunk(zclient_sync, label, label);
-	if (ret < 0)
-		zlog_warn("%s: error releasing label range!", __func__);
+	return session && session == path_label_session && zclient_sync->sock >= 0;
 }
 
-/*
- * Initialize and connect the synchronous zclient session for the
- * label-manager. This is prepared to retry on error.
- */
-static void path_zebra_label_manager_connect(struct event *event)
+void path_zebra_release_label(mpls_label_t label, int session)
 {
-	if (path_sync_client_level == PATH_SYNC_NONE) {
-		/* Connect to label manager. */
-		if (zclient_socket_connect(zclient_sync) < 0) {
-			zlog_warn("%s: error connecting synchronous zclient!",
-				  __func__);
-			event_add_timer(master, path_zebra_label_manager_connect,
-					NULL, 1, &t_sync_connect);
-			return;
-		}
-		set_nonblocking(zclient_sync->sock);
+	const struct label_range range = { label, label };
 
-		path_sync_client_level = PATH_SYNC_CONN;
-	}
-
-	/* Send hello to notify zebra this is a synchronous client */
-	if (path_sync_client_level == PATH_SYNC_CONN) {
-		if (zclient_send_hello(zclient_sync) == ZCLIENT_SEND_FAILURE) {
-			zlog_warn("%s: Error sending hello for synchronous zclient!",
-				  __func__);
-			event_add_timer(master, path_zebra_label_manager_connect,
-					NULL, 1, &t_sync_connect);
-			return;
-		}
-
-		path_sync_client_level = PATH_SYNC_HELLO;
-	}
-
-	if (path_sync_client_level == PATH_SYNC_HELLO) {
-		if (lm_label_manager_connect(zclient_sync, 0) != 0) {
-			zlog_warn("%s: error connecting to label manager!",
-				  __func__);
-			event_add_timer(master, path_zebra_label_manager_connect,
-					NULL, 1, &t_sync_connect);
-			return;
-		}
-		path_sync_client_level = PATH_SYNC_DONE;
-	}
+	if (path_zebra_label_given(session))
+		label_range_give_back(zclient_sync, &range);
 }
 
 static int path_zebra_opaque_msg_handler(ZAPI_CALLBACK_ARGS)
@@ -314,9 +285,6 @@ static int path_zebra_opaque_msg_handler(ZAPI_CALLBACK_ARGS)
 	switch (info.type) {
 	case LINK_STATE_UPDATE:
 	case LINK_STATE_SYNC:
-		/* Start receiving ls data so cancel request sync timer */
-		path_ted_timer_sync_cancel();
-
 		struct ls_message *msg = ls_parse_msg(s);
 
 		if (msg) {
@@ -335,7 +303,11 @@ static int path_zebra_opaque_msg_handler(ZAPI_CALLBACK_ARGS)
 		}
 
 		ret = path_ted_rcvd_message(msg);
-		ls_delete_msg(msg);
+		/* the database has the data of a message that it took */
+		if (ret)
+			ls_drop_msg(msg);
+		else
+			ls_delete_msg(msg);
 		/* Update local configuration after process update. */
 		path_ted_segment_list_refresh();
 		break;
@@ -348,10 +320,22 @@ static int path_zebra_opaque_msg_handler(ZAPI_CALLBACK_ARGS)
 	return ret;
 }
 
+static int path_zebra_opaque_notify_handler(ZAPI_CALLBACK_ARGS)
+{
+	struct zapi_opaque_notif_info info;
+
+	if (zclient_opaque_notif_decode(zclient->ibuf, &info) != 0)
+		return -1;
+	if (info.msg_type == LINK_STATE_SYNC && info.reg)
+		path_ted_exporter_there();
+	return 0;
+}
+
 static zclient_handler *const path_handlers[] = {
 	[ZEBRA_SR_POLICY_NOTIFY_STATUS] = path_zebra_sr_policy_notify_status,
 	[ZEBRA_ROUTER_ID_UPDATE] = path_zebra_router_id_update,
 	[ZEBRA_OPAQUE_MESSAGE] = path_zebra_opaque_msg_handler,
+	[ZEBRA_OPAQUE_NOTIFY] = path_zebra_opaque_notify_handler,
 };
 
 /**
@@ -366,24 +350,22 @@ void path_zebra_init(struct event_loop *loop)
 				    array_size(path_handlers));
 	zclient_init(pathd_zclient, ZEBRA_ROUTE_SRTE, 0, &pathd_privs);
 	pathd_zclient->zebra_connected = path_zebra_connected;
+	pathd_zclient->zebra_disconnected = path_zebra_disconnected;
 
 	/* Initialize special zclient for synchronous message exchanges. */
 	zclient_sync = zclient_new(master, &zclient_options_sync, NULL, 0);
 	zclient_sync->sock = -1;
 	zclient_sync->redist_default = ZEBRA_ROUTE_SRTE;
-	zclient_sync->instance = 1;
+	/* other than the 0 of the ordinary session */
+	zclient_sync->session_id = 1;
 	zclient_sync->privs = &pathd_privs;
-
-	/* Connect to the LM. */
-	t_sync_connect = NULL;
-	path_zebra_label_manager_connect(NULL);
+	zclient_share_fate_wanted(pathd_zclient, zclient_sync);
 }
 
 void path_zebra_stop(void)
 {
+	/* stops both */
 	zclient_stop(pathd_zclient);
 	zclient_free(pathd_zclient);
-	event_cancel(&t_sync_connect);
-	zclient_stop(zclient_sync);
 	zclient_free(zclient_sync);
 }

@@ -25,7 +25,6 @@
 #include "nexthop.h"
 #include "vrf.h"
 #include "libfrr.h"
-#include "bfd.h"
 #include "link_state.h"
 
 #include "isisd/isis_constants.h"
@@ -368,6 +367,9 @@ void isis_zebra_prefix_sid_install(struct isis_area *area,
 	struct zapi_labels zl;
 	int count = 0;
 
+	if (psid->label == MPLS_INVALID_LABEL)
+		return;
+
 	sr_debug("ISIS-Sr (%s): update label %u for prefix (%s:%u:%u)%pFX algorithm %u",
 		 area->area_tag, psid->label, ISIS_DEBUG_VRF(area->isis), prefix, psid->algorithm);
 
@@ -433,6 +435,9 @@ void isis_zebra_prefix_sid_uninstall(struct isis_area *area,
 				     struct isis_sr_psid_info *psid)
 {
 	struct zapi_labels zl;
+
+	if (psid->label == MPLS_INVALID_LABEL)
+		return;
 
 	sr_debug("ISIS-Sr (%s): delete label %u for prefix (%s:%u:%u)%pFX algorithm %u",
 		 area->area_tag, psid->label, ISIS_DEBUG_VRF(area->isis), prefix, psid->algorithm);
@@ -635,42 +640,10 @@ void isis_zebra_rlfa_unregister_all(struct isis_spftree *spftree)
 		zlog_warn("ISIS-LFA: failed to unregister RLFA with LDP");
 }
 
-/* Label Manager Functions */
-
-/**
- * Check if Label Manager is Ready or not.
- *
- * @return	True if Label Manager is ready, False otherwise
- */
-bool isis_zebra_label_manager_ready(void)
+void isis_zebra_label_hold_init(struct label_hold *hold,
+				void (*use)(void *arg, enum label_use use), struct isis_area *area)
 {
-	return (zclient_sync->sock > 0);
-}
-
-/**
- * Request Label Range to the Label Manager.
- *
- * @param base		base label of the label range to request
- * @param chunk_size	size of the label range to request
- *
- * @return 	0 on success, -1 on failure
- */
-int isis_zebra_request_label_range(uint32_t base, uint32_t chunk_size)
-{
-	int ret;
-	uint32_t start, end;
-
-	if (zclient_sync->sock < 0)
-		return -1;
-
-	ret = lm_get_label_chunk(zclient_sync, 0, base, chunk_size, &start,
-				 &end);
-	if (ret < 0) {
-		zlog_warn("%s: error getting label range!", __func__);
-		return -1;
-	}
-
-	return 0;
+	label_hold_init(hold, "IS-IS segment routing", zclient_sync, use, area);
 }
 
 /**
@@ -737,70 +710,6 @@ static void request_srv6_sids(struct isis_area *area)
 	}
 }
 
-/**
- * Release Label Range to the Label Manager.
- *
- * @param start		start of label range to release
- * @param end		end of label range to release
- *
- * @return		0 on success, -1 otherwise
- */
-int isis_zebra_release_label_range(uint32_t start, uint32_t end)
-{
-	int ret;
-
-	if (zclient_sync->sock < 0)
-		return -1;
-
-	ret = lm_release_label_chunk(zclient_sync, start, end);
-	if (ret < 0) {
-		zlog_warn("%s: error releasing label range!", __func__);
-		return -1;
-	}
-
-	return 0;
-}
-
-/**
- * Connect to the Label Manager.
- *
- * @return	0 on success, -1 otherwise
- */
-int isis_zebra_label_manager_connect(void)
-{
-	/* Connect to label manager. */
-	if (zclient_socket_connect(zclient_sync) < 0) {
-		zlog_warn("%s: failed connecting synchronous zclient!",
-			  __func__);
-		return -1;
-	}
-	/* make socket non-blocking */
-	set_nonblocking(zclient_sync->sock);
-
-	/* Send hello to notify zebra this is a synchronous client */
-	if (zclient_send_hello(zclient_sync) == ZCLIENT_SEND_FAILURE) {
-		zlog_warn("%s: failed sending hello for synchronous zclient!",
-			  __func__);
-		close(zclient_sync->sock);
-		zclient_sync->sock = -1;
-		return -1;
-	}
-
-	/* Connect to label manager */
-	if (lm_label_manager_connect(zclient_sync, 0) != 0) {
-		zlog_warn("%s: failed connecting to label manager!", __func__);
-		if (zclient_sync->sock > 0) {
-			close(zclient_sync->sock);
-			zclient_sync->sock = -1;
-		}
-		return -1;
-	}
-
-	sr_debug("ISIS-Sr: Successfully connected to the Label Manager");
-
-	return 0;
-}
-
 void isis_zebra_vrf_register(struct isis *isis)
 {
 	if (!isis_zclient || isis_zclient->sock < 0 || !isis)
@@ -835,6 +744,29 @@ static void isis_zebra_redistribute_given(vrf_id_t vrf_id, afi_t afi)
 		isis_redist_given(isis, afi2family(afi));
 }
 
+/* One registration for the daemon: an area that exports its link state is enough. */
+static void isis_zebra_ls_exporter_register(void)
+{
+	struct isis *isis;
+	struct isis_area *area;
+
+	frr_each (isis_instance_list, &im->isis, isis) {
+		frr_each (isis_area_list, &isis->area_list, area) {
+			if (!IS_DISTRIBUTE_LS(area) &&
+			    !(IS_MPLS_TE(area->mta) && IS_EXPORT_TE(area->mta)))
+				continue;
+			if (isis_zebra_ls_register(true) != 0)
+				zlog_warn("Unable to register Link State");
+			return;
+		}
+	}
+}
+
+static void isis_zebra_disconnected(struct zclient *zclient)
+{
+	label_holds_lost();
+}
+
 static void isis_zebra_connected(struct zclient *zclient)
 {
 	struct isis *isis;
@@ -844,8 +776,10 @@ static void isis_zebra_connected(struct zclient *zclient)
 	zclient_register_opaque(zclient, LDP_RLFA_LABELS);
 	zclient_register_opaque(zclient, LDP_IGP_SYNC_IF_STATE_UPDATE);
 	zclient_register_opaque(zclient, LDP_IGP_SYNC_ANNOUNCE_UPDATE);
-	bfd_client_sendmsg(zclient, ZEBRA_BFD_CLIENT_REGISTER, VRF_DEFAULT);
+	/* the blocks in front of the routes, which carry labels of them */
+	label_holds_connected();
 	isis_srv6_locators_request();
+	isis_zebra_ls_exporter_register();
 
 	/*
 	 * A (re)connected zebra has none of the routes we previously
@@ -857,6 +791,8 @@ static void isis_zebra_connected(struct zclient *zclient)
 	frr_each (isis_instance_list, &im->isis, isis) {
 		if (isis->vrf_id != VRF_DEFAULT)
 			isis_zebra_vrf_register(isis);
+		else
+			isis_ldp_sync_ask(isis);
 
 		frr_each (isis_area_list, &isis->area_list, area) {
 			for (int tree = 0; tree < SPFTREE_COUNT; tree++) {
@@ -1718,7 +1654,7 @@ static zclient_handler *const isis_handlers[] = {
 	[ZEBRA_SRV6_SID_NOTIFY] = isis_zebra_srv6_sid_notify,
 };
 
-void isis_zebra_init(struct event_loop *mst, int instance)
+void isis_zebra_init(struct event_loop *mst)
 {
 	/* Initialize asynchronous zclient. */
 	/* fabricd keeps no state per VRF */
@@ -1727,19 +1663,20 @@ void isis_zebra_init(struct event_loop *mst, int instance)
 				   isis_handlers, array_size(isis_handlers));
 	zclient_init(isis_zclient, PROTO_TYPE, 0, &isisd_privs);
 	isis_zclient->zebra_connected = isis_zebra_connected;
+	isis_zclient->zebra_disconnected = isis_zebra_disconnected;
 	isis_zclient->redistribute_given = isis_zebra_redistribute_given;
 
 	/* Initialize special zclient for synchronous message exchanges. */
 	zclient_sync = zclient_new(mst, &zclient_options_sync, NULL, 0);
 	zclient_sync->sock = -1;
-	zclient_sync->redist_default = ZEBRA_ROUTE_ISIS;
-	zclient_sync->instance = instance;
+	zclient_sync->redist_default = PROTO_TYPE;
 	/*
 	 * session_id must be different from default value (0) to distinguish
 	 * the asynchronous socket from the synchronous one
 	 */
 	zclient_sync->session_id = 1;
 	zclient_sync->privs = &isisd_privs;
+	zclient_share_fate_wanted(isis_zclient, zclient_sync);
 }
 
 void isis_zebra_stop(void)
@@ -1747,8 +1684,8 @@ void isis_zebra_stop(void)
 	zclient_unregister_opaque(isis_zclient, LDP_RLFA_LABELS);
 	zclient_unregister_opaque(isis_zclient, LDP_IGP_SYNC_IF_STATE_UPDATE);
 	zclient_unregister_opaque(isis_zclient, LDP_IGP_SYNC_ANNOUNCE_UPDATE);
-	zclient_stop(zclient_sync);
-	zclient_free(zclient_sync);
+	/* stops both */
 	zclient_stop(isis_zclient);
 	zclient_free(isis_zclient);
+	zclient_free(zclient_sync);
 }

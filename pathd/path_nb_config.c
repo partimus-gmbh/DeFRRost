@@ -332,6 +332,7 @@ int pathd_srte_policy_binding_sid_modify(struct nb_cb_modify_args *args)
 {
 	struct srte_policy *policy;
 	mpls_label_t binding_sid;
+	int session;
 
 	binding_sid = yang_dnode_get_uint32(args->dnode, NULL);
 
@@ -339,14 +340,21 @@ int pathd_srte_policy_binding_sid_modify(struct nb_cb_modify_args *args)
 	case NB_EV_VALIDATE:
 		break;
 	case NB_EV_PREPARE:
-		if (path_zebra_request_label(binding_sid) < 0)
+		if (path_zebra_request_label(binding_sid, &session) < 0) {
+			snprintfrr(args->errmsg, args->errmsg_len,
+				   "zebra does not give label %u, somebody else holds it",
+				   binding_sid);
 			return NB_ERR_RESOURCE;
+		}
+		args->resource->fd = session;
 		break;
 	case NB_EV_ABORT:
+		path_zebra_release_label(binding_sid, args->resource->fd);
 		break;
 	case NB_EV_APPLY:
 		policy = nb_running_get_entry(args->dnode, NULL, true);
-		srte_policy_update_binding_sid(policy, binding_sid);
+		srte_policy_update_binding_sid(policy, binding_sid,
+					       path_zebra_label_given(args->resource->fd));
 		SET_FLAG(policy->flags, F_POLICY_MODIFIED);
 		break;
 	}
@@ -362,7 +370,7 @@ int pathd_srte_policy_binding_sid_destroy(struct nb_cb_destroy_args *args)
 		return NB_OK;
 
 	policy = nb_running_get_entry(args->dnode, NULL, true);
-	srte_policy_update_binding_sid(policy, MPLS_LABEL_NONE);
+	srte_policy_update_binding_sid(policy, MPLS_LABEL_NONE, false);
 	SET_FLAG(policy->flags, F_POLICY_MODIFIED);
 
 	return NB_OK;

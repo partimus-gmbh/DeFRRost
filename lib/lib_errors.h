@@ -68,6 +68,7 @@ enum lib_log_refs {
 	EC_LIB_ID_EXHAUST,
 	EC_LIB_RESOLVER,
 	EC_LIB_ZAPI_VRF_CONTRADICTS,
+	EC_LIB_LABEL_RANGE_REFUSED,
 };
 
 extern void lib_error_init(void);

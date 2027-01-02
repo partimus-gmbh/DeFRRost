@@ -26,9 +26,7 @@ static struct ls_ted *path_ted_create_ted(void);
 static void path_ted_register_vty(void);
 static void path_ted_unregister_vty(void);
 static uint32_t path_ted_start_importing_igp(enum igp_import daemon);
-static uint32_t path_ted_stop_importing_igp(void);
-static enum zclient_send_status path_ted_link_state_sync(void);
-static void path_ted_timer_handler_sync(struct event *event);
+static void path_ted_stop_importing_igp(void);
 static void path_ted_timer_handler_refresh(struct event *event);
 static enum igp_import str2igp_import(const char *str);
 
@@ -44,10 +42,43 @@ struct ted_state ted_state_g = { .dbg = { .conf = "debug pathd mpls-te",
 void path_ted_init(struct event_loop *loop)
 {
 	ted_state_g.main = loop;
-	ted_state_g.link_state_delay_interval = TIMER_RETRY_DELAY;
 	ted_state_g.segment_list_refresh_interval = TIMER_RETRY_DELAY;
 	path_ted_register_vty();
 	path_ted_segment_list_refresh();
+}
+
+/*
+ * Register for what the IGP tells, and for the word of zebra that an exporter is there
+ * to be asked for all it has. Without a session, or where that ends in here, the next
+ * one does it: the import stays configured.
+ */
+static void path_ted_import_register(void)
+{
+	if (ted_state_g.import == IMPORT_UNKNOWN || pathd_zclient->sock < 0)
+		return;
+	if (ls_register(pathd_zclient, false /*client*/) == ZCLIENT_SEND_FAILURE ||
+	    zclient_opaque_request_notify(pathd_zclient, LINK_STATE_SYNC) == ZCLIENT_SEND_FAILURE)
+		return;
+	PATH_TED_DEBUG("%s: PATHD-TED: Importing %s data ON", __func__,
+		       PATH_TED_IGP_PRINT(ted_state_g.import));
+}
+
+/*
+ * The answer names all that the exporter has, and not what it took back while nobody
+ * heard of it. That stays in the database: a policy in use keeps its labels while the
+ * IGP learns its network again.
+ */
+void path_ted_exporter_there(void)
+{
+	if (ted_state_g.import == IMPORT_UNKNOWN)
+		return;
+	if (ls_request_sync(pathd_zclient) != ZCLIENT_SEND_FAILURE)
+		PATH_TED_DEBUG("%s: PATHD-TED: Opaque asked for TED sync ", __func__);
+}
+
+void path_ted_connected(void)
+{
+	path_ted_import_register();
 }
 
 uint32_t path_ted_teardown(void)
@@ -56,7 +87,6 @@ uint32_t path_ted_teardown(void)
 	path_ted_unregister_vty();
 	path_ted_stop_importing_igp();
 	ls_ted_del_all(&ted_state_g.ted);
-	path_ted_timer_sync_cancel();
 	path_ted_timer_refresh_cancel();
 	return 0;
 }
@@ -69,7 +99,8 @@ uint32_t path_ted_teardown(void)
  */
 uint32_t path_ted_start_importing_igp(enum igp_import daemon)
 {
-	uint32_t status = 0;
+	/* zebra names the exporters once to each registration */
+	path_ted_stop_importing_igp();
 
 	switch (daemon) {
 	case IMPORT_OSPFv2:
@@ -83,51 +114,26 @@ uint32_t path_ted_start_importing_igp(enum igp_import daemon)
 		return 1;
 	}
 
-	if (ls_register(pathd_zclient, false /*client*/) != 0) {
-		PATH_TED_ERROR("%s: PATHD-TED: Unable to register Link State",
-			       __func__);
-		ted_state_g.import = IMPORT_UNKNOWN;
-		status = 1;
-	} else {
-		if (path_ted_link_state_sync() != -1) {
-			PATH_TED_DEBUG("%s: PATHD-TED: Importing %s data ON",
-				       __func__,
-				       PATH_TED_IGP_PRINT(ted_state_g.import));
-		} else {
-			PATH_TED_WARN("%s: PATHD-TED: Importing %s data OFF",
-				      __func__,
-				      PATH_TED_IGP_PRINT(ted_state_g.import));
-			ted_state_g.import = IMPORT_UNKNOWN;
-		}
-	}
-	return status;
+	path_ted_import_register();
+	return 0;
 }
 
 /**
  * Unset all needed to receive igp data.
- *
- * @return		true if ok
- *
  */
-uint32_t path_ted_stop_importing_igp(void)
+static void path_ted_stop_importing_igp(void)
 {
-	uint32_t status = 0;
+	if (ted_state_g.import == IMPORT_UNKNOWN)
+		return;
 
-	if (ted_state_g.import != IMPORT_UNKNOWN) {
-		if (ls_unregister(pathd_zclient, false /*client*/) != 0) {
-			PATH_TED_ERROR(
-				"%s: PATHD-TED: Unable to unregister Link State",
-				__func__);
-			status = 1;
-		} else {
-			ted_state_g.import = IMPORT_UNKNOWN;
-			PATH_TED_DEBUG("%s: PATHD-TED: Importing igp data OFF",
-				   __func__);
-		}
-		path_ted_timer_sync_cancel();
-	}
-	return status;
+	/* without a session there is no registration either */
+	if (pathd_zclient->sock >= 0 &&
+	    zclient_opaque_drop_notify(pathd_zclient, LINK_STATE_SYNC) != ZCLIENT_SEND_FAILURE)
+		ls_unregister(pathd_zclient, false /*client*/);
+	ted_state_g.import = IMPORT_UNKNOWN;
+	PATH_TED_DEBUG("%s: PATHD-TED: Importing igp data OFF", __func__);
 }
+
 /**
  * Check for ted status
  *
@@ -331,22 +337,18 @@ bool path_is_ted_enabled(void)
 	return ted_state_g.enabled;
 }
 
-uint32_t path_ted_mpls_te_off(void)
+void path_ted_mpls_te_off(void)
 {
 	if (!ted_state_g.enabled) {
 		PATH_TED_DEBUG("%s: PATHD-TED: OFF -> OFF", __func__);
-		return 0;
+		return;
 	}
 
 	/* Remove TED */
 	ls_ted_del_all(&ted_state_g.ted);
 	ted_state_g.enabled = false;
 	PATH_TED_DEBUG("%s: PATHD-TED: ON -> OFF", __func__);
-	ted_state_g.import = IMPORT_UNKNOWN;
-	if (ls_unregister(pathd_zclient, false /*client*/) != 0)
-		return 1;
-
-	return 0;
+	path_ted_stop_importing_igp();
 }
 
 DEFPY (debug_path_ted,
@@ -396,11 +398,7 @@ DEFUN (no_path_ted,
        "Disable the TE Database functionality\n")
 /* clang-format on */
 {
-	if (path_ted_mpls_te_off() == 1) {
-		vty_out(vty, "Unable to unregister Link State\n");
-		return CMD_WARNING;
-	}
-
+	path_ted_mpls_te_off();
 	return CMD_SUCCESS;
 }
 
@@ -429,10 +427,7 @@ DEFPY(path_ted_import,
 					return CMD_SUCCESS;
 				}
 			}
-			if (path_ted_stop_importing_igp()) {
-				vty_out(vty, "Unable to stop importing\n");
-				return CMD_WARNING;
-			}
+			path_ted_stop_importing_igp();
 		} else {
 			PATH_TED_DEBUG("%s: PATHD-TED: Importing igp data already OFF", __func__);
 		}
@@ -555,51 +550,6 @@ static void path_ted_unregister_vty(void)
 }
 
 /**
- * Ask igp for a complete TED so far
- *
- * @param void
- *
- * @return		zclient status
- */
-enum zclient_send_status path_ted_link_state_sync(void)
-{
-	enum zclient_send_status status;
-
-	status = ls_request_sync(pathd_zclient);
-	if (status == -1) {
-		PATH_TED_ERROR(
-			"%s: PATHD-TED: Opaque error asking for TED sync ",
-			__func__);
-		return status;
-	} else {
-		PATH_TED_DEBUG("%s: PATHD-TED: Opaque asked for TED sync ",
-			       __func__);
-	}
-	event_add_timer(ted_state_g.main, path_ted_timer_handler_sync,
-			&ted_state_g, ted_state_g.link_state_delay_interval,
-			&ted_state_g.t_link_state_sync);
-
-	return status;
-}
-
-/**
- * Timer cb for check link state sync
- *
- * @param thread	Current thread
- *
- * @return		status
- */
-void path_ted_timer_handler_sync(struct event *event)
-{
-	/* data unpacking */
-	struct ted_state *data = EVENT_ARG(event);
-
-	assert(data != NULL);
-	/* Retry the sync */
-	path_ted_link_state_sync();
-}
-
-/**
  * refresg segment list and create timer to keep up updated
  *
  * @param void
@@ -637,18 +587,6 @@ void path_ted_timer_handler_refresh(struct event *event)
 	assert(data != NULL);
 
 	srte_policy_update_ted_sid();
-}
-
-/**
- * Cancel sync timer
- *
- * @param void
- *
- * @return		void status
- */
-void path_ted_timer_sync_cancel(void)
-{
-	event_cancel(&ted_state_g.t_link_state_sync);
 }
 
 /**

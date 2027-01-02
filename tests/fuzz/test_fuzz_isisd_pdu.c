@@ -287,7 +287,7 @@ int LLVMFuzzerInitialize(int *argc, char ***argv)
 	isis_sr_init();
 	lsp_init();
 	mt_init();
-	isis_zebra_init(master, 1);
+	isis_zebra_init(master);
 
 	ifp = if_get_by_name("fuzz0", VRF_DEFAULT, VRF_DEFAULT_NAME);
 	if_set_index(ifp, FUZZ_IFINDEX);

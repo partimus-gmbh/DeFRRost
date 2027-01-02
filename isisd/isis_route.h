@@ -87,4 +87,9 @@ uint8_t isis_route_table_algorithm(const struct route_table *table);
  */
 void isis_route_table_clear_synced(struct route_table *table);
 
+/* Uninstall the label of every Prefix-SID of the table. Its routes stay, and take the
+ * labels that the next SPF finds.
+ */
+void isis_route_table_uninstall_sids(struct isis_area *area, struct route_table *table);
+
 #endif /* _ZEBRA_ISIS_ROUTE_H */

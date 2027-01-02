@@ -598,31 +598,6 @@ static void ospf_ext_link_delete_adj_sid(struct ext_itf *exti)
 	ospf_sr_ext_itf_delete(exti);
 }
 
-/**
- * Update Extended Link LSA once Segment Routing Label Block has been changed.
- */
-void ospf_ext_link_srlb_update(void)
-{
-	struct listnode *node;
-	struct ext_itf *exti;
-
-
-	osr_debug("EXT (%s): Update Extended Links with new SRLB", __func__);
-
-	/* Update all Extended Link Adjaceny-SID  */
-	for (ALL_LIST_ELEMENTS_RO(OspfEXT.iflist, node, exti)) {
-		/* Skip Extended Prefix */
-		if (exti->stype == PREF_SID || exti->stype == LOCAL_SID)
-			continue;
-
-		/* Skip inactive Extended Link */
-		if (!CHECK_FLAG(exti->flags, EXT_LPFLG_LSA_ACTIVE))
-			continue;
-
-		ospf_ext_link_update_adj_sid(exti);
-	}
-}
-
 /*
  * Used by Segment Routing to activate/deactivate Extended Link/Prefix flooding
  *

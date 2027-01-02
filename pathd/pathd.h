@@ -7,6 +7,7 @@
 #define _FRR_PATHD_H_
 
 #include "lib/memory.h"
+#include "lib/label_hold.h"
 #include "lib/mpls.h"
 #include "lib/ipaddr.h"
 #include "lib/srte.h"
@@ -338,8 +339,10 @@ struct srte_policy {
 	/* Name */
 	char name[64];
 
-	/* Binding SID */
+	/* Binding SID, as configured or as the PCE wants it */
 	mpls_label_t binding_sid;
+	/* and its label, held from zebra's label manager */
+	struct label_hold binding_label;
 
 	/* The Protocol-Origin. */
 	enum srte_protocol_origin protocol_origin;
@@ -401,8 +404,10 @@ struct srte_policy *srte_policy_add(uint32_t color, struct ipaddr *endpoint,
 void srte_policy_del(struct srte_policy *policy);
 struct srte_policy *srte_policy_find(uint32_t color, struct ipaddr *endpoint);
 int srte_policy_update_ted_sid(void);
-void srte_policy_update_binding_sid(struct srte_policy *policy,
-				    uint32_t binding_sid);
+/* given: path_zebra_request_label() has the label from zebra already. */
+void srte_policy_update_binding_sid(struct srte_policy *policy, uint32_t binding_sid, bool given);
+/* The label that zebra gave for the Binding SID, MPLS_LABEL_NONE without it. */
+mpls_label_t srte_policy_binding_label(const struct srte_policy *policy);
 void srte_apply_changes(void);
 void srte_clean_zebra(void);
 void srte_policy_apply_changes(struct srte_policy *policy);

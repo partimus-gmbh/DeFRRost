@@ -521,6 +521,12 @@ void zclient_share_fate(struct zclient *zclient, struct zclient *sync)
 	sync->owner = zclient;
 }
 
+void zclient_share_fate_wanted(struct zclient *zclient, struct zclient *sync)
+{
+	zclient_share_fate(zclient, sync);
+	sync->unwanted = true;
+}
+
 /*
  * The label manager session of zclient connects, the first of the two: its
  * socket, its HELLO, its connect to the label manager. -1 when one of them
@@ -545,6 +551,18 @@ static int zclient_sync_start(struct zclient *sync)
 	}
 	sync->fail = 0;
 	return 0;
+}
+
+void zclient_sync_want(struct zclient *sync)
+{
+	struct zclient *owner = sync->owner;
+
+	if (!sync->unwanted)
+		return;
+	sync->unwanted = false;
+	/* a failed answer of zebra has failed the owner already, a failed connect has not */
+	if (owner->sock >= 0 && zclient_sync_start(sync) < 0 && owner->sock >= 0)
+		zclient_failed(owner);
 }
 
 static void zclient_flush_data(struct event *event)
@@ -1061,7 +1079,7 @@ int zclient_start(struct zclient *zclient)
 		return 0;
 
 	/* the label manager session first, both or none */
-	if ((zclient->sync && zclient_sync_start(zclient->sync) < 0) ||
+	if ((zclient->sync && !zclient->sync->unwanted && zclient_sync_start(zclient->sync) < 0) ||
 	    zclient_socket_connect(zclient) < 0) {
 		if (zclient_debug)
 			zlog_debug("zclient connection fail");
@@ -1098,6 +1116,9 @@ int zclient_start(struct zclient *zclient)
 	/* Inform the successful connection. */
 	if (zclient->zebra_connected)
 		(*zclient->zebra_connected)(zclient);
+
+	/* bfdd dropped the daemon's BFD sessions with the session before */
+	zclient_bfd_connected(zclient);
 
 	return 0;
 }
@@ -4741,7 +4762,7 @@ int lm_get_label_chunk(struct zclient *zclient, uint8_t keep, uint32_t base,
 	    || *end > MPLS_LABEL_UNRESERVED_MAX) {
 		flog_err(EC_LIB_ZAPI_ENCODE, "Invalid Label chunk: %u - %u",
 			 *start, *end);
-		return -1;
+		goto stream_failure;
 	}
 
 	if (zclient_debug)
@@ -4751,6 +4772,8 @@ int lm_get_label_chunk(struct zclient *zclient, uint8_t keep, uint32_t base,
 	return 0;
 
 stream_failure:
+	/* no answer: what follows in the stream is not to be trusted either */
+	zclient_sync_failed(zclient);
 	return -1;
 }
 

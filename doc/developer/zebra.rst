@@ -39,7 +39,11 @@ and does the same over its own pipe: the parent connects again once lde
 has its session and a label chunk. After a loss the daemon
 asks for its label chunks and reservations again and installs its labels
 anew, as after a restart of **zebra**; it keeps no label of the old
-sessions.
+sessions. **isisd**, **ospfd** and **pathd** ask for the same numbers again,
+the blocks and labels of their configuration (``lib/label_hold.h``): they go on
+announcing them meanwhile, and stop when **zebra** has given one of them to
+somebody else. Their label manager session connects with the first label that is
+wanted (``zclient_share_fate_wanted()``).
 
 The Zebra protocol is a streaming protocol, with a common header. Version 0
 lacks a version field and is implicitly versioned. Version 1 and all subsequent

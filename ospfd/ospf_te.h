@@ -426,5 +426,7 @@ struct zapi_opaque_reg_info;
  * @return	  0 on success, -1 otherwise
  */
 extern int ospf_te_sync_ted(struct zapi_opaque_reg_info dst);
+/* A new zebra hears that this daemon exports its link state, where it does. */
+extern void ospf_te_ls_register(void);
 
 #endif /* _ZEBRA_OSPF_MPLS_TE_H */

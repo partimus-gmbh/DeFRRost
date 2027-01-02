@@ -10,6 +10,8 @@
 #ifndef _ZEBRA_ISIS_ZEBRA_H
 #define _ZEBRA_ISIS_ZEBRA_H
 
+#include "label_hold.h"
+
 #include "isisd.h"
 
 extern struct zclient *isis_zclient;
@@ -21,7 +23,7 @@ struct label_chunk {
 };
 #define CHUNK_SIZE 64
 
-void isis_zebra_init(struct event_loop *master, int instance);
+void isis_zebra_init(struct event_loop *master);
 void isis_zebra_stop(void);
 
 struct isis_route_info;
@@ -50,10 +52,8 @@ void isis_zebra_redistribute_unset(afi_t afi, int type, vrf_id_t vrf_id,
 				   uint16_t tableid);
 int isis_zebra_rlfa_register(struct isis_spftree *spftree, struct rlfa *rlfa);
 void isis_zebra_rlfa_unregister_all(struct isis_spftree *spftree);
-bool isis_zebra_label_manager_ready(void);
-int isis_zebra_label_manager_connect(void);
-int isis_zebra_request_label_range(uint32_t base, uint32_t chunk_size);
-int isis_zebra_release_label_range(uint32_t start, uint32_t end);
+void isis_zebra_label_hold_init(struct label_hold *hold,
+				void (*use)(void *arg, enum label_use use), struct isis_area *area);
 void isis_zebra_vrf_register(struct isis *isis);
 void isis_zebra_vrf_deregister(struct isis *isis);
 int isis_zebra_ls_register(bool up);

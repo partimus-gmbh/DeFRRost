@@ -1206,6 +1206,10 @@ void ospf6_asbr_status_update(struct ospf6 *ospf6)
 	/* Reoriginate router LSA for all areas */
 	for (ALL_LIST_ELEMENTS(ospf6->area_list, lnode, lnnode, oa))
 		OSPF6_ROUTER_LSA_SCHEDULE(oa);
+
+	/* an ASBR that is no ABR announces a default route into an NSSA */
+	if (ospf6->nssa_default_import_check.refcnt)
+		ospf6_schedule_abr_task(ospf6);
 }
 
 static void ospf6_asbr_redistribute_set(struct ospf6 *ospf6, int type)

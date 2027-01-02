@@ -3693,9 +3693,6 @@ static void bgp_zebra_connected(struct zclient *zclient)
 	if (zclient_num_connects == 1)
 		bgp_ra_settle_wait();
 
-	/* Send the client registration */
-	bfd_client_sendmsg(zclient, ZEBRA_BFD_CLIENT_REGISTER, VRF_DEFAULT);
-
 	bgp_zebra_default_router_id_register();
 
 	/* no id crosses into the new connection */

@@ -336,6 +336,7 @@ struct srte_policy *srte_policy_add(uint32_t color, struct ipaddr *endpoint,
 	policy->color = color;
 	policy->endpoint = *endpoint;
 	policy->binding_sid = MPLS_LABEL_NONE;
+	path_zebra_label_hold_init(policy);
 	policy->protocol_origin = origin;
 	if (originator != NULL)
 		strlcpy(policy->originator, originator,
@@ -359,9 +360,10 @@ void srte_policy_del(struct srte_policy *policy)
 {
 	struct srte_candidate *candidate;
 
-	path_zebra_delete_sr_policy(policy);
+	label_hold_unwant(&policy->binding_label);
+	label_hold_fini(&policy->binding_label);
 
-	path_zebra_release_label(policy->binding_sid);
+	path_zebra_delete_sr_policy(policy);
 
 	while (!RB_EMPTY(srte_candidate_head, &policy->candidate_paths)) {
 		candidate =
@@ -495,19 +497,29 @@ int srte_policy_update_ted_sid(void)
 	return 0;
 }
 
+mpls_label_t srte_policy_binding_label(const struct srte_policy *policy)
+{
+	return label_hold_in_use(&policy->binding_label) ? policy->binding_sid : MPLS_LABEL_NONE;
+}
+
 /**
  * Update a policy binding SID.
  *
  * @param policy The policy for which the SID should be updated
  * @param binding_sid The new binding SID for the given policy
+ * @param given Whether zebra's label manager has given its label already
  */
-void srte_policy_update_binding_sid(struct srte_policy *policy,
-				    uint32_t binding_sid)
+void srte_policy_update_binding_sid(struct srte_policy *policy, uint32_t binding_sid, bool given)
 {
-	if (policy->binding_sid != MPLS_LABEL_NONE)
-		path_zebra_release_label(policy->binding_sid);
+	const struct label_range label = { binding_sid, binding_sid };
 
 	policy->binding_sid = binding_sid;
+	if (binding_sid == MPLS_LABEL_NONE)
+		label_hold_unwant(&policy->binding_label);
+	else if (given)
+		label_hold_want_given(&policy->binding_label, &label);
+	else
+		label_hold_want(&policy->binding_label, &label, 1);
 
 	/* Reinstall the Binding-SID if necessary. */
 	if (policy->best_candidate)

@@ -316,8 +316,8 @@ FRR_DAEMON_INFO(
 int main(int argc, char **argv, char **envp)
 {
 	int opt;
-	int instance = 1;
 	bool dummy_as_loopback = false;
+	bool int_num_given = false;
 
 #ifdef FABRICD
 	frr_preinit(&fabricd_di, argc, argv);
@@ -325,8 +325,8 @@ int main(int argc, char **argv, char **envp)
 	frr_preinit(&isisd_di, argc, argv);
 #endif
 	frr_opt_add("I:", longopts,
-		"  -I, --int_num		Set instance number (label-manager).\n"
-		"      --dummy_as_loopback      Treat dummy interfaces like loopback interfaces.\n");
+		    "  -I, --int_num		Accepted without effect.\n"
+		    "      --dummy_as_loopback      Treat dummy interfaces like loopback interfaces.\n");
 
 	/* Command line argument treatment. */
 	while (1) {
@@ -339,10 +339,7 @@ int main(int argc, char **argv, char **envp)
 		case 0:
 			break;
 		case 'I':
-			instance = atoi(optarg);
-			if (instance < 1 || instance > (unsigned short)-1)
-				zlog_err("Instance %i out of range (1..%u)",
-					 instance, (unsigned short)-1);
+			int_num_given = true;
 			break;
 		case OPTION_DUMMY_AS_LOOPBACK:
 			dummy_as_loopback = true;
@@ -408,7 +405,11 @@ int main(int argc, char **argv, char **envp)
 	isis_affinity_map_init();
 #endif /* ifndef FABRICD */
 
-	isis_zebra_init(master, instance);
+	if (int_num_given)
+		zlog_warn(
+			"The option -I (--int_num) has no effect: both sessions to zebra are of one instance");
+
+	isis_zebra_init(master);
 	isis_bfd_init(master);
 	isis_ldp_sync_init();
 	fabricd_init();

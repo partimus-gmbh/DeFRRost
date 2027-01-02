@@ -23,7 +23,6 @@
 #include "policy_release.h"
 #include "log.h"
 #include "route_opaque.h"
-#include "lib/bfd.h"
 #include "lib/lib_errors.h"
 #include "nexthop.h"
 
@@ -54,7 +53,7 @@ DEFINE_MTYPE_STATIC(OSPFD, OSPF_REDISTRIBUTE, "OSPF Redistriute");
 /* Zebra structure to hold current status. */
 struct zclient *ospf_zclient;
 /* and for the Synchronous connection to the Label Manager */
-struct zclient *zclient_sync;
+static struct zclient *zclient_sync;
 
 /* For registering threads. */
 extern struct event_loop *master;
@@ -593,6 +592,10 @@ void ospf_zebra_update_prefix_sid(const struct sr_prefix *srp)
 	struct listnode *node;
 	struct ospf_path *path;
 
+	/* an index that the block has no label for */
+	if (srp->label_in == MPLS_INVALID_LABEL)
+		return;
+
 	/* Prepare message. */
 	memset(&zl, 0, sizeof(zl));
 	zl.type = ZEBRA_LSP_OSPF_SR;
@@ -702,6 +705,9 @@ void ospf_zebra_update_prefix_sid(const struct sr_prefix *srp)
 void ospf_zebra_delete_prefix_sid(const struct sr_prefix *srp)
 {
 	struct zapi_labels zl;
+
+	if (srp->label_in == MPLS_INVALID_LABEL)
+		return;
 
 	osr_debug("SR (%s): Delete Labels %u for Prefix (%s:%u:%u)%pFX", __func__, srp->label_in,
 		  OSPF_DEBUG_VRF_ID(VRF_DEFAULT), (struct prefix *)&srp->prefv4);
@@ -1680,7 +1686,7 @@ static void ospf_zebra_import_check_update(struct vrf *vrf, struct prefix *match
 {
 	struct ospf *ospf = vrf->info;
 
-	if (ospf == NULL || !IS_OSPF_ASBR(ospf))
+	if (ospf == NULL)
 		return;
 
 	if (match->family != AF_INET || match->prefixlen != 0 ||
@@ -2002,107 +2008,14 @@ void ospf_zebra_vrf_deregister(struct ospf *ospf)
 	}
 }
 
-/* Label Manager Functions */
-
-/**
- * Check if Label Manager is Ready or not.
- *
- * @return	True if Label Manager is ready, False otherwise
- */
-bool ospf_zebra_label_manager_ready(void)
+void ospf_zebra_label_hold_init(struct label_hold *hold, void (*use)(void *arg, enum label_use use))
 {
-	return (zclient_sync->sock > 0);
+	label_hold_init(hold, "OSPF segment routing", zclient_sync, use, NULL);
 }
 
-/**
- * Request Label Range to the Label Manager.
- *
- * @param base		base label of the label range to request
- * @param chunk_size	size of the label range to request
- *
- * @return 	0 on success, -1 on failure
- */
-int ospf_zebra_request_label_range(uint32_t base, uint32_t chunk_size)
+static void ospf_zebra_disconnected(struct zclient *zclient)
 {
-	int ret;
-	uint32_t start, end;
-
-	if (zclient_sync->sock < 0)
-		return -1;
-
-	ret = lm_get_label_chunk(zclient_sync, 0, base, chunk_size, &start,
-				 &end);
-	if (ret < 0) {
-		zlog_warn("%s: error getting label range!", __func__);
-		return -1;
-	}
-
-	return 0;
-}
-
-/**
- * Release Label Range to the Label Manager.
- *
- * @param start		start of label range to release
- * @param end		end of label range to release
- *
- * @return		0 on success, -1 otherwise
- */
-int ospf_zebra_release_label_range(uint32_t start, uint32_t end)
-{
-	int ret;
-
-	if (zclient_sync->sock < 0)
-		return -1;
-
-	ret = lm_release_label_chunk(zclient_sync, start, end);
-	if (ret < 0) {
-		zlog_warn("%s: error releasing label range!", __func__);
-		return -1;
-	}
-
-	return 0;
-}
-
-/**
- * Connect to the Label Manager.
- *
- * @return	0 on success, -1 otherwise
- */
-int ospf_zebra_label_manager_connect(void)
-{
-	/* Connect to label manager. */
-	if (zclient_socket_connect(zclient_sync) < 0) {
-		zlog_warn("%s: failed connecting synchronous zclient!",
-			  __func__);
-		return -1;
-	}
-	/* make socket non-blocking */
-	set_nonblocking(zclient_sync->sock);
-
-	/* Send hello to notify zebra this is a synchronous client */
-	if (zclient_send_hello(zclient_sync) == ZCLIENT_SEND_FAILURE) {
-		zlog_warn("%s: failed sending hello for synchronous zclient!",
-			  __func__);
-		close(zclient_sync->sock);
-		zclient_sync->sock = -1;
-		return -1;
-	}
-
-	/* Connect to label manager */
-	if (lm_label_manager_connect(zclient_sync, 0) != 0) {
-		zlog_warn("%s: failed connecting to label manager!", __func__);
-		if (zclient_sync->sock > 0) {
-			close(zclient_sync->sock);
-			zclient_sync->sock = -1;
-		}
-		return -1;
-	}
-
-	osr_debug("SR (%s): Successfully connected to the Label Manager",
-		  __func__);
-
-	return 0;
+	label_holds_lost();
 }
 
 static void ospf_zebra_connected(struct zclient *zclient)
@@ -2110,14 +2023,16 @@ static void ospf_zebra_connected(struct zclient *zclient)
 	struct ospf *ospf;
 	struct listnode *node;
 
-	/* Send the client registration */
-	bfd_client_sendmsg(zclient, ZEBRA_BFD_CLIENT_REGISTER, VRF_DEFAULT);
-
 	zclient_send_reg_requests(zclient, VRF_DEFAULT);
+	ospf_te_ls_register();
 
 	for (ALL_LIST_ELEMENTS_RO(om->ospf, node, ospf)) {
 		if (ospf->vrf_id != VRF_DEFAULT)
 			ospf_zebra_vrf_register(ospf);
+
+		ospf_ldp_sync_register(ospf);
+		if (ospf->nssa_default_import_check.refcnt)
+			ospf_zebra_import_default_route(ospf, false);
 
 		/* Replay existing OSPF routes to the (re)connected Zebra so a
 		 * restarted Zebra rebuilds its OSPF RIB state.
@@ -2129,6 +2044,9 @@ static void ospf_zebra_connected(struct zclient *zclient)
 			continue;
 		(void)ospf_zebra_gr_enable(ospf, ospf->gr_info.grace_period);
 	}
+
+	/* behind the routes: the label of a prefix goes to its route */
+	label_holds_connected();
 }
 
 /*
@@ -2208,6 +2126,7 @@ void ospf_zebra_init(struct event_loop *mst, unsigned short instance)
 				   array_size(ospf_handlers));
 	zclient_init(ospf_zclient, ZEBRA_ROUTE_OSPF, instance, &ospfd_privs);
 	ospf_zclient->zebra_connected = ospf_zebra_connected;
+	ospf_zclient->zebra_disconnected = ospf_zebra_disconnected;
 	ospf_zclient->redistribute_given = ospf_zebra_redistribute_given;
 	ospf_zclient->nexthop_update = ospf_zebra_import_check_update;
 
@@ -2222,10 +2141,19 @@ void ospf_zebra_init(struct event_loop *mst, unsigned short instance)
 	 */
 	zclient_sync->session_id = 1;
 	zclient_sync->privs = &ospfd_privs;
+	zclient_share_fate_wanted(ospf_zclient, zclient_sync);
 
 	access_list_add_hook(ospf_filter_update);
 	access_list_delete_hook(ospf_filter_update);
 	policy_hold_step_set(ospf_policy_step);
+}
+
+void ospf_zebra_stop(void)
+{
+	/* stops both */
+	zclient_stop(ospf_zclient);
+	zclient_free(ospf_zclient);
+	zclient_free(zclient_sync);
 }
 
 void ospf_zebra_send_arp(const struct interface *ifp, const struct prefix *p)

@@ -39,5 +39,6 @@ extern void
 ospf_ldp_sync_handle_client_close(struct zapi_client_close_info *info);
 extern void ospf_ldp_sync_state_req_msg(struct interface *ifp);
 extern void ospf_ldp_sync_init(void);
+extern void ospf_ldp_sync_register(struct ospf *ospf);
 extern void ospf_ldp_sync_gbl_exit(struct ospf *ospf, bool remove);
 #endif /* _ZEBRA_OSPF_LDP_SYNC_H */

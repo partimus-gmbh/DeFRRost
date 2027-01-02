@@ -307,6 +307,9 @@ static int reg_find(const struct bfd_key *key, const struct tuple *t)
 	return -1;
 }
 
+/* the registrations that came since bfdd forgot */
+static int registers;
+
 /* One message lib sent, as bfdd takes it. */
 static void bfdd_take(uint16_t command, vrf_id_t vrf_id, struct stream *body)
 {
@@ -344,6 +347,7 @@ static void bfdd_take(uint16_t command, vrf_id_t vrf_id, struct stream *body)
 	t.src = bpc.bpc_local.sa_sin.sin_addr;
 	strlcpy(t.ifname, bpc.bpc_localif, sizeof(t.ifname));
 
+	registers += command == ZEBRA_BFD_DEST_REGISTER;
 	i = reg_find(&key, &t);
 	if (command == ZEBRA_BFD_DEST_DEREGISTER) {
 		if (i < 0) {
@@ -622,14 +626,27 @@ static void check(void)
 
 /* --- events --- */
 
-static void bfdd_forgets(void)
+/*
+ * bfdd or zebra is another one. What the users asked for just before has not gone
+ * out: the events that would send it are behind the replay.
+ */
+static void bfdd_forgets_at_once(void)
 {
-	run_loop();
+	bfdd_read();
 	nregs = 0;
+	registers = 0;
 	for (int u = 0; u < sp->users; u++)
 		users[u].steady = false;
 	zclient_bfd_session_replay(ZEBRA_BFD_DEST_REPLAY, zc, 0, VRF_DEFAULT);
 	run_loop();
+	if (registers > sp->users)
+		fail("a user was registered twice");
+}
+
+static void bfdd_forgets(void)
+{
+	run_loop();
+	bfdd_forgets_at_once();
 }
 
 /* bfdd reports a state for a registration it holds, as zebra passes it on */
@@ -768,11 +785,13 @@ struct global_event {
 static const struct global_event selection_events[] = {
 	{ "loop runs", run_loop },
 	{ "bfdd forgets", bfdd_forgets },
+	{ "bfdd forgets at once", bfdd_forgets_at_once },
 };
 
 static const struct global_event count_events[] = {
 	{ "loop runs", run_loop },
 	{ "bfdd forgets", bfdd_forgets },
+	{ "bfdd forgets at once", bfdd_forgets_at_once },
 	{ "shutdown", shutdown_begins },
 	{ "bfdd reports Up", bfdd_reports_up },
 	/* the spaces with an automatic source only */

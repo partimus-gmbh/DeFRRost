@@ -948,6 +948,33 @@ void isis_route_switchover_nexthop(struct isis_area *area, struct route_table *t
 	}
 }
 
+void isis_route_table_uninstall_sids(struct isis_area *area, struct route_table *table)
+{
+	struct route_node *rnode;
+	struct isis_route_info *rinfo;
+	struct prefix *prefix;
+	struct prefix_ipv6 *src_p;
+
+	if (!table)
+		return;
+
+	for (rnode = route_top(table); rnode; rnode = srcdest_route_next(rnode)) {
+		rinfo = rnode->info;
+		if (!rinfo)
+			continue;
+		srcdest_rnode_prefixes(rnode, (const struct prefix **)&prefix,
+				       (const struct prefix **)&src_p);
+		for (int i = 0; i < SR_ALGORITHM_COUNT; i++) {
+			if (!rinfo->sr_algo[i].present)
+				continue;
+			isis_zebra_prefix_sid_uninstall(area, prefix, rinfo, &rinfo->sr_algo[i]);
+			/* none until the next SPF, which finds the route changed */
+			rinfo->sr_algo[i].label = MPLS_INVALID_LABEL;
+			UNSET_FLAG(rinfo->flag, ISIS_ROUTE_FLAG_ZEBRA_SYNCED);
+		}
+	}
+}
+
 void isis_route_table_clear_synced(struct route_table *table)
 {
 	struct route_node *rnode;
