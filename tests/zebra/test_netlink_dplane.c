@@ -3687,6 +3687,8 @@ static struct {
 	int place_ack;
 	bool no_ack;
 	int write_err;
+	/* a write is not answered at all */
+	bool write_mute;
 } tck;
 
 static int tck_asked[2];
@@ -3779,7 +3781,8 @@ static void tc_own_kernel(struct fake_sock *f, const struct nlmsghdr *h)
 	case RTM_NEWTFILTER:
 	case RTM_DELTFILTER:
 		assert(h->nlmsg_flags & NLM_F_ACK);
-		fk_error(f, h, h->nlmsg_seq, tck.write_err);
+		if (!tck.write_mute)
+			fk_error(f, h, h->nlmsg_seq, tck.write_err);
 		break;
 	default:
 		fk_default(f, h);
@@ -4091,6 +4094,53 @@ static void tc_writes_refused_quietly(void)
 	for (size_t a = 0; a < array_size(asks); a++)
 		for (size_t e = 0; e < array_size(errs); e++)
 			assert(!errors[a][e][0] && !errors[a][e][1]);
+}
+
+/*
+ * Each kind of request has one answer, also when there is none to tell: the kernel
+ * says nothing at all, or the socket is not there. A look behind it shows that no
+ * second one came, and that what was left unsaid is not taken for the next one's.
+ */
+static void tc_own_one_answer_each(void)
+{
+	static const enum dplane_tc_own_ask asks[] = { DPLANE_TC_OWN_LOOK, DPLANE_TC_OWN_PUT,
+						       DPLANE_TC_OWN_DELETE, DPLANE_TC_OWN_CLSACT,
+						       DPLANE_TC_OWN_VLANS };
+	struct zebra_tc_vlans_write vlans[ZEBRA_TC_VLANS_PLACES] = {};
+	const struct zebra_tc_own jump = tck_filter(1);
+	struct zebra_ns *zns = zebra_ns_get();
+	const int sock = zns->netlink_dplane_out.sock;
+	struct zebra_dplane_ctx *r[2], *ctx;
+
+	zebra_tc_vlans_set(&vlans[0].put, 10);
+	for (size_t a = 0; a < array_size(asks); a++)
+		for (int gone = 0; gone < 2; gone++) {
+			const struct zebra_tc_own *own =
+				asks[a] == DPLANE_TC_OWN_PUT || asks[a] == DPLANE_TC_OWN_DELETE
+					? &jump
+					: NULL;
+
+			tck_reset("clsact");
+			tck.mute = tck.write_mute = !gone;
+			/* the context has the number of the socket it was made with */
+			zns->netlink_dplane_out.sock = gone ? -2 : sock;
+			if (asks[a] == DPLANE_TC_OWN_VLANS) {
+				ctx = dplane_tagged_tc_vlans_ctx(5, vlans, 1, 1);
+				dplane_tagged_enqueue(&ctx);
+			} else {
+				tc_own_send(asks[a], own, 1);
+			}
+			zns->netlink_dplane_out.sock = sock;
+			take_results(r, 1);
+			assert(tc_own_answer(r[0], 1)->error);
+			free_results(r, 1);
+
+			tck_reset("clsact");
+			tc_own_send(DPLANE_TC_OWN_LOOK, NULL, 2);
+			take_results(r, 1);
+			assert(!tc_own_answer(r[0], 2)->error);
+			free_results(r, 1);
+		}
 }
 
 /* A request of a class: its result goes to the class once, or is dropped. */
@@ -8257,6 +8307,7 @@ static const struct {
 	{ "tc_look_fails", tc_look_fails },
 	{ "tc_writes", tc_writes },
 	{ "tc_writes_refused_quietly", tc_writes_refused_quietly },
+	{ "tc_own_one_answer_each", tc_own_one_answer_each },
 	{ "tc_request_routed", tc_request_routed },
 	{ "tc_qdisc_events", tc_qdisc_events },
 	{ "fdb_dev_messages", fdb_dev_messages },

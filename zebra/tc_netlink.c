@@ -1105,9 +1105,11 @@ static bool tc_own_put_action(struct nlmsghdr *n, size_t datalen, int type,
 		    !nl_attr_put32(n, datalen, TCA_SKBEDIT_MASK, c->mark_mask))
 			return false;
 	} else {
-		const struct tc_gact parms = { .action = c->act == ZEBRA_TC_ACT_JUMP
-								 ? TC_ACT_GOTO_CHAIN | (int)c->chain
-								 : TC_ACT_SHOT };
+		const struct tc_gact parms = {
+			.action = c->act == ZEBRA_TC_ACT_JUMP	? TC_ACT_GOTO_CHAIN | (int)c->chain
+				  : c->act == ZEBRA_TC_ACT_PASS ? TC_ACT_OK
+								: TC_ACT_SHOT
+		};
 
 		if (!nl_attr_put(n, datalen, TCA_GACT_PARMS, &parms, sizeof(parms)))
 			return false;
@@ -1148,7 +1150,8 @@ static bool tc_own_put_match(struct nlmsghdr *n, size_t datalen, const struct ze
 		       nl_attr_put(n, datalen, TCA_FLOWER_KEY_ENC_IPV6_SRC_MASK, &whole,
 				   IPV6_MAX_BYTELEN);
 	case ZEBRA_TC_MATCH_VLAN:
-		return nl_attr_put16(n, datalen, TCA_FLOWER_KEY_ETH_TYPE, htons(c->vlan_ethtype)) &&
+		/* the kernel takes the ID in the order of the host and tells it so */
+		return nl_attr_put16(n, datalen, TCA_FLOWER_KEY_ETH_TYPE, htons(ETH_P_8021Q)) &&
 		       nl_attr_put16(n, datalen, TCA_FLOWER_KEY_VLAN_ID, c->vid);
 	case ZEBRA_TC_MATCH_MARK:
 		return nl_attr_put32(n, datalen, TCA_FW_MASK, c->fw_mask);
@@ -1293,6 +1296,8 @@ static bool tc_look_action(struct zebra_tc_content *c, const struct rtattr *rta,
 			return true;
 		if (parms.action == TC_ACT_SHOT)
 			c->act = ZEBRA_TC_ACT_DROP;
+		else if (parms.action == TC_ACT_OK)
+			c->act = ZEBRA_TC_ACT_PASS;
 		else if (TC_ACT_EXT_CMP(parms.action, TC_ACT_GOTO_CHAIN)) {
 			c->act = ZEBRA_TC_ACT_JUMP;
 			c->chain = parms.action & TC_ACT_EXT_VAL_MASK;
@@ -1399,11 +1404,6 @@ static void tc_look_flower(struct zebra_tc_seen *seen, struct rtattr **o)
 			if (!tc_look_u32(o[t], &flags) || CHECK_FLAG(flags, TCA_CLS_FLAGS_SKIP_SW))
 				return;
 			continue;
-		case TCA_FLOWER_KEY_ETH_TYPE:
-			if (RTA_PAYLOAD(o[t]) < sizeof(c->vlan_ethtype) ||
-			    !o[TCA_FLOWER_KEY_VLAN_ID])
-				return;
-			continue;
 		case TCA_FLOWER_KEY_ETH_DST:
 		case TCA_FLOWER_KEY_ENC_IPV4_SRC:
 		case TCA_FLOWER_KEY_ENC_IPV6_SRC:
@@ -1449,10 +1449,6 @@ static void tc_look_flower(struct zebra_tc_seen *seen, struct rtattr **o)
 			return;
 		memcpy(&vid, RTA_DATA(key), sizeof(vid));
 		c->vid = vid;
-		if (o[TCA_FLOWER_KEY_ETH_TYPE]) {
-			memcpy(&vid, RTA_DATA(o[TCA_FLOWER_KEY_ETH_TYPE]), sizeof(vid));
-			c->vlan_ethtype = ntohs(vid);
-		}
 	}
 	c->match = match;
 }
@@ -1753,6 +1749,102 @@ static void tc_own_look(struct nlsock *nl, const struct zebra_dplane_info *dp_in
 		look->error = EAGAIN;
 }
 
+/* The accepts that are sent in one call. */
+#define TC_ACCEPTS_TOGETHER 100
+
+struct tc_accept_msg {
+	struct zebra_tc_vlans_row row;
+	bool said;
+	int err;
+};
+
+static bool tc_accept_said(void *owner, struct nlmsghdr *h, int err)
+{
+	struct tc_accept_msg *msg = owner;
+
+	/* the kernel answers a write with its word alone, 0 or an errno */
+	if (h->nlmsg_type != NLMSG_ERROR)
+		return false;
+	msg->said = true;
+	msg->err = err;
+	return true;
+}
+
+/* What the call says of each of its messages. ret: 0, or why answers are missing. */
+static void tc_accepts_result(struct zebra_tc_vlans_result *result,
+			      const struct tc_accept_msg *owners, size_t n, int ret)
+{
+	for (size_t i = 0; i < n; i++) {
+		if (!owners[i].said && ret) {
+			result->lost++;
+			continue;
+		}
+		if (!owners[i].said || !owners[i].err) {
+			result->taken++;
+			continue;
+		}
+		if (!result->refused++) {
+			result->refused_error = owners[i].err;
+			result->refused_row = owners[i].row;
+		}
+	}
+	result->unsent -= n;
+	result->lost_error = -ret;
+}
+
+/*
+ * The accepts of a port, some in a call. The kernel works on them in their
+ * order and only the last of a call asks for an answer: once that is there, one
+ * in front of it without an error was taken. A call that fails is the last one.
+ */
+static int tc_own_vlans(struct nlsock *nl, const struct zebra_dplane_info *dp_info,
+			struct dplane_tc_own *own)
+{
+	static union {
+		struct nlmsghdr n;
+		char data[TC_ACCEPTS_TOGETHER * sizeof(union tc_own_buf)];
+	} buf;
+	struct netlink_batch_msg msgs[TC_ACCEPTS_TOGETHER];
+	struct tc_accept_msg owners[TC_ACCEPTS_TOGETHER];
+	struct zebra_tc_vlans_row row;
+	uint32_t seq = dp_info->seq;
+	unsigned int next = 0;
+	int ret = 0;
+
+	while (!ret && own->result.unsent) {
+		struct nlmsghdr *last = NULL;
+		size_t len = 0, n = 0;
+
+		while (n < TC_ACCEPTS_TOGETHER && zebra_tc_vlans_next(own->vlans, &next, &row)) {
+			void *at = buf.data + len;
+			struct zebra_tc_own filter;
+			size_t size = 0;
+
+			if (zebra_tc_own_make_accept(&filter, &row))
+				size = row.put ? netlink_tc_own_put(&filter, own->ifindex, at,
+								    sizeof(union tc_own_buf))
+					       : netlink_tc_own_delete(&filter, own->ifindex, at,
+								       sizeof(union tc_own_buf));
+			assert(size);
+			last = at;
+			last->nlmsg_seq = seq;
+			owners[n] = (struct tc_accept_msg){ .row = row };
+			msgs[n] = (struct netlink_batch_msg){
+				.seq = seq++,
+				.owner = &owners[n],
+				.offset = len,
+			};
+			n++;
+			len += NLMSG_ALIGN(size);
+		}
+		assert(last);
+		last->nlmsg_flags |= NLM_F_ACK;
+		ret = netlink_talk_together(nl, &buf, len, msgs, n, tc_accept_said);
+		tc_accepts_result(&own->result, owners, n, ret);
+	}
+	return zebra_tc_vlans_error(&own->result);
+}
+
 void kernel_tc_own(struct zebra_dplane_ctx *ctx)
 {
 	const struct zebra_dplane_info *dp_info = dplane_ctx_get_ns(ctx);
@@ -1784,6 +1876,9 @@ void kernel_tc_own(struct zebra_dplane_ctx *ctx)
 	case DPLANE_TC_OWN_CLSACT:
 		len = netlink_tc_clsact_put(own->ifindex, &req, sizeof(req));
 		break;
+	case DPLANE_TC_OWN_VLANS:
+		own->error = tc_own_vlans(nl, dp_info, own);
+		return;
 	}
 	own->error = -tc_own_talk(nl, dp_info, &req, len, &rd, netlink_talk_filter, NULL);
 }

@@ -100,6 +100,7 @@ struct zebra_evpn_es {
 	struct zevpn_role_answer role;
 	/* written by the loop of the segments' filters alone */
 	struct zebra_evpn_es_changes dp_changes;
+	struct zevpn_dp_lasting dp_lasting;
 	/* [EVPNES_LOCAL] what the dataplane was told of the bridge port */
 	struct zevpn_es_port port_told;
 };

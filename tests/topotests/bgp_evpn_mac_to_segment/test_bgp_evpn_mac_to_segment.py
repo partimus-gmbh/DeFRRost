@@ -13,6 +13,9 @@ it: no message to the kernel and no log line may take one from it.
 pe1 and pe2 on one link, VNI 100 in the VLAN 100 of a VLAN-aware bridge on
 both. The bond hostbond1 is Ethernet segment 1 on pe1 and Ethernet segment
 2 on pe2, host1 is a port of pe1 without a segment.
+
+Last the bond of pe2 goes to another bridge, where it has no VLAN: the segment
+has no instance there.
 """
 
 import os
@@ -172,6 +175,54 @@ def test_sticky_mac_of_a_segment_moves(tgen):
         mac,
         {"type": "remote", "stickyMac": True, "remoteEs": ESI2},
     )
+    check_running(tgen)
+
+
+def check_device(router, name):
+    "zebra has a record of the device."
+    out = router.vtysh_cmd("show evpn device json", isjson=True)
+    names = [d["name"] for d in out["devices"]]
+    return None if name in names else "no %s in %s" % (name, names)
+
+
+def check_vni_bridge(router, bridge):
+    "The VXLAN device of VNI 100 is in the bridge."
+    out = router.vtysh_cmd("show evpn vni 100 json", isjson=True)
+    return topotest.json_cmp(out, {"vxlanInterface": "vx100", "bridge": bridge})
+
+
+def check_instances(router, want):
+    "The VNIs that router's own segment 2 is in are want."
+    out = router.vtysh_cmd("show evpn es-evi json", isjson=True)
+    vnis = [e["vni"] for e in out if e["esi"] == ESI2 and "local" in e["type"]]
+    return None if vnis == want else "segment %s is in %s" % (ESI2, vnis)
+
+
+def test_bond_moves_to_another_bridge(tgen):
+    """The bond of pe2's segment goes to a bridge that gives its ports no VLAN.
+    VNI 100 is there in the same VLAN: the segment is in it only when the bond
+    has the VLAN again."""
+    pe2 = tgen.gears["pe2"]
+    expect(check_instances, pe2, [100])
+    pe2.cmd_raises(
+        "ip link add bridge2 type bridge stp_state 0 vlan_filtering 1 "
+        "vlan_default_pvid 0 mcast_snooping 0"
+    )
+    pe2.cmd_raises("ip link set bridge2 up")
+    pe2.cmd_raises("ip link set hostbond1 master bridge2")
+    expect(check_instances, pe2, [])
+    pe2.cmd_raises("ip link set vx100 master bridge2")
+    pe2.cmd_raises("bridge vlan add vid 100 dev vx100 pvid untagged")
+
+    # zebra has read all of that when it has read the next device
+    pe2.cmd_raises("ip link add behind type dummy")
+    expect(check_device, pe2, "behind")
+    expect(check_vni_bridge, pe2, "bridge2")
+    result = check_instances(pe2, [])
+    assert result is None, result
+
+    pe2.cmd_raises("bridge vlan add vid 100 dev hostbond1 pvid untagged")
+    expect(check_instances, pe2, [100])
     check_running(tgen)
 
 

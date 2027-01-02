@@ -307,7 +307,7 @@ def test_node_frames_svi_egress_clear(logdir):
 def test_filters_follow_the_bond(logdir):
     "Filters stay through leaving and rejoining the bridge, go with the bond."
     inst, left, back, gone = run(logdir, "port", "port")
-    want = [[20, 0, "flower"], [21, 17, "fw"]]
+    want = [[20, 0, "flower"], [23, 17, "fw"]]
     assert refused(inst) == []
     assert inst["filters"] == want
     assert left["filters"] == want
@@ -448,7 +448,7 @@ ROWS = {
     "clear": ("ingress", 0, 22, "flower", "0x60040001"),
     "jump": ("egress", 0, 20, "flower", "0x60030001"),
     "bias": ("egress", 17, 20, "fw", "0x81000000"),
-    "nondf": ("egress", 17, 21, "fw", "0x80000000"),
+    "nondf": ("egress", 17, 23, "fw", "0x80000000"),
 }
 
 
@@ -529,7 +529,7 @@ def test_head_of_a_group_in_a_dump(logdir):
     assert st["egress"] == [
         [0, 20, "flower", 1, 1, True],
         [17, 20, "fw", 1, 1, True],
-        [17, 21, "fw", 1, 1, True],
+        [17, 23, "fw", 1, 1, True],
     ]
     assert {k: v for k, v in st["head"].items() if k != "ifindex"} == {
         "hook": "ingress",
@@ -646,12 +646,12 @@ def test_dump_of_a_hook(logdir):
         [0, 20],
         [3, 5],
         [17, 20],
-        [17, 21],
+        [17, 23],
     ]
     assert {h[3] for h in st["egress_heads"]} == {"0x0"}
     # a chain narrows the dump, clsact itself is no hook
     assert st["chain_0"] == [[0, 5], [0, 20]]
-    assert st["chain_17"] == [[17, 20], [17, 21]]
+    assert st["chain_17"] == [[17, 20], [17, 23]]
     assert (st["chain_missing"], st["parent_clsact"]) == ([], [])
 
 

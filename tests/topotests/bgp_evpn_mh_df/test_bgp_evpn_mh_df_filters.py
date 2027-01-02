@@ -142,10 +142,10 @@ def test_a_restart_keeps_the_drop():
     leaf = tgen.gears["leaf2"]
     settled(tgen)
     port = host_port("leaf2")
-    stray = (port, "egress", 17, 21)
+    stray = (port, "egress", 17, 23)
     leaf.cmd_raises("tc qdisc add dev %s clsact" % port)
     leaf.cmd_raises(
-        "tc filter add dev %s egress chain 17 protocol all pref 21"
+        "tc filter add dev %s egress chain 17 protocol all pref 23"
         " handle 0x80000000/0x80000000 fw action drop" % port
     )
     with_stray = sorted(OF_NON_DF + [stray])

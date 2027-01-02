@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 /*
- * The VLANs of a VXLAN port as zebra has last seen them, without I/O.
+ * The VLANs of a port as zebra has last seen them, without I/O.
  *
- * A VXLAN device in a bridge has a port part. It belongs to one attachment
+ * A VXLAN device in a bridge has a port part, and so has the bond of an
+ * Ethernet segment there. It belongs to one attachment
  * of the device and holds what the kernel answered when it was last asked:
  * the VLANs with their VNIs and states and the PVID, with the time of that
  * answer. The kernel is asked twice, the second time right behind the
@@ -33,6 +34,7 @@
 #include <stdint.h>
 
 #include "zebra/zebra_evpn_device.h"
+#include "zebra/zebra_evpn_mh_rows.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -57,7 +59,9 @@ enum zevpn_vlan_state {
 	ZEVPN_VLAN_OTHER,
 };
 
-/* VLANs in a row with one state, and no VNI or VNIs in a row */
+struct zevpn_dp_vlans;
+
+/* VLANs in a row with one state, one way to leave, and no VNI or VNIs in a row */
 struct zevpn_port_row {
 	vlanid_t vlan;
 	/* the last VLAN, itself for a single one */
@@ -65,6 +69,8 @@ struct zevpn_port_row {
 	/* the VNI of the first VLAN, 0 for none */
 	vni_t vni;
 	enum zevpn_vlan_state state;
+	/* the bridge sends their frames there without a tag */
+	bool untagged;
 };
 
 struct zevpn_port_vni_row {
@@ -292,6 +298,18 @@ extern void zevpn_port_end(struct zevpn_port_part *part);
 extern struct zevpn_port_out zevpn_port_step(struct zevpn_port_part *part,
 					     struct zevpn_port_event *event, int64_t sent,
 					     int64_t now);
+
+/*
+ * What the filters of a segment may stand on, NULL for no part: from the first
+ * message about the port, or before the first answer, the question is out, and
+ * it failed when the kernel gave no answer that can be read.
+ */
+extern enum zevpn_rows_doubt zevpn_port_doubt(const struct zevpn_port_part *part);
+/*
+ * port_seen, doubt, pvid and untagged of *vlans, all from the one answer that
+ * the part took last. The rest of it stays.
+ */
+extern void zevpn_port_vlans(const struct zevpn_port_part *part, struct zevpn_dp_vlans *vlans);
 
 /* The part, or NULL for none, is still the one that the open question named */
 extern bool zevpn_port_named(const struct zevpn_port_part *part, const struct zevpn_port_id *id);

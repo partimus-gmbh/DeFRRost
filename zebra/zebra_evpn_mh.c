@@ -38,6 +38,7 @@
 #include "zebra/zebra_vxlan.h"
 #include "zebra/zebra_vxlan_private.h"
 #include "zebra/zebra_evpn.h"
+#include "zebra/zebra_evpn_adapter.h"
 #include "zebra/zebra_evpn_domain.h"
 #include "zebra/zebra_evpn_l2.h"
 #include "zebra/zebra_evpn_fdb_wire.h"
@@ -2452,6 +2453,7 @@ static void zebra_evpn_es_local_info_set(struct zebra_evpn_es *es, struct zebra_
 
 	/* attach interface to es */
 	es->zif = zif;
+	zevpn_port_segment(zif->ifp->ifindex);
 	es->attached_ifindex = zif->ifp->ifindex;
 	if (if_is_operative(zif->ifp))
 		es->flags |= ZEBRA_EVPNES_OPER_UP;
@@ -2528,6 +2530,7 @@ static void zebra_evpn_es_local_info_clear(struct zebra_evpn_es **esp)
 	/* clear the es from the parent interface */
 	zif->es_info.es = NULL;
 	es->zif = NULL;
+	zevpn_port_segment(zif->ifp->ifindex);
 	es->attached_ifindex = IFINDEX_INTERNAL;
 	es->df_pref = 0;
 

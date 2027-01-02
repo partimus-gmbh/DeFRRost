@@ -29,7 +29,7 @@ h2, h3), the SVI vlan100 (192.168.100.1/24, fd10::1/64) on br0.
 The tc objects (the install functions) carry the reserved identities:
 preferences 17 (marker), 18 and 19 (peer marker IPv4 and IPv6), 20 (the
 jump of frames with the group bit to chain 17) and 22 (clear) in chain 0,
-20 (local-bias drop) and 21 (non-DF drop) in chain 17, handles 0x60000000
+20 (local-bias drop) and 23 (non-DF drop) in chain 17, handles 0x60000000
 to 0x60ffffff outside chain 17, and the mark field 0xff000000: bit 31
 "from VXLAN", bits 24 to 30 the peer index. The drops of chain 17 are fw
 filters, whose handle is the mark.
@@ -72,7 +72,7 @@ FROM_VXLAN = 0x80000000
 PREF_MARK, PREF_PEER4, PREF_PEER6 = 17, 18, 19
 PREF_JUMP, PREF_CLEAR = 20, 22
 H_MARK, H_PEER, H_JUMP, H_CLEAR = 0x60000001, 0x60010000, 0x60030001, 0x60040001
-CHAIN_DROP, PREF_BIAS, PREF_NONDF = 17, 20, 21
+CHAIN_DROP, PREF_BIAS, PREF_NONDF = 17, 20, 23
 
 # capture point -> bridge port, and the MAC held statically there
 CAPS = {"bh1": "bond0", "h1": "p1", "h2": "p2"}
