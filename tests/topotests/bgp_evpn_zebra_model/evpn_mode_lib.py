@@ -168,11 +168,22 @@ def check_r1_at_r2(tgen, vni, present):
     return "VNI %d at r2: remote VTEPs %s" % (vni, vteps)
 
 
+# what show evpn json reports also while EVPN is off: the VNIs of the kernel
+# that nobody declares
+UNDECLARED_REPORTS = (
+    "undeclaredVnis",
+    "undeclaredVnisReason",
+    "undeclaredUnknownDevices",
+)
+
+
 def check_evpn_off(router):
-    "zebra has EVPN off: show evpn json has nothing."
+    """zebra has EVPN off: show evpn json has nothing but the VNIs that nobody
+    declares (UNDECLARED_REPORTS)."""
     out = strict_json(router, "show evpn json")
     if out is None:
         return "show evpn json gave no JSON answer"
+    out = {key: val for key, val in out.items() if key not in UNDECLARED_REPORTS}
     return None if out == {} else "EVPN on: %s" % out
 
 

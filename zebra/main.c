@@ -53,6 +53,7 @@
 #include "zebra/zebra_router_model.h"
 #include "zebra/zebra_evpn_adv.h"
 #include "zebra/zebra_evpn_fdb_wire.h"
+#include "zebra/zebra_evpn_undeclared_wire.h"
 
 #define ZEBRA_PTM_SUPPORT
 
@@ -309,6 +310,7 @@ static void zebra_mgmt_config_init_done(struct mgmt_be_client *client, uintptr_t
 	zrouter.mgmt_config_ready = true;
 	zebra_vxlan_evpn_replay_sync_flush();
 	zebra_services_config_ready();
+	zevpn_undeclared_bell();
 }
 
 /* zebra as a backend of mgmtd, besides the policy roots (lib/mgmt_be_daemon.h) */

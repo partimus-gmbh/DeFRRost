@@ -46,6 +46,7 @@
 #include "zebra/zebra_evpn_mh.h"
 #include "zebra/zebra_services.h"
 #include "zebra/zebra_evpn_rcv.h"
+#include "zebra/zebra_evpn_undeclared_wire.h"
 #include "zebra/zebra_evpn_vxlan.h"
 #include "zebra/zebra_evpn_full.h"
 #include "zebra/zebra_evpn_adapter_dev.h"
@@ -4136,6 +4137,7 @@ void zebra_vxlan_print_evpn(struct vty *vty, bool uj)
 		json = json_object_new_object();
 
 	if (!zebra_evpn_on()) {
+		zevpn_undeclared_show(vty, json);
 		if (uj)
 			vty_json(vty, json);
 		return;
@@ -4198,6 +4200,7 @@ void zebra_vxlan_print_evpn(struct vty *vty, bool uj)
 		}
 		zebra_evpn_mh_print(vty);
 	}
+	zevpn_undeclared_show(vty, json);
 
 	if (uj)
 		vty_json(vty, json);

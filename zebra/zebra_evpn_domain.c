@@ -289,6 +289,11 @@ const struct zevpn_inst_entry *zevpn_inventory_applied(bool *transport)
 	return applied ? zevpn_domain->inventory : NULL;
 }
 
+const struct zevpn_inst_entry *zevpn_inventory_declared(void)
+{
+	return zevpn_domain ? zevpn_domain->inventory : NULL;
+}
+
 const struct zevpn_inst_entry *zevpn_l2_entry_applied(vni_t vni)
 {
 	return zevpn_domain && zebra_evpn_started() ? l2_entry_of(zevpn_domain, vni) : NULL;
