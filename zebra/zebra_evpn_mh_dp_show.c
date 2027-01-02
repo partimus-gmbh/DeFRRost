@@ -146,7 +146,7 @@ static void dp_whose_text(struct fbuf *fb, const struct zevpn_dp_reason *reason)
 static void dp_reason_text(struct fbuf *fb, const struct zevpn_dp_verdict *verdict,
 			   const struct zevpn_dp_reason *reason)
 {
-	char name[DP_DEV_LEN], at[DP_TIME_LEN];
+	char name[DP_DEV_LEN], other[DP_DEV_LEN], at[DP_TIME_LEN];
 	const char *dev = dp_dev_name(name, reason->device);
 
 	switch (reason->kind) {
@@ -193,6 +193,10 @@ static void dp_reason_text(struct fbuf *fb, const struct zevpn_dp_verdict *verdi
 		break;
 	case ZEVPN_DP_REASON_PER_VNI:
 		bprintfrr(fb, "per-VNI device %s unsupported", dev);
+		break;
+	case ZEVPN_DP_REASON_ON_TOP:
+		bprintfrr(fb, "sub-interface %s of the port is in %s, unsupported", dev,
+			  dp_dev_name(other, reason->why_device));
 		break;
 	case ZEVPN_DP_REASON_TOO_MANY_PEERS:
 		bprintfrr(fb, "%u peers, limit %d", reason->count, ES_VTEP_MAX_CNT);
@@ -257,6 +261,29 @@ void zebra_evpn_mh_dp_es_log(const struct zebra_evpn_es *es, const struct zevpn_
 	first.reason_count = MIN(first.reason_count, 1);
 	zlog_warn("Ethernet segment %s on %s: BUM filter %s: %s", es->esi_str, es->zif->ifp->name,
 		  dp_state_text(first.state), dp_reasons_text(reason, sizeof(reason), &first));
+}
+
+void zebra_evpn_mh_dp_es_warn(const struct zebra_evpn_es *es,
+			      const struct zevpn_dp_uncovered *uncovered)
+{
+	const char *port = es->zif->ifp->name;
+	char dev[DP_DEV_LEN], bridge[DP_DEV_LEN];
+	const char *harm =
+		"Broadcast is NOT filtered: a host behind the segment can get each frame twice and hear its own ones.";
+
+	if (uncovered->kind == ZEVPN_DP_REASON_START) {
+		zlog_notice("Ethernet segment %s on %s: no unsupported VXLAN device or sub-interface any more",
+			    es->esi_str, port);
+		return;
+	}
+	dp_dev_name(dev, uncovered->device);
+	dp_dev_name(bridge, uncovered->bridge);
+	if (uncovered->kind == ZEVPN_DP_REASON_PER_VNI)
+		zlog_warn("Ethernet segment %s on %s is NOT SUPPORTED: %s in bridge %s is a VXLAN device for one VNI. %s Use one device in external vnifilter mode",
+			  es->esi_str, port, dev, bridge, harm);
+	else
+		zlog_warn("Ethernet segment %s on %s is NOT SUPPORTED: sub-interface %s of the port is in bridge %s. %s Put %s itself into a VLAN-aware bridge with one device in external vnifilter mode",
+			  es->esi_str, port, dev, bridge, harm, port);
 }
 
 const struct zevpn_dp_es *zebra_evpn_mh_dp_es_of(const struct zevpn_dp_facts *facts,

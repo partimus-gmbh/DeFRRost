@@ -3804,6 +3804,7 @@ static const char *const reason_names[ZEVPN_DP_REASON_MAX] = {
 	[ZEVPN_DP_REASON_BYPASS] = "bypass",
 	[ZEVPN_DP_REASON_NO_BOND] = "no-bond",
 	[ZEVPN_DP_REASON_PER_VNI] = "per-vni",
+	[ZEVPN_DP_REASON_ON_TOP] = "on-top",
 	[ZEVPN_DP_REASON_TOO_MANY_PEERS] = "too-many-peers",
 	[ZEVPN_DP_REASON_NO_INDEX] = "no-index",
 	[ZEVPN_DP_REASON_NO_CLEAR] = "no-clear",
@@ -4133,6 +4134,214 @@ static bool told_unsupported(void)
 	ok = told_as(&many, "not-enforced: too-many-peers port 11") && ok;
 	index.es.role.peers[index.es.role.peer_count++] = addr(33);
 	return told_as(&index, "not-enforced: no-index port") && ok;
+}
+
+/* A sub-interface of the port in a bridge: its frames pass the port's filters by. */
+static bool told_on_top(void)
+{
+	struct scene tagged = scene_bare(), deep = scene_bare(), no_vxlan = scene_bare(),
+		     alone = scene_bare(), unplaced = scene_bare(), beside = scene_right(),
+		     other = scene_right(), two = scene_right();
+	bool ok;
+
+	tagged.devs[PORT - BR].bridge = IFINDEX_INTERNAL;
+	tagged.devs[ACC - BR].lower = PORT;
+	tagged.devs[VX - BR].kind = tagged.devs[VX_2 - BR].kind = ZEVPN_DP_KIND_VXLAN_PER_VNI;
+	ok = told_as(&tagged, "not-enforced: on-top acc br");
+	deep.devs[PORT - BR].bridge = IFINDEX_INTERNAL;
+	deep.devs[VX_2 - BR] = (struct zevpn_dp_dev){ VX_2, 4, ZEVPN_DP_KIND_OTHER, true };
+	deep.devs[VX_2 - BR].lower = PORT;
+	deep.devs[ACC - BR].lower = VX_2;
+	ok = told_as(&deep, "not-enforced: on-top acc br") && ok;
+	no_vxlan.devs[PORT - BR].bridge = IFINDEX_INTERNAL;
+	no_vxlan.devs[ACC - BR].lower = PORT;
+	no_vxlan.devs[VX - BR].bridge = no_vxlan.devs[VX_2 - BR].bridge = IFINDEX_INTERNAL;
+	ok = told_as(&no_vxlan, "none: no-vxlan br") && ok;
+	alone.devs[PORT - BR].bridge = alone.devs[ACC - BR].bridge = IFINDEX_INTERNAL;
+	alone.devs[ACC - BR].lower = PORT;
+	ok = told_as(&alone, "none: not-bridged port") && ok;
+	unplaced.devs[PORT - BR].bridge = IFINDEX_INTERNAL;
+	unplaced.devs[ACC - BR].lower = PORT;
+	unplaced.devs[ACC - BR].bridge_known = false;
+	ok = told_as(&unplaced, "in-progress: not-known acc, not-bridged port") && ok;
+	/* the port's own filters are all there */
+	beside.devs[ACC - BR].lower = PORT;
+	ok = told_as(&beside, "not-enforced: on-top acc br") && ok;
+	other.devs[ACC - BR].lower = VX;
+	ok = told_as(&other, "enforced") && ok;
+	two.devs[ACC - BR].lower = PORT;
+	two.devs[VX_2 - BR].kind = ZEVPN_DP_KIND_VXLAN_PER_VNI;
+	darr_setlen(look_of(&two, VX_2)->own, 0);
+	return told_as(&two, "not-enforced: per-vni vx2, on-top acc br") && ok;
+}
+
+/*
+ * Every way a port, two sub-interfaces and two VXLAN devices can stand to two
+ * bridges. A model finds the bridges the port's frames reach.
+ */
+enum { W_PORT = 1, W_BR, W_BR_2, W_VX, W_VX_2, W_SUB, W_SUB_2, W_DEVS = W_SUB_2 };
+
+static void world_make(struct zevpn_dp_dev devs[W_DEVS], const unsigned int at[9])
+{
+	static const enum zevpn_dp_kind kinds[] = { ZEVPN_DP_KIND_VXLAN_SINGLE,
+						    ZEVPN_DP_KIND_VXLAN_PER_VNI,
+						    ZEVPN_DP_KIND_VXLAN_UNKNOWN };
+	static const ifindex_t lowers[] = { IFINDEX_INTERNAL, W_PORT, W_SUB_2, W_VX };
+	static const ifindex_t placed[] = { W_PORT, W_VX, W_VX_2, W_SUB, W_SUB_2 };
+
+	for (unsigned int i = 0; i < W_DEVS; i++)
+		devs[i] = (struct zevpn_dp_dev){ i + 1, i + 1, ZEVPN_DP_KIND_OTHER, true };
+	devs[W_PORT - 1].kind = ZEVPN_DP_KIND_BOND;
+	devs[W_BR - 1].kind = devs[W_BR_2 - 1].kind = ZEVPN_DP_KIND_BRIDGE;
+	/* 0: in none, 1 and 2: in a bridge, 3: nobody knows */
+	for (unsigned int i = 0; i < array_size(placed); i++) {
+		devs[placed[i] - 1].bridge_known = at[i] != 3;
+		if (at[i] == 1 || at[i] == 2)
+			devs[placed[i] - 1].bridge = at[i] == 1 ? W_BR : W_BR_2;
+	}
+	devs[W_VX - 1].kind = kinds[at[5]];
+	devs[W_VX_2 - 1].kind = kinds[at[6]];
+	devs[W_SUB - 1].lower = lowers[at[7]];
+	devs[W_SUB_2 - 1].lower = lowers[at[8]];
+}
+
+/* What the port's frames meet, by the model. */
+struct world_says {
+	bool per_vni;
+	bool on_top;
+	bool overlay;
+	bool not_known;
+	/* a VXLAN device nobody can place, which the state does not wait for */
+	bool unplaced;
+};
+
+static struct world_says world_model(const struct zevpn_dp_dev devs[W_DEVS],
+				     const unsigned int at[9])
+{
+	const bool sub_2 = at[8] == 1, sub = at[7] == 1 || (at[7] == 2 && sub_2);
+	const struct zevpn_dp_dev *port = &devs[W_PORT - 1];
+	struct world_says says = { .not_known = !port->bridge_known };
+
+	for (ifindex_t vx = W_VX; vx <= W_VX_2; vx++) {
+		const struct zevpn_dp_dev *dev = &devs[vx - 1];
+		bool subs_there = (sub && devs[W_SUB - 1].bridge) ||
+				  (sub_2 && devs[W_SUB_2 - 1].bridge);
+		bool with_port = port->bridge && dev->bridge == port->bridge;
+
+		says.unplaced |= !dev->bridge_known && (port->bridge || subs_there);
+		says.overlay |= with_port;
+		says.per_vni |= with_port && dev->kind == ZEVPN_DP_KIND_VXLAN_PER_VNI;
+		says.not_known |= with_port && dev->kind == ZEVPN_DP_KIND_VXLAN_UNKNOWN;
+		says.on_top |= dev->bridge && ((sub && devs[W_SUB - 1].bridge == dev->bridge) ||
+					       (sub_2 && devs[W_SUB_2 - 1].bridge == dev->bridge));
+	}
+	says.not_known |= (sub && !devs[W_SUB - 1].bridge_known) ||
+			  (sub_2 && !devs[W_SUB_2 - 1].bridge_known);
+	return says;
+}
+
+static bool world_told(const struct zevpn_dp_view *view, const struct zevpn_dp_es *es,
+		       const struct world_says *says)
+{
+	enum zevpn_dp_reason_kind want = says->per_vni	? ZEVPN_DP_REASON_PER_VNI
+					 : says->on_top ? ZEVPN_DP_REASON_ON_TOP
+							: ZEVPN_DP_REASON_START;
+	bool covered = !says->per_vni && !says->on_top, ok;
+	struct zevpn_dp_verdict verdict;
+
+	zevpn_dp_verdict(&verdict, view, es, 1000 * SEC);
+	/* a closed port needs nothing of the devices */
+	if (es->closed)
+		return verdict.uncovered.kind == ZEVPN_DP_REASON_START &&
+		       !verdict.uncovered.not_known;
+	ok = verdict.uncovered.kind == want &&
+	     verdict.uncovered.not_known == (covered && (says->not_known || says->unplaced));
+	if (!covered)
+		ok = ok && verdict.uncovered.device && verdict.uncovered.bridge;
+	/* "none" is for a port whose frames reach no VXLAN device, and only once that is known */
+	return ok &&
+	       (verdict.state == ZEVPN_DP_NONE) ==
+		       (covered && !says->overlay && !says->not_known) &&
+	       (covered || verdict.state == ZEVPN_DP_NOT_ENFORCED || says->not_known);
+}
+
+
+static bool told_every_way(void)
+{
+	static const unsigned int counts[9] = { 4, 4, 4, 4, 4, 3, 3, 4, 2 };
+	struct zebra_tc_look looks[W_DEVS] = {};
+	int64_t records[W_DEVS];
+	struct scene right = scene_bare();
+	struct zevpn_dp_pass pass = { .began = 999 * SEC,
+				      .ended = 1000 * SEC,
+				      .looks = looks,
+				      .look_count = W_DEVS,
+				      .records = records };
+	unsigned int at[9] = {}, i;
+	bool ok = true;
+
+	for (i = 0; i < W_DEVS; i++) {
+		looks[i].ifindex = records[i] = i + 1;
+		looks[i].place = ZEBRA_TC_PLACE_CLSACT;
+	}
+	close_port(&right);
+	right.es.port = W_PORT;
+	do {
+		struct zevpn_dp_dev devs[W_DEVS];
+		struct zevpn_dp_facts facts = { devs, W_DEVS, &right.es, 1 };
+		struct zevpn_dp_view view = { &facts, &right.evidence, &right.indexes, &pass,
+					      &right.loop };
+		struct world_says says;
+
+		world_make(devs, at);
+		says = world_model(devs, at);
+		for (int closed = 0; closed < 2; closed++) {
+			right.es.closed = closed;
+			if (world_told(&view, &right.es, &says))
+				continue;
+			ok = false;
+			printf("  places %u %u %u %u %u, kinds %u %u, beneath %u %u, %s\n", at[0],
+			       at[1], at[2], at[3], at[4], at[5], at[6], at[7], at[8],
+			       closed ? "closed" : "all-active");
+		}
+		for (i = 0; i < array_size(at) && ++at[i] == counts[i]; i++)
+			at[i] = 0;
+	} while (ok && i < array_size(at));
+	scene_fini(&right);
+	return ok;
+}
+
+/* Every six passes in a row: a line when one begins, one when it is known to be over. */
+static bool warned_once(void)
+{
+	static const struct zevpn_dp_uncovered says[] = {
+		{ ZEVPN_DP_REASON_START },	     { ZEVPN_DP_REASON_START, .not_known = true },
+		{ ZEVPN_DP_REASON_PER_VNI, VX, BR }, { ZEVPN_DP_REASON_PER_VNI, VX_2, BR },
+		{ ZEVPN_DP_REASON_ON_TOP, ACC, BR },
+	};
+	enum { PASSES = 6, KINDS = array_size(says) };
+	unsigned int all = 1;
+
+	for (unsigned int i = 0; i < PASSES; i++)
+		all *= KINDS;
+	for (unsigned int n = 0; n < all; n++) {
+		enum zevpn_dp_reason_kind warned = ZEVPN_DP_REASON_START;
+		unsigned int rest = n, had = 0;
+
+		for (unsigned int i = 0; i < PASSES; i++, rest /= KINDS) {
+			/* 1: a device for one VNI, whichever, 2: a sub-interface */
+			unsigned int is = rest % KINDS, now = is / 2;
+			enum zevpn_dp_warning want = ZEVPN_DP_WARNING_NONE;
+
+			if (is != 1 && now != had) {
+				want = now ? ZEVPN_DP_WARNING_BEGINS : ZEVPN_DP_WARNING_OVER;
+				had = now;
+			}
+			if (zevpn_dp_warned_step(&warned, &says[is]) != want)
+				return false;
+		}
+	}
+	return true;
 }
 
 static bool told_missing(void)
@@ -4598,6 +4807,9 @@ int main(void)
 	check("verdict: facts nobody knows", told_facts());
 	check("verdict: nothing is wanted", told_nothing_wanted());
 	check("verdict: what is not supported", told_unsupported());
+	check("verdict: a sub-interface of the port in a bridge", told_on_top());
+	check("verdict: every way to a VXLAN device", told_every_way());
+	check("warning: once when it begins, once when it is over", warned_once());
 	check("verdict: a filter is missing", told_missing());
 	check("verdict: filters of others", told_foreign());
 	check("verdict: an unknown attribute at another segment's filter",

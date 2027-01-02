@@ -114,6 +114,8 @@ struct zebra_evpn_es {
 	/* written by the loop of the segments' filters alone */
 	struct zebra_evpn_es_changes dp_changes;
 	struct zevpn_dp_lasting dp_lasting;
+	/* the way past the filters that the log has told of, START: none */
+	enum zevpn_dp_reason_kind dp_warned;
 	/* [EVPNES_LOCAL] what the dataplane was told of the bridge port */
 	struct zevpn_es_port port_told;
 };

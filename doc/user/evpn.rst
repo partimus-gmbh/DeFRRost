@@ -3321,8 +3321,22 @@ the kernel do both with tc filters.
 
 It does so for a bond in a bridge with a VXLAN device in ``external`` mode
 (:ref:`evpn-vlan-filtering-bridge-single-vxlan-device`). With a VXLAN device for
-one VNI the state says that it is unsupported, and the overlay's broadcast comes
-to the segment once per node.
+one VNI the state is ``not enforced``, and the overlay's broadcast comes to the
+segment once per node: the host gets it twice, and hears what it sent itself. The
+same goes for a segment whose bond is not itself in the bridge, but has ``vlan``
+sub-interfaces that are, as with :ref:`traditional bridges
+<evpn-traditional-bridge-traditional-vxlan-devices>`.
+
+zebra logs a warning when this begins on a segment, with the port, the device and
+the bridge, and a line when it is over. To have the broadcast filtered:
+
+- Put the bond itself into a bridge with ``vlan_filtering 1``, with the VLANs it
+  has to carry, tagged or not.
+- Use a VXLAN device in ``external`` mode there, best with ``vnifilter``. A
+  bridge can have several of these, each with VNIs of its own in its VNI filter. So
+  a device for each VNI is possible too, if each is ``external vnifilter`` with this
+  one VNI. The kernel does not have such a device up beside one without ``external``
+  on the same UDP port: replace all of a node's devices together.
 
 - The filters are about broadcast and multicast by the group bit of the
   destination MAC. Unknown unicast from the overlay passes on every node.
@@ -3479,6 +3493,9 @@ host/network port, a tagged ``vlan`` sub-interface of the port must be created
 per broadcast domain. The vlan sub-interfaces would then be enslaved to the
 traditional bridge, ensuring that only packets tagged with the expected VID are
 associated with the expected broadcast domain.
+
+Do not use this model for a port that is an Ethernet segment (EVPN multihoming):
+zebra cannot filter the overlay's broadcast there, see :ref:`evpn-es-filters`.
 
 .. code-block:: shell
 
@@ -3977,7 +3994,8 @@ with optional ``json`` and ``json brief``) is documented in the BGP chapter,
    (:ref:`evpn-es-filters`):
 
    - ``state``: ``enforced`` when the last look at each device of the segment
-     showed exactly the filters it needs, ``none`` when it needs none,
+     showed exactly the filters it needs, ``none`` when it needs none because its
+     frames reach no VXLAN device, by the port or by a sub-interface of it,
      ``in progress`` when something has changed or was not looked at yet,
      ``not enforced``, and ``unknown``, when a device cannot be read or a filter
      of somebody else is at one of the hooks.

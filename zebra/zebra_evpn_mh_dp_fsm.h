@@ -163,6 +163,8 @@ struct zevpn_dp_dev {
 	bool bridge_known;
 	/* IFINDEX_INTERNAL: in none. Else a device of kind bridge */
 	ifindex_t bridge;
+	/* a VLAN or MACVLAN device: the one beneath, whose frames it takes. Else IFINDEX_INTERNAL */
+	ifindex_t lower;
 };
 
 /* The VLANs of a segment's port, as in struct zevpn_rows_facts. */
@@ -684,6 +686,8 @@ enum zevpn_dp_reason_kind {
 	ZEVPN_DP_REASON_NO_BOND,
 	/* device is a VXLAN device for one VNI */
 	ZEVPN_DP_REASON_PER_VNI,
+	/* device stands on the port, and is itself in the bridge why_device with a VXLAN device */
+	ZEVPN_DP_REASON_ON_TOP,
 	/* count peers, more than can be filtered */
 	ZEVPN_DP_REASON_TOO_MANY_PEERS,
 	/* a peer has no index */
@@ -749,11 +753,25 @@ struct zevpn_dp_reason {
 	int64_t held_until;
 };
 
+/*
+ * How the segment's frames get to a VXLAN device in a way that its filters do
+ * not cover. This stands on the facts alone, whatever the looks showed.
+ */
+struct zevpn_dp_uncovered {
+	/* START: in none, or the port is closed. Else with the device and the bridge it is in */
+	enum zevpn_dp_reason_kind kind;
+	ifindex_t device;
+	ifindex_t bridge;
+	/* START: a device is not known yet, so nobody can say that there is none */
+	bool not_known;
+};
+
 struct zevpn_dp_verdict {
 	enum zevpn_dp_state state;
 	/* the first gives the state. One of each kind, for the first device that has it */
 	unsigned int reason_count;
 	struct zevpn_dp_reason reasons[ZEVPN_DP_REASON_MAX];
+	struct zevpn_dp_uncovered uncovered;
 	/* the pass it stands on */
 	int64_t seen_from;
 	int64_t seen_to;
@@ -783,10 +801,26 @@ extern void zevpn_dp_lasting_over(struct zevpn_dp_lasting *lasting);
 
 /*
  * The verdict of a pass that has ended. true: the filters are not in force, or
- * nobody knows, it lasts, and no line has said so yet for this reason.
+ * nobody knows, it lasts, and no line has said so yet for this reason. What the
+ * filters do not cover has the lines of zevpn_dp_warned_step().
  */
 extern bool zevpn_dp_lasting_step(struct zevpn_dp_lasting *lasting,
 				  const struct zevpn_dp_verdict *verdict, bool start_over);
+
+/* The operator is told once when it begins, and once when it is over. */
+enum zevpn_dp_warning {
+	ZEVPN_DP_WARNING_NONE,
+	ZEVPN_DP_WARNING_BEGINS,
+	ZEVPN_DP_WARNING_OVER,
+};
+
+/*
+ * *warned is the kind the operator knows of, START: none. A pass has ended, and
+ * *now is what its verdict says. Another kind begins anew, another device of the
+ * same kind does not, and what is not known yet changes nothing.
+ */
+extern enum zevpn_dp_warning zevpn_dp_warned_step(enum zevpn_dp_reason_kind *warned,
+						  const struct zevpn_dp_uncovered *now);
 
 /*
  * Whether the filters of the segment es, one of the view's facts, are in force.
