@@ -49,6 +49,8 @@ extern int bgp_maximum_paths_set(struct bgp *bgp, afi_t afi, safi_t safi, int pe
 /* Functions used by bgp_best_selection to record current
  * multipath selections
  */
+/* The part of the next hop that the attribute names: not the link and the VRF. */
+extern int bgp_attr_nexthop_cmp(const struct attr *attr1, const struct attr *attr2);
 extern int bgp_path_info_nexthop_cmp(struct bgp_path_info *bpi1, struct bgp_path_info *bpi2);
 extern void bgp_path_info_mpath_update(struct bgp *bgp, struct bgp_dest *dest,
 				       struct bgp_path_info *new_best,

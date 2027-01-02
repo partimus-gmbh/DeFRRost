@@ -229,6 +229,7 @@ for case in [
     "the order of the paths of a prefix, freed, the best path per AS",
     "the order of the paths of a prefix, freed, a stale best path",
     "the order of the paths of a prefix, equal paths, changed in turn",
+    "the order of the paths of a prefix, copies with one next hop",
     "the order of the paths of a prefix, many orders of events",
     "the order of the paths of a prefix, the clear of the prefix",
     "the copy record, the order of the paths of a prefix",

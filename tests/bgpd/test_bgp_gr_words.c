@@ -10,6 +10,7 @@
 #include <zebra.h>
 
 #include "frrevent.h"
+#include "json.h"
 #include "linklist.h"
 #include "memory.h"
 #include "printfrr.h"
@@ -20,6 +21,7 @@
 
 #include "bgpd/bgpd.h"
 #include "bgpd/bgp_attr.h"
+#include "bgpd/bgp_evpn_private.h"
 #include "bgpd/bgp_fsm.h"
 #include "bgpd/bgp_gr_words.h"
 #include "bgpd/bgp_instance_cfg.h"
@@ -336,9 +338,27 @@ static void who_has_a_record(void)
 	end();
 }
 
+#define OPEN_WORK_OF_DEFAULT "\"openWork\":{\"vrf\":\"default\",\"vnisWithoutRoutes\":1}"
+#define OPEN_WORK_OF_ITSELF  "\"openWork\":{\"vnisWithoutRoutes\":1}"
+
+/* the show of bgp, in JSON, has text */
+static bool shows(struct bgp *bgp, const char *text)
+{
+	json_object *json = json_object_new_object();
+	bool has;
+
+	bgp_gr_words_show(NULL, bgp, json);
+	has = strstr(json_object_to_json_string_ext(json, JSON_C_TO_STRING_PLAIN), text);
+	json_object_free(json);
+	return has;
+}
+
 /* RED has an L3VNI and no mode: it follows the EVPN instance */
 static void a_tenant(void)
 {
+	struct graceful_restart_info *evpn_info = &dflt.gr_info[AFI_L2VPN][SAFI_EVPN];
+	static struct evpn_bd vni;
+
 	begin("a tenant follows the EVPN instance");
 	red.global_gr_present_state = GLOBAL_HELPER;
 	red.l3vni = 4001;
@@ -390,6 +410,28 @@ static void a_tenant(void)
 	zebra_hears("in the wait", "waits/evpn@0 waits/ipv4@3 waits/ipv6@3");
 	ends(&dflt, AFI_L2VPN, SAFI_EVPN);
 	zebra_hears("at the end", "complete/evpn@0 complete/ipv4@3 complete/ipv6@3");
+	end();
+
+	begin("the work of the EVPN instance that holds a tenant is shown there");
+	red.l3vni = 4001;
+	bgp_gr_commit_ends();
+	zebra_hears("at the start", "record@0 record@3");
+	wait_opens(&dflt, AFI_L2VPN, SAFI_EVPN);
+	bgp_gr_peerless_start(&red);
+	zebra_hears("in the wait", "waits/evpn@0 waits/ipv4@3 waits/ipv6@3");
+	zebra_l2_vni_add_tail(&bm->zebra_l2_vni_head, &vni);
+	/* its neighbors are done, the table itself waits for the VNI */
+	evpn_info->select_defer_over = true;
+	bgp_process_gr_deferral_complete(&dflt, AFI_L2VPN, SAFI_EVPN);
+	due("the EVPN table is complete", evpn_info->route_sync_tier2, false);
+	zebra_hears("while a VNI has no routes", "");
+	due("RED names the VNI and the VRF", shows(&red, OPEN_WORK_OF_DEFAULT), true);
+	due("the EVPN instance names the VNI", shows(&dflt, OPEN_WORK_OF_ITSELF), true);
+	zebra_l2_vni_del(&bm->zebra_l2_vni_head, &vni);
+	bgp_gr_words_ask();
+	zebra_hears("behind it", "complete/evpn@0 complete/ipv4@3 complete/ipv6@3");
+	due("the EVPN table is complete behind it", evpn_info->route_sync_tier2, true);
+	due("RED names no work", shows(&red, "openWork"), false);
 	end();
 }
 
@@ -813,8 +855,10 @@ static void behind_the_installation(void)
 {
 	struct prefix p = { .family = AF_INET, .prefixlen = 32 };
 	struct graceful_restart_info *gr_info = &red.gr_info[AFI_IP][SAFI_UNICAST];
+	struct list *names = list_new();
 	struct bgp_dest *dest;
 
+	listnode_add(names, (void *)VRF_DEFAULT_NAME);
 	p.u.prefix4.s_addr = htonl(0x0a000200);
 	dest = bgp_node_get(red.rib[AFI_IP][SAFI_UNICAST], &p);
 	SET_FLAG(red.flags, BGP_FLAG_SUPPRESS_FIB_PENDING);
@@ -856,6 +900,45 @@ static void behind_the_installation(void)
 	zebra_hears("when the time is over", "eor/ipv4@3 complete/ipv4@3");
 	installing(dest, false);
 	end();
+
+	/* RED imports from the default instance, whose wait opens meanwhile */
+	red.vpn_policy[AFI_IP].import_vrf = names;
+	begin_alone("the time of an installation ends with it, a source has none of it");
+	wait_opens(&red, AFI_IP, SAFI_UNICAST);
+	neighbor_comes(&red, AFI_IP, SAFI_UNICAST);
+	ends(&red, AFI_IP, SAFI_UNICAST);
+	installing(dest, true);
+	zebra_hears("until zebra answers", "complete/ipv4@3");
+	due("the time runs", event_is_scheduled(gr_info->t_late_install), true);
+	wait_opens(&dflt, AFI_IP, SAFI_UNICAST);
+	installing(dest, false);
+	zebra_hears("in the wait of the source", "");
+	usleep(1200000);
+	zebra_hears("when that time is over", "");
+	installing(dest, true);
+	ends(&dflt, AFI_IP, SAFI_UNICAST);
+	zebra_hears("until zebra answers about a route of the source", "complete/ipv4@0");
+	due("the time runs again", event_is_scheduled(gr_info->t_late_install), true);
+	installing(dest, false);
+	zebra_hears("behind that answer", "eor/ipv4@3");
+	end();
+
+	begin_alone("a time that is over counts for no route of a source that waits");
+	wait_opens(&red, AFI_IP, SAFI_UNICAST);
+	neighbor_comes(&red, AFI_IP, SAFI_UNICAST);
+	ends(&red, AFI_IP, SAFI_UNICAST);
+	installing(dest, true);
+	zebra_hears("until zebra answers", "complete/ipv4@3");
+	wait_opens(&dflt, AFI_IP, SAFI_UNICAST);
+	bgp_gr_words_install_over(&red, AFI_IP, SAFI_UNICAST);
+	zebra_hears("in the wait of the source", "");
+	ends(&dflt, AFI_IP, SAFI_UNICAST);
+	zebra_hears("until zebra answers about a route of the source", "complete/ipv4@0");
+	installing(dest, false);
+	zebra_hears("behind that answer", "eor/ipv4@3");
+	end();
+	red.vpn_policy[AFI_IP].import_vrf = NULL;
+	list_delete(&names);
 
 	red.select_defer_time = 3600;
 	UNSET_FLAG(red.flags, BGP_FLAG_SUPPRESS_FIB_PENDING);
@@ -911,6 +994,7 @@ int main(void)
 	zebra_announce_init(&bm->zebra_announce_head);
 	zebra_announce_init(&bm->zebra_announce_early_head);
 	peer_connection_fifo_init(&bm->connection_fifo);
+	zebra_l2_vni_init(&bm->zebra_l2_vni_head);
 	instance(&dflt, "VRF default", BGP_INSTANCE_TYPE_DEFAULT, VRF_DEFAULT);
 	instance(&red, "VRF RED", BGP_INSTANCE_TYPE_VRF, 3);
 	red_vrf.info = &red;

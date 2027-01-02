@@ -1647,7 +1647,12 @@ bgp_evpn_es_vtep_re_eval_active(struct bgp *bgp, struct bgp_evpn_es_vtep *es_vte
 	active = CHECK_FLAG(es_vtep->flags, BGP_EVPNES_VTEP_ACTIVE);
 	now = bgp_evpn_es_vtep_to_tell(es_vtep);
 
-	if (evpn_es_vtep_news(before, &now) != EVPN_ES_VTEP_NO_NEWS) {
+	/*
+	 * Behind the end of a replay zebra may know less than before says, until
+	 * the echo (bgp_evpn_mh_zebra_replay_es()): it is told in any case.
+	 */
+	if (evpn_es_vtep_news(before, &now) != EVPN_ES_VTEP_NO_NEWS ||
+	    (bgp->evpn_info && bgp->evpn_info->zebra_sync_id)) {
 		if (BGP_DEBUG(evpn_mh, EVPN_MH_ES))
 			zlog_debug("es %s vtep %pIA %s flags 0x%x df %u/%u", es_vtep->es->esi_str,
 				   &es_vtep->vtep_ip, active ? "active" : "inactive", now.flags,
@@ -5901,25 +5906,45 @@ void bgp_evpn_switch_ead_evi_rx(void)
  * A new zebra knows nothing of the multihoming state bgpd installed. The
  * remote ES VTEPs (from which zebra builds the L2 nexthop groups of ES
  * MACs) only need EVPN enabled in zebra: replay them on connect. When it has
- * named its VNIs (vnis_named) they go again: one that is active by a VNI that
- * went while zebra was away would be in its groups until the sweep.
+ * named its VNIs (vnis_named) they go again, and one that was told on connect by
+ * a VNI alone that went while zebra was away ends: it would be in zebra's groups
+ * until the sweep.
  */
 void bgp_evpn_mh_zebra_replay_es(struct bgp *bgp, bool vnis_named)
 {
 	struct bgp_evpn_es *es;
 	struct bgp_evpn_es_vtep *es_vtep;
-	struct evpn_es_vtep_told told;
+	struct evpn_es_vtep_told before, now;
 	struct listnode *node;
 
 	RB_FOREACH (es, bgp_es_rb_head, &bgp_mh_info->es_rb_tree)
 		for (ALL_LIST_ELEMENTS_RO(es->es_vtep_list, node, es_vtep)) {
-			const bool active = CHECK_FLAG(es_vtep->flags, BGP_EVPNES_VTEP_ACTIVE);
+			before = bgp_evpn_es_vtep_to_tell(es_vtep);
+			now = vnis_named ? es_vtep_to_tell_as(es_vtep,
+							      es_vtep_active_in_named(es_vtep))
+					 : before;
+			if (now.there || before.there)
+				bgp_zebra_send_remote_es_vtep(bgp, es_vtep, &now);
+		}
+}
 
-			told = es_vtep_to_tell_as(es_vtep,
-						  vnis_named ? es_vtep_active_in_named(es_vtep)
-							     : active);
-			if (told.there)
-				bgp_zebra_send_remote_es_vtep(bgp, es_vtep, &told);
+/*
+ * zebra names the VNI of vpn behind the end of its replay: the VTEPs of the
+ * segments that are active by it were left out there.
+ */
+void bgp_evpn_mh_zebra_vni_named(struct bgp *bgp, const struct evpn_bd *vpn)
+{
+	const struct bgp_evpn_es_evi_vtep *evi_vtep;
+	const struct bgp_evpn_es_evi *es_evi;
+	struct evpn_es_vtep_told told;
+	const struct listnode *node;
+
+	RB_FOREACH (es_evi, bgp_es_evi_rb_head, &vpn->es_evi_rb_tree)
+		for (ALL_LIST_ELEMENTS_RO(es_evi->es_evi_vtep_list, node, evi_vtep)) {
+			if (!CHECK_FLAG(evi_vtep->flags, BGP_EVPN_EVI_VTEP_ACTIVE))
+				continue;
+			told = bgp_evpn_es_vtep_to_tell(evi_vtep->es_vtep);
+			bgp_zebra_send_remote_es_vtep(bgp, evi_vtep->es_vtep, &told);
 		}
 }
 

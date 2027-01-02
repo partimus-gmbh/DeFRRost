@@ -9850,6 +9850,9 @@ void bgp_evpn_vni_zebra_replay(struct bgp *bgp, struct evpn_bd *vpn)
 		evpn_zebra_reinstall_best_route(bgp, vpn, dest);
 	for (dest = bgp_table_top(vpn->ip_table); dest; dest = bgp_route_next(dest))
 		evpn_zebra_reinstall_best_route(bgp, vpn, dest);
+	/* behind the DONE of the replay, which named every other VNI */
+	if (bgp->evpn_info && bgp->evpn_info->zebra_sync_id)
+		bgp_evpn_mh_zebra_vni_named(bgp, vpn);
 }
 
 int bgp_evpn_local_vni_add(struct bgp *bgp, vni_t vni,

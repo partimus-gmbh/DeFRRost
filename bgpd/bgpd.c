@@ -867,22 +867,27 @@ static void peer_taught_write(struct peer *peer, as_t remote, as_t local)
 }
 
 /* The hop limit was set when the socket was made: the session goes on with that of now */
-static void peer_socket_ttl_follow(struct peer *peer)
+static bool peer_socket_ttl_follow(struct peer *peer)
 {
-	if (peer->connection->fd >= 0)
-		bgp_set_socket_ttl(peer->connection);
+	if (peer->connection->fd < 0 || bgp_set_socket_ttl(peer->connection) >= 0)
+		return true;
+	peer_set_last_reset(peer, PEER_DOWN_SOCKET_ERROR);
+	return false;
 }
 
-void peer_remote_as_learn(struct peer *peer, as_t as)
+bool peer_remote_as_learn(struct peer *peer, as_t as)
 {
+	bool follows;
+
 	if (peer->as_type == AS_SPECIFIED || peer->as_type == AS_UNSPECIFIED)
-		return;
+		return true;
 	peer_taught_write(peer, as, peer->change_local_as);
-	peer_socket_ttl_follow(peer);
+	follows = peer_socket_ttl_follow(peer);
 	bgp_peer_nht_request(peer);
+	return follows;
 }
 
-void peer_session_take(struct peer *peer, const struct peer *from_peer)
+bool peer_session_take(struct peer *peer, const struct peer *from_peer)
 {
 	as_t local = peer->change_local_as;
 
@@ -891,7 +896,7 @@ void peer_session_take(struct peer *peer, const struct peer *from_peer)
 	    peer->change_local_as_cfg == from_peer->change_local_as_cfg)
 		local = from_peer->change_local_as;
 	peer_taught_write(peer, from_peer->as, local);
-	peer_socket_ttl_follow(peer);
+	return peer_socket_ttl_follow(peer);
 }
 
 void peer_local_as_refused(struct peer *peer)
@@ -2909,8 +2914,9 @@ static void peer_as_set(struct peer *peer, as_t as, enum peer_asn_type as_type, 
 		XFREE(MTYPE_BGP_NAME, peer->as_pretty);
 	peer->as_type = as_type;
 	peer_local_as_update(peer);
+	/* the class stays, and with it the hop limit the socket has */
 	if (keep_session)
-		peer_remote_as_learn(peer, remote);
+		(void)peer_remote_as_learn(peer, remote);
 
 	newtype = peer_sort(peer);
 	/* Advertisement-interval reset */

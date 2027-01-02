@@ -35,5 +35,11 @@ extern void __real__event_add_timer(const struct xref_eventsched *xref, struct e
 extern void __wrap__event_add_timer(const struct xref_eventsched *xref, struct event_loop *loop,
 				    void (*func)(struct event *), void *arg, long timer,
 				    struct event **t_ptr);
+extern void __real__event_add_timer_msec(const struct xref_eventsched *xref,
+					 struct event_loop *loop, void (*func)(struct event *),
+					 void *arg, long timer, struct event **t_ptr);
+extern void __wrap__event_add_timer_msec(const struct xref_eventsched *xref,
+					 struct event_loop *loop, void (*func)(struct event *),
+					 void *arg, long timer, struct event **t_ptr);
 
 #endif /* _FRR_TEST_BGP_MODEL_EVPN_ZEBRA_H */
