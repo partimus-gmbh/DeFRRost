@@ -68,6 +68,7 @@ struct zsvc_adv_entry {
 	struct ethaddr mac;
 	struct ipaddr ip; /* IPADDR_NONE with mac_only */
 	bool mac_only;
+	bool export; /* to BGP; else the node only holds the address */
 	bool unique; /* the unique set, else an anycast set */
 	bool anycast;
 	bool router; /* IPv6 router flag */
@@ -87,6 +88,15 @@ extern bool zsvc_vni_mac_ip_advertise(vni_t vni);
 extern void zsvc_adv_begin(bool all);
 extern bool zsvc_adv_desired(vni_t vni, zsvc_adv_cb cb, void *arg);
 extern long zsvc_adv_warn_delay(void);
+
+/*
+ * zsvc_adv_peers_check(): after a reconcile pass of the EVPN, compare the
+ * peers advertising its anycast sets with the sets and report a lasting
+ * difference. zsvc_vni_default_gateway_as_static(): whether a received Default
+ * Gateway community counts as the static flag in the VNI's bridge domain.
+ */
+extern void zsvc_adv_peers_check(vni_t vni);
+extern bool zsvc_vni_default_gateway_as_static(vni_t vni);
 
 /* Free all frr-services objects at shutdown. */
 extern void zebra_services_terminate(void);
