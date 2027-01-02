@@ -1577,7 +1577,8 @@ tests_bgpd_test_bgp_evpn_local_deferred_LDFLAGS = $(AM_LDFLAGS) \
 	-Wl,--wrap=bgp_zebra_evpn_connected \
 	-Wl,--wrap=bgp_zebra_evpn_replay_request \
 	-Wl,--wrap=bgp_find_or_add_nexthop \
-	-Wl,--wrap=bgp_zebra_route_install \
+	-Wl,--wrap=evpn_zebra_install \
+	-Wl,--wrap=evpn_zebra_uninstall \
 	# end
 tests_bgpd_test_bgp_evpn_local_deferred_SOURCES = \
 	tests/bgpd/test_bgp_evpn_local_deferred.c \
@@ -1807,6 +1808,17 @@ tests_bgpd_test_bgp_zebra_assoc_model_CPPFLAGS = $(TESTS_CPPFLAGS)
 tests_bgpd_test_bgp_zebra_assoc_model_LDADD = $(BGP_TEST_LDADD)
 tests_bgpd_test_bgp_zebra_assoc_model_SOURCES = tests/bgpd/test_bgp_zebra_assoc_model.c
 EXTRA_DIST += tests/bgpd/test_bgp_zebra_assoc_model.py
+
+# the slot of a destination in the queue to zebra: its table, and a host
+# through every sequence of changes with bgpd and zebra as models
+if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_zebra_slot
+endif
+tests_bgpd_test_bgp_zebra_slot_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_zebra_slot_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_zebra_slot_LDADD = $(BGP_TEST_LDADD)
+tests_bgpd_test_bgp_zebra_slot_SOURCES = tests/bgpd/test_bgp_zebra_slot.c
+EXTRA_DIST += tests/bgpd/test_bgp_zebra_slot.py
 
 # bgp_vrf_link() replacing a known VRF id while a registration is in zebra:
 # what goes to zebra and what an answer for the old id does

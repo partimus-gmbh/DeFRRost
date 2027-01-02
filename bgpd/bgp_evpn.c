@@ -3559,7 +3559,7 @@ static int delete_routes_for_vni(struct bgp *bgp, struct evpn_bd *vpn)
 	 * Perform the below
 	 *    1) send withdraw routes to zebra immediately in case it is installed.
 	 *    2) before we blow up the vni table, we need to walk the list and
-	 *       pop all the dest whose za_vpn points to this vni.
+	 *       pop all the dest that wait with this vni.
 	 */
 	SET_FLAG(bgp->flags, BGP_FLAG_VNI_DOWN);
 	ret = delete_evpn_route(bgp, vpn, &p);
@@ -6482,40 +6482,9 @@ static void evpn_mpattr_encode_type5(struct stream *s, const struct prefix *p,
  */
 void bgp_zebra_evpn_pop_items_from_announce_fifo(struct evpn_bd *vpn)
 {
-	struct bgp_dest *dest = NULL;
-	struct bgp_bp_install_node *inode = NULL;
-	struct bgp_bp_install_node *inode_next = NULL;
-
-	for (inode = zebra_announce_first(&bm->zebra_announce_early_head); inode;
-	     inode = inode_next) {
-		inode_next = zebra_announce_next(&bm->zebra_announce_early_head, inode);
-		if (inode->type != BGP_BP_INSTALL_ROUTE)
-			continue;
-		dest = inode->ptr;
-		if (dest->za_vpn == vpn) {
-			zebra_announce_del(&bm->zebra_announce_early_head, inode);
-			bgp_dest_bgp(dest)->zebra_announce_queue_cnt--;
-			bgp_path_info_unlock(dest->za_bgp_pi);
-			dest->za_inode = NULL;
-			bgp_dest_unlock_node(dest);
-			XFREE(MTYPE_BGP_BP_INSTALL_NODE, inode);
-		}
-	}
-	for (inode = zebra_announce_first(&bm->zebra_announce_head); inode; inode = inode_next) {
-		inode_next = zebra_announce_next(&bm->zebra_announce_head, inode);
-		if (inode->type != BGP_BP_INSTALL_ROUTE)
-			continue;
-		dest = inode->ptr;
-		if (dest->za_vpn == vpn) {
-			zebra_announce_del(&bm->zebra_announce_head, inode);
-			bgp_dest_bgp(dest)->zebra_announce_queue_cnt--;
-			bgp_path_info_unlock(dest->za_bgp_pi);
-			dest->za_inode = NULL;
-			bgp_dest_unlock_node(dest);
-			XFREE(MTYPE_BGP_BP_INSTALL_NODE, inode);
-		}
-	}
+	bgp_zebra_announce_drop(NULL, vpn);
 }
+
 /*
  * vpn is no longer a VNI of zebra's (zebra deleted it, or EVPN was
  * disabled): it gives back everything it took from zebra's add or going

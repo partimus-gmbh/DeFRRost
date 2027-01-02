@@ -15,7 +15,10 @@ for case in [
     "an address",
     "an address on a segment",
     "a static address",
+    "a MAC, a slow queue",
+    "an address, a slow queue",
     "an address on a segment, a slow queue",
+    "a static address, a slow queue",
 ]:
     TestBgpEvpnLocalDeferred.okfail(
         "evpn local deferred, every sequence of events of %s" % case
