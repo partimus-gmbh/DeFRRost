@@ -950,6 +950,8 @@ struct req_id {
 	uint8_t cls;
 	uint32_t id;
 	enum zevpn_req_slot slot;
+	/* NULL but for one that somebody asks for where it is */
+	struct zreq_track *track;
 };
 
 static int req_id_cmp(const struct req_id *a, const struct req_id *b)
@@ -975,6 +977,12 @@ static struct req_id *req_id_find(uint8_t cls, uint32_t id)
 	return req_ids_find(&req_held, &ref);
 }
 
+static void req_id_free(struct req_id *held)
+{
+	zreq_track_leave(&held->track);
+	XFREE(MTYPE_ZEVPN_REQ_ID, held);
+}
+
 static enum zevpn_req_slot req_store_get(void *arg, uint8_t cls, uint32_t id)
 {
 	struct req_id *held = req_id_find(cls, id);
@@ -989,7 +997,7 @@ static void req_store_set(void *arg, uint8_t cls, uint32_t id, enum zevpn_req_sl
 	if (slot == ZEVPN_REQ_FREE) {
 		if (held) {
 			req_ids_del(&req_held, held);
-			XFREE(MTYPE_ZEVPN_REQ_ID, held);
+			req_id_free(held);
 		}
 		return;
 	}
@@ -1007,7 +1015,7 @@ static void req_store_clear(void *arg)
 	struct req_id *held;
 
 	while ((held = req_ids_pop(&req_held)))
-		XFREE(MTYPE_ZEVPN_REQ_ID, held);
+		req_id_free(held);
 }
 
 static struct zevpn_req_table req_table;
@@ -1101,8 +1109,22 @@ uint32_t zevpn_req_fdb_br(uint8_t cls, const struct zfdb_key *key,
 		return 0;
 	/* only class 0 is refused, and that has no id */
 	ctx = dplane_tagged_fdb_br_ctx(key, op, say, n_say, cls, ans.id);
+	/* a gateway waits for these */
+	if (op->gateway == ZFDB_GW_ASK_ON || op->gateway == ZFDB_GW_ASK_OFF) {
+		struct req_id *held = req_id_find(cls, ans.id);
+
+		held->track = zreq_track_new();
+		dplane_ctx_set_track(ctx, held->track);
+	}
 	dplane_tagged_enqueue(&ctx);
 	return ans.id;
+}
+
+struct zreq_look zevpn_req_look(uint8_t cls, uint32_t id)
+{
+	const struct req_id *held = req_id_find(cls, id);
+
+	return zreq_track_look(held ? held->track : NULL);
 }
 
 uint32_t zevpn_req_neigh(uint8_t cls, const struct zfdb_key *key, const struct zneigh_wish *wish)

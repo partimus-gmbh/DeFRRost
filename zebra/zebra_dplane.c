@@ -564,6 +564,8 @@ struct zebra_dplane_ctx {
 	 * result: 0 for none.
 	 */
 	uint32_t zd_req_id;
+	/* where the requester sees how far it is, NULL for most */
+	struct zreq_track *zd_track;
 
 	/* the requester class and its id of a tagged request, 0 for none */
 	uint8_t zd_tag_class;
@@ -853,7 +855,7 @@ static enum zebra_dplane_result pw_update_internal(struct zebra_pw *pw,
 static enum zebra_dplane_result intf_addr_update_internal(const struct interface *ifp,
 							  const struct connected *ifc,
 							  enum dplane_op_e op, uint32_t req_id,
-							  bool nodad);
+							  struct zreq_track *track, bool nodad);
 static enum zebra_dplane_result
 mac_update_common(enum dplane_op_e op, const struct interface *ifp, const struct interface *br_ifp,
 		  vlanid_t vid, const struct ethaddr *mac, vni_t vni, const struct ipaddr *vtep_ip,
@@ -912,6 +914,8 @@ void dplane_enable_sys_route_notifs(void)
 static void dplane_ctx_free_internal(struct zebra_dplane_ctx *ctx)
 {
 	struct dplane_intf_extra *if_extra;
+
+	zreq_track_dropped(&ctx->zd_track);
 
 	/*
 	 * Some internal allocations may need to be freed, depending on
@@ -1261,6 +1265,36 @@ uint32_t dplane_ctx_get_req_id(const struct zebra_dplane_ctx *ctx)
 	DPLANE_CTX_VALID(ctx);
 
 	return ctx->zd_req_id;
+}
+
+void dplane_ctx_set_track(struct zebra_dplane_ctx *ctx, struct zreq_track *track)
+{
+	DPLANE_CTX_VALID(ctx);
+
+	zreq_track_dropped(&ctx->zd_track);
+	ctx->zd_track = zreq_track_carry(track);
+}
+
+bool dplane_ctx_is_tracked(const struct zebra_dplane_ctx *ctx)
+{
+	DPLANE_CTX_VALID(ctx);
+
+	return ctx->zd_track;
+}
+
+void dplane_ctx_to_kernel(const struct zebra_dplane_ctx *ctx)
+{
+	DPLANE_CTX_VALID(ctx);
+
+	if (ctx->zd_track)
+		zreq_track_sent(ctx->zd_track);
+}
+
+struct zreq_look dplane_ctx_look(const struct zebra_dplane_ctx *ctx)
+{
+	DPLANE_CTX_VALID(ctx);
+
+	return zreq_track_look(ctx->zd_track);
 }
 
 uint8_t dplane_ctx_get_tag_class(const struct zebra_dplane_ctx *ctx)
@@ -4926,6 +4960,7 @@ static int dplane_ctx_tc_filter_init(struct zebra_dplane_ctx *ctx,
 
 	ctx->u.tc_filter.sock = filter->sock;
 	ctx->zd_req_id = filter->req_id;
+	dplane_ctx_set_track(ctx, filter->track);
 	ctx->u.tc_filter.eth_proto = filter->filter.protocol;
 	ctx->u.tc_filter.ip_proto = filter->filter.u.flower.ip_proto;
 
@@ -6307,7 +6342,7 @@ dplane_intf_mpls_modify_state(const struct interface *ifp, bool set)
 enum zebra_dplane_result dplane_intf_addr_set(const struct interface *ifp,
 					      const struct connected *ifc)
 {
-	return intf_addr_update_internal(ifp, ifc, DPLANE_OP_ADDR_INSTALL, 0, false);
+	return intf_addr_update_internal(ifp, ifc, DPLANE_OP_ADDR_INSTALL, 0, NULL, false);
 }
 
 /*
@@ -6316,7 +6351,7 @@ enum zebra_dplane_result dplane_intf_addr_set(const struct interface *ifp,
 enum zebra_dplane_result dplane_intf_addr_unset(const struct interface *ifp,
 						const struct connected *ifc)
 {
-	return intf_addr_update_internal(ifp, ifc, DPLANE_OP_ADDR_UNINSTALL, 0, false);
+	return intf_addr_update_internal(ifp, ifc, DPLANE_OP_ADDR_UNINSTALL, 0, NULL, false);
 }
 
 /*
@@ -6325,12 +6360,13 @@ enum zebra_dplane_result dplane_intf_addr_unset(const struct interface *ifp,
  */
 enum zebra_dplane_result dplane_intf_addr_request(const struct interface *ifp,
 						  const struct connected *ifc, bool install,
-						  bool nodad, uint32_t req_id)
+						  bool nodad, uint32_t req_id,
+						  struct zreq_track *track)
 {
 	return intf_addr_update_internal(ifp, ifc,
 					 install ? DPLANE_OP_ADDR_INSTALL
 						 : DPLANE_OP_ADDR_UNINSTALL,
-					 req_id, install && nodad);
+					 req_id, track, install && nodad);
 }
 
 /*
@@ -6340,7 +6376,7 @@ enum zebra_dplane_result dplane_intf_addr_request(const struct interface *ifp,
 static enum zebra_dplane_result intf_addr_update_internal(const struct interface *ifp,
 							  const struct connected *ifc,
 							  enum dplane_op_e op, uint32_t req_id,
-							  bool nodad)
+							  struct zreq_track *track, bool nodad)
 {
 	enum zebra_dplane_result result = ZEBRA_DPLANE_REQUEST_FAILURE;
 	int ret = EINVAL;
@@ -6357,6 +6393,7 @@ static enum zebra_dplane_result intf_addr_update_internal(const struct interface
 	ctx->zd_status = ZEBRA_DPLANE_REQUEST_SUCCESS;
 	ctx->zd_vrf_id = ifp->vrf->vrf_id;
 	ctx->zd_req_id = req_id;
+	dplane_ctx_set_track(ctx, track);
 
 	dplane_ctx_ns_init(ctx, zebra_ns_get(), false);
 
@@ -9080,11 +9117,20 @@ static bool kernel_dplane_fdb_passes(const struct zebra_dplane_ctx *ctx)
 	}
 }
 
+/*
+ * No further work is taken once a pass took this long. What it has done is
+ * answered at its end, and on a loaded host each of a hundred reads can take a
+ * second: the answer to the first would wait for the last. The writes that go
+ * together in one flush do not ask for the time.
+ */
+#define KERNEL_DPLANE_PASS_USEC 20000
+
 static int kernel_dplane_process_func(struct zebra_dplane_provider *prov)
 {
 	struct zebra_dplane_ctx *ctx;
 	struct dplane_ctx_list_head work_list;
 	struct kernel_dplane_fdb fdb;
+	struct timeval began;
 	int counter, limit;
 	bool waited;
 
@@ -9095,6 +9141,7 @@ static int kernel_dplane_process_func(struct zebra_dplane_provider *prov)
 	dplane_ctx_list_init(&work_list);
 
 	limit = dplane_provider_get_work_limit(prov);
+	monotime(&began);
 
 	if (IS_ZEBRA_DEBUG_DPLANE_DETAIL)
 		zlog_debug("dplane provider '%s': processing",
@@ -9160,8 +9207,13 @@ static int kernel_dplane_process_func(struct zebra_dplane_provider *prov)
 			kernel_dplane_collect_fdb(prov, ctx, &fdb, &work_list);
 		else if (dplane_ctx_get_op(ctx) == DPLANE_OP_INTF_SPEED_GET)
 			kernel_dplane_process_if_speed(prov, ctx);
-		else
+		else {
 			dplane_ctx_list_add_tail(&work_list, ctx);
+			continue;
+		}
+		/* what is left in the queue has a pass of its own */
+		if (monotime_since(&began, NULL) >= KERNEL_DPLANE_PASS_USEC)
+			break;
 	}
 
 	kernel_dplane_flush_fdb(prov, &fdb);

@@ -20,6 +20,7 @@
 
 #include "zebra/zebra_evpn_fdb.h"
 #include "zebra/zebra_evpn_fdb_br.h"
+#include "zebra/zebra_req_clock.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -140,6 +141,12 @@ extern void zfdb_br_filtering_switched(struct interface *br_if);
  */
 extern bool zfdb_gw_ask(ifindex_t bridge, vlanid_t vlan, const struct ethaddr *mac,
 			enum zfdb_gw_event_kind word);
+/*
+ * Where the request for what was asked last is. Behind answers that were not
+ * clear the kernel has had one since the first of them was sent. In the queue:
+ * also while one for what was asked before is out.
+ */
+extern struct zreq_look zfdb_gw_look(ifindex_t bridge, vlanid_t vlan, const struct ethaddr *mac);
 /* What was asked last and is known, NULL if no set has asked */
 extern const struct zfdb_gw *zfdb_gw_find(ifindex_t bridge, vlanid_t vlan,
 					  const struct ethaddr *mac);

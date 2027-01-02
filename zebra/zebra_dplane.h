@@ -22,6 +22,7 @@
 #include "zebra/zebra_evpn_fdb_br.h"
 #include "zebra/zebra_evpn_neigh_row.h"
 #include "zebra/zebra_nhg.h"
+#include "zebra/zebra_req_clock.h"
 #include "zebra/zebra_tc_ident.h"
 #include "zebra/zebra_vlan_set.h"
 #include "zebra/ge_netlink.h"
@@ -411,6 +412,14 @@ void dplane_ctx_set_status(struct zebra_dplane_ctx *ctx,
 int dplane_ctx_get_errno(const struct zebra_dplane_ctx *ctx);
 /* the identity the requester gave the operation, 0 for none */
 uint32_t dplane_ctx_get_req_id(const struct zebra_dplane_ctx *ctx);
+/* The context carries track from now on, up to its end */
+void dplane_ctx_set_track(struct zebra_dplane_ctx *ctx, struct zreq_track *track);
+/* Whether somebody asks where the context is */
+bool dplane_ctx_is_tracked(const struct zebra_dplane_ctx *ctx);
+/* Right in front of each system call that has a message of the context */
+void dplane_ctx_to_kernel(const struct zebra_dplane_ctx *ctx);
+/* What its requester sees of it. One without a track is always in the queue */
+struct zreq_look dplane_ctx_look(const struct zebra_dplane_ctx *ctx);
 /* The requester class and id of a tagged request, 0 for every other */
 uint8_t dplane_ctx_get_tag_class(const struct zebra_dplane_ctx *ctx);
 uint32_t dplane_ctx_get_tag_id(const struct zebra_dplane_ctx *ctx);
@@ -1154,11 +1163,13 @@ enum zebra_dplane_result dplane_intf_addr_unset(const struct interface *ifp,
 						const struct connected *ifc);
 /*
  * As the two above, req_id comes back with the result. nodad: an IPv6
- * address goes in without duplicate address detection.
+ * address goes in without duplicate address detection. track: tells where the
+ * request is, NULL if nobody asks.
  */
 enum zebra_dplane_result dplane_intf_addr_request(const struct interface *ifp,
 						  const struct connected *ifc, bool install,
-						  bool nodad, uint32_t req_id);
+						  bool nodad, uint32_t req_id,
+						  struct zreq_track *track);
 
 /*
  * Enqueue interface link changes for the dataplane.

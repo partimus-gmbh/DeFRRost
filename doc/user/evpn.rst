@@ -2180,6 +2180,11 @@ zebra's filters
   refusal, ``advertise-detail`` of the set names it ("the kernel refused the
   drop filter for MAC on SVI (error): a filter of another holds preference
   16, this node routes for the MAC"), and that node routes for the MAC.
+- A step waits for the kernel's answer to the one before it for as long as that
+  takes. After 10 seconds ``advertise-detail`` says where the request is: it
+  "is queued behind other work of zebra", so the kernel has not got it yet, or
+  "the kernel has not answered". The second is a warning in the log too, once
+  for each request. A late answer counts, nothing is asked twice.
 - An operator's filter at a lower preference that ends classification for
   the MAC, ``action pass`` for example, acts before zebra's drop, and the
   standby then routes what it passes.

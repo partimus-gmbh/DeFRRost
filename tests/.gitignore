@@ -310,6 +310,7 @@ frr_northbound*
 /zebra/test_zebra_route_answers
 /zebra/test_zebra_route_device
 /zebra/test_zebra_nht_no_vrf
+/zebra/test_zebra_req_clock
 /zebra/test_zebra_rnh_ask
 /zebra/test_zebra_rnh_key
 /zebra/test_zebra_rnh_word

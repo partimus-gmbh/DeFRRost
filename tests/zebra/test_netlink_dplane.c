@@ -131,6 +131,9 @@ static bool fk_gate_closed, fk_at_gate;
 /* how long gate_hold() waits before it looks for the dplane pthread at the gate */
 static useconds_t gate_delay;
 
+/* the datagrams sent since zebra last got an answer, and the most of them */
+static int unanswered, unanswered_max;
+
 #define SEG6_ID	   30
 #define ETHTOOL_ID 31
 #define GATE	   99 /* a TC filter handle: its sendmsg() waits for the gate */
@@ -378,6 +381,7 @@ ssize_t sendmsg(int fd, const struct msghdr *msg, int flags)
 				pthread_cond_wait(&fk_cond, &fk_mtx);
 			}
 	f->sends++;
+	unanswered++;
 	if (f == &fk[FK_OUT]) {
 		if (events.run > events.run_max)
 			events.run_max = events.run;
@@ -575,8 +579,11 @@ static int results_cb(struct dplane_ctx_list_head *q)
 	struct zebra_dplane_ctx *ctx;
 
 	pthread_mutex_lock(&fk_mtx);
-	if (dplane_ctx_get_head(q))
+	if (dplane_ctx_get_head(q)) {
 		events.waiting_at_answer = MAX(events.waiting_at_answer, events.waiting);
+		unanswered_max = MAX(unanswered_max, unanswered);
+		unanswered = 0;
+	}
 	pthread_mutex_unlock(&fk_mtx);
 	pthread_mutex_lock(&res_mtx);
 	while ((ctx = dplane_ctx_dequeue(q))) {
@@ -6029,6 +6036,113 @@ static void fdb_br_rows_heard(void)
 	}
 }
 
+/*
+ * A request that somebody asks for is in the queue until the message goes, was
+ * sent at that time, and has ended once its context has. So one of the bridge's
+ * row, whose operation is not a message of the batch.
+ */
+static void request_tracked(void)
+{
+	const struct zfdb_br_operation op = { .wish = { .want = ZFDB_BR_ACCESS, .port = 7 } };
+	struct zfdb_key key = br_key(2, 10);
+	struct zebra_tc_filter a = filter(20);
+	struct zreq_track *of_filter = zreq_track_new(), *of_row = zreq_track_new();
+	struct zebra_dplane_ctx *row, *r[3];
+	struct zreq_look look;
+	int64_t sent;
+
+	fk_clear(fk_default);
+	clock_hold();
+	gate_hold();
+	a.track = of_filter;
+	dplane_tc_filter_add(&a);
+	row = dplane_tagged_fdb_br_ctx(&key, &op, NULL, 0, 1, 9);
+	dplane_ctx_set_track(row, of_row);
+	dplane_tagged_enqueue(&row);
+	assert(zreq_track_look(of_filter).place == ZREQ_QUEUED);
+	assert(zreq_track_look(of_row).place == ZREQ_QUEUED);
+
+	sent = clock_move(15 * 1000000) / 1000;
+	gate_open();
+	take_results(r, 3);
+	clock_release();
+	look = zreq_track_look(of_filter);
+	assert(look.place == ZREQ_SENT && look.sent == sent);
+	look = zreq_track_look(of_row);
+	assert(look.place == ZREQ_SENT && look.sent == sent);
+
+	free_results(r, 3);
+	assert(zreq_track_look(of_filter).place == ZREQ_DROPPED);
+	assert(zreq_track_look(of_row).place == ZREQ_DROPPED);
+	zreq_track_leave(&of_filter);
+	zreq_track_leave(&of_row);
+}
+
+/* What is seen of the two while the kernel has the message of filter 20 */
+static struct zreq_track *tracks[2];
+static struct zreq_look seen_at_first[2];
+
+static void slow_first(struct fake_sock *f, const struct nlmsghdr *h)
+{
+	if (tc_handle(h) == 20 && h->nlmsg_type == RTM_NEWTFILTER) {
+		for (int i = 0; i < 2; i++)
+			seen_at_first[i] = zreq_track_look(tracks[i]);
+	}
+	if (tc_handle(h) == 20)
+		clock_move(5 * 1000000);
+	fk_default(f, h);
+}
+
+/*
+ * A message that does not fit into the batch any more sends what is in there
+ * and waits for the answer: the kernel has the request behind that only then.
+ * Of one with two messages it counts when the first one goes.
+ */
+static void request_tracked_behind_a_batch(void)
+{
+	struct zebra_tc_filter two[2] = { filter(20), filter(21) };
+	struct zebra_dplane_ctx *r[3];
+	struct zreq_look look;
+	int64_t sent;
+	uint32_t len;
+
+	fk_clear(fk_default);
+	dplane_tc_filter_add(&two[0]);
+	take_results(r, 1);
+	free_results(r, 1);
+	len = NLMSG_ALIGN(fk[FK_OUT].log[0].len);
+
+	for (int update = 0; update < 2; update++) {
+		netlink_set_batch_buffer_size(len + 4, len + 4, true);
+		fk_clear(slow_first);
+		clock_hold();
+		gate_hold();
+		for (int i = 0; i < 2; i++) {
+			tracks[i] = zreq_track_new();
+			two[i].track = tracks[i];
+			if (update && !i)
+				dplane_tc_filter_update(&two[i]);
+			else
+				dplane_tc_filter_add(&two[i]);
+		}
+		sent = clock_move(1000000) / 1000;
+		gate_open();
+		take_results(r, 3);
+		clock_release();
+		netlink_set_batch_buffer_size(0, 0, false);
+
+		assert(seen_at_first[0].place == ZREQ_SENT && seen_at_first[0].sent == sent);
+		assert(seen_at_first[1].place == ZREQ_QUEUED);
+		look = zreq_track_look(tracks[0]);
+		assert(look.place == ZREQ_SENT && look.sent == sent);
+		look = zreq_track_look(tracks[1]);
+		assert(look.place == ZREQ_SENT && look.sent == sent + (update ? 10000 : 5000));
+		free_results(r, 3);
+		for (int i = 0; i < 2; i++)
+			zreq_track_leave(&tracks[i]);
+	}
+}
+
 static void fdb_br_events(void)
 {
 	const struct zfdb_br_operation op = { .wish = { .want = ZFDB_BR_ACCESS, .port = 7 } };
@@ -6671,7 +6785,39 @@ static void fdb_dev_other_providers(void)
 	front = FRONT_PASS;
 }
 
-/* What is done is answered in its own pass, also when each pass is a slow one. */
+/* The kernel takes a second for each read of filters */
+static void second_for_each(struct fake_sock *f, const struct nlmsghdr *h)
+{
+	if (h->nlmsg_type == RTM_GETTFILTER)
+		clock_move(1000000);
+	fk_default(f, h);
+}
+
+/*
+ * A queue of messages of which the kernel takes long for each: zebra has the
+ * answer to one before the next but one is sent, not with the last of them.
+ */
+static void slow_messages_answer(void)
+{
+	struct zebra_dplane_ctx *r[21];
+
+	fk_clear(second_for_each);
+	clock_hold();
+	gate_hold();
+	for (int i = 0; i < 20; i++)
+		dplane_tc_filter_read(10 + i);
+	unanswered_max = 0;
+	gate_open();
+	take_results(r, 21);
+	clock_release();
+	for (int i = 0; i < 20; i++) {
+		assert(dplane_ctx_get_op(r[1 + i]) == DPLANE_OP_TC_FILTER_READ);
+		assert(dplane_ctx_get_ifindex(r[1 + i]) == 10 + i);
+	}
+	assert(unanswered_max <= 2);
+	free_results(r, 21);
+}
+
 /* A provider in front of the kernel's skips it or fails, one behind it sees nothing */
 static void neigh_other_providers(void)
 {
@@ -6691,6 +6837,7 @@ static void neigh_other_providers(void)
 	front = FRONT_PASS;
 }
 
+/* What is done is answered in its own pass, also when each pass is a slow one. */
 static void slow_passes_answer(void)
 {
 	static const struct fdb_word taken[] = { { 0 } };
@@ -7032,6 +7179,21 @@ static void fdb_br_other_providers(void)
 		assert(result.unlearn_again);
 		assert(behind == (front == FRONT_SKIP ? 1 : 0));
 		free_results(r, 1);
+	}
+
+	/* the kernel does not get one that is skipped */
+	for (front = FRONT_PASS; front <= FRONT_SKIP; front++) {
+		struct zebra_dplane_ctx *ctx = dplane_tagged_fdb_br_ctx(&key, &net, NULL, 0, 1, 1);
+		struct zreq_track *track = zreq_track_new();
+
+		fk_clear(fk_default);
+		dplane_ctx_set_track(ctx, track);
+		dplane_tagged_enqueue(&ctx);
+		take_results(r, 1);
+		assert(zreq_track_look(track).place ==
+		       (front == FRONT_PASS ? ZREQ_SENT : ZREQ_QUEUED));
+		free_results(r, 1);
+		zreq_track_leave(&track);
 	}
 
 	/* the removal is skipped between two that are not */
@@ -7820,6 +7982,8 @@ static const struct {
 	{ "fdb_br_messages", fdb_br_messages },
 	{ "fdb_br_together", fdb_br_together },
 	{ "fdb_br_events", fdb_br_events },
+	{ "request_tracked", request_tracked },
+	{ "request_tracked_behind_a_batch", request_tracked_behind_a_batch },
 	{ "fdb_dev_rows_heard", fdb_dev_rows_heard },
 	{ "bridge_read_vlans", bridge_read_vlans },
 	{ "fdb_br_rows_heard", fdb_br_rows_heard },
@@ -7832,6 +7996,7 @@ static const struct {
 	{ "fdb_dev_other_providers", fdb_dev_other_providers },
 	{ "neigh_other_providers", neigh_other_providers },
 	{ "slow_passes_answer", slow_passes_answer },
+	{ "slow_messages_answer", slow_messages_answer },
 	{ "fdb_dev_skipped_order", fdb_dev_skipped_order },
 	{ "fdb_br_other_providers", fdb_br_other_providers },
 	{ "others_during_table_read", others_during_table_read },

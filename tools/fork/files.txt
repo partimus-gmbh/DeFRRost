@@ -637,6 +637,7 @@ tests/zebra/test_zebra_nht_no_vrf.h
 tests/zebra/test_zebra_otable.c
 tests/zebra/test_zebra_pd.c
 tests/zebra/test_zebra_pw_name.c
+tests/zebra/test_zebra_req_clock.c
 tests/zebra/test_zebra_rnh_ask.c
 tests/zebra/test_zebra_rnh_key.c
 tests/zebra/test_zebra_rnh_key.h
@@ -770,6 +771,8 @@ zebra/zebra_pd.c
 zebra/zebra_pd.h
 zebra/zebra_pw_name.c
 zebra/zebra_pw_name.h
+zebra/zebra_req_clock.c
+zebra/zebra_req_clock.h
 zebra/zebra_rib_update.c
 zebra/zebra_rib_update.h
 zebra/zebra_router_model.c

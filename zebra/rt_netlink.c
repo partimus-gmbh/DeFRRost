@@ -5668,6 +5668,7 @@ static bool netlink_neigh_set_row(struct nlmsghdr *h, const struct zfdb_key *key
 /* One of them, with the message that is out and what the kernel said to it */
 struct fdb_run {
 	const struct fdb_run_kind *kind;
+	const struct zebra_dplane_ctx *ctx;
 	union {
 		struct dplane_fdb_dev *dev;
 		struct dplane_fdb_br *br;
@@ -6005,6 +6006,8 @@ static bool fdb_run_round(struct nlsock *nl, struct fdb_run *runs, size_t n)
 
 	if (last && last->nlmsg_type != RTM_GETNEIGH && last->nlmsg_type != RTM_GETLINK)
 		last->nlmsg_flags |= NLM_F_ACK;
+	for (i = 0; i < asked; i++)
+		dplane_ctx_to_kernel(((struct fdb_run *)msgs[i].owner)->ctx);
 	if (asked)
 		ret = netlink_talk_together(nl, buf, len, msgs, asked, fdb_run_said);
 	for (i = 0; i < asked; i++) {
@@ -6049,6 +6052,7 @@ void kernel_fdb_set(struct dplane_ctx_list_head *ctxs)
 
 			*run = (struct fdb_run){
 				.kind = fdb_run_kind_of(ctx),
+				.ctx = ctx,
 				.seq = dplane_ctx_get_ns(ctx)->seq,
 			};
 			run->kind->begin(run, ctx);

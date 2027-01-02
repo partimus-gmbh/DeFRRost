@@ -538,6 +538,8 @@ static void answered(uint32_t id, struct zebra_dplane_ctx *ctx, void *arg)
 	const struct dplane_fdb_br *br = dplane_ctx_get_fdb_br(ctx);
 	struct zfdb_gw before = gw_of(&br->key), now;
 
+	/* one that never got there is as good as asked: its answer says that nothing is known */
+	zfdb_br_table_had(&br_rows.table, &br->key, id, dplane_ctx_look(ctx).sent ?: zreq_now_ms());
 	zfdb_br_table_answer(&br_rows.table, &br->key, id, &br->op.result);
 	/* the next step of the set goes by what is known now */
 	now = gw_of(&br->key);
@@ -614,6 +616,19 @@ const struct zfdb_gw *zfdb_gw_find(ifindex_t bridge, vlanid_t vlan, const struct
 	const struct zfdb_br_obj *obj = table ? zfdb_br_table_find(table, &key) : NULL;
 
 	return obj ? obj->gw : NULL;
+}
+
+struct zreq_look zfdb_gw_look(ifindex_t bridge, vlanid_t vlan, const struct ethaddr *mac)
+{
+	struct zfdb_table *table = table_get();
+	const struct zfdb_key key = gw_key(bridge, vlan, mac);
+	const struct zfdb_br_obj *obj = table ? zfdb_br_table_find(table, &key) : NULL;
+
+	if (obj && obj->gw && obj->gw->had)
+		return (struct zreq_look){ .place = ZREQ_SENT, .sent = obj->gw->had };
+	if (obj && zfdb_br_out_for_word(obj))
+		return zevpn_req_look(br_rows.req_class, obj->request);
+	return (struct zreq_look){ .place = ZREQ_QUEUED };
 }
 
 void zfdb_gw_pass_ends(void)

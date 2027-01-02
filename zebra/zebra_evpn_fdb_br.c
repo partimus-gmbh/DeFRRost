@@ -833,6 +833,14 @@ static bool obj_entry_was_refused(const struct zfdb_br_obj *obj)
 	return obj_asks(obj, true) != obj_asks(obj, false);
 }
 
+bool zfdb_br_out_for_word(const struct zfdb_br_obj *obj)
+{
+	enum zfdb_gw_ask word = obj_asks(obj, false);
+
+	return obj->request && !obj->in_pause && obj->sent.gateway == word &&
+	       (word == ZFDB_GW_ASK_ON || word == ZFDB_GW_ASK_OFF);
+}
+
 /* The record follows whether a frame finds the key's row: true if one does again */
 static bool obj_gw_wakes(struct zfdb_br_obj *obj, bool no_vlan, int64_t now)
 {
@@ -1307,6 +1315,16 @@ void zfdb_br_table_answer(struct zfdb_table *table, const struct zfdb_key *key, 
 	 */
 	if (asked)
 		zfdb_table_send_key(table, key);
+}
+
+void zfdb_br_table_had(struct zfdb_table *table, const struct zfdb_key *key, uint32_t request,
+		       int64_t sent)
+{
+	struct zfdb_entry *entry = zfdb_table_entry(table, key);
+	const struct zfdb_gw_event ev = { .kind = ZFDB_GW_EV_HAD, .sent = sent };
+
+	if (entry && br_obj(entry)->request == request && zfdb_br_out_for_word(br_obj(entry)))
+		zfdb_gw_step(br_obj(entry)->gw, &ev);
 }
 
 /* One event of the record that is not one of an operation */

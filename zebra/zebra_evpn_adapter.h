@@ -388,6 +388,12 @@ extern uint32_t zevpn_req_fdb_br(uint8_t cls, const struct zfdb_key *key,
 extern uint32_t zevpn_req_neigh(uint8_t cls, const struct zfdb_key *key,
 				const struct zneigh_wish *wish);
 
+/*
+ * Where the request id is on its way, for one of the bridge's row that is about
+ * a gateway's entry. Of others nobody asks: it is always in the queue.
+ */
+extern struct zreq_look zevpn_req_look(uint8_t cls, uint32_t id);
+
 /* The requester lost interest in id: its result is counted and dropped */
 extern void zevpn_req_forget(uint8_t cls, uint32_t id);
 

@@ -43,8 +43,10 @@ static enum zfdb_gw_do gw_word(struct zfdb_gw *gw, const struct zfdb_gw_event *e
 {
 	bool same = gw->word == word && !gw->wait;
 
-	if (!same)
+	if (!same) {
 		gw->since = ev->now;
+		gw->had = 0;
+	}
 	/* what was refused is tried again by its pause, not by a pass */
 	if (same && !ev->asleep)
 		return ZFDB_GW_DO_NOTHING;
@@ -76,6 +78,7 @@ static enum zfdb_gw_do gw_ask(struct zfdb_gw *gw, const struct zfdb_gw_event *ev
 	if (!gw->wait)
 		gw->since = ev->now;
 	gw->wait = true;
+	gw->had = 0;
 	if (ev->asleep)
 		gw->known = ZFDB_GW_OUT;
 	return ZFDB_GW_DO_NOTHING;
@@ -108,6 +111,7 @@ static enum zfdb_gw_do gw_answer(struct zfdb_gw *gw, const struct zfdb_gw_event 
 	if (ev->kind == ZFDB_GW_EV_NOT_KNOWN)
 		return ZFDB_GW_DO_TRY_AGAIN;
 
+	gw->had = 0;
 	gw->known = ev->kind == ZFDB_GW_EV_IN || ev->kind == ZFDB_GW_EV_KEPT ? ZFDB_GW_IN
 									     : ZFDB_GW_OUT;
 	if (refused)
@@ -174,6 +178,11 @@ enum zfdb_gw_do zfdb_gw_step(struct zfdb_gw *gw, const struct zfdb_gw_event *ev)
 		}
 		return ZFDB_GW_DO_NOTHING;
 
+	case ZFDB_GW_EV_HAD:
+		if (!gw->had)
+			gw->had = ev->sent;
+		return ZFDB_GW_DO_NOTHING;
+
 	case ZFDB_GW_EV_IN:
 	case ZFDB_GW_EV_OUT:
 	case ZFDB_GW_EV_REFUSED:
@@ -197,6 +206,7 @@ enum zfdb_gw_do zfdb_gw_step(struct zfdb_gw *gw, const struct zfdb_gw_event *ev)
 			return gw_end(gw);
 		gw->known = ZFDB_GW_OUT;
 		gw->err = 0;
+		gw->had = 0;
 		return ZFDB_GW_DO_NOTHING;
 
 	case ZFDB_GW_EV_WAKES:
