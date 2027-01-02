@@ -14,7 +14,7 @@ bool zif_addr_waits(const struct connected *ifc, const struct zif_addr_if *facts
 	/* behind a delete it is not there any more, whatever older messages say */
 	return CHECK_FLAG(ifc->conf, ZEBRA_IFC_CONFIGURED) &&
 	       (!CHECK_FLAG(ifc->conf, ZEBRA_IFC_QUEUED) || ifc->request_delete) &&
-	       facts->device && !facts->shutdown;
+	       facts->device && !facts->shutdown && !facts->of_set;
 }
 
 static enum zif_addr_next zif_addr_due(const struct connected *ifc, const struct zif_addr_if *facts)
