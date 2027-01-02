@@ -6386,6 +6386,32 @@ void bgp_update_check_valid_flags(struct bgp *bgp, struct peer *peer, struct bgp
 	}
 }
 
+/*
+ * Store a received EVPN route with its overlay, a gateway IP or an ESI, that
+ * stays the caller's. attr, the attributes of the UPDATE, has none.
+ */
+static void bgp_adj_in_set_overlay(struct bgp_dest *dest, struct peer *peer, struct attr *attr,
+				   const struct bgp_route_evpn *evpn, uint32_t addpath_id,
+				   struct bgp_labels *labels)
+{
+	struct bgp_route_evpn *overlay = XMALLOC(MTYPE_BGP_EVPN_OVERLAY, sizeof(*overlay));
+	struct attr stored;
+
+	*overlay = *evpn;
+	bgp_attr_dup_into(&stored, attr);
+	bgp_attr_set_evpn_overlay(&stored, overlay);
+
+	/*
+	 * The attributes this route was stored with can be those attr
+	 * remembers as its interned ones, and this can be their end.
+	 */
+	bgp_attr_intern_reuse_clear(attr, attr->attr_intern_reuse.interned);
+
+	bgp_adj_in_set(dest, peer, &stored, addpath_id, labels);
+	/* what was not interned: the route is stored like this already */
+	bgp_attr_flush(&stored);
+}
+
 void bgp_update(struct peer *peer, const struct prefix *p, uint32_t addpath_id,
 		struct attr *attr, afi_t afi, safi_t safi, int type,
 		int sub_type, struct prefix_rd *prd, mpls_label_t *label,
@@ -6448,17 +6474,13 @@ void bgp_update(struct peer *peer, const struct prefix *p, uint32_t addpath_id,
 	 */
 	if (!soft_reconfig && bgp_adj_in_needed(peer, afi, orig_safi) && peer != bgp->peer_self) {
 		/*
-		 * If the trigger is not from soft_reconfig and if the
-		 * Adj-RIB-In is maintained for the peer, then attr will not
-		 * be interned. In which case, it is ok to update the
-		 * attr->evpn_overlay, so that, this can be stored in adj_in.
+		 * attr belongs to every route of the UPDATE, the EVPN overlay
+		 * to this one: the stored attributes are a copy with it.
 		 */
-		if (evpn && afi == AFI_L2VPN) {
-			evpn = evpn_overlay_intern(evpn);
-			bgp_attr_set_evpn_overlay(attr, evpn);
-			p_evpn = NULL;
-		}
-		bgp_adj_in_set(dest, peer, attr, addpath_id, &bgp_labels);
+		if (evpn && afi == AFI_L2VPN)
+			bgp_adj_in_set_overlay(dest, peer, attr, evpn, addpath_id, &bgp_labels);
+		else
+			bgp_adj_in_set(dest, peer, attr, addpath_id, &bgp_labels);
 	}
 
 	/*
@@ -6720,11 +6742,11 @@ void bgp_update(struct peer *peer, const struct prefix *p, uint32_t addpath_id,
 
 	bgp_attr_dup_into(&new_attr, attr);
 	/*
-	 * The EVPN overlay of a route that is not stored goes to new_attr
-	 * here. That of a stored one is part of attr, at the receive (above)
-	 * and at a replay, and new_attr has it as its copy.
+	 * The EVPN overlay of a received route goes to new_attr here. At a
+	 * replay it is part of attr, the stored attributes, and new_attr has
+	 * it as its copy.
 	 */
-	if (evpn && afi == AFI_L2VPN && !bgp_adj_in_needed(peer, afi, safi)) {
+	if (evpn && afi == AFI_L2VPN) {
 		bgp_attr_set_evpn_overlay(&new_attr, evpn);
 		evpn = NULL;
 		p_evpn = NULL;
@@ -7365,16 +7387,7 @@ void bgp_update(struct peer *peer, const struct prefix *p, uint32_t addpath_id,
 /* This BGP update is filtered.  Log the reason then update BGP
    entry.  */
 filtered:
-	if (new) {
-		bgp_unlink_nexthop(new);
-		bgp_path_info_mark_for_delete(dest, new);
-		bgp_path_info_attr_release(new);
-		bgp_path_info_extra_free(&new->extra);
-		XFREE(MTYPE_BGP_ROUTE, new);
-	}
-
-	hook_call(bgp_process, bgp, afi, safi, dest, peer, true);
-
+	/* first: evpn can be part of the attributes that end with new */
 	if (bgp_debug_update(peer, p, NULL, 1)) {
 		if (!bm->rcvd_attr_printed && bm->rcvd_attr_str[0]) {
 			zlog_debug("%pBP rcvd UPDATE w/ attr: %s", peer, bm->rcvd_attr_str);
@@ -7387,6 +7400,16 @@ filtered:
 		zlog_debug("%pBP rcvd UPDATE about %s -- DENIED due to: %s",
 			   peer, pfx_buf, reason);
 	}
+
+	if (new) {
+		bgp_unlink_nexthop(new);
+		bgp_path_info_mark_for_delete(dest, new);
+		bgp_path_info_attr_release(new);
+		bgp_path_info_extra_free(&new->extra);
+		XFREE(MTYPE_BGP_ROUTE, new);
+	}
+
+	hook_call(bgp_process, bgp, afi, safi, dest, peer, true);
 
 	if (pi) {
 		/* If this is an EVPN route, un-import it as it is now filtered.

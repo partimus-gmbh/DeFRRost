@@ -45,6 +45,33 @@
 #define SOCK_OPT_PRIO_HIGH 6
 
 /*
+ * An IPv4 echo as the frame the packet socket sends and gets. The Ethernet
+ * header has 14 octets: with the pad before it the headers behind it and the
+ * 64 bit fields of the echo have their alignment.
+ */
+struct bfd_echo_frame {
+	uint8_t pad[6];
+	struct ethhdr eth;
+	struct iphdr ip;
+	struct udphdr udp;
+	struct bfd_echo_pkt echo;
+};
+
+/* What is on the wire: everything from the Ethernet header on, without a gap. */
+#define BFD_ECHO_FRAME_START offsetof(struct bfd_echo_frame, eth)
+#define BFD_ECHO_FRAME_LEN   (sizeof(struct bfd_echo_frame) - BFD_ECHO_FRAME_START)
+static_assert(sizeof(struct ethhdr) + sizeof(struct iphdr) + sizeof(struct udphdr) +
+			      sizeof(struct bfd_echo_pkt) ==
+		      BFD_ECHO_FRAME_LEN,
+	      "the echo frame has a gap between its headers");
+
+/* Room for a received echo, one with an Ethernet header or its UDP data alone. */
+union bfd_echo_buf {
+	struct bfd_echo_frame frame;
+	uint8_t data[BFD_ECHO_FRAME_START + BFD_PACKET_SIZE];
+};
+
+/*
  * Prototypes
  */
 static int ptm_bfd_process_echo_pkt(struct bfd_vrf_global *bvrf, int s);
@@ -69,9 +96,8 @@ static int bp_raw_sbfd_red_send(int sd, uint8_t *data, size_t datalen, uint16_t 
 				struct in6_addr *out_sip, struct in6_addr *sip,
 				struct in6_addr *dip, uint16_t src_port, uint16_t dst_port,
 				uint8_t seg_num, struct in6_addr *segment_list);
-static ssize_t bfd_recv_ipv4_fp(int sd, uint8_t *msgbuf, size_t msgbuflen, uint8_t *ttl,
-				ifindex_t *ifindex, struct sockaddr_any *local,
-				struct sockaddr_any *peer);
+static ssize_t bfd_recv_ipv4_fp(int sd, union bfd_echo_buf *buf, uint8_t *ttl, ifindex_t *ifindex,
+				struct sockaddr_any *local, struct sockaddr_any *peer);
 static void bfd_peer_mac_set(int sd, struct bfd_session *bfd, struct sockaddr_any *peer,
 			     struct interface *ifp);
 int bp_udp_send_fp(int sd, uint8_t *data, size_t datalen,
@@ -207,12 +233,12 @@ void ptm_bfd_echo_fp_snd(struct bfd_session *bfd)
 {
 	int sd;
 	struct bfd_vrf_global *bvrf = bfd_vrf_look_by_session(bfd);
-	int total_len = 0;
-	struct ethhdr *eth;
-	struct udphdr *uh;
-	struct iphdr *iph;
-	struct bfd_echo_pkt *beph;
-	static char sendbuff[100];
+	struct bfd_echo_frame frame = {};
+	struct ethhdr *eth = &frame.eth;
+	struct iphdr *iph = &frame.ip;
+	struct udphdr *uh = &frame.udp;
+	struct bfd_echo_pkt *beph = &frame.echo;
+	const size_t udp_len = sizeof(*uh) + sizeof(*beph);
 	struct timeval time_sent;
 
 	if (!bvrf)
@@ -222,21 +248,14 @@ void ptm_bfd_echo_fp_snd(struct bfd_session *bfd)
 	if (!CHECK_FLAG(bfd->flags, BFD_SESS_FLAG_ECHO_ACTIVE))
 		SET_FLAG(bfd->flags, BFD_SESS_FLAG_ECHO_ACTIVE);
 
-	memset(sendbuff, 0, sizeof(sendbuff));
-
 	/* add eth hdr */
-	eth = (struct ethhdr *)(sendbuff);
 	memcpy(eth->h_source, bfd->ifp->hw_addr, sizeof(eth->h_source));
 	memcpy(eth->h_dest, bfd->peer_hw_addr, sizeof(eth->h_dest));
-
-	total_len += sizeof(struct ethhdr);
 
 	sd = bvrf->bg_echo;
 	eth->h_proto = htons(ETH_P_IP);
 
 	/* add ip hdr */
-	iph = (struct iphdr *)(sendbuff + sizeof(struct ethhdr));
-
 	iph->ihl = sizeof(struct ip) >> 2;
 	iph->version = IPVERSION;
 	iph->tos = IPTOS_PREC_INTERNETCONTROL;
@@ -247,21 +266,12 @@ void ptm_bfd_echo_fp_snd(struct bfd_session *bfd)
 	       sizeof(bfd->local_address.sa_sin.sin_addr));
 	memcpy(&iph->daddr, &bfd->local_address.sa_sin.sin_addr,
 	       sizeof(bfd->local_address.sa_sin.sin_addr));
-	total_len += sizeof(struct iphdr);
 
 	/* add udp hdr */
-	uh = (struct udphdr *)(sendbuff + sizeof(struct iphdr) +
-			       sizeof(struct ethhdr));
 	uh->source = htons(BFD_DEF_ECHO_PORT);
 	uh->dest = htons(BFD_DEF_ECHO_PORT);
 
-	total_len += sizeof(struct udphdr);
-
 	/* add bfd echo */
-	beph = (struct bfd_echo_pkt *)(sendbuff + sizeof(struct udphdr) +
-				       sizeof(struct iphdr) +
-				       sizeof(struct ethhdr));
-
 	beph->ver = BFD_ECHO_VERSION;
 	beph->len = BFD_ECHO_PKT_LEN;
 	beph->my_discr = htonl(bfd->discrs.my_discr);
@@ -271,17 +281,14 @@ void ptm_bfd_echo_fp_snd(struct bfd_session *bfd)
 	beph->time_sent_sec = htobe64(time_sent.tv_sec);
 	beph->time_sent_usec = htobe64(time_sent.tv_usec);
 
-	total_len += sizeof(struct bfd_echo_pkt);
-	uh->len =
-		htons(total_len - sizeof(struct iphdr) - sizeof(struct ethhdr));
-	uh->check = bfd_pkt_checksum(
-		uh, (total_len - sizeof(struct iphdr) - sizeof(struct ethhdr)),
-		(struct in6_addr *)&iph->saddr, AF_INET);
+	uh->len = htons(udp_len);
+	uh->check = bfd_pkt_checksum(uh, udp_len, (struct in6_addr *)&iph->saddr, AF_INET);
 
-	iph->tot_len = htons(total_len - sizeof(struct ethhdr));
+	iph->tot_len = htons(sizeof(*iph) + udp_len);
 	iph->check = in_cksum((const void *)iph, sizeof(struct iphdr));
 
-	if (bp_udp_send_fp(sd, (uint8_t *)&sendbuff, total_len, bfd) == -1) {
+	if (bp_udp_send_fp(sd, (uint8_t *)&frame + BFD_ECHO_FRAME_START, BFD_ECHO_FRAME_LEN,
+			   bfd) == -1) {
 		bfd->stats.send_failures++;
 		return;
 	}
@@ -580,9 +587,8 @@ void ptm_bfd_snd(struct bfd_session *bfd, int fbit)
 /*
  * receive the ipv4 echo packet that was loopback in the peers forwarding plane
  */
-static ssize_t bfd_recv_ipv4_fp(int sd, uint8_t *msgbuf, size_t msgbuflen, uint8_t *ttl,
-				ifindex_t *ifindex, struct sockaddr_any *local,
-				struct sockaddr_any *peer)
+static ssize_t bfd_recv_ipv4_fp(int sd, union bfd_echo_buf *buf, uint8_t *ttl, ifindex_t *ifindex,
+				struct sockaddr_any *local, struct sockaddr_any *peer)
 {
 	ssize_t mlen;
 	struct sockaddr_ll msgaddr;
@@ -590,12 +596,12 @@ static ssize_t bfd_recv_ipv4_fp(int sd, uint8_t *msgbuf, size_t msgbuflen, uint8
 	struct iovec iov[1];
 	uint16_t recv_checksum;
 	uint16_t checksum;
-	struct iphdr *ip;
-	struct udphdr *uh;
+	struct iphdr *ip = &buf->frame.ip;
+	struct udphdr *uh = &buf->frame.udp;
 
 	/* Prepare the recvmsg params. */
-	iov[0].iov_base = msgbuf;
-	iov[0].iov_len = msgbuflen;
+	iov[0].iov_base = buf->data + BFD_ECHO_FRAME_START;
+	iov[0].iov_len = sizeof(buf->data) - BFD_ECHO_FRAME_START;
 
 	memset(&msghdr, 0, sizeof(msghdr));
 	msghdr.msg_name = &msgaddr;
@@ -620,8 +626,6 @@ static ssize_t bfd_recv_ipv4_fp(int sd, uint8_t *msgbuf, size_t msgbuflen, uint8
 			zlog_debug("%s: invalid read: len %zd too short", __func__, mlen);
 		return -1;
 	}
-
-	ip = (struct iphdr *)(msgbuf + sizeof(struct ethhdr));
 
 	/* verify ip checksum */
 	recv_checksum = ip->check;
@@ -650,8 +654,6 @@ static ssize_t bfd_recv_ipv4_fp(int sd, uint8_t *msgbuf, size_t msgbuflen, uint8
 	*ifindex = msgaddr.sll_ifindex;
 
 	/* verify udp checksum */
-	uh = (struct udphdr *)(msgbuf + sizeof(struct iphdr) +
-			       sizeof(struct ethhdr));
 
 	/* Validate read size: UDP header length */
 	if ((mlen < (ssize_t)(sizeof(struct ethhdr) + sizeof(struct iphdr) + ntohs(uh->len)))) {
@@ -1523,6 +1525,27 @@ static bool bfd_sbfd_echo_returned(const struct bfd_echo_pkt *bep, const struct 
 }
 
 /*
+ * The microseconds since an echo was sent, 0 for none: the time in it comes
+ * from the wire, and one that is no time or not past is not of this node.
+ */
+static uint64_t bfd_echo_rtt(const struct bfd_echo_pkt *bep)
+{
+	uint64_t sec = be64toh(bep->time_sent_sec);
+	uint64_t usec = be64toh(bep->time_sent_usec);
+	struct timeval now, sent;
+
+	monotime(&now);
+	if (usec >= 1000000 || sec > (uint64_t)now.tv_sec)
+		return 0;
+	sent.tv_sec = sec;
+	sent.tv_usec = usec;
+	if (timercmp(&sent, &now, >))
+		return 0;
+	timersub(&now, &sent, &now);
+	return (uint64_t)now.tv_sec * 1000000 + now.tv_usec;
+}
+
+/*
  * bp_bfd_echo_in: processes an BFD echo packet. On TTL == BFD_TTL_VAL
  * the packet is looped back or returns the my discriminator ID along
  * with the TTL.
@@ -1537,12 +1560,11 @@ int bp_bfd_echo_in(struct bfd_vrf_global *bvrf, int sd, uint8_t *ttl,
 	struct sockaddr_any local, peer;
 	ifindex_t ifindex = IFINDEX_INTERNAL;
 	vrf_id_t vrfid = VRF_DEFAULT;
-	uint8_t msgbuf[BFD_PACKET_SIZE];
+	union bfd_echo_buf buf;
 	size_t bfd_offset = 0;
 
 	if (sd == bvrf->bg_echo) {
-		rlen = bfd_recv_ipv4_fp(sd, msgbuf, sizeof(msgbuf), ttl,
-					&ifindex, &local, &peer);
+		rlen = bfd_recv_ipv4_fp(sd, &buf, ttl, &ifindex, &local, &peer);
 
 		/* silently drop echo packet that is looped in fastpath but
 		 * still comes up to BFD
@@ -1550,10 +1572,11 @@ int bp_bfd_echo_in(struct bfd_vrf_global *bvrf, int sd, uint8_t *ttl,
 		if (rlen == -1)
 			return -1;
 		bfd_offset = sizeof(struct udphdr) + sizeof(struct iphdr) + sizeof(struct ethhdr);
+		bep = &buf.frame.echo;
 	} else {
-		rlen = bfd_recv_ipv6(sd, msgbuf, sizeof(msgbuf), ttl, &ifindex,
-				     &local, &peer);
+		rlen = bfd_recv_ipv6(sd, buf.data, BFD_PACKET_SIZE, ttl, &ifindex, &local, &peer);
 		bfd_offset = 0;
+		bep = (struct bfd_echo_pkt *)buf.data;
 	}
 
 	if (rlen < 0) {
@@ -1568,8 +1591,6 @@ int bp_bfd_echo_in(struct bfd_vrf_global *bvrf, int sd, uint8_t *ttl,
 			 "small echo packet");
 		return -1;
 	}
-
-	bep = (struct bfd_echo_pkt *)(msgbuf + bfd_offset);
 
 	/*
 	 * Test for loopback for ipv6, ipv4 is looped in forwarding plane.
@@ -1611,7 +1632,7 @@ int bp_bfd_echo_in(struct bfd_vrf_global *bvrf, int sd, uint8_t *ttl,
 			return -1;
 		}
 
-		bp_udp_send(sd, *ttl - 1, msgbuf, bep->len, (struct sockaddr *)&peer,
+		bp_udp_send(sd, *ttl - 1, buf.data, bep->len, (struct sockaddr *)&peer,
 			    (sd == bvrf->bg_echo) ? sizeof(peer.sa_sin) : sizeof(peer.sa_sin6),
 			    NULL);
 		return -1;
@@ -1627,13 +1648,8 @@ int bp_bfd_echo_in(struct bfd_vrf_global *bvrf, int sd, uint8_t *ttl,
 	}
 
 	/* RTT Calculation: determine RTT time of IPv4 echo pkt */
-	if (sd == bvrf->bg_echo) {
-		struct timeval time_sent = {0, 0};
-
-		time_sent.tv_sec = be64toh(bep->time_sent_sec);
-		time_sent.tv_usec = be64toh(bep->time_sent_usec);
-		*my_rtt = monotime_since(&time_sent, NULL);
-	}
+	if (sd == bvrf->bg_echo)
+		*my_rtt = bfd_echo_rtt(bep);
 
 	return 0;
 }

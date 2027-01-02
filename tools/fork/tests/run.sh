@@ -7,7 +7,8 @@
 # must fail, with the file and the line, and passes its file that must pass.
 # Over a commit range a check looks at the lines the range adds to the
 # files of the list, in a repository made for the test. The size report
-# marks what is over its limits and never fails.
+# marks what is over its limits and never fails. The build's own rules
+# compile a file again that is new on the list.
 #
 # usage: run.sh
 # Exit: 0 all passed, 1 one failed.
@@ -113,5 +114,64 @@ else
 	printf '%s\n' "$out"
 	fail=1
 fi
+
+# built STEP WANT [PATTERN]: make in $build exits with WANT (0, or 2 for a
+# failed compile) and prints PATTERN
+built() {
+	local step=$1 want=$2 pattern=${3:-} out rc
+
+	# what is there is older than what the next step writes
+	find "$build" -exec touch -h -d '1 minute ago' {} +
+	[ -z "$list" ] || printf '%s\n' "$list" > "$build/tools/fork/files.txt"
+	out=$(make -k -C "$build" 2>&1)
+	rc=$?
+	if [ $rc = "$want" ] && printf '%s\n' "$out" | grep -q -- "$pattern"; then
+		echo "the build, $step: OK"
+	else
+		echo "the build, $step: exit $rc, want $want: failed"
+		printf '%s\n' "$out"
+		fail=1
+	fi
+}
+
+# The rules of Makefile.am for the listed files, around three sources of
+# which two have a warning.
+build=$(mktemp -d) || exit 2
+mkdir -p "$build/tools/fork" "$build/d"
+cp "$fork"/*.sh "$build/tools/fork/"
+echo 'int clean(void); int clean(void) { return 0; }' > "$build/d/clean.c"
+echo 'void late(void); void late(void) { int unused; }' > "$build/d/late.c"
+echo 'void other(void); void other(void) { int unused; }' > "$build/d/other.c"
+{
+	printf 'top_srcdir = .\nCC = cc\nCFLAGS = -Wall\n'
+	awk '/^# The fork.s C files \(/ { on = 1 } on && /^$/ { exit } on' "$fork/../../Makefile.am" |
+		sed -e '/^if DEV_BUILD$/d' -e '/^endif$/d' -e 's/^#AUTODERP# //'
+	printf 'all: d/clean.o d/late.o d/libx_la-late.o d/other.o\n'
+	printf 'd/clean.o: d/clean.c\n\t$(CC) $(CFLAGS) -c -o $@ $<\n'
+	printf 'd/late.o d/libx_la-late.o: d/late.c\n\t$(CC) $(CFLAGS) -c -o $@ $<\n'
+	printf 'd/other.o: d/other.c\n\t$(CC) $(CFLAGS) -c -o $@ $<\n'
+	printf '.DEFAULT_GOAL = all\n'
+} > "$build/Makefile"
+listed=$'# test\nd/clean.c\n# also'
+list=$listed
+built "a file with a warning that is not listed" 0
+inode=$(stat -c %i "$build/d/clean.o")
+list=$'# test\nd/clean.c\nd/late.c\n# also'
+built "the file is new on the list" 2 'late.c.*error'
+list=
+built "the same list once more" 2 'late.c.*error'
+list=$'# test\nd/clean.c\nd/late.c\n# also\n# warnings wait\nd/late.c'
+built "its warnings wait" 0
+list=$'# test\nd/clean.c\nd/late.c\n# also'
+built "they wait no more" 2 'libx_la-late.o.*Error'
+list=$listed
+built "it is off the list" 0
+if [ "$inode" = "$(stat -c %i "$build/d/clean.o")" ] && [ -n "$inode" ]; then
+	echo "the build, a file that was listed before: OK"
+else
+	echo "the build, a file that was listed before: compiled again: failed"
+	fail=1
+fi
+rm -rf "$build"
 
 exit $fail

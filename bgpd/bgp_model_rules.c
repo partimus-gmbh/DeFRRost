@@ -28,12 +28,14 @@
 #include "frregex_real.h"
 /* the primary address of a tenant */
 #include "ipaddr.h"
+#include "jhash.h"
 /* the addresses of the default VRF */
 #include "memory.h"
 #include "northbound.h"
 #include "prefix.h"
 #include "printfrr.h"
 #include "sockunion.h"
+#include "typesafe.h"
 /* the name of the default VRF */
 #include "vrf.h"
 #include "yang.h"
@@ -62,15 +64,19 @@ static bool schema_has_value(const struct lysc_node *schema, const char *name)
 	return false;
 }
 
-bool bgp_model_value_is(const struct lyd_node *inst, const char *path, const char *name)
+/* Whether leaf, NULL where the tree has none, has the named value name. */
+static bool leaf_is(const struct lyd_node *leaf, const char *name)
 {
-	const struct lyd_node *leaf = inst ? yang_dnode_get(inst, path) : NULL;
-
 	if (!leaf)
 		return false;
 	assertf(schema_has_value(leaf->schema, name), "the model has no value %s of %s", name,
-		path);
+		leaf->schema->name);
 	return !strcmp(yang_dnode_get_string(leaf, NULL), name);
+}
+
+bool bgp_model_value_is(const struct lyd_node *inst, const char *path, const char *name)
+{
+	return leaf_is(inst ? yang_dnode_get(inst, path) : NULL, name);
 }
 
 /*
@@ -155,43 +161,127 @@ static bool is_named(const struct lyd_node *child, const char *name)
 	return !strcmp(child->schema->name, name);
 }
 
-static bool permits(const struct lyd_node *entry)
+/*
+ * The child of node of the name, NULL without one. The lists have thousands of
+ * entries, and a path is a parse and an evaluation for each.
+ */
+static const struct lyd_node *child_of(const struct lyd_node *node, const char *name)
 {
-	return bgp_model_value_is(entry, "action", "permit");
+	const struct lyd_node *child;
+
+	LY_LIST_FOR (lyd_child(node), child)
+		if (is_named(child, name))
+			return child;
+	return NULL;
 }
 
-/* What the AS path lists of a tree hold that bgpd refuses or leaves out. */
-static int as_path_lists_validate(const struct lyd_node *policy, char *errmsg, size_t errmsg_len)
-{
-	const struct lyd_node *list, *entry, *other;
-	const char *regex, *refusal;
+/*
+ * What the entries of a list hold, each with its action, to find a repeated
+ * one in one pass: the value as octets, a text or typed values.
+ */
+PREDECL_HASH(held_values);
 
-	LY_LIST_FOR (lyd_child(policy), list) {
-		if (!is_named(list, "as-path-list"))
+struct held_value {
+	struct held_values_item item;
+	const struct lyd_node *entry;
+	bool permit;
+	size_t size;
+	uint8_t value[];
+};
+
+static int held_value_cmp(const struct held_value *one, const struct held_value *other)
+{
+	int ret = numcmp(one->permit, other->permit);
+
+	if (!ret)
+		ret = numcmp(one->size, other->size);
+	return ret ? ret : memcmp(one->value, other->value, one->size);
+}
+
+static uint32_t held_value_hash(const struct held_value *held)
+{
+	return jhash(held->value, held->size, held->permit);
+}
+
+DECLARE_HASH(held_values, struct held_value, item, held_value_cmp, held_value_hash);
+
+/* The entry that holds the value with this action already, NULL: now entry does. */
+static const struct lyd_node *held_before(struct held_values_head *held,
+					  const struct lyd_node *entry, bool permit,
+					  const void *value, size_t size)
+{
+	struct held_value *own = XMALLOC(MTYPE_TMP, sizeof(*own) + size), *first;
+
+	own->entry = entry;
+	own->permit = permit;
+	own->size = size;
+	memcpy(own->value, value, size);
+	first = held_values_add(held, own);
+	if (!first)
+		return NULL;
+	XFREE(MTYPE_TMP, own);
+	return first->entry;
+}
+
+static void held_values_end(struct held_values_head *held)
+{
+	struct held_value *one;
+
+	while ((one = held_values_pop(held)))
+		XFREE(MTYPE_TMP, one);
+	held_values_fini(held);
+}
+
+static bool permits(const struct lyd_node *entry)
+{
+	return leaf_is(child_of(entry, "action"), "permit");
+}
+
+/* What an AS path list holds that bgpd refuses or leaves out. */
+static int as_path_list_validate(const struct lyd_node *list, char *errmsg, size_t errmsg_len)
+{
+	const struct lyd_node *entry, *first;
+	struct held_values_head held;
+	const char *regex, *refusal;
+	int ret = NB_OK;
+
+	held_values_init(&held);
+	LY_LIST_FOR (lyd_child(list), entry) {
+		if (!is_named(entry, "entry"))
 			continue;
-		LY_LIST_FOR (lyd_child(list), entry) {
-			if (!is_named(entry, "entry"))
-				continue;
-			regex = yang_dnode_get_string(entry, "regex");
-			refusal = bgp_as_path_regex_refusal(regex);
-			if (refusal) {
-				snprintfrr(errmsg, errmsg_len, "%s %s", refusal, regex);
-				return NB_ERR_VALIDATION;
-			}
-			for (other = lyd_child(list); other != entry; other = other->next) {
-				if (!is_named(other, "entry") || permits(other) != permits(entry) ||
-				    strcmp(yang_dnode_get_string(other, "regex"), regex))
-					continue;
-				snprintfrr(errmsg, errmsg_len,
-					   "as-path-list %s: entry %s repeats entry %s",
-					   yang_dnode_get_string(list, "name"),
-					   yang_dnode_get_string(entry, "sequence"),
-					   yang_dnode_get_string(other, "sequence"));
-				return NB_ERR_VALIDATION;
-			}
+		regex = yang_dnode_get_string(child_of(entry, "regex"), NULL);
+		refusal = bgp_as_path_regex_refusal(regex);
+		if (refusal) {
+			snprintfrr(errmsg, errmsg_len, "%s %s", refusal, regex);
+			ret = NB_ERR_VALIDATION;
+			break;
+		}
+		first = held_before(&held, entry, permits(entry), regex, strlen(regex));
+		if (first) {
+			snprintfrr(errmsg, errmsg_len, "as-path-list %s: entry %s repeats entry %s",
+				   yang_dnode_get_string(list, "name"),
+				   yang_dnode_get_string(entry, "sequence"),
+				   yang_dnode_get_string(first, "sequence"));
+			ret = NB_ERR_VALIDATION;
+			break;
 		}
 	}
-	return NB_OK;
+	held_values_end(&held);
+	return ret;
+}
+
+static int as_path_lists_validate(const struct lyd_node *policy, char *errmsg, size_t errmsg_len)
+{
+	const struct lyd_node *list;
+	int ret = NB_OK;
+
+	LY_LIST_FOR (lyd_child(policy), list) {
+		if (is_named(list, "as-path-list"))
+			ret = as_path_list_validate(list, errmsg, errmsg_len);
+		if (ret != NB_OK)
+			break;
+	}
+	return ret;
 }
 
 /*
@@ -241,10 +331,14 @@ static void typed_sort(struct typed_values *values)
 	values->count = to + 1;
 }
 
-static bool typed_same(const struct typed_values *one, const struct typed_values *other)
+static uint16_t number16_of(const struct lyd_node *value, const char *leaf)
 {
-	return one->count == other->count &&
-	       !memcmp(one->at, other->at, one->count * sizeof(*one->at));
+	return yang_dnode_get_uint16(child_of(value, leaf), NULL);
+}
+
+static uint32_t number32_of(const struct lyd_node *value, const char *leaf)
+{
+	return yang_dnode_get_uint32(child_of(value, leaf), NULL);
 }
 
 /* The well-known communities of the model, and the value bgpd reads for each. */
@@ -280,12 +374,12 @@ static bool community_typed(const struct lyd_node *entry, struct typed_values *v
 	LY_LIST_FOR (lyd_child(entry), value) {
 		if (is_named(value, "community")) {
 			typed_add(values, 0,
-				  ((uint32_t)yang_dnode_get_uint16(value, "global-admin") << 16) |
-					  yang_dnode_get_uint16(value, "local-admin"),
+				  ((uint32_t)number16_of(value, "global-admin") << 16) |
+					  number16_of(value, "local-admin"),
 				  0, 0);
 		} else if (is_named(value, "well-known")) {
 			for (at = 0; at < array_size(well_known); at++)
-				if (bgp_model_value_is(value, ".", well_known[at].name))
+				if (leaf_is(value, well_known[at].name))
 					break;
 			if (at == array_size(well_known))
 				return false;
@@ -301,9 +395,9 @@ static bool large_community_typed(const struct lyd_node *entry, struct typed_val
 
 	LY_LIST_FOR (lyd_child(entry), value)
 		if (is_named(value, "large-community"))
-			typed_add(values, 0, yang_dnode_get_uint32(value, "global-admin"),
-				  yang_dnode_get_uint32(value, "local-data-1"),
-				  yang_dnode_get_uint32(value, "local-data-2"));
+			typed_add(values, 0, number32_of(value, "global-admin"),
+				  number32_of(value, "local-data-1"),
+				  number32_of(value, "local-data-2"));
 	return true;
 }
 
@@ -314,7 +408,7 @@ static bool large_community_typed(const struct lyd_node *entry, struct typed_val
 static void ext_community_set_typed(const struct lyd_node *entry, const char *set,
 				    uint32_t sub_type, struct typed_values *values)
 {
-	const struct lyd_node *parent = yang_dnode_get(entry, set);
+	const struct lyd_node *parent = child_of(entry, set);
 	const struct lyd_node *value;
 	struct in_addr ip;
 
@@ -322,17 +416,15 @@ static void ext_community_set_typed(const struct lyd_node *entry, const char *se
 		return;
 	LY_LIST_FOR (lyd_child(parent), value) {
 		if (is_named(value, "as2")) {
-			typed_add(values, (sub_type << 2) | 0,
-				  yang_dnode_get_uint16(value, "global-admin"),
-				  yang_dnode_get_uint32(value, "local-admin"), 0);
+			typed_add(values, (sub_type << 2) | 0, number16_of(value, "global-admin"),
+				  number32_of(value, "local-admin"), 0);
 		} else if (is_named(value, "ipv4")) {
-			yang_dnode_get_ipv4(&ip, value, "global-admin");
+			yang_dnode_get_ipv4(&ip, child_of(value, "global-admin"), NULL);
 			typed_add(values, (sub_type << 2) | 1, ntohl(ip.s_addr),
-				  yang_dnode_get_uint16(value, "local-admin"), 0);
+				  number16_of(value, "local-admin"), 0);
 		} else if (is_named(value, "as4")) {
-			typed_add(values, (sub_type << 2) | 2,
-				  yang_dnode_get_uint32(value, "global-admin"),
-				  yang_dnode_get_uint16(value, "local-admin"), 0);
+			typed_add(values, (sub_type << 2) | 2, number32_of(value, "global-admin"),
+				  number16_of(value, "local-admin"), 0);
 		}
 	}
 }
@@ -346,8 +438,9 @@ static bool ext_community_typed(const struct lyd_node *entry, struct typed_value
 	/* a color: kind 3, its Color-Only bits and its value */
 	LY_LIST_FOR (lyd_child(entry), value)
 		if (is_named(value, "color"))
-			typed_add(values, 3 << 2, yang_dnode_get_uint8(value, "co-bits"),
-				  yang_dnode_get_uint32(value, "value"), 0);
+			typed_add(values, 3 << 2,
+				  yang_dnode_get_uint8(child_of(value, "co-bits"), NULL),
+				  number32_of(value, "value"), 0);
 	return true;
 }
 
@@ -377,59 +470,74 @@ static bool clist_entry_typed(const struct clist_kind *kind, const struct lyd_no
 	return reads && values->count;
 }
 
+/*
+ * Why bgpd refuses an entry or leaves it out as one held already, NULL for
+ * one it takes.
+ */
+static const char *clist_entry_bad(const struct clist_kind *kind, const struct lyd_node *entry,
+				   bool expanded, struct held_values_head *held)
+{
+	struct typed_values values = {};
+	const void *value;
+	size_t size;
+	bool reads, repeats;
+
+	if (expanded) {
+		value = yang_dnode_get_string(child_of(entry, "regex"), NULL);
+		size = strlen(value);
+		reads = regex_compiles(value);
+	} else {
+		/* the values of the value clist_finish() builds */
+		reads = clist_entry_typed(kind, entry, &values);
+		value = values.at;
+		size = values.count * sizeof(*values.at);
+	}
+	/* the entries in front of it: bgpd leaves a repeated one out */
+	repeats = reads && held_before(held, entry, permits(entry), value, size);
+	XFREE(MTYPE_TMP, values.at);
+	if (!reads)
+		return "its value is not one bgpd reads";
+	return repeats ? "it repeats an entry in front of it" : NULL;
+}
+
+static int clist_validate(const struct clist_kind *kind, const struct lyd_node *list, char *errmsg,
+			  size_t errmsg_len)
+{
+	bool expanded = leaf_is(child_of(list, "type"), "expanded");
+	const struct lyd_node *entry;
+	struct held_values_head held;
+	const char *bad = NULL;
+
+	held_values_init(&held);
+	LY_LIST_FOR (lyd_child(list), entry) {
+		if (!is_named(entry, "entry"))
+			continue;
+		bad = clist_entry_bad(kind, entry, expanded, &held);
+		if (bad) {
+			snprintfrr(errmsg, errmsg_len, "%s %s entry %s: %s", kind->node,
+				   yang_dnode_get_string(list, "name"),
+				   yang_dnode_get_string(entry, "sequence"), bad);
+			break;
+		}
+	}
+	held_values_end(&held);
+	return bad ? NB_ERR_VALIDATION : NB_OK;
+}
+
 /* What the lists of a kind hold in a tree that bgpd refuses or leaves out. */
 static int clists_validate(const struct clist_kind *kind, const struct lyd_node *policy,
 			   char *errmsg, size_t errmsg_len)
 {
-	const struct lyd_node *list, *entry, *other;
-	struct typed_values values, other_values;
-	const char *regex_str = NULL;
-	bool expanded, same, reads;
-	const char *bad = NULL;
+	const struct lyd_node *list;
+	int ret = NB_OK;
 
 	LY_LIST_FOR (lyd_child(policy), list) {
-		if (!is_named(list, kind->node))
-			continue;
-		expanded = bgp_model_value_is(list, "type", "expanded");
-		LY_LIST_FOR (lyd_child(list), entry) {
-			if (!is_named(entry, "entry"))
-				continue;
-			memset(&values, 0, sizeof(values));
-			if (expanded) {
-				regex_str = yang_dnode_get_string(entry, "regex");
-				reads = regex_compiles(regex_str);
-			} else {
-				/* the values of the value clist_finish() builds */
-				reads = clist_entry_typed(kind, entry, &values);
-			}
-			if (!reads)
-				bad = "its value is not one bgpd reads";
-			/* the entries in front of it: bgpd leaves a repeated one out */
-			for (other = lyd_child(list); !bad && other != entry; other = other->next) {
-				if (!is_named(other, "entry") || permits(other) != permits(entry))
-					continue;
-				if (expanded) {
-					same = !strcmp(yang_dnode_get_string(other, "regex"),
-						       regex_str);
-				} else {
-					memset(&other_values, 0, sizeof(other_values));
-					same = clist_entry_typed(kind, other, &other_values) &&
-					       typed_same(&other_values, &values);
-					XFREE(MTYPE_TMP, other_values.at);
-				}
-				if (same)
-					bad = "it repeats an entry in front of it";
-			}
-			XFREE(MTYPE_TMP, values.at);
-			if (bad) {
-				snprintfrr(errmsg, errmsg_len, "%s %s entry %s: %s", kind->node,
-					   yang_dnode_get_string(list, "name"),
-					   yang_dnode_get_string(entry, "sequence"), bad);
-				return NB_ERR_VALIDATION;
-			}
-		}
+		if (is_named(list, kind->node))
+			ret = clist_validate(kind, list, errmsg, errmsg_len);
+		if (ret != NB_OK)
+			break;
 	}
-	return NB_OK;
+	return ret;
 }
 
 /*
@@ -439,34 +547,46 @@ static int clists_validate(const struct clist_kind *kind, const struct lyd_node 
  */
 static int aliases_validate(const struct lyd_node *policy, char *errmsg, size_t errmsg_len)
 {
-	const struct lyd_node *entry, *other;
+	const struct lyd_node *entry;
+	struct held_values_head held;
 	const char *alias;
+	int ret = NB_OK;
 
 	LY_LIST_FOR (lyd_child(policy), entry) {
 		if (!is_named(entry, "community-alias") &&
 		    !is_named(entry, "large-community-alias"))
 			continue;
-		alias = yang_dnode_get_string(entry, "alias");
+		alias = yang_dnode_get_string(child_of(entry, "alias"), NULL);
 		if (community_alias_name_reads_as_community(alias)) {
 			snprintfrr(errmsg, errmsg_len, COMMUNITY_ALIAS_READS_AS_COMMUNITY, alias);
 			return NB_ERR_VALIDATION;
 		}
 	}
 
+	held_values_init(&held);
 	LY_LIST_FOR (lyd_child(policy), entry) {
+		if (!is_named(entry, "community-alias"))
+			continue;
+		alias = yang_dnode_get_string(child_of(entry, "alias"), NULL);
+		held_before(&held, entry, true, alias, strlen(alias));
+	}
+	LY_LIST_FOR (lyd_child(policy), entry) {
+		const struct lyd_node *first;
+
 		if (!is_named(entry, "large-community-alias"))
 			continue;
-		alias = yang_dnode_get_string(entry, "alias");
-		LY_LIST_FOR (lyd_child(policy), other) {
-			if (!is_named(other, "community-alias") ||
-			    strcmp(yang_dnode_get_string(other, "alias"), alias))
-				continue;
-			snprintfrr(errmsg, errmsg_len,
-				   "The alias %s names a community and a large community", alias);
-			return NB_ERR_VALIDATION;
-		}
+		alias = yang_dnode_get_string(child_of(entry, "alias"), NULL);
+		first = held_before(&held, entry, true, alias, strlen(alias));
+		/* two of one list with one name are refused by the model */
+		if (!first || !is_named(first, "community-alias"))
+			continue;
+		snprintfrr(errmsg, errmsg_len,
+			   "The alias %s names a community and a large community", alias);
+		ret = NB_ERR_VALIDATION;
+		break;
 	}
-	return NB_OK;
+	held_values_end(&held);
+	return ret;
 }
 
 int bgp_model_policy_rules(const struct nb_config *candidate, const struct nb_config_cbs *changes,

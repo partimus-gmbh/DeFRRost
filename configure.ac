@@ -488,6 +488,22 @@ fi
 AC_SUBST([WERROR])
 
 SAN_FLAGS=""
+FUZZER_LDFLAGS=""
+if test "$enable_fuzzing" = "yes"; then
+  if test "$enable_thread_sanitizer" = "yes" -o "$enable_memory_sanitizer" = "yes"; then
+    AC_MSG_ERROR([--enable-fuzzing uses AddressSanitizer, which excludes ThreadSanitizer and MemorySanitizer.])
+  fi
+  enable_address_sanitizer="yes"
+  enable_undefined_sanitizer="yes"
+  AC_C_FLAG([-fsanitize=fuzzer-no-link], [
+    AC_MSG_ERROR([--enable-fuzzing needs libFuzzer, $CC does not support it. Use clang.])
+  ], [
+    SAN_FLAGS="$SAN_FLAGS -fsanitize=fuzzer-no-link"
+    FUZZER_LDFLAGS="-fsanitize=fuzzer"
+  ])
+fi
+AC_SUBST([FUZZER_LDFLAGS])
+AM_CONDITIONAL([FUZZING], [test "$enable_fuzzing" = "yes"])
 if test "$enable_address_sanitizer" = "yes"; then
   AC_C_FLAG([-fsanitize=address], [
     AC_MSG_ERROR([$CC does not support Address Sanitizer.])
@@ -515,6 +531,18 @@ if test "$enable_undefined_sanitizer" = "yes"; then
   ], [
     SAN_FLAGS="$SAN_FLAGS -fsanitize=undefined"
   ])
+fi
+if test "$enable_fuzzing" = "yes"; then
+  dnl Four checks end every program before its first input, for what the
+  dnl libraries do by design:
+  dnl null, object-size: the containers of typesafe.h take the address of a
+  dnl   member of a NULL item and test the result for NULL. A read or write
+  dnl   through NULL still ends in AddressSanitizer.
+  dnl function: lists, hashes and graphs call their callbacks through a type
+  dnl   with void pointers in the place of the callback's own.
+  dnl pointer-overflow: a loop over an empty dynamic array (darr.h) adds 0 to
+  dnl   NULL for its end.
+  SAN_FLAGS="$SAN_FLAGS -fno-sanitize=null,object-size,function,pointer-overflow"
 fi
 AC_SUBST([SAN_FLAGS])
 
@@ -809,6 +837,8 @@ AC_ARG_ENABLE([thread-sanitizer],
   AS_HELP_STRING([--enable-thread-sanitizer], [enable ThreadSanitizer support for detecting data races]))
 AC_ARG_ENABLE([memory-sanitizer],
   AS_HELP_STRING([--enable-memory-sanitizer], [enable MemorySanitizer support for detecting uninitialized memory reads]))
+AC_ARG_ENABLE([fuzzing],
+  AS_HELP_STRING([--enable-fuzzing], [build the fuzzing harnesses of tests/fuzz as libFuzzer programs, with AddressSanitizer and UndefinedBehaviorSanitizer in all code (needs clang)]))
 AC_ARG_ENABLE([undefined-sanitizer],
   AS_HELP_STRING([--enable-undefined-sanitizer], [enable UndefinedBehaviorSanitizer support for detecting undefined behavior]))
 AC_ARG_WITH([crypto],

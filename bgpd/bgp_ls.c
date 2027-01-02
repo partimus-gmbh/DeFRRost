@@ -899,7 +899,18 @@ int bgp_nlri_parse_ls(struct peer *peer, struct attr *attr, struct bgp_nlri *pac
 			goto done;
 		}
 
-		ls_entry = bgp_ls_nlri_get(&peer->bgp->ls_info->nlri_hash, peer->bgp, nlri);
+		/*
+		 * Only an announcement makes the entry: its destination frees it.
+		 * There is no route of an NLRI without one.
+		 */
+		if (attr)
+			ls_entry = bgp_ls_nlri_get(&peer->bgp->ls_info->nlri_hash, peer->bgp, nlri);
+		else
+			ls_entry = bgp_ls_nlri_lookup(&peer->bgp->ls_info->nlri_hash, nlri);
+		if (!ls_entry) {
+			bgp_ls_nlri_free(nlri);
+			continue;
+		}
 
 		memset(&p, 0, sizeof(p));
 		p.family = AF_UNSPEC;

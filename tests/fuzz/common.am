@@ -1,0 +1,44 @@
+#
+# fuzzing harnesses of the packet parsers, see doc/developer/fuzzing.rst
+#
+# With --enable-fuzzing each harness is a libFuzzer program. In every other
+# build replay.c is its main(), and "make check" gives it the stored inputs.
+#
+
+FUZZ_CFLAGS = $(TESTS_CFLAGS)
+FUZZ_CPPFLAGS = $(TESTS_CPPFLAGS)
+FUZZ_LDFLAGS = $(AM_LDFLAGS) $(FUZZER_LDFLAGS)
+
+if FUZZING
+FUZZ_MAIN =
+else
+FUZZ_MAIN = tests/fuzz/replay.c
+endif
+# goes into the _SOURCES of every harness
+FUZZ_SOURCES = tests/fuzz/fuzz.c $(FUZZ_MAIN)
+
+noinst_HEADERS += \
+	tests/fuzz/fuzz.h \
+	# end
+
+EXTRA_DIST += \
+	tests/fuzz/regressions \
+	tests/fuzz/replay.c \
+	tests/fuzz/seeds \
+	tests/helpers/python/fuzzreplay.py \
+	# end
+
+
+check_PROGRAMS += tests/fuzz/test_fuzz_prefix
+tests_fuzz_test_fuzz_prefix_CFLAGS = $(FUZZ_CFLAGS)
+tests_fuzz_test_fuzz_prefix_CPPFLAGS = $(FUZZ_CPPFLAGS)
+tests_fuzz_test_fuzz_prefix_LDFLAGS = $(FUZZ_LDFLAGS)
+tests_fuzz_test_fuzz_prefix_LDADD = $(ALL_TESTS_LDADD)
+tests_fuzz_test_fuzz_prefix_SOURCES = tests/fuzz/test_fuzz_prefix.c $(FUZZ_SOURCES)
+EXTRA_DIST += tests/fuzz/test_fuzz_prefix.py
+
+
+include tests/fuzz/bfdd.am
+include tests/fuzz/bgpd.am
+include tests/fuzz/isisd.am
+include tests/fuzz/vrrpd.am

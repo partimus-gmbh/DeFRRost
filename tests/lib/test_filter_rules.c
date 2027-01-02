@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 /*
  * The tree-only rules of frr-filter (lib/filter_rules.[ch]) on hand-made
- * trees, and the VALIDATE callbacks of lib/filter_nb.c that call them:
+ * trees, and the validation of a commit in lib/filter_nb.c that calls them:
  * - the prefix lengths of a prefix-list entry (mask length <= ge <= le),
  *   ipv4 and ipv6, an entry without prefix;
  * - duplicates of an access-list entry, zebra and cisco style, ipv4,
@@ -11,8 +11,10 @@
  *   name (lib/filter_nb.c refused it when that list had an entry with the
  *   same action);
  * - prefix-list duplicates are not findings of the check of a whole tree;
- * - the check of a whole tree counts what the callbacks refuse;
- * - the callbacks refuse a candidate with the texts they had;
+ * - the check of a whole tree counts what the validation refuses;
+ * - the validation refuses a candidate with the finding of its list;
+ * - it takes lists of thousands of entries in a time that grows with their
+ *   size and not with its square;
  * - two entries that differ in a value only one of them has are no
  *   duplicates, and a list name with a quote is refused.
  *
@@ -20,6 +22,8 @@
  */
 
 #include <zebra.h>
+
+#include <time.h>
 
 #include "command.h"
 #include "debug.h"
@@ -130,11 +134,39 @@ static void length_cases(void)
 	nb_config_free(config);
 }
 
+/* The last finding of a list, and how many there are. */
+struct found {
+	unsigned int count;
+	uint32_t sequence;
+	char finding[128];
+};
+
+static void note_finding(const struct lyd_node *entry, const char *finding, void *arg)
+{
+	struct found *found = arg;
+
+	found->count++;
+	found->sequence = yang_dnode_get_uint32(entry, "sequence");
+	strlcpy(found->finding, finding, sizeof(found->finding));
+}
+
+/* The one finding of list: the entry sequence repeats the entry of. */
+static bool one_repeat(const struct nb_config *config, const char *list, uint32_t sequence,
+		       uint32_t of)
+{
+	struct found found = {};
+	char want[128];
+
+	snprintfrr(want, sizeof(want), "duplicated access list value: the entry of sequence %u",
+		   of);
+	filter_rules_check_list(yang_dnode_get(config->dnode, list), note_finding, &found);
+	return found.count == 1 && found.sequence == sequence && !strcmp(found.finding, want);
+}
+
 static void acl_cases(void)
 {
 	struct nb_config *config = nb_config_new(NULL);
-	int64_t seq = 0, seq2 = 0;
-	bool zebra, cisco, other, mac, v6;
+	bool zebra, cisco, mac, v6;
 
 	/* made from the highest sequence down: the order of the tree is not the order of edits */
 	put(config, ACL("ipv4", "A"), 15, "action", "deny");
@@ -143,9 +175,7 @@ static void acl_cases(void)
 	put(config, ACL("ipv4", "A"), 10, "ipv4-prefix", "10.0.0.0/8");
 	put(config, ACL("ipv4", "A"), 5, "action", "permit");
 	put(config, ACL("ipv4", "A"), 5, "ipv4-prefix", "10.0.0.0/8");
-	zebra = filter_rules_acl_dup(entry_of(config, ACL("ipv4", "A"), 10), &seq) && seq == 5 &&
-		filter_rules_acl_dup(entry_of(config, ACL("ipv4", "A"), 5), &seq2) && seq2 == 10;
-	other = !filter_rules_acl_dup(entry_of(config, ACL("ipv4", "A"), 15), NULL);
+	zebra = one_repeat(config, ACL("ipv4", "A"), 10, 5);
 
 	put(config, ACL("ipv4", "C"), 20, "action", "permit");
 	put(config, ACL("ipv4", "C"), 20, "network/address", "1.1.1.0");
@@ -157,15 +187,13 @@ static void acl_cases(void)
 	put(config, ACL("ipv4", "C"), 5, "action", "permit");
 	put(config, ACL("ipv4", "C"), 5, "host", "1.1.1.1");
 	put(config, ACL("ipv4", "C"), 5, "destination-any", NULL);
-	seq = 0;
-	cisco = filter_rules_acl_dup(entry_of(config, ACL("ipv4", "C"), 10), &seq) && seq == 5 &&
-		!filter_rules_acl_dup(entry_of(config, ACL("ipv4", "C"), 20), NULL);
+	cisco = one_repeat(config, ACL("ipv4", "C"), 10, 5);
 
 	put(config, ACL("mac", "M"), 5, "action", "permit");
 	put(config, ACL("mac", "M"), 5, "mac", "00:11:22:33:44:55");
 	put(config, ACL("mac", "M"), 10, "action", "permit");
 	put(config, ACL("mac", "M"), 10, "mac", "00:11:22:33:44:55");
-	mac = filter_rules_acl_dup(entry_of(config, ACL("mac", "M"), 10), NULL);
+	mac = one_repeat(config, ACL("mac", "M"), 10, 5);
 
 	/* an ipv6 cisco-style entry beside an ipv4 list of its name */
 	put(config, ACL("ipv6", "C"), 5, "action", "permit");
@@ -177,12 +205,9 @@ static void acl_cases(void)
 	put(config, ACL("ipv6", "C"), 15, "action", "permit");
 	put(config, ACL("ipv6", "C"), 15, "ipv6-host", "2001:db8::2");
 	put(config, ACL("ipv6", "C"), 15, "ipv6-destination-any", NULL);
-	seq = 0;
-	v6 = !filter_rules_acl_dup(entry_of(config, ACL("ipv6", "C"), 5), NULL) &&
-	     filter_rules_acl_dup(entry_of(config, ACL("ipv6", "C"), 15), &seq) && seq == 10;
+	v6 = one_repeat(config, ACL("ipv6", "C"), 15, 10);
 
-	check("acl: a zebra-style duplicate is found with the other's sequence, either way", zebra);
-	check("acl: another action is no duplicate", other);
+	check("acl: a zebra-style duplicate is found, another action is none", zebra);
 	check("acl: a cisco-style duplicate is found, other values are none", cisco);
 	check("acl: a mac duplicate is found", mac);
 	check("acl: an ipv6 cisco-style entry is compared with its own list only", v6);
@@ -225,7 +250,7 @@ static void tree_cases(void)
 	nb_config_free(config);
 }
 
-/* What the VALIDATE callbacks say of a candidate built by build. */
+/* What the validation says of a candidate built by build. */
 static int validate_built(void (*build)(struct nb_config *config), char *errmsg, size_t errmsg_len)
 {
 	struct nb_config *candidate = nb_config_dup(running_config);
@@ -278,12 +303,61 @@ static void callback_cases(void)
 	lengths = validate_built(build_bad_lengths, errmsg, sizeof(errmsg)) == NB_ERR_VALIDATION &&
 		  strstr(errmsg, "Invalid prefix range for 10.0.0.0/16");
 	dup = validate_built(build_acl_dup, errmsg, sizeof(errmsg)) == NB_ERR_VALIDATION &&
-	      strstr(errmsg, "duplicated access list value: 10.0.0.0/8");
+	      strstr(errmsg, "duplicated access list value: the entry of sequence 5");
 	v6 = validate_built(build_v6_beside_v4, errmsg, sizeof(errmsg)) == NB_OK;
 	good = validate_built(build_good, errmsg, sizeof(errmsg)) == NB_OK;
 	check("callbacks: bad lengths and a duplicate are refused with their texts, a good tree taken",
 	      lengths && dup && good);
 	check("callbacks: an ipv6 cisco-style entry beside the ipv4 list of its name is taken", v6);
+}
+
+/* An access-list and a prefix-list of thousands of entries. */
+#define MANY 20000
+/* the processor time their check may take on a slow host, in seconds */
+#define MANY_LIMIT 10.0
+
+static void long_list_case(void)
+{
+	struct nb_context context = { .client = NB_CLIENT_NONE };
+	struct nb_config *candidate;
+	struct lyd_node *dnode = NULL;
+	char errmsg[BUFSIZ] = "";
+	double seconds;
+	clock_t start;
+	char *json;
+	size_t size;
+	FILE *out;
+	int ret;
+
+	out = open_memstream(&json, &size);
+	assert(out);
+	fputs("{\"frr-filter:lib\":{\"access-list\":[{\"type\":\"ipv4\",\"name\":\"L\",\"entry\":[",
+	      out);
+	for (unsigned int n = 0; n < MANY; n++)
+		fprintf(out,
+			"%s{\"sequence\":%u,\"action\":\"permit\",\"ipv4-prefix\":\"10.%u.%u.0/24\"}",
+			n ? "," : "", n + 1, n / 256, n % 256);
+	fputs("]}],\"prefix-list\":[{\"type\":\"ipv4\",\"name\":\"L\",\"entry\":[", out);
+	for (unsigned int n = 0; n < MANY; n++)
+		fprintf(out,
+			"%s{\"sequence\":%u,\"action\":\"permit\",\"ipv4-prefix\":\"10.%u.%u.0/24\"}",
+			n ? "," : "", n + 1, n / 256, n % 256);
+	fputs("]}]}}", out);
+	fclose(out);
+	if (lyd_parse_data_mem(ly_native_ctx, json, LYD_JSON, LYD_PARSE_STRICT,
+			       LYD_VALIDATE_NO_STATE, &dnode)) {
+		printf("cannot parse: %s\n", ly_last_errmsg());
+		exit(2);
+	}
+	free(json);
+	candidate = nb_config_new(dnode);
+	start = clock();
+	ret = nb_candidate_validate(&context, candidate, errmsg, sizeof(errmsg));
+	seconds = (double)(clock() - start) / CLOCKS_PER_SEC;
+	printf("   %u entries of each: %d %s %.3f s\n", MANY, ret, errmsg, seconds);
+	check("callbacks: lists of thousands of entries are taken in time",
+	      ret == NB_OK && seconds < MANY_LIMIT);
+	nb_config_free(candidate);
 }
 
 static void build_narrower(struct nb_config *config)
@@ -329,6 +403,7 @@ int main(int argc, char **argv)
 	tree_cases();
 	callback_cases();
 	distinct_cases();
+	long_list_case();
 	printf("end.\n");
 
 	cmd_terminate();
