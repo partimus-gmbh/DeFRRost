@@ -1193,7 +1193,7 @@ bool bgp_path_has_l3vpn_labels(const struct bgp_path_info *path)
  * it admits it: not one of this router (a static, an aggregate, a leak of
  * a local instance).
  */
-static bool vpn_leak_path_received(struct bgp *bgp_vpn, const struct bgp_path_info *bpi)
+bool vpn_leak_path_received(const struct bgp *bgp_vpn, const struct bgp_path_info *bpi)
 {
 	if (CHECK_FLAG(bpi->flags, BGP_PATH_REMOVED) || !bpi->peer ||
 	    bpi->peer == bgp_vpn->peer_self || bpi->type != ZEBRA_ROUTE_BGP)
@@ -1592,9 +1592,13 @@ void bgp_mplsvpn_path_nh_label_unlink(struct bgp_path_info *pi)
 
 /*
  * The source pi exports in the per-next-hop mode now: the present policy of
- * its instance and family, read before any message to zebra.
+ * its instance and family, read before any message to zebra. The label follows
+ * from the ways of its next hop: the entry of the gateway it resolves through,
+ * or the per-VRF label where it resolves through several. An export that runs
+ * again binds the path as a first one would, and the entry it leaves goes with
+ * its last path (bgp_mplsvpn_path_nh_label_unlink()).
  */
-static bool bgp_mplsvpn_nh_label_source_exports(struct bgp_path_info *pi)
+bool bgp_mplsvpn_nh_label_source_exports(struct bgp_path_info *pi)
 {
 	struct bgp_table *table;
 	afi_t afi;
@@ -1758,43 +1762,15 @@ static void bgp_mplsvpn_nh_label_resolution_update(struct bgp_label_per_nexthop_
 /*
  * path is a source of the export and the IGP metric its export map may read
  * ("set metric igp") is the one of its own next hop: not a copy or an
- * import, which writes the metric of the path it comes from. A network of
- * another instance than the default is left out, the walk of its prefix
- * exports it after the answer (bgp_nexthop_update()).
+ * import, which writes the metric of the path it comes from.
  */
-static bool bgp_mplsvpn_nh_metric_source(struct bgp_path_info *path)
+bool bgp_mplsvpn_nh_metric_source(struct bgp_path_info *path)
 {
 	const struct bgp_table *table = bgp_dest_table(path->net);
 
-	if (table->safi != SAFI_UNICAST || bgp_get_imported_bpi_ultimate(path) != path)
-		return false;
-	if (table->bgp->inst_type == BGP_INSTANCE_TYPE_DEFAULT)
-		return true;
-	return table->bgp->inst_type == BGP_INSTANCE_TYPE_VRF &&
-	       !(path->type == ZEBRA_ROUTE_BGP && path->sub_type == BGP_ROUTE_STATIC);
-}
-
-/*
- * An answer for bnc, the next hop entry of path, which is valid before and
- * after it (bgp_nht.c): the export runs again, once, where the answer
- * changed what it reads.
- *
- * The resolution: which label the path is exported with per next hop
- * follows from it, the entry of the gateway it resolves through now, or the
- * per-VRF label where it resolves through several. The export binds the
- * path as a first export would; the entry it leaves goes with its last path
- * (bgp_mplsvpn_path_nh_label_unlink()).
- *
- * The metric: written to the path before this call.
- */
-void bgp_mplsvpn_path_nh_answered(struct bgp_path_info *path, const struct bgp_nexthop_cache *bnc)
-{
-	if (!(CHECK_FLAG(bnc->change_flags, BGP_NEXTHOP_CHANGED) &&
-	      bgp_mplsvpn_nh_label_source_exports(path)) &&
-	    !(CHECK_FLAG(bnc->change_flags, BGP_NEXTHOP_METRIC_CHANGED) &&
-	      bgp_mplsvpn_nh_metric_source(path)))
-		return;
-	vpn_leak_from_vrf_update(bgp_get_default(), bgp_dest_bgp(path->net), path);
+	return table->safi == SAFI_UNICAST && bgp_get_imported_bpi_ultimate(path) == path &&
+	       (table->bgp->inst_type == BGP_INSTANCE_TYPE_DEFAULT ||
+		table->bgp->inst_type == BGP_INSTANCE_TYPE_VRF);
 }
 
 /* Get a per label nexthop value:
@@ -3705,8 +3681,7 @@ static void vpn_leak_received_recheck(struct bgp *bgp_vpn, afi_t afi, bool all)
 				    !(all &&
 				      vpn_leak_retain_unwanted(bgp_vpn, bpi->attr, afi, safi)))
 					continue;
-				vpn_leak_to_vrf_withdraw(bpi);
-				bgp_rib_remove(bn, bpi, bpi->peer, afi, safi);
+				bgp_received_path_end(bpi);
 			}
 		}
 	}
@@ -3761,6 +3736,7 @@ static bool bgp_vpn_match_reads(const struct route_map_rule *rule, enum bgp_vpn_
 	case BGP_VPN_MAP_RPKI:
 		return strmatch(name, "rpki") || strmatch(name, "aspa");
 	case BGP_VPN_MAP_LOCAL_PREF:
+	case BGP_VPN_MAP_IGP_METRIC:
 		return false;
 	}
 	return false;
@@ -3768,11 +3744,26 @@ static bool bgp_vpn_match_reads(const struct route_map_rule *rule, enum bgp_vpn_
 
 static bool bgp_vpn_set_reads(const struct route_map_rule *rule, enum bgp_vpn_map_input input)
 {
-	const char *value = rule->rule_str;
+	const char *name = rule->cmd->str, *value = rule->rule_str;
+	bool relative = value && (value[0] == '+' || value[0] == '-');
 
-	/* a relative preference starts from the default where the route has none */
-	return input == BGP_VPN_MAP_LOCAL_PREF && strmatch(rule->cmd->str, "local-preference") &&
-	       value && (value[0] == '+' || value[0] == '-');
+	if (!value)
+		return false;
+	switch (input) {
+	case BGP_VPN_MAP_LOCAL_PREF:
+		/* a relative preference starts from the default where the route has none */
+		return relative && strmatch(name, "local-preference");
+	case BGP_VPN_MAP_IGP_METRIC:
+		if (strmatch(name, "aigp-metric"))
+			return strmatch(value, "igp-metric");
+		return (strmatch(name, "metric") || strmatch(name, "local-preference") ||
+			strmatch(name, "weight")) &&
+		       strmatch(value + relative, "igp");
+	case BGP_VPN_MAP_PEER_GROUP:
+	case BGP_VPN_MAP_RPKI:
+		return false;
+	}
+	return false;
 }
 
 bool bgp_vpn_map_reads(const struct route_map *map, enum bgp_vpn_map_input input)
@@ -3805,6 +3796,18 @@ bool vpn_leak_import_reads(struct bgp *bgp, afi_t afi, enum bgp_vpn_map_input in
 	return !CHECK_FLAG(bgp->flags, BGP_FLAG_DELETE_IN_PROGRESS) &&
 	       bgp_vpn_map_reads(bgp->vpn_policy[afi].rmap[BGP_VPN_POLICY_DIR_FROMVPN], input) &&
 	       vpn_leak_from_vpn_active(bgp, afi, NULL);
+}
+
+bool vpn_leak_any_import_reads(enum bgp_vpn_map_input input)
+{
+	struct listnode *node;
+	struct bgp *bgp;
+
+	for (ALL_LIST_ELEMENTS_RO(bm->bgp, node, bgp))
+		if (vpn_leak_import_reads(bgp, AFI_IP, input) ||
+		    vpn_leak_import_reads(bgp, AFI_IP6, input))
+			return true;
+	return false;
 }
 
 /* The default instance, NULL also while it is deleted: its VPN table is being emptied. */

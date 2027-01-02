@@ -479,6 +479,7 @@ tests/bgpd/test_bgp_nht_paths.c
 tests/bgpd/test_bgp_nht_paths.h
 tests/bgpd/test_bgp_nht_question.c
 tests/bgpd/test_bgp_nht_question.h
+tests/bgpd/test_bgp_nht_readers.c
 tests/bgpd/test_bgp_nht_search.c
 tests/bgpd/test_bgp_nht_search.h
 tests/bgpd/test_bgp_nht_told.c
@@ -486,6 +487,7 @@ tests/bgpd/test_bgp_nht_vrf_link.c
 tests/bgpd/test_bgp_nht_vrf_link.h
 tests/bgpd/test_bgp_own_macs.c
 tests/bgpd/test_bgp_own_macs.h
+tests/bgpd/test_bgp_path_answer.c
 tests/bgpd/test_bgp_path_nht.c
 tests/bgpd/test_bgp_path_nht_inputs.c
 tests/bgpd/test_bgp_path_nht_model.c

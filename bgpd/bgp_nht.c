@@ -294,7 +294,7 @@ static void bgp_nht_entry_question_changed(struct bgp_nexthop_cache *bnc)
 	bgp_nht_entry_answer_ended(bnc);
 }
 
-static int bgp_isvalid_nexthop(struct bgp_nexthop_cache *bnc)
+static int bgp_isvalid_nexthop(const struct bgp_nexthop_cache *bnc)
 {
 	if (bnc && bnc_is_unspecified_nexthop(bnc))
 		return 0;
@@ -586,15 +586,19 @@ const struct bgp_nexthop_cache *bgp_path_igp_entry(const struct bgp_path_info *p
 	return path->nexthop;
 }
 
+/* The metric that the paths on bnc read, 0 while the next hop is lost */
+static uint32_t bgp_nht_entry_metric(const struct bgp_nexthop_cache *bnc)
+{
+	if (bnc->gateway)
+		return bnc->gateway->told.metric;
+	return bgp_isvalid_nexthop(bnc) ? bnc->metric : 0;
+}
+
 uint32_t bgp_path_igp_metric(const struct bgp_path_info *path)
 {
 	const struct bgp_nexthop_cache *bnc = bgp_path_igp_entry(path);
 
-	if (!bnc)
-		return 0;
-	if (bnc->gateway)
-		return bnc->gateway->told.metric;
-	return bgp_isvalid_nexthop(bnc) ? bnc->metric : 0;
+	return bnc ? bgp_nht_entry_metric(bnc) : 0;
 }
 
 /*
@@ -1420,6 +1424,33 @@ void bgp_nht_ifp_down(struct interface *ifp)
 	bgp_nht_ifp_handle(ifp, false);
 }
 
+void bgp_nht_ifp_forwarding_changed(struct interface *ifp)
+{
+	struct bgp *bgp = ifp->vrf->info;
+
+	if (!bgp || ifp->ifindex == IFINDEX_INTERNAL)
+		return;
+
+	for (afi_t afi = AFI_IP; afi <= AFI_IP6; afi++) {
+		struct bgp_nexthop_cache *bnc;
+
+		frr_each (bgp_nexthop_cache, &bgp->nexthop_cache_table[afi], bnc) {
+			const struct nexthop *hop = bnc->nexthop;
+
+			/* what a gateway is does not depend on the setting */
+			if (bnc->gateway)
+				continue;
+			while (hop && hop->ifindex != ifp->ifindex)
+				hop = hop->next;
+			if (!hop)
+				continue;
+			/* the ways and the metric are the ones they were */
+			bnc->change_flags = 0;
+			evaluate_paths(bnc);
+		}
+	}
+}
+
 static void bgp_nht_ifp_initial(struct event *event)
 {
 	ifindex_t ifindex = EVENT_VAL(event);
@@ -1497,10 +1528,7 @@ void bgp_nexthop_update(struct vrf *vrf, struct prefix *match, struct zapi_route
 	};
 	struct bgp_nexthop_cache_head *tree = NULL;
 	struct bgp_nexthop_cache *bnc;
-	struct bgp *bgp, *bgp_default;
-	struct bgp_path_info *pi;
-	struct bgp_dest *dest;
-	safi_t safi;
+	struct bgp *bgp;
 	afi_t afi;
 	bool taken;
 
@@ -1539,27 +1567,9 @@ void bgp_nexthop_update(struct vrf *vrf, struct prefix *match, struct zapi_route
 		taken = true;
 
 	tree = &bgp->import_check_table[afi];
-
 	if (bgp_nht_entry_answer(bnc_find(tree, match, nhr->srte_color, 0, false), &answered, nhr,
-				 answer)) {
+				 answer))
 		taken = true;
-
-		bgp_default = bgp_get_default();
-		safi = nhr->safi;
-		if (bgp != bgp_default && bgp->rib[afi][safi]) {
-			dest = bgp_afi_node_get(bgp->rib[afi][safi], afi, safi,
-						match, NULL);
-
-			for (pi = bgp_dest_get_bgp_path_info(dest); pi;
-			     pi = pi->next)
-				if (pi->peer == bgp->peer_self &&
-				    pi->type == ZEBRA_ROUTE_BGP &&
-				    pi->sub_type == BGP_ROUTE_STATIC)
-					vpn_leak_from_vrf_update(bgp_default,
-								 bgp, pi);
-			bgp_dest_unlock_node(dest);
-		}
-	}
 
 	/*
 	 * HACK: if any BGP route is dependant on an SR-policy that doesn't
@@ -1991,37 +2001,27 @@ static bool bgp_path_session_over(const struct bgp_path_info *path)
  * MUST NOT be withdrawn here; they are retained until EoR is received
  * or the peer's Restart Time expires.
  *
- * Returns true if the path was handled (retained or deleted) and the
- * caller should advance to the next path; false if the path is not in
- * GR helper context and the caller should continue with normal
- * NH-unreachable handling.
+ * The caller found out that a restart kept the path
+ * (bgp_path_kept_by_restart()), and does nothing else with it.
  */
-static bool bgp_nht_handle_gr_stale_nh_unreach(struct bgp_path_info *path)
+static void bgp_nht_kept_path_end(struct bgp_path_info *path)
 {
 	struct bgp_dest *dest = path->net;
 	const struct prefix *p = bgp_dest_get_prefix(dest);
-	struct bgp *bgp_path = bgp_dest_table(dest)->bgp;
 	afi_t afi = family2afi(p->family);
 	safi_t safi = bgp_dest_table(dest)->safi;
-
-	if (!bgp_path_kept_by_restart(path))
-		return false;
 
 	if (safi == SAFI_UNREACH) {
 		if (BGP_DEBUG(graceful_restart, GRACEFUL_RESTART))
 			zlog_debug("%pBP NH unreachable.  Retaining stale path for %pFX in %s",
 				   path->peer, p, get_afi_safi_str(afi, safi, false));
-		return true;
+		return;
 	}
 
 	if (bgp_debug_neighbor_events(path->peer))
 		zlog_debug("%pBP NH unreachable and path stale (GR helper), deleting %pFX",
 			   path->peer, p);
-	if (safi == SAFI_UNICAST &&
-	    bgp_path->inst_type != BGP_INSTANCE_TYPE_VIEW)
-		vpn_leak_from_vrf_withdraw(bgp_get_default(), bgp_path, path);
-	bgp_rib_remove(dest, path, path->peer, afi, safi);
-	return true;
+	bgp_received_path_end(path);
 }
 
 /*
@@ -2203,9 +2203,8 @@ static void bgp_path_nht_compare_now(struct bgp_path_info *path, unsigned int in
 	case BGP_PNHT_AGAINS:
 		return;
 	case BGP_PNHT_AGAIN_END:
-		if (bgp_nht_handle_gr_stale_nh_unreach(path))
-			return;
-		fallthrough;
+		bgp_nht_kept_path_end(path);
+		return;
 	case BGP_PNHT_AGAIN_INVALID:
 		bgp_path_nht_publish(path, false);
 		break;
@@ -2315,27 +2314,97 @@ void bgp_nht_input_changed(struct bgp *bgp, struct peer *peer, enum bgp_nht_inpu
 	event_add_event(bm->master, bgp_nht_inputs_look, bgp, 0, &bgp->t_nht_inputs);
 }
 
-/**
- * evaluate_paths - Evaluate the paths/nets associated with a nexthop.
- * ARGUMENTS:
- *   struct bgp_nexthop_cache *bnc -- the nexthop structure.
- * RETURNS:
- *   void.
- */
+/* What evaluate_paths() found out once for all paths of the entry */
+struct bgp_nht_walk {
+	/* what the answer changed: the ways, the metric */
+	bool ways, metric;
+	/* an import map reads the metric, asked at the first route that it is for */
+	enum { BGP_NHT_MAPS_NOT_ASKED = 0, BGP_NHT_MAPS_NO, BGP_NHT_MAPS_READ } maps;
+};
+
+/* path is a route of the VPN table that imports of are written by a map that reads the metric */
+static bool bgp_nht_walk_import_maps(struct bgp_nht_walk *walk, const struct bgp_path_info *path)
+{
+	const struct bgp_table *table = bgp_dest_table(path->net);
+
+	if (!walk->metric || table->safi != SAFI_MPLS_VPN ||
+	    !vpn_leak_path_received(table->bgp, path))
+		return false;
+	if (walk->maps == BGP_NHT_MAPS_NOT_ASKED)
+		walk->maps = vpn_leak_any_import_reads(BGP_VPN_MAP_IGP_METRIC) ? BGP_NHT_MAPS_READ
+									       : BGP_NHT_MAPS_NO;
+	return walk->maps == BGP_NHT_MAPS_READ;
+}
+
+/* The answer about bnc, for path that is on it: bgp_path_answer() decides, this does it */
+static void bgp_path_nht_answered(struct bgp_nexthop_cache *bnc, struct bgp_path_info *path,
+				  struct bgp_nht_walk *walk)
+{
+	struct bgp_dest *dest = path->net;
+	const struct bgp_table *table = bgp_dest_table(dest);
+	struct bgp_path_answer_facts facts = {
+		.gone = CHECK_FLAG(path->flags, BGP_PATH_REMOVED | BGP_PATH_HISTORY),
+		/*
+		 * The clearing takes the routes of a session that ended, and one of
+		 * its neighbor's own address often ends by the same loss. A route
+		 * that a restart keeps is none of them: it goes here with its next
+		 * hop (RFC 4724, 4.2).
+		 */
+		.session_over = path->peer->nht_entry == bnc && bgp_path_session_over(path),
+	};
+	unsigned int does;
+
+	if (!facts.gone && !facts.session_over) {
+		facts.was_valid = CHECK_FLAG(path->flags, BGP_PATH_VALID);
+		facts.valid = bgp_path_nht_usable(bnc, path);
+		facts.kept = bgp_path_kept_by_restart(path);
+		facts.gateway = bnc->gateway != NULL;
+		facts.ways = walk->ways;
+		facts.metric = walk->metric;
+		facts.color = bgp_path_info_get_srte_color(path) != 0;
+		facts.export_reads_metric = walk->metric && bgp_mplsvpn_nh_metric_source(path);
+		facts.export_reads_ways = walk->ways && bgp_mplsvpn_nh_label_source_exports(path);
+		facts.import_reads_metric = bgp_nht_walk_import_maps(walk, path);
+	}
+	does = bgp_path_answer(&facts);
+
+	if (BGP_DEBUG(nht, NHT)) {
+		struct bgp_debug_vrf dv = bgp_dest_debug_vrf(dest);
+		char rd_buf[RD_ADDRSTRLEN] = "";
+
+		if (bgp_dest_rd(dest))
+			prefix_rd2str(bgp_dest_rd(dest), rd_buf, sizeof(rd_buf),
+				      bgp_get_asnotation(bnc->bgp));
+		zlog_debug("... eval path %d/%d (%s:%u:%u)%pBD%s%s %s flags 0x%x, does 0x%x",
+			   table->afi, table->safi, dv.name, dv.id, dv.table_id, dest,
+			   rd_buf[0] ? " RD " : "", rd_buf, table->bgp->name_pretty, path->flags,
+			   does);
+	}
+
+	if (CHECK_FLAG(does, BGP_ANSWER_END)) {
+		bgp_nht_kept_path_end(path);
+		return;
+	}
+	if (CHECK_FLAG(does, BGP_ANSWER_MARK))
+		bgp_path_info_set_flag(dest, path, BGP_PATH_IGP_CHANGED);
+	if (CHECK_FLAG(does, BGP_ANSWER_VERDICT))
+		bgp_path_nht_publish(path, facts.valid);
+	if (CHECK_FLAG(does, BGP_ANSWER_EXPORT))
+		vpn_leak_from_vrf_update(bgp_get_default(), table->bgp, path);
+	if (CHECK_FLAG(does, BGP_ANSWER_IMPORT_MAPS))
+		vpn_leak_path_ask_readers(path, BGP_VPN_MAP_IGP_METRIC);
+	if (CHECK_FLAG(does, BGP_ANSWER_SELECT))
+		bgp_process(table->bgp, dest, path, table->afi, table->safi);
+}
+
 void evaluate_paths(struct bgp_nexthop_cache *bnc)
 {
-	struct bgp_dest *dest;
 	struct bgp_path_info *path;
-	struct bgp_path_info *bpi_ultimate;
-	int afi;
 	struct peer *peer;
-	struct bgp_table *table;
-	safi_t safi;
-	struct bgp *bgp_path;
-	const struct prefix *p;
 	/* a walk can run inside another one over the same entry, and ends its change flags */
 	const struct bgp_path_info *in_hand = bnc->in_hand;
-	const bool metric_changed = CHECK_FLAG(bnc->change_flags, BGP_NEXTHOP_METRIC_CHANGED);
+	const uint32_t metric = bgp_nht_entry_metric(bnc);
+	struct bgp_nht_walk walk = {};
 
 	if (BGP_DEBUG(nht, NHT)) {
 		char bnc_buf[BNC_FLAG_DUMP_SIZE];
@@ -2351,11 +2420,18 @@ void evaluate_paths(struct bgp_nexthop_cache *bnc)
 							  sizeof(bnc_buf)));
 	}
 
+	/* a next hop that is lost, or back with the metric it had, changes what is read */
+	if (metric != bnc->metric_told)
+		SET_FLAG(bnc->change_flags, BGP_NEXTHOP_METRIC_CHANGED);
+	bnc->metric_told = metric;
+	walk.ways = CHECK_FLAG(bnc->change_flags, BGP_NEXTHOP_CHANGED);
+	walk.metric = CHECK_FLAG(bnc->change_flags, BGP_NEXTHOP_METRIC_CHANGED);
+
 	/*
 	 * The new metric is that of every path of the entry and of its copies from
 	 * the answer on, so all are marked before the walk leads to a selection.
 	 */
-	if (metric_changed) {
+	if (walk.metric) {
 		bgp_path_dest_selections_hold();
 		LIST_FOREACH (path, &bnc->paths, nh_thread)
 			bgp_path_igp_followers_mark(path);
@@ -2363,143 +2439,11 @@ void evaluate_paths(struct bgp_nexthop_cache *bnc)
 
 	LIST_FOREACH (path, &(bnc->paths), nh_thread) {
 		bnc->in_hand = path;
-		dest = path->net;
-		assert(dest && bgp_dest_table(dest));
-		p = bgp_dest_get_prefix(dest);
-		afi = family2afi(p->family);
-		table = bgp_dest_table(dest);
-		safi = table->safi;
-
-		/*
-		 * Currently when a peer goes down, bgp immediately sees this
-		 * via the interface events (if it is directly connected).
-		 * The peer-down queue processes the associated path infos in
-		 * the future.  Meanwhile zebra sends a nexthop removal event
-		 * to BGP too, triggering an evaluate_paths() walk that would
-		 * redo work already scheduled on the peer-down queue.  Skip
-		 * such paths here.
-		 *
-		 * Exception: GR-helper paths in a GR-covered (afi, safi) are
-		 * intentionally retained and are not removed by the peer-down
-		 * queue in bgp_clear_route_node().  Do not skip those paths
-		 * here so that an NH-unreachable event can drop them per RFC
-		 * 4724 §4.2 via bgp_nht_handle_gr_stale_nh_unreach().
-		 */
-		peer = path->peer;
-		if (peer->nht_entry == bnc && bgp_path_session_over(path))
-			continue;
-
-		if (path->type == ZEBRA_ROUTE_BGP &&
-		    (path->sub_type == BGP_ROUTE_NORMAL ||
-		     path->sub_type == BGP_ROUTE_STATIC ||
-		     path->sub_type == BGP_ROUTE_IMPORTED))
-			/* evaluate the path */
-			;
-		else if (path->sub_type == BGP_ROUTE_REDISTRIBUTE)
-			/* evaluate the path for redistributed routes */
-			;
-		else
-			/* don't evaluate the path */
-			continue;
-
-		/*
-		 * handle routes from other VRFs (they can have a
-		 * nexthop in THIS VRF). bgp_path is the bgp instance
-		 * that owns the route referencing this nexthop.
-		 */
-		bgp_path = table->bgp;
-
-		/*
-		 * Path becomes valid/invalid depending on whether the nexthop
-		 * reachable/unreachable.
-		 *
-		 * In case of unicast routes that were imported from vpn
-		 * and that have labels, they are valid only if there are
-		 * nexthops with labels
-		 */
-
-		bool bnc_is_valid_nexthop;
-		bool old_path_valid = false;
-		bool exported_again;
-
-		if (BGP_DEBUG(nht, NHT)) {
-			struct bgp_debug_vrf dv = bgp_dest_debug_vrf(dest);
-
-			if (bgp_dest_rd(dest)) {
-				char rd_buf[RD_ADDRSTRLEN];
-
-				prefix_rd2str(bgp_dest_rd(dest), rd_buf, sizeof(rd_buf),
-					      bgp_get_asnotation(bnc->bgp));
-				zlog_debug(
-					"... eval path %d/%d (%s:%u:%u)%pBD RD %s %s flags 0x%x",
-					afi, safi, dv.name, dv.id, dv.table_id, dest, rd_buf,
-					bgp_path->name_pretty, path->flags);
-			} else
-				zlog_debug(
-					"... eval path %d/%d (%s:%u:%u)%pBD %s flags 0x%x",
-					afi, safi, dv.name, dv.id, dv.table_id, dest,
-					bgp_path->name_pretty, path->flags);
-		}
-
-		/* Skip paths marked for removal or as history. */
-		if (CHECK_FLAG(path->flags, BGP_PATH_REMOVED)
-		    || CHECK_FLAG(path->flags, BGP_PATH_HISTORY))
-			continue;
-
-		bnc_is_valid_nexthop = bgp_path_nht_usable(bnc, path);
-
-		if (CHECK_FLAG(bnc->change_flags, BGP_NEXTHOP_METRIC_CHANGED) ||
-		    CHECK_FLAG(bnc->change_flags, BGP_NEXTHOP_CHANGED) ||
-		    bgp_path_info_get_srte_color(path))
-			bgp_path_info_set_flag(path->net, path, BGP_PATH_IGP_CHANGED);
-
-		old_path_valid = CHECK_FLAG(path->flags, BGP_PATH_VALID);
-		exported_again = false;
-		if (path->type == ZEBRA_ROUTE_BGP && path->sub_type == BGP_ROUTE_STATIC &&
-		    !CHECK_FLAG(bgp_path->flags, BGP_FLAG_IMPORT_CHECK)) {
-			/* static routes with 'no bgp network import-check' are
-			 * always valid. if nht is called with static routes,
-			 * the vpn exportation needs to be triggered
-			 */
-			vpn_leak_from_vrf_update(bgp_get_default(), bgp_path,
-						 path);
-			exported_again = true;
-		} else if (path->sub_type == BGP_ROUTE_REDISTRIBUTE && safi == SAFI_UNICAST &&
-			   (bgp_path->inst_type == BGP_INSTANCE_TYPE_VRF ||
-			    bgp_path->inst_type == BGP_INSTANCE_TYPE_DEFAULT)) {
-			/* redistribute routes are always valid
-			 * if nht is called with redistribute routes, the vpn
-			 * exportation needs to be triggered
-			 */
-			vpn_leak_from_vrf_update(bgp_get_default(), bgp_path,
-						 path);
-			exported_again = true;
-		} else if (old_path_valid != bnc_is_valid_nexthop) {
-			/* a gateway can come back, and nobody would import the route again */
-			if (old_path_valid && !bnc->gateway &&
-			    bgp_nht_handle_gr_stale_nh_unreach(path))
-				continue;
-			bgp_path_nht_publish(path, bnc_is_valid_nexthop);
-		}
-
-		/*
-		 * valid before and after: the per-next-hop label of the path is
-		 * the one of its new resolution (another gateway, several, or
-		 * another interface to the same gateway), and its export map may
-		 * read the new metric. The static and redistributed routes above
-		 * exported again already.
-		 */
-		if (old_path_valid && bnc_is_valid_nexthop && !exported_again)
-			bgp_mplsvpn_path_nh_answered(path, bnc);
-
-		if (old_path_valid != bnc_is_valid_nexthop ||
-		    CHECK_FLAG(bnc->change_flags, BGP_NEXTHOP_METRIC_CHANGED) ||
-		    CHECK_FLAG(bnc->change_flags, BGP_NEXTHOP_CHANGED))
-			bgp_process(bgp_path, dest, path, afi, safi);
+		bgp_path_nht_answered(bnc, path, &walk);
 	}
 
 	/* the copies in tables that select at once, also of the paths left out above */
-	if (metric_changed) {
+	if (walk.metric) {
 		LIST_FOREACH (path, &bnc->paths, nh_thread) {
 			bnc->in_hand = path;
 			if (bgp_dest_table(path->net)->safi == SAFI_EVPN)

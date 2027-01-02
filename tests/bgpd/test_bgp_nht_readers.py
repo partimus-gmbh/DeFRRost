@@ -1,0 +1,23 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# Copyright (c) 2026 Robin Christ for partimus GmbH
+#
+import frrtest
+
+
+class TestBgpNhtReaders(frrtest.TestMultiOut):
+    program = "./test_bgp_nht_readers"
+
+
+# the cases of test_bgp_nht_readers.c, in the order it runs them
+CASES = [
+    "MPLS forwarding on the interface of a next hop with one way",
+    "MPLS forwarding on an interface of a next hop with two ways",
+    "the BGP-LS prefix of a kept route whose next hop is lost",
+    "the BGP-LS prefix of a withdrawn route that dampening keeps",
+    "the IGP metric that an import map writes as the MED",
+    "the IGP metric that an import map writes as the AIGP metric",
+]
+
+for case in CASES:
+    TestBgpNhtReaders.okfail(case)

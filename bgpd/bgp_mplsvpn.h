@@ -68,9 +68,9 @@ extern void vpn_leak_to_vrf_withdraw_all(struct bgp *to_bgp, afi_t afi);
 
 extern void vpn_leak_no_retain(struct bgp *to_bgp, struct bgp *vpn_from,
 			       afi_t afi);
-/* see bgp_mplsvpn.c */
-extern void bgp_mplsvpn_path_nh_answered(struct bgp_path_info *path,
-					 const struct bgp_nexthop_cache *bnc);
+/* what an export reads of the next hop of its source, see bgp_mplsvpn.c */
+extern bool bgp_mplsvpn_nh_metric_source(struct bgp_path_info *path);
+extern bool bgp_mplsvpn_nh_label_source_exports(struct bgp_path_info *pi);
 /* the sessions to zebra went: see bgp_mplsvpn.c */
 extern void bgp_mplsvpn_nh_labels_zebra_lost(void);
 extern bool vpn_leak_retain_unwanted(struct bgp *bgp, struct attr *attr, afi_t afi, safi_t safi);
@@ -646,6 +646,8 @@ enum bgp_vpn_map_input {
 	BGP_VPN_MAP_LOCAL_PREF,
 	/* the answers of that instance's RPKI validator */
 	BGP_VPN_MAP_RPKI,
+	/* the IGP metric of the route's next hop */
+	BGP_VPN_MAP_IGP_METRIC,
 };
 
 /*
@@ -657,6 +659,10 @@ enum bgp_vpn_map_input {
 extern bool bgp_vpn_map_reads(const struct route_map *map, enum bgp_vpn_map_input input);
 /* Whether bgp imports from the VPN table of afi by a map that reads input. */
 extern bool vpn_leak_import_reads(struct bgp *bgp, afi_t afi, enum bgp_vpn_map_input input);
+/* Whether any instance does, of any family. */
+extern bool vpn_leak_any_import_reads(enum bgp_vpn_map_input input);
+/* path_vpn, a path of the VPN table, was sent by a neighbor and is not removed. */
+extern bool vpn_leak_path_received(const struct bgp *bgp_vpn, const struct bgp_path_info *path_vpn);
 /*
  * input changed, for whom is not said: every export and every import of
  * every instance whose map reads it is decided again, the exports first, at

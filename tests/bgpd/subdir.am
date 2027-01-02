@@ -2448,6 +2448,16 @@ tests_bgpd_test_bgp_path_nht_inputs_LDADD = $(BGP_TEST_LDADD)
 tests_bgpd_test_bgp_path_nht_inputs_SOURCES = tests/bgpd/test_bgp_path_nht_inputs.c
 EXTRA_DIST += tests/bgpd/test_bgp_path_nht_inputs.py
 
+# what an answer about a next hop does to a path, every state and event
+if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_path_answer
+endif
+tests_bgpd_test_bgp_path_answer_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_path_answer_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_path_answer_LDADD = $(BGP_TEST_LDADD)
+tests_bgpd_test_bgp_path_answer_SOURCES = tests/bgpd/test_bgp_path_answer.c
+EXTRA_DIST += tests/bgpd/test_bgp_path_answer.py
+
 # the gateway of an EVPN prefix route, every state and event
 if BGPD
 check_PROGRAMS += tests/bgpd/test_bgp_evpn_gateway_judge
@@ -2531,6 +2541,35 @@ nodist_tests_bgpd_test_bgp_nht_paths_SOURCES = \
 	yang/frr-services.yang.c \
 	# end
 EXTRA_DIST += tests/bgpd/test_bgp_nht_paths.py
+
+# who learns of an answer, and of what decides how it is read
+if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_nht_readers
+endif
+tests_bgpd_test_bgp_nht_readers_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_nht_readers_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_nht_readers_LDADD = $(BGP_TEST_LDADD)
+# what bgpd sees of zebra (test_bgp_nht_paths.h says what each does)
+tests_bgpd_test_bgp_nht_readers_LDFLAGS = $(AM_LDFLAGS) \
+	-Wl,--wrap=bgp_zebra_num_connects \
+	-Wl,--wrap=bgp_zebra_send_nexthop_label \
+	-Wl,--wrap=bgp_zebra_request_label_range \
+	-Wl,--wrap=if_get_vrf_loopback \
+	# end
+tests_bgpd_test_bgp_nht_readers_SOURCES = \
+	tests/bgpd/test_bgp_model_process.c \
+	tests/bgpd/test_bgp_model_process.h \
+	tests/bgpd/test_bgp_nht_readers.c \
+	tests/bgpd/test_bgp_nht_paths.h \
+	# end
+# the schema of the model bgpd (test_bgp_model_process.c), as it embeds it
+nodist_tests_bgpd_test_bgp_nht_readers_SOURCES = \
+	yang/frr-bgp.yang.c \
+	yang/frr-bfd.yang.c \
+	yang/frr-bgp-policy.yang.c \
+	yang/frr-services.yang.c \
+	# end
+EXTRA_DIST += tests/bgpd/test_bgp_nht_readers.py
 
 # a next hop through one device, every order of its events and the answers
 if BGPD

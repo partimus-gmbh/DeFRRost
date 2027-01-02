@@ -227,6 +227,45 @@ enum bgp_path_nht_again {
  */
 extern enum bgp_path_nht_again bgp_path_nht_again(const struct bgp_path_nht_again_facts *facts);
 
+/* a path on an entry that an answer came for, or a setting that decides on its paths */
+struct bgp_path_answer_facts {
+	/* it is removed, or dampening keeps it as history */
+	bool gone;
+	/* the session of its neighbor is over, the clearing takes it */
+	bool session_over;
+	bool was_valid, valid;
+	/* a graceful restart kept it, and the neighbor has not sent it again */
+	bool kept;
+	/* the entry is a gateway of the tenant, which can come back */
+	bool gateway;
+	/* what the answer changed: the ways, the metric */
+	bool ways, metric;
+	/* the path has a color of its own */
+	bool color;
+	/* what its export to the VPN reads: the metric, the ways for the label */
+	bool export_reads_metric, export_reads_ways;
+	/* it is a neighbor's VPN route, and the map of an import reads the metric */
+	bool import_reads_metric;
+};
+
+/* installed and told again although it stays selected */
+#define BGP_ANSWER_MARK (1U << 0)
+/* a kept path goes, with all that was made of it, and nothing else is done */
+#define BGP_ANSWER_END (1U << 1)
+/* valid or no longer: the flag, the copies, the export, who listens */
+#define BGP_ANSWER_VERDICT (1U << 2)
+/* the export runs again, the import maps that read the metric do */
+#define BGP_ANSWER_EXPORT      (1U << 3)
+#define BGP_ANSWER_IMPORT_MAPS (1U << 4)
+/* the destination selects */
+#define BGP_ANSWER_SELECT (1U << 5)
+
+/*
+ * What becomes of the path. The imports of a VPN route are on entries of their
+ * own: the answer is given to each, and to the route itself for its maps alone.
+ */
+extern unsigned int bgp_path_answer(const struct bgp_path_answer_facts *facts);
+
 /* what a user asks of the entry at an address, a path or a neighbor */
 struct bgp_nht_need_facts {
 	/* the next hop has to be connected */
