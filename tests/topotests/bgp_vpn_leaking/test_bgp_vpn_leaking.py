@@ -18,7 +18,8 @@ what r1 keeps of the VPN. On r1, GREEN exports 10.30.1.0/24 with the
 route-target 65001:500 to its named importer GOLD (`import vrf GREEN`)
 only: no `export vpn`. BLUE imports from the VPN 65001:301 and 65001:500
 and has the CE r4. RED exports to the VPN: its networks are the barriers
-at r2. SVRF has the L3VNI 1000, so EVPN makes its BGP instance by itself.
+at r2. SVRF, with the kernel devices of an L3VNI 1000, is the subject of
+the skipped case of a BGP instance EVPN makes by itself.
 
 The tests run in this order and each builds on the state the one before
 left:

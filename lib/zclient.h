@@ -146,9 +146,11 @@ typedef enum {
 	ZEBRA_FEC_REGISTER,
 	ZEBRA_FEC_UNREGISTER,
 	ZEBRA_FEC_UPDATE,
-	ZEBRA_ADVERTISE_SUBNET,
-	ZEBRA_ADVERTISE_ALL_VNI,
-	ZEBRA_LOCAL_ES_ADD,
+	/*
+	 * 56 and 57 were ADVERTISE_SUBNET and ADVERTISE_ALL_VNI of the classic
+	 * EVPN mode, which was removed: retired, never reuse them.
+	 */
+	ZEBRA_LOCAL_ES_ADD = 58,
 	ZEBRA_LOCAL_ES_DEL,
 	ZEBRA_REMOTE_ES_VTEP_ADD,
 	ZEBRA_REMOTE_ES_VTEP_DEL,
@@ -156,6 +158,12 @@ typedef enum {
 	ZEBRA_LOCAL_ES_EVI_DEL,
 	ZEBRA_VNI_ADD,
 	ZEBRA_VNI_DEL,
+	/*
+	 * Body: uint32 VNI, the SVI's RMAC, the VTEP address (ipaddr), a
+	 * reserved uint32 (zero), uint32 the SVI's ifindex, the VRR RMAC,
+	 * uint32 whether the RMAC is an anycast MAC. A receiver skips the
+	 * reserved field.
+	 */
 	ZEBRA_L3VNI_ADD,
 	ZEBRA_L3VNI_DEL,
 	ZEBRA_REMOTE_VTEP_ADD,
@@ -166,8 +174,11 @@ typedef enum {
 	ZEBRA_IP_PREFIX_ROUTE_DEL,
 	ZEBRA_REMOTE_MACIP_ADD,
 	ZEBRA_REMOTE_MACIP_DEL,
-	ZEBRA_DUPLICATE_ADDR_DETECTION,
-	ZEBRA_PW_ADD,
+	/*
+	 * 76 was DUPLICATE_ADDR_DETECTION of the classic EVPN mode, which was
+	 * removed: retired, never reuse it.
+	 */
+	ZEBRA_PW_ADD = 77,
 	ZEBRA_PW_DELETE,
 	ZEBRA_PW_SET,
 	ZEBRA_PW_UNSET,
@@ -187,8 +198,11 @@ typedef enum {
 	ZEBRA_IPTABLE_ADD,
 	ZEBRA_IPTABLE_DELETE,
 	ZEBRA_IPTABLE_NOTIFY_OWNER,
-	ZEBRA_VXLAN_FLOOD_CONTROL,
-	ZEBRA_VXLAN_SG_ADD,
+	/*
+	 * 97 was VXLAN_FLOOD_CONTROL of the classic EVPN mode, which was
+	 * removed: retired, never reuse it.
+	 */
+	ZEBRA_VXLAN_SG_ADD = 98,
 	ZEBRA_VXLAN_SG_DEL,
 	ZEBRA_VXLAN_SG_REPLAY,
 	/*
@@ -284,9 +298,9 @@ typedef enum {
 
 /* ZEBRA_EVPN_MODE: where zebra takes EVPN on and the VNIs from. */
 enum zapi_evpn_mode {
-	ZAPI_EVPN_MODE_UNSET = 0,   /* zebra only: no bgpd stated one yet */
-	ZAPI_EVPN_MODE_CLASSIC = 1, /* ZEBRA_ADVERTISE_ALL_VNI and the policy messages */
-	ZAPI_EVPN_MODE_MODEL = 2,   /* frr-services */
+	ZAPI_EVPN_MODE_UNSET = 0, /* zebra only: no bgpd stated one yet */
+	/* 1 was the classic mode, which was removed: retired, never reuse it */
+	ZAPI_EVPN_MODE_MODEL = 2, /* frr-services */
 };
 
 /*

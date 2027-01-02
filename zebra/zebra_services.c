@@ -4931,10 +4931,6 @@ static bool zsvc_domain_enabled(const struct lyd_node *dom)
  * services finish, before that finish does anything: the finishes of the
  * domain, the vrf entry and the vpls run in the lib's order, and a VNI can
  * move between a bridge domain and a vrf entry's L3VNI in one commit.
- * frr-zebra's vrf l3vni-id is configured by the legacy CLI (the classic list
- * frr-vrf:lib/vrf), so it never shares a commit with frr-services (a VNI
- * handed between the two modules takes two commits: validation refuses a
- * services VNI equal to a legacy l3vni-id).
  */
 static void zsvc_evpn_reconcile(const struct nb_cb_apply_finish_args *args)
 {
@@ -6138,7 +6134,7 @@ const struct frr_yang_module_info frr_services_info = {
 	.name = "frr-services",
 	/* Also for commits made in zebra directly. */
 	.validate_candidate = zebra_services_validate_candidate,
-	/* the legacy L3VNIs, which validation compares with the services VNIs */
+	/* the root list's entries, whose Linux VRFs validation reads */
 	.validate_on = zsvc_validate_on,
 	.nodes = {
 		{

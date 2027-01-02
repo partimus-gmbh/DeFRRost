@@ -15,8 +15,7 @@ l2vpn-evpn family on). A model bgpd has the objects of
 the declared bridge domains. r2, a VTEP of a model bgpd with a bridge
 domain for every VNI, has r1 in 300 alone: 200 is not declared, and bd100's
 SVI br100 is in the default VRF, not the tenant's RED (wrong VRF,
-unpublished). So r2 never has r1 in 200, which shows that the classic
-messages are not what turned EVPN on. zebra's state is observed at r1
+unpublished). So r2 never has r1 in 200. zebra's state is observed at r1
 (show evpn json, show evpn vni json, the client counters of show zebra
 client json, the debug log).
 
@@ -36,7 +35,6 @@ import pytest
 from lib import topotest
 from lib.evpn import evpn_zebra_replay_ask
 from lib.mgmt_edit import (
-    config,
     edit_ok,
     edits_ok,
     vrf_edits,
@@ -75,7 +73,6 @@ H1 = "10.10.100.11"
 H1_MAC = "00:00:5e:00:53:11"
 VPLS = ROOT + "/vpls"
 DOMAIN = ROOT + "/domain[name='dc']"
-VRF_RED = "configure terminal\nvrf RED\n"
 # r1's BGP of vrf default and its one neighbor, r2 on the link (iBGP)
 BASE = {
     "frr-bgp:bgp": {
@@ -234,7 +231,6 @@ def test_domain_declared_only_declared_vnis(tgen):
         check_evpn_on,
         r1,
         evpnMode="model",
-        advertiseAllVni=False,
         declaredDomain=True,
         declaredVxlanEnabled=True,
     )
@@ -329,34 +325,6 @@ def test_replay_undeclared_vni_done_alone(tgen):
     evpn_zebra_replay_ask(r1, "vni 200")
     expect(check_log, r1, DONE_VNI % 200, 1, at)
     assert evpn_counters(r1) == before, (before, evpn_counters(r1))
-
-
-def test_vni_moved_from_bridge_domain_to_l3vni(tgen):
-    """bd300 goes, then VRF RED takes VNI 300 as its legacy l3vni-id: two
-    commits (frr-vrf is not model-driven). Undeclared, the L2
-    object of 300 is retired. A model bgpd's zebra does not realize the
-    legacy l3vni-id: no VNI 300 at
-    all, RED's said ignored (check_no_l2 accepts the absent
-    VNI as the L3 phase; the L3 to L2 way back is
-    test_zebra_evpn_svd's). Back: the l3vni-id goes, bd300 declares
-    300 again (L2 once more)."""
-    r1 = tgen.gears["r1"]
-    edit_ok(r1, "remove", VPLS + "[name='bd300']")
-    expect(check_vni_type, r1, 300, None)
-    config(r1, VRF_RED + "vni 300\nexit-vrf\n")
-    expect(
-        check_evpn_on,
-        r1,
-        evpnMode="model",
-        legacyL3vniIgnored=[{"vrf": "RED", "vni": 300}],
-    )
-    assert check_vni_type(r1, 300, None) is None, check_vni_type(r1, 300, None)
-    expect(check_vni_type, r1, 100, "L2")
-    config(r1, VRF_RED + "no vni 300\nexit-vrf\n")
-    expect(check_vni_type, r1, 300, None)
-    edits_ok(r1, vrf_edits("merge", services((300,))))
-    expect(check_vni_type, r1, 300, "L2")
-    expect(check_l2_vnis, r1, [100, 300])
 
 
 def test_model_bgpd_restart_one_full_replay(tgen):

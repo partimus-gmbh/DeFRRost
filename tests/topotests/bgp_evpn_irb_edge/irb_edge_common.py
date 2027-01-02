@@ -22,8 +22,7 @@ VNI 100 (VLAN 100) and VNI 200 (VLAN 200). Two IRB layouts:
 
 The bridge domains are configured as frr-services JSON through the
 MD-CLI's edit command. bgpd runs in model mode: each node's BGP instance
-is the vrf entry default of its frr.conf. The few modules whose subject is a
-classic bgpd load the files under classic/ instead.
+is the vrf entry default of its frr.conf.
 """
 
 import copy
@@ -145,15 +144,6 @@ def build_topo(tgen):
         switch.add_link(tgen.gears[host])
 
 
-# whether the running module's bgpds are classic, see start()
-BGPD = {"classic": False}
-
-
-def classic_bgpd():
-    "The running module's bgpds are classic ones (CLASSIC_BGPD of the module)."
-    return BGPD["classic"]
-
-
 def bgp_merge(leaf, bgp):
     "A merge of bgp into the BGP instance of leaf's vrf default."
     edits_ok(leaf, [typed_merge(leaf, "default", {"frr-bgp:bgp": bgp})])
@@ -208,23 +198,16 @@ def set_dad(leaf, dad):
 
 def start(mod, dataplane):
     """Start the topology, run dataplane(leaf) on each leaf, load frr.conf
-    and start the daemons, bgpd in model mode. A module whose subject is a
-    classic bgpd sets CLASSIC_BGPD = True: its nodes load the files under
-    classic/."""
-    classic = getattr(mod, "CLASSIC_BGPD", False)
-    BGPD["classic"] = classic
+    and start the daemons, bgpd in model mode."""
     tgen = Topogen(build_topo, mod.__name__)
     tgen.start_topology()
     for rname, router in tgen.routers().items():
         if rname != "spine":
             dataplane(router)
-        if classic:
-            router.load_frr_config(os.path.join(CWD, "classic/%s/frr.conf" % rname))
-        else:
-            router.load_frr_config(
-                os.path.join(CWD, "%s/frr.conf" % rname),
-                extra_daemons=[("bgpd", "--model")],
-            )
+        router.load_frr_config(
+            os.path.join(CWD, "%s/frr.conf" % rname),
+            extra_daemons=[("bgpd", "--model")],
+        )
     keep_learned_neighbors(tgen)
     tgen.start_router()
     return tgen

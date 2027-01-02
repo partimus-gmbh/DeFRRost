@@ -557,7 +557,7 @@ Some commands in relationship to VRF:
    ``no vrf VRF`` removes everything configured for the VRF and for the
    interface of the same name, as if each command were removed on its own. A
    VRF the kernel has stays, and so does the default VRF: ``no vrf default``
-   removes what is configured for the default VRF, such as its ``vni``.
+   removes what is configured for the default VRF.
 
 .. clicmd:: show vrf [json]
 

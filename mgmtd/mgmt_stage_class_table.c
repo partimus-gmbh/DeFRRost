@@ -76,7 +76,6 @@ const struct mgmt_stage_class_entry mgmt_stage_class_table[] = {
 	MODEL(CONFIG_NODE, "no interface IFNAME [vrf NAME$vrf_name]"),
 	MODEL(CONFIG_NODE, "affinity-map NAME$name bit-position (0-1023)$position"),
 	MODEL(CONFIG_NODE, "no affinity-map NAME$name [bit-position (0-1023)$position]"),
-	MODEL(CONFIG_NODE, "[no] vni ![(1-16777215)[prefix-routes-only$filter]]"),
 	MODEL(CONFIG_NODE, "router isis WORD$tag [vrf NAME$vrf_name]"),
 	MODEL(CONFIG_NODE, "no router isis WORD$tag [vrf NAME$vrf_name]"),
 #if defined(HAVE_STATICD)
@@ -132,7 +131,6 @@ const struct mgmt_stage_class_entry mgmt_stage_class_table[] = {
 	REFUSED(VRF_NODE, "autocomplete TYPE TEXT VARNAME"),
 	REFUSED(VRF_NODE, "show"),
 	EXIT(VRF_NODE, "exit-vrf"),
-	MODEL(VRF_NODE, "[no] vni ![(1-16777215)[prefix-routes-only$filter]]"),
 	EXIT(INTERFACE_NODE, "exit"),
 	EXIT(INTERFACE_NODE, "quit"),
 	REFUSED(INTERFACE_NODE, "end"),

@@ -7,23 +7,18 @@
 """
 Who owns zebra's L3VNIs and EVPN state.
 
-- The legacy L3VNI of VRF BLUE (frr-zebra's vrf l3vni-id 4001 with
-  prefix-routes-only) is a record kept apart from its realization: with a
-  model bgpd it is not realized (no L3VNI in zebra at all, said once per
-  VRF in the log and in show evpn json), also after BLUE's device was
-  deleted and made again.
 - zebra's EVPN state belongs to bgpd's asynchronous session, which shares
   fate with its synchronous (label manager) session: the end of the
   latter ends both, and once bgpd is back zebra has the flag, the VNIs
   and r2's VTEP at r1 again, and r1 is in r2's flood list again.
-- With every daemon but mgmtd stopped, mgmtd refuses a bridge domain's
-  VNI that is a legacy l3vni-id, a legacy l3vni-id that is a bridge
-  domain's VNI, and a vrf entry's L3VNI in a VRF with a legacy l3vni-id; the
-  handover in two commits (remove, then declare) passes both ways.
+- A bridge domain that moves to another tenant is retired and admitted
+  again, in zebra and in bgpd.
 
 r1 and r2 run a model bgpd and have a VXLAN device for VNI 100, r1 one for
-4001 in a bridge of VRF BLUE. r1's frr-services declares the domain dc with
-bd100 throughout.
+4001 in a bridge of VRF BLUE, which no bridge domain and no L3VNI declares.
+r1's frr-services declares the domain dc with bd100 throughout, at the start
+in vrf default: br100 is in the default VRF, so bd100 of vrf default is
+published.
 
 The tests run in order and each starts from the state the one before left.
 """
@@ -35,15 +30,8 @@ import sys
 import pytest
 from lib import topotest
 from lib.mgmt_edit import (
-    config,
-    datastore,
-    edit_ok,
-    edit_refused,
     edits_ok,
-    edits_refused,
     vrf_edits,
-    vrf_xpath,
-    vtysh_lines,
 )
 from lib.topogen import Topogen
 
@@ -53,8 +41,6 @@ sys.path.append(CWD)
 # pylint: disable=C0413
 from evpn_mode_lib import (
     merge_default_bgp,
-    MODULE,
-    ROOT,
     add_vni,
     check_evpn_on,
     check_l2_vnis,
@@ -70,16 +56,11 @@ from evpn_mode_lib import (
     zebra_vni,
 )
 
-VRF = "/frr-vrf:vrf"
-
 pytestmark = [
     pytest.mark.bgpd,
     pytest.mark.mgmtd,
 ]
 
-VRF_LIB = "/frr-vrf:lib"
-LEGACY_BLUE = "configure terminal\nvrf BLUE\nvni 4001 prefix-routes-only\nexit-vrf\n"
-IGNORED = "VRF BLUE: its l3vni-id 4001 is ignored, EVPN mode model"
 MODEL_BGP = {
     "frr-bgp:bgp": {
         "autonomous-system": 65000,
@@ -103,12 +84,6 @@ def add_blue(router):
     add_vni(router, 4001, "BLUE")
 
 
-def del_blue(router):
-    router.cmd_raises("ip link del vxlan4001")
-    router.cmd_raises("ip link del br4001")
-    router.cmd_raises("ip link del BLUE")
-
-
 @pytest.fixture(scope="module")
 def tgen(request):
     "Setup/Teardown the environment and provide tgen argument to tests"
@@ -125,6 +100,14 @@ def tgen(request):
             extra_daemons=[("bgpd", "--model")],
         )
     tgen.start_router()
+    r1 = tgen.gears["r1"]
+    expect(check_backend, r1, True)
+    edits_ok(r1, vrf_edits("merge", services((100,), vrf="default")))
+    merge_default_bgp(r1, MODEL_BGP)
+    expect(check_evpn_on, r1, evpnMode="model")
+    expect(check_l2_vnis, r1, [100])
+    expect(check_session, tgen)
+    expect(check_r1_at_r2, tgen, 100, True)
     yield tgen
     tgen.stop_topology()
 
@@ -162,31 +145,6 @@ def bgp_clients(router):
     return len(clients) - sync, sync
 
 
-def test_legacy_suspended(tgen):
-    """zebra does not realize BLUE's legacy L3VNI under the model bgpd (no
-    L3VNI 4001 in its table), says so once for BLUE and in show evpn json.
-    VNI 100 is an L2VNI, r2 has r1 in it."""
-    r1 = tgen.gears["r1"]
-    expect(check_backend, r1, True)
-    # br100 is in the default VRF: bd100 of vrf default is published
-    edits_ok(r1, vrf_edits("merge", services((100,), vrf="default")))
-    merge_default_bgp(r1, MODEL_BGP)
-    at = log_length(r1)
-    config(r1, LEGACY_BLUE)
-    expect(check_evpn_on, r1, evpnMode="model", advertiseAllVni=False)
-    expect(check_no_4001, r1)
-    expect(
-        check_evpn_on,
-        r1,
-        evpnMode="model",
-        legacyL3vniIgnored=[{"vrf": "BLUE", "vni": 4001}],
-    )
-    expect(check_log, r1, IGNORED, 1, at)
-    expect(check_l2_vnis, r1, [100])
-    expect(check_session, tgen)
-    expect(check_r1_at_r2, tgen, 100, True)
-
-
 def test_sync_session_end_ends_both(tgen):
     """bgpd's label manager session ends: zebra ends bgpd's ordinary session
     with it (the two share fate), whose close runs the cleanup of a GR-less
@@ -201,7 +159,7 @@ def test_sync_session_end_ends_both(tgen):
     expect(check_log, r1, "connection closed socket", 1, at)
     expect(check_log, r1, "client bgp has GR disabled. Cleaning up", 1, at)
     expect(lambda: None if bgp_clients(r1) == (1, 1) else bgp_clients(r1))
-    expect(check_evpn_on, r1, evpnMode="model", advertiseAllVni=False)
+    expect(check_evpn_on, r1, evpnMode="model")
     expect(
         lambda: None
         if remote_vteps(r1, 100) == ["10.0.0.2"]
@@ -210,34 +168,6 @@ def test_sync_session_end_ends_both(tgen):
     expect(check_no_4001, r1)
     expect(check_l2_vnis, r1, [100])
     expect(check_r1_at_r2, tgen, 100, True)
-
-
-def test_blue_device_recreated_in_model(tgen):
-    """BLUE's device deleted and made again under the model bgpd: the
-    legacy record stays suspended (no VNI 4001), no second log line."""
-    r1 = tgen.gears["r1"]
-    at = log_length(r1)
-    del_blue(r1)
-    add_blue(r1)
-
-    def blue_cycled():
-        "zebra saw BLUE go inactive and active again (zebra_vrf.c's debug lines)."
-        lines = zebra_log(r1)[at:].splitlines()
-        off = [
-            i
-            for i, line in enumerate(lines)
-            if "VRF BLUE id" in line and "is now inactive" in line
-        ]
-        on = [
-            i
-            for i, line in enumerate(lines)
-            if "VRF BLUE id" in line and "is now active" in line
-        ]
-        return None if off and on and on[-1] > off[0] else "BLUE not cycled yet"
-
-    expect(blue_cycled)
-    expect(check_no_4001, r1)
-    assert check_log(r1, IGNORED, 0, at) is None, check_log(r1, IGNORED, 0, at)
 
 
 def test_vni_new_owner_retired_and_admitted(tgen):
@@ -312,69 +242,6 @@ def check_bgpd_owner(router, vni, vrf):
         "modelReasonDetail": "its SVI is in VRF default, the tenant's VRF is %s" % vrf,
     }
     return topotest.json_cmp(out, want)
-
-
-def legacy_l3vni(router, vrf):
-    "The l3vni-id of vrf in mgmtd's running configuration, None if none."
-    tree = datastore(router, "running", VRF_LIB)
-    for entry in tree.get("frr-vrf:lib", {}).get("vrf", []):
-        if entry.get("name") == vrf:
-            return entry.get("frr-zebra:zebra", {}).get("l3vni-id")
-    return None
-
-
-def legacy_refused(router, vrf, vni, message):
-    "The legacy CLI's vrf vni is refused by mgmtd with message, nothing taken."
-    status, out = vtysh_lines(
-        router, ["configure terminal", "vrf %s" % vrf, "vni %d" % vni]
-    )
-    assert message in out, (status, out)
-    assert legacy_l3vni(router, vrf) is None, legacy_l3vni(router, vrf)
-
-
-def test_vni_overlap_refused_with_every_daemon_stopped(tgen):
-    """A bridge domain's VNI against a legacy l3vni-id, refused in mgmtd
-    alone in both directions, then the handover in two commits each way."""
-    r1 = tgen.gears["r1"]
-    daemons = [name for name, _ in r1.net.listDaemons() if name != "mgmtd"]
-    r1.net.killRouterDaemons(daemons)
-
-    # frr-services against frr-zebra: BLUE has 4001
-    edits_refused(
-        r1,
-        vrf_edits("merge", services((100, 4001))),
-        "VNI 4001 of vpls bd4001 is the l3vni-id of VRF BLUE",
-        [ROOT, VRF],
-    )
-    blue = {
-        "name": "BLUE",
-        "type": "tenant",
-        "frr-services:l3vpn": {"domain": [{"name": "dc", "evpn": {"l3vni": 4005}}]},
-    }
-    edit_refused(
-        r1,
-        "merge",
-        vrf_xpath("BLUE"),
-        {"frr-vrf:vrf": [blue]},
-        "VRF BLUE has the l3vni-id 4001 and the L3VNI 4005 of vrf BLUE",
-        VRF,
-    )
-
-    # frr-zebra against frr-services: bd4002 has 4002
-    edits_ok(r1, vrf_edits("merge", services((100, 4002))))
-    legacy_refused(
-        r1,
-        "GREEN",
-        4002,
-        "VNI 4002 of vpls bd4002 is the l3vni-id of VRF GREEN",
-    )
-
-    # the handovers: remove, then declare
-    config(r1, "configure terminal\nvrf BLUE\nno vni 4001\nexit-vrf\n")
-    edits_ok(r1, vrf_edits("merge", services((100, 4001, 4002))))
-    edit_ok(r1, "remove", ROOT + "/vpls[name='bd4002']")
-    config(r1, "configure terminal\nvrf GREEN\nvni 4002\nexit-vrf\n")
-    assert legacy_l3vni(r1, "GREEN") == 4002, legacy_l3vni(r1, "GREEN")
 
 
 def test_memory_leaks(tgen):

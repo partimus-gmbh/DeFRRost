@@ -245,13 +245,9 @@ def test_unconfigured_interface_leaves_the_kernel(tgen):
     assert DUMMY not in zebra_interfaces(r1)
 
 
-def vni_of(router, vrf):
-    "The L3VNI zebra holds for vrf, None if none."
-    out = json.loads(router.vtysh_cmd("show vrf vni json") or "{}")
-    for entry in out.get("vrfs", []):
-        if entry.get("vrf") == vrf:
-            return entry.get("vni")
-    return None
+def description_of(router, ifname):
+    "zebra's description of ifname, None if none."
+    return zebra_interfaces(router).get(ifname, {}).get("description")
 
 
 def test_kernel_vrf_unconfigured(tgen):
@@ -260,12 +256,10 @@ def test_kernel_vrf_unconfigured(tgen):
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1 = tgen.gears["r1"]
-    assert vni_of(r1, "red") is None
     configure(
         r1,
         [
             "vrf red",
-            " vni 4100",
             "exit-vrf",
             "interface red",
             " description the device of red",
@@ -273,43 +267,57 @@ def test_kernel_vrf_unconfigured(tgen):
         ],
     )
     expect(
-        lambda: None if vni_of(r1, "red") == 4100 else "VNI %s" % vni_of(r1, "red"),
+        lambda: None
+        if description_of(r1, "red") == "the device of red"
+        else "description %s" % description_of(r1, "red"),
         "the setting of red",
     )
 
     configure(r1, ["no vrf red"])
     expect(
-        lambda: None if vni_of(r1, "red") is None else "VNI %s" % vni_of(r1, "red"),
+        lambda: None
+        if description_of(r1, "red") is None
+        else "description %s" % description_of(r1, "red"),
         "red unconfigured",
     )
     assert "red" in zebra_interfaces(r1)
-    assert "description" not in zebra_interfaces(r1)["red"]
     out = r1.vtysh_cmd("show vrf")
     assert "red" in out and "(configured)" not in out, out
 
 
 def test_default_vrf_unconfigured(tgen):
+    "`no vrf default`: the default VRF stays and works on."
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    configure(tgen.gears["r1"], ["no vrf default"])
+    r2_reaches_r1(tgen.gears["r2"])
+
+
+def refused(router, lines):
+    """lines in a configuration session of vtysh, which must fail as an
+    unknown command. Returns the output."""
+    args = " ".join("-c %s" % shlex.quote(line) for line in lines)
+    status, out, err = router.net.cmd_status(
+        "vtysh -c 'configure terminal' %s" % args, warn=False
+    )
+    assert status != 0, "%s accepted: %s%s" % (lines, out, err)
+    assert "Unknown command" in out + err, "%s: %s%s" % (lines, out, err)
+    return out + err
+
+
+def test_vrf_vni_refused(tgen):
+    """A VRF's L3VNI is the vrf entry's (frr-services), zebra has no
+    setting of its own: `vni N` in a vrf and at the top level are unknown
+    commands, and nothing of them is configured."""
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1 = tgen.gears["r1"]
-    assert vni_of(r1, "default") is None
-    configure(r1, ["vni 4101"])
-    expect(
-        lambda: None
-        if vni_of(r1, "default") == 4101
-        else "VNI %s" % vni_of(r1, "default"),
-        "the setting of the default VRF",
-    )
-
-    configure(r1, ["no vrf default"])
-    expect(
-        lambda: None
-        if vni_of(r1, "default") is None
-        else "VNI %s" % vni_of(r1, "default"),
-        "the default VRF unconfigured",
-    )
-    assert "vni 4101" not in running(r1)
-    r2_reaches_r1(tgen.gears["r2"])
+    refused(r1, ["vrf red", " vni 4100"])
+    refused(r1, ["vrf red", " vni 4100 prefix-routes-only"])
+    refused(r1, ["vni 4101"])
+    assert " vni " not in running(r1) and "\nvni " not in running(r1)
+    out = json.loads(r1.vtysh_cmd("show vrf vni json") or "{}")
+    assert out.get("vrfs", []) == [], out
 
 
 def test_memory_leak(tgen):

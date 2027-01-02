@@ -70,7 +70,6 @@ def test_regression_disconnect_after_abort(tgen):
         show vrf
         conf t
         vrf red
-        vni 4242
         exit-vrf
         end
         """
