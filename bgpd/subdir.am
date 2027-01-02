@@ -40,6 +40,8 @@ bgpd_libbgp_a_SOURCES = \
 	bgpd/bgp_encap_tlv.c \
 	bgpd/bgp_errors.c \
 	bgpd/bgp_evpn.c \
+	bgpd/bgp_evpn_domain.c \
+	bgpd/bgp_evpn_domain_status.c \
 	bgpd/bgp_evpn_irb.c \
 	bgpd/bgp_evpn_mh.c \
 	bgpd/bgp_evpn_vty.c \
@@ -146,6 +148,8 @@ noinst_HEADERS += \
 	bgpd/bgp_encap_types.h \
 	bgpd/bgp_errors.h \
 	bgpd/bgp_evpn.h \
+	bgpd/bgp_evpn_domain.h \
+	bgpd/bgp_evpn_domain_status.h \
 	bgpd/bgp_evpn_irb.h \
 	bgpd/bgp_evpn_mh.h \
 	bgpd/bgp_evpn_private.h \

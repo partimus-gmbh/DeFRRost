@@ -167,7 +167,7 @@ static void bgp_evpn_irb_send(struct bgp *bgp, struct evpn_bd *vpn, const struct
 	complete_at = stream_get_endp(s);
 	stream_putc(s, 1);
 
-	build_evpn_type2_prefix(&p, (struct ethaddr *)mac, &none);
+	build_evpn_type2_prefix(&p, vpn->eth_tag, (struct ethaddr *)mac, &none);
 	dest = m ? bgp_evpn_vni_mac_node_lookup(vpn->mac_table, &p, NULL) : NULL;
 	for (pi = dest ? bgp_dest_get_bgp_path_info(dest) : NULL; pi; pi = pi->next) {
 		if (!bgp_evpn_irb_path_vtep(pi, &vtep))
@@ -185,7 +185,7 @@ static void bgp_evpn_irb_send(struct bgp *bgp, struct evpn_bd *vpn, const struct
 	for (uint i = 0; m && i < darr_len(m->ips); i++) {
 		if (IS_IPADDR_NONE(&m->ips[i]))
 			continue;
-		build_evpn_type2_prefix(&p, (struct ethaddr *)mac, &m->ips[i]);
+		build_evpn_type2_prefix(&p, vpn->eth_tag, (struct ethaddr *)mac, &m->ips[i]);
 		dest = bgp_evpn_vni_ip_node_lookup(vpn->ip_table, &p, NULL);
 		for (pi = dest ? bgp_dest_get_bgp_path_info(dest) : NULL; pi; pi = pi->next) {
 			const struct ethaddr *pmac;

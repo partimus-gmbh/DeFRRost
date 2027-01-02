@@ -18,6 +18,9 @@ CASES = [
     "an IP added with a host MAC is no SVI address",
     "added with an SVI MAC and the SVI flag it is an SVI address",
     "added with the host MAC again it is no SVI address",
+    "bd100's Ethernet tag is 0",
+    "a local MAC/IP route has the key of a prefix without a tag",
+    "the local IMET route has the key of a prefix without a tag",
 ]
 
 for case in CASES:
