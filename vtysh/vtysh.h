@@ -76,12 +76,11 @@ extern struct event_loop *master;
 #define VTYSH_SR          VTYSH_ZEBRA|VTYSH_PATHD
 #define VTYSH_DPDK VTYSH_ZEBRA
 /*
- * The daemons that set FRR_MGMTD_BACKEND (lib/libfrr.h): mgmtd owns their host
- * and logging configuration. bgpd is not one in either mode, a bgpd --model
+ * VTYSH_MGMT_BACKEND: the daemons whose host and logging configuration mgmtd
+ * owns, the "owned" ones of python/mgmt_backends.py. bgpd is not one, it
  * keeps the host and logging commands of its own.
  */
-#define VTYSH_MGMT_BACKEND                                                     \
-	VTYSH_STATICD | VTYSH_ZEBRA
+#include "lib/mgmt_backends.h"
 #define VTYSH_MGMT_FRONTEND VTYSH_MGMTD
 
 #define VTYSH_NON_MGMTD ((VTYSH_ALL) & ~(VTYSH_MGMT_BACKEND))

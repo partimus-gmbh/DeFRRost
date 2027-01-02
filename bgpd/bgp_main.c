@@ -453,6 +453,8 @@ FRR_DAEMON_INFO(bgpd, BGP,
 
 	.yang_modules = bgpd_yang_modules,
 	.n_yang_modules = array_size(bgpd_yang_modules),
+
+	.mgmt_backend = &bgp_model_backend,
 );
 /* clang-format on */
 
@@ -560,12 +562,11 @@ CPP_NOTICE("Remove `--no_zebra` option as that it is deprecated")
 		}
 	}
 	/*
-	 * A backend of mgmtd for the BGP model only, which takes the
-	 * route-maps and access- and prefix-lists through its own client
-	 * (bgp_model_init()). The host and logging commands stay here: vtysh
+	 * A backend of mgmtd for the BGP model, the route-maps and the
+	 * access- and prefix-lists, through the client libfrr builds from
+	 * bgp_model_backend. The host and logging commands stay here: vtysh
 	 * sends them to bgpd, and bgpd does not subscribe to frr-host or
-	 * frr-logging. So neither FRR_MGMTD_BACKEND nor FRR_POLICY_BACKEND
-	 * (lib/libfrr.h).
+	 * frr-logging: mgmtd does not own them (python/mgmt_backends.py).
 	 */
 	if (skip_runas)
 		memset(&bgpd_privs, 0, sizeof(bgpd_privs));

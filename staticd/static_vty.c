@@ -13,7 +13,6 @@
 #include "nexthop.h"
 #include "table.h"
 #include "srcdest_table.h"
-#include "mgmt_be_client.h"
 #include "mpls.h"
 #include "northbound.h"
 #include "libfrr.h"
@@ -2791,8 +2790,4 @@ void static_vty_init(void)
 	install_element(SRV6_SIDS_NODE, &no_srv6_sid_cmd);
 
 #endif /* ifndef INCLUDE_MGMTD_CMDDEFS_ONLY */
-
-#ifndef INCLUDE_MGMTD_CMDDEFS_ONLY
-	mgmt_be_client_lib_vty_init();
-#endif
 }

@@ -182,6 +182,13 @@ extern void mgmt_be_adapter_status_write(struct vty *vty, bool uj);
  */
 extern void mgmt_be_xpath_register_write(struct vty *vty, const char *type_str);
 
+/*
+ * The registry of type_str ("config", "oper", "rpc") as JSON: each path
+ * with its keyed form (the keys of the lists on it) and the names of the
+ * clients registered there, also those not connected now.
+ */
+extern void mgmt_be_xpath_register_json(struct vty *vty, const char *type_str);
+
 
 /**
  * Send a native message to a backend client

@@ -145,6 +145,9 @@ clippy-only: Makefile lib/clippy config.h
 
 EXTRA_DIST =
 EXTRA_PROGRAMS =
+# configure takes the lists of tools/frrcommon.sh and tools/frr-reload.py from it
+CONFIG_STATUS_DEPENDENCIES = $(top_srcdir)/python/mgmt_backends.py
+
 BUILT_SOURCES =
 CLEANFILES =
 DISTCLEANFILES =
@@ -244,6 +247,7 @@ EXTRA_DIST += \
 	python/clippy/uidhash.py \
 	python/makevars.py \
 	python/makefile.py \
+	python/mgmt_backends.py \
 	python/tiabwarfo.py \
 	python/xrelfo.py \
 	python/xref2vtysh.py \

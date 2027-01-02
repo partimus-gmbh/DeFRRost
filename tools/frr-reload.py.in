@@ -56,6 +56,10 @@ def timing_print(msg):
 YANG_SECTION_DIVIDER = "yang-config json"
 YANG_SECTION_REPLACE = YANG_SECTION_DIVIDER + " replace"
 
+# The daemons that can have a client of mgmtd, which may take configuration
+# of the YANG section (python/mgmt_backends.py, the fact "client")
+MGMT_CLIENT_DAEMONS = "@MGMT_CLIENT_DAEMONS@".split()
+
 
 def backends_not_in_sync(vtysh):
     """The names of the backends that mgmtd shows not in sync, from `show mgmt
@@ -1670,85 +1674,72 @@ def yang_section_handled(daemon):
     return daemon in ("", "mgmtd")
 
 
-# The daemons that take the route-maps and the lists from mgmtd: its
-# backends, which subscribe to them, and every other daemon that loads the
-# module, through its policy client (lib/mgmt_be_policy.c).
-YANG_SECTION_ROUTE_MAP_DAEMONS = (
-    "bgpd",
-    "fabricd",
-    "isisd",
-    "ospf6d",
-    "ospfd",
-    "pim6d",
-    "pimd",
-    "zebra",
-)
-YANG_SECTION_FILTER_DAEMONS = YANG_SECTION_ROUTE_MAP_DAEMONS + (
-    "bfdd",
-    "ldpd",
-    "pathd",
-    "pbrd",
-    "staticd",
-    "vrrpd",
-)
+def yang_section_keyed_part(keyed):
+    """The part (yang_section_part()) that a path of mgmtd's registry in
+    its keyed form selects: "/m:a/l[k]/x" is {"m:a": {"l[k]": {"x": True}}}."""
+    part = True
+    for name in reversed(keyed.strip("/").split("/")):
+        part = {name: part}
+    return part
 
-# The parts of frr-services that bgpd subscribes to (bgp_config_xpaths in
-# bgpd/bgp_model.c): a member of an object, True for all below it. A list
-# is named with its key, "l3vpn[name]": mgmtd sends every entry of the
-# list with its key and the parts below it.
-YANG_SECTION_BGPD_SERVICES = {
-    "frr-services:services": {
-        "evpn": True,
-        "domain": True,
-        "l3vpn[name]": {
-            "vrf": True,
-            "frr-bgp:bgp": True,
-            "evpn": True,
-            "domain": True,
-            "vpls[name]": {"domain": True},
-        },
-    }
-}
 
-# The model-driven modules of the YANG section and the daemons mgmtd hands
-# their configuration to, as the daemons subscribe to it (their
-# config_xpaths): the configuration of these daemons there is mgmtd's.
-# Keyed by the module of a top-level member of the section, each daemon
-# with what it takes of the module: True for all of it, or the parts
-# (yang_section_part()). A module that only augments another (frr-bgp-bmp,
-# frr-bgp-rpki) is never one, its changes count for the module it
-# augments. frr-cli is mgmtd's own, no daemon takes it; frr-test-config is
-# taken by mgmtd's test client only. frr-defaults is not named: every
-# daemon takes the profile (mgmtd's backends and, through the policy
-# client, every other daemon), so a change of it is one for any daemon a
-# reload targets.
-YANG_SECTION_DAEMONS = {
-    "frr-bgp": {"bgpd": True},
-    "frr-bgp-policy": {"bgpd": True},
-    "frr-services": {"bgpd": YANG_SECTION_BGPD_SERVICES, "zebra": True},
-    "frr-route-map": {d: True for d in YANG_SECTION_ROUTE_MAP_DAEMONS},
-    "frr-filter": {d: True for d in YANG_SECTION_FILTER_DAEMONS},
-    "frr-cli": {},
-    "frr-test-config": {"mgmtd-testc": True},
-}
+def yang_section_merge(a, b):
+    "Two parts (yang_section_part()) as one: what either selects."
+    if a is True or b is True:
+        return True
+    out = dict(a)
+    for name, below in b.items():
+        out[name] = yang_section_merge(out[name], below) if name in out else below
+    return out
+
+
+def yang_section_daemons(vtysh):
+    """The daemons mgmtd hands the configuration of each module of the YANG
+    section to, as they subscribed to it at mgmtd (its registry of config
+    paths, every client that registered since mgmtd started): {module:
+    {daemon: part}}, each daemon with the parts of the module it takes
+    (yang_section_part()). An instance counts for its daemon (ospfd-2 for
+    ospfd). A module missing is one no client subscribed to (frr-cli, or
+    one of a daemon that has not subscribed yet).
+    None when mgmtd cannot tell."""
+    try:
+        registry = json.loads(
+            vtysh("show mgmt backend-yang-xpath-registry config json")
+        )["config"]
+    except (VtyshException, ValueError, KeyError, TypeError) as e:
+        log.warning("mgmtd did not tell which daemon takes which path: %s", e)
+        return None
+    daemons = {}
+    for entry in registry:
+        keyed = entry["keyed"]
+        module = keyed.strip("/").split("/")[0].split(":")[0]
+        part = yang_section_keyed_part(keyed)
+        takes = daemons.setdefault(module, {})
+        for client in entry["clients"]:
+            daemon = re.sub(r"-[0-9]+$", "", client)
+            if daemon in takes:
+                takes[daemon] = yang_section_merge(takes[daemon], part)
+            else:
+                takes[daemon] = part
+    return daemons
 
 
 def yang_section_part(data, part):
-    """What part (YANG_SECTION_DAEMONS) selects of JSON data. Data that do
+    """What part (yang_section_daemons()) selects of JSON data. Data that do
     not have the shape of the schema are taken whole: a comparison finds a
     difference in them rather than missing one."""
     if part is True or not isinstance(data, dict):
         return data
     out = {}
     for member, below in part.items():
-        name, _, key = member.partition("[")
-        key = key.rstrip("]")
+        name, _, keys = member.partition("[")
+        keys = [k for k in keys.rstrip("]").split(",") if k]
         if name not in data:
             continue
         value = data[name]
-        if key and isinstance(value, list):
+        if keys and isinstance(value, list):
             out[name] = [
-                dict(yang_section_part(entry, below), **{key: entry.get(key)})
+                dict(yang_section_part(entry, below), **{k: entry.get(k) for k in keys})
                 if isinstance(entry, dict)
                 else entry
                 for entry in value
@@ -1773,25 +1764,51 @@ def yang_section_modules_changed(new, running):
     )
 
 
-def yang_section_left_out(newconf, running_section, daemon):
+def yang_section_unknown(daemon, daemons):
+    """Why mgmtd's registry (daemons, yang_section_daemons()) does not tell
+    what daemon takes of the YANG section, None when it does. The registry
+    holds what clients subscribed to since mgmtd started: a daemon that can
+    have a client and has not subscribed since may take any module, also
+    one nobody subscribed to yet. A daemon that cannot have a client takes
+    nothing, whatever the registry says."""
+    if daemon not in MGMT_CLIENT_DAEMONS:
+        return None
+    if daemons is None:
+        return "mgmtd did not tell which daemon takes which module"
+    if not any(daemon in t for t in daemons.values()):
+        return (
+            "%s has not subscribed at mgmtd since mgmtd started, so each changed"
+            " module may be its own" % daemon
+        )
+    return None
+
+
+def yang_section_left_out(newconf, running_section, daemon, daemons):
     """The modules of the file's YANG section that change configuration of
     the one daemon a reload targets. mgmtd holds them, so that reload would
-    apply none of them. A module the table does not name may hold any
-    daemon's configuration. A file without a section means no model-driven
+    apply none of them. daemons tells which daemon takes what of each module
+    (yang_section_daemons()). A daemon that cannot have a client of mgmtd
+    takes nothing. When mgmtd's registry does not tell what the daemon takes
+    (yang_section_unknown()), every changed module may hold its
+    configuration. A file without a section means no model-driven
     configuration, as it does for the full reload (yang_section_target()):
     every running module of the daemon is one it changes. Both sections
     are configuration (yang_section_not_compared()). Of a section
     mgmtd gave no canonical form of, a daemon's modules are compared
     whole: its member names may not be the ones the parts name."""
     new = newconf.yang_section
-    if yang_section_handled(daemon):
+    if yang_section_handled(daemon) or daemon not in MGMT_CLIENT_DAEMONS:
         return []
     new_data = new.compared() if new else {}
     running = running_section.compared() if running_section else {}
     exact = new is None or new.canonical is not None
+    unknown = yang_section_unknown(daemon, daemons) is not None
     left_out = []
     for module in yang_section_modules_changed(new_data, running):
-        takes = YANG_SECTION_DAEMONS.get(module, {daemon: True})
+        if unknown:
+            takes = {daemon: True}
+        else:
+            takes = daemons.get(module, {})
         if daemon not in takes:
             continue
         part = takes[daemon] if exact else True
@@ -3022,6 +3039,7 @@ if __name__ == "__main__":
     # A reload of one daemon applies only that daemon's text: refuse it
     # when the file changes configuration of the daemon that mgmtd holds
     left_out = []
+    unknown = None
     if not yang_section_handled(args.daemon):
         running_section = load_running_yang_section(vtysh, args)
         why = yang_section_not_compared(newconf, running_section)
@@ -3034,7 +3052,9 @@ if __name__ == "__main__":
             print(msg, file=sys.stderr)
             log.error(msg)
             sys.exit(1)
-        left_out = yang_section_left_out(newconf, running_section, args.daemon)
+        daemons = yang_section_daemons(vtysh)
+        left_out = yang_section_left_out(newconf, running_section, args.daemon, daemons)
+        unknown = yang_section_unknown(args.daemon, daemons)
     if left_out:
         what = (
             "changes configuration of %s in its YANG section"
@@ -3042,11 +3062,12 @@ if __name__ == "__main__":
             else "has no YANG section, which removes the configuration of %s"
         )
         msg = (
-            "%s %s (%s), which mgmtd holds: reload with --daemon mgmtd or without --daemon"
+            "%s %s (%s), which mgmtd holds%s: reload with --daemon mgmtd or without --daemon"
             % (
                 args.filename,
                 what % args.daemon,
                 ", ".join(left_out),
+                " (%s)" % unknown if unknown else "",
             )
         )
         print(msg, file=sys.stderr)

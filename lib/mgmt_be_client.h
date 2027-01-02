@@ -106,7 +106,7 @@ struct mgmt_be_client_cbs {
 	/*
 	 * Opt out: the client forwards none of the process's YANG
 	 * notifications to mgmtd, whose schema lacks the modules of a process
-	 * that is a backend only for the policy roots (lib/mgmt_be_policy.h).
+	 * that is a backend only for the policy roots (lib/mgmt_be_daemon.h).
 	 */
 	bool no_notifications;
 };
@@ -195,6 +195,13 @@ extern bool mgmt_be_client_config_awaited(bool *connected);
  * until then it would stand beside mgmtd's. False without a client.
  */
 extern bool mgmt_be_client_owns_xpath(const char *xpath);
+
+/*
+ * What client subscribes to and its callbacks, as it sends them to mgmtd:
+ * with what the library adds (the profile of defaults).
+ */
+extern const struct mgmt_be_client_cbs *
+mgmt_be_client_subscription(const struct mgmt_be_client *client);
 
 /* The first configuration arrived (mgmt_be_client_config_awaited()). */
 DECLARE_HOOK(mgmt_be_client_config_arrived, (), ());
