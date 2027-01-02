@@ -38,6 +38,7 @@
 #include "zebra/rib.h"
 #include "zebra/rtadv.h"
 #include "zebra/zebra_dplane.h"
+#include "zebra/zebra_if_addr.h"
 #include "zebra/zebra_mpls.h"
 #include "zebra/zebra_router.h"
 #include "zebra/zebra_vrf.h"
@@ -248,7 +249,8 @@ void __wrap_rtadv_delete_prefix(struct zebra_if *z, const struct prefix *p)
 }
 
 enum zebra_dplane_result __wrap_dplane_intf_addr_unset(const struct interface *i,
-						       const struct connected *ifc)
+						       const struct connected *ifc,
+						       uint32_t request)
 {
 	return ZEBRA_DPLANE_REQUEST_QUEUED;
 }
@@ -520,6 +522,20 @@ static void kernel_says(int i, enum heard heard)
 		up_event(i);
 }
 
+/* The kernel answers a delete behind its message that the address is gone */
+static void kernel_answers(void)
+{
+	const struct zif_addr_if facts = { .device = true };
+	struct connected *ifc;
+
+	frr_each_safe (if_connected, ifp->connected, ifc) {
+		if (zif_addr_answered(ifc, ifc->request, false, &facts) != ZIF_ADDR_ENDS)
+			continue;
+		if_connected_del(ifp->connected, ifc);
+		connected_free(&ifc);
+	}
+}
+
 static void kernel_deletes(int i)
 {
 	struct prefix p = address_of(i), peer;
@@ -532,6 +548,7 @@ static void kernel_deletes(int i)
 				      &peer.u.prefix4);
 	else
 		connected_delete_ipv4(ifp, 0, &p.u.prefix4, p.prefixlen, NULL);
+	kernel_answers();
 }
 
 static void configured(int i, bool yes)

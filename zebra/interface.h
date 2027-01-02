@@ -388,6 +388,8 @@ extern int if_multicast_set(struct interface *ifp);
 extern int if_multicast_unset(struct interface *ifp);
 extern void if_linkdetect(struct interface *ifp, bool detect);
 extern void if_addr_wakeup(struct interface *ifp);
+/* The kernel's answer to a request for an address or its delete, of the configuration or not */
+extern void zebra_if_addr_result(const struct zebra_dplane_ctx *ctx);
 
 void link_param_cmd_set_uint32(struct interface *ifp, uint32_t *field,
 			       uint32_t type, uint32_t value);

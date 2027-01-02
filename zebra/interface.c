@@ -50,6 +50,7 @@
 #include "zebra/zebra_trace.h"
 #include "zebra/zebra_l2.h"
 #include "zebra/zebra_dplane.h"
+#include "zebra/zebra_if_addr.h"
 #include "zebra/zebra_if_told.h"
 
 DEFINE_MTYPE_STATIC(ZEBRA, ZINFO, "Zebra Interface Information");
@@ -503,14 +504,36 @@ int if_subnet_delete(struct interface *ifp, struct connected *ifc)
 	return 0;
 }
 
+static struct zif_addr_if if_addr_facts(const struct interface *ifp)
+{
+	const struct zebra_if *zif = ifp->info;
+
+	return (struct zif_addr_if){
+		.device = CHECK_FLAG(ifp->status, ZEBRA_INTERFACE_ACTIVE),
+		.shutdown = zif && zif->shutdown == IF_ZEBRA_DATA_ON,
+	};
+}
+
+/* The number of the next request for a configured address or its delete, 0 is none */
+static uint32_t if_addr_next_request(void)
+{
+	static uint32_t last_request;
+
+	if (!++last_request)
+		last_request++;
+	return last_request;
+}
+
 /*
  * Ask the kernel for a configured address. Its clients hear of it, and an IPv4 one joins
- * its subnet, when the kernel says that it is there. A request the dataplane does not
- * take leaves the address as it is: the next one for the interface asks again.
+ * its subnet, when the kernel says that it is there. A request that the dataplane does not
+ * take leaves the address as it is, and one that the kernel refuses makes it wait again:
+ * the next one for the interface asks.
  */
 static void if_addr_ask(struct interface *ifp, struct connected *ifc)
 {
-	enum zebra_dplane_result dplane_res = dplane_intf_addr_set(ifp, ifc);
+	const uint32_t request = if_addr_next_request();
+	enum zebra_dplane_result dplane_res = dplane_intf_addr_set(ifp, ifc, request);
 
 	if (dplane_res == ZEBRA_DPLANE_REQUEST_FAILURE) {
 		flog_err_sys(EC_ZEBRA_IFACE_ADDR_ADD_FAILED,
@@ -518,32 +541,96 @@ static void if_addr_ask(struct interface *ifp, struct connected *ifc)
 			     dplane_res2str(dplane_res));
 		return;
 	}
-	SET_FLAG(ifc->conf, ZEBRA_IFC_QUEUED);
+	zif_addr_asked(ifc, request);
 }
 
-/* The configured addresses that the kernel was not asked for yet */
+/* False: there is nothing to do. Behind true ifc can be gone. */
+static bool if_addr_do(struct interface *ifp, struct connected *ifc, enum zif_addr_next next)
+{
+	uint32_t request;
+
+	switch (next) {
+	case ZIF_ADDR_STAYS:
+		return false;
+	case ZIF_ADDR_ASK:
+		if_addr_ask(ifp, ifc);
+		return true;
+	case ZIF_ADDR_DELETE:
+		request = if_addr_next_request();
+		if (dplane_intf_addr_unset(ifp, ifc, request) == ZEBRA_DPLANE_REQUEST_FAILURE)
+			request = 0;
+		zif_addr_delete_asked(ifc, request);
+		return true;
+	case ZIF_ADDR_ENDS:
+		if_connected_del(ifp->connected, ifc);
+		connected_free(&ifc);
+		return true;
+	}
+	return false;
+}
+
+void zebra_if_addr_result(const struct zebra_dplane_ctx *ctx)
+{
+	const uint32_t request = dplane_ctx_get_intf_conf_request(ctx);
+	const bool install = dplane_ctx_get_op(ctx) == DPLANE_OP_ADDR_INSTALL;
+	const bool done = dplane_ctx_get_status(ctx) == ZEBRA_DPLANE_REQUEST_SUCCESS;
+	/* a delete fails for want of the address or of IP on the device, or it is still there */
+	const uint32_t error = done ? 0 : dplane_ctx_get_errno(ctx);
+	const bool gone = done || error == EADDRNOTAVAIL || error == ENODEV || error == ENXIO;
+	const bool present = install ? done : !gone;
+	struct zif_addr_if facts;
+	struct interface *ifp;
+	struct connected *ifc;
+
+	ifp = request ? if_lookup_by_index_per_ns(zebra_ns_get(), dplane_ctx_get_ifindex(ctx))
+		      : NULL;
+	if (!ifp)
+		return;
+	frr_each (if_connected, ifp->connected, ifc)
+		if (ifc->request == request)
+			break;
+	if (!ifc)
+		return;
+
+	facts = if_addr_facts(ifp);
+	if (if_addr_do(ifp, ifc, zif_addr_answered(ifc, request, present, &facts)))
+		return;
+	if (install && !present && !CHECK_FLAG(ifc->conf, ZEBRA_IFC_QUEUED))
+		flog_err(EC_ZEBRA_IFACE_ADDR_ADD_FAILED,
+			 "The kernel refuses address %pFX of interface %s: %s. zebra asks again when the interface comes up or changes",
+			 ifc->address, ifp->name, safe_strerror(error));
+	else if (ifc->request_delete)
+		flog_err(EC_ZEBRA_IFACE_ADDR_ADD_FAILED,
+			 "The kernel does not delete address %pFX of interface %s: %s. zebra asks again when the interface comes up or changes",
+			 ifc->address, ifp->name, safe_strerror(error));
+}
+
+/* Something came that may help the addresses that wait: ask for them, or for their delete */
 static void if_addr_install(struct interface *ifp)
 {
+	const struct zif_addr_if facts = if_addr_facts(ifp);
 	struct connected *ifc;
 
 	frr_each_safe (if_connected, ifp->connected, ifc)
-		if (CHECK_FLAG(ifc->conf, ZEBRA_IFC_CONFIGURED) &&
-		    !CHECK_FLAG(ifc->conf, ZEBRA_IFC_QUEUED))
-			if_addr_ask(ifp, ifc);
+		(void)if_addr_do(ifp, ifc, zif_addr_chance(ifc, &facts));
 }
 
 /*
  * A configured address needs its link up: a gre0 with one goes up as soon as zebra
  * knows of the device, at the start or later. Asked once for all of them.
+ *
+ * It is called for each message about a device that is up, too. The kernel takes the
+ * addresses of a family off a device whose MTU gets too small for it, and does not put them
+ * back when it grows.
  */
 void if_addr_wakeup(struct interface *ifp)
 {
+	const struct zif_addr_if facts = if_addr_facts(ifp);
 	struct connected *ifc;
 
 	if (!if_is_up(ifp)) {
 		frr_each (if_connected, ifp->connected, ifc) {
-			if (CHECK_FLAG(ifc->conf, ZEBRA_IFC_CONFIGURED) &&
-			    !CHECK_FLAG(ifc->conf, ZEBRA_IFC_QUEUED)) {
+			if (zif_addr_waits(ifc, &facts)) {
 				zebra_if_admin_raise(ifp);
 				break;
 			}
@@ -736,6 +823,10 @@ static void if_delete_connected(struct interface *ifp)
 			}
 		}
 	}
+
+	/* an address that the kernel does not have, or not yet, is in no subnet */
+	frr_each_safe (if_connected, ifp->connected, ifc)
+		(void)if_addr_do(ifp, ifc, zif_addr_device_gone(ifc));
 }
 
 /* Handle an interface delete event */
@@ -4645,10 +4736,8 @@ void link_param_cmd_unset(struct interface *ifp, uint32_t type)
 void if_ip_address_install(struct interface *ifp, struct prefix *prefix,
 			   const char *label, struct prefix *pp)
 {
-	struct zebra_if *if_data;
+	struct zif_addr_if facts;
 	struct connected *ifc;
-
-	if_data = ifp->info;
 
 	ifc = connected_check_ptp(ifp, prefix, pp);
 	if (!ifc) {
@@ -4677,10 +4766,8 @@ void if_ip_address_install(struct interface *ifp, struct prefix *prefix,
 	if (!CHECK_FLAG(ifc->conf, ZEBRA_IFC_CONFIGURED))
 		SET_FLAG(ifc->conf, ZEBRA_IFC_CONFIGURED);
 
-	/* In case of this route need to install kernel. */
-	if (!CHECK_FLAG(ifc->conf, ZEBRA_IFC_QUEUED) &&
-	    CHECK_FLAG(ifp->status, ZEBRA_INTERFACE_ACTIVE) &&
-	    !(if_data && if_data->shutdown == IF_ZEBRA_DATA_ON)) {
+	facts = if_addr_facts(ifp);
+	if (zif_addr_waits(ifc, &facts)) {
 		/* Some system need to up the interface to set IP address. */
 		if (!if_is_up(ifp))
 			zebra_if_admin_raise(ifp);
@@ -4697,22 +4784,9 @@ void if_ip_address_install(struct interface *ifp, struct prefix *prefix,
  */
 static void if_address_uninstall(struct interface *ifp, struct connected *ifc)
 {
-	UNSET_FLAG(ifc->conf, ZEBRA_IFC_CONFIGURED);
+	const struct zif_addr_if facts = if_addr_facts(ifp);
 
-	if (!CHECK_FLAG(ifc->conf, ZEBRA_IFC_REAL) &&
-	    (!CHECK_FLAG(ifc->conf, ZEBRA_IFC_QUEUED) ||
-	     !CHECK_FLAG(ifp->status, ZEBRA_INTERFACE_ACTIVE))) {
-		if_connected_del(ifp->connected, ifc);
-		connected_free(&ifc);
-		return;
-	}
-
-	/* not queued: its delete was sent already */
-	if (!CHECK_FLAG(ifc->conf, ZEBRA_IFC_QUEUED))
-		return;
-
-	dplane_intf_addr_unset(ifp, ifc);
-	UNSET_FLAG(ifc->conf, ZEBRA_IFC_QUEUED);
+	(void)if_addr_do(ifp, ifc, zif_addr_unconfigured(ifc, &facts));
 }
 
 void if_ip_address_uninstall(struct interface *ifp, struct prefix *prefix, struct prefix *pp)
@@ -4806,10 +4880,8 @@ void if_ip_address_relabel(struct interface *ifp, struct prefix *prefix, const c
 
 void if_ipv6_address_install(struct interface *ifp, struct prefix *prefix)
 {
-	struct zebra_if *if_data;
+	struct zif_addr_if facts;
 	struct connected *ifc;
-
-	if_data = ifp->info;
 
 	ifc = connected_check(ifp, prefix);
 	if (!ifc) {
@@ -4828,10 +4900,8 @@ void if_ipv6_address_install(struct interface *ifp, struct prefix *prefix)
 	if (!CHECK_FLAG(ifc->conf, ZEBRA_IFC_CONFIGURED))
 		SET_FLAG(ifc->conf, ZEBRA_IFC_CONFIGURED);
 
-	/* In case of this route need to install kernel. */
-	if (!CHECK_FLAG(ifc->conf, ZEBRA_IFC_QUEUED) &&
-	    CHECK_FLAG(ifp->status, ZEBRA_INTERFACE_ACTIVE) &&
-	    !(if_data && if_data->shutdown == IF_ZEBRA_DATA_ON)) {
+	facts = if_addr_facts(ifp);
+	if (zif_addr_waits(ifc, &facts)) {
 		/* Some system need to up the interface to set IP address. */
 		if (!if_is_up(ifp))
 			zebra_if_admin_raise(ifp);

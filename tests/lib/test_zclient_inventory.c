@@ -12,7 +12,10 @@
  * that is absent or in one of the two VRFs, under one of two names and one of two
  * indexes, with some of its addresses, and a second interface that is down. Each world
  * is followed by each other one, and for a smaller set the inventory between them
- * breaks off behind each of its messages. The client is lib's own reader and tables. The
+ * breaks off behind each of its messages. The same for the VRFs RED and BLUE under one of
+ * two numbers each, with an interface in each, where no VRF contradicts what the client
+ * has: that ends the daemon. A name can have another number, and a number another name,
+ * once a zebra between the two did not name it. The client is lib's own reader and tables. The
  * program is its daemon as well and keeps what the hooks and the handlers say: that has
  * to be the world too, and nothing may end that is in both worlds.
  *
@@ -41,11 +44,14 @@
 
 #define RED	   "RED"
 #define RED_ID	   10
+#define OTHER_ID   11
+#define N_VRFS	   2
 #define UP_FLAGS   (IFF_UP | IFF_RUNNING | IFF_LOWER_UP)
 #define N_NAMES	   3
 #define N_ADDRS	   2
 #define MAX_WORLDS 1024
 
+static const char *const vrf_names[N_VRFS] = { RED, "BLUE" };
 /* the last one is the second interface's */
 static const char *const names[N_NAMES] = { "one", "two", "other" };
 static const char *const addrs[N_ADDRS] = { "192.0.2.1/24", "2001:db8::1/64" };
@@ -65,7 +71,8 @@ struct device {
 };
 
 struct world {
-	bool red;
+	/* by vrf_names, 0 for one that is not there */
+	vrf_id_t vrfs[N_VRFS];
 	struct device devices[2];
 };
 
@@ -405,8 +412,10 @@ static int inventory(const struct world *world, int most)
 		send_vrf_add(VRF_DEFAULT_NAME, VRF_DEFAULT);
 		n++;
 	}
-	if (world->red && n < most) {
-		send_vrf_add(RED, RED_ID);
+	for (int i = 0; i < N_VRFS; i++) {
+		if (!world->vrfs[i] || n == most)
+			continue;
+		send_vrf_add(vrf_names[i], world->vrfs[i]);
 		n++;
 	}
 	if (n < most) {
@@ -472,26 +481,39 @@ static void client_starts(bool configured)
 
 	if (!configured)
 		return;
-	SET_FLAG(vrf_get(VRF_UNKNOWN, RED)->status, VRF_CONFIGURED);
+	for (int i = 0; i < N_VRFS; i++)
+		SET_FLAG(vrf_get(VRF_UNKNOWN, vrf_names[i])->status, VRF_CONFIGURED);
 	for (int i = 0; i < N_NAMES; i++)
 		if_get_by_name(names[i], VRF_DEFAULT, VRF_DEFAULT_NAME)->configured = true;
 }
 
 static void client_goes(void)
 {
-	struct vrf *vrf = vrf_lookup_by_name(RED);
+	struct vrf *vrf;
 
 	zclient_stop(client);
 	zclient_free(client);
 	close(peer);
 	peer = -1;
 	memset(known, 0, sizeof(known));
-	if (vrf) {
+	for (int i = 0; i < N_VRFS; i++) {
+		vrf = vrf_lookup_by_name(vrf_names[i]);
+		if (!vrf)
+			continue;
 		if_terminate(vrf);
 		UNSET_FLAG(vrf->status, VRF_CONFIGURED);
 		vrf_delete(vrf);
 	}
 	if_terminate(vrf_lookup_by_id(VRF_DEFAULT));
+}
+
+/* The number is that of one VRF in both worlds. */
+static bool same_vrf(const struct world *before, const struct world *after, vrf_id_t vrf_id)
+{
+	for (int i = 0; i < N_VRFS; i++)
+		if (before->vrfs[i] == vrf_id && after->vrfs[i] == vrf_id)
+			return true;
+	return vrf_id == VRF_DEFAULT;
 }
 
 /* What is in both worlds, by name. */
@@ -501,7 +523,7 @@ static void both_have(const struct world *before, const struct world *after)
 	for (size_t i = 0; i < array_size(before->devices); i++) {
 		const struct device *old = &before->devices[i], *new = &after->devices[i];
 
-		if (!same_place(old, new))
+		if (!same_place(old, new) || !same_vrf(before, after, old->vrf_id))
 			continue;
 		stays[old->name] = *old;
 		stays[old->name].has &= new->has;
@@ -513,14 +535,21 @@ static void both_have(const struct world *before, const struct world *after)
 /* Every table and the daemon have the world and no more. */
 static void check_world(const struct world *world)
 {
-	struct vrf *red = vrf_lookup_by_name(RED), *vrf;
+	struct vrf *vrf;
 	struct interface *ifp;
 	struct connected *ifc;
 	unsigned int n = 0, n_there = 0;
 
-	if ((red && CHECK_FLAG(red->status, VRF_ACTIVE)) != world->red ||
-	    (vrf_lookup_by_id(RED_ID) != NULL) != world->red)
-		fail("the client does not have zebra's VRFs");
+	for (int i = 0; i < N_VRFS; i++) {
+		vrf = vrf_lookup_by_name(vrf_names[i]);
+		if (vrf && !CHECK_FLAG(vrf->status, VRF_ACTIVE))
+			vrf = NULL;
+		if (world->vrfs[i] ? !vrf || vrf_lookup_by_id(world->vrfs[i]) != vrf : !!vrf)
+			fail("the client does not have zebra's VRFs");
+	}
+	RB_FOREACH (vrf, vrf_id_head, &vrfs_by_id)
+		if (!same_vrf(world, world, vrf->vrf_id))
+			fail("the client has a number that zebra does not have");
 
 	RB_FOREACH (vrf, vrf_name_head, &vrfs_by_name)
 		FOR_ALL_INTERFACES (vrf, ifp)
@@ -562,7 +591,10 @@ static void check_world(const struct world *world)
 
 static void say_world(const char *when, const struct world *world)
 {
-	printf("  %s:%s", when, world->red ? " RED" : "");
+	printf("  %s:", when);
+	for (int i = 0; i < N_VRFS; i++)
+		if (world->vrfs[i])
+			printf(" %s %u", vrf_names[i], world->vrfs[i]);
 	for (size_t i = 0; i < array_size(world->devices); i++)
 		if (world->devices[i].there)
 			printf(" %s(index %d, VRF %u, addresses %u, peer %d)",
@@ -625,7 +657,7 @@ static bool broken_between(const struct world *before, const struct world *betwe
 static bool ends_at_the_marks(void)
 {
 	const struct world full = {
-		.red = true,
+		.vrfs = { RED_ID },
 		.devices = { { .there = true, .vrf_id = RED_ID, .ifindex = 5, .up = true, .has = 1 },
 			     { .there = true, .name = 2, .ifindex = 7, .has = 2 } },
 	};
@@ -756,7 +788,7 @@ static bool every_link(bool new_session)
 
 static void add_worlds(bool red, const struct device *first)
 {
-	struct world world = { .red = red, .devices = { *first } };
+	struct world world = { .vrfs = { red ? RED_ID : 0 }, .devices = { *first } };
 
 	if (!first->there || (first->name == 0 && first->ifindex == 5))
 		small[n_small++] = n_worlds;
@@ -818,6 +850,68 @@ static bool every_broken_inventory(void)
 	return good;
 }
 
+/* A name with another number, or a number with another name. */
+static bool contradicts(const struct world *before, const struct world *after)
+{
+	for (int i = 0; i < N_VRFS; i++)
+		if (after->vrfs[i] && ((before->vrfs[i] && before->vrfs[i] != after->vrfs[i]) ||
+				       before->vrfs[!i] == after->vrfs[i]))
+			return true;
+	return false;
+}
+
+/*
+ * RED and BLUE, each absent or under one of two numbers, with an interface in each that is
+ * there. Each such world behind each other one, and each between two of them that breaks off
+ * behind each of its messages.
+ */
+static bool every_vrf(void)
+{
+	static const vrf_id_t ids[] = { 0, RED_ID, OTHER_ID };
+	struct world vrfs[array_size(ids) * array_size(ids)] = {};
+	bool good = true, renumbered = false;
+	size_t n = 0;
+
+	for (size_t i = 0; i < array_size(ids) * array_size(ids); i++) {
+		struct world *world = &vrfs[n];
+
+		world->vrfs[0] = ids[i % array_size(ids)];
+		world->vrfs[1] = ids[i / array_size(ids)];
+		if (world->vrfs[0] && world->vrfs[0] == world->vrfs[1])
+			continue;
+		for (int v = 0; v < N_VRFS; v++)
+			world->devices[v] = (struct device){
+				.there = world->vrfs[v] != 0,
+				.name = v,
+				.vrf_id = world->vrfs[v],
+				.ifindex = 5 + v,
+				.up = true,
+				.has = 1 << v,
+			};
+		n++;
+	}
+	for (size_t i = 0; i < n; i++)
+		for (size_t j = 0; j < n; j++) {
+			if (contradicts(&vrfs[i], &vrfs[j]))
+				continue;
+			good &= two_worlds(&vrfs[i], &vrfs[j], false);
+			good &= two_worlds(&vrfs[i], &vrfs[j], true);
+			for (size_t k = 0; k < n; k++) {
+				const bool old = contradicts(&vrfs[i], &vrfs[k]);
+				bool whole = false;
+
+				if (contradicts(&vrfs[j], &vrfs[k]))
+					continue;
+				/* what the first one had ends with the whole inventory alone */
+				for (int cut = old ? INT_MAX : 0; !whole; cut++)
+					good &= broken_between(&vrfs[i], &vrfs[j], cut, &vrfs[k],
+							       &whole);
+				renumbered |= old;
+			}
+		}
+	return good && renumbered;
+}
+
 int main(int argc, char **argv)
 {
 	struct sockaddr_un addr = { .sun_family = AF_UNIX };
@@ -854,6 +948,7 @@ int main(int argc, char **argv)
 	result("the same with every name configured", every_two_worlds(true));
 	result("an inventory that breaks off anywhere between two worlds",
 	       every_broken_inventory());
+	result("two VRFs, and a zebra between two that names one no more", every_vrf());
 
 	close(listener);
 	unlink(addr.sun_path);
