@@ -362,6 +362,42 @@ def test_a_file_with_a_section_of_more_than_policy_is_refused():
     assert refusals(text)[0][2] == conffile.SECTION_NOT_POLICY
 
 
+def test_bgp_and_the_segments_join_the_services_of_the_section():
+    vpls = {"vpls": [{"name": "a"}]}
+    text = (
+        "interface bond1\n"
+        " evpn mh es-id 1\n"
+        " evpn mh es-df-pref 5\n"
+        "exit\n"
+        "router bgp 1\n"
+        " neighbor 10.0.0.2 remote-as 2\n"
+        "exit\n"
+        "interface bond1\n"
+        " evpn mh es-sys-mac 44:38:39:ff:ff:01\n"
+        " evpn mh es-df-pref 6\n"
+    )
+    new, fres = conffile.convert_text(
+        conffile.with_section(text, {"frr-services:services": vpls})
+    )
+    assert fres.refusals == []
+    assert new.startswith("interface bond1\nexit\ninterface bond1\n!\n! BGP is")
+    doc = conffile.split_section(new)[1]
+    assert vrf_entry(doc, "default")["neighbor"][0]["remote-as"] == 2
+    assert doc["frr-services:services"] == {
+        "vpls": [{"name": "a"}],
+        "ethernet-segment": [
+            {
+                "name": "bond1",
+                "esi": "03:44:38:39:ff:ff:01:00:00:01",
+                "interface": "bond1",
+                "df-election": {"preference": 6},
+            }
+        ],
+    }
+    # the numbers are those of the file as it was
+    assert fres.notes == ["3: evpn mh es-df-pref 5: dropped, line 10 replaces it"]
+
+
 def test_bgp_joins_the_route_maps_and_lists_of_the_section():
     rmap = {"frr-route-map:lib": {"route-map": [{"name": "M"}]}}
     head = "router bgp 1\n neighbor 10.0.0.2 remote-as 2\n neighbor 10.0.0.2 route-map M in\n"
@@ -1616,13 +1652,14 @@ def types(doc):
             "router bgp 1\n!\nrouter bgp 1 vrf red\n"
             " address-family ipv4 unicast\n  import vrf blue\n"
             " exit-address-family\nexit\n!\nrouter bgp 1 vrf blue\nexit\n",
-            {"default": None, "red": None, "blue": None},
+            {"default": None, "red": None, "blue": "tenant"},
         ),
     ],
 )
 def test_the_type_follows_the_bgp_of_the_entry(text, want):
     """A VPN family makes the entry an underlay, a leak with the VPN table a
-    tenant, both shared. An import from an instance needs no type."""
+    tenant, both shared. An import from an instance needs no type at the
+    importer. Its source gets an RD, which only a tenant has."""
     doc = doc_of(text)
     assert types(doc) == want
     for entry in doc["frr-vrf:vrf"]:

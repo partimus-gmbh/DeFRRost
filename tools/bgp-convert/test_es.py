@@ -1,0 +1,378 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# Copyright (c) 2026 Robin Christ for partimus GmbH
+"""
+The lines of an Ethernet segment at its interface: classic text in, entries
+of frr-services or a refusal out. No FRR, no daemon.
+
+    python3 -m pytest -q tools/bgp-convert/test_es.py
+"""
+
+import json
+import os
+import sys
+
+import pytest
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+import classic  # noqa: E402
+import conffile  # noqa: E402
+import es  # noqa: E402
+
+MAC = "44:38:39:ff:ff:01"
+ESI = "03:44:38:39:ff:ff:01:00:00:01"
+TYPE0 = "00:11:22:33:44:55:66:77:88:99"
+PAIR = [" evpn mh es-id 1", " evpn mh es-sys-mac " + MAC]
+
+
+def block(name, *lines):
+    return "\n".join(["interface " + name, *lines, "exit", "!"]) + "\n"
+
+
+def convert(text):
+    "(the text converted, its section, the notes) of a file that is taken."
+    new, fres = conffile.convert_text(text)
+    assert fres.refusals == [], fres.refusals
+    assert new is not None
+    section = conffile.split_section(new)[1]
+    # nothing is left to do
+    again, fres2 = conffile.convert_text(new)
+    assert again is None and fres2.ok and not fres2.notes
+    return new, section, fres.notes
+
+
+def entries(text):
+    "The entries of a file whose lines all come back in them."
+    _, section, notes = convert(text)
+    assert notes == []
+    return section[es.TOP][es.LIST]
+
+
+def refused(text):
+    "[(line number, reason)] of a file that is refused, with its lines named."
+    new, fres = conffile.convert_text(text)
+    assert new is None
+    lines = text.splitlines()
+    for lineno, line, _, _ in fres.refusals:
+        assert lines[lineno - 1].strip().startswith(line.split()[0])
+    return [(lineno, reason) for lineno, _, reason, _ in fres.refusals]
+
+
+def with_entries(text, *held, **more):
+    doc = {es.TOP: dict(more, **{es.LIST: list(held)})}
+    return conffile.with_section(text, doc)
+
+
+# ---------------------------------------------------------------- the entry
+
+
+@pytest.mark.parametrize(
+    "lines, esi",
+    [
+        (PAIR, ESI),
+        (PAIR[::-1], ESI),
+        (
+            [" evpn mh es-id 3883244", " evpn mh es-sys-mac 02:00:5E:9E:E2:0D"],
+            "03:02:00:5e:9e:e2:0d:3b:40:ec",
+        ),
+        (
+            [" evpn mh es-id 16777215", " evpn mh es-sys-mac " + MAC],
+            "03:44:38:39:ff:ff:01:ff:ff:ff",
+        ),
+        ([" evpn mh es-id " + TYPE0], TYPE0),
+        (
+            [" evpn mh es-id 00:AA:BB:CC:DD:EE:FF:01:02:03"],
+            "00:aa:bb:cc:dd:ee:ff:01:02:03",
+        ),
+    ],
+)
+def test_the_esi_is_the_one_zebra_made(lines, esi):
+    assert entries(block("bond1", *lines)) == [
+        {"name": "bond1", "esi": esi, "interface": "bond1"}
+    ]
+
+
+@pytest.mark.parametrize("pref", [1, 32767, 50000, 65535])
+def test_a_preference_of_the_file_is_written(pref):
+    (entry,) = entries(block("bond1", *PAIR, " evpn mh es-df-pref %d" % pref))
+    assert entry["df-election"] == {"preference": pref}
+
+
+def test_the_other_lines_stay_byte_for_byte():
+    text = (
+        "hostname r1\n!\n\n"
+        "interface bond1\n"
+        " description  two  spaces \n"
+        " evpn mh es-id 1\n"
+        " evpn mh bypass\n"
+        " evpn mh es-sys-mac 44:38:39:ff:ff:01\n"
+        " evpn mh uplink\n"
+        "exit\n"
+        "evpn mh startup-delay 5\n"
+        "ip route 10.0.0.0/8 blackhole"
+    )
+    new, _, _ = convert(text)
+    kept = "".join(
+        l for l in text.splitlines(True) if "es-id" not in l and "sys-mac" not in l
+    )
+    assert new.startswith(kept + "\n" + conffile.SERVICES_NOTE + conffile.DIVIDER)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "",
+        "hostname r1\ninterface eth0\n evpn mh uplink\n",
+        conffile.with_section("hostname r1\n", {es.TOP: {"vpls": [{"name": "a"}]}}),
+    ],
+)
+def test_a_file_without_the_lines_is_not_changed(text):
+    new, fres = conffile.convert_text(text)
+    assert new is None and fres.ok and fres.notes == []
+
+
+# ------------------------------------------------- what an interface has
+
+
+def test_two_blocks_are_one_interface():
+    text = (
+        block("bond1", PAIR[0])
+        + block("eth0", " mtu 9000")
+        + block("bond1 vrf RED", PAIR[1])
+    )
+    assert entries(text) == [{"name": "bond1", "esi": ESI, "interface": "bond1"}]
+
+
+@pytest.mark.parametrize(
+    "lines, esi, notes",
+    [
+        # a later line replaces an earlier one
+        ([" evpn mh es-id 7", *PAIR], ESI, [(2, es.REPLACED % 3)]),
+        # the whole ESI ends the pair, and a part of the pair the whole ESI
+        (
+            [*PAIR, " evpn mh es-id " + TYPE0],
+            TYPE0,
+            [(2, es.REPLACED % 4), (3, es.REPLACED % 4)],
+        ),
+        ([" evpn mh es-id " + TYPE0, *PAIR], ESI, [(2, es.REPLACED % 3)]),
+        # a no takes away what is there, with a value or without one
+        (
+            [*PAIR, " no evpn mh es-id", " evpn mh es-id 1"],
+            ESI,
+            [(2, es.REPLACED % 4), (4, es.TAKEN_AWAY)],
+        ),
+        (
+            [" evpn mh es-id " + TYPE0, " no evpn mh es-sys-mac 00:00:00:00:00:01"],
+            TYPE0,
+            [(3, es.TAKEN_AWAY)],
+        ),
+        (
+            [*PAIR, " evpn mh es-df-pref 5", " no evpn mh es-df-pref 5"],
+            ESI,
+            [(4, es.REPLACED % 5), (5, es.TAKEN_AWAY)],
+        ),
+    ],
+)
+def test_the_lines_in_their_order(lines, esi, notes):
+    text = block("bond1", *lines)
+    _, section, got = convert(text)
+    assert section[es.TOP][es.LIST] == [
+        {"name": "bond1", "esi": esi, "interface": "bond1"}
+    ]
+    raw = text.splitlines()
+    assert got == ["%d: %s: %s" % (n, raw[n - 1].strip(), why) for n, why in notes]
+
+
+# --------------------------------------------------------- lines without entry
+
+
+@pytest.mark.parametrize(
+    "name, lines, note",
+    [
+        ("bond1", [PAIR[0]], es.NO_SEGMENT % es.WHY_HALF),
+        ("bond1", [PAIR[1]], es.NO_SEGMENT % es.WHY_HALF),
+        ("bond1", [PAIR[0], " evpn mh es-df-pref 5"], es.NO_SEGMENT % es.WHY_HALF),
+        ("bond1", [" evpn mh es-df-pref 5"], es.NO_SEGMENT % es.WHY_NO_ID),
+        ("bond1", [" evpn mh es-id " + es.ZERO], es.NO_SEGMENT % es.WHY_ZERO),
+        (
+            "bond1",
+            [PAIR[0], " evpn mh es-sys-mac 00:00:00:00:00:00"],
+            es.NO_SEGMENT % es.WHY_ZERO,
+        ),
+        ("a/b", PAIR, es.NO_SEGMENT % es.WHY_IFNAME),
+        ("..", PAIR, es.NO_SEGMENT % es.WHY_IFNAME),
+        ("bond567890123456", PAIR, es.NO_SEGMENT % es.WHY_IFNAME),
+        ("bönd567890123456", PAIR, es.NO_SEGMENT % es.WHY_IFNAME),
+        ("bönd1", PAIR, es.HAD_SEGMENT % es.WHY_ASCII),
+        ("bond1", [" evpn mh es-id " + es.ONES.upper()], es.HAD_SEGMENT % es.WHY_ONES),
+    ],
+)
+def test_lines_that_make_no_entry_are_dropped_with_a_note(name, lines, note):
+    text = block(name, *lines)
+    new, section, notes = convert(text)
+    assert section is None
+    assert new == block(name)
+    assert notes == [
+        "%d: %s: %s" % (n, line.strip(), note) for n, line in enumerate(lines, 2)
+    ]
+
+
+def test_fifteen_characters_are_a_device():
+    (entry,) = entries(block("bond56789012345", *PAIR))
+    assert entry["interface"] == "bond56789012345"
+
+
+# ------------------------------------------------------------------- refusals
+
+
+def test_one_esi_at_two_interfaces_is_refused_with_both():
+    text = block("bond1", *PAIR) + block("bond2", " evpn mh es-id " + ESI.upper())
+    assert refused(text) == [
+        (2, es.TWO_PORTS % ("interface bond2", ESI, 7)),
+        (7, es.TWO_PORTS % ("interface bond1", ESI, 2)),
+    ]
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        " evpn mh es-id 0",
+        " evpn mh es-id 16777216",
+        " evpn mh es-id 00:11",
+        " evpn mh es-id",
+        " evpn mh es-id 1 2",
+        " evpn mh es-sys-mac 44:38:39",
+        " evpn mh es-df-pref 0",
+        " evpn mh es-df-pref 65536",
+        " evpn mh es-df-pref x",
+    ],
+)
+def test_a_value_that_no_command_took_is_refused(line):
+    assert refused(block("bond1", line)) == [(2, es.NO_VALUE)]
+
+
+def test_a_line_outside_of_an_interface_is_refused():
+    assert refused(block("bond1") + PAIR[0] + "\n") == [(4, es.OUTSIDE)]
+
+
+# ---------------------------------------------------------------- the section
+
+
+HELD = {"name": "x", "esi": TYPE0, "interface": "bond9"}
+
+
+def test_the_entries_join_the_services_of_the_section():
+    more = {
+        "evpn": {"rt2-irb-model": {"send": "symmetric"}},
+        "domain": [{"name": "dc"}],
+        "vpls": [{"name": "a"}, {"name": "b"}],
+    }
+    text = with_entries(block("bond1", *PAIR), HELD, **more)
+    _, section, notes = convert(text)
+    assert notes == []
+    services = section[es.TOP]
+    assert services.pop(es.LIST) == [
+        HELD,
+        {"name": "bond1", "esi": ESI, "interface": "bond1"},
+    ]
+    assert services == more
+    # in the order they had
+    assert list(services) == ["evpn", "domain", "vpls"]
+
+
+@pytest.mark.parametrize("body", ["", "{}", "{ }\n"])
+def test_an_empty_section_gets_the_services(body):
+    text = block("bond1", *PAIR) + conffile.DIVIDER + "\n" + body
+    _, section, _ = convert(text)
+    assert list(section) == [es.TOP]
+
+
+def test_the_other_members_of_the_section_stay_byte_for_byte():
+    members = '{ "frr-vrf:vrf" :[ {"name":"default"} ],\n\n "frr-bfd:bfdd":{}'
+    text = block("bond1", *PAIR) + conffile.DIVIDER + "\n" + members + " }\n"
+    new, section, _ = convert(text)
+    assert members + "," in new
+    assert list(section) == ["frr-vrf:vrf", "frr-bfd:bfdd", es.TOP]
+    # and with the services between them
+    members = [' "frr-vrf:vrf" :[ {"name":"default"} ]', ' "frr-bfd:bfdd":{}\n}\n']
+    text = (
+        block("bond1", *PAIR)
+        + conffile.DIVIDER
+        + "\n{%s, %s: {}, %s" % (members[0], json.dumps(es.TOP), members[1])
+    )
+    new, section, _ = convert(text)
+    assert members[0] in new and new.endswith("," + " " + members[1])
+    assert list(section) == ["frr-vrf:vrf", es.TOP, "frr-bfd:bfdd"]
+
+
+def test_an_entry_of_the_section_that_is_the_segment():
+    held = {"name": "x", "esi": ESI.upper(), "interface": "bond1"}
+    text = with_entries(block("bond1", *PAIR), held)
+    _, section, notes = convert(text)
+    assert section[es.TOP][es.LIST] == [held]
+    assert [n.split(": ", 2)[2] for n in notes] == [es.SAME % "x"] * 2
+
+
+@pytest.mark.parametrize(
+    "held, words",
+    [
+        ({"name": "x", "esi": ESI, "interface": "bond2"}, ("ESI", "interface")),
+        ({"name": "x", "esi": ESI}, ("ESI", "interface")),
+        ({"name": "x", "esi": TYPE0, "interface": "bond1"}, ("interface", "ESI")),
+    ],
+)
+def test_an_entry_of_the_section_that_contradicts_the_lines_is_refused(held, words):
+    text = with_entries(block("bond1", *PAIR), held)
+    assert refused(text) == [(2, es.IN_SECTION % (("x",) + words))]
+
+
+@pytest.mark.parametrize("services", [[], {es.LIST: {}}, {es.LIST: [1]}])
+def test_a_section_without_room_for_the_list_is_refused(services):
+    text = conffile.with_section(block("bond1", *PAIR), {es.TOP: services, "a:b": {}})
+    assert refused(text) == [(2, es.NOT_A_LIST)]
+
+
+def test_a_section_that_is_no_json_is_refused():
+    text = block("bond1", *PAIR) + conffile.DIVIDER + "\n{ nothing\n"
+    assert refused(text) == [(6, classic.SECTION_NOT_JSON)]
+
+
+# ------------------------------------------------------------------ the names
+
+
+def named(*ports, held=()):
+    "{interface: name of its entry} of a file with a segment at each port."
+    text = "".join(
+        block(port, " evpn mh es-id 00:11:22:33:44:55:66:77:88:%02x" % n)
+        for n, port in enumerate(ports, 1)
+    )
+    held = [
+        {"name": name, "esi": "00:%s:%02x" % (":".join(["22"] * 8), n)}
+        for n, name in enumerate(held)
+    ]
+    got = entries(with_entries(text, *held) if held else text)
+    return {e["interface"]: e["name"] for e in got if "interface" in e}
+
+
+@pytest.mark.parametrize(
+    "ports, held, names",
+    [
+        (["bond1"], [], ["bond1"]),
+        (["bond@1"], [], ["bond-1"]),
+        (["_b"], [], ["es_b"]),
+        (["@b"], [], ["es-b"]),
+        (["bond1.10"], [], ["bond1.10"]),
+        # the valid name keeps it, wherever it is in the file
+        (["bond@1", "bond-1"], [], ["bond-1-2", "bond-1"]),
+        (["bond-1", "bond@1"], [], ["bond-1", "bond-1-2"]),
+        (["bond@1", "bond+1", "bond-1"], [], ["bond-1-2", "bond-1-3", "bond-1"]),
+        (["bond@1", "bond-1", "bond-1-2"], [], ["bond-1-3", "bond-1", "bond-1-2"]),
+        # an entry of the section has its name already
+        (["bond1"], ["bond1"], ["bond1-2"]),
+        (["bond1", "bond1-2"], ["bond1"], ["bond1-3", "bond1-2"]),
+        (["bond@1"], ["bond-1", "bond-1-2"], ["bond-1-3"]),
+    ],
+)
+def test_the_name_of_an_entry(ports, held, names):
+    assert named(*ports, held=held) == dict(zip(ports, names))

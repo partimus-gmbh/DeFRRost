@@ -6325,6 +6325,11 @@ const struct frr_yang_module_info frr_vrf_zebra_info = {
 	},
 };
 
+/* no part of an Ethernet segment is built: an entry does not pass the check of the candidate */
+static void zsvc_segment_finish(struct nb_cb_apply_finish_args *args)
+{
+}
+
 const struct frr_yang_module_info frr_services_info = {
 	.name = "frr-services",
 	/* Also for commits made in zebra directly. */
@@ -6340,6 +6345,11 @@ const struct frr_yang_module_info frr_services_info = {
 		{
 			.xpath = SVC "/domain",
 			.cbs.apply_finish = zsvc_domain_finish,
+			.cbs.flags = F_NB_CB_FINISH_OBJECT,
+		},
+		{
+			.xpath = SVC "/ethernet-segment",
+			.cbs.apply_finish = zsvc_segment_finish,
 			.cbs.flags = F_NB_CB_FINISH_OBJECT,
 		},
 		{

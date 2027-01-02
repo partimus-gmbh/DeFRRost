@@ -11,7 +11,8 @@ is what is committed and reviewed. Nothing of it runs in a test. A line it
 cannot map refuses the whole file, with the line and the reason, and a
 suite with a refused file is left as it is.
 
-  convert.py file FILE                print FILE converted, and on standard
+  convert.py file FILE                print FILE converted, its BGP and its
+                                      Ethernet segments, and on standard
                                       error what was dropped
   convert.py bfd [--write] [--report FILE] [--validate YANGDIR[:YANGDIR...]]
                  TOPOTESTS [SUITE...]

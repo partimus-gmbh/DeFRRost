@@ -79,6 +79,12 @@ module frr-services {
      (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
      OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.";
 
+  revision 2026-12-24 {
+    description
+      "ethernet-segment: the Ethernet segments of this node, each with
+       its ESI, the interface it is attached to and its preference in
+       the election. No daemon applies them yet, so an entry is refused.";
+  }
   revision 2026-12-23 {
     description
       "undeclared-vni: the VNIs of the kernel's VXLAN devices that
@@ -1197,6 +1203,68 @@ module frr-services {
               "This node sends Ethernet A-D per EVI routes for its
                segments. Unset: enable.";
           }
+        }
+      }
+    }
+
+    list ethernet-segment {
+      key "name";
+      description
+        "An Ethernet segment of EVPN multihoming (RFC 7432): what this
+         node shares with others that are connected to the same hosts.
+         All of them configure the segment with the same ESI. Two
+         entries with one ESI or with one interface are refused.";
+
+      leaf name {
+        type frr-vrf:name-type;
+        description
+          "Name of the segment, unique on this node. Nothing reads a
+           meaning into it, it can be another one on each node.";
+      }
+
+      leaf esi {
+        type yang:hex-string {
+          length "29";
+        }
+        must ". != '00:00:00:00:00:00:00:00:00:00'" {
+          error-message
+            "the ESI of zeros means no Ethernet segment, RFC 7432 section 5";
+        }
+        must ". != 'ff:ff:ff:ff:ff:ff:ff:ff:ff:ff'" {
+          error-message
+            "the ESI of all ones is reserved, RFC 7432 section 5";
+        }
+        mandatory true;
+        description
+          "Ethernet segment identifier, ten octets. Octets 2 to 7 are the
+           route target by which the nodes of the segment find each
+           other.";
+      }
+
+      choice attachment {
+        description
+          "Where the segment is attached. Without a case it is attached
+           nowhere: it is configured and not announced.";
+        case interface {
+          leaf interface {
+            type frr-vrf:linux-ifname;
+            description
+              "The bond of the segment, by the name of its device. The
+               device can come later. One that is no bond is not
+               attached.";
+          }
+        }
+      }
+
+      container df-election {
+        description
+          "The election of the node that forwards broadcast, unknown and
+           multicast frames to the segment.";
+        leaf preference {
+          type uint16;
+          default "32767";
+          description
+            "The node with the highest preference forwards (RFC 9785).";
         }
       }
     }

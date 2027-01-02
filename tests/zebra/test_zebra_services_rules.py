@@ -10,7 +10,12 @@ class TestZebraServicesRules(frrtest.TestMultiOut):
 
 
 # the rows of zebra/zebra_services_model.c that are not built, in table order
-NOT_BUILT = []
+NOT_BUILT = [
+    "ethernet-segment",
+    "ethernet-segment/esi",
+    "ethernet-segment/interface",
+    "ethernet-segment/df-election/preference",
+]
 
 CASES = [
     "table: every node of configuration below the EVPN parts is in exactly one row",
@@ -42,6 +47,23 @@ CASES += [
     "one VNI: VNI 4001 as the L3VNI of two tenants",
     "one VNI: VNI 100 as two bridge domains",
     "VNIs: an L3VNI other than the VNIs of the bridge domains passes",
+    "segment: an interface that is not named as the entry",
+    "segment: a name of 15 characters, no device of it has to be there",
+    "segment: a device can have a name that no entry can",
+    "segment: two entries without an interface",
+    "segment: two entries, each named as the interface of the other",
+    "segment: one without its ESI",
+    "segment: the ESI of zeros",
+    "segment: the ESI of all ones",
+    "segment: the ESI of all ones in capitals",
+    "segment: an ESI of nine octets",
+    "segment: an ESI of eleven octets",
+    "segment: an interface name of 16 characters",
+    "segment: an interface name with a slash",
+    "segment: an interface name of two dots",
+    "segment: one ESI at two entries, in the order of their names",
+    "segment: one ESI in both cases of letters",
+    "segment: one interface at two entries",
 ]
 
 CASES += [

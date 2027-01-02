@@ -448,6 +448,7 @@ def test_an_import_at_run_time_writes_the_rd_of_its_source_in_the_same_edit():
                 },
                 {
                     "name": "b",
+                    "type": "tenant",
                     "frr-bgp:bgp": {
                         "address-family": {
                             "ipv4-unicast": {
