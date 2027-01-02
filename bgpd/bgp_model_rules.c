@@ -3251,9 +3251,27 @@ const struct lyd_node *bgp_model_underlay_bgp(const struct lyd_node *node)
 	return vrf ? bgp_model_tenant_bgp(vrf) : NULL;
 }
 
+/* Whether the vrf entry of inst (the BGP of an entry) is of type one or two. */
+static bool instance_type_is(const struct lyd_node *inst, const char *one, const char *two)
+{
+	const struct lyd_node *vrf = lyd_parent(inst);
+	const char *type = yang_dnode_exists(vrf, "type") ? yang_dnode_get_string(vrf, "type")
+							  : "plain";
+
+	return !strcmp(type, one) || !strcmp(type, two);
+}
+
 bool bgp_model_is_underlay(const struct lyd_node *inst)
 {
 	if (!strcmp(inst->schema->name, "view"))
+		return false;
+	/*
+	 * The model lets a domain name an entry of these types alone, so an
+	 * entry of another type has the answer in itself. The domain and the
+	 * entry it names are found by a walk over the top level of the tree,
+	 * which a tenant must not cost.
+	 */
+	if (!is_vrf_default(lyd_parent(inst)) && !instance_type_is(inst, "underlay", "shared"))
 		return false;
 	return lyd_parent(inst) == bgp_model_underlay(inst);
 }
@@ -3409,6 +3427,19 @@ static const struct lyd_node *tree_first(const struct lyd_node *node)
 	return lyd_first_sibling(node);
 }
 
+/* For bgp_model_tenant_steps() and bgp_model_tenant_looks(). */
+static size_t tenant_steps, tenant_looks;
+
+size_t bgp_model_tenant_steps(void)
+{
+	return tenant_steps;
+}
+
+size_t bgp_model_tenant_looks(void)
+{
+	return tenant_looks;
+}
+
 const struct lyd_node *bgp_model_tenant_next(const struct lyd_node *root, const struct lyd_node *at)
 {
 	const struct lyd_node *entry;
@@ -3418,8 +3449,10 @@ const struct lyd_node *bgp_model_tenant_next(const struct lyd_node *root, const 
 	else
 		entry = root ? tree_first(root) : NULL;
 	for (; entry; entry = entry->next)
-		if (is_vrf_entry(entry))
+		if (is_vrf_entry(entry)) {
+			tenant_steps++;
 			return entry;
+		}
 	return NULL;
 }
 
@@ -3432,6 +3465,7 @@ const struct lyd_node *bgp_model_vrf_named(const struct lyd_node *node, const ch
 
 	if (!first || !quote)
 		return NULL;
+	tenant_looks++;
 	snprintfrr(keys, sizeof(keys), "[name=%c%s%c]", quote, name, quote);
 	if (lyd_find_sibling_val(first, first->schema, keys, 0, &match) != LY_SUCCESS)
 		return NULL;
@@ -4028,33 +4062,68 @@ enum bgp_model_evpn_nh bgp_model_vpn_evpn_nh(const struct lyd_node *entry)
 		       : BGP_MODEL_EVPN_NH_SOURCE_INSTANCE;
 }
 
-/* inst names key in an entry of family. */
-static bool vpn_names(const struct lyd_node *inst, const char *family, const char *key)
-{
-	const struct lyd_node *vpn = vpn_leaking_of(inst, family);
-	const struct lyd_node *entry;
+struct bgp_model_vpn_sources {
+	/* for each family of vpn_families the keys its entries name, sorted (a darr) */
+	const char **keys[array_size(vpn_families)];
+};
 
-	if (!vpn)
-		return false;
-	LY_LIST_FOR (lyd_child(vpn), entry)
-		if (is_named(entry, "import-from-instance") &&
-		    !strcmp(yang_dnode_get_string(entry, "instance"), key))
-			return true;
+static int vpn_key_cmp(const void *a, const void *b)
+{
+	return strcmp(*(const char *const *)a, *(const char *const *)b);
+}
+
+struct bgp_model_vpn_sources *bgp_model_vpn_sources_new(const struct lyd_node *root)
+{
+	struct bgp_model_vpn_sources *sources = XCALLOC(MTYPE_TMP, sizeof(*sources));
+	const struct lyd_node *vrf, *bgp, *vpn, *entry;
+	const char *key;
+	size_t f;
+
+	for (vrf = bgp_model_tenant_next(root, NULL); vrf; vrf = bgp_model_tenant_next(root, vrf)) {
+		bgp = bgp_model_tenant_bgp(vrf);
+		for (f = 0; bgp && f < array_size(vpn_families); f++) {
+			vpn = vpn_leaking_of(bgp, vpn_families[f]);
+			if (!vpn)
+				continue;
+			LY_LIST_FOR (lyd_child(vpn), entry) {
+				if (!is_named(entry, "import-from-instance"))
+					continue;
+				key = yang_dnode_get_string(entry, "instance");
+				/* one that names itself is refused, it is no importer of itself */
+				if (strcmp(key, bgp_model_instance_key(bgp)))
+					*darr_append(sources->keys[f]) = key;
+			}
+		}
+	}
+	for (f = 0; f < array_size(vpn_families); f++)
+		if (sources->keys[f])
+			qsort(sources->keys[f], darr_len(sources->keys[f]),
+			      sizeof(*sources->keys[f]), vpn_key_cmp);
+	return sources;
+}
+
+bool bgp_model_vpn_sources_has(const struct bgp_model_vpn_sources *sources, const char *family,
+			       const char *key)
+{
+	size_t f;
+
+	for (f = 0; f < array_size(vpn_families); f++)
+		if (!strcmp(vpn_families[f], family))
+			return sources->keys[f] &&
+			       bsearch(&key, sources->keys[f], darr_len(sources->keys[f]),
+				       sizeof(*sources->keys[f]), vpn_key_cmp);
 	return false;
 }
 
-bool bgp_model_vpn_imported(const struct lyd_node *root, const char *family, const char *key)
+void bgp_model_vpn_sources_free(struct bgp_model_vpn_sources **sources)
 {
-	const struct lyd_node *vrf, *bgp;
+	size_t f;
 
-	/* an instance that names itself is refused, it is no importer of itself */
-	for (vrf = bgp_model_tenant_next(root, NULL); vrf; vrf = bgp_model_tenant_next(root, vrf)) {
-		bgp = bgp_model_tenant_bgp(vrf);
-		if (bgp && strcmp(key, yang_dnode_get_string(vrf, "name")) &&
-		    vpn_names(bgp, family, key))
-			return true;
-	}
-	return false;
+	if (!*sources)
+		return;
+	for (f = 0; f < array_size(vpn_families); f++)
+		darr_free((*sources)->keys[f]);
+	XFREE(MTYPE_TMP, *sources);
 }
 
 /*
@@ -4095,17 +4164,19 @@ static const struct lyd_node *vpn_leaking_node(const struct lyd_node *vpn, bool 
  * instance with BGP; then, where the family imports or another instance
  * imports it, no node of the leaking with the VPN table (of an importer
  * that is no source the RD and export route targets too, which would leak
- * nothing); then a source has its RD.
+ * nothing); then a source has its RD. sources: of the tree of inst.
  */
-static int vpn_import_family_validate(const struct lyd_node *tree, const struct lyd_node *inst,
-				      const char *family, char *errmsg, size_t errmsg_len)
+static int vpn_import_family_validate(const struct bgp_model_vpn_sources *sources,
+				      const struct lyd_node *inst, const char *family,
+				      char *errmsg, size_t errmsg_len)
 {
 	const struct lyd_node *vpn = vpn_leaking_of(inst, family);
 	const char *key = bgp_model_instance_key(inst);
 	const struct lyd_node *entry, *node = NULL;
 	char xpath[XPATH_MAXLEN];
 	const char *text = NULL;
-	bool imports = false, source;
+	bool source = bgp_model_vpn_sources_has(sources, family, key);
+	bool imports = false;
 	struct bgp_model_rd rd;
 
 	if (vpn)
@@ -4122,7 +4193,6 @@ static int vpn_import_family_validate(const struct lyd_node *tree, const struct 
 				break;
 			}
 		}
-	source = bgp_model_vpn_imported(tree, family, key);
 	if (!text && (imports || source) && vpn) {
 		node = vpn_leaking_node(vpn, !source);
 		if (node)
@@ -4157,6 +4227,7 @@ static int vpn_import_family_validate(const struct lyd_node *tree, const struct 
  */
 static int vpn_import_validate(const struct lyd_node *tree, char *errmsg, size_t errmsg_len)
 {
+	struct bgp_model_vpn_sources *sources = bgp_model_vpn_sources_new(tree);
 	const struct lyd_node *vrf, *bgp;
 	int ret = NB_OK;
 	size_t f;
@@ -4165,20 +4236,11 @@ static int vpn_import_validate(const struct lyd_node *tree, char *errmsg, size_t
 	     vrf = bgp_model_tenant_next_bgp(tree, vrf)) {
 		bgp = bgp_model_tenant_bgp(vrf);
 		for (f = 0; ret == NB_OK && f < array_size(vpn_families); f++)
-			ret = vpn_import_family_validate(tree, bgp, vpn_families[f], errmsg,
+			ret = vpn_import_family_validate(sources, bgp, vpn_families[f], errmsg,
 							 errmsg_len);
 	}
+	bgp_model_vpn_sources_free(&sources);
 	return ret;
-}
-
-/* Whether the vrf entry of inst (the BGP of an entry) is of type one or two. */
-static bool instance_type_is(const struct lyd_node *inst, const char *one, const char *two)
-{
-	const struct lyd_node *vrf = lyd_parent(inst);
-	const char *type = yang_dnode_exists(vrf, "type") ? yang_dnode_get_string(vrf, "type")
-							  : "plain";
-
-	return !strcmp(type, one) || !strcmp(type, two);
 }
 
 /*

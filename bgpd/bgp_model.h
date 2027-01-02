@@ -544,7 +544,11 @@ extern unsigned int bgp_model_instance_kind(const struct lyd_node *inst);
  */
 extern const struct lyd_node *bgp_model_underlay(const struct lyd_node *node);
 extern const struct lyd_node *bgp_model_underlay_bgp(const struct lyd_node *node);
-/* Whether inst (as bgp_model_instance_kind()) is the BGP of the underlay vrf. */
+/*
+ * Whether inst (as bgp_model_instance_kind()) is the BGP of the underlay vrf.
+ * Asked for every instance: one of type plain or tenant has the answer in its
+ * own entry.
+ */
 extern bool bgp_model_is_underlay(const struct lyd_node *inst);
 
 /*
@@ -779,6 +783,18 @@ extern const struct lyd_node *bgp_model_tenant_bgp(const struct lyd_node *vrf);
 extern const struct lyd_node *bgp_model_tenant_next(const struct lyd_node *root,
 						    const struct lyd_node *at);
 /*
+ * The vrf entries bgp_model_tenant_next() has returned since the start, every
+ * walk of the model below it included. For the unit test that a check of a
+ * candidate and a commit cost a number of walks, not one for each entry.
+ */
+extern size_t bgp_model_tenant_steps(void);
+/*
+ * The searches of a vrf entry by its name since the start
+ * (bgp_model_vrf_named()): libyang has no table of the top level of a tree,
+ * so each is a walk over it as well. For the same unit test.
+ */
+extern size_t bgp_model_tenant_looks(void);
+/*
  * The vrf entry a bridge domain (vpls) is routed in: the one its vrf names.
  * NULL where it names none (layer 2 only) and where the tree has no such
  * entry.
@@ -989,10 +1005,13 @@ extern bool bgp_evpn_primary_ip_usable(const struct ipaddr *ip);
  * node of the tree, writes it (NULL: none, the instance ends or leaks
  * nothing), through the transition the classic commands use
  * (bgp_vpn_policy_apply()); of the default instance also retain-all-vpn-routes
- * of its VPN families. Called inside the leak hold of the apply.
+ * of its VPN families. sources: of the tree of inst
+ * (bgp_model_vpn_sources_new()). Called inside the leak hold of the apply.
  */
 struct bgp;
-extern void bgp_model_vpn_apply(struct bgp *bgp, const struct lyd_node *inst);
+struct bgp_model_vpn_sources;
+extern void bgp_model_vpn_apply(struct bgp *bgp, const struct lyd_node *inst,
+				const struct bgp_model_vpn_sources *sources);
 
 /*
  * The import between instances (vpn-leaking/import-from-instance below
@@ -1007,10 +1026,9 @@ extern void bgp_model_vpn_apply(struct bgp *bgp, const struct lyd_node *inst);
  * bgp_model_instance_key(): the key that names inst (the BGP of a vrf entry)
  * in an entry: its vrf entry's name.
  *
- * bgp_model_vpn_imported(): an instance of the tree of root (the BGP of an
- * vrf entry) names key in an entry of family
- * ("ipv4-unicast", "ipv6-unicast"): the instance of key is a source of
- * that family.
+ * An instance is a source of a family ("ipv4-unicast", "ipv6-unicast") where
+ * another instance of the tree names its key in an entry of that family
+ * (bgp_model_vpn_sources_new()).
  */
 extern const char *bgp_model_vpn_import_vrf(const struct lyd_node *entry);
 /*
@@ -1030,8 +1048,19 @@ enum bgp_model_evpn_nh {
 extern enum bgp_model_evpn_nh bgp_model_vpn_evpn_nh(const struct lyd_node *entry);
 extern enum bgp_model_evpn_nh bgp_model_vpn_family_evpn_nh(const struct lyd_node *vpn);
 extern const char *bgp_model_instance_key(const struct lyd_node *inst);
-extern bool bgp_model_vpn_imported(const struct lyd_node *root, const char *family,
-				   const char *key);
+/*
+ * The sources of a tree (root: any node of it), of both families, gathered
+ * in one walk over its vrf entries. bgp_model_vpn_sources_has(): whether the
+ * instance of key is a source of family, in log time. Whom an instance is
+ * imported by is a question about the whole tree, so a pass over the
+ * instances gathers the answers once. The keys are the tree's own strings:
+ * the pass that gathers them frees them before the tree changes or ends, and
+ * keeps them for no other tree.
+ */
+extern struct bgp_model_vpn_sources *bgp_model_vpn_sources_new(const struct lyd_node *root);
+extern bool bgp_model_vpn_sources_has(const struct bgp_model_vpn_sources *sources,
+				      const char *family, const char *key);
+extern void bgp_model_vpn_sources_free(struct bgp_model_vpn_sources **sources);
 
 /*
  * The refusals of the import between instances, behind the path of the

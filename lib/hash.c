@@ -21,7 +21,9 @@ DEFINE_MTYPE_STATIC(LIB, HASH_BUCKET, "Hash Bucket");
 DEFINE_MTYPE_STATIC(LIB, HASH_INDEX, "Hash Index");
 
 static pthread_mutex_t _hashes_mtx = PTHREAD_MUTEX_INITIALIZER;
-static struct list *_hashes;
+DECLARE_DLIST(hash_tables, struct hash, table_item);
+/* a table is taken off without a look at the others: many live for one pass only */
+static struct hash_tables_head _hashes = INIT_DLIST(_hashes);
 
 struct hash *hash_create_size(unsigned int size,
 			      unsigned int (*hash_key)(const void *),
@@ -42,10 +44,7 @@ struct hash *hash_create_size(unsigned int size,
 	hash->stats.empty = hash->size;
 
 	frr_with_mutex (&_hashes_mtx) {
-		if (!_hashes)
-			_hashes = list_new();
-
-		listnode_add(_hashes, hash);
+		hash_tables_add_tail(&_hashes, hash);
 	}
 
 	return hash;
@@ -300,12 +299,7 @@ void hash_clean(struct hash *hash, void (*free_func)(void *))
 static void hash_free(struct hash *hash)
 {
 	frr_with_mutex (&_hashes_mtx) {
-		if (_hashes) {
-			listnode_delete(_hashes, hash);
-			if (_hashes->count == 0) {
-				list_delete(&_hashes);
-			}
-		}
+		hash_tables_del(&_hashes, hash);
 	}
 
 	XFREE(MTYPE_HASH, hash->name);
@@ -351,7 +345,7 @@ DEFUN_NOSH(show_hash_stats,
            "Statistics about hash tables\n")
 {
 	struct hash *h;
-	struct listnode *ln;
+	size_t allocated;
 	struct ttable *tt = ttable_new(&ttable_styles[TTSTYLE_BLANK]);
 
 	ttable_add_row(tt, "Hash table|Buckets|Entries|Empty|LF|SD|FLF|SD");
@@ -398,14 +392,15 @@ DEFUN_NOSH(show_hash_stats,
 	long double ssq;  // ssq casted to long double
 
 	pthread_mutex_lock(&_hashes_mtx);
-	if (!_hashes) {
+	allocated = hash_tables_count(&_hashes);
+	if (!allocated) {
 		pthread_mutex_unlock(&_hashes_mtx);
 		ttable_del(tt);
 		vty_out(vty, "No hash tables in use.\n");
 		return CMD_SUCCESS;
 	}
 
-	for (ALL_LIST_ELEMENTS_RO(_hashes, ln, h)) {
+	frr_each (hash_tables, &_hashes, h) {
 		if (!h->name)
 			continue;
 
@@ -437,7 +432,7 @@ DEFUN_NOSH(show_hash_stats,
 	vty_out(vty, "%s%s\n", header, frr_protonameinst);
 	vty_out(vty, "%s\n", underln);
 
-	vty_out(vty, "# allocated: %d\n", _hashes->count);
+	vty_out(vty, "# allocated: %zu\n", allocated);
 	vty_out(vty, "# named:     %d\n\n", tt->nrows - 1);
 
 	if (tt->nrows > 1) {

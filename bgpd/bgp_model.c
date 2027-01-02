@@ -1611,6 +1611,8 @@ static bool tenant_stays(const struct bgp_model_tenant_index *old,
  */
 struct bgp_model_change {
 	struct bgp_model_tenant_index *old_idx, *new_idx;
+	/* whom an instance of the new tree imports from */
+	struct bgp_model_vpn_sources *new_sources;
 	bool default_was, default_is;
 };
 
@@ -1884,11 +1886,12 @@ static void applied_in(const struct timeval *start, const char *what)
  * act for every instance that runs and leaks (the BGP of a vrf entry: the
  * default instance, the instance of a tenant) with its node of new as
  * bgp_model_leak_policies_apply() says (NULL: the instance ends or has no
- * node).
+ * node) and the sources of new.
  */
 static void leak_instances_each(const struct bgp_model_change *change, bool ending,
 				const struct lyd_node *new,
-				void (*act)(struct bgp *bgp, const struct lyd_node *inst))
+				void (*act)(struct bgp *bgp, const struct lyd_node *inst,
+					    const struct bgp_model_vpn_sources *sources))
 {
 	const struct lyd_node *inst, *vrf;
 	struct listnode *node;
@@ -1905,8 +1908,20 @@ static void leak_instances_each(const struct bgp_model_change *change, bool endi
 		}
 		if (ending && bgp_model_instance_ends(change, bgp))
 			inst = NULL;
-		act(bgp, inst);
+		act(bgp, inst, change->new_sources);
 	}
+}
+
+static void leak_unimports_apply(struct bgp *bgp, const struct lyd_node *inst,
+				 const struct bgp_model_vpn_sources *sources)
+{
+	bgp_model_vpn_unimports_apply(bgp, inst);
+}
+
+static void leak_imports_apply(struct bgp *bgp, const struct lyd_node *inst,
+			       const struct bgp_model_vpn_sources *sources)
+{
+	bgp_model_vpn_imports_apply(bgp, inst);
 }
 
 /*
@@ -1937,10 +1952,10 @@ static void bgp_model_leak_policies_apply(const struct bgp_model_change *change,
 	 * source with its RD and route targets (bgpd/bgp_model_vpn.c).
 	 */
 	if (ending)
-		leak_instances_each(change, ending, new, bgp_model_vpn_unimports_apply);
+		leak_instances_each(change, ending, new, leak_unimports_apply);
 	leak_instances_each(change, ending, new, bgp_model_vpn_apply);
 	if (!ending)
-		leak_instances_each(change, ending, new, bgp_model_vpn_imports_apply);
+		leak_instances_each(change, ending, new, leak_imports_apply);
 }
 
 /* Whether the BGP of vrf entry (an entry with BGP) is the default instance. */
@@ -2244,6 +2259,7 @@ static void bgp_model_tree_apply_held(const struct lyd_node *old, const struct l
 	struct bgp_model_change change = {
 		.old_idx = bgp_model_tenant_index_new(old),
 		.new_idx = bgp_model_tenant_index_new(new),
+		.new_sources = bgp_model_vpn_sources_new(new),
 		.default_was = bgp_model_base(old) != NULL,
 		.default_is = bgp_model_base(new) != NULL,
 	};
@@ -2266,6 +2282,7 @@ static void bgp_model_tree_apply_held(const struct lyd_node *old, const struct l
 	bgp_model_leak_policies_apply(&change, false, new);
 	bgp_model_tenant_index_free(&change.old_idx);
 	bgp_model_tenant_index_free(&change.new_idx);
+	bgp_model_vpn_sources_free(&change.new_sources);
 	/* before the neighbors, whose next hops read the flags */
 	bgp_model_interfaces_apply(all);
 	/* pass I: the domain and the L2VNIs, after the instances, before the neighbors */
