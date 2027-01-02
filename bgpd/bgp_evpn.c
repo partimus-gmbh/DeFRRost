@@ -7838,11 +7838,6 @@ static int evpn_nlri_walk(struct peer *peer, struct attr *attr, const struct bgp
 		if (ret != BGP_NLRI_PARSE_OK)
 			return ret;
 
-		if (attr && pass == EVPN_NLRI_APPLY) {
-			attr->attr_intern_reuse.valid = false;
-			attr->attr_intern_reuse.interned = NULL;
-		}
-
 		memset(&err, 0, sizeof(err));
 		switch (rtype) {
 		case BGP_EVPN_MAC_IP_ROUTE:
@@ -8002,36 +7997,11 @@ enum bgp_evpn_update_disposition bgp_evpn_update_validate(struct peer *peer, str
  *   cannot be found, the session is reset under every setting (RFC 7606
  *   5.3, 3 (j))
  * - an unknown route type: discarded (RFC 7606 5.4)
- *
- * Anchors the parent attr for the duration of the parse (see below).
- * Without the anchor, the first bgp_attr_intern() of the parent attr
- * (e.g. via bgp_adj_in_set() with soft-reconfiguration inbound) would
- * see bgp_attr_owns_extra() true and strip attr->extra, losing the
- * PMSI tunnel attribute for the routes processed after it.
  */
 int bgp_nlri_parse_evpn(struct peer *peer, struct attr *attr, const struct bgp_nlri *packet,
 			bool withdraw)
 {
-	int ret;
-
-	/* Self-anchor the parsed parent attr so bgp_attr_owns_extra() does
-	 * not treat it as transient and steal or discard attr->extra (which
-	 * carries pmsi_tnl_type/tunn_id) on the first intern, the NLRI loop
-	 * passes this attr to bgp_update() once per prefix. Mirrors
-	 * bgp_nlri_parse_ip()/bgp_nlri_parse_vpn().
-	 */
-	if (attr) {
-		memset(&attr->attr_intern_reuse, 0, sizeof(attr->attr_intern_reuse));
-		attr->attr_intern_reuse.parsed_attr = attr;
-	}
-
-	ret = evpn_nlri_walk(peer, attr, packet, withdraw, EVPN_NLRI_APPLY, NULL);
-
-	/* Reset the attr_intern_reuse cache */
-	if (attr)
-		memset(&attr->attr_intern_reuse, 0, sizeof(attr->attr_intern_reuse));
-
-	return ret;
+	return evpn_nlri_walk(peer, attr, packet, withdraw, EVPN_NLRI_APPLY, NULL);
 }
 
 /*

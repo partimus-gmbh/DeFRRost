@@ -572,6 +572,30 @@ nodist_tests_bgpd_test_bgp_attr_owner_SOURCES = \
 EXTRA_DIST += tests/bgpd/test_bgp_attr_owner.py
 
 if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_update_attr
+endif
+tests_bgpd_test_bgp_update_attr_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_update_attr_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_update_attr_LDADD = $(BGP_TEST_LDADD)
+tests_bgpd_test_bgp_update_attr_LDFLAGS = $(AM_LDFLAGS) \
+	-Wl,--wrap=bgp_find_or_add_nexthop \
+	-Wl,--wrap=bgp_notify_send_with_data \
+	# end
+tests_bgpd_test_bgp_update_attr_SOURCES = \
+	tests/bgpd/test_bgp_update_attr.c \
+	tests/bgpd/test_bgp_update_attr.h \
+	tests/bgpd/test_bgp_schema.c \
+	tests/bgpd/test_bgp_schema.h \
+	# end
+nodist_tests_bgpd_test_bgp_update_attr_SOURCES = \
+	yang/frr-bgp.yang.c \
+	yang/frr-bfd.yang.c \
+	yang/frr-bgp-policy.yang.c \
+	yang/frr-services.yang.c \
+	# end
+EXTRA_DIST += tests/bgpd/test_bgp_update_attr.py
+
+if BGPD
 check_PROGRAMS += tests/bgpd/test_bgp_routemap_clauses
 endif
 tests_bgpd_test_bgp_routemap_clauses_CFLAGS = $(TESTS_CFLAGS)
