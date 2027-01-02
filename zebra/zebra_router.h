@@ -50,12 +50,6 @@ RB_PROTOTYPE(zebra_router_table_head, zebra_router_table,
 enum protodown_reasons {
 	/* A process outside of FRR's control protodowned the interface */
 	ZEBRA_PROTODOWN_EXTERNAL = (1 << 0),
-	/* On startup local ESs are held down for some time to
-	 * allow the underlay to converge and EVPN routes to
-	 * get learnt
-	 */
-	ZEBRA_PROTODOWN_EVPN_STARTUP_DELAY = (1 << 1),
-	ZEBRA_PROTODOWN_EVPN_ALL = ZEBRA_PROTODOWN_EVPN_STARTUP_DELAY,
 	ZEBRA_PROTODOWN_VRRP = (1 << 3),
 	/* This reason used exclusively for testing */
 	ZEBRA_PROTODOWN_SHARP = (1 << 4),
@@ -67,8 +61,8 @@ enum protodown_reasons {
 	 */
 	ZEBRA_PROTODOWN_SERVICES = (1 << 5),
 	/* Just used to clear our fields on shutdown, external not included */
-	ZEBRA_PROTODOWN_ALL = (ZEBRA_PROTODOWN_EVPN_ALL | ZEBRA_PROTODOWN_VRRP |
-			       ZEBRA_PROTODOWN_SHARP | ZEBRA_PROTODOWN_SERVICES)
+	ZEBRA_PROTODOWN_ALL = (ZEBRA_PROTODOWN_VRRP | ZEBRA_PROTODOWN_SHARP |
+			       ZEBRA_PROTODOWN_SERVICES)
 };
 #define ZEBRA_PROTODOWN_RC_STR_LEN 80
 

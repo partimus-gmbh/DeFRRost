@@ -43,6 +43,7 @@
 #include "zebra/zebra_vxlan.h"
 #include "zebra/zebra_evpn_es_word.h"
 #include "zebra/zebra_evpn_mh.h"
+#include "zebra/zebra_evpn_mh_start_if.h"
 #include "zebra/zebra_evpn_rcv.h"
 #include "zebra/rt.h"
 #include "zebra/zebra_trace.h"
@@ -4315,6 +4316,7 @@ static const struct zserv_handler zserv_handlers[] = {
 	[ZEBRA_EVPN_ES_FORWARDERS_DEL] = { zebra_evpn_es_forwarders_zapi, .queues = true },
 	[ZEBRA_EVPN_ES_ROLE] = { zebra_evpn_es_role_zapi, .queues = true },
 	[ZEBRA_EVPN_ES_PORT] = { zebra_evpn_es_port_zapi, .queues = true },
+	[ZEBRA_EVPN_FIRST_ROUTES] = { zebra_evpn_first_routes_zapi },
 	[ZEBRA_REMOTE_MACIP_ADD] = { zebra_vxlan_remote_macip_add, .queues = true },
 	[ZEBRA_REMOTE_MACIP_PEERS] = { zebra_evpn_rcv_zapi_peers },
 	[ZEBRA_REMOTE_MACIP_DEL] = { zebra_vxlan_remote_macip_del, .queues = true },

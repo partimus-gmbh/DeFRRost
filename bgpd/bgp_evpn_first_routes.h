@@ -20,6 +20,9 @@
 #include <stdint.h>
 
 #include "lib/evpn_port_step.h"
+#include "lib/zapi_evpn.h"
+
+struct bgp;
 
 /* from the start of the first session, for one that is not up */
 #define BGP_EVPN_FIRST_ROUTES_DOWN_MS 10000
@@ -69,6 +72,71 @@ static inline bool bgp_evpn_first_routes_in(void)
 {
 	return bgp_evpn_first_routes() == EVPN_FIRST_ROUTES_IN;
 }
+
+/*
+ * What zebra is told of it. zebra holds the ports of a node that is new, or whose
+ * uplinks return, until these routes are in. While no uplink is there a session can
+ * stay up for its hold time, so what it gave counts again when its neighbor can be
+ * reached.
+ *
+ * "In" is a promise about routes, so it goes behind them. One event can bring the
+ * neighbor back and take up its routes, in any order, and these wait in two queues:
+ * an instance selects, then they are sent. So a fact that changes only marks, and
+ * one look behind the event decides. The look does what the step asks for, tells it
+ * the facts again, and so on until there is nothing to do. The step does no I/O.
+ */
+struct bgp_evpn_word_facts {
+	enum evpn_first_routes state;
+	/* the address of a neighbor whose session is up can be reached, as far as is known */
+	bool reachable;
+	/* a graceful restart: the EVPN table waits, and none of its routes is selected before */
+	bool table_waits;
+	/* an instance has EVPN, and the configuration no neighbor and no range of them for it */
+	bool nobody;
+	/* the configuration is read */
+	bool loaded;
+	/* the number of the connection to zebra, 0: there is none */
+	int conn;
+	/* an instance did not make all selections that were due at the last BGP_EVPN_WORD_TAKE */
+	bool selects;
+	/* a route waits to be sent, or zebra's replay names more */
+	bool sends;
+};
+
+struct bgp_evpn_word {
+	/* what zebra was told last, and in which connection. 0: in none */
+	enum zapi_evpn_first_routes told;
+	int told_conn;
+	/* "in" is on its way behind the routes, in this connection. 0: it is not */
+	int goes_conn;
+	/* since when there is nobody, 0: there is somebody, or it is not known */
+	uint64_t nobody_since;
+};
+
+enum bgp_evpn_word_op {
+	BGP_EVPN_WORD_NOTHING,
+	/* note which instances have a selection to make now */
+	BGP_EVPN_WORD_TAKE,
+	BGP_EVPN_WORD_SEND,
+};
+
+struct bgp_evpn_word_answer {
+	enum bgp_evpn_word_op op;
+	enum zapi_evpn_first_routes word;
+	/* look again after so many ms, 0: with the next mark */
+	unsigned int rest;
+};
+
+extern struct bgp_evpn_word_answer bgp_evpn_word_step(struct bgp_evpn_word *word,
+						      const struct bgp_evpn_word_facts *facts,
+						      uint64_t now);
+
+/* A fact of the word can have changed: it is looked at behind the event that runs. */
+extern void bgp_evpn_first_routes_mark(void);
+/* Whether the EVPN table waits, at each look at what a restart of bgpd still owes. */
+extern void bgp_evpn_first_routes_table_look(bool waits);
+/* bgp made a selection, or never will: the word can have waited for that */
+extern void bgp_evpn_first_routes_selected(struct bgp *bgp);
 
 /* What is waited for, "" where nothing is. */
 extern void bgp_evpn_first_routes_why(char *buf, size_t len);

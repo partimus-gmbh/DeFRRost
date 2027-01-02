@@ -83,6 +83,7 @@
 #include "bgpd/bgp_encap_types.h"
 #include "bgpd/bgp_encap_tlv.h"
 #include "bgpd/bgp_evpn.h"
+#include "bgpd/bgp_evpn_first_routes.h"
 #include "bgpd/bgp_evpn_gateway_owner.h"
 #include "bgpd/bgp_evpn_mh.h"
 #include "bgpd/bgp_evpn_hold.h"
@@ -5198,6 +5199,8 @@ bool bgp_gr_wait_open(struct bgp *bgp, afi_t afi, safi_t safi, enum bgp_gr_opene
 		(void)bgp_gr_timer_start(bgp, afi, safi, &gr_info->t_select_deferral_tier2);
 	} else {
 		bgp_gr_info_timers_cancel(gr_info);
+		/* a selection that was due is not any more, the end of the wait makes it */
+		bgp_evpn_first_routes_selected(bgp);
 		gr_info->answers_since = 0;
 		gr_info->fib_install_over = false;
 		gr_info->select_defer_over = !neighbors;
@@ -5631,6 +5634,7 @@ void bgp_do_deferred_path_selection(struct bgp *bgp, afi_t afi, safi_t safi)
 			if (BGP_DEBUG(graceful_restart, GRACEFUL_RESTART))
 				zlog_debug("%s: Skipped BGP deferred path selection for %s until the EVPN wait ends",
 					   bgp->name_pretty, get_afi_safi_str(afi, safi, false));
+			bgp_evpn_first_routes_selected(bgp);
 			return;
 		}
 
@@ -5666,6 +5670,7 @@ void bgp_do_deferred_path_selection(struct bgp *bgp, afi_t afi, safi_t safi)
 		 */
 		bgp_gr_start_route_select_timer(bgp, afi, safi);
 	}
+	bgp_evpn_first_routes_selected(bgp);
 }
 
 static const char *subqueue2str(enum meta_queue_indexes index)
@@ -5990,6 +5995,7 @@ void bgp_process_queue_cancel(struct bgp *bgp)
 		return;
 	for (i = 0; i < MQ_SIZE; i++)
 		meta_subqueue_cancel(bgp->mq, i);
+	bgp_evpn_first_routes_selected(bgp);
 }
 
 void bgp_meta_queue_free(struct meta_queue *mq)
@@ -6007,6 +6013,7 @@ void bgp_meta_queue_free(struct meta_queue *mq)
 static void bgp_process_queue_complete(struct work_queue *wq)
 {
 	update_group_retry_merges(wq->spec.data);
+	bgp_evpn_first_routes_selected(wq->spec.data);
 }
 
 void bgp_process_queue_init(struct bgp *bgp)

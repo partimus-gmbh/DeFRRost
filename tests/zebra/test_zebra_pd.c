@@ -54,7 +54,7 @@ struct world {
 	int64_t timers[2];
 	unsigned int n_timers;
 
-	bool gate, stop, port, evpn, pass_due;
+	bool gate, stop, port, pass_due;
 
 	/* the wishes, in this program's own books */
 	enum zebra_pd_set set;
@@ -107,7 +107,6 @@ enum event {
 	E_GATE,
 	E_PORT_ON,
 	E_PORT_OFF,
-	E_SEGMENT_HOLDS,
 	E_CARRY_OUT,
 	E_ANSWER,
 	E_LINK,
@@ -141,7 +140,6 @@ static const char *const event_names[EVENTS] = {
 	[E_GATE] = "the start is over",
 	[E_PORT_ON] = "becomes a segment's port",
 	[E_PORT_OFF] = "leaves the segment",
-	[E_SEGMENT_HOLDS] = "the segment writes",
 	[E_CARRY_OUT] = "carried out",
 	[E_ANSWER] = "answer",
 	[E_LINK] = "link message",
@@ -345,7 +343,7 @@ static void feed(struct world *w, struct zebra_pd_event ev)
 
 	switch (act.write) {
 	case ZEBRA_PD_NOBODY:
-		CHECK(w, !env.open || !w->port || !sweep || w->evpn,
+		CHECK(w, !env.open || !w->port || !sweep,
 		      "the old reason stays on a segment's port");
 		break;
 	case ZEBRA_PD_IN:
@@ -358,7 +356,7 @@ static void feed(struct world *w, struct zebra_pd_event ev)
 		break;
 	case ZEBRA_PD_OUT:
 		if (w->port) {
-			CHECK(w, sweep && !w->evpn && !act.look, "a write on a segment's port");
+			CHECK(w, sweep && !act.look, "a write on a segment's port");
 			break;
 		}
 		CHECK(w, want == ZEBRA_PD_OUT || (want == ZEBRA_PD_NOBODY && w->letting_go),
@@ -578,23 +576,15 @@ static void apply(struct world *w, enum event e)
 			break;
 		w->gate = true;
 		feed(w, (struct zebra_pd_event){ .type = ZEBRA_PD_EV_START,
-						 .old_reason = w->alive && w->frr,
-						 .evpn = w->evpn });
+						 .old_reason = w->alive && w->frr });
 		break;
 	case E_PORT_ON:
 		w->port = true;
 		break;
 	case E_PORT_OFF:
-		w->port = w->evpn = false;
+		w->port = false;
 		/* what brings the loop back is the link message of the change */
 		w->link = true;
-		break;
-	case E_SEGMENT_HOLDS:
-		if (!w->port)
-			break;
-		w->evpn = true;
-		queue(w, (struct request){ .in = true });
-		feed(w, (struct zebra_pd_event){ .type = ZEBRA_PD_EV_WRITTEN });
 		break;
 	case E_CARRY_OUT:
 		carry_out(w);
@@ -636,7 +626,7 @@ static void apply(struct world *w, enum event e)
 		w->alive = w->flag = w->frr = w->other = w->carrier = w->link = false;
 		w->set = ZEBRA_PD_SET_NONE;
 		w->vrrp = w->sharp = ZEBRA_PD_ASK_NONE;
-		w->port = w->evpn = w->owes_in = w->letting_go = w->evidence = false;
+		w->port = w->owes_in = w->letting_go = w->evidence = false;
 		w->shown_out = w->shown_in = 0;
 		feed(w, (struct zebra_pd_event){ .type = ZEBRA_PD_EV_GONE });
 		CHECK(w,
@@ -750,7 +740,7 @@ static uint32_t state_key(const struct world *w)
 	       (counts && pd->reading.carrier) << 23 | (counts && pd->doubt) << 26 |
 	       (counts && w->now - pd->read_at >= 30000) << 24 |
 	       (pd->write_at && since < pd->wait) << 25;
-	k[1] = w->gate | w->port << 1 | w->pass_due << 2 | (w->port && w->evpn) << 3;
+	k[1] = w->gate | w->port << 1 | w->pass_due << 2;
 	/* the answer that waits for the record, and what it will be about */
 	k[2] = (a != NULL) | (a && a->reading.ok) << 1 | (a && a->reading.frr) << 2 |
 	       (a && a->reading.carrier) << 3;
@@ -987,10 +977,10 @@ static void sequences(void)
 	     E_CARRY_OUT, E_ANSWER);
 	CHECK(&w, w.writes == 1 && !w.frr, "the start left the old reason on");
 
-	/* an old hold on a segment's port: the segment's request comes behind the release */
+	/* an old hold on a segment's port, of a zebra that held the ports with protodown */
 	w = world_new(K_OBEYS, true);
-	PLAY(&w, "a port at the start", E_PORT_ON, E_GATE, E_SEGMENT_HOLDS, E_CARRY_OUT);
-	CHECK(&w, w.writes == 1 && w.frr, "the segment's hold did not win");
+	PLAY(&w, "a port at the start", E_PORT_ON, E_GATE, E_CARRY_OUT);
+	CHECK(&w, w.writes == 1 && !w.frr, "the start left the old reason on a port");
 
 	/*
 	 * A release before the start is over goes the segment's way, once. When

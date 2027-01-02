@@ -21,6 +21,7 @@
 #include "zebra/zebra_ns.h"
 #include "zebra/zserv.h"
 #include "zebra/debug.h"
+#include "zebra/zebra_admin_if.h"
 #include "zebra/interface.h"
 #include "zebra/zebra_vrf.h"
 #include "zebra/rt_netlink.h"
@@ -242,10 +243,9 @@ static void zebra_l2_map_slave_to_bond(struct zebra_if *zif)
 			bond_slave->bond_if = bond_if;
 			/* link the slave to the new bond master */
 			listnode_add(bond_zif->bond_info.mbr_zifs, zif);
-			/* inherit protodown flags from the es-bond */
+			/* what holds the other members holds it too */
 			if (zebra_evpn_is_es_bond(bond_if))
-				zebra_evpn_mh_update_protodown_bond_mbr(
-					zif, false /*clear*/, __func__);
+				zebra_evpn_mh_member_hold(zif);
 			zebra_l2_bond_members_changed(bond_zif);
 		}
 	} else {
@@ -271,10 +271,8 @@ void zebra_l2_unmap_slave_from_bond(struct zebra_if *zif)
 
 	/* unlink the slave from the bond master */
 	bond_zif = bond_slave->bond_if->info;
-	/* clear protodown flags */
 	if (zebra_evpn_is_es_bond(bond_zif->ifp))
-		zebra_evpn_mh_update_protodown_bond_mbr(zif, true /*clear*/,
-							__func__);
+		zebra_if_admin_event(zif->ifp, ZEBRA_ADMIN_EV_LEFT);
 	listnode_delete(bond_zif->bond_info.mbr_zifs, zif);
 	bond_slave->bond_if = NULL;
 	zebra_l2_bond_members_changed(bond_zif);

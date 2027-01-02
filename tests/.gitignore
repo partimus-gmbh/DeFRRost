@@ -360,6 +360,7 @@ frr_northbound*
 /zebra/test_zebra_evpn_mh_rows
 /zebra/test_zebra_evpn_mh_rows_wide
 /zebra/test_zebra_evpn_mh_signal
+/zebra/test_zebra_evpn_mh_start
 /zebra/test_zebra_evpn_port
 /zebra/test_zebra_evpn_req
 /zebra/test_zebra_tc_kernel

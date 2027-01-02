@@ -244,8 +244,7 @@ struct zebra_pd_action zebra_pd_step(struct zebra_pd *pd, const struct zebra_pd_
 
 	pd_take(pd, ev, env, now);
 	act = pd_decide(pd, env, now);
-	if (ev->type != ZEBRA_PD_EV_START || !env->open || !env->port || !ev->old_reason ||
-	    ev->evpn)
+	if (ev->type != ZEBRA_PD_EV_START || !env->open || !env->port || !ev->old_reason)
 		return act;
 	/*
 	 * A port with the reason of an earlier zebra and none of the segment's:

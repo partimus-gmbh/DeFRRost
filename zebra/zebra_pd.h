@@ -135,8 +135,8 @@ struct zebra_pd_event {
 	enum zebra_pd_set set;
 	enum zebra_pd_client client;
 	uint32_t session;
-	/* the device was last seen with FRR's reason, and an EVPN reason holds it now */
-	bool old_reason, evpn;
+	/* the device was last seen with FRR's reason */
+	bool old_reason;
 	uint32_t look;
 	struct zebra_pd_reading reading;
 };

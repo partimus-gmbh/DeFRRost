@@ -483,6 +483,34 @@ bool zapi_evpn_es_port_decode(struct stream *s, struct zapi_evpn_es_port *port)
 	return port->newest && word <= EVPN_PORT_FREE && member <= 1 && shared <= 1;
 }
 
+void zapi_evpn_first_routes_encode(struct stream *s, enum zapi_evpn_first_routes word)
+{
+	stream_putc(s, word);
+}
+
+bool zapi_evpn_first_routes_decode(struct stream *s, enum zapi_evpn_first_routes *word)
+{
+	uint8_t octet;
+
+	if (!stream_getc2(s, &octet) || octet > ZAPI_EVPN_FIRST_ROUTES_NO_NEIGHBOR)
+		return false;
+	*word = octet;
+	return true;
+}
+
+const char *zapi_evpn_first_routes_text(enum zapi_evpn_first_routes word)
+{
+	switch (word) {
+	case ZAPI_EVPN_FIRST_ROUTES_AWAITED:
+		return "awaited";
+	case ZAPI_EVPN_FIRST_ROUTES_IN:
+		return "in";
+	case ZAPI_EVPN_FIRST_ROUTES_NO_NEIGHBOR:
+		return "no-neighbor";
+	}
+	return "unknown";
+}
+
 const char *zapi_evpn_name_str(const struct zapi_evpn_name *name, char *buf, size_t size)
 {
 	if (name->kind == ZAPI_EVPN_L3)

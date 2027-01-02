@@ -1512,24 +1512,26 @@ const struct bgp_evpn_es_evi *bgp_evpn_df_es_waits(const struct bgp_evpn_es *es,
 						   size_t len)
 {
 	const enum evpn_es_entry entry = bgp_evpn_df_entry(&es->esi);
+	const struct bgp_evpn_df_conf *conf = bgp_evpn_df_conf_find(&es->esi);
 	const struct bgp_evpn_es_evi *es_evi;
 	struct evpn_df_say wished;
 
 	snprintfrr(why, len, "%s", "");
-	if (!es->out_step.waits || !bgp_evpn_df_conf_find(&es->esi))
+	if (!es->out_step.waits || !conf)
 		return NULL;
 	if (entry == EVPN_ES_ENTRY_DISABLED || df_es_port(es) == EVPN_HO_PORT_DOWN ||
 	    es->out.single_active != (entry == EVPN_ES_ENTRY_SINGLE_ACTIVE)) {
 		snprintfrr(why, len, "%s",
 			   entry == EVPN_ES_ENTRY_DISABLED	  ? "disable"
 			   : df_es_port(es) == EVPN_HO_PORT_DOWN  ? "port down"
+			   : conf->port_active			  ? "port-active"
 			   : entry == EVPN_ES_ENTRY_SINGLE_ACTIVE ? "single-active"
 								  : "all-active");
 		return df_es_not_closed(es);
 	}
 	es_evi = df_es_holds(es);
 	wished = df_wished(es);
-	if (df_has_preference(bgp_evpn_df_conf_find(&es->esi)))
+	if (df_has_preference(conf))
 		snprintfrr(why, len, "preference %u", wished.pref);
 	else
 		snprintfrr(why, len, "%s", "df-election");
@@ -1999,6 +2001,7 @@ void bgp_evpn_df_bd_mark(struct evpn_bd *vpn)
 
 void bgp_evpn_df_table_look(bool waits)
 {
+	bgp_evpn_first_routes_table_look(waits);
 	if (waits || !df_table_awaited)
 		return;
 	df_table_awaited = false;

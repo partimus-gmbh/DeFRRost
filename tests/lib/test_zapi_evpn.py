@@ -58,6 +58,7 @@ for line in (
     "what is said of a bridge domain: no such word, one that does not fit the name",
     "word for a port: it is whole or none",
     "word for a port: no number, no such word, a member twice",
+    "first routes: one octet with one of the words, or none",
 ):
     TestZapiEvpn.okfail(line)
 TestZapiEvpn.exit_cleanly()

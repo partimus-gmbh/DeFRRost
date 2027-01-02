@@ -26,6 +26,7 @@
 #include "zebra/zebra_evpn_mh_dp.h"
 #include "zebra/zebra_evpn_mh_dp_fsm.h"
 #include "zebra/zebra_evpn_mh_signal_if.h"
+#include "zebra/zebra_evpn_mh_start.h"
 #include "zebra/zebra_evpn_es_vtep_said.h"
 #include "zebra/zebra_evpn_mh_hosts_wire.h"
 #include "zebra/zebra_evpn_nhg_wire.h"
@@ -79,6 +80,10 @@ struct zebra_evpn_es {
 	struct zebra_if *zif;
 	/* [EVPNES_LOCAL] its index when the ES was attached */
 	ifindex_t attached_ifindex;
+	/* [EVPNES_LOCAL] what its port has of zevpn_start_step() */
+	enum zevpn_start_marks start_marks;
+	enum zevpn_start_ports start_ports;
+	int start_error; /* errno of the last write of the mark, 0: it went well */
 
 	/* list of ES-EVIs associated with the ES */
 	struct list *es_evi_list;
@@ -379,19 +384,13 @@ struct zebra_evpn_mh_info {
 	int neigh_hold_time;
 #define ZEBRA_EVPN_MH_NEIGH_HOLD_TIME_DEF (18 * 60)
 
-	/* During this period access ports will be held in a protodown
-	 * state
-	 */
+	/* the longest hold of the ports of a node that is new, zebra_evpn_mh_start.h */
 	int startup_delay_time; /* seconds */
 #define ZEBRA_EVPN_MH_STARTUP_DELAY_DEF (3 * 60)
-	struct event *startup_delay_timer;
 
 	/* the interfaces with "evpn mh uplink", and the event that judges them */
 	struct zebra_admin_uplinks uplinks;
 	struct event *t_uplinks;
-
-	/* These protodown bits are inherited by all ES bonds */
-	uint32_t protodown_rc;
 };
 
 /* returns TRUE if the EVPN is ready to be sent to BGP */
@@ -555,9 +554,6 @@ extern int zebra_evpn_mh_startup_delay_update(struct vty *vty,
 extern void zebra_evpn_mh_uplink_oper_update(struct zebra_if *zif);
 /* now, and not behind the configuration or the message that runs: the start is over */
 extern void zebra_evpn_mh_uplinks_judge(void);
-extern void zebra_evpn_mh_update_protodown_bond_mbr(struct zebra_if *zif,
-						    bool clear,
-						    const char *caller);
 extern bool zebra_evpn_is_es_bond(struct interface *ifp);
 extern bool zebra_evpn_is_es_bond_member(const struct interface *ifp);
 /*
@@ -569,6 +565,8 @@ extern void zebra_evpn_mh_bond_look(struct zebra_if *bond_zif);
 extern void zebra_evpn_mh_member_held(struct interface *ifp);
 /* What holds the links of the bond down by its segment is another reason now, or none. */
 extern void zebra_evpn_mh_members_hold(struct zebra_if *bond_zif);
+/* the same for one, which joins its bond */
+extern void zebra_evpn_mh_member_hold(struct zebra_if *zif);
 /* a member of a segment's bond, and nobody knows yet whether its link can be up */
 extern bool zebra_evpn_mh_member_unjudged(const struct interface *ifp);
 extern void zebra_evpn_mh_es_covered(struct zebra_evpn_es *es, enum zebra_evpn_es_covered now);

@@ -61,6 +61,16 @@ extern void zebra_if_bond_lacp(const struct interface *ifp, const struct list *m
  */
 extern void zebra_if_links_down(const struct list *members, bool *down, bool *no_link);
 
+/*
+ * The mark in the kernel that the port of a segment, a bond, has served: asked of
+ * the kernel now, false also if there is no answer, and put or taken off.
+ */
+extern bool zebra_if_served(const struct interface *ifp);
+/* 0, or the errno: the kernel refused it, or gave no answer. */
+extern int zebra_if_served_set(const struct interface *ifp, bool on);
+/* No member is held for the start of the node or its uplinks, or has to be set up behind that. */
+extern bool zebra_if_links_released(const struct list *members);
+
 /* What holds the link of ifp down beside the operator, nothing if nothing does. */
 extern void zebra_if_admin_show(struct vty *vty, const struct interface *ifp);
 extern void zebra_if_admin_show_json(struct json_object *json, const struct interface *ifp);

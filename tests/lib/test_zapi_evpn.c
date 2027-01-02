@@ -809,6 +809,30 @@ static void test_es_port(void)
 	result("word for a port: no number, no such word, a member twice", refused);
 }
 
+/* bgpd's word whether it has the first routes of its neighbors */
+static void test_first_routes(void)
+{
+	enum zapi_evpn_first_routes back;
+	bool ok = true;
+
+	for (unsigned int octet = 0; octet <= UINT8_MAX; octet++) {
+		const bool good = octet <= ZAPI_EVPN_FIRST_ROUTES_NO_NEIGHBOR;
+		struct stream *s = stream_new(4);
+
+		stream_putc(s, octet);
+		ok &= zapi_evpn_first_routes_decode(s, &back) == good;
+		ok &= !zapi_evpn_first_routes_decode(s, &back);
+		if (good) {
+			stream_reset(s);
+			zapi_evpn_first_routes_encode(s, octet);
+			ok &= zapi_evpn_first_routes_decode(s, &back) && back == octet &&
+			      !STREAM_READABLE(s);
+		}
+		stream_free(s);
+	}
+	result("first routes: one octet with one of the words, or none", ok);
+}
+
 int main(int argc, char **argv)
 {
 	test_pairs();
@@ -826,5 +850,6 @@ int main(int argc, char **argv)
 	test_l3_said();
 	test_l2_said();
 	test_es_port();
+	test_first_routes();
 	return all_ok ? 0 : 1;
 }

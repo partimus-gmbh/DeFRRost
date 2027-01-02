@@ -16,9 +16,6 @@ messages of a device are recorded from before the event to after it.
 - sharpd goes: its hold stays. The next one who lets the device go ends it.
 - sharpd holds the port of a bond. The bond gets an Ethernet segment and loses
   it: the port is held at every moment.
-- The ports of a segment are held in zebra's startup delay. sharpd asks for the
-  bond itself and lets it go: they stay down until the delay is over. zebra is
-  killed meanwhile: they are up in the end, with and without a new delay.
 - sharpd asks for the dummy device and stops: zebra does not call it down, but
   says that the last hold is not done, until somebody lets the device go.
 - sharpd holds the macvlan, which gets another name while it is up: it is held
@@ -44,7 +41,7 @@ sys.path.append(os.path.join(CWD, "../"))
 from lib import topotest
 from lib.evpn_segment import no_segment_ok, segment_ok
 from lib.link_watch import LinkWatch, brief, let_go, with_carrier
-from lib.mgmt_edit import config, edit_ok
+from lib.mgmt_edit import edit_ok
 from lib.topogen import Topogen, get_topogen
 from lib.topolog import logger
 
@@ -246,10 +243,6 @@ def check_segment(node, there):
     return None if bool(on_bond) == there else "segments: %s" % out
 
 
-def startup_delay(node, seconds):
-    config(node, "configure terminal\nevpn mh startup-delay %d\n" % seconds)
-
-
 def test_port_of_a_segment_beside_sharpd(r1):
     """sharpd holds the port of the bond, then the bond gets a segment and loses
     it again: the port is held at every moment, and up when sharpd lets it go."""
@@ -273,37 +266,6 @@ def test_port_of_a_segment_beside_sharpd(r1):
     assert not let_go(records), brief(records, begin)
     ask(r1, PORT, False)
     expect(check_down, r1, PORT, False)
-
-
-def test_ports_in_the_startup_delay_beside_sharpd(r1):
-    """zebra starts and holds the port of the segment for its startup delay.
-    sharpd asks for the bond and lets it go meanwhile: the port stays down for
-    the delay, and is up after it."""
-    segment(r1, True)
-    try:
-        expect(check_segment, r1, True)
-        kill_daemon(r1, "zebra")
-        start_daemon(r1, "zebra")
-        startup_delay(r1, 20)
-        expect(check_segment, r1, True)
-        expect(check_down, r1, PORT, True, "startup-delay")
-        links = LinkWatch(r1, PORT)
-        try:
-            begin = time.time()
-            ask(r1, BOND)
-            time.sleep(2)
-            ask(r1, BOND, False)
-            time.sleep(3)
-            down = check_down(r1, PORT, True, "startup-delay")
-        finally:
-            records = links.stop()
-        logger.info("%s, %s", down, brief(records, begin))
-        assert down is None, "%s, %s" % (down, brief(records, begin))
-        assert not let_go(records), brief(records, begin)
-        expect(check_down, r1, PORT, False, count=40)
-    finally:
-        segment(r1, False)
-        startup_delay(r1, 1)
 
 
 def wanted(node, dev):
@@ -376,31 +338,6 @@ def test_release_beside_another_reason(r1):
     finally:
         r1.cmd("ip link set %s protodown_reason 3 off" % MACVLAN)
         r1.cmd("ip link set %s protodown off" % MACVLAN)
-
-
-@pytest.mark.parametrize("delay", [5, 0], ids=["held again", "not held"])
-def test_ports_of_a_zebra_that_was_killed(r1, delay):
-    """zebra is killed while it holds the port of a segment for its startup
-    delay. The next one holds it again for a delay, or has none: the port is up
-    at the end."""
-    segment(r1, True)
-    try:
-        expect(check_segment, r1, True)
-        startup_delay(r1, 60)
-        kill_daemon(r1, "zebra")
-        start_daemon(r1, "zebra")
-        expect(check_down, r1, PORT, True, "startup-delay")
-        kill_daemon(r1, "zebra")
-        startup_delay(r1, delay)
-        start_daemon(r1, "zebra")
-        expect(check_segment, r1, True)
-        expect(check_down, r1, PORT, False, count=40)
-        time.sleep(3)
-        assert check_down(r1, PORT, False) is None
-        assert reasons(r1, PORT, []) is None
-    finally:
-        segment(r1, False)
-        startup_delay(r1, 1)
 
 
 @ENDS

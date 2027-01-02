@@ -1022,9 +1022,8 @@ static bool beside_by_hand(void)
 	struct zebra_admin adm = { .reasons = sign, .held = true };
 	bool ok = !zebra_admin_holds_beside(&adm, ZEBRA_ADMIN_SIGNAL);
 
-	/* it asks for protodown, which the link may refuse */
 	adm.reasons = sign | ZEBRA_ADMIN_BIT(ZEBRA_ADMIN_START_DELAY);
-	ok &= !zebra_admin_holds_beside(&adm, ZEBRA_ADMIN_SIGNAL);
+	ok &= zebra_admin_holds_beside(&adm, ZEBRA_ADMIN_SIGNAL);
 	adm.reasons = sign | ZEBRA_ADMIN_BIT(ZEBRA_ADMIN_UPLINKS);
 	ok &= zebra_admin_holds_beside(&adm, ZEBRA_ADMIN_SIGNAL);
 	adm.reasons = sign | ZEBRA_ADMIN_BIT(ZEBRA_ADMIN_OPERATOR);
