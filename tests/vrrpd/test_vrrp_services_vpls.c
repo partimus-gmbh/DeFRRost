@@ -25,9 +25,9 @@
  *
  * Then a classic router of the group-id a set's custom MAC names: the
  * device is the set's alone while zebra holds it for the set, whichever came
- * first and whether the set is bound or not. vrrpd lets the device's
- * protodown go for a device zebra holds, for no other, and the classic
- * router takes the device again once zebra let it go.
+ * first and whether the set is bound or not. vrrpd tells zebra that it has
+ * nothing to do any more with a device its classic router no longer has, and
+ * the classic router takes the device again once zebra let it go.
  *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
  */
@@ -767,15 +767,15 @@ static bool zebra_session(void)
 }
 
 /*
- * What vrrpd asked last of dev's protodown since the call before: 1 on, 0
- * off, -1 nothing.
+ * What vrrpd said last of dev's protodown since the call before: an enum
+ * zapi_protodown, -1 nothing.
  */
 static int asked(const struct interface *dev)
 {
 	static uint8_t buf[65536];
 	size_t have = 0;
 	ssize_t n;
-	int on = -1;
+	int says = -1;
 
 	while ((n = recv(zebra, buf + have, sizeof(buf) - have, MSG_DONTWAIT)) > 0)
 		have += n;
@@ -788,11 +788,11 @@ static int asked(const struct interface *dev)
 		if (ntohs(cmd) == ZEBRA_INTERFACE_SET_PROTODOWN) {
 			memcpy(&ifindex, buf + at + ZEBRA_HEADER_SIZE, sizeof(ifindex));
 			if ((ifindex_t)ntohl(ifindex) == dev->ifindex)
-				on = buf[at + ZEBRA_HEADER_SIZE + sizeof(ifindex)];
+				says = buf[at + ZEBRA_HEADER_SIZE + sizeof(ifindex)];
 		}
 		at += ntohs(len);
 	}
-	return on;
+	return says;
 }
 
 static void set_flag(struct event *ev)
@@ -891,7 +891,7 @@ static void set_and_classic(void)
 	not_bound(AF_INET, dev4, NULL);
 	check_holder("held: a classic router leaves the device of a set that is not bound", svi,
 		     dev4, "");
-	check("held: vrrpd lets the protodown of that device go", asked(dev4) == 0);
+	check("held: vrrpd leaves that device", asked(dev4) == ZAPI_PROTODOWN_LEAVE);
 	vrrp_ifp_up(dev4);
 	check_holder("held: and does not take it when it comes up", svi, dev4, "");
 	vrrp_vrouter_destroy(classic);
@@ -923,8 +923,8 @@ static void set_and_classic(void)
 	set_on(dev4, dev6);
 	check("given up: the classic router of the set's VRID stops",
 	      classic->held && !classic->v4->mvl_ifp && !classic->v4->is_active);
-	check("given up: its device, which the set does not have, stays protodown",
-	      asked(other) == 1);
+	check("given up: vrrpd leaves its device, which the set does not have",
+	      asked(other) == ZAPI_PROTODOWN_LEAVE);
 	set_off();
 	run_queued();
 	check("given up: it stays inactive when the set goes", classic->held);
@@ -935,12 +935,12 @@ static void set_and_classic(void)
 	as_backup(classic);
 	asked(other);
 	set_on(other, dev6);
-	check("given up: vrrpd lets the protodown of a device the set takes go",
-	      classic->held && asked(other) == 0);
+	check("given up: vrrpd leaves a device the set takes",
+	      classic->held && asked(other) == ZAPI_PROTODOWN_LEAVE);
 	set_off();
 	run_queued();
 	check("given up: and asks for none when the set goes",
-	      !classic->v4->mvl_ifp && asked(other) != 1);
+	      !classic->v4->mvl_ifp && asked(other) != ZAPI_PROTODOWN_DOWN);
 	vrrp_vrouter_destroy(classic);
 	vrrp_zebra_terminate();
 }

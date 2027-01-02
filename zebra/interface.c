@@ -5,6 +5,7 @@
  */
 
 #include <zebra.h>
+#include <linux/if.h>
 
 #include "if.h"
 #include "lib_errors.h"
@@ -54,6 +55,7 @@ DEFINE_HOOK(zebra_if_extra_info, (struct vty * vty, json_object *json_if, struct
 DEFINE_MTYPE_STATIC(ZEBRA, ZIF_DESC, "Intf desc");
 
 static void if_down_del_nbr_connected(struct interface *ifp);
+static void if_pd_gone(struct interface *ifp);
 
 static const char *if_zebra_data_state(uint8_t state)
 {
@@ -257,7 +259,7 @@ static int if_zebra_delete_hook(struct interface *ifp)
 
 		/*
 		 * A device's protodown stays as it is, FRR's reason with its
-		 * flag: the next zebra's startup sweep takes both off.
+		 * flag: a gateway's device is not let go while zebra is away.
 		 */
 
 		/* Free installed address chains tree. */
@@ -295,6 +297,7 @@ static int if_zebra_delete_hook(struct interface *ifp)
 		XFREE(MTYPE_ZIF_DESC, zebra_if->desc);
 
 		event_cancel(&zebra_if->speed_update);
+		event_cancel(&zebra_if->pd_timer);
 
 		XFREE(MTYPE_ZINFO, zebra_if);
 	}
@@ -743,6 +746,8 @@ void if_delete_update(struct interface **pifp)
 	rtadv_if_gone(ifp);
 	/* and what zebra delivered on it for the sets of frr-services */
 	zebra_services_if_gone(ifp);
+	if (ifp->info)
+		if_pd_gone(ifp);
 
 	/* An IRB set may have lost the device carrying it. */
 	zebra_evpn_adv_schedule_if(ifp);
@@ -1158,11 +1163,11 @@ void zebra_if_update_all_links(struct zebra_ns *zns)
 }
 
 /*
- * Send the kernel a protodown request: the flag down, FRR's reason bit as
- * the interface's reasons say. It becomes the interface's last request,
- * whose result alone is evidence of the flag.
+ * Send the kernel a protodown request: the flag down, and FRR's reason bit
+ * on or off. It becomes the interface's last request, whose result alone is
+ * evidence of the flag.
  */
-static void if_protodown_send(struct interface *ifp, bool down, uint32_t req_id)
+static bool if_protodown_send(struct interface *ifp, bool down, bool frr_reason)
 {
 	static uint32_t seq_last;
 	struct zebra_if *zif = ifp->info;
@@ -1170,9 +1175,94 @@ static void if_protodown_send(struct interface *ifp, bool down, uint32_t req_id)
 	zif->pd_req.seq = ++seq_last ?: ++seq_last;
 	zif->pd_req.down = down;
 	zif->pd_req.contradicted = false;
-	zif->pd_req.outstanding =
-		dplane_intf_protodown(ifp, down, !!(zif->protodown_rc & ~ZEBRA_PROTODOWN_EXTERNAL),
-				      zif->pd_req.seq, req_id) == ZEBRA_DPLANE_REQUEST_QUEUED;
+	zif->pd_req.outstanding = dplane_intf_protodown(ifp, down, frr_reason, zif->pd_req.seq) ==
+				  ZEBRA_DPLANE_REQUEST_QUEUED;
+	return zif->pd_req.outstanding;
+}
+
+/* What the sets and the clients want of a device's protodown, in the shown reasons. */
+#define PD_ASKED_REASONS (ZEBRA_PROTODOWN_VRRP | ZEBRA_PROTODOWN_SHARP | ZEBRA_PROTODOWN_SERVICES)
+
+/* zebra's start: the kernel's links are read, mgmtd's configuration is applied */
+static bool pd_links_known, pd_config_known;
+
+static void if_pd_event(struct interface *ifp, const struct zebra_pd_event *ev);
+
+static int64_t if_pd_now(void)
+{
+	struct timeval tv;
+
+	monotime(&tv);
+	return (int64_t)tv.tv_sec * 1000 + tv.tv_usec / 1000;
+}
+
+static void if_pd_timer(struct event *event)
+{
+	const struct zebra_pd_event ev = { .type = ZEBRA_PD_EV_TIMER };
+
+	if_pd_event(EVENT_ARG(event), &ev);
+}
+
+/*
+ * One event of ifp's record of who wants its device protodown: what follows
+ * from it (zebra_pd_step()) is carried out. The one place that writes the
+ * protodown of a device for them.
+ */
+static void if_pd_event(struct interface *ifp, const struct zebra_pd_event *ev)
+{
+	static uint32_t look_last;
+	struct zebra_if *zif = ifp->info;
+	struct zebra_pd_env env = {
+		.open = pd_links_known && pd_config_known && !zebra_router_in_shutdown(),
+		.macvlan = IS_ZEBRA_IF_MACVLAN(ifp),
+		.port = zebra_evpn_is_es_bond_member(ifp),
+		.pass_due = zebra_services_pass_due(),
+		/* 0 is no number: past the last one it starts anew */
+		.next_look = look_last + 1 ?: 1,
+	};
+	enum zebra_pd_want before = zif->pd.dir;
+	int64_t now = if_pd_now();
+	struct zebra_pd_action act;
+	bool in;
+
+	act = zebra_pd_step(&zif->pd, ev, &env, now);
+	in = act.write == ZEBRA_PD_IN;
+
+	if (act.write != ZEBRA_PD_NOBODY) {
+		if (before != act.write)
+			zlog_info("Setting protodown %s - interface %s (%u)", in ? "on" : "off",
+				  ifp->name, ifp->ifindex);
+		else if (IS_ZEBRA_DEBUG_KERNEL)
+			zlog_debug("Setting protodown %s again - interface %s (%u)",
+				   in ? "on" : "off", ifp->name, ifp->ifindex);
+		(void)if_protodown_send(ifp, in, in);
+	}
+
+	event_cancel(&zif->pd_timer);
+	if (zif->pd.timer_at)
+		event_add_timer_msec(zrouter.master, if_pd_timer, ifp,
+				     zif->pd.timer_at > now ? zif->pd.timer_at - now : 0,
+				     &zif->pd_timer);
+
+	if (act.look) {
+		look_last = env.next_look;
+		if (dplane_intf_protodown_read(ifp, env.next_look) != ZEBRA_DPLANE_REQUEST_QUEUED) {
+			const struct zebra_pd_event none = { .type = ZEBRA_PD_EV_READING,
+							     .look = env.next_look };
+
+			/* it ends here: the wait of the write paces the next one */
+			if_pd_event(ifp, &none);
+		}
+	}
+}
+
+/* Somebody else than the loop writes the device's protodown. */
+static void if_protodown_send_other(struct interface *ifp, bool down, uint32_t reasons)
+{
+	const struct zebra_pd_event ev = { .type = ZEBRA_PD_EV_WRITTEN };
+
+	(void)if_protodown_send(ifp, down, !!(reasons & ~ZEBRA_PROTODOWN_EXTERNAL));
+	if_pd_event(ifp, &ev);
 }
 
 /*
@@ -1229,32 +1319,193 @@ int zebra_if_update_protodown_rc(struct interface *ifp, bool new_down,
 	frrtrace(5, frr_zebra, if_protodown, ifp, new_down, zif->protodown_rc, new_protodown_rc, 1);
 
 	zif->protodown_rc = new_protodown_rc;
-	if_protodown_send(ifp, new_down, 0);
+	if_protodown_send_other(ifp, new_down, new_protodown_rc);
 	return 0;
 }
 
-void zebra_if_protodown_request(struct interface *ifp, uint32_t rc, uint32_t req_id)
+/*
+ * A wish about the device came or went. The reasons shown are those of who
+ * decides. The protodown of a segment's port follows all reasons there are:
+ * the segment's code writes it, and this change goes its way.
+ */
+static void if_pd_wish(struct interface *ifp, const struct zebra_pd_event *ev)
 {
 	struct zebra_if *zif = ifp->info;
+	const struct zebra_pd *pd = &zif->pd;
+	uint32_t rc = zif->protodown_rc & ~PD_ASKED_REASONS;
 
-	zlog_info("Setting protodown %s - interface %s (%u): reason bitfield change from 0x%x --> 0x%x",
-		  rc ? "on" : "off", ifp->name, ifp->ifindex, zif->protodown_rc, rc);
-	/* another program's reason stays as the kernel was seen to hold it */
-	zif->protodown_rc = rc | (zif->protodown_rc & ZEBRA_PROTODOWN_EXTERNAL);
-	if_protodown_send(ifp, !!rc, req_id);
+	if (ifp->ifindex == IFINDEX_INTERNAL)
+		return;
+	if_pd_event(ifp, ev);
+	if (pd->set == ZEBRA_PD_SET_HOLD)
+		rc |= ZEBRA_PROTODOWN_SERVICES;
+	else if (pd->set == ZEBRA_PD_SET_NONE) {
+		if (pd->client[ZEBRA_PD_VRRP].ask == ZEBRA_PD_ASK_DOWN)
+			rc |= ZEBRA_PROTODOWN_VRRP;
+		if (pd->client[ZEBRA_PD_SHARP].ask == ZEBRA_PD_ASK_DOWN)
+			rc |= ZEBRA_PROTODOWN_SHARP;
+	}
+	if (zebra_evpn_is_es_bond_member(ifp))
+		(void)zebra_if_update_protodown_rc(ifp, rc != 0, rc);
+	else
+		zif->protodown_rc = rc;
 }
 
-int zebra_if_protodown_reason(struct interface *ifp, enum protodown_reasons reason, bool hold)
+void zebra_if_pd_set(struct interface *ifp, enum zebra_pd_set set)
 {
-	struct zebra_if *zif = ifp->info;
-	uint32_t new_protodown_rc;
+	const struct zebra_pd_event ev = { .type = ZEBRA_PD_EV_SET, .set = set };
 
-	if (hold)
-		new_protodown_rc = zif->protodown_rc | reason;
+	if_pd_wish(ifp, &ev);
+}
+
+void zebra_if_pd_client(struct interface *ifp, enum zebra_pd_client client,
+			enum zebra_pd_event_type says, uint32_t session)
+{
+	const struct zebra_pd_event ev = {
+		.type = says,
+		.client = client,
+		.session = session,
+	};
+
+	if_pd_wish(ifp, &ev);
+}
+
+/* The answer of a look at a device's protodown. */
+void zebra_if_pd_look_result(struct zebra_dplane_ctx *ctx)
+{
+	struct interface *ifp = if_lookup_by_index_per_ns(zebra_ns_get(),
+							  dplane_ctx_get_ifindex(ctx));
+	uint32_t frr = 1u << if_netlink_get_frr_protodown_r_bit();
+	struct zebra_pd_event ev = {
+		.type = ZEBRA_PD_EV_READING,
+		.look = dplane_ctx_get_intf_pd_seq(ctx),
+	};
+
+	if (!ifp || !ifp->info)
+		return;
+	ev.reading.ok = dplane_ctx_get_ifp_protodown_set(ctx);
+	if (ev.reading.ok) {
+		uint32_t reasons = dplane_ctx_get_ifp_rc_bitfield(ctx);
+
+		ev.reading.flag = dplane_ctx_get_ifp_protodown(ctx);
+		ev.reading.frr = !!(reasons & frr);
+		ev.reading.other = !!(reasons & ~frr);
+		ev.reading.carrier = !!(dplane_ctx_get_ifp_flags(ctx) & IFF_LOWER_UP);
+	}
+	if_pd_event(ifp, &ev);
+}
+
+bool zebra_if_pd_trouble(const struct interface *ifp, char *buf, size_t len)
+{
+	const struct zebra_if *zif = ifp->info;
+	const struct zebra_pd *pd = &zif->pd;
+	enum zebra_pd_want want = zebra_pd_want(pd, false);
+	const char *dir = want == ZEBRA_PD_IN ? "on" : "off";
+
+	if ((want != ZEBRA_PD_IN && want != ZEBRA_PD_OUT) || !pd->write_at ||
+	    pd->read_at < pd->write_at ||
+	    zebra_pd_as_wanted(want, &pd->reading, IS_ZEBRA_IF_MACVLAN(ifp)))
+		return false;
+	if (zif->pd_error)
+		snprintfrr(buf, len, "the kernel refused protodown %s of %s (%s), retrying", dir,
+			   ifp->name, safe_strerror(zif->pd_error));
+	else if (!pd->reading.ok)
+		snprintfrr(buf, len, "the kernel does not tell the protodown of %s, retrying",
+			   ifp->name);
 	else
-		new_protodown_rc = zif->protodown_rc & ~reason;
+		snprintfrr(buf, len, "protodown %s of %s has no effect, retrying", dir, ifp->name);
+	return true;
+}
 
-	return zebra_if_update_protodown_rc(ifp, new_protodown_rc != 0, new_protodown_rc);
+struct pd_session_end {
+	enum zebra_pd_client who;
+	uint32_t session;
+};
+
+static int if_pd_session_end(struct interface *ifp, void *arg)
+{
+	const struct pd_session_end *end = arg;
+	const struct zebra_if *zif = ifp->info;
+
+	if (zif && zif->pd.client[end->who].ask != ZEBRA_PD_ASK_NONE &&
+	    zif->pd.client[end->who].session == end->session)
+		zebra_if_pd_client(ifp, end->who, ZEBRA_PD_EV_SESSION_END, end->session);
+	return ZNS_WALK_CONTINUE;
+}
+
+/*
+ * A client's session closed: what it asked for ends, also when a new session
+ * of the daemon is there. That one says for itself what it wants. The end of
+ * zebra is no end of a client, the kernel keeps what it holds.
+ */
+static int if_pd_client_close(struct zserv *client)
+{
+	struct pd_session_end end = { .session = client->number };
+
+	if (zebra_router_in_shutdown())
+		return 0;
+	if (client->proto == ZEBRA_ROUTE_VRRP)
+		end.who = ZEBRA_PD_VRRP;
+	else if (client->proto == ZEBRA_ROUTE_SHARP)
+		end.who = ZEBRA_PD_SHARP;
+	else
+		return 0;
+	zebra_ns_ifp_walk_all(if_pd_session_end, &end);
+	return 0;
+}
+
+static void if_protodown_external(struct zebra_if *zif, bool protodown)
+{
+	uint32_t frr = 1u << if_netlink_get_frr_protodown_r_bit();
+
+	/* a reason that is not FRR's own bit alone: it wasn't us */
+	COND_FLAG(zif->protodown_rc, ZEBRA_PROTODOWN_EXTERNAL,
+		  protodown && zif->pd_seen_reasons && zif->pd_seen_reasons != frr);
+}
+
+static int if_pd_start(struct interface *ifp, void *arg)
+{
+	uint32_t frr = 1u << if_netlink_get_frr_protodown_r_bit();
+	struct zebra_pd_event ev = { .type = ZEBRA_PD_EV_START };
+	struct zebra_if *zif = ifp->info;
+
+	if (!zif || ifp->ifindex == IFINDEX_INTERNAL)
+		return ZNS_WALK_CONTINUE;
+	/* which bit is FRR's is only known now */
+	if_protodown_external(zif, CHECK_FLAG(zif->flags, ZIF_FLAG_KERNEL_PROTODOWN_SET));
+	ev.old_reason = !!(zif->pd_seen_reasons & frr);
+	ev.evpn = !!(zif->protodown_rc & ZEBRA_PROTODOWN_EVPN_ALL);
+	if_pd_event(ifp, &ev);
+	return ZNS_WALK_CONTINUE;
+}
+
+/*
+ * Before both are in, who asks for a device is only kept: a link that is not
+ * read yet can be anything, and without the configuration nobody knows which
+ * of the kernel's reasons is FRR's.
+ */
+void zebra_if_pd_start(bool links, bool config)
+{
+	bool before = pd_links_known && pd_config_known;
+
+	pd_links_known = pd_links_known || links;
+	pd_config_known = pd_config_known || config;
+	if (!before && pd_links_known && pd_config_known)
+		zebra_ns_ifp_walk_all(if_pd_start, NULL);
+}
+
+/* The device left the kernel: nothing of its protodown is left. */
+static void if_pd_gone(struct interface *ifp)
+{
+	const struct zebra_pd_event ev = { .type = ZEBRA_PD_EV_GONE };
+	struct zebra_if *zif = ifp->info;
+
+	if_pd_event(ifp, &ev);
+	memset(&zif->pd_req, 0, sizeof(zif->pd_req));
+	zif->pd_seen_reasons = 0;
+	zif->pd_error = 0;
+	UNSET_FLAG(zif->protodown_rc, PD_ASKED_REASONS | ZEBRA_PROTODOWN_EXTERNAL);
+	UNSET_FLAG(zif->flags, ZIF_FLAG_PROTODOWN | ZIF_FLAG_KERNEL_PROTODOWN_SET);
 }
 
 /*
@@ -1408,11 +1659,12 @@ static void zebra_if_update_ctx(struct zebra_dplane_ctx *ctx,
 	 */
 	if (zif->pd_req.outstanding && dplane_ctx_get_intf_pd_seq(ctx) == zif->pd_req.seq) {
 		zif->pd_req.outstanding = false;
-		if (dp_res == ZEBRA_DPLANE_REQUEST_SUCCESS && !zif->pd_req.contradicted)
+		zif->pd_error = 0;
+		if (dp_res != ZEBRA_DPLANE_REQUEST_SUCCESS)
+			zif->pd_error = dplane_ctx_get_errno(ctx) ?: EIO;
+		else if (!zif->pd_req.contradicted)
 			COND_FLAG(zif->flags, ZIF_FLAG_PROTODOWN, down);
 	}
-	if (dplane_ctx_get_req_id(ctx))
-		zebra_services_protodown_result(ifp, ctx);
 }
 
 /*
@@ -1678,13 +1930,6 @@ static void interface_update_l2info(struct zebra_dplane_ctx *ctx, struct interfa
 	}
 }
 
-static bool is_if_protodown_reason_only_frr(uint32_t rc_bitfield)
-{
-	uint8_t frr_protodown_r_bit = if_netlink_get_frr_protodown_r_bit();
-
-	return (rc_bitfield == (((uint32_t)1) << frr_protodown_r_bit));
-}
-
 static void interface_if_protodown(struct interface *ifp, bool protodown,
 				   uint32_t rc_bitfield)
 {
@@ -1693,17 +1938,8 @@ static void interface_if_protodown(struct interface *ifp, bool protodown,
 
 	reason_extern = !!CHECK_FLAG(zif->protodown_rc,
 				     ZEBRA_PROTODOWN_EXTERNAL);
-	/*
-	 * Set our reason code to note it wasn't us.
-	 * If the reason we got from the kernel is ONLY frr though, don't
-	 * set it.
-	 */
-	COND_FLAG(zif->protodown_rc, ZEBRA_PROTODOWN_EXTERNAL,
-		  protodown && rc_bitfield &&
-			  !is_if_protodown_reason_only_frr(rc_bitfield));
-	zebra_services_protodown_seen(ifp,
-				      !!(rc_bitfield &
-					 (((uint32_t)1) << if_netlink_get_frr_protodown_r_bit())));
+	zif->pd_seen_reasons = rc_bitfield;
+	if_protodown_external(zif, protodown);
 	/* the kernel holds another flag than the request still to answer asks */
 	if (zif->pd_req.outstanding && protodown != zif->pd_req.down)
 		zif->pd_req.contradicted = true;
@@ -1751,35 +1987,10 @@ static void interface_if_protodown(struct interface *ifp, bool protodown,
 
 		frrtrace(5, frr_zebra, if_protodown, ifp, old_protodown, 0, 0, 8);
 
-		if_protodown_send(ifp, old_protodown, 0);
+		if_protodown_send_other(ifp, old_protodown, zif->protodown_rc);
 	}
 
 	frrtrace(5, frr_zebra, if_protodown, ifp, old_protodown, 0, 0, 5);
-}
-
-/*
- * At startup FRR's reason on a device is an earlier zebra's: it goes, and
- * the flag goes with it unless another program's reason holds it. A flag
- * without FRR's reason is not FRR's to take.
- */
-static void if_sweep_protodown(struct zebra_if *zif, uint32_t rc_bitfield)
-{
-	bool protodown;
-
-	if (!(rc_bitfield & (((uint32_t)1) << if_netlink_get_frr_protodown_r_bit())))
-		return;
-	protodown = !!ZEBRA_IF_IS_PROTODOWN(zif);
-
-	if (IS_ZEBRA_DEBUG_KERNEL)
-		zlog_debug("interface %s sweeping protodown %s reason 0x%x",
-			   zif->ifp->name, protodown ? "on" : "off",
-			   zif->protodown_rc);
-
-	frrtrace(5, frr_zebra, if_protodown, zif->ifp, protodown, zif->protodown_rc, 0, 9);
-
-	/* Only clear our reason codes, leave external if it was set */
-	UNSET_FLAG(zif->protodown_rc, ZEBRA_PROTODOWN_ALL);
-	if_protodown_send(zif->ifp, zif->protodown_rc != 0, 0);
 }
 
 static void
@@ -2072,7 +2283,7 @@ static void zebra_if_dplane_ifp_apply(struct zebra_dplane_ctx *ctx)
 		uint64_t flags;
 		uint32_t mtu;
 		struct zebra_if *zif;
-		bool protodown, protodown_set, startup, speed_set;
+		bool protodown, protodown_set, speed_set;
 		uint32_t rc_bitfield, speed;
 		uint8_t old_hw_addr[INTERFACE_HWADDR_MAX];
 		char *desc;
@@ -2099,7 +2310,6 @@ static void zebra_if_dplane_ifp_apply(struct zebra_dplane_ctx *ctx)
 		protodown_set = dplane_ctx_get_ifp_protodown_set(ctx);
 		protodown = dplane_ctx_get_ifp_protodown(ctx);
 		rc_bitfield = dplane_ctx_get_ifp_rc_bitfield(ctx);
-		startup = dplane_ctx_get_startup(ctx);
 		desc = dplane_ctx_get_ifp_desc(ctx);
 		family = dplane_ctx_get_ifp_family(ctx);
 		change_flags = dplane_ctx_get_ifp_change_flags(ctx);
@@ -2205,8 +2415,6 @@ static void zebra_if_dplane_ifp_apply(struct zebra_dplane_ctx *ctx)
 					SET_FLAG(zif->flags, ZIF_FLAG_KERNEL_PROTODOWN_SET);
 				else
 					UNSET_FLAG(zif->flags, ZIF_FLAG_KERNEL_PROTODOWN_SET);
-				if (startup)
-					if_sweep_protodown(zif, rc_bitfield);
 			}
 			if (IS_ZEBRA_IF_BRIDGE(ifp)) {
 				if (IS_ZEBRA_DEBUG_KERNEL)
@@ -2470,6 +2678,15 @@ static void zebra_if_dplane_ifp_handling(struct zebra_dplane_ctx *ctx)
 		zevpn_undeclared_bell();
 
 	zebra_if_dplane_ifp_apply(ctx);
+
+	/* whatever it says of the device, it can be about its protodown too */
+	if (op != DPLANE_OP_INTF_DELETE && dplane_ctx_get_ifp_family(ctx) != AF_BRIDGE) {
+		const struct zebra_pd_event ev = { .type = ZEBRA_PD_EV_LINK };
+		struct interface *ifp = if_lookup_by_index_per_ns(zebra_ns_get(), ifindex);
+
+		if (ifp && ifp->info)
+			if_pd_event(ifp, &ev);
+	}
 
 	/*
 	 * However it was applied, also where that ended early: the EVPN
@@ -2831,6 +3048,55 @@ const char *zebra_protodown_rc_str(uint32_t protodown_rc, char *pd_buf,
 	return pd_buf;
 }
 
+/* Who wants the device down or up, whether the kernel does it, and since when zebra knows. */
+static void if_pd_show(struct vty *vty, json_object *json, const struct interface *ifp)
+{
+	const struct zebra_if *zif = ifp->info;
+	const struct zebra_pd *pd = &zif->pd;
+	enum zebra_pd_want want = zebra_pd_want(pd, false);
+	const char *dir = "down", *who = "nobody any more";
+	char trouble[160] = "";
+	int64_t ago = pd->read_at ? if_pd_now() - pd->read_at : 0;
+	bool held;
+
+	if (want == ZEBRA_PD_NOBODY)
+		return;
+	if (want == ZEBRA_PD_OUT)
+		dir = "up";
+	else if (want == ZEBRA_PD_KEEP)
+		dir = "as it is";
+	if (pd->set != ZEBRA_PD_SET_NONE)
+		who = "frr-services";
+	else if (pd->client[ZEBRA_PD_VRRP].ask == ZEBRA_PD_ASK_DOWN ||
+		 (want == ZEBRA_PD_OUT && pd->client[ZEBRA_PD_VRRP].ask == ZEBRA_PD_ASK_UP))
+		who = "vrrpd";
+	else if (pd->client[ZEBRA_PD_SHARP].ask != ZEBRA_PD_ASK_NONE)
+		who = "sharpd";
+	held = pd->read_at && zebra_pd_as_wanted(want, &pd->reading, IS_ZEBRA_IF_MACVLAN(ifp));
+	(void)zebra_if_pd_trouble(ifp, trouble, sizeof(trouble));
+
+	if (json) {
+		json_object *o = json_object_new_object();
+
+		json_object_string_add(o, "wanted", dir);
+		json_object_string_add(o, "wantedBy", who);
+		json_object_boolean_add(o, "asWanted", held);
+		if (pd->read_at)
+			json_object_int_add(o, "lastLookMsecs", ago);
+		if (trouble[0])
+			json_object_string_add(o, "trouble", trouble);
+		json_object_object_add(json, "protodownWanted", o);
+		return;
+	}
+	vty_out(vty, "  protodown wanted: %s by %s", dir, who);
+	if (pd->read_at)
+		vty_out(vty, ", %s %" PRId64 ".%03" PRId64 " s ago",
+			held ? "seen so" : "last looked", ago / 1000, ago % 1000);
+	vty_out(vty, "\n");
+	if (trouble[0])
+		vty_out(vty, "  protodown trouble: %s\n", trouble);
+}
+
 static inline bool if_is_protodown_applicable(struct interface *ifp)
 {
 	if (IS_ZEBRA_IF_BOND(ifp))
@@ -3109,6 +3375,7 @@ static void if_dump_vty(struct vty *vty, struct interface *ifp)
 		vty_out(vty, "  protodown reasons: %s\n",
 			zebra_protodown_rc_str(zebra_if->protodown_rc, pd_buf,
 					       sizeof(pd_buf)));
+	if_pd_show(vty, NULL, ifp);
 
 	if (zebra_if->link_ifindex != IFINDEX_INTERNAL) {
 		if (zebra_if->link)
@@ -3472,6 +3739,7 @@ static void if_dump_vty_json(struct vty *vty, struct interface *ifp,
 				json_if, "protodownReason",
 				zebra_protodown_rc_str(zebra_if->protodown_rc,
 						       pd_buf, sizeof(pd_buf)));
+		if_pd_show(NULL, json_if, ifp);
 	}
 
 	if (zebra_if->link_ifindex != IFINDEX_INTERNAL) {
@@ -4262,6 +4530,7 @@ void zebra_if_init(void)
 	/* Initialize interface and new hook. */
 	hook_register_prio(if_add, 0, if_zebra_new_hook);
 	hook_register_prio(if_del, 0, if_zebra_delete_hook);
+	hook_register(zserv_client_close, if_pd_client_close);
 
 	install_element(VIEW_NODE, &show_interface_cmd);
 	install_element(VIEW_NODE, &show_interface_vrf_all_cmd);

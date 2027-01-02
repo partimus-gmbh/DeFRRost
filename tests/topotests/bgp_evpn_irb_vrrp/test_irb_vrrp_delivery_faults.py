@@ -1029,7 +1029,8 @@ def check_kernel_protodown(node, dev, flag, reasons):
 
 def check_plain(node, flag, reasons, zebra_reason):
     """PLAIN as the kernel has it (flag, reasons) and as zebra has it: on
-    with zebra_reason in its reasons, or off if zebra_reason is None."""
+    with zebra_reason in its reasons, for nobody if that is empty, or off if
+    zebra_reason is None."""
     r = check_kernel_protodown(node, PLAIN, flag, reasons)
     if r:
         return r
@@ -1041,7 +1042,9 @@ def check_plain(node, flag, reasons, zebra_reason):
             zebra,
             reason,
         )
-    if zebra_reason and (zebra != "on" or zebra_reason not in (reason or "")):
+    if zebra_reason is not None and (
+        zebra != "on" or zebra_reason not in (reason or "")
+    ):
         return "%s %s: zebra protodown %s %s, expected on for %s" % (
             node.name,
             PLAIN,
@@ -1052,23 +1055,41 @@ def check_plain(node, flag, reasons, zebra_reason):
     return None
 
 
+def plain_device(node, kind):
+    "PLAIN, of no set. The kernel holds a macvlan or VXLAN device down, no dummy one."
+    node.cmd_raises("ip link add %s type dummy" % LOWER)
+    if kind == "macvlan":
+        opts = "link %s name %s type macvlan mode bridge" % (LOWER, PLAIN)
+    else:
+        opts = "name %s type vxlan id 9999 dstport 4999" % PLAIN
+    node.cmd_raises("ip link add %s" % opts)
+    node.cmd_raises("ip link set %s up" % LOWER)
+    node.cmd_raises("ip link set %s up" % PLAIN)
+
+
+def drop_plain_device(node):
+    for dev in (PLAIN, LOWER):
+        node.cmd("ip link del %s" % dev)
+
+
 @pytest.mark.parametrize(
-    "other, after",
-    [(False, (False, (), None)), (True, (True, (OTHER_REASON,), "external"))],
+    "kind, other, after",
+    [
+        ("vxlan", False, (False, (), None)),
+        ("vxlan", True, (True, (OTHER_REASON,), "external")),
+        ("macvlan", False, (True, (FRR_REASON,), "")),
+        ("macvlan", True, (True, (OTHER_REASON, FRR_REASON), "external")),
+    ],
 )
-def test_startup_sweep_leaves_flag_with_reasons(other, after):
+def test_startup_leaves_flag_with_reasons(kind, other, after):
     """A device of gw2 that no set names is protodown by zebra's reason, as
     an earlier zebra left it, and (other) by another program's reason
     too. zebra started takes its reason off: the flag goes with it, or
-    stays for the other program's reason alone."""
+    stays for the other program's reason alone. A macvlan can be a gateway's
+    device: it stays as it is."""
     tgen = _tgen()
     gw2 = tgen.gears["gw2"]
-    gw2.cmd_raises("ip link add %s type dummy" % LOWER)
-    gw2.cmd_raises(
-        "ip link add link %s name %s type macvlan mode bridge" % (LOWER, PLAIN)
-    )
-    gw2.cmd_raises("ip link set %s up" % LOWER)
-    gw2.cmd_raises("ip link set %s up" % PLAIN)
+    plain_device(gw2, kind)
     try:
         kill_router_daemons(tgen, "gw2", ["zebra"], save_config=False)
         reasons = [FRR_REASON] + ([OTHER_REASON] if other else [])
@@ -1083,7 +1104,7 @@ def test_startup_sweep_leaves_flag_with_reasons(other, after):
             "ip link set %s protodown_reason %s off protodown off"
             % (PLAIN, OTHER_REASON)
         )
-        gw2.cmd("ip link del %s" % LOWER)
+        drop_plain_device(gw2)
     expect(check_master, tgen, "gw1", count=60)
     expect(check_held, gw2)
 
@@ -1095,12 +1116,7 @@ def test_exit_leaves_flag_with_reasons():
     the new run: the device is protodown for no one."""
     tgen = _tgen()
     gw2 = tgen.gears["gw2"]
-    gw2.cmd_raises("ip link add %s type dummy" % LOWER)
-    gw2.cmd_raises(
-        "ip link add link %s name %s type macvlan mode bridge" % (LOWER, PLAIN)
-    )
-    gw2.cmd_raises("ip link set %s up" % LOWER)
-    gw2.cmd_raises("ip link set %s up" % PLAIN)
+    plain_device(gw2, "vxlan")
     try:
         gw2.vtysh_cmd("sharp interface %s protodown" % PLAIN)
         expect(check_plain, gw2, True, (FRR_REASON,), "sharp", count=30)
@@ -1114,7 +1130,7 @@ def test_exit_leaves_flag_with_reasons():
         holds(check_plain, gw2, False, (), None, seconds=3)
     finally:
         gw2.vtysh_cmd("no sharp interface %s protodown" % PLAIN)
-        gw2.cmd("ip link del %s" % LOWER)
+        drop_plain_device(gw2)
     expect(check_master, tgen, "gw1", count=60)
     expect(check_held, gw2)
 

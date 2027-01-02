@@ -20,6 +20,7 @@
 #include "lib/stream.h"
 #include "lib/zclient.h"
 
+#include "zebra/interface.h"
 #include "zebra/rib.h"
 #include "zebra/zapi_msg.h"
 #include "zebra/zebra_dplane.h"
@@ -978,6 +979,13 @@ static void second_close_under_the_inherited_timer(void)
 	check("a second close under the inherited timer goes when the timer fires", ok);
 }
 
+#define PD_IFINDEX 7
+/* what the next message about a device's protodown says */
+static uint8_t protodown_says;
+#define PD_UP	 0
+#define PD_DOWN	 1
+#define PD_LEAVE 2
+
 /* a message of what a daemon has zebra hold */
 static struct stream *message(uint16_t command)
 {
@@ -1031,6 +1039,10 @@ static struct stream *message(uint16_t command)
 		if (command == ZEBRA_EVPN_REMOTE_NH_ADD)
 			stream_put(s, &mac, sizeof(mac));
 		break;
+	case ZEBRA_INTERFACE_SET_PROTODOWN:
+		stream_putl(s, PD_IFINDEX);
+		stream_putc(s, protodown_says);
+		break;
 	default:
 		assert(!"a word this test does not know");
 	}
@@ -1048,6 +1060,55 @@ static bool heard(struct zserv *client, uint16_t command)
 	zserv_handle_commands(client, fifo);
 	stream_fifo_free(fifo);
 	return zebra_rib_meta_queue_size() > before;
+}
+
+static void vrrpd_says(struct zserv *client, uint8_t says)
+{
+	protodown_says = says;
+	(void)heard(client, ZEBRA_INTERFACE_SET_PROTODOWN);
+}
+
+/*
+ * What vrrpd wants of a device's protodown is its session's: a late word of
+ * the older session changes nothing, and its end takes only what it said.
+ */
+static void protodown_of_an_older_vrrpd(void)
+{
+	static struct zebra_if zif;
+	struct zserv *old = connection(), *new = connection();
+	struct interface *ifp;
+
+	default_vrf();
+	ifp = if_get_by_name("vm4", VRF_DEFAULT, VRF_DEFAULT_NAME);
+	ifp->info = &zif;
+	zif.ifp = ifp;
+	if_set_index(ifp, PD_IFINDEX);
+	zebra_ns_link_ifp(zebra_ns_get(), ifp);
+
+	hello(old, ZEBRA_ROUTE_VRRP, 0, 0, false);
+	vrrpd_says(old, PD_UP);
+	check("vrrpd wants its device up", zif.pd.client[ZEBRA_PD_VRRP].ask == ZEBRA_PD_ASK_UP);
+	hello(new, ZEBRA_ROUTE_VRRP, 0, 0, false);
+	vrrpd_says(new, PD_DOWN);
+	vrrpd_says(old, PD_UP);
+	check("a late up of the older vrrpd is dropped",
+	      zif.pd.client[ZEBRA_PD_VRRP].ask == ZEBRA_PD_ASK_DOWN);
+	vrrpd_says(old, PD_LEAVE);
+	zebra_if_pd_client(ifp, ZEBRA_PD_VRRP, ZEBRA_PD_EV_SESSION_END, old->number);
+	check("neither its leave nor its end takes the new one's word",
+	      zif.pd.client[ZEBRA_PD_VRRP].ask == ZEBRA_PD_ASK_DOWN);
+	vrrpd_says(new, PD_LEAVE);
+	check("the new one leaves the device, it is held once more",
+	      zif.pd.client[ZEBRA_PD_VRRP].ask == ZEBRA_PD_ASK_NONE &&
+		      zif.pd.last == ZEBRA_PD_LAST_IN);
+	vrrpd_says(new, PD_UP);
+	zebra_if_pd_client(ifp, ZEBRA_PD_VRRP, ZEBRA_PD_EV_SESSION_END, new->number);
+	check("its end takes its word", zif.pd.client[ZEBRA_PD_VRRP].ask == ZEBRA_PD_ASK_NONE &&
+						zif.pd.last == ZEBRA_PD_LAST_IN);
+	zebra_ns_unlink_ifp(ifp);
+	ifp->info = NULL;
+	unlist(new);
+	unlist(old);
 }
 
 /*
@@ -1221,6 +1282,7 @@ int main(int argc, char **argv)
 	old_life_closes_alone();
 	vrf_label_goes_with_its_session();
 	an_older_session_is_not_heard();
+	protodown_of_an_older_vrrpd();
 
 	printf("end.\n");
 	return failed;

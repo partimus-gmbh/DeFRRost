@@ -145,6 +145,21 @@ combination is not supported: when the set moves, changes its MAC or its
 redundancy mode, the classic router can get a macvlan zebra still holds for
 the set.
 
+zebra keeps a macvlan in the state that is asked for: it looks at the device
+after each change and at least every 30 seconds, and asks the kernel again if
+it is not so. ``show interface`` says what is wanted, by whom, and whether the
+kernel holds it. When vrrpd ends or its group is deleted, zebra holds the
+macvlan down once more and then leaves it alone.
+
+zebra never lets a macvlan go at its own start: one whose group or set was
+removed while zebra was away stays down until somebody asks for it. To release
+it by hand, take the reason bit of FRR and the flag off, here with the default
+bit 7:
+
+.. code-block:: shell
+
+   ip link set dev DEVICE protodown_reason 7 off protodown off
+
 vrrpd starts a router, and asks zebra for protodown or router
 advertisements, only on devices the zebra of the current session has
 reported. After a reconnect of zebra a running classic router sends what its
