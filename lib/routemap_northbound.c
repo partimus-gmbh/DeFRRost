@@ -15,6 +15,7 @@
 #include "lib/printfrr.h"
 #include "lib/routemap.h"
 #include "lib/routemap_clauses.h"
+#include "lib/system_model.h"
 
 /*
  * Auxiliary functions to avoid code duplication:
@@ -969,7 +970,8 @@ static int lib_route_map_entry_set_action_ipv4_address_modify(
 		 * only implemented action.
 		 */
 		yang_dnode_get_ipv4(&ia, args->dnode, NULL);
-		if (ia.s_addr == INADDR_ANY || !ipv4_unicast_valid(&ia))
+		if (ia.s_addr == INADDR_ANY ||
+		    !ipv4_unicast_valid(&ia, system_allow_reserved_ranges(args->dnode)))
 			return NB_ERR_VALIDATION;
 		return NB_OK;
 	case NB_EV_PREPARE:

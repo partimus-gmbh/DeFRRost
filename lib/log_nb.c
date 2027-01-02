@@ -7,37 +7,52 @@
  */
 #include <zebra.h>
 #include "lib/command.h"
+#include "lib/darr.h"
+#include "lib/libfrr.h"
 #include "lib/northbound.h"
 #include "lib/lib_errors.h"
 #include "lib/log.h"
+#include "lib/log_plan.h"
 #include "lib/log_vty.h"
 #include "lib/vty.h"
+#include "lib/yang.h"
 // #include "lib/zlog_targets.h"
 #include "lib/zlog_5424.h"
-
-#define ZLOG_MAXLVL(a, b) MAX(a, b)
 
 /* Default logging level in the YANG model */
 const int log_default_lvl = LOG_DEBUG;
 
-void log_stdout_apply_level(void)
+/* The destinations of the start options (--log, --log-level) */
+struct log_start log_start = {
+	.stdout_prio = ZLOG_DISABLED,
+	.syslog_prio = ZLOG_DISABLED,
+	.file.prio = ZLOG_DISABLED,
+};
+
+/*
+ * The logging settings of the configuration as last applied, from
+ * frr-system. Before any configuration: no destination, the build's
+ * timestamp precision.
+ */
+static struct log_settings log_settings;
+static bool log_settings_set;
+
+static struct log_settings *log_settings_get(void)
 {
-	int maxlvl;
-
-	maxlvl = ZLOG_MAXLVL(log_config_stdout_lvl, log_cmdline_stdout_lvl);
-
-	if (stdout_journald_in_use) {
-		if (zt_stdout_journald.prio_min == maxlvl)
-			return;
-		zt_stdout_journald.prio_min = maxlvl;
-		zlog_5424_apply_meta(&zt_stdout_journald);
-	} else {
-		if (zt_stdout_file.prio_min == maxlvl)
-			return;
-		zt_stdout_file.prio_min = maxlvl;
-		zlog_file_set_other(&zt_stdout_file);
+	if (!log_settings_set) {
+		log_settings_init(&log_settings, LOG_TIMESTAMP_PRECISION);
+		log_settings_set = true;
 	}
+	return &log_settings;
 }
+
+void log_format_get(struct log_format *format)
+{
+	log_settings_format(log_settings_get(), format);
+}
+
+/* The message ids the configuration logs with a backtrace */
+static char **log_backtraces;
 
 static void log_file_errmsg(char *errmsg, size_t errmsg_len, const char *fname, int err)
 {
@@ -47,39 +62,43 @@ static void log_file_errmsg(char *errmsg, size_t errmsg_len, const char *fname, 
 }
 
 /*
- * Log to fname at loglevel. A file that cannot be opened changes nothing: the
- * target keeps the file and the level it had, and errmsg says why. The caller
- * reports it: a northbound callback through its errmsg (the commit's answer
- * and the log line of northbound.c, written to the target that still works).
+ * The full path of the log file fname into path: a relative name is taken
+ * from the working directory. False when it cannot be made, errmsg says why.
  */
-static bool set_log_file(struct zlog_cfg_file *target, const char *fname, int loglevel,
+static bool log_file_path(const char *fname, char *path, size_t path_len, char *errmsg,
+			  size_t errmsg_len)
+{
+	char cwd[MAXPATHLEN + 1];
+	int pr;
+
+	if (IS_DIRECTORY_SEP(*fname)) {
+		if (strlcpy(path, fname, path_len) < path_len)
+			return true;
+		log_file_errmsg(errmsg, errmsg_len, fname, ENAMETOOLONG);
+		return false;
+	}
+	cwd[MAXPATHLEN] = '\0';
+	if (getcwd(cwd, MAXPATHLEN) == NULL) {
+		log_file_errmsg(errmsg, errmsg_len, fname, errno);
+		return false;
+	}
+	pr = snprintf(path, path_len, "%s/%s", cwd, fname);
+	if (pr < 0 || (unsigned int)pr >= path_len) {
+		log_file_errmsg(errmsg, errmsg_len, fname, ENAMETOOLONG);
+		return false;
+	}
+	return true;
+}
+
+/*
+ * Log to the file of full path fullpath at loglevel. A file that cannot be
+ * opened changes nothing: the target keeps the file and the level it had,
+ * and errmsg says why.
+ */
+static bool set_log_file(struct zlog_cfg_file *target, const char *fullpath, int loglevel,
 			 char *errmsg, size_t errmsg_len)
 {
-	char path[MAXPATHLEN + 1];
-	const char *fullpath;
 	int old_level;
-
-	/* Path detection. */
-	if (!IS_DIRECTORY_SEP(*fname)) {
-		char cwd[MAXPATHLEN + 1];
-		int pr;
-
-		cwd[MAXPATHLEN] = '\0';
-
-		if (getcwd(cwd, MAXPATHLEN) == NULL) {
-			log_file_errmsg(errmsg, errmsg_len, fname, errno);
-			return false;
-		}
-
-		pr = snprintf(path, sizeof(path), "%s/%s", cwd, fname);
-		if (pr < 0 || (unsigned int)pr >= sizeof(path)) {
-			log_file_errmsg(errmsg, errmsg_len, fname, ENAMETOOLONG);
-			return false;
-		}
-
-		fullpath = path;
-	} else
-		fullpath = fname;
 
 	old_level = target->prio_min;
 	target->prio_min = loglevel;
@@ -101,6 +120,257 @@ static bool apply_log_file(struct zlog_cfg_file *target, char *errmsg, size_t er
 		return true;
 	log_file_errmsg(errmsg, errmsg_len, target->filename ? target->filename : "", errno);
 	return false;
+}
+
+/* Whether the file target writes as the format says. */
+static bool log_format_is(const struct zlog_cfg_file *zcf, const struct log_format *format)
+{
+	return zcf->ts_subsec == format->ts_subsec &&
+	       zcf->record_priority == format->record_priority &&
+	       zcf->record_severity == format->record_severity;
+}
+
+/*
+ * A file target as planned: none, or its file at its priority in its
+ * format. A file that cannot be opened leaves the target on the file it
+ * had, errmsg says why.
+ */
+static bool log_file_target_apply(struct zlog_cfg_file *zcf, const struct log_target *target,
+				  char *errmsg, size_t errmsg_len)
+{
+	char path[MAXPATHLEN + 1];
+	bool same_file;
+
+	if (target->prio == ZLOG_DISABLED) {
+		if (zcf->prio_min == ZLOG_DISABLED)
+			return true;
+		zcf->prio_min = ZLOG_DISABLED;
+		zlog_file_set_other(zcf);
+		return true;
+	}
+	/* the target holds the full path of its file, the plan the name as given */
+	if (!log_file_path(target->path, path, sizeof(path), errmsg, errmsg_len))
+		return false;
+	same_file = zcf->filename && !strcmp(zcf->filename, path);
+	if (same_file && zcf->prio_min == target->prio && log_format_is(zcf, &target->format))
+		return true;
+	zcf->ts_subsec = target->format.ts_subsec;
+	zcf->record_priority = target->format.record_priority;
+	zcf->record_severity = target->format.record_severity;
+	if (!same_file)
+		return set_log_file(zcf, path, target->prio, errmsg, errmsg_len);
+	zcf->prio_min = target->prio;
+	return apply_log_file(zcf, errmsg, errmsg_len);
+}
+
+/* The standard output as planned, on the journal or on the file. */
+static void log_stdout_apply(const struct log_target *target)
+{
+	if (stdout_journald_in_use) {
+		if (zt_stdout_journald.prio_min == target->prio)
+			return;
+		zt_stdout_journald.prio_min = target->prio;
+		zlog_5424_apply_meta(&zt_stdout_journald);
+		return;
+	}
+	if (zt_stdout_file.prio_min == target->prio &&
+	    log_format_is(&zt_stdout_file, &target->format))
+		return;
+	zt_stdout_file.prio_min = target->prio;
+	zt_stdout_file.ts_subsec = target->format.ts_subsec;
+	zt_stdout_file.record_priority = target->format.record_priority;
+	zt_stdout_file.record_severity = target->format.record_severity;
+	zlog_file_set_other(&zt_stdout_file);
+}
+
+/*
+ * A file target as planned. Every file that cannot be opened is logged,
+ * errmsg says why for the first.
+ */
+static void log_file_target_report(struct zlog_cfg_file *zcf, const struct log_target *target,
+				   bool *ok, char *errmsg, size_t errmsg_len)
+{
+	char why[MAXPATHLEN + 64] = "";
+
+	if (log_file_target_apply(zcf, target, why, sizeof(why)))
+		return;
+	zlog_warn("logging: %s", why);
+	if (*ok && errmsg && errmsg_len)
+		strlcpy(errmsg, why, errmsg_len);
+	*ok = false;
+}
+
+bool log_targets_apply(char *errmsg, size_t errmsg_len)
+{
+	const struct log_settings *settings = log_settings_get();
+	struct log_plan plan;
+	bool ok = true;
+
+	log_plan_make(settings, &log_start, &plan);
+
+	log_stdout_apply(&plan.target[LOG_TARGET_STDOUT]);
+	if (zlog_syslog_get_prio_min() != plan.target[LOG_TARGET_SYSLOG].prio)
+		zlog_syslog_set_prio_min(plan.target[LOG_TARGET_SYSLOG].prio);
+	if (zlog_syslog_get_facility() != plan.facility)
+		zlog_syslog_set_facility(plan.facility);
+	log_file_target_report(&zt_file, &plan.target[LOG_TARGET_FILE], &ok, errmsg, errmsg_len);
+	log_file_target_report(&zt_filterfile.parent, &plan.target[LOG_TARGET_FILTERED], &ok,
+			       errmsg, errmsg_len);
+	log_file_target_report(&zt_file_cmdline, &plan.target[LOG_TARGET_START_FILE], &ok, errmsg,
+			       errmsg_len);
+
+	zlog_filter_clear();
+	for (unsigned int i = 0; i < plan.ntexts; i++)
+		zlog_filter_add(plan.texts[i]);
+	zlog_set_prefix_ec(plan.error_category);
+	zlog_set_prefix_xid(plan.unique_id);
+	zlog_set_immediate(plan.immediate);
+	vty_log_commands = plan.commands;
+	return ok;
+}
+
+/* The message of uid logs with a backtrace (on) or without. */
+static void log_backtrace_set(const char *uid, bool on)
+{
+	struct xrefdata search, *xrd;
+	struct xrefdata_logmsg *xrdl;
+
+	strlcpy(search.uid, uid, sizeof(search.uid));
+	xrd = xrefdata_uid_find(&xrefdata_uid, &search);
+	if (!xrd || xrd->xref->type != XREFT_LOGMSG)
+		return;
+	xrdl = container_of(xrd, struct xrefdata_logmsg, xrefdata);
+	if (on && !(xrdl->fl_print_bt & LOGMSG_FLAG_PERSISTENT)) {
+		xrdl->fl_print_bt |= LOGMSG_FLAG_PERSISTENT;
+		logmsgs_with_persist_bt++;
+	} else if (!on && (xrdl->fl_print_bt & LOGMSG_FLAG_PERSISTENT)) {
+		xrdl->fl_print_bt &= ~LOGMSG_FLAG_PERSISTENT;
+		logmsgs_with_persist_bt--;
+	}
+}
+
+/*
+ * The messages of the entries of list below parent (their key leaf key)
+ * log with a backtrace, those of the last configuration that are not
+ * among them no longer. A daemon that has no message of an id ignores it.
+ */
+static void log_backtraces_apply(const struct lyd_node *parent, const char *list, const char *key)
+{
+	const struct lyd_node *entry;
+	char **uid;
+
+	darr_foreach_p (log_backtraces, uid) {
+		log_backtrace_set(*uid, false);
+		darr_free(*uid);
+	}
+	darr_reset(log_backtraces);
+	LY_LIST_FOR (parent ? lyd_child(parent) : NULL, entry) {
+		if (strcmp(entry->schema->name, list))
+			continue;
+		*darr_append(log_backtraces) = darr_strdup(yang_dnode_get_string(entry, "%s", key));
+	}
+	darr_foreach_p (log_backtraces, uid)
+		log_backtrace_set(*uid, true);
+}
+
+/* The priority of a severity leaf (ietf-syslog-types), debug when unset. */
+static int log_severity(const struct lyd_node *dnode, const char *xpath)
+{
+	if (!yang_dnode_exists(dnode, xpath))
+		return log_default_lvl;
+	return log_level_match(yang_dnode_get_string(dnode, "%s", xpath));
+}
+
+/* A facility identity of ietf-syslog-types. */
+static int log_facility(const struct lyd_node *dnode, const char *xpath)
+{
+	const char *name, *colon;
+	int facility;
+
+	if (!yang_dnode_exists(dnode, xpath))
+		return LOG_DAEMON;
+	name = yang_dnode_get_string(dnode, "%s", xpath);
+	colon = strchr(name, ':');
+	facility = facility_match(colon ? colon + 1 : name);
+	return facility < 0 ? LOG_DAEMON : facility;
+}
+
+static bool log_bool(const struct lyd_node *dnode, const char *xpath, bool unset)
+{
+	return yang_dnode_exists(dnode, xpath) ? yang_dnode_get_bool(dnode, "%s", xpath) : unset;
+}
+
+/* A file destination at path of dnode with its priority, none without path. */
+static void log_file_dest_read(struct log_file_dest *dest, const struct lyd_node *dnode,
+			       const char *path, const char *severity)
+{
+	dest->prio = ZLOG_DISABLED;
+	dest->path[0] = '\0';
+	if (!dnode || !yang_dnode_exists(dnode, path))
+		return;
+	strlcpy(dest->path, yang_dnode_get_string(dnode, "%s", path), sizeof(dest->path));
+	dest->prio = log_severity(dnode, severity);
+}
+
+/* The texts of the leaf-list name below parent. */
+static void log_texts_read(struct log_settings *settings, const struct lyd_node *parent,
+			   const char *name)
+{
+	const struct lyd_node *text;
+
+	settings->ntexts = 0;
+	LY_LIST_FOR (parent ? lyd_child(parent) : NULL, text) {
+		if (strcmp(text->schema->name, name) || settings->ntexts >= ZLOG_FILTERS_MAX)
+			continue;
+		strlcpy(settings->texts[settings->ntexts++], yang_dnode_get_string(text, NULL),
+			sizeof(settings->texts[0]));
+	}
+}
+
+/* The settings of frr-system's logging container (NULL: none). */
+static void log_settings_read_system(struct log_settings *settings, const struct lyd_node *logging)
+{
+	const struct lyd_node *filtered;
+
+	log_settings_init(settings, 0);
+	if (!logging)
+		return;
+	filtered = yang_dnode_get(logging, "filtered-file");
+	if (yang_dnode_exists(logging, "stdout"))
+		settings->stdout_prio = log_severity(logging, "stdout/severity");
+	if (yang_dnode_exists(logging, "syslog")) {
+		settings->syslog_prio = log_severity(logging, "syslog/severity");
+		settings->facility = log_facility(logging, "syslog/facility");
+	}
+	log_file_dest_read(&settings->file, logging, "file/path", "file/severity");
+	log_file_dest_read(&settings->filtered, logging, "filtered-file/path",
+			   "filtered-file/severity");
+	log_texts_read(settings, filtered, "debug-text");
+	if (yang_dnode_exists(logging, "timestamp-precision"))
+		settings->ts_subsec = yang_dnode_get_uint8(logging, "timestamp-precision");
+	settings->record_priority = log_bool(logging, "record-priority", false);
+	settings->record_severity = log_bool(logging, "record-severity", false);
+	settings->error_category = log_bool(logging, "error-category", true);
+	settings->unique_id = log_bool(logging, "unique-id", true);
+	settings->immediate = log_bool(logging, "immediate", false);
+	settings->commands = log_bool(logging, "commands", false);
+}
+
+void log_settings_apply_tree(const struct lyd_node *tree, char *errmsg, size_t errmsg_len)
+{
+	const struct lyd_node *system = NULL;
+	struct log_settings settings;
+
+	if (tree)
+		system = yang_dnode_get(tree, "/frr-system:system/logging");
+	/*
+	 * Read aside and taken over at once: the live monitor reads the format
+	 * from the settings in whichever thread logs.
+	 */
+	log_settings_read_system(&settings, system);
+	log_backtraces_apply(system, "backtrace", "message-id");
+	*log_settings_get() = settings;
+	log_targets_apply(errmsg, errmsg_len);
 }
 
 void command_setup_early_logging(const char *dest, const char *level)
@@ -129,22 +399,30 @@ void command_setup_early_logging(const char *dest, const char *level)
 	snprintfrr(type, sizeof(type), "%.*s", len, dest);
 
 	if (strcmp(type, "stdout") == 0) {
-		log_cmdline_stdout_lvl = nlevel;
-		log_stdout_apply_level();
+		log_start.stdout_prio = nlevel;
+		log_targets_apply(NULL, 0);
 		return;
 	}
 	if (strcmp(type, "syslog") == 0) {
-		log_cmdline_syslog_lvl = nlevel;
-		zlog_syslog_set_prio_min(
-			ZLOG_MAXLVL(log_config_syslog_lvl, log_cmdline_syslog_lvl));
+		log_start.syslog_prio = nlevel;
+		log_targets_apply(NULL, 0);
 		return;
 	}
 	if (strcmp(type, "file") == 0 && sep) {
 		char errmsg[MAXPATHLEN + 64];
 
 		sep++;
-		if (!set_log_file(&zt_file_cmdline, sep, nlevel, errmsg, sizeof(errmsg)))
+		/* the working directory of the start names a relative file */
+		if (!log_file_path(sep, log_start.file.path, sizeof(log_start.file.path), errmsg,
+				   sizeof(errmsg))) {
 			fprintf(stderr, "Unable to set log file: %s\n", errmsg);
+			return;
+		}
+		log_start.file.prio = nlevel;
+		if (!log_targets_apply(errmsg, sizeof(errmsg))) {
+			fprintf(stderr, "Unable to set log file: %s\n", errmsg);
+			log_start.file.prio = ZLOG_DISABLED;
+		}
 		return;
 	}
 	if (strcmp(type, "monitor") == 0 && sep) {
@@ -167,688 +445,3 @@ void command_setup_early_logging(const char *dest, const char *level)
 	fprintf(stderr, "invalid log target \"%s\" (\"%s\")\n", type, dest);
 	exit(1);
 }
-
-static int _get_level_value(const struct lyd_node *dnode, const char *xpath)
-{
-	const struct lyd_node *level_node;
-	const char *level_str;
-
-	assert(dnode);
-
-	if (!xpath)
-		level_node = dnode;
-	else if (yang_dnode_exists(dnode, xpath))
-		level_node = yang_dnode_get(dnode, xpath);
-	else
-		/* If we change the YANG level defaults this needs to look those up */
-		return log_default_lvl;
-	assert(level_node);
-
-	level_str = lyd_get_value(level_node);
-	assert(level_str);
-
-	return log_level_match(level_str);
-}
-
-/*
- * XPath: /frr-logging:logging/stdout
- */
-static int logging_stdout_create(struct nb_cb_create_args *args)
-{
-	if (args->event != NB_EV_APPLY)
-		return NB_OK;
-
-	log_config_stdout_lvl = _get_level_value(args->dnode, "level");
-	log_stdout_apply_level();
-	return NB_OK;
-}
-
-
-static int logging_stdout_destroy(struct nb_cb_destroy_args *args)
-{
-	if (args->event != NB_EV_APPLY)
-		return NB_OK;
-
-	log_config_stdout_lvl = ZLOG_DISABLED;
-	log_stdout_apply_level();
-	return NB_OK;
-}
-
-/*
- * XPath: /frr-logging:logging/stdout/level
- */
-static int logging_stdout_level_modify(struct nb_cb_modify_args *args)
-{
-	if (args->event != NB_EV_APPLY)
-		return NB_OK;
-
-	log_config_stdout_lvl = _get_level_value(args->dnode, NULL);
-	log_stdout_apply_level();
-	return NB_OK;
-}
-
-
-/*
- * XPath: /frr-logging:logging/syslog
- */
-static int logging_syslog_create(struct nb_cb_create_args *args)
-{
-	if (args->event != NB_EV_APPLY)
-		return NB_OK;
-
-	log_config_syslog_lvl = _get_level_value(args->dnode, "level");
-	zlog_syslog_set_prio_min(ZLOG_MAXLVL(log_config_syslog_lvl, log_cmdline_syslog_lvl));
-	return NB_OK;
-}
-
-
-static int logging_syslog_destroy(struct nb_cb_destroy_args *args)
-{
-	if (args->event != NB_EV_APPLY)
-		return NB_OK;
-
-	log_config_syslog_lvl = ZLOG_DISABLED;
-	zlog_syslog_set_prio_min(ZLOG_MAXLVL(log_config_syslog_lvl, log_cmdline_syslog_lvl));
-	return NB_OK;
-}
-
-/*
- * XPath: /frr-logging:logging/syslog/level
- */
-static int logging_syslog_level_modify(struct nb_cb_modify_args *args)
-{
-	if (args->event != NB_EV_APPLY)
-		return NB_OK;
-
-	log_config_syslog_lvl = _get_level_value(args->dnode, NULL);
-	zlog_syslog_set_prio_min(ZLOG_MAXLVL(log_config_syslog_lvl, log_cmdline_syslog_lvl));
-	return NB_OK;
-}
-
-/*
- * XPath: /frr-logging:logging/file/filename
- */
-static int logging_file_filename_modify(struct nb_cb_modify_args *args)
-{
-	const char *fname;
-	int level;
-
-	if (args->event != NB_EV_APPLY)
-		return NB_OK;
-
-	/* XXX Need to check to see if daemon specific if set and ignore if so */
-
-	fname = yang_dnode_get_string(args->dnode, NULL);
-	level = _get_level_value(args->dnode, "../level");
-	if (!set_log_file(&zt_file, fname, level, args->errmsg, args->errmsg_len))
-		return NB_ERR_INCONSISTENCY;
-	return NB_OK;
-}
-
-static int logging_file_filename_destroy(struct nb_cb_destroy_args *args)
-{
-	if (args->event != NB_EV_APPLY)
-		return NB_OK;
-
-	/* XXX Need to check to see if daemon specific if set and ignore if so */
-
-	zt_file.prio_min = ZLOG_DISABLED;
-	zlog_file_set_other(&zt_file);
-	return NB_OK;
-}
-
-
-/*
- * XPath: /frr-logging:logging/file/level
- */
-static int logging_file_level_modify(struct nb_cb_modify_args *args)
-{
-	const char *fname = NULL;
-	int level;
-
-	if (args->event != NB_EV_APPLY)
-		return NB_OK;
-
-	/* XXX Need to check to see if daemon specific if set and ignore if so */
-
-	if (yang_dnode_exists(args->dnode, "../filename"))
-		fname = yang_dnode_get_string(args->dnode, "../filename");
-	if (!fname)
-		fname = zt_file.filename;
-	if (!fname)
-		return NB_OK;
-	level = _get_level_value(args->dnode, NULL);
-	if (!set_log_file(&zt_file, fname, level, args->errmsg, args->errmsg_len))
-		return NB_ERR_INCONSISTENCY;
-	return NB_OK;
-}
-
-/*
- * XPath: /frr-logging:logging/filtered-file/filename
- */
-static int logging_filtered_file_filename_modify(struct nb_cb_modify_args *args)
-{
-	const char *fname;
-	int level;
-
-	if (args->event != NB_EV_APPLY)
-		return NB_OK;
-
-	fname = yang_dnode_get_string(args->dnode, NULL);
-	level = _get_level_value(args->dnode, "../level");
-	if (!set_log_file(&zt_filterfile.parent, fname, level, args->errmsg, args->errmsg_len))
-		return NB_ERR_INCONSISTENCY;
-	return NB_OK;
-}
-
-static int logging_filtered_file_filename_destroy(struct nb_cb_destroy_args *args)
-{
-	if (args->event != NB_EV_APPLY)
-		return NB_OK;
-
-	zt_filterfile.parent.prio_min = ZLOG_DISABLED;
-	zlog_file_set_other(&zt_filterfile.parent);
-	return NB_OK;
-}
-
-
-/*
- * XPath: /frr-logging:logging/filtered-file/level
- */
-static int logging_filtered_file_level_modify(struct nb_cb_modify_args *args)
-{
-	const char *fname = NULL;
-	int level;
-
-	if (args->event != NB_EV_APPLY)
-		return NB_OK;
-
-	if (yang_dnode_exists(args->dnode, "../filename"))
-		fname = yang_dnode_get_string(args->dnode, "../filename");
-	if (!fname)
-		fname = zt_filterfile.parent.filename;
-	if (!fname)
-		return NB_OK;
-	level = _get_level_value(args->dnode, NULL);
-	if (!set_log_file(&zt_filterfile.parent, fname, level, args->errmsg, args->errmsg_len))
-		return NB_ERR_INCONSISTENCY;
-	return NB_OK;
-}
-
-/*
- * XPath: /frr-logging:logging/filter-text
- */
-static int logging_filter_text_create(struct nb_cb_create_args *args)
-{
-	if (args->event != NB_EV_APPLY)
-		return NB_OK;
-
-	zlog_filter_add(yang_dnode_get_string(args->dnode, NULL));
-
-	return NB_OK;
-}
-
-
-static int logging_filter_text_destroy(struct nb_cb_destroy_args *args)
-{
-	if (args->event != NB_EV_APPLY)
-		return NB_OK;
-
-	zlog_filter_del(yang_dnode_get_string(args->dnode, NULL));
-
-	return NB_OK;
-}
-
-/*
- * XPath: /frr-logging:logging/daemon-file
- */
-static int logging_daemon_file_create(struct nb_cb_create_args *args)
-{
-	const char *daemon, *fname;
-	int level;
-
-	/* XXX Revisit this and how it interacts with log file */
-
-	if (args->event != NB_EV_APPLY)
-		return NB_OK;
-
-	daemon = yang_dnode_get_string(args->dnode, "daemon");
-	if (!strmatch(daemon, frr_get_progname()))
-		return NB_OK;
-
-	if (args->event != NB_EV_APPLY)
-		return NB_OK;
-
-	fname = yang_dnode_get_string(args->dnode, "filename");
-	level = _get_level_value(args->dnode, "level");
-	if (!set_log_file(&zt_file, fname, level, args->errmsg, args->errmsg_len))
-		return NB_ERR_INCONSISTENCY;
-	return NB_OK;
-}
-
-
-static int logging_daemon_file_destroy(struct nb_cb_destroy_args *args)
-{
-	const char *daemon;
-
-	/* XXX Revisit this and how it interacts with log file */
-	/* Probably need to restore the /frr-logging:logging/file config */
-
-	if (args->event != NB_EV_APPLY)
-		return NB_OK;
-
-	daemon = yang_dnode_get_string(args->dnode, "daemon");
-	if (!strmatch(daemon, frr_get_progname()))
-		return NB_OK;
-
-
-	return NB_OK;
-}
-
-/*
- * XPath: /frr-logging:logging/daemon-file/filename
- */
-static int logging_daemon_file_filename_modify(struct nb_cb_modify_args *args)
-{
-	const char *daemon, *fname;
-	int level;
-
-	if (args->event != NB_EV_APPLY)
-		return NB_OK;
-
-	/* XXX Revisit this and how it interacts with log file */
-
-	daemon = yang_dnode_get_string(args->dnode, "../daemon");
-	if (!strmatch(daemon, frr_get_progname()))
-		return NB_OK;
-
-	/*
-	 * A new name of the entry: the target moves to it, as for the global
-	 * log file. Success that leaves the old file would be a lie. On the
-	 * creation of the entry the create callback opened the same file:
-	 * the target keeps it.
-	 */
-	fname = yang_dnode_get_string(args->dnode, NULL);
-	level = _get_level_value(args->dnode, "../level");
-	if (!set_log_file(&zt_file, fname, level, args->errmsg, args->errmsg_len))
-		return NB_ERR_INCONSISTENCY;
-	return NB_OK;
-}
-
-
-/*
- * XPath: /frr-logging:logging/daemon-file/level
- */
-static int logging_daemon_file_level_modify(struct nb_cb_modify_args *args)
-{
-	const char *daemon, *fname;
-	int level;
-
-	/* XXX Revisit this and how it interacts with log file */
-
-	if (args->event != NB_EV_APPLY)
-		return NB_OK;
-
-	daemon = yang_dnode_get_string(args->dnode, "../daemon");
-	if (!strmatch(daemon, frr_get_progname()))
-		return NB_OK;
-
-	fname = yang_dnode_get_string(args->dnode, "../filename");
-	level = _get_level_value(args->dnode, NULL);
-	if (!set_log_file(&zt_file, fname, level, args->errmsg, args->errmsg_len))
-		return NB_ERR_INCONSISTENCY;
-	return NB_OK;
-}
-
-/*
- * XPath: /frr-logging:logging/facility
- */
-static int logging_facility_modify(struct nb_cb_modify_args *args)
-{
-	const char *fs, *s;
-
-	if (args->event != NB_EV_APPLY)
-		return NB_OK;
-
-	s = yang_dnode_get_string(args->dnode, NULL);
-	fs = strchr(s, ':');
-	if (fs)
-		s = fs + 1;
-
-	zlog_syslog_set_facility(facility_match(s));
-
-	return NB_OK;
-}
-
-
-/*
- * XPath: /frr-logging:logging/record-priority
- */
-static int logging_record_priority_modify(struct nb_cb_modify_args *args)
-{
-	bool val, ok = true;
-
-	if (args->event != NB_EV_APPLY)
-		return NB_OK;
-
-	val = yang_dnode_get_bool(args->dnode, NULL);
-	zt_file.record_priority = val;
-	ok = apply_log_file(&zt_file, args->errmsg, args->errmsg_len) && ok;
-	if (!stdout_journald_in_use) {
-		zt_stdout_file.record_priority = val;
-		ok = apply_log_file(&zt_stdout_file, args->errmsg, args->errmsg_len) && ok;
-	}
-	zt_filterfile.parent.record_priority = val;
-	ok = apply_log_file(&zt_filterfile.parent, args->errmsg, args->errmsg_len) && ok;
-
-	return ok ? NB_OK : NB_ERR_INCONSISTENCY;
-}
-
-/*
- * XPath: /frr-logging:logging/record-severity
- */
-static int logging_record_severity_modify(struct nb_cb_modify_args *args)
-{
-	bool val, ok = true;
-
-	if (args->event != NB_EV_APPLY)
-		return NB_OK;
-
-	val = yang_dnode_get_bool(args->dnode, NULL);
-	zt_file.record_severity = val;
-	ok = apply_log_file(&zt_file, args->errmsg, args->errmsg_len) && ok;
-	if (!stdout_journald_in_use) {
-		zt_stdout_file.record_severity = val;
-		ok = apply_log_file(&zt_stdout_file, args->errmsg, args->errmsg_len) && ok;
-	}
-	zt_filterfile.parent.record_severity = val;
-	ok = apply_log_file(&zt_filterfile.parent, args->errmsg, args->errmsg_len) && ok;
-
-	return ok ? NB_OK : NB_ERR_INCONSISTENCY;
-}
-
-
-/*
- * XPath: /frr-logging:logging/timestamp-precision
- */
-static int logging_timestamp_precision_modify(struct nb_cb_modify_args *args)
-{
-	uint8_t val;
-	bool ok = true;
-
-	if (args->event != NB_EV_APPLY)
-		return NB_OK;
-
-	val = yang_dnode_get_uint8(args->dnode, NULL);
-	zt_file.ts_subsec = val;
-	ok = apply_log_file(&zt_file, args->errmsg, args->errmsg_len) && ok;
-	zt_file_cmdline.ts_subsec = val;
-	ok = apply_log_file(&zt_file_cmdline, args->errmsg, args->errmsg_len) && ok;
-	if (!stdout_journald_in_use) {
-		zt_stdout_file.ts_subsec = val;
-		ok = apply_log_file(&zt_stdout_file, args->errmsg, args->errmsg_len) && ok;
-	}
-	zt_filterfile.parent.ts_subsec = val;
-	ok = apply_log_file(&zt_filterfile.parent, args->errmsg, args->errmsg_len) && ok;
-	return ok ? NB_OK : NB_ERR_INCONSISTENCY;
-}
-
-
-/*
- * XPath: /frr-logging:logging/error-category
- */
-static int logging_error_category_modify(struct nb_cb_modify_args *args)
-{
-	if (args->event != NB_EV_APPLY)
-		return NB_OK;
-
-	zlog_set_prefix_ec(yang_dnode_get_bool(args->dnode, NULL));
-
-	return NB_OK;
-}
-
-
-/*
- * XPath: /frr-logging:logging/unique-id
- */
-static int logging_unique_id_modify(struct nb_cb_modify_args *args)
-{
-	if (args->event != NB_EV_APPLY)
-		return NB_OK;
-
-	zlog_set_prefix_xid(yang_dnode_get_bool(args->dnode, NULL));
-
-	return NB_OK;
-}
-
-
-/*
- * XPath: /frr-logging:logging/immediate-mode
- */
-static int logging_immediate_mode_modify(struct nb_cb_modify_args *args)
-{
-	if (args->event != NB_EV_APPLY)
-		return NB_OK;
-
-	zlog_set_immediate(yang_dnode_get_bool(args->dnode, NULL));
-
-	return NB_OK;
-}
-
-
-/*
- * XPath: /frr-logging:logging/uid-backtrace
- */
-static int logging_uid_backtrace_create(struct nb_cb_create_args *args)
-{
-	struct xrefdata search, *xrd;
-	struct xrefdata_logmsg *xrdl;
-	const char *uid;
-
-	if (args->event != NB_EV_APPLY && args->event != NB_EV_VALIDATE)
-		return NB_OK;
-
-	/* XXX need to put some limits on the value in the YANG model */
-	uid = yang_dnode_get_string(args->dnode, "uid");
-	strlcpy(search.uid, uid, sizeof(search.uid));
-	xrd = xrefdata_uid_find(&xrefdata_uid, &search);
-
-	if (args->event == NB_EV_VALIDATE) {
-		if (!xrd || xrd->xref->type != XREFT_LOGMSG) {
-			if (args->errmsg && args->errmsg_len)
-				snprintfrr(args->errmsg, args->errmsg_len,
-					   "UID '%s' does not identify a log messages", uid);
-			return NB_ERR_VALIDATION;
-		}
-		return NB_OK;
-	}
-
-	/* This was done in the validation step */
-	assert(xrd && xrd->xref->type == XREFT_LOGMSG);
-	xrdl = container_of(xrd, struct xrefdata_logmsg, xrefdata);
-	if (!(xrdl->fl_print_bt & LOGMSG_FLAG_PERSISTENT)) {
-		xrdl->fl_print_bt |= LOGMSG_FLAG_PERSISTENT;
-		logmsgs_with_persist_bt++;
-	}
-
-	return NB_OK;
-}
-
-
-static int logging_uid_backtrace_destroy(struct nb_cb_destroy_args *args)
-{
-	struct xrefdata search, *xrd;
-	struct xrefdata_logmsg *xrdl;
-	const char *uid;
-
-	if (args->event != NB_EV_APPLY)
-		return NB_OK;
-
-	uid = yang_dnode_get_string(args->dnode, "uid");
-	strlcpy(search.uid, uid, sizeof(search.uid));
-	xrd = xrefdata_uid_find(&xrefdata_uid, &search);
-	if (!xrd || xrd->xref->type != XREFT_LOGMSG)
-		return NB_OK;
-
-	xrdl = container_of(xrd, struct xrefdata_logmsg, xrefdata);
-	if (xrdl->fl_print_bt & LOGMSG_FLAG_PERSISTENT) {
-		xrdl->fl_print_bt &= ~LOGMSG_FLAG_PERSISTENT;
-		logmsgs_with_persist_bt--;
-	}
-
-	return NB_OK;
-}
-
-
-/*
- * XPath: /frr-logging:logging/clear-cmdline-targets
- */
-static int clear_cmdline_targets_rpc(struct nb_cb_rpc_args *args)
-{
-	clear_cmdline_targets();
-	return NB_OK;
-}
-
-
-/* clang-format off */
-struct frr_yang_module_info frr_logging_nb_info = {
-	.name = "frr-logging",
-	.nodes = {
-		{
-			.xpath = "/frr-logging:clear-cmdline-targets",
-			.cbs = {
-				.rpc = clear_cmdline_targets_rpc,
-			}
-		},
-		{
-			.xpath = "/frr-logging:logging/stdout",
-			.cbs = {
-				.create = logging_stdout_create,
-				.destroy = logging_stdout_destroy,
-			}
-		},
-		{
-			.xpath = "/frr-logging:logging/stdout/level",
-			.cbs = {
-				.modify = logging_stdout_level_modify,
-			}
-		},
-		{
-			.xpath = "/frr-logging:logging/syslog",
-			.cbs = {
-				.create = logging_syslog_create,
-				.destroy = logging_syslog_destroy,
-			}
-		},
-		{
-			.xpath = "/frr-logging:logging/syslog/level",
-			.cbs = {
-				.modify = logging_syslog_level_modify,
-			}
-		},
-		{
-			.xpath = "/frr-logging:logging/file/filename",
-			.cbs = {
-				.modify = logging_file_filename_modify,
-				.destroy = logging_file_filename_destroy,
-			}
-		},
-		{
-			.xpath = "/frr-logging:logging/file/level",
-			.cbs = {
-				.modify = logging_file_level_modify,
-			}
-		},
-		{
-			.xpath = "/frr-logging:logging/filtered-file/filename",
-			.cbs = {
-				.modify = logging_filtered_file_filename_modify,
-				.destroy = logging_filtered_file_filename_destroy,
-			}
-		},
-		{
-			.xpath = "/frr-logging:logging/filtered-file/level",
-			.cbs = {
-				.modify = logging_filtered_file_level_modify,
-			}
-		},
-		{
-			.xpath = "/frr-logging:logging/filter-text",
-			.cbs = {
-				.create = logging_filter_text_create,
-				.destroy = logging_filter_text_destroy,
-			}
-		},
-		{
-			.xpath = "/frr-logging:logging/daemon-file",
-			.cbs = {
-				.create = logging_daemon_file_create,
-				.destroy = logging_daemon_file_destroy,
-			}
-		},
-		{
-			.xpath = "/frr-logging:logging/daemon-file/filename",
-			.cbs = {
-				.modify = logging_daemon_file_filename_modify,
-			}
-		},
-		{
-			.xpath = "/frr-logging:logging/daemon-file/level",
-			.cbs = {
-				.modify = logging_daemon_file_level_modify,
-			}
-		},
-		{
-			.xpath = "/frr-logging:logging/facility",
-			.cbs = {
-				.modify = logging_facility_modify,
-			}
-		},
-		{
-			.xpath = "/frr-logging:logging/record-priority",
-			.cbs = {
-				.modify = logging_record_priority_modify,
-			}
-		},
-		{
-			.xpath = "/frr-logging:logging/record-severity",
-			.cbs = {
-				.modify = logging_record_severity_modify,
-			}
-		},
-		{
-			.xpath = "/frr-logging:logging/timestamp-precision",
-			.cbs = {
-				.modify = logging_timestamp_precision_modify,
-			}
-		},
-		{
-			.xpath = "/frr-logging:logging/error-category",
-			.cbs = {
-				.modify = logging_error_category_modify,
-			}
-		},
-		{
-			.xpath = "/frr-logging:logging/unique-id",
-			.cbs = {
-				.modify = logging_unique_id_modify,
-			}
-		},
-		{
-			.xpath = "/frr-logging:logging/immediate-mode",
-			.cbs = {
-				.modify = logging_immediate_mode_modify,
-			}
-		},
-		{
-			.xpath = "/frr-logging:logging/uid-backtrace",
-			.cbs = {
-				.create = logging_uid_backtrace_create,
-				.destroy = logging_uid_backtrace_destroy,
-			}
-		},
-		{
-			.xpath = NULL,
-		},
-	}
-};

@@ -2982,8 +2982,19 @@ class Router(Node):
                     loader = "vtysh -b"
                 else:
                     loader = "vtysh -f /etc/frr/frr.conf"
-                status, out, _ = self.cmd_status(loader, stderr=subprocess.STDOUT)
-                self.config_loads.append((status, out))
+                # mgmtd does not begin a load while it holds running for
+                # the first configuration of a backend that just connected
+                # (a daemon started here), it says to try again
+                held = "held by mgmtd for the initial configuration of a backend"
+                load = {}
+
+                def loaded():
+                    status, out, _ = self.cmd_status(loader, stderr=subprocess.STDOUT)
+                    load["result"] = (status, out)
+                    return held not in out
+
+                run_and_expect(loaded, True, count=30, wait=1)
+                self.config_loads.append(load["result"])
             else:
                 logger.info(
                     "%s: skipping 'vtysh -f /etc/frr/frr.conf'; "

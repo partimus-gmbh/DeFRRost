@@ -7,6 +7,7 @@
 #include <zebra.h>
 
 #include "keychain.h"
+#include "keychain_time.h"
 #include "linklist.h"
 #include "memory.h"
 
@@ -108,6 +109,7 @@ void keychain_delete(struct keychain *keychain)
 	/* from now, keychain_lookup() will fail */
 	hook_call(keychain_removed, keychain->name);
 	list_delete(&keychain->key);
+	XFREE(MTYPE_KEYCHAIN_DESC, keychain->desc);
 	XFREE(MTYPE_KEYCHAIN, keychain->name);
 	keychain_free(keychain);
 }
@@ -126,24 +128,7 @@ struct key *key_lookup(const struct keychain *keychain, uint32_t index)
 
 struct key *key_lookup_for_accept(const struct keychain *keychain, uint32_t index, bool exact)
 {
-	struct listnode *node;
-	struct key *key;
-	time_t now;
-
-	now = time(NULL);
-
-	for (ALL_LIST_ELEMENTS_RO(keychain->key, node, key)) {
-		if ((exact && (key->index == index)) || (!exact && (key->index >= index))) {
-			if (key->accept.start == 0)
-				return key;
-
-			if (key->accept.start <= now)
-				if (key->accept.end >= now
-				    || key->accept.end == -1)
-					return key;
-		}
-	}
-	return NULL;
+	return keychain_accept_key_at(keychain, index, exact, time(NULL));
 }
 
 struct key *key_match_for_accept(const struct keychain *keychain,
@@ -155,33 +140,16 @@ struct key *key_match_for_accept(const struct keychain *keychain,
 
 	now = time(NULL);
 
-	for (ALL_LIST_ELEMENTS_RO(keychain->key, node, key)) {
-		if (key->accept.start == 0
-		    || (key->accept.start <= now
-			&& (key->accept.end >= now || key->accept.end == -1)))
-			if (key->string && (strncmp(key->string, auth_str, 16) == 0))
-				return key;
-	}
+	for (ALL_LIST_ELEMENTS_RO(keychain->key, node, key))
+		if (key_range_holds(&key->accept, now) && key->string &&
+		    strncmp(key->string, auth_str, 16) == 0)
+			return key;
 	return NULL;
 }
 
 struct key *key_lookup_for_send(const struct keychain *keychain)
 {
-	struct listnode *node;
-	struct key *key;
-	time_t now;
-
-	now = time(NULL);
-
-	for (ALL_LIST_ELEMENTS_RO(keychain->key, node, key)) {
-		if (key->send.start == 0)
-			return key;
-
-		if (key->send.start <= now)
-			if (key->send.end >= now || key->send.end == -1)
-				return key;
-	}
-	return NULL;
+	return keychain_send_key_at(keychain, time(NULL), NULL);
 }
 
 /**
@@ -193,22 +161,9 @@ struct key *key_lookup_for_send(const struct keychain *keychain)
  */
 struct key *keychain_key_find(const struct keychain *keychain, const struct timespec *now_ts)
 {
-	struct listnode *node;
-	struct key *key;
-	time_t now_sec;
-
-	if (!keychain || !now_ts)
+	if (!now_ts)
 		return NULL;
-
-	now_sec = now_ts->tv_sec; /* Use seconds part for comparison with time_t lifetimes */
-
-	for (ALL_LIST_ELEMENTS_RO(keychain->key, node, key)) {
-		if (key->send.start == 0 || /* Always valid if start is 0 */
-		    (key->send.start <= now_sec &&
-		     (key->send.end >= now_sec || key->send.end == (time_t)-1))) /* -1 for infinite */
-			return key;
-	}
-	return NULL;
+	return keychain_send_key_at(keychain, now_ts->tv_sec, NULL);
 }
 
 struct key *key_get(const struct keychain *keychain, uint32_t index)
@@ -223,6 +178,9 @@ struct key *key_get(const struct keychain *keychain, uint32_t index)
 	key = key_new();
 	key->index = index;
 	key->hash_algo = KEYCHAIN_ALGO_NULL;
+	/* without a lifetime a key signs and verifies always */
+	key->send.end = -1;
+	key->accept.end = -1;
 	listnode_add_sort(keychain->key, key);
 
 	return key;
@@ -337,13 +295,3 @@ void keychain_init(void)
 {
 	keychain_list = list_new();
 }
-
-const struct frr_yang_module_info ietf_key_chain_deviation_info = {
-	.name = "frr-deviations-ietf-key-chain",
-	.ignore_cfg_cbs = true,
-	.nodes = {
-		{
-			.xpath = NULL,
-		},
-	},
-};

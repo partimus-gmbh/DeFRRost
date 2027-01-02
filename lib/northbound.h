@@ -937,7 +937,17 @@ struct nb_config_change {
 /* Northbound configuration transaction. */
 struct nb_transaction {
 	struct nb_context context;
+	/*
+	 * What the configuration becomes: every callback of the transaction
+	 * reads it, in every phase.
+	 */
 	struct nb_config *config;
+	/*
+	 * Whether the apply makes running a copy of config. When not, the
+	 * owner of the commit replaces running itself (mgmtd, once its
+	 * backends applied too).
+	 */
+	bool replaces_running;
 	struct nb_config_cbs changes;
 };
 
@@ -1473,6 +1483,21 @@ extern int nb_candidate_validate_modules(const struct nb_context *context,
 					 size_t errmsg_len);
 
 /*
+ * One model at a time, for a validate_candidate hook: one and two are the
+ * first nodes that hold something of one area (yang_dnode_first_set()) in
+ * the models one_model and two_model, NULL where a model holds nothing of
+ * it. When both hold something the tree is refused with a text that names
+ * both models and both nodes.
+ *
+ * Returns:
+ *    NB_OK when at most one of them holds something, NB_ERR_VALIDATION
+ *    with errmsg set otherwise
+ */
+extern int nb_one_model_check(const struct lyd_node *one, const char *one_model,
+			      const struct lyd_node *two, const char *two_model, const char *area,
+			      char *errmsg, size_t errmsg_len);
+
+/*
  * Validate a candidate configuration. Perform both YANG syntactic/semantic
  * validation and code-level validation using the northbound callbacks.
  *
@@ -1543,14 +1568,18 @@ extern int nb_candidate_commit_prepare(struct nb_context context, struct nb_conf
 
 
 /*
- * This function is used externally by mgmtd which has already calculated
- * changes and just needs to run the process for itself without interacting with
- * it's own candidate config which has all the backend client changes in it.
+ * Prepare changes that the caller computed from running to target, for
+ * this process's own callbacks: mgmtd's part of a commit whose target it
+ * also sends to its backends. Every callback, the finish callbacks and
+ * nb_transaction_applied included, reads target, whatever another session
+ * holds elsewhere. The apply does not replace running: the caller does
+ * once the whole commit is done. target is not consumed and must outlive
+ * the transaction. changes are consumed. Returns as
+ * nb_candidate_commit_prepare() does, without its validation.
  */
 extern int nb_changes_commit_prepare(struct nb_context context, struct nb_config_cbs changes,
-				     struct nb_config *candidate_config,
-				     struct nb_transaction **transaction, char *errmsg,
-				     size_t errmsg_len);
+				     struct nb_config *target, struct nb_transaction **transaction,
+				     char *errmsg, size_t errmsg_len);
 
 /*
  * Abort a previously created configuration transaction, releasing all resources

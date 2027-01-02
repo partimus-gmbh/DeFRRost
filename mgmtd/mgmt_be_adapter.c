@@ -91,9 +91,12 @@ struct mgmt_be_client_adapter **mgmt_be_adapters_by_id;
  * processing changes from the front end clients
  */
 static const char *const mgmtd_config_xpaths[] = {
-	/* mgmtd's own hostname and domainname too */
+	/* mgmtd's own allow-reserved-ranges too */
 	"/frr-host:host",
-	"/frr-logging:logging",
+	/* this router's name, domain and logging */
+	"/frr-system:system",
+	/* the key chains of frr-key-chain, for the state of their keys */
+	"/frr-key-chain:key-chains",
 	/* the profile of defaults, also mgmtd's (defaults_nb.h) */
 	"/frr-defaults:defaults",
 };
@@ -555,8 +558,10 @@ static void be_adapter_xpath_maps_init(void)
 {
 	be_adapter_register_client_xpath(MGMTD_BE_CLIENT_ID_MGMTD, "/frr-backend:clients",
 					 MGMT_BE_XPATH_SUBSCR_TYPE_OPER);
-	be_adapter_register_client_xpath(MGMTD_BE_CLIENT_ID_MGMTD, "/frr-logging",
+	be_adapter_register_client_xpath(MGMTD_BE_CLIENT_ID_MGMTD, "/frr-system",
 					 MGMT_BE_XPATH_SUBSCR_TYPE_RPC);
+	be_adapter_register_client_xpath(MGMTD_BE_CLIENT_ID_MGMTD, "/frr-key-chain:key-chains",
+					 MGMT_BE_XPATH_SUBSCR_TYPE_OPER);
 }
 
 /*

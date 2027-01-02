@@ -10,8 +10,8 @@ module frr-bfd {
   import ietf-yang-types {
     prefix yang;
   }
-  import ietf-key-chain {
-    prefix kc;
+  import frr-key-chain {
+    prefix frr-kc;
   }
   import frr-cli {
     prefix frr-cli;
@@ -319,9 +319,10 @@ module frr-bfd {
          layer that sets key-chain. Unset everywhere: no
          authentication.";
       leaf key-chain {
-        type kc:key-chain-ref;
+        type frr-kc:key-chain-ref;
         description
-          "Key chain of the keys (RFC 8177).";
+          "Key chain of the keys (RFC 8177), one of frr-key-chain. A
+           chain that a session or a profile names cannot be deleted.";
       }
       leaf meticulous {
         type boolean;

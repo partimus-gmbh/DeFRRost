@@ -16,9 +16,8 @@ and bgpd writes no BGP text.
 import json
 
 import pytest
-from lib import vty_recorder
+from lib import system_config, vty_recorder
 from lib.mgmt_edit import (
-    config,
     config_loads_ok,
     edit_ok,
     edit_refused,
@@ -833,23 +832,23 @@ def test_saved_settings_are_there_after_a_restart(tgen):
     assert timestamp_precision(r1) == 6
 
 
-def test_a_log_command_leaves_the_instance_of_the_model(tgen):
-    """A log command reaches the model-mode bgpd through its own CLI, which
-    commits from a candidate of its own: the commit takes nothing of what
-    mgmtd sent away (lib/mgmt_be_client.c), the instance keeps its AS and
-    its settings, and the next commit of the model still applies."""
+def test_a_logging_commit_leaves_the_instance_of_the_model(tgen):
+    """A commit of frr-system's logging reaches the model-mode bgpd beside
+    its instance: the commit takes nothing of what mgmtd sent away
+    (lib/mgmt_be_client.c), the instance keeps its AS and its settings,
+    and the next commit of the model still applies."""
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1 = tgen.gears["r1"]
     lines = ["router bgp 65002", "bgp router-id 10.9.9.9", "bgp session-dscp 40"]
     assert wait_lines(r1, lines) is None
-    config(r1, "configure terminal\nlog timestamp precision 3\n")
+    system_config.commit(r1, [system_config.logging("timestamp-precision", 3)])
     assert timestamp_precision(r1) == 3
     assert local_as(r1) == 65002
     assert wait_lines(r1, lines) is None
     edit_ok(r1, "merge", BGP, {MODULE: {"router-id": "10.9.9.8"}})
     assert wait_lines(r1, ["router bgp 65002", "bgp router-id 10.9.9.8"]) is None
-    config(r1, "configure terminal\nlog timestamp precision 6\n")
+    system_config.commit(r1, [system_config.logging("timestamp-precision", 6)])
     assert timestamp_precision(r1) == 6
     edit_ok(r1, "merge", BGP, {MODULE: {"router-id": "10.9.9.9"}})
     assert wait_lines(r1, lines) is None

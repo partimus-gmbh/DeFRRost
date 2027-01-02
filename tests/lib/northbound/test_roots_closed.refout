@@ -1,0 +1,37 @@
+== a alone: /frr-test-ra:a
+   /frr-test-ra:a/required needs /frr-test-rb:b/item/name
+   /frr-test-ra:a/to-label needs /frr-test-rb:b/item/label
+   /frr-test-ra:a/either needs /frr-test-rc:c/x
+   /frr-test-ra:a/frr-test-raug:g needs /frr-test-rc:c/x
+   4 unreached
+== a and b: /frr-test-ra:a /frr-test-rb:b
+   /frr-test-ra:a/either needs /frr-test-rc:c/x
+   /frr-test-ra:a/frr-test-raug:g needs /frr-test-rc:c/x
+   /frr-test-rb:b/other/to-c needs /frr-test-rc:c/x
+   3 unreached
+== a and b's items: /frr-test-ra:a /frr-test-rb:b/item
+   /frr-test-ra:a/either needs /frr-test-rc:c/x
+   /frr-test-ra:a/frr-test-raug:g needs /frr-test-rc:c/x
+   2 unreached
+== a and b's other list: /frr-test-ra:a /frr-test-rb:b/other
+   /frr-test-ra:a/required needs /frr-test-rb:b/item/name
+   /frr-test-ra:a/to-label needs /frr-test-rb:b/item/label
+   /frr-test-ra:a/either needs /frr-test-rc:c/x
+   /frr-test-ra:a/frr-test-raug:g needs /frr-test-rc:c/x
+   /frr-test-rb:b/other/to-c needs /frr-test-rc:c/x
+   5 unreached
+== a and a container of b's items: /frr-test-ra:a /frr-test-rb:b/item/sub
+   /frr-test-ra:a/to-label needs /frr-test-rb:b/item/label
+   /frr-test-ra:a/either needs /frr-test-rc:c/x
+   /frr-test-ra:a/frr-test-raug:g needs /frr-test-rc:c/x
+   3 unreached
+== a, b and c: /frr-test-ra:a /frr-test-rb:b /frr-test-rc:c
+   0 unreached
+== b's other list alone: /frr-test-rb:b/other
+   /frr-test-rb:b/other/to-c needs /frr-test-rc:c/x
+   1 unreached
+== b and c without a: /frr-test-rb:b /frr-test-rc:c
+   0 unreached
+== a, b, c and a module not loaded: /frr-test-ra:a /frr-test-rb:b /frr-test-rc:c /frr-test-absent:z
+   0 unreached
+end.

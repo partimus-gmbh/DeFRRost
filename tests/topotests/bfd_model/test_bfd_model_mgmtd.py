@@ -16,16 +16,18 @@ alone.
   commit of the MD-CLI with its text, and running stays as it was.
 - BFD has no configuration but frr-bfd's: the classic bfd node is not a
   command.
-- A key chain that frr-bfd names cannot be deleted by the classic CLI,
-  one that nothing names can.
+- A key chain of frr-key-chain that frr-bfd names cannot be deleted, one
+  that nothing names can. A chain of the classic key chain commands
+  cannot be named.
 """
 
 import json
 import os
 
 import pytest
+from lib import key_chain_config
 from lib.md_cli import body, md_ok
-from lib.mgmt_edit import config, datastore, refused, rejections, vtysh_lines
+from lib.mgmt_edit import datastore, refused, rejections, vtysh_lines
 from lib.topogen import Topogen
 
 pytestmark = [pytest.mark.bfdd, pytest.mark.mgmtd]
@@ -37,7 +39,7 @@ L3 = '/configure services l3vpn "default" bfd'
 RED = '/configure services l3vpn "RED" bfd'
 TOP = "/frr-bfd:bfd"
 L3VPNS = "/frr-services:services/l3vpn"
-KEY_CHAINS = "/ietf-key-chain:key-chains"
+KEY_CHAINS = "/frr-key-chain:key-chains"
 
 # Every kind of session, a profile that names a key chain, a reflector entry.
 TREE = [
@@ -371,18 +373,10 @@ def md_refused(node, what, lines, message):
     return out
 
 
-def legacy_refused(node, what, lines, message):
-    """lines of the classic CLI, from configure terminal on, must be refused
-    with message."""
-    status, out = vtysh_lines(node, ["configure terminal"] + lines)
-    refused(node, what, status, out, message)
-    return out
-
-
 def key_chains(node):
     "The names of the key chains in running."
     data = datastore(node, "running", KEY_CHAINS)
-    chains = data.get("ietf-key-chain:key-chains", {}).get("key-chain", [])
+    chains = data.get("frr-key-chain:key-chains", {}).get("key-chain", [])
     return sorted(chain["name"] for chain in chains)
 
 
@@ -462,22 +456,35 @@ def test_classic_bfd_node_is_no_command(tgen):
 
 
 def test_key_chain_named_by_frr_bfd(tgen):
-    """A key chain that a profile of frr-bfd names is not deleted by the
-    classic CLI: the commit is refused and the key chain stays. A key chain
+    """A key chain of frr-key-chain that a profile of frr-bfd names is not
+    deleted: the commit is refused and the key chain stays. A key chain
     that nothing names is deleted. Once the profile names another one, the
-    first is deleted."""
+    first is deleted. With no chain left, a profile that names one is
+    refused."""
     r1 = tgen.gears["r1"]
     with_tree(r1)
     assert key_chains(r1) == ["KC", "KC2"]
-    legacy_refused(
-        r1, "no key chain KC", ["no key chain KC"], 'Invalid leafref value "KC"'
+    md_refused(
+        r1, "delete KC", [key_chain_config.delete("KC")], 'Invalid leafref value "KC"'
     )
     assert key_chains(r1) == ["KC", "KC2"]
     assert bfd_config(r1) == want()
 
-    configure(r1, [BFD + ' profile "P1" authentication key-chain "KC2"'])
-    config(r1, "configure terminal\nno key chain KC\n")
+    configure(
+        r1,
+        [
+            BFD + ' profile "P1" authentication key-chain "KC2"',
+            key_chain_config.delete("KC"),
+        ],
+    )
     assert key_chains(r1) == ["KC2"]
     clear(r1)
-    config(r1, "configure terminal\nno key chain KC2\n")
+    configure(r1, [key_chain_config.delete("KC2")])
     assert key_chains(r1) == []
+
+    md_refused(
+        r1,
+        "profile names MISSING",
+        [BFD + ' profile "P1" authentication key-chain "MISSING"'],
+        'Invalid leafref value "MISSING"',
+    )

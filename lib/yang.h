@@ -328,6 +328,15 @@ extern char *yang_dnode_get_path(const struct lyd_node *dnode, char *xpath,
 				size_t xpath_len);
 
 /*
+ * The first node at or below top, in depth-first order, that holds a
+ * value of its own: a leaf or leaf-list entry that is not an implicit
+ * default, a list entry, or a presence container. A leaf set to its
+ * default counts, a container without presence holds only what is below
+ * it. NULL if there is none, also for a NULL top.
+ */
+extern const struct lyd_node *yang_dnode_first_set(const struct lyd_node *top);
+
+/*
  * Find a libyang data node by its YANG data path.
  *
  * dnode

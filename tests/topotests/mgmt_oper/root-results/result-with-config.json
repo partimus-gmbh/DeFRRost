@@ -109,11 +109,5 @@
         }
       }
     ]
-  },
-  "frr-logging:logging": {
-    "file": {
-      "filename": "frr.log"
-    },
-    "timestamp-precision": 6
   }
 }

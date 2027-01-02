@@ -43,6 +43,7 @@ static void zlog_live(struct zlog_target *zt, struct zlog_msg *msgs[],
 	struct zlog_live_hdr hdrs[nmsgs], *hdr = hdrs;
 	struct mmsghdr mmhs[nmsgs], *mmh = mmhs;
 	struct iovec iovs[nmsgs * 3], *iov = iovs;
+	struct log_format format;
 	struct timespec ts;
 	size_t i, textlen;
 	int fd;
@@ -52,6 +53,8 @@ static void zlog_live(struct zlog_target *zt, struct zlog_msg *msgs[],
 
 	if (fd < 0)
 		return;
+
+	log_format_get(&format);
 
 	memset(mmhs, 0, sizeof(mmhs));
 	memset(hdrs, 0, sizeof(hdrs));
@@ -97,7 +100,7 @@ static void zlog_live(struct zlog_target *zt, struct zlog_msg *msgs[],
 						      memory_order_relaxed);
 		hdr->prio = prio;
 		hdr->flags = 0;
-		hdr->ts_subsec = zt_file.ts_subsec;
+		hdr->ts_subsec = format.ts_subsec;
 		hdr->textlen = textlen;
 		hdr->texthdrlen = texthdrlen;
 		hdr->n_argpos = n_argpos;
@@ -156,6 +159,7 @@ static void zlog_live_sigsafe(struct zlog_target *zt, const char *text,
 	struct zlog_live_hdr hdr[1] = {};
 	struct iovec iovs[2], *iov = iovs;
 	struct msghdr mh[1] = {};
+	struct log_format format;
 	struct timespec ts;
 	int fd;
 
@@ -168,7 +172,8 @@ static void zlog_live_sigsafe(struct zlog_target *zt, const char *text,
 	hdr->ts_sec = ts.tv_sec;
 	hdr->ts_nsec = ts.tv_nsec;
 	hdr->prio = LOG_CRIT;
-	hdr->ts_subsec = zt_file.ts_subsec;
+	log_format_get(&format);
+	hdr->ts_subsec = format.ts_subsec;
 	hdr->textlen = len;
 
 	iov->iov_base = (char *)hdr;

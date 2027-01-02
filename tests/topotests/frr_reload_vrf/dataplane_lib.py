@@ -209,9 +209,6 @@ def plumb_host(node, pe, v, rx=False):
 
 def gen_zebra_conf(node, num_vrfs, num_mcast_vrfs):
     lines = [
-        "hostname {}".format(node),
-        "log stdout",
-        "!",
         "interface lo",
         " ip address {}/32".format(loopback(node)),
         "!",
@@ -263,7 +260,7 @@ def gen_zebra_conf(node, num_vrfs, num_mcast_vrfs):
 
 
 def gen_ospf_conf(node, num_vrfs):
-    lines = ["hostname {}".format(node), "!", "router ospf", " redistribute connected"]
+    lines = ["router ospf", " redistribute connected"]
     if node == SPINE:
         for pe in PES:
             net, _, _ = underlay(pe)
@@ -278,8 +275,6 @@ def gen_ospf_conf(node, num_vrfs):
 def gen_bgp_conf(node, num_vrfs):
     lo = loopback(node)
     lines = [
-        "hostname {}".format(node),
-        "!",
         "router bgp {}".format(AS_NUM),
         " bgp router-id {}".format(lo),
         " no bgp default ipv4-unicast",
@@ -329,7 +324,7 @@ def gen_bgp_conf(node, num_vrfs):
 
 
 def gen_pim_conf(node, num_vrfs, num_mcast_vrfs):
-    lines = ["hostname {}".format(node), "!"]
+    lines = ["!"]
     if node != MCAST_PE:
         return "\n".join(lines) + "\n"
     # RP under "router pim vrf" (current form; matches pim_igmp_vrf and
@@ -361,13 +356,8 @@ def gen_pim_conf(node, num_vrfs, num_mcast_vrfs):
 
 
 def _body(conf_text):
-    """Drop the leading 'hostname'/'log stdout' header lines from a section."""
-    out = []
-    for ln in conf_text.splitlines():
-        s = ln.strip()
-        if s.startswith("hostname ") or s == "log stdout":
-            continue
-        out.append(ln)
+    """The lines of a section."""
+    out = conf_text.splitlines()
     # trim leading/trailing bang-only noise
     while out and out[0] == "!":
         out.pop(0)
@@ -377,10 +367,10 @@ def _body(conf_text):
 def gen_frr_conf(node, num_vrfs, num_mcast_vrfs):
     """Unified frr.conf for `node` (integrated-vtysh-config), so frr-reload works.
 
-    Merges the zebra / ospf / bgp / pim sections under one hostname. vtysh
-    happily merges repeated 'interface'/'vrf' stanzas across sections.
+    Merges the zebra / ospf / bgp / pim sections. vtysh happily merges
+    repeated 'interface'/'vrf' stanzas across sections.
     """
-    lines = ["hostname {}".format(node), "log stdout", "!"]
+    lines = ["!"]
     lines += _body(gen_zebra_conf(node, num_vrfs, num_mcast_vrfs))
     lines.append("!")
     lines += _body(gen_ospf_conf(node, num_vrfs))

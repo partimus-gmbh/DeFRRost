@@ -37,6 +37,12 @@ module frr-host {
      (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
      OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.";
 
+  revision 2026-12-17 {
+    description
+      "hostname and domainname removed: frr-system holds them.";
+    reference "FRR source code";
+  }
+
   revision 2026-12-15 {
     description
       "Add hostname and domainname.";
@@ -50,27 +56,6 @@ module frr-host {
 
   container host {
     description "Host configuration";
-
-    leaf hostname {
-      type string {
-        length "1..255";
-        pattern '[0-9a-zA-Z].*';
-      }
-      description
-        "The name of this system, set by the 'hostname' command. Without it
-         the system's name is used. A BGP speaker advertises it in its FQDN
-         capability and as the Node Name of its BGP-LS node.";
-    }
-
-    leaf domainname {
-      type string {
-        length "1..max";
-        pattern '[a-zA-Z].*';
-      }
-      description
-        "The domain name of this system, set by the 'domainname' command.
-         Without it the system's domain name is used, if it has one.";
-    }
 
     leaf allow-reserved-ranges {
       type boolean;

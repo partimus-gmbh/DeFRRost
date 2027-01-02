@@ -95,8 +95,8 @@ Options
 .. clicmd:: facility FACILITY
 
    Select syslog facility for messages on this target.  Defaults to `daemon`.
-   The :clicmd:`log facility [FACILITY]` command does not affect extended
-   targets.
+   The facility of frr-system's syslog destination does not affect
+   extended targets.
 
 .. clicmd:: timestamp precision (0-9)
 
@@ -174,8 +174,8 @@ Restart and Reconfiguration caveats
 -----------------------------------
 
 FRR uses "add-delete" semantics when reconfiguring log targets of any type
-(including both extended targets mentioned here as well as the global
-:clicmd:`log stdout LEVEL` and :clicmd:`log syslog [LEVEL]` variants.)  This
+(including both extended targets mentioned here as well as frr-system's
+stdout and syslog destinations.)  This
 means that when changing logging configuration, log messages from threads
 executing in parallel may be duplicated for a brief window of time.
 

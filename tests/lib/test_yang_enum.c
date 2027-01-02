@@ -138,7 +138,7 @@ static void value(const char *name, int got, int want)
 	result(name, got == want);
 }
 
-/* every module the daemons embed, ietf-syslog-types first for frr-logging */
+/* every module the daemons embed, ietf-syslog-types first for frr-system */
 static const char *const models[] = {
 	"ietf-syslog-types",
 	"frr-affinity-map",
@@ -158,7 +158,6 @@ static const char *const models[] = {
 	"frr-host",
 	"frr-interface",
 	"frr-isisd",
-	"frr-logging",
 	"frr-nexthop",
 	"frr-ospf-route-map",
 	"frr-ospf6-route-map",
@@ -179,7 +178,6 @@ static const char *const models[] = {
 	"frr-zebra-route-map",
 	"ietf-bgp-types",
 	"ietf-interfaces",
-	"ietf-key-chain",
 	"ietf-netconf",
 	"ietf-netconf-acm",
 	"ietf-netconf-with-defaults",

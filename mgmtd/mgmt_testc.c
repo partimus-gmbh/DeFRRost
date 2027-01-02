@@ -10,7 +10,6 @@
 #include <lib/version.h>
 #include "darr.h"
 #include "debug.h"
-#include "keychain.h"
 #include "libfrr.h"
 #include "mgmt_be_client.h"
 #include "mgmt_msg_native.h"
@@ -217,8 +216,6 @@ static const struct frr_yang_module_info *const mgmt_yang_modules[] = {
 	&frr_vrf_info,
 	&ietf_netconf_with_defaults_info,
 	&frr_zebra_info,
-	&ietf_key_chain_info,
-	&ietf_key_chain_deviation_info,
 };
 
 FRR_DAEMON_INFO(mgmtd_testc, MGMTD_TESTC,
@@ -263,7 +260,6 @@ static void sigusr1(void)
 static FRR_NORETURN void quit(int exit_code)
 {
 	mgmt_be_client_destroy(mgmt_be_client);
-	keychain_terminate();
 
 	event_cancel(&event_timeout);
 	darr_free(_config_xpaths);
@@ -597,8 +593,6 @@ int main(int argc, char **argv)
 
 	master = frr_init();
 
-	/* the key chains of lib/keychain.c, served as a daemon serves them */
-	keychain_init();
 	mgmt_be_client_lib_vty_init();
 	mgmt_dbg_be_client.flags = DEBUG_MODE_ALL;
 	hook_register(nb_transaction_applied, test_transaction_applied);
@@ -623,12 +617,10 @@ int main(int argc, char **argv)
 	}
 
 	darr_push(_config_xpaths, "/frr-test-config:frr-test-config");
-	darr_push(_config_xpaths, "/ietf-key-chain:key-chains");
 	_client_cbs.config_xpaths = _config_xpaths;
 	_client_cbs.nconfig_xpaths = darr_len(_config_xpaths);
 
 	darr_push(_oper_xpaths, "/frr-backend:clients");
-	darr_push(_oper_xpaths, "/ietf-key-chain:key-chains");
 	_client_cbs.oper_xpaths = _oper_xpaths;
 	_client_cbs.noper_xpaths = darr_len(_oper_xpaths);
 

@@ -11,6 +11,7 @@ import re
 import time
 
 import pytest
+from lib import system_config
 from lib.common_config import step
 from munet.testing.util import readline, retry
 from munet.watchlog import WatchLog
@@ -141,6 +142,19 @@ def _do_test_log(r1, s, logs, level=""):
     assert not error, f"Error: {error}"
 
 
+def configure(r1, lines):
+    """Commit lines of frr-system in an exclusive MD-CLI session of r1's
+    vtysh."""
+    session = ["/!md-cli", "edit-config exclusive"] + list(lines)
+    session += ["commit", "exit all", "quit-config"]
+    r1.cmd_raises("vtysh " + " ".join("-c '%s'" % line for line in session))
+
+
+def log_file(r1, name):
+    "The lines that log to the file name in r1's run directory."
+    return system_config.destination("file", path=str(r1.rundir / name))
+
+
 def do_test_log(unet, topotest_started=False):
     """Test logging functionality."""
     r1 = unet.hosts["r1"]
@@ -148,9 +162,9 @@ def do_test_log(unet, topotest_started=False):
     if topotest_started:
         # Need this until topotest stops clearing cmdline targets and resetting per
         # daemon logfiles
-        r1.cmd_raises('vtysh -c "conf\nlog file frr.log"')
+        configure(r1, log_file(r1, "frr.log"))
 
-    r1.cmd_raises('vtysh -c "conf\nno log stdout\nno log commands"')
+    configure(r1, [system_config.logging("commands", "false")])
 
     # Test logfiles
     step("Testing logging", reset=True)
@@ -179,14 +193,14 @@ def do_test_log(unet, topotest_started=False):
 
     # Test stdout
     step("Testing stdout")
-    r1.cmd_raises('vtysh -c "conf" -c "log stdout"')
+    configure(r1, system_config.destination("stdout"))
 
     s = f"STDOUT-0-{our_pid}-MARK"
     _do_test_log(r1, s, stdout_logs)
 
     # Test disable stdout
     step("Testing NO stdout")
-    r1.cmd_raises('vtysh -c "conf" -c "no log stdout"')
+    configure(r1, [system_config.delete("logging", "stdout")])
 
     s = f"STDOUT-1-{our_pid}-MARK"
     _do_test_log_notfound(r1, s, stdout_logs)
@@ -194,18 +208,11 @@ def do_test_log(unet, topotest_started=False):
     # Test new common logfile
     step("Testing new common logfile frr2.log")
 
-    r1.cmd_raises('vtysh -c "conf\nlog file frr2.log"')
+    configure(r1, log_file(r1, "frr2.log"))
     common_log = {"common": WatchLog(r1.rundir / "frr2.log")}
 
     s = f"LOGFILE-4-{our_pid}-MARK"
     _do_test_log(r1, s, common_log)
-
-    step("Testing new daemon logfile staticd2.log")
-
-    r1.cmd_raises('vtysh -c "conf\nlog daemon staticd file staticd2.log"')
-    staticd_log = {"staticd": WatchLog(r1.rundir / "staticd2.log")}
-    s = f"LOGFILE-5-{our_pid}-MARK"
-    _do_test_log(r1, s, staticd_log)
 
 
 def do_test_filter_file(unet):
@@ -214,8 +221,10 @@ def do_test_filter_file(unet):
 
     # Test new filtered logfile
     step("Testing filtered logfile frr-filtered.log")
-    r1.cmd_raises('vtysh -c "conf\nlog filtered-file frr-filtered.log"')
-    r1.cmd_raises('vtysh -c "conf\nlog filter-text MARK-FOO"')
+    path = str(r1.rundir / "frr-filtered.log")
+    filtered = system_config.destination("filtered-file", path=path)
+    filtered.append(system_config.LOGGING + " filtered-file debug-text MARK-FOO")
+    configure(r1, filtered)
     filtered_log = {"filtered": WatchLog(r1.rundir / "frr-filtered.log")}
 
     s = f"LOGFILTER-0-{our_pid}-MARK-FOO"
@@ -241,14 +250,14 @@ def do_test_syslog(unet):
 
     # Test syslog
     step("Testing syslog")
-    r1.cmd_raises('vtysh -c "conf" -c "log syslog"')
+    configure(r1, system_config.destination("syslog"))
 
     s = f"SYSLOG-0-{our_pid}-MARK"
     _do_test_log(r1, s, logs)
 
     # Test disable syslog
     step("Testing NO syslog")
-    r1.cmd_raises('vtysh -c "conf" -c "no log syslog"')
+    configure(r1, [system_config.delete("logging", "syslog")])
 
     s = f"SYSLOG-1-{our_pid}-MARK"
     _do_test_log_notfound(r1, s, logs)
@@ -259,7 +268,7 @@ def do_test_syslog(unet):
 
     step("Testing syslog send and filter to 'info'")
     s = f"SYSLOG-2-{our_pid}-MARK"
-    r1.cmd_raises('vtysh -c "conf" -c "log syslog info"')
+    configure(r1, system_config.destination("syslog", severity="info"))
     _do_test_log(r1, s, logs, "info")
 
     step("Testing syslog send 'debug' and filter to 'info'")
@@ -268,12 +277,12 @@ def do_test_syslog(unet):
 
     step("Testing set syslog filter level to 'debug'")
     s = f"SYSLOG-4-{our_pid}-MARK"
-    r1.cmd_raises('vtysh -c "conf" -c "log syslog debug"')
+    configure(r1, system_config.destination("syslog", severity="debug"))
     _do_test_log(r1, s, logs, "debug")
 
     step("Testing set syslog to default filter level")
     s = f"SYSLOG-5-{our_pid}-MARK"
-    r1.cmd_raises('vtysh -c "conf" -c "log syslog"')
+    configure(r1, [system_config.delete("logging", "syslog", "severity")])
     _do_test_log(r1, s, logs)
 
     #
@@ -283,11 +292,10 @@ def do_test_syslog(unet):
 
     step("Testing syslog facility 'user' (capturing facility 'user')")
     s = f"SYSLOG-6-{our_pid}-MARK"
-    # r1.cmd_raises('vtysh -c "conf" -c "log facility user" -c "log syslog"')
-    r1.cmd_raises('vtysh -c "conf" -c "log syslog"  -c "log facility user"')
+    configure(r1, [system_config.LOGGING + " syslog facility user"])
     _do_test_log(r1, s, logs)
 
     step("Testing syslog facility 'daemon'")
     s = f"SYSLOG-7-{our_pid}-MARK"
-    r1.cmd_raises('vtysh -c "conf" -c "no log facility"')
+    configure(r1, [system_config.delete("logging", "syslog", "facility")])
     _do_test_log_notfound(r1, s, logs)

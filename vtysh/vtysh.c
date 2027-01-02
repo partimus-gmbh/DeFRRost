@@ -1627,20 +1627,6 @@ static struct cmd_node ldp_pseudowire_node = {
 	.prompt = "%s(config-l2vpn-pw)# ",
 };
 
-static struct cmd_node keychain_node = {
-	.name = "keychain",
-	.node = KEYCHAIN_NODE,
-	.parent_node = CONFIG_NODE,
-	.prompt = "%s(config-keychain)# ",
-};
-
-static struct cmd_node keychain_key_node = {
-	.name = "keychain key",
-	.node = KEYCHAIN_KEY_NODE,
-	.parent_node = KEYCHAIN_NODE,
-	.prompt = "%s(config-keychain-key)# ",
-};
-
 struct cmd_node link_params_node = {
 	.name = "link-params",
 	.node = LINK_PARAMS_NODE,
@@ -1768,23 +1754,6 @@ DEFUNSH(VTYSH_ZEBRA, srv6_sid_format_f4024_uncompressed, srv6_sid_format_f4024_u
 	"Configure the uncompressed f4024 format\n")
 {
 	vty->node = SRV6_SID_FORMAT_UNCOMPRESSED_F4024_NODE;
-	return CMD_SUCCESS;
-}
-
-DEFUNSH(VTYSH_KEYS, key_chain, key_chain_cmd, "key chain WORD",
-	"Authentication key management\n"
-	"Key-chain management\n"
-	"Key-chain name\n")
-{
-	vty->node = KEYCHAIN_NODE;
-	return CMD_SUCCESS;
-}
-
-DEFUNSH(VTYSH_KEYS, key, key_cmd, "key (0-2147483647)",
-	"Configure a key\n"
-	"Key identifier number\n")
-{
-	vty->node = KEYCHAIN_KEY_NODE;
 	return CMD_SUCCESS;
 }
 
@@ -2331,18 +2300,6 @@ DEFUNSH(VTYSH_FABRICD, vtysh_quit_fabricd, vtysh_quit_fabricd_cmd, "quit",
 	return vtysh_exit_fabricd(self, vty, argc, argv);
 }
 #endif /* HAVE_FABRICD */
-
-DEFUNSH(VTYSH_KEYS, vtysh_exit_keys, vtysh_exit_keys_cmd, "exit",
-	"Exit current mode and down to previous mode\n")
-{
-	return vtysh_exit(vty);
-}
-
-DEFUNSH(VTYSH_KEYS, vtysh_quit_keys, vtysh_quit_keys_cmd, "quit",
-	"Exit current mode and down to previous mode\n")
-{
-	return vtysh_exit_keys(self, vty, argc, argv);
-}
 
 DEFUNSH(VTYSH_SR | VTYSH_MGMTD, vtysh_exit_sr, vtysh_exit_sr_cmd, "exit",
 	"Exit current mode and down to previous mode\n")
@@ -4906,8 +4863,6 @@ void vtysh_init_vty(void)
 	install_node(&pcep_pcc_node);
 	install_node(&pcep_pce_node);
 	install_node(&pcep_pce_config_node);
-	install_node(&keychain_node);
-	install_node(&keychain_key_node);
 	install_node(&nh_group_node);
 	install_node(&zebra_node);
 	install_node(&interface_node);
@@ -5069,19 +5024,6 @@ void vtysh_init_vty(void)
 	install_element(PCEP_NODE, &pcep_cli_pce_cmd);
 
 #endif /* HAVE_PATHD */
-
-	/* keychain */
-	install_element(CONFIG_NODE, &key_chain_cmd);
-	install_element(KEYCHAIN_NODE, &key_chain_cmd);
-	install_element(KEYCHAIN_NODE, &vtysh_exit_keys_cmd);
-	install_element(KEYCHAIN_NODE, &vtysh_quit_keys_cmd);
-	install_element(KEYCHAIN_NODE, &vtysh_end_all_cmd);
-
-	install_element(KEYCHAIN_NODE, &key_cmd);
-	install_element(KEYCHAIN_KEY_NODE, &key_chain_cmd);
-	install_element(KEYCHAIN_KEY_NODE, &vtysh_exit_keys_cmd);
-	install_element(KEYCHAIN_KEY_NODE, &vtysh_quit_keys_cmd);
-	install_element(KEYCHAIN_KEY_NODE, &vtysh_end_all_cmd);
 
 	/* nexthop-group */
 	install_element(CONFIG_NODE, &vtysh_nexthop_group_cmd);
@@ -5259,7 +5201,6 @@ void vtysh_init_vty(void)
 	install_element(ENABLE_NODE, &vtysh_debug_memstats_cmd);
 	install_element(CONFIG_NODE, &vtysh_debug_memstats_cmd);
 	install_element(ENABLE_NODE, &vtysh_debug_uid_backtrace_cmd);
-	install_element(CONFIG_NODE, &vtysh_debug_uid_backtrace_cmd);
 
 	/* northbound */
 	install_element(ENABLE_NODE, &show_config_running_cmd);

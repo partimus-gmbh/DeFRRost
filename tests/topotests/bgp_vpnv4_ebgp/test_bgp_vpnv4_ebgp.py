@@ -29,7 +29,7 @@ from lib.bgpcheck import (
     check_show_bgp_vpn_prefix_found,
     check_show_bgp_vpn_prefix_not_found,
 )
-from lib.topogen import Topogen, TopoRouter, get_topogen
+from lib.topogen import Topogen, get_topogen
 from lib.topolog import logger
 from lib.common_config import shutdown_bringup_interface_in_kernel
 from lib.mgmt_edit import edit_ok, edits_ok
@@ -105,11 +105,9 @@ def setup_module(mod):
     _populate_iface()
 
     for rname, router in router_list.items():
-        router.load_config(
-            TopoRouter.RD_ZEBRA, os.path.join(CWD, "{}/zebra.conf".format(rname))
-        )
-        router.load_config(
-            TopoRouter.RD_BGP, os.path.join(CWD, "{}/bgpd.conf".format(rname))
+        router.load_frr_config(
+            os.path.join(CWD, "{}/frr.conf".format(rname)),
+            ["zebra", "bgpd"],
         )
 
     # Initialize all routers.

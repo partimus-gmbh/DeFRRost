@@ -12,6 +12,17 @@ tests_bfdd_test_sbfd_reflector_range_SOURCES = \
 	tests/bfdd/test_sbfd_reflector_range.c \
 	bfdd/sbfd_reflector_range.c \
 	# end
+# the keys of a chain the BFD data plane is sent
+if BFDD
+check_PROGRAMS += tests/bfdd/test_dplane_keys
+endif
+tests_bfdd_test_dplane_keys_CFLAGS = $(TESTS_CFLAGS)
+tests_bfdd_test_dplane_keys_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bfdd_test_dplane_keys_LDADD = $(ALL_TESTS_LDADD)
+tests_bfdd_test_dplane_keys_SOURCES = \
+	tests/bfdd/test_dplane_keys.c \
+	bfdd/dplane_keys.c \
+	# end
 # who holds a BFD session across a commit's prepare, apply and abort
 if BFDD
 check_PROGRAMS += tests/bfdd/test_bfd_hold
@@ -117,6 +128,7 @@ EXTRA_DIST += \
 	tests/bfdd/test_bfd_plan.py \
 	tests/bfdd/test_bfd_settings.py \
 	tests/bfdd/test_bfd_state.py \
+	tests/bfdd/test_dplane_keys.py \
 	tests/bfdd/test_ptm_msg.py \
 	tests/bfdd/test_sbfd_reflector_range.py \
 	# end

@@ -453,7 +453,13 @@ extern int str_to_esi(const char *str, esi_t *esi);
 extern char *esi_to_str(const esi_t *esi, char *buf, int size);
 extern char *evpn_es_df_alg2str(uint8_t df_alg, char *buf, int buf_len);
 extern void prefix_evpn_hexdump(const struct prefix_evpn *p);
-extern bool ipv4_unicast_valid(const struct in_addr *addr);
+/*
+ * Whether addr is a unicast address: not class D, and not of 0.0.0.0/8 or
+ * 127.0.0.0/8 unless allow_reserved. A validator takes allow_reserved
+ * from the tree it validates (system_allow_reserved_ranges()), a check at
+ * run time from the process (cmd_allow_reserved_ranges_get()).
+ */
+extern bool ipv4_unicast_valid(const struct in_addr *addr, bool allow_reserved);
 extern bool ipv4_ietf_unicast_valid(const struct in_addr *addr);
 extern int evpn_prefix2prefix(const struct prefix *evpn, struct prefix *to);
 
@@ -472,9 +478,9 @@ static inline int ipv6_martian(const struct in6_addr *addr)
 extern int macstr2prefix_evpn(const char *str, struct prefix_evpn *p);
 
 /* NOTE: This routine expects the address argument in network byte order. */
-static inline bool ipv4_martian(const struct in_addr *addr)
+static inline bool ipv4_martian(const struct in_addr *addr, bool allow_reserved)
 {
-	if (!ipv4_unicast_valid(addr))
+	if (!ipv4_unicast_valid(addr, allow_reserved))
 		return true;
 	return false;
 }

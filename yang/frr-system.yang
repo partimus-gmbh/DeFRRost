@@ -1,0 +1,271 @@
+// SPDX-License-Identifier: BSD-2-Clause
+module frr-system {
+  yang-version 1.1;
+  namespace "http://frrouting.org/yang/system";
+  prefix frr-sys;
+
+  import ietf-inet-types {
+    prefix inet;
+  }
+  import ietf-syslog-types {
+    prefix syslogtypes;
+  }
+  import frr-cli {
+    prefix frr-cli;
+  }
+
+  frr-cli:model-driven;
+
+  organization
+    "FRRouting";
+  contact
+    "FRR Users List: <mailto:frog@lists.frrouting.org>
+     FRR Development List: <mailto:dev@lists.frrouting.org>";
+  description
+    "This router as a whole: its name, its domain, and the logging of
+     all its daemons. Every daemon takes this tree, there is one value
+     per router.
+
+     A leaf with a YANG default is a router wide setting that nothing
+     inherits. A leaf without one states after 'Unset:' what an unset
+     leaf means. A change takes effect at once.
+
+     Copyright (c) 2026 Robin Christ for partimus GmbH
+
+     Redistribution and use in source and binary forms, with or without
+     modification, are permitted provided that the following conditions
+     are met:
+
+     1. Redistributions of source code must retain the above copyright notice,
+     this list of conditions and the following disclaimer.
+
+     2. Redistributions in binary form must reproduce the above copyright
+     notice, this list of conditions and the following disclaimer in the
+     documentation and/or other materials provided with the distribution.
+
+     THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+     \"AS IS\" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+     LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+     A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
+     HOLDER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+     SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
+     LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+     DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+     THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+     (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+     OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.";
+
+  revision 2026-12-16 {
+    description
+      "Initial revision.";
+  }
+
+  typedef log-path {
+    type string {
+      length "2..4095";
+      pattern '/.*';
+    }
+    description
+      "An absolute path of a log file. The file is opened for appending
+       and made when missing.";
+  }
+
+  grouping destination {
+    description
+      "The lowest severity a destination takes.";
+    leaf severity {
+      type syslogtypes:severity;
+      default "debug";
+      description
+        "Messages of this severity and more severe ones go to the
+         destination.";
+    }
+  }
+
+  container system {
+    description
+      "This router as a whole.";
+
+    leaf name {
+      type string {
+        length "1..63";
+        pattern '[A-Za-z0-9][A-Za-z0-9._-]*';
+      }
+      description
+        "The name of this router (classic 'hostname'). BGP announces it
+         in the hostname capability and as the node name of BGP-LS,
+         IS-IS in its dynamic hostname, and it starts every prompt.
+         Unset: the system's host name.";
+    }
+
+    leaf domain-name {
+      type inet:domain-name;
+      description
+        "The domain of this router (classic 'domainname'), announced by
+         BGP with the name. Unset: the system's domain name, none if the
+         system has none.";
+    }
+
+    leaf allow-reserved-ranges {
+      type boolean;
+      default "false";
+      description
+        "true: addresses of 0.0.0.0/8, 127.0.0.0/8 and 240.0.0.0/4 are
+         valid for peers, next hops and routes, as between two routers
+         on one host that peer over loopback addresses (classic
+         'allow-reserved-ranges').";
+    }
+
+    container logging {
+      description
+        "Where the daemons write their log messages and what a message
+         carries. A destination a daemon got at its start (its option
+         --log) stays beside these, with the format below.";
+
+      container stdout {
+        presence "Log to the standard output.";
+        description
+          "The standard output of each daemon. Unset: a daemon logs to
+           its standard output only when its start option --log stdout
+           says so.";
+        uses destination;
+      }
+
+      container syslog {
+        presence "Log to syslog.";
+        description
+          "The system's syslog. Unset: a daemon logs to syslog only when
+           its start option --log syslog says so.";
+        uses destination;
+        leaf facility {
+          type identityref {
+            base syslogtypes:syslog-facility;
+          }
+          default "syslogtypes:daemon";
+          description
+            "The facility of the messages.";
+        }
+      }
+
+      container file {
+        presence "Log to a file.";
+        description
+          "One file all daemons append to, each line naming its daemon.
+           Unset: no such file, the file of a daemon's start option
+           --log file: stays.";
+        leaf path {
+          type log-path;
+          mandatory true;
+          description
+            "The file.";
+        }
+        uses destination;
+      }
+
+      container filtered-file {
+        presence "Log to a file that keeps only some debug messages.";
+        description
+          "A file that takes every message above debug severity and the
+           debug messages that contain one of the texts. Unset: no such
+           file.";
+        leaf path {
+          type log-path;
+          mandatory true;
+          must "not(../../file/path = .)" {
+            error-message
+              "The filtered file must be another file than the log file.";
+          }
+          description
+            "The file.";
+        }
+        uses destination;
+        leaf-list debug-text {
+          type string {
+            length "1..80";
+          }
+          min-elements 1;
+          max-elements 100;
+          description
+            "A debug message is kept when it contains one of these
+             texts.";
+        }
+      }
+
+      leaf timestamp-precision {
+        type uint8 {
+          range "0..6";
+        }
+        units "digits";
+        default "0";
+        description
+          "Digits of the second after the decimal point in the time of a
+           message, in every file and on the standard output, the file of
+           the start option --log file: included (classic 'log timestamp
+           precision').";
+      }
+      leaf record-priority {
+        type boolean;
+        default "false";
+        description
+          "In every file and on the standard output, a message carries its
+           priority (classic 'log record-priority').";
+      }
+      leaf record-severity {
+        type boolean;
+        default "false";
+        description
+          "In every file and on the standard output, a message carries its
+           severity (classic 'log record-severity').";
+      }
+      leaf error-category {
+        type boolean;
+        default "true";
+        description
+          "A message carries its error category (classic 'log
+           error-category').";
+      }
+      leaf unique-id {
+        type boolean;
+        default "true";
+        description
+          "A message carries its unique identifier (classic 'log
+           unique-id').";
+      }
+      leaf immediate {
+        type boolean;
+        default "false";
+        description
+          "Messages are written one by one, unbuffered (classic 'log
+           immediate-mode').";
+      }
+      leaf commands {
+        type boolean;
+        default "false";
+        description
+          "Every command a daemon runs is logged (classic 'log commands').
+           A daemon started with --command-log-always logs them
+           regardless.";
+      }
+      list backtrace {
+        key "message-id";
+        description
+          "Messages that are logged with a backtrace (classic 'debug
+           unique-id ID backtrace'). A daemon that has no message of an
+           identifier ignores it.";
+        leaf message-id {
+          type string {
+            pattern '[0-9A-HJKMNP-TV-Z]{5}-[0-9A-HJKMNP-TV-Z]{5}';
+          }
+          description
+            "The unique identifier of the message.";
+        }
+      }
+    }
+  }
+
+  rpc clear-cmdline-targets {
+    description
+      "End the log destinations given by the start options of the
+       daemons (--log). The destinations of the configuration stay.";
+  }
+}

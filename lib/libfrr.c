@@ -569,6 +569,8 @@ static int frr_opt(int opt)
 		break;
 	case OPTION_LOGGING:
 		di->log_always = true;
+		/* a start option of the log plan, as --log */
+		log_start.commands = true;
 		break;
 	case OPTION_LIMIT_FDS:
 		di->limit_fds = strtoul(optarg, &err, 0);

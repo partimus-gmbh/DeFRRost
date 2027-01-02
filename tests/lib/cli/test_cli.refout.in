@@ -401,23 +401,18 @@ test# show run
 
 Current configuration:
 !
-hostname test
-domainname test.domain
 !
 !
 !
 end
 test# conf t
-test(config)# hostname foohost
-foohost(config)# do show run
+test(config)# do show run
 
 Current configuration:
 !
-hostname foohost
-domainname test.domain
 !
 !
 !
 end
-foohost(config)# 
+test(config)# 
 end.

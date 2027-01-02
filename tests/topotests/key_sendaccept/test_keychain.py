@@ -7,12 +7,14 @@
 # Copyright (c) 2024, LabN Consulting, L.L.C.
 #
 """
-Test the send and accept lifetimes of a key chain, served by mgmtd_testc
+The send and accept lifetimes of the keys of a key chain of frr-key-chain:
+mgmtd's state of each key follows them.
 """
+
 import json
 
 import pytest
-from lib.common_config import retry
+from lib import key_chain_config
 from lib.topogen import Topogen
 
 pytestmark = [pytest.mark.mgmtd]
@@ -32,28 +34,8 @@ def tgen(request):
         router.load_frr_config()
 
     tgen.start_router()
-
-    # The backend test client serves the key chains.
-    r1 = tgen.gears["r1"]
-    be_client_path = "/usr/lib/frr/mgmtd_testc"
-    rc, _, _ = r1.net.cmd_status(be_client_path + " --help")
-    if rc:
-        tgen.stop_topology()
-        pytest.skip("No mgmtd_testc")
-    testc = r1.popen([be_client_path, "--log", "file:mgmt_testc.log"])
-    assert check_client_connect(r1) is None
-
     yield tgen
-    testc.terminate()
-    testc.wait()
     tgen.stop_topology()
-
-
-# Verify the backend test client has connected
-@retry(retry_timeout=30)
-def check_client_connect(r1):
-    out = r1.vtysh_cmd("show mgmt backend-adapter all")
-    return None if "mgmtd-testc" in out else "missing mgmtd-testc"
 
 
 DIR_SEND = 0
@@ -62,15 +44,20 @@ DIR_ACCEPT = 1
 
 def is_key_active(router, keychain, keyid, direction):
     dstr = "send" if direction == DIR_SEND else "accept"
-    node = f"{dstr}-lifetime-active"
+    node = f"{dstr}-active"
     output = router.net.cmd_raises(
         "vtysh -c 'show mgmt get-data "
-        f'/ietf-key-chain:key-chains/key-chain[name="{keychain}"]'
-        f'/key[key-id="{keyid}"]/{node} json'
+        f'/frr-key-chain:key-chains/key-chain[name="{keychain}"]'
+        f'/key[id="{keyid}"]/{node} json'
         "'"
     )
     jd = json.loads(output)
-    return jd["ietf-key-chain:key-chains"]["key-chain"][0]["key"][0][node]
+    return jd["frr-key-chain:key-chains"]["key-chain"][0]["key"][0][node]
+
+
+def key(router, keyid, **leaves):
+    "Commit leaves of key keyid of chain kc."
+    key_chain_config.commit(router, key_chain_config.key("kc", keyid, **leaves))
 
 
 def test_send_accept(tgen):
@@ -79,93 +66,44 @@ def test_send_accept(tgen):
 
     r1 = tgen.gears["r1"]
 
-    conf = """conf t
-key chain kc
- key 1
-  key-string theSecret
-  cryptographic-algorithm hmac-sha-256
- exit
-exit
-"""
-    r1.vtysh_multicmd(conf.split("\n"), pretty_output=True)
+    key(r1, 1, algorithm="hmac-sha-256", string="theSecret")
     assert is_key_active(r1, "kc", 1, DIR_SEND)
     assert is_key_active(r1, "kc", 1, DIR_ACCEPT)
 
-    conf = """conf t
-key chain kc
- key 1
-  key-string theSecret
-  cryptographic-algorithm hmac-sha-256
-  send-lifetime 00:00:00 Jan 1 2024 infinite
-  accept-lifetime 00:00:00 Jan 1 2024 infinite
- exit
-exit
-"""
-    r1.vtysh_multicmd(conf.split("\n"), pretty_output=True)
+    since_2024 = ("2024-01-01T00:00:00+00:00", None)
+    key(r1, 1, send=since_2024, accept=since_2024)
     assert is_key_active(r1, "kc", 1, DIR_SEND)
     assert is_key_active(r1, "kc", 1, DIR_ACCEPT)
 
-    conf = """conf t
-key chain kc
- key 1
-  send-lifetime 00:00:00 Jan 1 2035 infinite
-  accept-lifetime 00:00:00 Jan 1 2035 infinite
- exit
-exit
-"""
-    r1.vtysh_multicmd(conf.split("\n"), pretty_output=True)
+    since_2035 = ("2035-01-01T00:00:00+00:00", None)
+    key(r1, 1, send=since_2035, accept=since_2035)
     assert not is_key_active(r1, "kc", 1, DIR_SEND)
     assert not is_key_active(r1, "kc", 1, DIR_ACCEPT)
 
     secs_in_10_years = 60 * 60 * 24 * 365 * 10
-    conf = f"""conf t
-key chain kc
- key 2
-  key-string theSecret
-  cryptographic-algorithm hmac-sha-256
-  send-lifetime 00:00:00 Jan 1 2024 duration {secs_in_10_years}
-  accept-lifetime 00:00:00 Jan 1 2024 duration {secs_in_10_years}
- exit
-exit
-"""
-    r1.vtysh_multicmd(conf.split("\n"), pretty_output=True)
+    ten_years = ("2024-01-01T00:00:00+00:00", "duration", secs_in_10_years)
+    key(
+        r1,
+        2,
+        algorithm="hmac-sha-256",
+        string="theSecret",
+        send=ten_years,
+        accept=ten_years,
+    )
     assert is_key_active(r1, "kc", 2, DIR_SEND)
     assert is_key_active(r1, "kc", 2, DIR_ACCEPT)
 
-    conf = f"""conf t
-key chain kc
- key 2
-  send-lifetime 00:00:00 Jan 1 2000 duration 10
-  accept-lifetime 00:00:00 Jan 1 2000 duration 10
- exit
-exit
-"""
-    r1.vtysh_multicmd(conf.split("\n"), pretty_output=True)
+    ten_seconds = ("2000-01-01T00:00:00+00:00", "duration", 10)
+    key(r1, 2, send=ten_seconds, accept=ten_seconds)
     assert not is_key_active(r1, "kc", 2, DIR_SEND)
     assert not is_key_active(r1, "kc", 2, DIR_ACCEPT)
 
-    conf = """conf t
-key chain kc
- key 3
-  key-string theSecret
-  cryptographic-algorithm hmac-sha-256
-  send-lifetime   00:00:00 Jan 1 2024  23:59:59 Dec 31 2034
-  accept-lifetime 00:00:00 Jan 1 2024  23:59:59 Dec 31 2034
- exit
-exit
-"""
-    r1.vtysh_multicmd(conf.split("\n"), pretty_output=True)
+    span = ("2024-01-01T00:00:00+00:00", "2034-12-31T23:59:59+00:00")
+    key(r1, 3, algorithm="hmac-sha-256", string="theSecret", send=span, accept=span)
     assert is_key_active(r1, "kc", 3, DIR_SEND)
     assert is_key_active(r1, "kc", 3, DIR_ACCEPT)
 
-    conf = """conf t
-key chain kc
- key 3
-  send-lifetime   00:00:00 Dec 1 2035  23:59:59 Dec 31 2034
-  accept-lifetime 00:00:00 Dec 1 2035  23:59:59 Dec 31 2034
- exit
-exit
-"""
-    r1.vtysh_multicmd(conf.split("\n"), pretty_output=True)
+    later = ("2035-12-01T00:00:00+00:00", "2036-12-31T23:59:59+00:00")
+    key(r1, 3, send=later, accept=later)
     assert not is_key_active(r1, "kc", 3, DIR_SEND)
     assert not is_key_active(r1, "kc", 3, DIR_ACCEPT)

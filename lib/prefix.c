@@ -1531,7 +1531,7 @@ bool ipv4_ietf_unicast_valid(const struct in_addr *addr)
 	return true;
 }
 
-bool ipv4_unicast_valid(const struct in_addr *addr)
+bool ipv4_unicast_valid(const struct in_addr *addr, bool allow_reserved)
 {
 	in_addr_t ip = ntohl(addr->s_addr);
 
@@ -1541,12 +1541,8 @@ bool ipv4_unicast_valid(const struct in_addr *addr)
 	if (IPV4_CLASS_D(ip))
 		return false;
 
-	if (IPV4_NET0(ip) || IPV4_NET127(ip)) {
-		if (cmd_allow_reserved_ranges_get())
-			return true;
-		else
-			return false;
-	}
+	if (IPV4_NET0(ip) || IPV4_NET127(ip))
+		return allow_reserved;
 
 	return true;
 }

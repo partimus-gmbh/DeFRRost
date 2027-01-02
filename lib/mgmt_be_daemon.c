@@ -8,6 +8,7 @@
 #include <zebra.h>
 
 #include "darr.h"
+#include "lib_errors.h"
 #include "lib/mgmt_backends.h"
 #include "mgmt_be_client.h"
 #include "mgmt_be_daemon.h"
@@ -66,6 +67,101 @@ static void roots_add(const char ***xpaths, const struct client_root *roots, uin
 			darr_push(*xpaths, roots[i].xpath);
 }
 
+/*
+ * Whether mgmtd sends target with roots: it is one of them or below one,
+ * or it is a key of a list above one. mgmtd sends the entries above a
+ * path with their keys, it sends no other node beside the path.
+ */
+static bool roots_hold(const struct lysc_node *const *roots, uint nroots,
+		       const struct lysc_node *target)
+{
+	for (const struct lysc_node *node = target; node; node = node->parent)
+		for (uint i = 0; i < nroots; i++)
+			if (roots[i] == node)
+				return true;
+	if (!lysc_is_key(target))
+		return false;
+	for (uint i = 0; i < nroots; i++)
+		for (const struct lysc_node *node = roots[i]->parent; node; node = node->parent)
+			if (node == target->parent)
+				return true;
+	return false;
+}
+
+/* Whether the type of a leaf or leaf-list requires the instance it refers to. */
+static bool type_requires_instance(const struct lysc_type *type)
+{
+	const struct lysc_type_union *uni;
+
+	if (type->basetype == LY_TYPE_LEAFREF)
+		return ((const struct lysc_type_leafref *)type)->require_instance;
+	if (type->basetype != LY_TYPE_UNION)
+		return false;
+	uni = (const struct lysc_type_union *)type;
+	for (LYA_COUNT_T i = 0; i < LYA_COUNT(uni->types); i++)
+		if (type_requires_instance(uni->types[i]))
+			return true;
+	return false;
+}
+
+/* The targets of from outside roots, each told to missing. Returns their number. */
+static uint lref_unreached(const struct lysc_node *const *roots, uint nroots,
+			   const struct lysc_node *from, mgmt_be_unreached_cb missing, void *arg)
+{
+	struct ly_set *targets = NULL;
+	char from_path[XPATH_MAXLEN], target_path[XPATH_MAXLEN];
+	uint count = 0;
+
+	if (!type_requires_instance(((const struct lysc_node_leaf *)from)->type))
+		return 0;
+	if (lysc_node_lref_targets(from, &targets) != LY_SUCCESS)
+		return 0;
+	for (uint32_t i = 0; i < targets->count; i++) {
+		if (roots_hold(roots, nroots, targets->snodes[i]))
+			continue;
+		count++;
+		lysc_path(from, LYSC_PATH_DATA, from_path, sizeof(from_path));
+		lysc_path(targets->snodes[i], LYSC_PATH_DATA, target_path, sizeof(target_path));
+		missing(from_path, target_path, arg);
+	}
+	ly_set_free(targets, NULL);
+	return count;
+}
+
+uint mgmt_be_roots_unreached(const char *const *xpaths, uint nxpaths, mgmt_be_unreached_cb missing,
+			     void *arg)
+{
+	const struct lysc_node **roots = NULL;
+	struct lysc_node *root, *node;
+	uint count = 0;
+
+	for (uint i = 0; i < nxpaths; i++) {
+		root = yang_find_snode(ly_native_ctx, xpaths[i], 0);
+		if (root)
+			darr_push(roots, root);
+	}
+	for (uint i = 0; i < darr_len(roots); i++) {
+		root = (struct lysc_node *)roots[i];
+		LYSC_TREE_DFS_BEGIN(root, node)
+		{
+			if (CHECK_FLAG(node->flags, LYS_CONFIG_R))
+				LYSC_TREE_DFS_continue = 1;
+			else if (CHECK_FLAG(node->nodetype, LYS_LEAF | LYS_LEAFLIST))
+				count += lref_unreached(roots, darr_len(roots), node, missing, arg);
+			LYSC_TREE_DFS_END(root, node);
+		}
+	}
+	darr_free(roots);
+	return count;
+}
+
+static void unreached_log(const char *from, const char *target, void *arg)
+{
+	flog_err(EC_LIB_DEVELOPMENT,
+		 "%s: %s refers to %s, which is below no configuration path the process takes from mgmtd",
+		 (const char *)arg, from, target);
+}
+
 struct mgmt_be_client *mgmt_be_daemon_client_create(struct event_loop *loop, const char *daemon,
 						    unsigned short instance,
 						    const struct mgmt_be_client_cbs *own)
@@ -81,12 +177,22 @@ struct mgmt_be_client *mgmt_be_daemon_client_create(struct event_loop *loop, con
 	/*
 	 * A process that applies no route-map does not load frr-route-map: it
 	 * subscribes to the lists alone, as it could not hold a route-map. One
-	 * that uses no key chain does not load ietf-key-chain.
+	 * that uses no key chain does not load frr-key-chain.
 	 */
 	roots_add(&xpaths, client_config, array_size(client_config));
 	xpaths_add(&xpaths, cbs.config_xpaths, cbs.nconfig_xpaths);
 	cbs.config_xpaths = xpaths;
 	cbs.nconfig_xpaths = darr_len(xpaths);
+	/*
+	 * A reference that must find its target finds it in what mgmtd
+	 * sends, else the process refuses every configuration that uses it.
+	 */
+	if (mgmt_be_roots_unreached(xpaths, darr_len(xpaths), unreached_log, (void *)daemon)) {
+		flog_err(EC_LIB_DEVELOPMENT,
+			 "%s: the configuration paths it takes from mgmtd are not closed under their references",
+			 daemon);
+		exit(1);
+	}
 	roots_add(&daemon_rpcs, client_rpc, array_size(client_rpc));
 	xpaths_add(&daemon_rpcs, cbs.rpc_xpaths, cbs.nrpc_xpaths);
 	cbs.rpc_xpaths = daemon_rpcs;

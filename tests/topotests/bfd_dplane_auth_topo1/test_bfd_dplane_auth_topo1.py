@@ -33,7 +33,7 @@ CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
-from lib import bfd_config, topotest
+from lib import bfd_config, key_chain_config, topotest
 from lib.topogen import Topogen, TopoRouter, get_topogen
 
 pytestmark = [pytest.mark.bfdd]
@@ -264,15 +264,9 @@ def test_a_new_key_is_pushed():
     "Adding a key to the chain sends the set again."
     _skip_on_failure()
 
-    get_topogen().gears["r1"].vtysh_cmd(
-        """
-        configure terminal
-        key chain rollover
-        key 4
-        key-string fourthkey0000004
-        cryptographic-algorithm cleartext
-        end
-        """
+    key_chain_config.commit(
+        get_topogen().gears["r1"],
+        key_chain_config.key("rollover", 4, "cleartext", "fourthkey0000004"),
     )
 
     def _count():
@@ -299,16 +293,13 @@ def test_a_lifetime_edit_is_pushed():
     assert before, "the listener holds no keys to edit"
     target = before[0]["id"]
 
-    get_topogen().gears["r1"].vtysh_cmd(
-        """
-        configure terminal
-        key chain rollover
-        key {}
-        accept-lifetime 00:00:00 1 January 2030 23:59:59 31 December 2035
-        end
-        """.format(
-            target
-        )
+    key_chain_config.commit(
+        get_topogen().gears["r1"],
+        key_chain_config.key(
+            "rollover",
+            target,
+            accept=("2030-01-01T00:00:00Z", "2035-12-31T23:59:59Z"),
+        ),
     )
 
     def _accept_end():
@@ -340,19 +331,10 @@ def test_keyed_sha1_digest_is_flagged():
     if not router.has_crypto_openssl():
         pytest.skip("crypto-openssl disabled. skipping SHA1 test")
 
-    router.vtysh_cmd(
-        """
-        configure terminal
-        key chain rollover
-        key 5
-        key-string fifthkey00000005
-        cryptographic-algorithm sha-1
-        exit
-        key 6
-        key-string sixthkey00000006
-        cryptographic-algorithm hmac-sha-1
-        end
-        """
+    key_chain_config.commit(
+        router,
+        key_chain_config.key("rollover", 5, "sha-1", "fifthkey00000005")
+        + key_chain_config.key("rollover", 6, "hmac-sha-1", "sixthkey00000006"),
     )
 
     def _flags():

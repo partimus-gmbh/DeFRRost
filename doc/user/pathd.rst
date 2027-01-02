@@ -564,7 +564,6 @@ Sample configuration
    ! Default pathd configuration sample
    !
    password frr
-   log stdout
 
    segment-routing
     traffic-eng

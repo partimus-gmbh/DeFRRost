@@ -579,13 +579,14 @@ static int txn_cfg_make_and_send_cfg_req(struct txn_req_commit *ccreq,
 		assert(!ccreq->mgmtd_nb_txn);
 		nb_ctx.client = NB_CLIENT_MGMTD_SERVER;
 
-		/* Prepare the mgmtd local config changes */
 		/*
-		 * This isn't calling the VALIDATE callback, it's just
-		 * running PREPARE. See #19948
+		 * Prepare the mgmtd local config changes, towards the commit's
+		 * target: what another session holds in the candidate is not
+		 * mgmtd's to apply. This isn't calling the VALIDATE callback,
+		 * it's just running PREPARE. See #19948
 		 */
-		if (nb_changes_commit_prepare(nb_ctx, mgmtd_changes, NULL, &ccreq->mgmtd_nb_txn,
-					      errmsg, errmsg_len)) {
+		if (nb_changes_commit_prepare(nb_ctx, mgmtd_changes, ccreq->target,
+					      &ccreq->mgmtd_nb_txn, errmsg, errmsg_len)) {
 			_log_err("Failed to prepare local config for mgmtd: %s", errmsg);
 			if (ccreq->mgmtd_nb_txn) {
 				nb_candidate_commit_abort(ccreq->mgmtd_nb_txn, NULL, 0);
