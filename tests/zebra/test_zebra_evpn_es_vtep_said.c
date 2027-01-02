@@ -7,9 +7,9 @@
  * five events, against a rule that looks at the whole order from its end: a fact
  * is there by the last word that gave it, unless a later word of that word's own
  * session does not have it, or a sweep came behind that takes the session. The
- * events are the words of a session, a session that ends with a word still
- * waiting, the next session, the end of its restart and a late word of the
- * session before. The same orders with a part of zebra wrong have to find that.
+ * events are the words of a session, the next session, the end of its restart
+ * and a late word of the session before. The same orders with a part of zebra
+ * wrong have to find that.
  *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
  */
@@ -43,7 +43,7 @@ static const struct zevpn_es_vtep_word words[] = {
 
 enum { NONE, ROUTE, OTHER_ROUTE, HOP, BOTH };
 
-enum fault { RIGHT, LATER_SESSION_TAKES, ENDED_GIVES, ENDED_IS_DROPPED, SWEEP_BY_THE_LAST_WORD };
+enum fault { RIGHT, LATER_SESSION_TAKES, EARLIER_SESSION_GIVES, SWEEP_BY_THE_LAST_WORD };
 
 static enum fault fault;
 
@@ -56,10 +56,8 @@ struct step {
 
 static void hear(struct zevpn_es_vtep_facts *facts, struct zevpn_es_vtep_word word)
 {
-	if (fault == ENDED_IS_DROPPED && word.ended)
-		return;
-	if (fault == ENDED_GIVES)
-		word.ended = false;
+	if (fault == EARLIER_SESSION_GIVES)
+		facts->session = 0;
 	if (fault == LATER_SESSION_TAKES && word.session >= facts->session) {
 		facts->es_route_session = word.session;
 		facts->next_hop_session = word.session;
@@ -93,11 +91,10 @@ static const struct zevpn_es_vtep_word *there_by(const struct step *steps, size_
 		const struct zevpn_es_vtep_word *word = &steps[at - 1].word;
 		bool newest = true;
 
-		if (steps[at - 1].sweep || word->ended || !has(word, route))
+		if (steps[at - 1].sweep || !has(word, route))
 			continue;
 		for (size_t i = 0; i < at; i++)
-			if (!steps[i].sweep && !steps[i].word.ended &&
-			    steps[i].word.session > word->session)
+			if (!steps[i].sweep && steps[i].word.session > word->session)
 				newest = false;
 		if (newest)
 			by = word;
@@ -126,7 +123,7 @@ static bool holds(const struct zevpn_es_vtep_facts *facts, const struct step *st
 }
 
 /* The events. The first session has the number 1, the late words are of the one before. */
-enum { SAYS = 0, LATE = WORDS, ENDS = 2 * WORDS, NEXT = 3 * WORDS, COMPLETE, EVENTS };
+enum { SAYS = 0, LATE = WORDS, NEXT = 2 * WORDS, COMPLETE, EVENTS };
 
 #define DEPTH 5
 
@@ -138,7 +135,7 @@ static bool order_from(struct zevpn_es_vtep_facts facts, struct step *steps, siz
 	if (depth == DEPTH)
 		return true;
 	for (int event = 0; event < EVENTS; event++) {
-		const bool late = event >= LATE && event < ENDS;
+		const bool late = event >= LATE && event < NEXT;
 		struct zevpn_es_vtep_facts then = facts;
 		struct step *step = &steps[n];
 
@@ -153,10 +150,9 @@ static bool order_from(struct zevpn_es_vtep_facts facts, struct step *steps, siz
 		if (event != COMPLETE) {
 			step->word = words[event % WORDS];
 			step->word.session = late ? session - 1 : session;
-			step->word.ended = event >= ENDS;
 		}
 		take_step(&then, step);
-		if (!order_from(then, steps, n + 1, depth + 1, session + step->word.ended))
+		if (!order_from(then, steps, n + 1, depth + 1, session))
 			return false;
 	}
 	return true;
@@ -178,12 +174,11 @@ static void check_fault(const char *name, enum fault what)
 
 static struct zevpn_es_vtep_facts facts;
 
-static void says(uint32_t session, int word, bool ended)
+static void says(uint32_t session, int word)
 {
 	struct zevpn_es_vtep_word said = words[word];
 
 	said.session = session;
-	said.ended = ended;
 	zevpn_es_vtep_hear(&facts, &said);
 }
 
@@ -197,38 +192,33 @@ int main(void)
 {
 	bool ok;
 
-	says(1, BOTH, false);
+	says(1, BOTH);
 	check("both facts", is(100, true) && zevpn_es_vtep_there(&facts));
-	says(1, ROUTE, false);
+	says(1, ROUTE);
 	check("the session takes the next hop back", is(100, false));
-	says(1, BOTH, false);
-	says(2, OTHER_ROUTE, false);
+	says(1, BOTH);
+	says(2, OTHER_ROUTE);
 	check("a later session has the ES route alone, the next hop stays", is(200, true));
-	says(2, NONE, false);
+	says(2, NONE);
 	check("it takes its ES route back, the next hop stays", is(0, true));
-	says(2, ROUTE, false);
+	says(2, ROUTE);
 	ok = zevpn_es_vtep_sweep(&facts, 1);
 	check("the end of its restart takes the next hop", ok && is(100, false));
 	ok = zevpn_es_vtep_sweep(&facts, 1);
 	check("once", !ok && is(100, false));
-	says(3, HOP, false);
+	says(3, HOP);
 	check("a later session has the next hop alone, the ES route stays", is(100, true));
-	says(3, BOTH, false);
-	says(2, OTHER_ROUTE, false);
-	says(2, NONE, false);
+	says(3, BOTH);
+	says(2, OTHER_ROUTE);
+	says(2, NONE);
 	check("a late word of the session before changes nothing", is(100, true));
-	says(3, ROUTE, true);
-	check("what a session took back goes when it ended", is(100, false));
-	says(3, BOTH, true);
-	check("nothing comes by its words", is(100, false));
-	says(3, NONE, true);
+	says(3, NONE);
 	check("the last fact", is(0, false) && !zevpn_es_vtep_there(&facts));
 
 	check("every order of five events", every_order());
 	check_fault("fault: a word of a later session takes what it does not have",
 		    LATER_SESSION_TAKES);
-	check_fault("fault: the words of a session that ended give", ENDED_GIVES);
-	check_fault("fault: the words of a session that ended are dropped", ENDED_IS_DROPPED);
+	check_fault("fault: a late word of the session before gives", EARLIER_SESSION_GIVES);
 	check_fault("fault: a sweep asks for the last word alone", SWEEP_BY_THE_LAST_WORD);
 	return failed;
 }

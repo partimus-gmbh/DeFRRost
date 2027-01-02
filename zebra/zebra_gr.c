@@ -77,6 +77,50 @@ static void zebra_gr_delete_stale_route_table_afi(struct event *event);
  * Client connection functions
  */
 
+/* a VRF of zserv.gr_given_up */
+struct zebra_gr_given_up {
+	struct zebra_gr_given_up_item item;
+	vrf_id_t vrf_id;
+};
+
+static int zebra_gr_given_up_cmp(const struct zebra_gr_given_up *a,
+				 const struct zebra_gr_given_up *b)
+{
+	return numcmp(a->vrf_id, b->vrf_id);
+}
+
+DECLARE_RBTREE_UNIQ(zebra_gr_given_up, struct zebra_gr_given_up, item, zebra_gr_given_up_cmp);
+
+static struct zebra_gr_given_up *zebra_gr_given_up_in(struct zserv *client, vrf_id_t vrf_id)
+{
+	const struct zebra_gr_given_up key = { .vrf_id = vrf_id };
+
+	return zebra_gr_given_up_find(&client->gr_given_up, &key);
+}
+
+/* What the session said last of graceful restart in the VRF: it gives it up, or asks for it. */
+static void zebra_gr_given_up_set(struct zserv *client, vrf_id_t vrf_id, bool given_up)
+{
+	struct zebra_gr_given_up *vrf = zebra_gr_given_up_in(client, vrf_id);
+
+	if (given_up && !vrf) {
+		vrf = XCALLOC(MTYPE_ZEBRA_GR, sizeof(*vrf));
+		vrf->vrf_id = vrf_id;
+		zebra_gr_given_up_add(&client->gr_given_up, vrf);
+	} else if (!given_up && vrf) {
+		zebra_gr_given_up_del(&client->gr_given_up, vrf);
+		XFREE(MTYPE_ZEBRA_GR, vrf);
+	}
+}
+
+void zebra_gr_given_up_free(struct zserv *client)
+{
+	struct zebra_gr_given_up *vrf;
+
+	while ((vrf = zebra_gr_given_up_pop(&client->gr_given_up)))
+		XFREE(MTYPE_ZEBRA_GR, vrf);
+}
+
 /* The client's record of a VRF, NULL if graceful restart is off there. */
 static struct client_gr_info *zebra_gr_client_info_find(struct zserv *client, vrf_id_t vrf_id)
 {
@@ -252,8 +296,9 @@ bool zebra_gr_is_older_than_stale(const struct zserv *client)
 /*
  * The end of a session is seen behind the one that came after it: what it said
  * is stale where it has a record, and the record of the later one says what ends
- * that. Where the later one has none this one's goes on there. Where only the
- * later one has a record nothing is left of this one.
+ * that. Where the later one has none this one's goes on there, unless the later
+ * one gave graceful restart up in the VRF. Where only the later one has a record
+ * nothing is left of this one.
  */
 static void zebra_gr_records_go_to(struct zserv *next, struct zserv *client)
 {
@@ -272,7 +317,9 @@ static void zebra_gr_records_go_to(struct zserv *next, struct zserv *client)
 		zebra_gr_client_info_remove(client, info);
 		zebra_gr_client_info_add(next, info);
 		zebra_gr_event_in_vrf(info, ZEBRA_GR_SESSION_ENDS, 0);
-		if (!away)
+		if (zebra_gr_given_up_in(next, info->vrf_id))
+			zebra_gr_event_in_vrf(info, ZEBRA_GR_SESSION_BACK_WITHOUT, 0);
+		else if (!away)
 			zebra_gr_event_in_vrf(info, ZEBRA_GR_SESSION_BACK, 0);
 	}
 }
@@ -454,6 +501,7 @@ void zread_client_capabilities(ZAPI_HANDLER_ARGS)
 	 */
 	switch (api.cap) {
 	case ZEBRA_CLIENT_GR_DISABLE:
+		zebra_gr_given_up_set(client, api.vrf_id, true);
 		if (!info)
 			return;
 
@@ -467,6 +515,7 @@ void zread_client_capabilities(ZAPI_HANDLER_ARGS)
 		zebra_gr_event_in_vrf(info, ZEBRA_GR_DISABLED, 0);
 		break;
 	case ZEBRA_CLIENT_GR_CAPABILITIES:
+		zebra_gr_given_up_set(client, api.vrf_id, false);
 		if (!info) {
 			info = XCALLOC(MTYPE_ZEBRA_GR, sizeof(*info));
 			info->capabilities = api.cap;
@@ -677,8 +726,12 @@ struct zebra_gr_end {
 
 static bool zebra_gr_is_not_kept(const struct rib_sweep *sweep, vrf_id_t vrf_id)
 {
+	const struct zebra_vrf *zvrf = zebra_vrf_lookup_by_id(vrf_id);
 	const struct zebra_gr_end *end = sweep->arg;
 
+	/* zebra ends and leaves the routes of the VRF where they are */
+	if (zvrf && CHECK_FLAG(zvrf->flags, ZEBRA_VRF_RETAIN))
+		return false;
 	return !zebra_gr_is_kept(end->client, end->kind->keeper, vrf_id);
 }
 

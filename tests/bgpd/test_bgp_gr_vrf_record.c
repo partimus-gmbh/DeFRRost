@@ -14,6 +14,7 @@
 
 #include <zebra.h>
 
+#include "command.h"
 #include "frrevent.h"
 #include "linklist.h"
 #include "memory.h"
@@ -28,6 +29,7 @@
 #include "bgpd/bgp_instance_cfg.h"
 #include "bgpd/bgp_route.h"
 #include "bgpd/bgp_table.h"
+#include "bgpd/bgp_vty.h"
 #include "bgpd/bgp_zebra.h"
 
 #include "tests/bgpd/test_bgp_gr_vrf_record.h"
@@ -370,6 +372,46 @@ static void a_tenant(void)
 	red.l3vni = 0;
 }
 
+/* what bgpd does when a load begins, and when it waited for the end of one long enough */
+static void (*load_begins)(struct vty *vty);
+static void (*load_times_out)(struct event *event);
+
+void __wrap_cmd_init_config_callbacks(void (*start_config_cb)(struct vty *vty),
+				      void (*end_config_cb)(struct vty *vty),
+				      void (*abandon_config_cb)(struct vty *vty))
+{
+	load_begins = start_config_cb;
+}
+
+void __wrap__event_add_timer(const struct xref_eventsched *xref, struct event_loop *master,
+			     void (*fn)(struct event *), void *arg, long timer, struct event **t)
+{
+	if (strmatch(xref->funcname, "bgp_config_end_timeout"))
+		load_times_out = fn;
+	else
+		__real__event_add_timer(xref, master, fn, arg, timer, t);
+}
+
+/* the loader stays and never says that it is done: the time of the load ends it */
+static void a_load_without_an_end(void)
+{
+	cmd_init(0);
+	bgp_vty_init();
+	begin();
+	happens(ZEBRA_CONNECTS);
+	happens(VRF_IS_TOLD);
+	happens(CONFIGURATION_ARRIVES);
+	happens(LOAD_BEGINS);
+	load_begins(NULL);
+	bgp_gr_vrfs_look();
+	result("the record stays while a load runs", s.record && load_times_out);
+	s.load = false;
+	if (load_times_out)
+		event_execute(bm->master, load_times_out, NULL, 0, NULL);
+	result("it goes when the time of the load is over", !s.record && !wrong);
+	cmd_terminate();
+}
+
 static void instance(struct bgp *bgp, const char *name, enum bgp_instance_type type,
 		     vrf_id_t vrf_id)
 {
@@ -413,6 +455,7 @@ int main(void)
 	one_left_out("nobody looks when the VRF is told", VRF_IS_TOLD);
 	the_end_of_bgpd();
 	a_tenant();
+	a_load_without_an_end();
 
 	bgp_gr_words_finish();
 	return failed;

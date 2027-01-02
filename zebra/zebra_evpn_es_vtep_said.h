@@ -32,11 +32,6 @@ struct zevpn_es_vtep_facts {
 /* One word of bgpd, all that its session has of the VTEP. Neither fact: it is none any more */
 struct zevpn_es_vtep_word {
 	uint32_t session;
-	/*
-	 * The session ended before zebra got to the word. It takes away what the
-	 * session took back, which nobody would say again, and gives nothing.
-	 */
-	bool ended;
 
 	bool es_route;
 	uint8_t df_alg;
