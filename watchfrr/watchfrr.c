@@ -931,6 +931,12 @@ static void try_restart(struct daemon *dmn)
 		return;
 
 	if (dmn != gs.special) {
+		if (gs.restart.pid) {
+			/* that command starts this daemon too, and one more would wait for its end */
+			zlog_debug("%s: postponing restart attempt because all daemons are being restarted",
+				   dmn->name);
+			return;
+		}
 		if ((gs.special->state == DAEMON_UP)
 		    && (gs.phase == PHASE_NONE))
 			run_job(&dmn->restart, "restart", gs.restart_command, 0,

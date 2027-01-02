@@ -938,6 +938,42 @@ def test_linux_mpls_routes():
         assert fatal_error == "", fatal_error
 
 
+def told(router):
+    "What zebra has told ldpd and the kernel so far"
+    clients = json.loads(router.vtysh_cmd("show zebra client json"))
+    dplane = router.vtysh_cmd("show zebra dplane")
+    told_ldpd = [
+        client[family][what]
+        for client in clients["ldp"]
+        for family in ("redistV4", "redistV6")
+        for what in ("add", "delete")
+    ]
+    told_kernel = re.findall(r"(?:Route|LSP) updates: +([0-9]+)", dplane)
+    assert sum(told_ldpd) and len(told_kernel) == 2, "%s %s" % (clients, dplane)
+    return told_ldpd + told_kernel
+
+
+def test_zebra_and_ldpd_at_rest():
+    """ldpd answers each route that it hears of with the labels for it. Those that the
+    route has already change nothing, so zebra has nothing to tell once all are there.
+    """
+    tgen = get_topogen()
+    # Skip if previous fatal error condition is raised
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+
+    for name, router in tgen.routers().items():
+
+        def at_rest(router=router):
+            before = told(router)
+            topotest.sleep(5, "zebra and ldpd have nothing to say")
+            now = told(router)
+            return None if now == before else "%s, 5 seconds ago %s" % (now, before)
+
+        _, result = topotest.run_and_expect(at_rest, None, count=4, wait=1)
+        assert result is None, "%s: %s" % (name, result)
+
+
 def test_shutdown_check_stderr():
     global fatal_error
     net = get_topogen().net

@@ -112,6 +112,14 @@ TestZebraClientState.okfail(
     "label on a route, it goes when the next hop got its device behind it"
 )
 for case in [
+    "the first one changes it",
+    "the same one again does not change it",
+    "another one takes the place of it",
+    "the same one from the next session is that one's",
+    "and goes with it",
+]:
+    TestZebraClientState.okfail("label on a route, " + case)
+for case in [
     "the older one that lives on is warned of",
     "one that has ended is not",
 ]:

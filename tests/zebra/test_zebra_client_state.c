@@ -2084,6 +2084,77 @@ static void label_of_a_gateway(void)
 	      ok && !nexthop_of(&zl.route.prefix)->nh_label);
 }
 
+/* Whether the route has to be looked at, and told to those who want it, for the label. */
+static bool label_changes_route(const struct life *life, const struct prefix *p, mpls_label_t out)
+{
+	const struct zebra_sayer by = zserv_sayer(life->client, mpls_entries);
+	struct zapi_labels zl = {
+		.message = ZAPI_LABELS_FTN,
+		.type = ZEBRA_LSP_LDP,
+		.local_label = 655,
+		.nexthop_num = 1,
+		.route.type = ZEBRA_ROUTE_OSPF,
+		.route.prefix = *p,
+	};
+	struct route_node *rn = route_node_lookup(zvrf()->table[AFI_IP][SAFI_UNICAST], p);
+	struct route_entry *re;
+	bool changes = false;
+
+	assert(rn);
+	zl.nexthops[0].type = nexthop_of(p)->type;
+	zl.nexthops[0].ifindex = nexthop_of(p)->ifindex;
+	zl.nexthops[0].gate.ipv4 = nexthop_of(p)->gate.ipv4;
+	zl.nexthops[0].label_num = 1;
+	zl.nexthops[0].labels[0] = out;
+	RNODE_FOREACH_RE (rn, re)
+		UNSET_FLAG(re->status, ROUTE_ENTRY_LABELS_CHANGED);
+	zebra_mpls_zapi_labels_process(true, false, zvrf(), &zl, &by);
+	RNODE_FOREACH_RE (rn, re)
+		changes = changes || CHECK_FLAG(re->status, ROUTE_ENTRY_LABELS_CHANGED);
+	route_unlock_node(rn);
+	queue_done();
+	return changes;
+}
+
+static bool label_is(const struct prefix *p, mpls_label_t out)
+{
+	const struct mpls_label_stack *stack = nexthop_of(p)->nh_label;
+
+	return stack && stack->num_labels == 1 && stack->label[0] == out;
+}
+
+/*
+ * ldpd says the labels of a route each time that it hears of the route, and hears of it
+ * each time that the route changes.
+ */
+static void same_label_on_a_route(void)
+{
+	const struct nexthop gateway = { .type = NEXTHOP_TYPE_IPV4,
+					 .vrf_id = VRF_DEFAULT,
+					 .gate.ipv4.s_addr = htonl(0xc0000202) };
+	struct life old = begins(ZEBRA_ROUTE_LDP, 0), new;
+	struct prefix p;
+	bool ok;
+
+	assert(str2prefix("10.7.0.0/24", &p));
+	route_of(ZEBRA_ROUTE_OSPF, "10.7.0.0/24", &gateway);
+	check("label on a route", "the first one changes it",
+	      label_changes_route(&old, &p, 1655) && label_is(&p, 1655));
+	check("label on a route", "the same one again does not change it",
+	      !label_changes_route(&old, &p, 1655) && label_is(&p, 1655));
+	check("label on a route", "another one takes the place of it",
+	      label_changes_route(&old, &p, 1656) && label_is(&p, 1656));
+	new = begins(ZEBRA_ROUTE_LDP, 0);
+	ok = !label_changes_route(&new, &p, 1656);
+	ends(&old);
+	queue_done();
+	check("label on a route", "the same one from the next session is that one's",
+	      ok && label_is(&p, 1656));
+	ends(&new);
+	queue_done();
+	check("label on a route", "and goes with it", !nexthop_of(&p)->nh_label);
+}
+
 /* The next bgpd has other labels for its VRFs, among them those of the last one. */
 static void vrf_labels_move(void)
 {
@@ -2371,6 +2442,7 @@ int main(int argc, char **argv)
 	vrf_labels_of_two_types();
 	backup_alone();
 	label_of_a_gateway();
+	same_label_on_a_route();
 	two_daemons();
 	zebra_opaque_stop();
 	zebra_opaque_finish();
