@@ -186,11 +186,11 @@ static void bfd_session_status_update(struct bfd_session_params *bsp,
 		BGP_EVENT_ADD(peer->connection, BGP_Stop);
 		break;
 	case BGP_BFD_START:
-		bgp_fsm_nht_update(peer->connection, peer, true);
+		bgp_fsm_nht_update(peer->connection, peer, true, false);
 		BGP_EVENT_ADD(peer->connection, BGP_Start);
 		break;
 	case BGP_BFD_RELEASE:
-		bgp_fsm_nht_update(peer->connection, peer, true);
+		bgp_fsm_nht_update(peer->connection, peer, true, false);
 		/* Held connections sit in Active, BGP_Start is ignored there. */
 		bgp_bfd_strict_hold_release(peer);
 		break;

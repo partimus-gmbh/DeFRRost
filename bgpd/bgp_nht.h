@@ -56,6 +56,7 @@ struct bgp_peer_nht_facts {
 	bool zebra_seen;	  /* zebra was connected at least once */
 	bool ask_again;		  /* the attempt may ask again when it fails */
 	bool request_queued;	  /* its rule changed, and it has not asked by it yet */
+	bool was_up;		  /* it was told UP, and no loss since */
 };
 
 /* What is told is always what is known */
@@ -66,6 +67,11 @@ struct bgp_peer_nht_step {
 	bool tell_incoming; /* its incoming connection, if there is one */
 	bool ask_again;
 	bool retry; /* FAILED only: the next hop came while the attempt ran */
+	/*
+	 * Kept while nothing is known, as after a change of its rule: the
+	 * same answer once more is told, but it is no next hop that came.
+	 */
+	bool was_up;
 };
 
 /*
@@ -80,7 +86,7 @@ extern struct bgp_peer_nht_step bgp_peer_nht_step(const struct bgp_peer_nht_fact
 
 enum bgp_nht_reaction {
 	BGP_NHT_REACT_NOTHING,
-	BGP_NHT_REACT_START, /* queue the start of an idle connection */
+	BGP_NHT_REACT_START, /* start an idle connection ahead of its start timer */
 	BGP_NHT_REACT_RETRY, /* dial now, not when the connect timer is out */
 	BGP_NHT_REACT_END,   /* end the attempt or the session */
 };
@@ -94,6 +100,7 @@ struct bgp_nht_listener {
 	bool bfd_held;	   /* by the strict mode of BFD */
 	bool may_start;	   /* where the start timer of an idle neighbor would run */
 	bool ends_at_loss; /* fast convergence, or ttl-security for a connected neighbor */
+	bool was_up;	   /* its next hop was up before: it is idle for another reason */
 };
 
 /* What a connection does when it is told that the next hop is up, or lost */

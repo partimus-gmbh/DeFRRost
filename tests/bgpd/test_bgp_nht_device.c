@@ -104,7 +104,7 @@ int __wrap_bgp_zebra_num_connects(void)
 }
 
 void __wrap_bgp_fsm_nht_update(struct peer_connection *connection, struct peer *peer,
-			       bool has_valid_nexthops)
+			       bool has_valid_nexthops, bool was_up)
 {
 	told_reachable = has_valid_nexthops;
 }
