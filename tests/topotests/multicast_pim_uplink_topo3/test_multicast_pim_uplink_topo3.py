@@ -51,6 +51,7 @@ from lib.pim import (
     clear_mroute,
     verify_pim_rp_info,
     verify_local_igmp_groups,
+    verify_igmp_group_refused,
     McastTesterHelper,
 )
 from lib.bgp import (
@@ -637,42 +638,39 @@ def test_igmp_local_join_with_reserved_address_p0(request):
 
     step("Enable the PIM on all the interfaces of R1, R2, R3, R4")
     step("configure BGP on R1, R2, R3, R4 and enable redistribute static/connected")
-    step("Enable the IGMP on R11 interface of R1 and configure local igmp groups")
+    step("Enable IGMP on the interface of R1 towards i1")
 
     intf_r1_i1 = topo["routers"]["r1"]["links"]["i1"]["interface"]
     input_dict = {
-        "r1": {
-            "igmp": {
-                "interfaces": {
-                    intf_r1_i1: {"igmp": {"version": "2", "join": IGMP_JOIN_RANGE_2}}
-                }
-            }
-        }
+        "r1": {"igmp": {"interfaces": {intf_r1_i1: {"igmp": {"version": "2"}}}}}
     }
 
     result = create_igmp_config(tgen, topo, input_dict)
     assert result is True, "Testcase {}: Failed Error: {}".format(tc_name, result)
 
-    step("verify static igmp join using show ip igmp join")
+    step("A local join of a reserved group or of a unicast address is refused")
     dut = "r1"
-    interface = intf_r1_i1
-    result = verify_local_igmp_groups(
-        tgen, dut, interface, IGMP_JOIN_RANGE_1, expected=False
-    )
-    assert (
-        result is not True
-    ), "Testcase {} :Failed \n Error: {}" "IGMP join still present".format(
-        tc_name, result
-    )
+    for group in IGMP_JOIN_RANGE_2:
+        result = verify_igmp_group_refused(tgen, dut, intf_r1_i1, "ip igmp join", group)
+        assert result is True, "Testcase {}: Failed Error: {}".format(tc_name, result)
 
-    step("verify igmp groups using show ip igmp groups")
-    interface = intf_r1_i1
-    result = verify_igmp_groups(tgen, dut, interface, IGMP_JOIN_RANGE_1, expected=False)
-    assert (
-        result is not True
-    ), "Testcase {} :Failed \n Error: {}" "IGMP groups still present".format(
-        tc_name, result
-    )
+    step("verify no refused join using show ip igmp join")
+    joins = tgen.gears[dut].vtysh_cmd("show ip igmp join json", isjson=True)
+    present = [g["group"] for g in joins.get(intf_r1_i1, {}).get("groups", [])]
+    assert not set(present) & set(
+        IGMP_JOIN_RANGE_2
+    ), "Testcase {}: Failed Error: refused joins present: {}".format(tc_name, present)
+
+    step("A local join of a group outside 224.0.0.0/24 is taken on that interface")
+    input_dict = {
+        "r1": {
+            "igmp": {"interfaces": {intf_r1_i1: {"igmp": {"join": IGMP_JOIN_RANGE_1}}}}
+        }
+    }
+    result = create_igmp_config(tgen, topo, input_dict)
+    assert result is True, "Testcase {}: Failed Error: {}".format(tc_name, result)
+    result = verify_local_igmp_groups(tgen, dut, intf_r1_i1, IGMP_JOIN_RANGE_1)
+    assert result is True, "Testcase {}: Failed Error: {}".format(tc_name, result)
 
     write_test_footer(tc_name)
 

@@ -57,14 +57,11 @@ struct pim_vxlan_sg {
 enum pim_vxlan_mlag_flags {
 	PIM_VXLAN_MLAGF_NONE = 0,
 	PIM_VXLAN_MLAGF_ENABLED = (1 << 0),
-	PIM_VXLAN_MLAGF_DO_REG = (1 << 1)
+	/* (1 << 1) is retired, do not reuse */
 };
 
 struct pim_vxlan_mlag {
 	enum pim_vxlan_mlag_flags flags;
-	/* XXX - remove this variable from here */
-	int role;
-	bool peer_state;
 	/* routed interface setup on top of MLAG peerlink */
 	struct interface *peerlink_rif;
 	struct in_addr reg_addr;
@@ -131,12 +128,8 @@ extern void pim_vxlan_add_term_dev(struct pim_instance *pim,
 extern void pim_vxlan_del_term_dev(struct pim_instance *pim);
 extern bool pim_vxlan_get_register_src(struct pim_instance *pim,
 		struct pim_upstream *up, struct in_addr *src_p);
-extern void pim_vxlan_mlag_update(bool enable, bool peer_state, uint32_t role,
-				struct interface *peerlink_rif,
-				struct in_addr *reg_addr);
-extern bool pim_vxlan_do_mlag_reg(void);
-extern void pim_vxlan_inherit_mlag_flags(struct pim_instance *pim,
-		struct pim_upstream *up, bool inherit);
+extern void pim_vxlan_mlag_update(bool enable, struct interface *peerlink_rif,
+				  struct in_addr *reg_addr);
 
 extern void pim_vxlan_rp_info_is_alive(struct pim_instance *pim,
 				       struct pim_rpf *rpg_changed);

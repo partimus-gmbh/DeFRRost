@@ -248,12 +248,6 @@ Receiver or an interface that you would like to form PIMv6 neighborships on.
 If the interface is in a VRF, enter the interface command with the ``vrf``
 keyword at the end.
 
-.. clicmd:: ipv6 pim active-active
-
-   Turn on PIM active-active configuration for a VxLAN interface.  This
-   command will not do anything if you do not have the underlying ability
-   of a MLAG implementation.
-
 .. clicmd:: ipv6 pim drpriority (0-4294967295)
 
    Set the DR Priority for the interface. This command is useful to allow the

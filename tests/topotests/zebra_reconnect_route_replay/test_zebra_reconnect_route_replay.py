@@ -14,15 +14,15 @@ daemon keeps running, the daemon must replay its already computed/selected
 routes to zebra on reconnect, so they are reinstalled without waiting for a
 topology change.
 
-r1 originates one distinct prefix into each of OSPF, RIP, IS-IS and BGP and
+r1 originates one distinct prefix into each of OSPF, IS-IS and BGP and
 advertises them to r2 over a shared link:
 
     [ r1 ] --- r1-eth0 --- sw0 --- r2-eth0 --- [ r2 ]
 
-    r1 stubs:  OSPF 10.0.1.0/24, RIP 10.0.2.0/24, IS-IS 10.0.3.0/24
+    r1 stubs:  OSPF 10.0.1.0/24, IS-IS 10.0.3.0/24
     r1 BGP network: 10.0.4.0/24
 
-After r2 has installed all four, only zebra is restarted on r2 (the protocol
+After r2 has installed all three, only zebra is restarted on r2 (the protocol
 daemons keep running). The test verifies every prefix is reinstalled in r2's
 RIB after zebra comes back, which only happens if each daemon replays its
 routes on the zebra reconnect.
@@ -45,14 +45,12 @@ from lib.common_config import kill_router_daemons, start_router_daemons
 pytestmark = [
     pytest.mark.bgpd,
     pytest.mark.ospfd,
-    pytest.mark.ripd,
     pytest.mark.isisd,
 ]
 
 # prefix -> protocol that should install it on r2
 PREFIXES = {
     "10.0.1.0/24": "ospf",
-    "10.0.2.0/24": "rip",
     "10.0.3.0/24": "isis",
     "10.0.4.0/24": "bgp",
 }
@@ -80,7 +78,6 @@ def setup_module(module):
     daemons = [
         (TopoRouter.RD_ZEBRA, "zebra.conf"),
         (TopoRouter.RD_OSPF, "ospfd.conf"),
-        (TopoRouter.RD_RIP, "ripd.conf"),
         (TopoRouter.RD_ISIS, "isisd.conf"),
         (TopoRouter.RD_BGP, "bgpd.conf"),
     ]
@@ -125,7 +122,7 @@ def _all_routes_installed(router):
 
 
 def test_converge():
-    "All four prefixes must be installed on r2 via their protocols."
+    "All three prefixes must be installed on r2 via their protocols."
     tgen = get_topogen()
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
@@ -181,7 +178,7 @@ def test_shutdown_check_stderr():
 
     for router in tgen.routers().values():
         router.stop()
-        for daemon in ["zebra", "ospfd", "ripd", "isisd", "bgpd"]:
+        for daemon in ["zebra", "ospfd", "isisd", "bgpd"]:
             log = tgen.net[router.name].getStdErr(daemon)
             if log:
                 logger.error("{} {} StdErr Log:\n{}".format(router.name, daemon, log))

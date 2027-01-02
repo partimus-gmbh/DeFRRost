@@ -616,12 +616,6 @@ module frr-zebra {
       description
         "Debug dataplane subsystem details.";
     }
-
-    leaf debug-mlag {
-      type boolean;
-      description
-        "Debug MLAG.";
-    }
   }
 
   grouping ribs {

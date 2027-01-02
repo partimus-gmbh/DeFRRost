@@ -33,7 +33,7 @@ frr_top_src = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
 # not quite obvious...
 
 daemon_flags = {
-    "lib/libagentx.c": "VTYSH_ISISD|VTYSH_RIPD|VTYSH_OSPFD|VTYSH_OSPF6D|VTYSH_BGPD|VTYSH_ZEBRA",
+    "lib/libagentx.c": "VTYSH_ISISD|VTYSH_OSPFD|VTYSH_OSPF6D|VTYSH_BGPD|VTYSH_ZEBRA",
     "lib/filter.c": "VTYSH_ACL_SHOW",
     "lib/host_cli.c": "VTYSH_NON_MGMTD",
     "lib/if.c": "VTYSH_INTERFACE",
@@ -44,7 +44,7 @@ daemon_flags = {
     "lib/log_cli.c": "VTYSH_NON_MGMTD",
     "lib/log_vty.c": "VTYSH_ALL",
     "lib/nexthop_group.c": "VTYSH_NH_GROUP",
-    "lib/resolver.c": "VTYSH_NHRPD|VTYSH_BGPD",
+    "lib/resolver.c": "VTYSH_BGPD",
     "lib/routemap.c": "VTYSH_RMAP_SHOW",
     "lib/spf_backoff.c": "VTYSH_ISISD",
     "lib/event.c": "VTYSH_ALL",
@@ -121,11 +121,23 @@ class NodeDict(defaultdict):
         text = nodes.group(1)
         text = re.sub(r"/\*.*?\*/", "", text, flags=re.S)
         text = re.sub(r"//.*?$", "", text, flags=re.M)
-        text = text.replace(",", " ")
-        text = text.split()
-
-        for i, name in enumerate(text):
-            cls.nodenames[i] = name
+        values = {}
+        nodeid = 0
+        for entry in text.split(","):
+            entry = entry.split("=")
+            name = entry[0].strip()
+            if not name:
+                continue
+            if len(entry) > 1:
+                # "NAME = OTHER + N" leaves a gap for a retired node
+                expr = entry[1].split("+")
+                nodeid = sum(
+                    values[term.strip()] if term.strip() in values else int(term, 0)
+                    for term in expr
+                )
+            values[name] = nodeid
+            cls.nodenames[nodeid] = name
+            nodeid += 1
 
 
 class CommandEntry:
@@ -222,15 +234,12 @@ class CommandEntry:
         if defun_file == "lib/plist.c":
             if v6_cmd:
                 return {
-                    "VTYSH_RIPNGD|VTYSH_OSPF6D|VTYSH_BGPD|VTYSH_ZEBRA|VTYSH_PIM6D|VTYSH_BABELD|VTYSH_ISISD|VTYSH_FABRICD"
+                    "VTYSH_OSPF6D|VTYSH_BGPD|VTYSH_ZEBRA|VTYSH_PIM6D|VTYSH_ISISD|VTYSH_FABRICD"
                 }
             else:
                 return {
-                    "VTYSH_RIPD|VTYSH_OSPFD|VTYSH_BGPD|VTYSH_ZEBRA|VTYSH_PIMD|VTYSH_EIGRPD|VTYSH_BABELD|VTYSH_ISISD|VTYSH_FABRICD"
+                    "VTYSH_OSPFD|VTYSH_BGPD|VTYSH_ZEBRA|VTYSH_PIMD|VTYSH_ISISD|VTYSH_FABRICD"
                 }
-
-        if defun_file == "lib/if_rmap.c":
-            return {"VTYSH_MGMTD"}
 
         return {}
 

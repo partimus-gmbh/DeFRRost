@@ -1025,8 +1025,7 @@ extern int bgp_model_af_validate(const struct lyd_node *inst, char *errmsg, size
 
 /*
  * The rules on the entries of the lists of a family, after the
- * path of the entry and ": ". A redistribution of a protocol the family
- * has not (eigrp in IPv6) is refused with BGP_MODEL_NOT_OF_FAMILY.
+ * path of the entry and ": ".
  */
 /* network, aggregate, distance-by-source and the rd lists */
 #define BGP_MODEL_PREFIX_NOT_OF_FAMILY "the prefix is not one of this address family"

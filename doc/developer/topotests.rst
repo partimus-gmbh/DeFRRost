@@ -530,11 +530,11 @@ One can live view daemon or the frr logs in separate windows using the
 
 .. code:: shell
 
-   # View `ripd` logs on all routers in test
-   sudo -E pytest rip_allow_ecmp --logd=ripd
+   # View `ospfd` logs on all routers in test
+   sudo -E pytest ospf_topo1 --logd=ospfd
 
-   # View `ripd` logs on all routers and `mgmtd` log on `r1`
-   sudo -E pytest rip_allow_ecmp --logd=ripd --logd=mgmtd,r1
+   # View `ospfd` logs on all routers and `mgmtd` log on `r1`
+   sudo -E pytest ospf_topo1 --logd=ospfd --logd=mgmtd,r1
 
 For each capture a window is opened displaying a live summary of the captured
 packets. Additionally, the entire packet stream is captured in a pcap file in

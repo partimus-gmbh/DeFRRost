@@ -32,12 +32,6 @@ static uint64_t mgmt_client_id_next;
 
 char const *const mgmt_daemons[] = {
 	"zebra",
-#ifdef HAVE_RIPD
-	"ripd",
-#endif
-#ifdef HAVE_RIPNGD
-	"ripngd",
-#endif
 #ifdef HAVE_STATICD
 	"staticd",
 #endif

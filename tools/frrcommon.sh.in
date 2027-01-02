@@ -36,7 +36,7 @@ FRR_CONFIG_MODE="@enable_configfile_mask@" # 0600
 # - watchfrr does NOT belong in this list
 # - The topotests attempt to mirror this so if you modify this order
 #   go fix the topotests.
-DAEMONS="mgmtd zebra bfdd bgpd ripd ripngd ospfd ospf6d isisd babeld pimd pim6d ldpd nhrpd eigrpd sharpd pbrd staticd fabricd vrrpd pathd"
+DAEMONS="mgmtd zebra bfdd bgpd ospfd ospf6d isisd pimd pim6d ldpd sharpd pbrd staticd fabricd vrrpd pathd"
 RELOAD_SCRIPT="$D_PATH/frr-reload.py"
 
 #
@@ -144,7 +144,7 @@ daemon_list() {
 profile_chosen() {
 	local f
 
-	for f in frr mgmtd zebra ripd ripngd staticd; do
+	for f in frr mgmtd zebra staticd; do
 		[ -r "$C_PATH/$f.conf" ] || continue
 		sed -n '/^[[:space:]]*yang-config[[:space:]][[:space:]]*json\([[:space:]][[:space:]]*replace\)\{0,1\}[[:space:]]*$/,$p' \
 			"$C_PATH/$f.conf" | tr -d ' \t\r\n' |

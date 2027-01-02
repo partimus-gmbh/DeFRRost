@@ -12,7 +12,6 @@ autoconfiguration
 Autoconfiguration
 autoconfigured
 autodetected
-babeld
 backtrace
 backtraces
 behaviour
@@ -38,8 +37,6 @@ dev
 distincts
 dstmask
 eBGP
-eigrp
-eigrpd
 EOR
 eth
 ethernet
@@ -132,16 +129,12 @@ netmasks
 nexthop
 nexthops
 nflog
-nhrp
-NHRP
-nhrpd
 noauth
 noninterfering
 Noninterfering
 nopassword
 nve
 NVE
-opennhrp
 optimisation
 optimisations
 ospf
@@ -176,10 +169,6 @@ Reservable
 rfc
 RFP
 RIBs
-ripd
-Ripd
-ripng
-ripngd
 Roughan
 rp
 rpki

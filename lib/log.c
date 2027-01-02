@@ -419,11 +419,6 @@ static const struct zebra_desc_table command_types[] = {
 	DESC_ENTRY(ZEBRA_VXLAN_SG_ADD),
 	DESC_ENTRY(ZEBRA_VXLAN_SG_DEL),
 	DESC_ENTRY(ZEBRA_VXLAN_SG_REPLAY),
-	DESC_ENTRY(ZEBRA_MLAG_PROCESS_UP),
-	DESC_ENTRY(ZEBRA_MLAG_PROCESS_DOWN),
-	DESC_ENTRY(ZEBRA_MLAG_CLIENT_REGISTER),
-	DESC_ENTRY(ZEBRA_MLAG_CLIENT_UNREGISTER),
-	DESC_ENTRY(ZEBRA_MLAG_FORWARD_MSG),
 	DESC_ENTRY(ZEBRA_NHG_ADD),
 	DESC_ENTRY(ZEBRA_NHG_DEL),
 	DESC_ENTRY(ZEBRA_NHG_NOTIFY_OWNER),
@@ -449,12 +444,6 @@ static const struct zebra_desc_table command_types[] = {
 	DESC_ENTRY(ZEBRA_NEIGH_GET),
 	DESC_ENTRY(ZEBRA_NEIGH_REGISTER),
 	DESC_ENTRY(ZEBRA_NEIGH_UNREGISTER),
-	DESC_ENTRY(ZEBRA_NEIGH_IP_ADD),
-	DESC_ENTRY(ZEBRA_NEIGH_IP_DEL),
-	DESC_ENTRY(ZEBRA_CONFIGURE_ARP),
-	DESC_ENTRY(ZEBRA_GRE_GET),
-	DESC_ENTRY(ZEBRA_GRE_UPDATE),
-	DESC_ENTRY(ZEBRA_GRE_SOURCE_SET),
 	DESC_ENTRY(ZEBRA_TC_QDISC_INSTALL),
 	DESC_ENTRY(ZEBRA_TC_QDISC_UNINSTALL),
 	DESC_ENTRY(ZEBRA_TC_CLASS_ADD),
@@ -520,7 +509,7 @@ char zebra_route_char(unsigned int zroute)
 
 const char *zserv_command_string(unsigned int command)
 {
-	if (command >= array_size(command_types)) {
+	if (command >= array_size(command_types) || !command_types[command].string) {
 		flog_err(EC_LIB_DEVELOPMENT, "unknown zserv command type: %u",
 			 command);
 		return unknown.string;
@@ -572,10 +561,6 @@ uint8_t proto_redistnum(int afi, const char *s)
 			return ZEBRA_ROUTE_LOCAL;
 		else if (strmatch(s, "static"))
 			return ZEBRA_ROUTE_STATIC;
-		else if (strmatch(s, "rip"))
-			return ZEBRA_ROUTE_RIP;
-		else if (strmatch(s, "eigrp"))
-			return ZEBRA_ROUTE_EIGRP;
 		else if (strmatch(s, "ospf"))
 			return ZEBRA_ROUTE_OSPF;
 		else if (strmatch(s, "isis"))
@@ -584,10 +569,6 @@ uint8_t proto_redistnum(int afi, const char *s)
 			return ZEBRA_ROUTE_BGP;
 		else if (strmatch(s, "table"))
 			return ZEBRA_ROUTE_TABLE;
-		else if (strmatch(s, "nhrp"))
-			return ZEBRA_ROUTE_NHRP;
-		else if (strmatch(s, "babel"))
-			return ZEBRA_ROUTE_BABEL;
 		else if (strmatch(s, "sharp"))
 			return ZEBRA_ROUTE_SHARP;
 		else if (strmatch(s, "openfabric"))
@@ -604,8 +585,6 @@ uint8_t proto_redistnum(int afi, const char *s)
 			return ZEBRA_ROUTE_LOCAL;
 		else if (strmatch(s, "static"))
 			return ZEBRA_ROUTE_STATIC;
-		else if (strmatch(s, "ripng"))
-			return ZEBRA_ROUTE_RIPNG;
 		else if (strmatch(s, "ospf6"))
 			return ZEBRA_ROUTE_OSPF6;
 		else if (strmatch(s, "isis"))
@@ -614,10 +593,6 @@ uint8_t proto_redistnum(int afi, const char *s)
 			return ZEBRA_ROUTE_BGP;
 		else if (strmatch(s, "table"))
 			return ZEBRA_ROUTE_TABLE;
-		else if (strmatch(s, "nhrp"))
-			return ZEBRA_ROUTE_NHRP;
-		else if (strmatch(s, "babel"))
-			return ZEBRA_ROUTE_BABEL;
 		else if (strmatch(s, "sharp"))
 			return ZEBRA_ROUTE_SHARP;
 		else if (strmatch(s, "openfabric"))

@@ -32,7 +32,6 @@ lib_libfrr_la_SOURCES = \
 	lib/defaults_nb.c \
 	lib/defaults_show.c \
 	lib/defaults_yang.c \
-	lib/distribute.c \
 	lib/explicit_bzero.c \
 	lib/ferr.c \
 	lib/filter.c \
@@ -52,7 +51,6 @@ lib_libfrr_la_SOURCES = \
 	lib/hook.c \
 	lib/id_alloc.c \
 	lib/if.c \
-	lib/if_rmap.c \
 	lib/iso.c \
 	lib/jhash.c \
 	lib/json.c \
@@ -79,7 +77,6 @@ lib_libfrr_la_SOURCES = \
 	lib/mgmt_fe_client.c \
 	lib/mgmt_msg.c \
 	lib/mgmt_msg_native.c \
-	lib/mlag.c \
 	lib/model_driven.c \
 	lib/module.c \
 	lib/mpls.c \
@@ -157,7 +154,6 @@ nodist_lib_libfrr_la_SOURCES = \
 	yang/frr-defaults.yang.c \
 	yang/frr-filter.yang.c \
 	yang/frr-host.yang.c \
-	yang/frr-if-rmap.yang.c \
 	yang/frr-interface.yang.c \
 	yang/frr-logging.yang.c \
 	yang/frr-route-map.yang.c \
@@ -189,7 +185,6 @@ clippy_scan += \
 	lib/affinitymap_cli.c \
 	lib/host_cli.c \
 	lib/if.c \
-	lib/if_rmap.c \
 	lib/keychain_cli.c \
 	lib/log_cli.c \
 	lib/log_vty.c \
@@ -217,7 +212,6 @@ nobase_pkginclude_HEADERS += \
 	lib/bitfield.h \
 	lib/buffer.h \
 	lib/checksum.h \
-	lib/mlag.h \
 	lib/model_driven.h \
 	lib/command.h \
 	lib/command_graph.h \
@@ -231,7 +225,6 @@ nobase_pkginclude_HEADERS += \
 	lib/defaults_nb.h \
 	lib/defaults_show.h \
 	lib/defaults_yang.h \
-	lib/distribute.h \
 	lib/ferr.h \
 	lib/filter.h \
 	lib/filter_rules.h \
@@ -252,7 +245,6 @@ nobase_pkginclude_HEADERS += \
 	lib/iana_afi.h \
 	lib/id_alloc.h \
 	lib/if.h \
-	lib/if_rmap.h \
 	lib/ipaddr.h \
 	lib/iso.h \
 	lib/jhash.h \
@@ -604,17 +596,11 @@ DISTCLEANFILES += lib/command_lex.h \
 
 rt_enabled =
 
-if BABELD
-rt_enabled += --enabled babeld
-endif
 if BFDD
 rt_enabled += --enabled bfdd
 endif
 if BGPD
 rt_enabled += --enabled bgpd
-endif
-if EIGRPD
-rt_enabled += --enabled eigrpd
 endif
 if ISISD
 rt_enabled += --enabled isisd
@@ -624,9 +610,6 @@ rt_enabled += --enabled fabricd
 endif
 if LDPD
 rt_enabled += --enabled ldpd
-endif
-if NHRPD
-rt_enabled += --enabled nhrpd
 endif
 if OSPFD
 rt_enabled += --enabled ospfd
@@ -639,12 +622,6 @@ rt_enabled += --enabled pbrd
 endif
 if PIMD
 rt_enabled += --enabled pimd
-endif
-if RIPD
-rt_enabled += --enabled ripd
-endif
-if RIPNGD
-rt_enabled += --enabled ripngd
 endif
 if SHARPD
 rt_enabled += --enabled sharpd

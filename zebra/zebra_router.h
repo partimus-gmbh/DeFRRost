@@ -6,7 +6,6 @@
 #ifndef __ZEBRA_ROUTER_H__
 #define __ZEBRA_ROUTER_H__
 
-#include "lib/mlag.h"
 #include "lib/hook.h"
 #include "lib/nexthop_group.h"
 
@@ -66,53 +65,6 @@ enum protodown_reasons {
 			       ZEBRA_PROTODOWN_SHARP)
 };
 #define ZEBRA_PROTODOWN_RC_STR_LEN 80
-
-struct zebra_mlag_info {
-	/* Role this zebra router is playing */
-	enum mlag_role role;
-
-	/* The peerlink being used for mlag */
-	char *peerlink;
-	ifindex_t peerlink_ifindex;
-
-	/* The system mac being used */
-	struct ethaddr mac;
-	/*
-	 * Zebra will open the communication channel with MLAGD only if any
-	 * clients are interested and it is controlled dynamically based on
-	 * client registers & un-registers.
-	 */
-	uint32_t clients_interested_cnt;
-
-	/* coomunication channel with MLAGD is established */
-	bool connected;
-
-	/* connection retry timer is running */
-	bool timer_running;
-
-	/* Holds the client data(unencoded) that need to be pushed to MCLAGD*/
-	struct stream_fifo *mlag_fifo;
-
-	/*
-	 * A new Kernel thread will be created to post the data to MCLAGD.
-	 * where as, read will be performed from the zebra main thread, because
-	 * read involves accessing client registration data structures.
-	 */
-	struct frr_pthread *zebra_pth_mlag;
-
-	/* MLAG Thread context 'master' */
-	struct event_loop *th_master;
-
-	/*
-	 * Event for Initial MLAG Connection setup & Data Read
-	 * Read can be performed only after successful connection establishment,
-	 * so no issues.
-	 *
-	 */
-	struct event *t_read;
-	/* Event for MLAG write */
-	struct event *t_write;
-};
 
 #define RTADV_TIMER_WHEEL_PERIOD_MS 1000
 #define RTADV_TIMER_WHEEL_SLOTS_NO  100
@@ -194,8 +146,6 @@ struct zebra_router {
 #define ZEBRA_ZAPI_PACKETS_TO_PROCESS 1000
 	_Atomic uint32_t packets_to_process;
 
-	/* Mlag information for the router */
-	struct zebra_mlag_info mlag_info;
 
 	/*
 	 * The EVPN instance, if any

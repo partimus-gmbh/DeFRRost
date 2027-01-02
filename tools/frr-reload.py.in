@@ -788,8 +788,6 @@ def get_normalized_static_route_line(line):
 # commands inside a multi-line context or as single-line contexts. This
 # dictionary should be updated whenever a new node is added to FRR.
 ctx_keywords = {
-    "router rip": {},
-    "router ripng": {},
     "router isis ": {
         "segment-routing srv6": {
             "node-msd": {},
@@ -798,8 +796,6 @@ ctx_keywords = {
     "router openfabric ": {},
     "router ospf": {},
     "router ospf6": {},
-    "router eigrp ": {},
-    "router babel": {},
     "router pim": {},
     "router pim6": {},
     "mpls ldp": {"address-family ": {"interface ": {}}},
@@ -1679,22 +1675,17 @@ def yang_section_handled(daemon):
 # module, through its policy client (lib/mgmt_be_policy.c).
 YANG_SECTION_ROUTE_MAP_DAEMONS = (
     "bgpd",
-    "eigrpd",
     "fabricd",
     "isisd",
     "ospf6d",
     "ospfd",
     "pim6d",
     "pimd",
-    "ripd",
-    "ripngd",
     "zebra",
 )
 YANG_SECTION_FILTER_DAEMONS = YANG_SECTION_ROUTE_MAP_DAEMONS + (
-    "babeld",
     "bfdd",
     "ldpd",
-    "nhrpd",
     "pathd",
     "pbrd",
     "staticd",
@@ -2697,22 +2688,17 @@ if __name__ == "__main__":
         "bgpd",
         "fabricd",
         "isisd",
-        "babeld",
         "ospf6d",
         "ospfd",
         "pbrd",
         "pimd",
         "pim6d",
-        "ripd",
-        "ripngd",
         "sharpd",
         "staticd",
         "vrrpd",
         "ldpd",
-        "nhrpd",
         "pathd",
         "bfdd",
-        "eigrpd",
         "mgmtd",
     ]:
         msg = "Daemon %s is not a valid option for 'show running-config'" % args.daemon

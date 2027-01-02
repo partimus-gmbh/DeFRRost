@@ -49,7 +49,6 @@
 #include "zebra/table_manager.h"
 #include "zebra/zapi_msg.h"
 #include "zebra/zebra_errors.h"
-#include "zebra/zebra_mlag.h"
 #include "zebra/connected.h"
 #include "zebra/zebra_opaque.h"
 #include "zebra/zebra_srte.h"
@@ -2511,7 +2510,6 @@ static void zsend_capabilities(struct zserv *client, struct zebra_vrf *zvrf)
 	zclient_create_header(s, ZEBRA_CAPABILITIES, zvrf->vrf->vrf_id);
 	stream_putc(s, mpls_enabled);
 	stream_putl(s, zrouter.zav.multipath_num);
-	stream_putc(s, zebra_mlag_get_role());
 	stream_putc(s, zrouter.zav.v6_with_v4_nexthop);
 	stream_putc(s, zrouter.graceful_restart);
 	stream_putw_at(s, 0, stream_get_endp(s));
@@ -3933,121 +3931,6 @@ stream_failure:
 	return;
 }
 
-static inline void zebra_gre_get(ZAPI_HANDLER_ARGS)
-{
-	struct stream *s;
-	ifindex_t idx;
-	struct interface *ifp;
-	struct zebra_if *zebra_if = NULL;
-	struct zebra_l2info_gre *gre_info;
-	struct interface *ifp_link = NULL;
-	vrf_id_t vrf_id_link = VRF_UNKNOWN;
-	vrf_id_t vrf_id = zvrf->vrf->vrf_id;
-
-	s = msg;
-	STREAM_GETL(s, idx);
-	ifp  = if_lookup_by_index(idx, vrf_id);
-
-	if (ifp)
-		zebra_if = ifp->info;
-
-	s = stream_new(ZEBRA_MAX_PACKET_SIZ);
-
-	zclient_create_header(s, ZEBRA_GRE_UPDATE, vrf_id);
-
-	if (ifp && IS_ZEBRA_IF_GRE(ifp) && zebra_if) {
-		gre_info = &zebra_if->l2info.gre;
-
-		stream_putl(s, idx);
-		stream_putl(s, gre_info->ikey);
-		stream_putl(s, gre_info->ikey);
-		stream_putl(s, gre_info->ifindex_link);
-
-		ifp_link = if_lookup_by_index_per_ns(zebra_ns_get(), gre_info->ifindex_link);
-		if (ifp_link)
-			vrf_id_link = ifp_link->vrf->vrf_id;
-		stream_putl(s, vrf_id_link);
-		stream_putl(s, gre_info->vtep_ip.ipaddr_v4.s_addr);
-		stream_putl(s, gre_info->vtep_ip_remote.ipaddr_v4.s_addr);
-	} else {
-		/* XXX TODO: other tunnels kinds,
-		 * including IP6GRE tunnels should/should not  be handled
-		 */
-		stream_putl(s, idx);
-		stream_putl(s, 0);
-		stream_putl(s, 0);
-		stream_putl(s, IFINDEX_INTERNAL);
-		stream_putl(s, VRF_UNKNOWN);
-		stream_putl(s, 0);
-		stream_putl(s, 0);
-	}
-	/* Write packet size. */
-	stream_putw_at(s, 0, stream_get_endp(s));
-	zserv_send_message(client, s);
-
-	return;
- stream_failure:
-	return;
-}
-
-static inline void zebra_configure_arp(ZAPI_HANDLER_ARGS)
-{
-	struct stream *s;
-	uint8_t fam;
-	ifindex_t idx;
-	struct interface *ifp;
-
-	s = msg;
-	STREAM_GETC(s, fam);
-	if (fam != AF_INET && fam != AF_INET6)
-		return;
-	STREAM_GETL(s, idx);
-	ifp = if_lookup_by_index_per_ns(zebra_ns_get(), idx);
-	if (!ifp)
-		return;
-	dplane_neigh_table_update(ifp, fam, 1, 0, 0);
-stream_failure:
-	return;
-}
-
-static inline void zebra_neigh_ip_add(ZAPI_HANDLER_ARGS)
-{
-	struct stream *s;
-	struct zapi_neigh_ip api = {};
-	int ret;
-	const struct interface *ifp;
-
-	s = msg;
-	ret = zclient_neigh_ip_decode(s, &api);
-	if (ret < 0)
-		return;
-	ifp = if_lookup_by_index(api.index, zvrf_id(zvrf));
-	if (!ifp)
-		return;
-	dplane_neigh_ip_update(DPLANE_OP_NEIGH_IP_INSTALL, ifp, &api.ip_out,
-			       &api.ip_in, api.ndm_state, client->proto);
-}
-
-
-static inline void zebra_neigh_ip_del(ZAPI_HANDLER_ARGS)
-{
-	struct stream *s;
-	struct zapi_neigh_ip api = {};
-	int ret;
-	struct interface *ifp;
-
-	s = msg;
-	ret = zclient_neigh_ip_decode(s, &api);
-	if (ret < 0)
-		return;
-	ifp = if_lookup_by_index(api.index, zvrf_id(zvrf));
-	if (!ifp)
-		return;
-	dplane_neigh_ip_update(DPLANE_OP_NEIGH_IP_DELETE, ifp, &api.ip_out,
-			       &api.ip_in, api.ndm_state, client->proto);
-}
-
-
 static inline void zread_iptable(ZAPI_HANDLER_ARGS)
 {
 	struct zebra_pbr_iptable *zpi =
@@ -4121,58 +4004,6 @@ static inline void zread_neigh_discover(ZAPI_HANDLER_ARGS)
 	dplane_neigh_discover(ifp, &ip);
 
 stream_failure:
-	return;
-}
-
-static inline void zebra_gre_source_set(ZAPI_HANDLER_ARGS)
-{
-	struct stream *s;
-	ifindex_t idx, link_idx;
-	vrf_id_t link_vrf_id;
-	struct interface *ifp;
-	struct interface *ifp_link;
-	vrf_id_t vrf_id = zvrf->vrf->vrf_id;
-	struct zebra_if *zif, *gre_zif;
-	struct zebra_l2info_gre *gre_info;
-	unsigned int mtu;
-
-	s = msg;
-	STREAM_GETL(s, idx);
-	ifp  = if_lookup_by_index(idx, vrf_id);
-	STREAM_GETL(s, link_idx);
-	STREAM_GETL(s, link_vrf_id);
-	STREAM_GETL(s, mtu);
-
-	ifp_link  = if_lookup_by_index(link_idx, link_vrf_id);
-	if (!ifp_link || !ifp) {
-		zlog_warn("GRE (index %u, VRF %u) or GRE link interface (index %u, VRF %u) not found, when setting GRE params",
-			  idx, vrf_id, link_idx, link_vrf_id);
-		return;
-	}
-
-	/* XXX TODO: other tunnels kinds should be handled */
-	if (!IS_ZEBRA_IF_GRE(ifp))
-		return;
-
-	gre_zif = (struct zebra_if *)ifp->info;
-	zif = (struct zebra_if *)ifp_link->info;
-	if (!zif || !gre_zif)
-		return;
-
-	gre_info = &zif->l2info.gre;
-	if (!gre_info)
-		return;
-
-	if (!mtu)
-		mtu = ifp->mtu;
-
-	/* if gre link already set or mtu did not change, do not set it */
-	if (gre_zif->link && gre_zif->link == ifp_link && mtu == ifp->mtu)
-		return;
-
-	dplane_gre_set(ifp, ifp_link, mtu, gre_info);
-
- stream_failure:
 	return;
 }
 
@@ -4275,9 +4106,6 @@ void (*const zserv_handlers[])(ZAPI_HANDLER_ARGS) = {
 	[ZEBRA_IPTABLE_DELETE] = zread_iptable,
 	[ZEBRA_VXLAN_FLOOD_CONTROL] = zebra_vxlan_flood_control,
 	[ZEBRA_VXLAN_SG_REPLAY] = zebra_vxlan_sg_replay,
-	[ZEBRA_MLAG_CLIENT_REGISTER] = zebra_mlag_client_register,
-	[ZEBRA_MLAG_CLIENT_UNREGISTER] = zebra_mlag_client_unregister,
-	[ZEBRA_MLAG_FORWARD_MSG] = zebra_mlag_forward_client_msg,
 	[ZEBRA_SRV6_MANAGER_GET_LOCATOR_CHUNK] = zread_srv6_manager_request,
 	[ZEBRA_SRV6_MANAGER_RELEASE_LOCATOR_CHUNK] = zread_srv6_manager_request,
 	[ZEBRA_SRV6_MANAGER_GET_SRV6_SID] = zread_srv6_manager_request,
@@ -4290,14 +4118,9 @@ void (*const zserv_handlers[])(ZAPI_HANDLER_ARGS) = {
 	[ZEBRA_ROUTE_NOTIFY_REQUEST] = zread_route_notify_request,
 	[ZEBRA_EVPN_REMOTE_NH_ADD] = zebra_evpn_proc_remote_nh,
 	[ZEBRA_EVPN_REMOTE_NH_DEL] = zebra_evpn_proc_remote_nh,
-	[ZEBRA_NEIGH_IP_ADD] = zebra_neigh_ip_add,
-	[ZEBRA_NEIGH_IP_DEL] = zebra_neigh_ip_del,
 	[ZEBRA_NEIGH_REGISTER] = zebra_neigh_register,
 	[ZEBRA_NEIGH_UNREGISTER] = zebra_neigh_unregister,
 	[ZEBRA_NEIGH_GET] = zebra_neigh_get,
-	[ZEBRA_CONFIGURE_ARP] = zebra_configure_arp,
-	[ZEBRA_GRE_GET] = zebra_gre_get,
-	[ZEBRA_GRE_SOURCE_SET] = zebra_gre_source_set,
 	[ZEBRA_TC_QDISC_INSTALL] = zread_tc_qdisc,
 	[ZEBRA_TC_QDISC_UNINSTALL] = zread_tc_qdisc,
 	[ZEBRA_TC_CLASS_ADD] = zread_tc_class,

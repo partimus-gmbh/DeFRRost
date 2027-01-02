@@ -868,12 +868,6 @@ static struct log_ref ferr_zebra_err[] = {
 		.suggestion = "Check system memory and bridge configuration. Verify VLAN settings.",
 	},
 	{
-		.code = EC_ZEBRA_MLAG_DATA_PROCESS_FAIL,
-		.title = "MLAG data processing failed",
-		.description = "Failed to process MLAG data",
-		.suggestion = "Restart MLAG daemon and zebra. If error persists, verify MLAG daemon version compatibility and open a bug.",
-	},
-	{
 		.code = EC_ZEBRA_PTM_PID_CLIENT_MISMATCH,
 		.title = "PTM PID and client pointer mismatch",
 		.description = "PTM process ID and client pointer do not match",

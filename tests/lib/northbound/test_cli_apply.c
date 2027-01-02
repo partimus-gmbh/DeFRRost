@@ -111,7 +111,7 @@ LY_ERR lyd_dup_single(const struct lyd_node *node, struct lyd_node *parent, uint
 }
 
 /* The node of a list entry, the test has no daemon whose node it could be. */
-#define TEST_ITEM_NODE RIP_NODE
+#define TEST_ITEM_NODE LDP_NODE
 
 static struct cmd_node test_item_node = {
 	.name = "test-item",

@@ -1103,10 +1103,6 @@ def proto_name_to_number(protocol):
         "bgp": "186",
         "isis": "187",
         "ospf": "188",
-        "rip": "189",
-        "ripng": "190",
-        "nhrp": "191",
-        "eigrp": "192",
         "ldp": "193",
         "sharp": "194",
         "pbr": "195",
@@ -1777,17 +1773,12 @@ class Router(Node):
                     "zebra",
                     "bfdd",
                     "bgpd",
-                    "ripd",
-                    "ripngd",
                     "ospfd",
                     "ospf6d",
                     "isisd",
-                    "babeld",
                     "pimd",
                     "pim6d",
                     "ldpd",
-                    "nhrpd",
-                    "eigrpd",
                     "sharpd",
                     "pbrd",
                     "staticd",
@@ -1855,8 +1846,6 @@ class Router(Node):
         self.skip_remove_ips = False
         self.daemons = {
             "zebra": 0,
-            "ripd": 0,
-            "ripngd": 0,
             "ospfd": 0,
             "ospf6d": 0,
             "isisd": 0,
@@ -1864,12 +1853,9 @@ class Router(Node):
             "pimd": 0,
             "pim6d": 0,
             "ldpd": 0,
-            "eigrpd": 0,
-            "nhrpd": 0,
             "staticd": 0,
             "bfdd": 0,
             "sharpd": 0,
-            "babeld": 0,
             "pbrd": 0,
             "pathd": 0,
             "snmpd": 0,
@@ -2291,12 +2277,6 @@ class Router(Node):
 
         if g_pytest_config.name_in_option_list(self.name, "--shell"):
             self.run_in_window(os.getenv("SHELL", "bash"), title="sh-%s" % self.name)
-
-        if self.daemons["eigrpd"] == 1:
-            eigrpd_path = os.path.join(self.daemondir, "eigrpd")
-            if not os.path.isfile(eigrpd_path):
-                logger.info("EIGRP Test, but no eigrpd compiled or installed")
-                return "EIGRP Test, but no eigrpd compiled or installed"
 
         if self.daemons["bfdd"] == 1:
             bfdd_path = os.path.join(self.daemondir, "bfdd")
@@ -2811,12 +2791,7 @@ class Router(Node):
             return daemon in output
 
         def _check_connected_to_mgmtd(self, daemon):
-            if (
-                daemon == "staticd"
-                or daemon == "zebra"
-                or daemon == "ripd"
-                or daemon == "ripngd"
-            ):
+            if daemon == "staticd" or daemon == "zebra":
                 output = self.cmd("vtysh -c 'show mgmt backend-adapter all'")
                 return daemon in output
             else:

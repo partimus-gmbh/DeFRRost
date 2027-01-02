@@ -405,17 +405,6 @@ void vtysh_config_parse_line(void *arg, const char *line)
 			config = config_get(NH_GROUP_NODE, line);
 		else if (strncmp(line, "router-id", strlen("router-id")) == 0)
 			config = config_get(ZEBRA_NODE, line);
-		else if (strncmp(line, "router rip", strlen("router rip")) == 0)
-			config = config_get(RIP_NODE, line);
-		else if (strncmp(line, "router ripng", strlen("router ripng"))
-			 == 0)
-			config = config_get(RIPNG_NODE, line);
-		else if (strncmp(line, "router eigrp", strlen("router eigrp"))
-			 == 0)
-			config = config_get(EIGRP_NODE, line);
-		else if (strncmp(line, "router babel", strlen("router babel"))
-			 == 0)
-			config = config_get(BABEL_NODE, line);
 		else if (strncmp(line, "router ospf", strlen("router ospf"))
 			 == 0)
 			config = config_get(OSPF_NODE, line);
@@ -926,7 +915,7 @@ int vtysh_apply_config(const char *config_file_path, bool dry_run, bool do_fork,
 	char my_client[64];
 
 	if (do_fork) {
-		for (unsigned int i = 0; i < array_size(vtysh_client); i++) {
+		for (unsigned int i = 0; i < vtysh_client_count; i++) {
 			/* Store name of client this fork will handle */
 			strlcpy(my_client, vtysh_client[i].name,
 				sizeof(my_client));
@@ -960,7 +949,7 @@ int vtysh_apply_config(const char *config_file_path, bool dry_run, bool do_fork,
 		/*
 		 * children, grow up to be cowboys
 		 */
-		for (unsigned int i = 0; i < array_size(vtysh_client); i++) {
+		for (unsigned int i = 0; i < vtysh_client_count; i++) {
 			if (my_client_type != vtysh_client[i].flag) {
 				struct vtysh_client *cl;
 

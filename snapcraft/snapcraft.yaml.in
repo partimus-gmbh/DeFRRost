@@ -1,10 +1,10 @@
 name: frr
 version: '@VERSION@'
-summary: FRRouting BGP/OSPFv2/OSPFv3/ISIS/RIP/RIPng/PIM/LDP/EIGRP/BFD routing daemon
-description: BGP/OSPFv2/OSPFv3/ISIS/RIP/RIPng/PIM/LDP/EIGRP/BFD routing daemon
+summary: FRRouting BGP/OSPFv2/OSPFv3/ISIS/PIM/LDP/BFD routing daemon
+description: BGP/OSPFv2/OSPFv3/ISIS/PIM/LDP/BFD routing daemon
  FRRouting (FRR) is free software which manages TCP/IP based routing
- protocols. It supports BGP4, BGP4+, OSPFv2, OSPFv3, IS-IS, RIPv1, RIPv2,
- RIPng, PIM, LDP, Babel, EIGRP, PBR (Policy-based routing), PATHD (Segment
+ protocols. It supports BGP4, BGP4+, OSPFv2, OSPFv3, IS-IS,
+ PIM, LDP, PBR (Policy-based routing), PATHD (Segment
  routing), BFD and OpenFabric as well as the IPv6 versions of these.
  FRRouting (frr) is a fork of Quagga.
 confinement: strict
@@ -58,20 +58,6 @@ apps:
             - network
             - network-bind
             - network-control
-    ripd:
-        command: bin/ripd-service
-        daemon: simple
-        plugs:
-            - network
-            - network-bind
-            - network-control
-    ripngd:
-        command: bin/ripngd-service
-        daemon: simple
-        plugs:
-            - network
-            - network-bind
-            - network-control
     pimd:
         command: bin/pimd-service
         daemon: simple
@@ -88,27 +74,6 @@ apps:
             - network-control
     ldpd:
         command: bin/ldpd-service
-        daemon: simple
-        plugs:
-            - network
-            - network-bind
-            - network-control
-    nhrpd:
-        command: bin/nhrpd-service
-        daemon: simple
-        plugs:
-            - network
-            - network-bind
-            - network-control
-    babeld:
-        command: bin/babeld-service
-        daemon: simple
-        plugs:
-            - network
-            - network-bind
-            - network-control
-    eigrpd:
-        command: bin/eigrpd-service
         daemon: simple
         plugs:
             - network
@@ -188,18 +153,6 @@ apps:
             - network
             - network-bind
             - network-control
-    ripd-debug:
-        command: sbin/ripd -f $SNAP_DATA/ripd.conf --pid_file $SNAP_DATA/ripd.pid --socket $SNAP_DATA/zsock --vty_socket $SNAP_DATA
-        plugs:
-            - network
-            - network-bind
-            - network-control
-    ripngd-debug:
-        command: sbin/ripngd -f $SNAP_DATA/ripngd.conf --pid_file $SNAP_DATA/ripngd.pid --socket $SNAP_DATA/zsock --vty_socket $SNAP_DATA
-        plugs:
-            - network
-            - network-bind
-            - network-control
     pimd-debug:
         command: sbin/pimd -f $SNAP_DATA/pimd.conf --pid_file $SNAP_DATA/pimd.pid --socket $SNAP_DATA/zsock --vty_socket $SNAP_DATA
         plugs:
@@ -214,24 +167,6 @@ apps:
             - network-control
     ldpd-debug:
         command: sbin/ldpd -f $SNAP_DATA/ldpd.conf --pid_file $SNAP_DATA/ldpd.pid --socket $SNAP_DATA/zsock --ctl_socket $SNAP_DATA --vty_socket $SNAP_DATA
-        plugs:
-            - network
-            - network-bind
-            - network-control
-    nhrpd-debug:
-        command: sbin/nhrpd -f $SNAP_DATA/nhrpd.conf --pid_file $SNAP_DATA/nhrpd.pid --socket $SNAP_DATA/zsock --vty_socket $SNAP_DATA
-        plugs:
-            - network
-            - network-bind
-            - network-control
-    babeld-debug:
-        command: sbin/babeld -f $SNAP_DATA/babeld.conf --pid_file $SNAP_DATA/babeld.pid --socket $SNAP_DATA/zsock --vty_socket $SNAP_DATA
-        plugs:
-            - network
-            - network-bind
-            - network-control
-    eigrpd-debug:
-        command: sbin/eigrpd -f $SNAP_DATA/eigrpd.conf --pid_file $SNAP_DATA/eigrpd.pid --socket $SNAP_DATA/zsock --vty_socket $SNAP_DATA
         plugs:
             - network
             - network-bind
@@ -395,12 +330,7 @@ parts:
             ospfd.conf.default: etc/frr/ospfd.conf.default
             pimd.conf.default: etc/frr/pimd.conf.default
             pim6d.conf.default: etc/frr/pim6d.conf.default
-            ripd.conf.default: etc/frr/ripd.conf.default
-            ripngd.conf.default: etc/frr/ripngd.conf.default
             ldpd.conf.default: etc/frr/ldpd.conf.default
-            nhrpd.conf.default: etc/frr/nhrpd.conf.default
-            babeld.conf.default: etc/frr/babeld.conf.default
-            eigrpd.conf.default: etc/frr/eigrpd.conf.default
             pbrd.conf.default: etc/frr/pbrd.conf.default
             bfdd.conf.default: etc/frr/bfdd.conf.default
             fabricd.conf.default: etc/frr/fabricd.conf.default

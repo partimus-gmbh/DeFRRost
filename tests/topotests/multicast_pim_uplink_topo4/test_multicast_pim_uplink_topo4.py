@@ -50,6 +50,7 @@ from lib.pim import (
     clear_mroute,
     verify_pim_rp_info,
     verify_static_groups,
+    verify_igmp_group_refused,
     McastTesterHelper,
 )
 from lib.bgp import (
@@ -622,35 +623,45 @@ def test_igmp_static_group_with_reserved_address_p0(request):
 
     step("Enable the PIM on all the interfaces of R1, R2, R3, R4")
     step("configure BGP on R1, R2, R3, R4 and enable redistribute static/connected")
-    step("Enable the IGMP on R11 interface of R1 and configure static groups")
+    step("Enable IGMP on the interface of R1 towards i1")
 
     intf_r1_i1 = topo["routers"]["r1"]["links"]["i1"]["interface"]
     input_dict = {
-        "r1": {
-            "igmp": {
-                "interfaces": {
-                    intf_r1_i1: {
-                        "igmp": {"version": "2", "statig-group": IGMP_JOIN_RANGE_2}
-                    }
-                }
-            }
-        }
+        "r1": {"igmp": {"interfaces": {intf_r1_i1: {"igmp": {"version": "2"}}}}}
     }
 
     result = create_igmp_config(tgen, topo, input_dict)
     assert result is True, "Testcase {}: Failed Error: {}".format(tc_name, result)
 
-    step("verify static group using show ip igmp static-group")
+    step("A static group that is reserved or a unicast address is refused")
     dut = "r1"
-    interface = intf_r1_i1
-    result = verify_static_groups(
-        tgen, dut, interface, IGMP_JOIN_RANGE_1, expected=False
-    )
-    assert (
-        result is not True
-    ), "Testcase {} :Failed \n Error: {}" "static group still present".format(
-        tc_name, result
-    )
+    for group in IGMP_JOIN_RANGE_2:
+        result = verify_igmp_group_refused(
+            tgen, dut, intf_r1_i1, "ip igmp static-group", group
+        )
+        assert result is True, "Testcase {}: Failed Error: {}".format(tc_name, result)
+
+    step("verify no refused group using show ip igmp static-group")
+    groups = tgen.gears[dut].vtysh_cmd("show ip igmp static-group json", isjson=True)
+    present = [g["group"] for g in groups.get(intf_r1_i1, {}).get("groups", [])]
+    assert not set(present) & set(
+        IGMP_JOIN_RANGE_2
+    ), "Testcase {}: Failed Error: refused groups present: {}".format(tc_name, present)
+
+    step("A static group outside 224.0.0.0/24 is taken on that interface")
+    input_dict = {
+        "r1": {
+            "igmp": {
+                "interfaces": {
+                    intf_r1_i1: {"igmp": {"static-group": IGMP_JOIN_RANGE_1}}
+                }
+            }
+        }
+    }
+    result = create_igmp_config(tgen, topo, input_dict)
+    assert result is True, "Testcase {}: Failed Error: {}".format(tc_name, result)
+    result = verify_static_groups(tgen, dut, intf_r1_i1, IGMP_JOIN_RANGE_1)
+    assert result is True, "Testcase {}: Failed Error: {}".format(tc_name, result)
 
     write_test_footer(tc_name)
 

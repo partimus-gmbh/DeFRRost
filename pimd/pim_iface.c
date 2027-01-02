@@ -175,8 +175,6 @@ struct pim_interface *pim_if_new(struct interface *ifp, bool gm, bool pim,
 	pim_ifp->sec_addr_list->cmp =
 		(int (*)(void *, void *))pim_sec_addr_comp;
 
-	pim_ifp->activeactive = false;
-
 	RB_INIT(pim_ifchannel_rb, &pim_ifp->ifchannel_rb);
 
 	ifp->info = pim_ifp;
@@ -1622,7 +1620,7 @@ static bool static_group_activate(struct interface *ifp, struct static_group *st
 		return static_group_reassert(ifp, stgrp);
 
 	/* Non-DR does not install a new GM OIF. Retried from DR election. */
-	if (!(PIM_I_am_DR(pim_ifp) || PIM_I_am_DualActive(pim_ifp))) {
+	if (!PIM_I_am_DR(pim_ifp)) {
 		tib_sg_proxy_join_prune_check(pim_ifp->pim, sg, ifp, true);
 		return false;
 	}

@@ -957,23 +957,18 @@ static void aggregates_install(struct af_at *at)
 /*
  * Redistribution, of IPv4 and IPv6 unicast of the default instance and of
  * the BGP of a tenant: the
- * route type of a protocol of the list redistribute by the AFI
- * (ZEBRA_ROUTE_MAX: none, eigrp in IPv6, which the shared rules refuse).
+ * route type of a protocol of the list redistribute by the AFI.
  */
 static const struct {
 	const char *name;
 	int type[AFI_MAX];
 } protocols[] = {
-	{ "babel", { [AFI_IP] = ZEBRA_ROUTE_BABEL, [AFI_IP6] = ZEBRA_ROUTE_BABEL } },
 	{ "connected", { [AFI_IP] = ZEBRA_ROUTE_CONNECT, [AFI_IP6] = ZEBRA_ROUTE_CONNECT } },
-	{ "eigrp", { [AFI_IP] = ZEBRA_ROUTE_EIGRP, [AFI_IP6] = ZEBRA_ROUTE_MAX } },
 	{ "isis", { [AFI_IP] = ZEBRA_ROUTE_ISIS, [AFI_IP6] = ZEBRA_ROUTE_ISIS } },
 	{ "kernel", { [AFI_IP] = ZEBRA_ROUTE_KERNEL, [AFI_IP6] = ZEBRA_ROUTE_KERNEL } },
 	{ "local", { [AFI_IP] = ZEBRA_ROUTE_LOCAL, [AFI_IP6] = ZEBRA_ROUTE_LOCAL } },
-	{ "nhrp", { [AFI_IP] = ZEBRA_ROUTE_NHRP, [AFI_IP6] = ZEBRA_ROUTE_NHRP } },
 	{ "openfabric", { [AFI_IP] = ZEBRA_ROUTE_OPENFABRIC, [AFI_IP6] = ZEBRA_ROUTE_OPENFABRIC } },
 	{ "ospf", { [AFI_IP] = ZEBRA_ROUTE_OSPF, [AFI_IP6] = ZEBRA_ROUTE_OSPF6 } },
-	{ "rip", { [AFI_IP] = ZEBRA_ROUTE_RIP, [AFI_IP6] = ZEBRA_ROUTE_RIPNG } },
 	{ "sharp", { [AFI_IP] = ZEBRA_ROUTE_SHARP, [AFI_IP6] = ZEBRA_ROUTE_SHARP } },
 	{ "static", { [AFI_IP] = ZEBRA_ROUTE_STATIC, [AFI_IP6] = ZEBRA_ROUTE_STATIC } },
 };
@@ -1111,8 +1106,7 @@ static void redistribute_install(struct af_at *at)
 		return;
 	while ((entry = next_entry(at->node, "redistribute", entry)))
 		for (i = 0; i < array_size(protocols); i++)
-			if (bgp_model_value_is(entry, "protocol", protocols[i].name) &&
-			    protocols[i].type[at->afi] != ZEBRA_ROUTE_MAX)
+			if (bgp_model_value_is(entry, "protocol", protocols[i].name))
 				redistribute_one(at, entry, protocols[i].type[at->afi], 0);
 	entry = NULL;
 	while (built(at, "redistribute-ospf-instance") &&

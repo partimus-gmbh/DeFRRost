@@ -67,15 +67,12 @@ Tested on CentOS 6, CentOS 7, Rocky 8 and Fedora 24.
 
       ############### FRRouting (FRR) configure options #################
       # with-feature options
-      %{!?with_babeld:        %global  with_babeld        1 }
       %{!?with_bfdd:          %global  with_bfdd          1 }
       %{!?with_cumulus:       %global  with_cumulus       0 }
-      %{!?with_eigrpd:        %global  with_eigrpd        1 }
       %{!?with_fpm:           %global  with_fpm           1 }
       %{!?with_mgmtd_test_be_client: %global with_mgmtd_test_be_client 0 }
       %{!?with_ldpd:          %global  with_ldpd          1 }
       %{!?with_multipath:     %global  with_multipath     256 }
-      %{!?with_nhrpd:         %global  with_nhrpd         1 }
       %{!?with_ospfapi:       %global  with_ospfapi       1 }
       %{!?with_ospfclient:    %global  with_ospfclient    1 }
       %{!?with_pam:           %global  with_pam           0 }

@@ -33,7 +33,6 @@ pytestmark = [
     pytest.mark.isisd,
     pytest.mark.ospf6d,
     pytest.mark.ospfd,
-    pytest.mark.ripd,
     pytest.mark.snmp,
 ]
 
@@ -72,7 +71,6 @@ def setup_module(mod):
                 ("zebra", "-M snmp"),
                 ("isisd", "-M snmp"),
                 ("bgpd", "-M snmp --model"),
-                ("ripd", "-M snmp"),
                 ("ospfd", "-M snmp"),
                 ("ospf6d", "-M snmp"),
             ],
@@ -124,8 +122,6 @@ def test_r1_bgp_version():
     )
 
     assert r1_snmp.test_oid("ISIS-MIB::isisSysVersion", "one(1)")
-
-    assert r1_snmp.test_oid("RIPv2-MIB::rip2GlobalQueries", "0")
 
     assert r1_snmp.test_oid("OSPF-MIB::ospfVersionNumber", "version2(2)")
     assert r1_snmp.test_oid("OSPFV3-MIB::ospfv3VersionNumber", "version3(3)")

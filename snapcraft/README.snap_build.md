@@ -88,13 +88,8 @@ All the commands are prefixed with frr.
     frr.ospfd-debug
     frr.pimd-debug
     frr.pim6d-debug
-    frr.ripd-debug
-    frr.ripngd-debug
     frr.ldp-debug
     frr.zebra-debug
-    frr.nhrpd-debug
-    frr.babeld-debug
-    frr.eigrpd-debug
     frr.pbrd-debug
     frr.staticd-debug
     frr.bfdd-debug

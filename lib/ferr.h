@@ -89,20 +89,14 @@ struct ferr {
 };
 
 /* Numeric ranges assigned to daemons for use as error codes. */
-#define BABEL_FERR_START    0x01000001
-#define BABEL_FRRR_END      0x01FFFFFF
 #define BGP_FERR_START      0x02000001
 #define BGP_FERR_END        0x02FFFFFF
-#define EIGRP_FERR_START    0x03000001
-#define EIGRP_FERR_END      0x03FFFFFF
 #define ISIS_FERR_START     0x04000001
 #define ISIS_FERR_END       0x04FFFFFF
 #define LDP_FERR_START      0x05000001
 #define LDP_FERR_END        0x05FFFFFF
 #define LIB_FERR_START      0x06000001
 #define LIB_FERR_END        0x06FFFFFF
-#define NHRP_FERR_START     0x07000001
-#define NHRP_FERR_END       0x07FFFFFF
 #define OSPF_FERR_START     0x08000001
 #define OSPF_FERR_END       0x08FFFFFF
 #define OSPFV3_FERR_START   0x09000001
@@ -111,10 +105,6 @@ struct ferr {
 #define PBR_FERR_END        0x0AFFFFFF
 #define PIM_FERR_START      0x0B000001
 #define PIM_FERR_STOP       0x0BFFFFFF
-#define RIP_FERR_START      0x0C000001
-#define RIP_FERR_STOP       0x0CFFFFFF
-#define RIPNG_FERR_START    0x0D000001
-#define RIPNG_FERR_STOP     0x0DFFFFFF
 #define SHARP_FERR_START    0x0E000001
 #define SHARP_FERR_END      0x0EFFFFFF
 #define VTYSH_FERR_START    0x0F000001

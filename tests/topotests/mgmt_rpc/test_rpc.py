@@ -18,7 +18,7 @@ from lib.common_config import retry
 from lib.topogen import Topogen
 from lib.topotest import json_cmp
 
-pytestmark = [pytest.mark.ripd, pytest.mark.mgmtd]
+pytestmark = [pytest.mark.mgmtd]
 
 CWD = os.path.dirname(os.path.realpath(__file__))
 
@@ -54,7 +54,7 @@ def test_backend_rpc(tgen):
 
     r1 = tgen.gears["r1"]
 
-    # Run the backend test client which registers to handle the `clear ip rip` command.
+    # Run the backend test client, which serves /frr-test-config:test-rpc.
     be_client_path = "/usr/lib/frr/mgmtd_testc"
     rc, _, _ = r1.net.cmd_status(be_client_path + " --help")
 
@@ -76,12 +76,15 @@ def test_backend_rpc(tgen):
     res = check_client_connect(r1)
     assert res is None
 
-    r1.vtysh_cmd("clear ip rip vrf testname")
+    r1.vtysh_cmd(
+        "conf t\nmgmt rpc /frr-test-config:test-rpc json "
+        '{"frr-test-config:test-rpc":{"data":"testname"}}'
+    )
 
     t.join()
 
     jsout = out[0]
 
-    expected = {"frr-ripd:clear-rip-route": {"vrf": "testname"}}
+    expected = {"frr-test-config:test-rpc": {"data": "testname"}}
     result = json_cmp(jsout, expected)
     assert result is None

@@ -1032,7 +1032,7 @@ Redistribution
 
 .. _ospf-redistribute:
 
-.. clicmd:: redistribute <babel|bgp|connected|eigrp|isis|kernel|openfabric|ospf|rip|sharp|static|table> [metric-type (1-2)] [metric (0-16777214)] [route-map WORD]
+.. clicmd:: redistribute <bgp|connected|isis|kernel|openfabric|ospf|sharp|static|table> [metric-type (1-2)] [metric (0-16777214)] [route-map WORD]
 
    Redistribute routes of the specified protocol or kind into OSPF, with the
    metric type and metric set if specified, filtering the routes using the
@@ -1072,7 +1072,7 @@ Redistribution
 
 .. _ospf-distribute-list:
 
-.. clicmd:: distribute-list NAME out <kernel|connected|static|rip|isis|bgp|eigrp|nhrp|table|babel|openfabric>
+.. clicmd:: distribute-list NAME out <kernel|connected|static|isis|bgp|table|openfabric>
 
    Apply the access-list filter, NAME, to redistributed routes of the given
    type before allowing the routes to be redistributed into OSPF

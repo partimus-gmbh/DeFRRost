@@ -21,7 +21,7 @@ import time
 import pytest
 from functools import partial
 
-pytestmark = [pytest.mark.pimd, pytest.mark.ripd]
+pytestmark = [pytest.mark.pimd, pytest.mark.staticd]
 
 # Save the Current Working Directory to find configuration files.
 CWD = os.path.dirname(os.path.realpath(__file__))
@@ -75,7 +75,7 @@ def build_topo(tgen):
     All nodes use consistent final octets:
     .1=rp, .2=spine1, .3=torc11, .4=torc21, .5=host11, .6=host21, .7=spine2
 
-    rip is used with some metrics to cause the path from the rp towards the
+    static routes cause the path from the rp towards the
     S to alwys go through spine1.  Additionally pathing for the G is influenced
     such that torc11 always uses spine2 for the * pim joins.
     """

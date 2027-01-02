@@ -14,7 +14,6 @@
 #include "pim_neighbor.h"
 #include "pim_nht.h"
 #include "pim_pim.h"
-#include "pim_mlag.h"
 #include "pim_bfd.h"
 #include "pim_msdp_socket.h"
 #include "pimd/pim_rp.h"
@@ -1945,9 +1944,7 @@ int routing_control_plane_protocols_control_plane_protocol_pim_address_family_ml
 		break;
 	case NB_EV_APPLY:
 		addr.s_addr = 0;
-		pim_vxlan_mlag_update(true/*mlag_enable*/,
-				false/*peer_state*/, MLAG_ROLE_NONE,
-				NULL/*peerlink*/, &addr);
+		pim_vxlan_mlag_update(true /*mlag_enable*/, NULL /*peerlink*/, &addr);
 	}
 
 	return NB_OK;
@@ -1961,8 +1958,6 @@ void routing_control_plane_protocols_control_plane_protocol_pim_address_family_m
 	struct nb_cb_apply_finish_args *args)
 {
 	const char *ifname;
-	uint32_t role;
-	bool peer_state;
 	struct interface *ifp;
 	struct ipaddr reg_addr;
 
@@ -1973,12 +1968,9 @@ void routing_control_plane_protocols_control_plane_protocol_pim_address_family_m
 			 "No such interface name %s", ifname);
 		return;
 	}
-	role = yang_dnode_get_enum(args->dnode, "my-role");
-	peer_state = yang_dnode_get_bool(args->dnode, "peer-state");
 	yang_dnode_get_ip(&reg_addr, args->dnode, "reg-address");
 
-	pim_vxlan_mlag_update(true, peer_state, role, ifp,
-			&reg_addr.ip._v4_addr);
+	pim_vxlan_mlag_update(true, ifp, &reg_addr.ip._v4_addr);
 }
 
 
@@ -2950,44 +2942,6 @@ int lib_interface_pim_address_family_unicast_bsm_modify(
 	}
 
 	return NB_OK;
-}
-
-/*
- * XPath: /frr-interface:lib/interface/frr-pim:pim/address-family/active-active
- */
-int lib_interface_pim_address_family_active_active_modify(
-	struct nb_cb_modify_args *args)
-{
-	struct interface *ifp;
-	struct pim_interface *pim_ifp;
-
-	switch (args->event) {
-	case NB_EV_VALIDATE:
-	case NB_EV_PREPARE:
-	case NB_EV_ABORT:
-		break;
-	case NB_EV_APPLY:
-		ifp = nb_running_get_entry(args->dnode, NULL, true);
-		pim_ifp = ifp->info;
-		if (yang_dnode_get_bool(args->dnode, NULL)) {
-			if (PIM_DEBUG_MLAG)
-				zlog_debug(
-					"Configuring PIM active-active on Interface: %s",
-					ifp->name);
-			pim_if_configure_mlag_dualactive(pim_ifp);
-		} else {
-			if (PIM_DEBUG_MLAG)
-				zlog_debug(
-					"UnConfiguring PIM active-active on Interface: %s",
-					ifp->name);
-			pim_if_unconfigure_mlag_dualactive(pim_ifp);
-		}
-
-		break;
-	}
-
-	return NB_OK;
-
 }
 
 /*
@@ -5448,6 +5402,48 @@ int lib_interface_gmp_address_family_proxy_modify(struct nb_cb_modify_args *args
 /*
  * XPath: /frr-interface:lib/interface/frr-gmp:gmp/address-family/join-group
  */
+/*
+ * What a static join and a static group both refuse: a group on an
+ * interface without multicast, an address that is no multicast group and
+ * a group of the reserved range. The YANG type of the group restricts it
+ * to multicast with a pattern, but libyang's own plugin for the IP address
+ * types does not apply the pattern of a type derived from them, so the
+ * address is checked here.
+ */
+static int gm_group_validate(struct nb_cb_create_args *args)
+{
+	const struct lyd_node *if_dnode;
+	pim_addr group_addr;
+
+	if_dnode = yang_dnode_get_parent(args->dnode, "interface");
+	if (!is_pim_interface(if_dnode)) {
+		snprintf(args->errmsg, args->errmsg_len, "multicast not enabled on interface %s",
+			 yang_dnode_get_string(if_dnode, "name"));
+		return NB_ERR_VALIDATION;
+	}
+
+	yang_dnode_get_pimaddr(&group_addr, args->dnode, "./group-addr");
+	if (!pim_addr_is_multicast(group_addr)) {
+		snprintfrr(args->errmsg, args->errmsg_len, "%pPA is no multicast group address",
+			   &group_addr);
+		return NB_ERR_VALIDATION;
+	}
+#if PIM_IPV == 4
+	if (pim_is_group_224_0_0_0_24(group_addr)) {
+		snprintf(args->errmsg, args->errmsg_len,
+			 "Groups within 224.0.0.0/24 are reserved and cannot be joined");
+		return NB_ERR_VALIDATION;
+	}
+#else
+	if (ipv6_mcast_reserved(&group_addr)) {
+		snprintf(args->errmsg, args->errmsg_len,
+			 "Groups within ffx2::/16 are reserved and cannot be joined");
+		return NB_ERR_VALIDATION;
+	}
+#endif
+	return NB_OK;
+}
+
 int lib_interface_gmp_address_family_join_group_create(
 	struct nb_cb_create_args *args)
 {
@@ -5455,38 +5451,10 @@ int lib_interface_gmp_address_family_join_group_create(
 	pim_addr source_addr;
 	pim_addr group_addr;
 	int result;
-	const char *ifp_name;
-	const struct lyd_node *if_dnode;
 
 	switch (args->event) {
 	case NB_EV_VALIDATE:
-		if_dnode =  yang_dnode_get_parent(args->dnode, "interface");
-		if (!is_pim_interface(if_dnode)) {
-			ifp_name = yang_dnode_get_string(if_dnode, "name");
-			snprintf(args->errmsg, args->errmsg_len,
-				 "multicast not enabled on interface %s",
-				 ifp_name);
-			return NB_ERR_VALIDATION;
-		}
-
-		yang_dnode_get_pimaddr(&group_addr, args->dnode,
-				       "./group-addr");
-#if PIM_IPV == 4
-		if (pim_is_group_224_0_0_0_24(group_addr)) {
-			snprintf(
-				args->errmsg, args->errmsg_len,
-				"Groups within 224.0.0.0/24 are reserved and cannot be joined");
-			return NB_ERR_VALIDATION;
-		}
-#else
-		if (ipv6_mcast_reserved(&group_addr)) {
-			snprintf(
-				args->errmsg, args->errmsg_len,
-				"Groups within ffx2::/16 are reserved and cannot be joined");
-			return NB_ERR_VALIDATION;
-		}
-#endif
-		break;
+		return gm_group_validate(args);
 	case NB_EV_PREPARE:
 	case NB_EV_ABORT:
 		break;
@@ -5553,35 +5521,10 @@ int lib_interface_gmp_address_family_static_group_create(
 	pim_addr source_addr;
 	pim_addr group_addr;
 	int result;
-	const char *ifp_name;
-	const struct lyd_node *if_dnode;
 
 	switch (args->event) {
 	case NB_EV_VALIDATE:
-		if_dnode = yang_dnode_get_parent(args->dnode, "interface");
-		if (!is_pim_interface(if_dnode)) {
-			ifp_name = yang_dnode_get_string(if_dnode, "name");
-			snprintf(args->errmsg, args->errmsg_len,
-				 "multicast not enabled on interface %s",
-				 ifp_name);
-			return NB_ERR_VALIDATION;
-		}
-
-		yang_dnode_get_pimaddr(&group_addr, args->dnode, "./group-addr");
-#if PIM_IPV == 4
-		if (pim_is_group_224_0_0_0_24(group_addr)) {
-			snprintf(args->errmsg, args->errmsg_len,
-				 "Groups within 224.0.0.0/24 are reserved and cannot be joined");
-			return NB_ERR_VALIDATION;
-		}
-#else
-		if (ipv6_mcast_reserved(&group_addr)) {
-			snprintf(args->errmsg, args->errmsg_len,
-				 "Groups within ffx2::/16 are reserved and cannot be joined");
-			return NB_ERR_VALIDATION;
-		}
-#endif
-		break;
+		return gm_group_validate(args);
 	case NB_EV_PREPARE:
 	case NB_EV_ABORT:
 		break;

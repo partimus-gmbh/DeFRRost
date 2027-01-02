@@ -393,7 +393,7 @@ bool tib_sg_gm_join(struct pim_instance *pim, pim_sgaddr sg,
 		}
 	}
 
-	if (PIM_I_am_DR(pim_oif) || PIM_I_am_DualActive(pim_oif)) {
+	if (PIM_I_am_DR(pim_oif)) {
 		int result;
 
 		result = pim_channel_add_oif(*oilp, oif, PIM_OIF_FLAG_PROTO_GM,

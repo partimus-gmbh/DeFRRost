@@ -107,14 +107,6 @@ options from the list below.
    Do not build zebra daemon.  This generally only be useful in a scenario where
    you are building bgp as a standalone server.
 
-.. option:: --disable-ripd
-
-   Do not build ripd.
-
-.. option:: --disable-ripngd
-
-   Do not build ripngd.
-
 .. option:: --disable-ospfd
 
    Do not build ospfd.
@@ -130,18 +122,6 @@ options from the list below.
 .. option:: --disable-ldpd
 
    Do not build ldpd.
-
-.. option:: --disable-nhrpd
-
-   Do not build nhrpd.
-
-.. option:: --disable-eigrpd
-
-   Do not build eigrpd.
-
-.. option:: --disable-babeld
-
-   Do not build babeld.
 
 .. option:: --disable-watchfrr
 
@@ -512,9 +492,8 @@ FRR will run with any kernel configuration but some recommendations do exist.
    the kernel (:ref:`kernel-interface`).
 
 :makevar:`CONFIG_IP_MULTICAST`
-   This option enables IP multicast and should be specified when you use *ripd*
-   (:ref:`rip`) or *ospfd* (:ref:`ospfv2`) because these protocols use
-   multicast.
+   This option enables IP multicast and should be specified when you use *ospfd*
+   (:ref:`ospfv2`) because this protocol uses multicast.
 
 Linux sysctl settings and kernel modules
 ````````````````````````````````````````

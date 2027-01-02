@@ -35,7 +35,6 @@
 #include "pim_vxlan.h"
 #include "pim_zlookup.h"
 #include "pim_zebra.h"
-#include "pim_mlag.h"
 #include "pim_autorp.h"
 #include "pim_iface.h"
 
@@ -133,8 +132,6 @@ void pim_router_init(void)
 	router->packet_process = PIM_DEFAULT_PACKET_PROCESS;
 	router->register_probe_time = PIM_REGISTER_PROBE_TIME_DEFAULT;
 	router->vrf_id = VRF_DEFAULT;
-	router->pim_mlag_intf_cnt = 0;
-	router->connected_to_mlag = false;
 }
 
 void pim_router_terminate(void)
@@ -165,7 +162,6 @@ void pim_terminate(void)
 	}
 
 	pim_free();
-	pim_mlag_terminate();
 	pim_router_terminate();
 
 	frr_fini();

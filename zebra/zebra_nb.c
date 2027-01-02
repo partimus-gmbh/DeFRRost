@@ -267,13 +267,6 @@ const struct frr_yang_module_info frr_zebra_info = {
 			}
 		},
 		{
-			.xpath = "/frr-zebra:zebra/debugs/debug-mlag",
-			.cbs = {
-				.modify = zebra_debugs_debug_mlag_modify,
-				.destroy = zebra_debugs_debug_mlag_destroy,
-			}
-		},
-		{
 			.xpath = "/frr-zebra:get-route-information",
 			.cbs = {
 				.rpc = get_route_information_rpc,

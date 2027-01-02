@@ -138,8 +138,6 @@ static const struct message rtproto_str[] = {
 	{RTPROT_BGP, "BGP"},
 	{RTPROT_OSPF, "OSPF"},
 	{RTPROT_ISIS, "IS-IS"},
-	{RTPROT_RIP, "RIP"},
-	{RTPROT_RIPNG, "RIPNG"},
 	{RTPROT_ZSTATIC, "static"},
 	{0}};
 
@@ -1659,7 +1657,6 @@ static enum netlink_msg_status nl_put_msg(struct nl_batch *bth,
 	case DPLANE_OP_NEIGH_DISCOVER:
 	case DPLANE_OP_NEIGH_IP_INSTALL:
 	case DPLANE_OP_NEIGH_IP_DELETE:
-	case DPLANE_OP_NEIGH_TABLE_UPDATE:
 		return netlink_put_neigh_update_msg(bth, ctx);
 
 	case DPLANE_OP_RULE_ADD:
@@ -1690,9 +1687,6 @@ static enum netlink_msg_status nl_put_msg(struct nl_batch *bth,
 	case DPLANE_OP_TC_QDISC_NOTIFY:
 	case DPLANE_OP_TUNNEL_NOTIFY:
 		return FRR_NETLINK_ERROR;
-
-	case DPLANE_OP_GRE_SET:
-		return netlink_put_gre_set_msg(bth, ctx);
 
 	case DPLANE_OP_INTF_ADDR_ADD:
 	case DPLANE_OP_INTF_ADDR_DEL:

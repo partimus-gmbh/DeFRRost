@@ -180,11 +180,10 @@ enum dplane_op_e {
 	DPLANE_OP_NEIGH_IP_INSTALL,
 	DPLANE_OP_NEIGH_IP_DELETE,
 
-	DPLANE_OP_NEIGH_TABLE_UPDATE,
-	DPLANE_OP_GRE_SET,
+	/* 38 and 39 are retired, do not reuse */
 
 	/* Incoming interface address events */
-	DPLANE_OP_INTF_ADDR_ADD,
+	DPLANE_OP_INTF_ADDR_ADD = DPLANE_OP_NEIGH_IP_DELETE + 3,
 	DPLANE_OP_INTF_ADDR_DEL,
 
 	/* Incoming interface config events */
@@ -950,23 +949,6 @@ const struct ipaddr *dplane_ctx_get_br_port_sph_filters(const struct zebra_dplan
 uint32_t
 dplane_ctx_get_br_port_backup_nhg_id(const struct zebra_dplane_ctx *ctx);
 
-/* Accessors for neighbor table information */
-uint8_t dplane_ctx_neightable_get_family(const struct zebra_dplane_ctx *ctx);
-uint32_t
-dplane_ctx_neightable_get_app_probes(const struct zebra_dplane_ctx *ctx);
-uint32_t
-dplane_ctx_neightable_get_mcast_probes(const struct zebra_dplane_ctx *ctx);
-uint32_t
-dplane_ctx_neightable_get_ucast_probes(const struct zebra_dplane_ctx *ctx);
-
-/* Accessor for GRE set */
-uint32_t
-dplane_ctx_gre_get_link_ifindex(const struct zebra_dplane_ctx *ctx);
-unsigned int
-dplane_ctx_gre_get_mtu(const struct zebra_dplane_ctx *ctx);
-const struct zebra_l2info_gre *
-dplane_ctx_gre_get_info(const struct zebra_dplane_ctx *ctx);
-
 /*
  * Accessors for EVPN FDB read context.
  */
@@ -1128,16 +1110,6 @@ dplane_tunnel_notify_enqueue(enum dplane_tunnel_notify_e notify_type, bool start
 			     const struct in_addr *mcast_grp, const struct in6_addr *mcast_grp6);
 
 /*
- * Link layer operations for the dataplane.
- */
-enum zebra_dplane_result dplane_neigh_ip_update(enum dplane_op_e op,
-						const struct interface *ifp,
-						struct ipaddr *link_ip,
-						struct ipaddr *ip,
-						uint32_t ndm_state,
-						int protocol);
-
-/*
  * Enqueue evpn mac operations for the dataplane.
  */
 enum zebra_dplane_result dplane_rem_mac_add(const struct interface *ifp,
@@ -1214,22 +1186,6 @@ enum zebra_dplane_result dplane_vtep_delete(const struct interface *ifp, const s
  */
 enum zebra_dplane_result dplane_neigh_discover(const struct interface *ifp,
 					       const struct ipaddr *ip);
-
-/*
- * Enqueue a neighbor table parameter set
- */
-enum zebra_dplane_result dplane_neigh_table_update(const struct interface *ifp,
-						   const uint8_t family,
-						   const uint32_t app_probes,
-						   const uint32_t ucast_probes,
-						   const uint32_t mcast_probes);
-
-/*
- * Enqueue a GRE set
- */
-enum zebra_dplane_result
-dplane_gre_set(struct interface *ifp, struct interface *ifp_link,
-	       unsigned int mtu, const struct zebra_l2info_gre *gre_info);
 
 /*
  * Enqueue an SRv6 encap source address set

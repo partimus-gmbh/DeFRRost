@@ -24,7 +24,6 @@
 #include "sigevent.h"
 #include "zclient.h"
 #include "keychain.h"
-#include "distribute.h"
 #include "libfrr.h"
 #include "routemap.h"
 #include "nexthop.h"

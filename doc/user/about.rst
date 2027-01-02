@@ -68,7 +68,7 @@ An illustration of the large scale architecture is given below.
 ::
 
    +----+  +----+  +-----+  +----+  +----+  +----+  +-----+
-   |bgpd|  |ripd|  |ospfd|  |ldpd|  |pbrd|  |pimd|  |.....|
+   |bgpd|  |isisd| |ospfd|  |ldpd|  |pbrd|  |pimd|  |.....|
    +----+  +----+  +-----+  +----+  +----+  +----+  +-----+
         |       |        |       |       |       |        |
    +----v-------v--------v-------v-------v-------v--------v
@@ -193,8 +193,6 @@ feature you're interested in, it should be supported on your platform.
 +-----------------------------------+----------------+--------------+------------+------------+
 |    VPLS                           | :mark:`N`      | :mark:`>=5.8`| :mark:`N`  | :mark:`N`  |
 +-----------------------------------+----------------+--------------+------------+------------+
-| `nhrpd` (NHRP)                    | :mark:`Y`      | :mark:`N`    | :mark:`N`  | :mark:`N`  |
-+-----------------------------------+----------------+--------------+------------+------------+
 | **Link-State Routing**            |                |              |            |            |
 +-----------------------------------+----------------+--------------+------------+------------+
 | `ospfd` (OSPFv2)                  | :mark:`Y`      | :mark:`Y`    | :mark:`Y`  | :mark:`Y`  |
@@ -204,16 +202,6 @@ feature you're interested in, it should be supported on your platform.
 | `ospf6d` (OSPFv3)                 | :mark:`Y`      | :mark:`Y`    | :mark:`Y`  | :mark:`Y`  |
 +-----------------------------------+----------------+--------------+------------+------------+
 | `isisd` (IS-IS)                   | :mark:`Y`      | :mark:`Y`    | :mark:`Y`  | :mark:`Y`  |
-+-----------------------------------+----------------+--------------+------------+------------+
-| **Distance-Vector Routing**       |                |              |            |            |
-+-----------------------------------+----------------+--------------+------------+------------+
-| `ripd` (RIPv2)                    | :mark:`Y`      | :mark:`Y`    | :mark:`Y`  | :mark:`Y`  |
-+-----------------------------------+----------------+--------------+------------+------------+
-| `ripngd` (RIPng)                  | :mark:`Y`      | :mark:`Y`    | :mark:`Y`  | :mark:`Y`  |
-+-----------------------------------+----------------+--------------+------------+------------+
-| `babeld` (BABEL)                  | :mark:`Y`      | :mark:`Y`    | :mark:`Y`  | :mark:`Y`  |
-+-----------------------------------+----------------+--------------+------------+------------+
-| `eigrpd` (EIGRP)                  | :mark:`Y`      | :mark:`Y`    | :mark:`Y`  | :mark:`Y`  |
 +-----------------------------------+----------------+--------------+------------+------------+
 | **Multicast Routing**             |                |              |            |            |
 +-----------------------------------+----------------+--------------+------------+------------+
@@ -438,18 +426,6 @@ OSPF
 ISIS
 ----
 
-RIP
-----
-
-- :rfc:`1058`
-  :t:`Routing Information Protocol. C.L. Hedrick. Jun-01-1988.`
-- :rfc:`2082`
-  :t:`RIP-2 MD5 Authentication. F. Baker, R. Atkinson. January 1997.`
-- :rfc:`2453`
-  :t:`RIP Version 2. G. Malkin. November 1998.`
-- :rfc:`2080`
-  :t:`RIPng for IPv6. G. Malkin, R. Minnear. January 1997.`
-
 PIM
 ----
 
@@ -511,8 +487,6 @@ SNMP
   :t:`Definitions of Managed Objects for the Fourth Version of the Border
   Gateway Protocol (BGP-4) using SMIv2. S. Willis, J. Burruss, J. Chu, Editor.
   July 1994.`
-- :rfc:`1724`
-  :t:`RIP Version 2 MIB Extension. G. Malkin & F. Baker. November 1994.`
 - :rfc:`1850`
   :t:`OSPF Version 2 Management Information Base. F. Baker, R. Coltun.
   November 1995.`
