@@ -310,6 +310,17 @@ static void install_without_device(void)
  * pointer kept from before an end: it looks instances up.
  */
 
+/*
+ * No full read runs here, it would end the instances the cases make by hand:
+ * bgpd is told of each one as behind the first read.
+ */
+__typeof__(zebra_evpn_full_read_ahead) __wrap_zebra_evpn_full_read_ahead;
+
+bool __wrap_zebra_evpn_full_read_ahead(void)
+{
+	return false;
+}
+
 /* EVPN on in the default VRF, or off: the domain declared or not, no pass run */
 static void evpn_goes(bool on)
 {

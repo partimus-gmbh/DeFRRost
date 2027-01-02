@@ -104,6 +104,8 @@ void zevpn_l2_withdraw(struct zebra_evpn *zevpn, bool uninstall_hosts, bool unin
 	zebra_evpn_neigh_del_all(zevpn, uninstall_hosts, 0, DEL_ALL_NEIGH, NULL);
 	zebra_evpn_mac_del_all(zevpn, uninstall_hosts, 0, DEL_ALL_MAC, NULL);
 	zebra_evpn_vtep_del_all(zevpn, uninstall_vteps, NULL);
+	/* the addresses of the IRB sets went with the hosts, they stay the node's */
+	zebra_evpn_adv_schedule(zevpn, false);
 }
 
 void zebra_evpn_vxlan_del(struct zebra_evpn *zevpn)
@@ -162,14 +164,14 @@ static void l2_start(const struct zevpn_l2_elem *elem, bool announce)
 			   &zevpn->pair.group, zif->brslave_info.bridge_ifindex);
 	frrtrace(4, frr_zebra, zevpn_build_l2vni_hash, elem->vni, ifp->name, ifp->ifindex,
 		 &zevpn->pair.source);
+	/* the IRB sets of a configuration that came first have their addresses, told or not */
+	zebra_evpn_adv_schedule(zevpn, true /* replay */);
 	if (!announce || zebra_evpn_full_read_ahead())
 		return;
 	if (l2_announceable(ifp)) {
 		zebra_evpn_send_add_to_client(zevpn);
 		zebra_evpn_read_mac_neigh(zevpn, ifp);
 	}
-	/* the IRB routes of a configuration that came first */
-	zebra_evpn_adv_schedule(zevpn, true /* replay */);
 }
 
 static void l2_ends(const struct zevpn_l2_plan *plan)
@@ -278,6 +280,7 @@ static void l2_replay_one(struct zebra_evpn *zevpn, void *arg)
 	struct interface *ifp = zevpn->binding->vxlan_if;
 	bool announced = zebra_evpn_send_to_client_ok(zevpn);
 
+	zebra_evpn_adv_settle(zevpn);
 	/* a first add sends the hosts itself, no host goes without an add */
 	if (l2_announceable(ifp) && zebra_evpn_send_add_to_client(zevpn) && announced) {
 		zebra_evpn_send_mac_list_to_client(zevpn);

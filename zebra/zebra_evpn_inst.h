@@ -252,7 +252,7 @@ extern bool zevpn_l3_live(const struct zevpn_l3_elem *elem);
 
 /* What a run finds. */
 struct zevpn_l3_world {
-	/* the applied inventory's L3 entries (n_entries), empty before the mode is stated */
+	/* the applied inventory's L3 entries (n_entries), empty until zebra has started */
 	const struct zevpn_inst_entry *entries;
 	unsigned int n_entries;
 	/* the VRFs of the entries' Linux VRF names (n_vrfs), one per name; a name not there has none */

@@ -654,7 +654,8 @@ enum happening {
 	EV_SYNC,       /* it asks for an echo */
 	EV_READ_OK,    /* the kernel reads of the running read end well */
 	EV_READ_BAD,   /* one of them fails for good */
-	EV_DEVICE,     /* the device of a bridge domain comes up or moves */
+	EV_DEVICE,     /* the device of a bridge domain comes, comes up or moves */
+	EV_GONE,       /* it goes, and the instance with it */
 	EV_REFUSED,    /* the read of one bridge domain was refused for good, a second ago */
 	EV_ENDS,       /* zebra ends: its clients first, then EVPN */
 	EV_MAX,
@@ -678,6 +679,7 @@ static const char *const event_names[EV_MAX] = {
 	[EV_READ_OK] = "read ok",
 	[EV_READ_BAD] = "read bad",
 	[EV_DEVICE] = "device",
+	[EV_GONE] = "device gone",
 	[EV_REFUSED] = "single read refused",
 	[EV_ENDS] = "zebra ends",
 };
@@ -695,6 +697,7 @@ enum rule {
 	RULE_NEW,
 	RULE_NOBODY,
 	RULE_SINGLE,
+	RULE_TOLD,
 	RULE_VRF,
 	RULE_MAX,
 };
@@ -709,6 +712,7 @@ static const char *const rule_names[RULE_MAX] = {
 	"every order: a session that is there when a new selection is read gets a ready of that read",
 	"every order: no answer is kept for nobody",
 	"every order: no bridge domain is read alone while a full read is still to begin",
+	"every order: no bridge domain is told while a full read is still to begin",
 	"every order: a ready names the VRF its read was for and says whether that was complete",
 };
 
@@ -816,6 +820,15 @@ static void witness_single(struct world *w)
 	if (w->read_for != w->moves || (w->in_all && !w->book.running))
 		broken(w, RULE_SINGLE, "a bridge domain was read alone, a full read follows");
 	w->single = true;
+}
+
+/* bgpd is told of a bridge domain, not by the full read. */
+static void witness_told(struct world *w)
+{
+	if (!w->held || !w->complete || w->read_for != w->moves || (w->in_all && !w->book.running))
+		broken(w, RULE_TOLD,
+		       "a bridge domain was told with VRF %u, complete %d, a full read %s",
+		       w->held, w->complete, w->read_for != w->moves ? "follows" : "began");
 }
 
 static void witness_done(struct world *w, const struct zevpn_full_done *done)
@@ -992,15 +1005,24 @@ static void world_single(struct world *w)
 		witness_single(w);
 }
 
+/* zebra_evpn_send_add_to_client(), asked by the event of a device */
+static void world_tell(struct world *w)
+{
+	/* zebra_evpn_full_read_ahead() */
+	if (w->live && w->book.read_for == w->selection)
+		witness_told(w);
+}
+
 /* l2_start(), where the instance is missing */
 static void world_l2_start(struct world *w, bool announce)
 {
 	if (!w->missing)
 		return;
 	w->missing = false;
-	if (announce && w->book.read_for == w->selection)
+	if (announce && w->book.read_for == w->selection) {
+		world_tell(w);
 		world_single(w);
-	else
+	} else
 		w->unread = true;
 }
 
@@ -1048,10 +1070,19 @@ static void world_device(struct world *w)
 {
 	if (!w->held)
 		return;
-	if (w->missing)
+	if (w->missing) {
 		world_l2_start(w, true);
-	else
-		world_single(w);
+		return;
+	}
+	world_tell(w);
+	world_single(w);
+}
+
+/* zevpn_l2_device_end() */
+static void world_device_gone(struct world *w)
+{
+	w->missing = w->held;
+	w->unread = false;
 }
 
 /* zevpn_host_reads_replace() */
@@ -1123,6 +1154,7 @@ static bool world_event(struct world *w, enum happening ev)
 	case EV_END:
 	case EV_RENAME:
 	case EV_DEVICE:
+	case EV_GONE:
 		break;
 	case EV_CONNECT:
 		if (!w->started || w->live || w->ending)
@@ -1192,6 +1224,9 @@ static bool world_event(struct world *w, enum happening ev)
 		break;
 	case EV_DEVICE:
 		world_device(w);
+		break;
+	case EV_GONE:
+		world_device_gone(w);
 		break;
 	case EV_REFUSED:
 		w->single = false;
