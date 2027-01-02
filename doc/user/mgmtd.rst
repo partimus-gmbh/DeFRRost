@@ -383,6 +383,14 @@ configuration. The daemons that take part apply it when they answer. A
 daemon that leaves during the commit, or connects later, gets the running
 configuration when it connects. The answer names a daemon that left during
 the commit. It does not confirm that every daemon applied the configuration.
+
+A daemon that leaves before it has checked the changes refuses the commit: the
+answer names it (``staticd went away before it validated the changes``) and
+running stays as it was. What the session had staged in the candidate stays
+there for another commit, an edit that came with its commit leaves the
+candidate as it was before. The next commit goes on without the daemon, which
+gets running when it connects again.
+
 A load that changes nothing writes no entry to the commit history.
 
 A boot file with one bad line leaves mgmtd's part unapplied and names the
@@ -478,6 +486,38 @@ MGMT Show commands
     (``state``, ``cause`` or ``secondsLeft``, ``runningWhole``) and
     ``adapters`` (``name``, ``clientId``, ``initialConfig``,
     ``holdsConfig``).
+
+    A backend that is connected and did not get its configuration on the
+    connection before shows why until it has it: ``Last-Ran`` and
+    ``Last-End`` as below. Backends that are not connected are not listed,
+    only counted (``Down``, with ``json`` ``downCount``).
+
+.. clicmd:: show mgmt backend-adapter down [json]
+
+    This command shows each backend that was connected to this MGMTd and is
+    not now: when and how its last connection ended (``Last-End``), when that
+    connection began (``Last-Connect``), and until when it last ran with its
+    configuration (``Last-Ran``). With ``json`` the same as ``down``
+    (``name``, ``lastConnectTime``, ``lastRanTime``, ``lastEndTime``,
+    ``lastEnd``, ``lastEndText`` and ``lastEndReason``, the words of the
+    backend or of MGMTd where there are any). ``lastEnd`` is
+
+    - ``ran``: the backend had its configuration. MGMTd does not know whether
+      it was stopped or failed.
+    - ``ran-partly``: the same, but it could not apply all of it.
+    - ``refused``: it refused its configuration when it checked it.
+    - ``validation-timeout``, ``apply-timeout``: it did not answer in time.
+    - ``closed-while-validating``, ``closed-while-applying``: the connection
+      closed meanwhile, most likely the daemon ended.
+    - ``closed-before-configuration``: the connection closed before MGMTd sent
+      the configuration. When an earlier start failed, that one stays shown,
+      with its times.
+    - ``dropped``: MGMTd closed the connection for what the backend did.
+
+    All of it is what MGMTd saw on its own connections since it started. A
+    daemon that ends before it connects is in neither of the two shows, its
+    own log tells why. Neither is a client that MGMTd turned away when it
+    subscribed, MGMTd's log has the reason.
 
 .. clicmd:: show mgmt backend-yang-xpath-registry
 

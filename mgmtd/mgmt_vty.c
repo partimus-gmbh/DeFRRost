@@ -31,14 +31,18 @@
 
 DEFPY(show_mgmt_be_adapter,
       show_mgmt_be_adapter_cmd,
-      "show mgmt backend-adapter all [json$json]",
+      "show mgmt backend-adapter <all|down>$which [json$json]",
       SHOW_STR
       MGMTD_STR
       MGMTD_BE_ADAPTER_STR
       "Display all Backend Adapters\n"
+      "Display the backends that are not connected and how their last connection ended\n"
       JSON_STR)
 {
-	mgmt_be_adapter_status_write(vty, !!json);
+	if (strmatch(which, "down"))
+		mgmt_be_adapter_down_write(vty, !!json);
+	else
+		mgmt_be_adapter_status_write(vty, !!json);
 
 	return CMD_SUCCESS;
 }

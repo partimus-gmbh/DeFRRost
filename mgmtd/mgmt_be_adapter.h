@@ -14,6 +14,7 @@
 #include "mgmt_msg.h"
 #include "mgmt_defines.h"
 #include "mgmtd/mgmt_be_reply.h"
+#include "mgmtd/mgmt_be_start.h"
 #include "mgmtd/mgmt_ds.h"
 #include "queue.h"
 
@@ -180,8 +181,24 @@ extern struct nb_config_cbs mgmt_be_adapter_get_config(struct mgmt_be_client_ada
  */
 extern void mgmt_be_adapter_startup_release(void);
 
+/*
+ * event happens to the start of adapter (mgmt_be_start.h), text is the reason
+ * that came with it, or NULL. Shown by mgmt_be_adapter_down_write().
+ */
+extern void mgmt_be_adapter_start_event(struct mgmt_be_client_adapter *adapter,
+					enum mgmt_be_start_event event, const char *text);
+
+/*
+ * Close the connection of adapter for what it did, why says it of "it". The
+ * adapter is deleted, at once or after the message handler that runs.
+ */
+extern void mgmt_be_adapter_drop(struct mgmt_be_client_adapter *adapter, const char *why);
+
 /* `show mgmt backend-adapter all [json]`. */
 extern void mgmt_be_adapter_status_write(struct vty *vty, bool uj);
+
+/* `show mgmt backend-adapter down [json]`. */
+extern void mgmt_be_adapter_down_write(struct vty *vty, bool uj);
 
 /*
  * Dump xpath registry for each backend client to vty.

@@ -697,18 +697,25 @@ int main(int argc, char **argv, char **env)
 	if (!user_mode) {
 		/* Read vtysh configuration file before connecting to daemons.
 		 * (file may not be readable to calling user in SUID mode) */
+		unsigned int excluded = vtysh_deliver_excluded;
 		unsigned int unreachable = vtysh_deliver_unreachable;
 
-		/* vtysh's own configuration: no daemon takes it */
+		/* vtysh's own configuration: no daemon takes it, none is missing */
+		vtysh_deliver_excluded = VTYSH_REALLYALL;
 		vtysh_deliver_unreachable = VTYSH_REALLYALL;
 		suid_on();
 		vtysh_apply_config(vtysh_config, dryrun, false, VTYSH_APPLY_MERGE);
 		suid_off();
+		vtysh_deliver_excluded = excluded;
 		vtysh_deliver_unreachable = unreachable;
 	}
 	/* a dry run reaches no daemon */
-	if (dryrun)
+	if (dryrun) {
+		vtysh_deliver_excluded = VTYSH_REALLYALL;
 		vtysh_deliver_unreachable = VTYSH_REALLYALL;
+	}
+	if (cmd && !no_error)
+		vtysh_errors_apart_begin();
 	/* Error code library system */
 	log_ref_init();
 	lib_error_init();
@@ -719,7 +726,8 @@ int main(int argc, char **argv, char **env)
 				"-f option MUST be specified with -m option\n");
 			return 1;
 		}
-		/* the marked file goes to no daemon */
+		/* the marked file goes to no daemon, none is missing */
+		vtysh_deliver_excluded = VTYSH_REALLYALL;
 		vtysh_deliver_unreachable = VTYSH_REALLYALL;
 		return vtysh_mark_file(inputfile);
 	}

@@ -207,7 +207,8 @@ void vtysh_line_decide(const struct vtysh_line_in *in, struct vtysh_line_out *ou
 	if (in->mask & in->ends)
 		out->verdict = VTYSH_LINE_ENDS;
 	else if (in->executor == VTYSH_DELIVER_COMMAND && in->kind == VTYSH_SEND_LINE &&
-		 in->sole && eligible && !(eligible & ~out->absent))
+		 !in->leaves && !(in->mask & in->excluded) && eligible &&
+		 !(eligible & ~out->absent))
 		out->verdict = VTYSH_LINE_NO_DAEMON;
 	else if (eligible & in->broke)
 		out->verdict = VTYSH_LINE_BROKE;
@@ -232,7 +233,7 @@ void vtysh_line_decide(const struct vtysh_line_in *in, struct vtysh_line_out *ou
 		break;
 	case VTYSH_SEND_LINE:
 		if (in->executor == VTYSH_DELIVER_COMMAND)
-			/* as upstream, vtysh enters a node whose only daemon is not running */
+			/* as upstream, vtysh enters a node whose daemons are not running */
 			out->handler = out->verdict == VTYSH_LINE_OK ||
 				       out->verdict == VTYSH_LINE_NO_DAEMON;
 		else
