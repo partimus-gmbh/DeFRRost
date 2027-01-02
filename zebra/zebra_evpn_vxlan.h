@@ -62,18 +62,3 @@ static inline void zevpn_bridge_if_set(struct zebra_evpn *zevpn,
 		zevpn_set_bridge(zevpn->binding, NULL);
 	}
 }
-
-/* EVPN<=>Bridge interface association */
-static inline void zl3vni_bridge_if_set(struct zebra_l3vni *zl3vni,
-					struct interface *ifp, bool set)
-{
-	if (set) {
-		if (zevpn_on_bridge(zl3vni->binding, ifp))
-			return;
-		zevpn_set_bridge(zl3vni->binding, ifp);
-	} else {
-		if (!zl3vni->binding->bridge_if)
-			return;
-		zevpn_set_bridge(zl3vni->binding, NULL);
-	}
-}

@@ -122,7 +122,9 @@ extern void zfdb_br_kick(const struct interface *br_if, vlanid_t vlan, const str
 extern void zfdb_br_kick_mac(const struct zevpn_binding *binding, const struct ethaddr *mac,
 			     const struct interface *unlearn, bool make);
 /* The same for each row zebra has written in the VLAN, or in the bridge */
-extern void zfdb_br_kick_vlan(const struct interface *br_if, vlanid_t vlan);
+extern void zfdb_br_kick_vlan_rows(const struct interface *br_if, vlanid_t vlan);
+/* A VNI has left the VLAN: those rows, and all of the instance that has it now */
+extern void zfdb_br_kick_vlan(struct interface *br_if, vlanid_t vlan);
 extern void zfdb_br_kick_bridge(const struct interface *br_if);
 /*
  * The kernel has told of a row on an access port, or that it has gone. True if

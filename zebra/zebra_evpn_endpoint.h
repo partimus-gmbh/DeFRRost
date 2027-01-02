@@ -94,6 +94,20 @@ enum zevpn_ep_underlay {
 	ZEVPN_EP_UNDERLAY_UNKNOWN,
 };
 
+/* How many masters above the lower link are asked for its VRF */
+#define ZEVPN_EP_MASTERS_MAX 8
+
+/*
+ * The devices the VRF of a tunnel follows from, by index: the lower link and
+ * the masters above it. The last one can be without a record so far. As long
+ * as none of them and not the device itself has a message, the VRF and the
+ * state of the link stay.
+ */
+struct zevpn_ep_chain {
+	ifindex_t at[ZEVPN_EP_MASTERS_MAX + 2];
+	unsigned int count;
+};
+
 /* A value is 0 where its fact is no value. A source of all zeros is none. */
 struct zevpn_ep {
 	/* 0 for none */
@@ -113,12 +127,11 @@ struct zevpn_ep {
 	bool vrf_known;
 	vrf_id_t vrf;
 	enum zevpn_ep_underlay underlay;
+	struct zevpn_ep_chain chain;
 };
 
-/* How many masters above the lower link are asked for its VRF */
-#define ZEVPN_EP_MASTERS_MAX 8
-
 extern struct zevpn_ep zevpn_ep_decide(const struct zevpn_ep_facts *facts);
+extern bool zevpn_ep_chain_has(const struct zevpn_ep_chain *chain, ifindex_t ifindex);
 
 /* ---- the pair ---- */
 

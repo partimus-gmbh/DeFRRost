@@ -103,11 +103,14 @@ static const struct interface *svi_at(const struct interface *br_if, vlanid_t vl
 	return walk.found;
 }
 
+/* An L3 instance holds the one of its SVIs that it is on, and its next hops are there */
 static const struct interface *svi_of(const struct zevpn_binding *binding)
 {
-	vni_t vni = binding->kind == ZEVPN_INST_L2 ? binding->inst.l2->vni : binding->inst.l3->vni;
-	struct zevpn_facts facts = zevpn_dev_facts(binding->vxlan_if, vni);
+	struct zevpn_facts facts;
 
+	if (binding->kind == ZEVPN_INST_L3)
+		return binding->svi_if;
+	facts = zevpn_dev_facts(binding->vxlan_if, binding->inst.l2->vni);
 	return facts.gap == ZEVPN_GAP_NONE ? svi_at(facts.br_ifp, facts.fdb_vid) : NULL;
 }
 
@@ -129,7 +132,7 @@ static bool place_right(const struct svi_place *place)
 		       !!place->vlan;
 }
 
-/* The tenant whose VRF the SVI is in, if its VNI is on the SVI's VLAN. Asked for each neighbor */
+/* The tenant whose VRF the SVI is in, if its L3 instance is on this SVI. Asked for each neighbor */
 static struct zebra_l3vni *l3_on(const struct interface *svi)
 {
 	const struct svi_place place = place_of(svi);
@@ -139,10 +142,7 @@ static struct zebra_l3vni *l3_on(const struct interface *svi)
 	if (!place_right(&place) || !zvrf || !zvrf->l3vni)
 		return NULL;
 	zl3vni = zl3vni_lookup(zvrf->l3vni);
-	return zl3vni && zebra_vxlan_bound_via(zl3vni->binding->vxlan_if, zl3vni->vni, place.br_if,
-					       place.vlan)
-		       ? zl3vni
-		       : NULL;
+	return zl3vni && zl3vni->binding->svi_if == svi ? zl3vni : NULL;
 }
 
 /* The L2 instance on the SVI's VLAN. Asked for each neighbor */

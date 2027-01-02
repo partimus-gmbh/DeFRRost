@@ -832,6 +832,9 @@ unsigned int svd_notices(void)
 	return nr_svd_notices;
 }
 
+/* The next message has the link of the VXLAN device in another namespace */
+static bool link_goes_away;
+
 static void link_intake(const struct interface *vx, enum dplane_op_e op, ifindex_t in)
 {
 	struct zebra_if *zif = vx->info;
@@ -864,6 +867,8 @@ static void link_intake(const struct interface *vx, enum dplane_op_e op, ifindex
 	dplane_ctx_set_ifp_master_ifindex(ctx, in);
 	dplane_ctx_set_ifp_vxlan_info(ctx, vxl);
 	dplane_ctx_set_ifp_link_facts(ctx, &f);
+	/* once it was told to be away it stays there */
+	dplane_ctx_set_ifp_link_other_ns(ctx, link_goes_away || zevpn_dev_link_is_away(vx));
 	zevpn_dev_intake(ctx);
 	dplane_ctx_fini(&ctx);
 }
@@ -876,6 +881,13 @@ void link_told_in(const struct interface *vx, ifindex_t in)
 void link_told(const struct interface *vx)
 {
 	link_told_in(vx, ((const struct zebra_if *)vx->info)->brslave_info.bridge_ifindex);
+}
+
+void link_told_away(const struct interface *vx)
+{
+	link_goes_away = true;
+	link_told(vx);
+	link_goes_away = false;
 }
 
 void link_gone(const struct interface *vx)

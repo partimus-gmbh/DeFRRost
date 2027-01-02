@@ -14,6 +14,7 @@ CASES = [
     "endpoint: every answer of the record, the mode and the table",
     "endpoint: the VRF of the lower link and the declaration",
     "endpoint: no device, no record, another kind",
+    "endpoint: the chain names each link that its VRF follows from",
     "bridge: settled when the record, the interface and the instance name one",
     "look: what bgpd was told decides what is withdrawn",
     "fault: a master is followed by its index alone",

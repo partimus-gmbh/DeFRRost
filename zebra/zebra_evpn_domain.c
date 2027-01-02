@@ -438,7 +438,7 @@ static void zevpn_l2_state(const struct zebra_evpn_why *why, const struct zevpn_
 		return;
 	}
 	zif = c.ifp[0]->info;
-	if (!zif || zif->l2info.vxl.link_other_ns) {
+	if (!zif || zevpn_dev_link_is_away(c.ifp[0])) {
 		st->reason = "sole carrier linked in another namespace";
 		return;
 	}
@@ -471,7 +471,7 @@ static void zevpn_l3_state(const struct zebra_evpn_why *why, const struct zevpn_
 {
 	struct vrf *vrf;
 	struct zebra_l3vni *zl3vni;
-	enum zl3vni_down_reason down;
+	enum zevpn_l3_word down;
 
 	st->reason = zevpn_domain_reason(why);
 	if (st->reason)
@@ -484,8 +484,8 @@ static void zevpn_l3_state(const struct zebra_evpn_why *why, const struct zevpn_
 	/* live, also in a VRF the kernel renamed since */
 	if (zl3vni && zebra_evpn_l3vni_admitted(e->vni)) {
 		down = zl3vni_down_reason(zl3vni);
-		if (down != ZL3VNI_UP)
-			st->reason = zl3vni_down_reason2str(down);
+		if (down != ZEVPN_L3_UP)
+			st->reason = zevpn_l3_word_name(down);
 		return;
 	}
 	vrf = vrf_lookup_by_name(e->linux_vrf);

@@ -48,7 +48,12 @@ struct zevpn_binding {
 	struct interface *mac_vlan_if;
 	/* L2: what its pull answered when it last settled */
 	struct zevpn_l2_value answered;
-
+	/* the devices that the VRF of its tunnels followed from at the last look */
+	struct zevpn_ep_chain chain;
+	/* something it stands on may have changed, see zevpn_due() */
+	bool due;
+	/* bgpd has asked, it is told in any case */
+	bool asked;
 
 	/* the change mark of its last counted change (zebra_evpn_binding.h) */
 	uint64_t mark;

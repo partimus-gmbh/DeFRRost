@@ -19,6 +19,7 @@
 #include "zebra_evpn_neigh.h"
 #include "zebra/zebra_evpn_adapter_dev.h"
 #include "zebra/zebra_evpn_endpoint.h"
+#include "zebra/zebra_evpn_l3_bind.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -54,12 +55,16 @@ struct zebra_l3vni {
 	 */
 	struct zevpn_ep_pair pair;
 	/*
-	 * The bgpd session that was told of it, with the pair, by its number
-	 * (the generation in zebra/zserv.h). 0: of its end since, or nobody.
-	 * zl3vni_told() says what has to be withdrawn, whether the L3VNI is up
-	 * says what may be announced.
+	 * Where it stands and why it does not serve, as zevpn_l3_look() found it
+	 * last. The binding has the same devices as interfaces. Between a change
+	 * and the look behind it this is what was before, and what bgpd has.
 	 */
-	uint32_t told_session;
+	struct zevpn_l3_stand held;
+	/*
+	 * What bgpd was told of it last, and in which session (the generation in
+	 * zebra/zserv.h). For another session that is nothing, see zl3vni_told().
+	 */
+	struct zevpn_l3_told told;
 
 	/* list of L2 VNIs associated with the L3 VNI */
 	struct list *l2vnis;
@@ -86,20 +91,20 @@ struct zebra_l3vni {
 };
 
 /*
- * The MAC-VLAN that gives the L3VNI its anycast router MAC: the one it
- * holds while that is up on the L3VNI's SVI and in the SVI's VRF (a
- * MAC-VLAN of another VRF is another tenant's), else NULL. Every reader
- * of the anycast MAC, the announcement and the shows, goes through it.
- */
-extern struct interface *zl3vni_anycast_if(const struct zebra_l3vni *zl3vni);
-
-/*
  * The L3VNI's remote router MACs and next hops (and its references to the
  * shared next hops of a single VXLAN device) out of the kernel and freed,
  * through the device, bridge and SVI it has. Called before it forgets
  * them: what was installed through them cannot be removed later.
  */
 extern void zl3vni_remote_flush(struct zebra_l3vni *zl3vni);
+
+/*
+ * The neighbors of its next hops on a single VXLAN device, which its L3VNIs share
+ * and count. zl3vni_svd_release(): it gives its references back, at the device it
+ * has. zl3vni_svd_hold(): each next hop has one, write: the kernel has them too.
+ */
+extern void zl3vni_svd_release(struct zebra_l3vni *zl3vni);
+extern void zl3vni_svd_hold(struct zebra_l3vni *zl3vni, bool write);
 
 /* An instance made, held, and one freed, held: the L3 set's alone (zebra_evpn_l3.c). */
 extern struct zebra_l3vni *zl3vni_add(const struct zevpn_inst_key *key, vni_t vni);
@@ -143,7 +148,7 @@ static inline const char *zl3vni_rmac2str(struct zebra_l3vni *zl3vni, char *buf,
 		ptr = buf;
 	}
 
-	if (zl3vni_anycast_if(zl3vni))
+	if (zl3vni->binding->mac_vlan_if)
 		snprintf(ptr, (ETHER_ADDR_STRLEN), "%02x:%02x:%02x:%02x:%02x:%02x",
 			 (uint8_t)zl3vni->binding->mac_vlan_if->hw_addr[0],
 			 (uint8_t)zl3vni->binding->mac_vlan_if->hw_addr[1],
@@ -193,54 +198,32 @@ static inline const char *zl3vni_sysmac2str(struct zebra_l3vni *zl3vni,
 }
 
 /*
- * Why an L3VNI is down, ZL3VNI_UP while it is up. The checks go in this
- * order, the first that fails is the reason: EVPN is on (zebra_evpn_on()),
- * the L3VNI's VRF exists, it is bound to a VXLAN device (none while several
- * carry its VNI: ambiguous, see zebra_vxlan_vni_device()) that is oper up, the
- * device is a port of a bridge and the kernel does not block the VNI's
- * VLAN on it, an SVI is associated that the device
- * reaches on that bridge (zebra_vxlan_bound_via()) and is oper up, and the
- * SVI is in the L3VNI's VRF: an SVI of another tenant would announce the
- * L3VNI with that tenant's router MAC and route what arrives on the L3VNI
- * in that tenant. The checks read the device's bridge membership now, not
- * what the L3VNI cached of it.
+ * Whether the L3VNI is up, and the first reason why it is not (ZEVPN_L3_UP if it
+ * is): what the last look found, see zebra_evpn_l3_bind.h. All of zebra has this
+ * one answer, a device is not asked for it.
  */
-enum zl3vni_down_reason {
-	ZL3VNI_UP,
-	ZL3VNI_EVPN_DISABLED,
-	/* held: the domain's transport is disabled */
-	ZL3VNI_TRANSPORT_DISABLED,
-	/* held: there is no usable VRF of the Linux VRF's name */
-	ZL3VNI_NO_VRF,
-	ZL3VNI_NO_VXLAN_DEVICE,
-	ZL3VNI_AMBIGUOUS,
-	ZL3VNI_VXLAN_DEVICE_DOWN,
-	ZL3VNI_NO_BRIDGE,
-	ZL3VNI_VLAN_BLOCKED,
-	ZL3VNI_NO_SVI,
-	ZL3VNI_SVI_DOWN,
-	ZL3VNI_VRF_MISMATCH,
-	/* bound while its device's bridge was not settled: it holds no pair */
-	ZL3VNI_BRIDGE_UNSETTLED,
-};
+static inline enum zevpn_l3_word zl3vni_down_reason(const struct zebra_l3vni *zl3vni)
+{
+	return zl3vni->held.place.word;
+}
 
-extern enum zl3vni_down_reason zl3vni_down_reason(const struct zebra_l3vni *zl3vni);
-/*
- * Whether the L3VNI is up: zl3vni_down_reason() is ZL3VNI_UP. It does not
- * tell an ambiguous VNI from one without a device, which costs a walk of
- * the interfaces: only the shows ask for that.
- */
-extern bool zl3vni_oper_up(const struct zebra_l3vni *zl3vni);
+static inline bool zl3vni_oper_up(const struct zebra_l3vni *zl3vni)
+{
+	return zl3vni_down_reason(zl3vni) == ZEVPN_L3_UP;
+}
+
 /*
  * Whether the bgpd of now has the L3VNI. The end of a session needs no step
  * here, and an old one that closes late takes nothing from its successor.
  */
 extern bool zl3vni_told(const struct zebra_l3vni *zl3vni);
-/* Whether nothing but the pair it has to hold keeps it from being up. */
-extern bool zl3vni_up_but_for_pair(const struct zebra_l3vni *zl3vni);
-
-/* The reason's name in show output, NULL for ZL3VNI_UP. */
-extern const char *zl3vni_down_reason2str(enum zl3vni_down_reason reason);
+/*
+ * bgpd is told of the L3VNI if it is up and that is not what it was told last,
+ * or if it has asked. If it was told and that is over, it is told the end.
+ */
+extern void zl3vni_tell(struct zebra_l3vni *zl3vni, bool asked);
+/* It is told the end, if it was told: under the VRF it was told */
+extern void zl3vni_withdraw(struct zebra_l3vni *zl3vni);
 
 /*
  * The shows of a VNI that several devices carry (ZL3VNI_AMBIGUOUS, an
@@ -252,8 +235,7 @@ extern void zebra_vxlan_vni_ambiguity_show(vni_t vni, struct vty *vty, json_obje
 /*
  * Logs a warning when the L3VNI's SVI is found in another VRF than the
  * L3VNI's (vrf-mismatch), once per SVI and VRF it is found in, again only
- * after the SVI was seen in the L3VNI's VRF. Every path that associates the
- * L3VNI with an SVI, or moves the SVI or the L3VNI to a VRF, calls it.
+ * after the SVI was seen in the L3VNI's VRF. Each look calls it.
  */
 extern void zl3vni_svi_vrf_check(struct zebra_l3vni *zl3vni);
 
@@ -280,19 +262,6 @@ static inline vrf_id_t zl3vni_vrf_id(struct zebra_l3vni *zl3vni)
 	return zl3vni->vrf_id;
 }
 
-static inline void zl3vni_get_svi_rmac(struct zebra_l3vni *zl3vni,
-				       struct ethaddr *rmac)
-{
-	if (!zl3vni)
-		return;
-
-	if (!is_l3vni_oper_up(zl3vni))
-		return;
-
-	if (zl3vni->binding->svi_if && if_is_operative(zl3vni->binding->svi_if))
-		memcpy(rmac->octet, zl3vni->binding->svi_if->hw_addr, ETH_ALEN);
-}
-
 
 /* context for neigh hash walk - update l3vni and rmac */
 struct neigh_l3info_walk_ctx {
@@ -309,14 +278,10 @@ struct nh_walk_ctx {
 };
 
 extern struct zebra_l3vni *zl3vni_from_vrf(vrf_id_t vrf_id);
-extern struct interface *zl3vni_map_to_vxlan_if(struct zebra_l3vni *zl3vni);
 extern struct zebra_neigh *zl3vni_nh_lookup(struct zebra_l3vni *zl3vni, const struct ipaddr *ip);
-extern struct interface *zl3vni_map_to_svi_if(struct zebra_l3vni *zl3vni);
-extern struct interface *zl3vni_map_to_mac_vlan_if(struct zebra_l3vni *zl3vni);
 extern struct zebra_l3vni *zl3vni_lookup(vni_t vni);
 /* The remote router MAC of the L3VNI, NULL if it has none with this address */
 extern struct zebra_mac *zl3vni_rmac_lookup(struct zebra_l3vni *zl3vni, const struct ethaddr *rmac);
-extern vni_t vni_id_from_svi(struct interface *ifp, struct interface *br_if);
 
 /*
  * The device binding of an EVPN object, an L2VNI's zevpn and an L3VNI
@@ -332,7 +297,6 @@ extern vni_t vni_id_from_svi(struct interface *ifp, struct interface *br_if);
 extern bool zebra_vxlan_bound_via(const struct interface *bound, vni_t vni,
 				  const struct interface *br_if, vlanid_t vid);
 /* Maps the L3VNI to the SVI and the MAC-VLAN its bound device leads to now. */
-extern void zl3vni_device_map(struct zebra_l3vni *zl3vni);
 
 
 #ifdef __cplusplus
@@ -379,7 +343,5 @@ extern struct ipaddr zl3vni_rmac_row(const struct zebra_l3vni *zl3vni,
  * destination is another one for it is written.
  */
 extern void zl3vni_rmacs_source_changed(struct zebra_l3vni *zl3vni, const struct ipaddr *before);
-extern void zebra_vxlan_process_l3vni_oper_up(struct zebra_l3vni *zl3vni);
-extern void zebra_vxlan_process_l3vni_oper_down(struct zebra_l3vni *zl3vni);
 
 #endif /* _ZEBRA_VXLAN_PRIVATE_H */

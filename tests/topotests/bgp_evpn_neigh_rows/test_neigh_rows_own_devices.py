@@ -15,8 +15,8 @@ for it on vlan100. No row there has a mark of zebra's after the change.
 
 Before that VNI 200 is in the VLAN too, for a while and twice. zebra's table of
 the bridge's VLANs keeps the first VNI of a VLAN, and names none once that has
-left. VNI 100 has the VLAN all the same: a host in the VLAN is heard as one of
-its own.
+left. VNI 100 has the VLAN all the same: its rows are there, and a host in the
+VLAN is heard as one of its own.
 """
 
 import os
@@ -43,7 +43,15 @@ from irb_mh_common import (
     start,
 )
 from irb_edge_common import LEAF_LO, host_mac
-from neigh_rows_segment import VNI, check_no_mark, everybody_speaks
+from neigh_rows_common import check_rows
+from neigh_rows_segment import (
+    SVI,
+    SYNCHRONIZED,
+    VNI,
+    check_no_mark,
+    everybody_speaks,
+    hosts_rows,
+)
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
@@ -116,22 +124,39 @@ def host_comes(tgen):
     expect(learned, count=10)
 
 
-def test_host_in_a_vlan_that_has_had_two_vnis():
-    "The VNI that came first has left, and a host comes into the VLAN."
+def test_vlan_has_had_two_vnis():
+    "The VNI that came second has its rows after the first one has left."
     tgen = get_topogen()
     leaf1 = tgen.gears["leaf1"]
     expect(check_bgp_up, tgen, count=60)
     configure(tgen, 2)
     everybody_speaks(tgen)
+    want = dict(SYNCHRONIZED, **hosts_rows(tgen, "h2", "hx"))
     leaf1.cmd_raises("bridge vlan add vid %d dev bridge self" % OTHER_VLAN)
     vlan_of(leaf1, VNI, OTHER_VLAN)
     expect(check_no_mark, leaf1, count=20)
     vlan_of(leaf1, OTHER_VNI, VNI)
     vlan_of(leaf1, VNI, VNI)
-    for vlan in (OTHER_VNI, VNI, OTHER_VNI):
+    for vlan in (OTHER_VNI, VNI):
         vlan_of(leaf1, OTHER_VNI, vlan)
+    # a host comes and is silent from then on
     host_comes(tgen)
-    expect(mac_type, leaf1, host_mac(tgen.gears["h1"]), "local", count=10)
+    vlan_of(leaf1, OTHER_VNI, OTHER_VNI)
+    expect(check_rows, leaf1, want, SVI, count=20)
+    expect(mac_type, leaf1, host_mac(tgen.gears["h1"]), "local", count=20)
+
+
+def test_host_in_a_vlan_that_has_had_two_vnis():
+    "Behind the case before: the host goes, and comes back."
+    tgen = get_topogen()
+    leaf1, h1 = tgen.gears["leaf1"], tgen.gears["h1"]
+    port, mac = HOSTS["h1"]["port"], host_mac(h1)
+    h1.cmd_raises("ip link set h1-eth0 down")
+    leaf1.cmd("bridge fdb del %s dev %s master vlan %d" % (mac, port, VNI))
+    expect(mac_type, leaf1, mac, None, count=10)
+    h1.cmd_raises("ip link set h1-eth0 up")
+    host_comes(tgen)
+    expect(mac_type, leaf1, mac, "local", count=10)
 
 
 def test_vni_gets_another_vlan():

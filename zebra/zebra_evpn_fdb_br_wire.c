@@ -730,7 +730,7 @@ void zfdb_br_send_first(vni_t vni, const struct ethaddr *mac)
 		zfdb_br_table_send_first(table, &key);
 }
 
-void zfdb_br_kick_vlan(const struct interface *br_if, vlanid_t vlan)
+void zfdb_br_kick_vlan_rows(const struct interface *br_if, vlanid_t vlan)
 {
 	struct zfdb_table *table = table_get();
 	struct zfdb_key key = key_of(br_if, vlan, NULL);
@@ -837,6 +837,29 @@ static void kick_all_of(const struct zevpn_binding *binding, void *arg)
 	facts = zevpn_l2_dev_facts(binding->inst.l2);
 	if (facts.gap == ZEVPN_GAP_NONE)
 		zfdb_read_hosts(br_if, facts.fdb_vid);
+}
+
+/*
+ * When a VLAN changes from one VNI to another, the instance that has the VLAN
+ * afterwards gets its MAC and neighbor rows and hears the VLAN's hosts, without
+ * a route having to change. No promise for the time in which two VNIs share it.
+ */
+void zfdb_br_kick_vlan(struct interface *br_if, vlanid_t vlan)
+{
+	struct zfdb_br_speakers has = {};
+	const struct interface *svi;
+
+	zfdb_br_kick_vlan_rows(br_if, vlan);
+	if (br_if && br_if->info)
+		has = zfdb_br_speakers(br_if, vlan);
+	if (has.l3)
+		kick_all_of(has.l3->binding, br_if);
+	if (!has.l2)
+		return;
+	kick_all_of(has.l2->binding, br_if);
+	svi = zvni_map_to_svi(vlan, br_if);
+	if (svi && !zebra_evpn_full_read_ahead())
+		dplane_neigh_read_for_vlan(zebra_ns_get(), svi);
 }
 
 void zfdb_br_filtering_switched(struct interface *br_if)

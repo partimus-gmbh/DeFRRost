@@ -101,7 +101,7 @@ void zebra_evpn_print(struct zebra_evpn *zevpn, void **ctxt)
 			vty_out(vty, " VxLAN interface: unknown\n");
 		else
 			json_object_string_add(json, "vxlanInterface", "unknown");
-		zevpn_ep_show(zevpn->binding, zl3vni_down_reason2str(ZL3VNI_NO_VXLAN_DEVICE), vty,
+		zevpn_ep_show(zevpn->binding, zevpn_l3_word_name(ZEVPN_L3_NO_VXLAN_DEVICE), vty,
 			      json);
 		return;
 	}
@@ -578,66 +578,6 @@ struct zebra_evpn *zebra_evpn_from_svi(struct interface *ifp,
 	zebra_l2_bridge_port_walk(br_if, zebra_evpn_from_svi_port, &in_param);
 
 	return in_param.zevpn;
-}
-
-static int zvni_map_to_macvlan_ns(struct interface *tmp_if, void *_in_param)
-{
-	struct zebra_from_svi_param *in_param = _in_param;
-	struct zebra_if *zif;
-
-	assert(in_param);
-
-	/* Identify corresponding VLAN interface. */
-
-	/* Check oper status of the SVI. */
-	if (!tmp_if || !if_is_operative(tmp_if))
-		goto done;
-
-	zif = tmp_if->info;
-	if (!zif || zif->zif_type != ZEBRA_IF_MACVLAN)
-		goto done;
-
-	/* one in another VRF than the SVI is another tenant's */
-	if (zif->link == in_param->svi_if && tmp_if->vrf == in_param->svi_if->vrf) {
-		in_param->ret_ifp = tmp_if;
-		return ZNS_WALK_STOP;
-	}
-
-done:
-	return ZNS_WALK_CONTINUE;
-}
-
-/* Map to MAC-VLAN interface corresponding to specified SVI interface: one
- * that is up and in the SVI's VRF.
- */
-struct interface *zebra_evpn_map_to_macvlan(struct interface *br_if,
-					    struct interface *svi_if)
-{
-	struct zebra_if *zif;
-	struct zebra_from_svi_param in_param = {};
-
-	/* Defensive check, caller expected to invoke only with valid bridge. */
-	if (!br_if)
-		return NULL;
-
-	if (!svi_if) {
-		if (IS_ZEBRA_DEBUG_VXLAN)
-			zlog_debug("%s: svi_if is not passed.", __func__);
-		return NULL;
-	}
-
-	/* Determine if bridge is VLAN-aware or not */
-	zif = br_if->info;
-	assert(zif);
-
-	in_param.vid = 0;
-	in_param.br_if = br_if;
-	in_param.zif = NULL;
-	in_param.svi_if = svi_if;
-
-	/* Identify corresponding VLAN interface. */
-	zebra_ns_ifp_walk_all(zvni_map_to_macvlan_ns, &in_param);
-	return in_param.ret_ifp;
 }
 
 /*

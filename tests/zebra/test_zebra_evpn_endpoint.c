@@ -2380,6 +2380,56 @@ static void decide_check(const char *name)
 	broken = NULL;
 }
 
+#define CHAIN_STEPS 200000
+
+/*
+ * Whichever record changes next, by a random walk over five links: if the state of
+ * the lower link or the VRF is another one behind it, the chain of before has it
+ */
+static void chains(void)
+{
+	static const enum zebra_iftype kinds[] = { ZEBRA_IF_OTHER, ZEBRA_IF_BOND, ZEBRA_IF_BRIDGE,
+						   ZEBRA_IF_VRF };
+	static const enum zebra_slave_iftype slaves[] = { ZEBRA_IF_SLAVE_NONE, ZEBRA_IF_SLAVE_BOND,
+							  ZEBRA_IF_SLAVE_BRIDGE,
+							  ZEBRA_IF_SLAVE_VRF };
+	const struct zevpn_ep_facts facts = facts_l2();
+	struct zevpn_ep before, after;
+	unsigned int differ = 0;
+	uint32_t random = 1;
+
+	memset(records, 0, sizeof(records));
+	record_new(DEV, ZEBRA_IF_VXLAN);
+	records[DEV].link_state = ZEVPN_LINK_INDEX;
+	records[DEV].link = LINK;
+	before = decide(&facts);
+	for (unsigned int step = 0; step < CHAIN_STEPS; step++) {
+		ifindex_t changes, master;
+		unsigned int kind;
+
+		random = random * 1103515245 + 12345;
+		changes = LINK + (random >> 8) % 5;
+		master = LINK + (random >> 12) % 5;
+		kind = (random >> 16) % 4;
+		if ((random >> 20) % 4 == 0) {
+			records[changes].ifindex = 0;
+		} else {
+			record_new(changes, kinds[(random >> 18) % 4]);
+			if (kind)
+				attach(changes, slaves[kind], master);
+		}
+		after = decide(&facts);
+		if (before.link_state != after.link_state || before.vrf_known != after.vrf_known ||
+		    before.vrf != after.vrf) {
+			differ++;
+			must("the chain has the link whose change counts",
+			     zevpn_ep_chain_has(&before.chain, changes));
+		}
+		before = after;
+	}
+	must("the walk changes the endpoint", differ > CHAIN_STEPS / 100);
+}
+
 static void endpoint_of_now(void)
 {
 	char name[256];
@@ -2391,6 +2441,8 @@ static void endpoint_of_now(void)
 	decide_check("endpoint: the VRF of the lower link and the declaration");
 	decide_without();
 	decide_check("endpoint: no device, no record, another kind");
+	chains();
+	decide_check("endpoint: the chain names each link that its VRF follows from");
 	settled_table();
 	decide_check("bridge: settled when the record, the interface and the instance name one");
 	fprintf(stderr, "look: %u cases\n", looks());
