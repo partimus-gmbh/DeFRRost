@@ -47,6 +47,10 @@ CASES = [
     "a remote MAC read back from the kernel is there",
     "a remote MAC read back from the kernel and not sent goes",
     "a remote MAC sent after the start stays",
+    "bgpd's restart sweeps what it imported from the default VRF",
+    "the same where EVPN went off while bgpd was away",
+    "bgpd's restart sweeps what it imported from another underlay",
+    "not where EVPN went off while bgpd was away: the sweep of that VRF does nothing",
 ]
 
 for case in CASES:

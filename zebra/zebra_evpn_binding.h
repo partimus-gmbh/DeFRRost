@@ -28,7 +28,7 @@ extern "C" {
  * became unmapped, and for an L2 binding each change of what its pull
  * answers (its first gap and its tuple) from the value it last settled
  * on, whatever wrote the facts. The selection keeps the value taken at
- * each change of the source of the pulls: the effective EVPN table and
+ * each change of the source of the pulls: the selection of the EVPN VRF and
  * whether EVPN is on. An answer is the greater of the answered binding's
  * and the selection's value, or the selection's with no live binding or
  * with EVPN off. A binding's end takes no value.
@@ -47,9 +47,9 @@ struct zevpn_l2_value {
 	struct zevpn_tuple tuple;
 };
 
-/* Where the pulls answer from: the effective EVPN table, EVPN on or off */
+/* Where the pulls answer from: the number of the selection, EVPN on or off */
 struct zevpn_source {
-	const void *table;
+	uint64_t selection;
 	bool on;
 };
 
@@ -131,8 +131,6 @@ struct zevpn_end_facts {
 	enum zevpn_end_ref macvlan;
 	/* its VNI is v (ZEVPN_END_VNI) */
 	bool vni_match;
-	/* L2: the table that holds it is the selected one */
-	bool selected;
 };
 
 enum zevpn_end_action {
@@ -147,12 +145,8 @@ enum zevpn_end_action {
 
 struct zevpn_end_answer {
 	enum zevpn_end_action action;
-	/* end: tell bgpd the VNI's delete */
-	bool vni_delete;
 	/* end: uninstall its neighbors, MACs and VTEPs from the kernel */
 	bool uninstall;
-	/* end: run after every end not answered last in the same event */
-	bool last;
 	/* clear: the fields, the bridge with its VLAN */
 	bool clear_vxlan;
 	bool clear_bridge;

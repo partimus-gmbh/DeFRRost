@@ -17,7 +17,8 @@
 
 #include "zebra/zserv.h" /* ZAPI_HANDLER_ARGS */
 #include "zebra/zebra_vrf.h"
-#include "zebra/zebra_router.h" /* zebra_vrf_get_evpn */
+#include "zebra/zebra_evpn_domain.h" /* zebra_vrf_get_evpn */
+#include "zebra/zebra_router.h"
 /* struct zebra_evpn_decl */
 #include "zebra/zebra_services.h"
 #include "zebra/zebra_services_resolve.h"
@@ -40,14 +41,6 @@ struct zebra_vxlan_if_update_ctx;
  * message names its VRF: on, and that VRF is the EVPN VRF.
  */
 extern bool zebra_evpn_on(void);
-/*
- * The number of the selection: another one with every EVPN VRF that is
- * selected and with every end of one. What bgpd tells of remote ends
- * belongs to the selection it is told under. All of it that zebra holds
- * goes when that ends, so what is still queued then is dropped by its
- * number (process_subq_evpn()).
- */
-extern uint64_t zebra_evpn_selection_number(void);
 /* bgpd stated the model mode: what frr-services declares is applied */
 extern bool zebra_evpn_model_mode(void);
 /* the VRF name of the underlay that is applied: in model mode with a domain declared, else NULL */
@@ -100,45 +93,15 @@ static inline bool is_evpn_enabled(void)
  */
 extern bool zebra_evpn_vni_admitted(vni_t vni);
 
-/* A bridge domain's VNI as frr-services declares it, with what zebra applies of it. */
-struct zebra_evpn_bd_decl {
-	vni_t vni;
-	/*
-	 * "vpls <name> vrf <tenant>", "vpls <name>" without a tenant: a new
-	 * owner of the VNI retires and re-admits it
-	 */
-	char owner[160];
-	bool flood_disable; /* resolved flooding: disable */
-	bool subnet;	    /* advertise-subnet-prefix-route */
-	/*
-	 * the Linux VRF of the tenant, the only one its subnets are announced
-	 * for, "" without a tenant: they are announced for none
-	 */
-	char vrf[VRF_NAMSIZ + 1];
-};
-
 /*
- * What frr-services declares, from the whole tree of a commit
- * (zebra_services.c, once per transaction), stored in every mode, applied
- * in model mode:
- * - domain, enabled: a domain (EVPN on), its vxlan admin-state enable
- *   (the VNIs and L3VNIs admitted);
- * - bds: the bridge domains' VNIs, a darr sorted by VNI without
- *   duplicates; their flooding and subnet advertisement;
- * - l3vnis: the l3vpns' L3VNIs, for the log: the L3 instances follow the
- *   inventory (zevpn_inventory_applied());
+ * What frr-services declares beside the domain and its instances
+ * (zebra_evpn_domain.h), from the whole tree of a commit (zebra_services.c,
+ * once per transaction), stored in every mode, applied in model mode:
  * - dad: the domain's duplicate address detection, as one set;
  * - mode_owned: the first path only a model bgpd's mode applies (logged
  *   as ignored while the mode is unset), "" if none.
- * The callee takes the darr bds and sets it NULL.
  */
 struct zebra_evpn_decl {
-	bool domain;
-	bool enabled;
-	/* the VRF of the domain's underlay l3vpn, the EVPN VRF */
-	char underlay_vrf[VRF_NAMSIZ];
-	struct zebra_evpn_bd_decl *bds;
-	struct zsvc_l3vni *l3vnis;
 	struct zsvc_dad dad;
 	/* the path of the domain's DAD set, with the domain's key */
 	char dad_path[XPATH_MAXLEN];
@@ -198,8 +161,10 @@ extern void zebra_vxlan_dad_apply(struct zebra_vrf *zvrf, bool detect, uint32_t 
 static inline int
 is_vxlan_flooding_head_end(void)
 {
-	struct zebra_vrf *zvrf = zebra_vrf_get_evpn();
-	return (zvrf->vxlan_flood_ctrl == VXLAN_FLOOD_HEAD_END_REPL);
+	const struct zebra_vrf *zvrf = zebra_vrf_get_evpn();
+
+	/* the one value anybody writes */
+	return !zvrf || zvrf->vxlan_flood_ctrl == VXLAN_FLOOD_HEAD_END_REPL;
 }
 
 /* VxLAN interface change flags of interest. */
@@ -252,54 +217,28 @@ extern void zebra_vxlan_print_evpn(struct vty *vty, bool uj);
 extern void zebra_vxlan_print_specific_rmac_l3vni(struct vty *vty, vni_t l3vni,
 						  struct ethaddr *rmac,
 						  bool use_json);
-extern void zebra_vxlan_print_macs_vni(struct vty *vty, struct zebra_vrf *zvrf,
-				       vni_t vni, bool use_json, bool detail);
-extern void zebra_vxlan_print_macs_all_vni(struct vty *vty,
-					   struct zebra_vrf *zvrf,
-					   bool print_dup,
-					   bool use_json);
-extern void zebra_vxlan_print_macs_all_vni_detail(struct vty *vty,
-						  struct zebra_vrf *zvrf,
-						  bool print_dup,
-						  bool use_json);
-extern void zebra_vxlan_print_macs_all_vni_vtep(struct vty *vty, struct zebra_vrf *zvrf,
-						struct ipaddr *vtep_ip, bool use_json);
-extern void zebra_vxlan_print_specific_mac_vni(struct vty *vty,
-					       struct zebra_vrf *zvrf,
-					       vni_t vni, struct ethaddr *mac,
+extern void zebra_vxlan_print_macs_vni(struct vty *vty, vni_t vni, bool use_json, bool detail);
+extern void zebra_vxlan_print_macs_all_vni(struct vty *vty, bool print_dup, bool use_json);
+extern void zebra_vxlan_print_macs_all_vni_detail(struct vty *vty, bool print_dup, bool use_json);
+extern void zebra_vxlan_print_macs_all_vni_vtep(struct vty *vty, struct ipaddr *vtep_ip,
+						bool use_json);
+extern void zebra_vxlan_print_specific_mac_vni(struct vty *vty, vni_t vni, struct ethaddr *mac,
 					       bool use_json);
-extern void zebra_vxlan_print_macs_vni_vtep(struct vty *vty, struct zebra_vrf *zvrf, vni_t vni,
-					    struct ipaddr *vtep_ip, bool use_json);
-extern void zebra_vxlan_print_macs_vni_dad(struct vty *vty,
-					   struct zebra_vrf *zvrf, vni_t vni,
-					   bool use_json);
-extern void zebra_vxlan_print_neigh_vni(struct vty *vty, struct zebra_vrf *zvrf,
-					vni_t vni, bool use_json);
-extern void zebra_vxlan_print_neigh_all_vni(struct vty *vty,
-					    struct zebra_vrf *zvrf,
-					    bool print_dup,
+extern void zebra_vxlan_print_macs_vni_vtep(struct vty *vty, vni_t vni, struct ipaddr *vtep_ip,
 					    bool use_json);
-extern void zebra_vxlan_print_neigh_all_vni_detail(struct vty *vty,
-						   struct zebra_vrf *zvrf,
-						   bool print_dup,
-						   bool use_json);
-extern void zebra_vxlan_print_specific_neigh_vni(struct vty *vty,
-						 struct zebra_vrf *zvrf,
-						 vni_t vni, struct ipaddr *ip,
+extern void zebra_vxlan_print_macs_vni_dad(struct vty *vty, vni_t vni, bool use_json);
+extern void zebra_vxlan_print_neigh_vni(struct vty *vty, vni_t vni, bool use_json);
+extern void zebra_vxlan_print_neigh_all_vni(struct vty *vty, bool print_dup, bool use_json);
+extern void zebra_vxlan_print_neigh_all_vni_detail(struct vty *vty, bool print_dup, bool use_json);
+extern void zebra_vxlan_print_specific_neigh_vni(struct vty *vty, vni_t vni, struct ipaddr *ip,
 						 bool use_json);
-extern void zebra_vxlan_print_neigh_vni_vtep(struct vty *vty, struct zebra_vrf *zvrf, vni_t vni,
-					     struct ipaddr *vtep_ip, bool use_json);
-extern void zebra_vxlan_print_neigh_vni_dad(struct vty *vty,
-					struct zebra_vrf *zvrf, vni_t vni,
-					bool use_json);
-extern void zebra_vxlan_print_vni(struct vty *vty, struct zebra_vrf *zvrf,
-				  vni_t vni, bool use_json,
+extern void zebra_vxlan_print_neigh_vni_vtep(struct vty *vty, vni_t vni, struct ipaddr *vtep_ip,
+					     bool use_json);
+extern void zebra_vxlan_print_neigh_vni_dad(struct vty *vty, vni_t vni, bool use_json);
+extern void zebra_vxlan_print_vni(struct vty *vty, vni_t vni, bool use_json,
 				  json_object *json_array);
-extern void zebra_vxlan_print_vnis(struct vty *vty, struct zebra_vrf *zvrf,
-				   bool use_json);
-extern void zebra_vxlan_print_vnis_detail(struct vty *vty,
-					  struct zebra_vrf *zvrf,
-					  bool use_json);
+extern void zebra_vxlan_print_vnis(struct vty *vty, bool use_json);
+extern void zebra_vxlan_print_vnis_detail(struct vty *vty, bool use_json);
 extern void zebra_vxlan_print_rmacs_l3vni(struct vty *vty, vni_t vni,
 					  bool use_json);
 extern void zebra_vxlan_print_rmacs_all_l3vni(struct vty *vty, bool use_json);

@@ -154,11 +154,6 @@ struct zebra_router {
 	_Atomic uint32_t packets_to_process;
 
 
-	/*
-	 * The EVPN instance, if any
-	 */
-	struct zebra_vrf *evpn_vrf;
-
 	struct zebra_architectural_values zav;
 	bool gr_stale_cleanup_time_recorded;
 	bool gr_update_pending_time_recorded;
@@ -243,21 +238,6 @@ extern void zebra_router_sweep_nhgs(void);
 extern void zebra_router_show_table_summary(struct vty *vty);
 
 extern uint32_t zebra_router_get_next_sequence(void);
-
-/*
- * The VRF whose tables EVPN reads and shows: the EVPN VRF, else the default
- * VRF's (empty) ones. Whether and where EVPN runs is zrouter.evpn_vrf alone,
- * NULL while none.
- */
-static inline vrf_id_t zebra_vrf_get_evpn_id(void)
-{
-	return zrouter.evpn_vrf ? zvrf_id(zrouter.evpn_vrf) : VRF_DEFAULT;
-}
-static inline struct zebra_vrf *zebra_vrf_get_evpn(void)
-{
-	return zrouter.evpn_vrf ? zrouter.evpn_vrf
-			        : zebra_vrf_lookup_by_id(VRF_DEFAULT);
-}
 
 extern bool zebra_router_notify_on_ack(void);
 /* Another program may change or delete a route FRR installed. */

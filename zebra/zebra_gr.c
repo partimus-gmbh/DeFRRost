@@ -514,6 +514,19 @@ static bool zebra_gr_enabled_for_vrf(struct zebra_gr_afi_clean *gac, vrf_id_t vr
 	return false;
 }
 
+/*
+ * The VRF whose L2VPN sweep is that of the EVPN state: the EVPN VRF. While
+ * EVPN is off the default VRF: a sweep that was scheduled for it still takes
+ * the routes that were imported under it. One scheduled for another
+ * underlay does nothing then.
+ */
+static struct zebra_vrf *zebra_gr_evpn_vrf(void)
+{
+	struct zebra_vrf *zvrf = zebra_vrf_get_evpn();
+
+	return zvrf ? zvrf : zebra_vrf_lookup_by_id(VRF_DEFAULT);
+}
+
 /* Cleans up stale ipv4 and ipv6 unicast routes that
  * were imported from default EVPN VRF into GR disabled
  * destination VRF and installed in kernel in that
@@ -534,7 +547,7 @@ static void zebra_gr_cleanup_of_non_gr_vrf(struct zebra_gr_afi_clean *gac)
 		/*
 		 * Skip if this is default EVPN VRF
 		 */
-		if (zvrf == zebra_vrf_get_evpn())
+		if (zvrf == zebra_gr_evpn_vrf())
 			continue;
 
 		/*
@@ -714,7 +727,7 @@ static void zebra_gr_delete_stale_route_table_afi(struct event *event)
 
 	if (gac->afi == AFI_L2VPN) {
 		/* the EVPN state and its imports are its owner's to sweep */
-		if (zvrf == zebra_vrf_get_evpn() && zebra_evpn_owner(gac->proto, gac->instance)) {
+		if (zvrf == zebra_gr_evpn_vrf() && zebra_evpn_owner(gac->proto, gac->instance)) {
 			zebra_gr_cleanup_of_non_gr_vrf(gac);
 			zebra_evpn_stale_entries_cleanup(gac->update_pending_time);
 		}

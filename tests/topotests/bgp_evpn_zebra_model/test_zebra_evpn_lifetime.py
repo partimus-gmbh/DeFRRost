@@ -17,7 +17,7 @@ objects, with a model bgpd on r1:
 - a second device that carries a bound VNI takes it down as ambiguous,
   and its removal brings the VNI up on the first device again;
 - a commit that changes nothing zebra applies of EVPN
-  skips the reconcile.
+  sends bgpd nothing.
 
 r1 and r2 have traditional VXLAN devices for 100 and 200, r1 one for 300
 with the multicast group 239.1.1.30. r2 is a VTEP of a model bgpd that
@@ -83,7 +83,7 @@ BASE = {
 }
 SG = "zebra VxLAN multicast group"
 AMBIGUOUS = "VNI 100 is carried by"
-UNCHANGED = "the declared EVPN state is unchanged, no reconcile"
+DECLARED = "frr-services: domain declared, underlay VRF"
 
 
 @pytest.fixture(scope="module")
@@ -253,11 +253,20 @@ def test_second_device_takes_the_vni_down(tgen):
     expect(check_l2_vnis, r1, [100])
 
 
-def test_unchanged_set_skips_the_reconcile(tgen):
+def evpn_messages(router):
+    "The EVPN messages zebra sent to bgpd's asynchronous session, by kind."
+    sessions = strict_json(router, "show zebra client json")["bgp"]
+    return next(s["evpn"] for s in sessions if s["asynchronous"])
+
+
+def test_unchanged_set_sends_nothing(tgen):
     """A commit of a node-level community setting changes nothing zebra
-    applies of EVPN: no reconcile (said in zebra's debug log). A commit
-    that declares bd200 reconciles: 200 admitted, nothing said."""
+    applies of EVPN: zebra takes the declaration (said in its debug log) and
+    tells bgpd nothing. A commit that declares bd200: 200 admitted, one
+    VNI_ADD, and one more for each request bgpd makes for it (it asks where
+    zebra's add was there before its own object)."""
     r1 = tgen.gears["r1"]
+    before = evpn_messages(r1)
     at = log_length(r1)
     edit_ok(
         r1,
@@ -269,11 +278,23 @@ def test_unchanged_set_skips_the_reconcile(tgen):
             }
         },
     )
-    expect(check_log, r1, UNCHANGED, 1, at)
+    expect(check_log, r1, DECLARED, 1, at)
+    after = evpn_messages(r1)
+    assert after == before, f"r1: EVPN messages {after}, not {before}"
     at = log_length(r1)
     edits_ok(r1, vrf_edits("merge", services((100, 200))))
     expect(check_l2_vnis, r1, [100, 200])
-    assert check_log(r1, UNCHANGED, 0, at) is None, check_log(r1, UNCHANGED, 0, at)
+
+    def check_adds():
+        asked = log_count(r1, "Recv EVPN_REPLAY scope l2vni VNI 200", at)
+        after = evpn_messages(r1)["vni"]
+        want = {
+            "add": before["vni"]["add"] + 1 + asked,
+            "delete": before["vni"]["delete"],
+        }
+        return None if after == want else f"r1: VNI messages {after}, not {want}"
+
+    expect(check_adds)
 
 
 def test_memory_leaks(tgen):

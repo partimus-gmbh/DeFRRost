@@ -217,6 +217,7 @@ tests_zebra_test_zebra_services_rules_LDADD = $(ALL_TESTS_LDADD) $(LIBYANG_LIBS)
 tests_zebra_test_zebra_services_rules_SOURCES = \
 	tests/zebra/test_zebra_services_rules.c \
 	zebra/zebra_services_model.c \
+	zebra/zebra_services_resolve.c \
 	# end
 # the schema the rules read, as mgmtd and zebra embed it
 nodist_tests_zebra_test_zebra_services_rules_SOURCES = \
@@ -244,6 +245,7 @@ tests_zebra_test_zebra_router_rules_SOURCES = \
 	tests/zebra/test_zebra_router_rules.c \
 	zebra/zebra_router_model.c \
 	zebra/zebra_services_model.c \
+	zebra/zebra_services_resolve.c \
 	zebra/zebra_vrf_settings.c \
 	# end
 # the schemas, as mgmtd embeds them
@@ -481,6 +483,28 @@ tests_zebra_test_zebra_evpn_adapter_LDADD = \
 tests_zebra_test_zebra_evpn_adapter_SOURCES = tests/zebra/test_zebra_evpn_adapter.c
 EXTRA_DIST += \
 	tests/zebra/test_zebra_evpn_adapter.py \
+	# end
+# which L2 instances zebra holds, by the declaration, the underlay VRF and the devices
+if ZEBRA
+check_PROGRAMS += tests/zebra/test_zebra_evpn_l2
+endif
+tests_zebra_test_zebra_evpn_l2_CFLAGS = $(TESTS_CFLAGS)
+tests_zebra_test_zebra_evpn_l2_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_zebra_test_zebra_evpn_l2_LDFLAGS = $(AM_LDFLAGS) -Wl,--wrap=zserv_send_message \
+	-Wl,--wrap=zebra_evpn_add -Wl,--wrap=zebra_evpn_del \
+	-Wl,--wrap=dplane_fdb_read -Wl,--wrap=dplane_neigh_read \
+	-Wl,--wrap=dplane_ctx_get_evpn_replay_read -Wl,--wrap=zebra_nhg_svd_changed
+tests_zebra_test_zebra_evpn_l2_LDADD = \
+	$(filter-out zebra/main.$(OBJEXT),$(am_zebra_zebra_OBJECTS)) \
+	$(nodist_zebra_zebra_OBJECTS) $(zebra_zebra_LDADD) -ldl
+tests_zebra_test_zebra_evpn_l2_SOURCES = \
+	tests/zebra/test_zebra_evpn_l2.c \
+	tests/zebra/test_zebra_evpn_l2.h \
+	tests/zebra/test_zebra_evpn_bgpd.c \
+	tests/zebra/test_zebra_evpn_bgpd.h \
+	# end
+EXTRA_DIST += \
+	tests/zebra/test_zebra_evpn_l2.py \
 	# end
 # which bridge domain is routed, by its tenant, its SVI and the setting of its subnets
 if ZEBRA

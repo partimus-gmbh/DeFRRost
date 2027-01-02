@@ -587,6 +587,14 @@ underlay's BGP instance ends (EVPN is off until it comes back) and when its
 VRF is deleted from the kernel (EVPN is off in zebra until a VRF of the name
 is created again).
 
+A domain is known by its name. A commit that renames it removes one domain
+and adds another: each VNI of its bridge domains and each of its L3VNIs goes
+down and comes up once. On the router that is renamed the MACs, neighbors
+and VTEPs learned from its peers are deleted from the kernel and installed
+again, which interrupts its traffic to them. In a test with two bridge
+domains and one peer these entries were gone for about 50 milliseconds. More
+VNIs and routes take longer, so rename a domain in a maintenance window.
+
 In this example the underlay is the VRF ``underlay``, the bridge domain
 ``bd100`` has no SVI:
 
@@ -3405,10 +3413,9 @@ with optional ``json`` and ``json brief``) is documented in the BGP chapter,
    whose ``vrf`` has the new name. A VRF that is
    not found by its ID is also named once in a warning in zebra's log.
    Beside it: the mode, the transport's admin-state, the underlay VRF, whether bgpd is connected, and the EVPN
-   VRF (``evpnVrf``): ``none`` (zebra then reads the default VRF's
-   tables), ``not listed`` (zebra holds an EVPN VRF that is in no VRF list,
-   the domain's state is then ``unknown``), or the VRF that holds it, with
-   its ID and whether it is the underlay.
+   VRF (``evpnVrf``): ``none``, ``not listed`` (zebra holds an EVPN VRF that
+   is in no VRF list, the domain's state is then ``unknown``), or the VRF
+   that holds it, with its ID and whether it is the underlay.
 
    Each declared instance (``instances``) is listed by its kind (``L2``, a
    vpls in the domain with a VNI, or ``L3``, a vrf entry's L3VNI), domain and
@@ -3422,7 +3429,7 @@ with optional ``json`` and ``json brief``) is documented in the BGP chapter,
    ``transport disabled``, then for an L2 instance ``not admitted``, ``no
    carrier`` (no VXLAN device carries the VNI), ``several carriers`` (with
    their count), ``sole carrier linked in another namespace``, ``no EVPN
-   VRF``, ``no instance in the selected table``, ``carrier down``,
+   VRF``, ``no instance``, ``carrier down``,
    ``carrier not a bridge port``, ``no access VLAN`` (the carrier's bridge
    filters VLANs and the VNI has no VLAN on the port, zebra then withdraws
    the instance), and for an L3 instance ``Linux VRF not active``, ``Linux
@@ -3432,11 +3439,8 @@ with optional ``json`` and ``json brief``) is documented in the BGP chapter,
    ``readyForBgp`` (the instance's ready flag as it holds it) and
    ``tenantVrf``: ``not compared`` without a tenant, an instance or a tenant
    VRF with an ID, else ``same`` or ``different`` for the VRF the instance
-   holds (``instanceVrf``, the default VRF without an SVI).
-
-   ``strays`` lists the instances zebra holds that no entry declares
-   (``undeclared``) or, for L2, that sit in another table than the EVPN
-   VRF's (``outsideEvpnVrf``), with their VNI and VRF.
+   holds (``instanceVrf``, the default VRF without an SVI). zebra holds no
+   instance that is not listed here.
 
 .. clicmd:: show evpn device [json]
 

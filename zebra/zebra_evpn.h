@@ -29,7 +29,6 @@ extern "C" {
 struct zebra_evpn_show {
 	struct vty *vty;
 	json_object *json;
-	struct zebra_vrf *zvrf;
 	bool use_json;
 };
 
@@ -115,8 +114,9 @@ struct l2vni_walk_ctx {
 };
 
 void zebra_evpn_print(struct zebra_evpn *zevpn, void **ctxt);
-void zebra_evpn_print_hash(struct hash_bucket *bucket, void *ctxt[]);
-void zebra_evpn_print_hash_detail(struct hash_bucket *bucket, void *data);
+/* zevpn_l2_walk() of the shows of all VNIs: arg the vty and the json, struct zebra_evpn_show in detail */
+void zebra_evpn_print_one(struct zebra_evpn *zevpn, void *arg);
+void zebra_evpn_print_one_detail(struct zebra_evpn *zevpn, void *arg);
 /*
  * Bind an L2VNI to its SVI, NULL for none. The SVI decides the tenant VRF,
  * the L3VNI the VNI belongs to and the subnets advertise-subnet sends to
@@ -163,10 +163,7 @@ struct interface *zebra_evpn_map_to_macvlan(struct interface *br_if,
 void zebra_evpn_rem_mac_install_all(struct zebra_evpn *zevpn);
 void zebra_evpn_rem_mac_uninstall_all(struct zebra_evpn *zevpn);
 void zebra_evpn_read_mac_neigh(struct zebra_evpn *zevpn, struct interface *ifp);
-unsigned int zebra_evpn_hash_keymake(const void *p);
-bool zebra_evpn_hash_cmp(const void *p1, const void *p2);
 int zebra_evpn_list_cmp(void *p1, void *p2);
-void *zebra_evpn_alloc(void *p);
 struct zebra_evpn *zebra_evpn_lookup(vni_t vni);
 struct zebra_evpn *zebra_evpn_add(vni_t vni);
 int zebra_evpn_del(struct zebra_evpn *zevpn);
@@ -183,7 +180,13 @@ bool zebra_evpn_vlan_unmapped(const struct zebra_evpn *zevpn);
  * and a delete that names the access VLAN finds nothing.
  */
 vlanid_t zebra_evpn_fdb_vid(const struct zebra_evpn *zevpn);
-int zebra_evpn_send_add_to_client(struct zebra_evpn *zevpn);
+/*
+ * Tell BGP the EVPN, true if the message went out. The first time, which makes
+ * the EVPN announced (zebra_evpn_send_to_client_ok()), its local MACs and
+ * neighbors follow: until then no host of it goes to BGP. A caller that says
+ * an announced EVPN again and wants its hosts said again sends them itself.
+ */
+bool zebra_evpn_send_add_to_client(struct zebra_evpn *zevpn);
 int zebra_evpn_send_del_to_client(struct zebra_evpn *zevpn);
 struct zebra_vtep *zebra_evpn_vtep_find(struct zebra_evpn *zevpn, struct ipaddr *vtep_ip);
 struct zebra_vtep *zebra_evpn_vtep_add(struct zebra_evpn *zevpn, struct ipaddr *vtep_ip,
@@ -193,7 +196,7 @@ int zebra_evpn_vtep_del_all(struct zebra_evpn *zevpn, int uninstall,
 			    struct l2vni_walk_ctx *l2_wctx);
 int zebra_evpn_vtep_install(struct zebra_evpn *zevpn, struct zebra_vtep *zvtep);
 int zebra_evpn_vtep_uninstall(struct zebra_evpn *zevpn, struct ipaddr *vtep_ip);
-void zebra_evpn_handle_flooding_remote_vteps(struct hash_bucket *bucket, void *args[]);
+void zebra_evpn_handle_flooding_remote_vteps(struct zebra_evpn *zevpn);
 bool zebra_evpn_flooding_head_end(const struct zebra_evpn *zevpn);
 void zebra_evpn_rem_macip_add(vni_t vni, const struct ethaddr *macaddr, uint16_t ipa_len,
 			      const struct ipaddr *ipaddr, uint8_t flags, uint8_t arp_nd,
@@ -214,7 +217,7 @@ void zebra_evpn_rem_macip_install(struct zebra_evpn *zevpn, const struct ethaddr
 void zebra_evpn_rem_macip_uninstall(struct zebra_evpn *zevpn, const struct ethaddr *macaddr,
 				    uint16_t ipa_len, const struct ipaddr *ipaddr,
 				    const struct ipaddr *vtep_ip);
-void zebra_evpn_cfg_cleanup(struct hash_bucket *bucket, void *ctxt);
+void zebra_evpn_cfg_cleanup(struct zebra_evpn *zevpn, void *ctxt);
 
 #ifdef __cplusplus
 }

@@ -45,11 +45,16 @@ struct zevpn_l3_run {
 /* held, asked: the EVPN VRF selected and the one the declaration asks for, NULL for none */
 extern void zevpn_l3_run_plan(struct zevpn_l3_run *run, struct zebra_vrf *held,
 			      struct zebra_vrf *asked);
-/* whether the plan has an action */
-extern bool zevpn_l3_run_acts(const struct zevpn_l3_run *run);
 extern void zevpn_l3_run_ends(struct zevpn_l3_run *run);
 /* the set takes the entries' values too, also where the plan has no action; run ends */
 extern void zevpn_l3_run_starts(struct zevpn_l3_run *run);
+
+/*
+ * The full read's part: every instance whose VNI has one device zebra may
+ * use is mapped to it, and announced if it is up. carriers:
+ * zebra_vxlan_carriers_all().
+ */
+extern void zevpn_l3_replay(const struct zevpn_l2_carrier *carriers);
 
 /* zebra ends: every instance goes, without a message */
 extern void zevpn_l3_terminate(void);

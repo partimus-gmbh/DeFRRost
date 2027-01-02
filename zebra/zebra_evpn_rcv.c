@@ -17,6 +17,7 @@
 #include "zebra/debug.h"
 #include "zebra/zebra_errors.h"
 #include "zebra/zebra_evpn.h"
+#include "zebra/zebra_evpn_l2.h"
 #include "zebra/zebra_evpn_mac.h"
 #include "zebra/zebra_evpn_neigh.h"
 #include "zebra/zebra_evpn_rcv.h"
@@ -630,17 +631,14 @@ void zebra_evpn_rcv_owner_changed(struct zebra_evpn *zevpn, const struct ethaddr
 	darr_free(rs);
 }
 
-static void zebra_evpn_rcv_owner_changed_evpn(struct hash_bucket *bucket, void *arg)
+static void zebra_evpn_rcv_owner_changed_evpn(struct zebra_evpn *zevpn, void *arg)
 {
-	zebra_evpn_rcv_owner_changed(bucket->data, arg, NULL);
+	zebra_evpn_rcv_owner_changed(zevpn, arg, NULL);
 }
 
 static void zebra_evpn_rcv_owner_changed_all(const struct ethaddr *mac)
 {
-	struct zebra_vrf *zvrf = zebra_vrf_get_evpn();
-
-	if (zvrf && zvrf->evpn_table)
-		hash_iterate(zvrf->evpn_table, zebra_evpn_rcv_owner_changed_evpn, (void *)mac);
+	zevpn_l2_walk(zebra_evpn_rcv_owner_changed_evpn, (void *)mac);
 }
 
 /*
@@ -810,9 +808,8 @@ static void zebra_evpn_rcv_immutable_apply(struct zebra_evpn *zevpn)
 	darr_free(rs);
 }
 
-static void zebra_evpn_rcv_settings_reconcile_evpn(struct hash_bucket *bucket, void *arg)
+static void zebra_evpn_rcv_settings_reconcile_evpn(struct zebra_evpn *zevpn, void *arg)
 {
-	struct zebra_evpn *zevpn = bucket->data;
 	bool as_static = zsvc_vni_default_gateway_as_static(zevpn->vni);
 	bool router = zsvc_vni_arp_nd_default_router(zevpn->vni);
 	bool honor = zsvc_vni_arp_nd_honor_immutable(zevpn->vni);
@@ -834,10 +831,7 @@ static void zebra_evpn_rcv_settings_reconcile_evpn(struct hash_bucket *bucket, v
 
 void zebra_evpn_rcv_settings_reconcile(void)
 {
-	struct zebra_vrf *zvrf = zebra_vrf_get_evpn();
-
-	if (zvrf && zvrf->evpn_table)
-		hash_iterate(zvrf->evpn_table, zebra_evpn_rcv_settings_reconcile_evpn, NULL);
+	zevpn_l2_walk(zebra_evpn_rcv_settings_reconcile_evpn, NULL);
 }
 
 void zebra_evpn_rcv_local_claim(struct zebra_evpn *zevpn, const struct ethaddr *mac,

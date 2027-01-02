@@ -36,6 +36,7 @@
 #include "zebra/zebra_vxlan.h"
 #include "zebra/zebra_vxlan_private.h"
 #include "zebra/zebra_evpn.h"
+#include "zebra/zebra_evpn_l2.h"
 #include "zebra/zebra_evpn_mac.h"
 #include "zebra/zebra_router.h"
 #include "zebra/zebra_evpn_mh.h"
@@ -375,10 +376,8 @@ struct evpn_mh_show_ctx {
 	int detail;
 };
 
-static void zebra_evpn_es_evi_show_one_evpn_hash_cb(struct hash_bucket *bucket,
-		void *ctxt)
+static void zebra_evpn_es_evi_show_one_evpn_cb(struct zebra_evpn *zevpn, void *ctxt)
 {
-	struct zebra_evpn *zevpn = (struct zebra_evpn *)bucket->data;
 	struct evpn_mh_show_ctx *wctx = (struct evpn_mh_show_ctx *)ctxt;
 
 	zebra_evpn_es_evi_show_one_evpn(zevpn, wctx->vty,
@@ -388,10 +387,8 @@ static void zebra_evpn_es_evi_show_one_evpn_hash_cb(struct hash_bucket *bucket,
 void zebra_evpn_es_evi_show(struct vty *vty, bool uj, int detail)
 {
 	json_object *json_array = NULL;
-	struct zebra_vrf *zvrf;
 	struct evpn_mh_show_ctx wctx;
 
-	zvrf = zebra_vrf_get_evpn();
 	if (uj)
 		json_array = json_object_new_array();
 
@@ -405,8 +402,7 @@ void zebra_evpn_es_evi_show(struct vty *vty, bool uj, int detail)
 		vty_out(vty, "%-8s %-30s %-4s\n", "VNI", "ESI", "Type");
 	}
 	/* Display all L2-VNIs */
-	hash_iterate(zvrf->evpn_table, zebra_evpn_es_evi_show_one_evpn_hash_cb,
-			&wctx);
+	zevpn_l2_walk(zebra_evpn_es_evi_show_one_evpn_cb, &wctx);
 
 	if (uj)
 		vty_json(vty, json_array);
@@ -2478,10 +2474,11 @@ static void zebra_evpn_mh_dup_addr_detect_off(void)
 	if (zmh_info->flags & ZEBRA_EVPN_MH_DUP_ADDR_DETECT_OFF)
 		return;
 
+	/* the settings are the EVPN VRF's: while EVPN is off nothing is detected, and nothing to clear */
 	zvrf = zebra_vrf_get_evpn();
-	old_detect = zebra_evpn_do_dup_addr_detect(zvrf);
+	old_detect = zvrf && zebra_evpn_do_dup_addr_detect(zvrf);
 	zmh_info->flags |= ZEBRA_EVPN_MH_DUP_ADDR_DETECT_OFF;
-	new_detect = zebra_evpn_do_dup_addr_detect(zvrf);
+	new_detect = zvrf && zebra_evpn_do_dup_addr_detect(zvrf);
 
 	if (old_detect && !new_detect) {
 		if (IS_ZEBRA_DEBUG_EVPN_MH_ES)
@@ -2965,8 +2962,8 @@ static int zebra_evpn_es_evi_send_to_client(struct zebra_evpn_es *es,
 	struct stream *s;
 
 	client = zserv_find_client(ZEBRA_ROUTE_BGP, 0);
-	/* BGP may not be running, nor hold this instance of the VNI. */
-	if (!client || !zevpn_bgp_holds(zevpn))
+	/* BGP may not be running. */
+	if (!client)
 		return 0;
 
 	s = stream_new(ZEBRA_SMALL_PACKET_SIZE);
@@ -3761,23 +3758,34 @@ void zebra_evpn_mh_print(struct vty *vty)
  * XXX: once single vxlan device model becomes available this will not be
  * necessary
  */
-/* called when a new vni is added or becomes oper up or becomes a bridge port */
+/*
+ * Whether an L2-VNI is "eligible" to be followed: bgpd has it and it has a
+ * local vtep-ip. Without one it gives the segments no originator, and none
+ * of them goes to bgpd.
+ */
+static bool zebra_evpn_es_may_be_base(struct zebra_evpn *zevpn, void *arg)
+{
+	return zebra_evpn_send_to_client_ok(zevpn) && !ipaddr_is_zero(&zevpn->local_vtep_ip);
+}
+
+/*
+ * called when a new vni is added or becomes oper up or becomes a bridge
+ * port, or its local vtep-ip is another one. A base that loses it gives way
+ * to another EVPN.
+ */
 void zebra_evpn_es_set_base_evpn(struct zebra_evpn *zevpn)
 {
 	struct listnode *node;
 	struct zebra_evpn_es *es;
 
-	if (zmh_info->es_base_evpn) {
-		if (zmh_info->es_base_evpn != zevpn) {
-			/* unrelated EVPN; ignore it */
-			return;
-		}
-		/* check if the local vtep-ip has changed */
-	} else {
-		/* check if the EVPN can be used as base EVPN */
-		if (!zebra_evpn_send_to_client_ok(zevpn))
-			return;
-
+	/* unrelated EVPN; ignore it */
+	if (zmh_info->es_base_evpn && zmh_info->es_base_evpn != zevpn)
+		return;
+	if (!zebra_evpn_es_may_be_base(zevpn, NULL)) {
+		zebra_evpn_es_clear_base_evpn(zevpn);
+		return;
+	}
+	if (!zmh_info->es_base_evpn) {
 		if (IS_ZEBRA_DEBUG_EVPN_MH_ES)
 			zlog_debug("es base vni set to %d",
 					zevpn->vni);
@@ -3809,8 +3817,13 @@ void zebra_evpn_es_set_base_evpn(struct zebra_evpn *zevpn)
 	}
 }
 
+static bool zebra_evpn_es_evpn_announced(struct zebra_evpn *zevpn, void *arg)
+{
+	return zebra_evpn_send_to_client_ok(zevpn);
+}
+
 /* called when a vni is removed or becomes oper down or is removed from a
- * bridge
+ * bridge, or lost its local vtep-ip
  */
 void zebra_evpn_es_clear_base_evpn(struct zebra_evpn *zevpn)
 {
@@ -3836,20 +3849,14 @@ void zebra_evpn_es_clear_base_evpn(struct zebra_evpn *zevpn)
 			zebra_evpn_es_re_eval_send_to_client(es,
 					true /* es_evi_re_reval */);
 		}
+		/*
+		 * Frames still go to the VNIs without an address, and no peer
+		 * hears of the segments any more: none stays blocked for one.
+		 */
+		if (zevpn_l2_find(zebra_evpn_es_evpn_announced, NULL))
+			for (ALL_LIST_ELEMENTS_RO(zmh_info->local_es_list, node, es))
+				zebra_evpn_es_run_df_election(es, __func__);
 	}
-}
-
-/* Locate an "eligible" L2-VNI to follow */
-static int zebra_evpn_es_get_one_base_evpn_cb(struct hash_bucket *b, void *data)
-{
-	struct zebra_evpn *zevpn = b->data;
-
-	zebra_evpn_es_set_base_evpn(zevpn);
-
-	if (zmh_info->es_base_evpn)
-		return HASHWALK_ABORT;
-
-	return HASHWALK_CONTINUE;
 }
 
 /* locate a base_evpn to follow for the purposes of common params like
@@ -3857,10 +3864,10 @@ static int zebra_evpn_es_get_one_base_evpn_cb(struct hash_bucket *b, void *data)
  */
 static void zebra_evpn_es_get_one_base_evpn(void)
 {
-	struct zebra_vrf *zvrf;
+	struct zebra_evpn *zevpn = zevpn_l2_find(zebra_evpn_es_may_be_base, NULL);
 
-	zvrf = zebra_vrf_get_evpn();
-	hash_walk(zvrf->evpn_table, zebra_evpn_es_get_one_base_evpn_cb, NULL);
+	if (zevpn)
+		zebra_evpn_es_set_base_evpn(zevpn);
 }
 
 /*****************************************************************************

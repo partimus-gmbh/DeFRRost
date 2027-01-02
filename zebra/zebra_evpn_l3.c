@@ -18,10 +18,12 @@
 #include "zebra/zebra_evpn.h"
 #include "zebra/zebra_evpn_adapter.h"
 #include "zebra/zebra_evpn_domain.h"
+#include "zebra/zebra_evpn_l2.h"
 #include "zebra/zebra_evpn_l3.h"
 #include "zebra/zebra_evpn_mh.h"
 #include "zebra/zebra_evpn_vxlan.h"
 #include "zebra/zebra_router.h"
+#include "zebra/zebra_trace.h"
 #include "zebra/zebra_vrf.h"
 #include "zebra/zebra_vxlan.h"
 #include "zebra/zebra_vxlan_if.h"
@@ -187,14 +189,8 @@ void zevpn_l3_run_plan(struct zevpn_l3_run *run, struct zebra_vrf *held, struct 
 	darr_free(vrfs);
 }
 
-bool zevpn_l3_run_acts(const struct zevpn_l3_run *run)
+static void zevpn_l3_member_add(struct zebra_evpn *zevpn, void *arg)
 {
-	return darr_len(run->plan.actions) != 0;
-}
-
-static void zevpn_l3_member_add(struct hash_bucket *bucket, void *arg)
-{
-	struct zebra_evpn *zevpn = bucket->data;
 	struct zebra_l3vni *zl3vni = arg;
 
 	if (zevpn->vrf_id == zl3vni->vrf_id && zebra_evpn_l3vni_member(zevpn))
@@ -223,7 +219,7 @@ static void zevpn_l3_gain(struct zevpn_l3_item *item, const struct zevpn_l3_acti
 	/* the plan's VRF is usable: its id leads to it */
 	assert(vrf && vrf == act->vrf.object && vrf->info);
 	zvrf = vrf->info;
-	assert(!zvrf->l3vni && zrouter.evpn_vrf == act->selection.object);
+	assert(!zvrf->l3vni && zebra_vrf_get_evpn() == act->selection.object);
 
 	/* a device that came while the instance was held may have mapped it */
 	zevpn_l3_device_clear(zl3vni);
@@ -248,7 +244,7 @@ static void zevpn_l3_gain(struct zevpn_l3_item *item, const struct zevpn_l3_acti
 			zl3vni_bridge_if_set(zl3vni, zif->brslave_info.br_if, true /* set */);
 	}
 
-	hash_iterate(zrouter.evpn_vrf->evpn_table, zevpn_l3_member_add, zl3vni);
+	zevpn_l2_walk(zevpn_l3_member_add, zl3vni);
 	if (is_l3vni_oper_up(zl3vni))
 		zebra_vxlan_process_l3vni_oper_up(zl3vni);
 }
@@ -348,6 +344,45 @@ void zevpn_l3_run_starts(struct zevpn_l3_run *run)
 		zevpn_l3_set[i].elem = run->plan.after[i];
 	zevpn_l3_plan_free(&run->plan);
 	zevpn_vrfs_refused_log();
+}
+
+/* An instance takes what its device has now, its SVI and the MAC-VLAN on it with it. */
+static void zevpn_l3_replay_one(struct zebra_l3vni *zl3vni, struct interface *ifp)
+{
+	struct zebra_if *zif = ifp->info;
+	struct zebra_vxlan_vni *vnip = zebra_vxlan_if_vni_find(zif, zl3vni->vni);
+	const struct zevpn_binding *b = zl3vni->binding;
+
+	frrtrace(4, frr_zebra, zevpn_build_vni_hash, zl3vni->vni, ifp->name, ifp->ifindex, 1);
+	zl3vni->local_vtep_ip = zif->l2info.vxl.vtep_ip;
+	zevpn_set_vxlan(b, ifp);
+	zevpn_set_vid(b, vnip->access_vlan);
+	zl3vni_bridge_if_set(zl3vni, zif->brslave_info.br_if, true /* set */);
+	zl3vni_device_map(zl3vni);
+	if (IS_ZEBRA_DEBUG_VXLAN)
+		zlog_debug("L3VNI %u: device %s, SVI %s, MAC-VLAN %s", zl3vni->vni, ifp->name,
+			   b->svi_if ? b->svi_if->name : "none",
+			   b->mac_vlan_if ? b->mac_vlan_if->name : "none");
+	frrtrace(3, frr_zebra, zevpn_build_l3vni_hash, zl3vni->vni,
+		 b->svi_if ? b->svi_if->name : "NIL",
+		 b->mac_vlan_if ? b->mac_vlan_if->name : "NIL");
+	if (is_l3vni_oper_up(zl3vni))
+		zebra_vxlan_process_l3vni_oper_up(zl3vni);
+}
+
+void zevpn_l3_replay(const struct zevpn_l2_carrier *carriers)
+{
+	const struct zevpn_l2_carrier *c;
+	struct zevpn_l3_item *item;
+
+	darr_foreach_p (zevpn_l3_set, item) {
+		c = zevpn_l2_carrier_find(carriers, darr_len(carriers), item->elem.entry.vni);
+		if (c && c->kind == ZEVPN_L2_CARRIER_ONE)
+			zevpn_l3_replay_one(item->zl3vni, (struct interface *)c->device);
+		else if (IS_ZEBRA_DEBUG_VXLAN)
+			zlog_debug("L3VNI %u has no device of its own that zebra may use, not bound",
+				   item->elem.entry.vni);
+	}
 }
 
 void zevpn_l3_terminate(void)

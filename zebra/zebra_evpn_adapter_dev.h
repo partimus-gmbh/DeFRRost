@@ -44,8 +44,6 @@ struct zevpn_binding {
 	/* L2: what its pull answered when it last settled */
 	struct zevpn_l2_value answered;
 
-	/* L2: the EVPN table that holds the instance */
-	struct hash *table;
 
 	/* the change mark of its last counted change (zebra_evpn_binding.h) */
 	uint64_t mark;

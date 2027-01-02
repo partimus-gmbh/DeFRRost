@@ -188,7 +188,7 @@ def test_vni_new_owner_retired_and_admitted(tgen):
         before = evpn_counters(r1)
         assert before is not None, "show zebra client json has no BGP client"
         services_beside_bgp(r1, "replace", services((100,), vrf=vrf), MODEL_BGP)
-        expect(check_log, r1, "L2-VNI 100 has a new owner, retired", 1, at)
+        expect(check_log, r1, "L2-VNI 100 of dc/bd100 ends", 1, at)
         expect(check_log, r1, "Send EVPN_REPLAY_DONE scope l2vni VNI 100", 1, at)
         expect(
             lambda: (

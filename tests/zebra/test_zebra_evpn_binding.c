@@ -4,24 +4,23 @@
  *
  * The end rule: every row of its table, 4 event forms (the end of VNI v on
  * device X for a binding of v and of another VNI, the free hook for X, the
- * free walk of X) by 54 L2 bindings (VXLAN device, bridge and SVI each X,
- * another or none, table selected or not) and 81 L3 bindings (VXLAN
- * device, bridge, SVI and MAC-VLAN each X, another or none), checked
- * against D1 to D8 written here apart from the code.
+ * free walk of X) by 27 L2 bindings (VXLAN device, bridge and SVI each X,
+ * another or none) and 81 L3 bindings (VXLAN device, bridge, SVI and
+ * MAC-VLAN each X, another or none), checked against D1 to D6 written here
+ * apart from the code.
  *
  * The lifetime of an L2 instance: a breadth-first walk over every state
- * reachable from 192 starts with 10 events, which decide their ends and
+ * reachable from 36 starts with 10 events, which decide their ends and
  * clears through the end rule as the adapter does and model today's
  * making code for the rest. Checked after every event: W1 every L2
  * binding names a live device that carries its VNI, W2 one L2 binding per
- * VNI and table, W3 after the free hook nothing names X and the free walk
- * answers no violation, W4 no end outside the selected table tells a VNI
- * delete and inside one event every such end comes first, W5 no end at
- * the free hook asks for an uninstall.
+ * VNI and none while EVPN is off, W3 after the free hook nothing names X
+ * and the free walk answers no violation, W4 no end at the free hook asks
+ * for an uninstall.
  *
  * The change mark: a breadth-first walk over every reachable state of two
- * bindings A and B, their tables and the source (the selected table, EVPN
- * on or off), with 37 events, values reduced to their order. Checked: K1
+ * bindings A and B and the source (the number of the selection, EVPN on or
+ * off), with 37 events, values reduced to their order. Checked: K1
  * each value taken is greater than every value before, K2 an answer with
  * no live binding or with EVPN off gives the selection's value, K3 at the
  * maximum nothing is taken, K4 which events take a value, M1 against the
@@ -30,7 +29,7 @@
  * answers or a change of the source came between, else equal, M3 an
  * answer after a change of the source is greater than every answer
  * before. V1 and S1: a settle takes a value exactly when the gap or a
- * component of the tuple differs, a source exactly when its table or
+ * component of the tuple differs, a source exactly when its selection or
  * EVPN on differs, over every pair of their values.
  *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
@@ -115,13 +114,9 @@ static bool row_ok(const struct zevpn_end_facts *f, const struct zevpn_end_answe
 	if ((a->action == ZEVPN_END_END) != ends)
 		d[1] = false;
 	if (ends) {
-		/* D3, D7, D8 */
-		if (a->vni_delete != f->selected)
-			d[3] = false;
+		/* D3 */
 		if (a->uninstall != (f->event == ZEVPN_END_VNI))
-			d[7] = false;
-		if (a->last != f->selected)
-			d[8] = false;
+			d[3] = false;
 	}
 	/* D5 */
 	if (!l2 && (a->action == ZEVPN_END_END ||
@@ -160,17 +155,17 @@ static void end_rule_table(void)
 		{ ZEVPN_END_HOOK, false },
 		{ ZEVPN_END_FREE_WALK, false },
 	};
-	bool d[9];
+	bool d[7];
 	int rows = 0;
 
-	for (int i = 0; i < 9; i++)
+	for (int i = 0; i < 7; i++)
 		d[i] = true;
-	/* per form 54 L2 rows (3 x 3 x 3 x 2 tables) and 81 L3 rows (3 x 3 x 3 x 3) */
+	/* per form 27 L2 rows (3 x 3 x 3) and 81 L3 rows (3 x 3 x 3 x 3) */
 	for (size_t fi = 0; fi < array_size(forms); fi++)
-		for (int r = 0; r < 54 + 81; r++) {
-			bool l3 = r >= 54;
-			int k = l3 ? r - 54 : r;
-			int last_n = l3 ? 3 : 2;
+		for (int r = 0; r < 27 + 81; r++) {
+			bool l3 = r >= 27;
+			int k = l3 ? r - 27 : r;
+			int last_n = l3 ? 3 : 1;
 			struct zevpn_end_facts f = {
 				.event = forms[fi].event,
 				.vni_match = forms[fi].vni_match,
@@ -183,38 +178,28 @@ static void end_rule_table(void)
 
 			if (l3)
 				f.macvlan = refs[k % 3];
-			else
-				f.selected = k % 2;
 			a = zevpn_end_rule(&f);
 			row_ok(&f, &a, d);
 			rows++;
 		}
 	printf("end rule: %d rows\n", rows);
 	check("end rule: at the end of VNI v on X every L2 binding of v naming X ends and no other, at the free hook every L2 binding naming X (D1, D2)",
-	      d[1] && rows == 540);
-	check("end rule: an end in the selected table tells the VNI delete, one in another table does not (D3)",
-	      d[3]);
+	      d[1] && rows == 432);
+	check("end rule: an end asks for the uninstall exactly at a VNI end (D3)", d[3]);
 	check("end rule: the free walk clears exactly the fields naming X, the bridge with its VLAN (D4)",
 	      d[4]);
 	check("end rule: no event ends an L3 binding, at a VNI end and the free hook its answer is nothing (D5)",
 	      d[5]);
 	check("end rule: a violation exactly for an L2 binding naming X or without a device at the free walk (D6)",
 	      d[6]);
-	check("end rule: an end asks for the uninstall exactly at a VNI end (D7)", d[7]);
-	check("end rule: an end outside the selected table first, in it last (D8)", d[8]);
 }
 
 /* ---- the lifetime walk ---- */
 
-enum { SEL_OFF_D, SEL_ON_D, SEL_ON_U };
+enum { SEL_OFF, SEL_ON_D, SEL_ON_U };
 enum { DEV_NONE, DEV_X, DEV_Y };
 enum { L3_ABSENT, L3_X, L3_Y, L3_NODEV };
-/* the L2 slots: (v, D), (v, U), (w, D), (w, U) */
-enum { S_VD, S_VU, S_WD, S_WU, SLOTS };
-#define VNI_V 0
-#define VNI_W 1
-#define TBL_D 0
-#define TBL_U 1
+enum { VNI_V, VNI_W, VNIS };
 
 struct w_state {
 	uint8_t sel;
@@ -222,14 +207,9 @@ struct w_state {
 	uint8_t x_live;
 	uint8_t x_vnis;
 	uint8_t y_v;
-	uint8_t l2[SLOTS];
+	uint8_t l2[VNIS];
 	uint8_t l3;
 };
-
-static int slot_of(int vni, int tbl)
-{
-	return vni * 2 + tbl;
-}
 
 static uint64_t w_key(const struct w_state *s)
 {
@@ -238,19 +218,14 @@ static uint64_t w_key(const struct w_state *s)
 	k = k * 2 + s->x_live;
 	k = k * 4 + s->x_vnis;
 	k = k * 2 + s->y_v;
-	for (int i = 0; i < SLOTS; i++)
+	for (int i = 0; i < VNIS; i++)
 		k = k * 3 + s->l2[i];
 	return k * 4 + s->l3;
 }
 
-static int sel_table(const struct w_state *s)
-{
-	return s->sel == SEL_ON_U ? TBL_U : TBL_D;
-}
-
 static bool evpn_on(const struct w_state *s)
 {
-	return s->sel != SEL_OFF_D;
+	return s->sel != SEL_OFF;
 }
 
 static bool x_carries(const struct w_state *s, int vni)
@@ -280,65 +255,37 @@ static int carriers(const struct w_state *s, int vni)
 	return x_carries(s, vni) + y_carries(s, vni);
 }
 
-static bool w1 = true, w3 = true, w4 = true, w5 = true, w_model = true;
-static bool seen_stray_end, seen_hook_end, seen_rebind, seen_two_ends;
+static bool w1 = true, w2 = true, w3 = true, w4 = true, w_model = true;
+static bool seen_hook_end, seen_rebind;
 
-/* An event's ends, by the rule: collected first, then run in its order */
-struct w_end {
-	int slot;
-	struct zevpn_end_answer a;
-};
-
+/* An event's ends, by the rule */
 static void device_end(struct w_state *s, int dev, int vni, enum zevpn_end_event event)
 {
-	struct w_end ends[SLOTS];
-	int n = 0;
-	bool last_seen = false;
-
-	for (int i = 0; i < SLOTS; i++) {
+	for (int i = 0; i < VNIS; i++) {
 		struct zevpn_end_facts f = {
 			.event = event,
 			.kind = ZEVPN_INST_L2,
 			.vxlan = s->l2[i] == DEV_NONE ? ZEVPN_REF_NONE
 				 : s->l2[i] == dev    ? ZEVPN_REF_X
 						      : ZEVPN_REF_OTHER,
-			.vni_match = i / 2 == vni,
-			.selected = i % 2 == sel_table(s),
+			.vni_match = i == vni,
 		};
 		struct zevpn_end_answer a = zevpn_end_rule(&f);
 
-		if (a.action == ZEVPN_END_END)
-			ends[n++] = (struct w_end){ i, a };
-	}
-	/* the adapter's order: those answered first, then the one answered last */
-	for (int pass = 0; pass < 2; pass++)
-		for (int k = 0; k < n; k++) {
-			if (ends[k].a.last != (pass == 1))
-				continue;
-			if (ends[k].a.last)
-				last_seen = true;
-			else if (last_seen)
+		if (a.action != ZEVPN_END_END)
+			continue;
+		if (event == ZEVPN_END_HOOK) {
+			seen_hook_end = true;
+			if (a.uninstall)
 				w4 = false;
-			if (!ends[k].a.last && ends[k].a.vni_delete)
-				w4 = false;
-			if (ends[k].slot % 2 != sel_table(s))
-				seen_stray_end = true;
-			if (event == ZEVPN_END_HOOK) {
-				seen_hook_end = true;
-				if (ends[k].a.uninstall)
-					w5 = false;
-			}
-			s->l2[ends[k].slot] = DEV_NONE;
 		}
-	if (n > 1)
-		seen_two_ends = true;
+		s->l2[i] = DEV_NONE;
+	}
 }
 
 /* zebra_vxlan_if_add_vni() for dev and vni, after the ambiguity rule */
 static void add_vni(struct w_state *s, int dev, int vni)
 {
-	int slot = slot_of(vni, sel_table(s));
-
 	if (!evpn_on(s))
 		return;
 	if (vni == VNI_V && s->l3 != L3_ABSENT) {
@@ -346,8 +293,8 @@ static void add_vni(struct w_state *s, int dev, int vni)
 			s->l3 = dev == DEV_X ? L3_X : L3_Y;
 		return;
 	}
-	if (s->l2[slot] == DEV_NONE)
-		s->l2[slot] = dev;
+	if (s->l2[vni] == DEV_NONE)
+		s->l2[vni] = dev;
 }
 
 /* vni_device_rebind(): one device left with the VNI binds what has none */
@@ -359,7 +306,7 @@ static void rebind(struct w_state *s, int vni)
 		return;
 	if (vni == VNI_V && s->l3 != L3_ABSENT && s->l3 != L3_NODEV)
 		return;
-	if (s->l2[slot_of(vni, sel_table(s))] != DEV_NONE)
+	if (s->l2[vni] != DEV_NONE)
 		return;
 	seen_rebind = true;
 	add_vni(s, dev, vni);
@@ -373,15 +320,14 @@ static void build(struct w_state *s)
 
 		if (dev == DEV_NONE || (vni == VNI_V && s->l3 != L3_ABSENT))
 			continue;
-		if (s->l2[slot_of(vni, sel_table(s))] == DEV_NONE)
-			s->l2[slot_of(vni, sel_table(s))] = dev;
+		if (s->l2[vni] == DEV_NONE)
+			s->l2[vni] = dev;
 	}
 }
 
-static void end_table(struct w_state *s, int tbl)
+static void end_all(struct w_state *s)
 {
-	s->l2[slot_of(VNI_V, tbl)] = DEV_NONE;
-	s->l2[slot_of(VNI_W, tbl)] = DEV_NONE;
+	s->l2[VNI_V] = s->l2[VNI_W] = DEV_NONE;
 }
 
 static void free_hook(struct w_state *s)
@@ -398,7 +344,7 @@ static void free_hook(struct w_state *s)
 	}
 	device_end(s, DEV_X, -1, ZEVPN_END_HOOK);
 	/* the free walk */
-	for (int i = 0; i < SLOTS; i++) {
+	for (int i = 0; i < VNIS; i++) {
 		struct zevpn_end_facts f = {
 			.event = ZEVPN_END_FREE_WALK,
 			.kind = ZEVPN_INST_L2,
@@ -429,7 +375,7 @@ static void free_hook(struct w_state *s)
 	}
 	s->x_live = 0;
 	s->x_vnis = 0;
-	for (int i = 0; i < SLOTS; i++)
+	for (int i = 0; i < VNIS; i++)
 		if (s->l2[i] == DEV_X)
 			w3 = false;
 	if (s->l3 == L3_X)
@@ -476,7 +422,7 @@ static bool w_apply(struct w_state *s, int ev)
 				if (s->l3 != L3_NODEV)
 					s->l3 = L3_NODEV;
 			} else {
-				s->l2[slot_of(vni, sel_table(s))] = DEV_NONE;
+				s->l2[vni] = DEV_NONE;
 			}
 			break;
 		}
@@ -492,7 +438,7 @@ static bool w_apply(struct w_state *s, int ev)
 
 		if (s->l3 != L3_ABSENT)
 			return false;
-		s->l2[slot_of(VNI_V, sel_table(s))] = DEV_NONE;
+		s->l2[VNI_V] = DEV_NONE;
 		s->l3 = dev == DEV_X ? L3_X : dev == DEV_Y ? L3_Y : L3_NODEV;
 		break;
 	}
@@ -502,9 +448,8 @@ static bool w_apply(struct w_state *s, int ev)
 		if (s->l3 == L3_ABSENT)
 			return false;
 		s->l3 = L3_ABSENT;
-		/* also while EVPN is off: the default table then */
-		if (dev != DEV_NONE && s->l2[slot_of(VNI_V, sel_table(s))] == DEV_NONE)
-			s->l2[slot_of(VNI_V, sel_table(s))] = dev;
+		if (evpn_on(s) && dev != DEV_NONE && s->l2[VNI_V] == DEV_NONE)
+			s->l2[VNI_V] = dev;
 		break;
 	}
 	case EV_ON_D:
@@ -514,7 +459,7 @@ static bool w_apply(struct w_state *s, int ev)
 		if (s->sel == want)
 			return false;
 		if (evpn_on(s))
-			end_table(s, sel_table(s));
+			end_all(s);
 		s->sel = want;
 		build(s);
 		break;
@@ -522,19 +467,19 @@ static bool w_apply(struct w_state *s, int ev)
 	case EV_OFF:
 		if (!evpn_on(s))
 			return false;
-		end_table(s, sel_table(s));
-		s->sel = SEL_OFF_D;
+		end_all(s);
+		s->sel = SEL_OFF;
 		break;
 	}
 
-	/* W1 */
-	for (int i = 0; i < SLOTS; i++) {
-		int v = i / 2;
-
-		if (s->l2[i] == DEV_X && !x_carries(s, v))
+	/* W1, W2 */
+	for (int i = 0; i < VNIS; i++) {
+		if (s->l2[i] == DEV_X && !x_carries(s, i))
 			w1 = false;
-		if (s->l2[i] == DEV_Y && !y_carries(s, v))
+		if (s->l2[i] == DEV_Y && !y_carries(s, i))
 			w1 = false;
+		if (s->l2[i] != DEV_NONE && !evpn_on(s))
+			w2 = false;
 	}
 	if (s->l3 == L3_X && !s->x_live)
 		w_model = false;
@@ -553,7 +498,7 @@ static void lifetime_walk(void)
 	queue = calloc(cap, sizeof(*queue));
 	assert(queue);
 	for (int sel = 0; sel < 3; sel++)
-		for (int set = 0; set < 16; set++)
+		for (int set = 0; set < (sel == SEL_OFF ? 1 : 4); set++)
 			for (int l3 = 0; l3 < 2; l3++)
 				for (int y = 0; y < 2; y++) {
 					struct w_state s = {
@@ -564,7 +509,7 @@ static void lifetime_walk(void)
 						.l3 = l3 ? L3_X : L3_ABSENT,
 					};
 
-					for (int i = 0; i < SLOTS; i++)
+					for (int i = 0; i < VNIS; i++)
 						s.l2[i] = (set >> i) & 1 ? DEV_X : DEV_NONE;
 					starts++;
 					if (keyset_add(&seen, w_key(&s)))
@@ -587,13 +532,11 @@ static void lifetime_walk(void)
 	}
 	printf("lifetime: %d starts, %u states, %" PRIu64 " transitions\n", starts, seen.count,
 	       transitions);
-	check("lifetime: every L2 binding names a live device that carries its VNI (W1, W2)",
-	      w1 && w_model && starts == 192);
+	check("lifetime: every L2 binding names a live device that carries its VNI, and there is none while EVPN is off (W1, W2)",
+	      w1 && w2 && w_model && starts == 36);
 	check("lifetime: after the free hook nothing names X, the free walk answers no violation (W3)",
 	      w3);
-	check("lifetime: no end outside the selected table tells a VNI delete, and such ends come first (W4)",
-	      w4 && seen_stray_end && seen_two_ends);
-	check("lifetime: no end at the free hook asks for an uninstall (W5)", w5 && seen_hook_end);
+	check("lifetime: no end at the free hook asks for an uninstall (W4)", w4 && seen_hook_end);
 	check("lifetime: the walk rebinds a VNI left to one carrier", seen_rebind);
 	free(queue);
 	keyset_fini(&seen);
@@ -602,7 +545,8 @@ static void lifetime_walk(void)
 /* ---- the change mark ---- */
 
 enum { BIND_A, BIND_B };
-enum { TBL_A, TBL_B, TBL_O };
+/* the selection A is made under, the one of B, and one with no binding */
+enum { SRC_A, SRC_B, SRC_O };
 
 struct m_state {
 	uint8_t sel;
@@ -682,8 +626,6 @@ static uint64_t m_key(const struct m_state *s)
 static bool k1 = true, k2 = true, k4 = true, m1 = true, m3 = true;
 static bool seen_undone_select, seen_equal, seen_settle, seen_src_answer;
 
-/* the tables of the walk, by address */
-static const char m_tables[3];
 /* two values a settle compares */
 static const struct zevpn_l2_value m_values[2] = {
 	{ .gap = ZEVPN_GAP_NONE, .tuple = { 1, 2, 3, 4 } },
@@ -728,13 +670,13 @@ static bool m_apply(struct m_state *s, int ev)
 	int b;
 
 	if (ev < M_START) {
-		int tbl = ev / 2;
+		int number = ev / 2;
 		bool on = ev % 2;
-		bool changes = tbl != s->sel || on != s->on;
+		bool changes = number != s->sel || on != s->on;
 
 		e.kind = ZEVPN_MARK_SOURCE;
-		e.source_before = (struct zevpn_source){ .table = &m_tables[s->sel], .on = s->on };
-		e.source_now = (struct zevpn_source){ .table = &m_tables[tbl], .on = on };
+		e.source_before = (struct zevpn_source){ .selection = s->sel, .on = s->on };
+		e.source_now = (struct zevpn_source){ .selection = number, .on = on };
 		a = m_step(s, &e);
 		if (a.take != changes)
 			k4 = false;
@@ -748,7 +690,7 @@ static bool m_apply(struct m_state *s, int ev)
 				s->last_selchanged = 1;
 			s->src_since = 1;
 		}
-		s->sel = tbl;
+		s->sel = number;
 		s->on = on;
 	} else if (ev < M_START + 2) {
 		b = ev - M_START;
@@ -825,7 +767,7 @@ static bool m_apply(struct m_state *s, int ev)
 		}
 	} else {
 		bool on = s->on;
-		int ans = s->sel == TBL_A ? BIND_A : s->sel == TBL_B ? BIND_B : -1;
+		int ans = s->sel == SRC_A ? BIND_A : s->sel == SRC_B ? BIND_B : -1;
 		bool live = ans >= 0 && s->live[ans];
 
 		e.kind = ZEVPN_MARK_ANSWER;
@@ -888,7 +830,7 @@ static void mark_walk(void)
 	struct m_state *queue;
 	uint32_t head = 0, tail = 0, cap = 1u << 18;
 	uint64_t transitions = 0;
-	struct m_state start = { .sel = TBL_O, .on = 1 };
+	struct m_state start = { .sel = SRC_O, .on = 1 };
 	struct zevpn_mark_event e = { .kind = ZEVPN_MARK_START };
 	struct zevpn_mark_answer a;
 	uint64_t counter;
@@ -978,8 +920,7 @@ static void mark_compares(void)
 				v1 = false;
 		}
 	for (int i = 0; i < 6; i++)
-		srcs[i] = (struct zevpn_source){ .table = i / 2 < 2 ? &m_tables[i / 2] : NULL,
-						 .on = i % 2 };
+		srcs[i] = (struct zevpn_source){ .selection = i / 2, .on = i % 2 };
 	e.kind = ZEVPN_MARK_SOURCE;
 	for (int i = 0; i < 6; i++)
 		for (int j = 0; j < 6; j++) {
@@ -991,7 +932,8 @@ static void mark_compares(void)
 		}
 	check("mark: a settle takes a value exactly when the gap or a component of the tuple differs (V1)",
 	      v1);
-	check("mark: a source takes a value exactly when its table or EVPN on differs (S1)", s1);
+	check("mark: a source takes a value exactly when its selection or EVPN on differs (S1)",
+	      s1);
 }
 
 int main(int argc, char **argv)
