@@ -71,7 +71,7 @@ sys.path.append(os.path.join(CWD, "../"))
 # pylint: disable=C0413
 # Import topogen and topotest helpers
 from lib import topotest
-from lib.topogen import Topogen, TopoRouter, get_topogen
+from lib.topogen import Topogen, get_topogen
 from lib.topolog import logger
 from lib.common_config import (
     required_linux_kernel_version,
@@ -197,16 +197,10 @@ def setup_module(mod):
 
     # For all registered routers, load the zebra and isis configuration files
     for rname, router in tgen.routers().items():
-        router.load_config(
-            TopoRouter.RD_ZEBRA, os.path.join(CWD, "{}/zebra.conf".format(rname))
-        )
-        router.load_config(
-            TopoRouter.RD_ISIS, os.path.join(CWD, "{}/isisd.conf".format(rname))
-        )
-        if os.path.exists("{}/sharpd.conf".format(rname)):
-            router.load_config(
-                TopoRouter.RD_SHARP, os.path.join(CWD, "{}/sharpd.conf".format(rname))
-            )
+        daemons = ["zebra", "isisd"]
+        if rname in ("dst", "rt1", "rt6"):
+            daemons.append("sharpd")
+        router.load_frr_config(os.path.join(CWD, "{}/frr.conf".format(rname)), daemons)
 
     # Start routers
     tgen.start_router()
