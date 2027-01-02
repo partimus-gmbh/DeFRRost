@@ -315,11 +315,29 @@ def test_bgp_routes_on_r2():
     assert success, f"Expected 128 nexthop group members but found {result}"
 
 
+def _bgp_group(net, links):
+    "The one group of all BGP routes of r2 when it goes over these links, else what is so"
+    try:
+        shown = json.loads(net["r2"].cmd('vtysh -c "show ip route bgp json"'))
+    except json.JSONDecodeError:
+        return "zebra shows no routes"
+    routes = [route for entries in shown.values() for route in entries]
+    groups = {route["nexthopGroupId"] for route in routes}
+    if len(groups) != 1:
+        return "the routes have the groups %s" % sorted(groups)
+    for route in routes:
+        have = {int(hop["interfaceName"][len("r2-eth") :]) for hop in route["nexthops"]}
+        if have != links:
+            return "a link too many or missing: %s" % sorted(have ^ links)
+    return groups.pop()
+
+
 def test_bgp_shutdown_some_links():
     "Test that shutting down interfaces r2-eth30-49 results in 20 failed BGP peers"
     tgen = get_topogen()
     net = tgen.net
     first_nhg = None
+    all_links = set(range(128))
 
     # Skip if previous fatal error condition is raised
     if tgen.routers_have_failure():
@@ -418,36 +436,12 @@ def test_bgp_shutdown_some_links():
 
     assert success, f"Expected 20 failed BGP peers but found {result}"
 
-    step("Verify that the nexthop group ID hasn't changed")
+    step("Verify that all routes have one group again, without the links that are down")
 
-    # Verify that the nexthop group ID hasn't changed
-    def verify_nhg_unchanged():
-        output = net["r2"].cmd('vtysh -c "show ip route bgp json"')
-        try:
-            nhg_data = json.loads(output)
-            for prefix, routes in nhg_data.items():
-                for route in routes:
-                    if route.get("protocol") == "bgp":
-                        current_nhg = route.get("nexthopGroupId")
-                        if current_nhg != first_nhg:
-                            logger.info(
-                                f"Nexthop group changed from {first_nhg} to {current_nhg}, trying again"
-                            )
-                            return False
-            return True
-        except json.JSONDecodeError:
-            logger.error("Failed to parse nexthop group data")
-            return False
-
-    # Use run_and_expect to verify nexthop group consistency
-    success, result = topotest.run_and_expect(
-        verify_nhg_unchanged,
-        True,
-        count=60,
-        wait=1,
+    _, first_nhg = topotest.run_and_expect_type(
+        lambda: _bgp_group(net, all_links - set(range(30, 50))), int, count=60, wait=1
     )
-
-    assert success, "Nexthop group ID changed after interface shutdowns"
+    assert isinstance(first_nhg, int), first_nhg
 
     step("Verify the kernel holds every BGP route through the same group")
 
@@ -521,39 +515,12 @@ def test_bgp_shutdown_some_links():
 
     assert success, f"Expected 0 failed BGP peers but found {result}"
 
-    step("Verify that the original nexthop group is still being used")
+    step("Verify that all routes have one group again, with all links")
 
-    # Final verification that the original nexthop group is still being used
-    def verify_final_nhg():
-        output = net["r2"].cmd('vtysh -c "show ip route bgp json"')
-        try:
-            nhg_data = json.loads(output)
-            for prefix, routes in nhg_data.items():
-                for route in routes:
-                    if route.get("protocol") == "bgp":
-                        current_nhg = route.get("nexthopGroupId")
-                        if current_nhg != first_nhg:
-                            logger.error(
-                                f"Nexthop group changed from {first_nhg} to {current_nhg}"
-                            )
-                            return False
-            logger.info(
-                f"All BGP routes still using original nexthop group: {first_nhg}"
-            )
-            return True
-        except json.JSONDecodeError:
-            logger.error("Failed to parse nexthop group data")
-            return False
-
-    # Use run_and_expect to verify final nexthop group consistency
-    success, result = topotest.run_and_expect(
-        verify_final_nhg,
-        True,
-        count=60,
-        wait=1,
+    _, result = topotest.run_and_expect_type(
+        lambda: _bgp_group(net, all_links), int, count=60, wait=1
     )
-
-    assert success, "Nexthop group ID changed after interfaces were brought back up"
+    assert isinstance(result, int), result
 
 
 if __name__ == "__main__":

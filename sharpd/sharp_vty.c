@@ -218,7 +218,7 @@ DEFPY (install_routes,
 	  <nexthop <A.B.C.D$nexthop4|X:X::X:X$nexthop6>|\
 	   nexthop-group NHGNAME$nexthop_group>\
 	  [backup$backup <A.B.C.D$backup_nexthop4|X:X::X:X$backup_nexthop6>] \
-	  (1-1000000)$routes [instance (0-255)$instance] [table (0-4294967295)$table_id] [distance (0-255)] [repeat (2-1000)$rpt] [opaque WORD] [no-recurse$norecurse]",
+	  (1-1000000)$routes [instance (0-255)$instance] [table (0-4294967295)$table_id] [distance (0-255)] [repeat (2-1000)$rpt] [opaque WORD] [no-recurse$norecurse] [fib-override$fib_override]",
        "Sharp routing Protocol\n"
        "install some routes\n"
        "Routes to install\n"
@@ -245,7 +245,8 @@ DEFPY (install_routes,
        "How many times to repeat this command\n"
        "What opaque data to send down\n"
        "The opaque data\n"
-       "No recursive nexthops\n")
+       "No recursive nexthops\n"
+       "Prefer the routes to selected ones in the FIB\n")
 {
 	struct vrf *vrf;
 	struct prefix prefix;
@@ -377,6 +378,8 @@ DEFPY (install_routes,
 	/* Default is to ask for recursive nexthop resolution */
 	if (norecurse == NULL)
 		SET_FLAG(sg.r.flags, ZEBRA_FLAG_ALLOW_RECURSION);
+	if (fib_override)
+		SET_FLAG(sg.r.flags, ZEBRA_FLAG_FIB_OVERRIDE);
 
 	sg.r.inst = instance;
 	sg.r.vrf_id = vrf->vrf_id;

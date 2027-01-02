@@ -49,6 +49,9 @@ extern void connected_kernel_route_goes(vrf_id_t vrf_id, uint32_t table_id, afi_
 					const struct prefix *p, const struct prefix_ipv6 *src_p,
 					const struct nexthop *nh, uint32_t metric);
 
+extern void connected_ipv4_dead(struct interface *ifp, bool with_link);
+extern void connected_ipv4_alive(struct interface *ifp, bool with_link);
+
 extern void connected_add_ipv6(struct interface *ifp, int flags,
 			       const struct in6_addr *address,
 			       const struct in6_addr *dest, uint16_t prefixlen,

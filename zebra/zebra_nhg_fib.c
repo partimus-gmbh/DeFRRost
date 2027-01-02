@@ -152,6 +152,15 @@ void nhg_fib_taken(struct nhg_fib *fib, const struct nhg_fib_member *members, ui
 	}
 }
 
+void nhg_fib_take_over(struct nhg_fib *fib, struct nhg_fib *before)
+{
+	assert(!fib->request && !fib->members);
+	*fib = *before;
+	*before = (struct nhg_fib){};
+	fib->request = 0;
+	fib->skip_kernel = false;
+}
+
 bool nhg_fib_holds(struct nhg_fib *fib, bool (*dropped)(uint32_t id))
 {
 	bool holds = false;

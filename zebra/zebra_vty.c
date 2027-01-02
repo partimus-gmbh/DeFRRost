@@ -2194,7 +2194,8 @@ static void show_ip_route_nht_dump(struct vty *vty,
 
 	vty_out(vty, "   Nexthop %u:\n", num);
 	vty_out(vty, "      type: %u\n", nexthop->type);
-	vty_out(vty, "      flags: %u\n", nexthop->flags);
+	vty_out(vty, "      flags: %u\n",
+		CHECK_FLAG(nexthop->flags, (uint16_t)~NEXTHOP_FLAGS_INTERNAL));
 	switch (nexthop->type) {
 	case NEXTHOP_TYPE_IPV4:
 	case NEXTHOP_TYPE_IPV4_IFINDEX:

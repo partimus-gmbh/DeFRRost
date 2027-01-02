@@ -390,6 +390,15 @@ static void route_del(uint32_t id)
 	zebra_nhg_decrement_ref(zebra_nhg_lookup_id(id));
 }
 
+/* a link came, what is active of the route's nexthops is decided again */
+static uint32_t route_again(uint32_t id, unsigned int mask)
+{
+	uint32_t new_id = route_add(mask);
+
+	route_del(id);
+	return new_id;
+}
+
 /* a route wants the group, as rib_install_kernel() asks for it */
 static void route_wants(uint32_t id)
 {
@@ -518,6 +527,7 @@ static bool member_ready_under_way(void)
 	kernel_step();
 	kernel_link(LINK_B, true);
 	change_step();
+	id = route_again(id, ALL);
 	ok = settle() && kernel_has(id, ALL) && zebra_says_installed(id);
 	route_del(id);
 	return release_all() && ok;
@@ -533,6 +543,8 @@ static bool member_ready_later(void)
 	id = route_add(ALL);
 	ok = settle() && kernel_has(id, ALL) && zebra_says_installed(id);
 	kernel_link(LINK_B, true);
+	ok = settle() && ok;
+	id = route_again(id, ALL);
 	ok = settle() && kernel_has(id, ALL) && zebra_says_installed(id) && ok;
 	route_del(id);
 	return release_all() && ok;
