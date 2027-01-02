@@ -35,6 +35,8 @@ enum evpn_df_alg {
 /* The bits of the capabilities that have a meaning here, in host order. */
 #define EVPN_DF_CAP_DONT_PREEMPT  0x8000
 #define EVPN_DF_CAP_AC_INFLUENCED 0x4000
+/* one node for the whole port, whatever the VLAN is (RFC 9786 section 3.1) */
+#define EVPN_DF_CAP_PORT_MODE 0x0400
 
 /* The octets of the DF Election extended community, its type among them. */
 #define EVPN_DF_SAY_OCTETS 8
@@ -107,6 +109,11 @@ struct evpn_df_answer {
 	uint16_t caps_differ;
 	/* AC-DF is in use: a member without its routes does not stand for the EVI */
 	bool ac_df;
+	/*
+	 * All members say port mode: one of them forwards for all EVIs. The number of the EVI,
+	 * a range of this node and the bit AC-DF have no part (RFC 9786 section 3)
+	 */
+	bool port_mode;
 	/* indexes of members, EVPN_DF_NONE both where nobody stands */
 	unsigned int forwarder;
 	/* who forwards when the forwarder leaves */
@@ -115,7 +122,8 @@ struct evpn_df_answer {
 
 /*
  * AC-DF (RFC 8584 section 4) is in use where one say has the bit. The algorithm
- * in use comes from what all members say, also those that do not stand.
+ * in use comes from what all members say, also those that do not stand, and so does
+ * the port mode.
  *
  * v: the number of the EVI in the election. lowest_here: this node's settings
  * let the lowest preference win for v (RFC 9785 section 4.2), which counts only

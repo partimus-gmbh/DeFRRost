@@ -71,8 +71,8 @@ static struct evpn_df_role zebra_evpn_es_evi_role(const struct zebra_evpn_es_evi
 static void zebra_evpn_mh_update_protodown_es(struct zebra_evpn_es *es,
 					      bool resync_dplane);
 static void zebra_evpn_mh_clear_protodown_es(struct zebra_evpn_es *es);
-static void zebra_evpn_mh_members_hold(struct zebra_if *bond_zif);
 static void zebra_evpn_mh_startup_delay_timer_start(const char *rc);
+static bool zebra_evpn_es_port_up(const struct zebra_if *zif);
 static void zebra_evpn_es_vtep_local_set(struct zebra_evpn_es_vtep *es_vtep);
 static void zebra_evpn_es_vtep_local_clear(struct zebra_evpn_es_vtep *es_vtep);
 
@@ -339,6 +339,7 @@ void zebra_evpn_es_port_said(const esi_t *esi, const struct zapi_evpn_es_port *p
 			   port->member ? "member" : "no member", port->newest, es->df_newest);
 	es->port_said = *port;
 	es->port_said_session = session;
+	zebra_evpn_es_signal_said(es, port);
 	if (!evpn_port_hear(&es->port_lock, es->entry, port->word, newest)) {
 		zebra_evpn_es_member_look(es);
 		return;
@@ -1768,7 +1769,7 @@ static struct evpn_df_role zebra_evpn_es_evi_role(const struct zebra_evpn_es_evi
 	const struct evpn_df_role_facts facts = {
 		.local = CHECK_FLAG(es->flags, ZEBRA_EVPNES_LOCAL),
 		.bypass = CHECK_FLAG(es->flags, ZEBRA_EVPNES_BYPASS),
-		.port_up = CHECK_FLAG(es->flags, ZEBRA_EVPNES_OPER_UP),
+		.port_up = CHECK_FLAG(es->flags, ZEBRA_EVPNES_SERVES),
 		.announced = CHECK_FLAG(es_evi->flags, ZEBRA_EVPNES_EVI_READY_FOR_BGP),
 		.entry = es->entry,
 		.locked = es->port_lock.locked,
@@ -1907,7 +1908,7 @@ static void zebra_evpn_es_role_update(struct zebra_evpn_es *es, const char *call
 	struct zevpn_role_facts facts = {
 		.local = CHECK_FLAG(es->flags, ZEBRA_EVPNES_LOCAL),
 		.bypass = CHECK_FLAG(es->flags, ZEBRA_EVPNES_BYPASS),
-		.up = CHECK_FLAG(es->flags, ZEBRA_EVPNES_OPER_UP),
+		.up = CHECK_FLAG(es->flags, ZEBRA_EVPNES_SERVES),
 		.evis = es->df_evis,
 		.evis_announced = es->df_announced,
 		.evis_said = es->df_heard,
@@ -1958,7 +1959,7 @@ static void zebra_evpn_es_role_update(struct zebra_evpn_es *es, const char *call
 static void zebra_evpn_es_member_look(struct zebra_evpn_es *es)
 {
 	const bool member = CHECK_FLAG(es->flags, ZEBRA_EVPNES_LOCAL) &&
-			    CHECK_FLAG(es->flags, ZEBRA_EVPNES_OPER_UP) &&
+			    CHECK_FLAG(es->flags, ZEBRA_EVPNES_SERVES) &&
 			    !CHECK_FLAG(es->flags, ZEBRA_EVPNES_BYPASS) &&
 			    es->entry != EVPN_ES_ENTRY_DISABLED && es->port_said.member &&
 			    evpn_port_word_counts(es->df_number, es->port_said.newest);
@@ -1983,6 +1984,7 @@ static void zebra_evpn_es_role_eval(struct zebra_evpn_es *es, const char *caller
 	zebra_evpn_es_role_update(es, caller);
 	if (!zmh_info->ports_held)
 		zebra_evpn_es_port_sync(es, caller);
+	zebra_evpn_es_signal_bell(es);
 }
 
 /*
@@ -2170,7 +2172,7 @@ static int zebra_evpn_es_send_add_to_client(struct zebra_evpn_es *es)
 	zclient_create_header(s, ZEBRA_LOCAL_ES_ADD, zebra_vrf_get_evpn_id());
 	stream_put(s, &es->esi, sizeof(esi_t));
 	stream_put_ipaddr(s, &zmh_info->es_originator_ip);
-	oper_up = !!(es->flags & ZEBRA_EVPNES_OPER_UP);
+	oper_up = !!CHECK_FLAG(es->flags, ZEBRA_EVPNES_SERVES);
 	stream_putc(s, oper_up);
 	bypass = !!(es->flags & ZEBRA_EVPNES_BYPASS);
 	stream_putc(s, bypass);
@@ -2472,6 +2474,7 @@ static void zebra_evpn_es_take_config(struct zebra_evpn_es *es, const struct zeb
 	evpn_port_attach(&es->port_lock, es->entry);
 	if (zebra_evpn_if_bypass(zif, es->entry))
 		SET_FLAG(es->flags, ZEBRA_EVPNES_BYPASS);
+	zebra_evpn_es_signal_begin(es, zebra_evpn_es_port_up(zif));
 }
 
 /*
@@ -2593,6 +2596,7 @@ static void zebra_evpn_es_local_info_clear(struct zebra_evpn_es **esp)
 	zebra_evpn_es_port_sync(es, __func__);
 
 	/* clear the es from the parent interface */
+	zebra_evpn_es_signal_end(es);
 	zif->es_info.es = NULL;
 	es->zif = NULL;
 	es->covered = ZEBRA_EVPN_ES_COVERED_NOT_KNOWN;
@@ -2601,8 +2605,8 @@ static void zebra_evpn_es_local_info_clear(struct zebra_evpn_es **esp)
 	es->attached_ifindex = IFINDEX_INTERNAL;
 
 	/* clear all local flags associated with the ES */
-	es->flags &= ~(ZEBRA_EVPNES_OPER_UP | ZEBRA_EVPNES_BR_PORT
-		       | ZEBRA_EVPNES_BYPASS);
+	es->flags &= ~(ZEBRA_EVPNES_OPER_UP | ZEBRA_EVPNES_SERVES | ZEBRA_EVPNES_BR_PORT |
+		       ZEBRA_EVPNES_BYPASS);
 	memset(&es->port_told, 0, sizeof(es->port_told));
 	zfdb_dev_kick_es(es);
 
@@ -3119,6 +3123,28 @@ void zebra_evpn_if_es_print(struct vty *vty, json_object *json,
 	}
 }
 
+/*
+ * Whether the node can serve the port is another answer, and what stands on it follows.
+ * What bgpd said was for the life of the port that ends.
+ */
+static void zebra_evpn_es_serves_moved(struct zebra_evpn_es *es, bool links, const char *caller)
+{
+	if (!CHECK_FLAG(es->flags, ZEBRA_EVPNES_SERVES))
+		zebra_evpn_es_df_life_begins(es);
+	/* the port takes rows again, or none: then they go to the network */
+	if (links)
+		zfdb_dev_kick_es(es);
+	zebra_evpn_es_role_eval(es, caller);
+	if (CHECK_FLAG(es->flags, ZEBRA_EVPNES_READY_FOR_BGP))
+		zebra_evpn_es_send_add_to_client(es);
+}
+
+void zebra_evpn_es_signal_run(struct zebra_evpn_es *es)
+{
+	if (zebra_evpn_es_signal_look(es))
+		zebra_evpn_es_serves_moved(es, false, __func__);
+}
+
 void zebra_evpn_es_if_oper_state_change(struct zebra_if *zif, bool up)
 {
 	struct zebra_evpn_es *es = zif->es_info.es;
@@ -3134,20 +3160,12 @@ void zebra_evpn_es_if_oper_state_change(struct zebra_if *zif, bool up)
 		zlog_debug("es %s state changed to %s ",
 				es->esi_str,
 				up ? "up" : "down");
-	if (up) {
-		es->flags |= ZEBRA_EVPNES_OPER_UP;
-	} else {
-		es->flags &= ~ZEBRA_EVPNES_OPER_UP;
-		zebra_evpn_es_df_life_begins(es);
-	}
-	/* the port takes rows again, or none: then they go to the network */
-	zfdb_dev_kick_es(es);
-
-	zebra_evpn_es_role_eval(es, __func__);
-
-	/* inform BGP of the ES oper state change */
-	if (es->flags & ZEBRA_EVPNES_READY_FOR_BGP)
-		zebra_evpn_es_send_add_to_client(es);
+	COND_FLAG(es->flags, ZEBRA_EVPNES_OPER_UP, up);
+	/* a port that the sign to the host holds down is as announced as before */
+	if (zebra_evpn_es_signal_look(es))
+		zebra_evpn_es_serves_moved(es, true, __func__);
+	else
+		zfdb_dev_kick_es(es);
 	/* behind the segment's own message, which moves all of its hosts at once */
 	for (ALL_LIST_ELEMENTS_RO(es->mac_list, node, mac))
 		zebra_evpn_mac_not_here(mac);
@@ -3314,6 +3332,7 @@ static void zebra_evpn_es_port_show(struct vty *vty, const struct zebra_evpn_es 
 		if (ignored)
 			json_object_boolean_true_add(json, "bypassIgnored");
 		zebra_evpn_lease_es_show(vty, es, json);
+		zebra_evpn_es_signal_show(vty, es, json);
 		return;
 	}
 	if (ignored)
@@ -3323,10 +3342,12 @@ static void zebra_evpn_es_port_show(struct vty *vty, const struct zebra_evpn_es 
 	switch (es->entry) {
 	case EVPN_ES_ENTRY_DISABLED:
 		vty_out(vty, " Port: closed, the segment is disabled\n");
+		zebra_evpn_es_signal_show(vty, es, NULL);
 		return;
 	case EVPN_ES_ENTRY_SINGLE_ACTIVE:
 		vty_out(vty, " Port: closed but for the VLANs this node forwards for\n");
 		zebra_evpn_lease_es_show(vty, es, NULL);
+		zebra_evpn_es_signal_show(vty, es, NULL);
 		return;
 	case EVPN_ES_ENTRY_ALL_ACTIVE:
 		break;
@@ -3923,6 +3944,16 @@ void zebra_evpn_mh_bond_look(struct zebra_if *bond_zif)
 		zebra_evpn_es_if_oper_state_change(bond_zif, true);
 }
 
+void zebra_evpn_mh_member_held(struct interface *ifp)
+{
+	const struct zebra_if *zif = ifp->info;
+
+	if (!zebra_evpn_is_es_bond_member(ifp) || zebra_router_in_shutdown())
+		return;
+	zebra_evpn_es_signal_bell(
+		((const struct zebra_if *)zif->bondslave_info.bond_if->info)->es_info.es);
+}
+
 bool zebra_evpn_mh_member_unjudged(const struct interface *ifp)
 {
 	const struct zebra_if *zif = ifp->info;
@@ -3943,8 +3974,11 @@ static void zebra_evpn_mh_member_hold(struct zebra_if *zif)
 	const struct zebra_if *bond_zif = zif->bondslave_info.bond_if->info;
 	const struct zebra_evpn_es *es = bond_zif->es_info.es;
 	bool uplinks_down = es && zmh_info->uplinks.down;
+	bool sign = es && es->signal.wish.down;
 
-	/* each word costs a look at the link */
+	/* each word costs a look at the link. The sign first: with the last one a link goes up */
+	if (sign != !!CHECK_FLAG(zif->admin.reasons, ZEBRA_ADMIN_BIT(ZEBRA_ADMIN_SIGNAL)))
+		zebra_if_admin_want(zif->ifp, ZEBRA_ADMIN_SIGNAL, sign);
 	if (uplinks_down != !!CHECK_FLAG(zif->admin.reasons, ZEBRA_ADMIN_BIT(ZEBRA_ADMIN_UPLINKS)))
 		zebra_if_admin_want(zif->ifp, ZEBRA_ADMIN_UPLINKS, uplinks_down);
 
@@ -3957,7 +3991,7 @@ static void zebra_evpn_mh_member_hold(struct zebra_if *zif)
 	}
 }
 
-static void zebra_evpn_mh_members_hold(struct zebra_if *bond_zif)
+void zebra_evpn_mh_members_hold(struct zebra_if *bond_zif)
 {
 	struct listnode *node;
 	struct zebra_if *zif;
@@ -3979,6 +4013,8 @@ void zebra_evpn_mh_es_covered(struct zebra_evpn_es *es, enum zebra_evpn_es_cover
 	if (es->covered == now || !es->zif)
 		return;
 	es->covered = now;
+	/* what an earlier zebra held for the sign stays down, so that is known first */
+	zebra_evpn_es_signal_run(es);
 	zebra_evpn_mh_members_hold(es->zif);
 }
 

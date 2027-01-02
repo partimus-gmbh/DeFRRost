@@ -322,6 +322,42 @@ def test_the_host_leaves_a_node_without_uplinks(mode, leaf, record_property):
     converged(tgen)
 
 
+def test_no_sign_to_the_host(mode, leaf):
+    """Both leaves of an all-active segment serve the port, so neither tells the
+    host to use the other one: no filter for LACP is at a member and no hold but
+    that of the uplinks, whichever leaf is there."""
+    tgen = running()
+    leaves = [tgen.gears[name] for name in ES_LEAVES]
+
+    def _filters():
+        """The hooks of all members that have a filter."""
+        return [
+            (node.name, hook)
+            for node in leaves
+            for hook in ("ingress", "egress")
+            if json.loads(
+                node.cmd_raises("tc -j filter show dev %s %s" % (member(node), hook))
+                or "[]"
+            )
+        ]
+
+    def _bundle():
+        shown = json.loads(tgen.gears["hm"].cmd_raises("ip -d -j link show hmbond"))
+        return shown[0]["linkinfo"]["info_data"].get("ad_info", {}).get("num_ports")
+
+    want = 2 if mode == "802.3ad" else None
+    topotest.expect_within(_bundle, want, 60, "the host uses both links")
+    assert _filters() == []
+    _set(leaf, "down", "far0", "leaf2-eth0")
+    is_now(leaf, HELD, AT_ONCE_S)
+    assert _filters() == []
+    _set(leaf, "up", "far0", "leaf2-eth0")
+    is_now(leaf, OPEN, AT_ONCE_S)
+    topotest.expect_within(_bundle, want, 60, "the host uses both links again")
+    assert _filters() == []
+    converged(tgen)
+
+
 def test_one_of_two_goes(leaf):
     "Nothing happens to the port for as long as one uplink is good."
 

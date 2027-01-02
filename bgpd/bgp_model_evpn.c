@@ -2266,7 +2266,12 @@ static void mevpn_segments_apply(const struct lyd_node *new)
 								     "df-election/ac-influenced"),
 				.non_revertive = yang_dnode_get_bool(child,
 								     "df-election/non-revertive"),
-				.entry = evpn_es_entry(yang_dnode_get_enum(child, "mode"),
+				.port_active = bgp_model_value_is(child, "mode", "port-active"),
+				.port_mode =
+					yang_dnode_get_bool(child,
+							    "df-election/port-mode-capability"),
+				.entry = evpn_es_entry(!bgp_model_value_is(child, "mode",
+									   "all-active"),
 						       bgp_model_value_is(child, "admin-state",
 									  "disable")),
 			};

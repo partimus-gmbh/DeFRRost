@@ -191,12 +191,13 @@ static const struct {
 	/* with the first and the last index */
 	enum zebra_tc_row indexed;
 } kinds[] = {
-	/* a VXLAN device, a port, a bridge */
+	/* a VXLAN device, a port, a bridge, a member of a port */
 	{ { ZEBRA_TC_ROW_MARKER }, ZEBRA_TC_ROW_PEER_MARKER },
 	{ { ZEBRA_TC_ROW_JUMP, ZEBRA_TC_ROW_OVERLAY_TAGGED_DROP, ZEBRA_TC_ROW_NON_DF_DROP,
 	    ZEBRA_TC_ROW_TAGGED_DROP, ZEBRA_TC_ROW_ALL_DROP },
 	  ZEBRA_TC_ROW_BIAS_DROP },
 	{ { ZEBRA_TC_ROW_CLEAR }, ZEBRA_TC_ROW_NONE },
+	{ { ZEBRA_TC_ROW_LACP_OUT_OF_SYNC, ZEBRA_TC_ROW_LACP_SHORT_TIMEOUT }, ZEBRA_TC_ROW_NONE },
 };
 
 /* All of a kind on the port, seen there, refused a second time, and deleted. */

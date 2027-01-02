@@ -31,6 +31,8 @@
 
 /* No file of zebra's own is longer. */
 #define CLOSING_FILE_MAX (4 * 1024 * 1024)
+/* in us, as the loop of the filters has its times */
+#define LEASE_SIGN_WAIT 3000000
 
 static struct {
 	struct zevpn_lease lease;
@@ -43,6 +45,11 @@ static struct {
 	void (*then)(void);
 	struct event *t_then;
 	struct event *t_waits;
+	/*
+	 * So long is the sign to the hosts waited for, in us, 0: from the next pass on. A port
+	 * that is closed can be left without one, one that is open can not.
+	 */
+	int64_t sign_until;
 	/* the segments end with zebra from here on, which is no news of a port */
 	bool over;
 } zl = {
@@ -297,9 +304,11 @@ static void lease_waits(struct event *event)
 
 	darr_foreach_p (zl.closing.ports, port)
 		if (!port->closed)
-			zlog_warn("EVPN: port %s of a single-active segment is not closed yet, zebra ends behind that",
+			zlog_warn("EVPN: port %s of a single-active segment is not closed yet, or its host not told, zebra ends behind that",
 				  port->name);
 	event_add_timer(zrouter.master, lease_waits, NULL, 1, &zl.t_waits);
+	/* where only the time for the sign has to end nothing else asks for a pass */
+	zebra_evpn_mh_dp_look();
 }
 
 static void lease_over(struct event *event)
@@ -316,6 +325,20 @@ static void lease_over(struct event *event)
 	then();
 }
 
+/* Whether the end goes on behind the closed port: its host is told, or was waited for enough */
+static bool lease_host_told(const struct zevpn_dp_view *view,
+			    const struct zevpn_closing_port *port, int64_t now)
+{
+	if (!zl.then || zebra_evpn_es_signal_out(view, port->ifindex, now))
+		return true;
+	if (now < zl.sign_until)
+		return false;
+	if (!port->closed)
+		zlog_warn("EVPN: the host at port %s could not be told to use another node, zebra ends all the same",
+			  port->name);
+	return true;
+}
+
 void zebra_evpn_lease_pass(const struct zevpn_dp_view *view, int64_t now)
 {
 	struct zevpn_closing_port *ports = NULL, *port;
@@ -323,13 +346,16 @@ void zebra_evpn_lease_pass(const struct zevpn_dp_view *view, int64_t now)
 	/* the device of a segment can be another one now, or have another name */
 	if (!zl.over)
 		closing_ports();
+	if (zl.then && !zl.sign_until)
+		zl.sign_until = now + LEASE_SIGN_WAIT;
 	/* one that is seen closed can go from the list */
 	darr_foreach_p (zl.closing.ports, port)
 		*darr_append(ports) = *port;
 	darr_foreach_p (ports, port)
 		zevpn_closing_saw(&zl.closing, port->ifindex,
 				  !if_lookup_by_index(port->ifindex, VRF_UNKNOWN) ||
-					  zevpn_dp_shut(view, port->ifindex, now));
+					  (zevpn_dp_shut(view, port->ifindex, now) &&
+					   lease_host_told(view, port, now)));
 	darr_free(ports);
 	closing_sync();
 	if (zl.then && zevpn_closing_due(&zl.closing)) {

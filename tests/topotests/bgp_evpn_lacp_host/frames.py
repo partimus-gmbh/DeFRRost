@@ -51,7 +51,11 @@ def say(link, source, destination, tag, count):
     out = socket.socket(socket.AF_PACKET, socket.SOCK_RAW)
     out.bind((link, 0))
     for number in range(int(count)):
-        out.send(packet(octets(source), octets(destination), tag, number))
+        try:
+            out.send(packet(octets(source), octets(destination), tag, number))
+        except OSError:
+            # the link is down: this one is lost, as one on the way would be
+            pass
         time.sleep(INTERVAL)
 
 
@@ -71,7 +75,11 @@ def hear(tag, *links):
         for sock in ready:
             if sock is sys.stdin:
                 continue
-            data, where = sock.recvfrom(2048)
+            try:
+                data, where = sock.recvfrom(2048)
+            except OSError:
+                # said once when the link goes down, the next frames come when it is up
+                continue
             at = data.find(mark)
             if where[2] == socket.PACKET_OUTGOING or at < 0:
                 continue

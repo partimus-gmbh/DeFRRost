@@ -337,6 +337,11 @@ struct zapi_evpn_es_port {
 	enum evpn_port_word word;
 	/* this node's ES route is selected: it is one of the nodes of the segment */
 	bool member;
+	/*
+	 * Of a port-active segment: another node does not say port mode, so the nodes share
+	 * the VLANs of the port
+	 */
+	bool shared;
 };
 
 extern void zapi_evpn_es_port_encode(struct stream *s, const struct zapi_evpn_es_port *port);

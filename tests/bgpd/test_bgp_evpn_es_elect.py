@@ -124,6 +124,8 @@ for case in [
     "an open single-active EVI stays open when zebra names it again",
     "a single-active EVI waits for the table behind a restart",
     "a disabled segment is shut and begins anew",
+    "a port-active segment says port mode",
+    "the word for a port-active port says who goes by it",
     "a number for the port ends with the zebra that drew it",
     "every event by every second one, and one more look says nothing new",
     "long orders of events, and one more look says nothing new",

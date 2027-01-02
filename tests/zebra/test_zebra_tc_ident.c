@@ -77,6 +77,8 @@ static void make_all(void)
 		ZEBRA_TC_ROW_OVERLAY_TAGGED_DROP,
 		ZEBRA_TC_ROW_TAGGED_DROP,
 		ZEBRA_TC_ROW_ALL_DROP,
+		ZEBRA_TC_ROW_LACP_OUT_OF_SYNC,
+		ZEBRA_TC_ROW_LACP_SHORT_TIMEOUT,
 	};
 	struct zebra_tc_own own;
 
@@ -111,7 +113,7 @@ static enum zebra_tc_row row_at(struct zebra_tc_key key, enum zebra_tc_kind kind
 
 static void test_table(void)
 {
-	bool ok = darr_len(all) == 10 + 3 * ZEBRA_TC_INDEX_MAX;
+	bool ok = darr_len(all) == 12 + 3 * ZEBRA_TC_INDEX_MAX;
 	struct ipaddr v4 = vtep(false, 1), none = {};
 	enum tc_filter_parent hook;
 	struct zebra_tc_row_id id;
@@ -424,6 +426,21 @@ static void answers_own(void)
 			ok &= fit_of(f, &other) == ZEBRA_TC_FIT_OTHER;
 			other = *f;
 			c->mark_mask = UINT32_MAX;
+			ok &= fit_of(f, &other) == ZEBRA_TC_FIT_OTHER;
+			other = *f;
+			c->act = ZEBRA_TC_ACT_DROP;
+		} else if (c->act == ZEBRA_TC_ACT_EDIT) {
+			c->edit_at++;
+			ok &= fit_of(f, &other) == ZEBRA_TC_FIT_OTHER;
+			/* the first byte of the next word */
+			c->edit_at++;
+			ok &= fit_of(f, &other) == ZEBRA_TC_FIT_OTHER;
+			other = *f;
+			c->edit ^= 0x08;
+			c->edit_mask |= 0x08;
+			ok &= fit_of(f, &other) == ZEBRA_TC_FIT_OTHER;
+			other = *f;
+			c->edit_mask |= 0x80;
 			ok &= fit_of(f, &other) == ZEBRA_TC_FIT_OTHER;
 			other = *f;
 			c->act = ZEBRA_TC_ACT_DROP;

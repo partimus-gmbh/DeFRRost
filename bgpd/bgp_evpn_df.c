@@ -70,6 +70,7 @@ static bool df_conf_same(const struct bgp_evpn_df_conf *one, const struct bgp_ev
 	const size_t ranges = darr_len(one->ranges);
 
 	return df_conf_same_say(one, two) && one->ac_influenced == two->ac_influenced &&
+	       one->port_active == two->port_active && one->port_mode == two->port_mode &&
 	       one->entry == two->entry && ranges == darr_len(two->ranges) &&
 	       (!ranges || !memcmp(one->ranges, two->ranges, ranges * sizeof(*one->ranges)));
 }
@@ -209,6 +210,9 @@ static const char *df_ac_unsaid(const struct bgp_evpn_df_conf *conf)
 {
 	if (!conf->ac_influenced)
 		return "ac-influenced is off";
+	/* an EVI that goes at one node does not move the port (RFC 9786 section 3.5) */
+	if (conf->port_active)
+		return "mode port-active";
 	if (conf->entry == EVPN_ES_ENTRY_SINGLE_ACTIVE)
 		return NULL;
 	if (!bgp_mh_info->enable_ead_evi_tx)
@@ -241,6 +245,8 @@ struct evpn_df_say bgp_evpn_df_own_say(const struct bgp_evpn_es *es)
 
 	if (!df_ac_unsaid(conf))
 		SET_FLAG(say.caps, EVPN_DF_CAP_AC_INFLUENCED);
+	if (conf->port_active && conf->port_mode)
+		SET_FLAG(say.caps, EVPN_DF_CAP_PORT_MODE);
 	return say;
 }
 
@@ -311,6 +317,7 @@ static struct df_members df_members_get(struct bgp_evpn_es *es)
 	struct evpn_df_member *member;
 	struct prefix_evpn key;
 	struct bgp_dest *dest;
+	bool port_mode = true;
 
 	for (dest = bgp_table_top(es->route_table); dest; dest = bgp_route_next(dest)) {
 		p = (const struct prefix_evpn *)bgp_dest_get_prefix(dest);
@@ -329,11 +336,14 @@ static struct df_members df_members_get(struct bgp_evpn_es *es)
 		/* what does not depend on the EVI is asked of all */
 		member->routes = true;
 		m.ac_df |= !!CHECK_FLAG(member->say.caps, EVPN_DF_CAP_AC_INFLUENCED);
+		port_mode &= !!CHECK_FLAG(member->say.caps, EVPN_DF_CAP_PORT_MODE);
 		evpn_type1_prefix_vni_ip_copy(&key, p, pi->attr);
 		*darr_append(m.next_hops) = key.prefix.ead_addr.ip;
 		darr_push(m.modes, EVPN_DF_MODE_UNHEARD);
 		darr_push(m.said_in, NULL);
 	}
+	/* as evpn_df_elect() has it */
+	m.ac_df &= !port_mode;
 	if (m.own != EVPN_DF_NONE)
 		m.modes[m.own] = df_entry_mode(bgp_evpn_df_entry(&es->esi));
 	m.other = darr_len(m.members) > (m.own != EVPN_DF_NONE) || listcount(es->es_vtep_list);
@@ -511,6 +521,8 @@ static const char *df_bit_name(unsigned int bit, char buf[BGP_EVPN_DF_NAME_LEN])
 		return "DP";
 	if (df_bit(bit) == EVPN_DF_CAP_AC_INFLUENCED)
 		return "AC-DF";
+	if (df_bit(bit) == EVPN_DF_CAP_PORT_MODE)
+		return "port-mode";
 	snprintfrr(buf, BGP_EVPN_DF_NAME_LEN, "bit %u", bit);
 	return buf;
 }
@@ -823,6 +835,7 @@ static bool df_say_port(struct bgp_evpn_es *es, enum evpn_port_word word, bool m
 		.newest = es->df_newest,
 		.word = word,
 		.member = member,
+		.shared = es->port_shared,
 	};
 	struct stream *s = bgp_zclient->obuf;
 
@@ -830,7 +843,8 @@ static bool df_say_port(struct bgp_evpn_es *es, enum evpn_port_word word, bool m
 	if (!es->df_newest)
 		return false;
 	if (es->port_told_set && es->port_told.newest == port.newest &&
-	    es->port_told.word == word && es->port_told.member == member)
+	    es->port_told.word == word && es->port_told.member == member &&
+	    es->port_told.shared == port.shared)
 		return true;
 	stream_reset(s);
 	zclient_create_header(s, ZEBRA_EVPN_ES_PORT, bgp_evpn_local_es_bgp(es)->vrf_id);
@@ -838,8 +852,9 @@ static bool df_say_port(struct bgp_evpn_es *es, enum evpn_port_word word, bool m
 	zapi_evpn_es_port_encode(s, &port);
 	stream_putw_at(s, 0, stream_get_endp(s));
 	if (BGP_DEBUG(evpn_mh, EVPN_MH_ES))
-		zlog_debug("Tx port of ES %s: %s, number %" PRIu64 "%s", es->esi_str,
-			   evpn_port_word_text(word), port.newest, member ? ", a member" : "");
+		zlog_debug("Tx port of ES %s: %s, number %" PRIu64 "%s%s", es->esi_str,
+			   evpn_port_word_text(word), port.newest, member ? ", a member" : "",
+			   port.shared ? ", its VLANs are shared" : "");
 	if (zclient_send_message(bgp_zclient) == ZCLIENT_SEND_FAILURE)
 		return false;
 	es->port_told = port;
@@ -1398,6 +1413,23 @@ static void df_look_at_marked(struct df_look *look)
 }
 
 /*
+ * A port-active segment: another node does not say port mode. Then the nodes elect by EVI,
+ * and zebra tells the host nothing. A node that is not asked to say it is vouched for by
+ * the settings here.
+ */
+static bool df_port_shared(const struct bgp_evpn_es *es, const struct df_members *m)
+{
+	const struct bgp_evpn_df_conf *conf = bgp_evpn_df_conf_find(&es->esi);
+
+	if (!conf || !conf->port_active || !conf->port_mode)
+		return false;
+	for (unsigned int i = 0; i < darr_len(m->members); i++)
+		if (i != m->own && !CHECK_FLAG(m->members[i].say.caps, EVPN_DF_CAP_PORT_MODE))
+			return true;
+	return false;
+}
+
+/*
  * Compute what zebra is to know of es and its EVIs, and say what is another word than
  * before. Without a zebra nothing is said, but the waits go on. Returns whether zebra
  * held a word that is said now.
@@ -1430,6 +1462,7 @@ static bool df_tell_zebra(struct bgp_evpn_es *es, struct df_members *m, bool all
 	port.undecided = es->df_evis_wait;
 	word = evpn_port_say(&port);
 	es->port_facts = port;
+	es->port_shared = df_port_shared(es, m);
 	/* what ends the reason for that asks for the pass */
 	es->df_waits |= word == EVPN_PORT_WAIT;
 
@@ -2075,10 +2108,15 @@ static const char *df_port_why(const struct bgp_evpn_es *es)
 static void df_port_json(const struct bgp_evpn_es *es, json_object *json)
 {
 	const enum evpn_es_entry entry = bgp_evpn_df_entry(&es->esi);
+	const struct bgp_evpn_df_conf *conf = bgp_evpn_df_conf_find(&es->esi);
 	json_object *json_port = json_object_new_object();
 
 	json_object_string_add(json, "mode", df_mode_text(df_entry_mode(entry)));
 	json_object_boolean_add(json, "disabled", entry == EVPN_ES_ENTRY_DISABLED);
+	if (conf && conf->port_active) {
+		json_object_boolean_true_add(json, "portActive");
+		json_object_boolean_add(json, "portShared", es->port_shared);
+	}
 	json_object_string_add(json_port, "word",
 			       es->port_told_set ? evpn_port_word_text(es->port_told.word)
 						 : "nothing yet");
@@ -2093,9 +2131,16 @@ static void df_port_json(const struct bgp_evpn_es *es, json_object *json)
 static void df_port_show(struct vty *vty, const struct bgp_evpn_es *es)
 {
 	const enum evpn_es_entry entry = bgp_evpn_df_entry(&es->esi);
+	const struct bgp_evpn_df_conf *conf = bgp_evpn_df_conf_find(&es->esi);
+	const char *form = "";
 
-	vty_out(vty, " Mode: %s\n",
-		entry == EVPN_ES_ENTRY_DISABLED ? "disabled" : df_mode_text(df_entry_mode(entry)));
+	if (conf && conf->port_active)
+		form = es->port_shared
+			       ? ", port-active: not in use, a node does not say port-mode, the nodes share the VLANs"
+			       : ", port-active";
+	vty_out(vty, " Mode: %s%s\n",
+		entry == EVPN_ES_ENTRY_DISABLED ? "disabled" : df_mode_text(df_entry_mode(entry)),
+		form);
 	vty_out(vty, " Told zebra of the port: %s, number %" PRIu64 " (%s",
 		es->port_told_set ? evpn_port_word_text(es->port_told.word) : "nothing yet",
 		es->port_told.newest, df_port_why(es));
@@ -2136,6 +2181,7 @@ void bgp_evpn_df_es_json(struct bgp_evpn_es *es, json_object *json)
 	}
 	df_port_json(es, json_df);
 	json_object_boolean_add(json_df, "acDfInUse", m.ac_df);
+	json_object_boolean_add(json_df, "portModeInUse", answer.port_mode);
 	json_object_string_add(json_df, "ownRoute", df_own_route(es, &m));
 	json_object_boolean_add(json_df, "nonRevertive", conf && conf->non_revertive);
 	json_object_boolean_add(json_df, "preferenceTaken", es->df_own.state == EVPN_DF_OWN_TAKEN);

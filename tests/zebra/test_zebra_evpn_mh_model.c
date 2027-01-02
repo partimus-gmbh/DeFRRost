@@ -644,6 +644,9 @@ static void walk_chain(const struct mdl_hooks *h, enum tc_filter_parent parent, 
 			fate->mark = (fate->mark & ~f->content.mark_mask) |
 				     (f->content.mark & f->content.mark_mask);
 			break;
+		/* a byte of LACP, which none of these frames is */
+		case ZEBRA_TC_ACT_EDIT:
+			break;
 		}
 	}
 }

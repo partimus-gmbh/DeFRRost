@@ -1890,6 +1890,21 @@ tests_zebra_test_zebra_admin_SOURCES = tests/zebra/test_zebra_admin.c zebra/zebr
 EXTRA_DIST += \
 	tests/zebra/test_zebra_admin.py \
 	# end
+# how a host is told to use another node, without I/O
+if ZEBRA
+check_PROGRAMS += tests/zebra/test_zebra_evpn_mh_signal
+endif
+tests_zebra_test_zebra_evpn_mh_signal_CFLAGS = $(TESTS_CFLAGS)
+tests_zebra_test_zebra_evpn_mh_signal_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_zebra_test_zebra_evpn_mh_signal_LDADD = $(ALL_TESTS_LDADD)
+tests_zebra_test_zebra_evpn_mh_signal_SOURCES = \
+	tests/zebra/test_zebra_evpn_mh_signal.c \
+	zebra/zebra_admin.c \
+	zebra/zebra_evpn_mh_signal.c \
+	# end
+EXTRA_DIST += \
+	tests/zebra/test_zebra_evpn_mh_signal.py \
+	# end
 # what zebra does about a device somebody wants protodown, without I/O
 if ZEBRA
 check_PROGRAMS += tests/zebra/test_zebra_pd

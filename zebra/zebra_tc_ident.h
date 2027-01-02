@@ -152,6 +152,8 @@ enum zebra_tc_act {
 	ZEBRA_TC_ACT_JUMP,
 	/* write mark under mark_mask, then on to the next filter */
 	ZEBRA_TC_ACT_MARK,
+	/* write edit under edit_mask into one byte of the frame, then on to the next filter */
+	ZEBRA_TC_ACT_EDIT,
 };
 
 /* What a filter holds. A field its match and act do not name is 0. */
@@ -166,6 +168,10 @@ struct zebra_tc_content {
 	uint32_t chain;
 	uint32_t mark;
 	uint32_t mark_mask;
+	/* the byte, counted from the header behind the MACs and the EtherType */
+	uint8_t edit_at;
+	uint8_t edit;
+	uint8_t edit_mask;
 };
 
 /* A filter zebra writes. */
@@ -203,7 +209,28 @@ enum zebra_tc_row {
 	ZEBRA_TC_ROW_ALL_DROP,
 	/* bridge device, both hooks: no mark into the routing */
 	ZEBRA_TC_ROW_CLEAR,
+	/*
+	 * member of a port that is a bond, egress: in what LACP sends the link is
+	 * out of sync, so the host sends nothing here (zebra_evpn_mh_signal.h)
+	 */
+	ZEBRA_TC_ROW_LACP_OUT_OF_SYNC,
+	/* member of such a port, ingress: what LACP receives asks for a frame each second */
+	ZEBRA_TC_ROW_LACP_SHORT_TIMEOUT,
 };
+
+/*
+ * The state of the sender in a frame of LACP, a byte: where it is, and its bits
+ * (IEEE 802.1AX). The rows for it take every frame of the slow protocols,
+ * for no match of flower tells them apart: marker frames have nothing there, but
+ * those of Ethernet OAM do.
+ */
+#define ZEBRA_TC_LACP_STATE_AT	  18
+#define ZEBRA_TC_LACP_SHORT	  0x02
+#define ZEBRA_TC_LACP_SYNC	  0x08
+#define ZEBRA_TC_LACP_COLLECTS	  0x10
+#define ZEBRA_TC_LACP_DISTRIBUTES 0x20
+/* the frames of LACP and of its neighbors */
+#define ZEBRA_TC_PROTOCOL_SLOW 0x8809
 
 struct zebra_tc_row_id {
 	enum zebra_tc_row row;
@@ -290,7 +317,8 @@ enum zebra_tc_fit zebra_tc_svc_fits(const struct zebra_tc_seen *seen);
  * Whether a client's request for a filter reaches what zebra keeps for a
  * segment. An add does at a preference or with a handle of the ranges. A
  * delete does if it can name a filter there: 0 names every preference,
- * handle or protocol, and those filters are for every protocol or for 802.1Q.
+ * handle or protocol, and those filters are for every protocol, for 802.1Q or for
+ * the slow protocols.
  * A client can so take out a filter of its own that has another protocol.
  */
 bool zebra_tc_mh_reserved(const struct tc_filter *f, bool delete);

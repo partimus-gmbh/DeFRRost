@@ -146,11 +146,14 @@ static void dp_fact_dev(const struct zevpn_dev_record *rec, void *arg)
 		dev->bridge_known = true;
 		if (master->kind == ZEBRA_IF_BRIDGE)
 			dev->bridge = master->ifindex;
+		if (master->kind == ZEBRA_IF_BOND)
+			dev->bond = master->ifindex;
 		break;
 	case ZEVPN_MASTER_UNSEEN:
 	case ZEVPN_MASTER_LOST:
 		break;
 	}
+	zebra_evpn_es_signal_rows(dev);
 }
 
 static int dp_es_by_port(const void *a, const void *b)
@@ -578,6 +581,7 @@ static void dp_pass_end(void)
 	dp_judge(&view);
 	if (zebra_evpn_mh_dp_lines())
 		event_add_event(zrouter.master, dp_lines_due, NULL, 0, &dp.t_lines);
+	zebra_evpn_es_signal_pass(&view, dp.now);
 	zebra_evpn_lease_pass(&view, dp.now);
 	zevpn_dp_sending_begin(&dp.sending, &plan, view.facts);
 	event.plan = &dp.sending.plan;

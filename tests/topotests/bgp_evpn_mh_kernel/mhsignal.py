@@ -28,6 +28,9 @@ the host, mNb to eNb. The signals of a leaf that is not to be used:
 With "short" a filter at the ingress of each member sets the bit for the
 short timeout in the host's LACP frames, whatever the host asked for.
 
+With "rows" the filters are those that zebra writes, by preference, handle,
+kind and what they do (zebra_tc_ident.c). Else they are matchall.
+
 Every 10 ms the host sends one frame of each of 64 source addresses, and
 each leaf 8. All links are veth pairs, which have carrier at once.
 """
@@ -35,14 +38,15 @@ each leaf 8. All links are veth pairs, which have carrier at once.
 import json
 import os
 import select
+import struct
 import sys
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 
 # pylint: disable=C0413
-from mhkx import BCAST, ETH_TEST, must, no6, run_case, sh, tagged, until
-from mhport import SYS_ID, Port, carrier, ms
+from mhkx import BCAST, ETH_TEST, listed, must, run_case, sh, tagged, until
+from mhport import SYS_ID, Port, carrier, link, ms
 
 FLOWS, BACK = 64, 8
 TICK_S = 0.01
@@ -50,17 +54,25 @@ HOST_MAC, LEAF_MAC = "02:00:00:00:cc:%02x", "02:00:00:00:d%d:%02x"
 # the LACP state of the sender, counted from the frame's network header
 STATE = "matchall action pedit munge offset 18 u8 set %d retain %d"
 OUT_OF_SYNC, SHORT = STATE % (0, 0x38), STATE % (2, 2)
+ROW = "pref 24 handle 0x60050001 protocol 0x8809 flower%s continue"
+ROW_OUT_OF_SYNC, ROW_SHORT = (ROW % s[len("matchall") :] for s in (OUT_OF_SYNC, SHORT))
 # defaulted or expired: the host has not heard this partner of late
 UNHEARD, IN_SYNC = 0xC0, 0x38
 
 
 class Site:
     def __init__(
-        self, host="802.3ad", rate="fast", signal="sync", short=False, links=2
+        self,
+        host="802.3ad",
+        rate="fast",
+        signal="sync",
+        short=False,
+        links=2,
+        rows=False,
     ):
         """host: 802.3ad or active-backup. rate: LACP's, on both sides.
         Leaf 1 is used from the start."""
-        self.signal, self.lacp = signal, host == "802.3ad"
+        self.signal, self.lacp, self.rows = signal, host == "802.3ad", rows
         lacp = "bond mode 802.3ad miimon 50 lacp_rate %s" % rate
         must(
             "ip link set lo up",
@@ -79,7 +91,7 @@ class Site:
                     "tc qdisc add dev %s clsact" % m,
                 )
                 if short:
-                    must("tc filter add dev %s ingress protocol 0x8809 %s" % (m, SHORT))
+                    must(self.short(m))
         must(*self.leave(2))
         must("ip link set b1 up", "ip link set b2 up", "ip link set h0 up")
         for members in self.members.values():
@@ -89,20 +101,33 @@ class Site:
         self.n = 0
         self.ticks = []
 
+    def short(self, m):
+        if self.rows:
+            return "tc filter add dev %s ingress %s" % (m, ROW_SHORT)
+        return "tc filter add dev %s ingress protocol 0x8809 %s" % (m, SHORT)
+
+    def out_of_sync(self, m):
+        if self.rows:
+            return "tc filter add dev %s egress %s" % (m, ROW_OUT_OF_SYNC)
+        return "tc filter add dev %s egress pref 1 protocol 0x8809 %s" % (
+            m,
+            OUT_OF_SYNC,
+        )
+
     def leave(self, n):
         """The commands that give the signal of leaf n."""
         if self.signal == "down":
             return ["ip link set %s down" % m for m in self.members[n]]
-        return [
-            "tc filter add dev %s egress pref 1 protocol 0x8809 %s" % (m, OUT_OF_SYNC)
-            for m in self.members[n]
-        ]
+        return [self.out_of_sync(m) for m in self.members[n]]
 
     def join(self, n):
         """The commands that take it back."""
         if self.signal == "down":
             return ["ip link set %s up" % m for m in self.members[n]]
-        return ["tc filter del dev %s egress pref 1" % m for m in self.members[n]]
+        return [
+            "tc filter del dev %s egress pref %d" % (m, 24 if self.rows else 1)
+            for m in self.members[n]
+        ]
 
     def cut(self, n, up=False):
         """The links of leaf n go, or come back."""
@@ -223,8 +248,130 @@ def case_change(rounds=1, **kind):
     return res
 
 
+def went(site, leaf, *cmds, seconds=5.0, after=0, later=()):
+    """The frames of the host that came to a leaf from the commands on. More
+    commands come later."""
+    site.ticks = []
+    must(*cmds)
+    start = time.monotonic()
+    while time.monotonic() < start + seconds:
+        site.tick()
+        if later and time.monotonic() > start + after:
+            must(*later)
+            later = ()
+    return sum(len(t["up"][leaf]) for t in site.ticks)
+
+
+def case_member(rows="first"):
+    """Leaf 2 gives the sign. One of its links goes and comes back, leaves the
+    bond and joins it again, and a new one joins. rows: that one has them "first",
+    or a time after it joined, in seconds, or None: it gets none."""
+    site = Site(short=True, rows=True)
+    site.watch(1)
+    site.settle(2)
+
+    def has(m):
+        return [len(listed(m, h)) for h in ("ingress", "egress")]
+
+    res = {}
+    res["down"] = went(site, 2, "ip link set m2b down"), has("m2b")
+    res["up"] = went(site, 2, "ip link set m2b up"), has("m2b")
+    res["left"] = went(site, 2, "ip link set m2b nomaster"), has("m2b")
+    res["back"] = went(site, 2, "ip link set m2b master b2"), has("m2b")
+    must(
+        "ip link add m2c type veth peer name e2c",
+        "ip link set e2c master h0",
+        "tc qdisc add dev m2c clsact",
+    )
+    both = [site.short("m2c"), site.out_of_sync("m2c")]
+    join = ["ip link set m2c master b2", "ip link set e2c up"]
+    if rows == "first":
+        res["new"] = went(site, 2, *both, *join)
+    elif rows is None:
+        # the host needs some seconds until it uses the link
+        res["new"] = went(site, 2, *join, seconds=15.0)
+    else:
+        res["new"] = went(site, 2, *join, after=rows, later=both)
+    return res
+
+
+def partner(dev):
+    """What the kernel says of who answers at a member of a bond with LACP."""
+    slave = link(dev)["linkinfo"]["info_slave_data"]
+    return {
+        "actor": slave["ad_actor_oper_port_state"] & UNHEARD,
+        "partner": slave["ad_partner_oper_port_state"] & 0x3F,
+    }
+
+
+def case_silent():
+    """Leaf 2 gives the sign with LACP. Who answers there: a host with LACP, the
+    same once its frames are lost, and one with active-backup. Where the frames of
+    that one go, and when leaf 2 sets its link down."""
+    site = Site(host="active-backup", links=1, short=True, rows=True)
+    res = {"host without LACP": partner("m2a")}
+    must("ip link set h0 type bond active_slave e2a")
+    res["out of sync"] = went(site, 2, seconds=3.0) > 0
+    res["down"] = site.watch(1, "ip link set m2a down")["host_ms"] is not None
+
+    must(
+        "ip link add b3 type bond mode 802.3ad miimon 50 lacp_rate fast",
+        "ip link add h3 type bond mode 802.3ad miimon 50 lacp_rate fast",
+        "ip link add m3a type veth peer name e3a",
+        "ip link set m3a master b3",
+        "ip link set e3a master h3",
+        "tc qdisc add dev m3a clsact",
+        "tc qdisc add dev e3a clsact",
+        site.short("m3a"),
+        site.out_of_sync("m3a"),
+        "ip link set b3 up",
+        "ip link set h3 up",
+    )
+    if not until(lambda: not partner("m3a")["actor"], 10):
+        raise RuntimeError("the host with LACP is not heard")
+    res["host with LACP"] = partner("m3a")
+    start = time.monotonic()
+    must("tc filter add dev e3a egress pref 1 protocol 0x8809 matchall action drop")
+    gone = until(lambda: partner("m3a")["actor"], 100)
+    res["it goes silent"] = partner("m3a"), gone and ms(time.monotonic() - start)
+    return res
+
+
+def case_others():
+    """What the sign changes in the frames that leave a member: the slow
+    protocols, which are LACP, marker frames and Ethernet OAM, and LLDP."""
+    must(
+        "ip link add m0 type veth peer name e0",
+        "ip link set m0 up",
+        "ip link set e0 up",
+        "tc qdisc add dev m0 clsact",
+        "tc filter add dev m0 egress %s" % ROW_OUT_OF_SYNC,
+    )
+    if not until(lambda: carrier("m0") and carrier("e0")):
+        raise RuntimeError("no carrier")
+    ends = {d: Port(d) for d in ("m0", "e0")}
+    res = {}
+    for name, etype, kind in (
+        ("lacp", 0x8809, 1),
+        ("marker", 0x8809, 2),
+        ("oam", 0x8809, 3),
+        ("lldp", 0x88CC, 1),
+    ):
+        head = b"\x01\x80\xc2\0\0\x02" + b"\x02\0\0\0\0\x01"
+        data = bytes([kind]) + b"\xff" * 109
+        ends["e0"].take()
+        ends["m0"].put(head + struct.pack("!H", etype) + data)
+        got = []
+        until(lambda: got.extend(ends["e0"].take()) or got, 2)
+        res[name] = [[i, b] for i, b in enumerate(got[0][14:]) if b != data[i]]
+    return res
+
+
 CASES = {
     "change": case_change,
+    "member": case_member,
+    "silent": case_silent,
+    "others": case_others,
 }
 
 
