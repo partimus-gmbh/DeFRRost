@@ -666,6 +666,71 @@ static void leaf_says(enum prefix_name name, const struct prefix_rd *prd, const 
 	}
 }
 
+/*
+ * A MAC/IP route of a host behind another VTEP, which RED imports, by its number of MAC
+ * Mobility. fixed: with the static flag.
+ */
+static const char *const moving[N_FAMILIES] = { "10.6.6.6/32", "2001:db8:6::6/128" };
+
+static void vtep_says(const char *rd, uint32_t number, bool fixed, bool there)
+{
+	struct ecommunity_val vxlan = { .val = { ECOMMUNITY_ENCODE_OPAQUE,
+						 ECOMMUNITY_OPAQUE_SUBTYPE_ENCAP, 0, 0, 0, 0, 0,
+						 BGP_ENCAP_TYPE_VXLAN } };
+	struct ecommunity_val router_mac = { .val = { ECOMMUNITY_ENCODE_EVPN,
+						      ECOMMUNITY_EVPN_SUBTYPE_ROUTERMAC, 0x02, 0,
+						      0, 0, 9, 2 } };
+	struct ethaddr mac = { .octet = { 2, 0, 0, 0, 6, 6 } };
+	struct ecommunity_val mobility = {};
+	struct bgp_attr_section section;
+	mpls_label_t labels[2] = {};
+	struct ecommunity *ecom;
+	struct prefix_evpn evp;
+	struct ipaddr ip = {};
+	struct prefix_rd prd;
+	struct attr attr;
+	struct prefix p;
+
+	given("an RD", str2prefix_rd(rd, &prd) == 1);
+	vni2label(RED_VNI, &labels[0]);
+	vni2label(RED_L3VNI, &labels[1]);
+	for (unsigned int f = 0; f < N_FAMILIES; f++) {
+		given("the address", str2prefix(moving[f], &p));
+		if (p.family == AF_INET) {
+			SET_IPADDR_V4(&ip);
+			ip.ipaddr_v4 = p.u.prefix4;
+		} else {
+			SET_IPADDR_V6(&ip);
+			ip.ipaddr_v6 = p.u.prefix6;
+		}
+		build_evpn_type2_prefix(&evp, 0, &mac, &ip);
+		if (!there) {
+			bgp_withdraw(leaf, (struct prefix *)&evp, 0, AFI_L2VPN, SAFI_EVPN,
+				     ZEBRA_ROUTE_BGP, BGP_ROUTE_NORMAL, &prd, NULL, 0);
+			continue;
+		}
+		attr_make(&attr, leaf, 0, 0, false);
+		attr.mp_nexthop_global_in = attr.nexthop;
+		attr.mp_nexthop_len = BGP_ATTR_NHLEN_IPV4;
+		bgp_attr_set_mm_seqnum(&attr, number);
+		ecom = ecommunity_str2com("65001:4000", ECOMMUNITY_ROUTE_TARGET, 0);
+		given("a route target", !!ecom);
+		ecommunity_add_val(ecom, &vxlan, true, true);
+		ecommunity_add_val(ecom, &router_mac, true, true);
+		if (fixed) {
+			encode_mac_mobility_extcomm(1, number, &mobility);
+			ecommunity_add_val(ecom, &mobility, true, true);
+			bgp_attr_set_evpn_flags(&attr, ATTR_EVPN_FLAG_STICKY);
+		}
+		bgp_attr_set_ecommunity(&attr, ecommunity_intern(ecom));
+		bgp_attr_section_begin(&section, &attr);
+		bgp_update(leaf, (struct prefix *)&evp, 0, &attr, AFI_L2VPN, SAFI_EVPN,
+			   ZEBRA_ROUTE_BGP, BGP_ROUTE_NORMAL, &prd, labels, 2, 0, NULL, NULL);
+		bgp_attr_section_end(&section, &attr);
+		bgp_attr_unintern_sub(&attr);
+	}
+}
+
 /* The events. */
 
 static void path_comes(void)
@@ -1940,6 +2005,87 @@ static void foreign_path_case(void)
 }
 
 /*
+ * The host of a MAC/IP route moves from one VTEP to another, whose route has a higher
+ * number, and the old one is not withdrawn. BLUE has a copy of both behind RED.
+ */
+static bool moving_has(const char *what, unsigned int paths, unsigned int routes)
+{
+	unsigned int n[2][N_FAMILIES] = {}, strays;
+	struct found *found = routes_of(blue, &strays);
+	struct bgp_path_info *pi;
+	struct bgp_dest *dest;
+	struct prefix p, of;
+	bool ok = true;
+
+	for (unsigned int f = 0; f < N_FAMILIES; f++) {
+		(void)str2prefix(moving[f], &p);
+		dest = bgp_node_lookup(blue->rib[afis[f]][SAFI_UNICAST], &p);
+		for (pi = dest ? bgp_dest_get_bgp_path_info(dest) : NULL; pi; pi = pi->next)
+			n[0][f] += !CHECK_FLAG(pi->flags, BGP_PATH_REMOVED);
+		if (dest)
+			bgp_dest_unlock_node(dest);
+		for (unsigned int i = 0; i < darr_len(found); i++) {
+			ip_prefix_from_type5_prefix(&found[i].evp, &of);
+			n[1][f] += prefix_same(&p, &of);
+		}
+		if (n[0][f] != paths || n[1][f] != routes) {
+			printf("  %s: %u paths and %u routes of %s, not %u and %u\n", what,
+			       n[0][f], n[1][f], moving[f], paths, routes);
+			ok = false;
+		}
+	}
+	darr_free(found);
+	return ok;
+}
+
+static void moved_host_cases(void)
+{
+	static const char *const rds[] = { "192.0.2.2:5", "192.0.2.3:5" };
+	bool ok;
+
+	for (enum mode mode = M_BEST; mode <= M_GATEWAY; mode++) {
+		restart(mode, false);
+		vtep_says(rds[0], 1, false, true);
+		drain_all();
+		ok = moving_has("one VTEP", 1, 1);
+		vtep_says(rds[1], 1, false, true);
+		drain_all();
+		ok = moving_has("two VTEPs with one number", 2, mode == M_BEST ? 1 : 2) && ok;
+		vtep_says(rds[1], 2, false, true);
+		drain_all();
+		ok = moving_has("it has moved to the second", 2, 1) && ok;
+		vtep_says(rds[0], 3, false, true);
+		drain_all();
+		ok = moving_has("it has moved back", 2, 1) && ok;
+		vtep_says(rds[0], 3, false, false);
+		drain_all();
+		ok = moving_has("the first one withdraws", 1, 1) && ok;
+		vtep_says(rds[1], 2, false, false);
+		drain_all();
+		ok = moving_has("both have withdrawn", 0, 0) && ok;
+		check_mode(mode, "a host moves behind a leak", ok);
+	}
+
+	/* the copy of the second one follows a change of the flag alone */
+	restart(M_GATEWAY, false);
+	vtep_says(rds[0], 0, true, true);
+	vtep_says(rds[1], 0, false, true);
+	drain_all();
+	ok = moving_has("the first one is static", 2, 1);
+	vtep_says(rds[1], 0, true, true);
+	drain_all();
+	ok = moving_has("both are static", 2, 2) && ok;
+	vtep_says(rds[0], 0, false, true);
+	drain_all();
+	ok = moving_has("the second one is static", 2, 1) && ok;
+	vtep_says(rds[0], 0, false, false);
+	vtep_says(rds[1], 0, false, false);
+	drain_all();
+	check_mode(M_GATEWAY, "a route becomes static behind a leak",
+		   moving_has("both have withdrawn", 0, 0) && ok);
+}
+
+/*
  * Random sequences, a hold open now and then. The numbers are the same in each
  * run. No path is damped: what ends with a damped path that a copy still holds
  * is not a question of its IP prefix route.
@@ -2454,6 +2600,7 @@ int main(int argc, char **argv)
 	deferred_cases();
 	deferred_writer_cases();
 	foreign_path_case();
+	moved_host_cases();
 	tenant_end_case();
 	role_case();
 	made_cases();

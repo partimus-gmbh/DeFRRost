@@ -116,6 +116,7 @@ DECLARE_LIST(bgp_emptied_rd_tables, struct bgp_table, emptied_item);
 enum bgp_path_selection_reason {
 	bgp_path_selection_none,
 	bgp_path_selection_first,
+	bgp_path_selection_evpn_mobility,
 	bgp_path_selection_evpn_immutable,
 	bgp_path_selection_evpn_sticky_mac,
 	bgp_path_selection_evpn_seq,

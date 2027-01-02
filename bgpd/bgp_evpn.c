@@ -28,6 +28,7 @@
 #include "bgpd/bgp_label.h"
 #include "bgpd/bgp_evpn.h"
 #include "bgpd/bgp_evpn_immutable.h"
+#include "bgpd/bgp_evpn_outdated.h"
 #include "bgpd/bgp_evpn_own.h"
 #include "bgpd/bgp_evpn_private.h"
 #include "bgpd/bgp_evpn_vrf_import.h"
@@ -2514,7 +2515,8 @@ static struct bgp_evpn_type5_facts type5_path_facts(struct bgp_evpn_type5_facts 
 						    const struct bgp_path_info *pi, bool *skipped)
 {
 	facts.unusable = CHECK_FLAG(pi->flags,
-				    BGP_PATH_REMOVED | BGP_PATH_HISTORY | BGP_PATH_DAMPED);
+				    BGP_PATH_REMOVED | BGP_PATH_HISTORY | BGP_PATH_DAMPED) ||
+			 bgp_evpn_outdated(pi);
 	facts.unreachable = bgp_path_is_upa(pi);
 	facts.suppressed = bgp_path_suppressed(pi);
 	facts.selected = bgp_path_is_selected(pi);
@@ -5521,6 +5523,7 @@ static void update_advertise_vni_routes(struct bgp *bgp, struct evpn_bd *vpn)
 	for (dest = bgp_table_top(vpn->ip_table); dest;
 	     dest = bgp_route_next(dest))
 		update_advertise_vni_route(bgp, vpn, dest);
+	bgp_evpn_outdated_domain_changed(vpn->bgp_vrf, vpn);
 }
 
 void bgp_evpn_vni_advertise_global(struct bgp *bgp, struct evpn_bd *vpn)
@@ -5564,6 +5567,7 @@ static int delete_withdraw_vni_routes(struct bgp *bgp, struct evpn_bd *vpn)
 
 
 	delete_global_ead_evi_routes(bgp, vpn);
+	bgp_evpn_outdated_domain_changed(vpn->bgp_vrf, vpn);
 	return 0;
 }
 
@@ -7949,10 +7953,14 @@ static bool evpn_bd_relink_l3vni(struct evpn_bd *vpn, struct bgp *at_hand, bool 
 	}
 	if (held) {
 		evpn_gw_tenant_changed(held);
+		if (changed)
+			bgp_evpn_outdated_domain_changed(held, vpn);
 		bgp_unlock(held);
 	}
-	if (changed && wanted)
+	if (changed && wanted) {
 		evpn_gw_tenant_changed(wanted);
+		bgp_evpn_outdated_domain_changed(wanted, vpn);
+	}
 	return changed;
 }
 
@@ -9388,8 +9396,10 @@ enum evpn_gw_place bgp_evpn_gateway_place(const struct bgp_nexthop_cache *bnc, b
 /* A MAC/IP route comes to or goes from a bridge domain: its host can be a gateway */
 static void evpn_bd_host_changed(const struct evpn_bd *vpn, const struct prefix_evpn *evp)
 {
-	if (evp->prefix.route_type == BGP_EVPN_MAC_IP_ROUTE)
-		evpn_gw_address_changed(evpn_bd_gateway_vrf(vpn), &evp->prefix.macip_addr.ip);
+	if (evp->prefix.route_type != BGP_EVPN_MAC_IP_ROUTE)
+		return;
+	evpn_gw_address_changed(evpn_bd_gateway_vrf(vpn), &evp->prefix.macip_addr.ip);
+	bgp_evpn_outdated_host_changed(vpn->bgp_vrf, evp);
 }
 
 /*

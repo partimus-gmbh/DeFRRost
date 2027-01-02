@@ -13,10 +13,13 @@ and the communities it is told to.
 Each line of its standard input is a JSON object and becomes one UPDATE:
 
     {"withdraw": false, "rd": IPV4, "vtep": IP, "rts": [N, ...], "rmac": MAC,
-     "color": N, "local-pref": N, "esi-label": true, "routes": [ROUTE, ...]}
+     "color": N, "local-pref": N, "esi-label": true, "mobility": N,
+     "static": true, "default-gateway": true, "immutable": true,
+     "routes": [ROUTE, ...]}
 
 rd is the address in the route distinguishers, vtep the BGP next hop.
-rts are route targets PEER_AS:N. A ROUTE is an object with "type":
+rts are route targets PEER_AS:N. mobility is the sequence number of the MAC
+Mobility community, static its flag. A ROUTE is an object with "type":
 
 - "mac-ip": mac, ip, l2vni, l3vni (absent: one label), esi, tag
 - "prefix": prefix, gateway (absent: none), l3vni
@@ -108,6 +111,14 @@ def communities(peer_as, line):
     if line.get("esi-label"):
         # all-active, no split-horizon label
         value += struct.pack("!HBHBH", 0x0601, 0, 0, 0, 0)
+    if "mobility" in line or line.get("static"):
+        flags = 1 if line.get("static") else 0
+        value += struct.pack("!HBBI", 0x0600, flags, 0, line.get("mobility", 0))
+    if line.get("default-gateway"):
+        value += struct.pack("!H", 0x030D) + bytes(6)
+    if line.get("immutable"):
+        # ARP/ND, the flag I
+        value += struct.pack("!HB", 0x0608, 0x08) + bytes(5)
     return value
 
 
