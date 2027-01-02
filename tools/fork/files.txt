@@ -48,6 +48,8 @@ bgpd/bgp_copy.c
 bgpd/bgp_copy.h
 bgpd/bgp_evpn_bd_bind.c
 bgpd/bgp_evpn_bd_bind.h
+bgpd/bgp_evpn_bd_link.c
+bgpd/bgp_evpn_bd_link.h
 bgpd/bgp_evpn_cfg.c
 bgpd/bgp_evpn_cfg.h
 bgpd/bgp_evpn_domain.c
@@ -251,6 +253,7 @@ tests/bgpd/test_bgp_copy_core.c
 tests/bgpd/test_bgp_copy_link.c
 tests/bgpd/test_bgp_copy_link.h
 tests/bgpd/test_bgp_evpn_bd_bind.c
+tests/bgpd/test_bgp_evpn_bd_link.c
 tests/bgpd/test_bgp_evpn_domain.c
 tests/bgpd/test_bgp_evpn_domain_status.c
 tests/bgpd/test_bgp_evpn_imet_receive.c
@@ -289,6 +292,8 @@ tests/bgpd/test_bgp_model_default_end.c
 tests/bgpd/test_bgp_model_distance.c
 tests/bgpd/test_bgp_model_dynamic_apply.c
 tests/bgpd/test_bgp_model_dynamic_rules.c
+tests/bgpd/test_bgp_model_evpn_bd_tenant.c
+tests/bgpd/test_bgp_model_evpn_bd_tenant.h
 tests/bgpd/test_bgp_model_evpn_claims.c
 tests/bgpd/test_bgp_model_evpn_claims.h
 tests/bgpd/test_bgp_model_evpn_l3vni.c
@@ -402,6 +407,7 @@ tests/lib/test_frrstr_xpath.c
 tests/lib/test_key_chain_refs.c
 tests/lib/test_keychain_model.c
 tests/lib/test_keychain_time.c
+tests/lib/test_linklist.c
 tests/lib/test_log_plan.c
 tests/lib/test_model_driven_node.c
 tests/lib/test_nb_first_node.c

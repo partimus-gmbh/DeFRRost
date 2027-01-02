@@ -108,6 +108,7 @@ bgpd_libbgp_a_SOURCES = \
 	bgpd/bgp_revalidate.c \
 	bgpd/bgp_evpn_hold.c \
 	bgpd/bgp_evpn_bd_bind.c \
+	bgpd/bgp_evpn_bd_link.c \
 	bgpd/bgp_evpn_link_bind.c \
 	bgpd/bgp_commit_hold.c \
 	bgpd/bgp_rd_index.c \
@@ -229,6 +230,7 @@ noinst_HEADERS += \
 	bgpd/bgp_revalidate.h \
 	bgpd/bgp_evpn_hold.h \
 	bgpd/bgp_evpn_bd_bind.h \
+	bgpd/bgp_evpn_bd_link.h \
 	bgpd/bgp_evpn_link_bind.h \
 	bgpd/bgp_commit_hold.h \
 	bgpd/bgp_rd_index.h \

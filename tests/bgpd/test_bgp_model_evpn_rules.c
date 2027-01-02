@@ -11,6 +11,7 @@
  * - the settings of an IP-VRF need the l3vni of the entry,
  *   the evpn/rt2-irb-model of a vrf's l3vpn block an l3vni in some entry,
  *   a bridge domain's subnet routes the l3vni of its tenant in its domain;
+ *   the tenant of a bridge domain is the entry its vrf names, none without;
  * - gateway-ip and readvertise-evpn-routes written need advertise
  *   enable;
  * - an automatic RD needs an index, configured RDs and automatic
@@ -324,6 +325,98 @@ static void l3vni_cases(void)
 	accepted("l3vni: subnet routes disable without an IP-VRF",
 		 TREE(SVC(VPLS(BD("bd100", "100", ",\"advertise-subnet-prefix-route\":\"disable\"")))
 			      BT1(BASE(""))));
+}
+
+/* vrf default as a tenant too, with block as its l3vpn block, beside the tenant t1 */
+#define SHARED(block)                                                                             \
+	VRFS("{\"name\":\"default\",\"type\":\"shared\",\"frr-bgp:bgp\":{"                        \
+	     "\"autonomous-system\":65001},\"frr-services:l3vpn\":{" block "}}," TENANT1 "}")
+#define SUBNETS_ON ",\"advertise-subnet-prefix-route\":\"enable\""
+/* bd100 of vrf default, and without a vrf, with its evpn body */
+#define BD100_DEFAULT(evpn)                                                                       \
+	"{\"name\":\"bd100\",\"vrf\":\"default\",\"domain\":[{"                                   \
+	"\"name\":\"dc\",\"evpn\":{\"vni\":100" evpn "}}]}"
+#define BD100_NO_VRF(evpn)                                                                        \
+	"{\"name\":\"bd100\",\"domain\":[{\"name\":\"dc\",\"evpn\":{\"vni\":100" evpn "}}]}"
+
+/* The name of the vrf entry that is the tenant of the first bridge domain of json, "" for none. */
+static bool tenant_is(const char *json, const char *want)
+{
+	struct lyd_node *dnode = parsed(json);
+	const struct lyd_node *vrf;
+	bool ok;
+
+	if (!dnode) {
+		printf("cannot parse %s: %s\n", json, ly_last_errmsg());
+		return false;
+	}
+	vrf = bgp_model_bd_tenant(yang_dnode_get(dnode, "/frr-services:services/vpls[1]"));
+	ok = !strcmp(vrf ? yang_dnode_get_string(vrf, "name") : "", want);
+	if (!ok)
+		printf("got '%s' where '%s' was due\n",
+		       vrf ? yang_dnode_get_string(vrf, "name") : "", want);
+	lyd_free_all(dnode);
+	return ok;
+}
+
+/*
+ * bgpd's rules alone on json without the vrf of its bridge domain bd100: the
+ * schema refuses the subnet routes of such a tree before them, so the leaf
+ * goes after the tree was parsed.
+ */
+static bool rules_refuse_without_vrf(const char *json, const char *want)
+{
+	struct lyd_node *dnode = parsed(json);
+	struct nb_config *config;
+	char errmsg[1024] = "";
+	bool ok;
+
+	if (!dnode) {
+		printf("cannot parse %s: %s\n", json, ly_last_errmsg());
+		return false;
+	}
+	lyd_free_tree(yang_dnode_get(dnode, "/frr-services:services/vpls[1]/vrf"));
+	config = nb_config_new(dnode);
+	ok = bgp_model_instance_rules(config, NULL, errmsg, sizeof(errmsg)) == NB_ERR_VALIDATION &&
+	     !strcmp(errmsg, want);
+	if (!ok)
+		printf("got '%s' where '%s' was due\n", errmsg, want);
+	nb_config_free(config);
+	return ok;
+}
+
+/* Which vrf entry a bridge domain is of: the one it names, the default VRF's too, else none. */
+static void bd_tenant_cases(void)
+{
+	struct lyd_node *dnode;
+
+	check("tenant: a bridge domain of t1",
+	      tenant_is(TREE(SVC(VPLS(BD("bd100", "100", ""))) SHARED(IPVRF_("\"l3vni\":4000"))),
+			"t1"));
+	check("tenant: a bridge domain of vrf default",
+	      tenant_is(TREE(SVC(VPLS(BD100_DEFAULT(""))) SHARED(IPVRF_("\"l3vni\":4000"))),
+			"default"));
+	check("tenant: a bridge domain without a vrf has none",
+	      tenant_is(TREE(SVC(VPLS(BD100_NO_VRF(""))) SHARED(IPVRF_("\"l3vni\":4000"))), ""));
+
+	accepted("tenant: a bridge domain without a vrf beside the l3vni of default",
+		 TREE(SVC(VPLS(BD100_NO_VRF(""))) SHARED(IPVRF_("\"l3vni\":4000"))));
+	accepted("tenant: subnet routes with vrf default and its l3vni",
+		 TREE(SVC(VPLS(BD100_DEFAULT(SUBNETS_ON))) SHARED(IPVRF_("\"l3vni\":4000"))));
+	refused("tenant: subnet routes with vrf default without the l3vni",
+		TREE(SVC(VPLS(BD100_DEFAULT(SUBNETS_ON))) SHARED("\"domain\":[{\"name\":\"dc\"}]")),
+		X_BD100 "/evpn/advertise-subnet-prefix-route: " BGP_MODEL_EVPN_SUBNET_NO_L3VNI);
+	refused("tenant: subnet routes of t1's, the l3vni that of default",
+		TREE(SVC(VPLS(BD("bd100", "100", SUBNETS_ON))) SHARED(IPVRF_("\"l3vni\":4000"))),
+		X_BD100 "/evpn/advertise-subnet-prefix-route: " BGP_MODEL_EVPN_SUBNET_NO_L3VNI);
+	dnode = parsed(TREE(SVC(VPLS(BD100_NO_VRF(SUBNETS_ON))) SHARED(IPVRF_("\"l3vni\":4000"))));
+	check("tenant: the schema refuses subnet routes without a vrf", !dnode);
+	lyd_free_all(dnode);
+	check("tenant: bgpd's rules refuse subnet routes without a vrf beside the l3vni of default",
+	      rules_refuse_without_vrf(
+		      TREE(SVC(VPLS(BD100_DEFAULT(SUBNETS_ON))) SHARED(IPVRF_("\"l3vni\":4000"))),
+		      X_BD100
+		      "/evpn/advertise-subnet-prefix-route: " BGP_MODEL_EVPN_SUBNET_NO_L3VNI));
 }
 
 /* gateway-ip and readvertise-evpn-routes need advertise enable */
@@ -772,6 +865,7 @@ int main(int argc, char **argv)
 	tenant_bgp_cases();
 	base_instance_cases();
 	l3vni_cases();
+	bd_tenant_cases();
 	advertise_cases();
 	rd_cases();
 	network_rd_cases();

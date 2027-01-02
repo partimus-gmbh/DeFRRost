@@ -197,7 +197,8 @@ void listnode_add_sort(struct list *list, void *val)
 	new = listnode_new(list, val);
 	val = new->data;
 
-	if (list->cmp) {
+	/* a sorted list whose last item is not greater has no greater one */
+	if (list->cmp && list->tail && (*list->cmp)(val, list->tail->data) < 0) {
 		for (n = list->head; n; n = n->next) {
 			if ((*list->cmp)(val, n->data) < 0) {
 				new->next = n;
