@@ -242,6 +242,9 @@ struct zserv {
 	uint32_t l3vnidel_cnt;
 	uint32_t macipadd_cnt;
 	uint32_t macipdel_cnt;
+	/* the MAC/IP routes of peers that the client told */
+	uint32_t remote_macipadd_cnt;
+	uint32_t remote_macipdel_cnt;
 	uint32_t prefixadd_cnt;
 	uint32_t prefixdel_cnt;
 	/* the EVPN replay requests taken, by scope */

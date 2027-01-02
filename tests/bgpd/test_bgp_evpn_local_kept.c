@@ -29,7 +29,8 @@
  * - a route is a proxy's if the host was not heard here, and only then;
  * - a host that a peer's static route beats is not announced;
  * - of a host on a segment that a peer of the segment has too, bgpd's path and
- *   zebra know it.
+ *   zebra know it;
+ * - a route that took the row of the host was not told again for that.
  */
 
 #include <zebra.h>
@@ -146,6 +147,8 @@ enum outcome { O_NONE, O_REMOTE, O_SYNC };
 
 struct word {
 	bool add, proxy;
+	/* not add: a peer's route has the row now */
+	bool taken;
 	uint32_t number;
 };
 
@@ -162,6 +165,9 @@ static struct {
 	enum outcome applied;
 	/* bgpd was told of the host */
 	bool told;
+	/* the times a route came that has the row already, and whether one did by a word "taken" */
+	unsigned int again;
+	bool told_again;
 	struct word words[16];
 	unsigned int n_words;
 } zebra;
@@ -221,7 +227,10 @@ static bool zebra_announces(void)
 static void zebra_tells(bool add)
 {
 	given("the words of zebra fit", zebra.n_words < array_size(zebra.words));
-	zebra.words[zebra.n_words++] = (struct word){ add, !zebra.active, zebra.number };
+	zebra.words[zebra.n_words++] = (struct word){ .add = add,
+						      .proxy = !zebra.active,
+						      .taken = zebra.row == R_REMOTE,
+						      .number = zebra.number };
 	zebra.told = add;
 }
 
@@ -260,6 +269,8 @@ static void zebra_sync(uint32_t number, bool proxy)
 
 static void zebra_remote(uint32_t number, bool sticky)
 {
+	if (zebra.row == R_REMOTE && zebra.remote_number == number && zebra.remote_static == sticky)
+		zebra.again++;
 	if (zebra.row == R_HERE) {
 		if (way.configured && zebra.active)
 			return;
@@ -513,7 +524,8 @@ static void word_in(void)
 
 	memmove(zebra.words, zebra.words + 1, --zebra.n_words * sizeof(word));
 	if (!word.add) {
-		bgp_evpn_local_macip_del(bgp, VNI, &host_mac, &ip, ZEBRA_NEIGH_ACTIVE);
+		bgp_evpn_local_macip_del(bgp, VNI, &host_mac, &ip,
+					 word.taken ? ZEBRA_NEIGH_TAKEN : ZEBRA_NEIGH_ACTIVE);
 		return;
 	}
 	if (word.proxy)
@@ -526,13 +538,21 @@ static void word_in(void)
 /* Until nobody has something to say. Whether that came. */
 static bool rest(void)
 {
-	unsigned int holds = 0;
+	unsigned int holds = 0, again;
+	bool taken;
 
 	for (;;) {
 		drain();
 		queue_out();
 		if (zebra.n_words) {
+			taken = !zebra.words[0].add && zebra.words[0].taken;
+			again = zebra.again;
 			word_in();
+			if (!taken)
+				continue;
+			drain();
+			queue_out();
+			zebra.told_again |= zebra.again != again;
 		} else if (zebra.hold) {
 			if (++holds > HOLDS_MAX)
 				return false;
@@ -646,6 +666,7 @@ enum rule {
 	RULE_PROXY,
 	RULE_BEATEN,
 	RULE_SYNC,
+	RULE_ONCE,
 	RULE_COUNT
 };
 
@@ -657,6 +678,7 @@ static const char *const rule_names[RULE_COUNT] = {
 	[RULE_PROXY] = "a proxy's route is one of a host not heard here",
 	[RULE_BEATEN] = "a host that a static route beats is not announced",
 	[RULE_SYNC] = "the path and zebra know that a peer of the segment has the host",
+	[RULE_ONCE] = "a route that took the host is not told again for it",
 };
 
 /* What a peer of the segment says is in the attributes of the path, and zebra was told it. */
@@ -698,6 +720,8 @@ static bool rule_holds(enum rule rule)
 		return !pi || said == S_END || !steps[said].sticky || way.configured;
 	case RULE_SYNC:
 		return peer_is_known();
+	case RULE_ONCE:
+		return !zebra.told_again;
 	case RULE_REST:
 	case RULE_COUNT:
 		break;
@@ -766,6 +790,8 @@ struct story {
 	/* of a host that is on no segment, else of one that is */
 	bool plain;
 	bool crossing, configured;
+	/* the peer's address is below this node's */
+	bool below;
 };
 
 static const struct story stories[] = {
@@ -823,6 +849,18 @@ static const struct story stories[] = {
 	  .announced = true,
 	  .plain = true,
 	  .configured = true },
+	/* zebra has declined that route, and hears of it when its own host is gone */
+	{ .name = "a static host of this node goes, a peer's static route has it",
+	  .order = { S_SPEAKS, S_AWAY_STATIC, S_LEAVES },
+	  .plain = true,
+	  .configured = true,
+	  .below = true },
+	{ .name = "a static host of this node goes, a peer's static route has it, words cross",
+	  .order = { S_SPEAKS, S_AWAY_STATIC, S_LEAVES },
+	  .plain = true,
+	  .crossing = true,
+	  .configured = true,
+	  .below = true },
 	{ .name = "a proxy's route ends when the hold does",
 	  .order = { S_SEGMENT_0, S_WITHDRAWN } },
 	{ .name = "a host here is announced also when the peer of the segment goes",
@@ -869,9 +907,10 @@ static void stories_run(void)
 				continue;
 			way.crossing = stories[i].crossing;
 			way.configured = stories[i].configured;
+			way.below = stories[i].below;
 			story_run(&stories[i]);
 		}
-	way.crossing = way.configured = false;
+	way.crossing = way.configured = way.below = false;
 }
 
 /* Every order */
