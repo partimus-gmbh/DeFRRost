@@ -39,6 +39,10 @@ for mode in ("IPv4, objects", "IPv6, objects", "IPv4, next hops in the routes"):
         "sent again without the one whose link is down",
         "sent again without the denied one",
         "for the gateway's own subnet, another link flaps",
+        "the gateway's own subnet goes, it is on link over a device that comes",
+        "the gateway's own subnet goes, it is in a wider subnet of a device that comes",
+        "the gateway's own subnet goes, it is in a wider subnet that is added to its own device",
+        "the gateway's own subnet goes, it is nowhere else",
     ) + (OBJECTS_ONLY if "objects" in mode else ()):
         TestZebraRouteChoice.okfail("%s: %s" % (mode, case))
 

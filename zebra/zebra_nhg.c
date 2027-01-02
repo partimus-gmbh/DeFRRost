@@ -3070,44 +3070,6 @@ done_with_match:
 	return 0;
 }
 
-/*
- * The route is for a subnet that is connected, by a gateway in it, as a routing
- * protocol has one for each of its links. It is no way to its own gateway, and
- * no device that comes makes it one.
- */
-static bool nexthop_is_in_own_subnet(struct route_node *rn, const struct nexthop *nexthop)
-{
-	const struct prefix *p, *src_p;
-	const struct route_entry *re;
-	struct prefix gateway = {};
-
-	switch (nexthop->type) {
-	case NEXTHOP_TYPE_IPV4:
-	case NEXTHOP_TYPE_IPV4_IFINDEX:
-		gateway.family = AF_INET;
-		gateway.prefixlen = IPV4_MAX_BITLEN;
-		gateway.u.prefix4 = nexthop->gate.ipv4;
-		break;
-	case NEXTHOP_TYPE_IPV6:
-	case NEXTHOP_TYPE_IPV6_IFINDEX:
-		gateway.family = AF_INET6;
-		gateway.prefixlen = IPV6_MAX_BITLEN;
-		gateway.u.prefix6 = nexthop->gate.ipv6;
-		break;
-	case NEXTHOP_TYPE_IFINDEX:
-	case NEXTHOP_TYPE_BLACKHOLE:
-		return false;
-	}
-
-	srcdest_rnode_prefixes(rn, &p, &src_p);
-	if (p->family != gateway.family || !prefix_match(p, &gateway))
-		return false;
-	RNODE_FOREACH_RE (rn, re)
-		if (re->type == ZEBRA_ROUTE_CONNECT && !CHECK_FLAG(re->status, ROUTE_ENTRY_REMOVED))
-			return true;
-	return false;
-}
-
 /* This function verifies reachability of one given nexthop, which can be
  * numbered or unnumbered, IPv4 or IPv6. The result is unconditionally stored
  * in nexthop->flags field. The nexthop->ifindex will be updated
@@ -3201,8 +3163,7 @@ skip_check:
 		if (IS_ZEBRA_DEBUG_RIB_DETAILED)
 			zlog_debug("        %s: Unable to find active nexthop",
 				   __func__);
-		if (!nexthop_is_in_own_subnet(rn, nexthop))
-			SET_FLAG(re->status, ROUTE_ENTRY_NO_WAY);
+		SET_FLAG(re->status, ROUTE_ENTRY_NO_WAY);
 		return 0;
 	}
 
@@ -4355,13 +4316,16 @@ bool zebra_nhg_has_way_out(struct nhg_walk *walk, const struct nhg_hash_entry *n
 }
 
 /*
- * Whether there may be a way now to a nexthop that is not active: its device is
- * operative or not known. To say so of one that is denied does no harm, the route is
- * decided again and stays what it is.
+ * Whether there may be a way now to a nexthop that is not active: its device, or
+ * a subnet of that, came after the number and is operative, or the device is not
+ * known. To say so of one that is denied does no harm, the route is decided again
+ * and stays what it is.
  */
-bool zebra_nhg_way_may_be_back(struct nhg_walk *walk, const struct nhg_hash_entry *nhe)
+bool zebra_nhg_way_may_be_back(struct nhg_walk *walk, const struct nhg_hash_entry *nhe,
+			       uint64_t since)
 {
 	const struct interface *ifp;
+	const struct zebra_if *zif;
 	const struct nexthop *nexthop;
 
 	for (nexthop = nhe->nhg.nexthop; nexthop; nexthop = nexthop->next) {
@@ -4371,7 +4335,8 @@ bool zebra_nhg_way_may_be_back(struct nhg_walk *walk, const struct nhg_hash_entr
 		if (!nexthop->ifindex)
 			return true;
 		ifp = zebra_nhg_walk_interface(walk, nexthop);
-		if (ifp && if_is_operative(ifp))
+		zif = ifp ? ifp->info : NULL;
+		if (zif && zif->came_at > since && if_is_operative(ifp))
 			return true;
 	}
 	return false;

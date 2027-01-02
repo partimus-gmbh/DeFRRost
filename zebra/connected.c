@@ -136,8 +136,11 @@ static struct connected_routes connected_routes_of(const struct connected *ifc,
  */
 static void connected_subnet_comes(struct interface *ifp)
 {
+	struct zebra_if *zif = ifp->info;
+
 	if (if_is_operative(ifp))
 		zebra_interface_nhg_reinstall(ifp);
+	zif->came_at = zebra_router_get_next_sequence();
 	rib_update(RIB_UPDATE_KERNEL, ZEBRA_ROUTE_KERNEL);
 }
 
