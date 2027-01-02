@@ -3550,8 +3550,11 @@ static uint32_t nexthop_list_active_update(struct route_node *rn,
 			new_active = 0;
 		}
 
+		/* the source that a route-map gave is that of a next hop in use */
 		if (new_active)
 			counter++;
+		else
+			memset(&nexthop->rmap_src, 0, sizeof(nexthop->rmap_src));
 
 		nexthop_tunnel_src_changed(rn, re, nexthop, prev_tunnel_src_status,
 					   &prev_tunnel_src);

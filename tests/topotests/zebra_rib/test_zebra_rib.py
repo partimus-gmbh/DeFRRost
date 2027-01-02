@@ -635,6 +635,59 @@ def test_route_map_usage():
     assert ok, result
 
 
+def test_unused_nexthop_has_no_source():
+    """The source that a route-map gave a next hop goes when the route is decided
+    again and nothing leads to that next hop any more."""
+    tgen = get_topogen()
+    if tgen.routers_have_failure():
+        pytest.skip("Skipped because of previous test failure")
+
+    r1 = tgen.gears["r1"]
+    prefix = "10.20.0.1/32"
+    way = "ip route 10.20.0.9/32 192.168.215.3"
+
+    def nexthop_is(active, source):
+        out = json.loads(r1.vtysh_cmd("show ip route %s json" % prefix))
+        found = [
+            (nexthop.get("active", False), nexthop.get("rmapSource"))
+            for route in out.get(prefix, [])
+            for nexthop in route["nexthops"][:1]
+        ]
+        return None if found == [(active, source)] else found
+
+    def expect(active, source):
+        test_func = partial(nexthop_is, active, source)
+        _, result = topotest.run_and_expect(test_func, None, count=30, wait=1)
+        assert result is None, "%s: (active, source) %s, not %s" % (
+            prefix,
+            result,
+            (active, source),
+        )
+
+    def source_is(source):
+        "Each change of the route-map decides the routes of sharpd again."
+        entries = policy_model.route_maps(
+            route_map("sharp", (20, "permit", None, source))
+        )
+        edit_ok(r1, "merge", policy_model.ROUTE_MAPS, entries)
+
+    static_model.vtysh_cmd(r1, "conf\n%s" % way)
+    r1.vtysh_cmd("sharp install route 10.20.0.1 nexthop 10.20.0.9 1")
+    try:
+        # the entry 20 of the route-map sharp
+        expect(True, "192.168.213.1")
+        static_model.vtysh_cmd(r1, "conf\nno %s" % way)
+        source_is("192.168.212.1")
+        expect(False, None)
+        static_model.vtysh_cmd(r1, "conf\n%s" % way)
+        source_is("192.168.213.1")
+        expect(True, "192.168.213.1")
+    finally:
+        r1.vtysh_cmd("sharp remove route 10.20.0.1 1")
+        static_model.vtysh_cmd(r1, "conf\nno %s" % way)
+        source_is("192.168.213.1")
+
+
 def test_allow_external_route_update_kernel_delete_behavior():
     "Validate kernel delete handling with allow-external-route-update toggled"
     logger.info("Testing allow-external-route-update kernel delete behavior")

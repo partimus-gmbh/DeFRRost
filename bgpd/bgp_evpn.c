@@ -4288,7 +4288,6 @@ void evpn_vrf_copy_write(struct bgp *bgp_vrf, const struct prefix_evpn *evp,
 	afi_t afi = 0;
 	safi_t safi = 0;
 	bool new_pi = false;
-	char buf1[INET6_ADDRSTRLEN];
 	struct bgp_route_evpn *bre;
 	struct ecommunity *ecom;
 	enum evpn_vrf_copy_action action;
@@ -4328,10 +4327,8 @@ void evpn_vrf_copy_write(struct bgp *bgp_vrf, const struct prefix_evpn *evp,
 	gateway_ip = evpn_vrf_import_overlay(&attr) == EVPN_VRF_IMPORT_OVERLAY_GATEWAY;
 	if (gateway_ip) {
 		if (bgp_debug_zebra(NULL)) {
-			zlog_debug("Install gateway IP %s as nexthop for prefix %pFX in vrf %s",
-				   inet_ntop(pp->family, &bre->gw_ip, buf1,
-					     sizeof(buf1)),
-				   pp, vrf_id_to_name(bgp_vrf->vrf_id));
+			zlog_debug("Install gateway IP %pIA as nexthop for prefix %pFX in vrf %s",
+				   &bre->gw_ip, pp, vrf_id_to_name(bgp_vrf->vrf_id));
 		}
 
 		evpn_attr_gateway(&attr, &bre->gw_ip);
@@ -4423,12 +4420,8 @@ void evpn_vrf_copy_write(struct bgp *bgp_vrf, const struct prefix_evpn *evp,
 		if (bgp_path_nht_sync(pi).valid)
 			bgp_path_info_set_flag(dest, pi, BGP_PATH_VALID);
 		else {
-			if (BGP_DEBUG(nht, NHT)) {
-				inet_ntop(pp->family, &bre->gw_ip, buf1,
-					  sizeof(buf1));
-				zlog_debug("%s: gateway IP NH unresolved",
-					   buf1);
-			}
+			if (BGP_DEBUG(nht, NHT))
+				zlog_debug("%pIA: gateway IP NH unresolved", &bre->gw_ip);
 			bgp_path_info_unset_flag(dest, pi, BGP_PATH_VALID);
 		}
 	} else {
