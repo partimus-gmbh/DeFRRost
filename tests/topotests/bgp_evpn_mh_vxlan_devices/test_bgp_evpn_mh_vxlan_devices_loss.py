@@ -47,10 +47,10 @@ from mh_df_common import role  # noqa: E402
 from mh_host_common import bond, host_bond, told, traffic  # noqa: E402
 from mh_leaf_common import (  # noqa: E402
     LONG,
-    PREFERENCE,
     entry_mode,
     host_uses_leaf2,
     kill,
+    leaf2_elected,
     leaf2_serves,
     says,
     set_delay,
@@ -87,12 +87,11 @@ def es_mode(request, mode):  # pylint: disable=unused-argument
     "leaf2 is the forwarder, and at a port-active segment it has the whole port."
     leaf = running().gears["leaf2"]
     set_delay(leaf, LONG)
-    PREFERENCE.update(leaf1=30000)
-    for name in ES_LEAVES:
-        entry_mode(name, request.param)
-    leaf2_serves()
-    yield request.param
-    PREFERENCE.update(leaf1=50000)
+    with leaf2_elected():
+        for name in ES_LEAVES:
+            entry_mode(name, request.param)
+        leaf2_serves()
+        yield request.param
     for name in ES_LEAVES:
         entry_mode(name, "all-active")
 
@@ -278,9 +277,9 @@ def test_a_static_bond(record_property):
     leaf = running().gears["leaf2"]
     host_bond("balance-xor")
     set_delay(leaf, LONG)
-    PREFERENCE.update(leaf1=30000)
-    for name in ES_LEAVES:
-        entry_mode(name, "all-active")
+    with leaf2_elected():
+        for name in ES_LEAVES:
+            entry_mode(name, "all-active")
     leaf2_serves()
     leaf.vtysh_cmd("write memory")
     file_is(leaf, False)
@@ -292,7 +291,6 @@ def test_a_static_bond(record_property):
         _serves(leaf)
 
     out, back = traffic(40, _event, ES_LEAVES, back=True)
-    PREFERENCE.update(leaf1=50000)
     lost = {
         "%s %s" % (what, way): 2 * got[what]["lost"]
         for way, got in (("from the host", out), ("to the host", back))

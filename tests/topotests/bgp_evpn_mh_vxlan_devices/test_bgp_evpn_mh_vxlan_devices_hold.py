@@ -37,7 +37,12 @@ from mh_host_common import (  # noqa: E402
     host_sends,
     lacp_rate,
 )
-from mh_leaf_common import entry_mode, leaf2_serves, set_delay  # noqa: E402
+from mh_leaf_common import (  # noqa: E402
+    entry_mode,
+    leaf2_elected,
+    leaf2_serves,
+    set_delay,
+)
 from mh_port_down_common import member  # noqa: E402
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.evpn, pytest.mark.mgmtd]
@@ -53,9 +58,10 @@ def setup_module(mod):
     for name in LEAVES:
         config_loads_ok(running().gears[name])
     host_bond("802.3ad")
-    for name in ES_LEAVES:
-        entry_mode(name, "all-active")
-        set_delay(running().gears[name], 0)
+    with leaf2_elected():
+        for name in ES_LEAVES:
+            entry_mode(name, "all-active")
+            set_delay(running().gears[name], 0)
 
 
 def teardown_module(_mod):
