@@ -32,6 +32,7 @@
 #include "zebra/zebra_evpn_adapter.h"
 #include "zebra/zebra_evpn_fdb_wire.h"
 #include "zebra/zebra_evpn_mh.h"
+#include "zebra/zebra_evpn_own_wire.h"
 
 /* definitions */
 
@@ -48,7 +49,8 @@ DECLARE_RBTREE_NONUNIQ(zebra_brports, struct zebra_if, brport_item, brport_cmp);
  * The one writer of a port's pointer to its bridge: with it goes the port's
  * entry in the ports of that bridge, so a question about one bridge is asked
  * of its ports and not of every interface there is. The broadcast domains
- * the port is in and what a VXLAN device has of remote MACs follow it too.
+ * the port is in, what a VXLAN device has of remote MACs and where the port's
+ * own MAC is this node's follow it too.
  * Each stay of a port in a bridge has a number: the kernel's rows on the port
  * end with it.
  */
@@ -74,6 +76,7 @@ void zebra_l2_port_bridge_set(struct zebra_if *zif, struct interface *br_if)
 		zebra_brports_add(br_zif->brports, zif);
 		zebra_evpn_port_bridge_join(zif);
 	}
+	zevpn_own_look(zif->ifp->ifindex);
 	if (zif->zif_type == ZEBRA_IF_VXLAN) {
 		if (old)
 			zfdb_br_kick_bridge(old);

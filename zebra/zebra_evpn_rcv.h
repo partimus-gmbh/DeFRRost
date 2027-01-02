@@ -24,8 +24,10 @@ extern "C" {
  * - an IRB MAC (frr-services unique or anycast set): a peer's anycast
  *   route serves the same set, a route for the unique MAC is a conflict,
  * - an IRB address with another MAC: the address never moves,
- * - the MAC of a local device: installing it would move the bridge's
- *   local FDB entry to the VXLAN port.
+ * - the MAC of a device that is part of the route's bridge domain (the
+ *   bridge, a port of it, the SVI, a macvlan on that): installing it would
+ *   move the bridge's local FDB entry to the VXLAN port. A device elsewhere
+ *   on the node has no part in the bridge domain, and refuses nothing there.
  *
  * Locally, a neighbor never takes over an IRB address or an address a peer
  * advertises as static (RFC 7432 section 15.2), nor has the MAC of an IRB
@@ -71,7 +73,7 @@ extern "C" {
  * refused route thus takes out the binding it replaces.
  *
  * A device MAC belongs to this node while the kernel has the device, up
- * or down (zebra_evpn_rcv_if_update()).
+ * or down (zebra_evpn_own_wire.h).
  */
 
 struct zebra_evpn;
@@ -167,14 +169,11 @@ struct zebra_evpn_rcv {
 extern void zebra_evpn_rcv_init(struct zebra_evpn *zevpn);
 extern void zebra_evpn_rcv_cleanup(struct zebra_evpn *zevpn);
 
-/* The peers' paths for mac (a darr, NULL if bgpd reported none). */
-extern void zebra_evpn_rcv_global_init(void);
-extern void zebra_evpn_rcv_global_terminate(void);
-
 /* BGP no longer has the EVPN's routes for zebra: drop its peer paths and
  * routes kept, BGP sends them again with the EVPN */
 extern void zebra_evpn_rcv_flush(struct zebra_evpn *zevpn);
 
+/* The peers' paths for mac (a darr, NULL if bgpd reported none). */
 extern const struct zebra_evpn_rcv_path *zebra_evpn_rcv_paths(struct zebra_evpn *zevpn,
 							      const struct ethaddr *mac);
 /* false if bgpd had more paths for mac than it could send */
@@ -240,6 +239,20 @@ extern void zebra_evpn_rcv_owner_changed(struct zebra_evpn *zevpn, const struct 
 					 const struct ipaddr *ip);
 
 /*
+ * The same for the MACs that are noted at the place, which are count: the
+ * instance is there. It costs no more than the smaller of the two, the notes or
+ * the routes kept.
+ */
+struct zown_notes_head;
+struct zown_place;
+extern void zebra_evpn_rcv_owners_changed(struct zebra_evpn *zevpn,
+					  const struct zown_notes_head *notes,
+					  const struct zown_place *place, size_t count);
+
+/* The instance is in another bridge or VLAN, where other devices are: the same for each route */
+extern void zebra_evpn_rcv_place_changed(struct zebra_evpn *zevpn);
+
+/*
  * The IRB engine is about to take mac (ip NULL) or ip (mac NULL) over
  * from a peer and removes the peer's entry itself: the routes kept for it
  * are refused from now on.
@@ -301,9 +314,6 @@ extern bool zebra_evpn_rcv_immutable(const struct zebra_evpn *zevpn, const struc
  * decides for.
  */
 extern void zebra_evpn_rcv_settings_reconcile(void);
-
-/* The kernel has the device or lost it, or its MAC changed. */
-extern void zebra_evpn_rcv_if_update(struct interface *ifp);
 
 /* A local claim of a peer's static entry refused elsewhere, see above. */
 extern void zebra_evpn_rcv_local_claim(struct zebra_evpn *zevpn, const struct ethaddr *mac,

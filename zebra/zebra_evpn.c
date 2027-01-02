@@ -38,6 +38,7 @@
 #include "zebra/zebra_evpn_domain.h"
 #include "zebra/zebra_evpn_fdb_read_wire.h"
 #include "zebra/zebra_evpn_l2.h"
+#include "zebra/zebra_evpn_own_wire.h"
 #include "zebra/zebra_evpn_rcv.h"
 #include "zebra/zebra_services.h"
 #include "zebra/zebra_evpn_mac.h"
@@ -129,6 +130,7 @@ void zebra_evpn_print(struct zebra_evpn *zevpn, void **ctxt)
 		json_object_int_add(json, "numArpNd", num_neigh);
 	}
 	zevpn_ep_show(zevpn->binding, NULL, vty, json);
+	zevpn_own_show(zevpn, vty, json);
 	if (!zevpn->vteps) {
 		if (json == NULL)
 			vty_out(vty, " No remote VTEPs known for this VNI\n");

@@ -1495,9 +1495,12 @@ module frr-services {
             leaf device-mac {
               type yang:zero-based-counter32;
               description
-                "Peer routes for the MAC of a local device: installing
-                 one would move the bridge's local FDB entry to the
-                 VXLAN port.";
+                "Peer routes for the MAC of a local device that is part of
+                 the bridge domain: the bridge, a port of it, the SVI or
+                 a macvlan on that. Installing one would move the
+                 bridge's local FDB entry to the VXLAN port. A device
+                 elsewhere on the node refuses nothing. A port counts in
+                 every VLAN of its bridge.";
             }
             leaf local-irb-address {
               type yang:zero-based-counter32;

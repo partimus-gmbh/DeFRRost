@@ -433,6 +433,17 @@ def link_mac(node, dev):
     return json.loads(out)[0]["address"]
 
 
+def add_port(leaf, dev, mac):
+    """dev, a dummy with mac, is a port of the bridge in VLAN 100: a device that
+    is part of the bridge domain 100."""
+    # else the bridge takes the lowest MAC of its ports, that can be this one
+    leaf.cmd_raises("ip link set bridge address %s" % link_mac(leaf, "bridge"))
+    leaf.cmd_raises("ip link add %s address %s type dummy" % (dev, mac))
+    leaf.cmd_raises("ip link set %s addrgenmode none" % dev)
+    leaf.cmd_raises("ip link set %s master bridge up" % dev)
+    leaf.cmd_raises("bridge vlan add vid 100 dev %s" % dev)
+
+
 def check_vrf_route(leaf, prefix, present=True):
     "prefix is (or is not) in the BGP table of VRF t10."
     out = leaf.vtysh_cmd("show bgp vrf t10 ipv4 unicast json", isjson=True)

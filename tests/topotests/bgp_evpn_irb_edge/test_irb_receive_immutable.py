@@ -79,6 +79,7 @@ from irb_edge_common import (
     set_dad,
 )
 from irb_receive_common import (
+    add_port,
     test_evpn_convergence,
     pytestmark,
     setup_module,
@@ -1083,8 +1084,7 @@ def test_reports_name_the_peer_of_an_es_route():
         )
 
         expect(check_remote_mac, leaf2, 100, dmac, True)
-        leaf2.cmd_raises("ip link add devv7 type dummy")
-        leaf2.cmd_raises("ip link set devv7 address %s up" % dmac)
+        add_port(leaf2, "devv7", dmac)
         expect(
             check_refused,
             leaf2,

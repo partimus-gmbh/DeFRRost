@@ -2440,6 +2440,14 @@ IRB device, the kernel's neighbors with it are not learned.
    is also logged (``EC_ZEBRA_EVPN_RECEIVE_CONFLICT``), at most once a
    minute per reason and bridge domain.
 
+   ``device-mac`` counts the routes for the MAC of a device that is part of the
+   bridge domain: the bridge, one of its ports, the SVI or a macvlan on that, up
+   or down. The warning names the device. A device elsewhere on the node refuses
+   nothing: a gateway MAC that is on the SVI of one bridge domain is installed in
+   another one that this node has on layer 2 only. A port counts in every VLAN of
+   its bridge, also in one it is not a member of. ``show evpn vni`` lists the
+   MACs.
+
 ``freeze`` of ``duplicate-address-detection``
    A MAC or address that duplicate address detection froze is held out: a
    peer's stays out of the kernel and the node's own out of BGP, its
@@ -3861,6 +3869,10 @@ with optional ``json`` and ``json brief``) is documented in the BGP chapter,
    is taken as a whole: until zebra knows the bridge, the VNI keeps what it was
    given before, and one that came meanwhile is not announced, an L3VNI is
    down with the reason ``bridge-unsettled``.
+
+   ``ownedMacs`` of an L2VNI has the MACs that are this node's in its bridge
+   domain, each with the ``interface`` that has it: the bridge, its ports, the
+   SVI and the macvlans on that. A peer's route for one of them is refused.
 
    ``endpoint`` is what the kernel's devices say now. The command only reads
    it, nothing in zebra acts on what it shows.

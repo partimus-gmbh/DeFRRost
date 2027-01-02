@@ -57,6 +57,7 @@ from irb_receive_common import (
     teardown_module,
     DG_STATES,
     EXABGP6_CONF,
+    add_port,
     INJ_IP,
     _tgen,
     check_fdb_not_on_vxlan,
@@ -207,7 +208,7 @@ def test_refused_route_replaces_binding():
 
 
 def test_device_mac_comes_and_goes():
-    """A peer's MAC that a device on leaf2 takes leaves zebra and the
+    """A peer's MAC that a port of leaf2's bridge takes leaves zebra and the
     VXLAN port, also while the device is down, and comes back when the
     device goes. A route refused on arrival installs once the device
     with its MAC goes away."""
@@ -215,14 +216,12 @@ def test_device_mac_comes_and_goes():
     leaf2 = tgen.gears["leaf2"]
     mac, mac2 = "02:aa:00:00:00:51", "02:aa:00:00:00:52"
     before = receive_state(leaf2, 100).get("device-mac", 0)
-    leaf2.cmd_raises("ip link add devy type dummy")
-    leaf2.cmd_raises("ip link set devy address %s up" % mac2)
+    add_port(leaf2, "devy", mac2)
     inject(tgen, [route(mac, static=False), route(mac2, static=False)])
     expect(check_fdb_remote, leaf2, mac, 100, False)
     assert check_remote_mac(leaf2, 100, mac2, False) is None
 
-    leaf2.cmd_raises("ip link add devx type dummy")
-    leaf2.cmd_raises("ip link set devx address %s up" % mac)
+    add_port(leaf2, "devx", mac)
     expect(check_remote_mac, leaf2, 100, mac, False)
     expect(check_fdb_not_on_vxlan, leaf2, mac, 100)
     expect(check_refused, leaf2, 100, "device-mac", minimum=before + 2)
@@ -403,7 +402,7 @@ def test_peer_list_goes_with_bgpd():
 
 
 def test_released_mac_keeps_the_newer_binding():
-    """A peer binds an address to the MAC of a device on leaf2, refused,
+    """A peer binds an address to the MAC of a port of leaf2's bridge, refused,
     then to another MAC, installed: each new binding has a higher sequence
     number than the one it replaces, as an address that moves to another
     MAC has (RFC 9721 section 6.1). When the device goes away, its MAC
@@ -415,8 +414,7 @@ def test_released_mac_keeps_the_newer_binding():
     tgen = _tgen()
     leaf2 = tgen.gears["leaf2"]
     ip, dev_mac, other = "10.0.100.81", "02:aa:00:00:00:56", "02:aa:00:00:00:57"
-    leaf2.cmd_raises("ip link add devz type dummy")
-    leaf2.cmd_raises("ip link set devz address %s up" % dev_mac)
+    add_port(leaf2, "devz", dev_mac)
     refused = route(dev_mac, ip, static=False, seq=1)
     newer = route(other, ip, static=False, seq=2)
     inject(tgen, [refused])
@@ -431,8 +429,7 @@ def test_released_mac_keeps_the_newer_binding():
     expect(check_neigh_kernel_mac, leaf2, "vlan100", ip, other)
 
     # the device takes the MAC again: the route of the newer binding stays
-    leaf2.cmd_raises("ip link add devz type dummy")
-    leaf2.cmd_raises("ip link set devz address %s up" % dev_mac)
+    add_port(leaf2, "devz", dev_mac)
     stop_injector()
     inject(tgen, [newer])
     expect(check_neigh, leaf2, 100, ip, "remote", other)
@@ -440,8 +437,7 @@ def test_released_mac_keeps_the_newer_binding():
     expect(check_injected, leaf2, 2)
     expect(check_neigh, leaf2, 100, ip, None)
     # the replaced MAC changes hands: its old binding stays out
-    leaf2.cmd_raises("ip link add devw type dummy")
-    leaf2.cmd_raises("ip link set devw address %s up" % other)
+    add_port(leaf2, "devw", other)
     expect(check_remote_mac, leaf2, 100, other, False)
     leaf2.cmd_raises("ip link del devw")
     expect(check_remote_mac, leaf2, 100, other, True)
@@ -496,17 +492,16 @@ def test_equal_sequence_numbers_bind_to_the_lower_mac():
 
 def test_configured_device_mac_follows_the_kernel():
     """devc has FRR configuration, so zebra keeps its interface when Linux
-    deletes it. Its MAC belongs to leaf2 while the kernel has the device:
-    down it still refuses a peer's route for the MAC, deleted it lets the
-    route in, created again it refuses it once more, and deleted again it
-    lets it in again."""
+    deletes it. It is a port of the bridge, and its MAC belongs to leaf2
+    while the kernel has the device: down it still refuses a peer's route
+    for the MAC, deleted it lets the route in, created again it refuses it
+    once more, and deleted again it lets it in again."""
     tgen = _tgen()
     leaf2 = tgen.gears["leaf2"]
     mac = "02:aa:00:00:00:58"
     config(leaf2, "configure terminal\ninterface devc\n description test")
     try:
-        leaf2.cmd_raises("ip link add devc type dummy")
-        leaf2.cmd_raises("ip link set devc address %s up" % mac)
+        add_port(leaf2, "devc", mac)
         inject(tgen, [route(mac, static=False)])
         expect(check_refused, leaf2, 100, "device-mac", last={"mac": mac})
         assert check_remote_mac(leaf2, 100, mac, False) is None
@@ -516,8 +511,7 @@ def test_configured_device_mac_follows_the_kernel():
             leaf2.cmd_raises("ip link del devc")
             expect(check_remote_mac, leaf2, 100, mac, True)
             expect(check_fdb_remote, leaf2, mac, 100, False)
-            leaf2.cmd_raises("ip link add devc type dummy")
-            leaf2.cmd_raises("ip link set devc address %s up" % mac)
+            add_port(leaf2, "devc", mac)
             expect(check_remote_mac, leaf2, 100, mac, False)
             expect(check_fdb_not_on_vxlan, leaf2, mac, 100)
         leaf2.cmd_raises("ip link del devc")

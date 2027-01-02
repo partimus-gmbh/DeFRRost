@@ -43,6 +43,7 @@ from irb_edge_common import (
     zebra_mac,
 )
 from irb_receive_common import (
+    add_port,
     test_evpn_convergence,
     pytestmark,
     setup_module,
@@ -65,7 +66,7 @@ from irb_receive_common import (
 
 
 def test_refused_mac_follows_bgp_selection():
-    """A device on leaf2 has the MAC, BGP's best route for it comes from
+    """A port of leaf2's bridge has the MAC, BGP's best route for it comes from
     VTEP A with sequence 5, refused. A withdraws, BGP selects the route of
     VTEP B with sequence 2. Once the device goes, zebra installs B's route:
     it is BGP's selection, A's is gone."""
@@ -74,8 +75,7 @@ def test_refused_mac_follows_bgp_selection():
     mac, vtep_b = "02:aa:00:00:00:5e", "10.20.1.98"
     a = route(mac, static=False, seq=5, rd="10.20.1.9:1100")
     b = dict(route(mac, static=False, seq=2, rd="10.20.1.9:1101"), nexthop=vtep_b)
-    leaf2.cmd_raises("ip link add devs type dummy")
-    leaf2.cmd_raises("ip link set devs address %s up" % mac)
+    add_port(leaf2, "devs", mac)
     try:
         inject(tgen, [a, b])
         expect(check_remote_mac, leaf2, 100, mac, False)
