@@ -489,10 +489,10 @@ extern void bgp_evpn_es_copy_write(struct bgp_evpn_es *es, const struct prefix_e
 extern void bgp_evpn_es_copy_end(struct bgp_evpn_es *es, struct bgp_path_info *pi);
 extern void update_type1_routes_for_evi(struct bgp *bgp, struct evpn_bd *vpn);
 extern int delete_global_ead_evi_routes(struct bgp *bgp, struct evpn_bd *vpn);
-extern int bgp_evpn_mh_route_update(struct bgp *bgp, struct bgp_evpn_es *es, struct evpn_bd *vpn,
-				    afi_t afi, safi_t safi, struct bgp_dest *dest,
-				    struct attr *attr, struct bgp_path_info **ri,
-				    int *route_changed);
+extern void bgp_evpn_mh_route_update(struct bgp *bgp, struct bgp_evpn_es *es, struct evpn_bd *vpn,
+				     afi_t afi, safi_t safi, struct bgp_dest *dest,
+				     struct attr *attr, struct bgp_path_info **ri,
+				     int *route_changed);
 struct evpn_nlri_error;
 enum evpn_nlri_pass;
 int bgp_evpn_type1_route_process(struct peer *peer, afi_t afi, safi_t safi, struct attr *attr,
