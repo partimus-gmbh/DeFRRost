@@ -589,6 +589,7 @@ tests/zebra/test_zebra_evpn_device.c
 tests/zebra/test_zebra_evpn_endpoint.c
 tests/zebra/test_zebra_evpn_es_plan.c
 tests/zebra/test_zebra_evpn_es_vtep_said.c
+tests/zebra/test_zebra_evpn_fdb_read.c
 tests/zebra/test_zebra_evpn_fdb_wire.c
 tests/zebra/test_zebra_evpn_full.c
 tests/zebra/test_zebra_evpn_inst.c
@@ -697,6 +698,10 @@ zebra/zebra_evpn_fdb_look.c
 zebra/zebra_evpn_fdb_look.h
 zebra/zebra_evpn_fdb_obj.c
 zebra/zebra_evpn_fdb_obj.h
+zebra/zebra_evpn_fdb_read.c
+zebra/zebra_evpn_fdb_read.h
+zebra/zebra_evpn_fdb_read_wire.c
+zebra/zebra_evpn_fdb_read_wire.h
 zebra/zebra_evpn_fdb_wire.c
 zebra/zebra_evpn_fdb_wire.h
 zebra/zebra_evpn_full.c
@@ -752,6 +757,7 @@ zebra/zebra_services_resolve.c
 zebra/zebra_services_resolve.h
 zebra/zebra_tc_ident.c
 zebra/zebra_tc_ident.h
+zebra/zebra_vlan_set.h
 zebra/zebra_vrf_settings.c
 zebra/zebra_vrf_settings.h
 zebra/zebra_vrrp_inst.c

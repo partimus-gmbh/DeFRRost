@@ -573,6 +573,20 @@ tests_zebra_test_zebra_evpn_full_SOURCES = \
 EXTRA_DIST += \
 	tests/zebra/test_zebra_evpn_full.py \
 	# end
+# the reads of a bridge's forwarding table: which VLANs share one, in every order
+if ZEBRA
+check_PROGRAMS += tests/zebra/test_zebra_evpn_fdb_read
+endif
+tests_zebra_test_zebra_evpn_fdb_read_CFLAGS = $(TESTS_CFLAGS)
+tests_zebra_test_zebra_evpn_fdb_read_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_zebra_test_zebra_evpn_fdb_read_LDADD = $(ALL_TESTS_LDADD)
+tests_zebra_test_zebra_evpn_fdb_read_SOURCES = \
+	tests/zebra/test_zebra_evpn_fdb_read.c \
+	zebra/zebra_evpn_fdb_read.c \
+	# end
+EXTRA_DIST += \
+	tests/zebra/test_zebra_evpn_fdb_read.py \
+	# end
 # who has a routing table, while VRFs and routes into it by its number come and go
 if ZEBRA
 check_PROGRAMS += tests/zebra/test_zebra_vrf_table
@@ -1102,6 +1116,7 @@ tests_zebra_test_zebra_evpn_l2_LDFLAGS = $(AM_LDFLAGS) -Wl,--wrap=zserv_send_mes
 	-Wl,--wrap=dplane_fdb_read -Wl,--wrap=dplane_neigh_read \
 	-Wl,--wrap=dplane_fdb_read_for_bridge -Wl,--wrap=dplane_neigh_read_for_vlan \
 	-Wl,--wrap=dplane_ctx_get_macfdb_read_ifindex \
+	-Wl,--wrap=dplane_ctx_get_macfdb_read_number \
 	-Wl,--wrap=dplane_ctx_get_neigh_read_ifindex \
 	-Wl,--wrap=dplane_ctx_get_evpn_replay_read -Wl,--wrap=zebra_nhg_svd_changed \
 	-Wl,--wrap=dplane_br_port_update
@@ -1131,6 +1146,7 @@ tests_zebra_test_zebra_evpn_member_LDFLAGS = $(AM_LDFLAGS) -Wl,--wrap=zserv_send
 	-Wl,--wrap=dplane_fdb_read -Wl,--wrap=dplane_neigh_read \
 	-Wl,--wrap=dplane_fdb_read_for_bridge -Wl,--wrap=dplane_neigh_read_for_vlan \
 	-Wl,--wrap=dplane_ctx_get_macfdb_read_ifindex \
+	-Wl,--wrap=dplane_ctx_get_macfdb_read_number \
 	-Wl,--wrap=dplane_ctx_get_neigh_read_ifindex \
 	-Wl,--wrap=dplane_ctx_get_evpn_replay_read -Wl,--wrap=zebra_nhg_svd_changed
 tests_zebra_test_zebra_evpn_member_LDADD = \

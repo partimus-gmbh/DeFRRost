@@ -16,6 +16,7 @@
 #include "zebra_nhg.h"
 #include "zebra_neigh.h"
 #include "zebra/zebra_tc.h"
+#include "zebra/zebra_evpn_fdb_read_wire.h"
 #include "debug.h"
 #include "zebra_script.h"
 #include "wheel.h"
@@ -257,6 +258,7 @@ void zebra_router_terminate(void)
 #endif
 
 	zebra_vxlan_terminate();
+	zfdb_read_terminate();
 	/* OS-specific deinit */
 	kernel_router_terminate();
 }

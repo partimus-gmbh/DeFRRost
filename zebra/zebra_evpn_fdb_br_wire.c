@@ -19,6 +19,7 @@
 #include "zebra/zebra_evpn.h"
 #include "zebra/zebra_evpn_adapter.h"
 #include "zebra/zebra_evpn_adapter_dev.h"
+#include "zebra/zebra_evpn_fdb_read_wire.h"
 #include "zebra/zebra_evpn_fdb_wire.h"
 #include "zebra/zebra_evpn_mac.h"
 #include "zebra/zebra_evpn_mh.h"
@@ -761,7 +762,6 @@ static void kick_all_of(const struct zevpn_binding *binding, void *arg)
 	const struct zebra_if *zif = binding->vxlan_if ? binding->vxlan_if->info : NULL;
 	struct hash *macs = binding->kind == ZEVPN_INST_L2 ? binding->inst.l2->mac_table
 							   : binding->inst.l3->rmac_table;
-
 	struct zevpn_facts facts;
 
 	if (!zif || zif->brslave_info.br_if != br_if)
@@ -774,7 +774,7 @@ static void kick_all_of(const struct zevpn_binding *binding, void *arg)
 		return;
 	facts = zevpn_l2_dev_facts(binding->inst.l2);
 	if (facts.gap == ZEVPN_GAP_NONE)
-		dplane_fdb_read_for_bridge(zebra_ns_get(), facts.ifp, br_if, facts.fdb_vid);
+		zfdb_read_hosts(br_if, facts.fdb_vid);
 }
 
 void zfdb_br_filtering_switched(struct interface *br_if)

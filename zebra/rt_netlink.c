@@ -83,7 +83,8 @@
 
 DEFINE_MTYPE_STATIC(LIB, NH_SRV6, "Nexthop srv6");
 
-static vlanid_t filter_vlan = 0;
+/* The VLANs whose rows the read of a bridge that runs wants, NULL: every row. Dplane pthread */
+static const struct zebra_vlan_set *filter_vlans;
 
 /* We capture whether the current kernel supports nexthop ids; by
  * default, we'll use them if possible. There's also a configuration
@@ -4106,10 +4107,9 @@ static int netlink_macfdb_change(struct nlmsghdr *h, int len, bool read)
 
 	sticky = !!(ndm->ndm_flags & NTF_STICKY);
 
-	if (filter_vlan && vid != filter_vlan) {
+	if (filter_vlans && !zebra_vlan_set_has(filter_vlans, vid)) {
 		if (IS_ZEBRA_DEBUG_KERNEL)
-			zlog_debug("        Filtered due to filter vlan: %d",
-				   filter_vlan);
+			zlog_debug("        Filtered: the read wants no row of VLAN %u", vid);
 		return 0;
 	}
 
@@ -4194,12 +4194,13 @@ static int netlink_request_macs(const struct netlink_table *t, struct netlink_re
 /*
  * MAC forwarding database read using netlink interface: the whole table
  * (br_ifindex 0, at startup), or that of the bridge br_ifindex, and of it
- * the entries of the access VLAN vid (0: all, the kernel does not filter
- * by VLAN). 0 or the negative errno of netlink_table_read().
+ * the entries of the VLANs (0 in vlans, or NULL: all, the kernel does not
+ * filter by VLAN). 0 or the negative errno of netlink_table_read().
  * Called from the dplane pthread.
  */
 static int netlink_macfdb_read(struct nlsock *nl, const struct zebra_dplane_info *dp_info,
-			       ifindex_t br_ifindex, vlanid_t vid, bool startup)
+			       ifindex_t br_ifindex, const struct zebra_vlan_set *vlans,
+			       bool startup)
 {
 	const struct netlink_table t = {
 		.what = "bridge FDB",
@@ -4215,9 +4216,9 @@ static int netlink_macfdb_read(struct nlsock *nl, const struct zebra_dplane_info
 	};
 	int err;
 
-	filter_vlan = vid;
+	filter_vlans = vlans && !zebra_vlan_set_has(vlans, 0) ? vlans : NULL;
 	err = netlink_table_read(&t);
-	filter_vlan = 0;
+	filter_vlans = NULL;
 	return err;
 }
 
@@ -4332,9 +4333,10 @@ void kernel_read_macfdb(struct zebra_dplane_ctx *ctx)
 	else if (vni)
 		err = netlink_macfdb_read_mcast_for_vni(nl, dp_info, ifindex, vni, is_vxlan);
 	else if (ifindex)
-		err = netlink_macfdb_read(nl, dp_info, br_ifindex, vlan_aware ? vid : 0, false);
+		err = netlink_macfdb_read(nl, dp_info, br_ifindex,
+					  dplane_ctx_get_macfdb_read_vlans(ctx), false);
 	else
-		err = netlink_macfdb_read(nl, dp_info, 0, 0, true);
+		err = netlink_macfdb_read(nl, dp_info, 0, NULL, true);
 
 	/*
 	 * The error goes up to the main pthread as it is: the dplane asks

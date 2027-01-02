@@ -2640,8 +2640,8 @@ static void host_read_fails_rows(void)
 	declare_as("dc2", "default", true, "", DC2_BDS);
 	check_told("host read fails: the domain is renamed", first,
 		   "end 101, start 101, end 102, start 102");
-	check("host read fails: two MAC reads, one of neighbors",
-	      host_reads_end(EINVAL) == 3 ? "yes" : "no", "yes");
+	check("host read fails: one read of the bridge's MACs, one of neighbors",
+	      host_reads_end(EINVAL) == 2 ? "yes" : "no", "yes");
 	check("host read fails: not at once", kernel_reads_out() ? "read" : "no read", "no read");
 	check_reads("host read fails: all MACs and all neighbors, once", 2);
 	/* the kernel's rows, then the ends of the reads */
@@ -2686,6 +2686,57 @@ static void host_read_ends_rows(void)
 	host_reads_end(EINVAL);
 	declare_json(NO_DOMAIN_JSON);
 	check_reads("host read ends: EVPN went off, no more", 0);
+}
+
+static void check_bridge_reads(const char *name, unsigned int want)
+{
+	char got[32], wanted[32];
+
+	zebra_settle();
+	snprintfrr(got, sizeof(got), "%u", bridge_reads_out());
+	snprintfrr(wanted, sizeof(wanted), "%u", want);
+	check(name, got, wanted);
+}
+
+/* The VNIs that start on a bridge share the read of its MACs */
+static void bridge_reads_rows(bool svd)
+{
+	both_told(svd);
+	host_reads_end(0);
+	check_bridge_reads("bridge reads: none is left", 0);
+	declare_as("dc2", "default", true, "", DC2_BDS);
+	check_bridge_reads("bridge reads: two VNIs start, one read", 1);
+	declare_as("dc", "default", true, "", RED_BD("bd1", "101") "," RED_BD("bd2", "102"));
+	check_bridge_reads("bridge reads: they start again while it runs, no second beside it", 1);
+	host_reads_end(0);
+	check_bridge_reads("bridge reads: one more behind it", 1);
+	host_reads_end(0);
+	check_bridge_reads("bridge reads: and no other", 0);
+	/* refused: the read of all hosts follows, it is of no bridge */
+	declare_as("dc2", "default", true, "", DC2_BDS);
+	check_bridge_reads("bridge reads: two VNIs start later, one read", 1);
+	host_reads_end(EINVAL);
+	check_bridge_reads("bridge reads: refused, not asked again", 0);
+	/* EVPN goes while one runs, and comes back with a read of everything */
+	declare(RED_BD("bd1", "101") "," RED_BD("bd2", "102"));
+	check_bridge_reads("bridge reads: one runs", 1);
+	declare_json(NO_DOMAIN_JSON);
+	host_reads_end(0);
+	check_bridge_reads("bridge reads: EVPN is off, none follows", 0);
+	declare(RED_BD("bd1", "101") "," RED_BD("bd2", "102"));
+	check_bridge_reads("bridge reads: EVPN is on again, everything is read instead", 0);
+	kernel_reads_end();
+	check_bridge_reads("bridge reads: and nothing behind it", 0);
+}
+
+static void bridge_reads_devices_rows(void)
+{
+	bridge_reads_rows(false);
+}
+
+static void bridge_reads_device_rows(void)
+{
+	bridge_reads_rows(true);
 }
 
 static char *show_by(const char *cmd)
@@ -4686,6 +4737,8 @@ int main(int argc, char **argv)
 	in_child("host read fails: ran to the end", host_read_fails_rows);
 	in_child("host read fails, no bgpd: ran to the end", host_read_fails_nobody_rows);
 	in_child("host read ends: ran to the end", host_read_ends_rows);
+	in_child("bridge reads: ran to the end", bridge_reads_devices_rows);
+	in_child("bridge reads: ran to the end", bridge_reads_device_rows);
 	in_child("off: ran to the end", off_rows);
 	in_child("bgpd gone: ran to the end", bgpd_gone_rows);
 	in_child("address: ran to the end", ep_address_rows);
