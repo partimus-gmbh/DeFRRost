@@ -103,6 +103,9 @@ MASTER_DOWN = 4
 # the seconds after which an active firewall announces the address again when another
 # one has claimed it: keepalived's garp_master_delay, its default
 ANNOUNCED_AGAIN = 5
+# for so many seconds after its start zebra asks no host of an Ethernet segment that only
+# announces its address, and advertises it when it has asked (doc/user/evpn.rst)
+NOBODY_ASKED = 120
 
 PACKETS = os.path.join(CWD, "packets.py")
 PORT = 5000
@@ -294,9 +297,17 @@ def keepalived(node, device, use_vmac):
     return speaker
 
 
+def zebra_age(node):
+    "The seconds since zebra has started on node."
+    return int(node.cmd_raises("ps -o etimes= -p $(cat /var/run/frr/zebra.pid)"))
+
+
 class Pair:
     """The two firewalls and the VTEPs. where: {firewall: the VTEPs that advertise
     the floating address while it is the active one}."""
+
+    # the firewalls are hosts of Ethernet segments of the VTEPs
+    on_segments = False
 
     def __init__(self, tgen, vteps, where):
         self.tgen = tgen
@@ -328,12 +339,18 @@ class Pair:
 
     def settled(self, active="fw1", without=()):
         """active has the floating address, and the routes of all VTEPs but those of
-        without say so."""
+        without say so. On an Ethernet segment they do once the youngest zebra asks the
+        hosts that it has heard, or a packet does."""
         self.expect_active(active, without)
+        seconds = 60
+        if self.on_segments:
+            age = min(zebra_age(self.tgen.gears[name]) for name in self.vteps)
+            seconds = max(seconds, NOBODY_ASKED - age + 10)
         expect_routes(
             self.tgen,
             [name for name in self.where[active] if name not in without],
             [name for name in self.vteps if name not in without],
+            seconds=seconds,
         )
 
 
@@ -495,10 +512,10 @@ def default_hops(edge):
     return out
 
 
-def expect_routes(tgen, floating, origins, hops=None):
+def expect_routes(tgen, floating, origins, hops=None, seconds=60):
     """The VTEPs floating, and no other, advertise the floating address, origins the
     default routes with it as gateway IP, and the edge sends to hops (floating
-    unless given)."""
+    unless given), after seconds at the latest."""
     spine, edge = tgen.gears["spine"], tgen.gears["edge"]
     addresses = {VTEP[name] for name in floating}
     wanted = {
@@ -522,7 +539,7 @@ def expect_routes(tgen, floating, origins, hops=None):
             "the edge": default_hops(edge),
         }
 
-    ok, got = topotest.run_and_expect(_look, wanted, count=60, wait=1)
+    ok, got = topotest.run_and_expect(_look, wanted, count=seconds, wait=1)
     assert ok, "the routes are %s, not %s" % (got, wanted)
 
 
