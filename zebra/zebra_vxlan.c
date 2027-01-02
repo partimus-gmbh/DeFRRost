@@ -5673,6 +5673,7 @@ void zebra_vxlan_evpn_replay_sync_flush(void)
 	stream_putl(s, id);
 	stream_putw_at(s, 0, stream_get_endp(s));
 	zserv_send_message(client, s);
+	zebra_evpn_mh_dp_echoed();
 }
 
 /* EVPN_REPLAY_SYNC, body: uint32 its id (0 from a bgpd that sends none) */

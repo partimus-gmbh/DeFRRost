@@ -40,6 +40,7 @@ from irb_mh_common import (
     ROUTED,
     case_bond_down,
     case_bum,
+    case_bum_once,
     case_config,
     case_config_loads,
     case_convergence,
@@ -152,6 +153,12 @@ def test_data_plane(leaf):
 def test_bum_duplicates():
     "Duplicate delivery of BUM onto the ES is reported."
     case_bum(_tgen(), "mode 1")
+
+
+def test_bum_once():
+    """Each broadcast of h2 reaches hm once, not again through leaf1 (local
+    bias)."""
+    case_bum_once(_tgen())
 
 
 def test_es_member_down():

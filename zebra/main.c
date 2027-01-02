@@ -53,6 +53,7 @@
 #include "zebra/zebra_router_model.h"
 #include "zebra/zebra_evpn_adv.h"
 #include "zebra/zebra_evpn_fdb_wire.h"
+#include "zebra/zebra_evpn_mh_dp.h"
 #include "zebra/zebra_evpn_undeclared_wire.h"
 
 #define ZEBRA_PTM_SUPPORT
@@ -159,6 +160,9 @@ static void sigint(void)
 
 	/* Stop the opaque module pthread */
 	zebra_opaque_stop();
+
+	/* the filters of the segments stay, whatever ends from here on */
+	zebra_evpn_mh_dp_stop();
 
 	zebra_dplane_pre_finish();
 
@@ -311,6 +315,7 @@ static void zebra_mgmt_config_init_done(struct mgmt_be_client *client, uintptr_t
 	zebra_vxlan_evpn_replay_sync_flush();
 	zebra_services_config_ready();
 	zevpn_undeclared_bell();
+	zebra_evpn_mh_dp_start_bell();
 }
 
 /* zebra as a backend of mgmtd, besides the policy roots (lib/mgmt_be_daemon.h) */
@@ -368,6 +373,8 @@ void zebra_main_router_started(void)
 
 	/* before a client can connect, behind the flag that says what a row of the kernel is */
 	zebra_evpn_start();
+	/* zebra knows the devices, and which routes and filters of them were there before it */
+	zebra_evpn_mh_dp_start();
 
 	zserv_start(zserv_path);
 }
@@ -511,6 +518,9 @@ int main(int argc, char **argv)
 
 	/* Open Zebra API server socket */
 	zserv_open(zserv_path);
+
+	/* the first read of the kernel's qdiscs tells it of its devices */
+	zebra_evpn_mh_dp_init();
 
 	/*
 	 * Initialize the namespace (and implicitly the VRF module), and make

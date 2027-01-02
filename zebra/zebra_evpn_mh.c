@@ -1868,10 +1868,8 @@ static struct zebra_evpn_mh_vtep *zebra_evpn_mh_vtep_new(struct ipaddr vtep_ip)
 	mh_vtep_list_add(&zmh_info->mh_vtep_list, mh_vtep);
 	mh_vtep_es_list_init(&mh_vtep->es_vtep_list);
 
-	bf_assign_index(zmh_info->sph_id_bitmap, mh_vtep->sph_offset);
-
 	if (IS_ZEBRA_DEBUG_EVPN_MH_ES)
-		zlog_debug("mh vtep %pIA add; sph %u", &mh_vtep->vtep_ip, mh_vtep->sph_offset);
+		zlog_debug("mh vtep %pIA add", &mh_vtep->vtep_ip);
 
 	return mh_vtep;
 }
@@ -1879,9 +1877,8 @@ static struct zebra_evpn_mh_vtep *zebra_evpn_mh_vtep_new(struct ipaddr vtep_ip)
 static void zebra_evpn_mh_vtep_free(struct zebra_evpn_mh_vtep *mh_vtep)
 {
 	if (IS_ZEBRA_DEBUG_EVPN_MH_ES)
-		zlog_debug("mh vtep %pIA del; sph %u", &mh_vtep->vtep_ip, mh_vtep->sph_offset);
+		zlog_debug("mh vtep %pIA del", &mh_vtep->vtep_ip);
 
-	bf_release_index(zmh_info->sph_id_bitmap, mh_vtep->sph_offset);
 	mh_vtep_es_list_fini(&mh_vtep->es_vtep_list);
 	mh_vtep_list_del(&zmh_info->mh_vtep_list, mh_vtep);
 	XFREE(MTYPE_MH_VTEP, mh_vtep);
@@ -1967,6 +1964,19 @@ static void zebra_evpn_es_port_sync(struct zebra_evpn_es *es, const char *caller
 			      port->backup_nhg);
 }
 
+static bool zebra_evpn_es_role_same(const struct zevpn_role_answer *a,
+				    const struct zevpn_role_answer *b)
+{
+	if (a->role != b->role || a->reason != b->reason || a->peer_count != b->peer_count)
+		return false;
+	if (zevpn_role_too_many_peers(a))
+		return true;
+	for (unsigned int i = 0; i < a->peer_count; i++)
+		if (!ipaddr_is_same(&a->peers[i], &b->peers[i]))
+			return false;
+	return true;
+}
+
 /* The role behind a change of anything it stands on */
 static void zebra_evpn_es_role_update(struct zebra_evpn_es *es, const char *caller)
 {
@@ -1996,6 +2006,12 @@ static void zebra_evpn_es_role_update(struct zebra_evpn_es *es, const char *call
 	facts.peers = peers;
 	zevpn_role_decide(&facts, &es->role);
 	XFREE(MTYPE_TMP, peers);
+
+	/* a peer can have got its ES route, and the role is what it was */
+	if (zebra_evpn_es_role_same(&es->role, &was))
+		zebra_evpn_mh_dp_start_bell();
+	else
+		zebra_evpn_mh_dp_es_changed(es);
 
 	if (zevpn_role_too_many_peers(&es->role) && !zevpn_role_too_many_peers(&was))
 		zlog_warn("es %s vtep count %u exceeds filter cnt %d", es->esi_str,
@@ -2717,6 +2733,12 @@ static void zebra_evpn_es_remote_info_re_eval(struct zebra_evpn_es **esp)
 			zebra_evpn_es_free(esp);
 		}
 	}
+}
+
+bool zebra_evpn_if_has_es_config(const struct zebra_if *zif)
+{
+	return memcmp(&zif->es_info.esi, zero_esi, sizeof(*zero_esi)) ||
+	       (zif->es_info.lid && !is_zero_mac(&zif->es_info.sysmac));
 }
 
 void zebra_build_type3_esi(uint32_t lid, struct ethaddr *mac, esi_t *esi)
@@ -3465,48 +3487,6 @@ static void zebra_evpn_es_show_entry(struct vty *vty, struct zebra_evpn_es *es,
 	}
 }
 
-/* Nothing puts the filters of a segment's broadcast into the kernel, whatever is wanted. */
-static void zebra_evpn_es_filter_reason(const struct zevpn_role_answer *role, char *buf,
-					size_t size)
-{
-	strlcpy(buf, "no backend", size);
-	if (zevpn_role_too_many_peers(role))
-		snprintfrr(buf + strlen(buf), size - strlen(buf), ", %u peers, limit %d",
-			   role->peer_count, ES_VTEP_MAX_CNT);
-}
-
-static void zebra_evpn_es_filter_json(const struct zevpn_role_answer *role, json_object *json)
-{
-	json_object *json_filter = json_object_new_object();
-	json_object *json_vteps = json_object_new_array();
-	char reason[64];
-	unsigned int i;
-
-	zebra_evpn_es_filter_reason(role, reason, sizeof(reason));
-	json_object_string_add(json_filter, "state", "not enforced");
-	json_object_string_add(json_filter, "reason", reason);
-	json_object_string_add(json_filter, "dfReason", zevpn_role_reason_text(role->reason));
-	for (i = 0; i < role->peer_count && !zevpn_role_too_many_peers(role); i++)
-		json_object_array_add(json_vteps, json_object_new_stringf("%pIA", &role->peers[i]));
-	json_object_object_add(json_filter, "splitHorizonVteps", json_vteps);
-	json_object_object_add(json, "bumFilter", json_filter);
-	json_object_string_add(json, "redirect", "not enforced");
-}
-
-static void zebra_evpn_es_filter_show(const struct zevpn_role_answer *role, struct vty *vty)
-{
-	char reason[64];
-	unsigned int i;
-
-	zebra_evpn_es_filter_reason(role, reason, sizeof(reason));
-	vty_out(vty, " DF reason: %s\n", zevpn_role_reason_text(role->reason));
-	vty_out(vty, " BUM filter: not enforced, %s\n", reason);
-	vty_out(vty, " Split horizon VTEPs:");
-	for (i = 0; i < role->peer_count && !zevpn_role_too_many_peers(role); i++)
-		vty_out(vty, " %pIA", &role->peers[i]);
-	vty_out(vty, "\n Redirect: not enforced\n");
-}
-
 static void zebra_evpn_es_show_entry_detail(struct vty *vty,
 		struct zebra_evpn_es *es, json_object *json)
 {
@@ -3557,7 +3537,7 @@ static void zebra_evpn_es_show_entry_detail(struct vty *vty,
 		json_object_int_add(json, "macCount", listcount(es->mac_list));
 		json_object_int_add(json, "dfPreference", es->df_pref);
 		if (es->flags & ZEBRA_EVPNES_LOCAL)
-			zebra_evpn_es_filter_json(role, json);
+			zebra_evpn_mh_dp_es_show(vty, es, json);
 		if (event_is_scheduled(es->df_delay_timer))
 			json_object_string_add(
 				json, "dfDelayTimer",
@@ -3603,7 +3583,7 @@ static void zebra_evpn_es_show_entry_detail(struct vty *vty,
 		if (es->flags & ZEBRA_EVPNES_LOCAL) {
 			vty_out(vty, " DF status: %s \n",
 				role->role == ZEVPN_ROLE_NOT_DF ? "non-df" : "df");
-			zebra_evpn_es_filter_show(role, vty);
+			zebra_evpn_mh_dp_es_show(vty, es, NULL);
 		}
 		if (event_is_scheduled(es->df_delay_timer))
 			vty_out(vty, " DF delay: %s\n",
@@ -3647,12 +3627,13 @@ void zebra_evpn_mh_vtep_show(struct vty *vty, bool uj)
 			json_object_string_addf(json, "vtepIp", "%pIA", &mh_vtep->vtep_ip);
 			json_object_int_add(json, "esCount",
 					   mh_vtep_es_list_count(&mh_vtep->es_vtep_list));
-			json_object_int_add(json, "sphOffset", mh_vtep->sph_offset);
+			json_object_int_add(json, "sphOffset",
+					    zebra_evpn_mh_dp_index_of(&mh_vtep->vtep_ip));
 			json_object_array_add(json_array, json);
 		} else {
 			vty_out(vty, "%-39pIA %-10zu %u\n", &mh_vtep->vtep_ip,
 				mh_vtep_es_list_count(&mh_vtep->es_vtep_list),
-				mh_vtep->sph_offset);
+				zebra_evpn_mh_dp_index_of(&mh_vtep->vtep_ip));
 		}
 	}
 
@@ -3847,6 +3828,7 @@ void zebra_evpn_es_set_base_evpn(struct zebra_evpn *zevpn)
 
 	if (IS_ZEBRA_DEBUG_EVPN_MH_ES)
 		zlog_debug("es originator ip set to %pIA", &zmh_info->es_originator_ip);
+	zebra_evpn_mh_dp_start_bell();
 
 	/* if originator ip changes we need to update bgp */
 	for (ALL_LIST_ELEMENTS_RO(zmh_info->local_es_list, node, es)) {
@@ -3882,6 +3864,7 @@ void zebra_evpn_es_clear_base_evpn(struct zebra_evpn *zevpn)
 
 		memset(&zmh_info->es_originator_ip, 0, sizeof(struct ipaddr));
 		SET_IPADDR_V4(&zmh_info->es_originator_ip);
+		zebra_evpn_mh_dp_start_bell();
 		/* lost originator ip */
 		for (ALL_LIST_ELEMENTS_RO(zmh_info->local_es_list, node, es)) {
 			zebra_evpn_es_re_eval_send_to_client(es,
@@ -4336,8 +4319,6 @@ void zebra_evpn_mh_init(void)
 		hash_create(zebra_evpn_nh_ip_hash_keymake, zebra_evpn_nh_ip_cmp,
 			    "l2 NH IP table");
 
-	bf_init(zmh_info->sph_id_bitmap, EVPN_SPH_ID_MAX);
-	bf_assign_zero_index(zmh_info->sph_id_bitmap);
 	mh_vtep_list_init(&zmh_info->mh_vtep_list);
 
 	/* setup broadcast domain tables */
@@ -4364,7 +4345,6 @@ void zebra_evpn_mh_terminate(void)
 	hash_clean_and_free(&zmh_info->nhg_table, NULL);
 	hash_clean_and_free(&zmh_info->nh_ip_table, NULL);
 	bf_free(zmh_info->nh_id_bitmap);
-	bf_free(zmh_info->sph_id_bitmap);
 
 	XFREE(MTYPE_ZMH_INFO, zrouter.mh_info);
 }
