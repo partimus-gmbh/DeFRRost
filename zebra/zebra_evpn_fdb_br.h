@@ -22,7 +22,7 @@
  * A MAC that zebra lacks is no host that is gone: an instance that serves
  * again has forgotten its hosts, and the kernel's rows are how it finds them.
  * So zebra deletes a row on an access port only if it knows that the host
- * ended, see zfdb_br_host_ended(). Any other one it lets go and reads: the
+ * ended, see zfdb_br_known_here(). Any other one it lets go and reads: the
  * host is known again, or the row ages.
  *
  * The object and the table are those of zebra_evpn_fdb_obj.h.
@@ -81,7 +81,11 @@ struct zfdb_br_wish {
 	bool inactive : 1;
 	/* release: zebra has a host on a port that is not in the bridge. It is gone */
 	bool host_gone : 1;
-	/* release: zebra does not know whose row it leaves on an access port, and reads it */
+	/*
+	 * zebra does not know the row in this service of the instance, and reads
+	 * it. Release: whose it is. Access and host: "inactive" is the word of a
+	 * peer alone, and a row that is active stays so
+	 */
 	bool unread : 1;
 	/* net, access and host */
 	union {
@@ -97,8 +101,8 @@ struct zfdb_br_wish {
 struct zfdb_br_claim {
 	/* the instance is there. Its place is none if it has not the MAC */
 	bool there;
-	/* it had the MAC and has not any more, see zfdb_br_host_ended() */
-	bool ended;
+	/* see zfdb_br_known_here(): a MAC that it lacks has ended */
+	bool known;
 	/* a read of the bridge is due or under way, the host can be in it */
 	bool reads;
 	enum zfdb_dev_place place;
@@ -282,6 +286,8 @@ struct zfdb_br_operation {
 	struct zfdb_br_row row;
 	/* the port of zebra's row that was found and still stands, or 0 */
 	ifindex_t found;
+	/* a row was found on the wished access port, and its host has spoken */
+	bool found_active;
 	/* release: the access port of a row that does not age, and gets one that does */
 	ifindex_t ages;
 	int refused;
@@ -432,11 +438,11 @@ extern bool zfdb_br_places_hold(struct zfdb_br_obj *obj,
 				void *arg);
 
 /*
- * Whether the host of a MAC that the L2 instance lacks has ended: zebra had it
- * while the instance served as it does now, and has heard since all that the
- * kernel said of the row.
+ * Whether zebra knows what the row is in this service of the L2 instance, and
+ * has heard since all that the kernel said of it. Then the host of a MAC that
+ * the instance lacks has ended, and one that it has as not active is silent.
  */
-extern bool zfdb_br_host_ended(const struct zfdb_br_obj *obj, uint32_t service);
+extern bool zfdb_br_known_here(const struct zfdb_br_obj *obj, uint32_t service);
 
 struct zfdb_br_event {
 	union {

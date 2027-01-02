@@ -473,6 +473,154 @@ static void test_svi(void)
 	      end(ok && w.n_sent == 2 && zneigh_table_find(&w.table, &new)->state == ZFDB_OUT));
 }
 
+/* ---- the services of the instance ---- */
+
+enum serves {
+	/* its entries end and it serves again, or not any more */
+	S_AGAIN,
+	S_NO_MORE,
+	/* a peer of the segment has the address, or has it no more */
+	S_PEER,
+	S_GONE,
+	S_SEND,
+	/* the same before a pause is over */
+	S_SOON,
+	S_ANSWER,
+	S_FAILS,
+	S_MAX,
+};
+
+enum serves_fault { S_RIGHT, S_ALWAYS_THE_SAME, S_NEVER_THE_SAME, S_FAULTS };
+static enum serves_fault serves_fault;
+static unsigned long serves_sent;
+
+#define SERVES 7
+
+/* What was wished in the service, and the last that was sent */
+struct serves_ref {
+	uint32_t service;
+	/* its row was sent while the peer had it, in which service */
+	uint32_t could;
+	uint32_t sent_in;
+	enum zneigh_want last;
+	bool out;
+};
+
+static void serves_fact(const struct serves_ref *ref, bool there, bool peer)
+{
+	w.facts[0] = (struct zneigh_facts){ .has_l2 = there };
+	if (there)
+		w.facts[0].service = serves_fault == S_ALWAYS_THE_SAME ? 1 : ref->service;
+	if (!peer)
+		return;
+	w.facts[0].kind = ZNEIGH_KIND_LOCAL;
+	w.facts[0].peer_proxy = true;
+	w.facts[0].mac = mac_a;
+}
+
+/* False: the row was taken away of a host that can be there, or left of one that is gone */
+static bool serves_send(struct serves_ref *ref, int64_t passed)
+{
+	bool peer = w.facts[0].kind == ZNEIGH_KIND_LOCAL;
+	enum zneigh_want want;
+	bool right = true, ask;
+
+	if (serves_fault == S_NEVER_THE_SAME && !peer)
+		w.facts[0].service = UINT32_MAX;
+	w.now += passed;
+	zfdb_table_turn(&w.table);
+	zfdb_table_send_due(&w.table);
+	serves_sent += w.n_sent;
+	if (!w.n_sent)
+		return true;
+	if (peer)
+		ref->could = ref->service;
+	want = w.sent[0].wish.want;
+	ask = w.sent[0].wish.ask;
+	w.n_sent = 0;
+	if (want == ZNEIGH_WANT_NONE)
+		right = w.facts[0].has_l2 && ref->could == ref->service;
+	else if (want == ZNEIGH_WANT_KERNEL)
+		right = ask && (!w.facts[0].has_l2 || ref->last != ZNEIGH_WANT_SYNC ||
+				ref->sent_in != ref->service);
+	ref->last = want;
+	ref->sent_in = ref->service;
+	ref->out = true;
+	return right;
+}
+
+static bool serves_run(unsigned int code, bool peer)
+{
+	struct serves_ref ref = { .service = 1 };
+	struct zfdb_key key;
+	bool right = true;
+
+	begin();
+	key = key_nr(0);
+	serves_fact(&ref, true, peer);
+	zneigh_table_kick(&w.table, &key);
+	for (int i = 0; i < SERVES && right; i++, code /= S_MAX) {
+		enum serves event = code % S_MAX;
+
+		switch (event) {
+		case S_AGAIN:
+		case S_NO_MORE:
+			ref.service++;
+			serves_fact(&ref, event == S_AGAIN, false);
+			break;
+		case S_PEER:
+		case S_GONE:
+			if (w.facts[0].has_l2)
+				serves_fact(&ref, true, event == S_PEER);
+			break;
+		case S_SEND:
+		case S_SOON:
+			right = serves_send(&ref, event == S_SEND ? ZFDB_PAUSE_MAX : 0);
+			continue;
+		case S_ANSWER:
+		case S_FAILS:
+			if (!ref.out)
+				continue;
+			ref.out = false;
+			answer(&key, w.request,
+			       event == S_FAILS			? ZFDB_DEV_REFUSED
+			       : ref.last == ZNEIGH_WANT_SYNC	? ZFDB_DEV_STANDS
+			       : ref.last == ZNEIGH_WANT_KERNEL ? ZFDB_DEV_LEFT
+								: ZFDB_DEV_NO_ROW,
+			       event == S_FAILS ? ENOMEM : 0);
+			continue;
+		case S_MAX:
+			break;
+		}
+		zneigh_table_kick(&w.table, &key);
+	}
+	return end(right);
+}
+
+static bool serves_all(void)
+{
+	unsigned int n = 1;
+
+	for (int i = 0; i < SERVES; i++)
+		n *= S_MAX;
+	for (unsigned int code = 0; code < n; code++)
+		if (!serves_run(code, false) || !serves_run(code, true))
+			return false;
+	return true;
+}
+
+static void test_services(void)
+{
+	bool found = true;
+
+	check("services: only the host that ended in this one loses its row", serves_all());
+	check("services: the orders of the events send for the row", serves_sent > 100000);
+	for (serves_fault = S_RIGHT + 1; serves_fault < S_FAULTS; serves_fault++)
+		found &= !serves_all();
+	serves_fault = S_RIGHT;
+	check("services: a number that is always the same, or never, is found", found);
+}
+
 int main(int argc, char **argv)
 {
 	test_keys();
@@ -484,5 +632,6 @@ int main(int argc, char **argv)
 	test_start();
 	test_refused();
 	test_svi();
+	test_services();
 	return failures ? 1 : 0;
 }

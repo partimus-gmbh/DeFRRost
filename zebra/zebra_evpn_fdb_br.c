@@ -46,6 +46,8 @@ static struct zfdb_br_wish wish_on_port(const struct zfdb_br_claim *claim, enum 
 		.want = want,
 		.at = claim->at,
 		.inactive = claim->inactive,
+		/* a row that a read has brought can be a peer's again before the read ends */
+		.unread = claim->inactive && (!claim->known || claim->reads),
 	};
 }
 
@@ -58,7 +60,7 @@ static struct zfdb_br_wish claim_wish(const struct zfdb_br_claim *claim)
 
 	switch (claim->place) {
 	case ZFDB_DEV_PLACE_NONE:
-		return claim->ended && !claim->reads ? none : unread;
+		return claim->known && !claim->reads ? none : unread;
 	case ZFDB_DEV_PLACE_REMOTE:
 		return claim->frozen ? none : wish_net(claim);
 	case ZFDB_DEV_PLACE_LOCAL:
@@ -250,6 +252,13 @@ static enum zfdb_br_msg op_look(struct zfdb_br_operation *op)
 	return ZFDB_BR_MSG_LOOK;
 }
 
+static bool put_inactive(const struct zfdb_br_operation *op)
+{
+	if (op->wish.want == ZFDB_BR_RELEASE)
+		return op->result.inactive;
+	return op->wish.inactive && !(op->wish.unread && op->found_active);
+}
+
 /* Write the wish, or for a release the row on its port so that it ages */
 static enum zfdb_br_msg op_put(struct zfdb_br_operation *op)
 {
@@ -266,8 +275,7 @@ static enum zfdb_br_msg op_put(struct zfdb_br_operation *op)
 		.extern_learn = net && !op->wish.sticky,
 		/* so that a host's own row, which has none, can be told from it */
 		.watched = !net,
-		.inactive = op->wish.want == ZFDB_BR_RELEASE ? op->result.inactive
-							     : op->wish.inactive,
+		.inactive = put_inactive(op),
 	};
 	return ZFDB_BR_MSG_PUT;
 }
@@ -324,7 +332,7 @@ bool zfdb_br_row_as_wished(const struct zfdb_br_row *row, const struct zfdb_br_w
 		       row->sticky == wish->sticky && row->extern_learn == !wish->sticky;
 	/* a put cannot make it active, only the host does */
 	return row->state == ZFDB_BR_ROW_STATIC && row->watched && !row->extern_learn &&
-	       (row->inactive || !wish->inactive);
+	       (row->inactive || !wish->inactive || wish->unread);
 }
 
 static enum zfdb_br_msg op_found_local(struct zfdb_br_operation *op, const struct zfdb_br_row *row)
@@ -376,6 +384,7 @@ static enum zfdb_br_msg op_found(struct zfdb_br_operation *op, bool vxlan)
 
 	op->found = on_port ? row->port : 0;
 	op->result.inactive = on_port && row->inactive;
+	op->found_active = !vxlan && row->port == op->wish.port && !op->result.inactive;
 
 	switch (op->wish.want) {
 	case ZFDB_BR_NET:
@@ -401,7 +410,7 @@ static enum zfdb_br_msg op_found(struct zfdb_br_operation *op, bool vxlan)
 			return op_delete(op, ZFDB_BR_PHASE_DELETE_FOUND, row->port);
 		/* on an active one the kernel would not tell when the host speaks */
 		if (on_port && (row->state == ZFDB_BR_ROW_STATIC || row->port != op->wish.port ||
-				(op->wish.inactive && !row->inactive)))
+				(op->wish.inactive && !row->inactive && !op->wish.unread)))
 			return op_put(op);
 		return op_end(op, on_port ? ZFDB_BR_STANDS : ZFDB_BR_LEFT, 0);
 
@@ -568,10 +577,19 @@ static bool word_is_put(const struct zfdb_br_word *word, const struct zfdb_br_wi
 	       word->inactive == out->inactive;
 }
 
-/* A release writes the row where it finds it, and the answer does not say where that was */
-static bool word_may_be_released(const struct zfdb_br_word *word, const struct zfdb_br_wish *out)
+/*
+ * zebra's own put or the word of a host, nobody can tell: a release writes the row
+ * where it finds it, and the answer does not say where that was. A row that is to
+ * stay active is written as the active one it was.
+ */
+static bool word_may_be_puts(const struct zfdb_br_word *word, const struct zfdb_br_wish *out)
 {
-	return out && out->want == ZFDB_BR_RELEASE && !word->is_static;
+	if (!out)
+		return false;
+	if (out->want == ZFDB_BR_RELEASE)
+		return !word->is_static;
+	return out->unread && word->port == out->port &&
+	       word->is_static == (out->want == ZFDB_BR_ACCESS);
 }
 
 enum zfdb_br_heard zfdb_br_heard(const struct zfdb_br_word *word,
@@ -594,7 +612,7 @@ enum zfdb_br_heard zfdb_br_heard(const struct zfdb_br_word *word,
 	/* a frame takes "inactive" away: nobody has spoken there */
 	if (word->inactive)
 		return ZFDB_BR_HEARD_KICK;
-	if (word_may_be_released(word, known->out) || word_may_be_released(word, known->out_vlan0))
+	if (word_may_be_puts(word, known->out) || word_may_be_puts(word, known->out_vlan0))
 		return ZFDB_BR_HEARD_AGAIN;
 	return ZFDB_BR_HEARD_HOST;
 }
@@ -782,9 +800,9 @@ bool zfdb_br_places_hold(struct zfdb_br_obj *obj,
 	return obj->told.port && holds(arg, &obj->told.at);
 }
 
-bool zfdb_br_host_ended(const struct zfdb_br_obj *obj, uint32_t service)
+bool zfdb_br_known_here(const struct zfdb_br_obj *obj, uint32_t service)
 {
-	return obj->service == service && !obj->read_again;
+	return zfdb_row_known(obj->service, service) && !obj->read_again;
 }
 
 static void obj_queued(struct zfdb_br_obj *obj, const struct zfdb_br_event *ev)
@@ -805,7 +823,9 @@ static void obj_answered(struct zfdb_br_obj *obj, const struct zfdb_br_event *ev
 
 	obj->last = ev->result;
 	/* a host that speaks behind such a row would not be heard: the kernel has it already */
-	obj->read_again |= obj->sent.unread && ev->result.outcome == ZFDB_BR_LEFT;
+	obj->read_again |= obj->sent.unread &&
+			   (ev->result.outcome == ZFDB_BR_LEFT ||
+			    (ev->result.outcome == ZFDB_BR_STANDS && !ev->result.inactive));
 	/* any answer but "not known" says that no other VXLAN port has a row of zebra */
 	if (ev->result.outcome != ZFDB_BR_NOT_KNOWN) {
 		obj->before[0] = stands ? obj->sent.at : no_place;
@@ -1051,8 +1071,8 @@ struct zfdb_br_do zfdb_br_step(struct zfdb_br_obj *obj, const struct zfdb_br_eve
 
 	todo.base = zfdb_step(&obj->base, &base);
 
-	/* also if the row is there already, and nothing is sent */
-	if ((ev->kind == ZFDB_EV_SEND || ev->kind == ZFDB_EV_PASS) && wish_has_row(&ev->wish))
+	/* a wish that a pause holds is not sent, and says nothing of the row */
+	if (todo.send && ev->kind != ZFDB_EV_STOP && wish_has_row(&ev->wish))
 		obj->service = ev->service;
 	/* whether the port was unlearned is not heard any more */
 	if (todo.send && ev->kind == ZFDB_EV_PASS && !obj->unlearn.port)

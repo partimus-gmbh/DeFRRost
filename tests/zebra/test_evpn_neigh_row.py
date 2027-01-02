@@ -58,6 +58,8 @@ FAULTS = [
     "a row that is there already is taken for the wished one",
     "each synchronized row is written as one that answers",
     "the mark is not taken off",
+    "nobody asks the host of a row that is let go",
+    "a peer's word ends the kernel's question",
     "a row is deleted without a look",
     "the row goes if its mark cannot be taken off",
     "a refused put takes a host's row",

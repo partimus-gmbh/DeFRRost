@@ -767,7 +767,9 @@ static void filtering_switches(void)
 	static const char *const on =
 		"svi10 1 remote a, svi10 4 sync c, svi20 2 remote b, svi30 3 remote c";
 	/* of two L2 instances in one bridge domain the first one has it */
-	static const char *const off = "br 1 remote a, br 3 remote c, br 4 sync c";
+	static const char *const off = "br 1 remote a, br 3 remote c, br 4 sync c, svi10 4 host c";
+	static const char *const back =
+		"br 4 host c, svi10 1 remote a, svi10 4 sync c, svi20 2 remote b, svi30 3 remote c";
 
 	route_in(evpn, 1, &mac_a, 0);
 	route_in(evpn2, 2, &mac_b, 0);
@@ -783,7 +785,8 @@ static void filtering_switches(void)
 	l3_on_svi(tenant, svi30);
 	filtering(true);
 	settle();
-	rows("the bridge begins to filter", on);
+	/* what a peer told of a host on the SVI that is left is asked */
+	rows("the bridge begins to filter", back);
 }
 
 /* The VNI goes to another VLAN: nobody speaks for the old one, or another VNI does */
@@ -804,6 +807,61 @@ static void another_vlan(void)
 	zfdb_dev_kick_instance(evpn2->binding, vx2);
 	settle();
 	rows("another VNI gets the VLAN it had", "svi10 2 remote b, svi40 1 remote a");
+}
+
+/* The kernel asks the host of a row, and the host is there or not */
+static void host_is_asked(const char *name, struct interface *svi, uint8_t last, bool there)
+{
+	const struct ipaddr addr = host(last);
+	struct kernel_row *at = kernel_find(svi->ifindex, &addr);
+	bool ok = at && at->row.state == NUD_PROBE;
+
+	printf("%s, %s: %s\n", ipv6 ? "IPv6" : "IPv4", name, ok ? "OK" : "failed");
+	failed |= !ok;
+	if (!at)
+		return;
+	if (there)
+		kernel_has(svi, last, ZNEIGH_HOSTS, &at->row.mac, NUD_REACHABLE);
+	else
+		kernel_drop(at);
+	settle();
+}
+
+static void other_has(const char *name, uint8_t last, bool want)
+{
+	const struct ipaddr addr = host(last);
+	const struct zebra_neigh *n = zebra_evpn_neigh_lookup(evpn2, &addr);
+	bool ok = (n && CHECK_FLAG(n->flags, ZEBRA_NEIGH_LOCAL)) == want;
+
+	printf("%s, %s: %s\n", ipv6 ? "IPv6" : "IPv4", name, ok ? "OK" : "failed");
+	failed |= !ok;
+}
+
+/*
+ * A peer told of two hosts, then the VNI goes to another VLAN and another VNI
+ * gets the one it had. Who still answers in the VLAN is a host of the other VNI
+ */
+static void asked_for_another(void)
+{
+	struct interface *svi40 = svi_new("svi40", 40);
+
+	peer_has(1, &mac_a);
+	peer_has(2, &mac_b);
+	settle();
+	rows("a peer has two hosts", "svi10 1 sync a, svi10 2 sync b");
+	zebra_evpn_neigh_del_all(evpn, 1, 0, DEL_ALL_NEIGH, NULL);
+	vlan_of(vx, 100, 40);
+	l2_on_svi(evpn, svi40);
+	zneigh_kick_vlan(br, 10);
+	settle();
+	rows("nobody knows of them any more", "svi10 1 host a, svi10 2 host b");
+	vlan_of(vx2, 200, 10);
+	l2_on_svi(evpn2, svi10);
+	host_is_asked("the kernel asks the one that is there", svi10, 1, true);
+	host_is_asked("the kernel asks the one that is away", svi10, 2, false);
+	rows("the one that is away has no row", "svi10 1 host a");
+	other_has("the one that answers is a host of the other VNI", 1, true);
+	other_has("the one that is away is not", 2, false);
 }
 
 /* One address is a host's and a next hop's, on an SVI that both instances have */
@@ -1692,6 +1750,7 @@ int main(int argc, char **argv)
 		alone(stops_early);
 		alone(filtering_switches);
 		alone(another_vlan);
+		alone(asked_for_another);
 		alone(shared_svi);
 		alone(another_svi);
 		alone(behind_the_tenant);

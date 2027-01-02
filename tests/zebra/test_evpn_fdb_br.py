@@ -39,6 +39,7 @@ CASES = [
     "all: answers that do not come",
     "all: bgpd is away, a VNI without a VLAN, a restart",
     "all: an instance that serves again, and a read that is refused",
+    "all: the same while an operation waits for its next try",
     "all: filtering, a refresh and the stop",
 ]
 
