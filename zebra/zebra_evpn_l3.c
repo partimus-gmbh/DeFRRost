@@ -351,18 +351,6 @@ static void zevpn_l3_member_join(struct zebra_evpn *zevpn, void *arg)
 
 /* ---- the look ---- */
 
-/* The rows of the instance's router MACs at the place it has are looked at again */
-static void rows_kick(const struct zevpn_binding *b)
-{
-	const struct zebra_if *zif = b->bridge_if ? b->bridge_if->info : NULL;
-
-	if (zif)
-		zfdb_br_kick_vlan_rows(b->bridge_if,
-				       IS_ZEBRA_IF_BRIDGE_VLAN_AWARE(zif) ? b->vid : 0);
-	if (b->vxlan_if)
-		zfdb_dev_kick_instance(b, b->vxlan_if);
-}
-
 static void hops_kick(const struct zevpn_binding *b)
 {
 	if (b->svi_if)
@@ -424,8 +412,6 @@ void zevpn_l3_look(struct zebra_l3vni *zl3vni, bool asked)
 	/* the place, each step in front of the next one */
 	if (moves.release)
 		zl3vni_svd_release(zl3vni);
-	if (moves.macs)
-		rows_kick(b);
 	if (moves.hops)
 		hops_kick(b);
 	zl3vni->held = now;
@@ -434,8 +420,6 @@ void zevpn_l3_look(struct zebra_l3vni *zl3vni, bool asked)
 		stand_log(zl3vni);
 	}
 	zl3vni_svi_vrf_check(zl3vni);
-	if (moves.macs)
-		rows_kick(b);
 	/* rows of an earlier zebra on what became the instance's */
 	if (moves.leftovers || (moves.macs && b->vid != held.place.vlan && b->vid))
 		zfdb_look_ask();
@@ -469,13 +453,13 @@ void zevpn_l3_let_go(struct zebra_l3vni *zl3vni, const struct interface *ifp)
 					       .filters = b->filters,
 					       .vlan = b->vid,
 					       .has = b->has,
+					       .stay = b->stay,
 					       .svi = b->svi_if };
 		place->macvlan = 0;
 		zevpn_bind(b, &left, false);
 		return;
 	}
 
-	rows_kick(b);
 	hops_kick(b);
 	/* it loses its place, so the next look finds nothing to give back */
 	zl3vni_svd_release(zl3vni);

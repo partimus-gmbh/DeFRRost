@@ -30,7 +30,6 @@ topology):
 import functools
 import os
 import signal
-import subprocess
 import sys
 import time
 
@@ -52,6 +51,7 @@ from lib.topogen import get_topogen
 from lib.topolog import logger
 
 from mh_df_common import (
+    BROADCAST,
     ES_IF,
     HM_MEMBER,
     Stream,
@@ -702,20 +702,17 @@ def _stay(leaf, want):
 
 class Group:
     """leaf4 goes on sending broadcast to leaf2 without a route of it, as with a
-    multicast group in the underlay: its own flood row to leaf2 goes with that route."""
+    multicast group in the underlay. The flood entries of the VNI are zebra's, and the
+    one to leaf2 goes with that route: the device takes an entry of the broadcast
+    address itself in front of them, and zebra has none of those."""
 
     def __init__(self, tgen):
-        row = (
-            "while sleep 0.1; do bridge fdb append 00:00:00:00:00:00 dev vxlan0 "
-            "src_vni 100 dst %s self permanent 2>/dev/null; done" % vtep("leaf2")
-        )
-        self.proc = tgen.gears["leaf4"].popen(
-            ["sh", "-c", row], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
-        )
+        self.leaf = tgen.gears["leaf4"]
+        self.row = "%s dev vxlan0 src_vni 100 dst %s self" % (BROADCAST, vtep("leaf2"))
+        self.leaf.cmd_raises("bridge fdb append %s permanent" % self.row)
 
     def stop(self):
-        self.proc.kill()
-        self.proc.wait()
+        self.leaf.cmd_raises("bridge fdb del %s" % self.row)
 
 
 @pytest.mark.parametrize("graceful", [False, True], ids=["plain", "graceful"])

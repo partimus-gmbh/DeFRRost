@@ -14,14 +14,6 @@
 #include "zebra/zebra_dplane.h"
 
 /* zebra's writes to the dataplane and its timers (-Wl,--wrap) */
-extern enum zebra_dplane_result __real_dplane_vtep_add(const struct interface *ifp,
-						       const struct ipaddr *ip, vni_t vni);
-extern enum zebra_dplane_result __wrap_dplane_vtep_add(const struct interface *ifp,
-						       const struct ipaddr *ip, vni_t vni);
-extern enum zebra_dplane_result __real_dplane_vtep_delete(const struct interface *ifp,
-							  const struct ipaddr *ip, vni_t vni);
-extern enum zebra_dplane_result __wrap_dplane_vtep_delete(const struct interface *ifp,
-							  const struct ipaddr *ip, vni_t vni);
 extern enum zebra_dplane_result __real_dplane_rem_mac_net_del(const struct interface *ifp,
 							      const struct interface *bridge_ifp,
 							      const struct ethaddr *mac, vni_t vni,

@@ -161,7 +161,7 @@ struct zfdb_do zfdb_step(struct zfdb_obj *obj, const struct zfdb_event *ev)
 
 /* ---- the table ---- */
 
-static int key_cmp(const struct zfdb_key *a, const struct zfdb_key *b)
+int zfdb_key_cmp(const struct zfdb_key *a, const struct zfdb_key *b)
 {
 	int ret = numcmp(a->ifindex, b->ifindex);
 
@@ -178,7 +178,7 @@ static int key_cmp(const struct zfdb_key *a, const struct zfdb_key *b)
 
 bool zfdb_key_same(const struct zfdb_key *a, const struct zfdb_key *b)
 {
-	return !key_cmp(a, b);
+	return !zfdb_key_cmp(a, b);
 }
 
 bool zfdb_key_of_station(const struct zfdb_key *key)
@@ -188,7 +188,7 @@ bool zfdb_key_of_station(const struct zfdb_key *key)
 
 static int entry_cmp(const struct zfdb_entry *a, const struct zfdb_entry *b)
 {
-	return key_cmp(&a->key, &b->key);
+	return zfdb_key_cmp(&a->key, &b->key);
 }
 
 static int entry_held_cmp(const struct zfdb_entry *a, const struct zfdb_entry *b)
@@ -515,6 +515,8 @@ void zfdb_table_turn(struct zfdb_table *table)
 /* The table whose row goes next, NULL if nothing is due */
 static struct zfdb_table *turns_next(const struct zfdb_turns *turns)
 {
+	if (turns->flood && zfdb_due_count(&turns->flood->due))
+		return turns->flood;
 	if (zfdb_due_count(&turns->bridge->due))
 		return turns->bridge;
 	if (zfdb_due_count(&turns->device->due))
@@ -569,6 +571,8 @@ void zfdb_turns_take(struct zfdb_turns *turns)
 		/* a row that let go of a group can have made its end due */
 		zfdb_table_front(table);
 	}
+	if (turns->flood)
+		table_wake_at(turns->flood);
 	table_wake_at(turns->bridge);
 	table_wake_at(turns->device);
 	if (turns->neigh)

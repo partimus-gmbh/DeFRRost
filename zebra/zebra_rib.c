@@ -6978,8 +6978,6 @@ static void rib_process_dplane_results(struct event *event)
 			/* Some op codes not handled here */
 			case DPLANE_OP_MAC_INSTALL:
 			case DPLANE_OP_MAC_DELETE:
-			case DPLANE_OP_VTEP_ADD:
-			case DPLANE_OP_VTEP_DELETE:
 			case DPLANE_OP_BR_PORT_UPDATE:
 			case DPLANE_OP_SRV6_ENCAP_SRCADDR_SET:
 			case DPLANE_OP_NONE:
@@ -7031,6 +7029,8 @@ static void rib_process_dplane_results(struct event *event)
 			case DPLANE_OP_FDB_BR_SET:
 			case DPLANE_OP_NEIGH_SET:
 			case DPLANE_OP_NH_FDB_SET:
+			case DPLANE_OP_VTEP_ADD:
+			case DPLANE_OP_VTEP_DELETE:
 				/* a tagged one, its requester had it above */
 				break;
 			case DPLANE_OP_INTF_PROTODOWN_READ:

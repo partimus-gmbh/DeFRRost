@@ -35,27 +35,28 @@ extern "C" {
 struct zebra_vtep {
 	/* Remote IP. */
 	struct ipaddr vtep_ip;
-	/* Flood mode (one of enum vxlan_flood_control) based on the PMSI
-	 * tunnel type advertised by the remote VTEP
+	/*
+	 * Flood mode (one of enum vxlan_flood_control) based on the PMSI
+	 * tunnel type advertised by the remote VTEP in its type-3 route,
+	 * VXLAN_FLOOD_DISABLED without one.
 	 */
 	int flood_control;
 	/*
-	 * bgpd's type-3 route chose flood_control. Written by
-	 * zebra_vxlan_remote_vtep_add() alone: neither a MAC route that names the
-	 * VTEP nor a row of the kernel is a choice.
+	 * bgpd has the type-3 route. A MAC route that names the VTEP is a word
+	 * of its own, and none about broadcast: each ends with its own session.
 	 */
-	bool flood_chosen;
+	bool said;
+	bool named;
 
-	/* Links. */
-	struct zebra_vtep *next;
-	struct zebra_vtep *prev;
+	/* Its place among those of the instance. */
+	struct zebra_vteps_item item;
 
 	/*
-	 * The session that said it last (rib_session_is_stale()),
-	 * RIB_SESSION_KERNEL for one read from the kernel at a graceful start
-	 * that nobody has said yet.
+	 * The session that told the type-3 route last (rib_session_is_stale()),
+	 * and the one that told a MAC route last.
 	 */
 	uint32_t session;
+	uint32_t named_session;
 };
 
 struct interface *zvni_map_to_svi(vlanid_t vid, struct interface *br_if);
@@ -175,16 +176,19 @@ void zebra_evpn_tell(struct zebra_evpn *zevpn, bool asked);
 uint32_t zebra_evpn_publication(vni_t vni, uint64_t incarnation);
 /* The end, to a BGP that was told of it. Its published state ends in any case. */
 int zebra_evpn_send_del_to_client(struct zebra_evpn *zevpn);
-struct zebra_vtep *zebra_evpn_vtep_find(struct zebra_evpn *zevpn, struct ipaddr *vtep_ip);
-struct zebra_vtep *zebra_evpn_vtep_add(struct zebra_evpn *zevpn, struct ipaddr *vtep_ip,
-				       int flood_control, uint32_t session);
-int zebra_evpn_vtep_del(struct zebra_evpn *zevpn, struct zebra_vtep *zvtep);
-int zebra_evpn_vtep_del_all(struct zebra_evpn *zevpn, int uninstall,
-			    struct l2vni_walk_ctx *l2_wctx);
-int zebra_evpn_vtep_install(struct zebra_evpn *zevpn, struct zebra_vtep *zvtep);
-int zebra_evpn_vtep_uninstall(struct zebra_evpn *zevpn, struct ipaddr *vtep_ip);
-void zebra_evpn_handle_flooding_remote_vteps(struct zebra_evpn *zevpn);
+struct zebra_vtep *zebra_evpn_vtep_find(const struct zebra_evpn *zevpn,
+					const struct ipaddr *vtep_ip);
+/* The two writers of bgpd's word by the VTEP's type-3 route: it comes, and it is withdrawn */
+void zebra_evpn_vtep_say(struct zebra_evpn *zevpn, const struct ipaddr *vtep_ip, int flood_control,
+			 uint32_t session);
+void zebra_evpn_vtep_unsay(struct zebra_evpn *zevpn, const struct ipaddr *vtep_ip);
+int zebra_evpn_vtep_del_all(struct zebra_evpn *zevpn, struct l2vni_walk_ctx *l2_wctx);
+/* The one behind zvtep, or the first one behind NULL */
+const struct zebra_vtep *zebra_evpn_vtep_next(const struct zebra_evpn *zevpn,
+					      const struct zebra_vtep *zvtep);
 bool zebra_evpn_flooding_head_end(const struct zebra_evpn *zevpn);
+/* The one writer of its own mode while the instance runs */
+void zebra_evpn_flooding_set(struct zebra_evpn *zevpn, enum vxlan_flood_control flood_ctrl);
 void zebra_evpn_rem_macip_add(vni_t vni, const struct ethaddr *macaddr, uint16_t ipa_len,
 			      const struct ipaddr *ipaddr, uint8_t flags, uint8_t arp_nd,
 			      uint32_t seq, struct ipaddr *vtep_ip, const esi_t *esi,

@@ -68,9 +68,12 @@ struct zfdb_shown {
 	/* the part of json, and whose row it is for the text */
 	const char *name;
 	const char *whose;
-	/* NULL: zebra has nothing to do with the row */
+	/* NULL: nothing is under way */
 	const struct zfdb_obj *obj;
-	/* what the last answer said, NULL if there was none, and its errno or 0 */
+	/*
+	 * what the last answer said, or without an object what the kernel has,
+	 * NULL if there was none or it has none, and its errno or 0
+	 */
 	const char *answer;
 	int err;
 };
@@ -230,6 +233,8 @@ extern void zfdb_vlan_left(const struct interface *br_if, vlanid_t vlan);
 extern bool zfdb_look_starts(void);
 /* There are such places: rows are heard also while there is no domain */
 extern bool zfdb_look_left(void);
+/* An instance of the VNI had the device, and the look for what was left there is not over */
+extern bool zfdb_device_was_left(const struct interface *vxlan_if, vni_t vni);
 /* What came of it, "leftoverRows" */
 extern void zfdb_look_show(struct vty *vty, struct json_object *json);
 

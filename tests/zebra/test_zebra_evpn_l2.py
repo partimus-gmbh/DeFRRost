@@ -245,6 +245,10 @@ for case in [
     "flood row: it serves, a row that goes is put back",
     "flood row: the instance has no VLAN any more, it goes",
     "flood row: ran to the end",
+    "flood row, a new bgpd: its type-3 route is there, it stays",
+    "flood row, a new bgpd, said again: ran to the end",
+    "flood row, a new bgpd: a MAC route alone names the VTEP, it goes",
+    "flood row, a new bgpd, said no more: ran to the end",
 ]:
     TestZebraEvpnL2.okfail(case)
 

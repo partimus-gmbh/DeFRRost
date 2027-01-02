@@ -714,7 +714,7 @@ static void handed_over_restart_sweeps_evpn_state(void)
 	old = session(ZEBRA_ROUTE_BGP, 0, 0, false);
 	gr_capable(old);
 	/* the old life sent all, there is no device to install a MAC on */
-	zebra_evpn_vtep_add(zevpn, &gone, 0, zserv_client_number(old));
+	zebra_evpn_vtep_say(zevpn, &gone, 0, zserv_client_number(old));
 	zebra_evpn_rcv_remote_add(zevpn, &stale, NULL, 0, 0, 0, &gone, zero_esi, &gone,
 				  zserv_client_number(old));
 	zebra_evpn_rcv_remote_add(zevpn, &fresh, NULL, 0, 0, 0, &gone, zero_esi, &gone,
@@ -729,7 +729,7 @@ static void handed_over_restart_sweeps_evpn_state(void)
 	/* the new life one of each, in the second of the close */
 	new = session(ZEBRA_ROUTE_BGP, 0, 0, false);
 	zebra_gr_client_reconnect(new);
-	zebra_evpn_vtep_add(zevpn, &kept, 0, zserv_client_number(new));
+	zebra_evpn_vtep_say(zevpn, &kept, 0, zserv_client_number(new));
 	zebra_evpn_rcv_remote_add(zevpn, &fresh, NULL, 0, 0, 0, &kept, zero_esi, &kept,
 				  zserv_client_number(new));
 	/* a word of the old life that is late changes nothing of it */

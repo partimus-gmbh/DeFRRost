@@ -37,6 +37,13 @@ static inline bool fdb_asked(const struct zebra_dplane_ctx *ctx)
 	       dplane_ctx_get_op(ctx) == DPLANE_OP_NEIGH_SET;
 }
 
+/* An operation on a flood entry. The kernel has it behind one that adds */
+static inline bool flood_asked(const struct zebra_dplane_ctx *ctx)
+{
+	return dplane_ctx_get_op(ctx) == DPLANE_OP_VTEP_ADD ||
+	       dplane_ctx_get_op(ctx) == DPLANE_OP_VTEP_DELETE;
+}
+
 /* The bridge has a row of zebra behind the operation */
 static inline bool fdb_br_has_row(const struct zfdb_br_wish *wish)
 {
@@ -87,7 +94,7 @@ static inline void fdb_answer(struct zebra_dplane_ctx **ctx)
 		neigh = dplane_ctx_get_neigh_set(*ctx);
 		neigh->result.outcome = neigh_has_row(&neigh->wish) ? ZFDB_DEV_STANDS
 								    : ZFDB_DEV_NO_ROW;
-	} else {
+	} else if (!flood_asked(*ctx)) {
 		dev = dplane_ctx_get_fdb_dev(*ctx);
 		dev->result.outcome = dev->wish.to == ZFDB_DEV_TO_NONE ? ZFDB_DEV_NO_ROW
 								       : ZFDB_DEV_STANDS;

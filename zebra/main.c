@@ -53,6 +53,7 @@
 #include "zebra/zebra_router_model.h"
 #include "zebra/zebra_evpn_adv.h"
 #include "zebra/zebra_evpn_fdb_wire.h"
+#include "zebra/zebra_evpn_flood_wire.h"
 #include "zebra/zebra_evpn_lease.h"
 #include "zebra/zebra_evpn_mh_dp.h"
 #include "zebra/zebra_evpn_undeclared_wire.h"
@@ -333,6 +334,7 @@ static void zebra_mgmt_config_init_done(struct mgmt_be_client *client, uintptr_t
 	zebra_services_config_ready();
 	zevpn_undeclared_bell();
 	zebra_evpn_mh_dp_start_bell();
+	zflood_configured();
 	zebra_if_pd_start(false, true);
 	/* a subnet without a bridge domain is known to have none */
 	zebra_rib_queue_nht_look();

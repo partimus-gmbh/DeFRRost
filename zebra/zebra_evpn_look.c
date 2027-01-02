@@ -253,6 +253,7 @@ struct zevpn_stand zevpn_stand_now(const struct zevpn_binding *b, struct zevpn_d
 		.filters = place->filters,
 		.vlan = place->vlan,
 		.has = place->has,
+		.stay = place->stay,
 		.svi = if_of(place->svi),
 		.macvlan = if_of((struct zevpn_if_id){ .ifindex = place->macvlan }),
 	};
