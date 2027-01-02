@@ -372,6 +372,12 @@ extern void update_group_show(struct bgp *bgp, afi_t afi, safi_t safi,
 extern void update_group_show_stats(struct bgp *bgp, struct vty *vty);
 extern void update_group_adjust_peer(struct peer_af *paf);
 extern int update_group_adjust_soloness(struct peer *peer, int set);
+/*
+ * peer is sent the routes of this family that came from it as those of others.
+ * One that is not is alone in its update group: the group has one set of
+ * routes for all its members.
+ */
+extern bool bgp_peer_told_back(const struct peer *peer, afi_t afi, safi_t safi);
 
 extern void update_subgroup_remove_peer(struct update_subgroup *subgrp, struct peer_af *paf);
 extern void update_subgroup_split_peer(struct peer_af *paf, struct update_group *updgrp);

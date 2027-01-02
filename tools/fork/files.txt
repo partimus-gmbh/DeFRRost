@@ -96,10 +96,10 @@ bgpd/bgp_evpn_import_pass.c
 bgpd/bgp_evpn_import_pass.h
 bgpd/bgp_evpn_import_plan.c
 bgpd/bgp_evpn_import_plan.h
-bgpd/bgp_evpn_lease.c
-bgpd/bgp_evpn_lease.h
 bgpd/bgp_evpn_irb.c
 bgpd/bgp_evpn_irb.h
+bgpd/bgp_evpn_lease.c
+bgpd/bgp_evpn_lease.h
 bgpd/bgp_evpn_link_bind.c
 bgpd/bgp_evpn_link_bind.h
 bgpd/bgp_evpn_mobility.c
@@ -227,12 +227,12 @@ lib/evpn_es_forward.c
 lib/evpn_es_forward.h
 lib/evpn_handover.c
 lib/evpn_handover.h
-lib/evpn_port_step.c
-lib/evpn_port_step.h
 lib/evpn_lease.c
 lib/evpn_lease.h
 lib/evpn_lease_file.c
 lib/evpn_lease_file.h
+lib/evpn_port_step.c
+lib/evpn_port_step.h
 lib/filter_rules.c
 lib/filter_rules.h
 lib/keychain_model.c
@@ -592,6 +592,7 @@ tests/bgpd/test_bgp_show_vrfs.c
 tests/bgpd/test_bgp_show_vrfs.h
 tests/bgpd/test_bgp_static_networks.c
 tests/bgpd/test_bgp_static_networks.h
+tests/bgpd/test_bgp_told_back.c
 tests/bgpd/test_bgp_update_attr.c
 tests/bgpd/test_bgp_update_attr.h
 tests/bgpd/test_bgp_updgrp_policies.c
@@ -674,7 +675,6 @@ tests/lib/test_evpn_df_election.c
 tests/lib/test_evpn_df_own.c
 tests/lib/test_evpn_df_restart.c
 tests/lib/test_evpn_df_word.c
-tests/lib/test_evpn_port_step.c
 tests/lib/test_evpn_es_forward.c
 tests/lib/test_evpn_es_word.c
 tests/lib/test_evpn_handover.c
@@ -682,6 +682,7 @@ tests/lib/test_evpn_handover_step.c
 tests/lib/test_evpn_handover_walk.c
 tests/lib/test_evpn_lease.c
 tests/lib/test_evpn_lease_file.c
+tests/lib/test_evpn_port_step.c
 tests/lib/test_filter_build.c
 tests/lib/test_filter_forms.c
 tests/lib/test_filter_rules.c
