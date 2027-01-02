@@ -151,6 +151,7 @@ frr_northbound*
 /lib/test_vty_backup
 /lib/test_xref
 /lib/test_yang_enum
+/lib/test_vrf_info
 /lib/test_vrf_lib_nodes
 /lib/test_vrf_model_names
 /lib/test_vrf_model_yang
@@ -174,5 +175,6 @@ frr_northbound*
 /zebra/test_rib_update
 /zebra/test_zebra_services_rules
 /zebra/test_zebra_evpn_full
+/zebra/test_zebra_evpn_inst
 /zebra/test_zebra_client_session
 /zebra/test_zebra_errors

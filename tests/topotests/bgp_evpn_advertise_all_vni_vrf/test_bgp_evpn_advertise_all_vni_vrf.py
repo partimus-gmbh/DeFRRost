@@ -41,6 +41,11 @@ The test verifies:
 * the remote host MAC is programmed in the VXLAN FDB;
 * an EVPN session in another BGP instance is refused while the domain
   names the vrf entry underlay;
+* zebra's EVPN domain shows each declared instance, its incarnation and
+  why it is not live: with no device, with the underlay VRF deleted or
+  renamed, with a tenant set, with an L3VNI and its devices, with the
+  tenant's Linux VRF changed or renamed, and the instances zebra holds
+  outside the inventory or the EVPN VRF;
 * the VPN route that the EVPN instance puts into the default instance's
   VPN table reaches a BMP collector of the default instance's Loc-RIB
   as a route of the default instance, live and in a sync, and its
@@ -512,6 +517,95 @@ def test_evpn_vni_discovers_remote_vtep():
             )
 
 
+def _domain(pe):
+    """zebra's EVPN domain (show evpn domain json), None where zebra does
+    not answer with JSON."""
+    out = pe.vtysh_cmd("show evpn domain json")
+    try:
+        return json.loads(out)
+    except ValueError:
+        return None
+
+
+def _domain_instance(dom, kind, entry):
+    """The declared instance kind/entry of dom, None if it has none."""
+    for inst in (dom or {}).get("instances", []):
+        if inst.get("kind") == kind and inst.get("entry") == entry:
+            return inst
+    return None
+
+
+def _domain_view(pe, keys, kind=None, entry=None):
+    """Of zebra's EVPN domain (or of its instance kind/entry), the fields
+    keys, a field without a value as None. None where zebra does not answer
+    or has no such instance."""
+    dom = _domain(pe)
+    if dom is None:
+        return None
+    if kind:
+        dom = _domain_instance(dom, kind, entry)
+        if dom is None:
+            return None
+    view = {}
+    for key in keys:
+        value = dom
+        for part in key.split("."):
+            value = value.get(part) if isinstance(value, dict) else None
+        view[key] = value
+    return view
+
+
+def _expect_domain(pe, want, kind=None, entry=None, count=30):
+    """Poll the fields of want until they read as want."""
+    _, got = topotest.run_and_expect(
+        lambda: _domain_view(pe, list(want), kind, entry), want, count=count, wait=1
+    )
+    assert (
+        got == want
+    ), f"{pe.name}: EVPN domain {kind or ''} {entry or ''}: {got}, wanted {want}"
+
+
+DOMAIN_ON = {
+    "state": "on",
+    "reason": None,
+    "mode": "model",
+    "evpnVrf.selection": "live",
+    "evpnVrf.name": UNDERLAY_VRF,
+    "evpnVrf.isUnderlay": True,
+    "bgpConnected": True,
+}
+
+# the incarnation of bd100 on pe1, as the first show of the domain gives it
+BD100_INCARNATION = {}
+
+
+def test_domain_shows_the_live_bridge_domain():
+    """zebra's EVPN domain is on in the underlay VRF, bd100 is live with an
+    incarnation, its instance ready for bgpd, no tenant to compare."""
+    tgen = _routers_have_failure()
+
+    pe = tgen.gears["pe1"]
+    _expect_domain(pe, DOMAIN_ON)
+    _expect_domain(
+        pe,
+        {
+            "vni": VNI,
+            "state": "live",
+            "reason": None,
+            "linuxVrf": "default",
+            "readyForBgp": True,
+            "tenantVrf": "not compared",
+        },
+        "L2",
+        "bd100",
+    )
+    incarnation = _domain_instance(_domain(pe), "L2", "bd100")["incarnation"]
+    assert (
+        isinstance(incarnation, int) and incarnation > 0
+    ), f"incarnation {incarnation}"
+    BD100_INCARNATION["pe1"] = incarnation
+
+
 def test_evpn_vxlan_moves_host_traffic():
     """Real L2 host traffic must cross the EVPN-programmed VXLAN tunnel."""
     tgen = _routers_have_failure()
@@ -896,9 +990,340 @@ def test_underlay_vrf_deleted_and_created():
             "bgpVni": False,
         },
     )
+    # zebra's domain while the VRF is gone, checked once EVPN runs again
+    off = {
+        "state": "off",
+        "reason": "underlay VRF not active",
+        "evpnVrf.selection": "none",
+    }
+    _, domain_off = topotest.run_and_expect(
+        lambda: _domain_view(pe, list(off)), off, count=10, wait=1
+    )
+    pending = {
+        "state": "pending",
+        "reason": "underlay VRF not active",
+        "incarnation": BD100_INCARNATION.get("pe1"),
+    }
+    bd100_off = _domain_view(pe, list(pending), "L2", "bd100")
     _prepare_underlay_linux(pe, config)
     _wait_for_underlay_address(pe, config)
     _expect_underlay_works(tgen)
+    assert domain_off == off, f"pe1: EVPN domain {domain_off}, wanted {off}"
+    assert bd100_off == pending, f"pe1: bd100 {bd100_off}, wanted {pending}"
+    _expect_domain(pe, DOMAIN_ON)
+    _expect_domain(
+        pe,
+        {"state": "live", "incarnation": BD100_INCARNATION.get("pe1")},
+        "L2",
+        "bd100",
+    )
+
+
+def test_domain_underlay_renamed_and_back():
+    """The kernel renames the underlay VRF and back, no commit between: the
+    domain is off while no VRF has the underlay's name, the EVPN VRF shown
+    under its new name, and on again with the name back."""
+    tgen = _routers_have_failure()
+
+    pe = tgen.gears["pe1"]
+    pe.run(f"ip link set dev {UNDERLAY_VRF} down")
+    pe.run(f"ip link set dev {UNDERLAY_VRF} name {UNDERLAY_VRF}2")
+    off = {
+        "state": "off",
+        "reason": "underlay VRF not active",
+        "evpnVrf.selection": "live",
+        "evpnVrf.name": UNDERLAY_VRF + "2",
+        "evpnVrf.isUnderlay": False,
+    }
+    _, renamed = topotest.run_and_expect(
+        lambda: _domain_view(pe, list(off)), off, count=10, wait=1
+    )
+    pe.run(f"ip link set dev {UNDERLAY_VRF}2 name {UNDERLAY_VRF}")
+    pe.run(f"ip link set dev {UNDERLAY_VRF} up")
+    _expect_underlay_works(tgen)
+    assert renamed == off, f"pe1: EVPN domain {renamed}, wanted {off}"
+    _expect_domain(pe, DOMAIN_ON)
+
+
+BD200 = SVC + "/vpls[name='bd200']"
+RED = "RED"
+# the tables of the Linux VRFs: a table is one VRF's only
+RED_TABLES = {"RED": 1102, "RED2": 1103}
+
+
+def _bd200(vrf=None):
+    """The vpls bd200 with VNI 200 in the domain dc, of the tenant vrf."""
+    vpls = {"name": "bd200", "domain": [{"name": "dc", "evpn": {"vni": 200}}]}
+    if vrf:
+        vpls["vrf"] = vrf
+    return {"frr-services:services": {"vpls": [vpls]}}
+
+
+def _linux_vrf(pe, name, table=None):
+    table = table or RED_TABLES[name]
+    pe.run(f"ip link add {name} type vrf table {table}")
+    pe.run(f"ip link set dev {name} up")
+
+
+def test_domain_bridge_domain_without_device():
+    """bd200 is declared with a VNI no device carries: pending, no carrier.
+    Its VXLAN device comes: live."""
+    tgen = _routers_have_failure()
+
+    pe = tgen.gears["pe1"]
+    edit_ok(pe, "merge", SVC, _bd200())
+    _, none = topotest.run_and_expect(
+        lambda: _domain_view(pe, ["state", "reason"], "L2", "bd200"),
+        {"state": "pending", "reason": "no carrier"},
+        count=10,
+        wait=1,
+    )
+    pe.run("ip link add name br200 type bridge stp_state 0")
+    pe.run("ip link set dev br200 up")
+    pe.run(
+        "ip link add vxlan200 type vxlan id 200 local 10.0.0.1 dev pe1-eth1 "
+        "dstport 4789 nolearning"
+    )
+    pe.run("ip link set dev vxlan200 master br200")
+    pe.run("ip link set dev vxlan200 up")
+    assert none == {"state": "pending", "reason": "no carrier"}, f"pe1: bd200 {none}"
+    _expect_domain(pe, {"state": "live", "reason": None}, "L2", "bd200")
+
+
+BD300 = SVC + "/vpls[name='bd300']"
+
+
+def test_domain_bridge_domain_vlan_removed():
+    """bd300's VXLAN device is a port of a VLAN-aware bridge with the access
+    VLAN 30: live. The VLAN goes from the device, which stays a port of the
+    bridge: zebra withdraws the instance, pending with no access VLAN in
+    JSON and text. The VLAN comes back: live. bd300 and its devices go."""
+    tgen = _routers_have_failure()
+
+    pe = tgen.gears["pe1"]
+    vpls = {"name": "bd300", "domain": [{"name": "dc", "evpn": {"vni": 300}}]}
+    edit_ok(pe, "merge", SVC, {"frr-services:services": {"vpls": [vpls]}})
+    for cmd in (
+        "ip link add name br300 type bridge stp_state 0 vlan_filtering 1",
+        "ip link set dev br300 up",
+        "ip link add vxlan300 type vxlan id 300 local 10.0.0.1 dev pe1-eth1 "
+        "dstport 4789 nolearning",
+        "ip link set dev vxlan300 master br300",
+        "ip link set dev vxlan300 up",
+        "bridge vlan add vid 30 dev br300 self",
+        "bridge vlan del vid 1 dev vxlan300",
+        "bridge vlan add vid 30 dev vxlan300 pvid untagged",
+    ):
+        pe.run(cmd)
+    _expect_domain(
+        pe, {"state": "live", "reason": None, "readyForBgp": True}, "L2", "bd300"
+    )
+
+    pe.run("bridge vlan del vid 30 dev vxlan300")
+    _expect_domain(
+        pe,
+        {"state": "pending", "reason": "no access VLAN", "readyForBgp": False},
+        "L2",
+        "bd300",
+    )
+    text = pe.vtysh_cmd("show evpn domain")
+    line = [ln for ln in text.splitlines() if "L2 dc/bd300 VNI 300 " in ln]
+    assert len(line) == 1 and line[0].endswith(
+        ": pending, no access VLAN"
+    ), f"pe1: show evpn domain\n{text}"
+
+    pe.run("bridge vlan add vid 30 dev vxlan300 pvid untagged")
+    _expect_domain(pe, {"state": "live", "reason": None}, "L2", "bd300")
+
+    edit_ok(pe, "delete", BD300)
+    for dev in ("vxlan300", "br300"):
+        pe.run(f"ip link del {dev}")
+    _expect_domain(pe, DOMAIN_ON)
+
+
+# the incarnations of bd200 and of RED's L3VNI
+INCARNATIONS = {}
+
+
+def test_domain_bridge_domain_tenant_set():
+    """bd200 is given the tenant RED: a new incarnation, and the tenant's
+    VRF is compared with the instance's, which has no SVI."""
+    tgen = _routers_have_failure()
+
+    pe = tgen.gears["pe1"]
+    dom = _domain(pe)
+    assert dom is not None, "pe1: show evpn domain json does not answer"
+    before = _domain_instance(dom, "L2", "bd200")["incarnation"]
+    _linux_vrf(pe, RED)
+    edits_ok(
+        pe,
+        [
+            (
+                "merge",
+                vrf_xpath(RED),
+                {"frr-vrf:vrf": [{"name": RED, "type": "tenant"}]},
+            ),
+            ("merge", SVC, _bd200(RED)),
+        ],
+    )
+    _expect_domain(
+        pe,
+        {
+            "tenant": RED,
+            "linuxVrf": RED,
+            "tenantVrf": "different",
+            "instanceVrf": "default",
+        },
+        "L2",
+        "bd200",
+    )
+    after = _domain_instance(_domain(pe), "L2", "bd200")["incarnation"]
+    assert after > before, f"pe1: bd200 incarnation {before}, then {after}"
+    INCARNATIONS["bd200"] = after
+
+
+def _red_l3vni():
+    return {
+        "frr-vrf:vrf": [
+            {
+                "name": RED,
+                "type": "tenant",
+                "frr-services:l3vpn": {
+                    "domain": [{"name": "dc", "evpn": {"l3vni": 4001}}]
+                },
+            }
+        ]
+    }
+
+
+def test_domain_l3vni_live():
+    """The vrf entry RED with the L3VNI 4001, its VXLAN device, bridge and
+    SVI in RED: the L3 instance is live."""
+    tgen = _routers_have_failure()
+
+    pe = tgen.gears["pe1"]
+    for cmd in (
+        "ip link add name br4001 type bridge stp_state 0 vlan_filtering 1",
+        "ip link set dev br4001 up",
+        "ip link add vxlan4001 type vxlan id 4001 local 10.0.0.1 dev pe1-eth1 "
+        "dstport 4789 nolearning",
+        "ip link set dev vxlan4001 master br4001",
+        "ip link set dev vxlan4001 up",
+        "bridge vlan add vid 40 dev br4001 self",
+        "bridge vlan del vid 1 dev vxlan4001",
+        "bridge vlan add vid 40 dev vxlan4001 pvid untagged",
+        "ip link add link br4001 name vlan40 type vlan id 40",
+        f"ip link set dev vlan40 master {RED}",
+        "ip link set dev vlan40 up",
+    ):
+        pe.run(cmd)
+    edit_ok(pe, "merge", vrf_xpath(RED), _red_l3vni())
+    _expect_domain(
+        pe,
+        {"vni": 4001, "linuxVrf": RED, "state": "live", "reason": None},
+        "L3",
+        RED,
+        count=60,
+    )
+    INCARNATIONS["RED"] = _domain_instance(_domain(pe), "L3", RED)["incarnation"]
+
+
+def test_domain_tenant_linux_vrf_changed():
+    """RED's Linux VRF becomes RED2, its SVI moves there: both instances
+    keep their incarnation, the L3VNI is live again in RED2."""
+    tgen = _routers_have_failure()
+
+    pe = tgen.gears["pe1"]
+    _linux_vrf(pe, "RED2")
+    edit_ok(
+        pe,
+        "merge",
+        vrf_xpath(RED),
+        {"frr-vrf:vrf": [{"name": RED, "type": "tenant", "linux-vrf": "RED2"}]},
+    )
+    pe.run("ip link set dev vlan40 master RED2")
+    _expect_domain(
+        pe,
+        {
+            "linuxVrf": "RED2",
+            "state": "live",
+            "incarnation": INCARNATIONS.get("RED"),
+        },
+        "L3",
+        RED,
+        count=60,
+    )
+    _expect_domain(
+        pe,
+        {"linuxVrf": "RED2", "incarnation": INCARNATIONS.get("bd200")},
+        "L2",
+        "bd200",
+    )
+
+
+def test_domain_underlay_flap_leaves_an_instance_outside():
+    """The underlay VRF is deleted and made again while RED has its L3VNI:
+    the L3VNI's VNI is left as an L2 instance in the default VRF's table,
+    outside the EVPN VRF and declared by no bridge domain."""
+    tgen = _routers_have_failure()
+
+    pe = tgen.gears["pe1"]
+    config = PE_CONFIG["pe1"]
+    pe.run(f"ip link del {UNDERLAY_VRF}")
+    _, off = topotest.run_and_expect(
+        lambda: _domain_view(pe, ["state"]), {"state": "off"}, count=30, wait=1
+    )
+    _prepare_underlay_linux(pe, config)
+    _wait_for_underlay_address(pe, config)
+    _expect_underlay_works(tgen)
+    assert off == {
+        "state": "off"
+    }, f"pe1: EVPN domain {off} while its underlay was gone"
+    _expect_domain(pe, DOMAIN_ON)
+    want = {
+        "kind": "L2",
+        "vni": 4001,
+        "vrf": "default",
+        "outsideEvpnVrf": True,
+        "undeclared": True,
+    }
+    dom = _domain(pe)
+    assert dom is not None, "pe1: show evpn domain json does not answer"
+    assert want in dom.get("strays", []), f"pe1: strays {dom.get('strays')}"
+
+
+def test_domain_tenant_linux_vrf_renamed():
+    """The kernel renames RED2 to RED3 and a new VRF RED2 comes: RED's L3
+    instance sits in another VRF than its Linux VRF, RED3."""
+    tgen = _routers_have_failure()
+
+    pe = tgen.gears["pe1"]
+    pe.run("ip link set dev RED2 down")
+    pe.run("ip link set dev RED2 name RED3")
+    pe.run("ip link set dev RED3 up")
+    # RED3 keeps the table it had as RED2
+    _linux_vrf(pe, "RED2", 1104)
+    _expect_domain(
+        pe,
+        {"state": "pending", "reason": "in another VRF", "instanceVrf": "RED3"},
+        "L3",
+        RED,
+    )
+
+
+def test_domain_cases_removed():
+    """bd200 and the vrf entry RED go, bd200's devices with them: EVPN runs
+    on. The devices of RED's L3VNI and its VRFs stay until zebra ends: the
+    L2 instance the underlay's flap left in the default VRF's table holds
+    them, and zebra keeps such an instance past its device's delete."""
+    tgen = _routers_have_failure()
+
+    pe = tgen.gears["pe1"]
+    edits_ok(pe, [("delete", BD200, None), ("delete", vrf_xpath(RED), None)])
+    for dev in ("vxlan200", "br200"):
+        pe.run(f"ip link del {dev}")
+    _expect_underlay_works(tgen)
+    _expect_domain(pe, DOMAIN_ON)
 
 
 RT_MAP = "RT5"
