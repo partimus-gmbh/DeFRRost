@@ -11,6 +11,7 @@
 
 #include <zebra.h>
 
+#include "evpn_lease.h"
 #include "stream.h"
 #include "zapi_evpn.h"
 #include "zclient.h"
@@ -600,6 +601,72 @@ static void test_es_role(void)
 	test_es_closed(&role.name);
 }
 
+/* What is in front of the words of a message */
+static void test_es_roles(void)
+{
+	const struct zapi_evpn_es_roles roles = {
+		.esi.val = { 3, 1, 2, 3, 4, 5, 6, 7, 8, 9 },
+		.keep_sec = 0x0102,
+		.breaks = 0x03040506,
+	};
+	struct zapi_evpn_es_roles back;
+	struct stream *s = stream_new(64);
+	const size_t at = zapi_evpn_es_roles_encode(s, &roles), end = stream_get_endp(s);
+	bool whole;
+
+	zapi_evpn_es_roles_count(s, at, 0x0708);
+	whole = end == ZAPI_EVPN_ES_ROLES_LEN && zapi_evpn_es_roles_decode(s, &back) &&
+		!STREAM_READABLE(s) && !memcmp(&back.esi, &roles.esi, sizeof(back.esi)) &&
+		back.keep_sec == roles.keep_sec && back.breaks == roles.breaks &&
+		back.count == 0x0708;
+	for (size_t cut = 0; cut < end; cut++) {
+		stream_set_getp(s, 0);
+		stream_set_endp(s, cut);
+		whole &= !zapi_evpn_es_roles_decode(s, &back);
+	}
+	stream_free(s);
+	result("words for EVIs: what is in front of them is whole or none", whole);
+}
+
+/* bgpd's heartbeat */
+static void test_es_lease(void)
+{
+	const uint64_t signs[] = {
+		evpn_lease_sign_of(0, 0),
+		evpn_lease_sign_of(7, 123456789),
+		evpn_lease_sign_of(EVPN_LEASE_BREAKS, EVPN_LEASE_FOREVER),
+	};
+	const struct {
+		uint32_t breaks;
+		uint64_t until;
+	} none[] = { { EVPN_LEASE_BREAKS + 1, 5 }, { 5, EVPN_LEASE_FOREVER + 1 } };
+	struct stream *s = stream_new(64);
+	bool whole = true, refused = true;
+	uint64_t back;
+
+	for (unsigned int i = 0; i < array_size(signs); i++) {
+		stream_reset(s);
+		zapi_evpn_es_lease_encode(s, signs[i]);
+		whole &= stream_get_endp(s) == ZAPI_EVPN_ES_LEASE_LEN &&
+			 zapi_evpn_es_lease_decode(s, &back) && !STREAM_READABLE(s) &&
+			 back == signs[i];
+		for (size_t cut = 0; cut < ZAPI_EVPN_ES_LEASE_LEN; cut++) {
+			stream_set_getp(s, 0);
+			stream_set_endp(s, cut);
+			whole &= !zapi_evpn_es_lease_decode(s, &back);
+		}
+	}
+	for (unsigned int i = 0; i < array_size(none); i++) {
+		stream_reset(s);
+		stream_putl(s, none[i].breaks);
+		stream_putq(s, none[i].until);
+		refused &= !zapi_evpn_es_lease_decode(s, &back);
+	}
+	stream_free(s);
+	result("the heartbeat of the open ports: it is whole or none", whole);
+	result("the heartbeat of the open ports: no such count, no such time", refused);
+}
+
 /* Where an address is that zebra answers about */
 static void test_place(void)
 {
@@ -865,6 +932,8 @@ int main(int argc, char **argv)
 	test_es_evi();
 	test_es_evi_closed();
 	test_es_role();
+	test_es_roles();
+	test_es_lease();
 	test_place();
 	test_l3_said();
 	test_l2_said();

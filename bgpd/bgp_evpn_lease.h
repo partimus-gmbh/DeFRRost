@@ -5,21 +5,23 @@
 
 /*
  * bgpd's side of lib/evpn_lease.h: which sessions count, what their neighbors
- * have, and the file that says so to zebra.
+ * have, and the heartbeat that says so to zebra.
  *
  * One mutex, private to bgp_evpn_lease.c, guards the lease, the part of each
- * struct peer_connection that is named evpn_lease*, and the writer of the file.
- * It is the last one taken: the I/O thread holds the io_mtx of a connection
- * when it notes a write, and nothing below the mutex takes another one.
+ * struct peer_connection that is named evpn_lease*, and the connection to zebra
+ * that carries the heartbeats alone. It is the last one taken: the I/O thread
+ * holds the io_mtx of a connection when it notes a write, and nothing below the
+ * mutex takes another one or waits for anybody.
  *
  * The main thread says which sessions count. The I/O thread notes the writes,
  * asks the sockets twice a second what the neighbors have, and says when a
- * socket has ended. Whoever changes a fact makes the step under the mutex, so a
- * break is published before the next fact can hide it.
+ * socket has ended. Whoever changes a fact makes the step under the mutex and says
+ * the sign to zebra, so a break is out before the next fact can hide it. The I/O
+ * thread says it twice a second beside that, however busy the main thread is.
  *
- * Nothing of this runs while no local segment is single-active. The file is made
- * for the first one. Behind the last one it stays, locked and with nobody holding
- * this node, for the end of bgpd or the next segment.
+ * Nothing of this runs while no local segment is single-active. The connection is
+ * made for the first one. Behind the last one it stays, and the last that it said
+ * is that nobody holds this node. zebra ends all sessions of bgpd with one of them.
  */
 
 #ifndef _FRR_BGP_EVPN_LEASE_H
@@ -50,6 +52,13 @@ extern void bgp_evpn_lease_deaf(void);
  * at again.
  */
 extern bool bgp_evpn_lease_may_open(bool is_open);
+
+/*
+ * The count of breaks that a word "open" is made under. Asked before the first
+ * bgp_evpn_lease_may_open() of the look that makes it: a break meanwhile makes it an
+ * old one.
+ */
+extern uint32_t bgp_evpn_lease_breaks(void);
 
 /* No packet is left for the family: the first routes are out on this session. */
 extern void bgp_evpn_lease_routes_out(struct peer_af *paf);

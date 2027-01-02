@@ -19,15 +19,19 @@
 
 #include <zebra.h>
 
-#include <fcntl.h>
 #include <sys/socket.h>
+#include <sys/un.h>
 
-#include "evpn_lease_file.h"
-#include "libfrr.h"
+#include "buffer.h"
+#include "command.h"
+#include "evpn_lease.h"
 #include "network.h"
 #include "printfrr.h"
 #include "sockunion.h"
+#include "stream.h"
 #include "vrf.h"
+#include "zapi_evpn.h"
+#include "zclient.h"
 
 #include "bgpd/bgpd.h"
 #include "bgpd/bgp_evpn.h"
@@ -49,7 +53,6 @@
 #define NEIGHBOR "10.0.0.11"
 
 static int failed;
-static char sign_path[MAXPATHLEN];
 
 static void check(const char *name, bool ok)
 {
@@ -77,15 +80,97 @@ void __wrap_bgp_zebra_evpn_replay_request(enum zapi_evpn_replay_scope scope,
 {
 }
 
-/* The breaks that zebra would see now. */
+/* zebra's end of the heartbeat */
+static struct {
+	int listens;
+	int sock;
+	struct stream *in;
+	unsigned int connections, hellos;
+	/* the first message of a connection is not a HELLO, or there is anything else */
+	unsigned int wrong;
+	bool heard;
+	uint64_t sign;
+} zebra = { .sock = -1 };
+
+static void zebra_listens(const char *path)
+{
+	struct sockaddr_un addr = { .sun_family = AF_UNIX };
+
+	strlcpy(addr.sun_path, path, sizeof(addr.sun_path));
+	zebra.listens = socket(AF_UNIX, SOCK_STREAM, 0);
+	assert(zebra.listens >= 0 && !bind(zebra.listens, (struct sockaddr *)&addr, sizeof(addr)) &&
+	       !listen(zebra.listens, 3));
+	set_nonblocking(zebra.listens);
+	memcpy(&zclient_addr, &addr, sizeof(addr));
+	zclient_addr_len = sizeof(addr);
+	zebra.in = stream_new(ZEBRA_MAX_PACKET_SIZ);
+}
+
+static void zebra_closes(void)
+{
+	close(zebra.sock);
+	zebra.sock = -1;
+}
+
+static void zebra_message(const struct zmsghdr *hdr, bool first)
+{
+	uint8_t proto, synchronous;
+	uint16_t instance;
+	uint32_t session;
+
+	if (hdr->command == ZEBRA_EVPN_ES_LEASE && !first) {
+		zebra.wrong += !zapi_evpn_es_lease_decode(zebra.in, &zebra.sign);
+		zebra.heard = true;
+		return;
+	}
+	zebra.hellos++;
+	zebra.wrong += hdr->command != ZEBRA_HELLO || !first || !stream_getc2(zebra.in, &proto) ||
+		       proto != ZEBRA_ROUTE_BGP || !stream_getw2(zebra.in, &instance) ||
+		       instance || !stream_getl2(zebra.in, &session) ||
+		       session != ZCLIENT_SESSION_EVPN_LEASE ||
+		       !stream_getc2(zebra.in, &synchronous) || synchronous != 1;
+}
+
+/* Reads all that bgpd has said. */
+static void zebra_reads(void)
+{
+	static bool first;
+	struct zmsghdr hdr;
+	ssize_t got;
+
+	while (true) {
+		if (zebra.sock < 0) {
+			zebra.sock = accept(zebra.listens, NULL, NULL);
+			if (zebra.sock < 0)
+				return;
+			set_nonblocking(zebra.sock);
+			zebra.connections++;
+			first = true;
+		}
+		stream_reset(zebra.in);
+		got = stream_read_try(zebra.in, zebra.sock, ZEBRA_HEADER_SIZE);
+		if (!got) {
+			/* bgpd has closed it, and the next one can be there */
+			zebra_closes();
+			continue;
+		}
+		if (got != ZEBRA_HEADER_SIZE)
+			return;
+		given("a header", zapi_parse_header(zebra.in, &hdr));
+		given("a whole message",
+		      stream_read_try(zebra.in, zebra.sock, hdr.length - ZEBRA_HEADER_SIZE) ==
+			      hdr.length - ZEBRA_HEADER_SIZE);
+		zebra_message(&hdr, first);
+		first = false;
+	}
+}
+
+/* The breaks that zebra has heard of now. */
 static uint32_t breaks(void)
 {
-	uint64_t sign;
-	int fd = open(sign_path, O_RDONLY);
-
-	given("the sign is there", fd >= 0 && read(fd, &sign, sizeof(sign)) == sizeof(sign));
-	close(fd);
-	return evpn_lease_sign_breaks(sign);
+	zebra_reads();
+	given("there was a heartbeat", zebra.heard);
+	return evpn_lease_sign_breaks(zebra.sign);
 }
 
 /* The neighbor of vrf default. */
@@ -286,18 +371,95 @@ static void deaf_cases(void)
 	      !bgp_evpn_lease_may_open(false) && !bgp_evpn_lease_may_open(true));
 }
 
+/* zebra goes away between the connection and the HELLO */
+static bool writes_fail;
+
+__typeof__(write) __wrap_write, __real_write;
+
+ssize_t __wrap_write(int fd, const void *buf, size_t count)
+{
+	if (!writes_fail)
+		return __real_write(fd, buf, count);
+	errno = EPIPE;
+	return -1;
+}
+
+/* Whether the show says why there is no connection, for which reason */
+static bool shows_error(int error)
+{
+	struct vty *vty = vty_new();
+	char *text;
+	bool is;
+
+	vty->type = VTY_TERM;
+	vty->node = VIEW_NODE;
+	given("the show runs",
+	      cmd_execute(vty, "show bgp l2vpn evpn es-lease json", NULL, 0) == CMD_SUCCESS);
+	text = buffer_getstr(vty->obuf);
+	is = error ? !!strstr(text, safe_strerror(error)) : !strstr(text, "zebraError");
+	XFREE(MTYPE_TMP, text);
+	vty_close(vty);
+	return is;
+}
+
+static void connection_cases(void)
+{
+	uint32_t before;
+
+	evpn_over_default();
+	check("one connection, and it begins with its own HELLO",
+	      zebra.connections == 1 && zebra.hellos == 1 && !zebra.wrong);
+
+	before = breaks();
+	zebra_closes();
+	commit(NULL, "");
+	check("zebra closes it: the next change is said on another one",
+	      breaks() == before + 1 && zebra.connections == 2 && zebra.hellos == 2 &&
+		      !zebra.wrong);
+
+	check("with a connection the show has no error", shows_error(0));
+	commit("default", "");
+	writes_fail = true;
+	commit(NULL, "");
+	check("a connection is made and cannot be written to: the show says why",
+	      shows_error(EPIPE));
+	writes_fail = false;
+	commit("default", "");
+	commit(NULL, "");
+	check("the next one can: no error any more", shows_error(0) && !zebra.wrong);
+}
+
+/* Nothing of the lease runs behind it. */
+static void end_cases(void)
+{
+	uint32_t before;
+
+	evpn_over_default();
+	before = breaks();
+	bgp_evpn_lease_end();
+	check("bgpd ends: a break, and nobody holds this node",
+	      breaks() == before + 1 && !evpn_lease_sign_until(zebra.sign));
+	bgp_evpn_lease_session(neighbor());
+	commit("default", "");
+	check("and nothing changes that any more",
+	      breaks() == before + 1 && !evpn_lease_sign_until(zebra.sign));
+}
+
 int main(int argc, char **argv)
 {
-	char dir[] = "/tmp/test_bgp_model_evpn_lease.XXXXXX";
+	char path[MAXPATHLEN], dir[] = "/tmp/test_bgp_model_evpn_lease.XXXXXX";
 	struct peer *peer;
 	int fds[2];
 
 	assert(mkdtemp(dir));
-	strlcpy(frr_runstatedir, dir, sizeof(frr_runstatedir));
-	snprintfrr(sign_path, sizeof(sign_path), "%s/" EVPN_LEASE_FILE, dir);
+	snprintfrr(path, sizeof(path), "%s/zserv.api", dir);
 
+	/* as each daemon has it: bgpd writes to a connection that zebra has closed */
+	signal(SIGPIPE, SIG_IGN);
 	model_process_startup();
+	zebra_listens(path);
 	vrf_enable(vrf_get(UL_ID, "ul"));
+	bgp_evpn_lease_init();
 
 	commit("default", "");
 	peer = neighbor();
@@ -311,13 +473,18 @@ int main(int argc, char **argv)
 	goes_off_cases();
 	address_cases();
 	deaf_cases();
+	connection_cases();
 	/* takes the family from the neighbor, which ends the session */
 	moves_cases();
+	end_cases();
 
 	given("the empty configuration", model_committed(NULL));
 	model_process_shutdown();
 	close(fds[1]);
-	unlink(sign_path);
+	zebra_closes();
+	close(zebra.listens);
+	stream_free(zebra.in);
+	unlink(path);
 	rmdir(dir);
 	printf("end.\n");
 	return failed;

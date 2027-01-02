@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 /*
- * zebra's side of the lease of single-active ports: it looks at what bgpd says of
+ * zebra's side of the lease of single-active ports: it hears what bgpd says of
  * the neighbors, keeps the file that closes the ports of a dead zebra, and closes
  * them before it ends. zebra_evpn_lease_fsm.h decides.
  *
@@ -12,6 +12,8 @@
 
 #include "lib/json.h"
 #include "lib/vty.h"
+
+#include "zebra/zserv.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -37,8 +39,20 @@ extern bool zebra_evpn_lease_opens(const struct zebra_evpn_es *es);
  */
 extern void zebra_evpn_lease_segments(void);
 
-/* Before a word is taken that opens a VLAN: one that was said before a break is old then. */
+/*
+ * Before a word is taken that opens a VLAN: one that was said before a break is old then.
+ * Not from the handler of a heartbeat.
+ */
 extern void zebra_evpn_lease_look(void);
+
+/* bgpd's heartbeat (ZEBRA_EVPN_ES_LEASE) */
+extern void zebra_evpn_lease_zapi(ZAPI_HANDLER_ARGS);
+
+/*
+ * bgpd says "open" in a message of client, with the count of breaks that it was made under:
+ * it counts beside the heartbeat that zebra has. bgpd is asked for another one if not.
+ */
+extern bool zebra_evpn_lease_takes(const struct zserv *client, uint32_t breaks);
 
 /* The loop has ended a pass. */
 extern void zebra_evpn_lease_pass(const struct zevpn_dp_view *view, int64_t now);

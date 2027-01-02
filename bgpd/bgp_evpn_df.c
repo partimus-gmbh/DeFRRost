@@ -900,15 +900,13 @@ static uint16_t df_keep_sec(const struct bgp *bgp)
 void bgp_evpn_df_keep_say(const struct bgp *bgp)
 {
 	struct stream *s = bgp_zclient ? bgp_zclient->obuf : NULL;
-	const esi_t of_all = {};
+	const struct zapi_evpn_es_roles none = { .keep_sec = df_keep_sec(bgp) };
 
 	if (!s || bm->terminating || !bgp->evpn_attachment || !bgp_zebra_evpn_connected())
 		return;
 	stream_reset(s);
 	zclient_create_header(s, ZEBRA_EVPN_ES_ROLE, bgp->vrf_id);
-	stream_put(s, &of_all, sizeof(of_all));
-	stream_putw(s, df_keep_sec(bgp));
-	stream_putw(s, 0);
+	zapi_evpn_es_roles_encode(s, &none);
 	stream_putw_at(s, 0, stream_get_endp(s));
 	zclient_send_message(bgp_zclient);
 }
@@ -978,9 +976,15 @@ static void df_buffer_look(struct event *event)
 		bgp_evpn_df_ask();
 }
 
-static bool df_say(struct bgp_evpn_es *es, struct df_word *words)
+/* breaks: that of bgp_evpn_lease_breaks() in front of what the words stand on */
+static bool df_say(struct bgp_evpn_es *es, struct df_word *words, uint32_t breaks)
 {
 	struct bgp *bgp = bgp_evpn_local_es_bgp(es);
+	const struct zapi_evpn_es_roles roles = {
+		.esi = es->esi,
+		.keep_sec = df_keep_sec(bgp),
+		.breaks = breaks,
+	};
 	struct stream *s = bgp_zclient->obuf;
 	unsigned int from = 0, at = 0;
 	struct zapi_evpn_es_role role = {};
@@ -992,10 +996,7 @@ static bool df_say(struct bgp_evpn_es *es, struct df_word *words)
 	while (from < darr_len(words)) {
 		stream_reset(s);
 		zclient_create_header(s, ZEBRA_EVPN_ES_ROLE, bgp->vrf_id);
-		stream_put(s, &es->esi, sizeof(es->esi));
-		stream_putw(s, df_keep_sec(bgp));
-		count_at = stream_get_endp(s);
-		stream_putw(s, 0);
+		count_at = zapi_evpn_es_roles_encode(s, &roles);
 		count = 0;
 		old = false;
 		for (at = from; at < darr_len(words) && at - from < UINT16_MAX &&
@@ -1015,7 +1016,7 @@ static bool df_say(struct bgp_evpn_es *es, struct df_word *words)
 			zapi_evpn_es_role_encode(s, &role);
 			count++;
 		}
-		stream_putw_at(s, count_at, count);
+		zapi_evpn_es_roles_count(s, count_at, count);
 		stream_putw_at(s, 0, stream_get_endp(s));
 		if (BGP_DEBUG(evpn_mh, EVPN_MH_ES))
 			zlog_debug("Tx %u words of the election at ES %s", count, es->esi_str);
@@ -1348,7 +1349,7 @@ static struct evpn_port_facts df_port_look(struct bgp_evpn_es *es, bool connecte
  * Whether the word for the port was said now or before.
  */
 static void df_say_all(struct bgp_evpn_es *es, enum evpn_port_word port, bool member,
-		       struct df_word *closes, struct df_word *opens)
+		       struct df_word *closes, struct df_word *opens, uint32_t breaks)
 {
 	const bool shuts = port == EVPN_PORT_SHUT;
 	bool said = !shuts || df_say_port(es, port, member), all;
@@ -1361,8 +1362,8 @@ static void df_say_all(struct bgp_evpn_es *es, enum evpn_port_word port, bool me
 		bgp_evpn_es_peers_say(es);
 		es->df_peers_due = false;
 	}
-	all = df_say(es, closes);
-	all = df_say(es, opens) && all;
+	all = df_say(es, closes, breaks);
+	all = df_say(es, opens, breaks) && all;
 	if (!shuts)
 		said = all && df_say_port(es, port, member);
 	es->df_marked |= !all || !said;
@@ -1617,6 +1618,8 @@ struct df_look {
 	unsigned int rest;
 	/* zebra held a word that is said now */
 	bool held;
+	/* the breaks when the look began */
+	uint32_t breaks;
 };
 
 static unsigned int df_sooner(unsigned int rest, unsigned int other)
@@ -1815,6 +1818,7 @@ static bool df_tell_zebra(struct bgp_evpn_es *es, struct df_members *m, bool all
 		.connected = bgp_zebra_evpn_connected(),
 		.received = received,
 		.now = df_now(),
+		.breaks = bgp_evpn_lease_breaks(),
 	};
 	const bool may_leave = !bgp_evpn_local_es_bgp(es)->main_peers_update_hold;
 	const enum evpn_df_wait first = es->df_first.wait;
@@ -1841,7 +1845,7 @@ static bool df_tell_zebra(struct bgp_evpn_es *es, struct df_members *m, bool all
 	es->df_waits |= word == EVPN_PORT_WAIT;
 
 	if (look.connected)
-		df_say_all(es, word, m->own != EVPN_DF_NONE, look.closes, look.opens);
+		df_say_all(es, word, m->own != EVPN_DF_NONE, look.closes, look.opens, look.breaks);
 	darr_free(look.closes);
 	darr_free(look.opens);
 	return look.held;
@@ -2108,7 +2112,7 @@ void bgp_evpn_df_evi_end(struct bgp_evpn_es_evi *es_evi)
 
 	if (!bm->terminating && bgp_zebra_evpn_connected()) {
 		darr_push(none, words[0]);
-		df_say(es_evi->es, none);
+		df_say(es_evi->es, none, bgp_evpn_lease_breaks());
 		darr_free(none);
 	}
 	es_evi->df = (struct evpn_df_teller){};

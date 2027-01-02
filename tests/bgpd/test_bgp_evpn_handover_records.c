@@ -177,18 +177,17 @@ static struct zapi_evpn_es_closed last_report;
 /* A word that closes is done at once here: the report is on its way. */
 enum zclient_send_status __wrap_zclient_send_message(struct zclient *zclient)
 {
+	struct zapi_evpn_es_roles roles;
 	struct zapi_evpn_es_role role;
 	struct stream *s = zclient->obuf;
 	uint16_t count;
-	esi_t esi;
 
 	if (stream_getw_from(s, ZAPI_HEADER_CMD_LOCATION) != ZEBRA_EVPN_ES_ROLE)
 		return ZCLIENT_SEND_SUCCESS;
 	s = stream_dup(s);
 	stream_set_getp(s, ZEBRA_HEADER_SIZE);
-	stream_get(&esi, s, sizeof(esi));
-	stream_getw(s);
-	for (count = stream_getw(s); count; count--) {
+	given("the words have a beginning", zapi_evpn_es_roles_decode(s, &roles));
+	for (count = roles.count; count; count--) {
 		given("a word can be read", zapi_evpn_es_role_decode(s, &role));
 		if (role.word == EVPN_DF_WORD_NOT && role.count)
 			*darr_append(seen_closed) = (struct zapi_evpn_es_closed){

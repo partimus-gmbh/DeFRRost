@@ -12,11 +12,14 @@
 #include <linux/sockios.h>
 
 #include "lib/command.h"
-#include "lib/evpn_lease_file.h"
+#include "lib/evpn_lease.h"
 #include "lib/frr_pthread.h"
 #include "lib/json.h"
-#include "lib/libfrr.h"
+#include "lib/network.h"
+#include "lib/stream.h"
 #include "lib/vty.h"
+#include "lib/zapi_evpn.h"
+#include "lib/zclient.h"
 
 #include "bgpd/bgpd.h"
 #include "bgpd/bgp_evpn.h"
@@ -31,14 +34,23 @@
 
 #include "bgpd/bgp_evpn_lease_clippy.c"
 
+/* A HELLO, or a heartbeat */
+#define LEASE_MSG_MAX 64
+
 static struct {
 	/* also read without the mutex, by a write that has nothing to note */
 	_Atomic bool wanted;
 
 	pthread_mutex_t mtx;
 	struct evpn_lease lease;
-	struct evpn_lease_writer writer;
-	/* the last failure to make the file, 0: none */
+	/* the connection to zebra that has the heartbeats alone, -1: there is none */
+	struct evpn_lease_beat beat;
+	int sock;
+	/* the message that goes into it, and how much of it did */
+	uint8_t msg[LEASE_MSG_MAX];
+	size_t msg_len;
+	size_t msg_at;
+	/* why there is no connection, 0: there is one, or none was tried */
 	int error;
 	/* the cause of the last break */
 	const char *cause;
@@ -51,7 +63,7 @@ static struct {
 	struct event *t_renew;
 } lm = {
 	.mtx = PTHREAD_MUTEX_INITIALIZER,
-	.writer = { .fd = -1 },
+	.sock = -1,
 	.lease = { .conns = INIT_DLIST(lm.lease.conns) },
 };
 
@@ -60,24 +72,98 @@ static bool lease_wanted(void)
 	return atomic_load_explicit(&lm.wanted, memory_order_relaxed);
 }
 
-/* Under the mutex. A file that could not be made is tried again each time. */
+static void lease_error(int error)
+{
+	if (error && error != lm.error)
+		zlog_warn("EVPN: cannot say to zebra for how long a neighbor holds this node, no port of a single-active segment opens: %s",
+			  safe_strerror(error));
+	lm.error = error;
+}
+
+static enum evpn_lease_beat_result lease_lost(int *error)
+{
+	*error = errno;
+	if (lm.sock >= 0)
+		close(lm.sock);
+	lm.sock = -1;
+	return EVPN_LEASE_BEAT_LOST;
+}
+
+/*
+ * The socket never makes the one wait who writes, and zebra sends nothing on it. Not a
+ * struct zclient: that one belongs to a thread, and this connection to the mutex.
+ */
+static enum evpn_lease_beat_result lease_connect(int *error)
+{
+	lm.sock = socket(zclient_addr.ss_family, SOCK_STREAM, 0);
+	if (lm.sock < 0)
+		return lease_lost(error);
+	set_cloexec(lm.sock);
+	if (set_nonblocking(lm.sock) < 0 ||
+	    (connect(lm.sock, (struct sockaddr *)&zclient_addr, zclient_addr_len) < 0 &&
+	     errno != EINPROGRESS))
+		return lease_lost(error);
+	return EVPN_LEASE_BEAT_WHOLE;
+}
+
+/* What is left of the message, as far as the socket takes it */
+static enum evpn_lease_beat_result lease_write(int *error)
+{
+	const ssize_t num = write(lm.sock, lm.msg + lm.msg_at, lm.msg_len - lm.msg_at);
+
+	if (num < 0 && ERRNO_IO_RETRY(errno))
+		return EVPN_LEASE_BEAT_LATER;
+	if (num < 0)
+		return lease_lost(error);
+	lm.msg_at += num;
+	return lm.msg_at < lm.msg_len ? EVPN_LEASE_BEAT_PART : EVPN_LEASE_BEAT_WHOLE;
+}
+
+static void lease_message(enum evpn_lease_beat_todo what)
+{
+	struct stream *s = stream_new(LEASE_MSG_MAX);
+
+	if (what == EVPN_LEASE_BEAT_HELLO) {
+		zclient_hello_encode(s, ZEBRA_ROUTE_BGP, 0, ZCLIENT_SESSION_EVPN_LEASE, true);
+	} else {
+		zclient_create_header(s, ZEBRA_EVPN_ES_LEASE, VRF_DEFAULT);
+		zapi_evpn_es_lease_encode(s, evpn_lease_sign(&lm.lease));
+		stream_putw_at(s, 0, stream_get_endp(s));
+	}
+	lm.msg_at = 0;
+	lm.msg_len = stream_get_endp(s);
+	memcpy(lm.msg, STREAM_DATA(s), lm.msg_len);
+	stream_free(s);
+}
+
+/*
+ * Under the mutex, by the thread that has made the change: what bgpd does next can depend
+ * on it that zebra has the sign.
+ */
 static void lease_publish(void)
 {
-	uint64_t sign = evpn_lease_sign(&lm.lease);
-	char path[MAXPATHLEN];
-	int error;
+	enum evpn_lease_beat_result result;
+	enum evpn_lease_beat_todo what;
+	int error = 0;
 
-	if (lm.writer.sign) {
-		evpn_lease_writer_store(&lm.writer, sign);
+	if (!evpn_lease_now()) {
+		lease_error(ENOTSUP);
 		return;
 	}
-
-	snprintfrr(path, sizeof(path), "%s/%s", frr_runstatedir, EVPN_LEASE_FILE);
-	error = -evpn_lease_writer_open(&lm.writer, path, sign);
-	if (error && error != lm.error)
-		zlog_warn("EVPN: cannot make %s, no port of a single-active segment opens: %s",
-			  path, safe_strerror(error));
-	lm.error = error;
+	evpn_lease_beat_due(&lm.beat);
+	while ((what = evpn_lease_beat_next(&lm.beat)) != EVPN_LEASE_BEAT_NOTHING) {
+		if (what == EVPN_LEASE_BEAT_CONNECT) {
+			result = lease_connect(&error);
+		} else {
+			if (what != EVPN_LEASE_BEAT_REST)
+				lease_message(what);
+			result = lease_write(&error);
+		}
+		evpn_lease_beat_done(&lm.beat, what, result);
+	}
+	/* until zebra has taken a HELLO again */
+	if (lm.beat.greeted || error)
+		lease_error(lm.beat.greeted ? 0 : error);
 }
 
 /* Under the mutex. */
@@ -142,7 +228,8 @@ static void lease_renew(struct event *event)
 	struct evpn_lease_conn *conn;
 
 	frr_with_mutex (&lm.mtx) {
-		if (!lease_wanted())
+		/* the last sign is said until zebra has it, or is gone */
+		if ((!lease_wanted() || lm.lease.final) && (lm.beat.said || !lm.beat.connected))
 			return;
 		frr_each (evpn_lease_conns, &lm.lease.conns, conn)
 			if (!conn->ended)
@@ -240,6 +327,16 @@ void bgp_evpn_lease_socket_closes(struct peer_connection *connection)
 bool bgp_evpn_lease_may_open(bool is_open)
 {
 	return evpn_lease_may_open(lm.counts, lm.hears, is_open);
+}
+
+uint32_t bgp_evpn_lease_breaks(void)
+{
+	uint32_t breaks = 0;
+
+	frr_with_mutex (&lm.mtx) {
+		breaks = lm.lease.breaks;
+	}
+	return breaks;
 }
 
 void bgp_evpn_lease_deaf(void)
@@ -421,7 +518,7 @@ DEFPY(show_bgp_evpn_es_lease, show_bgp_evpn_es_lease_cmd,
 	if (cause)
 		json_object_string_add(json, "lastBreak", cause);
 	if (error)
-		json_object_string_add(json, "fileError", safe_strerror(error));
+		json_object_string_add(json, "zebraError", safe_strerror(error));
 	json_object_object_add(json, "neighbors", json_peers);
 
 	if (uj) {
@@ -440,7 +537,7 @@ DEFPY(show_bgp_evpn_es_lease, show_bgp_evpn_es_lease_cmd,
 		vty_out(vty, "No neighbor is certain to hold this node, the ports are closed\n");
 	vty_out(vty, "Breaks: %u%s%s\n", breaks, cause ? ", the last one: " : "", cause ?: "");
 	if (error)
-		vty_out(vty, "No file for zebra: %s\n", safe_strerror(error));
+		vty_out(vty, "No connection to zebra for it: %s\n", safe_strerror(error));
 	json_object_object_foreach(json_peers, host, json_one)
 	{
 		json_object *age = NULL;

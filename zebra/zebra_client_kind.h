@@ -52,6 +52,7 @@ enum zebra_gr_keeper {
  */
 #define ZEBRA_CLIENT_KINDS(KIND)                                                                  \
 	KIND(evpn_state, "EVPN state", EVPN_VRF, EVPN)                                            \
+	KIND(evpn_lease, "the lease of open EVPN ports", NOBODY, NONE)                            \
 	KIND(nexthop_questions, "questions about next hops", NOBODY, NONE)                        \
 	KIND(vrrp_sets, "VRRP sets", NOBODY, NONE)                                                \
 	KIND(opaque_registrations, "opaque registrations", NOBODY, NONE)                          \

@@ -37,82 +37,37 @@ sys.path.append(CWD)
 # pylint: disable=C0413
 import mode_cases as cases
 from downstream import ES_PORT, Ruler, drop_from, drop_nothing, run
+from lease_lab import (  # pylint: disable=W0611
+    LEAVES,
+    OTHERS,
+    RUN,
+    Rows,
+    all_run,
+    fixture_driver,
+    lives,
+    rows,
+    send,
+    shut_in_kernel,
+    tgen,
+    zebra_says,
+)
 from lib import topotest
-from lib.in_memory import InMemory
-from lib.mgmt_edit import edit_ok, edits_ok
-from mode_drivers import Configured
+from lib.mgmt_edit import edits_ok
 from mode_lab import (
-    ESI,
     LO,
-    PEER,
     VLANS,
     closed,
     known_unicast_passes,
-    lab,
     one_forwarder,
     within,
 )
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.evpn, pytest.mark.mgmtd]
 
-RUN = "/var/run/frr/"
 CLOSING = RUN + "evpn-closed.tc"
-SIGN = RUN + "bgpd.lease"
 HOLD = 3
 ROUTES = 400000
 PART = 20000
-OTHERS = ("leaf2", "leaf3")
-LEAVES = ("leaf1",) + OTHERS
-
-# preference and protocol of the drops of a closed port, and of its accepts
-DROPS = {(18, "802.1Q"), (19, "all")}
-ACCEPT = (17, "802.1Q")
-
-
-@pytest.fixture(scope="module")
-def tgen(request):
-    "Setup/Teardown the environment and provide tgen argument to tests"
-    for tgen in lab(request):
-        # a neighbor of leaf1 alone would hold it when the other leaves do not. It is gone
-        # for good, and says so, or each start waits for it
-        tgen.exabgp.stop()
-        gone = {"address": PEER, "remote-as": 65000, "admin-state": "disable"}
-        bgp = {"frr-bgp:bgp": {"neighbor": [gone]}}
-        edit_ok(tgen.gears["leaf1"], "merge", cases.DEFAULT_BGP, bgp)
-        for name in LEAVES:
-            script_ready(tgen.gears[name])
-        yield tgen
-
-
-@pytest.fixture(name="driver")
-def fixture_driver(tgen):
-    yield Configured(tgen)
-    for name in LEAVES:
-        all_run(tgen, name)
-    cases.clean_up(tgen)
-
-
-def lives(node, daemon):
-    process = node.claim_locked_pidfile(RUN + daemon + ".pid")
-    if process:
-        process.close()
-    return bool(process)
-
-
-def all_run(tgen, name):
-    "What a case that failed left at the leaf: daemons that stand or are gone, frames dropped."
-    node = tgen.gears[name]
-    for daemon in cases.DAEMONS:
-        if lives(node, daemon):
-            send(node, daemon, signal.SIGCONT)
-    gone = [daemon for daemon in cases.DAEMONS if not lives(node, daemon)]
-    if gone:
-        cases.start_daemons(tgen, name, gone)
-    node.run("tc filter del dev %s-eth0 ingress" % name)
-
-
-def send(node, daemon, sig):
-    assert node.signal_locked_pidfile(RUN + daemon + ".pid", sig), daemon
 
 
 def has(node, path):
@@ -122,11 +77,6 @@ def has(node, path):
 def there(node, path, yes=True):
     "A check: the file is there, or it is not."
     return lambda: None if has(node, path) == yes else "%s: %s" % (path, not yes)
-
-
-def script_ready(node):
-    "The init script does nothing without its configuration."
-    run(node, "test -r /etc/frr/daemons || echo bgpd=yes > /etc/frr/daemons")
 
 
 def script(node, words):
@@ -139,34 +89,6 @@ def script(node, words):
     out = node.cmd("bash -c %s" % shlex.quote(command))
     topotest.logger.info("%s: %s: %s", node.name, words, out)
     return out
-
-
-def rows(node):
-    "The filters of the port in the kernel: preference and protocol, by the hook."
-    found = {}
-    for hook in ("ingress", "egress"):
-        out = node.cmd_raises("tc -j filter show dev %s %s" % (ES_PORT, hook))
-        found[hook] = {
-            (one["pref"], one["protocol"])
-            for one in json.loads(out or "[]")
-            if one.get("options") and one["pref"] >= 16 and not one.get("chain")
-        }
-    return found
-
-
-def zebra_says(leaf):
-    "The segment by zebra alone: vtysh waits for each daemon it asks, one may stand."
-    out = leaf.vtysh_cmd("show evpn es %s json" % ESI, isjson=True, daemon="zebra")
-    return out[0] if isinstance(out, list) else out
-
-
-def shut_in_kernel(node):
-    "None when the port has the drops at both hooks and no accept."
-    seen = rows(node)
-    for hook, have in seen.items():
-        if not DROPS <= have or ACCEPT in have:
-            return "%s of %s: %s" % (hook, node.name, sorted(have))
-    return None
 
 
 def takes_over(tgen, ruler, limit=20):
@@ -426,11 +348,11 @@ def test_frr_is_stopped(tgen, driver):
 
 
 def test_all_active_has_nothing_of_it(tgen, driver):
-    """No sign, no file and nothing to wait for without a single-active segment.
+    """No heartbeat, no file and nothing to wait for without a single-active segment.
     With one both are there, and the file goes with it."""
     cases.start(tgen, driver, "all-active")
     leaf1 = tgen.gears["leaf1"]
-    assert not has(leaf1, SIGN) or not held(leaf1), "bgpd says something"
+    assert not held(leaf1), "bgpd says something"
     assert not has(leaf1, CLOSING), "zebra has a file"
     assert "mayOpen" not in zebra_says(leaf1), zebra_says(leaf1)
     within(20, known_unicast_passes(tgen, "leaf1", "leaf2"), "both ports are open")
@@ -438,7 +360,8 @@ def test_all_active_has_nothing_of_it(tgen, driver):
     for name in ("leaf1", "leaf2"):
         driver.set(name, mode="single-active")
     within(30, one_forwarder(tgen), "one forwards")
-    assert has(leaf1, SIGN) and has(leaf1, CLOSING), "no files"
+    assert zebra_says(leaf1)["heartbeat"]["heldForMsecs"] > 0, zebra_says(leaf1)
+    assert has(leaf1, CLOSING), "no file"
     for name in ("leaf1", "leaf2"):
         driver.set(name, mode="all-active")
     within(30, known_unicast_passes(tgen, "leaf1", "leaf2"), "both ports are open")
@@ -464,66 +387,6 @@ def test_all_active_has_nothing_of_it(tgen, driver):
 def held(leaf):
     lease = json.loads(leaf.vtysh_cmd("show bgp l2vpn evpn es-lease json"))
     return lease["running"] or lease["held"]
-
-
-WATCH = """
-import json, subprocess, sys, time
-was = None
-with open(sys.argv[1], "w", buffering=1) as out:
-    while True:
-        text = subprocess.run(
-            ["tc", "-j", "filter", "show", "dev", sys.argv[2], "ingress", "pref", "17"],
-            stdout=subprocess.PIPE, check=False).stdout
-        rows = sum("options" in row for row in json.loads(text or b"[]"))
-        if rows != was:
-            out.write(json.dumps([time.monotonic(), rows]) + "\\n")
-            was = rows
-        time.sleep(0.005)
-"""
-
-
-class Rows:
-    """When the port of each leaf got its accepts and lost them, by the clock that
-    all of them have in common: [time, number] for each change."""
-
-    def __init__(self, tgen):
-        self.tgen = tgen
-        self.procs = []
-        self.files = InMemory(tgen.logdir)
-
-    def path(self, name):
-        return self.files.path(name + "-accepts")
-
-    def __enter__(self):
-        for name in ("leaf1", "leaf2"):
-            command = ["python3", "-c", WATCH, self.path(name), ES_PORT]
-            self.procs.append(self.tgen.gears[name].popen(command))
-        within(10, lambda: None if self.of("leaf2") else "nothing yet", "the watch")
-        return self
-
-    def __exit__(self, *_):
-        for proc in self.procs:
-            proc.terminate()
-            proc.wait(timeout=30)
-        self.files.keep()
-
-    def of(self, name):
-        try:
-            with open(self.path(name), encoding="utf-8") as lines:
-                return [json.loads(line) for line in lines if line.endswith("\n")]
-        except FileNotFoundError:
-            return []
-
-    def none_since(self, name, since):
-        "When the port had no accept any more, behind since. None: it has some."
-        rows = self.of(name)
-        if rows[-1][1]:
-            return None
-        return max(rows[-1][0], since)
-
-    def first_since(self, name, since):
-        "When the port got its first accept behind since."
-        return next((at for at, rows in self.of(name) if rows and at > since), None)
 
 
 BGP = "/frr-vrf:vrf[name='default']/frr-bgp:bgp"
