@@ -14,10 +14,5 @@ Files:
  /usr/share/info/frr.info.gz
  /usr/share/info/frr-figures/fig-normal-processing.png
  /usr/share/info/frr-figures/fig-rs-processing.png
- /usr/share/info/frr-figures/fig-vnc-commercial-route-reflector.png
- /usr/share/info/frr-figures/fig-vnc-frr-route-reflector.png
- /usr/share/info/frr-figures/fig-vnc-gw.png
- /usr/share/info/frr-figures/fig-vnc-mesh.png
- /usr/share/info/frr-figures/fig-vnc-redundant-route-reflectors.png
  /usr/share/info/frr-figures/fig_topologies_full.png
  /usr/share/info/frr-figures/fig_topologies_rs.png

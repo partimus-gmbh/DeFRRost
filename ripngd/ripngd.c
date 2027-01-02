@@ -2081,15 +2081,14 @@ DEFUN (show_ipv6_ripng,
 	}
 
 	/* Header of display. */
-	vty_out(vty,
-		"Codes: K - kernel route, C - connected, L - local, S - static,\n"
-		"       R - RIPng, O - OSPF, I - IS-IS, B - BGP, E - EIGRP, N - NHRP,\n"
-		"       T - Table, v - VNC, V - VNC-Direct, A - Babel, F - PBR,\n"
-		"       f - OpenFabric, t - Table-Direct\n"
-		"Sub-codes:\n"
-		"      (n) - normal, (s) - static, (d) - default, (r) - redistribute,\n"
-		"      (i) - interface, (a/S) - aggregated/Suppressed\n\n"
-		"   Network      Next Hop                      Via     Metric Tag Time\n");
+	vty_out(vty, "Codes: K - kernel route, C - connected, L - local, S - static,\n"
+		     "       R - RIPng, O - OSPF, I - IS-IS, B - BGP, E - EIGRP, N - NHRP,\n"
+		     "       T - Table, A - Babel, F - PBR,\n"
+		     "       f - OpenFabric, t - Table-Direct\n"
+		     "Sub-codes:\n"
+		     "      (n) - normal, (s) - static, (d) - default, (r) - redistribute,\n"
+		     "      (i) - interface, (a/S) - aggregated/Suppressed\n\n"
+		     "   Network      Next Hop                      Via     Metric Tag Time\n");
 
 	for (rp = agg_route_top(ripng->table); rp; rp = agg_route_next(rp)) {
 		if ((aggregate = rp->aggregate) != NULL) {

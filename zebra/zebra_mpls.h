@@ -275,12 +275,10 @@ void zebra_mpls_fec_nexthop_resolution_update(struct zebra_vrf *zvrf);
  * zebra_mpls_ftn_uninstall -> Called when we process the meta q
  *                             for this item
  */
-void mpls_ftn_uninstall(struct zebra_vrf *zvrf, enum lsp_types_t type,
-			struct prefix *prefix, uint8_t route_type,
-			uint8_t route_instance);
-void zebra_mpls_ftn_uninstall(struct zebra_vrf *zvrf, enum lsp_types_t type,
-			      struct prefix *prefix, uint8_t route_type,
-			      uint8_t route_instance);
+void mpls_ftn_uninstall(struct zebra_vrf *zvrf, enum lsp_types_t type, struct prefix *prefix,
+			uint8_t route_type, uint16_t route_instance);
+void zebra_mpls_ftn_uninstall(struct zebra_vrf *zvrf, enum lsp_types_t type, struct prefix *prefix,
+			      uint8_t route_type, uint16_t route_instance);
 /*
  * Install/update a NHLFE for an LSP in the forwarding table. This may be
  * a new LSP entry or a new NHLFE for an existing in-label or an update of
