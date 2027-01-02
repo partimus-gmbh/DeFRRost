@@ -418,6 +418,8 @@ void dplane_ctx_set_track(struct zebra_dplane_ctx *ctx, struct zreq_track *track
 bool dplane_ctx_is_tracked(const struct zebra_dplane_ctx *ctx);
 /* Right in front of each system call that has a message of the context */
 void dplane_ctx_to_kernel(const struct zebra_dplane_ctx *ctx);
+/* Its requester has taken it back: it ends without the kernel, as one that failed */
+bool dplane_ctx_is_withdrawn(const struct zebra_dplane_ctx *ctx);
 /* What its requester sees of it. One without a track is always in the queue */
 struct zreq_look dplane_ctx_look(const struct zebra_dplane_ctx *ctx);
 /* The requester class and id of a tagged request, 0 for every other */

@@ -438,6 +438,23 @@ static void track_orders(void)
 			   : "unsent track: the requester left first",
 		      !mine && !theirs);
 	}
+	for (int first = 0; first < 2; first++) {
+		struct zreq_track *mine = zreq_track_new();
+		struct zreq_track *theirs = zreq_track_carry(mine), *none = NULL;
+
+		check("track: not taken back", !zreq_track_withdrawn(theirs));
+		if (first) {
+			zreq_track_dropped(&theirs);
+			zreq_track_withdraw(&mine);
+		} else {
+			zreq_track_withdraw(&mine);
+			check("track: taken back", zreq_track_withdrawn(theirs));
+			zreq_track_dropped(&theirs);
+		}
+		zreq_track_withdraw(&none);
+		check("track: taken back, none is left", !mine && !theirs);
+	}
+	check("track: none is not taken back", !zreq_track_withdrawn(NULL));
 	check("track: none is in the queue", zreq_track_look(NULL).place == ZREQ_QUEUED);
 	check("track: none is carried", !zreq_track_carry(NULL));
 }
