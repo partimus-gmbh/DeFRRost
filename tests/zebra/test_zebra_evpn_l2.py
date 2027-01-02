@@ -354,6 +354,22 @@ for case in [
     "read fails: the next one, the same",
     "read fails: they are the same instances",
     "read fails: ran to the end",
+    "before: both have what bgpd told",
+    "host read fails: the domain is renamed",
+    "host read fails: two MAC reads, one of neighbors",
+    "host read fails: not at once",
+    "host read fails: all MACs and all neighbors, once",
+    "host read fails: bgpd has the host again",
+    "host read fails: nobody asked",
+    "host read fails: no more reads",
+    "host read fails: ran to the end",
+    "before: both have what bgpd told",
+    "host read ends: well",
+    "host read ends: well, no more",
+    "host read ends: the device is gone, no more",
+    "host read ends: all was read since, no more",
+    "host read ends: EVPN went off, no more",
+    "host read ends: ran to the end",
 ]:
     TestZebraEvpnL2.okfail(case)
 

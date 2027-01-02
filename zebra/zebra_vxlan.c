@@ -132,6 +132,7 @@ static char zevpn_dad_path[XPATH_MAXLEN];
  */
 static struct zevpn_full_book zevpn_full;
 static void zevpn_full_done(struct zebra_vrf *zvrf);
+static void zevpn_host_read_done(const struct zebra_dplane_ctx *ctx);
 static void zevpn_model_settings_apply(void);
 static const char *zevpn_mode2str(enum zapi_evpn_mode mode);
 static const char *zevpn_scope2str(uint8_t scope);
@@ -5511,12 +5512,15 @@ void zebra_vxlan_evpn_declared_set(bool domain, const char *underlay)
 void zebra_vxlan_evpn_replay_read_done(const struct zebra_dplane_ctx *ctx)
 {
 	enum dplane_op_e op = dplane_ctx_get_op(ctx);
+	uint32_t read = dplane_ctx_get_evpn_replay_read(ctx);
 	bool ok = dplane_ctx_get_status(ctx) == ZEBRA_DPLANE_REQUEST_SUCCESS && !zevpn_reads_fail;
 	struct zebra_vrf *zvrf;
 
 	/* the read's own result comes after the entries it produced */
-	switch (zevpn_book_read_done(&zevpn_full, dplane_ctx_get_evpn_replay_read(ctx), ok)) {
+	switch (zevpn_book_read_done(&zevpn_full, read, ok)) {
 	case ZEVPN_BOOK_READ_OTHER:
+		if (!read)
+			zevpn_host_read_done(ctx);
 		return;
 	case ZEVPN_BOOK_READ_OK:
 		break;
@@ -5770,6 +5774,60 @@ static void zebra_evpn_replay_all(struct zebra_vrf *zvrf, struct zserv *client)
 {
 	if (zevpn_book_start(&zevpn_full, client, zevpn_book_stamp(&zevpn_full)))
 		zevpn_full_run(zvrf);
+}
+
+/*
+ * The kernel refused to read the hosts of one VNI, and reading them again
+ * would not help (dplane_read_errno_can_pass()). The VNI has just come up and
+ * a host that is silent tells the kernel nothing new, so zebra and bgpd would
+ * miss it for good. A full read asks another question and brings every host,
+ * its own failure ends at bgpd, which asks again. One timer: the reads that
+ * fail together have one full read behind them.
+ */
+#define ZEVPN_HOST_READ_FAILED_MSEC 1000
+static struct event *zevpn_host_read_timer;
+/* zevpn_book_stamp() at the last failure */
+static uint32_t zevpn_host_read_stamp;
+
+static void zevpn_host_reads_replace(struct event *event)
+{
+	struct zserv *client = zserv_find_client(ZEBRA_ROUTE_BGP, 0);
+
+	/*
+	 * EVPN is off or there is no bgpd: their start reads everything, as a
+	 * full read did that began since.
+	 */
+	if (!zebra_evpn_on() || !client || zevpn_book_stamp(&zevpn_full) != zevpn_host_read_stamp)
+		return;
+	zebra_evpn_replay_all(zebra_vrf_get_evpn(), client);
+}
+
+/* A read of all MACs behind a VXLAN device's VLAN or of all neighbors of an SVI */
+static bool zevpn_is_host_read(const struct zebra_dplane_ctx *ctx)
+{
+	if (dplane_ctx_get_op(ctx) == DPLANE_OP_FDB_READ)
+		return dplane_ctx_get_macfdb_read_ifindex(ctx) &&
+		       !dplane_ctx_get_macfdb_read_vni(ctx) &&
+		       is_zero_mac(dplane_ctx_get_macfdb_read_mac(ctx));
+	return dplane_ctx_get_neigh_read_ifindex(ctx) &&
+	       dplane_ctx_get_neigh_read_ip(ctx)->ipa_type == IPADDR_NONE;
+}
+
+static void zevpn_host_read_done(const struct zebra_dplane_ctx *ctx)
+{
+	int err = dplane_ctx_get_errno(ctx);
+
+	/* a device that is gone has no hosts */
+	if (dplane_ctx_get_status(ctx) == ZEBRA_DPLANE_REQUEST_SUCCESS || err == ENODEV ||
+	    !zevpn_is_host_read(ctx))
+		return;
+	/* once for all that fail together */
+	if (!event_is_scheduled(zevpn_host_read_timer))
+		zlog_warn("EVPN: %s of one VNI's hosts failed (%s), all hosts are read",
+			  dplane_op2str(dplane_ctx_get_op(ctx)), safe_strerror(err));
+	zevpn_host_read_stamp = zevpn_book_stamp(&zevpn_full);
+	event_add_timer_msec(zrouter.master, zevpn_host_reads_replace, NULL,
+			     ZEVPN_HOST_READ_FAILED_MSEC, &zevpn_host_read_timer);
 }
 
 /*
