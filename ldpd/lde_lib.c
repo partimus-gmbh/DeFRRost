@@ -22,7 +22,8 @@ static void	 fec_free(void *);
 static struct fec_node	 *fec_add(struct fec *fec);
 static struct fec_nh	 *fec_nh_add(struct fec_node *, int, union ldpd_addr *,
 			    ifindex_t, uint8_t, unsigned short);
-static void	 fec_nh_del(struct fec_nh *);
+static void	 fec_nh_del(struct fec_node *, struct fec_nh *);
+static void	 lde_nbr_addr_update(struct lde_nbr *, struct lde_addr *, int);
 
 RB_GENERATE(fec_tree, fec, entry, fec_compare)
 
@@ -218,7 +219,7 @@ fec_free(void *arg)
 	struct fec_nh	*fnh;
 
 	while ((fnh = LIST_FIRST(&fn->nexthops))) {
-		fec_nh_del(fnh);
+		fec_nh_del(fn, fnh);
 		assert(fnh != LIST_FIRST(&fn->nexthops));
 	}
 	if (!RB_EMPTY(lde_map_head, &fn->downstream))
@@ -299,9 +300,24 @@ fec_nh_add(struct fec_node *fn, int af, union ldpd_addr *nexthop,
 	return (fnh);
 }
 
-static void
-fec_nh_del(struct fec_nh *fnh)
+/*
+ * The only place that changes the label of a next hop behind its birth: who
+ * builds a label stack on it, the clients of the remote LFA, is told.
+ */
+void
+fec_nh_set_remote_label(struct fec_node *fn, struct fec_nh *fnh, uint32_t label)
 {
+	if (fnh->remote_label == label)
+		return;
+
+	fnh->remote_label = label;
+	lde_rlfa_label_update(&fn->fec);
+}
+
+static void
+fec_nh_del(struct fec_node *fn, struct fec_nh *fnh)
+{
+	fec_nh_set_remote_label(fn, fnh, NO_LABEL);
 	LIST_REMOVE(fnh, entry);
 	free(fnh);
 }
@@ -359,7 +375,7 @@ lde_kernel_remove(struct fec *fec, int af, union ldpd_addr *nexthop,
 		return;
 
 	lde_send_delete_klabel(fn, fnh);
-	fec_nh_del(fnh);
+	fec_nh_del(fn, fnh);
 }
 
 /*
@@ -400,7 +416,7 @@ lde_kernel_update(struct fec *fec)
 				SET_FLAG(fnh->flags, F_FEC_NH_NO_LDP);
 		} else {
 			lde_send_delete_klabel(fn, fnh);
-			fec_nh_del(fnh);
+			fec_nh_del(fn, fnh);
 		}
 	}
 
@@ -543,7 +559,7 @@ lde_check_mapping(struct map *map, struct lde_nbr *ln, int rcvd_label_mapping)
 					continue;
 
 				lde_send_delete_klabel(fn, fnh);
-				fnh->remote_label = NO_LABEL;
+				fec_nh_set_remote_label(fn, fnh, NO_LABEL);
 			}
 		}
 	}
@@ -569,7 +585,7 @@ lde_check_mapping(struct map *map, struct lde_nbr *ln, int rcvd_label_mapping)
 				send_map = true;
 				UNSET_FLAG(fnh->flags, F_FEC_NH_DEFER);
 			}
-			fnh->remote_label = map->label;
+			fec_nh_set_remote_label(fn, fnh, map->label);
 			if (fn->local_label != NO_LABEL)
 				lde_send_change_klabel(fn, fnh);
 			break;
@@ -587,7 +603,7 @@ lde_check_mapping(struct map *map, struct lde_nbr *ln, int rcvd_label_mapping)
 			}
 			else
 				pw->remote_status = PW_FORWARDING;
-			fnh->remote_label = map->label;
+			fec_nh_set_remote_label(fn, fnh, map->label);
 			if (l2vpn_pw_ok(pw, fnh))
 				lde_send_change_klabel(fn, fnh);
 			break;
@@ -596,13 +612,13 @@ lde_check_mapping(struct map *map, struct lde_nbr *ln, int rcvd_label_mapping)
 		}
 	}
 
-	/* Update RLFA clients. */
-	lde_rlfa_update_clients(&fec, ln, map->label);
-
 	/* LMp.13 & LMp.16: Record the mapping from this peer */
 	if (me == NULL)
 		me = lde_map_add(ln, fn, 0);
 	me->map = *map;
+
+	/* the label of a PQ node */
+	lde_rlfa_update_clients(&fec, ln);
 
 	/*
 	 * LMp.17 - LMp.27 are unnecessary since we don't need to implement
@@ -860,21 +876,21 @@ lde_check_withdraw(struct map *map, struct lde_nbr *ln)
 			continue;
 
 		lde_send_delete_klabel(fn, fnh);
-		fnh->remote_label = NO_LABEL;
+		fec_nh_set_remote_label(fn, fnh, NO_LABEL);
 	}
-
-	/* Update RLFA clients. */
-	lde_rlfa_update_clients(&fec, ln, MPLS_INVALID_LABEL);
 
 	/* LWd.2: send label release */
 	lde_send_labelrelease(ln, fn, NULL, map->label);
 
 	/* LWd.3: check previously received label mapping */
 	me = (struct lde_map *)fec_find(&ln->recv_map, &fn->fec);
-	if (me && (map->label == NO_LABEL || map->label == me->map.label))
+	if (me && (map->label == NO_LABEL || map->label == me->map.label)) {
 		/* LWd.4: remove record of previously received lbl mapping */
 		lde_map_del(ln, me, 0);
-	else
+
+		/* the label of a PQ node */
+		lde_rlfa_update_clients(&fec, ln);
+	} else
 		/* LWd.13 done */
 		return;
 
@@ -942,20 +958,20 @@ lde_check_withdraw_wcard(struct map *map, struct lde_nbr *ln)
 				continue;
 
 			lde_send_delete_klabel(fn, fnh);
-			fnh->remote_label = NO_LABEL;
+			fec_nh_set_remote_label(fn, fnh, NO_LABEL);
 		}
 
-		/* Update RLFA clients. */
-		lde_rlfa_update_clients(f, ln, MPLS_INVALID_LABEL);
-
 		/* LWd.3: check previously received label mapping */
-		if (me && (map->label == NO_LABEL || map->label == me->map.label))
+		if (me && (map->label == NO_LABEL || map->label == me->map.label)) {
 			/*
 			 * LWd.4: remove record of previously received
 			 * label mapping
 			 */
 			lde_map_del(ln, me, 0);
-		else
+
+			/* the label of a PQ node */
+			lde_rlfa_update_clients(f, ln);
+		} else
 			/* LWd.13 done */
 			continue;
 
@@ -1033,6 +1049,153 @@ lde_wildcard_apply(struct map *wcard, struct fec *fec, struct lde_map *me)
 /* garbage collector timer: timer to remove dead entries from the LIB */
 
 /* ARGSUSED */
+struct lde_addr *
+lde_address_find(struct lde_nbr *ln, int af, union ldpd_addr *addr)
+{
+	struct lde_addr		*lde_addr;
+
+	TAILQ_FOREACH(lde_addr, &ln->addr_list, entry)
+		if (lde_addr->af == af &&
+		    ldp_addrcmp(af, &lde_addr->addr, addr) == 0)
+			return (lde_addr);
+
+	return (NULL);
+}
+
+int
+lde_address_add(struct lde_nbr *ln, struct lde_addr *lde_addr)
+{
+	struct lde_addr		*new;
+
+	if (lde_address_find(ln, lde_addr->af, &lde_addr->addr) != NULL)
+		return (-1);
+
+	if ((new = calloc(1, sizeof(*new))) == NULL)
+		fatal(__func__);
+
+	new->af = lde_addr->af;
+	new->addr = lde_addr->addr;
+	TAILQ_INSERT_TAIL(&ln->addr_list, new, entry);
+
+	/* reevaluate the previously received mappings from this neighbor */
+	lde_nbr_addr_update(ln, lde_addr, 0);
+	if (lde_addr->af == AF_INET)
+		lde_rlfa_update_pq_nodes();
+
+	return (0);
+}
+
+int
+lde_address_del(struct lde_nbr *ln, struct lde_addr *lde_addr)
+{
+	lde_addr = lde_address_find(ln, lde_addr->af, &lde_addr->addr);
+	if (lde_addr == NULL)
+		return (-1);
+
+	/* reevaluate the previously received mappings from this neighbor */
+	lde_nbr_addr_update(ln, lde_addr, 1);
+
+	TAILQ_REMOVE(&ln->addr_list, lde_addr, entry);
+	if (lde_addr->af == AF_INET)
+		lde_rlfa_update_pq_nodes();
+	free(lde_addr);
+
+	return (0);
+}
+
+void
+lde_address_list_free(struct lde_nbr *ln)
+{
+	struct lde_addr		*lde_addr;
+
+	while ((lde_addr = TAILQ_POP_FIRST(&ln->addr_list, entry)) != NULL)
+		free(lde_addr);
+}
+
+static void
+lde_nbr_addr_update(struct lde_nbr *ln, struct lde_addr *lde_addr, int removed)
+{
+	struct fec		*fec;
+	struct fec_node		*fn;
+	struct fec_nh		*fnh;
+	struct lde_map		*me;
+
+	RB_FOREACH(fec, fec_tree, &ln->recv_map) {
+		switch (fec->type) {
+		case FEC_TYPE_IPV4:
+			if (lde_addr->af != AF_INET)
+				continue;
+			break;
+		case FEC_TYPE_IPV6:
+			if (lde_addr->af != AF_INET6)
+				continue;
+			break;
+		case FEC_TYPE_PWID:
+			continue;
+		}
+
+		fn = (struct fec_node *)fec_find(&ft, fec);
+		if (fn == NULL)
+			/* shouldn't happen */
+			continue;
+
+		LIST_FOREACH(fnh, &fn->nexthops, entry) {
+			if (ldp_addrcmp(fnh->af, &fnh->nexthop, &lde_addr->addr))
+				continue;
+
+			if (removed) {
+				lde_send_delete_klabel(fn, fnh);
+				fec_nh_set_remote_label(fn, fnh, NO_LABEL);
+			} else {
+				me = (struct lde_map *)fec;
+				fec_nh_set_remote_label(fn, fnh, me->map.label);
+				lde_send_change_klabel(fn, fnh);
+			}
+		}
+	}
+}
+
+void lde_send_all_klabel(struct iface *iface)
+{
+	struct fec *fec;
+	struct fec_node *fn;
+	struct fec_nh *fnh;
+	struct lde_map *me;
+	struct lde_nbr *ln;
+
+	RB_FOREACH (ln, nbr_tree, &lde_nbrs) {
+		RB_FOREACH (fec, fec_tree, &ln->recv_map) {
+			switch (fec->type) {
+			case FEC_TYPE_IPV4:
+				break;
+			case FEC_TYPE_IPV6:
+				break;
+			case FEC_TYPE_PWID:
+			default:
+				continue;
+			}
+
+			fn = (struct fec_node *)fec_find(&ft, fec);
+			if (fn == NULL) {
+				/* shouldn't happen */
+				continue;
+			}
+
+			LIST_FOREACH (fnh, &fn->nexthops, entry) {
+				if (fnh->ifindex != iface->ifindex)
+					continue;
+
+				if (lde_address_find(ln, fnh->af, &fnh->nexthop) == NULL)
+					continue;
+
+				me = (struct lde_map *)fec;
+				fec_nh_set_remote_label(fn, fnh, me->map.label);
+				lde_send_change_klabel(fn, fnh);
+			}
+		}
+	}
+}
+
 void lde_gc_timer(struct event *event)
 {
 	struct fec	*fec, *safe;
