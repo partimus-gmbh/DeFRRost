@@ -4823,14 +4823,20 @@ void bgp_process_main_one(struct bgp *bgp, struct bgp_dest *dest, afi_t afi, saf
 			__func__, dv.name, dv.id, dv.table_id, dest, afi2str(afi),
 			safi2str(safi), old_select, new_select);
 
+	/* the policy of a default route asks each path of the table, not the best alone */
+	if ((old_select || new_select) && bgp->rmap_def_originate_eval_timer &&
+	    !event_is_scheduled(bgp->t_rmap_def_originate_eval))
+		event_add_timer(bm->master, update_group_refresh_default_originate_route_map, bgp,
+				bgp->rmap_def_originate_eval_timer,
+				&bgp->t_rmap_def_originate_eval);
+
 	/* If best route remains the same and this is not due to user-initiated
 	 * clear, see exactly what needs to be done.
 	 */
 	if (old_select && old_select == new_select &&
 	    !CHECK_FLAG(dest->flags, BGP_NODE_USER_CLEAR) &&
 	    !CHECK_FLAG(dest->flags, BGP_NODE_PROCESS_CLEAR) &&
-	    !CHECK_FLAG(old_select->flags, BGP_PATH_ATTR_CHANGED) &&
-	    !bgp_addpath_is_addpath_used(&bgp->tx_addpath, afi, safi)) {
+	    !CHECK_FLAG(old_select->flags, BGP_PATH_ATTR_CHANGED)) {
 		if (bgp_zebra_has_route_changed(old_select)) {
 			if (bgp_fibupd_safi(safi)
 			    && !bgp_option_check(BGP_OPT_NO_FIB)) {
@@ -4852,6 +4858,9 @@ void bgp_process_main_one(struct bgp *bgp, struct bgp_dest *dest, afi_t afi, saf
 
 			bgp_path_select_flags_unset(old_select, BGP_PATH_ATTR_CHANGED);
 			UNSET_FLAG(dest->flags, BGP_NODE_LABEL_CHANGED);
+		} else if (bgp_addpath_is_addpath_used(&bgp->tx_addpath, afi, safi)) {
+			/* another path can have come, changed or gone */
+			group_announce_dest_addpath(bgp, afi, safi, dest, new_select);
 		}
 
 		/* advertise/withdraw type-5 routes */
@@ -4875,17 +4884,8 @@ void bgp_process_main_one(struct bgp *bgp, struct bgp_dest *dest, afi_t afi, saf
 	UNSET_FLAG(dest->flags, BGP_NODE_PROCESS_CLEAR);
 
 	/* bestpath has changed; bump version */
-	if (old_select || new_select) {
+	if (old_select || new_select)
 		bgp_bump_version(dest);
-
-		if (!event_is_scheduled(bgp->t_rmap_def_originate_eval) &&
-		    bgp->rmap_def_originate_eval_timer)
-			event_add_timer(
-				bm->master,
-				update_group_refresh_default_originate_route_map,
-				bgp, bgp->rmap_def_originate_eval_timer,
-				&bgp->t_rmap_def_originate_eval);
-	}
 
 	/* the mark that the selection takes below, for those that read the marks after it */
 	if (new_select && CHECK_FLAG(new_select->flags, BGP_PATH_ATTR_CHANGED))
