@@ -62,6 +62,7 @@ from lib.common_config import (
     create_interface_in_kernel,
     shutdown_bringup_interface_in_kernel,
 )
+from lib.evpn_segment import preference_ok
 from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib.topolog import logger
 from lib.mgmt_edit import (
@@ -1452,7 +1453,7 @@ def test_evpn_df(tgen_and_ip_version):
 
     # change df preference on the nonDF to make it the df
     torm12 = tgen.gears["torm12"]
-    torm12.vtysh_cmd("conf\ninterface %s\nevpn mh es-df-pref %d" % (intf, 60000))
+    preference_ok(torm12, intf, 60000)
     df_node = "torm12"
 
     # re-check roles on rack-1; we should have a new winner

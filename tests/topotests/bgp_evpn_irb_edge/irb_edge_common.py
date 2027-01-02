@@ -547,8 +547,8 @@ def set_leaf(leaf, vni, path, value):
 def keep_bgp(leaf, data):
     """data, the whole frr-services configuration a replace of ROOT
     writes, with what of leaf's running configuration is no service of a
-    test: domain dc's duplicate address detection. The vrf entries, which
-    hold the BGP instances, are no part of ROOT."""
+    test: domain dc's duplicate address detection and the segments. The vrf
+    entries, which hold the BGP instances, are no part of ROOT."""
     data = copy.deepcopy(data)
     svc = data.setdefault(MODULE, {})
     run = datastore(leaf, "running", ROOT).get(MODULE, {})
@@ -561,6 +561,8 @@ def keep_bgp(leaf, data):
         domains = svc.setdefault("domain", [{"name": "dc"}])
         dc = next(d for d in domains if d["name"] == "dc")
         dc.setdefault("evpn", {})["duplicate-address-detection"] = dad[0]
+    if run.get("ethernet-segment"):
+        svc.setdefault("ethernet-segment", run["ethernet-segment"])
     return data
 
 

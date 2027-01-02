@@ -35,6 +35,7 @@ import time
 
 import pytest
 from lib import topotest
+from lib.evpn_segment import no_segment_ok, segment_ok
 from lib.mgmt_edit import config, config_loads_ok, edit_ok
 from lib.topogen import Topogen
 
@@ -54,10 +55,8 @@ GW = {"leaf1": "10.10.100.1", "leaf2": "10.10.100.2", "leaf3": "10.10.100.3"}
 H1 = "10.10.100.11"
 H1_MAC = "00:00:5e:00:53:11"
 CE = "10.10.200.2"
-# the segment of hostbond1: type 3, es-sys-mac and es-id of the frr.conf
+# the segment of hostbond1 in the frr.conf
 ESI = "03:44:38:39:ff:ff:02:00:00:01"
-SEGMENT = "evpn mh es-id 1\nevpn mh es-sys-mac 44:38:39:ff:ff:02\n"
-NO_SEGMENT = "no evpn mh es-sys-mac\nno evpn mh es-id\n"
 MARKERS = ["10.10.%d.0/24" % n for n in range(220, 250)]
 
 
@@ -375,7 +374,8 @@ def test_the_group_comes_and_goes(tgen, use, suppress):
 def segment_at_leaf1(tgen):
     "The segment is local to leaf1, not in bypass, and h1 is behind leaf2."
     leaf1 = tgen.gears["leaf1"]
-    segment(leaf1, SEGMENT + "no evpn mh bypass\n")
+    segment_ok(leaf1, "hostbond1", ESI)
+    segment(leaf1, "no evpn mh bypass\n")
     a_d_per_evi(tgen, True)
     h1_speaks(tgen)
     expect(host_is(leaf1, "local", True), "h1 synchronized at leaf1")
@@ -404,11 +404,11 @@ def test_segment_ends_and_returns(tgen, stored):
 
     replay()
     expect(host_is(leaf1, "local", True), "h1 synchronized at leaf1 at the start")
-    segment(leaf1, NO_SEGMENT)
+    no_segment_ok(leaf1, "hostbond1")
     replay()
     expect(host_route(leaf1, True), "h1's host route at leaf1 without the segment")
     expect(host_is(leaf1, "remote", False), "h1 at leaf1 without the segment")
-    segment(leaf1, SEGMENT)
+    segment_ok(leaf1, "hostbond1", ESI)
     replay()
     expect(host_route(leaf1, False), "no host route of h1 with the segment back")
     expect(host_is(leaf1, "local", True), "h1 synchronized with the segment back")

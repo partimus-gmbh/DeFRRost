@@ -30,7 +30,8 @@ import subprocess
 
 import pytest
 from lib import topotest
-from lib.mgmt_edit import config, edit_ok, edits_ok
+from lib.evpn_segment import segment_ok, type3
+from lib.mgmt_edit import edit_ok, edits_ok
 from lib.topogen import Topogen
 
 CWD = os.path.dirname(os.path.realpath(__file__))
@@ -490,12 +491,7 @@ def segment(router, on):
     router.cmd_raises("ip link set bond1 master br200")
     router.cmd_raises("ip link set port1 up")
     router.cmd_raises("ip link set bond1 up")
-    lines = [
-        "interface bond1",
-        "evpn mh es-id 1",
-        "evpn mh es-sys-mac %s" % SEGMENT_MAC,
-    ]
-    config(router, "configure terminal\n" + "\n".join(lines) + "\n")
+    segment_ok(router, "bond1", type3(SEGMENT_MAC, 1))
 
 
 def segment_shared(r1):

@@ -36,6 +36,7 @@ sys.path.append(os.path.join(CWD, "../"))
 # pylint: disable=C0413
 from lib import topotest
 from lib.common_config import required_linux_kernel_version
+from lib.evpn_segment import segment_ok, type3
 from lib.mgmt_edit import config, edits_ok
 from lib.topogen import Topogen, TopoRouter, get_topogen
 
@@ -663,11 +664,8 @@ def test_segment_when_the_address_it_follows_goes():
     pe1.cmd_raises("ip link add bond1 type bond mode active-backup")
     pe1.cmd_raises("ip link set memb1 master bond1")
     pe1.cmd_raises("ip link set bond1 master br100 up")
-    config(
-        pe1,
-        "configure terminal\nevpn mh startup-delay 0\ninterface bond1\n"
-        " evpn mh es-id 1\n evpn mh es-sys-mac 44:38:39:ff:ff:01\n",
-    )
+    config(pe1, "configure terminal\nevpn mh startup-delay 0\n")
+    segment_ok(pe1, "bond1", type3("44:38:39:ff:ff:01", 1))
 
     def followed():
         return _show(pe1, "show evpn").get("esOriginatorIp")

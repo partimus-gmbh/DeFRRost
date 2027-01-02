@@ -17,6 +17,7 @@
 
 #include "zebra/interface.h"
 #include "zebra/zebra_evpn_adapter.h"
+#include "zebra/zebra_evpn_es_conf.h"
 #include "zebra/zebra_evpn_mh.h"
 #include "zebra/zebra_evpn_mh_dp.h"
 #include "zebra/zebra_evpn_mh_dp_fsm.h"
@@ -482,29 +483,25 @@ static const char *dp_start_text(const struct zevpn_dp_view *view)
 	return "waits for bgpd's peers";
 }
 
-/* Interfaces with the configuration of a segment that cannot have one */
+/* The interfaces that an entry of the segments names and that cannot have one */
 static void dp_no_segments(struct vty *vty, json_object *json)
 {
-	const struct zebra_if *zif;
-	struct interface *ifp;
-	json_object *entry;
-	struct vrf *vrf;
+	const struct zebra_es_conf *entries;
+	size_t n = zebra_evpn_es_conf_entries(&entries);
+	json_object *row;
 
-	RB_FOREACH (vrf, vrf_name_head, &vrfs_by_name)
-		FOR_ALL_INTERFACES (vrf, ifp) {
-			zif = ifp->info;
-			if (!zif || zif->es_info.es || ifp->ifindex == IFINDEX_INTERNAL ||
-			    zif->zif_type == ZEBRA_IF_BOND || !zebra_evpn_if_has_es_config(zif))
-				continue;
-			if (!json) {
-				vty_out(vty, "No segment: %s is no bond\n", ifp->name);
-				continue;
-			}
-			entry = json_object_new_object();
-			json_object_string_add(entry, "interface", ifp->name);
-			json_object_string_addf(entry, "reason", "%s is no bond", ifp->name);
-			json_object_array_add(json, entry);
+	for (size_t i = 0; i < n; i++) {
+		if (zebra_evpn_es_conf_state(&entries[i]) != ZEBRA_ES_NOT_A_BOND)
+			continue;
+		if (!json) {
+			vty_out(vty, "No segment: %s is no bond\n", entries[i].ifname);
+			continue;
 		}
+		row = json_object_new_object();
+		json_object_string_add(row, "interface", entries[i].ifname);
+		json_object_string_addf(row, "reason", "%s is no bond", entries[i].ifname);
+		json_object_array_add(json, row);
+	}
 }
 
 static void dp_indexes_show(struct vty *vty, json_object *json,

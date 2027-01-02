@@ -50,6 +50,8 @@ class FileResult:
         self.doc = {}
         # what the file's model data has that its text does not say
         self.notes = []
+        # Ethernet segments left out on request
+        self.skipped_segments = 0
         self.kept_text = text
         self.result = classic.read(text)
         self.refusals = list(self.result.refusals)
@@ -287,17 +289,19 @@ def frr_lines(text):
     return out
 
 
-def convert_text(text, path="<text>"):
+def convert_text(text, path="<text>", skip_invalid_segments=False):
     """Convert one integrated file: (new text or None, FileResult). None
     when the file was refused or has no line to convert: BGP, frr lines or
     those of an Ethernet segment. The line numbers of all notes and
     refusals are those of text: the segments are read there and join the
-    section that the BGP lines leave."""
+    section that the BGP lines leave. A segment that no entry can hold
+    refuses the file, or is left out with skip_invalid_segments."""
     fres = FileResult(path, text)
     segments = es.read(text)
     entries = None
     if segments.taken and fres.ok:
-        entries = es.join(segments, split_section(text)[1] or {})
+        entries = es.join(segments, split_section(text)[1] or {}, skip_invalid_segments)
+    fres.skipped_segments = segments.skipped
     fres.refusals += [r + (False,) for r in sorted(segments.refusals)]
     notes = [
         "%d: %s: %s" % (n, segments.taken[n].strip(), why) for n, why in segments.notes

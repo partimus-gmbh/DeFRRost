@@ -35,7 +35,8 @@ import os
 import pytest
 from lib import topotest
 from lib.common_config import kill_router_daemons, start_router_daemons
-from lib.mgmt_edit import config, edits_ok, typed_merge, vrf_edits, vrf_xpath
+from lib.evpn_segment import no_segment_ok, segment_ok
+from lib.mgmt_edit import edits_ok, typed_merge, vrf_edits, vrf_xpath
 from lib.topogen import Topogen
 
 CWD = os.path.dirname(os.path.realpath(__file__))
@@ -44,10 +45,8 @@ pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
 UNDER = "UNDER"
 VTEP = {"pe1": "10.0.0.1", "pe2": "10.0.0.2"}
-# type 3 of the es-sys-mac and the es-id of pe1's frr.conf
+# the segment of pe1's frr.conf
 ESI = "03:44:38:39:ff:ff:01:00:00:01"
-SEGMENT = "evpn mh es-id 1\nevpn mh es-sys-mac 44:38:39:ff:ff:01\n"
-NO_SEGMENT = "no evpn mh es-id\nno evpn mh es-sys-mac\n"
 
 SERVICES = "/frr-services:services"
 DOMAIN = SERVICES + "/domain[name='dc']"
@@ -177,11 +176,11 @@ def bond_comes(tgen):
 
 
 def segment_unset(tgen):
-    config(tgen.gears["pe1"], "configure terminal\ninterface hostbond1\n" + NO_SEGMENT)
+    no_segment_ok(tgen.gears["pe1"], "hostbond1")
 
 
 def segment_set(tgen):
-    config(tgen.gears["pe1"], "configure terminal\ninterface hostbond1\n" + SEGMENT)
+    segment_ok(tgen.gears["pe1"], "hostbond1", ESI)
 
 
 def zebra_stops(tgen):

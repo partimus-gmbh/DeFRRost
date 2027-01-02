@@ -15,7 +15,7 @@ so that it draws the events that change something. Driver.play() runs one.
 import random
 
 from lib import topotest
-from lib.mgmt_edit import config
+from lib.mgmt_edit import edits_ok
 
 from .fabric import (
     BDS,
@@ -340,7 +340,7 @@ class Driver:
             return False
         self.leaf.cfg["es"] = sysmac
         if self.fabric:
-            config(self.fabric.gears[self.leaf.name], self.leaf.segment_lines())
+            edits_ok(self.fabric.gears[self.leaf.name], self.leaf.segment_edit())
         return True
 
     #

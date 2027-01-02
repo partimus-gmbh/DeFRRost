@@ -36,7 +36,8 @@ pytestmark = [pytest.mark.bgpd, pytest.mark.evpn]
 
 VTEP = {"pe1": "10.0.0.1", "pe2": "10.0.0.2"}
 VNIS = (100, 300)
-# type 3 of the es-sys-mac and the es-id of the name in pe1's frr.conf
+# the segments of pe1's frr.conf: each is a name's, the bond has the one of the
+# name it has
 ESI = {
     "hostbond1": "03:44:38:39:ff:ff:01:00:00:01",
     "hostbond2": "03:44:38:39:ff:ff:01:00:00:02",

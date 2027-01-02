@@ -21,7 +21,7 @@ client json, the debug log).
 
 r1 has VXLAN devices for the VNIs 100, 200 and 300 (br300 in VRF RED),
 r2 for 100, 200 and 300. h1 sits behind r1's br100 on the bond hostbond1,
-an Ethernet segment (es-id 1). The tenant RED declares bd100, bd300 and
+an Ethernet segment. The tenant RED declares bd100, bd300 and
 bd500 (VNI 500 without a device). VNI 200 is never declared.
 
 The tests run in order and each starts from the state the one before left.

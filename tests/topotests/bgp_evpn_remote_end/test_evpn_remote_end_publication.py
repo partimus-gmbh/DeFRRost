@@ -30,6 +30,7 @@ CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(CWD)
 
 # pylint: disable=C0413
+from lib.evpn_segment import beside_segments
 from lib.mgmt_edit import (
     datastore,
     edit_ok,
@@ -217,7 +218,7 @@ def _evpn_twice(tgen):
     services = datastore(pe1, "running", SERVICES)
     services = services.get("frr-services:services", services)
     l3vpn = vrf_entry(pe1, "T1")["frr-services:l3vpn"]
-    edits_ok(pe1, [("delete", L3VPN, None), ("delete", SERVICES, None)])
+    edits_ok(pe1, [("delete", L3VPN, None), beside_segments(pe1)])
     expect(functools.partial(_tunnels, pe1), [], "pe1's kernel without EVPN")
     edits_ok(
         pe1,

@@ -65,13 +65,8 @@ from lib.evpn import (
     evpn_verify_mh_mac,
     evpn_vxlan_dynamic_nh_fdb_reject,
 )
-from lib.mgmt_edit import (
-    config,
-    datastore,
-    edit_ok,
-    edits_ok,
-    vrf_xpath,
-)
+from lib.evpn_segment import segment_ok
+from lib.mgmt_edit import datastore, edit_ok, edits_ok, vrf_xpath
 from lib.topogen import Topogen
 from lib.topolog import logger
 
@@ -87,7 +82,7 @@ ROOT = "/frr-services:services"
 MODULE = "frr-services:services"
 DOMAIN = ROOT + "/domain[name='dc']"
 LO = {"r1": "10.0.0.1", "r2": "10.0.0.2"}
-# the segment of r2's hostbond1: type 3, es-sys-mac and es-id of r2's frr.conf
+# the segment of r2's hostbond1, as its frr.conf has it
 ESI = "03:44:38:39:ff:ff:02:00:00:01"
 H2 = "10.10.100.12"
 R2_GW = "10.10.100.2"
@@ -599,11 +594,7 @@ def test_base_tenant_and_host(tgen):
         return evpn_verify_mh_mac(r2, 100, mac, "local", "", "hostbond1")
 
     expect(port_owned, "h2's MAC at r2 on hostbond1 without a segment")
-    config(
-        r2,
-        "configure terminal\ninterface hostbond1\n"
-        "evpn mh es-id 1\nevpn mh es-sys-mac 44:38:39:ff:ff:02\n",
-    )
+    segment_ok(r2, "hostbond1", "03:44:38:39:ff:ff:02:00:00:01")
 
     def learnt():
         # r2 learns h2's MAC and address from the ping

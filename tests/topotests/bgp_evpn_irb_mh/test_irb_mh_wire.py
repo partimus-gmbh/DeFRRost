@@ -108,6 +108,7 @@ sys.path.append(os.path.join(CWD, "../bgp_evpn_irb_edge"))
 # pylint: disable=C0413
 from lib import evpn_wire as wire
 from lib import exabgp6_peer, topotest
+from lib.evpn_segment import preference_ok
 from lib.topogen import get_topogen
 from lib.topolog import logger
 
@@ -490,12 +491,10 @@ def test_df_preference():
     leaf1 keeps its 50000 throughout."""
     tgen = _tgen()
     leaf2 = tgen.gears["leaf2"]
-    config(
-        leaf2, "configure terminal\ninterface %s\nevpn mh es-df-pref 60000\n" % ES_IF
-    )
+    preference_ok(leaf2, ES_IF, 60000)
     state["pref"]["leaf2"] = 60000
     check_state()
-    config(leaf2, "configure terminal\ninterface %s\nno evpn mh es-df-pref\n" % ES_IF)
+    preference_ok(leaf2, ES_IF, None)
     del state["pref"]["leaf2"]
     check_state()
 

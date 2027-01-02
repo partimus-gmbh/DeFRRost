@@ -2430,17 +2430,28 @@ IPv6 VTEP addresses are not supported with EVPN Multihoming.
 
 Ethernet Segments
 """""""""""""""""
-An Ethernet Segment can be configured by specifying a system-MAC and a
-local discriminator or a complete ESINAME against the bond interface on the
-PE (via zebra) -
+An Ethernet Segment is configured in ``frr-services``, in the MD-CLI -
 
-.. clicmd:: evpn mh es-id <(1-16777215)|ESINAME>
+.. code-block:: frr
 
-.. clicmd:: evpn mh es-sys-mac X:X:X:X:X:X
+   edit-config exclusive
+   edit merge /frr-services:services/ethernet-segment[name='bond1'] {"frr-services:ethernet-segment": [{"name": "bond1", "esi": "03:44:38:39:ff:ff:01:00:00:01", "interface": "bond1"}]}
+   commit
 
-The sys-mac and local discriminator are used for generating a 10-byte,
-Type-3 Ethernet Segment ID. ESINAME is a 10-byte, Type-0 Ethernet Segment ID -
-"00:AA:BB:CC:DD:EE:FF:GG:HH:II".
+An entry of the list ``ethernet-segment`` is one Ethernet segment. Its name is
+free and means nothing to another node. ``esi`` is the 10-byte Ethernet Segment
+ID, the same at each PE of the segment, and it has to be there. ``interface`` is
+the bond, by the name of its device. The entry can come before the device. Two
+entries with one ESI or with one interface are refused.
+
+``attachment-state`` of the entry and ``show evpn es`` say whether the segment
+is attached: ``attached``, ``no-attachment`` (the entry names no interface),
+``interface-missing`` or ``not-a-bond``. A segment that is not attached is not
+announced.
+
+When an entry is removed its port becomes an ordinary port: the routes of the
+segment and its filters go, and the port stays open. Shut the interface first if
+the host behind it must not reach the network through this PE alone.
 
 Type-1 (EAD-per-ES and EAD-per-EVI) routes are used to advertise the locally
 attached ESs and to learn off remote ESs in the network. Local Type-2/MAC-IP
@@ -2458,9 +2469,8 @@ BUM handling
 Type-4 (ESR) routes are used for Designated Forwarder (DF) election. DFs
 forward BUM traffic received via the overlay network. This implementation
 uses a preference based DF election specified by draft-ietf-bess-evpn-pref-df.
-The DF preference is configurable per-ES (via zebra) -
-
-.. clicmd:: evpn mh es-df-pref (1-16777215)
+The DF preference is the leaf ``df-election/preference`` of the segment's entry,
+0 to 65535. The PE with the highest one is the DF. The default is 32767.
 
 BUM traffic is rxed via the overlay by all PEs attached to a server but
 only the DF can forward the de-capsulated traffic to the access port. To

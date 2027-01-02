@@ -10,7 +10,8 @@ and r1's EVPN routes in the table of a router by RD and kind.
 import json
 
 from lib import topotest
-from lib.mgmt_edit import config, vrf_xpath
+from lib.evpn_segment import no_segment_ok, segment_ok, type3
+from lib.mgmt_edit import vrf_xpath
 
 SERVICES = "/frr-services:services"
 BGP = vrf_xpath("default", "/frr-bgp:bgp")
@@ -19,7 +20,7 @@ SYS_MAC = "44:38:39:ff:ff:01"
 
 def esi(number):
     "The type 3 ESI of hostbond<number>."
-    return "03:%s:00:00:%02x" % (SYS_MAC, number)
+    return type3(SYS_MAC, number)
 
 
 #
@@ -111,12 +112,12 @@ def router_id(address):
 
 
 def segment_of(router, number, on):
-    """Make hostbond<number> a segment, or end the segment. The interface's
-    segment is no part of the model-driven configuration."""
-    lines = ["es-id %d" % number, "es-sys-mac %s" % SYS_MAC]
-    no = "" if on else "no "
-    text = "".join("%sevpn mh %s\n" % (no, line) for line in lines)
-    config(router, "configure terminal\ninterface hostbond%d\n%s" % (number, text))
+    "Make hostbond<number> a segment, or end the segment."
+    name = "hostbond%d" % number
+    if on:
+        segment_ok(router, name, esi(number))
+    else:
+        no_segment_ok(router, name)
 
 
 def domain(**leaves):

@@ -17,7 +17,7 @@ runtime. r1 has the tenant RED with:
 
 - bd100 (VNI 100, br100, automatic RD 10.0.0.1:100), the holder: the
   silent hosts behind it are static entries of br100 (MAC/IP routes),
-  its RT-3, and hostbond1 in br100 is the Ethernet segment es-id 1 (an
+  its RT-3, and hostbond1 in br100 is an Ethernet segment (an
   EAD per EVI route for VNI 100),
 - bd200 (VNI 200, br200, the configured RD 10.0.0.1:100): in RD conflict
   with bd100. Its RT-3 has the same key as bd100's (the same originator
@@ -55,7 +55,7 @@ ROOT = "/frr-services:services"
 MODULE = "frr-services:services"
 LO = {"r1": "10.0.0.1", "r2": "10.0.0.2"}
 HOLDER_RD = "10.0.0.1:100"
-# the segment of r1's hostbond1: type 3, es-sys-mac and es-id of r1's frr.conf
+# the segment of r1's hostbond1, as its frr.conf has it
 ESI = "03:44:38:39:ff:ff:01:00:00:01"
 EAD_EVI_TAG = "[1]:[0]:"
 EAD_ES_TAG = "[1]:[4294967295]:"

@@ -191,7 +191,7 @@ static void segment_new(void)
 {
 	esi_t mine = esi;
 
-	zebra_evpn_es_type0_esi_update(port, &mine);
+	zebra_evpn_es_attach(port, &mine, EVPN_MH_DF_PREF_DEFAULT);
 	assert(port->es_info.es);
 }
 
@@ -201,15 +201,14 @@ static void delay_over(void)
 
 	event_cancel(&es->df_delay_timer);
 	/* what asks for an election without another effect */
-	zebra_evpn_es_df_pref_update(port, EVPN_MH_DF_PREF_DEFAULT + 1);
-	zebra_evpn_es_df_pref_update(port, EVPN_MH_DF_PREF_DEFAULT);
+	zebra_evpn_es_df_pref_update(port->es_info.es, EVPN_MH_DF_PREF_DEFAULT + 1);
+	zebra_evpn_es_df_pref_update(port->es_info.es, EVPN_MH_DF_PREF_DEFAULT);
 }
 
 static void rows(void)
 {
 	struct interface *bridge = dev_new("br", ZEBRA_IF_BRIDGE);
 	struct interface *other = dev_new("br2", ZEBRA_IF_BRIDGE);
-	esi_t none = {};
 	unsigned int i;
 
 	port = dev_new("bond1", ZEBRA_IF_BOND)->info;
@@ -278,7 +277,7 @@ static void rows(void)
 	peer(8, 0);
 	check("that peer goes", "");
 	originator_set();
-	zebra_evpn_es_df_pref_update(port, EVPN_MH_DF_PREF_DEFAULT - 1);
+	zebra_evpn_es_df_pref_update(port->es_info.es, EVPN_MH_DF_PREF_DEFAULT - 1);
 	check("an address again", "closed, 1 peers, group");
 
 	bridge_set(other);
@@ -289,7 +288,7 @@ static void rows(void)
 	check("a change meanwhile", "");
 	bridge_set(bridge);
 	check("the port comes back", "open, 1 peers, group");
-	zebra_evpn_es_type0_esi_update(port, &none);
+	zebra_evpn_es_detach(port->es_info.es);
 	check("the segment is not on this node any more", "open, 0 peers");
 	assert(!port->es_info.es);
 	peer(7, STRONG);
@@ -432,19 +431,17 @@ static void configured_first_rows(void)
 {
 	struct zebra_evpn_es *es = port->es_info.es;
 	struct interface *bridge = port->brslave_info.br_if, *bond;
-	esi_t none = {}, mine = esi;
+	esi_t mine = esi;
 
-	zebra_evpn_es_type0_esi_update(port, &none);
+	zebra_evpn_es_detach(port->es_info.es);
 	assert(!port->es_info.es);
 
 	bond = if_get_by_name("bond2", VRF_DEFAULT, NULL);
 	port = bond->info;
-	zebra_evpn_es_type0_esi_update(port, &mine);
 	zebra_evpn_es_bypass_cfg_update(port, true);
-	zebra_evpn_es_df_pref_update(port, WEAK + 1);
-	assert(!port->es_info.es);
 	dev_new("bond2", ZEBRA_IF_BOND);
 	zebra_evpn_if_init(port);
+	zebra_evpn_es_attach(port, &mine, WEAK + 1);
 	es = port->es_info.es;
 	assert(es);
 	event_cancel(&es->df_delay_timer);

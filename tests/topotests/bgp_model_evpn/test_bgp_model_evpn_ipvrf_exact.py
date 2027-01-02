@@ -32,7 +32,8 @@ import sys
 import pytest
 from lib import static_model
 from lib import topotest
-from lib.mgmt_edit import config, edit_ok, edits_ok, vrf_edits, VRF_LIST
+from lib.evpn_segment import no_segment_ok, segment_ok
+from lib.mgmt_edit import VRF_LIST, edit_ok, edits_ok, vrf_edits
 from lib.topogen import Topogen
 
 CWD = os.path.dirname(os.path.realpath(__file__))
@@ -878,7 +879,7 @@ def test_dad_not_applied_with_a_local_segment(tgen):
     r1 = tgen.gears["r1"]
     dad = ROOT + "/domain[name='dc']/evpn/duplicate-address-detection"
     expect(not_applied(r1, False), "no segment")
-    config(r1, "configure terminal\ninterface hostbond1\nevpn mh es-id 1\n")
+    segment_ok(r1, "hostbond1", "03:44:38:39:ff:ff:01:00:00:01")
     expect(not_applied(r1, True), "a local segment")
     put(
         r1,
@@ -894,7 +895,7 @@ def test_dad_not_applied_with_a_local_segment(tgen):
         ),
     )
     expect(not_applied(r1, True), "detect enable")
-    config(r1, "configure terminal\ninterface hostbond1\nno evpn mh es-id 1\n")
+    no_segment_ok(r1, "hostbond1")
     expect(not_applied(r1, False), "the segment removed")
 
     def detects():

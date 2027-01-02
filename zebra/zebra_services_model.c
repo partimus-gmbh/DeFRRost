@@ -674,10 +674,10 @@ const struct zsvc_evpn_row zsvc_evpn_rows[] = {
 	{ "domain/evpn/multihoming", SVC_B, .below = true },
 
 	/* an Ethernet segment */
-	{ "ethernet-segment", SVC_Z, .not_built = true },
-	{ "ethernet-segment/esi", SVC_Z, .not_built = true },
-	{ "ethernet-segment/interface", SVC_Z, .not_built = true },
-	{ "ethernet-segment/df-election/preference", SVC_Z, .not_built = true },
+	{ "ethernet-segment", SVC_Z },
+	{ "ethernet-segment/esi", SVC_Z },
+	{ "ethernet-segment/interface", SVC_Z },
+	{ "ethernet-segment/df-election/preference", SVC_Z },
 
 	/* a tenant, and its IP-VRF in a domain */
 	{ "l3vpn/evpn/rt2-irb-model/send", SVC_B },

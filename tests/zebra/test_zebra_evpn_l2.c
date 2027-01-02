@@ -52,6 +52,7 @@
 #include "zebra/zebra_evpn.h"
 #include "zebra/zebra_evpn_adapter.h"
 #include "zebra/zebra_evpn_domain.h"
+#include "zebra/zebra_evpn_es_conf.h"
 #include "zebra/zebra_evpn_fdb_wire.h"
 #include "zebra/zebra_evpn_mh.h"
 #include "zebra/zebra_l2.h"
@@ -1664,7 +1665,7 @@ static void order_segment_rows(void)
 	zebra_vxlan_if_add(vx);
 	set_up(bond, true);
 	zebra_evpn_if_init(zif);
-	zebra_evpn_es_type0_esi_update(zif, &esi);
+	zebra_evpn_es_attach(zif, &esi, EVPN_MH_DF_PREF_DEFAULT);
 	event_cancel(&zif->es_info.es->df_delay_timer);
 	declare(BD("bd1", "101"));
 	kernel_reads_end();
@@ -1759,7 +1760,7 @@ static void base_address_rows(void)
 		vxlan_from("vx101", 101, 11, NULL);
 	zif->zif_type = ZEBRA_IF_BOND;
 	zebra_evpn_if_init(zif);
-	zebra_evpn_es_type0_esi_update(zif, &esi);
+	zebra_evpn_es_attach(zif, &esi, EVPN_MH_DF_PREF_DEFAULT);
 	event_cancel(&zif->es_info.es->df_delay_timer);
 	zebra_evpn_vl_mbr_ref(12, zif);
 	inet_pton(AF_INET, "192.0.2.99", &peer.ipaddr_v4);
@@ -2843,7 +2844,7 @@ static void start_rows(void)
 /* A local segment is the first one while EVPN is off: detection of duplicates is off with it. */
 static void segment_off(const char *when)
 {
-	esi_t esi = { { 0x00, 1, 2, 3, 4, 5, 6, 7, 8, 9 } }, no_esi = {};
+	esi_t esi = { { 0x00, 1, 2, 3, 4, 5, 6, 7, 8, 9 } };
 	struct interface *port = dev_new("es-port", ZEBRA_IF_BOND, VRF_DEFAULT);
 	struct zebra_if *zif = port->info;
 	char name[128];
@@ -2853,10 +2854,10 @@ static void segment_off(const char *when)
 
 	snprintfrr(name, sizeof(name), "off, %s: a segment made", when);
 	check(name, zebra_evpn_mh_do_dup_addr_detect() ? "detects" : "does not", "detects");
-	zebra_evpn_es_type0_esi_update(zif, &esi);
+	zebra_evpn_es_attach(zif, &esi, EVPN_MH_DF_PREF_DEFAULT);
 	snprintfrr(name, sizeof(name), "off, %s: with it nothing detects duplicates", when);
 	check(name, zebra_evpn_mh_do_dup_addr_detect() ? "detects" : "does not", "does not");
-	zebra_evpn_es_type0_esi_update(zif, &no_esi);
+	zebra_evpn_es_detach(zif->es_info.es);
 	snprintfrr(name, sizeof(name), "off, %s: without it they are detected", when);
 	check(name, zebra_evpn_mh_do_dup_addr_detect() ? "detects" : "does not", "detects");
 }
@@ -2870,7 +2871,7 @@ static void segments_end(void)
 
 	set_up(port, true);
 	zebra_evpn_if_init(zif);
-	zebra_evpn_es_type0_esi_update(zif, &esi);
+	zebra_evpn_es_attach(zif, &esi, EVPN_MH_DF_PREF_DEFAULT);
 	zebra_vxlan_cleanup_tables(zebra_vrf_lookup_by_id(U_ID));
 	check("off: a segment stays over the end of another VRF",
 	      zebra_evpn_es_find(&esi) ? "there" : "gone", "there");
@@ -3902,7 +3903,7 @@ static void ep_segment(void)
 	zif->zif_type = ZEBRA_IF_BOND;
 	set_up(bond, true);
 	zebra_evpn_if_init(zif);
-	zebra_evpn_es_type0_esi_update(zif, &esi);
+	zebra_evpn_es_attach(zif, &esi, EVPN_MH_DF_PREF_DEFAULT);
 	ep_es = zif->es_info.es;
 	event_cancel(&ep_es->df_delay_timer);
 	zebra_evpn_vl_mbr_ref(11, zif);
@@ -4202,13 +4203,31 @@ static void check_segment_peers(const char *name, const char *want)
 	check(name, got, want);
 }
 
+/* The segments are configured: that of ep_segment() at its port, another one at bond-new */
+static void segments_configured(void)
+{
+	static const char json[] =
+		"{\"frr-services:services\":{\"ethernet-segment\":["
+		"{\"name\":\"s1\",\"esi\":\"00:01:02:03:04:05:06:07:08:09\",\"interface\":\"host-port\"},"
+		"{\"name\":\"s2\",\"esi\":\"00:09:08:07:06:05:04:03:02:01\",\"interface\":\"bond-new\"}]}}";
+	struct lyd_node *tree = NULL;
+
+	if (lyd_parse_data_mem(ly_native_ctx, json, LYD_JSON, LYD_PARSE_ONLY | LYD_PARSE_STRICT, 0,
+			       &tree) ||
+	    lyd_new_implicit_all(&tree, ly_native_ctx, LYD_IMPLICIT_NO_STATE, NULL)) {
+		printf("cannot parse %s\n", json);
+		exit(1);
+	}
+	zebra_evpn_es_conf_commit(tree);
+	lyd_free_all(tree);
+}
+
 /* The segment's bond is down and gets another name, also one that has a segment of its own */
 static bool rename_to_segment;
 
 static void segment_rename_rows(void)
 {
 	const ifindex_t index = 740;
-	esi_t other = { { 0x00, 9, 8, 7, 6, 5, 4, 3, 2, 1 } };
 	struct link_says says = { .name = "bond-new",
 				  .ifindex = index,
 				  .bond = true,
@@ -4220,16 +4239,15 @@ static void segment_rename_rows(void)
 	declare(BD("bd1", "101"));
 	kernel_reads_end();
 	ep_segment();
+	if (rename_to_segment)
+		segments_configured();
 	bond = ep_es->zif->ifp;
 	zebra_ns_unlink_ifp(bond);
 	if_set_index(bond, index);
 	zebra_ns_link_ifp(zebra_ns_get(), bond);
-	zebra_evpn_es_df_pref_update(ep_es->zif, EVPN_MH_DF_PREF_DEFAULT - 1);
+	zebra_evpn_es_df_pref_update(ep_es, EVPN_MH_DF_PREF_DEFAULT - 1);
 	port_told[0] = '\0';
 	set_up(bond, false);
-	if (rename_to_segment)
-		zebra_evpn_es_type0_esi_update(if_get_by_name("bond-new", VRF_DEFAULT, NULL)->info,
-					       &other);
 	check_port("renamed bond: before", "");
 
 	port_told_of = 0;

@@ -27,10 +27,10 @@ sys.path.append(CWD)
 # pylint: disable=C0413
 from lib import topotest
 from lib.common_config import kill_router_daemons, start_router_daemons
+from lib.evpn_segment import preference_ok
 from lib.topogen import get_topogen
 
 from irb_mh_common import (
-    config,
     ES_IF,
     HM_BOND,
     HM_IP,
@@ -160,13 +160,11 @@ def test_df_swap():
     and keeps resolving hm through its peer."""
     tgen = _tgen()
     leaf1 = tgen.gears["leaf1"]
-    config(leaf1, "configure terminal\ninterface %s\nevpn mh es-df-pref 100\n" % ES_IF)
+    preference_ok(leaf1, ES_IF, 100)
     expect(check_es_both, tgen, "leaf2")
     expect(check_irb, tgen, MODE)
     case_reply_on_peer(tgen, MODE, "leaf1", "ipv4")
-    config(
-        leaf1, "configure terminal\ninterface %s\nevpn mh es-df-pref 50000\n" % ES_IF
-    )
+    preference_ok(leaf1, ES_IF, 50000)
     expect(check_es_both, tgen, "leaf1")
     case_reply_on_peer(tgen, MODE, "leaf2", "ipv6")
     _settled(tgen)

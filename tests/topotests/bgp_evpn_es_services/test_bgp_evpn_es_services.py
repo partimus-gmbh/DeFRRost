@@ -25,17 +25,24 @@ import json
 import os
 import re
 import sys
+import time
 
 import pytest
 from lib import topotest
 from lib.common_config import kill_router_daemons, start_router_daemons
+from lib.evpn_segment import (
+    beside_segments,
+    preference_ok,
+    segment_entry,
+    segment_path,
+)
 from lib.mgmt_edit import (
     config,
     config_loads_ok,
     datastore,
+    edit_ok,
+    edit_refused,
     edits_ok,
-    native_edit_ok,
-    native_edit_refused,
 )
 from lib.topogen import Topogen
 from lib.topotest import write_daemon_file
@@ -49,9 +56,8 @@ LEAVES = ("leaf1", "leaf2", "leaf3")
 LO = {"leaf1": "10.0.0.1", "leaf2": "10.0.0.2", "leaf3": "10.0.0.3"}
 H1 = "10.10.100.11"
 H3 = "10.10.100.13"
-INTERFACES = "/frr-interface:lib"
-FRR_CONF = "/etc/frr/frr.conf"
 SERVICES = "/frr-services:services"
+FRR_CONF = "/etc/frr/frr.conf"
 SYSMAC = "44:38:39:ff:ff:01"
 # type 3: the system MAC and the local discriminator
 A = "03:44:38:39:ff:ff:01:00:00:01"
@@ -153,43 +159,33 @@ def expect(check, what, count=40):
 #
 
 
-def type3(esi):
-    "The evpn-mh container of a type 3 ESI."
-    octets = esi.split(":")
-    return {
-        "type-3": {
-            "system-mac": ":".join(octets[1:7]),
-            "local-discriminator": int("".join(octets[7:]), 16),
-        }
-    }
+def segment_edits(ports):
+    """The edits that give each of ports the segment its value names, None:
+    the entry of the port goes."""
+    return [
+        (
+            ("replace", segment_path(port), segment_entry(port, esi))
+            if esi
+            else ("remove", segment_path(port), None)
+        )
+        for port, esi in ports.items()
+    ]
 
 
-def type0(esi):
-    "The evpn-mh container of an ESI given whole."
-    return {"type-0": {"esi": esi}}
+def entry_of(name, esi):
+    "An entry without an interface."
+    return {"frr-services:ethernet-segment": [{"name": name, "esi": esi}]}
 
 
-def with_segments(leaf, ports, form=type3):
-    """The interfaces of leaf's configuration where each of ports has the
-    segment its value names, None for no line of a segment at all."""
-    running = datastore(leaf, "running", INTERFACES)
-    lib = running.get("frr-interface:lib", {})
-    entries = {e["name"]: e for e in lib.get("interface", [])}
-    for name, esi in ports.items():
-        entry = entries.setdefault(name, {"name": name})
-        zebra = entry.setdefault("frr-zebra:zebra", {})
-        zebra.pop("evpn-mh", None)
-        if esi:
-            zebra["evpn-mh"] = form(esi)
-        elif not zebra:
-            entry.pop("frr-zebra:zebra")
-    lib["interface"] = list(entries.values())
-    return {"frr-interface:lib": lib}
+def configured(leaf):
+    "The entries of the segments of leaf."
+    services = datastore(leaf, "running", SERVICES).get("frr-services:services", {})
+    return services.get("ethernet-segment", [])
 
 
-def configure(leaf, ports, form=type3):
-    "with_segments() in one commit."
-    native_edit_ok(leaf, "replace", INTERFACES, with_segments(leaf, ports, form))
+def configure(leaf, ports):
+    "segment_edits() in one commit."
+    edits_ok(leaf, segment_edits(ports))
 
 
 def lines(leaf, port, *text):
@@ -209,12 +205,7 @@ def has_link(leaf, name):
 def start(tgen):
     "leaf1 with hostbond1 and hostbond2 in br100 and no segment, none at leaf3."
     leaf1 = tgen.gears["leaf1"]
-    running = datastore(leaf1, "running", INTERFACES)
-    mine = [
-        e["name"]
-        for e in running.get("frr-interface:lib", {}).get("interface", [])
-        if "evpn-mh" in e.get("frr-zebra:zebra", {})
-    ]
+    mine = [e["name"] for e in configured(leaf1)]
     if mine:
         configure(leaf1, dict.fromkeys(mine))
     for name in ("hostbond1", "hostbond2", "hostbond3"):
@@ -251,6 +242,23 @@ def segments_are(leaf, want):
 def segment(leaf, esi):
     out = leaf.vtysh_cmd("show evpn es %s json" % esi, isjson=True)
     return out[0] if isinstance(out, list) and out else out or {}
+
+
+def state_is(leaf, esi, name, state):
+    "A check: the entry of esi has the name and the state, in the show and in the model."
+    path = segment_path(name) + "/attachment-state"
+
+    def check():
+        shown = [
+            (e.get("name"), e.get("attachmentState"))
+            for e in leaf.vtysh_cmd("show evpn es json", isjson=True)
+            if e["esi"] == esi
+        ]
+        read = leaf.vtysh_cmd("show mgmt get-data %s exact" % path)
+        good = shown == [(name, state)] and '"%s"' % state in read
+        return None if good else "%s is shown as %s, read as %s" % (name, shown, read)
+
+    return check
 
 
 def routes(tgen, kind):
@@ -353,13 +361,24 @@ def lost(tgen, change, count=200):
 #
 
 
-@pytest.mark.parametrize("form", (type3, type0), ids=("system-mac", "esi"))
-def test_two_bonds_swap_their_segments(tgen, form):
+def swapped(what):
+    "The two entries as they are, but with the values of what swapped."
+    one, two = segment_entry("hostbond1", A), segment_entry("hostbond2", B)
+    entries = [e["frr-services:ethernet-segment"][0] for e in (one, two)]
+    entries[0][what], entries[1][what] = entries[1][what], entries[0][what]
+    return [
+        ("replace", segment_path(e["name"]), {"frr-services:ethernet-segment": [e]})
+        for e in entries
+    ]
+
+
+@pytest.mark.parametrize("what", ("esi", "interface"))
+def test_two_bonds_swap_their_segments(tgen, what):
     "One commit gives each bond the segment of the other one."
     leaf1 = start(tgen)
-    configure(leaf1, {"hostbond1": A, "hostbond2": B}, form)
+    configure(leaf1, {"hostbond1": A, "hostbond2": B})
     expect(segments_are(leaf1, {A: "hostbond1", B: "hostbond2"}), "both segments")
-    configure(leaf1, {"hostbond1": B, "hostbond2": A}, form)
+    edits_ok(leaf1, swapped(what))
     expect(segments_are(leaf1, {A: "hostbond2", B: "hostbond1"}), "after the swap", 10)
     expect(peer_has(tgen, {A: [100], B: [100]}), "leaf3 after the swap")
 
@@ -377,20 +396,24 @@ def test_segment_moves_to_another_bond(tgen, old, new):
     expect(peer_has(tgen, {A: [100]}), "leaf3 after the move")
 
 
-@pytest.mark.parametrize("form", (type3, type0), ids=("system-mac", "esi"))
-def test_segment_at_two_bonds_is_refused(tgen, form):
-    """hostbond2 gets the segment of hostbond1 too, written the same way or
-    as the whole ESI."""
+@pytest.mark.parametrize("what", ("esi", "interface"))
+def test_two_entries_with_one_segment_or_one_bond_are_refused(tgen, what):
+    "The message names both entries and the value they share."
     leaf1 = start(tgen)
     configure(leaf1, {"hostbond1": A})
-    lib = with_segments(leaf1, {"hostbond2": A}, form)
-    native_edit_refused(
+    entry = segment_entry(
+        "second",
+        A if what == "esi" else B,
+        "hostbond2" if what == "esi" else "hostbond1",
+    )
+    edit_refused(
         leaf1,
         "replace",
-        INTERFACES,
-        lib,
-        "ESI already exists on a different interface",
-        [INTERFACES],
+        segment_path("second"),
+        entry,
+        "Ethernet segments hostbond1 and second have the same %s"
+        % ("ESI " + A if what == "esi" else "interface hostbond1"),
+        SERVICES,
     )
     expect(segments_are(leaf1, {A: "hostbond1"}), "after the refusal")
 
@@ -446,7 +469,7 @@ def test_bypass_and_the_segment(tgen, when):
     try:
         if when == "before":
             lines(leaf1, "hostbond2", "evpn mh bypass")
-        lines(leaf1, "hostbond2", "evpn mh es-id 2", "evpn mh es-sys-mac %s" % SYSMAC)
+        configure(leaf1, {"hostbond2": B})
         expect(segments_are(leaf1, {B: "hostbond2"}), "the segment")
         if when == "after":
             lines(leaf1, "hostbond2", "evpn mh bypass")
@@ -532,6 +555,85 @@ def test_bond_moves_to_another_bridge_and_vrf(tgen):
 
 
 #
+# what an entry says of its segment
+#
+
+
+def test_an_entry_says_why_it_is_not_attached(tgen):
+    """Without an interface, without a device, at a dummy device, at a bond:
+    the entry has its state each time, and leaf3 knows only the last one."""
+    leaf1 = start(tgen)
+    run(leaf1, "ip link del hostbond2")
+    edit_ok(leaf1, "replace", segment_path("seg"), entry_of("seg", B))
+    expect(state_is(leaf1, B, "seg", "no-attachment"), "no interface")
+    edit_ok(leaf1, "replace", segment_path("seg"), segment_entry("seg", B, "hostbond3"))
+    expect(state_is(leaf1, B, "seg", "interface-missing"), "no device")
+    run(leaf1, "ip link add hostbond3 type dummy", "ip link set hostbond3 up")
+    expect(state_is(leaf1, B, "seg", "not-a-bond"), "a dummy device")
+    expect(segments_are(leaf1, {}), "no segment so far")
+    expect(peer_has(tgen, {}), "leaf3 so far")
+    run(leaf1, "ip link del hostbond3")
+    expect(state_is(leaf1, B, "seg", "interface-missing"), "no device again")
+    add_bond(leaf1, "hostbond3", "member2")
+    expect(state_is(leaf1, B, "seg", "attached"), "the bond")
+    expect(peer_has(tgen, {B: [100]}), "leaf3 with the bond")
+
+
+def test_an_entry_gets_another_name(tgen):
+    "The name is of the configuration alone: no route is sent again."
+    leaf1 = start(tgen)
+    configure(leaf1, {"hostbond1": A})
+    expect(peer_has(tgen, {A: [100]}), "the segment")
+    before = ages(tgen)
+    # from here on a route that is sent again has another age
+    expect(
+        lambda: None if time.time() - max(before.values()) > 3 else "too early",
+        "routes that are three seconds old",
+    )
+    edits_ok(
+        leaf1,
+        [
+            ("delete", segment_path("hostbond1"), None),
+            ("replace", segment_path("seg"), segment_entry("seg", A, "hostbond1")),
+        ],
+    )
+    expect(state_is(leaf1, A, "seg", "attached"), "the new name")
+    after = ages(tgen)
+    assert after.keys() == before.keys()
+    assert all(abs(after[k] - before[k]) <= 1 for k in before), (before, after)
+
+
+def test_an_entry_goes(tgen):
+    "The segment goes with its entry, the bond stays an open port."
+    leaf1 = start(tgen)
+    configure(leaf1, {"hostbond1": A, "hostbond2": B})
+    expect(peer_has(tgen, {A: [100], B: [100]}), "both segments")
+    configure(leaf1, {"hostbond2": None})
+    expect(segments_are(leaf1, {A: "hostbond1"}), "one is left")
+    expect(peer_has(tgen, {A: [100]}), "leaf3 has one")
+
+
+def test_a_bond_is_renamed_while_it_is_down(tgen):
+    """The entry names a device: the segment leaves a bond that has another
+    name, and is there again when the bond has its own one."""
+    leaf1 = start(tgen)
+    configure(leaf1, {"hostbond2": B})
+    expect(peer_has(tgen, {B: [100]}), "the segment")
+    for old, new in (("hostbond2", "hostbond3"), ("hostbond3", "hostbond2")):
+        run(
+            leaf1,
+            "ip link set %s down" % old,
+            "ip link set %s name %s" % (old, new),
+            "ip link set %s up" % new,
+        )
+        if new == "hostbond3":
+            expect(state_is(leaf1, B, "hostbond2", "interface-missing"), "renamed")
+            expect(peer_has(tgen, {}), "leaf3 with the other name")
+    expect(segments_are(leaf1, {B: "hostbond2"}), "the first name again")
+    expect(peer_has(tgen, {B: [100]}), "leaf3 with the first name again")
+
+
+#
 # the segment changes while it serves h1
 #
 
@@ -545,15 +647,15 @@ def test_preference_changes_while_the_segment_serves(tgen):
     expect(peer_has(tgen, {A: [100]}), "the segment")
     before = {k: v for k, v in ages(tgen).items() if k[0] == "ead"}
 
-    def change(line, value):
-        lines(leaf1, "hostbond1", line)
+    def change(value, wanted):
+        preference_ok(leaf1, "hostbond1", value)
         expect(
-            lambda: None if preference(tgen, A) == value else preference(tgen, A),
-            "the preference %d" % value,
+            lambda: None if preference(tgen, A) == wanted else preference(tgen, A),
+            "the preference %d" % wanted,
         )
 
-    gone = lost(tgen, lambda: change("evpn mh es-df-pref 50000", 50000))
-    gone += lost(tgen, lambda: change("no evpn mh es-df-pref", 32767))
+    gone = lost(tgen, lambda: change(50000, 50000))
+    gone += lost(tgen, lambda: change(None, 32767))
     after = {k: v for k, v in ages(tgen).items() if k[0] == "ead"}
     assert after.keys() == before.keys()
     # the pings before the first change take two seconds: one sent again is later
@@ -561,19 +663,17 @@ def test_preference_changes_while_the_segment_serves(tgen):
     assert gone <= 2, "h3 lost %d pings to h1" % gone
 
 
-def test_system_mac_changes_while_the_segment_serves(tgen):
-    """leaf1's segment of h1 gets another system MAC and its own one again:
+def test_esi_changes_while_the_segment_serves(tgen):
+    """leaf1's segment of h1 gets another ESI and its own one again:
     leaf3 has the segment of now and no route of the one before."""
     leaf1 = start(tgen)
     configure(leaf1, {"hostbond1": A})
     expect(peer_has(tgen, {A: [100]}), "the segment")
-    for mac, esi in (("44:38:39:ff:ff:09", OTHER_MAC), (SYSMAC, A)):
-        gone = lost(
-            tgen, lambda: lines(leaf1, "hostbond1", "evpn mh es-sys-mac %s" % mac)
-        )
-        topotest.logger.info("system MAC %s: h3 lost %d pings to h1", mac, gone)
-        expect(segments_are(leaf1, {esi: "hostbond1"}), "the system MAC %s" % mac)
-        expect(peer_has(tgen, {esi: [100]}), "leaf3, system MAC %s" % mac)
+    for esi in (OTHER_MAC, A):
+        gone = lost(tgen, lambda: configure(leaf1, {"hostbond1": esi}))
+        topotest.logger.info("ESI %s: h3 lost %d pings to h1", esi, gone)
+        expect(segments_are(leaf1, {esi: "hostbond1"}), "the ESI %s" % esi)
+        expect(peer_has(tgen, {esi: [100]}), "leaf3, ESI %s" % esi)
 
 
 #
@@ -641,7 +741,7 @@ def test_domain_goes_and_comes(tgen):
     services = datastore(leaf1, "running", SERVICES)
     l3vpn = "/frr-vrf:vrf[name='RED']/frr-services:l3vpn"
     red = datastore(leaf1, "running", l3vpn)
-    edits_ok(leaf1, [("delete", l3vpn, None), ("delete", SERVICES, None)])
+    edits_ok(leaf1, [("delete", l3vpn, None), beside_segments(leaf1)])
     try:
         expect(peer_has(tgen, {}), "leaf3 without the domain")
         expect(segments_are(leaf1, {B: "hostbond2"}), "zebra without the domain", 5)
@@ -651,17 +751,17 @@ def test_domain_goes_and_comes(tgen):
 
 
 def test_unknown_line_of_a_segment_in_the_stored_file(tgen):
-    """vtysh names a line of an interface block that no command matches and
-    submits nothing of the file to mgmtd: running is what it was."""
+    """vtysh names a line of an interface block that no command matches, here
+    one of a file that needs its conversion, and submits nothing of the file
+    to mgmtd: running is what it was."""
     leaf1 = start(tgen)
     configure(leaf1, {"hostbond2": B})
-    running = datastore(leaf1, "running", INTERFACES)
+    running = datastore(leaf1, "running", SERVICES)
     leaf1.vtysh_cmd("write memory")
     saved = leaf1.cmd_raises("cat " + FRR_CONF)
-    unknown = "evpn mh no-such-line 1"
-    text = saved.replace(
-        "interface hostbond2\n", "interface hostbond2\n %s\n" % unknown
-    )
+    unknown = "evpn mh es-id 1"
+    delay = "evpn mh startup-delay 0\n"
+    text = saved.replace(delay, delay + "interface hostbond2\n %s\nexit\n!\n" % unknown)
     assert text != saved
     write_daemon_file(leaf1, FRR_CONF, text)
     try:
@@ -671,7 +771,7 @@ def test_unknown_line_of_a_segment_in_the_stored_file(tgen):
     assert status != 0, out + err
     assert unknown in out + err, out + err
     assert "was not submitted" in out + err, out + err
-    assert datastore(leaf1, "running", INTERFACES) == running
+    assert datastore(leaf1, "running", SERVICES) == running
     expect(segments_are(leaf1, {B: "hostbond2"}), "zebra after the refused load", 5)
 
 

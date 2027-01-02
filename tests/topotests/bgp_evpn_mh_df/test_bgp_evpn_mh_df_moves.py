@@ -33,7 +33,8 @@ sys.path.append(CWD)
 
 # pylint: disable=C0413
 from lib import topotest
-from lib.mgmt_edit import config
+from lib.evpn_segment import segment_path
+from lib.mgmt_edit import edit_ok
 from lib.topogen import get_topogen
 from lib.topolog import logger
 
@@ -319,14 +320,16 @@ def test_the_segment_of_a_port_becomes_another():
     "leaf2 is alone in the new segment: the DF, without a node to filter."
     tgen = _whole()
     leaf = tgen.gears["leaf2"]
-    text = "configure terminal\ninterface %s\n evpn mh es-id %d\n"
-    config(leaf, text % (ES_IF, 2))
+    change = {"name": ES_IF, "esi": "03:44:38:39:ff:ff:01:00:00:02"}
+    path = segment_path(ES_IF)
+    edit_ok(leaf, "merge", path, {"frr-services:ethernet-segment": [change]})
     try:
         filters_are(leaf, OF_LONE_DF)
         found = evpn_zebra_es(leaf, "03:44:38:39:ff:ff:01:00:00:02")["bumFilter"]
         assert (found["state"], found["splitHorizonVteps"]) == ("enforced", [])
     finally:
-        config(leaf, text % (ES_IF, 1))
+        change["esi"] = "03:44:38:39:ff:ff:01:00:00:01"
+        edit_ok(leaf, "merge", path, {"frr-services:ethernet-segment": [change]})
     settled(tgen)
     state_is(leaf, ENFORCED)
 

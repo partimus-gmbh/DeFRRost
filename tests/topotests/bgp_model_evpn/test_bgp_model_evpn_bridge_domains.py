@@ -13,7 +13,7 @@ r1's routes are read in r2's EVPN table (by RD) and r1 as a remote VTEP of
 a VNI in r2's zebra. r1 has the tenant RED (VRF RED) with the bridge
 domains bd100, bd200 and bd300 (VNIs 100, 200, 300; br100 to br300 in VRF
 RED, vxlan300 with a multicast group: never an RT-3). h1 sits behind r1's
-br100 on hostbond1, an Ethernet segment (es-id 1).
+br100 on hostbond1, an Ethernet segment.
 
 The tests run in order and each starts from the state the one before left.
 """
@@ -26,8 +26,9 @@ import re
 import pytest
 from lib import topotest
 from lib.evpn import evpn_zebra_replay_ask
+from lib.evpn_segment import no_segment_ok, segment_path
 from lib.mgmt_apply_order import deliver
-from lib.mgmt_edit import config, edit_ok, edits_ok, vrf_edits
+from lib.mgmt_edit import datastore, edit_ok, edits_ok, vrf_edits
 from lib.topogen import Topogen
 
 CWD = os.path.dirname(os.path.realpath(__file__))
@@ -604,12 +605,13 @@ def test_rd_index_of_an_es_fragment(tgen):
         )
         expect(vni_has(r1, 200, inKernel="True", modelReason="none"), "bd200 blocked")
         expect(moved, "the fragment did not give its number to bd200")
-        config(r1, "configure terminal\ninterface hostbond1\nno evpn mh es-id 1\n")
+        segment = datastore(r1, "running", segment_path("hostbond1"))
+        no_segment_ok(r1, "hostbond1")
         expect(
             lambda: es_fragment_rds(r1) or None,
             "the ES fragment outlives its ES",
         )
-        config(r1, "configure terminal\ninterface hostbond1\nevpn mh es-id 1\n")
+        edit_ok(r1, "replace", segment_path("hostbond1"), segment)
         expect(moved, "the ES is not back beside bd200's number")
         expect(rt3_rds(tgen, ["10.0.0.1:100", holder["rd"]]), "bd200 lost its RD at r2")
     finally:

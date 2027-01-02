@@ -77,6 +77,7 @@ from lib.mgmt_edit import (
 from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib.topolog import logger
 from lib import bgp_copies
+from lib.evpn_segment import no_segment_ok, preference_ok, segment_ok, type3
 
 # The spines, leaves and TORs run bgpd --model: BGP and EVPN are the YANG
 # section of their frr.conf. A TOR's VNI 1000 is a bridge domain of the
@@ -720,10 +721,7 @@ def test_evpn_es_attach_adopts_port_macs():
     _, mac = compute_host_ip_mac("hostd11")
     vni = 1000
 
-    dut.vtysh_multicmd(
-        "configure terminal\ninterface hostbond1\nno evpn mh es-id 1\n"
-        "no evpn mh es-sys-mac 44:38:39:ff:ff:01\n"
-    )
+    no_segment_ok(dut, "hostbond1")
     _, result = topotest.run_and_expect(
         partial(check_mac, dut, vni, mac, "local", "", "hostbond1", True, tgen),
         None,
@@ -732,10 +730,7 @@ def test_evpn_es_attach_adopts_port_macs():
     )
     assert result is None, "MAC on the port without ES: %s" % result
 
-    dut.vtysh_multicmd(
-        "configure terminal\ninterface hostbond1\nevpn mh es-id 1\n"
-        "evpn mh es-sys-mac 44:38:39:ff:ff:01\n"
-    )
+    segment_ok(dut, "hostbond1", type3("44:38:39:ff:ff:01", 1))
     _, result = topotest.run_and_expect(
         partial(check_mac, dut, vni, mac, "local", esi, "hostbond1", True, tgen),
         None,
@@ -1100,7 +1095,7 @@ def test_evpn_df():
 
     # change df preference on the nonDF to make it the df
     torm12 = tgen.gears["torm12"]
-    torm12.vtysh_cmd("conf\ninterface %s\nevpn mh es-df-pref %d" % (intf, 60000))
+    preference_ok(torm12, intf, 60000)
     df_node = "torm12"
 
     # re-check roles on rack-1; we should have a new winner
@@ -1305,14 +1300,7 @@ def test_evpn_es_config_without_bridge():
         assertmsg = f'"{dut.name}" bond still has bridge master'
         assert result is None, assertmsg
 
-        dut.vtysh_cmd(
-            f"""
-            conf
-              interface {bond_name}
-                evpn mh es-id 3883244
-                evpn mh es-sys-mac 02:00:5e:9e:e2:0d
-            """
-        )
+        segment_ok(dut, bond_name, type3("02:00:5e:9e:e2:0d", 3883244))
 
         status = dut.check_router_running()
         assertmsg = f"Router {dut.name} has issues after ES config: {status}"
@@ -1320,14 +1308,7 @@ def test_evpn_es_config_without_bridge():
     finally:
         # Restore original bond and EVPN MH config.
         attach_bond_to_bridge(dut, bond_name)
-        dut.vtysh_cmd(
-            f"""
-            conf
-              interface {bond_name}
-                evpn mh es-id 1
-                evpn mh es-sys-mac 44:38:39:ff:ff:01
-            """
-        )
+        segment_ok(dut, bond_name, type3("44:38:39:ff:ff:01", 1))
     bgp_copies.check("test_evpn_es_config_without_bridge")
 
 

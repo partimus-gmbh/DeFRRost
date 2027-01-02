@@ -31,6 +31,7 @@ sys.path.append(os.path.join(CWD, "../"))
 from lib import topotest
 from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib.common_config import shutdown_bringup_interface_in_kernel
+from lib.evpn_segment import no_segment_ok, segment_ok
 from lib.mgmt_edit import config_loads_ok, edit_ok
 
 # The routers run bgpd --model: BGP and EVPN are the YANG section of their
@@ -359,10 +360,7 @@ def test_es_route_of_another_router_after_the_local_es_goes():
     tor1.run("ip link set dev es2port master hostbond2")
     tor1.run("ip link set dev es2port up")
     tor1.run("ip link set dev hostbond2 up")
-    tor1.vtysh_multicmd(
-        "configure terminal\ninterface hostbond2\nevpn mh es-id 2\n"
-        "evpn mh es-sys-mac %s\n" % ES2_SYS_MAC
-    )
+    segment_ok(tor1, "hostbond2", ES2_ESI)
     _expect(lambda: _es_up(tor1, ES2_ESI), True, "tor1: ES 2 is not up")
     originator = _es(tor1, ES2_ESI).get("originator_ip")
     assert originator, "tor1: ES 2 has no originating router"
@@ -421,10 +419,7 @@ def test_es_route_of_another_router_after_the_local_es_goes():
         "remove",
         DEFAULT_BGP + "/neighbor[address='%s']" % INJ_IP,
     )
-    tor1.vtysh_multicmd(
-        "configure terminal\ninterface hostbond2\nno evpn mh es-id 2\n"
-        "no evpn mh es-sys-mac %s\n" % ES2_SYS_MAC
-    )
+    no_segment_ok(tor1, "hostbond2")
     tor1.run("ip link del dev hostbond2")
     tor1.run("ip link del dev es2port")
 
