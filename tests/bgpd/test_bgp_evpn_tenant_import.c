@@ -61,6 +61,7 @@
 #include "bgpd/bgp_encap_types.h"
 #include "bgpd/bgp_evpn.h"
 #include "bgpd/bgp_evpn_cfg.h"
+#include "bgpd/bgp_evpn_import_pass.h"
 #include "bgpd/bgp_evpn_mh.h"
 #include "bgpd/bgp_evpn_private.h"
 #include "bgpd/bgp_label.h"
@@ -686,17 +687,13 @@ static void red_asks_again(void)
 static void nexthop_set(const struct route *r, bool up)
 {
 	struct bgp_path_info *pi = received(r);
-	const struct prefix *p;
 
 	given("a received route whose next hop changes", !!pi);
-	p = bgp_dest_get_prefix(pi->net);
-	if (up) {
+	if (up)
 		bgp_path_info_set_flag(pi->net, pi, BGP_PATH_VALID);
-		bgp_evpn_import_route(base, AFI_L2VPN, SAFI_EVPN, p, pi);
-	} else {
+	else
 		bgp_path_info_unset_flag(pi->net, pi, BGP_PATH_VALID);
-		bgp_evpn_unimport_route(base, AFI_L2VPN, SAFI_EVPN, p, pi);
-	}
+	bgp_evpn_import_pass(pi, EVPN_IMPORT_UPDATE, evpn_import_everywhere);
 }
 
 /* The import route target of RED: the committed one, or one that no route has. */
@@ -2234,8 +2231,9 @@ static void segment_zero_cases(void)
 }
 
 /*
- * RED's L3VNI ends while copies that the walk over the routes does not find have the
- * segment's next hop: their routes are hidden from that walk by hand. zebra is told the end
+ * RED's L3VNI ends while copies that the walk over the routes does not end have the
+ * segment's next hop: their routes are hidden from that walk by hand, as ones that no
+ * neighbor sent. zebra is told the end
  * of the next hop all the same, nothing of it while there is no L3VNI, and the next hop
  * again with each add of the L3VNI: zebra can have lost it before that.
  */
@@ -2254,8 +2252,7 @@ static void segment_left_over_cases(const esi_t *esi, bool v6)
 	receive(&second);
 	drain_all();
 	given("zebra has the next hop", told_neighbors == 1);
-	UNSET_FLAG(received(&r)->flags_w, BGP_PATH_VALID);
-	UNSET_FLAG(received(&second)->flags_w, BGP_PATH_VALID);
+	received(&r)->sub_type = received(&second)->sub_type = BGP_ROUTE_STATIC;
 	bgp_model_evpn_l3vni_del(l3_name("RED", L3VNI), RED_ID);
 	snprintfrr(name, sizeof(name), "a next hop a copy still has, %s: zebra is told its end",
 		   family);
@@ -2270,8 +2267,7 @@ static void segment_left_over_cases(const esi_t *esi, bool v6)
 		   family);
 	check(name, !told_neighbors);
 	told_neighbors = 0;
-	SET_FLAG(received(&r)->flags_w, BGP_PATH_VALID);
-	SET_FLAG(received(&second)->flags_w, BGP_PATH_VALID);
+	received(&r)->sub_type = received(&second)->sub_type = BGP_ROUTE_NORMAL;
 	l3vni_add(L3VNI, RED_ID);
 	drain_all();
 	snprintfrr(name, sizeof(name), "a next hop a copy still has, %s: it is told again", family);

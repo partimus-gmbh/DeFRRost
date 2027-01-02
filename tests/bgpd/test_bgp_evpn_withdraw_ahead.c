@@ -40,6 +40,7 @@
 #include "bgpd/bgp_attr_evpn.h"
 #include "bgpd/bgp_ecommunity.h"
 #include "bgpd/bgp_evpn.h"
+#include "bgpd/bgp_evpn_import_pass.h"
 #include "bgpd/bgp_evpn_mh.h"
 #include "bgpd/bgp_evpn_private.h"
 #include "bgpd/bgp_model_evpn.h"
@@ -507,7 +508,7 @@ static void loses_its_next_hop(const struct route *r)
 	struct bgp_path_info *pi = global_path(r, &dest);
 
 	bgp_path_info_unset_flag(dest, pi, BGP_PATH_VALID);
-	bgp_evpn_unimport_route(base, AFI_L2VPN, SAFI_EVPN, bgp_dest_get_prefix(dest), pi);
+	bgp_evpn_import_pass(pi, EVPN_IMPORT_END, evpn_import_everywhere);
 }
 
 static void one_more_target(const struct route *r)

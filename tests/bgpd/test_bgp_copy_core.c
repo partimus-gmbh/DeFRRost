@@ -33,6 +33,7 @@
 #include "bgpd/bgpd.h"
 #include "bgpd/bgp_copy.h"
 #include "bgpd/bgp_memory.h"
+#include "bgpd/bgp_path.h"
 #include "bgpd/bgp_route.h"
 
 /* Satisfy link requirements from including bgpd.h */
@@ -139,6 +140,8 @@ static struct bgp_path_info *path_new(bool copy)
 		pi->extra = XCALLOC(MTYPE_BGP_ROUTE_EXTRA, sizeof(*pi->extra));
 		pi->extra->vrfleak = XCALLOC(MTYPE_BGP_ROUTE_EXTRA_VRFLEAK,
 					     sizeof(*pi->extra->vrfleak));
+	} else {
+		bgp_path_info_flags_init(pi, BGP_PATH_VALID);
 	}
 	return pi;
 }

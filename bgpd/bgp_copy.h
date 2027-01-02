@@ -180,7 +180,8 @@ struct bgp_copy_audit {
 	uint32_t orphans;	    /* B: a reference whose link is on no record */
 	uint32_t kind_table;	    /* B: a link's kind its copy's table cannot hold */
 	uint32_t path_record;	    /* B: a path's copies names a record of another source */
-	uint32_t import_twice;	    /* B: a second live VRF import of a source in a table */
+	uint32_t import_twice;	    /* B: a second live import of a source in a destination */
+	uint32_t import_invalid;    /* B: a live EVPN import of a removed or invalid route */
 	uint32_t type5_sourceless;  /* B: a live IP prefix route whose source is gone */
 	uint32_t type5_unsourced;   /* B: a live one without a path that nothing publishes */
 	uint32_t type5_not_as_due;  /* a source whose IP prefix route is not the due one */

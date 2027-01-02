@@ -71,6 +71,7 @@
 #include "bgpd/bgp_encap_types.h"
 #include "bgpd/bgp_evpn.h"
 #include "bgpd/bgp_evpn_hold.h"
+#include "bgpd/bgp_evpn_import_pass.h"
 #include "bgpd/bgp_evpn_mh.h"
 #include "bgpd/bgp_evpn_private.h"
 #include "bgpd/bgp_evpn_vrf_import.h"
@@ -1010,18 +1011,11 @@ static void told_of_bgpd(struct told *sum)
 /* Next hop tracking acts on a path whose next hop goes or comes back. */
 static void path_reachable_set(struct bgp_path_info *pi, bool up)
 {
-	const struct prefix *p = bgp_dest_get_prefix(pi->net);
-
 	if (up)
 		bgp_path_info_set_flag(pi->net, pi, BGP_PATH_VALID);
 	else
 		bgp_path_info_unset_flag(pi->net, pi, BGP_PATH_VALID);
-	if (bgp_evpn_is_prefix_nht_supported(p)) {
-		if (up)
-			bgp_evpn_import_route(base, AFI_L2VPN, SAFI_EVPN, p, pi);
-		else
-			bgp_evpn_unimport_route(base, AFI_L2VPN, SAFI_EVPN, p, pi);
-	}
+	bgp_evpn_import_pass(pi, EVPN_IMPORT_UPDATE, evpn_import_everywhere);
 	bgp_process(base, pi->net, pi, AFI_L2VPN, SAFI_EVPN);
 }
 
