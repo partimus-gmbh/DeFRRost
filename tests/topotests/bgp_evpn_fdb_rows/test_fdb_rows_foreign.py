@@ -28,13 +28,28 @@ from fdb_rows_cases import (  # noqa: E402, F401
     test_the_configuration_loads,
     tgen,
 )
-from fdb_rows_common import LO, expect, remote_rows, rows_are, run, speak  # noqa: E402
+from fdb_rows_common import (  # noqa: E402
+    LO,
+    expect,
+    remote_rows,
+    rows_are,
+    run,
+    source,
+    speak,
+)
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.evpn, pytest.mark.mgmtd]
 
 MODE = "own"
 BRIDGE = "bridge fdb del %s dev vxlan100 vlan 10 master"
-DEVICE = "bridge fdb del %s dev vxlan100 self"
+# SOURCE is what the device's rows have to say about the VNI
+DEVICE = "bridge fdb del %s dev vxlan100 self SOURCE"
+
+
+def disturb(leaf1, mac, device, *commands):
+    "Another program runs these commands for the rows of mac."
+    there = source(leaf1, device, 100).strip()
+    run(leaf1, *[command.replace("SOURCE", there) % mac for command in commands])
 
 
 @pytest.mark.parametrize(
@@ -45,7 +60,9 @@ DEVICE = "bridge fdb del %s dev vxlan100 self"
         ("00:00:5e:00:53:23", (BRIDGE, DEVICE)),
         (
             "00:00:5e:00:53:24",
-            ("bridge fdb replace %s dev vxlan100 dst 10.0.0.3 self extern_learn",),
+            (
+                "bridge fdb replace %s dev vxlan100 dst 10.0.0.3 self SOURCE extern_learn",
+            ),
         ),
         (
             "00:00:5e:00:53:25",
@@ -59,7 +76,7 @@ def test_a_vteps_host(leaves, device, mac, commands):
     leaf1, leaf2, _ = leaves
     speak(leaf2, mac)
     behind(leaf1, mac, 100, device, leaf2)
-    run(leaf1, *[command % mac for command in commands])
+    disturb(leaf1, mac, device, *commands)
     expect(
         rows_are(leaf1, mac, 100, device, remote_rows(device, LO["leaf2"])),
         "the rows of %s" % mac,
@@ -73,7 +90,7 @@ def test_a_segments_host(leaves, device):
     mac = "00:00:5e:00:53:26"
     speak(leaf2, mac, port="es2")
     behind_segment(leaf1, mac, 100, device)
-    run(leaf1, BRIDGE % mac, DEVICE % mac)
+    disturb(leaf1, mac, device, BRIDGE, DEVICE)
     behind_segment(leaf1, mac, 100, device)
 
 

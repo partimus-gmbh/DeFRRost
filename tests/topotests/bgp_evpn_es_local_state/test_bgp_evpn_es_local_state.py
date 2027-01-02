@@ -35,7 +35,7 @@ import time
 
 import pytest
 from lib import topotest
-from lib.evpn_segment import no_segment_ok, segment_ok
+from lib.evpn_segment import add_segment_bridge, no_segment_ok, segment_ok
 from lib.mgmt_edit import config, config_loads_ok, edit_ok
 from lib.topogen import Topogen
 
@@ -73,8 +73,8 @@ def build_topo(tgen):
     tgen.add_link(tgen.gears["ce"], tgen.gears["leaf3"])
 
 
-def add_vni(leaf, vni, address=None):
-    "The VXLAN device vxlan<vni> in the bridge br<vni> of RED, address on the bridge."
+def add_vni(leaf, vni):
+    "The VXLAN device vxlan<vni> in the bridge br<vni> of RED."
     for command in (
         "ip link add br%d type bridge" % vni,
         "ip link set br%d master RED" % vni,
@@ -85,8 +85,6 @@ def add_vni(leaf, vni, address=None):
         "ip link set vxlan%d up" % vni,
     ):
         leaf.cmd_raises(command)
-    if address:
-        leaf.cmd_raises("ip addr add %s dev br%d" % (address, vni))
 
 
 def add_segment_port(leaf):
@@ -94,11 +92,11 @@ def add_segment_port(leaf):
     port = leaf.name + "-eth1"
     for command in (
         # h1's MAC stays in the bridge for the whole module: 3600 s
-        "ip link set br100 type bridge ageing_time 360000",
+        "ip link set vb100 type bridge ageing_time 360000",
         "ip link add hostbond1 type bond mode active-backup",
         "ip link set %s down" % port,
         "ip link set %s master hostbond1" % port,
-        "ip link set hostbond1 master br100",
+        "ip link set hostbond1 master vb100",
         "ip link set hostbond1 up",
         "ip link set %s up" % port,
     ):
@@ -117,7 +115,8 @@ def tgen(request):
         leaf.cmd_raises("ip link add RED type vrf table 10")
         leaf.cmd_raises("ip link set RED up")
         add_vni(leaf, 4001)
-        add_vni(leaf, 100, GW[name] + "/24")
+        add_segment_bridge(leaf, 100, LO[name], "RED")
+        leaf.cmd_raises("ip addr add %s/24 dev br100" % GW[name])
         if name == "leaf3":
             leaf.cmd_raises("ip link set leaf3-eth1 master RED")
         else:

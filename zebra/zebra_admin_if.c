@@ -1,0 +1,360 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+/*
+ * The administrative state of a link in the kernel: the one writer of it
+ *
+ * Copyright (c) 2026 Robin Christ for partimus GmbH
+ */
+
+#include <zebra.h>
+
+#include <linux/if.h>
+#include <linux/if_link.h>
+#include <linux/rtnetlink.h>
+
+#include "json.h"
+#include "monotime.h"
+#include "vty.h"
+#include "lib/netlink_parser.h"
+
+#include "zebra/debug.h"
+#include "zebra/interface.h"
+#include "zebra/kernel_netlink.h"
+#include "zebra/zebra_admin_if.h"
+#include "zebra/zebra_evpn_mh.h"
+#include "zebra/zebra_ns.h"
+#include "zebra/zebra_router.h"
+
+/* The mark: a second name of the device. ip link shows it as an altname. */
+#define ADMIN_MARK "frr-held-"
+
+static bool admin_started;
+
+struct admin_link {
+	const struct interface *ifp;
+	struct zebra_admin_reading reading;
+};
+
+struct admin_msg {
+	struct nlmsghdr n;
+	struct ifinfomsg ifi;
+	char buf[256];
+};
+
+static int64_t admin_now(void)
+{
+	struct timeval tv;
+
+	monotime(&tv);
+	return (int64_t)tv.tv_sec * 1000 + tv.tv_usec / 1000;
+}
+
+/* 0, or the errno. */
+static int admin_talk(const struct interface *ifp, struct admin_msg *msg, uint16_t type,
+		      netlink_parse_filter_t filter, void *arg)
+{
+	struct zebra_ns *zns = zebra_ns_get();
+	int err = 0;
+
+	if (zns->netlink_cmd.sock < 0)
+		return ENOTCONN;
+	msg->n.nlmsg_type = type;
+	msg->n.nlmsg_flags |= NLM_F_REQUEST;
+	msg->n.nlmsg_pid = zns->netlink_cmd.snl.nl_pid;
+	msg->ifi.ifi_index = ifp->ifindex;
+	if (netlink_talk(filter, &msg->n, NETLINK_EXPECT_ONE, &zns->netlink_cmd, zns, false, arg,
+			 &err) < 0 ||
+	    err)
+		return err ? abs(err) : EIO;
+	return 0;
+}
+
+static void admin_mark_name(const struct interface *ifp, char *name, size_t size)
+{
+	snprintfrr(name, size, ADMIN_MARK "%d", ifp->ifindex);
+}
+
+/* A name like it with another number is somebody else's. */
+static bool admin_read_mark(const struct interface *ifp, struct rtattr *names)
+{
+	char mark[ALTIFNAMSIZ];
+	struct rtattr *a = RTA_DATA(names);
+	int len = RTA_PAYLOAD(names);
+
+	admin_mark_name(ifp, mark, sizeof(mark));
+	for (; RTA_OK(a, len); a = RTA_NEXT(a, len)) {
+		if ((a->rta_type & NLA_TYPE_MASK) == IFLA_ALT_IFNAME &&
+		    RTA_PAYLOAD(a) == strlen(mark) + 1 &&
+		    !memcmp(RTA_DATA(a), mark, strlen(mark) + 1))
+			return true;
+	}
+	return false;
+}
+
+/*
+ * zebra has the link in the bond or the bridge that the kernel has it in. For as
+ * long as it has not, a message is on its way, or the bond is not read yet.
+ */
+static bool admin_read_placed(const struct interface *ifp, struct rtattr *const *tb)
+{
+	const struct zebra_if *zif = ifp->info;
+	const struct interface *bond_if = zif->bondslave_info.bond_if;
+	ifindex_t bond = IFINDEX_INTERNAL, bridge = IFINDEX_INTERNAL;
+	struct rtattr *info[IFLA_INFO_MAX + 1] = {};
+	const char *kind;
+
+	if (tb[IFLA_LINKINFO])
+		netlink_parse_rtattr_nested(info, IFLA_INFO_MAX, tb[IFLA_LINKINFO]);
+	if (tb[IFLA_MASTER] && info[IFLA_INFO_SLAVE_KIND]) {
+		kind = RTA_DATA(info[IFLA_INFO_SLAVE_KIND]);
+		if (!strcmp(kind, "bond"))
+			bond = *(uint32_t *)RTA_DATA(tb[IFLA_MASTER]);
+		else if (!strcmp(kind, "bridge"))
+			bridge = *(uint32_t *)RTA_DATA(tb[IFLA_MASTER]);
+	}
+	return bond == (bond_if ? bond_if->ifindex : IFINDEX_INTERNAL) &&
+	       bridge == zif->brslave_info.bridge_ifindex;
+}
+
+static int admin_look_answer(struct nlmsghdr *h, int startup, void *arg)
+{
+	struct admin_link *link = arg;
+	struct ifinfomsg *ifi = NLMSG_DATA(h);
+	struct rtattr *tb[IFLA_MAX + 1];
+	int len = h->nlmsg_len - NLMSG_LENGTH(sizeof(*ifi));
+
+	if (h->nlmsg_type != RTM_NEWLINK || len < 0 || ifi->ifi_index != link->ifp->ifindex)
+		return 0;
+	netlink_parse_rtattr(tb, IFLA_MAX, IFLA_RTA(ifi), len);
+	link->reading.ok = true;
+	link->reading.up = !!(ifi->ifi_flags & IFF_UP);
+	link->reading.mark = tb[IFLA_PROP_LIST] && admin_read_mark(link->ifp, tb[IFLA_PROP_LIST]);
+	link->reading.placed = admin_read_placed(link->ifp, tb);
+	return 0;
+}
+
+static struct zebra_admin_reading admin_look(const struct interface *ifp)
+{
+	struct admin_link link = { .ifp = ifp };
+	struct admin_msg msg = { .n.nlmsg_len = NLMSG_LENGTH(sizeof(struct ifinfomsg)) };
+
+	if (admin_talk(ifp, &msg, RTM_GETLINK, admin_look_answer, &link))
+		link.reading.ok = false;
+	return link.reading;
+}
+
+static int admin_write_mark(const struct interface *ifp, bool on, const char *name)
+{
+	struct admin_msg msg = { .n.nlmsg_len = NLMSG_LENGTH(sizeof(struct ifinfomsg)) };
+	struct rtattr *names;
+
+	msg.n.nlmsg_flags = NLM_F_ACK | (on ? NLM_F_CREATE | NLM_F_EXCL | NLM_F_APPEND : 0);
+	names = nl_attr_nest(&msg.n, sizeof(msg), IFLA_PROP_LIST | NLA_F_NESTED);
+	if (!names || !nl_attr_put(&msg.n, sizeof(msg), IFLA_ALT_IFNAME, name, strlen(name) + 1))
+		return EMSGSIZE;
+	nl_attr_nest_end(&msg.n, names);
+	return admin_talk(ifp, &msg, on ? RTM_NEWLINKPROP : RTM_DELLINKPROP, netlink_talk_filter,
+			  NULL);
+}
+
+/* The one flag alone: what zebra has of the others can be old. */
+static int admin_write_link(const struct interface *ifp, bool up)
+{
+	struct admin_msg msg = {
+		.n.nlmsg_len = NLMSG_LENGTH(sizeof(struct ifinfomsg)),
+		.n.nlmsg_flags = NLM_F_ACK,
+		.ifi.ifi_flags = up ? IFF_UP : 0,
+		.ifi.ifi_change = IFF_UP,
+	};
+
+	return admin_talk(ifp, &msg, RTM_SETLINK, netlink_talk_filter, NULL);
+}
+
+static const char *admin_op_str(enum zebra_admin_op op)
+{
+	switch (op) {
+	case ZEBRA_ADMIN_MARK:
+		return "mark the link as held";
+	case ZEBRA_ADMIN_UNMARK:
+		return "take the mark off the link";
+	case ZEBRA_ADMIN_DOWN:
+		return "set the link down";
+	case ZEBRA_ADMIN_UP:
+		return "set the link up";
+	case ZEBRA_ADMIN_NOTHING:
+	case ZEBRA_ADMIN_LOOK:
+		break;
+	}
+	return "do nothing";
+}
+
+static int admin_write(const struct interface *ifp, enum zebra_admin_op op)
+{
+	const struct zebra_if *zif = ifp->info;
+	char name[ALTIFNAMSIZ];
+	int err;
+
+	if (op == ZEBRA_ADMIN_MARK || op == ZEBRA_ADMIN_UNMARK) {
+		admin_mark_name(ifp, name, sizeof(name));
+		err = admin_write_mark(ifp, op == ZEBRA_ADMIN_MARK, name);
+	} else {
+		err = admin_write_link(ifp, op == ZEBRA_ADMIN_UP);
+	}
+	/* a try that fails again says no more than the one before */
+	if (err && err != zif->admin.error)
+		zlog_warn("interface %s(%u): cannot %s: %s", ifp->name, ifp->ifindex,
+			  admin_op_str(op), safe_strerror(err));
+	else if (IS_ZEBRA_DEBUG_KERNEL)
+		zlog_debug("interface %s(%u): %s: %s", ifp->name, ifp->ifindex, admin_op_str(op),
+			   err ? safe_strerror(err) : "done");
+	return err;
+}
+
+static void admin_event(struct interface *ifp, const struct zebra_admin_event *event);
+
+static void admin_timer(struct event *t)
+{
+	const struct zebra_admin_event ev = { .type = ZEBRA_ADMIN_EV_TIMER };
+
+	admin_event(EVENT_ARG(t), &ev);
+}
+
+/* A port of a segment can have to stay down, and zebra may not know that yet. */
+static bool admin_open_question(struct interface *ifp, enum zebra_admin_event_type type)
+{
+	if (!IS_ZEBRA_IF_BOND_SLAVE(ifp) || type == ZEBRA_ADMIN_EV_LEFT)
+		return false;
+	return !admin_started || zebra_router_in_shutdown() || zebra_evpn_mh_member_unjudged(ifp);
+}
+
+/* One event of ifp's record: what follows from it is carried out. */
+static void admin_event(struct interface *ifp, const struct zebra_admin_event *event)
+{
+	struct zebra_if *zif = ifp->info;
+	const struct zebra_admin_env env = {
+		.device = ifp->ifindex != IFINDEX_INTERNAL,
+		.open_question = admin_open_question(ifp, event->type),
+	};
+	struct zebra_admin_event ev = *event;
+	enum zebra_admin_op op;
+	int64_t now;
+
+	while ((op = zebra_admin_step(&zif->admin, &ev, &env, admin_now())) != ZEBRA_ADMIN_NOTHING) {
+		if (op == ZEBRA_ADMIN_LOOK) {
+			ev = (struct zebra_admin_event){ .type = ZEBRA_ADMIN_EV_READING,
+							 .reading = admin_look(ifp) };
+		} else {
+			ev = (struct zebra_admin_event){ .type = ZEBRA_ADMIN_EV_DONE,
+							 .error = admin_write(ifp, op) };
+		}
+	}
+
+	event_cancel(&zif->admin_timer);
+	now = admin_now();
+	if (zif->admin.timer_at)
+		event_add_timer_msec(zrouter.master, admin_timer, ifp,
+				     MAX(zif->admin.timer_at - now, 0), &zif->admin_timer);
+}
+
+void zebra_if_admin_event(struct interface *ifp, enum zebra_admin_event_type type)
+{
+	const struct zebra_admin_event ev = { .type = type };
+
+	/* every link is looked at when the start is over */
+	if (type != ZEBRA_ADMIN_EV_FOUND || admin_started)
+		admin_event(ifp, &ev);
+}
+
+static const char *admin_reason_str(enum zebra_admin_reason reason)
+{
+	switch (reason) {
+	case ZEBRA_ADMIN_OPERATOR:
+		return "shutdown";
+	case ZEBRA_ADMIN_UNCOVERED:
+		return "evpn-segment-not-covered";
+	case ZEBRA_ADMIN_START_DELAY:
+		return "startup-delay";
+	case ZEBRA_ADMIN_UPLINKS:
+		return "uplinks-down";
+	case ZEBRA_ADMIN_REASONS:
+		break;
+	}
+	return "unknown";
+}
+
+void zebra_if_admin_want(struct interface *ifp, enum zebra_admin_reason reason, bool on)
+{
+	const struct zebra_admin_event ev = { .type = ZEBRA_ADMIN_EV_WANT,
+					      .reason = reason,
+					      .on = on };
+	const struct zebra_if *zif = ifp->info;
+	bool before = zebra_admin_holds(&zif->admin);
+
+	admin_event(ifp, &ev);
+	if (before != zebra_admin_holds(&zif->admin))
+		zlog_info("interface %s(%u): the link is %s (%s)", ifp->name, ifp->ifindex,
+			  before ? "not held down any more" : "held down",
+			  admin_reason_str(reason));
+}
+
+void zebra_if_admin_raise(struct interface *ifp)
+{
+	const struct zebra_if *zif = ifp->info;
+
+	if (zif->shutdown != IF_ZEBRA_DATA_ON)
+		zebra_if_admin_want(ifp, ZEBRA_ADMIN_OPERATOR, false);
+}
+
+static int admin_found(struct interface *ifp, void *arg)
+{
+	if (ifp->info)
+		zebra_if_admin_event(ifp, ZEBRA_ADMIN_EV_FOUND);
+	return ZNS_WALK_CONTINUE;
+}
+
+void zebra_if_admin_start(void)
+{
+	admin_started = true;
+	zebra_ns_ifp_walk_all(admin_found, NULL);
+}
+
+void zebra_if_admin_fini(struct interface *ifp)
+{
+	struct zebra_if *zif = ifp->info;
+
+	event_cancel(&zif->admin_timer);
+}
+
+void zebra_if_admin_show(struct vty *vty, const struct interface *ifp)
+{
+	const struct zebra_if *zif = ifp->info;
+	const char *sep = "";
+
+	if (!zebra_admin_holds(&zif->admin))
+		return;
+	vty_out(vty, "  link held down: ");
+	for (enum zebra_admin_reason r = 0; r < ZEBRA_ADMIN_REASONS; r++) {
+		if (!CHECK_FLAG(zif->admin.reasons, ZEBRA_ADMIN_BIT(r)))
+			continue;
+		vty_out(vty, "%s%s", sep, admin_reason_str(r));
+		sep = ", ";
+	}
+	if (zif->admin.error)
+		vty_out(vty, " (last write failed: %s)", safe_strerror(zif->admin.error));
+	vty_out(vty, "\n");
+}
+
+void zebra_if_admin_show_json(struct json_object *json, const struct interface *ifp)
+{
+	const struct zebra_if *zif = ifp->info;
+	struct json_object *reasons;
+
+	if (!zebra_admin_holds(&zif->admin))
+		return;
+	reasons = json_object_new_array();
+	for (enum zebra_admin_reason r = 0; r < ZEBRA_ADMIN_REASONS; r++)
+		if (CHECK_FLAG(zif->admin.reasons, ZEBRA_ADMIN_BIT(r)))
+			json_object_array_add(reasons, json_object_new_string(admin_reason_str(r)));
+	json_object_object_add(json, "linkHeldDown", reasons);
+	if (zif->admin.error)
+		json_object_string_add(json, "linkHeldDownError", safe_strerror(zif->admin.error));
+}

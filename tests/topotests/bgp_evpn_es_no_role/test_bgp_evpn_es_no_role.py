@@ -35,7 +35,7 @@ import os
 import pytest
 from lib import topotest
 from lib.common_config import kill_router_daemons, start_router_daemons
-from lib.evpn_segment import no_segment_ok, segment_ok
+from lib.evpn_segment import add_segment_bridge, no_segment_ok, segment_ok
 from lib.mgmt_edit import edits_ok, typed_merge, vrf_edits, vrf_xpath
 from lib.topogen import Topogen
 
@@ -70,7 +70,7 @@ def port_into_bond(pe1):
 
 def bond_made(pe1):
     pe1.cmd_raises("ip link add hostbond1 type bond mode active-backup")
-    pe1.cmd_raises("ip link set hostbond1 master br100")
+    pe1.cmd_raises("ip link set hostbond1 master vb100")
     pe1.cmd_raises("ip link set hostbond1 up")
     port_into_bond(pe1)
 
@@ -87,14 +87,7 @@ def tgen(request):
         pe.cmd_raises("ip link add %s type vrf table 1001" % UNDER)
         pe.cmd_raises("ip link set %s up" % UNDER)
         pe.cmd_raises("ip link set %s-eth0 master %s" % (name, UNDER))
-        pe.cmd_raises("ip link add br100 type bridge")
-        pe.cmd_raises("ip link set br100 up")
-        pe.cmd_raises(
-            "ip link add vxlan100 type vxlan id 100 dstport 4789 local %s nolearning"
-            % VTEP[name]
-        )
-        pe.cmd_raises("ip link set vxlan100 master br100 addrgenmode none")
-        pe.cmd_raises("ip link set vxlan100 up")
+        add_segment_bridge(pe, 100, VTEP[name])
     # no host is behind the segment, its port only has a carrier
     tgen.gears["pe1"].cmd_raises("ip link add port1 type dummy")
     bond_made(tgen.gears["pe1"])

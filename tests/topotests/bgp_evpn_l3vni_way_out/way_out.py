@@ -32,6 +32,7 @@ import os
 
 from lib import topotest
 from lib.common_config import kill_router_daemons, start_router_daemons
+from lib.evpn_segment import add_segment_bridge
 from lib.mgmt_edit import config_loads_ok
 from lib.topogen import Topogen
 from lib.topolog import logger
@@ -87,9 +88,7 @@ def tenant(leaf, vrf):
 def bridge(leaf, name, vrf=None, up=True):
     "a bridge without VLAN filtering whose MAC does not follow its ports"
     mac = "02:00:00:0%d:%s" % (number(leaf), "50:0%s" % name[-1])
-    if name == "br100":
-        mac = "02:00:00:0%d:01:00" % number(leaf)
-    elif name == "br6000":
+    if name == "br6000":
         mac = "02:00:00:0%d:60:00" % number(leaf)
     run(
         leaf,
@@ -182,10 +181,11 @@ def devices(leaf, segment=True):
         "sysctl -w net.ipv4.ip_forward=1",
         "sysctl -w net.ipv6.conf.all.forwarding=1",
     )
-    bridge(leaf, "br100", "red")
-    vxlan(leaf, 100, "br100")
+    mac = "02:00:00:0%d:01:00" % number(leaf)
+    add_segment_bridge(leaf, 100, VTEPS[leaf.name], "red", mac=mac)
     run(
         leaf,
+        "ip link set br100 addrgenmode none",
         f"ip address add 10.100.0.{num}/24 dev br100",
         f"ip address add fd00:100::{num}/64 dev br100 nodad",
     )
@@ -200,7 +200,7 @@ def devices(leaf, segment=True):
             f"ip link set {leaf.name}-eth1 down",
             f"ip link set {leaf.name}-eth1 master hostbond1",
             f"ip link set {leaf.name}-eth1 up",
-            "ip link set hostbond1 master br100",
+            "ip link set hostbond1 master vb100",
             "ip link set hostbond1 up",
         )
 

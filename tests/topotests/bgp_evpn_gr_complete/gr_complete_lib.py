@@ -30,8 +30,8 @@ import subprocess
 
 import pytest
 from lib import topotest
-from lib.evpn_segment import segment_ok, type3
-from lib.mgmt_edit import edit_ok, edits_ok
+from lib.evpn_segment import add_segment_bridge, segment_ok, type3
+from lib.mgmt_edit import SERVICES, edit_ok, edits_ok
 from lib.topogen import Topogen
 
 CWD = os.path.dirname(os.path.realpath(__file__))
@@ -486,15 +486,20 @@ def macs_selected(r1, size):
 
 
 def segment(router, on):
-    "router has the Ethernet segment 1 on the bond bond1 of br200, or not."
+    """router has the Ethernet segment 1 on the bond bond1, or not. The segment has
+    a bridge domain of its own, the devices of the others have one VNI each."""
     if not on:
-        router.cmd_raises("ip link del bond1")
-        router.cmd_raises("ip link del port1")
+        for dev in ("bond1", "port1", "vxlan500", "vb500"):
+            router.cmd_raises("ip link del %s" % dev)
+        edit_ok(router, "delete", SERVICES + "/vpls[name='bd500']")
         return
+    add_segment_bridge(router, 500, LO[router.name])
+    domain = {"name": "bd500", "domain": [{"name": "dc", "evpn": {"vni": 500}}]}
+    edit_ok(router, "merge", SERVICES, {"frr-services:services": {"vpls": [domain]}})
     router.cmd_raises("ip link add bond1 type bond mode active-backup miimon 100")
     router.cmd_raises("ip link add port1 type dummy")
     router.cmd_raises("ip link set port1 master bond1")
-    router.cmd_raises("ip link set bond1 master br200")
+    router.cmd_raises("ip link set bond1 master vb500")
     router.cmd_raises("ip link set port1 up")
     router.cmd_raises("ip link set bond1 up")
     segment_ok(router, "bond1", type3(SEGMENT_MAC, 1))

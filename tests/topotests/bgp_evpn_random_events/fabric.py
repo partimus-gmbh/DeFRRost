@@ -10,7 +10,7 @@ Three leaves and a spine that reflects their routes share one underlay
 network. Ten bridge domains bd1 to bd10 (VLAN 11 to 20, VNI 101 to 110) and
 three tenants: red has an L3VNI alone, blue holds bd1 to bd3 with an anycast
 gateway each, green holds bd4 and imports red's routes. leaf1 has one VXLAN
-device for every VNI, leaf2 and leaf3 one per VNI. leaf1 and leaf2 share the
+device for every VNI and leaf2 too, leaf3 one per VNI. leaf1 and leaf2 share the
 Ethernet segment es1. The hosts are macvlan devices of the node "hosts", on
 a trunk to each leaf or on its bond to the segment.
 
@@ -30,6 +30,7 @@ from lib.topolog import logger
 CWD = os.path.dirname(os.path.realpath(__file__))
 LEAVES = ("leaf1", "leaf2", "leaf3")
 SINGLE = "leaf1"
+# zebra holds a segment's port down beside a device for one VNI
 ON_SEGMENT = ("leaf1", "leaf2")
 NUMBER = {"leaf1": 1, "leaf2": 2, "leaf3": 3, "spine": 9}
 BDS = tuple(range(1, 11))
@@ -77,7 +78,7 @@ class Leaf:
 
     def __init__(self, name):
         self.name = name
-        self.single = name == SINGLE
+        self.single = name in ON_SEGMENT
         self.cfg = {
             "bd": {n: self._bd(n) for n in BDS},
             "l3vni": {t: vni_of(t) for t in TENANTS},

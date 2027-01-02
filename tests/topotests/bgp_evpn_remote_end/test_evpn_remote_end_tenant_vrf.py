@@ -19,7 +19,7 @@ the tenant's VRF is there or not, and so is one that stays in the default VRF
 when the tenant's VRF is back. The bridge domain is not published then: zebra
 ends its VNI in the first case, bgpd withholds it in the second.
 
-Topology: remote_end_common.py, at pe1 with an SVI of its own on br100. Every
+Topology: remote_end_common.py, br100 is the SVI of its bridge vb100. Every
 test starts from the whole state.
 """
 
@@ -81,7 +81,7 @@ reason = functools.partial(bd100_at_bgpd, "modelReason")
 
 @pytest.fixture(scope="module", name="tgen")
 def fixture_tgen(request):
-    yield from start(request.module, svi_of_its_own=True)
+    yield from start(request.module)
 
 
 @pytest.fixture(autouse=True)

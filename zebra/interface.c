@@ -24,6 +24,7 @@
 #include "zebra_ns.h"
 #include "zebra_vrf.h"
 #include "zebra/interface.h"
+#include "zebra/zebra_admin_if.h"
 #include "zebra/rib.h"
 #include "zebra/rt.h"
 #include "zebra/zebra_router.h"
@@ -349,6 +350,7 @@ static int if_zebra_delete_hook(struct interface *ifp)
 
 		event_cancel(&zebra_if->speed_update);
 		event_cancel(&zebra_if->pd_timer);
+		zebra_if_admin_fini(ifp);
 
 		if_links_forget(zebra_if);
 		zebra_if_link_set(zebra_if, NULL);
@@ -490,9 +492,8 @@ int if_subnet_delete(struct interface *ifp, struct connected *ifc)
 	return 0;
 }
 
-/* Wake up configured address if it is not in current kernel
-   address. */
-void if_addr_wakeup(struct interface *ifp)
+/* The configured addresses that the kernel was not asked for yet */
+static void if_addr_install(struct interface *ifp)
 {
 	struct connected *ifc;
 	struct prefix *p;
@@ -505,32 +506,6 @@ void if_addr_wakeup(struct interface *ifp)
 		    && !CHECK_FLAG(ifc->conf, ZEBRA_IFC_QUEUED)) {
 			/* Address check. */
 			if (p->family == AF_INET) {
-				if (!if_is_up(ifp)) {
-					/* Assume zebra is configured like
-					 * following:
-					 *
-					 *   interface gre0
-					 *    ip addr 192.0.2.1/24
-					 *   !
-					 *
-					 * As soon as zebra becomes first aware
-					 * that gre0 exists in the
-					 * kernel, it will set gre0 up and
-					 * configure its addresses.
-					 *
-					 * (This may happen at startup when the
-					 * interface already exists
-					 * or during runtime when the interface
-					 * is added to the kernel)
-					 *
-					 * XXX: RUNNING is not a settable flag
-					 * on any system
-					 * I (paulj) am aware of.
-					*/
-					if_set_flags(ifp, IFF_UP | IFF_RUNNING);
-					if_refresh(ifp);
-				}
-
 				dplane_res = dplane_intf_addr_set(ifp, ifc);
 				if (dplane_res ==
 				    ZEBRA_DPLANE_REQUEST_FAILURE) {
@@ -549,13 +524,6 @@ void if_addr_wakeup(struct interface *ifp)
 				 * subnet list then. */
 			}
 			if (p->family == AF_INET6) {
-				if (!if_is_up(ifp)) {
-					/* See long comment above */
-					if_set_flags(ifp, IFF_UP | IFF_RUNNING);
-					if_refresh(ifp);
-				}
-
-
 				dplane_res = dplane_intf_addr_set(ifp, ifc);
 				if (dplane_res ==
 				    ZEBRA_DPLANE_REQUEST_FAILURE) {
@@ -575,6 +543,26 @@ void if_addr_wakeup(struct interface *ifp)
 	}
 }
 
+/*
+ * A configured address needs its link up: a gre0 with one goes up as soon as zebra
+ * knows of the device, at the start or later. Asked once for all of them.
+ */
+void if_addr_wakeup(struct interface *ifp)
+{
+	struct connected *ifc;
+
+	if (!if_is_up(ifp)) {
+		frr_each (if_connected, ifp->connected, ifc) {
+			if (CHECK_FLAG(ifc->conf, ZEBRA_IFC_CONFIGURED) &&
+			    !CHECK_FLAG(ifc->conf, ZEBRA_IFC_QUEUED)) {
+				zebra_if_admin_raise(ifp);
+				break;
+			}
+		}
+	}
+	if_addr_install(ifp);
+}
+
 /* Handle interface addition */
 void if_add_update(struct interface *ifp)
 {
@@ -583,11 +571,6 @@ void if_add_update(struct interface *ifp)
 	zebra_ns_link_ifp(zebra_ns_get(), ifp);
 	if_data = ifp->info;
 	assert(if_data);
-
-	if (if_data->multicast == IF_ZEBRA_DATA_ON)
-		if_set_flags(ifp, IFF_MULTICAST);
-	else if (if_data->multicast == IF_ZEBRA_DATA_OFF)
-		if_unset_flags(ifp, IFF_MULTICAST);
 
 	zebra_ptm_if_set_ptm_state(ifp, if_data);
 
@@ -598,26 +581,6 @@ void if_add_update(struct interface *ifp)
 
 	if (!CHECK_FLAG(ifp->status, ZEBRA_INTERFACE_ACTIVE)) {
 		SET_FLAG(ifp->status, ZEBRA_INTERFACE_ACTIVE);
-
-		if (if_data->shutdown == IF_ZEBRA_DATA_ON) {
-			if (IS_ZEBRA_DEBUG_KERNEL) {
-				zlog_debug(
-					"interface %s vrf %s(%u) index %d is shutdown. Won't wake it up.",
-					ifp->name, ifp->vrf->name,
-					ifp->vrf->vrf_id, ifp->ifindex);
-			}
-
-			frrtrace(2, frr_zebra, if_add_del_update, ifp, 2);
-
-			return;
-		}
-
-		if_addr_wakeup(ifp);
-
-		if (if_data->mpls_config == IF_ZEBRA_DATA_ON)
-			dplane_intf_mpls_modify_state(ifp, true);
-		else if (if_data->mpls_config == IF_ZEBRA_DATA_OFF)
-			dplane_intf_mpls_modify_state(ifp, false);
 
 		if (IS_ZEBRA_DEBUG_KERNEL)
 			zlog_debug(
@@ -633,6 +596,37 @@ void if_add_update(struct interface *ifp)
 	}
 
 	frrtrace(2, frr_zebra, if_add_del_update, ifp, 1);
+}
+
+/*
+ * What is configured for a device that is new to zebra is written to it. All that
+ * the message says of the device is known before, also whose port it is.
+ */
+static void if_apply_config(struct interface *ifp)
+{
+	struct zebra_if *zif = ifp->info;
+
+	if (zif->multicast == IF_ZEBRA_DATA_ON)
+		if_set_flags(ifp, IFF_MULTICAST);
+	else if (zif->multicast == IF_ZEBRA_DATA_OFF)
+		if_unset_flags(ifp, IFF_MULTICAST);
+
+	zebra_if_admin_event(ifp, ZEBRA_ADMIN_EV_FOUND);
+
+	if (zif->shutdown == IF_ZEBRA_DATA_ON) {
+		if (IS_ZEBRA_DEBUG_KERNEL)
+			zlog_debug("interface %s vrf %s(%u) index %d is shutdown. Won't wake it up.",
+				   ifp->name, ifp->vrf->name, ifp->vrf->vrf_id, ifp->ifindex);
+		frrtrace(2, frr_zebra, if_add_del_update, ifp, 2);
+		return;
+	}
+
+	if_addr_wakeup(ifp);
+
+	if (zif->mpls_config == IF_ZEBRA_DATA_ON)
+		dplane_intf_mpls_modify_state(ifp, true);
+	else if (zif->mpls_config == IF_ZEBRA_DATA_OFF)
+		dplane_intf_mpls_modify_state(ifp, false);
 }
 
 /* Install connected routes corresponding to an interface. */
@@ -1503,8 +1497,10 @@ void zebra_if_pd_start(bool links, bool config)
 
 	pd_links_known = pd_links_known || links;
 	pd_config_known = pd_config_known || config;
-	if (!before && pd_links_known && pd_config_known)
+	if (!before && pd_links_known && pd_config_known) {
 		zebra_ns_ifp_walk_all(if_pd_start, NULL);
+		zebra_if_admin_start();
+	}
 }
 
 /* The device left the kernel: nothing of its protodown is left. */
@@ -1514,6 +1510,7 @@ static void if_pd_gone(struct interface *ifp)
 	struct zebra_if *zif = ifp->info;
 
 	if_pd_event(ifp, &ev);
+	zebra_if_admin_event(ifp, ZEBRA_ADMIN_EV_GONE);
 	memset(&zif->pd_req, 0, sizeof(zif->pd_req));
 	zif->pd_seen_reasons = 0;
 	zif->pd_error = 0;
@@ -2409,7 +2406,7 @@ static void zebra_if_dplane_ifp_apply(struct zebra_dplane_ctx *ctx)
 			/* Update interface type */
 			ifp->zif_type = zif_type;
 
-			/* Inform clients, install any configured addresses. */
+			/* Inform clients. */
 			if_add_update(ifp);
 
 			/*
@@ -2442,6 +2439,7 @@ static void zebra_if_dplane_ifp_apply(struct zebra_dplane_ctx *ctx)
 						IS_ZEBRA_IF_BRIDGE_VLAN_AWARE(
 							zif));
 			}
+			if_apply_config(ifp);
 			zebra_if_usable_from_now(ifp);
 			// if_update_state(ifp);
 		} else if (ifp->vrf->vrf_id != vrf_id) {
@@ -2623,9 +2621,10 @@ static void zebra_if_dplane_ifp_apply(struct zebra_dplane_ctx *ctx)
 			interface_update_l2info(ctx, ifp, zif_type, 0);
 			if (IS_ZEBRA_IF_BOND(ifp))
 				zebra_l2if_update_bond(ifp, true);
+			/* a message can say that it went from the one into the other */
 			if (IS_ZEBRA_IF_BRIDGE_SLAVE(ifp) || was_bridge_slave)
 				zebra_l2if_update_bridge_slave(ifp, bridge_ifindex);
-			else if (IS_ZEBRA_IF_BOND_SLAVE(ifp) || was_bond_slave)
+			if (IS_ZEBRA_IF_BOND_SLAVE(ifp) || was_bond_slave)
 				zebra_l2if_update_bond_slave(ifp, bond_ifindex,
 							     !!bypass);
 			if (IS_ZEBRA_IF_BRIDGE(ifp)) {
@@ -2904,8 +2903,10 @@ static void zebra_if_dplane_ifp_handling(struct zebra_dplane_ctx *ctx)
 		const struct zebra_pd_event ev = { .type = ZEBRA_PD_EV_LINK };
 		struct interface *ifp = if_lookup_by_index_per_ns(zebra_ns_get(), ifindex);
 
-		if (ifp && ifp->info)
+		if (ifp && ifp->info) {
 			if_pd_event(ifp, &ev);
+			zebra_if_admin_event(ifp, ZEBRA_ADMIN_EV_LINK);
+		}
 	}
 
 	/* whose MAC the device has, by what all of the message left */
@@ -3594,6 +3595,7 @@ static void if_dump_vty(struct vty *vty, struct interface *ifp)
 			zebra_protodown_rc_str(zebra_if->protodown_rc, pd_buf,
 					       sizeof(pd_buf)));
 	if_pd_show(vty, NULL, ifp);
+	zebra_if_admin_show(vty, ifp);
 
 	if (zebra_if->link_ifindex != IFINDEX_INTERNAL) {
 		if (zebra_if->link)
@@ -3959,6 +3961,7 @@ static void if_dump_vty_json(struct vty *vty, struct interface *ifp,
 						       pd_buf, sizeof(pd_buf)));
 		if_pd_show(NULL, json_if, ifp);
 	}
+	zebra_if_admin_show_json(json_if, ifp);
 
 	if (zebra_if->link_ifindex != IFINDEX_INTERNAL) {
 		if (zebra_if->link)
@@ -4448,47 +4451,31 @@ void if_linkdetect(struct interface *ifp, bool detect)
 	   does not come down! */
 }
 
-int if_shutdown(struct interface *ifp)
+void if_shutdown(struct interface *ifp)
 {
-	struct zebra_if *if_data;
+	struct zebra_if *if_data = ifp->info;
 
 	if (ifp->ifindex != IFINDEX_INTERNAL) {
 		/* send RA lifetime of 0 before stopping. rfc4861/6.2.5 */
 		rtadv_stop_ra(ifp, false);
-		if (if_unset_flags(ifp, IFF_UP) < 0) {
-			zlog_debug("Can't shutdown interface %s", ifp->name);
-			return -1;
-		}
-		if_refresh(ifp);
 	}
-	if_data = ifp->info;
 	if_data->shutdown = IF_ZEBRA_DATA_ON;
-
-	return 0;
+	zebra_if_admin_want(ifp, ZEBRA_ADMIN_OPERATOR, true);
 }
 
-int if_no_shutdown(struct interface *ifp)
+void if_no_shutdown(struct interface *ifp)
 {
-	struct zebra_if *if_data;
+	struct zebra_if *if_data = ifp->info;
 
+	if_data->shutdown = IF_ZEBRA_DATA_OFF;
+	zebra_if_admin_want(ifp, ZEBRA_ADMIN_OPERATOR, false);
 	if (ifp->ifindex != IFINDEX_INTERNAL) {
-		if (if_set_flags(ifp, IFF_UP | IFF_RUNNING) < 0) {
-			zlog_debug("Can't up interface %s", ifp->name);
-			return -1;
-		}
-		if_refresh(ifp);
-
 		/* Some addresses (in particular, IPv6 addresses on Linux) get
 		 * removed when the interface goes down. They need to be
-		 * readded.
+		 * readded. The link was just asked to go up.
 		 */
-		if_addr_wakeup(ifp);
+		if_addr_install(ifp);
 	}
-
-	if_data = ifp->info;
-	if_data->shutdown = IF_ZEBRA_DATA_OFF;
-
-	return 0;
 }
 
 void link_param_cmd_set_uint32(struct interface *ifp, uint32_t *field,
@@ -4560,10 +4547,8 @@ void if_ip_address_install(struct interface *ifp, struct prefix *prefix,
 	    CHECK_FLAG(ifp->status, ZEBRA_INTERFACE_ACTIVE) &&
 	    !(if_data && if_data->shutdown == IF_ZEBRA_DATA_ON)) {
 		/* Some system need to up the interface to set IP address. */
-		if (!if_is_up(ifp)) {
-			if_set_flags(ifp, IFF_UP | IFF_RUNNING);
-			if_refresh(ifp);
-		}
+		if (!if_is_up(ifp))
+			zebra_if_admin_raise(ifp);
 
 		dplane_intf_addr_set(ifp, ifc);
 
@@ -4719,10 +4704,8 @@ void if_ipv6_address_install(struct interface *ifp, struct prefix *prefix)
 	    CHECK_FLAG(ifp->status, ZEBRA_INTERFACE_ACTIVE) &&
 	    !(if_data && if_data->shutdown == IF_ZEBRA_DATA_ON)) {
 		/* Some system need to up the interface to set IP address. */
-		if (!if_is_up(ifp)) {
-			if_set_flags(ifp, IFF_UP | IFF_RUNNING);
-			if_refresh(ifp);
-		}
+		if (!if_is_up(ifp))
+			zebra_if_admin_raise(ifp);
 
 		dplane_intf_addr_set(ifp, ifc);
 

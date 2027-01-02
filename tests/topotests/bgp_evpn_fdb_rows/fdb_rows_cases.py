@@ -34,6 +34,7 @@ from fdb_rows_common import (  # noqa: E402
     SPARE_VLAN,
     VLAN,
     arrive,
+    by_vni,
     carrier,
     comes,
     expect,
@@ -48,6 +49,7 @@ from fdb_rows_common import (  # noqa: E402
     rows,
     rows_are,
     run,
+    source,
     speak,
     start,
     stays,
@@ -474,15 +476,13 @@ def places(leaf, macs, vni, device, vlan):
 
 def change_vlan(leaf1, device, old, vlan):
     "The VNI 100 goes from the VLAN old to vlan."
-    if device == "vxlan0":
-        unmap_vni(leaf1, 100, old)
-        map_vni(leaf1, 100, vlan)
+    if by_vni(leaf1, device):
+        # the kernel maps a VNI to one VLAN
+        unmap_vni(leaf1, 100, old, device)
+        map_vni(leaf1, 100, vlan, device)
         return
-    run(
-        leaf1,
-        "bridge vlan add vid %d pvid untagged dev %s" % (vlan, device),
-        "bridge vlan del vid %d dev %s" % (old, device),
-    )
+    map_vni(leaf1, 100, vlan, device)
+    unmap_vni(leaf1, 100, old, device)
 
 
 def test_a_vni_changes_its_vlan(leaves, device):
@@ -721,10 +721,10 @@ def test_a_segment_between_two_vteps_at_once(leaves, device):
 
 def device_row(leaf, mac, device, vni, target, marks):
     "Somebody writes a row of mac on the VXLAN device alone, marked like zebra's."
-    source = " src_vni %d" % vni if device == "vxlan0" else ""
     run(
         leaf,
-        "bridge fdb add %s dev %s self %s%s %s" % (mac, device, target, source, marks),
+        "bridge fdb add %s dev %s self %s%s %s"
+        % (mac, device, target, source(leaf, device, vni), marks),
     )
 
 
@@ -794,7 +794,7 @@ def test_a_path_of_another_program(leaves, device):
     run(
         leaf1,
         "bridge fdb replace %s dev %s dst %s port 4790 self%s dynamic extern_learn"
-        % (mac, device, LO["leaf2"], " src_vni 100" if device == "vxlan0" else ""),
+        % (mac, device, LO["leaf2"], source(leaf1, device, 100)),
     )
     wanted = remote_rows(device, LO["leaf2"])
     topotest.expect_within(
@@ -843,12 +843,15 @@ def exchange(leaf1, device, vlan_100, vlan_200):
                 "bridge vlan add vid %d dev vxlan0 tunnel_info id %d" % (vlan, vni),
             )
         return
-    for vni, vlan, old in ((100, vlan_100, vlan_200), (200, vlan_200, vlan_100)):
-        run(
-            leaf1,
-            "bridge vlan add vid %d pvid untagged dev vxlan%d" % (vlan, vni),
-            "bridge vlan del vid %d dev vxlan%d" % (old, vni),
-        )
+    was = ((100, vlan_200), (200, vlan_100))
+    if by_vni(leaf1, device):
+        for vni, old in was:
+            unmap_vni(leaf1, vni, old, "vxlan%d" % vni)
+    for vni, vlan in ((100, vlan_100), (200, vlan_200)):
+        map_vni(leaf1, vni, vlan, "vxlan%d" % vni)
+    if not by_vni(leaf1, device):
+        for vni, old in was:
+            unmap_vni(leaf1, vni, old, "vxlan%d" % vni)
 
 
 def test_two_vnis_exchange_their_vlans(leaves, device):

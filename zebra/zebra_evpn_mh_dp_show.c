@@ -269,7 +269,7 @@ void zebra_evpn_mh_dp_es_warn(const struct zebra_evpn_es *es,
 	const char *port = es->zif->ifp->name;
 	char dev[DP_DEV_LEN], bridge[DP_DEV_LEN];
 	const char *harm =
-		"Broadcast is NOT filtered: a host behind the segment can get each frame twice and hear its own ones.";
+		"Broadcast is NOT filtered: a host behind the segment would get each frame twice and hear its own ones. The members of the port are held down until this is over.";
 
 	if (uncovered->kind == ZEVPN_DP_REASON_START) {
 		zlog_notice("Ethernet segment %s on %s: no unsupported VXLAN device or sub-interface any more",

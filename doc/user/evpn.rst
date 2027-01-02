@@ -3412,14 +3412,27 @@ the kernel do both with tc filters.
 
 It does so for a bond in a bridge with a VXLAN device in ``external`` mode
 (:ref:`evpn-vlan-filtering-bridge-single-vxlan-device`). With a VXLAN device for
-one VNI the state is ``not enforced``, and the overlay's broadcast comes to the
-segment once per node: the host gets it twice, and hears what it sent itself. The
-same goes for a segment whose bond is not itself in the bridge, but has ``vlan``
-sub-interfaces that are, as with :ref:`traditional bridges
+one VNI the state is ``not enforced``, and the overlay's broadcast would come to the
+segment once per node: the host would get it twice, and hear what it sent itself.
+The same goes for a segment whose bond is not itself in the bridge, but has
+``vlan`` sub-interfaces that are, as with :ref:`traditional bridges
 <evpn-traditional-bridge-traditional-vxlan-devices>`.
 
-zebra logs a warning when this begins on a segment, with the port, the device and
-the bridge, and a line when it is over. To have the broadcast filtered:
+**zebra sets the members of such a bond down for as long as this lasts.** The host
+then uses its links to the other nodes. If all nodes of the segment are built this
+way, the host has no link left. zebra logs a warning when it begins, with the
+port, the device and the bridge, and a line when it is over. ``show interface`` of
+a member says ``link held down`` with the reason.
+
+- A member that somebody sets up meanwhile is set down again. A member that was
+  down before stays down afterwards, and so does one with ``shutdown``.
+- ``ip link`` shows a held link with the additional name ``frr-held-INDEX``, INDEX
+  being its interface index. It tells a new zebra that the link goes up when the hold
+  is over. Do not remove it.
+- The link stays down while zebra is away. What goes wrong while zebra is
+  away, or before it has started, it sees after its start.
+
+To have the broadcast filtered, and the link up:
 
 - Put the bond itself into a bridge with ``vlan_filtering 1``, with the VLANs it
   has to carry, tagged or not.

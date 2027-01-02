@@ -18,8 +18,8 @@ VTEP address of a leaf is its s1 address, so no routing is needed in the
 underlay.
 
 Each leaf has a VLAN-aware bridge with VLAN 100 mapped to VNI 100, by the
-single VXLAN device vxlan0 in external mode or by the per-VNI device
-vxlan100, the bridge domain bd100 of the tenant T1 (VRF t1), the SVI
+single VXLAN device vxlan0 in external mode, the bridge domain bd100 of
+the tenant T1 (VRF t1), the SVI
 vlan100 in t1, and its single-homed host hN (hN-eth0 to leafN-eth2, VLAN
 100).
 
@@ -68,9 +68,8 @@ VNI = 100
 ESI = "03:44:38:39:ff:ff:01:00:00:01"
 ES_IF = "hostbond1"
 REMOTE = "leaf4"
-# the underlay of the module that runs: its address family (4 or 6) and the
-# kind of VXLAN device (single: vxlan0 in external mode, per-vni: vxlan100)
-UNDERLAY = {"family": 4, "device": "single"}
+# the underlay of the module that runs: its address family (4 or 6)
+UNDERLAY = {"family": 4}
 UNDERLAY_PREFIX = {4: "10.0.0.", 6: "fd00::"}
 
 
@@ -148,28 +147,16 @@ def topology(es_leaves):
 def add_vxlan(leaf):
     "leaf's VXLAN device with VNI 100 on VLAN 100, in the bridge."
     name = leaf.name
-    if UNDERLAY["device"] == "single":
-        leaf.cmd_raises(
-            "ip link add vxlan0 type vxlan dstport 4789 local %s nolearning external"
-            % vtep(name)
-        )
-        leaf.cmd_raises("ip link set vxlan0 master bridge addrgenmode none")
-        leaf.cmd_raises("bridge link set dev vxlan0 vlan_tunnel on")
-        leaf.cmd_raises("bridge link set dev vxlan0 learning off")
-        leaf.cmd_raises("bridge vlan del vid 1 dev vxlan0")
-        vni_map(leaf, VNI)
-        leaf.cmd_raises("ip link set vxlan0 up")
-    else:
-        dev = "vxlan%d" % VNI
-        leaf.cmd_raises(
-            "ip link add %s type vxlan id %d dstport 4789 local %s nolearning"
-            % (dev, VNI, vtep(name))
-        )
-        leaf.cmd_raises("ip link set %s master bridge addrgenmode none" % dev)
-        leaf.cmd_raises("bridge link set dev %s learning off" % dev)
-        leaf.cmd_raises("bridge vlan del vid 1 dev %s" % dev)
-        leaf.cmd_raises("bridge vlan add vid %d pvid untagged dev %s" % (VNI, dev))
-        leaf.cmd_raises("ip link set %s up" % dev)
+    leaf.cmd_raises(
+        "ip link add vxlan0 type vxlan dstport 4789 local %s nolearning external"
+        % vtep(name)
+    )
+    leaf.cmd_raises("ip link set vxlan0 master bridge addrgenmode none")
+    leaf.cmd_raises("bridge link set dev vxlan0 vlan_tunnel on")
+    leaf.cmd_raises("bridge link set dev vxlan0 learning off")
+    leaf.cmd_raises("bridge vlan del vid 1 dev vxlan0")
+    vni_map(leaf, VNI)
+    leaf.cmd_raises("ip link set vxlan0 up")
 
 
 def add_segment_bond(leaf):
@@ -216,12 +203,11 @@ def hm_setup(hm, es_leaves):
     hm.cmd_raises("ip addr add %s/24 dev %s" % (HM_IP, HM_BOND))
 
 
-def start(mod, es_leaves, family=4, device="single"):
+def start(mod, es_leaves, family=4):
     """Start the topology with es_leaves on the segment over an underlay of
-    family with VXLAN devices of the kind device, load each router's
-    frr.conf (of the directory v6 for an IPv6 underlay) and start the
-    daemons."""
-    UNDERLAY["family"], UNDERLAY["device"] = family, device
+    family, load each router's frr.conf (of the directory v6 for an IPv6
+    underlay) and start the daemons."""
+    UNDERLAY["family"] = family
     confdir = CWD if family == 4 else os.path.join(CWD, "v6")
     tgen = Topogen(topology(es_leaves), mod.__name__)
     tgen.start_topology()
@@ -284,7 +270,7 @@ def check_bgp_up(tgen, leaves):
 
 def vxlan_dev():
     "The VXLAN device of VNI 100 in the module that runs."
-    return "vxlan0" if UNDERLAY["device"] == "single" else "vxlan%d" % VNI
+    return "vxlan0"
 
 
 def check_vteps(tgen, leaves):

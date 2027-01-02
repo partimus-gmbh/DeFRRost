@@ -32,7 +32,8 @@ from neigh_rows_common import check_rows, holds, kind, rows
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
-# the SVI of the bridge domain, on both leaves
+# the bridge of the bridge domain and its SVI, on both leaves
+BRIDGE = "vb100"
 SVI = "br100"
 QUIET = "02:00:00:00:77:77"
 ANSWERS = "02:00:00:00:78:78"
@@ -51,11 +52,11 @@ def fixture_tgen(request):
     wo.run(
         leaf,
         "ip link add hosts type dummy",
-        f"ip link set hosts master {SVI} up",
+        f"ip link set hosts master {BRIDGE} up",
         "ip link add hostbond1 type bond mode active-backup miimon 100",
-        f"ip link set hostbond1 master {SVI} up",
-        f"bridge fdb replace {QUIET} dev hosts master static",
-        f"bridge fdb replace {ANSWERS} dev hosts master static",
+        f"ip link set hostbond1 master {BRIDGE} up",
+        f"bridge fdb replace {QUIET} dev hosts master static vlan 1",
+        f"bridge fdb replace {ANSWERS} dev hosts master static vlan 1",
     )
     yield tgen
     tgen.stop_topology()

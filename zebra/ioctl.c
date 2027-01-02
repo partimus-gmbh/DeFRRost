@@ -64,16 +64,25 @@ int vrf_if_ioctl(unsigned long request, caddr_t buffer, vrf_id_t vrf_id)
  * helpers, based on the operation requested.
  */
 
+/* The flags the kernel has now: one that zebra did not hear of yet stays as it is. */
+static int if_read_flags(struct interface *ifp, struct ifreq *ifreq)
+{
+	memset(ifreq, 0, sizeof(*ifreq));
+	ifreq_set_name(ifreq, ifp);
+	return vrf_if_ioctl(SIOCGIFFLAGS, (caddr_t)ifreq, ifp->vrf->vrf_id);
+}
+
 /* Set interface flags */
 int if_set_flags(struct interface *ifp, uint64_t flags)
 {
 	int ret;
 	struct ifreq ifreq;
 
-	memset(&ifreq, 0, sizeof(ifreq));
-	ifreq_set_name(&ifreq, ifp);
-
-	ifreq.ifr_flags = ifp->flags;
+	ret = if_read_flags(ifp, &ifreq);
+	if (ret < 0) {
+		zlog_info("can't read interface %s(%u) flags", ifp->name, ifp->vrf->vrf_id);
+		return ret;
+	}
 	ifreq.ifr_flags |= flags;
 
 	ret = vrf_if_ioctl(SIOCSIFFLAGS, (caddr_t)&ifreq, ifp->vrf->vrf_id);
@@ -92,10 +101,11 @@ int if_unset_flags(struct interface *ifp, uint64_t flags)
 	int ret;
 	struct ifreq ifreq;
 
-	memset(&ifreq, 0, sizeof(ifreq));
-	ifreq_set_name(&ifreq, ifp);
-
-	ifreq.ifr_flags = ifp->flags;
+	ret = if_read_flags(ifp, &ifreq);
+	if (ret < 0) {
+		zlog_info("can't read interface %s(%u) flags", ifp->name, ifp->vrf->vrf_id);
+		return ret;
+	}
 	ifreq.ifr_flags &= ~flags;
 
 	ret = vrf_if_ioctl(SIOCSIFFLAGS, (caddr_t)&ifreq, ifp->vrf->vrf_id);

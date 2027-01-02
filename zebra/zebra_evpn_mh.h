@@ -28,6 +28,13 @@
 
 #include "lib/evpn_es_forward.h"
 
+/* whether the filters can cover a segment as it is built, by the last pass that knew */
+enum zebra_evpn_es_covered {
+	ZEBRA_EVPN_ES_COVERED_NOT_KNOWN,
+	ZEBRA_EVPN_ES_COVERED_BY_FILTERS,
+	ZEBRA_EVPN_ES_COVERED_NOT,
+};
+
 /* Ethernet Segment entry -
  * - Local and remote ESs are maintained in a global RB tree,
  * zmh_info->es_rb_tree using ESI as key
@@ -116,6 +123,8 @@ struct zebra_evpn_es {
 	struct zevpn_dp_lasting dp_lasting;
 	/* the way past the filters that the log has told of, START: none */
 	enum zevpn_dp_reason_kind dp_warned;
+	/* [EVPNES_LOCAL] zebra_evpn_mh_es_covered() writes it */
+	enum zebra_evpn_es_covered covered;
 	/* [EVPNES_LOCAL] what the dataplane was told of the bridge port */
 	struct zevpn_es_port port_told;
 };
@@ -508,6 +517,9 @@ extern void zebra_evpn_mh_update_protodown_bond_mbr(struct zebra_if *zif,
 						    const char *caller);
 extern bool zebra_evpn_is_es_bond(struct interface *ifp);
 extern bool zebra_evpn_is_es_bond_member(struct interface *ifp);
+/* a member of a segment's bond, and nobody knows yet whether its link can be up */
+extern bool zebra_evpn_mh_member_unjudged(struct interface *ifp);
+extern void zebra_evpn_mh_es_covered(struct zebra_evpn_es *es, bool covered);
 extern void zebra_evpn_mh_print(struct vty *vty);
 extern void zebra_evpn_mh_json(json_object *json);
 extern void zebra_evpn_access_bd_bridge_cleanup(vlanid_t vid, struct interface *br_if,

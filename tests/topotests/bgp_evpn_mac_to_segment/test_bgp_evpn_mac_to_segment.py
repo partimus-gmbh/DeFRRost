@@ -23,6 +23,7 @@ import sys
 
 import pytest
 from lib import topotest
+from lib.evpn_segment import carry_vni
 from lib.mgmt_edit import config, config_loads_ok
 from lib.topogen import Topogen
 
@@ -47,7 +48,8 @@ def add_devices(router, address):
     router.cmd_raises("ip link set bridge up")
     router.cmd_raises("bridge vlan add vid 100 dev bridge self")
     router.cmd_raises(
-        "ip link add vx100 type vxlan id 100 dstport 4789 local %s nolearning" % address
+        "ip link add vx100 type vxlan dstport 4789 local %s nolearning external vnifilter"
+        % address
     )
     router.cmd_raises("ip link add hostbond1 type bond mode active-backup")
     router.cmd_raises("ip link add member1 type dummy")
@@ -57,9 +59,10 @@ def add_devices(router, address):
     for port in ("vx100", "hostbond1", "host1"):
         router.cmd_raises("ip link set %s master bridge" % port)
         router.cmd_raises("bridge vlan del vid 1 dev %s" % port)
-        router.cmd_raises("bridge vlan add vid 100 dev %s pvid untagged" % port)
+        if port != "vx100":
+            router.cmd_raises("bridge vlan add vid 100 dev %s pvid untagged" % port)
         router.cmd_raises("ip link set %s up" % port)
-    router.cmd_raises("bridge link set dev vx100 learning off")
+    carry_vni(router, "vx100", 100, 100)
 
 
 @pytest.fixture(scope="module")
@@ -212,7 +215,9 @@ def test_bond_moves_to_another_bridge(tgen):
     pe2.cmd_raises("ip link set hostbond1 master bridge2")
     expect(check_instances, pe2, [])
     pe2.cmd_raises("ip link set vx100 master bridge2")
-    pe2.cmd_raises("bridge vlan add vid 100 dev vx100 pvid untagged")
+    pe2.cmd_raises("bridge link set dev vx100 vlan_tunnel on")
+    pe2.cmd_raises("bridge vlan add vid 100 dev vx100")
+    pe2.cmd_raises("bridge vlan add vid 100 dev vx100 tunnel_info id 100")
 
     # zebra has read all of that when it has read the next device
     pe2.cmd_raises("ip link add behind type dummy")
