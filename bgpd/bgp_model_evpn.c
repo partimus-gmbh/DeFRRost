@@ -1676,6 +1676,7 @@ static void mevpn_want(struct bgp *base, struct mevpn_bd *bd, const struct lyd_n
 			      ? VXLAN_FLOOD_DISABLED
 			      : VXLAN_FLOOD_INHERIT_GLOBAL;
 	want->advertise_subnet = false;
+	want->ignore_immutable = !zsvc_resolve_honor_immutable(entry);
 }
 
 /* ------------------------------------------------------------------ */

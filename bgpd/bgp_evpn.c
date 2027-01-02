@@ -27,6 +27,7 @@
 #include "bgpd/bgp_mplsvpn.h"
 #include "bgpd/bgp_label.h"
 #include "bgpd/bgp_evpn.h"
+#include "bgpd/bgp_evpn_immutable.h"
 #include "bgpd/bgp_evpn_own.h"
 #include "bgpd/bgp_evpn_private.h"
 #include "bgpd/bgp_evpn_vrf_import.h"
@@ -1108,7 +1109,8 @@ struct bgp_dest *evpn_bd_node_lookup(const struct evpn_bd *vpn, const struct pre
 /*
  * The ARP/ND community of a route's evpn_flags as ZEBRA_MACIP_ARP_ND_*:
  * what a peer's route carried, for zebra to decide the neighbor's router
- * flag.
+ * flag. Its I is not among it: it counts for all routes of the MAC
+ * (bgp_evpn_immutable.h).
  */
 static uint8_t bgp_evpn_arp_nd_zapi(uint8_t evpn_flags)
 {
@@ -1121,8 +1123,6 @@ static uint8_t bgp_evpn_arp_nd_zapi(uint8_t evpn_flags)
 		SET_FLAG(arp_nd, ZEBRA_MACIP_ARP_ND_ROUTER);
 	if (CHECK_FLAG(evpn_flags, ATTR_EVPN_FLAG_OVERRIDE))
 		SET_FLAG(arp_nd, ZEBRA_MACIP_ARP_ND_OVERRIDE);
-	if (CHECK_FLAG(evpn_flags, ATTR_EVPN_FLAG_IMMUTABLE))
-		SET_FLAG(arp_nd, ZEBRA_MACIP_ARP_ND_IMMUTABLE);
 	return arp_nd;
 }
 
@@ -1514,7 +1514,7 @@ static struct bgp_path_info *bgp_evpn_sync_peer_path(struct bgp *bgp, const esi_
 }
 
 /* The VTEP of pi: its next hop. */
-static void bgp_evpn_path_vtep(const struct bgp_path_info *pi, struct ipaddr *vtep)
+void bgp_evpn_path_vtep(const struct bgp_path_info *pi, struct ipaddr *vtep)
 {
 	switch (NEXTHOP_FAMILY(pi->attr->mp_nexthop_len)) {
 	case AF_INET:
@@ -1593,9 +1593,6 @@ enum zclient_send_status evpn_zebra_install(struct bgp *bgp, struct evpn_bd *vpn
 					if (CHECK_FLAG(bgp_attr_get_es_flags(pi->attr),
 						       ATTR_ES_PEER_ROUTER))
 						SET_FLAG(arp_nd, ZEBRA_MACIP_ARP_ND_ROUTER);
-					if (CHECK_FLAG(bgp_attr_get_es_flags(pi->attr),
-						       ATTR_ES_PEER_IMMUTABLE))
-						SET_FLAG(arp_nd, ZEBRA_MACIP_ARP_ND_IMMUTABLE);
 				}
 				if (CHECK_FLAG(bgp_attr_get_es_flags(pi->attr),
 					       ATTR_ES_PEER_STICKY))
@@ -1611,10 +1608,8 @@ enum zclient_send_status evpn_zebra_install(struct bgp *bgp, struct evpn_bd *vpn
 				seq = bgp_attr_get_mm_seqnum(pi->attr);
 		}
 
-		if (mac) {
-			pi->net->za_mac = *mac;
-			pi->net->za_told = true;
-		}
+		if (mac && bgp_evpn_immutable_bound(pi))
+			SET_FLAG(arp_nd, ZEBRA_MACIP_ARP_ND_IMMUTABLE);
 
 		bgp_evpn_path_vtep(pi, &vtep_ip);
 		/* a local sync path reports the ES peer whose route it carries */
@@ -1628,6 +1623,12 @@ enum zclient_send_status evpn_zebra_install(struct bgp *bgp, struct evpn_bd *vpn
 
 		ret = bgp_zebra_send_remote_macip(bgp, vpn, p, mac, &vtep_ip, 1, flags, arp_nd,
 						  seq, bgp_evpn_attr_get_esi(pi->attr), &peer_vtep);
+		/* a send that fails ends the connection, the next one is told all again */
+		if (mac) {
+			pi->net->za_mac = *mac;
+			pi->net->za_told = ret != ZCLIENT_SEND_FAILURE;
+			pi->net->za_immutable = CHECK_FLAG(arp_nd, ZEBRA_MACIP_ARP_ND_IMMUTABLE);
+		}
 	} else if (p->prefix.route_type == BGP_EVPN_AD_ROUTE) {
 		ret = bgp_evpn_remote_es_evi_add(bgp, vpn, p, pi);
 	} else {
@@ -1760,6 +1761,16 @@ static bool evpn_withdrawal_goes_ahead(const struct bgp *bgp, const struct bgp_d
 	       CHECK_FLAG(pi->peer->af_sflags[AFI_L2VPN][SAFI_EVPN], PEER_STATUS_EOR_RECEIVED);
 }
 
+/* The address of pi is bound to its MAC now, or not any more: its place in the order changes. */
+static void evpn_path_bound_set(struct bgp_dest *dest, struct bgp_path_info *pi, bool bound)
+{
+	if (bound)
+		bgp_path_select_flags_set(pi, BGP_PATH_EVPN_BOUND);
+	else
+		bgp_path_select_flags_unset(pi, BGP_PATH_EVPN_BOUND);
+	bgp_path_info_unsorted(dest, pi);
+}
+
 /*
  * Calculate the best path for an EVPN route. Install/update best path in zebra,
  * if appropriate.
@@ -1794,6 +1805,7 @@ static int evpn_route_select_install_now(struct bgp *bgp, struct evpn_bd *vpn,
 	}
 
 	bgp_path_info_unsorted(dest, pi);
+	bgp_evpn_immutable_mark(bgp, vpn, dest, evpn_path_bound_set);
 
 	/* Compute the best path. */
 	bgp_best_selection(bgp, dest, &bgp->maxpaths[afi][safi], &old_and_new,
@@ -1814,7 +1826,8 @@ static int evpn_route_select_install_now(struct bgp *bgp, struct evpn_bd *vpn,
 	    && !CHECK_FLAG(dest->flags, BGP_NODE_USER_CLEAR)
 	    && !CHECK_FLAG(old_select->flags, BGP_PATH_ATTR_CHANGED)
 	    && !bgp_addpath_is_addpath_used(&bgp->tx_addpath, afi, safi)) {
-		if (bgp_zebra_has_route_changed(old_select)) {
+		if (bgp_zebra_has_route_changed(old_select) ||
+		    bgp_evpn_immutable_told_other(old_select)) {
 			/* an instance that ends has no queue */
 			if (CHECK_FLAG(bgp->flags, BGP_FLAG_DELETE_IN_PROGRESS))
 				ret = evpn_zebra_install(bgp, vpn,
@@ -2667,10 +2680,10 @@ static void bgp_evpn_get_sync_info(struct bgp *bgp, const esi_t *esi, struct bgp
 
 	if (CHECK_FLAG(bgp_attr_get_evpn_flags(second_best_path->attr), ATTR_EVPN_FLAG_ROUTER))
 		*peer_router = true;
-	/* the peer's static flag, Default Gateway and ARP/ND community with its I */
+	/* the peer's static flag, Default Gateway and ARP/ND community */
 	*peer_evpn_flags = bgp_attr_get_evpn_flags(second_best_path->attr) &
 			   (ATTR_EVPN_FLAG_STICKY | ATTR_EVPN_FLAG_DEFAULT_GW |
-			    ATTR_EVPN_FLAG_ARP_ND | ATTR_EVPN_FLAG_IMMUTABLE);
+			    ATTR_EVPN_FLAG_ARP_ND);
 
 	/* we use both proxy and non-proxy imports to
 	 * determine the max sync sequence
@@ -2732,10 +2745,6 @@ static void update_evpn_route_entry_sync_info(struct bgp *bgp, struct bgp_dest *
 			SET_FLAG(es_flags, ATTR_ES_PEER_ARP_ND);
 		else
 			UNSET_FLAG(es_flags, ATTR_ES_PEER_ARP_ND);
-		if (CHECK_FLAG(peer_evpn_flags, ATTR_EVPN_FLAG_IMMUTABLE))
-			SET_FLAG(es_flags, ATTR_ES_PEER_IMMUTABLE);
-		else
-			UNSET_FLAG(es_flags, ATTR_ES_PEER_IMMUTABLE);
 		bgp_attr_set_es_flags(attr, es_flags);
 
 		if (BGP_DEBUG(evpn_mh, EVPN_MH_RT)) {
@@ -2763,7 +2772,6 @@ static void update_evpn_route_entry_sync_info(struct bgp *bgp, struct bgp_dest *
 		UNSET_FLAG(es_flags, ATTR_ES_PEER_STICKY);
 		UNSET_FLAG(es_flags, ATTR_ES_PEER_DEFAULT_GW);
 		UNSET_FLAG(es_flags, ATTR_ES_PEER_ARP_ND);
-		UNSET_FLAG(es_flags, ATTR_ES_PEER_IMMUTABLE);
 		bgp_attr_set_es_flags(attr, es_flags);
 	}
 }
@@ -6072,6 +6080,7 @@ static void bgp_evpn_vni_zebra_gone(struct bgp *bgp, struct evpn_bd *vpn)
 	evpn_bd_import_leave(bgp, vpn);
 	delete_routes_for_vni(bgp, vpn);
 	bgp_evpn_vni_es_evi_end(vpn);
+	bgp_evpn_immutable_bd_end(vpn);
 	bgp_evpn_es_words_bd_end(vpn);
 	bgp_evpn_es_words_ask_all(vpn);
 	bgp_evpn_irb_flush(vpn);
@@ -7852,6 +7861,7 @@ struct evpn_bd *evpn_bd_new(struct bgp *bgp, vni_t vni, struct ipaddr *originato
 	vpn->incarnation = bgp_evpn_incarnation_next();
 
 	bgp_evpn_es_words_bd_init(vpn);
+	bgp_evpn_immutable_bd_init(vpn);
 
 	/* Set values - RD and RT set to defaults. */
 	vpn->vni = vni;
@@ -7913,6 +7923,7 @@ void evpn_bd_free(struct bgp *bgp, struct evpn_bd *vpn)
 	bgp_evpn_vni_es_cleanup(vpn);
 	evpn_bd_unlink_from_l3vni(vpn);
 	bgp_evpn_es_words_bd_end(vpn);
+	bgp_evpn_immutable_bd_end(vpn);
 	vpn->ip_table->evpn_bd = NULL;
 	vpn->mac_table->evpn_bd = NULL;
 	bgp_table_unlock(vpn->ip_table);

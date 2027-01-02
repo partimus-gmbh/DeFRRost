@@ -466,14 +466,17 @@ static void zebra_evpn_local_neigh_deref_mac(struct zebra_neigh *n)
 		zebra_evpn_deref_ip2mac(zevpn, mac);
 }
 
-bool zebra_evpn_neigh_is_bgp_seq_ok(struct zebra_evpn *zevpn,
-				    struct zebra_neigh *n,
-				    const struct ethaddr *macaddr, uint32_t seq,
+bool zebra_evpn_neigh_is_bgp_seq_ok(struct zebra_evpn *zevpn, struct zebra_neigh *n,
+				    const struct ethaddr *macaddr, uint32_t seq, uint8_t arp_nd,
 				    bool sync)
 {
 	uint32_t tmp_seq;
 	const char *n_type;
 	bool is_local = false;
+
+	/* the numbers are of one MAC's moves, the address is bound to the other */
+	if (memcmp(&n->emac, macaddr, ETH_ALEN) && zebra_evpn_rcv_immutable(&n->ip, arp_nd))
+		return true;
 
 	if (CHECK_FLAG(n->flags, ZEBRA_NEIGH_LOCAL)) {
 		tmp_seq = n->loc_seq;
@@ -710,6 +713,8 @@ struct zebra_neigh *zebra_evpn_proc_sync_neigh_update(struct zebra_evpn *zevpn,
 				old_bgp_ready = false;
 			}
 			zebra_evpn_local_neigh_deref_mac(n);
+			/* the moves of the host that had the address */
+			n->loc_seq = 0;
 		}
 		/* clear old fwd info */
 		n->rem_seq = 0;
@@ -1921,7 +1926,7 @@ void zebra_evpn_neigh_remote_macip_add(struct zebra_evpn *zevpn, const struct ip
 
 			bool remote_static = zebra_evpn_rcv_flags_static(zevpn, flags);
 			bool remote_immutable = memcmp(&n->emac, &mac->macaddr, ETH_ALEN) &&
-						zebra_evpn_rcv_immutable(zevpn, ipaddr, arp_nd);
+						zebra_evpn_rcv_immutable(ipaddr, arp_nd);
 
 			/*
 			 * A peer's static address beats a local host whatever
@@ -1929,7 +1934,8 @@ void zebra_evpn_neigh_remote_macip_add(struct zebra_evpn *zevpn, const struct ip
 			 * section 15.2).
 			 */
 			if (!(remote_static && CHECK_FLAG(n->flags, ZEBRA_NEIGH_LOCAL)) &&
-			    !zebra_evpn_neigh_is_bgp_seq_ok(zevpn, n, &mac->macaddr, seq, false))
+			    !zebra_evpn_neigh_is_bgp_seq_ok(zevpn, n, &mac->macaddr, seq, arp_nd,
+							    false))
 				return;
 			if (CHECK_FLAG(n->flags, ZEBRA_NEIGH_LOCAL)) {
 				host_mac = n->emac;

@@ -110,6 +110,12 @@ extern enum zsvc_rt2_receive zsvc_resolve_rt2_receive(const struct lyd_node *ten
 extern enum zsvc_flooding zsvc_resolve_flooding(const struct lyd_node *bd);
 
 /*
+ * Whether arp-nd-community/receive-immutable-flag of a BD is honor: BD >
+ * domain/evpn > services/evpn > honor.
+ */
+extern bool zsvc_resolve_honor_immutable(const struct lyd_node *bd);
+
+/*
  * auto-route-target-format of a BD or an IP-VRF (entry) in the direction
  * dir: entry's route-target/<dir> > domain/evpn > as-vni.
  */

@@ -24,6 +24,9 @@
  *
  * The second table is the one of the MACs of a VNI: the paths of a MAC by
  * next hop, sequence number, proxy and sticky mark, and Ethernet segment.
+ *
+ * The third one is the one of the addresses of a VNI: the paths of an address by
+ * MAC, two of three MACs bound to it, each by one path with the immutable flag.
  */
 
 #include <zebra.h>
@@ -37,6 +40,7 @@
 #include "bgpd/bgp_attr.h"
 #include "bgpd/bgp_community.h"
 #include "bgpd/bgp_copy.h"
+#include "bgpd/bgp_evpn_binding.h"
 #include "bgpd/bgp_evpn_private.h"
 #include "bgpd/bgp_label.h"
 #include "bgpd/bgp_mpath.h"
@@ -566,6 +570,9 @@ struct mac_path {
 	bool segment;
 	bool proxy;
 	bool local;
+	/* the MAC of a path of an address, 0 for a path of the MAC itself */
+	unsigned int mac;
+	bool immutable;
 	struct bgp_path_info *pi;
 };
 
@@ -608,7 +615,12 @@ static void mac_add(struct bgp_dest *dest, struct mac_path m)
 	if (m.proxy)
 		bgp_attr_set_es_flags(&attr, ATTR_ES_PROXY_ADVERT);
 
-	snprintfrr(m.name, sizeof(m.name), "%s%s %u of %s %u, seq %u%s%s%s",
+	if (m.immutable)
+		bgp_attr_set_evpn_flags(&attr, bgp_attr_get_evpn_flags(&attr) |
+						       ATTR_EVPN_FLAG_ARP_ND |
+						       ATTR_EVPN_FLAG_IMMUTABLE);
+
+	snprintfrr(m.name, sizeof(m.name), "MAC %u, %s%s %u of %s %u, seq %u%s%s%s%s", m.mac,
 		   m.local ? "local " : "",
 		   m.family == 0   ? "IPv4"
 		   : m.family == 1 ? "IPv6"
@@ -616,10 +628,12 @@ static void mac_add(struct bgp_dest *dest, struct mac_path m)
 				   : "IPv6 global preferred",
 		   m.host, m.local ? "self" : "ibgp", m.neighbor + 1, m.seq,
 		   m.sticky ? ", sticky" : "", m.segment ? ", segment" : "",
-		   m.proxy ? ", proxy" : "");
+		   m.proxy ? ", proxy" : "", m.immutable ? ", immutable" : "");
 	m.pi = info_make(ZEBRA_ROUTE_BGP, m.local ? BGP_ROUTE_STATIC : BGP_ROUTE_NORMAL, 0, peer,
 			 bgp_attr_intern(&attr), dest);
 	m.pi->addpath_rx_id = n_macs + 1;
+	if (m.mac)
+		bgp_evpn_path_info_extra_get(m.pi)->evpn->vni_info.mac.octet[5] = m.mac;
 	bgp_dest_lock_node(dest);
 	bgp_path_info_add(dest, m.pi);
 	bgp_path_dest_selection_taken(dest);
@@ -708,6 +722,52 @@ static void mac_cases(void)
 	bgp_table_unlock(vni);
 }
 
+/* What bgp_evpn_immutable_mark() does before a selection. */
+static void addresses_marked(void)
+{
+	struct bgp_evpn_binding_path paths[PATHS_MAX] = {};
+	unsigned int i;
+
+	for (i = 0; i < n_macs; i++) {
+		paths[i].mac = *evpn_type2_path_info_get_mac(macs[i].pi);
+		paths[i].usable = true;
+		paths[i].immutable = macs[i].immutable;
+	}
+	if (!bgp_evpn_binding_judge(paths, n_macs, true))
+		bad("two MACs are bound, and no conflict");
+	for (i = 0; i < n_macs; i++) {
+		if (paths[i].bound != (macs[i].mac < 3))
+			bad("%s is %sbound", macs[i].name, paths[i].bound ? "" : "not ");
+		if (paths[i].bound)
+			bgp_path_select_flags_set(macs[i].pi, BGP_PATH_EVPN_BOUND);
+	}
+}
+
+static void address_cases(void)
+{
+	struct bgp_table *vni = bgp_table_init(bgp, AFI_L2VPN, SAFI_EVPN);
+	struct prefix_evpn evp = { .family = AF_EVPN, .prefixlen = EVPN_ROUTE_PREFIXLEN };
+	struct bgp_dest *dest;
+	unsigned int i;
+
+	vni->owner_selects = true;
+	evp.prefix.route_type = BGP_EVPN_MAC_IP_ROUTE;
+	SET_IPADDR_V4(&evp.prefix.macip_addr.ip);
+	evp.prefix.macip_addr.ip.ipaddr_v4.s_addr = htonl(0x0a000001);
+	dest = bgp_node_get(vni, (struct prefix *)&evp);
+	/* MAC 1 and 2 are bound by their path with the lowest number, MAC 3 is not */
+	for (i = 0; i < 24; i++)
+		mac_add(dest, (struct mac_path){ .mac = 1 + i / 8,
+						 .immutable = i == 0 || i == 8,
+						 .host = 1 + i % 2,
+						 .seq = i / 2 % 2,
+						 .sticky = i / 4 % 2 });
+	addresses_marked();
+	macs_checked("the paths of an address, two MACs bound", false);
+	bgp_dest_unlock_node(dest);
+	bgp_table_unlock(vni);
+}
+
 static struct peer *lookup(const char *address)
 {
 	union sockunion su;
@@ -772,6 +832,7 @@ int main(void)
 	choices_case();
 	unicast_cases();
 	mac_cases();
+	address_cases();
 
 	while (n_sources)
 		path_drop(sources[--n_sources]);

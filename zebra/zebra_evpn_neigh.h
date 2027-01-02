@@ -318,9 +318,13 @@ void zebra_evpn_neigh_release_mac(struct zebra_evpn *zevpn, struct zebra_mac *ma
 int zebra_evpn_neigh_send_add_to_client(const struct zebra_neigh *n);
 /* Take the local neighbor n from BGP. */
 int zebra_evpn_neigh_send_del_to_client(struct zebra_neigh *n, int state, bool force);
-bool zebra_evpn_neigh_is_bgp_seq_ok(struct zebra_evpn *zevpn,
-				    struct zebra_neigh *n,
-				    const struct ethaddr *macaddr, uint32_t seq,
+/*
+ * Whether a peer's route with macaddr, seq and arp_nd takes n: a local neighbor
+ * with a higher number keeps the address, unless the route binds it immutably
+ * to another MAC.
+ */
+bool zebra_evpn_neigh_is_bgp_seq_ok(struct zebra_evpn *zevpn, struct zebra_neigh *n,
+				    const struct ethaddr *macaddr, uint32_t seq, uint8_t arp_nd,
 				    bool sync);
 int zebra_evpn_neigh_del(struct zebra_evpn *zevpn, struct zebra_neigh *n);
 void zebra_evpn_sync_neigh_del(struct zebra_neigh *n);

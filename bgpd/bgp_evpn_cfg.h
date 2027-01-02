@@ -235,6 +235,8 @@ struct bgp_evpn_vni_want {
 	enum vxlan_flood_control flood;
 	/* the subnet advertisement (classic; zebra's in model mode) */
 	bool advertise_subnet;
+	/* receive-immutable-flag is ignore */
+	bool ignore_immutable;
 };
 
 /* The want of what vpn holds now: its lists are copies. */

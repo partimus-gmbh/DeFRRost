@@ -151,6 +151,18 @@ enum zsvc_flooding zsvc_resolve_flooding(const struct lyd_node *bd)
 	return ZSVC_FLOOD_HEAD_END_REPLICATION;
 }
 
+bool zsvc_resolve_honor_immutable(const struct lyd_node *bd)
+{
+	static const char path[] = "evpn/arp-nd-community/receive-immutable-flag";
+	const char *value = svc_value(bd, path);
+
+	if (!value)
+		value = svc_value(svc_domain_of(bd), path);
+	if (!value)
+		value = svc_value(bd ? svc_top(bd) : NULL, path);
+	return !value || strcmp(value, "ignore");
+}
+
 static const char *svc_rt_dir(enum zsvc_rt_dir dir)
 {
 	return dir == ZSVC_RT_IMPORT ? "import" : "export";

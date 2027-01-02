@@ -181,6 +181,12 @@ static struct log_ref ferr_bgp_warn[] = {
 		.suggestion = "Check the peer: a route carries at most one MAC Mobility community. Warnings of one peer are at most one a minute, the next one counts the UPDATEs left out.",
 	},
 	{
+		.code = EC_BGP_EVPN_IMMUTABLE_CONFLICT,
+		.title = "Two immutable bindings of an address",
+		.description = "Received MAC/IP routes with the immutable flag (RFC 9047) bind an address of a bridge domain to two MACs. The one with the static flag, then the higher MAC mobility sequence number, then the lower next hop is used, and a line says when there is one binding at most again.",
+		.suggestion = "Find the node whose binding is wrong: two hosts are configured with one address, or a node kept a binding that has moved. \"show bgp l2vpn evpn vni\" lists the addresses with their MACs and VTEPs. A bridge domain writes at most ten lines a minute, the next one counts the lines left out.",
+	},
+	{
 		.code = END_FERR,
 	}
 };

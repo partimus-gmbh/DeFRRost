@@ -2213,12 +2213,6 @@ bool zsvc_vni_arp_nd_default_router(vni_t vni)
 	       ZSVC_ND_ROUTER;
 }
 
-bool zsvc_vni_arp_nd_honor_immutable(vni_t vni)
-{
-	return zsvc_setting(zsvc_vni_domain(vni), ZSVC_SET_ND_RECEIVE_IMMUTABLE, NULL) ==
-	       ZSVC_ND_IMMUTABLE_HONOR;
-}
-
 bool zsvc_vni_default_gateway_as_static(vni_t vni)
 {
 	return zsvc_setting(zsvc_vni_domain(vni), ZSVC_SET_DG_RECEIVE, NULL) == ZSVC_DG_AS_STATIC;

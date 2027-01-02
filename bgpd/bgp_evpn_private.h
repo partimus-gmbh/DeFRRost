@@ -12,6 +12,7 @@
 #include "bgpd/bgpd.h"
 #include "bgpd/bgp_ecommunity.h"
 #include "bgpd/bgp_evpn_es_word.h"
+#include "bgpd/bgp_evpn_immutable.h"
 #include "bgpd/bgp_evpn_import.h"
 #include "bgpd/bgp_evpn_import_plan.h"
 #include "bgpd/bgp_evpn_vrf_import.h"
@@ -145,6 +146,11 @@ struct evpn_bd {
 	/* Flag to indicate if we are
 	 * advertising subnet for this VNI */
 	uint8_t advertise_subnet;
+
+	/* frr-services evpn/arp-nd-community/receive-immutable-flag is ignore */
+	bool ignore_immutable;
+	/* its addresses with two immutable bindings */
+	struct bgp_evpn_immutable_bd immutable;
 
 	/* its EVPN instance: RD, route targets, import index entries */
 	struct evpn_evi *evi;
@@ -1274,6 +1280,8 @@ extern struct bgp_path_info *delete_evpn_route_entry(struct bgp *bgp, afi_t afi,
 						     struct bgp_dest *dest,
 						     struct bgp_evpn_publisher publisher);
 int evpn_bd_list_cmp(void *p1, void *p2);
+/* The VTEP of pi: its next hop. */
+extern void bgp_evpn_path_vtep(const struct bgp_path_info *pi, struct ipaddr *vtep);
 extern int evpn_route_select_install(struct bgp *bgp, struct evpn_bd *vpn, struct bgp_dest *dest,
 				     struct bgp_path_info *pi);
 extern struct bgp_dest *

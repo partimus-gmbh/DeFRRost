@@ -116,11 +116,13 @@ DECLARE_LIST(bgp_emptied_rd_tables, struct bgp_table, emptied_item);
 enum bgp_path_selection_reason {
 	bgp_path_selection_none,
 	bgp_path_selection_first,
+	bgp_path_selection_evpn_immutable,
 	bgp_path_selection_evpn_sticky_mac,
 	bgp_path_selection_evpn_seq,
 	bgp_path_selection_evpn_local_path,
 	bgp_path_selection_evpn_non_proxy,
 	bgp_path_selection_evpn_lower_ip,
+	bgp_path_selection_evpn_lower_mac,
 	bgp_path_selection_admin_distance,
 	bgp_path_selection_weight,
 	bgp_path_selection_local_pref,
@@ -201,6 +203,8 @@ struct bgp_dest {
 #define BGP_NODE_SELECT_PENDING		(1 << 14)
 
 	bool za_told;
+	/* and whether the binding of the address to za_mac was immutable */
+	bool za_immutable;
 
 	struct bgp_addpath_node_data tx_addpath;
 
