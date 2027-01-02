@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 /*
- * Which Ethernet segments are attached to which bonds, decided without I/O.
+ * Which Ethernet segments are attached to which ports, decided without I/O.
  *
  * The configuration names the segments, each with the interface it is
  * attached to, if any. zebra compares that with the devices it knows and
@@ -8,16 +8,18 @@
  *
  * - A segment is attached at a device, not at a name: the pair of its ESI and
  *   the interface index says whether it is still the right one. So a new
- *   bond of the same name is another port, and an entry with another name is
+ *   device of the same name is another port, and an entry with another name is
  *   the same segment.
- * - Every segment that has to go goes before the first one comes. Two bonds
+ * - The port of a segment is a bond. Of one that is not all-active it can be any
+ *   device that is a port of a bridge by itself and that hosts are at.
+ * - Every segment that has to go goes before the first one comes. Two ports
  *   can swap their segments, and no ESI is ever at two ports.
  * - Nothing is remembered between two runs. A step that did not take place is
  *   a step of the next run again.
  * - An entry that is not all-active promises a port that is closed beside those of
- *   the other nodes. At a device that is no bond no segment keeps that promise, so
- *   the link of the device is held down where its frames get into a bridge. What
- *   closes comes in front of the steps, what opens comes behind them.
+ *   the other nodes. At a device that can be no port no segment keeps that promise,
+ *   so its link is held down where its frames get into a bridge. What closes comes in
+ *   front of the steps, what opens comes behind them.
  *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
  */
@@ -38,13 +40,20 @@ struct zebra_es_plan_port {
 	/* a device has the name, and zebra its index */
 	bool found;
 	bool bond;
+	/* a device that hosts can be at without a bond: no bridge, no tunnel, on no other one */
+	bool plain;
 	bool vxlan;
-	/* it is a port of a bridge, or its bond, or a VLAN or MAC-VLAN device on it is one */
+	bool member;
+	/* it is a port of a bridge itself */
+	bool in_bridge;
+	/* it is, or its bond, or a VLAN or MAC-VLAN device on it */
 	bool bridged;
 	/* it is a member of a bond that an entry closes: the segment there does it */
 	bool closed_by_bond;
-	/* nobody has seen the filters of that segment yet */
-	bool bond_unjudged;
+	/* it has a segment of its own, maybe one that is to leave it */
+	bool has_segment;
+	/* nobody has seen the filters yet of the segment that it is a link of */
+	bool unjudged;
 	ifindex_t ifindex;
 };
 
@@ -85,7 +94,10 @@ enum zebra_es_attachment_state {
 	ZEBRA_ES_ATTACHED = 0,
 	ZEBRA_ES_NO_ATTACHMENT,
 	ZEBRA_ES_INTERFACE_MISSING,
+	/* no segment of that mode can be there */
 	ZEBRA_ES_NOT_A_BOND,
+	/* there can be one once it is a port of a bridge */
+	ZEBRA_ES_NOT_BRIDGED,
 };
 
 /*
@@ -114,8 +126,9 @@ enum zebra_es_plan_turn {
 /*
  * The link of a device is held or not, and is to be the other way from this turn on.
  * entry: the one that names the device, and its port. Without one it names no interface.
- * Where the segment of its bond closes the port from now on, the link stays down until the
- * filters there are seen.
+ * Where a segment closes the port from now on, its own or that of its bond, a link that is
+ * held stays down until the filters there are seen. And one that loses its own segment to
+ * that of its bond is held for as long as those are not.
  */
 bool zebra_es_plan_hold_turns(const struct zebra_es_plan_entry *entry, bool held,
 			      enum zebra_es_plan_turn turn);

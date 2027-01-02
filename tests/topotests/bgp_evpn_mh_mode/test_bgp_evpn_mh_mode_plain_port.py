@@ -5,10 +5,10 @@
 #
 
 """
-An entry that is single-active or disabled names a plain port, no bond. No segment
-is attached there, so nobody closes the port by VLAN, and beside the port of another
-leaf it is a loop. zebra holds its link down for as long as the port is in a bridge,
-itself or by a VLAN device on it.
+An entry that is single-active or disabled names a plain port, no bond. If the port is
+in the bridge itself the segment is there and closes it by VLAN. If it is not, and a
+VLAN device on it is or its bond, no segment can be there, and beside the port of
+another leaf it is a loop: zebra holds its link down for as long.
 """
 
 import contextlib
@@ -99,6 +99,39 @@ def fixture_leaves(tgen):
     leaf1.vtysh_multicmd("configure terminal\nno interface %s" % PORT)
     for name in ("bond5", PORT, "swp6"):
         leaf1.run("ip link del %s" % name)
+
+
+def attached_is(leaf, want, port=PORT):
+    "The entry of ESI at port has the state, and the segment is at the port if it has one."
+
+    def check():
+        shown = zebra_segment(leaf)
+        have = shown.get("attachmentState"), shown.get("accessPort")
+        good = have[0] == want and (want != "attached" or have[1] == port)
+        return None if good else str(shown)
+
+    within(15, check, "the segment at %s is %s" % (port, want))
+
+
+def closes_all(leaf, port=PORT):
+    "The segment is at the port, whose filters stop each VLAN. Its link is up."
+    attached_is(leaf, "attached", port)
+
+    def check():
+        for hook in ("ingress", "egress"):
+            rows = json.loads(leaf.cmd("tc -j filter show dev %s %s" % (port, hook)))
+            drops = [
+                action
+                for row in rows
+                for action in row.get("options", {}).get("actions", [])
+                if action.get("control_action", {}).get("type") == "drop"
+            ]
+            if len(drops) < 2:
+                return "%s: %s" % (hook, rows)
+        return None
+
+    within(15, check, "the filters of " + port)
+    is_now(leaf, UP, port)
 
 
 def runs(leaf):
@@ -192,7 +225,12 @@ def test_no_frame_goes_round(tgen, leaves, closed, form):
     check_sound(ruler)
     assert (ruler.returned, ruler.twice) == (0, 0), str(ruler)
     for leaf in leaves:
-        is_now(leaf, HELD, "%s-eth1" % leaf.name)
+        if form == "port":
+            closes_or_opens = "%s-eth1" % leaf.name
+            attached_is(leaf, "attached", closes_or_opens)
+            is_now(leaf, UP, closes_or_opens)
+        else:
+            is_now(leaf, HELD, "%s-eth1" % leaf.name)
 
 
 #
@@ -212,22 +250,29 @@ ORDERS = [
 ]
 
 
+@pytest.mark.parametrize("form", ("port", "vlan-devices"))
 @pytest.mark.parametrize("steps", ORDERS, ids="-".join)
-def test_each_order(tgen, leaves, steps):
+def test_each_order(tgen, leaves, steps, form):
     "The last of the steps closes the port, whichever that is."
     leaf1 = leaves[0]
     cases.end_daemons(tgen, "leaf1", ["zebra"])
     for step in steps:
         if step == "entry":
-            configure(leaf1, port=PORT, mode="single-active")
+            configure(leaf1, port=PORT, admin_state="disable")
         elif step == "device":
             new_port(leaf1)
-        elif step == "bridge":
+        elif step == "bridge" and form == "port":
             trunk(leaf1, PORT, VLANS)
+        elif step == "bridge":
+            vlan_devices(leaf1, PORT, PORT)
         else:
             cases.start_daemons(tgen, "leaf1", ["zebra"])
-    is_now(leaf1, HELD, seconds=30)
-    assert leaf1.cmd("cat /sys/class/net/%s-far/carrier" % PORT).strip() == "0"
+    if form == "port":
+        closes_all(leaf1)
+    else:
+        is_now(leaf1, HELD, seconds=30)
+        carrier = leaf1.cmd("cat /sys/class/net/%s-far/carrier" % PORT)
+        assert carrier.strip() == "0"
     no_segment(leaf1, PORT)
     is_now(leaf1, UP)
 
@@ -237,14 +282,20 @@ def test_each_order(tgen, leaves, steps):
 #
 
 
-def held_port(leaf, vlans=False):
+def held_port(leaf):
+    "A port that is in the bridge by the VLAN devices on it alone."
     new_port(leaf)
     configure(leaf, port=PORT, mode="single-active")
-    if vlans:
-        vlan_devices(leaf, PORT, PORT)
-    else:
-        trunk(leaf, PORT, VLANS)
+    vlan_devices(leaf, PORT, PORT)
     is_now(leaf, HELD)
+
+
+def closed_port(leaf):
+    "A port in the bridge, whose segment is out of service."
+    new_port(leaf)
+    configure(leaf, port=PORT, admin_state="disable")
+    trunk(leaf, PORT, VLANS)
+    closes_all(leaf)
 
 
 def test_entry_goes(leaves):
@@ -263,26 +314,51 @@ def test_mode_changes_and_back(leaves):
 
 
 def test_entry_names_another_port(leaves):
-    held_port(leaves[0])
-    new_port(leaves[0], "swp6")
-    trunk(leaves[0], "swp6", VLANS)
-    configure(leaves[0], port=PORT, mode="single-active", interface="swp6")
-    is_now(leaves[0], HELD, "swp6")
-    is_now(leaves[0], UP)
+    "From a port that is held to one that has a segment, and back."
+    leaf1 = leaves[0]
+    held_port(leaf1)
+    new_port(leaf1, "swp6")
+    trunk(leaf1, "swp6", VLANS)
+    configure(leaf1, port=PORT, admin_state="disable", interface="swp6")
+    closes_all(leaf1, "swp6")
+    is_now(leaf1, UP)
+    configure(leaf1, port=PORT, admin_state="disable")
+    is_now(leaf1, HELD)
+    is_now(leaf1, UP, "swp6")
 
 
 def test_port_leaves_the_bridge_and_returns(leaves):
-    held_port(leaves[0])
-    run(leaves[0], "ip link set %s nomaster" % PORT)
-    is_now(leaves[0], UP)
-    trunk(leaves[0], PORT, VLANS)
-    is_now(leaves[0], HELD)
+    leaf1 = leaves[0]
+    closed_port(leaf1)
+    run(leaf1, "ip link set %s nomaster" % PORT)
+    attached_is(leaf1, "not-bridged")
+    is_now(leaf1, UP)
+    trunk(leaf1, PORT, VLANS)
+    closes_all(leaf1)
+
+
+def test_vlan_devices_take_the_place_of_the_port(leaves):
+    """The port leaves the bridge and a VLAN device on it comes, and back. A hold goes
+    when the filters are there."""
+    leaf1 = leaves[0]
+    closed_port(leaf1)
+    for _ in range(2):
+        run(leaf1, "ip link set %s nomaster" % PORT)
+        vlan_devices(leaf1, PORT, PORT)
+        is_now(leaf1, HELD)
+        attached_is(leaf1, "not-a-bond")
+        for vlan in VLANS:
+            run(leaf1, "ip link set %s.%d nomaster" % (PORT, vlan))
+        run(leaf1, "ip link set %s master br0" % PORT)
+        for vlan in VLANS:
+            run(leaf1, "ip link del %s.%d" % (PORT, vlan))
+        closes_all(leaf1)
 
 
 def test_last_vlan_device_goes(leaves):
     "One of them is enough, however it ends."
     leaf1 = leaves[0]
-    held_port(leaf1, vlans=True)
+    held_port(leaf1)
     for vlan in VLANS[:-1]:
         run(leaf1, "ip link del %s.%d" % (PORT, vlan))
     stays(leaf1, HELD)
@@ -303,12 +379,23 @@ def test_port_is_renamed(leaves):
     is_now(leaves[0], HELD)
 
 
-def test_port_becomes_the_member_of_a_bond(leaves):
-    "What the manual and the log say to do, in the order of the manual."
+def test_port_with_a_segment_is_renamed(leaves):
+    "The device loses the segment with the name, and has it again with that."
     leaf1 = leaves[0]
-    held_port(leaf1)
+    closed_port(leaf1)
+    run(leaf1, "ip link set %s name swp6" % PORT)
+    attached_is(leaf1, "interface-missing")
+    is_now(leaf1, UP, "swp6")
+    run(leaf1, "ip link set swp6 name %s" % PORT)
+    closes_all(leaf1)
+
+
+def test_port_becomes_the_member_of_a_bond(leaves):
+    "The segment goes from the port to its bond, in the order of the manual."
+    leaf1 = leaves[0]
+    closed_port(leaf1)
     run(leaf1, "ip link set %s nomaster" % PORT)
-    is_now(leaf1, UP)
+    attached_is(leaf1, "not-bridged")
     run(
         leaf1,
         "ip link add bond5 type bond mode active-backup miimon 100",
@@ -317,13 +404,7 @@ def test_port_becomes_the_member_of_a_bond(leaves):
     )
     configure(leaf1, port=PORT, mode="single-active", interface="bond5")
     trunk(leaf1, "bond5", VLANS)
-
-    def attached():
-        shown = zebra_segment(leaf1)
-        have = shown.get("attachmentState"), shown.get("accessPort")
-        return None if have == ("attached", "bond5") else str(shown)
-
-    within(15, attached, "the segment is at the bond")
+    attached_is(leaf1, "attached", "bond5")
     is_now(leaf1, UP)
     is_now(leaf1, UP, "bond5")
 
@@ -500,8 +581,15 @@ def test_others_are_left_alone(leaves):
     "An entry that names what is in no bridge, or something that is no port."
     leaf1 = leaves[0]
     new_port(leaf1)
-    for name in (PORT, "br0", "vxlan0", "RED", "leaf1-eth0"):
+    for name, want in (
+        (PORT, "not-bridged"),
+        ("leaf1-eth0", "not-bridged"),
+        ("br0", "not-a-bond"),
+        ("vxlan0", "not-a-bond"),
+        ("RED", "not-a-bond"),
+    ):
         configure(leaf1, port=PORT, mode="single-active", interface=name)
+        attached_is(leaf1, want)
         stays(leaf1, UP, name)
 
 
@@ -509,6 +597,7 @@ def test_all_active_stays_open(leaves):
     new_port(leaves[0])
     trunk(leaves[0], PORT, VLANS)
     configure(leaves[0], port=PORT)
+    attached_is(leaves[0], "not-a-bond")
     stays(leaves[0], UP)
 
 
@@ -540,11 +629,8 @@ def test_somebody_sets_it_up(leaves):
 def test_down_before_is_down_afterwards(leaves):
     leaf1 = leaves[0]
     new_port(leaf1)
-    run(
-        leaf1,
-        "ip link set %s down" % PORT,
-        "ip link set %s master br0" % PORT,
-    )
+    vlan_devices(leaf1, PORT, PORT)
+    run(leaf1, "ip link set %s down" % PORT)
     configure(leaf1, port=PORT, mode="single-active")
     is_now(leaf1, (False, False, [REASON]))
     no_segment(leaf1, PORT)
@@ -598,7 +684,7 @@ def test_zebra_is_away(tgen, leaves, how, entry):
 
 
 def warnings(leaf):
-    return [line for line in log(leaf) if "with one member" in line]
+    return [line for line in log(leaf) if "can not be the port" in line]
 
 
 def test_it_is_said(leaves):

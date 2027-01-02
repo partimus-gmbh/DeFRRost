@@ -78,8 +78,11 @@ def lacp_state(leaf):
 
 
 def link_is_up(leaf):
-    path = "/sys/class/net/%s-eth1/flags" % leaf
-    return bool(int(get_topogen().net[leaf].cmd("cat " + path), 16) & 1)
+    "The member of the bond, or the port itself without a bond."
+    net = get_topogen().net[leaf]
+    member = net.cmd("cat /sys/class/net/es1/bonding/slaves 2> /dev/null").strip()
+    flags = net.cmd("cat /sys/class/net/%s/flags" % (member or "es1"))
+    return bool(int(flags, 16) & 1)
 
 
 #

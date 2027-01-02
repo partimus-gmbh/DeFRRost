@@ -777,7 +777,7 @@ enum zevpn_dp_reason_kind {
 	/* not enforced, up to MISSING */
 	/* the port is in bypass, and its frames go on without a filter */
 	ZEVPN_DP_REASON_BYPASS,
-	/* device is no bond */
+	/* device is no bond, and cannot be the port of this segment */
 	ZEVPN_DP_REASON_NO_BOND,
 	/* device is a VXLAN device for one VNI */
 	ZEVPN_DP_REASON_PER_VNI,
@@ -1015,10 +1015,12 @@ extern enum zebra_evpn_es_covered zevpn_dp_covered_step(enum zebra_evpn_es_cover
 							const struct zevpn_dp_verdict *verdict,
 							const struct zevpn_dp_picture *picture,
 							const struct zevpn_dp_es *es);
-/* the entry of the segment is another: what covers an open port does not close it */
-extern enum zebra_evpn_es_covered zevpn_dp_covered_entry(enum zebra_evpn_es_covered now,
-							 enum evpn_es_entry before,
-							 enum evpn_es_entry entry);
+/*
+ * The port is one whose VLANs are closed unless they are opened from now on, or no longer,
+ * by its entry or by its lock: what covers an open port does not close it.
+ */
+extern enum zebra_evpn_es_covered zevpn_dp_covered_form(enum zebra_evpn_es_covered now,
+							bool was_closed, bool closed);
 
 /* The devices of the segment that its verdict is about, a darr the caller frees. */
 extern ifindex_t *zevpn_dp_es_devices(const struct zevpn_dp_view *view,

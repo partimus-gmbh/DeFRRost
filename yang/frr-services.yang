@@ -81,7 +81,9 @@ module frr-services {
 
   revision 2026-12-28 {
     description
-      "ethernet-segment/mode port-active, and ethernet-segment/
+      "ethernet-segment/attachment-state not-bridged: a segment that is
+       not all-active can be at a port of a bridge without a bond.
+       ethernet-segment/mode port-active, and ethernet-segment/
        df-election/port-mode-capability: one node serves the whole port
        of a segment and the others tell the host so.";
   }
@@ -1618,13 +1620,16 @@ module frr-services {
           leaf interface {
             type frr-vrf:linux-ifname;
             description
-              "The bond of the segment, by the name of its device. The
-               device can come later. One that is no bond is not
-               attached. If the segment is single-active or disabled,
-               such a device has to be closed all the same: its link is
-               held down while it is a port of a bridge, or its bond or a
-               VLAN device on it is one. A device below that has a separate
-               port to each node needs a bond with one member here.";
+              "The port of the segment, by the name of its device. The
+               device can come later. For all-active it is a bond. A
+               segment of another mode or a disabled one can be at a port
+               without a bond too, while that is itself a port of a
+               bridge. What can be no port of the segment is not attached:
+               a member of a bond, a VLAN or VXLAN device. If the segment
+               is not all-active or is disabled, such a device has to be
+               closed all the same: its link is held down while it is a
+               port of a bridge, or its bond or a VLAN device on it is
+               one.";
           }
         }
       }
@@ -1645,8 +1650,14 @@ module frr-services {
           }
           enum not-a-bond {
             description
-              "The device of that name is no bond. Whether its link is
-               held down, the interface says.";
+              "The device of that name is no bond, and cannot be the port
+               of this segment without one. Whether its link is held
+               down, the interface says.";
+          }
+          enum not-bridged {
+            description
+              "The device of that name is no bond and no port of a
+               bridge. The segment is attached when it is one.";
           }
         }
         config false;

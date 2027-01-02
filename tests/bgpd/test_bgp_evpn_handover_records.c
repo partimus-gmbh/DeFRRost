@@ -1574,6 +1574,46 @@ static void unknown_port_cases(void)
 	start_over();
 }
 
+/*
+ * The VRF of the transport ends while the next zebra has not told all: no echo of a
+ * replay comes any more that would end what the zebra before had.
+ */
+static void transport_away_cases(void)
+{
+	one_closes();
+	zebra_ends();
+	zebra_starts();
+	given("the goodbye is out beside one that is not closed", says_goodbye(0) && !is_gone(1));
+	bgp_evpn_zebra_transport_away(base);
+	settled();
+	check("the end of the transport's VRF ends a goodbye with the segment",
+	      is_gone(0) && is_gone(1));
+	zebra_starts();
+	zebra_tells(true);
+	zebra_has_told();
+	start_over();
+
+	open_here();
+	zebra_ends();
+	zebra_starts();
+	/* it has the second VLAN alone, and has not looked at it */
+	zebra_reports = false;
+	port();
+	attach(1);
+	settled();
+	given("the one it left out is there as long as it says nothing more",
+	      !!bgp_evpn_es_evi_find(bgp_evpn_es_find(&segment), evpn_bd_lookup(base, vni_of(0))));
+	bgp_evpn_local_es_evi_del(base, &segment, vni_of(1));
+	bgp_evpn_zebra_transport_away(base);
+	settled();
+	check("nor does it wait for a look at an EVI that was left out", is_gone(0) && is_gone(1));
+	zebra_reports = true;
+	zebra_starts();
+	zebra_tells(true);
+	zebra_has_told();
+	start_over();
+}
+
 static void goodbye_cases(void)
 {
 	uint64_t asked;
@@ -1884,6 +1924,7 @@ int main(int argc, char **argv)
 		     PREFERENCE ",\"evi-range\":[{\"start\":4000,\"end\":4001}]", true);
 	hosts_case();
 	goodbye_cases();
+	transport_away_cases();
 	unknown_port_cases();
 	left_case();
 	text_case();

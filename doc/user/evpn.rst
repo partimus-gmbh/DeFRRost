@@ -3719,25 +3719,40 @@ mode** ``single-active``.
 
 .. _evpn-es-plain-port:
 
-**The port to the device below has to be a bond on each node, also where it is one single
-port.** Make a bond with one member of it. LACP is not needed, the device below sees an
-ordinary port. The filters that close a VLAN are at the bond. A plain port has no segment,
-``show evpn es`` says ``not-a-bond``, and nothing could close it.
+**The port to the device below is a bond, or a plain port.** Where it is one single port no
+bond is needed: name the port itself. It has to be a port of the bridge itself. Then the
+filters that close a VLAN are at the port, and what :ref:`evpn-es-filters` says of the
+members of a bond holds for the link of the port: it is down without an uplink, and as the
+sign of ``port-active``. Physical ports, ``veth`` and ``dummy`` devices can be such a port.
+An ``all-active`` segment is for one bundle to all nodes and needs a bond on each:
+``show evpn es`` says ``not-a-bond`` for a plain port, which stays open.
 
-So while an entry that is ``single-active`` or ``port-active``, or that has ``admin-state
-disable``, names a plain port, **zebra holds the link of the port down**. It does so for a
-port of a bridge, for one with a ``vlan`` sub-interface in a bridge, and for a member of a
-bond that is in one, unless another such entry names the bond: name the bond, not the member.
+While the port is in no bridge ``show evpn es`` says ``not-bridged``, and zebra changes nothing
+at the device: a slip of the pen can name an uplink. So the filters come behind the bridge,
+other than at a bond, which has them before. A port that is up when it comes into the bridge
+passes frames for the moment in between, and so does one in the bridge that gets the entry,
+as a bond does then. For a port that is closed from its first frame on, commit the entry, put
+the port into the bridge while it is down, and set it up when ``show evpn es-filter`` has the
+segment as ``enforced``.
+
+Some devices can be no port of a segment: one that is in no bridge itself while a ``vlan``
+sub-interface on it is, a ``vlan`` device, and a member of a bond. While an entry that is
+``single-active`` or ``port-active``, or that has ``admin-state disable``, names such a
+device, nothing could close it, and **zebra holds the link of the device down** for as long as
+its frames get into a bridge. A member of a bond is not held if another such entry names the
+bond: name the bond, not the member.
 The member is held also when the bond has an ``all-active`` segment, so a wrong name takes the
 link down there, with the warning. If the bond has more members, the others stay up and the bond stays
-open. A device whose frames get into no bridge is left alone. The log has a
+open. The log has a
 warning, and ``show evpn es ESI`` and ``show interface`` say ``link held down`` with the
 reason ``evpn-segment-not-a-bond``. The link goes up again when the entry goes, is
-``all-active`` or names another device, and when the port leaves the bridge. If the segment of
-its bond closes the port from then on, the link stays down until zebra has seen the filters
-of that segment. What :ref:`evpn-es-filters` says of a held link holds here too.
+``all-active`` or names another device, and when nothing brings its frames into a bridge any
+more. If a segment closes the port from then on, its own or that of its bond, the link stays
+down until zebra has seen the filters there, with the reason ``evpn-segment-not-closed-yet``.
+What :ref:`evpn-es-filters` says of a held link holds here too.
 
-To make a bond of the port ``swp5``, in the bridge ``br0`` with the VLANs 10 and 20:
+A port with a segment can go into a bond later. To make a bond of the port ``swp5``, in the
+bridge ``br0`` with the VLANs 10 and 20:
 
 1. Take the port out of the bridge, and make the bond::
 
@@ -4900,7 +4915,7 @@ with optional ``json`` and ``json brief``) is documented in the BGP chapter,
    - ``indexes``: the nodes with an index, and since when it is no longer used
      (``freeSince``, null while it is).
    - ``noSegment``: the interfaces with the configuration of a segment that have
-     none, because they are no bond.
+     none, because they are no bond and cannot be its port without one.
 
 .. clicmd:: show evpn mac vni (1-16777215) detail [json]
 

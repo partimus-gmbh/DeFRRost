@@ -243,9 +243,7 @@ static void zebra_l2_map_slave_to_bond(struct zebra_if *zif)
 			bond_slave->bond_if = bond_if;
 			/* link the slave to the new bond master */
 			listnode_add(bond_zif->bond_info.mbr_zifs, zif);
-			/* what holds the other members holds it too */
-			if (zebra_evpn_is_es_bond(bond_if))
-				zebra_evpn_mh_member_hold(zif);
+			zebra_evpn_link_joined(zif);
 			zebra_l2_bond_members_changed(bond_zif);
 		}
 	} else {
@@ -271,8 +269,7 @@ void zebra_l2_unmap_slave_from_bond(struct zebra_if *zif)
 
 	/* unlink the slave from the bond master */
 	bond_zif = bond_slave->bond_if->info;
-	if (zebra_evpn_is_es_bond(bond_zif->ifp))
-		zebra_if_admin_event(zif->ifp, ZEBRA_ADMIN_EV_LEFT);
+	zebra_evpn_link_leaves(zif);
 	listnode_delete(bond_zif->bond_info.mbr_zifs, zif);
 	bond_slave->bond_if = NULL;
 	zebra_l2_bond_members_changed(bond_zif);

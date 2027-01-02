@@ -147,6 +147,21 @@ def single_device_setup(leaf):
     leaf_setup(leaf, single=True)
 
 
+def plain_port_setup(leaf):
+    """The same, and the port to sw is no bond: the link itself has the bond's name, and
+    its place in the bridge."""
+    single_device_setup(leaf)
+    if leaf.name not in TRUNK:
+        return
+    run(
+        leaf,
+        "ip link del %s" % ES_PORT,
+        "ip link set %s-eth1 down" % leaf.name,
+        "ip link set %s-eth1 name %s addrgenmode none" % (leaf.name, ES_PORT),
+    )
+    downstream.trunk(leaf, ES_PORT, VLANS)
+
+
 def one_domain_setup(leaf):
     """The bridge does not filter VLANs, so it is one bridge domain, that of VNI 10.
     leaf1 has VLANs at its ports all the same, for the day when it filters. leaf2

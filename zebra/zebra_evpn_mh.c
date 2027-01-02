@@ -306,12 +306,15 @@ stream_failure:
 /* The port is locked now, or free: its form is another one, and so is who forwards. */
 static void zebra_evpn_es_lock_moved(struct zebra_evpn_es *es, const char *caller)
 {
+	const bool closed = zebra_evpn_es_dp_closed(es);
 	struct zebra_evpn_es_evi *es_evi;
 	struct listnode *node;
 
 	if (IS_ZEBRA_DEBUG_EVPN_MH_ES)
 		zlog_debug("es %s: the port is %s; %s", es->esi_str,
 			   es->port_lock.locked ? "locked" : "free", caller);
+	/* the lock of an entry that closes the port by itself does not move */
+	es->covered = zevpn_dp_covered_form(es->covered, !closed, closed);
 	for (ALL_LIST_ELEMENTS_RO(es->es_evi_list, node, es_evi))
 		zebra_evpn_es_evi_count(es_evi);
 	zevpn_hosts_form_changed(es);
@@ -1119,6 +1122,10 @@ void zebra_evpn_vl_mbr_ref(uint16_t vid, struct zebra_if *zif)
 	if (!vid)
 		return;
 
+	/* each port of a bridge has VLANs: one that is no bond is a member with its segment */
+	if (!IS_ZEBRA_IF_BOND(zif->ifp) && !zif->es_info.es)
+		return;
+
 	br_if = zif->brslave_info.br_if;
 	if (!br_if)
 		return;
@@ -1409,7 +1416,8 @@ void zebra_evpn_acc_vl_show_vid(struct vty *vty, bool uj, vlanid_t vid,
 /* Initialize VLAN member bitmap on an interface. Although VLAN membership
  * is independent of EVPN we only process it if its of interest to EVPN-MH
  * i.e. on access ports that can be setup as Ethernet Segments. And that is
- * intended as an optimization.
+ * intended as an optimization. An entry can name the port long behind the
+ * kernel's word for its VLANs, so they are kept without one.
  */
 void zebra_evpn_if_init(struct zebra_if *zif)
 {
@@ -2327,6 +2335,7 @@ static void zebra_evpn_es_setup_evis(struct zebra_evpn_es *es)
 
 	if (!bf_is_inited(zif->vlan_bitmap))
 		return;
+	zebra_evpn_port_bridge_join(zif);
 
 	bf_for_each_set_bit(zif->vlan_bitmap, vid, IF_VLAN_BITMAP_MAX) {
 		if (zif->brslave_info.br_if) {
@@ -2505,17 +2514,17 @@ static void zebra_evpn_es_take_config(struct zebra_evpn_es *es, const struct zeb
  */
 static bool zebra_evpn_es_port_up(const struct zebra_if *zif)
 {
-	const struct list *members = zif->bond_info.mbr_zifs;
-	const struct listnode *node;
-	const struct zebra_if *member;
+	const struct zebra_if *link = NULL;
+	bool links = false;
 
 	if (!if_is_operative(zif->ifp))
 		return false;
-	if (members)
-		for (ALL_LIST_ELEMENTS_RO(members, node, member))
-			if (if_is_operative(member->ifp))
-				return true;
-	return zebra_if_bond_can_pass(zif->ifp, members && !list_isempty(members));
+	while ((link = zebra_evpn_port_link_next(zif, link))) {
+		links = true;
+		if (if_is_operative(link->ifp))
+			return true;
+	}
+	return zebra_if_bond_can_pass(zif->ifp, links);
 }
 
 static void zebra_evpn_es_local_info_set(struct zebra_evpn_es *es, struct zebra_if *zif)
@@ -2616,9 +2625,11 @@ static void zebra_evpn_es_local_info_clear(struct zebra_evpn_es **esp)
 	/* clear the es from the parent interface */
 	zebra_evpn_es_signal_end(es);
 	zif->es_info.es = NULL;
+	if (!IS_ZEBRA_IF_BOND(zif->ifp))
+		zebra_evpn_port_bridge_leave(zif);
 	es->zif = NULL;
 	es->covered = ZEBRA_EVPN_ES_COVERED_NOT_KNOWN;
-	zebra_evpn_mh_members_hold(zif);
+	zebra_evpn_port_links_hold(zif);
 	zevpn_port_segment(zif->ifp->ifindex);
 	es->attached_ifindex = IFINDEX_INTERNAL;
 
@@ -2692,7 +2703,7 @@ static void zebra_evpn_es_remote_info_re_eval(struct zebra_evpn_es **esp)
 	}
 }
 
-/* The entry of the segment names the bond of zif: the segment is local from now on */
+/* The entry of the segment names the port zif: the segment is local from now on */
 void zebra_evpn_es_attach(struct zebra_if *zif, const esi_t *esi)
 {
 	struct zebra_evpn_es *es = zebra_evpn_es_find(esi);
@@ -2703,7 +2714,7 @@ void zebra_evpn_es_attach(struct zebra_if *zif, const esi_t *esi)
 		zebra_evpn_es_local_info_set(es, zif);
 }
 
-/* The segment leaves its bond. It is freed unless a peer has it. */
+/* The segment leaves its port. It is freed unless a peer has it. */
 void zebra_evpn_es_detach(struct zebra_evpn_es *es)
 {
 	zebra_evpn_local_es_del(&es);
@@ -3052,12 +3063,13 @@ void zebra_evpn_es_bypass_update(struct zebra_evpn_es *es,
 void zebra_evpn_es_settings(struct zebra_evpn_es *es)
 {
 	const enum evpn_es_entry entry = zebra_es_conf_kind(zebra_evpn_es_conf_find(&es->esi));
+	const bool was_closed = zebra_evpn_es_dp_closed(es);
 
 	if (es->entry == entry)
 		return;
-	es->covered = zevpn_dp_covered_entry(es->covered, es->entry, entry);
 	es->entry = entry;
 	evpn_port_entry(&es->port_lock, entry);
+	es->covered = zevpn_dp_covered_form(es->covered, was_closed, zebra_evpn_es_dp_closed(es));
 	/* what bgpd said was said to the entry as it was */
 	zebra_evpn_es_df_life_begins(es);
 	zevpn_hosts_form_changed(es);
@@ -3088,10 +3100,26 @@ void zebra_evpn_es_bypass_cfg_update(struct zebra_if *zif, bool bypass)
 }
 
 
-/* Only certain types of access ports can be setup as an Ethernet Segment */
-bool zebra_evpn_is_if_es_capable(struct zebra_if *zif)
+bool zebra_evpn_is_if_es_capable(const struct zebra_if *zif)
 {
-	return zif->zif_type == ZEBRA_IF_BOND;
+	switch (zif->zif_type) {
+	case ZEBRA_IF_BOND:
+	case ZEBRA_IF_OTHER:
+	case ZEBRA_IF_VETH:
+	case ZEBRA_IF_DUMMY:
+		return true;
+	case ZEBRA_IF_BRIDGE:
+	case ZEBRA_IF_VRF:
+	case ZEBRA_IF_VLAN:
+	case ZEBRA_IF_VXLAN:
+	case ZEBRA_IF_MACVLAN:
+	case ZEBRA_IF_GRE:
+	case ZEBRA_IF_IP6GRE:
+	case ZEBRA_IF_GRETAP:
+	case ZEBRA_IF_IP6GRETAP:
+		break;
+	}
+	return false;
 }
 
 void zebra_evpn_if_es_print(struct vty *vty, json_object *json,
@@ -3294,12 +3322,14 @@ static void zebra_evpn_es_show_forwarders(struct vty *vty, const struct zebra_ev
 		json_object_object_add(json, "forwarders", json_fwds);
 }
 
-/* The device of an entry that has no segment because it is no bond: its own link can be held */
+/* The device of an entry if it is no bond: its own link can be held */
 static const struct interface *zebra_evpn_es_conf_no_bond(const struct zebra_es_conf *entry)
 {
-	if (zebra_evpn_es_conf_state(entry) != ZEBRA_ES_NOT_A_BOND)
-		return NULL;
-	return zebra_ns_lookup_ifp_name(zebra_ns_get(), entry->ifname);
+	const struct interface *ifp = NULL;
+
+	if (entry->ifname[0])
+		ifp = zebra_ns_lookup_ifp_name(zebra_ns_get(), entry->ifname);
+	return ifp && ifp->info && !IS_ZEBRA_IF_BOND(ifp) ? ifp : NULL;
 }
 
 /* What the configuration says of a segment and why it is attached or is not */
@@ -3920,20 +3950,33 @@ static void zebra_evpn_es_get_one_base_evpn(void)
  * local ethernet segments can be error-disabled if the switch is not
  * ready to start transmitting traffic via the VxLAN overlay
  */
-bool zebra_evpn_is_es_bond(struct interface *ifp)
+/* The port that the device is a link of */
+static const struct zebra_if *zebra_evpn_link_port(const struct zebra_if *link)
 {
-	struct zebra_if *zif = ifp->info;
-
-	return !!(struct zebra_if *)zif->es_info.es;
+	if (IS_ZEBRA_IF_BOND_SLAVE(link->ifp) && link->bondslave_info.bond_if)
+		return link->bondslave_info.bond_if->info;
+	return IS_ZEBRA_IF_BOND(link->ifp) ? NULL : link;
 }
 
-bool zebra_evpn_is_es_bond_member(const struct interface *ifp)
+struct zebra_evpn_es *zebra_evpn_link_es(const struct interface *ifp)
 {
-	const struct zebra_if *zif = ifp->info;
+	const struct zebra_if *port = zebra_evpn_link_port(ifp->info);
 
-	return IS_ZEBRA_IF_BOND_SLAVE(zif->ifp) && zif->bondslave_info.bond_if
-	       && ((struct zebra_if *)zif->bondslave_info.bond_if->info)
-			  ->es_info.es;
+	return port ? port->es_info.es : NULL;
+}
+
+struct zebra_if *zebra_evpn_port_link_next(const struct zebra_if *port, const struct zebra_if *link)
+{
+	struct list *members = port->bond_info.mbr_zifs;
+	struct listnode *node;
+
+	if (IS_ZEBRA_IF_BOND(port->ifp)) {
+		if (!members)
+			return NULL;
+		node = link ? listnextnode(listnode_lookup(members, link)) : listhead(members);
+		return node ? listgetdata(node) : NULL;
+	}
+	return link || zebra_evpn_link_port(port) != port ? NULL : port->ifp->info;
 }
 
 void zebra_evpn_mh_bond_look(struct zebra_if *bond_zif)
@@ -3942,36 +3985,29 @@ void zebra_evpn_mh_bond_look(struct zebra_if *bond_zif)
 		zebra_evpn_es_if_oper_state_change(bond_zif, true);
 }
 
-void zebra_evpn_mh_member_held(struct interface *ifp)
+void zebra_evpn_link_held(struct interface *ifp)
 {
-	const struct zebra_if *zif = ifp->info;
+	struct zebra_evpn_es *es = zebra_evpn_link_es(ifp);
 
-	if (!zebra_evpn_is_es_bond_member(ifp) || zebra_router_in_shutdown())
-		return;
-	zebra_evpn_es_signal_bell(
-		((const struct zebra_if *)zif->bondslave_info.bond_if->info)->es_info.es);
+	if (es && !zebra_router_in_shutdown())
+		zebra_evpn_es_signal_bell(es);
 }
 
-bool zebra_evpn_mh_member_unjudged(const struct interface *ifp)
+bool zebra_evpn_link_unjudged(const struct interface *ifp)
 {
-	const struct zebra_if *zif = ifp->info;
-	const struct zebra_if *bond_zif;
+	const struct zebra_evpn_es *es = zebra_evpn_link_es(ifp);
 
-	if (!zebra_evpn_is_es_bond_member(ifp))
-		return false;
-	bond_zif = zif->bondslave_info.bond_if->info;
-	return bond_zif->es_info.es->covered == ZEBRA_EVPN_ES_COVERED_NOT_KNOWN ||
-	       !zebra_evpn_mh_start_judged();
+	return es &&
+	       (es->covered == ZEBRA_EVPN_ES_COVERED_NOT_KNOWN || !zebra_evpn_mh_start_judged());
 }
 
 /*
- * The member is held down for as long as the segment's filters cannot cover it, while
+ * The link is held down for as long as the segment's filters cannot cover its port, while
  * the node has no uplink, and while it is new and has no routes of the others.
  */
-void zebra_evpn_mh_member_hold(struct zebra_if *zif)
+static void zebra_evpn_link_hold(struct zebra_if *zif)
 {
-	const struct zebra_if *bond_zif = zif->bondslave_info.bond_if->info;
-	const struct zebra_evpn_es *es = bond_zif->es_info.es;
+	const struct zebra_evpn_es *es = zebra_evpn_link_es(zif->ifp);
 	bool uplinks_down = es && zmh_info->uplinks.down;
 	bool start = es && zebra_evpn_mh_start_holds();
 	bool sign = es && es->signal.wish.down;
@@ -3996,22 +4032,41 @@ void zebra_evpn_mh_member_hold(struct zebra_if *zif)
 	}
 }
 
-void zebra_evpn_mh_members_hold(struct zebra_if *bond_zif)
+void zebra_evpn_port_links_hold(struct zebra_if *port)
 {
-	struct listnode *node;
-	struct zebra_if *zif;
+	struct zebra_if *link = NULL;
 
-	if (!bond_zif->bond_info.mbr_zifs)
-		return;
-	for (ALL_LIST_ELEMENTS_RO(bond_zif->bond_info.mbr_zifs, node, zif))
-		zebra_evpn_mh_member_hold(zif);
+	while ((link = zebra_evpn_port_link_next(port, link)))
+		zebra_evpn_link_hold(link);
+}
+
+void zebra_evpn_link_joined(struct zebra_if *zif)
+{
+	/*
+	 * Its own segment ends behind this message, and with it what closed the link: a hold
+	 * that has to follow comes in front of those that go.
+	 */
+	if (zif->es_info.es)
+		zebra_evpn_es_conf_closes(zif->ifp);
+	/* what holds the other links holds it too */
+	if (zif->es_info.es || zebra_evpn_link_es(zif->ifp))
+		zebra_evpn_link_hold(zif);
+}
+
+void zebra_evpn_link_leaves(struct zebra_if *zif)
+{
+	const struct zebra_if *bond_zif = zif->bondslave_info.bond_if->info;
+
+	/* the device can say of itself already that it is no member */
+	if (bond_zif->es_info.es)
+		zebra_if_admin_event(zif->ifp, ZEBRA_ADMIN_EV_LEFT);
 }
 
 /*
  * What the judge of the segment's filters says. An all-active segment that they
  * cannot cover doubles the overlay's broadcast at the host and gives it its own
- * back, for as long as its port forwards. The bond stays up and its members go
- * down: then the host leaves the link too.
+ * back, for as long as its port forwards. The links go down, and a bond stays up:
+ * then the host leaves the link too.
  */
 void zebra_evpn_mh_es_covered(struct zebra_evpn_es *es, enum zebra_evpn_es_covered now)
 {
@@ -4020,7 +4075,7 @@ void zebra_evpn_mh_es_covered(struct zebra_evpn_es *es, enum zebra_evpn_es_cover
 	es->covered = now;
 	/* what an earlier zebra held for the sign stays down, so that is known first */
 	zebra_evpn_es_signal_run(es);
-	zebra_evpn_mh_members_hold(es->zif);
+	zebra_evpn_port_links_hold(es->zif);
 }
 
 /*

@@ -25,17 +25,20 @@ from mh_port_down_common import member  # noqa: E402
 
 SYS_ID = "02:00:00:00:00:aa"
 HOST_BOND = "hmbond"
+# the addresses that the host sends from
+HOST_SOURCES = ",".join("02:00:00:5e:01:%02x" % n for n in range(8))
 
-# One frame each ms, first a broadcast and then one to the address given, from 8
-# sources in turn. Each has its number.
+# One frame each ms, first a broadcast and then one to the address given, or to those
+# given in turn, from 8 sources in turn. Each has its number.
 SEND = """
 import socket, sys, time
 dev, to, count = sys.argv[1], sys.argv[2], int(sys.argv[3])
 s = socket.socket(socket.AF_PACKET, socket.SOCK_RAW)
 s.bind((dev, 0))
+to = [bytes.fromhex(a.replace(":", "")) for a in to.split(",")]
 begin = time.monotonic()
 for n in range(count):
-    dst = b"\\xff" * 6 if n % 2 == 0 else bytes.fromhex(to.replace(":", ""))
+    dst = b"\\xff" * 6 if n % 2 == 0 else to[n // 2 % len(to)]
     src = bytes.fromhex("0200005e01%02x" % (n // 2 % 8))
     try:
         s.send(dst + src + b"\\x88\\xb6" + n.to_bytes(4, "big") + bytes(46))
@@ -57,6 +60,55 @@ print("ready", flush=True)
 while True:
     n = int.from_bytes(s.recv(2048)[14:18], "big")
     got[n] = got.get(n, 0) + 1
+"""
+
+
+# FLOWS flows of UDP in turn, one frame each ms. The kernel picks the leaf of a flow by its
+# hash: the ports are in it, the addresses of a frame that is not IP are not.
+FLOWS = 16
+FLOW_PORT = 7777
+SEND_FLOWS = """
+import socket, struct, sys, time
+dev, count, flows, port = sys.argv[1], *map(int, sys.argv[2:])
+s = socket.socket(socket.AF_PACKET, socket.SOCK_RAW)
+s.bind((dev, 0))
+eth = bytes.fromhex("0200005e0100" "0200005e02aa" "0800")
+ip = struct.pack("!BBHHHBBH4s4s", 0x45, 0, 48, 0, 0, 64, 17, 0, b"\\x0a\\1\\0\\x42", b"\\x0a\\1\\0\\x4d")
+total = sum(struct.unpack("!10H", ip))
+total = (total & 0xffff) + (total >> 16)
+ip = ip[:10] + struct.pack("!H", ~total & 0xffff) + ip[12:]
+begin = time.monotonic()
+for n in range(count):
+    try:
+        s.send(eth + ip + struct.pack("!HHHHI", 20000 + n % flows, port, 28, 0, n) + bytes(16))
+    except OSError:
+        pass
+    time.sleep(max(0, begin + (n + 1) / 1000 - time.monotonic()))
+"""
+# all protocols: a bridge takes a frame before a socket for one of them sees it
+HEAR_FLOWS = """
+import signal, socket, sys
+s = socket.socket(socket.AF_PACKET, socket.SOCK_RAW, socket.htons(3))
+s.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 1 << 22)
+s.bind((sys.argv[1], 0))
+port = int(sys.argv[2]).to_bytes(2, "big")
+got = {}
+def end(*_):
+    print(sorted(got.items()), flush=True)
+    sys.exit(0)
+signal.signal(signal.SIGTERM, end)
+print("ready", flush=True)
+while True:
+    try:
+        f, where = s.recvfrom(2048)
+    except OSError:
+        # the device went away, what was heard before counts
+        continue
+    if where[2] == socket.PACKET_OUTGOING or f[12:14] != b"\\x08\\0" or f[23] != 17:
+        continue
+    if f[36:38] == port:
+        n = int.from_bytes(f[42:46], "big")
+        got[n] = got.get(n, 0) + 1
 """
 
 
@@ -89,6 +141,8 @@ def host_bond(mode):
             "ip link add link %s name %s.100 type vlan id 100" % (HOST_BOND, HOST_BOND)
         )
         hm.cmd_raises("ip link set %s.100 up" % HOST_BOND)
+    # a VLAN device of a member would take the frames of the bond
+    hm.cmd_raises("ip link del hm-eth0.100; ip link del hm-eth1.100 || true")
     for name in ES_LEAVES:
         bond(tgen.gears[name], ES_IF, [member(tgen.gears[name])], mode)
     bond(hm, HOST_BOND, ["hm-eth0", "hm-eth1"], mode)
@@ -127,11 +181,110 @@ def _known(address):
     return rows
 
 
-def traffic(seconds, during, leaves=ES_LEAVES):
+def _result(got, count):
+    res = {}
+    for what, first in (("broadcast", 0), ("unicast", 1)):
+        lost = [n for n in range(first, count, 2) if n not in got]
+        res[what] = {
+            "lost": len(lost),
+            "ms": lost[-1] - lost[0] if lost else 0,
+            "last": lost[-1] if lost else None,
+            "twice": sum(1 for n in range(first, count, 2) if got.get(n, 0) > 1),
+        }
+    return res
+
+
+class _Flow:
+    "The frames that one node sends by dev, and what another one hears of them at its ear."
+
+    def __init__(self, kind, sources):
+        # each direction has an EtherType and addresses of its own
+        self.send = SEND.replace("0200005e01", sources).replace("\\x88\\xb6", kind[0])
+        self.hear = HEAR.replace("0x88b6", kind[1])
+        self.ear = self.mouth = None
+
+    def listen(self, node, dev):
+        self.ear = node.popen(["python3", "-c", self.hear, dev], text=True)
+        assert self.ear.stdout.readline().strip() == "ready"
+
+    def speak(self, node, dev, address, count):
+        args = ["python3", "-c", self.send, dev, address, str(count)]
+        self.mouth = node.popen(args, text=True)
+
+    def heard(self):
+        self.ear.terminate()
+        got = self.ear.communicate(timeout=10)[0]
+        # {number: how often}
+        return dict(eval(got))  # pylint: disable=eval-used
+
+
+def flows_to_host(seconds, during):
+    """h3 sends to the host for so long, during runs 3 s after the begin. First the leaves
+    of each flow before that, and for how many ms its frames were lost and came twice.
+    Then the broadcasts of the host's own that came back to it: it sends all the time, and
+    every second frame is one. The others go to h3, whose address ages out while it sends
+    with that of the flows. What nobody knows is flooded and passes on every node.
+    """
+    tgen = running()
+    hm, h3 = tgen.gears["hm"], tgen.gears["h3"]
+    count, vlan = seconds * 1000, "%s.100" % HOST_BOND
+    ears = {name: (tgen.gears[name], "vxlan100") for name in ES_LEAVES}
+    ears["hm"] = (hm, vlan)
+    for name, (node, dev) in ears.items():
+        args = ["python3", "-c", HEAR_FLOWS, dev, str(FLOW_PORT)]
+        ears[name] = node.popen(args, text=True)
+        assert ears[name].stdout.readline().strip() == "ready"
+    own = _Flow(("\\x88\\xb6", "0x88b6"), "0200005e01")
+    own.listen(hm, vlan)
+    # the leaves have the address of the host for as long as it speaks
+    address = json.loads(h3.cmd_raises("ip -j link show h3-eth0"))[0]["address"]
+    args = ["python3", "-c", SEND, vlan, address, str(count + 1000)]
+    host = hm.popen(args, text=True)
+    time.sleep(1)
+    args = [
+        "python3",
+        "-c",
+        SEND_FLOWS,
+        "h3-eth0",
+        str(count),
+        str(FLOWS),
+        str(FLOW_PORT),
+    ]
+    mouth = h3.popen(args, text=True)
+    time.sleep(3)
+    during()
+    assert mouth.wait(timeout=seconds + 60) == 0
+    assert host.wait(timeout=60) == 0
+    time.sleep(0.5)
+    heard = {}
+    for name, ear in ears.items():
+        ear.terminate()
+        got = ear.communicate(timeout=10)[0]
+        heard[name] = dict(eval(got))  # pylint: disable=eval-used
+    flows = {
+        flow: {
+            "by": [
+                n
+                for n in ES_LEAVES
+                if any(i in heard[n] for i in range(flow, 2500, FLOWS))
+            ],
+            "lost": FLOWS
+            * sum(1 for i in range(flow, count, FLOWS) if i not in heard["hm"]),
+            "twice": FLOWS
+            * sum(1 for i in range(flow, count, FLOWS) if heard["hm"].get(i, 0) > 1),
+        }
+        for flow in range(FLOWS)
+    }
+    return flows, sorted(n for n in own.heard() if n % 2 == 0)
+
+
+def traffic(seconds, during, leaves=ES_LEAVES, back=False):
     """The host sends for so long, during runs 1 s after the begin. leaves have the
     address of h3 before that. What h3 behind
     leaf3 did not get: how many frames, and the time from the first of them to the
-    last in ms, broadcast and known unicast apart, and what came twice."""
+    last in ms, broadcast and known unicast apart, and what came twice. back: h3
+    sends to the host in the same way at the same time, and that is the second result.
+    """
     tgen = running()
     hm, h3 = tgen.gears["hm"], tgen.gears["h3"]
     address = json.loads(h3.cmd_raises("ip -j link show h3-eth0"))[0]["address"]
@@ -144,23 +297,20 @@ def traffic(seconds, during, leaves=ES_LEAVES):
     want = {name: True for name in leaves}
     topotest.expect_within(_speaks, want, 60, "the address of h3 is known")
     count = seconds * 1000
-    ear = h3.popen(["python3", "-c", HEAR, "h3-eth0"], text=True)
-    assert ear.stdout.readline().strip() == "ready"
-    args = ["python3", "-c", SEND, "%s.100" % HOST_BOND, address, str(count)]
-    mouth = hm.popen(args, text=True)
+    vlan = "%s.100" % HOST_BOND
+    flows = [(_Flow(("\\x88\\xb6", "0x88b6"), "0200005e01"), hm, vlan, h3, "h3-eth0")]
+    if back:
+        flows.append(
+            (_Flow(("\\x88\\xb7", "0x88b7"), "0200005e02"), h3, "h3-eth0", hm, vlan)
+        )
+    for flow, _, _, node, dev in flows:
+        flow.listen(node, dev)
+    for flow, node, dev, _, _ in flows:
+        flow.speak(node, dev, address if node is hm else HOST_SOURCES, count)
     time.sleep(1)
     during()
-    assert mouth.wait(timeout=seconds + 60) == 0
+    for flow, *_ in flows:
+        assert flow.mouth.wait(timeout=seconds + 60) == 0
     time.sleep(0.5)
-    ear.terminate()
-    got = dict(eval(ear.communicate(timeout=10)[0]))  # pylint: disable=eval-used
-    res = {}
-    for what, first in (("broadcast", 0), ("unicast", 1)):
-        lost = [n for n in range(first, count, 2) if n not in got]
-        res[what] = {
-            "lost": len(lost),
-            "ms": lost[-1] - lost[0] if lost else 0,
-            "last": lost[-1] if lost else None,
-            "twice": sum(1 for n in range(first, count, 2) if got.get(n, 0) > 1),
-        }
-    return res
+    results = [_result(flow.heard(), count) for flow, *_ in flows]
+    return results if back else results[0]
