@@ -566,6 +566,47 @@ static void instance_ends_without_role(void)
 	esi = first;
 }
 
+/*
+ * The instance of the segment ends while routes of a peer hold the segment (the
+ * mark is set by hand), so the struct lives on. zebra tells it in ul2 with the
+ * values it had: that instance announces it.
+ */
+static void segment_outlives_its_instance(void)
+{
+	const struct segment up = { .there = true, .up = true }, gone = {};
+	struct vrf *ul = vrf_lookup_by_id(UL_ID);
+	struct bgp_evpn_es *es;
+	struct bgp *old;
+
+	for (int vrf_first = 0; vrf_first < 2; vrf_first++) {
+		underlay_moves();
+		es = bgp_evpn_es_find(&esi);
+		SET_FLAG(es->flags, BGP_EVPNES_REMOTE);
+		if (vrf_first) {
+			old = instance(UL_ID);
+			bgp_instance_down(old);
+			bgp_vrf_unlink(old, ul);
+		}
+		commit((struct config){ .underlay = "other", .other = true });
+		given("ul has no instance", !instance(UL_ID));
+		given("the segment is there and not local",
+		      bgp_evpn_es_find(&esi) == es && !CHECK_FLAG(es->flags, BGP_EVPNES_LOCAL));
+		check(vrf_first
+			      ? "its VRF and its instance end, a peer holds the segment: it is down"
+			      : "its instance ends, a peer holds the segment: it is down",
+		      !CHECK_FLAG(es->flags, BGP_EVPNES_OPER_UP | BGP_EVPNES_ADV_EVI) &&
+			      segment_routes_are(instance(UL2_ID), 0));
+		zebra_says_in(UL2_ID, &up);
+		check(vrf_first ? "it comes back in ul2 behind that: its route is there"
+				: "it comes back in ul2 as it was: its route is there",
+		      segment_is(&up) && segment_routes_are(instance(UL2_ID), 1));
+		UNSET_FLAG(es->flags, BGP_EVPNES_REMOTE);
+		zebra_says_in(UL2_ID, &gone);
+		given("nothing is left of the segment",
+		      segment_is(&gone) && segment_routes_are(instance(UL2_ID), 0));
+	}
+}
+
 int main(int argc, char **argv)
 {
 	model_process_startup();
@@ -584,6 +625,7 @@ int main(int argc, char **argv)
 	router_id_without_evpn(false);
 	router_id_behind_a_move();
 	instance_ends_without_role();
+	segment_outlives_its_instance();
 
 	/* bgpd ends with a segment in an instance that lost the EVPN role */
 	underlay_moves();

@@ -694,7 +694,7 @@ static void hold_route_case(void)
 {
 	probe_call("network 10.1.1.0/24 in RED, RED without export");
 	unicast[I_RED] = NETWORKS(NETWORK("10.1.1.0/24"));
-	tree_commit_recorded(NULL);
+	tree_commit_recorded(red);
 	probe_due("after it", "the network's path missing", network_in_red("10.1.1.0/24"), true);
 	probe_due("after it", "a walk of RED's table",
 		  calls_of(0, "vpn_leak_from_vrf_update_all", red), 0);
@@ -707,7 +707,7 @@ static void hold_route_case(void)
 
 	probe_call("network 10.1.2.0/24 in RED, RED exports");
 	unicast[I_RED] = NETWORKS(NETWORK("10.1.1.0/24") "," NETWORK("10.1.2.0/24"));
-	tree_commit_recorded(NULL);
+	tree_commit_recorded(red);
 	probe_due("after it", "the network's path missing", network_in_red("10.1.2.0/24"), true);
 	probe_due("after it", "a walk of RED's table",
 		  calls_of(0, "vpn_leak_from_vrf_update_all", red), 0);
@@ -1973,6 +1973,7 @@ static void export_history_label_case(void)
 	unicast[I_RED] = NETWORKS(NETWORK("10.16.8.0/24"));
 	tree_setup();
 	red->vrf_id = FAKE_VRF_ID;
+	bgp_static_add(red);
 	run_queues();
 	pi = red_path("10.16.8.0/24", BGP_ROUTE_STATIC);
 	assert(pi);
@@ -2041,6 +2042,7 @@ static void export_damped_label_case(void)
 	unicast[I_RED] = NETWORKS(NETWORK("10.18.2.0/24"));
 	tree_setup();
 	red->vrf_id = FAKE_VRF_ID;
+	bgp_static_add(red);
 	run_queues();
 	pi = red_path("10.18.2.0/24", BGP_ROUTE_STATIC);
 	assert(pi);
@@ -4500,6 +4502,7 @@ static void export_invalid_label_case(void)
 	unicast[I_RED] = NETWORKS(NETWORK("10.22.2.0/24"));
 	tree_setup();
 	red->vrf_id = FAKE_VRF_ID;
+	bgp_static_add(red);
 	run_queues();
 	pi = red_path("10.22.2.0/24", BGP_ROUTE_STATIC);
 	assert(pi);

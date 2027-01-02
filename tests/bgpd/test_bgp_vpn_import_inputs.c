@@ -1692,6 +1692,8 @@ int main(void)
 	red = bgp_lookup_by_name("RED");
 	assert(red);
 	red->vrf_id = VRF_ID_FIRST + TARGETS;
+	/* the commit came before its VRF */
+	bgp_static_add(red);
 	SET_FLAG(vrf_device.flags, IFF_UP | IFF_RUNNING);
 	SET_FLAG(red_device.flags, IFF_UP | IFF_RUNNING);
 	assert(str2prefix_rd("65002:10", &rd));
