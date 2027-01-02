@@ -33,6 +33,7 @@
 
 #define ROUTE_TAG     77
 #define OTHER_TAG     88
+#define LEARNED_TAG   99
 #define SETTING_TAG   0
 #define NOT_ANNOUNCED (-1)
 #define METRIC_ZEBRA  DEFAULT_DEFAULT_ORIGINATE_METRIC
@@ -52,8 +53,9 @@ static const char *const map_names[MAPS] = {
 	[MAP_DENY] = "DENY", [MAP_MISSING] = "MISSING",
 };
 
-enum table { TABLE_EMPTY, TABLE_ROUTE, TABLE_OTHER, TABLES };
-static const route_tag_t table_tags[TABLES] = { 0, ROUTE_TAG, OTHER_TAG };
+/* TABLE_LEARNED is the route that OSPFv3 itself brought into the table. */
+enum table { TABLE_EMPTY, TABLE_ROUTE, TABLE_OTHER, TABLE_LEARNED, TABLES };
+static const route_tag_t table_tags[TABLES] = { 0, ROUTE_TAG, OTHER_TAG, LEARNED_TAG };
 
 /* What holds outside of ospf6d. */
 static struct state {
@@ -62,8 +64,8 @@ static struct state {
 	enum table table;
 	enum map map;
 	bool session;
-	/* the table lost its route while the session was away: nobody says so */
-	bool untold;
+	/* the table lost its static route while the session was away */
+	bool lost;
 } now;
 
 enum happens {
@@ -74,6 +76,7 @@ enum happens {
 	NO_REDISTRIBUTE,
 	TABLE_GETS_ROUTE,
 	TABLE_GETS_OTHER,
+	TABLE_GETS_LEARNED,
 	TABLE_LOSES,
 	MAP_CHANGES,
 	SESSION_ENDS = MAP_CHANGES + MAPS,
@@ -106,10 +109,15 @@ static bool map_accepts(enum map map, route_tag_t tag)
 	return false;
 }
 
+static bool is_static(enum table table)
+{
+	return table == TABLE_ROUTE || table == TABLE_OTHER;
+}
+
 /* The tag that is announced in this state, asked without the way to it. */
 static int wanted(const struct state *state)
 {
-	bool told = state->table != TABLE_EMPTY &&
+	bool told = is_static(state->table) &&
 		    (state->originate == DEFAULT_ORIGINATE_ZEBRA || state->redistributed);
 
 	if (state->originate == DEFAULT_ORIGINATE_NONE)
@@ -121,17 +129,28 @@ static int wanted(const struct state *state)
 	return NOT_ANNOUNCED;
 }
 
-/* What zebra has of the registrations of ospf6d. */
+/* What zebra has of the registrations of ospf6d: the default route, whatever its type is. */
+static bool zebra_tells_default(void)
+{
+	return vrf_bitmap_check(&ospf6_zclient->default_information[AFI_IP6], VRF_DEFAULT);
+}
+
 static bool zebra_tells(void)
 {
-	return vrf_bitmap_check(&ospf6_zclient->default_information[AFI_IP6], VRF_DEFAULT) ||
+	return zebra_tells_default() ||
 	       ospf6_zebra_is_redistribute(ZEBRA_ROUTE_STATIC, VRF_DEFAULT);
+}
+
+/* zebra has nothing to give to who asks now, and does not say so. */
+static bool zebra_has_none(void)
+{
+	return now.table == TABLE_EMPTY || (now.table == TABLE_LEARNED && !zebra_tells_default());
 }
 
 static void zebra_tell(void)
 {
 	struct ospf6_default_table table = {
-		.type = ZEBRA_ROUTE_STATIC,
+		.type = now.table == TABLE_LEARNED ? ZEBRA_ROUTE_OSPF6 : ZEBRA_ROUTE_STATIC,
 		.ifindex = 5,
 		.nexthop_num = 1,
 		.tag = table_tags[now.table],
@@ -139,7 +158,7 @@ static void zebra_tell(void)
 
 	if (!now.session || !zebra_tells())
 		return;
-	if (now.table == TABLE_EMPTY)
+	if (zebra_has_none())
 		ospf6_default_table_gone(&ospf6);
 	else
 		ospf6_default_table_set(&ospf6, &table);
@@ -159,7 +178,7 @@ static void originate_set(int originate)
 	now.originate = originate;
 	ospf6_default_originate_set(&ospf6, originate);
 	/* zebra answers a registration with the route, but not with its absence */
-	if (!plain && originate == DEFAULT_ORIGINATE_ZEBRA && now.table != TABLE_EMPTY)
+	if (!plain && originate == DEFAULT_ORIGINATE_ZEBRA && !zebra_has_none())
 		zebra_tell();
 }
 
@@ -172,7 +191,7 @@ static void redistribute_set(bool on)
 	now.redistributed = on;
 	if (on) {
 		vrf_bitmap_set(types, VRF_DEFAULT);
-		if (now.table != TABLE_EMPTY)
+		if (is_static(now.table))
 			zebra_tell();
 	} else {
 		vrf_bitmap_unset(types, VRF_DEFAULT);
@@ -184,11 +203,10 @@ static void table_set(enum table table)
 {
 	if (table == now.table)
 		return;
+	if (!now.session && is_static(now.table) && !is_static(table))
+		now.lost = true;
 	now.table = table;
-	if (now.session)
-		zebra_tell();
-	else if (table == TABLE_EMPTY)
-		now.untold = true;
+	zebra_tell();
 }
 
 static void happens(enum happens what)
@@ -219,6 +237,9 @@ static void happens(enum happens what)
 	case TABLE_GETS_OTHER:
 		table_set(TABLE_OTHER);
 		break;
+	case TABLE_GETS_LEARNED:
+		table_set(TABLE_LEARNED);
+		break;
 	case TABLE_LOSES:
 		table_set(TABLE_EMPTY);
 		break;
@@ -229,7 +250,7 @@ static void happens(enum happens what)
 		if (now.session)
 			break;
 		now.session = true;
-		if (now.table != TABLE_EMPTY)
+		if (!zebra_has_none())
 			zebra_tell();
 		break;
 	case PROCESS_RESET:
@@ -299,7 +320,7 @@ static bool as_wanted(void)
 		return false;
 
 	/* zebra's word is missing: the last one holds, but the setting still does */
-	if (!now.session || (now.untold && now.table == TABLE_EMPTY)) {
+	if (!now.session || (now.lost && zebra_has_none())) {
 		if (now.originate == DEFAULT_ORIGINATE_NONE)
 			return !route;
 		if (now.originate == DEFAULT_ORIGINATE_ALWAYS && map_accepts(now.map, SETTING_TAG))
@@ -320,7 +341,7 @@ static void state_enter(const struct state *state)
 	happens(NO_REDISTRIBUTE);
 	happens(TABLE_LOSES);
 	ospf6.default_table = (struct ospf6_default_table){};
-	now.untold = false;
+	now.lost = false;
 	ospf6_lsdb_remove_all(ospf6.lsdb);
 	ospf6_lsdb_remove_all(ospf6.lsdb_self);
 
@@ -428,6 +449,8 @@ int main(int argc, char **argv)
 	ospf6.external_id = OSPF6_EXT_INIT_LS_ID;
 	ospf6.redist[DEFAULT_ROUTE] = list_new();
 	listnode_add(ospf6.redist[DEFAULT_ROUTE], &red);
+	/* the marker of the own protocol, which is no registration */
+	vrf_bitmap_set(&ospf6_zclient->redist[AFI_IP6][ZEBRA_ROUTE_OSPF6], VRF_DEFAULT);
 	now.session = true;
 	maps_make();
 

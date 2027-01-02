@@ -66,3 +66,23 @@ for neighbor in ("internal", "external", "OAD", "confederation"):
         "two octets, AS4_AGGREGATOR",
     ):
         TestAttrParse.okfail(f"AS 0, {neighbor} neighbor, {case}")
+for case in (
+    "AGGREGATOR with AS 0",
+    "AGGREGATOR with AS 0 in two octets",
+    "AS4_AGGREGATOR with AS 0",
+    "AGGREGATOR with a wrong length",
+    "ATOMIC_AGGREGATE with a value",
+    "PREFIX_SID with one malformed TLV",
+    "PREFIX_SID, malformed behind a label index",
+    "PREFIX_SID, malformed in front of a label index",
+    "PREFIX_SID, cut off behind a label index",
+    "PREFIX_SID with two VPN SIDs",
+    "PREFIX_SID, malformed behind an L3 service",
+    "PREFIX_SID, malformed behind an L2 service",
+    "NHC, malformed behind a good TLV",
+    "AIGP with a wrong length",
+    "LINK_STATE, malformed behind a good TLV",
+):
+    TestAttrParse.okfail(f"discarded, {case}")
+TestAttrParse.okfail("AS4_AGGREGATOR alone")
+TestAttrParse.okfail("AS4_AGGREGATOR beside an AGGREGATOR with AS 0")
