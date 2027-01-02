@@ -68,6 +68,7 @@ for case in [
     "a source and its copies, waiting, withdrawn without a default instance",
     "a source and its copies, a label value to no label, the same path",
     "a source and its copies, no label to an SRv6 SID, the same path",
+    "a source and its copies, an SRv6 SID that comes and goes",
     "a source and its copies, kept as history, the automatic label asked for",
     "a source and its copies, back from history, exported at the label's grant",
     "a source and its copies, an SRv6 service of its own, the copy a new path of SRv6",

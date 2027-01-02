@@ -35,6 +35,7 @@
 #include <zebra.h>
 
 #include "if.h"
+#include "jhash.h"
 #include "memory.h"
 #include "prefix.h"
 #include "printfrr.h"
@@ -95,6 +96,13 @@ static struct interface vrf_device, red_device;
 /* What a run counts: walks of a whole import, questions to a target. */
 static unsigned int walks, questions;
 
+/*
+ * RED while its device goes down or comes up, and the walks then: over the whole VPN
+ * table, or over the routes of another instance.
+ */
+static const struct bgp *device_of;
+static unsigned int walks_of_others;
+
 /* The messages of a VRF label to zebra, and the last label. */
 static unsigned int label_messages;
 static mpls_label_t label_sent;
@@ -111,8 +119,12 @@ struct fault {
 		PATHS_OWN_PEER,
 		MARK_IMPORTS,
 		SOURCE_VRF,
-		/* a device that went or came, and what an answer of a next hop asks */
+		/*
+		 * a device that went or came, the accept-own routes whose source it
+		 * is of, and what an answer of a next hop asks
+		 */
 		DEVICE,
+		SOURCE_DEVICE,
 		ANSWER,
 		/* the whole question, its imports, its exports, before the write */
 		NOT_ASKED,
@@ -241,6 +253,25 @@ unsigned int __wrap_vrf_import_plan(enum vrf_import_gate gate, bool in_scope,
 {
 	questions++;
 	return __real_vrf_import_plan(gate, in_scope, answer, have, n, ops);
+}
+
+struct bgp_table *__wrap_bgp_rd_first(struct bgp_rd_iter *it, struct bgp_table *root)
+{
+	walks_of_others += device_of && root == def->rib[AFI_IP][SAFI_MPLS_VPN];
+	return __real_bgp_rd_first(it, root);
+}
+
+struct bgp_table *__wrap_bgp_rd_table_lookup(struct bgp_table *root, const struct prefix_rd *its)
+{
+	if (planted(SOURCE_DEVICE) && device_of)
+		return NULL;
+	return __real_bgp_rd_table_lookup(root, its);
+}
+
+void __wrap_bgp_vpn_label_zebra_reconcile(struct bgp *bgp, afi_t afi)
+{
+	walks_of_others += device_of && device_of != bgp;
+	__real_bgp_vpn_label_zebra_reconcile(bgp, afi);
 }
 
 struct interface *__wrap_if_get_vrf_loopback(vrf_id_t vrf_id)
@@ -1069,8 +1100,52 @@ static void device_event(enum validator of)
 		SET_FLAG(device->flags, IFF_UP | IFF_RUNNING);
 	else
 		UNSET_FLAG(device->flags, IFF_UP | IFF_RUNNING);
-	if (!planted(DEVICE))
-		vpn_leak_vrf_device_changed(instance(of));
+	if (planted(DEVICE))
+		return;
+	walks_of_others = 0;
+	device_of = of == OF_RED ? red : NULL;
+	vpn_leak_vrf_device_changed(instance(of));
+	device_of = NULL;
+	expect(!walks_of_others, "RED's device changes", "a walk over the routes of others");
+}
+
+/* What the tables that hold exports and imports have: which path, how and of what use. */
+static uint32_t leaks_now(void)
+{
+	struct bgp_table *tables[] = { def->rib[AFI_IP][SAFI_UNICAST],
+				       red->rib[AFI_IP][SAFI_UNICAST],
+				       target[PLAIN]->rib[AFI_IP][SAFI_UNICAST],
+				       target[READS]->rib[AFI_IP][SAFI_UNICAST], NULL };
+	const struct bgp_path_info *pi;
+	struct bgp_table *table;
+	struct bgp_rd_iter rds;
+	struct bgp_dest *dest;
+	uint32_t sum = 0;
+
+	for (size_t i = 0; i < array_size(tables); i++) {
+		table = tables[i] ? tables[i] : bgp_rd_first(&rds, def->rib[AFI_IP][SAFI_MPLS_VPN]);
+		for (; table; table = tables[i] ? NULL : bgp_rd_next(&rds))
+			for (dest = bgp_table_top(table); dest; dest = bgp_route_next(dest))
+				for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next) {
+					const uintptr_t has[] = { (uintptr_t)pi,
+								  (uintptr_t)pi->attr, pi->flags };
+
+					sum = jhash(has, sizeof(has), sum);
+				}
+	}
+	return sum;
+}
+
+/* Behind the device's event a walk over the exports and imports of all has nothing to do. */
+static void expect_nothing_left(const char *when)
+{
+	const uint32_t before = leaks_now();
+	const unsigned int messages = label_messages;
+
+	vpn_leak_postchange_all();
+	run_queues();
+	expect(leaks_now() == before && label_messages == messages, when,
+	       "a walk over all instances changed something");
 }
 
 /* zebra answers for every next hop of bgp, as it did before. */
@@ -1168,6 +1243,8 @@ static void matrix_run(const struct event_kind *first, const struct event_kind *
 	event_run(first);
 	if (!held)
 		compare_now("after the first event", "after the first event and the queues");
+	if (!held && !fault && first->what == DEVICE_FLAPS)
+		expect_nothing_left("after the first event and the queues");
 	event_run(second);
 	if (held)
 		vpn_leak_hold_release();
@@ -1178,6 +1255,8 @@ static void matrix_run(const struct event_kind *first, const struct event_kind *
 	compare_now(held ? "after both events" : "after the second event",
 		    held ? "after both events and the queues"
 			 : "after the second event and the queues");
+	if (!fault && second->what == DEVICE_FLAPS)
+		expect_nothing_left("after the second event and the queues");
 	import_all_again();
 	expect_all("after a rebuild");
 }
@@ -1263,6 +1342,7 @@ static void matrix_cases(void)
 		{ MARK_IMPORTS, 0, "the stale mark, the imports not asked" },
 		{ SOURCE_VRF, 0, "the VRF of a source, its accept-own routes not asked" },
 		{ DEVICE, 0, "a device of the exports, nobody asked" },
+		{ SOURCE_DEVICE, 0, "a device of a source, its accept-own routes not asked" },
 		{ ANSWER, 0, "a next hop is asked or answers, the device not asked" },
 		{ CALLED_MAP, 0, "a called map reads nothing" },
 		{ PATHS_OWN_PEER, 0, "the validator of the path's own peer" },

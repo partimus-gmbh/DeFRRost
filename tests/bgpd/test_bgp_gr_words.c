@@ -443,7 +443,7 @@ static void a_tenant(void)
 	zebra_hears("while a VNI has no routes", "");
 	due("RED names the VNI and the VRF", shows(&red, OPEN_WORK_OF_DEFAULT), true);
 	due("the EVPN instance names the VNI", shows(&dflt, OPEN_WORK_OF_ITSELF), true);
-	evpn_import_leave(&evpn.import, &vni.import);
+	evpn_import_leave(&vni.import);
 	bgp_gr_words_ask();
 	zebra_hears("behind it", "complete/evpn@0 complete/ipv4@3 complete/ipv6@3");
 	due("the EVPN table is complete behind it", evpn_info->route_sync_tier2, true);

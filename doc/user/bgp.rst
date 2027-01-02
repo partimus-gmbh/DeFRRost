@@ -4195,8 +4195,9 @@ Displaying VNIs
    details.
 
    A bridge domain that is new gets the routes that came before it a moment
-   later, by a walk over the EVPN table. The list says how many still wait
-   for that (``waitingForImport`` in JSON). The details of a bridge domain say
+   later, by a walk over the EVPN table. So does a VRF with a new L3VNI. The list
+   says how many of both still wait for that (``waitingForImport`` in JSON). The
+   details of a bridge domain say
    whether it waits (``waitsForImport``).
 
 Displaying Routes by Route Target

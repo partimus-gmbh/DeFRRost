@@ -279,8 +279,8 @@ static bool evpn_replay_open(void)
 }
 
 /*
- * The VNIs that zebra added and that a walk of ours still has to give the
- * routes received before. A VNI that is deleted waits for none.
+ * The VNIs and L3VNIs that zebra added and that a walk of ours still has to give the
+ * routes received before. One that is deleted waits for none.
  */
 static size_t evpn_walk_left(void)
 {

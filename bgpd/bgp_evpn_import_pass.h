@@ -27,9 +27,9 @@ struct evpn_import_scope {
 		EVPN_IMPORT_TENANTS,
 		/* the tenants with a mark, of the walk that is on its way */
 		EVPN_IMPORT_TENANTS_MARKED,
-		/* the bridge domains of the walk that is on its way (bgp_evpn_import.h) */
-		EVPN_IMPORT_BDS_WALKED,
-		/* the bridge domain or segment at target */
+		/* those of the walk that is on its way (bgp_evpn_import.h) */
+		EVPN_IMPORT_OF_WALK,
+		/* the bridge domain, tenant or segment at target */
 		EVPN_IMPORT_ONE,
 		/* the copy in the VPN table, and no target */
 		EVPN_IMPORT_VPN_TABLE,

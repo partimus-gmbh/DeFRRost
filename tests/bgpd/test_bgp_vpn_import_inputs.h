@@ -11,6 +11,9 @@
  *   to the real one.
  * - if_get_vrf_loopback() answers for the VRFs of the tenants, which do not
  *   exist: with one device that is up, for RED with one of its own.
+ * - bgp_rd_first(), for the VPN table, and bgp_vpn_label_zebra_reconcile(), for
+ *   another instance, count while the device of RED changes: both are the first
+ *   step of a walk over all routes of a family.
  * - zclient_send_vrf_label() sends nothing: it counts the messages for the
  *   IPv4 label of the default VRF and keeps the last one.
  * - The others, and the whole import, do nothing or answer wrong while the
@@ -24,6 +27,8 @@
 #include "zclient.h"
 
 #include "bgpd/bgp_mplsvpn.h"
+#include "bgpd/bgp_table.h"
+#include "bgpd/bgp_vpn_label.h"
 #include "bgpd/bgp_vrf_import.h"
 
 extern void __wrap_vpn_leak_to_vrf_update_all(struct bgp *to_bgp, struct bgp *from_bgp, afi_t afi);
@@ -66,6 +71,14 @@ extern unsigned int __real_vrf_import_plan(enum vrf_import_gate gate, bool in_sc
 					   const struct vrf_import_have *have, unsigned int n,
 					   struct vrf_import_plan_op *ops);
 extern struct interface *__real_if_get_vrf_loopback(vrf_id_t vrf_id);
+extern struct bgp_table *__wrap_bgp_rd_first(struct bgp_rd_iter *it, struct bgp_table *root);
+extern struct bgp_table *__real_bgp_rd_first(struct bgp_rd_iter *it, struct bgp_table *root);
+extern struct bgp_table *__wrap_bgp_rd_table_lookup(struct bgp_table *root,
+						    const struct prefix_rd *its);
+extern struct bgp_table *__real_bgp_rd_table_lookup(struct bgp_table *root,
+						    const struct prefix_rd *its);
+extern void __wrap_bgp_vpn_label_zebra_reconcile(struct bgp *bgp, afi_t afi);
+extern void __real_bgp_vpn_label_zebra_reconcile(struct bgp *bgp, afi_t afi);
 extern enum zclient_send_status __wrap_zclient_send_vrf_label(struct zclient *zclient,
 							      vrf_id_t vrf_id, afi_t afi,
 							      mpls_label_t label,

@@ -962,7 +962,10 @@ static bool promise(const char *what, bool update)
 	return ok;
 }
 
-/* The events. */
+/*
+ * The events. Those after which RED asks for routes that were there before run the
+ * walk that brings them too.
+ */
 
 static void l3vni_add(void)
 {
@@ -973,6 +976,7 @@ static void l3vni_add(void)
 	bgp_model_evpn_l3vni_add(l3_name("RED", L3VNI), RED_ID,
 				 &(const struct zapi_evpn_l3_said){ .source = originator,
 								    .own = vrr });
+	bgp_evpn_import_finish(base);
 	now.l3vni = true;
 }
 
@@ -1034,12 +1038,14 @@ static void nexthop_up(void)
 static void strip(void)
 {
 	bgp_evpn_vrf_rt2_strip_symmetric_set(red, true);
+	bgp_evpn_import_finish(base);
 	now.strip = true;
 }
 
 static void accept_symmetric(void)
 {
 	bgp_evpn_vrf_rt2_strip_symmetric_set(red, false);
+	bgp_evpn_import_finish(base);
 	now.strip = false;
 }
 
@@ -1055,6 +1061,7 @@ static void import_rts_set(bool own)
 	if (!own)
 		bgp_evpn_cfgd_rt_slu_add(&want->cfgd_import, bgp_evpn_cfgd_rt_dup(&other));
 	bgp_evpn_vrf_rt_policy_apply(red, want, false, false);
+	bgp_evpn_import_finish(base);
 	bgp_evpn_rt_config_free(want);
 	now.own_rt = own;
 }
@@ -3022,6 +3029,7 @@ static void l3vni_replaced(vni_t l3vni)
 				 &(const struct zapi_evpn_l3_said){ .source = originator,
 								    .own = vrr },
 				 &originator, 0);
+	bgp_evpn_import_finish(base);
 	given("RED holds the L3VNI added", red->l3vni == l3vni);
 }
 
@@ -4011,6 +4019,7 @@ static bool blue_committed(const char *import, const char *advertise)
 static void drain_all(void)
 {
 	/* RED's copy, its export to BLUE, BLUE's route in the global table */
+	bgp_evpn_import_finish(base);
 	drain(base);
 	drain(red);
 	drain(blue);
@@ -4106,6 +4115,7 @@ static void blue_l3vni_add(void)
 	bgp_model_evpn_l3vni_add(l3_name("BLUE", BLUE_L3VNI), BLUE_ID,
 				 &(const struct zapi_evpn_l3_said){ .source = originator,
 								    .own = mac });
+	bgp_evpn_import_finish(base);
 }
 
 /* RED's VRF device: what BLUE imports from RED leaves through it */
