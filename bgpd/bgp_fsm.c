@@ -2371,6 +2371,9 @@ enum bgp_fsm_state_progress bgp_stop(struct peer_connection *connection)
 			stream_free(connection->curr);
 			connection->curr = NULL;
 		}
+
+		/* the next session has a NOTIFICATION of its own */
+		connection->notify_sent = false;
 	}
 
 	/* Close of file descriptor. */
@@ -2961,7 +2964,7 @@ bgp_fsm_holdtime_expire(struct peer_connection *connection)
 	 * the Graceful Restart procedures to be performed when the BGP
 	 * speaker receives a BGP NOTIFICATION message or the Hold Time expires.
 	 */
-	if (peer_established(connection) &&
+	if (peer_established(connection) && !bgp_connection_notified(connection) &&
 	    bgp_has_graceful_restart_notification(peer))
 		if (CHECK_FLAG(peer->sflags, PEER_STATUS_NSF_MODE))
 			SET_FLAG(peer->sflags, PEER_STATUS_NSF_WAIT);
