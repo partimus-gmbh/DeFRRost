@@ -51,6 +51,7 @@
 #include "bgpd/bgp_damp.h"
 #include "bgpd/bgp_ecommunity.h"
 #include "bgpd/bgp_evpn_private.h"
+#include "bgpd/bgp_evpn_vpn_table.h"
 #include "bgpd/bgp_fsm.h"
 #include "bgpd/bgp_instance_cfg.h"
 #include "bgpd/bgp_label.h"
@@ -3581,12 +3582,13 @@ static void import_aspath_case(void)
  * prefix. RED imports 65001:1, 192.0.2.3 is the EVPN peer.
  */
 
-/* A projection without its EVPN route: nothing here asks for that. */
+/* The EVPN route of from and its projection, linked by hand. */
 static struct bgp_path_info *project(struct peer *from)
 {
-	struct bgp_dest *dest = bgp_afi_node_get(def->rib[AFI_IP][SAFI_MPLS_VPN], AFI_IP,
-						 SAFI_MPLS_VPN, &own_p, &own_rd);
-	struct bgp_path_info *pi;
+	struct prefix_evpn evp = { .family = AF_EVPN, .prefixlen = EVPN_ROUTE_PREFIXLEN };
+	struct bgp_labels labels = { .num_labels = 1 };
+	struct bgp_path_info *pi, *route;
+	struct bgp_dest *dest;
 	struct attr attr;
 
 	bgp_attr_default_set(&attr, def, BGP_ORIGIN_IGP);
@@ -3594,13 +3596,37 @@ static struct bgp_path_info *project(struct peer *from)
 	bgp_attr_set_ecommunity(&attr,
 				ecommunity_intern(ecommunity_str2com("65001:1",
 								     ECOMMUNITY_ROUTE_TARGET, 0)));
+	encode_label(100, &labels.label[0]);
+	bgp_set_valid_label(&labels.label[0]);
+	evp.prefix.route_type = BGP_EVPN_IP_PREFIX_ROUTE;
+	evp.prefix.prefix_addr.ip_prefix_length = own_p.prefixlen;
+	ipaddr_set_v4(&evp.prefix.prefix_addr.ip, own_p.u.prefix4);
+	dest = bgp_afi_node_get(def->rib[AFI_L2VPN][SAFI_EVPN], AFI_L2VPN, SAFI_EVPN,
+				(struct prefix *)&evp, &own_rd);
+	route = info_make(ZEBRA_ROUTE_BGP, BGP_ROUTE_NORMAL, 0, from, bgp_attr_intern(&attr), dest);
+	bgp_path_info_flags_init(route, BGP_PATH_VALID);
+	bgp_path_info_labels_init(route, &labels);
+	bgp_path_info_add(dest, route);
+	bgp_dest_unlock_node(dest);
+
+	dest = bgp_afi_node_get(def->rib[AFI_IP][SAFI_MPLS_VPN], AFI_IP, SAFI_MPLS_VPN, &own_p,
+				&own_rd);
 	pi = info_make(ZEBRA_ROUTE_BGP, BGP_ROUTE_IMPORTED, 0, from, bgp_attr_intern(&attr), dest);
 	bgp_path_info_flags_init(pi, BGP_PATH_VALID);
-	bgp_path_info_projection_new(pi);
+	bgp_copy_link(bgp_path_info_projection_new(pi), pi, route, BGP_COPY_VPN_PROJECTION);
+	bgp_path_info_labels_init(pi, &labels);
 	bgp_path_info_add(dest, pi);
 	bgp_dest_unlock_node(dest);
 	bgp_attr_unintern_sub(&attr);
 	return pi;
+}
+
+/* The EVPN route of the projection pi goes, and pi with it. */
+static void project_end(struct bgp_path_info *pi)
+{
+	struct bgp_path_info *route = evpn_vpn_copy_route(pi);
+
+	bgp_rib_remove(route->net, route, route->peer, AFI_L2VPN, SAFI_EVPN);
 }
 
 /* The live path from sent of the subtype sub_type of own_p under own_rd, NULL if none. */
@@ -3631,7 +3657,6 @@ static bool projection_intact(struct bgp_path_info *pi)
 static void projection_case(void)
 {
 	struct bgp_path_info *pi, *received;
-	struct bgp_dest *dest;
 
 	assert(str2prefix_rd("65001:1", &own_rd));
 	assert(str2prefix("10.10.15.0/24", &own_p));
@@ -3687,11 +3712,7 @@ static void projection_case(void)
 		  imports_of(red, pi, true, ANY_TRANSPORT), 1);
 	probe_end_case("a projection of an EVPN route", "a VPN-only enhanced route refresh");
 
-	if (!CHECK_FLAG(pi->flags, BGP_PATH_REMOVED)) {
-		vpn_leak_to_vrf_withdraw(pi);
-		dest = pi->net;
-		bgp_rib_remove(dest, pi, peer3, AFI_IP, SAFI_MPLS_VPN);
-	}
+	project_end(pi);
 	red->vrf_id = VRF_UNKNOWN;
 	tree_reset();
 }
@@ -3722,7 +3743,6 @@ static unsigned int vpn_paths_sent(struct peer *from)
 static void projection_beside_accept_own_case(void)
 {
 	struct bgp_path_info *pi;
-	struct bgp_dest *dest;
 
 	assert(str2prefix_rd("65001:1", &own_rd));
 	assert(str2prefix("10.10.16.0/24", &own_p));
@@ -3744,9 +3764,7 @@ static void projection_beside_accept_own_case(void)
 	probe_due("after the withdrawal", "the projection intact", projection_intact(pi), true);
 	probe_end_case("a projection of an EVPN route", "an accept-own route withdrawn");
 
-	vpn_leak_to_vrf_withdraw(pi);
-	dest = pi->net;
-	bgp_rib_remove(dest, pi, peer2, AFI_IP, SAFI_MPLS_VPN);
+	project_end(pi);
 	tree_reset();
 }
 

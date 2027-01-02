@@ -2887,29 +2887,53 @@ static bool vrf_import_draining(const struct bgp *bgp, afi_t afi)
 	return false;
 }
 
+/* What a route of the VPN table is judged by for allow-own-as */
+struct vpn_path_origin {
+	/* the route as it was received, NULL: it is being freed */
+	struct bgp_path_info *received;
+	/* from whom, in which family: the setting there counts */
+	struct peer *peer;
+	afi_t afi;
+	safi_t safi;
+};
+
 /*
  * Whose allow-own-as a route of the VPN table is under, and of which family: the
- * neighbor that sent it, or for an export the neighbor its source came from. A
- * route of this router has no neighbor: that is peer_self, without a setting.
+ * neighbor that sent it, or for an export the neighbor its source came from, in
+ * the family it was received in. By EVPN came a copy of an EVPN route and the
+ * export of a tenant that has one. A route of this router has no neighbor: that
+ * is peer_self, without a setting.
  */
-static struct peer *vrf_import_allowance_of(const struct bgp_path_info *path_vpn, safi_t *safi)
+static struct vpn_path_origin vpn_path_origin(struct bgp_path_info *path_vpn)
 {
-	struct peer *peer = path_vpn->peer;
+	struct vpn_path_origin origin = {
+		.received = path_vpn,
+		.peer = path_vpn->peer,
+		.afi = bgp_dest_table(path_vpn->net)->afi,
+		.safi = SAFI_MPLS_VPN,
+	};
 
-	*safi = SAFI_MPLS_VPN;
-	if (peer != peer->bgp->peer_self)
-		return peer;
-	*safi = SAFI_UNICAST;
-	return vpn_leak_policy_peer(path_vpn);
+	if (vpn_path_is_evpn_projection(path_vpn)) {
+		origin.received = evpn_vpn_copy_route(path_vpn);
+		origin.afi = AFI_L2VPN;
+		origin.safi = SAFI_EVPN;
+		return origin;
+	}
+	if (origin.peer != origin.peer->bgp->peer_self)
+		return origin;
+	origin.received = bgp_get_imported_bpi_ultimate(path_vpn);
+	origin.peer = vpn_leak_policy_peer(path_vpn);
+	origin.safi = SAFI_UNICAST;
+	if (bgp_dest_table(origin.received->net)->safi == SAFI_EVPN) {
+		origin.afi = AFI_L2VPN;
+		origin.safi = SAFI_EVPN;
+	}
+	return origin;
 }
 
-/* A route that came by EVPN: made from one, or the export of a tenant that has one. */
-static bool vpn_path_is_by_evpn(struct bgp_path_info *path_vpn)
+static const struct own_as_setting *vpn_path_own_as(const struct vpn_path_origin *origin)
 {
-	const struct bgp_path_info *source = bgp_get_imported_bpi_ultimate(path_vpn);
-
-	return vpn_path_is_evpn_projection(path_vpn) ||
-	       bgp_dest_table(source->net)->safi == SAFI_EVPN;
+	return &origin->peer->own_as[origin->afi][origin->safi];
 }
 
 /*
@@ -2917,16 +2941,23 @@ static bool vpn_path_is_by_evpn(struct bgp_path_info *path_vpn)
  * answer of the route-map beside the setting, so "origin" with one allows
  * nothing here, a number what it says.
  *
- * For a route by EVPN it is the setting of the VPN or the unicast family of the
- * EVPN neighbor, as for the others. "origin" is nothing to it.
+ * In EVPN the setting is about the AS of the instance that has the neighbor alone,
+ * not a local-as, which a session can change under stored routes. In a fabric
+ * with one AS for all leaves that AS stands in each route and says nothing. The
+ * AS of a tenant with another one is in a path that the tenant's routes went, at
+ * this leaf or at another one. Two tenants that import from each other on two
+ * leaves would hand such a route round, and a large number does not end it.
  */
-static struct own_as_allowance vrf_import_allowance(const struct peer *peer, afi_t afi,
-						    safi_t safi, bool by_evpn)
+static struct own_as_allowance vrf_import_allowance(const struct bgp *to_bgp,
+						    const struct vpn_path_origin *origin)
 {
 	static const struct own_as_allowance nothing = {};
-	const struct own_as_allowance *allowance = &peer->own_as[afi][safi].allowance;
+	const struct own_as_allowance *allowance = &vpn_path_own_as(origin)->allowance;
 
-	if (allowance->kind == OWN_AS_ORIGIN && (by_evpn || peer->allowas_in_rmap[afi][safi].name))
+	if (allowance->kind == OWN_AS_ORIGIN &&
+	    origin->peer->allowas_in_rmap[origin->afi][origin->safi].name)
+		return nothing;
+	if (origin->safi == SAFI_EVPN && to_bgp->as != origin->peer->bgp->as)
 		return nothing;
 	return *allowance;
 }
@@ -2937,31 +2968,30 @@ static struct own_as_allowance vrf_import_allowance(const struct peer *peer, afi
  * sends the route again. Until then receipt's question is asked here too, so no
  * VRF has a route that receipt would refuse.
  */
-static bool vpn_path_passes_receipt(struct bgp_path_info *path_vpn, struct peer *peer, afi_t afi,
-				    safi_t safi)
+static bool vpn_path_passes_receipt(const struct vpn_path_origin *origin)
 {
-	struct bgp_path_info *source = bgp_get_imported_bpi_ultimate(path_vpn);
+	struct bgp_path_info *received = origin->received;
 
-	return peer == peer->bgp->peer_self ||
-	       own_as_judged(&peer->own_as[afi][safi], source->own_as_version) ||
-	       bgp_own_as_receipt(peer, afi, safi, source->net, source->attr,
-				  source->extra ? source->extra->labels : NULL) == OWN_AS_ACCEPTED;
+	if (origin->peer == origin->peer->bgp->peer_self)
+		return true;
+	if (!received)
+		return false;
+	if (own_as_judged(vpn_path_own_as(origin), received->own_as_version))
+		return true;
+	return bgp_own_as_receipt(origin->peer, origin->afi, origin->safi, received->net,
+				  received->attr,
+				  received->extra ? received->extra->labels : NULL) ==
+	       OWN_AS_ACCEPTED;
 }
 
-static bool vrf_import_own_as_accepts(const struct bgp *to_bgp, struct bgp_path_info *path_vpn,
-				      afi_t afi)
+static bool vrf_import_own_as_accepts(const struct bgp *to_bgp, struct bgp_path_info *path_vpn)
 {
-	const bool by_evpn = vpn_path_is_by_evpn(path_vpn);
-	struct own_as_allowance allowance;
-	struct aspath_as_facts facts;
-	struct peer *peer;
-	safi_t safi;
+	const struct vpn_path_origin origin = vpn_path_origin(path_vpn);
+	const struct own_as_allowance allowance = vrf_import_allowance(to_bgp, &origin);
+	const struct aspath_as_facts facts = aspath_as_facts(path_vpn->attr->aspath, to_bgp->as,
+							     ASPATH_SCOPE_ALL);
 
-	peer = vrf_import_allowance_of(path_vpn, &safi);
-	allowance = vrf_import_allowance(peer, afi, safi, by_evpn);
-	facts = aspath_as_facts(path_vpn->attr->aspath, to_bgp->as, ASPATH_SCOPE_ALL);
-	return own_as_accepts(&facts, &allowance) &&
-	       (by_evpn || vpn_path_passes_receipt(path_vpn, peer, afi, safi));
+	return own_as_accepts(&facts, &allowance) && vpn_path_passes_receipt(&origin);
 }
 
 /*
@@ -3081,7 +3111,7 @@ static enum vrf_import_answer vrf_import_ask(struct bgp *to_bgp, struct bgp *fro
 	}
 
 	/* the AS of the VRF in the path, more often than the neighbor's setting allows */
-	if (!vrf_import_own_as_accepts(to_bgp, path_vpn, afi)) {
+	if (!vrf_import_own_as_accepts(to_bgp, path_vpn)) {
 		if (debug)
 			zlog_debug("%s: blocking import of %p into %s, as-path match", __func__,
 				   path_vpn, to_bgp->name_pretty);
@@ -3897,6 +3927,43 @@ void vpn_leak_allowance_changed(struct peer *peer, afi_t afi, safi_t safi)
 	vpn_leak_hold_release();
 }
 
+void vpn_leak_received_ask(struct bgp_path_info *received)
+{
+	const struct bgp_table *table = bgp_dest_table(received->net);
+	struct bgp_copy_link *link;
+	struct bgp_path_info *copy;
+
+	switch (table->safi) {
+	case SAFI_UNICAST:
+		if (table->bgp->inst_type == BGP_INSTANCE_TYPE_VRF ||
+		    table->bgp->inst_type == BGP_INSTANCE_TYPE_DEFAULT)
+			vpn_leak_from_vrf_update(bgp_get_default(), table->bgp, received);
+		return;
+	case SAFI_MPLS_VPN:
+		if (table->bgp->inst_type == BGP_INSTANCE_TYPE_DEFAULT)
+			vpn_leak_to_vrf_update(table->bgp, received,
+					       (struct prefix_rd *)bgp_dest_rd(received->net),
+					       received->peer);
+		return;
+	case SAFI_EVPN:
+		break;
+	default:
+		return;
+	}
+	if (!received->copies)
+		return;
+	/* the VPN table has a copy, or a tenant that can export it */
+	frr_each_safe (bgp_copy_links, &received->copies->links, link) {
+		copy = link->copy;
+		if (CHECK_FLAG(copy->flags, BGP_PATH_REMOVED))
+			continue;
+		if (link->kind == BGP_COPY_VPN_PROJECTION ||
+		    (link->kind == BGP_COPY_EVPN_IMPORT &&
+		     bgp_dest_table(copy->net)->safi == SAFI_UNICAST))
+			vpn_leak_received_ask(copy);
+	}
+}
+
 /* The instances that import, in the order of their AS */
 struct own_as_importer {
 	as_t as;
@@ -3951,18 +4018,18 @@ static void own_as_ask_in_path(struct bgp_path_info *path_vpn, struct own_as_imp
 		vrf_import_pass(path_vpn, VRF_IMPORT_UPDATE, importers->due[next]);
 }
 
-static void own_as_ask(struct bgp_path_info *path_vpn, struct peer *peer, afi_t afi, safi_t safi,
+static void own_as_ask(struct bgp_path_info *path_vpn, const struct vpn_path_origin *origin,
 		       struct own_as_importers *importers)
 {
-	struct bgp_path_info *source = bgp_get_imported_bpi_ultimate(path_vpn);
-	enum own_as_ask ask = OWN_AS_ASK_IN_PATH;
+	struct bgp_path_info *received = origin->received;
 
-	/* the receipt of a route by EVPN is under the setting of that family */
-	if (!vpn_path_is_by_evpn(path_vpn))
-		ask = bgp_own_as_change_asks(peer, afi, safi, source->net, source->attr,
-					     source->extra ? source->extra->labels : NULL,
-					     source->own_as_version);
-	switch (ask) {
+	/* the reap of an EVPN route takes its copy along */
+	if (!received)
+		return;
+	switch (bgp_own_as_change_asks(origin->peer, origin->afi, origin->safi, received->net,
+				       received->attr,
+				       received->extra ? received->extra->labels : NULL,
+				       received->own_as_version)) {
 	case OWN_AS_ASK_NOBODY:
 		vrf_import_pass(path_vpn, VRF_IMPORT_OUT, NULL);
 		break;
@@ -3976,28 +4043,23 @@ static void own_as_ask(struct bgp_path_info *path_vpn, struct peer *peer, afi_t 
 }
 
 /* The setting that path_vpn is under is a new one, or can not be told from one. */
-static bool own_as_is_new(const struct bgp_path_info *path_vpn, afi_t afi, uint32_t first)
+static bool own_as_is_new(const struct vpn_path_origin *origin, uint32_t first)
 {
-	const struct peer *peer;
-	safi_t safi;
-
-	peer = vrf_import_allowance_of(path_vpn, &safi);
-	return peer != peer->bgp->peer_self &&
-	       own_as_setting_is_new(&peer->own_as[afi][safi], first);
+	return origin->peer != origin->peer->bgp->peer_self &&
+	       own_as_setting_is_new(vpn_path_own_as(origin), first);
 }
 
 void vpn_leak_allowance_walk(afi_t afi, uint32_t first)
 {
 	struct bgp *bgp_vpn = vpn_leak_table_instance(), *bgp;
 	struct own_as_importers importers = {};
+	struct vpn_path_origin origin;
 	struct bgp_path_info *path_vpn;
 	struct bgp_path_walk walk;
 	struct bgp_table *table;
 	struct bgp_rd_iter rds;
 	struct bgp_dest *dest;
 	struct listnode *node;
-	struct peer *peer;
-	safi_t safi;
 
 	if (!bgp_vpn)
 		return;
@@ -4014,19 +4076,21 @@ void vpn_leak_allowance_walk(afi_t afi, uint32_t first)
 	     table = bgp_rd_next(&rds))
 		for (dest = bgp_table_top(table); dest; dest = bgp_route_next(dest)) {
 			for (path_vpn = bgp_dest_get_bgp_path_info(dest); path_vpn;
-			     path_vpn = path_vpn->next)
-				if (own_as_is_new(path_vpn, afi, first))
+			     path_vpn = path_vpn->next) {
+				origin = vpn_path_origin(path_vpn);
+				if (own_as_is_new(&origin, first))
 					break;
+			}
 			/* most have none: the walk that outlives a pass is for the others */
 			if (!path_vpn)
 				continue;
 			bgp_path_walk_start(&walk, dest);
 			while ((path_vpn = bgp_path_walk_next(&walk))) {
-				if (!own_as_is_new(path_vpn, afi, first))
+				origin = vpn_path_origin(path_vpn);
+				if (!own_as_is_new(&origin, first))
 					continue;
-				peer = vrf_import_allowance_of(path_vpn, &safi);
 				importers.path++;
-				own_as_ask(path_vpn, peer, afi, safi, &importers);
+				own_as_ask(path_vpn, &origin, &importers);
 			}
 		}
 	XFREE(MTYPE_TMP, importers.due);

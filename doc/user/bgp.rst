@@ -1385,6 +1385,12 @@ occurrences stand side by side, as prepending writes them. ``unlimited`` with
 it means that the route came through the AS once, prepended as often as it
 likes.
 
+Do not set ``unlimited`` at both ends of an eBGP session. A neighbor is told the
+routes that came from it too, and what ends such a round is the end that refuses
+its own AS. Without one a prefix that is withdrawn stays, its AS path grows and
+the UPDATE messages do not stop, in every address family. In a fabric set it at
+the leaves and not at the spines, or give one of the two a number.
+
 Each AS of this router is asked for by itself: on receipt the AS of the
 instance, a ``local-as`` toward the neighbor and the confederation identifier,
 and when a VRF imports the route the AS of that VRF. A ``local-as`` that is
@@ -1393,28 +1399,51 @@ with 0, that one is accepted. Behind the prepended ``local-as`` a route that
 has the AS once more is refused by ``allow-own-as-only-consecutive``, because
 the neighbor's AS stands between the two.
 
-A VRF takes the setting of the neighbor that sent the route: the one of the VPN
-family for a route received by VPN, and the one of the unicast family for a
-route that another instance received and exports. For a route that came by EVPN
-it is the setting of the EVPN neighbor in the VPN or the unicast family, not the
-one in EVPN, and ``origin`` allows nothing there.
+A VRF takes the setting of the neighbor that sent the route, in the family it
+was received in: VPN, or unicast for a route that another instance received and
+exports, or EVPN for a route that came by EVPN, whether it is in the VPN table
+itself or a tenant has it and exports it. The tenant that an EVPN route comes to
+by the route targets of its L3VNI does not ask for its AS: it has each route
+that receipt accepts.
+
+In EVPN the setting counts for a VRF only where its AS is the one of the instance
+that has the neighbor, not a ``local-as``. A tenant with that AS, as in a fabric
+where all leaves and tenants have one AS, imports a route from another tenant with its AS in the path
+as often as the setting says. A tenant with an AS of its own never imports a route
+from another tenant or from the VPN table that came by EVPN and has the tenant's
+AS in its path, whatever the setting is. So give each of two tenants that import
+from each other an AS of its own: a route then does not come back to the tenant it
+is from.
 
 A change takes effect with the commit, without a new route from the neighbor.
 The routes that are stored are judged by the new setting: a VRF gets those that
 receipt and the VRF accept now and loses the others, also while the neighbor is
 away and its routes are kept by graceful restart. The neighbor's routes are then
-received again, from the stored input or by a route refresh. If an import policy
-writes an AS of this router into a path, or takes one out, the stored path
-answers until then, so a VRF can lose such a route for that time. A commit that
-changes the setting of any number of neighbors walks the VPN table of the family
-once, in which time bgpd does nothing else: about half a second for 1,000,000
-routes and 100 VRFs, a quarter of what one more route target of a VRF costs.
+received again, from the stored input or by a route refresh. The instance that
+received them, and the tenant that an EVPN route comes to, keep what they have
+until then. If an import policy writes an AS of this router into a path, or
+takes one out, the stored path answers until then, so a VRF can lose such a
+route for that time. A commit that changes the setting of any number of
+neighbors walks the VPN table of the family once, those of IPv4 and IPv6 for a
+setting in EVPN, in which time bgpd does nothing else: about half a second for
+1,000,000 routes and 100 VRFs, a quarter of what one more route target of a VRF
+costs.
 
 .. note::
 
    A VRF accepts its AS at the origin where the neighbor has ``origin``. A
    stored configuration with ``origin`` can so bring routes into a VRF that it
    did not import before.
+
+.. note::
+
+   A route by EVPN needs ``allow-own-as`` in the family ``l2vpn-evpn`` alone. In
+   a stored configuration that has it for such routes in the unicast or the VPN
+   family of the EVPN neighbor, it counts no more: set it in ``l2vpn-evpn``, at
+   the neighbor or its group. Where it stands there already the tenants with the
+   AS of that instance that import from another tenant follow it now: a larger
+   number than in the other families brings routes, a smaller one takes them away.
+   For a tenant with an AS of its own there is no replacement.
 
 In a confederation this router sends no neighbor a route whose path holds the
 confederation identifier outside of confederation segments, whatever the

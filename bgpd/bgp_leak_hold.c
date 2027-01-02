@@ -314,6 +314,9 @@ void vpn_leak_hold_note_own_as(struct peer *peer, afi_t afi, safi_t safi)
 	/* only routes of these are exported or in the VPN table */
 	if ((afi == AFI_IP || afi == AFI_IP6) && (safi == SAFI_UNICAST || safi == SAFI_MPLS_VPN))
 		vpn_leak_own_as_due[afi] = true;
+	/* an EVPN neighbor has routes of both */
+	if (afi == AFI_L2VPN && safi == SAFI_EVPN)
+		vpn_leak_own_as_due[AFI_IP] = vpn_leak_own_as_due[AFI_IP6] = true;
 }
 
 void vpn_leak_hold_take(void)
