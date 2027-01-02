@@ -2416,12 +2416,17 @@ done:
 		route_unlock_node(rn);
 }
 
-/* The VTEP the next hop of an EVPN route points to; false for any other next hop */
-static bool nexthop_evpn_vtep(const struct nexthop *nh, struct ipaddr *vtep_ip)
+/*
+ * The next hop of an EVPN route as bgpd named it: the tenant and the VTEP;
+ * false for any other next hop. The tenant is not nh->vrf_id: the resolution
+ * moves the next hop of a downstream VNI to the VRF of the VXLAN device.
+ */
+static bool nexthop_evpn_named(const struct nexthop *nh, vrf_id_t *tenant, struct ipaddr *vtep_ip)
 {
 	if (!CHECK_FLAG(nh->flags, NEXTHOP_FLAG_EVPN))
 		return false;
 
+	*tenant = nh->named_vrf_id;
 	memset(vtep_ip, 0, sizeof(*vtep_ip));
 	switch (nh->type) {
 	case NEXTHOP_TYPE_IPV4_IFINDEX:
@@ -2451,6 +2456,7 @@ unsigned int rib_evpn_next_hop_paths(vrf_id_t vrf_id, const struct ipaddr *vtep,
 	struct route_node *rn;
 	struct ipaddr vtep_ip;
 	unsigned int paths = 0;
+	vrf_id_t tenant;
 
 	if (holder->vrf_id == VRF_UNKNOWN)
 		return 1;
@@ -2465,7 +2471,7 @@ unsigned int rib_evpn_next_hop_paths(vrf_id_t vrf_id, const struct ipaddr *vtep,
 		if (CHECK_FLAG(re->status, ROUTE_ENTRY_REMOVED) || !re->nhe)
 			continue;
 		for (ALL_NEXTHOPS(re->nhe->nhg, nh)) {
-			if (nh->vrf_id != vrf_id || !nexthop_evpn_vtep(nh, &vtep_ip) ||
+			if (!nexthop_evpn_named(nh, &tenant, &vtep_ip) || tenant != vrf_id ||
 			    !ipaddr_is_same(&vtep_ip, vtep))
 				continue;
 			if (!paths++ && rmac)
@@ -3693,6 +3699,7 @@ static void rib_evpn_next_hops_changed(const struct route_node *rn, const struct
 	struct wq_evpn_wrapper *w;
 	const struct nexthop *nh;
 	struct ipaddr vtep_ip;
+	vrf_id_t tenant;
 
 	/* no queue: zebra ends */
 	if (!re->nhe || !zrouter.ribq)
@@ -3700,12 +3707,12 @@ static void rib_evpn_next_hops_changed(const struct route_node *rn, const struct
 
 	srcdest_rnode_prefixes(rn, &p, &src_p);
 	for (ALL_NEXTHOPS(re->nhe->nhg, nh)) {
-		if (!nexthop_evpn_vtep(nh, &vtep_ip))
+		if (!nexthop_evpn_named(nh, &tenant, &vtep_ip))
 			continue;
 
 		w = XCALLOC(MTYPE_WQ_WRAPPER, sizeof(struct wq_evpn_wrapper));
 		w->type = WQ_EVPN_WRAPPER_TYPE_NEXT_HOP;
-		w->vrf_id = nh->vrf_id;
+		w->vrf_id = tenant;
 		w->ip = vtep_ip;
 		w->prefix = *p;
 		w->rib_vrf_id = re->vrf_id;
@@ -3713,7 +3720,7 @@ static void rib_evpn_next_hops_changed(const struct route_node *rn, const struct
 
 		if (IS_ZEBRA_DEBUG_RIB_DETAILED)
 			zlog_debug("%s: %pIA in VRF %u, %pFX of VRF %u table %u enqueued",
-				   __func__, &vtep_ip, nh->vrf_id, p, re->vrf_id, re->table);
+				   __func__, &vtep_ip, tenant, p, re->vrf_id, re->table);
 
 		mq_add_handler(w, rib_meta_queue_evpn_add);
 	}
