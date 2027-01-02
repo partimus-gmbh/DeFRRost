@@ -52,7 +52,8 @@ extern void bgp_membership_unlock(struct bgp_membership **membership);
  * no bgpd peer-group of the instance of the membership. A change moves the
  * peer per active address family to the update group of its new
  * membership (update_group_adjust_peer()) and runs its inbound policy again
- * (peer_on_policy_change()). It never acts on the session.
+ * (peer_on_policy_change()). The VPN exports and imports whose route-map
+ * reads a group are decided again. It never acts on the session.
  */
 extern void peer_membership_set(struct peer *peer, struct bgp_membership *membership);
 /* For peer_delete(): the peer leaves its membership, without the update groups. */

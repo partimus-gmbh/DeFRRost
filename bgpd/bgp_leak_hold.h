@@ -48,9 +48,10 @@
  *    the default instance's peers (bgp_clear_soft_in()), once. An edit
  *    that leaves the interest as it was asks no peer again, and so resets
  *    none that can neither replay from storage nor refresh;
- * 1b. the VRF label in zebra of every recorded (instance,
- *    family), reconciled with its final policy
- *    (bgp_vpn_label_zebra_reconcile());
+ * 1b. the VRF label in zebra of every (instance, family) whose export was
+ *    recorded as a whole, reconciled with its final policy
+ *    (bgp_vpn_label_zebra_reconcile()). A record of an import or of single
+ *    routes leaves it: the exports that stay are announced with it;
  * 2. per family, when the default instance does not retain every VPN
  *    route and an instance's interest in VPN routes may have shrunk
  *    (vpn_leak_interest_shrinks(), also for an instance that ended inside

@@ -34,6 +34,7 @@
 #include "bgpd/bgp_debug.h"
 #include "bgpd/bgp_attr.h"
 #include "bgpd/bgp_aspath.h"
+#include "bgpd/bgp_mplsvpn.h"
 #include "bgpd/bgp_route.h"
 #include "bgpd/bgp_revalidate.h"
 #include "bgpd/bgp_rpki.h"
@@ -645,7 +646,7 @@ static bool rpki_safi_revalidated(safi_t safi)
 
 /*
  * The subtree of prefix in bgp's table of afi and safi revalidated, then the
- * VPN exports whose route-map reads the answer.
+ * VPN exports and imports whose route-map reads the answer.
  */
 static void rpki_revalidate_prefix(struct bgp *bgp, afi_t afi, safi_t safi,
 				   const struct prefix *prefix)
@@ -657,7 +658,7 @@ static void rpki_revalidate_prefix(struct bgp *bgp, afi_t afi, safi_t safi,
 		if (bgp_dest_has_bgp_path_info_data(node))
 			revalidate_bgp_node(bgp, node, afi, safi);
 	if (safi == SAFI_UNICAST)
-		bgp_revalidate_vpn_exports(bgp, afi, prefix);
+		bgp_revalidate_vpn_policies(bgp, afi, prefix);
 }
 
 static void revalidate_single_prefix(struct vrf *vrf, struct prefix prefix, afi_t afi)
@@ -751,13 +752,12 @@ static void rpki_revalidate_vrf(struct rpki_vrf *rpki_vrf)
 			for (dest = bgp_table_top(table); dest; dest = bgp_route_next(dest))
 				revalidate_local_routes(bgp, dest, afi, safi);
 		}
-		/*
-		 * an export route-map reads the answers: the inbound re-run
-		 * above is queued, this pass reads them with each path as it is
-		 */
-		bgp_revalidate_vpn_exports(bgp, AFI_IP, NULL);
-		bgp_revalidate_vpn_exports(bgp, AFI_IP6, NULL);
 	}
+	/*
+	 * The route-maps of the VPN policies read the answers too. A stored
+	 * route that the inbound re-run leaves as it was asks none of them.
+	 */
+	vpn_leak_map_input_changed(BGP_VPN_MAP_RPKI);
 
 	RPKI_DEBUG("Revalidated all routes (%s)",
 		   rpki_vrf->vrfname ? rpki_vrf->vrfname : VRF_DEFAULT_NAME);

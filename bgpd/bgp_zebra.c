@@ -260,14 +260,8 @@ static int bgp_ifp_up(struct interface *ifp)
 	hook_call(bgp_vrf_status_changed, bgp, ifp);
 	bgp_nht_ifp_up(ifp);
 
-	if (bgp_get_default() && if_is_vrf(ifp)) {
-		/* through the label's owner */
-		bgp_vpn_label_zebra_reconcile(bgp, AFI_IP);
-		bgp_vpn_label_zebra_reconcile(bgp, AFI_IP6);
-		vpn_leak_zebra_vrf_sid_update(bgp, AFI_IP);
-		vpn_leak_zebra_vrf_sid_update(bgp, AFI_IP6);
-		vpn_leak_postchange_all();
-	}
+	if (bgp_get_default() && if_is_loopback(ifp))
+		vpn_leak_vrf_device_changed(bgp);
 
 	if (ifp->vrf->data.l.table_id == 254 && strmatch(ifp->name, DEFAULT_SRV6_IFNAME) &&
 	    bgp->vrf_id == VRF_DEFAULT) {
@@ -332,14 +326,8 @@ static int bgp_ifp_down(struct interface *ifp)
 	hook_call(bgp_vrf_status_changed, bgp, ifp);
 	bgp_nht_ifp_down(ifp);
 
-	if (bgp_get_default() && if_is_vrf(ifp)) {
-		/* what the instance installed, through its owner */
-		bgp_vpn_label_zebra_withdraw(bgp, AFI_IP);
-		bgp_vpn_label_zebra_withdraw(bgp, AFI_IP6);
-		vpn_leak_zebra_vrf_sid_withdraw(bgp, AFI_IP);
-		vpn_leak_zebra_vrf_sid_withdraw(bgp, AFI_IP6);
-		vpn_leak_postchange_all();
-	}
+	if (bgp_get_default() && if_is_loopback(ifp))
+		vpn_leak_vrf_device_changed(bgp);
 
 	if (ifp->vrf->data.l.table_id == 254 && strmatch(ifp->name, DEFAULT_SRV6_IFNAME) &&
 	    bgp->vrf_id == VRF_DEFAULT) {
@@ -4026,18 +4014,12 @@ static int bgp_ifp_create(struct interface *ifp)
 	bgp_update_interface_nbrs(bgp, ifp, ifp);
 	hook_call(bgp_vrf_status_changed, bgp, ifp);
 
-	if (bgp_get_default() && if_is_loopback(ifp)) {
-		/* through the label's owner */
-		bgp_vpn_label_zebra_reconcile(bgp, AFI_IP);
-		bgp_vpn_label_zebra_reconcile(bgp, AFI_IP6);
-		vpn_leak_zebra_vrf_sid_update(bgp, AFI_IP);
-		vpn_leak_zebra_vrf_sid_update(bgp, AFI_IP6);
-		/* Be careful when changing: this call is also responsible for
-		 * processing deferred route leaks when default BGP instance is
-		 * created
-		 */
-		vpn_leak_postchange_all();
-	}
+	/* Be careful when changing: this call is also responsible for
+	 * processing deferred route leaks when default BGP instance is
+	 * created
+	 */
+	if (bgp_get_default() && if_is_loopback(ifp))
+		vpn_leak_vrf_device_changed(bgp);
 
 	return 0;
 }

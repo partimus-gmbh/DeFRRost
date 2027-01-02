@@ -52,6 +52,10 @@ CASES = [
     "bgpd: set evpn l2vni: a value that is no label field is refused",
     "bgpd: set evpn labels: nothing on a route without the fields",
     "bgpd: match evpn l2vni before rt2-mpls-label1 tells VXLAN from MPLS",
+    "bgpd: every rule says what it reads beside the route",
+    "bgpd: a VPN policy's map is found to read what a rule of it reads",
+    "bgpd: no map and an empty map read nothing",
+    "bgpd: a map that calls another reads everything",
 ]
 
 for case in CASES:
