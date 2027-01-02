@@ -231,7 +231,8 @@ void zebra_evpn_rem_macip_add(vni_t vni, const struct ethaddr *macaddr, uint16_t
 			      uint32_t seq, struct ipaddr *vtep_ip, const esi_t *esi,
 			      const struct ipaddr *peer_vtep, uint32_t session);
 void zebra_evpn_rem_macip_del(vni_t vni, const struct ethaddr *macaddr, uint16_t ipa_len,
-			      const struct ipaddr *ipaddr, struct ipaddr *vtep_ip);
+			      const struct ipaddr *ipaddr, struct ipaddr *vtep_ip,
+			      uint32_t session);
 /*
  * What zebra makes of a peer's route it keeps (zebra_evpn_rcv.h), without
  * keeping or dropping it: a remote or sync entry and its removal. session is

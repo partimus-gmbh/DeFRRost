@@ -1819,6 +1819,32 @@ static bool bgp_evpn_local_static_route_kept(struct bgp_dest *dest, struct bgp_p
 }
 
 /*
+ * Whether zebra hears that pi goes from dest although the selection of dest
+ * waits for the end of a graceful restart. zebra has what the bgpd before this
+ * one said, and a leaf that is not heard yet can stand behind it. Of a MAC/IP
+ * route without a segment the leaf's own word is enough: the host is gone from
+ * there. It is no word of the leaf when its session or the next hop went, and
+ * its routes are not known before its End-of-RIB.
+ */
+static bool evpn_withdrawal_goes_ahead(const struct bgp *bgp, const struct bgp_dest *dest,
+				       const struct prefix_evpn *evp,
+				       const struct bgp_path_info *pi)
+{
+	const struct bgp_path_info *parent;
+
+	if (!CHECK_FLAG(dest->flags, BGP_NODE_SELECT_DEFER) ||
+	    CHECK_FLAG(bgp->flags, BGP_FLAG_DELETE_IN_PROGRESS) ||
+	    evp->prefix.route_type != BGP_EVPN_MAC_IP_ROUTE ||
+	    !CHECK_FLAG(pi->flags, BGP_PATH_REMOVED) || pi->sub_type != BGP_ROUTE_IMPORTED ||
+	    memcmp(bgp_attr_get_esi(pi->attr), zero_esi, sizeof(*zero_esi)))
+		return false;
+	parent = pi->extra->vrfleak->parent;
+	return CHECK_FLAG(parent->flags, BGP_PATH_VALID) &&
+	       peer_established(pi->peer->connection) &&
+	       CHECK_FLAG(pi->peer->af_sflags[AFI_L2VPN][SAFI_EVPN], PEER_STATUS_EOR_RECEIVED);
+}
+
+/*
  * Calculate the best path for an EVPN route. Install/update best path in zebra,
  * if appropriate.
  * Note: vpn is NULL for local EAD-ES routes.
@@ -1843,6 +1869,11 @@ static int evpn_route_select_install_now(struct bgp *bgp, struct evpn_bd *vpn,
 				   bgp->name_pretty, dv.name, dv.id, dv.table_id, dest, dest);
 		}
 
+		if (vpn && !CHECK_FLAG(bgp->flags, BGP_FLAG_VNI_DOWN) &&
+		    evpn_withdrawal_goes_ahead(bgp, dest,
+					       (const struct prefix_evpn *)bgp_dest_get_prefix(dest),
+					       pi))
+			bgp_zebra_route_withdraw_ahead(dest, pi, bgp, vpn);
 		return ret;
 	}
 
@@ -4434,6 +4465,9 @@ int uninstall_evpn_route_entry_in_vrf(struct bgp *bgp_vrf, const struct prefix_e
 
 	/* Unlink path to evpn nexthop */
 	bgp_evpn_path_nh_del(bgp_vrf, pi);
+
+	if (evpn_withdrawal_goes_ahead(bgp_vrf, dest, evp, pi))
+		bgp_zebra_route_withdraw_ahead(dest, pi, bgp_vrf, NULL);
 
 	/* Perform route selection and update zebra, if required. */
 	bgp_process(bgp_vrf, dest, pi, afi, safi);

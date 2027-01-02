@@ -668,7 +668,7 @@ static void default_gateway(void)
 	gateway_static = false;
 	zebra_evpn_rcv_settings_reconcile();
 	check("gateways are not static, one write again", "+del, dev .7, put", ".7", "settled");
-	zebra_evpn_rcv_remote_del(evpn, &addr, NULL, &ip);
+	zebra_evpn_rcv_remote_del(evpn, &addr, NULL, &ip, 1);
 	check("the gateway goes with its route", "del, dev none", "none", "none");
 }
 

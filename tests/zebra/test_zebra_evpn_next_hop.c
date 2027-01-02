@@ -48,6 +48,7 @@
 #include "lib/printfrr.h"
 #include "lib/privs.h"
 #include "lib/vrf.h"
+#include "lib/stream.h"
 #include "lib/vty.h"
 #include "lib/wheel.h"
 #include "lib/yang.h"
@@ -55,6 +56,7 @@
 #include "zebra/interface.h"
 #include "zebra/rib.h"
 #include "zebra/table_manager.h"
+#include "zebra/zapi_msg.h"
 #include "zebra/zebra_backend.h"
 #include "zebra/zebra_evpn.h"
 #include "zebra/zebra_evpn_adapter.h"
@@ -2426,6 +2428,140 @@ static void table_rows(const char *device)
 	check_next_hop(device, "came and went while down, the route is gone", NOTHING);
 }
 
+/* who said a host's route: bgpd's session, one that ended, or none, the kernel had it */
+enum sayer { SAYS_NOW, SAID_BEFORE, SAID_BY_NONE, SAYERS };
+
+static const char *const sayer_names[SAYERS] = {
+	[SAYS_NOW] = "of the session",
+	[SAID_BEFORE] = "of one that ended",
+	[SAID_BY_NONE] = "of none",
+};
+
+/* the next hop of a host's route on a leaf, whose address IPv6 has as a mapped one */
+static struct nexthop *leaf_nexthop(int family, const char *leaf)
+{
+	struct nexthop *nh = evpn_nexthop(leaf, red_svi, RED_ID, RMAC_A);
+	struct in_addr ip = nh->gate.ipv4;
+
+	if (family == AF_INET6) {
+		nh->type = NEXTHOP_TYPE_IPV6_IFINDEX;
+		ipv4_to_ipv4_mapped_ipv6(&nh->gate.ipv6, ip);
+	}
+	return nh;
+}
+
+/* the route of a host in RED on the leaves, as the session said it */
+static void host_said(struct prefix *p, uint32_t session, const char *leaf, const char *second)
+{
+	struct route_entry *re = zebra_rib_route_entry_new(RED_ID, ZEBRA_ROUTE_BGP, 0,
+							   ZEBRA_FLAG_EVPN_ROUTE, 0, RED_TABLE, 0,
+							   0, 200, 0);
+	struct nexthop_group *ng = nexthop_group_new();
+
+	re->session = session;
+	nexthop_group_add_sorted(ng, leaf_nexthop(p->family, leaf));
+	if (second)
+		nexthop_group_add_sorted(ng, leaf_nexthop(p->family, second));
+	rib_add_multipath(family2afi(p->family), SAFI_UNICAST, p, NULL, re, ng, false, true);
+	queue_settle();
+}
+
+/* bgpd's session withdraws the host's route, and names the leaf it is about, or none */
+static void host_withdrawn(struct zserv *bgpd, const struct prefix *p, const char *leaf)
+{
+	struct stream_fifo *fifo = stream_fifo_new();
+	struct stream *s = stream_new(ZEBRA_MAX_PACKET_SIZ);
+	struct nexthop *nh = NULL;
+	struct zapi_route api;
+
+	zapi_route_init(&api);
+	api.vrf_id = RED_ID;
+	api.type = ZEBRA_ROUTE_BGP;
+	api.safi = SAFI_UNICAST;
+	api.prefix = *p;
+	if (leaf) {
+		nh = leaf_nexthop(p->family, leaf);
+		SET_FLAG(api.message, ZAPI_MESSAGE_NEXTHOP);
+		api.nexthop_num = 1;
+		zapi_nexthop_from_nexthop(&api.nexthops[0], nh);
+	}
+	assert(zapi_route_encode(ZEBRA_ROUTE_DELETE, s, &api) >= 0);
+	stream_fifo_push(fifo, s);
+	zserv_handle_commands(bgpd, fifo);
+	stream_fifo_free(fifo);
+	if (nh)
+		nexthop_free(nh);
+	queue_settle();
+}
+
+static bool host_there(const struct prefix *p)
+{
+	struct route_table *table = zebra_vrf_lookup_table_with_table_id(family2afi(p->family),
+									 SAFI_UNICAST, RED_ID,
+									 RED_TABLE);
+	struct route_node *rn = route_node_lookup(table, p);
+	struct route_entry *re;
+	bool there = false;
+
+	if (!rn)
+		return false;
+	RNODE_FOREACH_RE (rn, re)
+		there = there || !CHECK_FLAG(re->status, ROUTE_ENTRY_REMOVED);
+	route_unlock_node(rn);
+	return there;
+}
+
+/*
+ * A leaf withdraws a host. What bgpd's session said goes, whatever leaf it
+ * names: that is its word about its own route. What an ended session left, or
+ * the kernel, goes if the leaf is the only one it points to. Without a leaf the
+ * route is meant, whose ever it is.
+ */
+static void withdrawn_hosts(const char *device)
+{
+	static const struct {
+		const char *name, *second, *named;
+		bool stays;
+	} cases[] = {
+		{ "on the leaf that withdraws it", NULL, VTEP, false },
+		{ "on another leaf", NULL, "192.0.2.12", true },
+		{ "on the leaf that withdraws it and another one", "192.0.2.12", VTEP, true },
+		{ "with no leaf named", NULL, NULL, false },
+	};
+	static const char *const hosts[] = { "10.9.0.1/32", "fd00:9::1/128" };
+	struct zserv *bgpd = zserv_find_client(ZEBRA_ROUTE_BGP, 0);
+	struct interface *vx = vxlan_new("vx-red", is_svd(device), RED_L3VNI, RED_VLAN);
+	char title[160];
+
+	declare_red();
+	svi_up(red_svi, true);
+	vxlan_up(vx, true);
+	bgpd->number += 2;
+	for (unsigned int f = 0; f < array_size(hosts); f++)
+		for (enum sayer sayer = 0; sayer < SAYERS; sayer++)
+			for (unsigned int i = 0; i < array_size(cases); i++) {
+				bool stays = sayer != SAYS_NOW && cases[i].stays, said;
+				struct prefix p;
+
+				str2prefix(hosts[f], &p);
+				host_said(&p,
+					  sayer == SAYS_NOW	 ? bgpd->number
+					  : sayer == SAID_BEFORE ? bgpd->number - 1
+								 : RIB_SESSION_KERNEL,
+					  VTEP, cases[i].second);
+				said = host_there(&p);
+				host_withdrawn(bgpd, &p, cases[i].named);
+				snprintfrr(title, sizeof(title), "%s: %s host route %s, %s", device,
+					   f ? "IPv6" : "IPv4", sayer_names[sayer], cases[i].name);
+				check(title,
+				      !said	       ? "never there"
+				      : host_there(&p) ? "stays"
+						       : "goes",
+				      stays ? "stays" : "goes");
+				host_withdrawn(bgpd, &p, NULL);
+			}
+}
+
 /* The devices of one run stay: each kind runs in a child of its own. */
 static void in_child(const char *device, void (*cases)(const char *device), const char *what)
 {
@@ -2519,6 +2655,8 @@ int main(int argc, char **argv)
 	in_child("two devices", device_rows, "");
 	in_child(OWN_DEVICE, table_rows, " of a table");
 	in_child(SVD, table_rows, " of a table");
+	in_child(OWN_DEVICE, withdrawn_hosts, " of a withdrawn host");
+	in_child(SVD, withdrawn_hosts, " of a withdrawn host");
 
 	/* the dataplane's provider and the requests it queued stay: no thread runs it */
 	_exit(failed);

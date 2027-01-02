@@ -55,6 +55,14 @@ extern void bgp_zebra_destroy(void);
 extern int bgp_zebra_get_table_range(struct zclient *zc, uint32_t chunk_size,
 				     uint32_t *start, uint32_t *end);
 extern int bgp_if_update_all(void);
+/*
+ * info, the last path of dest, went, and the selection of dest waits for the
+ * end of a graceful restart, which would say so. zebra hears it now: what goes
+ * by the leaf of info ends. Nothing of it when dest has a path, also when one
+ * comes before the queue is served.
+ */
+extern void bgp_zebra_route_withdraw_ahead(struct bgp_dest *dest, struct bgp_path_info *info,
+					   struct bgp *bgp, struct evpn_bd *vpn);
 extern void bgp_zebra_route_install(struct bgp_dest *dest, struct bgp_path_info *path,
 				    struct bgp *bgp, bool install, struct evpn_bd *vpn,
 				    bool is_sync);
