@@ -591,7 +591,7 @@ static void base_ask(unsigned int i)
 	struct zevpn_ep_base_facts f = {
 		.is_base = w->base == i + 1,
 		.other_base = w->base && w->base != i + 1,
-		.announced = in->ready,
+		.serves = in->ready,
 		.held = &held,
 		.source_fact = endpoint(i).source_fact,
 		.settled = settled(i),
@@ -703,7 +703,15 @@ static void l3_announce(unsigned int i)
 
 /* ---- the look ---- */
 
-static bool look(unsigned int i, enum zevpn_ep_announcer announcer, bool bind)
+/* Who tells bgpd of an instance with another pair */
+enum teller {
+	/* the look of the instance, around that at its endpoint */
+	BY_LOOK,
+	BY_CALLER,
+	BY_UP,
+};
+
+static bool look(unsigned int i, enum teller teller, bool bind)
 {
 	struct instance *in = &w->inst[i];
 	struct device *d = device_of(i);
@@ -716,17 +724,15 @@ static bool look(unsigned int i, enum zevpn_ep_announcer announcer, bool bind)
 		.kind = walk->kind[i],
 		.bound = d,
 		.settled = settled(i) || on(FAULT_NO_WAIT) || (bind && on(FAULT_BIND_TAKES_PAIR)),
-		.up = is_up(i),
 		/* the mark of an L2 instance outlives the session */
 		.told = (is_l3(i) ? in->told : in->ready) && (is_up(i) || !on(FAULT_UP_FOR_TOLD)),
-		.selected = w->selected,
 		.single = walk->single,
-		.announcer = announcer,
 	};
+	const bool can_be_told = d && is_up(i) && w->selected;
 	struct zevpn_ep ep = endpoint(i);
 	struct zevpn_ep_look l = zevpn_ep_effects(&held, &ep, &state);
 	uint8_t source = source_of(&l.now.source), group = group_of(l.now.group);
-	bool other_source = in->source != source, asked = false;
+	bool other_source = in->source != source, asked = false, withdrawn = false;
 	struct zevpn_rmac rmac;
 
 	if (on(FAULT_PIM_TAKES_IPV6) && !is_l3(i) && l.changed) {
@@ -740,15 +746,16 @@ static bool look(unsigned int i, enum zevpn_ep_announcer announcer, bool bind)
 		in->group = group;
 	}
 
+	if (l.changed && !is_l3(i) && state.told && !can_be_told) {
+		l2_withdraw(i);
+		in->svi = BR_NONE;
+	}
 	for (unsigned int e = 0; e < l.count; e++) {
 		switch (l.effects[e]) {
 		case ZEVPN_EP_WITHDRAW:
-			if (is_l3(i)) {
-				told_del(i);
-			} else {
-				l2_withdraw(i);
-				in->svi = BR_NONE;
-			}
+			must("in between: an L3 instance alone is withdrawn here", is_l3(i));
+			told_del(i);
+			withdrawn = true;
 			break;
 		case ZEVPN_EP_PIM_LEAVE:
 			must("in between: PIM gets back an entry that was taken",
@@ -773,17 +780,17 @@ static bool look(unsigned int i, enum zevpn_ep_announcer announcer, bool bind)
 		case ZEVPN_EP_BASE:
 			base_ask(i);
 			break;
-		case ZEVPN_EP_ANNOUNCE:
-			in->svi = svi_now(i);
-			if (!is_l3(i))
-				l2_send_add(i);
-			else if (l3_up(i))
-				l3_announce(i);
-			break;
 		case ZEVPN_EP_NEXTHOPS:
 			asked = in->source == source;
 			break;
 		}
+	}
+	if (l.changed && teller == BY_LOOK && (can_be_told || (withdrawn && d && w->selected))) {
+		in->svi = svi_now(i);
+		if (!is_l3(i))
+			l2_send_add(i);
+		else if (l3_up(i))
+			l3_announce(i);
 	}
 	must("in between: another source of a single device reaches the downstream VNIs once it is held",
 	     asked == (is_l3(i) && walk->single && other_source));
@@ -799,7 +806,7 @@ static void device_set(unsigned int i, uint8_t device)
 		return;
 	w->inst[i].device = device;
 	run.rebound[i] = true;
-	look(i, on(FAULT_BIND_ANNOUNCES) ? ZEVPN_EP_BY_LOOK : ZEVPN_EP_BY_CALLER, true);
+	look(i, on(FAULT_BIND_ANNOUNCES) ? BY_LOOK : BY_CALLER, true);
 }
 
 static void bridge_unbind(unsigned int i)
@@ -870,7 +877,7 @@ static void update(unsigned int i, bool master)
 			return;
 	}
 	moves = in->bridge != d->pointer;
-	changed = look(i, is_l3(i) ? ZEVPN_EP_BY_LOOK : ZEVPN_EP_BY_CALLER, false);
+	changed = look(i, is_l3(i) ? BY_LOOK : BY_CALLER, false);
 	in->bridge = d->pointer;
 	if (moves || (!is_l3(i) && changed))
 		announce(i);
@@ -887,7 +894,7 @@ static void up(unsigned int i)
 	if (!is_up(i) && (is_l3(i) || !device_of(i)->operative || !device_of(i)->pointer))
 		return;
 	if (!on(FAULT_UP_WITHOUT_LOOK))
-		changed = look(i, ZEVPN_EP_BY_UP, false);
+		changed = look(i, BY_UP, false);
 	if (!changed || !on(FAULT_LOOK_INSTEAD_OF_UP))
 		announce(i);
 }
@@ -909,7 +916,7 @@ static void bell(uint8_t device)
 {
 	for (unsigned int i = 0; i < walk->instances; i++)
 		if (bound_to(i, device))
-			look(i, ZEVPN_EP_BY_LOOK, false);
+			look(i, BY_LOOK, false);
 }
 
 enum form {
@@ -1275,7 +1282,7 @@ static void event_through(void)
 	run.message = false;
 	for (unsigned int i = 0; i < walk->instances; i++)
 		if (!is_l3(i) || w->inst[i].tenant)
-			look(i, ZEVPN_EP_BY_LOOK, false);
+			look(i, BY_LOOK, false);
 	must("completed: a second look has no effect", !memcmp(&now, w, sizeof(now)));
 	*w = now;
 }
@@ -2314,61 +2321,42 @@ static unsigned int looks(void)
 	static const uint8_t nows[] = { SRC_NONE, SRC_A, SRC_B };
 	unsigned int cases = 0;
 
-	for (unsigned int bits = 0; bits < SET(6); bits++)
-		for (unsigned int n = 0; n < array_size(nows); n++)
-			for (enum zevpn_ep_announcer a = ZEVPN_EP_BY_LOOK; a <= ZEVPN_EP_BY_UP;
-			     a++) {
-				bool l3 = bits & 1, bound = bits & 2, up = bits & 4;
-				bool selected = bits & 8, told = bits & 16;
-				uint8_t group = bits & 32 && !l3 ? GRP_H : GRP_NONE;
-				struct zevpn_ep_pair held = {
-					.held = true,
-					.source = sources[SRC_A],
-					.group = groups[GRP_NONE],
-				};
-				struct zevpn_ep ep = {
-					.source_fact = nows[n] ? ZEVPN_FACT_VALUE : ZEVPN_FACT_NONE,
-					.source = sources[nows[n]],
-					.group_fact = group ? ZEVPN_FACT_VALUE : ZEVPN_FACT_NONE,
-					.group = groups[group],
-				};
-				struct zevpn_ep_state state = {
-					.kind = l3 ? ZEVPN_INST_L3 : ZEVPN_INST_L2,
-					.bound = bound,
-					.settled = bound,
-					.up = up,
-					.told = told,
-					.selected = selected,
-					.announcer = a,
-				};
-				struct zevpn_ep_look l = zevpn_ep_effects(&held, &ep, &state);
-				bool can = bound && up && selected;
-				bool differs = !bound || nows[n] != SRC_A || group;
-				bool withdraws = l.count && l.effects[0] == ZEVPN_EP_WITHDRAW;
-				bool announces = false;
+	for (unsigned int bits = 0; bits < SET(4); bits++)
+		for (unsigned int n = 0; n < array_size(nows); n++) {
+			bool l3 = bits & 1, bound = bits & 2, told = bits & 4;
+			uint8_t group = bits & 8 && !l3 ? GRP_H : GRP_NONE;
+			struct zevpn_ep_pair held = {
+				.held = true,
+				.source = sources[SRC_A],
+				.group = groups[GRP_NONE],
+			};
+			struct zevpn_ep ep = {
+				.source_fact = nows[n] ? ZEVPN_FACT_VALUE : ZEVPN_FACT_NONE,
+				.source = sources[nows[n]],
+				.group_fact = group ? ZEVPN_FACT_VALUE : ZEVPN_FACT_NONE,
+				.group = groups[group],
+			};
+			struct zevpn_ep_state state = {
+				.kind = l3 ? ZEVPN_INST_L3 : ZEVPN_INST_L2,
+				.bound = bound,
+				.settled = bound,
+				.told = told,
+			};
+			struct zevpn_ep_look l = zevpn_ep_effects(&held, &ep, &state);
+			bool differs = !bound || nows[n] != SRC_A || group;
+			bool withdraws = l.count && l.effects[0] == ZEVPN_EP_WITHDRAW;
 
-				cases++;
-				for (unsigned int e = 0; e < l.count; e++) {
-					must("a withdrawal is the first effect",
-					     !e || l.effects[e] != ZEVPN_EP_WITHDRAW);
-					if (l.effects[e] == ZEVPN_EP_ANNOUNCE)
-						announces = true;
-				}
-				must("a look without a difference has no effect",
-				     differs || !l.count);
-				must("nothing is withdrawn that bgpd does not have",
-				     told || !withdraws);
-				must("an L3 instance that bgpd has goes before each other pair",
-				     !l3 || withdraws == (told && differs));
-				must("an L2 instance that bgpd has goes if it cannot be told anew",
-				     l3 || withdraws == (told && differs && !can));
-				must("one that may be announced is, by the look alone",
-				     !can || announces == (differs && a == ZEVPN_EP_BY_LOOK));
-				must("one that cannot be is asked again only if it was withdrawn",
-				     can || !announces ||
-					     (l3 && withdraws && bound && selected &&
-					      a == ZEVPN_EP_BY_LOOK));
+			cases++;
+			for (unsigned int e = 0; e < l.count; e++) {
+				must("a withdrawal is the first effect",
+				     !e || l.effects[e] != ZEVPN_EP_WITHDRAW);
 			}
+			must("a look without a difference has no effect", differs || !l.count);
+			must("nothing is withdrawn that bgpd does not have", told || !withdraws);
+			must("an L3 instance that bgpd has goes before each other pair",
+			     !l3 || withdraws == (told && differs));
+			must("an L2 instance goes by its own look alone", l3 || !withdraws);
+		}
 	return cases;
 }
 

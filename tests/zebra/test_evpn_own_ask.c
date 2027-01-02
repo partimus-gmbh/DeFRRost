@@ -26,6 +26,7 @@
 #include "lib/vrf.h"
 #include "lib/vty.h"
 
+#include "tests/zebra/test_evpn_l3_place.h"
 #include "zebra/debug.h"
 #include "zebra/interface.h"
 #include "zebra/rib.h"
@@ -222,7 +223,7 @@ static void domains_make(void)
 		struct interface *vxlan = vxlan_new(i);
 
 		domain[i] = zebra_evpn_add(10000 + i);
-		zevpn_set_vxlan(domain[i]->binding, vxlan);
+		l2_on_vxlan(domain[i], vxlan);
 		svi[i] = upper_new("svi", i, ZEBRA_IF_VLAN, br);
 		has_mac(svi[i], mac_of(1, i));
 		macvlan[i] = upper_new("mv", i, ZEBRA_IF_MACVLAN, svi[i]);
@@ -388,7 +389,7 @@ static void who(void)
 	result("a MAC of another bridge domain", installed(2, other));
 	vxlan = domain[2]->binding->vxlan_if->info;
 	vxlan->l2info.vxl.vni_info.vni.access_vlan = 5;
-	zevpn_set_vxlan(domain[2]->binding, domain[2]->binding->vxlan_if);
+	l2_on_vxlan(domain[2], domain[2]->binding->vxlan_if);
 	work();
 	result("the instance comes to its VLAN and refuses the route",
 	       refused(2) == 2 && !installed(2, other));
@@ -399,7 +400,7 @@ static void who(void)
 
 	/* the note and the move wait for the event when the instance ends */
 	vxlan->l2info.vxl.vni_info.vni.access_vlan = 6;
-	zevpn_set_vxlan(domain[2]->binding, domain[2]->binding->vxlan_if);
+	l2_on_vxlan(domain[2], domain[2]->binding->vxlan_if);
 	has_mac(svi[6], other);
 	zebra_evpn_rcv_flush(domain[2]);
 	zebra_evpn_del(domain[2]);

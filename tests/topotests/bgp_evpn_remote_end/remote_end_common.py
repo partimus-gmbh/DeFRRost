@@ -525,6 +525,12 @@ def bd100_at_bgpd(field):
     return _show(get_topogen().gears["pe1"], "show bgp l2vpn evpn vni 100").get(field)
 
 
+def bd100_down_at_zebra():
+    "Why pe1's zebra does not serve VNI 100, None while it does"
+    shown = _show(get_topogen().gears["pe1"], "show evpn vni 100")
+    return shown.get("downReason") if shown.get("state") == "Down" else None
+
+
 def domain_reason():
     "Why pe1's bgpd has the domain dc off, None while it is on"
     shown = _show(get_topogen().gears["pe1"], "show bgp l2vpn evpn domain")

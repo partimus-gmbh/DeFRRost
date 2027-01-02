@@ -19,9 +19,6 @@
 extern "C" {
 #endif
 
-#define ZEBRA_BRIDGE_NO_ACTION (0)
-#define ZEBRA_BRIDGE_MASTER_MAC_CHANGE (1 << 1)
-#define ZEBRA_BRIDGE_MASTER_UP (1 << 2)
 
 /* Those values are mapped from linux TUNNEL_ENCAP_FLAG_xxx values */
 #define ZEBRA_GRE_ENCAP_FLAGS_CSUM  (1 << 1)
@@ -170,14 +167,6 @@ struct zebra_vxlan_if_vlan_ctx {
 	struct zebra_vxlan_vni *vni;
 };
 
-struct zebra_vxlan_if_update_ctx {
-	uint16_t chgflags;
-	struct ipaddr old_vtep_ip;
-	struct zebra_vxlan_vni old_vni;
-	/* what the device had before, of the VNIs that stay */
-	struct hash *old_vni_table;
-};
-
 struct zebra_vxlan_if_ctx {
 	/* input */
 	struct zebra_if *zif;
@@ -284,8 +273,7 @@ extern void zebra_l2_vxlanif_update_access_vlan(struct interface *ifp,
 						vlanid_t access_vlan);
 extern void zebra_l2_greif_del(struct interface *ifp);
 extern void zebra_l2_vxlanif_del(struct interface *ifp);
-extern void zebra_l2if_update_bridge_slave(struct interface *ifp, ifindex_t bridge_ifindex,
-					   uint8_t chgflags);
+extern void zebra_l2if_update_bridge_slave(struct interface *ifp, ifindex_t bridge_ifindex);
 
 extern void zebra_l2if_update_bond_slave(struct interface *ifp,
 					 ifindex_t bond_ifindex, bool bypass);
@@ -294,7 +282,6 @@ extern void zebra_vlan_bitmap_compute(struct interface *ifp,
 extern void zebra_vlan_mbr_re_eval(struct interface *ifp,
 		bitfield_t vlan_bitmap);
 extern void zebra_l2if_update_bond(struct interface *ifp, bool add);
-extern void zebra_l2if_update_bridge(struct interface *ifp, uint8_t chgflags);
 
 #ifdef __cplusplus
 }

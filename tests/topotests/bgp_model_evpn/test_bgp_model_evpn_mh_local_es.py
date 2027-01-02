@@ -13,8 +13,8 @@ many EAD per ES routes of r1 as the limit splits the bridge domains
 into, each under an RD of its own, carrying at most the limit of route
 targets, together each bridge domain's route target once, and no route
 of an earlier split. And the EAD per EVI route of a bridge domain
-follows its VNI being live: the SVI of bd100 moved to the VRF BLUE (the
-bridge domain is not live, wrong VRF) takes the route away from r2, a
+follows its VNI being live: the SVI of bd100 moved to the VRF BLUE (zebra
+ends the VNI, vrf-mismatch) takes the route away from r2, a
 switch of ead-evi-send off and on meanwhile does not bring it, and the
 SVI back in RED brings it again. An EAD per EVI path that bgpd keeps
 in a VNI's table after the segment's originator moved and the VNI left
@@ -382,8 +382,8 @@ def ead_evi_send(r1, value):
 
 
 def test_ead_evi_follows_live_vni(tgen):
-    """The SVI br0.100 of bd100 in RED, then in BLUE: bd100 is not live
-    (wrong VRF) and r2 loses r1's EAD per EVI route of VNI 100, keeps those
+    """The SVI br0.100 of bd100 in RED, then in BLUE: zebra ends VNI
+    100 (vrf-mismatch) and r2 loses r1's EAD per EVI route of VNI 100, keeps those
     of 200 and 300. ead-evi-send disabled and enabled again: the routes of
     200 and 300 go and come back, the one of 100 stays away. br0.100 back
     in RED: bd100 is live and r2 has the route of 100 again."""
@@ -404,7 +404,14 @@ def test_ead_evi_follows_live_vni(tgen):
         expect(ead_evi_rds_are(tgen, rds.values()), "EAD-EVI with the SVI")
 
         r1.cmd_raises("ip link set br0.100 master BLUE")
-        expect(bd100_is(r1, "wrong VRF", False), "bd100 not live in BLUE")
+        expect(
+            lambda: topotest.json_cmp(
+                r1.vtysh_json("show evpn vni 100 json"),
+                {"state": "Down", "downReason": "vrf-mismatch"},
+            ),
+            "zebra's VNI 100 in BLUE",
+        )
+        expect(bd100_is(r1, "none", False), "bd100 not live in BLUE")
         others = [rds[200], rds[300]]
         expect(ead_evi_rds_are(tgen, others), "EAD-EVI of 100 gone")
 

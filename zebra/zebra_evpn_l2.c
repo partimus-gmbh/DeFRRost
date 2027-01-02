@@ -16,10 +16,15 @@
 #include "zebra/zebra_evpn_adapter.h"
 #include "zebra/zebra_evpn_adv.h"
 #include "zebra/zebra_evpn_domain.h"
+#include "zebra/zebra_evpn_fdb_read_wire.h"
+#include "zebra/zebra_evpn_fdb_wire.h"
 #include "zebra/zebra_evpn_l2.h"
+#include "zebra/zebra_evpn_look.h"
 #include "zebra/zebra_evpn_mac.h"
 #include "zebra/zebra_evpn_mh.h"
 #include "zebra/zebra_evpn_neigh.h"
+#include "zebra/zebra_evpn_neigh_wire.h"
+#include "zebra/zebra_evpn_place.h"
 #include "zebra/zebra_evpn_vxlan.h"
 #include "zebra/zebra_router.h"
 #include "zebra/zebra_trace.h"
@@ -100,82 +105,292 @@ static void l2_plan_all(struct zevpn_l2_world *world, const struct zevpn_l2_carr
 	darr_free(elems);
 }
 
-void zevpn_l2_withdraw(struct zebra_evpn *zevpn, bool uninstall_hosts, bool uninstall_vteps)
+/* ---- the look ---- */
+
+/*
+ * The VRF of the SVI in use, which bgpd is told, the instance's place in the
+ * list of that tenant's L3VNI and the subnets it sends for the tenant. Without
+ * such an SVI, or while it does not serve, it is of no tenant.
+ */
+static void l2_tenant_follow(struct zebra_evpn *zevpn)
 {
-	zebra_evpn_svi_bind(zevpn, NULL);
+	vrf_id_t vrf_id = zebra_evpn_svi_vrf_id(zevpn);
+	struct zebra_l3vni *before;
+
+	if (zevpn->vrf_id != vrf_id) {
+		before = zl3vni_from_vrf(zevpn->vrf_id);
+		if (before)
+			listnode_delete(before->l2vnis, zevpn);
+		zevpn->vrf_id = vrf_id;
+	}
+	zebra_evpn_l3vni_membership_sync(zevpn);
+	zebra_evpn_subnets_sync(zevpn);
+}
+
+/*
+ * The instance does not serve, its word says why. bgpd hears the end first, then
+ * what it had of the hosts goes, uninstall: from the kernel too.
+ */
+static void l2_withdraw(struct zebra_evpn *zevpn, bool uninstall)
+{
+	l2_tenant_follow(zevpn);
 	zebra_evpn_send_del_to_client(zevpn);
-	zebra_evpn_neigh_del_all(zevpn, uninstall_hosts, 0, DEL_ALL_NEIGH, NULL);
-	zebra_evpn_mac_del_all(zevpn, uninstall_hosts, 0, DEL_ALL_MAC, NULL);
-	zebra_evpn_vtep_del_all(zevpn, uninstall_vteps, NULL);
+	zebra_evpn_neigh_del_all(zevpn, uninstall, 0, DEL_ALL_NEIGH, NULL);
+	zebra_evpn_mac_del_all(zevpn, uninstall, 0, DEL_ALL_MAC, NULL);
+	zebra_evpn_vtep_del_all(zevpn, uninstall, NULL);
 	/* the addresses of the IRB sets went with the hosts, they stay the node's */
 	zebra_evpn_adv_schedule(zevpn, false);
 }
 
-void zebra_evpn_vxlan_del(struct zebra_evpn *zevpn)
+static void l2_local_mac_take(struct hash_bucket *bucket, void *arg)
 {
-	zebra_evpn_acc_bd_evpn_release(zevpn);
-	zebra_evpn_svi_bind(zevpn, NULL);
-	zevpn_set_vid(zevpn->binding, 0);
-	zevpn_vxlan_if_set(zevpn, zevpn->binding->vxlan_if, false /* set */);
-	zevpn_bridge_if_set(zevpn, zevpn->binding->bridge_if, false /* set */);
-	zebra_evpn_del(zevpn);
+	const struct zebra_mac *mac = bucket->data;
+	struct ethaddr **macs = arg;
+
+	if (CHECK_FLAG(mac->flags, ZEBRA_MAC_LOCAL) && !CHECK_FLAG(mac->flags, ZEBRA_MAC_IRB))
+		*darr_append(*macs) = mac->macaddr;
 }
+
+/*
+ * What the kernel gave at the place that is left ends as if the kernel had told
+ * its delete: bgpd hears it, and an entry that a peer of the segment has too
+ * stays. Those of the gateways are the node's, wherever it stands.
+ */
+static void l2_hosts_end(struct zebra_evpn *zevpn, bool with_macs)
+{
+	struct ipaddr *ips = NULL, *ip;
+	struct ethaddr *macs = NULL, *macaddr;
+	struct zebra_neigh *n;
+	struct zebra_mac *mac;
+
+	frr_each (zebra_neigh_db, zevpn->neigh_table, n)
+		if (CHECK_FLAG(n->flags, ZEBRA_NEIGH_LOCAL) &&
+		    !CHECK_FLAG(n->flags, ZEBRA_NEIGH_IRB))
+			*darr_append(ips) = n->ip;
+	darr_foreach_p (ips, ip)
+		zebra_evpn_neigh_del_ip(zevpn, ip);
+	darr_free(ips);
+	if (!with_macs)
+		return;
+
+	hash_iterate(zevpn->mac_table, l2_local_mac_take, &macs);
+	darr_foreach_p (macs, macaddr) {
+		/* one that was kept for its neighbors alone went with them */
+		mac = zebra_evpn_mac_lookup(zevpn, macaddr);
+		if (mac && CHECK_FLAG(mac->flags, ZEBRA_MAC_LOCAL))
+			zebra_evpn_del_local_mac(zevpn, mac, false);
+	}
+	darr_free(macs);
+}
+
+/* The rows of the instance where it is are looked at again, with_macs: not those of the SVI alone */
+static void l2_rows_kick(const struct zevpn_binding *b, bool with_macs)
+{
+	if (with_macs && b->vxlan_if)
+		zfdb_dev_kick_instance(b, b->vxlan_if);
+	else
+		zneigh_kick_instance(b);
+}
+
+/* It has these devices and is at that place. The hosts of the one before have ended. */
+static void l2_stand(struct zebra_evpn *zevpn, const struct zevpn_place *place,
+		     const struct zevpn_devices *devs, const struct zevpn_l2_moves *moves)
+{
+	const struct zevpn_binding *b = zevpn->binding;
+	struct interface *old_bridge = b->bridge_if;
+	vlanid_t old_vlan = b->filters ? b->vid : 0;
+	struct zebra_neigh *n;
+
+	if (moves->svi)
+		l2_rows_kick(b, moves->rows);
+	zevpn->held = *place;
+	zevpn_bind(b, devs, false);
+	if (!moves->svi)
+		return;
+	l2_rows_kick(b, moves->rows);
+	/* a neighbor behind a tunnel is active where an SVI can have it */
+	frr_each (zebra_neigh_db, zevpn->neigh_table, n)
+		zebra_evpn_neigh_remote_settle(n, place->svi_up);
+	/*
+	 * Nobody or another VNI speaks for the rows of the VLAN that is left, and has its
+	 * hosts. At zebra's end the kernel is asked for nothing.
+	 */
+	if (moves->rows && old_bridge && old_vlan && !zebra_router_in_shutdown())
+		zfdb_br_kick_vlan(old_bridge, old_vlan);
+}
+
+static void l2_stand_log(const struct zebra_evpn *zevpn)
+{
+	const struct zevpn_binding *b = zevpn->binding;
+	const char *word = zevpn_word_name(zevpn->held.word);
+
+	if (IS_ZEBRA_DEBUG_VXLAN)
+		zlog_debug("L2-VNI %u: device %s, bridge %s, VLAN %u, SVI %s%s, %s", zevpn->vni,
+			   b->vxlan_if ? b->vxlan_if->name : "none",
+			   b->bridge_if ? b->bridge_if->name : "none", b->vid,
+			   b->svi_if ? b->svi_if->name : "none",
+			   b->svi_if && !zevpn->held.svi_up ? " (down)" : "", word ? word : "up");
+}
+
+/* The device has its reference on the VLAN, but not while no frame gets to the instance on it */
+static void l2_vlan_follow(const struct zebra_evpn *zevpn, bool has)
+{
+	struct interface *vxlan = zevpn->binding->vxlan_if;
+	struct zebra_vxlan_vni *vnip = vxlan ? zebra_vxlan_if_vni_find(vxlan->info, zevpn->vni)
+					     : NULL;
+
+	if (!vnip || vnip->leaving)
+		return;
+	if (has)
+		zebra_vxlan_if_vlan_take(vxlan->info, vnip);
+	else
+		zebra_vxlan_if_vlan_give(vxlan->info, vnip);
+}
+
+/* What the kernel has at the place now. The full read brings the hosts of every instance. */
+static void l2_read(struct zebra_evpn *zevpn, const struct zevpn_l2_moves *moves)
+{
+	const struct zevpn_binding *b = zevpn->binding;
+	struct zebra_ns *zns = zebra_ns_get();
+
+	if (zebra_evpn_hosts_read_ahead())
+		return;
+	if (moves->read_hosts) {
+		zfdb_read_hosts(b->bridge_if, b->filters ? b->vid : 0);
+		/* the row for flooded frames by multicast, if there is one */
+		dplane_fdb_read_mcast_for_vni(zns, b->vxlan_if, zevpn->vni);
+	}
+	if (moves->read_neighbors)
+		dplane_neigh_read_for_vlan(zns, b->svi_if);
+}
+
+void zevpn_l2_look(struct zebra_evpn *zevpn, bool asked)
+{
+	const struct zevpn_binding *b = zevpn->binding;
+	const struct zevpn_place held = zevpn->held;
+	enum zevpn_word *word = &zevpn->held.word;
+	bool was = held.word == ZEVPN_PLACE_UP || zebra_evpn_send_to_client_ok(zevpn);
+	struct zevpn_devices devs;
+	const struct zevpn_place now = zevpn_stand_now(b, &devs).place;
+	struct zevpn_l2_moves moves = zevpn_l2_moves(&held, &now);
+
+	/* first the end: what follows takes things away that bgpd counts on */
+	if (was && now.word != ZEVPN_PLACE_UP) {
+		*word = now.word;
+		l2_withdraw(zevpn, true);
+	}
+
+	/* the place. A move from one where it serves to another keeps what bgpd's routes hold */
+	if (moves.svi) {
+		l2_hosts_end(zevpn, moves.rows);
+		l2_stand(zevpn, &now, &devs, &moves);
+	}
+	/* rows of an earlier zebra on what became the instance's */
+	if (moves.leftovers)
+		zfdb_look_ask();
+
+	/* serving needs the pair of the endpoint */
+	zevpn_ep_look(b);
+	*word = now.word;
+	if (now.word == ZEVPN_PLACE_UP && !zevpn->pair.held) {
+		*word = ZEVPN_PLACE_BRIDGE_UNSETTLED;
+		if (was)
+			l2_withdraw(zevpn, true);
+	}
+	/* from here on what the endpoint left of it counts */
+	moves = zevpn_l2_moves(&held, &zevpn->held);
+	if (moves.write) {
+		l2_stand_log(zevpn);
+		l2_vlan_follow(zevpn, zevpn_place_claims(zevpn->held.word));
+		/* the segments are told with the address of a tunnel's end that works */
+		zebra_evpn_es_set_base_evpn(zevpn);
+		/* the gateways and the vrrp sets of the bridge domain look where they are */
+		zebra_evpn_adv_schedule(zevpn, false);
+		zsvc_irb_devices_schedule();
+	}
+
+	l2_tenant_follow(zevpn);
+	zebra_evpn_tell(zevpn, asked);
+	if (moves.read_hosts || moves.read_neighbors)
+		l2_read(zevpn, &moves);
+}
+
+void zevpn_l2_let_go(struct zebra_evpn *zevpn, const struct interface *ifp)
+{
+	const struct zevpn_binding *b = zevpn->binding;
+	struct zevpn_place place = zevpn->held;
+	struct zevpn_devices left = { .vxlan = b->vxlan_if };
+	struct zevpn_l2_moves moves;
+
+	/* the word stays: if it served the look finds it so, and bgpd hears what comes of it */
+	place.svi = (struct zevpn_if_id){};
+	place.svi_up = false;
+	if (b->bridge_if == ifp) {
+		place.bridge = (struct zevpn_if_id){};
+		place.filters = false;
+		place.stay = 0;
+		place.vlan = 0;
+	} else {
+		left.bridge = b->bridge_if;
+		left.filters = b->filters;
+		left.vlan = b->vid;
+	}
+	moves = zevpn_l2_moves(&zevpn->held, &place);
+	l2_hosts_end(zevpn, moves.rows);
+	l2_stand(zevpn, &place, &left, &moves);
+	l2_tenant_follow(zevpn);
+}
+
+/* ---- the set ---- */
 
 /* The one end of an instance */
 static void l2_end(struct zebra_evpn *zevpn, bool uninstall)
 {
+	static const struct zevpn_place nowhere = { .word = ZEVPN_PLACE_NO_VXLAN_DEVICE };
+	static const struct zevpn_devices none;
+	const struct zevpn_l2_moves moves = zevpn_l2_moves(&zevpn->held, &nowhere);
+
 	if (IS_ZEBRA_DEBUG_VXLAN)
 		zlog_debug("L2-VNI %u of %s/%s ends", zevpn->vni, zevpn->key.domain,
 			   zevpn->key.entry);
-	zevpn_l2_withdraw(zevpn, uninstall, uninstall);
-	zebra_evpn_vxlan_del(zevpn);
+	zevpn->held.word = ZEVPN_PLACE_NO_VXLAN_DEVICE;
+	/* the subnets go in front of the VNI */
+	zevpn->advertise_subnet = 0;
+	zebra_evpn_subnets_sync(zevpn);
+	l2_withdraw(zevpn, uninstall);
+	/* the device goes on carrying the VNI, and has its VLAN as one that no instance was on */
+	l2_vlan_follow(zevpn, true);
+	zebra_evpn_acc_bd_evpn_release(zevpn);
+	l2_stand(zevpn, &nowhere, &none, &moves);
+	/* the group of its endpoint is given back */
+	zevpn_ep_look(zevpn->binding);
+	zebra_evpn_del(zevpn);
 }
 
-static bool l2_announceable(const struct interface *ifp)
-{
-	const struct zebra_if *zif = ifp->info;
-
-	return if_is_operative(ifp) && zif->brslave_info.br_if;
-}
-
-/* The one start of an instance: on its device, and announced where no read does it */
-static void l2_start(const struct zevpn_l2_elem *elem, bool announce)
+/* The one start of an instance: on its device alone, the look finds the rest */
+static void l2_start(const struct zevpn_l2_elem *elem)
 {
 	/* a device of the walk this run made */
-	struct interface *ifp = (struct interface *)elem->device;
-	struct zebra_if *zif = ifp->info;
-	struct zebra_vxlan_vni *vnip = zebra_vxlan_if_vni_find(zif, elem->vni);
-	struct interface *br_if = zif->brslave_info.br_if, *vlan_if;
+	const struct zevpn_devices devs = { .vxlan = (struct interface *)elem->device };
 	struct zebra_evpn *zevpn = zebra_evpn_add(elem->vni);
 
 	zevpn->key = elem->key;
 	strlcpy(zevpn->tenant, elem->tenant, sizeof(zevpn->tenant));
 	zevpn->incarnation = elem->incarnation;
 	zevpn->selection = elem->selection;
-
-	zevpn_vxlan_if_set(zevpn, ifp, true /* set */);
-	zevpn_bridge_if_set(zevpn, br_if, true /* set */);
-	vlan_if = zvni_map_to_svi(vnip->access_vlan, br_if);
-	/* the VLAN is the device's, an SVI on it may come later */
-	zevpn_set_vid(zevpn->binding, vnip->access_vlan);
-	zebra_evpn_svi_bind(zevpn, vlan_if);
+	zevpn->held.word = ZEVPN_PLACE_NO_BRIDGE;
+	zevpn_bind(zevpn->binding, &devs, false);
+	/* the VLANs that the device's VNI has already name the instance */
+	zebra_evpn_vxl_evpn_set(devs.vxlan->info, zevpn);
 
 	if (IS_ZEBRA_DEBUG_VXLAN)
-		zlog_debug("L2-VNI %u of %s/%s starts: VRF %s intf %s(%u) VLAN %u local IP %pIA mcast_grp %pI4 master %u",
-			   elem->vni, elem->key.domain, elem->key.entry,
-			   vlan_if ? vlan_if->vrf->name : VRF_DEFAULT_NAME, ifp->name,
-			   ifp->ifindex, vnip->access_vlan, &zevpn->pair.source,
-			   &zevpn->pair.group, zif->brslave_info.bridge_ifindex);
-	frrtrace(4, frr_zebra, zevpn_build_l2vni_hash, elem->vni, ifp->name, ifp->ifindex,
-		 &zevpn->pair.source);
+		zlog_debug("L2-VNI %u of %s/%s starts on %s(%u)", elem->vni, elem->key.domain,
+			   elem->key.entry, devs.vxlan->name, devs.vxlan->ifindex);
+	frrtrace(4, frr_zebra, zevpn_build_l2vni_hash, elem->vni, devs.vxlan->name,
+		 devs.vxlan->ifindex, &zevpn->pair.source);
 	/* the IRB sets of a configuration that came first have their addresses, told or not */
 	zebra_evpn_adv_schedule(zevpn, true /* replay */);
-	if (!announce || zebra_evpn_full_read_ahead())
-		return;
-	if (l2_announceable(ifp)) {
-		zebra_evpn_send_add_to_client(zevpn);
-		zebra_evpn_read_mac_neigh(zevpn, ifp);
-	}
+	zevpn_due(zevpn->binding);
 }
 
 static void l2_ends(const struct zevpn_l2_plan *plan)
@@ -186,12 +401,12 @@ static void l2_ends(const struct zevpn_l2_plan *plan)
 		l2_end(zebra_evpn_lookup(elem->vni), true);
 }
 
-static void l2_starts(const struct zevpn_l2_plan *plan, bool announce)
+static void l2_starts(const struct zevpn_l2_plan *plan)
 {
 	const struct zevpn_l2_elem *elem;
 
 	darr_foreach_p (plan->starts, elem)
-		l2_start(elem, announce);
+		l2_start(elem);
 }
 
 void zevpn_l2_pass_plan(struct zevpn_l2_plan *plan, struct zebra_vrf *held, struct zebra_vrf *asked)
@@ -212,7 +427,7 @@ void zevpn_l2_pass_ends(const struct zevpn_l2_plan *plan)
 void zevpn_l2_pass_starts(struct zevpn_l2_plan *plan, bool apply)
 {
 	if (apply)
-		l2_starts(plan, true);
+		l2_starts(plan);
 	zevpn_l2_plan_free(plan);
 }
 
@@ -223,7 +438,7 @@ void zevpn_l2_run_all(const struct zevpn_l2_carrier *carriers)
 
 	l2_plan_all(&world, carriers, &plan);
 	l2_ends(&plan);
-	l2_starts(&plan, false);
+	l2_starts(&plan);
 	zevpn_l2_plan_free(&plan);
 }
 
@@ -265,36 +480,16 @@ bool zevpn_l2_run_vni(vni_t vni, const struct interface *gone)
 	zevpn_l2_plan(&held, zevpn ? 1 : 0, &world, &plan);
 	acts = darr_len(plan.ends) || darr_len(plan.starts);
 	l2_ends(&plan);
-	l2_starts(&plan, true);
+	l2_starts(&plan);
 	zevpn_l2_plan_free(&plan);
 	return acts;
 }
 
-void zevpn_l2_device_end(const struct interface *ifp, vni_t vni, bool freed)
+void zevpn_l2_device_end(const struct interface *ifp, vni_t vni, bool uninstall)
 {
-	struct zevpn_end_item *ends = zevpn_device_ends(ifp, vni, freed), *e;
+	struct zebra_evpn **ends = zevpn_l2_on_device(ifp, vni), **zevpn;
 
-	darr_foreach_p (ends, e)
-		l2_end(e->zevpn, e->answer.uninstall);
+	darr_foreach_p (ends, zevpn)
+		l2_end(*zevpn, uninstall);
 	darr_free(ends);
-}
-
-static void l2_replay_one(struct zebra_evpn *zevpn, void *arg)
-{
-	struct interface *ifp = zevpn->binding->vxlan_if;
-	bool announced = zebra_evpn_send_to_client_ok(zevpn);
-
-	zebra_evpn_adv_settle(zevpn);
-	/* a first add sends the hosts itself, no host goes without an add */
-	if (l2_announceable(ifp) && zebra_evpn_send_add_to_client(zevpn) && announced) {
-		zebra_evpn_send_mac_list_to_client(zevpn);
-		zebra_evpn_send_neigh_to_client(zevpn);
-	}
-	/* and the IRB routes, which those lists skip */
-	zebra_evpn_adv_schedule(zevpn, true /* replay */);
-}
-
-void zevpn_l2_replay(void)
-{
-	zevpn_l2_walk(l2_replay_one, NULL);
 }

@@ -8,7 +8,7 @@
 An L3 instance of zebra follows its devices: VLAN filtering of the bridge
 switched on and off, a link message that changes nothing, a new MAC of the
 bridge, a VLAN that names another VNI, two MAC-VLANs on an SVI, two SVIs in a
-VLAN and a VLAN that is blocked. After each change zebra shows the instance as
+VLAN and a VLAN that does not forward. After each change zebra shows the instance as
 a zebra started now does, and bgpd is told the same, once and without an end
 if the instance serves before and behind the change.
 
@@ -247,18 +247,48 @@ def test_second_svi_goes(r1):
     expect(serves, r1, L3_VNI)
 
 
-def test_vlan_blocked(r2):
-    """A blocked VLAN of a single device withdraws its instance, a zebra started
-    then does not announce it."""
-    state = "bridge vlan set dev vxlan0 vid 99 state %s"
-    expect(serves, r2, L3_VNI)
-    sh(r2, state % "blocking")
-    try:
-        expect(withdrawn, r2, L3_VNI, count=20)
-        expect(stands, r2, L3_VNI, state="Down", downReason="vlan-blocked")
-        same_after_restart(r2, L3_VNI)
-    finally:
-        sh(r2, state % "forwarding")
+@pytest.fixture(name="vlan_state")
+def fixture_vlan_state(r1, r2):
+    """Sets the state of the L3VNI's VLAN on the port of its device, forwarding
+    again afterwards."""
+    devs = {"r1": "vxlan1000", "r2": "vxlan0"}
+
+    def change(router, state):
+        dev = devs[router.name]
+        sh(router, "bridge vlan set dev %s vid 99 state %s" % (dev, state))
+
+    for router in (r1, r2):
+        expect(serves, router, L3_VNI)
+    yield change
+    for router in (r1, r2):
+        change(router, "forwarding")
+        expect(serves, router, L3_VNI)
+
+
+@pytest.mark.parametrize("state", ["disabled", "listening", "learning", "blocking"])
+@pytest.mark.parametrize("name", ["r1", "r2"])
+def test_vlan_state(tgen, vlan_state, name, state):
+    """A VLAN that does not forward withdraws its instance on either kind of
+    device, a zebra started then does not announce it."""
+    router = tgen.gears[name]
+    vlan_state(router, state)
+    expect(withdrawn, router, L3_VNI, count=20)
+    expect(stands, router, L3_VNI, state="Down", downReason="vlan-blocked")
+    same_after_restart(router, L3_VNI)
+    vlan_state(router, "forwarding")
+    expect(serves, router, L3_VNI, count=20)
+
+
+def test_vlan_blocked_then_learning(r2, vlan_state):
+    "A blocked VLAN that is learning passes no frame yet: the instance stays down."
+    vlan_state(r2, "blocking")
+    expect(withdrawn, r2, L3_VNI)
+    vlan_state(r2, "learning")
+    sh(r2, "ip link set vxlan0 alias learning")
+    expect(alias_seen, r2, "vxlan0", "learning")
+    same_after_restart(r2, L3_VNI)
+    assert withdrawn(r2, L3_VNI) is None
+    vlan_state(r2, "forwarding")
     expect(serves, r2, L3_VNI, count=20)
 
 

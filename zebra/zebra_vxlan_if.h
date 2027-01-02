@@ -26,7 +26,6 @@
 extern "C" {
 #endif
 
-struct zebra_vxlan_if_update_ctx;
 struct zevpn_l2_carrier;
 
 extern void *zebra_vxlan_vni_alloc(void *p);
@@ -59,8 +58,6 @@ zebra_vxlan_if_vni_find(const struct zebra_if *zif, vni_t vni);
 extern bool zebra_vxlan_if_vlan_unmapped(const struct zebra_if *zif, vni_t vni);
 /* The bridge that the last message of the device named, NULL for none or if zebra does not have it */
 extern struct interface *zebra_vxlan_if_bridge(const struct zebra_if *zif);
-/* Whether the kernel blocks the access VLAN of vni on zif's port. */
-extern bool zebra_vxlan_if_vlan_blocked(const struct zebra_if *zif, vni_t vni);
 extern vlanid_t zebra_vxlan_if_fdb_vid(const struct zebra_if *zif,
 				       const struct zebra_vxlan_vni *vni);
 extern struct zebra_vxlan_vni *
@@ -75,22 +72,13 @@ extern void zebra_vxlan_if_vni_walk(struct zebra_if *zif,
 						struct zebra_vxlan_vni *,
 						void *),
 				    void *arg);
-extern vni_t zebra_vxlan_if_access_vlan_vni_find(struct zebra_if *zif,
-						 struct interface *br_if);
-extern int
-zebra_vxlan_if_vni_mcast_group_add_update(struct interface *ifp, vni_t vni_id,
-					  struct in_addr *mcast_group);
-extern int zebra_vxlan_if_vni_mcast_group_del(struct interface *ifp,
-					      vni_t vni_id,
-					      struct in_addr *mcast_group);
-extern int zebra_vxlan_if_vni_down(struct interface *ifp,
-				   struct zebra_vxlan_vni *vni);
-extern int zebra_vxlan_if_down(struct interface *ifp);
-extern int zebra_vxlan_if_vni_up(struct interface *ifp,
-				 struct zebra_vxlan_vni *vni);
-extern int zebra_vxlan_if_up(struct interface *ifp);
-/* The bridge of the VXLAN device ifp was made after it became its port: vni is bound to it. */
-extern void zebra_vxlan_if_bridge_seen(struct interface *ifp, vni_t vni);
+/* A VNI of a single device has the group, or has it no more */
+extern void zebra_vxlan_if_vni_mcast_group_set(struct interface *ifp, vni_t vni_id,
+					       const struct in_addr *mcast_group, bool there);
+/* The device is up, told by every message about one that is */
+extern void zebra_vxlan_if_up(struct interface *ifp);
+/* The device of one VNI has another VLAN than old_vlan, written in its entry */
+extern void zebra_vxlan_if_vlan_changed(struct interface *ifp, vlanid_t old_vlan);
 /*
  * The reference of zif on the access VLAN of its VNI vnip, for the instances
  * of the VNI: one that no longer uses the VLAN gives it back, one that does
@@ -100,18 +88,12 @@ extern void zebra_vxlan_if_bridge_seen(struct interface *ifp, vni_t vni);
 extern void zebra_vxlan_if_vlan_give(struct zebra_if *zif, struct zebra_vxlan_vni *vnip);
 extern void zebra_vxlan_if_vlan_take(struct zebra_if *zif, struct zebra_vxlan_vni *vnip);
 extern int zebra_vxlan_if_del(struct interface *ifp);
-extern int zebra_vxlan_if_vni_table_add_update(struct interface *ifp,
-					       struct hash *vni_table);
-extern int zebra_vxlan_if_vni_update(struct interface *ifp,
-				     struct zebra_vxlan_vni *vni,
-				     uint16_t chgflags);
-extern int zebra_vxlan_if_update(struct interface *ifp,
-				 struct zebra_vxlan_if_update_ctx *ctx);
+extern int zebra_vxlan_if_vni_table_add_update(struct interface *ifp, struct hash *vni_table);
 extern int zebra_vxlan_if_add(struct interface *ifp);
 /*
- * Device ifp no longer carries vni, or it is freed (freed, every VNI):
- * the L2 instances bound to it end. A device left alone with a VNI then
- * binds it, except where the caller looks for it itself (not freed).
+ * Device ifp no longer carries vni: the L2 instance on it ends. Or it is freed,
+ * where zevpn_interface_ends() has ended every one: a device left alone with the
+ * VNI of its own has the instance then.
  */
 extern void zevpn_device_end(struct interface *ifp, vni_t vni, bool freed);
 

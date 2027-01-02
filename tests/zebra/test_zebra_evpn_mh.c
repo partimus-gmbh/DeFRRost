@@ -271,6 +271,7 @@ static void rows(void)
 	peer(7, STRONG);
 	check("the peer is preferred again", "closed, 1 peers, group");
 	zebra_evpn_es_clear_base_evpn(&base);
+	zebra_evpn_es_base_settle();
 	check("the last address of the node goes", "open, 0 peers, group");
 	peer(8, STRONG);
 	check("a peer while there is none", "");

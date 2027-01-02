@@ -1667,6 +1667,9 @@ static void kinds_instances(vni_t vni, vni_t l3vni)
 	vxlan_info.zif_type = ZEBRA_IF_VXLAN;
 	vxlan_info.l2info.vxl.vni_info.iftype = ZEBRA_VXLAN_IF_VNI;
 	kinds_evpn = zebra_evpn_add(vni);
+	/* bgpd was told of it, and has it as long as the case runs */
+	SET_FLAG(kinds_evpn->flags, ZEVPN_READY_FOR_BGP);
+	kinds_evpn->publication = 1;
 	kinds_l3vni = zl3vni_add(&(struct zevpn_inst_key){ .kind = ZEVPN_INST_L3 }, l3vni);
 	bound = *kinds_l3vni->binding;
 	bound.vxlan_if = &kinds_vxlan;

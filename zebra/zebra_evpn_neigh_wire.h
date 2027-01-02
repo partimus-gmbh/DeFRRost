@@ -62,8 +62,6 @@ extern void zneigh_kick_instance(const struct zevpn_binding *binding);
  */
 extern void zneigh_kick_vlan(const struct interface *br_if, vlanid_t vlan);
 extern void zneigh_kick_bridge(const struct interface *br_if);
-/* The VLAN of the instance has an SVI now, on which the kernel can have its rows */
-extern bool zneigh_has_svi(const struct zevpn_binding *binding);
 /* The SVI has come up or is in another VRF: the addresses of both its instances */
 extern void zneigh_svi_changed(const struct interface *svi);
 

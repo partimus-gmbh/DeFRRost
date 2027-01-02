@@ -1270,7 +1270,7 @@ static void fpm_enqueue_rmac_table(struct hash_bucket *bucket, void *arg)
 		return;
 
 	/* It is found by them: they have a bridge. */
-	facts = zevpn_dev_facts(binding->vxlan_if, fra->zl3vni->vni);
+	facts = zevpn_binding_facts(binding);
 	key = (struct zfdb_key){
 		.ifindex = facts.br_ifp->ifindex,
 		.vlan = facts.fdb_vid,

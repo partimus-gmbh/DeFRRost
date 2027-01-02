@@ -6,8 +6,10 @@
 
 """
 A local Ethernet segment and a bridge domain that is out of service, seen at
-the peer r2. The SVI br0.100 of r1's bd100 moves from the VRF RED to BLUE:
-bd100 is not live (wrong VRF), and comes back with the SVI in RED.
+the peer r2. The SVI br0.100 of r1's bd100 moves from the VRF RED to BLUE,
+where zebra ends the VNI (vrf-mismatch), or to the default VRF, where bgpd
+keeps bd100 unpublished (wrong VRF): bd100 is not live, and comes back with
+the SVI in RED. What the peer sees is the same for both.
 
 - The segment's port leaves VLAN 100 meanwhile: r2 has no EAD per EVI route
   of bd100 when bd100 is live again, and the EAD per ES route does not carry
@@ -66,6 +68,8 @@ EAD_EVI_TAG = "[1]:[0]:"
 EVI_SEND = pytest.mark.parametrize(
     "send", [None, "enable", "disable"], ids=["unset", "enable", "disable"]
 )
+# where the SVI of bd100 is while bd100 is out
+OUT_IN = pytest.mark.parametrize("vrf", ["BLUE", "default"])
 
 BASE = {
     "frr-bgp:bgp": {
@@ -171,7 +175,8 @@ def port_vlans(r1, vids):
 
 
 def svi_in(r1, vrf):
-    r1.cmd_raises("ip link set br0.100 master %s" % vrf)
+    where = "nomaster" if vrf == "default" else "master " + vrf
+    r1.cmd_raises("ip link set br0.100 " + where)
 
 
 def multihoming(r1, leaves):
@@ -369,9 +374,24 @@ def all_in_service(tgen, leaves=None, vnis=VNIS):
     expect(ead_es_with(tgen, rts), "EAD per ES at the start")
 
 
-def bd100_out(r1):
-    svi_in(r1, "BLUE")
-    expect(bd100_is(r1, "wrong VRF", False), "bd100 not live with its SVI in BLUE")
+def bd100_is_out(r1, vrf):
+    """A check: bd100 is not live because its SVI is in vrf: zebra has ended the
+    VNI in another tenant's, bgpd says it of the default one."""
+
+    def check():
+        out = r1.vtysh_json("show evpn vni 100 json")
+        want = {"state": "Up"}
+        if vrf != "default":
+            want = {"state": "Down", "downReason": "vrf-mismatch"}
+        reason = "wrong VRF" if vrf == "default" else "none"
+        return topotest.json_cmp(out, want) or bd100_is(r1, reason, False)()
+
+    return check
+
+
+def bd100_out(r1, vrf):
+    svi_in(r1, vrf)
+    expect(bd100_is_out(r1, vrf), "bd100 not live with its SVI in %s" % vrf)
 
 
 def bd100_back(r1):
@@ -415,8 +435,9 @@ def send_leaves(send):
 #
 
 
-def test_svi_away_and_back(tgen):
-    """br0.100 in BLUE and back in RED, nothing else: r2 has both routes of
+@OUT_IN
+def test_svi_away_and_back(tgen, vrf):
+    """br0.100 in vrf and back in RED, nothing else: r2 has both routes of
     the segment again, and h1's MAC route with the segment's ESI."""
     r1 = tgen.gears["r1"]
     h1 = tgen.gears["h1"]
@@ -433,7 +454,7 @@ def test_svi_away_and_back(tgen):
 
     expect(ping, "h1 reaches %s" % SVI_IP)
     expect(h1_at_r2, "h1 at r2 before")
-    bd100_out(r1)
+    bd100_out(r1, vrf)
     expect(lambda: None if h1_at_r2() else "still there", "h1 gone from r2")
     bd100_back(r1)
     expect(ead_evi_of(tgen, VNIS), "EAD per EVI of all three")
@@ -441,14 +462,15 @@ def test_svi_away_and_back(tgen):
     expect(h1_at_r2, "h1 at r2 again")
 
 
+@OUT_IN
 @EVI_SEND
-def test_port_leaves_while_out(tgen, send):
+def test_port_leaves_while_out(tgen, send, vrf):
     """hostbond1 leaves VLAN 100 while bd100 is out, then bd100 is live
     again: neither route of the segment has it. The port back in the VLAN
     brings it."""
     r1 = tgen.gears["r1"]
     all_in_service(tgen, send_leaves(send))
-    bd100_out(r1)
+    bd100_out(r1, vrf)
     port_vlans(r1, (200, 300))
     expect(zebra_has_es_evi(r1, 100, False), "zebra: the port left VLAN 100")
     bd100_back(r1)
@@ -458,12 +480,13 @@ def test_port_leaves_while_out(tgen, send):
     expect(ead_es_with(tgen, rts_of(r1, VNIS)), "EAD per ES with bd100 again")
 
 
-def test_port_leaves_and_joins_while_out(tgen):
+@OUT_IN
+def test_port_leaves_and_joins_while_out(tgen, vrf):
     """hostbond1 leaves VLAN 100 and joins it again while bd100 is out: both
     routes have bd100 when it is live again."""
     r1 = tgen.gears["r1"]
     all_in_service(tgen)
-    bd100_out(r1)
+    bd100_out(r1, vrf)
     port_vlans(r1, (200, 300))
     expect(zebra_has_es_evi(r1, 100, False), "zebra: the port left VLAN 100")
     port_vlans(r1, VNIS)
@@ -473,31 +496,33 @@ def test_port_leaves_and_joins_while_out(tgen):
     expect(ead_es_with(tgen, rts_of(r1, VNIS)), "EAD per ES with all three")
 
 
-def test_port_leaves_while_zebra_is_away(tgen):
+@OUT_IN
+def test_port_leaves_while_zebra_is_away(tgen, vrf):
     """zebra stopped while bd100 is out, hostbond1 leaves VLAN 100, zebra
     started: bd100 is out as before. Live again, neither route has it."""
     r1 = tgen.gears["r1"]
     all_in_service(tgen)
-    bd100_out(r1)
+    bd100_out(r1, vrf)
     r1.net.killRouterDaemons(["zebra"])
     port_vlans(r1, (200, 300))
     error = r1.net.startRouterDaemons(["zebra"])
     assert error == "", "starting zebra: %s" % error
-    expect(bd100_is(r1, "wrong VRF", False), "bd100 not live with the new zebra")
+    expect(bd100_is_out(r1, vrf), "bd100 not live with the new zebra")
     expect(zebra_has_es_evi(r1, 200, True), "the new zebra has the segment")
     expect(zebra_has_es_evi(r1, 100, False), "and not in VLAN 100")
     bd100_back(r1)
     without_vlan_100(tgen, None)
 
 
+@OUT_IN
 @EVI_SEND
-def test_ead_es_route_while_out(tgen, send):
+def test_ead_es_route_while_out(tgen, send, vrf):
     """bd100 is out: the EAD per ES route has the route targets of bd200 and
     bd300 alone, and with bd100 back that of bd100 again."""
     r1 = tgen.gears["r1"]
     all_in_service(tgen, send_leaves(send))
     everything = rts_of(r1, VNIS)
-    bd100_out(r1)
+    bd100_out(r1, vrf)
     expect(
         ead_es_with(tgen, rts_of(r1, (200, 300))),
         "EAD per ES without bd100, which is out",
@@ -507,17 +532,18 @@ def test_ead_es_route_while_out(tgen, send):
     expect(ead_es_with(tgen, everything), "EAD per ES with bd100 again")
 
 
+@OUT_IN
 @pytest.mark.parametrize(
     "leaves", [{}, OWN_RT_LEAVES], ids=["targets-of-the-members", "own-targets"]
 )
-def test_ead_es_route_of_the_only_bridge_domain(tgen, leaves):
+def test_ead_es_route_of_the_only_bridge_domain(tgen, leaves, vrf):
     """hostbond1 in VLAN 100 alone and bd100 out: r2 has no EAD per ES route
     of the segment, whether the domain has a list of its own for it or not.
     Its ES route stays there. EAD per ES is back with bd100."""
     r1 = tgen.gears["r1"]
     all_in_service(tgen, leaves, vnis=(100,))
     expect(lambda: es_route_sent(tgen), "the ES route at the start")
-    bd100_out(r1)
+    bd100_out(r1, vrf)
     expect(
         lambda: es_route_sent(tgen),
         "the ES route with the only bridge domain out",
@@ -535,12 +561,13 @@ def test_ead_es_route_of_the_only_bridge_domain(tgen, leaves):
     expect(ead_es_with(tgen, rts), "EAD per ES again")
 
 
-def test_own_ead_es_targets_while_out(tgen):
+@OUT_IN
+def test_own_ead_es_targets_while_out(tgen, vrf):
     """The domain has a list of route targets for its EAD per ES routes: the
     route keeps it while bd100 is out and when it is back."""
     r1 = tgen.gears["r1"]
     all_in_service(tgen, OWN_RT_LEAVES)
-    bd100_out(r1)
+    bd100_out(r1, vrf)
     expect(ead_evi_of(tgen, (200, 300)), "EAD per EVI of bd100 gone")
     expect(ead_es_with(tgen, OWN_RT), "EAD per ES with the domain's list")
     bd100_back(r1)

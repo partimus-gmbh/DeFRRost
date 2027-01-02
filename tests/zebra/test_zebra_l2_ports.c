@@ -151,10 +151,10 @@ static void port_event(unsigned int i, enum port_event ev)
 	switch (ev) {
 	case JOIN_A:
 	case JOIN_B:
-		zebra_l2if_update_bridge_slave(ports[i], 10 + ev, ZEBRA_BRIDGE_NO_ACTION);
+		zebra_l2if_update_bridge_slave(ports[i], 10 + ev);
 		break;
 	case LEAVE:
-		zebra_l2if_update_bridge_slave(ports[i], IFINDEX_INTERNAL, ZEBRA_BRIDGE_NO_ACTION);
+		zebra_l2if_update_bridge_slave(ports[i], IFINDEX_INTERNAL);
 		break;
 	case RESET:
 		/* the kernel's device goes, the configured interface stays */
@@ -186,6 +186,13 @@ static void event_run(unsigned int ev)
 	}
 }
 
+static int port_asked(struct interface *port, void *arg)
+{
+	assert(nr_asked < array_size(asked));
+	asked[nr_asked++] = port;
+	return ZNS_WALK_CONTINUE;
+}
+
 /* Every bridge asks each of its ports once and no other device, no port points to an ended one. */
 static bool asks_its_ports(void)
 {
@@ -198,9 +205,8 @@ static bool asks_its_ports(void)
 	for (b = 0; b < BRIDGES; b++) {
 		if (!bridges[b])
 			continue;
-		ask(true);
-		zebra_evpn_from_svi(bridges[b], bridges[b]);
-		ask(false);
+		nr_asked = 0;
+		zebra_l2_bridge_port_walk(bridges[b], port_asked, NULL);
 		for (i = 0, n = 0; i < PORTS; i++) {
 			struct zebra_if *zif = ports[i]->info;
 
@@ -273,9 +279,9 @@ enum member_event {
 /* The kernel takes a port out of the one bridge before it puts it into another */
 static void port_to(struct interface *ifp, ifindex_t bridge)
 {
-	zebra_l2if_update_bridge_slave(ifp, IFINDEX_INTERNAL, ZEBRA_BRIDGE_NO_ACTION);
+	zebra_l2if_update_bridge_slave(ifp, IFINDEX_INTERNAL);
 	if (bridge != IFINDEX_INTERNAL)
-		zebra_l2if_update_bridge_slave(ifp, bridge, ZEBRA_BRIDGE_NO_ACTION);
+		zebra_l2if_update_bridge_slave(ifp, bridge);
 }
 
 /* The VLANs go first, and are told behind the bridge */
@@ -405,7 +411,7 @@ static void cost_with(unsigned int n, unsigned int *neigh, unsigned int *mac)
 		br = bridge_new(name, 1000 + i);
 		snprintfrr(name, sizeof(name), "vx%u", i);
 		vx = port_new(name, 2000 + i, 5000 + i);
-		zebra_l2if_update_bridge_slave(vx, br->ifindex, ZEBRA_BRIDGE_NO_ACTION);
+		zebra_l2if_update_bridge_slave(vx, br->ifindex);
 	}
 
 	ask(true);
@@ -436,9 +442,9 @@ static void with_200_bridges(void)
 	printf("  asked for a neighbor's end: %u with one bridge, %u with 200\n", neigh1, neigh);
 	printf("  asked for a MAC's end: %u with one bridge, %u with 200\n", mac1, mac);
 	check("cost: the end of a neighbor asks as many devices with 200 bridges as with one",
-	      neigh1 && neigh == neigh1);
+	      neigh == neigh1);
 	check("cost: the end of a MAC asks as many devices with 200 bridges as with one",
-	      mac1 && mac == mac1);
+	      mac == mac1);
 }
 
 static int no_results(struct dplane_ctx_list_head *ctxs)

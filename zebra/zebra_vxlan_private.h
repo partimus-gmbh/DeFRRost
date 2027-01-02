@@ -19,7 +19,7 @@
 #include "zebra_evpn_neigh.h"
 #include "zebra/zebra_evpn_adapter_dev.h"
 #include "zebra/zebra_evpn_endpoint.h"
-#include "zebra/zebra_evpn_l3_bind.h"
+#include "zebra/zebra_evpn_place.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -59,12 +59,12 @@ struct zebra_l3vni {
 	 * last. The binding has the same devices as interfaces. Between a change
 	 * and the look behind it this is what was before, and what bgpd has.
 	 */
-	struct zevpn_l3_stand held;
+	struct zevpn_stand held;
 	/*
 	 * What bgpd was told of it last, and in which session (the generation in
 	 * zebra/zserv.h). For another session that is nothing, see zl3vni_told().
 	 */
-	struct zevpn_l3_told told;
+	struct zevpn_told told;
 
 	/* list of L2 VNIs associated with the L3 VNI */
 	struct list *l2vnis;
@@ -198,20 +198,24 @@ static inline const char *zl3vni_sysmac2str(struct zebra_l3vni *zl3vni,
 }
 
 /*
- * Whether the L3VNI is up, and the first reason why it is not (ZEVPN_L3_UP if it
- * is): what the last look found, see zebra_evpn_l3_bind.h. All of zebra has this
+ * Whether the L3VNI is up, and the first reason why it is not (ZEVPN_PLACE_UP if it
+ * is): what the last look found, see zebra_evpn_place.h. All of zebra has this
  * one answer, a device is not asked for it.
  */
-static inline enum zevpn_l3_word zl3vni_down_reason(const struct zebra_l3vni *zl3vni)
+static inline enum zevpn_word zl3vni_down_reason(const struct zebra_l3vni *zl3vni)
 {
 	return zl3vni->held.place.word;
 }
 
 static inline bool zl3vni_oper_up(const struct zebra_l3vni *zl3vni)
 {
-	return zl3vni_down_reason(zl3vni) == ZEVPN_L3_UP;
+	return zl3vni_down_reason(zl3vni) == ZEVPN_PLACE_UP;
 }
 
+/* The session of bgpd that zebra talks to, 0 for none */
+extern uint32_t zebra_evpn_bgpd_session(void);
+/* That bgpd has asked for what zebra has, for all or for one instance */
+extern bool zebra_evpn_bgpd_asked(void);
 /*
  * Whether the bgpd of now has the L3VNI. The end of a session needs no step
  * here, and an old one that closes late takes nothing from its successor.
@@ -282,22 +286,6 @@ extern struct zebra_neigh *zl3vni_nh_lookup(struct zebra_l3vni *zl3vni, const st
 extern struct zebra_l3vni *zl3vni_lookup(vni_t vni);
 /* The remote router MAC of the L3VNI, NULL if it has none with this address */
 extern struct zebra_mac *zl3vni_rmac_lookup(struct zebra_l3vni *zl3vni, const struct ethaddr *rmac);
-
-/*
- * The device binding of an EVPN object, an L2VNI's zevpn and an L3VNI
- * alike: the one device that carries the VNI binds it (its vxlan_if),
- * none while several do (zebra_vxlan_vni_device()).
- *
- * zebra_vxlan_bound_via(): whether the object of vni bound to the device
- * bound is reached from the bridge br_if, on a VLAN-aware bridge from its
- * VLAN vid: bound is a port of br_if that maps vni to vid. Every lookup
- * from a bridge, an SVI or a port to an EVPN object takes the object only
- * through its bound device.
- */
-extern bool zebra_vxlan_bound_via(const struct interface *bound, vni_t vni,
-				  const struct interface *br_if, vlanid_t vid);
-/* Maps the L3VNI to the SVI and the MAC-VLAN its bound device leads to now. */
-
 
 #ifdef __cplusplus
 }

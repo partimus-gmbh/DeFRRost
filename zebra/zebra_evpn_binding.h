@@ -58,8 +58,6 @@ enum zevpn_mark_event_kind {
 	ZEVPN_MARK_START,
 	/* a binding's field is written */
 	ZEVPN_MARK_WRITE,
-	/* the withdraw of an instance whose VLAN became unmapped */
-	ZEVPN_MARK_UNMAPPED,
 	/* an L2 binding settles: what its pull answers now against before */
 	ZEVPN_MARK_SETTLE,
 	/* the source settles: now against before */
@@ -100,68 +98,6 @@ struct zevpn_mark_answer {
 
 extern struct zevpn_mark_answer zevpn_mark_step(uint64_t *counter,
 						const struct zevpn_mark_event *event);
-
-/*
- * What a binding does when a device X ends. One call per binding, on
- * facts gathered before the first end of the event.
- */
-enum zevpn_end_event {
-	/* zebra learns that X no longer carries VNI v */
-	ZEVPN_END_VNI,
-	/* the interface free hook for X, before its zebra_if goes */
-	ZEVPN_END_HOOK,
-	/* the free walk of X, which clears what names it */
-	ZEVPN_END_FREE_WALK,
-};
-
-/* What a binding's device names: nothing, X or another interface */
-enum zevpn_end_ref {
-	ZEVPN_REF_NONE,
-	ZEVPN_REF_X,
-	ZEVPN_REF_OTHER,
-};
-
-struct zevpn_end_facts {
-	enum zevpn_end_event event;
-	enum zevpn_inst_kind kind;
-	enum zevpn_end_ref vxlan;
-	enum zevpn_end_ref bridge;
-	enum zevpn_end_ref svi;
-	/* L3 only */
-	enum zevpn_end_ref macvlan;
-	/* its VNI is v (ZEVPN_END_VNI) */
-	bool vni_match;
-};
-
-enum zevpn_end_action {
-	ZEVPN_END_NOTHING,
-	/* the instance ends */
-	ZEVPN_END_END,
-	/* the fields named below are cleared */
-	ZEVPN_END_CLEAR,
-	/* no binding may be in this state here */
-	ZEVPN_END_VIOLATION,
-};
-
-struct zevpn_end_answer {
-	enum zevpn_end_action action;
-	/* end: uninstall its neighbors, MACs and VTEPs from the kernel */
-	bool uninstall;
-	/* clear: the fields, the bridge with its VLAN */
-	bool clear_vxlan;
-	bool clear_bridge;
-	bool clear_svi;
-	bool clear_macvlan;
-};
-
-extern struct zevpn_end_answer zevpn_end_rule(const struct zevpn_end_facts *facts);
-
-/* An L2 instance a device's end ends, with the rule's answer */
-struct zebra_evpn;
-struct zevpn_end_item {
-	struct zebra_evpn *zevpn;
-	struct zevpn_end_answer answer;
-};
 
 #ifdef __cplusplus
 }

@@ -229,10 +229,12 @@ def vni_counts(router):
     return None
 
 
-def check_counts(router, before, ends):
-    "Since before zebra told bgpd of ends ends, and of at least as many VNIs."
+def check_counts(router, before, ends, more=0):
+    """Since before zebra told bgpd of ends ends or of up to more others, and of
+    at least as many VNIs."""
     after = vni_counts(router)
-    if after[1] == before[1] + ends and after[0] >= before[0] + ends:
+    ended = after[1] - before[1]
+    if ends <= ended <= ends + more and after[0] >= before[0] + ended:
         return None
     return "VNIs (told, ended): %s, before %s, %d ends due" % (after, before, ends)
 
@@ -315,7 +317,8 @@ def test_another_tenant(tgen):
         before = vni_counts(r1)
         r1.cmd_raises("ip link set br101 %s" % ("master " + vrf if vrf else "nomaster"))
         declare(r1, [bridge_domain("bd1", 101, vrf), BD2])
-        expect(check_counts, r1, before, 1, count=15)
+        # an SVI that is up in the VRF of another tenant ends the VNI before the commit does
+        expect(check_counts, r1, before, 1, 1, count=15)
         expect_followed(tgen, [101, 102])
 
 

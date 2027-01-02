@@ -219,9 +219,10 @@ def l3vni_down(r1, l3vni):
     return check
 
 
-def bd_is(r1, vni, vrf, reason="none"):
+def bd_is(r1, vni, vrf, reason="none", ended=None):
     """A check: r1's zebra binds vni into vrf with its bridge as SVI, and
-    bgpd shows the reason reason for it, live where that is none."""
+    bgpd shows the reason reason for it, live where that is none. ended: zebra
+    has ended the VNI for it, bgpd has no reason of its own."""
 
     def check():
         want = {
@@ -229,9 +230,13 @@ def bd_is(r1, vni, vrf, reason="none"):
             "type": "L2",
             "tenantVrf": vrf,
             "sviInterface": "br%d" % vni,
+            "state": "Down" if ended else "Up",
         }
         want_bgp = {"modelReason": reason}
-        if reason == "none":
+        if ended:
+            want["downReason"] = ended
+            want_bgp["inKernel"] = "False"
+        elif reason == "none":
             want_bgp["inKernel"] = "True"
         zebra = show(r1, "show evpn vni %d json" % vni)
         bgp = show(r1, "show bgp l2vpn evpn vni %d json" % vni)
@@ -483,7 +488,10 @@ def test_from_no_vrf_to_a_tenant(tgen):
             br200_in(r1, "RED")
         else:
             br200_in(r1, "RED")
-            expect(bd_is(r1, 200, "RED", "wrong VRF"), "without a vrf, its SVI in RED")
+            expect(
+                bd_is(r1, 200, "RED", ended="vrf-mismatch"),
+                "without a vrf, its SVI in RED",
+            )
             configure(r1)
         expect(bd_is(r1, 200, "RED"), "bd200 of RED")
         expect(routed(tgen, 200, "RED", RED_L3VNI), "commit first: %s" % commit_first)
@@ -498,7 +506,10 @@ def test_from_a_tenant_to_no_vrf(tgen, first):
     expect(routed(tgen, 200, "RED", RED_L3VNI), "RED's bd200")
     if first == "commit":
         configure(r1, vrf200=None)
-        expect(bd_is(r1, 200, "RED", "wrong VRF"), "without a vrf, its SVI in RED")
+        expect(
+            bd_is(r1, 200, "RED", ended="vrf-mismatch"),
+            "without a vrf, its SVI in RED",
+        )
         br200_in(r1, "default")
     else:
         br200_in(r1, "default")

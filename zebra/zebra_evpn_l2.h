@@ -40,45 +40,47 @@ extern void zevpn_l2_pass_plan(struct zevpn_l2_plan *plan, struct zebra_vrf *hel
 			       struct zebra_vrf *asked);
 extern void zevpn_l2_pass_ends(const struct zevpn_l2_plan *plan);
 /*
- * Each start is announced and its hosts are read, unless a full read is still
- * to begin that does it (zebra_evpn_full_read_ahead()). Without apply none
+ * Each start is on its VXLAN device and marked (zevpn_due()). Without apply none
  * starts: the instances of a new EVPN VRF are made by its full read. The plan
  * ends.
  */
 extern void zevpn_l2_pass_starts(struct zevpn_l2_plan *plan, bool apply);
 
 /*
- * The run in front of a full read, with the EVPN VRF that is selected: its
- * starts are announced by the read. carriers: zebra_vxlan_carriers_all().
+ * The run in front of a full read, with the EVPN VRF that is selected.
+ * carriers: zebra_vxlan_carriers_all().
  */
 extern void zevpn_l2_run_all(const struct zevpn_l2_carrier *carriers);
-/* The full read's part: every instance announced, with its hosts and IRB routes. */
-extern void zevpn_l2_replay(void);
 
 /*
  * The run for one VNI that a device took or lost, with the EVPN VRF that is
  * selected. gone: a device that is going and still has the VNI, which does
- * not count. True if an instance ended or started, a start is announced and
- * read.
+ * not count. True if an instance ended or started.
  */
 extern bool zevpn_l2_run_vni(vni_t vni, const struct interface *gone);
 
 /*
- * Device ifp no longer carries vni, or it is freed (freed, every VNI): the
- * instances bound to it end. At the free the kernel is asked for nothing.
+ * The instances on device ifp end, that of vni alone unless it is 0. uninstall:
+ * the hosts and the VTEPs go from the kernel too.
  */
-extern void zevpn_l2_device_end(const struct interface *ifp, vni_t vni, bool freed);
+extern void zevpn_l2_device_end(const struct interface *ifp, vni_t vni, bool uninstall);
 
 /*
- * bgpd is told that the VNI is gone, the instance is off its SVI (its L3VNI
- * and its subnets), its neighbors, MACs and remote VTEPs are flushed, the
- * hosts and the VTEPs uninstalled from the kernel where the caller says so.
- * It stays, a new bridge or VLAN announces it again.
+ * The look at an instance: where it stands now, by what zebra has of the
+ * interfaces (zevpn_stand_now()), and everything that follows from that being
+ * another place: the end at bgpd, the hosts of the place it leaves, the binding,
+ * the rows, the pair of its endpoint, its tenant, what bgpd is told and what is
+ * read from the kernel. It knows no event, a second one in a row does nothing.
+ * asked: bgpd wants to be told again.
  */
-extern void zevpn_l2_withdraw(struct zebra_evpn *zevpn, bool uninstall_hosts, bool uninstall_vteps);
+extern void zevpn_l2_look(struct zebra_evpn *zevpn, bool asked);
 
-/* The instance lets go of its SVI, VLAN, device, bridge and group, and is freed. */
-extern void zebra_evpn_vxlan_del(struct zebra_evpn *zevpn);
+/*
+ * The bridge or the SVI ifp of the instance is about to end: its hosts there end
+ * and the instance has no such device until the look. Its VXLAN device is another
+ * matter, the instance ends with that (zevpn_l2_device_end()).
+ */
+extern void zevpn_l2_let_go(struct zebra_evpn *zevpn, const struct interface *ifp);
 
 #ifdef __cplusplus
 }
