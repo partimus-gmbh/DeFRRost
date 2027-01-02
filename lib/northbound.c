@@ -1875,12 +1875,12 @@ static int nb_callback_pre_validate(struct nb_context *context,
 	return ret;
 }
 
-static void nb_callback_apply_finish(struct nb_context *context,
-				     const struct nb_node *nb_node,
-				     const struct lyd_node *dnode, char *errmsg,
+static void nb_callback_apply_finish(struct nb_context *context, const struct nb_node *nb_node,
+				     const struct lyd_node *dnode, bool deleted, char *errmsg,
 				     size_t errmsg_len)
 {
 	struct nb_cb_apply_finish_args args = {};
+	char xpath[XPATH_MAXLEN];
 
 	if (CHECK_FLAG(nb_node->flags, F_NB_NODE_IGNORE_CFG_CBS))
 		return;
@@ -1889,6 +1889,14 @@ static void nb_callback_apply_finish(struct nb_context *context,
 
 	args.context = context;
 	args.dnode = dnode;
+	args.deleted = deleted;
+	if (deleted) {
+		args.old_dnode = dnode;
+	} else if (CHECK_FLAG(nb_node->cbs.flags, F_NB_CB_FINISH_OBJECT)) {
+		/* running_config is replaced only after the finish callbacks */
+		yang_dnode_get_path(dnode, xpath, sizeof(xpath));
+		args.old_dnode = yang_dnode_get(running_config->dnode, xpath);
+	}
 	args.errmsg = errmsg;
 	args.errmsg_len = errmsg_len;
 	nb_node->cbs.apply_finish(&args);
@@ -2243,14 +2251,36 @@ static int nb_transaction_process(enum nb_event event,
 	return NB_OK;
 }
 
-static struct nb_config_cb *
-nb_apply_finish_cb_new(struct nb_config_cbs *cbs, const struct nb_node *nb_node,
-		       const struct lyd_node *dnode)
+/*
+ * Deleted objects of the same priority run deepest first, so a child is
+ * reconciled before its parent. Other 'apply_finish' entries use 0.
+ */
+static uint32_t nb_apply_finish_seq(enum nb_cb_operation operation, const struct lyd_node *dnode)
+{
+	uint32_t depth = 0;
+
+	if (operation != NB_CB_DESTROY)
+		return 0;
+	for (; dnode; dnode = lyd_parent(dnode))
+		depth++;
+	return UINT32_MAX - depth;
+}
+
+/*
+ * 'apply_finish' entries use NB_CB_APPLY_FINISH, or NB_CB_DESTROY for a
+ * deleted F_NB_CB_FINISH_OBJECT node, which sorts those entries first and
+ * children before parents.
+ */
+static struct nb_config_cb *nb_apply_finish_cb_new(struct nb_config_cbs *cbs,
+						   enum nb_cb_operation operation,
+						   const struct nb_node *nb_node,
+						   const struct lyd_node *dnode)
 {
 	struct nb_config_cb *cb;
 
 	cb = XCALLOC(MTYPE_NB_CONFIG, sizeof(*cb));
-	cb->operation = NB_CB_APPLY_FINISH;
+	cb->operation = operation;
+	cb->seq = nb_apply_finish_seq(operation, dnode);
 	cb->nb_node = nb_node;
 	cb->dnode = dnode;
 	RB_INSERT(nb_config_cbs, cbs, cb);
@@ -2258,18 +2288,31 @@ nb_apply_finish_cb_new(struct nb_config_cbs *cbs, const struct nb_node *nb_node,
 	return cb;
 }
 
-static struct nb_config_cb *
-nb_apply_finish_cb_find(struct nb_config_cbs *cbs,
-			const struct nb_node *nb_node,
-			const struct lyd_node *dnode)
+static struct nb_config_cb *nb_apply_finish_cb_find(struct nb_config_cbs *cbs,
+						    enum nb_cb_operation operation,
+						    const struct nb_node *nb_node,
+						    const struct lyd_node *dnode)
 {
 	struct nb_config_cb s;
 
-	s.operation = NB_CB_APPLY_FINISH;
-	s.seq = 0;
+	s.operation = operation;
+	s.seq = nb_apply_finish_seq(operation, dnode);
 	s.nb_node = nb_node;
 	s.dnode = dnode;
 	return RB_FIND(nb_config_cbs, cbs, &s);
+}
+
+/* The nearest node at or above dnode that is an F_NB_CB_FINISH_OBJECT. */
+static const struct lyd_node *nb_apply_finish_object(const struct lyd_node *dnode)
+{
+	for (; dnode; dnode = lyd_parent(dnode)) {
+		const struct nb_node *nb_node = dnode->schema->priv;
+
+		if (nb_node && nb_node->cbs.apply_finish &&
+		    CHECK_FLAG(nb_node->cbs.flags, F_NB_CB_FINISH_OBJECT))
+			return dnode;
+	}
+	return NULL;
 }
 
 /* Call the 'apply_finish' callbacks. */
@@ -2299,6 +2342,34 @@ static void nb_transaction_apply_finish(struct nb_transaction *transaction,
 	RB_FOREACH (cb, nb_config_cbs, &transaction->changes) {
 		struct nb_config_change *change = (struct nb_config_change *)cb;
 		const struct lyd_node *dnode = change->cb.dnode;
+
+		/*
+		 * A deletion below an object, or of the object itself, is
+		 * reported to that object only: as a change if the object
+		 * survives, as a deletion if it does not.
+		 */
+		if (change->cb.operation == NB_CB_DESTROY) {
+			const struct lyd_node *obj = nb_apply_finish_object(dnode);
+
+			if (obj) {
+				const struct nb_node *nb_node = obj->schema->priv;
+				const struct lyd_node *cand;
+				char xpath[XPATH_MAXLEN];
+
+				yang_dnode_get_path(obj, xpath, sizeof(xpath));
+				cand = yang_dnode_get(candidate_config->dnode, xpath);
+				if (cand) {
+					if (!nb_apply_finish_cb_find(&cbs, NB_CB_APPLY_FINISH,
+								     nb_node, cand))
+						nb_apply_finish_cb_new(&cbs, NB_CB_APPLY_FINISH,
+								       nb_node, cand);
+				} else if (!nb_apply_finish_cb_find(&cbs, NB_CB_DESTROY, nb_node,
+								    obj)) {
+					nb_apply_finish_cb_new(&cbs, NB_CB_DESTROY, nb_node, obj);
+				}
+				continue;
+			}
+		}
 
 		/*
 		 * Iterate up to the root of the data tree. When a node is being
@@ -2337,20 +2408,25 @@ static void nb_transaction_apply_finish(struct nb_transaction *transaction,
 			 * Don't call the callback more than once for the same
 			 * data node.
 			 */
-			if (nb_apply_finish_cb_find(&cbs, nb_node, dnode))
-				goto next;
+			if (!nb_apply_finish_cb_find(&cbs, NB_CB_APPLY_FINISH, nb_node, dnode))
+				nb_apply_finish_cb_new(&cbs, NB_CB_APPLY_FINISH, nb_node, dnode);
 
-			nb_apply_finish_cb_new(&cbs, nb_node, dnode);
+			/* An object owns the change, its ancestors don't see it. */
+			if (CHECK_FLAG(nb_node->cbs.flags, F_NB_CB_FINISH_OBJECT))
+				break;
 
 		next:
 			dnode = lyd_parent(dnode);
 		}
 	}
 
-	/* Call the 'apply_finish' callbacks, sorted by their priorities. */
+	/*
+	 * Call the 'apply_finish' callbacks: deleted objects first, then by
+	 * priority.
+	 */
 	RB_FOREACH (cb, nb_config_cbs, &cbs)
-		nb_callback_apply_finish(&transaction->context, cb->nb_node,
-					 cb->dnode, errmsg, errmsg_len);
+		nb_callback_apply_finish(&transaction->context, cb->nb_node, cb->dnode,
+					 cb->operation == NB_CB_DESTROY, errmsg, errmsg_len);
 
 	/* Release memory. */
 	while (!RB_EMPTY(nb_config_cbs, &cbs)) {
