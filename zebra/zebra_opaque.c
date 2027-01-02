@@ -31,6 +31,8 @@ struct opq_client_reg {
 	uint32_t session_id;
 	/* it is the one that registered, and no other one of that name */
 	bool for_itself;
+	/* the number of the last one that was found by it, 0 while there was none */
+	uint32_t receiver;
 
 	int flags;
 
@@ -131,9 +133,10 @@ static void process_messages(struct event *event);
 static void opq_work_free(struct opq_work *work);
 static void opq_session_ended(const struct zebra_client_end *end);
 static int handle_opq_registration(const struct opq_sender *from, struct stream *msg);
-static int handle_opq_unregistration(struct stream *msg);
+static int handle_opq_unregistration(const struct opq_sender *from, struct stream *msg);
 static int handle_opq_notif_req(const struct opq_sender *from, struct stream *msg);
-static int handle_opq_notif_unreg(const struct zapi_opaque_notif_info *info);
+static int handle_opq_notif_unreg(const struct opq_sender *from,
+				  const struct zapi_opaque_notif_info *info);
 static int dispatch_opq_messages(const struct opq_sender *from, struct stream_fifo *msg_fifo);
 static struct opq_msg_reg *opq_reg_lookup(uint32_t type);
 static bool opq_client_match(const struct opq_client_reg *client,
@@ -470,7 +473,7 @@ static int dispatch_opq_messages(const struct opq_sender *from, struct stream_fi
 			handle_opq_registration(from, msg);
 			continue;
 		} else if (hdr.command == ZEBRA_OPAQUE_UNREGISTER) {
-			handle_opq_unregistration(msg);
+			handle_opq_unregistration(from, msg);
 			continue;
 		} else if (hdr.command == ZEBRA_OPAQUE_NOTIFY) {
 			handle_opq_notif_req(from, msg);
@@ -595,49 +598,112 @@ static void opq_dequeue_client(struct opq_msg_reg *reg,
 		reg->clients = client->next;
 }
 
-/*
- * Send notification messages to any interested clients in 'reg',
- * about 'server'; the sense is 'registered' (or not).
- * The 'server' is not required for un-registrations.
- */
-static void opq_send_notifications(const struct opq_msg_reg *reg,
-				   const struct opq_client_reg *server,
-				   bool registered)
+/* The notification about 'server' as below. NULL if it can not be encoded. */
+static struct stream *opq_notification(const struct opq_msg_reg *reg,
+				       const struct opq_client_reg *server)
 {
-	const struct opq_client_reg *client;
-	struct stream *msg = NULL;
+	struct stream *msg = stream_new(ZEBRA_SMALL_PACKET_SIZE);
 	int ret;
 
-	/* If there are any notification clients, send them a message */
+	if (server)
+		ret = zclient_opaque_notif_encode(msg, reg->type, true, server->proto,
+						  server->instance, server->session_id);
+	else
+		ret = zclient_opaque_notif_encode(msg, reg->type, false, 0, 0, 0);
+
+	if (ret < 0) {
+		stream_free(msg);
+		return NULL;
+	}
+	return msg;
+}
+
+/*
+ * Tell every client in 'reg' that asked about 'server', which receives the
+ * messages of 'reg', or that none does any more: then 'server' is NULL.
+ */
+static void opq_send_notifications(const struct opq_msg_reg *reg,
+				   const struct opq_client_reg *server)
+{
+	const struct opq_client_reg *client;
+	struct stream *msg;
+
 	for (client = reg->clients; client; client = client->next) {
-		if (CHECK_FLAG(client->flags, OPQ_CLIENT_FLAG_NOTIFY)) {
-			msg = stream_new(ZEBRA_SMALL_PACKET_SIZE);
-
-			if (registered) {
-				ret = zclient_opaque_notif_encode(msg, reg->type, registered,
-								  server->proto, server->instance,
-								  server->session_id);
-			} else {
-				ret = zclient_opaque_notif_encode(msg, reg->type, registered, 0, 0,
-								  0);
-			}
-
-			/* Locate zebra client and enqueue message to it */
-			if (ret < 0 || !opq_send_message(client, msg)) {
-				/* Error - need to free the message */
-				stream_free(msg);
-			}
-		}
+		if (!CHECK_FLAG(client->flags, OPQ_CLIENT_FLAG_NOTIFY))
+			continue;
+		msg = opq_notification(reg, server);
+		if (msg && !opq_send_message(client, msg))
+			stream_free(msg);
 	}
 }
 
-/* The session says, or says again, that the client is registered. */
+/*
+ * A session asks, for itself or in the name of another: it alone is told, of one
+ * that receives the messages if there is any.
+ */
+static void opq_answer_notif_req(const struct opq_msg_reg *reg, const struct opq_sender *from)
+{
+	const struct opq_client_reg *server;
+	struct zserv *zclient;
+	struct stream *msg;
+
+	for (server = reg->clients; server; server = server->next)
+		if (CHECK_FLAG(server->flags, OPQ_CLIENT_FLAG_RECV))
+			break;
+	if (!server)
+		return;
+	zclient = zserv_acquire_client_of_number(from->by.number);
+	if (!zclient)
+		return;
+	msg = opq_notification(reg, server);
+	if (msg)
+		zserv_send_message(zclient, msg);
+	zserv_release_client(zclient);
+}
+
+/* The session says, or says again, that the client is registered: it holds that now. */
 static void opq_client_said(struct opq_client_reg *client, const struct opq_sender *from)
 {
 	client->by = from->by;
 	client->for_itself = client->proto == from->by.proto &&
 			     client->instance == from->by.instance &&
 			     client->session_id == from->session_id;
+}
+
+/*
+ * Whether another session gets the messages than the one that was told last. Who
+ * registered it does not matter: one session can do that in the name of another.
+ */
+static bool opq_receiver_is_new(struct opq_client_reg *client)
+{
+	struct zserv *zclient;
+	uint32_t now = 0;
+
+	if (client->for_itself) {
+		now = client->by.number;
+	} else {
+		zclient = zserv_acquire_client(client->proto, client->instance, client->session_id);
+		if (zclient) {
+			now = zserv_client_number(zclient);
+			zserv_release_client(zclient);
+		}
+	}
+	if (!now || now == client->receiver)
+		return false;
+	client->receiver = now;
+	return true;
+}
+
+/*
+ * Whether the session can take the registration back: it holds that, or it is a later
+ * one of the daemon whose session does. One whose registration another session has
+ * said since has none to take back.
+ */
+static bool opq_can_take_back(const struct opq_client_reg *client, const struct opq_sender *from)
+{
+	return client->by.number == from->by.number ||
+	       (zebra_sayer_same_daemon(&client->by, &from->by) &&
+		client->by.number < from->by.number);
 }
 
 /*
@@ -661,7 +727,7 @@ static void opq_registration_ends(struct opq_msg_reg *reg, struct opq_client_reg
 	for (client = reg->clients; client; client = client->next)
 		if (CHECK_FLAG(client->flags, OPQ_CLIENT_FLAG_RECV))
 			return;
-	opq_send_notifications(reg, NULL, false);
+	opq_send_notifications(reg, NULL);
 }
 
 /* A session ended, and its registrations with it. */
@@ -712,10 +778,16 @@ static int handle_opq_registration(const struct opq_sender *from, struct stream 
 		}
 
 		if (client) {
-			/* the next session of the daemon says it again, it is that one's now */
+			/*
+			 * The next session of the daemon says it, it is that one's now:
+			 * news for who asked, as it knows nothing of what the one before
+			 * was asked for.
+			 */
 			opq_client_said(client, from);
+			if (opq_receiver_is_new(client))
+				opq_send_notifications(reg, client);
 			/* Oops - duplicate registration? */
-			if (IS_ZEBRA_DEBUG_RECV)
+			else if (IS_ZEBRA_DEBUG_RECV)
 				zlog_debug("%s: duplicate opq reg for client %s",
 					   __func__,
 					   opq_client2str(buf, sizeof(buf),
@@ -736,7 +808,7 @@ static int handle_opq_registration(const struct opq_sender *from, struct stream 
 		opq_enqueue_client(reg, client);
 
 		/* Send notifications to any clients who want them */
-		opq_send_notifications(reg, client, true);
+		opq_send_notifications(reg, client);
 
 	} else {
 		/*
@@ -767,7 +839,7 @@ done:
 /*
  * Process a register/unregister message
  */
-static int handle_opq_unregistration(struct stream *msg)
+static int handle_opq_unregistration(const struct opq_sender *from, struct stream *msg)
 {
 	int ret = 0;
 	struct zapi_opaque_reg_info info;
@@ -811,6 +883,13 @@ static int handle_opq_unregistration(struct stream *msg)
 		goto done;
 	}
 
+	if (!opq_can_take_back(client, from)) {
+		if (IS_ZEBRA_DEBUG_RECV)
+			zlog_debug("%s: client %s for %u is registered by another session by now",
+				   __func__, opq_client2str(buf, sizeof(buf), client), info.type);
+		goto done;
+	}
+
 	if (IS_ZEBRA_DEBUG_RECV)
 		zlog_debug("%s: client %s unregisters for %u",
 			   __func__, opq_client2str(buf, sizeof(buf), client),
@@ -834,6 +913,7 @@ static int handle_opq_notif_req(const struct opq_sender *from, struct stream *ms
 	struct opq_client_reg *client;
 	struct opq_msg_reg key, *reg;
 	char buf[50];
+	bool another;
 
 	ret = zclient_opaque_notif_decode(msg, &info);
 	if (ret < 0)
@@ -841,7 +921,7 @@ static int handle_opq_notif_req(const struct opq_sender *from, struct stream *ms
 
 	/* Handle deregistration */
 	if (!info.reg) {
-		ret = handle_opq_notif_unreg(&info);
+		ret = handle_opq_notif_unreg(from, &info);
 		goto done;
 	}
 
@@ -859,9 +939,13 @@ static int handle_opq_notif_req(const struct opq_sender *from, struct stream *ms
 		}
 
 		if (client) {
+			/* another session that asks was told nothing yet */
+			another = client->by.number != from->by.number;
 			opq_client_said(client, from);
+			if (another)
+				opq_answer_notif_req(reg, from);
 			/* Oops - duplicate ? */
-			if (IS_ZEBRA_DEBUG_RECV)
+			else if (IS_ZEBRA_DEBUG_RECV)
 				zlog_debug("%s: duplicate opq notif reg client %s",
 					   __func__, opq_client2str(buf,
 								    sizeof(buf),
@@ -881,15 +965,7 @@ static int handle_opq_notif_req(const struct opq_sender *from, struct stream *ms
 		/* Link client into registration */
 		opq_enqueue_client(reg, client);
 
-		/* Send notification if any registered servers */
-		/* Look for a server */
-		for (client = reg->clients; client != NULL;
-		     client = client->next) {
-			if (CHECK_FLAG(client->flags, OPQ_CLIENT_FLAG_RECV))
-				break;
-		}
-		if (client)
-			opq_send_notifications(reg, client, true);
+		opq_answer_notif_req(reg, from);
 
 	} else if (info.reg) {
 		/*
@@ -919,7 +995,8 @@ done:
 /*
  * Unregister notification
  */
-static int handle_opq_notif_unreg(const struct zapi_opaque_notif_info *info)
+static int handle_opq_notif_unreg(const struct opq_sender *from,
+				  const struct zapi_opaque_notif_info *info)
 {
 	int ret = 0;
 	struct opq_client_reg *client;
@@ -953,6 +1030,14 @@ static int handle_opq_notif_unreg(const struct zapi_opaque_notif_info *info)
 			zlog_debug("%s: unknown client %s/%u/%u unregisters notif for %u",
 				   __func__, zebra_route_string(info->proto),
 				   info->instance, info->session_id,
+				   info->msg_type);
+		goto done;
+	}
+
+	if (!opq_can_take_back(client, from)) {
+		if (IS_ZEBRA_DEBUG_RECV)
+			zlog_debug("%s: client %s for notif %u is registered by another session by now",
+				   __func__, opq_client2str(buf, sizeof(buf), client),
 				   info->msg_type);
 		goto done;
 	}
@@ -1036,6 +1121,8 @@ static struct opq_client_reg *opq_client_alloc(const struct opq_sender *from, ui
 	client->instance = instance;
 	client->session_id = session_id;
 	opq_client_said(client, from);
+	/* whoever it is, a new registration is told */
+	opq_receiver_is_new(client);
 
 	return client;
 }

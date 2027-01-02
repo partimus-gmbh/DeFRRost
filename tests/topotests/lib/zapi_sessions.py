@@ -97,6 +97,22 @@ def sessions_new(router, daemon, before):
     return check
 
 
+class Held:
+    """with Held(router, daemon): zebra sees no end of the daemon's sessions, also when
+    the daemon ends. Somebody else has a descriptor of them."""
+
+    def __init__(self, router, daemon):
+        self.router, self.daemon, self.socks = router, daemon, []
+
+    def __enter__(self):
+        self.socks = _sockets(self.router, self.daemon)
+        assert self.socks, "%s has no session to zebra" % self.daemon
+
+    def __exit__(self, *_args):
+        for sock in self.socks:
+            sock.close()
+
+
 class Stopped:
     "with Stopped(router, daemon): the daemon stands still."
 

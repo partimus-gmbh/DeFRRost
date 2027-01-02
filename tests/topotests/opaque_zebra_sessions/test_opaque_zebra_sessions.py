@@ -28,7 +28,13 @@ sys.path.append(os.path.join(CWD, "../"))
 from lib import topotest
 from lib.md_cli import md_ok
 from lib.topogen import Topogen, get_topogen
-from lib.zapi_sessions import Stopped, end_zapi_sessions, sessions_new, zapi_sessions
+from lib.zapi_sessions import (
+    Held,
+    Stopped,
+    end_zapi_sessions,
+    sessions_new,
+    zapi_sessions,
+)
 
 pytestmark = [
     pytest.mark.isisd,
@@ -339,6 +345,27 @@ def test_policy_without_igp(daemons):
     watch(15)
     wait_for(knows("2.2.2.2/32"), "pathd behind it")
     r1.vtysh_multicmd(NO_FAR, daemon="pathd")
+
+
+def test_old_session_stays():
+    """pathd is killed and started again, and zebra has not seen the end of its old
+    session: the new one asks for the link state as the old one did, and gets it."""
+    r1 = get_topogen().gears["r1"]
+    begin = "mpls-te on\nmpls-te import isis"
+    configure("no mpls-te on\n" + begin)
+    wait_for(knows("2.2.2.2/32"), "pathd at the begin", count=90)
+    with Held(r1, "pathd"):
+        r1.net.killRouterDaemons(["pathd"])
+        error = r1.net.startRouterDaemons(["pathd"], replay_config=False)
+        assert error == "", "r1: starting pathd: %s" % error
+        wait_for(
+            lambda: None if zapi_sessions(r1, "pathd") else "none", "pathd's session"
+        )
+        configure(begin)
+        wait_for(knows("2.2.2.2/32"), "pathd with its old session there", count=20)
+    for _ in range(5):
+        assert knows("2.2.2.2/32")() is None, "the late end took it"
+        topotest.sleep(1, "zebra sees the end")
 
 
 def test_other_igp():

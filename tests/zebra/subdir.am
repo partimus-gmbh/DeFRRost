@@ -185,6 +185,21 @@ tests_zebra_test_zebra_redist_told_SOURCES = \
 EXTRA_DIST += \
 	tests/zebra/test_zebra_redist_told.py \
 	# end
+# what a client is told of a next hop while routes of the kernel come and go
+if ZEBRA
+check_PROGRAMS += tests/zebra/test_zebra_nht_kernel_route
+endif
+tests_zebra_test_zebra_nht_kernel_route_CFLAGS = $(TESTS_CFLAGS)
+tests_zebra_test_zebra_nht_kernel_route_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_zebra_test_zebra_nht_kernel_route_LDADD = $(tests_zebra_test_zebra_redist_told_LDADD)
+tests_zebra_test_zebra_nht_kernel_route_LDFLAGS = $(tests_zebra_test_zebra_redist_told_LDFLAGS)
+tests_zebra_test_zebra_nht_kernel_route_SOURCES = \
+	tests/zebra/test_zebra_nht_kernel_route.c \
+	tests/zebra/test_zebra_redist_told.h \
+	# end
+EXTRA_DIST += \
+	tests/zebra/test_zebra_nht_kernel_route.py \
+	# end
 # which next hop is active and which entry is in the kernel;
 # test_zebra_route_choice.h says what is stood in
 if ZEBRA
