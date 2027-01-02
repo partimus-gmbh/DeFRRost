@@ -3448,9 +3448,39 @@ DEFPY(show_bgp_l2vpn_evpn_es_vrf, show_bgp_l2vpn_evpn_es_vrf_cmd,
 	return CMD_SUCCESS;
 }
 
+/* The settings that wait as they are shown: into list, else to vty, else counted alone. */
+struct evpn_waiting_shown {
+	struct vty *vty;
+	json_object *list;
+	unsigned int count;
+};
+
+static void show_evpn_waiting(const struct lyd_node *setting, enum bgp_model_evpn_use use,
+			      void *arg)
+{
+	struct evpn_waiting_shown *shown = arg;
+	json_object *json_item;
+	char xpath[XPATH_MAXLEN];
+
+	shown->count++;
+	if (!shown->list && !shown->vty)
+		return;
+	yang_dnode_get_path(setting, xpath, sizeof(xpath));
+	if (!shown->list) {
+		vty_out(shown->vty, "    %s: %s\n", xpath, bgp_model_evpn_waits_for(use));
+		return;
+	}
+	json_item = json_object_new_object();
+	json_object_string_add(json_item, "path", xpath);
+	json_object_string_add(json_item, "reason", bgp_model_evpn_waits_for(use));
+	json_object_array_add(shown->list, json_item);
+}
+
 /*
  * One declared domain: its declarations from the registry, its state from
- * the facts at the call. Into json by its name where json is given.
+ * the facts at the call, the settings that wait from the running
+ * configuration, which has one domain. Into json by its name where json is
+ * given.
  */
 static void show_evpn_domain(struct vty *vty, const struct bgp_evpn_domain *dom, json_object *json)
 {
@@ -3460,6 +3490,7 @@ static void show_evpn_domain(struct vty *vty, const struct bgp_evpn_domain *dom,
 	const struct bgp_evpn_domain_link *link;
 	const struct bgp_evpn_domain_bd *bd;
 	json_object *json_dom, *json_list, *json_item;
+	struct evpn_waiting_shown shown = {};
 
 	if (!json) {
 		vty_out(vty, "Domain %s\n", dom->name);
@@ -3481,6 +3512,11 @@ static void show_evpn_domain(struct vty *vty, const struct bgp_evpn_domain *dom,
 				vty_out(vty, "    no L3VNI,");
 			vty_out(vty, " tenant %s VRF %s\n", link->tenant, link->vrf);
 		}
+		bgp_model_evpn_waiting(running_config->dnode, show_evpn_waiting, &shown);
+		vty_out(vty, "  Settings that wait: %u\n", shown.count);
+		shown.vty = vty;
+		if (shown.count)
+			bgp_model_evpn_waiting(running_config->dnode, show_evpn_waiting, &shown);
 		return;
 	}
 	json_dom = json_object_new_object();
@@ -3515,6 +3551,10 @@ static void show_evpn_domain(struct vty *vty, const struct bgp_evpn_domain *dom,
 		json_object_array_add(json_list, json_item);
 	}
 	json_object_object_add(json_dom, "links", json_list);
+	shown.list = json_object_new_array();
+	bgp_model_evpn_waiting(running_config->dnode, show_evpn_waiting, &shown);
+	json_object_int_add(json_dom, "waitingSettingCount", shown.count);
+	json_object_object_add(json_dom, "waitingSettings", shown.list);
 	json_object_object_add(json, dom->name, json_dom);
 }
 

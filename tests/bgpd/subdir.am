@@ -3082,6 +3082,53 @@ nodist_tests_bgpd_test_bgp_model_evpn_underlay_end_SOURCES = \
 	# end
 EXTRA_DIST += tests/bgpd/test_bgp_model_evpn_underlay_end.py
 
+# what becomes of an EVPN setting of bgpd, on trees and by the rules of a commit
+if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_model_evpn_use
+endif
+tests_bgpd_test_bgp_model_evpn_use_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_model_evpn_use_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_model_evpn_use_LDADD = $(BGP_TEST_LDADD)
+tests_bgpd_test_bgp_model_evpn_use_SOURCES = \
+	tests/bgpd/test_bgp_model_evpn_settings.h \
+	tests/bgpd/test_bgp_model_evpn_use.c \
+	# end
+# the schema of the trees, as bgpd embeds it
+nodist_tests_bgpd_test_bgp_model_evpn_use_SOURCES = \
+	yang/frr-bgp.yang.c \
+	yang/frr-bfd.yang.c \
+	yang/frr-bgp-policy.yang.c \
+	yang/frr-services.yang.c \
+	# end
+EXTRA_DIST += tests/bgpd/test_bgp_model_evpn_use.py
+
+# the EVPN settings of bgpd in commits whose BGP comes and goes
+if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_model_evpn_waits
+endif
+tests_bgpd_test_bgp_model_evpn_waits_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_model_evpn_waits_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_model_evpn_waits_LDADD = $(BGP_TEST_LDADD)
+tests_bgpd_test_bgp_model_evpn_waits_LDFLAGS = $(AM_LDFLAGS) \
+	-Wl,--wrap=bgp_zebra_evpn_connected \
+	-Wl,--wrap=bgp_zebra_evpn_replay_request \
+	# end
+tests_bgpd_test_bgp_model_evpn_waits_SOURCES = \
+	tests/bgpd/test_bgp_model_evpn_settings.h \
+	tests/bgpd/test_bgp_model_evpn_waits.c \
+	tests/bgpd/test_bgp_model_evpn_zebra.h \
+	tests/bgpd/test_bgp_model_process.c \
+	tests/bgpd/test_bgp_model_process.h \
+	# end
+# the schema of the trees, as bgpd embeds it
+nodist_tests_bgpd_test_bgp_model_evpn_waits_SOURCES = \
+	yang/frr-bgp.yang.c \
+	yang/frr-bfd.yang.c \
+	yang/frr-bgp-policy.yang.c \
+	yang/frr-services.yang.c \
+	# end
+EXTRA_DIST += tests/bgpd/test_bgp_model_evpn_waits.py
+
 # the RDs under which a model bgpd has its own EVPN routes
 if BGPD
 check_PROGRAMS += tests/bgpd/test_bgp_model_evpn_rd_numbers

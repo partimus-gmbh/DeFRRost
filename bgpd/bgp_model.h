@@ -934,17 +934,67 @@ extern bool bgp_model_vpn_has_rt(const struct lyd_node *vpn, const char *set);
 	"a manual label leads to one VRF in zebra, so two instances cannot export with it"
 
 /*
+ * What becomes of an EVPN setting that a tree writes, a leaf or an entry of
+ * the rows of zsvc_evpn_rows (zebra/zebra_services.h). It is a function of the
+ * tree: a setting that waits is in the configuration and nowhere else, and
+ * the commit that brings what it waits for applies it.
+ */
+enum bgp_model_evpn_use {
+	/* zebra applies it, alone or beside bgpd: it waits for no BGP */
+	BGP_MODEL_EVPN_USE_ZEBRA = 0,
+	/* bgpd applies it */
+	BGP_MODEL_EVPN_USE_APPLIED,
+	/* of the node, and the tree has no domain */
+	BGP_MODEL_EVPN_USE_WAITS_DOMAIN,
+	/* the transport of the domain is disabled */
+	BGP_MODEL_EVPN_USE_WAITS_TRANSPORT,
+	/* the underlay of the domain has no BGP with an AS */
+	BGP_MODEL_EVPN_USE_WAITS_UNDERLAY_BGP,
+	/* of a tenant, which has no BGP with an AS */
+	BGP_MODEL_EVPN_USE_WAITS_TENANT_BGP,
+	/* of a tenant that has no IP-VRF: BGP_MODEL_EVPN_RT2_NO_DOMAIN */
+	BGP_MODEL_EVPN_USE_REFUSED_NO_IPVRF,
+	/* of an IP-VRF, which gives its tenant a BGP, without an AS: BGP_MODEL_TENANT_NO_AS */
+	BGP_MODEL_EVPN_USE_REFUSED_NO_AS,
+};
+
+/* What bgp_model_evpn_use() asks of a tree. */
+struct bgp_model_evpn_facts {
+	/* the tree has a domain */
+	bool domain;
+	/* that domain's transport is disabled */
+	bool transport_disabled;
+	/* its underlay has a BGP with an AS */
+	bool underlay_bgp;
+	/* of the tenant the setting is of: it has an IP-VRF, a BGP with an AS */
+	bool ipvrf;
+	bool tenant_bgp;
+};
+
+struct zsvc_evpn_row;
+
+/* Without I/O and without state: the use of a setting of row where facts hold. */
+extern enum bgp_model_evpn_use bgp_model_evpn_use(const struct zsvc_evpn_row *row,
+						  const struct bgp_model_evpn_facts *facts);
+/* What a setting waits for, for the shows; NULL where it does not wait. */
+extern const char *bgp_model_evpn_waits_for(enum bgp_model_evpn_use use);
+/* The facts of the tree of root and of its vrf entry vrf (NULL: of no tenant). */
+extern void bgp_model_evpn_facts_get(const struct lyd_node *root, const struct lyd_node *vrf,
+				     struct bgp_model_evpn_facts *facts);
+/*
+ * Calls each with every setting of the tree of root that waits, in the order
+ * of the tree: the leaves the tree writes itself, and the entries that write
+ * only their keys. root NULL: none.
+ */
+extern void bgp_model_evpn_waiting(const struct lyd_node *root,
+				   void (*each)(const struct lyd_node *setting,
+						enum bgp_model_evpn_use use, void *arg),
+				   void *arg);
+
+/*
  * The rules on the EVPN settings of frr-services (bgp_model_evpn_rules(),
  * in bgp_model_instance_rules()). The refusals follow the path of the node
  * and ": ", or the value and the two users.
- * A leaf only bgpd applies (a row of zebra's table of EVPN service
- * leaves with the owner bgpd alone), written itself, with no default instance
- * with an AS. A row zebra owns too (the domain, the VNI of a bridge
- * domain) and a default need nothing of bgpd.
- */
-#define BGP_MODEL_EVPN_NO_BASE                                                                    \
-	"bgpd applies this EVPN setting in the EVPN of the domain's underlay-vrf: write its BGP with an autonomous-system"
-/*
  * An IP-VRF of the underlay vrf or of vrf default while the domain's
  * underlay-vrf names another vrf entry than default: an IP-VRF beside an
  * underlay VRF is not built.

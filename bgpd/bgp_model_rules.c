@@ -26,6 +26,7 @@
 
 #include "darr.h"
 #include "frregex_real.h"
+#include "frrstr.h"
 /* the primary address of a tenant */
 #include "ipaddr.h"
 #include "jhash.h"
@@ -4414,43 +4415,159 @@ static const struct lyd_node *evpn_first_bgpd_only(const struct lyd_node *servic
 	return first_entry;
 }
 
-/*
- * The first node evpn_first_bgpd_only() finds in the EVPN parts of the
- * tree (zsvc_evpn_roots: of services the node's evpn, the domains and the
- * domains of the bridge domains, then of each vrf entry the evpn and the
- * domains of its l3vpn block), in the order of the tree.
- */
-static const struct lyd_node *evpn_first_bgpd_only_of(const struct lyd_node *services)
+enum bgp_model_evpn_use bgp_model_evpn_use(const struct zsvc_evpn_row *row,
+					   const struct bgp_model_evpn_facts *facts)
 {
-	const struct lyd_node *child, *bd, *vrf, *l3vpn, *found = NULL;
+	bool of_tenant = frrstr_startswith(row->path, "l3vpn/evpn/");
+	bool of_ipvrf = frrstr_startswith(row->path, "l3vpn/domain");
 
-	LY_LIST_FOR (lyd_child(services), child) {
+	if (row->owners != ZSVC_OWNER_BGPD)
+		return BGP_MODEL_EVPN_USE_ZEBRA;
+	/* a segment is the node's: its election asks for no domain */
+	if (frrstr_startswith(row->path, "ethernet-segment"))
+		return BGP_MODEL_EVPN_USE_APPLIED;
+	if (of_tenant && !facts->ipvrf)
+		return BGP_MODEL_EVPN_USE_REFUSED_NO_IPVRF;
+	if (of_ipvrf && !facts->tenant_bgp)
+		return BGP_MODEL_EVPN_USE_REFUSED_NO_AS;
+	if (!facts->domain)
+		return BGP_MODEL_EVPN_USE_WAITS_DOMAIN;
+	if (facts->transport_disabled)
+		return BGP_MODEL_EVPN_USE_WAITS_TRANSPORT;
+	if (!facts->underlay_bgp)
+		return BGP_MODEL_EVPN_USE_WAITS_UNDERLAY_BGP;
+	if (of_tenant && !facts->tenant_bgp)
+		return BGP_MODEL_EVPN_USE_WAITS_TENANT_BGP;
+	return BGP_MODEL_EVPN_USE_APPLIED;
+}
+
+const char *bgp_model_evpn_waits_for(enum bgp_model_evpn_use use)
+{
+	switch (use) {
+	case BGP_MODEL_EVPN_USE_ZEBRA:
+	case BGP_MODEL_EVPN_USE_APPLIED:
+	case BGP_MODEL_EVPN_USE_REFUSED_NO_IPVRF:
+	case BGP_MODEL_EVPN_USE_REFUSED_NO_AS:
+		return NULL;
+	case BGP_MODEL_EVPN_USE_WAITS_DOMAIN:
+		return "no domain";
+	/* these two in the words of evpn_domain_reason_str() */
+	case BGP_MODEL_EVPN_USE_WAITS_TRANSPORT:
+		return "transport disabled";
+	case BGP_MODEL_EVPN_USE_WAITS_UNDERLAY_BGP:
+		return "underlay BGP not running";
+	case BGP_MODEL_EVPN_USE_WAITS_TENANT_BGP:
+		return "tenant BGP not running";
+	}
+	assert(!"a use without a name");
+}
+
+/* The facts of the tenant vrf into facts, beside those of the domain. */
+static void evpn_tenant_facts(const struct lyd_node *vrf, struct bgp_model_evpn_facts *facts)
+{
+	facts->ipvrf = bgp_model_ipvrf_next(vrf, NULL) != NULL;
+	facts->tenant_bgp = bgp_model_instance_as(bgp_model_tenant_bgp(vrf)) != 0;
+}
+
+void bgp_model_evpn_facts_get(const struct lyd_node *root, const struct lyd_node *vrf,
+			      struct bgp_model_evpn_facts *facts)
+{
+	const struct lyd_node *domain = root ? yang_dnode_get(root, BGP_MODEL_SERVICES "/domain")
+					     : NULL;
+
+	memset(facts, 0, sizeof(*facts));
+	if (domain) {
+		facts->domain = true;
+		facts->transport_disabled =
+			bgp_model_value_is(domain, "transport/vxlan/admin-state", "disable");
+		facts->underlay_bgp = bgp_model_instance_as(bgp_model_underlay_bgp(root)) != 0;
+	}
+	if (vrf)
+		evpn_tenant_facts(vrf, facts);
+}
+
+/* Whether the tree writes node itself: a leaf, or an entry with nothing but its keys. */
+static bool evpn_written(const struct lyd_node *node)
+{
+	const struct lyd_node *child;
+
+	if (CHECK_FLAG(node->schema->flags, LYS_CONFIG_R) || CHECK_FLAG(node->flags, LYD_DEFAULT))
+		return false;
+	if (CHECK_FLAG(node->schema->nodetype, LYS_LEAF | LYS_LEAFLIST))
+		return !lysc_is_key(node->schema);
+	if (node->schema->nodetype != LYS_LIST)
+		return false;
+	LY_LIST_FOR (lyd_child(node), child)
+		if (!lysc_is_key(child->schema) && !CHECK_FLAG(child->flags, LYD_DEFAULT))
+			return false;
+	return true;
+}
+
+/* bgp_model_evpn_waiting() from top on, whose rows are below above. */
+static void evpn_waiting_below(const struct lyd_node *above, const struct lyd_node *top,
+			       const struct bgp_model_evpn_facts *facts,
+			       void (*each)(const struct lyd_node *setting,
+					    enum bgp_model_evpn_use use, void *arg),
+			       void *arg)
+{
+	const struct zsvc_evpn_row *row;
+	enum bgp_model_evpn_use use;
+	char path[XPATH_MAXLEN];
+	struct lyd_node *at;
+
+	LYD_TREE_DFS_BEGIN (top, at) {
+		if (evpn_written(at)) {
+			evpn_row_path(above, at, path, sizeof(path));
+			row = zsvc_evpn_row_of(path);
+			use = row ? bgp_model_evpn_use(row, facts) : BGP_MODEL_EVPN_USE_ZEBRA;
+			if (bgp_model_evpn_waits_for(use))
+				each(at, use, arg);
+		}
+		LYD_TREE_DFS_END(top, at);
+	}
+}
+
+/*
+ * The EVPN parts of the tree (zsvc_evpn_roots): of services the node's evpn,
+ * the domains and the domains of the bridge domains, then of each vrf entry
+ * the evpn and the domains of its l3vpn block. A part in which nothing can
+ * wait is not walked.
+ */
+void bgp_model_evpn_waiting(const struct lyd_node *root,
+			    void (*each)(const struct lyd_node *setting,
+					 enum bgp_model_evpn_use use, void *arg),
+			    void *arg)
+{
+	const struct lyd_node *services = root ? yang_dnode_get(root, BGP_MODEL_SERVICES) : NULL;
+	const struct lyd_node *child, *bd, *vrf, *l3vpn;
+	struct bgp_model_evpn_facts facts;
+	bool runs;
+
+	if (!services)
+		return;
+	bgp_model_evpn_facts_get(root, NULL, &facts);
+	runs = facts.domain && !facts.transport_disabled && facts.underlay_bgp;
+	LY_LIST_FOR (runs ? NULL : lyd_child(services), child) {
 		if (is_named(child, "evpn") || is_named(child, "domain"))
-			found = evpn_first_bgpd_only(services, child);
-		if (found)
-			return found;
+			evpn_waiting_below(services, child, &facts, each, arg);
 		if (!is_named(child, "vpls"))
 			continue;
-		LY_LIST_FOR (lyd_child(child), bd) {
+		LY_LIST_FOR (lyd_child(child), bd)
 			if (is_named(bd, "domain"))
-				found = evpn_first_bgpd_only(services, bd);
-			if (found)
-				return found;
-		}
+				evpn_waiting_below(services, bd, &facts, each, arg);
 	}
 	for (vrf = bgp_model_tenant_next(services, NULL); vrf;
 	     vrf = bgp_model_tenant_next(services, vrf)) {
 		l3vpn = yang_dnode_get(vrf, "frr-services:l3vpn");
 		if (!l3vpn)
 			continue;
+		evpn_tenant_facts(vrf, &facts);
+		if (runs && facts.tenant_bgp)
+			continue;
 		/* the rows of the l3vpn block are below the vrf entry: "l3vpn/domain/..." */
-		LY_LIST_FOR (lyd_child(l3vpn), child) {
-			found = evpn_first_bgpd_only(vrf, child);
-			if (found)
-				return found;
-		}
+		LY_LIST_FOR (lyd_child(l3vpn), child)
+			evpn_waiting_below(vrf, child, &facts, each, arg);
 	}
-	return NULL;
 }
 
 /* A refusal behind the path of node. */
@@ -4462,28 +4579,6 @@ static int evpn_refused_at(const struct lyd_node *node, const char *text, char *
 	yang_dnode_get_path(node, xpath, sizeof(xpath));
 	snprintfrr(errmsg, errmsg_len, "%s: %s", xpath, text);
 	return NB_ERR_VALIDATION;
-}
-
-/*
- * A leaf that only bgpd applies, written itself, needs the BGP of the
- * underlay vrf with an AS (base: bgp_model_underlay_bgp(), NULL where
- * the tree has none): bgpd's EVPN is the one of that instance. Not refused: a row zebra owns
- * too (a domain, the VNI of a bridge domain, flooding), which zebra
- * applies without bgpd, and a default. Nothing is said about the mode of
- * a bgpd that runs (a classic bgpd ignores the model's EVPN settings and
- * zebra says so).
- */
-static int evpn_base_validate(const struct lyd_node *services, const struct lyd_node *base,
-			      char *errmsg, size_t errmsg_len)
-{
-	const struct lyd_node *node;
-
-	if (base && bgp_model_instance_as(base))
-		return NB_OK;
-	node = evpn_first_bgpd_only_of(services);
-	if (!node)
-		return NB_OK;
-	return evpn_refused_at(node, BGP_MODEL_EVPN_NO_BASE, errmsg, errmsg_len);
 }
 
 /* The domain entry of vrf (its IP-VRF) in the domain domain, NULL where it has none. */
@@ -4959,11 +5054,11 @@ static int evpn_underlay_validate(const struct lyd_node *services, char *errmsg,
 
 /*
  * The EVPN rules of frr-services on the final tree (tree: the candidate):
- * the underlay's IP-VRFs, the leaves only bgpd applies, then the IP-VRFs,
- * then the RDs where the BGP of the underlay vrf (the EVPN instance,
+ * the underlay's IP-VRFs, the IP-VRFs, then the RDs where the BGP of the underlay vrf (the EVPN instance,
  * bgp_model_underlay_bgp()) has an AS. That a vrf entry with BGP has an AS
  * is checked with the vrf entries (vrfs_validate()), which count a vrf entry
- * whose IP-VRF asks for it as one with BGP.
+ * whose IP-VRF asks for it as one with BGP. A leaf that only bgpd applies
+ * is taken without that BGP and waits (bgp_model_evpn_use()).
  */
 static int bgp_model_evpn_rules(const struct lyd_node *tree, char *errmsg, size_t errmsg_len)
 {
@@ -4975,8 +5070,6 @@ static int bgp_model_evpn_rules(const struct lyd_node *tree, char *errmsg, size_
 		return NB_OK;
 	evpn_inst = bgp_model_underlay_bgp(services);
 	ret = evpn_underlay_validate(services, errmsg, errmsg_len);
-	if (ret == NB_OK)
-		ret = evpn_base_validate(services, evpn_inst, errmsg, errmsg_len);
 	if (ret == NB_OK)
 		ret = evpn_ipvrfs_validate(services, errmsg, errmsg_len);
 	/*

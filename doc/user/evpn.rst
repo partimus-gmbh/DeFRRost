@@ -625,6 +625,16 @@ one, and so is its underlay.
   ``vrf default`` included, are.
 - An entry named by ``underlay-vrf`` cannot be removed while the domain
   names it.
+- The EVPN settings of the node, the domain and its bridge domains, and those
+  of an IP-VRF, are taken while the underlay has no BGP or the transport is
+  disabled, and stay when that BGP is removed. Those that bgpd alone applies
+  wait and take effect with the commit that brings what is missing. ``show bgp
+  l2vpn evpn domain`` names each of them. Two bridge domains or IP-VRFs with
+  one route distinguisher are refused once the underlay has its BGP: the commit
+  that brings it is.
+- The settings of an IP-VRF give its vrf entry a BGP, so they need an
+  autonomous system there or in ``vrf default``, and the commit that removes
+  the last of the two is refused while they are there.
 
 A change of ``underlay-vrf`` at run time ends EVPN in the old underlay and
 starts it in the new one, as if the domain were removed and added: bgpd
