@@ -7,10 +7,9 @@
 """
 Devices that go while zebra reads a table of the kernel.
 
-What the kernel tells about its rows waits then until the rows of the read are
-handed on. What it tells about devices does not wait. So the word that a host's
-row is gone comes when the device it was on is gone already. The host has to go
-all the same, from zebra and from bgpd.
+A read has the rows as they were when it passed them. They get to zebra when the
+kernel has told already that they are gone, and with them the device. The hosts
+have to go all the same, from zebra and from bgpd.
 
 One router without a peer. The bridge br0 has a VXLAN device for the VNIs of six
 bridge domains. Each of these has a port, an SVI, and a host with a neighbor

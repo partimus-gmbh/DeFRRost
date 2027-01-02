@@ -8103,102 +8103,6 @@ int dplane_provider_work_ready(void)
 }
 
 /*
- * A read of a whole table goes on beside the messages of the kernel and beside
- * zebra's writes. Its rows are older than what comes meanwhile and are in front
- * of it: zebra corrects a row by the word behind it. So what is about the same
- * tables waits for the end of the read, in the order it came. Dplane pthread.
- */
-static struct {
-	bool wait;
-	struct dplane_ctx_list_head words;
-} dplane_hosts = { .words = INIT_DLIST(dplane_hosts.words) };
-
-/*
- * About a row of a bridge, a VXLAN device or the neighbors. Of both tables,
- * whichever is read: a neighbor stays behind its MAC.
- */
-static bool dplane_ctx_is_about_hosts(const struct zebra_dplane_ctx *ctx)
-{
-	switch (ctx->zd_op) {
-	case DPLANE_OP_MAC_INSTALL:
-	case DPLANE_OP_MAC_DELETE:
-	case DPLANE_OP_NEIGH_INSTALL:
-	case DPLANE_OP_NEIGH_UPDATE:
-	case DPLANE_OP_NEIGH_DELETE:
-	case DPLANE_OP_VTEP_ADD:
-	case DPLANE_OP_VTEP_DELETE:
-	case DPLANE_OP_NEIGH_DISCOVER:
-	case DPLANE_OP_NEIGH_IP_INSTALL:
-	case DPLANE_OP_NEIGH_IP_DELETE:
-	case DPLANE_OP_FDB_READ:
-	case DPLANE_OP_NEIGH_READ:
-	case DPLANE_OP_FDB_DEV_SET:
-	case DPLANE_OP_FDB_BR_SET:
-	case DPLANE_OP_NEIGH_SET:
-		return true;
-	case DPLANE_OP_NONE:
-	case DPLANE_OP_ROUTE_INSTALL:
-	case DPLANE_OP_ROUTE_UPDATE:
-	case DPLANE_OP_ROUTE_DELETE:
-	case DPLANE_OP_ROUTE_NOTIFY:
-	case DPLANE_OP_NH_INSTALL:
-	case DPLANE_OP_NH_UPDATE:
-	case DPLANE_OP_NH_DELETE:
-	case DPLANE_OP_LSP_INSTALL:
-	case DPLANE_OP_LSP_UPDATE:
-	case DPLANE_OP_LSP_DELETE:
-	case DPLANE_OP_LSP_NOTIFY:
-	case DPLANE_OP_PW_INSTALL:
-	case DPLANE_OP_PW_UNINSTALL:
-	case DPLANE_OP_SYS_ROUTE_ADD:
-	case DPLANE_OP_SYS_ROUTE_DELETE:
-	case DPLANE_OP_ADDR_INSTALL:
-	case DPLANE_OP_ADDR_UNINSTALL:
-	case DPLANE_OP_RULE_ADD:
-	case DPLANE_OP_RULE_DELETE:
-	case DPLANE_OP_RULE_UPDATE:
-	case DPLANE_OP_BR_PORT_UPDATE:
-	case DPLANE_OP_IPTABLE_ADD:
-	case DPLANE_OP_IPTABLE_DELETE:
-	case DPLANE_OP_IPSET_ADD:
-	case DPLANE_OP_IPSET_DELETE:
-	case DPLANE_OP_IPSET_ENTRY_ADD:
-	case DPLANE_OP_IPSET_ENTRY_DELETE:
-	case DPLANE_OP_INTF_ADDR_ADD:
-	case DPLANE_OP_INTF_ADDR_DEL:
-	case DPLANE_OP_INTF_NETCONFIG:
-	case DPLANE_OP_INTF_SPEED_GET:
-	case DPLANE_OP_INTF_INSTALL:
-	case DPLANE_OP_INTF_UPDATE:
-	case DPLANE_OP_INTF_DELETE:
-	case DPLANE_OP_TC_QDISC_INSTALL:
-	case DPLANE_OP_TC_QDISC_UNINSTALL:
-	case DPLANE_OP_TC_CLASS_ADD:
-	case DPLANE_OP_TC_CLASS_DELETE:
-	case DPLANE_OP_TC_CLASS_UPDATE:
-	case DPLANE_OP_TC_FILTER_ADD:
-	case DPLANE_OP_TC_FILTER_DELETE:
-	case DPLANE_OP_TC_FILTER_UPDATE:
-	case DPLANE_OP_VLAN_INSTALL:
-	case DPLANE_OP_VLAN_DELETE:
-	case DPLANE_OP_STARTUP_STAGE:
-	case DPLANE_OP_SRV6_ENCAP_SRCADDR_SET:
-	case DPLANE_OP_TC_QDISC_READ:
-	case DPLANE_OP_TC_FILTER_READ:
-	case DPLANE_OP_TC_QDISC_NOTIFY:
-	case DPLANE_OP_TC_FILTER_NOTIFY:
-	case DPLANE_OP_TUNNEL_NOTIFY:
-	case DPLANE_OP_NH_FDB_INSTALL:
-	case DPLANE_OP_NH_FDB_DELETE:
-	case DPLANE_OP_PORT_VLAN_READ:
-	case DPLANE_OP_TC_OWN:
-	case DPLANE_OP_INTF_PROTODOWN_READ:
-		return false;
-	}
-	return false;
-}
-
-/*
  * zebra's own pthread takes a context for each row, while the dplane pthread can
  * hand on many more. So rows go on only while few wait there: less than half of
  * what the meta queue waits for, whose routes would stand still with it. Rows
@@ -8224,26 +8128,12 @@ void dplane_results_taken(void)
 	}
 }
 
-/* The one way to zebra main */
-static void dplane_results_to_zebra(struct dplane_ctx_list_head *list)
-{
-	struct zebra_dplane_ctx *ctx;
-
-	/* zebra's own pthread comes here too, with nothing about a host */
-	frr_each_safe (dplane_ctx_list, list, ctx)
-		if (dplane_ctx_is_about_hosts(ctx) && dplane_hosts.wait) {
-			dplane_ctx_list_del(list, ctx);
-			dplane_ctx_list_add_tail(&dplane_hosts.words, ctx);
-		}
-	(zdplane_info.dg_results_cb)(list);
-}
-
 /*
  * Enqueue a context list to zebra main.
  */
 void dplane_provider_enqueue_ctx_list_to_zebra(struct dplane_ctx_list_head *batch_list)
 {
-	dplane_results_to_zebra(batch_list);
+	(zdplane_info.dg_results_cb)(batch_list);
 }
 
 /*
@@ -8257,7 +8147,7 @@ void dplane_provider_enqueue_to_zebra(struct zebra_dplane_ctx *ctx)
 	dplane_ctx_list_init(&temp_list);
 
 	dplane_ctx_list_add_tail(&temp_list, ctx);
-	dplane_results_to_zebra(&temp_list);
+	(zdplane_info.dg_results_cb)(&temp_list);
 }
 
 /*
@@ -8759,8 +8649,8 @@ static struct dplane_ctx_list_head kernel_dplane_table_reads =
 /*
  * Writes to a table that is read or is to be, from the moment the read is queued
  * until its first dump ended whole. The kernel goes on with a dump by counting
- * rows: one that zebra ends would hide another. And the read's rows go to zebra
- * in front of the answers to these writes, so none of them may be in the dump.
+ * rows: one that zebra ends would hide another. And none of them may be in the
+ * dump, whose rows can go to zebra in front of the answers to these writes.
  * Another read of a whole table that comes while writes wait stays behind them.
  * And the read of the qdiscs at the start, whose end says that zebra has read
  * all: until the neighbors it starts with are there.
@@ -8910,17 +8800,12 @@ static void kernel_dplane_table_turn(bool room)
 
 	if (!ctx)
 		return;
-	if (!dplane_hosts.wait && kernel_dplane_writes_go())
+	if (!kernel_read_table_begun() && kernel_dplane_writes_go())
 		return;
-	/* the read's own rows and its answer do not wait */
-	dplane_hosts.wait = false;
 	if (kernel_read_table_turn(ctx, room)) {
 		dplane_ctx_list_del(&kernel_dplane_table_reads, ctx);
 		if (!dplane_ctx_read_again(ctx))
 			dplane_provider_enqueue_to_zebra(ctx);
-		dplane_results_to_zebra(&dplane_hosts.words);
-	} else {
-		dplane_hosts.wait = true;
 	}
 }
 
@@ -8993,6 +8878,37 @@ static void kernel_dplane_process_if_speed(struct zebra_dplane_provider *prov,
 /*
  * Kernel provider callback
  */
+/*
+ * The kernel tells of each write to the forwarding table, but of none that zebra
+ * makes to a neighbor. A row of a read from before is given up all the same.
+ */
+static void kernel_dplane_neighbor_written(const struct zebra_dplane_ctx *ctx)
+{
+	switch (dplane_ctx_get_op(ctx)) {
+	case DPLANE_OP_NEIGH_SET:
+		/*
+		 * Only when the kernel has what was wished. Else a host's row can
+		 * stand as the read has it, and zebra is told of that by the read.
+		 */
+		if (ctx->u.neigh_set.result.outcome == ZFDB_DEV_STANDS ||
+		    ctx->u.neigh_set.result.outcome == ZFDB_DEV_NO_ROW)
+			kernel_neighbor_written(ctx->u.neigh_set.key.ifindex,
+						&ctx->u.neigh_set.key.ip);
+		return;
+	case DPLANE_OP_NEIGH_INSTALL:
+	case DPLANE_OP_NEIGH_UPDATE:
+	case DPLANE_OP_NEIGH_DELETE:
+	case DPLANE_OP_NEIGH_IP_INSTALL:
+	case DPLANE_OP_NEIGH_IP_DELETE:
+		if (dplane_ctx_get_status(ctx) == ZEBRA_DPLANE_REQUEST_SUCCESS)
+			kernel_neighbor_written(dplane_ctx_get_ifindex(ctx),
+						dplane_ctx_neigh_get_ipaddr(ctx));
+		return;
+	default:
+		return;
+	}
+}
+
 /* Send what the provider has collected and hand the contexts on, in their order */
 static void kernel_dplane_flush(struct zebra_dplane_provider *prov,
 				struct dplane_ctx_list_head *work_list)
@@ -9003,6 +8919,7 @@ static void kernel_dplane_flush(struct zebra_dplane_provider *prov,
 
 	while ((ctx = dplane_ctx_list_pop(work_list)) != NULL) {
 		kernel_dplane_handle_result(ctx);
+		kernel_dplane_neighbor_written(ctx);
 
 		dplane_provider_enqueue_out_ctx(prov, ctx);
 	}
@@ -9034,6 +8951,7 @@ static void kernel_dplane_flush_fdb_dev(struct zebra_dplane_provider *prov,
 		dplane_ctx_set_status(ctx, zfdb_dev_failed(outcome) ? ZEBRA_DPLANE_REQUEST_FAILURE
 								    : ZEBRA_DPLANE_REQUEST_SUCCESS);
 		kernel_dplane_handle_result(ctx);
+		kernel_dplane_neighbor_written(ctx);
 		dplane_provider_enqueue_out_ctx(prov, ctx);
 	}
 }
@@ -9291,9 +9209,6 @@ static int kernel_dplane_shutdown_func(struct zebra_dplane_provider *prov,
 		dplane_ctx_free(&ctx);
 	while ((ctx = dplane_ctx_list_pop(&kernel_dplane_table_writes)))
 		dplane_ctx_free(&ctx);
-	while ((ctx = dplane_ctx_list_pop(&dplane_hosts.words)))
-		dplane_ctx_free(&ctx);
-	dplane_hosts.wait = false;
 
 	ctx = dplane_provider_dequeue_in_ctx(prov);
 	while (ctx) {
@@ -9899,6 +9814,8 @@ static void dplane_thread_loop(struct event *event)
 	zi = zdplane_info.dg_zns;
 	if (zdplane_info.dg_run && zi)
 		kernel_dplane_read_waiting(&zi->info);
+	/* in front of the answers to these reads, which are among the results */
+	kernel_read_rows_give();
 
 	/*
 	 * Hand lists through the api to zebra main,
@@ -9906,12 +9823,12 @@ static void dplane_thread_loop(struct event *event)
 	 */
 
 	/* Call through to zebra main */
-	dplane_results_to_zebra(&error_list);
+	(zdplane_info.dg_results_cb)(&error_list);
 
 	dplane_ctx_list_init(&error_list);
 
 	/* Call through to zebra main */
-	dplane_results_to_zebra(&work_list);
+	(zdplane_info.dg_results_cb)(&work_list);
 
 	dplane_ctx_list_init(&work_list);
 }

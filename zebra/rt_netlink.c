@@ -61,6 +61,7 @@
 #include "zebra/zebra_ptm.h"
 #include "zebra/zebra_mpls.h"
 #include "zebra/kernel_netlink.h"
+#include "zebra/netlink_told.h"
 #include "zebra/rt_netlink.h"
 #include "zebra/zebra_nhg.h"
 #include "zebra/zebra_mroute.h"
@@ -82,6 +83,7 @@
 #endif
 
 DEFINE_MTYPE_STATIC(LIB, NH_SRV6, "Nexthop srv6");
+DEFINE_MTYPE_STATIC(ZEBRA, NETLINK_KEPT_ROW, "Row of a kernel read");
 
 /* We capture whether the current kernel supports nexthop ids; by
  * default, we'll use them if possible. There's also a configuration
@@ -4002,9 +4004,83 @@ static struct dplane_fdb_row netlink_fdb_row(const struct ndmsg *ndm, struct rta
 	return row;
 }
 
+/* What the kernel tells of rows while some are read. Dplane pthread */
+static struct netlink_told rows_told = { .rows = INIT_HASH(rows_told.rows) };
+/* the read whose rows are handed on now, a number of netlink_told_begin() */
+static uint64_t rows_began;
+
+static bool netlink_row_address(const struct rtattr *attr, struct ipaddr *ip)
+{
+	size_t len = attr ? RTA_PAYLOAD(attr) : 0;
+
+	if (len == IPV4_MAX_BYTELEN)
+		SET_IPADDR_V4(ip);
+	else if (len == IPV6_MAX_BYTELEN)
+		SET_IPADDR_V6(ip);
+	else
+		return false;
+	memcpy(&ip->ip.addr, RTA_DATA(attr), len);
+	return true;
+}
+
+/* The key of the row that a message, or an entry of a read, is about. False: none */
+static bool netlink_row_key_of(const struct nlmsghdr *h, struct netlink_row_key *key)
+{
+	const struct ndmsg *ndm = NLMSG_DATA(h);
+	struct rtattr *tb[NDA_MAX + 1];
+
+	if (h->nlmsg_len < NLMSG_LENGTH(sizeof(*ndm)))
+		return false;
+	netlink_parse_rtattr_flags(tb, NDA_MAX, NDA_RTA(ndm),
+				   h->nlmsg_len - NLMSG_LENGTH(sizeof(*ndm)), NLA_F_NESTED);
+	*key = (struct netlink_row_key){
+		.family = ndm->ndm_family,
+		.flags = ndm->ndm_flags & (NTF_SELF | NTF_PROXY),
+		.ifindex = ndm->ndm_ifindex,
+	};
+	if (ndm->ndm_family != AF_BRIDGE)
+		return netlink_row_address(tb[NDA_DST], &key->ip);
+
+	if (!tb[NDA_LLADDR] || RTA_PAYLOAD(tb[NDA_LLADDR]) != ETH_ALEN)
+		return false;
+	memcpy(&key->mac, RTA_DATA(tb[NDA_LLADDR]), ETH_ALEN);
+	if (tb[NDA_VLAN])
+		key->vlan = *(uint16_t *)RTA_DATA(tb[NDA_VLAN]);
+	/* a bridge has one row for a MAC, whatever port it is on */
+	if (!(ndm->ndm_flags & NTF_SELF) && tb[NDA_MASTER]) {
+		key->ifindex = *(ifindex_t *)RTA_DATA(tb[NDA_MASTER]);
+		return true;
+	}
+	if (tb[NDA_SRC_VNI])
+		key->vni = *(uint32_t *)RTA_DATA(tb[NDA_SRC_VNI]);
+	/* and so has a VXLAN device for a station */
+	if (!is_zero_mac(&key->mac) && !is_mcast_mac(&key->mac))
+		return true;
+	netlink_row_address(tb[NDA_DST], &key->path.to);
+	if (tb[NDA_NH_ID])
+		key->path.group = *(uint32_t *)RTA_DATA(tb[NDA_NH_ID]);
+	if (tb[NDA_VNI])
+		key->path.vni = *(uint32_t *)RTA_DATA(tb[NDA_VNI]);
+	if (tb[NDA_IFINDEX])
+		key->path.ifindex = *(uint32_t *)RTA_DATA(tb[NDA_IFINDEX]);
+	if (tb[NDA_PORT])
+		key->path.port = *(uint16_t *)RTA_DATA(tb[NDA_PORT]);
+	return true;
+}
+
+/* The kernel has told of the row of a read since that began: this one may be older */
+static bool netlink_row_was_told(const struct nlmsghdr *h)
+{
+	struct netlink_row_key key;
+
+	/* mostly nothing was told, and a table has many rows */
+	return netlink_told_count(&rows_told) && netlink_row_key_of(h, &key) &&
+	       netlink_told_since(&rows_told, &key, rows_began);
+}
+
 /*
- * read: a row of a read, which passes the messages that wait on the listening
- * socket. vlans: the VLANs whose rows are wanted, NULL: every row.
+ * read: a row of a read. vlans: the VLANs whose rows are wanted, NULL: every
+ * row.
  */
 static int netlink_macfdb_change(struct nlmsghdr *h, int len, bool read,
 				 const struct zebra_vlan_set *vlans)
@@ -4139,7 +4215,11 @@ static int netlink_macfdb_change(struct nlmsghdr *h, int len, bool read,
 	dplane_ctx_mac_set_nhg_id(ctx, nhg_id);
 	dplane_ctx_mac_set_dp_static(ctx, dp_static);
 	dplane_ctx_mac_set_dp_watched(ctx, watched);
-	dplane_ctx_mac_set_of_read(ctx, read);
+	/*
+	 * A row that the kernel tells of is handed on in place of a read's. Where
+	 * nobody has spoken it stands for that one.
+	 */
+	dplane_ctx_mac_set_of_read(ctx, read || (local_inactive && netlink_told_reads(&rows_told)));
 	dplane_ctx_mac_set_local_inactive(ctx, local_inactive);
 	dplane_ctx_mac_set_vni(ctx, vni);
 	dplane_ctx_mac_set_is_sticky(ctx, sticky);
@@ -4154,7 +4234,7 @@ static int netlink_macfdb_table(struct nlmsghdr *h, int startup, void *arg)
 	int len;
 	struct ndmsg *ndm;
 
-	if (h->nlmsg_type != RTM_NEWNEIGH)
+	if (h->nlmsg_type != RTM_NEWNEIGH || netlink_row_was_told(h))
 		return 0;
 
 	/* Length validity. */
@@ -4168,6 +4248,29 @@ static int netlink_macfdb_table(struct nlmsghdr *h, int startup, void *arg)
 		return 0;
 
 	return netlink_macfdb_change(h, len, true, arg);
+}
+
+/* The row of a read of one, until what the kernel has told before is taken. Dplane pthread */
+PREDECL_DLIST(netlink_kept_rows);
+struct netlink_kept_row {
+	struct netlink_kept_rows_item item;
+	uint64_t began;
+	/* the entry as the kernel sent it */
+	struct nlmsghdr *h;
+};
+DECLARE_DLIST(netlink_kept_rows, struct netlink_kept_row, item);
+static struct netlink_kept_rows_head kept_rows = INIT_DLIST(kept_rows);
+
+static int netlink_row_keep(struct nlmsghdr *h, int startup, void *arg)
+{
+	struct netlink_kept_row *kept = XCALLOC(MTYPE_NETLINK_KEPT_ROW, sizeof(*kept));
+
+	/* no message is taken between the request and its answer */
+	kept->began = netlink_told_begin(&rows_told);
+	kept->h = XMALLOC(MTYPE_NETLINK_KEPT_ROW, h->nlmsg_len);
+	memcpy(kept->h, h, h->nlmsg_len);
+	netlink_kept_rows_add_tail(&kept_rows, kept);
+	return 0;
 }
 
 /* Request for MAC FDB information from the kernel */
@@ -4263,7 +4366,7 @@ static int netlink_macfdb_read_specific_mac(struct nlsock *nl,
 	 */
 	sent = netlink_request_specific_mac(nl, &rd, AF_BRIDGE, RTM_GETNEIGH, br_ifindex, mac, vid,
 					    0, 0, vlan_aware, false);
-	return netlink_read_entry(netlink_macfdb_table, nl, dp_info, &rd, sent);
+	return netlink_read_entry(netlink_row_keep, nl, dp_info, &rd, sent);
 }
 
 static int netlink_macfdb_read_mcast_for_vni(struct nlsock *nl,
@@ -4277,7 +4380,7 @@ static int netlink_macfdb_read_mcast_for_vni(struct nlsock *nl,
 	/* Get specific FDB entry for BUM handling, if any */
 	sent = netlink_request_specific_mac(nl, &rd, AF_BRIDGE, RTM_GETNEIGH, ifindex, &mac, 0,
 					    vni, NTF_SELF, false, is_vxlan);
-	return netlink_read_entry(netlink_macfdb_table, nl, dp_info, &rd, sent);
+	return netlink_read_entry(netlink_row_keep, nl, dp_info, &rd, sent);
 }
 
 void kernel_read_macfdb(struct zebra_dplane_ctx *ctx)
@@ -4551,7 +4654,7 @@ static int netlink_neigh_table(struct nlmsghdr *h, int startup, void *arg)
 	int len;
 	struct ndmsg *ndm;
 
-	if (h->nlmsg_type != RTM_NEWNEIGH)
+	if (h->nlmsg_type != RTM_NEWNEIGH || netlink_row_was_told(h))
 		return 0;
 
 	/* Length validity. */
@@ -4565,6 +4668,32 @@ static int netlink_neigh_table(struct nlmsghdr *h, int startup, void *arg)
 		return 0;
 
 	return netlink_neigh_change(h);
+}
+
+void kernel_read_rows_give(void)
+{
+	struct netlink_kept_row *kept;
+
+	while ((kept = netlink_kept_rows_pop(&kept_rows))) {
+		rows_began = kept->began;
+		/* each takes the entries of its own table */
+		netlink_macfdb_table(kept->h, 0, NULL);
+		netlink_neigh_table(kept->h, 0, NULL);
+		netlink_told_end(&rows_told);
+		XFREE(MTYPE_NETLINK_KEPT_ROW, kept->h);
+		XFREE(MTYPE_NETLINK_KEPT_ROW, kept);
+	}
+}
+
+void kernel_neighbor_written(ifindex_t ifindex, const struct ipaddr *ip)
+{
+	const struct netlink_row_key key = {
+		.family = ipaddr_family(ip),
+		.ifindex = ifindex,
+		.ip = *ip,
+	};
+
+	netlink_told_hear(&rows_told, &key);
 }
 
 /* Request for IP neighbor information from the kernel */
@@ -4689,12 +4818,19 @@ static struct netlink_table_walk *table_walk;
 /* its family, and the device it reads, 0: every one */
 static int table_walk_family;
 static ifindex_t table_walk_ifindex;
+static uint64_t table_walk_began;
 
-void netlink_table_read_told(const struct nlmsghdr *h)
+void netlink_row_told(const struct nlmsghdr *h)
 {
 	const struct ndmsg *ndm = NLMSG_DATA(h);
 	struct rtattr *tb[NDA_MAX + 1];
+	struct netlink_row_key key;
 	ifindex_t of;
+
+	/* a request for an address has no row */
+	if (netlink_told_reads(&rows_told) && h->nlmsg_type != RTM_GETNEIGH &&
+	    netlink_row_key_of(h, &key))
+		netlink_told_hear(&rows_told, &key);
 
 	if (!table_walk || h->nlmsg_type != RTM_DELNEIGH ||
 	    h->nlmsg_len < NLMSG_LENGTH(sizeof(*ndm)) ||
@@ -4715,8 +4851,10 @@ void netlink_table_read_told(const struct nlmsghdr *h)
 
 void kernel_read_table_stop(void)
 {
-	if (table_walk)
-		netlink_table_walk_end(&table_walk);
+	if (!table_walk)
+		return;
+	netlink_table_walk_end(&table_walk);
+	netlink_told_end(&rows_told);
 }
 
 bool kernel_read_table_still(bool neighbors)
@@ -4753,7 +4891,9 @@ bool kernel_read_table_turn(struct zebra_dplane_ctx *ctx, bool room)
 		table_walk_family = t.family;
 		table_walk_ifindex = t.arg;
 		table_walk = netlink_table_walk_begin(&t);
+		table_walk_began = netlink_told_begin(&rows_told);
 	}
+	rows_began = table_walk_began;
 	if (!netlink_table_walk_turn(table_walk, room, &err))
 		return false;
 	kernel_read_table_stop();
@@ -4791,7 +4931,7 @@ void kernel_read_neigh(struct zebra_dplane_ctx *ctx)
 	/* one address: a whole table is read in turns, kernel_read_table_turn() */
 	rd = netlink_read_reserved(dp_info, NETLINK_EXPECT_ONE);
 	sent = netlink_request_specific_neigh_in_vlan(nl, &rd, RTM_GETNEIGH, ip, ifindex);
-	err = netlink_read_entry(netlink_neigh_table, nl, dp_info, &rd, sent);
+	err = netlink_read_entry(netlink_row_keep, nl, dp_info, &rd, sent);
 
 	/*
 	 * The error goes up to the main pthread as it is: the dplane asks

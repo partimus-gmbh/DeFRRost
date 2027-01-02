@@ -299,7 +299,7 @@ struct zfdb_br_has {
 };
 
 struct zfdb_br_word {
-	/* a row of a read, else of a message */
+	/* a row of a read (dplane_ctx_mac_get_of_read()), else of a message */
 	bool read;
 	ifindex_t port;
 	bool is_static;

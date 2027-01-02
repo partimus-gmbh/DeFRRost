@@ -236,7 +236,7 @@ static void it_ends(void)
 struct rules {
 	bool one_dump;	  /* and a row that left is of no interest */
 	bool own_go;	  /* zebra's own writes go out during the first dump too */
-	bool rows_behind; /* words do not wait for the rows */
+	bool told_stays;  /* a row is handed on also when the kernel has told of it */
 };
 
 /* A read in one go: the kernel changes the table under it as well, zebra does not */
@@ -254,6 +254,7 @@ struct world {
 	struct word writes[CHANGES], told[CHANGES];
 	int n_writes, n_told, heard; /* own ones that wait, the kernel's words */
 	int read[KEYS];		     /* the newest row that was read, 0: none */
+	bool was_told[KEYS];
 	int zebra[KEYS];	     /* the last it was told, 0: no row */
 };
 
@@ -300,8 +301,8 @@ static void hear(struct world *w)
 
 		if (!word.value && !w->rules->one_dump)
 			netlink_walk_step(&w->walk, NETLINK_WALK_EV_ROW_WENT, 0, false);
-		if (w->rules->rows_behind)
-			w->zebra[word.key] = word.value;
+		w->was_told[word.key] = true;
+		w->zebra[word.key] = word.value;
 	}
 }
 
@@ -326,7 +327,7 @@ static void turn(struct world *w)
 		break;
 	case NETLINK_WALK_GIVE:
 		for (int key = 0; key < KEYS; key++)
-			if (w->read[key])
+			if (w->read[key] && (w->rules->told_stays || !w->was_told[key]))
 				w->zebra[key] = w->read[key];
 		netlink_walk_step(&w->walk, NETLINK_WALK_EV_GIVEN, 0, false);
 		break;
@@ -346,14 +347,11 @@ static struct seen {
 	unsigned int orders, wrong, passed_over, passed_over_alone;
 } seen;
 
-/* At the end: a word that waited is the last one of its key */
 static unsigned int look_at(struct world *w)
 {
 	unsigned int missing = 0;
 
 	hear(w);
-	for (int i = 0; !w->rules->rows_behind && i < w->n_told; i++)
-		w->zebra[w->told[i].key] = w->told[i].value;
 	for (int key = 0; key < KEYS; key++) {
 		int i = row_of(w, key);
 
@@ -418,14 +416,14 @@ static struct seen under(const struct rules *rules)
 
 static void mixes(void)
 {
-	static const struct rules in_turns, behind = { .rows_behind = true },
+	static const struct rules in_turns, stays = { .told_stays = true },
 					    own_go = { .own_go = true };
 	const struct seen turns = under(&in_turns), one_go = under(&in_one_go);
 
 	printf("of %u orders a row is passed over in %u, by a read in one go in %u\n",
 	       turns.orders, turns.passed_over, one_go.passed_over);
 	check("every mix: zebra ends with no row that the kernel has not", !turns.wrong);
-	check("every mix: with the rows behind the words it would", under(&behind).wrong);
+	check("every mix: with rows that the kernel has told of it would", under(&stays).wrong);
 	check("every mix: no row is passed over that a read in one go has",
 	      !turns.passed_over_alone);
 	check("every mix: fewer are passed over than by a read in one go",
