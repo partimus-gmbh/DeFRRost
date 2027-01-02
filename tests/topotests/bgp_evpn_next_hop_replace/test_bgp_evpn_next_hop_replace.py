@@ -14,7 +14,8 @@ the sender changes an attribute, when bgpd comes back from a restart, and
 when the L3VNI was down for so short a time that bgpd never took the route
 away. After each of them pe1's kernel has the route, the next hop as a
 neighbor and the router MAC on the VXLAN device, and a host behind pe1
-reaches one behind pe2.
+reaches one behind pe2. A static route of pe1 beside such a route, resolved
+through another one of pe2, changes nothing of this.
 
 A test that finds a tenant without its next hop, because an earlier one
 failed, has pe2 withdraw the routes and advertise them again first.
@@ -37,7 +38,14 @@ from lib.common_config import (
     required_linux_kernel_version,
     start_router_daemons,
 )
-from lib.mgmt_edit import config_loads_ok, edit_ok, edits_ok, typed_merge, vrf_xpath
+from lib.mgmt_edit import (
+    config_loads_ok,
+    edit_ok,
+    edits_ok,
+    typed_merge,
+    vrf_entry,
+    vrf_xpath,
+)
 from lib.topogen import Topogen, get_topogen
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.evpn]
@@ -214,7 +222,9 @@ def _forwarding(tenant, numbers):
     return state
 
 
-def _wanted(tenant, numbers):
+def _wanted(tenant, numbers, static=()):
+    """What _forwarding() has to say with pe2's routes of numbers in the
+    kernel, and pe1's static routes to the prefixes of static"""
     pe2 = get_topogen().gears["pe2"]
     svi = TENANTS[tenant]["svi"]
     mac = pe2.cmd_raises("cat /sys/class/net/%s/address" % svi).strip()
@@ -222,20 +232,20 @@ def _wanted(tenant, numbers):
         "routes": [_prefix(number) for number in numbers],
         "next hop": mac,
         "router MAC": [mac],
-        "reached": list(numbers),
+        "reached": list(numbers) + list(static),
     }
     if tenant == "blue":
         want["next hop on the single device"] = mac
     return want
 
 
-def _forwards(tenant, what, numbers=(2,), reads=3, count=30):
+def _forwards(tenant, what, numbers=(2,), reads=3, count=30, static=()):
     "pe1 forwards to pe2 for tenant, in reads looks one after the other"
-    want = _wanted(tenant, numbers)
+    want = _wanted(tenant, numbers, static)
     good = []
 
     def look():
-        state = _forwarding(tenant, numbers)
+        state = _forwarding(tenant, tuple(numbers) + tuple(static))
         if state != want:
             good.clear()
             return state
@@ -398,6 +408,77 @@ def test_router_mac_changes_with_three_routes(tenant):
     _forwards(tenant, "the router MAC is %s" % mac, (2, 3, 4))
     _networks((3, 4), tenant, False)
     _forwards(tenant, "one route is left")
+
+
+def _protocols(pe1, tenant, number):
+    "The protocols of zebra's routes to the prefix of number, the selected one first"
+    shown = _show(pe1, "show ip route vrf %s %s" % (tenant, _prefix(number)))
+    routes = shown.get(_prefix(number), [])
+    routes = sorted(routes, key=lambda route: not route.get("selected"))
+    return [route["protocol"] for route in routes]
+
+
+def _static(pe1, tenant, there):
+    "pe1's static route to the third prefix, over the host in the second one"
+    if there:
+        routes = [{"prefix": _prefix(3), "gateway": [{"address": "10.100.2.2"}]}]
+        content = {"frr-static:static-routes": {"route": routes}}
+        edits_ok(pe1, [typed_merge(pe1, tenant, content)])
+    else:
+        edit_ok(pe1, "delete", vrf_xpath(tenant, "/frr-static:static-routes"))
+
+
+def _second_network_only(pe2, tenant):
+    "pe2 advertises the second prefix alone, wherever a case has stopped"
+    bgp = vrf_entry(pe2, tenant).get("frr-bgp:bgp", {})
+    unicast = bgp.get("address-family", {}).get("ipv4-unicast", {})
+    there = [network["prefix"] for network in unicast.get("network", [])]
+    if _prefix(3) in there:
+        _networks((3,), tenant, False)
+    if _prefix(2) not in there:
+        _networks((2,), tenant, True)
+
+
+def _beside_a_static_route(pe1, pe2, tenant):
+    "The events of test_static_route_beside_an_evpn_route()"
+    protocols = functools.partial(_protocols, pe1, tenant, 3)
+    _expect(protocols, ["static", "bgp"], "%s, the third prefix" % tenant)
+    _forwards(tenant, "a static route beside", static=(3,))
+    mac = _rmac(tenant, 2, 0x30)
+    devices = ["br500"] if tenant == "red" else ["brs", "svi600"]
+    _at_once(pe2, ["ip link set %s address %s" % (device, mac) for device in devices])
+    _forwards(tenant, "the router MAC is %s" % mac, static=(3,))
+    _networks((3,), tenant, False)
+    _expect(protocols, ["static"], "%s, the third prefix" % tenant)
+    _forwards(tenant, "only the static route is left", static=(3,))
+    nothing = dict.fromkeys(_wanted(tenant, ()))
+    nothing.update({"routes": [], "router MAC": [], "reached": []})
+    _networks((2,), tenant, False)
+    _expect(
+        lambda: _forwarding(tenant, (2, 3)),
+        nothing,
+        "%s, the gateway's route is withdrawn" % tenant,
+    )
+
+
+@both_tenants
+def test_static_route_beside_an_evpn_route(tenant):
+    """pe1 has a static route to a prefix pe2 advertises too, over a gateway
+    in another prefix of pe2. pe2 has another router MAC, then withdraws the
+    prefix of both: the next hop keeps the new MAC address, which the route
+    to the gateway came with, and leaves with that route"""
+    pe1, pe2 = _start(tenant)
+    _networks((3,), tenant, True)
+    try:
+        _forwards(tenant, "two routes", (2, 3))
+        _static(pe1, tenant, True)
+        try:
+            _beside_a_static_route(pe1, pe2, tenant)
+        finally:
+            _static(pe1, tenant, False)
+    finally:
+        _second_network_only(pe2, tenant)
+    _forwards(tenant, "one route again")
 
 
 @both_tenants
