@@ -204,8 +204,8 @@ static void want_collect(struct import_pass *pass)
 		return;
 
 	if (type == BGP_EVPN_ES_ROUTE) {
-		es = bgp_evpn_es_find(&pass->evp.prefix.es_addr.esi);
-		if (es && bgp_evpn_is_es_local(es) && bgp_evpn_local_es_bgp(es) == pass->bgp &&
+		es = bgp_evpn_es_find(pass->bgp, &pass->evp.prefix.es_addr.esi);
+		if (es && bgp_evpn_is_es_local(es) &&
 		    scope_has(&pass->scope, EVPN_IMPORT_SEGMENT, es))
 			want_add(pass, es, EVPN_IMPORT_SEGMENT);
 		return;
@@ -234,7 +234,8 @@ static bool have_take(const struct import_pass *pass, const struct bgp_copy_link
 	have->live = !CHECK_FLAG(link->copy->flags, BGP_PATH_REMOVED);
 	if (link->kind == BGP_COPY_ES_IMPORT) {
 		place->part = EVPN_IMPORT_SEGMENT;
-		place->target = bgp_evpn_es_find(&key->prefix.es_addr.esi);
+		place->target = bgp_evpn_es_find(bgp_dest_bgp(link->copy->net),
+						 &key->prefix.es_addr.esi);
 	} else if (link->kind != BGP_COPY_EVPN_IMPORT) {
 		return false;
 	} else if (table->afi != AFI_L2VPN) {

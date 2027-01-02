@@ -54,6 +54,7 @@
 #include "bgpd/bgp_route.h"
 #include "bgpd/bgp_zebra.h"
 
+#include "tests/bgpd/test_bgp_evpn_attached.h"
 #include "tests/bgpd/test_bgp_igp_metric.h"
 #include "tests/bgpd/test_bgp_model_evpn_zebra.h"
 #include "tests/bgpd/test_bgp_model_process.h"
@@ -954,12 +955,12 @@ static void copies_end_case(void)
 		route_of(def, PE_A, 1, (struct prefix *)&ad[i], AFI_L2VPN, SAFI_EVPN, more);
 	}
 	zebra_told();
-	given("the segment", !!bgp_evpn_es_find(&remote));
+	given("the segment", !!test_evpn_segment(&remote));
 	SET_FLAG(def->flags, BGP_FLAG_VNI_DOWN);
 	unreachable(def, PE_A);
 	UNSET_FLAG(def->flags, BGP_FLAG_VNI_DOWN);
 	rows_left(&e);
-	check("the segment is gone", !bgp_evpn_es_find(&remote));
+	check("the segment is gone", !test_evpn_segment(&remote));
 	settle();
 	for (size_t i = 0; i < array_size(tags); i++)
 		withdrawn_of(def, PE_A, 1, (struct prefix *)&ad[i], AFI_L2VPN, SAFI_EVPN);
@@ -1031,12 +1032,12 @@ static void segment_case(void)
 	str2ipaddr("192.0.2.1", &own);
 	bgp_evpn_local_es_add(def, &segment, own, true, 1, false, false, 0);
 	settle();
-	given("the segment", !!bgp_evpn_es_find(&segment));
+	given("the segment", !!test_evpn_segment(&segment));
 	str2ipaddr(ORIGINATOR, &from);
 	build_evpn_type4_prefix(&evp, &segment, from);
 	/* its own ES route is in another destination */
 	owner_table_case("the table of a segment, the metric to one of two next hops changes",
-			 bgp_evpn_es_find(&segment)->route_table, &evp,
+			 test_evpn_segment(&segment)->route_table, &evp,
 			 (struct more){ .of_segment = true });
 	bgp_evpn_local_es_del(def, &segment);
 	settle();

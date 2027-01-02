@@ -370,7 +370,6 @@ static bool shows(struct bgp *bgp, const char *text)
 static void a_tenant(void)
 {
 	struct graceful_restart_info *evpn_info = &dflt.gr_info[AFI_L2VPN][SAFI_EVPN];
-	static struct bgp_evpn_info evpn;
 	static struct evpn_bd vni;
 
 	begin("a tenant follows the EVPN instance");
@@ -433,9 +432,7 @@ static void a_tenant(void)
 	wait_opens(&dflt, AFI_L2VPN, SAFI_EVPN);
 	bgp_gr_peerless_start(&red);
 	zebra_hears("in the wait", "waits/evpn@0 waits/ipv4@3 waits/ipv6@3");
-	evpn_import_init(&evpn.import);
-	dflt.evpn_info = &evpn;
-	evpn_import_ask(&evpn.import, &vni.import);
+	evpn_import_ask(&dflt.evpn_attachment->import, &vni.import);
 	/* its neighbors are done, the table itself waits for the VNI */
 	evpn_info->select_defer_over = true;
 	bgp_process_gr_deferral_complete(&dflt, AFI_L2VPN, SAFI_EVPN);
@@ -448,8 +445,6 @@ static void a_tenant(void)
 	zebra_hears("behind it", "complete/evpn@0 complete/ipv4@3 complete/ipv6@3");
 	due("the EVPN table is complete behind it", evpn_info->route_sync_tier2, true);
 	due("RED names no work", shows(&red, "openWork"), false);
-	dflt.evpn_info = NULL;
-	evpn_import_fini(&evpn.import);
 	end();
 }
 

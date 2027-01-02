@@ -5090,7 +5090,6 @@ int bgp_delete(struct bgp *bgp)
 	struct peer_connection *connection;
 	uint32_t b_ann_cnt = 0;
 	uint32_t a_ann_cnt = 0;
-	size_t waiting;
 
 	assert(bgp);
 
@@ -5108,15 +5107,11 @@ int bgp_delete(struct bgp *bgp)
 		    zebra_announce_count(&bm->zebra_announce_early_head);
 	bgp_zebra_announce_drop(bgp, NULL);
 
-	/* its bridge domains get no routes any more */
-	waiting = bgp_evpn_import_open(bgp);
-	bgp_evpn_import_stop(bgp);
-
 	if (BGP_DEBUG(zebra, ZEBRA)) {
 		a_ann_cnt = zebra_announce_count(&bm->zebra_announce_head) +
 			    zebra_announce_count(&bm->zebra_announce_early_head);
-		zlog_debug("FIFO Cleanup Count during BGP %s deletion :: Zebra Announce - before %u after %u :: bridge domains that waited for routes %zu",
-			   bgp->name_pretty, b_ann_cnt, a_ann_cnt, waiting);
+		zlog_debug("FIFO Cleanup Count during BGP %s deletion :: Zebra Announce - before %u after %u",
+			   bgp->name_pretty, b_ann_cnt, a_ann_cnt);
 	}
 
 	/* Cleanup for peer connection batching */
@@ -5281,18 +5276,6 @@ int bgp_delete(struct bgp *bgp)
 		} while (connection != NULL);
 	}
 
-	/*
-	 * Clean the route tables of the instance's segments before peer and
-	 * route teardown starts. This avoids ES-linked local MAC-IP updates
-	 * from running after clear-route/cleanup has already reaped the local
-	 * paths.
-	 *
-	 * Run for any teardown, not just daemon termination: the paths have to
-	 * be reaped for the bgp/peer refcounts to drop to zero. And for any
-	 * instance: a peer can have made segments in it before a domain left.
-	 */
-	bgp_evpn_es_cleanup_routes(bgp);
-
 	/* Free peers and peer-groups. */
 	for (ALL_LIST_ELEMENTS(bgp->group, node, next, group))
 		peer_group_delete(group);
@@ -5370,10 +5353,6 @@ int bgp_delete(struct bgp *bgp)
 		bgp_lp_release_instance_lu(bgp);
 
 	bgp_cleanup_routes(bgp);
-
-	/* Shutdown releases ESs from bgp_evpn_mh_finish() instead */
-	if (!bm->terminating)
-		bgp_evpn_es_instance_del_cleanup(bgp);
 
 	for (afi = 0; afi < AFI_MAX; ++afi) {
 		if (!bgp->vpn_policy[afi].import_redirect_rtlist)

@@ -140,7 +140,7 @@ extern void bgp_evpn_df_evi_add(struct bgp_evpn_es_evi *es_evi,
  * its EVIs: also one about an EVI that bgpd cannot serve or does not have. What
  * is said of the port stands on it, so the segment is looked at again.
  */
-extern void bgp_evpn_df_newest(const esi_t *esi, uint64_t newest);
+extern void bgp_evpn_df_newest(const struct bgp *bgp, const esi_t *esi, uint64_t newest);
 /* Another zebra is there: it names the segment with numbers of its own. */
 extern void bgp_evpn_df_zebra_ends(struct bgp_evpn_es *es);
 /* The local half of the segment ends, behind those of its EVIs. */

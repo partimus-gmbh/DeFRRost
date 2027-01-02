@@ -66,6 +66,7 @@
 #include "bgpd/bgp_table.h"
 #include "bgpd/bgp_zebra.h"
 
+#include "tests/bgpd/test_bgp_evpn_attached.h"
 #include "tests/bgpd/test_bgp_evpn_import_changes.h"
 #include "tests/bgpd/test_bgp_model_evpn_zebra.h"
 #include "tests/bgpd/test_bgp_model_process.h"
@@ -548,7 +549,7 @@ static unsigned int table_copies(struct bgp_table *table)
 
 static unsigned int segment_copies(void)
 {
-	struct bgp_evpn_es *es = bgp_evpn_es_find(&segment);
+	struct bgp_evpn_es *es = test_evpn_segment(&segment);
 
 	return es ? table_copies(es->route_table) : 0;
 }
@@ -609,7 +610,7 @@ static struct bgp_path_info *received(uint8_t type)
 /* Whether the peer at address is on the segment here with an ES route. */
 static bool segment_peer(const char *address)
 {
-	struct bgp_evpn_es *es = bgp_evpn_es_find(&segment);
+	struct bgp_evpn_es *es = test_evpn_segment(&segment);
 	struct bgp_evpn_es_vtep *peer;
 	struct listnode *node;
 	struct ipaddr vtep;

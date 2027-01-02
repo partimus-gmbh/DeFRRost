@@ -49,6 +49,7 @@
 #include "bgpd/bgp_route.h"
 #include "bgpd/bgp_zebra.h"
 
+#include "tests/bgpd/test_bgp_evpn_attached.h"
 #include "tests/bgpd/test_bgp_evpn_rt2_receive.h"
 #include "tests/bgpd/test_bgp_model_evpn_zebra.h"
 #include "tests/bgpd/test_bgp_model_process.h"
@@ -587,7 +588,7 @@ static bool route_right(struct bgp_table *table, const struct prefix_evpn *p,
 /* The routes of the segment are those of the facts. */
 static bool routes_right(bool behind_the_pass)
 {
-	struct bgp_evpn_es *es = bgp_evpn_es_find(&segment);
+	struct bgp_evpn_es *es = test_evpn_segment(&segment);
 	const bool out = now.local && now.entry && now.up && !now.bypass;
 	/* all but the ES route waits until the host takes frames from the port */
 	const bool reach = out && !now.waits;
@@ -672,7 +673,7 @@ static bool routes_right(bool behind_the_pass)
 /* This node's ES route is the selected one of its address. */
 static bool own_selected(void)
 {
-	struct bgp_evpn_es *es = bgp_evpn_es_find(&segment);
+	struct bgp_evpn_es *es = test_evpn_segment(&segment);
 	struct bgp_path_info *pi;
 	struct prefix_evpn p;
 	struct bgp_dest *dest;
@@ -700,7 +701,7 @@ static unsigned int multipath_most = 1;
 static void multipath_look(void)
 {
 	const uint32_t flags = BGP_PATH_MULTIPATH | BGP_PATH_MULTIPATH_CHG | BGP_PATH_LINK_BW_CHG;
-	struct bgp_evpn_es *es = bgp_evpn_es_find(&segment);
+	struct bgp_evpn_es *es = test_evpn_segment(&segment);
 	struct bgp_path_info *pi;
 	struct bgp_dest *dest;
 	uint32_t new;
@@ -846,7 +847,7 @@ static bool limit_goes_with_the_domain(void)
 
 	if (!runs(before, array_size(before)))
 		return false;
-	es = bgp_evpn_es_find(&segment);
+	es = test_evpn_segment(&segment);
 	given("a fragment for each EVI", es && listcount(es->es_frag_list) == EVIS);
 
 	/* the neighbor has no EVPN in an instance without the role */
@@ -856,16 +857,18 @@ static bool limit_goes_with_the_domain(void)
 	underlay = "OTHER";
 	configured();
 	given("another instance runs EVPN", model_evpn_instance() && model_evpn_instance() != base);
-	given("the segment went with the domain", !bgp_evpn_es_find(&segment));
+	given("the segment went with the domain", !test_evpn_segment(&segment));
 	now.local = now.evi[0] = now.evi[1] = false;
 
 	underlay = "default";
 	configured();
 	given("the domain is back", model_evpn_instance() == base);
+	for (int i = 0; i < EVIS; i++)
+		vni_comes(i);
 	drain();
 	if (!runs(behind, array_size(behind)))
 		return false;
-	es = bgp_evpn_es_find(&segment);
+	es = test_evpn_segment(&segment);
 	return es && listcount(es->es_evi_list) == EVIS && listcount(es->es_frag_list) == 1;
 }
 

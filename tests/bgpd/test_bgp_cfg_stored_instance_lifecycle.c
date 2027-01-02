@@ -101,6 +101,7 @@ int __wrap_bgp_delete(struct bgp *bgp)
 	if (bgp->evpn_attachment) {
 		test_evpn_detached();
 		instances_before[bgp - instances].evpn_attachment = NULL;
+		instances_before[bgp - instances].lock = bgp->lock;
 	}
 	return 0;
 }

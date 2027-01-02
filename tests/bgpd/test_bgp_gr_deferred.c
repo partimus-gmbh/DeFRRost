@@ -55,6 +55,7 @@
 #include "bgpd/bgp_route.h"
 #include "bgpd/bgp_table.h"
 
+#include "tests/bgpd/test_bgp_evpn_attached.h"
 #include "tests/bgpd/test_bgp_model_evpn_zebra.h"
 #include "tests/bgpd/test_bgp_model_process.h"
 
@@ -518,7 +519,7 @@ static void start(void)
 	}
 	str_to_esi("03:00:00:5e:00:53:00:00:00:01", &esi);
 	bgp_evpn_local_es_add(bgp, &esi, vtep, true, 32767, false, false, 0);
-	es = bgp_evpn_es_find(&esi);
+	es = test_evpn_segment(&esi);
 	given("a local segment", !!es);
 
 	str2sockunion("192.0.2.2", &su);

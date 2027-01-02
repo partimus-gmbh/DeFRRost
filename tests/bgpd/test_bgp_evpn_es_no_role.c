@@ -47,6 +47,7 @@
 #include "bgpd/bgp_table.h"
 #include "bgpd/bgp_zebra.h"
 
+#include "tests/bgpd/test_bgp_evpn_attached.h"
 #include "tests/bgpd/test_bgp_model_evpn_zebra.h"
 #include "tests/bgpd/test_bgp_model_process.h"
 
@@ -287,7 +288,7 @@ static bool event_tells(struct segment seg, enum segment_event event)
 /* bgpd has of the segment what zebra has. */
 static bool segment_is(const struct segment *seg)
 {
-	const struct bgp_evpn_es *es = bgp_evpn_es_find(&esi);
+	const struct bgp_evpn_es *es = test_evpn_segment(&esi);
 
 	if (!seg->there)
 		return !es;
@@ -390,7 +391,7 @@ static void off_cases(enum off off, bool default_bgp)
 {
 	char name[200];
 
-	given("the empty configuration", model_committed(NULL) && !bgp_evpn_es_find(&esi));
+	given("the empty configuration", model_committed(NULL) && !test_evpn_segment(&esi));
 	evpn_on(default_bgp);
 	for (unsigned int place = 0; place < array_size(place_names); place++) {
 		bool ok = true;
@@ -410,11 +411,11 @@ static void instance_ends_later(bool default_bgp)
 	const struct segment up = { .there = true, .up = true };
 	char name[200];
 
-	given("the empty configuration", model_committed(NULL) && !bgp_evpn_es_find(&esi));
+	given("the empty configuration", model_committed(NULL) && !test_evpn_segment(&esi));
 	evpn_on(default_bgp);
 	zebra_says(&up);
 	evpn_off(TRANSPORT_DISABLED, default_bgp);
-	given("the segment went with EVPN", !bgp_evpn_es_find(&esi));
+	given("the segment went with EVPN", !test_evpn_segment(&esi));
 	commit((struct config){
 		.underlay = "fabric",
 		.disabled = true,
@@ -423,7 +424,7 @@ static void instance_ends_later(bool default_bgp)
 	given("the instance of ul is gone", !instance(UL_ID));
 	snprintfrr(name, sizeof(name), "the instance ends behind EVPN, %s: its segment ends",
 		   default_bgp ? "beside a default instance" : "without a default instance");
-	check(name, !bgp_evpn_es_find(&esi));
+	check(name, !test_evpn_segment(&esi));
 
 	evpn_on(default_bgp);
 	zebra_says(&up);
@@ -437,7 +438,7 @@ static void segment_in_ul(void)
 {
 	const struct segment up = { .there = true, .up = true };
 
-	given("the empty configuration", model_committed(NULL) && !bgp_evpn_es_find(&esi));
+	given("the empty configuration", model_committed(NULL) && !test_evpn_segment(&esi));
 	commit((struct config){ .underlay = "fabric", .fabric = true, .other = true });
 	zebra_says(&up);
 	given("ul's instance has the segment",
@@ -467,7 +468,7 @@ static void moved_cases(void)
 	given("the domain is back with ul", model_evpn_instance() == instance(UL_ID));
 	given("ul2 has no instance", !instance(UL2_ID));
 	check("the domain leaves ul and comes back: the segment is gone",
-	      !bgp_evpn_es_find(&esi) && nobody_has_routes());
+	      !test_evpn_segment(&esi) && nobody_has_routes());
 	zebra_says(&up);
 	check("zebra tells the segment again: it is there with its route",
 	      segment_is(&up) && segment_routes_are(instance(UL_ID), 1));
@@ -504,7 +505,7 @@ static bool gone_behind_other_id(void)
 {
 	given("the router ID of ul has changed",
 	      instance(UL_ID)->router_id.s_addr == inet_addr("10.0.0.9"));
-	return !bgp_evpn_es_find(&esi) && nobody_has_routes();
+	return !test_evpn_segment(&esi) && nobody_has_routes();
 }
 
 /* Its routes are in ul's instance, under this router ID. */
@@ -530,7 +531,7 @@ static void router_id_without_evpn(bool default_bgp)
 	char name[200];
 	bool ok;
 
-	given("the empty configuration", model_committed(NULL) && !bgp_evpn_es_find(&esi));
+	given("the empty configuration", model_committed(NULL) && !test_evpn_segment(&esi));
 	evpn_on(default_bgp);
 	zebra_says(&up);
 	evpn_off(TRANSPORT_DISABLED, default_bgp);
@@ -658,51 +659,9 @@ static void instance_ends_without_role(void)
 	zebra_says_in(UL2_ID, &up);
 	commit(to);
 	check("three segments, two of them of the old instance: they end, the third stays",
-	      !bgp_evpn_es_find(&first) && !bgp_evpn_es_find(&last) && segment_is(&up) &&
+	      !test_evpn_segment(&first) && !test_evpn_segment(&last) && segment_is(&up) &&
 		      segment_routes_are(instance(UL2_ID), 1));
 	esi = first;
-}
-
-/*
- * The instance of the segment ends while routes of a peer hold the segment (the
- * mark is set by hand), so the struct lives on. zebra tells it in ul2 with the
- * values it had: that instance announces it.
- */
-static void segment_outlives_its_instance(void)
-{
-	const struct segment up = { .there = true, .up = true }, gone = {};
-	struct vrf *ul = vrf_lookup_by_id(UL_ID);
-	struct bgp_evpn_es *es;
-	struct bgp *old;
-
-	for (int vrf_first = 0; vrf_first < 2; vrf_first++) {
-		segment_in_ul();
-		es = bgp_evpn_es_find(&esi);
-		SET_FLAG(es->flags, BGP_EVPNES_REMOTE);
-		underlay_goes();
-		if (vrf_first) {
-			old = instance(UL_ID);
-			bgp_instance_down(old);
-			bgp_vrf_unlink(old, ul);
-		}
-		commit((struct config){ .underlay = "other", .other = true });
-		given("ul has no instance", !instance(UL_ID));
-		given("the segment is there and not local",
-		      bgp_evpn_es_find(&esi) == es && !CHECK_FLAG(es->flags, BGP_EVPNES_LOCAL));
-		check(vrf_first
-			      ? "its VRF and its instance end, a peer holds the segment: it is down"
-			      : "its instance ends, a peer holds the segment: it is down",
-		      !CHECK_FLAG(es->flags, BGP_EVPNES_OPER_UP | BGP_EVPNES_ADV_EVI) &&
-			      segment_routes_are(instance(UL2_ID), 0));
-		zebra_says_in(UL2_ID, &up);
-		check(vrf_first ? "it comes back in ul2 behind that: its route is there"
-				: "it comes back in ul2 as it was: its route is there",
-		      segment_is(&up) && segment_routes_are(instance(UL2_ID), 1));
-		UNSET_FLAG(es->flags, BGP_EVPNES_REMOTE);
-		zebra_says_in(UL2_ID, &gone);
-		given("nothing is left of the segment",
-		      segment_is(&gone) && segment_routes_are(instance(UL2_ID), 0));
-	}
 }
 
 /*
@@ -763,7 +722,7 @@ static void vrf_gone_with_zebra(bool echo_out)
 	struct bgp *bgp;
 	char name[200];
 
-	given("the empty configuration", model_committed(NULL) && !bgp_evpn_es_find(&esi));
+	given("the empty configuration", model_committed(NULL) && !test_evpn_segment(&esi));
 	evpn_on(true);
 	bgp = instance(UL_ID);
 	zebra_says(&up);
@@ -784,7 +743,7 @@ static void vrf_gone_with_zebra(bool echo_out)
 	bgp_vrf_unlink(bgp, ul);
 	snprintfrr(name, sizeof(name), "%s, the VRF ends: the segment of the zebra before goes",
 		   when);
-	check(name, !bgp_evpn_es_find(&esi));
+	check(name, !test_evpn_segment(&esi));
 	snprintfrr(name, sizeof(name), "%s, the VRF ends: nobody waits for the replay", when);
 	check(name, !replay_waited_for());
 
@@ -798,28 +757,24 @@ static void vrf_gone_with_zebra(bool echo_out)
 	      replay_waited_for());
 	given("the replay is over", bgp_model_evpn_replay_all_done(UL_ID, 1, true, replay_asked));
 	bgp_evpn_zebra_replay_done(bgp, true);
-	bgp_evpn_zebra_replay_synced(bgp, bgp->evpn_info->zebra_sync_id);
+	bgp_evpn_zebra_replay_synced(bgp, bgp->evpn_attachment->zebra_sync_id);
 	check("the replay behind that is over with its echo", !replay_waited_for());
 }
 
 /* A host's route of the peer with next hop and the segment, valid, in the EVPN table of bgp. */
-static struct bgp_path_info *host_route(struct bgp *bgp, const char *next_hop, bool proxy,
-					const char *communities)
+static struct bgp_path_info *peer_route(struct bgp *bgp, const struct prefix_evpn *evp,
+					const char *next_hop, bool proxy, const char *communities)
 {
 	struct prefix_rd rd = { .family = AF_UNSPEC, .prefixlen = 64 };
-	struct prefix_evpn evp = {};
-	struct ipaddr no_address = {};
 	struct attr attr, *interned;
 	struct bgp_path_info *pi;
 	struct bgp_dest *dest;
-	struct ethaddr mac;
 
 	str2prefix_rd("10.0.0.9:2", &rd);
-	prefix_str2mac("00:00:5e:00:53:09", &mac);
-	build_evpn_type2_prefix(&evp, 0, &mac, &no_address);
 	bgp_attr_default_set(&attr, bgp, BGP_ORIGIN_IGP);
 	bgp_attr_set_ecommunity(&attr, ecommunity_str2com(communities, 0, 1));
-	bgp_attr_set_esi(&attr, &esi);
+	if (evp->prefix.route_type == BGP_EVPN_MAC_IP_ROUTE)
+		bgp_attr_set_esi(&attr, &esi);
 	attr.nexthop.s_addr = inet_addr(next_hop);
 	attr.mp_nexthop_global_in = attr.nexthop;
 	attr.mp_nexthop_len = BGP_ATTR_NHLEN_IPV4;
@@ -828,7 +783,7 @@ static struct bgp_path_info *host_route(struct bgp *bgp, const char *next_hop, b
 	interned = bgp_attr_intern(&attr);
 	aspath_unintern(&attr.aspath);
 
-	dest = bgp_evpn_global_node_get(bgp->rib[AFI_L2VPN][SAFI_EVPN], AFI_L2VPN, SAFI_EVPN, &evp,
+	dest = bgp_evpn_global_node_get(bgp->rib[AFI_L2VPN][SAFI_EVPN], AFI_L2VPN, SAFI_EVPN, evp,
 					&rd, NULL);
 	pi = info_make(ZEBRA_ROUTE_BGP, BGP_ROUTE_NORMAL, 0, bgp->peer_self, interned, dest);
 	bgp_path_info_add(dest, pi);
@@ -836,6 +791,18 @@ static struct bgp_path_info *host_route(struct bgp *bgp, const char *next_hop, b
 	bgp_dest_unlock_node(dest);
 	bgp_evpn_import_pass(pi, EVPN_IMPORT_UPDATE, evpn_import_everywhere);
 	return pi;
+}
+
+static struct bgp_path_info *host_route(struct bgp *bgp, const char *next_hop, bool proxy,
+					const char *communities)
+{
+	struct ipaddr no_address = {};
+	struct prefix_evpn evp = {};
+	struct ethaddr mac;
+
+	prefix_str2mac("00:00:5e:00:53:09", &mac);
+	build_evpn_type2_prefix(&evp, 0, &mac, &no_address);
+	return peer_route(bgp, &evp, next_hop, proxy, communities);
 }
 
 static void host_route_goes(struct bgp_path_info *pi)
@@ -871,25 +838,25 @@ static void routes_without_evpn(bool in_default)
 	char name[200];
 
 	off.disabled = true;
-	given("the empty configuration", model_committed(NULL) && !bgp_evpn_es_find(&esi));
+	given("the empty configuration", model_committed(NULL) && !test_evpn_segment(&esi));
 	commit(on);
 	bgp = instance(in_default ? VRF_DEFAULT : UL_ID);
 	given("the instance runs EVPN", bgp && model_evpn_instance() == bgp);
 	pi = host_route(bgp, "10.0.0.9", false, "rt 65009:100");
-	given("a host of a peer makes the segment", !!bgp_evpn_es_find(&esi));
+	given("a host of a peer makes the segment", !!test_evpn_segment(&esi));
 	commit(off);
 	snprintfrr(name, sizeof(name),
 		   "%s, the VXLAN transport disabled, a host of a peer: no segment", where);
-	check(name, !bgp_evpn_es_find(&esi));
+	check(name, !test_evpn_segment(&esi));
 	bgp_evpn_import_pass(pi, EVPN_IMPORT_UPDATE, evpn_import_everywhere);
 	snprintfrr(name, sizeof(name), "%s, the host comes again meanwhile: no segment", where);
-	check(name, !bgp_evpn_es_find(&esi));
+	check(name, !test_evpn_segment(&esi));
 	commit(on);
 	snprintfrr(name, sizeof(name), "%s, the transport enabled: the host has its segment",
 		   where);
-	check(name, !!bgp_evpn_es_find(&esi));
+	check(name, !!test_evpn_segment(&esi));
 	host_route_goes(pi);
-	given("nothing is left of the segment", !bgp_evpn_es_find(&esi));
+	given("nothing is left of the segment", !test_evpn_segment(&esi));
 }
 
 /* A setting that goes with EVPN lets routes in again that it kept out. */
@@ -898,15 +865,15 @@ static void site_goes_with_evpn(void)
 	struct config with_site = { .underlay = "fabric", .fabric = true, .site = true };
 	struct bgp_path_info *pi;
 
-	given("the empty configuration", model_committed(NULL) && !bgp_evpn_es_find(&esi));
+	given("the empty configuration", model_committed(NULL) && !test_evpn_segment(&esi));
 	commit(with_site);
 	pi = host_route(instance(UL_ID), "10.0.0.9", false, "rt 65009:100 soo 65000:55");
 	with_site.disabled = true;
 	commit(with_site);
 	check("the transport and with it the site of origin goes: no segment",
-	      !bgp_evpn_es_find(&esi));
+	      !test_evpn_segment(&esi));
 	host_route_goes(pi);
-	given("nothing is left of the segment", !bgp_evpn_es_find(&esi));
+	given("nothing is left of the segment", !test_evpn_segment(&esi));
 }
 
 /*
@@ -924,7 +891,7 @@ static void routes_ahead_of_evpn(bool default_bgp)
 	struct bgp *ul;
 	char name[200];
 
-	given("the empty configuration", model_committed(NULL) && !bgp_evpn_es_find(&esi));
+	given("the empty configuration", model_committed(NULL) && !test_evpn_segment(&esi));
 	evpn_off(TRANSPORT_DISABLED, default_bgp);
 	ul = instance(UL_ID);
 	proxy = host_route(ul, "10.0.0.8", true, "rt 65009:100");
@@ -955,7 +922,66 @@ static void routes_ahead_of_evpn(bool default_bgp)
 	zebra_says(&gone);
 	host_route_goes(proxy);
 	host_route_goes(plain);
-	given("nothing is left of the segment", !bgp_evpn_es_find(&esi));
+	given("nothing is left of the segment", !test_evpn_segment(&esi));
+}
+
+/* What the segment has of its peers: n nodes, each by its ES route. */
+static bool segment_peers_are(unsigned int n)
+{
+	const struct bgp_evpn_es *es = test_evpn_segment(&esi);
+	const struct bgp_evpn_es_vtep *es_vtep;
+	const struct listnode *node;
+
+	if (!es)
+		return n == 0;
+	for (ALL_LIST_ELEMENTS_RO(es->es_vtep_list, node, es_vtep))
+		if (!CHECK_FLAG(es_vtep->flags, BGP_EVPNES_VTEP_ESR))
+			return false;
+	return listcount(es->es_vtep_list) == n;
+}
+
+/*
+ * A peer sends its ES route while the VXLAN transport is disabled, and never again.
+ * The route makes no segment: each time that zebra tells ours the peer is on it.
+ */
+static void es_route_ahead_of_evpn(bool default_bgp)
+{
+	const struct segment up = { .there = true, .up = true }, gone = {};
+	const char *beside = default_bgp ? "beside a default instance"
+					 : "without a default instance";
+	struct bgp_path_info *route;
+	struct prefix_evpn evp = {};
+	struct ipaddr originator;
+	char name[200];
+	bool ok;
+
+	given("the empty configuration", model_committed(NULL) && !test_evpn_segment(&esi));
+	evpn_off(TRANSPORT_DISABLED, default_bgp);
+	str2ipaddr("10.0.0.9", &originator);
+	build_evpn_type4_prefix(&evp, &esi, originator);
+	route = peer_route(instance(UL_ID), &evp, "10.0.0.9", false, "rt 65009:100");
+	ok = !test_evpn_segment(&esi);
+	evpn_on(default_bgp);
+	ok &= !test_evpn_segment(&esi);
+	zebra_says(&up);
+	snprintfrr(name, sizeof(name), "an ES route ahead of EVPN, %s: its node is on the segment",
+		   beside);
+	check(name, ok && segment_peers_are(1));
+
+	evpn_off(TRANSPORT_DISABLED, default_bgp);
+	ok = !test_evpn_segment(&esi);
+	evpn_on(default_bgp);
+	zebra_says(&up);
+	snprintfrr(name, sizeof(name), "EVPN goes and comes, %s: the node is on the segment again",
+		   beside);
+	check(name, ok && segment_peers_are(1));
+
+	host_route_goes(route);
+	snprintfrr(name, sizeof(name), "the ES route goes, %s: nobody else is on the segment",
+		   beside);
+	check(name, segment_peers_are(0));
+	zebra_says(&gone);
+	given("nothing is left of the segment", !test_evpn_segment(&esi));
 }
 
 /*
@@ -971,7 +997,7 @@ static void routes_by_who_takes_them(const char *which, const char *communities)
 	struct bgp *ul;
 	char name[200];
 
-	given("the empty configuration", model_committed(NULL) && !bgp_evpn_es_find(&esi));
+	given("the empty configuration", model_committed(NULL) && !test_evpn_segment(&esi));
 	commit((struct config){ .underlay = "fabric", .fabric = true, .site = true });
 	ul = instance(UL_ID);
 	given("the instance of ul runs EVPN", ul && model_evpn_instance() == ul);
@@ -988,7 +1014,7 @@ static void routes_by_who_takes_them(const char *which, const char *communities)
 	zebra_says(&gone);
 	host_route_goes(proxy);
 	host_route_goes(plain);
-	given("nothing is left of the segment", !bgp_evpn_es_find(&esi));
+	given("nothing is left of the segment", !test_evpn_segment(&esi));
 }
 
 int main(int argc, char **argv)
@@ -1011,7 +1037,6 @@ int main(int argc, char **argv)
 	router_id_without_evpn(false);
 	router_id_behind_a_move();
 	instance_ends_without_role();
-	segment_outlives_its_instance();
 	message_is_taken_whole();
 	vrf_gone_with_zebra(false);
 	vrf_gone_with_zebra(true);
@@ -1020,6 +1045,8 @@ int main(int argc, char **argv)
 	site_goes_with_evpn();
 	routes_ahead_of_evpn(true);
 	routes_ahead_of_evpn(false);
+	es_route_ahead_of_evpn(true);
+	es_route_ahead_of_evpn(false);
 	routes_by_who_takes_them("of another site", "rt 65009:100");
 	routes_by_who_takes_them("of the own site", "rt 65009:100 soo 65000:55");
 	routes_by_who_takes_them("without a route target", "soo 65000:56");
@@ -1031,7 +1058,11 @@ int main(int argc, char **argv)
 	      segment_is(&up) && segment_routes_are(instance(UL2_ID), 1));
 	printf("end.\n");
 	bm->terminating = true;
+	bgp_model_evpn_terminate();
+	check("bgpd ends with a segment whose route is there: it goes with the domain",
+	      !test_evpn_segment(&esi) && instance(UL2_ID) &&
+		      segment_routes_are(instance(UL2_ID), 0));
 	model_process_shutdown();
-	check("bgpd ends with a segment whose route is there: it comes to its end", true);
+	check("and bgpd comes to its end", true);
 	return failed;
 }

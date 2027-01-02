@@ -85,6 +85,7 @@
 #include "bgpd/bgp_table.h"
 #include "bgpd/bgp_zebra.h"
 
+#include "tests/bgpd/test_bgp_evpn_attached.h"
 #include "tests/bgpd/test_bgp_evpn_rt2_receive.h"
 #include "tests/bgpd/test_bgp_model_evpn_zebra.h"
 #include "tests/bgpd/test_bgp_model_process.h"
@@ -1222,7 +1223,7 @@ static void own_site_set(uint8_t to)
 static void no_groups_set(uint8_t to)
 {
 	now.no_groups = to;
-	bgp_evpn_mh_use_l3nhg_change(!to);
+	bgp_evpn_mh_use_l3nhg_change(base->evpn_attachment, !to);
 }
 
 static void mac_local_set(uint8_t to)
@@ -1404,7 +1405,7 @@ static void ended_set(uint8_t to)
 	}
 	if (now.one_tenant)
 		import_rt_set(blue, true);
-	now.own_site = now.own_site && base->evpn_info->soo;
+	now.own_site = now.own_site && bgp_evpn_settings_of(base)->soo;
 	for (size_t i = KINDS; i-- > 0;)
 		if (now.there[i] && !now.stale[i])
 			receive(i);
@@ -1495,7 +1496,7 @@ static void evpn_ended_check(void)
 	if (listcount(bgp_mh_info->pend_nh_list) || bgp_mh_info->t_nh_settle)
 		fail("  without EVPN: a choice of a router MAC is pending");
 	for (size_t i = 0; i < array_size(segments); i++) {
-		es = bgp_evpn_es_find(segments[i]);
+		es = test_evpn_segment(segments[i]);
 		if (es && (listcount(es->es_vrf_list) || listcount(es->es_evi_list)))
 			fail("  without EVPN: a segment is in a tenant or a bridge domain");
 	}
@@ -1521,6 +1522,9 @@ static void evpn_again(void)
 	char tree[1024];
 
 	no_vrf_set(false);
+	/* made by this program alone, no object ends it */
+	if (!ended && red->l3vni == OTHER_L3VNI)
+		bgp_evpn_local_l3vni_del_bgp(red, OTHER_L3VNI);
 	snprintfrr(tree, sizeof(tree),
 		   "{\"frr-vrf:vrf\":[{"
 		   "\"name\":\"default\",\"type\":\"underlay\",\"frr-bgp:bgp\":{"
@@ -1539,7 +1543,7 @@ static void evpn_again(void)
 	/* the whole tree, with its settings, and RED's L3VNI */
 	now.ended = !ended;
 	ended_set(ended);
-	now.no_groups = !bgp_mh_info->host_routes_use_l3nhg;
+	now.no_groups = !bgp_evpn_settings_of(base)->host_routes_use_l3nhg;
 	now.own_tunnel = !now.own_tunnel;
 	own_tunnel_set(!now.own_tunnel);
 	local_segment_message();
@@ -1847,7 +1851,7 @@ static uint32_t linked_paths(void)
 	uint32_t n = 0;
 
 	for (size_t i = 0; !some_left_out() && i < array_size(segments); i++) {
-		es = bgp_evpn_es_find(segments[i]);
+		es = test_evpn_segment(segments[i]);
 		if (es)
 			n += listcount(es->macip_global_path_list) +
 			     listcount(es->macip_evi_path_list);
@@ -2588,7 +2592,7 @@ static void process_start(void)
 	SET_FLAG(from->af_flags[AFI_L2VPN][SAFI_EVPN], PEER_FLAG_SOFT_RECONFIG);
 
 	/* off by default */
-	bgp_evpn_mh_use_l3nhg_change(true);
+	bgp_evpn_mh_use_l3nhg_change(base->evpn_attachment, true);
 	now.own_tunnel = true;
 	own_tunnel_set(false);
 	local_segment_message();

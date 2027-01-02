@@ -37,6 +37,8 @@
 #include "bgpd/bgp_evpn_private.h"
 #include "bgpd/bgp_route.h"
 
+#include "tests/bgpd/test_bgp_evpn_attached.h"
+
 #define BDS   2
 #define NODES 3
 
@@ -66,6 +68,9 @@ static struct truth {
 
 /* bgpd's objects for them, and what its hearers have. */
 static struct evpn_bd *bds[BDS];
+/* the domain of all of them runs over it, and none of their tables has a route */
+static struct bgp over;
+static struct bgp_table no_routes = { .bgp = &over };
 static struct evpn_es_word zebra[BDS], hosts[BDS];
 
 /* The seams of the turn. */
@@ -178,7 +183,7 @@ static const struct bgp_evpn_es_words_ops seams = {
 
 static struct bgp_evpn_es *segment(bool make)
 {
-	struct bgp_evpn_es *es = bgp_evpn_es_find(&esi);
+	struct bgp_evpn_es *es = test_evpn_segment(&esi);
 
 	if (es || !make)
 		return es;
@@ -186,7 +191,7 @@ static struct bgp_evpn_es *segment(bool make)
 	es->esi = esi;
 	es->es_vtep_list = list_new();
 	es->es_evi_list = list_new();
-	RB_INSERT(bgp_es_rb_head, &bgp_mh_info->es_rb_tree, es);
+	RB_INSERT(bgp_es_rb_head, &over.evpn_attachment->es_rb_tree, es);
 	return es;
 }
 
@@ -284,7 +289,7 @@ static void node_write(size_t b, size_t n)
 	if (listcount(es->es_evi_list))
 		return;
 	bgp_evpn_es_word_segment_ends(es);
-	RB_REMOVE(bgp_es_rb_head, &bgp_mh_info->es_rb_tree, es);
+	RB_REMOVE(bgp_es_rb_head, &over.evpn_attachment->es_rb_tree, es);
 	list_delete(&es->es_vtep_list);
 	list_delete(&es->es_evi_list);
 	XFREE(MTYPE_TMP, es);
@@ -295,6 +300,7 @@ static void bd_write(size_t b)
 	if (truth.bd[b] && !bds[b]) {
 		bds[b] = XCALLOC(MTYPE_TMP, sizeof(*bds[b]));
 		bds[b]->vni = 100 * (b + 1);
+		bds[b]->mac_table = &no_routes;
 		RB_INIT(bgp_es_evi_rb_head, &bds[b]->es_evi_rb_tree);
 		bgp_evpn_es_words_bd_init(bds[b]);
 	}
@@ -573,16 +579,6 @@ static void setters_check(void)
 
 /* The show. */
 
-static unsigned int shown_key(const void *vpn)
-{
-	return ((const struct evpn_bd *)vpn)->vni;
-}
-
-static bool shown_same(const void *a, const void *b)
-{
-	return shown_key(a) == shown_key(b);
-}
-
 /* The show of the first bridge domain says so of its one segment. */
 static bool shown(bool json, const char *says)
 {
@@ -603,19 +599,17 @@ static bool shown(bool json, const char *says)
 
 static void show_check(void)
 {
-	static struct bgp bgp;
 	struct truth to = { .bd = { true, true }, .single = true };
 	bool ok;
 
-	bgp.evpn_bd_hash = hash_create(shown_key, shown_same, "Shown VNIs");
 	to.says[0][0] = to.says[0][1] = PRIMARY;
 	to.says[1][0] = to.says[1][1] = PRIMARY;
 	truth_set(&to);
-	hash_get(bgp.evpn_bd_hash, bds[0], hash_alloc_intern);
-	/* the default instance, which the shows read without a domain */
-	bgp.inst_type = BGP_INSTANCE_TYPE_DEFAULT;
+	hash_get(over.evpn_attachment->bds, bds[0], hash_alloc_intern);
+	/* the default instance, which the shows read where the domain names no other */
+	over.inst_type = BGP_INSTANCE_TYPE_DEFAULT;
 	bm->bgp = list_new();
-	listnode_add(bm->bgp, &bgp);
+	listnode_add(bm->bgp, &over);
 	check("shown: the lowest of two that say they are primary",
 	      shown(true, "\"reason\":\"lowest-primary\"") &&
 		      shown(false, "192.0.2.11 (lowest of 2 that say they are primary)"));
@@ -652,7 +646,7 @@ static void show_check(void)
 	      ok && shown(true, "\"reason\":\"primary\""));
 
 	list_delete(&bm->bgp);
-	hash_clean_and_free(&bgp.evpn_bd_hash, NULL);
+	hash_release(over.evpn_attachment->bds, bds[0]);
 }
 
 static void slices_check(void)
@@ -726,6 +720,7 @@ int main(void)
 
 	bm = &master;
 	bgp_evpn_mh_init();
+	test_evpn_attached(&over);
 	for (size_t n = 0; n < NODES; n++) {
 		nodes[n].ipa_type = IPADDR_V4;
 		nodes[n].ipaddr_v4.s_addr = htonl(0xc000020b + n);
@@ -739,5 +734,6 @@ int main(void)
 	sources_check();
 	truth_set(&nothing);
 	check("everything ends", !bgp_evpn_es_words_wait() && !segment(false));
+	test_evpn_detached();
 	return failed;
 }

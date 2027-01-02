@@ -4109,7 +4109,7 @@ static int bgp_zebra_process_local_es_evi(ZAPI_CALLBACK_ARGS)
 		return -1;
 	}
 	/* in front of each return: zebra waits for a word with it whatever becomes of the EVI */
-	bgp_evpn_df_newest(&esi, newest);
+	bgp_evpn_df_newest(bgp, &esi, newest);
 	closed = cmd == ZEBRA_LOCAL_ES_EVI_DEL && zapi_evpn_es_evi_closed_decode(s);
 
 	if (BGP_DEBUG(zebra, ZEBRA))
