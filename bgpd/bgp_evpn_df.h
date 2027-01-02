@@ -17,7 +17,9 @@
 #define _FRR_BGP_EVPN_DF_H
 
 #include "lib/evpn_df_election.h"
+#include "lib/evpn_df_own.h"
 #include "lib/json.h"
+#include "lib/typesafe.h"
 
 struct attr;
 struct bgp_evpn_es;
@@ -26,6 +28,8 @@ struct evpn_bd;
 struct prefix_evpn;
 struct vty;
 struct zapi_evpn_es_evi;
+
+PREDECL_DLIST(bgp_evpn_df_marks);
 
 /* EVIs for which the lowest preference forwards, both ends among them */
 struct bgp_evpn_df_range {
@@ -40,6 +44,8 @@ struct bgp_evpn_df_conf {
 	uint16_t pref;
 	/* the Ethernet A-D routes are to decide who counts for an EVI (AC-DF) */
 	bool ac_influenced;
+	/* whoever comes back leaves the role to the node in charge (lib/evpn_df_own.h) */
+	bool non_revertive;
 	/* darr, in the order of their starts, no two overlap */
 	struct bgp_evpn_df_range *ranges;
 };
@@ -56,8 +62,17 @@ extern const struct bgp_evpn_df_conf *bgp_evpn_df_conf_find(const esi_t *esi);
 #define BGP_EVPN_DF_NAME_LEN 16
 extern const char *bgp_evpn_df_alg_name(uint8_t alg, char buf[BGP_EVPN_DF_NAME_LEN]);
 
-/* What this node's ES route says under conf. */
-extern struct evpn_df_say bgp_evpn_df_conf_say(const struct bgp_evpn_df_conf *conf);
+/* What this node's ES route says. */
+extern struct evpn_df_say bgp_evpn_df_own_say(const struct bgp_evpn_es *es);
+/*
+ * What it says is not decided: this node is away and does not know yet whether another
+ * one is in charge. The route waits for the step of the pass.
+ */
+extern bool bgp_evpn_df_own_waits(const struct bgp_evpn_es *es);
+/* From the settle alone: the route goes out, may not be out, or waits for the step. */
+extern void bgp_evpn_df_own_out(struct bgp_evpn_es *es);
+extern void bgp_evpn_df_own_away(struct bgp_evpn_es *es);
+extern void bgp_evpn_df_own_ask(struct bgp_evpn_es *es);
 /* What an ES route with attr says. One without the community, or with several, says nothing. */
 extern struct evpn_df_say bgp_evpn_df_attr_say(const struct attr *attr);
 
@@ -98,6 +113,10 @@ extern void bgp_evpn_df_evi_add(struct bgp_evpn_es_evi *es_evi,
 				const struct zapi_evpn_es_evi *told, bool known);
 /* The local half of the segment ends, behind those of its EVIs. */
 extern void bgp_evpn_df_es_end(struct bgp_evpn_es *es);
+/* The memory of a segment, or of an EVI of one, local or not. */
+extern void bgp_evpn_df_es_new(struct bgp_evpn_es *es);
+extern void bgp_evpn_df_es_free(struct bgp_evpn_es *es);
+extern void bgp_evpn_df_evi_free(struct bgp_evpn_es_evi *es_evi);
 
 /* The local half of the EVI ends: so does what zebra was told of it. */
 extern void bgp_evpn_df_evi_end(struct bgp_evpn_es_evi *es_evi);
@@ -115,9 +134,16 @@ extern void bgp_evpn_df_route_look(struct evpn_bd *vpn, const struct prefix_evpn
 extern void bgp_evpn_df_bd_mark(struct evpn_bd *vpn);
 /* A session came up or went down, or gave its End-of-RIB: whether all neighbors told all. */
 extern void bgp_evpn_df_neighbors_look(void);
+/*
+ * Which neighbors have EVPN is another one: one is there or gone, or its family or its
+ * shutdown was set. All of a commit in one look, behind it.
+ */
+extern void bgp_evpn_df_neighbors_ask(void);
+/* The EVPN instance is another one, and nothing was heard in it yet. */
+extern void bgp_evpn_df_instance_moved(void);
 /* bgp has another time for which zebra keeps what its bgpd said. */
 extern void bgp_evpn_df_keep_say(const struct bgp *bgp);
-/* What held a word back is over. The segment kept its mark. */
+/* What held words back is over: the pass looks again at the EVIs that wait. */
 extern void bgp_evpn_df_ask(void);
 /* waits: the table of L2VPN EVPN still does, after a restart (bgp_gr_table_waits()) */
 extern void bgp_evpn_df_table_look(bool waits);

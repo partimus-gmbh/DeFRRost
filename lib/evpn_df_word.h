@@ -257,6 +257,11 @@ struct evpn_df_tell_facts {
 	bool other;
 	/* there is none: the neighbors have told all they have, and the segment is all-active */
 	bool sure;
+	/*
+	 * This node's ES route could be out, and waits until it is known who is in charge
+	 * (lib/evpn_df_own.h). So this node is not elected
+	 */
+	bool returns;
 };
 
 /*
@@ -264,6 +269,10 @@ struct evpn_df_tell_facts {
  *
  * A kept word opened the EVI for a node that was alone. Once another one is known it is
  * closed until this node has had its wait, as one that starts.
+ *
+ * A node that returns to a segment where it knows nobody is EVPN_DF_WORD_FORWARDER for a
+ * life that had a held word: bgpd restarted gracefully, and nobody else would forward. It
+ * is not EVPN_DF_WORD_ALONE before its route is out, for the others do not see it.
  */
 extern enum evpn_df_word evpn_df_due(const struct evpn_df_teller *teller,
 				     const struct evpn_df_tell_facts *facts, bool forwarder);

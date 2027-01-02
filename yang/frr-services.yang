@@ -1423,6 +1423,20 @@ module frr-services {
              per EVI, or was told that the others send none, does not say
              it.";
         }
+        leaf non-revertive {
+          type boolean;
+          default "false";
+          must ". = 'false' or ../algorithm = 'preference'"
+             + " or ../algorithm = 'lowest-preference'" {
+            error-message
+              "non-revertive needs an algorithm with a preference";
+          }
+          description
+            "A node that comes back to the segment takes over the preference
+             of the node that is in charge meanwhile, and leaves it the role
+             (Don't Preempt, RFC 9785). It says its own again once that one
+             is gone. All nodes of the segment need it.";
+        }
         list evi-range {
           key "start";
           must "../algorithm = 'preference'" {

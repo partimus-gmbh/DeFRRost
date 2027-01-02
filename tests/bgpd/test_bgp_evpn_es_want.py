@@ -29,5 +29,7 @@ for step in [
     "the ES route at a change of the preference",
     "the withdrawal of an EVI that leaves",
     "the wait for all new fragments at another limit",
+    "the note that the ES route went",
+    "the note that the ES route went out undecided",
 ]:
     TestBgpEvpnEsWant.okfail("found when left out: " + step)

@@ -59,6 +59,7 @@
 #include "bgpd/bgp_mplsvpn.h"
 #include "bgpd/bgp_revalidate.h"
 #include "bgpd/bgp_evpn.h"
+#include "bgpd/bgp_evpn_df.h"
 #include "bgpd/bgp_advertise.h"
 #include "bgpd/bgp_network.h"
 #include "mgmt_be_client.h"
@@ -3439,6 +3440,7 @@ static int peer_activate_af(struct peer *peer, afi_t afi, safi_t safi)
 
 	active = peer_active(peer->connection);
 	peer->afc[afi][safi] = 1;
+	bgp_evpn_df_neighbors_ask();
 	bgp_gr_peer_expect_family(peer, afi, safi);
 
 	if (peer->group)
@@ -3644,6 +3646,7 @@ static bool non_peergroup_deactivate_af(struct peer *peer, afi_t afi,
 
 	/* De-activate the address family configuration. */
 	peer->afc[afi][safi] = 0;
+	bgp_evpn_df_neighbors_ask();
 
 	if (peer_af_delete(peer, afi, safi) != 0) {
 		flog_err(EC_BGP_PEER_DELETE,
@@ -3881,6 +3884,7 @@ int peer_delete(struct peer *peer)
 		 * it's in there or not.
 		 */
 		list_delete_node(bgp->peer, pn);
+		bgp_evpn_df_neighbors_ask();
 		if (peer_in_conf_if_hash(peer) && hash_lookup(bgp->conf_if_hash, peer) == peer)
 			hash_release(bgp->conf_if_hash, peer);
 		bgp_connection_hash_del(peer->connection);
@@ -4436,6 +4440,8 @@ int peer_group_bind(struct bgp *bgp, union sockunion *su, struct peer *peer,
 			bgp_timer_set(peer->connection);
 	}
 
+	/* the families of the group are the neighbor's */
+	bgp_evpn_df_neighbors_ask();
 	return 0;
 }
 
@@ -4867,6 +4873,8 @@ void bgp_set_evpn(struct bgp *bgp)
 
 	if (was)
 		bgp_evpn_mh_config_reset();
+
+	bgp_evpn_df_instance_moved();
 
 	/* the IP prefix routes of each tenant move to the table of bgp, or go without one */
 	for (ALL_LIST_ELEMENTS_RO(bm->bgp, node, tenant))
@@ -6282,6 +6290,7 @@ static void peer_flag_modify_action(struct peer *peer, uint64_t flag)
 	}
 
 	if (flag == PEER_FLAG_SHUTDOWN) {
+		bgp_evpn_df_neighbors_ask();
 		if (CHECK_FLAG(peer->flags, flag)) {
 			if (CHECK_FLAG(peer->sflags, PEER_STATUS_NSF_WAIT))
 				peer_nsf_stop(peer);

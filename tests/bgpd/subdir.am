@@ -2656,6 +2656,16 @@ tests_bgpd_test_bgp_evpn_df_tell_LDADD = $(BGP_TEST_LDADD)
 tests_bgpd_test_bgp_evpn_df_tell_SOURCES = tests/bgpd/test_bgp_evpn_df_tell.c
 EXTRA_DIST += tests/bgpd/test_bgp_evpn_df_tell.py
 
+# when the first routes of the EVPN neighbors are in, through every sequence of events
+if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_evpn_first_routes
+endif
+tests_bgpd_test_bgp_evpn_first_routes_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_evpn_first_routes_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_evpn_first_routes_LDADD = $(BGP_TEST_LDADD)
+tests_bgpd_test_bgp_evpn_first_routes_SOURCES = tests/bgpd/test_bgp_evpn_first_routes.c
+EXTRA_DIST += tests/bgpd/test_bgp_evpn_first_routes.py
+
 # which routes of its own a node has out for a local Ethernet segment, over all
 # facts and through every event in every state
 if BGPD
@@ -2742,6 +2752,7 @@ tests_bgpd_test_bgp_evpn_es_elect_LDFLAGS = $(AM_LDFLAGS) \
 	-Wl,--wrap=bgp_zebra_evpn_connected \
 	-Wl,--wrap=bgp_zebra_evpn_replay_request \
 	-Wl,--wrap=bgp_find_or_add_nexthop \
+	-Wl,--wrap=evpn_df_wait_rest \
 	-Wl,--wrap=zclient_send_message \
 	# end
 tests_bgpd_test_bgp_evpn_es_elect_SOURCES = \

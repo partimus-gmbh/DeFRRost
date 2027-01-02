@@ -42,6 +42,7 @@
 #include "bgpd/bgp_attr.h"
 #include "bgpd/bgp_ecommunity.h"
 #include "bgpd/bgp_evpn.h"
+#include "bgpd/bgp_evpn_first_routes.h"
 #include "bgpd/bgp_evpn_mh.h"
 #include "bgpd/bgp_evpn_private.h"
 #include "bgpd/bgp_model_evpn.h"
@@ -61,6 +62,17 @@
 /* other nodes of the segment, by the originator addresses of their ES routes */
 #define ABOVE "192.0.2.9"
 #define OTHER "192.0.2.7"
+
+/* How many EVIs the passes looked at: each is asked for the rest of its wait. */
+static unsigned int evis_looked_at;
+unsigned int __real_evpn_df_wait_rest(const struct evpn_df_timer *wait, uint64_t now);
+unsigned int __wrap_evpn_df_wait_rest(const struct evpn_df_timer *wait, uint64_t now);
+
+unsigned int __wrap_evpn_df_wait_rest(const struct evpn_df_timer *wait, uint64_t now)
+{
+	evis_looked_at++;
+	return __real_evpn_df_wait_rest(wait, now);
+}
 
 static struct bgp *base;
 static void neighbor_told(bool all);
@@ -226,10 +238,15 @@ static uint32_t evi[EVIS];
 static char beside[512];
 /* the second bridge domain is not in the configuration */
 static bool one_domain;
+/* more entries behind the neighbor */
+static const char *neighbors = "";
+#define DOWN(admin, family)                                                                       \
+	",{\"address\":\"192.0.2.33\",\"remote-as\":65001,\"admin-state\":\"" admin               \
+	"\",\"address-family\":{\"l2vpn-evpn\":{\"admin-state\":\"" family "\"}}}"
 
 static bool configured(const char *is)
 {
-	char bd[EVIS][256], number[32], entry[1024] = "", json[3072];
+	char bd[EVIS][256], number[32], entry[1024] = "", json[4096];
 
 	df = is;
 	for (int i = 0; i < EVIS; i++) {
@@ -248,8 +265,8 @@ static bool configured(const char *is)
 	snprintfrr(json, sizeof(json),
 		   "{\"frr-services:services\":{\"domain\":[{\"name\":\"dc\",\"underlay-vrf\":\"default\",\"transport\":{\"vxlan\":{}}}],\"vpls\":[%s%s%s]%s},\"frr-vrf:vrf\":[{\"name\":\"default\",\"type\":\"underlay\",\"frr-bgp:bgp\":{\"autonomous-system\":65001,\"router-id\":\"" US
 		   "\",\"neighbor\":[{\"address\":\"" NEIGHBOR
-		   "\",\"remote-as\":65001,\"admin-state\":\"disable\",\"address-family\":{\"l2vpn-evpn\":{\"admin-state\":\"enable\"}}}]}},{\"name\":\"RED\",\"type\":\"tenant\"}]}",
-		   bd[0], one_domain ? "" : ",", one_domain ? "" : bd[1], entry);
+		   "\",\"remote-as\":65001,\"admin-state\":\"disable\",\"address-family\":{\"l2vpn-evpn\":{\"admin-state\":\"enable\"}}}%s]}},{\"name\":\"RED\",\"type\":\"tenant\"}]}",
+		   bd[0], one_domain ? "" : ",", one_domain ? "" : bd[1], entry, neighbors);
 	if (!model_committed(json)) {
 		printf("refused: %s\n", model_refusal());
 		return false;
@@ -795,6 +812,26 @@ static bool a_bit_differs(void)
 	return SHOWN("mismatch", ABOVE, "AC-DF") && told(1, ABOVE, "AC-DF");
 }
 
+/*
+ * D differs between nodes that all have the setting: one that took over a preference
+ * does not say it. Only the node without the setting knows that it lacks it.
+ */
+static bool do_not_preempt_differs(void)
+{
+	bool right = configured("\"non-revertive\":true");
+
+	node_says(ABOVE, &(struct says){ .alg = 2, .pref = 7 }, 1, false);
+	right &= told(0, NULL, NULL);
+	/* the show has it in words all the same */
+	right &= shown("election",
+		       (const char *const[]){ "\"dontPreemptNotFrom\":[\"" ABOVE "\"]", NULL });
+	right &= configured("") && told(0, NULL, NULL);
+	node_says(ABOVE, &(struct says){ .alg = 2, .caps = DP, .pref = 7 }, 1, false);
+	right &= shown("election",
+		       (const char *const[]){ "\"dontPreemptFrom\":[\"" ABOVE "\"]", NULL });
+	return right && SHOWN("mismatch", ABOVE, "DP") && told(1, ABOVE, "DP");
+}
+
 static bool an_unknown_bit_differs(void)
 {
 	node_says(ABOVE, &(struct says){ .alg = 2, .caps = 0x0101, .pref = 7 }, 1, false);
@@ -1070,6 +1107,25 @@ static void segment_comes(bool held)
 	zebra_names_evi(0, 6, older);
 	zebra_names_evi(1, 7, older);
 	settled();
+}
+
+/* A node that is back had the time to hear from the others, without the timer: not. */
+static bool time_since_back(void)
+{
+	struct bgp_evpn_es *es = bgp_evpn_es_find(&segment);
+	struct event over = { .arg = es };
+	void (*func)(struct event *event);
+
+	if (!es->t_df_back) {
+		printf("its ES route waits for no time\n");
+		return false;
+	}
+	es->df_back -= EVPN_DF_WAIT_MS;
+	func = es->t_df_back->func;
+	event_cancel(&es->t_df_back);
+	func(&over);
+	settled();
+	return true;
 }
 
 /* The EVI i had the time to wait for the routes of the others, i below 0: all of the segment. */
@@ -1378,6 +1434,30 @@ static bool words_heard(const char *want)
  * The waits of both EVIs are over, and before the segment's timer says so a route of one
  * of them comes. The look at that one takes the timer and has to serve the other too.
  */
+static bool looks_at_one_evi(void)
+{
+	bool right;
+
+	/* both wait for their time, and the other node is known */
+	segment_comes(false);
+	node_says(ABOVE, &above_us, 1, false);
+	node_route(ABOVE, PER_ES, true);
+	node_route(ABOVE, 1, true);
+	evis_looked_at = 0;
+	node_route(ABOVE, 0, true);
+	right = evis_looked_at == 1;
+	printf("in the wait: %u EVIs looked at for a route of one\n", evis_looked_at);
+	/* and behind it */
+	if (waits() && !wait_ends())
+		return false;
+	node_route(ABOVE, 0, false);
+	given("the wait of this EVI is over", !waits() || wait_ends());
+	evis_looked_at = 0;
+	node_route(ABOVE, 0, true);
+	printf("behind it: %u EVIs looked at for a route of one\n", evis_looked_at);
+	return right && evis_looked_at == 1;
+}
+
 static bool said_beside_a_route(void)
 {
 	struct bgp_evpn_es *es;
@@ -1389,7 +1469,9 @@ static bool said_beside_a_route(void)
 	for (ALL_LIST_ELEMENTS_RO(es->es_evi_list, node, es_evi))
 		es_evi->df_wait.since -= EVPN_DF_WAIT_MS;
 	node_route(OTHER, 1, true);
-	return zebra_heard("100 forwarder 6, 200 forwarder 7") && !waits();
+	/* the time of the other one is in the timer that runs */
+	return zebra_heard("200 forwarder 7") && waits() && wait_ends() &&
+	       zebra_heard("100 forwarder 6") && !waits();
 }
 
 static bool said_of_one_evi(void)
@@ -1540,8 +1622,228 @@ static void neighbor_told(bool all)
 		SET_FLAG(from->af_sflags[AFI_L2VPN][SAFI_EVPN], PEER_STATUS_EOR_RECEIVED);
 	else
 		UNSET_FLAG(from->af_sflags[AFI_L2VPN][SAFI_EVPN], PEER_STATUS_EOR_RECEIVED);
+	/* it has just come up */
+	from->uptime = monotime(NULL);
 	bgp_evpn_df_neighbors_look();
 	settled();
+}
+
+#define STAYS(...) "\"non-revertive\":true" __VA_ARGS__
+
+/* D is said for as long as it is configured, and no commit takes the route back. */
+static bool stays_when_told_to(void)
+{
+	bool right = own_says(&(struct says){ .alg = 2, .caps = AC_DF, .pref = 32767 });
+
+	right &= configured(STAYS()) &&
+		 own_says(&(struct says){ .alg = 2, .caps = AC_DF | DP, .pref = 32767 });
+	right &= configured(STAYS(",\"preference\":7,\"algorithm\":\"lowest-preference\"")) &&
+		 own_says(&(struct says){ .alg = 3, .caps = AC_DF | DP, .pref = 7 });
+	right &= configured("\"non-revertive\":false") &&
+		 own_says(&(struct says){ .alg = 2, .caps = AC_DF, .pref = 32767 });
+	return right && !configured(STAYS(",\"algorithm\":\"modulo\"")) &&
+	       !configured(STAYS(",\"algorithm\":\"hrw\"")) && configured("");
+}
+
+/* ABOVE is there with all its routes, and in charge with the preference 200. */
+static void above_in_charge(void)
+{
+	node_says(ABOVE, &(struct says){ .alg = 2, .caps = DP, .pref = 200 }, 1, false);
+	node_route(ABOVE, PER_ES, true);
+	node_route(ABOVE, 0, true);
+	node_route(ABOVE, 1, true);
+}
+
+/* The port of this node was down, and meanwhile ABOVE took the role. */
+static bool is_back(void)
+{
+	neighbor_told(true);
+	if (!configured(STAYS(",\"preference\":300")))
+		return false;
+	port(false);
+	above_in_charge();
+	port(true);
+	return true;
+}
+
+static const struct says says_own = { .alg = 2, .caps = AC_DF | DP, .pref = 300 };
+static const struct says says_taken = { .alg = 2, .caps = AC_DF, .pref = 200 };
+
+/* It says nothing for the time that the routes of the others need, and then their preference. */
+static bool takes_over_when_back(void)
+{
+	return is_back() && own_says(NULL) &&
+	       shown("election", (const char *const[]){ "waits for the ES routes", NULL }) &&
+	       time_since_back() && own_says(&says_taken) && elected(0, ABOVE, US);
+}
+
+static bool waits_for_the_first_routes(void)
+{
+	bool right;
+
+	if (!is_back())
+		return false;
+	neighbor_told(false);
+	right = time_since_back() && own_says(NULL) &&
+		shown("election", (const char *const[]){ "waits for the first routes", NULL });
+	neighbor_told(true);
+	return right && own_says(&says_taken);
+}
+
+/* One that nobody is in charge of is its own, whatever its preference was. */
+static bool says_its_own_when_alone(void)
+{
+	bool right = is_back() && time_since_back() && own_says(&says_taken);
+
+	node_goes(ABOVE);
+	right &= own_says(&says_own);
+	/* and with nobody there at its return */
+	port(false);
+	port(true);
+	return right && own_says(NULL) && time_since_back() && own_says(&says_own);
+}
+
+/* bgpd restarted gracefully, and zebra holds its words of before for both EVIs. */
+static void restarted_gracefully(void)
+{
+	given("the setting", configured(STAYS(",\"preference\":300")));
+	bgp_evpn_local_es_del(base, &segment);
+	settled();
+	told_zebra[0] = '\0';
+	zebra_names_segment(5, true);
+	zebra_names_evi(0, 6, EVPN_DF_OLDER_HELD);
+	zebra_names_evi(1, 7, EVPN_DF_OLDER_HELD);
+	settled();
+}
+
+/* It forwards on while its route waits, and is alone for the others when that is out. */
+static bool goes_on_alone(void)
+{
+	bool right;
+
+	neighbor_told(true);
+	restarted_gracefully();
+	right = own_says(NULL) && words_heard("100 forwarder 6, 200 forwarder 7") &&
+		!bgp_evpn_df_words_unsaid();
+	right &= time_since_back() && own_says(&says_own) &&
+		 words_heard("100 alone 6, 200 alone 7");
+	/* another life has no word of before */
+	bgp_evpn_local_es_del(base, &segment);
+	settled();
+	told_zebra[0] = '\0';
+	zebra_names_segment(8, true);
+	zebra_names_evi(0, 9, EVPN_DF_OLDER_NONE);
+	settled();
+	return right && own_says(NULL) && words_heard("100 not 9");
+}
+
+/* One that comes meanwhile gets the role at once. */
+static bool goes_on_until_one_comes(void)
+{
+	bool right;
+
+	neighbor_told(true);
+	restarted_gracefully();
+	right = words_heard("100 forwarder 6, 200 forwarder 7");
+	node_says(ABOVE, &(struct says){ .alg = 2, .caps = DP, .pref = 200 }, 1, false);
+	right &= own_says(NULL) && words_heard("100 not 6, 200 not 7");
+	above_in_charge();
+	right &= time_since_back() && own_says(&says_taken);
+	return right && !strstr(told_zebra, "forwarder");
+}
+
+/* The operator moves the role back. What decides nothing leaves it where it is. */
+static bool moved_by_a_commit(void)
+{
+	bool right = is_back() && time_since_back();
+
+	right &= configured(STAYS(",\"preference\":300,\"evi-range\":[{\"start\":7,\"end\":9}]")) &&
+		 own_says(&says_taken);
+	right &= configured(STAYS(",\"preference\":301")) &&
+		 own_says(&(struct says){ .alg = 2, .caps = AC_DF | DP, .pref = 301 });
+	return right && elected(0, US, ABOVE);
+}
+
+/* The setting goes while the route waits: it is out at once. */
+static bool waits_no_more_without_it(void)
+{
+	return is_back() && own_says(NULL) && configured("\"preference\":300") &&
+	       own_says(&(struct says){ .alg = 2, .caps = AC_DF, .pref = 300 });
+}
+
+/* Unset, a node that is back says what is configured, at once. */
+static bool returns_by_default(void)
+{
+	neighbor_told(false);
+	if (!configured("\"preference\":300"))
+		return false;
+	port(false);
+	above_in_charge();
+	port(true);
+	return own_says(&(struct says){ .alg = 2, .caps = AC_DF, .pref = 300 }) &&
+	       elected(0, US, ABOVE);
+}
+
+/* A neighbor that is not up is waited for, and by a commit no more. */
+static bool neighbor_awaited(const char *left)
+{
+	bool right;
+
+	neighbor_told(false);
+	neighbors = DOWN("enable", "enable");
+	given("a second neighbor", configured(""));
+	neighbor_told(true);
+	right = !bgp_evpn_first_routes_in();
+	neighbors = left;
+	right &= configured("") && bgp_evpn_first_routes_in();
+	neighbors = "";
+	return configured("") && right;
+}
+
+static bool neighbor_removed(void)
+{
+	return neighbor_awaited("");
+}
+
+static bool neighbor_shut_down(void)
+{
+	return neighbor_awaited(DOWN("disable", "enable"));
+}
+
+static bool neighbor_without_the_family(void)
+{
+	return neighbor_awaited(DOWN("enable", "disable"));
+}
+
+/* All is in, and a neighbor comes that can know another node: it has its time, by itself. */
+static bool neighbor_is_new(void)
+{
+	char why[128];
+	bool right;
+
+	neighbor_told(true);
+	right = bgp_evpn_first_routes_in();
+	neighbors = DOWN("enable", "enable");
+	right &= configured("") && !bgp_evpn_first_routes_in();
+	bgp_evpn_first_routes_why(why, sizeof(why));
+	right &= !strncmp(why, "1 of 2 ", 7);
+	neighbors = "";
+	return configured("") && right && bgp_evpn_first_routes_in();
+}
+
+/* What was heard in one instance is nothing for another one. */
+static bool the_instance_moves(void)
+{
+	bool right;
+
+	neighbor_told(true);
+	right = bgp_evpn_first_routes_in();
+	bgp_set_evpn(NULL);
+	right &= !bgp_evpn_first_routes_in();
+	bgp_set_evpn(base);
+	right &= bgp_evpn_first_routes_in();
+	settled();
+	return right;
 }
 
 /* That no other node is there is said while it is so, and only when it is sure. */
@@ -1672,6 +1974,25 @@ static bool said_while_the_table_waits(void)
 	       evi_shows(0, false, true, "does not stand");
 }
 
+/* Without AC-DF every member stands, so the show says it also of one whose routes are not known. */
+static bool shown_while_the_table_waits(void)
+{
+	struct event **table = &base->gr_info[AFI_L2VPN][SAFI_EVPN].t_select_deferral;
+	bool right;
+
+	node_says(ABOVE, &above_us, 1, false);
+	event_add_timer(bm->master, no_time_is_up, NULL, 100, table);
+	segment_comes(false);
+	right = words_heard("100 not 6, 200 not 7");
+	right &= evi_shows(0, true, true, "\"routesKnown\":false,\r\n          \"stands\":true");
+	right &= evi_shows(0, false, true, ABOVE " stands, routes not selected yet");
+	event_cancel(table);
+	bgp_evpn_df_table_look(false);
+	settled();
+	return right && evi_shows(0, true, false, "\"routesKnown\":false") &&
+	       evi_shows(0, false, true, ABOVE " stands, no A-D route per ES and none per EVI");
+}
+
 /* The show says what zebra was told, and what is waited for */
 static bool said_is_shown(void)
 {
@@ -1776,6 +2097,7 @@ int main(int argc, char **argv)
 		{ "what keeps our route in", own_route_missing },
 		{ "nothing differs", nothing_differs },
 		{ "a bit differs", a_bit_differs },
+		{ "a node without the setting to stay is told", do_not_preempt_differs },
 		{ "a bit without a name differs", an_unknown_bit_differs },
 		{ "the algorithm differs", the_algorithm_differs },
 		{ "an algorithm nobody knows", an_unknown_algorithm },
@@ -1803,9 +2125,12 @@ int main(int argc, char **argv)
 		{ "A-D routes count when one node says so", counts_without_the_bit, true },
 		{ "our own A-D routes count too", counts_with_our_routes, true },
 		{ "an A-D route is about one EVI", said_of_one_evi, true },
+		{ "an A-D route costs a look at one EVI", looks_at_one_evi, true },
 		{ "an EVI is not forgotten for the route of another", said_beside_a_route, true },
 		{ "an EVI waits for its import", said_behind_the_import, true },
 		{ "a node counts until its routes can be seen", said_while_the_table_waits, true },
+		{ "a node that stands without its routes is shown so",
+		  shown_while_the_table_waits },
 		{ "zebra is told in two messages", said_in_two_messages },
 		{ "zebra is told into the socket's buffer", said_into_the_buffer },
 		{ "the connection breaks between two EVIs", said_until_the_connection_breaks },
@@ -1814,6 +2139,22 @@ int main(int argc, char **argv)
 		{ "the end of bgpd takes nothing back", said_nothing_at_the_end },
 		{ "a new bgpd says the words of the one before", said_behind_a_restart },
 		{ "a node that is alone says so", said_that_it_is_alone },
+		{ "a node that is to stay says so", stays_when_told_to, true },
+		{ "a node that is back takes over the preference", takes_over_when_back, true },
+		{ "a node that is back waits for the first routes", waits_for_the_first_routes,
+		  true },
+		{ "a node without one in charge says its own", says_its_own_when_alone, true },
+		{ "a node that is alone goes on after a graceful restart", goes_on_alone, true },
+		{ "it goes on until another node comes", goes_on_until_one_comes, true },
+		{ "a commit moves the role back", moved_by_a_commit, true },
+		{ "a node waits no more without the setting", waits_no_more_without_it, true },
+		{ "without the setting a node is back at once", returns_by_default, true },
+		{ "a neighbor that is new is waited for", neighbor_is_new },
+		{ "a neighbor that is removed is waited for no more", neighbor_removed },
+		{ "a neighbor that is shut down is waited for no more", neighbor_shut_down },
+		{ "a neighbor without the family is waited for no more",
+		  neighbor_without_the_family },
+		{ "another instance has first routes of its own", the_instance_moves },
 		{ "a kept word stands until another node is known", said_over_a_kept_word },
 		{ "the wait begins when updates may leave", said_when_updates_leave },
 		{ "an EVI without its bridge domain is not told", said_when_the_domain_is_there },
