@@ -191,7 +191,15 @@ single value adds one.
 
    Apply a YANG data tree at an xpath, as a NETCONF or RESTCONF edit does.
    The xpath must name a node of a model-driven top-level node. The rest of the line
-   is the data, JSON unless ``xml`` is given.
+   is the data, JSON unless ``xml`` is given. An attribute of the data is
+   refused by name: ``insert`` of :rfc:`7950`, which says where an entry
+   goes, is the operation ``edit move`` here.
+
+.. clicmd:: edit move XPATH <first|last|before XPATH|after XPATH>
+
+   Move an entry of a list whose order counts, or a value of such a
+   leaf-list, as ``insert`` does and by the same rules. Each xpath names one
+   entry with all of its keys, or one value (``label[.='200']``).
 
 .. clicmd:: load <merge|replace> FILE
 

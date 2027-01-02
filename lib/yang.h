@@ -698,7 +698,8 @@ extern LY_ERR yang_config_merge(struct lyd_node **dst, struct lyd_node *src, uin
 
 /*
  * Whether the configuration tree, freshly parsed with LYD_PARSE_ONLY from
- * what a client or a file gives, holds a value marked as a default. RFC
+ * what a client or a file gives, holds an attribute, which is no part of a
+ * configuration. The first kind is a value marked as a default. RFC
  * 6243's annotation, which the parser turns into libyang's default flag,
  * marks what the schema or the profile gives where nothing is set, as
  * get-data with tagged defaults shows it: no configuration. Taken, it would
@@ -710,11 +711,16 @@ extern LY_ERR yang_config_merge(struct lyd_node **dst, struct lyd_node *src, uin
  * libyang marks a non-presence container whose children are all defaults
  * too, an empty one among them.
  *
+ * The same for every other attribute (RFC 7952's metadata), with "<what>
+ * holds the attribute <name> at <path>, which is not configuration". It asks
+ * for something the merge of a tree does not do, RFC 7950's insert for a
+ * place in a list among them, and stored it would be shown and saved.
+ *
  * Not for a tree that validation or lyd_new_implicit_all() completed: its
  * implicit defaults carry the same flag.
  */
-extern bool yang_config_holds_default(const struct lyd_node *tree, const char *what, char *errmsg,
-				      size_t errmsg_len);
+extern bool yang_config_holds_attribute(const struct lyd_node *tree, const char *what,
+					char *errmsg, size_t errmsg_len);
 
 extern struct yang_data *yang_data_new(const char *xpath, const char *value);
 

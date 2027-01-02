@@ -169,7 +169,8 @@ def test_edit_errors(tgen):
     refused(r1, ["edit merge " + ROOT], "edit merge needs data")
     refused(r1, ["edit remove %s %s" % (ROOT, a)], "edit remove takes no data")
     refused(r1, ["edit merge %s {" % ROOT], "% ")
-    refused(r1, ["edit move %s" % ROOT], "Unknown edit move")
+    refused(r1, ["edit shift %s" % ROOT], "Unknown edit shift")
+    refused(r1, ["edit move %s" % ROOT], "edit move XPATH first|last|before XPATH")
     refused(r1, ["edit merge"], "edit merge needs an xpath")
     assert names(r1) == ["A"]
 

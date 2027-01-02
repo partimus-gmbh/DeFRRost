@@ -5,6 +5,8 @@
  *   edit <create|delete|merge|replace|remove> <xpath> [json|xml] [data]
  *               a YANG data tree at an xpath, as the NETCONF and RESTCONF
  *               edits do it
+ *   edit move <xpath> <first|last|before <xpath>|after <xpath>>
+ *               an entry of a list the user orders to another place
  *   load <merge|replace> <file>
  *               a JSON file, read by mgmtd
  *   rollback <slot>
@@ -107,7 +109,7 @@ static const struct {
 } edit_ops[] = {
 	{ "create", NB_OP_CREATE_EXCL, true }, { "delete", NB_OP_DELETE, false },
 	{ "merge", NB_OP_MODIFY, true },       { "replace", NB_OP_REPLACE, true },
-	{ "remove", NB_OP_DESTROY, false },
+	{ "remove", NB_OP_DESTROY, false },    { "move", NB_OP_MOVE, false },
 };
 
 /* The xpath must name a node below a model-driven root. */
@@ -187,6 +189,48 @@ static bool create_parent(struct vty *vty, const char *xpath, LYD_FORMAT format,
 	return false;
 }
 
+/* Whether xpath names one entry of a list or leaf-list the user orders. */
+static bool edit_move_xpath_ok(struct vty *vty, const char *xpath)
+{
+	const struct lysc_node *snode;
+
+	if (!edit_xpath_ok(vty, xpath))
+		return false;
+	snode = lys_find_path(ly_native_ctx, NULL, xpath, 0);
+	if (snode && lysc_is_userordered(snode) && xpath[strlen(xpath) - 1] == ']')
+		return true;
+	vty_out(vty, "%% %s is no entry of a list the user orders\n", xpath);
+	return false;
+}
+
+/*
+ * edit move: RFC 8072's operation of that name (section 2.5). args is what
+ * follows the xpath of the entry: its place, with the xpath of the entry it
+ * is counted from.
+ */
+static int edit_move(struct mdcli_session *s, const char *xpath, const char *args)
+{
+	char word[16], anchor[XPATH_MAXLEN];
+	enum nb_move_place place;
+	bool counted, ok;
+
+	ok = next_word(&args, word, sizeof(word)) && mdcli_move_place(word, &place);
+	counted = ok && (place == NB_MOVE_BEFORE || place == NB_MOVE_AFTER);
+	if (counted)
+		ok = next_word(&args, anchor, sizeof(anchor));
+	while (isspace((unsigned char)*args))
+		args++;
+	if (!ok || *args) {
+		vty_out(s->vty, "%% edit move XPATH first|last|before XPATH|after XPATH\n");
+		return CMD_WARNING;
+	}
+	if (!mdcli_may_change(s) || !edit_move_xpath_ok(s->vty, xpath) ||
+	    (counted && !edit_move_xpath_ok(s->vty, anchor)))
+		return CMD_WARNING;
+	return mdcli_move_entry(s, xpath, xpath, place, counted ? anchor : NULL,
+				counted ? anchor : NULL);
+}
+
 int mdcli_cmd_edit(struct mdcli_session *s, const char *args)
 {
 	char word[16], xpath[XPATH_MAXLEN], at[XPATH_MAXLEN];
@@ -199,7 +243,8 @@ int mdcli_cmd_edit(struct mdcli_session *s, const char *args)
 
 	if (!next_word(&args, word, sizeof(word))) {
 		vty_out(s->vty,
-			"%% edit create|delete|merge|replace|remove XPATH [json|xml] [DATA]\n");
+			"%% edit create|delete|merge|replace|remove XPATH [json|xml] [DATA]\n"
+			"%% edit move XPATH first|last|before XPATH|after XPATH\n");
 		return CMD_WARNING;
 	}
 	for (k = 0; k < array_size(edit_ops); k++)
@@ -207,7 +252,7 @@ int mdcli_cmd_edit(struct mdcli_session *s, const char *args)
 			break;
 	if (k == array_size(edit_ops)) {
 		vty_out(s->vty,
-			"%% Unknown edit %s, the edits are create, delete, merge, replace and remove\n",
+			"%% Unknown edit %s, the edits are create, delete, merge, replace, remove and move\n",
 			word);
 		return CMD_WARNING;
 	}
@@ -215,6 +260,8 @@ int mdcli_cmd_edit(struct mdcli_session *s, const char *args)
 		vty_out(s->vty, "%% edit %s needs an xpath\n", edit_ops[k].name);
 		return CMD_WARNING;
 	}
+	if (edit_ops[k].op == NB_OP_MOVE)
+		return edit_move(s, xpath, args);
 
 	rest = args;
 	if (next_word(&rest, word, sizeof(word)) &&
@@ -371,7 +418,7 @@ int mdcli_cmd_rollback(struct mdcli_session *s, struct mdcli_word *w, int n)
 		return CMD_WARNING;
 	}
 	snprintfrr(what, sizeof(what), "The commit %s", cmtid);
-	if (yang_config_holds_default(tree, what, errmsg, sizeof(errmsg))) {
+	if (yang_config_holds_attribute(tree, what, errmsg, sizeof(errmsg))) {
 		lyd_free_all(tree);
 		vty_out(s->vty, "%% %s\n", errmsg);
 		return CMD_WARNING;

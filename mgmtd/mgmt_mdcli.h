@@ -233,6 +233,16 @@ extern bool mdcli_change_begin(struct mdcli_session *s, bool replace, bool destr
  */
 extern bool mdcli_change_end(struct mdcli_session *s, bool ok, unsigned int changed,
 			     const struct nb_config *backup);
+/* The place that word (first, last, before, after) names, false for another word. */
+extern bool mdcli_move_place(const char *word, enum nb_move_place *place);
+/*
+ * Move the entry at xpath of a list or leaf-list the user orders to place,
+ * for before and after counted from the one at anchor (else NULL). Both
+ * must be set, in one list. name and anchor_name are what the user is told
+ * of them. A CMD_ value, with a message for anything but success.
+ */
+extern int mdcli_move_entry(struct mdcli_session *s, const char *xpath, const char *name,
+			    enum nb_move_place place, const char *anchor, const char *anchor_name);
 extern bool mdcli_navigable(const struct mdcli_session *s, enum mdcli_region region);
 
 #ifdef __cplusplus

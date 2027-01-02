@@ -103,7 +103,8 @@ def expect(what, func, want):
 
     def test():
         got = func()
-        return None if got == want else got
+        # in a tuple: an answer None is not the None of a test that passes
+        return None if got == want else (got,)
 
     _, result = topotest.run_and_expect(test, None, count=40, wait=0.5)
     assert result is None, "%s: zebra holds %r, want %r" % (what, result, want)

@@ -2795,31 +2795,46 @@ int bp_sbfd_socket(const struct vrf *vrf)
 	return s;
 }
 
+/*
+ * The packet of the session behind the outer headers, an IP packet of its
+ * family: the next header that announces it and the size of its IP header.
+ */
+static uint8_t bp_sbfd_inner(uint16_t family, size_t *iphdrlen)
+{
+	if (family == AF_INET6) {
+		*iphdrlen = sizeof(struct ip6_hdr);
+		return IPPROTO_IPV6;
+	}
+	*iphdrlen = sizeof(struct ip);
+	return IPPROTO_IPIP;
+}
+
+/*
+ * The first word of an IPv6 header: the version, the traffic class and no
+ * flow label. ip6_vfc is its first byte, with the upper half of the class.
+ */
+static uint32_t bp_sbfd_ip6_flow(void)
+{
+	return htonl((6U << 28) | (BFD_TOS_VAL << 20));
+}
+
 static void bp_sbfd_encap_srh_ip6h_red(struct ip6_hdr *srh_ip6h, struct in6_addr *sip,
 				       struct in6_addr *dip, uint8_t seg_num, size_t datalen,
 				       uint16_t family)
 {
-	/* SRH IPv6 Header */
-	srh_ip6h->ip6_flow = (BFD_TOS_VAL << 20);
-	srh_ip6h->ip6_vfc = 6 << 4;
+	size_t plen;
+	uint8_t nxt = bp_sbfd_inner(family, &plen);
 
-	if (seg_num == 1) {
-		if (family == AF_INET6) {
-			srh_ip6h->ip6_plen =
-				htons(sizeof(struct ip6_hdr) + sizeof(struct udphdr) + datalen);
-			srh_ip6h->ip6_nxt = IPPROTO_IPV6;
-		} else {
-			srh_ip6h->ip6_plen =
-				htons(sizeof(struct ip) + sizeof(struct udphdr) + datalen);
-			srh_ip6h->ip6_nxt = IPPROTO_IPIP;
-		}
-
-	} else {
-		srh_ip6h->ip6_plen = htons(sizeof(struct ip6_hdr) + sizeof(struct udphdr) +
-					   sizeof(struct ipv6_sr_hdr) +
-					   sizeof(struct in6_addr) * (seg_num - 1) + datalen);
-		srh_ip6h->ip6_nxt = IPPROTO_ROUTING;
+	plen += sizeof(struct udphdr) + datalen;
+	if (seg_num > 1) {
+		plen += sizeof(struct ipv6_sr_hdr) + sizeof(struct in6_addr) * (seg_num - 1);
+		nxt = IPPROTO_ROUTING;
 	}
+
+	/* SRH IPv6 Header */
+	srh_ip6h->ip6_flow = bp_sbfd_ip6_flow();
+	srh_ip6h->ip6_plen = htons(plen);
+	srh_ip6h->ip6_nxt = nxt;
 	srh_ip6h->ip6_hlim = BFD_TTL_VAL;
 
 	memcpy(&(srh_ip6h->ip6_src), sip, sizeof(struct in6_addr));
@@ -2827,10 +2842,12 @@ static void bp_sbfd_encap_srh_ip6h_red(struct ip6_hdr *srh_ip6h, struct in6_addr
 }
 
 static void bp_sbfd_encap_srh_rth_red(struct ipv6_sr_hdr *srv6h, struct in6_addr *segment_list,
-				      uint8_t seg_num)
+				      uint8_t seg_num, uint16_t family)
 {
+	size_t iphdrlen;
+
 	//caller should make sure: seg_num > 1
-	srv6h->nexthdr = IPPROTO_IPV6;
+	srv6h->nexthdr = bp_sbfd_inner(family, &iphdrlen);
 	srv6h->hdrlen =
 		GET_RTH_HDR_LEN(RTH_BASE_HEADER_LEN + sizeof(struct in6_addr) * (seg_num - 1));
 	srv6h->type = IPV6_SRCRT_TYPE_4;
@@ -2847,8 +2864,7 @@ static void bp_sbfd_encap_inner_ip6h(struct ip6_hdr *ip6h, struct in6_addr *sip,
 				     struct in6_addr *dip, size_t datalen)
 {
 	/* IPv6 Header */
-	ip6h->ip6_flow = (BFD_TOS_VAL << 20);
-	ip6h->ip6_vfc = 6 << 4;
+	ip6h->ip6_flow = bp_sbfd_ip6_flow();
 	ip6h->ip6_plen = htons(sizeof(struct udphdr) + datalen);
 	ip6h->ip6_nxt = IPPROTO_UDP;
 	ip6h->ip6_hlim = BFD_TTL_VAL;
@@ -2948,7 +2964,7 @@ static int bp_raw_sbfd_red_send(int sd, uint8_t *data, size_t datalen, uint16_t 
 	//case with srh header
 	if (seg_num > 1) {
 		psrv6h = (struct ipv6_sr_hdr *)(sendbuf + total_len);
-		bp_sbfd_encap_srh_rth_red(psrv6h, segment_list, seg_num);
+		bp_sbfd_encap_srh_rth_red(psrv6h, segment_list, seg_num, family);
 		total_len += sizeof(struct ipv6_sr_hdr) + sizeof(struct in6_addr) * (seg_num - 1);
 	}
 

@@ -637,10 +637,9 @@ static int cmd_delete(struct mdcli_session *s, struct mdcli_word *w, int n)
 	return ret;
 }
 
-static bool insert_is_place(const struct mdcli_word *w)
+static bool insert_is_place(const struct mdcli_word *w, enum nb_move_place *place)
 {
-	return mdcli_word_is(w, "first") || mdcli_word_is(w, "last") ||
-	       mdcli_word_is(w, "before") || mdcli_word_is(w, "after");
+	return !w->quoted && mdcli_move_place(w->s, place);
 }
 
 static bool insert_usage(struct vty *vty)
@@ -659,30 +658,45 @@ static bool insert_place(struct vty *vty, const struct lysc_node *snode, const c
 			 const struct mdcli_word *w, int n, enum nb_move_place *place,
 			 char *anchor, char *name, size_t size)
 {
+	size_t words = 1;
+
 	anchor[0] = '\0';
 	strlcpy(name, snode->name, size);
-	if (n == 1 && mdcli_word_is(&w[0], "first")) {
-		*place = NB_MOVE_FIRST;
-		return true;
-	}
-	if (n == 1 && mdcli_word_is(&w[0], "last")) {
-		*place = NB_MOVE_LAST;
-		return true;
-	}
-	if (n < 1 || (size_t)n != 1 + mdcli_instance_words(snode))
+	if (n < 1 || !insert_is_place(&w[0], place))
 		return insert_usage(vty);
-	if (mdcli_word_is(&w[0], "before"))
-		*place = NB_MOVE_BEFORE;
-	else if (mdcli_word_is(&w[0], "after"))
-		*place = NB_MOVE_AFTER;
-	else
+	if (*place == NB_MOVE_BEFORE || *place == NB_MOVE_AFTER)
+		words += mdcli_instance_words(snode);
+	if ((size_t)n != words)
 		return insert_usage(vty);
+	if (words == 1)
+		return true;
 	strlcpy(anchor, list, size);
 	return mdcli_add_instance(vty, snode, &w[1], anchor, size, name, size);
 }
 
+bool mdcli_move_place(const char *word, enum nb_move_place *place)
+{
+	static const struct {
+		const char *word;
+		enum nb_move_place place;
+	} places[] = {
+		{ "first", NB_MOVE_FIRST },
+		{ "last", NB_MOVE_LAST },
+		{ "before", NB_MOVE_BEFORE },
+		{ "after", NB_MOVE_AFTER },
+	};
+
+	for (size_t i = 0; i < array_size(places); i++) {
+		if (!strcmp(word, places[i].word)) {
+			*place = places[i].place;
+			return true;
+		}
+	}
+	return false;
+}
+
 /* The entry at xpath that somebody set, NULL with a message for none. */
-static const struct lyd_node *insert_find(struct vty *vty, const char *name, const char *xpath)
+static const struct lyd_node *move_find(struct vty *vty, const char *name, const char *xpath)
 {
 	const struct nb_config *candidate = mdcli_candidate();
 	const struct lyd_node *dnode;
@@ -694,18 +708,50 @@ static const struct lyd_node *insert_find(struct vty *vty, const char *name, con
 	return NULL;
 }
 
+int mdcli_move_entry(struct mdcli_session *s, const char *xpath, const char *name,
+		     enum nb_move_place place, const char *anchor, const char *anchor_name)
+{
+	struct nb_cfg_change *changes = NULL, *change;
+	const struct lyd_node *dnode, *at = NULL;
+	int ret;
+
+	dnode = move_find(s->vty, name, xpath);
+	if (!dnode)
+		return CMD_WARNING;
+	if (anchor) {
+		at = move_find(s->vty, anchor_name, anchor);
+		if (!at)
+			return CMD_WARNING;
+	}
+	if (at == dnode) {
+		vty_out(s->vty, "%% An entry cannot go before or after itself\n");
+		return CMD_WARNING;
+	}
+	if (at && (at->schema != dnode->schema || lyd_parent(at) != lyd_parent(dnode))) {
+		vty_out(s->vty, "%% %s and %s are not in one list\n", name, anchor_name);
+		return CMD_WARNING;
+	}
+
+	change = darr_appendz(changes);
+	change->operation = NB_OP_MOVE;
+	change->place = place;
+	change->anchor = anchor;
+	strlcpy(change->xpath, xpath, sizeof(change->xpath));
+	ret = apply_changes(s, changes);
+	darr_free(changes);
+	return ret;
+}
+
 /* insert PATH PLACE: an entry of a list the user orders goes elsewhere in it. */
 static int cmd_insert(struct mdcli_session *s, struct mdcli_word *w, int n)
 {
 	char list[XPATH_MAXLEN], anchor[XPATH_MAXLEN], name[XPATH_MAXLEN];
-	struct nb_cfg_change *changes = NULL, *change;
-	const struct lyd_node *dnode, *at;
 	const struct lysc_node *snode;
 	enum nb_move_place place;
 	struct mdcli_leaf leaf;
 	struct mdcli_pos pos;
 	enum mdcli_walk r;
-	int i = 0, ret;
+	int i = 0;
 
 	path_start(s, &w, &n, &pos);
 	r = mdcli_walk(s, &pos, w, n, &i, &leaf, NULL, MDCLI_SELECT_NONE);
@@ -716,7 +762,7 @@ static int cmd_insert(struct mdcli_session *s, struct mdcli_word *w, int n)
 
 	snode = mdcli_ordered_target(r, &pos, &leaf, list, sizeof(list));
 	if (!snode) {
-		if (r == MDCLI_WALK_STOP && !insert_is_place(&w[i]))
+		if (r == MDCLI_WALK_STOP && !insert_is_place(&w[i], &place))
 			unknown_word(s->vty, &pos, w[i].s);
 		else
 			vty_out(s->vty, "%% %s is not ordered by the user\n",
@@ -730,26 +776,12 @@ static int cmd_insert(struct mdcli_session *s, struct mdcli_word *w, int n)
 	if (!insert_place(s->vty, snode, list, w + i, n - i, &place, anchor, name, sizeof(anchor)))
 		return CMD_WARNING;
 
-	change = darr_appendz(changes);
-	change->operation = NB_OP_MOVE;
-	change->place = place;
-	change->anchor = anchor[0] ? anchor : NULL;
-	if (r == MDCLI_WALK_LEAF) {
-		strlcpy(change->xpath, list, sizeof(change->xpath));
-		mdcli_add_predicate(change->xpath, sizeof(change->xpath), ".", leaf.vals[0]);
-	} else {
-		strlcpy(change->xpath, pos.xpath, sizeof(change->xpath));
-	}
-
-	ret = CMD_WARNING;
-	dnode = insert_find(s->vty, r == MDCLI_WALK_LEAF ? leaf.vals[0] : pos.disp, change->xpath);
-	at = dnode && anchor[0] ? insert_find(s->vty, name, anchor) : NULL;
-	if (dnode && at == dnode)
-		vty_out(s->vty, "%% An entry cannot go before or after itself\n");
-	else if (dnode && (at || !anchor[0]))
-		ret = apply_changes(s, changes);
-	darr_free(changes);
-	return ret;
+	/* a leaf-list: the walk stopped at the list, the value is in leaf */
+	if (r == MDCLI_WALK_LEAF)
+		mdcli_add_predicate(list, sizeof(list), ".", leaf.vals[0]);
+	return mdcli_move_entry(s, r == MDCLI_WALK_LEAF ? list : pos.xpath,
+				r == MDCLI_WALK_LEAF ? leaf.vals[0] : pos.disp, place,
+				anchor[0] ? anchor : NULL, name);
 }
 
 /* The node of tree at the place of node (of another tree), NULL if none. */
