@@ -2189,9 +2189,7 @@ def is_vrf_context_delete(ctx_keys, line):
 
 def is_interface_context_delete(ctx_keys, line):
     """True for a top-level interface stanza delete: emit 'no interface NAME'."""
-    return (
-        len(ctx_keys) == 1 and ctx_keys[0].startswith("interface ") and line is None
-    )
+    return len(ctx_keys) == 1 and ctx_keys[0].startswith("interface ") and line is None
 
 
 def is_entry_delete(ctx_keys, line):
@@ -2503,6 +2501,253 @@ def exec_delete_lines(vtysh, rundir, entries):
         if not exec_delete_lines(vtysh, rundir, unread):
             exec_success = False
     return exec_success
+
+
+def apply_reload(vtysh, args, newconf):
+    """Make running the configuration newconf: its text in two passes of
+    deletes and adds, then its YANG section. A step that fails does not
+    stop the ones after it. True when every step succeeded. A failure of
+    vtysh that no step handles, or of a file of the run, raises
+    (VtyshException, OSError)."""
+    reload_ok = True
+    lines_to_configure = []
+
+    log.debug(f"New Frr Config\n{newconf.get_lines()}")
+
+    # This looks a little odd but we have to do this twice...here is why
+    # If the user had this running bgp config:
+    #
+    # router bgp 10
+    #  neighbor 1.1.1.1 remote-as 50
+    #  neighbor 1.1.1.1 route-map FOO out
+    #
+    # and this config in the newconf config file
+    #
+    # router bgp 10
+    #  neighbor 1.1.1.1 remote-as 999
+    #  neighbor 1.1.1.1 route-map FOO out
+    #
+    #
+    # Then the script will do
+    # - no neighbor 1.1.1.1 remote-as 50
+    # - neighbor 1.1.1.1 remote-as 999
+    #
+    # The problem is the "no neighbor 1.1.1.1 remote-as 50" will also remove
+    # the "neighbor 1.1.1.1 route-map FOO out" line...so we compare the
+    # configs again to put this line back.
+
+    # There are many keywords in FRR that can only appear one time under
+    # a context, take "bgp router-id" for example. If the config that we are
+    # reloading against has the following:
+    #
+    # router bgp 10
+    #   bgp router-id 1.1.1.1
+    #   bgp router-id 2.2.2.2
+    #
+    # The final config needs to contain "bgp router-id 2.2.2.2". On the
+    # first pass we will add "bgp router-id 2.2.2.2" but then on the second
+    # pass we will see that "bgp router-id 1.1.1.1" is missing and add that
+    # back which cancels out the "bgp router-id 2.2.2.2". The fix is for the
+    # second pass to include all of the "adds" from the first pass.
+    lines_to_add_first_pass = []
+
+    for x in range(2):
+        running = load_running(vtysh, args)
+        log.debug(f"Running Frr Config (Pass #{x})\n{running.get_lines()}")
+
+        t0 = time.monotonic()
+        lines_to_add, lines_to_del = compare_context_objects(newconf, running)
+        timing_print(
+            "pass %d compare_context_objects: %.3fs (add=%d del=%d)"
+            % (x, time.monotonic() - t0, len(lines_to_add), len(lines_to_del))
+        )
+
+        if x == 0:
+            lines_to_add_first_pass = lines_to_add
+        else:
+            lines_to_add.extend(lines_to_add_first_pass)
+
+        # Only do deletes on the first pass. The reason being if we
+        # configure a bgp neighbor via "neighbor swp1 interface" FRR
+        # will automatically add:
+        #
+        # interface swp1
+        #  ipv6 nd ra-interval 10
+        #  no ipv6 nd suppress-ra
+        # !
+        #
+        # but those lines aren't in the config we are reloading against so
+        # on the 2nd pass they will show up in lines_to_del.  This could
+        # apply to other scenarios as well where configuring FOO adds BAR
+        # to the config.
+        if lines_to_del and x == 0:
+            t0 = time.monotonic()
+            lines_to_del_count = len(lines_to_del)
+            log.info("lines_to_del content\n%s", pformat(lines_to_del))
+
+            # Flush log before executing deletes so content is preserved if crash occurs
+            for handler in log.handlers:
+                handler.flush()
+
+            # Take scaled line deletes out of lines_to_del and apply them
+            # as a single "vtysh -f" batch (below) to avoid the per-line
+            # "vtysh -c" timeouts seen at scale (e.g. hundreds of L3VNI
+            # unsets under "vrf NAME", or a thousand "route-map" unsets).
+            # The rest stay in lines_to_del and go through the per-line
+            # delete path.
+            # old way:
+            #   vtysh -c 'configure' -c 'vrf vrf1' -c ' no vni 4001' -c 'exit'
+            #   vtysh -c 'configure' -c 'vrf vrf2' -c ' no vni 4002' -c 'exit'
+            #   vtysh -c 'configure' -c 'no route-map rmap1 permit 10'
+            #   vtysh -c 'configure' -c 'route-map rmap2 permit 10' \
+            #        -c ' no set metric 10'
+            #
+            # new way:
+            #   /var/run/frr/reload-batch-del-A1B2C3.txt
+            #     vrf vrf1
+            #      no vni 4001
+            #     exit
+            #
+            #     vrf vrf2
+            #      no vni 4002
+            #     exit
+            #
+            #     no route-map rmap1 permit 10
+            #
+            #     route-map rmap2 permit 10
+            #      no set metric 10
+            #
+            #   vtysh -f /var/run/frr/reload-batch-del-A1B2C3.txt
+            batch_lines_to_del = []
+            entry_batch = []
+            remaining_lines_to_del = []
+            for entry in lines_to_del:
+                ctx_keys, line = entry
+                if is_entry_delete(ctx_keys, line):
+                    # Own file, applied after the per-line deletes
+                    # below. emit_grouped_config must not mix "no vrf"
+                    # into "vrf NAME / no vni" stanzas, and "router bgp
+                    # ... vrf NAME" has to go first.
+                    entry_batch.append(entry)
+                elif delete_via_vtysh_file(ctx_keys, line):
+                    batch_lines_to_del.append(entry)
+                else:
+                    remaining_lines_to_del.append(entry)
+            lines_to_del = remaining_lines_to_del
+
+            # Apply batch deletes first, as one file, so they are
+            # committed before the adds further below. This preserves the
+            # delete-before-add ordering the per-line path relied on, so an
+            # in-place change (delete old value + add new value) ends with
+            # the new value. On any failure, fall back to per-line delete
+            # with token trimming so a "picky" no still gets applied.
+            if batch_lines_to_del:
+                exc = write_and_exec_batch_deletes(
+                    vtysh, args.rundir, batch_lines_to_del
+                )
+                if exc is not None:
+                    log.warning(
+                        "batch delete failed, falling back to per-line "
+                        "delete:\n%s" % (exc,)
+                    )
+                    for ctx_keys, line in batch_lines_to_del:
+                        if not delete_line_with_vtysh(vtysh, ctx_keys, line):
+                            reload_ok = False
+
+            # Apply the remaining deletes as one ordered vtysh -f file,
+            # retrying only the lines vtysh rejected per line (see
+            # exec_delete_lines). This includes "router bgp ... vrf NAME",
+            # which delete_move_lines() pushes to the end of lines_to_del.
+            if not exec_delete_lines(vtysh, args.rundir, lines_to_del):
+                reload_ok = False
+
+            # "no interface NAME" and "no vrf NAME" last, as their own
+            # vtysh -f file. A refused one is one transaction and must
+            # not roll back the deletes above. On failure, retry one by
+            # one so one refused entry does not keep the rest configured.
+            if entry_batch:
+                exc = write_and_exec_batch_deletes(vtysh, args.rundir, entry_batch)
+                if exc is not None:
+                    log.warning(
+                        "batch delete failed, falling back to "
+                        "per-line delete:\n%s" % (exc,)
+                    )
+                    for ctx_keys, line in entry_batch:
+                        if not delete_line_with_vtysh(vtysh, ctx_keys, line):
+                            reload_ok = False
+            timing_print(
+                "pass %d apply deletes (vtysh -f): %.3fs (%d commands)"
+                % (x, time.monotonic() - t0, lines_to_del_count)
+            )
+
+        if lines_to_add:
+            t0 = time.monotonic()
+            add_entries = []
+
+            for ctx_keys, line in lines_to_add:
+                if line == "!":
+                    continue
+
+                # Don't run "no" commands twice since they can error
+                # out the second time due to first deletion.
+                # Also, do not run bgp global config knob in second run
+                # as it may end being in different vtysh context.
+                if x == 1 and (
+                    ctx_keys[0].startswith("no ")
+                    or ctx_keys[0].startswith("bgp graceful-shutdown")
+                ):
+                    continue
+
+                add_entries.append((ctx_keys, line))
+
+            lines_to_configure = emit_add_config(add_entries)
+
+            if lines_to_configure:
+                with reload_file(
+                    args.rundir, "reload-", file_text(lines_to_configure)
+                ) as filename:
+                    try:
+                        vtysh.exec_file(filename)
+                    except VtyshException as e:
+                        log.warning(f"frr-reload.py failed due to\n{e}")
+                        reload_ok = False
+            timing_print(
+                "pass %d apply adds (vtysh -f): %.3fs (%d commands)"
+                % (x, time.monotonic() - t0, len(add_entries))
+            )
+
+    # The YANG section replaces the configuration of all its modules
+    # in one commit when vtysh loads it (vtysh_yang_section_load()), as
+    # the file has it.
+    running = load_running(vtysh, args)
+    refused = yang_section_refused(newconf, args.daemon)
+    if refused:
+        log.error("The YANG section of %s is not loaded: %s", args.filename, refused)
+        save_rejected_yang_section(args.filename, newconf.yang_section)
+        reload_ok = False
+    elif yang_section_changed(newconf, running, args.daemon) or (
+        newconf.yang_section and yang_section_handled(args.daemon)
+    ):
+        # a section the file has goes to mgmtd even when it equals
+        # running: mgmtd refuses it next to pending MD-CLI changes and
+        # validates it
+        text = YANG_SECTION_REPLACE + "\n" + yang_section_target(newconf)
+        with reload_file(args.rundir, "reload-yang-", text, False) as filename:
+            rejected = filename + ".yang-rejected"
+            try:
+                vtysh.exec_file(filename)
+            except VtyshException as e:
+                log.warning(f"frr-reload.py failed to load the YANG section\n{e}")
+                # vtysh kept it next to the file it read: move it next
+                # to the operator's file
+                if newconf.yang_section and os.path.exists(rejected):
+                    save_rejected_yang_section(args.filename, newconf.yang_section)
+                reload_ok = False
+            finally:
+                if os.path.exists(rejected):
+                    os.unlink(rejected)
+
+    return reload_ok
 
 
 if __name__ == "__main__":
@@ -2853,255 +3098,29 @@ if __name__ == "__main__":
                 )
 
     elif args.reload:
-        lines_to_configure = []
+        # A failure of vtysh or of a file of the run that no step handles
+        # ends the run with its message, before running is saved
+        try:
+            # We will not be able to do anything, go ahead and exit(1)
+            if not vtysh.is_config_available() or not reload_ok:
+                sys.exit(1)
 
-        # We will not be able to do anything, go ahead and exit(1)
-        if not vtysh.is_config_available() or not reload_ok:
+            reload_ok = apply_reload(vtysh, args, newconf)
+
+            # Make these changes persistent: what every step made running,
+            # never what a failed step left of it
+            target = str(args.confdir + "/frr.conf")
+            if args.overwrite or (not args.daemon and args.filename != target):
+                if reload_ok:
+                    vtysh("write")
+                else:
+                    log.error(
+                        "A step of the reload failed: running is not saved, %s stays as it was",
+                        target,
+                    )
+        except (VtyshException, OSError) as e:
+            log.error("frr-reload.py failed: %s", e)
             sys.exit(1)
-
-        log.debug(f"New Frr Config\n{newconf.get_lines()}")
-
-        # This looks a little odd but we have to do this twice...here is why
-        # If the user had this running bgp config:
-        #
-        # router bgp 10
-        #  neighbor 1.1.1.1 remote-as 50
-        #  neighbor 1.1.1.1 route-map FOO out
-        #
-        # and this config in the newconf config file
-        #
-        # router bgp 10
-        #  neighbor 1.1.1.1 remote-as 999
-        #  neighbor 1.1.1.1 route-map FOO out
-        #
-        #
-        # Then the script will do
-        # - no neighbor 1.1.1.1 remote-as 50
-        # - neighbor 1.1.1.1 remote-as 999
-        #
-        # The problem is the "no neighbor 1.1.1.1 remote-as 50" will also remove
-        # the "neighbor 1.1.1.1 route-map FOO out" line...so we compare the
-        # configs again to put this line back.
-
-        # There are many keywords in FRR that can only appear one time under
-        # a context, take "bgp router-id" for example. If the config that we are
-        # reloading against has the following:
-        #
-        # router bgp 10
-        #   bgp router-id 1.1.1.1
-        #   bgp router-id 2.2.2.2
-        #
-        # The final config needs to contain "bgp router-id 2.2.2.2". On the
-        # first pass we will add "bgp router-id 2.2.2.2" but then on the second
-        # pass we will see that "bgp router-id 1.1.1.1" is missing and add that
-        # back which cancels out the "bgp router-id 2.2.2.2". The fix is for the
-        # second pass to include all of the "adds" from the first pass.
-        lines_to_add_first_pass = []
-
-        for x in range(2):
-            running = load_running(vtysh, args)
-            log.debug(f"Running Frr Config (Pass #{x})\n{running.get_lines()}")
-
-            t0 = time.monotonic()
-            lines_to_add, lines_to_del = compare_context_objects(newconf, running)
-            timing_print(
-                "pass %d compare_context_objects: %.3fs (add=%d del=%d)"
-                % (x, time.monotonic() - t0, len(lines_to_add), len(lines_to_del))
-            )
-
-            if x == 0:
-                lines_to_add_first_pass = lines_to_add
-            else:
-                lines_to_add.extend(lines_to_add_first_pass)
-
-            # Only do deletes on the first pass. The reason being if we
-            # configure a bgp neighbor via "neighbor swp1 interface" FRR
-            # will automatically add:
-            #
-            # interface swp1
-            #  ipv6 nd ra-interval 10
-            #  no ipv6 nd suppress-ra
-            # !
-            #
-            # but those lines aren't in the config we are reloading against so
-            # on the 2nd pass they will show up in lines_to_del.  This could
-            # apply to other scenarios as well where configuring FOO adds BAR
-            # to the config.
-            if lines_to_del and x == 0:
-                t0 = time.monotonic()
-                lines_to_del_count = len(lines_to_del)
-                log.info("lines_to_del content\n%s", pformat(lines_to_del))
-
-                # Flush log before executing deletes so content is preserved if crash occurs
-                for handler in log.handlers:
-                    handler.flush()
-
-                # Take scaled line deletes out of lines_to_del and apply them
-                # as a single "vtysh -f" batch (below) to avoid the per-line
-                # "vtysh -c" timeouts seen at scale (e.g. hundreds of L3VNI
-                # unsets under "vrf NAME", or a thousand "route-map" unsets).
-                # The rest stay in lines_to_del and go through the per-line
-                # delete path.
-                # old way:
-                #   vtysh -c 'configure' -c 'vrf vrf1' -c ' no vni 4001' -c 'exit'
-                #   vtysh -c 'configure' -c 'vrf vrf2' -c ' no vni 4002' -c 'exit'
-                #   vtysh -c 'configure' -c 'no route-map rmap1 permit 10'
-                #   vtysh -c 'configure' -c 'route-map rmap2 permit 10' \
-                #        -c ' no set metric 10'
-                #
-                # new way:
-                #   /var/run/frr/reload-batch-del-A1B2C3.txt
-                #     vrf vrf1
-                #      no vni 4001
-                #     exit
-                #
-                #     vrf vrf2
-                #      no vni 4002
-                #     exit
-                #
-                #     no route-map rmap1 permit 10
-                #
-                #     route-map rmap2 permit 10
-                #      no set metric 10
-                #
-                #   vtysh -f /var/run/frr/reload-batch-del-A1B2C3.txt
-                batch_lines_to_del = []
-                entry_batch = []
-                remaining_lines_to_del = []
-                for entry in lines_to_del:
-                    ctx_keys, line = entry
-                    if is_entry_delete(ctx_keys, line):
-                        # Own file, applied after the per-line deletes
-                        # below. emit_grouped_config must not mix "no vrf"
-                        # into "vrf NAME / no vni" stanzas, and "router bgp
-                        # ... vrf NAME" has to go first.
-                        entry_batch.append(entry)
-                    elif delete_via_vtysh_file(ctx_keys, line):
-                        batch_lines_to_del.append(entry)
-                    else:
-                        remaining_lines_to_del.append(entry)
-                lines_to_del = remaining_lines_to_del
-
-                # Apply batch deletes first, as one file, so they are
-                # committed before the adds further below. This preserves the
-                # delete-before-add ordering the per-line path relied on, so an
-                # in-place change (delete old value + add new value) ends with
-                # the new value. On any failure, fall back to per-line delete
-                # with token trimming so a "picky" no still gets applied.
-                if batch_lines_to_del:
-                    exc = write_and_exec_batch_deletes(
-                        vtysh, args.rundir, batch_lines_to_del
-                    )
-                    if exc is not None:
-                        log.warning(
-                            "batch delete failed, falling back to per-line "
-                            "delete:\n%s" % (exc,)
-                        )
-                        for ctx_keys, line in batch_lines_to_del:
-                            if not delete_line_with_vtysh(vtysh, ctx_keys, line):
-                                reload_ok = False
-
-                # Apply the remaining deletes as one ordered vtysh -f file,
-                # retrying only the lines vtysh rejected per line (see
-                # exec_delete_lines). This includes "router bgp ... vrf NAME",
-                # which delete_move_lines() pushes to the end of lines_to_del.
-                if not exec_delete_lines(vtysh, args.rundir, lines_to_del):
-                    reload_ok = False
-
-                # "no interface NAME" and "no vrf NAME" last, as their own
-                # vtysh -f file. A refused one is one transaction and must
-                # not roll back the deletes above. On failure, retry one by
-                # one so one refused entry does not keep the rest configured.
-                if entry_batch:
-                    exc = write_and_exec_batch_deletes(
-                        vtysh, args.rundir, entry_batch
-                    )
-                    if exc is not None:
-                        log.warning(
-                            "batch delete failed, falling back to "
-                            "per-line delete:\n%s" % (exc,)
-                        )
-                        for ctx_keys, line in entry_batch:
-                            if not delete_line_with_vtysh(vtysh, ctx_keys, line):
-                                reload_ok = False
-                timing_print(
-                    "pass %d apply deletes (vtysh -f): %.3fs (%d commands)"
-                    % (x, time.monotonic() - t0, lines_to_del_count)
-                )
-
-            if lines_to_add:
-                t0 = time.monotonic()
-                add_entries = []
-
-                for ctx_keys, line in lines_to_add:
-                    if line == "!":
-                        continue
-
-                    # Don't run "no" commands twice since they can error
-                    # out the second time due to first deletion.
-                    # Also, do not run bgp global config knob in second run
-                    # as it may end being in different vtysh context.
-                    if x == 1 and (
-                        ctx_keys[0].startswith("no ")
-                        or ctx_keys[0].startswith("bgp graceful-shutdown")
-                    ):
-                        continue
-
-                    add_entries.append((ctx_keys, line))
-
-                lines_to_configure = emit_add_config(add_entries)
-
-                if lines_to_configure:
-                    with reload_file(
-                        args.rundir, "reload-", file_text(lines_to_configure)
-                    ) as filename:
-                        try:
-                            vtysh.exec_file(filename)
-                        except VtyshException as e:
-                            log.warning(f"frr-reload.py failed due to\n{e}")
-                            reload_ok = False
-                timing_print(
-                    "pass %d apply adds (vtysh -f): %.3fs (%d commands)"
-                    % (x, time.monotonic() - t0, len(add_entries))
-                )
-
-        # The YANG section replaces the configuration of all its modules
-        # in one commit when vtysh loads it (vtysh_yang_section_load()), as
-        # the file has it.
-        running = load_running(vtysh, args)
-        refused = yang_section_refused(newconf, args.daemon)
-        if refused:
-            log.error(
-                "The YANG section of %s is not loaded: %s", args.filename, refused
-            )
-            save_rejected_yang_section(args.filename, newconf.yang_section)
-            reload_ok = False
-        elif yang_section_changed(newconf, running, args.daemon) or (
-            newconf.yang_section and yang_section_handled(args.daemon)
-        ):
-            # a section the file has goes to mgmtd even when it equals
-            # running: mgmtd refuses it next to pending MD-CLI changes and
-            # validates it
-            text = YANG_SECTION_REPLACE + "\n" + yang_section_target(newconf)
-            with reload_file(args.rundir, "reload-yang-", text, False) as filename:
-                rejected = filename + ".yang-rejected"
-                try:
-                    vtysh.exec_file(filename)
-                except VtyshException as e:
-                    log.warning(f"frr-reload.py failed to load the YANG section\n{e}")
-                    # vtysh kept it next to the file it read: move it next
-                    # to the operator's file
-                    if newconf.yang_section and os.path.exists(rejected):
-                        save_rejected_yang_section(args.filename, newconf.yang_section)
-                    reload_ok = False
-                finally:
-                    if os.path.exists(rejected):
-                        os.unlink(rejected)
-
-        # Make these changes persistent
-        target = str(args.confdir + "/frr.conf")
-        if args.overwrite or (not args.daemon and args.filename != target):
-            vtysh("write")
 
     if not reload_ok:
         sys.exit(1)

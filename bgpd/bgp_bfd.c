@@ -222,6 +222,25 @@ static struct interface *bgp_peer_bfd_egress_ifp(struct peer *p)
 	return ifp ? ifp : p->nexthop.ifp;
 }
 
+/*
+ * Whether peer's BFD session is multihop. An external peer's is by its
+ * configuration (ebgp-multihop, ttl-security). An internal peer's is single
+ * hop only where the interface the peer is on a link of is the session's own
+ * interface (of its local address or update-source) and the interface a
+ * single-hop session leaves by. A session from another device (a loopback, a
+ * dummy) has no link to the peer, whatever else covers the peer's address.
+ */
+static bool bgp_peer_bfd_multihop(struct peer *p)
+{
+	struct interface *link_ifp = p->nexthop.link_ifp;
+
+	if (is_ebgp_multihop_configured(p))
+		return true;
+	if (p->sort != BGP_PEER_IBGP)
+		return false;
+	return !link_ifp || link_ifp != p->nexthop.ifp || link_ifp != bgp_peer_bfd_egress_ifp(p);
+}
+
 static bool bgp_peer_bfd_keyed(struct bfd_session_params *session)
 {
 	int family;
@@ -252,8 +271,8 @@ static void bgp_peer_bfd_install(struct peer *p)
 {
 	struct bfd_session_params *session = p->bfd_config->session;
 
-	if (!PEER_IS_MULTIHOP(p) && !bgp_peer_bfd_keyed(session) && !p->connection->su_local &&
-	    !CHECK_FLAG(p->flags, PEER_FLAG_BFD_STRICT)) {
+	if (!bgp_peer_bfd_multihop(p) && !bgp_peer_bfd_keyed(session) &&
+	    !p->connection->su_local && !CHECK_FLAG(p->flags, PEER_FLAG_BFD_STRICT)) {
 		if (BGP_DEBUG(bfd, BFD_LIB) && !p->bfd_config->install_pending)
 			zlog_debug("%s: deferring BFD session for peer %pBP vrf %s(%u) until interface and source are known",
 				   __func__, p, p->bgp->name_pretty, p->bgp->vrf_id);
@@ -297,7 +316,7 @@ void bgp_peer_config_apply(struct peer *p, struct peer_group *pg)
 		bfd_sess_set_cbit(p->bfd_config->session, p->bfd_config->cbit);
 		bfd_sess_set_profile(p->bfd_config->session,
 				     p->bfd_config->profile);
-		if (!PEER_IS_MULTIHOP(p))
+		if (!bgp_peer_bfd_multihop(p))
 			bgp_peer_bfd_sync(p);
 		bgp_peer_bfd_install(p);
 		return;
@@ -309,7 +328,7 @@ void bgp_peer_config_apply(struct peer *p, struct peer_group *pg)
 	 */
 	gconfig = pg->conf;
 
-	if (!PEER_IS_MULTIHOP(p) || CHECK_FLAG(gconfig->flags, PEER_FLAG_UPDATE_SOURCE) ||
+	if (!bgp_peer_bfd_multihop(p) || CHECK_FLAG(gconfig->flags, PEER_FLAG_UPDATE_SOURCE) ||
 	    CHECK_FLAG(p->flags_override, PEER_FLAG_UPDATE_SOURCE))
 		bgp_peer_bfd_sync(p);
 
@@ -370,6 +389,7 @@ static bool bgp_peer_bfd_sync(struct peer *p)
 	struct interface *ifp;
 	struct interface *egress_ifp;
 	union sockunion addr;
+	bool multihop = bgp_peer_bfd_multihop(p);
 
 	/*
 	 * The source: while the BGP session is up, the address its TCP session
@@ -399,15 +419,14 @@ static bool bgp_peer_bfd_sync(struct peer *p)
 		source = p->connection->su_local;
 	}
 
-	egress_ifp = PEER_IS_MULTIHOP(p) ? p->nexthop.ifp : bgp_peer_bfd_egress_ifp(p);
+	egress_ifp = multihop ? p->nexthop.ifp : bgp_peer_bfd_egress_ifp(p);
 
 	/*
 	 * Without update-source the kernel picks the TCP source, so a guess can
 	 * differ and rekey the session at connect: wait for su_local instead.
 	 * Strict mode must install before TCP is up, so guess there.
 	 */
-	if (!source && !PEER_IS_MULTIHOP(p) && egress_ifp &&
-	    CHECK_FLAG(p->flags, PEER_FLAG_BFD_STRICT)) {
+	if (!source && !multihop && egress_ifp && CHECK_FLAG(p->flags, PEER_FLAG_BFD_STRICT)) {
 		sockunion_init(&addr);
 		if (!bgp_update_address(egress_ifp, &p->connection->su, &addr) &&
 		    (addr.sa.sa_family != AF_INET6 || !IN6_IS_ADDR_LINKLOCAL(&addr.sin6.sin6_addr) ||
@@ -470,11 +489,11 @@ static bool bgp_peer_bfd_sync(struct peer *p)
 	 * Update TTL.
 	 *
 	 * Two cases:
-	 * - We detected that the peer is a hop away from us (remove multi hop).
-	 *   (this happens when `p->nexthop.shared_network` is set to `true`)
+	 * - The peer is on a link of the interface the session leaves by
+	 *   (bgp_peer_bfd_multihop()).
 	 * - eBGP multi hop / TTL security changed.
 	 */
-	if (!PEER_IS_MULTIHOP(p) && bfd_sess_hop_count(session) > 1) {
+	if (!multihop && bfd_sess_hop_count(session) > 1) {
 		if (BGP_DEBUG(bfd, BFD_LIB))
 			zlog_debug("%s: TTL %d to 1", __func__,
 				   bfd_sess_hop_count(session));
@@ -482,7 +501,7 @@ static bool bgp_peer_bfd_sync(struct peer *p)
 		bfd_sess_set_hop_count(session, 1);
 		changed = true;
 	}
-	if (PEER_IS_MULTIHOP(p) && p->ttl != bfd_sess_hop_count(session)) {
+	if (multihop && p->ttl != bfd_sess_hop_count(session)) {
 		if (BGP_DEBUG(bfd, BFD_LIB))
 			zlog_debug("%s: TTL %d to %d", __func__,
 				   bfd_sess_hop_count(session), p->ttl);
@@ -515,7 +534,13 @@ void bgp_peer_bfd_update_source(struct peer *p)
 	if (CHECK_FLAG(p->sflags, PEER_STATUS_GROUP))
 		return;
 
-	if (bgp_peer_bfd_sync(p) || p->bfd_config->install_pending)
+	/*
+	 * Equal parameters do not tell the session is installed: whoever
+	 * uninstalled it (bgp_stop() at a source or hop count change), the
+	 * next synchronisation installs it again.
+	 */
+	if (bgp_peer_bfd_sync(p) || p->bfd_config->install_pending ||
+	    !bfd_sess_install_requested(p->bfd_config->session))
 		bgp_peer_bfd_install(p);
 }
 
@@ -570,8 +595,7 @@ void bgp_peer_configure_bfd(struct peer *p, bool manual)
 					&p->connection->su.sin6.sin6_addr);
 
 	bfd_sess_set_vrf(p->bfd_config->session, p->bgp->vrf_id);
-	bfd_sess_set_hop_count(p->bfd_config->session,
-			       PEER_IS_MULTIHOP(p) ? p->ttl : 1);
+	bfd_sess_set_hop_count(p->bfd_config->session, bgp_peer_bfd_multihop(p) ? p->ttl : 1);
 
 	if (p->nexthop.ifp)
 		bfd_sess_set_interface(p->bfd_config->session,

@@ -237,6 +237,15 @@ void bfd_sess_install(struct bfd_session_params *bsp);
 void bfd_sess_uninstall(struct bfd_session_params *bsp);
 
 /**
+ * Whether the session is to be installed: its last request was an install
+ * (sent, queued, or to be sent again once zebra is back) and no uninstall
+ * or change of a key parameter came after it.
+ *
+ * \param bsp session parameters.
+ */
+bool bfd_sess_install_requested(const struct bfd_session_params *bsp);
+
+/**
  * Get BFD session current status.
  *
  * \param bsp session parameters.

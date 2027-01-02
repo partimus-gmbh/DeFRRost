@@ -240,6 +240,7 @@ daemon_start() {
 		fi
 	else
 		log_failure_msg "Failed to start $dmninst!"
+		return 1
 	fi
 }
 

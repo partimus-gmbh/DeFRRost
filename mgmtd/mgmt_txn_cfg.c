@@ -132,6 +132,7 @@ static void txn_cfg_timeout(struct event *event);
 static void txn_cfg_adapter_acked(struct txn_req_commit *ccreq,
 				  struct mgmt_be_client_adapter *adapter);
 static int txn_cfg_send_txn_delete(struct mgmt_be_client_adapter *adapter, uint64_t txn_id);
+static bool txn_cfg_unsent_lost(struct txn_req_commit *ccreq, uint64_t lost);
 
 /* ------------------------------------- */
 /* Utility Functions for Commit Requests */
@@ -477,6 +478,7 @@ static int txn_cfg_make_and_send_cfg_req(struct txn_req_commit *ccreq,
 	/* the clients that wait for their full configuration (txn_cfg_add_proposed()) */
 	uint64_t pending = init_client_mask ? 0 : mgmt_be_cfg_pending_clients();
 	uint64_t proposed = 0;
+	uint64_t lost = 0;
 	int ret = -1;
 
 	RB_FOREACH_SAFE (cb, nb_config_cbs, changes, nxt) {
@@ -552,7 +554,11 @@ static int txn_cfg_make_and_send_cfg_req(struct txn_req_commit *ccreq,
 	if (mm->perf_stats_en)
 		gettimeofday(&ccreq->cmt_stats->txn_create_start, NULL);
 
-	/* Send the messages to the backends */
+	/*
+	 * Send the messages to the backends and wait for the reply of each. One
+	 * that cannot be sent its request is lost before it validated.
+	 */
+	ccreq->clients_wait = ccreq->clients;
 	FOREACH_BE_ADAPTER_BITS (id, adapter, ccreq->clients) {
 		/* NUL terminate actions string and add to tail of message */
 		darr_ensure_i(m.actions, id); /* required for clang SA NULL ptr check */
@@ -561,18 +567,15 @@ static int txn_cfg_make_and_send_cfg_req(struct txn_req_commit *ccreq,
 		_dbg("Finished CFG_REQ for '%s' txn-id: %" PRIu64 " with actions: %s",
 		     adapter->name, txn_req->txn->txn_id, m.actions[id]);
 
-		if (mgmt_be_adapter_send(adapter, m.msgs[id])) {
-			/* remove this client and reset the connection */
-			UNSET_IDBIT(ccreq->clients, id);
-			UNSET_IDBIT(ccreq->proposed, id);
-			msg_conn_disconnect(adapter->conn, false);
-		}
+		if (mgmt_be_adapter_send(adapter, m.msgs[id]))
+			SET_IDBIT(lost, id);
 		ccreq->cmt_stats->last_num_cfgdata_reqs++;
 	}
-	/* Record who we are waiting for */
-	ccreq->clients_wait = ccreq->clients;
 
-	if (ccreq->clients) {
+	if (txn_cfg_unsent_lost(ccreq, lost)) {
+		/* a lost backend answered and freed the commit */
+		ret = 0;
+	} else if (ccreq->clients) {
 		/* set a timeout for hearing back from the backend clients */
 		_dbg("Set timeout (%us) for txn-id: %" PRIu64 " backend client CFG_REPLYs",
 		     MGMTD_TXN_CFG_COMMIT_MAX_DELAY_SEC, txn_req->txn->txn_id);
@@ -628,6 +631,7 @@ static void txn_cfg_send_cfg_apply(struct txn_req_commit *ccreq)
 	struct mgmt_be_client_adapter *adapter;
 	struct mgmt_msg_cfg_apply_req *msg;
 	uint64_t txn_id = ccreq->req.txn->txn_id;
+	uint64_t lost = 0;
 
 	assert(ccreq->req.txn->type == MGMTD_TXN_TYPE_CONFIG);
 
@@ -664,16 +668,19 @@ static void txn_cfg_send_cfg_apply(struct txn_req_commit *ccreq)
 					MTYPE_MSG_NATIVE_CFG_APPLY_REQ);
 	msg->code = MGMT_MSG_CODE_CFG_APPLY_REQ;
 	msg->refer_id = txn_id;
+	/* one that cannot be sent its request is lost before it applied */
 	FOREACH_BE_ADAPTER_BITS (id, adapter, ccreq->clients) {
+		SET_IDBIT(ccreq->clients_wait, id);
 		if (mgmt_be_adapter_send(adapter, msg)) {
-			msg_conn_disconnect(adapter->conn, false);
+			SET_IDBIT(lost, id);
 			continue;
 		}
-		SET_IDBIT(ccreq->clients_wait, id);
 		ccreq->cmt_stats->last_num_apply_reqs++;
 	}
 	mgmt_msg_native_free_msg(msg);
 
+	if (txn_cfg_unsent_lost(ccreq, lost))
+		return;
 	if (!ccreq->clients_wait) {
 		_dbg("No backends to wait for on CFG_APPLY for txn-id: %" PRIu64, txn_id);
 		txn_cfg_adapter_acked(ccreq, NULL);
@@ -1128,20 +1135,99 @@ int txn_cfg_be_client_connect(struct mgmt_be_client_adapter *adapter)
 	return txn_cfg_send_config_changes(ccreq, &adapter_cfgs, IDBIT_MASK(adapter->id));
 }
 
+/*
+ * A backend of the commit is lost: it went away, or the request of the
+ * current phase could not be sent to it. Unless mgmtd waits for its reply in
+ * the current phase, the commit goes on without it: it gets running when it
+ * connects again. Lost while mgmtd waits for its reply:
+ *
+ * SEND-CFG: it never validated the changes, so the commit fails here and
+ * nothing is applied, as when it refuses them.
+ *
+ * APPLY-CFG: the changes are validated and the other backends apply them,
+ * so running takes them as when the apply times out. The answer notes that
+ * the backend went, it gets running when it connects again.
+ *
+ * The caller goes on with the commit for one reply fewer, unless this
+ * returns true: then the commit is answered and freed.
+ *
+ * NOTE: can disconnect (and delete) backends.
+ */
+static bool txn_cfg_backend_lost(struct txn_req_commit *ccreq,
+				 struct mgmt_be_client_adapter *adapter)
+{
+	uint64_t txn_id = ccreq->req.txn->txn_id;
+	char errmsg[BUFSIZ];
+
+	UNSET_IDBIT(ccreq->clients, adapter->id);
+	UNSET_IDBIT(ccreq->proposed, adapter->id);
+	if (!IS_IDBIT_SET(ccreq->clients_wait, adapter->id))
+		return false;
+	UNSET_IDBIT(ccreq->clients_wait, adapter->id);
+
+	switch (ccreq->phase) {
+	case MGMTD_COMMIT_PHASE_SEND_CFG:
+		_log_err("Backend '%s' went away before it validated txn-id: %" PRIu64
+			 ", aborting commit",
+			 adapter->name, txn_id);
+		snprintfrr(errmsg, sizeof(errmsg), "%s went away before it validated the changes",
+			   adapter->name);
+		txn_finish_commit(ccreq, MGMTD_INTERNAL_ERROR, errmsg);
+		return true;
+	case MGMTD_COMMIT_PHASE_APPLY_CFG:
+		_log_warn("Backend '%s' went away before it applied txn-id: %" PRIu64,
+			  adapter->name, txn_id);
+		txn_cfg_add_info(ccreq, adapter->name,
+				 "went away before it applied the changes, it gets running when it connects again");
+		break;
+	case MGMTD_COMMIT_PHASE_FINISH:
+		break;
+	}
+	return false;
+}
+
+/*
+ * The backends of @lost could not be sent the request of the current phase,
+ * which mgmtd waits for (clients_wait). Each is lost as one that went away
+ * while mgmtd waited for its reply, and its connection is reset. The reset
+ * comes after the loss, so a disconnect that calls back into the commit, now
+ * or later, finds the backend out of it. Once a loss answered the commit,
+ * the cleanup of the commit took the other backends out of it. Returns true
+ * when a loss answered and freed the commit.
+ */
+static bool txn_cfg_unsent_lost(struct txn_req_commit *ccreq, uint64_t lost)
+{
+	struct mgmt_be_client_adapter *adapter;
+	mgmt_be_client_id_t id;
+	bool ended = false;
+
+	FOREACH_BE_ADAPTER_BITS (id, adapter, lost) {
+		if (!ended)
+			ended = txn_cfg_backend_lost(ccreq, adapter);
+		msg_conn_disconnect(adapter->conn, false);
+	}
+	return ended;
+}
+
+/*
+ * A backend of the commit went away, see txn_cfg_backend_lost().
+ *
+ * NOTE: can disconnect (and delete) backends.
+ */
 /* static */ void txn_cfg_txn_be_client_disconnect(struct mgmt_txn *txn,
 						   struct mgmt_be_client_adapter *adapter)
 {
 	struct txn_req_commit *ccreq = txn_txn_req_commit(txn);
+	bool waited;
 
 	if (!ccreq)
 		return;
 
-	UNSET_IDBIT(ccreq->clients, adapter->id);
-	UNSET_IDBIT(ccreq->proposed, adapter->id);
-	if (IS_IDBIT_SET(ccreq->clients_wait, adapter->id))
-		txn_cfg_adapter_acked(ccreq, adapter);
+	waited = IS_IDBIT_SET(ccreq->clients_wait, adapter->id);
+	if (txn_cfg_backend_lost(ccreq, adapter) || !waited)
+		return;
+	txn_cfg_adapter_acked(ccreq, NULL);
 }
-
 
 /* ================================================ */
 /* APIs for Frontend Clients (vtysh, restconf, ...) */

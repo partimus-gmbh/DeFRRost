@@ -121,6 +121,13 @@ extern char *bgp_nexthop_dump_bnc_flags(struct bgp_nexthop_cache *bnc,
 					char *buf, size_t len);
 extern char *bgp_nexthop_dump_bnc_change_flags(struct bgp_nexthop_cache *bnc,
 					       char *buf, size_t len);
+/*
+ * The prefix the connected table holds for the address ifc, into p: the
+ * peer's prefix of a point-to-point address, else the address's own,
+ * masked. False when the table holds none for it (an unspecified or a
+ * link-local prefix).
+ */
+extern bool bgp_connected_prefix(const struct connected *ifc, struct prefix *p);
 extern void bgp_connected_add(struct bgp *bgp, struct connected *c);
 extern void bgp_connected_delete(struct bgp *bgp, struct connected *c);
 extern void bgp_peers_nexthop_refresh(struct bgp *bgp);
