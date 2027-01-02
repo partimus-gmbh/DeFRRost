@@ -14,6 +14,7 @@ forwarder by its preference, leaf2 is not.
   after bgpd has connected.
 - The node has no VTEP address left, and has one again.
 - EVPN moves to another VRF while a message about the other node is on its way.
+- A segment is configured to bypass before its bond exists.
 - A segment is configured on an interface that is no bond, before and after
   the kernel has it.
 """
@@ -328,6 +329,39 @@ def test_peer_on_its_way_while_evpn_moves():
         underlay(leaf2, "default")
     expect(check_es, leaf2, True, True, False, count=90)
     expect(check_es, leaf1, True, True, True, count=60)
+
+
+def test_bypass_configured_first():
+    """A segment and its bypass are configured before the kernel has the bond:
+    the bond comes with both, and bypass ends when the configuration does."""
+    leaf = get_topogen().gears["leaf1"]
+    esi = "03:44:38:39:ff:ff:23:00:00:17"
+
+    def reason(want):
+        es = evpn_zebra_es(leaf, esi)
+        got = es.get("bumFilter", {}).get("dfReason")
+        flags = es.get("flags", [])
+        if got == want and ("bypass" in flags) == (want == "bypass"):
+            return None
+        return "segment of bond23: %s, flags %s, expected %s" % (got, flags, want)
+
+    try:
+        config(
+            leaf,
+            "configure terminal\ninterface bond23\n evpn mh es-id 23\n"
+            " evpn mh es-sys-mac 44:38:39:ff:ff:23\n evpn mh bypass\n",
+        )
+        leaf.cmd_raises("ip link add bond23 type bond mode 802.3ad")
+        expect(lambda: reason("bypass"))
+        config(leaf, "configure terminal\ninterface bond23\n no evpn mh bypass\n")
+        expect(lambda: reason("down"))
+    finally:
+        config(
+            leaf,
+            "configure terminal\ninterface bond23\n no evpn mh bypass\n"
+            " no evpn mh es-id\n no evpn mh es-sys-mac\n",
+        )
+        leaf.cmd("ip link del bond23")
 
 
 def test_segment_on_no_bond():

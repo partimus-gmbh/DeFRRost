@@ -570,7 +570,8 @@ check_PROGRAMS += tests/zebra/test_zebra_evpn_mh
 endif
 tests_zebra_test_zebra_evpn_mh_CFLAGS = $(TESTS_CFLAGS)
 tests_zebra_test_zebra_evpn_mh_CPPFLAGS = $(TESTS_CPPFLAGS)
-tests_zebra_test_zebra_evpn_mh_LDFLAGS = $(AM_LDFLAGS) -Wl,--wrap=dplane_br_port_update
+tests_zebra_test_zebra_evpn_mh_LDFLAGS = $(AM_LDFLAGS) -Wl,--wrap=dplane_br_port_update \
+	-Wl,--wrap=dplane_nhg_fdb_add -Wl,--wrap=dplane_nh_fdb_del
 tests_zebra_test_zebra_evpn_mh_LDADD = \
 	$(filter-out zebra/main.$(OBJEXT),$(am_zebra_zebra_OBJECTS)) \
 	$(nodist_zebra_zebra_OBJECTS) $(zebra_zebra_LDADD) -ldl
@@ -624,7 +625,8 @@ tests_zebra_test_zebra_evpn_l2_LDFLAGS = $(AM_LDFLAGS) -Wl,--wrap=zserv_send_mes
 	-Wl,--wrap=dplane_fdb_read_for_bridge -Wl,--wrap=dplane_neigh_read_for_vlan \
 	-Wl,--wrap=dplane_ctx_get_macfdb_read_ifindex \
 	-Wl,--wrap=dplane_ctx_get_neigh_read_ifindex \
-	-Wl,--wrap=dplane_ctx_get_evpn_replay_read -Wl,--wrap=zebra_nhg_svd_changed
+	-Wl,--wrap=dplane_ctx_get_evpn_replay_read -Wl,--wrap=zebra_nhg_svd_changed \
+	-Wl,--wrap=dplane_br_port_update
 tests_zebra_test_zebra_evpn_l2_LDADD = \
 	$(filter-out zebra/main.$(OBJEXT),$(am_zebra_zebra_OBJECTS)) \
 	$(nodist_zebra_zebra_OBJECTS) $(zebra_zebra_LDADD) -ldl
