@@ -124,7 +124,9 @@ class Frames:
     #
 
     def open_at(self, name):
-        "A check: each VLAN is forwarded by the leaf name and by no other."
+        """A check: each VLAN is forwarded by the leaf name and by no other. name is a dict
+        {VLAN: leaf} where the leaves share them, and None is nobody."""
+        want = name if isinstance(name, dict) else dict.fromkeys(self.vlans, name)
 
         def check():
             now = self._live("sw")
@@ -140,7 +142,7 @@ class Frames:
                     for leaf in MEMBERS
                     if now["time"] - last.get((leaf, vlan), 0) < self.fresh
                 ]
-                if fresh != ([name] if name else []):
+                if fresh != ([want[vlan]] if want[vlan] else []):
                     wrong[vlan] = fresh
             return "not at %s alone: %s" % (name, wrong) if wrong else None
 

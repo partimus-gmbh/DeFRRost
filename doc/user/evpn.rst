@@ -3799,6 +3799,13 @@ Ethernet Segment route says a preference of 0 (65535 with ``lowest-preference``)
 serves the segment, also one that does not know the question below. It is the same for a node that
 had no EVPN session for a time.
 
+So a restart of bgpd makes no loop, also beside a node that has no graceful restart for EVPN, as
+SR OS. But the VLANs that were open here are dark until another node has them. One that drops the
+routes of this node with the session opens 3 seconds later. One whose neighbor keeps them, since
+graceful restart is in effect, goes on to believe that this node serves: it opens when the next
+bgpd has said that it does not, or when the ``restart-time`` is over, and then 3 seconds later.
+At a single-active segment graceful restart of bgpd keeps nothing open, it makes this time longer.
+
 A neighbor that is configured and does not answer is waited for, for 10 seconds. Behind a
 graceful restart of this bgpd it is ``select-defer-time``, 120 seconds when unset: the routes
 that say who is open are not read before. That is no matter where another node serves
