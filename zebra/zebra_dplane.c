@@ -398,6 +398,8 @@ struct dplane_netconf_info {
 	enum dplane_netconf_status_e mpls_val;
 	enum dplane_netconf_status_e mcast_val;
 	enum dplane_netconf_status_e linkdown_val;
+	/* the message has the reverse path filter's value */
+	bool rp_filter;
 };
 
 /*
@@ -4266,6 +4268,20 @@ void dplane_ctx_set_netconf_linkdown(struct zebra_dplane_ctx *ctx,
 	DPLANE_CTX_VALID(ctx);
 
 	ctx->u.netconf.linkdown_val = val;
+}
+
+bool dplane_ctx_get_netconf_rp_filter(const struct zebra_dplane_ctx *ctx)
+{
+	DPLANE_CTX_VALID(ctx);
+
+	return ctx->u.netconf.rp_filter;
+}
+
+void dplane_ctx_set_netconf_rp_filter(struct zebra_dplane_ctx *ctx, bool told)
+{
+	DPLANE_CTX_VALID(ctx);
+
+	ctx->u.netconf.rp_filter = told;
 }
 
 

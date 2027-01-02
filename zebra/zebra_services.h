@@ -209,6 +209,7 @@ extern void zsvc_adv_peers_check(vni_t vni);
 extern void zsvc_irb_devices_schedule(void);
 /* mgmtd applied the initial configuration */
 extern void zebra_services_config_ready(void);
+extern void zebra_services_rp_filter_told(ifindex_t ifindex);
 /*
  * The same look, now: for the one caller that must know the answer before
  * it goes on, an interface that came up and is about to advertise for

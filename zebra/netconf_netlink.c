@@ -35,7 +35,7 @@ static struct rtattr *netconf_rta(struct netconfmsg *ncm)
 static int netlink_netconf_dplane_update(afi_t afi, ifindex_t ifindex,
 					 enum dplane_netconf_status_e mpls_on,
 					 enum dplane_netconf_status_e mcast_on,
-					 enum dplane_netconf_status_e linkdown_on)
+					 enum dplane_netconf_status_e linkdown_on, bool rp_filter)
 {
 	struct zebra_dplane_ctx *ctx;
 
@@ -47,6 +47,7 @@ static int netlink_netconf_dplane_update(afi_t afi, ifindex_t ifindex,
 	dplane_ctx_set_netconf_mpls(ctx, mpls_on);
 	dplane_ctx_set_netconf_mcast(ctx, mcast_on);
 	dplane_ctx_set_netconf_linkdown(ctx, linkdown_on);
+	dplane_ctx_set_netconf_rp_filter(ctx, rp_filter);
 
 	/* Enqueue ctx for main pthread to process */
 	dplane_provider_enqueue_to_zebra(ctx);
@@ -138,7 +139,8 @@ int netlink_netconf_change(struct nlmsghdr *h, int startup, void *arg)
 			__func__, ifindex, mpls_on, mcast_on, linkdown_on);
 
 	/* Create a dplane context and pass it along for processing */
-	netlink_netconf_dplane_update(afi, ifindex, mpls_on, mcast_on, linkdown_on);
+	netlink_netconf_dplane_update(afi, ifindex, mpls_on, mcast_on, linkdown_on,
+				      ncm->ncm_family == AF_INET && tb[NETCONFA_RP_FILTER]);
 
 	return 0;
 }
