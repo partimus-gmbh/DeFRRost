@@ -48,6 +48,9 @@
  *    the default instance's peers (bgp_clear_soft_in()), once. An edit
  *    that leaves the interest as it was asks no peer again, and so resets
  *    none that can neither replay from storage nor refresh;
+ *    then, where the interest may have grown (vpn_leak_interest_grows()), one
+ *    walk over the received EVPN routes for their copies in the VPN table
+ *    (evpn_vpn_copies_walk()), for all that the hold asked for;
  * 1b. the VRF label in zebra of every (instance, family) whose export was
  *    recorded as a whole, reconciled with its final policy
  *    (bgp_vpn_label_zebra_reconcile()). A record of an import or of single
@@ -132,5 +135,18 @@ extern bool vpn_leak_hold_note_snmp(struct bgp *bgp, afi_t afi, bool switched, b
  * the hold, or, without a hold, from an event right after the caller.
  */
 extern void vpn_leak_interest_shrinks(afi_t afi);
+/*
+ * The VPN table of afi may have to keep more: an import by route target begins or
+ * gets others (vpn_leak_import_begins(), which asks whether the import of bgp
+ * runs), the default instance retains all from now on, or it is new. Every writer
+ * of these asks, and none compares with what was before: an EVPN route that was
+ * looked at in between has no copy, though the interest is the one of before. The
+ * walk over the EVPN routes is at the release of the hold, or, without a hold, in
+ * one event for all.
+ */
+extern void vpn_leak_interest_grows(afi_t afi);
+extern void vpn_leak_import_begins(struct bgp *bgp, afi_t afi);
+/* No change is held, and no walk and no prune of the VPN table is due. */
+extern bool vpn_leak_settled(void);
 
 #endif /* _FRR_BGP_LEAK_HOLD_H */

@@ -16,6 +16,8 @@
 #include "bgpd/bgpd.h"
 #include "bgpd/bgp_clear.h"
 #include "bgpd/bgp_ecommunity.h"
+#include "bgpd/bgp_evpn_vpn_copy.h"
+#include "bgpd/bgp_evpn_vpn_table.h"
 #include "bgpd/bgp_leak_hold.h"
 #include "bgpd/bgp_mplsvpn.h"
 #include "bgpd/bgp_route.h"
@@ -92,7 +94,8 @@ static struct vpn_leak_recs_head vpn_leak_hold_rec_index = INIT_HASH(vpn_leak_ho
  */
 static struct list *vpn_leak_hold_vpn_routes[AFI_MAX];
 static bool vpn_leak_prune_due[AFI_MAX];
-static struct event *vpn_leak_prune_ev;
+/* that it may have grown: the walk that is due for the copies of the EVPN routes */
+static struct evpn_vpn_walks vpn_leak_walks;
 
 /* A route-target that an instance imported when the outermost hold was taken. */
 struct vpn_leak_wanted_rt {
@@ -413,11 +416,21 @@ static void vpn_leak_prune_due_run(void)
 	}
 }
 
-static void vpn_leak_prune_event(struct event *event)
+/* What was asked for outside of a hold. A hold taken since does it at its release. */
+static void vpn_leak_due_event(struct event *event)
 {
-	/* a hold taken since runs them at its release */
-	if (!vpn_leak_held())
-		vpn_leak_prune_due_run();
+	const uint32_t walks = evpn_vpn_walk_event(&vpn_leak_walks, vpn_leak_held());
+
+	if (vpn_leak_held())
+		return;
+	evpn_vpn_copies_walk(walks);
+	vpn_leak_prune_due_run();
+}
+
+static void vpn_leak_due_schedule(void)
+{
+	if (bm->master)
+		event_add_event(bm->master, vpn_leak_due_event, NULL, 0, &bm->t_vpn_leak_due);
 }
 
 void vpn_leak_interest_shrinks(afi_t afi)
@@ -425,8 +438,30 @@ void vpn_leak_interest_shrinks(afi_t afi)
 	if (afi >= AFI_MAX)
 		return;
 	vpn_leak_prune_due[afi] = true;
-	if (!vpn_leak_held() && bm->master)
-		event_add_event(bm->master, vpn_leak_prune_event, NULL, 0, &vpn_leak_prune_ev);
+	if (!vpn_leak_held())
+		vpn_leak_due_schedule();
+}
+
+void vpn_leak_interest_grows(afi_t afi)
+{
+	if (afi < AFI_MAX && evpn_vpn_walk_ask(&vpn_leak_walks, 1U << afi, vpn_leak_held()))
+		vpn_leak_due_schedule();
+}
+
+void vpn_leak_import_begins(struct bgp *bgp, afi_t afi)
+{
+	if (vpn_leak_interested(bgp, afi))
+		vpn_leak_interest_grows(afi);
+}
+
+bool vpn_leak_settled(void)
+{
+	afi_t afi;
+
+	for (afi = AFI_IP; afi < AFI_MAX; afi++)
+		if (vpn_leak_prune_due[afi])
+			return false;
+	return !vpn_leak_held() && !vpn_leak_walks.at_release && !vpn_leak_walks.by_event;
 }
 
 /* The held exports of single routes of rec: every path of each prefix. */
@@ -638,6 +673,13 @@ void vpn_leak_hold_release(void)
 			vpn_leak_hold_import_vpn_routes(vpn_routes[afi], afi, bgp_vpn);
 		vpn_leak_hold_routes_free(&vpn_routes[afi]);
 	}
+
+	/*
+	 * the EVPN routes with a label that are wanted in the VPN table now: no
+	 * neighbor sends those again, bgpd has them. A copy that is made here is
+	 * imported at once
+	 */
+	evpn_vpn_copies_walk(evpn_vpn_walk_release(&vpn_leak_walks));
 
 	/*
 	 * the VRF label in zebra follows the

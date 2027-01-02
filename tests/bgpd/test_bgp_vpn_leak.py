@@ -97,6 +97,8 @@ for case in [
     "a projection of an EVPN route, kept at an export route-target edit",
     "a projection of an EVPN route, a VPN route of the same peer, RD and prefix",
     "a projection of an EVPN route, a VPN-only enhanced route refresh",
+    "a projection of an EVPN route, an accept-own route sent again",
+    "a projection of an EVPN route, an accept-own route withdrawn",
     "the copy record, a projection of an EVPN route",
     "the VRF of an RD's owner, late, the default instance imports",
     "an import refused, the VRF of its source gone",

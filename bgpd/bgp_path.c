@@ -61,13 +61,15 @@ static void bgp_path_dest_select_pending(struct bgp_dest *dest)
 
 /*
  * The table's hash of paths finds the path that a neighbor sends again or
- * withdraws (bgp_received_path_find()). A path that bgpd originates is no path
- * of a neighbor and is in no hash: its key is not its own, as two sources can
- * give a tenant two routes of one prefix.
+ * withdraws (bgp_received_path_find()), and has nothing but what a neighbor sent
+ * in the family of the table. The key of another path is not its own: two
+ * sources can give a tenant two routes of one prefix, and the copy of a route of
+ * another table has the peer of that. What the answer reads is set before the add
+ * and stays until the free, so it is the same at the reap.
  */
 static bool bgp_path_is_hashed(const struct bgp_path_info *pi)
 {
-	return pi->peer != pi->peer->bgp->peer_self;
+	return pi->peer != pi->peer->bgp->peer_self && bgp_path_sent_by(pi, pi->peer);
 }
 
 void bgp_path_info_add_with_caller(const char *name, struct bgp_dest *dest,

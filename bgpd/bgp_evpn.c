@@ -4058,8 +4058,7 @@ static const struct bgp_labels *evpn_route_labels(const struct bgp_path_info *ro
 	return BGP_PATH_INFO_NUM_LABELS(route) ? route->extra->labels : NULL;
 }
 
-static bool evpn_copy_labels_same(const struct bgp_path_info *copy,
-				  const struct bgp_path_info *route)
+bool evpn_copy_labels_same(const struct bgp_path_info *copy, const struct bgp_path_info *route)
 {
 	const struct bgp_labels *labels = evpn_route_labels(route);
 
@@ -4067,8 +4066,8 @@ static bool evpn_copy_labels_same(const struct bgp_path_info *copy,
 					 labels ? labels->num_labels : 0);
 }
 
-static void evpn_copy_labels_set(struct bgp_dest *dest, struct bgp_path_info *copy,
-				 const struct bgp_path_info *route)
+void evpn_copy_labels_set(struct bgp_dest *dest, struct bgp_path_info *copy,
+			  const struct bgp_path_info *route)
 {
 	bgp_path_labels_set(dest, copy, evpn_route_labels(route));
 }
@@ -4120,20 +4119,6 @@ static bool bgp_evpn_filter_ecommunity(uint8_t *val, uint8_t size, void *arg)
 			return false;
 		break;
 	case ECOMMUNITY_ENCODE_OPAQUE:
-		if (val[1] == ECOMMUNITY_OPAQUE_SUBTYPE_ENCAP)
-			return false;
-		break;
-	case ECOMMUNITY_ENCODE_EVPN:
-		return false;
-	}
-	return true;
-}
-
-static bool bgp_evpn_filter_vpn_ecommunity(uint8_t *val, uint8_t size, void *arg)
-{
-	switch (val[0]) {
-	case ECOMMUNITY_ENCODE_OPAQUE:
-	case ECOMMUNITY_ENCODE_OPAQUE_NON_TRANS:
 		if (val[1] == ECOMMUNITY_OPAQUE_SUBTYPE_ENCAP)
 			return false;
 		break;
@@ -5241,117 +5226,6 @@ bool bgp_evpn_type5_route_is_vpn(const struct prefix_evpn *evp, const struct bgp
 		return false;
 
 	return bgp_attr_get_srv6_l3service(pi->attr) || BGP_PATH_INFO_NUM_LABELS(pi);
-}
-
-/* The copy of the IP prefix route pi among the paths of dest, a destination of the VPN table. */
-static struct bgp_path_info *evpn_type5_vpn_copy(struct bgp_dest *dest,
-						 const struct bgp_path_info *pi)
-{
-	struct bgp_path_info *copy;
-
-	for (copy = bgp_dest_get_bgp_path_info(dest); copy; copy = copy->next)
-		if (copy->extra && copy->extra->evpn && copy->extra->evpn->type5_originator == pi)
-			return copy;
-	return NULL;
-}
-
-/*
- * The copy of the IP prefix route pi in the VPN table ends, if there is one. It
- * is found by its originator, and nothing is asked of the route: it can have
- * changed since, so that it is none for the VPN table or for no VRF any more.
- */
-void evpn_type5_vpn_end(const struct prefix_evpn *evp, struct bgp_path_info *pi)
-{
-	const afi_t afi = is_evpn_prefix_ipaddr_v4(evp) ? AFI_IP : AFI_IP6;
-	const struct prefix_rd *prd = bgp_dest_rd(pi->net);
-	struct bgp_dest *dest BGP_DEST_AUTOUNLOCK = NULL;
-	struct bgp *bgp_vpn = bgp_get_default();
-	struct bgp_path_info *copy;
-	struct prefix p = {};
-
-	if (!prd || !bgp_vpn || !bgp_vpn->rib[afi][SAFI_MPLS_VPN])
-		return;
-	ip_prefix_from_evpn_prefix(evp, &p);
-	dest = bgp_safi_node_lookup(bgp_vpn->rib[afi][SAFI_MPLS_VPN], SAFI_MPLS_VPN, &p, prd);
-	copy = dest ? evpn_type5_vpn_copy(dest, pi) : NULL;
-	if (!copy || CHECK_FLAG(copy->flags, BGP_PATH_REMOVED))
-		return;
-	vpn_leak_to_vrf_withdraw(copy);
-	bgp_rib_remove(dest, copy, copy->peer, afi, SAFI_MPLS_VPN);
-}
-
-/* The copy of a received IP prefix route in the VPN table becomes what the route is now. */
-void evpn_type5_vpn_update(struct bgp *bgp, const struct prefix_evpn *evp, struct bgp_path_info *pi)
-{
-	const afi_t afi = is_evpn_prefix_ipaddr_v4(evp) ? AFI_IP : AFI_IP6;
-	struct bgp_dest *dest BGP_DEST_AUTOUNLOCK = NULL;
-	struct bgp *bgp_vpn = bgp_get_default();
-	struct bgp_path_info *vpn_pi;
-	struct ecommunity *ecom;
-	struct prefix_rd *prd;
-	struct attr *attr_new;
-	struct prefix p = {};
-	struct attr attr;
-
-	/*
-	 * The VPN table is the default instance's, which a node whose EVPN
-	 * runs in another VRF may not have: then there is none to fill.
-	 */
-	if (!bgp_vpn || bgp_evpn_is_path_local(bgp, pi))
-		return;
-
-	if (!bgp_dest_rd(pi->net) || !bgp_vpn->rib[afi][SAFI_MPLS_VPN])
-		return;
-
-	if (!bgp_evpn_type5_route_is_vpn(evp, pi) ||
-	    (!CHECK_FLAG(bgp_vpn->af_flags[afi][SAFI_MPLS_VPN], BGP_VPNVX_RETAIN_ROUTE_TARGET_ALL) &&
-	     vpn_leak_to_vrf_no_retain_filter_check(bgp_vpn, pi->attr, afi))) {
-		evpn_type5_vpn_end(evp, pi);
-		return;
-	}
-
-	ip_prefix_from_evpn_prefix(evp, &p);
-	prd = (struct prefix_rd *)bgp_dest_rd(pi->net);
-	dest = bgp_afi_node_get(bgp_vpn->rib[afi][SAFI_MPLS_VPN], afi, SAFI_MPLS_VPN, &p, prd);
-	vpn_pi = evpn_type5_vpn_copy(dest, pi);
-
-	bgp_attr_dup_into(&attr, pi->attr);
-	ecom = ecommunity_filter(bgp_attr_get_ecommunity(&attr), bgp_evpn_filter_vpn_ecommunity,
-				 NULL);
-	bgp_attr_set_ecommunity(&attr, ecom);
-	attr.encap_tunneltype = BGP_ENCAP_TYPE_RESERVED;
-	bgp_attr_set_rmac(&attr, &(struct ethaddr){ 0 });
-
-	if (!vpn_pi) {
-		attr_new = bgp_attr_intern(&attr);
-		vpn_pi = info_make(pi->type, BGP_ROUTE_IMPORTED, 0, pi->peer, attr_new, dest);
-		bgp_path_info_flags_init(vpn_pi, BGP_PATH_VALID);
-		bgp_evpn_path_info_extra_get(vpn_pi);
-		vpn_pi->extra->evpn->type5_originator = pi;
-
-		if (BGP_PATH_INFO_NUM_LABELS(pi))
-			vpn_pi->extra->labels = bgp_labels_intern(pi->extra->labels);
-
-		bgp_path_info_add(dest, vpn_pi);
-	} else {
-		if (!CHECK_FLAG(vpn_pi->flags, BGP_PATH_REMOVED) &&
-		    attrhash_cmp(vpn_pi->attr, &attr) && evpn_copy_labels_same(vpn_pi, pi)) {
-			bgp_attr_extra_discard(&attr);
-			return;
-		}
-
-		attr_new = bgp_attr_intern(&attr);
-
-		if (CHECK_FLAG(vpn_pi->flags, BGP_PATH_REMOVED))
-			bgp_path_info_restore(dest, vpn_pi);
-
-		bgp_path_attr_set(dest, vpn_pi, attr_new, BGP_PATH_ATTR_SET_ROUTE);
-		evpn_copy_labels_set(dest, vpn_pi, pi);
-	}
-
-	bgp_process(bgp_vpn, dest, vpn_pi, afi, SAFI_MPLS_VPN);
-	vpn_leak_to_vrf_update(bgp_vpn, vpn_pi, prd, vpn_pi->peer);
-	bgp_attr_flush(&attr);
 }
 
 /*

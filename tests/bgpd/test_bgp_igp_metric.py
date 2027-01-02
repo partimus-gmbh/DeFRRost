@@ -12,6 +12,7 @@ class TestBgpIgpMetric(frrtest.TestMultiOut):
 # the cases of test_bgp_igp_metric.c, in the order it runs them
 CASES = [
     "two EVPN prefix routes, the metric to one VTEP changes",
+    "two labeled EVPN prefix routes of one RD, the metric to one node changes",
     "a gateway IP nearer than a VTEP, the metric to the VTEP of its route changes",
     "the only path of a tenant's prefix has an AIGP metric, the metric to its VTEP changes",
     "a VPN copy with a color, its policy has a longer way than its source",

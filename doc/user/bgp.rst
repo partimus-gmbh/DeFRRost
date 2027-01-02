@@ -3384,7 +3384,8 @@ incoming/outgoing directions.
    Display the record of copies: for each path that copies in other tables
    hold (a route of a VRF exported to the VPN RIB, a VPN route imported into
    a VRF, an EVPN route imported into an IP-VRF, into the tables of a VNI or
-   into the table of an Ethernet segment), the copies in their tables that
+   into the table of an Ethernet segment, an EVPN IP prefix route that is
+   forwarded by its label and is in the VPN RIB for that), the copies in their tables that
    hold it, and an audit of that record against the references the copies
    hold. A copy leaves the record when it leaves its table.
 
@@ -3403,7 +3404,14 @@ incoming/outgoing directions.
    in one destination, not removed (``secondImportsOfOnePath``), an import of
    an EVPN route that is not valid or is removed
    (``evpnImportsOfInvalidPath``), and a copy whose source was freed
-   while it held it (an orphan). It reports the events since bgpd started,
+   while it held it (an orphan). Of the EVPN IP prefix routes in the VPN RIB it
+   reports a second one of one route (``secondVpnProjectionsOfOnePath``), one
+   under another route distinguisher or prefix than its route
+   (``vpnProjectionsInAnotherPlace``), one whose route is gone
+   (``vpnProjectionsWithoutSource``), and, asked again for each received route,
+   one that should be there and is not (``vpnProjectionsMissing``), one that is
+   there and should not be (``vpnProjectionsNotDue``) and one that is not what
+   its route gives now (``vpnProjectionsDiffering``). It reports the events since bgpd started,
    each due zero: a copy whose reference was set twice, and a source freed
    while copies held it, with the number of those copies. It counts the
    records, the links of each kind, the links whose copy is in no table the

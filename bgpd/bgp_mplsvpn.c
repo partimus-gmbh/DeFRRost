@@ -36,6 +36,7 @@
 #include "bgpd/bgp_evpn.h"
 #include "bgpd/bgp_evpn_gateway_owner.h"
 #include "bgpd/bgp_evpn_hold.h"
+#include "bgpd/bgp_evpn_vpn_table.h"
 #include "bgpd/bgp_memory.h"
 #include "bgpd/bgp_aspath.h"
 #include "bgpd/bgp_vpn_export.h"
@@ -3637,12 +3638,12 @@ bool vpn_leak_retain_unwanted(struct bgp *bgp, struct attr *attr, afi_t afi, saf
 }
 
 /*
- * The projection of a labeled EVPN IP prefix route into the VPN table
- * (bgp_evpn.c): its EVPN route is its originator, its peer the EVPN peer.
+ * The copy of a received EVPN IP prefix route in the VPN table
+ * (bgp_evpn_vpn_table.h). Its peer is the EVPN peer of the route.
  */
 bool vpn_path_is_evpn_projection(const struct bgp_path_info *pi)
 {
-	return pi->extra && pi->extra->evpn && pi->extra->evpn->type5_originator;
+	return pi->extra && pi->extra->evpn && pi->extra->evpn->projection;
 }
 
 /*
@@ -3663,6 +3664,15 @@ static bool vpn_leak_accept_own_lost(struct bgp_path_info *bpi, afi_t afi)
 {
 	return vpn_path_is_accept_own_admission(bpi) &&
 	       !bgp_accept_own_eligible(bpi->peer, afi, SAFI_MPLS_VPN, bpi->attr);
+}
+
+/* No neighbor of the VPN sent it: its owner asks the EVPN route whether it stays. */
+static void vpn_leak_projection_recheck(const struct bgp_path_info *projection)
+{
+	struct bgp_path_info *route = evpn_vpn_copy_route(projection);
+
+	if (route)
+		evpn_vpn_copy_settle(route, EVPN_IMPORT_UPDATE);
 }
 
 /*
@@ -3686,6 +3696,11 @@ static void vpn_leak_received_recheck(struct bgp *bgp_vpn, afi_t afi, bool all)
 			     (bpi != NULL) && (next = bpi->next, 1); bpi = next) {
 				if (!vpn_leak_path_received(bgp_vpn, bpi))
 					continue;
+				if (vpn_path_is_evpn_projection(bpi)) {
+					if (all)
+						vpn_leak_projection_recheck(bpi);
+					continue;
+				}
 				if (!vpn_leak_accept_own_lost(bpi, afi) &&
 				    !(all &&
 				      vpn_leak_retain_unwanted(bgp_vpn, bpi->attr, afi, safi)))

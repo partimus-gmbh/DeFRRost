@@ -21,6 +21,7 @@
 #include "bgpd/bgp_evpn_import_pass.h"
 #include "bgpd/bgp_evpn_mh.h"
 #include "bgpd/bgp_evpn_private.h"
+#include "bgpd/bgp_evpn_vpn_table.h"
 #include "bgpd/bgp_memory.h"
 #include "bgpd/bgp_mplsvpn.h"
 #include "bgpd/bgp_rd.h"
@@ -132,14 +133,18 @@ void bgp_copy_reap(struct bgp_dest *dest, struct bgp_path_info *pi)
 	 * The copies of an EVPN route ended with it (bgp_rib_remove()). A table
 	 * that ends reaps its routes without that.
 	 */
-	if (table->afi == AFI_L2VPN && table->safi == SAFI_EVPN && !table->evpn_bd)
+	if (table->afi == AFI_L2VPN && table->safi == SAFI_EVPN && !table->evpn_bd) {
 		bgp_evpn_import_pass(pi, EVPN_IMPORT_END, evpn_import_everywhere);
+		evpn_vpn_copy_route_reap(pi);
+	}
 	vpn_leak_from_vrf_reap(dest, pi);
 	vpn_leak_to_vrf_reap(pi);
 	if (pi->extra && pi->extra->vrfleak)
 		bgp_copy_unlink(&pi->extra->vrfleak->link);
 	if (pi->extra && pi->extra->evpn && pi->extra->evpn->type5)
 		bgp_copy_unlink(&pi->extra->evpn->type5->link);
+	if (vpn_path_is_evpn_projection(pi))
+		bgp_copy_unlink(pi->extra->evpn->projection);
 }
 
 void bgp_copy_retag(struct bgp_copy_link *link, uint8_t transport)
@@ -228,6 +233,22 @@ static bool copy_audit_type5(struct bgp_copy_audit *audit, const struct bgp_copy
 	return true;
 }
 
+/* The copy in the VPN table at link, of source: true if it is live. */
+static bool copy_audit_projection(struct bgp_copy_audit *audit, const struct bgp_copy_link *link,
+				  const struct bgp_path_info *source)
+{
+	if (!link->copy || !vpn_path_is_evpn_projection(link->copy) ||
+	    link->copy->extra->evpn->projection != link) {
+		audit->link_not_its_copy++;
+		return false;
+	}
+	if (CHECK_FLAG(link->copy->flags, BGP_PATH_REMOVED))
+		return false;
+	if (!evpn_vpn_copy_in_place(link->copy, source))
+		audit->projection_place++;
+	return true;
+}
+
 /* A VPN export copy not removed, with its transport. */
 static bool copy_export_live(const struct bgp_copy_link *link)
 {
@@ -266,7 +287,7 @@ static void copy_audit_record(struct bgp_copy_audit *audit, struct bgp_copy_sour
 {
 	struct bgp_copy_link *link;
 	struct bgp_path_info_extra_vrfleak *vrfleak;
-	uint32_t walked = 0, type5_live = 0;
+	uint32_t walked = 0, type5_live = 0, projections_live = 0;
 
 	record->mark = audit->gen;
 	audit->records++;
@@ -283,6 +304,8 @@ static void copy_audit_record(struct bgp_copy_audit *audit, struct bgp_copy_sour
 		vrfleak = link->copy && link->copy->extra ? link->copy->extra->vrfleak : NULL;
 		if (link->kind == BGP_COPY_TYPE5_EXPORT)
 			type5_live += copy_audit_type5(audit, link, record->source);
+		else if (link->kind == BGP_COPY_VPN_PROJECTION)
+			projections_live += copy_audit_projection(audit, link, record->source);
 		else if (!vrfleak || &vrfleak->link != link)
 			audit->link_not_its_copy++;
 		else if (vrfleak->parent != record->source)
@@ -297,6 +320,8 @@ static void copy_audit_record(struct bgp_copy_audit *audit, struct bgp_copy_sour
 	audit->export_key += copy_export_keys_shared(record);
 	if (type5_live > 1)
 		audit->type5_twice++;
+	if (projections_live > 1)
+		audit->projection_twice++;
 	if (!walked)
 		audit->record_empty++;
 	audit->links_walked += walked;
@@ -326,11 +351,14 @@ static bool copy_second_in_dest(const struct bgp_path_info *first, const struct 
 	const struct bgp_copy_link *other;
 
 	for (pi = first; pi && pi != path; pi = pi->next) {
-		if (!pi->extra || !pi->extra->vrfleak || !pi->extra->vrfleak->parent)
+		if (vpn_path_is_evpn_projection(pi))
+			other = pi->extra->evpn->projection;
+		else if (pi->extra && pi->extra->vrfleak && pi->extra->vrfleak->parent)
+			other = &pi->extra->vrfleak->link;
+		else
 			continue;
 		if (live && CHECK_FLAG(pi->flags, BGP_PATH_REMOVED))
 			continue;
-		other = &pi->extra->vrfleak->link;
 		if (other->record == link->record && other->kind == link->kind)
 			return true;
 	}
@@ -338,8 +366,8 @@ static bool copy_second_in_dest(const struct bgp_path_info *first, const struct 
 }
 
 /*
- * The tables a copy of kind lives in: a VPN export in an RD's table of a
- * VPN RIB, a VRF import in a unicast RIB, an EVPN import in a unicast RIB
+ * The tables a copy of kind lives in: a VPN export and the copy of an IP prefix
+ * route in an RD's table of a VPN RIB, a VRF import in a unicast RIB, an EVPN import in a unicast RIB
  * or a table of a broadcast domain, an ES import in the table of an
  * Ethernet segment. The last two are plain EVPN tables alike. An IP prefix
  * route is in an RD's table of an EVPN RIB.
@@ -352,6 +380,7 @@ static bool copy_kind_fits(uint8_t kind, const struct bgp_table *table)
 
 	switch (kind) {
 	case BGP_COPY_VPN_EXPORT:
+	case BGP_COPY_VPN_PROJECTION:
 		return table->role == BGP_TABLE_RD_CHILD && table->safi == SAFI_MPLS_VPN;
 	case BGP_COPY_VRF_IMPORT:
 		return unicast;
@@ -403,6 +432,14 @@ void bgp_copy_audit_paths(struct bgp_copy_audit *audit, struct bgp_path_info *fi
 			    !bgp_evpn_type5_unsourced_due(pi))
 				audit->type5_unsourced++;
 			continue;
+		} else if (vpn_path_is_evpn_projection(pi)) {
+			link = pi->extra->evpn->projection;
+			/* the reap of the route takes the link of a copy it removed */
+			if (!link->record) {
+				if (!CHECK_FLAG(pi->flags, BGP_PATH_REMOVED))
+					audit->projection_sourceless++;
+				continue;
+			}
 		} else if (vrfleak && vrfleak->parent) {
 			link = &vrfleak->link;
 		} else {
@@ -421,7 +458,8 @@ void bgp_copy_audit_paths(struct bgp_copy_audit *audit, struct bgp_path_info *fi
 			audit->copy_unwalked++;
 		else if (link->copy == pi)
 			audit->links_found++;
-		if (link->kind != BGP_COPY_TYPE5_EXPORT && link->record->source != vrfleak->parent)
+		if (link->kind != BGP_COPY_TYPE5_EXPORT && link->kind != BGP_COPY_VPN_PROJECTION &&
+		    link->record->source != vrfleak->parent)
 			audit->copy_source++;
 		if (table && copy_kind_valid(link->kind) && !copy_kind_fits(link->kind, table))
 			audit->kind_table++;
@@ -457,7 +495,9 @@ uint32_t bgp_copy_audit_errors(const struct bgp_copy_audit *audit)
 	       audit->copy_source + audit->orphans + audit->kind_table + audit->path_record +
 	       audit->import_twice + audit->import_invalid + audit->type5_twice +
 	       audit->type5_instance + audit->type5_rd + audit->type5_sourceless +
-	       audit->type5_unsourced + audit->type5_not_as_due;
+	       audit->type5_unsourced + audit->type5_not_as_due + audit->projection_twice +
+	       audit->projection_place + audit->projection_sourceless + audit->projection_missing +
+	       audit->projection_not_due + audit->projection_differs;
 }
 
 struct copy_audit_walk {
@@ -502,6 +542,7 @@ static void copy_audit_bd(struct hash_bucket *bucket, void *arg)
 void bgp_copy_audit(struct bgp_copy_audit *audit, bgp_copy_found_fn found, void *arg)
 {
 	struct copy_audit_walk walk = { .audit = audit, .found = found, .arg = arg };
+	struct evpn_vpn_copy_counts projections;
 	struct listnode *node;
 	struct bgp_evpn_es *es;
 	struct bgp *bgp;
@@ -523,6 +564,10 @@ void bgp_copy_audit(struct bgp_copy_audit *audit, bgp_copy_found_fn found, void 
 	for (ALL_LIST_ELEMENTS_RO(bm->bgp, node, bgp))
 		for (afi = AFI_IP; afi <= AFI_IP6; afi++)
 			audit->type5_not_as_due += bgp_evpn_type5_not_as_due(bgp, afi);
+	evpn_vpn_copies_compare(&projections);
+	audit->projection_missing = projections.missing;
+	audit->projection_not_due = projections.not_due;
+	audit->projection_differs = projections.differing;
 }
 
 /* The show. */
@@ -530,7 +575,7 @@ void bgp_copy_audit(struct bgp_copy_audit *audit, bgp_copy_found_fn found, void 
 static const char *const copy_kind_names[BGP_COPY_KINDS] = {
 	[BGP_COPY_VPN_EXPORT] = "vpnExport",	 [BGP_COPY_VRF_IMPORT] = "vrfImport",
 	[BGP_COPY_EVPN_IMPORT] = "evpnImport",	 [BGP_COPY_ES_IMPORT] = "esImport",
-	[BGP_COPY_TYPE5_EXPORT] = "type5Export",
+	[BGP_COPY_TYPE5_EXPORT] = "type5Export", [BGP_COPY_VPN_PROJECTION] = "vpnProjection",
 };
 
 static const char *copy_kind_name(uint8_t kind)
@@ -681,6 +726,12 @@ static void copy_show_result(struct vty *vty, struct json_object *json,
 		{ "type5RoutesWithoutSource", audit->type5_sourceless },
 		{ "type5RoutesNothingPublishes", audit->type5_unsourced },
 		{ "type5RoutesNotAsDue", audit->type5_not_as_due },
+		{ "secondVpnProjectionsOfOnePath", audit->projection_twice },
+		{ "vpnProjectionsInAnotherPlace", audit->projection_place },
+		{ "vpnProjectionsWithoutSource", audit->projection_sourceless },
+		{ "vpnProjectionsMissing", audit->projection_missing },
+		{ "vpnProjectionsNotDue", audit->projection_not_due },
+		{ "vpnProjectionsDiffering", audit->projection_differs },
 		{},
 	};
 	const struct copy_number events[] = {
@@ -697,6 +748,7 @@ static void copy_show_result(struct vty *vty, struct json_object *json,
 		{ "linksEvpnImport", audit->links_of_kind[BGP_COPY_EVPN_IMPORT] },
 		{ "linksEsImport", audit->links_of_kind[BGP_COPY_ES_IMPORT] },
 		{ "linksType5Export", audit->links_of_kind[BGP_COPY_TYPE5_EXPORT] },
+		{ "linksVpnProjection", audit->links_of_kind[BGP_COPY_VPN_PROJECTION] },
 		{ "linksNotFound", audit->links_not_found },
 		{ "sourcesRemoved", audit->sources_removed },
 		{ "secondCopies", audit->second_copies },
