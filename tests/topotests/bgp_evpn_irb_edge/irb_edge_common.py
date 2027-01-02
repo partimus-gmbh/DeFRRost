@@ -144,6 +144,23 @@ def start(mod, dataplane):
     return tgen
 
 
+def stop_checked(tgen):
+    """Stop the topology, then fail on a stream bounds warning in a zebra
+    log (EC_LIB_STREAM, "Attempt to ... out of bounds"): a ZAPI decoder
+    that reads past the end of its message installs every route and so
+    passes every check of the state."""
+    logs = {
+        n: os.path.join(r.gearlogdir, "zebra.log") for n, r in tgen.routers().items()
+    }
+    tgen.stop_topology()
+    found = {}
+    for name, log in logs.items():
+        if os.path.exists(log):
+            with open(log, errors="replace") as f:
+                found[name] = sum("out of bounds" in line for line in f)
+    assert not any(found.values()), "stream bounds warnings of zebra: %s" % found
+
+
 def keep_learned_neighbors(tgen):
     """No periodic GC of the neighbors the nodes learn while a module
     runs, whatever else runs on the machine (topotest.neigh_gc_stale_time),

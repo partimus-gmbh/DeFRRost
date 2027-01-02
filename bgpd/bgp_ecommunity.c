@@ -233,9 +233,80 @@ bool ecommunity_add_val_ipv6(struct ecommunity *ecom, struct ecommunity_val_ipv6
 					   IPV6_ECOMMUNITY_SIZE);
 }
 
-static struct ecommunity *
-ecommunity_uniq_sort_internal(struct ecommunity *ecom,
-			      unsigned short ecom_size)
+/* See enum ecommunity_evpn_once. */
+static const struct {
+	uint8_t subtype;
+	bool first_only;
+} ecommunity_evpn_once_table[ECOMMUNITY_EVPN_ONCE_MAX] = {
+	[ECOMMUNITY_EVPN_ONCE_ND] = { ECOMMUNITY_EVPN_SUBTYPE_ND, true },
+	[ECOMMUNITY_EVPN_ONCE_ROUTERMAC] = { ECOMMUNITY_EVPN_SUBTYPE_ROUTERMAC, true },
+	[ECOMMUNITY_EVPN_ONCE_MAC_MOBILITY] = { ECOMMUNITY_EVPN_SUBTYPE_MACMOBILITY, true },
+	[ECOMMUNITY_EVPN_ONCE_DF_ELECTION] = { ECOMMUNITY_EVPN_SUBTYPE_DF_ELECTION, false },
+};
+
+enum ecommunity_evpn_once ecommunity_evpn_once(const uint8_t *eval)
+{
+	if (eval[0] != ECOMMUNITY_ENCODE_EVPN)
+		return ECOMMUNITY_EVPN_ONCE_MAX;
+	for (size_t k = 0; k < ECOMMUNITY_EVPN_ONCE_MAX; k++)
+		if (eval[1] == ecommunity_evpn_once_table[k].subtype)
+			return k;
+	return ECOMMUNITY_EVPN_ONCE_MAX;
+}
+
+bool ecommunity_evpn_once_first_only(enum ecommunity_evpn_once kind)
+{
+	return kind < ECOMMUNITY_EVPN_ONCE_MAX && ecommunity_evpn_once_table[kind].first_only;
+}
+
+/*
+ * Whether the number of eval's extended community on a route is part of
+ * its meaning, so equal values are kept: the DF Election community,
+ * several of which read as the default algorithm (RFC 8584 2.2), equal
+ * ones too. A route reflector must send them on as they came.
+ */
+static bool ecommunity_val_counted(const uint8_t *eval, uint8_t eval_unit_size)
+{
+	enum ecommunity_evpn_once kind;
+
+	if (eval_unit_size != ECOMMUNITY_SIZE)
+		return false;
+	kind = ecommunity_evpn_once(eval);
+	return kind != ECOMMUNITY_EVPN_ONCE_MAX && !ecommunity_evpn_once_first_only(kind);
+}
+
+/*
+ * Add a value of a received attribute to ecom in numerical order, as
+ * ecommunity_add_val_internal() without unique, except that a counted
+ * value (ecommunity_val_counted()) is added also when ecom has it already.
+ */
+static void ecommunity_add_received_val(struct ecommunity *ecom, const void *eval,
+					uint8_t eval_unit_size)
+{
+	const uint8_t *p = ecom->val;
+	uint32_t c;
+
+	if (!ecommunity_val_counted(eval, eval_unit_size)) {
+		ecommunity_add_val_internal(ecom, eval, false, false, eval_unit_size);
+		return;
+	}
+	for (c = 0; c < ecom->size; c++, p += eval_unit_size)
+		if (memcmp(p, eval, eval_unit_size) > 0)
+			break;
+	ecom->size++;
+	ecom->val = XREALLOC(MTYPE_ECOMMUNITY_VAL, ecom->val, ecom_val_size(ecom));
+	memmove(ecom->val + (c + 1) * eval_unit_size, ecom->val + c * eval_unit_size,
+		(ecom->size - 1 - c) * eval_unit_size);
+	memcpy(ecom->val + c * eval_unit_size, eval, eval_unit_size);
+}
+
+/*
+ * A new attribute of ecom's values, sorted, without repeats. received: ecom
+ * is an attribute as a peer sent it, its counted values keep their number
+ * (ecommunity_add_received_val()).
+ */
+static struct ecommunity *ecommunity_uniq_sort_internal(struct ecommunity *ecom,
+							unsigned short ecom_size, bool received)
 {
 	uint32_t i;
 	struct ecommunity *new;
@@ -250,7 +321,10 @@ ecommunity_uniq_sort_internal(struct ecommunity *ecom,
 
 	for (i = 0; i < ecom->size; i++) {
 		eval = (void *)(ecom->val + (i * ecom_size));
-		ecommunity_add_val_internal(new, eval, false, false, ecom_size);
+		if (received)
+			ecommunity_add_received_val(new, eval, ecom_size);
+		else
+			ecommunity_add_val_internal(new, eval, false, false, ecom_size);
 	}
 	return new;
 }
@@ -262,7 +336,52 @@ ecommunity_uniq_sort_internal(struct ecommunity *ecom,
  */
 struct ecommunity *ecommunity_uniq_sort(struct ecommunity *ecom)
 {
-	return ecommunity_uniq_sort_internal(ecom, ECOMMUNITY_SIZE);
+	return ecommunity_uniq_sort_internal(ecom, ECOMMUNITY_SIZE, false);
+}
+
+/*
+ * merged is the attribute a multipath route builds of its paths' attributes
+ * (ecommunity_merge() and ecommunity_uniq_sort() of each). Its EVPN
+ * communities that a route carries once (enum ecommunity_evpn_once) are
+ * replaced by those of selected, the selected path's attribute, as many as
+ * selected has. A receiver reads the first ARP/ND, Router's MAC and MAC
+ * Mobility community on the wire, so another path's next to the selected
+ * one's would decide by its sort order. The number of DF Election
+ * communities is part of their meaning, so neither the merge of equal ones
+ * nor a sum across the paths keeps it. Every other community stays the
+ * union of the paths'. Returns merged, or NULL when no value is left
+ * (merged is freed then).
+ */
+struct ecommunity *ecommunity_once_from_selected(struct ecommunity *merged,
+						 const struct ecommunity *selected)
+{
+	uint32_t i, kept = 0;
+	const uint8_t *p;
+
+	if (merged->unit_size != ECOMMUNITY_SIZE)
+		return merged;
+
+	for (i = 0; i < merged->size; i++) {
+		p = merged->val + i * ECOMMUNITY_SIZE;
+		if (ecommunity_evpn_once(p) != ECOMMUNITY_EVPN_ONCE_MAX)
+			continue;
+		if (kept != i)
+			memmove(merged->val + kept * ECOMMUNITY_SIZE, p, ECOMMUNITY_SIZE);
+		kept++;
+	}
+	merged->size = kept;
+
+	if (selected && selected->unit_size == ECOMMUNITY_SIZE) {
+		for (i = 0; i < selected->size; i++) {
+			p = selected->val + i * ECOMMUNITY_SIZE;
+			if (ecommunity_evpn_once(p) != ECOMMUNITY_EVPN_ONCE_MAX)
+				ecommunity_add_received_val(merged, p, ECOMMUNITY_SIZE);
+		}
+	}
+
+	if (!merged->size)
+		ecommunity_free(&merged);
+	return merged;
 }
 
 /* Parse Extended Communities Attribute in BGP packet.  */
@@ -286,7 +405,7 @@ static struct ecommunity *ecommunity_parse_internal(uint8_t *pnt,
 
 	/* Create a new Extended Communities Attribute by uniq and sort each
 	   Extended Communities value  */
-	new = ecommunity_uniq_sort_internal(&tmp, size_ecom);
+	new = ecommunity_uniq_sort_internal(&tmp, size_ecom, true);
 
 	return ecommunity_intern(new);
 }
@@ -2425,18 +2544,9 @@ struct ecommunity *bgp_upa_extcom_filter(const struct ecommunity *ecom)
 		    p[1] == ECOMMUNITY_OPAQUE_SUBTYPE_UPA)
 			continue;
 
-		if (ecom->unit_size == IPV6_ECOMMUNITY_SIZE) {
-			struct ecommunity_val_ipv6 eval6 = {};
-
-			memcpy(eval6.val, p, IPV6_ECOMMUNITY_SIZE);
-			ecommunity_add_val_internal(new, &eval6, false, false,
-						    IPV6_ECOMMUNITY_SIZE);
-		} else if (ecom->unit_size == ECOMMUNITY_SIZE) {
-			struct ecommunity_val eval = {};
-
-			memcpy(eval.val, p, ECOMMUNITY_SIZE);
-			ecommunity_add_val(new, &eval, false, false);
-		}
+		/* the attribute as received, but for the UPA community */
+		if (ecom->unit_size == IPV6_ECOMMUNITY_SIZE || ecom->unit_size == ECOMMUNITY_SIZE)
+			ecommunity_add_received_val(new, p, ecom->unit_size);
 	}
 
 	if (new->size == 0) {
