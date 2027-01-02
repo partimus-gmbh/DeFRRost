@@ -276,6 +276,12 @@ struct report {
 	char msg[CHK_COUNT][256];
 };
 
+/* a message counts with its hit alone, so it stays */
+static void report_clear(struct report *rep)
+{
+	memset(rep->hit, 0, sizeof(rep->hit));
+}
+
 static void fail(struct report *rep, enum check chk, const char *fmt, ...)
 	__attribute__((format(printf, 3, 4)));
 
@@ -1673,7 +1679,7 @@ static void print_path(uint32_t state, int event, enum check chk)
 			w.slot = sigma[w.slot];
 		event_text(&w, buf, sizeof(buf));
 		printf("      %s\n", buf);
-		memset(&rep, 0, sizeof(rep));
+		report_clear(&rep);
 		walk_step(&ws, &w, &post, &ans, &fx, &rep);
 		ws = post;
 		if (VIA_DONE(v) >= 0) {
@@ -1689,7 +1695,7 @@ static void print_path(uint32_t state, int event, enum check chk)
 			next[x] = sigma[inverse[x]];
 		memcpy(sigma, next, sizeof(sigma));
 	}
-	memset(&rep, 0, sizeof(rep));
+	report_clear(&rep);
 	if (event >= 0) {
 		w = events[VIA_EVENT(event)];
 		if (w.slot >= 0)
@@ -1699,7 +1705,7 @@ static void print_path(uint32_t state, int event, enum check chk)
 			printf("      %s\n", buf);
 			walk_step(&ws, &w, &post, &ans, &fx, &rep);
 			ws = post;
-			memset(&rep, 0, sizeof(rep));
+			report_clear(&rep);
 			w.ev = dones[VIA_DONE(event)];
 		}
 		event_text(&w, buf, sizeof(buf));
@@ -1735,12 +1741,39 @@ static void note_first(struct first *first, const struct report *rep, uint32_t s
 	}
 }
 
+/*
+ * States that came by already, under the names they had: most steps lead to
+ * one of them, which then needs no renaming. A place holds the last one of
+ * its hash, the whole key is compared.
+ */
+#define NRECENT (1U << 20)
+static struct key recent[NRECENT];
+
+static bool came_by(const struct wstate *ws)
+{
+	struct key *place, k;
+
+	if (!encode(ws, &k))
+		return false;
+	/* never zero, as a place without a state */
+	k.rest |= 1ULL << 63;
+	place = &recent[mix(k.owner ^ mix(k.rest)) & (NRECENT - 1)];
+	if (place->owner == k.owner && place->rest == k.rest)
+		return true;
+	*place = k;
+	return false;
+}
+
 /* a state reached from state from by via, kept unless seen */
-static void admit_state(const struct wstate *ws, uint32_t from, uint16_t v)
+static void admit_state(const struct wstate *ws, uint32_t from, uint16_t v,
+			const struct wstate *before)
 {
 	unsigned int perm;
 	struct key k;
 
+	/* a step that changes nothing, as most refusals, leads to no new state */
+	if (!memcmp(ws, before, sizeof(*ws)) || came_by(ws))
+		return;
 	if (!canonical(ws, &k, &perm)) {
 		printf("  a state outside the walk's domain\n");
 		print_path(from, v, CHK_HOLDERS);
@@ -1764,6 +1797,7 @@ static void walk(const struct part *p)
 
 	part = p;
 	nstates = cap = 0;
+	memset(recent, 0, sizeof(recent));
 	keys = NULL;
 	parent = NULL;
 	via = NULL;
@@ -1787,14 +1821,14 @@ static void walk(const struct part *p)
 				nstates, seconds() - t0);
 		decode(&keys[i], &ws);
 
-		memset(&rep, 0, sizeof(rep));
+		report_clear(&rep);
 		check_progress(&ws, &rep);
 		note_first(firsts, &rep, i, -1);
 
 		for (unsigned int e = 0; e < nevents; e++) {
 			if (!applies(&ws, &events[e]))
 				continue;
-			memset(&rep, 0, sizeof(rep));
+			report_clear(&rep);
 			walk_step(&ws, &events[e], &mid, &ans, &fx, &rep);
 			steps++;
 			if (ans.verdict == MGMT_OWNER_ADMIT)
@@ -1802,19 +1836,19 @@ static void walk(const struct part *p)
 			note_first(firsts, &rep, i, VIA(e, -1));
 			if (events[e].ev.type != MGMT_OWNER_EDIT ||
 			    ans.verdict != MGMT_OWNER_ADMIT) {
-				admit_state(&mid, i, VIA(e, -1));
+				admit_state(&mid, i, VIA(e, -1), &ws);
 				continue;
 			}
 			for (int d = 0; d < NDONE; d++) {
 				struct wev w = { dones[d], events[e].slot };
 
-				memset(&rep, 0, sizeof(rep));
+				report_clear(&rep);
 				walk_step(&mid, &w, &post, &ans, &fx, &rep);
 				steps++;
 				if (ans.verdict == MGMT_OWNER_ADMIT)
 					admitted_steps++;
 				note_first(firsts, &rep, i, VIA(e, d));
-				admit_state(&post, i, VIA(e, d));
+				admit_state(&post, i, VIA(e, d), &ws);
 			}
 		}
 	}
@@ -1883,7 +1917,7 @@ static void seq_do(struct seq *q, struct mgmt_owner_event ev, int slot, int line
 	struct report rep;
 	char buf[160];
 
-	memset(&rep, 0, sizeof(rep));
+	report_clear(&rep);
 	q->step++;
 	walk_step(&q->ws, &w, &post, &q->ans, &q->fx, &rep);
 	for (int c = 0; c < CHK_COUNT; c++)

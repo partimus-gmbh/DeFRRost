@@ -1182,19 +1182,25 @@ static void matrix_run(const struct event_kind *first, const struct event_kind *
 	expect_all("after a rebuild");
 }
 
-/* Every run, or with a fault every run up to the first that finds it. */
+/*
+ * Every run, or with a fault every run up to the first that finds it: those
+ * begin with the maps that read every input, so that is soon.
+ */
 static unsigned int matrix(void)
 {
 	const unsigned int kinds = array_size(events), pairs = kinds * kinds;
 	const unsigned int runs = MAP_STATES * MAP_STATES * pairs * 4;
-	unsigned int run, pair;
+	unsigned int run, pair, maps;
 
 	wrong = 0;
 	for (run = 0; run < runs; run++) {
 		/* the maps change slowest, then the pair, then the hold and the start */
 		pair = run / 4 % pairs;
-		export_map = run / 4 / pairs % MAP_STATES;
-		import_map = run / 4 / pairs / MAP_STATES;
+		maps = run / 4 / pairs;
+		if (fault)
+			maps = MAP_STATES * MAP_STATES - 1 - maps;
+		export_map = maps % MAP_STATES;
+		import_map = maps / MAP_STATES;
 		matrix_run(&events[pair / kinds], &events[pair % kinds], run / 2 % 2, run % 2);
 		if (fault && wrong)
 			return run + 1;

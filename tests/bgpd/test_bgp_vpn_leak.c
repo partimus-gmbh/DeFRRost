@@ -13,10 +13,11 @@
  * The fixture, made by a commit of a model bgpd: vrf default with BGP
  * 65001 and the router-id 192.0.2.1, with the neighbors 192.0.2.2
  * (accept-own in IPv4 VPN) and 192.0.2.3, both enabled in IPv4 VPN; the
- * vrfs RED, BLUE, GREEN and ORANGE with BGP 65001, whose VRFs do not
- * exist, and PURPLE with another AS where a case needs one. A case that
- * needs an instance to import gives it a VRF ID by hand, as
- * test_bgp_vpn_policy.c does. Every commit writes the whole tree: the
+ * vrfs RED and BLUE and, up to the last case that needs them, GREEN and
+ * ORANGE with BGP 65001, whose VRFs do not exist, and PURPLE with another
+ * AS where a case needs one. The neighbors are away where a block of cases
+ * does not use them. A case that needs an instance to import gives it a VRF
+ * ID by hand, as test_bgp_vpn_policy.c does. Every commit writes the whole tree: the
  * leak policy, the networks, the aggregates and the dampening of each
  * instance's IPv4 unicast as the case last set them.
  *
@@ -340,11 +341,16 @@ static const char *unicast[I_COUNT];
 static const char *more[I_COUNT];
 static uint32_t inst_as[I_COUNT];
 static bool made[I_COUNT];
+/* GREEN and ORANGE are in the fixture */
+static bool four_vrfs = true;
 static const char *def_leak;
 static const char *def_unicast;
 /* more leaves of the base's BGP, and of its neighbor 192.0.2.2 */
 static const char *def_more;
 static const char *peer2_more;
+/* the two neighbors of the default instance: in the tree, and in the fixture */
+static bool def_neighbors;
+static bool two_neighbors = true;
 /* the base's router ID, NULL for none */
 static const char *def_rid;
 static bool retain;
@@ -400,11 +406,35 @@ static void l3vpn_text(char *to, size_t size, int inst)
 		   af);
 }
 
+/* the text of the tree of the last commit */
+static char tree_text[16384];
+
+/*
+ * The rules that read nothing but the candidate say the same of a tree each
+ * time: one they took is not asked again. A sequence commits the same few
+ * trees many times, and what the rest of bgpd makes of them is what counts.
+ */
+int __wrap_bgp_model_instance_rules(const struct nb_config *candidate,
+				    const struct nb_config_cbs *changes, char *errmsg,
+				    size_t errmsg_len)
+{
+	static char *taken[1024];
+	static size_t taken_n;
+	int ret;
+
+	for (size_t i = 0; i < taken_n; i++)
+		if (!strcmp(taken[i], tree_text))
+			return NB_OK;
+	ret = __real_bgp_model_instance_rules(candidate, changes, errmsg, errmsg_len);
+	if (ret == NB_OK && taken_n < array_size(taken))
+		taken[taken_n++] = strdup(tree_text);
+	return ret;
+}
+
 /* Commit the tree; due to be taken. */
 static bool tree_commit(void)
 {
-	static char text[16384];
-	char inst[I_COUNT][3072], def_af[2560], rid[64] = "";
+	char inst[I_COUNT][3072], def_af[2560], rid[64] = "", peers[1024] = "";
 	int i;
 
 	for (i = 0; i < I_COUNT; i++)
@@ -413,17 +443,21 @@ static bool tree_commit(void)
 		      retain ? NULL : "\"retain-all-vpn-routes\":false");
 	if (def_rid)
 		snprintfrr(rid, sizeof(rid), "\"router-id\":\"%s\",", def_rid);
-	snprintfrr(text, sizeof(text),
+	if (def_neighbors)
+		snprintfrr(peers, sizeof(peers),
+			   "\"neighbor\":["
+			   "{\"address\":\"192.0.2.2\",%s\"remote-as\":65001,\"address-family\":"
+			   "{\"ipv4-vpn\":{\"admin-state\":\"enable\",\"accept-own\":true}}},"
+			   "{\"address\":\"192.0.2.3\",\"remote-as\":65001,\"address-family\":"
+			   "{\"ipv4-vpn\":{\"admin-state\":\"enable\"}}}],",
+			   peer2_more);
+	snprintfrr(tree_text, sizeof(tree_text),
 		   "{\"frr-vrf:vrf\":[{\"name\":\"default\",\"type\":\"shared\",\"frr-bgp:bgp\":{"
-		   "\"autonomous-system\":65001,%s%s\"network-requires-rib-route\":false,"
-		   "\"neighbor\":["
-		   "{\"address\":\"192.0.2.2\",%s\"remote-as\":65001,\"address-family\":"
-		   "{\"ipv4-vpn\":{\"admin-state\":\"enable\",\"accept-own\":true}}},"
-		   "{\"address\":\"192.0.2.3\",\"remote-as\":65001,\"address-family\":"
-		   "{\"ipv4-vpn\":{\"admin-state\":\"enable\"}}}]%s}}%s%s%s%s%s]}",
-		   rid, def_more, peer2_more, def_af, inst[I_RED], inst[I_BLUE], inst[I_GREEN],
+		   "\"autonomous-system\":65001,%s%s%s\"network-requires-rib-route\":false%s}}"
+		   "%s%s%s%s%s]}",
+		   rid, def_more, peers, def_af, inst[I_RED], inst[I_BLUE], inst[I_GREEN],
 		   inst[I_ORANGE], inst[I_PURPLE]);
-	if (model_committed(text))
+	if (model_committed(tree_text))
 		return true;
 	printf("the commit refused: %s\n", model_refusal());
 	return false;
@@ -444,11 +478,12 @@ static void tree_clear(void)
 	for (i = 0; i < I_COUNT; i++) {
 		leak[i] = unicast[i] = more[i] = "";
 		inst_as[i] = 65001;
-		made[i] = i != I_PURPLE;
+		made[i] = i == I_RED || i == I_BLUE || (four_vrfs && i != I_PURPLE);
 	}
 	def_leak = def_unicast = def_more = peer2_more = "";
 	def_rid = "192.0.2.1";
 	retain = true;
+	def_neighbors = two_neighbors;
 }
 
 /* The tree of the fixture, committed. */
@@ -2434,18 +2469,35 @@ static void seq_event(struct route_map *deny, unsigned int ev)
 #define SEQ_DEPTH  10
 #define SEQUENCES  200
 
+static struct peer *lookup(struct bgp *bgp, const char *address)
+{
+	union sockunion su;
+
+	assert(str2sockunion(address, &su) == 0);
+	return peer_lookup(bgp, &su);
+}
+
+/* The fixture without its neighbors, for cases that do not use them, or with new ones. */
+static void neighbors_there(bool there)
+{
+	two_neighbors = there;
+	tree_reset();
+	peer2 = there ? lookup(def, "192.0.2.2") : NULL;
+	peer3 = there ? lookup(def, "192.0.2.3") : NULL;
+}
+
 /*
- * The tree of the fixture without the instances the sequences do not use:
- * each of them costs in every commit.
+ * The tree of the fixture without the instances and the neighbors, which the
+ * sequences do not use: each of them costs in every commit.
  */
 static void seq_tree_reset(void)
 {
 	tree_clear();
-	made[I_GREEN] = made[I_ORANGE] = false;
+	made[I_GREEN] = made[I_ORANGE] = def_neighbors = false;
 	tree_setup();
 }
 
-/* The whole fixture again: the instances that were away are new ones. */
+/* The whole fixture again: the instances and the neighbors that were away are new ones. */
 static void seq_end(void)
 {
 	tree_reset();
@@ -2453,6 +2505,8 @@ static void seq_end(void)
 	green = bgp_lookup_by_name("GREEN");
 	orange = bgp_lookup_by_name("ORANGE");
 	assert(green && orange);
+	peer2 = lookup(def, "192.0.2.2");
+	peer3 = lookup(def, "192.0.2.3");
 }
 
 static void oracle_sequences(void)
@@ -3885,14 +3939,6 @@ static void copy_audit(const char *after)
 	probe_due(after, "the links whose copy is in no table walked", audit.links_not_found, 0);
 	probe_due(after, "RED's copies a rebuild's", oracle_check(after), true);
 	probe_end_case("the copy record", after);
-}
-
-static struct peer *lookup(struct bgp *bgp, const char *address)
-{
-	union sockunion su;
-
-	assert(str2sockunion(address, &su) == 0);
-	return peer_lookup(bgp, &su);
 }
 
 /*
@@ -7937,6 +7983,9 @@ int main(void)
 	/* last: BLUE ends and is made again */
 	importer_end_case();
 	copy_audit("the end of an importer");
+	/* no case from here on needs GREEN or ORANGE, and each instance costs in every commit */
+	four_vrfs = false;
+	tree_reset();
 
 	upa_received_case();
 	upa_replaced_case();
@@ -7960,6 +8009,7 @@ int main(void)
 	copy_audit("a path back from its withdrawal");
 	rpki_answer_case();
 	copy_audit("an RPKI answer");
+	neighbors_there(false);
 	export_selection_case();
 	export_selection_multipath_case();
 	export_selection_unchanged_case();
@@ -7967,6 +8017,7 @@ int main(void)
 	contradicting_imports_case();
 	copy_audit("two VRFs that import each other's network");
 	export_selection_deferred_case();
+	neighbors_there(true);
 	export_selection_cleared_case();
 	export_selection_upa_case();
 	export_selection_metric_case();
@@ -7974,6 +8025,7 @@ int main(void)
 
 	import_kept_case();
 	second_import_case();
+	neighbors_there(false);
 	static_route_peer_case();
 	copy_audit("an import kept or withdrawn");
 	covering_aggregates_case();
@@ -7981,12 +8033,14 @@ int main(void)
 	one_med_case();
 	copy_audit("an aggregate of one MED");
 	summed_cases();
+	neighbors_there(true);
 	copy_audit("an aggregate over routes that go meanwhile");
 	drained_siblings_case();
 	copy_audit("the drain of a target");
 	walked_siblings_cases();
 	walked_dampening_cases();
 	copy_audit("a walk over the paths of a prefix");
+	neighbors_there(false);
 	path_walk_case();
 	walked_peer_case();
 	freed_oldest_case();
@@ -7995,6 +8049,7 @@ int main(void)
 	tied_changes_case();
 	taken_order_case();
 	cleared_prefix_case();
+	neighbors_there(true);
 	copy_audit("the order of the paths of a prefix");
 	reap_selection_cases();
 	reap_clearing_cases();

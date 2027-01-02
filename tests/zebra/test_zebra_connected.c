@@ -836,13 +836,19 @@ static const char *walk(const struct scenario *what)
 	state_is_new(key);
 
 	for (unsigned int s = 0; s < nstates && !why; s++) {
+		/* zebra and the test stand in it: an event that cannot happen leaves them there */
+		bool in_state = false;
+
 		for (unsigned int event = 0; event < NKINDS * SLOTS && !why; event++) {
 			struct state from = states[s];
 
-			start();
-			for (unsigned int i = 0; i < from.length; i++)
-				happens(from.path[i]);
-			if (!happens(event))
+			if (!in_state) {
+				start();
+				for (unsigned int i = 0; i < from.length; i++)
+					happens(from.path[i]);
+			}
+			in_state = !happens(event);
+			if (in_state)
 				continue;
 			why = wrong();
 			if (why && fault == NO_FAULT) {

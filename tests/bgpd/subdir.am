@@ -1205,6 +1205,7 @@ tests_bgpd_test_bgp_vpn_leak_LDADD = $(BGP_TEST_LDADD)
 # The generic frame's three stand-ins (test_bgp_cli_probe.c), then the
 # program's (test_bgp_vpn_leak.h says what each records).
 tests_bgpd_test_bgp_vpn_leak_LDFLAGS = $(AM_LDFLAGS) \
+	-Wl,--wrap=bgp_model_instance_rules \
 	-Wl,--wrap=event_cancel \
 	-Wl,--wrap=peer_clear_soft \
 	-Wl,--wrap=bgp_zebra_send_capabilities \
