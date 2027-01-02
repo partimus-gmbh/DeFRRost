@@ -2631,6 +2631,105 @@ static void source_index_cases(void)
 	}
 }
 
+/* What a source says for this node alone, no neighbor of the route is told of it */
+enum local {
+	L_LINK,
+	L_LINK_LOCAL,
+	L_PREFER_GLOBAL,
+	L_NEXT_HOP,
+	L_KIND,
+	L_DISTANCE,
+	L_TABLE,
+	L_LABEL_INDEX,
+	N_LOCAL,
+};
+static const char *const locals[N_LOCAL] = {
+	[L_LINK] = "the link of the next hop",
+	[L_LINK_LOCAL] = "the link-local next hop",
+	[L_PREFER_GLOBAL] = "which of its two next hops is used",
+	[L_NEXT_HOP] = "the next hop",
+	[L_KIND] = "the kind of next hop",
+	[L_DISTANCE] = "the distance",
+	[L_TABLE] = "the table of zebra",
+	[L_LABEL_INDEX] = "the label index",
+};
+
+/* pi gets another value of the field, of which nobody is told yet */
+static void source_local(struct bgp_path_info *pi, enum local local, unsigned int f)
+{
+	struct attr attr;
+
+	bgp_attr_dup_into(&attr, pi->attr);
+	switch (local) {
+	case L_LINK:
+		attr.nh_ifindex = 77;
+		break;
+	case L_LINK_LOCAL:
+		inet_pton(AF_INET6, "fe80::77", &attr.mp_nexthop_local);
+		attr.nh_lla_ifindex = 77;
+		break;
+	case L_PREFER_GLOBAL:
+		SET_FLAG(attr.nh_flags, BGP_ATTR_NH_MP_PREFER_GLOBAL);
+		break;
+	case L_NEXT_HOP:
+		if (f == 0)
+			inet_aton("10.0.0.77", &attr.nexthop);
+		else
+			inet_pton(AF_INET6, "2001:db8::77", &attr.mp_nexthop_global);
+		break;
+	case L_KIND:
+		attr.nh_type = NEXTHOP_TYPE_BLACKHOLE;
+		attr.bh_type = BLACKHOLE_REJECT;
+		break;
+	case L_DISTANCE:
+		attr.distance = 77;
+		break;
+	case L_TABLE:
+		attr.rmap_table_id = 77;
+		break;
+	case L_LABEL_INDEX:
+		attr.label_index = 77;
+		break;
+	case N_LOCAL:
+		break;
+	}
+	bgp_path_attr_set(pi->net, pi, bgp_attr_intern(&attr), BGP_PATH_ATTR_SET_ROUTE);
+}
+
+/*
+ * A route is the same as long as what its neighbors are told is: a source that says
+ * something else to this node alone makes no update. The next hop is told as the
+ * gateway IP, where the mode asks for one.
+ */
+static void source_local_cases(void)
+{
+	char name[128];
+
+	for (enum mode mode = M_BEST; mode <= M_GATEWAY; mode++) {
+		for (enum local local = 0; local < N_LOCAL; local++) {
+			bool ok = true;
+
+			restart(mode, false);
+			for (unsigned int f = 0; f < N_FAMILIES; f++) {
+				struct bgp_path_info *pi = path_of(first, P_ONE, f), *route;
+				const struct attr *before;
+
+				route = route_from(pi);
+				before = route->attr;
+				source_local(pi, local, f);
+				bgp_process(red, pi->net, pi, afis[f], SAFI_UNICAST);
+				drain_all();
+				ok = route_from(pi) == route &&
+				     (route->attr == before) !=
+					     (local == L_NEXT_HOP && mode == M_GATEWAY) &&
+				     ok;
+			}
+			snprintfrr(name, sizeof(name), "%s of a source is not told", locals[local]);
+			check_mode(mode, name, ok);
+		}
+	}
+}
+
 /* A route is made again where something of it can have changed, and only there. */
 static void made_cases(void)
 {
@@ -2809,6 +2908,7 @@ int main(int argc, char **argv)
 	tenant_end_case();
 	role_case();
 	source_index_cases();
+	source_local_cases();
 	made_cases();
 	pair_cases();
 	random_cases();

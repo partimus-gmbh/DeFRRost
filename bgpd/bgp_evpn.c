@@ -2362,6 +2362,31 @@ static void type5_ask_end(struct type5_ask *ask)
 		bgp_attr_unintern(&ask->own);
 }
 
+/*
+ * What a source says for this node alone: its next hop, the link and the kind of it,
+ * the distance, zebra's table and the label index. No neighbor of the route is told
+ * any of it and no copy of the route is made here. An attribute is one with another by
+ * each of its fields, so what stays here of the source sends the route again when it
+ * changes. The weight and the tag stay: the selection reads the one, the route map
+ * towards a neighbor the other.
+ */
+static void type5_attr_drop_local(struct attr *attr)
+{
+	attr->nexthop.s_addr = INADDR_ANY;
+	bgp_attr_unset(attr, BGP_ATTR_NEXT_HOP);
+	memset(&attr->mp_nexthop_global, 0, sizeof(attr->mp_nexthop_global));
+	memset(&attr->mp_nexthop_local, 0, sizeof(attr->mp_nexthop_local));
+	attr->mp_nexthop_global_in.s_addr = INADDR_ANY;
+	attr->mp_nexthop_len = 0;
+	attr->nh_ifindex = attr->nh_lla_ifindex = IFINDEX_INTERNAL;
+	attr->nh_flags = 0;
+	attr->nh_type = 0;
+	attr->bh_type = BLACKHOLE_UNSPEC;
+	attr->distance = 0;
+	attr->rmap_table_id = 0;
+	attr->label_index = BGP_INVALID_LABEL_INDEX;
+}
+
 /* The attribute of the route that ask wants, interned. */
 static struct attr *type5_attr_make(struct type5_ask *ask, struct prefix_evpn *evp)
 {
@@ -2371,6 +2396,7 @@ static struct attr *type5_attr_make(struct type5_ask *ask, struct prefix_evpn *e
 
 	bgp_attr_dup_into(&attr, ask->mapped ? ask->mapped : type5_attr_base(ask));
 	evpn_type5_attr_disown(&attr);
+	type5_attr_drop_local(&attr);
 
 	/* Advertise Primary IP (PIP) is enabled, send individual
 	 * IP (default instance router-id) as nexthop.
