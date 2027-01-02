@@ -790,6 +790,8 @@ void link_message(const struct link_says *says)
 		dplane_ctx_set_ifp_zif_type(ctx, ZEBRA_IF_VXLAN);
 		dplane_ctx_set_ifp_vxlan_info(ctx, &vxlan);
 		dplane_ctx_set_ifp_link_facts(ctx, &f);
+	} else if (says->bond) {
+		dplane_ctx_set_ifp_zif_type(ctx, ZEBRA_IF_BOND);
 	} else {
 		dplane_ctx_set_ifp_zif_type(ctx, ZEBRA_IF_BRIDGE);
 		dplane_ctx_set_ifp_bridge_info(ctx, &bridge);
