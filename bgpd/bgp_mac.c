@@ -10,6 +10,7 @@
 #include <hash.h>
 #include <prefix.h>
 #include <memory.h>
+#include <darr.h>
 
 #include "bgpd/bgpd.h"
 #include "bgpd/bgp_mac.h"
@@ -58,6 +59,24 @@ static uint32_t self_names_hash(const struct bgp_self_name *name)
 DECLARE_HASH(self_names, struct bgp_self_name, names_item, self_names_cmp, self_names_hash);
 static struct self_names_head self_names;
 
+/*
+ * The router MACs that routes of this node have, or can have, by what is written and
+ * what zebra said: sorted, each once. No record of who has one is kept: they are
+ * gathered anew behind each change (bgp_evpn_announced_macs()).
+ */
+static struct ethaddr *announced;
+static struct event *t_announced;
+
+static int mac_cmp(const void *a, const void *b)
+{
+	return memcmp(a, b, ETH_ALEN);
+}
+
+static bool mac_in(const struct ethaddr *macs, const struct ethaddr *mac)
+{
+	return macs && bsearch(mac, macs, darr_len(macs), sizeof(*macs), mac_cmp);
+}
+
 static unsigned int bgp_mac_hash_key_make(const void *data)
 {
 	const struct bgp_self_mac *bsm = data;
@@ -99,6 +118,8 @@ static void bgp_mac_hash_free(void *data)
 
 void bgp_mac_finish(void)
 {
+	event_cancel(&t_announced);
+	darr_free(announced);
 	hash_clean_and_free(&bm->self_mac_hash, bgp_mac_hash_free);
 	self_names_fini(&self_names);
 }
@@ -135,7 +156,8 @@ static void self_name_leave(struct bgp_self_name *name)
 		return;
 	hash_release(bm->self_mac_hash, bsm);
 	bgp_mac_hash_free(bsm);
-	bgp_evpn_self_mac_changed(&mac);
+	if (!mac_in(announced, &mac))
+		bgp_evpn_self_mac_changed(&mac);
 }
 
 /* Add/Update entry of the 'bgp mac hash' table.
@@ -176,7 +198,7 @@ void bgp_mac_add_mac_entry(struct interface *ifp)
 	name->bsm = bsm;
 	mac_names_add_tail(&bsm->names, name);
 
-	if (mac_added)
+	if (mac_added && !mac_in(announced, &bsm->macaddr))
 		bgp_evpn_self_mac_changed(&bsm->macaddr);
 }
 
@@ -184,7 +206,8 @@ void bgp_mac_del_mac_entry(struct interface *ifp)
 {
 	struct bgp_self_name *name = self_name_find(ifp->name);
 
-	if (!name || memcmp(&name->bsm->macaddr, ifp->hw_addr, ETH_ALEN))
+	/* whatever MAC ifp has by now: the entry is the interface's, not the MAC's */
+	if (!name)
 		return;
 
 	/*
@@ -196,24 +219,66 @@ void bgp_mac_del_mac_entry(struct interface *ifp)
 	XFREE(MTYPE_BSM_STRING, name);
 }
 
-/* Whether mac is the MAC of any local interface. The VRF import of EVPN
- * routes refuses routes whose router MAC is one of them.
+static bool interface_has(const struct ethaddr *mac)
+{
+	struct bgp_self_mac lookup = { .macaddr = *mac };
+
+	return hash_lookup(bm->self_mac_hash, &lookup);
+}
+
+/* Whether mac is one of this node's own: a local interface has it, or a route of this
+ * node as its router MAC. The VRF import of EVPN routes refuses routes whose router
+ * MAC is one of them.
  */
 bool bgp_mac_exist(const struct ethaddr *mac)
 {
-	struct bgp_self_mac lookup;
-	struct bgp_self_mac *bsm;
-	static uint8_t tmp [ETHER_ADDR_STRLEN] = {0};
+	return !is_zero_mac(mac) && (interface_has(mac) || mac_in(announced, mac));
+}
 
-	if (memcmp(mac, &tmp, ETH_ALEN) == 0)
-		return false;
+/* The MACs that one of the two has and the other has not are news, but for an interface's */
+static void announced_told(const struct ethaddr *macs, const struct ethaddr *others)
+{
+	const struct ethaddr *mac;
 
-	memcpy(&lookup.macaddr, mac, ETH_ALEN);
-	bsm = hash_lookup(bm->self_mac_hash, &lookup);
-	if (!bsm)
-		return false;
+	darr_foreach_p (macs, mac)
+		if (!mac_in(others, mac) && !interface_has(mac))
+			bgp_evpn_self_mac_changed(mac);
+}
 
-	return true;
+static void announced_gather(struct event *event)
+{
+	struct ethaddr *macs = bgp_evpn_announced_macs(), *was = announced;
+	unsigned int n = 0;
+
+	if (macs)
+		qsort(macs, darr_len(macs), sizeof(*macs), mac_cmp);
+	for (unsigned int i = 0; i < darr_len(macs); i++)
+		if (!is_zero_mac(&macs[i]) && (!n || memcmp(&macs[n - 1], &macs[i], ETH_ALEN)))
+			macs[n++] = macs[i];
+	if (macs)
+		darr_setlen(macs, n);
+
+	/* the imports ask bgp_mac_exist() while they are told */
+	announced = macs;
+	announced_told(was, macs);
+	announced_told(macs, was);
+	darr_free(was);
+}
+
+bool bgp_mac_announced_any(void)
+{
+	return darr_len(announced) != 0;
+}
+
+/* a commit or a start of zebra changes many instances one behind the other */
+#define ANNOUNCED_GATHER_MS 10
+
+void bgp_mac_announced_ask(void)
+{
+	/* what ends with the daemon imports nothing again */
+	if (!bm->terminating)
+		event_add_timer_msec(bm->master, announced_gather, NULL, ANNOUNCED_GATHER_MS,
+				     &t_announced);
 }
 
 static void bgp_mac_show_mac_entry(struct hash_bucket *bucket, void *arg)
@@ -228,11 +293,19 @@ static void bgp_mac_show_mac_entry(struct hash_bucket *bucket, void *arg)
 
 	frr_each (mac_names, &bsm->names, name)
 		vty_out(vty, "%s ", name->ifname);
+	if (mac_in(announced, &bsm->macaddr))
+		vty_out(vty, "(announced) ");
 
 	vty_out(vty, "\n");
 }
 
 void bgp_mac_dump_table(struct vty *vty)
 {
+	const struct ethaddr *mac;
+
 	hash_iterate(bm->self_mac_hash, bgp_mac_show_mac_entry, vty);
+	/* those that no interface has */
+	darr_foreach_p (announced, mac)
+		if (!interface_has(mac))
+			vty_out(vty, "Mac Address: %pEA (announced)\n", mac);
 }

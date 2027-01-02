@@ -319,6 +319,9 @@ static void display_rt_list(struct vty *vty, json_object *json, const char *json
 
 #define NO_SOURCE_TEXT "the VXLAN device has no local address, this is the router ID"
 
+#define RMAC_ELSEWHERE_TEXT                                                                       \
+	"    also beside %pIA: a peer sends the packets for both to one of them\n"
+
 /* The L3VNI is there, and zebra said no address for it */
 static bool l3vni_has_no_source(const struct bgp *bgp_vrf)
 {
@@ -411,6 +414,7 @@ static void evpn_l2vni_fill_json(json_object *json_vni, struct evpn_bd *vpn,
 static void display_l3vni(struct vty *vty, struct bgp *bgp_vrf, json_object *json)
 {
 	const struct ethaddr rmac = bgp_evpn_vrf_rmac(bgp_vrf);
+	struct ipaddr elsewhere;
 	const char *not_used;
 	char rd[RD_ADDRSTRLEN + 160], none[160];
 	char *soo_str = NULL;
@@ -434,6 +438,8 @@ static void display_l3vni(struct vty *vty, struct bgp *bgp_vrf, json_object *jso
 		evpn_l3vni_fill_json(json, bgp_vrf);
 		if (soo_str)
 			json_object_string_add(json, "siteOfOrigin", soo_str);
+		if (bgp_evpn_tenant_rmac_elsewhere(bgp_vrf, &elsewhere))
+			json_object_string_addf(json, "rmacAlsoAt", "%pIA", &elsewhere);
 		json_object_string_add(json, "vniFilter", vni_filter);
 		json_object_string_add(json, "rt2Receive", rt2_receive);
 	} else {
@@ -463,6 +469,8 @@ static void display_l3vni(struct vty *vty, struct bgp *bgp_vrf, json_object *jso
 				vty_out(vty, "    no route has the two: %s\n", not_used);
 		}
 		vty_out(vty, "  Router-MAC: %pEA\n", &rmac);
+		if (bgp_evpn_tenant_rmac_elsewhere(bgp_vrf, &elsewhere))
+			vty_out(vty, RMAC_ELSEWHERE_TEXT, &elsewhere);
 	}
 
 	display_rt_list(vty, json, "importRts", "Import Route Target",
@@ -497,6 +505,9 @@ static void display_l2vni(struct vty *vty, struct evpn_bd *vpn, json_object *jso
 	char *soo_str = NULL;
 	struct bgp *bgp_evpn;
 	enum asnotation_mode asnotation;
+	struct ipaddr elsewhere;
+	struct ethaddr rmac;
+	bool has_rmac = bgp_evpn_bd_rmac(vpn, &rmac, &elsewhere);
 
 	bgp_evpn = bgp_get_evpn();
 	asnotation = bgp_get_asnotation(bgp_evpn);
@@ -507,6 +518,10 @@ static void display_l2vni(struct vty *vty, struct evpn_bd *vpn, json_object *jso
 
 	if (json) {
 		evpn_l2vni_fill_json(json, vpn, asnotation);
+		if (has_rmac)
+			json_object_string_addf(json, "rmac", "%pEA", &rmac);
+		if (has_rmac && !IS_IPADDR_NONE(&elsewhere))
+			json_object_string_addf(json, "rmacAlsoAt", "%pIA", &elsewhere);
 		if (soo_str)
 			json_object_string_add(json, "siteOfOrigin", soo_str);
 	} else {
@@ -530,6 +545,10 @@ static void display_l2vni(struct vty *vty, struct evpn_bd *vpn, json_object *jso
 		vty_out(vty, "  Originator IP: %pIA\n", &vpn->originator_ip);
 		if (evpn_bd_is_live(vpn) && bgp_model_evpn_vni_endpoint_follows(vpn->vni))
 			vty_out(vty, "    %s\n", NO_SOURCE_TEXT);
+		if (has_rmac)
+			vty_out(vty, "  Router-MAC: %pEA\n", &rmac);
+		if (has_rmac && !IS_IPADDR_NONE(&elsewhere))
+			vty_out(vty, RMAC_ELSEWHERE_TEXT, &elsewhere);
 		vty_out(vty, "  Mcast group: %pI4\n", &vpn->mcast_grp);
 		if (soo_str)
 			vty_out(vty, "  MAC-VRF Site-of-Origin: %s\n", soo_str);

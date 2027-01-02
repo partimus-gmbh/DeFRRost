@@ -1915,6 +1915,7 @@ static struct zevpn_content zl3vni_content(const struct zebra_l3vni *zl3vni)
 {
 	const struct zevpn_stand *held = &zl3vni->held;
 	const struct interface *macvlan = zl3vni->binding->mac_vlan_if;
+	const struct zevpn_inst_entry *e = zevpn_entry_applied(ZEVPN_INST_L3, zl3vni->vni);
 	struct zevpn_content content = {
 		.vrf_id = zl3vni->vrf_id,
 		.l3 = {
@@ -1926,6 +1927,9 @@ static struct zevpn_content zl3vni_content(const struct zebra_l3vni *zl3vni)
 
 	if (macvlan)
 		memcpy(&content.l3.shared, macvlan->hw_addr, ETH_ALEN);
+	if (e)
+		content.l3.router_mac = zevpn_endpoint_router_mac(&e->endpoint,
+								  &zl3vni->pair.source);
 	return content;
 }
 
@@ -1949,10 +1953,11 @@ static void zl3vni_send_add_to_client(const struct zebra_l3vni *zl3vni,
 	stream_putw_at(s, 0, stream_get_endp(s));
 
 	if (IS_ZEBRA_DEBUG_VXLAN)
-		zlog_debug("Send L3VNI ADD %u VRF %s own MAC %pEA shared MAC %pEA%s local-ip %pIA to %s",
+		zlog_debug("Send L3VNI ADD %u VRF %s own MAC %pEA shared MAC %pEA%s local-ip %pIA endpoint MAC %pEA to %s",
 			   zl3vni->vni, vrf_id_to_name(content->vrf_id), &content->l3.own,
 			   &content->l3.shared, content->l3.has_shared ? "" : " (none)",
-			   &content->l3.source, zebra_route_string(client->proto));
+			   &content->l3.source, &content->l3.router_mac,
+			   zebra_route_string(client->proto));
 	frrtrace(3, frr_zebra, send_l3vni_oper_to_client, content->vrf_id, zl3vni->vni, 0);
 
 	client->l3vniadd_cnt++;

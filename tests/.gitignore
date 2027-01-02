@@ -121,6 +121,7 @@ frr_northbound*
 /bgpd/test_bgp_evpn_import_plan
 /bgpd/test_bgp_evpn_import_walk
 /bgpd/test_bgp_evpn_nexthop
+/bgpd/test_bgp_evpn_router_mac
 /bgpd/test_bgp_evpn_rt2_mac
 /bgpd/test_bgp_exact_match_tables
 /bgpd/test_bgp_rd_entry_model
@@ -136,6 +137,7 @@ frr_northbound*
 /bgpd/test_bgp_nht_paths
 /bgpd/test_bgp_nht_question
 /bgpd/test_bgp_nht_device
+/bgpd/test_bgp_own_macs
 /bgpd/test_bgp_path_nht
 /bgpd/test_bgp_path_nht_inputs
 /bgpd/test_bgp_path_nht_model

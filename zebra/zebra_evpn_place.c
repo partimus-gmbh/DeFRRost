@@ -261,6 +261,14 @@ bool zevpn_endpoint_has_source(const struct zevpn_inst_endpoint *endpoint,
 	return IS_IPADDR_NONE(&endpoint->source) || ipaddr_is_same(&endpoint->source, source);
 }
 
+struct ethaddr zevpn_endpoint_router_mac(const struct zevpn_inst_endpoint *endpoint,
+					 const struct ipaddr *source)
+{
+	if (IS_IPADDR_NONE(&endpoint->source) || !ipaddr_is_same(&endpoint->source, source))
+		return (struct ethaddr){};
+	return endpoint->router_mac;
+}
+
 static bool same_content(const struct zevpn_content *a, const struct zevpn_content *b)
 {
 	return a->vrf_id == b->vrf_id && zapi_evpn_l2_said_same(&a->l2, &b->l2) &&

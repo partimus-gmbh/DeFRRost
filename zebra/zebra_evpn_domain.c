@@ -528,6 +528,8 @@ static void zevpn_show_entry(struct vty *vty, json_object *json_list,
 		if (!IS_IPADDR_NONE(&e->endpoint.source))
 			vty_out(vty, " endpoint %s (%pIA port %u)", e->endpoint.name,
 				&e->endpoint.source, e->endpoint.udp_port);
+		if (!is_zero_mac(&e->endpoint.router_mac))
+			vty_out(vty, " router MAC %pEA", &e->endpoint.router_mac);
 		vty_out(vty, " incarnation %" PRIu64 ": %s", e->incarnation,
 			st->reason ? "pending, " : "live");
 		if (st->reason)
@@ -560,6 +562,9 @@ static void zevpn_show_entry(struct vty *vty, json_object *json_list,
 		json_object_string_addf(json_endpoint, "sourceAddress", "%pIA",
 					&e->endpoint.source);
 		json_object_int_add(json_endpoint, "udpPort", e->endpoint.udp_port);
+		if (!is_zero_mac(&e->endpoint.router_mac))
+			json_object_string_addf(json_endpoint, "routerMac", "%pEA",
+						&e->endpoint.router_mac);
 		json_object_object_add(j, "endpoint", json_endpoint);
 	}
 	json_object_int_add(j, "incarnation", e->incarnation);

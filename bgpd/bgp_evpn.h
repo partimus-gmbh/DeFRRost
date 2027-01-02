@@ -343,7 +343,11 @@ extern enum zclient_send_status evpn_zebra_uninstall(struct bgp *bgp, struct evp
 extern void bgp_zebra_evpn_pop_items_from_announce_fifo(struct evpn_bd *vpn);
 extern void bgp_evpn_fill_rmac_nh_to_attr(struct bgp *bgp_vrf, struct attr *attr,
 					  struct prefix_evpn *evp, struct ipaddr *vtep_ip);
-/* The router MAC beside the address that nodes can share, zero without a published L3VNI */
+/*
+ * The router MAC beside the address of the tenant's endpoint, which nodes can share: zero
+ * without a published L3VNI. The routes of a bridge domain can have another one, by its own
+ * endpoint.
+ */
 extern struct ethaddr bgp_evpn_vrf_rmac(const struct bgp *bgp_vrf);
 extern bool bgp_evpn_derive_pip(struct bgp *bgp_vrf);
 /*
@@ -362,4 +366,11 @@ extern const char *bgp_evpn_pip_ip_not_applied(const struct bgp *bgp_vrf, char *
 extern const char *bgp_evpn_primary_not_used(struct bgp *bgp_vrf, const struct ipaddr *vtep_ip);
 extern void bgp_evpn_handle_pip_ip_change(struct interface *ifp);
 extern void bgp_evpn_self_mac_changed(const struct ethaddr *mac);
+/*
+ * The router MACs of this node's routes, as far as the configuration or zebra gives them
+ * now (darr, the caller's, in no order, one can be there twice): written on the endpoint
+ * of a bridge domain whose routes have one (evpn_bd_announces_rmac()) or of a tenant with
+ * a published L3VNI, and that of a primary pair that routes have.
+ */
+extern struct ethaddr *bgp_evpn_announced_macs(void);
 #endif /* _QUAGGA_BGP_EVPN_H */
