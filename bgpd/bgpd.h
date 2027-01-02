@@ -193,6 +193,9 @@ struct bgp_master {
 	struct event *t_gr_words;
 	/* a look at whom it waits for, and at the records of zebra (bgp_gr_ask()) */
 	struct event *t_gr_look;
+	/* and the next one by itself, with the pause before it in ms, 0: none */
+	struct event *t_gr_look_again;
+	uint32_t gr_look_pause;
 
 	/* timer to dampen route map changes */
 	struct event *t_rmap_update; /* Handle route map updates */
@@ -489,6 +492,12 @@ struct graceful_restart_info {
 	uint32_t gr_route_fib_install_pending_cnt;
 	/* Bounds the wait for their installation, once the neighbors' wait ended */
 	struct event *t_fib_install;
+	/* It has expired: what was selected until then holds the table no more */
+	bool fib_install_over;
+	/* The table waits for the open work of zebra alone since then, 0: not yet */
+	time_t answers_since;
+	/* The connection to zebra in which a look found that work over, 0: not yet */
+	uint32_t work_over_conn;
 	/* Best route select */
 	struct event *t_route_select;
 	/* AFI, SAFI enabled */

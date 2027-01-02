@@ -139,6 +139,13 @@ struct bgp_nexthop_cache {
 
 	uint32_t srte_color;
 
+	/*
+	 * The connection to zebra (bgp_zebra_num_connects()) in which the entry was
+	 * answered last, 0: not since it asks what it asks now. ANSWERED stays when
+	 * the connection ends, for the answer stays in use.
+	 */
+	uint32_t answered_conn;
+
 	/* Back pointer to the cache tree this entry belongs to. */
 	struct bgp_nexthop_cache_head *tree;
 

@@ -24,17 +24,21 @@ import sys
 
 import pytest
 from lib import topotest
-from lib.mgmt_edit import edit_ok
+from lib.mgmt_edit import edit_ok, VRF_LIST
 
 CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(CWD)
 from gr_complete_lib import (
+    Log,
+    RED_BGP,
+    RED_GONE,
     RED_KEPT,
     Size,
     VNIS,
     backends,
     deferred,
     expect,
+    neighbor,
     net_of,
     r1_holds,
     r1_mode,
@@ -325,6 +329,106 @@ def test_zebra_away_at_the_end_of_the_wait(tgen):
     expect(selected(r1, RED_KEPT, "RED"), "RED's import", count=30)
     expect(r1_holds(r1, SIZE, gone=True), "after the wait", count=60)
     expect(zebra_complete(r1, "default", ("ipv4", "l2vpn")), "its end", count=20)
+
+
+@pytest.mark.parametrize("where", RED_GOES)
+def test_tenant_without_the_mode_does_not_wait(tgen, where):
+    """RED is no restarter: zebra kept none of its routes, and each is back when
+    it is received. r2's End-of-RIB, which vrf default waits for, is not there."""
+    r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
+    restarter(tgen, where)
+    waiting_bgpd(tgen)
+    want = {RED_KEPT, RED_GONE, "router MAC", "next hop"}
+    try:
+        topotest.expect_within(
+            lambda: tenant_rows(r1), want, 10, "RED's rows while vrf default waits"
+        )
+        expect(deferred(r1, net_of(1)), "vrf default does not wait", count=5)
+    finally:
+        r2_end_of_rib(r2, True)
+    expect(r1_holds(r1, SIZE, gone=True), "after the wait", count=60)
+
+
+CE = "/frr-vrf:vrf[name='CE']"
+# r1's address in RED and that of its neighbor CE, a VRF of r2
+RED_PEER = {"r1": "192.168.2.1", "r2": "192.168.2.2"}
+
+
+def customer(tgen, on):
+    "RED has the neighbor CE, or not."
+    r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
+    if not on:
+        edit_ok(r1, "remove", RED_BGP + "/neighbor[address='%s']" % RED_PEER["r2"])
+        edit_ok(r2, "remove", CE)
+        r2.cmd_raises("ip link del CE")
+        return
+    r2.cmd_raises("ip link add CE type vrf table 20")
+    r2.cmd_raises("ip link set CE up")
+    for name, vrf in (("r1", "RED"), ("r2", "CE")):
+        router = tgen.gears[name]
+        router.cmd_raises("ip link set %s-eth1 master %s" % (name, vrf))
+        router.cmd_raises("ip addr replace %s/24 dev %s-eth1" % (RED_PEER[name], name))
+    unicast = {
+        "ebgp-requires-policy": False,
+        "neighbor-defaults": {
+            "timers": {"connect-retry": 1},
+            "address-family": {"ipv4-unicast": {"admin-state": "enable"}},
+        },
+    }
+    red = dict(unicast, neighbor=[{"address": RED_PEER["r2"], "remote-as": 65001}])
+    ce = dict(unicast, neighbor=[{"address": RED_PEER["r1"], "remote-as": 65000}])
+    ce.update({"autonomous-system": 65001, "router-id": RED_PEER["r2"]})
+    entry = {"name": "CE", "type": "underlay", "frr-bgp:bgp": ce}
+    edit_ok(r2, "merge", CE, {VRF_LIST: [entry]})
+    edit_ok(r1, "merge", RED_BGP, {"frr-bgp:bgp": red})
+
+
+def customer_up(r1):
+    "A check: RED's session to CE is Established."
+
+    def check():
+        state = neighbor(r1, RED_PEER["r2"], "RED").get("bgpState")
+        return None if state == "Established" else "CE: %s" % state
+
+    return check
+
+
+@pytest.mark.parametrize("where", RED_GOES)
+def test_tenant_without_the_mode_ends_behind_evpn(tgen, where):
+    """RED is no restarter and has a neighbor, CE. CE gets End-of-RIB behind the
+    route that RED imports from EVPN, and only when vrf default has all of them."""
+    r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
+    restarter(tgen, where)
+    end = "End-of-RIB for IPv4 Unicast from %s in vrf CE" % RED_PEER["r1"]
+    before = Log(r2, "bgpd")
+    customer(tgen, True)
+    try:
+        expect(customer_up(r1), "CE's session", count=60)
+        expect(before.has(end), "r1's End-of-RIB before its restart", count=60)
+        r2.vtysh_cmd("debug bgp updates in")
+        log = Log(r2, "bgpd")
+        waiting_bgpd(tgen)
+        expect(customer_up(r1), "CE's session", count=60)
+        topotest.sleep(5, "r1 sends CE what it has")
+        assert log.has(end)() is not None, "End-of-RIB while vrf default waits"
+        r2_end_of_rib(r2, True)
+        expect(log.has(end), "r1's End-of-RIB at CE", count=60)
+        lines = log.text().splitlines()
+        ends = [n for n, line in enumerate(lines) if end in line]
+        route = " rcvd %s" % RED_KEPT
+        first = [
+            n
+            for n, line in enumerate(lines)
+            if route in line and RED_PEER["r1"] in line
+        ]
+        assert first, "CE has not got %s" % RED_KEPT
+        assert first[0] < ends[0], "End-of-RIB before the route"
+        assert len(ends) == 1, "%d End-of-RIBs" % len(ends)
+    finally:
+        r2_end_of_rib(r2, True)
+        r2.vtysh_cmd("no debug bgp updates in")
+        customer(tgen, False)
+    expect(r1_holds(r1, SIZE, gone=True), "after the wait", count=60)
 
 
 def test_memory_leaks(tgen):

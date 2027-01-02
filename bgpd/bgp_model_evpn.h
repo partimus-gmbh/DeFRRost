@@ -325,4 +325,12 @@ extern void bgp_model_evpn_vty_init(void);
 /* the objects and the registry of the domains freed at the end of bgpd */
 extern void bgp_model_evpn_terminate(void);
 
+/*
+ * EVPN is on, zebra was asked for a full replay, and its end or the echo behind
+ * it is not here. zebra keeps an echo to itself while its EVPN is off, so what
+ * is out when EVPN goes counts no more. The request of a connection that ended
+ * counts until the next one begins.
+ */
+extern bool bgp_model_evpn_replay_open(void);
+
 #endif /* _FRR_BGP_MODEL_EVPN_H */

@@ -180,6 +180,12 @@ extern void bgp_nht_assoc_conn(struct bgp *bgp, enum bgp_zebra_assoc_event ev);
 extern uint64_t bgp_nht_registration_id(const struct bgp_nexthop_cache *bnc);
 
 /*
+ * The first next hop, or network to look up, of bgp that a path waits for
+ * zebra's answer about (bgp_gr_question_open()), NULL for none.
+ */
+extern const struct bgp_nexthop_cache *bgp_nht_question_open(struct bgp *bgp);
+
+/*
  * The entry leaves the request it holds, if any: the last entry that leaves
  * a request takes its registration back. Only the end of the entry calls it,
  * bnc_free().

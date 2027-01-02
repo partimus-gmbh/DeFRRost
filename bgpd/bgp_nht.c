@@ -27,6 +27,7 @@
 #include "bgpd/bgp_errors.h"
 #include "bgpd/bgp_nht.h"
 #include "bgpd/bgp_fsm.h"
+#include "bgpd/bgp_gr_table.h"
 #include "bgpd/bgp_zebra.h"
 #include "bgpd/bgp_flowspec_util.h"
 #include "bgpd/bgp_evpn.h"
@@ -206,8 +207,43 @@ static void bgp_nht_entry_answer_ended(struct bgp_nexthop_cache *bnc)
 	UNSET_FLAG(bnc->flags, BGP_NEXTHOP_VALID);
 	UNSET_FLAG(bnc->flags, BGP_NEXTHOP_EVPN_INCOMPLETE);
 	UNSET_FLAG(bnc->flags, BGP_NEXTHOP_ANSWERED);
+	bnc->answered_conn = 0;
 	LIST_FOREACH (peer, &bnc->peers, nht_thread)
 		bgp_peer_nht_event(peer, BGP_PEER_NHT_LOST);
+}
+
+/* zebra, or the interface the entry is tracked by, has said what it asks */
+static void bgp_nht_entry_answered(struct bgp_nexthop_cache *bnc)
+{
+	SET_FLAG(bnc->flags, BGP_NEXTHOP_ANSWERED);
+	bnc->answered_conn = bgp_zebra_num_connects();
+}
+
+const struct bgp_nexthop_cache *bgp_nht_question_open(struct bgp *bgp)
+{
+	const uint32_t conn = bgp_zebra_num_connects();
+
+	/* a view asks nobody */
+	if (bgp->inst_type == BGP_INSTANCE_TYPE_VIEW)
+		return NULL;
+
+	for (afi_t afi = AFI_IP; afi < AFI_MAX; afi++) {
+		struct bgp_nexthop_cache_head *caches[] = { &bgp->nexthop_cache_table[afi],
+							    &bgp->import_check_table[afi] };
+
+		for (size_t i = 0; i < array_size(caches); i++) {
+			struct bgp_nexthop_cache *bnc;
+
+			frr_each (bgp_nexthop_cache, caches[i], bnc)
+				if (bgp_gr_question_open(CHECK_FLAG(bnc->flags,
+								    BGP_NEXTHOP_REGISTERED),
+							 bnc->answered_conn, conn,
+							 !LIST_EMPTY(&bnc->paths)))
+					return bnc;
+		}
+	}
+
+	return NULL;
 }
 
 /* What the entry asks has changed: zebra is asked again, its answer ends */
@@ -845,7 +881,7 @@ static void bgp_process_nexthop_update(struct bgp_nexthop_cache *bnc,
 
 	bnc->last_update = monotime(NULL);
 	bnc->change_flags = 0;
-	SET_FLAG(bnc->flags, BGP_NEXTHOP_ANSWERED);
+	bgp_nht_entry_answered(bnc);
 
 	/* debug print the input */
 	if (BGP_DEBUG(nht, NHT)) {
@@ -1056,7 +1092,7 @@ static void bgp_nht_ifp_table_handle(struct bgp *bgp,
 		 */
 		bnc->last_update = monotime(NULL);
 		bnc->change_flags = 0;
-		SET_FLAG(bnc->flags, BGP_NEXTHOP_ANSWERED);
+		bgp_nht_entry_answered(bnc);
 
 		/*
 		 * For interface based routes ( ala the v6 LL routes

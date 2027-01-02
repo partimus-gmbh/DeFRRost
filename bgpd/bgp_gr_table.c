@@ -71,13 +71,34 @@ bool bgp_gr_timer_gives_up(bool second_tier, bool session_seen, enum bgp_gr_dist
 	return second_tier || !session_seen || distance == BGP_GR_DIRECT;
 }
 
+bool bgp_gr_question_open(bool asked, uint32_t answered_conn, uint32_t conn, bool used)
+{
+	return used && asked && answered_conn != conn;
+}
+
+bool bgp_gr_answers_over(time_t since, time_t now, uint32_t limit)
+{
+	return since && now - since >= (time_t)limit;
+}
+
+uint32_t bgp_gr_look_again(uint32_t previous, bool by_itself, bool needed)
+{
+	if (!needed)
+		return 0;
+	if (!previous)
+		return BGP_GR_LOOK_FIRST_MS;
+	return by_itself ? MIN(2 * previous, BGP_GR_LOOK_MAX_MS) : previous;
+}
+
 /*
  * What keeps the wait of a table open, whoever ended its last part: the
- * neighbors, a route left to select or one that zebra has not answered for, or
- * the EVPN wait. zebra sweeps what was not sent again once it hears that the
- * table is complete, so that is said only when nothing does. The answers for
- * the routes of the first tier come before the wait for the second one: those
- * routes go to the neighbors then.
+ * neighbors, a route left to select or one that zebra has not answered for, a
+ * route that has no valid next hop or no VNI yet, or the EVPN wait. zebra
+ * sweeps what was not sent again once it hears that the table is complete, so
+ * that is said only when nothing does. The answers for the routes of the first
+ * tier come before the wait for the second one: those routes go to the
+ * neighbors then. The time for the open work begins when all that has an end of
+ * its own is over.
  */
 enum bgp_gr_table_hold bgp_gr_table_hold(const struct bgp_gr_table *table)
 {
@@ -91,6 +112,8 @@ enum bgp_gr_table_hold bgp_gr_table_hold(const struct bgp_gr_table *table)
 		return BGP_GR_HOLD_NEIGHBORS;
 	if (table->deferred)
 		return BGP_GR_HOLD_SELECTION;
+	if (table->opened && table->work_open && !table->answers_over)
+		return BGP_GR_HOLD_ANSWERS;
 	if (table->evpn_wait)
 		return BGP_GR_HOLD_EVPN;
 	return BGP_GR_HOLD_NONE;
@@ -112,7 +135,8 @@ bool bgp_gr_word_due(const struct bgp_gr_due *due)
 	if (due->hearer == BGP_GR_NEIGHBORS)
 		return !due->feeds_owing && !due->installing;
 
-	return !due->held_back && due->complete_can_go && (due->told || !due->pending_can_go);
+	return !due->work_open && !due->held_back && due->complete_can_go &&
+	       (due->told || !due->pending_can_go);
 }
 
 bool bgp_gr_word_waits_for_install(const struct bgp_gr_due *due)

@@ -11,6 +11,10 @@
  *
  * - The wait of a table opens and ends, and it is complete when its routes are
  *   selected (bgp_gr_wait_opens(), bgp_gr_table_hold()).
+ * - The routes of a table can also wait for zebra: for an answer about a next
+ *   hop, for its replay of the EVPN state. That work holds the table for a
+ *   time (bgp_gr_answers_over()) and COMPLETE as long as it is open. Nobody
+ *   says when it closes, it is looked at again (bgp_gr_look_again()).
  * - Its own wait has ended when also the copies that its routes make in other
  *   tables are in the queues of those (bgp_gr_own_ended()).
  * - A word is due when the table and the tables that feed it have ended
@@ -26,6 +30,8 @@
 #define _FRR_BGP_GR_TABLE_H
 
 #include <stdbool.h>
+#include <stdint.h>
+#include <time.h>
 
 /*
  * What decides whether zebra keeps the routes of an instance over a restart of
@@ -201,6 +207,29 @@ extern enum bgp_gr_wait_end bgp_gr_wait_end(bool first_tier_over,
 extern bool bgp_gr_timer_gives_up(bool second_tier, bool session_seen,
 				  enum bgp_gr_distance distance);
 
+/*
+ * Whether a next hop waits for zebra: a path uses it, zebra was asked, and the
+ * last answer is not of this connection. Connections are numbered from 1 on,
+ * 0: no answer. A zebra that is new was asked again, and what the one before
+ * it said can be out of date. What was not sent has no answer to come.
+ */
+extern bool bgp_gr_question_open(bool asked, uint32_t answered_conn, uint32_t conn, bool used);
+
+/*
+ * Whether a table has waited for the answers of zebra as long as it may: limit
+ * seconds from since on, when it began to wait for them alone. 0: it did not.
+ */
+extern bool bgp_gr_answers_over(time_t since, time_t now, uint32_t limit);
+
+/*
+ * The pause in ms before the next look, 0: none is needed. Behind the pause
+ * previous a look that came by itself doubles it, one that was asked for by an
+ * event does not.
+ */
+#define BGP_GR_LOOK_FIRST_MS 100
+#define BGP_GR_LOOK_MAX_MS   1000
+extern uint32_t bgp_gr_look_again(uint32_t previous, bool by_itself, bool needed);
+
 /* What a table of a restarting instance still has open. */
 struct bgp_gr_table {
 	/* zebra heard that the table is complete */
@@ -212,6 +241,12 @@ struct bgp_gr_table {
 	bool installing;
 	/* deferred destinations are left */
 	bool deferred;
+	/* the wait has opened: a table that never waited waits for no answer */
+	bool opened;
+	/* zebra, or a walk of ours, can still make a route of the table valid */
+	bool work_open;
+	/* and it has been waited for long enough (bgp_gr_answers_over()) */
+	bool answers_over;
 	/* the EVPN wait is open, and the table is held by it */
 	bool evpn_wait;
 };
@@ -224,6 +259,8 @@ enum bgp_gr_table_hold {
 	BGP_GR_HOLD_INSTALLATION,
 	/* the selection (t_route_select, or the end of what defers) */
 	BGP_GR_HOLD_SELECTION,
+	/* the work that is open (nobody says so, or bgp_gr_answers_over()) */
+	BGP_GR_HOLD_ANSWERS,
 	/* the EVPN wait (its End-of-RIBs or timers) */
 	BGP_GR_HOLD_EVPN,
 	/* nothing: zebra is told that the table is complete */
@@ -269,6 +306,8 @@ struct bgp_gr_due {
 	 * is still waited for. The updates of those routes go behind the answer.
 	 */
 	bool installing;
+	/* zebra only: work is open for the table, or for one that feeds it */
+	bool work_open;
 	/* zebra only: the instance holds its routes back from zebra */
 	bool held_back;
 	/* zebra only: it was told of the wait, or can be told of it now */

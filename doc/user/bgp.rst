@@ -2883,6 +2883,15 @@ incoming/outgoing directions.
    (it is on its way behind the routes). ``waitsFor`` is the first table it waits
    for, by VRF and address family.
 
+   ``openWork`` says what zebra has not finished for the table: ``nextHop`` is
+   the first next hop of the VRF without zebra's answer, ``evpnReplay`` is there
+   until zebra has said all of its EVPN state, and ``vnisWithoutRoutes`` counts the
+   VNIs that still have to get the routes received before. A table waits for this
+   work after everything else, for ``select-defer-time`` at most. Then the
+   neighbors get End-of-RIB. zebra hears that the table is complete only when the
+   work is done, and keeps the routes from before the restart until then, at most
+   for ``rib-stale-time``.
+
    .. code-block:: frr
 
       torc-11# show bgp vrfs

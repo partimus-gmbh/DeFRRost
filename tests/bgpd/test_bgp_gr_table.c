@@ -11,6 +11,9 @@
  * functions. Then the model is run with one fault at a time, and the check that
  * is there for the fault has to find it.
  *
+ * The largest worlds get fewer disturbances, or are left out, unless the
+ * argument is --all: for a change of the rules or of the model, some minutes.
+ *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
  */
 
@@ -83,11 +86,96 @@ static void own_ended_table(void)
 	result("when an own wait has ended", ok);
 }
 
+/* each hold in its place: what is asked first keeps the table */
+static void table_hold_table(void)
+{
+	bool ok = true;
+
+	for (unsigned int bits = 0; bits < 512; bits++) {
+		const struct bgp_gr_table t = {
+			.complete = bits & 1,
+			.first_tier_over = bits & 2,
+			.tiers_over = bits & 4,
+			.installing = bits & 8,
+			.deferred = bits & 16,
+			.opened = bits & 32,
+			.work_open = bits & 64,
+			.answers_over = bits & 128,
+			.evpn_wait = bits & 256,
+		};
+		enum bgp_gr_table_hold want = BGP_GR_HOLD_NONE;
+
+		if (bits & 256)
+			want = BGP_GR_HOLD_EVPN;
+		if ((bits & (32 | 64 | 128)) == (32 | 64))
+			want = BGP_GR_HOLD_ANSWERS;
+		if (bits & 16)
+			want = BGP_GR_HOLD_SELECTION;
+		if (!(bits & 4))
+			want = BGP_GR_HOLD_NEIGHBORS;
+		if (bits & 8)
+			want = BGP_GR_HOLD_INSTALLATION;
+		if (!(bits & 2))
+			want = BGP_GR_HOLD_NEIGHBORS;
+		if (bits & 1)
+			want = BGP_GR_COMPLETE;
+		ok &= bgp_gr_table_hold(&t) == want;
+	}
+	result("what holds a table", ok);
+}
+
+static void question_table(void)
+{
+	bool ok = true;
+
+	for (uint32_t conn = 0; conn < 4; conn++) {
+		for (uint32_t answered = 0; answered <= conn; answered++) {
+			ok &= !bgp_gr_question_open(false, answered, conn, false);
+			ok &= !bgp_gr_question_open(false, answered, conn, true);
+			ok &= !bgp_gr_question_open(true, answered, conn, false);
+			ok &= bgp_gr_question_open(true, answered, conn, true) == (answered < conn);
+		}
+	}
+	result("when a question is open", ok);
+}
+
+static void answers_over_table(void)
+{
+	bool ok = true;
+
+	for (uint32_t limit = 0; limit < 5; limit++) {
+		for (time_t now = 1; now < 10; now++) {
+			ok &= !bgp_gr_answers_over(0, now, limit);
+			for (time_t since = 1; since <= now; since++)
+				ok &= bgp_gr_answers_over(since, now, limit) ==
+				      (now >= since + (time_t)limit);
+		}
+	}
+	result("when the answers are waited for no longer", ok);
+}
+
+static void look_again_table(void)
+{
+	static const uint32_t pauses[] = { 100, 200, 400, 800, 1000, 1000, 1000 };
+	uint32_t pause = 0;
+	bool ok = true;
+
+	for (size_t i = 0; i < array_size(pauses); i++) {
+		ok &= !bgp_gr_look_again(pause, true, false);
+		ok &= !bgp_gr_look_again(pause, false, false);
+		pause = bgp_gr_look_again(pause, true, true);
+		ok &= pause == pauses[i];
+		ok &= bgp_gr_look_again(pause, false, true) == pause;
+	}
+	ok &= bgp_gr_look_again(0, false, true) == 100;
+	result("when the next look comes", ok);
+}
+
 static void word_due_table(void)
 {
 	bool ok = true;
 
-	for (unsigned int bits = 0; bits < 256; bits++) {
+	for (unsigned int bits = 0; bits < 512; bits++) {
 		const bool said = (bits & (1 | 2 | 4)) == 1;
 		struct bgp_gr_due due = {
 			.hearer = BGP_GR_ZEBRA,
@@ -98,15 +186,16 @@ static void word_due_table(void)
 			.told = bits & 16,
 			.pending_can_go = bits & 32,
 			.complete_can_go = bits & 64,
-			.installing = bits & 128,
+			.work_open = bits & 128,
+			.installing = bits & 256,
 		};
 
 		ok &= bgp_gr_word_due(&due) ==
-		      ((bits & (1 | 2 | 8 | 64)) == (1 | 64) && (bits & (16 | 32)) != 32);
+		      ((bits & (1 | 2 | 8 | 64 | 128)) == (1 | 64) && (bits & (16 | 32)) != 32);
 		ok &= !bgp_gr_word_waits_for_install(&due);
 		due.hearer = BGP_GR_NEIGHBORS;
-		ok &= bgp_gr_word_due(&due) == (said && !(bits & 128));
-		ok &= bgp_gr_word_waits_for_install(&due) == (said && (bits & 128));
+		ok &= bgp_gr_word_due(&due) == (said && !(bits & 256));
+		ok &= bgp_gr_word_waits_for_install(&due) == (said && (bits & 256));
 	}
 	result("when a word is due", ok);
 }
@@ -265,6 +354,11 @@ enum item {
 	/* an EVPN route of B's neighbor and its import in A */
 	X_F,
 	X_F_A,
+	/* the EVPN route in two VNIs, a host and a subnet of this router */
+	X_V1,
+	X_V2,
+	X_H,
+	X_S,
 	ITEMS,
 	NO_ITEM = ITEMS
 };
@@ -276,6 +370,10 @@ enum when {
 	MADE_RECEIVED,
 	MADE_LEAK,
 	MADE_SELECTED,
+	/* when the VNI is there and the route valid, else by the walk */
+	MADE_WALK,
+	/* by zebra's replay of its EVPN state */
+	MADE_REPLAY,
 };
 
 static const struct {
@@ -283,17 +381,21 @@ static const struct {
 	enum item parent;
 	enum when when;
 } items[ITEMS] = {
-	[X_A] = { T_A, NO_ITEM, MADE_ROOT },	[X_A_B] = { T_B, X_A, MADE_LEAK },
-	[X_A_P] = { T_P, X_A, MADE_LEAK },	[X_A_T5] = { T_EVPN, X_A, MADE_SELECTED },
-	[X_B] = { T_B, NO_ITEM, MADE_ROOT },	[X_B_A] = { T_A, X_B, MADE_LEAK },
-	[X_B_V] = { T_VPN, X_B, MADE_LEAK },	[X_B_A_T5] = { T_EVPN, X_B_A, MADE_SELECTED },
-	[X_E] = { T_EVPN, NO_ITEM, MADE_ROOT }, [X_E_A] = { T_A, X_E, MADE_RECEIVED },
-	[X_L] = { T_EVPN, NO_ITEM, MADE_ROOT }, [X_L_B] = { T_B, X_L, MADE_RECEIVED },
-	[X_F] = { T_FAB, NO_ITEM, MADE_ROOT },	[X_F_A] = { T_A, X_F, MADE_RECEIVED },
+	[X_A] = { T_A, NO_ITEM, MADE_ROOT },	  [X_A_B] = { T_B, X_A, MADE_LEAK },
+	[X_A_P] = { T_P, X_A, MADE_LEAK },	  [X_A_T5] = { T_EVPN, X_A, MADE_SELECTED },
+	[X_B] = { T_B, NO_ITEM, MADE_ROOT },	  [X_B_A] = { T_A, X_B, MADE_LEAK },
+	[X_B_V] = { T_VPN, X_B, MADE_LEAK },	  [X_B_A_T5] = { T_EVPN, X_B_A, MADE_SELECTED },
+	[X_E] = { T_EVPN, NO_ITEM, MADE_ROOT },	  [X_E_A] = { T_A, X_E, MADE_RECEIVED },
+	[X_L] = { T_EVPN, NO_ITEM, MADE_ROOT },	  [X_L_B] = { T_B, X_L, MADE_RECEIVED },
+	[X_F] = { T_FAB, NO_ITEM, MADE_ROOT },	  [X_F_A] = { T_A, X_F, MADE_RECEIVED },
+	[X_V1] = { T_EVPN, X_E, MADE_WALK },	  [X_V2] = { T_EVPN, X_E, MADE_WALK },
+	[X_H] = { T_EVPN, NO_ITEM, MADE_REPLAY }, [X_S] = { T_EVPN, NO_ITEM, MADE_REPLAY },
 };
 
 enum item_state {
 	I_NO,
+	/* received, and its next hop is not valid: the selection took nothing */
+	I_INVALID,
 	I_HELD,
 	I_SELQ,
 	/* selected, zebra does not have it (or never gets it) */
@@ -303,11 +405,12 @@ enum item_state {
 };
 
 /* what stands in a queue: a kind and a table or an item */
-#define K_ITEM	    0x10
-#define K_OWN	    0x20
-#define K_ZEBRA	    0x30
-#define K_NEIGHBORS 0x40
-#define K_KIND	    0xf0
+#define K_ITEM	    0x20
+#define K_OWN	    0x40
+#define K_ZEBRA	    0x60
+#define K_NEIGHBORS 0x80
+#define K_KIND	    0xe0
+#define K_WHICH	    0x1f
 
 #define QLEN 13
 
@@ -319,6 +422,14 @@ struct table_state {
 	uint8_t zword : 2, nword : 2;
 	/* the timer of its own wait for zebra's answers, that of its End-of-RIB */
 	uint8_t install_run : 1, late_run : 1, late_over : 1;
+	/* that of its own wait has expired: what is selected so far is waited for no more */
+	uint8_t install_over : 1;
+	/* it waits for answers since then, and that as long as it may */
+	uint8_t since : 1, over : 1;
+	/* what holds before the answers was over then. The time ended before it */
+	uint8_t begun : 1, early : 1;
+	/* a look found no work open for it in this connection */
+	uint8_t work_over : 1;
 };
 
 struct item_info {
@@ -327,6 +438,8 @@ struct item_info {
 	uint8_t late_zebra : 1, late_neighbors : 1;
 	/* selected, and no update has it before zebra answers */
 	uint8_t installing : 1;
+	/* its table ended when nobody could be asked about its next hop */
+	uint8_t unasked : 1;
 };
 
 struct model {
@@ -346,6 +459,26 @@ struct model {
 	/* the tenant was complete when the role moved: that was a change like any other */
 	uint8_t role_late : 1;
 	uint8_t budget;
+	/*
+	 * The next hop of the world: bgpd has an entry, zebra was asked in this
+	 * connection, the last answer (0 none, 1 of a connection before, 2 of this
+	 * one), what it said. nh_owed is zebra's side: it has the question.
+	 */
+	uint8_t nh_entry : 1, nh_asked : 1, nh_answered : 2, nh_yes : 1, nh_owed : 1;
+	uint8_t ask_fails : 1;
+	/* the repeated look is asked for */
+	uint8_t look : 1;
+	/*
+	 * EVPN: on, the replay is asked and its end is not here, neither is the
+	 * echo. zreplay is zebra's side: 1 the adds, 2 what is behind the end.
+	 */
+	uint8_t evpn_on : 1, rp_all : 1, rp_sync : 1, zreplay : 2;
+	/* by VNI: live, in the list of the walk, added in this replay, deleted */
+	uint8_t vni_live : 2, vni_list : 2, vni_added : 2, vni_dead : 2;
+	/* the VNIs were taken away, the replay was asked, when the table was complete */
+	uint8_t vnis_late : 1, rp_late : 1;
+	/* the import was deferred when the tenant's mode was written off */
+	uint8_t off_held : 1;
 };
 
 enum event_kind {
@@ -372,8 +505,19 @@ enum event_kind {
 	/* by table again: zebra did not answer in time */
 	EV_OWN_INSTALL = EV_INSTALLED + ITEMS,
 	EV_LATE_INSTALL = EV_OWN_INSTALL + TABS,
+	/* by table: it has waited for answers as long as it may */
+	EV_LIMIT = EV_LATE_INSTALL + TABS,
+	EV_LOOK = EV_LIMIT + TABS,
+	EV_ANSWER_YES,
+	EV_ANSWER_NO,
+	/* by VNI */
+	EV_ADD,
+	EV_DONE = EV_ADD + 2,
+	EV_SUBNET,
+	EV_ECHO,
+	EV_WALK,
 	/* what disturbs, each takes one of the budget */
-	EV_BREAK = EV_LATE_INSTALL + TABS,
+	EV_BREAK,
 	EV_SEND_FAILS,
 	EV_VRF_NUMBER,
 	EV_IMPORT,
@@ -381,6 +525,15 @@ enum event_kind {
 	EV_MODE,
 	EV_DELETE,
 	EV_LOAD_AGAIN,
+	/* the route goes, another question in place of the old one, one is not sent */
+	EV_PATH_GOES,
+	EV_QUESTION_NEW,
+	EV_ASK_FAILS,
+	EV_EVPN_OFF,
+	EV_EVPN_ON,
+	EV_VNI_GOES,
+	/* the mode of the tenant is written off, or taken back */
+	EV_MODE_A,
 	EVENTS
 };
 
@@ -423,6 +576,24 @@ enum fault {
 	F_INSTALL_NOT_ASKED,
 	F_INSTALL_WITHOUT_TIME,
 	F_NO_PASS_INSTALLED,
+	F_NO_QUESTION,
+	F_ANSWERED_BEFORE,
+	F_NO_WALK,
+	F_NO_ECHO,
+	F_WORD_ASKS_ITSELF,
+	F_ANSWERS_BEFORE_TIER,
+	F_TIME_OF_THE_TIER,
+	F_NOTHING_KEPT_ENDS,
+	F_LOOK_ONCE,
+	F_NO_MARK_BEHIND_WORK,
+	F_TURN_ASKS_NO_LOOK,
+	F_REPLAY_WITHOUT_CONN,
+	F_HELD_GOES_ON,
+	F_NOT_SENT_IS_OPEN,
+	F_HOLD_UNOPENED,
+	F_NOTHING_KEPT_DEFERS,
+	F_NOTHING_KEPT_STAYS,
+	F_LATE_WORK_COUNTS,
 	FAULTS
 };
 
@@ -433,6 +604,10 @@ struct world {
 	uint8_t neighbors, gr;
 	uint8_t sessions;
 	uint8_t budget;
+	/* how many disturbances fewer without --all, for a world that is large */
+	uint8_t cut;
+	/* only with --all */
+	bool long_only;
 	bool a_imports_b, b_imports_a;
 	/* B imports by route target, the route has a target that no list names */
 	bool by_target;
@@ -445,6 +620,12 @@ struct world {
 	bool family_moves;
 	/* a route is advertised when zebra has installed it */
 	bool suppress;
+	/* the routes that have the next hop, of one table */
+	uint32_t next_hop;
+	/* a peer keeps the entry of it when the last path goes */
+	bool peer_keeps;
+	/* EVPN is on, zebra has two VNIs */
+	bool vnis;
 };
 
 enum { L_RECEIVED, L_NEXT_HOP, L_SELECTED };
@@ -455,6 +636,7 @@ enum { L_RECEIVED, L_NEXT_HOP, L_SELECTED };
 static const struct world *w;
 static enum fault fault;
 static struct model m;
+static bool all_states;
 /* the invariant that broke, 0: none */
 static int broken;
 static const char *broken_why;
@@ -628,7 +810,8 @@ static bool own_ended(enum tab t)
 		.complete = m.t[t].complete,
 		.mark_served = m.t[t].mark_served,
 		.can_open = can_open(t),
-		.waits_for_evpn = waits_for_evpn(t),
+		.waits_for_evpn = waits_for_evpn(t) &&
+				  (fault != F_NOTHING_KEPT_ENDS || (m.gr & BIT(A))),
 		.timer_runs = m.t[t].first_run || m.t[t].second_run || m.t[t].select_run ||
 			      m.t[t].install_run,
 	};
@@ -651,6 +834,8 @@ static uint32_t feeds(enum tab t, enum bgp_gr_hearer hearer)
 	case T_A:
 		if (m.a_imports_b)
 			set |= BIT(T_B);
+		if (hearer == BGP_GR_ZEBRA)
+			set |= BIT(role_table());
 		break;
 	case T_B:
 		if (m.b_imports_a && !(w->by_target && fault == F_FEED_BY_LISTS_ONLY))
@@ -709,7 +894,78 @@ static bool word_given(enum tab t)
 	return true;
 }
 
-static bool word_due(enum tab t, enum bgp_gr_hearer hearer)
+/* ---- the work of zebra and of the walk ---- */
+
+/* the instance that has the next hop */
+static bool has_next_hop(enum tab t)
+{
+	for (enum item x = 0; x < ITEMS; x++)
+		if ((w->next_hop & X(x)) && inst_of[items[x].tab] == inst_of[t])
+			return true;
+	return false;
+}
+
+static bool next_hop_used(void)
+{
+	for (enum item x = 0; x < ITEMS; x++)
+		if ((w->next_hop & X(x)) && m.x[x].state != I_NO)
+			return true;
+	return false;
+}
+
+static bool nh_valid(enum item x)
+{
+	return !(w->next_hop & X(x)) || m.nh_yes;
+}
+
+/* what is known of zebra and the list, not what bgpd thinks: work is to come */
+static bool work_to_come(enum tab t)
+{
+	if (has_next_hop(t) && next_hop_used() && m.nh_owed)
+		return true;
+	return t == role_table() && ((m.evpn_on && m.zreplay) || m.vni_list);
+}
+
+/* bgpd's question */
+static bool work_open(enum tab t)
+{
+	const uint8_t answered = fault == F_ANSWERED_BEFORE && m.nh_answered ? 2 : m.nh_answered;
+	const bool asked = m.nh_asked || (fault == F_NOT_SENT_IS_OPEN && m.nh_entry);
+
+	if (gone(t) || fault == F_NO_QUESTION)
+		return false;
+	if (has_next_hop(t) && bgp_gr_question_open(asked, answered, 2, next_hop_used()))
+		return true;
+	if (t != role_table())
+		return false;
+	if ((m.conn || fault == F_REPLAY_WITHOUT_CONN) && m.evpn_on &&
+	    (m.rp_all || (m.rp_sync && fault != F_NO_ECHO)))
+		return true;
+	return m.vni_list && fault != F_NO_WALK;
+}
+
+static void ask_next_hop(void)
+{
+	m.nh_entry = 1;
+	if (m.nh_asked || !m.conn)
+		return;
+	if (m.ask_fails) {
+		m.ask_fails = 0;
+		return;
+	}
+	m.nh_asked = m.nh_owed = 1;
+}
+
+static void ask_replay(void)
+{
+	m.rp_sync = 0;
+	m.rp_all = m.evpn_on && m.conn;
+	m.zreplay = m.rp_all;
+	m.rp_late = m.t[T_EVPN].complete;
+	m.vni_added = 0;
+}
+
+static bool word_due_but(enum tab t, enum bgp_gr_hearer hearer, bool but_for_work)
 {
 	struct bgp_gr_due due = {
 		.hearer = hearer,
@@ -718,6 +974,7 @@ static bool word_due(enum tab t, enum bgp_gr_hearer hearer)
 		.told = m.t[t].told,
 		.pending_can_go = pending_can_go(t),
 		.complete_can_go = complete_can_go(t),
+		.work_open = !but_for_work && work_open(t),
 	};
 	uint32_t set = feeds(t, hearer);
 
@@ -725,6 +982,8 @@ static bool word_due(enum tab t, enum bgp_gr_hearer hearer)
 		if (!(set & BIT(f)))
 			continue;
 		due.feeds_open += !own_ended(f);
+		if (!but_for_work && fault != F_WORD_ASKS_ITSELF)
+			due.work_open |= work_open(f);
 		if ((t == T_EVPN || t == T_VPN) && f != T_EVPN && fault != F_OWN_WAIT_FOR_WORD)
 			due.feeds_owing += !word_given(f);
 		if (fault == F_WORD_FOR_OWN_WAIT && t != T_EVPN && t != T_VPN)
@@ -739,12 +998,16 @@ static bool word_due(enum tab t, enum bgp_gr_hearer hearer)
 	return bgp_gr_word_due(&due);
 }
 
+static bool word_due(enum tab t, enum bgp_gr_hearer hearer)
+{
+	return word_due_but(t, hearer, false);
+}
+
 static void step(enum tab t, enum bgp_gr_hearer hearer, enum bgp_gr_word_event event);
 static void go_on(enum tab t, bool walked);
-static void go_on_without(enum tab t, bool walked, bool answers);
 static void walk(enum tab t);
 static void sender_wanted(enum tab t);
-static void relation_end(enum inst i);
+static void connection_ends(void);
 
 /* ---- the routes, and what a hearer must have ---- */
 
@@ -758,7 +1021,27 @@ static bool edge(enum item x)
 		return m.role_b;
 	if (x == X_E_A)
 		return !w->family_moves || !m.role_b;
+	if (x == X_V1 || x == X_V2)
+		return m.vni_live & BIT(x - X_V1);
 	return x != X_B_A || m.a_imports_b;
+}
+
+/* zebra's replay will still bring the VNI of x */
+static bool vni_to_come(enum item x)
+{
+	return m.evpn_on && m.zreplay == 1 && !(m.vni_dead & BIT(x - X_V1)) &&
+	       !(m.vni_added & BIT(x - X_V1));
+}
+
+/* what the replay brings for the neighbors has not reached them */
+static bool misses_own(enum item x)
+{
+	if (m.vnis_late || !m.t[T_EVPN].opened || m.t[T_EVPN].over || !m.evpn_on)
+		return false;
+	if (m.x[x].state == I_NO)
+		return !m.rp_late &&
+		       (x == X_H ? vni_to_come(X_V1) || vni_to_come(X_V2) : m.zreplay != 0);
+	return m.x[x].in_wait && m.x[x].state < I_SELECTED;
 }
 
 static enum item root_of(enum item x, bool zebra, bool *there)
@@ -784,7 +1067,23 @@ static bool misses_a_route(enum tab t, bool zebra)
 		const struct table_state *s = &m.t[src];
 		enum inst i = inst_of[src];
 
-		if (items[x].tab != t || !(w->items & X(x)) || !there)
+		if (items[x].tab != t || !(w->items & X(x)))
+			continue;
+		if (items[x].when == MADE_REPLAY) {
+			if (!zebra && misses_own(x))
+				return true;
+			continue;
+		}
+		if (items[x].when == MADE_WALK) {
+			/* no neighbor hears of the VNIs of this router */
+			if (!zebra || m.vnis_late)
+				continue;
+			there |= vni_to_come(x);
+		}
+		if (!there)
+			continue;
+		/* zebra has the route by the VNIs */
+		if (zebra && x == X_E && w->vnis)
 			continue;
 		/* a type 5 route of its own is no route for zebra */
 		if (zebra && items[x].when == MADE_SELECTED)
@@ -806,6 +1105,14 @@ static bool misses_a_route(enum tab t, bool zebra)
 		}
 		if (!m.x[root].in_wait || m.x[root].nh_open)
 			continue;
+		/* the neighbors do not wait longer than that, or for no question */
+		if (!zebra && (s->over || m.t[t].over || m.x[root].unasked))
+			continue;
+		if (!nh_valid(root)) {
+			if (m.nh_owed)
+				return true;
+			continue;
+		}
 		if (zebra ? m.x[x].state != I_WRITTEN : m.x[x].state < I_SELECTED)
 			return true;
 		if (!zebra && m.x[x].installing && !m.t[t].late_over)
@@ -835,9 +1142,7 @@ static bool message_goes(void)
 	if (!m.send_fails)
 		return true;
 	m.send_fails = 0;
-	m.conn = 0;
-	for (enum inst i = 0; i < INSTS; i++)
-		relation_end(i);
+	connection_ends();
 	return false;
 }
 
@@ -954,8 +1259,9 @@ static void wait_open(enum tab t)
 		breaks(6, "a first tier that ended opens again");
 	s->first_over = s->second_over = s->complete = 0;
 	s->first_run = s->second_run = s->second_req = s->select_run = 0;
-	s->install_run = s->late_run = s->late_over = 0;
+	s->install_run = s->install_over = s->late_run = s->late_over = 0;
 	s->opened = 1;
+	s->since = s->over = s->begun = s->early = 0;
 	s->said = 0;
 	own_mark_drop(t);
 	s->mark_served = 0;
@@ -963,6 +1269,13 @@ static void wait_open(enum tab t)
 	step(t, BGP_GR_NEIGHBORS, BGP_GR_WORD_OPENS);
 	pending(t);
 	ask_pass();
+}
+
+/* bgpd's own rule for an import: not of a tenant that keeps nothing */
+static bool import_waits(enum item x)
+{
+	return (x == X_E_A || x == X_F_A) && waits_for_evpn(T_A) &&
+	       ((m.gr & BIT(A)) || fault == F_NOTHING_KEPT_DEFERS);
 }
 
 static bool deferred(enum tab t)
@@ -973,18 +1286,35 @@ static bool deferred(enum tab t)
 	return false;
 }
 
-/* the table completes when nothing holds it any more */
-static void go_on(enum tab t, bool walked)
+static enum bgp_gr_table_hold table_hold(enum tab t)
 {
-	go_on_without(t, walked, false);
+	const struct table_state *s = &m.t[t];
+	struct bgp_gr_table table = {
+		.complete = s->complete,
+		.first_tier_over = s->first_over,
+		.tiers_over = tiers_over(t),
+		.installing = installing(t) && !s->install_over,
+		.deferred = deferred(t),
+		.opened = s->opened || fault == F_HOLD_UNOPENED,
+		.work_open = work_open(t),
+		.answers_over = bgp_gr_answers_over(s->since, s->over ? 11 : 1, 10),
+		.evpn_wait = is_l2vpn(t) ? !s->opened && can_open(t) : waits_for_evpn(t),
+	};
+
+	if (fault == F_ANSWERS_BEFORE_TIER && table.first_tier_over && !table.complete &&
+	    table.opened && table.work_open && !table.answers_over)
+		return BGP_GR_HOLD_ANSWERS;
+	return bgp_gr_table_hold(&table);
 }
 
-/* without the answers of zebra, when their time is over */
-static void go_on_without(enum tab t, bool walked, bool answers)
+/* the table completes when nothing holds it any more */
+static void go_on(enum tab t, bool walked)
 {
 	struct table_state *s = &m.t[t];
 	enum bgp_gr_table_hold hold;
 
+	if (fault == F_TIME_OF_THE_TIER && s->first_over)
+		s->since = 1;
 	if (s->first_over) {
 		s->first_run = 0;
 		s->first_ended |= s->opened;
@@ -994,21 +1324,28 @@ static void go_on_without(enum tab t, bool walked, bool answers)
 			breaks(6, "a second tier that ended opens again");
 		s->second_run = s->second_req = 1;
 	}
-	hold = bgp_gr_table_hold(&(struct bgp_gr_table){
-		.complete = s->complete,
-		.first_tier_over = s->first_over,
-		.tiers_over = tiers_over(t),
-		.installing = installing(t) && !answers,
-		.deferred = deferred(t),
-		.evpn_wait = is_l2vpn(t) ? !s->opened && can_open(t) : waits_for_evpn(t),
-	});
+	hold = table_hold(t);
 	if (hold == BGP_GR_HOLD_INSTALLATION) {
 		s->install_run = 1;
 		return;
 	}
 	s->install_run = 0;
+	if (hold == BGP_GR_HOLD_ANSWERS) {
+		if (!s->opened)
+			breaks(13, "a table that never waited waits for answers");
+		s->since = 1;
+		s->begun |= tiers_over(t) && !deferred(t);
+	}
 	if (hold == BGP_GR_HOLD_NONE) {
+		if (s->opened && s->early && work_to_come(t))
+			breaks(11, "the answers were not waited for long enough");
+		for (enum item x = 0; x < ITEMS; x++)
+			if (items[x].tab == t && m.x[x].state != I_NO && !nh_valid(x))
+				m.x[x].unasked = !m.nh_owed;
 		s->complete = 1;
+		/* the neighbors have waited for zebra as well */
+		s->late_over |= s->install_over;
+		s->install_over = 0;
 		if (!s->opened)
 			step(t, BGP_GR_ZEBRA, BGP_GR_WORD_COMPLETED_UNOPENED);
 	}
@@ -1056,6 +1393,8 @@ static void evpn_wait_check(void)
 	}
 	if (fault != F_EVPN_END_TAKES_OWN_WAIT && own_wait_to_come(T_A))
 		return;
+	if (fault == F_NOTHING_KEPT_STAYS && !(m.gr & BIT(A)))
+		return;
 	if (opens(BGP_GR_OPENER_EVPN_WAIT, T_A)) {
 		/* its neighbor sends End-of-RIB later, and nobody waits for it */
 		wait_open(T_A);
@@ -1068,7 +1407,10 @@ static void to_zebra(enum item x)
 {
 	if (m.held_back && inst_of[items[x].tab] == A)
 		return;
-	if (has_zebra(items[x].tab) && items[x].when != MADE_SELECTED) {
+	if (x == X_E && w->vnis)
+		return;
+	if (has_zebra(items[x].tab) && items[x].when != MADE_SELECTED &&
+	    items[x].when != MADE_REPLAY) {
 		m.x[x].state = I_ZQ;
 		q_put(m.zq, K_ITEM | x);
 	}
@@ -1081,7 +1423,7 @@ static void copy_made(enum item x)
 
 	if (!edge(x) || gone(t) || m.x[x].state != I_NO)
 		return;
-	if (s->first_run || s->second_run || ((x == X_E_A || x == X_F_A) && waits_for_evpn(t))) {
+	if (s->first_run || s->second_run || import_waits(x)) {
 		m.x[x].state = I_HELD;
 	} else {
 		m.x[x].state = I_SELQ;
@@ -1099,7 +1441,9 @@ static void copies(enum item x, enum when when)
 			continue;
 		if (made == MADE_LEAK)
 			made = w->leak == L_SELECTED ? MADE_SELECTED : MADE_RECEIVED;
-		if (made == when && !m.x[x].nh_open)
+		if (made == MADE_WALK)
+			made = MADE_RECEIVED;
+		if (made == when && !m.x[x].nh_open && nh_valid(x))
 			copy_made(c);
 	}
 }
@@ -1115,12 +1459,20 @@ static void select_route(enum item x)
 {
 	enum tab t = items[x].tab;
 
+	if (!nh_valid(x)) {
+		m.x[x].state = I_INVALID;
+		return;
+	}
 	m.x[x].state = I_SELECTED;
 	m.x[x].installing = w->suppress && has_zebra(t) && !is_l2vpn(t);
 	to_zebra(x);
 	copies(x, MADE_SELECTED);
-	if (!m.x[x].installing)
+	if (m.x[x].installing)
+		return;
+	if (items[x].when != MADE_WALK)
 		update_wanted(t);
+	else
+		sender_wanted(t);
 }
 
 /* zebra has installed a route, or the time for it is over */
@@ -1132,6 +1484,7 @@ static void installed(enum item x)
 	update_wanted(t);
 	if (installing(t))
 		return;
+	m.t[t].install_over = 0;
 	if (m.t[t].nword != BGP_GR_WORD_NONE && fault != F_NO_PASS_INSTALLED)
 		ask_pass();
 	if (m.t[t].install_run)
@@ -1153,6 +1506,7 @@ static void walk(enum tab t)
 	}
 	for (enum item x = 0; x < ITEMS; x++) {
 		if (items[x].tab == t && m.x[x].state == I_HELD) {
+			s->install_over = 0;
 			select_route(x);
 			break;
 		}
@@ -1234,6 +1588,33 @@ static void end_of_rib(enum inst i)
 	}
 }
 
+static void route_gone(enum item x);
+
+static void to_selection(enum item x)
+{
+	enum tab t = items[x].tab;
+
+	if (m.t[t].first_run || m.t[t].second_run) {
+		m.x[x].state = I_HELD;
+	} else {
+		m.x[x].state = I_SELQ;
+		q_put(m.selq[inst_of[t]], K_ITEM | x);
+	}
+}
+
+/* a route stays without a valid next hop, what was made from it goes */
+static void path_invalid(enum item x)
+{
+	for (enum item c = 0; c < ITEMS; c++)
+		if (items[c].parent == x)
+			route_gone(c);
+	if (m.x[x].state == I_HELD)
+		return;
+	q_drop(m.selq[inst_of[items[x].tab]], K_ITEM | x);
+	q_drop(m.zq, K_ITEM | x);
+	m.x[x].state = I_INVALID;
+}
+
 static void route_received(enum item x)
 {
 	enum tab t = items[x].tab;
@@ -1241,13 +1622,110 @@ static void route_received(enum item x)
 
 	m.x[x].in_wait = s->opened && !s->complete;
 	m.x[x].nh_open = w->leak == L_NEXT_HOP && (x == X_A || x == X_B);
-	if (s->first_run || s->second_run) {
-		m.x[x].state = I_HELD;
-	} else {
-		m.x[x].state = I_SELQ;
-		q_put(m.selq[inst_of[t]], K_ITEM | x);
-	}
+	if (w->next_hop & X(x))
+		ask_next_hop();
+	to_selection(x);
 	copies(x, MADE_RECEIVED);
+}
+
+/* the paths whose next hop has an answer now */
+static void answered(bool yes)
+{
+	m.nh_owed = 0;
+	m.nh_answered = 2;
+	m.nh_yes = yes;
+	for (enum item x = 0; x < ITEMS; x++) {
+		if (!(w->next_hop & X(x)) || m.x[x].state == I_NO)
+			continue;
+		if (yes) {
+			if (m.x[x].state == I_INVALID)
+				to_selection(x);
+			copies(x, MADE_RECEIVED);
+		} else {
+			/* what another answer brings later is no work of this restart */
+			path_invalid(x);
+			m.x[x].in_wait = 0;
+		}
+	}
+}
+
+/* the entry asks something else: its answer ended, zebra is asked again */
+static void question_new(void)
+{
+	m.nh_asked = m.nh_owed = m.nh_yes = 0;
+	m.nh_answered = 0;
+	for (enum item x = 0; x < ITEMS; x++) {
+		if (!(w->next_hop & X(x)) || m.x[x].state == I_NO)
+			continue;
+		path_invalid(x);
+		if (m.t[items[x].tab].complete && fault != F_LATE_WORK_COUNTS)
+			m.x[x].in_wait = 0;
+	}
+	ask_next_hop();
+}
+
+static void path_goes(void)
+{
+	for (enum item x = 0; x < ITEMS; x++)
+		if (w->next_hop & X(x))
+			route_gone(x);
+	if (!w->peer_keeps)
+		m.nh_entry = m.nh_asked = m.nh_owed = m.nh_yes = m.nh_answered = 0;
+}
+
+/* ---- EVPN: the replay and the walk ---- */
+
+static void own_route(enum item x)
+{
+	if (!(w->items & X(x)) || m.x[x].state != I_NO)
+		return;
+	m.x[x].in_wait = m.t[T_EVPN].opened && !m.t[T_EVPN].complete;
+	to_selection(x);
+}
+
+static void vni_added(unsigned int vni)
+{
+	m.vni_added |= BIT(vni);
+	m.vni_live |= BIT(vni);
+	m.vni_list |= BIT(vni);
+	own_route(X_H);
+}
+
+static void vni_goes(unsigned int vni)
+{
+	m.vni_live &= ~BIT(vni);
+	m.vni_list &= ~BIT(vni);
+	route_gone(X_V1 + vni);
+}
+
+/* one VNI a turn */
+static void vni_walk(void)
+{
+	unsigned int vni = m.vni_list & 1 ? 0 : 1;
+	enum item x = X_V1 + vni;
+
+	m.vni_list &= ~BIT(vni);
+	if (!(w->items & X(x)) || m.x[X_E].state == I_NO || !nh_valid(X_E))
+		return;
+	if (m.x[x].state == I_NO)
+		copy_made(x);
+	else if (m.x[x].state == I_SELECTED)
+		to_zebra(x);
+}
+
+static void evpn_switched(bool on)
+{
+	m.evpn_on = on;
+	m.vnis_late |= m.t[T_EVPN].complete;
+	if (on) {
+		ask_replay();
+		return;
+	}
+	m.zreplay = 0;
+	vni_goes(0);
+	vni_goes(1);
+	route_gone(X_H);
+	route_gone(X_S);
 }
 
 static void route_gone(enum item x)
@@ -1256,15 +1734,24 @@ static void route_gone(enum item x)
 	q_drop(m.zq, K_ITEM | x);
 	m.x[x].state = I_NO;
 	m.x[x].late_zebra = m.x[x].late_neighbors = m.x[x].installing = 0;
+	m.x[x].unasked = 0;
 	for (enum item c = 0; c < ITEMS; c++)
 		if (items[c].parent == x)
 			route_gone(c);
 }
 
+/* a word has its turn. One that is not due is looked at again */
+static void turn(enum tab t, enum bgp_gr_hearer hearer, enum bgp_gr_word_event event)
+{
+	if (!word_due(t, hearer) && fault != F_TURN_ASKS_NO_LOOK)
+		ask_pass();
+	step(t, hearer, event);
+}
+
 static void serve_selection(enum inst i)
 {
 	uint8_t what = m.selq[i][0];
-	uint8_t which = what & 0xf;
+	uint8_t which = what & K_WHICH;
 
 	memmove(m.selq[i], m.selq[i] + 1, QLEN - 1);
 	m.selq[i][QLEN - 1] = 0;
@@ -1283,10 +1770,10 @@ static void serve_selection(enum inst i)
 			ask_pass();
 		break;
 	case K_ZEBRA:
-		step(which, BGP_GR_ZEBRA, BGP_GR_WORD_MARK_TURN);
+		turn(which, BGP_GR_ZEBRA, BGP_GR_WORD_MARK_TURN);
 		break;
 	case K_NEIGHBORS:
-		step(which, BGP_GR_NEIGHBORS, BGP_GR_WORD_MARK_TURN);
+		turn(which, BGP_GR_NEIGHBORS, BGP_GR_WORD_MARK_TURN);
 		break;
 	}
 }
@@ -1298,17 +1785,61 @@ static void serve_zebra(void)
 	memmove(m.zq, m.zq + 1, QLEN - 1);
 	m.zq[QLEN - 1] = 0;
 	if ((what & K_KIND) == K_ZEBRA) {
-		step(what & 0xf, BGP_GR_ZEBRA, BGP_GR_WORD_ENTRY_TURN);
+		turn(what & K_WHICH, BGP_GR_ZEBRA, BGP_GR_WORD_ENTRY_TURN);
 	} else if (fault == F_ENTRY_MOVES_BACK && !m.moved_back) {
 		m.moved_back = 1;
 		q_put(m.zq, what);
 	} else {
-		write_route(what & 0xf);
+		write_route(what & K_WHICH);
+	}
+}
+
+/* the tables that wait for answers: is another hold their first one now? */
+static bool answers_look(void)
+{
+	bool held = false;
+
+	for (enum tab t = 0; t < TABS; t++) {
+		const struct table_state *s = &m.t[t];
+		enum bgp_gr_table_hold hold;
+
+		if (gone(t) || !s->since || !s->opened || s->complete)
+			continue;
+		hold = table_hold(t);
+		held |= hold == BGP_GR_HOLD_ANSWERS;
+		if (hold == BGP_GR_HOLD_NONE || fault == F_HELD_GOES_ON) {
+			go_on(t, false);
+			if (t == role_table())
+				evpn_wait_check();
+		}
+	}
+	return held;
+}
+
+/* what the work brought to a table that had ended is selected behind a new mark */
+static void work_ended(void)
+{
+	bool owed = false;
+
+	for (enum tab t = 0; m.conn && t < TABS; t++)
+		owed |= m.t[t].zword != BGP_GR_WORD_NONE;
+	for (enum tab t = 0; owed && t < TABS; t++) {
+		const bool open = work_open(t);
+
+		if (gone(t))
+			continue;
+		if (!m.t[t].work_over && !open && m.t[t].complete && fault != F_NO_MARK_BEHIND_WORK)
+			own_mark_put(t);
+		m.t[t].work_over = !open;
 	}
 }
 
 static void pass(void)
 {
+	bool again = answers_look(), owed = false;
+
+	work_ended();
+
 	for (enum tab t = 0; t < TABS; t++) {
 		if (gone(t))
 			continue;
@@ -1321,7 +1852,42 @@ static void pass(void)
 		}
 		step(t, BGP_GR_NEIGHBORS,
 		     word_due(t, BGP_GR_NEIGHBORS) ? BGP_GR_WORD_DUE : BGP_GR_WORD_NOT_YET);
+		if (m.t[t].zword == BGP_GR_WORD_OWED) {
+			owed = true;
+			again |= !word_due(t, BGP_GR_ZEBRA) && word_due_but(t, BGP_GR_ZEBRA, true);
+		}
 	}
+	m.look = bgp_gr_look_again(0, true, again) && fault != F_LOOK_ONCE;
+
+	for (enum tab t = 0; t < TABS; t++) {
+		if (gone(t) || !m.t[t].opened || m.t[t].complete ||
+		    table_hold(t) != BGP_GR_HOLD_ANSWERS)
+			continue;
+		owed = true;
+		if (!work_to_come(t))
+			breaks(m.nh_entry && !m.nh_asked ? 13 : 10,
+			       "a table waits for an answer that nobody owes");
+		if (m.t[t].over)
+			breaks(11, "a table waits for answers longer than it may");
+	}
+	if (m.look && !owed)
+		breaks(12, "a look is asked for and nothing is left");
+}
+
+/* one look, and whether it asks for the next one at once with nothing done */
+static void look_at_all(void)
+{
+	struct model before, behind;
+
+	m.pass = 0;
+	m.look = 0;
+	before = m;
+	pass();
+	behind = m;
+	behind.pass = 0;
+	behind.look = 0;
+	if (m.pass && !memcmp(&before, &behind, sizeof(before)))
+		breaks(12, "a look follows the other without a pause");
 }
 
 /* ---- the connection to zebra ---- */
@@ -1342,6 +1908,19 @@ static void relation_end(enum inst i)
 			m.x[x].state = I_SELECTED;
 }
 
+static void connection_ends(void)
+{
+	m.conn = 0;
+	for (enum tab t = 0; t < TABS; t++)
+		m.t[t].work_over = 0;
+	for (enum inst i = 0; i < INSTS; i++)
+		relation_end(i);
+	/* the resolution stays in use, zebra owes nothing any more */
+	m.nh_asked = m.nh_owed = 0;
+	m.nh_answered = m.nh_answered ? 1 : 0;
+	m.zreplay = 0;
+}
+
 static void relation_begin(enum inst i)
 {
 	if (m.deleted & BIT(i))
@@ -1358,8 +1937,10 @@ static void relation_begin(enum inst i)
 		m.t[t].pending_late = m.conn && pending_can_go(t) && !m.t[t].told &&
 				      (m.record & BIT(i)) && m.t[t].zword != BGP_GR_WORD_NONE;
 	}
+	/* those of a VNI go when zebra has said the VNI again */
 	for (enum item x = 0; x < ITEMS; x++)
-		if (inst_of[items[x].tab] == i && m.x[x].state == I_SELECTED)
+		if (inst_of[items[x].tab] == i && m.x[x].state == I_SELECTED &&
+		    items[x].when != MADE_WALK)
 			to_zebra(x);
 }
 
@@ -1456,9 +2037,43 @@ static bool possible(unsigned int ev)
 			return !(m.deleted & BIT(B));
 		case EV_ROLE:
 			return !w->family_moves || !m.role_b;
+		case EV_PATH_GOES:
+			return next_hop_used();
+		case EV_QUESTION_NEW:
+			return m.nh_entry;
+		case EV_ASK_FAILS:
+			return !m.ask_fails && !m.nh_entry;
+		case EV_EVPN_OFF:
+			return m.evpn_on;
+		case EV_EVPN_ON:
+			return !m.evpn_on;
+		case EV_VNI_GOES:
+			return m.vni_live & BIT(1);
 		default:
 			return true;
 		}
+	}
+	switch (ev) {
+	case EV_LOOK:
+		return m.look;
+	case EV_ANSWER_YES:
+	case EV_ANSWER_NO:
+		return m.nh_owed;
+	case EV_ADD:
+	case EV_ADD + 1:
+		return m.zreplay == 1 && !((m.vni_added | m.vni_dead) & BIT(ev - EV_ADD));
+	case EV_DONE:
+		return m.zreplay == 1 && (m.vni_added | m.vni_dead) == 3;
+	case EV_SUBNET:
+		return m.zreplay == 2 && (w->items & X(X_S)) && m.x[X_S].state == I_NO;
+	case EV_ECHO:
+		return m.zreplay == 2 && (!(w->items & X(X_S)) || m.x[X_S].state != I_NO);
+	case EV_WALK:
+		return m.vni_list;
+	}
+	if (ev >= EV_LIMIT) {
+		n = ev - EV_LIMIT;
+		return m.t[n].since && !m.t[n].over && !m.t[n].complete;
 	}
 	if (ev >= EV_LATE_INSTALL)
 		return m.t[ev - EV_LATE_INSTALL].late_run;
@@ -1524,7 +2139,10 @@ static void happens(unsigned int ev)
 	if (ev >= EV_BREAK)
 		m.budget--;
 
-	if (ev >= EV_LATE_INSTALL && ev < EV_BREAK) {
+	if (ev >= EV_LIMIT && ev < EV_LOOK) {
+		m.t[ev - EV_LIMIT].over = 1;
+		m.t[ev - EV_LIMIT].early = !m.t[ev - EV_LIMIT].begun;
+	} else if (ev >= EV_LATE_INSTALL && ev < EV_LIMIT) {
 		m.t[ev - EV_LATE_INSTALL].late_run = 0;
 		m.t[ev - EV_LATE_INSTALL].late_over = 1;
 		ask_pass();
@@ -1532,8 +2150,8 @@ static void happens(unsigned int ev)
 		enum tab t = ev - EV_OWN_INSTALL;
 
 		m.t[t].install_run = 0;
-		go_on_without(t, false, true);
-		m.t[t].late_over = m.t[t].complete;
+		m.t[t].install_over = 1;
+		go_on(t, false);
 		ask_pass();
 	} else if (ev >= EV_INSTALLED && ev < EV_OWN_INSTALL) {
 		installed(ev - EV_INSTALLED);
@@ -1586,8 +2204,64 @@ static void happens(unsigned int ev)
 			m.pass = 0;
 		break;
 	case EV_PASS:
-		m.pass = 0;
-		pass();
+	case EV_LOOK:
+		look_at_all();
+		break;
+	case EV_ANSWER_YES:
+	case EV_ANSWER_NO:
+		answered(ev == EV_ANSWER_YES);
+		break;
+	case EV_ADD:
+	case EV_ADD + 1:
+		vni_added(ev - EV_ADD);
+		break;
+	case EV_DONE:
+		m.zreplay = 2;
+		m.rp_all = 0;
+		m.rp_sync = 1;
+		break;
+	case EV_SUBNET:
+		own_route(X_S);
+		break;
+	case EV_ECHO:
+		m.zreplay = 0;
+		m.rp_sync = 0;
+		break;
+	case EV_WALK:
+		vni_walk();
+		break;
+	case EV_PATH_GOES:
+		path_goes();
+		break;
+	case EV_QUESTION_NEW:
+		question_new();
+		break;
+	case EV_ASK_FAILS:
+		m.ask_fails = 1;
+		break;
+	case EV_EVPN_OFF:
+	case EV_EVPN_ON:
+		evpn_switched(ev == EV_EVPN_ON);
+		break;
+	case EV_VNI_GOES:
+		m.vni_dead |= BIT(1);
+		vni_goes(1);
+		break;
+	case EV_MODE_A:
+		m.gr ^= BIT(A);
+		if (m.gr & BIT(A)) {
+			m.off_held = 0;
+			if (m.conn)
+				relation_begin(A);
+		} else {
+			struct item_info keep[ITEMS];
+
+			m.off_held = m.x[X_E_A].state == I_HELD;
+			memcpy(keep, m.x, sizeof(keep));
+			relation_end(A);
+			memcpy(m.x, keep, sizeof(keep));
+		}
+		ask_pass();
 		break;
 	case EV_ZQ:
 		serve_zebra();
@@ -1596,6 +2270,9 @@ static void happens(unsigned int ev)
 		m.conn = 1;
 		for (enum inst i = 0; i < INSTS; i++)
 			relation_begin(i);
+		if (m.nh_entry)
+			ask_next_hop();
+		ask_replay();
 		if (fault != F_NO_PASS_CONNECT)
 			ask_pass();
 		break;
@@ -1608,9 +2285,7 @@ static void happens(unsigned int ev)
 			ask_pass();
 		break;
 	case EV_BREAK:
-		m.conn = 0;
-		for (enum inst i = 0; i < INSTS; i++)
-			relation_end(i);
+		connection_ends();
 		break;
 	case EV_SEND_FAILS:
 		m.send_fails = 1;
@@ -1690,12 +2365,22 @@ static void items_match(void)
 	}
 }
 
+/* a tenant that keeps nothing defers no import, but what it did before that */
+static void imports_free(void)
+{
+	if (m.x[X_E_A].state != I_HELD)
+		m.off_held = 0;
+	else if (!(m.gr & BIT(A)) && !m.off_held && !m.t[T_A].first_run && !m.t[T_A].select_run)
+		breaks(14, "an import of a tenant that keeps nothing is deferred");
+}
+
 /* nothing but time is left: whoever can go has gone */
 static void at_rest(void)
 {
 	bool timers = (m.window && !w->no_window_end) || m.held_back;
 
-	if (!m.loaded || !m.conn || m.pass || m.zq[0])
+	/* the look repeats itself, it is seen behind the next one */
+	if (!m.loaded || !m.conn || m.pass || m.look || m.zq[0])
 		return;
 	for (enum inst i = 0; i < INSTS; i++)
 		if (m.selq[i][0])
@@ -1707,9 +2392,15 @@ static void at_rest(void)
 			  m.t[t].late_run;
 	}
 
+	if (evpn_wait_ended() && m.x[X_E_A].state == I_HELD && !m.t[T_A].select_run &&
+	    !m.t[T_A].first_run && !m.t[T_A].second_run)
+		breaks(14, "a deferred import stays behind the EVPN wait");
 	for (enum tab t = 0; t < TABS; t++) {
 		if (gone(t))
 			continue;
+		if (m.t[t].opened && !m.t[t].complete && m.t[t].since &&
+		    table_hold(t) == BGP_GR_HOLD_NONE)
+			breaks(10, "nothing holds a table any more and nobody looks");
 		if (m.t[t].zword != BGP_GR_WORD_NONE && word_due(t, BGP_GR_ZEBRA))
 			breaks(7, "COMPLETE is due and nobody looks");
 		if (m.t[t].nword != BGP_GR_WORD_NONE && word_due(t, BGP_GR_NEIGHBORS))
@@ -1740,7 +2431,7 @@ static void at_rest(void)
 
 /* ---- the search ---- */
 
-#define MAX_STATES 3000000u
+#define MAX_STATES 4000000u
 
 struct trail {
 	uint32_t from;
@@ -1789,7 +2480,9 @@ static void start(void)
 	m.gr = m.record = w->gr;
 	m.restarting = w->daemon_restarts;
 	m.held_back = w->held_back;
-	m.budget = w->budget;
+	m.budget = w->budget - (all_states || fault ? 0 : w->cut);
+	m.evpn_on = w->vnis;
+	ask_replay();
 	if (w->loaded)
 		loaded();
 }
@@ -1832,6 +2525,7 @@ static uint32_t visit_all(bool show)
 					continue;
 				happens(ev);
 				items_match();
+				imports_free();
 				at_rest();
 				if (broken) {
 					if (show) {
@@ -1899,6 +2593,17 @@ enum world_id {
 	W_DAEMON_LATE,
 	W_HELD_BACK,
 	W_SUPPRESS,
+	W_ANSWER,
+	W_ANSWER_LEAK,
+	W_ANSWER_LEAK_SELECTED,
+	W_ANSWER_MULTIHOP,
+	W_ANSWER_TENANT,
+	W_ANSWER_UNOPENED,
+	W_REPLAY,
+	W_REPLAY_ANSWER,
+	W_REPLAY_TENANT,
+	W_NOTHING_KEPT,
+	W_MODE_WRITTEN_OFF,
 };
 
 static const struct world worlds[] = {
@@ -1917,6 +2622,7 @@ static const struct world worlds[] = {
 			    .neighbors = BIT(D),
 			    .sessions = BIT(T_A) | BIT(T_EVPN),
 			    .budget = 2,
+			    .cut = 1,
 			    .no_window_end = true,
 			    .no_timers = true,
 			    .disturb = DIST(EV_BREAK) | DIST(EV_SEND_FAILS) | DIST(EV_VRF_NUMBER) |
@@ -1940,6 +2646,7 @@ static const struct world worlds[] = {
 			       .neighbors = BIT(A) | BIT(B),
 			       .sessions = BIT(T_EVPN),
 			       .budget = 1,
+			       .cut = 1,
 			       .a_imports_b = true,
 			       .leak = L_NEXT_HOP,
 			       .loaded = true,
@@ -1963,6 +2670,7 @@ static const struct world worlds[] = {
 		     .gr = ALL_GR,
 		     .neighbors = BIT(B),
 		     .budget = 3,
+		     .cut = 2,
 		     .a_imports_b = true,
 		     .leak = L_SELECTED,
 		     .loaded = true,
@@ -1977,6 +2685,7 @@ static const struct world worlds[] = {
 		       .neighbors = BIT(A) | BIT(B),
 		       .sessions = BIT(T_B),
 		       .budget = 1,
+		       .cut = 1,
 		       .a_imports_b = true,
 		       .b_imports_a = true,
 		       .leak = L_SELECTED,
@@ -1997,6 +2706,7 @@ static const struct world worlds[] = {
 		       .gr = ALL_GR,
 		       .neighbors = BIT(D) | BIT(A),
 		       .budget = 1,
+		       .cut = 1,
 		       .b_imports_a = true,
 		       .by_target = true,
 		       .leak = L_RECEIVED,
@@ -2009,6 +2719,7 @@ static const struct world worlds[] = {
 			.gr = ALL_GR,
 			.neighbors = BIT(D),
 			.budget = 1,
+			.cut = 1,
 			.by_target = true,
 			.loaded = true,
 			.no_window_end = true,
@@ -2029,6 +2740,7 @@ static const struct world worlds[] = {
 			 .gr = ALL_GR,
 			 .neighbors = BIT(B),
 			 .budget = 1,
+			 .cut = 1,
 			 .a_imports_b = true,
 			 .multihop_b = true,
 			 .leak = L_RECEIVED,
@@ -2039,6 +2751,7 @@ static const struct world worlds[] = {
 		     .gr = ALL_GR,
 		     .neighbors = BIT(D) | BIT(B),
 		     .budget = 2,
+		     .cut = 1,
 		     .fabric_b = true,
 		     .loaded = true,
 		     .no_window_end = true,
@@ -2049,6 +2762,7 @@ static const struct world worlds[] = {
 			    .gr = ALL_GR,
 			    .neighbors = BIT(D) | BIT(B),
 			    .budget = 1,
+			    .long_only = true,
 			    .fabric_b = true,
 			    .loaded = true,
 			    .no_window_end = true,
@@ -2061,6 +2775,7 @@ static const struct world worlds[] = {
 				  .gr = ALL_GR,
 				  .neighbors = BIT(D) | BIT(B),
 				  .budget = 2,
+				  .cut = 1,
 				  .fabric_b = true,
 				  .loaded = true,
 				  .no_window_end = true,
@@ -2086,6 +2801,7 @@ static const struct world worlds[] = {
 			    .neighbors = BIT(D) | BIT(A) | BIT(B),
 			    .sessions = BIT(T_EVPN),
 			    .budget = 1,
+			    .cut = 1,
 			    .daemon_restarts = true,
 			    .leak = L_RECEIVED,
 			    .loaded = true,
@@ -2115,6 +2831,134 @@ static const struct world worlds[] = {
 			 .no_window_end = true,
 			 .no_timers = true,
 			 .disturb = DIST(EV_BREAK) | DIST(EV_IMPORT) },
+	[W_ANSWER] = { .name = "an EVPN route waits for its next hop",
+		       .items = X(X_E),
+		       .next_hop = X(X_E),
+		       .gr = BIT(D),
+		       .neighbors = BIT(D),
+		       .sessions = BIT(T_EVPN),
+		       .budget = 2,
+		       .peer_keeps = true,
+		       .no_window_end = true,
+		       .no_timers = true,
+		       .disturb = DIST(EV_BREAK) | DIST(EV_SEND_FAILS) | DIST(EV_PATH_GOES) |
+				  DIST(EV_QUESTION_NEW) | DIST(EV_ASK_FAILS) },
+	[W_ANSWER_LEAK] = { .name = "a leaked route waits for its next hop",
+			    .items = X(X_B) | X(X_B_A),
+			    .next_hop = X(X_B),
+			    .gr = ALL_GR,
+			    .neighbors = BIT(B),
+			    .sessions = BIT(T_A),
+			    .budget = 1,
+			    .cut = 1,
+			    .a_imports_b = true,
+			    .leak = L_RECEIVED,
+			    .loaded = true,
+			    .no_window_end = true,
+			    .no_timers = true,
+			    .disturb = DIST(EV_BREAK) | DIST(EV_PATH_GOES) | DIST(EV_ASK_FAILS) |
+				       DIST(EV_DELETE) },
+	[W_ANSWER_LEAK_SELECTED] = { .name = "the same, leaked when it is selected",
+				     .items = X(X_B) | X(X_B_A),
+				     .next_hop = X(X_B),
+				     .gr = ALL_GR,
+				     .neighbors = BIT(B),
+				     .sessions = BIT(T_A),
+				     .budget = 1,
+				     .cut = 1,
+				     .a_imports_b = true,
+				     .leak = L_SELECTED,
+				     .loaded = true,
+				     .no_window_end = true,
+				     .no_timers = true,
+				     .disturb = DIST(EV_BREAK) | DIST(EV_PATH_GOES) |
+						DIST(EV_ASK_FAILS) | DIST(EV_DELETE) },
+	[W_ANSWER_MULTIHOP] = { .name = "the answers behind the second tier",
+				.items = X(X_B),
+				.next_hop = X(X_B),
+				.gr = ALL_GR,
+				.neighbors = BIT(B),
+				.sessions = BIT(T_B),
+				.multihop_b = true,
+				.loaded = true,
+				.no_window_end = true },
+	[W_ANSWER_TENANT] = { .name = "a next hop, and the import of its route",
+			      .items = X(X_E) | X(X_E_A),
+			      .next_hop = X(X_E),
+			      .gr = BIT(D) | BIT(A),
+			      .neighbors = BIT(D),
+			      .sessions = BIT(T_A),
+			      .budget = 1,
+			      .loaded = true,
+			      .no_window_end = true,
+			      .no_timers = true,
+			      .disturb = DIST(EV_BREAK) | DIST(EV_QUESTION_NEW) },
+	[W_ANSWER_UNOPENED] = { .name = "a next hop of an instance that never waited",
+				.items = X(X_B),
+				.next_hop = X(X_B),
+				.gr = BIT(D) | BIT(A),
+				.neighbors = BIT(B),
+				.sessions = BIT(T_B),
+				.budget = 1,
+				.cut = 1,
+				.loaded = true,
+				.disturb = DIST(EV_BREAK) },
+	[W_REPLAY] = { .name = "zebra replays two VNIs, a host and a subnet",
+		       .items = X(X_E) | X(X_V1) | X(X_V2) | X(X_H) | X(X_S),
+		       .gr = BIT(D),
+		       .neighbors = BIT(D),
+		       .sessions = BIT(T_EVPN),
+		       .budget = 1,
+		       .cut = 1,
+		       .vnis = true,
+		       .loaded = true,
+		       .no_window_end = true,
+		       .no_timers = true,
+		       .disturb = DIST(EV_BREAK) | DIST(EV_EVPN_OFF) | DIST(EV_EVPN_ON) |
+				  DIST(EV_VNI_GOES) },
+	[W_REPLAY_ANSWER] = { .name = "the replay, the walk and a next hop",
+			      .items = X(X_E) | X(X_V1) | X(X_V2),
+			      .next_hop = X(X_E),
+			      .gr = BIT(D),
+			      .neighbors = BIT(D),
+			      .budget = 1,
+			      .cut = 1,
+			      .vnis = true,
+			      .loaded = true,
+			      .no_window_end = true,
+			      .disturb = DIST(EV_BREAK) | DIST(EV_VNI_GOES) |
+					 DIST(EV_QUESTION_NEW) },
+	[W_REPLAY_TENANT] = { .name = "the replay, and a tenant",
+			      .items = X(X_E) | X(X_E_A) | X(X_V1),
+			      .gr = BIT(D) | BIT(A),
+			      .neighbors = BIT(D),
+			      .budget = 1,
+			      .vnis = true,
+			      .loaded = true,
+			      .no_window_end = true,
+			      .no_timers = true,
+			      .disturb = DIST(EV_BREAK) | DIST(EV_EVPN_OFF) | DIST(EV_VNI_GOES) },
+	[W_NOTHING_KEPT] = { .name = "a tenant that keeps nothing",
+			     .items = X(X_E) | X(X_E_A),
+			     .next_hop = X(X_E),
+			     .gr = BIT(D),
+			     .neighbors = BIT(D),
+			     .sessions = BIT(T_A),
+			     .budget = 1,
+			     .cut = 1,
+			     .loaded = true,
+			     .disturb = DIST(EV_BREAK) },
+	[W_MODE_WRITTEN_OFF] = { .name = "a tenant that keeps nothing any more",
+				 .items = X(X_E) | X(X_E_A),
+				 .next_hop = X(X_E),
+				 .gr = BIT(D) | BIT(A),
+				 .neighbors = BIT(D),
+				 .sessions = BIT(T_A),
+				 .budget = 2,
+				 .cut = 1,
+				 .loaded = true,
+				 .no_timers = true,
+				 .disturb = DIST(EV_BREAK) | DIST(EV_MODE_A) },
 };
 
 /* each fault, and the invariants of which one has to break */
@@ -2162,14 +3006,44 @@ static const struct {
 	{ F_INSTALL_WITHOUT_TIME, "End-of-RIB waits for an installation without a time", BIT(9),
 	  W_SUPPRESS },
 	{ F_NO_PASS_INSTALLED, "nobody looks after the last answer", BIT(7), W_SUPPRESS },
+	{ F_NO_QUESTION, "nobody asks for open work", BIT(1), W_ANSWER },
+	{ F_ANSWERED_BEFORE, "the answer of a zebra before counts", BIT(1), W_ANSWER },
+	{ F_NO_WALK, "the replay without the walk", BIT(1), W_REPLAY },
+	{ F_NO_ECHO, "the end of the replay without the echo", BIT(2), W_REPLAY },
+	{ F_WORD_ASKS_ITSELF, "the word asks of its own table only", BIT(1), W_ANSWER_LEAK },
+	{ F_ANSWERS_BEFORE_TIER, "the answers asked before the second tier", BIT(11),
+	  W_ANSWER_MULTIHOP },
+	{ F_TIME_OF_THE_TIER, "the time begins with the end of the first tier", BIT(11),
+	  W_ANSWER_MULTIHOP },
+	{ F_NOTHING_KEPT_ENDS, "a tenant that keeps nothing ends before EVPN", BIT(2),
+	  W_NOTHING_KEPT },
+	{ F_LOOK_ONCE, "the look does not repeat itself", BIT(9) | BIT(10), W_ANSWER },
+	{ F_NO_MARK_BEHIND_WORK, "no new mark behind late work", BIT(1), W_ANSWER_LEAK_SELECTED },
+	{ F_TURN_ASKS_NO_LOOK, "a turn that is not due asks for no look", BIT(7) | BIT(9),
+	  W_ANSWER },
+	{ F_REPLAY_WITHOUT_CONN, "a replay is open without a connection", BIT(10), W_REPLAY },
+	{ F_HELD_GOES_ON, "a held table goes on at each look", BIT(12), W_ANSWER },
+	{ F_NOT_SENT_IS_OPEN, "a question that was not sent is open", BIT(13), W_ANSWER },
+	{ F_HOLD_UNOPENED, "a table that never waited is held", BIT(13), W_ANSWER_UNOPENED },
+	{ F_NOTHING_KEPT_DEFERS, "a tenant that keeps nothing defers", BIT(14), W_NOTHING_KEPT },
+	{ F_NOTHING_KEPT_STAYS, "the end of EVPN leaves its imports", BIT(9) | BIT(14),
+	  W_MODE_WRITTEN_OFF },
+	/* no fault but a limit: a question that begins and ends behind a word */
+	{ F_LATE_WORK_COUNTS, "limit: work that begins behind the end", BIT(1), W_ANSWER },
 };
 
 int main(int argc, char **argv)
 {
 	uint64_t all = 0;
 
+	all_states = argc > 1 && !strcmp(argv[1], "--all");
+
 	wait_opens_table();
 	own_ended_table();
+	table_hold_table();
+	question_table();
+	answers_over_table();
+	look_again_table();
 	word_due_table();
 	word_step_table();
 
@@ -2178,7 +3052,11 @@ int main(int argc, char **argv)
 	trail = calloc(MAX_STATES, sizeof(*trail));
 
 	for (w = worlds; w < worlds + array_size(worlds); w++) {
-		uint32_t states = visit_all(true);
+		uint32_t states;
+
+		if (w->long_only && !all_states)
+			continue;
+		states = visit_all(true);
 
 		all += states;
 		printf("  %u states\n", states);

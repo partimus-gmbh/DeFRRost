@@ -1281,6 +1281,11 @@ extern bool bgp_gr_waits_for_evpn(const struct bgp *bgp, afi_t afi, safi_t safi)
 extern void bgp_dest_increment_gr_fib_install_pending_count(struct bgp_dest *dest);
 extern void bgp_dest_decrement_gr_fib_install_pending_count(struct bgp_dest *dest);
 extern void bgp_process_gr_deferral_complete(struct bgp *bgp, afi_t afi, safi_t safi);
+/*
+ * A look at a table that can wait for the open work of zebra
+ * (bgp_gr_work_open()): it goes on if that is over. Whether it still waits.
+ */
+extern bool bgp_gr_answers_look(struct bgp *bgp, afi_t afi, safi_t safi);
 extern bool bgp_update_martian_nexthop(struct bgp *bgp, afi_t afi, safi_t safi,
 				       uint8_t type, uint8_t stype,
 				       struct attr *attr, struct bgp_dest *dest);
