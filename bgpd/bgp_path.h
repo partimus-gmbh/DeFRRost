@@ -153,6 +153,17 @@ extern void bgp_path_dest_selection_taken(struct bgp_dest *dest);
  */
 extern void bgp_path_info_igp_changed(struct bgp_path_info *pi);
 
+/*
+ * The step in front of the selection of dest: the destination of each copy of a
+ * path that was touched since the last one (BGP_PATH_UNSORTED) is marked for its
+ * selection, since the comparison of the copy reads that path. It follows what
+ * marks a path of dest and has no list of its own: a change that marks none, as
+ * the begin of the stale mark, reaches no copy either. A copy makes no step for
+ * its own copies or its source: a change of a path ends with one selection where
+ * each copy is, also where two tenants import from each other.
+ */
+extern void bgp_path_copies_select(struct bgp_dest *dest);
+
 /* The destinations marked by bgp_path_dest_mark() whose selection has not run. */
 extern unsigned int bgp_path_dest_selections_pending(void);
 

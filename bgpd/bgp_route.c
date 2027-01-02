@@ -4791,6 +4791,9 @@ void bgp_process_main_one(struct bgp *bgp, struct bgp_dest *dest, afi_t afi, saf
 		return;
 	}
 
+	/* in front of the selection, whose sort takes the marks and reaps paths */
+	bgp_path_copies_select(dest);
+
 	/* Best path selection. */
 	bgp_best_selection(bgp, dest, &bgp->maxpaths[afi][safi], &old_and_new,
 			   afi, safi);
