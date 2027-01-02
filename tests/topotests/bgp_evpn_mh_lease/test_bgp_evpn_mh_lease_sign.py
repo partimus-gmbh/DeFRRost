@@ -127,6 +127,7 @@ vty = socket.socket(socket.AF_UNIX)
 vty.connect("/var/run/frr/zebra.vty")
 with open(sys.argv[1], "w", buffering=1) as out:
     while True:
+        asked = time.clock_gettime_ns(time.CLOCK_BOOTTIME) // 1000000
         vty.sendall(b"show evpn es %s json\\0" % sys.argv[2].encode())
         answer = b""
         # three octets of zero and the status are behind the text
@@ -140,10 +141,13 @@ with open(sys.argv[1], "w", buffering=1) as out:
         es = es[0] if isinstance(es, list) and es else es
         beat = es.get("heartbeat") if isinstance(es, dict) else None
         reading = {"at": at, "session": None, "connected": False, "breaks": 0, "until": 0}
+        # zebra said what is left between the question and the answer: the sign ends
+        # at "until" at the latest and at "least" at the earliest
         if beat:
             left = beat.get("heldForMsecs", 1 << 44)
             reading.update(session=beat["session"], connected=beat["connected"],
-                           breaks=beat["breaks"], until=at + left if left else 0)
+                           breaks=beat["breaks"], until=at + left if left else 0,
+                           least=asked + left)
         state = [reading["until"] > 0] + [reading[k] for k in ("session", "connected", "breaks")]
         if state != was or at - said >= 200:
             out.write(json.dumps(reading) + "\\n")
@@ -371,7 +375,7 @@ def test_only_the_way_out_fails(tgen, leaf, order, pause):
             )
             ends = {name: given_up(tgen, name, since) for name in REFLECTORS}
             # the sign was over at its deadline, whenever it was looked at behind that
-            over = [r for r in watch.readings(since) if held(r)][-1]["until"]
+            over = [r for r in watch.readings(since) if held(r)][-1]["least"]
             over = min(over, gone["at"])
             topotest.logger.info(
                 "the sign is over at %d, given up: %s", over, sorted(ends.items())
