@@ -604,6 +604,9 @@ struct zclient {
 	struct event *t_read;
 	struct event *t_connect;
 
+	/* While a turn reads: where zclient_free() says that the client is gone. */
+	bool *freed;
+
 	/* Thread to write buffered data to zebra. */
 	struct event *t_write;
 

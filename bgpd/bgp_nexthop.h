@@ -225,6 +225,7 @@ extern void bgp_connected_delete(struct bgp *bgp, struct connected *c);
 extern int bgp_connected_len(const struct bgp *bgp, const struct prefix *address);
 extern void bgp_connected_drop(struct bgp *bgp);
 extern void bgp_peers_nexthop_refresh(struct bgp *bgp);
+extern void bgp_peers_nexthop_settle(struct bgp *bgp);
 /*
  * The next hops of peer's session were written, old is what they were: whoever
  * writes them calls it, for the routes whose next-hop question reads them.

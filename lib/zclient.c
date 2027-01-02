@@ -140,6 +140,8 @@ void zclient_free(struct zclient *zclient)
 
 	zclient_redist_forget(zclient);
 
+	if (zclient->freed)
+		*zclient->freed = true;
 	XFREE(MTYPE_ZCLIENT, zclient);
 }
 
@@ -5689,27 +5691,29 @@ static bool zclient_admits(struct zclient *zclient, uint16_t command, vrf_id_t v
 static void zclient_handle(struct zclient *zclient, uint16_t command, uint16_t length,
 			   vrf_id_t vrf_id)
 {
-	if (zclient->message_hold)
-		zclient->message_hold(true);
+	void (*const hold)(bool on) = zclient->message_hold;
+	const bool *freed = zclient->freed;
+
+	if (hold)
+		hold(true);
 	if (!zclient->auxiliary && command < array_size(lib_handlers) && lib_handlers[command])
 		lib_handlers[command](command, zclient, length, vrf_id);
-	if (command < zclient->n_handlers && zclient->handlers[command])
+	if (!*freed && command < zclient->n_handlers && zclient->handlers[command])
 		zclient->handlers[command](command, zclient, length, vrf_id);
-	if (zclient->message_hold)
-		zclient->message_hold(false);
+	if (hold)
+		hold(false);
 }
 
-/* Zebra client message read function. */
-static void zclient_read(struct event *event)
+/*
+ * Take the next message of zebra's, if all of it is there, and give it to the
+ * handlers. True: it was taken. The session, or the client, can be over by then.
+ */
+static bool zclient_read_message(struct zclient *zclient)
 {
 	size_t already;
 	uint16_t length, command;
 	uint8_t marker, version;
 	vrf_id_t vrf_id;
-	struct zclient *zclient;
-
-	/* Get socket to zebra. */
-	zclient = EVENT_ARG(event);
 
 	/* Read zebra header (if we don't have it already). */
 	already = stream_get_endp(zclient->ibuf);
@@ -5724,12 +5728,10 @@ static void zclient_read(struct event *event)
 					"zclient connection closed socket [%d].",
 					zclient->sock);
 			zclient_failed(zclient);
-			return;
+			return false;
 		}
-		if (nbyte != (ssize_t)(ZEBRA_HEADER_SIZE - already)) {
-			zclient_event(ZCLIENT_READ, zclient);
-			return;
-		}
+		if (nbyte != (ssize_t)(ZEBRA_HEADER_SIZE - already))
+			return false;
 		already = ZEBRA_HEADER_SIZE;
 	}
 
@@ -5749,7 +5751,7 @@ static void zclient_read(struct event *event)
 			"%s: socket %d version mismatch, marker %d, version %d",
 			__func__, zclient->sock, marker, version);
 		zclient_failed(zclient);
-		return;
+		return false;
 	}
 
 	if (length < ZEBRA_HEADER_SIZE) {
@@ -5757,7 +5759,7 @@ static void zclient_read(struct event *event)
 			 "%s: socket %d message length %u is less than %d ",
 			 __func__, zclient->sock, length, ZEBRA_HEADER_SIZE);
 		zclient_failed(zclient);
-		return;
+		return false;
 	}
 
 	/* Length check. */
@@ -5786,13 +5788,11 @@ static void zclient_read(struct event *event)
 					"zclient connection closed socket [%d].",
 					zclient->sock);
 			zclient_failed(zclient);
-			return;
+			return false;
 		}
-		if (nbyte != (ssize_t)(length - already)) {
+		if (nbyte != (ssize_t)(length - already))
 			/* Try again later. */
-			zclient_event(ZCLIENT_READ, zclient);
-			return;
-		}
+			return false;
 	}
 
 	length -= ZEBRA_HEADER_SIZE;
@@ -5803,15 +5803,38 @@ static void zclient_read(struct event *event)
 
 	if (zclient_admits(zclient, command, vrf_id))
 		zclient_handle(zclient, command, length, vrf_id);
+	return true;
+}
 
-	/* the next session begins with an empty buffer too */
-	stream_reset(zclient->ibuf);
-	if (zclient->sock < 0)
-		/* Connection was closed during packet processing. */
-		return;
+/*
+ * What zebra sent is taken until nothing waits or the turn has used its time.
+ * The state of the interfaces and of the routes that a daemon works with is
+ * zebra's, and a daemon that leaves messages for later turns, each as long as its
+ * other work makes it, works on a state that is long over.
+ *
+ * An event that a handler queues runs behind the turn, not before the next
+ * message.
+ */
+static void zclient_read(struct event *event)
+{
+	struct zclient *zclient = EVENT_ARG(event);
+	bool freed = false;
 
-	/* Register read event. */
-	zclient_event(ZCLIENT_READ, zclient);
+	zclient->freed = &freed;
+	while (zclient_read_message(zclient)) {
+		if (freed)
+			return;
+		/* the next message, or the next session, begins with an empty buffer */
+		stream_reset(zclient->ibuf);
+		/* the session ended, or the handler began another, which reads for itself */
+		if (zclient->sock < 0 || zclient->t_read)
+			break;
+		if (event_should_yield(event))
+			break;
+	}
+	zclient->freed = NULL;
+	if (zclient->sock >= 0 && !zclient->t_read)
+		zclient_event(ZCLIENT_READ, zclient);
 }
 
 static void zclient_redistribute_table_direct(struct zclient *zclient, vrf_id_t vrf_id, afi_t afi,

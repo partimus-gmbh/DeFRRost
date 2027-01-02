@@ -199,34 +199,40 @@ static void bgp_nbr_connected_delete(struct bgp *bgp, struct nbr_connected *ifc,
 	}
 }
 
-static int bgp_ifp_destroy(struct interface *ifp)
+/*
+ * No peer holds ifp any more. At the end of the device, and at the end of the
+ * object, which is later for an interface with configuration: a session finds
+ * that one by its name in between. BGP views use the default VRF's interfaces
+ * without being its vrf->info.
+ */
+static void bgp_peers_drop_interface(const struct interface *ifp)
 {
-	struct bgp *bgp, *nbgp;
 	struct listnode *bnode, *node;
 	struct peer *peer;
+	struct bgp *bgp;
 
-	bgp = ifp->vrf->info;
-
-	if (BGP_DEBUG(zebra, ZEBRA))
-		zlog_debug("Rx Intf del VRF %s IF %s", ifp->vrf->name,
-			   ifp->name);
-
-	/*
-	 * lib frees an unconfigured ifp once this hook returns. BGP views use
-	 * the default VRF's interfaces without being its vrf->info.
-	 */
-	for (ALL_LIST_ELEMENTS_RO(bm->bgp, bnode, nbgp))
-		for (ALL_LIST_ELEMENTS_RO(nbgp->peer, node, peer)) {
+	for (ALL_LIST_ELEMENTS_RO(bm->bgp, bnode, bgp))
+		for (ALL_LIST_ELEMENTS_RO(bgp->peer, node, peer)) {
 			if (peer->ifp == ifp)
 				peer->ifp = NULL;
 			if (peer->nexthop.ifp == ifp) {
 				peer->nexthop.ifp = NULL;
 				peer->nexthop.ifindex = 0;
-				bgp_nht_input_changed(nbgp, peer, BGP_NHT_INPUT_LINK);
+				bgp_nht_input_changed(bgp, peer, BGP_NHT_INPUT_LINK);
 			}
 			if (peer->nexthop.link_ifp == ifp)
 				peer->nexthop.link_ifp = NULL;
 		}
+}
+
+static int bgp_ifp_destroy(struct interface *ifp)
+{
+	struct bgp *bgp = ifp->vrf->info;
+
+	if (BGP_DEBUG(zebra, ZEBRA))
+		zlog_debug("Rx Intf del VRF %s IF %s", ifp->vrf->name, ifp->name);
+
+	bgp_peers_drop_interface(ifp);
 
 	if (bgp)
 		hook_call(bgp_vrf_status_changed, bgp, ifp);
@@ -5104,6 +5110,7 @@ static int bgp_if_new_hook(struct interface *ifp)
 
 static int bgp_if_delete_hook(struct interface *ifp)
 {
+	bgp_peers_drop_interface(ifp);
 	XFREE(MTYPE_BGP_IF_INFO, ifp->info);
 	return 0;
 }

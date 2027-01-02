@@ -1441,6 +1441,13 @@ tests_lib_test_zclient_vrf_end_LDADD = $(ALL_TESTS_LDADD)
 tests_lib_test_zclient_vrf_end_SOURCES = tests/lib/test_zclient_vrf_end.c
 EXTRA_DIST += tests/lib/test_zclient_vrf_end.py
 
+check_PROGRAMS += tests/lib/test_zclient_read_turn
+tests_lib_test_zclient_read_turn_CFLAGS = $(TESTS_CFLAGS)
+tests_lib_test_zclient_read_turn_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_lib_test_zclient_read_turn_LDADD = $(ALL_TESTS_LDADD)
+tests_lib_test_zclient_read_turn_SOURCES = tests/lib/test_zclient_read_turn.c
+EXTRA_DIST += tests/lib/test_zclient_read_turn.py
+
 check_PROGRAMS += tests/lib/test_zclient_vrf_session
 tests_lib_test_zclient_vrf_session_CFLAGS = $(TESTS_CFLAGS)
 tests_lib_test_zclient_vrf_session_CPPFLAGS = $(TESTS_CPPFLAGS)
