@@ -10,6 +10,8 @@
 #include "lib/nexthop.h"
 #include "lib/nexthop_group.h"
 
+#include "zebra/zebra_nhg_fib.h"
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -63,6 +65,9 @@ struct nhg_hash_entry {
 
 	uint32_t flags;
 
+	/* The last request to the dataplane, what INSTALLED is said of. */
+	struct nhg_fib fib;
+
 	/* Dependency trees for other entries.
 	 * For instance a group with two
 	 * nexthops will have two dependencies
@@ -99,14 +104,14 @@ struct nhg_hash_entry {
  */
 #define NEXTHOP_GROUP_VALID (1 << 0)
 /*
- * Has this nexthop group been installed?  At this point in time, this
- * means that the data-plane has been told about this nexthop group
- * and it's possible usage by a route entry.
+ * The dataplane has an object under this group's id. It is what the group
+ * is now unless NEXTHOP_GROUP_REINSTALL is set as well. This flag and the
+ * two below change in zebra_nhg_fib.c, which has the rule.
  */
 #define NEXTHOP_GROUP_INSTALLED (1 << 1)
 /*
- * Has the nexthop group been queued to be send to the FIB?
- * The NEXTHOP_GROUP_VALID flag should also be set by this point.
+ * A request for this group is on its way to the dataplane, its answer is
+ * not here yet.
  */
 #define NEXTHOP_GROUP_QUEUED (1 << 2)
 /*
@@ -146,10 +151,8 @@ struct nhg_hash_entry {
 #define NEXTHOP_GROUP_FPM (1 << 7)
 
 /*
- * When an interface comes up install the
- * singleton's and schedule the NHG's that
- * are using this nhg to be reinstalled
- * when installation is successful.
+ * What the dataplane has under this group's id, or was last sent, is not
+ * what the group is now: it is to be sent again.
  */
 #define NEXTHOP_GROUP_REINSTALL (1 << 8)
 
@@ -178,6 +181,13 @@ struct nhg_hash_entry {
  * by the NHG layer, not the EVPN-MH layer.
  */
 #define NEXTHOP_GROUP_STALE_FDB (1 << 11)
+
+/*
+ * A daemon holds a reference on this group. It is taken when the daemon adds
+ * the group and given back once, at its delete or at the end of its session.
+ * A group zebra read from the kernel has none until its daemon adds it.
+ */
+#define NEXTHOP_GROUP_PROTO_HELD (1 << 12)
 };
 
 /* Upper 4 bits of the NHG are reserved for indicating the NHG type */

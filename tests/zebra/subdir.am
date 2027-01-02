@@ -64,6 +64,41 @@ tests_zebra_test_nhg_resolved_SOURCES = tests/zebra/test_nhg_resolved.c
 EXTRA_DIST += \
 	tests/zebra/test_nhg_resolved.py \
 	# end
+# what the dataplane holds of the nexthop groups, all of zebra but its main();
+# test_zebra_nhg_fib.h says what is stood in
+if ZEBRA
+check_PROGRAMS += tests/zebra/test_zebra_nhg_fib
+endif
+tests_zebra_test_zebra_nhg_fib_CFLAGS = $(TESTS_CFLAGS)
+tests_zebra_test_zebra_nhg_fib_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_zebra_test_zebra_nhg_fib_LDADD = \
+	$(filter-out zebra/main.$(OBJEXT),$(am_zebra_zebra_OBJECTS)) \
+	$(nodist_zebra_zebra_OBJECTS) $(zebra_zebra_LDADD) -ldl
+tests_zebra_test_zebra_nhg_fib_LDFLAGS = $(AM_LDFLAGS) \
+	-Wl,--wrap=dplane_nexthop_add \
+	-Wl,--wrap=dplane_nexthop_delete \
+	# end
+tests_zebra_test_zebra_nhg_fib_SOURCES = \
+	tests/zebra/test_zebra_nhg_fib.c \
+	tests/zebra/test_zebra_nhg_fib.h \
+	# end
+EXTRA_DIST += \
+	tests/zebra/test_zebra_nhg_fib.py \
+	# end
+# what zebra knows of the dataplane's object under a group's id
+if ZEBRA
+check_PROGRAMS += tests/zebra/test_zebra_nhg_fib_state
+endif
+tests_zebra_test_zebra_nhg_fib_state_CFLAGS = $(TESTS_CFLAGS)
+tests_zebra_test_zebra_nhg_fib_state_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_zebra_test_zebra_nhg_fib_state_LDADD = $(ALL_TESTS_LDADD)
+tests_zebra_test_zebra_nhg_fib_state_SOURCES = \
+	tests/zebra/test_zebra_nhg_fib_state.c \
+	zebra/zebra_nhg_fib.c \
+	# end
+EXTRA_DIST += \
+	tests/zebra/test_zebra_nhg_fib_state.py \
+	# end
 # the VXLAN device and tunnel source of a downstream VNI nexthop
 if ZEBRA
 check_PROGRAMS += tests/zebra/test_dvni_src

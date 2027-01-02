@@ -22,6 +22,9 @@ normalized so the same route is written the way iproute2 writes it:
 FreeBSD keeps interface host routes in the same FIB. Linux ``ip route show``
 leaves those in the local table, so a FreeBSD result includes them. Select a
 FIB with ``table`` (a FIB number). A Linux VRF name has no netstat equivalent.
+
+``kernel_nexthops()`` returns the kernel nexthop objects (``ip -j nexthop
+show``). It is Linux-only.
 """
 
 import json
@@ -100,6 +103,21 @@ def _load_json(text, what):
         raise KernelRoutesError("invalid JSON from %s" % (what,)) from exc
 
 
+def kernel_nexthops(node, nhid=None):
+    """Return Linux nexthop objects, including groups, as iproute2 JSON.
+
+    Pass ``nhid`` to return only the object with that ID (an empty list if
+    it is not installed).
+    """
+    argv = ["ip", "-j", "nexthop", "show"]
+    entries = _load_json(_node_stdout(node, argv), " ".join(argv))
+    if not isinstance(entries, list):
+        raise KernelRoutesError("ip nexthop JSON is not a list")
+    if nhid is None:
+        return entries
+    return [nh for nh in entries if nh.get("id") == int(nhid)]
+
+
 def _linux_argv(vrf, table, family):
     argv = ["ip", "-j", "-4" if family == "ipv4" else "-6", "route", "show"]
     if vrf is not None:
@@ -136,8 +154,7 @@ def _freebsd_fib(table):
     if isinstance(table, int) or (isinstance(table, str) and table.isdigit()):
         return str(table)
     raise KernelRoutesError(
-        "FreeBSD routing tables are FIB numbers; %r is a Linux table name"
-        % (table,)
+        "FreeBSD routing tables are FIB numbers; %r is a Linux table name" % (table,)
     )
 
 
