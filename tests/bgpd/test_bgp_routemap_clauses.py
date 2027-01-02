@@ -76,6 +76,8 @@ CASES = [
     "bgpd: match alias is false for the text of a community without an alias",
     "bgpd: match alias takes the alias of a community",
     "bgpd: match alias is false for the text of a community that has an alias",
+    "bgpd: match alias takes the alias of a community that an entry before it sets",
+    "bgpd: match alias takes the alias of a large community that an entry before it sets",
     "bgpd: a route distinguisher with its type in front is read whole",
     "bgpd: a route distinguisher that does not fit its type is refused",
     "bgpd: a text that is no route distinguisher is refused",
