@@ -35,6 +35,7 @@ sys.path.append(CWD)
 
 # pylint: disable=C0413
 from lib import topotest
+from lib.mgmt_edit import config_loads_ok
 from lib.topogen import get_topogen
 
 from vrrp_common import (
@@ -208,7 +209,8 @@ DEFAULTS = {
     "advertisement-interval": 100,
     "checksum-ipv4-pseudo-header": True,
     "admin-state": "enable",
-    "ipv4": {"advertisement-family": "ipv4"},
+    "ipv4": {"advertisement-family": "ipv4", "mac": "auto"},
+    "ipv6": {"mac": "auto"},
 }
 
 
@@ -615,21 +617,208 @@ def test_refuse_ipv6_without_link_local():
     model_accepted(model_irb([{"name": "g", "ipv6": {"address": [V6]}}]))
 
 
+MAC_M = "02:00:00:00:30:01"
+MAC_N = "02:00:00:00:30:02"
+
+
 @pytest.mark.parametrize("mode", ["vrrp", "all-active", "external-vrrp"])
 def test_explicit_mac(mode):
-    "An explicit mac is refused on a vrrp set, taken on all-active and external-vrrp sets."
-    s = model_set({} if mode == "vrrp" else None, mac="02:00:00:00:30:01")
+    "An explicit mac is taken on a set of every redundancy-mode, for its family."
+    s = model_set({} if mode == "vrrp" else None, "4", mac=MAC_M)
     s["redundancy-mode"] = mode
-    if mode != "vrrp":
-        s.pop("vrrp", None)
-    irb = model_irb([s])
-    if mode == "vrrp":
-        model_refused(
-            irb,
-            "redundancy-mode vrrp uses the VRRP MAC of its group-id: leave mac at auto.",
-        )
-    else:
-        model_accepted(irb)
+
+    def check(node):
+        o = anycast_oper(node, MODEL_VNI, "g")
+        assert o.get("oper-mac-ipv4") == MAC_M and "oper-mac-ipv6" not in o, o
+        assert o.get("mac-origin") == "configured", o
+
+    model_accepted(model_irb([s]), check)
+
+
+def check_macs_of(node, mac4, mac6, origin):
+    "The operational MACs of set g and where they come from, None for an absent one."
+    o = anycast_oper(node, MODEL_VNI, "g")
+    got = (o.get("oper-mac-ipv4"), o.get("oper-mac-ipv6"), o.get("mac-origin"))
+    if got != (mac4, mac6, origin):
+        return "%s, expected %s" % (got, (mac4, mac6, origin))
+    return None
+
+
+OVER6 = {"advertisement-family": "ipv6"}
+
+
+@pytest.mark.parametrize("fam", ["46", "4"])
+def test_virtual_mac_leaves(fam):
+    """mac, vrrp/ipv4/mac and vrrp/ipv6/mac of a set with one master for both
+    families, each unset, set, changed and removed: the operational MACs
+    follow. An IPv4-only set shows the MAC of its IPv6 device too."""
+    gw1 = _tgen().gears["gw1"]
+    path = MODEL_BD + "/irb/anycast[name='g']"
+    edit_ok(
+        gw1, "merge", ROOT, model_merge(model_irb([model_set({"ipv4": OVER6}, fam)]))
+    )
+
+    def leaf(name, value):
+        node = {"name": "g"}
+        if name == "mac":
+            node["mac"] = value
+        else:
+            node["vrrp"] = {name.split("/")[1]: {"mac": value}}
+        irb = {"irb": {"anycast": [node]}}
+        edit_ok(gw1, "merge", ROOT, vpls_merge(MODEL_VNI, irb))
+
+    def unset(name):
+        edit_ok(gw1, "remove", "%s/%s" % (path, name))
+
+    def macs(mac4, mac6, origin="configured"):
+        expect(check_macs_of, gw1, mac4, mac6, origin)
+
+    try:
+        macs(VRRP_MAC4, VRRP_MAC6, "auto")
+        leaf("mac", MAC_M)
+        macs(MAC_M, MAC_M)
+        # a written auto is the default: mac holds
+        leaf("vrrp/ipv4/mac", "auto")
+        macs(MAC_M, MAC_M)
+        leaf("mac", MAC_N)
+        macs(MAC_N, MAC_N)
+        unset("mac")
+        macs(VRRP_MAC4, VRRP_MAC6, "auto")
+
+        leaf("vrrp/ipv4/mac", MAC_M)
+        macs(MAC_M, VRRP_MAC6)
+        leaf("vrrp/ipv4/mac", MAC_N)
+        macs(MAC_N, VRRP_MAC6)
+        leaf("vrrp/ipv4/mac", "ipv6")
+        macs(VRRP_MAC6, VRRP_MAC6)
+        leaf("vrrp/ipv6/mac", MAC_M)
+        macs(MAC_M, MAC_M)
+        leaf("vrrp/ipv6/mac", MAC_N)
+        macs(MAC_N, MAC_N)
+        unset("vrrp/ipv4/mac")
+        macs(VRRP_MAC4, MAC_N)
+        unset("vrrp/ipv6/mac")
+        macs(VRRP_MAC4, VRRP_MAC6, "auto")
+    finally:
+        edit_ok(gw1, "remove", MODEL_BD)
+
+
+def with_unique(irb, mac):
+    irb["unique"]["mac"] = mac
+    return irb
+
+
+def set_macs(mac4=None, mac6=None, over6=False, fam="46", **kw):
+    "The set g with vrrp/ipv4/mac mac4 and vrrp/ipv6/mac mac6."
+    vrrp = {"ipv4": dict(OVER6) if over6 else {}}
+    if mac4:
+        vrrp["ipv4"]["mac"] = mac4
+    if mac6:
+        vrrp["ipv6"] = {"mac": mac6}
+    return model_set({k: v for k, v in vrrp.items() if v}, fam, **kw)
+
+
+ONE_DEVICE = "Anycast set g of vpls %s has one MAC for both address families" % bd(
+    MODEL_VNI
+)
+BOTH_FORMS = "mac is the MAC of every address family of the set"
+IPV6_VALUE = "ipv4 mac ipv6 needs ipv4 advertisement-family ipv6."
+NO_IPV4 = "ipv4 mac needs IPv4 addresses."
+NO_IPV6 = "ipv6 mac needs IPv6 addresses or ipv4 advertisement-family ipv6."
+UNIQUE_MAC = "Anycast set g of vpls %s uses the unique MAC %s" % (bd(MODEL_VNI), MAC_M)
+# another set of the irb with MAC_M
+OTHER = {"name": "a", "mac": MAC_M, "ipv4": ["10.0.30.2"]}
+OTHER_MAC = "Anycast sets a and g of vpls %s both use MAC %s" % (bd(MODEL_VNI), MAC_M)
+
+
+@pytest.mark.parametrize(
+    "irb, message",
+    [
+        (lambda: [set_macs(MAC_N, fam="4", mac=MAC_M)], BOTH_FORMS),
+        (lambda: [set_macs(None, MAC_N, fam="6", mac=MAC_M)], BOTH_FORMS),
+        (lambda: [set_macs("ipv6")], IPV6_VALUE),
+        (lambda: [set_macs(mac=MAC_M)], ONE_DEVICE),
+        (lambda: [set_macs(MAC_M, MAC_M)], ONE_DEVICE),
+        (lambda: [set_macs(VRRP_MAC6)], ONE_DEVICE),
+        (lambda: [set_macs(MAC_M, fam="6")], NO_IPV4),
+        (lambda: [set_macs(None, MAC_M, fam="4")], NO_IPV6),
+        (lambda: [OTHER, set_macs(MAC_M, MAC_N)], OTHER_MAC),
+        (lambda: [OTHER, set_macs(MAC_N, MAC_M)], OTHER_MAC),
+        (lambda: [OTHER, set_macs(None, MAC_M, over6=True, fam="4")], OTHER_MAC),
+    ],
+    ids=[
+        "mac-and-ipv4",
+        "mac-and-ipv6",
+        "ipv6-without-family-ipv6",
+        "mac-for-two-masters",
+        "one-mac-for-two-masters",
+        "the-other-familys-automatic-mac",
+        "ipv4-without-ipv4",
+        "ipv6-without-ipv6",
+        "ipv4-of-another-set",
+        "ipv6-of-another-set",
+        "carrier-of-another-set",
+    ],
+)
+def test_refuse_virtual_macs(irb, message):
+    "A MAC setting that names no device, or one device for two owners."
+    model_refused(model_irb(irb()), message)
+
+
+@pytest.mark.parametrize(
+    "sets",
+    [
+        lambda: [set_macs(MAC_M, MAC_N)],
+        lambda: [set_macs(MAC_M, MAC_M, over6=True)],
+        lambda: [set_macs("ipv6", MAC_M, over6=True)],
+        lambda: [set_macs(over6=True, mac=MAC_M)],
+        lambda: [set_macs(None, MAC_M, over6=True, fam="4")],
+        lambda: [set_macs("auto", "auto", over6=True, mac=MAC_M)],
+        lambda: [OTHER, set_macs(MAC_N)],
+    ],
+    ids=[
+        "family-macs",
+        "one-mac-one-master",
+        "ipv4-as-ipv6",
+        "mac-one-master",
+        "carrier",
+        "mac-beside-written-auto",
+        "beside-another-set",
+    ],
+)
+def test_accept_virtual_macs(sets):
+    "The neighbours of the refusals are taken."
+    model_accepted(model_irb(sets()))
+
+
+@pytest.mark.parametrize("who", ["ipv4", "ipv6", "carrier", "mac"])
+def test_refuse_the_unique_mac(who):
+    "A MAC of the set, its address-less device's too, is not the unique MAC."
+    s = {
+        "ipv4": lambda: set_macs(MAC_M),
+        "ipv6": lambda: set_macs(None, MAC_M),
+        "carrier": lambda: set_macs(None, MAC_M, over6=True, fam="4"),
+        "mac": lambda: set_macs(fam="4", mac=MAC_M),
+    }[who]()
+    model_refused(with_unique(model_irb([s]), MAC_M), UNIQUE_MAC)
+    model_accepted(with_unique(model_irb([s]), MAC_N))
+
+
+NO_STATION = ("00:00:00:00:00:00", "ff:ff:ff:ff:ff:ff", "01:00:5e:00:00:01")
+
+
+@pytest.mark.parametrize("mac", NO_STATION)
+@pytest.mark.parametrize("where", ["unique", "all-active", "vrrp", "ipv4", "ipv6"])
+def test_refuse_a_mac_of_no_station(where, mac):
+    "Zero, broadcast and multicast are refused wherever a MAC of the irb is set."
+    irb = {
+        "unique": lambda: with_unique(model_irb([set_macs()]), mac),
+        "all-active": lambda: model_irb([{"name": "g", "mac": mac, "ipv4": [V4]}]),
+        "vrrp": lambda: model_irb([set_macs(fam="4", mac=mac)]),
+        "ipv4": lambda: model_irb([set_macs(mac)]),
+        "ipv6": lambda: model_irb([set_macs(None, mac)]),
+    }[where]()
+    model_refused(irb, mac)
 
 
 @pytest.mark.parametrize("mode", ["vrrp", "all-active"])
@@ -797,6 +986,66 @@ def test_refused_leaves_state():
         expect(check_standby, tgen.gears[gw])
     expect(check_std_all, tgen)
     assert not datastore(tgen.gears["gw1"], "running", MODEL_BD), "bd300 left behind"
+
+
+#
+# the MAC settings in the start file
+#
+
+CONF = "/etc/frr/frr.conf"
+
+
+def restart_with_file(node):
+    "mgmtd starts again and loads the file. bgpd in model mode ends with its mgmtd."
+    node.net.config_loads = []
+    node.net.killRouterDaemons(["mgmtd"])
+    node.net.killRouterDaemons(["bgpd"])
+    error = node.net.startRouterDaemons(["mgmtd", "bgpd"])
+    assert error == "", error
+
+
+@pytest.fixture(name="start_file")
+def fixture_start_file():
+    """gw1 with the MAC settings in its start file: the family MACs in set g,
+    mac in set m. After the test the former file and configuration."""
+    tgen = _tgen()
+    gw1 = tgen.gears["gw1"]
+    gw1.cmd_raises("cp -p %s /tmp/frr.conf.before" % CONF)
+    g = set_macs("ipv6", MAC_M, over6=True, mac="auto")
+    m = model_set({"group-id": 3}, "4", name="m", ipv4=["10.0.30.3"], mac=MAC_N)
+    edit_ok(gw1, "merge", ROOT, model_merge(model_irb([g, m])))
+    out = gw1.vtysh_cmd("write memory")
+    assert MAC_M in gw1.cmd_raises("cat %s" % CONF), out
+    yield gw1
+    gw1.cmd_raises("cp -p /tmp/frr.conf.before %s" % CONF)
+    restart_with_file(gw1)
+    config_loads_ok(gw1)
+    edit_ok(gw1, "merge", ROOT, gateway_services("gw1"))
+    expect(check_std_all, tgen, count=60)
+
+
+def test_boot_with_the_mac_settings(start_file):
+    "Every MAC leaf comes back from the start file, and so do the MACs in use."
+    gw1 = start_file
+    before = datastore(gw1, "running", MODEL_BD)
+    restart_with_file(gw1)
+    config_loads_ok(gw1)
+    assert datastore(gw1, "running", MODEL_BD) == before
+    expect(check_macs_of, gw1, MAC_M, MAC_M, "configured", count=60)
+    m = anycast_oper(gw1, MODEL_VNI, "m")
+    assert m.get("oper-mac-ipv4") == MAC_N, m
+
+
+def test_boot_with_a_mac_of_no_station(start_file):
+    """A start file with a multicast MAC is refused whole and the load names
+    the MAC: no bridge domain runs."""
+    gw1 = start_file
+    group = "01:00:00:00:30:01"
+    gw1.cmd_raises("sed -i s/%s/%s/ %s" % (MAC_M, group, CONF))
+    restart_with_file(gw1)
+    failed = [out for status, out in gw1.net.config_loads if status != 0]
+    assert len(failed) == 1 and group in failed[0], gw1.net.config_loads
+    assert not datastore(gw1, "running", ROOT), "services run"
 
 
 if __name__ == "__main__":

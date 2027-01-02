@@ -37,6 +37,12 @@ first. The cases:
 - the same against form P, keepalived as its users write it: one master,
   the address moves. Hosts resolve it to 00:00:5e:00:01:02 while gw1 is
   master and to gw2's SVI MAC while gw2 is. Only gw1's set ever serves.
+- a custom MAC on both sides, vrrp/ipv4/mac or vrrp/ipv6/mac of the set and
+  the MAC of keepalived's use_vmac: IPv4 at version 3 and 2, IPv6, and the
+  IPv4 address over IPv6. In form V mac of the set is that MAC: keepalived
+  puts the excluded address on the instance's vmac, so each side has one
+  device, and hosts keep the MAC through a failover. In form P it is the MAC
+  the vrrp set advertises from.
 - a mismatch: the vrrp set with advertisement-family ipv4 against the
   scenario on gw2. The IPv4 and the IPv6 instance never hear each other:
   both are master.
@@ -98,6 +104,8 @@ from vrrp_common import (
 from keepalived_common import (
     CASES,
     SCENARIO,
+    USERS,
+    VMAC_EXCLUDED,
     VRID,
     VRRP_MAC4,
     VRRP_MAC6,
@@ -115,6 +123,13 @@ from keepalived_common import (
     wire,
 )
 from irb_edge_common import ROOT, edit_ok, keep_bgp, services, vpls
+from vrrp_mac_common import (
+    check_mac_delivery,
+    check_routed_macs,
+    device_mac,
+    set_device_mac,
+    vrrp_range,
+)
 from vrrp_common import irb_routed, irb_vrrp
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
@@ -160,14 +175,26 @@ class Pair:
             out.append("ipv6")
         return out
 
+    @property
+    def one_device(self):
+        "One MAC and so one macvlan for both families, the IPv6 one."
+        return self.af == "ipv6" and self.case.mac4 == self.case.mac6
+
     def vrrp_set(self, priority=VRRPD_PRIO, preempt=True):
         opts = {"group-id": VRID, "priority": priority, "preempt": preempt}
-        if self.af:
-            opts["ipv4"] = {"advertisement-family": self.af}
+        ipv4 = {"advertisement-family": self.af} if self.af else {}
+        if self.case.mac4 != VRRP_MAC4 and not self.one_device:
+            ipv4["mac"] = self.case.mac4
+        if ipv4:
+            opts["ipv4"] = ipv4
+        if self.case.mac6 != VRRP_MAC6 and not self.one_device:
+            opts["ipv6"] = {"mac": self.case.mac6}
         if self.version:
             # an enumeration: JSON takes its name
             opts["version"] = str(self.version)
         s = {"name": "gw", "redundancy-mode": "vrrp", "vrrp": opts}
+        if self.one_device:
+            s["mac"] = self.case.mac6
         if self.case.v4:
             s["ipv4"] = [self.case.v4]
         if self.case.v6:
@@ -177,20 +204,20 @@ class Pair:
     def devices(self):
         "gw1's devices of the set: {device: MAC}."
         out = {}
-        if self.case.v4:
-            out[VRRP_DEV4] = VRRP_MAC4
+        if self.case.v4 and not self.one_device:
+            out[VRRP_DEV4] = self.case.mac4
         if self.case.v6 or self.af == "ipv6":
-            out[VRRP_DEV6] = VRRP_MAC6
+            out[VRRP_DEV6] = self.case.mac6
         return out
 
     def keepalived_version(self):
         return 2 if self.version == 2 else 3
 
 
-def v2_case():
-    base = CASES["ipv4"]
+def v2_case(name="ipv4"):
+    base = CASES[name]
     kw = dict(base.instances["ka4"], version=2)
-    return Case("ipv4-v2", {"ka4": kw}, v4=base.v4, devs=base.devs)
+    return Case(name + "-v2", {"ka4": kw}, v4=base.v4, devs=base.devs, mac4=base.mac4)
 
 
 PAIRS = {
@@ -201,6 +228,11 @@ PAIRS = {
         Pair("ipv6", CASES["ipv6"]),
         Pair("form-v", CASES["form-v"], af="ipv6"),
         Pair("form-p", CASES["form-p"], af="ipv6"),
+        Pair("ipv4-mac", CASES["ipv4-mac"]),
+        Pair("ipv4-mac-v2", v2_case("ipv4-mac"), version=2),
+        Pair("ipv6-mac", CASES["ipv6-mac"]),
+        Pair("form-v-mac", CASES["form-v-mac"], af="ipv6"),
+        Pair("form-p-mac", CASES["form-p-mac"], af="ipv6"),
         Pair("mismatch", CASES["form-v"], af="ipv4"),
     )
 }
@@ -251,40 +283,56 @@ def test_evpn_convergence():
 # configuration
 #
 
-# what gw1's macvlans hold now, see gw1_addresses()
-GW1 = {VRRP_DEV4: [vip(VNI) + "/32"], VRRP_DEV6: [VLL + "/64", vip6(VNI) + "/128"]}
+# the addresses of the sets of all pairs
+SET_ADDRS = (SCENARIO, vip(VNI), VLL, vip6(VNI))
 
 
-def gw1_addresses(tgen, pair):
-    """gw1's macvlans with the vrrp set's addresses: the IPv4 address on
-    vr100 (the scenario's with its subnet's prefix), the IPv6 ones on
-    vr100v6, none there without IPv6 addresses in the set. Where gw1 is
-    not master zebra keeps the set's addresses off its devices: only an
-    address that is there is deleted, only one that is not is added."""
-    node = tgen.gears["gw1"]
+def gw1_addresses(pair):
+    """What gw1's macvlans hold for the vrrp set of pair, {device: prefixes}:
+    the IPv4 address on vr100 (the scenario's with its subnet's prefix), or
+    on vr100v6 when that is the one device, the IPv6 ones on vr100v6, none
+    there without IPv6 addresses in the set."""
     want = {VRRP_DEV4: [], VRRP_DEV6: []}
+    dev4 = VRRP_DEV6 if pair.one_device else VRRP_DEV4
     if pair.case.v4 == SCENARIO:
-        want[VRRP_DEV4] = [SCENARIO + "/24"]
+        want[dev4] += [SCENARIO + "/24"]
     elif pair.case.v4:
-        want[VRRP_DEV4] = [pair.case.v4 + "/32"]
+        want[dev4] += [pair.case.v4 + "/32"]
     if pair.case.v6:
-        want[VRRP_DEV6] = [VLL + "/64", vip6(VNI) + "/128"]
-    for dev, prefixes in want.items():
-        have = device_addrs(node, dev)
-        for p in GW1[dev]:
-            a = p.split("/")[0]
-            if p not in prefixes and a in have:
-                addr(node, dev, "%s/%d" % (a, have[a]), False)
+        want[VRRP_DEV6] += [VLL + "/64", vip6(VNI) + "/128"]
+    return want
+
+
+def add_addresses(node, pair):
+    "The addresses of pair's set on gw1's macvlans, before the commit."
+    for dev, prefixes in gw1_addresses(pair).items():
         have = device_addrs(node, dev)
         for p in prefixes:
-            if p not in GW1[dev] and p.split("/")[0] not in have:
+            if p.split("/")[0] not in have:
                 addr(node, dev, p)
-        GW1[dev] = prefixes
+
+
+def drop_former_addresses(node, pair):
+    """The addresses of the pair before go, after the commit: until then zebra
+    puts them back while gw1 is master, from then on it leaves them on a
+    device that is not theirs any more."""
+    left = []
+    for dev, prefixes in gw1_addresses(pair).items():
+        want = [p.split("/")[0] for p in prefixes]
+        for a, length in device_addrs(node, dev).items():
+            if a in SET_ADDRS and a not in want:
+                left.append("%s %s/%d" % (dev, a, length))
+                addr(node, dev, "%s/%d" % (a, length), False)
+    return "gw1: had %s" % left if left else None
 
 
 def configure(tgen, pair, priority=VRRPD_PRIO, preempt=True):
-    """gw1 with the vrrp set of pair, gw2 with the external-vrrp set of its
-    case, each in one commit."""
+    """gw1's devices with the MACs of pair, gw1 with the vrrp set of pair, gw2
+    with the external-vrrp set of its case, each in one commit."""
+    macs = dict({VRRP_DEV4: VRRP_MAC4, VRRP_DEV6: VRRP_MAC6}, **pair.devices())
+    for dev, mac in macs.items():
+        if device_mac(tgen.gears["gw1"], dev) != mac:
+            set_device_mac(tgen.gears["gw1"], dev, mac)
     for gw, s in (
         ("gw1", pair.vrrp_set(priority, preempt)),
         ("gw2", pair.case.anycast()),
@@ -305,8 +353,10 @@ def configure(tgen, pair, priority=VRRPD_PRIO, preempt=True):
 
 
 def start_pair(tgen, pair, preempt=True):
-    gw1_addresses(tgen, pair)
+    gw1 = tgen.gears["gw1"]
+    add_addresses(gw1, pair)
     configure(tgen, pair, preempt=preempt)
+    expect(drop_former_addresses, gw1, pair)
     insts, groups = pair.case.keepalived(KA_PRIO)
     for i in insts:
         i.version = pair.keepalived_version()
@@ -347,7 +397,7 @@ def check_gw1(tgen, pair, role, holder):
         if r:
             return r
     for mac in pair.case.macs():
-        r = check_delivery(node, mac, role == "master")
+        r = check_mac_delivery(node, mac, role == "master")
         if r:
             return r
         if role != "master" and holder == "gw2" and pair.case.vmac:
@@ -389,7 +439,7 @@ def check_gw2(tgen, pair, holder, runs=True):
     if r:
         return r
     for mac in case.macs():
-        r = check_delivery(node, mac, serving)
+        r = check_mac_delivery(node, mac, serving)
         if r:
             return r
         if not serving:
@@ -415,11 +465,13 @@ def check_one_holder(tgen, pair, holder, gw1_role=None, gw2_runs=True):
     spine = tgen.gears["spine"]
     for gw in ("gw1", "gw2"):
         advertises = gw == holder and (gw == "gw1" or pair.case.vmac)
+        macs = pair.case.macs() if advertises else []
         r = check_routes(
             spine,
             tgen.gears[gw],
-            {VNI: pair.case.macs() if advertises else [], ROUTED_VNI: [VMAC4_200]},
+            {VNI: vrrp_range(macs), ROUTED_VNI: [VMAC4_200]},
         )
+        r = r or check_routed_macs(spine, tgen.gears[gw], macs)
         if r:
             return r
     if holder == "gw2" and not pair.case.vmac:
@@ -516,9 +568,9 @@ def check_wire(tgen, pair, holder):
         else:
             assert a["src"] in link_local_of(node), a
         if holder == "gw1":
-            want_mac = VRRP_MAC6 if fam == "ipv6" else VRRP_MAC4
+            want_mac = pair.case.mac6 if fam == "ipv6" else pair.case.mac4
         elif pair.case.instances[list(pair.case.instances)[0]].get("use_vmac"):
-            want_mac = VRRP_MAC6 if fam == "ipv6" else VRRP_MAC4
+            want_mac = pair.case.mac6 if fam == "ipv6" else pair.case.mac4
         else:
             want_mac = unique_mac("gw2", VNI)
         assert a["mac"] == want_mac, (a, want_mac)
@@ -576,7 +628,7 @@ def run_pair(tgen, pair):
         logger.info("%s: gw2 %s", pair, k.history)
 
 
-@pytest.mark.parametrize("pid", ["ipv4", "ipv4-v2", "ipv6", "form-v", "form-p"])
+@pytest.mark.parametrize("pid", [p for p in PAIRS if p != "mismatch"])
 def test_pair(pid):
     """One master across vrrpd and keepalived through the failovers of
     run_pair(), one holder after each, the wire as each side sends it."""

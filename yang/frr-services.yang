@@ -171,6 +171,20 @@ module frr-services {
       "Initial revision: bridge domains, IRB and passive gateways.";
   }
 
+  typedef station-mac-address {
+    type yang:mac-address {
+      pattern '[0-9a-fA-F][02468aAcCeE](:[0-9a-fA-F]{2}){5}' {
+        error-message "A broadcast or multicast MAC is no station's.";
+      }
+      pattern '0{2}(:0{2}){5}' {
+        modifier invert-match;
+        error-message "The zero MAC is no station's.";
+      }
+    }
+    description
+      "The MAC address of a station: not zero, broadcast or multicast.";
+  }
+
   typedef auto-or-mac {
     type union {
       type enumeration {
@@ -179,7 +193,7 @@ module frr-services {
             "Derived, see the leaf.";
         }
       }
-      type yang:mac-address;
+      type station-mac-address;
     }
     description
       "A MAC address, or auto.";
@@ -2275,10 +2289,6 @@ module frr-services {
             error-message
               "A vrrp set has at most 255 IPv6 addresses, the link-local included: an advertisement counts them in 8 bits.";
           }
-          must "redundancy-mode != 'vrrp' or mac = 'auto'" {
-            error-message
-              "redundancy-mode vrrp uses the VRRP MAC of its group-id: leave mac at auto.";
-          }
           must "redundancy-mode != 'vrrp'"
              + " or ../dataplane/linux/unique-on-interface = 'svi'" {
             error-message "redundancy-mode vrrp needs 'unique-on-interface svi'.";
@@ -2293,8 +2303,14 @@ module frr-services {
             type auto-or-mac;
             default "auto";
             description
-              "Shared MAC. With redundancy-mode vrrp only auto: the
-               VRRP MACs of vrrp/group-id.";
+              "Shared MAC, of every address family of the set. auto: see
+               auto-mac-id. With redundancy-mode vrrp auto is the
+               virtual router MAC per family from vrrp/group-id, and
+               vrrp/ipv4/mac and vrrp/ipv6/mac set one per family
+               instead of this leaf. A MAC here is not the virtual
+               router MAC of RFC 9568 section 7.3. Every node of the
+               virtual router must have the same setting, else hosts
+               see the MAC change at each failover.";
           }
           leaf auto-mac-id {
             type uint8 {
@@ -2321,13 +2337,16 @@ module frr-services {
             config false;
             type yang:mac-address;
             description
-              "Shared MAC in use for IPv6.";
+              "Shared MAC in use for IPv6. A vrrp set without IPv6
+               addresses that advertises over IPv6 has it too: the MAC
+               its advertisements come from.";
           }
           leaf mac-origin {
             config false;
             type frr-vrf:value-origin;
             description
-              "Where the shared MACs come from.";
+              "Where the shared MACs come from: configured when mac or,
+               for a vrrp set, the mac of a family is set.";
           }
           leaf advertise-state {
             config false;
@@ -2341,7 +2360,13 @@ module frr-services {
             config false;
             type string;
             description
-              "The device or address that disagrees with the configuration.";
+              "The device or address that disagrees with the
+               configuration. For a vrrp set also a macvlan on the SVI
+               that has an address of the set and not the set's MAC for
+               it. The device of a former MAC does: this node answers
+               for the address there, whichever node is master. So does
+               a device that had both families until the set got a MAC
+               per family.";
           }
           list peer {
             config false;
@@ -2421,9 +2446,10 @@ module frr-services {
                has an IPv4 and an IPv6 VRRP instance with the same
                group-id, priority and timers, one per address family
                it has, so both fail over together. Each family's
-               device is a macvlan on the SVI with the VRRP MAC
-               00:00:5e:00:01:<group-id> (IPv4) or
-               00:00:5e:00:02:<group-id> (IPv6).";
+               device is a macvlan on the SVI with the MAC of the
+               family: 00:00:5e:00:01:<group-id> (IPv4) or
+               00:00:5e:00:02:<group-id> (IPv6) unless ../mac, ipv4/mac
+               or ipv6/mac sets another.";
             must "not(version = '2' or ipv4/version) or ../ipv4" {
               error-message
                 "VRRP version 2 and ipv4/version apply to IPv4 only: the set has no IPv4 address.";
@@ -2444,6 +2470,22 @@ module frr-services {
               error-message
                 "ipv4 advertisement-family ipv6 needs IPv4 addresses, and the IPv6 instance speaks version 3.";
             }
+            must "../mac = 'auto' or (ipv4/mac = 'auto' and ipv6/mac = 'auto')" {
+              error-message
+                "mac is the MAC of every address family of the set: leave vrrp/ipv4/mac and vrrp/ipv6/mac at auto.";
+            }
+            must "ipv4/mac != 'ipv6' or ipv4/advertisement-family = 'ipv6'" {
+              error-message "ipv4 mac ipv6 needs ipv4 advertisement-family ipv6.";
+            }
+            must "ipv4/mac = 'auto' or ../ipv4" {
+              error-message "ipv4 mac needs IPv4 addresses.";
+            }
+            must "ipv6/mac = 'auto' or ../ipv6/address"
+               + " or ../ipv6/link-local[. != 'auto' and . != 'none']"
+               + " or ipv4/advertisement-family = 'ipv6'" {
+              error-message
+                "ipv6 mac needs IPv6 addresses or ipv4 advertisement-family ipv6.";
+            }
             leaf group-id {
               type uint8 {
                 range "1..255";
@@ -2451,7 +2493,7 @@ module frr-services {
               mandatory true;
               description
                 "The virtual router ID (VRID) of both instances, and the
-                 last octet of the set's MACs. Unique among the vrrp
+                 last octet of the set's automatic MACs. Unique among the vrrp
                  sets of an IRB. Must equal the VRID of the peer
                  routers.";
             }
@@ -2555,10 +2597,12 @@ module frr-services {
                        advertisements leave from the SVI's IPv6
                        link-local, so the SVI needs no IPv4 address. The
                        devices do not change: the IPv4 addresses keep
-                       their macvlan with 00:00:5e:00:01:<group-id>, the
+                       the macvlan with the IPv4 MAC, the
                        advertisements leave through the macvlan with
-                       00:00:5e:00:02:<group-id>, which a set without
-                       IPv6 addresses needs as well, for them alone.
+                       the IPv6 MAC, which a set without IPv6 addresses
+                       needs as well, for them alone. With one MAC for
+                       both families (../../mac, or mac ipv6) it is one
+                       macvlan.
                        Without IPv6 addresses an advertisement lists
                        none, against RFC 9568 section 5.2.5: only a
                        node in this mode hears it. Interop: keepalived
@@ -2569,6 +2613,54 @@ module frr-services {
                 description
                   "Over which address family the IPv4 addresses are
                    advertised.";
+              }
+              leaf mac {
+                type union {
+                  type enumeration {
+                    enum auto {
+                      description
+                        "../../mac, and with that at auto
+                         00:00:5e:00:01:<group-id>.";
+                    }
+                    enum ipv6 {
+                      description
+                        "The MAC of the IPv6 addresses (../ipv6/mac): the
+                         IPv4 addresses are on the IPv6 macvlan, one
+                         device for both families. Needs
+                         advertisement-family ipv6: with a master per
+                         family one device would have to be up for the
+                         one and down for the other.";
+                    }
+                  }
+                  type station-mac-address;
+                }
+                default "auto";
+                description
+                  "Virtual MAC of the IPv4 addresses. A MAC here is not
+                   the virtual router MAC of RFC 9568 section 7.3. Every
+                   node of the virtual router must have the same setting,
+                   else hosts see the MAC change at each failover. A MAC
+                   00:00:5e:00:01:<other> is that of another virtual
+                   router, which may exist on the segment.";
+              }
+            }
+            container ipv6 {
+              description
+                "The IPv6 instance.";
+              leaf mac {
+                type auto-or-mac;
+                default "auto";
+                description
+                  "Virtual MAC of the IPv6 addresses, and of the macvlan
+                   the advertisements of a set without them leave from
+                   with ipv4/advertisement-family ipv6. auto: ../../mac,
+                   and with that at auto 00:00:5e:00:02:<group-id>. A MAC
+                   here is not the virtual router MAC of RFC 9568 section
+                   7.3. Every node of the virtual router must have the
+                   same setting, else hosts see the MAC change at each
+                   failover. A MAC 00:00:5e:00:02:<other> is that of
+                   another virtual router, which may exist on the
+                   segment.";
               }
             }
             leaf ipv4-state {
@@ -2772,7 +2864,7 @@ module frr-services {
                  loopback, multicast or link-local address is refused.";
             }
             leaf mac {
-              type yang:mac-address;
+              type station-mac-address;
               must "../address" {
                 error-message "mac needs address.";
               }

@@ -35,8 +35,8 @@ enum zsvc_unique_on {
  * or its name. zsvc_vpls_tenant_linux(): the Linux VRF of a bridge domain's
  * tenant, "" (no VRF at all) without one, NULL when the entry its vrf names is
  * not in the tree. zsvc_anycast_mac(): an anycast set's MAC for one address family,
- * the configured mac, the VRRP MAC of a vrrp set or the RFC 9135 auto MAC.
- * Returns true if configured.
+ * the family's mac of a vrrp set, the set's mac, the VRRP MAC of a vrrp set
+ * or the RFC 9135 auto MAC, the first there is. Returns true if configured.
  * zsvc_anycast_has_af(): whether the set has addresses of the family.
  * zsvc_link_local(): a set's ipv6/link-local (af is the ipv6 node, may be
  * NULL). Returns true and fills ll for an address, sets is_auto for auto.

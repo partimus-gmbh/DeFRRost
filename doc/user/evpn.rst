@@ -1309,8 +1309,8 @@ The settings of the ``vrrp`` container
    * - ``group-id``
      - none, mandatory
      - The virtual router ID (VRID) of both instances, 1 to 255, and the last
-       octet of the set's MACs: ``00:00:5e:00:01:<group-id>`` for IPv4 and
-       ``00:00:5e:00:02:<group-id>`` for IPv6. It must equal the VRID of
+       octet of the set's automatic MACs: ``00:00:5e:00:01:<group-id>`` for
+       IPv4 and ``00:00:5e:00:02:<group-id>`` for IPv6. It must equal the VRID of
        the other routers of the virtual router. Two vrrp sets of one IRB
        with the same group-id are refused.
    * - ``version``
@@ -1348,11 +1348,19 @@ The settings of the ``vrrp`` container
      - ipv4
      - ipv6: the IPv6 instance elects for the IPv4 addresses too, see
        below.
+   * - ``ipv4 mac``
+     - auto
+     - The virtual MAC of the IPv4 addresses: ``auto``, ``ipv6`` or a MAC,
+       see :ref:`evpn-irb-vrrp-mac`.
+   * - ``ipv6 mac``
+     - auto
+     - The virtual MAC of the IPv6 addresses: ``auto`` or a MAC.
 
 A change of ``priority``, ``preempt``, ``advertisement-interval`` or
 ``checksum-ipv4-pseudo-header`` applies to the running instances. A change of
 a version or of the addresses restarts the instance it concerns, a change of
-``group-id`` or of ``ipv4 advertisement-family`` restarts both.
+``group-id`` or of ``ipv4 advertisement-family`` restarts both. A change of a
+family's MAC restarts the instance that elects for it.
 
 The version per family: ``version`` is the default of both families and
 ``ipv4 version`` overrides it for IPv4. The value of ``ipv4 version`` wins in
@@ -1369,8 +1377,17 @@ Refused at commit:
 
 - ``unique-on-interface macvlan``: a vrrp set needs ``unique-on-interface
   svi``.
-- A ``mac`` other than ``auto``: the set's MACs are the VRRP MACs of its
-  group-id. ``auto-mac-id`` is not used.
+- ``mac`` together with an ``ipv4 mac`` or ``ipv6 mac`` other than ``auto``.
+- ``ipv4 mac ipv6`` without ``ipv4 advertisement-family ipv6``.
+- One MAC for both families of a set with ``ipv4 advertisement-family ipv4``,
+  by ``mac``, by two equal family MACs or by one that is the automatic MAC of
+  the other family: a node can be master of one family and backup of the other.
+- ``ipv4 mac`` without IPv4 addresses. ``ipv6 mac`` without IPv6 addresses,
+  unless ``ipv4 advertisement-family ipv6`` needs the IPv6 device.
+- A MAC of the set that is an explicit ``unique mac`` or a MAC of another
+  anycast set of the IRB, also the MAC of an address-less device.
+- A zero, broadcast or multicast MAC, in these leaves, in ``unique mac`` and
+  ``mac`` of every set and in the ``mac`` of ``advertise-primary-ip``.
 - IPv6 addresses without an explicit ``ipv6 link-local``: VRRPv3 lists the
   virtual link-local first.
 - ``version 2`` or any ``ipv4 version`` on a set without IPv4 addresses.
@@ -1400,10 +1417,11 @@ them off, see below.
   one. Equal priorities are broken by these source addresses, which is why
   they must differ per node.
 - Each family of the set is a macvlan on the SVI, in the SVI's VRF, with the
-  VRRP MAC of the family: ``00:00:5e:00:01:<group-id>`` with the IPv4
+  MAC of the family: ``00:00:5e:00:01:<group-id>`` with the IPv4
   addresses, ``00:00:5e:00:02:<group-id>`` with the IPv6 link-local and
-  addresses. zebra takes the addresses off the macvlans of a node that
-  does not serve, see below.
+  addresses, or the MACs :ref:`the set configures <evpn-irb-vrrp-mac>`.
+  zebra takes the addresses off the macvlans of a node that does not serve,
+  see below.
 - The macvlans are in mode ``bridge``. vrrpd listens on the SVI, and a
   macvlan in mode ``private`` or ``source`` takes the master's
   advertisements for itself, so the SVI never sees them. zebra reads the
@@ -1516,8 +1534,8 @@ that elects for the family, as zebra knows it from vrrpd:
      from another address of the SVI once there is one.
    - "zebra connected anew": vrrpd met a new zebra, which has not bound the
      instance yet.
-   - "the IPv6 binding has the IPv4 addresses' device", "vr100 is not the
-     device of group-id 3", "the IPv4 and IPv6 bindings name different
+   - "the IPv6 binding has the IPv4 addresses' device", "the binding is of
+     group-id 2, not 3", "the IPv4 and IPv6 bindings name different
      SVIs": zebra's binding and the configuration vrrpd holds do not agree
      yet. vrrpd runs nothing for the set until they do.
 
@@ -1547,6 +1565,82 @@ new zebra, the other node takes over, and this node returns by its
 priority and ``preempt`` once the new zebra has bound the set. The restart
 on the master is no hitless one.
 
+.. _evpn-irb-vrrp-mac:
+
+The virtual MACs of a vrrp set
+""""""""""""""""""""""""""""""
+
+By default the set has the virtual router MACs of RFC 9568 section 7.3. Three
+settings change them:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 30 70
+
+   * - Setting
+     - Meaning
+   * - ``mac M``
+     - The MAC of every family of the set. For a set with one family, or with
+       ``vrrp ipv4 advertisement-family ipv6``, where it makes one macvlan
+       for both families.
+   * - ``vrrp ipv4 mac M``
+     - The MAC of the IPv4 addresses. ``auto``: ``mac``, and with that at
+       ``auto`` too ``00:00:5e:00:01:<group-id>``.
+   * - ``vrrp ipv4 mac ipv6``
+     - The IPv4 addresses have the MAC of the IPv6 ones, and so are on the
+       IPv6 macvlan. Needs ``vrrp ipv4 advertisement-family ipv6``.
+   * - ``vrrp ipv6 mac M``
+     - The MAC of the IPv6 addresses, and of the device a set without them
+       advertises from with ``vrrp ipv4 advertisement-family ipv6``.
+       ``auto``: ``mac``, and with that at ``auto`` too
+       ``00:00:5e:00:02:<group-id>``.
+
+.. code-block:: json
+
+   "vrrp":{"group-id":2,"ipv4":{"mac":"02:00:00:00:01:01"},
+                        "ipv6":{"mac":"02:00:00:00:01:02"}}
+
+``oper-mac-ipv4`` and ``oper-mac-ipv6`` show the MACs in use,
+``oper-mac-ipv6`` also that of an address-less device. ``mac-origin`` reads
+``configured`` when one of the three settings is set.
+
+A custom MAC, and one MAC for both families, depart from the RFC. A router
+that follows it still hears the set: no check on receive names the source MAC
+(RFC 9568 section 7.1). But every node of the virtual router must have the
+same MACs, else hosts see the MAC change at each failover. While the nodes
+differ, ``peer other-mac`` shows it.
+
+keepalived takes a MAC with ``use_vmac NAME MAC``. An instance with it puts
+an address of ``virtual_ipaddress_excluded`` that has ``use_vmac`` on the
+same device, also one of the other family. So a set with ``mac M`` and
+``vrrp ipv4 advertisement-family ipv6`` pairs with a keepalived IPv6 instance
+with ``use_vmac NAME M`` and the IPv4 addresses excluded, and hosts keep the
+MAC through a failover.
+
+A MAC the commit does not know to be wrong: with ``unique mac auto`` the MAC
+of the SVI itself is taken, but the kernel gives it to no macvlan and does not
+bring one up that was made with it: the set reads "vr100 is administratively
+down". A MAC of the range ``00:00:5e:00:01`` or ``00:00:5e:00:02`` with
+another last octet is that of another virtual router, which may exist on the
+segment.
+
+To change a MAC while the set runs, change the backups first, then the master,
+on each node the configuration and the macvlan: either in place (``ip link set
+dev vr100 address M``) or a new macvlan and the removal of the old one. The
+order of the two does not matter. A node gives the role up when its MAC
+changes, whatever it was, so hosts see the MAC change once, at the failover the
+master's change causes. A new macvlan that exists before the commit leaves no
+time without a device.
+
+Remove the macvlan of the former MAC. On a node that was master it keeps the
+addresses it had, is up and is no longer held: the node answers for them
+whichever node is master. zebra does not touch it, ``advertise-detail`` names it:
+"vr100 (00:00:5e:00:01:02) has the set's address 10.0.100.1 and is not a device
+of the set: remove it". The same holds after a change of ``group-id``. A set
+that goes from one MAC for both families to two keeps the device of the first:
+on a node that was master the other family's address stays on it, hosts can get
+either MAC, and ``advertise-detail`` asks to remove the address.
+
 IPv4 addresses over the IPv6 instance
 """""""""""""""""""""""""""""""""""""
 
@@ -1558,7 +1652,7 @@ SVI needs no IPv4 address, and the IPv4 addresses go on their macvlan with
 the subnet's prefix, from where the master resolves hosts.
 
 The knob changes how the advertisements travel and which instance elects.
-It does not change the devices or the MACs:
+It does not change the devices or the MACs, which are the default ones here:
 
 - The IPv4 addresses stay on the macvlan with ``00:00:5e:00:01:<group-id>``.
   Hosts see that MAC for them with either value, and the gratuitous ARP of a
@@ -1817,7 +1911,8 @@ add of its local entry has no answer yet: installing them would replace the
 entry. So a node whose kernel refuses the local entry
 keeps the peer's route, and a node attracts no traffic it would drop. While
 zebra has not read the kernel's filters yet, a set whose MAC needs a handle
-from that read advertises nothing.
+from that read advertises nothing. Its devices are protodown all the same, and
+keep the addresses they have until the filter is in.
 
 Each step waits for the kernel's answer to the one before. An answer that
 does not come within 10 s counts as lost: zebra reads the filter or the
@@ -1830,8 +1925,9 @@ request: it goes once the earlier step is confirmed. A filter, an entry or an
 address removed by hand comes back by the same rule. A protodown that a
 client (classic vrrpd, sharpd) asks for on a device of the set is recorded
 while the set holds the device and applies when the set lets it go, in one
-update: the device is never released in between. A classic vrrpd router
-withdraws its own request when the set takes its VRID. A client's cancellation
+update: the device is never released in between. vrrpd withdraws its own
+request of a classic router when zebra holds the device for a set, and for no
+other device. A client's cancellation
 while the set lets the device go is kept. zebra confirms its own protodown
 reason by that reason, not by the device's protodown flag: another program's
 reason that keeps the device down is no refusal of zebra's.
