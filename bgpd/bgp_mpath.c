@@ -214,11 +214,18 @@ static struct bgp_path_info_mpath *bgp_path_info_mpath_get(struct bgp_dest *dest
 /*
  * bgp_path_info_mpath_next
  *
- * Given a bgp_path_info, return the next multipath entry
+ * The multipath of a destination as its last selection left it: the best path
+ * first, which has no BGP_PATH_MULTIPATH, then each other member in the order of
+ * the list, wherever it stands. path is the best path or a member. A path that is
+ * touched goes to the front of the list and waits there for the next selection
+ * (bgp_path_info_unsorted()), and the message to zebra can be made in between.
+ * A member that is withdrawn in that time is still one until then: the walk gives
+ * as many paths as bgp_path_info_mpath_count() says.
  */
 struct bgp_path_info *bgp_path_info_mpath_next(struct bgp_path_info *path)
 {
-	path = path->next;
+	path = CHECK_FLAG(path->flags, BGP_PATH_MULTIPATH) ? path->next
+							   : bgp_dest_get_bgp_path_info(path->net);
 
 	while (path) {
 		if (CHECK_FLAG(path->flags, BGP_PATH_MULTIPATH))
@@ -341,13 +348,14 @@ enum bgp_wecmp_behavior bgp_path_info_mpath_chkwtd(struct bgp *bgp, struct bgp_d
 	if (!dest || !dest->mpath)
 		return default_val;
 
-	struct bgp_path_info *path = bgp_dest_get_bgp_path_info(dest);
+	/* not the first one of the list, which can be a touched path that waits */
+	const struct bgp_path_info *path = bgp_dest_selected(dest);
 
 	/* If link bandwidth is to be ignored, check if we have Next-Next Hop Nodes
 	 * characteristic and do weighted ECMP based on that.
 	 */
 	if (bgp->lb_handling == BGP_LINK_BW_IGNORE_BW) {
-		if (bgp_attr_exists(path->attr, BGP_ATTR_NHC))
+		if (path && bgp_attr_exists(path->attr, BGP_ATTR_NHC))
 			return BGP_WECMP_BEHAVIOR_NNHN_COUNT;
 	}
 
