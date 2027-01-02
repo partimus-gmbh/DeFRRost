@@ -864,6 +864,8 @@ static void zebra_evpn_local_neigh_learn(struct zebra_evpn *zevpn, struct interf
 				    n->host == ZADDR_HOST_WRITTEN)
 					zaddr_host_spoke(n);
 				n->host_permanent = spoke == ZADDR_SPOKE_PERMANENT;
+				if (host == ZADDR_HOST_ANSWERED && zaddr_host_in_reach(n))
+					zaddr_found_answers(n);
 				n->host = host;
 				n->host_router = is_router;
 				if (spoke == ZADDR_SPOKE)

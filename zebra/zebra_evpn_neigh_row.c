@@ -480,6 +480,16 @@ static bool nothing_new(const struct zneigh_facts *facts, const struct zneigh_ro
 	return !row_is_new(facts, row, obj) && !old_row_answers(facts, row);
 }
 
+/*
+ * The row is from before this zebra, and nobody had told it of the address: that a host was
+ * there is all it says
+ */
+static bool row_was_found(const struct zneigh_facts *facts, const struct zneigh_row *row)
+{
+	return facts->starting && row->of_read && facts->kind == ZNEIGH_KIND_NONE &&
+	       !zneigh_row_answers(row);
+}
+
 /* What the kernel's own row says of its host */
 static enum zneigh_news news_of_host(const struct zneigh_facts *facts,
 				     const struct zneigh_row *row, const struct zneigh_obj *obj)
@@ -565,6 +575,9 @@ enum zneigh_news zneigh_news(const struct zneigh_facts *facts, const struct znei
 		if (facts->kind == ZNEIGH_KIND_LOCAL &&
 		    (mac_same(&row->mac, &facts->mac) || host_said(facts, row, obj)))
 			return ZNEIGH_NEWS_NOT_ACTIVE;
+		/* an earlier zebra had the host from a peer, and nobody has said it to this one */
+		if (row_was_found(facts, row) && CHECK_FLAG(row->state, STATES_KEPT))
+			return ZNEIGH_NEWS_NOT_ACTIVE;
 		break;
 	}
 	return ZNEIGH_NEWS_NONE;
@@ -621,6 +634,10 @@ enum zaddr_host zneigh_host_word(const struct zneigh_facts *facts, const struct 
 	    CHECK_FLAG(row->state, NUD_STALE) &&
 	    (was == ZADDR_HOST_ANSWERED || was == ZADDR_HOST_SILENT))
 		return ZADDR_HOST_SILENT;
+	/* until the host has answered, or the question to it is over */
+	if (row_was_found(facts, row) ||
+	    (facts->kind == ZNEIGH_KIND_LOCAL && same && was == ZADDR_HOST_FOUND))
+		return ZADDR_HOST_FOUND;
 	if (facts->kind == ZNEIGH_KIND_REMOTE ? !same : was == ZADDR_HOST_CONTESTS)
 		return ZADDR_HOST_CONTESTS;
 	return zneigh_announced(facts, row, obj) ? ZADDR_HOST_CLAIMED : ZADDR_HOST_OLD;

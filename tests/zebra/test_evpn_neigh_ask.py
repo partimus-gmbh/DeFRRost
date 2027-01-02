@@ -9,6 +9,20 @@ class TestEvpnNeighAsk(frrtest.TestMultiOut):
     program = "./test_evpn_neigh_ask"
 
 
+def starts(mac):
+    for nodes in (1, 2):
+        for what in (
+            "a host that answers is announced, one that is gone is asked once",
+            "fault is found: a host that was found is not asked",
+            "fault is found: the host of a row with a mark is not asked",
+            "fault is found: without an answer it is found anew",
+        ):
+            TestEvpnNeighAsk.okfail(
+                "%d of the nodes start, %s: %s" % (nodes, mac, what)
+            )
+
+
+starts("one gateway MAC")
 TestEvpnNeighAsk.okfail(
     "one gateway MAC, daemons: a host that is there stays announced"
 )
@@ -63,6 +77,7 @@ TestEvpnNeighAsk.okfail(
 )
 TestEvpnNeighAsk.okfail("three nodes, one gateway MAC: all blows at random")
 TestEvpnNeighAsk.okfail("three nodes, one gateway MAC: any order at random")
+starts("a gateway MAC for each node")
 TestEvpnNeighAsk.okfail(
     "a gateway MAC for each node, daemons: a host that is there stays announced"
 )

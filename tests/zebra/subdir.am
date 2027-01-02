@@ -1045,6 +1045,7 @@ tests_zebra_test_evpn_addr_owner_LDADD = $(ALL_TESTS_LDADD)
 tests_zebra_test_evpn_addr_owner_SOURCES = \
 	tests/zebra/test_evpn_addr_owner.c \
 	zebra/zebra_evpn_addr_owner.c \
+	zebra/zebra_evpn_neigh_ask.c \
 	# end
 EXTRA_DIST += \
 	tests/zebra/test_evpn_addr_owner.py \
