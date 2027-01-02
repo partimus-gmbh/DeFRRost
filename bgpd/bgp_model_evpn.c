@@ -2720,6 +2720,13 @@ bool bgp_model_evpn_vni_live(vni_t vni)
 	return bd && mevpn_live(bd);
 }
 
+bool bgp_model_evpn_vni_stale(vni_t vni)
+{
+	struct mevpn_bd *bd = mevpn_find(vni);
+
+	return bd && bd->bind.bind == BGP_EVPN_BD_STALE;
+}
+
 /*
  * The object a VNI message of zebra is of: the one of the VNI, where the
  * message's instance is the EVPN instance; an add also needs EVPN on.
@@ -2995,7 +3002,16 @@ void bgp_model_evpn_vni_json(vni_t vni, json_object *json)
 
 bool bgp_model_evpn_ipvrf_declared(const struct bgp *bgp)
 {
-	return mevpn_ipvrf_of(bgp) != NULL;
+	const char *vrf = bgp->inst_type == BGP_INSTANCE_TYPE_DEFAULT ? VRF_DEFAULT_NAME
+								      : bgp->name;
+	const struct bgp_evpn_domain_link *link;
+	const struct bgp_evpn_domain *dom;
+
+	for (dom = bgp_evpn_domain_first(); dom; dom = bgp_evpn_domain_next(dom))
+		darr_foreach_p (dom->links, link)
+			if (vrf && strmatch(link->vrf, vrf))
+				return true;
+	return false;
 }
 
 int bgp_model_evpn_l3vni_add(vni_t l3vni, vrf_id_t vrf_id, struct ethaddr *svi_rmac,

@@ -444,7 +444,7 @@ extern enum zclient_send_status bgp_evpn_remote_es_evi_del(struct bgp *bgp, stru
 							   struct bgp_path_info *pi);
 extern void bgp_evpn_mh_init(void);
 extern void bgp_evpn_mh_finish(void);
-extern void bgp_evpn_mh_zebra_replay_es(struct bgp *bgp);
+extern void bgp_evpn_mh_zebra_replay_es(struct bgp *bgp, bool vnis_named);
 extern void bgp_evpn_mh_zebra_mark_stale(void);
 extern void bgp_evpn_mh_zebra_sweep_stale(struct bgp *bgp);
 extern void bgp_evpn_mh_zebra_replay_vrf(struct bgp *bgp_vrf);

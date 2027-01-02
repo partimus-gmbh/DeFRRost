@@ -14,6 +14,7 @@
 #include "vty.h"
 
 #include "bgpd/bgpd.h"
+#include "bgpd/bgp_commit_hold.h"
 #include "bgpd/bgp_evpn.h"
 #include "bgpd/bgp_fsm.h"
 #include "bgpd/bgp_gr_table.h"
@@ -84,10 +85,14 @@ static struct graceful_restart_info *info_of(struct bgp *bgp, afi_t afi, safi_t 
 	return &bgp->gr_info[afi][safi];
 }
 
-/* zebra has the entries of the table: unreachability is of the control plane alone */
-static bool zebra_has_table(afi_t afi, safi_t safi)
+/*
+ * zebra has the entries of the table: unreachability is of the control plane
+ * alone, and so is a view.
+ */
+static bool zebra_has_table(const struct bgp *bgp, afi_t afi, safi_t safi)
 {
-	return bgp_gr_supported_for_afi_safi(afi, safi) && safi != SAFI_UNREACH;
+	return bgp_gr_supported_for_afi_safi(afi, safi) && safi != SAFI_UNREACH &&
+	       bgp->inst_type != BGP_INSTANCE_TYPE_VIEW;
 }
 
 /*
@@ -181,6 +186,14 @@ static bool own_ended(struct bgp *bgp, afi_t afi, safi_t safi)
 	return !bgp_gr_supported_for_afi_safi(afi, safi) || bgp_gr_own_ended(&own);
 }
 
+/* As vrf_import_instance() finds an instance by its name, but without a search. */
+static bool has_import_name(const struct bgp *bgp, const char *name)
+{
+	if (!strcmp(name, VRF_DEFAULT_NAME))
+		return bgp->inst_type == BGP_INSTANCE_TYPE_DEFAULT;
+	return bgp->name && !strcmp(bgp->name, name);
+}
+
 /*
  * Whether the unicast table of dst gets routes from that of src: dst names it,
  * or dst imports from the VPN table by route target and src exports to it. By
@@ -201,7 +214,7 @@ static bool leaks_to(const struct bgp *src, const struct bgp *dst, afi_t afi)
 	if (!vrf_import_named(dst, afi))
 		return false;
 	for (ALL_LIST_ELEMENTS_RO(dst->vpn_policy[afi].import_vrf, node, name))
-		if (vrf_import_instance(name) == src)
+		if (has_import_name(src, name))
 			return true;
 
 	return false;
@@ -357,9 +370,24 @@ static void open_tables_find(struct open_tables *open)
 	}
 }
 
+/*
+ * A route goes into an update when zebra has installed it, so the neighbors
+ * would throw it away behind an End-of-RIB in front of that. The own wait of the
+ * table asks for the answers as well, but copies of routes of other tables come
+ * behind its end. A word that is given is not held again by a later route.
+ */
+static bool install_awaited(const struct bgp *bgp, afi_t afi, safi_t safi)
+{
+	const struct graceful_restart_info *gr_info = &bgp->gr_info[afi][safi];
+
+	return BGP_SUPPRESS_FIB_ENABLED(bgp) && gr_info->gr_route_fib_install_pending_cnt &&
+	       gr_info->neighbor_word.state != BGP_GR_WORD_NONE && !gr_info->late_install_over;
+}
+
 static bool word_due(struct bgp *bgp, afi_t afi, safi_t safi, enum bgp_gr_hearer hearer,
 		     const struct open_tables *open)
 {
+	struct graceful_restart_info *gr_info = info_of(bgp, afi, safi);
 	struct bgp_gr_due due = {
 		.hearer = hearer,
 		.own_ended = own_ended(bgp, afi, safi),
@@ -368,10 +396,15 @@ static bool word_due(struct bgp *bgp, afi_t afi, safi_t safi, enum bgp_gr_hearer
 
 	if (hearer == BGP_GR_NEIGHBORS) {
 		due.feeds_owing = feeds_owing(bgp, afi, safi, open);
+		due.installing = install_awaited(bgp, afi, safi);
+		/* it runs on when the last answer comes, for routes behind that */
+		if (bgp_gr_word_waits_for_install(&due) &&
+		    !event_is_scheduled(gr_info->t_late_install))
+			(void)bgp_gr_timer_start(bgp, afi, safi, &gr_info->t_late_install);
 	} else {
 		/* bgp_zebra_route_install() passes no route on meanwhile, but EVPN's */
 		due.held_back = bgp->main_zebra_update_hold && afi != AFI_L2VPN;
-		due.told = info_of(bgp, afi, safi)->zebra_word.told;
+		due.told = gr_info->zebra_word.told;
 		due.pending_can_go = pending_can_go(bgp, afi, safi);
 		due.complete_can_go = complete_can_go(bgp, afi, safi);
 	}
@@ -409,6 +442,7 @@ static enum zclient_send_status word_step(struct bgp *bgp, afi_t afi, safi_t saf
 	case BGP_GR_ACT_NONE:
 		break;
 	case BGP_GR_ACT_ASK_NEIGHBORS:
+		bgp_gr_timer_cancel(&gr_info->t_late_install);
 		bgp_send_delayed_eor(bgp);
 		/* L2VPN EVPN and the VPN of another instance can wait for this word */
 		bgp_gr_words_ask();
@@ -498,8 +532,10 @@ void bgp_gr_words_open(struct bgp *bgp, afi_t afi, safi_t safi)
 {
 	item_let_go(&info_of(bgp, afi, safi)->own_item);
 	info_of(bgp, afi, safi)->own_served = false;
+	bgp_gr_timer_cancel(&info_of(bgp, afi, safi)->t_late_install);
+	info_of(bgp, afi, safi)->late_install_over = false;
 	(void)word_step(bgp, afi, safi, BGP_GR_NEIGHBORS, BGP_GR_WORD_OPENS, false);
-	if (zebra_has_table(afi, safi)) {
+	if (zebra_has_table(bgp, afi, safi)) {
 		(void)word_step(bgp, afi, safi, BGP_GR_ZEBRA, BGP_GR_WORD_OPENS, false);
 		word_tell_pending(bgp, afi, safi);
 	}
@@ -508,7 +544,7 @@ void bgp_gr_words_open(struct bgp *bgp, afi_t afi, safi_t safi)
 
 void bgp_gr_words_completed(struct bgp *bgp, afi_t afi, safi_t safi)
 {
-	if (zebra_has_table(afi, safi) && !info_of(bgp, afi, safi)->af_enabled)
+	if (zebra_has_table(bgp, afi, safi) && !info_of(bgp, afi, safi)->af_enabled)
 		(void)word_step(bgp, afi, safi, BGP_GR_ZEBRA, BGP_GR_WORD_COMPLETED_UNOPENED,
 				false);
 	own_mark_put(bgp, afi, safi);
@@ -516,9 +552,20 @@ void bgp_gr_words_completed(struct bgp *bgp, afi_t afi, safi_t safi)
 
 void bgp_gr_words_selected(struct bgp *bgp, afi_t afi, safi_t safi)
 {
-	/* one that is not complete yet gets its mark when it is */
-	if (info_of(bgp, afi, safi)->route_sync_tier2)
-		own_mark_put(bgp, afi, safi);
+	own_mark_put(bgp, afi, safi);
+}
+
+void bgp_gr_words_installed(struct bgp *bgp, afi_t afi, safi_t safi)
+{
+	/* without a restart this comes with each route */
+	if (info_of(bgp, afi, safi)->neighbor_word.state != BGP_GR_WORD_NONE)
+		bgp_gr_words_ask();
+}
+
+void bgp_gr_words_install_over(struct bgp *bgp, afi_t afi, safi_t safi)
+{
+	info_of(bgp, afi, safi)->late_install_over = true;
+	bgp_gr_words_ask();
 }
 
 static void relation_ends(struct bgp *bgp)
@@ -527,7 +574,7 @@ static void relation_ends(struct bgp *bgp)
 	safi_t safi;
 
 	FOREACH_AFI_SAFI_GR (afi, safi)
-		if (zebra_has_table(afi, safi))
+		if (zebra_has_table(bgp, afi, safi))
 			(void)word_step(bgp, afi, safi, BGP_GR_ZEBRA, BGP_GR_WORD_RELATION_ENDS,
 					false);
 }
@@ -541,7 +588,7 @@ void bgp_gr_relation_begins(struct bgp *bgp)
 	/* a word that is on its way without a record starts again, behind PENDING */
 	relation_ends(bgp);
 	FOREACH_AFI_SAFI_GR (afi, safi)
-		if (zebra_has_table(afi, safi))
+		if (zebra_has_table(bgp, afi, safi))
 			word_tell_pending(bgp, afi, safi);
 	bgp_gr_words_ask();
 }
@@ -627,14 +674,53 @@ void bgp_gr_words_ask(void)
 	event_add_event(bm->master, words_look, NULL, 0, &bm->t_gr_words);
 }
 
-void bgp_gr_commit_ends(void)
+/*
+ * Whether bgp has the EVPN role and a neighbor of the configuration that its
+ * L2VPN EVPN table waits for after a restart. One of a listen range is none: it
+ * comes and goes without a commit.
+ */
+static bool evpn_awaits(const struct bgp *bgp)
+{
+	const struct listnode *node;
+	struct peer *peer;
+
+	if (bgp != bgp_get_evpn())
+		return false;
+	for (ALL_LIST_ELEMENTS_RO(bgp->peer, node, peer))
+		if (peer_is_config_node(peer) && !peer_dynamic_neighbor(peer) &&
+		    !CHECK_FLAG(peer->flags, PEER_FLAG_SHUTDOWN) &&
+		    CHECK_FLAG(peer->flags, PEER_FLAG_GRACEFUL_RESTART) &&
+		    peer->afc[AFI_L2VPN][SAFI_EVPN])
+			return true;
+	return false;
+}
+
+/* The EVPN wait has an end behind a look, and begins again when a commit moved it. */
+static void evpn_wait_look(void)
+{
+	struct listnode *node;
+	struct bgp *bgp;
+
+	for (ALL_LIST_ELEMENTS_RO(bm->bgp, node, bgp)) {
+		const bool awaited = bgp->gr_evpn_awaits;
+
+		bgp->gr_evpn_awaits = evpn_awaits(bgp);
+		if (bgp != bgp_get_evpn())
+			continue;
+		if (!bgp_gr_wait_open(bgp, AFI_L2VPN, SAFI_EVPN, BGP_GR_OPENER_EVPN_ROLE, true) &&
+		    bgp->gr_evpn_awaits && !awaited)
+			(void)bgp_gr_wait_open(bgp, AFI_L2VPN, SAFI_EVPN, BGP_GR_OPENER_EVPN_MOVE,
+					       true);
+	}
+}
+
+static void look_at_instances(void)
 {
 	struct listnode *node, *nnode;
-	struct bgp *bgp = bgp_get_evpn();
+	struct bgp *bgp;
 
 	/* in front of every table that ends: those with imports look at it then */
-	if (bgp)
-		(void)bgp_gr_wait_open(bgp, AFI_L2VPN, SAFI_EVPN, BGP_GR_OPENER_EVPN_ROLE, true);
+	evpn_wait_look();
 
 	for (ALL_LIST_ELEMENTS(bm->bgp, node, nnode, bgp)) {
 		if (CHECK_FLAG(bgp->flags, BGP_FLAG_DELETE_IN_PROGRESS))
@@ -643,6 +729,52 @@ void bgp_gr_commit_ends(void)
 		(void)bgp_instance_gr_tell_zebra(bgp);
 		bgp_gr_waits_ask(bgp);
 	}
+}
+
+/*
+ * An import that a commit adds brings its routes into the queues now, whether or
+ * not the wait of its source has ended long ago: nobody can see at a word on its
+ * way which of them are in front of it. So each starts again behind all of them.
+ */
+static void words_go_behind(void)
+{
+	struct listnode *node;
+	struct bgp *bgp;
+	afi_t afi;
+	safi_t safi;
+
+	for (ALL_LIST_ELEMENTS_RO(bm->bgp, node, bgp)) {
+		if (CHECK_FLAG(bgp->flags, BGP_FLAG_DELETE_IN_PROGRESS))
+			continue;
+		FOREACH_AFI_SAFI (afi, safi) {
+			if (!neighbors_have_word(afi, safi))
+				continue;
+			(void)word_step(bgp, afi, safi, BGP_GR_ZEBRA, BGP_GR_WORD_GOES_BEHIND,
+					false);
+			(void)word_step(bgp, afi, safi, BGP_GR_NEIGHBORS, BGP_GR_WORD_GOES_BEHIND,
+					false);
+		}
+	}
+}
+
+void bgp_gr_commit_ends(void)
+{
+	words_go_behind();
+	look_at_instances();
+	/* a feed that the commit took away can have been the last one that was open */
+	bgp_gr_words_ask();
+}
+
+static void look_event(struct event *e)
+{
+	/* a commit that runs looks at its end */
+	if (!bm->terminating && !bgp_commit_held())
+		look_at_instances();
+}
+
+void bgp_gr_ask(void)
+{
+	event_add_event(bm->master, look_event, NULL, 0, &bm->t_gr_look);
 }
 
 static const char *word_state_str(enum bgp_gr_word_state state)
@@ -728,8 +860,9 @@ void bgp_gr_words_show(struct vty *vty, struct bgp *bgp, json_object *json)
 		const struct open_table wait = first_open(bgp, afi, safi, &open);
 		const char *neighbors = word_state_str(gr_info->neighbor_word.state);
 		/* of an EVPN table that is not the EVPN instance's nobody is owed a word */
-		const char *zebra = zebra_has_table(afi, safi) && (zebra_knows_table(bgp, afi) ||
-								   gr_info->zebra_word.told)
+		const char *zebra = zebra_has_table(bgp, afi, safi) &&
+						    (zebra_knows_table(bgp, afi) ||
+						     gr_info->zebra_word.told)
 					    ? word_state_str(gr_info->zebra_word.state)
 					    : NULL;
 
@@ -796,4 +929,5 @@ void bgp_gr_words_instance_ends(struct bgp *bgp)
 void bgp_gr_words_finish(void)
 {
 	event_cancel(&bm->t_gr_words);
+	event_cancel(&bm->t_gr_look);
 }

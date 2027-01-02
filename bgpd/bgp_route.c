@@ -4805,6 +4805,12 @@ bool bgp_gr_waits_for_evpn(const struct bgp *bgp, afi_t afi, safi_t safi)
 	return bgp_gr_holds_evpn_imports(bgp, afi, safi) && !bgp_gr_evpn_wait_ended();
 }
 
+/* The load of the configuration has ended: what waits has opened its wait. */
+static bool bgp_gr_loaded(void)
+{
+	return CHECK_FLAG(bm->flags, BM_FLAG_CONFIG_LOADED) && !bgp_config_inprocess();
+}
+
 /*
  * Whether the wait of a table for the neighbors of bgp is still to come: the
  * end of the load that runs opens it, or a neighbor that comes up before. When
@@ -4818,7 +4824,7 @@ static bool bgp_gr_own_wait_to_come(struct bgp *bgp, afi_t afi, safi_t safi)
 
 	if (gr_info->af_enabled || gr_info->select_defer_over)
 		return false;
-	if (CHECK_FLAG(bm->flags, BM_FLAG_CONFIG_LOADED) && !bgp_config_inprocess())
+	if (bgp_gr_loaded())
 		return false;
 	if (!bgp_gr_wait_can_open(bgp))
 		return false;
@@ -4903,10 +4909,12 @@ bool bgp_gr_wait_open(struct bgp *bgp, afi_t afi, safi_t safi, enum bgp_gr_opene
 	};
 	const bool second = opener == BGP_GR_OPENER_SECOND_TIER;
 
-	if (opener == BGP_GR_OPENER_EVPN_ROLE) {
+	if (opener == BGP_GR_OPENER_EVPN_ROLE)
+		wait.can_open = bgp_gr_loaded() && bgp_gr_wait_can_open(bgp);
+	if (opener == BGP_GR_OPENER_EVPN_MOVE) {
 		const struct bgp_gr_awaited awaited = bgp_gr_awaited(bgp, afi, safi);
 
-		wait.owing = awaited.direct || awaited.multihop;
+		wait.owing = bgp_gr_wait_end(true, &awaited) == BGP_GR_WAIT_GOES_ON;
 		wait.unsaid = gr_info->zebra_word.state != BGP_GR_WORD_NONE;
 		wait.imports_wait = bgp_gr_evpn_imports_wait();
 	}
@@ -4972,6 +4980,11 @@ void bgp_gr_peerless_start(struct bgp *bgp)
 /*
  * The restart of bgpd ends when no instance has a table left that waits. What it
  * held back from the neighbors goes now, whatever instance was the last one.
+ *
+ * This says that every table is selected, not that every word is given, and it
+ * has to come before the words: the updates of the VPN and of L2VPN EVPN wait
+ * for it (bgp_updates_held()), and End-of-RIB goes behind them. Until its word
+ * is given bgp_gr_end_of_rib_may_go() holds the End-of-RIB of a table back.
  */
 static void bgp_gr_restart_check(void)
 {
@@ -5004,10 +5017,12 @@ static void bgp_gr_table_go_on(struct bgp *bgp, afi_t afi, safi_t safi, bool ins
 	if (gr_info->select_defer_over)
 		bgp_gr_timer_cancel(&gr_info->t_select_deferral);
 
-	/* the first tier can end by its timer: is a multihop neighbor left? */
+	/* the first tier can end by its timer: who is left is waited for in the second */
 	if (gr_info->select_defer_over && !gr_info->select_defer_tier2_required &&
 	    !gr_info->select_defer_over_tier2) {
-		if (bgp_gr_awaited(bgp, afi, safi).multihop)
+		const struct bgp_gr_awaited left = bgp_gr_awaited(bgp, afi, safi);
+
+		if (bgp_gr_wait_end(true, &left) == BGP_GR_WAIT_GOES_ON)
 			bgp_start_tier2_deferral_timer(bgp, afi, safi);
 		else
 			gr_info->select_defer_over_tier2 = true;
@@ -5065,6 +5080,9 @@ void bgp_process_gr_deferral_complete(struct bgp *bgp, afi_t afi, safi_t safi)
 void bgp_gr_installation_wait_over(struct bgp *bgp, afi_t afi, safi_t safi)
 {
 	bgp_gr_table_go_on(bgp, afi, safi, true);
+	/* the neighbors have waited for them as well */
+	if (bgp->gr_info[afi][safi].route_sync_tier2)
+		bgp_gr_words_install_over(bgp, afi, safi);
 }
 
 /*
@@ -5169,6 +5187,7 @@ void bgp_dest_decrement_gr_fib_install_pending_count(struct bgp_dest *dest)
 	 */
 	if (bgp->gr_info[afi][safi].gr_route_fib_install_pending_cnt)
 		return;
+	bgp_gr_words_installed(bgp, afi, safi);
 	if (event_is_scheduled(bgp->gr_info[afi][safi].t_fib_install) ||
 	    (bgp->gr_info[afi][safi].select_defer_over && !bgp->gr_info[afi][safi].gr_deferred &&
 	     bgp->gr_route_sync_pending)) {
@@ -5333,8 +5352,12 @@ void bgp_do_deferred_path_selection(struct bgp *bgp, afi_t afi, safi_t safi)
 	 * not running or has expired.
 	 */
 	if (!bgp->gr_info[afi][safi].gr_deferred) {
+		const bool complete = bgp->gr_info[afi][safi].route_sync_tier2;
+
 		bgp_process_gr_deferral_complete(bgp, afi, safi);
-		bgp_gr_words_selected(bgp, afi, safi);
+		/* one that completes now has its mark from there */
+		if (complete)
+			bgp_gr_words_selected(bgp, afi, safi);
 	} else {
 		/*
 		 * Check if there are more routes to be processed
@@ -7676,6 +7699,9 @@ static void bgp_announce_route_timer_expired(struct event *t)
 		return;
 
 	peer_af_announce_route(paf, 1);
+	/* End-of-RIB can have waited for this (bgp_eor_due()) */
+	if (PAF_SUBGRP(paf))
+		subgroup_trigger_write(PAF_SUBGRP(paf));
 
 	/* Notify BGP conditional advertisement scanner percess */
 	peer->advmap_config_change[paf->afi][paf->safi] = true;

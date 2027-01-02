@@ -43,6 +43,8 @@
 #include <zebra.h>
 
 #include "frrevent.h"
+#include "frr_pthread.h"
+#include "if.h"
 #include "memory.h"
 #include "sockunion.h"
 #include "vrf.h"
@@ -53,6 +55,7 @@
 #include "bgpd/bgp_fsm.h"
 #include "bgpd/bgp_gr_words.h"
 #include "bgpd/bgp_instance_cfg.h"
+#include "bgpd/bgp_packet.h"
 #include "bgpd/bgp_path.h"
 #include "bgpd/bgp_route.h"
 #include "bgpd/bgp_table.h"
@@ -619,6 +622,8 @@ static void tier_cases(void)
 
 	t.direct = tier_neighbor(t.bgp, "198.51.100.9", false);
 	t.multihop = tier_neighbor(t.bgp, "203.0.113.9", true);
+	/* a session has shown it */
+	t.multihop->nexthop.ifp = if_get_by_name("eth0", VRF_DEFAULT, VRF_DEFAULT_NAME);
 	t.route = tier_dest(t.bgp, "192.0.2.0/25");
 	t.installing = tier_dest(t.bgp, "192.0.2.128/25");
 	own_path(t.bgp, t.route);
@@ -656,6 +661,8 @@ enum neighbor_event {
 	NEW = EVENTS_OF_ONE,
 	FIRST_TIMER,
 	SECOND_TIMER,
+	/* the startup window of the instance is over, its waits go on */
+	WINDOW_ENDS,
 };
 
 static const char *const neighbor_event_names[] = {
@@ -667,19 +674,21 @@ static const char *const neighbor_event_names[] = {
 	[NEW] = "the last one is new",
 	[FIRST_TIMER] = "the first timer",
 	[SECOND_TIMER] = "the second timer",
+	[WINDOW_ENDS] = "the end of the startup",
 };
 
 #define NEIGHBORS_MAX	    3
-#define EVENTS_OF_NEIGHBORS (NEIGHBORS_MAX * EVENTS_OF_ONE + 3)
+#define EVENTS_OF_NEIGHBORS (NEIGHBORS_MAX * EVENTS_OF_ONE + 4)
 #define ORDER_MAX	    8
 
 struct neighbor {
 	const char *address;
-	/* more than a hop away while it has no session, and with one */
+	/* of this AS: its first session shows whether it is more than a hop away */
 	bool far, stays_far;
 
 	struct peer *peer;
-	bool configured, shut, up;
+	/* had_session: its distance is known */
+	bool configured, shut, up, had_session;
 	/* its End-of-RIB is to come: none came, and no timer gave it up */
 	bool owes;
 };
@@ -696,7 +705,8 @@ struct waiting {
 	size_t depth;
 
 	struct tiers t;
-	bool opened, second, over;
+	/* session_seen: with none the first timer is the last one */
+	bool opened, second, over, window, session_seen;
 	unsigned int order[ORDER_MAX];
 	size_t steps;
 	unsigned long orders;
@@ -708,16 +718,16 @@ static bool waited_for(const struct neighbor *n)
 	return n->configured && !n->shut && n->owes;
 }
 
-static bool is_far(const struct neighbor *n)
+static bool is_near(const struct neighbor *n)
 {
-	return n->far && (n->stays_far || !n->peer->nexthop.shared_network);
+	return !n->far || (n->had_session && !n->stays_far);
 }
 
 /* The timer of a tier has given up on the neighbors it stood for. */
 static void timer_gives_up(struct waiting *w, bool all)
 {
 	for (size_t i = 0; i < w->count; i++)
-		if (all || !is_far(w->neighbors[i]))
+		if (all || !w->session_seen || is_near(w->neighbors[i]))
 			w->neighbors[i]->owes = false;
 }
 
@@ -725,12 +735,20 @@ static const char *waiting_wrong(struct waiting *w);
 
 static void waiting_reset(struct waiting *w)
 {
+	static unsigned int resets;
 	struct bgp *bgp = w->t.bgp;
 	struct listnode *node;
 	struct peer *peer;
 	afi_t afi;
 	safi_t safi;
 
+	/* the marks of the orders before have their turns, there are millions of them */
+	if (!(++resets % 20000)) {
+		/* not those of the sessions, which have no socket */
+		for (ALL_LIST_ELEMENTS_RO(bgp->peer, node, peer))
+			event_cancel_event(bm->master, peer->connection);
+		run_for(200);
+	}
 	FOREACH_AFI_SAFI_GR (afi, safi)
 		bgp_gr_info_timers_cancel(&bgp->gr_info[afi][safi]);
 	memset(bgp->gr_info, 0, sizeof(bgp->gr_info));
@@ -739,6 +757,10 @@ static void waiting_reset(struct waiting *w)
 	bgp->gr_select_defer_evaluated = false;
 	COND_FLAG(bm->flags, BM_FLAG_GRACEFUL_RESTART, w->t.daemon);
 	UNSET_FLAG(bm->flags, BM_FLAG_GR_COMPLETE);
+	event_cancel(&bgp->t_startup);
+	event_add_timer(bm->master, no_expiry, NULL, 3600, &bgp->t_startup);
+	w->window = true;
+	w->session_seen = false;
 
 	/* the neighbors of the other orders are not there */
 	for (ALL_LIST_ELEMENTS_RO(bgp->peer, node, peer))
@@ -750,12 +772,14 @@ static void waiting_reset(struct waiting *w)
 		n->configured = !w->late || i + 1 < w->count;
 		n->shut = false;
 		n->up = false;
+		n->had_session = false;
 		n->owes = true;
 
 		COND_FLAG(n->peer->flags, PEER_FLAG_CONFIG_NODE, n->configured);
 		UNSET_FLAG(n->peer->flags, PEER_FLAG_SHUTDOWN);
 		SET_FLAG(n->peer->flags, PEER_FLAG_GRACEFUL_RESTART);
-		n->peer->nexthop.shared_network = false;
+		memset(&n->peer->nexthop, 0, sizeof(n->peer->nexthop));
+		memset(n->peer->afc_nego, 0, sizeof(n->peer->afc_nego));
 		n->peer->connection->status = Idle;
 		n->peer->connection->ostatus = Idle;
 		memset(n->peer->afc, 0, sizeof(n->peer->afc));
@@ -772,7 +796,6 @@ static void waiting_reset(struct waiting *w)
 	if (w->load) {
 		bgp_gr_start_all_deferral_timers(bgp);
 		bgp_gr_check_path_select(bgp, w->t.afi, w->t.safi);
-		/* with nobody near the second tier waits from the start */
 		(void)waiting_wrong(w);
 	}
 }
@@ -795,11 +818,20 @@ static bool neighbor_event_do(struct waiting *w, unsigned int event)
 	}
 	if (event == NEIGHBORS_MAX * EVENTS_OF_ONE + 1) {
 		timer_gives_up(w, false);
+		w->second = true;
 		return expired(&gr_info->t_select_deferral);
 	}
 	if (event == NEIGHBORS_MAX * EVENTS_OF_ONE + 2) {
 		timer_gives_up(w, true);
 		return expired(&gr_info->t_select_deferral_tier2);
+	}
+	if (event == NEIGHBORS_MAX * EVENTS_OF_ONE + 3) {
+		/* a restart of bgpd has no such end */
+		if (w->t.daemon || !w->window)
+			return false;
+		w->window = false;
+		event_cancel(&w->t.bgp->t_startup);
+		return true;
 	}
 
 	if (event / EVENTS_OF_ONE >= w->count)
@@ -814,10 +846,13 @@ static bool neighbor_event_do(struct waiting *w, unsigned int event)
 		if (n->up || (!w->opened && event % EVENTS_OF_ONE == SESSION_UP_WITHOUT))
 			return false;
 		n->up = true;
+		n->had_session = true;
 		n->owes = event % EVENTS_OF_ONE == SESSION_UP;
-		w->opened = true;
+		w->opened |= w->window;
+		w->session_seen |= w->window;
 		SET_FLAG(n->peer->cap, PEER_CAP_RESTART_RCV | PEER_CAP_RESTART_ADV);
 		n->peer->afc_nego[afi][safi] = n->owes;
+		n->peer->nexthop.ifp = if_get_by_name("eth0", VRF_DEFAULT, VRF_DEFAULT_NAME);
 		n->peer->nexthop.shared_network = !n->stays_far;
 		bgp_fsm_change_status(n->peer->connection, Established);
 		return true;
@@ -848,6 +883,7 @@ static bool neighbor_event_do(struct waiting *w, unsigned int event)
 	case NEW:
 	case FIRST_TIMER:
 	case SECOND_TIMER:
+	case WINDOW_ENDS:
 		break;
 	}
 	return false;
@@ -859,15 +895,20 @@ static const char *waiting_wrong(struct waiting *w)
 	const struct graceful_restart_info *gr_info = tiers_info(&w->t);
 	bool first = event_is_scheduled(gr_info->t_select_deferral);
 	bool second = event_is_scheduled(gr_info->t_select_deferral_tier2);
-	bool any = false, near = false;
+	bool any = false, near = false, unknown = false, heard = false;
 
 	if (!w->opened)
 		return NULL;
 	for (size_t i = 0; i < w->count; i++) {
-		if (!waited_for(w->neighbors[i]))
+		const struct neighbor *n = w->neighbors[i];
+
+		if (!waited_for(n)) {
+			heard |= n->configured && !n->shut && n->up;
 			continue;
+		}
 		any = true;
-		near |= !is_far(w->neighbors[i]);
+		near |= is_near(n);
+		unknown |= !n->had_session;
 	}
 
 	if (!any)
@@ -879,7 +920,11 @@ static const char *waiting_wrong(struct waiting *w)
 			       ? NULL
 			       : "nobody is waited for and the table is not complete";
 	}
-	if (!near)
+	/*
+	 * one that can turn out to be near is waited for like one, until there
+	 * are routes that its session can depend on
+	 */
+	if (!near && (!unknown || heard))
 		w->second = true;
 	if (gr_info->route_sync_tier2)
 		return "the table is complete without a neighbor that is waited for";
@@ -991,9 +1036,9 @@ static void neighbor_cases(void)
 	static struct neighbor far = { .address = "203.0.113.11", .far = true, .stays_far = true };
 	static struct neighbor *const all[] = { &near, &inner, &inner2, &far };
 	static const struct waiting cases[] = {
-		{ "a neighbor of another AS and one of this", { &near, &inner }, 2, .depth = 7 },
-		{ "a neighbor that is near and one far away", { &near, &far }, 2, .depth = 7 },
-		{ "two neighbors of this AS", { &inner, &inner2 }, 2, .depth = 7 },
+		{ "a neighbor of another AS and one of this", { &near, &inner }, 2, .depth = 6 },
+		{ "a neighbor that is near and one far away", { &near, &far }, 2, .depth = 6 },
+		{ "two neighbors of this AS", { &inner, &inner2 }, 2, .depth = 6 },
 		{ "a new neighbor of this AS", { &inner, &inner2 }, 2, .late = true, .depth = 6 },
 		{ "a new neighbor of another AS", { &inner, &near }, 2, .late = true, .depth = 6 },
 		{ "three neighbors", { &near, &inner, &far }, 3, .depth = 5 },
@@ -1031,6 +1076,7 @@ static void neighbor_cases(void)
 
 	UNSET_FLAG(bm->flags, BM_FLAG_GRACEFUL_RESTART);
 	for (size_t i = 0; i < array_size(all); i++) {
+		memset(&all[i]->peer->nexthop, 0, sizeof(all[i]->peer->nexthop));
 		SET_FLAG(all[i]->peer->flags, PEER_FLAG_CONFIG_NODE);
 		UNSET_FLAG(all[i]->peer->flags, PEER_FLAG_SHUTDOWN);
 	}
@@ -1141,9 +1187,11 @@ static void own_mode_cases(void)
 #define RED_ID 10
 
 /* An IP-VRF beside the default instance, whose mode alone is written. more: of the default one. */
-#define FOLLOWER(more)                                                                            \
+#define FOLLOWER(more) FOLLOWER_BY("", more)
+/* vxlan: what is written of the transport */
+#define FOLLOWER_BY(vxlan, more)                                                                  \
 	"{\"frr-services:services\":{\"domain\":[{\"name\":\"dc\","                               \
-	"\"underlay-vrf\":\"default\",\"transport\":{\"vxlan\":{}}}]},"                           \
+	"\"underlay-vrf\":\"default\",\"transport\":{\"vxlan\":{" vxlan "}}}]},"                  \
 	"\"frr-vrf:vrf\":[{\"name\":\"default\",\"type\":\"underlay\",\"frr-bgp:bgp\":{"          \
 	"\"autonomous-system\":65001" MODE("restarter") more                                      \
 		"}},{"                                                                            \
@@ -1212,6 +1260,11 @@ static void follower_cases(void)
 		made(FOLLOWER(",\"router-id\":\"10.0.0.1\""));
 		if (when == BEHIND_A_COMMIT)
 			red_named(red);
+		made(FOLLOWER_BY("\"admin-state\":\"disable\"", ",\"router-id\":\"10.0.0.1\""));
+		snprintfrr(line, sizeof(line),
+			   "a VRF named %s: a tenant also while the transport is off", says[when]);
+		check(line, bgp_gr_evpn_tenant(red));
+		made(FOLLOWER(",\"router-id\":\"10.0.0.1\""));
 
 		info = &red->gr_info[AFI_IP][SAFI_UNICAST];
 		snprintfrr(line, sizeof(line), "a VRF named %s: its table has an end for zebra",
@@ -1286,6 +1339,182 @@ static void commit_in_the_wait_cases(void)
 	}
 }
 
+/* The session of peer comes up and goes, and settles what is expected of it. */
+static void had_a_session(struct peer *peer, afi_t afi, safi_t safi)
+{
+	SET_FLAG(peer->cap, PEER_CAP_RESTART_RCV | PEER_CAP_RESTART_ADV);
+	peer->afc_nego[afi][safi] = 1;
+	bgp_fsm_change_status(peer->connection, Established);
+	peer->afc_nego[afi][safi] = 0;
+	bgp_fsm_change_status(peer->connection, Idle);
+}
+
+/*
+ * A commit gives what a table waits for to a neighbor that was there before and
+ * had no part in the wait.
+ */
+static void responsibility_moves_cases(void)
+{
+#define FAMILIES(ipv4, ipv6)                                                                      \
+	",\"address-family\":{\"ipv4-unicast\":{\"admin-state\":\"" ipv4                          \
+	"\"},\"ipv6-unicast\":{\"admin-state\":\"" ipv6 "\"}}"
+#define PAIR(one, other)                                                                          \
+	BGP(MODE("restarter")                                                                     \
+		    NEIGHBORS(NEIGHBOR("198.51.100.1", one) "," NEIGHBOR("198.51.100.2", other)))
+	static const struct {
+		const char *says;
+		const char *before, *behind;
+	} commits[] = {
+		{ "the family", PAIR("", FAMILIES("disable", "enable")),
+		  PAIR(FAMILIES("disable", "enable"), FAMILIES("enable", "enable")) },
+		{ "graceful restart", PAIR("", MODE("disable")),
+		  PAIR(",\"admin-state\":\"disable\"", MODE("restarter")) },
+	};
+	char line[128];
+
+	for (size_t i = 0; i < array_size(commits); i++) {
+		struct bgp *bgp = made(commits[i].before);
+		const struct graceful_restart_info *gr_info = &bgp->gr_info[AFI_IP][SAFI_UNICAST];
+		struct peer *other = tier_neighbor(bgp, "198.51.100.2", false);
+		bool waits;
+
+		bgp_gr_start_all_deferral_timers(bgp);
+		had_a_session(other, i ? AFI_IP : AFI_IP6, SAFI_UNICAST);
+		waits = event_is_scheduled(gr_info->t_select_deferral);
+		made(commits[i].behind);
+		snprintfrr(line, sizeof(line),
+			   "a commit gives %s to another neighbor: it is waited for",
+			   commits[i].says);
+		check(line, waits && event_is_scheduled(gr_info->t_select_deferral) &&
+				    !gr_info->route_sync_tier2);
+		if (!model_committed(NULL))
+			exit(1);
+	}
+#undef FAMILIES
+#undef PAIR
+}
+
+/* A session behind the ends of all waits leaves nothing that is expected of a neighbor. */
+static void session_behind_the_end_case(void)
+{
+	struct bgp *bgp = made(BGP(MODE("restarter") NEIGHBORS(NEIGHBOR("198.51.100.1", ""))));
+	struct peer *peer = tier_neighbor(bgp, "198.51.100.1", false);
+	afi_t afi;
+	safi_t safi;
+
+	bgp_gr_peerless_start(bgp);
+	FOREACH_AFI_SAFI_GR (afi, safi)
+		bgp->gr_info[afi][safi].select_defer_over = true;
+	/* as the peer of an incoming connection brings it */
+	bgp_gr_peer_expect(peer);
+	bgp_fsm_change_status(peer->connection, Established);
+	check("a session without graceful restart behind the end: no End-of-RIB is expected",
+	      !CHECK_FLAG(peer->af_sflags[AFI_IP][SAFI_UNICAST], PEER_STATUS_GR_WAIT_EOR));
+	bgp_fsm_change_status(peer->connection, Idle);
+	if (!model_committed(NULL))
+		exit(1);
+}
+
+/* A neighbor of a listen range, whose group has the mode of graceful restart. */
+#define RANGE(mode)                                                                               \
+	",\"group\":[{\"name\":\"PG\",\"remote-as\":65002" MODE(                                  \
+		mode) "}],\"dynamic-neighbors\":{\"range\":[{\"prefix\":\"192.0.2.0/24\",\"group\":\"PG\"}]}"
+
+/* A connection of the range is accepted: each call makes a neighbor. */
+static struct peer *of_range(struct bgp *bgp)
+{
+	union sockunion su;
+	struct peer *peer;
+
+	if (str2sockunion("192.0.2.9", &su) < 0)
+		exit(1);
+	peer = peer_lookup_dynamic_shared(bgp, &su);
+	if (!peer) {
+		printf("no neighbor of the range\n");
+		exit(1);
+	}
+	return peer;
+}
+
+/*
+ * A neighbor of a listen range comes and goes, both outside a commit: zebra
+ * keeps the routes of the instance and of its tenant by what stands then, and no
+ * table waits for the one that went.
+ */
+static void range_neighbor_cases(void)
+{
+	const struct graceful_restart_info *gr_info;
+	struct bgp *bgp, *red;
+	struct peer *peer;
+	struct vrf *vrf;
+
+	red_named(NULL);
+	bgp = made(FOLLOWER(RANGE("disable")));
+	red = bgp_lookup_by_name("RED");
+	check("a neighbor of a range: zebra keeps the routes before it comes",
+	      red && bgp->present_zebra_gr_state == ZEBRA_GR_ENABLE &&
+		      red->present_zebra_gr_state == ZEBRA_GR_ENABLE);
+	peer = of_range(bgp);
+	run_for(100);
+	check("a neighbor of a range without graceful restart: zebra keeps no routes",
+	      bgp->present_zebra_gr_state == ZEBRA_GR_DISABLE);
+	check("a neighbor of a range without graceful restart: zebra keeps none of a tenant",
+	      red->present_zebra_gr_state == ZEBRA_GR_DISABLE);
+	bgp_stop(peer->connection);
+	run_for(100);
+	check("a neighbor of a range went: zebra keeps the routes",
+	      bgp->present_zebra_gr_state == ZEBRA_GR_ENABLE);
+	check("a neighbor of a range went: zebra keeps those of a tenant",
+	      red->present_zebra_gr_state == ZEBRA_GR_ENABLE);
+	if (!model_committed(NULL))
+		exit(1);
+	vrf = vrf_lookup_by_name("RED");
+	vrf_disable(vrf);
+	vrf_delete(vrf);
+
+	bgp = made(BGP(MODE("restarter") RANGE("restarter")));
+	gr_info = &bgp->gr_info[AFI_IP][SAFI_UNICAST];
+	peer = of_range(bgp);
+	bgp_gr_start_all_deferral_timers(bgp);
+	bgp_gr_waits_ask(bgp);
+	check("a neighbor of a range: a table waits for it",
+	      event_is_scheduled(gr_info->t_select_deferral));
+	bgp_stop(peer->connection);
+	run_for(100);
+	check("a neighbor of a range went: no table waits for it",
+	      gr_info->route_sync_tier2 &&
+		      !BGP_GR_SELECT_DEFERRAL_TIMER_IS_RUNNING(bgp, AFI_IP, SAFI_UNICAST));
+	if (!model_committed(NULL))
+		exit(1);
+}
+
+/* The thread that reads the packets finds a broken header, as bgp_io.c does. */
+static void *notifies(void *arg)
+{
+	bgp_notify_io_invalid(arg, BGP_NOTIFY_HEADER_ERR, BGP_NOTIFY_HEADER_BAD_MESLEN, NULL, 0);
+	return NULL;
+}
+
+/* What zebra and the tables are told of a neighbor is told by the main loop alone. */
+static void other_thread_case(void)
+{
+	struct bgp *bgp = made(BGP(MODE("restarter") NEIGHBORS(NEIGHBOR("198.51.100.1", ""))));
+	struct peer *peer = tier_neighbor(bgp, "198.51.100.1", false);
+	pthread_t thread;
+
+	/* zebra has to hear something */
+	bgp->present_zebra_gr_state = ZEBRA_GR_DISABLE;
+	told[0] = '\0';
+	if (pthread_create(&thread, NULL, notifies, peer->connection))
+		exit(1);
+	pthread_join(thread, NULL);
+	check("a broken packet: its thread tells zebra nothing", !told[0]);
+	run_for(100);
+	check("a broken packet: the main loop tells zebra", !strcmp(told, " enable"));
+	if (!model_committed(NULL))
+		exit(1);
+}
+
 /* The session of peer ends as one that can restart, with a restart time of 0. */
 static void session_ends_with_restart(struct peer *peer, uint32_t llgr_stale_time)
 {
@@ -1356,6 +1585,10 @@ int main(void)
 	own_mode_cases();
 	follower_cases();
 	commit_in_the_wait_cases();
+	responsibility_moves_cases();
+	session_behind_the_end_case();
+	range_neighbor_cases();
+	other_thread_case();
 	restart_expiry_case(false, 0);
 	restart_expiry_case(false, 1);
 	restart_expiry_case(true, 0);

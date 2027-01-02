@@ -9702,7 +9702,7 @@ void bgp_evpn_zebra_connected(struct bgp *bgp)
 	if (bgp->evpn_bd_hash)
 		hash_iterate(bgp->evpn_bd_hash, bgp_evpn_vni_zebra_lost, bgp);
 	bgp_evpn_mh_zebra_mark_stale();
-	bgp_evpn_mh_zebra_replay_es(bgp);
+	bgp_evpn_mh_zebra_replay_es(bgp, false);
 }
 
 /*
@@ -9775,10 +9775,10 @@ void bgp_evpn_zebra_replay_done(struct bgp *bgp, bool complete)
 	 * zebra refuses the VTEPs of a segment while its EVPN is off, and the
 	 * connect can be before its configuration. It is on now. They go in
 	 * front of the SYNC: its echo tells zebra that it has them, and until
-	 * then it keeps a segment closed that an earlier run had closed. The
-	 * sweep behind the echo takes back those of a VNI zebra no longer has.
+	 * then it keeps a segment closed that an earlier run had closed. zebra
+	 * has named its VNIs by now, a VTEP that only another one holds stays out.
 	 */
-	bgp_evpn_mh_zebra_replay_es(bgp);
+	bgp_evpn_mh_zebra_replay_es(bgp, true);
 	bgp_zebra_evpn_replay_sync(bgp, sync_id);
 }
 

@@ -724,7 +724,7 @@ static int bgp_clear_with_output(struct vty *vty, struct bgp_cfg_out *out, struc
 				bgp_clear_vty_error(vty, out, peer, afi, safi, ret);
 		}
 
-		bgp_instance_gr_tell_zebra(bgp);
+		bgp_gr_ask();
 
 		/* This is to apply read-only mode on this clear. */
 		if (stype == BGP_CLEAR_HARD) {
@@ -773,7 +773,7 @@ static int bgp_clear_with_output(struct vty *vty, struct bgp_cfg_out *out, struc
 		}
 
 		bgp_peer_gr_flags_update(peer);
-		bgp_instance_gr_tell_zebra(peer->bgp);
+		bgp_gr_ask();
 
 		ret = bgp_peer_clear(peer, afi, safi, NULL, stype);
 
@@ -854,7 +854,7 @@ static int bgp_clear_with_output(struct vty *vty, struct bgp_cfg_out *out, struc
 				found = true;
 		}
 
-		bgp_instance_gr_tell_zebra(bgp);
+		bgp_gr_ask();
 		if (use_batch)
 			bgp_clearing_batch_end_event_start(bgp);
 		if (!found)
@@ -890,7 +890,7 @@ static int bgp_clear_with_output(struct vty *vty, struct bgp_cfg_out *out, struc
 				found = true;
 		}
 
-		bgp_instance_gr_tell_zebra(bgp);
+		bgp_gr_ask();
 
 		if (use_batch)
 			bgp_clearing_batch_end_event_start(bgp);

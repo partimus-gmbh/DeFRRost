@@ -495,6 +495,9 @@ static void imports_happens(enum import_event now, bool neighbor, bool *own_over
 		if (now == IMPORTS_TIMER && gr_info->t_select_deferral) {
 			bgp_gr_timer_cancel(&gr_info->t_select_deferral);
 			gr_info->select_defer_over = true;
+			/* it gives the neighbor up */
+			UNSET_FLAG(red_neighbor.af_sflags[afi][SAFI_UNICAST],
+				   PEER_STATUS_GR_WAIT_EOR);
 			*own_over = true;
 			bgp_do_deferred_path_selection(&red, afi, SAFI_UNICAST);
 		}
@@ -1247,7 +1250,8 @@ static void blue_has_no_evpn_neighbor(void)
 	evpn.gr_info[AFI_L2VPN][SAFI_EVPN].af_enabled = true;
 	bgp_gr_peerless_start(&red);
 	bgp_gr_start_all_deferral_timers(&blue);
-	bgp_gr_waits_ask(&blue);
+	/* the load's own commit, and with it the look at BLUE's neighbor */
+	bgp_gr_commit_ends();
 	words_go();
 	due("BLUE IPv4 waits for its neighbor",
 	    BGP_GR_SELECT_DEFERRAL_TIMER_IS_RUNNING((&blue), AFI_IP, SAFI_UNICAST), true);
@@ -1290,6 +1294,82 @@ static void the_domain_moves(void)
 	due("RED IPv4 complete", completed(&red, AFI_IP, SAFI_UNICAST), true);
 	list_delete_all_node(blue.peer);
 	end();
+}
+
+/*
+ * The load is behind bgpd, default waits for EVPN and RED for its imports. BLUE
+ * restarted for nobody, so none of its waits opened. A commit makes it a
+ * restarter and gives it the domain, with a neighbor that owes End-of-RIB or
+ * without one.
+ */
+static void the_domain_moves_to_an_unopened(bool neighbor)
+{
+	reset();
+	blue.global_gr_present_state = GLOBAL_HELPER;
+	evpn.gr_info[AFI_L2VPN][SAFI_EVPN].af_enabled = true;
+	bgp_gr_peerless_start(&red);
+	SET_FLAG(bm->flags, BM_FLAG_CONFIG_LOADED);
+	bgp_gr_commit_ends();
+	words_go();
+	due("BLUE EVPN opened with the load", blue.gr_info[AFI_L2VPN][SAFI_EVPN].af_enabled, false);
+
+	blue.global_gr_present_state = GLOBAL_GR;
+	XFREE(MTYPE_TMP, blue_neighbor.host);
+	memset(&blue_neighbor, 0, sizeof(blue_neighbor));
+	if (neighbor) {
+		table_neighbor(&blue_neighbor, &blue_connection, false);
+		blue_neighbor.bgp = &blue;
+		SET_FLAG(blue_neighbor.af_sflags[AFI_L2VPN][SAFI_EVPN], PEER_STATUS_GR_WAIT_EOR);
+		listnode_add(blue.peer, &blue_neighbor);
+	}
+	domain_moves_to_blue();
+	due("a timer ends the wait of BLUE",
+	    BGP_GR_SELECT_DEFERRAL_TIMER_IS_RUNNING((&blue), AFI_L2VPN, SAFI_EVPN), neighbor);
+	due("the EVPN wait ended", bgp_gr_evpn_wait_ended(), !neighbor);
+	due("RED IPv4 complete behind the commit", completed(&red, AFI_IP, SAFI_UNICAST),
+	    !neighbor);
+	if (neighbor)
+		bgp_gr_end_of_rib_received(&blue_neighbor, AFI_L2VPN, SAFI_EVPN);
+	words_go();
+	due("RED IPv4 complete", completed(&red, AFI_IP, SAFI_UNICAST), true);
+	list_delete_all_node(blue.peer);
+}
+
+/*
+ * The first tier of default's EVPN table ended by its timer, a multihop
+ * neighbor still owes End-of-RIB and a part of the routes is not selected yet.
+ * A commit about something else ends then.
+ */
+static void a_commit_in_the_selection(void)
+{
+	struct graceful_restart_info *gr_info = &evpn.gr_info[AFI_L2VPN][SAFI_EVPN];
+	struct peer_connection connection = {};
+	struct peer far = {};
+
+	reset();
+	table_neighbor(&far, &connection, true);
+	connection.peer = &far;
+	far.bgp = &evpn;
+	far.afc[AFI_L2VPN][SAFI_EVPN] = 1;
+	SET_FLAG(far.af_sflags[AFI_L2VPN][SAFI_EVPN], PEER_STATUS_GR_WAIT_EOR);
+	listnode_add(evpn.peer, &far);
+	gr_info->af_enabled = true;
+	bgp_gr_words_open(&evpn, AFI_L2VPN, SAFI_EVPN);
+	bgp_gr_peerless_start(&red);
+	SET_FLAG(bm->flags, BM_FLAG_CONFIG_LOADED);
+	bgp_gr_commit_ends();
+	words_go();
+
+	gr_info->select_defer_over = true;
+	event_add_timer(bm->master, window_ends, NULL, 3600, &gr_info->t_route_select);
+	bgp_gr_commit_ends();
+	due("the selection goes on", event_is_scheduled(gr_info->t_route_select), true);
+	due("the first tier is over", gr_info->select_defer_over, true);
+	due("the EVPN table waits anew",
+	    BGP_GR_SELECT_DEFERRAL_TIMER_IS_RUNNING((&evpn), AFI_L2VPN, SAFI_EVPN), false);
+	event_cancel(&gr_info->t_route_select);
+	list_delete_all_node(evpn.peer);
+	XFREE(MTYPE_TMP, far.host);
 }
 
 int main(void)
@@ -1517,6 +1597,16 @@ int main(void)
 	end();
 
 	the_domain_moves();
+
+	begin("a commit gives the domain to an instance that opened no wait");
+	the_domain_moves_to_an_unopened(true);
+	end();
+	begin("a commit gives the domain to an instance without a wait or a neighbor");
+	the_domain_moves_to_an_unopened(false);
+	end();
+	begin("a commit about something else leaves the selection alone");
+	a_commit_in_the_selection();
+	end();
 
 	begin("a table waits for the answer for a route zebra got");
 	table_map_and_answers(false, false);

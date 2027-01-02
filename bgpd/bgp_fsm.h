@@ -205,6 +205,7 @@ void bgp_gr_check_path_select(struct bgp *bgp, afi_t afi, safi_t safi);
 void bgp_gr_waits_ask(struct bgp *bgp);
 void bgp_gr_end_of_rib_received(struct peer *peer, afi_t afi, safi_t safi);
 void bgp_gr_peer_expect(struct peer *peer);
+void bgp_gr_peer_expect_family(struct peer *peer, afi_t afi, safi_t safi);
 struct bgp_gr_awaited bgp_gr_awaited(const struct bgp *bgp, afi_t afi, safi_t safi);
 void bgp_gr_start_all_deferral_timers(struct bgp *bgp);
 bool bgp_gr_select_deferral_applicable(struct bgp *bgp);

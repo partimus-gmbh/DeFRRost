@@ -229,6 +229,60 @@ def test_bgpd_restarts(neighbor):
     assert max(lost.values()) <= LOST, "pings lost: %s" % lost
 
 
+def _kernel_has(router, prefix):
+    return "proto bgp" in router.cmd("ip route show vrf red %s" % prefix)
+
+
+def test_range_neighbor_went():
+    """The EVPN instance of r1 restarts gracefully and has no neighbor but one of
+    a listen range, without graceful restart: while it is there the instance and
+    the tenant red do without. It goes, then bgpd of r1 does: the route red has
+    from r3 stays in the kernel"""
+    tgen = get_topogen()
+    r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
+    behind_r3 = "10.100.3.0/24"
+
+    edit_ok(r1, "remove", "/frr-bgp:bgp/all-instances/graceful-restart")
+    edit_ok(r1, "remove", DEFAULT_BGP + "/neighbor[address='10.0.0.2']")
+    group = {
+        "name": "PG",
+        "remote-as": "internal",
+        "graceful-restart": {"mode": "disable"},
+        "address-family": {"l2vpn-evpn": {"admin-state": "enable"}},
+    }
+    of_range = {"range": [{"prefix": "10.0.0.0/24", "group": "PG"}]}
+    bgp = {
+        "graceful-restart": {"mode": "restarter", "preserve-forwarding-state": True},
+        "group": [group],
+        "dynamic-neighbors": of_range,
+    }
+    edit_ok(r1, "merge", DEFAULT_BGP, {"frr-bgp:bgp": bgp})
+    entry = {"address": R3, "remote-as": "internal"}
+    edit_ok(r1, "merge", RED_BGP, {"frr-bgp:bgp": {"neighbor": [entry]}})
+
+    def _r2_is_there():
+        out = r1.vtysh_cmd("show bgp neighbors 10.0.0.2 json", isjson=True)
+        return out.get("10.0.0.2", {}).get("bgpState")
+
+    _expect(_r2_is_there, "Established", "r2 as a neighbor of the range", count=90)
+    _expect(lambda: _kernel_has(r1, behind_r3), True, "the route of r3", count=90)
+    r2.net.killRouterDaemons(["bgpd"])
+    _expect(_r2_is_there, None, "r2 went")
+
+    r1.net.killRouterDaemons(["bgpd"])
+    with pytest.raises(AssertionError):
+        topotest.expect_within(lambda: _kernel_has(r1, behind_r3), False, 10)
+
+    for router in (r1, r2):
+        error = router.net.startRouterDaemons(["bgpd"])
+        assert not error, "starting bgpd: %s" % error
+    # The start loads frr.conf again. It gives r1 its neighbor r2 back, and it
+    # shuts the instance of r2 down: without r2 the table of r1 waits for the
+    # whole select-defer-time
+    edit_ok(r2, "remove", DEFAULT_BGP + "/admin-state")
+    _expect(lambda: _selected(r1, "r3"), True, "the route of r3 again", count=60)
+
+
 def test_memory_leak():
     tgen = get_topogen()
     if not tgen.is_memleak_enabled():
