@@ -264,10 +264,22 @@ def _coming_up(speak, address):
     """The connection "first" waits at r1 for the peer's KEEPALIVE, and the
     peer takes connections of r1 from now on. Gives how often a session was up"""
     before = _ready(address)
+    if address == DIALLED:
+        # _connect_timer_ends() has to see the timer before its end: behind it,
+        # the next end is the one at which r1 dials
+        _expect(
+            lambda: (_connect_timer(address) or 0) >= 5000,
+            True,
+            "%s: the connect timer has some seconds left" % address,
+        )
     speak("dial", name="first", from_=address, to=R1, slow=True)
     _expect(lambda: speak("seen", name="first")["keepalive"], 1, "r1's KEEPALIVE")
     speak("listen", from_=address)
     return before
+
+
+def _connect_timer(address):
+    return _neighbor(address).get("nextConnectTimerDueInMsecs")
 
 
 def _connect_timer_ends(address):
@@ -275,7 +287,7 @@ def _connect_timer_ends(address):
     due = [None]
 
     def ended():
-        last, due[0] = due[0], _neighbor(address).get("nextConnectTimerDueInMsecs")
+        last, due[0] = due[0], _connect_timer(address)
         return last is not None and (due[0] is None or due[0] > last)
 
     _, result = topotest.run_and_expect(ended, True, count=300, wait=0.2)
