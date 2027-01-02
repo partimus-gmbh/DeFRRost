@@ -44,6 +44,8 @@ static struct zebra_evpn_adv_pending_head adv_pending = INIT_DLIST(adv_pending);
 static struct event *adv_run_ev;
 /* A disagreement waits for its hold time: evaluate everything again. */
 static struct event *adv_warn_ev;
+/* the time adv_warn_ev is planned for */
+static time_t adv_warn_at;
 /* Shutdown: the services store frees its objects after the EVPN VRF. */
 static bool adv_terminating;
 
@@ -575,6 +577,12 @@ static void zebra_evpn_adv_run(struct event *ev)
 	/* Evaluate again when the earliest waiting disagreement is due. */
 	delay = zsvc_adv_warn_delay();
 	if (delay >= 0) {
+		time_t at = monotime(NULL) + delay + 1;
+
+		/* passes that follow each other closely do not put it off */
+		if (event_is_scheduled(adv_warn_ev) && adv_warn_at <= at)
+			return;
+		adv_warn_at = at;
 		event_cancel(&adv_warn_ev);
 		event_add_timer(zrouter.master, zebra_evpn_adv_warn_cb, NULL, delay + 1,
 				&adv_warn_ev);

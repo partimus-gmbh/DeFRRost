@@ -39,6 +39,7 @@
 #include "zebra/zebra_dplane.h"
 #include "zebra/zebra_evpn.h"
 #include "zebra/zebra_evpn_adapter_dev.h"
+#include "zebra/zebra_evpn_adv.h"
 #include "zebra/zebra_evpn_domain.h"
 #include "zebra/zebra_evpn_fdb_wire.h"
 #include "zebra/zebra_evpn_mac.h"
@@ -160,6 +161,24 @@ __typeof__(zsvc_vni_default_gateway_as_static) __wrap_zsvc_vni_default_gateway_a
 bool __wrap_zsvc_vni_default_gateway_as_static(vni_t vni)
 {
 	return gateway_static;
+}
+
+__typeof__(zsvc_adv_begin) __wrap_zsvc_adv_begin, __real_zsvc_adv_begin;
+__typeof__(zsvc_adv_warn_delay) __wrap_zsvc_adv_warn_delay;
+
+/* a disagreement of the services waits for its warning, and one was looked for */
+static bool warning_waits, warning_due;
+
+void __wrap_zsvc_adv_begin(bool all, bool commit)
+{
+	if (all)
+		warning_due = true;
+	__real_zsvc_adv_begin(all, commit);
+}
+
+long __wrap_zsvc_adv_warn_delay(void)
+{
+	return warning_waits ? 0 : -1;
 }
 
 static int count_objects(void *arg, struct memgroup *mg, struct memtype *mt)
@@ -499,6 +518,11 @@ static void static_by_a_peer(void)
 	check("the peer has it no more, and the hold ends", "dev group, dev none", "none", "none");
 	peer_has_mac(ZEBRA_MACIP_TYPE_PROXY_ADVERT);
 	check("a peer speaks for it", "dev group", "group", "settled");
+	/* the port's entry is changed to one that does not move, and back */
+	zebra_evpn_add_update_local_mac(evpn, bond, &addr, 10, true, true, true, mac());
+	check("its port's entry is sticky", "dev group static", "group static", "settled");
+	zebra_evpn_add_update_local_mac(evpn, bond, &addr, 10, false, true, true, mac());
+	check("its port's entry is not sticky", "dev group", "group", "settled");
 	zebra_evpn_sync_mac_del(mac());
 	check("and does not any more", "dev none", "none", "none");
 
@@ -620,6 +644,8 @@ static void one_change(void)
 
 static void default_gateway(void)
 {
+	struct ipaddr ip = vtep(7);
+
 	route(7, ZEBRA_MACIP_TYPE_GW, zero_esi);
 	check("a default gateway's MAC", "dev .7, put", ".7", "settled");
 	gateway_static = true;
@@ -631,6 +657,19 @@ static void default_gateway(void)
 	check("gateways are not static", "dev .7", ".7", "settled");
 	route_goes();
 	check("the gateway goes", "del, dev none", "none", "none");
+
+	zebra_evpn_rcv_remote_add(evpn, &addr, NULL, ZEBRA_MACIP_TYPE_GW, 0, ++sequence, &ip,
+				  zero_esi, &ip);
+	check("a default gateway with its route", "dev .7, put", ".7", "settled");
+	gateway_static = true;
+	zebra_evpn_rcv_settings_reconcile();
+	check("gateways are static, one write for its route", "dev .7 static, put", ".7 static",
+	      "settled");
+	gateway_static = false;
+	zebra_evpn_rcv_settings_reconcile();
+	check("gateways are not static, one write again", "+del, dev .7, put", ".7", "settled");
+	zebra_evpn_rcv_remote_del(evpn, &addr, NULL, &ip);
+	check("the gateway goes with its route", "del, dev none", "none", "none");
 }
 
 /* Rows of the kernel that zebra reads */
@@ -737,6 +776,117 @@ static void router_mac(void)
 	check("its device ends with its instance", "dev none", "none", "none");
 }
 
+/* ---- turns beside other work ---- */
+
+static const struct ethaddr other = { { 0x00, 0x00, 0x5e, 0x00, 0x53, 0x02 } };
+static struct timeval busy_since;
+static bool busy;
+
+static int64_t busy_msec(void)
+{
+	return monotime_since(&busy_since, NULL) / 1000;
+}
+
+static void result(const char *name, bool ok)
+{
+	printf("%s: %s\n", name, ok ? "OK" : "failed");
+	if (!ok) {
+		printf("  after %" PRId64 " ms\n", busy_msec());
+		failed = 1;
+	}
+	ops[0] = '\0';
+}
+
+static const struct zfdb_dev_obj *object(const struct ethaddr *macaddr)
+{
+	return zfdb_dev_find(vx, evpn->vni, macaddr);
+}
+
+static bool settled(const struct ethaddr *macaddr)
+{
+	return object(macaddr) && object(macaddr)->state == ZFDB_DEV_SETTLED;
+}
+
+/* The rest of zebra's work goes on: event each time the loop comes round */
+static void busy_with(void (*event)(struct event *event))
+{
+	struct event next;
+
+	monotime(&busy_since);
+	busy = true;
+	event_add_event(zrouter.master, event, NULL, 0, NULL);
+	while (busy && event_fetch(zrouter.master, &next))
+		event_call(&next);
+}
+
+static void other_mac_answered(struct event *event)
+{
+	busy = !settled(&addr) && busy_msec() < 1500;
+	if (!busy)
+		return;
+	zfdb_dev_write(vx, evpn->vni, &other);
+	answer();
+	ops[0] = '\0';
+	event_add_event(zrouter.master, other_mac_answered, NULL, 0, NULL);
+}
+
+static void vni_advertised(struct event *event)
+{
+	busy = !warning_due && busy_msec() < 2500;
+	if (!busy)
+		return;
+	zebra_evpn_adv_schedule(evpn, false);
+	event_add_event(zrouter.master, vni_advertised, NULL, 0, NULL);
+}
+
+/* zebra's loop puts what is ready in front of timers that are due */
+static void turns(void)
+{
+	struct ipaddr ip = vtep(8);
+	struct event next;
+
+	zebra_evpn_mac_remote_macip_add(evpn, &other, &ip, 0, ++sequence, zero_esi);
+	refuses = ENOSPC;
+	route(7, 0, zero_esi);
+	work();
+	answer();
+	refuses = 0;
+	busy_with(other_mac_answered);
+	result("a refused MAC has its turn while others are answered",
+	       settled(&addr) && busy_msec() >= 200 && busy_msec() < 1000);
+
+	/* it waits for longer than another one that is refused after it */
+	refuses = ENOSPC;
+	route(9, 0, zero_esi);
+	answer();
+	while (object(&addr)->pause < 800000 && event_fetch(zrouter.master, &next)) {
+		event_call(&next);
+		answer();
+	}
+	zfdb_dev_write(vx, evpn->vni, &other);
+	answer();
+	refuses = 0;
+	monotime(&busy_since);
+	while (!settled(&other) && event_fetch(zrouter.master, &next)) {
+		event_call(&next);
+		answer();
+	}
+	result("an earlier turn does not wait for a later one",
+	       busy_msec() < 600 && object(&addr)->state == ZFDB_DEV_HOLD);
+
+	zebra_evpn_rem_mac_del(evpn, zebra_evpn_mac_lookup(evpn, &other));
+	route_goes();
+	work();
+	answer();
+	ops[0] = '\0';
+	check("the two MACs go", "", "none", "none");
+
+	warning_waits = true;
+	busy_with(vni_advertised);
+	warning_waits = false;
+	result("a warning is due while VNIs are advertised again", warning_due);
+}
+
 static void zebra_stops(void)
 {
 	route(7, 0, zero_esi);
@@ -820,6 +970,7 @@ int main(int argc, char **argv)
 	vlan_there(true);
 	device_changes();
 	router_mac();
+	turns();
 	zebra_stops();
 
 	/* the dataplane's provider and the requests it queued stay: no thread runs it */

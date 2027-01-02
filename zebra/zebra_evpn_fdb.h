@@ -163,7 +163,7 @@ enum zfdb_dev_answer_kind {
 
 struct zfdb_dev_answer {
 	enum zfdb_dev_answer_kind kind;
-	/* the errno of an error, above 0 */
+	/* the errno of an error, or why an answer is lost, 0 if that is not known */
 	int err;
 	struct zfdb_dev_row row;
 };
@@ -348,7 +348,10 @@ struct zfdb_dev_calls {
 	void (*forget)(void *arg, uint32_t request);
 	/* call zfdb_dev_table_send_due() behind the work in hand */
 	void (*wake)(void *arg);
-	/* call zfdb_dev_table_turn() at that time, in place of an earlier wish */
+	/*
+	 * call zfdb_dev_table_turn() at that time or before. A call that is
+	 * planned stays if it is early enough, a later one is moved up.
+	 */
 	void (*wake_at)(void *arg, int64_t when);
 	/* the first refusal with this errno in the table */
 	void (*refused)(void *arg, const struct zfdb_dev_key *key,
