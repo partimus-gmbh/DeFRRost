@@ -45,7 +45,6 @@ zebra made is neither done nor answered for that long.
   not serve, and once the SVI is made again gw1 is master again.
 """
 
-import functools
 import json
 import os
 import sys
@@ -187,55 +186,6 @@ def check_gw(tgen, master):
     return check_master(tgen, master, extra={EX_HOLDER: {VNI: [EX_MAC]}})
 
 
-def lost_entry_request(node, offset):
-    """Whether zebra of node counted a request for the bridge's own entry
-    of a MAC as lost after the first offset bytes of its log."""
-    with open(os.path.join(node.gearlogdir, "zebra.log"), "rb") as log:
-        log.seek(offset)
-        return any(
-            b"the bridge's own entry" in line and b"(Connection timed out)" in line
-            for line in log
-        )
-
-
-def holds_dataplane(test):
-    """For a test that holds the messages of a zebra thread. A request
-    that waits longer than zebra waits for its answer counts as lost, and
-    with several messages held in a row the request for the bridge's own
-    entry of a MAC can wait that long. What a set does after it is not
-    promised (the user guide lists it as out of scope). So a test that
-    fails after zebra of a gateway logged such a request is skipped, once
-    the way back is judged: gw1 is master again."""
-
-    @functools.wraps(test)
-    def guarded(*args, **kwargs):
-        tgen = _tgen()
-        nodes = [tgen.gears[gw] for gw in GATEWAYS]
-        sizes = [
-            os.path.getsize(os.path.join(node.gearlogdir, "zebra.log"))
-            for node in nodes
-        ]
-        try:
-            test(*args, **kwargs)
-        except AssertionError:
-            lost = [
-                node.name
-                for node, size in zip(nodes, sizes)
-                if lost_entry_request(node, size)
-            ]
-            if not lost:
-                raise
-            # a test that ends early leaves gw2 at the priority it gave it
-            configure(tgen, "gw2")
-            expect(check_gw, tgen, "gw1", count=90)
-            pytest.skip(
-                "zebra of %s counted a bridge entry request as lost while held"
-                % ", ".join(lost)
-            )
-
-    return guarded
-
-
 def wait_for(fn, seconds=60):
     "Look at fn() every 0.1 s until it is true, at most seconds."
     end = time.monotonic() + seconds
@@ -258,7 +208,6 @@ def test_config():
     expect(check_gw, tgen, "gw1", count=60)
 
 
-@holds_dataplane
 def test_reversal_waits_for_outstanding_step():
     """gw2 at priority 200 becomes master. Once the bridge's own entry of
     the IPv4 MAC is in, vrrpd of gw2 goes: zebra leaves serving while the
@@ -303,7 +252,6 @@ def check_no_entry(node, mac):
     return None
 
 
-@holds_dataplane
 def test_set_removed_while_entry_outstanding():
     """The bridge of gw2, which serves ex, loses its own entry of ex's MAC.
     While zebra's replacement is outstanding the set ex is removed: in the
@@ -334,7 +282,6 @@ def device_ifindex(node, dev):
     return int(out.strip())
 
 
-@holds_dataplane
 def test_device_made_again_at_same_ifindex():
     """gw2 at priority 200: as soon as vrrpd of gw2 is master, its IPv4
     device is deleted and made again with the same ifindex and MAC while
@@ -390,7 +337,6 @@ def check_released(node, dev):
     return None
 
 
-@holds_dataplane
 def test_client_cancels_during_release():
     """sharpd holds the backup gw2's IPv4 device protodown while the set
     holds it. The set is removed on gw2: zebra gives the device back to
@@ -441,7 +387,6 @@ def check_sharp_hold(node, dev):
     return None
 
 
-@holds_dataplane
 @pytest.mark.parametrize("held", [False, True])
 def test_opposite_requests_last_decides(held):
     """sharpd asks for the protodown of a device of gw2 that no set names,
@@ -490,7 +435,6 @@ def vrrpd_role(node, role):
     return bool(status) and all(s == role for s in status)
 
 
-@holds_dataplane
 def test_flips_faster_than_the_kernel():
     """gw2 goes master, backup, master again by its priority (200, 100,
     200) while each of zebra's kernel requests waits: every flip lands
@@ -524,7 +468,6 @@ def kernel_protodown(node, dev):
     )
 
 
-@holds_dataplane
 def test_promotion_advertises_once_ready():
     """gw2 at priority 200 becomes master while each of zebra's kernel
     requests waits. At no look does the spine have a route of gw2 for a
@@ -567,7 +510,6 @@ def addr6_flags(node, dev, ip):
     return None
 
 
-@holds_dataplane
 @pytest.mark.parametrize("duplicate", [False, True])
 def test_hand_address_at_takeover(duplicate):
     """gw2 at priority 200 becomes master. As soon as its vrrpd is master,
@@ -618,7 +560,6 @@ def test_hand_address_at_takeover(duplicate):
     expect(check_gw, tgen, "gw1", count=90)
 
 
-@holds_dataplane
 def test_master_address_changed_by_hand():
     """The set's IPv6 address on the master gw1 changed by hand to one with
     duplicate address detection, while each of zebra's kernel requests
@@ -676,7 +617,6 @@ def check_vrrpd_without_svi(node):
     return check_set_state(node, VNI, "not-bound", "anycast", "gw")
 
 
-@holds_dataplane
 @pytest.mark.parametrize("gw, master", [("gw1", "gw2"), ("gw2", "gw1")])
 def test_svi_deleted_in_one_batch(gw, master):
     """The SVI under the sets, which no configuration names, is deleted on

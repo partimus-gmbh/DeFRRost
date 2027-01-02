@@ -629,8 +629,8 @@ static void zebra_neigh_macfdb_update(struct zebra_dplane_ctx *ctx)
 		if (dplane_ctx_mac_get_ndm_flags(ctx) & ZEBRA_NTF_SELF)
 			return;
 		if (op == DPLANE_OP_NEIGH_INSTALL || op == DPLANE_OP_NEIGH_DELETE)
-			zebra_services_bridge_local_seen(ifp->ifindex, dplane_ctx_mac_get_vlan(ctx),
-							 dplane_ctx_mac_get_addr(ctx), present);
+			zfdb_gw_entry_heard(ifp, dplane_ctx_mac_get_vlan(ctx),
+					    dplane_ctx_mac_get_addr(ctx), present);
 		return;
 	}
 

@@ -40,7 +40,9 @@ static void obj_answer(struct zfdb_obj *obj, const struct zfdb_event *ev)
 	obj->since = ev->now;
 	obj->stands = ev->stands;
 
-	if (ev->failed) {
+	if (ev->keeps) {
+		obj->state = ZFDB_HOLD;
+	} else if (ev->failed) {
 		obj_hold(obj, ev->now);
 	} else {
 		obj->pause = 0;
@@ -84,7 +86,7 @@ static void obj_send(struct zfdb_obj *obj, const struct zfdb_event *ev, struct z
 		obj->state = ZFDB_HOLD;
 		return;
 	}
-	if (!again)
+	if (!again && !ev->keeps)
 		obj->pause = 0;
 	obj->state = ZFDB_OUT;
 	todo->send = true;
@@ -109,7 +111,8 @@ struct zfdb_do zfdb_step(struct zfdb_obj *obj, const struct zfdb_event *ev)
 		todo.forget = obj_forget(obj);
 		todo.send = true;
 		obj->changed = false;
-		obj->pause = 0;
+		if (!ev->keeps)
+			obj->pause = 0;
 		break;
 
 	case ZFDB_EV_QUEUED:
@@ -119,7 +122,10 @@ struct zfdb_do zfdb_step(struct zfdb_obj *obj, const struct zfdb_event *ev)
 		if (!ev->request) {
 			obj->since = ev->now;
 			obj->stands = false;
-			obj_hold(obj, ev->now);
+			if (ev->keeps)
+				obj->state = ZFDB_HOLD;
+			else
+				obj_hold(obj, ev->now);
 		}
 		break;
 

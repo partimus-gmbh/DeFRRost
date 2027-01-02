@@ -326,8 +326,6 @@ struct zfdb_dev_calls {
 	/* the first refusal with this errno in the table */
 	void (*refused)(void *arg, const struct zfdb_key *key, const struct zfdb_dev_wish *wish,
 			int err);
-	/* nothing may be sent for the key now. NULL: nothing sleeps */
-	bool (*asleep)(void *arg, const struct zfdb_key *key);
 	/* the row is refused, or is no longer: the bridge's follows. NULL: nobody asks */
 	void (*turned)(void *arg, const struct zfdb_key *key);
 };

@@ -123,6 +123,13 @@ struct zfdb_event {
 	bool asleep;
 	/* send and pass: the wish is the one that was sent last */
 	bool same;
+	/*
+	 * The pause is that of a part of the wish that did not change, and it
+	 * stays with the time of the next try. Send and pass: if the wish is
+	 * another one. Queued and answer: the operation went in the pause
+	 * without that part, so it neither ends the pause nor begins one.
+	 */
+	bool keeps;
 	/* queued and answer */
 	uint32_t request;
 	/* answer: the wished row is there, it is to be tried again, no object is needed */
@@ -152,6 +159,7 @@ extern struct zfdb_do zfdb_step(struct zfdb_obj *obj, const struct zfdb_event *e
 PREDECL_RBTREE_UNIQ(zfdb_rows);
 PREDECL_DLIST(zfdb_due);
 PREDECL_RBTREE_UNIQ(zfdb_held);
+PREDECL_DLIST(zfdb_gws);
 
 /* A kind's entry begins with this and has the kind's object behind it */
 struct zfdb_entry {
@@ -219,6 +227,8 @@ struct zfdb_table {
 	struct zfdb_due_head due;
 	/* those on hold, by their next try */
 	struct zfdb_held_head held;
+	/* the records of gateway sets, of the bridge's kind alone */
+	struct zfdb_gws_head gws;
 	uint64_t orders;
 	/* the timer takes nothing before */
 	int64_t turn_from;

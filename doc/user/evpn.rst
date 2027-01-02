@@ -1949,17 +1949,6 @@ Out of scope:
   the refused step. VRRP has no acknowledgement between the two nodes, so
   the new master does not wait for the old one. Promise 9 holds where the
   kernel takes the filter.
-- A request for the MAC's bridge entry that the kernel answers late or
-  refuses while a peer's route for the MAC exists. zebra's delivery of the
-  set and its EVPN code both write the one bridge entry of the MAC, and
-  neither learns of the other's write. An add of the local entry that
-  waits more than 10 s in zebra's dataplane (a stalled dataplane thread)
-  counts as lost and the peer's route is installed behind it. If the
-  kernel then applies both, the node can report the set as served and
-  advertise it without a bridge entry for the MAC, until its role changes
-  again. A local add the kernel keeps refusing takes the peer's entry out
-  and puts it back once per retry. One owner of the bridge entry for both
-  writers is planned and not built.
 - A change made while zebra is not running, or while the set's bridge
   domain does not resolve (for example its VNI mapping removed), is
   followed once zebra runs and the bridge domain resolves again, not
@@ -1968,22 +1957,16 @@ Out of scope:
   zebra starts, keeps its local entry and the set's addresses and routes
   for the MAC beside the new master. A set removed while its bridge domain
   does not resolve keeps its node held as a standby for its MAC. A set
-  removed while zebra is not running leaves the bridge's local entry for
-  its MAC in place. Change or remove the set first, while zebra runs and
+  removed on the serving node while zebra is not running leaves the bridge's
+  local entry for its MAC in place, until a peer's route wants the MAC and no
+  device of the node has it. Change or remove the set first, while zebra runs and
   the bridge domain resolves, then change the bridge domain.
 - The bridge's rows for the MAC of a vrrp or ``external-vrrp`` set are
   zebra's. zebra corrects the bridge's own local entry when it is deleted
   on the serving node or added on a node that does not serve. Any other
   row for the MAC put in or replaced by hand is not kept in step: a
-  forwarding row on a port that replaces the serving node's local entry,
-  or a local entry that replaces the sticky remote entry toward the
-  serving node, which zebra then removes without putting the remote entry
-  back. Hosts behind that node can lose the gateway. Leave these rows to
-  zebra.
-- Switching the bridge between VLAN-aware and not VLAN-aware under a set:
-  zebra can remove the new local entry for the MAC while it takes the old
-  one out. Remove the set first, switch the bridge, then add the set
-  again.
+  forwarding row on a port that replaces the serving node's local entry.
+  Hosts behind that node can lose the gateway. Leave these rows to zebra.
 - Addresses of the operator's own on a vrrp set's macvlan. The macvlan
   carries the set's addresses only. An address put there besides them can
   go when zebra takes the set's addresses off: an IPv4 secondary of a set
@@ -2081,19 +2064,26 @@ EVPN follows the kernel's confirmed steps in both directions. A node
 announces the set's MAC and its addresses only while it can route for the
 MAC: its local entry confirmed in, its drop filter confirmed out, and its
 device up and not protodown, also not for another program's reason. A node
-that leaves withdraws them at once. A node that loses its local entry
-withdraws them until the entry is back. A node refuses the peer's routes for
-the MAC while its local entry is in and its drop filter is not, and while an
-add of its local entry has no answer yet: installing them would replace the
-entry. So a node whose kernel refuses the local entry
-keeps the peer's route, and a node attracts no traffic it would drop. While
+that leaves withdraws them at once. A local entry that somebody deletes is put
+back, and the routes stay out meanwhile. They are withdrawn if the kernel
+refuses the entry.
+
+A node refuses the peer's routes for the MAC only while it announces the MAC
+itself. At any other time they are in zebra's table, and the bridge's row for
+the MAC is the local entry while the set wants it, else the one to the peer. So
+the peer's row takes the place of the local entry in the same step in which the
+set gives the MAC up. Where the kernel refuses the local entry the peer's row
+stands and the node announces nothing: a node attracts no traffic it would
+drop. While
 zebra has not read the kernel's filters yet, a set whose MAC needs a handle
 from that read advertises nothing. Its devices are protodown all the same, and
 keep the addresses they have until the filter is in.
 
-Each step waits for the kernel's answer to the one before. An answer that
-does not come within 10 s counts as lost: zebra reads the filter or the
-entry back from the kernel and asks again. A step the kernel
+Each step waits for the kernel's answer to the one before. For the filter an
+answer that does not come within 10 s counts as lost: zebra reads the filter
+back from the kernel and asks again. For the local entry zebra waits as long as
+it takes, no row of a peer goes over it meanwhile, and there is a warning in the
+log after 10 s. A step the kernel
 refuses is sent again after 0.2 s, doubling up to 10 s, for as long as it is
 wanted; the transition does not go past it, and ``advertise-detail`` of the
 set names the step, the device and the error. A step that waits for an
@@ -3751,8 +3741,8 @@ with optional ``json`` and ``json brief``) is documented in the BGP chapter,
      say why. Frames to the MAC are flooded.
    - ``notKnown``: the kernel gave no clear answer.
    - ``noKernel``: another dataplane has the entry in the kernel's place.
-   - ``asleep``: zebra leaves the entry as it is, because a gateway of this node
-     is about to take the MAC.
+   - ``asleep``: the bridge filters by VLAN and the entry has none, so no frame
+     finds it. zebra leaves it as it is.
    - ``none``: zebra has nothing to write. The MAC is on this node, it is a
      duplicate that is frozen, its segment has no VTEP, or the entry is one from
      before a graceful restart. The bridge has none of zebra's either if the
@@ -3766,6 +3756,16 @@ with optional ``json`` and ``json brief``) is documented in the BGP chapter,
      bridge or is not in the VLAN. ``errno`` and ``error`` say what the kernel
      answered.
    - ``left``: the entry in the kernel is not zebra's, and zebra wants none.
+   - ``ownEntry``: the entry is the bridge's own, for a gateway set that this node
+     serves.
+
+   ``gatewayEntry`` is there while a ``vrrp`` or ``external-vrrp`` set of this node
+   has a say about the bridge's entry of the MAC. ``asked`` is ``on`` while the
+   bridge is to have the MAC as its own, ``off`` while it is not, and ``nothing``
+   before the set's first word, ``askedSecondsAgo`` says since when. ``waiting`` is
+   there while an earlier step of the set has no answer: nothing is written for the
+   set then. ``kernel`` is ``in``, ``out`` or ``unknown``, the last while an answer is
+   out, ``errno`` and ``error`` say why the kernel did not take the entry.
 
    The bridge's entry of a MAC that a peer of an Ethernet segment has too is on
    the segment's port, and its ``bridgeRow`` says ``stands``. While that port is

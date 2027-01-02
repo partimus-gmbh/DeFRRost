@@ -131,9 +131,23 @@ extern bool zfdb_br_row_gone(const struct interface *br_if, vlanid_t vlan,
 			     const struct ethaddr *mac, const struct interface *port);
 /* The bridge filters by VLAN now, or no more: all its keys are other ones */
 extern void zfdb_br_filtering_switched(struct interface *br_if);
-/* The bridge's own entry of a gateway has changed: both rows of its MAC */
-extern void zfdb_kick_entry(const struct interface *br_if, vlanid_t vlan,
-			    const struct ethaddr *mac);
+/*
+ * The bridge's own entry of a gateway's MAC, for a set with a standby, see
+ * zebra_evpn_fdb_gw.h. Each set asks in every pass over them, and the answer
+ * is whether that step is confirmed. When what is known changes, a pass is
+ * scheduled.
+ */
+extern bool zfdb_gw_ask(ifindex_t bridge, vlanid_t vlan, const struct ethaddr *mac,
+			enum zfdb_gw_event_kind word);
+/* What was asked last and is known, NULL if no set has asked */
+extern const struct zfdb_gw *zfdb_gw_find(ifindex_t bridge, vlanid_t vlan,
+					  const struct ethaddr *mac);
+/* The pass is over: what no set has asked for in it ends */
+extern void zfdb_gw_pass_ends(void);
+extern unsigned int zfdb_gw_count(void);
+/* The kernel told of such an entry, or that it has gone */
+extern void zfdb_gw_entry_heard(const struct interface *br_if, vlanid_t vlan,
+				const struct ethaddr *mac, bool there);
 /* A row on the VXLAN port that an earlier zebra wrote was read: a remote FIB was told of it */
 extern void zfdb_br_take_in(const struct interface *br_if, vlanid_t vlan,
 			    const struct ethaddr *mac, const struct interface *vxlan_if, vni_t vni,

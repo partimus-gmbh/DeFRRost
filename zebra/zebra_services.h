@@ -166,13 +166,12 @@ extern bool zsvc_vni_mac_ip_advertise(vni_t vni);
  * NOT_DELIVERED: no set with a standby has a device of the MAC here.
  * PENDING: a set wants the delivery, which is not bound yet: nothing is
  *   established, the node attracts nothing.
- * HELD: no add of the bridge's own entry of the MAC is outstanding, and
- *   the entry is not in or zebra's drop filter is: the node attracts
- *   nothing, a peer's route installs.
- * ENTRY: the bridge's own entry is in and the drop filter is not, or an
- *   add of the entry is outstanding, but the node is not ready to route for
- *   the MAC: nothing is advertised, and a peer's route is refused quietly,
- *   as installing it replaces the entry.
+ * HELD: the bridge's own entry of the MAC is not in and none is on its way,
+ *   or zebra's drop filter is in: the node attracts nothing, a peer's route
+ *   installs.
+ * ENTRY: the bridge's own entry is in or on its way and the drop filter is
+ *   not in, but the node is not ready to route for the MAC: nothing is
+ *   advertised. A peer's route is let in, its row waits beneath the entry.
  * READY: the entry in, the filter confirmed out, the device up and not
  *   protodown: the node advertises the MAC and refuses a peer's route
  *   quietly.
@@ -244,16 +243,11 @@ extern bool zsvc_vni_arp_nd_honor_immutable(vni_t vni);
 extern bool zebra_services_pass_due(void);
 
 struct zebra_dplane_ctx;
-/* The result of a request for the bridge's own entry of a MAC (DPLANE_MAC_BRIDGE_LOCAL). */
-extern void zebra_services_bridge_local_result(struct zebra_dplane_ctx *ctx);
 /* The result of an address request (DPLANE_OP_ADDR_INSTALL or _UNINSTALL). */
 extern void zebra_services_addr_result(struct zebra_dplane_ctx *ctx);
 /* The kernel added (present) or deleted the address p of ifp, with its ZEBRA_IFA_* flags. */
 extern void zebra_services_addr_seen(struct interface *ifp, const struct prefix *p, bool present,
 				     uint32_t flags);
-/* The kernel holds, or no longer holds, the bridge's own entry of mac on vid. */
-extern void zebra_services_bridge_local_seen(ifindex_t br, uint16_t vid, const struct ethaddr *mac,
-					     bool present);
 struct tc_filter;
 /*
  * Whether a filter request reaches a key zebra keeps for its own drop
@@ -283,14 +277,6 @@ extern void zsvc_vrrp_subscribe(struct zserv *client);
  */
 struct zapi_svc_vrrp_state;
 extern void zsvc_vrrp_state_report(struct zserv *client, const struct zapi_svc_vrrp_state *st);
-
-/*
- * The bridge's own entry for a gateway's MAC at a key of its FDB, which the
- * device's MAC has: whether it holds the row. *unwanted, unless NULL: there
- * may be one that is to go.
- */
-extern enum zfdb_br_gateway zsvc_bridge_entry(ifindex_t bridge, vlanid_t vid,
-					      const struct ethaddr *mac, bool *unwanted);
 
 /*
  * The inventory of the EVPN instances declared in the tree of any node of

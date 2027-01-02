@@ -178,6 +178,8 @@ static const char *wish_text(const struct zfdb_dev_wish *wish)
 static const char *br_text(const struct zfdb_br_operation *br)
 {
 	static const char *const wants[] = { "none", "", "access ", "host ", "release" };
+	static const char *const asks[] = { "", ", own entry left", ", own entry",
+					    ", no own entry" };
 	static char buf[128];
 
 	strlcpy(buf, wants[br->wish.want], sizeof(buf));
@@ -191,6 +193,7 @@ static const char *br_text(const struct zfdb_br_operation *br)
 		strlcat(buf, " inactive", sizeof(buf));
 	if (br->local_goes)
 		strlcat(buf, " over a local one", sizeof(buf));
+	strlcat(buf, asks[br->gateway], sizeof(buf));
 	if (br->unlearn) {
 		strlcat(buf, " not on ", sizeof(buf));
 		strlcat(buf, ifindex2ifname(br->unlearn, VRF_DEFAULT), sizeof(buf));
@@ -373,6 +376,10 @@ static void work(void)
 		event_call(&event);
 }
 
+/* the bridge's own entry of a gateway stands at the MAC's place, or its put is refused */
+static bool own_entry;
+static int own_refuses;
+
 static void answer_br(struct zfdb_br_operation *asks)
 {
 	bool has = asks->wish.want == ZFDB_BR_NET || asks->wish.want == ZFDB_BR_ACCESS ||
@@ -386,6 +393,13 @@ static void answer_br(struct zfdb_br_operation *asks)
 		.err = has ? br_refuses : 0,
 		.inactive = asks->wish.inactive,
 	};
+	if (asks->gateway == ZFDB_GW_ASK_ON) {
+		own_entry = !own_refuses;
+		asks->result.own_err = own_refuses;
+	} else if (asks->gateway == ZFDB_GW_ASK_OFF)
+		own_entry = false;
+	if (own_entry && asks->gateway != ZFDB_GW_ASK_NOTHING)
+		asks->result = (struct zfdb_br_result){ .outcome = ZFDB_BR_OWN_ENTRY };
 	if (br_word)
 		asks->result.outcome = br_word;
 }
@@ -393,21 +407,24 @@ static void answer_br(struct zfdb_br_operation *asks)
 /* The kernel answers all it was asked, as the operation's result says */
 static void answer(void)
 {
+	struct zebra_dplane_ctx *now[array_size(asked)];
 	unsigned int i, n = n_asked;
 
+	/* an answer can bring the next operation at once */
+	memcpy(now, asked, n * sizeof(now[0]));
 	n_asked = 0;
 	for (i = 0; i < n; i++) {
-		bool bridge = dplane_ctx_get_op(asked[i]) == DPLANE_OP_FDB_BR_SET;
+		bool bridge = dplane_ctx_get_op(now[i]) == DPLANE_OP_FDB_BR_SET;
 		struct dplane_fdb_dev *set;
 		bool wished;
 
 		if (bridge) {
-			answer_br(&dplane_ctx_get_fdb_br(asked[i])->op);
-			assert(zevpn_req_route(asked[i]));
-			dplane_ctx_fini(&asked[i]);
+			answer_br(&dplane_ctx_get_fdb_br(now[i])->op);
+			assert(zevpn_req_route(now[i]));
+			dplane_ctx_fini(&now[i]);
 			continue;
 		}
-		set = dplane_ctx_get_fdb_dev(asked[i]);
+		set = dplane_ctx_get_fdb_dev(now[i]);
 		wished = set->wish.to != ZFDB_DEV_TO_NONE;
 		set->result.outcome = refuses && wished ? ZFDB_DEV_REFUSED
 				      : wished		? ZFDB_DEV_STANDS
@@ -417,8 +434,8 @@ static void answer(void)
 		if (!evpn->binding->vxlan_if ||
 		    set->key.ifindex == evpn->binding->vxlan_if->ifindex)
 			strlcpy(row, refuses ? "none" : wish_text(&set->wish), sizeof(row));
-		assert(zevpn_req_route(asked[i]));
-		dplane_ctx_fini(&asked[i]);
+		assert(zevpn_req_route(now[i]));
+		dplane_ctx_fini(&now[i]);
 	}
 }
 
@@ -1192,20 +1209,24 @@ static void zebra_stops(void)
 
 /* ---- the bridge's row ---- */
 
-/* the bridge's own entry of a gateway at the MAC's place */
-static enum zfdb_br_gateway entry;
-static bool entry_unwanted;
+/* what the services say of a gateway set with the MAC */
+static enum zsvc_mac_delivery delivery;
+/* a pass of the services was asked for */
+static bool pass_due;
 static struct interface *p2, *vx3, *br2, *br3, *bond2;
 
-__typeof__(zsvc_bridge_entry) __wrap_zsvc_bridge_entry;
+__typeof__(zsvc_vni_mac_delivery) __wrap_zsvc_vni_mac_delivery;
+__typeof__(zsvc_irb_devices_schedule) __wrap_zsvc_irb_devices_schedule;
 __typeof__(dplane_fdb_read_specific_mac) __wrap_dplane_fdb_read_specific_mac;
 
-enum zfdb_br_gateway __wrap_zsvc_bridge_entry(ifindex_t bridge, vlanid_t vid,
-					      const struct ethaddr *mac, bool *unwanted)
+enum zsvc_mac_delivery __wrap_zsvc_vni_mac_delivery(vni_t vni, const struct ethaddr *mac)
 {
-	if (unwanted)
-		*unwanted = entry_unwanted;
-	return entry;
+	return delivery;
+}
+
+void __wrap_zsvc_irb_devices_schedule(void)
+{
+	pass_due = true;
 }
 
 enum zebra_dplane_result __wrap_dplane_fdb_read_specific_mac(struct zebra_ns *zns,
@@ -1265,10 +1286,27 @@ static void set_takes_mac(bool takes)
 	work();
 }
 
-static void entry_is(enum zfdb_br_gateway now)
+/* A pass of the services over the one set with the MAC. True: its step is confirmed */
+static bool set_asks(enum zfdb_gw_event_kind word)
 {
-	entry = now;
-	zfdb_kick_entry(br, br_vlan, &addr);
+	bool confirmed = zfdb_gw_ask(br->ifindex, br_vlan, &addr, word);
+
+	pass_due = false;
+	zfdb_gw_pass_ends();
+	return confirmed;
+}
+
+/* The set delivers the MAC in another way now, for which its routes are looked at again */
+static void delivery_is(enum zsvc_mac_delivery now)
+{
+	delivery = now;
+	zebra_evpn_rcv_owner_changed(evpn, &addr, NULL);
+}
+
+static void holds(const char *name, bool ok)
+{
+	printf("bridge, %s: %s\n", name, ok ? "OK" : "failed");
+	failed |= !ok;
 }
 
 /* What the kernel says of a row on an access port: "gone", or its marks */
@@ -1277,8 +1315,8 @@ static void row_told(struct interface *port, const char *marks)
 	struct zebra_dplane_ctx *ctx = dplane_ctx_alloc();
 	bool is_static = strstr(marks, "static");
 
-	dplane_ctx_set_op(ctx, strmatch(marks, "gone") ? DPLANE_OP_NEIGH_DELETE
-						       : DPLANE_OP_NEIGH_INSTALL);
+	dplane_ctx_set_op(ctx, strstr(marks, "gone") ? DPLANE_OP_NEIGH_DELETE
+						     : DPLANE_OP_NEIGH_INSTALL);
 	dplane_ctx_set_status(ctx, ZEBRA_DPLANE_REQUEST_QUEUED);
 	dplane_ctx_set_ifindex(ctx, port->ifindex);
 	dplane_ctx_mac_set_addr(ctx, &addr);
@@ -1287,6 +1325,10 @@ static void row_told(struct interface *port, const char *marks)
 	dplane_ctx_mac_set_dp_watched(ctx, is_static || strstr(marks, "watched"));
 	dplane_ctx_mac_set_local_inactive(ctx, strstr(marks, "inactive"));
 	dplane_ctx_mac_set_of_read(ctx, strstr(marks, "read"));
+	if (strstr(marks, "permanent"))
+		dplane_ctx_mac_set_ndm_state(ctx, NUD_PERMANENT);
+	if (strstr(marks, "self"))
+		dplane_ctx_mac_set_ndm_flags(ctx, NTF_SELF);
 	zebra_neigh_dplane_update(ctx);
 	dplane_ctx_fini(&ctx);
 }
@@ -1686,7 +1728,7 @@ static void check_told(struct zserv *bgpd, const char *name, const char *want,
 }
 
 /* A route of the peer on the segment comes in as bgpd's message does */
-static void peer_route(const struct ipaddr *ip, uint8_t flags)
+static void route_told(const struct ipaddr *ip, uint8_t flags)
 {
 	struct ipaddr from = vtep(7);
 
@@ -1764,7 +1806,7 @@ static void no_port_no_activity(void)
 	for (i = 0; i < array_size(ways); i++) {
 		const char *sep = ways[i].goes[0] ? ", " : "";
 
-		peer_route(NULL, 0);
+		route_told(NULL, 0);
 		row_told(bond, "static");
 		snprintfrr(name, sizeof(name), "%s: a host that a peer has too", ways[i].name);
 		check_told(bgpd, name, "proxy, MAC", "bond1 static");
@@ -1774,7 +1816,7 @@ static void no_port_no_activity(void)
 		check_told(bgpd, name, want, "bond1 static inactive");
 		/* the same route, not a newer one */
 		sequence--;
-		peer_route(NULL, 0);
+		route_told(NULL, 0);
 		snprintfrr(name, sizeof(name), "%s is away: the route comes again", ways[i].name);
 		check_told(bgpd, name, "", "bond1 static inactive");
 		ways[i].port(true);
@@ -1786,7 +1828,7 @@ static void no_port_no_activity(void)
 		zebra_evpn_del_local_mac(evpn, mac(), true);
 		check_told(bgpd, "the host is forgotten", "no MAC", "none");
 
-		peer_route(NULL, ZEBRA_MACIP_TYPE_PROXY_ADVERT);
+		route_told(NULL, ZEBRA_MACIP_TYPE_PROXY_ADVERT);
 		row_told(bond, "static");
 		snprintfrr(name, sizeof(name), "%s: a host that no peer hears", ways[i].name);
 		check_told(bgpd, name, "MAC", "bond1 static");
@@ -1808,7 +1850,7 @@ static void no_port_no_activity(void)
 			   ways[i].ends ? "the host ends" : "the kernel ends the host");
 		check_told(bgpd, name, ways[i].ends ? "no MAC" : ways[i].goes,
 			   ways[i].ends ? "none" : "bond1");
-		peer_route(NULL, 0);
+		route_told(NULL, 0);
 		snprintfrr(name, sizeof(name), "%s is away: a peer has it meanwhile", ways[i].name);
 		/* with the newer route's sequence number */
 		check_told(bgpd, name, "proxy", "bond1 static inactive");
@@ -1820,7 +1862,7 @@ static void no_port_no_activity(void)
 			   ways[i].ends ? ", no MAC" : ways[i].goes);
 		check_told(bgpd, "the host of nobody else once more", want,
 			   ways[i].ends ? "none" : "bond1");
-		peer_route(&ip, 0);
+		route_told(&ip, 0);
 		snprintfrr(name, sizeof(name), "%s is away: a peer has an address of it",
 			   ways[i].name);
 		check_told(bgpd, name,
@@ -1845,7 +1887,7 @@ static void no_port_no_activity(void)
 		check_told(bgpd, "the operator's row is forgotten",
 			   ways[i].ends ? ways[i].back : gone, "none");
 
-		peer_route(NULL, 0);
+		route_told(NULL, 0);
 		row_told(bond, "static");
 		SET_FLAG(mac()->flags, ZEBRA_MAC_IRB);
 		check_told(bgpd, "a gateway here has the MAC of a peer", "proxy, MAC",
@@ -1860,7 +1902,7 @@ static void no_port_no_activity(void)
 	}
 	/* bgpd names no other node of the segment: nobody has a row of the MAC */
 	segment_vtep(&own, 7, false);
-	peer_route(NULL, 0);
+	route_told(NULL, 0);
 	row_told(bond, "static");
 	check_told(bgpd, "a host, and the segment has no group", "proxy, MAC", "bond1 static");
 	port_link(false);
@@ -2487,22 +2529,75 @@ static void br_named_by_l3(void)
 	zevpn_set_vxlan(zl3vni->binding, NULL);
 }
 
-/* The bridge's own entry of a gateway holds the row, or is on its way */
+/* The same as bgpd tells it: zebra keeps the route while it is refused */
+static void kept_route(uint8_t last, uint8_t flags)
+{
+	struct ipaddr ip = vtep(last);
+
+	zebra_evpn_rcv_remote_add(evpn, &addr, NULL, flags, 0, ++sequence, &ip, zero_esi, &ip, 1);
+}
+
+/* A gateway set with a standby has the MAC too, and says whether the bridge's own entry stands */
 static void br_gateway(void)
 {
-	route(7, 0, zero_esi);
+	struct ipaddr last;
+
+	kept_route(7, 0);
 	check_br("a MAC before a gateway has it", "dev .7, br net", "remote", "settled");
-	entry_is(ZFDB_BR_GATEWAY_COMES);
-	check_br("the entry is on its way", "", "remote", "asleep");
-	route(8, 0, zero_esi);
-	check_br("the route changes meanwhile", "", "remote", "asleep");
-	entry_is(ZFDB_BR_GATEWAY_IN);
-	check_br("the entry is there", "br release, dev .8", "remote", "none");
-	entry_is(ZFDB_BR_GATEWAY_NONE);
-	entry_unwanted = true;
-	check_br("nobody wants it any more", "dev .8, br net over a local one", "remote",
+	delivery_is(ZSVC_MAC_PENDING);
+	(void)set_asks(ZFDB_GW_EV_WAIT);
+	check_br("the set waits for a step before", "", "remote", "settled");
+
+	delivery_is(ZSVC_MAC_ENTRY);
+	holds("the entry is asked for and not confirmed", !set_asks(ZFDB_GW_EV_ON));
+	holds("its put goes at once", n_asked == 1);
+	kept_route(8, 0);
+	work();
+	holds("no other one before the answer", !strstr(ops, "br net, own entry, br"));
+	check_br("the route changes meanwhile", "br net, own entry, dev .8, br net, own entry",
+		 "remote", "settled");
+	holds("the services hear of the answer", pass_due);
+	holds("the entry is confirmed", set_asks(ZFDB_GW_EV_ON));
+	delivery_is(ZSVC_MAC_HELD);
+	kept_route(7, 0);
+	check_br("the route changes, the MAC is not announced", "dev .7, br net, own entry",
+		 "remote", "settled");
+	holds("that is nothing to the set", !pass_due);
+	delivery_is(ZSVC_MAC_READY);
+	check_br("the node announces the MAC", "br none, own entry, dev none", "none", "settled");
+	holds("nor is that", !pass_due);
+	kept_route(8, 0);
+	check_br("a route comes while it does", "", "none", "settled");
+	delivery_is(ZSVC_MAC_HELD);
+	check_br("the node announces it no more", "dev .8, br net, own entry", "remote", "settled");
+
+	holds("the entry is to go", !set_asks(ZFDB_GW_EV_OFF));
+	holds("the set takes over again before the answer",
+	      !set_asks(ZFDB_GW_EV_ON) && n_asked == 1);
+	answer();
+	holds("its next word goes behind the answer", n_asked == 1);
+	check_br("the entry stands", "br net, no own entry, br net, own entry", "remote",
 		 "settled");
-	entry_unwanted = false;
+	row_told(br, "gone permanent self");
+	check_br("the MAC leaves the bridge's list of addresses", "", "remote", "settled");
+	own_refuses = ENOSPC;
+	own_entry = false;
+	row_told(br, "gone permanent");
+	check_br("somebody deletes it and it is refused", "br net, own entry", "remote", "hold");
+	own_refuses = 0;
+	kept_route(7, ZEBRA_MACIP_TYPE_STICKY);
+	check_br("another row beneath, the refused put waits",
+		 "dev .7 static, br net static, own entry left", "remote", "hold");
+	holds("the entry is to go once more", set_asks(ZFDB_GW_EV_OFF));
+	while (!strstr(ops, "br"))
+		work();
+	check_br("the pause is over", "br net static, no own entry", "remote", "settled");
+	delivery_is(ZSVC_MAC_NOT_DELIVERED);
+	zfdb_gw_pass_ends();
+	holds("nothing is left to know of the set", !zfdb_gw_count());
+	last = vtep(7);
+	zebra_evpn_rcv_remote_del(evpn, &addr, NULL, &last, 1);
+	br_ends();
 
 	local_row = true;
 	route(7, 0, zero_esi);
@@ -2656,6 +2751,78 @@ static void check_shown(const char *name, const char *want_dev, const char *want
 }
 
 /* One route, and what the kernel says of the bridge's row it leads to */
+/* what a gateway asks of the row, and what the kernel has: "-" without one */
+static void check_gateway_shown(const char *name, const char *want)
+{
+	struct json_object *json = json_object_new_object();
+	struct json_object *json_mac = NULL, *json_gw = NULL, *word = NULL, *kernel = NULL;
+	struct json_object *waits = NULL, *err = NULL;
+	char key[ETHER_ADDR_STRLEN], got[64] = "-";
+	bool ok;
+
+	prefix_mac2str(&addr, key, sizeof(key));
+	if (mac())
+		zebra_evpn_print_mac(mac(), NULL, json);
+	if (json_object_object_get_ex(json, key, &json_mac) &&
+	    json_object_object_get_ex(json_mac, "gatewayEntry", &json_gw)) {
+		json_object_object_get_ex(json_gw, "asked", &word);
+		json_object_object_get_ex(json_gw, "waiting", &waits);
+		json_object_object_get_ex(json_gw, "kernel", &kernel);
+		json_object_object_get_ex(json_gw, "errno", &err);
+		snprintfrr(got, sizeof(got), "%s%s, %s", json_object_get_string(word),
+			   json_object_get_boolean(waits) ? " waiting" : "",
+			   json_object_get_string(kernel));
+		if (err)
+			snprintfrr(got + strlen(got), sizeof(got) - strlen(got), " %d",
+				   json_object_get_int(err));
+		if (!json_object_object_get_ex(json_gw, "askedSecondsAgo", NULL))
+			strlcat(got, " never", sizeof(got));
+	}
+	json_object_free(json);
+	ok = strmatch(got, want);
+	printf("the show, %s: %s\n", name, ok ? "OK" : "failed");
+	if (!ok) {
+		printf("  got:  %s\n  want: %s\n", got, want);
+		failed = 1;
+	}
+}
+
+static void gateway_shown(void)
+{
+	route(7, 0, zero_esi);
+	work();
+	answer();
+	check_gateway_shown("no gateway asks for the row", "-");
+	(void)set_asks(ZFDB_GW_EV_WAIT);
+	check_gateway_shown("a gateway waits for its filter", "nothing waiting, unknown");
+	(void)set_asks(ZFDB_GW_EV_ON);
+	check_gateway_shown("a gateway asks for its entry", "on, unknown");
+	work();
+	answer();
+	check_gateway_shown("the kernel has the entry", "on, in");
+	(void)set_asks(ZFDB_GW_EV_WAIT);
+	check_gateway_shown("a gateway is about to give it up", "on waiting, in");
+	(void)set_asks(ZFDB_GW_EV_OFF);
+	work();
+	answer();
+	check_gateway_shown("a gateway gave it up", "off, out");
+	own_refuses = ENOSPC;
+	(void)set_asks(ZFDB_GW_EV_ON);
+	work();
+	answer();
+	check_gateway_shown("the kernel refuses the entry", "on, out 28");
+	own_refuses = 0;
+	(void)set_asks(ZFDB_GW_EV_OFF);
+	work();
+	answer();
+	zfdb_gw_pass_ends();
+	work();
+	answer();
+	zfdb_gw_pass_ends();
+	check_gateway_shown("no gateway asks any more", "-");
+	br_ends();
+}
+
 static void answer_shown(const char *name, enum zfdb_br_outcome word, int err, const char *want_br)
 {
 	br_word = word;
@@ -2684,14 +2851,14 @@ static void br_shown(void)
 	check_shown("they are looked at once more", "waiting", "waiting");
 	work();
 	answer();
-	entry_is(ZFDB_BR_GATEWAY_COMES);
-	work();
-	check_shown("a gateway is about to take the MAC", "asleep", "asleep");
-	entry_is(ZFDB_BR_GATEWAY_IN);
+	(void)set_asks(ZFDB_GW_EV_ON);
+	check_shown("a gateway is about to take the MAC", "stands", "waiting");
+	answer();
+	check_shown("a gateway has the MAC", "stands", "ownEntry");
+	zfdb_gw_pass_ends();
 	work();
 	answer();
-	check_shown("a gateway has the MAC", "stands", "none unasked");
-	entry_is(ZFDB_BR_GATEWAY_NONE);
+	zfdb_gw_pass_ends();
 	br_ends();
 
 	refuses = ENOSPC;
@@ -2806,6 +2973,7 @@ static void bridge_rows(void)
 	br_gateway();
 	br_stopping();
 	br_shown();
+	gateway_shown();
 	br_router_mac();
 	br_named_by_l3();
 	br_filters(false);
