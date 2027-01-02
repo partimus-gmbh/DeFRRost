@@ -2394,10 +2394,10 @@ static void segment_peer_withdraws_case(void)
 
 /*
  * A local segment, its port down, whose only reference is a host of this node.
- * It ends, and the selection that brings takes the host away for the route of a
- * peer elsewhere: the segment goes within its own end. No order of events is
- * known that leaves the better route waiting till then, so the selection is
- * held back here by hand.
+ * It ends, and the selection that brings takes the route of a peer elsewhere:
+ * the host's path lies beside it, and holds the segment until zebra takes the
+ * host back. No order of events is known that leaves the better route waiting
+ * till then, so the selection is held back here by hand.
  */
 static void segment_last_host_case(void)
 {
@@ -2427,9 +2427,12 @@ static void segment_last_host_case(void)
 	bgp_evpn_local_es_del(base, &changing_esi);
 	drain_to_zebra();
 	t = told_of(&changing_host[0]);
-	check("a segment that ends with its last host",
-	      !bgp_evpn_es_find(&changing_esi) && t->command == ZEBRA_REMOTE_MACIP_ADD &&
+	check("a segment that ends, its last host is beaten",
+	      bgp_evpn_es_find(&changing_esi) && t->command == ZEBRA_REMOTE_MACIP_ADD &&
 		      !CHECK_FLAG(t->flags, ZEBRA_MACIP_TYPE_SYNC_PATH) && t->seq == elsewhere.seq);
+	changing_host_forget(OF_THIS_NODE);
+	drain_to_zebra();
+	check("a segment that ends with its last host", !bgp_evpn_es_find(&changing_esi));
 	beside_withdraw(&elsewhere);
 	drain_to_zebra();
 }
@@ -2676,10 +2679,10 @@ static void contest_end(void)
 
 /*
  * A segment becomes local or leaves LACP bypass: the routes of its hosts are
- * built again, one after the other. One of them is gone in its turn, and the
+ * built again, one after the other. One of them is beaten in its turn, and the
  * next has its turn too.
  */
-static void evicted_host_cases(void)
+static void beaten_host_cases(void)
 {
 	static const enum segment_state changes[][2] = {
 		{ REMOTE, PORT_UP },
@@ -2701,12 +2704,12 @@ static void evicted_host_cases(void)
 		drain_to_zebra();
 		segment_go(to);
 		snprintfrr(name, sizeof(name),
-			   "a host that a better path evicts: the segment %s, then %s",
+			   "a host that a better path beats: the segment %s, then %s",
 			   segment_state_names[at], segment_state_names[to]);
 		check(name, contest_lost(name));
 		said_to_peers(&next, to_peers, sizeof(to_peers));
 		snprintfrr(name, sizeof(name),
-			   "the host behind one that is evicted: the segment %s, then %s",
+			   "the host behind one that is beaten: the segment %s, then %s",
 			   segment_state_names[at], segment_state_names[to]);
 		check(name, to_peers[0] && !!strstr(to_peers, "65001:4000") == (to == PORT_UP));
 		contest_end();
@@ -2718,10 +2721,10 @@ static void evicted_host_cases(void)
 
 /*
  * zebra came back without a segment. A path on it is better than one of this
- * node on another segment, which nothing but that path holds: it ends in the
- * turn of the first.
+ * node on another segment, which nothing but that path holds: it is beaten in
+ * the turn of the first, and its segment ends when zebra takes the host back.
  */
-static void evicted_segment_case(void)
+static void beaten_segment_case(void)
 {
 	esi_t held;
 
@@ -2731,11 +2734,13 @@ static void evicted_segment_case(void)
 	given("the segment of the host", !!bgp_evpn_es_find(&held));
 	bgp_evpn_mh_zebra_mark_stale();
 	bgp_evpn_mh_zebra_sweep_stale(base);
-	check("a segment that ends when the one before it is swept",
-	      contest_lost("the sweep") && !bgp_evpn_es_find(&held));
+	check("a segment of a host that is beaten when the one before it is swept",
+	      contest_lost("the sweep") && bgp_evpn_es_find(&held));
 	/* swept with its ES-EVI already */
 	segment_set(REMOTE);
 	contest_end();
+	check("a segment that ends when zebra takes its beaten host back",
+	      !bgp_evpn_es_find(&held));
 }
 
 /* A value set while the instance has no L3VNI decides the first import of its add. */
@@ -4263,8 +4268,8 @@ int main(int argc, char **argv)
 	segment_last_host_case();
 	circle_cases();
 	mac_alone_cases();
-	evicted_host_cases();
-	evicted_segment_case();
+	beaten_host_cases();
+	beaten_segment_case();
 	zebra_disconnect();
 	commit_both_cases();
 	commit_cases();

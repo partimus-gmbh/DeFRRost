@@ -1715,12 +1715,16 @@ static struct zserv *bgpd_new(void)
 	return &bgpd;
 }
 
+/* the last MAC or address told was told as a static one */
+static bool told_static;
+
 static const char *told_text(struct stream *s)
 {
 	struct zapi_evpn_name name;
 	struct ipaddr ip;
 	struct zmsghdr hdr;
 	uint32_t ip_len;
+	uint8_t flags;
 	esi_t esi;
 
 	zapi_parse_header(s, &hdr);
@@ -1742,7 +1746,9 @@ static const char *told_text(struct stream *s)
 		stream_forward_getp(s, ip_len);
 		if (hdr.command == ZEBRA_MACIP_DEL)
 			return ip_len ? "no address" : "no MAC";
-		if (CHECK_FLAG(stream_getc(s), ZEBRA_MACIP_TYPE_PROXY_ADVERT))
+		flags = stream_getc(s);
+		told_static = CHECK_FLAG(flags, ZEBRA_MACIP_TYPE_STICKY);
+		if (CHECK_FLAG(flags, ZEBRA_MACIP_TYPE_PROXY_ADVERT))
 			return ip_len ? "proxy for the address" : "proxy";
 		return ip_len ? "address" : "MAC";
 	}
@@ -2446,6 +2452,119 @@ static void br_told_end(void)
 		 "none");
 	UNSET_FLAG(zebra_evpn_es_find(&own)->flags, ZEBRA_EVPNES_READY_FOR_BGP);
 	br_ends();
+}
+
+/* The host's row here is one that an operator made, and bgpd was told so last */
+static void check_static(const char *name)
+{
+	const struct zebra_mac *here = mac();
+
+	result(name, here && CHECK_FLAG(here->flags, ZEBRA_MAC_LOCAL) &&
+			     CHECK_FLAG(here->flags, ZEBRA_MAC_STICKY) && told_static);
+}
+
+/* The hold of a host that no peer has any more is over: it takes no time here */
+static void hold_over(void)
+{
+	while (mac() && event_is_scheduled(mac()->hold_timer))
+		work();
+}
+
+/*
+ * bgpd has a host of the segment from zebra, and a peer says that it has the
+ * MAC, or an address of it, or no more. bgpd hears of each host that this node
+ * gives up, also of one it had by the peer's word alone.
+ */
+static void own_and_peers(void)
+{
+	struct zebra_evpn_es *es = zebra_evpn_es_find(&own);
+	struct zserv *bgpd = bgpd_new();
+	struct ipaddr ip = host(1);
+
+	SET_FLAG(es->flags, ZEBRA_EVPNES_READY_FOR_BGP);
+	SET_FLAG(evpn->flags, ZEVPN_READY_FOR_BGP);
+
+	/* a peer's word about an operator's row, with this row's number, then with a higher one */
+	zebra_evpn_add_update_local_mac(evpn, bond, &addr, 10, true, false, false, mac());
+	check_told(bgpd, "an operator's row on the segment", "MAC", "bond1");
+	check_static("an operator's row on the segment is told as static");
+	sequence = UINT32_MAX;
+	told(6, NULL, ZEBRA_MACIP_TYPE_SYNC_PATH, &own);
+	check_told(bgpd, "a peer has the MAC of an operator's row too", "", "bond1");
+	check_static("an operator's row stays static beside a peer's word");
+	told(6, NULL, ZEBRA_MACIP_TYPE_SYNC_PATH, &own);
+	check_told(bgpd, "a peer has the MAC with a higher number", "", "bond1");
+	check_static("an operator's row stays static with a peer's higher number");
+	zebra_evpn_remote_end_vni(100, 6);
+	check_told(bgpd, "the peer's word on the operator's MAC ends", "", "bond1");
+	check_static("an operator's row stays static when the peer's word ends");
+	zebra_evpn_del_local_mac(evpn, mac(), true);
+	check_told(bgpd, "the operator's row goes", "no MAC", "none");
+
+	/* the operator's row goes while a peer has the MAC: the peer's stays, and is not static */
+	told(6, NULL, ZEBRA_MACIP_TYPE_SYNC_PATH, &own);
+	check_told(bgpd, "a peer has a MAC before the operator writes it", "proxy",
+		   "bond1 static inactive");
+	zebra_evpn_add_update_local_mac(evpn, bond, &addr, 10, true, false, false, mac());
+	check_told(bgpd, "the operator writes the peer's MAC", "MAC", "bond1 static");
+	check_static("the operator's row on a peer's MAC is told as static");
+	zebra_evpn_del_local_mac(evpn, mac(), false);
+	check_told(bgpd, "the operator's row on a peer's MAC goes", "proxy",
+		   "bond1 static inactive");
+	result("the peer's MAC is told without the operator's mark", !told_static);
+	/* with the number it had */
+	sequence--;
+	told(6, NULL, ZEBRA_MACIP_TYPE_SYNC_PATH | ZEBRA_MACIP_TYPE_PROXY_ADVERT, &own);
+	hold_over();
+	check_told(bgpd, "the peer has the MAC no more and proxies for it", "no MAC",
+		   "bond1 static inactive");
+	zebra_evpn_remote_end_vni(100, 6);
+	zebra_evpn_del_local_mac(evpn, mac(), true);
+	check_told(bgpd, "the peer's word on the MAC ends", "no MAC", "none");
+
+	/* a peer's static route changes nothing about a host of the segment */
+	row_told(bond, "learned");
+	check_told(bgpd, "a host on the segment", "MAC", "bond1");
+	told(6, NULL, ZEBRA_MACIP_TYPE_SYNC_PATH | ZEBRA_MACIP_TYPE_STICKY, &own);
+	check_told(bgpd, "a peer of the segment has the MAC as static", "", "bond1");
+	zebra_evpn_remote_end_vni(100, 6);
+	check_told(bgpd, "the peer's static route ends", "", "bond1");
+	told(6, NULL, 0, zero_esi);
+	check_told(bgpd, "the host moves elsewhere", "no MAC", "remote");
+	zebra_evpn_remote_end_vni(100, 6);
+	check_told(bgpd, "the host elsewhere is gone", "", "none");
+
+	/* a host that a peer of the segment has, and that is held when the peer's word ends */
+	told(6, NULL, ZEBRA_MACIP_TYPE_SYNC_PATH, &own);
+	check_told(bgpd, "a peer of the segment has a MAC", "proxy", "bond1 static inactive");
+	zebra_evpn_remote_end_vni(100, 6);
+	hold_over();
+	check_told(bgpd, "the peer's word on a MAC ends, and so does the hold", "no MAC",
+		   "bond1 inactive");
+	zebra_evpn_del_local_mac(evpn, mac(), true);
+	check_told(bgpd, "the kernel ends the row", "no MAC", "none");
+
+	/* the peer's next word is that the host is elsewhere: nobody said before that it went */
+	told(6, NULL, ZEBRA_MACIP_TYPE_SYNC_PATH, &own);
+	check_told(bgpd, "a peer of the segment has the MAC again", "proxy",
+		   "bond1 static inactive");
+	told(6, NULL, 0, zero_esi);
+	check_told(bgpd, "the MAC a peer had on the segment is elsewhere", "no MAC", "remote");
+	zebra_evpn_remote_end_vni(100, 6);
+	check_told(bgpd, "it is gone there", "", "none");
+	told(6, &ip, ZEBRA_MACIP_TYPE_SYNC_PATH, &own);
+	check_told(bgpd, "a peer of the segment has an address", "proxy for the address",
+		   "bond1 static inactive");
+	told(6, &ip, 0, zero_esi);
+	/* bgpd tells of the MAC by itself */
+	check_told(bgpd, "the address a peer had on the segment is elsewhere", "no address",
+		   "bond1 inactive");
+	zebra_evpn_remote_end_vni(100, 6);
+	zebra_evpn_del_local_mac(evpn, mac(), true);
+	check_told(bgpd, "the address is gone there", "no MAC", "none");
+	UNSET_FLAG(evpn->flags, ZEVPN_READY_FOR_BGP);
+	UNSET_FLAG(es->flags, ZEBRA_EVPNES_READY_FOR_BGP);
+	zserv_client_list_del(&zrouter.client_list, bgpd);
 }
 
 static void br_filters(bool on)
@@ -3447,6 +3566,7 @@ static void bridge_rows(void)
 	order_of_rows();
 	br_words();
 	br_told_end();
+	own_and_peers();
 	br_says();
 	br_net_told();
 	br_gateway();
