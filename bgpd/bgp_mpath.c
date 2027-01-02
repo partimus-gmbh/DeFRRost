@@ -593,7 +593,13 @@ void bgp_path_info_mpath_update(struct bgp *bgp, struct bgp_dest *dest,
 		}
 		if (mpath_changed || (bgp_path_info_mpath_count(dest) != old_mpath_count))
 			bgp_path_select_flags_set(new_best, BGP_PATH_MULTIPATH_CHG);
-		if ((mpath_count) != old_mpath_count || old_cum_bw != cum_bw)
+		/*
+		 * Both sides are what a selection records in dest: a single
+		 * path has no cumulative bandwidth there, a change of its own
+		 * one is a change of its attribute.
+		 */
+		if ((mpath_count) != old_mpath_count ||
+		    old_cum_bw != bgp_path_info_mpath_cumbw(dest))
 			bgp_path_select_flags_set(new_best, BGP_PATH_LINK_BW_CHG);
 	}
 }
