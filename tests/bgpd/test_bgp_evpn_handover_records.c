@@ -306,7 +306,7 @@ static void settled(void)
 
 #define PREFERENCE "\"preference\":200"
 
-enum mode { ALL_ACTIVE, SINGLE_ACTIVE, DISABLED };
+enum mode { ALL_ACTIVE, SINGLE_ACTIVE, PORT_ACTIVE, DISABLED };
 
 static struct {
 	/* 3 EVIs, or MANY: VNI 100 and up */
@@ -353,6 +353,7 @@ static void configured(void)
 	static const char *const modes[] = {
 		[ALL_ACTIVE] = "",
 		[SINGLE_ACTIVE] = ",\"mode\":\"single-active\"",
+		[PORT_ACTIVE] = ",\"mode\":\"port-active\"",
 		[DISABLED] = ",\"mode\":\"single-active\",\"admin-state\":\"disable\"",
 	};
 	const size_t room = 4096 + here.evis * 256;
@@ -1177,9 +1178,10 @@ static bool is_kept(unsigned int i, const char *state, uint32_t other)
 
 /*
  * Another node has other numbers for two EVIs, in turn those of each other. Each of two nodes
- * can elect itself for good where the number decides that: both are kept closed.
+ * can elect itself for good where the number decides that: both are kept closed. One node for
+ * the whole port is elected without a number.
  */
-static void numbers_case(const char *name, const char *election, bool by_number)
+static void numbers_case(const char *name, enum mode mode, const char *election, bool by_number)
 {
 	const struct content says[2][2] = {
 		{ { "", 0, 11, false, { 100 } }, { "", 0, 10, false, { 101 } } },
@@ -1188,6 +1190,7 @@ static void numbers_case(const char *name, const char *election, bool by_number)
 	bool right = true;
 
 	start_over();
+	here.mode = mode;
 	here.election = election;
 	configured();
 	for (int i = 0; i < 3; i++)
@@ -1216,6 +1219,7 @@ static void numbers_case(const char *name, const char *election, bool by_number)
 		waits_end();
 	right &= is_kept(1, "open", 0) && kept_closed == by_number && kept_over == by_number;
 	check(name, right);
+	here.mode = SINGLE_ACTIVE;
 	here.election = PREFERENCE;
 	configured();
 }
@@ -1497,10 +1501,16 @@ int main(int argc, char **argv)
 	counter_case();
 	warning_case();
 	waits_long_case();
-	numbers_case("another number for the EVI, by preference", PREFERENCE, false);
-	numbers_case("another number for the EVI, with modulo", "\"algorithm\":\"modulo\"", true);
-	numbers_case("another number for the EVI, with hrw", "\"algorithm\":\"hrw\"", true);
-	numbers_case("another number for the EVI, with a range of them",
+	numbers_case("another number for the EVI, by preference", SINGLE_ACTIVE, PREFERENCE, false);
+	numbers_case("another number for the EVI, with modulo", SINGLE_ACTIVE,
+		     "\"algorithm\":\"modulo\"", true);
+	numbers_case("another number for the EVI, with hrw", SINGLE_ACTIVE,
+		     "\"algorithm\":\"hrw\"", true);
+	numbers_case("another number for the EVI, one node for the port, with modulo", PORT_ACTIVE,
+		     "\"algorithm\":\"modulo\"", false);
+	numbers_case("another number for the EVI, one node for the port, with hrw", PORT_ACTIVE,
+		     "\"algorithm\":\"hrw\"", false);
+	numbers_case("another number for the EVI, with a range of them", SINGLE_ACTIVE,
 		     PREFERENCE ",\"evi-range\":[{\"start\":4000,\"end\":4001}]", true);
 	hosts_case();
 	text_case();

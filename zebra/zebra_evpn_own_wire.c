@@ -141,15 +141,22 @@ static void show_device(const struct zown_dev *dev, void *arg)
 	json_object_array_add(show->list, one);
 }
 
-void zevpn_own_show(const struct zebra_evpn *zevpn, struct vty *vty, struct json_object *json)
+void zevpn_own_walk(const struct zebra_evpn *zevpn,
+		    void (*fn)(const struct zown_dev *dev, void *arg), void *arg)
 {
 	const struct zevpn_facts facts = zevpn_l2_dev_facts(zevpn);
 	const struct zown_place place = zevpn_own_place(&facts);
 	const struct zown_table *table = table_get();
-	struct own_show show = { .vty = vty, .list = json ? json_object_new_array() : NULL };
 
 	if (table)
-		zown_walk(table, &place, show_device, &show);
+		zown_walk(table, &place, fn, arg);
+}
+
+void zevpn_own_show(const struct zebra_evpn *zevpn, struct vty *vty, struct json_object *json)
+{
+	struct own_show show = { .vty = vty, .list = json ? json_object_new_array() : NULL };
+
+	zevpn_own_walk(zevpn, show_device, &show);
 	if (json)
 		json_object_object_add(json, "ownedMacs", show.list);
 }

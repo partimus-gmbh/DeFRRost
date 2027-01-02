@@ -998,8 +998,10 @@ static struct df_finding df_find(const struct bgp_evpn_es_evi *es_evi, struct df
 			evpn_df_modes_differ(m->members, darr_len(m->members), m->own,
 					     df_entry_mode(facts.entry));
 	found.differs = facts.differs;
-	found.by_number = answer.alg == EVPN_DF_ALG_MODULO || answer.alg == EVPN_DF_ALG_HRW ||
-			  (conf && darr_len(conf->ranges));
+	/* one node for the whole port is elected without a number */
+	found.by_number = !answer.port_mode &&
+			  (answer.alg == EVPN_DF_ALG_MODULO || answer.alg == EVPN_DF_ALG_HRW ||
+			   (conf && darr_len(conf->ranges)));
 	if (answer.forwarder != EVPN_DF_NONE && answer.forwarder != m->own)
 		found.other = &m->next_hops[answer.forwarder];
 	if (m->own != EVPN_DF_NONE) {
@@ -2527,7 +2529,7 @@ void bgp_evpn_df_evi_show(struct vty *vty, struct bgp_evpn_es_evi *es_evi, json_
 		else
 			vty_out(vty, " by %s%s", bgp_evpn_df_alg_name(answer.alg, name),
 				lowest && answer.alg == EVPN_DF_ALG_HIGHEST ? ", the lowest" : "");
-		if (!v)
+		if (!v && !answer.port_mode)
 			vty_out(vty, ", without a number of its own it is elected as 0");
 		if (answer.forwarder != EVPN_DF_NONE)
 			vty_out(vty, ", primary %pIA", &m.members[answer.forwarder].originator);

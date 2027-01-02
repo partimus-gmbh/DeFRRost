@@ -1878,6 +1878,22 @@ void zebra_evpn_es_dp_answers(const struct zebra_evpn_es *es, struct zevpn_dp_vl
 	vlans->whole_open = closed && br_if && !filters && any && every;
 }
 
+bool zebra_evpn_es_evi_opens(const struct zebra_evpn_es_evi *es_evi)
+{
+	const struct zebra_evpn_es *es = es_evi->es;
+	const struct interface *br_if = es->zif ? es->zif->brslave_info.br_if : NULL;
+	struct zevpn_dp_vlans vlans;
+
+	if (!br_if || !br_if->info || !es_evi->df_counted || !zebra_evpn_es_dp_closed(es))
+		return false;
+	if (IS_ZEBRA_IF_BRIDGE_VLAN_AWARE((const struct zebra_if *)br_if->info))
+		return es_evi->df_vid && zebra_evpn_es_evi_role(es_evi).forwards &&
+		       zebra_evpn_es_evi_in_place(es_evi, br_if, true);
+	/* one bridge domain, and one EVI */
+	zebra_evpn_es_dp_answers(es, &vlans);
+	return vlans.whole_open && !es_evi->df_vid;
+}
+
 void zebra_evpn_es_bridge_switched(const struct interface *br_if)
 {
 	struct zebra_evpn_es *es;
