@@ -603,6 +603,13 @@ extern int config_from_file(struct vty *vty, FILE *fp, unsigned int *line_num);
  */
 extern int config_text_from_file(struct vty *vty, FILE *fp, unsigned int *line_num, bool *section,
 				 bool *replace);
+/*
+ * Whether line, read from fp in node, ends the read of the file early: "exit"
+ * or "quit" at the top level. fp is then read to its end, and *rest says
+ * whether a line other than a blank one or a comment was behind it: a read
+ * that leaves such a line is not complete.
+ */
+extern bool config_file_read_ends(enum node_type node, const char *line, FILE *fp, bool *rest);
 extern enum node_type node_parent(enum node_type node);
 /*
  * Execute command under the given vty context.

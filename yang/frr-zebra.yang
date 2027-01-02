@@ -2136,7 +2136,8 @@ module frr-zebra {
         leaf label {
           type string;
           description
-            "Optional string label for the address.";
+            "Optional string label for the address, at most 15 bytes:
+             the kernel takes no longer one.";
         }
       }
 
@@ -2168,7 +2169,8 @@ module frr-zebra {
         leaf label {
           type string;
           description
-            "Optional string label for the address.";
+            "Optional string label for the address, at most 15 bytes:
+             the kernel takes no longer one.";
         }
       }
 

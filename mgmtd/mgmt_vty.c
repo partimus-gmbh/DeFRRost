@@ -32,13 +32,14 @@
 
 DEFPY(show_mgmt_be_adapter,
       show_mgmt_be_adapter_cmd,
-      "show mgmt backend-adapter all",
+      "show mgmt backend-adapter all [json$json]",
       SHOW_STR
       MGMTD_STR
       MGMTD_BE_ADAPTER_STR
-      "Display all Backend Adapters\n")
+      "Display all Backend Adapters\n"
+      JSON_STR)
 {
-	mgmt_be_adapter_status_write(vty);
+	mgmt_be_adapter_status_write(vty, !!json);
 
 	return CMD_SUCCESS;
 }

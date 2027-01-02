@@ -90,6 +90,10 @@ SHOW = "show running-config"
 # Seconds a daemon has for one reply or for ending a session.
 TIMEOUT = 60
 
+# The code of a step whose session ends right after its line was sent,
+# without its reply (serve()).
+LOST = "lost"
+
 # The changes of the configuration a row holds, in their order in time.
 CHANGES = [
     ("setup_delta", "configuration change during the setup"),
@@ -151,6 +155,14 @@ class Session:
         self.sock.sendall(line.encode("latin-1") + b"\0")
         return read_reply(self.sock.recv)
 
+    def abandon(self, line):
+        """Send one command line and close the socket at once, without its
+        reply: the client is lost while the daemon works on the command."""
+        try:
+            self.sock.sendall(line.encode("latin-1") + b"\0")
+        finally:
+            self.sock.close()
+
     def close(self):
         """End the session and return when the daemon has ended it too. The
         daemon reads the end of the input, leaves the configuration mode
@@ -178,7 +190,9 @@ def serve(steps):
     opened at its first step, and a step with a code ends the run when
     the daemon returns another one (its reply is the last one returned).
     A step whose line is None ends its session (Session.close()) and has
-    None as its reply. The sessions still open end with the run."""
+    None as its reply. A step whose code is LOST sends its line and closes
+    its session without the reply (Session.abandon()), its reply is None.
+    The sessions still open end with the run."""
     sessions = {}
     replies = []
     try:
@@ -190,6 +204,10 @@ def serve(steps):
                 continue
             if name not in sessions:
                 sessions[name] = Session.connect(daemon)
+            if len(step) > 3 and step[3] == LOST:
+                sessions.pop(name).abandon(line)
+                replies.append(None)
+                continue
             reply = sessions[name].run(line)
             replies.append([text(reply.output), reply.code])
             if len(step) > 3 and reply.code != step[3]:

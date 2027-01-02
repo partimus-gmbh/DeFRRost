@@ -963,6 +963,14 @@ static ssize_t netlink_address_msg_encoder(struct zebra_dplane_ctx *ctx,
 			if (!nl_attr_put(&req->n, buflen, IFA_BROADCAST, &broad,
 					 bytelen))
 				return 0;
+		} else {
+			/*
+			 * Linux matches the prefix length of a delete only
+			 * with IFA_ADDRESS: without it, the first address with
+			 * the same local one goes, whatever its length.
+			 */
+			if (!nl_attr_put(&req->n, buflen, IFA_ADDRESS, &p->u.prefix, bytelen))
+				return 0;
 		}
 	}
 

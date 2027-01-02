@@ -141,6 +141,14 @@ Standard Commands
 
 .. clicmd:: interface IFNAME
 
+   Configure an interface. ``no interface IFNAME`` removes everything
+   configured for the interface, in every daemon, as if each of its
+   commands were removed on its own: an address FRR configured leaves the
+   kernel, a setting returns to its default. An interface the kernel has
+   stays and keeps working without that configuration, and FRR forgets it
+   when it leaves the kernel. An interface the kernel does not have is
+   removed. Configuration a daemon keeps outside of the YANG model (the
+   interface commands of ospfd, ospf6d, babeld, nhrpd and pbrd) stays.
 
 .. clicmd:: interface IFNAME vrf VRF
 
@@ -176,6 +184,25 @@ Standard Commands
    always a single (/32) address. ``peer-addr/prefix`` can be an arbitrary subnet
    behind the other end of the link (or even on the link in Point-to-Multipoint
    setups), though generally /32s are used.
+
+Both IPv4 forms take ``label LINE``, the label of the address in the kernel,
+at most 15 bytes: a longer one is refused at its commit. The kernel keeps
+the label of an address for its life: adding, changing or removing the label
+of an address the interface has takes the address out of the kernel and puts
+it in again with the new label. That is as disruptive as removing the address
+and adding it again by hand:
+
+- Clients and routing protocols see the address go and come back, and the
+  connected route of its subnet is withdrawn and installed again when no
+  other address of the subnet stays meanwhile.
+- On the primary address of a subnet, the configured secondaries of the
+  subnet go out before it and come in again after it: Linux takes them out
+  with their primary unless ``promote_secondaries`` is set. An address of
+  the subnet that another program put on the interface is not put back: it
+  is lost with the primary unless ``promote_secondaries`` is set.
+- When the kernel refuses to put the address in again, for a reason other
+  than the label's length, the address stays configured and is not
+  installed, as after any address install that fails.
 
 
 .. clicmd:: description DESCRIPTION ...
@@ -561,6 +588,12 @@ Some commands in relationship to VRF:
    *Zebra* does not create Linux VRF.
    The network administrator can however decide to provision this command in
    configuration file to provide more clarity about the intended configuration.
+
+   ``no vrf VRF`` removes everything configured for the VRF and for the
+   interface of the same name, as if each command were removed on its own. A
+   VRF the kernel has stays, and so does the default VRF: ``no vrf default``
+   removes what is configured for the default VRF, such as
+   ``ip nht resolve-via-default``.
 
 .. clicmd:: show vrf [json]
 

@@ -869,26 +869,16 @@ int routing_control_plane_protocols_staticd_create(struct nb_cb_create_args *arg
 	return NB_OK;
 }
 
+/*
+ * The routes and SIDs of the entry are gone by now: the northbound layer
+ * calls their own destroy callbacks first (lib/routing_nb.c).
+ */
 int routing_control_plane_protocols_staticd_destroy(
 	struct nb_cb_destroy_args *args)
 {
 	struct static_vrf *svrf;
-	struct route_table *stable;
-	struct route_node *rn;
-	afi_t afi;
-	safi_t safi;
 
 	svrf = nb_running_unset_entry(args->dnode);
-
-	FOREACH_AFI_SAFI (afi, safi) {
-		stable = svrf->stable[afi][safi];
-		if (!stable)
-			continue;
-
-		for (rn = route_top(stable); rn; rn = srcdest_route_next(rn))
-			static_del_route(rn);
-	}
-
 	static_vrf_free(svrf);
 
 	return NB_OK;

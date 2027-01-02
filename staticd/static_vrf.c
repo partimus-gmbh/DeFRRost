@@ -160,10 +160,8 @@ struct route_table *static_vrf_static_table(afi_t afi, safi_t safi,
 
 void static_vrf_init(void)
 {
-	vrf_init(static_vrf_new, static_vrf_enable, static_vrf_disable,
-		 static_vrf_delete);
-
-	vrf_cmd_init(NULL);
+	/* the VRFs come from mgmtd alone: no `vrf` command (lib/mgmt_be_client.h) */
+	vrf_init(static_vrf_new, static_vrf_enable, static_vrf_disable, static_vrf_delete);
 }
 
 void static_vrf_terminate(void)

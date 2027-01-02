@@ -1,0 +1,39 @@
+== without a client of mgmtd, nothing is owned
+   not owned /frr-test-owned:owned/item[name='a']/v
+
+== the vty: an entry of the list is refused, the rest is applied
+> configure terminal
+   CMD_SUCCESS
+   running {}
+> test-item a
+% /frr-test-owned:owned/item[name='a']/v is configured through mgmtd, not in this daemon
+   CMD_WARNING_CONFIG_FAILED
+   running {}
+> test-owned-string beside
+   CMD_SUCCESS
+   running {"frr-test-owned:owned":{"s":"beside"}}
+> test-free-string free
+   CMD_SUCCESS
+   running {"frr-test-owned:owned":{"s":"beside"},"frr-test-owned:free":{"s":"free"}}
+
+== the daemon's northbound clients: gRPC is refused, the daemon is not
+> gRPC commits: /frr-test-owned:owned/item[name='b']/v = 2
+   NB_ERR_VALIDATION: /frr-test-owned:owned/item[name='b'] is configured through mgmtd, not in this daemon
+   running {"frr-test-owned:owned":{"s":"beside"},"frr-test-owned:free":{"s":"free"}}
+> gRPC commits: /frr-test-owned:free/s = grpc
+   NB_OK
+   running {"frr-test-owned:owned":{"s":"beside"},"frr-test-owned:free":{"s":"grpc"}}
+> the daemon commits: /frr-test-owned:owned/item[name='c']/v = 3
+   NB_OK
+   running {"frr-test-owned:owned":{"s":"beside","item":[{"name":"c","v":3}]},"frr-test-owned:free":{"s":"grpc"}}
+
+== the paths the client owns
+   owned /frr-test-owned:owned/item
+   owned /frr-test-owned:owned/item[name='a']
+   owned /frr-test-owned:owned/item[name='a]b']/v
+   owned /frr-test-owned:owned/item[name="x'y"]/name
+   not owned /frr-test-owned:owned
+   not owned /frr-test-owned:owned/s
+   not owned /frr-test-owned:owned/items
+   not owned /frr-test-owned:free/s
+end.

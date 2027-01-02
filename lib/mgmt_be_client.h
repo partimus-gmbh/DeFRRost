@@ -76,26 +76,24 @@ struct mgmt_be_client_cbs {
 	/* the initial configuration is applied, see struct mgmt_msg_cfg_init_done */
 	void (*config_init_done)(struct mgmt_be_client *client, uintptr_t usr_data);
 	/*
-	 * Opt in: as long as this process has applied no configuration from
-	 * mgmtd, ask mgmtd for nothing but the full configuration until it is
-	 * applied (struct mgmt_msg_subscribe, fresh). A client that applied
-	 * something keeps the old order on a reconnect: its full configuration
-	 * is merged into what it holds and cannot carry a delete, so it must
-	 * not miss a commit.
+	 * Opt in: the process waits for its first configuration from mgmtd
+	 * (mgmt_be_client_config_awaited()): the commands of a load for it and
+	 * the read of its own file wait until it is applied.
 	 */
 	bool config_first;
 	/*
-	 * The subtrees of config_xpaths that are mgmtd's alone, the policy
-	 * roots (mgmt_be_policy_replace_roots()), are replaced instead: on
-	 * every connection the client asks for the full configuration first,
-	 * also when it holds some, and the first configuration of the
-	 * connection replaces what it holds there in one transaction. What
-	 * mgmtd deleted while the connection was down is deleted here, and a
-	 * configuration without any of them, which mgmtd sends as no
-	 * transaction at all, deletes them all in a transaction of the
-	 * client's own. The other config_xpaths are merged as before, and
-	 * whatever else running holds stays. A replacement that does not
-	 * complete is repeated on the next connection.
+	 * mgmtd's alone: on every connection a client with config_xpaths asks
+	 * for its full configuration first (struct mgmt_msg_subscribe, fresh),
+	 * and the first configuration of the connection replaces what it holds
+	 * there in one transaction. The client drops for each path the
+	 * outermost list on it, else the path itself, so a list entry mgmtd
+	 * sent as an ancestor of a path goes as well when mgmtd no longer has
+	 * it. What mgmtd deleted while the connection was down is deleted
+	 * here, and a configuration without any of it, which mgmtd sends as no
+	 * transaction at all, deletes it all in a transaction of the client's
+	 * own. A replacement that does not complete is repeated on the next
+	 * connection. The process's own frontends (its vty and file, gRPC,
+	 * sysrepo, PCEP) are refused there (mgmt_be_client_owns_xpath()).
 	 */
 	const char *const *config_xpaths;
 	uint nconfig_xpaths;
@@ -188,6 +186,15 @@ extern void mgmt_be_client_destroy(struct mgmt_be_client *client);
  * mgmtd is open.
  */
 extern bool mgmt_be_client_config_awaited(bool *connected);
+
+/*
+ * xpath, a data path, is mgmtd's in this process: at or below where the
+ * client of the process takes its configuration from mgmtd (config_xpaths,
+ * with the lists on them). The process's own frontends refuse a change
+ * there: the next first configuration from mgmtd would replace it, and
+ * until then it would stand beside mgmtd's. False without a client.
+ */
+extern bool mgmt_be_client_owns_xpath(const char *xpath);
 
 /* The first configuration arrived (mgmt_be_client_config_awaited()). */
 DECLARE_HOOK(mgmt_be_client_config_arrived, (), ());

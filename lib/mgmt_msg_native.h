@@ -655,9 +655,9 @@ struct mgmt_msg_commit_reply {
  * @noper: Number of oper-state paths that follow config.
  * @nnotif: Number of notif paths that follow oper.
  * @nrpc: Number of rpc paths that follow notif.
- * @fresh: The client asks for its full configuration first: it holds no
- *	   configuration from mgmtd and asked for this order (see
- *	   mgmt_be_client_cbs.config_first). Until mgmtd has sent it struct
+ * @fresh: The client asks for its full configuration first, which replaces
+ *	   what it holds under its config paths (see
+ *	   mgmt_be_client_cbs.config_xpaths). Until mgmtd has sent it struct
  *	   mgmt_msg_cfg_init_done, mgmtd applies no other commit to it: in a
  *	   commit (validate-only included) that changes a path of the client
  *	   and leaves it a configuration, the client validates the full
@@ -670,6 +670,11 @@ struct mgmt_msg_commit_reply {
  *	   configuration, also while mgmtd holds that back
  *	   (mgmtd/mgmt_startup.h). Every client of lib that takes
  *	   configuration sets it (lib/mgmt_be_client.c).
+ * @holds_config: With @fresh: the client holds configuration under its
+ *	   config paths, from before a loss of mgmtd. mgmtd sends it its
+ *	   first configuration only from a running datastore that holds a
+ *	   whole startup configuration (mgmtd/mgmt_startup.h): until then it
+ *	   keeps what it holds and validates commits as above.
  * @nmodules: Number of YANG module names that end the strings: the modules
  *	      the client has implemented. mgmtd sends the client the change of
  *	      a configuration node only when the client has the module of the
@@ -690,7 +695,7 @@ struct mgmt_msg_subscribe {
 	uint16_t nnotify; /* notif path count */
 	uint16_t nrpc;	  /* rpc path count */
 	uint8_t fresh;
-	uint8_t resv1;
+	uint8_t holds_config;
 	uint16_t nmodules; /* module name count */
 	uint8_t resv2[4];
 

@@ -248,6 +248,20 @@ struct vty {
 	 * refused commit and leaving the mode release them (mgmtd).
 	 */
 	bool mgmt_config_locked;
+	/*
+	 * The session is a load of a file: it entered the configuration mode
+	 * with file-lock, until it leaves it. failed: a command of the load
+	 * failed, a commit of it included. declared: its loader declared it
+	 * the complete configuration, all of it applied (XFRR_load_complete,
+	 * mgmtd), which is taken once per load. complete: the last command
+	 * was that declaration. after_complete: the command that runs comes
+	 * right after it, only the end of the session may (vty_command()).
+	 */
+	bool mgmt_load;
+	bool mgmt_load_failed;
+	bool mgmt_load_declared;
+	bool mgmt_load_complete;
+	bool mgmt_load_after_complete;
 	/* The YANG section of a configuration file as vtysh sends it (mgmtd). */
 	char *mgmt_yang_section;
 	size_t mgmt_yang_section_len;
@@ -428,7 +442,7 @@ extern FILE *vty_open_config(const char *config_file, char *config_default_dir);
 extern bool vty_read_config(struct nb_config *config, const char *config_file,
 			    char *config_default_dir);
 extern void vty_read_file(struct nb_config *config, FILE *confp);
-extern void vty_read_file_finish(struct vty *vty, struct nb_config *config);
+extern bool vty_read_file_finish(struct vty *vty, struct nb_config *config);
 extern void vty_time_print(struct vty *vty, int cr);
 extern void vty_serv_start(const char *addr, unsigned short port, const char *path);
 extern void vty_serv_stop(void);

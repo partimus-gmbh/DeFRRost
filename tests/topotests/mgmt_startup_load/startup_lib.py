@@ -9,9 +9,12 @@ mgmtd sends a backend that connects its first configuration only once its
 startup configuration is complete: its own files are read and, when
 /etc/frr/frr.conf exists, a load of a configuration file has ended (vtysh
 -b or -f), at the latest 60 s after mgmtd's start.
-`show mgmt backend-adapter all` tells the state (Startup-Config) and for
-each backend whether its first configuration is held (Initial-Config). A
-backend tells by `mgmt backend test apply-state` whether it is connected
+`show mgmt backend-adapter all` tells the state (Startup-Config), whether
+running holds a whole startup configuration (Running-Config), and for each
+backend whether it holds configuration (Holds-Config) and whether its first
+configuration is held, not in sync or sent (Initial-Config). A backend that
+holds configuration gets its first configuration only once running is
+whole: a load of a file that was applied. A backend tells by `mgmt backend test apply-state` whether it is connected
 and has its first configuration (initialConfig).
 
 r1 runs mgmtd, zebra and staticd. r1/frr.conf and r1/mgmtd.conf hold the
@@ -37,7 +40,11 @@ OWN_FILES = "complete: mgmtd's configuration files are read"
 TIMED_OUT = "complete: no configuration load ended within %d s" % BOUND
 WAITING = "waiting for a load of %s" % FRR_CONF
 
-# the roots a backend replaces on the first configuration of a connection
+NOT_IN_SYNC = "not in sync"
+WHOLE = "whole"
+NOT_WHOLE = "not whole"
+
+# the roots of zebra and staticd the callbacks are looked for in
 ROOTS = ("frr-defaults:defaults", "frr-filter:lib", "frr-route-map:lib")
 
 
@@ -51,8 +58,14 @@ def startup_config(router):
     return found.group(1) if found else None
 
 
-def initial_configs(router):
-    "{backend name: its Initial-Config line} of mgmtd's backend adapters."
+def running_config(router):
+    "mgmtd's Running-Config line, None without one."
+    found = re.search(r"^\s*Running-Config:\s*(.*?)\s*$", adapters_text(router), re.M)
+    return found.group(1) if found else None
+
+
+def adapter_lines(router, field):
+    "{backend name: its line field} of mgmtd's backend adapters."
     got = {}
     name = None
     for line in adapters_text(router).splitlines():
@@ -62,9 +75,53 @@ def initial_configs(router):
         key, value = words[0].strip(), words[1].strip()
         if key == "Client":
             name = value
-        elif key == "Initial-Config" and name:
+        elif key == field and name:
             got[name] = value
     return got
+
+
+def initial_configs(router):
+    "{backend name: its Initial-Config line} of mgmtd's backend adapters."
+    return adapter_lines(router, "Initial-Config")
+
+
+def adapters_json(router):
+    "`show mgmt backend-adapter all json`, parsed."
+    out = router.vtysh_cmd("show mgmt backend-adapter all json")
+    try:
+        return json.loads(out)
+    except ValueError as error:
+        raise AssertionError("no JSON from mgmtd (%s):\n%s" % (error, out))
+
+
+def not_in_sync_ok(router, daemons=BACKENDS):
+    """Every daemon of daemons is connected, holds configuration, and mgmtd
+    keeps its first configuration from it: running is not whole."""
+    wait_connected(router, daemons)
+    states = initial_configs(router)
+    holds = adapter_lines(router, "Holds-Config")
+    wrong = {
+        d: (states.get(d), holds.get(d))
+        for d in daemons
+        if states.get(d) != NOT_IN_SYNC or holds.get(d) != "yes"
+    }
+    assert not wrong, "mgmtd does not show these as not in sync: %s\n%s" % (
+        wrong,
+        adapters_text(router),
+    )
+    state = running_config(router)
+    assert state and state.startswith(NOT_WHOLE), state
+    got = [d for d in daemons if apply_state(router, d).get("initialConfig")]
+    assert not got, "%s got a first configuration on this connection" % got
+
+
+def in_sync_ok(router, daemons=BACKENDS):
+    "Every daemon of daemons has its first configuration and running is whole."
+    wait_first_config(router, daemons)
+    states = initial_configs(router)
+    wrong = {d: states.get(d) for d in daemons if states.get(d) != "sent"}
+    assert not wrong, "mgmtd shows these not sent: %s" % wrong
+    assert running_config(router) == WHOLE, adapters_text(router)
 
 
 def wait_connected(router, daemons):

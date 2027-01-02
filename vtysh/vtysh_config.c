@@ -770,9 +770,10 @@ void vtysh_config_scope(const char *daemon)
 	yang_section_owner = !daemon || !strcmp(daemon, "mgmtd");
 }
 
-/* Read up configuration file from file_name. replace_section: the YANG
- * section replaces the model-driven configuration even when its divider
- * does not ask for that (startup).
+/* Read up configuration file from file_name. replace_section: the startup
+ * load (vtysh -b). Its YANG section replaces the model-driven configuration
+ * even when its divider does not ask for that, and the file is the complete
+ * configuration: once all of it applied, the load says so to mgmtd.
  */
 static int vtysh_read_file(FILE *confp, bool dry_run, const char *path, bool replace_section)
 {
@@ -833,6 +834,16 @@ static int vtysh_read_file(FILE *confp, bool dry_run, const char *path, bool rep
 		if (ret != CMD_SUCCESS)
 			saved_ret = ret;
 	}
+
+	/*
+	 * Only this word makes mgmtd's running whole (mgmtd/mgmt_startup.h): a
+	 * file vtysh failed on, also on its own side (a line it does not know,
+	 * a read error, a read that stopped early), never sends it. Under the
+	 * lock of the load, right before "end": mgmtd takes it only from the
+	 * command before the end of the session.
+	 */
+	if (!dry_run && replace_section && yang_section_owner && saved_ret == CMD_SUCCESS)
+		saved_ret = vtysh_load_complete();
 
 	vtysh_execute_no_pager("end");
 	vtysh_execute_no_pager("disable");

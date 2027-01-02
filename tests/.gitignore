@@ -75,6 +75,7 @@ frr_northbound*
 /lib/northbound/test_oper_data
 /lib/northbound/test_config_diff
 /lib/northbound/test_cli_apply
+/lib/northbound/test_owned_paths
 /lib/northbound/test_config_writers
 /lib/northbound/test_finish_object
 /lib/northbound/test_validate_on

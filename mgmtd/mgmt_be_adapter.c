@@ -11,6 +11,7 @@
 #include "darr.h"
 #include "frrevent.h"
 #include "frrstr.h"
+#include "json.h"
 #include "sockopt.h"
 #include "network.h"
 #include "libfrr.h"
@@ -578,9 +579,11 @@ static void be_adapter_handle_subscribe(struct mgmt_msg_subscribe *msg, size_t m
 	 * (txn_cfg_be_client_connect()), so it is never pending.
 	 */
 	adapter->cfg_pending = msg->fresh && id != MGMTD_BE_CLIENT_ID_MGMTD;
+	adapter->holds_config = adapter->cfg_pending && msg->holds_config;
 
-	_dbg("\"%s\" backend has client id: %u%s", adapter->name, id,
-	     adapter->cfg_pending ? ", full configuration first" : "");
+	_dbg("\"%s\" backend has client id: %u%s%s", adapter->name, id,
+	     adapter->cfg_pending ? ", full configuration first" : "",
+	     adapter->holds_config ? ", holds configuration" : "");
 
 	/* schedule INIT sequence now that it is registered */
 	be_adapter_sched_init_event(adapter);
@@ -716,18 +719,40 @@ static void be_adapter_process_msg(uint8_t version, uint8_t *data, size_t msg_le
 /* Backend VTY support */
 /* =================== */
 
-void mgmt_be_adapter_status_write(struct vty *vty)
+void mgmt_be_adapter_status_write(struct vty *vty, bool uj)
 {
 	struct mgmt_be_client_adapter *adapter;
+	struct json_object *json, *jstartup, *jadapters, *jadapter;
 	uint count = 0;
 
+	if (uj) {
+		json = json_object_new_object();
+		jstartup = json_object_new_object();
+		mgmt_startup_status_write(vty, jstartup);
+		json_object_object_add(json, "startupConfig", jstartup);
+		jadapters = json_object_new_array();
+		LIST_FOREACH (adapter, &be_adapters, link) {
+			jadapter = json_object_new_object();
+			json_object_string_add(jadapter, "name", adapter->name);
+			json_object_int_add(jadapter, "clientId", adapter->id);
+			json_object_string_add(jadapter, "initialConfig",
+					       be_adapter_init_state(adapter));
+			json_object_boolean_add(jadapter, "holdsConfig", adapter->holds_config);
+			json_object_array_add(jadapters, jadapter);
+		}
+		json_object_object_add(json, "adapters", jadapters);
+		vty_json(vty, json);
+		return;
+	}
+
 	vty_out(vty, "MGMTD Backend Adapters\n");
-	mgmt_startup_status_write(vty);
+	mgmt_startup_status_write(vty, NULL);
 
 	LIST_FOREACH (adapter, &be_adapters, link) {
 		vty_out(vty, "  Client: \t\t\t%s\n", adapter->name);
 		vty_out(vty, "    Conn-FD: \t\t\t%d\n", adapter->conn->fd);
 		vty_out(vty, "    Client-Id: \t\t\t%d\n", adapter->id);
+		vty_out(vty, "    Holds-Config: \t\t%s\n", adapter->holds_config ? "yes" : "no");
 		vty_out(vty, "    Initial-Config: \t\t%s\n", be_adapter_init_state(adapter));
 		vty_out(vty, "    Msg-Recvd: \t\t\t%" PRIu64 "\n", adapter->conn->mstate.nrxm);
 		vty_out(vty, "    Bytes-Recvd: \t\t%" PRIu64 "\n", adapter->conn->mstate.nrxb);
@@ -908,8 +933,10 @@ uint64_t mgmt_be_cfg_pending_clients(void)
 /*
  * Schedule the initialization of the BE client connection: its first
  * configuration, read from running. Not before mgmtd's startup configuration
- * is complete (mgmt_startup.h): until then the adapter is held, and
- * mgmt_be_adapter_startup_complete() schedules it.
+ * is complete (mgmt_startup.h): until then the adapter is held. Not for an
+ * adapter that holds configuration before running is whole: running would
+ * replace what it holds with less, so it is not in sync and keeps it. In
+ * both cases mgmt_be_adapter_startup_release() schedules it later.
  */
 static void be_adapter_sched_init_event(struct mgmt_be_client_adapter *adapter)
 {
@@ -920,16 +947,27 @@ static void be_adapter_sched_init_event(struct mgmt_be_client_adapter *adapter)
 		return;
 	}
 	adapter->cfg_held = false;
+	if (adapter->holds_config && !mgmt_startup_running_whole()) {
+		if (!adapter->cfg_unsynced)
+			zlog_notice("backend %s holds configuration and running is not whole: not in sync, it keeps its configuration until a load is applied",
+				    adapter->name);
+		adapter->cfg_unsynced = true;
+		return;
+	}
+	if (adapter->cfg_unsynced)
+		zlog_notice("backend %s gets running, which is whole, in place of what it holds",
+			    adapter->name);
+	adapter->cfg_unsynced = false;
 	event_add_timer_msec(mgmt_loop, be_adapter_conn_init, adapter,
 			     MGMTD_BE_CONN_INIT_DELAY_MSEC, &adapter->conn_init_ev);
 }
 
-void mgmt_be_adapter_startup_complete(void)
+void mgmt_be_adapter_startup_release(void)
 {
 	struct mgmt_be_client_adapter *adapter;
 
 	LIST_FOREACH (adapter, &be_adapters, link)
-		if (adapter->cfg_held)
+		if (adapter->cfg_held || adapter->cfg_unsynced)
 			be_adapter_sched_init_event(adapter);
 }
 
@@ -942,6 +980,8 @@ static const char *be_adapter_init_state(const struct mgmt_be_client_adapter *ad
 		return "none";
 	if (adapter->cfg_held)
 		return "held";
+	if (adapter->cfg_unsynced)
+		return "not in sync";
 	return adapter->cfg_init_sent ? "sent" : "sending";
 }
 

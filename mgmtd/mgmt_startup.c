@@ -11,6 +11,7 @@
 #include <sys/stat.h>
 
 #include "frrevent.h"
+#include "json.h"
 #include "libfrr.h"
 #include "monotime.h"
 #include "printfrr.h"
@@ -45,6 +46,12 @@ static struct {
 	const struct vty *load;
 	/* a load ended before mgmtd had read its files */
 	bool load_ended;
+	/*
+	 * A complete configuration was applied: mgmtd's own files, read and
+	 * committed as a whole, with no integrated file, or a load its loader
+	 * declared complete. Apart from the state: it may come after the bound.
+	 */
+	bool whole;
 	struct timeval started;
 	struct event *t_bound;
 } startup;
@@ -69,6 +76,19 @@ static const char *startup_cause_str(enum startup_cause cause)
 	return "";
 }
 
+static const char *startup_state_str(void)
+{
+	switch (startup.state) {
+	case STARTUP_FILES:
+		return "files";
+	case STARTUP_LOAD:
+		return "load";
+	case STARTUP_COMPLETE:
+		break;
+	}
+	return "complete";
+}
+
 static void startup_complete(enum startup_cause cause)
 {
 	if (startup.state == STARTUP_COMPLETE)
@@ -79,12 +99,28 @@ static void startup_complete(enum startup_cause cause)
 	if (cause == CAUSE_TERMINATE)
 		return;
 	if (cause == CAUSE_NO_FILES || cause == CAUSE_NO_LOAD)
-		zlog_warn("startup configuration: %s, the backends get the configuration mgmtd holds",
+		zlog_warn("startup configuration: %s, the backends that hold nothing get the configuration mgmtd holds",
 			  startup_cause_str(cause));
 	else
 		zlog_notice("startup configuration complete: %s, the backends get their configuration",
 			    startup_cause_str(cause));
-	mgmt_be_adapter_startup_complete();
+	if (!mgmt_startup_running_whole())
+		zlog_warn(
+			"startup configuration: running is not whole, the backends that hold configuration keep it until a complete load is applied");
+	mgmt_be_adapter_startup_release();
+}
+
+/* A complete configuration was applied, see startup.whole. */
+static void startup_whole(const char *why)
+{
+	bool was_whole = mgmt_startup_running_whole();
+
+	startup.whole = true;
+	if (was_whole || !mgmt_startup_running_whole())
+		return;
+	zlog_notice("startup configuration: %s, running is whole, the backends that hold configuration get theirs",
+		    why);
+	mgmt_be_adapter_startup_release();
 }
 
 static void startup_bound(struct event *event)
@@ -100,7 +136,15 @@ void mgmt_startup_init(struct event_loop *loop)
 	/* the file vtysh -b loads (vtysh/vtysh_main.c, frr_config) */
 	snprintfrr(startup.integrated, sizeof(startup.integrated), "%s%s%s%s", frr_sysconfdir,
 		   pathspace ? pathspace : "", pathspace ? "/" : "", INTEGRATE_DEFAULT_CONFIG);
-	startup.await_load = stat(startup.integrated, &st) == 0;
+	/* only a stat() that proves the file absent is its absence */
+	startup.await_load = true;
+	if (stat(startup.integrated, &st)) {
+		if (errno == ENOENT || errno == ENOTDIR)
+			startup.await_load = false;
+		else
+			zlog_warn("startup configuration: cannot tell whether %s exists (%s), running is whole only by a complete load of it",
+				  startup.integrated, safe_strerror(errno));
+	}
 	startup.state = STARTUP_FILES;
 	monotime(&startup.started);
 	event_add_timer(loop, startup_bound, NULL, MGMTD_STARTUP_WAIT_SEC, &startup.t_bound);
@@ -111,11 +155,19 @@ void mgmt_startup_terminate(void)
 	startup_complete(CAUSE_TERMINATE);
 }
 
-void mgmt_startup_files_read(void)
+void mgmt_startup_files_read(bool complete)
 {
-	if (startup.state != STARTUP_FILES)
+	if (!complete)
+		zlog_warn(
+			"startup configuration: mgmtd's configuration files were not all read and committed, they do not make running whole");
+	if (startup.state != STARTUP_FILES) {
+		/* late, after the bound: a complete read is no less complete */
+		if (!startup.await_load && complete)
+			startup_whole("mgmtd's configuration files are read");
 		return;
+	}
 	if (!startup.await_load) {
+		startup.whole = startup.whole || complete;
 		startup_complete(CAUSE_FILES);
 		return;
 	}
@@ -134,15 +186,20 @@ void mgmt_startup_load_begin(struct vty *vty)
 		startup.load = vty;
 }
 
-void mgmt_startup_load_end(struct vty *vty)
+void mgmt_startup_load_end(struct vty *vty, bool complete)
 {
-	if (!startup.load || startup.load != vty)
-		return;
-	startup.load = NULL;
-	if (startup.state == STARTUP_LOAD)
-		startup_complete(CAUSE_LOAD);
-	else
+	/* the gate first: while it is closed, its end releases everybody */
+	if (startup.load && startup.load == vty) {
+		startup.load = NULL;
+		if (startup.state == STARTUP_LOAD) {
+			startup.whole = startup.whole || complete;
+			startup_complete(CAUSE_LOAD);
+			return;
+		}
 		startup.load_ended = true;
+	}
+	if (complete)
+		startup_whole("a complete configuration was loaded");
 }
 
 bool mgmt_startup_complete(void)
@@ -150,7 +207,14 @@ bool mgmt_startup_complete(void)
 	return startup.state == STARTUP_COMPLETE;
 }
 
-void mgmt_startup_status_write(struct vty *vty)
+bool mgmt_startup_running_whole(void)
+{
+	if (startup.state != STARTUP_COMPLETE || startup.cause == CAUSE_TERMINATE)
+		return false;
+	return startup.whole;
+}
+
+void mgmt_startup_status_write(struct vty *vty, struct json_object *json)
 {
 	struct timeval now;
 	long left;
@@ -159,6 +223,18 @@ void mgmt_startup_status_write(struct vty *vty)
 	left = MGMTD_STARTUP_WAIT_SEC - (now.tv_sec - startup.started.tv_sec);
 	if (left < 0)
 		left = 0;
+
+	if (json) {
+		json_object_string_add(json, "state", startup_state_str());
+		if (startup.state == STARTUP_COMPLETE)
+			json_object_string_add(json, "cause", startup_cause_str(startup.cause));
+		else
+			json_object_int_add(json, "secondsLeft", left);
+		if (startup.await_load)
+			json_object_string_add(json, "integratedFile", startup.integrated);
+		json_object_boolean_add(json, "runningWhole", mgmt_startup_running_whole());
+		return;
+	}
 
 	switch (startup.state) {
 	case STARTUP_FILES:
@@ -175,4 +251,9 @@ void mgmt_startup_status_write(struct vty *vty)
 			startup_cause_str(startup.cause));
 		break;
 	}
+	if (mgmt_startup_running_whole())
+		vty_out(vty, "  Running-Config: \t\twhole\n");
+	else
+		vty_out(vty,
+			"  Running-Config: \t\tnot whole: backends that hold configuration keep it until a complete load is applied\n");
 }
