@@ -277,8 +277,9 @@ int remote_neigh_count(struct zebra_mac *zmac);
 bool zebra_evpn_neigh_frozen(const struct zebra_neigh *n);
 
 /*
- * Whether the MAC is a peer's static one has changed: the rows of its remote
- * neighbors follow from that, see zebra_evpn_rcv_neigh_bound().
+ * Whether the MAC is a peer's static one has changed, or whether a port here has
+ * it: the rows of its remote neighbors follow from both, see
+ * zebra_evpn_rcv_neigh_bound() and zneigh_wish().
  */
 void zebra_evpn_neigh_of_mac_changed(const struct zebra_mac *mac);
 

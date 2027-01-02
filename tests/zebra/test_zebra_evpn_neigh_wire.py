@@ -142,6 +142,22 @@ for family in ("IPv4", "IPv6"):
         "the route ends",
         "nothing is left",
         *(
+            "a host here, a peer's static route: " + form
+            for form in (
+                "the MAC and the address, written",
+                "the MAC and the address, at once",
+                "the address alone, at once",
+                "the address alone, and static no longer, at once",
+            )
+        ),
+        "the table is read while the kernel asks",
+        "another program changes the row while the kernel asks",
+        "the route has ended, the table is read while the kernel asks",
+        "the start reads a row that the kernel asks for",
+        "a static MAC of a port here, a peer's route",
+        "the row of its address is the kernel's",
+        "the host with the static MAC answers",
+        *(
             "%s, %s" % (node, case)
             for node in ("a node with a segment", "a node without one")
             for case in [

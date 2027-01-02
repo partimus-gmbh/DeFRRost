@@ -70,7 +70,9 @@ static bool claim_mac(const struct zfdb_key *key, struct zfdb_dev_claim *claim)
 	claim->owner = ZFDB_DEV_OWNER_MAC;
 	claim->bound = claim_bound(zevpn->binding, key) && zevpn_has_place(zevpn->binding);
 	claim->frozen = zebra_evpn_mac_frozen(mac);
-	claim->is_static = zebra_evpn_rcv_mac_is_remote_static(zevpn, mac);
+	/* of the host here, whose segment the network reaches, or of the peer */
+	claim->is_static = CHECK_FLAG(mac->flags, ZEBRA_MAC_STICKY) ||
+			   zebra_evpn_rcv_mac_is_remote_static(zevpn, mac);
 	claim->peer_static = zebra_evpn_mac_is_static(mac);
 	claim->sequence = mac->rem_seq;
 	if (CHECK_FLAG(mac->flags, ZEBRA_MAC_LOCAL)) {
