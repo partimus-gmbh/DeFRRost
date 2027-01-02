@@ -13,6 +13,7 @@
 #include "lib/nexthop_group.h"
 #include "lib/pbr.h"
 #include "lib/vlan.h"
+#include "lib/tc.h"
 #include "zebra/zebra_ns.h"
 #include "zebra/rib.h"
 #include "zebra/zserv.h"
@@ -221,7 +222,11 @@ enum dplane_op_e {
 
 	/* Traffic control qdisc read */
 	DPLANE_OP_TC_QDISC_READ,
+	/* the ingress filters of one device (a clsact's or an ingress qdisc's) */
+	DPLANE_OP_TC_FILTER_READ,
 	DPLANE_OP_TC_QDISC_NOTIFY,
+	/* a filter added or deleted in the kernel */
+	DPLANE_OP_TC_FILTER_NOTIFY,
 
 	/* Incoming kernel tunnel (VXLAN VNI filter) events */
 	DPLANE_OP_TUNNEL_NOTIFY,
@@ -265,6 +270,11 @@ enum dplane_op_e {
 #define DPLANE_MAC_SET_INACTIVE (1 << 3)
 /* Address the VXLAN device's own FDB only (NTF_SELF), not the bridge's */
 #define DPLANE_MAC_SELF_ONLY (1 << 4)
+/*
+ * The bridge's own local entry (NTF_SELF on the bridge, permanent): the
+ * bridge hands frames for the MAC up its own stack and floods them nowhere
+ */
+#define DPLANE_MAC_BRIDGE_LOCAL (1 << 5)
 
 /* Neigh update flags - dplane_neigh_info.update_flags */
 #define DPLANE_NEIGH_REMOTE       (1 << 0)
@@ -388,6 +398,8 @@ void dplane_ctx_set_status(struct zebra_dplane_ctx *ctx,
  * errno (positive, 0 == none) associated with the result of the request.
  */
 int dplane_ctx_get_errno(const struct zebra_dplane_ctx *ctx);
+/* the identity the requester gave the operation, 0 for none */
+uint32_t dplane_ctx_get_req_id(const struct zebra_dplane_ctx *ctx);
 void dplane_ctx_set_errno(struct zebra_dplane_ctx *ctx, int err);
 
 const char *dplane_res2str(enum zebra_dplane_result res);
@@ -423,6 +435,11 @@ void dplane_ctx_set_ifp_bridge_info(struct zebra_dplane_ctx *ctx,
 const struct zebra_l2info_bridge *
 dplane_ctx_get_ifp_bridge_info(const struct zebra_dplane_ctx *ctx);
 struct zebra_l2info_vlan;
+struct zebra_l2info_macvlan;
+void dplane_ctx_set_ifp_macvlan_info(struct zebra_dplane_ctx *ctx,
+				     const struct zebra_l2info_macvlan *info);
+const struct zebra_l2info_macvlan *
+dplane_ctx_get_ifp_macvlan_info(const struct zebra_dplane_ctx *ctx);
 void dplane_ctx_set_ifp_vlan_info(struct zebra_dplane_ctx *ctx,
 				  struct zebra_l2info_vlan *vinfo);
 const struct zebra_l2info_vlan *
@@ -594,6 +611,10 @@ const struct ipaddr *dplane_ctx_get_route_gw(const struct zebra_dplane_ctx *ctx)
 void dplane_ctx_set_route_gw(struct zebra_dplane_ctx *ctx, const struct ipaddr *gw);
 
 /* Accessors for traffic control context */
+/* the ZAPI client that asked for a tc operation, ZEBRA_TC_OWNER_ZEBRA: zebra */
+int dplane_ctx_tc_get_sock(const struct zebra_dplane_ctx *ctx);
+/* the filter of a tc filter operation */
+void dplane_ctx_tc_filter_get_filter(const struct zebra_dplane_ctx *ctx, struct tc_filter *filter);
 int dplane_ctx_tc_qdisc_get_kind(const struct zebra_dplane_ctx *ctx);
 const char *
 dplane_ctx_tc_qdisc_get_kind_str(const struct zebra_dplane_ctx *ctx);
@@ -630,12 +651,20 @@ uint8_t dplane_ctx_tc_filter_get_dsfield(const struct zebra_dplane_ctx *ctx);
 uint8_t
 dplane_ctx_tc_filter_get_dsfield_mask(const struct zebra_dplane_ctx *ctx);
 uint32_t dplane_ctx_tc_filter_get_classid(const struct zebra_dplane_ctx *ctx);
+enum tc_filter_parent dplane_ctx_tc_filter_get_parent(const struct zebra_dplane_ctx *ctx);
+/* the destination MAC key, with TC_FLOWER_DST_MAC in the filter bitmap */
+const struct ethaddr *dplane_ctx_tc_filter_get_dst_mac(const struct zebra_dplane_ctx *ctx);
+enum tc_flower_action dplane_ctx_tc_filter_get_action(const struct zebra_dplane_ctx *ctx);
 
 int dplane_ctx_tc_qdisc_notify_get_kind(const struct zebra_dplane_ctx *ctx);
 ifindex_t dplane_ctx_tc_qdisc_notify_get_ifindex(const struct zebra_dplane_ctx *ctx);
 uint32_t dplane_ctx_tc_qdisc_notify_get_major_handle(const struct zebra_dplane_ctx *ctx);
 enum dplane_tc_qdisc_notify_e
 dplane_ctx_tc_qdisc_notify_get_type(const struct zebra_dplane_ctx *ctx);
+bool dplane_ctx_tc_filter_notify_is_deleted(const struct zebra_dplane_ctx *ctx);
+uint32_t dplane_ctx_tc_filter_notify_get_chain(const struct zebra_dplane_ctx *ctx);
+/* ifindex, parent, priority, protocol, handle, kind and a flower's dst_mac */
+const struct tc_filter *dplane_ctx_tc_filter_notify_get_filter(const struct zebra_dplane_ctx *ctx);
 /*
  * For the 'startup' indication on the notification ctx, use the
  * generic dplane_ctx_get_startup() / dplane_ctx_set_startup() pair.
@@ -793,6 +822,7 @@ bool dplane_ctx_intf_is_protodown(const struct zebra_dplane_ctx *ctx);
 bool dplane_ctx_intf_is_connected(const struct zebra_dplane_ctx *ctx);
 void dplane_ctx_intf_set_connected(struct zebra_dplane_ctx *ctx);
 bool dplane_ctx_intf_is_secondary(const struct zebra_dplane_ctx *ctx);
+bool dplane_ctx_intf_is_nodad(const struct zebra_dplane_ctx *ctx);
 void dplane_ctx_intf_set_secondary(struct zebra_dplane_ctx *ctx);
 bool dplane_ctx_intf_is_noprefixroute(const struct zebra_dplane_ctx *ctx);
 void dplane_ctx_intf_set_noprefixroute(struct zebra_dplane_ctx *ctx);
@@ -1061,12 +1091,18 @@ enum zebra_dplane_result dplane_intf_addr_set(const struct interface *ifp,
 					      const struct connected *ifc);
 enum zebra_dplane_result dplane_intf_addr_unset(const struct interface *ifp,
 						const struct connected *ifc);
+/* as the two above, req_id comes back with the result */
+enum zebra_dplane_result dplane_intf_addr_request(const struct interface *ifp,
+						  const struct connected *ifc, bool install,
+						  uint32_t req_id);
 
 /*
  * Enqueue interface link changes for the dataplane.
  */
 enum zebra_dplane_result dplane_intf_add(const struct interface *ifp);
 enum zebra_dplane_result dplane_intf_update(const struct interface *ifp);
+/* as dplane_intf_update(), req_id comes back with the result */
+enum zebra_dplane_result dplane_intf_update_request(const struct interface *ifp, uint32_t req_id);
 enum zebra_dplane_result dplane_intf_speed_get(const struct interface *ifp);
 
 /*
@@ -1097,6 +1133,14 @@ dplane_tc_filter_update(struct zebra_tc_filter *filter);
 enum zebra_dplane_result dplane_tc_qdisc_notify_enqueue(enum dplane_tc_qdisc_notify_e notify_type,
 							bool startup, int kind, ifindex_t ifindex,
 							uint32_t major_handle);
+
+/*
+ * Enqueue a kernel TC filter notification, decoded by the dplane, to the
+ * zebra master thread. A deleted filter of handle 0 stands for every
+ * filter of its preference and protocol.
+ */
+enum zebra_dplane_result dplane_tc_filter_notify_enqueue(bool deleted, bool startup, uint32_t chain,
+							 const struct tc_filter *filter);
 
 /*
  * Enqueue a kernel tunnel (VXLAN VNI filter) notification from the dplane
@@ -1130,6 +1174,15 @@ enum zebra_dplane_result
 dplane_local_mac_del(const struct interface *ifp,
 		     const struct interface *bridge_ifp, vlanid_t vid,
 		     const struct ethaddr *mac);
+
+/*
+ * The bridge's own local entry of mac in VLAN vid (0: none), added or
+ * deleted. req_id comes back with the result (dplane_ctx_get_req_id()).
+ */
+enum zebra_dplane_result dplane_bridge_local_mac_update(enum dplane_op_e op,
+							const struct interface *br_ifp,
+							vlanid_t vid, const struct ethaddr *mac,
+							uint32_t req_id);
 
 enum zebra_dplane_result dplane_rem_mac_del(const struct interface *ifp,
 					    const struct interface *bridge_ifp, vlanid_t vid,
@@ -1248,6 +1301,12 @@ enum zebra_dplane_result dplane_neigh_read_specific_ip(struct zebra_ns *zns,
  * Enqueue a traffic control qdisc read request for the dataplane.
  */
 enum zebra_dplane_result dplane_tc_qdisc_read(struct zebra_ns *zns);
+/*
+ * Read the ingress filters of a device: each comes as a
+ * DPLANE_OP_TC_FILTER_NOTIFY with startup set, then the read itself as
+ * DPLANE_OP_TC_FILTER_READ with its status.
+ */
+enum zebra_dplane_result dplane_tc_filter_read(ifindex_t ifindex);
 
 /* Forward ref of zebra_pbr_rule */
 struct zebra_pbr_rule;

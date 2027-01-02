@@ -275,7 +275,7 @@ static struct zebra_mac *zebra_evpn_adv_mac_set(struct zebra_evpn *zevpn,
 	else
 		UNSET_FLAG(mac->flags, ZEBRA_MAC_IRB_ANYCAST);
 	mac->fwd_info.local.ifindex = entry->ifindex;
-	mac->fwd_info.local.vid = vni ? vni->access_vlan : 0;
+	mac->fwd_info.local.vid = zebra_vxlan_if_fdb_vid(zif, vni);
 	/* a set's MAC is static, it does not move: sequence 0, as its routes say */
 	mac->loc_seq = 0;
 	/* the peers' routes on the MAC are refused from now on */

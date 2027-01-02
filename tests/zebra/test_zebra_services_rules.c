@@ -581,6 +581,13 @@ static void row_state_is(const char *path, const char *want)
 		     "\"dataplane\":{\"linux\":{\"unique-on-interface\":\"svi\"}},"               \
 		     "\"unique\":{\"ipv4\":{\"address\":[\"10.0.0.2/24\"]}},"                     \
 		     "\"anycast\":[" sets "]}}]}]")
+/* The same with a unique IPv6 address, for IPv6 anycast sets. */
+#define IRB46(sets)                                                                               \
+	SVC(DOM_ONLY ",\"l3vpn\":[{\"name\":\"t1\",\"vpls\":[{\"name\":\"bd100\",\"irb\":{"       \
+		     "\"dataplane\":{\"linux\":{\"unique-on-interface\":\"svi\"}},"               \
+		     "\"unique\":{\"ipv4\":{\"address\":[\"10.0.0.2/24\"]},"                      \
+		     "\"ipv6\":{\"address\":[\"2001:db8::2/64\"]}},"                              \
+		     "\"anycast\":[" sets "]}}]}]")
 /* anycast/ipv4 holds addresses without prefix length (inet:ipv4-address-no-zone) */
 #define SET(name, mac, addr) "{\"name\":\"" name "\",\"mac\":\"" mac "\",\"ipv4\":[\"" addr "\"]}"
 
@@ -589,6 +596,26 @@ static const char *const one_mac[] = {
 	SET("gw-c", "02:00:00:00:00:01", "10.0.0.13"),
 	SET("gw-b", "02:00:00:00:00:01", "10.0.0.12"),
 	SET("gw-a", "02:00:00:00:00:01", "10.0.0.11"),
+};
+/* vrrp sets: the MACs of the group-id */
+#define VSET(name, gid, addrs)                                                                    \
+	"{\"name\":\"" name "\",\"redundancy-mode\":\"vrrp\",\"vrrp\":{\"group-id\":" gid         \
+	"}," addrs "}"
+static const char *const one_group_id[] = {
+	VSET("gw-c", "2", "\"ipv4\":[\"10.0.0.13\"]"),
+	VSET("gw-b", "2", "\"ipv4\":[\"10.0.0.12\"]"),
+	VSET("gw-a", "2", "\"ipv4\":[\"10.0.0.11\"]"),
+};
+/* one group-id over the families: the MACs differ, the virtual router is one */
+static const char *const one_group_id_families[] = {
+	VSET("gw-c", "3", "\"ipv4\":[\"10.0.0.13\"]"),
+	VSET("gw-b", "2", "\"ipv6\":{\"link-local\":\"fe80::2\"}"),
+	VSET("gw-a", "2", "\"ipv4\":[\"10.0.0.11\"]"),
+};
+static const char *const group_ids[] = {
+	VSET("gw-c", "4", "\"ipv4\":[\"10.0.0.13\"]"),
+	VSET("gw-b", "3", "\"ipv6\":{\"link-local\":\"fe80::2\"}"),
+	VSET("gw-a", "2", "\"ipv4\":[\"10.0.0.11\"]"),
 };
 static const char *const one_address[] = {
 	SET("gw-c", "02:00:00:00:00:03", "10.0.0.9"),
@@ -624,6 +651,19 @@ static void row_and_order_cases(void)
 		    "Anycast sets gw-a and gw-b of l3vpn t1 vpls bd100 both use MAC 02:00:00:00:00:01");
 	irb_refused("order: three anycast sets with one address name the first two", one_address,
 		    "Address 10.0.0.9 is in anycast set gw-a and anycast set gw-b of l3vpn t1 vpls bd100");
+	irb_refused("order: three vrrp sets with one group-id name the first two", one_group_id,
+		    "Anycast sets gw-a and gw-b of l3vpn t1 vpls bd100 both use VRRP group-id 2");
+	{
+		char json[2048];
+
+		snprintfrr(json, sizeof(json), IRB46("%s,%s,%s"), one_group_id_families[0],
+			   one_group_id_families[1], one_group_id_families[2]);
+		refused("vrrp: one group-id for an IPv4 and an IPv6 set", json,
+			"Anycast sets gw-a and gw-b of l3vpn t1 vpls bd100 both use VRRP group-id 2");
+		snprintfrr(json, sizeof(json), IRB46("%s,%s,%s"), group_ids[0], group_ids[1],
+			   group_ids[2]);
+		accepted("vrrp: three sets with their own group-ids", json);
+	}
 	refused("order: three tenants on one VRF name the first two",
 		SVC("\"l3vpn\":[{\"name\":\"t3\",\"vrf\":\"red\"},{\"name\":\"t2\",\"vrf\":\"red\"},"
 		    "{\"name\":\"t1\",\"vrf\":\"red\"}]"),

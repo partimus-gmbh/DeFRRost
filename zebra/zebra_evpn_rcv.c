@@ -356,17 +356,27 @@ static enum zebra_evpn_rcv_reason zebra_evpn_rcv_classify(struct zebra_evpn *zev
 							  const struct ipaddr *ip, bool *quiet,
 							  const char **ifname)
 {
+	enum zsvc_mac_delivery delivery = zsvc_vni_mac_delivery(zevpn->vni, mac);
 	bool anycast;
 
 	*quiet = false;
 	*ifname = NULL;
+	/*
+	 * A MAC of a set this node serves: the peer serves the same set, also
+	 * before the engine holds the MAC.
+	 */
+	if (delivery == ZSVC_MAC_SERVING) {
+		*quiet = true;
+		return ZEBRA_EVPN_RCV_UNIQUE_MAC;
+	}
 	if (zebra_evpn_rcv_irb_mac(zevpn, mac, &anycast)) {
 		*quiet = anycast;
 		return ZEBRA_EVPN_RCV_UNIQUE_MAC;
 	}
 	if (ip && zebra_evpn_rcv_irb_neigh(zebra_evpn_neigh_lookup(zevpn, ip)))
 		return ZEBRA_EVPN_RCV_IRB_ADDRESS;
-	if (zebra_evpn_rcv_device(mac, ifname))
+	/* a set's MAC this node does not serve: its device holds nothing off */
+	if (delivery != ZSVC_MAC_NOT_SERVING && zebra_evpn_rcv_device(mac, ifname))
 		return ZEBRA_EVPN_RCV_DEVICE_MAC;
 	return ZEBRA_EVPN_RCV_REASONS;
 }

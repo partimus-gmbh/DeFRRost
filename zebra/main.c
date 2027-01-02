@@ -344,6 +344,7 @@ static void zebra_mgmt_config_init_done(struct mgmt_be_client *client, uintptr_t
 {
 	zrouter.mgmt_config_ready = true;
 	zebra_vxlan_evpn_replay_sync_flush();
+	zebra_services_config_ready();
 }
 
 static const char *const zebra_rpc_xpaths[] = {

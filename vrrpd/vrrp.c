@@ -21,6 +21,7 @@
 #include "vrrp.h"
 #include "vrrp_arp.h"
 #include "vrrp_debug.h"
+#include "vrrp_services.h"
 #include "vrrp_ndisc.h"
 #include "vrrp_packet.h"
 #include "vrrp_zebra.h"
@@ -86,9 +87,9 @@ static void vrrp_mac_set(struct ethaddr *mac, bool v6, uint8_t vrid)
  */
 static void vrrp_recalculate_timers(struct vrrp_router *r)
 {
-	uint16_t mdiadv = r->vr->version == 3 ? r->master_adver_interval
-					      : r->vr->advertisement_interval;
-	uint16_t skm = (r->vr->version == 3) ? r->master_adver_interval : 100;
+	uint16_t mdiadv = r->version == 3 ? r->master_adver_interval
+					  : r->vr->advertisement_interval;
+	uint16_t skm = (r->version == 3) ? r->master_adver_interval : 100;
 
 	r->skew_time = ((256 - r->vr->priority) * skm) / 256;
 	r->master_down_interval = 3 * mdiadv;
@@ -290,7 +291,12 @@ void vrrp_check_start(struct vrrp_vrouter *vr)
 	r = vr->v4;
 	/* Must not already be started */
 	start = r->fsm.state == VRRP_STATE_INITIALIZE;
+	if (!start)
+		r->idle_reason = NULL;
 	whynot = (!start && !whynot) ? "Already running" : whynot;
+	/* The IPv6 instance may elect for the IPv4 addresses */
+	start = start && !vr->v4_on_v6;
+	whynot = (!start && !whynot) ? "The IPv6 instance elects for the IPv4 addresses" : whynot;
 	/* Must have a parent interface */
 	start = start && (vr->ifp != NULL);
 	whynot = (!start && !whynot) ? "No base interface" : whynot;
@@ -314,9 +320,10 @@ void vrrp_check_start(struct vrrp_vrouter *vr)
 	start = start && r->addrs->count > 0;
 	whynot = (!start && !whynot) ? "No Virtual IP address configured"
 				     : whynot;
+	r->idle_reason = start ? NULL : whynot;
 	if (start)
 		vrrp_event(r, VRRP_EVENT_STARTUP);
-	else if (whynot)
+	else if (whynot && !vr->v4_on_v6)
 		zlog_warn(VRRP_LOGPFX VRRP_LOGPFX_VRID VRRP_LOGPFX_FAM
 			  "Refusing to start Virtual Router: %s",
 			  vr->vrid, family2str(r->family), whynot);
@@ -326,9 +333,11 @@ void vrrp_check_start(struct vrrp_vrouter *vr)
 	r = vr->v6;
 	/* Must not already be started */
 	start = r->fsm.state == VRRP_STATE_INITIALIZE;
+	if (!start)
+		r->idle_reason = NULL;
 	whynot = (!start && !whynot) ? "Already running" : whynot;
 	/* Must not be v2 */
-	start = start && vr->version != 2;
+	start = start && r->version != 2;
 	whynot = (!start && !whynot) ? "VRRPv2 does not support v6" : whynot;
 	/* Must have a parent interface */
 	start = start && (vr->ifp != NULL);
@@ -341,6 +350,9 @@ void vrrp_check_start(struct vrrp_vrouter *vr)
 	/* Must have a macvlan interface */
 	start = start && (r->mvl_ifp != NULL);
 	whynot = (!start && !whynot) ? "No VRRP interface" : whynot;
+	/* A services router sends from the base interface's link-local */
+	start = start && (!vr->services || connected_get_linklocal(vr->ifp));
+	whynot = (!start && !whynot) ? "No IPv6 link-local on the base interface" : whynot;
 #if 0
 	/* Macvlan interface must be admin up */
 	start = start && CHECK_FLAG(r->mvl_ifp->flags, IFF_UP);
@@ -355,16 +367,27 @@ void vrrp_check_start(struct vrrp_vrouter *vr)
 			 ? "No Virtual IPv6 address configured on macvlan device"
 			 : whynot;
 #endif
-	/* Must have at least one VIP configured */
-	start = start && r->addrs->count > 0;
+	/* The IPv4 addresses it elects for need their macvlan */
+	start = start && (!vr->v4_on_v6 || r->mvl_ifp4 != NULL);
+	whynot = (!start && !whynot) ? "No VRRP interface for the IPv4 addresses" : whynot;
+	/* Must have at least one VIP configured, of either family */
+	start = start && (r->addrs->count > 0 || (vr->v4_on_v6 && vr->v4->addrs->count > 0));
 	whynot =
 		(!start && !whynot) ? "No Virtual IP address configured" : whynot;
+	r->idle_reason = start ? NULL : whynot;
 	if (start)
 		vrrp_event(r, VRRP_EVENT_STARTUP);
 	else if (whynot)
 		zlog_warn(VRRP_LOGPFX VRRP_LOGPFX_VRID VRRP_LOGPFX_FAM
 			  "Refusing to start Virtual Router: %s",
 			  vr->vrid, family2str(r->family), whynot);
+}
+
+void vrrp_set_version(struct vrrp_vrouter *vr, uint8_t version)
+{
+	vr->version = version;
+	vr->v4->version = version;
+	vr->v6->version = version;
 }
 
 void vrrp_set_priority(struct vrrp_vrouter *vr, uint8_t priority)
@@ -383,6 +406,23 @@ void vrrp_set_advertisement_interval(struct vrrp_vrouter *vr,
 	vr->advertisement_interval = advertisement_interval;
 	vrrp_recalculate_timers(vr->v4);
 	vrrp_recalculate_timers(vr->v6);
+}
+
+/*
+ * The macvlan that holds the IPv4 addresses r elects for, the device of its
+ * gratuitous ARP. NULL for a router that elects for none.
+ */
+static struct interface *vrrp_arp_ifp(const struct vrrp_router *r)
+{
+	if (r->family == AF_INET)
+		return r->vr->v4_on_v6 ? NULL : r->mvl_ifp;
+	return r->vr->v4_on_v6 ? r->mvl_ifp4 : NULL;
+}
+
+/* The IPv4 addresses r elects for: the IPv4 router holds them for either. */
+static struct list *vrrp_arp_addrs(const struct vrrp_router *r)
+{
+	return r->vr->v4->addrs;
 }
 
 static bool vrrp_has_ip(struct vrrp_vrouter *vr, struct ipaddr *ip)
@@ -404,7 +444,7 @@ int vrrp_add_ip(struct vrrp_vrouter *vr, struct ipaddr *ip)
 	int af = r->family;
 
 	assert(r->family == af);
-	assert(!(r->vr->version == 2 && ip->ipa_type == IPADDR_V6));
+	assert(!(r->version == 2 && ip->ipa_type == IPADDR_V6));
 
 	if (vrrp_has_ip(r->vr, ip))
 		return 0;
@@ -425,10 +465,14 @@ int vrrp_add_ip(struct vrrp_vrouter *vr, struct ipaddr *ip)
 	*new = *ip;
 	listnode_add(r->addrs, new);
 
-	if (r->fsm.state == VRRP_STATE_MASTER) {
+	/* the router that elects for the address announces it */
+	struct vrrp_router *e = (r->family == AF_INET && vr->v4_on_v6) ? vr->v6 : r;
+
+	if (e->fsm.state == VRRP_STATE_MASTER) {
 		switch (r->family) {
 		case AF_INET:
-			vrrp_garp_send(r, &new->ipaddr_v4);
+			if (vrrp_arp_ifp(e))
+				vrrp_garp_send(e, vrrp_arp_ifp(e), &new->ipaddr_v4);
 			break;
 		case AF_INET6:
 			vrrp_ndisc_una_send(r, new);
@@ -450,7 +494,7 @@ int vrrp_add_ipv4(struct vrrp_vrouter *vr, struct in_addr v4)
 
 int vrrp_add_ipv6(struct vrrp_vrouter *vr, struct in6_addr v6)
 {
-	assert(vr->version != 2);
+	assert(vr->v6->version != 2);
 
 	struct ipaddr ip;
 
@@ -471,8 +515,10 @@ int vrrp_del_ip(struct vrrp_vrouter *vr, struct ipaddr *ip)
 		return 0;
 
 	for (ALL_LIST_ELEMENTS(r->addrs, ln, nn, iter))
-		if (!ipaddr_cmp(iter, ip))
+		if (!ipaddr_cmp(iter, ip)) {
 			list_delete_node(r->addrs, ln);
+			XFREE(MTYPE_VRRP_IP, iter);
+		}
 
 	/*
 	 * NB: Deleting the last address and then issuing a shutdown will cause
@@ -528,6 +574,10 @@ static bool vrrp_attach_interface(struct vrrp_router *r)
 {
 	/* Search for existing interface with computed MAC address */
 	struct interface **ifps;
+
+	/* zebra's binding names the macvlan of a services instance */
+	if (r->vr->services)
+		return !!r->mvl_ifp;
 
 	size_t ifps_cnt =
 		if_lookup_by_hwaddr(r->vmac.octet, sizeof(r->vmac.octet), &ifps,
@@ -592,6 +642,7 @@ static struct vrrp_router *vrrp_router_create(struct vrrp_vrouter *vr,
 	r->addrs = list_new();
 	r->addrs->del = vrrp_router_addr_list_del_cb;
 	r->priority = vr->priority;
+	r->version = vr->version;
 	r->fsm.state = VRRP_STATE_INITIALIZE;
 	vrrp_mac_set(&r->vmac, family == AF_INET6, vr->vrid);
 
@@ -615,19 +666,17 @@ static void vrrp_router_destroy(struct vrrp_router *r)
 	XFREE(MTYPE_VRRP_RTR, r);
 }
 
-struct vrrp_vrouter *vrrp_vrouter_create(struct interface *ifp, uint8_t vrid,
-					 uint8_t version)
+static struct vrrp_vrouter *vrrp_vrouter_new(struct interface *ifp, uint8_t vrid, uint8_t version,
+					     struct vrrp_svc_set *set)
 {
-	struct vrrp_vrouter *vr = vrrp_lookup(ifp, vrid);
-
-	if (vr)
-		return vr;
+	struct vrrp_vrouter *vr;
 
 	if (version != 2 && version != 3)
 		return NULL;
 
 	vr = XCALLOC(MTYPE_VRRP_RTR, sizeof(struct vrrp_vrouter));
 
+	vr->services = set;
 	vr->ifp = ifp;
 	vr->version = version;
 	vr->vrid = vrid;
@@ -648,12 +697,37 @@ struct vrrp_vrouter *vrrp_vrouter_create(struct interface *ifp, uint8_t vrid,
 	return vr;
 }
 
+struct vrrp_vrouter *vrrp_vrouter_create(struct interface *ifp, uint8_t vrid, uint8_t version)
+{
+	struct vrrp_vrouter *vr = vrrp_lookup(ifp, vrid);
+
+	if (vr)
+		return vr;
+	return vrrp_vrouter_new(ifp, vrid, version, NULL);
+}
+
+struct vrrp_vrouter *vrrp_vrouter_create_services(struct interface *ifp, uint8_t vrid,
+						  uint8_t version, struct vrrp_svc_set *set)
+{
+	struct vrrp_vrouter *vr;
+
+	if (vrrp_lookup(ifp, vrid))
+		return NULL;
+	vr = vrrp_vrouter_new(ifp, vrid, version, set);
+	/* version is the IPv4 instance's: VRRP for IPv6 exists as version 3 only */
+	if (vr)
+		vr->v6->version = 3;
+	return vr;
+}
+
 void vrrp_vrouter_destroy(struct vrrp_vrouter *vr)
 {
 	vrrp_router_destroy(vr->v4);
 	vrrp_router_destroy(vr->v6);
 	hash_release(vrrp_vrouters_hash, vr);
 	XFREE(MTYPE_VRRP_RTR, vr);
+	/* a set may wait for the VRID */
+	vrrp_services_vrid_released();
 }
 
 struct vrrp_vrouter *vrrp_lookup(const struct interface *ifp, uint8_t vrid)
@@ -693,12 +767,25 @@ static void vrrp_master_down_timer_expire(struct event *event);
 static int vrrp_bind_to_primary_connected(struct vrrp_router *r)
 {
 	struct interface *ifp;
+	/* the address is on the macvlan, else the kernel takes it as foreign */
+	bool foreign = false;
 
 	/*
 	 * A slight quirk: the RFC specifies that advertisements under IPv6 must
-	 * be transmitted using the link local address of the source interface
+	 * be transmitted using the link local address of the source interface.
+	 *
+	 * A services router sends them from the parent's link-local through the
+	 * macvlan: the macvlans of all nodes of a set carry the same addresses,
+	 * the set's, so only the parents' link-locals tell the nodes apart when
+	 * equal priorities elect by the source address.
 	 */
-	ifp = r->family == AF_INET ? r->vr->ifp : r->mvl_ifp;
+	if (r->family == AF_INET)
+		ifp = r->vr->ifp;
+	else if (r->vr->services) {
+		ifp = r->vr->ifp;
+		foreign = true;
+	} else
+		ifp = r->mvl_ifp;
 
 	struct connected *c = NULL;
 
@@ -733,14 +820,23 @@ static int vrrp_bind_to_primary_connected(struct vrrp_router *r)
 		r->src.ipa_type = IPADDR_V6;
 		r->src.ipaddr_v6 = c->address->u.prefix6;
 		su.sin6.sin6_family = AF_INET6;
-		su.sin6.sin6_scope_id = ifp->ifindex;
+		/* the packets leave through the macvlan, with its MAC */
+		su.sin6.sin6_scope_id = r->mvl_ifp->ifindex;
 		su.sin6.sin6_addr = c->address->u.prefix6;
 		break;
 	}
 
 	int ret = 0;
+	int on = 1;
 
 	sockopt_reuseaddr(r->sock_tx);
+	if (foreign && setsockopt(r->sock_tx, IPPROTO_IPV6, IPV6_FREEBIND, &on, sizeof(on)) < 0) {
+		zlog_err(VRRP_LOGPFX VRRP_LOGPFX_VRID VRRP_LOGPFX_FAM
+			 "Failed to let the Tx socket bind to %pFX of %s: %s",
+			 r->vr->vrid, family2str(r->family), c->address, ifp->name,
+			 safe_strerror(errno));
+		return -1;
+	}
 	if (bind(r->sock_tx, (const struct sockaddr *)&su, sizeof(su)) < 0) {
 		zlog_err(
 			VRRP_LOGPFX VRRP_LOGPFX_VRID VRRP_LOGPFX_FAM
@@ -769,7 +865,8 @@ static void vrrp_send_advertisement(struct vrrp_router *r)
 {
 	struct vrrp_pkt *pkt;
 	ssize_t pktsz;
-	struct ipaddr *addrs[r->addrs->count];
+	/* an instance may list no address: no array of size 0 */
+	struct ipaddr *addrs[MAX(r->addrs->count, 1U)];
 	union sockunion dest;
 
 	if (r->src.ipa_type == IPADDR_NONE
@@ -778,9 +875,9 @@ static void vrrp_send_advertisement(struct vrrp_router *r)
 
 	list_to_array(r->addrs, (void **)addrs, r->addrs->count);
 
-	pktsz = vrrp_pkt_adver_build(&pkt, &r->src, r->vr->version, r->vr->vrid,
-				     r->priority, r->vr->advertisement_interval,
-				     r->addrs->count, (struct ipaddr **)&addrs,
+	pktsz = vrrp_pkt_adver_build(&pkt, &r->src, r->version, r->vr->vrid, r->priority,
+				     r->vr->advertisement_interval, r->addrs->count,
+				     (struct ipaddr **)&addrs,
 				     r->vr->checksum_with_ipv4_pseudoheader);
 
 	if (DEBUG_MODE_CHECK(&vrrp_dbg_pkt, DEBUG_MODE_ALL))
@@ -870,7 +967,7 @@ static int vrrp_recv_advertisement(struct vrrp_router *r, struct ipaddr *src,
 	/* If v2, verify that adver time matches ours */
 	bool adveq = (pkt->hdr.v2.adver_int
 		      == MAX(r->vr->advertisement_interval / 100, 1));
-	if (r->vr->version == 2 && !adveq) {
+	if (r->version == 2 && !adveq) {
 		DEBUGD(&vrrp_dbg_proto,
 		       VRRP_LOGPFX VRRP_LOGPFX_VRID VRRP_LOGPFX_FAM
 		       "Datagram invalid: Received advertisement with advertisement interval %hhu unequal to our configured value %u",
@@ -913,7 +1010,7 @@ static int vrrp_recv_advertisement(struct vrrp_router *r, struct ipaddr *src,
 				r->vr->vrid, family2str(r->family), sipstr,
 				pkt->hdr.priority);
 			event_cancel(&r->t_adver_timer);
-			if (r->vr->version == 3) {
+			if (r->version == 3) {
 				r->master_adver_interval =
 					htons(pkt->hdr.v3.adver_int);
 				/* Limit to 12 bits */
@@ -943,7 +1040,7 @@ static int vrrp_recv_advertisement(struct vrrp_router *r, struct ipaddr *src,
 				r->skew_time * CS2MS, &r->t_master_down_timer);
 		} else if (!r->vr->preempt_mode
 			   || pkt->hdr.priority >= r->priority) {
-			if (r->vr->version == 3) {
+			if (r->version == 3) {
 				r->master_adver_interval =
 					ntohs(pkt->hdr.v3.adver_int);
 				/* Limit to 12 bits */
@@ -1023,10 +1120,10 @@ static void vrrp_read(struct event *event)
 		zlog_hexdump(r->ibuf, nbytes);
 	}
 
-	pktsize = vrrp_pkt_parse_datagram(
-		r->family, r->vr->version,
-		r->vr->checksum_with_ipv4_pseudoheader, &m, nbytes, &src, &pkt,
-		errbuf, sizeof(errbuf));
+	pktsize = vrrp_pkt_parse_datagram(r->family, r->version,
+					  r->vr->checksum_with_ipv4_pseudoheader,
+					  r->addrs->count == 0, &m, nbytes, &src, &pkt, errbuf,
+					  sizeof(errbuf));
 
 	if (pktsize < 0)
 		DEBUGD(&vrrp_dbg_pkt,
@@ -1371,6 +1468,74 @@ done:
 
 /* State machine ----------------------------------------------------------- */
 
+/*
+ * The announcements of a router that became master, each from its own
+ * device: the advertisement and the unsolicited neighbor advertisements
+ * from mvl_ifp, the gratuitous ARP from the IPv4 addresses' macvlan. One
+ * whose device is not up yet (protodown is still on) waits for that
+ * device, vrrp_announce_pending() sends it.
+ */
+static void vrrp_announce(struct vrrp_router *r)
+{
+	struct interface *arp_ifp = vrrp_arp_ifp(r);
+
+	if (if_is_operative(r->mvl_ifp)) {
+		vrrp_send_advertisement(r);
+		if (r->family == AF_INET6)
+			vrrp_ndisc_una_send_all(r);
+	} else {
+		DEBUGD(&vrrp_dbg_proto,
+		       VRRP_LOGPFX VRRP_LOGPFX_VRID VRRP_LOGPFX_FAM
+		       "Delaying VRRP advertisement%s until %s is up",
+		       r->vr->vrid, family2str(r->family),
+		       r->family == AF_INET6 ? " and unsolicited neighbor advertisement" : "",
+		       r->mvl_ifp->name);
+		r->advert_pending = true;
+		r->ndisc_pending = r->family == AF_INET6;
+	}
+
+	if (!arp_ifp)
+		return;
+	if (if_is_operative(arp_ifp))
+		vrrp_garp_send_all(r, arp_ifp, vrrp_arp_addrs(r));
+	else {
+		DEBUGD(&vrrp_dbg_proto,
+		       VRRP_LOGPFX VRRP_LOGPFX_VRID VRRP_LOGPFX_FAM
+		       "Delaying VRRP gratuitous ARPs until %s is up",
+		       r->vr->vrid, family2str(r->family), arp_ifp->name);
+		r->garp_pending = true;
+	}
+}
+
+/* ifp is up: send what of r's announcements waited for ifp. */
+static void vrrp_announce_pending(struct vrrp_router *r, struct interface *ifp)
+{
+	if (ifp == r->mvl_ifp && r->advert_pending) {
+		DEBUGD(&vrrp_dbg_proto,
+		       VRRP_LOGPFX VRRP_LOGPFX_VRID VRRP_LOGPFX_FAM
+		       "Interface %s up; sending pending advertisement",
+		       r->vr->vrid, family2str(r->family), ifp->name);
+		vrrp_send_advertisement(r);
+		r->advert_pending = false;
+	}
+	if (ifp == r->mvl_ifp && r->ndisc_pending) {
+		DEBUGD(&vrrp_dbg_proto,
+		       VRRP_LOGPFX VRRP_LOGPFX_VRID VRRP_LOGPFX_FAM
+		       "Interface %s up; sending pending Unsolicited Neighbor Advertisement",
+		       r->vr->vrid, family2str(r->family), ifp->name);
+		vrrp_ndisc_una_send_all(r);
+		r->ndisc_pending = false;
+	}
+	if (ifp == vrrp_arp_ifp(r) && r->garp_pending) {
+		DEBUGD(&vrrp_dbg_proto,
+		       VRRP_LOGPFX VRRP_LOGPFX_VRID VRRP_LOGPFX_FAM
+		       "Interface %s up; sending pending gratuitous ARP",
+		       r->vr->vrid, family2str(r->family), ifp->name);
+		vrrp_garp_send_all(r, ifp, vrrp_arp_addrs(r));
+		r->garp_pending = false;
+	}
+}
+
 DEFINE_HOOK(vrrp_change_state_hook, (struct vrrp_router *r, int to), (r, to));
 
 /*
@@ -1381,45 +1546,17 @@ DEFINE_HOOK(vrrp_change_state_hook, (struct vrrp_router *r, int to), (r, to));
  */
 static void vrrp_change_state_master(struct vrrp_router *r)
 {
-	/* Enable ND Router Advertisements */
-	if (r->family == AF_INET6)
-		vrrp_zebra_radv_set(r, true);
+	/* zebra holds a services router's devices by its state reports */
+	if (!r->vr->services) {
+		/* Enable ND Router Advertisements */
+		if (r->family == AF_INET6)
+			vrrp_zebra_radv_set(r, true);
 
-	/* Set protodown off */
-	vrrp_zclient_send_interface_protodown(r->mvl_ifp, false);
-
-	/*
-	 * If protodown is already off, we can send our stuff, otherwise we
-	 * have to delay until the interface is all the way up
-	 */
-	if (if_is_operative(r->mvl_ifp)) {
-		vrrp_send_advertisement(r);
-
-		if (r->family == AF_INET)
-			vrrp_garp_send_all(r);
-		else if (r->family == AF_INET6)
-			vrrp_ndisc_una_send_all(r);
-	} else {
-		DEBUGD(&vrrp_dbg_proto,
-		       VRRP_LOGPFX VRRP_LOGPFX_VRID VRRP_LOGPFX_FAM
-		       "Delaying VRRP advertisement until interface is up",
-		       r->vr->vrid, family2str(r->family));
-		r->advert_pending = true;
-
-		if (r->family == AF_INET) {
-			DEBUGD(&vrrp_dbg_proto,
-			       VRRP_LOGPFX VRRP_LOGPFX_VRID VRRP_LOGPFX_FAM
-			       "Delaying VRRP gratuitous ARPs until interface is up",
-			       r->vr->vrid, family2str(r->family));
-			r->garp_pending = true;
-		} else if (r->family == AF_INET6) {
-			DEBUGD(&vrrp_dbg_proto,
-			       VRRP_LOGPFX VRRP_LOGPFX_VRID VRRP_LOGPFX_FAM
-			       "Delaying VRRP unsolicited neighbor advertisement until interface is up",
-			       r->vr->vrid, family2str(r->family));
-			r->ndisc_pending = true;
-		}
+		/* Set protodown off */
+		vrrp_zclient_send_interface_protodown(r->mvl_ifp, false);
 	}
+
+	vrrp_announce(r);
 }
 
 /*
@@ -1431,7 +1568,7 @@ static void vrrp_change_state_master(struct vrrp_router *r)
 static void vrrp_change_state_backup(struct vrrp_router *r)
 {
 	/* Disable ND Router Advertisements */
-	if (r->family == AF_INET6)
+	if (r->family == AF_INET6 && !r->vr->services)
 		vrrp_zebra_radv_set(r, false);
 
 	/* Disable Adver_Timer */
@@ -1442,7 +1579,8 @@ static void vrrp_change_state_backup(struct vrrp_router *r)
 	r->ndisc_pending = false;
 	memset(&r->src, 0x00, sizeof(r->src));
 
-	vrrp_zclient_send_interface_protodown(r->mvl_ifp, true);
+	if (!r->vr->services)
+		vrrp_zclient_send_interface_protodown(r->mvl_ifp, true);
 }
 
 /*
@@ -1464,7 +1602,7 @@ static void vrrp_change_state_initialize(struct vrrp_router *r)
 	r->ndisc_pending = false;
 
 	/* Disable ND Router Advertisements */
-	if (r->family == AF_INET6 && r->mvl_ifp)
+	if (r->family == AF_INET6 && r->mvl_ifp && !r->vr->services)
 		vrrp_zebra_radv_set(r, false);
 }
 
@@ -1498,6 +1636,8 @@ static void vrrp_change_state(struct vrrp_router *r, int to)
 	r->fsm.state = to;
 
 	++r->stats.trans_cnt;
+
+	vrrp_services_state_changed(r);
 }
 
 /*
@@ -1577,7 +1717,7 @@ static int vrrp_startup(struct vrrp_router *r)
 	}
 
 	/* Initialize global gratuitous ARP socket if necessary */
-	if (r->family == AF_INET && !vrrp_garp_is_init())
+	if (vrrp_arp_ifp(r) && !vrrp_garp_is_init())
 		vrrp_garp_init();
 	if (r->family == AF_INET6 && !vrrp_ndisc_is_init())
 		vrrp_ndisc_init();
@@ -1593,15 +1733,15 @@ static int vrrp_startup(struct vrrp_router *r)
 	/* Schedule listener */
 	event_add_read(master, vrrp_read, r, r->sock_rx, &r->t_read);
 
-	/* Configure effective priority */
-	assert(listhead(r->addrs));
-	struct ipaddr *primary = (struct ipaddr *)listhead(r->addrs)->data;
-	char ipbuf[INET6_ADDRSTRLEN];
+	/* Configure effective priority; an instance may list no address */
+	struct ipaddr *primary = listhead(r->addrs) ? listhead(r->addrs)->data : NULL;
+	char ipbuf[INET6_ADDRSTRLEN] = "-";
 
-	inet_ntop(r->family, &primary->ip.addr, ipbuf, sizeof(ipbuf));
+	if (primary)
+		inet_ntop(r->family, &primary->ip.addr, ipbuf, sizeof(ipbuf));
 
-	if (r->vr->priority == VRRP_PRIO_MASTER
-	    || vrrp_is_owner(r->vr->ifp, primary)) {
+	if (r->vr->priority == VRRP_PRIO_MASTER ||
+	    (primary && vrrp_is_owner(r->vr->ifp, primary))) {
 		r->priority = VRRP_PRIO_MASTER;
 		vrrp_recalculate_timers(r);
 
@@ -1668,7 +1808,7 @@ static int vrrp_shutdown(struct vrrp_router *r)
 	event_cancel(&r->t_write);
 
 	/* Protodown macvlan */
-	if (r->mvl_ifp)
+	if (r->mvl_ifp && !r->vr->services)
 		vrrp_zclient_send_interface_protodown(r->mvl_ifp, true);
 
 	/* Throw away our source address */
@@ -1747,7 +1887,7 @@ static void vrrp_autoconfig_autoaddrupdate(struct vrrp_router *r)
 			       r->vr->vrid, family2str(r->family), c->address);
 			if (r->family == AF_INET)
 				vrrp_add_ipv4(r->vr, c->address->u.prefix4);
-			else if (r->vr->version == 3)
+			else if (r->version == 3)
 				vrrp_add_ipv6(r->vr, c->address->u.prefix6);
 		}
 	}
@@ -1776,6 +1916,10 @@ vrrp_autoconfig_autocreate(struct interface *mvl_ifp)
 
 	uint8_t vrid = mvl_ifp->hw_addr[5];
 	uint8_t fam = mvl_ifp->hw_addr[4];
+
+	vr = vrrp_lookup(p, vrid);
+	if (vr && vr->services)
+		return NULL;
 
 	DEBUGD(&vrrp_dbg_auto,
 	       VRRP_LOGPFX VRRP_LOGPFX_VRID VRRP_LOGPFX_FAM
@@ -2130,50 +2274,11 @@ void vrrp_if_up(struct interface *ifp)
 			continue;
 
 		/*
-		 * Handle the situation in which we performed a state
-		 * transition on this VRRP router but needed to wait for the
-		 * macvlan interface to come up to perform some actions
+		 * A state transition of a router that had to wait for one of
+		 * its devices to come up
 		 */
-		if (ifp == vr->v4->mvl_ifp) {
-			if (vr->v4->advert_pending) {
-				DEBUGD(&vrrp_dbg_proto,
-				       VRRP_LOGPFX VRRP_LOGPFX_VRID
-					       VRRP_LOGPFX_FAM
-				       "Interface up; sending pending advertisement",
-				       vr->vrid, family2str(vr->v4->family));
-				vrrp_send_advertisement(vr->v4);
-				vr->v4->advert_pending = false;
-			}
-			if (vr->v4->garp_pending) {
-				DEBUGD(&vrrp_dbg_proto,
-				       VRRP_LOGPFX VRRP_LOGPFX_VRID
-					       VRRP_LOGPFX_FAM
-				       "Interface up; sending pending gratuitous ARP",
-				       vr->vrid, family2str(vr->v4->family));
-				vrrp_garp_send_all(vr->v4);
-				vr->v4->garp_pending = false;
-			}
-		}
-		if (ifp == vr->v6->mvl_ifp) {
-			if (vr->v6->advert_pending) {
-				DEBUGD(&vrrp_dbg_proto,
-				       VRRP_LOGPFX VRRP_LOGPFX_VRID
-					       VRRP_LOGPFX_FAM
-				       "Interface up; sending pending advertisement",
-				       vr->vrid, family2str(vr->v6->family));
-				vrrp_send_advertisement(vr->v6);
-				vr->v6->advert_pending = false;
-			}
-			if (vr->v6->ndisc_pending) {
-				DEBUGD(&vrrp_dbg_proto,
-				       VRRP_LOGPFX VRRP_LOGPFX_VRID
-					       VRRP_LOGPFX_FAM
-				       "Interface up; sending pending Unsolicited Neighbor Advertisement",
-				       vr->vrid, family2str(vr->v6->family));
-				vrrp_ndisc_una_send_all(vr->v6);
-				vr->v6->ndisc_pending = false;
-			}
-		}
+		vrrp_announce_pending(vr->v4, ifp);
+		vrrp_announce_pending(vr->v6, ifp);
 	}
 
 	list_delete(&vrs);
@@ -2216,6 +2321,7 @@ void vrrp_if_add(struct interface *ifp)
 		vrrp_if_up(ifp);
 
 	vrrp_autoconfig_if_add(ifp);
+	vrrp_services_if_change();
 }
 
 void vrrp_if_del(struct interface *ifp)
@@ -2238,7 +2344,12 @@ void vrrp_if_del(struct interface *ifp)
 	 * Since we need to actually NULL out pointers in this function to
 	 * avoid a UAF - since the caller will (might) free ifp after we return
 	 * - we need to look up based on pointers.
+	 *
+	 * A services set's parent is learned from zebra, not configured: its
+	 * virtual router goes with it.
 	 */
+	vrrp_services_if_deleted(ifp);
+
 	struct list *vrs = hash_to_list(vrrp_vrouters_hash);
 
 	for (ALL_LIST_ELEMENTS_RO(vrs, ln, vr)) {
@@ -2253,9 +2364,10 @@ void vrrp_if_del(struct interface *ifp)
 			vr->v6->mvl_ifp = NULL;
 			/*
 			 * We shouldn't need to lose the reference if it's the
-			 * primary interface, because that was configured
-			 * explicitly in our config, and thus will be kept as a
-			 * stub; to avoid stupid bugs, double check that
+			 * primary interface of a classic router, because that
+			 * was configured explicitly in our config, and thus
+			 * will be kept as a stub; to avoid stupid bugs, double
+			 * check that
 			 */
 			assert(ifp->configured);
 		} else if (ifp == vr->v4->mvl_ifp) {
@@ -2275,11 +2387,82 @@ void vrrp_if_del(struct interface *ifp)
 			 */
 			vr->v6->mvl_ifp = NULL;
 		}
+		/* the IPv4 addresses' macvlan of an IPv6 router that elects for them */
+		if (ifp == vr->v6->mvl_ifp4) {
+			vrrp_event(vr->v6, VRRP_EVENT_SHUTDOWN);
+			vr->v6->mvl_ifp4 = NULL;
+		}
 	}
 
 	list_delete(&vrs);
 
 	vrrp_autoconfig_if_del(ifp);
+}
+
+/* addr is an address of ifp. */
+static bool vrrp_if_has_addr(struct interface *ifp, const struct ipaddr *addr)
+{
+	struct connected *c;
+
+	frr_each (if_connected, ifp->connected, c) {
+		if (addr->ipa_type == IPADDR_V4 && c->address->family == AF_INET &&
+		    IPV4_ADDR_SAME(&c->address->u.prefix4, &addr->ipaddr_v4))
+			return true;
+		if (addr->ipa_type == IPADDR_V6 && c->address->family == AF_INET6 &&
+		    IPV6_ADDR_SAME(&c->address->u.prefix6, &addr->ipaddr_v6))
+			return true;
+	}
+	return false;
+}
+
+/*
+ * The base interface still has r's source: the address r chose, or before
+ * r has sent, an address it can choose (vrrp_bind_to_primary_connected()).
+ */
+static bool vrrp_has_source(struct vrrp_router *r)
+{
+	struct interface *ifp = r->vr->ifp;
+
+	if (r->src.ipa_type != IPADDR_NONE)
+		return vrrp_if_has_addr(ifp, &r->src);
+	if (r->family == AF_INET)
+		return connected_count_by_family(ifp, AF_INET) > 0;
+	return connected_get_linklocal(ifp) != NULL;
+}
+
+/*
+ * An address of ifp came or went. An instance of a services router on ifp
+ * runs only while its source address is on ifp: one whose source went
+ * shuts down, and starts again once ifp has a source for it. A
+ * classic router keeps its source until it restarts.
+ */
+static void vrrp_services_check_sources(struct interface *ifp)
+{
+	struct list *vrs = hash_to_list(vrrp_vrouters_hash);
+	struct vrrp_vrouter *vr;
+	struct listnode *ln;
+
+	for (ALL_LIST_ELEMENTS_RO(vrs, ln, vr)) {
+		struct vrrp_router *rs[] = { vr->v4, vr->v6 };
+
+		if (!vr->services || vr->ifp != ifp)
+			continue;
+		for (uint i = 0; i < array_size(rs); i++) {
+			struct vrrp_router *r = rs[i];
+
+			if (!r->is_active || vrrp_has_source(r))
+				continue;
+			zlog_info(VRRP_LOGPFX VRRP_LOGPFX_VRID VRRP_LOGPFX_FAM
+				  "No source address on %s any longer",
+				  vr->vrid, family2str(r->family), ifp->name);
+			vrrp_event(r, VRRP_EVENT_SHUTDOWN);
+		}
+		vrrp_check_start(vr);
+		/* the reason an instance did not start again, for the report */
+		vrrp_services_state_changed(vr->v4);
+		vrrp_services_state_changed(vr->v6);
+	}
+	list_delete(&vrs);
 }
 
 void vrrp_if_address_add(struct interface *ifp)
@@ -2302,6 +2485,7 @@ void vrrp_if_address_add(struct interface *ifp)
 
 	list_delete(&vrs);
 
+	vrrp_services_check_sources(ifp);
 	vrrp_autoconfig_if_address_add(ifp);
 }
 
@@ -2340,6 +2524,7 @@ void vrrp_if_address_del(struct interface *ifp)
 	 * in this function should be protected by a check that the interface
 	 * is up.
 	 */
+	vrrp_services_check_sources(ifp);
 	if (if_is_operative(ifp))
 		vrrp_autoconfig_if_address_del(ifp);
 }
@@ -2429,6 +2614,8 @@ void vrrp_init(void)
 
 void vrrp_fini(void)
 {
+	vrrp_services_fini();
+
 	/* Destroy all instances */
 	struct list *vrs = hash_to_list(vrrp_vrouters_hash);
 

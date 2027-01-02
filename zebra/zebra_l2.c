@@ -269,6 +269,25 @@ void zebra_l2if_update_bridge(struct interface *ifp, uint8_t chgflags)
  * Update L2 info for a VLAN interface. Only relevant parameter is the
  * VLAN Id and this cannot change.
  */
+const char *zebra_macvlan_mode_str(enum zebra_macvlan_mode mode)
+{
+	switch (mode) {
+	case ZEBRA_MACVLAN_MODE_PRIVATE:
+		return "private";
+	case ZEBRA_MACVLAN_MODE_VEPA:
+		return "vepa";
+	case ZEBRA_MACVLAN_MODE_BRIDGE:
+		return "bridge";
+	case ZEBRA_MACVLAN_MODE_PASSTHRU:
+		return "passthru";
+	case ZEBRA_MACVLAN_MODE_SOURCE:
+		return "source";
+	case ZEBRA_MACVLAN_MODE_UNKNOWN:
+		break;
+	}
+	return "unknown";
+}
+
 void zebra_l2_vlanif_update(struct interface *ifp,
 			    const struct zebra_l2info_vlan *vlan_info)
 {

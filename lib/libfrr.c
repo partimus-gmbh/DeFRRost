@@ -766,7 +766,8 @@ struct event_loop *frr_init(void)
 		(di->flags & FRR_LOAD_YANG_LIBRARY) != 0);
 
 	if (di->flags & FRR_POLICY_BACKEND)
-		mgmt_be_policy_client_create(master, di->name, di->instance);
+		mgmt_be_policy_client_create(master, di->name, di->instance,
+					     di->mgmt_config_xpaths, di->n_mgmt_config_xpaths);
 
 	frr_memory_init(master);
 

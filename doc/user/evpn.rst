@@ -663,7 +663,10 @@ with the set's MAC stacked on the SVI. zebra finds a macvlan by its MAC.
 ``dataplane linux unique-on-interface svi``
    The SVI carries the unique set, each anycast set is a macvlan. This
    node resolves hosts from its unique address and MAC, so every anycast
-   family needs a unique address of the same family.
+   family needs a unique address of the same family. A vrrp set with
+   ``vrrp ipv4 advertisement-family ipv6`` is the exception for IPv4: put
+   its IPv4 addresses on their macvlan with the subnet's prefix, the
+   master resolves hosts from there and the SVI needs no IPv4 address.
 
 Without anycast sets the unique set is on the SVI. Without unique
 addresses an anycast set is. This gives three layouts:
@@ -693,7 +696,8 @@ The mode 2 kernel layout:
    ip link set gw100 up
    # answer ARP for an address only on the device that carries it
    sysctl -w net.ipv4.conf.vlan100.arp_ignore=1 net.ipv4.conf.gw100.arp_ignore=1
-   # deliver frames to both MACs locally on the bridge
+   # deliver frames to both MACs locally on the bridge (the set's MAC
+   # only for an all-active set: zebra owns it for a set with a standby)
    bridge fdb add 00:00:5e:00:01:01 dev bridge self local vlan 100
    bridge fdb add <vlan100 MAC> dev bridge self local vlan 100
    # keep a request for a local address from leaving the node
@@ -798,7 +802,11 @@ same rule as for the set's routes, but without waiting for BGP.
    ``redundancy-mode external-vrrp`` only the node whose device has one
    of the set's configured IPv6 addresses sends, the same rule as for the
    set's routes. The others read ``standby``, also while their device
-   keeps a link-local of its own (``link-local auto``).
+   keeps a link-local of its own (``link-local auto``). With
+   ``redundancy-mode vrrp`` only the master of the set's IPv6 instance
+   sends, the others read ``standby``. vrrpd sends no router
+   advertisements for such a set: they come from the IRB's
+   ``router-advertisement`` alone.
 
    No node announces that it stops, whether by ``admin-state disable``,
    by losing the device or by zebra stopping: the other nodes still serve
@@ -1005,7 +1013,795 @@ Redundancy
    VRRP outside FRR (e.g. keepalived) makes one node active and moves the
    addresses to its device. A node advertises the addresses while its
    device has them. A standby node without them reads ``standby`` and
-   raises no warning. VRRP run by FRR itself follows later.
+   raises no warning. See :ref:`evpn-irb-keepalived`.
+
+``redundancy-mode vrrp``
+   FRR's vrrpd elects the node that serves the set, with the settings of
+   the set's ``vrrp`` container. Only the VRRP master serves and
+   advertises the addresses, every other node bridges frames for the
+   set's MAC to the master. See :ref:`evpn-irb-vrrp`.
+
+.. _evpn-irb-vrrp:
+
+VRRP gateway sets
+^^^^^^^^^^^^^^^^^
+
+An anycast set with ``redundancy-mode vrrp`` is a VRRP virtual router (RFC
+5798) that vrrpd runs on every node of the set. The VRRP master of a family
+serves the set's addresses of that family: it routes for the set's MAC,
+answers ARP and neighbor solicitations for the addresses and advertises
+them in EVPN. Every other node stands by: it advertises nothing for the set,
+routes nothing for its MAC and bridges frames for the MAC to the master.
+
+The set has one VRRP instance per address family it has, an IPv4 and an
+IPv6 instance with the same group-id, priority and timers. The IPv4 instance
+elects for the IPv4 addresses, the IPv6 instance for the IPv6 addresses.
+
+vrrpd must run on every node of the set (``vrrpd=yes`` in the daemons
+file). It takes the set from the frr-services configuration, as a backend of
+mgmtd: no ``vrrp`` command under an interface is needed, and ``show
+running-config`` of vrrpd has no line of the set. While vrrpd is not running,
+or while bgpd is not connected to zebra, this node does not serve the set.
+
+For example, the gateway ``gw`` of the bridge domain ``web`` with group-id 2,
+at priority 150 on this node:
+
+.. code-block:: json
+
+   {"frr-services:services":{
+     "domain":[{"name":"dc","transport":{"vxlan":{}}}],
+     "l3vpn":[{"name":"T10","vrf":"t10","vpls":[{"name":"web",
+       "domain":[{"name":"dc","evpn":{"vni":100}}],
+       "irb":{"dataplane":{"linux":{"unique-on-interface":"svi"}},
+              "unique":{"ipv4":{"address":["10.0.100.11/24"]},
+                        "ipv6":{"address":["2001:db8:100::11/64"]}},
+              "anycast":[{"name":"gw","redundancy-mode":"vrrp",
+                          "vrrp":{"group-id":2,"priority":150},
+                          "ipv4":["10.0.100.1"],
+                          "ipv6":{"link-local":"fe80::1",
+                                  "address":["2001:db8:100::1"]}}]}}]}]}}
+
+The other node has the same configuration with its own unique addresses
+and its own priority. To take a setting back to its default, delete it, for
+example in the MD-CLI::
+
+   delete /configure services l3vpn "T10" vpls "web" irb anycast "gw" vrrp priority
+
+The settings of the ``vrrp`` container
+""""""""""""""""""""""""""""""""""""""
+
+.. list-table::
+   :header-rows: 1
+   :widths: 28 14 58
+
+   * - Setting
+     - Default
+     - Meaning
+   * - ``group-id``
+     - none, mandatory
+     - The virtual router ID (VRID) of both instances, 1 to 255, and the last
+       octet of the set's MACs: ``00:00:5e:00:01:<group-id>`` for IPv4 and
+       ``00:00:5e:00:02:<group-id>`` for IPv6. It must equal the VRID of
+       the other routers of the virtual router. Two vrrp sets of one IRB
+       with the same group-id are refused.
+   * - ``version``
+     - 3
+     - The VRRP version of the families: 2 (RFC 3768) or 3 (RFC 5798).
+       IPv6 always speaks version 3, so 2 reaches the IPv4 instance only.
+   * - ``ipv4 version``
+     - unset
+     - The version of the IPv4 instance. Unset, it is ``version``.
+   * - ``priority``
+     - 100
+     - The priority in the election, 1 to 254: the highest wins. 255, the
+       address owner, is not offered.
+   * - ``preempt``
+     - true
+     - true: a node with a higher priority takes over from a master with a
+       lower one (RFC 5798 section 6.4.2).
+   * - ``advertisement-interval``
+     - 100
+     - The interval between the master's advertisements, in centiseconds,
+       1 to 4095. The master down interval is three intervals plus the skew
+       time. An IPv4 instance at version 2 carries the interval in whole
+       seconds: the value must then be a multiple of 100, and must equal
+       the interval of the other routers.
+   * - ``checksum-ipv4-pseudo-header``
+     - true
+     - Whether the checksum of an IPv4 advertisement at version 3 covers
+       the IPv4 pseudo-header, on send and on receive. false is taken only
+       for an IPv4 instance at version 3.
+   * - ``admin-state``
+     - enable
+     - disable: the instances stop, a master gives up its role first
+       (priority 0), and this node does not serve the set.
+   * - ``ipv4 advertisement-family``
+     - ipv4
+     - ipv6: the IPv6 instance elects for the IPv4 addresses too, see
+       below.
+
+A change of ``priority``, ``preempt``, ``advertisement-interval`` or
+``checksum-ipv4-pseudo-header`` applies to the running instances. A change of
+a version or of the addresses restarts the instance it concerns, a change of
+``group-id`` or of ``ipv4 advertisement-family`` restarts both.
+
+The version per family: ``version`` is the default of both families and
+``ipv4 version`` overrides it for IPv4. The value of ``ipv4 version`` wins in
+both directions: ``ipv4 version 3`` under ``version 2`` speaks 3, ``ipv4
+version 2`` under ``version 3`` speaks 2. ``vrrp ipv4-version`` reads the
+version the IPv4 instance speaks. A dual-stack set whose IPv4 instance must
+speak version 2:
+
+.. code-block:: json
+
+   "vrrp":{"group-id":2,"ipv4":{"version":"2"}}
+
+Refused at commit:
+
+- ``unique-on-interface macvlan``: a vrrp set needs ``unique-on-interface
+  svi``.
+- A ``mac`` other than ``auto``: the set's MACs are the VRRP MACs of its
+  group-id. ``auto-mac-id`` is not used.
+- IPv6 addresses without an explicit ``ipv6 link-local``: VRRPv3 lists the
+  virtual link-local first.
+- ``version 2`` or any ``ipv4 version`` on a set without IPv4 addresses.
+- An interval that is not a multiple of 100 while the IPv4 instance speaks
+  version 2.
+- ``checksum-ipv4-pseudo-header false`` without an IPv4 instance at version
+  3.
+- ``ipv4 advertisement-family ipv6`` without IPv4 addresses, or with the
+  IPv4 version at 2.
+- The ``vrrp`` container on a set of another mode, and a vrrp set without
+  ``group-id``.
+
+The devices of a vrrp set
+"""""""""""""""""""""""""
+
+The operator builds the devices, as for every set: zebra creates no devices.
+Unlike other sets, zebra puts the set's addresses on its macvlans and takes
+them off, see below.
+
+- The SVI carries the node's unique MAC and addresses
+  (``unique-on-interface svi``). The IPv4 instance sends its advertisements
+  from the SVI's IPv4 address and does not start without one, the IPv6
+  instance sends from the SVI's IPv6 link-local and does not start without
+  one. Equal priorities are broken by these source addresses, which is why
+  they must differ per node.
+- Each family of the set is a macvlan on the SVI, in the SVI's VRF, with the
+  VRRP MAC of the family: ``00:00:5e:00:01:<group-id>`` with the IPv4
+  addresses, ``00:00:5e:00:02:<group-id>`` with the IPv6 link-local and
+  addresses. zebra takes the addresses off the macvlans of a node that
+  does not serve, see below.
+- The macvlans are in mode ``bridge``. vrrpd listens on the SVI, and a
+  macvlan in mode ``private`` or ``source`` takes the master's
+  advertisements for itself, so the SVI never sees them. zebra reads the
+  mode and gives such a family no binding: it stays in ``initialize`` with
+  ``state-detail`` "vr100 is a macvlan in mode private, vlan100 cannot
+  receive the master's advertisements". zebra does not change the mode. The
+  modes ``vepa`` and ``passthru`` are not refused and not tested.
+- Add the IPv6 addresses with ``nodad``: a new master would otherwise probe
+  an address that the old master may still answer for, and a tentative
+  address is not advertised.
+
+zebra owns two things of a vrrp set that the operator leaves alone: the
+protodown flag of its macvlans (reason ``services`` in ``show interface``),
+and the local delivery of the set's MACs in the SVI's VLAN, see
+:ref:`evpn-irb-standby`. The operator adds no local FDB entry for a MAC of
+the set.
+
+The kernel layout of the example, on a bridge ``bridge`` with the SVI
+``vlan100`` in VRF ``t10``:
+
+.. code-block:: shell
+
+   ip addr add 10.0.100.11/24 dev vlan100
+   ip addr add 2001:db8:100::11/64 dev vlan100
+   ip link add link vlan100 name vr100 type macvlan mode bridge
+   ip link set vr100 address 00:00:5e:00:01:02 addrgenmode none master t10
+   ip addr add 10.0.100.1/32 dev vr100
+   ip link add link vlan100 name vr100v6 type macvlan mode bridge
+   ip link set vr100v6 address 00:00:5e:00:02:02 addrgenmode none master t10
+   ip addr add fe80::1/64 dev vr100v6 nodad
+   ip addr add 2001:db8:100::1/128 dev vr100v6 nodad
+   sysctl -w net.ipv4.conf.vlan100.arp_ignore=1 net.ipv4.conf.vr100.arp_ignore=1
+   ip link set vr100 up
+   ip link set vr100v6 up
+   # the unique MAC only: zebra owns the local delivery of the VRRP MACs
+   bridge fdb add <vlan100 MAC> dev bridge self local vlan 100
+
+The SVI keeps the IPv6 link-local the kernel gives it.
+
+The set's addresses are on its macvlans only while the node serves: zebra
+puts them on the node becoming master and takes them off a node that is
+not, also off one that just started. An address that is on the macvlan
+already, as above, is adopted with its prefix length. One zebra adds gets
+the length of the subnet that holds it: from a unique address of the
+bridge domain, else from an address on the SVI, else the length zebra saw
+on the macvlan before, else ``/32`` or ``/128``, which ``advertise-detail``
+names, as the master then has no route to the subnet from that address.
+IPv6 addresses go on without duplicate address detection. vrrpd needs none
+of them on a backup: its advertisements leave from the SVI's addresses and
+``show vrrp`` lists the configured ones. With the addresses off a backup,
+its bridge answers a host behind it from the master's route, also with
+neighbor suppression on the VXLAN port. A router flag in that answer
+follows the master's ARP/ND community, or the backup's
+``default-router-flag`` where the route carries none.
+
+The states of a vrrp set
+""""""""""""""""""""""""
+
+zebra serves a family of a vrrp set only while the connected vrrpd reports
+master for it, and derives the protodown flag of the family's macvlan from
+that report. A device that is up does not make a node serve.
+
+``vrrp ipv4-state`` and ``vrrp ipv6-state`` read the state of the instance
+that elects for the family, as zebra knows it from vrrpd:
+
+``master``
+   The macvlan is not protodown, the bridge delivers frames for the MAC to
+   it, and the node advertises the family's routes. If the set is the
+   source of the IRB's router advertisements, the IPv6 master sends them.
+
+``backup``
+   Another node is master. The macvlan is protodown, zebra's drop filter
+   keeps the node from routing for the MAC (:ref:`evpn-irb-standby`), and
+   the node advertises nothing for the family. It installs the master's
+   routes for the MAC: a sticky remote MAC toward the master, and its MAC/IP
+   routes as remote neighbors on the SVI.
+
+``initialize``
+   The instance does not run on this node. The node is held as in
+   ``backup``, and installs the master's routes if another node is master.
+   ``vrrp state-detail`` says why, for example:
+
+   - "vrrpd is not connected": vrrpd does not run, or it ended. zebra holds
+     the devices protodown as soon as vrrpd's connection closes, also when
+     vrrpd was killed as master.
+   - "vrrpd reported no state": vrrpd is connected but has not reported the
+     instance yet.
+   - "admin-state disable".
+   - "bgpd is not connected", "domain dc is down", "the bridge domain has
+     no SVI (...)", "EVPN is not ready": the set cannot serve on this node,
+     so it has no running instance. A master would otherwise keep the role
+     from a node that can serve.
+   - "no device with MAC 00:00:5e:00:01:02 is stacked on vlan100", "vr100 is
+     in VRF ..., vlan100 in t10", and the macvlan mode above: the device of
+     the family is missing or wrong.
+   - "group-id 2 in use on vlan100": a classic ``vrrp 2`` on the SVI holds
+     the VRID.
+   - "No primary IPv4 address", "No IPv6 link-local on the base interface":
+     the SVI lacks the source address of the instance. An instance runs
+     only while the address it sends from is on the SVI: when that address
+     goes, the instance stops (a master sends priority 0) and starts again
+     from another address of the SVI once there is one.
+   - "zebra connected anew": vrrpd met a new zebra, which has not bound the
+     instance yet.
+   - "the IPv6 binding has the IPv4 addresses' device", "vr100 is not the
+     device of group-id 3", "the IPv4 and IPv6 bindings name different
+     SVIs": zebra's binding and the configuration vrrpd holds do not agree
+     yet. vrrpd runs nothing for the set until they do.
+
+``advertise-state`` of a vrrp set reads ``standby`` while this node is not
+the master of a family of the set, and ``send-state`` of the router
+advertisements does the same when the set is their source. Neither counts
+as a mismatch, and nothing is logged for it. ``device-down`` is for a master
+whose device is down for another reason, and ``address-missing`` for a master
+whose device lacks a configured address.
+
+While zebra is down the kernel keeps what zebra put there: the protodown
+flags, the bridge's entries and zebra's filters. A zebra restarted on the
+backup holds the devices again once it has loaded the set, and the backup
+routes nothing at any moment of the restart. A zebra restarted on the master
+binds the set again. vrrpd ends the set's virtual routers with the zebra
+session that bound them: the master sends priority 0 when vrrpd meets the
+new zebra, the other node takes over, and this node returns by its
+priority and ``preempt`` once the new zebra has bound the set. The restart
+on the master is no hitless one.
+
+IPv4 addresses over the IPv6 instance
+"""""""""""""""""""""""""""""""""""""
+
+With ``vrrp ipv4 advertisement-family ipv6`` the set has no IPv4 instance.
+Its IPv6 instance (VRID ``group-id``, version 3) elects for both families,
+its advertisements leave from the SVI's IPv6 link-local, and the IPv4
+addresses move with it. The link then needs no IPv4 address per node: the
+SVI needs no IPv4 address, and the IPv4 addresses go on their macvlan with
+the subnet's prefix, from where the master resolves hosts.
+
+The knob changes how the advertisements travel and which instance elects.
+It does not change the devices or the MACs:
+
+- The IPv4 addresses stay on the macvlan with ``00:00:5e:00:01:<group-id>``.
+  Hosts see that MAC for them with either value, and the gratuitous ARP of a
+  new master leaves from that macvlan.
+- The advertisements leave through the macvlan with
+  ``00:00:5e:00:02:<group-id>``, the source MAC of an IPv6 advertisement.
+  A set without IPv6 addresses needs that macvlan as well, for the
+  advertisements alone. It carries no address of the set, and zebra
+  advertises no route and sends no router advertisement for it. Put no
+  ``ipv6 nd`` configuration on it. To give it no link-local at all, set
+  ``addrgenmode none`` on it.
+- zebra holds both macvlans protodown on a node that is not master of the
+  IPv6 instance. ``vrrp ipv4-state`` and ``vrrp ipv6-state`` both read the
+  state of the IPv6 instance, and ``vrrp ipv4-version`` is absent.
+
+An IPv4 only set in this mode:
+
+.. code-block:: json
+
+   {"frr-services:services":{
+     "domain":[{"name":"dc","transport":{"vxlan":{}}}],
+     "l3vpn":[{"name":"T10","vrf":"t10","vpls":[{"name":"web",
+       "domain":[{"name":"dc","evpn":{"vni":100}}],
+       "irb":{"dataplane":{"linux":{"unique-on-interface":"svi"}},
+              "unique":{"ipv6":{"address":["2001:db8:100::11/64"]}},
+              "anycast":[{"name":"gw","redundancy-mode":"vrrp",
+                          "vrrp":{"group-id":2,
+                                  "ipv4":{"advertisement-family":"ipv6"}},
+                          "ipv4":["10.0.100.1"]}]}}]}]}}
+
+with ``10.0.100.1/24`` on ``vr100`` and the address-less ``vr100v6``.
+
+Without IPv6 addresses the advertisements of the IPv6 instance carry an
+address count of 0. RFC 9568 section 5.2.5 sets the minimum to 1 and tells a
+receiver to ignore an advertisement with a count of 0. vrrpd sends a count
+of 0 in this mode, as keepalived does with ``native_ipv6`` and
+``no_virtual_ipaddress``, and takes a count of 0 only on an instance that has
+no address of its own family, the case in which it sends 0 itself. So such a
+set pairs with another node in this mode and with keepalived in that form,
+not with a VRRP router that follows the RFC: that router ignores the
+master's advertisements and becomes master itself. Both gateways of a set
+must use the same value: an IPv4 instance and an IPv6 instance of one VRID
+never hear each other, and both become master.
+
+What a vrrp set promises
+""""""""""""""""""""""""
+
+In scope, each with a test:
+
+1. In a settled state exactly one node advertises the shared MAC and
+   addresses of a family, and it is the VRRP master.
+2. A node that is not master does not route for the shared MAC and
+   bridges to the master, in every FDB state of the MAC and with the
+   operator's own tc filters on the SVI.
+3. A failover (admin-state disable, vrrpd stopped, vrrpd killed, zebra
+   restarted, bgpd stopped, the device removed) moves routes and
+   forwarding to the other node, and hosts behind every node resolve the
+   gateway again without action.
+4. The old master's withdraw held up at the route reflector: once it
+   passes, only the new master advertises.
+5. Two masters converge by VRRP as long as their advertisements reach
+   each other through the bridge domain.
+6. preempt on and off behave as RFC 5798 section 6.4.2 says.
+7. Promises 1 to 3 hold for an ``external-vrrp`` set whose VRRP program
+   (keepalived in the tests) moves the addresses: the node with the
+   addresses advertises, the others bridge to it. The failover causes
+   are those of the program: its stop, a priority change, the device
+   removed. A killed keepalived keeps its vmac up with the address and
+   sends no priority 0, so after its kill two nodes hold the
+   addresses: that case is out of scope below.
+8. Promises 1 to 6, 9 and 10 hold for a set whose IPv4 addresses ride on
+   the IPv6 instance, and against keepalived running that scenario.
+9. A transition of a vrrp set follows the order of
+   :ref:`evpn-irb-standby`: the node leaving master puts the drop filter in
+   and the device protodown before its local entry goes, the node becoming
+   master puts its local entry in before the filter goes and protodown
+   clears. No moment exists in which both nodes route for the MAC. Frames
+   between the two steps are dropped.
+10. A drop filter or a clsact that someone deletes on a node that does
+    not serve is restored by zebra, and the node does not route for the
+    MAC afterwards. This holds for vrrp and ``external-vrrp`` sets.
+
+Out of scope:
+
+- A master that loses its VXLAN uplink but keeps its access side. vrrpd
+  has no tracking, the backup becomes master too, and hosts behind the
+  old master lose what is beyond it. RFC 5798 has no remedy. SR OS has
+  ``policy`` and ``monitor-oper-group`` for it, FRR has neither.
+- A partition of the bridge domain between the two nodes: two masters
+  for as long as it lasts, each serving its own side. Inherent to VRRP.
+- Traffic from third nodes during a held withdraw: they keep sending to
+  the old master until the withdraw or the hold timer, and the old
+  master drops it (split horizon). Bounded by the BGP hold time. RFC 9135
+  has no active and standby model, so no spec text covers it.
+- Hitless zebra restart on the master.
+- A device of a vrrp set set administratively down by hand. Keep the
+  devices of a set administratively up: a node whose device is down by
+  hand can become master without sending.
+- Coupling the two instances of a set.
+- For ``external-vrrp``: any state of the VRRP program other than the
+  addresses on the device. A program that keeps the addresses on two
+  nodes makes two holders, as today. A killed keepalived is such a case:
+  healing a device left up by a killed external daemon is out of scope.
+  A test records it.
+- For ``external-vrrp``: the time between the program moving the addresses
+  and zebra's reaction to the address event. The node that lost them
+  still routes a copy until zebra has added its filter. Promise 9 holds
+  for vrrp sets only.
+- A foreign tc filter at zebra's preference that keeps zebra's filter out:
+  the standby routes on that node, reported in ``advertise-detail``.
+- More than two nodes are not excluded, and tested with two.
+- A kernel that refuses the drop filter on the node that stops serving,
+  while the other node takes over: both nodes route for the MAC until a
+  retry of zebra's succeeds, and the node that stops keeps announcing the
+  MAC until then. zebra retries, and ``advertise-detail`` of the set names
+  the refused step. VRRP has no acknowledgement between the two nodes, so
+  the new master does not wait for the old one. Promise 9 holds where the
+  kernel takes the filter.
+- A change made while zebra is not running, or while the set's bridge
+  domain does not resolve (for example its VNI mapping removed), is
+  followed once zebra runs and the bridge domain resolves again, not
+  before. Until then the kernel keeps what it has. A node that was master
+  when its zebra stopped, and whose bridge domain does not resolve when
+  zebra starts, keeps its local entry and the set's addresses and routes
+  for the MAC beside the new master. A set removed while its bridge domain
+  does not resolve keeps its node held as a standby for its MAC. A set
+  removed while zebra is not running leaves the bridge's local entry for
+  its MAC in place. Change or remove the set first, while zebra runs and
+  the bridge domain resolves, then change the bridge domain.
+- The bridge's rows for the MAC of a vrrp or ``external-vrrp`` set are
+  zebra's. zebra corrects the bridge's own local entry when it is deleted
+  on the serving node or added on a node that does not serve. Any other
+  row for the MAC put in or replaced by hand is not kept in step: a
+  forwarding row on a port that replaces the serving node's local entry,
+  or a local entry that replaces the sticky remote entry toward the
+  serving node, which zebra then removes without putting the remote entry
+  back. Hosts behind that node can lose the gateway. Leave these rows to
+  zebra.
+- Switching the bridge between VLAN-aware and not VLAN-aware under a set:
+  zebra can remove the new local entry for the MAC while it takes the old
+  one out. Remove the set first, switch the bridge, then add the set
+  again.
+- Addresses of the operator's own on a vrrp set's macvlan. The macvlan
+  carries the set's addresses only. An address put there besides them can
+  go when zebra takes the set's addresses off: an IPv4 secondary of a set
+  address goes with it when ``promote_secondaries`` is off. Put such an
+  address on another device.
+
+Limits of this version
+""""""""""""""""""""""
+
+- An IPv4 only set with ``ipv4 advertisement-family ipv6`` sends
+  advertisements with an address count of 0, which RFC 9568 section 5.2.5
+  tells a receiver to ignore. It pairs with another node of this mode and
+  with keepalived's ``native_ipv6`` and ``no_virtual_ipaddress`` form, not
+  with a peer that follows the RFC.
+- An address removed from a set's configuration stays on the device as it
+  is, and a set that goes leaves its devices' addresses as they are.
+- A vrrp set takes the first domain of its bridge domain. A bridge domain
+  in two domains (a DC gateway) is not tested with a vrrp set, nor is a
+  third gateway node.
+
+.. _evpn-irb-standby:
+
+The standby's dataplane
+^^^^^^^^^^^^^^^^^^^^^^^
+
+A set with ``redundancy-mode vrrp`` or ``external-vrrp`` has standby nodes:
+nodes that hold a device with the set's MAC but do not serve the set. Such a
+node must not route for the MAC, and must bridge frames for it to the node
+that serves.
+
+Why a standby would route
+"""""""""""""""""""""""""
+
+The bridge is promiscuous: it passes frames for every MAC up to its SVI, also
+for a MAC that it bridges elsewhere. A macvlan with the set's MAC takes such a
+frame, and the node routes it. Protodown does not stop this: it takes only the
+carrier of the macvlan, and IP input does not check the carrier. Neither does
+the absence of the bridge's own entry for the MAC. Protodown does keep a vrrp
+backup's macvlans from sending and from answering ARP and neighbor
+solicitations for the set's addresses.
+
+The local delivery of a set's MAC
+"""""""""""""""""""""""""""""""""
+
+zebra therefore owns the local delivery of the MAC of each family of a vrrp
+or an ``external-vrrp`` set in its bridge domain, on every node with a device
+of that MAC, by the same rule as the set's routes:
+
+- Serving: the bridge's own local FDB entry for the MAC in the SVI's VLAN,
+  ``bridge fdb add MAC dev BRIDGE self local vlan VID``, and no drop filter.
+- Not serving: no local entry, and a drop filter on the SVI's ``clsact``
+  ingress, ``protocol all flower dst_mac MAC action drop`` at preference 16.
+
+The filter drops only the copy the bridge passes up to the SVI. The copy the
+bridge forwards toward the serving node is not touched, nor are the VRRP
+advertisements, ARP and neighbor solicitations that reach the node. The
+filter sits on the SVI and names the MAC: it touches neither the device, nor
+its addresses, nor its mode, so it works on a device that another program
+creates and owns, as keepalived does with its ``use_vmac`` device. zebra sets
+no protodown on the device of an ``external-vrrp`` set.
+
+A node that has no device with the set's MAC has nothing to hold off: zebra
+puts no filter there, and the node installs the serving node's routes as for
+any remote MAC.
+
+A node that does not serve installs the serving node's routes for the MAC,
+a sticky remote MAC toward it and its MAC/IP routes as remote neighbors on the
+SVI: its own device with the MAC does not count as a local device for them,
+and hosts behind it reach the gateway through the serving node. A node that
+serves refuses them quietly, as the routes of a peer that serves the same set.
+
+The operator adds no local FDB entry for the MAC of a vrrp or an
+``external-vrrp`` set: zebra owns that entry. One that is there when zebra
+starts on a node that does not serve, or that appears there while zebra
+runs, is removed, and one deleted on the serving node comes back. On a
+bridge that is not VLAN-aware the entry has no VLAN, whatever PVID the
+VXLAN port has.
+
+The order of a transition
+"""""""""""""""""""""""""
+
+A vrrp set moves between the nodes in an order that leaves no moment in which
+both nodes route for the MAC:
+
+- The node becoming master puts the set's addresses on its devices, then
+  the bridge's local entry in, which replaces the sticky remote entry, then
+  takes the filter out, then clears protodown. Then vrrpd advertises, sends
+  its gratuitous ARP and unsolicited neighbor advertisements, and zebra
+  announces the routes.
+- The node leaving master puts the filter in and the device protodown, then
+  takes the local entry and the set's addresses out, then withdraws the
+  routes.
+
+EVPN follows the kernel's confirmed steps in both directions. A node
+announces the set's MAC, and refuses the peer's routes for it, only once its
+local entry is confirmed in. A node that leaves keeps announcing the MAC,
+and installs the peer's routes again, only once its drop filter is confirmed
+in. So a node whose kernel refuses the local entry keeps the peer's route
+and attracts no traffic it would drop.
+
+Each step waits for the kernel's answer to the one before. An answer that
+does not come within 10 s counts as lost: zebra reads the filter or the
+entry back from the kernel and asks again. A step the kernel
+refuses is sent again after 0.2 s, doubling up to 10 s, for as long as it is
+wanted; the transition does not go past it, and ``advertise-detail`` of the
+set names the step, the device and the error. A filter, an entry or an
+address removed by hand comes back by the same rule. A protodown that a
+client (classic vrrpd, sharpd) asks for on a device of the set is recorded
+while the set holds the device and applies when the set lets it go, in one
+update: the device is never released in between. A client's cancellation
+while the set lets the device go is kept. zebra confirms its own protodown
+reason by that reason, not by the device's protodown flag: another program's
+reason that keeps the device down is no refusal of zebra's.
+
+Frames for the MAC that arrive between the two steps of a node are dropped
+there, none is routed. An ``external-vrrp`` set follows its VRRP program: the
+program moves the addresses first and zebra follows from the address event.
+Until zebra has put its filter in, the node that lost the addresses still
+routes a copy of what reaches it, a few milliseconds in the tests.
+
+zebra's filters
+"""""""""""""""
+
+- Preference 16 on the SVI's ``clsact`` ingress, protocol ``all``, kind
+  ``flower``, one filter per MAC. The preferences 1 to 15 are left to the
+  operator's filters that are to act before zebra's.
+- The handle names the MAC: 0x5e0001VV for the VRRP MAC 00:00:5e:00:01:VV and
+  0x5e0002VV for 00:00:5e:00:02:VV, VV being the VRID, so ``tc filter show``
+  reads 0x5e000102 for 00:00:5e:00:01:02. Any other MAC, that of an
+  ``external-vrrp`` set with its own ``mac``, keeps the handle that a filter
+  of zebra's with that MAC has on the SVI, also across a restart of zebra,
+  else gets the next free handle of the SVI from 0x5f000001 up that no
+  filter in the kernel uses. All of zebra's handles lie in 0x5e000000 to
+  0x5fffffff. At its start zebra chooses handles, and removes filters,
+  only once it has read the kernel's filters.
+- zebra shares an existing ``clsact`` of the SVI, the operator's included,
+  and creates one only where none is. It never deletes a ``clsact``, also
+  not one it created, also not after its last filter on the SVI is gone. The
+  operator's filters at other preferences stay as they are.
+- zebra removes only a flower filter at preference 16 of the SVI's
+  ``clsact`` ingress with a handle in its range: one it no longer wants, and
+  at its start, once the configuration is applied, one that no set wants.
+  Such a filter goes only after the filter that replaces it for its MAC is
+  confirmed in, and a refused delete is retried with the same backoff.
+  While zebra is down the kernel keeps its filters and entries, so a standby
+  stays closed across a restart of zebra. A filter zebra finds at its start
+  that is the one it wants is kept as it is, never deleted and added again.
+  A filter at zebra's preference and handle counts as zebra's only if it
+  drops every frame to the whole MAC, protocol ``all``, and matches nothing
+  else. Any other filter there (one that passes, matches a part of the MAC
+  or has another key) is deleted and zebra's added: in between the node
+  routes for the MAC, as it did under the filter found.
+- A tc client of zebra's ZAPI is refused at preference 16 of ``clsact``
+  ingress and at zebra's handles.
+- A filter of zebra's that someone deletes on a node that does not serve is
+  added again. A deleted ``clsact`` is created again with zebra's filters:
+  the operator's filters that went with it are the operator's to add again.
+  A filter in zebra's range at its preference that appears on a node that
+  serves is removed.
+- A filter of another at preference 16 that makes the kernel refuse zebra's,
+  for example one with another protocol, is left alone. zebra logs the
+  refusal, ``advertise-detail`` of the set names it ("the kernel refused the
+  drop filter for MAC on SVI (error): a filter of another holds preference
+  16, this node routes for the MAC"), and that node routes for the MAC.
+- An operator's filter at a lower preference that ends classification for
+  the MAC, ``action pass`` for example, acts before zebra's drop, and the
+  standby then routes what it passes.
+
+The filters need the kernel's ``sch_ingress`` (for ``clsact``),
+``cls_flower`` and ``act_gact`` modules.
+
+.. _evpn-irb-keepalived:
+
+External VRRP and keepalived
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+With ``redundancy-mode external-vrrp`` a VRRP program outside FRR decides
+which node serves the set, and zebra takes that decision from one fact only:
+a node serves a family of the set while its device with the family's MAC
+holds one of the family's addresses. zebra reads no other state of the
+program. A standby, a node with such a device but without the addresses,
+advertises nothing for the set and bridges frames for the set's MAC to the
+holder. Its hosts reach the gateway through the holder. zebra owns the local
+delivery of the MAC on every node (:ref:`evpn-irb-standby`): the operator
+adds no local FDB entry for it. The mode 2 layout above adds that entry for
+an all-active set only.
+
+The tests run keepalived 2.4.3. What follows is its behaviour there.
+
+``use_vmac`` makes the device
+"""""""""""""""""""""""""""""
+
+zebra needs a device with the set's MAC. keepalived makes one only with
+``use_vmac``: a macvlan on the instance's interface, in mode ``private``,
+with the VRRP MAC of the instance's family, in the SVI's VRF. A backup's vmac
+exists and is up, without the virtual addresses. A stopped keepalived
+removes its vmacs. zebra sets no protodown on a vmac and changes nothing on
+it, and it does not check the mode of an ``external-vrrp`` set's device.
+
+Without ``use_vmac`` no device of any node has the set's MAC: the set never
+serves (``no-device`` on every node, nothing advertised, no filter). VRRP
+still elects and moves the addresses between the SVIs, and hosts resolve
+them to the master's own SVI MAC.
+
+The set's MACs are those of the VRID when ``auto-mac-id`` is the VRID. A
+dual-stack set for VRID 2, on the SVI ``vlan100``:
+
+.. code-block:: json
+
+   {"frr-services:services":{
+     "domain":[{"name":"dc","transport":{"vxlan":{}}}],
+     "l3vpn":[{"name":"T10","vrf":"t10","vpls":[{"name":"web",
+       "domain":[{"name":"dc","evpn":{"vni":100}}],
+       "irb":{"dataplane":{"linux":{"unique-on-interface":"svi"}},
+              "unique":{"ipv4":{"address":["10.0.100.11/24"]},
+                        "ipv6":{"address":["2001:db8:100::11/64"]}},
+              "anycast":[{"name":"gw","redundancy-mode":"external-vrrp",
+                          "auto-mac-id":2,
+                          "ipv4":["10.0.100.1"],
+                          "ipv6":{"link-local":"fe80::1",
+                                  "address":["2001:db8:100::1"]}}]}}]}]}}
+
+and keepalived on the same node, the other node with its own priority:
+
+.. code-block:: none
+
+   vrrp_sync_group gw {
+       group {
+           ka4
+           ka6
+       }
+   }
+   vrrp_instance ka4 {
+       state BACKUP
+       interface vlan100
+       virtual_router_id 2
+       priority 200
+       version 3
+       advert_int 1
+       use_vmac ka4
+       virtual_ipaddress {
+           10.0.100.1/32
+       }
+   }
+   vrrp_instance ka6 {
+       state BACKUP
+       interface vlan100
+       virtual_router_id 2
+       priority 200
+       version 3
+       advert_int 1
+       use_vmac ka6
+       virtual_ipaddress {
+           fe80::1/64
+           2001:db8:100::1/128
+       }
+   }
+
+keepalived on a standby still receives the holder's advertisements on its
+vmac: zebra's drop filter on the SVI stops only the routed copy.
+
+The two families move together
+""""""""""""""""""""""""""""""
+
+Run the instances of the two families of a set in one ``vrrp_sync_group``,
+as above, so that one node holds both. This is a must when the two families
+share one MAC (an explicit ``mac`` on the set): zebra delivers that MAC
+locally while either family serves on the node, so a node that holds the
+addresses of one family only routes for the MAC of both.
+
+The IPv4 address over the IPv6 instance
+"""""""""""""""""""""""""""""""""""""""
+
+keepalived runs VRRP for IPv4 addresses over IPv6 with ``native_ipv6``,
+``no_virtual_ipaddress`` and the IPv4 address in
+``virtual_ipaddress_excluded``. It then sends IPv6 VRRP version 3 from the
+SVI's link-local with an address count of 0, and no IPv4 VRRP. An excluded
+address goes on the instance's interface with that interface's MAC, also
+with ``use_vmac`` on the instance. Only with ``use_vmac`` written on the
+address itself does it go on a vmac of its own, named ``vrrp.<VRID>``, with
+``00:00:5e:00:01:<VRID>``. That is the form in which a set can hold it:
+
+.. code-block:: none
+
+   vrrp_instance ka6 {
+       state BACKUP
+       interface vlan100
+       virtual_router_id 2
+       priority 200
+       version 3
+       advert_int 1
+       native_ipv6
+       use_vmac ka6
+       no_virtual_ipaddress
+       virtual_ipaddress_excluded {
+           192.0.2.1/24 use_vmac
+       }
+   }
+
+with the set
+
+.. code-block:: json
+
+   "anycast":[{"name":"gw","redundancy-mode":"external-vrrp",
+               "auto-mac-id":2,"ipv4":["192.0.2.1"]}]
+
+Written without ``use_vmac`` on the address, the address sits on the
+master's SVI with that node's own MAC, which differs per node. VRRP still
+elects one master and the address moves, but no node has a device with the
+set's MAC, and the set never serves on a keepalived node.
+
+The same form pairs keepalived on one gateway with vrrpd on the other: the
+vrrp set with ``vrrp ipv4 advertisement-family ipv6`` and no IPv6 address
+(:ref:`evpn-irb-vrrp`), keepalived as above. Both nodes hold the address
+with ``00:00:5e:00:01:<VRID>``, one master is elected across the two, and
+each hears the other's advertisements as backup. Against keepalived without
+``use_vmac`` on the address, one master is elected, but only the vrrpd
+node's set ever serves: hosts resolve the address to
+``00:00:5e:00:01:<VRID>`` while the vrrpd node is master and to the
+keepalived node's SVI MAC while that one is. A vrrp set with
+``advertisement-family ipv4`` against this keepalived form never hears it:
+both are master.
+
+vrrpd and keepalived in one virtual router
+""""""""""""""""""""""""""""""""""""""""""
+
+A vrrp set on one gateway and an ``external-vrrp`` set for keepalived on the
+other form one virtual router when they have the same VRID and the same
+MACs, and keepalived has ``use_vmac``. Each node sees the other's routes
+through the standby rule. Tested for IPv4 at version 3 with a failover each
+way, for IPv4 at version 2, for IPv6, and for the IPv4 address over the IPv6
+instance with a failover each way.
+
+A killed keepalived
+"""""""""""""""""""
+
+A keepalived that is killed (SIGKILL) sends no priority 0, and leaves its
+vmac up with the addresses. The other node becomes master after its master
+down interval and takes the addresses too, so both nodes serve the set: two
+holders, until keepalived is started again and takes its vmac back. zebra
+does not heal this: by its one rule a device with the addresses serves.
+Stop keepalived instead (SIGTERM): it removes its vmacs, and the other node
+takes over.
+
+``rp_filter`` on a standby
+""""""""""""""""""""""""""
+
+On a keepalived standby the vmac has no address. ``rp_filter`` 1 or 2 on such
+a device stops IPv4 forwarding through it by accident. zebra does not check
+``rp_filter``, and its drop filter does not depend on it.
 
 Received routes
 ^^^^^^^^^^^^^^^
@@ -1023,7 +1819,8 @@ zebra decides what one means. zebra installs none of these:
   to zebra, which shows it in the set's ``peer`` or ``conflict`` list.
 - A peer's route for the MAC of a local device (the bridge, a port, any
   interface) while the kernel has the device, up or down. Installing it
-  would move the bridge's local FDB entry to the VXLAN port.
+  would move the bridge's local FDB entry to the VXLAN port. Not the MAC
+  of a set this node does not serve, see "Local delivery of a set's MAC".
 
 The same holds for sync routes of a local Ethernet segment. An address
 counts as this node's while a device of its set has it, whatever the set
@@ -1436,7 +2233,9 @@ configuration:
 - ``not-bound``: the bridge domain is not bound to an SVI.
 - ``domain-down``: the domain's transport is shut down.
 - ``device-down``: the device carrying the set is down or protodown.
-- ``standby``: ``external-vrrp``, this node's device lacks the addresses.
+- ``standby``: another node serves the set. With ``external-vrrp`` this
+  node's device lacks the addresses, with ``vrrp`` this node is not the
+  VRRP master of a family (``vrrp ipv4-state``, ``vrrp ipv6-state``).
 - ``no-device``: no device carries the set's MAC.
 - ``no-mac``: ``unique mac auto``, but the SVI carries an anycast set.
 - ``address-missing``: a configured address is not on the device.
@@ -1521,6 +2320,38 @@ Keeping the local static route
    MACs for the gateway address and select a gateway that has no route
    to its destination. This node then lists the peer with
    ``missing-address`` and ``other-mac``, SR OS reports nothing.
+
+``vrrp version`` and ``vrrp ipv4 version`` of a vrrp set
+   SR OS speaks only VRRPv2 for IPv4 and VRRPv3 for IPv6, and has no
+   setting for another version (its captures and configuration trees). A
+   set that shares a VRID with SR OS therefore speaks 2 for IPv4, by
+   ``version 2`` on the set or by ``ipv4 version 2``, and its IPv6 instance
+   speaks 3. SR OS numbers its VRIDs per family, so one group-id for both
+   families fits it. A virtual router shared between this node and SR OS is
+   not tested.
+
+``vrrp advertisement-interval``
+   At version 2 the advertisement carries the interval in whole seconds,
+   and a receiver drops an advertisement whose interval differs from its
+   own (RFC 3768), so the interval must equal that of the other routers.
+   SR OS defaults to 1 second for IPv4 and 100 centiseconds for IPv6, which
+   the default of 100 centiseconds matches for both.
+
+``vrrp checksum-ipv4-pseudo-header``
+   Some implementations compute the VRRPv3 checksum of IPv4 advertisements
+   without the IPv4 pseudo-header (RFC 5798 section 5.2.8 read
+   differently, the same as vrrpd's ``checksum-with-ipv4-pseudoheader``,
+   see :ref:`vrrp`). ``false`` matches them. SR OS does not need it: it
+   speaks no VRRPv3 for IPv4.
+
+``vrrp ipv4 advertisement-family ipv6``
+   For keepalived with ``native_ipv6``, ``no_virtual_ipaddress`` and
+   ``virtual_ipaddress_excluded``: VRRP over the IPv6 link-local, without an
+   IPv4 address per node on the link. Tested against keepalived 2.4.3
+   (see :ref:`evpn-irb-keepalived`). Without IPv6 addresses the advertisements
+   carry an address count of 0, against RFC 9568 section 5.2.5, as
+   keepalived sends them in that form: a VRRP router that follows the RFC
+   ignores them. Not in RFC 5798, not offered by SR OS.
 
 ``advertise routes mac``
    For layouts that reuse one IP on every node with per-node MACs, as

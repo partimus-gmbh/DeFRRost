@@ -933,6 +933,8 @@ int zebra_evpn_del(struct zebra_evpn *zevpn)
 	 */
 	tmp_zevpn = hash_release(zvrf->evpn_table, zevpn);
 	UNSET_FLAG(zevpn->flags, ZEVPN_READY_FOR_BGP);
+	/* the vrrp sets of its bridge domain can no longer serve */
+	zsvc_irb_devices_schedule();
 
 	zl3vni = zl3vni_from_vrf(zevpn->vrf_id);
 	if (zl3vni)
@@ -985,14 +987,10 @@ bool zebra_evpn_vlan_unmapped(const struct zebra_evpn *zevpn)
 vlanid_t zebra_evpn_fdb_vid(const struct zebra_evpn *zevpn)
 {
 	const struct zebra_if *zif = zevpn->vxlan_if ? zevpn->vxlan_if->info : NULL;
-	const struct interface *br_ifp = zif ? zif->brslave_info.br_if : NULL;
-	const struct zebra_if *br_zif = br_ifp ? br_ifp->info : NULL;
-	const struct zebra_vxlan_vni *vni;
 
-	if (!br_zif || !IS_ZEBRA_IF_BRIDGE_VLAN_AWARE(br_zif))
+	if (!zif)
 		return 0;
-	vni = zebra_vxlan_if_vni_find(zif, zevpn->vni);
-	return vni ? vni->access_vlan : 0;
+	return zebra_vxlan_if_fdb_vid(zif, zebra_vxlan_if_vni_find(zif, zevpn->vni));
 }
 
 int zebra_evpn_send_add_to_client(struct zebra_evpn *zevpn)
@@ -1059,6 +1057,8 @@ int zebra_evpn_send_add_to_client(struct zebra_evpn *zevpn)
 		 * to BGP
 		 */
 		zebra_evpn_update_all_es(zevpn);
+		/* and the vrrp sets of its bridge domain can serve */
+		zsvc_irb_devices_schedule();
 	}
 	return rc;
 }
@@ -1083,6 +1083,7 @@ int zebra_evpn_send_del_to_client(struct zebra_evpn *zevpn)
 		UNSET_FLAG(zevpn->flags, ZEVPN_READY_FOR_BGP);
 		/* the ES-EVIs must be removed from BGP before the EVPN is */
 		zebra_evpn_update_all_es(zevpn);
+		zsvc_irb_devices_schedule();
 	}
 
 	client = zserv_find_client(ZEBRA_ROUTE_BGP, 0);

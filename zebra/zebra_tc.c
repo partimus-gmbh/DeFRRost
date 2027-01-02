@@ -16,15 +16,32 @@
 #include "zebra/zebra_dplane.h"
 #include "zebra/zebra_tc.h"
 #include "zebra/debug.h"
+#include "zebra/zapi_msg.h"
 
 DEFINE_MTYPE_STATIC(ZEBRA, TC_QDISC, "TC queue discipline");
 DEFINE_MTYPE_STATIC(ZEBRA, TC_CLASS, "TC class");
 DEFINE_MTYPE_STATIC(ZEBRA, TC_FILTER, "TC filter");
 
+DEFINE_HOOK(zebra_tc_filter_event, (const struct zebra_tc_filter_event *event), (event));
+DEFINE_HOOK(zebra_tc_ingress_deleted, (ifindex_t ifindex), (ifindex));
+DEFINE_HOOK(zebra_tc_result, (const struct zebra_tc_result *result), (result));
+DEFINE_HOOK(zebra_tc_filter_read_done, (ifindex_t ifindex, bool done), (ifindex, done));
+DEFINE_HOOK(zebra_tc_reads_done, (), ());
+
+/*
+ * The reads of qdiscs and filters zebra asked for that have not ended,
+ * from the start on: the read of the qdiscs at startup is counted before
+ * it is asked for.
+ */
+static unsigned int zebra_tc_reads = 1;
+static bool zebra_tc_startup_read = true;
+
 const struct message tc_qdisc_kinds[] = {
-	{TC_QDISC_HTB, "htb"},
-	{TC_QDISC_NOQUEUE, "noqueue"},
-	{0},
+	{ TC_QDISC_HTB, "htb" },
+	{ TC_QDISC_NOQUEUE, "noqueue" },
+	{ TC_QDISC_CLSACT, "clsact" },
+	{ TC_QDISC_INGRESS, "ingress" },
+	{ 0 },
 };
 
 const struct message tc_filter_kinds[] = {
@@ -62,6 +79,16 @@ enum tc_qdisc_kind tc_qdisc_str2kind(const char *type)
 	return lookup_key(tc_qdisc_kinds, type, TC_QDISC_UNSPEC);
 }
 
+/*
+ * A device has two places for a qdisc: its root, which holds one qdisc of
+ * any root kind, and its clsact. A qdisc of zebra's table is one of the
+ * two places of one device.
+ */
+static bool tc_qdisc_in_clsact(const struct zebra_tc_qdisc *qdisc)
+{
+	return qdisc->qdisc.kind == TC_QDISC_CLSACT || qdisc->qdisc.kind == TC_QDISC_INGRESS;
+}
+
 uint32_t zebra_tc_qdisc_hash_key(const void *arg)
 {
 	const struct zebra_tc_qdisc *qdisc;
@@ -69,7 +96,7 @@ uint32_t zebra_tc_qdisc_hash_key(const void *arg)
 
 	qdisc = arg;
 
-	key = jhash_1word(qdisc->qdisc.ifindex, 0);
+	key = jhash_2words(qdisc->qdisc.ifindex, tc_qdisc_in_clsact(qdisc), 0);
 
 	return key;
 }
@@ -84,12 +111,16 @@ bool zebra_tc_qdisc_hash_equal(const void *arg1, const void *arg2)
 	if (q1->qdisc.ifindex != q2->qdisc.ifindex)
 		return false;
 
+	if (tc_qdisc_in_clsact(q1) != tc_qdisc_in_clsact(q2))
+		return false;
+
 	return true;
 }
 
 struct tc_qdisc_ifindex_lookup {
 	struct zebra_tc_qdisc *qdisc;
 	ifindex_t ifindex;
+	bool clsact;
 };
 
 
@@ -98,7 +129,7 @@ static int tc_qdisc_lookup_ifindex_walker(struct hash_bucket *b, void *data)
 	struct tc_qdisc_ifindex_lookup *lookup = data;
 	struct zebra_tc_qdisc *qdisc = b->data;
 
-	if (lookup->ifindex == qdisc->qdisc.ifindex) {
+	if (lookup->ifindex == qdisc->qdisc.ifindex && lookup->clsact == tc_qdisc_in_clsact(qdisc)) {
 		lookup->qdisc = qdisc;
 		return HASHWALK_ABORT;
 	}
@@ -112,6 +143,7 @@ tc_qdisc_lookup_ifindex(struct zebra_tc_qdisc *qdisc)
 	struct tc_qdisc_ifindex_lookup lookup;
 
 	lookup.ifindex = qdisc->qdisc.ifindex;
+	lookup.clsact = tc_qdisc_in_clsact(qdisc);
 	lookup.qdisc = NULL;
 	hash_walk(zrouter.qdisc_hash, &tc_qdisc_lookup_ifindex_walker, &lookup);
 
@@ -330,7 +362,7 @@ const char *tc_filter_kind2str(uint32_t type)
 	return lookup_msg(tc_filter_kinds, type, "Unrecognized TFILTER Type");
 }
 
-enum tc_qdisc_kind tc_filter_str2kind(const char *type)
+enum tc_filter_kind tc_filter_str2kind(const char *type)
 {
 	return lookup_key(tc_filter_kinds, type, TC_FILTER_UNSPEC);
 }
@@ -342,7 +374,8 @@ uint32_t zebra_tc_filter_hash_key(const void *arg)
 
 	filter = arg;
 
-	key = jhash_2words(filter->filter.ifindex, filter->filter.handle, 0);
+	key = jhash_3words(filter->filter.ifindex, filter->filter.handle,
+			   (filter->filter.parent << 16) | filter->filter.priority, 0);
 
 	return key;
 }
@@ -354,7 +387,14 @@ bool zebra_tc_filter_hash_equal(const void *arg1, const void *arg2)
 	f1 = (const struct zebra_tc_filter *)arg1;
 	f2 = (const struct zebra_tc_filter *)arg2;
 
+	/* the kernel's identity of a filter on a device */
 	if (f1->filter.ifindex != f2->filter.ifindex)
+		return false;
+
+	if (f1->filter.parent != f2->filter.parent)
+		return false;
+
+	if (f1->filter.priority != f2->filter.priority)
 		return false;
 
 	if (f1->filter.handle != f2->filter.handle)
@@ -466,6 +506,22 @@ void zebra_tc_qdisc_handle_notify(struct zebra_dplane_ctx *ctx)
 			   notify_type == DPLANE_TC_QDISC_NOTIFY_NEW ? "new" : "del", ifindex,
 			   major, tc_qdisc_kind2str(kind), startup);
 
+	if (notify_type == DPLANE_TC_QDISC_NOTIFY_DEL &&
+	    (kind == TC_QDISC_CLSACT || kind == TC_QDISC_INGRESS)) {
+		if (IS_ZEBRA_DEBUG_TC)
+			zlog_debug("%s: tc ingress qdisc deleted: ifindex %d kind %s", __func__,
+				   ifindex, tc_qdisc_kind2str(kind));
+		hook_call(zebra_tc_ingress_deleted, ifindex);
+		return;
+	}
+
+	/* the filters of a device that holds ingress filters, for their users */
+	if (notify_type == DPLANE_TC_QDISC_NOTIFY_NEW && startup &&
+	    (kind == TC_QDISC_CLSACT || kind == TC_QDISC_INGRESS)) {
+		zebra_tc_filter_read(ifindex);
+		return;
+	}
+
 	/*
 	 * Only act on new-qdisc notifications observed during the
 	 * startup read: if the kernel still has a qdisc whose major
@@ -481,4 +537,184 @@ void zebra_tc_qdisc_handle_notify(struct zebra_dplane_ctx *ctx)
 	qdisc.qdisc.kind = kind;
 
 	dplane_tc_qdisc_uninstall(&qdisc);
+}
+
+static const char *tc_filter_parent2str(enum tc_filter_parent parent)
+{
+	switch (parent) {
+	case TC_FILTER_PARENT_ZEBRA_HTB:
+		return "zebra-htb";
+	case TC_FILTER_PARENT_CLSACT_INGRESS:
+		return "clsact-ingress";
+	case TC_FILTER_PARENT_OTHER:
+		break;
+	}
+
+	return "other";
+}
+
+/*
+ * Decision-side handler for TC filter kernel notifications, decoded by the
+ * dplane thread. The consumers of the hook decide what an event means.
+ */
+void zebra_tc_filter_handle_notify(struct zebra_dplane_ctx *ctx)
+{
+	const struct tc_filter *filter = dplane_ctx_tc_filter_notify_get_filter(ctx);
+	struct zebra_tc_filter_event event = {
+		.read = dplane_ctx_get_startup(ctx),
+		.deleted = dplane_ctx_tc_filter_notify_is_deleted(ctx),
+		.chain = dplane_ctx_tc_filter_notify_get_chain(ctx),
+		.filter = filter,
+	};
+
+	if (IS_ZEBRA_DEBUG_TC) {
+		char mac[ETHER_ADDR_STRLEN + 16] = "";
+		const char *what = event.deleted ? "deleted" : "new";
+
+		if (event.read)
+			what = "read";
+
+		if (filter->kind == TC_FILTER_FLOWER &&
+		    CHECK_FLAG(filter->u.flower.filter_bm, TC_FLOWER_DST_MAC))
+			snprintfrr(mac, sizeof(mac), " dst-mac %pEA", &filter->u.flower.dst_mac);
+		zlog_debug("%s: tc filter event: %s ifindex %d parent %s chain %u preference %u protocol 0x%04x handle 0x%08x kind %s%s",
+			   __func__, what, filter->ifindex, tc_filter_parent2str(filter->parent),
+			   event.chain, filter->priority, filter->protocol, filter->handle,
+			   tc_filter_kind2str(filter->kind), mac);
+	}
+
+	hook_call(zebra_tc_filter_event, &event);
+}
+
+/*
+ * A ZAPI client's add the kernel refused left nothing in the kernel:
+ * its entry leaves the client's table, so that the table holds what is
+ * installed.
+ */
+static void tc_result_release(const struct zebra_tc_result *result)
+{
+	switch (result->op) {
+	case DPLANE_OP_TC_QDISC_INSTALL: {
+		struct zebra_tc_qdisc qdisc = {
+			.qdisc.ifindex = result->ifindex,
+			.qdisc.kind = result->qdisc_kind,
+		};
+
+		tc_qdisc_release(&qdisc, true);
+		break;
+	}
+	case DPLANE_OP_TC_CLASS_ADD: {
+		struct zebra_tc_class class = {
+			.class.ifindex = result->ifindex,
+			.class.handle = result->class_handle,
+		};
+
+		tc_class_release(&class, true);
+		break;
+	}
+	case DPLANE_OP_TC_FILTER_ADD: {
+		struct zebra_tc_filter filter = { .filter = *result->filter };
+
+		tc_filter_release(&filter, true);
+		break;
+	}
+	default:
+		break;
+	}
+}
+
+void zebra_tc_dplane_result(struct zebra_dplane_ctx *ctx)
+{
+	struct tc_filter filter;
+	struct zebra_tc_result result = {
+		.op = dplane_ctx_get_op(ctx),
+		.sock = dplane_ctx_tc_get_sock(ctx),
+		.req_id = dplane_ctx_get_req_id(ctx),
+		.done = dplane_ctx_get_status(ctx) == ZEBRA_DPLANE_REQUEST_SUCCESS,
+		.ifindex = dplane_ctx_get_ifindex(ctx),
+	};
+
+	if (!result.done)
+		result.error = dplane_ctx_get_errno(ctx);
+
+	switch (result.op) {
+	case DPLANE_OP_TC_QDISC_INSTALL:
+	case DPLANE_OP_TC_QDISC_UNINSTALL:
+		result.qdisc_kind = dplane_ctx_tc_qdisc_get_kind(ctx);
+		break;
+	case DPLANE_OP_TC_CLASS_ADD:
+	case DPLANE_OP_TC_CLASS_DELETE:
+	case DPLANE_OP_TC_CLASS_UPDATE:
+		result.class_handle = dplane_ctx_tc_class_get_handle(ctx);
+		break;
+	case DPLANE_OP_TC_FILTER_ADD:
+	case DPLANE_OP_TC_FILTER_DELETE:
+	case DPLANE_OP_TC_FILTER_UPDATE:
+		dplane_ctx_tc_filter_get_filter(ctx, &filter);
+		result.filter = &filter;
+		break;
+	default:
+		return;
+	}
+
+	if (IS_ZEBRA_DEBUG_TC)
+		zlog_debug("%s: tc result: %s ifindex %d sock %d: %s", __func__,
+			   dplane_op2str(result.op), result.ifindex, result.sock,
+			   result.done ? "done" : safe_strerror(result.error));
+
+	if (result.sock != ZEBRA_TC_OWNER_ZEBRA) {
+		if (!result.done)
+			tc_result_release(&result);
+		zsend_tc_notify_owner(&result);
+	}
+
+	hook_call(zebra_tc_result, &result);
+}
+
+static void zebra_tc_read_ended(void)
+{
+	if (zebra_tc_reads && !--zebra_tc_reads)
+		hook_call(zebra_tc_reads_done);
+}
+
+void zebra_tc_qdisc_read(struct zebra_ns *zns)
+{
+	bool startup = zebra_tc_startup_read;
+
+	zebra_tc_startup_read = false;
+	if (dplane_tc_qdisc_read(zns) == ZEBRA_DPLANE_REQUEST_QUEUED) {
+		if (!startup)
+			zebra_tc_reads++;
+	} else if (startup) {
+		zebra_tc_read_ended();
+	}
+}
+
+void zebra_tc_filter_read(ifindex_t ifindex)
+{
+	if (dplane_tc_filter_read(ifindex) == ZEBRA_DPLANE_REQUEST_QUEUED)
+		zebra_tc_reads++;
+}
+
+bool zebra_tc_filters_known(void)
+{
+	return !zebra_tc_reads;
+}
+
+void zebra_tc_qdisc_read_result(struct zebra_dplane_ctx *ctx)
+{
+	zebra_tc_read_ended();
+}
+
+void zebra_tc_filter_read_result(struct zebra_dplane_ctx *ctx)
+{
+	ifindex_t ifindex = dplane_ctx_get_ifindex(ctx);
+	bool done = dplane_ctx_get_status(ctx) == ZEBRA_DPLANE_REQUEST_SUCCESS;
+
+	if (IS_ZEBRA_DEBUG_TC)
+		zlog_debug("%s: tc filter read: ifindex %d: %s", __func__, ifindex,
+			   done ? "done" : safe_strerror(dplane_ctx_get_errno(ctx)));
+
+	hook_call(zebra_tc_filter_read_done, ifindex, done);
+	zebra_tc_read_ended();
 }

@@ -67,6 +67,23 @@ struct zebra_l2info_vlan {
 	vlanid_t vid; /* VLAN id */
 };
 
+/* The mode of a macvlan (the kernel's IFLA_MACVLAN_MODE) */
+enum zebra_macvlan_mode {
+	ZEBRA_MACVLAN_MODE_UNKNOWN = 0,
+	ZEBRA_MACVLAN_MODE_PRIVATE,
+	ZEBRA_MACVLAN_MODE_VEPA,
+	ZEBRA_MACVLAN_MODE_BRIDGE,
+	ZEBRA_MACVLAN_MODE_PASSTHRU,
+	ZEBRA_MACVLAN_MODE_SOURCE,
+};
+
+/* zebra L2 interface information - macvlan interface */
+struct zebra_l2info_macvlan {
+	enum zebra_macvlan_mode mode;
+};
+
+extern const char *zebra_macvlan_mode_str(enum zebra_macvlan_mode mode);
+
 /* zebra L2 interface information - GRE interface */
 struct zebra_l2info_gre {
 	struct ipaddr vtep_ip;	      /* IFLA_GRE_LOCAL */
@@ -148,6 +165,7 @@ union zebra_l2if_info {
 	struct zebra_l2info_vlan vl;
 	struct zebra_l2info_vxlan vxl;
 	struct zebra_l2info_gre gre;
+	struct zebra_l2info_macvlan mvl;
 };
 
 struct zebra_vxlan_vlan {

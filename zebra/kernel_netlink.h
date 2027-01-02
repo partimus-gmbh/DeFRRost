@@ -289,13 +289,15 @@ extern int netlink_reply_finish(struct netlink_reply *r, int ret);
 /*
  * A message of a batch, recorded when it is encoded, before it can be sent
  * (netlink_batch_add_msg()): its sequence number, the context it is for,
- * and whether an error the kernel reports for it fails that context (a
- * best-effort message's does not).
+ * whether an error the kernel reports for it fails that context (a
+ * best-effort message's does not), and where it is in the batch's buffer:
+ * the kernel's error echoes only the header of the request (NETLINK_CAP_ACK).
  */
 struct netlink_batch_msg {
 	uint32_t seq;
 	void *owner;
 	bool counts;
+	size_t offset;
 };
 
 /*

@@ -63,7 +63,7 @@ def test_a_commit_of_two_bridge_domains_looks_at_the_devices_once():
     tgen = _tgen()
     leaf2 = tgen.gears["leaf2"]
     log = os.path.join(leaf2.gearlogdir, "zebra.log")
-    passes = ("router advertisements", "EVPN advertisement")
+    passes = ("IRB devices", "EVPN advertisement")
 
     def walks():
         with open(log) as f:

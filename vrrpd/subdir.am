@@ -16,6 +16,7 @@ vrrpd_vrrpd_SOURCES = \
 	vrrpd/vrrp_ndisc.c \
 	vrrpd/vrrp_northbound.c \
 	vrrpd/vrrp_packet.c \
+	vrrpd/vrrp_services.c \
 	vrrpd/vrrp_vty.c \
 	vrrpd/vrrp_zebra.c \
 	# end
@@ -26,6 +27,7 @@ noinst_HEADERS += \
 	vrrpd/vrrp_debug.h \
 	vrrpd/vrrp_ndisc.h \
 	vrrpd/vrrp_packet.h \
+	vrrpd/vrrp_services.h \
 	vrrpd/vrrp_vty.h \
 	vrrpd/vrrp_zebra.h \
 	# end
@@ -36,5 +38,6 @@ clippy_scan += \
 
 vrrpd_vrrpd_LDADD = lib/libfrr.la @LIBCAP@
 nodist_vrrpd_vrrpd_SOURCES = \
+	yang/frr-services.yang.c \
 	yang/frr-vrrpd.yang.c \
 	# end

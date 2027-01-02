@@ -306,11 +306,20 @@ extern void cli_show_affinity_mode(struct vty *vty,
 extern void cli_show_affinity(struct vty *vty, const struct lyd_node *dnode,
 			      bool show_defaults);
 
-/**
- * Set protodown with single reason.
+/*
+ * Add (hold true) or drop one reason of the interface's protodown. The
+ * interface is protodown while any reason holds it: dropping one leaves
+ * it down for the others.
  */
-extern int zebra_if_set_protodown(struct interface *ifp, bool down,
-				  enum protodown_reasons new_reason);
+/*
+ * Ask the kernel for FRR's reason bitfield rc (no ZEBRA_PROTODOWN_EXTERNAL),
+ * whatever zebra believes the kernel holds: req_id comes back with the
+ * result. The flag is asked for as rc says; another program's reason, as
+ * zebra last saw it, stays recorded.
+ */
+extern void zebra_if_protodown_request(struct interface *ifp, uint32_t rc, uint32_t req_id);
+extern int zebra_if_protodown_reason(struct interface *ifp, enum protodown_reasons reason,
+				     bool hold);
 extern void if_ip_address_install(struct interface *ifp, struct prefix *prefix,
 				  const char *label, struct prefix *pp);
 extern void if_ip_address_uninstall(struct interface *ifp,

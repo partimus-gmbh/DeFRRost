@@ -339,6 +339,34 @@ static int netlink_extract_vlan_info(struct rtattr *link_data,
 	return 0;
 }
 
+static void netlink_extract_macvlan_info(struct rtattr *link_data,
+					 struct zebra_l2info_macvlan *info)
+{
+	struct rtattr *attr[IFLA_MACVLAN_MAX + 1];
+
+	memset(info, 0, sizeof(*info));
+	netlink_parse_rtattr_nested(attr, IFLA_MACVLAN_MAX, link_data);
+	if (!attr[IFLA_MACVLAN_MODE])
+		return;
+	switch (*(uint32_t *)RTA_DATA(attr[IFLA_MACVLAN_MODE])) {
+	case MACVLAN_MODE_PRIVATE:
+		info->mode = ZEBRA_MACVLAN_MODE_PRIVATE;
+		break;
+	case MACVLAN_MODE_VEPA:
+		info->mode = ZEBRA_MACVLAN_MODE_VEPA;
+		break;
+	case MACVLAN_MODE_BRIDGE:
+		info->mode = ZEBRA_MACVLAN_MODE_BRIDGE;
+		break;
+	case MACVLAN_MODE_PASSTHRU:
+		info->mode = ZEBRA_MACVLAN_MODE_PASSTHRU;
+		break;
+	case MACVLAN_MODE_SOURCE:
+		info->mode = ZEBRA_MACVLAN_MODE_SOURCE;
+		break;
+	}
+}
+
 static int netlink_extract_gre_info(struct rtattr *link_data, struct zebra_l2info_gre *gre_info,
 				    bool ipv6)
 {
@@ -490,6 +518,7 @@ static void netlink_interface_update_l2info(struct zebra_dplane_ctx *ctx,
 	struct zebra_l2info_vlan vlan_info;
 	struct zebra_l2info_vxlan vxlan_info;
 	struct zebra_l2info_gre gre_info;
+	struct zebra_l2info_macvlan macvlan_info;
 
 	if (!link_data)
 		return;
@@ -524,9 +553,12 @@ static void netlink_interface_update_l2info(struct zebra_dplane_ctx *ctx,
 			gre_info.ifindex_link = IFINDEX_INTERNAL;
 		dplane_ctx_set_ifp_gre_info(ctx, &gre_info);
 		break;
+	case ZEBRA_IF_MACVLAN:
+		netlink_extract_macvlan_info(link_data, &macvlan_info);
+		dplane_ctx_set_ifp_macvlan_info(ctx, &macvlan_info);
+		break;
 	case ZEBRA_IF_OTHER:
 	case ZEBRA_IF_VRF:
-	case ZEBRA_IF_MACVLAN:
 	case ZEBRA_IF_VETH:
 	case ZEBRA_IF_BOND:
 	case ZEBRA_IF_DUMMY:
@@ -878,6 +910,9 @@ static ssize_t netlink_address_msg_encoder(struct zebra_dplane_ctx *ctx,
 
 	if (dplane_ctx_intf_is_secondary(ctx))
 		SET_FLAG(req->ifa.ifa_flags, IFA_F_SECONDARY);
+
+	if (cmd == RTM_NEWADDR && p->family == AF_INET6 && dplane_ctx_intf_is_nodad(ctx))
+		SET_FLAG(req->ifa.ifa_flags, IFA_F_NODAD);
 
 	if (dplane_ctx_intf_has_label(ctx)) {
 		label = dplane_ctx_get_intf_label(ctx);

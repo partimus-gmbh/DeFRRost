@@ -15,6 +15,7 @@
 
 #include "vrrp.h"
 #include "vrrp_debug.h"
+#include "vrrp_services.h"
 #include "vrrp_zebra.h"
 
 #define VRRP_LOGPFX "[ZEBRA] "
@@ -53,6 +54,31 @@ static void vrrp_zebra_debug_if_dump_address(struct interface *ifp,
 static void vrrp_zebra_connected(struct zclient *zclient)
 {
 	zclient_send_reg_requests(zclient, VRF_DEFAULT);
+	vrrp_services_zebra_connected();
+}
+
+void vrrp_zebra_svc_subscribe(void)
+{
+	zapi_svc_vrrp_subscribe_send(vrrp_zclient);
+}
+
+int vrrp_zebra_svc_state_send(const struct zapi_svc_vrrp_state *st)
+{
+	if (!vrrp_zclient || vrrp_zclient->sock < 0)
+		return -1;
+	return zapi_svc_vrrp_state_send(vrrp_zclient, st) == ZCLIENT_SEND_FAILURE ? -1 : 0;
+}
+
+static int vrrp_zebra_svc_binding(ZAPI_CALLBACK_ARGS)
+{
+	struct zapi_svc_vrrp_binding b;
+
+	if (zapi_svc_vrrp_binding_decode(zclient->ibuf, &b) < 0) {
+		zlog_warn(VRRP_LOGPFX "malformed VRRP binding from zebra");
+		return -1;
+	}
+	vrrp_services_binding(&b);
+	return 0;
 }
 
 /* Router-id update message from zebra. */
@@ -179,6 +205,7 @@ static zclient_handler *const vrrp_handlers[] = {
 	[ZEBRA_ROUTER_ID_UPDATE] = vrrp_router_id_update_zebra,
 	[ZEBRA_INTERFACE_ADDRESS_ADD] = vrrp_zebra_if_address_add,
 	[ZEBRA_INTERFACE_ADDRESS_DELETE] = vrrp_zebra_if_address_del,
+	[ZEBRA_SVC_VRRP_BINDING] = vrrp_zebra_svc_binding,
 };
 
 void vrrp_zebra_init(void)
@@ -197,4 +224,13 @@ void vrrp_zebra_init(void)
 	zclient_init(vrrp_zclient, ZEBRA_ROUTE_VRRP, 0, &vrrp_privs);
 
 	zlog_notice("%s: zclient socket initialized", __func__);
+}
+
+void vrrp_zebra_terminate(void)
+{
+	if (!vrrp_zclient)
+		return;
+	zclient_stop(vrrp_zclient);
+	zclient_free(vrrp_zclient);
+	vrrp_zclient = NULL;
 }

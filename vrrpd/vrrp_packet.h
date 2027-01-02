@@ -105,15 +105,12 @@ struct vrrp_pkt {
  * max_adver_int
  *    time between ADVERTISEMENTs
  *
- * v6
- *    whether 'ips' is an array of v4 or v6 addresses
- *
  * numip
- *    number of IPvX addresses in 'ips'
+ *    number of IPvX addresses in 'ips', 0 for an instance that elects for
+ *    no address of its own family
  *
  * ips
- *    array of pointer to either struct in_addr (v6 = false) or struct in6_addr
- *    (v6 = true)
+ *    array of pointers to addresses of src's family
  */
 ssize_t vrrp_pkt_adver_build(struct vrrp_pkt **pkt, struct ipaddr *src,
 			     uint8_t version, uint8_t vrid, uint8_t prio,
@@ -160,6 +157,10 @@ size_t vrrp_pkt_adver_dump(char *buf, size_t buflen, struct vrrp_pkt *pkt);
  * version
  *   VRRP version to use for validation
  *
+ * no_addrs
+ *    the receiving instance has no address of its own family: it takes an
+ *    address count of 0 as well, which RFC 9568 section 5.2.5 ignores
+ *
  * m
  *    msghdr containing results of recvmsg() on VRRP router socket
  *
@@ -182,9 +183,8 @@ size_t vrrp_pkt_adver_dump(char *buf, size_t buflen, struct vrrp_pkt *pkt);
  * Returns:
  *    Size of VRRP packet, or -1 upon error
  */
-ssize_t vrrp_pkt_parse_datagram(int family, int version, bool ipv4_ph,
-				struct msghdr *m, size_t read,
-				struct ipaddr *src, struct vrrp_pkt **pkt,
-				char *errmsg, size_t errmsg_len);
+ssize_t vrrp_pkt_parse_datagram(int family, int version, bool ipv4_ph, bool no_addrs,
+				struct msghdr *m, size_t read, struct ipaddr *src,
+				struct vrrp_pkt **pkt, char *errmsg, size_t errmsg_len);
 
 #endif /* __VRRP_PACKET_H__ */

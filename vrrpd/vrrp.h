@@ -96,6 +96,13 @@ struct vrrp_router {
 	/* macvlan interface */
 	struct interface *mvl_ifp;
 
+	/*
+	 * An IPv6 router that elects for the IPv4 addresses too
+	 * (vr->v4_on_v6): the macvlan of those addresses, which their
+	 * gratuitous ARP leaves from. NULL otherwise.
+	 */
+	struct interface *mvl_ifp4;
+
 	/* Source address for advertisements */
 	struct ipaddr src;
 
@@ -107,6 +114,12 @@ struct vrrp_router {
 	 * Either AF_INET or AF_INET6.
 	 */
 	int family;
+
+	/*
+	 * VRRP version this instance speaks, 2 or 3. A classic virtual
+	 * router sets both instances from its own version.
+	 */
+	uint8_t version;
 
 	/*
 	 * Virtual Router this VRRP Router is participating in.
@@ -130,10 +143,10 @@ struct vrrp_router {
 	bool advert_pending;
 
 	/*
-	 * If this is an IPv4 VRRP router, this flag says whether we are
-	 * waiting on an interface up notification from Zebra before we send
-	 * gratuitous ARP packets for all our addresses. Should never be true
-	 * if family == AF_INET6.
+	 * Whether we are waiting on an interface up notification from Zebra
+	 * before we send gratuitous ARP packets for the IPv4 addresses this
+	 * router elects for: an IPv4 router's own, or those of an IPv6
+	 * router with vr->v4_on_v6.
 	 */
 	bool garp_pending;
 	/*
@@ -181,6 +194,9 @@ struct vrrp_router {
 		int state;
 	} fsm;
 
+	/* why vrrp_check_start() left it in initialize, NULL when it started */
+	const char *idle_reason;
+
 	struct {
 		/* Total number of advertisements sent and received */
 		uint32_t adver_tx_cnt;
@@ -216,17 +232,34 @@ struct vrrp_router {
  * v6 instances. This corresponds to the choice made by other industrial
  * implementations.
  */
+struct vrrp_svc_set;
+
 struct vrrp_vrouter {
 	/* Whether this instance was automatically configured */
 	bool autoconf;
 
+	/*
+	 * The redundancy-mode vrrp set of frr-services this virtual router
+	 * runs for, NULL for a classic one (vrrp_services.c). Its macvlans
+	 * come from zebra's binding, it asks zebra for no protodown and no
+	 * router advertisements and reports its states instead.
+	 */
+	struct vrrp_svc_set *services;
+
 	/* Whether this VRRP router is in administrative shutdown */
 	bool shutdown;
+
+	/*
+	 * The IPv6 instance elects for the IPv4 addresses (v4->addrs) too and
+	 * the IPv4 instance never starts: a services set with
+	 * vrrp/ipv4/advertisement-family ipv6.
+	 */
+	bool v4_on_v6;
 
 	/* Interface */
 	struct interface *ifp;
 
-	/* Version */
+	/* Configured version; each instance speaks its own (r->version) */
 	uint8_t version;
 
 	/* Virtual Router Identifier */
@@ -302,8 +335,22 @@ struct vrrp_vrouter *vrrp_vrouter_create(struct interface *ifp, uint8_t vrid,
  */
 void vrrp_vrouter_destroy(struct vrrp_vrouter *vr);
 
+/*
+ * Create the virtual router of a vrrp set of frr-services on ifp (the
+ * SVI). version is the IPv4 instance's, the IPv6 instance speaks 3. NULL
+ * if version is not 2 or 3, or ifp has a virtual router with vrid already.
+ */
+struct vrrp_vrouter *vrrp_vrouter_create_services(struct interface *ifp, uint8_t vrid,
+						  uint8_t version, struct vrrp_svc_set *set);
+
 
 /* Configuration controllers ----------------------------------------------- */
+
+/*
+ * Set the version of a classic Virtual Router: both instances speak it.
+ * Running instances are not restarted.
+ */
+void vrrp_set_version(struct vrrp_vrouter *vr, uint8_t version);
 
 /*
  * Check if a Virtual Router ought to be started, and if so, start it.
