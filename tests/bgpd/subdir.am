@@ -1983,6 +1983,28 @@ tests_bgpd_test_bgp_process_queue_LDADD = $(BGP_TEST_LDADD)
 tests_bgpd_test_bgp_process_queue_SOURCES = tests/bgpd/test_bgp_process_queue.c
 EXTRA_DIST += tests/bgpd/test_bgp_process_queue.py
 
+# when a selection waits: every state that calls lead to
+if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_select_wait
+endif
+tests_bgpd_test_bgp_select_wait_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_select_wait_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_select_wait_SOURCES = \
+	bgpd/bgp_select_wait.c \
+	tests/bgpd/test_bgp_select_wait.c \
+	# end
+EXTRA_DIST += tests/bgpd/test_bgp_select_wait.py
+
+# the rounds of selection of a burst of zebra's, through a socket
+if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_select_burst
+endif
+tests_bgpd_test_bgp_select_burst_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_select_burst_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_select_burst_LDADD = $(BGP_TEST_LDADD)
+tests_bgpd_test_bgp_select_burst_SOURCES = tests/bgpd/test_bgp_select_burst.c
+EXTRA_DIST += tests/bgpd/test_bgp_select_burst.py
+
 
 # every row of the pure state of an EVPN domain
 if BGPD
