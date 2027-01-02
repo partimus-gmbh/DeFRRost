@@ -3600,7 +3600,7 @@ static void read_macs(void)
 	if (kernel.mac) {
 		zebra_vxlan_stale_remote_mac_add(bd_vx(), &restored_mac, restored_vtep,
 						 peer_static, BD_VNI);
-		zebra_vxlan_dp_network_mac_add(bd_vx(), bridge, &restored_mac, 0, BD_VNI, 0,
+		zebra_vxlan_dp_network_mac_add(bd_vx(), bridge, &restored_mac, 0, BD_VNI,
 					       peer_static, !peer_static, &restored_vtep);
 	}
 	if (kernel.bridge_mac == ROW_HOST)

@@ -1094,6 +1094,27 @@ def test_frame_with_half_a_pair(logdir, found):
     assert recs[-1]["to"] == [[to, 100]], recs[-1]
 
 
+@pytest.mark.parametrize("device", ["single", "one"])
+def test_a_frame_from_the_tunnel_is_not_sent_back(logdir, device):
+    """A frame for M comes in by the VXLAN port. With M's row on an access port
+    it goes there. With both rows at a group the bridge does not send it out by
+    the port that it came in by, a frame of a host here goes to the group."""
+    away = [
+        ["cmd", "bridge fdb replace %s dev vxlan0 self extern_learn nhid 10" % M]
+        if device == "one"
+        else ["dev_add", False, 10],
+        ["br_add", False, 10],
+    ]
+    flood = FLOOD if device == "single" else FLOOD.replace(" src_vni 100", "")
+    steps = [["cmd", flood], ["access", "p1"], ["came_in"], ["wipe"]]
+    steps += away + [["frame"], ["came_in"]]
+    _, recs = run(logdir, "came-in-%s" % device, "none", steps, device)
+    here, sent, there = recs[2], recs[-2], recs[-1]
+    assert (here["ports"], here["to"]) == (["h1"], []), here
+    assert [to for to, _ in sent["to"]] == [A], sent
+    assert (there["ports"], there["to"]) == ([], []), there
+
+
 # The device's row alone, on each form of VXLAN device. A row is (VTEP or
 # group, "sticky" or "ext" or the state of a row without a mark).
 DEVICES = {

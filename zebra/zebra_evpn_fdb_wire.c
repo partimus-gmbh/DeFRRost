@@ -76,16 +76,14 @@ static bool claim_mac(const struct zfdb_key *key, struct zfdb_dev_claim *claim)
 	claim->sequence = mac->rem_seq;
 	if (CHECK_FLAG(mac->flags, ZEBRA_MAC_LOCAL)) {
 		claim->place = ZFDB_DEV_PLACE_LOCAL;
+		claim->gateway = CHECK_FLAG(mac->flags, ZEBRA_MAC_IRB);
 	} else if (CHECK_FLAG(mac->flags, ZEBRA_MAC_REMOTE)) {
 		claim->place = ZFDB_DEV_PLACE_REMOTE;
 		claim->vtep = mac->fwd_info.r_vtep_ip;
 	}
-	if (mac->es) {
-		claim->has_segment = true;
-		claim->group_active = CHECK_FLAG(mac->es->flags, ZEBRA_EVPNES_NHG_ACTIVE);
-		claim->group = mac->es->nhg_id;
-		claim->segment_by_network = zebra_evpn_es_local_mac_via_network_port(mac->es);
-	}
+	claim->has_segment = !!mac->es;
+	if (claim->has_segment)
+		claim->goes = zebra_evpn_mac_place(mac);
 	return true;
 }
 

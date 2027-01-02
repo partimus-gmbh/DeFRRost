@@ -579,9 +579,55 @@ static void test_writer(void)
 	      n == 234 * ZFDB_DEV_MSG_MAX * R_MAX * 256);
 }
 
+/* ---- the place ---- */
+
+/* Every value of the inputs against the table, by hand */
+static void test_place(void)
+{
+	/* [has a segment][its port is up][the port is in the bridge and the VLAN] */
+	static const enum zfdb_place_at at[2][2][2] = {
+		{ { ZFDB_PLACE_NOWHERE, ZFDB_PLACE_PORT },
+		  { ZFDB_PLACE_NOWHERE, ZFDB_PLACE_PORT } },
+		{ { ZFDB_PLACE_NETWORK, ZFDB_PLACE_NETWORK },
+		  { ZFDB_PLACE_NETWORK, ZFDB_PLACE_PORT } },
+	};
+	bool ok = true;
+
+	for (int bits = 0; bits < 64; bits++) {
+		const struct zfdb_place_facts facts = {
+			.has_segment = bits & 1,
+			.port_up = bits & 2,
+			.port_in_bridge = bits & 4,
+			.group_active = bits & 8,
+			.group = bits & 16 ? 10 : 0,
+			.remote = bits & 32,
+		};
+		struct zfdb_place place = zfdb_place(&facts);
+		enum zfdb_place_at want =
+			at[facts.has_segment][facts.port_up][facts.port_in_bridge];
+
+		if (facts.remote)
+			want = ZFDB_PLACE_NETWORK;
+		ok &= place.at == want;
+		/* a group only where the frames go by it, and only one that the kernel has */
+		ok &= place.group == ((bits & 25) == 25 && want == ZFDB_PLACE_NETWORK ? 10 : 0);
+	}
+	check("place: the port here, the segment's group or nowhere, each value of what it is made of",
+	      ok);
+}
+
 /* ---- the claims ---- */
 
-enum { P_NONE, P_REMOTE, P_LOCAL, P_LOCAL_PEER, P_LOCAL_PEER_AWAY, P_LOCAL_AWAY, P_MAX };
+enum {
+	P_NONE,
+	P_REMOTE,
+	P_LOCAL,
+	P_LOCAL_PEER,
+	P_LOCAL_PEER_AWAY,
+	P_LOCAL_AWAY,
+	P_GATEWAY_AWAY,
+	P_MAX
+};
 /* the two last ones have a VTEP beside the segment, which does not count */
 enum { T_NONE, T_ZERO, T_ADDRESS, T_GROUP, T_GROUP_GONE, T_GROUP_VTEP, T_GROUP_GONE_VTEP, T_MAX };
 
@@ -590,6 +636,7 @@ enum { T_NONE, T_ZERO, T_ADDRESS, T_GROUP, T_GROUP_GONE, T_GROUP_VTEP, T_GROUP_G
 static struct zfdb_dev_claim claim_of(int n, enum zfdb_dev_owner owner)
 {
 	int place = n % P_MAX, target = n / P_MAX % T_MAX, bits = n / P_MAX / T_MAX;
+	bool here = place == P_LOCAL || place == P_LOCAL_PEER;
 	struct zfdb_dev_claim claim = {
 		.owner = owner,
 		.bound = bits & 1,
@@ -598,11 +645,13 @@ static struct zfdb_dev_claim claim_of(int n, enum zfdb_dev_owner owner)
 		.place = place == P_NONE     ? ZFDB_DEV_PLACE_NONE
 			 : place == P_REMOTE ? ZFDB_DEV_PLACE_REMOTE
 					     : ZFDB_DEV_PLACE_LOCAL,
-		.peer_static = place == P_LOCAL_PEER || place == P_LOCAL_PEER_AWAY,
-		.segment_by_network = place == P_LOCAL_PEER_AWAY || place == P_LOCAL_AWAY,
+		.peer_static = place == P_LOCAL_PEER || place == P_LOCAL_PEER_AWAY ||
+			       place == P_GATEWAY_AWAY,
+		.gateway = place == P_GATEWAY_AWAY,
 		.has_segment = target >= T_GROUP,
-		.group_active = target == T_GROUP || target == T_GROUP_VTEP,
-		.group = target >= T_GROUP ? 10 + owner : 0,
+		/* a group beside a port here does not count */
+		.goes = { .at = here ? ZFDB_PLACE_PORT : ZFDB_PLACE_NETWORK,
+			  .group = target == T_GROUP || target == T_GROUP_VTEP ? 10 + owner : 0 },
 	};
 
 	if (target == T_ZERO)
@@ -1590,7 +1639,7 @@ static bool seq_group_goes(void)
 	zfdb_table_send_due(&b.table);
 	answer(0, ZFDB_DEV_STANDS, 0);
 	answer(1, ZFDB_DEV_STANDS, 0);
-	claim.group_active = false;
+	claim.goes.group = 0;
 	kick(0, W_NONE);
 	kick(1, W_NONE);
 	/* all that is due goes in front of the group's delete */
@@ -1848,6 +1897,7 @@ int main(int argc, char **argv)
 	test_plain();
 	test_operation();
 	test_writer();
+	test_place();
 	test_claims();
 	test_table();
 	test_faults();

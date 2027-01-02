@@ -255,6 +255,45 @@ def test_a_file_without_bgp_or_frr_lines_is_left_alone():
     assert fres.refusals == []
 
 
+@pytest.mark.parametrize("line", ["evpn mh redirect-off", "no evpn mh redirect-off"])
+@pytest.mark.parametrize("bgp", ["", "router bgp 65001\n bgp router-id 10.0.0.1\n"])
+def test_redirect_off_is_dropped_with_a_note(bgp, line):
+    """zebra has no such command, the other evpn mh lines stay, with BGP in
+    the file, right after its lines, and without."""
+    text = "hostname r1\n%s%s\nevpn mh startup-delay 1\n" % (bgp, line)
+    new, fres = conffile.convert_text(text)
+    assert fres.refusals == []
+    head = conffile.split_section(new)[0]
+    assert head.startswith("hostname r1\nevpn mh startup-delay 1\n"), head
+    assert "redirect-off" not in new
+    assert fres.notes[-1] == "%d: %s: %s" % (
+        text.splitlines().index(line) + 1,
+        line,
+        classic.REDIRECT_OFF_NOTE,
+    )
+
+
+def test_redirect_off_leaves_a_file_with_a_section(tmp_path, monkeypatch, capsys):
+    """The file command prints a file converted before without the line and
+    otherwise byte for byte, and says what it dropped."""
+    section = {"frr-vrf:vrf": [{"name": "default", "type": "underlay"}]}
+    tail = "%s%s\n%s\n" % (
+        conffile.SECTION_NOTE,
+        conffile.DIVIDER,
+        json.dumps(section, indent=2),
+    )
+    path = tmp_path / "frr.conf"
+    path.write_text("evpn mh redirect-off\nevpn mh startup-delay 1\n" + tail)
+    monkeypatch.setattr(sys, "argv", ["convert.py", "file", str(path)])
+    assert convert.main() == 0
+    out, err = capsys.readouterr()
+    assert out == "evpn mh startup-delay 1\n" + tail
+    assert err == "%s:1: evpn mh redirect-off: %s\n" % (
+        path,
+        classic.REDIRECT_OFF_NOTE,
+    )
+
+
 def test_an_unknown_profile_is_refused():
     new, fres = conffile.convert_text("frr defaults bogus\nrouter bgp 65001\n")
     assert new is None

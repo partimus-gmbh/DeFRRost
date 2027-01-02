@@ -17,6 +17,7 @@ CASES = [
     "operation: it has the size it was written for",
     "operation: another writer in it, the next one brings the row there",
     "operation: that walk has the size it was written for",
+    "place: the port here, the segment's group or nowhere, each value of what it is made of",
     "claims: two owners, each value of what they know has the row of the list",
     "claims: the order they come in does not matter",
     "claims: without one there is no row",

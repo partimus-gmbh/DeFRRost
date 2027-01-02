@@ -229,7 +229,6 @@ static struct zfdb_br_claim claim_mac(struct zebra_evpn *zevpn, const struct zfd
 {
 	struct zfdb_br_claim claim = claim_of(zevpn->binding, zevpn->vni);
 	struct zebra_mac *mac = zevpn->mac_table ? zebra_evpn_mac_lookup(zevpn, &key->mac) : NULL;
-	const struct zebra_if *zif;
 	struct interface *port;
 
 	if (!mac)
@@ -237,21 +236,17 @@ static struct zfdb_br_claim claim_mac(struct zebra_evpn *zevpn, const struct zfd
 	claim.frozen = zebra_evpn_mac_frozen(mac);
 	if (CHECK_FLAG(mac->flags, ZEBRA_MAC_LOCAL)) {
 		port = zebra_evpn_mac_access_port(mac);
-		zif = port ? port->info : NULL;
 		claim.place = ZFDB_DEV_PLACE_LOCAL;
 		claim.port = port ? port->ifindex : 0;
 		claim.gateway = CHECK_FLAG(mac->flags, ZEBRA_MAC_IRB);
 		claim.peer_static = zebra_evpn_mac_is_static(mac);
 		claim.inactive = CHECK_FLAG(mac->flags, ZEBRA_MAC_LOCAL_INACTIVE);
-		claim.place_known = zif && zif->brslave_info.br_if &&
-				    zif->brslave_info.br_if->ifindex == key->ifindex &&
-				    (!mac->es || zebra_evpn_es_evi_find(mac->es, zevpn));
-		claim.segment_by_network = mac->es &&
-					   zebra_evpn_es_local_mac_via_network_port(mac->es);
+		if (claim.peer_static)
+			claim.goes = zebra_evpn_mac_place(mac);
 	} else if (CHECK_FLAG(mac->flags, ZEBRA_MAC_REMOTE)) {
 		claim.place = ZFDB_DEV_PLACE_REMOTE;
 	}
-	if (claim.place == ZFDB_DEV_PLACE_REMOTE || claim.segment_by_network)
+	if (claim.place == ZFDB_DEV_PLACE_REMOTE || claim.goes.at == ZFDB_PLACE_NETWORK)
 		claim_device(&claim, zevpn->binding, &key->mac);
 	return claim;
 }

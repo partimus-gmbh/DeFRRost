@@ -61,7 +61,8 @@ entry), access (a static row with activity tracking on "port"), vxlan
 and "inactive", and "unlearn" where a row on an access port has to go. A
 create step sends the one message for both rows, create only, without a
 look. A wipe step deletes whatever rows are there. A frame step sends a
-frame for M from an access port and tells where the VXLAN device sent it.
+frame for M from an access port and tells where the VXLAN device sent it. A
+came_in step lets one come in through the tunnel and tells who got it.
 
 Notifications are collected up to a barrier: a write of a marker MAC on a
 bridge of its own, so that a step may flush br0 or take it down, or
@@ -664,6 +665,50 @@ class Harness:
                 vni = int.from_bytes(f[46:49], "big")
                 got.append([socket.inet_ntoa(f[30:34]), vni])
 
+    def came_in(self):
+        """Where a frame for M goes that came in through the tunnel: the host
+        ends of the ports that get it, and where the VXLAN device sends it
+        again. A frame for an unknown MAC behind it is flooded to the ports
+        and ends the step."""
+        ears = {}
+        for name in ("h1", "h2", "und"):
+            ears[name] = socket.socket(
+                socket.AF_PACKET, socket.SOCK_RAW, socket.htons(3)
+            )
+            ears[name].bind((name, 3))
+        mark = "02:00:00:00:fd:02"
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        for a in (M, mark):
+            inner = macb(a) + macb(HOST) + b"\x88\xb5" + b"\0" * 50
+            head = struct.pack("!II", 0x08000000, VNI << 8)
+            s.sendto(head + inner, ("10.0.0.1", 4789))
+        s.close()
+        got = {"ports": [], "to": []}
+        for name in ("h1", "h2"):
+            ears[name].settimeout(TIMEOUT_S)
+            while True:
+                try:
+                    f = ears[name].recv(2048)
+                except socket.timeout:
+                    raise RuntimeError("the marker frame did not reach %s" % name)
+                if macs(f[:6]) == mark:
+                    break
+                if macs(f[:6]) == M:
+                    got["ports"].append(name)
+        # the marker is through, so the frame in front of it is too
+        ears["und"].setblocking(False)
+        while True:
+            try:
+                f = ears["und"].recv(2048)
+            except BlockingIOError:
+                break
+            if f[12:14] != b"\x08\0" or f[23] != 17 or f[36:38] != b"\x12\xb5":
+                continue
+            got["to"].append([socket.inet_ntoa(f[30:34]), macs(f[50:56])])
+        for ear in ears.values():
+            ear.close()
+        return got
+
 
 def setup(device="single"):
     local, plen = "10.0.0.1", 24
@@ -766,6 +811,8 @@ def step(h, verb, args):
         out = {"errno": h.put_access(*args), "ntf": h.barrier()}
     elif verb == "frame":
         out = {"to": h.sent_to(), "ntf": h.barrier()}
+    elif verb == "came_in":
+        out = dict(h.came_in(), ntf=h.barrier())
     elif verb == "wipe":
         h.wipe()
         out = {"ntf": h.barrier()}

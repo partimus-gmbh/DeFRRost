@@ -165,6 +165,8 @@ def test_from_a_vtep_to_another(leaves, device):
     behind(leaf1, mac, 100, device, leaf2)
     comes(leaf3, mac)
     behind(leaf1, mac, 100, device, leaf3)
+    # else leaf2 has the host too, and it goes back there
+    expect(is_behind(leaf2, mac, 100), "leaf2 has lost %s" % mac)
     forget(leaf3, mac)
     nowhere(leaf1, mac, 100, device)
 
@@ -415,20 +417,11 @@ def test_the_peer_of_the_own_segment_goes_away(leaves, device):
         segments_are_known(leaf1)
 
 
-@pytest.mark.parametrize(
-    "mac, redirect",
-    [("00:00:5e:00:53:0c", False), ("00:00:5e:00:53:19", True)],
-    ids=["by zebra", "by the kernel"],
-)
-def test_the_own_segment_loses_its_link(leaves, device, mac, redirect):
+def test_the_own_segment_loses_its_link(leaves, device):
     """The segment es1 is down at leaf1 and comes back. leaf2 has the host all
-    the time. Where zebra moves the hosts of a segment that is down, leaf1 has
-    it by the segment's group. Where the kernel redirects the port, the row
-    stays on the port."""
+    the time, so leaf1 has it by the segment's group meanwhile."""
     leaf1, leaf2, _ = leaves
-    leaf1.vtysh_cmd(
-        "configure terminal\n%sevpn mh redirect-off" % ("no " if redirect else "")
-    )
+    mac = "00:00:5e:00:53:0c"
     speak(leaf2, mac, port="es1")
     here(leaf1, mac, 100, device, "es1", static=True)
     try:
@@ -441,11 +434,10 @@ def test_the_own_segment_loses_its_link(leaves, device, mac, redirect):
             ),
             "es1 is down",
         )
-        wanted = local_rows("es1", True) if redirect else remote_rows(device, "group")
+        wanted = remote_rows(device, "group")
         expect(rows_are(leaf1, mac, 100, device, wanted), "%s with es1 down" % mac)
     finally:
         carrier(leaf1, "es1", True)
-        leaf1.vtysh_cmd("configure terminal\nno evpn mh redirect-off")
     here(leaf1, mac, 100, device, "es1", static=True)
 
 
@@ -479,6 +471,19 @@ def places(leaf, macs, vni, device, vlan):
     return len(bridge & macs), len(tunnel & macs)
 
 
+def change_vlan(leaf1, device, old, vlan):
+    "The VNI 100 goes from the VLAN old to vlan."
+    if device == "vxlan0":
+        unmap_vni(leaf1, 100, old)
+        map_vni(leaf1, 100, vlan)
+        return
+    run(
+        leaf1,
+        "bridge vlan add vid %d pvid untagged dev %s" % (vlan, device),
+        "bridge vlan del vid %d dev %s" % (old, device),
+    )
+
+
 def test_a_vni_changes_its_vlan(leaves, device):
     """The VNI 100 with 200 MACs goes to another VLAN and back. The rows follow
     and none is left in the old one."""
@@ -503,15 +508,7 @@ def test_a_vni_changes_its_vlan(leaves, device):
 
     expect(moved(10, SPARE_VLAN), "the rows before", 60)
     for vlan, old in ((SPARE_VLAN, 10), (10, SPARE_VLAN)):
-        if device == "vxlan0":
-            unmap_vni(leaf1, 100, old)
-            map_vni(leaf1, 100, vlan)
-        else:
-            run(
-                leaf1,
-                "bridge vlan add vid %d pvid untagged dev %s" % (vlan, device),
-                "bridge vlan del vid %d dev %s" % (old, device),
-            )
+        change_vlan(leaf1, device, old, vlan)
         for look in (expect, stays):
             look(moved(vlan, old), "the VNI 100 in the VLAN %d" % vlan)
 
