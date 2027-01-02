@@ -17,7 +17,9 @@
  *
  * It runs every history of three changes from four starts, then long ones drawn
  * from a fixed seed, then the ones a sound zebra does not produce.
- * _exit() is replaced here: the end of the process is a jump back.
+ * _exit() is replaced here: the end of the process is a jump back. So is
+ * alarm(): the process lives on, and the timer of its end would jump out of
+ * whatever it does a second later. test_zclient_vrf_end has that timer.
  */
 
 #include <zebra.h>
@@ -67,6 +69,11 @@ void _exit(int status)
 	}
 	syscall(SYS_exit_group, status);
 	__builtin_unreachable();
+}
+
+unsigned int alarm(unsigned int seconds)
+{
+	return 0;
 }
 
 /* zebra's VRFs: the number of each name, 0 for none, and whether it is up. */

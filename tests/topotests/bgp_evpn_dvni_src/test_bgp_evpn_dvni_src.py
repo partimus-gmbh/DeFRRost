@@ -834,6 +834,53 @@ def test_label_l3vni_down():
     )
 
 
+def _next_hop_state(router, vni, device, vtep):
+    """The next hops and the router MACs zebra has for the L3VNI vni, and what
+    the kernel has for vtep on its VXLAN device: neighbors and MAC addresses."""
+    state = {}
+    for what in ("next-hops", "rmac"):
+        output = router.vtysh_cmd("show evpn %s vni %d json" % (what, vni), isjson=True)
+        state[what] = sorted(k for k, v in output.items() if isinstance(v, dict))
+    for what, command in (("neighbors", "ip -j neigh"), ("fdb", "bridge -j fdb")):
+        output = router.cmd_raises("%s show dev %s" % (command, device))
+        entries = json.loads(output) if output.strip() else []
+        state[what] = sorted(
+            entry.get("lladdr") or entry.get("mac")
+            for entry in entries
+            if entry.get("dst") == vtep
+        )
+    return state
+
+
+def test_next_hop_goes_with_its_last_route():
+    """blue does not import tenant-b any more. The next hop of its routes and
+    the router MAC were with blue's L3VNI as long as the routes were, and go
+    with the last one, from the kernel too. hub's stay."""
+    tgen = _skip_on_failure()
+    r1 = tgen.gears["r1"]
+    blue = partial(_next_hop_state, r1, 2000, "vxlan49", "10.10.11.2")
+    hub = partial(_next_hop_state, r1, 1000, "vxlan48", "10.10.10.2")
+    hub_before = hub()
+    for state in (blue(), hub_before):
+        assert all(state.values()), "r1 without a next hop: %s" % state
+
+    target = (
+        "/frr-services:l3vpn/domain[name='dc']/evpn/route-target/import"
+        "/as2[global-admin='65000'][local-admin='3001']"
+    )
+    edits_ok(r1, [("delete", vrf_xpath("blue", target), None)])
+    prefix4, _, prefix6, _ = TENANT["tenant-b"]
+    for prefix in (prefix4, prefix6):
+        test_func = partial(_zebra_nexthops, r1, "blue", prefix)
+        _, result = topotest.run_and_expect(test_func, None, count=60, wait=1)
+        assert result is None, "%s is still in blue: %s" % (prefix, result)
+
+    expected = {"next-hops": [], "rmac": [], "neighbors": [], "fdb": []}
+    _, result = topotest.run_and_expect(blue, expected, count=30, wait=1)
+    assert result == expected, "blue's L3VNI keeps %s" % result
+    assert hub() == hub_before
+
+
 def test_memory_leak():
     "Run the memory leak test and report results."
     tgen = get_topogen()
