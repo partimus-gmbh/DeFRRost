@@ -5560,7 +5560,7 @@ static bool rib_sweep_is_for_vrf(const struct rib_sweep *sweep, vrf_id_t vrf_id)
 static bool rib_sweep_takes(const struct rib_sweep *sweep, const struct route_entry *re)
 {
 	return re->type == sweep->proto && re->instance == sweep->instance &&
-	       rib_session_is_stale(re->session, sweep->cut);
+	       re->session >= sweep->first && rib_session_is_stale(re->session, sweep->cut);
 }
 
 static unsigned long rib_sweep_table_of_client(const struct rib_sweep *sweep,

@@ -3580,6 +3580,7 @@ static void bgp_zebra_connected(struct zclient *zclient)
 			bgp_zebra_announce_table(bgp, afi, safi);
 		}
 	}
+	bgp_gr_vrfs_look();
 	bgp_gr_words_ask();
 
 	/*
@@ -5309,14 +5310,20 @@ static bool bgp_zebra_gr_record_of(const struct bgp *bgp)
 	return bgp->inst_type != BGP_INSTANCE_TYPE_VIEW;
 }
 
+/* Whether there is a connection that zebra can be told something over. */
+bool bgp_zebra_gr_connected(void)
+{
+	return bgp_zclient && bgp_zclient->sock >= 0 && !event_is_scheduled(bgp_zclient->t_connect);
+}
+
 /*
  * Whether zebra can be told something of the graceful restart of bgp: there is
  * a connection, and bgp has a VRF there. It is told as soon as both are.
  */
 bool bgp_zebra_gr_can_tell(const struct bgp *bgp)
 {
-	return bgp_zebra_gr_record_of(bgp) && bgp->vrf_id != VRF_UNKNOWN && bgp_zclient &&
-	       bgp_zclient->sock >= 0 && !event_is_scheduled(bgp_zclient->t_connect);
+	return bgp_zebra_gr_record_of(bgp) && bgp->vrf_id != VRF_UNKNOWN &&
+	       bgp_zebra_gr_connected();
 }
 
 /*
@@ -5359,6 +5366,23 @@ int bgp_zebra_send_capabilities(struct bgp *bgp, bool disable)
 		bgp_gr_relation_begins(bgp);
 
 	return BGP_GR_SUCCESS;
+}
+
+/*
+ * Tell zebra to end a record it has of vrf, in which no instance has one. A
+ * failure is one of the connection: the next one hears it.
+ */
+void bgp_zebra_gr_keeps_nothing(const struct vrf *vrf)
+{
+	struct zapi_cap api = { .cap = ZEBRA_CLIENT_GR_DISABLE, .vrf_id = vrf->vrf_id };
+
+	if (BGP_DEBUG(zebra, ZEBRA) || BGP_DEBUG(graceful_restart, GRACEFUL_RESTART))
+		zlog_debug("VRF %s(%u): zebra has nothing to keep", vrf->name, vrf->vrf_id);
+
+	if (zclient_capabilities_send(ZEBRA_CLIENT_CAPABILITIES, bgp_zclient, &api) ==
+	    ZCLIENT_SEND_FAILURE)
+		zlog_err("VRF %s(%u): Error sending GR capability to zebra", vrf->name,
+			 vrf->vrf_id);
 }
 
 /*

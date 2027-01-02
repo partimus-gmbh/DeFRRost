@@ -42,6 +42,7 @@
 #include "bgpd/bgp_debug.h"
 #include "bgpd/bgp_errors.h"
 #include "bgpd/bgp_filter.h"
+#include "bgpd/bgp_gr_words.h"
 #include "bgpd/bgp_zebra.h"
 #include "bgpd/bgp_packet.h"
 #include "bgpd/bgp_keepalives.h"
@@ -362,6 +363,8 @@ static int bgp_vrf_enable(struct vrf *vrf)
 		/* last: the other instances decide with all the instance has now */
 		bgp_vrf_source_changed(bgp);
 	}
+	/* zebra may keep routes of the bgpd before, with or without an instance */
+	bgp_gr_vrf_look(vrf);
 
 	return 0;
 }

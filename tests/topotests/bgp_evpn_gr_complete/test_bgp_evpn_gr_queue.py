@@ -468,57 +468,55 @@ def test_behind_the_routes_of_another_instance(tgen, relay, deleted):
 def test_wait_opens_after_the_table_ended(tgen, relay):
     """BLUE's IPv4 table ends with nobody to wait for, a neighbor gets the family
     after that and the table waits for it. All of it with the queue full.
-    zebra hears the end of the wait behind the routes of the wait, and BLUE's
-    routes stay in the kernel."""
+    zebra hears the end of the wait behind the routes of the wait. The routes of
+    the bgpd before are gone by then: the new one had no BLUE at its load."""
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
     as_at_first(tgen, relay)
     for vrf in ("default", "BLUE"):
         r2_end_of_rib(r2, False, vrf)
-    with Watch(tgen) as watch:
-        r1.net.killRouterDaemons(["bgpd"])
-        expect(session_up(tgen, False), "the session stays with bgpd stopped")
-        r2_blue_net(r2, False)
-        for address in (WITH_IPV4, WITHOUT_IPV4):
-            r2_blue_neighbor(r2, address, False)
-        # the new bgpd gets BLUE after its load, which opens every table's wait
-        edit_ok(r1, "remove", BLUE_BGP)
-        heard = Heard(r1)
-        start_bgpd(r1)
-        expect(session_without_r_bit(r1), "r1 is to wait for r2", count=90)
-        r2_end_of_rib(r2, True)
-        expect(heard.ended("default", "ipv4", "l2vpn"), "its wait", count=60)
-        expect(blue_holds(r1, BLUE_NETS), "zebra keeps BLUE's routes", count=5)
-        log = Log(r1, "bgpd")
-        entry = blue(r1)
-        # no neighbor has the family IPv4 unicast yet
-        first = entry[VRF_LIST][0]["frr-bgp:bgp"]["neighbor"][0]
-        first["address-family"] = {"ipv4-unicast": {"admin-state": "disable"}}
-        edit_ok(r1, "merge", BLUE, entry)
-        # it names the route that has the next hop
-        answer = "Rcvd NH update %s0/24" % WITH_IPV4[:-1]
-        expect(log.has(answer), "zebra's answer about BLUE's next hop", count=30)
-        fill_the_queue(r1, r2, relay)
-        r2_blue_neighbor(r2, WITHOUT_IPV4, True)
-        expect(blue_session(r1, WITHOUT_IPV4), "the peer without IPv4", count=60)
-        ended = "VRF BLUE: Starting deferred path selection for IPv4 Unicast"
-        opened = "VRF BLUE: Started path-select deferral timer for IPv4 Unicast"
-        expect(log.has(ended), "BLUE's IPv4 table ends", count=20)
-        assert log.has(opened)() is not None, "BLUE's IPv4 table waited before"
-        first["address-family"] = {"ipv4-unicast": {"admin-state": "enable"}}
-        edit_ok(r1, "merge", BLUE_BGP, {"frr-bgp:bgp": {"neighbor": [first]}})
-        r2_blue_neighbor(r2, WITH_IPV4, True)
-        expect(blue_session(r1, WITH_IPV4), "the peer with IPv4", count=60)
-        expect(log.has(opened), "BLUE's IPv4 table waits", count=20)
-        expect(deferred(r1, BLUE_NETS[-1], "BLUE"), "BLUE defers", count=20)
-        r2_end_of_rib(r2, True, "BLUE")
-        expect(selected(r1, BLUE_NETS[-1], "BLUE"), "BLUE's routes", count=30)
-        assert queued(r1), "nothing queued for zebra"
-        relay.do("pass")
-        expect(heard.ended("BLUE", "ipv4"), "BLUE's wait", count=60)
-        expect(blue_holds(r1, BLUE_NETS[1:]), "BLUE's routes", count=60)
+    r1.net.killRouterDaemons(["bgpd"])
+    expect(session_up(tgen, False), "the session stays with bgpd stopped")
+    r2_blue_net(r2, False)
+    for address in (WITH_IPV4, WITHOUT_IPV4):
+        r2_blue_neighbor(r2, address, False)
+    # the new bgpd gets BLUE after its load, which opens every table's wait
+    edit_ok(r1, "remove", BLUE_BGP)
+    heard = Heard(r1)
+    start_bgpd(r1)
+    expect(session_without_r_bit(r1), "r1 is to wait for r2", count=90)
+    r2_end_of_rib(r2, True)
+    expect(heard.ended("default", "ipv4", "l2vpn"), "its wait", count=60)
+    expect(blue_holds(r1, []), "BLUE's old routes end", count=30)
+    log = Log(r1, "bgpd")
+    entry = blue(r1)
+    # no neighbor has the family IPv4 unicast yet
+    first = entry[VRF_LIST][0]["frr-bgp:bgp"]["neighbor"][0]
+    first["address-family"] = {"ipv4-unicast": {"admin-state": "disable"}}
+    edit_ok(r1, "merge", BLUE, entry)
+    # it names the route that has the next hop
+    answer = "Rcvd NH update %s0/24" % WITH_IPV4[:-1]
+    expect(log.has(answer), "zebra's answer about BLUE's next hop", count=30)
+    fill_the_queue(r1, r2, relay)
+    r2_blue_neighbor(r2, WITHOUT_IPV4, True)
+    expect(blue_session(r1, WITHOUT_IPV4), "the peer without IPv4", count=60)
+    ended = "VRF BLUE: Starting deferred path selection for IPv4 Unicast"
+    opened = "VRF BLUE: Started path-select deferral timer for IPv4 Unicast"
+    expect(log.has(ended), "BLUE's IPv4 table ends", count=20)
+    assert log.has(opened)() is not None, "BLUE's IPv4 table waited before"
+    first["address-family"] = {"ipv4-unicast": {"admin-state": "enable"}}
+    edit_ok(r1, "merge", BLUE_BGP, {"frr-bgp:bgp": {"neighbor": [first]}})
+    r2_blue_neighbor(r2, WITH_IPV4, True)
+    expect(blue_session(r1, WITH_IPV4), "the peer with IPv4", count=60)
+    expect(log.has(opened), "BLUE's IPv4 table waits", count=20)
+    expect(deferred(r1, BLUE_NETS[-1], "BLUE"), "BLUE defers", count=20)
+    r2_end_of_rib(r2, True, "BLUE")
+    expect(selected(r1, BLUE_NETS[-1], "BLUE"), "BLUE's routes", count=30)
+    assert queued(r1), "nothing queued for zebra"
+    relay.do("pass")
+    expect(heard.ended("BLUE", "ipv4"), "BLUE's wait", count=60)
+    expect(blue_holds(r1, BLUE_NETS[1:]), "BLUE's routes", count=60)
     rows = [("route", "BLUE", net) for net in BLUE_NETS[1:]]
     heard.end_is_behind("BLUE", "ipv4", rows)
-    no_gaps(watch, "ip", lambda row: row in BLUE_NETS[1:])
 
 
 def test_memory_leaks(tgen):

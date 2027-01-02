@@ -18,6 +18,12 @@ enum bgp_gr_retention bgp_gr_retention(const struct bgp_gr_retention_facts *fact
 	return BGP_GR_RETAINS_NOTHING;
 }
 
+bool bgp_gr_vrf_keeps_nothing(const struct bgp_gr_vrf_facts *facts)
+{
+	return facts->loaded && facts->connected && facts->known && !facts->retained &&
+	       !facts->terminating;
+}
+
 bool bgp_gr_wait_opens(enum bgp_gr_opener opener, const struct bgp_gr_wait *wait)
 {
 	switch (opener) {

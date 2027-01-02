@@ -40,6 +40,8 @@ CASES = [
     "every order of holders keeps the group while it has one",
     "a kept route keeps the group of a session that ended, and nothing else",
     "an old session that ends last leaves the group of the new one",
+    "the group of a synchronous session goes with it",
+    "the group of a second asynchronous session goes with it",
     "a group added behind the end of its session is there for a route alone",
     "the same with graceful restart",
     "every order of two sessions: only a living one holds the group",
