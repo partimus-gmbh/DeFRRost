@@ -24,9 +24,12 @@ static struct bfd_session sessions[SLOTS];
 /* the sessions in the index now */
 static unsigned int indexed;
 
+static bool all_ok = true;
+
 static void report(const char *name, bool ok)
 {
 	printf("%s: %s\n", name, ok ? "OK" : "failed");
+	all_ok = all_ok && ok;
 }
 
 /* Makes and frees sessions so that the index holds those of mask. */
@@ -206,5 +209,5 @@ int main(int argc, char **argv)
 {
 	report("a walk that yields while sessions come and go", walks());
 	report("the walk ends at the highest discriminator", ends());
-	return 0;
+	return all_ok ? 0 : 1;
 }

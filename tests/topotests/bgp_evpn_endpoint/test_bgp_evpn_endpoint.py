@@ -260,6 +260,8 @@ def test_address_of_a_device_changes():
         "pe2's multicast route of VNI 100",
     )
     assert _settled_adds(pe1) - before == 1, "one VNI_ADD for the one VNI"
+    device = _show(pe1, "show interface vx100").get("vx100", {})
+    assert device.get("vtepIp") == "10.0.0.21", "the device's own show"
 
 
 def test_address_of_a_single_device_changes():
@@ -601,23 +603,26 @@ def test_show_follows_the_lower_link():
 
     def link():
         end = _vni(pe1, 400, "endpoint") or {}
-        return tuple(end.get(k) for k in ("link", "linkState", "underlay"))
+        device = _show(pe1, "show interface vx400").get("vx400", {})
+        return tuple(end.get(k) for k in ("link", "linkState", "underlay")) + (
+            device.get("linkInterface"),
+        )
 
     pe1.cmd_raises("ip link add low401 type dummy")
     pe1.cmd_raises("ip link set low401 up")
     pe1.cmd_raises("ip link set vx400 type vxlan dev low401")
     # nothing but the event of the link brings this, a later one must not pass
-    want = ("low401", "found", "mismatch")
+    want = ("low401", "found", "mismatch", "low401")
     topotest.expect_within(link, want, 10, "another lower link")
 
     before = _settled_adds(pe1)
     pe1.cmd_raises("ip link set low401 down")
     pe1.cmd_raises("ip link set low401 name low402")
     pe1.cmd_raises("ip link set low402 up")
-    want = ("low402", "found", "mismatch")
+    want = ("low402", "found", "mismatch", "low402")
     topotest.expect_within(link, want, 10, "the link renamed")
     pe1.cmd_raises("ip link set low402 master underlay")
-    want = ("low402", "found", "match")
+    want = ("low402", "found", "match", "low402")
     topotest.expect_within(link, want, 10, "the link in the VRF")
     assert _settled_adds(pe1) == before, "bgpd is not told of a lower link"
 

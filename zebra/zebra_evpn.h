@@ -67,7 +67,7 @@ struct interface *zvni_map_to_svi(vlanid_t vid, struct interface *br_if);
  */
 static inline struct interface *zebra_evpn_svi(const struct zebra_evpn *zevpn)
 {
-	return zevpn->held.svi_up ? zevpn->binding->svi_if : NULL;
+	return zevpn_place_of(zevpn->binding)->svi_up ? zevpn->binding->svi_if : NULL;
 }
 
 struct l2vni_walk_ctx {

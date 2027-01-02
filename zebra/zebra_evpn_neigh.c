@@ -1587,7 +1587,7 @@ void zebra_evpn_print_neigh(const struct zebra_neigh *n, void *ctxt, json_object
 		vty_out(vty, " Uptime: %s\n", up_str);
 		vty_out(vty, " MAC: %s\n",
 			prefix_mac2str(&n->emac, buf1, sizeof(buf1)));
-		vty_out(vty, " VLAN: %d\n", n->zevpn->binding->vid);
+		vty_out(vty, " VLAN: %d\n", n->zevpn->binding->held.place.vlan);
 		vty_out(vty, " Sync-info:");
 		if (CHECK_FLAG(n->flags, ZEBRA_NEIGH_LOCAL_INACTIVE)) {
 			vty_out(vty, " local-inactive");
@@ -1617,7 +1617,7 @@ void zebra_evpn_print_neigh(const struct zebra_neigh *n, void *ctxt, json_object
 		json_object_string_add(json, "type", type_str);
 		json_object_string_add(json, "state", state_str);
 		json_object_string_add(json, "mac", buf1);
-		json_object_int_add(json, "vlan", n->zevpn->binding->vid);
+		json_object_int_add(json, "vlan", n->zevpn->binding->held.place.vlan);
 		if (CHECK_FLAG(n->flags, ZEBRA_NEIGH_LOCAL_INACTIVE))
 			json_object_boolean_true_add(json, "localInactive");
 		if (CHECK_FLAG(n->flags, ZEBRA_NEIGH_ES_PEER_PROXY))

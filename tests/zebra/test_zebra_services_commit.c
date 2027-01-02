@@ -209,6 +209,12 @@ static void commit(const char *json)
 
 #define AS_STATIC ",\"default-gateway-community\":{\"receive\":\"as-static\"}"
 #define NO_COMM	  ",\"arp-nd-community\":{\"send\":\"none\"}"
+/* the same of the domain */
+#define AS_STATIC_DOMAIN ",\"evpn\":{\"default-gateway-community\":{\"receive\":\"as-static\"}}"
+#define NO_COMM_DOMAIN	 ",\"evpn\":{\"arp-nd-community\":{\"send\":\"none\"}}"
+
+/* of the domain, also where the bridge domains name it */
+static const char *domain_name = "dc";
 
 /*
  * n tenants and n bridge domains prefix1 to prefixN with the VNIs 101 to
@@ -226,12 +232,12 @@ static void commit_domains(const char *prefix, unsigned int n, const char *evpn,
 	bprintfrr(&fb, "]");
 	if (n)
 		bprintfrr(&fb,
-			  ",\"frr-services:services\":{\"domain\":[{\"name\":\"dc\",\"underlay-vrf\":\"default\",\"transport\":{\"vxlan\":{}}%s}],\"vpls\":[",
-			  domain);
+			  ",\"frr-services:services\":{\"domain\":[{\"name\":\"%s\",\"underlay-vrf\":\"default\",\"transport\":{\"vxlan\":{}}%s}],\"vpls\":[",
+			  domain_name, domain);
 	for (unsigned int i = 1; i <= n; i++)
 		bprintfrr(&fb,
-			  "%s{\"name\":\"%s%u\",\"vrf\":\"t%u\",\"domain\":[{\"name\":\"dc\",\"evpn\":{\"vni\":%u%s}}]}",
-			  i > 1 ? "," : "", prefix, i, i, 100 + i, evpn);
+			  "%s{\"name\":\"%s%u\",\"vrf\":\"t%u\",\"domain\":[{\"name\":\"%s\",\"evpn\":{\"vni\":%u%s}}]}",
+			  i > 1 ? "," : "", prefix, i, i, domain_name, 100 + i, evpn);
 	bprintfrr(&fb, n ? "]}}" : "}");
 	assert(fb.pos < fb.buf + fb.len);
 	*fb.pos = '\0';
@@ -274,6 +280,18 @@ static void rows_domain(void)
 	commit_domains("other", MANY - 1, NO_COMM, "");
 	check("the domain's setting goes with a bridge domain: one look", trace,
 	      "declared, received 0, sent 1");
+	commit_domains("bd", MANY, "", AS_STATIC_DOMAIN);
+	domain_name = "dc2";
+	commit_domains("bd", MANY, "", NO_COMM_DOMAIN);
+	check("a domain for another in one commit: its setting, not the other's", trace,
+	      "declared, received 0, sent 0");
+	domain_name = "dc";
+	commit_domains("bd", MANY, "", AS_STATIC_DOMAIN);
+	check("and back: one look", trace, "declared, received 40, sent 40");
+	commit_domains("bd", 0, "", "");
+	commit_domains("bd", MANY, "", "");
+	check("the domain goes and comes without the setting: one look", trace,
+	      "declared, received 0, sent 40");
 }
 
 /* A commit beside the services */

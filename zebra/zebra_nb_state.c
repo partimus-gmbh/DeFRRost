@@ -14,6 +14,7 @@
 #include "printfrr.h"
 #include "zebra/zebra_vxlan.h"
 #include "zebra/zebra_vxlan_if.h"
+#include "zebra/zebra_evpn_adapter.h"
 #include "zebra/ipforward.h"
 #include "zebra/router-id.h"
 #include "zebra/zebra_mpls.h"
@@ -168,21 +169,17 @@ struct yang_data *
 lib_interface_zebra_state_remote_vtep_get_elem(struct nb_cb_get_elem_args *args)
 {
 	const struct interface *ifp = args->list_entry;
-	struct zebra_if *zebra_if;
-	struct zebra_l2info_vxlan *vxlan_info;
+	const struct zevpn_dev_record *record;
 
 	if (!IS_ZEBRA_IF_VXLAN(ifp))
 		return NULL;
 
-	zebra_if = ifp->info;
-	vxlan_info = &zebra_if->l2info.vxl;
-
-	if (IS_IPADDR_V4(&vxlan_info->vtep_ip))
-		return yang_data_new_ipv4(args->xpath, &vxlan_info->vtep_ip.ipaddr_v4);
-	else if (IS_IPADDR_V6(&vxlan_info->vtep_ip))
-		return yang_data_new_ipv6(args->xpath, &vxlan_info->vtep_ip.ipaddr_v6);
-	else
+	record = zevpn_dev_record_of(ifp->ifindex);
+	if (!record || record->facts.source_fact != ZEVPN_FACT_VALUE)
 		return NULL;
+	if (IS_IPADDR_V4(&record->facts.source))
+		return yang_data_new_ipv4(args->xpath, &record->facts.source.ipaddr_v4);
+	return yang_data_new_ipv6(args->xpath, &record->facts.source.ipaddr_v6);
 }
 
 /*

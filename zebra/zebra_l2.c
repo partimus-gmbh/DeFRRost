@@ -483,8 +483,9 @@ void zebra_l2_greif_add_update(struct interface *ifp,
 /*
  * Update L2 info for a VxLAN interface. This is called upon interface
  * addition as well as update. Upon add, need to invoke the VNI create
- * function. Upon update, the params of interest are the local tunnel
- * IP and VLAN mapping, but the latter is handled separately.
+ * function. Upon update, the param of interest is the group of a device
+ * with one VNI. The VLAN mapping is handled separately, the local tunnel
+ * IP and the lower link are in the device's record.
  */
 void zebra_l2_vxlanif_add_update(struct interface *ifp,
 				 const struct zebra_l2info_vxlan *vxlan_info,
@@ -496,13 +497,12 @@ void zebra_l2_vxlanif_add_update(struct interface *ifp,
 	assert(zif);
 
 	if (add) {
-		memcpy(&zif->l2info.vxl, vxlan_info, sizeof(*vxlan_info));
+		zif->l2info.vxl.vni_info = vxlan_info->vni_info;
 		zebra_vxlan_if_add(ifp);
 		return;
 	}
 
-	/* the look behind the message finds what follows from these */
-	zif->l2info.vxl.vtep_ip = vxlan_info->vtep_ip;
+	/* the look behind the message finds what follows from it */
 	if (IS_ZEBRA_VXLAN_IF_VNI(zif))
 		zif->l2info.vxl.vni_info.vni.mcast_grp = vxlan_info->vni_info.vni.mcast_grp;
 }

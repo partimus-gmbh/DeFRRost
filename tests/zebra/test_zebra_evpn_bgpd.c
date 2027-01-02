@@ -506,8 +506,11 @@ static void host_text(struct stream *msg, struct sent *m, bool add)
 		ip.ipa_type = len == IPV4_MAX_BYTELEN ? IPADDR_V4 : IPADDR_V6;
 		STREAM_GET(&ip.ip.addr, msg, len);
 	}
-	if (add)
+	if (add) {
 		STREAM_GETC(msg, flags);
+		STREAM_FORWARD_GETP(msg, sizeof(uint32_t) + sizeof(esi_t));
+		STREAM_GETC(msg, m->arp_nd);
+	}
 	snprintfrr(m->host, sizeof(m->host), "%pEA", &mac);
 	if (len)
 		snprintfrr(m->host + strlen(m->host), sizeof(m->host) - strlen(m->host), " %pIA",
@@ -835,10 +838,42 @@ unsigned int svd_notices(void)
 /* The next message has the link of the VXLAN device in another namespace */
 static bool link_goes_away;
 
+/* by the index of the device (darr) */
+static struct link_source {
+	ifindex_t ifindex;
+	struct ipaddr source;
+} *link_sources;
+
+static struct ipaddr link_source_of(const struct interface *vx)
+{
+	const struct link_source *s;
+
+	darr_foreach_p (link_sources, s)
+		if (s->ifindex == vx->ifindex)
+			return s->source;
+	return (struct ipaddr){};
+}
+
+void link_source_set(const struct interface *vx, const char *source)
+{
+	struct link_source now = { .ifindex = vx->ifindex }, *s;
+
+	SET_IPADDR_V4(&now.source);
+	assert(inet_pton(AF_INET, source, &now.source.ipaddr_v4) == 1);
+	darr_foreach_p (link_sources, s)
+		if (s->ifindex == vx->ifindex) {
+			*s = now;
+			return;
+		}
+	*darr_append(link_sources) = now;
+}
+
 static void link_intake(const struct interface *vx, enum dplane_op_e op, ifindex_t in)
 {
-	struct zebra_if *zif = vx->info;
-	struct zebra_l2info_vxlan *vxl = &zif->l2info.vxl;
+	const struct zebra_if *zif = vx->info;
+	struct zebra_l2info_vxlan vxlan = { .vni_info = zif->l2info.vxl.vni_info,
+					    .vtep_ip = link_source_of(vx) };
+	struct zebra_l2info_vxlan *vxl = &vxlan;
 	bool single = vxl->vni_info.iftype == ZEBRA_VXLAN_IF_SVD;
 	struct zebra_dplane_ctx *ctx = dplane_ctx_alloc();
 	struct zevpn_link_facts f = {

@@ -240,30 +240,24 @@ static struct interface *if_of(struct zevpn_if_id id)
 	return id.ifindex ? if_lookup_by_index_per_ns(zebra_ns_get(), id.ifindex) : NULL;
 }
 
-struct zevpn_stand zevpn_stand_now(const struct zevpn_binding *b, struct zevpn_devices *devs)
+struct zevpn_devices zevpn_stand_now(const struct zevpn_binding *b)
 {
 	struct svis svis = {};
 	const struct zevpn_place_facts facts = facts_now(b, &svis);
-	struct zevpn_stand now = { .place = zevpn_place_decide(&facts) };
-	const struct zevpn_place *place = &now.place;
+	struct zevpn_devices now = { .at.place = zevpn_place_decide(&facts) };
+	const struct zevpn_place *place = &now.at.place;
 
-	*devs = (struct zevpn_devices){
-		.vxlan = if_of(place->vxlan),
-		.bridge = if_of(place->bridge),
-		.filters = place->filters,
-		.vlan = place->vlan,
-		.has = place->has,
-		.stay = place->stay,
-		.svi = if_of(place->svi),
-		.macvlan = if_of((struct zevpn_if_id){ .ifindex = place->macvlan }),
-	};
-	if (devs->vxlan) {
-		now.single = facts.vxlan.single;
-		memcpy(&now.vxlan_mac, devs->vxlan->hw_addr, ETH_ALEN);
+	now.vxlan = if_of(place->vxlan);
+	now.bridge = if_of(place->bridge);
+	now.svi = if_of(place->svi);
+	now.macvlan = if_of((struct zevpn_if_id){ .ifindex = place->macvlan });
+	if (now.vxlan) {
+		now.at.single = facts.vxlan.single;
+		memcpy(&now.at.vxlan_mac, now.vxlan->hw_addr, ETH_ALEN);
 	}
-	if (devs->svi) {
-		now.svi_vrf = devs->svi->vrf;
-		memcpy(&now.svi_mac, devs->svi->hw_addr, ETH_ALEN);
+	if (now.svi) {
+		now.at.svi_vrf = now.svi->vrf;
+		memcpy(&now.at.svi_mac, now.svi->hw_addr, ETH_ALEN);
 	}
 	darr_free(svis.vlan_ifs);
 	darr_free(svis.macvlan_ifs);

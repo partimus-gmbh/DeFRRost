@@ -412,9 +412,11 @@ static void stands(char *text, size_t len)
 		l2 = zebra_evpn_lookup(vnis[i]);
 		l3 = zl3vni_lookup(vnis[i]);
 		if (l2)
-			place_text(text, len, vnis[i], &l2->held, &l2->told, &l2->pair);
+			place_text(text, len, vnis[i], zevpn_place_of(l2->binding), &l2->told,
+				   &l2->pair);
 		if (l3)
-			place_text(text, len, vnis[i], &l3->held.place, &l3->told, &l3->pair);
+			place_text(text, len, vnis[i], zevpn_place_of(l3->binding), &l3->told,
+				   &l3->pair);
 	}
 }
 
@@ -437,8 +439,8 @@ static void each_entry_stands(void)
 			l2 += look.l2 != NULL;
 			l3 += look.l3 != NULL;
 			if (look.word == ZEVPN_PLACE_NO_INSTANCE ||
-			    (look.l2 && look.word != look.l2->held.word) ||
-			    (look.l3 && look.word != look.l3->held.place.word)) {
+			    (look.l2 && look.word != zevpn_place_of(look.l2->binding)->word) ||
+			    (look.l3 && look.word != zevpn_place_of(look.l3->binding)->word)) {
 				failed = 1;
 				printf("VNI %u: %s\n", (*e)->vni, zevpn_word_name(look.word));
 			}
@@ -2018,7 +2020,7 @@ static const char *had_by(vni_t vni)
 	if (!b)
 		return "no instance";
 	snprintfrr(said, sizeof(said), "%s, %s pair%s", b->vxlan_if ? b->vxlan_if->name : "none",
-		   pair->held ? "a" : "no", b->has ? ", the VLAN" : "");
+		   pair->held ? "a" : "no", b->held.place.has ? ", the VLAN" : "");
 	return said;
 }
 
@@ -3540,6 +3542,58 @@ static void claim_bridge_of_another_kind(void)
 	claim_bridge_ends(true);
 }
 
+/* A bridge that filters ends in front of all that is on it: no VLAN keeps a word of it */
+static void vlans_bridge_first(bool freed)
+{
+	static struct says vx4 = { "vx4", STRANGER, ZEBRA_IF_VXLAN, .in = BR, .vni = L3VNI };
+	static const struct says bond = { "bond", BOND, ZEBRA_IF_BOND, .in = BR };
+	const char *how = freed ? "freed" : "deleted";
+	struct interface *ifp;
+	char name[128];
+
+	l2_is_up(false);
+	joins(&vx4, VLAN);
+	says(&bond);
+	one_vlan(&bond, VLAN, 0);
+	one_vlan(&bond, OTHER_VID, 0);
+	snprintfrr(name, sizeof(name), "the bridge %s first: a VLAN has one of each kind", how);
+	check(name, shown("show evpn access-vlan br 99 json", "vniCount"), "2");
+	snprintfrr(name, sizeof(name), "the bridge %s first: and one has the port alone", how);
+	check(name, zebra_evpn_acc_vl_find_index(OTHER_VID, BR) ? "there" : "none", "there");
+
+	/* the end of zebra frees an interface that the kernel still has */
+	ifp = if_now(BR);
+	if (freed)
+		if_delete(&ifp);
+	else
+		gone(&br);
+	snprintfrr(name, sizeof(name), "the bridge %s first: no VLAN of it is left", how);
+	check(name,
+	      zebra_evpn_acc_vl_find_index(VLAN, BR) || zebra_evpn_acc_vl_find_index(OTHER_VID, BR)
+		      ? "there"
+		      : "none",
+	      "none");
+	settle();
+	snprintfrr(name, sizeof(name), "the bridge %s first: the show has none", how);
+	check(name, shown("show evpn access-vlan json", "vlan"), "none");
+	gone(&bond);
+	gone(&vx4);
+	gone(&vx);
+	settle();
+	snprintfrr(name, sizeof(name), "the bridge %s first: nor behind the others", how);
+	check(name, shown("show evpn access-vlan json", "vlan"), "none");
+}
+
+static void vlans_bridge_deleted(void)
+{
+	vlans_bridge_first(false);
+}
+
+static void vlans_bridge_freed(void)
+{
+	vlans_bridge_first(true);
+}
+
 static const char *segments_in(void)
 {
 	static const struct {
@@ -3961,7 +4015,7 @@ static void walk_settle(void)
 		snprintfrr(walk.told, sizeof(walk.told), "%.*s", (int)strcspn(last, ","),
 			   strncmp(last, "del", 3) ? last : "none");
 	start_over();
-	if (l2_ended && zebra_evpn_lookup(L2VNI)->held.word == ZEVPN_PLACE_UP) {
+	if (l2_ended && zevpn_place_of(zebra_evpn_lookup(L2VNI)->binding)->word == ZEVPN_PLACE_UP) {
 		/* bgpd sends its routes again */
 		l2_ended = false;
 		remote_host(L2VNI, FAR);
@@ -4665,6 +4719,8 @@ int main(int argc, char **argv)
 	in_child("the bridge is deleted: the case ran to its end", claim_bridge_deleted);
 	in_child("the bridge becomes another kind: the case ran to its end",
 		 claim_bridge_of_another_kind);
+	in_child("the bridge deleted first: the case ran to its end", vlans_bridge_deleted);
+	in_child("the bridge freed first: the case ran to its end", vlans_bridge_freed);
 	in_child("segments, the bridge filters: the case ran to its end", claim_segments_filtering);
 	in_child("segments, the bridge does not filter: the case ran to its end",
 		 claim_segments_plain);

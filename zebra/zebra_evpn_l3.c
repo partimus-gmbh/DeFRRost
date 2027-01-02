@@ -360,12 +360,12 @@ static void hops_kick(const struct zevpn_binding *b)
 static void stand_log(const struct zebra_l3vni *zl3vni)
 {
 	const struct zevpn_binding *b = zl3vni->binding;
-	const char *word = zevpn_word_name(zl3vni->held.place.word);
+	const char *word = zevpn_word_name(b->held.place.word);
 
 	if (IS_ZEBRA_DEBUG_VXLAN)
 		zlog_debug("L3VNI %u: device %s, bridge %s, VLAN %u, SVI %s, MAC-VLAN %s, %s",
 			   zl3vni->vni, b->vxlan_if ? b->vxlan_if->name : "none",
-			   b->bridge_if ? b->bridge_if->name : "none", b->vid,
+			   b->bridge_if ? b->bridge_if->name : "none", b->held.place.vlan,
 			   b->svi_if ? b->svi_if->name : "none",
 			   b->mac_vlan_if ? b->mac_vlan_if->name : "none", word ? word : "up");
 	frrtrace(3, frr_zebra, zevpn_build_l3vni_hash, zl3vni->vni,
@@ -376,13 +376,14 @@ static void stand_log(const struct zebra_l3vni *zl3vni)
 void zevpn_l3_offer(struct zebra_l3vni *zl3vni, vrf_id_t tenant)
 {
 	const struct interface *vxlan = zl3vni->binding->vxlan_if;
+	const struct zevpn_stand *held = &zl3vni->binding->held;
 	const struct evpn_way_offer now = {
 		.up = zl3vni_oper_up(zl3vni),
-		.svi = zl3vni->held.place.svi,
-		.device = zl3vni->held.place.vxlan,
+		.svi = held->place.svi,
+		.device = held->place.vxlan,
 		.device_vrf = vxlan ? vxlan->vrf->vrf_id : VRF_UNKNOWN,
 		.source = zl3vni->pair.source,
-		.single = zl3vni->held.single,
+		.single = held->single,
 	};
 	unsigned int work;
 
@@ -398,15 +399,12 @@ void zevpn_l3_offer(struct zebra_l3vni *zl3vni, vrf_id_t tenant)
 void zevpn_l3_look(struct zebra_l3vni *zl3vni, bool asked)
 {
 	const struct zevpn_binding *b = zl3vni->binding;
-	const struct zevpn_stand held = zl3vni->held;
-	const struct interface *before = b->vxlan_if;
-	struct zevpn_devices devs;
-	struct zevpn_stand now = zevpn_stand_now(b, &devs);
-	struct zevpn_l3_moves moves = zevpn_l3_moves(&held, &now);
-	enum zevpn_word *word = &zl3vni->held.place.word;
+	const struct zevpn_stand held = b->held;
+	const struct zevpn_devices now = zevpn_stand_now(b);
+	struct zevpn_l3_moves moves = zevpn_l3_moves(&held, &now.at);
 
 	/* first the end: what follows takes things away that bgpd counts on */
-	if (now.place.word != ZEVPN_PLACE_UP)
+	if (now.at.place.word != ZEVPN_PLACE_UP)
 		zl3vni_withdraw(zl3vni);
 
 	/* the place, each step in front of the next one */
@@ -414,23 +412,24 @@ void zevpn_l3_look(struct zebra_l3vni *zl3vni, bool asked)
 		zl3vni_svd_release(zl3vni);
 	if (moves.hops)
 		hops_kick(b);
-	zl3vni->held = now;
-	if (moves.write) {
-		zevpn_bind(b, &devs, before != devs.vxlan || moves.leftovers);
+	/* also for a MAC or the VRF of the SVI alone, which moves nothing */
+	if (!zevpn_stand_same(&held, &now.at))
+		zevpn_bind(b, &now, b->vxlan_if != now.vxlan || moves.leftovers);
+	if (moves.write)
 		stand_log(zl3vni);
-	}
 	zl3vni_svi_vrf_check(zl3vni);
 	/* rows of an earlier zebra on what became the instance's */
-	if (moves.leftovers || (moves.macs && b->vid != held.place.vlan && b->vid))
+	if (moves.leftovers ||
+	    (moves.macs && now.at.place.vlan && now.at.place.vlan != held.place.vlan))
 		zfdb_look_ask();
 
 	/* being up needs the pair of the endpoint, which withdraws if that is another one */
 	zevpn_ep_look(b);
-	if (*word == ZEVPN_PLACE_UP && !zevpn_pair_serves(b, &zl3vni->pair)) {
-		*word = ZEVPN_PLACE_BRIDGE_UNSETTLED;
+	if (zl3vni_oper_up(zl3vni) && !zevpn_pair_serves(b, &zl3vni->pair)) {
+		zevpn_word_set(b, ZEVPN_PLACE_BRIDGE_UNSETTLED);
 		zl3vni_withdraw(zl3vni);
 	}
-	moves = zevpn_l3_moves(&held, &zl3vni->held);
+	moves = zevpn_l3_moves(&held, &b->held);
 	if (moves.hops)
 		hops_kick(b);
 	if (moves.hold || moves.neighbors)
@@ -442,20 +441,13 @@ void zevpn_l3_look(struct zebra_l3vni *zl3vni, bool asked)
 void zevpn_l3_let_go(struct zebra_l3vni *zl3vni, const struct interface *ifp)
 {
 	const struct zevpn_binding *b = zl3vni->binding;
-	struct zevpn_stand *held = &zl3vni->held;
-	struct zevpn_place *place = &held->place;
-	struct zevpn_devices left = {};
+	struct zevpn_devices left = { .at = b->held, .vxlan = b->vxlan_if };
 
 	if (b->vxlan_if != ifp && b->bridge_if != ifp && b->svi_if != ifp) {
 		/* the MAC-VLAN alone, no row is on it */
-		left = (struct zevpn_devices){ .vxlan = b->vxlan_if,
-					       .bridge = b->bridge_if,
-					       .filters = b->filters,
-					       .vlan = b->vid,
-					       .has = b->has,
-					       .stay = b->stay,
-					       .svi = b->svi_if };
-		place->macvlan = 0;
+		left.at.place.macvlan = 0;
+		left.bridge = b->bridge_if;
+		left.svi = b->svi_if;
 		zevpn_bind(b, &left, false);
 		return;
 	}
@@ -463,17 +455,15 @@ void zevpn_l3_let_go(struct zebra_l3vni *zl3vni, const struct interface *ifp)
 	hops_kick(b);
 	/* it loses its place, so the next look finds nothing to give back */
 	zl3vni_svd_release(zl3vni);
-	if (b->vxlan_if == ifp) {
-		*held = (struct zevpn_stand){ .place.word = ZEVPN_PLACE_NO_VXLAN_DEVICE };
-	} else {
+	if (b->vxlan_if == ifp)
+		left = (struct zevpn_devices){ .at.place.word = ZEVPN_PLACE_NO_VXLAN_DEVICE };
+	else
 		/* the device stays, and with it the pair: what bgpd was told can hold again */
-		left.vxlan = b->vxlan_if;
-		*held = (struct zevpn_stand){
-			.place = { .vxlan = place->vxlan, .word = ZEVPN_PLACE_NO_BRIDGE },
-			.single = held->single,
-			.vxlan_mac = held->vxlan_mac,
+		left.at = (struct zevpn_stand){
+			.place = { .vxlan = b->held.place.vxlan, .word = ZEVPN_PLACE_NO_BRIDGE },
+			.single = b->held.single,
+			.vxlan_mac = b->held.vxlan_mac,
 		};
-	}
 	zevpn_bind(b, &left, false);
 	zevpn_l3_offer(zl3vni, zl3vni->vrf_id);
 }

@@ -60,6 +60,8 @@ extern unsigned int svd_notices(void);
  * what the interface has now (in: in the bridge of this index instead, 0
  * for none), as the link message in front of its handler gives it.
  */
+/* The local address that each later message of the device has, "0.0.0.0": none is there */
+extern void link_source_set(const struct interface *vx, const char *source);
 extern void link_told(const struct interface *vx);
 /* the same, and its link is in another namespace from then on */
 extern void link_told_away(const struct interface *vx);
@@ -141,6 +143,8 @@ struct sent {
 	char text[256];
 	/* a host, "2:0:0:0:0:1[ 10.1.0.5][ sticky][ proxy]", of the messages about one */
 	char host[96];
+	/* ZEBRA_MACIP_ARP_ND_* of the host, 0 where it goes */
+	uint8_t arp_nd;
 };
 
 /* called for each message once it is recorded, NULL: nothing */

@@ -296,15 +296,14 @@ void zebra_l2_bridge_if_vlan_walk(struct zebra_if *zif,
 int zebra_l2_bridge_if_vlan_access_bd_deref(struct zebra_evpn_access_bd *bd)
 {
 	int chgflags = 0;
-	struct zebra_if *zif;
+	struct interface *br_if = bd->place.br_if;
 	struct zebra_l2_bridge_vlan bvl;
 	struct zebra_l2_bridge_vlan *bvlan;
 
-	zif = bd->bridge_zif;
-	if (!zif)
+	if (!br_if)
 		return -1;
 
-	bvlan = zebra_l2_bridge_if_vlan_find(zif, bd->vid);
+	bvlan = zebra_l2_bridge_if_vlan_find(br_if->info, bd->vid);
 	if (!bvlan)
 		return 0;
 
@@ -312,18 +311,17 @@ int zebra_l2_bridge_if_vlan_access_bd_deref(struct zebra_evpn_access_bd *bd)
 	bvl.vid = bd->vid;
 	bvl.access_bd = NULL;
 	chgflags = ZEBRA_BRIDGEIF_ACCESS_BD_CHANGE;
-	return zebra_l2_bridge_if_vlan_update(zif->ifp, &bvl, chgflags);
+	return zebra_l2_bridge_if_vlan_update(br_if, &bvl, chgflags);
 }
 
 int zebra_l2_bridge_if_vlan_access_bd_ref(struct zebra_evpn_access_bd *bd)
 {
 	int chgflags = 0;
-	struct zebra_if *zif;
+	struct interface *br_if = bd->place.br_if;
 	struct zebra_l2_bridge_vlan bvl;
 	struct zebra_l2_bridge_vlan *bvlan;
 
-	zif = bd->bridge_zif;
-	if (!zif)
+	if (!br_if)
 		return -1;
 
 	if (!bd->vid)
@@ -333,12 +331,12 @@ int zebra_l2_bridge_if_vlan_access_bd_ref(struct zebra_evpn_access_bd *bd)
 	bvl.vid = bd->vid;
 	bvl.access_bd = bd;
 
-	bvlan = zebra_l2_bridge_if_vlan_find(zif, bd->vid);
+	bvlan = zebra_l2_bridge_if_vlan_find(br_if->info, bd->vid);
 	if (!bvlan)
-		return zebra_l2_bridge_if_vlan_add(zif->ifp, &bvl);
+		return zebra_l2_bridge_if_vlan_add(br_if, &bvl);
 
 	chgflags = ZEBRA_BRIDGEIF_ACCESS_BD_CHANGE;
-	return zebra_l2_bridge_if_vlan_update(zif->ifp, &bvl, chgflags);
+	return zebra_l2_bridge_if_vlan_update(br_if, &bvl, chgflags);
 }
 
 int zebra_l2_bridge_if_cleanup(struct interface *ifp)

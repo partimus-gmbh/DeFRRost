@@ -944,7 +944,6 @@ zebra_evpn_acc_vl_new(vlanid_t vid, struct interface *br_if)
 
 	acc_bd->vid = vid;
 	acc_bd->bridge_ifindex = br_if->ifindex;
-	acc_bd->bridge_zif = (struct zebra_if *)br_if->info;
 
 	/* Initialize the mbr list */
 	acc_bd->mbr_zifs = list_new();
@@ -1022,7 +1021,7 @@ void zebra_evpn_acc_vl_settle(struct zevpn_vlan *place)
 /* "-" for one whose bridge has no interface any more */
 static const char *zebra_evpn_acc_bd_bridge_name(const struct zebra_evpn_access_bd *acc_bd)
 {
-	return acc_bd->bridge_zif ? acc_bd->bridge_zif->ifp->name : "-";
+	return acc_bd->place.br_if ? acc_bd->place.br_if->name : "-";
 }
 
 /* The EVIs of the segments on the ports of the VLAN are this instance's from here on, NULL: nobody's */
@@ -1106,8 +1105,6 @@ void zebra_evpn_access_bd_bridge_cleanup(vlanid_t vid, struct interface *br_if,
 
 	/* cleanup resources maintained against the ES */
 	list_delete_all_node(acc_bd->mbr_zifs);
-
-	acc_bd->bridge_zif = NULL;
 
 	/* if there are no other references the access_bd can be freed */
 	zebra_evpn_acc_bd_free_on_deref(acc_bd);
@@ -1218,7 +1215,7 @@ zebra_evpn_acc_vl_holder(const struct zebra_evpn_access_bd *acc_bd, enum zevpn_i
 {
 	const struct zevpn_binding *b = zevpn_vlan_holder(zebra_evpn_acc_bd_place(acc_bd), kind);
 
-	return b && b->vid == acc_bd->vid ? b : NULL;
+	return b && b->held.place.vlan == acc_bd->vid ? b : NULL;
 }
 
 /* The VXLAN device of the one that has the VLAN, an L2 instance first */
@@ -1237,8 +1234,9 @@ static unsigned int zebra_evpn_acc_vl_vni_count(const struct zebra_evpn_access_b
 
 static const char *zebra_evpn_acc_vl_svi_name(const struct zebra_evpn_access_bd *acc_bd)
 {
-	const struct interface *svi =
-		acc_bd->bridge_zif ? zvni_map_to_svi(acc_bd->vid, acc_bd->bridge_zif->ifp) : NULL;
+	const struct interface *svi = acc_bd->place.br_if
+					      ? zvni_map_to_svi(acc_bd->vid, acc_bd->place.br_if)
+					      : NULL;
 
 	return svi ? svi->name : "-";
 }
@@ -1422,15 +1420,6 @@ void zebra_evpn_if_init(struct zebra_if *zif)
 		bf_init(zif->vlan_bitmap, IF_VLAN_BITMAP_MAX);
 }
 
-static void zebra_evpn_acc_vl_ref_cleanup_cb(struct hash_bucket *bucket, void *arg)
-{
-	struct zebra_evpn_access_bd *acc_bd = bucket->data;
-	const struct zebra_if *zif = arg;
-
-	if (acc_bd->bridge_zif == zif)
-		acc_bd->bridge_zif = NULL;
-}
-
 /* handle deletion of an access port by removing it from all associated
  * broadcast domains.
  */
@@ -1452,9 +1441,6 @@ void zebra_evpn_if_cleanup(struct zebra_if *zif)
 	es = zif->es_info.es;
 	if (es)
 		zebra_evpn_local_es_del(&es);
-
-	if (zmh_info && zmh_info->evpn_vlan_table)
-		hash_iterate(zmh_info->evpn_vlan_table, zebra_evpn_acc_vl_ref_cleanup_cb, zif);
 }
 
 /*
@@ -1839,7 +1825,7 @@ static bool zebra_evpn_es_evi_in_place(const struct zebra_evpn_es_evi *es_evi,
 {
 	const struct zevpn_binding *b = es_evi->zevpn->binding;
 
-	return br_if && zevpn_on_bridge(b, br_if) && b->filters == filters &&
+	return br_if && zevpn_on_bridge(b, br_if) && b->held.place.filters == filters &&
 	       es_evi->df_vid == zebra_evpn_fdb_vid(es_evi->zevpn) && !!es_evi->df_vid == filters;
 }
 
@@ -3792,7 +3778,7 @@ static enum zevpn_ep_base_answer zebra_evpn_es_base_answer(struct zebra_evpn *ze
 	struct zevpn_ep_base_facts facts = {
 		.is_base = zmh_info->es_base_evpn == zevpn,
 		.other_base = zmh_info->es_base_evpn && zmh_info->es_base_evpn != zevpn,
-		.serves = zevpn->held.has,
+		.serves = zevpn_has_place(zevpn->binding),
 		.held = &zevpn->pair,
 	};
 
@@ -3841,7 +3827,7 @@ void zebra_evpn_es_set_base_evpn(struct zebra_evpn *zevpn)
 	case ZEVPN_EP_BASE_RELEASE:
 		zebra_evpn_es_clear_base_evpn(zevpn);
 		/* it is where it was, without an address: bgpd hears that of the segments first */
-		if (zevpn->held.has)
+		if (zevpn_has_place(zevpn->binding))
 			zebra_evpn_es_base_seek();
 		return;
 	case ZEVPN_EP_BASE_IS:
@@ -3887,7 +3873,7 @@ void zebra_evpn_es_base_settle(void)
 
 static bool zebra_evpn_es_serves(struct zebra_evpn *zevpn, void *arg)
 {
-	return zevpn->held.has;
+	return zevpn_has_place(zevpn->binding);
 }
 
 /*

@@ -740,7 +740,7 @@ static vni_t vni_in_vlan(const struct interface *vxlan_if, const struct interfac
 	/* mostly it is the one that has the VLAN, but that can be on another port */
 	place = zevpn_vlan_at(br_if, vlan);
 	has = zevpn_vlan_holder(place, ZEVPN_INST_L2) ?: zevpn_vlan_holder(place, ZEVPN_INST_L3);
-	if (has && has->vxlan_if == vxlan_if && has->vid == vlan)
+	if (has && has->vxlan_if == vxlan_if && has->held.place.vlan == vlan)
 		return has->kind == ZEVPN_INST_L2 ? has->inst.l2->vni : has->inst.l3->vni;
 	zebra_vxlan_if_vni_iterate(zif, vlan_vni_find, &find);
 	return find.vni;
