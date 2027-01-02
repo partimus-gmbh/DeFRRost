@@ -1,0 +1,29 @@
+if !BFDD
+PYTEST_IGNORE += --ignore=bfdd/
+endif
+# the sbfd reflector ranges of the configuration commands of bfdd
+if BFDD
+check_PROGRAMS += tests/bfdd/test_sbfd_reflector_range
+endif
+tests_bfdd_test_sbfd_reflector_range_CFLAGS = $(TESTS_CFLAGS)
+tests_bfdd_test_sbfd_reflector_range_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bfdd_test_sbfd_reflector_range_LDADD = $(ALL_TESTS_LDADD)
+tests_bfdd_test_sbfd_reflector_range_SOURCES = \
+	tests/bfdd/test_sbfd_reflector_range.c \
+	bfdd/sbfd_reflector_range.c \
+	# end
+# who holds a BFD session across a commit's prepare, apply and abort
+if BFDD
+check_PROGRAMS += tests/bfdd/test_bfd_hold
+endif
+tests_bfdd_test_bfd_hold_CFLAGS = $(TESTS_CFLAGS)
+tests_bfdd_test_bfd_hold_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bfdd_test_bfd_hold_LDADD = $(ALL_TESTS_LDADD)
+tests_bfdd_test_bfd_hold_SOURCES = \
+	tests/bfdd/test_bfd_hold.c \
+	bfdd/bfd_hold.c \
+	# end
+EXTRA_DIST += \
+	tests/bfdd/test_bfd_hold.py \
+	tests/bfdd/test_sbfd_reflector_range.py \
+	# end

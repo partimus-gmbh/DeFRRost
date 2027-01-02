@@ -50,9 +50,13 @@ dist_yangmodels_DATA += yang/ietf/ietf-netconf-with-defaults.yang
 dist_yangmodels_DATA += yang/ietf/ietf-srv6-types.yang
 dist_yangmodels_DATA += yang/ietf/ietf-syslog-types.yang
 
-if BFDD
+# Models that the models of another daemon import: installed whichever
+# daemons are built, so that no installed model misses an import.
 dist_yangmodels_DATA += yang/frr-bfdd.yang
-endif
+dist_yangmodels_DATA += yang/frr-bgp-types.yang
+dist_yangmodels_DATA += yang/frr-defaults.yang
+dist_yangmodels_DATA += yang/frr-services.yang
+dist_yangmodels_DATA += yang/frr-vpn-types.yang
 
 
 if ISISD
@@ -69,7 +73,6 @@ endif
 
 if ZEBRA
 dist_yangmodels_DATA += yang/frr-zebra.yang
-dist_yangmodels_DATA += yang/frr-services.yang
 endif
 
 if PIMD
@@ -83,11 +86,8 @@ endif
 if BGPD
 dist_yangmodels_DATA += yang/frr-bgp-rpki.yang
 dist_yangmodels_DATA += yang/frr-bgp-bmp.yang
-dist_yangmodels_DATA += yang/frr-bgp-types.yang
 dist_yangmodels_DATA += yang/frr-bgp.yang
 dist_yangmodels_DATA += yang/frr-bgp-policy.yang
-dist_yangmodels_DATA += yang/frr-defaults.yang
-dist_yangmodels_DATA += yang/frr-vpn-types.yang
 endif
 
 if OSPFD

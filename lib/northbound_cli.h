@@ -86,6 +86,33 @@ extern int nb_cli_apply_changes(struct vty *vty, const char *xpath_base_fmt,
 				...) PRINTFRR(2, 3);
 
 /*
+ * Apply the changes of a command that computes them from what the candidate
+ * holds: compute(vty, arg) reads vty->candidate_config, enqueues the changes
+ * (nb_cli_enqueue_change()) and returns CMD_SUCCESS, or prints why not and
+ * returns another code. Where mgmtd admits edits (mgmtd's vty), compute is
+ * called only after mgmtd admitted the command's edit, so it reads a
+ * candidate that no other writer holds, and a command that is not admitted
+ * is refused, also one that would change nothing. The values the changes
+ * point to must live until this returns.
+ *
+ * xpath_base
+ *    As for nb_cli_apply_changes(), NULL for none.
+ *
+ * Returns:
+ *    CMD_SUCCESS on success, compute's code or CMD_WARNING_CONFIG_FAILED
+ *    otherwise.
+ */
+typedef int (*nb_cli_compute_cb)(struct vty *vty, void *arg);
+extern int nb_cli_apply_computed_changes(struct vty *vty, const char *xpath_base,
+					 nb_cli_compute_cb compute, void *arg);
+
+/*
+ * Whether a change the command enqueued reaches what mgmtd owns, which the
+ * legacy CLI never writes: the command is refused whole, with a line why.
+ */
+extern bool nb_cli_refuse_mgmtd_owned(struct vty *vty, const char *xpath_base_abs);
+
+/*
  * Add an input child node for an RPC or an action.
  *
  * vty

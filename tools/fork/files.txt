@@ -12,6 +12,11 @@
 # After "# warnings wait": fork files listed above that the development
 # build compiles without -Werror until their warnings are fixed. The
 # source checks hold them to the rules all the same.
+bfdd/bfd_hold.c
+bfdd/bfd_hold.h
+bfdd/bfdd_nb_check.c
+bfdd/sbfd_reflector_range.c
+bfdd/sbfd_reflector_range.h
 bgpd/bgp_af_cfg.c
 bgpd/bgp_af_cfg.h
 bgpd/bgp_bmp_fanq.c
@@ -101,6 +106,8 @@ mgmtd/mgmt_owner.h
 mgmtd/mgmt_startup.c
 mgmtd/mgmt_startup.h
 mgmtd/mgmt_yang_section.c
+tests/bfdd/test_bfd_hold.c
+tests/bfdd/test_sbfd_reflector_range.c
 tests/bgpd/test_bgp_af_cfg_rules.c
 tests/bgpd/test_bgp_af_cfg_rules.h
 tests/bgpd/test_bgp_af_cfg_rules_networks.c

@@ -335,6 +335,46 @@ void bfd_session_unconfigure(struct bfd_session *bs)
 	bfd_profile_apply_client(bs);
 }
 
+struct bfd_hold bfd_session_hold(const struct bfd_session *bs)
+{
+	struct bfd_hold hold = {};
+
+	if (!bs)
+		return hold;
+	hold.config = CHECK_FLAG(bs->flags, BFD_SESS_FLAG_CONFIG);
+	hold.clients = bs->refcount - (hold.config ? 1 : 0);
+	return hold;
+}
+
+enum bfd_hold_action bfd_session_config_release(struct bfd_session *bs)
+{
+	struct bfd_hold hold = bfd_session_hold(bs);
+	enum bfd_hold_action action = bfd_hold_step(&hold, BFD_HOLD_DESTROY_APPLY);
+
+	switch (action) {
+	case BFD_HOLD_RELEASE:
+		UNSET_FLAG(bs->flags, BFD_SESS_FLAG_CONFIG);
+		bs->refcount--;
+		/* the clients keep it: drop what the `peer` node configured */
+		bfd_session_unconfigure(bs);
+		break;
+	case BFD_HOLD_FREE:
+		UNSET_FLAG(bs->flags, BFD_SESS_FLAG_CONFIG);
+		bs->refcount--;
+		break;
+	case BFD_HOLD_NOTHING:
+	case BFD_HOLD_MAKE:
+	case BFD_HOLD_TAKE:
+	case BFD_HOLD_ADD_CLIENT:
+	case BFD_HOLD_DROP_CLIENT:
+	case BFD_HOLD_CONFLICT:
+	case BFD_HOLD_UNEXPECTED:
+		/* the configuration does not hold it */
+		break;
+	}
+	return action;
+}
+
 void gen_bfd_key(struct bfd_key *key, struct sockaddr_any *peer, struct sockaddr_any *local,
 		 bool mhop, const char *ifname, const char *vrfname, const char *bfdname)
 {
@@ -2347,9 +2387,15 @@ void bs_to_bpc(struct bfd_session *bs, struct bfd_peer_cfg *bpc)
 static struct hash *bfd_id_hash;
 static struct hash *bfd_key_hash;
 
-/*sbfd reflector discr hash*/
-static struct hash *sbfd_rflt_hash;
-static unsigned int sbfd_discr_hash_do(const void *p);
+/* sbfd reflector entries, by their first discriminator */
+static int sbfd_reflector_cmp(const struct sbfd_reflector *a, const struct sbfd_reflector *b)
+{
+	return numcmp(a->first, b->first);
+}
+
+DECLARE_RBTREE_UNIQ(sbfd_reflectors, struct sbfd_reflector, item, sbfd_reflector_cmp);
+
+static struct sbfd_reflectors_head sbfd_reflectors;
 
 static unsigned int bfd_id_hash_do(const void *p);
 static unsigned int bfd_key_hash_do(const void *p);
@@ -2428,21 +2474,6 @@ static bool bfd_key_hash_cmp(const void *n1, const void *n2)
 	return true;
 }
 
-/* SBFD disr hash . */
-static unsigned int sbfd_discr_hash_do(const void *p)
-{
-	const struct sbfd_reflector *sr = p;
-
-	return jhash_1word(sr->discr, 0);
-}
-
-static bool sbfd_discr_hash_cmp(const void *n1, const void *n2)
-{
-	const struct sbfd_reflector *sr1 = n1, *sr2 = n2;
-
-	return sr1->discr == sr2->discr;
-}
-
 /*
  * BFD permitted vrfs data structures.
  */
@@ -2481,11 +2512,23 @@ struct bfd_session *bfd_key_lookup(struct bfd_key *key)
 
 struct sbfd_reflector *sbfd_discr_lookup(uint32_t discr)
 {
-	struct sbfd_reflector sr;
+	struct sbfd_reflector ref = { .first = discr };
+	struct sbfd_reflector *sr;
 
-	sr.discr = discr;
+	/* The entry with the greatest first discriminator not above discr. */
+	sr = sbfd_reflectors_find(&sbfd_reflectors, &ref);
+	if (!sr)
+		sr = sbfd_reflectors_find_lt(&sbfd_reflectors, &ref);
+	if (sr && sr->last >= discr)
+		return sr;
+	return NULL;
+}
 
-	return hash_lookup(sbfd_rflt_hash, &sr);
+struct sbfd_reflector *sbfd_reflector_get(uint32_t first)
+{
+	struct sbfd_reflector ref = { .first = first };
+
+	return sbfd_reflectors_find(&sbfd_reflectors, &ref);
 }
 
 static struct bfd_perm_vrf *_bfd_perm_vrf_find(const char *vrf_name)
@@ -2523,15 +2566,6 @@ struct bfd_session *bfd_key_delete(struct bfd_key *key)
 	return hash_release(bfd_key_hash, &bs);
 }
 
-struct sbfd_reflector *sbfd_discr_delete(uint32_t discr)
-{
-	struct sbfd_reflector sr;
-
-	sr.discr = discr;
-
-	return hash_release(sbfd_rflt_hash, &sr);
-}
-
 /* Iteration functions. */
 void bfd_id_iterate(hash_iter_func hif, void *arg)
 {
@@ -2543,9 +2577,12 @@ void bfd_key_iterate(hash_iter_func hif, void *arg)
 	hash_iterate(bfd_key_hash, hif, arg);
 }
 
-void sbfd_discr_iterate(hash_iter_func hif, void *arg)
+void sbfd_reflector_iterate(void (*func)(const struct sbfd_reflector *sr, void *arg), void *arg)
 {
-	hash_iterate(sbfd_rflt_hash, hif, arg);
+	const struct sbfd_reflector *sr;
+
+	frr_each (sbfd_reflectors_const, &sbfd_reflectors, sr)
+		func(sr, arg);
 }
 
 /*
@@ -2564,24 +2601,13 @@ bool bfd_key_insert(struct bfd_session *bs)
 	return (hash_get(bfd_key_hash, bs, hash_alloc_intern) == bs);
 }
 
-bool sbfd_discr_insert(struct sbfd_reflector *sr)
-{
-	return (hash_get(sbfd_rflt_hash, sr, hash_alloc_intern) == sr);
-}
-
-unsigned long sbfd_discr_get_count(void)
-{
-	return sbfd_rflt_hash->count;
-}
-
 void bfd_initialize(void)
 {
 	bfd_id_hash = hash_create(bfd_id_hash_do, bfd_id_hash_cmp,
 				  "BFD session discriminator hash");
 	bfd_key_hash = hash_create(bfd_key_hash_do, bfd_key_hash_cmp,
 				   "BFD session hash");
-	sbfd_rflt_hash = hash_create(sbfd_discr_hash_do, sbfd_discr_hash_cmp,
-				     "SBFD reflector discriminator hash");
+	sbfd_reflectors_init(&sbfd_reflectors);
 	TAILQ_INIT(&bplist);
 }
 
@@ -2591,14 +2617,6 @@ static void _bfd_free(struct hash_bucket *hb,
 	struct bfd_session *bs = hb->data;
 
 	bfd_session_free(bs);
-}
-
-static void _sbfd_reflector_free(struct hash_bucket *hb, void *arg __attribute__((__unused__)))
-{
-	struct sbfd_reflector *sr = hb->data;
-
-
-	sbfd_reflector_free(sr->discr);
 }
 
 void bfd_shutdown(void)
@@ -2615,13 +2633,12 @@ void bfd_shutdown(void)
 	bfd_id_iterate(_bfd_free, NULL);
 	assert(bfd_key_hash->count == 0);
 
-	sbfd_discr_iterate(_sbfd_reflector_free, NULL);
-	assert(sbfd_rflt_hash->count == 0);
+	sbfd_reflector_flush();
 
 	/* Now free the hashes themselves. */
 	hash_clean_and_free(&bfd_id_hash, NULL);
 	hash_clean_and_free(&bfd_key_hash, NULL);
-	hash_clean_and_free(&sbfd_rflt_hash, NULL);
+	sbfd_reflectors_fini(&sbfd_reflectors);
 
 	destroy_bfd_perm_vrfs_data();
 
@@ -2694,23 +2711,9 @@ static void _bfd_session_remove_manual(struct hash_bucket *hb,
 {
 	struct bfd_session *bs = hb->data;
 
-	/* Delete only manually configured sessions. */
-	if (CHECK_FLAG(bs->flags, BFD_SESS_FLAG_CONFIG) == 0)
-		return;
-
-	bs->refcount--;
-	UNSET_FLAG(bs->flags, BFD_SESS_FLAG_CONFIG);
-
-	/*
-	 * Don't delete sessions still in use, but drop what the `peer` node
-	 * configured.
-	 */
-	if (bs->refcount != 0) {
-		bfd_session_unconfigure(bs);
-		return;
-	}
-
-	bfd_session_free(bs);
+	/* Free only what the configuration alone held. */
+	if (bfd_session_config_release(bs) == BFD_HOLD_FREE)
+		bfd_session_free(bs);
 }
 
 /*
@@ -3052,21 +3055,24 @@ unsigned long bfd_get_session_count(void)
 	return bfd_key_hash->count;
 }
 
-void sbfd_reflector_new(const uint32_t discr, struct in6_addr *sip)
+void sbfd_reflector_new(uint32_t first, uint32_t last, const struct in6_addr *sip)
 {
 	struct sbfd_reflector *sr;
 	struct vrf *vrf;
 	struct bfd_vrf_global *bvrf;
 
-	sr = sbfd_discr_lookup(discr);
-	if (sr)
+	sr = sbfd_reflector_get(first);
+	if (sr) {
+		sr->last = last;
+		sr->local = *sip;
 		return;
+	}
 
 	sr = XCALLOC(MTYPE_SBFD_REFLECTOR, sizeof(*sr));
-	sr->discr = discr;
-	memcpy(&sr->local, sip, sizeof(struct in6_addr));
-
-	sbfd_discr_insert(sr);
+	sr->first = first;
+	sr->last = last;
+	sr->local = *sip;
+	sbfd_reflectors_add(&sbfd_reflectors, sr);
 
 	vrf = vrf_lookup_by_id(VRF_DEFAULT);
 	if (vrf) {
@@ -3080,17 +3086,12 @@ void sbfd_reflector_new(const uint32_t discr, struct in6_addr *sip)
 	}
 }
 
-void sbfd_reflector_free(const uint32_t discr)
+static void sbfd_reflector_del(struct sbfd_reflector *sr)
 {
-	struct sbfd_reflector *sr;
 	struct vrf *vrf;
 	struct bfd_vrf_global *bvrf;
 
-	sr = sbfd_discr_lookup(discr);
-	if (!sr)
-		return;
-
-	sbfd_discr_delete(discr);
+	sbfd_reflectors_del(&sbfd_reflectors, sr);
 	XFREE(MTYPE_SBFD_REFLECTOR, sr);
 
 	vrf = vrf_lookup_by_id(VRF_DEFAULT);
@@ -3105,10 +3106,20 @@ void sbfd_reflector_free(const uint32_t discr)
 	}
 }
 
+void sbfd_reflector_free(uint32_t first)
+{
+	struct sbfd_reflector *sr = sbfd_reflector_get(first);
+
+	if (sr)
+		sbfd_reflector_del(sr);
+}
+
 void sbfd_reflector_flush(void)
 {
-	sbfd_discr_iterate(_sbfd_reflector_free, NULL);
-	return;
+	struct sbfd_reflector *sr;
+
+	while ((sr = sbfd_reflectors_first(&sbfd_reflectors)) != NULL)
+		sbfd_reflector_del(sr);
 }
 
 struct bfd_session_name_match_unique {

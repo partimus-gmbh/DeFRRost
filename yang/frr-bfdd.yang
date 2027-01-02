@@ -52,6 +52,12 @@ module frr-bfdd {
      (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
      OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.";
 
+  revision 2026-12-15 {
+    description "Add the sbfd-reflector list of discriminator ranges";
+    reference
+      "RFC 7880: Seamless Bidirectional Forwarding Detection (S-BFD).";
+  }
+
   revision 2025-03-03 {
     description "Add log-session-changes leaf";
     reference
@@ -717,6 +723,47 @@ module frr-bfdd {
             description
               "This container provides statistics for sessions.";
           }
+        }
+      }
+
+      list sbfd-reflector {
+        key "first-discriminator";
+        description
+          "Seamless BFD reflectors. Each entry answers the S-BFD control
+           packets of initiators that name one of its discriminators as
+           their remote discriminator. A single discriminator is an entry
+           whose first and last discriminator are the same. The
+           discriminators of two entries do not overlap.";
+        reference
+          "RFC 7880: Seamless Bidirectional Forwarding Detection (S-BFD),
+           Section 7.2.";
+
+        leaf first-discriminator {
+          type uint32 {
+            range "1..max";
+          }
+          description
+            "The first discriminator of the entry.";
+        }
+
+        leaf last-discriminator {
+          type uint32 {
+            range "1..max";
+          }
+          mandatory true;
+          must ". >= ../first-discriminator" {
+            error-message
+              "The last discriminator of an sbfd reflector entry must not be lower than its first";
+          }
+          description
+            "The last discriminator of the entry.";
+        }
+
+        leaf source-address {
+          type inet:ipv6-address;
+          mandatory true;
+          description
+            "The source address of the reflector.";
         }
       }
       description

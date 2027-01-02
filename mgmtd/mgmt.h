@@ -136,7 +136,8 @@ extern int vty_mgmt_send_get_data_req(struct vty *vty, uint8_t datastore, LYD_FO
 extern void vty_mgmt_resume_response(struct vty *vty, int ret);
 
 
-extern int vty_mgmt_send_config_data(struct vty *vty, const char *xpath_base, bool implicit_commit);
+extern int vty_mgmt_send_config_data(struct vty *vty, const char *xpath_base, bool implicit_commit,
+				     int (*compute)(struct vty *vty, void *arg), void *arg);
 
 struct mgmt_owner_answer;
 /*

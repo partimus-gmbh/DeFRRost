@@ -11,6 +11,13 @@
 
 extern const struct frr_yang_module_info frr_bfdd_info;
 
+/*
+ * bfdd_cli.c, built into mgmtd: the configuration commands of bfdd, its
+ * nodes and the text of the configuration of frr-bfdd.
+ */
+extern const struct frr_yang_module_info frr_bfdd_cli_info;
+void bfdd_cli_init(void);
+
 /* Mandatory callbacks. */
 int bfdd_bfd_create(struct nb_cb_create_args *args);
 int bfdd_bfd_destroy(struct nb_cb_destroy_args *args);
@@ -213,6 +220,10 @@ struct yang_data *
 bfdd_bfd_sessions_multi_hop_stats_echo_packet_output_count_get_elem(
 	struct nb_cb_get_elem_args *args);
 
+int bfdd_bfd_sbfd_reflector_create(struct nb_cb_create_args *args);
+int bfdd_bfd_sbfd_reflector_destroy(struct nb_cb_destroy_args *args);
+int bfdd_bfd_sbfd_reflector_value_modify(struct nb_cb_modify_args *args);
+
 /* Optional 'cli_show' callbacks. */
 void bfd_cli_show_header(struct vty *vty, const struct lyd_node *dnode,
 			 bool show_defaults);
@@ -245,6 +256,18 @@ void bfd_cli_show_profile(struct vty *vty, const struct lyd_node *dnode,
 void bfd_cli_show_auth(struct vty *vty, const struct lyd_node *dnode, bool show_defaults);
 void bfd_cli_show_auth_algorithm_meticulous(struct vty *vty, const struct lyd_node *dnode,
 					    bool show_defaults);
+void bfd_cli_show_sbfd_reflector(struct vty *vty, const struct lyd_node *dnode, bool show_defaults);
+/*
+ * The checks of a configured session from the configuration alone
+ * (bfdd/bfdd_nb_check.c): of one entry of the sessions' lists, and of every
+ * entry below the bfd node.
+ */
+int bfd_session_config_check(const struct lyd_node *dnode, bool mhop, uint32_t bfd_mode,
+			     char *errmsg, size_t errmsg_len);
+int bfd_sessions_config_check(const struct lyd_node *bfd, char *errmsg, size_t errmsg_len);
+int bfd_cli_validate_candidate(const struct nb_config *candidate,
+			       const struct nb_config_cbs *changes, char *errmsg,
+			       size_t errmsg_len);
 void bfd_cli_peer_profile_show(struct vty *vty, const struct lyd_node *dnode,
 			       bool show_defaults);
 void bfd_cli_show_passive(struct vty *vty, const struct lyd_node *dnode,
