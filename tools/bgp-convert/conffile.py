@@ -167,6 +167,52 @@ def with_section(text, doc):
     return body + note + DIVIDER + "\n" + model.dumps(doc) + "\n"
 
 
+def _top_members(body):
+    """The members of the JSON object a section's text holds: (name, the
+    offset its key starts at, the offsets its value starts and ends at),
+    and the offset after the object's "{". The text is valid JSON."""
+    decoder = json.JSONDecoder()
+    pos = body.index("{") + 1
+    opened = pos
+    members = []
+    while True:
+        while body[pos] in " \t\r\n,":
+            pos += 1
+        if body[pos] == "}":
+            return members, opened
+        name, end = decoder.raw_decode(body, pos)
+        start = body.index(":", end) + 1
+        while body[start] in " \t\r\n":
+            start += 1
+        _, value_end = decoder.raw_decode(body, start)
+        members.append((name, pos, start, value_end))
+        pos = value_end
+
+
+def with_profile_in_place(text, container):
+    """A file's text whose section gets the defaults container, the rest
+    of the file as it is, byte for byte: the value of the section's
+    container is replaced, or the member is put first. A file without a
+    section gets one with the container alone."""
+    if container is None:
+        return text
+    head, body, lineno = split_text(text)
+    if body is None:
+        return with_section(text, {PROFILE_TOP: container})
+    if section_profile(classic.section_data(body, lineno)) == container:
+        return text
+    prefix = "".join(text.splitlines(True)[:lineno])
+    if not body.strip():
+        return prefix + model.dumps({PROFILE_TOP: container}) + "\n"
+    members, opened = _top_members(body)
+    value = json.dumps(container)
+    for name, _, start, end in members:
+        if name == PROFILE_TOP:
+            return prefix + body[:start] + value + body[end:]
+    member = "\n  %s: %s%s" % (json.dumps(PROFILE_TOP), value, "," if members else "\n")
+    return prefix + body[:opened] + member + body[opened:]
+
+
 def split_text(text):
     """(the text before the section and its note, the text of the section,
     the line of its divider), or (text, None, None) for a file without a

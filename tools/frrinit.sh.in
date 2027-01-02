@@ -40,6 +40,13 @@ else
 	. "@e_sbindir@/frrcommon.sh"
 fi
 
+# a command that starts daemons fails on the profile before it stops any
+case "$1" in
+start|restart|force-reload|reload)
+	profile_check || exit 1
+	;;
+esac
+
 case "$1" in
 start)
 	daemon_list daemons

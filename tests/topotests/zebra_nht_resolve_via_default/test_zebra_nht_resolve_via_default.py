@@ -31,6 +31,10 @@ route being installed or not.
 - A route whose recursive gateway only the default route covers and that
   nobody tracks (a sharpd route) follows a change of the profile, as does
   the multicast next hop tracking (show ip nht mrib).
+- frr-reload.py: a running line the file no longer has, `ip ...` or
+  `no ip ...`, returns its leaf to unset, and the VRF follows the profile.
+  A line the file has, `no` or not, sets its leaf. A second reload of the
+  same file changes nothing.
 
 The tests run in order and each starts from the state the one before left.
 """
@@ -229,7 +233,8 @@ def written(router):
             vrf = "default"
         elif "nht resolve-via-default" in line:
             lines.setdefault(vrf, []).append(line.strip())
-    return lines
+    # the order of the lines of one VRF is not configuration
+    return {vrf: sorted(found) for vrf, found in lines.items()}
 
 
 def written_ok(router):
@@ -240,6 +245,7 @@ def written_ok(router):
             keyword = FAMILY[family][0]
             line = "%s%s nht resolve-via-default" % ("" if on else "no ", keyword)
             expect.setdefault(vrf, []).append(line)
+    expect = {vrf: sorted(lines) for vrf, lines in expect.items()}
     got = written(router)
     assert got == expect, "the running configuration writes %s, not %s" % (got, expect)
 
@@ -452,6 +458,104 @@ def test_route_without_tracking(tgen):
         set_profile(r1, profile)
         assert wait_sharp(r1, vrf, profile) is None
         assert wait_state(r1, profile) is None
+
+
+RELOAD = "/usr/lib/frr/frr-reload.py"
+RELOAD_FILE = "/tmp/nht-reload.conf"
+
+
+def nht_line(family, on):
+    return "%s%s nht resolve-via-default" % ("" if on else "no ", FAMILY[family][0])
+
+
+def reload_file(router, profile, drop, add):
+    """The saved configuration as a file to reload: without the
+    resolve-via-default lines of the VRFs of drop ("default" for the lines
+    outside a vrf block), with the lines of add ({vrf: {family: on}}), and
+    the profile in the section (None: no leaf)."""
+    router.vtysh_cmd("write memory")
+    saved = router.cmd_raises("cat " + FRR_CONF)
+    text, _, data = saved.partition("\n" + DIVIDER + "\n")
+    lines = []
+    vrf = "default"
+    for line in text.splitlines():
+        if line.startswith("vrf "):
+            vrf = line.split()[1]
+        elif line.startswith("exit-vrf"):
+            vrf = "default"
+        if vrf in drop and "nht resolve-via-default" in line:
+            continue
+        lines.append(line)
+        if line.startswith("vrf ") and vrf in add:
+            for family, on in sorted(add[vrf].items()):
+                lines.append(" " + nht_line(family, on))
+    for family, on in sorted(add.get("default", {}).items()):
+        lines.insert(0, nht_line(family, on))
+    data = json.loads(data) if data.strip() else {}
+    data.pop("frr-defaults:defaults", None)
+    if profile:
+        data["frr-defaults:defaults"] = {"profile": "frr-defaults:" + profile}
+    section = DIVIDER + "\n" + json.dumps(data, indent=2) + "\n" if data else ""
+    return "\n".join(lines) + "\n" + section
+
+
+def reload(router, mode, text):
+    "frr-reload.py --mode on a file with text: its output, it must exit 0."
+    write_daemon_file(router, RELOAD_FILE, text)
+    status, out, err = router.net.cmd_status(
+        "%s --%s %s" % (RELOAD, mode, RELOAD_FILE), warn=False
+    )
+    assert status == 0, "frr-reload.py --%s exited %d:\n%s%s" % (mode, status, out, err)
+    return out
+
+
+def reload_ok(router, profile, drop, add):
+    """Reload the saved configuration changed by drop and add (reload_file()):
+    a VRF of drop has its leaves unset and follows profile, one of add has
+    the leaves of its lines, an explicit `no` line among them. A second
+    reload of the same file finds nothing to change."""
+    text = reload_file(router, profile, drop, add)
+    reload(router, "reload", text)
+    for vrf in drop:
+        SET.pop(vrf, None)
+    for vrf, families in add.items():
+        SET.setdefault(vrf, {}).update(families)
+    assert running_profile(router) == (profile if profile else None)
+    assert wait_state(router, profile or "traditional") is None
+    written_ok(router)
+
+    out = reload(router, "test", text)
+    changes = [line for line in out.splitlines() if "nht resolve-via-default" in line]
+    assert changes == [], out
+    reload(router, "reload", text)
+    assert wait_state(router, profile or "traditional") is None
+    written_ok(router)
+
+
+def test_reload_unsets_dropped_leaves_to_datacenter(tgen):
+    """A reload of a file that no longer has a VRF's resolve-via-default
+    lines, `ip ...` or `no ip ...`, in the default VRF and in a named one,
+    returns their leaves to unset: under datacenter they resolve as the
+    profile says, and nothing is written for them. The explicit lines the
+    file adds, a `no` line among them, set their leaves."""
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    r1 = tgen.gears["r1"]
+    assert running_profile(r1) == "traditional"
+    assert SET["default"] == {4: False, 6: True}
+    assert SET["blue"] == {4: True, 6: False}
+    reload_ok(r1, "datacenter", ["default", "blue"], {_late[0]: {4: False, 6: True}})
+
+
+def test_reload_unsets_dropped_leaves_to_traditional(tgen):
+    """The other way: to traditional, the lines of red, green and the late
+    VRF dropped, an `ip ...` and a `no ipv6 ...` line added in the default
+    VRF."""
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    r1 = tgen.gears["r1"]
+    assert SET["red"] == {4: True, 6: True}
+    reload_ok(r1, None, ["red", "green", _late[0]], {"default": {4: True, 6: False}})
 
 
 if __name__ == "__main__":

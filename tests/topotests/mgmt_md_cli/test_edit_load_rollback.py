@@ -17,13 +17,15 @@ frr-services is model-driven, frr-staticd and frr-interface are not.
   of what exists, delete of what does not, missing data, data where none
   belongs), an xpath of a legacy module, the root, data that carries a
   legacy module next to a model-driven one, the operational and the
-  read-only mode;
+  read-only mode, a value marked as a default (RFC 6243) in JSON and XML,
+  through the MD-CLI and through mgmtd's native edit;
 - load: merge and replace, the output of info json loaded back, an empty
   file, a file that does not parse, one with a legacy module, one that
   does not exist, the operational and the read-only mode;
 - rollback: to an older slot and commit, the legacy configuration made
   after that record stays, a slot that does not exist, a record that does
-  not parse, the operational and the read-only mode.
+  not parse, a record with a value marked as a default, the operational
+  and the read-only mode.
 """
 
 import json
@@ -32,7 +34,7 @@ import os
 import pytest
 from lib import topotest
 from lib.md_cli import body, md, md_ok
-from lib.mgmt_edit import datastore
+from lib.mgmt_edit import datastore, native_edit_ok, native_edit_refused
 from lib.topogen import Topogen
 from lib.topolog import logger
 from lib.topotest import write_daemon_file
@@ -273,6 +275,103 @@ def test_edit_needs_a_writable_mode(tgen):
     assert names(r1) == ["A"]
 
 
+# the admin-state of a domain's VXLAN transport, zebra's alone
+DOMAIN = ROOT + "/domain[name='dc']"
+ADMIN = DOMAIN + "/transport/vxlan/admin-state"
+# RFC 6243's annotation of a default: as JSON (RFC 7952), and as an XML
+# attribute in the namespace of RFC 6243 (section 6) and in that of the
+# module ietf-netconf-with-defaults
+DEFAULT_TAG = {"ietf-netconf-with-defaults:default": True}
+XML_TAGS = {
+    "rfc6243": 'xmlns:wd="urn:ietf:params:xml:ns:netconf:default:1.0"'
+    ' wd:default="true"',
+    "module": 'xmlns:ncwd="urn:ietf:params:xml:ns:yang:ietf-netconf-with-defaults"'
+    ' ncwd:default="true"',
+}
+
+
+def default_refused(what, path=ADMIN):
+    "The refusal of data that holds a value marked as a default."
+    return "%s holds the default of %s, which is not configuration" % (what, path)
+
+
+def admin_json(tag):
+    """frr-services with the domain dc whose VXLAN admin-state is set to a
+    value other than its schema default, marked as a default with tag."""
+    vxlan = {"admin-state": "disable"}
+    if tag:
+        vxlan["@admin-state"] = DEFAULT_TAG
+    return {MODULE: {"domain": [{"name": "dc", "transport": {"vxlan": vxlan}}]}}
+
+
+def admin_xml(tag):
+    "admin_json() as XML, tag one of XML_TAGS or None."
+    return (
+        '<services xmlns="http://frrouting.org/yang/services"><domain>'
+        "<name>dc</name><transport><vxlan><admin-state%s>disable</admin-state>"
+        "</vxlan></transport></domain></services>"
+        % (" " + XML_TAGS[tag] if tag else "")
+    )
+
+
+def admin_of(node, name="running"):
+    "The admin-state of the domain dc in a datastore, None where unset."
+    for domain in services(node, name).get("domain", []):
+        if domain["name"] == "dc":
+            return domain.get("transport", {}).get("vxlan", {}).get("admin-state")
+    return None
+
+
+# the forms of the data: (format, tag)
+FORMS = [("json", "json"), ("xml", "rfc6243"), ("xml", "module")]
+
+
+def admin_data(fmt, tag):
+    "The data of an edit of admin-state in fmt, marked by tag or not."
+    return dumps(admin_json(tag)) if fmt == "json" else admin_xml(tag)
+
+
+@pytest.mark.parametrize("fmt,tag", FORMS)
+def test_edit_default_annotation(tgen, fmt, tag):
+    """edit refuses data that marks a value as a default, as get-data with
+    tagged defaults shows it, naming the node: running and the candidate
+    stay as they were. The same data without the mark commits."""
+    r1 = tgen.gears["r1"]
+    set_entries(r1, "A")
+    before = services(r1, "candidate")
+    line = "edit merge %s %s %s" % (ROOT, fmt, admin_data(fmt, tag))
+    refused(r1, [line], default_refused("The data"))
+    assert "domain" not in services(r1)
+    assert services(r1, "candidate") == before
+
+    commit_lines(r1, ["edit merge %s %s %s" % (ROOT, fmt, admin_data(fmt, None))])
+    assert admin_of(r1) == "disable"
+    assert names(r1) == ["A"]
+    commit_lines(r1, ["edit remove " + DOMAIN])
+    assert "domain" not in services(r1)
+
+
+@pytest.mark.parametrize("fmt,tag", FORMS)
+def test_native_edit_default_annotation(tgen, fmt, tag):
+    """mgmtd's native edit refuses data that marks a value as a default,
+    naming the node: running and the candidate stay as they were. The same
+    data without the mark commits."""
+    r1 = tgen.gears["r1"]
+    set_entries(r1, "A")
+    data = admin_json(tag) if fmt == "json" else admin_xml(tag)
+    native_edit_refused(
+        r1, "merge", ROOT, data, default_refused("The data"), [ROOT], fmt=fmt
+    )
+    assert "domain" not in services(r1)
+
+    data = admin_json(None) if fmt == "json" else admin_xml(None)
+    native_edit_ok(r1, "merge", ROOT, data, fmt=fmt)
+    assert admin_of(r1) == "disable"
+    assert names(r1) == ["A"]
+    native_edit_ok(r1, "remove", DOMAIN)
+    assert "domain" not in services(r1)
+
+
 #
 # load
 #
@@ -393,6 +492,29 @@ def test_rollback_record_not_parsing(tgen):
     refused(r1, ["rollback 1"], "%% The commit %s does not parse" % cmtid)
     assert names(r1) == ["A", "B"]
     assert names(r1, "candidate") == ["A", "B"]
+
+
+def test_rollback_record_default_annotation(tgen):
+    """A history record that marks a value as a default is refused with its
+    commit id and the node, the candidate and running stay as they were."""
+    r1 = tgen.gears["r1"]
+    set_entries(r1, "A")
+    set_entries(r1, "A", "B")
+    out = md_ok(r1, ["/show mgmt commit-history"])
+    slots = dict(
+        line.split()[:2] for line in body(out).splitlines() if line[:4].strip() == "1"
+    )
+    cmtid = slots["1"]
+    path = "/var/lib/frr/commit-%s.json" % cmtid
+    record = json.loads(r1.cmd_raises("cat " + path))
+    record[MODULE].update(admin_json(True)[MODULE])
+    write_daemon_file(r1, FILE, dumps(record))
+    # the record belongs to mgmtd's user, root here has no override
+    r1.cmd_raises("runuser -u frr -- sh -c 'cat > %s' < %s" % (path, FILE))
+    refused(r1, ["rollback 1"], "%% %s" % default_refused("The commit " + cmtid))
+    assert names(r1) == ["A", "B"]
+    assert names(r1, "candidate") == ["A", "B"]
+    assert "domain" not in services(r1)
 
 
 if __name__ == "__main__":

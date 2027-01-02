@@ -1269,15 +1269,16 @@ static int nb_candidate_edit_tree_add(struct nb_config *candidate,
 				  LYD_PARSE_ONLY | LYD_PARSE_STRICT |
 					  LYD_PARSE_NO_STATE,
 				  0, &dnode);
-	if (err) {
-		yang_print_errors(ly_native_ctx, errmsg, errmsg_len);
+	/* set the tree if we created a top-level node */
+	if (!err && !parent)
+		tree = dnode;
+	/* the parse validates nothing: a value marked as a default is refused here */
+	if (err || yang_config_holds_default(tree, "The data", errmsg, errmsg_len)) {
+		if (err)
+			yang_print_errors(ly_native_ctx, errmsg, errmsg_len);
 		ret = NB_ERR;
 		goto done;
 	}
-
-	/* set the tree if we created a top-level node */
-	if (!parent)
-		tree = dnode;
 
 	/* save xpath of the created node */
 	lyd_path(dnode, LYD_PATH_STD, xpath_created, XPATH_MAXLEN);

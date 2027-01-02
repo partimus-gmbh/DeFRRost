@@ -2640,16 +2640,30 @@ static void lib_vrf_zebra_filter_nht_cli_write(struct vty *vty,
 		vty_out(vty, "ipv6 nht %s route-map %s\n", proto, rmap);
 }
 
+/*
+ * A leaf that follows the profile of defaults where unset has three states:
+ * "CMD" sets true, "no CMD" sets false, both written as set also where the
+ * profile has that value, and "default CMD" unsets it, so that it follows
+ * the profile again.
+ */
+static void profile_bool_enqueue(struct vty *vty, const char *xpath, bool no, bool unset)
+{
+	if (unset)
+		nb_cli_enqueue_change(vty, xpath, NB_OP_DESTROY, NULL);
+	else
+		nb_cli_enqueue_change(vty, xpath, NB_OP_MODIFY, no ? "false" : "true");
+}
+
 DEFPY_YANG (ip_nht_default_route,
        ip_nht_default_route_cmd,
-       "[no] ip nht resolve-via-default",
+       "[<no$no|default$unset>] ip nht resolve-via-default",
        NO_STR
+       "Unset, follow the profile of defaults\n"
        IP_STR
        "Filter Next Hop tracking route resolution\n"
        "Resolve via default route\n")
 {
-	nb_cli_enqueue_change(vty, "./frr-zebra:zebra/resolve-via-default",
-			      NB_OP_MODIFY, no ? "false" : "true");
+	profile_bool_enqueue(vty, "./frr-zebra:zebra/resolve-via-default", no, unset);
 
 	if (vty->node == CONFIG_NODE)
 		return nb_cli_apply_changes(vty, "/frr-vrf:lib/vrf[name='%s']",
@@ -2670,14 +2684,14 @@ static void lib_vrf_zebra_resolve_via_default_cli_write(struct vty *vty,
 
 DEFPY_YANG (ipv6_nht_default_route,
        ipv6_nht_default_route_cmd,
-       "[no] ipv6 nht resolve-via-default",
+       "[<no$no|default$unset>] ipv6 nht resolve-via-default",
        NO_STR
+       "Unset, follow the profile of defaults\n"
        IP6_STR
        "Filter Next Hop tracking route resolution\n"
        "Resolve via default route\n")
 {
-	nb_cli_enqueue_change(vty, "./frr-zebra:zebra/ipv6-resolve-via-default",
-			      NB_OP_MODIFY, no ? "false" : "true");
+	profile_bool_enqueue(vty, "./frr-zebra:zebra/ipv6-resolve-via-default", no, unset);
 
 	if (vty->node == CONFIG_NODE)
 		return nb_cli_apply_changes(vty, "/frr-vrf:lib/vrf[name='%s']",

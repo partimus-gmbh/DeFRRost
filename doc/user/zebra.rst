@@ -380,9 +380,10 @@ the default route.
    A VRF that does not set it follows the profile of defaults (see
    :ref:`profile`): on in ``traditional``, off in ``datacenter``. A change of
    the profile applies at once to every such VRF, including the default VRF.
-   The ``no`` form turns it off, it does not return the VRF to the profile.
-   A set value is written in the running configuration, also when it equals
-   the profile's value.
+   The ``no`` form turns it off, it does not return the VRF to the profile:
+   ``default ip nht resolve-via-default`` does, and frr-reload.py uses it for
+   a line the new file no longer has. A set value is written in the running
+   configuration, also when it equals the profile's value.
 
 .. clicmd:: ipv6 nht resolve-via-default
 
@@ -392,9 +393,10 @@ the default route.
    A VRF that does not set it follows the profile of defaults (see
    :ref:`profile`): on in ``traditional``, off in ``datacenter``. A change of
    the profile applies at once to every such VRF, including the default VRF.
-   The ``no`` form turns it off, it does not return the VRF to the profile.
-   A set value is written in the running configuration, also when it equals
-   the profile's value.
+   The ``no`` form turns it off, it does not return the VRF to the profile:
+   ``default ipv6 nht resolve-via-default`` does, and frr-reload.py uses it for
+   a line the new file no longer has. A set value is written in the running
+   configuration, also when it equals the profile's value.
 
 .. clicmd:: show ip nht [vrf NAME] [A.B.C.D|X:X::X:X] [mrib] [json]
 
