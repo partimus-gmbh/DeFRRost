@@ -2390,11 +2390,8 @@ static void ospf_ls_upd(struct ospf *ospf, struct ip *iph,
 				zlog_info("LSA[%s]: Boomerang effect?",
 					  dump_lsa_key(lsa));
 				ospf_ls_ack_send_direct(nbr, lsa);
+				ospf_opaque_self_flushed_lsa_received(nbr, current, lsa);
 				ospf_lsa_discard(lsa);
-
-				if (current != NULL && !IS_LSA_MAXAGE(current))
-					ospf_opaque_lsa_refresh_schedule(
-						current);
 				continue;
 			}
 

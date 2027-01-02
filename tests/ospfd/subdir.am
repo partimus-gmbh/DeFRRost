@@ -191,3 +191,13 @@ tests_ospfd_test_ospf_policy_ask_SOURCES = \
 	tests/ospfd/test_ospf_policy_ask.c \
 	# end
 EXTRA_DIST += tests/ospfd/test_ospf_policy_ask.py
+
+# when a more recent LSA has to wait for MinLSArrival
+if OSPFD
+check_PROGRAMS += tests/ospfd/test_ospf_min_arrival
+endif
+tests_ospfd_test_ospf_min_arrival_CFLAGS = $(TESTS_CFLAGS)
+tests_ospfd_test_ospf_min_arrival_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_ospfd_test_ospf_min_arrival_LDADD = $(OSPFD_TEST_LDADD)
+tests_ospfd_test_ospf_min_arrival_SOURCES = tests/ospfd/test_ospf_min_arrival.c
+EXTRA_DIST += tests/ospfd/test_ospf_min_arrival.py
