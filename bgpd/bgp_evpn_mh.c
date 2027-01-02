@@ -1240,10 +1240,9 @@ static void bgp_evpn_ead_evi_route_update(struct bgp *bgp, struct bgp_evpn_es *e
  * VNI is live, attached to the ES here (a local ES-EVI) and the ES
  * advertises its EVIs. A remote PE's attachment of the ES to the VNI shares
  * the VNI's ES-EVI tree and is none of this PE's (RFC 7432 8.4). A VNI that
- * is not live keeps its local ES-EVIs but originates nothing: its routes
- * went with it (delete_routes_for_vni()), going live originates them again
- * (bgp_evpn_local_vni_add()). Every originator of EAD-EVI routes goes
- * through here.
+ * is not live has no local ES-EVI (bgp_evpn_vni_es_evi_end()): zebra's add of
+ * one behind the VNI's originates its route. Every originator of EAD-EVI
+ * routes goes through here.
  */
 static void bgp_evpn_ead_evi_route_originate(struct bgp *bgp, struct bgp_evpn_es_evi *es_evi)
 {
@@ -4161,13 +4160,14 @@ static void bgp_evpn_es_evi_local_info_set(struct bgp_evpn_es_evi *es_evi)
 	bgp_evpn_es_frag_evi_add(es_evi);
 }
 
-/* clear any local info associated with the ES-EVI */
+/* clear any local info associated with the ES-EVI, the marks of the local half with it */
 static struct bgp_evpn_es_evi *
 bgp_evpn_es_evi_local_info_clear(struct bgp_evpn_es_evi *es_evi)
 {
 	struct evpn_bd *vpn = es_evi->vpn;
 
-	UNSET_FLAG(es_evi->flags, BGP_EVPNES_EVI_LOCAL);
+	UNSET_FLAG(es_evi->flags, BGP_EVPNES_EVI_LOCAL | BGP_EVPNES_EVI_ZEBRA_STALE |
+					  BGP_EVPNES_EVI_SWEEP_LOCAL_ROUTES);
 	list_delete_node(vpn->local_es_evi_list, &es_evi->l2vni_listnode);
 
 	return bgp_evpn_es_evi_free(es_evi);
@@ -4247,13 +4247,15 @@ int bgp_evpn_local_es_evi_del(struct bgp *bgp, esi_t *esi, vni_t vni)
 	struct bgp_evpn_es_evi *es_evi;
 	char buf[ESI_STR_LEN];
 
+	/*
+	 * An ES-EVI bgpd does not hold is no error: its add may have been
+	 * refused or dropped, or bgpd just started and has not read the ES yet.
+	 */
 	es = bgp_evpn_es_find(esi);
 	if (!es) {
-		flog_err(
-				EC_BGP_ES_CREATE,
-				"%u: Failed to deref VNI %d from ESI %s; ES not present",
-				bgp->vrf_id, vni,
-				esi_to_str(esi, buf, sizeof(buf)));
+		if (BGP_DEBUG(evpn_mh, EVPN_MH_ES))
+			zlog_debug("%u: no VNI %u to take from ESI %s: ES not present",
+				   bgp->vrf_id, vni, esi_to_str(esi, buf, sizeof(buf)));
 		return -1;
 	}
 
@@ -4268,10 +4270,9 @@ int bgp_evpn_local_es_evi_del(struct bgp *bgp, esi_t *esi, vni_t vni)
 
 	es_evi = bgp_evpn_es_evi_find(es, vpn);
 	if (!es_evi) {
-		flog_err(
-				EC_BGP_ES_CREATE,
-				"%u: Failed to deref VNI %d from ESI %s; ES-VNI not present",
-				bgp->vrf_id, vni, es->esi_str);
+		if (BGP_DEBUG(evpn_mh, EVPN_MH_ES))
+			zlog_debug("%u: no VNI %u to take from ESI %s: ES-EVI not present",
+				   bgp->vrf_id, vni, es->esi_str);
 		return -1;
 	}
 
@@ -4279,7 +4280,12 @@ int bgp_evpn_local_es_evi_del(struct bgp *bgp, esi_t *esi, vni_t vni)
 	return 0;
 }
 
-/* Create ES-EVI and advertise the corresponding EAD routes */
+/*
+ * Create ES-EVI and advertise the corresponding EAD routes. Only for a local
+ * ES: under one that only peers made, the ES-EVI would hold on to an ES that
+ * goes with the last peer. The state of the ES (bypass, oper down, stale) does
+ * not matter.
+ */
 int bgp_evpn_local_es_evi_add(struct bgp *bgp, esi_t *esi, vni_t vni)
 {
 	struct evpn_bd *vpn;
@@ -4288,12 +4294,10 @@ int bgp_evpn_local_es_evi_add(struct bgp *bgp, esi_t *esi, vni_t vni)
 	char buf[ESI_STR_LEN];
 
 	es = bgp_evpn_es_find(esi);
-	if (!es) {
-		flog_err(
-				EC_BGP_ES_CREATE,
-				"%u: Failed to associate VNI %d with ESI %s; ES not present",
-				bgp->vrf_id, vni,
-				esi_to_str(esi, buf, sizeof(buf)));
+	if (!es || !bgp_evpn_is_es_local(es)) {
+		flog_err(EC_BGP_ES_CREATE, "%u: Failed to associate VNI %d with ESI %s; ES not %s",
+			 bgp->vrf_id, vni, esi_to_str(esi, buf, sizeof(buf)),
+			 es ? "local" : "present");
 		return -1;
 	}
 
@@ -4461,16 +4465,20 @@ static void bgp_evpn_remote_es_evi_flush(struct bgp_evpn_es_evi *es_evi)
 }
 
 /*
- * zebra dropped the VNI: the EAD routes the VNI imported went with its
- * tables, so no peer is active through it. zebra is told so, and told again
- * when the VNI is back and imports. The local ES-EVIs are zebra's to end.
+ * A local ES-EVI exists only while its VNI is live. It ends here, and zebra
+ * sends it again behind the VNI's next add. The remote half goes with the EAD
+ * routes the VNI imported. Called where the VNI stops being live
+ * (bgp_evpn_vni_zebra_gone()) and where it is freed (bgp_evpn_vni_es_cleanup()).
  */
-void bgp_evpn_vni_remote_es_evi_flush(struct evpn_bd *vpn)
+void bgp_evpn_vni_es_evi_end(struct evpn_bd *vpn)
 {
 	struct bgp_evpn_es_evi *es_evi, *es_evi_next;
 
-	RB_FOREACH_SAFE (es_evi, bgp_es_evi_rb_head, &vpn->es_evi_rb_tree, es_evi_next)
-		bgp_evpn_remote_es_evi_flush(es_evi);
+	RB_FOREACH_SAFE (es_evi, bgp_es_evi_rb_head, &vpn->es_evi_rb_tree, es_evi_next) {
+		es_evi = bgp_evpn_local_es_evi_do_del(es_evi);
+		if (es_evi)
+			bgp_evpn_remote_es_evi_flush(es_evi);
+	}
 }
 
 /* Initialize the ES tables maintained per-L2_VNI */
@@ -4487,16 +4495,7 @@ void bgp_evpn_vni_es_init(struct evpn_bd *vpn)
 /* Cleanup the ES info maintained per-L2_VNI */
 void bgp_evpn_vni_es_cleanup(struct evpn_bd *vpn)
 {
-	struct bgp_evpn_es_evi *es_evi;
-	struct bgp_evpn_es_evi *es_evi_next;
-
-	RB_FOREACH_SAFE(es_evi, bgp_es_evi_rb_head,
-			&vpn->es_evi_rb_tree, es_evi_next) {
-		es_evi = bgp_evpn_local_es_evi_do_del(es_evi);
-		if (es_evi)
-			bgp_evpn_remote_es_evi_flush(es_evi);
-	}
-
+	bgp_evpn_vni_es_evi_end(vpn);
 	list_delete(&vpn->local_es_evi_list);
 }
 

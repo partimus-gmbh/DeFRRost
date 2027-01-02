@@ -31,7 +31,12 @@
  *   replay, and zebra's delete then takes it down;
  * - a domain with wrong VRF that a commit ends logs nothing of its reason;
  *   the echo logs a domain that went with the old zebra under zebra
- *   debugging, and not under the debugging of a prefix.
+ *   debugging, and not under the debugging of a prefix;
+ * - two local segments with a port in bd100's VLAN, one of them in bd200 too:
+ *   their memberships, EAD per EVI and EAD per ES routes while bd100 is out
+ *   of service and after it; then every sequence of up to four changes of a
+ *   small model of zebra (SVI, VNI, ports, a segment, the peer's route, the
+ *   connection, the answer) and zebra's answers, against the invariants.
  */
 
 #include <zebra.h>
@@ -50,10 +55,14 @@
 #include "lib/zclient.h"
 
 #include "bgpd/bgpd.h"
+#include "bgpd/bgp_attr.h"
+#include "bgpd/bgp_ecommunity.h"
 #include "bgpd/bgp_evpn.h"
+#include "bgpd/bgp_evpn_mh.h"
 #include "bgpd/bgp_evpn_private.h"
 #include "bgpd/bgp_model_evpn.h"
 #include "bgpd/bgp_network.h"
+#include "bgpd/bgp_route.h"
 #include "bgpd/bgp_zebra.h"
 
 #include "tests/bgpd/test_bgp_model_evpn_zebra.h"
@@ -182,26 +191,40 @@ static bool commit_tree(const char *json)
 	return true;
 }
 
-/* One commit of the tree with bd100 and bd200. */
+/* One commit of the tree with bd100 and bd200, each with more settings of its EVPN. */
+static bool commit_with(const char *more)
+{
+	char json[2048];
+
+	/* every line but the last ends with an opening brace */
+	snprintfrr(json, sizeof(json),
+		   "{\"frr-services:services\":{"
+		   "\"domain\":[{"
+		   "\"name\":\"dc\",\"underlay-vrf\":\"default\",\"transport\":{"
+		   "\"vxlan\":{}}}],\"vpls\":[{"
+		   "\"name\":\"bd100\",\"vrf\":\"RED\",\"domain\":[{"
+		   "\"name\":\"dc\",\"evpn\":{"
+		   "\"vni\":100,\"rd\":{"
+		   "\"auto-index\":10}%s}}]},{"
+		   "\"name\":\"bd200\",\"vrf\":\"RED\",\"domain\":[{"
+		   "\"name\":\"dc\",\"evpn\":{"
+		   "\"vni\":200,\"rd\":{"
+		   "\"auto-index\":20}%s}}]}]},\"frr-vrf:vrf\":[{"
+		   "\"name\":\"default\",\"type\":\"underlay\",\"frr-bgp:bgp\":{"
+		   "\"autonomous-system\":65001}},{"
+		   "\"name\":\"RED\",\"type\":\"tenant\"}]}",
+		   more, more);
+	return commit_tree(json);
+}
+
 static bool commit(void)
 {
-	/* every line but the last ends with an opening brace */
-	return commit_tree("{\"frr-services:services\":{"
-			   "\"domain\":[{"
-			   "\"name\":\"dc\",\"underlay-vrf\":\"default\",\"transport\":{"
-			   "\"vxlan\":{}}}],\"vpls\":[{"
-			   "\"name\":\"bd100\",\"vrf\":\"RED\",\"domain\":[{"
-			   "\"name\":\"dc\",\"evpn\":{"
-			   "\"vni\":100,\"rd\":{"
-			   "\"auto-index\":10}}}]},{"
-			   "\"name\":\"bd200\",\"vrf\":\"RED\",\"domain\":[{"
-			   "\"name\":\"dc\",\"evpn\":{"
-			   "\"vni\":200,\"rd\":{"
-			   "\"auto-index\":20}}}]}]},\"frr-vrf:vrf\":[{"
-			   "\"name\":\"default\",\"type\":\"underlay\",\"frr-bgp:bgp\":{"
-			   "\"autonomous-system\":65001}},{"
-			   "\"name\":\"RED\",\"type\":\"tenant\"}]}");
+	return commit_with("");
 }
+
+/* An export route target of both bridge domains. */
+#define SHARED_RT                                                                                 \
+	",\"route-target\":{\"export\":{\"as2\":[{\"global-admin\":65001,\"local-admin\":7}]}}"
 
 /* One commit of the tree with bd200 alone: bd100 ends. */
 static bool commit_without_bd100(void)
@@ -360,6 +383,617 @@ static void red_delete(void)
 
 	if (vrf)
 		vrf_delete(vrf);
+}
+
+#define SEGMENT1 "03:00:00:5e:00:53:00:00:00:01"
+
+/* The message of type cmd in the zclient's buffer goes to bgpd's reader. */
+static void rx(int cmd)
+{
+	bgp_zclient->handlers[cmd](cmd, bgp_zclient, stream_get_endp(bgp_zclient->ibuf),
+				   base->vrf_id);
+}
+
+/* zebra's add or delete of the local segment's membership in vni. */
+static void rx_es_evi(int cmd, const char *segment, vni_t vni)
+{
+	struct stream *s = bgp_zclient->ibuf;
+	esi_t esi;
+
+	str_to_esi(segment, &esi);
+	stream_reset(s);
+	stream_put(s, &esi, sizeof(esi));
+	stream_putl(s, vni);
+	rx(cmd);
+}
+
+#define SEGMENT2  "03:00:00:5e:00:53:00:00:00:02"
+#define PEER_VTEP "10.0.0.9"
+
+static const char *const segments[] = { SEGMENT1, SEGMENT2 };
+
+static struct bgp_evpn_es *segment(const char *text)
+{
+	esi_t esi;
+
+	str_to_esi(text, &esi);
+	return bgp_evpn_es_find(&esi);
+}
+
+static void segment_add(const char *text)
+{
+	esi_t esi;
+
+	str_to_esi(text, &esi);
+	bgp_evpn_local_es_add(base, &esi, vtep, true, 32767, false);
+}
+
+static void segment_del(const char *text)
+{
+	struct bgp_evpn_es *es = segment(text);
+
+	if (es && bgp_evpn_is_es_local(es))
+		bgp_evpn_local_es_del(base, &es->esi);
+}
+
+/* The ES-EVI of the segment in vni, NULL for none. */
+static struct bgp_evpn_es_evi *es_evi(const char *text, vni_t vni)
+{
+	struct bgp_evpn_es *es = segment(text);
+	struct bgp_evpn_es_evi *entry;
+	struct listnode *node;
+
+	if (!es)
+		return NULL;
+	for (ALL_LIST_ELEMENTS_RO(es->es_evi_list, node, entry))
+		if (entry->vpn->vni == vni)
+			return entry;
+	return NULL;
+}
+
+/* The segment is in vni as a local one. */
+static bool member(const char *text, vni_t vni)
+{
+	struct bgp_evpn_es_evi *entry = es_evi(text, vni);
+
+	return entry && CHECK_FLAG(entry->flags, BGP_EVPNES_EVI_LOCAL);
+}
+
+/* The path of this node at p under rd in the global table, NULL for none. */
+static struct bgp_path_info *own_path(const struct prefix_evpn *p, struct prefix_rd *rd)
+{
+	struct bgp_path_info *pi;
+	struct bgp_dest *dest;
+
+	dest = bgp_evpn_global_node_lookup(base->rib[AFI_L2VPN][SAFI_EVPN], SAFI_EVPN, p, rd, NULL);
+	if (!dest)
+		return NULL;
+	for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next)
+		if (pi->peer == base->peer_self && !CHECK_FLAG(pi->flags, BGP_PATH_REMOVED))
+			break;
+	bgp_dest_unlock_node(dest);
+	return pi;
+}
+
+/* This node has an EAD per EVI route of the segment in vni. */
+static bool ead_evi(const char *text, vni_t vni)
+{
+	struct evpn_bd *vpn = evpn_bd_lookup(base, vni);
+	struct prefix_evpn p;
+	esi_t esi;
+
+	if (!vpn)
+		return false;
+	str_to_esi(text, &esi);
+	build_evpn_type1_prefix(&p, BGP_EVPN_AD_EVI_ETH_TAG, &esi, vtep);
+	return own_path(&p, &vpn->evi->prd);
+}
+
+/* The segment's EAD per ES route, NULL for none. */
+static struct bgp_path_info *ead_es(const char *text)
+{
+	struct bgp_evpn_es *es = segment(text);
+	struct prefix_evpn p;
+
+	if (!es || !es->es_base_frag)
+		return NULL;
+	build_evpn_type1_prefix(&p, BGP_EVPN_AD_ES_ETH_TAG, &es->esi, es->originator_ip);
+	p.prefix.ead_addr.frag_id = es->es_base_frag->rd_id;
+	return own_path(&p, &es->es_base_frag->prd);
+}
+
+/* The segment's EAD per ES route has the export route targets of vni. */
+static bool ead_es_names(const char *text, vni_t vni)
+{
+	struct bgp_path_info *pi = ead_es(text);
+	struct evpn_bd *vpn = evpn_bd_lookup(base, vni);
+	struct ecommunity *ecom = pi ? bgp_attr_get_ecommunity(pi->attr) : NULL;
+	struct bgp_evpn_effective_fq_rt *rt;
+
+	if (!ecom || !vpn)
+		return false;
+	frr_each (bgp_evpn_effective_fq_rt_slu, &vpn->evi->effective_fq_export_rts, rt)
+		for (uint32_t i = 0; i < ecom->size; i++)
+			if (!memcmp(ecom->val + i * ECOMMUNITY_SIZE, &rt->ecom_val,
+				    ECOMMUNITY_SIZE))
+				return true;
+	return false;
+}
+
+/* A route of the peer for SEGMENT1 comes into bd100, or goes: EAD per EVI or,
+ * by its tag, EAD per ES.
+ */
+static void peer_ead(uint32_t eth_tag, bool present)
+{
+	struct evpn_bd *vpn = evpn_bd_lookup(base, 100);
+	struct attr attr = {};
+	struct bgp_path_info pi = { .attr = &attr };
+	struct prefix_evpn p;
+	struct ipaddr ip;
+	esi_t esi;
+
+	str_to_esi(SEGMENT1, &esi);
+	str2ipaddr(PEER_VTEP, &ip);
+	build_evpn_type1_prefix(&p, eth_tag, &esi, ip);
+	attr.mp_nexthop_len = BGP_ATTR_NHLEN_IPV4;
+	attr.mp_nexthop_global_in = ip.ipaddr_v4;
+	if (present)
+		bgp_evpn_remote_es_evi_add(base, vpn, &p, &pi);
+	else
+		bgp_evpn_remote_es_evi_del(base, vpn, &p, &pi);
+}
+
+static void peer_ead_evi(bool present)
+{
+	peer_ead(BGP_EVPN_AD_EVI_ETH_TAG, present);
+}
+
+/* A peer is active on the segment through a bridge domain. */
+static bool active_peer(const char *text)
+{
+	struct bgp_evpn_es *es = segment(text);
+	struct bgp_evpn_es_vtep *es_vtep;
+	struct listnode *node;
+
+	if (!es)
+		return false;
+	for (ALL_LIST_ELEMENTS_RO(es->es_vtep_list, node, es_vtep))
+		if (es_vtep->evi_cnt)
+			return true;
+	return false;
+}
+
+/*
+ * What zebra has: bd100's SVI in RED or not, VNI 100 on a device or not, the
+ * segments, and whether each has a port in the VLAN of VNI 100. SEGMENT1 has
+ * a port in the VLAN of VNI 200 too, SEGMENT2 has none there. The peer's
+ * route, and the requests answered of those recorded.
+ */
+static struct {
+	bool svi, vni, segment[2], port[2], peer;
+	unsigned int answered;
+} zebra;
+
+static void zebra_vni_add(void)
+{
+	if (zebra.vni)
+		add(100, zebra.svi ? RED_ID : BLUE_ID);
+}
+
+static void zebra_es_evi(unsigned int n, bool present)
+{
+	if (zebra.vni && zebra.segment[n] && zebra.port[n])
+		rx_es_evi(present ? ZEBRA_LOCAL_ES_EVI_ADD : ZEBRA_LOCAL_ES_EVI_DEL, segments[n],
+			  100);
+}
+
+static void zebra_segment_add(unsigned int n)
+{
+	segment_add(segments[n]);
+	zebra_es_evi(n, true);
+	if (n == 0)
+		rx_es_evi(ZEBRA_LOCAL_ES_EVI_ADD, SEGMENT1, 200);
+}
+
+/* The full read: the VNIs, then each segment with its memberships, the DONE. */
+static void zebra_answer_full(uint32_t id)
+{
+	zebra_vni_add();
+	add(200, RED_ID);
+	for (unsigned int n = 0; n < array_size(segments); n++)
+		if (zebra.segment[n])
+			zebra_segment_add(n);
+	if (!bgp_model_evpn_replay_all_done(base->vrf_id, 1, true, id))
+		return;
+	bgp_evpn_zebra_replay_done(base, true);
+	bgp_evpn_zebra_replay_synced(base, base->evpn_info->zebra_sync_id);
+}
+
+/* zebra answers what bgpd asked, from its state now. */
+static void zebra_answer(void)
+{
+	while (zebra.answered < nrequests) {
+		struct request request = requests[zebra.answered++];
+
+		if (request.scope == ZAPI_EVPN_REPLAY_ALL) {
+			zebra_answer_full(request.id);
+		} else if (request.scope == ZAPI_EVPN_REPLAY_L2VNI) {
+			if (request.vni == 100) {
+				zebra_vni_add();
+				zebra_es_evi(0, true);
+				zebra_es_evi(1, true);
+			}
+			bgp_model_evpn_replay_done(request.scope, request.vni, 1, request.id);
+		}
+	}
+}
+
+enum change {
+	SVI_RIGHT,
+	SVI_WRONG,
+	VNI_COMES,
+	VNI_GOES,
+	PORT1_JOINS,
+	PORT1_LEAVES,
+	PORT2_JOINS,
+	PORT2_LEAVES,
+	SEGMENT1_COMES,
+	SEGMENT1_GOES,
+	PEER_ANNOUNCES,
+	PEER_WITHDRAWS,
+	ZEBRA_BREAKS,
+	ZEBRA_BACK,
+	ZEBRA_ANSWERS,
+	CHANGES,
+};
+
+static const char *const change_names[] = {
+	"SVI right",	  "SVI wrong",	    "VNI comes",     "VNI goes",	"port 1 joins",
+	"port 1 leaves",  "port 2 joins",   "port 2 leaves", "segment 1 comes", "segment 1 goes",
+	"peer announces", "peer withdraws", "zebra breaks",  "zebra back",	"zebra answers",
+};
+
+/* The change c in zebra's state and the messages it sends for it. False for
+ * one that changes nothing.
+ */
+static bool zebra_change(enum change c)
+{
+	bool on = c == SVI_RIGHT || c == VNI_COMES || c == PORT1_JOINS || c == PORT2_JOINS ||
+		  c == SEGMENT1_COMES || c == PEER_ANNOUNCES;
+	unsigned int n = c == PORT2_JOINS || c == PORT2_LEAVES;
+
+	switch (c) {
+	case SVI_RIGHT:
+	case SVI_WRONG:
+		if (zebra.svi == on)
+			return false;
+		zebra.svi = on;
+		if (connected)
+			zebra_vni_add();
+		return true;
+	case VNI_COMES:
+	case VNI_GOES:
+		if (zebra.vni == on)
+			return false;
+		if (!on && connected) {
+			zebra_es_evi(0, false);
+			zebra_es_evi(1, false);
+			del(100);
+		}
+		zebra.vni = on;
+		if (on && connected) {
+			zebra_vni_add();
+			zebra_es_evi(0, true);
+			zebra_es_evi(1, true);
+		}
+		return true;
+	case PORT1_JOINS:
+	case PORT1_LEAVES:
+	case PORT2_JOINS:
+	case PORT2_LEAVES:
+		if (zebra.port[n] == on)
+			return false;
+		zebra.port[n] = true;
+		if (connected)
+			zebra_es_evi(n, on);
+		zebra.port[n] = on;
+		return true;
+	case SEGMENT1_COMES:
+	case SEGMENT1_GOES:
+		if (zebra.segment[0] == on)
+			return false;
+		if (!on && connected) {
+			zebra_es_evi(0, false);
+			rx_es_evi(ZEBRA_LOCAL_ES_EVI_DEL, SEGMENT1, 200);
+			segment_del(SEGMENT1);
+		}
+		zebra.segment[0] = on;
+		if (on && connected)
+			zebra_segment_add(0);
+		return true;
+	case PEER_ANNOUNCES:
+	case PEER_WITHDRAWS:
+		if (zebra.peer == on)
+			return false;
+		zebra.peer = on;
+		if (!on)
+			peer_ead_evi(false);
+		return true;
+	case ZEBRA_BREAKS:
+		if (!connected)
+			return false;
+		connected = false;
+		return true;
+	case ZEBRA_BACK:
+		if (connected)
+			return false;
+		connected = true;
+		/* what the old connection was asked is not answered */
+		nrequests = 0;
+		zebra.answered = 0;
+		reconnect();
+		return true;
+	case ZEBRA_ANSWERS:
+		if (!connected || zebra.answered == nrequests)
+			return false;
+		zebra_answer();
+		return true;
+	case CHANGES:
+		break;
+	}
+	return false;
+}
+
+/* The change c, and the peer's route imported where bd100 is live. */
+static bool play(enum change c)
+{
+	bool changed = zebra_change(c);
+
+	if (zebra.peer && live(100))
+		peer_ead_evi(true);
+	return changed;
+}
+
+/* All in service: both bridge domains live in RED, both segments with a port
+ * in the VLAN of VNI 100, nothing of the peer, nothing asked.
+ */
+static void all_in_service(void)
+{
+	zebra_change(PEER_WITHDRAWS);
+	connected = true;
+	segment_del(SEGMENT1);
+	segment_del(SEGMENT2);
+	fresh();
+	memset(&zebra, 0, sizeof(zebra));
+	zebra.svi = zebra.vni = true;
+	for (unsigned int n = 0; n < array_size(segments); n++) {
+		zebra.segment[n] = zebra.port[n] = true;
+		zebra_segment_add(n);
+	}
+}
+
+/* Each membership has a live bridge domain and a local segment. */
+static bool members_live(void)
+{
+	for (unsigned int n = 0; n < array_size(segments); n++) {
+		struct bgp_evpn_es *es = segment(segments[n]);
+
+		if ((member(segments[n], 100) && !(live(100) && bgp_evpn_is_es_local(es))) ||
+		    (member(segments[n], 200) && !(live(200) && bgp_evpn_is_es_local(es))))
+			return false;
+	}
+	return true;
+}
+
+/* bgpd's memberships are zebra's, those of a live bridge domain. */
+static bool members_of_zebra(void)
+{
+	for (unsigned int n = 0; n < array_size(segments); n++)
+		if (member(segments[n], 100) !=
+			    (zebra.vni && zebra.svi && zebra.segment[n] && zebra.port[n]) ||
+		    member(segments[n], 200) != (n == 0 && zebra.segment[n]))
+			return false;
+	return true;
+}
+
+/* An EAD per EVI route exactly for each membership of a live bridge domain. */
+static bool ead_evi_of_members(void)
+{
+	for (unsigned int n = 0; n < array_size(segments); n++)
+		if (ead_evi(segments[n], 100) != (live(100) && member(segments[n], 100)) ||
+		    ead_evi(segments[n], 200) != (live(200) && member(segments[n], 200)))
+			return false;
+	return true;
+}
+
+/* EAD per ES has the route targets of the segment's live bridge domains, and
+ * is not there without one.
+ */
+static bool ead_es_of_members(void)
+{
+	for (unsigned int n = 0; n < array_size(segments); n++) {
+		bool in100 = live(100) && member(segments[n], 100);
+		bool in200 = live(200) && member(segments[n], 200);
+
+		if (!!ead_es(segments[n]) != (in100 || in200) ||
+		    ead_es_names(segments[n], 100) != in100 ||
+		    ead_es_names(segments[n], 200) != in200)
+			return false;
+	}
+	return true;
+}
+
+/* An ES-EVI that is not local has no mark of a local one and no fragment. */
+static bool remote_halves_clean(void)
+{
+	for (unsigned int n = 0; n < array_size(segments); n++) {
+		struct bgp_evpn_es_evi *entry = es_evi(segments[n], 100);
+
+		if (entry && !CHECK_FLAG(entry->flags, BGP_EVPNES_EVI_LOCAL) &&
+		    (entry->es_frag ||
+		     CHECK_FLAG(entry->flags,
+				BGP_EVPNES_EVI_ZEBRA_STALE | BGP_EVPNES_EVI_SWEEP_LOCAL_ROUTES)))
+			return false;
+	}
+	return true;
+}
+
+/* The invariants after every sequence of changes. */
+static struct {
+	const char *name;
+	bool (*holds)(void);
+	/* holds only once zebra has answered everything */
+	bool answered;
+	unsigned int broken;
+} invariants[] = {
+	{ "after each sequence a membership has a live bridge domain and a local segment",
+	  members_live },
+	{ "after each sequence and zebra's answers bgpd's memberships are zebra's",
+	  members_of_zebra, true },
+	{ "after each sequence EAD per EVI is there exactly for each live membership",
+	  ead_evi_of_members },
+	{ "after each sequence EAD per ES has the route targets of the live memberships",
+	  ead_es_of_members },
+	{ "after each sequence an ES-EVI that is not local has nothing of a local one",
+	  remote_halves_clean },
+};
+
+#define SEQUENCE_MAX 4
+
+static unsigned int nsequences;
+
+static void invariants_check(const enum change *sequence, unsigned int length, bool answered)
+{
+	for (unsigned int i = 0; i < array_size(invariants); i++) {
+		if ((invariants[i].answered && !answered) || invariants[i].holds())
+			continue;
+		if (invariants[i].broken++)
+			continue;
+		printf("first broken by:");
+		for (unsigned int k = 0; k < length; k++)
+			printf(" %s,", change_names[sequence[k]]);
+		printf("%s\n", answered ? " all answered" : "");
+	}
+}
+
+/* Every sequence that begins with the first length changes of sequence. */
+static void sequences_from(enum change *sequence, unsigned int length)
+{
+	all_in_service();
+	for (unsigned int k = 0; k < length; k++)
+		if (!play(sequence[k]))
+			return;
+	nsequences++;
+	invariants_check(sequence, length, false);
+	play(ZEBRA_BACK);
+	play(ZEBRA_ANSWERS);
+	invariants_check(sequence, length, true);
+	if (length == SEQUENCE_MAX)
+		return;
+	for (sequence[length] = 0; sequence[length] < CHANGES; sequence[length]++)
+		sequences_from(sequence, length + 1);
+}
+
+/* bd100 out of service beside an active peer, LACP bypass and a shared route target. */
+static void segment_kind_cases(void)
+{
+	esi_t esi;
+	bool ok;
+
+	/* the peer's both routes: it is active on the segment */
+	all_in_service();
+	peer_ead(BGP_EVPN_AD_ES_ETH_TAG, true);
+	peer_ead_evi(true);
+	ok = active_peer(SEGMENT1) && member(SEGMENT1, 100);
+	play(SVI_WRONG);
+	check("bd100 out of service: no peer is active on a segment through it",
+	      ok && !live(100) && !active_peer(SEGMENT1));
+	check("bd100 out of service with an active peer: neither half of the ES-EVI is left",
+	      ok && !es_evi(SEGMENT1, 100));
+
+	all_in_service();
+	str_to_esi(SEGMENT1, &esi);
+	bgp_evpn_local_es_add(base, &esi, vtep, true, 32767, true);
+	ok = CHECK_FLAG(segment(SEGMENT1)->flags, BGP_EVPNES_BYPASS) && member(SEGMENT1, 100);
+	play(PORT1_LEAVES);
+	ok = ok && !member(SEGMENT1, 100);
+	play(PORT1_JOINS);
+	check("a segment in LACP bypass gets a membership", ok && member(SEGMENT1, 100));
+	play(SVI_WRONG);
+	play(SVI_RIGHT);
+	play(ZEBRA_ANSWERS);
+	check("a segment in LACP bypass has it again with bd100 back in service",
+	      live(100) && member(SEGMENT1, 100));
+
+	ok = commit_with(SHARED_RT);
+	all_in_service();
+	ok = ok && ead_es_names(SEGMENT1, 100) && ead_es_names(SEGMENT1, 200) &&
+	     ead_es_names(SEGMENT2, 200);
+	play(SVI_WRONG);
+	check("bd100 out of service: a route target bd200 exports too stays in EAD per ES",
+	      ok && !live(100) && ead_es_names(SEGMENT1, 100));
+	commit();
+}
+
+static void membership_cases(void)
+{
+	enum change sequence[SEQUENCE_MAX];
+	bool ok;
+
+	all_in_service();
+	check("two segments in service have both routes in bd100",
+	      live(100) && ead_evi(SEGMENT1, 100) && ead_evi(SEGMENT2, 100) &&
+		      ead_es_names(SEGMENT1, 100) && ead_es_names(SEGMENT1, 200) &&
+		      ead_es_names(SEGMENT2, 100));
+
+	play(SVI_WRONG);
+	check("bd100 out of service: EAD per ES of a segment in bd200 too has bd200's route target alone",
+	      !live(100) && !ead_es_names(SEGMENT1, 100) && ead_es_names(SEGMENT1, 200));
+	check("bd100 out of service: no EAD per ES of a segment in no other bridge domain",
+	      !live(100) && !ead_es(SEGMENT2));
+	play(PORT1_LEAVES);
+	play(SVI_RIGHT);
+	play(ZEBRA_ANSWERS);
+	check("a port that left while bd100 was out of service: no EAD per EVI of its segment",
+	      live(100) && !ead_evi(SEGMENT1, 100) && ead_evi(SEGMENT2, 100));
+
+	/* bgpd had no instance zebra knows when it connected: nothing of the
+	 * segments is marked as the old zebra's
+	 */
+	all_in_service();
+	bgp_model_evpn_zebra_connected();
+	echo();
+	check("an echo without bd100 that marked nothing: bd100 has no membership",
+	      !live(100) && !member(SEGMENT1, 100) && !member(SEGMENT2, 100));
+
+	all_in_service();
+	segment_del(SEGMENT1);
+	peer_ead_evi(true);
+	ok = segment(SEGMENT1) && !bgp_evpn_is_es_local(segment(SEGMENT1));
+	rx_es_evi(ZEBRA_LOCAL_ES_EVI_ADD, SEGMENT1, 100);
+	check("a membership of a segment that only a peer has is refused",
+	      ok && !member(SEGMENT1, 100));
+	/* the peer's half is not taken from under a membership */
+	if (member(SEGMENT1, 100))
+		rx_es_evi(ZEBRA_LOCAL_ES_EVI_DEL, SEGMENT1, 100);
+	peer_ead_evi(false);
+	check("the segment goes with the peer's route", !segment(SEGMENT1));
+
+	all_in_service();
+	play(PEER_ANNOUNCES);
+	ok = member(SEGMENT1, 100);
+	play(PORT1_LEAVES);
+	check("the local half of an ES-EVI ends with its marks, the peer's half stays",
+	      ok && es_evi(SEGMENT1, 100) && !member(SEGMENT1, 100) && remote_halves_clean());
+
+	segment_kind_cases();
+	sequences_from(sequence, 0);
+	printf("%u sequences\n", nsequences);
+	for (unsigned int i = 0; i < array_size(invariants); i++)
+		check(invariants[i].name, nsequences && !invariants[i].broken);
+	all_in_service();
+	segment_del(SEGMENT1);
+	segment_del(SEGMENT2);
 }
 
 static void cases(void)
@@ -550,6 +1184,7 @@ int main(int argc, char **argv)
 		return 1;
 	}
 	cases();
+	membership_cases();
 	zlog_target_replace(&capture, NULL);
 
 	printf("end.\n");

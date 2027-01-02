@@ -3509,8 +3509,8 @@ static int bgp_evpn_vni_flood_mode_get(struct bgp *bgp, struct evpn_bd *vpn)
  *
  * A VNI that is not live originates nothing: its local routes went with
  * the VNI (delete_routes_for_vni()), and an IMET or EAD-EVI route would
- * draw traffic of a VNI this PE does not serve. The VNI going live
- * originates them again.
+ * draw traffic of a VNI this PE does not serve. The IMET route comes back
+ * when the VNI goes live, an EAD-EVI route with zebra's add of the ES-EVI.
  */
 int update_routes_for_vni(struct bgp *bgp, struct evpn_bd *vpn)
 {
@@ -6527,8 +6527,8 @@ void bgp_zebra_evpn_pop_items_from_announce_fifo(struct evpn_bd *vpn)
  * vpn is no longer a VNI of zebra's (zebra deleted it, or EVPN was
  * disabled): it gives back everything it took from zebra's add or going
  * live. Its local routes are withdrawn, what zebra's IRB sets held goes
- * (a VNI back sends it again, bgp_evpn_irb_hold()), no peer is active on a
- * segment through it, it leaves the queue of VNIs to announce and the SVI
+ * (a VNI back sends it again, bgp_evpn_irb_hold()), both halves of its ES-EVIs
+ * end (bgp_evpn_vni_es_evi_end()), it leaves the queue of VNIs to announce and the SVI
  * hash, and a live VNI gives back its reference of the tunnel source (the
  * martian next-hop database). A VNI that is not configured is freed: the
  * caller does not use vpn after.
@@ -6541,7 +6541,7 @@ static void bgp_evpn_vni_zebra_gone(struct bgp *bgp, struct evpn_bd *vpn)
 	zebra_l2_vni_del(&bm->zebra_l2_vni_head, vpn);
 
 	delete_routes_for_vni(bgp, vpn);
-	bgp_evpn_vni_remote_es_evi_flush(vpn);
+	bgp_evpn_vni_es_evi_end(vpn);
 	bgp_evpn_irb_flush(vpn);
 
 	evpn_bd_unlink_from_svi_hash(bgp, vpn);
@@ -9962,13 +9962,6 @@ int bgp_evpn_local_vni_add(struct bgp *bgp, vni_t vni,
 		 */
 		bgp_filter_evpn_routes_upon_martian_change(bgp_evpn,
 							   BGP_MARTIAN_TUN_IP);
-
-	/*
-	 * The EAD-EVI routes of the ES-EVIs the VNI kept while it was not
-	 * live: an ES-EVI add that came meanwhile, or a duplicate of one it
-	 * has, originates nothing.
-	 */
-	update_type1_routes_for_evi(bgp, vpn);
 
 	/*
 	 * Create EVPN type-3 route and schedule for processing.
