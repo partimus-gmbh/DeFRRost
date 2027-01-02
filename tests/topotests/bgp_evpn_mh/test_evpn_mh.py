@@ -1043,64 +1043,6 @@ def test_evpn_es_config_without_bridge():
         )
 
 
-def test_evpn_svi_mac_withdraw_on_svi_del():
-    """
-    EVPN-MH advertises the SVI MAC as a MAC-only type-2 route once a
-    local ES is configured.
-    1. Restart zebra on torm11 to re-originate the SVI MAC route (it
-       does not survive the bgpd restart done earlier in this file).
-    2. Verify torm11's SVI MAC-only route is present on torm12.
-    3. Delete the vlan1000 SVI on torm11.
-    4. Verify the SVI MAC-only route is withdrawn on torm12.
-    5. Restore the SVI.
-    """
-
-    tgen = get_topogen()
-
-    if tgen.routers_have_failure():
-        pytest.skip(tgen.errors)
-
-    dut = tgen.gears["torm12"]
-    origin_name = "torm11"
-    origin = tgen.gears[origin_name]
-
-    # A bgpd restart earlier in this file lost the SVI MAC route for
-    # good: with graceful restart registered on the zapi session, zebra
-    # retains its EVPN state on client close and short-circuits the
-    # advertise-all-vni processing on reconnect, so nothing replays the
-    # SVI MAC to the restarted bgpd. Restarting zebra rebuilds its MAC
-    # table from scratch and re-originates the route, so this test
-    # starts with the route present.
-    kill_router_daemons(tgen, origin_name, ["zebra"])
-    start_router_daemons(tgen, origin_name, ["zebra"])
-
-    svi_mac = json.loads(origin.run("ip -json link show vlan1000"))[0]["address"]
-    rd = json.loads(origin.vtysh_cmd("show bgp l2vpn evpn vni 1000 json"))["rd"]
-
-    # the SVI MAC-only route must be present before the SVI is deleted
-    test_fn = partial(evpn_verify_mac_route, dut, rd, svi_mac, True)
-    _, result = topotest.run_and_expect(test_fn, None, count=20, wait=3)
-    assertmsg = f'"{origin_name}" SVI MAC route missing on {dut.name}: {result}'
-    assert result is None, assertmsg
-
-    try:
-        # delete the SVI (including its VRR macvlan)
-        origin.run("ip link del dev vlan1000-v0")
-        origin.run("ip link del dev vlan1000")
-
-        # the SVI MAC-only route must be withdrawn
-        test_fn = partial(evpn_verify_mac_route, dut, rd, svi_mac, False)
-        _, result = topotest.run_and_expect(test_fn, None, count=20, wait=3)
-        assertmsg = (
-            f'"{origin_name}" SVI MAC route not withdrawn on {dut.name} '
-            f"after SVI delete: {result}"
-        )
-        assert result is None, assertmsg
-    finally:
-        # Restore the SVI, including the vlan1000-v0 VRR macvlan.
-        config_svi(origin, svi_ips.get(origin_name))
-
-
 def check_es_evpn_routes(tgen, dut, observer, esi, mac, vni):
     """
     Return None if the Type-1 and Type-2 routes that dut originates for esi

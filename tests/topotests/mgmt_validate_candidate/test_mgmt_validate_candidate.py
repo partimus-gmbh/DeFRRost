@@ -16,6 +16,7 @@ import json
 import os
 
 import pytest
+from lib.mgmt_edit import edit_ok, edit_refused
 from lib.topogen import Topogen
 
 pytestmark = [pytest.mark.mgmtd]
@@ -44,13 +45,9 @@ def tgen(request):
     tgen.stop_topology()
 
 
-def _edit(r1, data):
-    "Merge data into frr-test-config and commit, return the vtysh output."
-    cmd = "mgmt edit merge %s lock commit %s" % (
-        ROOT,
-        json.dumps({MODULE: data}, separators=(",", ":")),
-    )
-    return r1.net.cmd_nostatus(f"vtysh -c 'conf term' -c '{cmd}'")
+def _edit_ok(r1, data):
+    "Merge data into frr-test-config and commit: it must succeed."
+    return edit_ok(r1, "merge", ROOT, {MODULE: data})
 
 
 def _objects(r1):
@@ -62,7 +59,7 @@ def _objects(r1):
 def test_unique_values_commit(tgen):
     "Distinct values pass the hook."
     r1 = tgen.gears["r1"]
-    _edit(
+    _edit_ok(
         r1,
         {"test-object": [{"name": "x", "value": "1"}, {"name": "y", "value": "2"}]},
     )
@@ -72,13 +69,19 @@ def test_unique_values_commit(tgen):
 def test_duplicate_value_refused(tgen):
     "A duplicate value is refused with the hook's message and not committed."
     r1 = tgen.gears["r1"]
-    out = _edit(r1, {"test-object": [{"name": "y", "value": "1"}]})
-    assert 'test-object value "1" is used by "x" and "y"' in out, out
+    edit_refused(
+        r1,
+        "merge",
+        ROOT,
+        {MODULE: {"test-object": [{"name": "y", "value": "1"}]}},
+        'test-object value "1" is used by "x" and "y"',
+        ROOT,
+    )
     assert _objects(r1) == {"x": "1", "y": "2"}
 
 
 def test_commit_after_refusal(tgen):
     "After a refusal, a valid change commits normally."
     r1 = tgen.gears["r1"]
-    _edit(r1, {"test-object": [{"name": "y", "value": "3"}]})
+    _edit_ok(r1, {"test-object": [{"name": "y", "value": "3"}]})
     assert _objects(r1) == {"x": "1", "y": "3"}

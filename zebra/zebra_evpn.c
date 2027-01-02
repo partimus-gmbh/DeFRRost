@@ -34,6 +34,7 @@
 #include "zebra/zebra_vxlan.h"
 #include "zebra/zebra_vxlan_private.h"
 #include "zebra/zebra_evpn.h"
+#include "zebra/zebra_evpn_adv.h"
 #include "zebra/zebra_evpn_mac.h"
 #include "zebra/zebra_evpn_neigh.h"
 #include "zebra/zebra_evpn_mh.h"
@@ -53,34 +54,6 @@ static const struct message zvtep_flood_str[] = { { VXLAN_FLOOD_DISABLED, VXLAN_
 						  { VXLAN_FLOOD_HEAD_END_REPL, "HER" },
 						  { VXLAN_FLOOD_INHERIT_GLOBAL, "Inherit Global" },
 						  { 0 } };
-
-int advertise_gw_macip_enabled(struct zebra_evpn *zevpn)
-{
-	struct zebra_vrf *zvrf;
-
-	zvrf = zebra_vrf_get_evpn();
-	if (zvrf->advertise_gw_macip)
-		return 1;
-
-	if (zevpn && zevpn->advertise_gw_macip)
-		return 1;
-
-	return 0;
-}
-
-int advertise_svi_macip_enabled(struct zebra_evpn *zevpn)
-{
-	struct zebra_vrf *zvrf;
-
-	zvrf = zebra_vrf_get_evpn();
-	if (zvrf->advertise_svi_macip)
-		return 1;
-
-	if (zevpn && zevpn->advertise_svi_macip)
-		return 1;
-
-	return 0;
-}
 
 /*
  * Print a specific EVPN entry.
@@ -143,10 +116,6 @@ void zebra_evpn_print(struct zebra_evpn *zevpn, void **ctxt)
 		}
 		json_object_string_addf(json, "vtepIp", "%pIA", &zevpn->local_vtep_ip);
 		json_object_string_addf(json, "mcastGroup", "%pI4", &zevpn->mcast_grp);
-		json_object_string_add(json, "advertiseGatewayMacip",
-				       zevpn->advertise_gw_macip ? "Yes" : "No");
-		json_object_string_add(json, "advertiseSviMacip",
-				       zevpn->advertise_svi_macip ? "Yes" : "No");
 		json_object_int_add(json, "numMacs", num_macs);
 		json_object_int_add(json, "numArpNd", num_neigh);
 	}
@@ -187,10 +156,6 @@ void zebra_evpn_print(struct zebra_evpn *zevpn, void **ctxt)
 			" Number of ARPs (IPv4 and IPv6, local and remote) "
 			"known for this VNI: %u\n",
 			num_neigh);
-		vty_out(vty, " Advertise-gw-macip: %s\n",
-			zevpn->advertise_gw_macip ? "Yes" : "No");
-		vty_out(vty, " Advertise-svi-macip: %s\n",
-			zevpn->advertise_svi_macip ? "Yes" : "No");
 	}
 }
 
@@ -281,68 +246,6 @@ void zebra_evpn_print_hash_detail(struct hash_bucket *bucket, void *data)
 		vty_out(vty, "\n");
 }
 
-int zebra_evpn_del_macip_for_intf(struct interface *ifp,
-				  struct zebra_evpn *zevpn)
-{
-	struct connected *c = NULL;
-
-	frr_each_safe (if_connected, ifp->connected, c) {
-		struct ipaddr ip;
-
-		memset(&ip, 0, sizeof(struct ipaddr));
-		if (!CHECK_FLAG(c->conf, ZEBRA_IFC_REAL))
-			continue;
-
-		if (c->address->family == AF_INET) {
-			ip.ipa_type = IPADDR_V4;
-			memcpy(&(ip.ipaddr_v4), &(c->address->u.prefix4),
-			       sizeof(struct in_addr));
-		} else if (c->address->family == AF_INET6) {
-			ip.ipa_type = IPADDR_V6;
-			memcpy(&(ip.ipaddr_v6), &(c->address->u.prefix6),
-			       sizeof(struct in6_addr));
-		} else {
-			continue;
-		}
-
-		zebra_evpn_gw_macip_del(ifp, zevpn, &ip);
-	}
-
-	return 0;
-}
-
-int zebra_evpn_add_macip_for_intf(struct interface *ifp,
-				  struct zebra_evpn *zevpn)
-{
-	struct connected *c = NULL;
-	struct ethaddr macaddr;
-
-	memcpy(&macaddr.octet, ifp->hw_addr, ETH_ALEN);
-
-	frr_each_safe (if_connected, ifp->connected, c) {
-		struct ipaddr ip;
-
-		if (!CHECK_FLAG(c->conf, ZEBRA_IFC_REAL))
-			continue;
-
-		memset(&ip, 0, sizeof(struct ipaddr));
-		if (c->address->family == AF_INET) {
-			ip.ipa_type = IPADDR_V4;
-			memcpy(&(ip.ipaddr_v4), &(c->address->u.prefix4),
-			       sizeof(struct in_addr));
-		} else if (c->address->family == AF_INET6) {
-			ip.ipa_type = IPADDR_V6;
-			memcpy(&(ip.ipaddr_v6), &(c->address->u.prefix6),
-			       sizeof(struct in6_addr));
-		} else {
-			continue;
-		}
-
-		zebra_evpn_gw_macip_add(ifp, zevpn, &macaddr, &ip);
-	}
-	return 0;
-}
-
 static int ip_prefix_send_to_client(vrf_id_t vrf_id, struct prefix *p,
 				    uint16_t cmd)
 {
@@ -402,224 +305,6 @@ int zebra_evpn_advertise_subnet(struct zebra_evpn *zevpn, struct interface *ifp,
 						 ZEBRA_IP_PREFIX_ROUTE_DEL);
 	}
 	return 0;
-}
-
-/*
- * zebra_evpn_gw_macip_add_to_client
- */
-int zebra_evpn_gw_macip_add(struct interface *ifp, struct zebra_evpn *zevpn,
-			    struct ethaddr *macaddr, struct ipaddr *ip)
-{
-	struct zebra_mac *mac = NULL;
-	struct zebra_if *zif = NULL;
-	struct zebra_vxlan_vni *vni;
-
-	if (!zevpn->vxlan_if)
-		return -1;
-
-	zif = zevpn->vxlan_if->info;
-	if (!zif)
-		return -1;
-
-	vni = zebra_vxlan_if_vni_find(zif, zevpn->vni);
-	if (!vni)
-		return -1;
-
-	zebra_evpn_mac_gw_macip_add(ifp, zevpn, ip, &mac, macaddr,
-				    vni->access_vlan, true);
-
-	return zebra_evpn_neigh_gw_macip_add(ifp, zevpn, ip, mac);
-}
-
-/*
- * zebra_evpn_gw_macip_del_from_client
- */
-int zebra_evpn_gw_macip_del(struct interface *ifp, struct zebra_evpn *zevpn,
-			    struct ipaddr *ip)
-{
-	struct zebra_neigh *n = NULL;
-	struct zebra_mac *mac = NULL;
-
-	/* If the neigh entry is not present nothing to do*/
-	n = zebra_evpn_neigh_lookup(zevpn, ip);
-	if (!n)
-		return 0;
-
-	/* mac entry should be present */
-	mac = n->mac;
-	if (!mac) {
-		if (IS_ZEBRA_DEBUG_VXLAN)
-			zlog_debug("MAC %pEA doesn't exist for neigh %pIA on VNI %u",
-				   &n->emac, ip, zevpn->vni);
-		return -1;
-	}
-
-	/* If the entry is not local nothing to do*/
-	if (!CHECK_FLAG(n->flags, ZEBRA_NEIGH_LOCAL))
-		return -1;
-
-	/* only need to delete the entry from bgp if we sent it before */
-	if (IS_ZEBRA_DEBUG_VXLAN)
-		zlog_debug(
-			"%u:SVI %s(%u) VNI %u, sending GW MAC %pEA IP %pIA del to BGP",
-			ifp->vrf->vrf_id, ifp->name, ifp->ifindex, zevpn->vni,
-			&n->emac, ip);
-
-	/* Remove neighbor from BGP. */
-	zebra_evpn_neigh_send_del_to_client(zevpn->vni, &n->ip, &n->emac,
-					    n->flags, ZEBRA_NEIGH_ACTIVE, false /*force*/);
-
-	/* Delete this neighbor entry. */
-	zebra_evpn_neigh_del(zevpn, n);
-
-	/* see if the mac needs to be deleted as well */
-	zebra_evpn_deref_ip2mac(zevpn, mac);
-
-	return 0;
-}
-
-void zebra_evpn_gw_macip_del_for_evpn_hash(struct hash_bucket *bucket,
-					   void *ctxt)
-{
-	struct zebra_evpn *zevpn = NULL;
-	struct zebra_if *zif = NULL;
-	struct zebra_vxlan_vni *vni = NULL;
-	struct interface *vlan_if = NULL;
-	struct interface *vrr_if = NULL;
-	struct interface *ifp;
-
-	/* Add primary SVI MAC*/
-	zevpn = (struct zebra_evpn *)bucket->data;
-
-	/* Retain the GW MAC-IP if it is still enabled for this VNI. */
-	if (advertise_gw_macip_enabled(zevpn)) {
-		if (IS_ZEBRA_DEBUG_VXLAN)
-			zlog_debug("VNI: %u GW-MACIP enabled, retain gw-macip", zevpn->vni);
-		return;
-	}
-
-	ifp = zevpn->vxlan_if;
-	if (!ifp)
-		return;
-	zif = ifp->info;
-
-	/* If down or not mapped to a bridge, we're done. */
-	if (!if_is_operative(ifp) || !zif->brslave_info.br_if)
-		return;
-
-	vni = zebra_vxlan_if_vni_find(zif, zevpn->vni);
-	if (!vni)
-		return;
-
-	vlan_if = zvni_map_to_svi(vni->access_vlan, zif->brslave_info.br_if);
-	if (!vlan_if)
-		return;
-
-	/* Del primary MAC-IP */
-	zebra_evpn_del_macip_for_intf(vlan_if, zevpn);
-
-	/* Re-advertise it as an SVI route, if enabled. */
-	if (advertise_svi_macip_enabled(zevpn))
-		zebra_evpn_add_macip_for_intf(vlan_if, zevpn);
-
-	/* Del VRR MAC-IP - if any*/
-	vrr_if = zebra_get_vrr_intf_for_svi(vlan_if);
-	if (vrr_if)
-		zebra_evpn_del_macip_for_intf(vrr_if, zevpn);
-
-	return;
-}
-
-void zebra_evpn_gw_macip_add_for_evpn_hash(struct hash_bucket *bucket,
-					   void *ctxt)
-{
-	struct zebra_evpn *zevpn = NULL;
-	struct zebra_if *zif = NULL;
-	struct interface *vlan_if = NULL;
-	struct interface *vrr_if = NULL;
-	struct interface *ifp = NULL;
-	struct zebra_vxlan_vni *vni = NULL;
-
-	zevpn = (struct zebra_evpn *)bucket->data;
-
-	ifp = zevpn->vxlan_if;
-	if (!ifp)
-		return;
-	zif = ifp->info;
-
-	/* If down or not mapped to a bridge, we're done. */
-	if (!if_is_operative(ifp) || !zif->brslave_info.br_if)
-		return;
-	vni = zebra_vxlan_if_vni_find(zif, zevpn->vni);
-	if (!vni)
-		return;
-
-	vlan_if = zvni_map_to_svi(vni->access_vlan, zif->brslave_info.br_if);
-	if (!vlan_if)
-		return;
-
-	/* Add primary SVI MAC-IP */
-	if (advertise_svi_macip_enabled(zevpn)
-	    || advertise_gw_macip_enabled(zevpn))
-		zebra_evpn_add_macip_for_intf(vlan_if, zevpn);
-
-	if (advertise_gw_macip_enabled(zevpn)) {
-		/* Add VRR MAC-IP - if any*/
-		vrr_if = zebra_get_vrr_intf_for_svi(vlan_if);
-		if (vrr_if)
-			zebra_evpn_add_macip_for_intf(vrr_if, zevpn);
-	}
-
-	return;
-}
-
-void zebra_evpn_svi_macip_del_for_evpn_hash(struct hash_bucket *bucket,
-					    void *ctxt)
-{
-	struct zebra_evpn *zevpn = NULL;
-	struct zebra_if *zif = NULL;
-	struct interface *vlan_if = NULL;
-	struct zebra_vxlan_vni *vni = NULL;
-	struct interface *ifp;
-
-	/* Add primary SVI MAC*/
-	zevpn = (struct zebra_evpn *)bucket->data;
-	if (!zevpn)
-		return;
-	if (advertise_svi_macip_enabled(zevpn)) {
-		if (IS_ZEBRA_DEBUG_VXLAN)
-			zlog_debug("VNI: %u SVI-MACIP enabled, retain svi-macip",
-				   zevpn->vni);
-		return;
-	}
-	/* Retain the GW MAC-IP if it is still enabled */
-	if (advertise_gw_macip_enabled(zevpn)) {
-		if (IS_ZEBRA_DEBUG_VXLAN)
-			zlog_debug("VNI: %u GW-MACIP enabled, retain gw-macip", zevpn->vni);
-		return;
-	}
-
-	ifp = zevpn->vxlan_if;
-	if (!ifp)
-		return;
-	zif = ifp->info;
-
-	/* If down or not mapped to a bridge, we're done. */
-	if (!if_is_operative(ifp) || !zif->brslave_info.br_if)
-		return;
-
-	vni = zebra_vxlan_if_vni_find(zif, zevpn->vni);
-	if (!vni)
-		return;
-
-	vlan_if = zvni_map_to_svi(vni->access_vlan, zif->brslave_info.br_if);
-	if (!vlan_if)
-		return;
-
-	/* Del primary MAC-IP */
-	zebra_evpn_del_macip_for_intf(vlan_if, zevpn);
-
-	return;
 }
 
 /* Callback for per-NS ifp walk */
@@ -942,7 +627,6 @@ void zebra_evpn_read_mac_neigh(struct zebra_evpn *zevpn, struct interface *ifp)
 	struct zebra_if *zif;
 	struct interface *vlan_if;
 	struct zebra_vxlan_vni *vni;
-	struct interface *vrr_if;
 
 	zif = ifp->info;
 	vni = zebra_vxlan_if_vni_find(zif, zevpn->vni);
@@ -959,24 +643,11 @@ void zebra_evpn_read_mac_neigh(struct zebra_evpn *zevpn, struct interface *ifp)
 	 */
 	dplane_fdb_read_mcast_for_vni(zns, ifp, zevpn->vni);
 	vlan_if = zvni_map_to_svi(vni->access_vlan, zif->brslave_info.br_if);
-	if (vlan_if) {
-		/* Add SVI MAC */
-		zebra_evpn_acc_bd_svi_mac_add(vlan_if);
-
-		/* Add SVI MAC-IP */
-		if (advertise_svi_macip_enabled(zevpn)
-		    || advertise_gw_macip_enabled(zevpn))
-			zebra_evpn_add_macip_for_intf(vlan_if, zevpn);
-
-		/* Add VRR MAC-IP - if any*/
-		if (advertise_gw_macip_enabled(zevpn)) {
-			vrr_if = zebra_get_vrr_intf_for_svi(vlan_if);
-			if (vrr_if)
-				zebra_evpn_add_macip_for_intf(vrr_if, zevpn);
-		}
-
+	if (vlan_if)
 		dplane_neigh_read_for_vlan(zns, vlan_if);
-	}
+
+	/* The VNI was just (re)announced to BGP: send every IRB route again. */
+	zebra_evpn_adv_schedule(zevpn, true /* replay */);
 }
 
 /*
@@ -1056,6 +727,7 @@ struct zebra_evpn *zebra_evpn_add(vni_t vni)
 	zevpn = hash_get(zvrf->evpn_table, &tmp_zevpn, zebra_evpn_alloc);
 	zevpn->flood_ctrl = VXLAN_FLOOD_INHERIT_GLOBAL;
 
+	zebra_evpn_adv_init(zevpn);
 	zebra_evpn_es_evi_init(zevpn);
 
 	snprintf(buffer, sizeof(buffer), "Zebra EVPN MAC Table vni: %u", vni);
@@ -1079,6 +751,9 @@ int zebra_evpn_del(struct zebra_evpn *zevpn)
 	zvrf = zebra_vrf_get_evpn();
 
 	zevpn->svi_if = NULL;
+
+	/* Drop the advertisement cache and any pending reconcile. */
+	zebra_evpn_adv_cleanup(zevpn);
 
 	/* Free the neighbor hash table. */
 	zebra_neigh_db_fini(zevpn->neigh_table);
@@ -1522,6 +1197,20 @@ void zebra_evpn_rem_macip_add(vni_t vni, const struct ethaddr *macaddr, uint16_t
 	if (!zvrf)
 		return;
 
+	/*
+	 * A peer's route for a MAC or address of a local IRB set leaves the
+	 * local entry alone: every node advertises an anycast set the same
+	 * way. Other nodes' claims of unique entries are for the receive
+	 * side to report.
+	 */
+	if (zebra_evpn_adv_owns(zevpn, macaddr, ipa_len ? ipaddr : NULL)) {
+		if (IS_ZEBRA_DEBUG_VXLAN)
+			zlog_debug("VNI %u: ignoring remote MACIP ADD MAC %pEA%s%pIA, a local IRB set owns it",
+				   vni, macaddr, ipa_len ? " IP " : "",
+				   ipa_len ? ipaddr : &(struct ipaddr){});
+		return;
+	}
+
 	if (!ipa_len) {
 		/* MAC update */
 		zebra_evpn_mac_remote_macip_add(zevpn, zvrf, macaddr, vtep_ip,
@@ -1616,8 +1305,7 @@ void zebra_evpn_rem_macip_del(vni_t vni, const struct ethaddr *macaddr, uint16_t
 	zvrf = zevpn->vxlan_if->vrf->info;
 
 	/* Ignore the delete if this mac is a gateway mac-ip */
-	if (CHECK_FLAG(mac->flags, ZEBRA_MAC_LOCAL)
-	    && CHECK_FLAG(mac->flags, ZEBRA_MAC_DEF_GW)) {
+	if (CHECK_FLAG(mac->flags, ZEBRA_MAC_LOCAL) && CHECK_FLAG(mac->flags, ZEBRA_MAC_IRB)) {
 		zlog_warn(
 			"Ignore remote MACIP DEL VNI %u MAC %pEA%s%s as MAC is already configured as gateway MAC",
 			vni, macaddr,
@@ -1665,8 +1353,6 @@ void zebra_evpn_cfg_cleanup(struct hash_bucket *bucket, void *ctxt)
 	zevpn = (struct zebra_evpn *)bucket->data;
 
 	if (!wctx->gr_stale_cleanup) {
-		zevpn->advertise_gw_macip = 0;
-		zevpn->advertise_svi_macip = 0;
 		zevpn->advertise_subnet = 0;
 		zevpn->flood_ctrl = VXLAN_FLOOD_INHERIT_GLOBAL;
 	}

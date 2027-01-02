@@ -31,21 +31,66 @@ const char *zsvc_l3vpn_vrf(const struct lyd_node *l3vpn, bool *configured)
 	return yang_dnode_get_string(l3vpn, has_vrf ? "vrf" : "name");
 }
 
-bool zsvc_gateway_mac(const struct lyd_node *gw, bool ipv6, struct ethaddr *mac)
+bool zsvc_anycast_mac(const struct lyd_node *anycast, bool ipv6, struct ethaddr *mac)
 {
-	const char *value = yang_dnode_get_string(gw, "mac");
+	const char *value = yang_dnode_get_string(anycast, "mac");
 
 	if (!strmatch(value, "auto")) {
 		yang_str2mac(value, mac);
 		return true;
 	}
 
-	/* The VRRP virtual MAC: 00:00:5e:00:01:<id> (IPv4), :02:<id> (IPv6). */
+	/* RFC 9135 section 4.1: 00:00:5e:00:01:<id> (IPv4), :02:<id> (IPv6). */
 	*mac = (struct ethaddr){
 		.octet = { 0x00, 0x00, 0x5e, 0x00, ipv6 ? 0x02 : 0x01,
-			   yang_dnode_get_uint8(gw, "id") },
+			   yang_dnode_get_uint8(anycast, "auto-mac-id") },
 	};
 	return false;
+}
+
+bool zsvc_link_local(const struct lyd_node *af, struct in6_addr *ll, bool *is_auto)
+{
+	const char *val = "auto";
+
+	if (af && yang_dnode_exists(af, "link-local"))
+		val = yang_dnode_get_string(af, "link-local");
+	*is_auto = strmatch(val, "auto");
+	if (*is_auto || strmatch(val, "none"))
+		return false;
+	if (ll)
+		yang_dnode_get_ipv6(ll, af, "link-local");
+	return true;
+}
+
+bool zsvc_anycast_has_af(const struct lyd_node *anycast, bool ipv6)
+{
+	bool is_auto;
+
+	if (!ipv6)
+		return yang_dnode_exists(anycast, "ipv4");
+	return yang_dnode_exists(anycast, "ipv6/address") ||
+	       zsvc_link_local(yang_dnode_get(anycast, "ipv6"), NULL, &is_auto);
+}
+
+const struct lyd_node *zsvc_irb_svi_anycast(const struct lyd_node *irb)
+{
+	const char *name = NULL;
+	const struct lyd_node *child;
+
+	if (yang_dnode_get_enum(irb, "dataplane/linux/unique-on-interface") !=
+	    ZSVC_UNIQUE_ON_MACVLAN)
+		return NULL;
+	if (yang_dnode_exists(irb, "dataplane/linux/anycast-on-svi"))
+		name = yang_dnode_get_string(irb, "dataplane/linux/anycast-on-svi");
+
+	/* Without anycast-on-svi there is at most one set (YANG must). */
+	LY_LIST_FOR (lyd_child(irb), child) {
+		if (strcmp(child->schema->name, "anycast"))
+			continue;
+		if (!name || strmatch(yang_dnode_get_string(child, "name"), name))
+			return child;
+	}
+	return NULL;
 }
 
 /* ------------------------------------------------------------------ */
@@ -97,58 +142,163 @@ static int svc_find_duplicate(struct svc_use *uses)
 	return -1;
 }
 
+/* The address of an address leaf (with or without prefix length), canonical. */
+static void svc_addr_use(struct svc_use **uses, const char *value, const char *what)
+{
+	struct prefix p;
+	char buf[INET6_ADDRSTRLEN];
+
+	if (!str2prefix(value, &p) || !inet_ntop(p.family, &p.u.prefix, buf, sizeof(buf)))
+		return;
+	svc_use_add(uses, buf, 0, what);
+}
+
+static void svc_addr_uses(struct svc_use **uses, const struct lyd_node *parent, const char *leaf,
+			  const char *what)
+{
+	const struct lyd_node *child;
+
+	if (!parent)
+		return;
+	LY_LIST_FOR (lyd_child(parent), child)
+		if (strmatch(child->schema->name, leaf))
+			svc_addr_use(uses, lyd_get_value(child), what);
+}
+
+/* The IPv6 addresses of an ipv6 container, its explicit link-local included. */
+static void svc_addr6_uses(struct svc_use **uses, const struct lyd_node *af, const char *what)
+{
+	struct in6_addr ll;
+	char buf[INET6_ADDRSTRLEN];
+	bool is_auto;
+
+	svc_addr_uses(uses, af, "address", what);
+	if (af && zsvc_link_local(af, &ll, &is_auto))
+		svc_addr_use(uses, inet_ntop(AF_INET6, &ll, buf, sizeof(buf)), what);
+}
+
 /*
- * Within an IRB a virtual MAC belongs to one gateway: the bridge sees one
- * Ethernet address, whatever the address family. A dual-stack gateway may
- * use its MAC for both families, another gateway ID may not claim it.
+ * Within an IRB an address belongs to one set: EVPN advertises one MAC
+ * per address, and the address can live on one device only.
+ */
+static int svc_check_irb_addresses(const char *vpls_name, const struct lyd_node *irb, char *errmsg,
+				   size_t errmsg_len)
+{
+	struct svc_use *uses = NULL;
+	const struct lyd_node *set;
+	int dup, ret = NB_OK;
+
+	svc_addr_uses(&uses, yang_dnode_get(irb, "unique/ipv4"), "address", "the unique set");
+	svc_addr6_uses(&uses, yang_dnode_get(irb, "unique/ipv6"), "the unique set");
+	LY_LIST_FOR (lyd_child(irb), set) {
+		char what[96]; /* "anycast set " and a name of up to 64 */
+
+		if (strcmp(set->schema->name, "anycast"))
+			continue;
+		snprintfrr(what, sizeof(what), "anycast set %s",
+			   yang_dnode_get_string(set, "name"));
+		svc_addr_uses(&uses, set, "ipv4", what);
+		svc_addr6_uses(&uses, yang_dnode_get(set, "ipv6"), what);
+	}
+
+	dup = svc_find_duplicate(uses);
+	if (dup >= 0) {
+		if (strmatch(uses[dup - 1].what, uses[dup].what))
+			snprintfrr(errmsg, errmsg_len, "Address %s appears twice in %s of %s",
+				   uses[dup].key, uses[dup].what, vpls_name);
+		else {
+			/* qsort leaves the order of equal keys open */
+			const char *a = uses[dup - 1].what, *b = uses[dup].what;
+			bool swap = strcmp(a, b) > 0;
+
+			snprintfrr(errmsg, errmsg_len, "Address %s is in %s and %s of %s",
+				   uses[dup].key, swap ? b : a, swap ? a : b, vpls_name);
+		}
+		ret = NB_ERR_VALIDATION;
+	}
+	darr_free(uses);
+	return ret;
+}
+
+/*
+ * Within an IRB a MAC belongs to one address set: the bridge sees one
+ * Ethernet address, whatever the address family. A dual-stack anycast set
+ * may use its MAC for both families, another set may not claim it, and an
+ * explicit unique MAC must differ from every shared one. The set on the SVI
+ * has exactly one MAC, so a dual-stack anycast set on the SVI needs an
+ * explicit one: the auto MACs differ per family.
  */
 static int svc_check_irb(const char *vpls_name, const struct lyd_node *vpls, char *errmsg,
 			 size_t errmsg_len)
 {
 	const struct lyd_node *irb = yang_dnode_get(vpls, "irb");
-	const struct lyd_node *gw;
+	const struct lyd_node *set, *on_svi;
 	struct svc_use *uses = NULL;
+	struct ethaddr umac;
+	bool unique_mac = false;
 	int ret = NB_OK;
 	uint i;
 
 	if (!irb)
 		return NB_OK;
 
-	LY_LIST_FOR (lyd_child(irb), gw) {
-		bool af[2];
-		char id[8];
+	if (!strmatch(yang_dnode_get_string(irb, "unique/mac"), "auto")) {
+		yang_str2mac(yang_dnode_get_string(irb, "unique/mac"), &umac);
+		unique_mac = true;
+	}
 
-		if (strcmp(gw->schema->name, "gateway"))
+	on_svi = zsvc_irb_svi_anycast(irb);
+	if (on_svi && zsvc_anycast_has_af(on_svi, false) && zsvc_anycast_has_af(on_svi, true) &&
+	    strmatch(yang_dnode_get_string(on_svi, "mac"), "auto")) {
+		snprintfrr(errmsg, errmsg_len,
+			   "Anycast set %s of %s is on the SVI, which has one MAC: set its mac, the auto MACs differ per address family",
+			   yang_dnode_get_string(on_svi, "name"), vpls_name);
+		return NB_ERR_VALIDATION;
+	}
+
+	LY_LIST_FOR (lyd_child(irb), set) {
+		const char *name;
+
+		if (strcmp(set->schema->name, "anycast"))
 			continue;
-		af[0] = yang_dnode_exists(gw, "ipv4");
-		af[1] = yang_dnode_exists(gw, "ipv6/link-local");
-		snprintfrr(id, sizeof(id), "%u", yang_dnode_get_uint8(gw, "id"));
+		name = yang_dnode_get_string(set, "name");
 
-		for (int ipv6 = 0; ipv6 < 2; ipv6++) {
+		for (int ipv6 = 0; ipv6 < 2 && ret == NB_OK; ipv6++) {
 			char macstr[ETHER_ADDR_STRLEN];
 			struct ethaddr mac;
 
-			if (!af[ipv6])
+			if (!zsvc_anycast_has_af(set, ipv6))
 				continue;
-			zsvc_gateway_mac(gw, ipv6, &mac);
+			zsvc_anycast_mac(set, ipv6, &mac);
 			prefix_mac2str(&mac, macstr, sizeof(macstr));
-			svc_use_add(&uses, macstr, yang_dnode_get_uint8(gw, "id"), id);
+			if (unique_mac && !memcmp(&mac, &umac, sizeof(mac))) {
+				snprintfrr(errmsg, errmsg_len,
+					   "Anycast set %s of %s uses the unique MAC %s", name,
+					   vpls_name, macstr);
+				ret = NB_ERR_VALIDATION;
+				break;
+			}
+			svc_use_add(&uses, macstr, 0, name);
 		}
+		if (ret != NB_OK)
+			break;
 	}
 
-	/* Sorted by (MAC, ID): the same MAC with another ID is a collision. */
-	if (darr_len(uses) > 1)
+	/* Sorted by (MAC, set): the same MAC in another set is a collision. */
+	if (ret == NB_OK && darr_len(uses) > 1)
 		qsort(uses, darr_len(uses), sizeof(*uses), svc_use_cmp);
-	for (i = 1; i < darr_len(uses); i++) {
-		if (strcmp(uses[i - 1].key, uses[i].key) || uses[i - 1].num == uses[i].num)
+	for (i = 1; ret == NB_OK && i < darr_len(uses); i++) {
+		if (strcmp(uses[i - 1].key, uses[i].key) ||
+		    strmatch(uses[i - 1].what, uses[i].what))
 			continue;
-		snprintfrr(errmsg, errmsg_len, "Gateways %s and %s of %s both use virtual MAC %s",
+		snprintfrr(errmsg, errmsg_len, "Anycast sets %s and %s of %s both use MAC %s",
 			   uses[i - 1].what, uses[i].what, vpls_name, uses[i].key);
 		ret = NB_ERR_VALIDATION;
-		break;
 	}
 
 	darr_free(uses);
+	if (ret == NB_OK)
+		ret = svc_check_irb_addresses(vpls_name, irb, errmsg, errmsg_len);
 	return ret;
 }
 
@@ -165,6 +315,8 @@ int zebra_services_validate_candidate(const struct nb_config *candidate,
 		return NB_OK;
 
 	LY_LIST_FOR (lyd_child(services), l3vpn) {
+		if (ret != NB_OK)
+			break;
 		if (strcmp(l3vpn->schema->name, "l3vpn"))
 			continue;
 
@@ -182,7 +334,7 @@ int zebra_services_validate_candidate(const struct nb_config *candidate,
 
 			ret = svc_check_irb(name, vpls, errmsg, errmsg_len);
 			if (ret != NB_OK)
-				goto done;
+				break;
 
 			LY_LIST_FOR (lyd_child(vpls), dom) {
 				if (strcmp(dom->schema->name, "domain") ||
@@ -195,23 +347,21 @@ int zebra_services_validate_candidate(const struct nb_config *candidate,
 	}
 
 	/* The VRF name in use, configured or the l3vpn name, names one tenant. */
-	dup = svc_find_duplicate(vrfs);
+	dup = ret == NB_OK ? svc_find_duplicate(vrfs) : -1;
 	if (dup >= 0) {
 		snprintfrr(errmsg, errmsg_len, "VRF %s is used by l3vpn %s and l3vpn %s",
 			   vrfs[dup].key, vrfs[dup - 1].what, vrfs[dup].what);
 		ret = NB_ERR_VALIDATION;
-		goto done;
 	}
 
 	/* A VNI names one bridge domain per domain. */
-	dup = svc_find_duplicate(vnis);
+	dup = ret == NB_OK ? svc_find_duplicate(vnis) : -1;
 	if (dup >= 0) {
 		snprintfrr(errmsg, errmsg_len, "VNI %u is used twice in domain %s: %s and %s",
 			   vnis[dup].num, vnis[dup].key, vnis[dup - 1].what, vnis[dup].what);
 		ret = NB_ERR_VALIDATION;
 	}
 
-done:
 	darr_free(vrfs);
 	darr_free(vnis);
 	return ret;

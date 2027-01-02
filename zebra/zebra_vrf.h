@@ -129,14 +129,6 @@ struct zebra_vrf {
 	 */
 	int advertise_all_vni;
 
-	/*
-	 * Whether we are advertising g/w macip in EVPN or not.
-	 * Only in the EVPN instance.
-	 */
-	int advertise_gw_macip;
-
-	int advertise_svi_macip;
-
 	/* l3-vni info */
 	vni_t l3vni;
 
