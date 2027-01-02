@@ -82,6 +82,7 @@ static struct zebra_vrf zvrf_default;
 static struct {
 	bool objects;		 /* the next hops are objects */
 	uint64_t flags[DEVICES]; /* of each device, IFF_* */
+	bool in_group[DEVICES];	 /* the next hops of the group over both */
 	bool has[ROUTES];
 	unsigned int writes[ROUTES];
 	bool early[ROUTES]; /* sent without its group */
@@ -120,9 +121,28 @@ static bool kernel_can_have(enum route route)
 	enum device device;
 
 	for (device = 0; device < DEVICES; device++)
-		if (route_uses(route, device) && kernel_has_next_hops_of(device))
+		if (route_uses(route, device) && kernel_has_next_hops_of(device) &&
+		    (route != ROUTE_BOTH || !kernel.objects || kernel.in_group[device]))
 			return true;
 	return route == ROUTE_BLACKHOLE;
+}
+
+/* the members of the group over both are the ones named last */
+static void kernel_takes_group(const struct zebra_dplane_ctx *ctx)
+{
+	const struct nh_grp *grp = dplane_ctx_get_nhe_nh_grp(ctx);
+	uint16_t count = dplane_ctx_get_nhe_nh_grp_count(ctx), i;
+	enum device device;
+
+	if (!routes[ROUTE_BOTH] || dplane_ctx_is_skip_kernel(ctx) ||
+	    dplane_ctx_get_nhe_id(ctx) != routes[ROUTE_BOTH]->nhe->id)
+		return;
+	for (device = 0; device < DEVICES; device++) {
+		kernel.in_group[device] = false;
+		for (i = 0; i < count; i++)
+			if (zebra_nhg_lookup_id(grp[i].id)->ifp == devices[device])
+				kernel.in_group[device] = true;
+	}
 }
 
 /* the kernel takes groups at any time, the test is about the routes */
@@ -131,6 +151,7 @@ enum zebra_dplane_result __wrap_dplane_nexthop_add(struct nhg_hash_entry *nhe)
 	struct zebra_dplane_ctx *ctx = dplane_ctx_alloc();
 
 	assert(dplane_ctx_nexthop_init(ctx, DPLANE_OP_NH_INSTALL, nhe) == 0);
+	kernel_takes_group(ctx);
 	dplane_ctx_set_status(ctx, ZEBRA_DPLANE_REQUEST_SUCCESS);
 	assert(kernel.waiting < REQUESTS);
 	kernel.requests[kernel.waiting++] = ctx;
@@ -157,6 +178,7 @@ static enum zebra_dplane_result kernel_write(struct route_entry *re)
 	const struct nhg_hash_entry *nhe = zebra_nhg_resolve(re->nhe);
 	enum route route = route_of(re);
 
+	re->dplane_sequence = zebra_router_get_next_sequence();
 	kernel.writes[route]++;
 	if (kernel.objects &&
 	    !CHECK_FLAG(nhe->flags, NEXTHOP_GROUP_INSTALLED | NEXTHOP_GROUP_QUEUED)) {
@@ -236,6 +258,8 @@ static void device_changes(enum device device, uint64_t flags)
 	enum route route;
 
 	kernel.flags[device] = flags;
+	if (!kernel_has_next_hops_of(device))
+		kernel.in_group[device] = false;
 	for (route = 0; route < ROUTES; route++)
 		if (!kernel_can_have(route))
 			kernel.has[route] = false;
@@ -327,10 +351,13 @@ static void start(bool objects)
 	}
 	kernel.objects = objects;
 	zebra_nhg_enable_kernel_nexthops(objects);
+	for (device = 0; device < DEVICES; device++)
+		kernel.in_group[device] = true;
 	for (route = 0; route < ROUTES; route++) {
 		kernel.has[route] = true;
 		kernel.writes[route] = 0;
 		SET_FLAG(routes[route]->status, ROUTE_ENTRY_INSTALLED);
+		routes[route]->dplane_sequence = zebra_router_get_next_sequence();
 	}
 }
 
@@ -456,11 +483,14 @@ static int one_lookup_each(void)
 	int failed = 0;
 	size_t i;
 
-	start(true);
-	devices[DEVICE_A]->flags = 0;
+	/* only next hops that are no objects are asked for their devices there */
+	start(false);
+	device_changes(DEVICE_A, 0);
+	for (route = 0; route < ROUTES; route++)
+		SET_FLAG(routes[route]->status, ROUTE_ENTRY_INSTALLED);
 	walks[0].most = lookups_of_walk(RIB_UPDATE_INTERFACE_DOWN);
-	devices[DEVICE_A]->flags = DEVICE_UP;
 
+	start(true);
 	for (route = 0; route < ROUTES; route++)
 		UNSET_FLAG(routes[route]->status, ROUTE_ENTRY_INSTALLED);
 	walks[1].most = lookups_of_walk(RIB_UPDATE_KERNEL);

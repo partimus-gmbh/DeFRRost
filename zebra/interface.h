@@ -111,8 +111,11 @@ struct zebra_if {
 	/* Router advertise configuration. */
 	uint8_t rtadv_enable;
 
-	/* The last IPv4 address went, and the walk over the routes for it is still to come */
-	bool ipv4_lost;
+	/*
+	 * When the last IPv4 address went while the link was there, a number of
+	 * zebra_router_get_next_sequence(). 0: not since the link came.
+	 */
+	uint32_t ipv4_lost_at;
 
 	/* Installed addresses chains tree. */
 	struct route_table *ipv4_subnets;

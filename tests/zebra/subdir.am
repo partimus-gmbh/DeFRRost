@@ -109,6 +109,34 @@ tests_zebra_test_zebra_route_device_SOURCES = \
 EXTRA_DIST += \
 	tests/zebra/test_zebra_route_device.py \
 	# end
+# the routes over devices that flap while requests are on their way;
+# test_zebra_route_answers.h says what is stood in
+if ZEBRA
+check_PROGRAMS += tests/zebra/test_zebra_route_answers
+endif
+tests_zebra_test_zebra_route_answers_CFLAGS = $(TESTS_CFLAGS)
+tests_zebra_test_zebra_route_answers_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_zebra_test_zebra_route_answers_LDADD = \
+	$(filter-out zebra/main.$(OBJEXT),$(am_zebra_zebra_OBJECTS)) \
+	$(nodist_zebra_zebra_OBJECTS) $(zebra_zebra_LDADD) -ldl
+tests_zebra_test_zebra_route_answers_LDFLAGS = $(AM_LDFLAGS) \
+	-Wl,--wrap=zebra_dplane_init \
+	-Wl,--wrap=dplane_nexthop_add \
+	-Wl,--wrap=dplane_nexthop_delete \
+	-Wl,--wrap=dplane_intf_speed_get \
+	-Wl,--wrap=dplane_route_add \
+	-Wl,--wrap=dplane_route_update \
+	-Wl,--wrap=dplane_route_delete \
+	-Wl,--wrap=dplane_ctx_get_seq \
+	-Wl,--wrap=dplane_ctx_get_old_seq \
+	# end
+tests_zebra_test_zebra_route_answers_SOURCES = \
+	tests/zebra/test_zebra_route_answers.c \
+	tests/zebra/test_zebra_route_answers.h \
+	# end
+EXTRA_DIST += \
+	tests/zebra/test_zebra_route_answers.py \
+	# end
 # what zebra knows of the dataplane's object under a group's id
 if ZEBRA
 check_PROGRAMS += tests/zebra/test_zebra_nhg_fib_state
