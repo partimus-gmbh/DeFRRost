@@ -147,13 +147,13 @@ mkdir -p "$TOPOTEST_VM_DIR/run"
 run=$(mktemp -d "$TOPOTEST_VM_DIR/run/vm.XXXXXX")
 state=$TOPOTEST_LOGS/.topotest-vm
 
-pids=()
+# Stop the jobs that still run: only those bash has not reaped yet. A
+# reaped job's number (QEMU after the wait below, a virtiofsd that exited
+# with it) may name another process by now, and bash reaps its jobs alone.
 # shellcheck disable=SC2317 # called by the EXIT trap
 cleanup() {
-	local p
-	for p in "${pids[@]}"; do
-		kill "$p" 2>/dev/null || true
-	done
+	# shellcheck disable=SC2046 # one PID per word
+	kill $(jobs -rp) 2>/dev/null || true
 	wait 2>/dev/null || true
 	rm -rf "$run"
 }
@@ -180,7 +180,6 @@ virtiofsd() {
 		--socket-path="$run/$tag.sock" --shared-dir="$dir" \
 		--sandbox=none --cache="$cache" --log-level=error \
 		"$@" > "$state/virtiofsd-$tag.log" 2>&1 &
-	pids+=($!)
 }
 virtiofsd frr "$TOPOTEST_FRR" always --readonly
 virtiofsd persist "$cache" auto
@@ -232,7 +231,6 @@ coproc QEMU {
 }
 # shellcheck disable=SC2153 # set by coproc
 qemu_pid=$QEMU_PID
-pids+=("$qemu_pid")
 exec 7<&"${QEMU[0]}"
 
 # Pass the output through, and stop the VM when it is not up in time.

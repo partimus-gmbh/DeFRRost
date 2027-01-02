@@ -113,22 +113,15 @@ def setup_module(mod):
 
     global PM
     PM = PerInterfacePcapManager(outdir="pcaps", tag="ospf4")
-    PM.start_all(tgen)
-    # Keep captures only for r1 interfaces
-    for (rname, ifn), pid in list(PM.pids.items()):
-        if rname != "r1":
-            router = tgen.routers().get(rname)
-            if router:
-                router.cmd(f"kill -TERM {pid} >/dev/null 2>&1 || true")
-                router.cmd(f"kill -KILL {pid} >/dev/null 2>&1 || true")
-            PM.pids.pop((rname, ifn), None)
+    # Captures only for r1 interfaces
+    PM.start_all(tgen, only=("r1",))
 
 
 def teardown_module():
     tgen = get_topogen()
     global PM
     if PM:
-        PM.stop_all(tgen)
+        PM.stop_all()
     tgen.stop_topology()
 
 
@@ -502,9 +495,9 @@ def test_ospf_dynamic_pacing_queue_kick_on_limit_increase():
     # from that context up front, so an environment where it isn't fails
     # with its own clear message instead of surfacing as the ambiguous
     # "AIMD did not detect congestion" further down.
-    log_readable = tgen.net["r1"].cmd(
-        f"test -r {log_path} && echo OK || echo NOTOK"
-    ).strip()
+    log_readable = (
+        tgen.net["r1"].cmd(f"test -r {log_path} && echo OK || echo NOTOK").strip()
+    )
     assert log_readable == "OK", (
         f"{log_path} is not readable from r1's namespace in this "
         "environment -- this test depends on log access and cannot verify "

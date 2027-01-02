@@ -77,6 +77,7 @@ from irb_ra_common import (
     check_ra_sent_to_all,
     ra_sent,
     ra_sent_to_all,
+    stop_zebra,
 )
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
@@ -223,17 +224,6 @@ def svi_back(leaf):
     leaf.cmd_raises(
         "ip addr replace %s/64 dev vlan100 nodad" % unique_ip6(leaf.name, 100)
     )
-
-
-def stop_zebra(leaf):
-    "Stop zebra the orderly way (SIGTERM) and wait until it is gone."
-    pid = leaf.cmd_raises("cat /var/run/frr/zebra.pid").strip()
-    leaf.cmd_raises("kill -TERM %s" % pid)
-
-    def gone():
-        return None if leaf.run("kill -0 %s 2>&1" % pid).strip() else "zebra still runs"
-
-    expect(gone, count=60)
 
 
 def ping6(host, target):

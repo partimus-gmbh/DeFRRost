@@ -22,6 +22,7 @@ records what it was sent.
 
 import os
 import re
+import signal
 import sys
 
 import pytest
@@ -106,7 +107,9 @@ def _listener_dump():
     except FileNotFoundError:
         before = 0
 
-    router.run("kill -SIGUSR1 {}".format(pid))
+    router.signal_process(
+        router.claim_process(pid, "bfd_dplane_listener"), signal.SIGUSR1
+    )
 
     dump = ""
     for _ in range(50):

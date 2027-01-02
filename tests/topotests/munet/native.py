@@ -424,9 +424,13 @@ class NodeMixin:
             start_new_session=True,  # allows us to signal all children to exit
         )
 
+        # held before anything can reap it (async_cleanup_proc())
+        self.hold_child(self.cmd_p)
+
         # If our process is actually the child of an nsenter fetch its pid.
         if self.nsenter_fork:
             self.cmd_pid = await self.get_proc_child_pid(self.cmd_p)
+            self.hold_child(self.cmd_p, self.cmd_pid)
 
         self.logger.debug(
             "%s: async_popen %s => %s (cmd_pid %s)",
@@ -1149,7 +1153,9 @@ ff02::2\tip6-allrouters
         # Make sure the interface is there.
         self.unet.rootcmd.cmd_raises(f"ip -o link show {hname}")
         self.unet.rootcmd.cmd_nostatus(f"ip link set {hname} down ")
-        self.unet.rootcmd.cmd_raises(f"ip link set {hname} netns {self.pid}")
+        self.unet.rootcmd.cmd_raises(
+            f"ip link set {hname} netns {self.held_ns_path('net')}"
+        )
 
         # Wait for interface to show up in namespace
         for retry in range(0, 10):
@@ -1170,7 +1176,7 @@ ff02::2\tip6-allrouters
         # We need to NOT run this command in the new pid namespace so that pid 1 is the
         # root init process and so the interface gets returned to the root namespace
         self.unet.rootcmd.cmd_raises(
-            f"nsenter -t {self.pid} -n ip link set netns 1 dev {hname}"
+            f"nsenter --net={self.held_ns_path('net')} ip link set netns 1 dev {hname}"
         )
         del self.host_intfs[hname]
 
@@ -1499,13 +1505,11 @@ class L3ContainerNode(L3NodeMixin, LinuxNamespace):
         )
 
         self.container_id = f"{self.name}-{os.getpid()}"
-        proc_path = self.unet.proc_path if self.unet else "/proc"
         cmds = [
             get_exec_path_host("podman"),
             "run",
             f"--name={self.container_id}",
-            # f"--net=ns:/proc/{self.pid}/ns/net",
-            f"--net=ns:{proc_path}/{self.pid}/ns/net",
+            f"--net=ns:{self.held_ns_path('net')}",
             f"--hostname={self.name}",
             f"--add-host={self.name}:127.0.0.1",
             # We can't use --rm here b/c podman fails on "stop".
@@ -1630,9 +1634,13 @@ class L3ContainerNode(L3NodeMixin, LinuxNamespace):
             start_new_session=True,  # keeps main tty signals away from podman
         )
 
+        # held before anything can reap it (async_cleanup_proc())
+        self.hold_child(self.cmd_p)
+
         # If our process is actually the child of an nsenter fetch its pid.
         if self.nsenter_fork:
             self.cmd_pid = await self.get_proc_child_pid(self.cmd_p)
+            self.hold_child(self.cmd_p, self.cmd_pid)
 
         self.logger.debug(
             "%s: async_popen => %s (%s)", self, self.cmd_p.pid, self.cmd_pid
@@ -2848,8 +2856,11 @@ users:
             preexec_fn=os.setsid,
         )
 
+        # held before anything can reap it (async_cleanup_proc())
+        self.hold_child(self.launch_p)
         if self.nsenter_fork:
             self.launch_pid = await self.get_proc_child_pid(self.launch_p)
+            self.hold_child(self.launch_p, self.launch_pid)
 
         self.pytest_hook_run_cmd(stdout, stderr)
 
