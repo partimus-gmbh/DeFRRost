@@ -4292,6 +4292,69 @@ static bool port_covered(void)
 	return ok;
 }
 
+/*
+ * The scene, which goes with it: whether frames of VLAN 10 and of 20 are stopped at the
+ * port, 'y' or 'n', or "?" when nobody can say.
+ */
+static bool closed_are(struct scene *s, const char *want)
+{
+	struct zevpn_dp_picture picture;
+	struct zebra_tc_vlans closed;
+	char text[3] = "?";
+	struct seen_by v;
+
+	scene_enter(s);
+	view_make(&v, s);
+	if (s->loop.phase == ZEVPN_DP_LOOKING)
+		v.pass = (struct zevpn_dp_pass){};
+	zevpn_dp_picture_make(&picture, &v.view, s->now);
+	if (zevpn_dp_picture_closed(&closed, &picture, &v.ess[0])) {
+		text[0] = zebra_tc_vlans_has(&closed, 10) ? 'y' : 'n';
+		text[1] = zebra_tc_vlans_has(&closed, 20) ? 'y' : 'n';
+	}
+	zevpn_dp_picture_fini(&picture);
+	darr_free(v.evidence.devs);
+	scene_fini(s);
+	if (strcmp(text, want))
+		printf("  want: %s\n  told: %s\n", want, text);
+	return !strcmp(text, want);
+}
+
+static bool port_vlans_closed(void)
+{
+	struct scene s = scene_shut();
+	bool ok = closed_are(&s, "yy");
+
+	/* one is open, or was and its accept is still there */
+	s = scene_shut();
+	s.es.vlans.answers = vids(10, 10, 10);
+	show_open(&s, 10);
+	ok = closed_are(&s, "ny") && ok;
+	s = scene_shut();
+	show_open(&s, 10);
+	ok = closed_are(&s, "ny") && ok;
+	/* it stays so whatever else has changed of the segment */
+	s = scene_shut();
+	s.es.changes = s.es.changes_began + 1;
+	ok = closed_are(&s, "yy") && ok;
+	/* the drops are not there yet */
+	s = scene_bare();
+	close_port(&s);
+	memset(&s.es.vlans.answers, 0, sizeof(s.es.vlans.answers));
+	ok = closed_are(&s, "nn") && ok;
+	/* nobody has looked, or the look has failed, or it was at another device */
+	s = scene_shut();
+	s.loop.phase = ZEVPN_DP_LOOKING;
+	ok = closed_are(&s, "?") && ok;
+	s = scene_shut();
+	look_of(&s, PORT)->error = EIO;
+	ok = closed_are(&s, "?") && ok;
+	/* the form is another one now */
+	s = scene_right();
+	show_closed(&s);
+	return closed_are(&s, "?") && ok;
+}
+
 /* A port that was closed and whose segment is all-active now, or that has none. */
 static bool port_left(void)
 {
@@ -5500,6 +5563,7 @@ int main(void)
 	check("shut: a port whose VLANs are closed, all of them", port_shut());
 	check("shut: a port that was closed before, none of its rows", port_left());
 	check("shut: a port that had no row, and that no pass asks", port_left_unasked());
+	check("shut: each VLAN of a closed port", port_vlans_closed());
 	check("seen: the rows of a closed port", port_rows_seen());
 	check("covered: a held port, at the start and as one that becomes closed", port_covered());
 	printf("%lu inputs, %lu steps, %lu evidence events, %lu index passes, %lu loop events\n",

@@ -26,6 +26,7 @@
 #include "zebra/zebra_evpn_mh_dp.h"
 #include "zebra/zebra_evpn_mh_dp_fsm.h"
 #include "zebra/zebra_evpn_es_vtep_said.h"
+#include "zebra/zebra_evpn_mh_hosts_wire.h"
 #include "zebra/zebra_evpn_nhg_wire.h"
 
 #include "lib/evpn_es_forward.h"
@@ -114,6 +115,8 @@ struct zebra_evpn_es {
 	/* [EVPNES_LOCAL] what its entry says, and whether the port is locked */
 	enum evpn_es_entry entry;
 	struct evpn_port_lock port_lock;
+	/* the form of the port that its hosts were made for (zevpn_hosts_form_changed()) */
+	bool hosts_closed;
 	/* what bgpd said of the port last, newest 0: nothing, and its session */
 	struct zapi_evpn_es_port port_said;
 	uint32_t port_said_session;
@@ -185,6 +188,8 @@ struct zebra_evpn_es_evi {
 	bool df_announced;
 	bool df_heard;
 	bool df_forwards;
+
+	struct zevpn_hosts hosts;
 
 	/* memory used for adding the es_evi to
 	 * es_evi->zevpn->es_evi_rb_tree

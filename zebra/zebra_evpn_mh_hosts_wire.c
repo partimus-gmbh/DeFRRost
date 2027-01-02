@@ -1,0 +1,540 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+/*
+ * The hosts of each VLAN at the port of an Ethernet segment, see zebra_evpn_mh_hosts_wire.h
+ *
+ * Copyright (c) 2026 Robin Christ for partimus GmbH
+ */
+
+#include <zebra.h>
+
+#include "lib/darr.h"
+#include "lib/debug.h"
+#include "lib/frrevent.h"
+#include "lib/json.h"
+#include "lib/vty.h"
+
+#include "zebra/debug.h"
+#include "zebra/interface.h"
+#include "zebra/zebra_router.h"
+#include "zebra/zebra_vxlan.h"
+#include "zebra/zebra_evpn.h"
+#include "zebra/zebra_evpn_fdb_read_wire.h"
+#include "zebra/zebra_evpn_fdb_wire.h"
+#include "zebra/zebra_evpn_mac.h"
+#include "zebra/zebra_evpn_mh.h"
+#include "zebra/zebra_evpn_mh_dp.h"
+#include "zebra/zebra_evpn_mh_dp_fsm.h"
+#include "zebra/zebra_evpn_mh_hosts_wire.h"
+#include "zebra/zebra_evpn_neigh.h"
+#include "zebra/zebra_evpn_rcv.h"
+
+DECLARE_DLIST(zevpn_hosts_macs, struct zebra_mac, host_item);
+DECLARE_DLIST(zevpn_hosts_turns, struct zebra_evpn_es_evi, hosts.turn);
+
+/* The hosts that end in one event. Then the main thread does all else */
+#define ZEVPN_HOSTS_A_TURN 250
+
+static struct {
+	struct zevpn_hosts_turns_head turns;
+	bool made;
+	struct event *t_turn;
+	/* a read has ended: whoever waits for it is asked */
+	bool read;
+} hosts;
+
+static void hosts_turn(struct event *event);
+
+static void hosts_ring(void)
+{
+	if (zrouter.master)
+		event_add_event(zrouter.master, hosts_turn, NULL, 0, &hosts.t_turn);
+}
+
+static void hosts_queue(struct zebra_evpn_es_evi *es_evi)
+{
+	if (es_evi->hosts.in_turns)
+		return;
+	if (!hosts.made)
+		zevpn_hosts_turns_init(&hosts.turns);
+	hosts.made = true;
+	es_evi->hosts.in_turns = true;
+	zevpn_hosts_turns_add_tail(&hosts.turns, es_evi);
+	hosts_ring();
+}
+
+/* ---- the facts ---- */
+
+static uint64_t hosts_number(const struct zebra_evpn_es_evi *es_evi)
+{
+	return evpn_df_life(es_evi->es->df_number, es_evi->df_said.number);
+}
+
+/* closed: the VLANs that the last look shows closed, NULL if nobody can say */
+static bool hosts_shut_seen(const struct zebra_evpn_es_evi *es_evi,
+			    const struct zebra_tc_vlans *closed)
+{
+	if (!closed)
+		return false;
+	if (es_evi->df_vid)
+		return zebra_tc_vlans_has(closed, es_evi->df_vid);
+	/* the EVI of a whole bridge */
+	for (vlanid_t vid = 1; vid < VLANID_MAX; vid++)
+		if (!zebra_tc_vlans_has(closed, vid))
+			return false;
+	return true;
+}
+
+static bool hosts_rows_were_read(const struct zebra_evpn_es *es)
+{
+	const struct interface *br_if = es->zif ? es->zif->brslave_info.br_if : NULL;
+
+	return !zebra_evpn_hosts_read_ahead() && !(br_if && zfdb_read_open(br_if));
+}
+
+static struct zevpn_hosts_now hosts_now(const struct zebra_evpn_es_evi *es_evi, bool shut_seen)
+{
+	const struct zebra_evpn_es *es = es_evi->es;
+
+	return (struct zevpn_hosts_now){
+		.closed = zebra_evpn_es_dp_closed(es),
+		.open = es_evi->df_forwards,
+		.new_number = es_evi->hosts.number != hosts_number(es_evi),
+		.shut_seen = shut_seen,
+		.read = hosts_rows_were_read(es),
+		.empty = !zevpn_hosts_macs_count(&es_evi->hosts.macs),
+		.rows = zfdb_br_owed(es->zif->ifp, zebra_evpn_fdb_vid(es_evi->zevpn)) != 0,
+	};
+}
+
+/* ---- the state ---- */
+
+/*
+ * Behind this a node may be told that the VLAN is closed here: the withdrawals of its hosts
+ * are in bgpd's stream already.
+ */
+static void hosts_gone(const struct zebra_evpn_es_evi *es_evi)
+{
+	if (IS_ZEBRA_DEBUG_EVPN_MH_ES)
+		zlog_debug("es %s evi %u: closed, and its hosts are gone, for number %" PRIu64,
+			   es_evi->es->esi_str, es_evi->zevpn->vni, es_evi->hosts.number);
+}
+
+static void hosts_step(struct zebra_evpn_es_evi *es_evi, const struct zevpn_hosts_now *now,
+		       enum zevpn_hosts_event event)
+{
+	struct zevpn_hosts *h = &es_evi->hosts;
+	const struct zevpn_hosts_do todo = zevpn_hosts_step(h->state, now, event);
+
+	if (IS_ZEBRA_DEBUG_EVPN_MH_ES && todo.state != h->state)
+		zlog_debug("es %s evi %u: hosts %s, were %s, %zu there", es_evi->es->esi_str,
+			   es_evi->zevpn->vni, zevpn_hosts_state_name(todo.state),
+			   zevpn_hosts_state_name(h->state), zevpn_hosts_macs_count(&h->macs));
+	h->state = todo.state;
+	h->number = hosts_number(es_evi);
+	if (todo.look) {
+		zebra_evpn_mh_dp_es_changed(es_evi->es);
+		h->look_from = es_evi->es->dp_changes.now;
+	}
+	if (todo.report)
+		hosts_gone(es_evi);
+}
+
+void zevpn_hosts_changed(struct zebra_evpn_es_evi *es_evi)
+{
+	struct zevpn_hosts_now now;
+
+	/* one that is on its way out has its end behind this */
+	if (!CHECK_FLAG(es_evi->flags, ZEBRA_EVPNES_EVI_LOCAL) || !es_evi->es->zif)
+		return;
+	/* whether the VLAN is still seen closed is asked in each turn and at each look */
+	now = hosts_now(es_evi, true);
+	hosts_step(es_evi, &now, ZEVPN_HOSTS_FACTS);
+}
+
+void zevpn_hosts_looked(struct zebra_evpn_es *es, const struct zevpn_dp_picture *picture,
+			const struct zevpn_dp_es *fact)
+{
+	struct zebra_evpn_es_evi *es_evi;
+	struct zebra_tc_vlans closed;
+	struct listnode *node;
+	bool seen;
+
+	if (!zebra_evpn_es_dp_closed(es))
+		return;
+	seen = zevpn_dp_picture_closed(&closed, picture, fact);
+	for (ALL_LIST_ELEMENTS_RO(es->es_evi_list, node, es_evi)) {
+		struct zevpn_hosts *h = &es_evi->hosts;
+
+		if (h->state == ZEVPN_HOSTS_SHUT && es->dp_changes.began >= h->look_from) {
+			const bool shut = hosts_shut_seen(es_evi, seen ? &closed : NULL);
+			const struct zevpn_hosts_now now = hosts_now(es_evi, shut);
+
+			hosts_step(es_evi, &now, ZEVPN_HOSTS_LOOK);
+		}
+		if (h->state == ZEVPN_HOSTS_SEEN || h->state == ZEVPN_HOSTS_WALK)
+			hosts_queue(es_evi);
+	}
+}
+
+bool zevpn_hosts_are_gone(const struct zebra_evpn_es_evi *es_evi, uint64_t *number)
+{
+	const struct zevpn_dp_es *fact;
+	struct zevpn_dp_picture picture;
+	struct zebra_tc_vlans closed;
+	struct zevpn_hosts_now now;
+	struct zevpn_dp_view view;
+	bool seen;
+	int64_t at;
+
+	if (es_evi->hosts.state != ZEVPN_HOSTS_DONE)
+		return false;
+	zebra_evpn_mh_dp_view(&view, &at);
+	fact = zebra_evpn_mh_dp_es_of(view.facts, es_evi->es);
+	if (!fact)
+		return false;
+	zevpn_dp_picture_make(&picture, &view, at);
+	seen = zevpn_dp_picture_closed(&closed, &picture, fact);
+	zevpn_dp_picture_fini(&picture);
+	now = hosts_now(es_evi, hosts_shut_seen(es_evi, seen ? &closed : NULL));
+	*number = es_evi->hosts.number;
+	return zevpn_hosts_gone_now(es_evi->hosts.state, &now);
+}
+
+/* ---- the turns ---- */
+
+/*
+ * The bridge forgets the MAC at the port, so that the kernel tells of it when the host is
+ * heard again. What zebra has of it ends also where the port has no bridge any more.
+ */
+static void hosts_end_mac(struct zebra_mac *mac, const struct interface *port)
+{
+	zebra_evpn_mac_unlearn(mac, port);
+	zebra_evpn_del_local_mac(mac->zevpn, mac, true);
+}
+
+/* The answer is how many have ended, max at the most */
+static unsigned int hosts_end_some(struct zebra_evpn_es_evi *es_evi, unsigned int max)
+{
+	unsigned int count = 0;
+	struct zebra_mac *mac;
+
+	for (; count < max; count++) {
+		mac = zevpn_hosts_macs_first(&es_evi->hosts.macs);
+		if (!mac)
+			break;
+		hosts_end_mac(mac, es_evi->es->zif->ifp);
+	}
+	return count;
+}
+
+/* The look of the segments whose ES-EVIs have a turn, made once for those that follow */
+struct hosts_look {
+	struct zevpn_dp_view view;
+	struct zevpn_dp_picture picture;
+	const struct zebra_evpn_es *es;
+	struct zebra_tc_vlans closed;
+	bool seen;
+};
+
+static bool hosts_look_at(struct hosts_look *look, const struct zebra_evpn_es_evi *es_evi)
+{
+	const struct zevpn_dp_es *fact;
+
+	if (look->es != es_evi->es) {
+		look->es = es_evi->es;
+		fact = zebra_evpn_mh_dp_es_of(look->view.facts, look->es);
+		look->seen = fact && zevpn_dp_picture_closed(&look->closed, &look->picture, fact);
+	}
+	return hosts_shut_seen(es_evi, look->seen ? &look->closed : NULL);
+}
+
+/* The answer is how many hosts it has ended */
+static unsigned int hosts_turn_of(struct zebra_evpn_es_evi *es_evi, struct hosts_look *look,
+				  unsigned int max)
+{
+	const bool shut = hosts_look_at(look, es_evi);
+	struct zevpn_hosts_now now = hosts_now(es_evi, shut);
+	unsigned int ended = 0;
+
+	hosts_step(es_evi, &now, ZEVPN_HOSTS_TURN);
+	if (es_evi->hosts.state != ZEVPN_HOSTS_WALK)
+		return 0;
+	ended = hosts_end_some(es_evi, max);
+	now = hosts_now(es_evi, shut);
+	if (now.empty)
+		hosts_step(es_evi, &now, ZEVPN_HOSTS_TURN);
+	else
+		hosts_queue(es_evi);
+	return ended;
+}
+
+static void hosts_read_over(void)
+{
+	struct listnode *node, *evi_node;
+	struct zebra_evpn_es_evi *es_evi;
+	struct zebra_evpn_es *es;
+
+	hosts.read = false;
+	for (ALL_LIST_ELEMENTS_RO(zmh_info->local_es_list, node, es))
+		for (ALL_LIST_ELEMENTS_RO(es->es_evi_list, evi_node, es_evi))
+			if (es_evi->hosts.state == ZEVPN_HOSTS_WALK)
+				hosts_queue(es_evi);
+}
+
+static void hosts_turn(struct event *event)
+{
+	unsigned int left = ZEVPN_HOSTS_A_TURN;
+	struct zebra_evpn_es_evi *es_evi;
+	struct hosts_look look = {};
+	size_t waiting;
+	int64_t at;
+
+	if (hosts.read)
+		hosts_read_over();
+	if (!hosts.made)
+		return;
+	waiting = zevpn_hosts_turns_count(&hosts.turns);
+	if (!waiting)
+		return;
+	zebra_evpn_mh_dp_view(&look.view, &at);
+	zevpn_dp_picture_make(&look.picture, &look.view, at);
+	for (; waiting && left; waiting--) {
+		es_evi = zevpn_hosts_turns_pop(&hosts.turns);
+		if (!es_evi)
+			break;
+		es_evi->hosts.in_turns = false;
+		left -= hosts_turn_of(es_evi, &look, left);
+	}
+	zevpn_dp_picture_fini(&look.picture);
+	if (zevpn_hosts_turns_count(&hosts.turns))
+		hosts_ring();
+}
+
+void zevpn_hosts_rows_gone(ifindex_t port, vlanid_t vlan)
+{
+	const struct interface *ifp = if_lookup_by_index_per_ns(zebra_ns_get(), port);
+	const struct zebra_if *zif = ifp ? ifp->info : NULL;
+	const struct zebra_evpn_access_bd *acc_bd;
+	struct zebra_evpn_es_evi *es_evi = NULL;
+	struct zebra_evpn_es *es = zif ? zif->es_info.es : NULL;
+
+	if (!es || !zif->brslave_info.br_if)
+		return;
+	if (vlan) {
+		acc_bd = zebra_evpn_acc_vl_find(vlan, zif->brslave_info.br_if);
+		if (acc_bd && acc_bd->zevpn)
+			es_evi = zebra_evpn_es_evi_find(es, acc_bd->zevpn);
+	} else if (listcount(es->es_evi_list)) {
+		/* a bridge that does not filter is one EVI */
+		es_evi = listgetdata(listhead(es->es_evi_list));
+	}
+	if (es_evi && es_evi->hosts.state == ZEVPN_HOSTS_WALK)
+		hosts_queue(es_evi);
+}
+
+void zevpn_hosts_read(void)
+{
+	hosts.read = true;
+	hosts_ring();
+}
+
+/* ---- the list ---- */
+
+void zevpn_hosts_link(struct zebra_mac *mac)
+{
+	struct zebra_evpn_es_evi *es_evi = NULL;
+
+	if (!mac->es && !mac->host_of)
+		return;
+	if (mac->es && zevpn_mac_is_here(&mac->own))
+		es_evi = zebra_evpn_es_evi_find(mac->es, mac->zevpn);
+	if (es_evi == mac->host_of)
+		return;
+	if (mac->host_of)
+		zevpn_hosts_macs_del(&mac->host_of->hosts.macs, mac);
+	mac->host_of = es_evi;
+	if (es_evi)
+		zevpn_hosts_macs_add_tail(&es_evi->hosts.macs, mac);
+}
+
+void zevpn_hosts_begin(struct zebra_evpn_es_evi *es_evi)
+{
+	struct listnode *node;
+	struct zebra_mac *mac;
+
+	zevpn_hosts_macs_init(&es_evi->hosts.macs);
+	/* a peer can have said some of them before the VLAN was here */
+	for (ALL_LIST_ELEMENTS_RO(es_evi->es->mac_list, node, mac))
+		if (mac->zevpn == es_evi->zevpn)
+			zevpn_hosts_link(mac);
+}
+
+void zevpn_hosts_end(struct zebra_evpn_es_evi *es_evi)
+{
+	struct zevpn_hosts *h = &es_evi->hosts;
+	struct zebra_mac *mac;
+
+	/*
+	 * The port loses the VLAN, or the bridge: at a closed one nobody is left to end the
+	 * hosts later. An all-active one keeps those that a peer has too.
+	 */
+	if (es_evi->es->zif && zebra_evpn_es_dp_closed(es_evi->es))
+		hosts_end_some(es_evi, UINT_MAX);
+	while ((mac = zevpn_hosts_macs_pop(&h->macs)))
+		mac->host_of = NULL;
+	zevpn_hosts_macs_fini(&h->macs);
+	if (h->in_turns)
+		zevpn_hosts_turns_del(&hosts.turns, es_evi);
+	h->in_turns = false;
+}
+
+/* ---- the form of the port ---- */
+
+/*
+ * What the peers of the segment have a part in ends at once and nothing is held for them:
+ * the ordinary end of a peer's route waits minutes for the host to speak, and a host that
+ * nobody has heard here would be announced from a closed port meanwhile. An address that
+ * the host has not said here goes, with bgpd's route of it.
+ */
+static void hosts_peers_end(struct zebra_mac *mac)
+{
+	struct listnode *node, *nnode;
+	struct zebra_neigh *n;
+
+	for (ALL_LIST_ELEMENTS(mac->neigh_list, node, nnode, n)) {
+		if (!CHECK_FLAG(n->flags, ZEBRA_NEIGH_LOCAL))
+			continue;
+		/* the end of a peer's route in front of this can have taken its mark already */
+		if (!CHECK_FLAG(n->flags, ZEBRA_NEIGH_LOCAL_INACTIVE)) {
+			zebra_evpn_neigh_clear_sync_info(n);
+			continue;
+		}
+		if (zebra_evpn_neigh_is_ready_for_bgp(n))
+			zebra_evpn_neigh_send_del_to_client(n, n->state, false);
+		zebra_evpn_neigh_clear_sync_info(n);
+		zebra_evpn_neigh_del(mac->zevpn, n);
+	}
+	zebra_evpn_mac_peers_end(mac);
+}
+
+void zevpn_hosts_form_changed(struct zebra_evpn_es *es)
+{
+	const bool closed = zebra_evpn_es_dp_closed(es);
+	struct zebra_mac **macs = NULL, **i, *mac;
+	struct listnode *node;
+
+	if (es->hosts_closed == closed)
+		return;
+	es->hosts_closed = closed;
+	/* each VLAN has made its step: no turn ends what comes here, and no look of before counts */
+	zebra_evpn_rcv_segment_changed(es);
+	if (!closed)
+		return;
+	for (ALL_LIST_ELEMENTS_RO(es->mac_list, node, mac))
+		if (zevpn_mac_is_here(&mac->own))
+			*darr_append(macs) = mac;
+	darr_foreach_p (macs, i)
+		hosts_peers_end(*i);
+	darr_free(macs);
+}
+
+/* ---- the rows of the bridge ---- */
+
+bool zevpn_hosts_refuses(const struct zfdb_br_about *about, struct interface *port)
+{
+	struct zebra_evpn_es *es = ((const struct zebra_if *)port->info)->es_info.es;
+	enum zevpn_hosts_place place = ZEVPN_HOSTS_NOT_HERE;
+	struct zebra_mac *mac = about->zmac;
+	struct zebra_evpn_es_evi *es_evi;
+	struct zevpn_hosts_gate gate;
+	struct zevpn_hosts_now now;
+
+	if (!es || !zebra_evpn_es_dp_closed(es))
+		return false;
+	es_evi = zebra_evpn_es_evi_find(es, about->zevpn);
+	if (es_evi)
+		now = hosts_now(es_evi, false);
+	if (mac && zevpn_mac_is_here(&mac->own))
+		place = mac->es == es ? ZEVPN_HOSTS_THIS_PORT : ZEVPN_HOSTS_OTHER_PORT;
+	gate = zevpn_hosts_gate(es_evi ? es_evi->hosts.state : ZEVPN_HOSTS_SHUT,
+				es_evi ? &now : NULL, true, place);
+	if (gate.take)
+		return false;
+	if (es_evi)
+		es_evi->hosts.refused++;
+	if (IS_ZEBRA_DEBUG_EVPN_MH_MAC)
+		zlog_debug("es %s vni %u: MAC %pEA on %s is no host, the VLAN is closed there",
+			   es->esi_str, about->zevpn->vni, &about->mac, port->name);
+	if (gate.ends)
+		zebra_evpn_del_local_mac(about->zevpn, mac, true);
+	if (gate.unlearn)
+		zfdb_br_kick(about->br_if, about->vlan, &about->mac, port, false);
+	return true;
+}
+
+/* What a VLAN that is closed waits for until its hosts are gone, NULL: for nothing */
+static const char *hosts_waits_for(const struct zebra_evpn_es_evi *es_evi,
+				   const struct zevpn_hosts_now *now)
+{
+	switch (es_evi->hosts.state) {
+	case ZEVPN_HOSTS_OPEN:
+	case ZEVPN_HOSTS_DONE:
+		return NULL;
+	case ZEVPN_HOSTS_SHUT:
+		return "look";
+	case ZEVPN_HOSTS_SEEN:
+	case ZEVPN_HOSTS_WALK:
+		break;
+	}
+	if (!now->empty)
+		return "hosts";
+	if (now->rows)
+		return "rows";
+	return now->read ? "look" : "read";
+}
+
+void zevpn_hosts_show(struct vty *vty, const struct zebra_evpn_es_evi *es_evi,
+		      struct json_object *json)
+{
+	const struct zevpn_hosts *h = &es_evi->hosts;
+	unsigned int rows;
+	struct zevpn_hosts_now now;
+	json_object *json_hosts;
+	const char *waits;
+
+	if (!es_evi->es->zif)
+		return;
+	now = hosts_now(es_evi, false);
+	waits = hosts_waits_for(es_evi, &now);
+	rows = zfdb_br_owed(es_evi->es->zif->ifp, zebra_evpn_fdb_vid(es_evi->zevpn));
+	if (!json) {
+		vty_out(vty, " Hosts: %s, %zu there, %u rows to go, %" PRIu64 " rows refused",
+			zevpn_hosts_state_name(h->state), zevpn_hosts_macs_count(&h->macs), rows,
+			h->refused);
+		if (waits)
+			vty_out(vty, ", waits for: %s", waits);
+		vty_out(vty, "\n");
+		return;
+	}
+	json_hosts = json_object_new_object();
+	json_object_string_add(json_hosts, "state", zevpn_hosts_state_name(h->state));
+	json_object_int_add(json_hosts, "count", zevpn_hosts_macs_count(&h->macs));
+	json_object_int_add(json_hosts, "rowsToGo", rows);
+	json_object_int_add(json_hosts, "rowsRefused", h->refused);
+	if (waits)
+		json_object_string_add(json_hosts, "waitsFor", waits);
+	json_object_object_add(json, "hosts", json_hosts);
+}
+
+void zevpn_hosts_terminate(void)
+{
+	struct zebra_evpn_es_evi *es_evi;
+
+	event_cancel(&hosts.t_turn);
+	if (!hosts.made)
+		return;
+	while ((es_evi = zevpn_hosts_turns_pop(&hosts.turns)))
+		es_evi->hosts.in_turns = false;
+	zevpn_hosts_turns_fini(&hosts.turns);
+	hosts.made = false;
+}

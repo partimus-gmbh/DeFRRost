@@ -502,6 +502,8 @@ static void answer(void)
 
 static const struct ethaddr addr = { { 0x00, 0x00, 0x5e, 0x00, 0x53, 0x01 } };
 
+static void result(const char *name, bool ok);
+
 static void check(const char *name, const char *want_ops, const char *want_row,
 		  const char *want_object)
 {
@@ -817,6 +819,143 @@ static void static_by_a_peer(void)
 	check("the segment has a port that is up", "dev group, br net", "group", "settled");
 	zebra_evpn_del_local_mac(evpn, mac(), true);
 	check("the segment is empty", "br none, dev none", "none", "none");
+}
+
+/* ---- the form of the segment's port ---- */
+
+/* what a peer of the segment has: a route of the MAC, or one with an address of it */
+#define PEER_MAC	   0x1
+#define PEER_MAC_PROXY	   0x2
+#define PEER_ADDRESS	   0x4
+#define PEER_ADDRESS_PROXY 0x8
+
+static void peer_route(const struct ipaddr *ip, bool proxy, bool there)
+{
+	const uint8_t flags = ZEBRA_MACIP_TYPE_SYNC_PATH |
+			      (proxy ? ZEBRA_MACIP_TYPE_PROXY_ADVERT : 0);
+	const struct ipaddr none = {}, peer = vtep(7);
+
+	if (there)
+		zebra_evpn_rcv_remote_add(evpn, &addr, ip, flags, 0, 5, &none, &own, &peer, 1);
+	else
+		zebra_evpn_rcv_remote_del(evpn, &addr, ip, &none, 1);
+}
+
+static void peer_routes(unsigned int peer, bool there)
+{
+	const struct ipaddr ip = host(1);
+
+	if (peer & (PEER_MAC | PEER_MAC_PROXY))
+		peer_route(NULL, peer & PEER_MAC_PROXY, there);
+	if (peer & (PEER_ADDRESS | PEER_ADDRESS_PROXY))
+		peer_route(&ip, peer & PEER_ADDRESS_PROXY, there);
+}
+
+/* The peers of the segment have the part in the MAC that their routes say */
+static bool peers_part(unsigned int peer)
+{
+	const struct zebra_neigh *n = neighbor(1);
+	const bool address = peer & (PEER_ADDRESS | PEER_ADDRESS_PROXY);
+
+	return mac() && mac()->es && mac()->own.peer_active == !!(peer & PEER_MAC) &&
+	       mac()->own.peer_proxy == !!(peer & PEER_MAC_PROXY) &&
+	       mac()->sync_neigh_cnt == address && !!n == address &&
+	       (!n ||
+		(!!CHECK_FLAG(n->flags, ZEBRA_NEIGH_ES_PEER_ACTIVE) == !!(peer & PEER_ADDRESS) &&
+		 !!CHECK_FLAG(n->flags, ZEBRA_NEIGH_ES_PEER_PROXY) ==
+			 !!(peer & PEER_ADDRESS_PROXY)));
+}
+
+/* A host that was heard here, static or not, has the MAC as it was, and nobody else has a part */
+static bool own_part_alone(bool heard, bool is_static)
+{
+	if (neighbor(1))
+		return false;
+	if (!heard)
+		return !mac();
+	return mac() && mac()->es && mac()->own.host == ZEVPN_MAC_HOST_HEARD &&
+	       mac()->own.host_static == is_static && !zebra_evpn_mac_is_static(mac()) &&
+	       !event_is_scheduled(mac()->hold_timer);
+}
+
+static void form_is(struct zebra_evpn_es *es, bool closed)
+{
+	es->port_lock.locked = closed;
+	zevpn_hosts_form_changed(es);
+	work();
+}
+
+/* held: the peer's routes have gone in front of the change, and the hold runs */
+static bool form_there_and_back(struct zebra_evpn_es *es, unsigned int peer, bool heard,
+				bool is_static, bool held)
+{
+	const char *bad = NULL;
+
+	if (heard)
+		zebra_evpn_add_update_local_mac(evpn, bond, &addr, 10, is_static, false, false,
+						mac());
+	peer_routes(peer, true);
+	if (peer && (!peers_part(peer) || (mac()->own.host == ZEVPN_MAC_HOST_HEARD) != heard))
+		bad = "before the change";
+	if (held)
+		peer_routes(peer, false);
+	form_is(es, true);
+	if (!bad && !own_part_alone(heard, is_static))
+		bad = "closed";
+	/* one that comes to a closed form is kept and has no part */
+	if (!held) {
+		peer_routes(peer, true);
+		if (!bad && !own_part_alone(heard, is_static))
+			bad = "a route comes to the closed form";
+	}
+	form_is(es, false);
+	if (!peer || held) {
+		if (!bad && !own_part_alone(heard, is_static))
+			bad = "open again, without a route";
+	} else if (!bad &&
+		   (!peers_part(peer) || (mac()->own.host == ZEVPN_MAC_HOST_HEARD) != heard ||
+		    mac()->own.host_static != is_static)) {
+		bad = "open again";
+	}
+	/* nothing is left for the next one */
+	form_is(es, true);
+	peer_routes(peer, false);
+	if (mac())
+		zebra_evpn_del_local_mac(evpn, mac(), true);
+	form_is(es, false);
+	if (!bad && (mac() || neighbor(1)))
+		bad = "the end";
+	if (bad)
+		printf("  peer 0x%x, host %s%s%s: %s, %s\n", peer, heard ? "heard" : "not here",
+		       is_static ? ", static" : "", held ? ", held" : "", bad,
+		       neighbor(1) ? "with an address" : "");
+	return !bad;
+}
+
+static void form_of_the_port(void)
+{
+	struct zebra_evpn_es *es = ((struct zebra_if *)bond->info)->es_info.es;
+	const uint32_t flags = es->flags;
+	bool ok = true;
+
+	port_in(bond);
+	zebra_evpn_vl_mbr_ref(10, bond->info);
+	SET_FLAG(es->flags, ZEBRA_EVPNES_READY_FOR_BGP);
+	for (unsigned int peer = 0; peer < 16; peer++) {
+		if ((peer & 3) == 3 || (peer & 12) == 12)
+			continue;
+		for (unsigned int i = 0; i < 6; i++)
+			if (i % 3 != 2)
+				ok = form_there_and_back(es, peer, i % 3, false, i / 3) && ok;
+			else
+				ok = form_there_and_back(es, peer, true, true, i / 3) && ok;
+	}
+	es->flags = flags;
+	zebra_evpn_vl_mbr_deref(10, bond->info);
+	zebra_l2_port_bridge_set(bond->info, NULL);
+	result(filters ? "a bridge that filters, the form of the port changes and back, with each host and each part of a peer"
+		       : "the form of the port changes and back, with each host and each part of a peer",
+	       ok);
 }
 
 /* The MAC stays for a neighbor when its route goes */
@@ -1696,7 +1835,7 @@ static void br_segment(void)
 		 "bond1 static inactive", "settled");
 
 	route(7, 0, zero_esi);
-	check_br("a route takes it to a VTEP", "dev .7, br net", "remote", "settled");
+	check_br("a route takes it to a VTEP", "dev .7, br net not on bond1", "remote", "settled");
 	peer_has_mac(0);
 	check_br("and back to the segment", "br access bond1 inactive, dev none",
 		 "bond1 static inactive", "settled");
@@ -2924,7 +3063,7 @@ static void br_says(void)
 	route(7, 0, zero_esi);
 	row_told(bond, "static");
 	check_br("a route moves a MAC whose static row is on its way",
-		 "br access bond1, dev .7, br net", "remote", "settled");
+		 "br access bond1, dev .7, br net not on bond1", "remote", "settled");
 	br_ends();
 
 	/* the peer of the segment goes, then another one's route takes the MAC away */
@@ -2944,8 +3083,8 @@ static void br_says(void)
 	ops[0] = '\0';
 	route(7, 0, zero_esi);
 	row_told(bond, "watched");
-	check_br("a route moves it, then zebra's own write is told", "dev .7, br net", "remote",
-		 "settled");
+	check_br("a route moves it, then zebra's own write is told", "dev .7, br net not on bond1",
+		 "remote", "settled");
 	br_ends();
 
 	row_told(access_port, "learned");
@@ -4319,6 +4458,7 @@ static void tables(void)
 	frozen();
 	own_segment();
 	static_by_a_peer();
+	form_of_the_port();
 	kept_by_a_neighbor();
 	one_change();
 	default_gateway();

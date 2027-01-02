@@ -120,6 +120,8 @@ extern void zfdb_br_kick_mac(const struct zevpn_binding *binding, const struct e
 /* The same for each row zebra has written in the VLAN, or in the bridge */
 extern void zfdb_br_kick_vlan_rows(const struct interface *br_if, vlanid_t vlan);
 extern void zfdb_br_kick_bridge(const struct interface *br_if);
+/* The rows of the VLAN that have to go from the port, by such kicks, and may still be there */
+extern unsigned int zfdb_br_owed(const struct interface *port, vlanid_t vlan);
 struct dplane_fdb_row;
 /* The bridge that a row names. NULL: it names none, or zebra has not got it */
 extern struct interface *zfdb_row_bridge(const struct dplane_fdb_row *row);

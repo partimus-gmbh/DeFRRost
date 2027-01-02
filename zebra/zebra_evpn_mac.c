@@ -322,6 +322,7 @@ static void zebra_evpn_mac_owners_set(struct zebra_mac *mac, const struct zevpn_
 		     mac->own.route_gateway != own->route_gateway;
 
 	mac->own = *own;
+	zevpn_hosts_link(mac);
 	if (marks)
 		zebra_evpn_neigh_of_mac_changed(mac);
 
@@ -337,6 +338,9 @@ static void zebra_evpn_mac_owners_set(struct zebra_mac *mac, const struct zevpn_
  */
 void zebra_evpn_mac_seq_set(struct zebra_mac *mac, uint32_t seq)
 {
+	/* the MAC's own word says it, by all the routes: to the same segment it is no move */
+	if (mac->own.remote != ZEVPN_MAC_REMOTE_NONE && mac->es && zebra_evpn_es_dp_closed(mac->es))
+		return;
 	mac->own.seq = seq;
 }
 
@@ -1938,8 +1942,12 @@ int zebra_evpn_mac_remote_macip_add(struct zebra_evpn *zevpn, const struct ethad
 			.is_static = zebra_evpn_rcv_flags_static(zevpn, flags),
 			.sticky = sticky,
 			.from_gateway = remote_gw,
+			.gives_way = mac && mac->es &&
+				     zevpn_hosts_stays(zebra_evpn_es_dp_closed(mac->es),
+						       !memcmp(old_esi, esi, sizeof(esi_t)), false),
 			.seq = seq,
 		};
+		const struct interface *left = NULL;
 		struct zevpn_mac_owners own;
 		struct zevpn_mac_word was;
 		uint32_t todo;
@@ -1995,9 +2003,14 @@ int zebra_evpn_mac_remote_macip_add(struct zebra_evpn *zevpn, const struct ethad
 			}
 		}
 
+		/* the port may be closed, or its group empty: no row leads there any more */
+		if (CHECK_FLAG(todo, ZEVPN_MAC_MOVED_AWAY) && mac->es && mac->es->zif)
+			left = mac->es->zif->ifp;
 		zebra_evpn_es_mac_ref(mac, esi);
 		zebra_evpn_mac_clear_fwd_info(mac);
 		zebra_evpn_mac_owners_set(mac, &own, todo);
+		if (left)
+			zfdb_br_kick_mac(zevpn->binding, macaddr, left, true);
 		/* bgpd also has a MAC that was here by a peer's word alone */
 		zebra_evpn_mac_tell(mac, &was, false);
 		mac->fwd_info.r_vtep_ip = *vtep_ip;
@@ -2034,6 +2047,7 @@ int zebra_evpn_add_update_local_mac(struct zebra_evpn *zevpn, struct interface *
 	struct ipaddr vtep_ip = { .ipa_type = IPADDR_NONE };
 	struct interface *old_ifp = NULL;
 	char mac_buf[MAC_BUF_SIZE];
+	const struct zebra_evpn_es *es = zebra_evpn_port_es(ifp);
 	struct zevpn_mac_owners own;
 	struct zevpn_mac_word was;
 	bool is_dup_detect = false;
@@ -2063,7 +2077,11 @@ int zebra_evpn_add_update_local_mac(struct zebra_evpn *zevpn, struct interface *
 	if (was_remote)
 		vtep_ip = mac->fwd_info.r_vtep_ip;
 
-	speaks.elsewhere = was_here && mac->es != zebra_evpn_port_es(ifp);
+	speaks.elsewhere = was_here && mac->es != es;
+	if (es && zebra_evpn_es_dp_closed(es) && (!was_here || speaks.elsewhere)) {
+		speaks.counted = true;
+		speaks.seq = zebra_evpn_rcv_mac_seq(zevpn, macaddr, &es->esi);
+	}
 	todo = zebra_evpn_mac_step(mac, &own, &speaks);
 	if (CHECK_FLAG(todo, ZEVPN_MAC_REFUSED)) {
 		/* a peer has it as a static MAC, this is an operator error */
@@ -2116,6 +2134,26 @@ int zebra_evpn_add_update_local_mac(struct zebra_evpn *zevpn, struct interface *
 		zebra_evpn_process_neigh_on_local_mac_change(zevpn, mac, 0, es_change);
 
 	return 0;
+}
+
+void zebra_evpn_mac_peers_end(struct zebra_mac *mac)
+{
+	struct zevpn_mac_owners own = mac->own;
+	const struct zevpn_mac_word was = zebra_evpn_mac_word(mac);
+	uint32_t todo;
+
+	/* it was a peer's alone, or its port was away */
+	if (own.host == ZEVPN_MAC_HOST_SILENT) {
+		zebra_evpn_del_local_mac(mac->zevpn, mac, true);
+		return;
+	}
+	todo = zebra_evpn_mac_step(mac, &own,
+				   &(struct zevpn_mac_event){ .type = ZEVPN_MAC_PEERS_END });
+	if (!zevpn_mac_owners_differ(&own, &mac->own))
+		return;
+	zebra_evpn_mac_owners_set(mac, &own, todo);
+	zebra_evpn_mac_fwd_changed(mac);
+	zebra_evpn_mac_tell(mac, &was, false);
 }
 
 int zebra_evpn_del_local_mac(struct zebra_evpn *zevpn, struct zebra_mac *mac,

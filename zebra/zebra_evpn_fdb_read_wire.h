@@ -34,6 +34,9 @@ extern bool zfdb_read_open(const struct interface *br_if);
 /* A read of the forwarding table ended, behind its rows. One of another kind is passed over */
 extern void zfdb_read_ended(const struct zebra_dplane_ctx *ctx);
 
+/* A read of all bridges was given up: each is open until it was read, which is tried again */
+extern void zfdb_read_all_failed(void);
+
 /* How many asked and how many reads that took, "hostReads" */
 extern void zfdb_read_show(struct vty *vty, struct json_object *json);
 
