@@ -678,6 +678,14 @@ void sharp_zebra_nexthop_watch(struct prefix *p, vrf_id_t vrf_id, bool import, b
 	if (!watch)
 		command = ZEBRA_NEXTHOP_UNREGISTER;
 
+	/*
+	 * A watch replaces the one of the other kind: to zebra a connected and a
+	 * plain one are two registrations of the prefix.
+	 */
+	if (watch && zclient_send_rnh(g_zclient, ZEBRA_NEXTHOP_UNREGISTER, p, safi, !connected,
+				      false, vrf_id) == ZCLIENT_SEND_FAILURE)
+		zlog_warn("%s: Failure to send nexthop to zebra", __func__);
+
 	if (zclient_send_rnh(g_zclient, command, p, safi, connected, false, vrf_id) ==
 	    ZCLIENT_SEND_FAILURE)
 		zlog_warn("%s: Failure to send nexthop to zebra", __func__);

@@ -5231,23 +5231,26 @@ void bgp_vpn_leak_unimport(struct bgp *from_bgp)
 	vpn_leak_hold_release();
 }
 
-/* The nexthops values are compared to
- * find in the tree the appropriate cache entry
- */
+/* The keys are compared to find in the tree the appropriate cache entry */
 int bgp_mplsvpn_nh_label_bind_cmp(
 	const struct bgp_mplsvpn_nh_label_bind_cache *a,
 	const struct bgp_mplsvpn_nh_label_bind_cache *b)
 {
 	int ret;
 
-	ret = prefix_cmp(&a->nexthop, &b->nexthop);
+	ret = prefix_cmp(&a->key.nexthop, &b->key.nexthop);
 	if (ret)
 		return ret;
-	if (a->orig_label > b->orig_label)
-		return 1;
-	if (a->orig_label < b->orig_label)
-		return -1;
-	return 0;
+	ret = numcmp(a->key.orig_label, b->key.orig_label);
+	if (ret)
+		return ret;
+	ret = numcmp(a->key.srte_color, b->key.srte_color);
+	if (ret)
+		return ret;
+	ret = numcmp(a->key.ifindex, b->key.ifindex);
+	if (ret)
+		return ret;
+	return numcmp(a->key.connected, b->key.connected);
 }
 
 /* The swap of in_label to bmnc's label and next hop; true when it went out. */
@@ -5268,8 +5271,8 @@ bgp_mplsvpn_nh_label_bind_send_nexthop_label(struct bgp_mplsvpn_nh_label_bind_ca
 	nh = bmnc->nh;
 	switch (nh->type) {
 	case NEXTHOP_TYPE_IFINDEX:
-		p = &bmnc->nexthop;
-		label[num_labels] = bmnc->orig_label;
+		p = &bmnc->key.nexthop;
+		label[num_labels] = bmnc->key.orig_label;
 		num_labels += 1;
 		ifindex = nh->ifindex;
 		vrf_id = nh->vrf_id;
@@ -5295,9 +5298,8 @@ bgp_mplsvpn_nh_label_bind_send_nexthop_label(struct bgp_mplsvpn_nh_label_bind_ca
 				 */
 				flog_err(EC_BGP_LABEL,
 					 "%s [Error] BGP label %u->%u to %pFX, forged label stack too big: %u. Abort LSP installation",
-					 bmnc->bgp_vpn->name_pretty,
-					 bmnc->new_label, bmnc->orig_label,
-					 &bmnc->nexthop,
+					 bmnc->bgp_vpn->name_pretty, bmnc->new_label,
+					 bmnc->key.orig_label, &bmnc->key.nexthop,
 					 nh->nh_label->num_labels + 1);
 				return false;
 			}
@@ -5306,7 +5308,7 @@ bgp_mplsvpn_nh_label_bind_send_nexthop_label(struct bgp_mplsvpn_nh_label_bind_ca
 				label[num_labels + i] = nh->nh_label->label[i];
 			num_labels = lsp_num_labels;
 		}
-		label[num_labels] = bmnc->orig_label;
+		label[num_labels] = bmnc->key.orig_label;
 		num_labels += 1;
 		if (nh->type == NEXTHOP_TYPE_IPV4_IFINDEX ||
 		    nh->type == NEXTHOP_TYPE_IPV6_IFINDEX) {
@@ -5374,7 +5376,7 @@ void bgp_mplsvpn_nh_label_bind_free(
 
 struct bgp_mplsvpn_nh_label_bind_cache *
 bgp_mplsvpn_nh_label_bind_new(struct bgp_mplsvpn_nh_label_bind_cache_head *tree,
-			      struct prefix *p, mpls_label_t orig_label)
+			      const struct bgp_mplsvpn_nh_label_bind_key *key)
 {
 	struct bgp_mplsvpn_nh_label_bind_cache *bmnc;
 
@@ -5382,8 +5384,7 @@ bgp_mplsvpn_nh_label_bind_new(struct bgp_mplsvpn_nh_label_bind_cache_head *tree,
 		       sizeof(struct bgp_mplsvpn_nh_label_bind_cache));
 	bmnc->new_label = MPLS_INVALID_LABEL;
 	bmnc->zebra_label = MPLS_INVALID_LABEL;
-	prefix_copy(&bmnc->nexthop, p);
-	bmnc->orig_label = orig_label;
+	bmnc->key = *key;
 
 	LIST_INIT(&(bmnc->paths));
 	bgp_mplsvpn_nh_label_bind_cache_add(tree, bmnc);
@@ -5391,16 +5392,15 @@ bgp_mplsvpn_nh_label_bind_new(struct bgp_mplsvpn_nh_label_bind_cache_head *tree,
 	return bmnc;
 }
 
-struct bgp_mplsvpn_nh_label_bind_cache *bgp_mplsvpn_nh_label_bind_find(
-	struct bgp_mplsvpn_nh_label_bind_cache_head *tree, struct prefix *p,
-	mpls_label_t orig_label)
+struct bgp_mplsvpn_nh_label_bind_cache *
+bgp_mplsvpn_nh_label_bind_find(struct bgp_mplsvpn_nh_label_bind_cache_head *tree,
+			       const struct bgp_mplsvpn_nh_label_bind_key *key)
 {
-	struct bgp_mplsvpn_nh_label_bind_cache bmnc = {0};
+	struct bgp_mplsvpn_nh_label_bind_cache bmnc = {};
 
 	if (!tree)
 		return NULL;
-	prefix_copy(&bmnc.nexthop, p);
-	bmnc.orig_label = orig_label;
+	bmnc.key = *key;
 
 	return bgp_mplsvpn_nh_label_bind_cache_find(tree, &bmnc);
 }
@@ -5455,9 +5455,8 @@ static int bgp_mplsvpn_nh_label_bind_get_local_label_cb(mpls_label_t label,
 	struct bgp_path_info *pi;
 
 	if (BGP_DEBUG(labelpool, LABELPOOL))
-		zlog_debug("%s: label=%u, allocated=%d, nexthop=%pFX, label %u",
-			   __func__, label, allocated, &bmnc->nexthop,
-			   bmnc->orig_label);
+		zlog_debug("%s: label=%u, allocated=%d, nexthop=%pFX, label %u", __func__, label,
+			   allocated, &bmnc->key.nexthop, bmnc->key.orig_label);
 	if (allocated)
 		/* update the entry with the new label */
 		bmnc->new_label = label;
@@ -5478,7 +5477,7 @@ static int bgp_mplsvpn_nh_label_bind_get_local_label_cb(mpls_label_t label,
 	bmnc->allocation_in_progress = false;
 
 	/*
-	 * The LSP : <local_label -> bmnc->orig_label, via bmnc->prefix,
+	 * The LSP : <local_label -> bmnc->key.orig_label, via bmnc->key.nexthop,
 	 * interface bnc->nexthop->ifindex
 	 */
 	bgp_mplsvpn_nh_label_bind_install(bmnc);
@@ -5537,17 +5536,21 @@ void bgp_mplsvpn_nh_label_bind_register_local_label(struct bgp *bgp,
 {
 	struct bgp_mplsvpn_nh_label_bind_cache *bmnc;
 	struct bgp_mplsvpn_nh_label_bind_cache_head *tree;
-	mpls_label_t label;
-
-	label = BGP_PATH_INFO_NUM_LABELS(pi)
-			? decode_label(&pi->extra->labels->label[0])
-			: MPLS_INVALID_LABEL;
+	const struct bgp_nexthop_cache *bnc = pi->nexthop;
+	struct bgp_mplsvpn_nh_label_bind_key key = {
+		.nexthop = bnc->prefix,
+		.srte_color = bnc->srte_color,
+		.ifindex = bnc->ifindex_ipv6_ll,
+		.connected = CHECK_FLAG(bnc->flags, BGP_NEXTHOP_CONNECTED),
+		.orig_label = BGP_PATH_INFO_NUM_LABELS(pi)
+				      ? decode_label(&pi->extra->labels->label[0])
+				      : MPLS_INVALID_LABEL,
+	};
 
 	tree = &bgp->mplsvpn_nh_label_bind;
-	bmnc = bgp_mplsvpn_nh_label_bind_find(tree, &pi->nexthop->prefix, label);
+	bmnc = bgp_mplsvpn_nh_label_bind_find(tree, &key);
 	if (!bmnc) {
-		bmnc = bgp_mplsvpn_nh_label_bind_new(tree, &pi->nexthop->prefix,
-						     label);
+		bmnc = bgp_mplsvpn_nh_label_bind_new(tree, &key);
 		bmnc->bgp_vpn = bgp;
 		bmnc->allocation_in_progress = true;
 		bgp_lp_get(LP_TYPE_BGP_L3VPN_BIND, bmnc,
@@ -5559,7 +5562,7 @@ void bgp_mplsvpn_nh_label_bind_register_local_label(struct bgp *bgp,
 	 * on its entry may resolve its next hop through another gateway now,
 	 * and zebra swaps to it there
 	 */
-	bgp_mplsvpn_label_resolution_update(&bmnc->nh, &bmnc->zebra_label, pi->nexthop->nexthop,
+	bgp_mplsvpn_label_resolution_update(&bmnc->nh, &bmnc->zebra_label, bnc->nexthop,
 					    bgp_mplsvpn_nh_label_bind_replace, bmnc);
 
 	if (pi->mplsvpn.bmnc.nh_label_bind_cache == bmnc)
@@ -5626,12 +5629,18 @@ static void show_bgp_mplsvpn_nh_label_bind_internal(struct vty *vty,
 
 	tree = &bgp->mplsvpn_nh_label_bind;
 	frr_each (bgp_mplsvpn_nh_label_bind_cache, tree, iter) {
-		if (iter->nexthop.family == AF_INET)
-			vty_out(vty, " %pI4", &iter->nexthop.u.prefix4);
+		if (iter->key.nexthop.family == AF_INET)
+			vty_out(vty, " %pI4", &iter->key.nexthop.u.prefix4);
 		else
-			vty_out(vty, " %pI6", &iter->nexthop.u.prefix6);
-		vty_out(vty, ", label %u, local label %u #paths %u\n",
-			iter->orig_label, iter->new_label, iter->path_count);
+			vty_out(vty, " %pI6", &iter->key.nexthop.u.prefix6);
+		vty_out(vty, ", label %u", iter->key.orig_label);
+		if (iter->key.srte_color)
+			vty_out(vty, ", color %u", iter->key.srte_color);
+		if (iter->key.ifindex != IFINDEX_INTERNAL)
+			vty_out(vty, ", on %s", ifindex2ifname(iter->key.ifindex, bgp->vrf_id));
+		if (iter->key.connected)
+			vty_out(vty, ", connected");
+		vty_out(vty, ", local label %u #paths %u\n", iter->new_label, iter->path_count);
 		if (iter->nh)
 			vty_out(vty, "  interface %s\n",
 				ifindex2ifname(iter->nh->ifindex,

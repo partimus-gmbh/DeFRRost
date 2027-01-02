@@ -83,6 +83,13 @@ extern void bgp_nht_assoc_conn(struct bgp *bgp, enum bgp_zebra_assoc_event ev);
 extern uint64_t bgp_nht_registration_id(const struct bgp_nexthop_cache *bnc);
 
 /*
+ * The entry leaves the request it holds, if any: the last entry that leaves
+ * a request takes its registration back. Only the end of the entry calls it,
+ * bnc_free().
+ */
+extern void bgp_nht_entry_release(struct bgp_nexthop_cache *bnc);
+
+/*
  * Add or remove the tracking of the bgp_path_info that
  * uses this nexthop
  */

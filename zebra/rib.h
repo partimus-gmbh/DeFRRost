@@ -36,6 +36,11 @@ PREDECL_RBTREE_UNIQ(rnh_rbtree);
 
 /* Nexthop structure. */
 struct rnh {
+	/*
+	 * CONNECTED and RESOLVE_VIA_DEFAULT are the question the client asks
+	 * and, with the client's session, the registration's identity under its
+	 * prefix: set before it is stored and never changed.
+	 */
 	uint8_t flags;
 
 #define ZEBRA_NHT_CONNECTED 0x1
@@ -58,6 +63,12 @@ struct rnh {
 
 	/* Single client that owns this rnh */
 	struct zserv *client;
+	/* The client's protocol and instance when the rnh was made: its place in the order */
+	uint8_t client_proto;
+	unsigned short client_instance;
+
+	/* The client's last message about the prefix was this rnh's register */
+	bool asked_last;
 
 	/* pseudowires dependent on this nh */
 	struct list *zebra_pseudowire_list;
