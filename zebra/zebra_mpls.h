@@ -19,6 +19,7 @@
 #include "zebra/rib.h"
 #include "zebra/zserv.h"
 #include "zebra/zebra_vrf.h"
+#include "zebra/zebra_fec_label.h"
 #include "hook.h"
 
 #ifdef __cplusplus
@@ -109,8 +110,13 @@ struct zebra_fec {
 	/* FEC (prefix) */
 	struct route_node *rn;
 
-	/* In-label - either statically bound or derived from label block. */
+	/* The in-label the FEC holds, the one its clients are told */
 	mpls_label_t label;
+
+	/* What it holds by: its configured binding, its clients' label */
+	mpls_label_t configured_label;
+	mpls_label_t client_label;
+	struct fec_label_owner owner;
 
 	/* Label index (into global label block), if valid */
 	uint32_t label_index;
@@ -129,20 +135,16 @@ DECLARE_DLIST(nhlfe_list, struct zebra_nhlfe, list);
 /* Function declarations. */
 
 /*
- * Add/update global label block.
+ * Set the global label block. The labels of FECs follow at the next
+ * zebra_mpls_fec_settle().
  */
-int zebra_mpls_label_block_add(struct zebra_vrf *zvrf, uint32_t start_label,
-			       uint32_t end_label);
+void zebra_mpls_label_block_set(struct zebra_vrf *zvrf, uint32_t start_label, uint32_t end_label);
 
 /*
- * Delete global label block.
+ * Apply the changes of FEC bindings and of the global label block since
+ * the last settle, all together.
  */
-int zebra_mpls_label_block_del(struct zebra_vrf *vrf);
-
-/*
- * Display MPLS global label block configuration (VTY command handler).
- */
-int zebra_mpls_write_label_block_config(struct vty *vty, struct zebra_vrf *vrf);
+void zebra_mpls_fec_settle(struct zebra_vrf *zvrf);
 
 /*
  * Install dynamic LSP entry.
@@ -197,41 +199,16 @@ int zebra_mpls_fec_unregister(struct zebra_vrf *zvrf, struct prefix *p,
 			      struct zserv *client);
 
 /*
- * Return FEC (if any) to which this label is bound.
- * Note: Only works for per-prefix binding and when the label is not
- * implicit-null.
- * TODO: Currently walks entire table, can optimize later with another
- * hash..
- */
-struct zebra_fec *zebra_mpls_fec_for_label(struct zebra_vrf *zvrf,
-					   struct prefix *p, mpls_label_t label);
-
-/*
- * Inform if specified label is currently bound to a FEC or not.
- */
-int zebra_mpls_label_already_bound(struct zebra_vrf *zvrf, struct prefix *p,
-				   mpls_label_t label);
-
-/*
- * Add static FEC to label binding. If there are clients registered for this
- * FEC, notify them. If there are labeled routes for this FEC, install the
- * label forwarding entry.
+ * The configured binding of a FEC to a label, applied at the next
+ * zebra_mpls_fec_settle().
  */
 int zebra_mpls_static_fec_add(struct zebra_vrf *zvrf, struct prefix *p,
 			      mpls_label_t in_label);
 
 /*
- * Remove static FEC to label binding. If there are no clients registered
- * for this FEC, delete the FEC; else notify clients.
- * Note: Upon delete of static binding, if label index exists for this FEC,
- * client may need to be updated with derived label.
+ * The configured binding of a FEC goes, at the next zebra_mpls_fec_settle().
  */
 int zebra_mpls_static_fec_del(struct zebra_vrf *zvrf, struct prefix *p);
-
-/*
- * Display MPLS FEC to label binding configuration (VTY command handler).
- */
-int zebra_mpls_write_fec_config(struct vty *vty, struct zebra_vrf *zvrf);
 
 /*
  * Display MPLS FEC to label binding (VTY command handler).
@@ -309,19 +286,6 @@ int mpls_lsp_uninstall(struct zebra_vrf *zvrf, enum lsp_types_t type,
 int mpls_lsp_uninstall_all_vrf(struct zebra_vrf *zvrf, enum lsp_types_t type,
 			       mpls_label_t in_label);
 
-#if defined(HAVE_CUMULUS)
-/*
- * Check that the label values used in LSP creation are consistent. The
- * main criteria is that if there is ECMP, the label operation must still
- * be consistent - i.e., all paths either do a swap or do PHP. This is due
- * to current HW restrictions.
- */
-int zebra_mpls_lsp_label_consistent(struct zebra_vrf *zvrf,
-				    mpls_label_t in_label,
-				    mpls_label_t out_label,
-				    enum nexthop_types_t gtype,
-				    union g_addr *gate, ifindex_t ifindex);
-#endif /* HAVE_CUMULUS */
 
 /*
  * Add static LSP entry. This may be the first entry for this incoming label
@@ -376,11 +340,6 @@ void zebra_mpls_print_lsp(struct vty *vty, struct zebra_vrf *zvrf,
  */
 void zebra_mpls_print_lsp_table(struct vty *vty, struct zebra_vrf *zvrf,
 				bool use_json);
-
-/*
- * Display MPLS LSP configuration of all static LSPs (VTY command handler).
- */
-int zebra_mpls_write_lsp_config(struct vty *vty, struct zebra_vrf *zvrf);
 
 /*
  * Called when VRF becomes inactive, cleans up information but keeps

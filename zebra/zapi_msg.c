@@ -3408,18 +3408,18 @@ static void zread_pseudowire(ZAPI_HANDLER_ARGS)
 		zebra_pw_add(zvrf, ifname, protocol, client);
 		break;
 	case ZEBRA_PW_DELETE:
-		if (!pw) {
+		if (!pw || pw->client != client) {
 			flog_warn(EC_ZEBRA_PSEUDOWIRE_NONEXISTENT,
 				  "%s: pseudowire %s not found [%s]", __func__,
 				  ifname, zserv_command_string(hdr->command));
 			return;
 		}
 
-		zebra_pw_del(zvrf, pw);
+		zebra_pw_client_del(zvrf, pw);
 		break;
 	case ZEBRA_PW_SET:
 	case ZEBRA_PW_UNSET:
-		if (!pw) {
+		if (!pw || pw->client != client) {
 			flog_warn(EC_ZEBRA_PSEUDOWIRE_NONEXISTENT,
 				  "%s: pseudowire %s not found [%s]", __func__,
 				  ifname, zserv_command_string(hdr->command));

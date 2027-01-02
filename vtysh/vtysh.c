@@ -2522,7 +2522,7 @@ DEFUNSH(VTYSH_INTERFACE, vtysh_interface, vtysh_interface_cmd,
 	return CMD_SUCCESS;
 }
 
-DEFUNSH(VTYSH_ZEBRA, vtysh_pseudowire, vtysh_pseudowire_cmd,
+DEFUNSH(VTYSH_MGMTD, vtysh_pseudowire, vtysh_pseudowire_cmd,
 	"pseudowire IFNAME",
 	"Static pseudowire configuration\n"
 	"Pseudowire name\n")
@@ -2593,13 +2593,13 @@ DEFUNSH(VTYSH_INTERFACE, vtysh_quit_interface, vtysh_quit_interface_cmd, "quit",
 	return vtysh_exit_interface(self, vty, argc, argv);
 }
 
-DEFUNSH(VTYSH_ZEBRA, vtysh_exit_pseudowire, vtysh_exit_pseudowire_cmd, "exit",
+DEFUNSH(VTYSH_MGMTD, vtysh_exit_pseudowire, vtysh_exit_pseudowire_cmd, "exit",
 	"Exit current mode and down to previous mode\n")
 {
 	return vtysh_exit(vty);
 }
 
-DEFUNSH(VTYSH_ZEBRA, vtysh_quit_pseudowire, vtysh_quit_pseudowire_cmd, "quit",
+DEFUNSH(VTYSH_MGMTD, vtysh_quit_pseudowire, vtysh_quit_pseudowire_cmd, "quit",
 	"Exit current mode and down to previous mode\n")
 {
 	return vtysh_exit_pseudowire(self, vty, argc, argv);
