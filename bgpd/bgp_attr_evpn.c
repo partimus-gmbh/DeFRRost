@@ -54,32 +54,6 @@ void bgp_add_routermac_ecom(struct attr *attr, struct ethaddr *routermac)
 	ecommunity_str(ecomm);
 }
 
-/* converts to an esi
- * returns 1 on success, 0 otherwise
- * format accepted: AA:BB:CC:DD:EE:FF:GG:HH:II:JJ
- * if id is null, check only is done
- */
-bool str2esi(const char *str, esi_t *id)
-{
-	unsigned int a[ESI_BYTES];
-	int i;
-
-	if (!str)
-		return false;
-	if (sscanf(str, "%2x:%2x:%2x:%2x:%2x:%2x:%2x:%2x:%2x:%2x", a + 0, a + 1,
-		   a + 2, a + 3, a + 4, a + 5, a + 6, a + 7, a + 8, a + 9)
-	    != ESI_BYTES) {
-		/* error in incoming str length */
-		return false;
-	}
-	/* valid mac address */
-	if (!id)
-		return true;
-	for (i = 0; i < ESI_BYTES; ++i)
-		id->val[i] = a[i] & 0xff;
-	return true;
-}
-
 char *ecom_mac2str(char *ecom_mac)
 {
 	char *en;
@@ -319,35 +293,4 @@ void bgp_attr_evpn_na_flag(struct attr *attr, bool *proxy)
 			break;
 		}
 	}
-}
-
-/* dst prefix must be AF_INET or AF_INET6 prefix, to forge EVPN prefix */
-extern int bgp_build_evpn_prefix(int evpn_type, uint32_t eth_tag,
-				 struct prefix *dst)
-{
-	struct evpn_addr *p_evpn_p;
-	struct prefix p2;
-	struct prefix *src = &p2;
-
-	if (!dst || dst->family == 0)
-		return -1;
-	/* store initial prefix in src */
-	prefix_copy(src, dst);
-	memset(dst, 0, sizeof(struct prefix));
-	p_evpn_p = &(dst->u.prefix_evpn);
-	dst->family = AF_EVPN;
-	p_evpn_p->route_type = evpn_type;
-	if (evpn_type == BGP_EVPN_IP_PREFIX_ROUTE) {
-		p_evpn_p->prefix_addr.eth_tag = eth_tag;
-		p_evpn_p->prefix_addr.ip_prefix_length = p2.prefixlen;
-		if (src->family == AF_INET) {
-			ipaddr_set_v4(&p_evpn_p->prefix_addr.ip, src->u.prefix4);
-			dst->prefixlen = (uint16_t)PREFIX_LEN_ROUTE_TYPE_5_IPV4;
-		} else {
-			ipaddr_set_v6(&p_evpn_p->prefix_addr.ip, &src->u.prefix6);
-			dst->prefixlen = (uint16_t)PREFIX_LEN_ROUTE_TYPE_5_IPV6;
-		}
-	} else
-		return -1;
-	return 0;
 }

@@ -128,6 +128,9 @@ FRR_DAEMON_INFO(nhrpd, NHRP,
 	.vty_port = NHRP_VTY_PORT,
 	.proghelp = "Implementation of the NHRP routing protocol.",
 
+	/* the access-lists of the vty come from mgmtd */
+	.flags = FRR_POLICY_BACKEND,
+
 	.signals = sighandlers,
 	.n_signals = array_size(sighandlers),
 

@@ -45,7 +45,6 @@ from lib.common_config import (
     shutdown_bringup_interface,
     get_frr_ipv6_linklocal,
     start_topology,
-    apply_raw_config,
     write_test_header,
     check_address_types,
     write_test_footer,
@@ -54,6 +53,7 @@ from lib.common_config import (
     check_router_status,
 )
 from lib.checkping import check_ping
+from lib.mgmt_edit import edit_ok, edits_ok
 
 # Save the Current Working Directory to find configuration files.
 CWD = os.path.dirname(os.path.realpath(__file__))
@@ -91,8 +91,11 @@ ipv6_uptime_dict = {
 
 DEFAULT_ROUTES = {"ipv4": "0.0.0.0/0", "ipv6": "0::0/0"}
 NEXT_HOP_IP = {"ipv4": "Null0", "ipv6": "Null0"}
+AF = "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/address-family"
 
-pytestmark = [pytest.mark.bgpd]
+pytestmark = [
+    pytest.mark.bgpd,
+]
 
 
 def setup_module(mod):
@@ -116,10 +119,10 @@ def setup_module(mod):
 
     # Starting topology, create tmp files which are loaded to routers
     #  to start daemons and then start routers
-    start_topology(tgen)
+    start_topology(tgen, bgp_model=True)
 
     # Creating configuration from JSON
-    build_config_from_json(tgen, topo)
+    build_config_from_json(tgen, topo, bgp_model=True)
 
     global ADDR_TYPES
     global BGP_CONVERGENCE
@@ -459,7 +462,7 @@ def test_verify_bgp_default_originate_with_default_static_route_p1(request):
             }
         }
     }
-    result = create_router_bgp(tgen, topo, default_originate_config)
+    result = create_router_bgp(tgen, topo, default_originate_config, model=True)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
     step("Verify IPv4/IPv6 default originate routes present on R2 nexthop as link-1")
@@ -518,7 +521,7 @@ def test_verify_bgp_default_originate_with_default_static_route_p1(request):
             }
         }
 
-        result = create_router_bgp(tgen, topo, input_advertise)
+        result = create_router_bgp(tgen, topo, input_advertise, model=True)
         assert result is True, "Testcase {} :Failed \n Error: {}".format(
             tc_name, result
         )
@@ -590,7 +593,7 @@ def test_verify_bgp_default_originate_with_default_static_route_p1(request):
             }
         }
     }
-    result = create_router_bgp(tgen, topo, default_originate_config)
+    result = create_router_bgp(tgen, topo, default_originate_config, model=True)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
     step("Routes must be learned from network command")
@@ -655,9 +658,7 @@ def test_verify_bgp_default_originate_with_default_static_route_p1(request):
     bgp_before_ipv6 = _bgp_stable_attrs_from_peer(
         r2, "ipv6", "::/0", DEFAULT_ROUTE_NXT_HOP_LINK2["ipv6"]
     )
-    dup_before_ipv4 = _get_dup_count(
-        r2, "ipv4", DEFAULT_ROUTE_NXT_HOP_LINK2["ipv4"]
-    )
+    dup_before_ipv4 = _get_dup_count(r2, "ipv4", DEFAULT_ROUTE_NXT_HOP_LINK2["ipv4"])
     dup_before_ipv6 = _get_dup_count(r2, "ipv6", ipv6_peer_link2)
     sleep(1)
 
@@ -692,7 +693,7 @@ def test_verify_bgp_default_originate_with_default_static_route_p1(request):
             }
         }
     }
-    result = create_router_bgp(tgen, topo, default_originate_config)
+    result = create_router_bgp(tgen, topo, default_originate_config, model=True)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
     step("Verify No change on R2 routing and BGP table for both the links ")
@@ -740,9 +741,7 @@ def test_verify_bgp_default_originate_with_default_static_route_p1(request):
     bgp_after_ipv6 = _bgp_stable_attrs_from_peer(
         r2, "ipv6", "::/0", DEFAULT_ROUTE_NXT_HOP_LINK2["ipv6"]
     )
-    dup_after_ipv4 = _get_dup_count(
-        r2, "ipv4", DEFAULT_ROUTE_NXT_HOP_LINK2["ipv4"]
-    )
+    dup_after_ipv4 = _get_dup_count(r2, "ipv4", DEFAULT_ROUTE_NXT_HOP_LINK2["ipv4"])
     dup_after_ipv6 = _get_dup_count(r2, "ipv6", ipv6_peer_link2)
 
     step(
@@ -750,28 +749,28 @@ def test_verify_bgp_default_originate_with_default_static_route_p1(request):
         "received on link-2 (network command route is independent of link-1): "
         "verify path attrs unchanged and no duplicate UPDATE received"
     )
-    assert bgp_before_ipv4 is not None, (
-        "{}: link-2 IPv4 path not found in r2 BGP table before re-config".format(
-            tc_name
-        )
-    )
+    assert (
+        bgp_before_ipv4 is not None
+    ), "{}: link-2 IPv4 path not found in r2 BGP table before re-config".format(tc_name)
     assert bgp_before_ipv4 == bgp_after_ipv4, (
         "{}: link-2 IPv4 BGP path changed after default-originate re-config "
-        "on link-1 — before={}, after={}".format(tc_name, bgp_before_ipv4, bgp_after_ipv4)
+        "on link-1 — before={}, after={}".format(
+            tc_name, bgp_before_ipv4, bgp_after_ipv4
+        )
     )
     assert dup_after_ipv4 == dup_before_ipv4, (
         "{}: link-2 IPv4 received duplicate count increased from {} to {} "
         "after default-originate re-config on link-1 — spurious UPDATE sent on "
         "link-2".format(tc_name, dup_before_ipv4, dup_after_ipv4)
     )
-    assert bgp_before_ipv6 is not None, (
-        "{}: link-2 IPv6 path not found in r2 BGP table before re-config".format(
-            tc_name
-        )
-    )
+    assert (
+        bgp_before_ipv6 is not None
+    ), "{}: link-2 IPv6 path not found in r2 BGP table before re-config".format(tc_name)
     assert bgp_before_ipv6 == bgp_after_ipv6, (
         "{}: link-2 IPv6 BGP path changed after default-originate re-config "
-        "on link-1 — before={}, after={}".format(tc_name, bgp_before_ipv6, bgp_after_ipv6)
+        "on link-1 — before={}, after={}".format(
+            tc_name, bgp_before_ipv6, bgp_after_ipv6
+        )
     )
     assert dup_after_ipv6 == dup_before_ipv6, (
         "{}: link-2 IPv6 received duplicate count increased from {} to {} "
@@ -805,7 +804,7 @@ def test_verify_bgp_default_originate_with_default_static_route_p1(request):
             }
         }
 
-        result = create_router_bgp(tgen, topo, input_advertise)
+        result = create_router_bgp(tgen, topo, input_advertise, model=True)
         assert result is True, "Testcase {} :Failed \n Error: {}".format(
             tc_name, result
         )
@@ -926,7 +925,7 @@ def test_verify_bgp_default_originate_with_default_static_route_p1(request):
             }
         }
     }
-    result = create_router_bgp(tgen, topo, redistribute_static)
+    result = create_router_bgp(tgen, topo, redistribute_static, model=True)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
     step("Verify No change on IPv4/IPv6  default-originate route advertised from link1")
@@ -999,7 +998,7 @@ def test_verify_bgp_default_originate_with_default_static_route_p1(request):
             }
         }
     }
-    result = create_router_bgp(tgen, topo, default_originate_config)
+    result = create_router_bgp(tgen, topo, default_originate_config, model=True)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
     step("Taking uptime snapshot after  removing  default originate")
@@ -1083,7 +1082,7 @@ def test_verify_bgp_default_originate_with_default_static_route_p1(request):
             }
         }
     }
-    result = create_router_bgp(tgen, topo, default_originate_config)
+    result = create_router_bgp(tgen, topo, default_originate_config, model=True)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
     step("Verify No change on IPv4/IPv6  default-originate route advertised from link1")
@@ -1168,7 +1167,7 @@ def test_verify_bgp_default_originate_with_default_static_route_p1(request):
         }
     }
 
-    result = create_router_bgp(tgen, topo, input_dict_1)
+    result = create_router_bgp(tgen, topo, input_dict_1, model=True)
     assert result is True, "Testcase {} :Failed \n Error: {}".format(tc_name, result)
 
     step("Verify No change on IPv4/IPv6  default-originate route advertised from link1")
@@ -1296,7 +1295,7 @@ def test_verify_bgp_default_originate_with_aggregate_summary_p1(request):
             }
         }
     }
-    result = create_router_bgp(tgen, topo, default_originate_config)
+    result = create_router_bgp(tgen, topo, default_originate_config, model=True)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
     step(
@@ -1356,7 +1355,7 @@ def test_verify_bgp_default_originate_with_aggregate_summary_p1(request):
             }
         }
 
-        result = create_router_bgp(tgen, topo, input_advertise)
+        result = create_router_bgp(tgen, topo, input_advertise, model=True)
         assert result is True, "Testcase {} :Failed \n Error: {}".format(
             tc_name, result
         )
@@ -1366,22 +1365,34 @@ def test_verify_bgp_default_originate_with_aggregate_summary_p1(request):
     uptime_before_ipv6 = get_rib_route_uptime(tgen, "ipv6", "r2", ipv6_uptime_dict)
 
     step("Configure aggregate summary command  for IPv4 and IPv6 address family ")
-    local_as = get_dut_as_number(tgen, dut="r1")
-    raw_config = {
-        "r1": {
-            "raw_config": [
-                "router bgp {}".format(local_as),
-                "address-family ipv4 unicast",
-                "aggregate-address {} summary-only".format("0.0.0.0/0 "),
-                "exit-address-family",
-                "address-family ipv6 unicast",
-                "aggregate-address {} summary-only".format("0::0/0"),
-                "exit-address-family",
-            ]
-        }
-    }
-    result = apply_raw_config(tgen, raw_config)
-    assert result is True, "Testcase {} : Failed Error: {}".format(tc_name, result)
+    edit_ok(
+        tgen.gears["r1"],
+        "merge",
+        "/frr-services:services",
+        {
+            "frr-services:services": {
+                "l3vpn": [
+                    {
+                        "name": "default",
+                        "frr-bgp:bgp": {
+                            "address-family": {
+                                "ipv4-unicast": {
+                                    "aggregate": [
+                                        {"prefix": "0.0.0.0/0", "summary-only": True}
+                                    ]
+                                },
+                                "ipv6-unicast": {
+                                    "aggregate": [
+                                        {"prefix": "::/0", "summary-only": True}
+                                    ]
+                                },
+                            }
+                        },
+                    }
+                ]
+            }
+        },
+    )
 
     step(
         "verify that no change on IPv4/IPv6  default-originate route advertised from link1  0.0.0.0/0 and 0::0/0 route also get advertised from link-2    on R2"
@@ -1462,7 +1473,7 @@ def test_verify_bgp_default_originate_with_aggregate_summary_p1(request):
             }
         }
     }
-    result = create_router_bgp(tgen, topo, default_originate_config)
+    result = create_router_bgp(tgen, topo, default_originate_config, model=True)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
     step(
@@ -1533,7 +1544,7 @@ def test_verify_bgp_default_originate_with_aggregate_summary_p1(request):
             }
         }
     }
-    result = create_router_bgp(tgen, topo, default_originate_config)
+    result = create_router_bgp(tgen, topo, default_originate_config, model=True)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
     step("After Configuring  default originate  taking uptime snapshot")
@@ -1554,22 +1565,17 @@ def test_verify_bgp_default_originate_with_aggregate_summary_p1(request):
     uptime_before_ipv6 = get_rib_route_uptime(tgen, "ipv6", "r2", ipv6_uptime_dict)
 
     step("remove aggregate summary command  for IPv4 and IPv6 address family ")
-    local_as = get_dut_as_number(tgen, dut="r1")
-    raw_config = {
-        "r1": {
-            "raw_config": [
-                "router bgp {}".format(local_as),
-                "address-family ipv4 unicast",
-                "no aggregate-address {} summary-only".format("0.0.0.0/0"),
-                "exit-address-family",
-                "address-family ipv6 unicast",
-                "no aggregate-address {} summary-only".format("0::0/0"),
-                "exit-address-family",
-            ]
-        }
-    }
-    result = apply_raw_config(tgen, raw_config)
-    assert result is True, "Testcase {} : Failed Error: {}".format(tc_name, result)
+    edits_ok(
+        tgen.gears["r1"],
+        [
+            (
+                "delete",
+                "{}/ipv4-unicast/aggregate[prefix='0.0.0.0/0']".format(AF),
+                None,
+            ),
+            ("delete", "{}/ipv6-unicast/aggregate[prefix='::/0']".format(AF), None),
+        ],
+    )
 
     step("Verify Default-originate IPv4/IPv6 route learn on link-1 ")
     result = verify_rib_default_route(
@@ -1657,27 +1663,41 @@ def test_verify_default_originate_with_2way_ecmp_p2(request):
     step(
         "Configure default-originate on R1 for all the neighbor of IPv4 and IPv6 peers "
     )
-    local_as = get_dut_as_number(tgen, dut="r1")
     for index in range(2):
-        raw_config = {
-            "r1": {
-                "raw_config": [
-                    "router bgp {}".format(local_as),
-                    "address-family ipv4 unicast",
-                    "neighbor {} default-originate".format(
-                        r1_r2_ipv4_neighbor_ips[index]
-                    ),
-                    "exit-address-family",
-                    "address-family ipv6 unicast",
-                    "neighbor {} default-originate ".format(
-                        r1_r2_ipv6_neighbor_ips[index]
-                    ),
-                    "exit-address-family",
-                ]
-            }
-        }
-        result = apply_raw_config(tgen, raw_config)
-        assert result is True, "Testcase {} : Failed Error: {}".format(tc_name, result)
+        edit_ok(
+            tgen.gears["r1"],
+            "merge",
+            "/frr-services:services",
+            {
+                "frr-services:services": {
+                    "l3vpn": [
+                        {
+                            "name": "default",
+                            "frr-bgp:bgp": {
+                                "neighbor": [
+                                    {
+                                        "address": r1_r2_ipv4_neighbor_ips[index],
+                                        "address-family": {
+                                            "ipv4-unicast": {
+                                                "default-originate": {"enabled": True}
+                                            }
+                                        },
+                                    },
+                                    {
+                                        "address": r1_r2_ipv6_neighbor_ips[index],
+                                        "address-family": {
+                                            "ipv6-unicast": {
+                                                "default-originate": {"enabled": True}
+                                            }
+                                        },
+                                    },
+                                ]
+                            },
+                        }
+                    ]
+                }
+            },
+        )
 
     step(
         "After configuring default-originate command , verify default  routes are advertised on R2 "
@@ -1719,7 +1739,9 @@ def test_verify_default_originate_with_2way_ecmp_p2(request):
             active_interface = dut_links[key]["interface"]
 
     if active_interface == None:
-        logger.info("The v4 and v6 best paths do not use the same neighbors on r2, we are skipping the rest of this test")
+        logger.info(
+            "The v4 and v6 best paths do not use the same neighbors on r2, we are skipping the rest of this test"
+        )
         return
 
     logger.info(
@@ -1913,7 +1935,7 @@ def test_verify_default_originate_with_2way_ecmp_p2(request):
                 }
             }
         }
-        result = create_router_bgp(tgen, topo, input_dict_4)
+        result = create_router_bgp(tgen, topo, input_dict_4, model=True)
         assert result is True, "Testcase {} : Failed \n Error: {}".format(
             tc_name, result
         )

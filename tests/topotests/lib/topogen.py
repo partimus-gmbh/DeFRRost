@@ -52,6 +52,11 @@ from lib import topotest
 
 CWD = os.path.dirname(os.path.realpath(__file__))
 
+# what log_test_start() and log_test_end() send to the daemons' logs before
+# and after each test
+TEST_START_MARK = "=== TEST-START:"
+TEST_END_MARK = "=== TEST-END:"
+
 # pylint: disable=C0103
 # Global Topogen variable. This is being used to keep the Topogen available on
 # all test functions without declaring a test local variable.
@@ -460,13 +465,31 @@ class Topogen(object):
         if router is None:
             # pylint: disable=r1704
             # XXX should be hosts?
-            for router in self.routers().values():
-                router.start()
+            routers = list(self.routers().values())
         else:
             if isinstance(router, str):
                 router = self.gears[router]
+            routers = [router]
 
+        for router in routers:
+            loads = getattr(router.net, "config_loads", [])
+            before = len(loads)
             router.start()
+            # A start whose YANG section was rejected runs the text part
+            # alone: the suite would test daemons without their model
+            # configuration and fail far from the cause, or not at all.
+            # Suites that test a rejection restart through router.start().
+            rejected = [
+                out
+                for _, out in getattr(router.net, "config_loads", [])[before:]
+                if "% The YANG section of " in out and " was not loaded" in out
+            ]
+            assert (
+                not rejected
+            ), "%s: the YANG section of its configuration was rejected:\n%s" % (
+                router.name,
+                "\n".join(rejected),
+            )
 
     def stop_topology(self):
         """
@@ -599,14 +622,60 @@ class Topogen(object):
         return False
 
     def log_test_start(self, test_path):
-        "Log the start of a test"
-        for router in self.routers().values():
+        """Log the start of a test. Returns an error text that names the file
+        logs the marker did not reach, "" when it reached all of them
+        (log_test_mark())."""
+        return self.log_test_mark(TEST_START_MARK, test_path)
+
+    def log_test_mark(self, mark, test_path):
+        """Send mark and test_path to the daemons' logs and check that it
+        reached their file logs. Returns an error text that names the file
+        logs the mark did not reach, "" when it reached all of them.
+
+        Only routers of a topology that runs are looked at: the global
+        Topogen of an earlier module stays after its stop_topology(), and a
+        module without a topology of its own runs its tests with it. A
+        router with no file log to check (none known, or its daemons were
+        killed by the test) fails nothing, also when sending the mark
+        fails. A check that could not be done for a router with file logs
+        to check is an error: it would otherwise pass a daemon that lost its
+        log."""
+        errors = []
+        if self.topology_stopped:
+            return ""
+        for name, router in self.routers().items():
             try:
-                router.net.cmd_nostatus(
-                    f"vtysh -c 'send log level info === TEST-START: {shlex.quote(test_path)}'"
+                net = router.net
+            except KeyError:
+                # not in the network (any more)
+                continue
+            sizes = {}
+            if hasattr(net, "file_log_sizes"):
+                sizes = net.file_log_sizes()
+            try:
+                # notifications: the daemons write it before they answer
+                net.cmd_nostatus(
+                    "vtysh -c 'send log level notifications "
+                    f"{mark} {shlex.quote(test_path)}'"
                 )
-            except Exception:
-                pass
+                if not sizes:
+                    continue
+                missing = net.file_logs_without(mark, sizes)
+            except Exception as error:
+                if not sizes:
+                    logger.warning("%s: %s not sent: %s", name, mark, error)
+                    continue
+                errors.append("%s: the check failed: %s" % (name, error))
+                continue
+            if missing:
+                paths = ", ".join(net.file_logs[d] for d in missing)
+                errors.append("%s: %s" % (name, paths))
+        if not errors:
+            return ""
+        return (
+            "Running daemons do not log to their log files, the %s marker of "
+            "this test is not in: %s" % (mark, "; ".join(errors))
+        )
 
     def log_test_result(self, test_path, result):
         "Log the result of a test"
@@ -619,14 +688,11 @@ class Topogen(object):
                 pass
 
     def log_test_end(self, test_path):
-        "Log the end of a test"
-        for router in self.routers().values():
-            try:
-                router.net.cmd_nostatus(
-                    f"vtysh -c 'send log level info === TEST-END: {shlex.quote(test_path)}'"
-                )
-            except Exception:
-                pass
+        """Log the end of a test. Returns an error text that names the file
+        logs the marker did not reach, "" when it reached all of them
+        (log_test_mark()): a daemon that lost its log in the last test of a
+        module has no next start marker to show it."""
+        return self.log_test_mark(TEST_END_MARK, test_path)
 
 
 #
@@ -995,6 +1061,11 @@ class TopoRouter(TopoGear):
         self.logger.info("checking if daemons are running")
         return self.net.checkRouterRunning()
 
+    def daemons_not_running(self):
+        """The daemons this router should run and that do not run, the ones
+        a test killed included (topotest.Router.daemonsNotRunning())."""
+        return self.net.daemonsNotRunning()
+
     def start(self):
         """
         Start router:
@@ -1113,6 +1184,10 @@ class TopoRouter(TopoGear):
                     ),
                     daemon=daemon,
                 )
+                # where its instances log now is not known: no file check
+                for dfname in list(nrouter.file_logs):
+                    if dfname.startswith(daemon + "-"):
+                        del nrouter.file_logs[dfname]
 
         if result != "":
             self.tgen.set_error(result)
@@ -1174,6 +1249,38 @@ class TopoRouter(TopoGear):
                 str(error),
             )
             return {}
+
+    def vtysh_json(self, command, daemon=None):
+        """
+        The JSON object a show command prints, parsed. None where the
+        command printed nothing that parses as one JSON object (the show
+        failed, its daemon did not answer, or it printed text such as a
+        "%" refusal) and where the object carries a top-level "warning"
+        key, the form in which a JSON show reports that it could not look
+        (no such instance, no such peer). A check that something is absent
+        reads None as "no answer", where vtysh_cmd(..., isjson=True)
+        answers {} and the absence holds.
+        """
+        output = self.vtysh_cmd(command, daemon=daemon)
+        try:
+            out = json.loads(output)
+        except ValueError as error:
+            logger.warning(
+                "vtysh_json: %s: %s: no JSON object: %s: %s",
+                self.name,
+                command,
+                str(output),
+                str(error),
+            )
+            return None
+        if not isinstance(out, dict):
+            return None
+        if "warning" in out:
+            logger.warning(
+                "vtysh_json: %s: %s: refused: %s", self.name, command, out["warning"]
+            )
+            return None
+        return out
 
     def vtysh_multicmd(self, commands, pretty_output=True, daemon=None, raises=False):
         """
@@ -1465,13 +1572,17 @@ class TopoBMPCollector(TopoHost):
         gear += " TopoBMPCollector<>".format()
         return gear
 
-    def start(self, log_file=None):
+    def start(self, log_file=None, rcvbuf=None):
+        """Start the collector. rcvbuf sets a small receive buffer from the
+        handshake on, so that hold() stops the sender after a few KB."""
         log_dir = os.path.join(self.logdir, self.name)
         self.run("chmod 777 {}".format(log_dir))
 
         log_err = os.path.join(log_dir, "bmpserver.log")
 
         log_arg = "-l {}".format(log_file) if log_file else ""
+        if rcvbuf:
+            log_arg += " --rcvbuf {}".format(rcvbuf)
         self.pid_file = os.path.join(log_dir, "bmpserver.pid")
 
         with open(log_err, "w") as err:
@@ -1483,7 +1594,16 @@ class TopoBMPCollector(TopoHost):
                 stderr=err,
             )
 
+    def hold(self):
+        "Stop the collector's process: it reads nothing until release()."
+        return self.signal_pidfile(self.pid_file, "bmpserver.py", signal.SIGSTOP)
+
+    def release(self):
+        "Let a collector stopped by hold() read again."
+        return self.signal_pidfile(self.pid_file, "bmpserver.py", signal.SIGCONT)
+
     def stop(self):
+        self.release()
         self.signal_pidfile(self.pid_file, "bmpserver.py", signal.SIGTERM)
         return ""
 

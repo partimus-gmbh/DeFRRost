@@ -39,6 +39,7 @@ from lib import topotest
 from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib.topolog import logger
 from lib.topotest import json_cmp
+from lib.mgmt_edit import edit_ok, edits_ok
 
 # Save the Current Working Directory to find configuration files.
 CWD = os.path.dirname(os.path.realpath(__file__))
@@ -182,7 +183,7 @@ def setup_module(mod):
 
     router_list = tgen.routers()
     for router in router_list.values():
-        router.load_frr_config()
+        router.load_frr_config(extra_daemons=[("bgpd", "--model")])
 
     tgen.start_router()
 
@@ -238,13 +239,24 @@ def test_peer_group_graceful_shutdown():
 
     # Step 3: Enable GSHUT on peer group
     logger.info("Enabling graceful-shutdown for peer group on R2")
-    r2.vtysh_cmd(
-        """
-        configure terminal
-        router bgp 65002
-         neighbor PEER-GROUP1 graceful-shutdown
-        end
-    """
+    edit_ok(
+        r2,
+        "merge",
+        "/frr-services:services",
+        {
+            "frr-services:services": {
+                "l3vpn": [
+                    {
+                        "name": "default",
+                        "frr-bgp:bgp": {
+                            "group": [
+                                {"name": "PEER-GROUP1", "graceful-shutdown": True}
+                            ]
+                        },
+                    }
+                ]
+            }
+        },
     )
 
     # Verify both R1 and R3 receive GSHUT community
@@ -260,13 +272,10 @@ def test_peer_group_graceful_shutdown():
 
     # Step 4: Disable GSHUT
     logger.info("Disabling graceful-shutdown for peer group")
-    r2.vtysh_cmd(
-        """
-        configure terminal
-        router bgp 65002
-         no neighbor PEER-GROUP1 graceful-shutdown
-        end
-    """
+    edit_ok(
+        r2,
+        "delete",
+        "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/group[name='PEER-GROUP1']/graceful-shutdown",
     )
 
     # Verify GSHUT is disabled on both peers
@@ -317,13 +326,17 @@ def test_peer_group_graceful_shutdown_hierarchy():
 
     # Step 1: Enable GSHUT at global level
     logger.info("Step 1: Enabling GSHUT at global level")
-    r2.vtysh_cmd(
-        """
-        configure terminal
-        router bgp 65002
-         bgp graceful-shutdown
-        end
-    """
+    edit_ok(
+        r2,
+        "merge",
+        "/frr-services:services",
+        {
+            "frr-services:services": {
+                "l3vpn": [
+                    {"name": "default", "frr-bgp:bgp": {"graceful-shutdown": True}}
+                ]
+            }
+        },
     )
 
     # Verify both R1 and R3 receive GSHUT community
@@ -338,13 +351,24 @@ def test_peer_group_graceful_shutdown_hierarchy():
 
     # Step 2: Enable GSHUT at neighbor level
     logger.info("Step 2: Enabling GSHUT at neighbor level")
-    r2.vtysh_cmd(
-        """
-        configure terminal
-        router bgp 65002
-         neighbor 172.16.1.1 graceful-shutdown
-        end
-    """
+    edit_ok(
+        r2,
+        "merge",
+        "/frr-services:services",
+        {
+            "frr-services:services": {
+                "l3vpn": [
+                    {
+                        "name": "default",
+                        "frr-bgp:bgp": {
+                            "neighbor": [
+                                {"address": "172.16.1.1", "graceful-shutdown": True}
+                            ]
+                        },
+                    }
+                ]
+            }
+        },
     )
 
     # Verify R1 still receives GSHUT community
@@ -357,13 +381,17 @@ def test_peer_group_graceful_shutdown_hierarchy():
 
     # Step 3: Disable GSHUT at global level
     logger.info("Step 3: Disabling GSHUT at global level")
-    r2.vtysh_cmd(
-        """
-        configure terminal
-        router bgp 65002
-         no bgp graceful-shutdown
-        end
-    """
+    edit_ok(
+        r2,
+        "merge",
+        "/frr-services:services",
+        {
+            "frr-services:services": {
+                "l3vpn": [
+                    {"name": "default", "frr-bgp:bgp": {"graceful-shutdown": False}}
+                ]
+            }
+        },
     )
 
     # Verify R1 still receives GSHUT community because neighbor-level GSHUT is still active
@@ -378,13 +406,10 @@ def test_peer_group_graceful_shutdown_hierarchy():
 
     # Step 3a: Disable GSHUT at neighbor level (with global also disabled)
     logger.info("Step 3a: Disabling GSHUT at neighbor level")
-    r2.vtysh_cmd(
-        """
-        configure terminal
-        router bgp 65002
-         no neighbor 172.16.1.1 graceful-shutdown
-        end
-    """
+    edit_ok(
+        r2,
+        "delete",
+        "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/neighbor[address='172.16.1.1']/graceful-shutdown",
     )
 
     # Verify R1 no longer receives GSHUT community (disabled at both global and neighbor level)
@@ -397,13 +422,24 @@ def test_peer_group_graceful_shutdown_hierarchy():
 
     # Step 4: Enable GSHUT at peer-group level
     logger.info("Step 4: Enabling GSHUT at peer-group level")
-    r2.vtysh_cmd(
-        """
-        configure terminal
-        router bgp 65002
-         neighbor PEER-GROUP1 graceful-shutdown
-        end
-    """
+    edit_ok(
+        r2,
+        "merge",
+        "/frr-services:services",
+        {
+            "frr-services:services": {
+                "l3vpn": [
+                    {
+                        "name": "default",
+                        "frr-bgp:bgp": {
+                            "group": [
+                                {"name": "PEER-GROUP1", "graceful-shutdown": True}
+                            ]
+                        },
+                    }
+                ]
+            }
+        },
     )
 
     # Verify R1 still receives GSHUT community
@@ -416,14 +452,6 @@ def test_peer_group_graceful_shutdown_hierarchy():
 
     # Step 5: Disable GSHUT at neighbor level
     logger.info("Step 5: Disabling GSHUT at neighbor level")
-    r2.vtysh_cmd(
-        """
-        configure terminal
-        router bgp 65002
-         no neighbor 172.16.1.1 graceful-shutdown
-        end
-    """
-    )
 
     # Verify R1 still receives GSHUT community (enabled at peer-group level)
     success, result = topotest.run_and_expect(
@@ -435,13 +463,10 @@ def test_peer_group_graceful_shutdown_hierarchy():
 
     # Step 6: Disable GSHUT at peer-group level
     logger.info("Step 6: Disabling GSHUT at peer-group level")
-    r2.vtysh_cmd(
-        """
-        configure terminal
-        router bgp 65002
-         no neighbor PEER-GROUP1 graceful-shutdown
-        end
-    """
+    edit_ok(
+        r2,
+        "delete",
+        "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/group[name='PEER-GROUP1']/graceful-shutdown",
     )
 
     # Verify R1 no longer receives GSHUT community (disabled at all levels)
@@ -465,17 +490,22 @@ def test_peer_group_graceful_shutdown_move_peer():
 
     # Step 1: Create PEER-GROUP2 without GSHUT
     logger.info("Creating PEER-GROUP2 without GSHUT")
-    r2.vtysh_cmd(
-        """
-        configure terminal
-        router bgp 65002
-         neighbor PEER-GROUP2 peer-group
-         neighbor PEER-GROUP2 remote-as external
-         address-family ipv4 unicast
-          neighbor PEER-GROUP2 activate
-         exit-address-family
-        end
-    """
+    edit_ok(
+        r2,
+        "merge",
+        "/frr-services:services",
+        {
+            "frr-services:services": {
+                "l3vpn": [
+                    {
+                        "name": "default",
+                        "frr-bgp:bgp": {
+                            "group": [{"name": "PEER-GROUP2", "remote-as": "external"}]
+                        },
+                    }
+                ]
+            }
+        },
     )
 
     # Wait for BGP to converge
@@ -495,13 +525,24 @@ def test_peer_group_graceful_shutdown_move_peer():
 
     # Step 2: Enable GSHUT on PEER-GROUP1
     logger.info("Enabling GSHUT on PEER-GROUP1")
-    r2.vtysh_cmd(
-        """
-        configure terminal
-        router bgp 65002
-         neighbor PEER-GROUP1 graceful-shutdown
-        end
-    """
+    edit_ok(
+        r2,
+        "merge",
+        "/frr-services:services",
+        {
+            "frr-services:services": {
+                "l3vpn": [
+                    {
+                        "name": "default",
+                        "frr-bgp:bgp": {
+                            "group": [
+                                {"name": "PEER-GROUP1", "graceful-shutdown": True}
+                            ]
+                        },
+                    }
+                ]
+            }
+        },
     )
 
     # Verify R1 receives GSHUT community (member of PEER-GROUP1)
@@ -512,16 +553,25 @@ def test_peer_group_graceful_shutdown_move_peer():
 
     # Step 3: Move both R1 and R2 from PEER-GROUP1 to PEER-GROUP2
     logger.info("Moving both R1 and R2 from PEER-GROUP1 to PEER-GROUP2")
-    r2.vtysh_cmd(
-        """
-        configure terminal
-        router bgp 65002
-         no neighbor 172.16.1.1 peer-group PEER-GROUP1
-         no neighbor 172.16.2.2 peer-group PEER-GROUP1
-         neighbor 172.16.1.1 peer-group PEER-GROUP2
-         neighbor 172.16.2.2 peer-group PEER-GROUP2
-        end
-    """
+    edit_ok(
+        r2,
+        "merge",
+        "/frr-services:services",
+        {
+            "frr-services:services": {
+                "l3vpn": [
+                    {
+                        "name": "default",
+                        "frr-bgp:bgp": {
+                            "neighbor": [
+                                {"address": "172.16.1.1", "group": "PEER-GROUP2"},
+                                {"address": "172.16.2.2", "group": "PEER-GROUP2"},
+                            ]
+                        },
+                    }
+                ]
+            }
+        },
     )
 
     # Wait for BGP to converge after peer group change
@@ -568,16 +618,25 @@ def test_peer_group_graceful_shutdown_move_peer():
 
     # Step 4: Move both R1 and R2 back to PEER-GROUP1
     logger.info("Moving both R1 and R2 back to PEER-GROUP1")
-    r2.vtysh_cmd(
-        """
-        configure terminal
-        router bgp 65002
-         no neighbor 172.16.1.1 peer-group PEER-GROUP2
-         no neighbor 172.16.2.2 peer-group PEER-GROUP2
-         neighbor 172.16.1.1 peer-group PEER-GROUP1
-         neighbor 172.16.2.2 peer-group PEER-GROUP1
-        end
-    """
+    edit_ok(
+        r2,
+        "merge",
+        "/frr-services:services",
+        {
+            "frr-services:services": {
+                "l3vpn": [
+                    {
+                        "name": "default",
+                        "frr-bgp:bgp": {
+                            "neighbor": [
+                                {"address": "172.16.1.1", "group": "PEER-GROUP1"},
+                                {"address": "172.16.2.2", "group": "PEER-GROUP1"},
+                            ]
+                        },
+                    }
+                ]
+            }
+        },
     )
 
     # Wait for BGP to converge
@@ -605,14 +664,20 @@ def test_peer_group_graceful_shutdown_move_peer():
 
     # Step 5: Cleanup
     logger.info("Cleaning up GSHUT configurations")
-    r2.vtysh_cmd(
-        """
-        configure terminal
-        router bgp 65002
-         no neighbor PEER-GROUP1 graceful-shutdown
-         no neighbor PEER-GROUP2 peer-group
-        end
-    """
+    edits_ok(
+        r2,
+        [
+            (
+                "delete",
+                "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/group[name='PEER-GROUP2']",
+                None,
+            ),
+            (
+                "delete",
+                "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/group[name='PEER-GROUP1']/graceful-shutdown",
+                None,
+            ),
+        ],
     )
 
 
@@ -627,13 +692,24 @@ def test_peer_group_graceful_shutdown_preserve_after_restart():
 
     # Step 1: Enable GSHUT on PEER-GROUP1
     logger.info("Enabling GSHUT on PEER-GROUP1")
-    r2.vtysh_cmd(
-        """
-        configure terminal
-        router bgp 65002
-         neighbor PEER-GROUP1 graceful-shutdown
-        end
-    """
+    edit_ok(
+        r2,
+        "merge",
+        "/frr-services:services",
+        {
+            "frr-services:services": {
+                "l3vpn": [
+                    {
+                        "name": "default",
+                        "frr-bgp:bgp": {
+                            "group": [
+                                {"name": "PEER-GROUP1", "graceful-shutdown": True}
+                            ]
+                        },
+                    }
+                ]
+            }
+        },
     )
 
     # Verify R1 receives GSHUT community
@@ -673,13 +749,10 @@ def test_peer_group_graceful_shutdown_preserve_after_restart():
 
     # Cleanup
     logger.info("Cleaning up GSHUT configurations")
-    r2.vtysh_cmd(
-        """
-        configure terminal
-        router bgp 65002
-         no neighbor PEER-GROUP1 graceful-shutdown
-        end
-    """
+    edit_ok(
+        r2,
+        "delete",
+        "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/group[name='PEER-GROUP1']/graceful-shutdown",
     )
 
 
@@ -702,19 +775,36 @@ def test_peer_group_graceful_shutdown_originated_routes():
     r2.vtysh_cmd(
         """
         configure terminal
-         interface lo
-          ip address 10.30.30.2/32
-         exit
-         ip route 10.20.20.2/32 Null0
-         router bgp 65002
-          address-family ipv4 unicast
-           network 10.30.30.2/32
-           redistribute connected
-           redistribute static
-          exit-address-family
-         exit
-        end
-    """
+        interface lo
+        ip address 10.30.30.2/32
+        exit
+        ip route 10.20.20.2/32 Null0
+        """
+    )
+    edit_ok(
+        r2,
+        "merge",
+        "/frr-services:services",
+        {
+            "frr-services:services": {
+                "l3vpn": [
+                    {
+                        "name": "default",
+                        "frr-bgp:bgp": {
+                            "address-family": {
+                                "ipv4-unicast": {
+                                    "network": [{"prefix": "10.30.30.2/32"}],
+                                    "redistribute": [
+                                        {"protocol": "connected"},
+                                        {"protocol": "static"},
+                                    ],
+                                }
+                            }
+                        },
+                    }
+                ]
+            }
+        },
     )
 
     logger.info("Waiting for initial BGP convergence")
@@ -761,13 +851,24 @@ def test_peer_group_graceful_shutdown_originated_routes():
     assert success, "R2 originated routes incorrectly have GSHUT before enabling"
 
     logger.info("Enabling GSHUT on PEER-GROUP1")
-    r2.vtysh_cmd(
-        """
-        configure terminal
-        router bgp 65002
-         neighbor PEER-GROUP1 graceful-shutdown
-        end
-    """
+    edit_ok(
+        r2,
+        "merge",
+        "/frr-services:services",
+        {
+            "frr-services:services": {
+                "l3vpn": [
+                    {
+                        "name": "default",
+                        "frr-bgp:bgp": {
+                            "group": [
+                                {"name": "PEER-GROUP1", "graceful-shutdown": True}
+                            ]
+                        },
+                    }
+                ]
+            }
+        },
     )
 
     logger.info("Checking R2 originated routes with GSHUT")
@@ -786,13 +887,10 @@ def test_peer_group_graceful_shutdown_originated_routes():
     assert success, "R2 originated routes don't have GSHUT after enabling"
 
     logger.info("Disabling GSHUT on PEER-GROUP1")
-    r2.vtysh_cmd(
-        """
-        configure terminal
-        router bgp 65002
-         no neighbor PEER-GROUP1 graceful-shutdown
-        end
-    """
+    edit_ok(
+        r2,
+        "delete",
+        "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/group[name='PEER-GROUP1']/graceful-shutdown",
     )
 
     success, result = topotest.run_and_expect(
@@ -801,22 +899,20 @@ def test_peer_group_graceful_shutdown_originated_routes():
     assert success, "R2 originated routes still have GSHUT after disabling"
 
     logger.info("Cleanup: Remove originated routes config")
+    edit_ok(
+        r2,
+        "delete",
+        "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/address-family",
+    )
     r2.vtysh_cmd(
         """
         configure terminal
-         router bgp 65002
-          address-family ipv4 unicast
-           no network 10.30.30.2/32
-           no redistribute connected
-           no redistribute static
-          exit-address-family
-         exit
-         no ip route 10.20.20.2/32 Null0
-         interface lo
-          no ip address 10.30.30.2/32
-         exit
+        no ip route 10.20.20.2/32 Null0
+        interface lo
+        no ip address 10.30.30.2/32
+        exit
         end
-    """
+        """
     )
 
 
@@ -857,13 +953,24 @@ def test_peer_group_graceful_shutdown_session_stability():
 
     # Step 2: Enable GSHUT and verify stability
     logger.info("Enabling GSHUT on PEER-GROUP1")
-    r2.vtysh_cmd(
-        """
-        configure terminal
-        router bgp 65002
-         neighbor PEER-GROUP1 graceful-shutdown
-        end
-    """
+    edit_ok(
+        r2,
+        "merge",
+        "/frr-services:services",
+        {
+            "frr-services:services": {
+                "l3vpn": [
+                    {
+                        "name": "default",
+                        "frr-bgp:bgp": {
+                            "group": [
+                                {"name": "PEER-GROUP1", "graceful-shutdown": True}
+                            ]
+                        },
+                    }
+                ]
+            }
+        },
     )
 
     # Verify each condition separately
@@ -889,13 +996,10 @@ def test_peer_group_graceful_shutdown_session_stability():
 
     # Step 3: Disable GSHUT and verify stability
     logger.info("Disabling GSHUT on PEER-GROUP1")
-    r2.vtysh_cmd(
-        """
-        configure terminal
-        router bgp 65002
-         no neighbor PEER-GROUP1 graceful-shutdown
-        end
-    """
+    edit_ok(
+        r2,
+        "delete",
+        "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/group[name='PEER-GROUP1']/graceful-shutdown",
     )
 
     # Verify each condition separately

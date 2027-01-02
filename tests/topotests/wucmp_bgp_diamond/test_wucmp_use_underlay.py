@@ -31,6 +31,7 @@ sys.path.append(os.path.join(CWD, "../"))
 from lib import topotest
 from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib.common_config import step
+from lib.mgmt_edit import edit_ok, edits_ok
 
 
 def build_topo(tgen):
@@ -78,7 +79,7 @@ def setup_module(mod):
     router_list = tgen.routers()
 
     for router in router_list.values():
-        router.load_frr_config()
+        router.load_frr_config(extra_daemons=[("bgpd", "--model")])
 
     tgen.start_router()
 
@@ -332,14 +333,34 @@ def test_modify_bandwidth_extended_community():
     step("Modify r4's TO-R3 route-map to set bandwidth to 10000")
 
     # Modify the route-map on r4
-    r4.vtysh_cmd(
-        """
-        configure terminal
-         route-map TO-R3 permit 10
-          set extcommunity bandwidth 10000
-         exit
-        exit
-        """
+    edit_ok(
+        r4,
+        "merge",
+        "/frr-route-map:lib",
+        {
+            "frr-route-map:lib": {
+                "route-map": [
+                    {
+                        "name": "TO-R3",
+                        "entry": [
+                            {
+                                "sequence": 10,
+                                "set-action": [
+                                    {
+                                        "action": "frr-bgp-route-map:set-extcommunity-lb",
+                                        "rmap-set-action": {
+                                            "frr-bgp-route-map:extcommunity-lb": {
+                                                "bandwidth": 10000
+                                            }
+                                        },
+                                    }
+                                ],
+                            }
+                        ],
+                    }
+                ]
+            }
+        },
     )
 
     step("Verify that r1's route to 10.1.1.1/32 now has updated weights (25 and 255)")
@@ -421,16 +442,36 @@ def test_show_bgp_redistribute_json():
     # Add two OSPF instances and redistribute both into BGP
     r1.vtysh_cmd(
         """
-    configure terminal
-    router ospf 1
-    exit
-    router ospf 2
-    exit
-    router bgp 65001
-     address-family ipv4 unicast
-      redistribute ospf 1 metric 100
-      redistribute ospf 2 metric 200
-    """
+        configure terminal
+        router ospf 1
+        exit
+        router ospf 2
+        exit
+        """
+    )
+    edit_ok(
+        r1,
+        "merge",
+        "/frr-services:services",
+        {
+            "frr-services:services": {
+                "l3vpn": [
+                    {
+                        "name": "default",
+                        "frr-bgp:bgp": {
+                            "address-family": {
+                                "ipv4-unicast": {
+                                    "redistribute-ospf-instance": [
+                                        {"instance": 1, "metric": 100},
+                                        {"instance": 2, "metric": 200},
+                                    ]
+                                }
+                            }
+                        },
+                    }
+                ]
+            }
+        },
     )
 
     step("Verify JSON output shows both OSPF instances in array")
@@ -454,17 +495,27 @@ def test_show_bgp_redistribute_json():
 
     step("Cleanup: remove OSPF instances and redistribution")
 
+    edits_ok(
+        r1,
+        [
+            (
+                "delete",
+                "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/address-family/ipv4-unicast/redistribute-ospf-instance[instance='2']",
+                None,
+            ),
+            (
+                "delete",
+                "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/address-family/ipv4-unicast/redistribute-ospf-instance[instance='1']",
+                None,
+            ),
+        ],
+    )
     r1.vtysh_cmd(
         """
-    configure terminal
-    router bgp 65001
-     address-family ipv4 unicast
-      no redistribute ospf 1
-      no redistribute ospf 2
-    exit
-    no router ospf 1
-    no router ospf 2
-    """
+        configure terminal
+        no router ospf 1
+        no router ospf 2
+        """
     )
 
 
@@ -473,7 +524,7 @@ def test_show_bgp_router_json():
     Test that 'show bgp router json' command returns the new fields:
     bgpGshutEnabled, bgpInMaintenanceMode, bgpWaitForFibSet,
     bgpInputQueueLimit, bgpOutputQueueLimit, bgpUpdateDelayTime,
-    bgpEstablishWaitTime, bgpRmapDelayTimer.
+    bgpEstablishWaitTime.
     """
     tgen = get_topogen()
 
@@ -494,14 +545,15 @@ def test_show_bgp_router_json():
         "bgpOutputQueueLimit": 10000,
         "bgpUpdateDelayTime": 0,
         "bgpEstablishWaitTime": 0,
-        "bgpRmapDelayTimer": 5,
-        "bgpRmapDelayTimerRemaining": 0,
     }
 
     result = topotest.json_cmp(output, expected)
     assert (
         result is None
     ), "show bgp router json output does not match expected: {}".format(result)
+    # route-map changes apply at once: no delay timer to report
+    assert "bgpRmapDelayTimer" not in output, output
+    assert "bgpRmapDelayTimerRemaining" not in output, output
 
 
 if __name__ == "__main__":

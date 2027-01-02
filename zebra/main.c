@@ -188,8 +188,6 @@ static void sigint(void)
 	if (zrouter.lsp_process_q)
 		work_queue_free_and_null(&zrouter.lsp_process_q);
 
-	access_list_reset();
-	prefix_list_reset();
 	/*
 	 * zebra_routemap_finish will
 	 * 1 set rmap upd timer to 0 so that rmap update wont be scheduled again

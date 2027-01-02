@@ -122,9 +122,6 @@ corresponds to the bandwidth of the link connecting to its eBGP peer in the
 adjoining AS. In addition, the link bandwidth extended community must be
 explicitly configured to be non-transitive.
 
-The complete syntax of the route-map set command can be found at
-:ref:`bgp-extended-communities-in-route-map`
-
 This route-map is supported only at two attachment points:
 (a) the outbound route-map attached to a peer or peer-group, per address-family
 (b) the EVPN advertise route-map used to inject IPv4 or IPv6 unicast routes
@@ -136,32 +133,6 @@ can be generated for all prefixes. Further, when the route-map is used in
 the neighbor context, the link bandwidth usage can be constrained to certain
 peers only.
 
-A sample configuration is shown below and illustrates link bandwidth
-advertisement towards the "SPINE" peer-group for anycast IPs in the
-range 192.168.x.x
-
-.. code-block:: frr
-
-   ip prefix-list anycast_ip seq 10 permit 192.168.0.0/16 le 32
-   route-map anycast_ip permit 10
-    match ip address prefix-list anycast_ip
-    set extcommunity bandwidth num-multipaths
-   route-map anycast_ip permit 20
-   !
-   router bgp 65001
-    neighbor SPINE peer-group
-    neighbor SPINE remote-as external
-    neighbor 172.16.35.1 peer-group SPINE
-    neighbor 172.16.36.1 peer-group SPINE
-    !
-    address-family ipv4 unicast
-     network 110.0.0.1/32
-     network 192.168.44.1/32
-     neighbor SPINE route-map anycast_ip out
-    exit-address-family
-   !
-
-
 Controlling link bandwidth processing on the receiver
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
@@ -171,11 +142,8 @@ that happens by default. If some of the multipaths do not have the link
 bandwidth extended community, the default behavior is to revert to normal
 ECMP as recommended in [Draft-IETF-idr-link-bandwidth]_.
 
-The operator can change these behaviors with the following configuration:
-
-.. clicmd:: bgp bestpath bandwidth <ignore | skip-missing | default-weight-for-missing>
-
-The different options imply behavior as follows:
+The operator can change these behaviors. The different options imply
+behavior as follows:
 
 - ignore: Ignore link bandwidth completely for route installation
   using link-bandwidth extended community. If ignore is configured,
@@ -191,26 +159,6 @@ controls; it operates on both IPv4-unicast and IPv6-unicast routes in that
 instance. In an EVPN network, this configuration (if required) should be
 implemented in the tenant VRF and is again applicable for IPv4-unicast and
 IPv6-unicast, including the ones sourced from EVPN type-5 routes.
-
-A sample snippet of FRR configuration on a receiver to skip paths without
-link bandwidth and do weighted ECMP among the other paths (if some of them
-have link bandwidth) is as shown below.
-
-.. code-block:: frr
-
-   router bgp 65021
-    bgp bestpath as-path multipath-relax
-    bgp bestpath bandwidth skip-missing
-    neighbor LEAF peer-group
-    neighbor LEAF remote-as external
-    neighbor 172.16.35.2 peer-group LEAF
-    neighbor 172.16.36.2 peer-group LEAF
-    !
-    address-family ipv4 unicast
-     network 130.0.0.1/32
-    exit-address-family
-   !
-
 
 Stopping the propagation of the link bandwidth outside a domain
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

@@ -114,7 +114,7 @@ def setup_module(module):
     # Starting Routers
     router = tgen.net["r1"]
     router.loadConf("zebra", "%s/r1/zebra.conf" % thisDir)
-    router.loadConf("bgpd", "%s/r1/bgpd.conf" % thisDir)
+    router.loadConf("bgpd", "%s/r1/bgpd.conf" % thisDir, "--model")
     tgen.gears["r1"].start()
 
     # Starting PE Hosts and init ExaBGP on each of them

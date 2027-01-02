@@ -34,6 +34,8 @@
 #include "bgpd/bgp_nexthop.h"
 #include "bgpd/bgp_zebra.h"
 #include "bgpd/bgp_fsm.h"
+/* bgp_interface_name_flags() */
+#include "bgpd/bgp_global_cfg.h"
 #include "bgpd/bgp_debug.h"
 #include "bgpd/bgp_errors.h"
 #include "bgpd/bgp_mpath.h"
@@ -44,24 +46,28 @@
 #include "bgpd/bgp_label.h"
 #include "bgpd/bgp_evpn.h"
 #include "bgpd/bgp_mplsvpn.h"
+#include "bgpd/bgp_network.h"
 #include "bgpd/bgp_labelpool.h"
+#include "bgpd/bgp_vpn_label.h"
 #include "bgpd/bgp_pbr.h"
 #include "bgpd/bgp_evpn_private.h"
 #include "bgpd/bgp_evpn_mh.h"
 #include "bgpd/bgp_evpn_irb.h"
 #include "bgpd/bgp_mac.h"
 #include "bgpd/bgp_trace.h"
+#include "bgpd/bgp_updgrp.h"
 #include "bgpd/bgp_community.h"
 #include "bgpd/bgp_lcommunity.h"
 #include "bgpd/bgp_community_alias.h"
 #include "bgpd/bgp_srv6.h"
 #include "bgpd/bgp_ls.h"
 #include "bgpd/bgp_ls_ted.h"
+#include "bgpd/bgp_model.h"
+#include "bgpd/bgp_model_evpn.h"
 
 /* All information about zebra. */
 struct zclient *bgp_zclient = NULL;
 struct zclient *bgp_zclient_sync;
-static bool bgp_zebra_label_manager_connect(void);
 
 /* hook to indicate vrf status change for SNMP */
 DEFINE_HOOK(bgp_vrf_status_changed, (struct bgp *bgp, struct interface *ifp),
@@ -251,8 +257,9 @@ static int bgp_ifp_up(struct interface *ifp)
 	bgp_nht_ifp_up(ifp);
 
 	if (bgp_get_default() && if_is_vrf(ifp)) {
-		vpn_leak_zebra_vrf_label_update(bgp, AFI_IP);
-		vpn_leak_zebra_vrf_label_update(bgp, AFI_IP6);
+		/* through the label's owner */
+		bgp_vpn_label_zebra_reconcile(bgp, AFI_IP);
+		bgp_vpn_label_zebra_reconcile(bgp, AFI_IP6);
 		vpn_leak_zebra_vrf_sid_update(bgp, AFI_IP);
 		vpn_leak_zebra_vrf_sid_update(bgp, AFI_IP6);
 		vpn_leak_postchange_all();
@@ -314,8 +321,9 @@ static int bgp_ifp_down(struct interface *ifp)
 	bgp_nht_ifp_down(ifp);
 
 	if (bgp_get_default() && if_is_vrf(ifp)) {
-		vpn_leak_zebra_vrf_label_withdraw(bgp, AFI_IP);
-		vpn_leak_zebra_vrf_label_withdraw(bgp, AFI_IP6);
+		/* what the instance installed, through its owner */
+		bgp_vpn_label_zebra_withdraw(bgp, AFI_IP);
+		bgp_vpn_label_zebra_withdraw(bgp, AFI_IP6);
 		vpn_leak_zebra_vrf_sid_withdraw(bgp, AFI_IP);
 		vpn_leak_zebra_vrf_sid_withdraw(bgp, AFI_IP6);
 		vpn_leak_postchange_all();
@@ -354,6 +362,12 @@ static int bgp_interface_address_add(ZAPI_CALLBACK_ARGS)
 	frrtrace(4, frr_bgp, interface_address_oper_zrecv, vrf_id, ifc->ifp->name, ifc->address, 1);
 
 	bgp_evpn_handle_pip_ip_change(ifc->ifp);
+
+	/*
+	 * a -l address of the VRF that its listener lacked can be bound now,
+	 * also in the default VRF where only views want it
+	 */
+	bgp_listen_address_add(vrf_id, ifc->address);
 
 	if (!bgp)
 		return 0;
@@ -534,6 +548,26 @@ static int bgp_interface_nbr_address_delete(ZAPI_CALLBACK_ARGS)
 
 	nbr_connected_free(ifc);
 
+	return 0;
+}
+
+/* zebra has sent the routes of a registration of redistribution. */
+static int bgp_zebra_redistribute_snapshot_done(ZAPI_CALLBACK_ARGS)
+{
+	struct bgp *bgp;
+	unsigned short instance;
+	afi_t afi;
+	int type;
+
+	if (zapi_redistribute_snapshot_done_decode(zclient->ibuf, &afi, &type, &instance) < 0)
+		return -1;
+	bgp = bgp_lookup_by_vrf_id(vrf_id);
+	if (!bgp)
+		return 0;
+	if (BGP_DEBUG(zebra, ZEBRA))
+		zlog_debug("Rx redistribute snapshot end %s afi %d %s %d", bgp->name_pretty, afi,
+			   zebra_route_string(type), instance);
+	bgp_redistribute_sweep(bgp, afi, type, instance);
 	return 0;
 }
 
@@ -796,6 +830,11 @@ bool bgp_zebra_nexthop_set(union sockunion *local, union sockunion *remote,
 	if (!remote)
 		return false;
 
+	nexthop->afi = remote->sa.sa_family == AF_INET6 &&
+				       !IN6_IS_ADDR_LINKLOCAL(&remote->sin6.sin6_addr)
+			       ? AFI_IP6
+			       : AFI_IP;
+
 	if (local->sa.sa_family == AF_INET) {
 		nexthop->v4 = local->sin.sin_addr;
 		if (peer->update_if)
@@ -1053,12 +1092,62 @@ static bool bgp_table_map_apply(struct route_map *map, const struct prefix *p,
 	return false;
 }
 
+/*
+ * The table-map's verdict on path, the best path of p, for a route whose
+ * nexthops zebra takes from a nexthop group (EVPN MH host routes with
+ * use-es-l3nhg): the group carries the nexthops, not the policy. Permitted,
+ * metric and tag take what the map sets, as for the first nexthop of an
+ * ordinary route in bgp_zebra_announce_parse_nexthop(). Without a table-map
+ * every path is permitted and metric and tag stay.
+ */
+static bool bgp_zebra_nhg_table_map_permits(struct bgp *bgp, afi_t afi, safi_t safi,
+					    const struct prefix *p, struct bgp_path_info *path,
+					    uint32_t *metric, route_tag_t *tag)
+{
+	struct bgp_path_info local_info;
+	struct attr local_attr;
+
+	if (!bgp->table_map[afi][safi].name)
+		return true;
+
+	local_info = *path;
+	bgp_attr_dup_into(&local_attr, path->attr);
+	local_info.attr = &local_attr;
+	if (!bgp_table_map_apply(bgp->table_map[afi][safi].map, p, &local_info))
+		return false;
+
+	if (metric)
+		*metric = bgp_med_value(&local_attr, bgp);
+	if (tag)
+		*tag = local_attr.tag;
+	return true;
+}
+
 static struct event *bgp_tm_thread_connect;
 static bool bgp_tm_status_connected;
 static bool bgp_tm_chunk_obtained;
 #define BGP_FLOWSPEC_TABLE_CHUNK 100000
 static uint32_t bgp_tm_min, bgp_tm_max, bgp_tm_chunk_size;
-struct bgp *bgp_tm_bgp;
+
+/*
+ * The table manager's chunk is the process's, not an instance's. Flowspec
+ * entries received before it are not installed (bgp_pbr.c): when it comes,
+ * every instance that is not hidden gives its IPv4 and IPv6 flowspec
+ * tables to zebra again. No instance is kept for that: one deleted while
+ * the chunk was awaited is no longer in the list.
+ */
+static void bgp_zebra_tm_chunk_announce(void)
+{
+	struct listnode *node;
+	struct bgp *bgp;
+
+	for (ALL_LIST_ELEMENTS_RO(bm->bgp, node, bgp)) {
+		if (IS_BGP_INSTANCE_HIDDEN(bgp))
+			continue;
+		bgp_zebra_announce_table(bgp, AFI_IP, SAFI_FLOWSPEC);
+		bgp_zebra_announce_table(bgp, AFI_IP6, SAFI_FLOWSPEC);
+	}
+}
 
 static void bgp_zebra_tm_connect(struct event *t)
 {
@@ -1088,7 +1177,7 @@ static void bgp_zebra_tm_connect(struct event *t)
 						      &bgp_tm_max) >= 0) {
 				bgp_tm_chunk_obtained = true;
 				/* parse non installed entries */
-				bgp_zebra_announce_table(bgp_tm_bgp, AFI_IP, SAFI_FLOWSPEC);
+				bgp_zebra_tm_chunk_announce();
 			}
 		}
 	}
@@ -1110,7 +1199,7 @@ uint32_t bgp_zebra_tm_get_id(void)
 	return bgp_tm_min++;
 }
 
-void bgp_zebra_init_tm_connect(struct bgp *bgp)
+void bgp_zebra_init_tm_connect(void)
 {
 	int delay = 1;
 
@@ -1122,7 +1211,6 @@ void bgp_zebra_init_tm_connect(struct bgp *bgp)
 	bgp_tm_chunk_obtained = false;
 	bgp_tm_min = bgp_tm_max = 0;
 	bgp_tm_chunk_size = BGP_FLOWSPEC_TABLE_CHUNK;
-	bgp_tm_bgp = bgp;
 	event_add_timer(bm->master, bgp_zebra_tm_connect, bgp_zclient_sync, delay,
 			&bgp_tm_thread_connect);
 }
@@ -1319,11 +1407,24 @@ static void bgp_zebra_announce_parse_nexthop(struct bgp_path_info *info, const s
 	if (info->extra && info->extra->vrfleak && info->extra->vrfleak->bgp_orig)
 		nh_othervrf = 1;
 
-	/* EVPN MAC-IP routes are installed with a L3 NHG id */
-	if (nhg_id && bgp_evpn_path_es_use_nhg(bgp, info, nhg_id)) {
+	/*
+	 * EVPN MAC-IP routes are installed with a L3 NHG id. The table-map
+	 * decides on the best path before the group is used: the loop below,
+	 * which applies it per path, is skipped for a group. A denied best path
+	 * takes the ordinary way, as with use-es-l3nhg off, so the knob changes
+	 * how the nexthops reach zebra, never which routes do or with which
+	 * metric and tag. Off the group *nhg_id is 0: bgp_evpn_path_es_use_nhg()
+	 * can return false with the group's id set, and an id without a group
+	 * would keep bgp_zebra_announce_actual() from withdrawing a route the
+	 * map denies on every path.
+	 */
+	if (nhg_id && bgp_evpn_path_es_use_nhg(bgp, info, nhg_id) &&
+	    bgp_zebra_nhg_table_map_permits(bgp, afi, safi, p, info, metric, tag)) {
 		mpinfo = NULL;
 		zapi_route_set_nhg_id(api, nhg_id);
 	} else {
+		if (nhg_id)
+			*nhg_id = 0;
 		mpinfo = info;
 	}
 
@@ -1766,12 +1867,37 @@ enum zclient_send_status bgp_zebra_announce_actual(struct bgp_dest *dest,
 }
 
 
+/* The selected path of dest to zebra again, where zebra takes it. */
+static void bgp_zebra_announce_dest(struct bgp *bgp, afi_t afi, safi_t safi, struct bgp_dest *dest)
+{
+	struct bgp_path_info *pi;
+
+	for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next)
+		if (CHECK_FLAG(pi->flags, BGP_PATH_SELECTED) && bgp_zebra_announce_eligible(pi)) {
+			bool is_add = true;
+
+			if (bgp->table_map[afi][safi].name) {
+				struct attr local_attr;
+				struct bgp_path_info local_info = *pi;
+
+				bgp_attr_dup_into(&local_attr, pi->attr);
+
+				local_info.attr = &local_attr;
+
+				is_add = bgp_table_map_apply(bgp->table_map[afi][safi].map,
+							     bgp_dest_get_prefix(dest),
+							     &local_info);
+			}
+
+			bgp_zebra_route_install(dest, pi, bgp, is_add, NULL, false);
+		}
+}
+
 /* Announce all routes of a table to zebra */
 void bgp_zebra_announce_table(struct bgp *bgp, afi_t afi, safi_t safi)
 {
 	struct bgp_dest *dest;
 	struct bgp_table *table;
-	struct bgp_path_info *pi;
 
 	/* Don't try to install if we're not connected to Zebra or Zebra doesn't
 	 * know of this instance.
@@ -1784,26 +1910,26 @@ void bgp_zebra_announce_table(struct bgp *bgp, afi_t afi, safi_t safi)
 		return;
 
 	for (dest = bgp_table_top(table); dest; dest = bgp_route_next(dest))
-		for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next)
-			if (CHECK_FLAG(pi->flags, BGP_PATH_SELECTED) &&
-			    bgp_zebra_announce_eligible(pi)) {
-				bool is_add = true;
+		bgp_zebra_announce_dest(bgp, afi, safi, dest);
+}
 
-				if (bgp->table_map[afi][safi].name) {
-					struct attr local_attr;
-					struct bgp_path_info local_info = *pi;
+/*
+ * The route of p of a family that zebra installs, to zebra again: what
+ * zebra gets of it depends on a setting that changed (the distance of a
+ * backdoor network), not on the path, so no best path selection sends it.
+ */
+void bgp_zebra_announce_prefix(struct bgp *bgp, afi_t afi, safi_t safi, const struct prefix *p)
+{
+	struct bgp_dest *dest;
 
-					bgp_attr_dup_into(&local_attr, pi->attr);
-
-					local_info.attr = &local_attr;
-
-					is_add = bgp_table_map_apply(bgp->table_map[afi][safi].map,
-								     bgp_dest_get_prefix(dest),
-								     &local_info);
-				}
-
-				bgp_zebra_route_install(dest, pi, bgp, is_add, NULL, false);
-			}
+	if (!bgp_fibupd_safi(safi) || !bgp_zclient || !bgp_install_info_to_zebra(bgp) ||
+	    !bgp->rib[afi][safi])
+		return;
+	dest = bgp_node_lookup(bgp->rib[afi][safi], p);
+	if (!dest)
+		return;
+	bgp_zebra_announce_dest(bgp, afi, safi, dest);
+	bgp_dest_unlock_node(dest);
 }
 
 /* Announce routes of any bgp subtype of a table to zebra */
@@ -2251,6 +2377,93 @@ static void bgp_redist_del(struct bgp *bgp, afi_t afi, uint8_t type,
 	}
 }
 
+/*
+ * The registration of one redistribution of bgp in the zclient, under the
+ * key zebra keeps it with: the VRF of bgp, and for a numbered kind its
+ * number (an OSPF instance, a table, the table of table-direct, which
+ * `instance` carries: only tables 1 to 65535 can be named). Two instances
+ * with the same numbered redistribution have one registration each.
+ *
+ * A VRF that zebra has given no ID yet (VRF_UNKNOWN) has none, for every
+ * kind, as the bitmap of VRFs takes no VRF_UNKNOWN for the types without
+ * an instance: the instance registers its entries when its VRF comes
+ * (bgp_instance_up()) and takes them back when it goes
+ * (bgp_instance_down()), so a registration never outlives the VRF ID it
+ * was made for.
+ */
+bool bgp_zclient_redist_registered(const struct bgp *bgp, afi_t afi, int type,
+				   unsigned short instance)
+{
+	struct redist_table_direct table = {
+		.table_id = instance,
+		.vrf_id = bgp->vrf_id,
+	};
+
+	if (bgp->vrf_id == VRF_UNKNOWN)
+		return false;
+	if (!instance)
+		return vrf_bitmap_check(&bgp_zclient->redist[afi][type], bgp->vrf_id);
+	if (type == ZEBRA_ROUTE_TABLE_DIRECT)
+		return redist_lookup_table_direct(&bgp_zclient->mi_redist[afi][type], &table) !=
+		       NULL;
+	return redist_check_instance(&bgp_zclient->mi_redist[afi][type], bgp->vrf_id, instance) !=
+	       NULL;
+}
+
+void bgp_zclient_redist_write(const struct bgp *bgp, afi_t afi, int type, unsigned short instance,
+			      bool set)
+{
+	struct redist_table_direct table = {
+		.table_id = instance,
+		.vrf_id = bgp->vrf_id,
+	};
+	struct redist_proto *red = &bgp_zclient->mi_redist[afi][type];
+
+	if (bgp->vrf_id == VRF_UNKNOWN)
+		return;
+
+	if (!instance) {
+		if (set)
+			vrf_bitmap_set(&bgp_zclient->redist[afi][type], bgp->vrf_id);
+		else
+			vrf_bitmap_unset(&bgp_zclient->redist[afi][type], bgp->vrf_id);
+	} else if (type == ZEBRA_ROUTE_TABLE_DIRECT) {
+		if (set)
+			redist_add_table_direct(red, &table);
+		else
+			redist_del_table_direct(red, &table);
+	} else {
+		if (set)
+			redist_add_instance(red, bgp->vrf_id, instance);
+		else
+			redist_del_instance(red, bgp->vrf_id, instance);
+	}
+}
+
+void bgp_zclient_redist_write_all(const struct bgp *bgp, bool set)
+{
+	afi_t afi;
+	int i;
+	struct list *red_list;
+	struct listnode *node;
+	struct bgp_redist *red;
+
+	for (afi = AFI_IP; afi < AFI_MAX; afi++) {
+		for (i = 0; i < ZEBRA_ROUTE_MAX; i++) {
+			red_list = bgp->redist[afi][i];
+			if (!red_list)
+				continue;
+
+			/*
+			 * under the key zebra keeps: table-direct with its own
+			 * kind of entry, a numbered instance per VRF
+			 */
+			for (ALL_LIST_ELEMENTS_RO(red_list, node, red))
+				bgp_zclient_redist_write(bgp, afi, i, red->instance, set);
+		}
+	}
+}
+
 /* Other routes redistribution into BGP. */
 int bgp_redistribute_set(struct bgp *bgp, afi_t afi, int type,
 			 unsigned short instance, bool changed)
@@ -2258,46 +2471,29 @@ int bgp_redistribute_set(struct bgp *bgp, afi_t afi, int type,
 	/* If redistribute options are changed call
 	 * bgp_redistribute_unreg() to reset the option and withdraw
 	 * the routes
+	 * only where the change ends a registration: zebra sends the routes
+	 * again under the new route-map and metric then.
+	 * bgp_redistribute_unreg() withdraws also without a registration,
+	 * for a removal (zebra away). Without a registration
+	 * a change has nothing to end: an entry made by this command holds
+	 * no route, a VRF without an ID had its routes purged
+	 * (bgp_instance_down()), and with zebra away the held routes take the
+	 * new settings from the replay at the reconnection
+	 * (bgp_zclient_redist_write_all() in bgp_zebra_connected()). A
+	 * withdrawal there would walk the whole unicast table at each first
+	 * "redistribute X route-map|metric" for nothing.
 	 */
-	if (changed)
+	if (changed && bgp_zclient_redist_registered(bgp, afi, type, instance))
 		bgp_redistribute_unreg(bgp, afi, type, instance);
 
-	/* Return if already redistribute flag is set. */
-	if (instance) {
-		if (type == ZEBRA_ROUTE_TABLE_DIRECT) {
-			/*
-			 * When redistribution type is `table-direct` the
-			 * instance means `table identification`.
-			 *
-			 * `table_id` support 32bit integers, however since
-			 * `instance` is being overloaded to `table_id` it
-			 * will only be possible to use the first 65535
-			 * entries.
-			 *
-			 * Also the ZAPI must also support `int`
-			 * (see `zebra_redistribute_add`).
-			 */
-			struct redist_table_direct table = {
-				.table_id = instance,
-				.vrf_id = bgp->vrf_id,
-			};
-			if (redist_lookup_table_direct(&bgp_zclient->mi_redist[afi][type],
-						       &table) != NULL)
-				return CMD_WARNING;
+	/*
+	 * Return if already redistribute flag is set.
+	 * The registration of this instance's VRF only.
+	 */
+	if (bgp_zclient_redist_registered(bgp, afi, type, instance))
+		return CMD_WARNING;
 
-			redist_add_table_direct(&bgp_zclient->mi_redist[afi][type], &table);
-		} else {
-			if (redist_check_instance(&bgp_zclient->mi_redist[afi][type], instance))
-				return CMD_WARNING;
-
-			redist_add_instance(&bgp_zclient->mi_redist[afi][type], instance);
-		}
-	} else {
-		if (vrf_bitmap_check(&bgp_zclient->redist[afi][type], bgp->vrf_id))
-			return CMD_WARNING;
-
-		vrf_bitmap_set(&bgp_zclient->redist[afi][type], bgp->vrf_id);
-	}
+	bgp_zclient_redist_write(bgp, afi, type, instance, true);
 
 	/*
 	 * Don't try to register if we're not connected to Zebra or Zebra
@@ -2438,48 +2634,39 @@ int bgp_redistribute_unreg(struct bgp *bgp, afi_t afi, int type,
 {
 	struct bgp_redist *red;
 
+	bool registered;
+
 	red = bgp_redist_lookup(bgp, afi, type, instance);
 	if (!red)
 		return CMD_SUCCESS;
 
-	/* Return if zebra connection is disabled. */
-	if (instance) {
-		if (type == ZEBRA_ROUTE_TABLE_DIRECT) {
-			struct redist_table_direct table = {
-				.table_id = instance,
-				.vrf_id = bgp->vrf_id,
-			};
-			if (redist_lookup_table_direct(&bgp_zclient->mi_redist[afi][type], &table) ==
-			    NULL)
-				return CMD_WARNING;
+	/*
+	 * the registration of this instance's VRF only: another instance's
+	 * of the same number stays. The registration and the routes are two
+	 * things: the zclient forgets the registration when zebra goes
+	 * (zclient_stop()), bgpd keeps the routes zebra sent. The routes held
+	 * are withdrawn whether a registration is there or not, so that a
+	 * removal while zebra is away leaves none of them. CMD_WARNING for no
+	 * registration.
+	 */
+	registered = bgp_zclient_redist_registered(bgp, afi, type, instance);
+	if (registered) {
+		bgp_zclient_redist_write(bgp, afi, type, instance, false);
 
-			redist_del_table_direct(&bgp_zclient->mi_redist[afi][type], &table);
-		} else {
-			if (!redist_check_instance(&bgp_zclient->mi_redist[afi][type], instance))
-				return CMD_WARNING;
-
-			redist_del_instance(&bgp_zclient->mi_redist[afi][type], instance);
+		if (bgp_install_info_to_zebra(bgp)) {
+			/* Send distribute delete message to zebra. */
+			if (BGP_DEBUG(zebra, ZEBRA))
+				zlog_debug("Tx redistribute del %s afi %d %s %d", bgp->name_pretty,
+					   afi, zebra_route_string(type), instance);
+			zebra_redistribute_send(ZEBRA_REDISTRIBUTE_DELETE, bgp_zclient, afi, type,
+						instance, bgp->vrf_id);
 		}
-	} else {
-		if (!vrf_bitmap_check(&bgp_zclient->redist[afi][type], bgp->vrf_id))
-			return CMD_WARNING;
-		vrf_bitmap_unset(&bgp_zclient->redist[afi][type], bgp->vrf_id);
-	}
-
-	if (bgp_install_info_to_zebra(bgp)) {
-		/* Send distribute delete message to zebra. */
-		if (BGP_DEBUG(zebra, ZEBRA))
-			zlog_debug("Tx redistribute del %s afi %d %s %d",
-				   bgp->name_pretty, afi,
-				   zebra_route_string(type), instance);
-		zebra_redistribute_send(ZEBRA_REDISTRIBUTE_DELETE, bgp_zclient, afi,
-					type, instance, bgp->vrf_id);
 	}
 
 	/* Withdraw redistributed routes from current BGP's routing table. */
 	bgp_redistribute_withdraw(bgp, afi, type, instance);
 
-	return CMD_SUCCESS;
+	return registered ? CMD_SUCCESS : CMD_WARNING;
 }
 
 /* Unset redistribution.  */
@@ -2524,6 +2711,30 @@ void bgp_redistribute_unset(struct bgp *bgp, afi_t afi, int type,
 		_bgp_redistribute_unset(bgp, afi, type, red->instance);
 }
 
+/*
+ * Takes back every redistribution of bgp, as the removal of each entry
+ * does: every entry of every type and family, those with an instance
+ * number (OSPF instances, tables) included. Nothing stays registered for
+ * bgp in zebra or in the client's registrations that zebra is told again
+ * at a reconnect.
+ */
+void bgp_redistribute_unset_all(struct bgp *bgp)
+{
+	afi_t afi;
+	int type;
+	struct listnode *node, *nnode;
+	struct bgp_redist *red;
+
+	for (afi = AFI_IP; afi < AFI_MAX; afi++)
+		for (type = 0; type < ZEBRA_ROUTE_MAX; type++) {
+			if (type == ZEBRA_ROUTE_BGP || !bgp->redist[afi][type])
+				continue;
+
+			for (ALL_LIST_ELEMENTS(bgp->redist[afi][type], node, nnode, red))
+				_bgp_redistribute_unset(bgp, afi, type, red->instance);
+		}
+}
+
 void bgp_redistribute_redo(struct bgp *bgp)
 {
 	afi_t afi;
@@ -2552,33 +2763,17 @@ void bgp_zclient_reset(void)
 	zclient_reset(bgp_zclient);
 }
 
-void bgp_zebra_update_srv6_encap_routes(struct bgp *bgp, afi_t afi, struct bgp *from_bgp, bool add)
+/*
+ * Ask zebra for the router ID of the default VRF, which every instance of
+ * the default VRF takes (bm->router_id_zebra). bgpd asks as long as it is
+ * connected and not only with the base instance's registration: a view
+ * runs without the base instance and registers nothing of its own.
+ */
+static void bgp_zebra_default_router_id_register(void)
 {
-	struct bgp_table *table;
-	struct bgp_dest *dest;
-	struct bgp_path_info *pi;
-
-	if (!bgp_install_info_to_zebra(bgp))
+	if (!bgp_zclient || bgp_zclient->sock < 0)
 		return;
-
-	table = bgp->rib[afi][SAFI_UNICAST];
-	if (!table)
-		return;
-
-	for (dest = bgp_table_top(table); dest; dest = bgp_route_next(dest)) {
-		for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next) {
-			if (!CHECK_FLAG(pi->flags, BGP_PATH_SELECTED) || pi->type != ZEBRA_ROUTE_BGP)
-				continue;
-
-			struct bgp_attr_srv6_vpn *vpn = bgp_attr_get_srv6_vpn(pi->attr);
-			struct bgp_attr_srv6_service *srv6_l3service =
-				bgp_attr_get_srv6_l3service(pi->attr);
-
-			if ((srv6_l3service && !sid_zero_ipv6(&srv6_l3service->sid)) ||
-			    (vpn && !sid_zero_ipv6(&vpn->sid)))
-				bgp_zebra_route_install(dest, pi, bgp, add, NULL, false);
-		}
-	}
+	zclient_send_router_id_update(bgp_zclient, ZEBRA_ROUTER_ID_ADD, AFI_IP, VRF_DEFAULT);
 }
 
 /* Register this instance with Zebra. Invoked upon connect (for
@@ -2596,10 +2791,6 @@ void bgp_zebra_instance_register(struct bgp *bgp)
 
 	/* Register for router-id, interfaces, redistributed routes. */
 	zclient_send_reg_requests(bgp_zclient, bgp->vrf_id);
-
-	/* For EVPN instance, register to learn about VNIs, if appropriate. */
-	if (bgp->advertise_all_vni)
-		bgp_zebra_advertise_all_vni(bgp, 1);
 
 	bgp_nht_register_nexthops(bgp);
 
@@ -2625,12 +2816,12 @@ void bgp_zebra_instance_deregister(struct bgp *bgp)
 	if (BGP_DEBUG(zebra, ZEBRA))
 		zlog_debug("Deregistering %s", bgp->name_pretty);
 
-	/* For EVPN instance, unregister learning about VNIs, if appropriate. */
-	if (bgp->advertise_all_vni)
-		bgp_zebra_advertise_all_vni(bgp, 0);
-
 	/* Deregister for router-id, interfaces, redistributed routes. */
 	zclient_send_dereg_requests(bgp_zclient, bgp->vrf_id);
+
+	/* the views and an instance made later still read the default VRF's */
+	if (bgp->vrf_id == VRF_DEFAULT)
+		bgp_zebra_default_router_id_register();
 }
 
 void bgp_zebra_initiate_radv(struct bgp *bgp, struct peer *peer)
@@ -2678,137 +2869,6 @@ void bgp_zebra_terminate_radv(struct bgp *bgp, struct peer *peer)
 	peer->ifp ? zclient_send_interface_radv_req(bgp_zclient, bgp->vrf_id,
 						    peer->ifp, 0, 0)
 		  : bgp_nht_dereg_enhe_cap_intfs(peer);
-}
-
-int bgp_zebra_advertise_subnet(struct bgp *bgp, int advertise, vni_t vni)
-{
-	struct stream *s = NULL;
-
-	/* Check socket. */
-	if (!bgp_zclient || bgp_zclient->sock < 0)
-		return 0;
-
-	/* Don't try to register if Zebra doesn't know of this instance. */
-	if (!IS_BGP_INST_KNOWN_TO_ZEBRA(bgp)) {
-		if (BGP_DEBUG(zebra, ZEBRA))
-			zlog_debug(
-				"%s: No zebra instance to talk to, cannot advertise subnet",
-				__func__);
-		return 0;
-	}
-
-	frrtrace(4, frr_bgp, bgp_zebra_evpn_advertise_type, bgp, advertise, vni, 1);
-	s = bgp_zclient->obuf;
-	stream_reset(s);
-
-	zclient_create_header(s, ZEBRA_ADVERTISE_SUBNET, bgp->vrf_id);
-	stream_putc(s, advertise);
-	stream_putl(s, vni);
-	stream_putw_at(s, 0, stream_get_endp(s));
-
-	return zclient_send_message(bgp_zclient);
-}
-
-int bgp_zebra_vxlan_flood_control(struct bgp *bgp, struct bgpevpn *evpn)
-{
-	struct stream *s;
-	vni_t vni = evpn ? evpn->vni : VNI_MAX;
-	/* The mode of the VNI as configured, VXLAN_FLOOD_INHERIT_GLOBAL included:
-	 * zebra keeps the global mode apart, for the VNIs that inherit it.
-	 */
-	int flood_control = evpn ? evpn->vxlan_flood_ctrl : bgp->vxlan_flood_ctrl;
-
-	/* Check socket. */
-	if (!bgp_zclient || bgp_zclient->sock < 0)
-		return 0;
-
-	/* Don't try to register if Zebra doesn't know of this instance. */
-	if (!IS_BGP_INST_KNOWN_TO_ZEBRA(bgp)) {
-		if (BGP_DEBUG(zebra, ZEBRA))
-			zlog_debug(
-				"%s: No zebra instance to talk to, not installing all vni",
-				__func__);
-		return 0;
-	}
-
-	frrtrace(2, frr_bgp, bgp_zebra_vxlan_flood_control, bgp, flood_control);
-	s = bgp_zclient->obuf;
-	stream_reset(s);
-
-	if (BGP_DEBUG(zebra, ZEBRA))
-		zlog_debug("%s: Setting flood control for vni %u, flood_ctrl %d", __func__, vni,
-			   flood_control);
-
-	zclient_create_header(s, ZEBRA_VXLAN_FLOOD_CONTROL, bgp->vrf_id);
-	stream_putc(s, flood_control);
-	stream_putl(s, vni);
-	stream_putw_at(s, 0, stream_get_endp(s));
-
-	return zclient_send_message(bgp_zclient);
-}
-
-int bgp_zebra_advertise_all_vni(struct bgp *bgp, int advertise)
-{
-	struct stream *s;
-
-	/* Check socket. */
-	if (!bgp_zclient || bgp_zclient->sock < 0)
-		return 0;
-
-	/* Don't try to register if Zebra doesn't know of this instance. */
-	if (!IS_BGP_INST_KNOWN_TO_ZEBRA(bgp))
-		return 0;
-
-	frrtrace(4, frr_bgp, bgp_zebra_evpn_advertise_type, bgp, advertise, 0, 4);
-	s = bgp_zclient->obuf;
-	stream_reset(s);
-
-	zclient_create_header(s, ZEBRA_ADVERTISE_ALL_VNI, bgp->vrf_id);
-	stream_putc(s, advertise);
-	/* Also inform current BUM handling setting. This is really
-	 * relevant only when 'advertise' is set.
-	 */
-	stream_putc(s, bgp->vxlan_flood_ctrl);
-	stream_putw_at(s, 0, stream_get_endp(s));
-
-	return zclient_send_message(bgp_zclient);
-}
-
-int bgp_zebra_dup_addr_detection(struct bgp *bgp)
-{
-	struct stream *s;
-
-	/* Check socket. */
-	if (!bgp_zclient || bgp_zclient->sock < 0)
-		return 0;
-
-	/* Don't try to register if Zebra doesn't know of this instance. */
-	if (!IS_BGP_INST_KNOWN_TO_ZEBRA(bgp))
-		return 0;
-
-	frrtrace(1, frr_bgp, bgp_zebra_dup_addr_detection, bgp);
-	if (BGP_DEBUG(zebra, ZEBRA))
-		zlog_debug("dup addr detect %s max_moves %u time %u freeze %s freeze_time %u",
-			   bgp->evpn_info->dup_addr_detect ?
-			   "enable" : "disable",
-			   bgp->evpn_info->dad_max_moves,
-			   bgp->evpn_info->dad_time,
-			   bgp->evpn_info->dad_freeze ?
-			   "enable" : "disable",
-			   bgp->evpn_info->dad_freeze_time);
-
-	s = bgp_zclient->obuf;
-	stream_reset(s);
-	zclient_create_header(s, ZEBRA_DUPLICATE_ADDR_DETECTION,
-			      bgp->vrf_id);
-	stream_putl(s, bgp->evpn_info->dup_addr_detect);
-	stream_putl(s, bgp->evpn_info->dad_time);
-	stream_putl(s, bgp->evpn_info->dad_max_moves);
-	stream_putl(s, bgp->evpn_info->dad_freeze);
-	stream_putl(s, bgp->evpn_info->dad_freeze_time);
-	stream_putw_at(s, 0, stream_get_endp(s));
-
-	return zclient_send_message(bgp_zclient);
 }
 
 static int rule_notify_owner(ZAPI_CALLBACK_ARGS)
@@ -3100,7 +3160,7 @@ static int bgp_zebra_route_notify_owner(int command, struct zclient *zclient,
 		 * double-count the route in aggregate->count.
 		 */
 		if (new_select)
-			group_announce_route(bgp, afi, safi, dest, new_select);
+			group_announce_dest(bgp, afi, safi, dest, new_select);
 		else {
 			flog_err(EC_BGP_INVALID_ROUTE,
 				 "selected route %pBD not found", dest);
@@ -3131,7 +3191,7 @@ static int bgp_zebra_route_notify_owner(int command, struct zclient *zclient,
 				new_select = pi;
 		}
 		if (new_select)
-			group_announce_route(bgp, afi, safi, dest, new_select);
+			group_announce_dest(bgp, afi, safi, dest, new_select);
 		/* Error will be logged by zebra module */
 		break;
 	case ZAPI_ROUTE_BETTER_ADMIN_WON:
@@ -3147,7 +3207,7 @@ static int bgp_zebra_route_notify_owner(int command, struct zclient *zclient,
 				new_select = pi;
 		}
 		if (new_select)
-			group_announce_route(bgp, afi, safi, dest, new_select);
+			group_announce_dest(bgp, afi, safi, dest, new_select);
 		/* Note: do NOT call bgp_aggregate_decrement() here.  The BGP
 		 * path is still present in the RIB with BGP_PATH_VALID set;
 		 * only the FIB lost to a better admin-distance route.
@@ -3292,6 +3352,71 @@ static void bgp_encode_pbr_iptable_match(struct stream *s,
 	stream_putw(s, pbm->flow_label);
 }
 
+/*
+ * Tell zebra where it takes EVPN from (ZEBRA_EVPN_MODE): the services bgpd
+ * shares with zebra through mgmtd.
+ */
+static void bgp_zebra_evpn_mode_send(void)
+{
+	struct stream *s;
+
+	if (!bgp_zclient || bgp_zclient->sock < 0)
+		return;
+	if (BGP_DEBUG(zebra, ZEBRA))
+		zlog_debug("Tx EVPN_MODE model");
+	s = bgp_zclient->obuf;
+	stream_reset(s);
+	zclient_create_header(s, ZEBRA_EVPN_MODE, VRF_DEFAULT);
+	stream_putc(s, ZAPI_EVPN_MODE_MODEL);
+	stream_putw_at(s, 0, stream_get_endp(s));
+	zclient_send_message(bgp_zclient);
+}
+
+void bgp_zebra_evpn_replay_request(uint8_t scope, vni_t vni, const char *vrf_name, uint32_t id)
+{
+	char name[VRF_NAMSIZ] = {};
+	struct stream *s;
+
+	if (!bgp_zclient || bgp_zclient->sock < 0)
+		return;
+	if (BGP_DEBUG(zebra, ZEBRA))
+		zlog_debug("Tx EVPN_REPLAY scope %u VNI %u VRF %s id %u", scope, vni,
+			   vrf_name ? vrf_name : "-", id);
+	s = bgp_zclient->obuf;
+	stream_reset(s);
+	zclient_create_header(s, ZEBRA_EVPN_REPLAY, VRF_DEFAULT);
+	stream_putc(s, scope);
+	stream_putl(s, vni);
+	if (scope == ZAPI_EVPN_REPLAY_IPVRF) {
+		strlcpy(name, vrf_name ? vrf_name : "", sizeof(name));
+		stream_put(s, name, VRF_NAMSIZ);
+	}
+	/* the request's id, zebra echoes it in the DONE */
+	stream_putl(s, id);
+	stream_putw_at(s, 0, stream_get_endp(s));
+	zclient_send_message(bgp_zclient);
+}
+
+bool bgp_zebra_evpn_connected(void)
+{
+	return bgp_zclient && bgp_zclient->sock >= 0;
+}
+
+/*
+ * bgpd drops what zebra sends of an EVPN object it does not hold: an L2VNI
+ * no bridge domain declares, or one that is not live (zebra's VNI add was
+ * dropped or refused): the object asks zebra for a replay of it when it can
+ * go live.
+ */
+static bool bgp_zebra_evpn_vni_dropped(vni_t vni, const char *what)
+{
+	if (bgp_model_evpn_vni_live(vni))
+		return false;
+	if (BGP_DEBUG(zebra, ZEBRA))
+		zlog_debug("Rx %s of VNI %u dropped, no live bridge domain declares it", what, vni);
+	return true;
+}
+
 /* BGP has established connection with Zebra. */
 static void bgp_zebra_connected(struct zclient *zclient)
 {
@@ -3302,8 +3427,13 @@ static void bgp_zebra_connected(struct zclient *zclient)
 
 	zclient_num_connects++; /* increment even if not responding */
 
+	/* the EVPN mode first, before any registration */
+	bgp_zebra_evpn_mode_send();
+
 	/* Send the client registration */
 	bfd_client_sendmsg(zclient, ZEBRA_BFD_CLIENT_REGISTER, VRF_DEFAULT);
+
+	bgp_zebra_default_router_id_register();
 
 	/* A restarted zebra has lost any previously installed BGP routes, and a
 	 * stable BGP RIB will not re-select unchanged best paths on its own.
@@ -3315,6 +3445,14 @@ static void bgp_zebra_connected(struct zclient *zclient)
 	for (ALL_LIST_ELEMENTS_RO(bm->bgp, bnode, bgp)) {
 		if (!IS_BGP_INST_KNOWN_TO_ZEBRA(bgp))
 			continue;
+
+		/*
+		 * the zclient forgot the registrations
+		 * of redistribution at the disconnection (zclient_stop()):
+		 * written again from the configuration before the registration
+		 * replays them, for the default instance as for a VRF
+		 */
+		bgp_zclient_redist_write_all(bgp, true);
 
 		bgp_zebra_instance_register(bgp);
 
@@ -3331,6 +3469,41 @@ static void bgp_zebra_connected(struct zclient *zclient)
 		BGP_GR_ROUTER_DETECT_AND_SEND_CAPABILITY_TO_ZEBRA(bgp, bgp->peer);
 	}
 
+	/*
+	 * bgpd asks for zebra's EVPN state at every connect, after the marks
+	 * of bgp_evpn_zebra_connected(): zebra applies the mode without a
+	 * replay of its own, so this is the only one. An object it does not
+	 * hold yet is dropped as it comes. Only while its EVPN is on (a
+	 * declared domain on the base instance): the request waits for the
+	 * base otherwise, bgp_model_evpn_zebra_connected().
+	 */
+	bgp_model_evpn_zebra_connected();
+
+	/*
+	 * Link-state: a registration that failed while zebra was away, or one
+	 * the zebra that went away had, is made now.
+	 */
+	for (ALL_LIST_ELEMENTS_RO(bm->bgp, bnode, bgp))
+		bgp_ls_registration_update(bgp);
+
+	/*
+	 * The label manager session is up as well (the two share fate,
+	 * zclient_share_fate(), and it connects first): the manual export
+	 * labels are reserved first, before the pool asks for a chunk that
+	 * could hold one of them (their owner installs the exports of each
+	 * family that gets its label), then the pool asks for the labels its
+	 * requesters wait for, and the exports run.
+	 */
+	bgp_vpn_label_reserve_all();
+	bgp_lp_event_zebra_up();
+	bgp_label_fec_reconnected();
+	if (bgp_get_default())
+		vpn_leak_postchange_all();
+
+	/* A new connection starts without the route notifications */
+	bm->route_notify_requested = false;
+	bgp_zebra_route_notify_sync();
+
 	/* Retry the deferred suppress-fib-pending configuration */
 	bgp_zebra_suppress_fib_pending_config_retry();
 
@@ -3345,7 +3518,53 @@ static void bgp_zebra_disconnected(struct zclient *zclient)
 	struct bgp *bgp;
 	struct listnode *node;
 
+	/*
+	 * seen in the log with debug bgp zebra, so that a
+	 * test knows the zclient forgot its registrations (zclient_stop())
+	 */
+	if (BGP_DEBUG(zebra, ZEBRA))
+		zlog_debug("zebra connection lost");
+
+	/* zebra forgets the route notifications of this connection */
+	bm->route_notify_requested = false;
+
+	/*
+	 * and the MPLS entries it holds: VRF labels, next-hop labels, swaps;
+	 * the label manager session went with it (the two share fate): the
+	 * reservations of the manual labels go, and what was exported with
+	 * them
+	 */
+	bgp_vpn_label_zebra_lost();
+	bgp_mplsvpn_nh_labels_zebra_lost();
+
+	/*
+	 * The router IDs zebra told are those of the zebra that went away.
+	 * The next zebra tells its own at the registration, but only one it
+	 * has: an ID kept from now would seed an instance made later (and an
+	 * instance's fallback from its static ID) with an address the next
+	 * zebra may not have. The router ID an instance runs with stays until
+	 * the next zebra tells one, so peers and the RDs derived from it do not
+	 * move for a restart of zebra. A router ID that waited for an instance's
+	 * last established peer to go is one of the zebra that went away as
+	 * well: it is dropped, the instance keeps the ID it runs with when that
+	 * peer goes (bgp_router_id_zebra_pending_apply()).
+	 */
+	bm->router_id_zebra.s_addr = INADDR_ANY;
+
 	for (ALL_LIST_ELEMENTS_RO(bm->bgp, node, bgp)) {
+		bgp->router_id_zebra.s_addr = INADDR_ANY;
+		bgp->router_id_zebra_pending = false;
+
+		/*
+		 * zebra tracks none of the next hops of the instance: the
+		 * connection registers them anew (bgp_zebra_instance_register()),
+		 * the resolutions held meanwhile stay until zebra answers
+		 */
+		bgp_nht_registrations_lost(bgp);
+
+		/* zebra has lost the registration with its link-state database */
+		bgp_ls_registration_lost(bgp);
+
 		/* zebra has lost the SIDs of BGP */
 		vpn_leak_zebra_vrf_sids_forget(bgp);
 		if (bgp->inst_type == BGP_INSTANCE_TYPE_DEFAULT)
@@ -3355,6 +3574,18 @@ static void bgp_zebra_disconnected(struct zclient *zclient)
 		srv6_locator_free(bgp->srv6_locator);
 		bgp->srv6_locator = NULL;
 	}
+
+	/*
+	 * The chunks of the pool and every label given from them are gone.
+	 * Nothing is published with one of them from now on, the connection
+	 * asks for all of them again.
+	 */
+	bgp_lp_event_zebra_down();
+	bgp_label_fec_registrations_lost();
+
+	/* the sources send what they still have in the next session */
+	for (ALL_LIST_ELEMENTS_RO(bm->bgp, node, bgp))
+		bgp_redistribute_unconfirm(bgp);
 }
 
 void bgp_zebra_process_remote_routes_for_l2vni(struct event *e)
@@ -3379,11 +3610,34 @@ static int bgp_zebra_process_evpn_replay_done(ZAPI_CALLBACK_ARGS)
 {
 	struct bgp *bgp = bgp_lookup_by_vrf_id(vrf_id);
 	uint8_t complete;
+	/* the scope and the VNI of the replay */
+	uint8_t scope;
+	vni_t vni;
 
-	if (!stream_getc2(zclient->ibuf, &complete))
+	/* whether zebra replayed (EVPN on) and the request's id */
+	uint8_t ready = 1;
+	uint32_t id = 0;
+
+	if (!stream_getc2(zclient->ibuf, &complete) || !stream_getc2(zclient->ibuf, &scope) ||
+	    !stream_getl2(zclient->ibuf, &vni))
+		return -1;
+	if (STREAM_READABLE(zclient->ibuf) >= 1 + sizeof(uint32_t) &&
+	    (!stream_getc2(zclient->ibuf, &ready) || !stream_getl2(zclient->ibuf, &id)))
 		return -1;
 	if (BGP_DEBUG(zebra, ZEBRA))
-		zlog_debug("Rx EVPN_REPLAY_DONE vrf %u%s", vrf_id, complete ? "" : " (incomplete)");
+		zlog_debug("Rx EVPN_REPLAY_DONE vrf %u scope %u VNI %u id %u%s%s", vrf_id, scope,
+			   vni, id, complete ? "" : " (incomplete)", ready ? "" : " (not ready)");
+	if (scope != ZAPI_EVPN_REPLAY_ALL) {
+		bgp_model_evpn_replay_done(scope, vni, ready, id);
+		return 0;
+	}
+	/*
+	 * "not ready": zebra has EVPN off and keeps the
+	 * request, it replays when EVPN goes on; nothing came, nothing is
+	 * swept. bgpd learns whether its request was answered.
+	 */
+	if (!bgp_model_evpn_replay_all_done(vrf_id, ready, complete, id))
+		return 0;
 	if (bgp && bgp == bgp_get_evpn())
 		bgp_evpn_zebra_replay_done(bgp, complete);
 	return 0;
@@ -3413,6 +3667,10 @@ static int bgp_zebra_process_evpn_irb_hold(ZAPI_CALLBACK_ARGS)
 	if (BGP_DEBUG(zebra, ZEBRA))
 		zlog_debug("Rx IRB HOLD VNI %u MAC %pEA flags 0x%x addresses %u", vni, &mac, flags,
 			   count);
+	if (bgp_zebra_evpn_vni_dropped(vni, "IRB HOLD")) {
+		darr_free(ips);
+		return 0;
+	}
 	vpn = bgp ? bgp_evpn_lookup_vni(bgp, vni) : NULL;
 	if (!vpn) {
 		darr_free(ips);
@@ -3422,29 +3680,36 @@ static int bgp_zebra_process_evpn_irb_hold(ZAPI_CALLBACK_ARGS)
 	return 0;
 }
 
-/* zebra's echo of bgpd's EVPN_REPLAY_SYNC, see bgp_evpn_zebra_replay_synced() */
+/*
+ * zebra's echo of bgpd's EVPN_REPLAY_SYNC, body uint32 its id, see
+ * bgp_evpn_zebra_replay_synced()
+ */
 static int bgp_zebra_process_evpn_replay_sync(ZAPI_CALLBACK_ARGS)
 {
 	struct bgp *bgp = bgp_lookup_by_vrf_id(vrf_id);
+	uint32_t id = 0;
 
+	if (STREAM_READABLE(zclient->ibuf) >= sizeof(uint32_t) && !stream_getl2(zclient->ibuf, &id))
+		return -1;
 	if (BGP_DEBUG(zebra, ZEBRA))
-		zlog_debug("Rx EVPN_REPLAY_SYNC vrf %u", vrf_id);
+		zlog_debug("Rx EVPN_REPLAY_SYNC vrf %u id %u", vrf_id, id);
 	if (bgp && bgp == bgp_get_evpn())
-		bgp_evpn_zebra_replay_synced(bgp);
+		bgp_evpn_zebra_replay_synced(bgp, id);
 	return 0;
 }
 
-void bgp_zebra_evpn_replay_sync(struct bgp *bgp)
+void bgp_zebra_evpn_replay_sync(struct bgp *bgp, uint32_t id)
 {
 	struct stream *s;
 
 	if (!bgp_zclient || bgp_zclient->sock < 0)
 		return;
 	if (BGP_DEBUG(zebra, ZEBRA))
-		zlog_debug("Tx EVPN_REPLAY_SYNC vrf %u", bgp->vrf_id);
+		zlog_debug("Tx EVPN_REPLAY_SYNC vrf %u id %u", bgp->vrf_id, id);
 	s = bgp_zclient->obuf;
 	stream_reset(s);
 	zclient_create_header(s, ZEBRA_EVPN_REPLAY_SYNC, bgp->vrf_id);
+	stream_putl(s, id);
 	stream_putw_at(s, 0, stream_get_endp(s));
 	zclient_send_message(bgp_zclient);
 }
@@ -3536,6 +3801,9 @@ static int bgp_zebra_process_local_es_evi(ZAPI_CALLBACK_ARGS)
 			   (cmd == ZEBRA_VNI_ADD) ? "add" : "del",
 			   esi_to_str(&esi, buf, sizeof(buf)), vni);
 
+	if (bgp_zebra_evpn_vni_dropped(vni, "ES-EVI"))
+		return 0;
+
 	if (cmd == ZEBRA_LOCAL_ES_EVI_ADD) {
 		frrtrace(2, frr_bgp, evpn_mh_local_es_evi_add_zrecv, &esi, vni);
 
@@ -3556,7 +3824,7 @@ static int bgp_zebra_process_local_l3vni(ZAPI_CALLBACK_ARGS)
 	struct ethaddr svi_rmac, vrr_rmac = {.octet = {0} };
 	struct ipaddr originator_ip;
 	struct stream *s;
-	ifindex_t svi_ifindex;
+	ifindex_t svi_ifindex = 0;
 	bool is_anycast_mac = false;
 
 	memset(&svi_rmac, 0, sizeof(svi_rmac));
@@ -3573,31 +3841,17 @@ static int bgp_zebra_process_local_l3vni(ZAPI_CALLBACK_ARGS)
 		svi_ifindex = stream_getl(s);
 		stream_get(&vrr_rmac, s, sizeof(struct ethaddr));
 		is_anycast_mac = stream_getl(s);
-
-		if (BGP_DEBUG(zebra, ZEBRA))
-			zlog_debug("Rx L3VNI ADD VRF %s VNI %u Originator-IP %pIA RMAC svi-mac %pEA vrr-mac %pEA filter %s svi-if %u",
-				   vrf_id_to_name(vrf_id), l3vni,
-				   &originator_ip, &svi_rmac, &vrr_rmac,
-				   filter ? "prefix-routes-only" : "none",
-				   svi_ifindex);
-
-		frrtrace(8, frr_bgp, evpn_local_l3vni_add_zrecv, l3vni, vrf_id, &svi_rmac,
-			 &vrr_rmac, filter, &originator_ip, svi_ifindex, is_anycast_mac);
-
-		bgp_evpn_local_l3vni_add(l3vni, vrf_id, &svi_rmac, &vrr_rmac,
-					 &originator_ip, filter, svi_ifindex,
-					 is_anycast_mac);
-	} else {
-		if (BGP_DEBUG(zebra, ZEBRA))
-			zlog_debug("Rx L3VNI DEL VRF %s VNI %u",
-				   vrf_id_to_name(vrf_id), l3vni);
-
-		frrtrace(2, frr_bgp, evpn_local_l3vni_del_zrecv, l3vni, vrf_id);
-
-		bgp_evpn_local_l3vni_del(l3vni, vrf_id);
 	}
 
-	return 0;
+	/*
+	 * bgpd makes no instance on zebra's word (no BGP_VRF_AUTO): the
+	 * IP-VRF object of the VRF takes the L3VNI, checks it and publishes
+	 * it, or drops it (bgp_model_evpn.h).
+	 */
+	if (cmd == ZEBRA_L3VNI_ADD)
+		return bgp_model_evpn_l3vni_add(l3vni, vrf_id, &svi_rmac, &vrr_rmac,
+						&originator_ip, svi_ifindex, is_anycast_mac);
+	return bgp_model_evpn_l3vni_del(l3vni, vrf_id);
 }
 
 static int bgp_zebra_process_local_vni(ZAPI_CALLBACK_ARGS)
@@ -3645,19 +3899,15 @@ static int bgp_zebra_process_local_vni(ZAPI_CALLBACK_ARGS)
 				   &vtep_ip);
 	}
 
-	if (cmd == ZEBRA_VNI_ADD) {
-		frrtrace(4, frr_bgp, evpn_local_vni_add_zrecv, vni, &vtep_ip, tenant_vrf_id,
-			 mcast_grp);
-
-		return bgp_evpn_local_vni_add(
-			bgp, vni,
-			&vtep_ip,
-			tenant_vrf_id, mcast_grp, svi_ifindex);
-	} else {
-		frrtrace(1, frr_bgp, evpn_local_vni_del_zrecv, vni);
-
-		return bgp_evpn_local_vni_del(bgp, vni);
-	}
+	/*
+	 * bgpd hands the VNI to the object of its bridge domain, which checks
+	 * it and makes it live or keeps it apart with the reason
+	 * (bgp_model_evpn.h); no object: dropped.
+	 */
+	if (cmd == ZEBRA_VNI_ADD)
+		return bgp_model_evpn_vni_add(bgp, vni, &vtep_ip, tenant_vrf_id, mcast_grp,
+					      svi_ifindex);
+	return bgp_model_evpn_vni_del(bgp, vni);
 }
 
 static int bgp_zebra_process_local_macip(ZAPI_CALLBACK_ARGS)
@@ -3704,6 +3954,9 @@ static int bgp_zebra_process_local_macip(ZAPI_CALLBACK_ARGS)
 		memset(&esi, 0, sizeof(esi_t));
 	}
 
+	if (bgp_zebra_evpn_vni_dropped(vni, "MACIP"))
+		return 0;
+
 	bgp = bgp_lookup_by_vrf_id(vrf_id);
 	if (!bgp)
 		return 0;
@@ -3716,6 +3969,11 @@ static int bgp_zebra_process_local_macip(ZAPI_CALLBACK_ARGS)
 	if (cmd == ZEBRA_MACIP_ADD) {
 		frrtrace(6, frr_bgp, evpn_local_macip_add_zrecv, vni, &mac, &ip,
 			 flags, seqnum, &esi);
+
+		/* bgpd's override of the MAC's sequence number outlives zebra's adds */
+		if (IS_IPADDR_NONE(&ip) && bgp_local_mac_override_seq(vni, &mac, &seqnum) &&
+		    BGP_DEBUG(zebra, ZEBRA))
+			zlog_debug("VNI %u MAC %pEA keeps its override, seq %u", vni, &mac, seqnum);
 
 		return bgp_evpn_local_macip_add(bgp, vni, &mac, &ip, flags, arp_nd, seqnum, &esi);
 	}
@@ -3755,10 +4013,7 @@ static int bgp_zebra_process_local_ip_prefix(ZAPI_CALLBACK_ARGS)
 						       SAFI_UNICAST, 0);
 
 	} else {
-		if (p.family == AF_INET)
-			bgp_evpn_withdraw_type5_route(bgp_vrf, NULL, &p, AFI_IP, SAFI_UNICAST);
-		else
-			bgp_evpn_withdraw_type5_route(bgp_vrf, NULL, &p, AFI_IP6, SAFI_UNICAST);
+		bgp_evpn_type5_unsourced_withdraw(bgp_vrf, &p);
 	}
 	return 0;
 }
@@ -3786,8 +4041,9 @@ static int bgp_ifp_create(struct interface *ifp)
 	hook_call(bgp_vrf_status_changed, bgp, ifp);
 
 	if (bgp_get_default() && if_is_loopback(ifp)) {
-		vpn_leak_zebra_vrf_label_update(bgp, AFI_IP);
-		vpn_leak_zebra_vrf_label_update(bgp, AFI_IP6);
+		/* through the label's owner */
+		bgp_vpn_label_zebra_reconcile(bgp, AFI_IP);
+		bgp_vpn_label_zebra_reconcile(bgp, AFI_IP6);
 		vpn_leak_zebra_vrf_sid_update(bgp, AFI_IP);
 		vpn_leak_zebra_vrf_sid_update(bgp, AFI_IP6);
 		/* Be careful when changing: this call is also responsible for
@@ -4547,6 +4803,7 @@ static zclient_handler *const bgp_handlers[] = {
 	[ZEBRA_EVPN_IRB_HOLD] = bgp_zebra_process_evpn_irb_hold,
 	[ZEBRA_OPAQUE_NOTIFY] = bgp_zebra_opaque_notif_handler,
 	[ZEBRA_OPAQUE_MESSAGE] = bgp_zebra_opaque_msg_handler,
+	[ZEBRA_REDISTRIBUTE_SNAPSHOT_DONE] = bgp_zebra_redistribute_snapshot_done,
 };
 
 static int bgp_if_new_hook(struct interface *ifp)
@@ -4556,6 +4813,8 @@ static int bgp_if_new_hook(struct interface *ifp)
 	if (ifp->info)
 		return 0;
 	iifp = XCALLOC(MTYPE_BGP_IF_INFO, sizeof(struct bgp_interface));
+	/* the flags the model keeps for the name */
+	iifp->flags = bgp_interface_name_flags(ifp->name);
 	ifp->info = iifp;
 
 	return 0;
@@ -4576,64 +4835,52 @@ void bgp_if_init(void)
 
 static bool bgp_zebra_label_manager_ready(void)
 {
-	return (bgp_zclient_sync->sock > 0);
+	return bgp_zclient_sync && bgp_zclient_sync->sock >= 0;
 }
 
-static void bgp_start_label_manager(struct event *start)
+#ifdef DEV_BUILD
+/*
+ * A test hook, in a development build: one of bgpd's two sessions to zebra
+ * ends, its socket shut down as a peer that went leaves it. The two share
+ * fate: zebra closes the other one, bgpd drops both and connects both
+ * again.
+ */
+DEFUN_HIDDEN (test_bgp_zebra_session_end,
+	      test_bgp_zebra_session_end_cmd,
+	      "test bgp zebra session-end <ordinary|label-manager>",
+	      "Test\n"
+	      BGP_STR
+	      "Zebra\n"
+	      "End one session to zebra\n"
+	      "The ordinary session\n"
+	      "The synchronous label manager session\n")
 {
-	if (!bgp_zebra_label_manager_ready() &&
-	    !bgp_zebra_label_manager_connect())
-		event_add_timer(bm->master, bgp_start_label_manager, NULL, 1,
-				&bm->t_bgp_start_label_manager);
+	struct zclient *zc = strmatch(argv[4]->text, "ordinary") ? bgp_zclient : bgp_zclient_sync;
+
+	if (!zc || zc->sock < 0) {
+		vty_out(vty, "%% The session is not connected\n");
+		return CMD_WARNING;
+	}
+	shutdown(zc->sock, SHUT_RDWR);
+	return CMD_SUCCESS;
 }
-
-static bool bgp_zebra_label_manager_connect(void)
-{
-	/* Connect to label manager. */
-	if (zclient_socket_connect(bgp_zclient_sync) < 0) {
-		zlog_warn("%s: failed connecting synchronous zclient!",
-			  __func__);
-		return false;
-	}
-	/* make socket non-blocking */
-	set_nonblocking(bgp_zclient_sync->sock);
-
-	/* Send hello to notify zebra this is a synchronous client */
-	if (zclient_send_hello(bgp_zclient_sync) == ZCLIENT_SEND_FAILURE) {
-		zlog_warn("%s: failed sending hello for synchronous zclient!",
-			  __func__);
-		close(bgp_zclient_sync->sock);
-		bgp_zclient_sync->sock = -1;
-		return false;
-	}
-
-	/* Connect to label manager */
-	if (lm_label_manager_connect(bgp_zclient_sync, 0) != 0) {
-		zlog_warn("%s: failed connecting to label manager!", __func__);
-		if (bgp_zclient_sync->sock > 0) {
-			close(bgp_zclient_sync->sock);
-			bgp_zclient_sync->sock = -1;
-		}
-		return false;
-	}
-
-	/* tell label pool that zebra is connected */
-	bgp_lp_event_zebra_up();
-
-	/* tell BGP L3VPN that label manager is available */
-	if (bgp_get_default())
-		vpn_leak_postchange_all();
-	return true;
-}
+#endif /* DEV_BUILD */
 
 static void bgp_zebra_capabilities(struct zclient_capabilities *cap)
 {
 	bm->v6_with_v4_nexthops = cap->v6_with_v4_nexthop;
 }
 
-void bgp_zebra_init(struct event_loop *master, unsigned short instance)
+void bgp_zebra_init(struct event_loop *master)
 {
 	zclient_num_connects = 0;
+
+	/* the replay request as a test hook */
+	bgp_model_evpn_vty_init();
+#ifdef DEV_BUILD
+	/* the end of one session to zebra as a test hook */
+	install_element(ENABLE_NODE, &test_bgp_zebra_session_end_cmd);
+#endif
 
 	hook_register_prio(if_real, 0, bgp_ifp_create);
 	hook_register_prio(if_up, 0, bgp_ifp_up);
@@ -4649,19 +4896,20 @@ void bgp_zebra_init(struct event_loop *master, unsigned short instance)
 	bgp_zclient->zebra_disconnected = bgp_zebra_disconnected;
 	bgp_zclient->zebra_capabilities = bgp_zebra_capabilities;
 	bgp_zclient->nexthop_update = bgp_nexthop_update;
-	bgp_zclient->instance = instance;
 
 	/* Initialize special zclient for synchronous message exchanges. */
 	bgp_zclient_sync = zclient_new(master, &zclient_options_sync, NULL, 0);
 	bgp_zclient_sync->sock = -1;
 	bgp_zclient_sync->redist_default = ZEBRA_ROUTE_BGP;
-	bgp_zclient_sync->instance = instance;
 	bgp_zclient_sync->session_id = 1;
 	bgp_zclient_sync->privs = &bgpd_privs;
 
-	if (!bgp_zebra_label_manager_ready())
-		event_add_timer(master, bgp_start_label_manager, NULL, 1,
-				&bm->t_bgp_start_label_manager);
+	/*
+	 * One fate for both: the label manager session connects first, a
+	 * failure of either drops both (bgp_zebra_disconnected()) and both
+	 * connect again (bgp_zebra_connected())
+	 */
+	zclient_share_fate(bgp_zclient, bgp_zclient_sync);
 }
 
 void bgp_zebra_destroy(void)
@@ -4936,11 +5184,27 @@ void bgp_zebra_announce_default(struct bgp *bgp, struct nexthop *nh,
 			   bgp_zclient, &api);
 }
 
+/*
+ * Whether zebra keeps a graceful restart record of the instance: zebra
+ * keeps one per VRF for the routes bgpd installed there. A view installs
+ * none, and its VRF ID is the default VRF's: a message of a view would
+ * change the record of the base instance. The messages of
+ * ZEBRA_CLIENT_CAPABILITIES are not sent for a view, and that is no
+ * failure.
+ */
+static bool bgp_zebra_gr_record_of(const struct bgp *bgp)
+{
+	return bgp->inst_type != BGP_INSTANCE_TYPE_VIEW;
+}
+
 /* Send capabilities to RIB */
 int bgp_zebra_send_capabilities(struct bgp *bgp, bool disable)
 {
 	struct zapi_cap api;
 	int ret = BGP_GR_SUCCESS;
+
+	if (!bgp_zebra_gr_record_of(bgp))
+		return BGP_GR_SUCCESS;
 
 	if (BGP_DEBUG(zebra, ZEBRA))
 		zlog_debug("%s: Sending %sable for %s", __func__,
@@ -5015,6 +5279,9 @@ int bgp_zebra_update(struct bgp *bgp, afi_t afi, safi_t safi,
 {
 	struct zapi_cap api = {0};
 
+	if (!bgp_zebra_gr_record_of(bgp))
+		return BGP_GR_SUCCESS;
+
 	/*
 	 * For non-default VRF do not communicate UPDATE_PENDING or
 	 * UPDATE_COMPLTETE for l2vpn evpn AFI SAFI.
@@ -5084,6 +5351,9 @@ int bgp_zebra_update(struct bgp *bgp, afi_t afi, safi_t safi,
 int bgp_zebra_stale_timer_update(struct bgp *bgp)
 {
 	struct zapi_cap api;
+
+	if (!bgp_zebra_gr_record_of(bgp))
+		return BGP_GR_SUCCESS;
 
 	if (BGP_DEBUG(zebra, ZEBRA))
 		zlog_debug("%s: %s Timer Update to %u", __func__,
@@ -5208,10 +5478,14 @@ void bgp_zebra_release_srv6_sid(const struct srv6_sid_ctx *ctx, const char *loca
 	}
 }
 
-void bgp_zebra_send_nexthop_label(int cmd, mpls_label_t label,
-				  ifindex_t ifindex, vrf_id_t vrf_id,
-				  enum lsp_types_t ltype, struct prefix *p,
-				  uint8_t num_labels, mpls_label_t out_labels[])
+/*
+ * True when the message went out (or is buffered): only then may the caller
+ * record what zebra holds. A failure is no session to zebra, which drops
+ * the labels of a client that goes.
+ */
+bool bgp_zebra_send_nexthop_label(int cmd, mpls_label_t label, ifindex_t ifindex, vrf_id_t vrf_id,
+				  enum lsp_types_t ltype, struct prefix *p, uint8_t num_labels,
+				  mpls_label_t out_labels[])
 {
 	struct zapi_labels zl = {};
 	struct zapi_nexthop *znh;
@@ -5244,7 +5518,7 @@ void bgp_zebra_send_nexthop_label(int cmd, mpls_label_t label,
 			znh->labels[i] = out_labels[i];
 	}
 	/* vrf_id is DEFAULT_VRF */
-	zebra_send_mpls_labels(bgp_zclient, cmd, &zl);
+	return zebra_send_mpls_labels(bgp_zclient, cmd, &zl) != ZCLIENT_SEND_FAILURE;
 }
 
 bool bgp_zebra_request_label_range(uint32_t base, uint32_t chunk_size,

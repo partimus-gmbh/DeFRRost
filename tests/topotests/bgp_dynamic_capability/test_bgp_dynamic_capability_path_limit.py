@@ -17,7 +17,7 @@ import json
 import pytest
 import functools
 
-pytestmark = [pytest.mark.bgpd]
+pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
 CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(os.path.join(CWD, "../"))
@@ -25,6 +25,7 @@ sys.path.append(os.path.join(CWD, "../"))
 # pylint: disable=C0413
 from lib import topotest
 from lib.topogen import Topogen, get_topogen
+from lib.mgmt_edit import edit_ok
 
 
 def setup_module(mod):
@@ -98,13 +99,31 @@ def test_bgp_addpath_paths_limit():
     # T1: Enable Addpath/Paths-Limit capabilities and check if they are exchanged dynamically
     ####
     r1.vtysh_cmd("clear bgp 192.168.1.2 message-stats")
-    r2.vtysh_cmd(
-        """
-    configure terminal
-     router bgp
-      address-family ipv4 unicast
-       neighbor 192.168.1.1 addpath-rx-paths-limit 21
-    """
+    edit_ok(
+        r2,
+        "merge",
+        "/frr-services:services",
+        {
+            "frr-services:services": {
+                "l3vpn": [
+                    {
+                        "name": "default",
+                        "frr-bgp:bgp": {
+                            "neighbor": [
+                                {
+                                    "address": "192.168.1.1",
+                                    "address-family": {
+                                        "ipv4-unicast": {
+                                            "addpath": {"receive-paths-limit": 21}
+                                        }
+                                    },
+                                }
+                            ]
+                        },
+                    }
+                ]
+            }
+        },
     )
 
     def _enable_addpath_paths_limit():
@@ -157,13 +176,10 @@ def test_bgp_addpath_paths_limit():
     ###
     # T2: Disable paths limit and check if it's exchanged dynamically
     ###
-    r2.vtysh_cmd(
-        """
-    configure terminal
-    router bgp
-     address-family ipv4 unicast
-      no neighbor 192.168.1.1 addpath-rx-paths-limit
-    """
+    edit_ok(
+        r2,
+        "remove",
+        "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/neighbor[address='192.168.1.1']/address-family/ipv4-unicast/addpath/receive-paths-limit",
     )
 
     def _disable_paths_limit():

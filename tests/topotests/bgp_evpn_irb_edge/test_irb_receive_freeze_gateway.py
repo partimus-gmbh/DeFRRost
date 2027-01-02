@@ -23,8 +23,8 @@ from irb_edge_common import (
     add_macvlan,
     check_std,
     check_type2,
-    config,
     edit_ok,
+    keep_bgp,
     expect,
     host_mac,
     services,
@@ -33,6 +33,7 @@ from irb_edge_common import (
     vpls,
     zebra_mac,
     zebra_neigh,
+    set_dad,
 )
 from lib import (
     topotest,
@@ -65,7 +66,6 @@ def test_frozen_mac_taken_by_gateway():
     leaf2, spine, h2 = tgen.gears["leaf2"], tgen.gears["spine"], tgen.gears["h2"]
     mac, addr, freeze = "02:aa:00:00:00:64", "10.0.200.98", 30
     orig = host_mac(h2)
-    bgp = "configure terminal\nrouter bgp 65000\naddress-family l2vpn evpn\n"
     gw2 = {"name": "gw2", "mac": mac, "ipv4": [addr]}
 
     def host_sends():
@@ -84,13 +84,9 @@ def test_frozen_mac_taken_by_gateway():
             spine, leaf2, 200, present=[(mac, addr)], exact=True, only_macs=[mac]
         )
 
-    config(
+    set_dad(
         leaf2,
-        bgp
-        # an earlier daemon restart may leave it off
-        + "dup-addr-detection\n"
-        + "dup-addr-detection max-moves 3 time 60\n"
-        + "dup-addr-detection freeze %d\n" % freeze,
+        {"detect": "enable", "max-moves": 3, "detection-time": 60, "freeze": freeze},
     )
     try:
         # the peer takes the MAC, h2 takes it back, until frozen as local
@@ -129,13 +125,8 @@ def test_frozen_mac_taken_by_gateway():
         )
     finally:
         stop_injector()
-        edit_ok(leaf2, "replace", ROOT, std_services("leaf2"))
+        edit_ok(leaf2, "replace", ROOT, keep_bgp(leaf2, std_services("leaf2")))
         leaf2.run("ip link del gw200b")
-        config(
-            leaf2,
-            bgp
-            + "no dup-addr-detection freeze %d\n" % freeze
-            + "no dup-addr-detection max-moves 3 time 60\n",
-        )
+        set_dad(leaf2, {"freeze": None, "max-moves": None, "detection-time": None})
         h2.run("ip neigh flush all")
         expect(check_std, tgen, "leaf2", only_irb=True, count=60)

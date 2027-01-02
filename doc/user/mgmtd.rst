@@ -325,67 +325,26 @@ Following are some of the transaction types supported by MGMT:
 MGMTD Configuration Rollback and Commit History
 ===============================================
 
-The MGMT daemon maintains upto 10 last configuration commit buffers
-and can rollback the contents of the Running Database to any of the
-commit-ids maintained in the commit buffers.
-
-Once the number of commit buffers exceeds 10, the oldest commit
-buffer is deleted to make space for the latest commit. Also on
-rollback to a specific commit-id, buffer of all the later commits
-are deleted from commit record.
-
-Configuration rollback is only allowed via VTYSH shell as of today
-and is not possible through the MGMT Frontend interface.
+The MGMT daemon keeps the last 10 commits as records of the running
+datastore. ``show mgmt commit-history`` lists them by slot, 0 the newest.
+The MD-CLI's ``rollback SLOT`` puts the model-driven part of a record into
+the candidate (see :ref:`md-cli`).
 
 MGMT Configuration commands
 ===========================
 
-.. clicmd:: mgmt set-config XPATH VALUE
-
-    This command uses a SET_CONFIG request over the MGMT Frontend Interface
-    for the specified xpath with specific value. This command is used for
-    testing purpose only. But can be used to set configuration data from CLI
-    using SET_CONFIG operations.
-
-.. clicmd:: mgmt delete-config XPATH
-
-    This command uses a SET_CONFIG request (with delete option) over the
-    MGMT Frontend Interface o delete the YANG data node at the given
-    xpath unless it is a key-leaf node(in which case it is not deleted).
-
-.. clicmd:: mgmt load-config FILE <merge|replace>
-
-    This command loads configuration in JSON format from the filepath specified,
-    and merges or replaces the Candidate DB as per the option specified.
+The configuration of the model-driven modules is staged and committed in
+the MD-CLI (:ref:`md-cli`). The legacy CLI has no staging commands, see
+:ref:`legacy-cli-rules`.
 
 .. clicmd:: mgmt save-config <candidate|running> FILE
 
     This command dumps the DB specified in the db-name into the file in JSON
     format. This command in not supported for the Operational DB.
 
-.. clicmd:: mgmt commit abort
+.. clicmd:: mgmt rpc XPATH [json|xml] [DATA]
 
-    This command will abort any configuration present on the Candidate but not
-    been applied to the Running DB.
-
-.. clicmd:: mgmt commit apply
-
-    This command commits any uncommitted changes in the Candidate DB to the
-    Running DB.
-
-.. clicmd:: mgmt commit check
-
-    This command validates the configuration but does not apply them to the
-    Running DB.
-
-.. clicmd:: mgmt rollback commit-id WORD
-
-    This command rolls back the Running Database contents to the state
-    corresponding to the commit-id specified.
-
-.. clicmd:: mgmt rollback last WORD
-
-    This command rolls back the last specified number of recent commits.
+    Send a YANG RPC with its input as JSON or XML and print its output.
 
 
 MGMT Show commands

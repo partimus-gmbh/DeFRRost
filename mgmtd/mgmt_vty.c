@@ -13,6 +13,7 @@
 #include "filter.h"
 #include "json.h"
 #include "keychain.h"
+#include "model_driven.h"
 #include "network.h"
 #include "northbound_cli.h"
 #include "routemap.h"
@@ -135,169 +136,6 @@ DEFPY(show_mgmt_ds,
 	mgmt_ds_status_write_one(vty, ds_ctx);
 
 	return CMD_SUCCESS;
-}
-
-DEFPY(mgmt_commit,
-      mgmt_commit_cmd,
-      "mgmt commit <check|apply|abort>$type",
-      MGMTD_STR
-      "Commit action\n"
-      "Validate the set of config commands\n"
-      "Validate and apply the set of config commands\n"
-      "Abort and drop the set of config commands recently added\n")
-{
-	bool validate_only = type[0] == 'c';
-	bool abort = type[1] == 'b';
-
-	if (!vty->mgmt_locked_candidate_ds)
-		vty_out(vty, "Warning: candidate datastore is not locked.\n");
-	if (!validate_only && !vty->mgmt_locked_running_ds)
-		vty_out(vty, "Warning: running datastore is not locked.\n");
-
-	if (vty_mgmt_send_commit_config(vty, validate_only, abort, false) != 0)
-		return CMD_WARNING_CONFIG_FAILED;
-	return CMD_SUCCESS;
-}
-
-DEFPY(mgmt_create_config_data, mgmt_create_config_data_cmd,
-      "mgmt create-config WORD$path VALUE",
-      MGMTD_STR
-      "Create configuration data\n"
-      "XPath expression specifying the YANG data path\n"
-      "Value of the data to create\n")
-{
-	strlcpy(vty->cfg_changes[0].xpath, path, sizeof(vty->cfg_changes[0].xpath));
-	vty->cfg_changes[0].value = value;
-	vty->cfg_changes[0].operation = NB_OP_CREATE_EXCL;
-	vty->num_cfg_changes = 1;
-
-	if (!vty->mgmt_locked_candidate_ds)
-		vty_out(vty, "Warning: candidate datastore is not locked.\n");
-
-	return vty_mgmt_send_config_data(vty, NULL, false);
-}
-
-DEFPY(mgmt_set_config_data, mgmt_set_config_data_cmd,
-      "mgmt set-config WORD$path VALUE",
-      MGMTD_STR
-      "Set configuration data\n"
-      "XPath expression specifying the YANG data path\n"
-      "Value of the data to set\n")
-{
-	strlcpy(vty->cfg_changes[0].xpath, path, sizeof(vty->cfg_changes[0].xpath));
-	vty->cfg_changes[0].value = value;
-	vty->cfg_changes[0].operation = NB_OP_MODIFY;
-	vty->num_cfg_changes = 1;
-
-	if (!vty->mgmt_locked_candidate_ds)
-		vty_out(vty, "Warning: candidate datastore is not locked.\n");
-
-	return vty_mgmt_send_config_data(vty, NULL, false);
-}
-
-DEFPY(mgmt_delete_config_data, mgmt_delete_config_data_cmd,
-      "mgmt delete-config WORD$path",
-      MGMTD_STR
-      "Delete configuration data\n"
-      "XPath expression specifying the YANG data path\n")
-{
-	strlcpy(vty->cfg_changes[0].xpath, path, sizeof(vty->cfg_changes[0].xpath));
-	vty->cfg_changes[0].value = NULL;
-	vty->cfg_changes[0].operation = NB_OP_DELETE;
-	vty->num_cfg_changes = 1;
-
-	if (!vty->mgmt_locked_candidate_ds)
-		vty_out(vty, "Warning: candidate datastore is not locked.\n");
-
-	return vty_mgmt_send_config_data(vty, NULL, false);
-}
-
-DEFPY(mgmt_remove_config_data, mgmt_remove_config_data_cmd,
-      "mgmt remove-config WORD$path",
-      MGMTD_STR
-      "Remove configuration data\n"
-      "XPath expression specifying the YANG data path\n")
-{
-	strlcpy(vty->cfg_changes[0].xpath, path, sizeof(vty->cfg_changes[0].xpath));
-	vty->cfg_changes[0].value = NULL;
-	vty->cfg_changes[0].operation = NB_OP_DESTROY;
-	vty->num_cfg_changes = 1;
-
-	if (!vty->mgmt_locked_candidate_ds)
-		vty_out(vty, "Warning: candidate datastore is not locked.\n");
-
-	return vty_mgmt_send_config_data(vty, NULL, false);
-}
-
-DEFPY(mgmt_replace_config_data, mgmt_replace_config_data_cmd,
-      "mgmt replace-config WORD$path VALUE",
-      MGMTD_STR
-      "Replace configuration data\n"
-      "XPath expression specifying the YANG data path\n"
-      "Value of the data to set\n")
-{
-
-	strlcpy(vty->cfg_changes[0].xpath, path,
-		sizeof(vty->cfg_changes[0].xpath));
-	vty->cfg_changes[0].value = value;
-	vty->cfg_changes[0].operation = NB_OP_REPLACE;
-	vty->num_cfg_changes = 1;
-
-	if (!vty->mgmt_locked_candidate_ds)
-		vty_out(vty, "Warning: candidate datastore is not locked.\n");
-
-	return vty_mgmt_send_config_data(vty, NULL, false);
-}
-
-DEFPY(mgmt_edit, mgmt_edit_cmd,
-      "mgmt edit {create|delete|merge|replace|remove}$op XPATH [json|xml]$fmt [lock$lock] [commit$commit] [DATA]",
-      MGMTD_STR
-      "Edit configuration data\n"
-      "Create data\n"
-      "Delete data\n"
-      "Merge data\n"
-      "Replace data\n"
-      "Remove data\n"
-      "XPath expression specifying the YANG data path\n"
-      "JSON input format (default)\n"
-      "XML input format\n"
-      "Lock the datastores automatically\n"
-      "Commit the changes automatically\n"
-      "Data tree\n")
-{
-	LYD_FORMAT format = (fmt && fmt[0] == 'x') ? LYD_XML : LYD_JSON;
-	uint8_t operation;
-	uint8_t ds_id;
-
-	switch (op[2]) {
-	case 'e':
-		operation = NB_OP_CREATE_EXCL;
-		break;
-	case 'l':
-		operation = NB_OP_DELETE;
-		break;
-	case 'r':
-		operation = NB_OP_MODIFY;
-		break;
-	case 'p':
-		operation = NB_OP_REPLACE;
-		break;
-	case 'm':
-		operation = NB_OP_DESTROY;
-		break;
-	default:
-		vty_out(vty, "Invalid operation!\n");
-		return CMD_WARNING_CONFIG_FAILED;
-	}
-
-	if (!data && (operation == NB_OP_CREATE_EXCL ||
-		      operation == NB_OP_MODIFY || operation == NB_OP_REPLACE)) {
-		vty_out(vty, "Data tree is missing!\n");
-		return CMD_WARNING_CONFIG_FAILED;
-	}
-
-	ds_id = commit ? MGMT_MSG_DATASTORE_RUNNING : MGMT_MSG_DATASTORE_CANDIDATE;
-	return vty_mgmt_send_edit_req(vty, ds_id, format, 0, operation, xpath, data);
 }
 
 DEFPY(mgmt_rpc, mgmt_rpc_cmd,
@@ -440,38 +278,6 @@ DEFPY(show_mgmt_map_xpath,
 	return CMD_SUCCESS;
 }
 
-DEFPY(mgmt_load_config,
-      mgmt_load_config_cmd,
-      "mgmt load-config WORD$filepath <merge|replace>$type",
-      MGMTD_STR
-      "Load configuration onto Candidate Datastore\n"
-      "Full path of the file\n"
-      "Merge configuration with contents of Candidate Datastore\n"
-      "Replace the existing contents of Candidate datastore\n")
-{
-	bool merge = type[0] == 'm' ? true : false;
-	struct mgmt_ds_ctx *ds_ctx;
-	int ret;
-
-	if (access(filepath, F_OK) == -1) {
-		vty_out(vty, "ERROR: File %s : %s\n", filepath,
-			strerror(errno));
-		return CMD_ERR_NO_FILE;
-	}
-
-	ds_ctx = mgmt_ds_get_ctx_by_id(mm, MGMTD_DS_CANDIDATE);
-	if (!ds_ctx) {
-		vty_out(vty, "ERROR: Could not access Candidate datastore!\n");
-		return CMD_ERR_NO_MATCH;
-	}
-
-	ret = mgmt_ds_load_config_from_file(ds_ctx, filepath, merge);
-	if (ret != 0)
-		vty_out(vty, "Error with parsing the file with error code %d\n",
-			ret);
-	return CMD_SUCCESS;
-}
-
 DEFPY(mgmt_save_config,
       mgmt_save_config_cmd,
       "mgmt save-config <candidate|running>$dsname WORD$filepath",
@@ -522,24 +328,6 @@ DEFPY(show_mgmt_cmt_hist,
 	return CMD_SUCCESS;
 }
 
-DEFPY(mgmt_rollback,
-      mgmt_rollback_cmd,
-      "mgmt rollback <commit-id WORD$commit | last [(1-10)]$last>",
-      MGMTD_STR
-      "Rollback commits\n"
-      "Rollback to commit ID\n"
-      "Commit-ID\n"
-      "Rollbak n commits\n"
-      "Number of commits\n")
-{
-	if (commit)
-		mgmt_history_rollback_by_id(vty, commit);
-	else
-		mgmt_history_rollback_n(vty, last);
-
-	return CMD_SUCCESS;
-}
-
 DEFPY_NOSH(show_debugging_mgmt, show_debugging_mgmt_cmd,
 	   "show debugging [mgmt]", SHOW_STR DEBUG_STR "MGMT Information\n")
 {
@@ -582,7 +370,10 @@ static int mgmtd_config_write(struct vty *vty)
 {
 	struct lyd_node *root;
 
+	/* a model-driven root is printed by the YANG section, never as text */
 	LY_LIST_FOR (running_config->dnode, root) {
+		if (yang_dnode_engine(root) == CLI_ENGINE_MD)
+			continue;
 		nb_cli_show_dnode_cmds(vty, root, false);
 	}
 
@@ -625,8 +416,6 @@ void mgmt_vty_init(void)
 	/*
 	 * Library based CLI handlers
 	 */
-	filter_cli_init();
-	route_map_cli_init();
 	affinity_map_init();
 	keychain_cli_init();
 
@@ -658,17 +447,8 @@ void mgmt_vty_init(void)
 	install_element(VIEW_NODE, &show_mgmt_map_xpath_cmd);
 	install_element(VIEW_NODE, &show_mgmt_cmt_hist_cmd);
 
-	install_element(CONFIG_NODE, &mgmt_commit_cmd);
-	install_element(CONFIG_NODE, &mgmt_create_config_data_cmd);
-	install_element(CONFIG_NODE, &mgmt_set_config_data_cmd);
-	install_element(CONFIG_NODE, &mgmt_delete_config_data_cmd);
-	install_element(CONFIG_NODE, &mgmt_remove_config_data_cmd);
-	install_element(CONFIG_NODE, &mgmt_replace_config_data_cmd);
-	install_element(CONFIG_NODE, &mgmt_edit_cmd);
 	install_element(CONFIG_NODE, &mgmt_rpc_cmd);
-	install_element(CONFIG_NODE, &mgmt_load_config_cmd);
 	install_element(CONFIG_NODE, &mgmt_save_config_cmd);
-	install_element(CONFIG_NODE, &mgmt_rollback_cmd);
 
 	install_element(VIEW_NODE, &debug_mgmt_cmd);
 	install_element(CONFIG_NODE, &debug_mgmt_cmd);
@@ -685,6 +465,9 @@ void mgmt_vty_init(void)
 	install_element(ENABLE_NODE, &show_debugging_mgmt_cmd);
 
 	mgmt_fe_client_lib_vty_init();
+
+	mgmt_yang_section_init();
+	mgmt_mdcli_init();
 	/*
 	 * TODO: Register and handlers for auto-completion here.
 	 */

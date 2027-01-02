@@ -98,6 +98,7 @@ from lib import topotest
 # Required to instantiate the topology builder class.
 
 # Import topoJson from lib, to create topology and initial configuration
+from lib.mgmt_edit import edit_ok
 from lib.topojson import build_config_from_json
 from lib.bgp import (
     clear_bgp,
@@ -135,6 +136,16 @@ GR_RESTART_TIMER = 20
 PREFERRED_NEXT_HOP = "link_local"
 
 
+def global_graceful_restart(router, settings):
+    "Merge settings into the graceful restart of every BGP instance."
+    edit_ok(
+        router,
+        "merge",
+        "/frr-bgp:bgp",
+        {"frr-bgp:bgp": {"all-instances": {"graceful-restart": settings}}},
+    )
+
+
 def setup_module(mod):
     """
     Sets up the pytest environment
@@ -164,7 +175,7 @@ def setup_module(mod):
 
     # Starting topology, create tmp files which are loaded to routers
     #  to start daemons and then start routers
-    start_topology(tgen)
+    start_topology(tgen, bgp_model=True)
 
     # Creating configuration from JSON
     build_config_from_json(tgen, topo)
@@ -1719,13 +1730,8 @@ def test_BGP_GR_TC_53_p1(request):
         "r2": {"graceful-restart": {"graceful-restart-helper": True}},
     }
 
-    output = tgen.gears["r1"].vtysh_cmd(
-        """
-        configure terminal
-        bgp graceful-restart
-        bgp graceful-restart preserve-fw-state
-        !
-        """
+    global_graceful_restart(
+        tgen.gears["r1"], {"mode": "restarter", "preserve-forwarding-state": True}
     )
 
     step("Verify that R2 receives GR restarting capabilities" " from R1")
@@ -1802,13 +1808,7 @@ def test_BGP_GR_TC_53_p1(request):
         "r2": {"graceful-restart": {"graceful-restart-helper": True}},
     }
 
-    output = tgen.gears["r1"].vtysh_cmd(
-        """
-        configure terminal
-        bgp graceful-restart-disable
-        !
-        """
-    )
+    global_graceful_restart(tgen.gears["r1"], {"mode": "disable"})
 
     step("Verify on R2 that R1 does't advertise any GR capabilities")
 
@@ -1897,16 +1897,14 @@ def test_BGP_GR_TC_53_p1(request):
 
     start_router_daemons(tgen, "r1", ["bgpd"])
 
-    output = tgen.gears["r1"].vtysh_cmd(
-        """
-        configure terminal
-        no bgp graceful-restart-disable
-        bgp graceful-restart
-        bgp graceful-restart stalepath-time 420
-        bgp graceful-restart restart-time 240
-        bgp graceful-restart select-defer-time 420
-        !
-        """
+    global_graceful_restart(
+        tgen.gears["r1"],
+        {
+            "mode": "restarter",
+            "stale-path-time": 420,
+            "restart-time": 240,
+            "select-defer-time": 420,
+        },
     )
 
     step("Verify on R2 that R1 sent the updated GR restart-time")

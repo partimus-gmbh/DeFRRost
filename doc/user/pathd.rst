@@ -553,27 +553,7 @@ Usage with BGP route-maps
 =========================
 
 It is possible to steer traffic 'into' a segment routing policy for routes
-learned through BGP using route-maps:
-
-.. code-block:: frr
-
-  route-map SET_SR_POLICY permit 10
-   set sr-te color 1
-  !
-  router bgp 1
-   bgp router-id 192.0.2.2
-   neighbor 192.0.2.1 remote-as 1
-   neighbor 192.0.2.1 update-source lo
-   !
-   address-family ipv4 unicast
-    neighbor 192.0.2.1 next-hop-self
-    neighbor 192.0.2.1 route-map SET_SR_POLICY in
-    redistribute static
-   exit-address-family
-   !
-  !
-
-In this case, the SR Policy with color `1` and endpoint `192.0.2.1` is selected.
+learned through BGP using route-maps.
 
 
 Sample configuration

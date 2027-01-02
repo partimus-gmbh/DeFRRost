@@ -11,6 +11,9 @@ The test checks:
  - Nexthops for RT2 and RT5 prefixes
  - Nexthops for import of RT5 prefixes into the RIB
  - The RMAC remote VTEP IP address
+
+vtep1 and vtep2 run bgpd --model: BGP and EVPN are the YANG section of
+their frr.conf.
 """
 
 from functools import partial
@@ -27,8 +30,9 @@ CWD = os.path.dirname(os.path.realpath(__file__))
 from lib import topotest
 from lib.topolog import logger
 from lib.topogen import Topogen, get_topogen
+from lib.mgmt_edit import config_loads_ok
 
-pytestmark = [pytest.mark.bgpd, pytest.mark.evpn]
+pytestmark = [pytest.mark.bgpd, pytest.mark.evpn, pytest.mark.mgmtd]
 
 
 def build_topo(tgen):
@@ -129,7 +133,10 @@ ip link set eth-h6 master overlay up
     )
 
     for rname, router in tgen.routers().items():
-        router.load_frr_config(os.path.join(CWD, "{}/frr.conf".format(rname)))
+        router.load_frr_config(
+            os.path.join(CWD, "{}/frr.conf".format(rname)),
+            extra_daemons=[("bgpd", "--model")] if rname.startswith("vtep") else None,
+        )
 
     tgen.start_router()
 
@@ -137,6 +144,16 @@ ip link set eth-h6 master overlay up
 def teardown_module(_mod):
     tgen = get_topogen()
     tgen.stop_topology()
+
+
+def test_the_configuration_loads():
+    "frr.conf, its YANG section with the BGP and EVPN tree included, loaded without a refusal."
+    tgen = get_topogen()
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+
+    for router in tgen.routers().values():
+        config_loads_ok(router)
 
 
 def test_protocols_convergence():

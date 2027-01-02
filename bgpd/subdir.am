@@ -31,6 +31,7 @@ bgpd_libbgp_a_SOURCES = \
 	bgpd/bgp_clist.c \
 	bgpd/bgp_community.c \
 	bgpd/bgp_community_alias.c \
+	bgpd/bgp_community_wellknown.c \
 	bgpd/bgp_conditional_adv.c \
 	bgpd/bgp_damp.c \
 	bgpd/bgp_debug.c \
@@ -59,6 +60,8 @@ bgpd_libbgp_a_SOURCES = \
 	bgpd/bgp_ls_ted.c \
 	bgpd/bgp_mac.c \
 	bgpd/bgp_memory.c \
+	bgpd/bgp_listen_range.c \
+	bgpd/bgp_membership.c \
 	bgpd/bgp_mpath.c \
 	bgpd/bgp_mplsvpn.c \
 	bgpd/bgp_network.c \
@@ -90,7 +93,32 @@ bgpd_libbgp_a_SOURCES = \
 	bgpd/bgp_vpn_cfg.c \
 	bgpd/bgp_instance_cfg.c \
 	bgpd/bgp_global_cfg.c \
+	bgpd/bgp_neighbor_cfg.c \
+	bgpd/bgp_session_hold.c \
+	bgpd/bgp_leak_hold.c \
+	bgpd/bgp_evpn_hold.c \
+	bgpd/bgp_commit_hold.c \
+	bgpd/bgp_rd_index.c \
+	bgpd/bgp_vpn_label.c \
+	bgpd/bgp_af_cfg.c \
+	bgpd/bgp_evpn_cfg.c \
+	bgpd/bgp_model.c \
+	bgpd/bgp_model_af.c \
+	bgpd/bgp_model_af_rules.c \
+	bgpd/bgp_model_bmp_rules.c \
+	bgpd/bgp_model_rpki_rules.c \
+	bgpd/bgp_model_evpn.c \
+	bgpd/bgp_model_neighbor.c \
+	bgpd/bgp_model_neighbor_af.c \
+	bgpd/bgp_model_policy.c \
+	bgpd/bgp_model_policy_refs.c \
+	bgpd/bgp_model_rules.c \
+	bgpd/bgp_model_vpn.c \
 	# end
+# zebra's table of the EVPN service leaves, read by the shared rules
+bgpd_libbgp_a_SOURCES += zebra/zebra_services_model.c
+# the resolver of the service settings, read by bgp_model_evpn.c
+bgpd_libbgp_a_SOURCES += zebra/zebra_services_resolve.c
 
 noinst_HEADERS += \
 	bgpd/bgp_addpath.h \
@@ -103,11 +131,13 @@ noinst_HEADERS += \
 	bgpd/bgp_clist.h \
 	bgpd/bgp_community.h \
 	bgpd/bgp_community_alias.h \
+	bgpd/bgp_community_wellknown.h \
 	bgpd/bgp_conditional_adv.h \
 	bgpd/bgp_damp.h \
 	bgpd/bgp_debug.h \
 	bgpd/bgp_dump.h \
 	bgpd/bgp_bmp.h \
+	bgpd/bgp_bmp_fanq.h \
 	bgpd/bgp_ecommunity.h \
 	bgpd/bgp_encap_tlv.h \
 	bgpd/bgp_encap_types.h \
@@ -133,6 +163,8 @@ noinst_HEADERS += \
 	bgpd/bgp_ls_ted.h \
 	bgpd/bgp_mac.h \
 	bgpd/bgp_memory.h \
+	bgpd/bgp_listen_range.h \
+	bgpd/bgp_membership.h \
 	bgpd/bgp_mpath.h \
 	bgpd/bgp_mplsvpn.h \
 	bgpd/bgp_mplsvpn_snmp.h \
@@ -145,6 +177,7 @@ noinst_HEADERS += \
 	bgpd/bgp_rd.h \
 	bgpd/bgp_regex.h \
 	bgpd/bgp_rpki.h \
+	bgpd/bgp_rpki_cfg.h \
 	bgpd/bgp_rpki_compat.h \
 	bgpd/bgp_route.h \
 	bgpd/bgp_routemap_nb.h \
@@ -167,6 +200,21 @@ noinst_HEADERS += \
 	bgpd/bgp_vpn_cfg.h \
 	bgpd/bgp_instance_cfg.h \
 	bgpd/bgp_global_cfg.h \
+	bgpd/bgp_neighbor_cfg.h \
+	bgpd/bgp_session_hold.h \
+	bgpd/bgp_leak_hold.h \
+	bgpd/bgp_evpn_hold.h \
+	bgpd/bgp_commit_hold.h \
+	bgpd/bgp_rd_index.h \
+	bgpd/bgp_vpn_label.h \
+	bgpd/bgp_af_cfg.h \
+	bgpd/bgp_evpn_cfg.h \
+	bgpd/bgp_model.h \
+	bgpd/bgp_model_bmp.h \
+	bgpd/bgp_model_rpki.h \
+	bgpd/bgp_model_evpn.h \
+	bgpd/bgp_model_neighbor.h \
+	bgpd/bgp_model_policy_refs.h \
 	\
 	bgpd/bgp_nhc.h \
 	# end
@@ -182,12 +230,12 @@ bgpd_bgpd_snmp_la_CFLAGS = $(AM_CFLAGS) $(SNMP_CFLAGS) -std=gnu11
 bgpd_bgpd_snmp_la_LDFLAGS = $(MODULE_LDFLAGS)
 bgpd_bgpd_snmp_la_LIBADD = lib/libfrrsnmp.la
 
-bgpd_bgpd_rpki_la_SOURCES = bgpd/bgp_rpki.c
+bgpd_bgpd_rpki_la_SOURCES = bgpd/bgp_rpki.c bgpd/bgp_rpki_model.c
 bgpd_bgpd_rpki_la_CFLAGS = $(AM_CFLAGS) $(RTRLIB_CFLAGS)
 bgpd_bgpd_rpki_la_LDFLAGS = $(MODULE_LDFLAGS)
 bgpd_bgpd_rpki_la_LIBADD = $(RTRLIB_LIBS)
 
-bgpd_bgpd_bmp_la_SOURCES = bgpd/bgp_bmp.c
+bgpd_bgpd_bmp_la_SOURCES = bgpd/bgp_bmp.c bgpd/bgp_bmp_fanq.c bgpd/bgp_bmp_model.c
 bgpd_bgpd_bmp_la_LIBADD = lib/libfrrcares.la
 bgpd_bgpd_bmp_la_LDFLAGS = $(MODULE_LDFLAGS)
 
@@ -197,7 +245,6 @@ clippy_scan += \
 	bgpd/bgp_evpn_vty.c \
 	bgpd/bgp_labelpool.c \
 	bgpd/bgp_route.c \
-	bgpd/bgp_routemap.c \
 	bgpd/bgp_rpki.c \
 	bgpd/bgp_unreach_vty.c \
 	bgpd/bgp_vty.c \
@@ -207,16 +254,9 @@ clippy_scan += \
 	# end
 
 nodist_bgpd_bgpd_SOURCES = \
-	yang/frr-bgp-types.yang.c \
 	yang/frr-bgp.yang.c \
-	yang/frr-bgp-common-structure.yang.c \
-	yang/frr-bgp-common.yang.c \
-	yang/frr-bgp-common-multiprotocol.yang.c \
-	yang/frr-bgp-neighbor.yang.c \
-	yang/frr-bgp-peer-group.yang.c \
+	yang/frr-bgp-policy.yang.c \
 	yang/frr-bgp-bmp.yang.c \
 	yang/frr-bgp-rpki.yang.c \
-	yang/frr-deviations-bgp-datacenter.yang.c \
-	yang/frr-bgp-filter.yang.c \
-	yang/frr-bgp-route-map.yang.c \
+	yang/frr-services.yang.c \
 	# end

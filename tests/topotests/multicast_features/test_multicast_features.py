@@ -13,6 +13,7 @@
 test_multicast_features.py: Test the FRR PIM multicast features.
 """
 
+import ipaddress
 import os
 import sys
 import json
@@ -33,6 +34,7 @@ from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib.topolog import logger
 
 from lib.pim import McastTesterHelper
+from lib.mgmt_edit import edit_ok
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.pimd]
 
@@ -91,7 +93,7 @@ def setup_module(mod):
 
     router_list = tgen.routers()
     for router in router_list.values():
-        router.load_frr_config()
+        router.load_frr_config(extra_daemons=[("bgpd", "--model")])
 
     # Initialize all routers.
     tgen.start_router()
@@ -146,6 +148,27 @@ def test_bgp_convergence():
     expect_loopback_route("r3", "ipv6", "2001:db8:ffff::2/128", "bgp")
 
 
+def prefix_list(family, name, prefix):
+    "The data of a prefix-list with one permit entry."
+    return {
+        "frr-filter:lib": {
+            "prefix-list": [
+                {
+                    "type": family,
+                    "name": name,
+                    "entry": [
+                        {
+                            "sequence": 5,
+                            "action": "permit",
+                            family + "-prefix": prefix,
+                        }
+                    ],
+                }
+            ]
+        }
+    }
+
+
 def test_pim_convergence():
     "Wait for PIM peers find each other."
     tgen = get_topogen()
@@ -177,11 +200,11 @@ def test_pim_convergence():
     # This neighbor is denied by default
     expect_pim_peer("r1", "ip", "r1-eth1", "192.168.2.2", missing=True)
     # Lets configure the prefix list so the above neighbor gets accepted:
-    tgen.gears["r1"].vtysh_cmd(
-        """
-        configure terminal
-        ip prefix-list pim-eth0-neighbors permit 192.168.2.0/24
-    """
+    edit_ok(
+        tgen.gears["r1"],
+        "merge",
+        "/frr-filter:lib",
+        prefix_list("ipv4", "pim-eth0-neighbors", "192.168.2.0/24"),
     )
     expect_pim_peer("r1", "ip", "r1-eth1", "192.168.2.2", missing=False)
 
@@ -201,11 +224,12 @@ def test_pim_convergence():
     expect_pim_peer("r2", "ipv6", "r2-eth0", r1_r2_link_address)
     expect_pim_peer("r1", "ipv6", "r1-eth1", r3_link_address, missing=True)
 
-    tgen.gears["r1"].vtysh_cmd(
-        f"""
-        configure terminal
-        ipv6 prefix-list pimv6-eth0-neighbors permit {r3_link_address}/64
-    """
+    r3_link_network = ipaddress.ip_network(f"{r3_link_address}/64", strict=False)
+    edit_ok(
+        tgen.gears["r1"],
+        "merge",
+        "/frr-filter:lib",
+        prefix_list("ipv6", "pimv6-eth0-neighbors", str(r3_link_network)),
     )
 
     expect_pim_peer("r1", "ipv6", "r1-eth1", r3_link_address, missing=False)
@@ -807,9 +831,7 @@ def test_mld_exclude_source_limit():
     host_send_mldv2_packet("h1", source, group, sources=sources)
 
     def expect_mld_exclude_entries():
-        mld_joins = tgen.gears["r1"].vtysh_cmd(
-            "show ipv6 mld joins json", isjson=True
-        )
+        mld_joins = tgen.gears["r1"].vtysh_cmd("show ipv6 mld joins json", isjson=True)
         try:
             return len(mld_joins["default"]["r1-eth2"][group].keys())
         except KeyError:

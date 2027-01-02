@@ -179,40 +179,33 @@ extern struct mgmt_ds_ctx *mgmt_ds_get_ctx_by_id(struct mgmt_master *mm, enum mg
 extern bool mgmt_ds_is_config(struct mgmt_ds_ctx *ds_ctx);
 
 /*
- * Check if a given datastore is locked. If so return that session
- * ID if session_id is not NULL. Also return txn_id if locked by a config txn.
+ * Check if the lock of engine on a given datastore is taken. If so return
+ * that session ID if session_id is not NULL. Also return txn_id if locked by
+ * a config txn, which locks every engine.
  */
-extern bool mgmt_ds_is_locked(struct mgmt_ds_ctx *ds_ctx, uint64_t *session_id, uint64_t *txn_id);
+extern bool mgmt_ds_is_locked(struct mgmt_ds_ctx *ds_ctx, enum cli_engine engine,
+			      uint64_t *session_id, uint64_t *txn_id);
+
+/* True when a session or a commit holds the lock of engine on ds_ctx. */
+extern bool mgmt_ds_engine_is_locked(struct mgmt_ds_ctx *ds_ctx, enum cli_engine engine);
 
 /*
- * Acquire write lock to a ds given a ds_handle
+ * Acquire the write lock of engine to a ds given a ds_handle. It covers the
+ * modules engine owns.
  */
-extern int mgmt_ds_lock(struct mgmt_ds_ctx *ds_ctx, uint64_t session_id);
+extern int mgmt_ds_lock(struct mgmt_ds_ctx *ds_ctx, enum cli_engine engine, uint64_t session_id);
 
 /*
- * Remove a lock from ds given a ds_handle
+ * Remove the lock of engine from ds given a ds_handle
  *
  * session_id
  *    Session ID that holds the lock.
  */
-extern void mgmt_ds_unlock(struct mgmt_ds_ctx *ds_ctx, uint64_t session_id);
+extern void mgmt_ds_unlock(struct mgmt_ds_ctx *ds_ctx, enum cli_engine engine, uint64_t session_id);
 
-/*
- * Copy from source to destination datastore.
- *
- * dst
- *    Destination datastore handle (ds to be copied to).
- *
- * src
- *    Source datastore handle (ds to be copied from).
- *
- * update_cmd_rec
- *    TRUE if need to update commit record, FALSE otherwise.
- *
- * Returns:
- *    0 on success, -1 on failure.
- */
-extern int mgmt_ds_copy_dss(struct mgmt_ds_ctx *dst, struct mgmt_ds_ctx *src, bool update_cmt_rec);
+/* The locks of every engine, all or none of them. */
+extern int mgmt_ds_lock_all(struct mgmt_ds_ctx *ds_ctx, uint64_t session_id);
+extern void mgmt_ds_unlock_all(struct mgmt_ds_ctx *ds_ctx, uint64_t session_id);
 
 /*
  * Fetch northbound configuration for a given datastore context.
@@ -220,9 +213,19 @@ extern int mgmt_ds_copy_dss(struct mgmt_ds_ctx *dst, struct mgmt_ds_ctx *src, bo
 extern struct nb_config *mgmt_ds_get_nb_config(struct mgmt_ds_ctx *ds_ctx);
 
 /*
- * Restore configuration for a given datastore context from a backup.
+ * Set the configuration of a config datastore to a copy of config, and
+ * record running in the commit history if updt_cmt_rec.
  */
-extern void mgmt_ds_restore_nb_config(struct mgmt_ds_ctx *ds_ctx, struct nb_config *backup);
+extern void mgmt_ds_set_config(struct mgmt_ds_ctx *ds_ctx, struct nb_config *config,
+			       bool updt_cmt_rec);
+
+/*
+ * Replace the modules of the engines in the set engines (CLI_ENGINE_BIT) of a
+ * config datastore with those of src.
+ */
+extern void mgmt_ds_copy_engines(struct mgmt_ds_ctx *dst, const struct nb_config *src,
+				 unsigned int engines);
+
 
 /*
  * Find YANG data node given a datastore handle YANG xpath.
@@ -265,25 +268,6 @@ extern int mgmt_ds_iter_data(enum mgmt_ds_id ds_id, struct nb_config *root, cons
 			     void (*mgmt_ds_node_iter_fn)(const char *xpath, struct lyd_node *node,
 							  struct nb_node *nb_node, void *ctx),
 			     void *ctx);
-
-/*
- * Load config to datastore from a file.
- *
- * ds_ctx
- *    Datastore context.
- *
- * file_path
- *    File path of the configuration file.
- *
- * merge
- *    TRUE if you want to merge with existing config,
- *    FALSE if you want to replace with existing config
- *
- * Returns:
- *    0 on success, -1 on failure.
- */
-extern int mgmt_ds_load_config_from_file(struct mgmt_ds_ctx *ds_ctx,
-					 const char *file_path, bool merge);
 
 /*
  * Dump the data tree to a file with JSON/XML format.
@@ -331,12 +315,6 @@ extern void mgmt_ds_status_write_one(struct vty *vty,
  * Dump information about all the datastores.
  */
 extern void mgmt_ds_status_write(struct vty *vty);
-
-
-/*
- * Reset the candidate DS to empty state
- */
-void mgmt_ds_reset_candidate(void);
 
 
 /*

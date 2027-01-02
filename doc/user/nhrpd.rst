@@ -60,17 +60,6 @@ nhrpd will redistribute directly connected neighbors to zebra. Within
 hub nodes, these routes should be internally redistributed using some
 routing protocol (e.g. iBGP) to allow hubs to be able to relay all traffic.
 
-This can be achieved in hubs with the following bgp configuration (network
-command defines the GRE subnet):
-
-.. code-block:: frr
-
-  router bgp 65555
-   address-family ipv4 unicast
-     network 172.16.0.0/16
-     redistribute nhrp
-   exit-address-family
-
 
 .. _configuring-nhrp:
 
@@ -355,23 +344,6 @@ FRR config on HUB
    ip nhrp shortcut
    tunnel protection vici profile dmvpn
    tunnel source eth0
-   !
-   router bgp 65000
-    bgp router-id 10.0.0.254
-    no bgp ebgp-requires-policy
-    neighbor SPOKES peer-group
-    neighbor SPOKES disable-connected-check
-    neighbor 10.0.0.1 remote-as 65001
-    neighbor 10.0.0.1 peer-group SPOKES
-    neighbor 10.0.0.2 remote-as 65002
-    neighbor 10.0.0.2 peer-group SPOKES
-    neighbor 10.0.0.3 remote-as 65003
-    neighbor 10.0.0.3 peer-group SPOKES
-    !
-    address-family ipv4 unicast
-     network 172.16.0.0/24
-     redistribute nhrp
-    exit-address-family
 
 Spoke1 configuration
 --------------------
@@ -400,16 +372,6 @@ FRR config on Spoke1
    no link-detect
    tunnel protection vici profile dmvpn
    tunnel source eth0
-  !
-  router bgp 65001
-   no bgp ebgp-requires-policy
-   neighbor 10.0.0.254 remote-as 65000
-   neighbor 10.0.0.254 disable-connected-check
-   !
-   address-family ipv4 unicast
-    network 172.16.1.0/24
-   exit-address-family
-
 
 Spoke2 configuration
 --------------------
@@ -437,16 +399,6 @@ FRR config on Spoke2
    no link-detect
    tunnel protection vici profile dmvpn
    tunnel source eth0
-  !
-  router bgp 65002
-   no bgp ebgp-requires-policy
-   neighbor 10.0.0.254 remote-as 65000
-   neighbor 10.0.0.254 disable-connected-check
-   !
-   address-family ipv4 unicast
-    network 172.16.2.0/24
-   exit-address-family
-
 
 Spoke3 configuration
 --------------------
@@ -474,13 +426,3 @@ FRR config on Spoke3
    no link-detect
    tunnel protection vici profile dmvpn
    tunnel source eth0
-  !
-  router bgp 65003
-   no bgp ebgp-requires-policy
-   neighbor 10.0.0.254 remote-as 65000
-   neighbor 10.0.0.254 disable-connected-check
-   !
-   address-family ipv4 unicast
-    network 172.16.3.0/24
-   exit-address-family
-

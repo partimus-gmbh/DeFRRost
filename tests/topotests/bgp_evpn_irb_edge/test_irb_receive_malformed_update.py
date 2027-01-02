@@ -33,7 +33,14 @@ sys.path.append(os.path.join(CWD, "../"))
 sys.path.append(CWD)
 
 # pylint: disable=C0413
-from irb_edge_common import ROOT, check_vteps, config, edit_ok, expect, std_services
+from irb_edge_common import (
+    ROOT,
+    check_vteps,
+    edit_ok,
+    expect,
+    neighbor_set,
+    std_services,
+)
 from irb_receive_common import (
     INJ_IP,
     _tgen,
@@ -232,12 +239,11 @@ def test_ipv4_without_attributes_with_malformed_unreach(value):
 
 def unreachability_family(leaf2, active):
     "The injector is a neighbor of leaf2 in IPv4 unreachability, or not."
-    line = "neighbor %s activate" % INJ_IP
-    config(
-        leaf2,
-        "configure terminal\nrouter bgp 65000\naddress-family ipv4 unreachability\n"
-        + (line if active else "no " + line),
-    )
+    path = "address-family/ipv4-unreachability"
+    if active:
+        neighbor_set(leaf2, INJ_IP, path + "/admin-state", "enable")
+    else:
+        neighbor_set(leaf2, INJ_IP, path, None)
 
 
 @pytest.mark.parametrize("value", VALUES)
@@ -299,10 +305,10 @@ ATOMIC_AGGREGATE = attribute(0x40, 6, b"")
 def attribute_policy(leaf2, on):
     """leaf2 treats an UPDATE of the injector with ATOMIC_AGGREGATE as
     withdrawn (`neighbor path-attribute treat-as-withdraw`), or not."""
-    line = "neighbor %s path-attribute treat-as-withdraw 6" % INJ_IP
-    config(
-        leaf2, "configure terminal\nrouter bgp 65000\n" + (line if on else "no " + line)
-    )
+    if on:
+        neighbor_set(leaf2, INJ_IP, "treat-as-withdraw-attributes", [6])
+    else:
+        neighbor_set(leaf2, INJ_IP, "treat-as-withdraw-attributes[.='6']", None)
 
 
 def withdrawn_updates(leaf2):
@@ -364,12 +370,11 @@ def test_attribute_policy_with_type5_esi_and_gateway(value):
 
 def prefix_limit(leaf2, limit):
     "The most EVPN routes leaf2 takes from the injector, None for no limit."
-    line = "neighbor %s maximum-prefix" % INJ_IP
-    config(
-        leaf2,
-        "configure terminal\nrouter bgp 65000\naddress-family l2vpn evpn\n"
-        + ("%s %d" % (line, limit) if limit else "no " + line),
-    )
+    path = "address-family/l2vpn-evpn/prefix-limit"
+    if limit:
+        neighbor_set(leaf2, INJ_IP, path + "/maximum", limit)
+    else:
+        neighbor_set(leaf2, INJ_IP, path, None)
 
 
 def check_prefix_limit_reset(leaf2, before):

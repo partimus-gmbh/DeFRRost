@@ -75,7 +75,7 @@ def setup_module(mod):
     # Start zebra/pimd/bgp on every router; r2 needs pimd for ssmpingd even
     # though its frr.conf has no pim stanza.
     for router in tgen.routers().values():
-        router.load_frr_config(daemons=["zebra", "pimd", "bgpd"])
+        router.load_frr_config(daemons=["zebra", "pimd", ("bgpd", "--model")])
 
     # After loading the configurations, this function loads configured daemons.
     tgen.start_router()

@@ -6,6 +6,7 @@
 #include <zebra.h>
 
 #include <pthread.h>
+#include <sysexits.h>
 #include "vector.h"
 #include "command.h"
 #include "getopt.h"
@@ -48,8 +49,14 @@
 #include "bgpd/bgp_script.h"
 #include "bgpd/bgp_evpn_mh.h"
 #include "bgpd/bgp_nhg.h"
+#include "bgpd/bgp_model.h"
+#include "bgpd/bgp_model_bmp.h"
+#include "bgpd/bgp_model_rpki.h"
+#include "bgpd/bgp_model_evpn.h"
 #include "bgpd/bgp_routemap_nb.h"
 #include "bgpd/bgp_community_alias.h"
+#include "bgpd/bgp_vpn_label.h"
+#include "bgpd/bgp_rd_index.h"
 
 DEFINE_HOOK(bgp_hook_config_write_vrf, (struct vty *vty, struct vrf *vrf),
 	    (vty, vrf));
@@ -58,15 +65,18 @@ DEFINE_HOOK(bgp_hook_vrf_update, (struct vrf *vrf, bool enabled),
 	    (vrf, enabled));
 
 /* bgpd options, we use GNU getopt library. */
+/* an option without a letter (-M is the library's --module, 1000 to 1009 are its long options) */
+#define OPTION_MODEL 2000
+
 static const struct option longopts[] = { { "bgp_port", required_argument, NULL, 'p' },
 					  { "listenon", required_argument, NULL, 'l' },
 					  { "no_kernel", no_argument, NULL, 'n' },
 					  { "skip_runas", no_argument, NULL, 'S' },
 					  { "ecmp", required_argument, NULL, 'e' },
-					  { "int_num", required_argument, NULL, 'I' },
 					  { "no_zebra", no_argument, NULL, 'Z' },
 					  { "socket_size", required_argument, NULL, 's' },
 					  { "v6-with-v4-nexthops", no_argument, NULL, 'x' },
+					  { "model", no_argument, NULL, OPTION_MODEL },
 					  { 0 } };
 
 /* signal definitions */
@@ -74,7 +84,7 @@ void sighup(void);
 void sigint(void);
 void sigusr1(void);
 
-static void bgp_exit(int);
+static FRR_NORETURN void bgp_exit(int);
 static void bgp_vrf_terminate(void);
 
 static struct frr_signal_t bgp_signals[] = {
@@ -121,10 +131,14 @@ void sighup(void)
 	zlog_info("SIGHUP received, ignoring");
 }
 
-/* SIGINT handler. */
-FRR_NORETURN void sigint(void)
+/*
+ * The one way bgpd ends: on SIGINT or SIGTERM with status 0, in a model mode
+ * also on the loss of mgmtd with EX_TEMPFAIL. Runs from the main event loop
+ * only (a signal handler of sigevent or an event), never inside a callback
+ * of a library that still uses its own state after the call.
+ */
+static FRR_NORETURN void bgp_shutdown(int status)
 {
-	zlog_notice("Terminating on signal");
 	assert(bm->terminating == false);
 	bm->terminating = true;	/* global flag that shutting down */
 
@@ -133,7 +147,24 @@ FRR_NORETURN void sigint(void)
 
 	bgp_terminate();
 
-	bgp_exit(0);
+	bgp_exit(status);
+}
+
+/* The connection to mgmtd is lost, see bgp_model_init(). */
+static FRR_NORETURN void bgp_end_mgmtd_lost(void)
+{
+	flog_err(EC_BGP_MGMTD_LOST,
+		 "bgpd ends: the connection to mgmtd is lost, a new bgpd takes the configuration of mgmtd (exit status %d)",
+		 EX_TEMPFAIL);
+	bgp_shutdown(EX_TEMPFAIL);
+}
+
+/* SIGINT handler. */
+FRR_NORETURN void sigint(void)
+{
+	zlog_notice("Terminating on signal");
+
+	bgp_shutdown(0);
 
 	/*
 	 * This is being done after bgp_exit because items may be removed
@@ -164,10 +195,15 @@ static FRR_NORETURN void bgp_exit(int status)
 	struct bgp *bgp, *bgp_default, *bgp_evpn;
 	struct listnode *node, *nnode;
 
-	/* it only makes sense for this to be called on a clean exit */
-	assert(status == 0);
+	/*
+	 * it only makes sense for this to be called on a clean exit: a stop,
+	 * or the end of a model-mode bgpd that lost mgmtd
+	 */
+	assert(status == 0 || status == EX_TEMPFAIL);
 
 	frr_early_fini();
+
+	bgp_model_terminate();
 
 	bgp_close();
 
@@ -232,20 +268,10 @@ static FRR_NORETURN void bgp_exit(int status)
 	/* stop pthreads */
 	bgp_pthreads_finish();
 
-	/* reverse access_list_init */
-	access_list_add_hook(NULL);
-	access_list_delete_hook(NULL);
-	access_list_reset();
-
 	/* reverse bgp_filter_init */
 	as_list_add_hook(NULL);
 	as_list_delete_hook(NULL);
 	bgp_filter_reset();
-
-	/* reverse prefix_list_init */
-	prefix_list_add_hook(NULL);
-	prefix_list_delete_hook(NULL);
-	prefix_list_reset();
 
 	/* reverse community_list_init */
 	community_list_terminate(bgp_clist);
@@ -255,7 +281,7 @@ static FRR_NORETURN void bgp_exit(int status)
 
 	bgp_debug_destroy();
 
-	bf_free(bm->rd_idspace);
+	bgp_rd_index_finish();
 	list_delete(&bm->bgp);
 	list_delete(&bm->addresses);
 
@@ -293,7 +319,10 @@ static int bgp_vrf_enable(struct vrf *vrf)
 	if (BGP_DEBUG(zebra, ZEBRA))
 		zlog_debug("VRF enable add %s id %u", vrf->name, vrf->vrf_id);
 
-	bgp = bgp_lookup_by_name(vrf->name);
+	/* a bridge domain refused for a VRF id bgpd did not know yet */
+	bgp_model_evpn_vrf_known(vrf);
+
+	bgp = bgp_lookup_vrf_instance(vrf->name, true);
 	if (bgp && bgp->vrf_id != vrf->vrf_id) {
 		old_vrf_id = bgp->vrf_id;
 		/* We have instance configured, link to VRF and make it "up". */
@@ -304,8 +333,11 @@ static int bgp_vrf_enable(struct vrf *vrf)
 		bgp_handle_socket(bgp, vrf, old_vrf_id, true);
 		bgp_instance_up(bgp);
 		hook_call(bgp_hook_vrf_update, vrf, true);
-		vpn_leak_zebra_vrf_label_update(bgp, AFI_IP);
-		vpn_leak_zebra_vrf_label_update(bgp, AFI_IP6);
+		/* zebra's state of the VRF, sent again as a whole */
+		bgp_model_evpn_vrf_back(bgp);
+		/* through the label's owner */
+		bgp_vpn_label_zebra_reconcile(bgp, AFI_IP);
+		bgp_vpn_label_zebra_reconcile(bgp, AFI_IP6);
 		vpn_leak_zebra_vrf_sid_update(bgp, AFI_IP);
 		vpn_leak_zebra_vrf_sid_update(bgp, AFI_IP6);
 		vpn_leak_postchange(BGP_VPN_POLICY_DIR_TOVPN, AFI_IP,
@@ -331,11 +363,11 @@ static int bgp_vrf_disable(struct vrf *vrf)
 	if (BGP_DEBUG(zebra, ZEBRA))
 		zlog_debug("VRF disable %s id %d", vrf->name, vrf->vrf_id);
 
-	bgp = bgp_lookup_by_name_filter(vrf->name, false);
+	bgp = bgp_lookup_vrf_instance(vrf->name, false);
 	if (bgp) {
-
-		vpn_leak_zebra_vrf_label_withdraw(bgp, AFI_IP);
-		vpn_leak_zebra_vrf_label_withdraw(bgp, AFI_IP6);
+		/* what the instance installed, through its owner */
+		bgp_vpn_label_zebra_withdraw(bgp, AFI_IP);
+		bgp_vpn_label_zebra_withdraw(bgp, AFI_IP6);
 		vpn_leak_prechange(BGP_VPN_POLICY_DIR_TOVPN, AFI_IP,
 				   bgp_get_default(), bgp);
 		vpn_leak_prechange(BGP_VPN_POLICY_DIR_FROMVPN, AFI_IP,
@@ -345,10 +377,24 @@ static int bgp_vrf_disable(struct vrf *vrf)
 		vpn_leak_prechange(BGP_VPN_POLICY_DIR_FROMVPN, AFI_IP6,
 				   bgp_get_default(), bgp);
 
+		/*
+		 * What zebra gave the instance for this VRF goes while the
+		 * instance still has the VRF's id: zebra's later deletes name
+		 * an id no instance has.
+		 */
+		bgp_model_evpn_vrf_away(bgp);
+
 		bgp_handle_socket(bgp, vrf, VRF_UNKNOWN, false);
 		/* We have instance configured, unlink from VRF and make it
 		 * "down". */
 		bgp_instance_down(bgp);
+		/*
+		 * zebra's subnet prefixes of the VRF, in either mode, after
+		 * the L3VNI's delete withdrew their routes: a prefix deleted
+		 * while the VRF is away names an id no instance has, kept it
+		 * would be replayed at the L3VNI's next add.
+		 */
+		bgp_evpn_zebra_prefixes_drop(bgp);
 		bgp_vrf_unlink(bgp, vrf);
 		hook_call(bgp_hook_vrf_update, vrf, false);
 	}
@@ -387,12 +433,12 @@ static void bgp_vrf_terminate(void)
 	vrf_terminate();
 }
 
+/* The BGP model, with the tenants (the l3vpn entries of frr-services, which frr-bgp augments). */
 static const struct frr_yang_module_info *const bgpd_yang_modules[] = {
-	&frr_filter_info,
-	&frr_interface_info,
-	&frr_route_map_info,
-	&frr_vrf_info,
-	&frr_bgp_route_map_info,
+	&frr_filter_info,   &frr_interface_info,     &frr_route_map_info,
+	&frr_vrf_info,	    &frr_bgp_route_map_info, &frr_services_bgpd_info,
+	&frr_bgp_info,	    &frr_bgp_policy_info,    &frr_bgp_bmp_info,
+	&frr_bgp_rpki_info,
 };
 
 /* clang-format off */
@@ -424,7 +470,6 @@ int main(int argc, char **argv)
 	int no_fib_flag = 0;
 	int no_zebra_flag = 0;
 	int skip_runas = 0;
-	int instance = 0;
 	int buffer_size = BGP_SOCKET_SNDBUF_SIZE;
 	char *address;
 	struct listnode *node;
@@ -437,16 +482,16 @@ CPP_NOTICE("Remove `--no_zebra` option as that it is deprecated")
 #endif
 
 	frr_preinit(&bgpd_di, argc, argv);
-	frr_opt_add("p:l:SnZe:I:s:x" DEPRECATED_OPTIONS, longopts,
+	frr_opt_add("p:l:SnZe:s:x" DEPRECATED_OPTIONS, longopts,
 		    "  -p, --bgp_port           Set BGP listen port number (0 means do not listen).\n"
 		    "  -l, --listenon           Listen on specified address (implies -n)\n"
 		    "  -n, --no_kernel          Do not install route to kernel.\n"
 		    "  -Z, --no_zebra           Deprecated; use -n/--no_kernel instead.\n"
 		    "  -S, --skip_runas         Skip capabilities checks, and changing user and group IDs.\n"
 		    "  -e, --ecmp               Specify ECMP to use.\n"
-		    "  -I, --int_num            Set instance number (label-manager)\n"
 		    "  -s, --socket_size        Set BGP peer socket send buffer size\n"
-		    "  -x, --v6-with-v4-nexthop Allow BGP to form v6 neighbors using v4 nexthops\n");
+		    "  -x, --v6-with-v4-nexthop Allow BGP to form v6 neighbors using v4 nexthops\n"
+		    "      --model              Accepted and ignored: BGP is configured through the model (mgmtd)\n");
 
 	/* Command line argument treatment. */
 	while (1) {
@@ -501,23 +546,27 @@ CPP_NOTICE("Remove `--no_zebra` option as that it is deprecated")
 		case 'S':
 			skip_runas = 1;
 			break;
-		case 'I':
-			instance = atoi(optarg);
-			if (instance > (unsigned short)-1)
-				flog_err(EC_BGP_INVALID_BGP_INSTANCE_ID,
-					 "Instance %i out of range (0..%u)", instance,
-					 (unsigned short)-1);
-			break;
 		case 's':
 			buffer_size = atoi(optarg);
 			break;
 		case 'x':
 			v6_with_v4_nexthops = true;
 			break;
+		case OPTION_MODEL:
+			/* the one mode bgpd has: accepted for the scripts that give it */
+			break;
 		default:
 			frr_help_exit(1);
 		}
 	}
+	/*
+	 * A backend of mgmtd for the BGP model only, which takes the
+	 * route-maps and access- and prefix-lists through its own client
+	 * (bgp_model_init()). The host and logging commands stay here: vtysh
+	 * sends them to bgpd, and bgpd does not subscribe to frr-host or
+	 * frr-logging. So neither FRR_MGMTD_BACKEND nor FRR_POLICY_BACKEND
+	 * (lib/libfrr.h).
+	 */
 	if (skip_runas)
 		memset(&bgpd_privs, 0, sizeof(bgpd_privs));
 
@@ -547,7 +596,8 @@ CPP_NOTICE("Remove `--no_zebra` option as that it is deprecated")
 #endif
 
 	/* BGP related initialization.  */
-	bgp_init((unsigned short)instance);
+	bgp_init();
+	bgp_model_init(bm->master, bgp_end_mgmtd_lost);
 
 	if (list_isempty(bm->addresses)) {
 		snprintf(bgpd_di.startinfo, sizeof(bgpd_di.startinfo),

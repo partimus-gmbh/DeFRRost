@@ -1658,14 +1658,14 @@
 					]
 				}
 			],
-		"[E][B][I0x0][N[c65002][q3.3.3.3]][R[c65003][q4.4.4.4]][L[l2/0][i2001:db8:1::1][n2001:db8:1::2]]": [
+		"[E][B][I0x0][N[c65002][q3.3.3.3]][R[c65003][q4.4.4.4]][L[l3/0][i2001:db8:1::1][n2001:db8:1::2]]": [
 			{
 				"valid": true,
 				"bestpath": true,
 				"selectionReason": "First path received",
 				"pathFrom": "external",
 				"nlriStr":
-					"[E][B][I0x0][N[c65002][q3.3.3.3]][R[c65003][q4.4.4.4]][L[l2/0][i2001:db8:1::1][n2001:db8:1::2]]",
+					"[E][B][I0x0][N[c65002][q3.3.3.3]][R[c65003][q4.4.4.4]][L[l3/0][i2001:db8:1::1][n2001:db8:1::2]]",
 				"nlri": {
 					"nlriType": "link",
 					"protocolId": 7,
@@ -1679,7 +1679,7 @@
 						"bgpRouterId": "4.4.4.4"
 					},
 					"linkDescriptors": {
-						"linkLocalId": 2,
+						"linkLocalId": 3,
 						"linkRemoteId": 0,
 						"ipv6InterfaceAddress": "2001:db8:1::1",
 						"ipv6NeighborAddress": "2001:db8:1::2"
@@ -1747,14 +1747,14 @@
 					]
 				}
 			],
-		"[E][B][I0x0][N[c65003][q4.4.4.4]][R[c65002][q3.3.3.3]][L[l2/0][i2001:db8:1::2][n2001:db8:1::1]]": [
+		"[E][B][I0x0][N[c65003][q4.4.4.4]][R[c65002][q3.3.3.3]][L[l3/0][i2001:db8:1::2][n2001:db8:1::1]]": [
 			{
 				"valid": true,
 				"bestpath": true,
 				"selectionReason": "First path received",
 				"pathFrom": "external",
 				"nlriStr":
-					"[E][B][I0x0][N[c65003][q4.4.4.4]][R[c65002][q3.3.3.3]][L[l2/0][i2001:db8:1::2][n2001:db8:1::1]]",
+					"[E][B][I0x0][N[c65003][q4.4.4.4]][R[c65002][q3.3.3.3]][L[l3/0][i2001:db8:1::2][n2001:db8:1::1]]",
 				"nlri": {
 					"nlriType": "link",
 					"protocolId": 7,
@@ -1768,7 +1768,7 @@
 						"bgpRouterId": "3.3.3.3"
 					},
 					"linkDescriptors": {
-						"linkLocalId": 2,
+						"linkLocalId": 3,
 						"linkRemoteId": 0,
 						"ipv6InterfaceAddress": "2001:db8:1::2",
 						"ipv6NeighborAddress": "2001:db8:1::1"

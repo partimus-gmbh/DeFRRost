@@ -404,6 +404,76 @@ def test_r2_eth1_no_shutdown():
         )
 
 
+def check_ospf_ldp_sync_and_interfaces():
+    for rname in ["r1", "r2", "r3"]:
+        router_compare_json_output(
+            rname, "show mpls ldp igp-sync json", "show_ldp_igp_sync.ref"
+        )
+
+    for rname in ["r1", "r2", "r3"]:
+        router_compare_json_output(
+            rname, "show ip ospf mpls ldp-sync json", "show_ospf_ldp_sync.ref"
+        )
+
+    for rname in ["r1", "r2", "r3"]:
+        router_compare_json_output(
+            rname, "show ip ospf interface json", "show_ip_ospf_interface.ref"
+        )
+
+
+def test_ospf_interfaces_made_again():
+    logger.info("Test: verify LDP-sync after OSPF interfaces are made again")
+    tgen = get_topogen()
+
+    # Skip if previous fatal error condition is raised
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+
+    # r2-eth2 and r3-eth1 say "no ip ospf mpls ldp-sync". Removing an
+    # interface's address deletes its OSPF interface, adding it back makes
+    # the OSPF interface again: sync must stay off on both.
+    interfaces = [("r2", "r2-eth2", "10.0.3.2/24"), ("r3", "r3-eth1", "10.0.2.3/24")]
+    for rname, ifname, address in interfaces:
+        tgen.gears[rname].vtysh_cmd(
+            "configure terminal\ninterface {}\nno ip address {}".format(ifname, address)
+        )
+
+    def ospf_interface_gone(router, ifname):
+        output = json.loads(router.vtysh_cmd("show ip ospf interface json"))
+        return "interfaces" in output and ifname not in output["interfaces"]
+
+    for rname, ifname, _ in interfaces:
+        test_func = partial(ospf_interface_gone, tgen.gears[rname], ifname)
+        _, result = topotest.run_and_expect(test_func, True, count=60, wait=0.5)
+        assert result, "{}: the OSPF interface {} was not deleted".format(rname, ifname)
+
+    for rname, ifname, address in interfaces:
+        tgen.gears[rname].vtysh_cmd(
+            "configure terminal\ninterface {}\nip address {}".format(ifname, address)
+        )
+
+    check_ospf_ldp_sync_and_interfaces()
+
+
+def test_router_ldp_sync_off_and_on():
+    logger.info("Test: verify LDP-sync after it is turned off and on in OSPF")
+    tgen = get_topogen()
+
+    # Skip if previous fatal error condition is raised
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+
+    # The interfaces' own LDP-sync configuration (a holddown on r2-eth1,
+    # sync off on r2-eth2 and r3-eth1) outlives the router level's.
+    for rname in ["r2", "r3"]:
+        tgen.gears[rname].vtysh_cmd(
+            "configure terminal\nrouter ospf\nno mpls ldp-sync\n"
+            "mpls ldp-sync\nmpls ldp-sync holddown 50"
+        )
+
+    check_ospf_ldp_sync_and_interfaces()
+
+
 # Memory leak test template
 def test_memory_leak():
     "Run the memory leak test and report results."

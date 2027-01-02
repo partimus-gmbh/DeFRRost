@@ -403,6 +403,61 @@ def test_r2_eth1_no_shutdown():
         assert result, "ISIS interface did not converge on {}:\n{}".format(rname, diff)
 
 
+def test_r3_eth1_circuit_made_while_down():
+    logger.info("Test: verify r3-eth1's LDP-sync after its circuit comes up later")
+    tgen = get_topogen()
+
+    # Skip if previous fatal error condition is raised
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+
+    # r3-eth1 says "no isis mpls ldp-sync". Its circuit is made again while
+    # the link is down, so it comes up after the area's holddown was set: it
+    # must still carry the area's holddown.
+    r3 = tgen.gears["r3"]
+    r3.link_enable("r3-eth1", False)
+
+    def circuit_state(state):
+        output = r3.vtysh_cmd("show isis interface r3-eth1")
+        return "Interface: r3-eth1, State: {},".format(state) in output
+
+    _, result = topotest.run_and_expect(
+        partial(circuit_state, "Config"), True, count=60, wait=0.5
+    )
+    assert result, "r3: the circuit of r3-eth1 did not go down"
+
+    r3.vtysh_cmd(
+        "configure terminal\ninterface r3-eth1\nno ip router isis 1\n"
+        "no ipv6 router isis 1"
+    )
+    r3.vtysh_cmd(
+        "configure terminal\ninterface r3-eth1\nip router isis 1\n"
+        "ipv6 router isis 1\nisis network point-to-point\n"
+        "isis circuit-type level-1\nno isis mpls ldp-sync"
+    )
+    _, result = topotest.run_and_expect(
+        partial(circuit_state, "Config"), True, count=60, wait=0.5
+    )
+    assert result, "r3: the circuit of r3-eth1 was not made again while down"
+
+    r3.link_enable("r3-eth1", True)
+
+    for rname in ["r1", "r2", "r3"]:
+        router_compare_json_output(
+            rname, "show mpls ldp igp-sync json", "show_ldp_igp_sync.ref"
+        )
+
+    for rname in ["r1", "r2", "r3"]:
+        (result, diff) = validate_show_isis_ldp_sync(rname, "show_isis_ldp_sync.ref")
+        assert result, "ISIS did not converge on {}:\n{}".format(rname, diff)
+
+    for rname in ["r1", "r2", "r3"]:
+        (result, diff) = validate_show_isis_interface_detail(
+            rname, "show_isis_interface_detail.ref"
+        )
+        assert result, "ISIS interface did not converge on {}:\n{}".format(rname, diff)
+
+
 # Memory leak test template
 def test_memory_leak():
     "Run the memory leak test and report results."

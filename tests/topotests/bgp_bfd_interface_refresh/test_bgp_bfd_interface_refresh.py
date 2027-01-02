@@ -46,7 +46,7 @@ def setup_module(mod):
     tgen.start_topology()
 
     for router in tgen.routers().values():
-        router.load_frr_config()
+        router.load_frr_config(extra_daemons=[("bgpd", "--model")])
 
     tgen.start_router()
 
@@ -58,9 +58,7 @@ def setup_module(mod):
             "{}-eth0".format(router.name),
             "{}-eth1".format(router.name),
         ):
-            router.run(
-                "sysctl -w net.ipv6.conf.{}.accept_dad=0".format(interface)
-            )
+            router.run("sysctl -w net.ipv6.conf.{}.accept_dad=0".format(interface))
     r1.run("ip -6 address replace 2001:db8:b::1/64 dev r1-eth0")
     r2.run("ip -6 address replace 2001:db8:b::2/64 dev r2-eth0")
 
@@ -99,9 +97,7 @@ def wait_for_bfd_peer(router, peer, interface, status=None):
 
 
 def check_neighbor_local(router, local_address):
-    neighbors = router.vtysh_cmd(
-        "show bgp neighbors {} json".format(PEER), isjson=True
-    )
+    neighbors = router.vtysh_cmd("show bgp neighbors {} json".format(PEER), isjson=True)
     neighbor = neighbors.get(PEER, {})
     expected = {"bgpState": "Established", "hostLocal": local_address}
     return topotest.json_cmp(neighbor, expected)
@@ -136,9 +132,7 @@ def test_numbered_ipv6_peer_follows_connected_interface():
         "2001:db8:b::/64": [
             {
                 "protocol": "connected",
-                "nexthops": [
-                    {"interfaceName": CORRECT_INTERFACE, "active": True}
-                ],
+                "nexthops": [{"interfaceName": CORRECT_INTERFACE, "active": True}],
             }
         ]
     }

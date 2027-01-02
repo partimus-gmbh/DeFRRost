@@ -36,8 +36,15 @@ def main():
     ap.add_argument("-l", "--logfile", default="/var/log/bmpcol.log")
     ap.add_argument("--slow", action="store_true", help="throttle draining")
     ap.add_argument("--rcvbuf", type=int, default=16384, help="SO_RCVBUF for slow mode")
-    ap.add_argument("--read-size", type=int, default=4096, help="bytes per recv in slow mode")
-    ap.add_argument("--read-delay", type=float, default=0.02, help="sleep between reads in slow mode")
+    ap.add_argument(
+        "--read-size", type=int, default=4096, help="bytes per recv in slow mode"
+    )
+    ap.add_argument(
+        "--read-delay",
+        type=float,
+        default=0.02,
+        help="sleep between reads in slow mode",
+    )
     args = ap.parse_args()
 
     with open(args.pidfile, "w") as f:

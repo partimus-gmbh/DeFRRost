@@ -553,8 +553,6 @@ called. Example:
    ripd(config-router)# allow-ecmp
    ripd(config-router)# network eth0
    ripd(config-router)# redistribute ospf metric 2
-   ripd(config-router)# commit
-   % Configuration committed successfully.
 
    ripd(config-router)#
 
@@ -1033,10 +1031,8 @@ configuration. Here’s the declaration of this structure (taken from the
 The ``nb_cli_cfg_change()`` function positions the CLI command on top on
 top of the northbound layer. Instead of changing the running
 configuration directly, this function changes the candidate
-configuration instead, as described in the [[Transactional CLI]] page.
-When the transactional CLI is not in use (i.e. the default mode), then
-``nb_cli_cfg_change()`` performs an implicit ``commit`` operation after
-changing the candidate configuration.
+configuration instead, then performs an implicit commit of that
+candidate.
 
    NOTE: the ``nb_cli_cfg_change()`` function clones the candidate
    configuration before actually editing it. This way, if any error
@@ -1362,7 +1358,7 @@ The problem with this approach is twofold. First, since the callbacks
 read the configuration from internal variables, they can’t display
 anything other than the running configuration. Second, they don’t have
 the ability to display default values when requested by the user
-(e.g. *show configuration candidate with-defaults*).
+(e.g. *show configuration running with-defaults*).
 
 The new northbound architecture solves these problems by introducing a
 new callback: ``cli_show``. Here’s the signature of this function (taken
@@ -1404,9 +1400,8 @@ immediately after their associated command definitions (DEFPYs).
 The ``cli_show`` callbacks are used by the ``nb_cli_show_config_cmds()``
 function to display configurations stored inside ``nb_config``
 structures. The configuration being displayed can be anything from the
-running configuration (*show configuration running*), a candidate
-configuration (*show configuration candidate*) or a rollback
-configuration (*show configuration transaction (1-4294967296)*). The
+running configuration (*show configuration running*) or a candidate
+configuration (*show* in a configuration node). The
 ``nb_cli_show_config_cmds()`` function works by iterating over all data
 nodes from the given configuration and calling the ``cli_show`` callback
 for the nodes where it’s defined. If a list has dozens of entries, the
@@ -1820,7 +1815,7 @@ This is the behavior we want to implement:
    ripd(config)# interface eth0
    ripd(config-if)# ip rip authentication mode md5
    ripd(config-if)#
-   ripd(config-if)# show configuration candidate
+   ripd(config-if)# do show configuration running
    Configuration:
    !
    [snip]
@@ -1830,7 +1825,7 @@ This is the behavior we want to implement:
    !
    end
    ripd(config-if)#
-   ripd(config-if)# show configuration candidate with-defaults
+   ripd(config-if)# do show configuration running with-defaults
    Configuration:
    !
    [snip]
@@ -1865,7 +1860,7 @@ the following:
 
 * Remove the vty configuration lock, which is enabled by default in all daemons.
   Now multiple users should be able to edit the configuration concurrently,
-  using either shared or private candidate configurations.
+  using the shared candidate configuration.
 
 * Reference commit: `57dccdb1
   <https://github.com/opensourcerouting/frr/commit/57dccdb18b799556214dcfb8943e248c0bf1f6a6>`__.

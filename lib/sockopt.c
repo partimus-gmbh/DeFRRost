@@ -545,8 +545,13 @@ int sockopt_tcp_rtt(int sock)
 #endif
 }
 
-int sockopt_tcp_signature_ext(int sock, union sockunion *su, uint16_t prefixlen,
-			      const char *password)
+/*
+ * The key of password for su on sock: for the prefix of su and prefixlen
+ * where prefix is set (prefixlen 0 is the key of every address of the
+ * family), else for the address su alone.
+ */
+static int sockopt_tcp_signature_key(int sock, union sockunion *su, bool prefix,
+				     uint16_t prefixlen, const char *password)
 {
 #ifndef HAVE_DECL_TCP_MD5SIG
 	/*
@@ -561,7 +566,7 @@ int sockopt_tcp_signature_ext(int sock, union sockunion *su, uint16_t prefixlen,
 	 * We have been asked to enable MD5 auth for a prefix, but our platform
 	 * doesn't support that
 	 */
-	if (prefixlen > 0)
+	if (prefix)
 		return -2;
 #endif
 
@@ -630,11 +635,12 @@ int sockopt_tcp_signature_ext(int sock, union sockunion *su, uint16_t prefixlen,
 	/*
 	 * Handle support for MD5 signatures on prefixes, if available and
 	 * requested. Technically the #ifdef check below is not needed because
-	 * if prefixlen > 0 and we don't have support for this feature we would
-	 * have already returned by now, but leaving it there to be explicit.
+	 * if a prefix is asked for and we don't have support for this feature
+	 * we would have already returned by now, but leaving it there to be
+	 * explicit.
 	 */
 #ifdef TCP_MD5SIG_EXT
-	if (prefixlen > 0) {
+	if (prefix) {
 		md5sig.tcpm_prefixlen = prefixlen;
 		md5sig.tcpm_flags = TCP_MD5SIG_FLAG_PREFIX;
 		optname = TCP_MD5SIG_EXT;
@@ -663,9 +669,15 @@ int sockopt_tcp_signature_ext(int sock, union sockunion *su, uint16_t prefixlen,
 	return -2;
 }
 
+int sockopt_tcp_signature_ext(int sock, union sockunion *su, uint16_t prefixlen,
+			      const char *password)
+{
+	return sockopt_tcp_signature_key(sock, su, true, prefixlen, password);
+}
+
 int sockopt_tcp_signature(int sock, union sockunion *su, const char *password)
 {
-	return sockopt_tcp_signature_ext(sock, su, 0, password);
+	return sockopt_tcp_signature_key(sock, su, false, 0, password);
 }
 
 /* set TCP mss value to socket */

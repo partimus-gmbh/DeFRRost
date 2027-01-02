@@ -56,32 +56,6 @@ int bgp_maximum_paths_set(struct bgp *bgp, afi_t afi, safi_t safi, int peertype,
 }
 
 /*
- * bgp_maximum_paths_unset
- *
- * Remove maximum-paths configuration from BGP instance
- */
-int bgp_maximum_paths_unset(struct bgp *bgp, afi_t afi, safi_t safi,
-			    int peertype)
-{
-	if (!bgp || (afi >= AFI_MAX) || (safi >= SAFI_MAX))
-		return -1;
-
-	switch (peertype) {
-	case BGP_PEER_IBGP:
-		bgp->maxpaths[afi][safi].maxpaths_ibgp = multipath_num;
-		bgp->maxpaths[afi][safi].same_clusterlen = false;
-		break;
-	case BGP_PEER_EBGP:
-		bgp->maxpaths[afi][safi].maxpaths_ebgp = multipath_num;
-		break;
-	default:
-		return -1;
-	}
-
-	return 0;
-}
-
-/*
  * bgp_interface_same
  *
  * Return true if ifindex for ifp1 and ifp2 are the same, else return false.

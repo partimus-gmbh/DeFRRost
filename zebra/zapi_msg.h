@@ -53,6 +53,9 @@ extern int zsend_interface_update(int cmd, struct zserv *client,
 				  struct interface *ifp);
 extern int zsend_redistribute_route(int cmd, struct zserv *zclient, const struct route_node *rn,
 				    const struct route_entry *re, vrf_id_t *to_vrf);
+extern int zsend_redistribute_snapshot_done(struct zserv *client, vrf_id_t vrf_id, afi_t afi,
+					    int type, unsigned short instance);
+extern void zsend_redistribute_snapshot_ends_release(void);
 
 extern int zsend_router_id_update(struct zserv *zclient, afi_t afi,
 				  struct prefix *p, vrf_id_t vrf_id);

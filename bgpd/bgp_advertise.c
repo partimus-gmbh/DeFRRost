@@ -82,6 +82,8 @@ void bgp_advertise_free(struct bgp_advertise *adv)
 	if (adv->pathi)
 		/* bgp_advertise bgp_path_info reference */
 		bgp_path_info_unlock(adv->pathi);
+	/* the queued labels */
+	bgp_labels_unintern(&adv->labels);
 	XFREE(MTYPE_BGP_ADVERTISE, adv);
 }
 

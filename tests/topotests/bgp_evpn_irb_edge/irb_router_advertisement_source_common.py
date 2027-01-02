@@ -55,6 +55,7 @@ from irb_edge_common import (
     base_dataplane,
     check_vteps,
     edit_ok,
+    keep_bgp,
     eui64_ll,
     expect,
     host_ports,
@@ -202,9 +203,12 @@ def apply(leaf, ra100, ra200=None, unique200=None, **kwargs):
         leaf,
         "replace",
         ROOT,
-        services(
-            vpls(100, irb100(leaf.name, ra100, **kwargs)),
-            vpls(200, irb200(ra200, unique200)),
+        keep_bgp(
+            leaf,
+            services(
+                vpls(100, irb100(leaf.name, ra100, **kwargs)),
+                vpls(200, irb200(ra200, unique200)),
+            ),
         ),
     )
 

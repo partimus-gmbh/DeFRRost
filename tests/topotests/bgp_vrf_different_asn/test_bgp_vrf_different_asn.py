@@ -19,8 +19,9 @@ sys.path.append(os.path.join(CWD, "../"))
 from lib import topotest
 from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib.common_config import shutdown_bringup_interface_in_kernel
+from lib.mgmt_edit import config_loads_ok
 
-pytestmark = [pytest.mark.bgpd]
+pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
 
 def build_topo(tgen):
@@ -45,8 +46,9 @@ def setup_module(mod):
 
     router_list = tgen.routers()
 
+    # bgpd runs the model: its configuration is the YANG section of frr.conf
     for router in router_list.values():
-        router.load_frr_config()
+        router.load_frr_config(extra_daemons=[("bgpd", "--model")])
 
     tgen.start_router()
 
@@ -54,6 +56,17 @@ def setup_module(mod):
 def teardown_module(mod):
     tgen = get_topogen()
     tgen.stop_topology()
+
+
+def test_the_configuration_loads():
+    "frr.conf, its YANG section with the BGP tree included, loaded without a refusal."
+    tgen = get_topogen()
+
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+
+    for router in tgen.routers().values():
+        config_loads_ok(router)
 
 
 def test_bgp_vrf_different_asn():

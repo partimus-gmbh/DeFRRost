@@ -65,13 +65,6 @@ OPTIONS available for the |DAEMON| command:
    be done to see if this is helping or not at the scale you are running
    at.
 
-LABEL MANAGER
--------------
-
-.. option:: -I, --int_num
-
-   Set zclient id. This is required when using Zebra label manager in proxy mode.
-
 FILES
 =====
 

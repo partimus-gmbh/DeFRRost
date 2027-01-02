@@ -15,41 +15,16 @@ PREDECL_DLIST(mgmt_cmt_infos);
 struct mgmt_ds_ctx;
 
 /*
- * Rollback specific commit from commit history.
- *
- * vty
- *    VTY context.
- *
- * cmtid_str
- *    Specific commit id from commit history.
- *
- * Returns:
- *    0 on success, -1 on failure.
- */
-extern int mgmt_history_rollback_by_id(struct vty *vty, const char *cmtid_str);
-
-/*
- * Rollback n commits from commit history.
- *
- * vty
- *    VTY context.
- *
- * num_cmts
- *    Number of commits to be rolled back.
- *
- * Returns:
- *    0 on success, -1 on failure.
- */
-extern int mgmt_history_rollback_n(struct vty *vty, int num_cmts);
-
-extern void mgmt_history_rollback_complete(bool success);
-
-/*
  * Show mgmt commit history.
  */
 extern void show_mgmt_cmt_history(struct vty *vty);
 
 extern void mgmt_history_new_record(struct mgmt_ds_ctx *ds_ctx);
+
+/* The file of the record in slot (0 the newest) and its commit id, NULL
+ * when there is no such record.
+ */
+extern const char *mgmt_history_record_file(unsigned int slot, const char **cmtid);
 
 extern void mgmt_history_destroy(void);
 extern void mgmt_history_init(void);

@@ -55,6 +55,7 @@ from lib import topotest
 from lib.topogen import Topogen, get_topogen
 from lib.topolog import logger
 from lib.common_config import step
+from lib.mgmt_edit import edit_ok, edits_ok
 
 pytestmark = [pytest.mark.bfdd, pytest.mark.bgpd]
 
@@ -63,11 +64,6 @@ START_VLAN = 100
 CHURN_ITERATIONS = 5
 
 VLANS = list(range(START_VLAN, START_VLAN + NUM_VLANS))
-
-
-def _subifs(rname):
-    """Return the list of sub-interface names for a router."""
-    return ["{}-eth0.{}".format(rname, vlan) for vlan in VLANS]
 
 
 def build_topo(tgen):
@@ -94,7 +90,7 @@ def setup_module(mod):
             )
 
     for router in router_list.values():
-        router.load_frr_config()
+        router.load_frr_config(extra_daemons=[("bgpd", "--model")])
 
     tgen.start_router()
 
@@ -114,9 +110,7 @@ def _bgp_established_count(router):
     """Number of ipv4-unicast peers in Established state."""
     output = router.vtysh_cmd("show bgp summary json", isjson=True)
     peers = output.get("ipv4Unicast", {}).get("peers", {})
-    return sum(
-        1 for p in peers.values() if p.get("state") == "Established"
-    )
+    return sum(1 for p in peers.values() if p.get("state") == "Established")
 
 
 def _bfd_up_count(router):
@@ -143,26 +137,6 @@ def _check_all_up(router):
     return None
 
 
-def _delete_bfd_peers(router, rname):
-    """Remove all unnumbered BFD peers from the router's BGP config."""
-    lines = ["configure terminal", "router bgp 65001"]
-    for ifname in _subifs(rname):
-        lines.append("no neighbor {} interface remote-as external".format(ifname))
-    lines.append("end")
-    router.vtysh_cmd("\n".join(lines))
-
-
-def _add_bfd_peers(router, rname):
-    """Re-add all unnumbered peers with BFD enabled."""
-    lines = ["configure terminal", "router bgp 65001"]
-    for ifname in _subifs(rname):
-        lines.append("neighbor {} interface remote-as external".format(ifname))
-        lines.append("neighbor {} bfd".format(ifname))
-        lines.append("neighbor {} bfd profile fast".format(ifname))
-    lines.append("end")
-    router.vtysh_cmd("\n".join(lines))
-
-
 # ---------------------------------------------------------------------------
 # Tests
 # ---------------------------------------------------------------------------
@@ -176,8 +150,11 @@ def test_bgp_bfd_unnumbered_subif_baseline():
 
     r1 = tgen.gears["r1"]
 
-    step("Baseline: all {} BGP peers Established and all BFD sessions Up".format(
-        NUM_VLANS))
+    step(
+        "Baseline: all {} BGP peers Established and all BFD sessions Up".format(
+            NUM_VLANS
+        )
+    )
     test_func = functools.partial(_check_all_up, r1)
     _, result = topotest.run_and_expect(test_func, None, count=90, wait=1)
     assert result is None, "Baseline did not converge on R1: {}".format(result)
@@ -202,9 +179,66 @@ def test_bgp_bfd_unnumbered_subif_churn_recovery():
     assert result is None, "Pre-churn state not converged on R1: {}".format(result)
 
     for i in range(1, CHURN_ITERATIONS + 1):
-        step("Churn iteration {}/{}: delete all unnumbered BFD peers".format(
-            i, CHURN_ITERATIONS))
-        _delete_bfd_peers(r1, "r1")
+        step(
+            "Churn iteration {}/{}: delete all unnumbered BFD peers".format(
+                i, CHURN_ITERATIONS
+            )
+        )
+        edits_ok(
+            r1,
+            [
+                (
+                    "delete",
+                    "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/interface-neighbor[interface='r1-eth0.109']",
+                    None,
+                ),
+                (
+                    "delete",
+                    "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/interface-neighbor[interface='r1-eth0.108']",
+                    None,
+                ),
+                (
+                    "delete",
+                    "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/interface-neighbor[interface='r1-eth0.107']",
+                    None,
+                ),
+                (
+                    "delete",
+                    "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/interface-neighbor[interface='r1-eth0.106']",
+                    None,
+                ),
+                (
+                    "delete",
+                    "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/interface-neighbor[interface='r1-eth0.105']",
+                    None,
+                ),
+                (
+                    "delete",
+                    "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/interface-neighbor[interface='r1-eth0.104']",
+                    None,
+                ),
+                (
+                    "delete",
+                    "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/interface-neighbor[interface='r1-eth0.103']",
+                    None,
+                ),
+                (
+                    "delete",
+                    "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/interface-neighbor[interface='r1-eth0.102']",
+                    None,
+                ),
+                (
+                    "delete",
+                    "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/interface-neighbor[interface='r1-eth0.101']",
+                    None,
+                ),
+                (
+                    "delete",
+                    "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/interface-neighbor[interface='r1-eth0.100']",
+                    None,
+                ),
+            ],
+        )
 
         # Let the delete settle so the sessions are actually torn down.
         def _all_down():
@@ -212,12 +246,85 @@ def test_bgp_bfd_unnumbered_subif_churn_recovery():
 
         topotest.run_and_expect(functools.partial(_all_down), None, count=30, wait=1)
 
-        step("Churn iteration {}/{}: re-add all unnumbered BFD peers".format(
-            i, CHURN_ITERATIONS))
-        _add_bfd_peers(r1, "r1")
+        step(
+            "Churn iteration {}/{}: re-add all unnumbered BFD peers".format(
+                i, CHURN_ITERATIONS
+            )
+        )
+        edit_ok(
+            r1,
+            "merge",
+            "/frr-services:services",
+            {
+                "frr-services:services": {
+                    "l3vpn": [
+                        {
+                            "name": "default",
+                            "frr-bgp:bgp": {
+                                "interface-neighbor": [
+                                    {
+                                        "interface": "r1-eth0.100",
+                                        "remote-as": "external",
+                                        "bfd": {"enabled": True, "profile": "fast"},
+                                    },
+                                    {
+                                        "interface": "r1-eth0.101",
+                                        "remote-as": "external",
+                                        "bfd": {"enabled": True, "profile": "fast"},
+                                    },
+                                    {
+                                        "interface": "r1-eth0.102",
+                                        "remote-as": "external",
+                                        "bfd": {"enabled": True, "profile": "fast"},
+                                    },
+                                    {
+                                        "interface": "r1-eth0.103",
+                                        "remote-as": "external",
+                                        "bfd": {"enabled": True, "profile": "fast"},
+                                    },
+                                    {
+                                        "interface": "r1-eth0.104",
+                                        "remote-as": "external",
+                                        "bfd": {"enabled": True, "profile": "fast"},
+                                    },
+                                    {
+                                        "interface": "r1-eth0.105",
+                                        "remote-as": "external",
+                                        "bfd": {"enabled": True, "profile": "fast"},
+                                    },
+                                    {
+                                        "interface": "r1-eth0.106",
+                                        "remote-as": "external",
+                                        "bfd": {"enabled": True, "profile": "fast"},
+                                    },
+                                    {
+                                        "interface": "r1-eth0.107",
+                                        "remote-as": "external",
+                                        "bfd": {"enabled": True, "profile": "fast"},
+                                    },
+                                    {
+                                        "interface": "r1-eth0.108",
+                                        "remote-as": "external",
+                                        "bfd": {"enabled": True, "profile": "fast"},
+                                    },
+                                    {
+                                        "interface": "r1-eth0.109",
+                                        "remote-as": "external",
+                                        "bfd": {"enabled": True, "profile": "fast"},
+                                    },
+                                ]
+                            },
+                        }
+                    ]
+                }
+            },
+        )
 
-        step("Churn iteration {}/{}: require BGP {}/{} and BFD {}/{}".format(
-            i, CHURN_ITERATIONS, NUM_VLANS, NUM_VLANS, NUM_VLANS, NUM_VLANS))
+        step(
+            "Churn iteration {}/{}: require BGP {}/{} and BFD {}/{}".format(
+                i, CHURN_ITERATIONS, NUM_VLANS, NUM_VLANS, NUM_VLANS, NUM_VLANS
+            )
+        )
         test_func = functools.partial(_check_all_up, r1)
         _, result = topotest.run_and_expect(test_func, None, count=90, wait=1)
         assert result is None, (

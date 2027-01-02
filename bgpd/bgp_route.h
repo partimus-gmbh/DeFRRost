@@ -188,6 +188,17 @@ struct bgp_path_info_extra_evpn {
 	struct bgp_path_mh_info *mh_info;
 
 	struct bgp_path_info *type5_originator;
+	/*
+	 * the object that published this local route (bgp_evpn.c,
+	 * bgp_evpn_mh.c): the L2VNI (struct bgpevpn) of a MAC/IP, IMET or
+	 * EAD per EVI route, the Ethernet segment (struct bgp_evpn_es) of an
+	 * ES or EAD per ES route, the VRF instance (struct bgp) of an IP
+	 * prefix route, with type5_originator. A withdrawal or an update
+	 * takes only the path its object published, never one another object
+	 * published under the same RD and prefix. Only compared, never
+	 * followed.
+	 */
+	const void *publisher;
 };
 
 /* new structure for flowspec*/
@@ -367,6 +378,12 @@ struct bgp_path_info {
 #define BGP_PATH_UPA_DROP (1 << 23) /* UPA route has D-bit set (drop/blackhole) */
 /* Type-5 export was suppressed by skip-evpn-imported. */
 #define BGP_PATH_EVPN_TYPE5_SKIP_IMPORTED (1 << 24)
+/*
+ * A redistributed path held from a session of zebra that went: its source
+ * has not sent it again yet. The end of the source's snapshot in the next
+ * session withdraws it (bgp_redistribute_sweep()). Not shown.
+ */
+#define BGP_PATH_REDIST_UNCONFIRMED (1 << 25)
 
 	/* BGP route type.  This can be static, RIP, OSPF, BGP etc.  */
 	uint8_t type;
@@ -840,6 +857,8 @@ DECLARE_HASH(bgp_upa_prefix_hash, struct bgp_upa_prefix_entry, hash_link, bgp_up
 /* Prototypes. */
 extern void bgp_rib_remove(struct bgp_dest *dest, struct bgp_path_info *pi,
 			   struct peer *peer, afi_t afi, safi_t safi);
+/* accept-own's condition on a route peer sent (RFC 7611) */
+extern bool bgp_accept_own_eligible(struct peer *peer, afi_t afi, safi_t safi, struct attr *attr);
 extern void bgp_process_queue_init(struct bgp *bgp);
 extern void bgp_route_init(void);
 extern void bgp_route_finish(void);
@@ -885,6 +904,14 @@ extern bool bgp_clear_node_queue_drain(struct peer *peer);
 void bgp_clear_route_batch(struct bgp_clearing_info *cinfo);
 
 extern bool bgp_adj_in_needed(struct peer *peer, afi_t afi, safi_t safi);
+extern bool bgp_adj_in_kept(struct peer *peer, afi_t afi, safi_t safi);
+/*
+ * Whether the storage setting of afi, safi (keep-pre-policy-routes) is the
+ * one of the stored routes of its RIB: safi is the wire family the peer
+ * has there (bgp_peer_rx_safi()). The other one of unicast and labeled
+ * unicast stores nothing and has no input to ask for again.
+ */
+extern bool bgp_adj_in_slot_stores(const struct peer *peer, afi_t afi, safi_t safi);
 extern void bgp_clear_adj_in(struct peer *peer, afi_t afi, safi_t safi);
 extern void bgp_clear_stale_route(struct peer *peer, afi_t afi, safi_t safi);
 extern void bgp_set_stale_route(struct peer *peer, afi_t afi, safi_t safi);
@@ -898,10 +925,31 @@ extern struct bgp_path_info *bgp_path_info_lock(struct bgp_path_info *path);
 extern struct bgp_path_info *bgp_path_info_unlock(struct bgp_path_info *path);
 extern bool bgp_path_info_nexthop_changed(struct bgp_path_info *pi,
 					  struct peer *to, afi_t afi);
+/*
+ * pi of an MPLS VPN table goes to `to` with the local label of its next hop
+ * label binding, not with its received one.
+ */
+extern bool bgp_path_adv_nh_bound_label(struct bgp_path_info *pi, struct peer *to, afi_t afi,
+					safi_t safi);
+/*
+ * The labels pi of dest goes to `to` with, at most BGP_MAX_LABELS: what
+ * the UPDATE carries and what the Adj-RIB-Out keeps and compares. A local
+ * label that is not allocated yet is MPLS_INVALID_LABEL in labels[0].
+ */
+extern void bgp_path_adv_labels(struct bgp_dest *dest, struct bgp_path_info *pi, struct peer *to,
+				afi_t afi, safi_t safi, mpls_label_t *labels, uint8_t *num_labels);
+/*
+ * The flag l3vpn-multi-domain-switching of ifp changed: the MPLS VPN
+ * destinations whose selected path resolves over ifp are processed again.
+ */
+struct interface;
+extern void bgp_mplsvpn_nh_label_bind_ifp_changed(struct interface *ifp);
 extern struct bgp_path_info *
 bgp_get_imported_bpi_ultimate(struct bgp_path_info *info);
 extern void bgp_path_info_add(struct bgp_dest *dest, struct bgp_path_info *pi);
 extern void bgp_path_info_extra_free(struct bgp_path_info_extra **extra);
+/* pi (its extra->vrfleak made) leaked from parent; bgp_path_info_extra_free() releases it */
+extern void bgp_path_info_leak_parent_set(struct bgp_path_info *pi, struct bgp_path_info *parent);
 extern struct bgp_dest *bgp_path_info_reap(struct bgp_dest *dest,
 					   struct bgp_path_info *pi);
 extern void bgp_path_info_mark_for_delete(struct bgp_dest *dest, struct bgp_path_info *pi);
@@ -925,6 +973,15 @@ extern bool bgp_path_info_labels_same(const struct bgp_path_info *bpi,
 extern int bgp_nlri_parse_ip(struct peer *peer, struct attr *attr, struct bgp_nlri *packet);
 
 extern bool bgp_maximum_prefix_overflow(struct peer *peer, afi_t afi, safi_t safi, int always);
+/*
+ * The check of the family's prefix limit waits for the end of an inbound
+ * replay (PEER_STATUS_PREFIX_DEFERRED): every check holds off, the one
+ * per UPDATE and the one a later commit asks for, and the end (of the walk of the stored routes, or the EoRR or the stale
+ * timer of an enhanced route refresh) checks once. A session that goes
+ * down ends it without a check (bgp_stop() clears af_sflags).
+ */
+extern void bgp_maximum_prefix_defer(struct peer *peer, afi_t afi, safi_t safi);
+extern void bgp_maximum_prefix_defer_end(struct peer *peer, afi_t afi, safi_t safi);
 
 extern void bgp_redistribute_add(struct bgp *bgp, struct prefix *p, const union g_addr *nexthop,
 				 ifindex_t ifindex, enum nexthop_types_t nhtype, uint8_t distance,
@@ -936,23 +993,18 @@ extern void bgp_redistribute_delete(struct bgp *bgp, struct prefix *p, uint8_t t
 				    unsigned short instance);
 extern void bgp_redistribute_withdraw(struct bgp *bgp, afi_t afi, int type,
 				      unsigned short instance);
+extern void bgp_redistribute_unconfirm(struct bgp *bgp);
+extern void bgp_redistribute_sweep(struct bgp *bgp, afi_t afi, int type, unsigned short instance);
 
 extern void bgp_static_add(struct bgp *bgp);
 extern void bgp_static_delete(struct bgp *bgp);
-extern void bgp_address_family_distance_delete(void);
+extern void bgp_address_family_distance_delete(struct bgp *bgp);
 extern void bgp_static_redo_import_check(struct bgp *bgp);
 extern void bgp_purge_static_redist_routes(struct bgp *bgp);
 extern void bgp_static_update(struct bgp *bgp, const struct prefix *p,
 			      struct bgp_static *s, afi_t afi, safi_t safi);
 extern void bgp_static_withdraw(struct bgp *bgp, const struct prefix *p,
 				afi_t afi, safi_t safi, struct prefix_rd *prd);
-
-extern int bgp_static_set(struct vty *vty, bool negate, const char *ip_str,
-			  const char *rd_str, const char *label_str, afi_t afi,
-			  safi_t safi, const char *rmap, int backdoor,
-			  uint32_t label_index, int evpn_type, const char *esi,
-			  const char *gwip, const char *ethtag,
-			  const char *routermac);
 
 /* this is primarily for MPLS-VPN */
 extern void bgp_update(struct peer *peer, const struct prefix *p,
@@ -982,6 +1034,8 @@ extern void bgp_update_check_valid_flags(struct bgp *bgp, struct peer *peer, str
  */
 extern void bgp_process(struct bgp *bgp, struct bgp_dest *dest,
 			struct bgp_path_info *pi, afi_t afi, safi_t safi);
+/* the labeled-unicast labels of afi after a change of what decides them */
+extern void bgp_lu_labels_update(struct bgp *bgp, afi_t afi);
 
 extern void bgp_process_early(struct bgp *bgp, struct bgp_dest *dest,
 			      struct bgp_path_info *pi, afi_t afi, safi_t safi);
@@ -1012,8 +1066,40 @@ extern uint8_t bgp_distance_apply(const struct prefix *p,
 				  struct bgp_path_info *path, afi_t afi,
 				  safi_t safi, struct bgp *bgp);
 
-extern afi_t bgp_node_afi(struct vty *vty);
-extern safi_t bgp_node_safi(struct vty *vty);
+/*
+ * What the commands of an address family share with bgp_af_cfg.c, moved
+ * out of static in bgp_route.c. The distances of an IP source prefix are
+ * held per instance and family, in bgp->distance_table[afi][safi].
+ */
+struct bgp_distance {
+	/* Distance value for the IP source prefix. */
+	uint8_t distance;
+
+	/* Name of the access-list to be matched. */
+	char *access_list;
+};
+
+extern struct bgp_distance *bgp_distance_new(void);
+extern void bgp_distance_free(struct bgp_distance *bdistance);
+extern struct bgp_static *bgp_static_new(void);
+extern void bgp_static_free(struct bgp_static *bgp_static);
+extern struct bgp_aggregate *bgp_aggregate_new(void);
+extern void bgp_aggregate_install(struct bgp *bgp, afi_t afi, safi_t safi, const struct prefix *p,
+				  uint8_t origin, struct aspath *aspath,
+				  struct community *community, struct ecommunity *ecommunity,
+				  struct lcommunity *lcommunity, uint8_t atomic_aggregate,
+				  struct bgp_aggregate *aggregate);
+extern void bgp_announce_routes_distance_update(struct bgp *bgp, afi_t update_afi,
+						safi_t update_safi);
+/* The access-list name changed: the distances that name it go to zebra again. */
+extern void bgp_distance_access_list_update(struct bgp *bgp, const char *name);
+extern bool bgp_aggregate_cmp_params(struct bgp_aggregate *aggregate, const char *rmap,
+				     uint8_t summary_only, uint8_t as_set, uint8_t origin,
+				     bool match_med, const char *suppress_map, bool upa_enabled,
+				     bool upa_drop, uint32_t upa_max_routes);
+/* The as_set of an aggregate (declared here for bgp_af_cfg.c). */
+#define AGGREGATE_AS_SET   1
+#define AGGREGATE_AS_UNSET 0
 
 extern struct bgp_path_info *info_make(int type, int sub_type,
 				       unsigned short instance,
@@ -1041,11 +1127,16 @@ extern bool subgroup_process_announce_selected(struct update_subgroup *subgrp,
 					       struct bgp_dest *dest, afi_t afi, safi_t safi,
 					       uint32_t addpath_tx_id);
 
-extern bool subgroup_announce_check(struct bgp_dest *dest,
-				    struct bgp_path_info *pi,
-				    struct update_subgroup *subgrp,
-				    const struct prefix *p, struct attr *attr,
-				    struct attr *post_attr);
+extern bool subgroup_announce_check(struct bgp_dest *dest, struct bgp_path_info *pi,
+				    struct update_subgroup *subgrp, const struct prefix *p,
+				    struct attr *attr);
+/*
+ * The advertise-map amap of peer permits pi, the path of dest, as
+ * subgroup_announce_check() decides it: on the attributes pi was received
+ * with and the neighbor it came from.
+ */
+extern bool bgp_advmap_permits(struct route_map *amap, struct peer *peer, struct bgp_dest *dest,
+			       struct bgp_path_info *pi);
 
 /* for encap/vpn */
 extern struct bgp_dest *bgp_safi_node_lookup(struct bgp_table *table,
@@ -1081,6 +1172,9 @@ extern int bgp_show_table_rd(struct vty *vty, struct bgp *bgp, afi_t afi, safi_t
 			     enum bgp_show_type type, void *output_arg,
 			     uint16_t show_flags);
 extern void bgp_do_deferred_path_selection(struct bgp *bgp, afi_t afi, safi_t safi);
+extern bool bgp_gr_evpn_wait_ended(void);
+extern void bgp_gr_peerless_start(struct bgp *bgp);
+extern bool bgp_gr_waits_for_evpn(const struct bgp *bgp, afi_t afi, safi_t safi);
 extern void bgp_dest_increment_gr_fib_install_pending_count(struct bgp_dest *dest);
 extern void bgp_dest_decrement_gr_fib_install_pending_count(struct bgp_dest *dest);
 extern void bgp_process_gr_deferral_complete(struct bgp *bgp, afi_t afi, safi_t safi);

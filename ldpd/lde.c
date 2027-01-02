@@ -49,13 +49,17 @@ static int		 lde_address_del(struct lde_nbr *, struct lde_addr *);
 static void		 lde_address_list_free(struct lde_nbr *);
 static void              zclient_sync_init(void);
 static void		 zclient_sync_cleanup(void);
-static void		 lde_label_list_init(void);
+static void lde_lm_failed(struct zclient *zclient);
+static void lde_zebra_drop(void);
+static void lde_del_label_chunk(void *val);
+static void lde_relabel(void);
 static void		 lde_label_list_cleanup(void);
 static int		 lde_get_label_chunk(void);
 static void		 on_get_label_chunk_response(uint32_t start, uint32_t end);
 static uint32_t		 lde_get_next_label(void);
 static bool		 lde_fec_connected(const struct fec_node *);
 static bool		 lde_fec_outside_mpls_network(const struct fec_node *);
+static void lde_fec_relabel(struct fec_node *fn, uint32_t label);
 static void		 lde_check_filter_af(int, struct ldpd_af_conf *,
 			     const char *);
 
@@ -91,6 +95,12 @@ static struct listnode *current_label_chunk;
 
 /* Synchronous zclient to request labels */
 struct zclient *zclient_sync;
+
+/* the next try to connect zclient_sync */
+static struct event *t_lm_connect;
+
+/* the parent's session to zebra is up (IMSG_ZEBRA_UP) */
+static bool lde_zebra_up;
 
 /* SIGINT / SIGTERM handler. */
 static void
@@ -175,6 +185,8 @@ lde_init(struct ldpd_init *init)
 	/* Init synchronous zclient and label list */
 	frr_zclient_addr(&zclient_addr, &zclient_addr_len,
 			 init->zclient_serv_path);
+	label_chunk_list = list_new();
+	label_chunk_list->del = lde_del_label_chunk;
 	zclient_sync_init();
 }
 
@@ -697,6 +709,18 @@ static void lde_dispatch_parent(struct event *event)
 				break;
 			rclient = rlfa_client_new(rnode, &rlfa_req->igp);
 			lde_rlfa_check(rclient);
+			break;
+		case IMSG_ZEBRA_UP:
+			lde_zebra_up = true;
+			l2vpn_pw_zebra_replay();
+			break;
+		case IMSG_ZEBRA_LOST:
+			lde_zebra_drop();
+			zclient_sync_init();
+			break;
+		case IMSG_LM_END:
+			if (zclient_sync && zclient_sync->sock >= 0)
+				lde_lm_failed(zclient_sync);
 			break;
 		case IMSG_RLFA_UNREG_ALL:
 			if (imsg.hdr.len != IMSG_HEADER_SIZE +
@@ -1856,13 +1880,35 @@ lde_change_egress_label(int af)
 		lde_imsg_compose_ldpe(IMSG_MAPPING_ADD_END, ln->peerid, 0, NULL, 0);
 }
 
+/*
+ * fn's local label becomes label. If it changed to NO_LABEL, all peers get
+ * a label withdraw; if it changed to another label, all peers get a label
+ * mapping advertising it. The caller ends the mappings with
+ * IMSG_MAPPING_ADD_END to every peer.
+ */
+static void lde_fec_relabel(struct fec_node *fn, uint32_t label)
+{
+	struct lde_nbr *ln;
+
+	if (fn->local_label == label)
+		return;
+
+	if (label == NO_LABEL)
+		RB_FOREACH (ln, nbr_tree, &lde_nbrs)
+			lde_send_labelwithdraw(ln, fn, NULL, NULL);
+
+	fn->local_label = label;
+	if (label != NO_LABEL)
+		RB_FOREACH (ln, nbr_tree, &lde_nbrs)
+			lde_send_labelmapping(ln, fn, 0);
+}
+
 void
 lde_change_allocate_filter(int af)
 {
 	struct lde_nbr  *ln;
 	struct fec      *f;
 	struct fec_node *fn;
-	uint32_t         new_label;
 
 	/* reallocate labels for fecs that match this filter */
 	RB_FOREACH(f, fec_tree, &ft) {
@@ -1881,25 +1927,7 @@ lde_change_allocate_filter(int af)
 			fatalx("lde_change_allocate_filter: unknown af");
 		}
 
-		/*
-		 * If the local label has changed to NO_LABEL, send a label
-		 * withdraw to all peers.
-		 * If the local label has changed and it's different from
-		 * NO_LABEL, send a label mapping to all peers advertising
-		 * the new label.
-		 * If the local label hasn't changed, do nothing
-		 */
-		new_label = lde_update_label(fn);
-		if (fn->local_label != new_label) {
-			if (new_label == NO_LABEL)
-				RB_FOREACH(ln, nbr_tree, &lde_nbrs)
-					lde_send_labelwithdraw(ln, fn, NULL, NULL);
-
-			fn->local_label = new_label;
-			if (fn->local_label != NO_LABEL)
-				RB_FOREACH(ln, nbr_tree, &lde_nbrs)
-					lde_send_labelmapping(ln, fn, 0);
-		}
+		lde_fec_relabel(fn, lde_update_label(fn));
 	}
 
 	RB_FOREACH(ln, nbr_tree, &lde_nbrs)
@@ -2185,12 +2213,32 @@ static void zclient_sync_retry(struct event *event)
 }
 
 /*
+ * The label manager session failed: a request on it failed (lib/zclient.c
+ * closed it), or a test ended it. zebra closes the parent's session with
+ * it, as both share fate: lde drops what it held of them and tells the
+ * parent, which ends its session if zebra has not yet and has lde connect
+ * again (IMSG_ZEBRA_LOST).
+ */
+static void lde_lm_failed(struct zclient *zclient)
+{
+	log_warnx("the label manager session to zebra is lost");
+	lde_zebra_drop();
+	lde_imsg_compose_parent(IMSG_LM_LOST, 0, NULL, 0);
+}
+
+/*
  * Initialize and open a synchronous zapi session. This is used by label chunk
  * management code, which acquires and releases blocks of labels from the
- * zebra label-manager module.
+ * zebra label-manager module. The session is up once it holds a first
+ * label chunk: the parent connects its own session then (the label
+ * manager session comes back first), and every FEC without a label takes
+ * one. Until then it is tried again every second.
  */
 static void zclient_sync_init(void)
 {
+	event_cancel(&t_lm_connect);
+	zclient_sync_cleanup();
+
 	/* Initialize special zclient for synchronous message exchanges. */
 	zclient_sync = zclient_new(master, &zclient_options_sync, NULL, 0);
 	zclient_sync->sock = -1;
@@ -2217,8 +2265,15 @@ static void zclient_sync_init(void)
 		goto retry;
 	}
 
-	/* Finish label-manager init once the LM session is running */
-	lde_label_list_init();
+	/* get first chunk */
+	if (lde_get_label_chunk() != 0) {
+		log_warnx("Error getting first label chunk!");
+		goto retry;
+	}
+
+	zclient_sync->zebra_disconnected = lde_lm_failed;
+	lde_imsg_compose_parent(IMSG_LM_UP, 0, NULL, 0);
+	lde_relabel();
 
 	return;
 
@@ -2228,7 +2283,81 @@ retry:
 	zclient_sync_cleanup();
 
 	/* Retry using a timer */
-	event_add_timer(master, zclient_sync_retry, NULL, 1, NULL);
+	event_add_timer(master, zclient_sync_retry, NULL, 1, &t_lm_connect);
+}
+
+/*
+ * Both sessions to zebra are lost: zebra removed ldpd's MPLS entries and
+ * pseudowires and took its label chunks back. The label manager session
+ * closes, the chunks go without a release, and every FEC with a label of
+ * them loses it: peers get a label withdraw, and a label mapping for a
+ * new label once the label manager session is back (lde_relabel()).
+ */
+static void lde_zebra_drop(void)
+{
+	struct fec *f, *pending;
+	struct fec_node *fn;
+	struct lde_nbr *ln;
+
+	event_cancel(&t_lm_connect);
+	zclient_sync_cleanup();
+	lde_zebra_up = false;
+	current_label_chunk = NULL;
+	list_delete_all_node(label_chunk_list);
+
+	RB_FOREACH (f, fec_tree, &ft) {
+		fn = (struct fec_node *)f;
+		if (fn->fec.type == FEC_TYPE_PWID && fn->data)
+			((struct l2vpn_pw *)fn->data)->enabled = false;
+		if (fn->local_label == NO_LABEL || fn->local_label <= MPLS_LABEL_RESERVED_MAX)
+			continue;
+
+		/* withdrawn when its last next hop went (lde_kernel_update()) */
+		if (LIST_EMPTY(&fn->nexthops)) {
+			fn->local_label = NO_LABEL;
+			continue;
+		}
+
+		/* a mapping waiting for a release would carry no label */
+		RB_FOREACH (ln, nbr_tree, &lde_nbrs) {
+			pending = fec_find(&ln->sent_map_pending, &fn->fec);
+			if (pending)
+				lde_map_pending_del(ln, pending);
+		}
+		lde_fec_relabel(fn, NO_LABEL);
+	}
+}
+
+/*
+ * The label manager session is up with a label chunk: every FEC with a
+ * next hop and no label takes one, as lde_kernel_update() gives it, and
+ * peers get its mapping. zebra gets its MPLS entries now if the parent's
+ * session is up; else they come with that session (the routes zebra sends
+ * again, l2vpn_pw_zebra_replay()).
+ */
+static void lde_relabel(void)
+{
+	struct fec *f;
+	struct fec_node *fn;
+	struct fec_nh *fnh;
+	struct lde_nbr *ln;
+
+	RB_FOREACH (f, fec_tree, &ft) {
+		fn = (struct fec_node *)f;
+		if (fn->local_label != NO_LABEL || LIST_EMPTY(&fn->nexthops))
+			continue;
+
+		lde_fec_relabel(fn, lde_update_label(fn));
+		if (fn->local_label == NO_LABEL || !lde_zebra_up)
+			continue;
+
+		LIST_FOREACH (fnh, &fn->nexthops, entry)
+			if (!CHECK_FLAG(fnh->flags, F_FEC_NH_NO_LDP))
+				lde_send_change_klabel(fn, fnh);
+	}
+
+	RB_FOREACH (ln, nbr_tree, &lde_nbrs)
+		lde_imsg_compose_ldpe(IMSG_MAPPING_ADD_END, ln->peerid, 0, NULL, 0);
 }
 
 static void zclient_sync_cleanup(void)
@@ -2277,19 +2406,6 @@ lde_get_label_chunk(void)
 	on_get_label_chunk_response(start, end);
 
 	return (0);
-}
-
-static void
-lde_label_list_init(void)
-{
-	label_chunk_list = list_new();
-	label_chunk_list->del = lde_del_label_chunk;
-
-	/* get first chunk */
-	while (lde_get_label_chunk () != 0) {
-		log_warnx("Error getting first label chunk!");
-		sleep(1);
-	}
 }
 
 static void

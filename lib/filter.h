@@ -148,8 +148,12 @@ struct access_master {
 extern void access_list_init(void);
 extern void access_list_init_new(bool in_backend);
 
-extern void filter_cli_mark_lib_initialized(void);
 extern void access_list_reset(void);
+/*
+ * Free every access-list at the exit of the process (frr_fini()), without
+ * calling the daemon's hooks: what they would update may be gone.
+ */
+extern void access_list_terminate(void);
 extern void access_list_add_hook(void (*func)(struct access_list *));
 extern void access_list_delete_hook(void (*func)(struct access_list *));
 extern struct access_list *access_list_lookup(afi_t afi, const char *name);
@@ -187,92 +191,6 @@ enum yang_prefix_list_action {
 	YPLA_DENY = 0,
 	YPLA_PERMIT = 1,
 };
-
-struct acl_dup_args {
-	/** Access list type ("ipv4", "ipv6" or "mac"). */
-	const char *ada_type;
-	/** Access list name. */
-	const char *ada_name;
-
-	/** Entry action. */
-	const char *ada_action;
-
-#define ADA_MAX_VALUES 4
-	/** Entry XPath for value. */
-	const char *ada_xpath[ADA_MAX_VALUES];
-	/** Entry value to match. */
-	const char *ada_value[ADA_MAX_VALUES];
-
-	/** Duplicated entry found in list? */
-	bool ada_found;
-
-	/** Sequence number of the found entry */
-	int64_t ada_seq;
-
-	/** (Optional) Already existing `dnode`. */
-	const struct lyd_node *ada_entry_dnode;
-};
-
-/**
- * Check for duplicated entries using the candidate configuration.
- *
- * \param vty so we can get the candidate config.
- * \param ada the arguments to check.
- */
-bool acl_is_dup(const struct lyd_node *dnode, struct acl_dup_args *ada);
-
-struct plist_dup_args {
-	/** Access list type ("ipv4" or "ipv6"). */
-	const char *pda_type;
-	/** Access list name. */
-	const char *pda_name;
-
-	/** Entry action. */
-	const char *pda_action;
-
-	bool any;
-	struct prefix prefix;
-	int ge;
-	int le;
-
-	/** Duplicated entry found in list? */
-	bool pda_found;
-
-	/** Sequence number of the found entry */
-	int64_t pda_seq;
-
-	/** (Optional) Already existing `dnode`. */
-	const struct lyd_node *pda_entry_dnode;
-};
-
-/**
- * Check for duplicated entries using the candidate configuration.
- *
- * \param vty so we can get the candidate config.
- * \param pda the arguments to check.
- */
-bool plist_is_dup(const struct lyd_node *dnode, struct plist_dup_args *pda);
-
-/* filter_cli.c */
-struct lyd_node;
-struct vty;
-
-extern int access_list_cmp(const struct lyd_node *dnode1,
-			   const struct lyd_node *dnode2);
-extern void access_list_show(struct vty *vty, const struct lyd_node *dnode,
-			     bool show_defaults);
-extern void access_list_remark_show(struct vty *vty,
-				    const struct lyd_node *dnode,
-				    bool show_defaults);
-extern int prefix_list_cmp(const struct lyd_node *dnode1,
-			   const struct lyd_node *dnode2);
-extern void prefix_list_show(struct vty *vty, const struct lyd_node *dnode,
-			     bool show_defaults);
-extern void prefix_list_remark_show(struct vty *vty,
-				    const struct lyd_node *dnode,
-				    bool show_defaults);
-
-void filter_cli_init(void);
 
 #ifdef __cplusplus
 }

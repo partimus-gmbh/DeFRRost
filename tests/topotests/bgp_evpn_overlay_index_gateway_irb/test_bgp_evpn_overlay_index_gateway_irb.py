@@ -48,6 +48,10 @@ none on r2, where h2 is a local host, and the L3VNI on r3, where h2 is
 behind r2. The L3VNI is 2234 because bit 1 of its low
 octet is set: that is the bit bgp_is_valid_label() checks, so an EVPN
 label holding this VNI also looks like a valid MPLS label.
+
+r1, r2 and r3 run bgpd --model: BGP and EVPN are the YANG section of their
+frr.conf, vrf-blue is the tenant with the L3VNI and VNI 100 its bridge
+domain bd100. A BGP or EVPN change of a test is a commit of the tree.
 """
 
 import os
@@ -67,14 +71,17 @@ sys.path.append(os.path.join(CWD, "../"))
 # Import topogen and topotest helpers
 from lib import topotest
 from lib.common_config import kill_router_daemons, start_router_daemons
+from lib.mgmt_edit import config_loads_ok, edit_ok
 from lib.topogen import Topogen, get_topogen
 from lib.topolog import logger
 
-pytestmark = [pytest.mark.bgpd, pytest.mark.evpn, pytest.mark.fpm]
+pytestmark = [pytest.mark.bgpd, pytest.mark.evpn, pytest.mark.fpm, pytest.mark.mgmtd]
 
 LEAVES = ["r1", "r2", "r3"]
-ASN = {"r1": 65000, "r2": 65002, "r3": 65000}
 VRF = "vrf-blue"
+MODULE = "frr-services:services"
+SERVICES = "/" + MODULE
+TENANT = SERVICES + "/l3vpn[name='{}']".format(VRF)
 L2VNI_SVI = "br100"
 L3VNI = 2234
 L3VNI_SVI = "br{}".format(L3VNI)
@@ -173,8 +180,11 @@ sysctl -w net.ipv6.neigh.h2-eth0.base_reachable_time_ms=3600000
                 extra_daemons=[
                     ("zebra", "-M dplane_fpm_nl"),
                     ("fpm_listener", "-o {}".format(_fpm_log_path(router))),
+                    ("bgpd", "--model"),
                 ]
             )
+        elif rname in LEAVES:
+            router.load_frr_config(extra_daemons=[("bgpd", "--model")])
         else:
             router.load_frr_config()
 
@@ -344,6 +354,49 @@ def _check_type5_received(router, prefix, gateway):
     )
 
 
+def _tenant_commit(router, tenant):
+    "Merge tenant, the entry of vrf-blue without its name, into router's tree."
+    edit_ok(
+        router,
+        "merge",
+        SERVICES,
+        {MODULE: {"l3vpn": [dict({"name": VRF}, **tenant)]}},
+    )
+
+
+def _bridge_domain_commit(router, name, evpn):
+    "Merge evpn into the domain entry of vrf-blue's bridge domain name."
+    _tenant_commit(
+        router, {"vpls": [{"name": name, "domain": [{"name": "dc", "evpn": evpn}]}]}
+    )
+
+
+def _advertise_subnet(router, enable):
+    """advertise-subnet-prefix-route of bd100 enable, or removed (classic:
+    advertise-subnet of VNI 100, or its no form)."""
+    if enable:
+        _bridge_domain_commit(
+            router, "bd100", {"vni": 100, "advertise-subnet-prefix-route": "enable"}
+        )
+    else:
+        edit_ok(
+            router,
+            "remove",
+            TENANT
+            + "/vpls[name='bd100']/domain[name='dc']/evpn/advertise-subnet-prefix-route",
+        )
+
+
+def test_the_configuration_loads():
+    "frr.conf, its YANG section with the BGP and EVPN tree included, loaded without a refusal."
+    tgen = get_topogen()
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+
+    for rname in LEAVES:
+        config_loads_ok(tgen.gears[rname])
+
+
 def test_bgp_convergence():
     "Wait for the EVPN sessions and for r2 to learn h2."
     tgen = get_topogen()
@@ -499,16 +552,22 @@ def test_gateway_ip_resolve_enabled_late():
         pytest.skip(tgen.errors)
 
     def _resolve_overlay_index(router, enable):
-        router.vtysh_cmd(
-            """
-configure terminal
- router bgp {}
-  address-family l2vpn evpn
-   {}enable-resolve-overlay-index
-""".format(
-                ASN[router.name], "" if enable else "no "
+        """resolve-gateway-ip of the domain enable, or removed (classic:
+        enable-resolve-overlay-index, or its no form)."""
+        if enable:
+            evpn = {"resolve-gateway-ip": "enable"}
+            edit_ok(
+                router,
+                "merge",
+                SERVICES,
+                {MODULE: {"domain": [{"name": "dc", "evpn": evpn}]}},
             )
-        )
+        else:
+            edit_ok(
+                router,
+                "remove",
+                SERVICES + "/domain[name='dc']/evpn/resolve-gateway-ip",
+            )
 
     r2 = tgen.gears["r2"]
     r3 = tgen.gears["r3"]
@@ -620,17 +679,14 @@ ip link set dev vxlan200 up
                 vrf=VRF, n=n
             )
         )
-        tgen.gears[rname].vtysh_cmd(
-            """
-configure terminal
- router bgp {}
-  address-family l2vpn evpn
-   vni 200
-    route-target import 65000:200
-    route-target export 65000:200
-""".format(
-                ASN[rname]
-            )
+        # classic: vni 200 with route-target import and export 65000:200,
+        # where advertise-all-vni had VNI 200 in EVPN already: with the model
+        # the bridge domain bd200 of vrf-blue declares it
+        rt = {"as2": [{"global-admin": 65000, "local-admin": 200}]}
+        _bridge_domain_commit(
+            tgen.gears[rname],
+            "bd200",
+            {"vni": 200, "route-target": {"import": rt, "export": rt}},
         )
 
     # On r2, h2's MAC is a static entry on a port that only holds it, and
@@ -667,9 +723,13 @@ configure terminal
 
     tgen.net["r3"].cmd_raises("ip link set dev br200 nomaster")
 
+    # A bridge domain belongs to its tenant: with its SVI out of the
+    # tenant's VRF, the model does not publish it (the reason "wrong VRF"),
+    # where classic moves the VNI to the default VRF. Either way VNI 200
+    # and its routes leave vrf-blue.
     def _left_vrf():
-        output = r3.vtysh_cmd("show bgp l2vpn evpn vni 200")
-        return None if "Tenant-Vrf: default" in output else output
+        output = r3.vtysh_cmd("show bgp l2vpn evpn vni 200 json", isjson=True)
+        return None if output.get("modelReason") == "wrong VRF" else output
 
     _, result = topotest.run_and_expect(_left_vrf, None, count=30, wait=1)
     assert result is None, "r3's VNI 200 did not leave {}: {}".format(VRF, result)
@@ -682,16 +742,8 @@ configure terminal
         assert result is None, "r3: {}".format(result)
 
     for rname in ["r2", "r3"]:
-        tgen.gears[rname].vtysh_cmd(
-            """
-configure terminal
- router bgp {}
-  address-family l2vpn evpn
-   no vni 200
-""".format(
-                ASN[rname]
-            )
-        )
+        # classic: no vni 200
+        edit_ok(tgen.gears[rname], "remove", TENANT + "/vpls[name='bd200']")
         tgen.net[rname].cmd_raises(
             "ip link del vxlan200\nip link del br200"
             + ("\nip link del dummy200" if rname == "r2" else "")
@@ -716,15 +768,15 @@ def test_gateway_ip_l2vni_svi_remote_host():
 
     r3 = tgen.gears["r3"]
 
-    tgen.gears["r2"].vtysh_cmd(
-        """
-configure terminal
- vrf {1}
-  no vni {0}
-  vni {0} prefix-routes-only
-""".format(
-            L3VNI, VRF
-        )
+    # classic: vni 2234 prefix-routes-only in vrf-blue; with the model the
+    # tenant's MAC/IP routes are asymmetric-only
+    _tenant_commit(
+        tgen.gears["r2"],
+        {
+            "domain": [
+                {"name": "dc", "evpn": {"rt2-irb-model": {"send": "asymmetric-only"}}}
+            ]
+        },
     )
 
     # Have r2 learn h2 again, so that its type-2 routes no longer carry the
@@ -783,13 +835,6 @@ def test_advertise_subnet():
 
     r1 = tgen.gears["r1"]
     prefix = "10.20.0.0/24"
-    advertise_subnet = """
-        configure terminal
-         router bgp {}
-          address-family l2vpn evpn
-           vni 100
-            {}advertise-subnet
-        """
 
     def _check_type5_absent(router):
         return topotest.router_json_cmp(
@@ -802,7 +847,7 @@ def test_advertise_subnet():
         result = _check_type5_absent(tgen.gears[rname])
         assert result is None, "{}: {} already advertised".format(rname, prefix)
 
-    r1.vtysh_cmd(advertise_subnet.format(ASN["r1"], ""))
+    _advertise_subnet(r1, True)
     for rname in ("r2", "r3"):
         test_func = partial(
             _check_type5_received, tgen.gears[rname], prefix, "10.100.0.1"
@@ -810,7 +855,7 @@ def test_advertise_subnet():
         _, result = topotest.run_and_expect(test_func, None, count=30, wait=1)
         assert result is None, "{}: {} not received from r1".format(rname, prefix)
 
-    r1.vtysh_cmd(advertise_subnet.format(ASN["r1"], "no "))
+    _advertise_subnet(r1, False)
     for rname in ("r2", "r3"):
         test_func = partial(_check_type5_absent, tgen.gears[rname])
         _, result = topotest.run_and_expect(test_func, None, count=30, wait=1)
@@ -820,14 +865,15 @@ def test_advertise_subnet():
 def test_advertise_subnet_zebra_restart():
     """
     advertise-subnet across a zebra restart on r1. r1 has a second subnet
-    on br100, removed while zebra is down. bgpd gives the new zebra the
-    VNI's policy along with the VNI and drops only what the new zebra did
-    not advertise once its replay is complete: the removed subnet goes,
-    the surviving one stays advertised without a withdrawal in between:
-    r1's bgpd never drops it (its log, "debug bgp zebra", names the swept
-    prefixes) and its path on r2 and r3 keeps its last update time, which
-    FRR derives to within a second. Removing the command afterwards
-    withdraws it, which a zebra that missed the setting takes for a no-op.
+    on br100, removed while zebra is down. The new zebra takes the bridge
+    domain's advertise-subnet-prefix-route from mgmtd, and bgpd drops only
+    what the new zebra did not advertise once its replay is complete: the
+    removed subnet goes, the surviving one stays advertised without a
+    withdrawal in between: r1's bgpd never drops it (its log, "debug bgp
+    zebra", names the swept prefixes) and its path on r2 and r3 keeps its
+    last update time, which FRR derives to within a second. Removing the
+    setting afterwards withdraws it, which a zebra that missed the setting
+    takes for a no-op.
     """
     tgen = get_topogen()
     if tgen.routers_have_failure():
@@ -836,13 +882,6 @@ def test_advertise_subnet_zebra_restart():
     r1 = tgen.gears["r1"]
     prefix = "10.20.0.0/24"
     removed = "10.21.0.0/24"
-    cmd = """
-        configure terminal
-         router bgp {}
-          address-family l2vpn evpn
-           vni 100
-            {}advertise-subnet
-        """
 
     def check(pfx, present):
         for rname in ("r2", "r3"):
@@ -870,7 +909,7 @@ def test_advertise_subnet_zebra_restart():
         )
 
     r1.cmd_raises("ip addr add 10.21.0.1/24 dev br100")
-    r1.vtysh_cmd(cmd.format(ASN["r1"], ""))
+    _advertise_subnet(r1, True)
     for pfx in (prefix, removed):
         _, result = topotest.run_and_expect(
             partial(check, pfx, True), None, count=30, wait=1
@@ -883,6 +922,7 @@ def test_advertise_subnet_zebra_restart():
     kill_router_daemons(tgen, "r1", ["zebra"], save_config=False)
     r1.cmd_raises("ip addr del 10.21.0.1/24 dev br100")
     start_router_daemons(tgen, "r1", ["zebra"])
+    config_loads_ok(r1)
     _, result = topotest.run_and_expect(
         partial(check, removed, False), None, count=60, wait=1
     )
@@ -900,7 +940,7 @@ def test_advertise_subnet_zebra_restart():
     assert "prefix {} gone".format(removed) in swept, swept
     assert "prefix {} gone".format(prefix) not in swept, swept
 
-    r1.vtysh_cmd(cmd.format(ASN["r1"], "no "))
+    _advertise_subnet(r1, False)
     _, result = topotest.run_and_expect(
         partial(check, prefix, False), None, count=30, wait=1
     )

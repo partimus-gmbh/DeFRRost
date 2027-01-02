@@ -247,13 +247,42 @@ static struct peer *peer_xfer_conn(struct peer *from_peer)
 				   peer, __func__, (long)remain.tv_sec);
 	}
 
-	peer->as = from_peer->as;
+	/*
+	 * The transfer writes into the configured peer only what the session
+	 * of from_peer taught: received or negotiated values, each written
+	 * and replaced whole. Configuration is never taken from from_peer: it
+	 * copied the configured peer at the accept (peer_xfer_config()), and
+	 * an edit of the configured peer since then must stay. So the
+	 * advertisement interval (v_routeadv, from routeadv or the sort), the
+	 * delay of the OPEN (v_delayopen, from delayopen), the send value of
+	 * a family's paths limit and every other configured field (flags,
+	 * af_flags, filters, timers as configured) stay as they are.
+	 *
+	 * Taught by the session:
+	 * - the neighbor's AS and, for auto, internal or external
+	 *   (peer_remote_as_learn());
+	 * - the negotiated hold time and keepalive (v_holdtime, v_keepalive,
+	 *   bgp_open_receive()), the received restart time (v_gr_restart),
+	 *   the capabilities (cap), the received role (remote_role), the
+	 *   identifier (remote_id), the agreed message size
+	 *   (max_packet_size), the received hostname, domain name and
+	 *   software version;
+	 * - per family: the status flags of the session (af_sflags), the
+	 *   capabilities (af_cap), the families advertised, received and
+	 *   negotiated (afc_adv, afc_recv, afc_nego), the received ORF prefix
+	 *   list (orf_plist), the received long-lived restart values (llgr)
+	 *   and the received value of the paths limit
+	 *   (addpath_paths_limit[][].receive).
+	 * The last events are swapped, the statistics moved
+	 * (peer_xfer_stats()).
+	 */
+	peer_remote_as_learn(peer, from_peer->as);
 	peer->v_holdtime = from_peer->v_holdtime;
 	peer->v_keepalive = from_peer->v_keepalive;
-	peer->v_routeadv = from_peer->v_routeadv;
-	peer->v_delayopen = from_peer->v_delayopen;
 	peer->v_gr_restart = from_peer->v_gr_restart;
 	peer->cap = from_peer->cap;
+	peer->sflags = (peer->sflags & ~PEER_STATUS_FROM_OPEN) |
+		       (from_peer->sflags & PEER_STATUS_FROM_OPEN);
 	peer->remote_role = from_peer->remote_role;
 	last_evt = peer->last_event;
 	last_maj_evt = peer->last_major_event;
@@ -304,8 +333,9 @@ static struct peer *peer_xfer_conn(struct peer *from_peer)
 		peer->afc_recv[afi][safi] = from_peer->afc_recv[afi][safi];
 		peer->orf_plist[afi][safi] = from_peer->orf_plist[afi][safi];
 		peer->llgr[afi][safi] = from_peer->llgr[afi][safi];
-		peer->addpath_paths_limit[afi][safi] =
-			from_peer->addpath_paths_limit[afi][safi];
+		/* the send value is configuration */
+		peer->addpath_paths_limit[afi][safi].receive =
+			from_peer->addpath_paths_limit[afi][safi].receive;
 	}
 
 	if (bgp_getsockname(keeper) < 0) {
@@ -704,6 +734,7 @@ const char *const peer_down_str[] = {
 	"Cease: out of resources",
 	"Cease: hard reset",
 	"Cease: subcode unknown",
+	"Derived address held by another neighbor",
 };
 
 static void bgp_graceful_restart_timer_off(struct peer_connection *connection)
@@ -1991,8 +2022,12 @@ static void bgp_gr_process_peer_up_include(struct bgp *bgp, struct peer *peer)
 		} else {
 			SET_FLAG(peer->af_sflags[afi][safi], PEER_STATUS_GR_WAIT_EOR);
 			gr_info = &(bgp->gr_info[afi][safi]);
+			/*
+			 * A family that ended its wait before it opened one
+			 * (no peer that negotiated it was up) opens it now.
+			 */
 			if (!event_is_scheduled(gr_info->t_select_deferral) &&
-			    !gr_info->select_defer_over)
+			    (!gr_info->select_defer_over || !gr_info->af_enabled))
 				bgp_start_deferral_timer(bgp, afi, safi, gr_info);
 		}
 	}
@@ -2087,10 +2122,7 @@ void bgp_fsm_change_status(struct peer_connection *connection,
 	if (status == Established) {
 		bgp->established_peers++;
 		/* Reset the retry timer if we already established */
-		if (peer->connect)
-			peer->v_connect = peer->connect;
-		else
-			peer->v_connect = bgp->default_connect_retry;
+		peer->v_connect = peer_cfg_connect_retry(peer);
 	} else if ((peer_established(connection)) && (status != Established))
 		bgp->established_peers--;
 
@@ -2103,12 +2135,12 @@ void bgp_fsm_change_status(struct peer_connection *connection,
 			   bgp_peer_get_connection_direction_string(connection));
 	}
 
-	/* Set to router ID to the value provided by RIB if there are no peers
-	 * in the established state and peer count did not change
+	/* The last established peer went: take the router ID zebra told
+	 * meanwhile, if it told one
 	 */
 	if ((peer_count != bgp->established_peers) &&
 	    (bgp->established_peers == 0))
-		bgp_router_id_zebra_bump(bgp->vrf_id, NULL);
+		bgp_router_id_zebra_pending_apply(bgp);
 
 	/* Transition into Clearing or Deleted must clear all routes,
 	 * and must do so before actually changing into Deleted.
@@ -2399,13 +2431,8 @@ enum bgp_fsm_state_progress bgp_stop(struct peer_connection *connection)
 	}
 
 	/* Reset keepalive and holdtime */
-	if (CHECK_FLAG(peer->flags, PEER_FLAG_TIMER)) {
-		peer->v_keepalive = peer->keepalive;
-		peer->v_holdtime = peer->holdtime;
-	} else {
-		peer->v_keepalive = bgp->default_keepalive;
-		peer->v_holdtime = bgp->default_holdtime;
-	}
+	peer->v_keepalive = peer_cfg_keepalive(peer);
+	peer->v_holdtime = peer_cfg_holdtime(peer);
 
 	/* Reset DelayOpenTime */
 	if (CHECK_FLAG(peer->flags, PEER_FLAG_TIMER_DELAYOPEN))
@@ -2666,11 +2693,11 @@ bgp_connect_fail(struct peer_connection *connection)
 	}
 
 	/*
-	 * If we are doing nht for a peer that ls v6 LL based
-	 * massage the event system to make things happy
+	 * No report of the link-local next hop here (bgp_nht_interface_events()):
+	 * after a failed attempt the peer waits for its connect timer, and the
+	 * report would restart it at once (bgp_fsm_nht_update()). The peer that
+	 * waits for its next hop has it from bgp_start().
 	 */
-	bgp_nht_interface_events(peer);
-
 	return bgp_stop(connection);
 }
 
@@ -2707,7 +2734,9 @@ static enum bgp_fsm_state_progress bgp_start(struct peer_connection *connection)
 			zlog_debug("%s [FSM] Unable to get neighbor's IP address, waiting... for %s",
 				   peer->host,
 				   bgp_peer_get_connection_direction_string(connection));
-		peer_set_last_reset(peer, PEER_DOWN_NBR_ADDR);
+		peer_set_last_reset(peer, CHECK_FLAG(peer->sflags, PEER_STATUS_ADDR_HELD)
+						  ? PEER_DOWN_NBR_ADDR_HELD
+						  : PEER_DOWN_NBR_ADDR);
 		return BGP_FSM_FAILURE;
 	}
 
@@ -2768,6 +2797,15 @@ static enum bgp_fsm_state_progress bgp_start(struct peer_connection *connection)
 					   bgp_peer_get_connection_direction_string(connection));
 			peer_set_last_reset(peer, PEER_DOWN_WAITING_NHT);
 			BGP_EVENT_ADD(connection, TCP_connection_open_failed);
+			/*
+			 * A next hop on a link-local address is known from the
+			 * interface, not from zebra: report it once the event
+			 * above has moved the peer to Active, where a valid
+			 * next hop starts it (bgp_fsm_nht_update()). Only
+			 * here: a report after a failed attempt restarted the
+			 * peer without a timer between the attempts.
+			 */
+			bgp_nht_interface_events(peer);
 			return BGP_FSM_SUCCESS;
 		}
 	}
@@ -3049,9 +3087,10 @@ bgp_establish(struct peer_connection *connection)
 	struct vrf *vrf = NULL;
 
 	other = peer->doppelganger;
-	hash_release(bgp->connectionhash, connection);
+	/* each only its own entry */
+	bgp_connection_hash_del(connection);
 	if (other && other->connection)
-		hash_release(bgp->connectionhash, other->connection);
+		bgp_connection_hash_del(other->connection);
 
 	peer = peer_xfer_conn(peer);
 	if (!peer) {
@@ -3063,9 +3102,9 @@ bgp_establish(struct peer_connection *connection)
 		 * connections are rejected, as that the peer is not found
 		 * when a lookup is done
 		 */
-		(void)hash_get(bgp->connectionhash, connection, hash_alloc_intern);
+		bgp_connection_hash_add(connection);
 		if (other && other->connection)
-			(void)hash_get(bgp->connectionhash, other->connection, hash_alloc_intern);
+			bgp_connection_hash_add(other->connection);
 		return BGP_FSM_FAILURE;
 	}
 
@@ -3194,7 +3233,7 @@ bgp_establish(struct peer_connection *connection)
 	 * the doppelgangers su and this peer's su are the same
 	 * so the hash_release is the same for either.
 	 */
-	(void)hash_get(bgp->connectionhash, connection, hash_alloc_intern);
+	bgp_connection_hash_add(connection);
 
 	/* Start BFD peer if not already running. */
 	if (peer->bfd_config)
@@ -3268,8 +3307,13 @@ void bgp_fsm_nht_update(struct peer_connection *connection, struct peer *peer,
 		}
 		break;
 	case Active:
-		/* Do not disturb a connection held by BFD strict mode. */
-		if (has_valid_nexthops && !CHECK_FLAG(peer->sflags, PEER_STATUS_BFD_STRICT_HOLD)) {
+		/*
+		 * Do not disturb a connection held by BFD strict mode. A passive
+		 * peer makes no attempt: Active is where it waits, without a
+		 * connect timer (bgp_timer_set()).
+		 */
+		if (has_valid_nexthops && !CHECK_FLAG(peer->sflags, PEER_STATUS_BFD_STRICT_HOLD) &&
+		    !CHECK_FLAG(peer->flags, PEER_FLAG_PASSIVE)) {
 			event_cancel(&connection->t_connect);
 			BGP_EVENT_ADD(connection, ConnectRetry_timer_expired);
 		}

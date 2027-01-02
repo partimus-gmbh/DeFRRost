@@ -162,7 +162,7 @@ int main(int argc, char **argv)
 	lib_cmd_init();
 	debug_init();
 	yang_module_embed(&test_embed);
-	nb_init(master, modules, array_size(modules), false, false);
+	nb_init(master, modules, array_size(modules), false);
 
 	run("an entry moves to the front", C("\"plain\":[\"a\",\"b\",\"c\"]"),
 	    C("\"plain\":[\"c\",\"a\",\"b\"]"));

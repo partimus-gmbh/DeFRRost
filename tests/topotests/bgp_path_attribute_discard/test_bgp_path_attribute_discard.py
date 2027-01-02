@@ -25,6 +25,7 @@ sys.path.append(os.path.join(CWD, "../"))
 from lib import topotest
 from lib.topogen import Topogen, get_topogen
 from lib.common_config import step
+from lib.mgmt_edit import edit_ok
 
 pytestmark = [pytest.mark.bgpd]
 
@@ -45,7 +46,7 @@ def setup_module(mod):
     tgen.start_topology()
 
     for router in tgen.routers().values():
-        router.load_frr_config()
+        router.load_frr_config(extra_daemons=[("bgpd", "--model")])
 
     tgen.start_router()
 
@@ -102,12 +103,24 @@ def test_bgp_path_attribute_discard():
     assert result is None, "Failed bgp convergence"
 
     step("Discard atomic-aggregate, and community attributes from peer1")
-    r1.vtysh_cmd(
-        """
-    configure terminal
-        router bgp
-            neighbor 10.0.0.254 path-attribute discard 6 8
-    """
+    edit_ok(
+        r1,
+        "merge",
+        "/frr-services:services",
+        {
+            "frr-services:services": {
+                "l3vpn": [
+                    {
+                        "name": "default",
+                        "frr-bgp:bgp": {
+                            "neighbor": [
+                                {"address": "10.0.0.254", "discard-attributes": [6, 8]}
+                            ]
+                        },
+                    }
+                ]
+            }
+        },
     )
 
     def _bgp_check_if_attributes_discarded():

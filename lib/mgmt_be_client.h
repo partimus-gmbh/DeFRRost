@@ -55,10 +55,48 @@ struct mgmt_be_client_txn_ctx {
  *
  */
 struct mgmt_be_client_cbs {
+	/*
+	 * connected true: a connection to mgmtd is open and SUBSCRIBE is
+	 * queued (queued only: it proves nothing about mgmtd).
+	 *
+	 * connected false: called once for each connection to mgmtd that was
+	 * open and closed, for any cause: EOF or read error, write error, a
+	 * close by this library after a protocol error, a failed SUBSCRIBE,
+	 * a close by mgmtd. It is not called for a connect attempt that found
+	 * no mgmtd, and not from mgmt_be_client_destroy(). It comes after the
+	 * library dropped the open txn and the notify filters of the
+	 * connection.
+	 *
+	 * The callback must not destroy the client or exit inside the call.
+	 * A daemon that ends schedules its end. If the daemon goes on, the
+	 * library reconnects as usual.
+	 */
 	void (*client_connect_notify)(struct mgmt_be_client *client, uintptr_t usr_data,
 				      bool connected);
 	/* the initial configuration is applied, see struct mgmt_msg_cfg_init_done */
 	void (*config_init_done)(struct mgmt_be_client *client, uintptr_t usr_data);
+	/*
+	 * Opt in: as long as this process has applied no configuration from
+	 * mgmtd, ask mgmtd for nothing but the full configuration until it is
+	 * applied (struct mgmt_msg_subscribe, fresh). A client that applied
+	 * something keeps the old order on a reconnect: its full configuration
+	 * is merged into what it holds and cannot carry a delete, so it must
+	 * not miss a commit.
+	 */
+	bool config_first;
+	/*
+	 * The subtrees of config_xpaths that are mgmtd's alone, the policy
+	 * roots (mgmt_be_policy_replace_roots()), are replaced instead: on
+	 * every connection the client asks for the full configuration first,
+	 * also when it holds some, and the first configuration of the
+	 * connection replaces what it holds there in one transaction. What
+	 * mgmtd deleted while the connection was down is deleted here, and a
+	 * configuration without any of them, which mgmtd sends as no
+	 * transaction at all, deletes them all in a transaction of the
+	 * client's own. The other config_xpaths are merged as before, and
+	 * whatever else running holds stays. A replacement that does not
+	 * complete is repeated on the next connection.
+	 */
 	const char *const *config_xpaths;
 	uint nconfig_xpaths;
 	const char *const *oper_xpaths;
@@ -67,6 +105,12 @@ struct mgmt_be_client_cbs {
 	uint nnotify_xpaths;
 	const char *const *rpc_xpaths;
 	uint nrpc_xpaths;
+	/*
+	 * Opt out: the client forwards none of the process's YANG
+	 * notifications to mgmtd, whose schema lacks the modules of a process
+	 * that is a backend only for the policy roots (lib/mgmt_be_policy.h).
+	 */
+	bool no_notifications;
 };
 
 /***************************************************************
@@ -134,6 +178,19 @@ extern void mgmt_be_client_lib_vty_init(void);
  * Destroy backend client and cleanup everything.
  */
 extern void mgmt_be_client_destroy(struct mgmt_be_client *client);
+
+/*
+ * The first configuration of this process is still on its way from mgmtd:
+ * the client of the process asked for it first (config_first) and has not
+ * got struct mgmt_msg_cfg_init_done yet. False for a process without a
+ * client, for a client that did not ask, and once it arrived (a fact of the
+ * process, never true again). *connected, when not NULL: a connection to
+ * mgmtd is open.
+ */
+extern bool mgmt_be_client_config_awaited(bool *connected);
+
+/* The first configuration arrived (mgmt_be_client_config_awaited()). */
+DECLARE_HOOK(mgmt_be_client_config_arrived, (), ());
 
 #ifdef __cplusplus
 }

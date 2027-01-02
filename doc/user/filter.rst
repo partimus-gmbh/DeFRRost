@@ -6,55 +6,46 @@ FRR provides many very flexible filtering features. Filtering is used
 for both input and output of the routing information. Once filtering is
 defined, it can be applied in any direction.
 
+Access lists and prefix lists are configuration data of the YANG module
+``frr-filter``: the lists ``access-list`` and ``prefix-list`` under
+``frr-filter:lib``, keyed by ``type`` (``ipv4``, ``ipv6`` and, for access
+lists, ``mac``) and ``name``. They are written as model data, in the YANG
+section of a configuration file (behind ``yang-config json``, see
+:ref:`md-cli-persistence`) or in the MD-CLI (see :ref:`md-cli`). No text
+command configures them. The show, clear and debug commands below remain.
+
 IP Access List
 ==============
 
-.. clicmd:: access-list NAME [seq (1-4294967295)] <permit|deny> <A.B.C.D/M [exact-match]|any>
+Each access list holds a list ``entry`` keyed by ``sequence``. An entry has an
+``action`` (``permit`` or ``deny``) and one value to match.
 
-   seq
-      seq `number` can be set either automatically or manually. In the
-      case that sequential numbers are set manually, the user may pick any
-      number less than 4294967295. In the case that sequential number are set
-      automatically, the sequential number will increase by a unit of five (5)
-      per list. If a list with no specified sequential number is created
-      after a list with a specified sequential number, the list will
-      automatically pick the next multiple of five (5) as the list number.
-      For example, if a list with number 2 already exists and a new list with
-      no specified number is created, the next list will be numbered 5. If
-      lists 2 and 7 already exist and a new list with no specified number is
-      created, the new list will be numbered 10.
+sequence
+   The sequence number may be any number from 1 to 4294967295.
 
-   Basic filtering is done by `access-list` as shown in the
-   following example.
+ipv4-prefix, ipv4-exact-match
+   Basic filtering matches a prefix (``ipv4-prefix``, or ``ipv6-prefix`` in an
+   IPv6 list), optionally with ``ipv4-exact-match`` (``ipv6-exact-match``).
 
-   .. code-block:: frr
-
-      access-list filter deny 10.0.0.0/9
-      access-list filter permit 10.0.0.0/8
-      access-list filter seq 13 permit 10.0.0.0/7
-
-.. clicmd:: access-list NAME [seq (1-4294967295)] <deny|permit> ip <A.B.C.D A.B.C.D|host A.B.C.D|any> <A.B.C.D A.B.C.D|host A.B.C.D|any>
-
-   The extended access-list syntax enables filtering on both source and destination
-   IP addresses (or source and group, if used for multicast boundaries). The
-   source address is first in order in the command.
+host, network, source-any, destination-host, destination-network, destination-any
+   The extended access-list style enables filtering on both source and
+   destination IP addresses (or source and group, if used for multicast
+   boundaries). The source is given by ``host``, ``network`` or
+   ``source-any``, the destination by ``destination-host``,
+   ``destination-network`` or ``destination-any`` (in an IPv6 list the same
+   leaves with the prefix ``ipv6-``).
 
    If providing a mask, note that the access-lists use wildcard masks (inverse
-   matching logic of subnet masks). If specifying ``host``, only the single address
-   given will be matched.
+   matching logic of subnet masks). If specifying a host, only the single
+   address given will be matched.
 
-   A basic example is as follows:
+any
+   Matches anything.
 
-   .. code-block:: frr
+.. note ::
 
-      access-list filter seq 5 permit ip host 10.0.20.2 232.1.1.0 0.0.0.128
-      access-list filter seq 10 deny ip 10.0.20.0 0.0.0.255 232.1.1.0 0.0.0.255
-      access-list filter seq 15 permit ip any any
-
-   .. note ::
-
-      If an access-list is specified but no match is found, the default verdict
-      is deny.
+   If an access-list is specified but no match is found, the default verdict
+   is deny.
 
 .. clicmd:: show <ip|ipv6> access-list [json]
 
@@ -72,71 +63,42 @@ IP Access List
 IP Prefix List
 ==============
 
-*ip prefix-list* provides the most powerful prefix based
-filtering mechanism. In addition to *access-list* functionality,
-*ip prefix-list* has prefix length range specification and
-sequential number specification. You can add or delete prefix based
-filters to arbitrary points of prefix-list using sequential number specification.
+Prefix lists provide the most powerful prefix based filtering mechanism. In
+addition to access list functionality, a prefix list has prefix length range
+specification and sequential number specification. You can add or delete
+prefix based filters to arbitrary points of a prefix list using the sequence
+number.
 
-If no ip prefix-list is specified, it acts as permit. If *ip prefix-list*
-is defined, and no match is found, default deny is applied.
+If no prefix list is specified, it acts as permit. If a prefix list is
+defined, and no match is found, default deny is applied.
 
-.. clicmd:: ip prefix-list NAME (permit|deny) PREFIX [le LEN] [ge LEN]
+Each prefix list holds a list ``entry`` keyed by ``sequence``. An entry has an
+``action`` (``permit`` or ``deny``) and either a prefix (``ipv4-prefix`` or
+``ipv6-prefix``) or ``any``.
 
-.. clicmd:: ip prefix-list NAME seq NUMBER (permit|deny) PREFIX [le LEN] [ge LEN]
+sequence
+   The sequence number may be any number from 1 to 4294967295.
 
-   You can create *ip prefix-list* using above commands.
+ipv4-prefix-length-lesser-or-equal
+   Specifies prefix length. The prefix list will be applied if the prefix
+   length is less than or equal to this prefix length
+   (``ipv6-prefix-length-lesser-or-equal`` in an IPv6 list).
 
-   seq
-      seq `number` can be set either automatically or manually. In the
-      case that sequential numbers are set manually, the user may pick any
-      number less than 4294967295. In the case that sequential number are set
-      automatically, the sequential number will increase by a unit of five (5)
-      per list. If a list with no specified sequential number is created
-      after a list with a specified sequential number, the list will
-      automatically pick the next multiple of five (5) as the list number.
-      For example, if a list with number 2 already exists and a new list with
-      no specified number is created, the next list will be numbered 5. If
-      lists 2 and 7 already exist and a new list with no specified number is
-      created, the new list will be numbered 10.
+ipv4-prefix-length-greater-or-equal
+   Specifies prefix length. The prefix list will be applied if the prefix
+   length is greater than or equal to this prefix length
+   (``ipv6-prefix-length-greater-or-equal`` in an IPv6 list).
 
-   le
-      Specifies prefix length. The prefix list will be applied if the prefix
-      length is less than or equal to the le prefix length.
+The lesser-or-equal and greater-or-equal lengths can be used together.
 
-   ge
-      Specifies prefix length. The prefix list will be applied if the prefix
-      length is greater than or equal to the ge prefix length.
+Matching of IP Prefix is performed from the smaller sequential number to the
+larger. The matching will stop once any rule has been applied.
 
+If neither length is given, the prefix length must match exactly the length
+specified in the prefix list.
 
-   Less than or equal to prefix numbers and greater than or equal to
-   prefix numbers can be used together. The order of the le and ge
-   commands does not matter.
-
-   If a prefix list with a different sequential number but with the exact
-   same rules as a previous list is created, an error will result.
-   However, in the case that the sequential number and the rules are
-   exactly similar, no error will result.
-
-   If a list with the same sequential number as a previous list is created,
-   the new list will overwrite the old list.
-
-   Matching of IP Prefix is performed from the smaller sequential number to the
-   larger. The matching will stop once any rule has been applied.
-
-   In the case of no le or ge command, the prefix length must match exactly the
-   length specified in the prefix list.
-
-
-.. _ip-prefix-list-description:
-
-ip prefix-list description
---------------------------
-
-.. clicmd:: ip prefix-list NAME description DESC
-
-   Descriptions may be added to prefix lists. This command adds a
-   description to the prefix list.
+remark
+   Descriptions may be added to prefix lists with the list's ``remark`` leaf.
 
 
 .. _showing-ip-prefix-list:

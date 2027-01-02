@@ -70,3 +70,24 @@ TestMpAttr.okfail(
 TestMpAttr.okfail(
     "PREFIX-SID-SRv6-L3-Service-repeated-sid-info: PREFIX-SID accepts repeated SRv6 SID Information Sub-TLVs"
 )
+TestMpAttr.okfail(
+    "BGP-LS-v6-nhlen0: BGP-LS MP Reach on an IPv6 session, locally originated"
+)
+TestMpAttr.okfail(
+    "BGP-LS-v6-nhlen4: BGP-LS MP Reach on an IPv6 session, learned over IPv4"
+)
+TestMpAttr.okfail(
+    "BGP-LS-v6-nhlen16: BGP-LS MP Reach on an IPv6 session, global next hop"
+)
+TestMpAttr.okfail(
+    "BGP-LS-v6-nhlen32: BGP-LS MP Reach on an IPv6 session, global and link-local next hop"
+)
+TestMpAttr.okfail(
+    "BGP-LS-v4-nhlen0: BGP-LS MP Reach on an IPv4 session, locally originated"
+)
+TestMpAttr.okfail(
+    "BGP-LS-v4-nhlen16: BGP-LS MP Reach on an IPv4 session, learned over IPv6"
+)
+TestMpAttr.okfail(
+    "BGP-LS-v4-nhlen32: BGP-LS MP Reach on an IPv4 session, learned with a link-local"
+)

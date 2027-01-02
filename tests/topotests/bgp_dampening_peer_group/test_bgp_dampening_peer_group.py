@@ -23,6 +23,7 @@ sys.path.append(os.path.join(CWD, "../"))
 # pylint: disable=C0413
 from lib import topotest
 from lib.topogen import Topogen, get_topogen
+from lib.mgmt_edit import edit_ok
 
 
 def setup_module(mod):
@@ -33,7 +34,10 @@ def setup_module(mod):
     router_list = tgen.routers()
 
     for _, (rname, router) in enumerate(router_list.items(), 1):
-        router.load_frr_config(os.path.join(CWD, "{}/frr.conf".format(rname)))
+        router.load_frr_config(
+            os.path.join(CWD, "{}/frr.conf".format(rname)),
+            extra_daemons=[("bgpd", "--model")],
+        )
 
     tgen.start_router()
 
@@ -77,13 +81,10 @@ def test_bgp_dampening_peer_group():
     assert result is None, "Can't converge"
 
     # Withdraw 10.10.10.10/32, and check if it's flagged as history.
-    r2.vtysh_cmd(
-        """
-    configure terminal
-     router bgp
-      address-family ipv4 unicast
-       no redistribute connected
-    """
+    edit_ok(
+        r2,
+        "delete",
+        "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/address-family",
     )
 
     def _check_bgp_dampening_history():
@@ -112,13 +113,26 @@ def test_bgp_dampening_peer_group():
     ), "10.10.10.10/32 is not flagged as history entry (peer-group dampening not working)"
 
     # Reannounce 10.10.10.10/32, and check if it's flagged as dampened.
-    r2.vtysh_cmd(
-        """
-    configure terminal
-     router bgp
-      address-family ipv4 unicast
-       redistribute connected
-    """
+    edit_ok(
+        r2,
+        "merge",
+        "/frr-services:services",
+        {
+            "frr-services:services": {
+                "l3vpn": [
+                    {
+                        "name": "default",
+                        "frr-bgp:bgp": {
+                            "address-family": {
+                                "ipv4-unicast": {
+                                    "redistribute": [{"protocol": "connected"}]
+                                }
+                            }
+                        },
+                    }
+                ]
+            }
+        },
     )
 
     def _check_bgp_dampening_dampened():

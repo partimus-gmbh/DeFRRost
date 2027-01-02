@@ -251,6 +251,7 @@ extern void ospf6_interface_disable(struct ospf6_interface *oi);
 
 extern void ospf6_interface_state_update(struct interface *ifp);
 extern void ospf6_interface_connected_route_update(struct interface *ifp);
+extern void ospf6_interface_advertise_update(struct ospf6_interface *oi);
 extern struct in6_addr *
 ospf6_interface_get_global_address(struct interface *ifp);
 

@@ -37,6 +37,7 @@ sys.path.append(os.path.join(CWD, "../"))
 from lib import topotest
 from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib.common_config import step
+from lib.mgmt_edit import edit_ok
 
 pytestmark = [pytest.mark.bgpd]
 
@@ -56,12 +57,12 @@ def setup_module(mod):
 
     r1 = tgen.gears["r1"]
     r1.load_config(TopoRouter.RD_ZEBRA, os.path.join(CWD, "r1/zebra.conf"))
-    r1.load_config(TopoRouter.RD_BGP, os.path.join(CWD, "r1/bgpd.conf"))
+    r1.load_config(TopoRouter.RD_BGP, os.path.join(CWD, "r1/bgpd.conf"), "--model")
     r1.start()
 
     r2 = tgen.gears["r2"]
     r2.load_config(TopoRouter.RD_ZEBRA, os.path.join(CWD, "r2/zebra.conf"))
-    r2.load_config(TopoRouter.RD_BGP, os.path.join(CWD, "r2/bgpd.conf"))
+    r2.load_config(TopoRouter.RD_BGP, os.path.join(CWD, "r2/bgpd.conf"), "--model")
     r2.start()
 
 
@@ -116,12 +117,27 @@ def test_bgp_path_attribute_treat_as_withdraw():
     assert result is None, "Failed bgp convergence"
 
     step("Withdraw prefixes with atomic-aggregate or aggregator attributes from r1")
-    r2.vtysh_cmd(
-        """
-    configure terminal
-        router bgp
-            neighbor 10.0.0.1 path-attribute treat-as-withdraw 6 7
-    """
+    edit_ok(
+        r2,
+        "merge",
+        "/frr-services:services",
+        {
+            "frr-services:services": {
+                "l3vpn": [
+                    {
+                        "name": "default",
+                        "frr-bgp:bgp": {
+                            "neighbor": [
+                                {
+                                    "address": "10.0.0.1",
+                                    "treat-as-withdraw-attributes": [6, 7],
+                                }
+                            ]
+                        },
+                    }
+                ]
+            }
+        },
     )
 
     def _bgp_check_if_route_withdrawn():

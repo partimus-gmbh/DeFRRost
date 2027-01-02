@@ -472,6 +472,17 @@ General utility formats
    If a length is specified (``%*pSQ`` or ``%.*pSQ``), null bytes in the input
    string do not end the string and are just printed as ``\x00``.
 
+.. frrfmt:: %pSJ (char *)
+
+   ([S]tring as [J]SON.)  The string as a JSON string, with its ``""``
+   quotation marks: ``"`` and ``\`` are escaped, control characters are
+   written as ``\n``, ``\r``, ``\t`` or ``\u00XX``, all other bytes as
+   they are.  ``NULL`` is printed as ``null``.  For JSON that is written
+   by hand, a name in it as a key or a value.
+
+   If a length is specified (``%*pSJ`` or ``%.*pSJ``), null bytes in the
+   input string do not end the string and are written as ``\u0000``.
+
 .. frrfmt:: %pSE (char *)
 
    ([S]tring [E]scape.)  Like ``%s``, but escape special characters.

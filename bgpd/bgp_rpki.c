@@ -36,6 +36,7 @@
 #include "bgpd/bgp_aspath.h"
 #include "bgpd/bgp_route.h"
 #include "bgpd/bgp_rpki.h"
+#include "bgpd/bgp_rpki_cfg.h"
 #include "bgpd/bgp_debug.h"
 #include "northbound_cli.h"
 
@@ -61,11 +62,6 @@ DEFINE_MTYPE_STATIC(BGPD, BGP_RPKI_REVALIDATE, "BGP RPKI Revalidation");
 DEFINE_MTYPE_STATIC(BGPD, BGP_RPKI_ASPA, "BGP RPKI ASPA record");
 #endif
 
-#define STR_SEPARATOR 10
-
-#define POLLING_PERIOD_DEFAULT 3600
-#define EXPIRE_INTERVAL_DEFAULT 7200
-#define RETRY_INTERVAL_DEFAULT 600
 #define BGP_RPKI_CACHE_SERVER_SYNC_RETRY_TIMEOUT 3
 
 #define RPKI_DEBUG(...)                                                        \
@@ -180,21 +176,17 @@ struct rpki_vrf {
 	pthread_mutex_t aspa_queue_mtx;
 	struct rpki_aspa_msgq_head aspa_queue;
 	bool aspa_shadow_incomplete;
-	struct event *t_aspa_revalidate;
 	struct rpki_aspa_table_head aspa_table;
 #endif
 	char *vrfname;
 	struct event *t_rpki_sync;
-
-	QOBJ_FIELDS;
+	struct event *t_revalidate_all;
 };
 
 static pthread_key_t rpki_pthread;
 
 static struct rpki_vrf *find_rpki_vrf(const char *vrfname);
 static int bgp_rpki_vrf_update(struct vrf *vrf, bool enabled);
-static int bgp_rpki_write_vrf(struct vty *vty, struct vrf *vrf);
-static int bgp_rpki_hook_write_vrf(struct vty *vty, struct vrf *vrf);
 static int bgp_rpki_write_debug(struct vty *vty, bool running);
 static int start(struct rpki_vrf *rpki_vrf);
 static void stop(struct rpki_vrf *rpki_vrf);
@@ -203,8 +195,6 @@ static struct rtr_mgr_group *get_connected_group(struct rpki_vrf *rpki_vrf);
 static void print_prefix_table(struct vty *vty, struct rpki_vrf *rpki_vrf,
 			       json_object *json, bool count_only);
 static void install_cli_commands(void);
-static int config_write(struct vty *vty);
-static int config_on_exit(struct vty *vty);
 static void free_cache(struct cache *cache);
 static struct rtr_mgr_group *get_groups(struct list *cache_list);
 #if defined(FOUND_SSH)
@@ -215,9 +205,7 @@ static int add_ssh_cache(struct rpki_vrf *rpki_vrf, const char *host,
 			 const uint8_t preference, const char *bindaddr);
 #endif
 static struct rtr_socket *create_rtr_socket(struct rtr_tr_socket *tr_socket);
-static struct cache *find_cache(const uint8_t preference,
-				struct list *cache_list);
-static void rpki_delete_all_cache_nodes(struct rpki_vrf *rpki_vrf);
+static struct cache *find_cache(const uint8_t preference, struct list *cache_list);
 static int add_tcp_cache(struct rpki_vrf *rpki_vrf, const char *host,
 			 const char *port, const uint8_t preference,
 			 const char *bindaddr);
@@ -240,28 +228,7 @@ static int rpki_aspa_path_status(struct peer *peer, struct attr *attr, int direc
 
 static bool rpki_debug_conf, rpki_debug_term;
 
-DECLARE_QOBJ_TYPE(rpki_vrf);
-DEFINE_QOBJ_TYPE(rpki_vrf);
-
 struct list *rpki_vrf_list;
-
-static struct cmd_node rpki_node = {
-	.name = "rpki",
-	.node = RPKI_NODE,
-	.parent_node = CONFIG_NODE,
-	.prompt = "%s(config-rpki)# ",
-	.config_write = config_write,
-	.node_exit = config_on_exit,
-};
-
-static struct cmd_node rpki_vrf_node = {
-	.name = "rpki",
-	.node = RPKI_VRF_NODE,
-	.parent_node = VRF_NODE,
-	.prompt = "%s(config-vrf-rpki)# ",
-	.config_write = NULL,
-	.node_exit = config_on_exit,
-};
 
 static const struct route_map_rule_cmd route_match_rpki_cmd = {
 	"rpki", route_match, route_match_compile, route_match_free};
@@ -525,21 +492,6 @@ static struct cache *find_cache(const uint8_t preference,
 	return NULL;
 }
 
-static void rpki_delete_all_cache_nodes(struct rpki_vrf *rpki_vrf)
-{
-	struct listnode *cache_node, *cache_next;
-	struct cache *cache;
-
-	for (ALL_LIST_ELEMENTS(rpki_vrf->cache_list, cache_node, cache_next,
-			       cache)) {
-		if (is_running(rpki_vrf))
-			rtr_mgr_remove_group(rpki_vrf->rtr_config,
-					     cache->preference);
-		listnode_delete(rpki_vrf->cache_list, cache);
-		free_cache(cache);
-	}
-}
-
 static void print_record(const struct rtr_pfx_record *record, struct vty *vty, json_object *json,
 			 enum asnotation_mode asnotation)
 {
@@ -693,20 +645,12 @@ struct rpki_revalidate_prefix {
 static void rpki_revalidate_prefix(struct event *event)
 {
 	struct rpki_revalidate_prefix *rrp = EVENT_ARG(event);
-	struct bgp_dest *match, *node;
+	struct bgp_dest *node;
 
-	match = bgp_table_subtree_lookup(rrp->bgp->rib[rrp->afi][rrp->safi],
-					 &rrp->prefix);
-
-	node = match;
-
-	while (node) {
-		if (bgp_dest_has_bgp_path_info_data(node)) {
+	for (node = bgp_table_subtree_first(rrp->bgp->rib[rrp->afi][rrp->safi], &rrp->prefix);
+	     node; node = bgp_table_subtree_next(node, &rrp->prefix))
+		if (bgp_dest_has_bgp_path_info_data(node))
 			revalidate_bgp_node(rrp->bgp, node, rrp->afi, rrp->safi);
-		}
-
-		node = bgp_route_next_until(node, match);
-	}
 
 	XFREE(MTYPE_BGP_RPKI_REVALIDATE, rrp);
 }
@@ -740,6 +684,98 @@ static void revalidate_single_prefix(struct vrf *vrf, struct prefix prefix, afi_
 					0, &bgp->t_revalidate[afi][safi]);
 		}
 	}
+}
+
+/*
+ * Locally originated routes (e.g., 'network' statement) have no adj_in
+ * entry, so re-running the inbound policy does not cover them.  Force
+ * re-advertisement so the outbound route-map re-evaluates the RPKI state.
+ * If we have something like:
+ * route-map out deny 10
+ *   match rpki invalid
+ * route-map out permit 20
+ * Then a locally originated route that becomes RPKI invalid needs to be
+ * re-evaluated against the route-map, and if we don't force
+ * re-advertisement, it won't be.
+ */
+static void revalidate_local_routes(struct bgp *bgp, struct bgp_dest *bgp_dest, afi_t afi,
+				    safi_t safi)
+{
+	struct bgp_path_info *bpi;
+
+	for (bpi = bgp_dest_get_bgp_path_info(bgp_dest); bpi; bpi = bpi->next) {
+		if (bpi->peer == bgp->peer_self && bpi->type == ZEBRA_ROUTE_BGP &&
+		    (bpi->sub_type == BGP_ROUTE_STATIC || bpi->sub_type == BGP_ROUTE_AGGREGATE)) {
+			bgp_path_info_set_flag(bgp_dest, bpi, BGP_PATH_ATTR_CHANGED);
+			bgp_process(bgp, bgp_dest, bpi, afi, safi);
+			break;
+		}
+	}
+}
+
+/*
+ * Re-run the inbound policy of every stored route of the VRF and the
+ * outbound policy of its locally originated routes.  This is needed each
+ * time the validators may answer differently for routes whose prefix saw no
+ * update: a changed ASPA table, and both edges of is_synchronized(), since
+ * the validators answer "not being used" while RPKI is stopped or the cache
+ * is not synced yet.
+ */
+static void rpki_revalidate_vrf(struct rpki_vrf *rpki_vrf)
+{
+	struct listnode *node, *pnode;
+	struct vrf *vrf = NULL;
+	struct peer *peer;
+	struct bgp *bgp;
+	afi_t afi;
+	safi_t safi;
+
+	if (rpki_vrf->vrfname) {
+		vrf = vrf_lookup_by_name(rpki_vrf->vrfname);
+		if (!vrf)
+			return;
+	}
+
+	for (ALL_LIST_ELEMENTS_RO(bm->bgp, node, bgp)) {
+		if (!vrf && bgp->vrf_id != VRF_DEFAULT)
+			continue;
+		if (vrf && bgp->vrf_id != vrf->vrf_id)
+			continue;
+
+		for (ALL_LIST_ELEMENTS_RO(bgp->peer, pnode, peer))
+			FOREACH_AFI_SAFI (afi, safi)
+				bgp_soft_reconfig_in(peer, afi, safi);
+
+		FOREACH_AFI_SAFI (afi, safi) {
+			struct bgp_table *table = bgp->rib[afi][safi];
+			struct bgp_dest *dest;
+
+			/* Tables of these SAFIs hold tables, not paths. */
+			if (!table || safi == SAFI_MPLS_VPN || safi == SAFI_ENCAP ||
+			    safi == SAFI_EVPN)
+				continue;
+
+			for (dest = bgp_table_top(table); dest; dest = bgp_route_next(dest))
+				revalidate_local_routes(bgp, dest, afi, safi);
+		}
+	}
+
+	RPKI_DEBUG("Revalidated all routes (%s)",
+		   rpki_vrf->vrfname ? rpki_vrf->vrfname : VRF_DEFAULT_NAME);
+}
+
+static void rpki_revalidate_all(struct event *event)
+{
+	rpki_revalidate_vrf(EVENT_ARG(event));
+}
+
+static void rpki_schedule_revalidate_all(struct rpki_vrf *rpki_vrf, long msec)
+{
+	if (bm->terminating)
+		return;
+
+	event_add_timer_msec(bm->master, rpki_revalidate_all, rpki_vrf, msec,
+			     &rpki_vrf->t_revalidate_all);
 }
 
 static void bgpd_sync_callback(struct event *event)
@@ -801,7 +837,6 @@ static void bgpd_sync_callback(struct event *event)
 static void revalidate_bgp_node(struct bgp *bgp, struct bgp_dest *bgp_dest, afi_t afi, safi_t safi)
 {
 	struct bgp_adj_in *ain;
-	struct bgp_path_info *bpi;
 	mpls_label_t *label;
 	uint8_t num_labels;
 
@@ -816,25 +851,7 @@ static void revalidate_bgp_node(struct bgp *bgp, struct bgp_dest *bgp_dest, afi_
 				 label, num_labels, 1, NULL, NULL);
 	}
 
-	/* Locally originated routes (e.g., 'network' statement) have no adj_in
-	 * entry, so bgp_update() above won't cover them.  Force re-advertisement
-	 * so the outbound route-map re-evaluates the updated RPKI state.
-	 * If we have something like:
-	 * route-map out deny 10
-	 *   match rpki invalid
-	 * route-map out permit 20
-	 * Then a locally originated route that becomes RPKI invalid needs to be
-	 * re-evaluated against the route-map, and if we don't force
-	 * re-advertisement, it won't be.
-	 */
-	for (bpi = bgp_dest_get_bgp_path_info(bgp_dest); bpi; bpi = bpi->next) {
-		if (bpi->peer == bgp->peer_self && bpi->type == ZEBRA_ROUTE_BGP &&
-		    (bpi->sub_type == BGP_ROUTE_STATIC || bpi->sub_type == BGP_ROUTE_AGGREGATE)) {
-			bgp_path_info_set_flag(bgp_dest, bpi, BGP_PATH_ATTR_CHANGED);
-			bgp_process(bgp, bgp_dest, bpi, afi, safi);
-			break;
-		}
-	}
+	revalidate_local_routes(bgp, bgp_dest, afi, safi);
 }
 
 static void rpki_update_cb_sync_rtr(struct rtr_pfx_table *p __attribute__((unused)),
@@ -963,38 +980,6 @@ static void rpki_aspa_queue_flush(struct rpki_vrf *rpki_vrf)
 	}
 }
 
-static void rpki_aspa_revalidate_all(struct event *event)
-{
-	struct rpki_vrf *rpki_vrf = EVENT_ARG(event);
-	struct listnode *node, *pnode;
-	struct vrf *vrf = NULL;
-	struct peer *peer;
-	struct bgp *bgp;
-
-	if (rpki_vrf->vrfname) {
-		vrf = vrf_lookup_by_name(rpki_vrf->vrfname);
-		if (!vrf)
-			return;
-	}
-
-	for (ALL_LIST_ELEMENTS_RO(bm->bgp, node, bgp)) {
-		if (!vrf && bgp->vrf_id != VRF_DEFAULT)
-			continue;
-		if (vrf && bgp->vrf_id != vrf->vrf_id)
-			continue;
-
-		for (ALL_LIST_ELEMENTS_RO(bgp->peer, pnode, peer)) {
-			afi_t afi;
-			safi_t safi;
-
-			FOREACH_AFI_SAFI (afi, safi)
-				bgp_soft_reconfig_in(peer, afi, safi);
-		}
-	}
-
-	RPKI_DEBUG("ASPA table changed, scheduled revalidation");
-}
-
 static int rpki_aspa_cmp(const struct rpki_aspa_record *a, const struct rpki_aspa_record *b)
 {
 	return numcmp(a->customer_asn, b->customer_asn);
@@ -1070,8 +1055,7 @@ static void bgpd_aspa_sync_callback(struct event *event)
 
 	rpki_aspa_msgq_fini(&queue);
 
-	event_add_timer_msec(bm->master, rpki_aspa_revalidate_all, rpki_vrf, 500,
-			     &rpki_vrf->t_aspa_revalidate);
+	rpki_schedule_revalidate_all(rpki_vrf, 500);
 }
 #endif
 
@@ -1097,7 +1081,6 @@ static void rpki_init_sync_socket(struct rpki_vrf *rpki_vrf)
 		msg = "could not set rpki_sync_socket_bgpd to non blocking";
 		goto err;
 	}
-
 
 	event_add_read(bm->master, bgpd_sync_callback, rpki_vrf,
 		       rpki_vrf->rpki_sync_socket_bgpd, NULL);
@@ -1144,9 +1127,9 @@ static struct rpki_vrf *bgp_rpki_allocate(const char *vrfname)
 
 	rpki_vrf->cache_list = list_new();
 	rpki_vrf->cache_list->del = (void (*)(void *)) & free_cache;
-	rpki_vrf->polling_period = POLLING_PERIOD_DEFAULT;
-	rpki_vrf->expire_interval = EXPIRE_INTERVAL_DEFAULT;
-	rpki_vrf->retry_interval = RETRY_INTERVAL_DEFAULT;
+	rpki_vrf->polling_period = RPKI_POLLING_PERIOD_DEFAULT;
+	rpki_vrf->expire_interval = RPKI_EXPIRE_INTERVAL_DEFAULT;
+	rpki_vrf->retry_interval = RPKI_RETRY_INTERVAL_DEFAULT;
 #ifdef FOUND_ASPA
 	rpki_aspa_table_init(&rpki_vrf->aspa_table);
 	rpki_aspa_msgq_init(&rpki_vrf->aspa_queue);
@@ -1155,7 +1138,6 @@ static struct rpki_vrf *bgp_rpki_allocate(const char *vrfname)
 
 	if (vrfname && !strmatch(vrfname, VRF_DEFAULT_NAME))
 		rpki_vrf->vrfname = XSTRDUP(MTYPE_BGP_RPKI_CACHE, vrfname);
-	QOBJ_REG(rpki_vrf, rpki_vrf);
 	listnode_add(rpki_vrf_list, rpki_vrf);
 
 	return rpki_vrf;
@@ -1173,33 +1155,49 @@ static int bgp_rpki_init(struct event_loop *master)
 	return 0;
 }
 
+/* Stop the connection of rpki_vrf and free it with its caches, sockets and events. */
+static void bgp_rpki_free(struct rpki_vrf *rpki_vrf)
+{
+	stop(rpki_vrf);
+	/*
+	 * The re-evaluation queued (by stop(): the routes lose the verdicts
+	 * of the caches) runs now, while rpki_vrf still names its VRF: no
+	 * event may hold rpki_vrf once it is freed. At shutdown it is dropped.
+	 */
+	if (event_is_scheduled(rpki_vrf->t_revalidate_all)) {
+		event_cancel(&rpki_vrf->t_revalidate_all);
+		if (!bm->terminating)
+			rpki_revalidate_vrf(rpki_vrf);
+	}
+	/* the reads of the sync sockets are not kept in rpki_vrf, they take it as argument */
+	event_cancel_event(bm->master, rpki_vrf);
+	list_delete(&rpki_vrf->cache_list);
+
+	close(rpki_vrf->rpki_sync_socket_rtr);
+	close(rpki_vrf->rpki_sync_socket_bgpd);
+#ifdef FOUND_ASPA
+	rpki_aspa_queue_flush(rpki_vrf);
+	close(rpki_vrf->rpki_aspa_sync_socket_rtr);
+	close(rpki_vrf->rpki_aspa_sync_socket_bgpd);
+	rpki_aspa_msgq_fini(&rpki_vrf->aspa_queue);
+	pthread_mutex_destroy(&rpki_vrf->aspa_queue_mtx);
+	rpki_aspa_table_flush(rpki_vrf);
+	rpki_aspa_table_fini(&rpki_vrf->aspa_table);
+#endif
+
+	listnode_delete(rpki_vrf_list, rpki_vrf);
+	if (rpki_vrf->vrfname)
+		XFREE(MTYPE_BGP_RPKI_CACHE, rpki_vrf->vrfname);
+	XFREE(MTYPE_BGP_RPKI_CACHE, rpki_vrf);
+}
+
 static int bgp_rpki_fini(void)
 {
 	struct listnode *node, *nnode;
 	struct rpki_vrf *rpki_vrf;
 
-	for (ALL_LIST_ELEMENTS(rpki_vrf_list, node, nnode, rpki_vrf)) {
-		stop(rpki_vrf);
-		list_delete(&rpki_vrf->cache_list);
-
-		close(rpki_vrf->rpki_sync_socket_rtr);
-		close(rpki_vrf->rpki_sync_socket_bgpd);
-#ifdef FOUND_ASPA
-		rpki_aspa_queue_flush(rpki_vrf);
-		close(rpki_vrf->rpki_aspa_sync_socket_rtr);
-		close(rpki_vrf->rpki_aspa_sync_socket_bgpd);
-		rpki_aspa_msgq_fini(&rpki_vrf->aspa_queue);
-		pthread_mutex_destroy(&rpki_vrf->aspa_queue_mtx);
-		rpki_aspa_table_flush(rpki_vrf);
-		rpki_aspa_table_fini(&rpki_vrf->aspa_table);
-#endif
-
-		listnode_delete(rpki_vrf_list, rpki_vrf);
-		QOBJ_UNREG(rpki_vrf);
-		if (rpki_vrf->vrfname)
-			XFREE(MTYPE_BGP_RPKI_CACHE, rpki_vrf->vrfname);
-		XFREE(MTYPE_BGP_RPKI_CACHE, rpki_vrf);
-	}
+	for (ALL_LIST_ELEMENTS(rpki_vrf_list, node, nnode, rpki_vrf))
+		bgp_rpki_free(rpki_vrf);
 
 	list_delete(&rpki_vrf_list);
 
@@ -1221,7 +1219,7 @@ static int bgp_rpki_module_init(void)
 	hook_register(frr_early_fini, bgp_rpki_fini);
 	hook_register(bgp_hook_config_write_debug, &bgp_rpki_write_debug);
 	hook_register(bgp_hook_vrf_update, &bgp_rpki_vrf_update);
-	hook_register(bgp_hook_config_write_vrf, &bgp_rpki_hook_write_vrf);
+	rpki_model_init();
 
 	return 0;
 }
@@ -1241,6 +1239,7 @@ static void sync_expired(struct event *event)
 	RPKI_DEBUG("rtr_mgr sync is done.");
 
 	rpki_vrf->rtr_is_synced = true;
+	rpki_schedule_revalidate_all(rpki_vrf, 0);
 }
 
 static int rpki_rtr_mgr_init(struct rpki_vrf *rpki_vrf, struct rtr_mgr_group *groups,
@@ -1325,15 +1324,13 @@ static int start(struct rpki_vrf *rpki_vrf)
 
 static void stop(struct rpki_vrf *rpki_vrf)
 {
+	bool was_synced = is_synchronized(rpki_vrf);
 	struct listnode *cache_node;
 	struct cache *cache;
 
 	rpki_vrf->rtr_is_stopping = true;
 	if (is_running(rpki_vrf)) {
 		event_cancel(&rpki_vrf->t_rpki_sync);
-#ifdef FOUND_ASPA
-		event_cancel(&rpki_vrf->t_aspa_revalidate);
-#endif
 
 		for (ALL_LIST_ELEMENTS_RO(rpki_vrf->cache_list, cache_node, cache))
 			frr_pthread_non_controlled_shutdown(cache->rtr_socket->thread_id);
@@ -1345,6 +1342,8 @@ static void stop(struct rpki_vrf *rpki_vrf)
 		rpki_aspa_table_flush(rpki_vrf);
 #endif
 		rpki_vrf->rtr_is_running = false;
+		if (was_synced)
+			rpki_schedule_revalidate_all(rpki_vrf, 0);
 	}
 }
 
@@ -1802,10 +1801,10 @@ static int rpki_create_socket(void *_cache)
 	struct cache *cache = (struct cache *)_cache;
 	struct rpki_vrf *rpki_vrf;
 	struct rtr_tr_tcp_config *tcp_config;
-	struct addrinfo *res = NULL;
-	struct addrinfo hints = {};
+	struct addrinfo *res = NULL, *source = NULL;
+	struct addrinfo hints = {}, source_hints = {};
 	socklen_t optlen;
-	char *host, *port;
+	char *host, *port, *bindaddr = NULL;
 	struct vrf *vrf;
 	int cancel_state = 0;
 	int socket;
@@ -1867,6 +1866,7 @@ static int rpki_create_socket(void *_cache)
 		tcp_config = cache->tr_config.tcp_config;
 		host = tcp_config->host;
 		port = tcp_config->port;
+		bindaddr = tcp_config->bindaddr;
 	}
 #if defined(FOUND_SSH)
 	else if (cache->type == SSH) {
@@ -1874,6 +1874,7 @@ static int rpki_create_socket(void *_cache)
 		host = ssh_config->host;
 		snprintf(s_port, sizeof(s_port), "%u", ssh_config->port);
 		port = s_port;
+		bindaddr = ssh_config->bindaddr;
 
 		hints.ai_flags |= AI_NUMERICHOST;
 		hints.ai_protocol = IPPROTO_TCP;
@@ -1884,10 +1885,31 @@ static int rpki_create_socket(void *_cache)
 	else
 		return -1;
 
+	/*
+	 * The source address of the cache: rtrlib binds it only on sockets
+	 * it opens itself, this function opens them all. The host is resolved
+	 * in the family of the source, so a name with addresses of both
+	 * families connects to one the source can reach.
+	 */
+	if (bindaddr) {
+		source_hints.ai_family = AF_UNSPEC;
+		source_hints.ai_socktype = SOCK_STREAM;
+		source_hints.ai_flags = AI_NUMERICHOST | AI_PASSIVE;
+		ret = getaddrinfo(bindaddr, NULL, &source_hints, &source);
+		if (ret != 0) {
+			flog_err_sys(EC_LIB_SOCKET, "RPKI: cache %s: source %s: %s", host,
+				     bindaddr, gai_strerror(ret));
+			return -1;
+		}
+		hints.ai_family = source->ai_family;
+	}
+
 	ret = getaddrinfo(host, port, &hints, &res);
 	if (ret != 0) {
 		flog_err_sys(EC_LIB_SOCKET, "getaddrinfo: %s",
 			     gai_strerror(ret));
+		if (source)
+			freeaddrinfo(source);
 		return -1;
 	}
 
@@ -1896,8 +1918,24 @@ static int rpki_create_socket(void *_cache)
 				    res->ai_protocol, vrf->vrf_id, NULL);
 	}
 	if (socket < 0) {
+		if (source)
+			freeaddrinfo(source);
 		freeaddrinfo(res);
 		return -1;
+	}
+
+	if (source) {
+		ret = bind(socket, source->ai_addr, source->ai_addrlen);
+		if (ret == -1)
+			flog_err_sys(EC_LIB_SOCKET,
+				     "RPKI: cache %s: cannot open the connection from %s: %s",
+				     host, bindaddr, safe_strerror(errno));
+		freeaddrinfo(source);
+		if (ret == -1) {
+			freeaddrinfo(res);
+			close(socket);
+			return -1;
+		}
 	}
 
 	pthread_setcancelstate(PTHREAD_CANCEL_ENABLE, &cancel_state);
@@ -2080,102 +2118,172 @@ static int bgp_rpki_write_debug(struct vty *vty, bool running)
 	return 0;
 }
 
-static int bgp_rpki_hook_write_vrf(struct vty *vty, struct vrf *vrf)
+/*
+ * The configuration of RPKI: one setter per setting (bgp_rpki_cfg.h),
+ * called by the model (bgpd/bgp_rpki_model.c).
+ */
+
+struct rpki_vrf *rpki_vrf_lookup(const char *vrfname)
 {
+	if (vrfname && strmatch(vrfname, VRF_DEFAULT_NAME))
+		vrfname = NULL;
+	return find_rpki_vrf(vrfname);
+}
+
+struct rpki_vrf *rpki_vrf_get(const char *vrfname)
+{
+	struct rpki_vrf *rpki_vrf;
+
+	if (vrfname && strmatch(vrfname, VRF_DEFAULT_NAME))
+		vrfname = NULL;
+	rpki_vrf = find_rpki_vrf(vrfname);
+	if (!rpki_vrf) {
+		rpki_vrf = bgp_rpki_allocate(vrfname);
+		rpki_init_sync_socket(rpki_vrf);
+	}
+	return rpki_vrf;
+}
+
+struct rpki_vrf *rpki_vrf_next(struct rpki_vrf *at)
+{
+	struct listnode *node;
+
+	if (!rpki_vrf_list)
+		return NULL;
+	if (!at)
+		node = listhead(rpki_vrf_list);
+	else {
+		node = listnode_lookup(rpki_vrf_list, at);
+		node = node ? listnextnode(node) : NULL;
+	}
+	return node ? listgetdata(node) : NULL;
+}
+
+const char *rpki_vrf_name(const struct rpki_vrf *rpki_vrf)
+{
+	return rpki_vrf->vrfname;
+}
+
+void rpki_vrf_delete(struct rpki_vrf *rpki_vrf)
+{
+	bgp_rpki_free(rpki_vrf);
+}
+
+unsigned int rpki_polling_period_get(const struct rpki_vrf *rpki_vrf)
+{
+	return rpki_vrf->polling_period;
+}
+
+unsigned int rpki_expire_interval_get(const struct rpki_vrf *rpki_vrf)
+{
+	return rpki_vrf->expire_interval;
+}
+
+unsigned int rpki_retry_interval_get(const struct rpki_vrf *rpki_vrf)
+{
+	return rpki_vrf->retry_interval;
+}
+
+void rpki_polling_period_set(struct rpki_vrf *rpki_vrf, unsigned int seconds)
+{
+	rpki_vrf->polling_period = seconds;
+}
+
+void rpki_retry_interval_set(struct rpki_vrf *rpki_vrf, unsigned int seconds)
+{
+	rpki_vrf->retry_interval = seconds;
+}
+
+bool rpki_expire_interval_set(struct rpki_vrf *rpki_vrf, unsigned int seconds)
+{
+	if (seconds < rpki_vrf->polling_period)
+		return false;
+	rpki_vrf->expire_interval = seconds;
+	return true;
+}
+
+static bool same_text(const char *a, const char *b)
+{
+	return a == b || (a && b && !strcmp(a, b));
+}
+
+enum rpki_cache_result rpki_cache_add(struct rpki_vrf *rpki_vrf, const struct rpki_cache_cfg *cfg)
+{
+	bool init;
 	int ret;
 
-	ret = bgp_rpki_write_vrf(vty, vrf);
-	if (ret == ERROR)
-		return 0;
-	return ret;
-}
-
-static int bgp_rpki_write_vrf(struct vty *vty, struct vrf *vrf)
-{
-	struct listnode *cache_node;
-	struct cache *cache;
-	struct rpki_vrf *rpki_vrf = NULL;
-	char sep[STR_SEPARATOR];
-	vrf_id_t vrf_id = VRF_DEFAULT;
-
-	if (!vrf) {
-		rpki_vrf = find_rpki_vrf(NULL);
-		snprintf(sep, sizeof(sep), "%s", "");
-	} else if (vrf->vrf_id != VRF_DEFAULT) {
-		rpki_vrf = find_rpki_vrf(vrf->name);
-		snprintf(sep, sizeof(sep), "%s", " ");
-		vrf_id = vrf->vrf_id;
+	if (find_cache(cfg->preference, rpki_vrf->cache_list))
+		return RPKI_CACHE_EXISTS;
+	init = !!list_isempty(rpki_vrf->cache_list);
+	if (cfg->user) {
+#if defined(FOUND_SSH)
+		ret = add_ssh_cache(rpki_vrf, cfg->host, strtoul(cfg->port, NULL, 10), cfg->user,
+				    cfg->private_key, cfg->known_hosts, cfg->preference,
+				    cfg->source);
+#else
+		return RPKI_CACHE_NO_SSH;
+#endif
 	} else
-		return ERROR;
-
-	if (!rpki_vrf)
-		return ERROR;
-
-	if (rpki_vrf->cache_list && list_isempty(rpki_vrf->cache_list) &&
-	    rpki_vrf->polling_period == POLLING_PERIOD_DEFAULT &&
-	    rpki_vrf->retry_interval == RETRY_INTERVAL_DEFAULT &&
-	    rpki_vrf->expire_interval == EXPIRE_INTERVAL_DEFAULT)
-		/* do not display the default config values */
-		return 0;
-
-	if (vrf_id == VRF_DEFAULT)
-		vty_out(vty, "%s!\n", sep);
-	vty_out(vty, "%srpki\n", sep);
-
-	if (rpki_vrf->polling_period != POLLING_PERIOD_DEFAULT)
-		vty_out(vty, "%s rpki polling_period %d\n", sep,
-			rpki_vrf->polling_period);
-	if (rpki_vrf->retry_interval != RETRY_INTERVAL_DEFAULT)
-		vty_out(vty, "%s rpki retry_interval %d\n", sep,
-			rpki_vrf->retry_interval);
-	if (rpki_vrf->expire_interval != EXPIRE_INTERVAL_DEFAULT)
-		vty_out(vty, "%s rpki expire_interval %d\n", sep,
-			rpki_vrf->expire_interval);
-
-	for (ALL_LIST_ELEMENTS_RO(rpki_vrf->cache_list, cache_node, cache)) {
-		switch (cache->type) {
-			struct rtr_tr_tcp_config *tcp_config;
-#if defined(FOUND_SSH)
-			struct rtr_tr_ssh_config *ssh_config;
-#endif
-		case TCP:
-			tcp_config = cache->tr_config.tcp_config;
-			vty_out(vty, "%s rpki cache tcp %s %s ", sep,
-				tcp_config->host, tcp_config->port);
-			if (tcp_config->bindaddr)
-				vty_out(vty, "source %s ",
-					tcp_config->bindaddr);
-			break;
-#if defined(FOUND_SSH)
-		case SSH:
-			ssh_config = cache->tr_config.ssh_config;
-			vty_out(vty, "%s rpki cache ssh %s %u %s %s %s ", sep,
-				ssh_config->host, ssh_config->port,
-				ssh_config->username,
-				ssh_config->client_privkey_path,
-				ssh_config->server_hostkey_path != NULL
-					? ssh_config->server_hostkey_path
-					: "");
-			if (ssh_config->bindaddr)
-				vty_out(vty, "source %s ",
-					ssh_config->bindaddr);
-			break;
-#endif
-		default:
-			break;
-		}
-
-		vty_out(vty, "preference %hhu\n", cache->preference);
-	}
-
-	vty_out(vty, "%sexit\n%s", sep, vrf_id == VRF_DEFAULT ? "!\n" : "");
-
-	return 1;
+		ret = add_tcp_cache(rpki_vrf, cfg->host, cfg->port, cfg->preference, cfg->source);
+	if (ret == ERROR)
+		return RPKI_CACHE_FAILED;
+	if (init)
+		start(rpki_vrf);
+	return RPKI_CACHE_OK;
 }
 
-static int config_write(struct vty *vty)
+enum rpki_cache_result rpki_cache_del(struct rpki_vrf *rpki_vrf, uint8_t preference)
 {
-	return bgp_rpki_write_vrf(vty, NULL);
+	struct cache *cache = find_cache(preference, rpki_vrf->cache_list);
+
+	if (!cache)
+		return RPKI_CACHE_NOT_FOUND;
+	if (is_running(rpki_vrf) && listcount(rpki_vrf->cache_list) == 1)
+		stop(rpki_vrf);
+	else if (is_running(rpki_vrf) &&
+		 rtr_mgr_remove_group(rpki_vrf->rtr_config, preference) == RTR_ERROR)
+		return RPKI_CACHE_FAILED;
+	listnode_delete(rpki_vrf->cache_list, cache);
+	free_cache(cache);
+	return RPKI_CACHE_OK;
+}
+
+bool rpki_cache_same(const struct rpki_vrf *rpki_vrf, const struct rpki_cache_cfg *cfg)
+{
+	const struct cache *cache = find_cache(cfg->preference, rpki_vrf->cache_list);
+	const struct rtr_tr_tcp_config *tcp;
+#if defined(FOUND_SSH)
+	const struct rtr_tr_ssh_config *ssh;
+#endif
+
+	if (!cache)
+		return false;
+	if (cache->type == TCP) {
+		tcp = cache->tr_config.tcp_config;
+		return !cfg->user && same_text(tcp->host, cfg->host) &&
+		       same_text(tcp->port, cfg->port) && same_text(tcp->bindaddr, cfg->source);
+	}
+#if defined(FOUND_SSH)
+	ssh = cache->tr_config.ssh_config;
+	return cfg->user && same_text(ssh->host, cfg->host) &&
+	       ssh->port == strtoul(cfg->port, NULL, 10) &&
+	       same_text(ssh->bindaddr, cfg->source) && same_text(ssh->username, cfg->user) &&
+	       same_text(ssh->client_privkey_path, cfg->private_key) &&
+	       same_text(ssh->server_hostkey_path, cfg->known_hosts);
+#else
+	return false;
+#endif
+}
+
+void rpki_cache_sweep(struct rpki_vrf *rpki_vrf, bool (*keep)(uint8_t preference, void *arg),
+		      void *arg)
+{
+	struct listnode *node, *next;
+	struct cache *cache;
+
+	for (ALL_LIST_ELEMENTS(rpki_vrf->cache_list, node, next, cache))
+		if (!keep(cache->preference, arg))
+			rpki_cache_del(rpki_vrf, cache->preference);
 }
 
 static struct rpki_vrf *get_rpki_vrf(const char *vrfname)
@@ -2193,70 +2301,6 @@ static struct rpki_vrf *get_rpki_vrf(const char *vrfname)
 		rpki_vrf = find_rpki_vrf(NULL);
 
 	return rpki_vrf;
-}
-
-DEFUN_NOSH (rpki,
-	    rpki_cmd,
-	    "rpki",
-	    "Enable rpki and enter rpki configuration mode\n")
-{
-	struct rpki_vrf *rpki_vrf;
-	char *vrfname = NULL;
-	struct vrf *vrf;
-
-	if (vty->node == CONFIG_NODE)
-		vty->node = RPKI_NODE;
-	else {
-		vrf = VTY_GET_CONTEXT(vrf);
-
-		if (!vrf)
-			return CMD_WARNING;
-
-		vty->node = RPKI_VRF_NODE;
-		if (vrf->vrf_id != VRF_DEFAULT)
-			vrfname = vrf->name;
-	}
-
-	rpki_vrf = find_rpki_vrf(vrfname);
-	if (!rpki_vrf) {
-		rpki_vrf = bgp_rpki_allocate(vrfname);
-
-		rpki_init_sync_socket(rpki_vrf);
-	}
-	if (vty->node == RPKI_VRF_NODE)
-		VTY_PUSH_CONTEXT_SUB(vty->node, rpki_vrf);
-	else
-		VTY_PUSH_CONTEXT(vty->node, rpki_vrf);
-	return CMD_SUCCESS;
-}
-
-DEFPY (no_rpki,
-       no_rpki_cmd,
-       "no rpki",
-       NO_STR
-       "Enable rpki and enter rpki configuration mode\n")
-{
-	struct rpki_vrf *rpki_vrf;
-	char *vrfname = NULL;
-
-	if (vty->node == VRF_NODE) {
-		VTY_DECLVAR_CONTEXT(vrf, vrf);
-
-		if (vrf->vrf_id != VRF_DEFAULT)
-			vrfname = vrf->name;
-	}
-
-	rpki_vrf = find_rpki_vrf(vrfname);
-	if (!rpki_vrf)
-		return CMD_WARNING;
-
-	stop(rpki_vrf);
-	rpki_delete_all_cache_nodes(rpki_vrf);
-	rpki_vrf->polling_period = POLLING_PERIOD_DEFAULT;
-	rpki_vrf->expire_interval = EXPIRE_INTERVAL_DEFAULT;
-	rpki_vrf->retry_interval = RETRY_INTERVAL_DEFAULT;
-
-	return CMD_SUCCESS;
 }
 
 DEFPY (bgp_rpki_start,
@@ -2301,316 +2345,6 @@ DEFPY (bgp_rpki_stop,
 
 	if (rpki_vrf && is_running(rpki_vrf))
 		stop(rpki_vrf);
-
-	return CMD_SUCCESS;
-}
-
-DEFPY (rpki_polling_period,
-       rpki_polling_period_cmd,
-       "rpki polling_period (1-86400)$pp",
-       RPKI_OUTPUT_STRING
-       "Set polling period\n"
-       "Polling period value\n")
-{
-	struct rpki_vrf *rpki_vrf;
-
-	if (vty->node == RPKI_VRF_NODE)
-		rpki_vrf = VTY_GET_CONTEXT_SUB(rpki_vrf);
-	else
-		rpki_vrf = VTY_GET_CONTEXT(rpki_vrf);
-
-	if (!rpki_vrf)
-		return CMD_WARNING_CONFIG_FAILED;
-
-	rpki_vrf->polling_period = pp;
-	return CMD_SUCCESS;
-}
-
-DEFUN (no_rpki_polling_period,
-       no_rpki_polling_period_cmd,
-       "no rpki polling_period [(1-86400)]",
-       NO_STR
-       RPKI_OUTPUT_STRING
-       "Set polling period back to default\n"
-       "Polling period value\n")
-{
-	struct rpki_vrf *rpki_vrf;
-
-	if (vty->node == RPKI_VRF_NODE)
-		rpki_vrf = VTY_GET_CONTEXT_SUB(rpki_vrf);
-	else
-		rpki_vrf = VTY_GET_CONTEXT(rpki_vrf);
-
-	if (!rpki_vrf)
-		return CMD_WARNING_CONFIG_FAILED;
-
-	rpki_vrf->polling_period = POLLING_PERIOD_DEFAULT;
-	return CMD_SUCCESS;
-}
-
-DEFPY (rpki_expire_interval,
-       rpki_expire_interval_cmd,
-       "rpki expire_interval (600-172800)$tmp",
-       RPKI_OUTPUT_STRING
-       "Set expire interval\n"
-       "Expire interval value\n")
-{
-	struct rpki_vrf *rpki_vrf;
-
-	if (vty->node == RPKI_VRF_NODE)
-		rpki_vrf = VTY_GET_CONTEXT_SUB(rpki_vrf);
-	else
-		rpki_vrf = VTY_GET_CONTEXT(rpki_vrf);
-
-	if (!rpki_vrf)
-		return CMD_WARNING_CONFIG_FAILED;
-
-	if ((unsigned int)tmp >= rpki_vrf->polling_period) {
-		rpki_vrf->expire_interval = tmp;
-		return CMD_SUCCESS;
-	}
-
-	vty_out(vty, "%% Expiry interval must be polling period or larger\n");
-	return CMD_WARNING_CONFIG_FAILED;
-}
-
-DEFUN (no_rpki_expire_interval,
-       no_rpki_expire_interval_cmd,
-       "no rpki expire_interval [(600-172800)]",
-       NO_STR
-       RPKI_OUTPUT_STRING
-       "Set expire interval back to default\n"
-       "Expire interval value\n")
-{
-	struct rpki_vrf *rpki_vrf;
-
-	if (vty->node == RPKI_VRF_NODE)
-		rpki_vrf = VTY_GET_CONTEXT_SUB(rpki_vrf);
-	else
-		rpki_vrf = VTY_GET_CONTEXT(rpki_vrf);
-
-	if (!rpki_vrf)
-		return CMD_WARNING_CONFIG_FAILED;
-
-	rpki_vrf->expire_interval = rpki_vrf->polling_period * 2;
-	return CMD_SUCCESS;
-}
-
-DEFPY (rpki_retry_interval,
-       rpki_retry_interval_cmd,
-       "rpki retry_interval (1-7200)$tmp",
-       RPKI_OUTPUT_STRING
-       "Set retry interval\n"
-       "retry interval value\n")
-{
-	struct rpki_vrf *rpki_vrf;
-
-	if (vty->node == RPKI_VRF_NODE)
-		rpki_vrf = VTY_GET_CONTEXT_SUB(rpki_vrf);
-	else
-		rpki_vrf = VTY_GET_CONTEXT(rpki_vrf);
-
-	if (!rpki_vrf)
-		return CMD_WARNING_CONFIG_FAILED;
-
-	rpki_vrf->retry_interval = tmp;
-	return CMD_SUCCESS;
-}
-
-DEFUN (no_rpki_retry_interval,
-       no_rpki_retry_interval_cmd,
-       "no rpki retry_interval [(1-7200)]",
-       NO_STR
-       RPKI_OUTPUT_STRING
-       "Set retry interval back to default\n"
-       "retry interval value\n")
-{
-	struct rpki_vrf *rpki_vrf;
-
-	if (vty->node == RPKI_VRF_NODE)
-		rpki_vrf = VTY_GET_CONTEXT_SUB(rpki_vrf);
-	else
-		rpki_vrf = VTY_GET_CONTEXT(rpki_vrf);
-
-	if (!rpki_vrf)
-		return CMD_WARNING_CONFIG_FAILED;
-
-	rpki_vrf->retry_interval = RETRY_INTERVAL_DEFAULT;
-	return CMD_SUCCESS;
-}
-
-DEFPY(rpki_cache_tcp, rpki_cache_tcp_cmd,
-      "rpki cache tcp <A.B.C.D|WORD>$cache TCPPORT [source <A.B.C.D>$bindaddr] preference (1-255)",
-      RPKI_OUTPUT_STRING
-      "Install a cache server to current group\n"
-      "Use TCP\n"
-      "IP address of cache server\n"
-      "Hostname of cache server\n"
-      "TCP port number\n"
-      "Configure source IP address of RPKI connection\n"
-      "Define a Source IP Address\n"
-      "Preference of the cache server\n"
-      "Preference value\n")
-{
-	int return_value;
-	struct listnode *cache_node;
-	struct cache *current_cache;
-	struct rpki_vrf *rpki_vrf;
-	bool init;
-
-	if (vty->node == RPKI_VRF_NODE)
-		rpki_vrf = VTY_GET_CONTEXT_SUB(rpki_vrf);
-	else
-		rpki_vrf = VTY_GET_CONTEXT(rpki_vrf);
-
-	if (!rpki_vrf)
-		return CMD_WARNING_CONFIG_FAILED;
-
-	if (!rpki_vrf || !rpki_vrf->cache_list)
-		return CMD_WARNING;
-
-	init = !!list_isempty(rpki_vrf->cache_list);
-
-	for (ALL_LIST_ELEMENTS_RO(rpki_vrf->cache_list, cache_node,
-				  current_cache)) {
-		if (current_cache->preference == preference) {
-			vty_out(vty, "Cache with preference %" PRId64 " is already configured\n",
-				preference);
-			return CMD_WARNING;
-		}
-	}
-
-	return_value = add_tcp_cache(rpki_vrf, cache, tcpport, preference,
-				     bindaddr_str);
-
-	if (return_value == ERROR) {
-		vty_out(vty, "Could not create new rpki cache\n");
-		return CMD_WARNING;
-	}
-
-	if (init)
-		start(rpki_vrf);
-
-	return CMD_SUCCESS;
-}
-
-DEFPY(rpki_cache_ssh, rpki_cache_ssh_cmd,
-      "rpki cache ssh <A.B.C.D|WORD>$cache (1-65535)$sshport SSH_UNAME SSH_PRIVKEY [KNOWN_HOSTS_PATH] [source <A.B.C.D>$bindaddr] preference (1-255)",
-      RPKI_OUTPUT_STRING
-      "Install a cache server to current group\n"
-      "Use SSH\n"
-      "IP address of cache server\n"
-      "Hostname of cache server\n"
-      "SSH port number\n"
-      "SSH user name\n"
-      "Path to own SSH private key\n"
-      "Path to the known hosts file\n"
-      "Configure source IP address of RPKI connection\n"
-      "Define a Source IP Address\n"
-      "Preference of the cache server\n"
-      "Preference value\n")
-{
-	int return_value;
-	struct listnode *cache_node;
-	struct cache *current_cache;
-	struct rpki_vrf *rpki_vrf;
-	bool init;
-
-	if (vty->node == RPKI_VRF_NODE)
-		rpki_vrf = VTY_GET_CONTEXT_SUB(rpki_vrf);
-	else
-		rpki_vrf = VTY_GET_CONTEXT(rpki_vrf);
-
-	if (!rpki_vrf)
-		return CMD_WARNING_CONFIG_FAILED;
-
-	if (!rpki_vrf || !rpki_vrf->cache_list)
-		return CMD_WARNING;
-
-	init = !!list_isempty(rpki_vrf->cache_list);
-
-	for (ALL_LIST_ELEMENTS_RO(rpki_vrf->cache_list, cache_node,
-				  current_cache)) {
-		if (current_cache->preference == preference) {
-			vty_out(vty, "Cache with preference %" PRId64 " is already configured\n",
-				preference);
-			return CMD_WARNING;
-		}
-	}
-
-#if defined(FOUND_SSH)
-	return_value = add_ssh_cache(rpki_vrf, cache, sshport, ssh_uname,
-				     ssh_privkey, known_hosts_path, preference,
-				     bindaddr_str);
-#else
-	return_value = SUCCESS;
-	vty_out(vty,
-		"ssh sockets are not supported. Please recompile rtrlib and frr with ssh support. If you want to use it\n");
-#endif
-
-	if (return_value == ERROR) {
-		vty_out(vty, "Could not create new rpki cache\n");
-		return CMD_WARNING;
-	}
-
-	if (init)
-		start(rpki_vrf);
-
-	return CMD_SUCCESS;
-}
-
-DEFPY (no_rpki_cache,
-       no_rpki_cache_cmd,
-       "no rpki cache <tcp|ssh> <A.B.C.D|WORD> <TCPPORT|(1-65535)$sshport SSH_UNAME SSH_PRIVKEY [KNOWN_HOSTS_PATH]> [source <A.B.C.D>$bindaddr] preference (1-255)",
-       NO_STR
-       RPKI_OUTPUT_STRING
-       "Install a cache server to current group\n"
-       "Use TCP\n"
-       "Use SSH\n"
-       "IP address of cache server\n"
-       "Hostname of cache server\n"
-       "TCP port number\n"
-       "SSH port number\n"
-       "SSH user name\n"
-       "Path to own SSH private key\n"
-       "Path to the known hosts file\n"
-       "Configure source IP address of RPKI connection\n"
-       "Define a Source IP Address\n"
-       "Preference of the cache server\n"
-       "Preference value\n")
-{
-	struct cache *cache_p;
-	struct list *cache_list = NULL;
-	struct rpki_vrf *rpki_vrf;
-
-	if (vty->node == RPKI_VRF_NODE)
-		rpki_vrf = VTY_GET_CONTEXT_SUB(rpki_vrf);
-	else
-		rpki_vrf = VTY_GET_CONTEXT(rpki_vrf);
-
-	if (!rpki_vrf)
-		return CMD_WARNING_CONFIG_FAILED;
-
-	cache_list = rpki_vrf->cache_list;
-	cache_p = find_cache(preference, cache_list);
-	if (!rpki_vrf || !cache_p) {
-		vty_out(vty, "Could not find cache with preference %" PRId64 "\n", preference);
-		return CMD_WARNING;
-	}
-
-	if (is_running(rpki_vrf) && listcount(cache_list) == 1) {
-		stop(rpki_vrf);
-	} else if (is_running(rpki_vrf)) {
-		if (rtr_mgr_remove_group(rpki_vrf->rtr_config, preference) ==
-		    RTR_ERROR) {
-			vty_out(vty, "Could not remove cache with preference %" PRId64 "\n",
-				preference);
-			return CMD_WARNING;
-		}
-	}
-
-	listnode_delete(cache_list, cache_p);
-	free_cache(cache_p);
 
 	return CMD_SUCCESS;
 }
@@ -2875,7 +2609,6 @@ DEFPY (show_rpki_prefix,
 		return CMD_WARNING;
 	}
 
-
 	if (!json) {
 		vty_out(vty, "%-40s %s  %s\n", "Prefix", "Prefix Length",
 			"Origin-AS");
@@ -2969,15 +2702,16 @@ DEFPY (show_rpki_cache_server,
 #if defined(FOUND_SSH)
 		} else if (cache->type == SSH) {
 			if (!json) {
-				vty_out(vty,
-					"host: %s, port: %d, username: %s, server_hostkey_path: %s, client_privkey_path: %s, preference: %hhu, protocol: ssh",
+				vty_out(vty, "host: %s, port: %d, username: %s, ",
 					cache->tr_config.ssh_config->host,
 					cache->tr_config.ssh_config->port,
-					cache->tr_config.ssh_config->username,
-					cache->tr_config.ssh_config
-						->server_hostkey_path,
-					cache->tr_config.ssh_config
-						->client_privkey_path,
+					cache->tr_config.ssh_config->username);
+				if (cache->tr_config.ssh_config->server_hostkey_path)
+					vty_out(vty, "server_hostkey_path: %s, ",
+						cache->tr_config.ssh_config->server_hostkey_path);
+				vty_out(vty,
+					"client_privkey_path: %s, preference: %hhu, protocol: ssh",
+					cache->tr_config.ssh_config->client_privkey_path,
 					cache->preference);
 				if (cache->tr_config.ssh_config->bindaddr)
 					vty_out(vty, ", source: %s\n",
@@ -2998,10 +2732,10 @@ DEFPY (show_rpki_cache_server,
 				json_object_string_add(
 					json_server, "username",
 					cache->tr_config.ssh_config->username);
-				json_object_string_add(
-					json_server, "serverHostkeyPath",
-					cache->tr_config.ssh_config
-						->server_hostkey_path);
+				if (cache->tr_config.ssh_config->server_hostkey_path)
+					json_object_string_add(json_server, "serverHostkeyPath",
+							       cache->tr_config.ssh_config
+								       ->server_hostkey_path);
 				json_object_string_add(
 					json_server, "clientPrivkeyPath",
 					cache->tr_config.ssh_config
@@ -3219,22 +2953,6 @@ DEFPY(show_rpki_configuration, show_rpki_configuration_cmd,
 	return CMD_SUCCESS;
 }
 
-static int config_on_exit(struct vty *vty)
-{
-	struct rpki_vrf *rpki_vrf;
-
-	if (vty->node == RPKI_VRF_NODE)
-		rpki_vrf = VTY_GET_CONTEXT_SUB(rpki_vrf);
-	else
-		rpki_vrf = VTY_GET_CONTEXT(rpki_vrf);
-
-	if (!rpki_vrf)
-		return CMD_WARNING_CONFIG_FAILED;
-
-	reset(false, rpki_vrf);
-	return 1;
-}
-
 DEFPY(rpki_reset,
        rpki_reset_cmd,
        "rpki reset [vrf NAME$vrfname]",
@@ -3247,25 +2965,6 @@ DEFPY(rpki_reset,
 	rpki_vrf = find_rpki_vrf(vrfname);
 	if (!rpki_vrf)
 		return CMD_WARNING;
-
-	return reset(true, rpki_vrf) == SUCCESS ? CMD_SUCCESS : CMD_WARNING;
-}
-
-DEFPY (rpki_reset_config_mode,
-       rpki_reset_config_mode_cmd,
-       "rpki reset",
-       RPKI_OUTPUT_STRING
-       "reset rpki\n")
-{
-	struct rpki_vrf *rpki_vrf;
-
-	if (vty->node == RPKI_VRF_NODE)
-		rpki_vrf = VTY_GET_CONTEXT_SUB(rpki_vrf);
-	else
-		rpki_vrf = VTY_GET_CONTEXT(rpki_vrf);
-
-	if (!rpki_vrf)
-		return CMD_WARNING_CONFIG_FAILED;
 
 	return reset(true, rpki_vrf) == SUCCESS ? CMD_SUCCESS : CMD_WARNING;
 }
@@ -3297,44 +2996,6 @@ DEFUN (no_debug_rpki,
 	return CMD_SUCCESS;
 }
 
-DEFUN_YANG (match_rpki,
-       match_rpki_cmd,
-       "match rpki <valid|invalid|notfound>",
-       MATCH_STR
-       RPKI_OUTPUT_STRING
-       "Valid prefix\n"
-       "Invalid prefix\n"
-       "Prefix not found\n")
-{
-	const char *xpath =
-		"./match-condition[condition='frr-bgp-route-map:rpki']";
-	char xpath_value[XPATH_MAXLEN];
-
-	nb_cli_enqueue_change(vty, xpath, NB_OP_CREATE, NULL);
-	snprintf(xpath_value, sizeof(xpath_value),
-		 "%s/rmap-match-condition/frr-bgp-route-map:rpki", xpath);
-	nb_cli_enqueue_change(vty, xpath_value, NB_OP_MODIFY, argv[2]->arg);
-
-	return nb_cli_apply_changes(vty, NULL);
-}
-
-DEFUN_YANG (no_match_rpki,
-       no_match_rpki_cmd,
-       "no match rpki <valid|invalid|notfound>",
-       NO_STR
-       MATCH_STR
-       RPKI_OUTPUT_STRING
-       "Valid prefix\n"
-       "Invalid prefix\n"
-       "Prefix not found\n")
-{
-	const char *xpath =
-		"./match-condition[condition='frr-bgp-route-map:rpki']";
-
-	nb_cli_enqueue_change(vty, xpath, NB_OP_DESTROY, NULL);
-	return nb_cli_apply_changes(vty, NULL);
-}
-
 #ifdef FOUND_ASPA
 #define ASPA_OUTPUT_STRING                                                                        \
 	"Control ASPA AS_PATH verification settings\n"                                            \
@@ -3344,99 +3005,15 @@ DEFUN_YANG (no_match_rpki,
 	"AS_PATH is ASPA invalid\n"                                                               \
 	"AS_PATH cannot be fully verified\n"
 
-DEFPY_YANG (match_aspa,
-       match_aspa_cmd,
-       "match aspa <upstream|downstream>$direction <valid|invalid|unknown>$state",
-       MATCH_STR
-       ASPA_OUTPUT_STRING)
-{
-	const char *xpath = "./match-condition[condition='frr-bgp-route-map:aspa']";
-	char xpath_value[XPATH_MAXLEN];
-
-	nb_cli_enqueue_change(vty, xpath, NB_OP_CREATE, NULL);
-
-	snprintf(xpath_value, sizeof(xpath_value),
-		 "%s/rmap-match-condition/frr-bgp-route-map:aspa-direction", xpath);
-	nb_cli_enqueue_change(vty, xpath_value, NB_OP_MODIFY, direction);
-
-	snprintf(xpath_value, sizeof(xpath_value),
-		 "%s/rmap-match-condition/frr-bgp-route-map:aspa-state", xpath);
-	nb_cli_enqueue_change(vty, xpath_value, NB_OP_MODIFY, state);
-
-	return nb_cli_apply_changes(vty, NULL);
-}
-
-DEFPY_YANG (no_match_aspa,
-       no_match_aspa_cmd,
-       "no match aspa <upstream|downstream>$direction <valid|invalid|unknown>$state",
-       NO_STR
-       MATCH_STR
-       ASPA_OUTPUT_STRING)
-{
-	const char *xpath = "./match-condition[condition='frr-bgp-route-map:aspa']";
-
-	nb_cli_enqueue_change(vty, xpath, NB_OP_DESTROY, NULL);
-	return nb_cli_apply_changes(vty, NULL);
-}
 #endif /* FOUND_ASPA */
 
 static void install_cli_commands(void)
 {
-	// TODO: make config write work
-	install_node(&rpki_node);
-	install_default(RPKI_NODE);
-	install_node(&rpki_vrf_node);
-	install_default(RPKI_VRF_NODE);
-	install_element(CONFIG_NODE, &rpki_cmd);
-	install_element(CONFIG_NODE, &no_rpki_cmd);
-
-
 	install_element(ENABLE_NODE, &bgp_rpki_start_cmd);
 	install_element(ENABLE_NODE, &bgp_rpki_stop_cmd);
 
 	/* Install rpki reset command */
 	install_element(ENABLE_NODE, &rpki_reset_cmd);
-	install_element(RPKI_NODE, &rpki_reset_config_mode_cmd);
-
-	/* Install rpki polling period commands */
-	install_element(RPKI_NODE, &rpki_polling_period_cmd);
-	install_element(RPKI_NODE, &no_rpki_polling_period_cmd);
-
-	/* Install rpki expire interval commands */
-	install_element(RPKI_NODE, &rpki_expire_interval_cmd);
-	install_element(RPKI_NODE, &no_rpki_expire_interval_cmd);
-
-	/* Install rpki retry interval commands */
-	install_element(RPKI_NODE, &rpki_retry_interval_cmd);
-	install_element(RPKI_NODE, &no_rpki_retry_interval_cmd);
-
-	/* Install rpki cache commands */
-	install_element(RPKI_NODE, &rpki_cache_tcp_cmd);
-	install_element(RPKI_NODE, &rpki_cache_ssh_cmd);
-	install_element(RPKI_NODE, &no_rpki_cache_cmd);
-
-	/* RPKI_VRF_NODE commands */
-	install_element(VRF_NODE, &rpki_cmd);
-	install_element(VRF_NODE, &no_rpki_cmd);
-	/* Install rpki reset command */
-	install_element(RPKI_VRF_NODE, &rpki_reset_config_mode_cmd);
-
-	/* Install rpki polling period commands */
-	install_element(RPKI_VRF_NODE, &rpki_polling_period_cmd);
-	install_element(RPKI_VRF_NODE, &no_rpki_polling_period_cmd);
-
-	/* Install rpki expire interval commands */
-	install_element(RPKI_VRF_NODE, &rpki_expire_interval_cmd);
-	install_element(RPKI_VRF_NODE, &no_rpki_expire_interval_cmd);
-
-	/* Install rpki retry interval commands */
-	install_element(RPKI_VRF_NODE, &rpki_retry_interval_cmd);
-	install_element(RPKI_VRF_NODE, &no_rpki_retry_interval_cmd);
-
-	/* Install rpki cache commands */
-	install_element(RPKI_VRF_NODE, &rpki_cache_tcp_cmd);
-	install_element(RPKI_VRF_NODE, &rpki_cache_ssh_cmd);
-	install_element(RPKI_VRF_NODE, &no_rpki_cache_cmd);
 
 	/* Install show commands */
 	install_element(VIEW_NODE, &show_rpki_prefix_table_cmd);
@@ -3457,12 +3034,8 @@ static void install_cli_commands(void)
 
 	/* Install route match */
 	route_map_install_match(&route_match_rpki_cmd);
-	install_element(RMAP_NODE, &match_rpki_cmd);
-	install_element(RMAP_NODE, &no_match_rpki_cmd);
 #ifdef FOUND_ASPA
 	route_map_install_match(&route_match_aspa_cmd);
-	install_element(RMAP_NODE, &match_aspa_cmd);
-	install_element(RMAP_NODE, &no_match_aspa_cmd);
 #endif
 }
 

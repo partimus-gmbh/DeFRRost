@@ -1000,11 +1000,6 @@ a BFD profile to these sessions.
 .. code-block:: frr
 
    !
-   ! Prefix-list to block neighbor with source address 10.1.0.2
-   !
-   ip prefix-list nbr-filter seq 10 deny 10.1.0.2/32
-   ip prefix-list nbr-filter seq 200 permit any
-   !
    ! Configure the neighbor filter prefix-list on interface eth0
    !
    interface eth0

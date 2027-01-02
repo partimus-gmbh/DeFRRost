@@ -13,6 +13,14 @@ struct community_alias {
 	/* Human readable community string */
 	char community[LCOMMUNITY_SIZE * 3];
 
+	/*
+	 * The key of the community table: community as the str of a route's
+	 * community spells it (no-export for 65535:65281), so an alias is found
+	 * under the text it was set with and under the text of a route. The
+	 * functions of the tables fill it from community, callers leave it be.
+	 */
+	char key[LCOMMUNITY_SIZE * 3];
+
 	/* Human readable community alias */
 	char alias[BUFSIZ];
 };
@@ -28,9 +36,11 @@ extern void bgp_ca_alias_insert(struct community_alias *ca);
 extern void bgp_ca_community_delete(struct community_alias *ca);
 extern void bgp_ca_alias_delete(struct community_alias *ca);
 extern int bgp_community_alias_write(struct vty *vty);
-extern const char *bgp_community2alias(char *community);
+extern const char *bgp_community2alias(const char *community);
 extern const char *bgp_alias2community(char *alias);
 extern char *bgp_community2alias_str(const char *str);
+/* Changes whenever an alias is set or removed: a kept text with aliases is made anew. */
+extern uint32_t bgp_community_alias_generation(void);
 extern void bgp_community_alias_command_completion_setup(void);
 
 #endif /* FRR_BGP_COMMUNITY_ALIAS_H */

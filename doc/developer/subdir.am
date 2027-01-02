@@ -73,7 +73,6 @@ dev_RSTFILES = \
 	doc/developer/zebra.rst \
 	doc/developer/northbound/advanced-topics.rst \
 	doc/developer/northbound/architecture.rst \
-	doc/developer/northbound/demos.rst \
 	doc/developer/northbound/links.rst \
 	doc/developer/northbound/northbound.rst \
 	doc/developer/northbound/operational-data-rpcs-and-notifications.rst \
@@ -81,7 +80,6 @@ dev_RSTFILES = \
 	doc/developer/northbound/ppr-basic-test-topology.rst \
 	doc/developer/northbound/ppr-mpls-basic-test-topology.rst \
 	doc/developer/northbound/retrofitting-configuration-commands.rst \
-	doc/developer/northbound/transactional-cli.rst \
 	doc/developer/northbound/yang-module-translator.rst \
 	doc/developer/northbound/yang-tools.rst \
 	doc/developer/sbfd.rst \

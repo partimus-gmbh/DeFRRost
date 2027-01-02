@@ -24,11 +24,11 @@ Topology::
  10.0.0.1/30                                          10.0.0.2/30
       +-------------- VRF "underlay" ----------------------+
 
-Each PE also has a default BGP instance with EVPN disabled.
+Each PE also has a default BGP instance without EVPN.
 
-The EVPN BGP instance lives in VRF "underlay" and owns
-advertise-all-vni.  This is the configuration that used to be rejected
-solely because the default BGP instance existed.
+The domain dc names the l3vpn "underlay" as its underlay-l3vpn: the BGP
+instance of VRF "underlay" is the EVPN instance and carries the EVPN
+session.
 
 The test verifies:
 
@@ -39,13 +39,14 @@ The test verifies:
 * VNI 100 learns the remote VTEP;
 * real host-to-host traffic crosses VXLAN;
 * the remote host MAC is programmed in the VXLAN FDB;
-* advertise-all-vni is still rejected in another BGP instance while
-  EVPN is actually enabled in the underlay VRF.
+* an EVPN session in another BGP instance is refused while the domain
+  names the underlay l3vpn.
 """
 
 import os
 import sys
-import time
+
+import json
 
 import pytest
 
@@ -59,10 +60,14 @@ from lib.common_config import (
     required_linux_kernel_version,
     shutdown_bringup_interface_in_kernel,
 )
+from lib.mgmt_edit import edit_ok, edit_refused, edits_ok, edits_refused
 from lib.topogen import Topogen, get_topogen
 from lib.topolog import logger
 
-pytestmark = [pytest.mark.bgpd, pytest.mark.evpn]
+pytestmark = [
+    pytest.mark.bgpd,
+    pytest.mark.evpn,
+]
 
 UNDERLAY_VRF = "underlay"
 UNDERLAY_TABLE = 1001
@@ -175,18 +180,6 @@ def _setup_host(host, config):
     shutdown_bringup_interface_in_kernel(host.tgen, host.name, ifname, True)
 
 
-def _disable_advertise_all_vni(pe):
-    """Release the EVPN underlay owner before daemon shutdown."""
-    pe.vtysh_cmd(
-        "configure terminal\n"
-        f"router bgp {UNDERLAY_AS} vrf {UNDERLAY_VRF}\n"
-        " address-family l2vpn evpn\n"
-        "  no advertise-all-vni\n"
-        " exit-address-family\n"
-        "exit\n"
-    )
-
-
 def _kernel_address_present(pe, ifname, address):
     output = pe.run(f"ip -4 -o addr show dev {ifname}")
     return address in output
@@ -249,18 +242,8 @@ def setup_module(mod):
 def teardown_module(mod):
     tgen = get_topogen()
 
-    # Keep Linux VRF/VXLAN objects alive until FRR daemons have stopped.
-    # Topogen removes the namespaces and interfaces afterwards.
-    for name in PE_CONFIG:
-        if name not in tgen.gears:
-            continue
-
-        try:
-            _disable_advertise_all_vni(tgen.gears[name])
-        except Exception:  # pylint: disable=W0718
-            logger.exception("Failed to disable EVPN on %s", name)
-
-    time.sleep(1)
+    # The daemons stop with EVPN on in the underlay VRF. Topogen removes
+    # the namespaces and interfaces afterwards.
     tgen.stop_topology()
 
 
@@ -372,16 +355,51 @@ def _diagnose_bgp_failure(pe, name, config):
     )
 
 
+def _evpn_state(pe):
+    """Where zebra and bgpd run EVPN: zebra's EVPN VRF, bgpd's EVPN
+    instance and whether it has EVPN on, and whether each has VNI 100
+    (bgpd's from zebra)."""
+    zebra = json.loads(pe.vtysh_cmd("show evpn json") or "{}")
+    bgp = json.loads(pe.vtysh_cmd("show bgp l2vpn evpn vni json") or "{}")
+    zvni = json.loads(pe.vtysh_cmd(f"show evpn vni {VNI} json") or "{}")
+    bvni = json.loads(pe.vtysh_cmd(f"show bgp l2vpn evpn vni {VNI} json") or "{}")
+    return {
+        "zebraVrf": zebra.get("evpnVrf"),
+        "zebraVni": bool(_extract_vni_data(zvni)),
+        "bgpInstance": bgp.get("evpnInstance"),
+        "bgpEvpn": bgp.get("advertiseAllVnis"),
+        # a VNI bgpd is configured with stays while zebra has none: live only
+        "bgpVni": (str(bvni.get("vni")) == str(VNI) and bvni.get("inKernel") == "True"),
+    }
+
+
+def _evpn_in(vrf, on=True):
+    """The _evpn_state() of EVPN on (or off in bgpd) in vrf."""
+    return {
+        "zebraVrf": vrf,
+        "zebraVni": True,
+        "bgpInstance": vrf,
+        "bgpEvpn": "Enabled" if on else "Disabled",
+        "bgpVni": on,
+    }
+
+
+def _expect_evpn(pe, want, count=30):
+    _, result = topotest.run_and_expect(
+        lambda: _evpn_state(pe), want, count=count, wait=1
+    )
+    assert result == want, f"{pe.name}: EVPN state {result}, wanted {want}"
+
+
 def test_default_bgp_and_non_default_evpn_config():
-    """The original false-positive configuration must be accepted."""
+    """The default instance runs beside the EVPN instance of VRF underlay."""
     tgen = _routers_have_failure()
 
     for name in PE_CONFIG:
-        running = tgen.gears[name].vtysh_cmd("show running-config")
-
-        assert f"router bgp {UNDERLAY_AS}\n" in running
-        assert f"router bgp {UNDERLAY_AS} vrf {UNDERLAY_VRF}" in running
-        assert running.count("advertise-all-vni") == 1
+        pe = tgen.gears[name]
+        default = json.loads(pe.vtysh_cmd("show bgp json") or "{}")
+        assert default.get("vrfName") == "default", f"{name}: {default}"
+        _expect_evpn(pe, _evpn_in(UNDERLAY_VRF))
 
 
 def test_underlay_vrf_and_vtep_reachability():
@@ -527,25 +545,471 @@ def test_remote_host_macs_are_programmed_in_vxlan_fdb():
             )
 
 
+DEFAULT_BGP = "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp"
+NOT_OF_FAMILY = (
+    "bgpd has no such setting in this address family of this instance, "
+    "remove it from the configuration"
+)
+
+
 def test_other_bgp_instance_cannot_take_evpn_ownership():
-    """Mutual exclusion must remain when EVPN is actually enabled elsewhere."""
+    """An EVPN session of the default instance is refused while the domain's
+    underlay is the l3vpn underlay, and EVPN stays where it is."""
+    tgen = _routers_have_failure()
+
+    for name, config in PE_CONFIG.items():
+        pe = tgen.gears[name]
+        neighbor = {
+            "address": config["peer_ip"],
+            "remote-as": "internal",
+            "address-family": {"l2vpn-evpn": {"admin-state": "enable"}},
+        }
+        edit_refused(
+            pe,
+            "merge",
+            DEFAULT_BGP,
+            {"frr-bgp:bgp": {"neighbor": [neighbor]}},
+            NOT_OF_FAMILY,
+            "/frr-services:services",
+        )
+        _expect_evpn(pe, _evpn_in(UNDERLAY_VRF), count=5)
+
+
+SVC = "/frr-services:services"
+DOMAIN = SVC + "/domain[name='dc']"
+UNDERLAY_LEAF = DOMAIN + "/underlay-l3vpn"
+UNDERLAY_L3VPN = SVC + f"/l3vpn[name='{UNDERLAY_VRF}']"
+UNDERLAY_BGP = UNDERLAY_L3VPN + "/frr-bgp:bgp"
+
+
+def _model_tree(name):
+    """The frr-services tree of name's frr.conf."""
+    with open(os.path.join(CWD, name, "frr.conf"), encoding="utf-8") as conf:
+        text = conf.read()
+    return json.loads(text.split("yang-config json\n", 1)[1])
+
+
+def _underlay_entry(name):
+    """The l3vpn underlay of name's frr.conf, its BGP with the EVPN session."""
+    l3vpns = _model_tree(name)["frr-services:services"]["l3vpn"]
+    return [entry for entry in l3vpns if entry["name"] == UNDERLAY_VRF][0]
+
+
+def _set_underlay(pe, l3vpn, has_session=True):
+    """One commit: underlay-l3vpn set to l3vpn (None: unset), and the EVPN
+    session of the l3vpn underlay put back where it is the underlay,
+    removed (if it has_session) where it is not (another instance's EVPN
+    session is refused)."""
+    session = UNDERLAY_BGP + "/neighbor[address='{}']/address-family/l2vpn-evpn".format(
+        PE_CONFIG[pe.name]["peer_ip"]
+    )
+    if l3vpn is None:
+        edits = [("delete", UNDERLAY_LEAF, None)]
+    else:
+        edits = [
+            (
+                "merge",
+                SVC,
+                {
+                    "frr-services:services": {
+                        "domain": [{"name": "dc", "underlay-l3vpn": l3vpn}]
+                    }
+                },
+            )
+        ]
+    if l3vpn == UNDERLAY_VRF:
+        edits.append(
+            (
+                "merge",
+                SVC,
+                {"frr-services:services": {"l3vpn": [_underlay_entry(pe.name)]}},
+            )
+        )
+    elif has_session:
+        edits.insert(0, ("delete", session, None))
+    edits_ok(pe, edits)
+
+
+def _expect_underlay_works(tgen):
+    """EVPN back in the underlay VRF: state, session, remote VTEP."""
+    for name, config in PE_CONFIG.items():
+        pe = tgen.gears[name]
+        _expect_evpn(pe, _evpn_in(UNDERLAY_VRF), count=60)
+        success, _ = topotest.run_and_expect(
+            lambda pe=pe: _bgp_established(pe, config["peer_ip"]),
+            True,
+            count=60,
+            wait=1,
+        )
+        if not success:
+            _diagnose_bgp_failure(pe, name, config)
+        success, last = topotest.run_and_expect(
+            lambda pe=pe: _vni_has_remote_vtep(pe, config["peer_ip"]),
+            True,
+            count=60,
+            wait=1,
+        )
+        assert success, f"{name}: VNI {VNI} has no remote VTEP: {last}"
+
+
+def test_underlay_default_named():
+    """underlay-l3vpn default: EVPN moves to the default VRF in zebra and to
+    the default instance in bgpd, the session of the underlay instance goes
+    with the commit."""
     tgen = _routers_have_failure()
 
     for name in PE_CONFIG:
+        _set_underlay(tgen.gears[name], "default")
+    for name in PE_CONFIG:
         pe = tgen.gears[name]
+        _expect_evpn(pe, _evpn_in("default"))
+        assert not _bgp_established(pe, PE_CONFIG[name]["peer_ip"])
 
-        output = pe.vtysh_cmd(
-            "configure terminal\n"
-            f"router bgp {UNDERLAY_AS}\n"
-            " address-family l2vpn evpn\n"
-            "  advertise-all-vni\n"
-            " exit-address-family\n"
-            "exit\n"
-        )
 
-        assert "Please unconfigure EVPN" in output, (
-            f"{name}: default BGP unexpectedly took EVPN ownership:\n" f"{output}"
+def test_underlay_unset():
+    """underlay-l3vpn removed: the default VRF, as when it names default."""
+    tgen = _routers_have_failure()
+
+    for name in PE_CONFIG:
+        _set_underlay(tgen.gears[name], None, has_session=False)
+    for name in PE_CONFIG:
+        pe = tgen.gears[name]
+        _expect_evpn(pe, _evpn_in("default"))
+        zebra = json.loads(pe.vtysh_cmd("show evpn json"))
+        assert zebra.get("declaredUnderlayVrf") == "default", zebra
+
+
+def test_underlay_named_again():
+    """underlay-l3vpn back to the l3vpn underlay with its session: EVPN
+    starts again in its VRF and the VNI learns the remote VTEP."""
+    tgen = _routers_have_failure()
+
+    for name in PE_CONFIG:
+        _set_underlay(tgen.gears[name], UNDERLAY_VRF)
+    _expect_underlay_works(tgen)
+
+
+STATIC_RD = "65007:7"
+STATIC_PREFIX = "10.71.1.0/24"
+STATIC_KEY = "[5]:[0]:[24]:[10.71.1.0]"
+STATIC_LABEL = 10
+STATIC_ROUTE = {
+    "frr-bgp:bgp": {
+        "address-family": {
+            "l2vpn-evpn": {
+                "network": {
+                    "rd-as2": [
+                        {
+                            "administrator": 65007,
+                            "assigned-number": 7,
+                            "ethernet-tag": 0,
+                            "prefix": STATIC_PREFIX,
+                            "label": STATIC_LABEL,
+                        }
+                    ]
+                }
+            }
+        }
+    }
+}
+STATIC_PATH = (
+    "/address-family/l2vpn-evpn/network/rd-as2[administrator='65007']"
+    "[assigned-number='7'][ethernet-tag='0'][prefix='%s']" % STATIC_PREFIX
+)
+
+
+def _static_route_vni(router):
+    """The VNI field of router's first path of the static route in its EVPN
+    instance, None where it has no such route. The show must answer."""
+    out = router.vtysh_cmd(f"show bgp l2vpn evpn route rd {STATIC_RD} json")
+    routes = json.loads(out)
+    for path in routes.get(STATIC_RD, {}).get(STATIC_KEY, {}).get("paths", []):
+        if isinstance(path, list) and path:
+            path = path[0]
+        if isinstance(path, dict):
+            return path.get("vni")
+    return None
+
+
+def _expect_static_route(router, present, count=60):
+    # the label in the 3 octets the EVPN show reads as a VNI, bottom of stack set
+    want = str(STATIC_LABEL << 4 | 1) if present else None
+    _, got = topotest.run_and_expect(
+        lambda: _static_route_vni(router), want, count=count, wait=1
+    )
+    assert got == want, f"{router.name}: static EVPN route VNI {got}, wanted {want}"
+
+
+def test_static_evpn_route_of_the_underlay_arrives():
+    """A static EVPN IP prefix route of the underlay's BGP: pe2 receives it
+    over the EVPN session of the underlay VRF."""
+    tgen = _routers_have_failure()
+
+    pe1, pe2 = tgen.gears["pe1"], tgen.gears["pe2"]
+    _expect_static_route(pe2, False, count=1)
+    edit_ok(pe1, "merge", UNDERLAY_BGP, STATIC_ROUTE)
+    _expect_static_route(pe1, True)
+    _expect_static_route(pe2, True)
+
+
+def test_static_evpn_route_refused_outside_the_underlay():
+    """The same route in the default instance, which has no EVPN session
+    while the domain names the l3vpn underlay, is refused."""
+    tgen = _routers_have_failure()
+
+    pe1 = tgen.gears["pe1"]
+    edit_refused(
+        pe1,
+        "merge",
+        DEFAULT_BGP,
+        STATIC_ROUTE,
+        DEFAULT_BGP + STATIC_PATH + ": " + NOT_OF_FAMILY,
+        SVC,
+    )
+    _expect_static_route(tgen.gears["pe2"], True, count=5)
+
+
+def test_underlay_move_refused_while_static_route_stays():
+    """A move of the underlay to default that leaves the static route in the
+    l3vpn underlay is refused, as one that leaves its EVPN session there.
+    The route removed: pe2 loses it."""
+    tgen = _routers_have_failure()
+
+    pe1, pe2 = tgen.gears["pe1"], tgen.gears["pe2"]
+    session = UNDERLAY_BGP + "/neighbor[address='{}']/address-family/l2vpn-evpn".format(
+        PE_CONFIG["pe1"]["peer_ip"]
+    )
+    edits_refused(
+        pe1,
+        [
+            ("delete", session, None),
+            (
+                "merge",
+                SVC,
+                {
+                    "frr-services:services": {
+                        "domain": [{"name": "dc", "underlay-l3vpn": "default"}]
+                    }
+                },
+            ),
+        ],
+        UNDERLAY_BGP + STATIC_PATH + ": " + NOT_OF_FAMILY,
+        [SVC],
+    )
+    _expect_evpn(pe1, _evpn_in(UNDERLAY_VRF), count=5)
+    _expect_static_route(pe2, True, count=5)
+    edit_ok(pe1, "delete", UNDERLAY_BGP + STATIC_PATH)
+    _expect_static_route(pe1, False)
+    _expect_static_route(pe2, False)
+
+
+def test_underlay_l3vpn_cannot_go():
+    """The l3vpn the domain names cannot be removed."""
+    tgen = _routers_have_failure()
+
+    pe = tgen.gears["pe1"]
+    edit_refused(pe, "delete", UNDERLAY_L3VPN, None, "underlay", SVC)
+    _expect_evpn(pe, _evpn_in(UNDERLAY_VRF), count=5)
+
+
+def test_underlay_instance_deleted_and_created():
+    """The BGP of the underlay ends: EVPN is off in bgpd (the role falls
+    back to the default instance), zebra keeps the VNIs of the underlay
+    VRF. It comes back: EVPN runs there again."""
+    tgen = _routers_have_failure()
+
+    for name in PE_CONFIG:
+        edit_ok(tgen.gears[name], "delete", UNDERLAY_BGP)
+    for name in PE_CONFIG:
+        pe = tgen.gears[name]
+        want = _evpn_in("default", on=False)
+        want["zebraVrf"] = UNDERLAY_VRF
+        _expect_evpn(pe, want)
+    for name in PE_CONFIG:
+        edit_ok(
+            tgen.gears[name],
+            "merge",
+            SVC,
+            {"frr-services:services": {"l3vpn": [_underlay_entry(name)]}},
         )
+    _expect_underlay_works(tgen)
+
+
+def test_underlay_vrf_deleted_and_created():
+    """The underlay VRF is deleted from the kernel: zebra ends EVPN, bgpd
+    loses the VNI. A VRF of the name comes back: EVPN starts again."""
+    tgen = _routers_have_failure()
+
+    pe = tgen.gears["pe1"]
+    config = PE_CONFIG["pe1"]
+    pe.run(f"ip link del {UNDERLAY_VRF}")
+    _expect_evpn(
+        pe,
+        {
+            "zebraVrf": None,
+            "zebraVni": False,
+            "bgpInstance": UNDERLAY_VRF,
+            "bgpEvpn": "Enabled",
+            "bgpVni": False,
+        },
+    )
+    _prepare_underlay_linux(pe, config)
+    _wait_for_underlay_address(pe, config)
+    _expect_underlay_works(tgen)
+
+
+RT_MAP = "RT5"
+RT_MAP_PATH = "/frr-route-map:lib"
+RT_MAP_TREE = {
+    "frr-route-map:lib": {
+        "route-map": [
+            {
+                "name": RT_MAP,
+                "entry": [
+                    {
+                        "sequence": 10,
+                        "action": "permit",
+                        "set-action": [
+                            {
+                                "action": "frr-bgp-route-map:set-extcommunity-rt",
+                                "rmap-set-action": {
+                                    "frr-bgp-route-map:extcommunity-rt": "65000:5"
+                                },
+                            }
+                        ],
+                    }
+                ],
+            }
+        ]
+    }
+}
+
+
+def _export_map_path(pe):
+    return UNDERLAY_BGP + (
+        "/neighbor[address='{}']/address-family/l2vpn-evpn/export-route-map".format(
+            PE_CONFIG[pe.name]["peer_ip"]
+        )
+    )
+
+
+def _default_bgp_entry(name):
+    """The BGP of l3vpn default in name's frr.conf."""
+    l3vpns = _model_tree(name)["frr-services:services"]["l3vpn"]
+    return [entry for entry in l3vpns if entry["name"] == "default"][0]["frr-bgp:bgp"]
+
+
+def _show_json(router, command):
+    """The JSON of command at router; the show must answer with JSON."""
+    out = router.vtysh_cmd(command)
+    try:
+        return json.loads(out)
+    except ValueError:
+        return None
+
+
+def _underlay_instance_runs(router):
+    """The BGP instance of the underlay VRF answers its show."""
+    out = _show_json(router, "show bgp vrf all json")
+    return bool(out) and UNDERLAY_VRF in out
+
+
+def test_evpn_without_default_bgp():
+    """pe2 without l3vpn default's BGP: EVPN goes on in the underlay, whose
+    instance has an AS of its own."""
+    tgen = _routers_have_failure()
+
+    pe2 = tgen.gears["pe2"]
+    edit_ok(pe2, "delete", DEFAULT_BGP)
+    _, out = topotest.run_and_expect(
+        lambda: sorted(_show_json(pe2, "show bgp vrf all json") or {}),
+        [UNDERLAY_VRF],
+        count=30,
+        wait=1,
+    )
+    assert out == [UNDERLAY_VRF], f"pe2: BGP instances {out}"
+    _expect_underlay_works(tgen)
+
+
+def test_ip_prefix_route_for_the_vpn_table_without_default_bgp():
+    """pe1 sends pe2 an IP prefix route with a label and a route target and
+    without a tunnel encapsulation, a route for the VPN table. pe2 has no
+    default instance and so no VPN table: the route stays in pe2's EVPN
+    table and bgpd runs on."""
+    tgen = _routers_have_failure()
+
+    pe1, pe2 = tgen.gears["pe1"], tgen.gears["pe2"]
+    edit_ok(pe1, "merge", RT_MAP_PATH, RT_MAP_TREE)
+    binding = {
+        "frr-bgp:bgp": {
+            "neighbor": [
+                {
+                    "address": PE_CONFIG["pe1"]["peer_ip"],
+                    "address-family": {"l2vpn-evpn": {"export-route-map": RT_MAP}},
+                }
+            ]
+        }
+    }
+    edits_ok(
+        pe1,
+        [
+            ("merge", UNDERLAY_BGP, STATIC_ROUTE),
+            ("merge", UNDERLAY_BGP, binding),
+        ],
+    )
+    _expect_static_route(pe1, True)
+    _expect_static_route(pe2, True)
+    assert not tgen.routers_have_failure(), tgen.errors
+    assert _underlay_instance_runs(pe2), "pe2: the underlay instance does not answer"
+    edits_ok(
+        pe1,
+        [
+            ("delete", UNDERLAY_BGP + STATIC_PATH, None),
+            ("delete", _export_map_path(pe1), None),
+        ],
+    )
+    _expect_static_route(pe2, False)
+    edit_ok(pe1, "delete", RT_MAP_PATH + f"/route-map[name='{RT_MAP}']")
+    assert not tgen.routers_have_failure(), tgen.errors
+
+
+def test_evpn_off_gives_the_role_back():
+    """The transport of the domain disabled on pe2, the underlay's BGP
+    stays: bgpd has EVPN off and no instance keeps the EVPN role (pe2 has no
+    default instance to take it). Enabled again: EVPN runs in the
+    underlay."""
+    tgen = _routers_have_failure()
+
+    pe2 = tgen.gears["pe2"]
+    admin = DOMAIN + "/transport/vxlan/admin-state"
+    edit_ok(
+        pe2,
+        "merge",
+        SVC,
+        {
+            "frr-services:services": {
+                "domain": [
+                    {"name": "dc", "transport": {"vxlan": {"admin-state": "disable"}}}
+                ]
+            }
+        },
+    )
+    _, out = topotest.run_and_expect(
+        lambda: _show_json(pe2, "show bgp l2vpn evpn vni json"), {}, count=30, wait=1
+    )
+    assert out == {}, f"pe2: an instance keeps the EVPN role: {out}"
+    assert _underlay_instance_runs(pe2), "pe2: the underlay instance does not answer"
+    edit_ok(pe2, "delete", admin)
+    _expect_underlay_works(tgen)
+
+
+def test_default_bgp_back():
+    """l3vpn default's BGP back on pe2: EVPN stays in the underlay."""
+    tgen = _routers_have_failure()
+
+    pe2 = tgen.gears["pe2"]
+    edit_ok(pe2, "merge", DEFAULT_BGP, {"frr-bgp:bgp": _default_bgp_entry("pe2")})
+    _expect_underlay_works(tgen)
 
 
 if __name__ == "__main__":

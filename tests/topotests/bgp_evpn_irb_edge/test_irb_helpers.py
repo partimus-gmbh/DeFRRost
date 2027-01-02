@@ -7,13 +7,19 @@
 The helpers of lib/mgmt_edit.py tell a test whether configuration took:
 they must fail when it did not. No topology, the node is a stand-in.
 
-- config() and edit_ok() fail on a command vtysh rejects and on a vtysh
-  that exits with an error (it reached no daemon). Of the '% ...' lines
+- config(), edit_ok() and edits_ok() fail on a command vtysh rejects and on a vtysh
+  that exits with an error (it reached no daemon). edit_ok() and edits_ok()
+  send one exclusive session with every edit in order and its commit. Of the '% ...' lines
   only mgmtd's two notes pass, no other warning.
 - The helpers offer no edit whose result the caller may drop.
-- edit_refused() fails when the refused edit changed the running or the
-  candidate configuration, on another message, and when the caller's
-  check of what the configuration drives fails.
+- edit_refused() and edits_refused() fail when the refused commit changed
+  the running or the candidate configuration, on another message, without
+  a message, on a session whose first rejection is another one (it got no
+  lock), on a vtysh that reached no daemon, and when the caller's check of
+  what the configuration drives fails: it raises, or it answers anything
+  but None and True.
+- config_loads_ok() fails on a load of frr.conf that did not exit 0 and
+  when no load ran.
 - No suite of the fork configures through vtysh on its own: each such
   copy had to be found and checked one by one.
 """
@@ -24,6 +30,8 @@ import os
 import re
 import sys
 
+import shlex
+
 import pytest
 
 CWD = os.path.dirname(os.path.realpath(__file__))
@@ -32,7 +40,15 @@ sys.path.append(CWD)
 
 # pylint: disable=C0413
 from lib import mgmt_edit
-from lib.mgmt_edit import config, config_refused, edit_ok, edit_refused
+from lib.mgmt_edit import (
+    config,
+    config_loads_ok,
+    config_refused,
+    edit_ok,
+    edit_refused,
+    edits_ok,
+    edits_refused,
+)
 
 ROOT = "/frr-services:services"
 REFUSAL = "% Failed to edit configuration.\nerror: refused for a reason"
@@ -71,18 +87,21 @@ class Node:
         self.net = Net(self)
         self.status, self.text = status, text
         self.applies = applies
+        self.sent = []
         self.store = {
             "running": {"frr-services:services": {"good": True}},
             "candidate": {"frr-services:services": {"good": True}},
         }
 
     def run_vtysh(self, cmd):
+        self.sent.append(cmd)
         if self.status or self.text:
             return self.status, self.text, ""
         if '"bad"' in cmd:
             if self.applies:
                 self.store[self.applies]["frr-services:services"]["bad"] = True
-            return 1, REFUSAL, ""
+            # vtysh exits 0 on the refusal, see mgmt_edit.vtysh_ok()
+            return 0, REFUSAL, ""
         return 0, "", ""
 
     def vtysh_cmd(self, cmd):
@@ -92,6 +111,16 @@ class Node:
 
 def refuse(node, message="refused for a reason", unchanged=None):
     edit_refused(node, "merge", ROOT, {"bad": True}, message, ROOT, unchanged)
+
+
+def refuse_all(node, message="refused for a reason", unchanged=None):
+    "edits_refused() of a commit whose second edit is refused, with two roots."
+    edits = [("merge", ROOT, {"good": True}), ("merge", ROOT, {"bad": True})]
+    edits_refused(node, edits, message, [ROOT, ROOT + "/other"], unchanged)
+
+
+# every helper that checks a refused commit
+REFUSERS = pytest.mark.parametrize("refuser", [refuse, refuse_all])
 
 
 def test_config_passes():
@@ -227,7 +256,7 @@ def test_config_refused_fails_on_failed_vtysh():
 
 def test_edit_ok_fails_on_rejected_command():
     with pytest.raises(AssertionError):
-        edit_ok(Node(0, "% Unknown command: mgmt edit"), "merge", ROOT, None)
+        edit_ok(Node(0, "% Unknown command: edit"), "merge", ROOT, None)
 
 
 def test_edit_ok_fails_on_failed_vtysh():
@@ -248,34 +277,183 @@ def test_edit_ok_passes_with_the_notes():
     )
 
 
+EDITS = [("merge", ROOT, {"good": True}), ("remove", ROOT + "/other", None)]
+
+
+def test_edits_ok_fails_on_rejected_command():
+    with pytest.raises(AssertionError):
+        edits_ok(Node(0, "% Unknown command: edit"), EDITS)
+
+
+def test_edits_ok_fails_on_failed_vtysh():
+    with pytest.raises(AssertionError):
+        edits_ok(Node(1, "Exiting: failed to connect to any daemons.\n"), EDITS)
+
+
+def test_edits_ok_fails_on_a_refused_commit():
+    with pytest.raises(AssertionError):
+        edits_ok(Node(), EDITS + [("merge", ROOT, {"bad": True})])
+
+
+def sessions_sent(node):
+    "The lines of each vtysh node ran (vtysh -c LINE ...), in order."
+    sessions = []
+    for cmd in node.sent:
+        words = shlex.split(cmd)
+        # the client runs within a time limit: timeout -k N LIMIT vtysh ...
+        if words[0] == "timeout":
+            words = words[words.index("vtysh") :]
+        assert words[0] == "vtysh", cmd
+        assert words[1::2] == ["-c"] * (len(words) // 2), cmd
+        sessions.append(words[2::2])
+    return sessions
+
+
+def test_edit_ok_sends_the_edit_and_its_commit():
+    node = Node()
+    edit_ok(node, "merge", ROOT, {"good": True})
+    assert sessions_sent(node) == [
+        [
+            "/!md-cli",
+            "edit-config exclusive",
+            'edit merge %s {"good":true}' % ROOT,
+            "commit",
+            "quit-config",
+        ]
+    ]
+
+
+def test_edits_ok_sends_the_edits_in_order_and_one_commit():
+    node = Node()
+    edits_ok(node, EDITS)
+    assert sessions_sent(node) == [
+        [
+            "/!md-cli",
+            "edit-config exclusive",
+            'edit merge %s {"good":true}' % ROOT,
+            "edit remove %s/other" % ROOT,
+            "commit",
+            "quit-config",
+        ]
+    ]
+
+
+def test_edits_ok_passes_with_the_notes():
+    edits_ok(Node(0, "% Configuration applied with notes:\nNo changes found\n"), EDITS)
+    edits_ok(Node(), EDITS)
+
+
 def test_no_unchecked_edit():
     """The helpers have no edit that leaves the result to the caller: a
-    test that drops it goes on without the configuration."""
+    test that drops it goes on without the configuration. Every name listed
+    here has its tests above that it fails when the commit did not take."""
     public = sorted(name for name in vars(mgmt_edit) if name.startswith("edit"))
-    assert public == ["edit_ok", "edit_refused"], public
+    assert public == ["edit_ok", "edit_refused", "edits_ok", "edits_refused"], public
 
 
-def test_edit_refused_passes():
-    refuse(Node())
+@REFUSERS
+def test_edit_refused_passes(refuser):
+    refuser(Node())
 
 
+@REFUSERS
 @pytest.mark.parametrize("store", ["running", "candidate"])
-def test_edit_refused_fails_when_the_edit_was_applied(store):
+def test_edit_refused_fails_when_the_edit_was_applied(refuser, store):
     with pytest.raises(AssertionError, match="changed the %s config" % store):
-        refuse(Node(applies=store))
+        refuser(Node(applies=store))
 
 
-def test_edit_refused_fails_on_another_message():
+@REFUSERS
+def test_edit_refused_fails_on_another_message(refuser):
     with pytest.raises(AssertionError):
-        refuse(Node(), message="another")
+        refuser(Node(), message="another")
 
 
-def test_edit_refused_checks_what_the_configuration_drives():
+@REFUSERS
+def test_edit_refused_needs_a_message(refuser):
+    "An empty text matches any output: the caller names the refusal."
+    with pytest.raises(AssertionError, match="the text of the refusal is needed"):
+        refuser(Node(), message="")
+
+
+@REFUSERS
+def test_edit_refused_fails_on_a_session_without_its_lock(refuser):
+    """The session got no lock: its edits and commit fail after that first
+    rejection, the message comes with a later one."""
+    text = (
+        "% Another session is in the exclusive mode\n"
+        "% Not in a configuration mode that changes the candidate\n" + REFUSAL + "\n"
+    )
+    with pytest.raises(AssertionError, match="not with"):
+        refuser(Node(0, text))
+
+
+@REFUSERS
+def test_edit_refused_fails_when_vtysh_reached_no_daemon(refuser):
+    "vtysh exits 1 with its own message and no rejected line."
+    with pytest.raises(AssertionError, match="was not refused"):
+        refuser(Node(1, "Exiting: failed to connect to any daemons.\n"))
+
+
+@REFUSERS
+def test_edit_refused_passes_where_the_refusal_ended_the_session(refuser):
+    "vtysh exits 1 where the refused command was its last word."
+    refuser(Node(1, REFUSAL))
+
+
+def test_edits_refused_fails_when_the_commit_was_taken():
+    "A commit without the refused edit is taken: no refusal message."
+    with pytest.raises(AssertionError):
+        edits_refused(Node(), EDITS, "refused for a reason", [ROOT])
+
+
+@REFUSERS
+def test_edit_refused_checks_what_the_configuration_drives(refuser):
     def routes_changed():
         raise AssertionError("routes changed")
 
     with pytest.raises(AssertionError, match="routes changed"):
-        refuse(Node(), unchanged=routes_changed)
+        refuser(Node(), unchanged=routes_changed)
+
+
+@REFUSERS
+@pytest.mark.parametrize("answer", [None, True])
+def test_edit_refused_passes_with_a_check_that_holds(refuser, answer):
+    "A check that asserts by itself (None) or answers True passes."
+    refuser(Node(), unchanged=lambda: answer)
+
+
+@REFUSERS
+@pytest.mark.parametrize("answer", [False, "AS 65002 where 65001 was due", 0])
+def test_edit_refused_fails_with_a_check_that_answers_no(refuser, answer):
+    "A check that answers False, or anything but None and True, fails."
+    with pytest.raises(AssertionError, match="the check answered"):
+        refuser(Node(), unchanged=lambda: answer)
+
+
+def loads_of(*loads):
+    node = Node()
+    node.net.config_loads = list(loads)
+    return node
+
+
+def test_config_loads_ok_passes_and_takes_the_loads():
+    node = loads_of((0, "done"), (0, "done"))
+    config_loads_ok(node)
+    assert node.net.config_loads == []
+
+
+def test_config_loads_ok_fails_on_a_failed_load():
+    "One load that exited 2 among good ones fails, with its output."
+    node = loads_of((0, "done"), (2, "% [BGP] Unknown command: log x"))
+    with pytest.raises(AssertionError, match="Unknown command: log x"):
+        config_loads_ok(node)
+
+
+def test_config_loads_ok_fails_without_a_load():
+    "A start that loaded nothing is no clean load."
+    with pytest.raises(AssertionError, match="no configuration load ran"):
+        config_loads_ok(loads_of())
 
 
 def test_receive_policy_reset_is_checked():

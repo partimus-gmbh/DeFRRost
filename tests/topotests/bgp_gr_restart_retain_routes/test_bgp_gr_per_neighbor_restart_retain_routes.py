@@ -24,6 +24,7 @@ sys.path.append(os.path.join(CWD, "../"))
 from lib import topotest
 from lib.topogen import Topogen, get_topogen
 from lib.common_config import start_router, step, stop_router
+from lib.mgmt_edit import datastore
 
 pytestmark = [pytest.mark.bgpd]
 
@@ -44,7 +45,7 @@ def setup_module(mod):
     router_list = tgen.routers()
 
     for router in router_list.values():
-        router.load_frr_config()
+        router.load_frr_config(extra_daemons=[("bgpd", "--model")])
 
     tgen.start_router()
 
@@ -134,13 +135,23 @@ def test_bgp_gr_restart_present_in_write_terminal():
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
 
-    step("Check if graceful-restart is present in 'write terminal' output")
+    step("Check if graceful-restart of peer-group PG is in the running configuration")
     r3 = tgen.gears["r3"]
 
     def check_convergence():
-        output = r3.vtysh_cmd("write terminal")
-        if "neighbor PG graceful-restart" not in output:
-            return f"graceful-restart is missing in 'neighbor PG' configuration output. Full output: {output}"
+        output = datastore(r3, "running", "/frr-services:services")
+        l3vpns = output.get("frr-services:services", {}).get("l3vpn", [])
+        groups = [
+            group
+            for l3vpn in l3vpns
+            if l3vpn.get("name") == "default"
+            for group in l3vpn.get("frr-bgp:bgp", {}).get("group", [])
+            if group.get("name") == "PG"
+        ]
+        if not groups:
+            return f"peer-group PG is missing in the running configuration: {output}"
+        if groups[0].get("graceful-restart", {}).get("mode") != "restarter":
+            return f"graceful-restart is missing in peer-group PG: {groups[0]}"
         return None
 
     _, result = topotest.run_and_expect(check_convergence, None, count=60, wait=1)

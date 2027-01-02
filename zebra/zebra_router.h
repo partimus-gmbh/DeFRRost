@@ -282,6 +282,11 @@ extern void zebra_router_show_table_summary(struct vty *vty);
 
 extern uint32_t zebra_router_get_next_sequence(void);
 
+/*
+ * The VRF whose tables EVPN reads and shows: the EVPN VRF, else the default
+ * VRF's (empty) ones. Whether and where EVPN runs is zrouter.evpn_vrf alone,
+ * NULL while none.
+ */
 static inline vrf_id_t zebra_vrf_get_evpn_id(void)
 {
 	return zrouter.evpn_vrf ? zvrf_id(zrouter.evpn_vrf) : VRF_DEFAULT;

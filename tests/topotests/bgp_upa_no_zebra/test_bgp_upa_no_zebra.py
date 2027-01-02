@@ -66,7 +66,10 @@ def setup_module(mod):
 
     for name in ("r1", "r2"):
         router = tgen.gears[name]
-        router.load_frr_config(os.path.join(CWD, "{}/frr.conf".format(name)))
+        router.load_frr_config(
+            os.path.join(CWD, "{}/frr.conf".format(name)),
+            extra_daemons=[("bgpd", "--model")],
+        )
         router.start()
 
     peer = tgen.gears["peer1"]

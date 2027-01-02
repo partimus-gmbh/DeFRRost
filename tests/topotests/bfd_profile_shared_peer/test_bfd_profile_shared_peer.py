@@ -35,6 +35,7 @@ sys.path.append(os.path.join(CWD, "../"))
 from lib import topotest
 from lib.topogen import Topogen, get_topogen
 from lib.common_config import step
+from lib.mgmt_edit import edit_ok
 
 pytestmark = [pytest.mark.bfdd, pytest.mark.bgpd]
 
@@ -67,7 +68,7 @@ def setup_module(mod):
     tgen.start_topology()
 
     for router in tgen.routers().values():
-        router.load_frr_config()
+        router.load_frr_config(extra_daemons=[("bgpd", "--model")])
 
     tgen.start_router()
 
@@ -117,6 +118,30 @@ def configure(commands):
     get_topogen().gears["r1"].vtysh_cmd("configure terminal\n" + commands)
 
 
+NEIGHBOR = (
+    "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/neighbor[address='{}']"
+)
+
+
+def bfd_edit(address, bfd):
+    "Merge bfd settings into the r1 neighbor at address."
+    edit_ok(
+        get_topogen().gears["r1"],
+        "merge",
+        "/frr-services:services",
+        {
+            "frr-services:services": {
+                "l3vpn": [
+                    {
+                        "name": "default",
+                        "frr-bgp:bgp": {"neighbor": [{"address": address, "bfd": bfd}]},
+                    }
+                ]
+            }
+        },
+    )
+
+
 def notifications(peer):
     "Count the notifications bfdd sent for the r1 session to peer."
     r1 = get_topogen().gears["r1"]
@@ -124,28 +149,32 @@ def notifications(peer):
     return output["zebra-notifications"]
 
 
-def register(commands, peer=SHOP):
+def register(what, apply, peer=SHOP):
     """
-    Make a client register the session to peer again, and wait for bfdd to
-    process the registration: the registration goes through zebra, and bfdd
-    answers each one with a notification.
+    Make a client register the session to peer again through apply(), and
+    wait for bfdd to process the registration: the registration goes through
+    zebra, and bfdd answers each one with a notification.
     """
     count = notifications(peer)
-    configure(commands)
+    apply()
     _, result = topotest.run_and_expect(
         lambda: notifications(peer) > count, True, count=10, wait=1
     )
-    assert result, "bfdd did not process the registration: " + commands
+    assert result, "bfdd did not process the registration: " + what
 
 
 def register_bgp(profile):
     "Make bgpd register the session to 192.168.1.2 with another profile."
-    register("router bgp 65001\n neighbor {} bfd profile {}".format(SHOP, profile))
+    register(
+        "bgp profile " + profile,
+        lambda: bfd_edit(SHOP, {"enabled": True, "profile": profile}),
+    )
 
 
 def register_static(profile):
     "Make staticd register the session to 192.168.1.2 with this profile."
-    register("ip route {} {} bfd profile {}".format(STATIC_PREFIX, SHOP, profile))
+    command = "ip route {} {} bfd profile {}".format(STATIC_PREFIX, SHOP, profile)
+    register(command, lambda: configure(command))
 
 
 def test_bfd_client_profile():
@@ -316,7 +345,9 @@ def test_bfd_peer_before_client():
         pytest.skip(tgen.errors)
 
     step("bgpd deregisters 192.168.2.2, which deletes the session")
-    configure("router bgp 65001\n no neighbor 192.168.2.2 bfd")
+    edit_ok(
+        get_topogen().gears["r1"], "delete", NEIGHBOR.format("192.168.2.2") + "/bfd"
+    )
     expect_no_session("192.168.2.2")
 
     step("Add peer 192.168.2.2 with minimum TTL 1, then bgpd registers it")
@@ -328,10 +359,19 @@ def test_bfd_peer_before_client():
         "minimum-ttl": 1,
     }
     expect_session(MHOP, expected, count=30)
-    # A single command, so a single registration: bfdd keeps the settings
+    # A single commit, so a single registration: bfdd keeps the settings
     # of the first one, as it would for a session the client creates.
     register(
-        "router bgp 65001\n neighbor 192.168.2.2 bfd 4 900 900",
+        "bgp timers 4 900 900",
+        lambda: bfd_edit(
+            "192.168.2.2",
+            {
+                "enabled": True,
+                "detect-multiplier": 4,
+                "receive-interval": 900,
+                "transmit-interval": 900,
+            },
+        ),
         peer=MHOP,
     )
     expect_session(MHOP, expected)

@@ -18,6 +18,8 @@ import platform
 # Import topogen and topotest helpers
 from lib import topotest
 from lib.topogen import Topogen, get_topogen
+from lib.mgmt_edit import edit_ok, rejections, vtysh_ok
+from lib.policy_model import running
 from lib.topolog import logger
 from lib.common_config import step, write_test_header
 
@@ -215,6 +217,11 @@ def teardown_module():
     tgen.stop_topology()
 
 
+def route_maps(r1):
+    "The names of the route-maps in mgmtd's running data."
+    return [m["name"] for m in running(r1, "frr-route-map:lib").get("route-map", [])]
+
+
 def check_show_running(r1, present=None, absent=None):
     showrun = r1.vtysh_cmd("show running")
 
@@ -366,7 +373,26 @@ def test_zebra_urib_import(request):
         """
         conf term
          no ip import-table 10 distance 123
-         route-map IMPORT-FILTER permit 10
+        """
+    )
+    edit_ok(
+        r1,
+        "merge",
+        "/frr-route-map:lib",
+        {
+            "frr-route-map:lib": {
+                "route-map": [
+                    {
+                        "name": "IMPORT-FILTER",
+                        "entry": [{"sequence": 10, "action": "permit"}],
+                    }
+                ]
+            }
+        },
+    )
+    r1.vtysh_cmd(
+        """
+        conf term
          ip import-table 10 distance 123 route-map IMPORT-FILTER
         """
     )
@@ -379,32 +405,32 @@ def test_zebra_urib_import(request):
     test_func = partial(
         check_show_running,
         r1,
-        present=[
-            "route-map IMPORT-FILTER permit 10",
-            "ip import-table 10 distance 123 route-map IMPORT-FILTER",
-        ],
+        present=["ip import-table 10 distance 123 route-map IMPORT-FILTER"],
     )
     _, result = topotest.run_and_expect(test_func, None)
     assert result is None, result
+    assert "IMPORT-FILTER" in route_maps(
+        r1
+    ), "route-map IMPORT-FILTER not in mgmtd's running data"
 
     r1.vtysh_cmd(
         """
         conf term
          no ip import-table 10 route-map IMPORT-FILTER
-         no route-map IMPORT-FILTER
         """
     )
+    edit_ok(r1, "delete", "/frr-route-map:lib/route-map[name='IMPORT-FILTER']")
 
     test_func = partial(
         check_show_running,
         r1,
-        absent=[
-            "ip import-table 10 distance 123 route-map IMPORT-FILTER",
-            "route-map IMPORT-FILTER permit 10",
-        ],
+        absent=["ip import-table 10 distance 123 route-map IMPORT-FILTER"],
     )
     _, result = topotest.run_and_expect(test_func, None)
     assert result is None, result
+    assert "IMPORT-FILTER" not in route_maps(
+        r1
+    ), "route-map IMPORT-FILTER in mgmtd's running data"
 
 
 def test_zebra_static_route_preferred_over_sharp_import(request):
@@ -647,25 +673,25 @@ def test_zebra_import_bad_values(request):
     r1 = tgen.gears["r1"]
     _cleanup_added_import_test_routes(r1)
 
+    # 0, 254 and 255 are outside the range of the command, 252 is refused
+    # by frr-zebra
     invids = [0, 252, 254, 255]
     step("Verify invalid table IDs are rejected")
     for tid in invids:
-        json = f"""{{"import-kernel-table":[{{"afi-safi":"frr-routing:ipv4-unicast","table-id":{tid}}}]}}"""
-        rc, stdout, _ = r1.net.cmd_status(
-            f"vtysh -c 'conf term' -c 'mgmt edit create /frr-zebra:zebra lock commit {json}'",
-            warn=False,
+        rc, stdout, stderr = r1.net.cmd_status(
+            f"vtysh -c 'conf term' -c 'ip import-table {tid}'", warn=False
         )
-        assert rc, f"Pass with invalid table ID {tid}: {stdout}"
+        assert rejections(
+            stdout + stderr
+        ), f"Pass with invalid table ID {tid}: {stdout}"
 
-    valids = [1, 253, 1000]
+    valids = [1, 251]
     step("Verify valid table IDs are accepted")
     for tid in valids:
-        json = f"""{{"import-kernel-table":[{{"afi-safi":"frr-routing:ipv4-unicast","table-id":{tid}}}]}}"""
-        rc, stdout, _ = r1.net.cmd_status(
-            f"vtysh -c 'conf term' -c 'mgmt edit create /frr-zebra:zebra lock commit {json}'",
-            warn=False,
+        rc, stdout, stderr = r1.net.cmd_status(
+            f"vtysh -c 'conf term' -c 'ip import-table {tid}'", warn=False
         )
-        assert rc == 0, f"Failure with valid table ID {tid}: {stdout}"
+        vtysh_ok(r1, f"ip import-table {tid}", rc, stdout + stderr)
 
 
 def test_memory_leak():

@@ -53,6 +53,7 @@ sys.path.append(os.path.join(CWD, "../"))
 from lib import topotest
 from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib.topolog import logger
+from lib.mgmt_edit import edit_ok, edits_ok
 
 pytestmark = [pytest.mark.bgpd]
 
@@ -136,7 +137,7 @@ def setup_module(mod):
     router_list = tgen.routers()
 
     for router in router_list.values():
-        router.load_frr_config()
+        router.load_frr_config(extra_daemons=[("bgpd", "--model")])
 
     tgen.start_router()
 
@@ -356,19 +357,57 @@ def test_bgp_client_to_client():
     r4 = tgen.gears["r4"]
     r6 = tgen.gears["r6"]
 
-    r3.vtysh_cmd(
-        """ configure
-            router bgp 100
-            no bgp client-to-client reflection
-            address-family ipv4 unicast
-            no neighbor 10.1.3.1 route-reflector-client"""
+    edits_ok(
+        r3,
+        [
+            (
+                "delete",
+                "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/neighbor[address='10.1.3.1']/address-family",
+                None,
+            ),
+            (
+                "merge",
+                "/frr-services:services",
+                {
+                    "frr-services:services": {
+                        "l3vpn": [
+                            {
+                                "name": "default",
+                                "frr-bgp:bgp": {
+                                    "route-reflection": {"client-to-client": False}
+                                },
+                            }
+                        ]
+                    }
+                },
+            ),
+        ],
     )
-    r6.vtysh_cmd(
-        """ configure
-            router bgp 100
-            no bgp client-to-client reflection
-            address-family ipv4 unicast
-            no neighbor 10.6.8.2 route-reflector-client"""
+    edits_ok(
+        r6,
+        [
+            (
+                "delete",
+                "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/neighbor[address='10.6.8.2']/address-family",
+                None,
+            ),
+            (
+                "merge",
+                "/frr-services:services",
+                {
+                    "frr-services:services": {
+                        "l3vpn": [
+                            {
+                                "name": "default",
+                                "frr-bgp:bgp": {
+                                    "route-reflection": {"client-to-client": False}
+                                },
+                            }
+                        ]
+                    }
+                },
+            ),
+        ],
     )
 
     # Test r4: should have 3 total paths : 2 with cluster length 1 in multipath and
@@ -390,20 +429,56 @@ def test_bgp_client_to_client():
     ), "The no client-to-client option doesn't reflects the intended paths in r3 or r6"
 
     # resets router configuration
-    r3.vtysh_cmd(
-        """ configure
-            router bgp 100
-            bgp client-to-client reflection 
-            address-family ipv4 unicast
-            neighbor 10.1.3.1 route-reflector-client"""
+    edit_ok(
+        r3,
+        "merge",
+        "/frr-services:services",
+        {
+            "frr-services:services": {
+                "l3vpn": [
+                    {
+                        "name": "default",
+                        "frr-bgp:bgp": {
+                            "route-reflection": {"client-to-client": True},
+                            "neighbor": [
+                                {
+                                    "address": "10.1.3.1",
+                                    "address-family": {
+                                        "ipv4-unicast": {"route-reflector-client": True}
+                                    },
+                                }
+                            ],
+                        },
+                    }
+                ]
+            }
+        },
     )
 
-    r6.vtysh_cmd(
-        """ configure
-            router bgp 100
-            bgp client-to-client reflection 
-            address-family ipv4 unicast
-            neighbor 10.6.8.2 route-reflector-client"""
+    edit_ok(
+        r6,
+        "merge",
+        "/frr-services:services",
+        {
+            "frr-services:services": {
+                "l3vpn": [
+                    {
+                        "name": "default",
+                        "frr-bgp:bgp": {
+                            "route-reflection": {"client-to-client": True},
+                            "neighbor": [
+                                {
+                                    "address": "10.6.8.2",
+                                    "address-family": {
+                                        "ipv4-unicast": {"route-reflector-client": True}
+                                    },
+                                }
+                            ],
+                        },
+                    }
+                ]
+            }
+        },
     )
 
     # Test r4: verify that the topology converged back to it's original state

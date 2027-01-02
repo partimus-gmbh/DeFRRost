@@ -40,6 +40,7 @@ sys.path.append(os.path.join(CWD, "../"))
 from lib import topotest
 from lib.topogen import Topogen, get_topogen
 from lib.common_config import step
+from lib.mgmt_edit import edit_ok
 
 pytestmark = [pytest.mark.bgpd]
 
@@ -63,7 +64,10 @@ def setup_module(mod):
     tgen.start_topology()
 
     for rname, router in tgen.routers().items():
-        router.load_frr_config(os.path.join(CWD, "{}/frr.conf".format(rname)))
+        router.load_frr_config(
+            os.path.join(CWD, "{}/frr.conf".format(rname)),
+            extra_daemons=[("bgpd", "--model")],
+        )
 
     tgen.start_router()
 
@@ -128,17 +132,31 @@ def _wait_r1_state(router, npaths, best, mpath_nexthops):
     assert result is None, "r1 did not converge: {}".format(result)
 
 
-def _r4_network(tgen, prefix, add):
-    tgen.gears["r4"].vtysh_cmd(
-        """
-        configure terminal
-        router bgp 65004
-        address-family ipv4 unicast
-        {}network {}
-        """.format(
-            "" if add else "no ", prefix
-        )
+UNICAST = "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/address-family/ipv4-unicast"
+
+
+def _network(router, prefix, add):
+    "Originate prefix from router's ipv4 unicast (add), or stop it."
+    if not add:
+        edit_ok(router, "delete", "%s/network[prefix='%s']" % (UNICAST, prefix))
+        return
+    family = {"ipv4-unicast": {"network": [{"prefix": prefix}]}}
+    edit_ok(
+        router,
+        "merge",
+        "/frr-services:services",
+        {
+            "frr-services:services": {
+                "l3vpn": [
+                    {"name": "default", "frr-bgp:bgp": {"address-family": family}}
+                ]
+            }
+        },
     )
+
+
+def _r4_network(tgen, prefix, add):
+    _network(tgen.gears["r4"], prefix, add)
 
 
 def _check_not_reinstalled(tgen, before_version, before_adds, sentinel):
@@ -186,16 +204,7 @@ def test_bestpath_moves_into_multipath_set():
         pytest.skip(tgen.errors)
 
     step("r2 advertises; it wins on router-id and joins r3 as multipath")
-    tgen.gears["r2"].vtysh_cmd(
-        """
-        configure terminal
-        router bgp 65002
-        address-family ipv4 unicast
-        network {}
-        """.format(
-            PREFIX
-        )
-    )
+    _network(tgen.gears["r2"], PREFIX, True)
     _wait_r1_state(tgen.gears["r1"], 3, R2_NH, {R2_NH, R3_NH})
 
 
@@ -239,12 +248,32 @@ def test_aggregate_change_still_announced():
         pytest.skip(tgen.errors)
 
     step("r3 adds a community to its multipath path")
-    tgen.gears["r3"].vtysh_cmd(
-        """
-        configure terminal
-        route-map r3-out permit 10
-        set community 65002:3
-        """
+    edit_ok(
+        tgen.gears["r3"],
+        "merge",
+        "/frr-route-map:lib",
+        {
+            "frr-route-map:lib": {
+                "route-map": [
+                    {
+                        "name": "r3-out",
+                        "entry": [
+                            {
+                                "sequence": 10,
+                                "set-action": [
+                                    {
+                                        "action": "frr-bgp-route-map:set-community",
+                                        "rmap-set-action": {
+                                            "frr-bgp-route-map:community-string": "65002:3"
+                                        },
+                                    }
+                                ],
+                            }
+                        ],
+                    }
+                ]
+            }
+        },
     )
 
     step("r4 receives r1's aggregate with r3's community")
@@ -272,16 +301,7 @@ def test_multipath_change_still_reinstalls():
     before_adds = _zebra_bgp_route_adds(r1)
 
     step("Withdraw r3's multipath path")
-    tgen.gears["r3"].vtysh_cmd(
-        """
-        configure terminal
-        router bgp 65002
-        address-family ipv4 unicast
-        no network {}
-        """.format(
-            PREFIX
-        )
-    )
+    _network(tgen.gears["r3"], PREFIX, False)
 
     step("Multipath change must still reinstall the route in zebra")
     _wait_r1_state(r1, 2, R2_NH, {R2_NH})

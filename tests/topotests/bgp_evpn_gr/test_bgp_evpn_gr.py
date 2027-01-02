@@ -15,6 +15,9 @@
 # Host1 advertises IPv4/v6 prefixes to PE1.
 # PE1 advertises these prefixes to PE2 as EVPN type-5 routes (gateway IP = Host1 IP).
 # Host1 MAC/IP is advertised by PE1 as EVPN type-2 route.
+#
+# All four run bgpd --model: BGP and EVPN are the YANG section of their
+# frr.conf. Graceful restart is all-instances/graceful-restart of the tree.
 
 import os
 import sys
@@ -23,7 +26,7 @@ import time
 import functools
 import pytest
 
-pytestmark = [pytest.mark.bgpd, pytest.mark.evpn]
+pytestmark = [pytest.mark.bgpd, pytest.mark.evpn, pytest.mark.mgmtd]
 
 CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(os.path.join(CWD, "../"))
@@ -39,6 +42,7 @@ from lib.common_config import (
     shutdown_bringup_interface_in_kernel,
     start_router_daemons,
 )
+from lib.mgmt_edit import config_loads_ok
 
 
 def build_topo(tgen):
@@ -104,7 +108,7 @@ def setup_module(mod):
     # Load FRR configuration for each router
     for rname, router in tgen.routers().items():
         logger.info(f"Loading config to router {rname}")
-        router.load_frr_config()
+        router.load_frr_config(extra_daemons=[("bgpd", "--model")])
 
     tgen.start_router()
 
@@ -436,6 +440,16 @@ def _gr_r_bit_set(router: TopoRouter, neighbor_ip: str) -> bool:
     return False
 
 
+def test_the_configuration_loads():
+    "frr.conf, its YANG section with the BGP and EVPN tree included, loaded without a refusal."
+    tgen = get_topogen()
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+
+    for router in tgen.routers().values():
+        config_loads_ok(router)
+
+
 def test_bgp_evpn_gr_stale_and_recovery():
     tgen = get_topogen()
     pe1 = tgen.gears["PE1"]
@@ -597,6 +611,7 @@ def test_bgp_evpn_gr_stale_and_recovery():
     try:
         start_router_daemons(tgen, "PE2", ["bgpd"])
         logger.info("BGP daemon start command completed")
+        config_loads_ok(router_pe2)
 
         # Apply BGP configuration using vtysh -f
         logger.info(f"Applying BGP config from: {source_config}")
@@ -754,6 +769,7 @@ def test_bgp_evpn_gr_stale_cleanup_on_timeout():
     try:
         start_router_daemons(tgen, "PE2", ["bgpd"])
         logger.info("BGP daemon start command completed")
+        config_loads_ok(router_pe2)
 
         # Apply BGP configuration using vtysh -f
         logger.info(f"Applying BGP config from: {source_config}")

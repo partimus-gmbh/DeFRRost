@@ -26,6 +26,7 @@ sys.path.append(os.path.join(CWD, "../"))
 # pylint: disable=C0413
 from lib import topotest
 from lib.topogen import Topogen, TopoRouter, get_topogen
+from lib.mgmt_edit import edit_ok
 
 
 pytestmark = [pytest.mark.bgpd]
@@ -55,7 +56,9 @@ def setup_module(mod):
             TopoRouter.RD_ZEBRA, os.path.join(CWD, "{}/zebra.conf".format(rname))
         )
         router.load_config(
-            TopoRouter.RD_BGP, os.path.join(CWD, "{}/bgpd.conf".format(rname))
+            TopoRouter.RD_BGP,
+            os.path.join(CWD, "{}/bgpd.conf".format(rname)),
+            "--model",
         )
 
     tgen.start_router()
@@ -144,12 +147,10 @@ def test_remove_loop_detection_on_one_peer():
         expected = {"totalPrefixCounter": 3}
         return topotest.json_cmp(output, expected)
 
-    r2.vtysh_cmd(
-        """
-        configure terminal
-         router bgp 65002
-          no neighbor 192.168.255.2 sender-as-path-loop-detection
-        """
+    edit_ok(
+        r2,
+        "delete",
+        "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/neighbor[address='192.168.255.2']/suppress-routes-with-peer-as",
     )
 
     r2.vtysh_cmd(
@@ -181,14 +182,30 @@ def test_loop_detection_on_peer_group():
         expected = {"totalPrefixCounter": 2}
         return topotest.json_cmp(output, expected)
 
-    r2.vtysh_cmd(
-        """
-        configure terminal
-         router bgp 65002
-          neighbor loop_group peer-group
-          neighbor 192.168.255.2 peer-group loop_group
-          neighbor loop_group sender-as-path-loop-detection
-        """
+    edit_ok(
+        r2,
+        "merge",
+        "/frr-services:services",
+        {
+            "frr-services:services": {
+                "l3vpn": [
+                    {
+                        "name": "default",
+                        "frr-bgp:bgp": {
+                            "group": [
+                                {
+                                    "name": "loop_group",
+                                    "suppress-routes-with-peer-as": True,
+                                }
+                            ],
+                            "neighbor": [
+                                {"address": "192.168.255.2", "group": "loop_group"}
+                            ],
+                        },
+                    }
+                ]
+            }
+        },
     )
 
     r2.vtysh_cmd(

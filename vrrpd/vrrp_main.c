@@ -12,6 +12,7 @@
 
 #include "lib/command.h"
 #include "lib/filter.h"
+#include "lib/plist.h"
 #include "lib/if.h"
 #include "lib/libfrr.h"
 #include "lib/log.h"
@@ -119,6 +120,9 @@ FRR_DAEMON_INFO(vrrpd, VRRP,
 
 	.yang_modules = vrrp_yang_modules,
 	.n_yang_modules = array_size(vrrp_yang_modules),
+
+	/* the access- and prefix-lists come from mgmtd */
+	.flags = FRR_POLICY_BACKEND,
 );
 /* clang-format on */
 
@@ -145,7 +149,13 @@ int main(int argc, char **argv, char **envp)
 
 	master = frr_init();
 
-	access_list_init();
+	/*
+	 * mgmtd owns the lists and sends both kinds: no commands of their own
+	 * (FRR_POLICY_BACKEND). vrrpd applies none, a vty's access-class names
+	 * one.
+	 */
+	access_list_init_new(true);
+	prefix_list_init();
 	vrrp_debug_init();
 	vrrp_zebra_init();
 	vrrp_vty_init();

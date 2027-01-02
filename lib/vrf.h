@@ -233,11 +233,8 @@ extern int vrf_bind(vrf_id_t vrf_id, int fd, const char *ifname);
 /* The default VRF ID */
 #define VRF_DEFAULT 0
 
-/* Must be called only during startup, before config is read */
-extern void vrf_set_default_name(const char *default_name);
-
-extern const char *vrf_get_default_name(void);
-#define VRF_DEFAULT_NAME    vrf_get_default_name()
+/* The name of the default VRF, fixed */
+#define VRF_DEFAULT_NAME "default"
 
 /*
  * VRF backend routines

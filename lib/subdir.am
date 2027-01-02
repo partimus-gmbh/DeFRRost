@@ -33,8 +33,8 @@ lib_libfrr_la_SOURCES = \
 	lib/explicit_bzero.c \
 	lib/ferr.c \
 	lib/filter.c \
-	lib/filter_cli.c \
 	lib/filter_nb.c \
+	lib/filter_rules.c \
 	lib/flex_algo.c \
 	lib/frrcu.c \
 	lib/frrlua.c \
@@ -72,10 +72,12 @@ lib_libfrr_la_SOURCES = \
 	lib/md5.c \
 	lib/memory.c \
 	lib/mgmt_be_client.c \
+	lib/mgmt_be_policy.c \
 	lib/mgmt_fe_client.c \
 	lib/mgmt_msg.c \
 	lib/mgmt_msg_native.c \
 	lib/mlag.c \
+	lib/model_driven.c \
 	lib/module.c \
 	lib/mpls.c \
 	lib/srv6.c \
@@ -85,13 +87,13 @@ lib_libfrr_la_SOURCES = \
 	lib/nexthop_group.c \
 	lib/northbound.c \
 	lib/northbound_cli.c \
-	lib/northbound_db.c \
 	lib/northbound_notif.c \
 	lib/northbound_oper.c \
 	lib/ntop.c \
 	lib/openbsd-tree.c \
 	lib/pid_output.c \
 	lib/plist.c \
+	lib/policy_hold.c \
 	lib/prefix.c \
 	lib/privs.c \
 	lib/ptm_lib.c \
@@ -99,7 +101,7 @@ lib_libfrr_la_SOURCES = \
 	lib/qobj.c \
 	lib/ringbuf.c \
 	lib/routemap.c \
-	lib/routemap_cli.c \
+	lib/routemap_clauses.c \
 	lib/routemap_northbound.c \
 	lib/sbuf.c \
 	lib/seqlock.c \
@@ -148,6 +150,8 @@ lib_libfrr_la_SOURCES = \
 nodist_lib_libfrr_la_SOURCES = \
 	yang/frr-affinity-map.yang.c \
 	yang/frr-backend.yang.c \
+	yang/frr-cli.yang.c \
+	yang/frr-defaults.yang.c \
 	yang/frr-filter.yang.c \
 	yang/frr-host.yang.c \
 	yang/frr-if-rmap.yang.c \
@@ -156,6 +160,7 @@ nodist_lib_libfrr_la_SOURCES = \
 	yang/frr-route-map.yang.c \
 	yang/frr-route-types.yang.c \
 	yang/frr-vrf.yang.c \
+	yang/frr-vpn-types.yang.c \
 	yang/frr-routing.yang.c \
 	yang/frr-nexthop.yang.c \
 	yang/ietf/frr-deviations-ietf-key-chain.yang.c \
@@ -167,19 +172,20 @@ nodist_lib_libfrr_la_SOURCES = \
 	yang/ietf/ietf-bgp-types.yang.c \
 	yang/frr-module-translator.yang.c \
 	yang/ietf/ietf-srv6-types.yang.c \
+	yang/frr-bgp-types.yang.c \
+	yang/frr-bgp-filter.yang.c \
+	yang/frr-bgp-route-map.yang.c \
+	yang/frr-ospf-route-map.yang.c \
+	yang/frr-ospf6-route-map.yang.c \
+	yang/frr-pim-route-map.yang.c \
+	yang/frr-zebra-route-map.yang.c \
 	# end
-
-if SQLITE3
-lib_libfrr_la_LIBADD += $(SQLITE3_LIBS)
-lib_libfrr_la_SOURCES += lib/db.c
-endif
 
 clippy_scan += \
 	lib/libagentx.c \
 	lib/affinitymap_cli.c \
 	lib/host_cli.c \
 	lib/if.c \
-	lib/filter_cli.c \
 	lib/if_rmap.c \
 	lib/keychain_cli.c \
 	lib/log_cli.c \
@@ -190,7 +196,6 @@ clippy_scan += \
 	lib/northbound_cli.c \
 	lib/plist.c \
 	lib/routemap.c \
-	lib/routemap_cli.c \
 	lib/event.c \
 	lib/vty.c \
 	lib/zlog_5424_cli.c \
@@ -210,6 +215,7 @@ nobase_pkginclude_HEADERS += \
 	lib/buffer.h \
 	lib/checksum.h \
 	lib/mlag.h \
+	lib/model_driven.h \
 	lib/command.h \
 	lib/command_graph.h \
 	lib/command_match.h \
@@ -217,12 +223,12 @@ nobase_pkginclude_HEADERS += \
 	lib/cspf.h \
 	lib/csv.h \
 	lib/darr.h \
-	lib/db.h \
 	lib/debug.h \
 	lib/defaults.h \
 	lib/distribute.h \
 	lib/ferr.h \
 	lib/filter.h \
+	lib/filter_rules.h \
 	lib/flex_algo.h \
 	lib/freebsd-queue.h \
 	lib/frrdistance.h \
@@ -260,6 +266,7 @@ nobase_pkginclude_HEADERS += \
 	lib/md5.h \
 	lib/memory.h \
 	lib/mgmt_be_client.h \
+	lib/mgmt_be_policy.h \
 	lib/mgmt_defines.h \
 	lib/mgmt_fe_client.h \
 	lib/mgmt_msg.h \
@@ -275,10 +282,10 @@ nobase_pkginclude_HEADERS += \
 	lib/nexthop_group_private.h \
 	lib/northbound.h \
 	lib/northbound_cli.h \
-	lib/northbound_db.h \
 	lib/openbsd-queue.h \
 	lib/openbsd-tree.h \
 	lib/plist.h \
+	lib/policy_hold.h \
 	lib/prefix.h \
 	lib/printfrr.h \
 	lib/privs.h \
@@ -289,6 +296,7 @@ nobase_pkginclude_HEADERS += \
 	lib/queue.h \
 	lib/ringbuf.h \
 	lib/routemap.h \
+	lib/routemap_clauses.h \
 	lib/route_opaque.h \
 	lib/sbuf.h \
 	lib/seqlock.h \
@@ -346,6 +354,7 @@ noinst_HEADERS += \
 	lib/clippy.h \
 	lib/frregex_real.h \
 	lib/plist_int.h \
+	lib/policy_hold_engines.h \
 	lib/printf/printfcommon.h \
 	lib/printf/printflocal.h \
 	#end

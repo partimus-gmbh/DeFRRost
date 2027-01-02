@@ -4,12 +4,16 @@
 #
 # Debian packages of the VM rootfs, one per line. The list follows
 # tests/topotests/Dockerfile. Differences to it:
-# - snmp-mibs-downloader is left out: it is in non-free and fetches the
-#   MIBs from the internet at install time, which cannot be pinned.
+# - snmp-mibs-downloader comes from non-free of the snapshot. Since 1.7
+#   it carries the IETF and IANA MIBs it installs, nothing is fetched at
+#   install time. The three MIB fixes the Dockerfile fetches from
+#   frr-mibs are a pinned download in inputs.lock.
 # - librtr-dev comes from Debian instead of deb.frrouting.org.
 # - grpcio, grpcio-tools and protobuf come from Debian, the pip packages
 #   of the Dockerfile are in requirements-topotests.txt.
 # - The VM extras at the end replace what docker provides.
+# - The test tools at the end are used by suites but missing from the
+#   Dockerfile.
 
 # Basic build requirements from documentation
 autoconf
@@ -66,6 +70,7 @@ net-tools
 python3
 python3-pip
 snmp
+snmp-mibs-downloader
 snmpd
 sudo
 time
@@ -96,3 +101,10 @@ procps
 psmisc
 ethtool
 ca-certificates
+
+# Test tools the suites call that the Dockerfile lacks: iptables and
+# ip6tables (nft backend) for packet drops and marks, snmptrapd for the
+# SNMP trap tests, ssmping (ssmping, asmping, ssmpingd) for PIM SSM
+iptables
+snmptrapd
+ssmping

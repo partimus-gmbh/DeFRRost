@@ -55,26 +55,6 @@ moment. Retrofitting the “show” commands is a completely different story
 and shouldn’t happen anytime soon. This should hinder progress towards
 moving the CLI to a separate program.
 
-Proposed feature: confirmed commits
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-
-Confirmed commits allow the user to request an automatic rollback to the
-previous configuration if the commit operation is not confirmed within a
-number of minutes. This is particularly useful when the user is
-accessing the CLI through the network (e.g. using SSH) and any
-configuration change might cause an unexpected loss of connectivity
-between the user and the router (e.g. misconfiguration of a routing
-protocol). By using a confirmed commit, the user can rest assured the
-connectivity will be restored after the given timeout expires, avoiding
-the need to access the router physically to fix the problem.
-
-Example of how this feature could be provided in the CLI:
-``commit confirmed [minutes <1-60>]``. The ability to do confirmed
-commits should also be exposed in the northbound API so that the
-northbound plugins can also take advantage of it (in the case of the
-Sysrepo plugin, confirmed commit is implemented externally in the
-*netopeer2-server* daemon).
-
 Proposed feature: enable/disable configuration commands/sections
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
@@ -156,8 +136,7 @@ In the new northbound architecture, reloading the configuration file can
 be easily implemented using a configuration transaction. Once the FRR
 northbound retrofitting process is complete, all daemons should have the
 ability to reload their configuration files upon receiving the SIGHUP
-signal, or when the ``configuration load [...] replace`` command is
-used. Once that point is reached, the *frr-reload.py* script will no
+signal. Once that point is reached, the *frr-reload.py* script will no
 longer be necessary and should be removed from the FRR repository.
 
 Configuration changes coming from the kernel
@@ -232,49 +211,6 @@ restarts after the other FRR daemons. Other solution would be to store
 the shared configuration objects in the northbound SQL database and make
 all daemons fetch these objects from there. So far no work has been made
 on this area as more investigation needs to be done.
-
-vtysh support
-~~~~~~~~~~~~~
-
-As explained in the [[Transactional CLI]] page, all commands introduced
-by the transactional CLI are not yet available in *vtysh*. This needs to
-be addressed in the short term future. Some challenges for doing that
-work include:
-
-* How to display configurations (running, candidates and rollbacks) in a more
-  clever way? The implementation of the ``show running-config`` command in
-  *vtysh* is not something that should be followed as an example. A better idea
-  would be to fetch the desired configuration from all daemons (encoded in JSON
-  for example), merge them all into a single ``lyd_node`` variable and then
-  display the combined configurations from this variable (the configuration
-  merges would transparently take care of combining the shared configuration
-  objects). In order to be able to manipulate the JSON configurations, *vtysh*
-  will need to load the YANG modules from all daemons at startup (this might
-  have a minimal impact on startup time). The only issue with this approach is
-  that the ``cli_show()`` callbacks from all daemons are embedded in their
-  binaries and thus not accessible externally. It might be necessary to compile
-  these callbacks on a separate shared library so that they are accessible to
-  *vtysh* too. Other than that, displaying the combined configurations in the
-  JSON/XML formats should be straightforward.
-
-* With the current design, transaction IDs are per-daemon and not global across
-  all FRR daemons. This means that the same transaction ID can represent
-  different transactions on different daemons. Given this observation, how to
-  implement the ``rollback configuration`` command in *vtysh*? The easy solution
-  would be to add a ``daemon WORD`` argument to specify the context of the
-  rollback, but per-daemon rollbacks would certainly be confusing and convoluted
-  to end users. A better idea would be to attack the root of the problem: change
-  configuration transactions to be global instead of being per-daemon. This
-  involves a bigger change in the northbound architecture, and would have
-  implications on how transactions are stored in the SQL database
-  (daemon-specific and shared configuration objects would need to have their own
-  tables or columns).
-
-* Loading configuration files in the JSON or XML formats will be tricky, as
-  *vtysh* will need to know which sections of the configuration should be sent
-  to which daemons. *vtysh* will either need to fetch the YANG modules
-  implemented by all daemons at runtime or obtain this information at
-  compile-time somehow.
 
 Detecting type mismatches at compile-time
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

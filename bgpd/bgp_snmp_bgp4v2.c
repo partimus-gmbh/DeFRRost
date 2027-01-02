@@ -620,19 +620,25 @@ bgp4v2PathAttrLookup(struct variable *v, oid name[], size_t *length,
 		idx++;
 
 		if (family == AF_INET) {
-			if (*length - idx < IN_ADDR_SIZE)
+			if (*length - idx < IN_ADDR_SIZE) {
+				bgp_dest_unlock_node(dest);
 				return NULL;
+			}
 			oid2in_addr(name + idx, IN_ADDR_SIZE, &paddr.ip._v4_addr);
 			idx += IN_ADDR_SIZE;
 		} else {
-			if (*length - idx < IN6_ADDR_SIZE)
+			if (*length - idx < IN6_ADDR_SIZE) {
+				bgp_dest_unlock_node(dest);
 				return NULL;
+			}
 			oid2in6_addr(name + idx, &paddr.ip._v6_addr);
 			idx += IN6_ADDR_SIZE;
 		}
 
-		if (*length - idx < 1)
+		if (*length - idx < 1) {
+			bgp_dest_unlock_node(dest);
 			return NULL;
+		}
 
 		/* get bgp4V2NlriIndex	*/
 		nlri_index = name[idx];

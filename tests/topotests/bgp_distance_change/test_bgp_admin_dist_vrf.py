@@ -89,7 +89,10 @@ from lib.topotest import platform_has_vrf
 # Global variables
 topo = None
 bgp_convergence = False
-pytestmark = [pytest.mark.bgpd, pytest.mark.staticd]
+pytestmark = [
+    pytest.mark.bgpd,
+    pytest.mark.staticd,
+]
 
 NETWORK = {
     "ipv4": [
@@ -137,7 +140,7 @@ def setup_module(mod):
 
     # Starting topology, create tmp files which are loaded to routers
     #  to start daemons and then start routers
-    start_topology(tgen)
+    start_topology(tgen, bgp_model=True)
 
     # Creating configuration from JSON
     build_config_from_json(tgen, topo)

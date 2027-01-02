@@ -292,6 +292,12 @@ int main(int argc, char **argv)
 	printchk("\"\"", "%pSQqn", (char *)NULL);
 	printchk("(null)", "%pSQq", (char *)NULL);
 
+	printchk("\"bl\\\"ah\\u0001te[st\\nab]c\\\\\xc3\xa9\"", "%pSJ",
+		 "bl\"ah\x01te[st\nab]c\\\xc3\xa9");
+	printchk("\"nu\\u0000ll\"", "%5pSJ", nulltest);
+	printchk("\"\"", "%pSJ", "");
+	printchk("null", "%pSJ", (char *)NULL);
+
 
 	printchk("first,second,third", "%pSA", sarr);
 	printchk("first,second,third", "%pSA", sptr);
@@ -446,6 +452,19 @@ int main(int argc, char **argv)
 	printchk("65400", "%pASP", &asn);
 	printchk("0.65400", "%pASE", &asn);
 	printchk("65400", "%pASD", &asn);
+	/* asdot is asplain below 65536, 65535 included (RFC 5396, section 1) */
+	asn = 65534;
+	printchk("65534", "%pASP", &asn);
+	printchk("65534", "%pASD", &asn);
+	printchk("0.65534", "%pASE", &asn);
+	asn = 65535;
+	printchk("65535", "%pASP", &asn);
+	printchk("65535", "%pASD", &asn);
+	printchk("0.65535", "%pASE", &asn);
+	asn = 65536;
+	printchk("65536", "%pASP", &asn);
+	printchk("1.0", "%pASD", &asn);
+	printchk("1.0", "%pASE", &asn);
 
 	return !!errors;
 }

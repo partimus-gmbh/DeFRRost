@@ -509,11 +509,11 @@ for each VRF.
 This conceptual view introduces the *Default VRF* case. If the user does not
 configure any specific VRF, then by default, FRR uses the *Default VRF*. The
 name "default" is used to refer to this VRF in various CLI commands and YANG
-models. It is possible to change that name by passing the ``-o`` option to all
-daemons, for example, one can use ``-o vrf0`` to change the name to "vrf0".
-The easiest way to pass the same option to all daemons is to use the
-``frr_global_options`` variable in the
-:ref:`Daemons Configuration File <daemons-configuration-file>`.
+models. The name is fixed: a daemon keeps it for VRF id 0 whatever name zebra
+announces for that id, and refuses a VRF of that name with another id. All
+daemons run from the same FRR version, and a start option this version does not
+have (such as ``-o``, which named the default VRF) must be taken out of the
+site configuration, for example ``frr_global_options``, before the upgrade.
 
 Configuring VRF networking contexts can be done in various ways on FRR. The VRF
 interfaces can be configured by entering in interface configuration mode
@@ -534,6 +534,14 @@ to find the next route table to use to look for a route match.  As such if
 your VRF table does not have a default blackhole route with a high metric
 VRF route lookup will leave the table specified by the VRF, which is undesirable.
 
+Each VRF needs a table of its own. *Zebra* does not take the table of a Linux
+VRF device that names the main table of the default VRF (254, or the table
+given with :option:`--routing-table`) or the table of another VRF: that VRF
+stays down, its daemons do not see it, and *Zebra* logs a warning and shows
+the reason with :clicmd:`show vrf [json]`. Of two VRF devices on one table, the one that came
+first keeps it. The VRF comes up without a restart once its device is made
+again on a free table or the other VRF goes.
+
 Some commands in relationship to VRF:
 
 .. clicmd:: vrf VRF
@@ -543,6 +551,11 @@ Some commands in relationship to VRF:
    *Zebra* does not create Linux VRF.
    The network administrator can however decide to provision this command in
    configuration file to provide more clarity about the intended configuration.
+
+.. clicmd:: show vrf [json]
+
+   The VRFs *Zebra* knows, with the id and table of those that are up, and for
+   a VRF that stays down because its table is not free, the table and why.
 
 .. clicmd:: show ip route vrf VRF
 

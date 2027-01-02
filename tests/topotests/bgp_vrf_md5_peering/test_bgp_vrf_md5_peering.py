@@ -51,7 +51,7 @@ def setup_module(mod):
     r1.cmd_raises("ip link set r1-eth0 master public")
 
     r1.load_config(TopoRouter.RD_ZEBRA, os.path.join(CWD, "r1/zebra.conf"))
-    r1.load_config(TopoRouter.RD_BGP, os.path.join(CWD, "r1/bgpd.conf"))
+    r1.load_config(TopoRouter.RD_BGP, os.path.join(CWD, "r1/bgpd.conf"), "--model")
     r1.start()
 
     peer = tgen.gears["peer1"]

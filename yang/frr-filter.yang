@@ -13,6 +13,11 @@ module frr-filter {
   import frr-interface {
     prefix frr-interface;
   }
+  import frr-cli {
+    prefix frr-cli;
+  }
+
+  frr-cli:model-driven;
 
   organization "FRRouting";
   contact

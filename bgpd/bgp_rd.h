@@ -50,7 +50,7 @@ extern void decode_rd_ip(const uint8_t *pnt, struct rd_ip *rd_ip);
 extern int str2prefix_rd(const char *str, struct prefix_rd *prd);
 extern char *prefix_rd2str(const struct prefix_rd *prd, char *buf, size_t size,
 			   enum asnotation_mode asnotation);
-extern void form_auto_rd(struct in_addr router_id, uint16_t rd_id,
-			 struct prefix_rd *prd);
+/* false: rd_id 0 (no index), prd holds no RD */
+extern bool form_auto_rd(struct in_addr router_id, uint16_t rd_id, struct prefix_rd *prd);
 
 #endif /* _QUAGGA_BGP_RD_H */

@@ -12,6 +12,10 @@
 """
 test_bgp_evpn_vxlan_v6_vtep.py: Test VXLAN EVPN MAC a route signalling
 over BGP with V6 VTEPs.
+
+PE1 and PE2 run bgpd --model: their configuration is frr_v6_vtep.conf,
+BGP and EVPN its YANG section. VNI 101 is the bridge domain bd101 of
+l3vpn default.
 """
 
 import os
@@ -41,11 +45,12 @@ from lib.common_config import (
     create_address_on_interface,
     shutdown_bringup_interface_in_kernel,
 )
+from lib.mgmt_edit import config_loads_ok
 from lib.topolog import logger
 
 # Required to instantiate the topology builder class.
 
-pytestmark = [pytest.mark.bgpd, pytest.mark.evpn, pytest.mark.ospf6d]
+pytestmark = [pytest.mark.bgpd, pytest.mark.evpn, pytest.mark.ospf6d, pytest.mark.mgmtd]
 
 
 def build_topo(tgen):
@@ -127,6 +132,12 @@ def setup_module(mod):
 
     # For all registered routers, load the zebra configuration file
     for rname, router in router_list.items():
+        if rname in ("PE1", "PE2"):
+            router.load_frr_config(
+                os.path.join(CWD, "{}/frr_v6_vtep.conf".format(rname)),
+                extra_daemons=[("bgpd", "--model")],
+            )
+            continue
         router.load_config(
             TopoRouter.RD_ZEBRA,
             os.path.join(CWD, "{}/zebra_v6_vtep.conf".format(rname)),
@@ -149,6 +160,16 @@ def teardown_module(mod):
 
     # This function tears down the whole topology.
     tgen.stop_topology()
+
+
+def test_the_configuration_loads():
+    "frr.conf of PE1 and PE2, its YANG section with the BGP and EVPN tree included, loaded without a refusal."
+    tgen = get_topogen()
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+
+    for rname in ("PE1", "PE2"):
+        config_loads_ok(tgen.gears[rname])
 
 
 def test_pe1_converge_evpn():
@@ -312,12 +333,23 @@ def test_ip_pe2_learn():
     # tgen.mininet_cli()
 
 
+def evpn_vni_rd(pe, vni):
+    """
+    Return the RD that PE originates for VNI, as reported by
+    'show bgp l2vpn evpn vni VNI json'. Asserts when none is reported.
+    """
+    output = json.loads(pe.vtysh_cmd(f"show bgp l2vpn evpn vni {vni} json"))
+    rd = output.get("rd")
+    assert rd, f"{pe.name} reports no RD for VNI {vni}: {output}"
+    return rd
+
+
 def test_imet():
     tgen = get_topogen()
 
     dut_name = "PE1"
     dut = tgen.gears[dut_name]
-    rd = "10.30.30.30:2"
+    rd = evpn_vni_rd(tgen.gears["PE2"], 101)
     prefix = "[3]:[0]:[128]:[10:30:30::30]"
     pmsi_label = 101
     pmsi_id = "10:30:30::30"
@@ -330,7 +362,7 @@ def test_imet():
     # Check Imet from PE1 to PE2
     dut_name = "PE2"
     dut = tgen.gears[dut_name]
-    rd = "10.10.10.10:2"
+    rd = evpn_vni_rd(tgen.gears["PE1"], 101)
     prefix = "[3]:[0]:[128]:[10:10:10::10]"
     pmsi_label = 101
     pmsi_id = "10:10:10::10"

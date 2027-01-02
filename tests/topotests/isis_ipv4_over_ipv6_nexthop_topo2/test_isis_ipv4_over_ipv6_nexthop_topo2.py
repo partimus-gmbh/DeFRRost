@@ -43,6 +43,7 @@ sys.path.append(os.path.join(CWD, "../"))
 from lib import topotest
 from lib.common_config import required_linux_kernel_version, step
 from lib.topogen import Topogen, get_topogen
+from lib.mgmt_edit import edit_ok
 
 pytestmark = [pytest.mark.isisd, pytest.mark.ldpd, pytest.mark.pimd]
 
@@ -300,9 +301,31 @@ def test_ldp_remote_lfa():
     _expect(_ldp_sessions)
 
     step("Enable remote LFA on r1 for the loopbacks")
+    edit_ok(
+        r1,
+        "merge",
+        "/frr-filter:lib",
+        {
+            "frr-filter:lib": {
+                "prefix-list": [
+                    {
+                        "type": "ipv4",
+                        "name": "PLIST",
+                        "entry": [
+                            {
+                                "sequence": 5,
+                                "action": "permit",
+                                "ipv4-prefix": "10.255.0.0/24",
+                                "ipv4-prefix-length-lesser-or-equal": 32,
+                            }
+                        ],
+                    }
+                ]
+            }
+        },
+    )
     _config(
         r1,
-        "ip prefix-list PLIST seq 5 permit 10.255.0.0/24 le 32",
         "router isis TEST",
         "fast-reroute remote-lfa prefix-list PLIST",
     )

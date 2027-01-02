@@ -121,6 +121,7 @@ def make_router_class():
             LinuxNamespace.__init__(self, name, **kwargs)
             self.routertype = "frr"
             self.core_checks = 0
+            self.killed_by_test = set()
 
         def checkRouterCores(self, reportLeaks=True, reportOnce=False):
             self.core_checks += 1
@@ -657,7 +658,9 @@ def scenario_list_daemons_pidfiles():
 
 def scenario_kill_daemons():
     """killRouterDaemons() reports what it killed by the exact names asked
-    for, and checks for cores also when a daemon had exited already."""
+    for, and checks for cores also when a daemon had exited already. Only
+    the names a daemon was killed for are recorded as killed by the test:
+    a daemon that had exited before stays expected to run."""
     bins = bindir()
     FakeRouter = make_router_class()
 
@@ -681,6 +684,8 @@ def scenario_kill_daemons():
         assert r1.killRouterDaemons(["bgpd"]) == ""
         assert bgpd.wait(10) == -signal.SIGKILL
         assert r1.core_checks == 1
+        assert r1.killed_by_test == {"bgpd"}
+        r1.killed_by_test.clear()
 
         # crashed before: its stale pidfile is all that is left
         bgpd = daemon(r1, bins, "bgpd")
@@ -689,6 +694,7 @@ def scenario_kill_daemons():
         result = r1.killRouterDaemons(["bgpd"])
         assert result and result[-1] == ["bgpd"], result
         assert r1.core_checks == 2, "no core check for a crashed daemon"
+        assert r1.killed_by_test == set(), "a crashed daemon counts as killed"
 
         # exits between the claim and the signal
         bgpd = daemon(r1, bins, "bgpd")
@@ -698,6 +704,7 @@ def scenario_kill_daemons():
         r1.racing = []
         assert result and result[-1] == ["bgpd"], result
         assert r1.core_checks == 3
+        assert r1.killed_by_test == set()
 
         # exact names: an instance, all instances, not a prefix
         ospf1 = daemon(r1, bins, "ospfd", "ospfd-1")
@@ -706,12 +713,169 @@ def scenario_kill_daemons():
         result = r1.killRouterDaemons(["ospf"])
         assert result and result[-1] == ["ospf"], result
         assert ospf1.poll() is None and ospf2.poll() is None
+        assert r1.killed_by_test == set()
         assert r1.killRouterDaemons(["ospfd-1"]) == ""
         assert ospf1.wait(10) == -signal.SIGKILL and ospf2.poll() is None
+        assert r1.killed_by_test == {"ospfd-1"}
         assert r1.killRouterDaemons(["ospfd"]) == ""
         assert ospf2.wait(10) == -signal.SIGKILL
+        assert r1.killed_by_test == {"ospfd-1", "ospfd"}
     finally:
         stop(*procs)
+        asyncio.run(unet.async_delete())
+
+
+def scenario_killed_daemons_restored():
+    """A daemon the test killed with killRouterDaemons() is not reported
+    as crashed by checkRouterRunning(), and check_router_status() starts
+    it again and clears its mark. A crashed daemon is reported, and
+    check_router_status() starts it too, then fails naming it and leaves
+    the error with tgen. A daemon the test recorded as ended by what it did
+    (daemonsEndedByTest()) is no crash either. An ospfd is killed by the test
+    only when each of its instances is."""
+    # pylint: disable=import-outside-toplevel
+    from lib.common_config import check_router_status
+    from lib.topogen import TopoRouter
+
+    bins = bindir()
+    FakeRouter = make_router_class()
+
+    class LoggingRouter(FakeRouter):
+        """vtysh "show logging" lists the stand-ins that run, and
+        startRouterDaemons() starts stand-ins."""
+
+        def cmd(self, cmd, *args, **kwargs):  # pylint: disable=W0221
+            if isinstance(cmd, str) and "show logging" in cmd:
+                return "".join(
+                    "Logging configuration for %s:\n" % name
+                    for name, _ in self.listDaemons()
+                )
+            return super().cmd(cmd, *args, **kwargs)
+
+        def startRouterDaemons(self, daemons=None, tgen=None, replay_config=True):
+            self.expectDaemons(daemons)
+            for name in daemons:
+                self.started.append(name)
+                for inst in self.daemon_instances.get(name, []):
+                    self.procs.append(daemon(self, bins, name, "%s-%s" % (name, inst)))
+                if not self.daemon_instances.get(name):
+                    self.procs.append(daemon(self, bins, name))
+            return ""
+
+    class Gear:
+        "The part of TopoRouter that check_router_status() uses."
+
+        daemons_not_running = TopoRouter.daemons_not_running
+
+        def __init__(self, net):
+            self.net = net
+
+        def check_router_running(self):
+            return self.net.checkRouterRunning()
+
+        def startDaemons(self, daemons):
+            return self.net.startRouterDaemons(daemons)
+
+    class Tgen:
+        def __init__(self, gears):
+            self.gears = gears
+            self.errorsd = {}
+
+        def set_error(self, message, code=None):
+            self.errorsd[code] = message
+
+        def routers(self):
+            return self.gears
+
+    unet = topology()
+    r1 = unet.add_host("r1", cls=LoggingRouter, private_mounts=[RUN])
+    r1.logdir = tempfile.mkdtemp(prefix="ownership-log-")
+    os.makedirs(os.path.join(r1.logdir, "r1"))
+    for name in ("bgpd", "zebra", "ospfd"):
+        open(os.path.join(r1.logdir, "r1", name + ".err"), "w").close()
+    r1.daemons = {"zebra": 1, "bgpd": 1, "ospfd": 0, "snmpd": 1}
+    r1.daemon_instances = {"ospfd": []}
+    r1.started = []
+    r1.procs = []
+    tgen = Tgen({"r1": Gear(r1)})
+    try:
+        r1.procs.append(daemon(r1, bins, "zebra"))
+        r1.procs.append(daemon(r1, bins, "bgpd"))
+        assert r1.checkRouterRunning() == ""
+        assert r1.daemonsNotRunning() == []
+
+        # killed by the test: down, not a crash, started again
+        assert r1.killRouterDaemons(["bgpd"]) == ""
+        assert r1.killed_by_test == {"bgpd"}
+        assert r1.checkRouterRunning() == "", "a killed daemon taken for a crash"
+        assert r1.daemonsNotRunning() == ["bgpd"]
+        assert check_router_status(tgen) is True
+        assert r1.started == ["bgpd"], r1.started
+        assert r1.killed_by_test == set()
+        assert r1.checkRouterRunning() == ""
+        assert r1.daemonsNotRunning() == []
+
+        # crashed: reported before the restart, started again as well,
+        # and the caller fails
+        stop(r1.procs[-1])
+        assert r1.checkRouterRunning() == "r1: Daemon bgpd not running"
+        assert r1.daemonsNotRunning() == ["bgpd"]
+        try:
+            check_router_status(tgen)
+        except AssertionError as error:
+            assert "r1: Daemon bgpd not running" in str(error), error
+        else:
+            assert False, "check_router_status() passed over a crash"
+        assert tgen.errorsd == {"router_error": "r1: Daemon bgpd not running"}
+        tgen.errorsd.clear()
+        assert r1.started == ["bgpd", "bgpd"], r1.started
+        assert r1.checkRouterRunning() == ""
+
+        # one name given as a string is that name, not its letters
+        assert r1.killRouterDaemons("bgpd") == ""
+        assert r1.killed_by_test == {"bgpd"}
+        assert check_router_status(tgen) is True
+        assert r1.started == ["bgpd", "bgpd", "bgpd"], r1.started
+
+        # ended by what the test did (a daemon it needs was stopped): it can
+        # be recorded only once it ended, then it is no crash and is started
+        try:
+            r1.daemonsEndedByTest(["bgpd"])
+        except AssertionError as error:
+            assert "still run" in str(error), error
+        else:
+            assert False, "a running daemon recorded as ended"
+        assert r1.killed_by_test == set()
+        stop(r1.procs[-1])
+        r1.daemonsEndedByTest("bgpd")
+        assert r1.killed_by_test == {"bgpd"}
+        assert r1.checkRouterRunning() == "", "an ended daemon taken for a crash"
+        assert check_router_status(tgen) is True
+        assert r1.started == ["bgpd"] * 4, r1.started
+        assert r1.killed_by_test == set()
+
+        # instances: killed by the test when each instance is
+        r1.daemons["ospfd"] = 1
+        r1.daemon_instances["ospfd"] = ["1", "2"]
+        r1.procs.append(daemon(r1, bins, "ospfd", "ospfd-1"))
+        r1.procs.append(daemon(r1, bins, "ospfd", "ospfd-2"))
+        assert r1.checkRouterRunning() == ""
+        assert r1.killRouterDaemons(["ospfd-1"]) == ""
+        assert r1.checkRouterRunning() == ""
+        assert r1.daemonsNotRunning() == []
+        assert r1.killRouterDaemons(["ospfd-2"]) == ""
+        assert r1.killed_by_test == {"ospfd-1", "ospfd-2"}
+        assert not r1.daemonKilledByTest("bgpd")
+        assert r1.daemonKilledByTest("ospfd")
+        assert r1.checkRouterRunning() == ""
+        assert r1.daemonsNotRunning() == ["ospfd"]
+        assert check_router_status(tgen) is True
+        assert r1.started == ["bgpd"] * 4 + ["ospfd"], r1.started
+        assert r1.killed_by_test == set()
+        assert r1.checkRouterRunning() == ""
+        assert sorted(listed(r1)) == ["bgpd", "ospfd-1", "ospfd-2", "zebra"]
+    finally:
+        stop(*r1.procs)
         asyncio.run(unet.async_delete())
 
 
@@ -722,6 +886,7 @@ SCENARIOS = {
     "nested_teardown": scenario_nested_teardown,
     "list_daemons_pidfiles": scenario_list_daemons_pidfiles,
     "kill_daemons": scenario_kill_daemons,
+    "killed_daemons_restored": scenario_killed_daemons_restored,
     "commands_enter_held_namespaces": scenario_commands_enter_held_namespaces,
     "teardown_reaps_only_own": scenario_teardown_reaps_only_own,
     "node_reaps_its_popens": scenario_node_reaps_its_popens,

@@ -57,10 +57,12 @@ from lib import exabgp6_peer, topotest
 from lib.topogen import get_topogen
 
 from irb_edge_common import (
+    BGP,
     ROOT,
+    bgp_merge,
     check_vteps,
-    config,
     edit_ok,
+    edits_ok,
     expect,
     holds,
     start,
@@ -310,6 +312,19 @@ def test_equal_df_elections():
     expect(check_df, leaf2, True, count=60)
 
 
+MULTIPATH = ("allow-different-neighbor-as", "generate-as-set")
+
+
+def multipath_relax(leaf, on):
+    """leaf takes paths of different neighbor ASes as multipath and builds
+    an AS_SET of them, or not."""
+    if on:
+        bgp_merge(leaf, {"best-path": {"multipath": {k: True for k in MULTIPATH}}})
+    else:
+        path = BGP + "/best-path/multipath/"
+        edits_ok(leaf, [("remove", path + k, None) for k in MULTIPATH])
+
+
 def reflector_peers(tgen, injectors=(INJ_IP,), tag="rr"):
     """Injectors at the addresses injectors and the recorder at
     RECORDER_IP as route reflector clients of leaf1, each an ExaBGP in the
@@ -320,20 +335,21 @@ def reflector_peers(tgen, injectors=(INJ_IP,), tag="rr"):
     for ip in injectors + (RECORDER_IP,):
         if ip != INJ_IP:
             spine.cmd_raises("ip addr replace %s/24 dev spine-eth0" % ip)
-    lines = ["configure terminal", "router bgp 65000"]
-    for ip in injectors + (RECORDER_IP,):
-        lines += [
-            " neighbor %s remote-as 65000" % ip,
-            " neighbor %s passive" % ip,
-            " neighbor %s timers 3 10" % ip,
-        ]
-    lines.append(" address-family l2vpn evpn")
-    for ip in injectors + (RECORDER_IP,):
-        lines += [
-            "  neighbor %s activate" % ip,
-            "  neighbor %s route-reflector-client" % ip,
-        ]
-    config(leaf1, "\n".join(lines))
+    evpn = {"admin-state": "enable", "route-reflector-client": True}
+    neighbors = [
+        {
+            "address": ip,
+            "remote-as": 65000,
+            "transport": {"passive-mode": True},
+            "timers": {
+                "keepalive": exabgp6_peer.KEEPALIVE,
+                "holdtime": exabgp6_peer.HOLD,
+            },
+            "address-family": {"l2vpn-evpn": evpn},
+        }
+        for ip in injectors + (RECORDER_IP,)
+    ]
+    bgp_merge(leaf1, {"neighbor": neighbors})
     peers = [
         exabgp6_peer.Peer(
             spine, tgen.logdir, "exabgp6-%s-inject%d" % (tag, i), ip, [LEAF1_IP]
@@ -446,11 +462,7 @@ def test_equal_df_elections_multipath():
     tgen = _tgen()
     leaf1, leaf2 = tgen.gears["leaf1"], tgen.gears["leaf2"]
     stop_injector()
-    config(
-        leaf1,
-        "configure terminal\nrouter bgp 65000\n"
-        " bgp bestpath as-path multipath-relax as-set",
-    )
+    multipath_relax(leaf1, True)
     injectors, recorder = reflector_peers(tgen, (INJ_IP, INJ2_IP), "mp")
     try:
         recorder.start()
@@ -469,11 +481,7 @@ def test_equal_df_elections_multipath():
     finally:
         for peer_ in injectors + [recorder]:
             peer_.stop()
-        config(
-            leaf1,
-            "configure terminal\nrouter bgp 65000\n"
-            " no bgp bestpath as-path multipath-relax",
-        )
+        multipath_relax(leaf1, False)
 
 
 # the MAC/IP route both injectors send, in bridge domain 200
@@ -562,11 +570,7 @@ def test_opposing_arp_nd_multipath():
     tgen = _tgen()
     leaf1, leaf2 = tgen.gears["leaf1"], tgen.gears["leaf2"]
     stop_injector()
-    config(
-        leaf1,
-        "configure terminal\nrouter bgp 65000\n"
-        " bgp bestpath as-path multipath-relax as-set",
-    )
+    multipath_relax(leaf1, True)
     addrs = (INJ_IP, INJ2_IP)
     injectors, recorder = reflector_peers(tgen, addrs, "nd")
     router, host = wire.ND_ROUTER | wire.ND_OVERRIDE, wire.ND_OVERRIDE
@@ -584,11 +588,7 @@ def test_opposing_arp_nd_multipath():
     finally:
         for peer_ in injectors + [recorder]:
             peer_.stop()
-        config(
-            leaf1,
-            "configure terminal\nrouter bgp 65000\n"
-            " no bgp bestpath as-path multipath-relax",
-        )
+        multipath_relax(leaf1, False)
 
 
 def test_es_route_after_ead_routes():

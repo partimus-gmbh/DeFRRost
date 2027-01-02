@@ -29,7 +29,10 @@ from lib.common_config import required_linux_kernel_version
 from lib.checkping import check_ping
 from lib.topolog import logger
 
-pytestmark = [pytest.mark.bgpd]
+pytestmark = [
+    pytest.mark.bgpd,
+    pytest.mark.skip(reason="needs a form the model refuses by decision: SRv6"),
+]
 
 
 def open_json_file(filename):

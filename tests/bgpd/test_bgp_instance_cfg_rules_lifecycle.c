@@ -4,11 +4,11 @@
  */
 
 /*
- * The rules of the two commands that make and end an instance
- * (bgp_global_cfg.h) over their facts, and their checks on a process of
- * the case's own, which is nothing but zeroed structures with the fields
- * of the case set by hand: what each says, its text, and that a check
- * leaves the process, its list and every instance as they were.
+ * The rules of the end of an instance (bgp_global_cfg.h) over their
+ * facts, and its check on a process of the case's own, which is nothing
+ * but zeroed structures with the fields of the case set by hand: what each
+ * says, its text, and that the check leaves the process, its list and
+ * every instance as they were.
  */
 
 #include <zebra.h>
@@ -23,22 +23,9 @@
 
 #include "tests/bgpd/test_bgp_instance_cfg_rules.h"
 
-#define NO_PROCESS "% No BGP process is configured\n"
-#define SPECIFY	   "% Please specify ASN and VRF\n"
 #define CANT_FIND  "% Can't find BGP instance\n"
 #define L3VNI	   "% Please unconfigure l3vni 4711\n"
 #define DEPENDENT  "% Cannot delete default BGP instance. Dependent VRF instances exist\n"
-
-static void sole_rule_case(const char *name, bool has_default, unsigned int instances,
-			   enum bgp_cfg_result want, const char *text)
-{
-	struct bgp_cfg_out out = BGP_CFG_OUT_INIT;
-
-	rules_begin(name);
-	rules_due("the result", bgp_sole_instance_rule(has_default, instances, &out), want);
-	rules_text_due(&out, text);
-	rules_end();
-}
 
 static void found_rule_case(const char *name, bool found, enum bgp_cfg_result want,
 			    const char *text)
@@ -94,21 +81,19 @@ static struct bgp_master process, process_before;
 static struct bgp instances[INSTANCES], instances_before[INSTANCES];
 static struct rules_list_shape list_before;
 
-enum which_check { SOLE_SET, SOLE_UNSET, UNSET };
-
 /*
- * A check on a process with `count` instances, the first of them a
- * default instance when has_default says so. given: the check gets the
- * first instance, else none. l3vni: the L3VNI of the first instance.
+ * The check of the removal on a process with `count` instances, the first
+ * of them a default instance when has_default says so. given: the check
+ * gets the first instance, else none. l3vni: the L3VNI of the first
+ * instance.
  */
-static void check_case(const char *name, enum which_check which, unsigned int count,
-		       bool has_default, bool given, vni_t l3vni, enum bgp_cfg_result want,
-		       const char *text)
+static void check_case(const char *name, unsigned int count, bool has_default, bool given,
+		       vni_t l3vni, enum bgp_cfg_result want, const char *text)
 {
 	struct bgp_cfg_out out = BGP_CFG_OUT_INIT;
 	struct bgp_master *kept = bm;
 	const struct bgp *bgp = given ? &instances[0] : NULL;
-	enum bgp_cfg_result ret = BGP_CFG_OK;
+	enum bgp_cfg_result ret;
 	unsigned int i;
 
 	rules_begin(name);
@@ -126,17 +111,7 @@ static void check_case(const char *name, enum which_check which, unsigned int co
 	rules_list_shape_of(process.bgp, &list_before);
 	bm = &process;
 
-	switch (which) {
-	case SOLE_SET:
-		ret = bgp_global_sole_instance_set_check(bgp, &out);
-		break;
-	case SOLE_UNSET:
-		ret = bgp_global_sole_instance_unset_check(bgp, &out);
-		break;
-	case UNSET:
-		ret = bgp_global_instance_unset_check(bgp, &out);
-		break;
-	}
+	ret = bgp_global_instance_unset_check(bgp, &out);
 
 	rules_due("the result", ret, want);
 	rules_text_due(&out, text);
@@ -160,16 +135,6 @@ static void check_case(const char *name, enum which_check which, unsigned int co
 
 void instance_cfg_rules_cases_lifecycle(void)
 {
-	sole_rule_case("sole instance rule: no default instance, no instance", false, 0,
-		       BGP_CFG_REFUSED, NO_PROCESS);
-	sole_rule_case("sole instance rule: no default instance, three instances", false, 3,
-		       BGP_CFG_REFUSED, NO_PROCESS);
-	sole_rule_case("sole instance rule: a default instance alone", true, 1, BGP_CFG_OK, NULL);
-	sole_rule_case("sole instance rule: a default instance and one more", true, 2,
-		       BGP_CFG_REFUSED, SPECIFY);
-	sole_rule_case("sole instance rule: a default instance and four more", true, 5,
-		       BGP_CFG_REFUSED, SPECIFY);
-
 	found_rule_case("instance found rule: found", true, BGP_CFG_OK, NULL);
 	found_rule_case("instance found rule: not found", false, BGP_CFG_REFUSED, CANT_FIND);
 
@@ -182,41 +147,14 @@ void instance_cfg_rules_cases_lifecycle(void)
 
 	dependent_rule_cases();
 
-	check_case("sole instance set check: no instance", SOLE_SET, 0, false, false, 0,
-		   BGP_CFG_REFUSED, NO_PROCESS);
-	check_case("sole instance set check: two instances of VRFs, no default instance", SOLE_SET,
-		   2, false, false, 0, BGP_CFG_REFUSED, NO_PROCESS);
-	check_case("sole instance set check: a default instance alone", SOLE_SET, 1, true, true, 0,
-		   BGP_CFG_OK, NULL);
-	check_case("sole instance set check: a default instance alone with an L3VNI", SOLE_SET, 1,
-		   true, true, 4711, BGP_CFG_OK, NULL);
-	check_case("sole instance set check: a default instance and one more", SOLE_SET, 2, true,
-		   true, 0, BGP_CFG_REFUSED, SPECIFY);
-	check_case("sole instance set check: a default instance and two more", SOLE_SET, 3, true,
-		   true, 0, BGP_CFG_REFUSED, SPECIFY);
-
-	check_case("sole instance removal check: no instance", SOLE_UNSET, 0, false, false, 0,
-		   BGP_CFG_REFUSED, NO_PROCESS);
-	check_case("sole instance removal check: an instance of a VRF, no default instance",
-		   SOLE_UNSET, 1, false, false, 0, BGP_CFG_REFUSED, NO_PROCESS);
-	check_case("sole instance removal check: a default instance alone", SOLE_UNSET, 1, true,
-		   true, 0, BGP_CFG_OK, NULL);
-	check_case("sole instance removal check: a default instance alone with an L3VNI",
-		   SOLE_UNSET, 1, true, true, 4711, BGP_CFG_REFUSED, L3VNI);
-	check_case("sole instance removal check: a default instance and one more", SOLE_UNSET, 2,
-		   true, true, 0, BGP_CFG_REFUSED, SPECIFY);
-	/* the number of instances is asked before the L3VNI */
-	check_case("sole instance removal check: a default instance with an L3VNI and one more",
-		   SOLE_UNSET, 2, true, true, 4711, BGP_CFG_REFUSED, SPECIFY);
-
-	check_case("instance removal check: no such instance", UNSET, 2, true, false, 0,
-		   BGP_CFG_REFUSED, CANT_FIND);
-	check_case("instance removal check: a default instance", UNSET, 2, true, true, 0,
-		   BGP_CFG_OK, NULL);
-	check_case("instance removal check: a default instance with an L3VNI", UNSET, 2, true,
-		   true, 4711, BGP_CFG_REFUSED, L3VNI);
-	check_case("instance removal check: the instance of a VRF", UNSET, 2, false, true, 0,
-		   BGP_CFG_OK, NULL);
-	check_case("instance removal check: the instance of a VRF with an L3VNI", UNSET, 2, false,
-		   true, 4711, BGP_CFG_REFUSED, L3VNI);
+	check_case("instance removal check: no such instance", 2, true, false, 0, BGP_CFG_REFUSED,
+		   CANT_FIND);
+	check_case("instance removal check: a default instance", 2, true, true, 0, BGP_CFG_OK,
+		   NULL);
+	check_case("instance removal check: a default instance with an L3VNI", 2, true, true, 4711,
+		   BGP_CFG_REFUSED, L3VNI);
+	check_case("instance removal check: the instance of a VRF", 2, false, true, 0, BGP_CFG_OK,
+		   NULL);
+	check_case("instance removal check: the instance of a VRF with an L3VNI", 2, false, true,
+		   4711, BGP_CFG_REFUSED, L3VNI);
 }

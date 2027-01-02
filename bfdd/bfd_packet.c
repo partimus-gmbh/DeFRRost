@@ -39,6 +39,7 @@
 #include "lib/sockopt.h"
 #include "lib/checksum.h"
 #include "lib/network.h"
+#include "lib/printfrr.h"
 
 #include "lib/keychain.h"
 #include "bfd.h"
@@ -944,7 +945,7 @@ static void cp_debug(bool mhop, struct sockaddr_any *peer,
 		vrfstr[0] = 0;
 
 	va_start(vl, fmt);
-	vsnprintf(buf, sizeof(buf), fmt, vl);
+	vsnprintfrr(buf, sizeof(buf), fmt, vl);
 	va_end(vl);
 
 	zlog_debug("control-packet: %s [mhop:%s%s%s%s%s]", buf,

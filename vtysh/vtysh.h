@@ -45,17 +45,11 @@ extern struct event_loop *master;
 /* watchfrr is not in ALL since library CLI functions should not be
  * run on it (logging & co. should stay in a fixed/frozen config, and
  * things like prefix lists are not even initialised) */
-#define VTYSH_ALL                                                              \
-	VTYSH_ZEBRA | VTYSH_RIPD | VTYSH_RIPNGD | VTYSH_OSPFD | VTYSH_OSPF6D | \
-		VTYSH_LDPD | VTYSH_BGPD | VTYSH_ISISD | VTYSH_PIMD |           \
-		VTYSH_PIM6D | VTYSH_NHRPD | VTYSH_EIGRPD | VTYSH_BABELD |      \
-		VTYSH_SHARPD | VTYSH_PBRD | VTYSH_STATICD | VTYSH_BFDD |       \
-		VTYSH_FABRICD | VTYSH_VRRPD | VTYSH_PATHD | VTYSH_MGMTD
-#define VTYSH_ACL_CONFIG                                                       \
-	VTYSH_BABELD | VTYSH_BGPD | VTYSH_EIGRPD | VTYSH_ISISD |               \
-		VTYSH_FABRICD | VTYSH_LDPD | VTYSH_NHRPD | VTYSH_OSPF6D |      \
-		VTYSH_OSPFD | VTYSH_PBRD | VTYSH_PIMD | VTYSH_PIM6D |          \
-		VTYSH_VRRPD | VTYSH_MGMTD
+#define VTYSH_ALL                                                                                 \
+	VTYSH_ZEBRA | VTYSH_RIPD | VTYSH_RIPNGD | VTYSH_OSPFD | VTYSH_OSPF6D | VTYSH_LDPD |       \
+		VTYSH_BGPD | VTYSH_ISISD | VTYSH_PIMD | VTYSH_PIM6D | VTYSH_NHRPD |               \
+		VTYSH_EIGRPD | VTYSH_BABELD | VTYSH_SHARPD | VTYSH_PBRD | VTYSH_STATICD |         \
+		VTYSH_BFDD | VTYSH_FABRICD | VTYSH_VRRPD | VTYSH_PATHD | VTYSH_MGMTD
 #define VTYSH_ACL_SHOW                                                         \
 	VTYSH_BABELD | VTYSH_BGPD | VTYSH_EIGRPD | VTYSH_ISISD |  \
 		VTYSH_FABRICD | VTYSH_LDPD | VTYSH_NHRPD | VTYSH_OSPF6D |      \
@@ -63,21 +57,17 @@ extern struct event_loop *master;
 		VTYSH_RIPD | VTYSH_RIPNGD | VTYSH_VRRPD | VTYSH_ZEBRA
 
 #define VTYSH_AFFMAP VTYSH_ISISD | VTYSH_MGMTD
-#define VTYSH_RMAP_CONFIG                                                      \
-	VTYSH_OSPFD | VTYSH_OSPF6D | VTYSH_BGPD | VTYSH_ISISD |  \
-		VTYSH_PIMD | VTYSH_PIM6D | VTYSH_EIGRPD | VTYSH_FABRICD | VTYSH_MGMTD
 #define VTYSH_RMAP_SHOW                                                        \
 	VTYSH_ZEBRA | VTYSH_RIPD | VTYSH_RIPNGD | VTYSH_OSPFD | VTYSH_OSPF6D | \
 		VTYSH_BGPD | VTYSH_ISISD | VTYSH_PIMD | VTYSH_PIM6D |          \
 		VTYSH_EIGRPD | VTYSH_FABRICD
-#define VTYSH_ACCESS_LIST_SHOW                                                 \
-	VTYSH_ZEBRA | VTYSH_RIPD | VTYSH_RIPNGD | VTYSH_OSPFD | VTYSH_OSPF6D | \
-		VTYSH_BGPD | VTYSH_ISISD | VTYSH_PIMD | VTYSH_EIGRPD |         \
-		VTYSH_FABRICD
-#define VTYSH_PREFIX_LIST_SHOW                                                 \
-	VTYSH_ZEBRA | VTYSH_RIPD | VTYSH_RIPNGD | VTYSH_OSPFD | VTYSH_OSPF6D | \
-		VTYSH_BGPD | VTYSH_ISISD | VTYSH_PIMD | VTYSH_PIM6D |          \
-		VTYSH_EIGRPD | VTYSH_FABRICD
+#define VTYSH_ACCESS_LIST_SHOW                                                                    \
+	VTYSH_ZEBRA | VTYSH_RIPD | VTYSH_RIPNGD | VTYSH_OSPFD | VTYSH_OSPF6D | VTYSH_BGPD |       \
+		VTYSH_ISISD | VTYSH_PIMD | VTYSH_EIGRPD | VTYSH_FABRICD | VTYSH_BABELD
+#define VTYSH_PREFIX_LIST_SHOW                                                                    \
+	VTYSH_ZEBRA | VTYSH_RIPD | VTYSH_RIPNGD | VTYSH_OSPFD | VTYSH_OSPF6D | VTYSH_BGPD |       \
+		VTYSH_ISISD | VTYSH_PIMD | VTYSH_PIM6D | VTYSH_EIGRPD | VTYSH_FABRICD |           \
+		VTYSH_BABELD
 #define VTYSH_INTERFACE_SUBSET                                                 \
 	VTYSH_OSPFD | VTYSH_OSPF6D | \
 		VTYSH_ISISD | VTYSH_PIMD | VTYSH_PIM6D | VTYSH_NHRPD |         \
@@ -91,6 +81,11 @@ extern struct event_loop *master;
 #define VTYSH_NH_GROUP    VTYSH_PBRD|VTYSH_SHARPD
 #define VTYSH_SR          VTYSH_ZEBRA|VTYSH_PATHD
 #define VTYSH_DPDK VTYSH_ZEBRA
+/*
+ * The daemons that set FRR_MGMTD_BACKEND (lib/libfrr.h): mgmtd owns their host
+ * and logging configuration. bgpd is not one in either mode, a bgpd --model
+ * keeps the host and logging commands of its own.
+ */
 #define VTYSH_MGMT_BACKEND                                                     \
 	VTYSH_RIPD | VTYSH_RIPNGD | VTYSH_STATICD | VTYSH_ZEBRA
 #define VTYSH_MGMT_FRONTEND VTYSH_MGMTD
@@ -134,18 +129,38 @@ char *vtysh_prompt(void);
 
 void vtysh_config_write(void);
 
-int vtysh_config_from_file(struct vty *vty, FILE *fp);
+int vtysh_config_from_file(struct vty *vty, FILE *fp, bool *section, bool *replace);
 
 void config_add_line(struct list *config, const char *line);
 
 int vtysh_mark_file(const char *filename);
 
-int vtysh_apply_config(const char *config_file_path, bool dry_run, bool fork);
+/* replace_section: the YANG section of the file replaces the model-driven
+ * configuration (startup), otherwise it merges unless its divider asks for
+ * replacement.
+ */
+int vtysh_apply_config(const char *config_file_path, bool dry_run, bool fork, bool replace_section);
+/* The daemon this vtysh loads configuration into, NULL for all of them. Only
+ * a vtysh whose scope holds mgmtd delivers the YANG section of a file it
+ * loads. The others skip the section and leave the rejection file alone:
+ * the section belongs to mgmtd, and only mgmtd's load reports on it.
+ */
+void vtysh_config_scope(const char *daemon);
 int vtysh_write_config_integrated(void);
 
 void vtysh_config_parse_line(void *arg, const char *line);
 
 void vtysh_config_dump(void);
+/* The YANG section of the daemons' configuration, from the divider on. */
+void vtysh_config_yang_section_done(void);
+void vtysh_config_dump_yang_section(void);
+void vtysh_config_discard(void);
+/* Send the YANG section of a file, from fp's position on, to mgmtd, which
+ * merges or replaces the model-driven configuration with it. file_replace:
+ * the file's divider asks for replacement, a refused section is saved
+ * behind that divider.
+ */
+int vtysh_yang_section_load(FILE *fp, const char *path, bool file_replace, bool replace);
 
 void vtysh_config_init(void);
 
@@ -168,6 +183,13 @@ extern bool vtysh_add_timestamp;
 
 struct vtysh_client {
 	int fd;
+	/*
+	 * The connection holds state of its own (the chunks of a YANG
+	 * section): a lost one fails the line, it is not replaced.
+	 */
+	bool held;
+	/* the last line reached the daemon's socket */
+	bool sent;
 	const char *name;
 	int flag;
 	char path[MAXPATHLEN];

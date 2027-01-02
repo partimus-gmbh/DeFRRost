@@ -186,9 +186,20 @@ def _lsps(router, level):
     return rv
 
 
+def _purged(lsp):
+    """The LSP is a purge: a remaining lifetime of 0, shown as its hold time
+    in parentheses. A purge is signed once, when it is sent, and stays in the
+    database for its hold time (the purge of a pseudonode of a former DIS:
+    at its originator for the maximum LSP lifetime)."""
+    return isinstance(lsp.get("holdtime"), str)
+
+
 def _check_lsp_key_ids(router, level, key_id):
-    """Every LSP of every router, in the database of router, is signed with key_id."""
-    lsps = _lsps(router, level)
+    """Every LSP of every router, in the database of router, is signed with
+    key_id. Purges are not signed again and are left out."""
+    lsps = {
+        lsp_id: lsp for lsp_id, lsp in _lsps(router, level).items() if not _purged(lsp)
+    }
     wrong = {
         lsp_id: lsp.get("authKeyId")
         for lsp_id, lsp in lsps.items()
@@ -345,12 +356,14 @@ def test_hello_key_mismatch():
 
     step("r1 signs its hellos with another key string: the p2p adjacency goes down")
     failures = _interface_auth(r2, "r2-eth0")["failures"]
-    r1.vtysh_cmd("""
+    r1.vtysh_cmd(
+        """
         configure terminal
         key chain hello
          key 1
           key-string not-the-hello-key
-        """)
+        """
+    )
     _wait(_check_adjacency, r2, "r2-eth0", "r1", False)
     _wait(_check_adjacency, r1, "r1-eth0", "r2", False)
     assert _interface_auth(r2, "r2-eth0")["failures"] > failures
@@ -360,12 +373,14 @@ def test_hello_key_mismatch():
     assert ("r2-eth1", "r3") in adjacencies and ("r2-eth1", "r4") in adjacencies
 
     step("The key string restored, the adjacency comes back")
-    r1.vtysh_cmd(f"""
+    r1.vtysh_cmd(
+        f"""
         configure terminal
         key chain hello
          key 1
           key-string {KEY_STRINGS["hello"]}
-        """)
+        """
+    )
     _check_baseline()
 
 
@@ -375,7 +390,8 @@ def test_hello_unknown_key_id():
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
 
     step("r1 signs its hellos with Key ID 9, which r2 does not have")
-    r1.vtysh_cmd(f"""
+    r1.vtysh_cmd(
+        f"""
         configure terminal
         key chain hello
          key 9
@@ -383,11 +399,13 @@ def test_hello_unknown_key_id():
           cryptographic-algorithm hmac-sha-256
          exit
          no key 1
-        """)
+        """
+    )
     _wait(_check_adjacency, r2, "r2-eth0", "r1", False)
 
     step("Key ID 1 back on r1, the adjacency comes back")
-    r1.vtysh_cmd(f"""
+    r1.vtysh_cmd(
+        f"""
         configure terminal
         key chain hello
          key 1
@@ -395,7 +413,8 @@ def test_hello_unknown_key_id():
           cryptographic-algorithm hmac-sha-256
          exit
          no key 9
-        """)
+        """
+    )
     _check_baseline()
 
 
@@ -407,12 +426,14 @@ def test_lsp_key_mismatch():
     step("r4 signs its level-2 LSPs with another key: r1 keeps the last valid one")
     before = _seqno(r1, "r4.00-00", 2)
     failures = _level_auth(r2, 2)["failures"]
-    r4.vtysh_cmd("""
+    r4.vtysh_cmd(
+        """
         configure terminal
         key chain domain
          key 1
           key-string not-the-domain-key
-        """)
+        """
+    )
 
     def check():
         own, seen = _seqno(r4, "r4.00-00", 2), _seqno(r1, "r4.00-00", 2)
@@ -426,25 +447,31 @@ def test_lsp_key_mismatch():
     assert _level_auth(r2, 2)["failures"] > failures
 
     step("r4's level-1 LSPs, signed with the area key chain, still reach r1")
-    r4.vtysh_cmd("""
+    r4.vtysh_cmd(
+        """
         configure terminal
         router isis 1
          set-overload-bit
-        """)
+        """
+    )
     _wait(_check_same_seqno, "r4.00-00", 1, r1, r4)
-    r4.vtysh_cmd("""
+    r4.vtysh_cmd(
+        """
         configure terminal
         router isis 1
          no set-overload-bit
-        """)
+        """
+    )
 
     step("The key string restored, r1 gets r4's current level-2 LSP")
-    r4.vtysh_cmd(f"""
+    r4.vtysh_cmd(
+        f"""
         configure terminal
         key chain domain
          key 1
           key-string {KEY_STRINGS["domain"]}
-        """)
+        """
+    )
     _wait(_check_same_seqno, "r4.00-00", 2, r1, r4)
     _check_baseline()
 
@@ -459,11 +486,13 @@ def test_strict_rfc5310():
 
     step("r4 alone hashes its domain key as RFC 5310 does: r1 keeps r4's last LSP")
     before = _seqno(r1, "r4.00-00", 2)
-    r4.vtysh_cmd(f"""
+    r4.vtysh_cmd(
+        f"""
         configure terminal
         router isis 1
          {strict}
-        """)
+        """
+    )
 
     def check():
         own, seen = _seqno(r4, "r4.00-00", 2), _seqno(r1, "r4.00-00", 2)
@@ -477,37 +506,45 @@ def test_strict_rfc5310():
 
     step("With every router doing so, r1 gets r4's current LSP")
     for name in ROUTERS:
-        tgen.gears[name].vtysh_cmd(f"""
+        tgen.gears[name].vtysh_cmd(
+            f"""
             configure terminal
             router isis 1
              {strict}
-            """)
+            """
+        )
     _wait(_check_same_seqno, "r4.00-00", 2, r1, r4)
     assert " " + strict in r2.vtysh_cmd("show running-config").splitlines()
     _check_baseline()
 
     step("The hello key is shorter than the hash: r1 hashing it alone changes nothing")
     flaps = _flaps(r2)
-    r1.vtysh_cmd("""
+    r1.vtysh_cmd(
+        """
         configure terminal
         interface r1-eth0
          isis password key-chain hello strict-rfc5310
-        """)
+        """
+    )
     time.sleep(6)  # twice the holding time
     assert _check_adjacency(r2, "r2-eth0", "r1", True) is None
     assert _flaps(r2) == flaps
 
-    r1.vtysh_cmd("""
+    r1.vtysh_cmd(
+        """
         configure terminal
         interface r1-eth0
          isis password key-chain hello
-        """)
+        """
+    )
     for name in ROUTERS:
-        tgen.gears[name].vtysh_cmd(f"""
+        tgen.gears[name].vtysh_cmd(
+            f"""
             configure terminal
             router isis 1
              {plain}
-            """)
+            """
+        )
     _wait(_check_same_seqno, "r4.00-00", 2, r1, r4)
     _check_baseline()
 
@@ -521,12 +558,14 @@ def test_no_send_key():
     valid = "send-lifetime {} infinite".format(_lifetime(now - 3600))
 
     step("r1's only hello key stops being valid for sending: r1 sends no IIH")
-    r1.vtysh_cmd(f"""
+    r1.vtysh_cmd(
+        f"""
         configure terminal
         key chain hello
          key 1
           {expired}
-        """)
+        """
+    )
     _wait(_check_adjacency, r2, "r2-eth0", "r1", False)
     assert not _capture("r1-eth0", r2, "r2-eth0", P2P_IIH, 4), "r1 sent an IIH"
     assert _check_send_key(_interface_auth(r1, "r1-eth0"), "hello", None) is None
@@ -536,29 +575,35 @@ def test_no_send_key():
     )
 
     step("Valid again, the adjacency comes back")
-    r1.vtysh_cmd(f"""
+    r1.vtysh_cmd(
+        f"""
         configure terminal
         key chain hello
          key 1
           {valid}
-        """)
+        """
+    )
     _check_baseline()
 
     step("r1's only domain key stops being valid for sending: r1 sends no L2 CSNP")
-    r1.vtysh_cmd(f"""
+    r1.vtysh_cmd(
+        f"""
         configure terminal
         key chain domain
          key 1
           {expired}
-        """)
+        """
+    )
     assert not _capture("r1-eth0", r2, "r2-eth0", L2_CSNP, 12), "r1 sent a CSNP"
     assert _check_send_key(_level_auth(r1, 2), "domain", None) is None
-    r1.vtysh_cmd(f"""
+    r1.vtysh_cmd(
+        f"""
         configure terminal
         key chain domain
          key 1
           {valid}
-        """)
+        """
+    )
     _wait(_check_same_seqno, "r1.00-00", 2, r2, r1)
     _check_baseline()
 
@@ -665,19 +710,23 @@ def test_esn_send_only_accepts_replay():
 
     step("Sending without verifying, r2 accepts the same replay")
     drops = _esn(r2, "r2-eth0")["replay-drops"]
-    r2.vtysh_cmd("""
+    r2.vtysh_cmd(
+        """
         configure terminal
         interface r2-eth0
          isis extended-sequence-number send
-        """)
+        """
+    )
     _replay(r1, "r1-eth0", r2, "r2-eth0", P2P_IIH)
     time.sleep(2)
     assert _esn(r2, "r2-eth0")["replay-drops"] == drops
-    r2.vtysh_cmd("""
+    r2.vtysh_cmd(
+        """
         configure terminal
         interface r2-eth0
          isis extended-sequence-number verify
-        """)
+        """
+    )
     assert _check_adjacency(r2, "r2-eth0", "r1", True) is None
 
 
@@ -711,7 +760,13 @@ def test_esn_forged_iih():
 
 
 def _rewrite_esn(
-    sender, sender_if, receiver, receiver_if, frame, session=2**64 - 1, packet=2**32 - 1
+    sender,
+    sender_if,
+    receiver,
+    receiver_if,
+    frame,
+    session=2**64 - 1,
+    packet=2**32 - 1,
 ):
     """Send a captured PDU again with another ESN, the highest by default."""
     _inject(
@@ -731,11 +786,13 @@ def test_esn_unvalidated_snp():
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
 
     step("r2 stops validating level-2 SNPs, which anyone can then forge")
-    r2.vtysh_cmd("""
+    r2.vtysh_cmd(
+        """
         configure terminal
         router isis 1
          domain-password key-chain domain authenticate snp send-only
-        """)
+        """
+    )
     frame = _capture("r1-eth0", r2, "r2-eth0", L2_CSNP)
     assert frame, "no CSNP from r1"
     esn = _esn(r2, "r2-eth0")
@@ -749,11 +806,13 @@ def test_esn_unvalidated_snp():
     # Right after a CSNP of r1, so that no other one comes before validating
     frame = _capture("r1-eth0", r2, "r2-eth0", L2_CSNP)
     _rewrite_esn(r1, "r1-eth0", r2, "r2-eth0", frame)
-    r2.vtysh_cmd("""
+    r2.vtysh_cmd(
+        """
         configure terminal
         router isis 1
          domain-password key-chain domain authenticate snp validate
-        """)
+        """
+    )
     time.sleep(25)
     assert _esn(r2, "r2-eth0") == esn
     _check_baseline()
@@ -766,11 +825,13 @@ def test_esn_cleartext_iih():
 
     step("r1 and r2 authenticate their hellos with a clear-text password")
     for router, ifname in ((r1, "r1-eth0"), (r2, "r2-eth0")):
-        router.vtysh_cmd(f"""
+        router.vtysh_cmd(
+            f"""
             configure terminal
             interface {ifname}
              isis password clear hello-clear
-            """)
+            """
+        )
     _check_baseline()
     frame = _capture("r1-eth0", r2, "r2-eth0", P2P_IIH)
     assert frame, "no IIH from r1"
@@ -791,11 +852,13 @@ def test_esn_cleartext_iih():
     assert _esn(r2, "r2-eth0") == esn
 
     for router, ifname in ((r1, "r1-eth0"), (r2, "r2-eth0")):
-        router.vtysh_cmd(f"""
+        router.vtysh_cmd(
+            f"""
             configure terminal
             interface {ifname}
              isis password key-chain hello
-            """)
+            """
+        )
     _check_baseline()
 
 
@@ -806,26 +869,32 @@ def test_esn_missing():
 
     step("r1 stops sending ESNs: r2 verifies them, so it drops r1's IIHs")
     drops = _esn(r2, "r2-eth0")["missing-drops"]
-    r1.vtysh_cmd("""
+    r1.vtysh_cmd(
+        """
         configure terminal
         interface r1-eth0
          no isis extended-sequence-number
-        """)
+        """
+    )
     _wait(_check_adjacency, r2, "r2-eth0", "r1", False)
     assert _esn(r2, "r2-eth0")["missing-drops"] > drops
 
     step("r1 sends them again without verifying: the adjacency comes back")
-    r1.vtysh_cmd("""
+    r1.vtysh_cmd(
+        """
         configure terminal
         interface r1-eth0
          isis extended-sequence-number send
-        """)
+        """
+    )
     _wait(_check_adjacency, r2, "r2-eth0", "r1", True)
-    r1.vtysh_cmd("""
+    r1.vtysh_cmd(
+        """
         configure terminal
         interface r1-eth0
          isis extended-sequence-number verify
-        """)
+        """
+    )
     _check_baseline()
 
 
@@ -836,7 +905,8 @@ def test_esn_circuit_restart():
 
     step("r1 restarts IS-IS on its link before r2's adjacency expires")
     drops = _esn(r2, "r2-eth0")["replay-drops"]
-    r1.vtysh_cmd("""
+    r1.vtysh_cmd(
+        """
         configure terminal
         interface r1-eth0
          no ip router isis 1
@@ -846,7 +916,8 @@ def test_esn_circuit_restart():
          isis hello-multiplier 3
          isis password key-chain hello
          isis extended-sequence-number verify
-        """)
+        """
+    )
 
     step("r2 takes r1's hellos as new, not as replayed: the numbers kept increasing")
     _check_baseline()
@@ -925,7 +996,8 @@ def test_key_rollover_on_schedule():
     step("Key ID 2 in every key chain sends from in 20s, when Key ID 1 stops")
     for name in ROUTERS:
         for chain, string in KEY_STRINGS.items():
-            tgen.gears[name].vtysh_cmd(f"""
+            tgen.gears[name].vtysh_cmd(
+                f"""
                 configure terminal
                 key chain {chain}
                  key 2
@@ -935,7 +1007,8 @@ def test_key_rollover_on_schedule():
                  exit
                  key 1
                   send-lifetime {_lifetime(start - 3600)} {_lifetime(start - 1)}
-                """)
+                """
+            )
     flaps = {name: _flaps(tgen.gears[name]) for name in ROUTERS}
     for name in ROUTERS:
         for level in (1, 2):
@@ -973,19 +1046,23 @@ def test_key_chain_change_resigns():
 
     step("Key ID 3 added to the domain key chains, Key ID 2 then deleted")
     for name in ROUTERS:
-        tgen.gears[name].vtysh_cmd(f"""
+        tgen.gears[name].vtysh_cmd(
+            f"""
             configure terminal
             key chain domain
              key 3
               key-string {KEY_STRINGS["domain"]}-3
               cryptographic-algorithm hmac-sha-256
-            """)
+            """
+        )
     for name in ROUTERS:
-        tgen.gears[name].vtysh_cmd("""
+        tgen.gears[name].vtysh_cmd(
+            """
             configure terminal
             key chain domain
              no key 2
-            """)
+            """
+        )
 
     step("The level-2 LSPs are re-signed with Key ID 3 at once, not at their refresh")
     for name in ROUTERS:

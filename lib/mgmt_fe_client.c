@@ -244,7 +244,7 @@ static int mgmt_fe_send_session_req(struct mgmt_fe_client *client,
 }
 
 int mgmt_fe_send_lockds_req(struct mgmt_fe_client *client, uint64_t session_id, uint64_t req_id,
-			    enum mgmt_ds_id ds_id, bool lock, bool scok)
+			    enum mgmt_ds_id ds_id, enum cli_engine engine, bool lock, bool scok)
 {
 	struct mgmt_msg_lock *msg;
 	int ret = 0;
@@ -255,9 +255,10 @@ int mgmt_fe_send_lockds_req(struct mgmt_fe_client *client, uint64_t session_id, 
 	msg->code = MGMT_MSG_CODE_LOCK;
 	msg->datastore = ds_id;
 	msg->lock = lock;
+	msg->engine = engine;
 
-	debug_fe_client("Sending LOCKDS_REQ (%sLOCK) message for DS:%s session-id %" PRIu64,
-			lock ? "" : "UN", dsid2name(ds_id), session_id);
+	debug_fe_client("Sending LOCKDS_REQ (%sLOCK) message for DS:%s engine %s session-id %" PRIu64,
+			lock ? "" : "UN", dsid2name(ds_id), cli_engine_name(engine), session_id);
 
 	if (scok)
 		ret = fe_client_push_sent_msg(client, (struct mgmt_msg_header *)msg, 0);
@@ -273,7 +274,8 @@ int mgmt_fe_send_lockds_req(struct mgmt_fe_client *client, uint64_t session_id, 
 
 int mgmt_fe_send_commit_req(struct mgmt_fe_client *client, uint64_t session_id, uint64_t req_id,
 			    enum mgmt_ds_id src_ds_id, enum mgmt_ds_id dest_ds_id,
-			    bool validate_only, bool abort, bool unlock)
+			    enum cli_engine engine, bool validate_only, bool abort, bool unlock,
+			    bool no_history)
 {
 	struct mgmt_msg_commit *msg;
 	int ret;
@@ -291,10 +293,13 @@ int mgmt_fe_send_commit_req(struct mgmt_fe_client *client, uint64_t session_id, 
 	else
 		msg->action = MGMT_MSG_COMMIT_APPLY;
 	msg->unlock = unlock;
+	msg->engine = engine;
+	msg->no_history = no_history;
 
-	debug_fe_client("Sending COMMIT message for src: %s dst: %s session-id %" PRIu64
+	debug_fe_client("Sending COMMIT message for src: %s dst: %s engine: %s session-id %" PRIu64
 			" action: %s unlock: %d",
-			dsid2name(src_ds_id), dsid2name(dest_ds_id), session_id,
+			dsid2name(src_ds_id), dsid2name(dest_ds_id), cli_engine_name(engine),
+			session_id,
 			msg->action == MGMT_MSG_COMMIT_VALIDATE ? "validate"
 			: msg->action == MGMT_MSG_COMMIT_ABORT	? "abort"
 								: "apply",
@@ -552,7 +557,8 @@ static void fe_client_handle_native_msg(struct mgmt_fe_client *client,
 							    session->client_id,
 							    session->session_id, session->user_ctx,
 							    msg->req_id, lock_msg->lock, false,
-							    lock_msg->datastore, err_msg->errstr);
+							    lock_msg->datastore, lock_msg->engine,
+							    err_msg->errstr);
 			break;
 		case MGMT_MSG_CODE_COMMIT:
 			if (!session->client->cbs.commit_config_notify)
@@ -564,6 +570,7 @@ static void fe_client_handle_native_msg(struct mgmt_fe_client *client,
 								  session->user_ctx, msg->req_id,
 								  false, commit_msg->source,
 								  commit_msg->target,
+								  commit_msg->engine,
 								  commit_msg->action ==
 									  MGMT_MSG_COMMIT_VALIDATE,
 								  commit_msg->unlock,
@@ -620,6 +627,7 @@ generic_error_handler:
 							  session->client_id, session->session_id,
 							  session->user_ctx, msg->req_id, true,
 							  commit_msg->source, commit_msg->target,
+							  commit_msg->engine,
 							  commit_msg->action ==
 								  MGMT_MSG_COMMIT_VALIDATE,
 							  commit_msg->unlock, info);
@@ -632,7 +640,7 @@ generic_error_handler:
 		session->client->cbs.lock_ds_notify(client, client->user_data, session->client_id,
 						    msg->refer_id, session->user_ctx, msg->req_id,
 						    lock_msg->lock, true, lock_msg->datastore,
-						    NULL);
+						    lock_msg->engine, NULL);
 		break;
 	case MGMT_MSG_CODE_TREE_DATA:
 		if (!session->client->cbs.get_tree_notify)

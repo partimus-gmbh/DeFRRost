@@ -31,7 +31,7 @@ from lib.topolog import logger
 pytestmark = [pytest.mark.bgpd, pytest.mark.bfdd]
 
 
-def common_setup_module(bgpd_tweak, _mod):
+def common_setup_module(zebra_tweak, _mod):
     "Sets up the pytest environment"
     topodef = {
         "s1": ("r1", "r2"),
@@ -45,16 +45,17 @@ def common_setup_module(bgpd_tweak, _mod):
     for rname, router in router_list.items():
         router.load_config(
             TopoRouter.RD_ZEBRA,
-            os.path.join(CWD, "{}/zebra.conf".format(rname)),
+            os.path.join(
+                CWD, "{}/{}".format(rname, zebra_tweak.get(rname, "zebra.conf"))
+            ),
         )
         router.load_config(
             TopoRouter.RD_BFD, os.path.join(CWD, "{}/bfdd.conf".format(rname))
         )
         router.load_config(
             TopoRouter.RD_BGP,
-            os.path.join(
-                CWD, "{}/{}".format(rname, bgpd_tweak.get(rname, "bgpd.conf"))
-            ),
+            os.path.join(CWD, "{}/bgpd.conf".format(rname)),
+            "--model",
         )
 
     # Initialize all routers.

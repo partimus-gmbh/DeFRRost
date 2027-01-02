@@ -56,6 +56,7 @@ sys.path.append(os.path.join(CWD, "../"))
 # pylint: disable=C0413
 from lib import topotest
 from lib.topogen import Topogen, TopoRouter, get_topogen
+from lib.mgmt_edit import edit_ok
 
 pytestmark = [pytest.mark.bgpd]
 
@@ -98,7 +99,9 @@ def setup_module(mod):
             TopoRouter.RD_ZEBRA, os.path.join(CWD, "{}/zebra.conf".format(rname))
         )
         router.load_config(
-            TopoRouter.RD_BGP, os.path.join(CWD, "{}/bgpd.conf".format(rname))
+            TopoRouter.RD_BGP,
+            os.path.join(CWD, "{}/bgpd.conf".format(rname)),
+            "--model",
         )
 
     tgen.start_router()
@@ -177,21 +180,41 @@ def test_bgp_update_delay():
     assert result is None, 'Failed bgp convergence in "{}"'.format(router2)
 
     # Define update-delay with max-delay in the default bgp instance on r2
-    router2.vtysh_cmd(
-        """
-          configure terminal
-            router bgp 65002
-              update-delay 20
-        """
+    edit_ok(
+        router2,
+        "merge",
+        "/frr-services:services",
+        {
+            "frr-services:services": {
+                "l3vpn": [
+                    {
+                        "name": "default",
+                        "frr-bgp:bgp": {"update-delay": {"maximum-delay": 20}},
+                    }
+                ]
+            }
+        },
     )
 
     # Shutdown peering on r1 toward r2 so that delay timers can be exercised
-    router1.vtysh_cmd(
-        """
-          configure terminal
-            router bgp 65001
-              neighbor 192.168.255.1 shut
-        """
+    edit_ok(
+        router1,
+        "merge",
+        "/frr-services:services",
+        {
+            "frr-services:services": {
+                "l3vpn": [
+                    {
+                        "name": "default",
+                        "frr-bgp:bgp": {
+                            "neighbor": [
+                                {"address": "192.168.255.1", "admin-state": "disable"}
+                            ]
+                        },
+                    }
+                ]
+            }
+        },
     )
 
     # Clear bgp neighbors on r2 and then check for the 'in progress' indicator
@@ -213,12 +236,20 @@ def test_bgp_update_delay():
     )
 
     # Define update-delay with max-delay and estabish-wait and check json output showing set
-    router2.vtysh_cmd(
-        """
-          configure terminal
-            router bgp 65002
-              update-delay 20 10
-        """
+    edit_ok(
+        router2,
+        "merge",
+        "/frr-services:services",
+        {
+            "frr-services:services": {
+                "l3vpn": [
+                    {
+                        "name": "default",
+                        "frr-bgp:bgp": {"update-delay": {"establish-wait": 10}},
+                    }
+                ]
+            }
+        },
     )
 
     test_func = functools.partial(_bgp_check_update_delay_and_wait, router2)
@@ -241,12 +272,10 @@ def test_bgp_update_delay():
     )
 
     # Remove update-delay timer on r2 to verify that it goes back to normal behavior
-    router2.vtysh_cmd(
-        """
-          configure terminal
-            router bgp 65002
-              no update-delay
-        """
+    edit_ok(
+        router2,
+        "delete",
+        "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/update-delay",
     )
 
     # Clear neighbors on r2 and check that route install time on r2 does not delay
@@ -260,11 +289,17 @@ def test_bgp_update_delay():
     )
 
     # Define global bgp update-delay with max-delay and establish-wait on r2
-    router2.vtysh_cmd(
-        """
-          configure terminal
-            bgp update-delay 20 10
-        """
+    edit_ok(
+        router2,
+        "merge",
+        "/frr-bgp:bgp",
+        {
+            "frr-bgp:bgp": {
+                "all-instances": {
+                    "update-delay": {"maximum-delay": 20, "establish-wait": 10}
+                }
+            }
+        },
     )
 
     # Check that r2 default instance and vrf1 have the max-delay and establish set

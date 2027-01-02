@@ -210,6 +210,7 @@ static inline void route_table_set_info(struct route_table *table, void *d)
 
 extern void route_table_finish(struct route_table *table);
 extern struct route_node *route_top(struct route_table *table);
+extern struct route_node *route_top_nolock(struct route_table *table);
 extern struct route_node *route_next(struct route_node *node);
 extern struct route_node *route_next_until(struct route_node *node,
 					   const struct route_node *limit);

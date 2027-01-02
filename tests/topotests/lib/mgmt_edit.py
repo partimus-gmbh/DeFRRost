@@ -12,21 +12,42 @@ exits 1 without any such line when it reaches no daemon. A helper that
 looks at neither lets a test go on with configuration it does not have.
 The suites of the fork use these helpers and none of their own.
 
+Edits of the model-driven modules go through the MD-CLI's edit command
+in an exclusive session of their own, committed at once.
+
 There is no helper that applies an edit and leaves the result to the
-caller: an edit either must succeed (edit_ok()) or must be refused
-(edit_refused()), and vtysh configuration either must succeed (config())
+caller: an edit either must succeed (edit_ok(), or edits_ok() for several
+edits in one commit) or must be refused (edit_refused(), or edits_refused()
+for several), and vtysh configuration either must succeed (config())
 or must have its last command rejected and nothing else
 (config_refused()). The exact bytes and the result code of a daemon's
 answer are for lib/vty_recorder.py. To take a node
 away that may not be there, use
 edit_ok() with "remove", which mgmtd applies to an absent node too
 ("delete" fails on one).
+
+native_edit_ok() and native_edit_refused() send one edit through
+mgmtd's native frontend (lib/fe_client.py), committed at once. An edit of
+the root "/" changes the modules of every engine in one commit: a
+route-map, its lists and the BGP binding that names the map, say, which
+no front end of vtysh puts into one commit. native_edit_result() is the
+one exception to the rule above: it is for a library helper that returns
+a refusal to its caller as the classic helpers do (lib/policy_model.py),
+never for a test.
+
+backend_init_held() holds up the configuration mgmtd sends a backend
+that connects, for a test of what a daemon does before it has it.
 """
 
+import contextlib
 import json
 import os
+import re
+import shlex
+import subprocess
 
 from lib import topotest
+from munet.testing.util import retry
 
 
 # The '% ...' lines that reject nothing, whole lines: mgmtd's note on a
@@ -37,6 +58,30 @@ NOTES = (
     "% Configuration applied with notes:",
     "% WARNING: changing candidate datastore without lock.",
 )
+
+
+# How long a client of mgmtd (vtysh, fe_client.py) may take: one that
+# waits on a mgmtd that is gone fails the test instead of hanging it.
+CLIENT_LIMIT = 120
+CLIENT_TIMED_OUT = 124
+
+
+def _client(node, cmd):
+    """Run cmd, a client of node's mgmtd, within CLIENT_LIMIT: its exit
+    status and output."""
+    status, out, err = node.net.cmd_status(
+        "timeout -k 10 %d %s" % (CLIENT_LIMIT, cmd), warn=False
+    )
+    assert status not in (
+        CLIENT_TIMED_OUT,
+        128 + 9,
+    ), "%s: no answer from mgmtd within %d s: %s\n%s" % (
+        node.name,
+        CLIENT_LIMIT,
+        cmd,
+        out + err,
+    )
+    return status, out + err
 
 
 def rejections(out):
@@ -63,15 +108,34 @@ def vtysh_ok(node, what, status, out):
     )
 
 
+def vtysh_input_ends(node):
+    """vtysh with input from /dev/null, a file or a pipe runs it and exits at
+    its end, a last line without a newline included."""
+    node.cmd_raises("printf 'show version\\nshow version' > /tmp/two-lines")
+    for cmd in (
+        "vtysh < /dev/null",
+        "vtysh < /tmp/two-lines",
+        "cat /tmp/two-lines | vtysh",
+    ):
+        status, out, err = node.net.cmd_status("timeout 30 " + cmd, warn=False)
+        assert status == 0, "%s: exit %s (124: still running after 30 s)\n%s" % (
+            cmd,
+            status,
+            out + err,
+        )
+        if "two-lines" in cmd:
+            assert out.count("FRRouting 1") == 2, out
+
+
 def config(node, text):
     """Configure node through vtysh with text, from 'configure terminal'
     on. It must succeed, see vtysh_ok()."""
     fname = topotest.get_file(text)
     try:
-        status, out, err = node.net.cmd_status("vtysh < %s" % fname, warn=False)
+        status, out = _client(node, "vtysh < %s" % fname)
     finally:
         os.unlink(fname)
-    vtysh_ok(node, "configuration", status, out + err)
+    vtysh_ok(node, "configuration", status, out)
     return out
 
 
@@ -111,10 +175,10 @@ def config_refused(node, steps, message):
     caller to check."""
     fname = topotest.get_file("".join(command + "\n" for _, command in steps))
     try:
-        status, out, err = node.net.cmd_status("vtysh < %s" % fname, warn=False)
+        status, out = _client(node, "vtysh < %s" % fname)
     finally:
         os.unlink(fname)
-    lines = [line.rstrip() for line in (out + err).splitlines() if line.strip()]
+    lines = [line.rstrip() for line in out.splitlines() if line.strip()]
     banner = banner_length(lines)
     want = ["%s%s# %s" % (node.name, mode, command) for mode, command in steps]
     want += [message, "%s%s#" % (node.name, steps[-1][0])]
@@ -125,54 +189,342 @@ def config_refused(node, steps, message):
         status,
         banner,
         "\n".join(want),
-        out + err,
+        out,
     )
     return out
 
 
+def vtysh_lines(node, lines):
+    """Run lines in one vtysh: exit status and output. vtysh stops at a
+    line that fails worse than with a warning (a refused commit, an unknown
+    command)."""
+    args = " ".join("-c '%s'" % line.replace("'", "'\\''") for line in lines)
+    return _client(node, "vtysh " + args)
+
+
 def _edit_status(node, op, xpath, data=None):
-    """A mgmt edit with commit: vtysh's exit status and output. Not for a
-    test: nothing is checked here."""
-    xpath = xpath.replace("'", '"')
-    cmd = "mgmt edit %s %s lock commit" % (op, xpath)
-    if data is not None:
-        cmd += " " + json.dumps(data, separators=(",", ":"))
-    status, out, err = node.net.cmd_status(
-        "vtysh -c 'conf term' -c '%s'" % cmd, warn=False
-    )
-    return status, out + err
+    """An edit of the MD-CLI, committed in an exclusive session of its own:
+    vtysh's exit status and output. Not for a test: nothing is checked
+    here."""
+    return vtysh_lines(node, _session([(op, xpath, data)]))
+
+
+def _session(edits):
+    """The vtysh lines of one exclusive MD-CLI session that applies edits,
+    a list of (op, xpath, data), and commits them in one commit."""
+    lines = ["/!md-cli", "edit-config exclusive"]
+    for op, xpath, data in edits:
+        line = "edit %s %s" % (op, xpath)
+        if data is not None:
+            line += " " + json.dumps(data, separators=(",", ":"))
+        lines.append(line)
+    return lines + ["commit", "quit-config"]
 
 
 def edit_ok(node, op, xpath, data=None):
-    "Apply a mgmt edit and commit it: it must succeed. Returns the output."
+    "Apply an edit in the MD-CLI and commit it: it must succeed. Returns the output."
     status, out = _edit_status(node, op, xpath, data)
-    vtysh_ok(node, "mgmt edit %s %s" % (op, xpath), status, out)
+    vtysh_ok(node, "edit %s %s" % (op, xpath), status, out)
+    assert "error" not in out.lower(), out
+    return out
+
+
+def edits_ok(node, edits):
+    """Apply edits, a list of (op, xpath, data) with data None for delete
+    and remove, in one exclusive session of the MD-CLI and commit them in
+    one commit: it must succeed. Returns the output. For a change that
+    takes more than one edit and must reach the daemons whole (two lines of
+    one vtysh call of a classic test, say)."""
+    status, out = vtysh_lines(node, _session(edits))
+    vtysh_ok(node, "edits %s" % [edit[:2] for edit in edits], status, out)
     assert "error" not in out.lower(), out
     return out
 
 
 def datastore(node, name, xpath):
-    "The configuration below xpath in mgmtd's datastore name (running, candidate)."
+    """The configuration below xpath in mgmtd's datastore name (running,
+    candidate), {} where nothing is there: mgmtd shows that as (null)."""
     out = node.vtysh_cmd(
         "show mgmt datastore-contents %s xpath %s json" % (name, xpath)
     )
+    if out.strip() in ("", "(null)"):
+        return {}
     return json.loads(out)
+
+
+# The rejections of a command line by a parser, vtysh's own or a daemon's
+# (vtysh/vtysh.c, lib/vty.c): the line never reached mgmtd's edit or commit.
+# They echo the line, and with it any text the line holds.
+PARSER_REJECTION = re.compile(
+    r"^% (\[\w+\] )?(Unknown command|Ambiguous command|Command incomplete)\b"
+    r"|^% There is no matched command"
+)
+
+# vtysh's own lines when it reaches no mgmtd (vtysh/vtysh_mdcli.c,
+# vtysh/vtysh.c): mgmtd refused nothing
+VTYSH_DIAGNOSTIC = re.compile(
+    r"^% The MD-CLI is not available: mgmtd does not answer" r"|^% mgmtd is not running"
+)
+
+
+def refused(node, what, status, out, message):
+    """The vtysh run of an edit session that was to be refused was: vtysh
+    ran the session (exit 0, or 1 where the refused command was its last
+    word), and its first rejected line is the refusal, an edit refused
+    when the candidate took it or the commit refused, with message, which
+    must not be empty, in its text (up to the next rejected line). A
+    session that got no lock, or any other rejection first, is no refusal
+    of the change, and neither is a line a parser rejected (PARSER_REJECTION)
+    or one of vtysh's own when it reaches no mgmtd (VTYSH_DIAGNOSTIC):
+    mgmtd never saw it."""
+    assert message, "%s: the text of the refusal is needed" % what
+    bad = rejections(out)
+    assert status in (0, 1) and bad, "%s: %s was not refused, vtysh exit %s\n%s" % (
+        node.name,
+        what,
+        status,
+        out,
+    )
+    assert not PARSER_REJECTION.match(
+        bad[0].lstrip()
+    ), "%s: %s was rejected by a parser, not refused by mgmtd: %s\n%s" % (
+        node.name,
+        what,
+        bad[0],
+        out,
+    )
+    assert not any(
+        VTYSH_DIAGNOSTIC.match(line.lstrip()) for line in bad
+    ), "%s: %s: vtysh reached no mgmtd: %s\n%s" % (node.name, what, bad, out)
+    start = out.index(bad[0])
+    end = out.find(bad[1], start + len(bad[0])) if len(bad) > 1 else -1
+    text = out[start:end] if end >= 0 else out[start:]
+    assert message in text, "%s: %s refused, not with %r but with\n%s" % (
+        node.name,
+        what,
+        message,
+        out,
+    )
 
 
 def edit_refused(node, op, xpath, data, message, root, unchanged=None):
     """A commit mgmtd must refuse with message. The running and the
     candidate configuration below root are as before the edit (mgmtd puts
     the candidate back itself), and unchanged(), the caller's check of
-    what the configuration drives (its routes, say), passes."""
-    before = {name: datastore(node, name, root) for name in ("running", "candidate")}
-    out = _edit_status(node, op, xpath, data)[1]
-    assert message in out, out
-    for name, tree in before.items():
+    what the configuration drives (its routes, say), passes: it asserts by
+    itself and returns None, or it answers True. False, or any other
+    answer, fails the test."""
+    edits_refused(node, [(op, xpath, data)], message, [root], unchanged)
+
+
+def edits_refused(node, edits, message, roots, unchanged=None):
+    """edit_refused() of edits, a list of (op, xpath, data) as for
+    edits_ok(), in one commit: mgmtd must refuse it with message, the
+    running and the candidate configuration below each of roots (a list
+    of xpaths) are as before, and unchanged() passes as for
+    edit_refused(). For a change that spans two modules (the BGP of an
+    l3vpn and /frr-bgp:bgp, say), which no one edit holds. What a refusal
+    is: refused()."""
+    what = "edits %s" % [edit[:2] for edit in edits]
+    assert message, "%s: the text of the refusal is needed" % what
+    before = {
+        (name, root): datastore(node, name, root)
+        for name in ("running", "candidate")
+        for root in roots
+    }
+    status, out = vtysh_lines(node, _session(edits))
+    refused(node, what, status, out, message)
+    for (name, root), tree in before.items():
         after = datastore(node, name, root)
-        assert after == tree, "the refused edit changed the %s config: %s -> %s" % (
+        assert (
+            after == tree
+        ), "the refused edits changed the %s config of %s: %s -> %s" % (
             name,
+            root,
             tree,
             after,
         )
     if unchanged:
-        unchanged()
+        result = unchanged()
+        assert result is None or result is True, (
+            "the refused edits changed what the configuration drives: the check answered %r"
+            % (result,)
+        )
+
+
+FE_CLIENT = os.path.join(os.path.dirname(os.path.realpath(__file__)), "fe_client.py")
+
+
+def _native_edit(node, op, xpath, data):
+    """One native edit of running at xpath with data (a dict, None for
+    remove and delete): fe_client's exit status and output."""
+    cmd = "%s --edit %s %s" % (FE_CLIENT, op, shlex.quote(xpath))
+    if data is not None:
+        path = os.path.join(node.gearlogdir, "native-edit.json")
+        with open(path, "w", encoding="utf-8") as out:
+            json.dump(data, out)
+        cmd += " --data %s" % path
+    return _client(node, cmd)
+
+
+def native_edit_ok(node, op, xpath, data=None):
+    """A native edit of mgmtd's frontend at xpath, committed at once: it
+    must succeed and change the configuration. Returns the output."""
+    status, out = _native_edit(node, op, xpath, data)
+    assert (
+        status == 0 and "CHANGED" in out.split()
+    ), "%s: native edit %s %s failed, exit %s\n%s" % (
+        node.name,
+        op,
+        xpath,
+        status,
+        out,
+    )
+    return out
+
+
+def native_edit_result(node, op, xpath, data=None):
+    """A native edit of mgmtd's frontend at xpath, committed at once, for
+    a library helper that reports a refusal as its return value: the exit
+    status (0 when mgmtd took it, changed or not) and the output."""
+    return _native_edit(node, op, xpath, data)
+
+
+def native_edit_refused(node, op, xpath, data, message, roots, unchanged=None):
+    """A native edit that mgmtd must refuse with message in its text: the
+    running and the candidate configuration below each of roots are as
+    before, and unchanged() passes as for edit_refused()."""
+    what = "native edit %s %s" % (op, xpath)
+    assert message, "%s: the text of the refusal is needed" % what
+    before = {
+        (name, root): datastore(node, name, root)
+        for name in ("running", "candidate")
+        for root in roots
+    }
+    status, out = _native_edit(node, op, xpath, data)
+    assert status == 3 and "REFUSED" in out, "%s: %s was not refused, exit %s\n%s" % (
+        node.name,
+        what,
+        status,
+        out,
+    )
+    assert message in out, "%s: %s refused, not with %r but with\n%s" % (
+        node.name,
+        what,
+        message,
+        out,
+    )
+    for (name, root), tree in before.items():
+        after = datastore(node, name, root)
+        assert after == tree, "the refused %s changed the %s config of %s: %s -> %s" % (
+            what,
+            name,
+            root,
+            tree,
+            after,
+        )
+    if unchanged:
+        result = unchanged()
+        assert result is None or result is True, (
+            "the refused edit changed what the configuration drives: the check answered %r"
+            % (result,)
+        )
+
+
+def config_loads_ok(node):
+    """Every load of /etc/frr/frr.conf ("vtysh -f") that the start of
+    node's daemons ran since the last call exited 0, and there was one at
+    least. Call it after the routers started and after every restart.
+    The topotest library records the loads and fails none
+    (lib/topotest.py, Router.config_loads)."""
+    loads, node.net.config_loads = node.net.config_loads, []
+    assert loads, "%s: no configuration load ran" % node.name
+    failed = ["exit %s\n%s" % load for load in loads if load[0] != 0]
+    assert not failed, "%s: a configuration load failed:\n%s" % (
+        node.name,
+        "\n".join(failed),
+    )
+
+
+def running_locked(node):
+    "Whether the legacy CLI holds the lock on node's mgmtd running datastore."
+    datastore = None
+    for line in node.vtysh_cmd("show mgmt datastore all").splitlines():
+        words = line.split()
+        if words[:1] == ["DS:"]:
+            datastore = words[1:2]
+        elif datastore == ["running"] and words[:1] == ["Locked:"]:
+            if "legacy-cli" in words:
+                return words[1] == "True"
+    return False
+
+
+@retry(retry_timeout=30, retry_sleep=0.5)
+def _wait_running_locked(node):
+    return None if running_locked(node) else "running is not locked"
+
+
+@retry(retry_timeout=30, retry_sleep=0.5)
+def _wait_exited(popen):
+    return None if popen.poll() is not None else "pid %d still runs" % popen.pid
+
+
+@contextlib.contextmanager
+def backend_init_held(node):
+    """Hold up the init of every backend that connects to node's mgmtd
+    meanwhile: it gets its configuration only after the block.
+
+    A vtysh that talks to mgmtd alone runs `configure terminal file-lock`
+    from a pipe that stays open. vtysh reads a pipe line by line in its
+    event loop and keeps its connection (vtysh/vtysh_main.c,
+    vtysh_rl_run()). mgmtd's session of that connection then holds the
+    legacy CLI's locks on candidate and running
+    (mgmtd/mgmt_vty_frontend.c, vty_config_enter_mgmt()). The init of a
+    backend needs the locks of every engine on running and retries every
+    50 ms (mgmtd/mgmt_txn_cfg.c, txn_cfg_be_client_connect(),
+    mgmtd/mgmt_be_adapter.c, be_adapter_conn_init()), while an MD-CLI
+    commit takes the md-cli locks and goes on. The end of the input ends
+    vtysh, and the end of its session releases the locks
+    (mgmtd/mgmt_fe_adapter.c)."""
+    vtysh = node.net.popen(
+        ["vtysh", "-d", "mgmtd"],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    try:
+        vtysh.stdin.write("configure terminal file-lock\n")
+        vtysh.stdin.flush()
+        assert _wait_running_locked(node) is None, "the barrier holds no lock"
+        yield
+    finally:
+        vtysh.stdin.close()
+        if _wait_exited(vtysh) is not None:
+            vtysh.kill()
+
+
+def config_subscribers(node):
+    """The backend clients mgmtd sends the configuration of each xpath to:
+    {xpath: set of client names}, from its xpath registry."""
+    out = node.vtysh_cmd("show mgmt backend-yang-xpath-registry config")
+    subscribers = {}
+    for line in out.splitlines():
+        if not line.startswith("config: "):
+            continue
+        _, xpath, names = (line.rstrip() + " ").split(": ", 2)
+        subscribers.setdefault(xpath, set()).update(
+            n.strip() for n in names.split("|") if n.strip()
+        )
+    return subscribers
+
+
+@retry(retry_timeout=30, retry_sleep=0.5)
+def wait_lists_only_backend(node, daemon):
+    """daemon is a backend of node's mgmtd for the access- and prefix-lists
+    and for no route-map: it loads no route-map module."""
+    subscribers = config_subscribers(node)
+    lists = subscribers.get("/frr-filter:lib", set())
+    maps = subscribers.get("/frr-route-map:lib", set())
+    if daemon in lists and daemon not in maps:
+        return None
+    return "%s: lists to %s, route-maps to %s" % (node.name, lists, maps)

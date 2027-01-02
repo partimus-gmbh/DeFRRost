@@ -111,7 +111,7 @@ static void static_startup(void)
 	static_debug_init();
 
 	master = event_master_create(NULL);
-	nb_init(master, staticd_yang_modules, array_size(staticd_yang_modules), false, false);
+	nb_init(master, staticd_yang_modules, array_size(staticd_yang_modules), false);
 
 	static_zebra_init();
 	vty_init(master, true);
@@ -128,7 +128,7 @@ static void static_startup(void)
 	// Add a route
 	vty = vty_new();
 	vty->type = vty::VTY_TERM;
-	vty_config_enter(vty, true, false, false);
+	vty_config_enter(vty, false);
 
 	auto ret = cmd_execute(vty, "ip route 11.0.0.0/8 Null0", NULL, 0);
 	assert(!ret);

@@ -114,7 +114,6 @@ from lib.common_config import (
     create_interface_in_kernel,
     create_bgp_community_lists,
     check_router_status,
-    apply_raw_config,
     required_linux_kernel_version,
 )
 
@@ -127,9 +126,13 @@ from lib.bgp import (
     verify_best_path_as_per_bgp_attribute,
 )
 from lib.topojson import build_config_from_json
+from lib.mgmt_edit import edit_ok
 
 
-pytestmark = [pytest.mark.bgpd, pytest.mark.staticd]
+pytestmark = [
+    pytest.mark.bgpd,
+    pytest.mark.staticd,
+]
 
 
 # Global variables
@@ -160,6 +163,15 @@ LOOPBACK_2 = {
     "ipv4": "20.20.20.20/32",
     "ipv6": "20::20:20/128",
 }
+
+
+def remove_loopbacks(tgen, router):
+    """Remove the loopbacks of router a test made. r1 and r2 get the same
+    addresses, which zebra would give both as the router ID of RED_A and
+    BLUE_A: a BGP instance made there later takes it, and the iBGP session
+    between them is refused (Bad BGP Identifier)."""
+    for name in ("loopback1", "loopback2"):
+        tgen.gears[router].run("ip link del {}".format(name))
 
 
 def setup_module(mod):
@@ -195,7 +207,7 @@ def setup_module(mod):
 
     # Starting topology, create tmp files which are loaded to routers
     #  to start daemons and then start routers
-    start_topology(tgen)
+    start_topology(tgen, bgp_model=True)
 
     # Creating configuration from JSON
     build_config_from_json(tgen, topo)
@@ -2139,6 +2151,8 @@ def test_inter_vrf_and_intra_vrf_communication_iBGP_p0(request):
             tc_name, result
         )
 
+    remove_loopbacks(tgen, "r1")
+
     write_test_footer(tc_name)
 
 
@@ -2304,6 +2318,8 @@ def test_inter_vrf_and_intra_vrf_communication_eBGP_p0(request):
         assert result is True, "Testcase {} : Failed \n Error {}".format(
             tc_name, result
         )
+
+    remove_loopbacks(tgen, "r2")
 
     write_test_footer(tc_name)
 
@@ -4158,23 +4174,34 @@ def test_route_map_match_traffic_based_on_vrf_p0(request):
         " apply the route-map under vrf BLUE_A while importing"
     )
 
-    raw_config = {
-        "r1": {
-            "raw_config": [
-                "router bgp 100 vrf BLUE_A",
-                "address-family ipv4 unicast",
-                "import vrf RED_A",
-                "import vrf RED_B",
-                "import vrf route-map ABC",
-                "address-family ipv6 unicast",
-                "import vrf RED_A",
-                "import vrf RED_B",
-                "import vrf route-map ABC",
-            ]
+    for source in ["RED_A", "RED_B"]:
+        import_dict = {
+            "r1": {
+                "bgp": [
+                    {
+                        "local_as": "100",
+                        "vrf": "BLUE_A",
+                        "address_family": {
+                            addr_type: {"unicast": {"import": {"vrf": source}}}
+                            for addr_type in ["ipv4", "ipv6"]
+                        },
+                    }
+                ]
+            }
         }
-    }
-    result = apply_raw_config(tgen, raw_config)
-    assert result is True, "Testcase {} : Failed Error: {}".format(tc_name, result)
+        result = create_router_bgp(tgen, topo, import_dict)
+        assert result is True, "Testcase {} : Failed Error: {}".format(tc_name, result)
+    leak = {"vpn-leaking": {"import-route-map": "ABC"}}
+    edit_ok(
+        tgen.gears["r1"],
+        "merge",
+        "/frr-services:services/l3vpn[name='BLUE_A']/frr-bgp:bgp",
+        {
+            "frr-bgp:bgp": {
+                "address-family": {"ipv4-unicast": leak, "ipv6-unicast": leak}
+            }
+        },
+    )
 
     step(
         "All the prefixes advertised from RED_1 and BLUE_1 in vrfs "
