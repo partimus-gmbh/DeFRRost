@@ -1034,6 +1034,16 @@ static int txn_get_config_changes(struct txn_req_commit *ccreq, struct nb_config
 		return txn_set_config_error(txn_req, MGMTD_NO_CFG_CHANGES,
 					    "No changes found to be committed!");
 	}
+
+	/*
+	 * Cross-tree checks of the modules mgmtd hands to backends, before
+	 * any backend sees the change.
+	 */
+	ret = nb_candidate_validate_modules(nb_config, cfg_chgs, err_buf, sizeof(err_buf) - 1);
+	if (ret != NB_OK) {
+		nb_config_diff_del_changes(cfg_chgs);
+		return txn_set_config_error(txn_req, MGMTD_VALIDATION_ERROR, err_buf);
+	}
 	return 0;
 }
 
