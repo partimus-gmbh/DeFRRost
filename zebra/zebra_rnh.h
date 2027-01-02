@@ -36,8 +36,14 @@ typedef int (*rnh_iter_cb)(struct rnh *rnh, void *ctx);
  */
 extern int zebra_rnh_iterate_prefix(struct prefix *p, vrf_id_t vrfid, safi_t safi, rnh_iter_cb cb,
 				    void *ctx);
-extern int zebra_send_rnh_update(struct rnh *rnh, struct zserv *client,
-				 vrf_id_t vrf_id, uint32_t srte_color);
+extern int zebra_send_rnh_update(struct rnh *rnh, struct zserv *client, vrf_id_t vrf_id,
+				 uint32_t srte_color, enum zapi_nht_producer producer);
+extern struct stream *zebra_rnh_answer_encode(const struct rnh *rnh, vrf_id_t vrf_id,
+					      uint32_t srte_color, enum zapi_nht_producer producer);
+extern void zebra_rnh_answer_header(struct stream *s, const struct rnh *rnh,
+				    enum zapi_nht_producer producer);
+extern bool zebra_rnh_register_set(struct rnh *rnh, bool connected, bool resolve_via_default,
+				   uint64_t id);
 extern void zebra_register_rnh_pseudowire(vrf_id_t vrf_id, struct zebra_pw *pw, bool *nht_exists);
 extern void zebra_deregister_rnh_pseudowire(vrf_id_t vrf_id, struct zebra_pw *pw);
 extern void zebra_remove_rnh_client(struct rnh *rnh, struct zserv *client);

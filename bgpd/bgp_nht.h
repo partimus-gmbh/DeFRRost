@@ -6,11 +6,13 @@
 #ifndef _BGP_NHT_H
 #define _BGP_NHT_H
 
+#include "bgpd/bgp_zebra_assoc.h"
+
 /**
  * bgp_nexthop_update() - process a nexthop update message from Zebra.
  */
-extern void bgp_nexthop_update(struct vrf *vrf, struct prefix *match,
-			       struct zapi_route *nhr);
+extern void bgp_nexthop_update(struct vrf *vrf, struct prefix *match, struct zapi_route *nhr,
+			       const struct zapi_nht_answer *answer);
 
 /**
  * bgp_find_or_add_nexthop() - lookup the nexthop cache table for the bnc
@@ -62,6 +64,23 @@ extern void bgp_cleanup_nexthops(struct bgp *bgp);
  * resolution up to date.
  */
 extern void bgp_nht_registrations_lost(struct bgp *bgp);
+
+/*
+ * The association of an instance with its VRF id and the zebra connection
+ * (bgp_zebra_assoc.h). Its open, at the instance's register call while
+ * connected and known to zebra. Its end at an id change or the instance's
+ * end: every registration it made is taken back while the recorded VRF id
+ * names the instance. Its end with the connection.
+ */
+extern void bgp_nht_assoc_open(struct bgp *bgp);
+extern void bgp_nht_assoc_end(struct bgp *bgp, enum bgp_zebra_assoc_event ev);
+extern void bgp_nht_assoc_conn(struct bgp *bgp, enum bgp_zebra_assoc_event ev);
+/*
+ * The id of the association under which bgpd sent the entry's registration
+ * and has not taken it back, 0 for none. Sent is not accepted: zebra may
+ * have refused the registration or removed it since.
+ */
+extern uint64_t bgp_nht_registration_id(const struct bgp_nexthop_cache *bnc);
 
 /*
  * Add or remove the tracking of the bgp_path_info that

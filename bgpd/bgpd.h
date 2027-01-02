@@ -51,6 +51,7 @@ struct bgp_bp_install_node {
 /* BGP_ADMIN_SHUTDOWN_MSG_LEN, which mgmtd's rules of the model read too */
 #include "bgp_model.h"
 #include "bgp_rib_key.h"
+#include "bgp_zebra_assoc.h"
 
 #include "lib/bfd.h"
 
@@ -639,6 +640,13 @@ struct bgp {
 	/* Type of instance and VRF id. */
 	enum bgp_instance_type inst_type;
 	vrf_id_t vrf_id;
+
+	/*
+	 * The association of the instance with its VRF id and the zebra
+	 * connection, which owns the lifetime id of its next-hop
+	 * registrations (bgp_nht.c).
+	 */
+	struct bgp_zebra_assoc zassoc;
 
 	/*
 	 * Which instance this is among all that the process made, from 1 on
@@ -3872,22 +3880,10 @@ static inline uint32_t bgp_vrf_interfaces(struct bgp *bgp, bool active)
 }
 
 /* Link BGP instance to VRF. */
-static inline void bgp_vrf_link(struct bgp *bgp, struct vrf *vrf)
-{
-	bgp->vrf_id = vrf->vrf_id;
-	if (vrf->info != (void *)bgp)
-		vrf->info = (void *)bgp_lock(bgp);
-}
+extern void bgp_vrf_link(struct bgp *bgp, struct vrf *vrf);
 
 /* Unlink BGP instance from VRF. */
-static inline void bgp_vrf_unlink(struct bgp *bgp, struct vrf *vrf)
-{
-	bgp->vrf_id = VRF_UNKNOWN;
-	if (vrf->info == (void *)bgp) {
-		vrf->info = NULL;
-		bgp_unlock(bgp);
-	}
-}
+extern void bgp_vrf_unlink(struct bgp *bgp, struct vrf *vrf);
 
 static inline bool bgp_in_graceful_shutdown(struct bgp *bgp)
 {

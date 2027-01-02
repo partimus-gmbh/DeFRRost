@@ -2758,6 +2758,8 @@ void bgp_zebra_instance_register(struct bgp *bgp)
 	if (!bgp_zclient || bgp_zclient->sock < 0)
 		return;
 
+	bgp_nht_assoc_open(bgp);
+
 	if (BGP_DEBUG(zebra, ZEBRA))
 		zlog_debug("Registering %s", bgp->name_pretty);
 
@@ -3398,6 +3400,10 @@ static void bgp_zebra_connected(struct zclient *zclient)
 
 	bgp_zebra_default_router_id_register();
 
+	/* no id crosses into the new connection */
+	for (ALL_LIST_ELEMENTS_RO(bm->bgp, bnode, bgp))
+		bgp_nht_assoc_conn(bgp, BGP_ZA_CONN_UP);
+
 	/* A restarted zebra has lost any previously installed BGP routes, and a
 	 * stable BGP RIB will not re-select unchanged best paths on its own.
 	 * Re-register every BGP instance known to zebra and replay its selected
@@ -3524,6 +3530,7 @@ static void bgp_zebra_disconnected(struct zclient *zclient)
 		 * the resolutions held meanwhile stay until zebra answers
 		 */
 		bgp_nht_registrations_lost(bgp);
+		bgp_nht_assoc_conn(bgp, BGP_ZA_CONN_DOWN);
 
 		/* zebra has lost the registration with its link-state database */
 		bgp_ls_registration_lost(bgp);
