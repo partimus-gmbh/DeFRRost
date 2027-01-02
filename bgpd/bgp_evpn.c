@@ -9247,12 +9247,17 @@ int bgp_evpn_local_l3vni_add(vni_t l3vni, vrf_id_t vrf_id, struct ethaddr *svi_r
 	/* what zebra has of the L3VNI's next hops hangs on no walk over the routes */
 	bgp_evpn_nh_l3vni_changed(bgp_vrf);
 
-	/* A new zebra or another SVI: what install_routes_for_vrf() skipped as unchanged */
+	/*
+	 * A new zebra or another SVI: what install_routes_for_vrf() skipped as
+	 * unchanged, and the routes of other instances that forward by the SVI
+	 */
 	if (CHECK_FLAG(bgp_vrf->vrf_flags, BGP_VRF_ZEBRA_RESYNC)) {
 		UNSET_FLAG(bgp_vrf->vrf_flags, BGP_VRF_ZEBRA_RESYNC);
 		bgp_evpn_mh_zebra_replay_vrf(bgp_vrf);
 		bgp_zebra_announce_table(bgp_vrf, AFI_IP, SAFI_UNICAST);
 		bgp_zebra_announce_table(bgp_vrf, AFI_IP6, SAFI_UNICAST);
+		vpn_leak_evpn_forwarding_announce(bgp_vrf, AFI_IP);
+		vpn_leak_evpn_forwarding_announce(bgp_vrf, AFI_IP6);
 	}
 
 	return 0;

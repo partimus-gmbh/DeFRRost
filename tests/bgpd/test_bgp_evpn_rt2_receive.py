@@ -284,6 +284,12 @@ for what, sources in (
         ]
         if source != "a host on a segment":
             CHECKS.append("%s: %s, the received route keeps its own" % (what, source))
+CHECKS += [
+    "the SVI has its number: zebra is told nothing",
+    "the SVI has another number: the routes of its tenant",
+    "the SVI has another number: the routes imported direct",
+    "the SVI has another number: the routes imported through the VRF device stay",
+]
 CHECKS += ["the EVPN instance ends with a segment, its group and its hosts"]
 for check in CHECKS:
     TestBgpEvpnRt2Receive.okfail(check)
