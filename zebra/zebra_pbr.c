@@ -122,7 +122,6 @@ static const struct message fragment_value_str[] = {
 };
 
 struct zebra_pbr_env_display {
-	struct zebra_ns *zns;
 	struct vty *vty;
 	char *name;
 };
@@ -628,8 +627,8 @@ void zebra_pbr_expand_action_update(bool enable)
 
 /*
  * PBR currently only works in the default vrf/namespace
- * if we ever change this we will need to change how we get the table,
- * zns and ifindex handling as well.
+ * if we ever change this we will need to change how we get the table
+ * and ifindex handling as well.
  */
 static void zebra_pbr_expand_rule(struct zebra_pbr_rule *rule)
 {
@@ -642,7 +641,6 @@ static void zebra_pbr_expand_rule(struct zebra_pbr_rule *rule)
 	const struct nexthop *nexthop;
 	struct zebra_pbr_action *action = &rule->action;
 	struct ipaddr ip;
-	struct zebra_ns *zns = zebra_ns_lookup(NS_DEFAULT);
 
 	if (!zebra_pbr_expand_action)
 		return;
@@ -682,7 +680,7 @@ static void zebra_pbr_expand_rule(struct zebra_pbr_rule *rule)
 			action->ifindex = nexthop->ifindex;
 			ip.ipa_type = AF_INET;
 			ip.ipaddr_v4 = action->gate.ipv4;
-			zebra_neigh_ref(zns->ns_id, action->ifindex, &ip, rule);
+			zebra_neigh_ref(action->ifindex, &ip, rule);
 			break;
 
 		case NEXTHOP_TYPE_IPV6:
@@ -692,7 +690,7 @@ static void zebra_pbr_expand_rule(struct zebra_pbr_rule *rule)
 			action->ifindex = nexthop->ifindex;
 			ip.ipa_type = AF_INET6;
 			ip.ipaddr_v6 = action->gate.ipv6;
-			zebra_neigh_ref(zns->ns_id, action->ifindex, &ip, rule);
+			zebra_neigh_ref(action->ifindex, &ip, rule);
 			break;
 
 		case NEXTHOP_TYPE_BLACKHOLE:
@@ -1133,7 +1131,6 @@ void zebra_pbr_dplane_result(struct zebra_dplane_ctx *ctx)
 void zebra_pbr_process_kernel_notif(struct zebra_dplane_ctx *ctx)
 {
 	struct zebra_pbr_rule rule = {};
-	struct zebra_ns *zns;
 	enum dplane_op_e op = dplane_ctx_get_op(ctx);
 	bool startup = dplane_ctx_get_startup(ctx);
 	uint8_t proto = dplane_ctx_get_rule_proto(ctx);
@@ -1173,10 +1170,8 @@ void zebra_pbr_process_kernel_notif(struct zebra_dplane_ctx *ctx)
 	if (op != DPLANE_OP_RULE_DELETE)
 		return;
 
-	zns = zebra_ns_lookup(dplane_ctx_get_ns_id(ctx));
-
 	/* If we don't know the interface, we don't care. */
-	if (!zns || !if_lookup_by_name_per_ns(zns, rule.ifname))
+	if (!if_lookup_by_name_per_ns(zebra_ns_get(), rule.ifname))
 		return;
 
 	if (IS_ZEBRA_DEBUG_KERNEL)
@@ -1201,7 +1196,6 @@ int kernel_pbr_rule_del(struct zebra_pbr_rule *rule)
 struct zebra_pbr_ipset_entry_unique_display {
 	struct zebra_pbr_ipset *zpi;
 	struct vty *vty;
-	struct zebra_ns *zns;
 };
 
 
@@ -1351,14 +1345,12 @@ static int zebra_pbr_show_ipset_walkcb(struct hash_bucket *bucket, void *arg)
 	struct zebra_pbr_ipset *zpi = (struct zebra_pbr_ipset *)bucket->data;
 	struct zebra_pbr_ipset_entry_unique_display unique;
 	struct vty *vty = uniqueipset->vty;
-	struct zebra_ns *zns = uniqueipset->zns;
 
 	vty_out(vty, "IPset %s type %s family %s\n", zpi->ipset_name,
 		zebra_pbr_ipset_type2str(zpi->type),
 		family2str(zpi->family));
 	unique.vty = vty;
 	unique.zpi = zpi;
-	unique.zns = zns;
 	hash_walk(zrouter.ipset_entry_hash, zebra_pbr_show_ipset_entry_walkcb,
 		  &unique);
 	vty_out(vty, "\n");
@@ -1390,7 +1382,6 @@ size_t zebra_pbr_tcpflags_snprintf(char *buffer, size_t len,
 void zebra_pbr_show_ipset_list(struct vty *vty, char *ipsetname)
 {
 	struct zebra_pbr_ipset *zpi;
-	struct zebra_ns *zns = zebra_ns_lookup(NS_DEFAULT);
 	struct zebra_pbr_ipset_entry_unique_display unique;
 	struct zebra_pbr_env_display uniqueipset;
 
@@ -1405,12 +1396,10 @@ void zebra_pbr_show_ipset_list(struct vty *vty, char *ipsetname)
 			family2str(zpi->family));
 		unique.vty = vty;
 		unique.zpi = zpi;
-		unique.zns = zns;
 		hash_walk(zrouter.ipset_entry_hash,
 			  zebra_pbr_show_ipset_entry_walkcb, &unique);
 		return;
 	}
-	uniqueipset.zns = zns;
 	uniqueipset.vty = vty;
 	uniqueipset.name = NULL;
 	hash_walk(zrouter.ipset_hash, zebra_pbr_show_ipset_walkcb,
@@ -1436,9 +1425,7 @@ static int zebra_pbr_rule_lookup_fwmark_walkcb(struct hash_bucket *bucket,
 	return HASHWALK_CONTINUE;
 }
 
-static void zebra_pbr_show_iptable_unit(struct zebra_pbr_iptable *iptable,
-				       struct vty *vty,
-				       struct zebra_ns *zns)
+static void zebra_pbr_show_iptable_unit(struct zebra_pbr_iptable *iptable, struct vty *vty)
 {
 	int ret;
 	uint64_t pkts = 0, bytes = 0;
@@ -1531,25 +1518,22 @@ static int zebra_pbr_show_iptable_walkcb(struct hash_bucket *bucket, void *arg)
 		(struct zebra_pbr_iptable *)bucket->data;
 	struct zebra_pbr_env_display *env = (struct zebra_pbr_env_display *)arg;
 	struct vty *vty = env->vty;
-	struct zebra_ns *zns = env->zns;
 	char *iptable_name = env->name;
 
 	if (!iptable_name)
-		zebra_pbr_show_iptable_unit(iptable, vty, zns);
+		zebra_pbr_show_iptable_unit(iptable, vty);
 	else if (!strncmp(iptable_name,
 			  iptable->ipset_name,
 			  ZEBRA_IPSET_NAME_SIZE))
-		zebra_pbr_show_iptable_unit(iptable, vty, zns);
+		zebra_pbr_show_iptable_unit(iptable, vty);
 	return HASHWALK_CONTINUE;
 }
 
 void zebra_pbr_show_iptable(struct vty *vty, char *iptable_name)
 {
-	struct zebra_ns *zns = zebra_ns_lookup(NS_DEFAULT);
 	struct zebra_pbr_env_display env;
 
 	env.vty = vty;
-	env.zns = zns;
 	env.name = iptable_name;
 	hash_walk(zrouter.iptable_hash, zebra_pbr_show_iptable_walkcb, &env);
 }

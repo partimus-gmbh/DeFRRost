@@ -265,12 +265,6 @@ static struct log_ref ferr_zebra_err[] = {
 		.suggestion = "Notify a developer.",
 	},
 	{
-		.code = EC_ZEBRA_NS_NOTIFY_READ,
-		.title = "Zebra failed to read namespace inotify information",
-		.description = "Zebra received an event from inotify, but failed to read what it was.",
-		.suggestion = "Notify a developer.",
-	},
-	{
 		.code = EC_ZEBRA_NHG_TABLE_INSERT_FAILED,
 		.title =
 			"Nexthop Group Hash Table Insert Failure",
@@ -353,22 +347,6 @@ static struct log_ref ferr_zebra_err[] = {
 			"sysctl() returned a nonzero exit code, indicating an error.",
 		.suggestion =
 			"The log message should contain further details on the specific error that occurred; investigate the reported error.",
-	},
-	{
-		.code = EC_ZEBRA_NS_VRF_CREATION_FAILED,
-		.title =
-			"Zebra failed to create namespace VRF",
-		.description =
-			"Zebra failed to create namespace VRF",
-		.suggestion = "",
-	},
-	{
-		.code = EC_ZEBRA_NS_DELETION_FAILED_NO_VRF,
-		.title =
-			"Zebra attempted to delete nonexistent namespace",
-		.description =
-			"Zebra attempted to delete a particular namespace, but no VRF associated with that namespace could be found to delete.",
-		.suggestion = "Please report this bug.",
 	},
 	{
 		.code = EC_ZEBRA_IFLIST_FAILED,
@@ -618,15 +596,6 @@ static struct log_ref ferr_zebra_err[] = {
 			"Zebra received a warning message from Netlink",
 		.suggestion =
 			"This message is informational. See the Netlink error message for details.",
-	},
-	{
-		.code = EC_ZEBRA_NAMESPACE_DIR_INACCESSIBLE,
-		.title =
-			"Zebra could not access /var/run/netns",
-		.description =
-			"Zebra tried to verify that the run directory for Linux network namespaces existed, but this test failed.",
-		.suggestion =
-			"Ensure that Zebra has the proper privileges to access this directory.",
 	},
 	{
 		.code = EC_ZEBRA_CONNECTED_AFI_UNKNOWN,

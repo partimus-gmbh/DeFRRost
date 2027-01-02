@@ -38,7 +38,6 @@ the "vty_out()" running-config emitters in zebra_cli.c, so the "match" form used
 by the tests is what actually appears in "show running-config".
 
 Intentionally excluded (documented, not silently dropped):
-  * "vrf netns NAME"      - namespace-backed VRFs; not vrf-lite, needs netns mode.
   * "rpki"                - opens a sub-node (RPKI config) rather than a leaf knob.
 """
 
@@ -185,16 +184,42 @@ def _k(kid, daemons, afi, fn):
 
 
 ZEBRA_KNOBS = [
-    _k("ip_router_id", ["zebra"], 4, lambda i: ["ip router-id {}".format(router_id4(i))]),
-    _k("ipv6_router_id", ["zebra"], 6, lambda i: ["ipv6 router-id {}".format(router_id6(i))]),
-    _k("ip_protocol_rmap", ["zebra"], 4,
-       lambda i: ["ip protocol bgp route-map {}".format(RMAP_PROTO)]),
-    _k("ipv6_protocol_rmap", ["zebra"], 6,
-       lambda i: ["ipv6 protocol bgp route-map {}".format(RMAP_PROTO)]),
-    _k("ip_nht_rmap", ["zebra"], 4,
-       lambda i: ["ip nht bgp route-map {}".format(RMAP_NHT)]),
-    _k("ipv6_nht_rmap", ["zebra"], 6,
-       lambda i: ["ipv6 nht bgp route-map {}".format(RMAP_NHT)]),
+    _k(
+        "ip_router_id",
+        ["zebra"],
+        4,
+        lambda i: ["ip router-id {}".format(router_id4(i))],
+    ),
+    _k(
+        "ipv6_router_id",
+        ["zebra"],
+        6,
+        lambda i: ["ipv6 router-id {}".format(router_id6(i))],
+    ),
+    _k(
+        "ip_protocol_rmap",
+        ["zebra"],
+        4,
+        lambda i: ["ip protocol bgp route-map {}".format(RMAP_PROTO)],
+    ),
+    _k(
+        "ipv6_protocol_rmap",
+        ["zebra"],
+        6,
+        lambda i: ["ipv6 protocol bgp route-map {}".format(RMAP_PROTO)],
+    ),
+    _k(
+        "ip_nht_rmap",
+        ["zebra"],
+        4,
+        lambda i: ["ip nht bgp route-map {}".format(RMAP_NHT)],
+    ),
+    _k(
+        "ipv6_nht_rmap",
+        ["zebra"],
+        6,
+        lambda i: ["ipv6 nht bgp route-map {}".format(RMAP_NHT)],
+    ),
     # NOTE: "ip/ipv6 nht resolve-via-default" is intentionally NOT in the
     # round-trip catalog. Its default is profile-dependent
     # (FRR_CFG_DEFAULT_BOOL ZEBRA_IP_NHT_RESOLVE_VIA_DEFAULT: on for
@@ -207,23 +232,55 @@ ZEBRA_KNOBS = [
 ]
 
 STATIC_KNOBS = [
-    _k("ip_route", ["staticd"], 4,
-       lambda i: ["ip route {} blackhole".format(_static4(i, 0))]),
-    _k("ipv6_route", ["staticd"], 6,
-       lambda i: ["ipv6 route {} blackhole".format(_static6(i, 0))]),
+    _k(
+        "ip_route",
+        ["staticd"],
+        4,
+        lambda i: ["ip route {} blackhole".format(_static4(i, 0))],
+    ),
+    _k(
+        "ipv6_route",
+        ["staticd"],
+        6,
+        lambda i: ["ipv6 route {} blackhole".format(_static6(i, 0))],
+    ),
 ]
 
 PIM_KNOBS = [
-    _k("ip_pim_rp_group", ["pimd"], 4,
-       lambda i: ["ip pim rp {} 239.1.0.0/24".format(rp4(i))]),
-    _k("ip_pim_rp_plist", ["pimd"], 4,
-       lambda i: ["ip pim rp {} prefix-list {}".format(rp4_alt(i), PLIST4_RP)]),
-    _k("ip_pim_ssm_plist", ["pimd"], 4,
-       lambda i: ["ip pim ssm prefix-list {}".format(PLIST4_SSM)]),
-    _k("ip_pim_spt", ["pimd"], 4,
-       lambda i: ["ip pim spt-switchover infinity-and-beyond prefix-list {}".format(PLIST4_SPT)]),
-    _k("ip_pim_reg_accept", ["pimd"], 4,
-       lambda i: ["ip pim register-accept-list {}".format(PLIST4_REG)]),
+    _k(
+        "ip_pim_rp_group",
+        ["pimd"],
+        4,
+        lambda i: ["ip pim rp {} 239.1.0.0/24".format(rp4(i))],
+    ),
+    _k(
+        "ip_pim_rp_plist",
+        ["pimd"],
+        4,
+        lambda i: ["ip pim rp {} prefix-list {}".format(rp4_alt(i), PLIST4_RP)],
+    ),
+    _k(
+        "ip_pim_ssm_plist",
+        ["pimd"],
+        4,
+        lambda i: ["ip pim ssm prefix-list {}".format(PLIST4_SSM)],
+    ),
+    _k(
+        "ip_pim_spt",
+        ["pimd"],
+        4,
+        lambda i: [
+            "ip pim spt-switchover infinity-and-beyond prefix-list {}".format(
+                PLIST4_SPT
+            )
+        ],
+    ),
+    _k(
+        "ip_pim_reg_accept",
+        ["pimd"],
+        4,
+        lambda i: ["ip pim register-accept-list {}".format(PLIST4_REG)],
+    ),
     _k("ip_pim_kat", ["pimd"], 4, lambda i: ["ip pim keep-alive-timer 100"]),
     _k("ip_pim_rp_kat", ["pimd"], 4, lambda i: ["ip pim rp keep-alive-timer 120"]),
     # Only the plain "ip pim ecmp" knob is in the round-trip set. "ip pim ecmp
@@ -252,10 +309,18 @@ ECMP_REBALANCE_KNOBS = [
 
 # IPv6 PIM / MLD per-VRF knobs (pim6d).
 PIM6_KNOBS = [
-    _k("ipv6_pim_rp_group", ["pim6d"], 6,
-       lambda i: ["ipv6 pim rp {} ff05::/16".format(rp6(i))]),
-    _k("ipv6_pim_rp_plist", ["pim6d"], 6,
-       lambda i: ["ipv6 pim rp {} prefix-list {}".format(rp6_alt(i), PLIST6_RP)]),
+    _k(
+        "ipv6_pim_rp_group",
+        ["pim6d"],
+        6,
+        lambda i: ["ipv6 pim rp {} ff05::/16".format(rp6(i))],
+    ),
+    _k(
+        "ipv6_pim_rp_plist",
+        ["pim6d"],
+        6,
+        lambda i: ["ipv6 pim rp {} prefix-list {}".format(rp6_alt(i), PLIST6_RP)],
+    ),
     _k("ipv6_mld_watermark", ["pim6d"], 6, lambda i: ["ipv6 mld watermark-warn 1000"]),
     _k("ipv6_ssmpingd", ["pim6d"], 6, lambda i: ["ipv6 ssmpingd ::"]),
 ]
@@ -313,7 +378,9 @@ def vrf_stanza_scale_routes(i, routes_v4=0, routes_v6=0, knobs=None):
                 lines.append(" " + ln)
     o2, _ = _octets(i)
     for k in range(routes_v4):
-        lines.append(" ip route 198.{}.{}.{}/32 blackhole".format(o2, k % 250, (k // 250) + 1))
+        lines.append(
+            " ip route 198.{}.{}.{}/32 blackhole".format(o2, k % 250, (k // 250) + 1)
+        )
     for k in range(routes_v6):
         pfx = _c6n("2001:db8:a:{:x}:{:x}::{:x}/128".format(o2, k % 250, (k // 250) + 1))
         lines.append(" ipv6 route {} blackhole".format(pfx))

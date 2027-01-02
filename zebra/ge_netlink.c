@@ -20,7 +20,6 @@
 #include <linux/seg6_genl.h>
 #include <linux/ethtool_netlink.h>
 
-#include "lib/ns.h"
 #include "zebra/ge_netlink.h"
 #include "zebra/debug.h"
 #include "zebra/interface.h"
@@ -73,7 +72,7 @@ int16_t genl_family_seg6(void)
 	return seg6_genl_family;
 }
 
-static int genl_parse_getfamily(struct nlmsghdr *h, ns_id_t ns_id, int startup, void *arg)
+static int genl_parse_getfamily(struct nlmsghdr *h, int startup, void *arg)
 {
 	int len;
 	struct rtattr *tb[CTRL_ATTR_MAX + 1];
@@ -133,12 +132,10 @@ static int genl_parse_getfamily(struct nlmsghdr *h, ns_id_t ns_id, int startup, 
 
 int genl_resolve_family(const char *family)
 {
-	struct zebra_ns *zns;
+	struct zebra_ns *zns = zebra_ns_get();
 	struct genl_request req;
 
 	memset(&req, 0, sizeof(req));
-
-	zns = zebra_ns_lookup(NS_DEFAULT);
 
 	req.n.nlmsg_len = NLMSG_LENGTH(GENL_HDRLEN);
 	req.n.nlmsg_flags = NLM_F_REQUEST;
@@ -244,7 +241,6 @@ enum netlink_msg_status
 netlink_put_sr_tunsrc_set_msg(struct nl_batch *bth, struct zebra_dplane_ctx *ctx)
 {
 	enum dplane_op_e op;
-	struct zebra_ns *zns;
 	struct genl_request req = { 0 };
 
 	op = dplane_ctx_get_op(ctx);
@@ -252,21 +248,18 @@ netlink_put_sr_tunsrc_set_msg(struct nl_batch *bth, struct zebra_dplane_ctx *ctx
 
 	netlink_sr_tunsrc_set_msg_encoder(ctx, &req, sizeof(req));
 
-	zns = zebra_ns_lookup(dplane_ctx_get_ns_sock(ctx));
-
-	return ge_netlink_talk(netlink_talk_filter, &req.n, zns, false, NULL, NULL);
+	return ge_netlink_talk(netlink_talk_filter, &req.n, zebra_ns_get(), false, NULL, NULL);
 }
 
 /**
  * netlink_sr_tunsrc_reply_read() - Read in SR tunsrc reply from the kernel
  *
  * @h:			Netlink message header
- * @ns_id:		Namespace id
  * @startup:	Are we reading under startup conditions?
  *
  * Return:	Result status
  */
-int netlink_sr_tunsrc_reply_read(struct nlmsghdr *h, ns_id_t ns_id, int startup, void *arg)
+int netlink_sr_tunsrc_reply_read(struct nlmsghdr *h, int startup, void *arg)
 {
 	int len;
 	struct genlmsghdr *ghdr;
@@ -351,7 +344,6 @@ int netlink_sr_tunsrc_read(struct zebra_ns *zns)
 		return -1;
 
 	/* Capture info in intermediate info struct */
-	dp_info.ns_id = zns->ns_id;
 	dp_info.is_cmd = true;
 	dp_info.sock = zns->ge_netlink_cmd.sock;
 	dp_info.seq = zns->ge_netlink_cmd.seq;
@@ -374,8 +366,7 @@ struct ethtool_speed_result {
 	int nl_err; /* kernel-reported errno from NLMSG_ERROR, 0 if none */
 };
 
-static int netlink_ethtool_linkmodes_reply_read(struct nlmsghdr *h, ns_id_t ns_id, int startup,
-						void *arg)
+static int netlink_ethtool_linkmodes_reply_read(struct nlmsghdr *h, int startup, void *arg)
 {
 	struct ethtool_speed_result *res = arg;
 	int len;
@@ -414,15 +405,14 @@ static int netlink_ethtool_linkmodes_reply_read(struct nlmsghdr *h, ns_id_t ns_i
 
 /**
  * netlink_get_interface_speed() - Query interface speed via ethtool over netlink
- * @zns:	Per-namespace netlink sockets holder (uses zns->ge_netlink_cmd)
+ * @zns:	Netlink sockets holder (uses zns->ge_netlink_cmd)
  * @ifname:	Interface name
  * @error:	Out param, set to 0 on success, INTERFACE_SPEED_ERROR_* otherwise
  * @err_errno:	Optional out param, set to 0 or, if the request to the kernel
  *		failed, the errno (a positive value) describing the failure
  *
- * Sends ETHTOOL_MSG_LINKMODES_GET on the per-ns generic netlink command socket
- * and parses the reply. The socket is pinned to the right namespace at zns
- * creation time, so no setns is required from the caller.
+ * Sends ETHTOOL_MSG_LINKMODES_GET on the generic netlink command socket and
+ * parses the reply.
  *
  * Returns the link speed in Mbps, or 0 with *error set on failure.
  */
@@ -532,10 +522,9 @@ void ge_netlink_init(struct zebra_ns *zns)
 
 	/**
 	 * Retrieve the actual SRv6 encap source address from the kernel
-	 * (default namespace) and save it to zebra SRv6 config
+	 * and save it to zebra SRv6 config
 	 */
-	if (zns->ns_id == NS_DEFAULT)
-		netlink_sr_tunsrc_read(zns);
+	netlink_sr_tunsrc_read(zns);
 }
 
 #endif /* HAVE_NETLINK */

@@ -4009,7 +4009,7 @@ int lib_vrf_zebra_ipv6_resolve_via_default_destroy(struct nb_cb_destroy_args *ar
 }
 
 /*
- * XPath: /frr-vrf:lib/vrf/frr-zebra:zebra/netns/table-range
+ * XPath: /frr-vrf:lib/vrf/frr-zebra:zebra/table-range
  */
 static int table_range_validate(uint32_t start, uint32_t end, char *errmsg,
 				size_t errmsg_len)
@@ -4032,7 +4032,7 @@ static int table_range_validate(uint32_t start, uint32_t end, char *errmsg,
 	return NB_OK;
 }
 
-int lib_vrf_zebra_netns_table_range_create(struct nb_cb_create_args *args)
+int lib_vrf_zebra_table_range_create(struct nb_cb_create_args *args)
 {
 	struct vrf *vrf;
 	uint32_t start, end;
@@ -4042,11 +4042,10 @@ int lib_vrf_zebra_netns_table_range_create(struct nb_cb_create_args *args)
 	end = yang_dnode_get_uint32(args->dnode, "end");
 
 	if (args->event == NB_EV_VALIDATE) {
-		vrf_name = yang_dnode_get_string(args->dnode, "../../../name");
-		if (!vrf_is_backend_netns() &&
-		    strcmp(vrf_name, VRF_DEFAULT_NAME)) {
+		vrf_name = yang_dnode_get_string(args->dnode, "../../name");
+		if (strcmp(vrf_name, VRF_DEFAULT_NAME)) {
 			snprintfrr(args->errmsg, args->errmsg_len,
-				   "Configuration is not available in non-default VRFs when using VRF-lite backend.");
+				   "Configuration is not available in non-default VRFs.");
 			return NB_ERR_VALIDATION;
 		}
 		return table_range_validate(start, end, args->errmsg,
@@ -4063,7 +4062,7 @@ int lib_vrf_zebra_netns_table_range_create(struct nb_cb_create_args *args)
 	return NB_OK;
 }
 
-int lib_vrf_zebra_netns_table_range_destroy(struct nb_cb_destroy_args *args)
+int lib_vrf_zebra_table_range_destroy(struct nb_cb_destroy_args *args)
 {
 	struct vrf *vrf;
 
@@ -4078,9 +4077,9 @@ int lib_vrf_zebra_netns_table_range_destroy(struct nb_cb_destroy_args *args)
 }
 
 /*
- * XPath: /frr-vrf:lib/vrf/frr-zebra:zebra/netns/table-range/start
+ * XPath: /frr-vrf:lib/vrf/frr-zebra:zebra/table-range/start
  */
-int lib_vrf_zebra_netns_table_range_start_modify(struct nb_cb_modify_args *args)
+int lib_vrf_zebra_table_range_start_modify(struct nb_cb_modify_args *args)
 {
 	struct vrf *vrf;
 	uint32_t start, end;
@@ -4103,9 +4102,9 @@ int lib_vrf_zebra_netns_table_range_start_modify(struct nb_cb_modify_args *args)
 }
 
 /*
- * XPath: /frr-vrf:lib/vrf/frr-zebra:zebra/netns/table-range/end
+ * XPath: /frr-vrf:lib/vrf/frr-zebra:zebra/table-range/end
  */
-int lib_vrf_zebra_netns_table_range_end_modify(struct nb_cb_modify_args *args)
+int lib_vrf_zebra_table_range_end_modify(struct nb_cb_modify_args *args)
 {
 	struct vrf *vrf;
 	uint32_t start, end;

@@ -10,7 +10,7 @@
 
 """
 test_bgp_evpn.py: Test the FRR BGP daemon with BGP IPv6 interface
-with route advertisements on a separate netns.
+with route advertisements in VRFs.
 """
 
 import json
@@ -83,72 +83,18 @@ def setup_module(mod):
     krel = platform.release()
     if topotest.version_cmp(krel, "4.18") < 0:
         logger.info(
-            'BGP EVPN RT5 NETNS tests will not run (have kernel "{}", but it requires 4.18)'.format(
+            'BGP EVPN RT5 tests will not run (have kernel "{}", but it requires 4.18)'.format(
                 krel
             )
         )
-        return pytest.skip("Skipping BGP EVPN RT5 NETNS Test. Kernel not supported")
+        return pytest.skip("Skipping BGP EVPN RT5 Test. Kernel not supported")
 
-    r1 = tgen.net["r1"]
-    for vrf in (101, 102):
-        ns = "vrf-{}".format(vrf)
-        r1.add_netns(ns)
-        create_interface_in_kernel(tgen, "r1", "loop{}".format(vrf))
-        r1.cmd_raises(
-            """
-ip link add vxlan-{0} type vxlan id {0} dstport 4789 dev eth-rr local 192.168.1.1
-""".format(
-                vrf
-            )
-        )
-        r1.set_intf_netns("loop{}".format(vrf), ns, up=True)
-        r1.set_intf_netns("vxlan-{}".format(vrf), ns, up=True)
-        r1.cmd_raises(
-            """
-ip -n vrf-{0} link set lo up
-ip -n vrf-{0} link add bridge-{0} up address {1} type bridge stp_state 0
-ip -n vrf-{0} link set dev vxlan-{0} master bridge-{0}
-ip -n vrf-{0} link set bridge-{0} up
-ip -n vrf-{0} link set vxlan-{0} up
-""".format(
-                vrf, _create_rmac(1, vrf)
-            )
-        )
-
-        tgen.gears["r2"].cmd(
-            "ip link add vrf-{0} type vrf table {0}".format(vrf)
-        )
-        shutdown_bringup_interface_in_kernel(
-            tgen, "r2", "vrf-{}".format(vrf), True
-        )
-        create_interface_in_kernel(
-            tgen, "r2", "loop{}".format(vrf), vrf="vrf-{}".format(vrf)
-        )
-        tgen.gears["r2"].cmd(
-            """
-ip link add bridge-{0} up address {1} type bridge stp_state 0
-ip link set bridge-{0} master vrf-{0}
-""".format(
-                vrf, _create_rmac(2, vrf)
-            )
-        )
-        shutdown_bringup_interface_in_kernel(
-            tgen, "r2", "bridge-{}".format(vrf), True
-        )
-        tgen.gears["r2"].cmd(
-            """
-ip link add vxlan-{0} type vxlan id {0} dstport 4789 dev eth-rr local 192.168.2.2
-ip link set dev vxlan-{0} master bridge-{0}
-ip link set vxlan-{0} up type bridge_slave learning off flood off mcast_flood off
-""".format(
-                vrf
-            )
-        )
+    for rname, local in (("r1", "192.168.1.1"), ("r2", "192.168.2.2")):
+        for vrf in (101, 102):
+            _create_l3vni_vrf(tgen, rname, local, vrf)
 
     for rname, router in tgen.routers().items():
         logger.info("Loading router %s" % rname)
-        if rname == "r1":
-            router.use_netns_vrf()
         router.load_frr_config()
 
     # Initialize all routers.
@@ -159,9 +105,31 @@ def teardown_module(_mod):
     "Teardown the pytest environment"
     tgen = get_topogen()
 
-    tgen.net["r1"].delete_netns("vrf-101")
-    tgen.net["r1"].delete_netns("vrf-102")
     tgen.stop_topology()
+
+
+def _create_l3vni_vrf(tgen, rname, local, vrf):
+    """
+    Creates VRF vrf-<vrf> with its loopback and the L3VNI <vrf> bridge
+    """
+    router = tgen.gears[rname]
+    router.cmd_raises("ip link add vrf-{0} type vrf table {0}".format(vrf))
+    shutdown_bringup_interface_in_kernel(tgen, rname, "vrf-{}".format(vrf), True)
+    create_interface_in_kernel(
+        tgen, rname, "loop{}".format(vrf), vrf="vrf-{}".format(vrf)
+    )
+    router.cmd_raises(
+        """
+ip link add bridge-{0} up address {1} type bridge stp_state 0
+ip link set bridge-{0} master vrf-{0}
+ip link set bridge-{0} up
+ip link add vxlan-{0} type vxlan id {0} dstport 4789 dev eth-rr local {2}
+ip link set dev vxlan-{0} master bridge-{0}
+ip link set vxlan-{0} up type bridge_slave learning off flood off mcast_flood off
+""".format(
+            vrf, _create_rmac(int(rname[1:]), vrf), local
+        )
+    )
 
 
 def _create_rmac(router, vrf):
@@ -181,24 +149,28 @@ def _test_evpn_ping_router(
     dst_ips = []
 
     if not ipv6_only:
-        dst_ips.append("10.0.{0}.{1}".format(dst_vrf, dst_router_id))
+        dst_ips.append(("10.0.{0}.{1}".format(dst_vrf, dst_router_id), None))
     if not ipv4_only:
-        dst_ips.append("fd0{0}::{1}".format(dst_vrf - 100, dst_router_id))
+        # In a VRF, the kernel takes the IPv6 source from the egress
+        # device first, the link-local of the L3VNI bridge. Use the
+        # loopback address instead.
+        src_ip = "fd0{0}::{1}".format(source_vrf - 100, pingrouter.name[1:])
+        dst_ips.append(("fd0{0}::{1}".format(dst_vrf - 100, dst_router_id), src_ip))
 
-    for ip in dst_ips:
+    for ip, src_ip in dst_ips:
         logger.info(
             "Check Ping from {0}(vrf-{2}) to {1}(vrf-{3}, {4})".format(
                 pingrouter.name, dst_router.name, source_vrf, dst_vrf, ip
             )
         )
-        # check_ping auto-detects whether vrf-X is a netns (r1) or a real
-        # VRF device (r2) and retries until a ping succeeds.
+        # check_ping retries until a ping succeeds.
         check_ping(
             pingrouter.name,
             ip,
             True,
             count=30,
             wait=3,
+            source_addr=src_ip,
             vrf="vrf-{}".format(source_vrf),
         )
         logger.info(

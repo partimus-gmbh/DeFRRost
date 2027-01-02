@@ -187,13 +187,11 @@ static void zebra_evpn_sync_neigh_dp_install(struct zebra_neigh *n,
 					     bool force_clear_static,
 					     const char *caller)
 {
-	struct zebra_ns *zns;
 	struct interface *ifp;
 	bool set_static;
 	bool set_router;
 
-	zns = zebra_ns_lookup(NS_DEFAULT);
-	ifp = if_lookup_by_index_per_ns(zns, n->ifindex);
+	ifp = if_lookup_by_index_per_ns(zebra_ns_get(), n->ifindex);
 	if (!ifp) {
 		if (IS_ZEBRA_DEBUG_EVPN_MH_NEIGH)
 			zlog_debug(
@@ -575,18 +573,7 @@ void zebra_evpn_sync_neigh_del(struct zebra_neigh *n)
 			   n->zevpn->vni, &n->ip, &n->emac, n->flags);
 
 	if (CHECK_FLAG(n->flags, ZEBRA_NEIGH_ES_PEER_ACTIVE)) {
-		struct zebra_ns *zns = NULL;
-		struct interface *ifp = NULL;
-
-		if (n->zevpn && n->zevpn->vxlan_if && n->zevpn->vxlan_if->vrf) {
-			struct zebra_vrf *zvrf = n->zevpn->vxlan_if->vrf->info;
-
-			if (zvrf)
-				zns = zvrf->zns;
-		}
-
-		if (zns)
-			ifp = if_lookup_by_index_per_ns(zns, n->ifindex);
+		struct interface *ifp = if_lookup_by_index_per_ns(zebra_ns_get(), n->ifindex);
 
 		/* Only start the hold timer if the local interface is operative.
 		 * If the interface is down, ES_PEER_ACTIVE will stay until
@@ -2256,7 +2243,7 @@ void zebra_evpn_neigh_remote_uninstall(struct zebra_evpn *zevpn,
 				__func__, ipaddr, n->flags,
 				vlan_if ? vlan_if->name : "Unknown");
 		if (vlan_if)
-			dplane_neigh_read_specific_ip(zvrf->zns, ipaddr, vlan_if);
+			dplane_neigh_read_specific_ip(zebra_ns_get(), ipaddr, vlan_if);
 	}
 
 	/* When the MAC changes for an IP, it is possible the

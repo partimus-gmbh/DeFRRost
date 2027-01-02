@@ -45,10 +45,6 @@ zebra_router_table_entry_compare(const struct zebra_router_table *e1,
 		return -1;
 	if (e1->tableid > e2->tableid)
 		return 1;
-	if (e1->ns_id < e2->ns_id)
-		return -1;
-	if (e1->ns_id > e2->ns_id)
-		return 1;
 	if (e1->afi < e2->afi)
 		return -1;
 	if (e1->afi > e2->afi)
@@ -67,7 +63,6 @@ struct zebra_router_table *zebra_router_find_zrt(struct zebra_vrf *zvrf,
 	finder.afi = afi;
 	finder.safi = safi;
 	finder.tableid = tableid;
-	finder.ns_id = zvrf->zns->ns_id;
 	zrt = RB_FIND(zebra_router_table_head, &zrouter.tables, &finder);
 
 	return zrt;
@@ -84,13 +79,11 @@ struct zebra_router_table *zebra_router_find_next_zrt(struct zebra_vrf *zvrf,
 	finder.afi = afi;
 	finder.safi = safi;
 	finder.tableid = tableid;
-	finder.ns_id = zvrf->zns->ns_id;
 	zrt = RB_NFIND(zebra_router_table_head, &zrouter.tables, &finder);
 	if (!zrt)
 		return NULL;
 
-	if (zrt->afi == afi && zrt->safi == safi && zrt->tableid == tableid &&
-	    zrt->ns_id == finder.ns_id)
+	if (zrt->afi == afi && zrt->safi == safi && zrt->tableid == tableid)
 		zrt = RB_NEXT(zebra_router_table_head, zrt);
 
 	return zrt;
@@ -124,7 +117,6 @@ struct route_table *zebra_router_get_table(struct zebra_vrf *zvrf,
 	zrt->tableid = tableid;
 	zrt->afi = afi;
 	zrt->safi = safi;
-	zrt->ns_id = zvrf->zns->ns_id;
 	zrt->table =
 		(afi == AFI_IP6) ? srcdest_table_init() : route_table_init();
 
@@ -144,18 +136,15 @@ void zebra_router_show_table_summary(struct vty *vty)
 {
 	struct zebra_router_table *zrt;
 
-	vty_out(vty,
-		"VRF             NS ID    VRF ID     AFI            SAFI    Table      Count\n");
+	vty_out(vty, "VRF                 VRF ID     AFI            SAFI    Table      Count\n");
 	vty_out(vty,
 		"---------------------------------------------------------------------------\n");
 	RB_FOREACH (zrt, zebra_router_table_head, &zrouter.tables) {
 		struct rib_table_info *info = route_table_get_info(zrt->table);
 
-		vty_out(vty, "%-16s%5d %9d %7s %15s %8d %10lu\n", info->zvrf->vrf->name,
-			zrt->ns_id, info->zvrf->vrf->vrf_id,
-			afi2str(zrt->afi), safi2str(zrt->safi),
-			zrt->tableid,
-			zrt->table->count);
+		vty_out(vty, "%-16s %9d %7s %15s %8d %10lu\n", info->zvrf->vrf->name,
+			info->zvrf->vrf->vrf_id, afi2str(zrt->afi), safi2str(zrt->safi),
+			zrt->tableid, zrt->table->count);
 	}
 }
 
@@ -163,11 +152,8 @@ void zebra_router_sweep_route(void)
 {
 	struct zebra_router_table *zrt;
 
-	RB_FOREACH (zrt, zebra_router_table_head, &zrouter.tables) {
-		if (zrt->ns_id != NS_DEFAULT)
-			continue;
+	RB_FOREACH (zrt, zebra_router_table_head, &zrouter.tables)
 		rib_sweep_table(zrt->table);
-	}
 }
 
 void zebra_router_sweep_nhgs(void)

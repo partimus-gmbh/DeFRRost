@@ -1589,14 +1589,6 @@ else
     AC_MSG_RESULT([no])
 fi
 
-AC_CHECK_HEADER([asm-generic/unistd.h],
-                [AC_CHECK_DECL(__NR_setns,
-                               AC_DEFINE([HAVE_NETNS], [1], [Have netns]),,
-                               FRR_INCLUDES [#include <asm-generic/unistd.h>
-                               ])
-                 AC_CHECK_FUNCS([setns])]
-               )
-
 dnl --------------------------
 dnl Determine IS-IS I/O method
 dnl --------------------------

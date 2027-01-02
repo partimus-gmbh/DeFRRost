@@ -18,7 +18,6 @@
 #include "lib/vxlan.h"	/* vni_t */
 #include "lib/prefix.h" /* esi_t, ethaddr */
 #include "lib/if.h"
-#include "lib/ns.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -95,7 +94,6 @@ struct zebra_mac {
 	union {
 		struct {
 			ifindex_t ifindex;
-			ns_id_t ns_id;
 			vlanid_t vid;
 		} local;
 

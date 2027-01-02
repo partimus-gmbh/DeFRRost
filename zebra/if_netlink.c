@@ -232,8 +232,7 @@ static void netlink_determine_zebra_iftype(const char *kind,
 		*zif_type = ZEBRA_IF_DUMMY;
 }
 
-static void netlink_vrf_change(struct nlmsghdr *h, struct rtattr *tb,
-			       uint32_t ns_id, const char *name,
+static void netlink_vrf_change(struct nlmsghdr *h, struct rtattr *tb, const char *name,
 			       struct zebra_dplane_ctx *ctx)
 {
 	struct rtattr *linkinfo[IFLA_INFO_MAX + 1];
@@ -272,7 +271,7 @@ static void netlink_vrf_change(struct nlmsghdr *h, struct rtattr *tb,
 void kernel_read_intf_speed(struct zebra_dplane_ctx *ctx)
 {
 	const char *ifname = dplane_ctx_get_ifname(ctx);
-	struct zebra_ns *zns = zebra_ns_lookup(dplane_ctx_get_ns_id(ctx));
+	struct zebra_ns *zns = zebra_ns_get();
 	uint32_t speed;
 	int error = 0;
 	int err_errno = 0;
@@ -571,9 +570,8 @@ static int netlink_extract_vxlan_info(struct rtattr *link_data,
  * its members. Likewise, for VxLAN interface.
  */
 static void netlink_interface_update_l2info(struct zebra_dplane_ctx *ctx,
-					    enum zebra_iftype zif_type,
-					    struct rtattr *link_data, int add,
-					    ns_id_t link_nsid)
+					    enum zebra_iftype zif_type, struct rtattr *link_data,
+					    int add, bool link_other_ns)
 {
 	struct zebra_l2info_bridge bridge_info;
 	struct zebra_l2info_vlan vlan_info;
@@ -594,19 +592,23 @@ static void netlink_interface_update_l2info(struct zebra_dplane_ctx *ctx,
 		break;
 	case ZEBRA_IF_VXLAN:
 		netlink_extract_vxlan_info(link_data, &vxlan_info);
-		vxlan_info.link_nsid = link_nsid;
+		vxlan_info.link_other_ns = link_other_ns;
+		if (link_other_ns)
+			vxlan_info.ifindex_link = IFINDEX_INTERNAL;
 		dplane_ctx_set_ifp_vxlan_info(ctx, &vxlan_info);
 		break;
 	case ZEBRA_IF_GRE:
 	case ZEBRA_IF_GRETAP:
 		netlink_extract_gre_info(link_data, &gre_info, false);
-		gre_info.link_nsid = link_nsid;
+		if (link_other_ns)
+			gre_info.ifindex_link = IFINDEX_INTERNAL;
 		dplane_ctx_set_ifp_gre_info(ctx, &gre_info);
 		break;
 	case ZEBRA_IF_IP6GRE:
 	case ZEBRA_IF_IP6GRETAP:
 		netlink_extract_gre_info(link_data, &gre_info, true);
-		gre_info.link_nsid = link_nsid;
+		if (link_other_ns)
+			gre_info.ifindex_link = IFINDEX_INTERNAL;
 		dplane_ctx_set_ifp_gre_info(ctx, &gre_info);
 		break;
 	case ZEBRA_IF_OTHER:
@@ -897,7 +899,7 @@ void interface_list_tunneldump(struct zebra_ns *zns)
 	if (ret < 0)
 		return;
 
-	zebra_dplane_startup_stage(zns->ns_id, ZEBRA_DPLANE_TUNNELS_READ);
+	zebra_dplane_startup_stage(ZEBRA_DPLANE_TUNNELS_READ);
 }
 
 
@@ -940,7 +942,7 @@ static int interface_addr_lookup_netlink(struct zebra_ns *zns)
 int kernel_interface_set_master(struct interface *master,
 				struct interface *slave)
 {
-	struct zebra_ns *zns = zebra_ns_lookup(NS_DEFAULT);
+	struct zebra_ns *zns = zebra_ns_get();
 
 	struct {
 		struct nlmsghdr n;
@@ -1086,8 +1088,7 @@ netlink_put_intf_update_msg(struct nl_batch *bth, struct zebra_dplane_ctx *ctx)
  * This runs in the dplane pthread; the context is enqueued to the
  * main pthread for processing.
  */
-int netlink_interface_addr_dplane(struct nlmsghdr *h, ns_id_t ns_id, int startup /*ignored*/,
-				  void *arg)
+int netlink_interface_addr_dplane(struct nlmsghdr *h, int startup /*ignored*/, void *arg)
 {
 	int len;
 	struct ifaddrmsg *ifa;
@@ -1144,9 +1145,8 @@ int netlink_interface_addr_dplane(struct nlmsghdr *h, ns_id_t ns_id, int startup
 	if (IS_ZEBRA_DEBUG_KERNEL) { /* remove this line to see initial ifcfg */
 		char buf[PREFIX_STRLEN];
 
-		zlog_debug("%s: %s nsid %u ifindex %u flags 0x%x:", __func__,
-			   nl_msg_type_to_str(h->nlmsg_type), ns_id,
-			   ifa->ifa_index, kernel_flags);
+		zlog_debug("%s: %s ifindex %u flags 0x%x:", __func__,
+			   nl_msg_type_to_str(h->nlmsg_type), ifa->ifa_index, kernel_flags);
 		if (tb[IFA_LOCAL])
 			zlog_debug("  IFA_LOCAL     %s/%d",
 				   inet_ntop(ifa->ifa_family,
@@ -1236,7 +1236,6 @@ int netlink_interface_addr_dplane(struct nlmsghdr *h, ns_id_t ns_id, int startup
 		dplane_ctx_set_op(ctx, DPLANE_OP_INTF_ADDR_DEL);
 
 	dplane_ctx_set_ifindex(ctx, ifa->ifa_index);
-	dplane_ctx_set_ns_id(ctx, ns_id);
 
 	/* Convert addr to prefix */
 	memset(&p, 0, sizeof(p));
@@ -1304,7 +1303,7 @@ int netlink_interface_addr_dplane(struct nlmsghdr *h, ns_id_t ns_id, int startup
 	return 0;
 }
 
-int netlink_link_change(struct nlmsghdr *h, ns_id_t ns_id, int startup, void *arg)
+int netlink_link_change(struct nlmsghdr *h, int startup, void *arg)
 {
 	int len;
 	struct ifinfomsg *ifi;
@@ -1319,7 +1318,7 @@ int netlink_link_change(struct nlmsghdr *h, ns_id_t ns_id, int startup, void *ar
 	ifindex_t bridge_ifindex = IFINDEX_INTERNAL;
 	ifindex_t bond_ifindex = IFINDEX_INTERNAL;
 	ifindex_t link_ifindex = IFINDEX_INTERNAL;
-	ns_id_t link_nsid = ns_id;
+	bool link_other_ns = false;
 	ifindex_t master_infindex = IFINDEX_INTERNAL;
 	uint8_t bypass = 0;
 	uint32_t txqlen = 0;
@@ -1327,7 +1326,7 @@ int netlink_link_change(struct nlmsghdr *h, ns_id_t ns_id, int startup, void *ar
 	int speed_err = 0;
 	uint32_t speed = 0;
 
-	frrtrace(3, frr_zebra, netlink_interface, h, ns_id, startup);
+	frrtrace(2, frr_zebra, netlink_interface, h, startup);
 
 	ifi = NLMSG_DATA(h);
 
@@ -1407,10 +1406,14 @@ int netlink_link_change(struct nlmsghdr *h, ns_id_t ns_id, int startup, void *ar
 	if (tb[IFLA_LINK])
 		link_ifindex = *(ifindex_t *)RTA_DATA(tb[IFLA_LINK]);
 
-	if (tb[IFLA_LINK_NETNSID]) {
-		link_nsid = *(ns_id_t *)RTA_DATA(tb[IFLA_LINK_NETNSID]);
-		link_nsid = ns_id_get_absolute(ns_id, link_nsid);
-	}
+	/*
+	 * The kernel sends IFLA_LINK_NETNSID only if the link is in another
+	 * network namespace. Its ifindexes mean nothing here: keep no link,
+	 * so that no lookup can match an unrelated local interface.
+	 */
+	link_other_ns = (tb[IFLA_LINK_NETNSID] != NULL);
+	if (link_other_ns)
+		link_ifindex = IFINDEX_INTERNAL;
 
 	if (tb[IFLA_TXQLEN])
 		txqlen = *(uint32_t *)RTA_DATA(tb[IFLA_TXQLEN]);
@@ -1419,8 +1422,6 @@ int netlink_link_change(struct nlmsghdr *h, ns_id_t ns_id, int startup, void *ar
 		cchanges = *(uint32_t *)RTA_DATA(tb[IFLA_CARRIER_CHANGES]);
 
 	struct zebra_dplane_ctx *ctx = dplane_ctx_alloc();
-	dplane_ctx_set_ns_id(ctx, ns_id);
-	dplane_ctx_set_ifp_link_nsid(ctx, link_nsid);
 	dplane_ctx_set_ifp_zif_type(ctx, zif_type);
 	dplane_ctx_set_ifindex(ctx, ifi->ifi_index);
 	dplane_ctx_set_ifname(ctx, name);
@@ -1460,25 +1461,21 @@ int netlink_link_change(struct nlmsghdr *h, ns_id_t ns_id, int startup, void *ar
 		dplane_ctx_set_ifp_mtu(ctx, *(int *)RTA_DATA(tb[IFLA_MTU]));
 
 		/* If VRF, create or update the VRF structure itself. */
-		if (zif_type == ZEBRA_IF_VRF && !vrf_is_backend_netns()) {
-			netlink_vrf_change(h, tb[IFLA_LINKINFO], ns_id, name,
-					   ctx);
+		if (zif_type == ZEBRA_IF_VRF) {
+			netlink_vrf_change(h, tb[IFLA_LINKINFO], name, ctx);
 			vrf_id = ifi->ifi_index;
 		}
 
 		if (tb[IFLA_MASTER]) {
-			if (slave_kind && (strcmp(slave_kind, "vrf") == 0)
-			    && !vrf_is_backend_netns()) {
+			if (slave_kind && (strcmp(slave_kind, "vrf") == 0)) {
 				zif_slave_type = ZEBRA_IF_SLAVE_VRF;
 				master_infindex = vrf_id =
 					*(uint32_t *)RTA_DATA(tb[IFLA_MASTER]);
-			} else if (slave_kind
-				   && (strcmp(slave_kind, "bridge") == 0)) {
+			} else if (slave_kind && (strcmp(slave_kind, "bridge") == 0)) {
 				zif_slave_type = ZEBRA_IF_SLAVE_BRIDGE;
 				master_infindex = bridge_ifindex =
 					*(ifindex_t *)RTA_DATA(tb[IFLA_MASTER]);
-			} else if (slave_kind
-				   && (strcmp(slave_kind, "bond") == 0)) {
+			} else if (slave_kind && (strcmp(slave_kind, "bond") == 0)) {
 				zif_slave_type = ZEBRA_IF_SLAVE_BOND;
 				master_infindex = bond_ifindex =
 					*(ifindex_t *)RTA_DATA(tb[IFLA_MASTER]);
@@ -1487,12 +1484,9 @@ int netlink_link_change(struct nlmsghdr *h, ns_id_t ns_id, int startup, void *ar
 				zif_slave_type = ZEBRA_IF_SLAVE_OTHER;
 		}
 
-		vrf_id_t ifp_vrf_id = vrf_is_backend_netns() ? ns_id : vrf_id;
-
 		/* A PPP link has no speed, see dplane_intf_speed_get() */
 		if (startup && ifi->ifi_type != ARPHRD_PPP) {
-			speed = netlink_get_interface_speed(zebra_ns_lookup(ifp_vrf_id), name,
-							    &speed_err, NULL);
+			speed = netlink_get_interface_speed(zebra_ns_get(), name, &speed_err, NULL);
 			if (speed_err == 0) {
 				dplane_ctx_set_ifp_speed(ctx, speed);
 				dplane_ctx_set_ifp_speed_set(ctx, true);
@@ -1502,7 +1496,7 @@ int netlink_link_change(struct nlmsghdr *h, ns_id_t ns_id, int startup, void *ar
 			dplane_ctx_set_ifp_speed_set(ctx, false);
 
 		dplane_ctx_set_ifp_zif_slave_type(ctx, zif_slave_type);
-		dplane_ctx_set_ifp_vrf_id(ctx, ifp_vrf_id);
+		dplane_ctx_set_ifp_vrf_id(ctx, vrf_id);
 		dplane_ctx_set_ifp_master_ifindex(ctx, master_infindex);
 		dplane_ctx_set_ifp_bridge_ifindex(ctx, bridge_ifindex);
 		dplane_ctx_set_ifp_bond_ifindex(ctx, bond_ifindex);
@@ -1523,8 +1517,8 @@ int netlink_link_change(struct nlmsghdr *h, ns_id_t ns_id, int startup, void *ar
 
 		/* Extract and save L2 interface information, take
 		 * additional actions. */
-		netlink_interface_update_l2info(
-			ctx, zif_type, linkinfo[IFLA_INFO_DATA], 1, link_nsid);
+		netlink_interface_update_l2info(ctx, zif_type, linkinfo[IFLA_INFO_DATA], 1,
+						link_other_ns);
 	} else {
 		if (IS_ZEBRA_DEBUG_KERNEL)
 			zlog_debug("RTM_DELLINK for %s(%u), enqueuing to zebra",
@@ -1618,7 +1612,7 @@ void interface_list(struct zebra_ns *zns)
 {
 	interface_lookup_netlink(zns);
 
-	zebra_dplane_startup_stage(zns->ns_id, ZEBRA_DPLANE_INTERFACES_READ);
+	zebra_dplane_startup_stage(ZEBRA_DPLANE_INTERFACES_READ);
 }
 
 void interface_list_second(struct zebra_ns *zns)
@@ -1627,7 +1621,7 @@ void interface_list_second(struct zebra_ns *zns)
 
 	interface_addr_lookup_netlink(zns);
 
-	zebra_dplane_startup_stage(zns->ns_id, ZEBRA_DPLANE_ADDRESSES_READ);
+	zebra_dplane_startup_stage(ZEBRA_DPLANE_ADDRESSES_READ);
 }
 
 /**
@@ -1702,7 +1696,7 @@ int netlink_tunneldump_read(struct zebra_ns *zns)
  * Startup dumps still use netlink_cmd via netlink_tunneldump_read() and
  * netlink_link_change(); this parser is for live dplane inbound events.
  */
-int netlink_tunnel_change(struct nlmsghdr *h, ns_id_t ns_id, int startup, void *arg)
+int netlink_tunnel_change(struct nlmsghdr *h, int startup, void *arg)
 {
 	struct tunnel_msg *tnlm;
 	struct rtattr *attr;
@@ -1726,9 +1720,8 @@ int netlink_tunnel_change(struct nlmsghdr *h, ns_id_t ns_id, int startup, void *
 						       : DPLANE_TUNNEL_NOTIFY_NEW;
 
 	if (IS_ZEBRA_DEBUG_KERNEL || IS_ZEBRA_DEBUG_VXLAN)
-		zlog_debug("%s: %s family %u ifindex %u ns %u startup %d", __func__,
-			   nl_msg_type_to_str(h->nlmsg_type), tnlm->family, tnlm->ifindex, ns_id,
-			   startup);
+		zlog_debug("%s: %s family %u ifindex %u startup %d", __func__,
+			   nl_msg_type_to_str(h->nlmsg_type), tnlm->family, tnlm->ifindex, startup);
 
 	for (attr = TUNNEL_RTA(tnlm); RTA_OK(attr, len); attr = RTA_NEXT(attr, len)) {
 		struct rtattr *ttb[VXLAN_VNIFILTER_ENTRY_MAX + 1];
@@ -1760,9 +1753,8 @@ int netlink_tunnel_change(struct nlmsghdr *h, ns_id_t ns_id, int startup, void *
 		    RTA_PAYLOAD(ttb[VXLAN_VNIFILTER_ENTRY_GROUP6]) >= sizeof(struct in6_addr))
 			mcast_grp6 = (struct in6_addr *)RTA_DATA(ttb[VXLAN_VNIFILTER_ENTRY_GROUP6]);
 
-		dplane_tunnel_notify_enqueue(ns_id, notify_type, !!startup, tnlm->family,
-					     tnlm->ifindex, vni_start, vni_end, mcast_grp,
-					     mcast_grp6);
+		dplane_tunnel_notify_enqueue(notify_type, !!startup, tnlm->family, tnlm->ifindex,
+					     vni_start, vni_end, mcast_grp, mcast_grp6);
 	}
 
 	return 0;
@@ -1781,7 +1773,7 @@ static int tunneldump_walk_cb(struct interface *ifp, void *arg)
 	ret = netlink_request_tunneldump(ctx->zns, PF_BRIDGE, ifp->ifindex);
 	if (ret < 0) {
 		ctx->ret = ret;
-		return NS_WALK_STOP;
+		return ZNS_WALK_STOP;
 	}
 
 	ret = netlink_parse_info(netlink_link_change, &(ctx->zns->netlink_cmd), ctx->dp_info, 0,
@@ -1789,11 +1781,11 @@ static int tunneldump_walk_cb(struct interface *ifp, void *arg)
 
 	if (ret < 0) {
 		ctx->ret = ret;
-		return NS_WALK_STOP;
+		return ZNS_WALK_STOP;
 	}
 
 done:
-	return NS_WALK_CONTINUE;
+	return ZNS_WALK_CONTINUE;
 }
 
 static uint8_t netlink_get_dplane_vlan_state(uint8_t state)
@@ -1814,12 +1806,11 @@ static uint8_t netlink_get_dplane_vlan_state(uint8_t state)
  * netlink_vlan_change() - Read in change about vlans from the kernel
  *
  * @h:		Netlink message header
- * @ns_id:	Namespace id
  * @startup:	Are we reading under startup conditions?
  *
  * Return:	Result status
  */
-int netlink_vlan_change(struct nlmsghdr *h, ns_id_t ns_id, int startup, void *arg)
+int netlink_vlan_change(struct nlmsghdr *h, int startup, void *arg)
 {
 	int len, rem;
 	struct br_vlan_msg *bvm;
@@ -1852,7 +1843,6 @@ int netlink_vlan_change(struct nlmsghdr *h, ns_id_t ns_id, int startup, void *ar
 		return 0;
 
 	ctx = dplane_ctx_alloc();
-	dplane_ctx_set_ns_id(ctx, ns_id);
 	dplane_ctx_set_op(ctx, DPLANE_OP_VLAN_INSTALL);
 	dplane_ctx_set_vlan_ifindex(ctx, bvm->ifindex);
 
@@ -1910,8 +1900,8 @@ int netlink_vlan_change(struct nlmsghdr *h, ns_id_t ns_id, int startup, void *ar
 		vlan_array->count = count;
 		dplane_ctx_set_vxlan_vlan_array(ctx, vlan_array);
 		if (IS_ZEBRA_DEBUG_KERNEL || IS_ZEBRA_DEBUG_VXLAN)
-			zlog_debug("RTM_NEWVLAN for ifindex %u NS %u, enqueuing for zebra main",
-				   bvm->ifindex, ns_id);
+			zlog_debug("RTM_NEWVLAN for ifindex %u, enqueuing for zebra main",
+				   bvm->ifindex);
 
 		dplane_provider_enqueue_to_zebra(ctx);
 	} else {

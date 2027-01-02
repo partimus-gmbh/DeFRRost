@@ -191,7 +191,6 @@ struct zebra_if {
 	struct list *mac_list;
 
 	/* Link fields - for sub-interfaces. */
-	ns_id_t link_nsid;
 	ifindex_t link_ifindex;
 	struct interface *link;
 
@@ -268,8 +267,6 @@ extern void zebra_if_init(void);
 
 extern struct interface *if_lookup_by_index_per_ns(struct zebra_ns *ns, uint32_t ifindex);
 extern struct interface *if_lookup_by_name_per_ns(struct zebra_ns *ns, const char *ifname);
-extern struct interface *if_lookup_by_index_per_nsid(ns_id_t nsid,
-						     uint32_t ifindex);
 extern const char *ifindex2ifname_per_ns(struct zebra_ns *zns, unsigned int ifindex);
 
 extern void if_nbr_mac_to_ipv4ll_neigh_update(struct interface *fip,
@@ -289,8 +286,8 @@ extern void if_flags_update(struct interface *ifp, uint64_t newflags);
 extern int if_subnet_add(struct interface *ifp, struct connected *ifc);
 extern int if_subnet_delete(struct interface *ifp, struct connected *ifc);
 extern void if_handle_vrf_change(struct interface *ifp, vrf_id_t vrf_id);
-extern void zebra_if_update_link(struct interface *ifp, ifindex_t link_ifindex,
-				 ns_id_t ns_id);
+/* link_ifindex is IFINDEX_INTERNAL for a link in another network namespace */
+extern void zebra_if_update_link(struct interface *ifp, ifindex_t link_ifindex);
 extern void zebra_if_update_all_links(struct zebra_ns *zns);
 /**
  * Directly update entire protodown & reason code bitfield.

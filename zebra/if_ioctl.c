@@ -273,9 +273,6 @@ static void interface_info_ioctl(void)
 /* Lookup all interface information. */
 void interface_list(struct zebra_ns *zns)
 {
-
-	zlog_info("%s: NS %u", __func__, zns->ns_id);
-
 /* Linux can do both proc & ioctl, ioctl is the only way to get
    interface aliases in 2.2 series kernels. */
 #ifdef HAVE_PROC_NET_DEV
@@ -295,7 +292,7 @@ void interface_list(struct zebra_ns *zns)
 	ifaddr_proc_ipv6();
 #endif /* HAVE_PROC_NET_IF_INET6 */
 
-	zebra_dplane_startup_stage(zns->ns_id, ZEBRA_DPLANE_INTERFACES_READ);
+	zebra_dplane_startup_stage(ZEBRA_DPLANE_INTERFACES_READ);
 }
 
 #endif /* OPEN_BSD */

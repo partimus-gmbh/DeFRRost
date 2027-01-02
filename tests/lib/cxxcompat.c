@@ -53,7 +53,6 @@
 #include "lib/northbound.h"
 #include "lib/northbound_cli.h"
 #include "lib/northbound_db.h"
-#include "lib/ns.h"
 #include "lib/openbsd-tree.h"
 #include "lib/pbr.h"
 #include "lib/plist.h"

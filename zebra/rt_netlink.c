@@ -142,8 +142,7 @@ static bool add_v4_over_v6_rta_via_attr(struct nlmsghdr *nlmsg, size_t req_size,
 /* Helper to control use of kernel-level nexthop ids */
 static bool kernel_nexthops_supported(void)
 {
-	return (supports_nh && !vrf_is_backend_netns()
-		&& zebra_nhg_kernel_nexthops_enabled());
+	return supports_nh && zebra_nhg_kernel_nexthops_enabled();
 }
 
 /*
@@ -552,10 +551,9 @@ static int parse_encap_seg6(struct rtattr *tb, struct in6_addr *segs,
 }
 
 
-static struct nexthop
-parse_nexthop_unicast(ns_id_t ns_id, struct rtmsg *rtm, struct rtattr **tb,
-		      enum blackhole_type bh_type, int index, void *prefsrc,
-		      void *gate, afi_t afi, vrf_id_t vrf_id)
+static struct nexthop parse_nexthop_unicast(struct rtmsg *rtm, struct rtattr **tb,
+					    enum blackhole_type bh_type, int index, void *prefsrc,
+					    void *gate, afi_t afi, vrf_id_t vrf_id)
 {
 	struct nexthop nh = {.weight = 1};
 	mpls_label_t labels[MPLS_MAX_LABELS] = {0};
@@ -567,8 +565,6 @@ parse_nexthop_unicast(ns_id_t ns_id, struct rtmsg *rtm, struct rtattr **tb,
 	enum srv6_headend_behavior srv6_encap_behavior = SRV6_HEADEND_BEHAVIOR_H_ENCAPS;
 	struct in6_addr srv6_encap_source = {};
 	size_t sz = (afi == AFI_IP) ? 4 : 16;
-
-	(void)ns_id;
 
 	if (bh_type == BLACKHOLE_UNSPEC) {
 		if (index && !gate)
@@ -639,9 +635,9 @@ parse_nexthop_unicast(ns_id_t ns_id, struct rtmsg *rtm, struct rtattr **tb,
 	return nh;
 }
 
-static uint16_t parse_multipath_nexthops_unicast(ns_id_t ns_id, struct nexthop_group *ng,
-						 struct rtmsg *rtm, struct rtnexthop *rtnh,
-						 struct rtattr **tb, void *prefsrc, vrf_id_t vrf_id)
+static uint16_t parse_multipath_nexthops_unicast(struct nexthop_group *ng, struct rtmsg *rtm,
+						 struct rtnexthop *rtnh, struct rtattr **tb,
+						 void *prefsrc, vrf_id_t vrf_id)
 {
 	void *gate = NULL;
 	int index = 0;
@@ -658,8 +654,6 @@ static uint16_t parse_multipath_nexthops_unicast(ns_id_t ns_id, struct nexthop_g
 
 	int len = RTA_PAYLOAD(tb[RTA_MULTIPATH]);
 	vrf_id_t nh_vrf_id = vrf_id;
-
-	(void)ns_id;
 
 	for (;;) {
 		struct nexthop *nh = NULL;
@@ -761,8 +755,7 @@ static uint16_t parse_multipath_nexthops_unicast(ns_id_t ns_id, struct nexthop_g
  * Parse netlink route message and capture info into a dplane ctx.
  * Returns <0 if the message is to be skipped (might be an error)
  */
-static int netlink_route_read_unicast_ctx(struct nlmsghdr *h, ns_id_t ns_id,
-					  struct rtattr **tb_in,
+static int netlink_route_read_unicast_ctx(struct nlmsghdr *h, struct rtattr **tb_in,
 					  struct zebra_dplane_ctx *ctx)
 {
 	int ret = 0;
@@ -837,8 +830,6 @@ static int netlink_route_read_unicast_ctx(struct nlmsghdr *h, ns_id_t ns_id,
 		ret = -1;
 		goto done;
 	}
-
-	dplane_ctx_set_ns_id(ctx, ns_id);
 
 	/* Parse attrs if necessary */
 	if (tb_in != NULL) {
@@ -996,13 +987,10 @@ static int netlink_route_read_unicast_ctx(struct nlmsghdr *h, ns_id_t ns_id,
 	if (IS_ZEBRA_DEBUG_KERNEL) {
 		char buf2[PREFIX_STRLEN];
 
-		zlog_debug(
-			"%s %pFX%s%s nsid: %u table_id: %u metric: %d Admin Distance: %d",
-			nl_msg_type_to_str(h->nlmsg_type), &p,
-			src_p.prefixlen ? " from " : "",
-			src_p.prefixlen ? prefix2str(&src_p, buf2, sizeof(buf2))
-					: "",
-			ns_id, tableid, metric, distance);
+		zlog_debug("%s %pFX%s%s table_id: %u metric: %d Admin Distance: %d",
+			   nl_msg_type_to_str(h->nlmsg_type), &p, src_p.prefixlen ? " from " : "",
+			   src_p.prefixlen ? prefix2str(&src_p, buf2, sizeof(buf2)) : "", tableid,
+			   metric, distance);
 	}
 
 	/* Set values in ctx. Note that vrf is not set, because we can only
@@ -1012,7 +1000,6 @@ static int netlink_route_read_unicast_ctx(struct nlmsghdr *h, ns_id_t ns_id,
 	dplane_ctx_set_safi(ctx, SAFI_UNICAST);
 	dplane_ctx_set_table(ctx, tableid);
 	dplane_ctx_set_vrf(ctx, VRF_UNKNOWN);
-	dplane_ctx_set_ns_id(ctx, ns_id);
 	dplane_ctx_set_dest(ctx, &p);
 	if (src_p.prefixlen > 0)
 		dplane_ctx_set_src(ctx, &src_p);
@@ -1072,15 +1059,14 @@ done:
  * Public api for use parsing a route notification message: this notification
  * only parses the top-level route attributes, and doesn't include nexthops.
  */
-int netlink_route_notify_read_ctx(struct nlmsghdr *h, ns_id_t ns_id,
-				  struct zebra_dplane_ctx *ctx)
+int netlink_route_notify_read_ctx(struct nlmsghdr *h, struct zebra_dplane_ctx *ctx)
 {
 	/* Use the common parser for route-level netlink message info;
 	 * we expect the caller to have set the context up with the correct
 	 * dplane opcode, and we expect the caller to submit the resulting ctx
 	 * for processing in zebra.
 	 */
-	return netlink_route_read_unicast_ctx(h, ns_id, NULL, ctx);
+	return netlink_route_read_unicast_ctx(h, NULL, ctx);
 }
 
 /*
@@ -1088,8 +1074,7 @@ int netlink_route_notify_read_ctx(struct nlmsghdr *h, ns_id_t ns_id,
  * enqueue it for the zebra master pthread. VRF lookup and RIB apply
  * live there; this function is only the decoder.
  */
-static int netlink_route_change_read_unicast_internal(struct nlmsghdr *h,
-						      ns_id_t ns_id, int startup)
+static int netlink_route_change_read_unicast(struct nlmsghdr *h, int startup, void *arg)
 {
 	int len;
 	struct rtmsg *rtm;
@@ -1098,8 +1083,7 @@ static int netlink_route_change_read_unicast_internal(struct nlmsghdr *h,
 	struct zebra_dplane_ctx *ctx;
 	int ret;
 
-	frrtrace(3, frr_zebra, netlink_route_change_read_unicast, h, ns_id,
-		 startup);
+	frrtrace(2, frr_zebra, netlink_route_change_read_unicast, h, startup);
 
 	rtm = NLMSG_DATA(h);
 
@@ -1166,7 +1150,7 @@ static int netlink_route_change_read_unicast_internal(struct nlmsghdr *h,
 			      DPLANE_OP_ROUTE_DELETE, NULL, NULL);
 
 	/* Finish parsing the core route info */
-	ret = netlink_route_read_unicast_ctx(h, ns_id, tb, ctx);
+	ret = netlink_route_read_unicast_ctx(h, tb, ctx);
 	if (ret < 0) {
 		if (IS_ZEBRA_DEBUG_KERNEL)
 			zlog_debug("Route rtm_type: %s(%d) netlink_route_read_unicast_ctx failed intentionally ignoring",
@@ -1204,8 +1188,8 @@ static int netlink_route_change_read_unicast_internal(struct nlmsghdr *h,
 		if (!tb[RTA_MULTIPATH]) {
 			struct nexthop *nexthop, nh;
 
-			nh = parse_nexthop_unicast(ns_id, rtm, tb, bh_type, index, prefsrc, gate,
-						   afi, VRF_UNKNOWN);
+			nh = parse_nexthop_unicast(rtm, tb, bh_type, index, prefsrc, gate, afi,
+						   VRF_UNKNOWN);
 			nexthop = nexthop_new();
 			*nexthop = nh;
 			nexthop_group_add_sorted(ng, nexthop);
@@ -1213,8 +1197,8 @@ static int netlink_route_change_read_unicast_internal(struct nlmsghdr *h,
 			struct rtnexthop *rtnh = (struct rtnexthop *)RTA_DATA(tb[RTA_MULTIPATH]);
 			uint16_t nhop_num;
 
-			nhop_num = parse_multipath_nexthops_unicast(ns_id, ng, rtm, rtnh, tb,
-								    prefsrc, VRF_UNKNOWN);
+			nhop_num = parse_multipath_nexthops_unicast(ng, rtm, rtnh, tb, prefsrc,
+								    VRF_UNKNOWN);
 			if (nhop_num == 0) {
 				nexthop_group_delete(&ng);
 				ng = NULL;
@@ -1232,16 +1216,9 @@ static int netlink_route_change_read_unicast_internal(struct nlmsghdr *h,
 	return 0;
 }
 
-static int netlink_route_change_read_unicast(struct nlmsghdr *h, ns_id_t ns_id, int startup,
-					     void *arg)
-{
-	return netlink_route_change_read_unicast_internal(h, ns_id, startup);
-}
-
 static struct mcast_route_data *mroute = NULL;
 
-static int netlink_route_change_read_multicast(struct nlmsghdr *h, ns_id_t ns_id, int startup,
-					       void *arg)
+static int netlink_route_change_read_multicast(struct nlmsghdr *h, int startup, void *arg)
 {
 	int len;
 	struct rtmsg *rtm;
@@ -1269,7 +1246,7 @@ static int netlink_route_change_read_multicast(struct nlmsghdr *h, ns_id_t ns_id
 	else
 		table = rtm->rtm_table;
 
-	vrf = zebra_vrf_lookup_by_table(table, ns_id);
+	vrf = zebra_vrf_lookup_by_table(table);
 
 	if (tb[RTA_IIF])
 		iif = *(int *)RTA_DATA(tb[RTA_IIF]);
@@ -1353,7 +1330,7 @@ static int netlink_route_change_read_multicast(struct nlmsghdr *h, ns_id_t ns_id
 	return 0;
 }
 
-int netlink_route_change(struct nlmsghdr *h, ns_id_t ns_id, int startup, void *arg)
+int netlink_route_change(struct nlmsghdr *h, int startup, void *arg)
 {
 	int len;
 	struct rtmsg *rtm;
@@ -1363,8 +1340,7 @@ int netlink_route_change(struct nlmsghdr *h, ns_id_t ns_id, int startup, void *a
 	if (!(h->nlmsg_type == RTM_NEWROUTE || h->nlmsg_type == RTM_DELROUTE)) {
 		/* If this is not route add/delete message print warning. */
 		if (IS_ZEBRA_DEBUG_KERNEL)
-			zlog_debug("Kernel message: %s NS %u", nl_msg_type_to_str(h->nlmsg_type),
-				   ns_id);
+			zlog_debug("Kernel message: %s", nl_msg_type_to_str(h->nlmsg_type));
 		return 0;
 	}
 
@@ -1390,11 +1366,9 @@ int netlink_route_change(struct nlmsghdr *h, ns_id_t ns_id, int startup, void *a
 
 	/* Connected route. */
 	if (IS_ZEBRA_DEBUG_KERNEL)
-		zlog_debug("%s %s %s proto %s NS %u",
-			   nl_msg_type_to_str(h->nlmsg_type),
-			   nl_family_to_str(rtm->rtm_family),
-			   nl_rttype_to_str(rtm->rtm_type),
-			   nl_rtproto_to_str(rtm->rtm_protocol), ns_id);
+		zlog_debug("%s %s %s proto %s", nl_msg_type_to_str(h->nlmsg_type),
+			   nl_family_to_str(rtm->rtm_family), nl_rttype_to_str(rtm->rtm_type),
+			   nl_rtproto_to_str(rtm->rtm_protocol));
 
 
 	len = h->nlmsg_len - NLMSG_LENGTH(sizeof(struct rtmsg));
@@ -1412,7 +1386,7 @@ int netlink_route_change(struct nlmsghdr *h, ns_id_t ns_id, int startup, void *a
 	if (rtm->rtm_type == RTN_MULTICAST)
 		return 0;
 
-	netlink_route_change_read_unicast(h, ns_id, startup, arg);
+	netlink_route_change_read_unicast(h, startup, arg);
 	return 0;
 }
 
@@ -2293,9 +2267,8 @@ static void _netlink_mpls_debug(int cmd, uint32_t label, const char *routedesc)
 			   routedesc, nl_msg_type_to_str(cmd), label);
 }
 
-static int netlink_neigh_update(int cmd, int ifindex, void *addr, char *lla,
-				int llalen, ns_id_t ns_id, uint8_t family,
-				bool permanent, uint8_t protocol)
+static int netlink_neigh_update(int cmd, int ifindex, void *addr, char *lla, int llalen,
+				uint8_t family, bool permanent, uint8_t protocol)
 {
 	struct {
 		struct nlmsghdr n;
@@ -2303,7 +2276,7 @@ static int netlink_neigh_update(int cmd, int ifindex, void *addr, char *lla,
 		char buf[256];
 	} req;
 
-	struct zebra_ns *zns = zebra_ns_lookup(ns_id);
+	struct zebra_ns *zns = zebra_ns_get();
 
 	memset(&req, 0, sizeof(req));
 
@@ -2335,8 +2308,8 @@ static int netlink_neigh_update(int cmd, int ifindex, void *addr, char *lla,
 
 	if (IS_ZEBRA_DEBUG_KERNEL) {
 		char ip_str[INET6_ADDRSTRLEN + 8];
-		struct interface *ifp = if_lookup_by_index_per_ns(
-			zebra_ns_lookup(ns_id), ifindex);
+		struct interface *ifp = if_lookup_by_index_per_ns(zns, ifindex);
+
 		if (ifp) {
 			if (family == AF_INET6)
 				snprintfrr(ip_str, sizeof(ip_str), "ipv6 %pI6",
@@ -2767,9 +2740,8 @@ int kernel_get_ipmr_sg_stats(struct zebra_vrf *zvrf, void *in)
 	} req;
 
 	mroute = mr;
-	struct zebra_ns *zns;
+	struct zebra_ns *zns = zebra_ns_get();
 
-	zns = zvrf->zns;
 	memset(&req, 0, sizeof(req));
 
 	req.n.nlmsg_len = NLMSG_LENGTH(sizeof(struct rtmsg));
@@ -3541,12 +3513,11 @@ static int netlink_nexthop_process_group(struct rtattr **tb,
  * netlink_nexthop_change() - Read in change about nexthops from the kernel
  *
  * @h:		Netlink message header
- * @ns_id:	Namespace id
  * @startup:	Are we reading under startup conditions?
  *
  * Return:	Result status
  */
-int netlink_nexthop_change(struct nlmsghdr *h, ns_id_t ns_id, int startup, void *arg)
+int netlink_nexthop_change(struct nlmsghdr *h, int startup, void *arg)
 {
 	int len;
 	/* nexthop group id */
@@ -3567,12 +3538,9 @@ int netlink_nexthop_change(struct nlmsghdr *h, ns_id_t ns_id, int startup, void 
 	struct nhg_resilience nhgr = {};
 	bool has_nh = false;
 
-	frrtrace(3, frr_zebra, netlink_nexthop_change, h, ns_id, startup);
+	frrtrace(2, frr_zebra, netlink_nexthop_change, h, startup);
 
 	nhm = NLMSG_DATA(h);
-
-	if (ns_id)
-		vrf_id = ns_id;
 
 	if (startup && h->nlmsg_type != RTM_NEWNEXTHOP)
 		return 0;
@@ -3620,12 +3588,10 @@ int netlink_nexthop_change(struct nlmsghdr *h, ns_id_t ns_id, int startup, void 
 	type = proto2zebra(nhm->nh_protocol, 0, true);
 
 	if (IS_ZEBRA_DEBUG_KERNEL)
-		zlog_debug("%s ID (%u) %s NS %u",
-			   nl_msg_type_to_str(h->nlmsg_type), id,
-			   nl_family_to_str(family), ns_id);
+		zlog_debug("%s ID (%u) %s", nl_msg_type_to_str(h->nlmsg_type), id,
+			   nl_family_to_str(family));
 
 	ctx = dplane_ctx_alloc();
-	dplane_ctx_set_ns_id(ctx, ns_id);
 	dplane_ctx_set_nhe_id(ctx, id);
 	dplane_ctx_set_nhe_afi(ctx, afi);
 	dplane_ctx_set_nhe_type(ctx, type);
@@ -3765,17 +3731,16 @@ int netlink_nexthop_read(struct zebra_ns *zns)
 
 	zebra_router_set_supports_nhgs(supports_nh);
 
-	zebra_dplane_startup_stage(zns->ns_id, ZEBRA_DPLANE_NEXTHOPS_READ);
+	zebra_dplane_startup_stage(ZEBRA_DPLANE_NEXTHOPS_READ);
 	return ret;
 }
 
 
-int kernel_neigh_update(int add, int ifindex, void *addr, char *lla, int llalen,
-			ns_id_t ns_id, uint8_t family, bool permanent)
+int kernel_neigh_update(int add, int ifindex, void *addr, char *lla, int llalen, uint8_t family,
+			bool permanent)
 {
-	return netlink_neigh_update(add ? RTM_NEWNEIGH : RTM_DELNEIGH, ifindex,
-				    addr, lla, llalen, ns_id, family, permanent,
-				    RTPROT_ZEBRA);
+	return netlink_neigh_update(add ? RTM_NEWNEIGH : RTM_DELNEIGH, ifindex, addr, lla, llalen,
+				    family, permanent, RTPROT_ZEBRA);
 }
 
 /**
@@ -3962,7 +3927,7 @@ netlink_vxlan_flood_update_ctx(const struct zebra_dplane_ctx *ctx, int cmd,
 	((struct rtattr *)(((char *)(r)) + NLMSG_ALIGN(sizeof(struct ndmsg))))
 #endif
 
-static int netlink_macfdb_change(struct nlmsghdr *h, int len, ns_id_t ns_id)
+static int netlink_macfdb_change(struct nlmsghdr *h, int len)
 {
 	struct ndmsg *ndm;
 	struct rtattr *tb[NDA_MAX + 1];
@@ -4076,7 +4041,6 @@ static int netlink_macfdb_change(struct nlmsghdr *h, int len, ns_id_t ns_id)
 
 	struct zebra_dplane_ctx *ctx = dplane_ctx_alloc();
 
-	dplane_ctx_set_ns_id(ctx, ns_id);
 	dplane_ctx_set_ifindex(ctx, ndm->ndm_ifindex);
 	dplane_ctx_mac_set_addr(ctx, &mac);
 	dplane_ctx_mac_set_nhg_id(ctx, nhg_id);
@@ -4096,7 +4060,7 @@ static int netlink_macfdb_change(struct nlmsghdr *h, int len, ns_id_t ns_id)
 	return 0;
 }
 
-static int netlink_macfdb_table(struct nlmsghdr *h, ns_id_t ns_id, int startup, void *arg)
+static int netlink_macfdb_table(struct nlmsghdr *h, int startup, void *arg)
 {
 	int len;
 	struct ndmsg *ndm;
@@ -4114,7 +4078,7 @@ static int netlink_macfdb_table(struct nlmsghdr *h, ns_id_t ns_id, int startup, 
 	if (ndm->ndm_family != AF_BRIDGE)
 		return 0;
 
-	return netlink_macfdb_change(h, len, ns_id);
+	return netlink_macfdb_change(h, len);
 }
 
 /* Request for MAC FDB information from the kernel */
@@ -4421,7 +4385,7 @@ ssize_t netlink_macfdb_update_ctx(struct zebra_dplane_ctx *ctx, void *data,
 #define NUD_LOCAL_ACTIVE                                                 \
 	(NUD_PERMANENT | NUD_NOARP | NUD_REACHABLE)
 
-static int netlink_ipneigh_change(struct nlmsghdr *h, int len, ns_id_t ns_id)
+static int netlink_ipneigh_change(struct nlmsghdr *h, int len)
 {
 	struct ndmsg *ndm;
 	struct rtattr *tb[NDA_MAX + 1];
@@ -4449,9 +4413,8 @@ static int netlink_ipneigh_change(struct nlmsghdr *h, int len, ns_id_t ns_id)
 	netlink_parse_rtattr(tb, NDA_MAX, NDA_RTA(ndm), len);
 
 	if (!tb[NDA_DST]) {
-		zlog_debug("%s family %s IF %u NSID %u - no DST",
-			   nl_msg_type_to_str(h->nlmsg_type),
-			   nl_family_to_str(ndm->ndm_family), ndm->ndm_ifindex, ns_id);
+		zlog_debug("%s family %s IF %u - no DST", nl_msg_type_to_str(h->nlmsg_type),
+			   nl_family_to_str(ndm->ndm_family), ndm->ndm_ifindex);
 		return 0;
 	}
 
@@ -4493,7 +4456,6 @@ static int netlink_ipneigh_change(struct nlmsghdr *h, int len, ns_id_t ns_id)
 	dplane_ctx_set_op(ctx, op);
 	dplane_ctx_set_status(ctx, ZEBRA_DPLANE_REQUEST_QUEUED);
 	dplane_ctx_set_ifindex(ctx, ndm->ndm_ifindex);
-	dplane_ctx_set_ns_id(ctx, ns_id);
 	dplane_ctx_neigh_set_ndm_family(ctx, ndm->ndm_family);
 	dplane_ctx_neigh_set_ndm_state(ctx, ndm->ndm_state);
 	dplane_ctx_neigh_set_l2_len(ctx, l2_len);
@@ -4511,12 +4473,10 @@ static int netlink_ipneigh_change(struct nlmsghdr *h, int len, ns_id_t ns_id)
 				mac_present = 1;
 				memcpy(&mac, RTA_DATA(tb[NDA_LLADDR]), ETH_ALEN);
 			} else if (IS_ZEBRA_DEBUG_KERNEL)
-				zlog_debug(
-					"%s family %s IF %u NSID %u - LLADDR is not MAC, len %lu",
-					nl_msg_type_to_str(h->nlmsg_type),
-					nl_family_to_str(ndm->ndm_family),
-					ndm->ndm_ifindex, ns_id,
-					(unsigned long)RTA_PAYLOAD(tb[NDA_LLADDR]));
+				zlog_debug("%s family %s IF %u - LLADDR is not MAC, len %lu",
+					   nl_msg_type_to_str(h->nlmsg_type),
+					   nl_family_to_str(ndm->ndm_family), ndm->ndm_ifindex,
+					   (unsigned long)RTA_PAYLOAD(tb[NDA_LLADDR]));
 		}
 
 		dplane_ctx_neigh_set_mac(ctx, &mac);
@@ -4538,10 +4498,9 @@ static int netlink_ipneigh_change(struct nlmsghdr *h, int len, ns_id_t ns_id)
 		dplane_ctx_neigh_set_dp_static(ctx, dp_static);
 
 		if (IS_ZEBRA_DEBUG_KERNEL)
-			zlog_debug("Rx %s family %s IF %u NSID %u IP %pIA MAC %s state 0x%x flags 0x%x ext_flags 0x%x, proto %u",
+			zlog_debug("Rx %s family %s IF %u IP %pIA MAC %s state 0x%x flags 0x%x ext_flags 0x%x, proto %u",
 				   nl_msg_type_to_str(h->nlmsg_type),
-				   nl_family_to_str(ndm->ndm_family), ndm->ndm_ifindex,
-				   ns_id, &ip,
+				   nl_family_to_str(ndm->ndm_family), ndm->ndm_ifindex, &ip,
 				   mac_present ? prefix_mac2str(&mac, buf, sizeof(buf)) : "",
 				   ndm->ndm_state, ndm->ndm_flags, ext_flags, rtprot);
 
@@ -4564,7 +4523,7 @@ static int netlink_ipneigh_change(struct nlmsghdr *h, int len, ns_id_t ns_id)
 	return 0;
 }
 
-static int netlink_neigh_table(struct nlmsghdr *h, ns_id_t ns_id, int startup, void *arg)
+static int netlink_neigh_table(struct nlmsghdr *h, int startup, void *arg)
 {
 	int len;
 	struct ndmsg *ndm;
@@ -4582,7 +4541,7 @@ static int netlink_neigh_table(struct nlmsghdr *h, ns_id_t ns_id, int startup, v
 	if (ndm->ndm_family != AF_INET && ndm->ndm_family != AF_INET6)
 		return 0;
 
-	return netlink_neigh_change(h, ns_id);
+	return netlink_neigh_change(h);
 }
 
 /* Request for IP neighbor information from the kernel */
@@ -4696,7 +4655,7 @@ void kernel_read_neigh(struct zebra_dplane_ctx *ctx)
 	dplane_ctx_set_status(ctx, ZEBRA_DPLANE_REQUEST_SUCCESS);
 }
 
-int netlink_neigh_change(struct nlmsghdr *h, ns_id_t ns_id)
+int netlink_neigh_change(struct nlmsghdr *h)
 {
 	int len;
 	struct ndmsg *ndm;
@@ -4717,13 +4676,13 @@ int netlink_neigh_change(struct nlmsghdr *h, ns_id_t ns_id)
 	/* Is this a notification for the MAC FDB or IP neighbor table? */
 	ndm = NLMSG_DATA(h);
 	if (ndm->ndm_family == AF_BRIDGE)
-		return netlink_macfdb_change(h, len, ns_id);
+		return netlink_macfdb_change(h, len);
 
 	if (ndm->ndm_type != RTN_UNICAST)
 		return 0;
 
 	if (ndm->ndm_family == AF_INET || ndm->ndm_family == AF_INET6)
-		return netlink_ipneigh_change(h, len, ns_id);
+		return netlink_ipneigh_change(h, len);
 	else {
 		flog_warn(
 			EC_ZEBRA_UNKNOWN_FAMILY,

@@ -80,7 +80,7 @@ int vrf_if_ioctl(unsigned long request, caddr_t buffer, vrf_id_t vrf_id)
 				 safe_strerror(errno));
 			frr_exit_with_buffer_flush(1);
 		}
-		ret = vrf_ioctl(vrf_id, sock, request, buffer);
+		ret = ioctl(sock, request, buffer);
 		if (ret < 0)
 			err = errno;
 	}

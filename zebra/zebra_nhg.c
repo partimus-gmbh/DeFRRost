@@ -997,11 +997,10 @@ static struct nhg_hash_entry *zebra_nhg_find_nexthop(uint32_t id,
 {
 	struct nhg_hash_entry *nhe = NULL;
 	struct nexthop_group nhg = {};
-	vrf_id_t vrf_id = !vrf_is_backend_netns() ? VRF_DEFAULT : nh->vrf_id;
 
 	nexthop_group_add_sorted(&nhg, nh);
 
-	zebra_nhg_find(&nhe, id, &nhg, NULL, vrf_id, afi, type, from_dplane);
+	zebra_nhg_find(&nhe, id, &nhg, NULL, VRF_DEFAULT, afi, type, from_dplane);
 
 	if (IS_ZEBRA_DEBUG_NHG_DETAIL)
 		zlog_debug("%s: nh %pNHv => %p (%pNG)", __func__, nh, nhe, nhe);
@@ -1757,16 +1756,15 @@ struct nhg_hash_entry *zebra_nhg_rib_find(uint32_t id,
 					  afi_t rt_afi, int type)
 {
 	struct nhg_hash_entry *nhe = NULL;
-	vrf_id_t vrf_id;
 
 	/*
 	 * CLANG SA is complaining that nexthop may be NULL
 	 * Make it happy but this is ridonc
 	 */
 	assert(nhg->nexthop);
-	vrf_id = !vrf_is_backend_netns() ? VRF_DEFAULT : nhg->nexthop->vrf_id;
 
-	zebra_nhg_find(&nhe, id, nhg, NULL, vrf_id, rt_afi, type, false);
+	/* Kernel nexthop groups live in the default VRF. */
+	zebra_nhg_find(&nhe, id, nhg, NULL, VRF_DEFAULT, rt_afi, type, false);
 
 	if (IS_ZEBRA_DEBUG_NHG_DETAIL)
 		zlog_debug("%s: => nhe %p (%pNG)", __func__, nhe, nhe);
