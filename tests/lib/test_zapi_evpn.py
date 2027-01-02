@@ -43,6 +43,10 @@ for line in (
     "word for an EVI: it is whole or none",
     "word for an EVI: no number, no such word, the name of an L3VNI",
     "word for an EVI: ZAPI_EVPN_ES_ROLE_MAX octets are enough",
+    "place of an address: two are the same exactly if they say the same",
+    "place of an address: it is whole or none",
+    "place of an address: without a bridge domain it has one octet",
+    "place of an address: no such kind, the name of an L3VNI",
 ):
     TestZapiEvpn.okfail(line)
 TestZapiEvpn.exit_cleanly()

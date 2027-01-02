@@ -49,6 +49,7 @@
 #include "zebra/zebra_backend.h"
 #include "zebra/zebra_dplane.h"
 #include "zebra/zebra_evpn.h"
+#include "zebra/zebra_evpn_neigh_wire.h"
 #include "zebra/zebra_neigh.h"
 #include "zebra/zebra_nhg.h"
 #include "zebra/zebra_nhg_private.h"
@@ -1974,6 +1975,95 @@ static bool mark_stays_out_of_a_copy(void)
 }
 
 /* another entry of the prefix, beside the daemon's */
+/* the bridge domain of every device */
+static struct zapi_nht_place place_there;
+
+__typeof__(zneigh_place_of) __wrap_zneigh_place_of;
+
+void __wrap_zneigh_place_of(const struct interface *ifp, struct zapi_nht_place *place)
+{
+	*place = place_there;
+}
+
+static void subnet_comes(void)
+{
+	struct nexthop_group nhg = {};
+	struct route_entry *re;
+
+	re = zebra_rib_route_entry_new(subject_vrf, ZEBRA_ROUTE_CONNECT, 0, 0, 0, SUBJECT_TABLE, 0,
+				       0, 0, 0);
+	nhg.nexthop = nexthop_from_ifindex(IFINDEX(A), VRF_DEFAULT);
+	rib_add_multipath(afi, SAFI_UNICAST, &subject, NULL, re, &nhg, false, false);
+	nexthops_free(nhg.nexthop);
+}
+
+#define PLACES 4
+static const int place_routes[] = { ZEBRA_ROUTE_MAX, ZEBRA_ROUTE_BGP, ZEBRA_ROUTE_CONNECT };
+
+/* The subject has the route of n, and its device is in the bridge domain of n */
+static void place_is(unsigned int n, unsigned int before)
+{
+	const int type = place_routes[n / PLACES], was = place_routes[before / PLACES];
+	static const enum zapi_nht_place_kind kinds[PLACES] = {
+		ZAPI_NHT_PLACE_NONE,
+		ZAPI_NHT_PLACE_BD,
+		ZAPI_NHT_PLACE_BD,
+		ZAPI_NHT_PLACE_UNKNOWN,
+	};
+
+	place_there = (struct zapi_nht_place){ .kind = kinds[n % PLACES] };
+	if (place_there.kind == ZAPI_NHT_PLACE_BD)
+		zapi_evpn_name_l2(&place_there.bd, "dc", "bd100", "RED", 100 + n % PLACES);
+	if (type != was && was != ZEBRA_ROUTE_MAX)
+		route_goes(was);
+	if (type != was && type == ZEBRA_ROUTE_BGP)
+		daemon_sends(DEVICE_BIT(A), 0);
+	else if (type != was && type == ZEBRA_ROUTE_CONNECT)
+		subnet_comes();
+	zebra_rib_queue_nht_look();
+	assert(rest());
+}
+
+/*
+ * From each route and each bridge domain to each other: a connected route is told
+ * with the bridge domain, once when that changes alone, and never when nothing does.
+ */
+static bool place_is_told(void)
+{
+	const unsigned int all = PLACES * array_size(place_routes);
+	const struct zapi_nht_place none = {};
+	unsigned int at = 0, broken = 0;
+
+	place_there = none;
+	tracking_starts();
+	for (unsigned int from = 0; from < all; from++) {
+		for (unsigned int to = 0; to < all; to++) {
+			const bool connected = place_routes[to / PLACES] == ZEBRA_ROUTE_CONNECT;
+			struct zapi_nht_answer before;
+			bool good;
+
+			place_is(from, at);
+			before = last_answer;
+			answers = 0;
+			place_is(to, from);
+			at = to;
+			good = zapi_nht_place_same(&last_answer.place,
+						   connected ? &place_there : &none);
+			if (from / PLACES == to / PLACES)
+				good = good && answers == (connected && from != to) &&
+				       last_answer.change == before.change;
+			if (good)
+				continue;
+			broken++;
+			printf("  from %u to %u: %u answers, place %u\n", from, to, answers,
+			       last_answer.place.kind);
+		}
+	}
+	zebra_remove_rnh_client(tracked(), &tracker);
+	place_is(0, at);
+	return !broken;
+}
+
 static void entry_comes(int type, uint32_t flags, uint8_t distance)
 {
 	struct nexthop_group nhg = {};
@@ -2971,6 +3061,7 @@ static void every_case(const char *mode)
 	says(mode, "a refused replacement for a pseudowire that asks behind it",
 	     pseudowire_asks_behind_a_refusal());
 	says(mode, "a source of a gateway for who tracks it", mark_is_told());
+	says(mode, "a subnet and its bridge domain for who tracks it", place_is_told());
 	says(mode, "a source of a gateway, echoed by the kernel", mark_of_an_echo());
 	says(mode, "a source of a gateway, copied by an imported table",
 	     mark_stays_out_of_a_copy());

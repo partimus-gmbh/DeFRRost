@@ -12,6 +12,7 @@
 
 #include "zebra/debug.h"
 #include "zebra/interface.h"
+#include "zebra/rib.h"
 #include "zebra/zebra_evpn.h"
 #include "zebra/zebra_evpn_adapter.h"
 #include "zebra/zebra_evpn_adv.h"
@@ -115,6 +116,8 @@ static void l2_plan_all(struct zevpn_l2_world *world, const struct zevpn_l2_carr
  */
 static void l2_tenant_follow(struct zebra_evpn *zevpn)
 {
+	const struct interface *svi = zebra_evpn_svi(zevpn);
+	const ifindex_t subnet_on = svi && zevpn->held.word == ZEVPN_PLACE_UP ? svi->ifindex : 0;
 	vrf_id_t vrf_id = zebra_evpn_svi_vrf_id(zevpn);
 	struct zebra_l3vni *before;
 
@@ -126,6 +129,12 @@ static void l2_tenant_follow(struct zebra_evpn *zevpn)
 	}
 	zebra_evpn_l3vni_membership_sync(zevpn);
 	zebra_evpn_subnets_sync(zevpn);
+
+	/* the clients are told of an address in the subnet which bridge domain it is in */
+	if (zevpn->subnet_on != subnet_on) {
+		zevpn->subnet_on = subnet_on;
+		zebra_rib_queue_nht_look();
+	}
 }
 
 /*

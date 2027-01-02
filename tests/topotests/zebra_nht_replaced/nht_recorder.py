@@ -88,6 +88,7 @@ def main():
         # the answer, then type, instance, distance and metric
         address, at = prefix_at(body, 6)
         _, at = prefix_at(body, at)
+        assert body[at + answer_header - 1] == 0, "an address in a bridge domain"
         nexthops = struct.unpack_from("!H", body, at + answer_header + 8)[0]
         after = time.monotonic() - asked[address]
         print(

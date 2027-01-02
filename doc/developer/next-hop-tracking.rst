@@ -282,11 +282,16 @@ draws both. The address part is encoded in the following way:
 
 
 ``ZEBRA_NEXTHOP_UPDATE`` message carries, after the prefix it answers and the
-route that resolves it, a header of fifteen bytes: the registration's flags, its
+route that resolves it, a header of sixteen bytes: the registration's flags, its
 lifetime id, the producer (the RIB, the policy up, the policy's fallback), the
-number of the answer and whether its route may lead to an EVPN gateway. The
-number is another one when the route or its next hops are, also where a route-map
-keeps the difference from the client. The rest is encoded as follows:
+number of the answer, whether its route may lead to an EVPN gateway and whether
+the address is in a bridge domain. The number is another one when the route or
+its next hops are, also where a route-map keeps the difference from the client.
+
+The bridge domain is said of a connected route alone, its name follows the
+header (``struct zapi_nht_place``). zebra finds it by the SVI that the route
+leaves by, or by the device below a MAC-VLAN, and answers again when that is
+another one. The rest is encoded as follows:
 
 ::
 
