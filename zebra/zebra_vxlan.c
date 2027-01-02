@@ -47,6 +47,7 @@
 #include "zebra/zebra_evpn_mac.h"
 #include "zebra/zebra_evpn_neigh.h"
 #include "zebra/zebra_evpn_neigh_wire.h"
+#include "zebra/zebra_evpn_nh_stay.h"
 #include "zebra/zebra_evpn_mh.h"
 #include "zebra/zebra_services.h"
 #include "zebra/zebra_evpn_own_wire.h"
@@ -68,8 +69,31 @@ DEFINE_MTYPE_STATIC(ZEBRA, L3NEIGH, "EVPN Neighbor");
 DEFINE_MTYPE_STATIC(ZEBRA, ZVXLAN_SG, "zebra VxLAN multicast group");
 DEFINE_MTYPE_STATIC(ZEBRA, EVPN_VTEP, "zebra VxLAN VTEP IP");
 
-/* The neighbors of all single VXLAN devices, by device and address */
+PREDECL_HEAP(svd_waiting);
+
+/* A neighbor on a single VXLAN device, which the tenants' next hops there share */
+struct svd_neigh {
+	struct zebra_neigh neigh;
+	struct svd_nh_stay stay;
+	/* in svd_waiting while nobody uses it, with this time. 0: it is not there */
+	struct svd_waiting_item wait_item;
+	int64_t wait_until;
+};
+
+static int svd_waiting_cmp(const struct svd_neigh *a, const struct svd_neigh *b)
+{
+	return numcmp(a->wait_until, b->wait_until);
+}
+
+DECLARE_HEAP(svd_waiting, struct svd_neigh, wait_item, svd_waiting_cmp);
+
+/* The neighbors of all single VXLAN devices, by device and address: struct svd_neigh */
 struct zebra_neigh_db_head svd_nh_table[1];
+/* Those that nobody uses, the first one to go is first. One timer for all */
+static struct svd_waiting_head svd_waiting = INIT_HEAP(svd_waiting);
+static struct event *svd_timer;
+/* When the routes of an earlier zebra were swept, of svd_nh_now(). 0: not yet */
+static int64_t svd_swept;
 
 /* static function declarations */
 static void zevpn_print_neigh_all_evpn(struct zebra_evpn *zevpn, void *arg);
@@ -84,12 +108,10 @@ static struct zebra_neigh *zl3vni_nh_add(struct zebra_l3vni *zl3vni,
 					 const struct ipaddr *vtep_ip,
 					 const struct ethaddr *rmac);
 static int zl3vni_nh_del(struct zebra_l3vni *zl3vni, struct zebra_neigh *n);
-static struct zebra_neigh *svd_nh_add(struct interface *svd_if, const struct ipaddr *vtep_ip,
-				      const struct ethaddr *rmac);
-static void svd_nh_del(struct zebra_neigh *n);
 static void nh_svd_release(vni_t vni, struct zebra_neigh *n);
 static struct zebra_neigh *_nh_lookup(struct zebra_neigh_db_head *table,
 				      const struct interface *svd_if, const struct ipaddr *ip);
+static uint32_t svd_nh_stays(const struct zebra_neigh *n);
 
 /* l3-vni rmac related APIs */
 static void zl3vni_print_rmac_hash(struct hash_bucket *, void *);
@@ -451,6 +473,7 @@ static void zevpn_print_neigh_all_evpn_detail(struct zebra_evpn *zevpn, void *ar
 static void zl3vni_print_nh(const struct zebra_l3vni *zl3vni, struct zebra_neigh *n,
 			    struct vty *vty, json_object *json)
 {
+	const uint32_t stays = zl3vni ? 0 : svd_nh_stays(n);
 	char buf1[ETHER_ADDR_STRLEN];
 	char buf2[INET6_ADDRSTRLEN];
 	json_object *json_hosts = NULL;
@@ -466,6 +489,8 @@ static void zl3vni_print_nh(const struct zebra_l3vni *zl3vni, struct zebra_neigh
 		if (!zl3vni) {
 			vty_out(vty, "  VXLAN device: %s\n", n->svd_if->name);
 			vty_out(vty, "  Refcount: %u\n", svd_nh_paths(n));
+			if (stays)
+				vty_out(vty, "  Not used, stays for: %us\n", stays);
 		} else {
 			vty_out(vty, "  Refcount: %u\n",
 				nh_prefix_count(zl3vni->vrf_id, n, &paths));
@@ -481,9 +506,11 @@ static void zl3vni_print_nh(const struct zebra_l3vni *zl3vni, struct zebra_neigh
 		json_object_string_add(
 			json, "routerMac",
 			prefix_mac2str(&n->emac, buf2, sizeof(buf2)));
-		if (!zl3vni)
+		if (!zl3vni) {
 			json_object_int_add(json, "refCount", svd_nh_paths(n));
-		else {
+			if (stays)
+				json_object_int_add(json, "unusedStaysForSeconds", stays);
+		} else {
 			json_hosts = json_object_new_array();
 			json_object_int_add(json, "refCount",
 					    nh_prefix_count(zl3vni->vrf_id, n, &paths));
@@ -1364,34 +1391,21 @@ const struct ethaddr *zebra_vxlan_svd_nh_mac(const struct interface *svd_if,
 {
 	const struct zebra_neigh *n = svd_nh_lookup(svd_if, ip);
 
-	return n && n->refcnt && !is_zero_mac(&n->emac) ? &n->emac : NULL;
+	return n && !is_zero_mac(&n->emac) ? &n->emac : NULL;
 }
 
 /*
  * Common code for neigh add.
  */
-static struct zebra_neigh *_nh_add(struct zebra_neigh_db_head *table, struct interface *svd_if,
-				   const struct ipaddr *ip, const struct ethaddr *mac)
+static void _nh_add(struct zebra_neigh_db_head *table, struct zebra_neigh *n,
+		    const struct ipaddr *ip, const struct ethaddr *mac)
 {
-	struct zebra_neigh *n = NULL;
-
-	n = _nh_lookup(table, svd_if, ip);
-	if (!n) {
-		n = XCALLOC(MTYPE_L3NEIGH, sizeof(struct zebra_neigh));
-		n->ip = *ip;
-		n->svd_if = svd_if;
-		zebra_neigh_db_add(table, n);
-	}
-
-	assert(n);
-
+	n->ip = *ip;
 	RB_INIT(host_rb_tree_entry, &n->host_rb);
-
 	memcpy(&n->emac, mac, ETH_ALEN);
 	SET_FLAG(n->flags, ZEBRA_NEIGH_REMOTE);
 	SET_FLAG(n->flags, ZEBRA_NEIGH_REMOTE_NH);
-
-	return n;
+	zebra_neigh_db_add(table, n);
 }
 
 /*
@@ -1401,8 +1415,9 @@ static struct zebra_neigh *zl3vni_nh_add(struct zebra_l3vni *zl3vni,
 					 const struct ipaddr *ip,
 					 const struct ethaddr *mac)
 {
-	struct zebra_neigh *n = _nh_add(zl3vni->nh_table, NULL, ip, mac);
+	struct zebra_neigh *n = XCALLOC(MTYPE_L3NEIGH, sizeof(*n));
 
+	_nh_add(zl3vni->nh_table, n, ip, mac);
 	zl3vni_rmac_nh_join(zl3vni, n);
 	return n;
 }
@@ -1434,30 +1449,148 @@ static int zl3vni_nh_del(struct zebra_l3vni *zl3vni, struct zebra_neigh *n)
 }
 
 /*
- * Add Single VXlan Device neighbor entry.
+ * A new neighbor on the single VXLAN device svd_if: svd_nh_does() says next that it is
+ * used or found.
  */
 static struct zebra_neigh *svd_nh_add(struct interface *svd_if, const struct ipaddr *ip,
 				      const struct ethaddr *mac)
 {
-	return _nh_add(svd_nh_table, svd_if, ip, mac);
+	struct svd_neigh *nh = XCALLOC(MTYPE_L3NEIGH, sizeof(*nh));
+
+	nh->neigh.svd_if = svd_if;
+	_nh_add(svd_nh_table, &nh->neigh, ip, mac);
+	return &nh->neigh;
 }
 
-/*
- * Del Single VXlan Device neighbor entry.
- */
-static void svd_nh_del(struct zebra_neigh *n)
+static uint32_t svd_nh_users(const struct zebra_neigh *n)
 {
-	if (n->refcnt > 0)
+	return container_of(n, struct svd_neigh, neigh)->stay.users;
+}
+
+static int64_t svd_nh_now(void)
+{
+	struct timeval now;
+
+	monotime(&now);
+	return (int64_t)now.tv_sec * 1000000 + now.tv_usec;
+}
+
+/* The seconds that it still stays, 0 while it is used */
+static uint32_t svd_nh_stays(const struct zebra_neigh *n)
+{
+	return svd_nh_left(&container_of(n, struct svd_neigh, neigh)->stay, svd_nh_now());
+}
+
+static void svd_nh_time(struct event *event);
+
+/* The timer is for the first one. When that waits no more it finds nothing and goes on */
+static void svd_nh_wake(void)
+{
+	static int64_t planned;
+	const struct svd_neigh *first = svd_waiting_first(&svd_waiting);
+	int64_t left;
+
+	if (!first || (event_is_scheduled(svd_timer) && planned <= first->wait_until))
 		return;
-
-	zebra_neigh_db_del(svd_nh_table, n);
-	XFREE(MTYPE_L3NEIGH, n);
+	planned = first->wait_until;
+	left = planned - svd_nh_now();
+	event_cancel(&svd_timer);
+	event_add_timer_msec(zrouter.master, svd_nh_time, NULL, left > 0 ? left / 1000 + 1 : 0,
+			     &svd_timer);
 }
 
-static void svd_nh_del_terminate(struct zebra_neigh *n)
+/* What happens to the neighbor n of a single VXLAN device, which can be freed then */
+static void svd_nh_does(struct zebra_neigh *n, enum svd_nh_event_kind kind)
 {
-	n->refcnt = 0;
-	XFREE(MTYPE_L3NEIGH, n);
+	struct svd_neigh *nh = container_of(n, struct svd_neigh, neigh);
+	const struct interface *svd_if = n->svd_if;
+	const struct ipaddr ip = n->ip;
+	const struct svd_nh_event ev = {
+		.kind = kind,
+		.now = svd_nh_now(),
+		.swept = svd_swept,
+		.keep = zrouter.nhg_keep,
+		/* a zebra that ends waits for nothing */
+		.device_up = if_is_operative(svd_if) && !zebra_router_in_shutdown(),
+	};
+	enum svd_nh_do todo;
+
+	todo = svd_nh_step(&nh->stay, &ev);
+	if (todo == SVD_NH_DO_NOTHING)
+		return;
+	if (nh->wait_until)
+		svd_waiting_del(&svd_waiting, nh);
+	nh->wait_until = nh->stay.until;
+	if (todo == SVD_NH_DO_WAIT) {
+		svd_waiting_add(&svd_waiting, nh);
+		svd_nh_wake();
+	}
+	if (todo != SVD_NH_DO_END)
+		return;
+	zebra_neigh_db_del(svd_nh_table, n);
+	XFREE(MTYPE_L3NEIGH, nh);
+	/* one that has ended took its rows along, there is nothing to kick */
+	zneigh_kick_on(svd_if, &ip);
+}
+
+static void svd_nh_time(struct event *event)
+{
+	const int64_t now = svd_nh_now();
+	struct svd_neigh *nh;
+
+	while ((nh = svd_waiting_first(&svd_waiting)) && nh->wait_until <= now)
+		svd_nh_does(&nh->neigh, SVD_NH_EV_CLOCK);
+	svd_nh_wake();
+}
+
+/* To each one, on svd_if or on any device (NULL) */
+static void svd_nh_all_do(const struct interface *svd_if, enum svd_nh_event_kind kind)
+{
+	struct zebra_neigh *n;
+
+	frr_each_safe (zebra_neigh_db, svd_nh_table, n)
+		if (!svd_if || n->svd_if == svd_if)
+			svd_nh_does(n, kind);
+}
+
+void zebra_vxlan_svd_nh_device_ends(const struct interface *svd_if)
+{
+	svd_nh_all_do(svd_if, SVD_NH_EV_DEVICE_ENDS);
+}
+
+void zebra_vxlan_svd_nh_swept(void)
+{
+	svd_swept = svd_nh_now();
+	svd_nh_all_do(NULL, SVD_NH_EV_SWEPT);
+}
+
+void zebra_vxlan_svd_nh_config_read(void)
+{
+	svd_nh_all_do(NULL, SVD_NH_EV_CONFIG_READ);
+}
+
+void zebra_vxlan_svd_nh_found(struct interface *svd_if, const struct ipaddr *ip,
+			      const struct ethaddr *mac)
+{
+	if (IS_ZEBRA_VXLAN_IF_SVD((struct zebra_if *)svd_if->info) && if_is_operative(svd_if) &&
+	    !zebra_router_in_shutdown() && !svd_nh_lookup(svd_if, ip))
+		svd_nh_does(svd_nh_add(svd_if, ip, mac), SVD_NH_EV_FOUND);
+}
+
+static void svd_nh_terminate(void)
+{
+	struct svd_neigh *nh;
+	struct zebra_neigh *n;
+
+	event_cancel(&svd_timer);
+	while ((nh = svd_waiting_pop(&svd_waiting)))
+		nh->wait_until = 0;
+	svd_waiting_fini(&svd_waiting);
+	while ((n = zebra_neigh_db_pop(svd_nh_table))) {
+		nh = container_of(n, struct svd_neigh, neigh);
+		XFREE(MTYPE_L3NEIGH, nh);
+	}
+	zebra_neigh_db_fini(svd_nh_table);
 }
 
 /* Add remote vtep as a neigh entry */
@@ -1514,7 +1647,7 @@ static int zl3vni_remote_nh_add(struct zebra_l3vni *zl3vni, const struct ipaddr 
 		}
 
 		frrtrace(5, frr_zebra, remote_nh_add_rmac_change, zl3vni->vni, &nh->emac, rmac,
-			 vtep_ip, nh->refcnt);
+			 vtep_ip, 0);
 
 		zl3vni_rmac_nh_part(zl3vni, nh);
 		memcpy(&nh->emac, rmac, ETH_ALEN);
@@ -1552,6 +1685,7 @@ static void nh_svd_hold(struct interface *svd_if, vrf_id_t tenant, vni_t vni, st
 {
 	const struct ipaddr *vtep_ip = &n->ip;
 	struct zebra_neigh *nh;
+	uint32_t users;
 	bool changed = false;
 
 	/* Create the SVD next hop entry, or update its mac, if necessary. */
@@ -1559,24 +1693,27 @@ static void nh_svd_hold(struct interface *svd_if, vrf_id_t tenant, vni_t vni, st
 	if (!nh) {
 		nh = svd_nh_add(svd_if, vtep_ip, &n->emac);
 	} else if (memcmp(&nh->emac, rmac, ETH_ALEN) != 0 && !is_zero_mac(rmac)) {
+		users = svd_nh_users(nh);
 		/*
 		 * The same VTEP-IP is advertising a different RMAC for a
 		 * different L3VNI/VRF.  The neighbor table of a single VXLAN
 		 * device can only hold a single RMAC per VTEP-IP.
 		 * Warn so the operator knows to use a single shared system
-		 * MAC per VTEP.
+		 * MAC per VTEP. One that nobody uses is in nobody's way.
 		 */
-		flog_warn(EC_ZEBRA_EVPN_RMAC_CONFLICT,
-			  "SVD VRF %s L3VNI %u: VTEP %pIA advertised conflicting RMAC (old %pEA, new %pEA) for prefix %pFX; per-VTEP neighbor table can only store one RMAC, cross-VRF routed traffic may be blackholed. Use a single shared system MAC per VTEP.",
-			  vrf_id_to_name(tenant), vni, vtep_ip, &nh->emac, rmac, host_prefix);
+		if (users)
+			flog_warn(EC_ZEBRA_EVPN_RMAC_CONFLICT,
+				  "SVD VRF %s L3VNI %u: VTEP %pIA advertised conflicting RMAC (old %pEA, new %pEA) for prefix %pFX; per-VTEP neighbor table can only store one RMAC, cross-VRF routed traffic may be blackholed. Use a single shared system MAC per VTEP.",
+				  vrf_id_to_name(tenant), vni, vtep_ip, &nh->emac, rmac,
+				  host_prefix);
 
 		if (IS_ZEBRA_DEBUG_VXLAN)
 			zlog_debug("SVD RMAC change(%pEA --> %pEA) for nexthop %pIA, (%s:%u)%pFX refcnt %u",
 				   &nh->emac, rmac, vtep_ip, vrf_id_to_name(tenant), tenant,
-				   host_prefix, nh->refcnt);
+				   host_prefix, users);
 
 		frrtrace(5, frr_zebra, remote_nh_add_rmac_change, vni, &nh->emac, rmac, vtep_ip,
-			 nh->refcnt);
+			 users);
 
 		memcpy(&nh->emac, rmac, ETH_ALEN);
 		changed = true;
@@ -1584,12 +1721,14 @@ static void nh_svd_hold(struct interface *svd_if, vrf_id_t tenant, vni_t vni, st
 
 	if (!n->svd_nh) {
 		n->svd_nh = nh;
-		nh->refcnt++;
+		svd_nh_does(nh, SVD_NH_EV_USED);
+		users = svd_nh_users(nh);
 		if (IS_ZEBRA_DEBUG_VXLAN)
-			zlog_debug("SVD NH ADD refcnt (%u) for nexthop %pIA", nh->refcnt, vtep_ip);
+			zlog_debug("SVD NH ADD refcnt (%u) for nexthop %pIA", users, vtep_ip);
 
-		/* the kernel can have dropped the row, also of one that a route still goes by */
-		changed = true;
+		/* it is new, or the kernel can have dropped the row since the last user went */
+		if (users == 1)
+			changed = true;
 	}
 
 	/* its row in the kernel follows */
@@ -1608,8 +1747,8 @@ static void zl3vni_nh_svd_hold(struct zebra_l3vni *zl3vni, struct zebra_neigh *n
 
 /*
  * Release the reference that the next hop n of a tenant holds to the SVD
- * neighbor of its address; the last reference deletes it, and its row in the
- * kernel goes.
+ * neighbor of its address. Behind the last one it stays for a time
+ * (zebra_evpn_nh_stay.h), then it goes and its row in the kernel with it.
  */
 static void nh_svd_release(vni_t vni, struct zebra_neigh *n)
 {
@@ -1619,35 +1758,9 @@ static void nh_svd_release(vni_t vni, struct zebra_neigh *n)
 		return;
 	n->svd_nh = NULL;
 	if (IS_ZEBRA_DEBUG_VXLAN)
-		zlog_debug("L3VNI %u SVD NH Del refcnt (%u) for nexthop %pIA", vni, nh->refcnt - 1,
-			   &n->ip);
-	zebra_vxlan_svd_nh_release(nh);
-}
-
-struct zebra_neigh *zebra_vxlan_svd_nh_hold(struct interface *svd_if, const struct ipaddr *ip,
-					    const struct ethaddr *mac)
-{
-	struct zebra_neigh *nh = svd_nh_lookup(svd_if, ip);
-
-	if (!nh && is_zero_mac(mac))
-		return NULL;
-	if (!nh)
-		nh = svd_nh_add(svd_if, ip, mac);
-	if (!nh->refcnt++)
-		zneigh_kick_on(svd_if, ip);
-	return nh;
-}
-
-void zebra_vxlan_svd_nh_release(struct zebra_neigh *nh)
-{
-	const struct interface *svd_if = nh->svd_if;
-	const struct ipaddr ip = nh->ip;
-
-	if (--nh->refcnt)
-		return;
-	svd_nh_del(nh);
-	/* one that has ended took its rows along, there is nothing to kick */
-	zneigh_kick_on(svd_if, &ip);
+		zlog_debug("L3VNI %u SVD NH Del refcnt (%u) for nexthop %pIA", vni,
+			   svd_nh_users(nh) - 1, &n->ip);
+	svd_nh_does(nh, SVD_NH_EV_LEFT);
 }
 
 /*
@@ -2058,9 +2171,10 @@ static void consumer_route_add(struct zebra_neigh_db_head *hops, struct interfac
 {
 	struct zebra_neigh *n = _nh_lookup(hops, NULL, vtep_ip);
 
-	if (!n)
-		n = _nh_add(hops, NULL, vtep_ip, rmac);
-	else if (!is_zero_mac(rmac) && session >= zl3vni_nh_session(n))
+	if (!n) {
+		n = XCALLOC(MTYPE_L3NEIGH, sizeof(*n));
+		_nh_add(hops, n, vtep_ip, rmac);
+	} else if (!is_zero_mac(rmac) && session >= zl3vni_nh_session(n))
 		n->emac = *rmac;
 	rb_find_or_add_host(&n->host_rb, holder, session);
 	if (svd_if)
@@ -5284,13 +5398,8 @@ void zebra_vxlan_init(void)
 
 void zebra_vxlan_terminate(void)
 {
-	struct zebra_neigh *n;
-
 	zevpn_consumers_terminate();
-	while ((n = zebra_neigh_db_pop(svd_nh_table)))
-		svd_nh_del_terminate(n);
-
-	zebra_neigh_db_fini(svd_nh_table);
+	svd_nh_terminate();
 	zevpn_own_terminate();
 	zevpn_book_fini(&zevpn_full);
 	zevpn_adapter_terminate();

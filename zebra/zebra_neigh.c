@@ -546,6 +546,8 @@ static void zebra_neigh_ipaddr_update(struct zebra_dplane_ctx *ctx)
 			else
 				zebra_neigh_add(ifp, &ip, &mac, ndm_state);
 
+			if (IS_ZEBRA_IF_VXLAN(ifp) && row->whose == ZNEIGH_REMOTE)
+				zebra_vxlan_svd_nh_found(ifp, &ip, &mac);
 			if (link_if)
 				zneigh_row_heard(ifp, &ip, row);
 			return;

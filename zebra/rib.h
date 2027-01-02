@@ -312,7 +312,6 @@ typedef struct rib_dest_t_ {
 	uint32_t kernel_nhe_id; /* the group of the route that it took last */
 	uint64_t kernel_seq;	/* the request for that */
 	bool kernel_source;	/* that may lead to a gateway, said its owner */
-	bool kernel_nhe_held;	/* with a reference on the group */
 	struct nhg_prefixes_item kernel_nhe_item; /* on the list of that group */
 } rib_dest_t;
 
@@ -514,7 +513,10 @@ extern void rib_update(enum rib_update_event event, int type);
  */
 extern void rib_look_for_lost(const struct interface *ifp, enum rib_update_event event);
 
-/* For the tests: how much was looked at. on: a walk over all routes says what each look misses. */
+/*
+ * For the tests: how much was looked at. on: a walk over all routes says what each look
+ * misses, and a look at the same prefixes which route it leaves out of the kernel.
+ */
 struct rib_lost_check {
 	bool on;
 	uint64_t looks, nodes, missed;

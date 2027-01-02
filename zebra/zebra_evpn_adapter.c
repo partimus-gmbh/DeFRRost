@@ -717,7 +717,10 @@ static void touched(const struct zevpn_if_facts *before, const struct zevpn_if_f
 void zevpn_touched(ifindex_t ifindex)
 {
 	const struct zevpn_if_facts now = zevpn_if_facts_of(ifindex);
+	const struct interface *ifp = if_lookup_by_index_per_ns(zebra_ns_get(), ifindex);
 
+	if (ifp && ifp->info && IS_ZEBRA_IF_VXLAN(ifp) && !if_is_operative(ifp))
+		zebra_vxlan_svd_nh_device_ends(ifp);
 	touched(&now, &now);
 }
 
@@ -790,6 +793,9 @@ void zevpn_interface_ends(const struct interface *ifp, bool freed)
 			zevpn_l2_let_go(b->inst.l2, ifp);
 		zevpn_due(b);
 	}
+	/* those that the tenants have just left too */
+	if (IS_ZEBRA_IF_VXLAN(ifp))
+		zebra_vxlan_svd_nh_device_ends(ifp);
 }
 
 /* ---- the facts of the remote MAC writes ---- */

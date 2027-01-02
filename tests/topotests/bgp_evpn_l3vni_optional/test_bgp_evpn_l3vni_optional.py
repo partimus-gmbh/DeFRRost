@@ -30,8 +30,11 @@ Every VTEP has one single VXLAN device, vxlan48 with 10.10.10.<n>.
 
 import json
 import os
+import re
 import signal
+import subprocess
 import sys
+import time
 
 import pytest
 
@@ -544,9 +547,9 @@ def test_consumer_two_vxlan_devices(r3):
     _expect_sent(r3, "meta", 1)
 
 
-def test_consumer_neighbor(tgen, r3):
-    "Only meta uses r1: r1's VTEP address has r1's router MAC, and loses it with meta."
-    assert _neighbor(r3, 1) == [], "r3 has a neighbor of r1 before"
+def test_consumer_neighbor(tgen, r3, short_keep):
+    """Only meta uses r1: r1's VTEP address has r1's router MAC, and loses it a while
+    after meta's last route."""
     edits_ok(r3, _entry("meta", IMPORT_BOTH))
     _expect_sent(r3, "meta", 1)
     _expect(
@@ -609,6 +612,41 @@ def test_consumer_packets_arrive(tgen, r3):
 # Two single VXLAN devices, an endpoint for each. Which one is meta's is a commit.
 
 
+NHG = "/frr-router:router/nexthop-group"
+# the keep-time where none is configured
+KEEP = 180
+# the neighbor stays for the keep-time and this many seconds behind its last user
+BEHIND = 10
+
+
+def _nhg_settings(router, **settings):
+    named = {name.replace("_", "-"): value for name, value in settings.items()}
+    edits_ok(router, [("merge", NHG, {"frr-router:nexthop-group": named})])
+
+
+def _nhg_defaults(router, *names):
+    edits_ok(router, [("remove", "%s/%s" % (NHG, name), None) for name in names])
+
+
+def _is_up(router, device):
+    output = router.vtysh_cmd("show interface %s json" % device, isjson=True)
+    return output[device]["administrativeStatus"] == "up"
+
+
+@pytest.fixture(name="short_keep")
+def fixture_short_keep(r3):
+    """Next hop groups that nobody uses stay for 3 s. A user of a neighbor that left before
+    that has the time it left with, and that ends with the device."""
+    _nhg_settings(r3, keep_time=3)
+    r3.cmd_raises("ip link set dev vxlan48 down")
+    _expect(lambda: _is_up(r3, "vxlan48"), False, "zebra has vxlan48 down")
+    r3.cmd_raises("ip link set dev vxlan48 up")
+    _expect(lambda: _is_up(r3, "vxlan48"), True, "zebra has vxlan48 up")
+    _expect_sent(r3, "green", 2)
+    yield 3
+    _nhg_defaults(r3, "keep-time")
+
+
 def _meta_on(router, endpoint):
     named = {"frr-services:domain": [{"name": "dc", "endpoint": endpoint}]}
     edits_ok(router, [("merge", META, named)])
@@ -660,8 +698,9 @@ def _moved(r3):
     )
 
 
-def test_consumer_moves_to_another_device(tgen, r3, two_devices):
-    "The route goes over vxlan49 then, r1's address has its neighbor there alone."
+def test_consumer_moves_to_another_device(tgen, r3, short_keep, two_devices):
+    """The route goes over vxlan49 then, r1's address has its neighbor there, and in a
+    while there alone."""
     mac = _router_mac(tgen.gears["r1"])
     _expect(lambda: _neighbor(r3, 1), [mac], "r3's neighbor of r1")
     _meta_on(r3, "other")
@@ -712,6 +751,269 @@ def test_consumer_moves_and_the_kernel_refuses(tgen, r3, two_devices):
     finally:
         _run(r3, TAKES)
     _meta_on(r3, "vtep")
+    _expect_sent(r3, "meta", 1)
+    _expect_arrives(tgen, "meta", 1)
+
+
+# How long the neighbor of an endpoint stays. The kernel can have a route by it that zebra
+# has let go: that ends with its next hop object, if zebra made one for it.
+
+OBJECTS = {
+    "objects": ({}, True),
+    "objects of daemons alone": ({"protocol_only": True}, False),
+    "no objects": ({"kernel_install": False}, False),
+}
+
+
+def _groups_to_r1(router):
+    "The numbers of zebra's next hop groups that go to r1's VTEP address."
+    output = router.vtysh_cmd("show nexthop-group rib json", isjson=True)
+    return [
+        number
+        for groups in (output or {}).values()
+        for number, group in groups.items()
+        for nh in group.get("nexthops", [])
+        if nh.get("ip", "").endswith("10.10.10.1")
+    ]
+
+
+@pytest.fixture(name="route_ends", params=OBJECTS.values(), ids=OBJECTS.keys())
+def fixture_route_ends(r3, short_keep, request):
+    "Whether a route that zebra lost ends with its next hop object."
+    settings, ends = request.param
+    before = _groups_to_r1(r3)
+    if settings:
+        _nhg_settings(r3, **settings)
+    yield ends
+    if settings:
+        # a group from before a change of kernel-install stays in the form it has
+        try:
+            edits_ok(r3, [("remove", vrf_xpath("meta", "/" + L3VPN), None)])
+            _expect(
+                lambda: [n for n in _groups_to_r1(r3) if n not in before],
+                [],
+                "new groups to r1's VTEP address",
+            )
+        finally:
+            _nhg_defaults(r3, *[name.replace("_", "-") for name in settings])
+
+
+def _meta_leaves(router, n):
+    "meta takes the routes of the other remote VTEP alone, n is none of its any more."
+    edits_ok(router, _entry("meta", {"route-target": {"import": rts(3003 - n)}}))
+
+
+def _follow_the_end(router, prefix, keep, route_ends, since):
+    """The neighbor of r1 is there as long as the kernel's route is, and goes when its
+    time is over, not earlier. A route that does not end is left without it: the limit.
+    """
+    route = None
+
+    def look():
+        nonlocal route
+        # in this order: a route that goes in between is no fault
+        route = _kernel_device(router, "meta", prefix)
+        return _neighbor(router, 1)
+
+    topotest.expect_within(look, [], keep + BEHIND + 15, "the neighbor goes")
+    passed = time.monotonic() - since
+    logger.info("the neighbor went after %.1f s, the route is %s", passed, route)
+    assert passed >= keep + BEHIND - 1, "the neighbor went early"
+    if route_ends:
+        assert not route, "the neighbor went before the route"
+    else:
+        assert route, "the route ended by itself"
+
+
+def test_neighbor_of_a_route_that_zebra_lost(tgen, r3, short_keep, route_ends):
+    """The kernel does not let the last route go: it has another routing protocol's
+    number by now, so zebra's delete finds nothing. Its packets arrive until it ends."""
+    prefix = PREFIXES[1][0]
+    show = "ip route show vrf meta " + prefix
+    edits_ok(r3, _entry("meta", IMPORT_BOTH))
+    _expect_sent(r3, "meta", 1)
+    _expect_arrives(tgen, "meta", 1)
+    route = r3.cmd_raises(show).strip()
+    number = re.search(r"nhid (\d+)", route)
+    assert bool(number) == route_ends, route
+    if number:
+        metric = re.search(r"metric (\d+)", route).group(1)
+        route = "%s nhid %s proto bgp metric %s" % (prefix, number.group(1), metric)
+    r3.cmd_raises("ip route replace vrf meta " + route.replace("bgp", "ospf"))
+    since = time.monotonic()
+    try:
+        _meta_leaves(r3, 1)
+        _expect(lambda: _zebra_route(r3, "meta", prefix), None, "zebra's route")
+        assert _kernel_device(r3, "meta", prefix) == ["vxlan48"], "it was deleted"
+        assert _arrived(tgen, "meta", 1)["ipv4"] == PINGS, "pings by the route"
+        _follow_the_end(r3, prefix, short_keep, route_ends, since)
+    finally:
+        r3.cmd("ip route del vrf meta %s proto ospf" % prefix)
+
+
+def test_neighbor_behind_a_refused_move(tgen, r3, short_keep, route_ends, two_devices):
+    "The kernel refuses the route over another device and keeps the old one."
+    prefix = PREFIXES[1][0]
+    _run(r3, REFUSES)
+    try:
+        since = time.monotonic()
+        _meta_on(r3, "other")
+        _moved(r3)
+        assert _kernel_device(r3, "meta", prefix) == ["vxlan48"], "no refusal"
+        assert _arrived(tgen, "meta", 1)["ipv4"] == PINGS, "pings behind the refusal"
+        _follow_the_end(r3, prefix, short_keep, route_ends, since)
+    finally:
+        _run(r3, TAKES)
+    _meta_on(r3, "vtep")
+    _expect_sent(r3, "meta", 1)
+    _expect_arrives(tgen, "meta", 1)
+
+
+def _stays_for(router, device="vxlan48"):
+    "The seconds that zebra still keeps r1's neighbor on the device, which nobody uses."
+    output = router.vtysh_cmd("show evpn next-hops svd ip 10.10.10.1 json", isjson=True)
+    return (output or {}).get(device, {}).get("unusedStaysForSeconds", 0)
+
+
+def test_neighbor_that_nobody_uses_is_shown(r3, short_keep):
+    "How long it stays is said as long as nobody uses it."
+    edits_ok(r3, _entry("meta", IMPORT_BOTH))
+    _expect_sent(r3, "meta", 1)
+    assert _stays_for(r3) == 0
+    _meta_leaves(r3, 1)
+    _expect(lambda: _zebra_route(r3, "meta", PREFIXES[1][0]), None, "zebra's route")
+    assert 0 < _stays_for(r3) <= short_keep + BEHIND
+    edits_ok(r3, _entry("meta", IMPORT_BOTH))
+    _expect_sent(r3, "meta", 1)
+    assert _stays_for(r3) == 0
+
+
+def test_neighbor_of_an_endpoint_that_comes_back(tgen, r3, short_keep):
+    "Within the time: it is one neighbor all along, the kernel hears nothing of it."
+    mac = _router_mac(tgen.gears["r1"])
+    prefix = PREFIXES[1][0]
+    edits_ok(r3, _entry("meta", IMPORT_BOTH))
+    _expect_sent(r3, "meta", 1)
+    _expect(lambda: _neighbor(r3, 1), [mac], "r3's neighbor of r1")
+    monitor = r3.popen("ip monitor neigh dev vxlan48", stdout=subprocess.PIPE)
+    try:
+        _meta_leaves(r3, 1)
+        _expect(lambda: _zebra_route(r3, "meta", prefix), None, "zebra's route")
+        edits_ok(r3, _entry("meta", IMPORT_BOTH))
+        _expect_sent(r3, "meta", 1)
+        _never(lambda: _neighbor(r3, 1), [], "the neighbor is gone", count=20)
+    finally:
+        monitor.terminate()
+        heard = monitor.communicate()[0]
+    heard = heard.decode() if isinstance(heard, bytes) else heard
+    assert "10.10.10.1 " not in heard, heard
+    _expect_arrives(tgen, "meta", 1)
+
+
+def test_neighbor_of_a_device_that_goes(tgen, r3, short_keep, two_devices):
+    "It goes with its device at once, and zebra keeps nothing of it."
+    _meta_on(r3, "other")
+    _moved(r3)
+    _meta_on(r3, "vtep")
+    _expect_sent(r3, "meta", 1)
+    assert _stays_for(r3, "vxlan49") > 0
+    r3.cmd_raises("ip link set dev vxlan49 down")
+    topotest.expect_within(
+        lambda: "vxlan49"
+        in r3.vtysh_cmd("show evpn next-hops svd ip 10.10.10.1 json", isjson=True),
+        False,
+        5,
+        "zebra has none on vxlan49",
+    )
+    assert _neighbor(r3, 1, "vxlan49") == []
+    _expect_arrives(tgen, "meta", 1)
+
+
+def test_neighbor_of_an_earlier_zebra(tgen, r3):
+    """The endpoint left within the time before a crash of zebra. The next one takes its
+    neighbor for one whose time begins with its own start."""
+    edits_ok(r3, _entry("meta", IMPORT_BOTH))
+    _expect_sent(r3, "meta", 1)
+    _meta_leaves(r3, 1)
+    _expect(lambda: _zebra_route(r3, "meta", PREFIXES[1][0]), None, "zebra's route")
+    assert _neighbor(r3, 1), "the neighbor went early"
+    kill_router_daemons(tgen, "r3", ["zebra"])
+    since = time.monotonic()
+    start_router_daemons(tgen, "r3", ["zebra"])
+    _expect(lambda: _neighbor(r3, 1), [], "the neighbor", count=KEEP + BEHIND + 30)
+    assert time.monotonic() - since >= KEEP + BEHIND, "the neighbor went early"
+    edits_ok(r3, _entry("meta", IMPORT_BOTH))
+    _expect_sent(r3, "meta", 1)
+    _expect_arrives(tgen, "meta", 1)
+
+
+@pytest.mark.parametrize("grace, keep", [(0, KEEP + 20), (40, 3)], ids=["start", "GR"])
+def test_neighbor_of_an_earlier_zebra_alone(tgen, r3, grace, keep):
+    """No bgpd is there to ask for anything. Zebra has the neighbor from one before it. In
+    the time that a graceful restart gives the routes of that one forward by it, however
+    long that is and whoever ends before: a zebra that was stopped and leaves its routes
+    (-r), and one that crashed.
+    The neighbor's own time begins when these routes are swept, without a graceful
+    restart at the start. The host is up longer than any neighbor stays, so a time from
+    its boot on would be over."""
+    _expect(lambda: time.monotonic() > KEEP + BEHIND, True, "the host is up", 200)
+    router = r3.net
+    before = router.daemons_options.get("zebra", "")
+    options = "-K%d -r" % grace if grace else ""
+    _nhg_settings(r3, keep_time=keep)
+    try:
+        edits_ok(r3, _entry("meta", IMPORT_BOTH))
+        _expect_sent(r3, "meta", 1)
+        _expect_arrives(tgen, "meta", 1)
+        kill_router_daemons(tgen, "r3", ["bgpd", "zebra"])
+        router.daemons_options["zebra"] = " ".join((before, options)).strip()
+        for end in (stop_router_daemons, kill_router_daemons) if grace else ():
+            start_router_daemons(tgen, "r3", ["zebra"])
+            end(tgen, "r3", ["zebra"])
+        since = time.monotonic()
+        start_router_daemons(tgen, "r3", ["zebra"])
+        while time.monotonic() - since < grace - 5:
+            assert _neighbor(r3, 1), "the neighbor went in the grace"
+            assert _arrived(tgen, "meta", 1) == {"ipv4": PINGS, "ipv6": PINGS}
+        stays = grace + keep + BEHIND
+        topotest.expect_within(
+            lambda: _neighbor(r3, 1),
+            [],
+            stays + 20 - (time.monotonic() - since),
+            "the neighbor goes",
+        )
+        assert time.monotonic() - since >= stays, "the neighbor went early"
+    finally:
+        router.daemons_options["zebra"] = before
+        start_router_daemons(tgen, "r3", ["bgpd"])
+        _nhg_defaults(r3, "keep-time")
+    edits_ok(r3, _entry("meta", IMPORT_BOTH))
+    _expect_sent(r3, "meta", 1)
+    _expect_arrives(tgen, "meta", 1)
+
+
+def test_neighbor_of_an_earlier_zebra_unconfigured(tgen, r3, short_keep):
+    """Zebra starts gracefully and has no configuration yet, so its first read of the
+    kernel is the only one. The neighbor has the time of the default behind the sweep. A
+    configuration with a shorter one does not end it: the next hop objects that the sweep
+    left have the time that was then."""
+    _expect(lambda: time.monotonic() > KEEP + BEHIND, True, "the host is up", 200)
+    router = r3.net
+    before = router.daemons_options.get("zebra", "")
+    away = ["bgpd", "mgmtd"]
+    edits_ok(r3, _entry("meta", IMPORT_BOTH))
+    _expect_sent(r3, "meta", 1)
+    kill_router_daemons(tgen, "r3", ["zebra"] + away)
+    try:
+        router.daemons_options["zebra"] = (before + " -K5").strip()
+        start_router_daemons(tgen, "r3", ["zebra"])
+        early = "the neighbor went early"
+        _never(lambda: _neighbor(r3, 1), [], early, count=5 + short_keep + BEHIND + 5)
+        start_router_daemons(tgen, "r3", [away.pop()])
+        _never(lambda: _neighbor(r3, 1), [], early, count=10)
+    finally:
+        router.daemons_options["zebra"] = before
+        start_router_daemons(tgen, "r3", away)
     _expect_sent(r3, "meta", 1)
     _expect_arrives(tgen, "meta", 1)
 

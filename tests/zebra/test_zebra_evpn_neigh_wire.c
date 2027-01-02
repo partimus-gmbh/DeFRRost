@@ -965,6 +965,7 @@ static void time_is_over(void)
 /* Two L2 instances and a tenant, each in a VLAN of its own. The bridge filters */
 static void world(void)
 {
+	zrouter.nhg_keep = ZEBRA_DEFAULT_NHG_KEEP_TIMER;
 	vx2 = vxlan_new("vx2", 200);
 	vx3 = vxlan_new("vx3", 301);
 	svi10 = svi_new("svi10", 10);
@@ -1920,9 +1921,13 @@ static struct interface *tenant_on_a_single_one(void)
  */
 static void next_hop_of_a_single_device_is_kept(void)
 {
-	tenant_on_a_single_one();
+	const struct interface *single = tenant_on_a_single_one();
+
 	kernel_keeps = EBUSY;
 	next_hop(3, &mac_c, false);
+	settle();
+	/* as behind its time */
+	zebra_vxlan_svd_nh_device_ends(single);
 	settle();
 	rows("the kernel refuses to delete the row", "svi30 3 remote c, vxs 3 remote c");
 	kernel_keeps = 0;
@@ -1936,6 +1941,9 @@ static void next_hop_of_a_single_device_is_refused(void)
 	struct ipaddr addr = host(3);
 
 	next_hop(3, &mac_c, false);
+	settle();
+	rows("the route is gone, the time of the row is not over", "vxs 3 remote c");
+	zebra_vxlan_svd_nh_device_ends(single);
 	settle();
 	rows("the route is gone", "");
 	kernel_refuses = ENOBUFS;
@@ -1968,6 +1976,11 @@ static void other_rows_of_a_single_device(void)
 	kernel_has(single, 5, ZNEIGH_HOSTS, &mac_b, NUD_REACHABLE);
 	settle();
 	time_is_over();
+	settle();
+	rows("an earlier zebra's row is inherited",
+	     "svi30 3 remote c, vxs 3 remote c, vxs 4 remote a, vxs 5 host b");
+	/* as behind its time */
+	zebra_vxlan_svd_nh_device_ends(single);
 	settle();
 	rows("rows of a single VXLAN device for no next hop",
 	     "svi30 3 remote c, vxs 3 remote c, vxs 5 host b");
