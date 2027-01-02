@@ -19,6 +19,10 @@ bgpd, zebra and the kernel:
 - ead-evi-receive with es-host-routes-use-nexthop-group off: the host
   route goes through r2 whether r2 is an active VTEP or not, the MAC
   only when it is.
+- the MAC/IP routes RED receives stripped (rt2-irb-model receive), with
+  es-host-routes-use-nexthop-group on and off: no host route of h2, h2's
+  MAC stays behind the segment, also after r2 left the segment and came
+  back, which activates the segment in RED again.
 - a summary-only aggregate in RED whose one contributor is h2's host
   route, with RED exporting to the VPN: r1's VPN table has the aggregate
   and not the host route after es-host-routes-use-nexthop-group and a MED
@@ -801,6 +805,78 @@ def test_ead_evi_receive_without_nexthop_group(tgen):
     multihoming_unset(r1)
     r2_ead_evi_send(r2, True)
     expect(r2_is_vtep(tgen, True, True, not reject), "the EAD per EVI route back")
+
+
+def red_receive(r1, value):
+    "rt2-irb-model receive of RED in dc, None removes it."
+    if value is None:
+        edit_ok(
+            r1,
+            "remove",
+            "/frr-vrf:vrf[name='RED']/frr-services:l3vpn/domain[name='dc']"
+            "/evpn/rt2-irb-model/receive",
+        )
+        return
+    evpn = {"rt2-irb-model": {"receive": value}}
+    red = {
+        "name": "RED",
+        "frr-services:l3vpn": {"domain": [{"name": "dc", "evpn": evpn}]},
+    }
+    edit_ok(r1, "merge", "/frr-vrf:vrf[name='RED']", {"frr-vrf:vrf": [red]})
+
+
+def host_stripped(tgen, active):
+    """A check: r1 has no host route of h2 in RED, in bgpd, zebra and the
+    kernel, while bgpd has h2's MAC/IP route and zebra h2's MAC behind the
+    segment. r2 is an active VTEP of the segment at zebra, or not (active)."""
+    r1 = tgen.gears["r1"]
+    mac = h2_mac(tgen)
+
+    def check():
+        path = bgp_host_path(r1)
+        if path:
+            return "bgpd has h2 in RED: %s" % path
+        route = zebra_host_route(r1)
+        if route is not None:
+            return "zebra's route of h2: %s" % route
+        kernel = kernel_host_route(r1)
+        if kernel is not None:
+            return "the kernel's route of h2: %s" % kernel
+        esis = evpn_bgp_macip_esis(r1, mac)
+        if not esis or ESI not in esis:
+            return "bgpd has h2's MAC/IP route with the ESIs %s" % esis
+        vteps = [v.get("vtep") for v in zebra_es(r1).get("vteps", [])]
+        if (LO["r2"] in vteps) != active:
+            return "zebra's segment has the VTEPs %s" % vteps
+        entry = r1.vtysh_cmd("show evpn mac vni 100 mac %s json" % mac, isjson=True)
+        info = next((v for k, v in entry.items() if k.lower() == mac.lower()), {})
+        if info.get("type") != "remote" or info.get("remoteEs") != ESI:
+            return "zebra's MAC of h2: %s" % entry
+        return None
+
+    return check
+
+
+@pytest.mark.parametrize("use", (True, False), ids=("group", "own-nexthop"))
+def test_strip_symmetric(tgen, use):
+    """RED strips the MAC/IP routes it receives, with
+    es-host-routes-use-nexthop-group on (group) and off (own-nexthop): the
+    host route of h2 goes, h2 stays behind the segment. r2 leaves the
+    segment (no EAD per EVI route) and returns: no host route comes with
+    it. Unset, the host route is back as before."""
+    r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
+    start_from(
+        tgen, {} if use else {"es-host-routes-use-nexthop-group": "disable"}, True
+    )
+    expect(host_route_through_group(tgen, use), "at the start", count=90)
+    red_receive(r1, "strip-symmetric")
+    expect(host_stripped(tgen, True), "strip-symmetric")
+    r2_ead_evi_send(r2, False)
+    expect(host_stripped(tgen, False), "strip-symmetric, r2 left the segment")
+    r2_ead_evi_send(r2, True)
+    expect(host_stripped(tgen, True), "strip-symmetric, r2 back in the segment")
+    red_receive(r1, None)
+    expect(host_route_through_group(tgen, use), "receive unset", count=90)
 
 
 def red_routes(r1):

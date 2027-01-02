@@ -719,6 +719,61 @@ instance ends. A commit that removes only the ``bgp`` while the ``l3vni`` of
 ``vrf default`` stays is refused: the L3VNI keeps the instance, which then
 has no ``autonomous-system``.
 
+.. _evpn-rt2-irb-model:
+
+Symmetric and asymmetric IRB
+----------------------------
+
+Between two bridge domains of a tenant, a node that routes to a remote host
+sends the packet either in the L3VNI of the tenant (symmetric IRB) or in the
+VNI of the host's bridge domain (asymmetric IRB), RFC 9135 section 4. The
+container ``rt2-irb-model`` holds the two sides of the choice:
+
+- ``send``: whether the MAC/IP routes (route type 2) this node originates
+  carry the L3 attributes, which are the L3VNI as Label2, the route targets
+  of the tenant's IP-VRF and the Router's MAC extended community.
+  ``prefer-symmetric`` (the default) sends them while the tenant has an
+  L3VNI, ``asymmetric-only`` never does. It decides how peers reach the
+  hosts of this node.
+- ``receive``: how the tenant uses the MAC/IP routes of its peers.
+  ``accept-symmetric`` (the default) imports a route with a route target of
+  the IP-VRF as a host route, over the L3VNI. ``strip-symmetric`` uses the
+  route as if it had no L3 attributes, as a PE that supports asymmetric IRB
+  only (RFC 9135 section 5.2): the IP-VRF imports no MAC/IP route, and the
+  hosts are reached through their bridge domain. It decides how this node
+  reaches the hosts of its peers.
+
+Each leaf is set for the node (``services/evpn``), a domain
+(``services/domain/evpn``), a tenant (``vrf/l3vpn/evpn``) or a tenant in one
+domain (``vrf/l3vpn/domain/evpn``), and the most specific level that sets it
+decides, for each leaf by itself. The two sides are independent, and both IRB
+models work side by side in one network. A change of ``receive`` moves the
+routes that are present, without a session reset. ``show bgp l2vpn evpn vni
+<L3VNI>`` shows the value a tenant has, in JSON as ``rt2Receive``.
+
+``strip-symmetric`` changes nothing but the import into the tenant. The
+bridge domains use the MAC/IP routes as before, IP prefix routes (route type
+5) are imported as before, and the received route itself stays as it is: a
+route reflector that strips for itself passes it on with its Label2, route
+targets and Router's MAC.
+
+Before setting ``strip-symmetric``, mind the following:
+
+* Every subnet whose hosts must stay reachable needs its bridge domain with
+  an SVI on this node, or an IP prefix route that covers it. Without either
+  there is no route left to those hosts. No commit checks this: which subnets
+  the peers have is not in the configuration.
+* It covers every MAC/IP route the IP-VRF would import, also those of another
+  tenant whose route target it imports.
+* The two directions of a flow take different ways while the peer reaches
+  this node's hosts through the tenant: this node sends in the VNI of the
+  bridge domain, the peer answers in the L3VNI. With strict reverse path filtering (``rp_filter`` 1)
+  on the SVI of the L3VNI the kernel drops these answers, since its route
+  back to the host is the SVI of the bridge domain. Set ``rp_filter`` 0 or 2
+  there, and note that the kernel uses the higher of the value of the device
+  and that of ``all``. The same holds, with ``accept-symmetric``, for the
+  hosts of a peer that sends with ``asymmetric-only``.
+
 .. _evpn-static-rt5:
 
 Static EVPN IP prefix routes

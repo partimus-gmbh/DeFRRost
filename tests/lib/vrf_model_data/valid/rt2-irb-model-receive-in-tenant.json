@@ -1,0 +1,15 @@
+{
+  "frr-vrf:vrf": [
+    {
+      "name": "red",
+      "type": "tenant",
+      "frr-services:l3vpn": {
+        "evpn": {
+          "rt2-irb-model": {
+            "receive": "strip-symmetric"
+          }
+        }
+      }
+    }
+  ]
+}

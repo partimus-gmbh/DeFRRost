@@ -1030,9 +1030,9 @@ def test_deprecated_aliases_and_add_if_no_manual():
 
     With the model the alias and its warning do not exist: the setting is
     the leaf auto-route-target always, and bgpd runs with it as
-    "auto-route-target import add-always". if-no-manual is the mode bgpd
-    has where the leaf is unset as well, so bgpd's state shows no line for
-    it.
+    "auto-route-target import add-always". An explicit if-no-manual has the
+    effect of the unset leaf and is kept as written: bgpd's state has its
+    line, and none where the leaf is unset.
     """
     tgen = get_topogen()
     if tgen.routers_have_failure():
@@ -1053,20 +1053,25 @@ def test_deprecated_aliases_and_add_if_no_manual():
     ), "r2: deprecated 'route-target import auto' unexpectedly written back verbatim"
 
     # classic: auto-route-target export add-if-no-manual, which classic
-    # writes back. bgpd holds if-no-manual as its default mode: the auto
-    # export RT stays and bgpd's state has no export line for it.
+    # writes back. The auto export RT stays.
     rts("r2", "l3").commit(export_auto="if-no-manual")
     test_func = partial(_check_vni_rt_list, r2, 101, "exportRts", ["65002:101"])
     _expect(test_func, "r2: export if-no-manual changed the auto export RT")
     state = _state_text(r2)
     assert (
-        "auto-route-target export" not in state
-    ), "r2: an auto-route-target export line in bgpd's state for the default mode"
+        "auto-route-target export add-if-no-manual" in state
+    ), "r2: the explicit export if-no-manual not in bgpd's state"
 
     # Cleanup: back to the implicit default in both directions.
     # classic: no auto-route-target import add-always,
     # no auto-route-target export add-if-no-manual
     rts("r2", "l3").commit(import_auto=None, export_auto=None)
+    test_func = partial(_check_vni_rt_list, r2, 101, "exportRts", ["65002:101"])
+    _expect(test_func, "r2: the unset export mode changed the auto export RT")
+    state = _state_text(r2)
+    assert (
+        "auto-route-target export" not in state
+    ), "r2: an auto-route-target export line in bgpd's state with the leaf unset"
 
 
 def test_l3vni_rtlist():

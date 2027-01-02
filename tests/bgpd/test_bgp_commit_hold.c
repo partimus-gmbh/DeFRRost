@@ -237,6 +237,15 @@ void __wrap_bgp_evpn_vrf_install_routes(struct bgp *bgp_vrf)
 	log_line("install vrf %s", name_of(bgp_vrf));
 }
 
+void __wrap_bgp_evpn_vrf_rt2_receive_apply(struct bgp *bgp_vrf)
+{
+	if (bgp_evpn_held()) {
+		__real_bgp_evpn_vrf_rt2_receive_apply(bgp_vrf);
+		return;
+	}
+	log_line("receive vrf %s", name_of(bgp_vrf));
+}
+
 void __wrap_bgp_evpn_handle_router_id_update(struct bgp *bgp, int withdraw)
 {
 	if (bgp_evpn_held() && !withdraw) {
@@ -415,6 +424,37 @@ static void once_case(void)
 	log_due("after the release", LINES("session hold", "leak hold", "advertise vrf RED",
 					   "update vni 100", "leak release", "session release"));
 	case_end("an object recorded twice acts once");
+}
+
+/* The receive setting of an IP-VRF beside the full install, in either order, and alone. */
+static void receive_case(void)
+{
+	case_start();
+	bgp_commit_hold_take();
+	bgp_evpn_vrf_install_routes(&red);
+	bgp_evpn_vrf_rt2_receive_apply(&red);
+	bgp_evpn_vrf_rt2_receive_apply(&red);
+	log_due("held", LINES("session hold", "leak hold"));
+	bgp_commit_hold_release();
+	log_due("after the release", LINES("session hold", "leak hold", "receive vrf RED",
+					   "install vrf RED", "leak release", "session release"));
+
+	case_start();
+	bgp_commit_hold_take();
+	bgp_evpn_vrf_rt2_receive_apply(&red);
+	bgp_evpn_vrf_install_routes(&red);
+	bgp_commit_hold_release();
+	log_due("recorded in the other order",
+		LINES("session hold", "leak hold", "receive vrf RED", "install vrf RED",
+		      "leak release", "session release"));
+
+	case_start();
+	bgp_commit_hold_take();
+	bgp_evpn_vrf_rt2_receive_apply(&red);
+	bgp_commit_hold_release();
+	log_due("alone", LINES("session hold", "leak hold", "receive vrf RED", "leak release",
+			       "session release"));
+	case_end("a change of the receive setting acts once, with and without the full install");
 }
 
 static void unheld_case(void)
@@ -853,6 +893,7 @@ int main(void)
 
 	phases_case();
 	once_case();
+	receive_case();
 	unheld_case();
 	withdrawal_case();
 	advertisement_case();

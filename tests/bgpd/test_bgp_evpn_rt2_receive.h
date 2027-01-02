@@ -1,0 +1,26 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+/*
+ * Copyright (c) 2026 Robin Christ for partimus GmbH
+ */
+
+/*
+ * The stand-ins of test_bgp_evpn_rt2_receive.c, linked with --wrap: every
+ * next hop is reachable while the program says so, and one MAC is a local
+ * one while it says so.
+ */
+
+#ifndef _FRR_TEST_BGP_EVPN_RT2_RECEIVE_H
+#define _FRR_TEST_BGP_EVPN_RT2_RECEIVE_H
+
+#include "prefix.h"
+
+#include "bgpd/bgpd.h"
+#include "bgpd/bgp_route.h"
+
+extern int __wrap_bgp_find_or_add_nexthop(struct bgp *bgp_route, struct bgp *bgp_nexthop, afi_t a,
+					  safi_t safi, struct bgp_path_info *p, struct peer *peer,
+					  int connected, const struct prefix *orig_prefix,
+					  struct bgp_path_info *source_bpi);
+extern bool __wrap_bgp_mac_exist(const struct ethaddr *mac);
+
+#endif /* _FRR_TEST_BGP_EVPN_RT2_RECEIVE_H */

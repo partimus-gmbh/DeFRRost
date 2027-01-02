@@ -72,6 +72,7 @@ sys.path.append(os.path.join(CWD, "../"))
 from lib import topotest
 from lib.common_config import kill_router_daemons, start_router_daemons
 from lib.mgmt_edit import config_loads_ok, edit_ok
+from lib.route_watch import RouteWatch
 from lib.topogen import Topogen, get_topogen
 from lib.topolog import logger
 
@@ -346,6 +347,16 @@ def _check_gateway_route_invalid(router, afi, prefix):
     return None
 
 
+def _no_host_route(router, afi, host_prefix):
+    "None when ``router`` has no route to host_prefix in vrf-blue."
+    # With the FPM, zebra keeps the route node for a while after its
+    # last route is gone, and shows it with an empty list.
+    output = router.vtysh_cmd(
+        "show {} route vrf {} {} json".format(afi, VRF, host_prefix), isjson=True
+    )
+    return output.get(host_prefix) or None
+
+
 def _check_type5_received(router, prefix, gateway):
     """
     Check that ``router`` imported the type-5 route into vrf-blue with
@@ -539,6 +550,54 @@ def test_gateway_ip_symmetric_irb_host_fpm():
         test_func = partial(_check_fpm_route, r3, prefix, nexthop)
         _, result = topotest.run_and_expect(test_func, None, count=30, wait=1)
         assert result is None, "r3: {}".format(result)
+
+
+def test_gateway_ip_strip_symmetric():
+    """
+    With the MAC/IP routes it receives stripped (rt2-irb-model receive
+    strip-symmetric) r3 has no host route to h2, and the type-5 routes
+    resolve over the L2VNI SVI, r2 sending what it sent before. With
+    accept-symmetric they resolve over the L3VNI SVI again. A type-5 route
+    is in the kernel all the time: its change replaces it.
+    """
+    tgen = get_topogen()
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+
+    r3 = tgen.gears["r3"]
+    watch = RouteWatch(r3)
+    for receive, svi in (
+        ("strip-symmetric", L2VNI_SVI),
+        ("accept-symmetric", L3VNI_SVI),
+    ):
+        _tenant_commit(
+            r3,
+            {
+                "domain": [
+                    {"name": "dc", "evpn": {"rt2-irb-model": {"receive": receive}}}
+                ]
+            },
+        )
+        for afi, prefix, gateway, _ in ROUTES:
+            if receive == "strip-symmetric":
+                host_prefix = "{}/{}".format(gateway, 32 if afi == "ip" else 128)
+                test_func = partial(_no_host_route, r3, afi, host_prefix)
+                _, result = topotest.run_and_expect(test_func, None, count=30, wait=1)
+                assert result is None, "r3 still has a host route to {}: {}".format(
+                    gateway, result
+                )
+            test_func = partial(_check_gateway_route, r3, afi, prefix, gateway, svi)
+            _, result = topotest.run_and_expect(test_func, None, count=30, wait=1)
+            assert result is None, "r3 with {}: {}".format(receive, result)
+            result = _check_host_macip(r3, gateway, local=False)
+            assert result is None, "r3 with {}: {}".format(receive, result)
+
+    for _, prefix, _, _ in ROUTES:
+        changes = watch.changes(prefix.split("/")[0])
+        logger.info("r3's kernel on %s: %s", prefix, changes)
+        gone = [line for line in changes if line.startswith("Deleted")]
+        assert changes and not gone, "r3: {} went away: {}".format(prefix, changes)
+    watch.stop()
 
 
 def test_gateway_ip_resolve_enabled_late():
@@ -796,17 +855,9 @@ def test_gateway_ip_l2vni_svi_remote_host():
     _, result = topotest.run_and_expect(_relearned, None, count=30, wait=1)
     assert result is None, "r3 did not learn h2 again: {}".format(result)
 
-    def _no_host_route(afi, host_prefix):
-        # With the FPM, zebra keeps the route node for a while after its
-        # last route is gone, and shows it with an empty list.
-        output = r3.vtysh_cmd(
-            "show {} route vrf {} {} json".format(afi, VRF, host_prefix), isjson=True
-        )
-        return output.get(host_prefix) or None
-
     for afi, prefix, gateway, _ in ROUTES:
         host_prefix = "{}/{}".format(gateway, 32 if afi == "ip" else 128)
-        test_func = partial(_no_host_route, afi, host_prefix)
+        test_func = partial(_no_host_route, r3, afi, host_prefix)
         _, result = topotest.run_and_expect(test_func, None, count=30, wait=1)
         assert result is None, "r3 still has a host route to {}: {}".format(
             gateway, result

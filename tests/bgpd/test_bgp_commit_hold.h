@@ -22,6 +22,7 @@
  * only the line is written: update_routes_for_vni,
  * update_advertise_vrf_routes, bgp_evpn_install_routes,
  * bgp_evpn_vni_advertise_global, bgp_evpn_vrf_install_routes,
+ * bgp_evpn_vrf_rt2_receive_apply,
  * bgp_evpn_handle_router_id_update, bgp_evpn_advertise_type5_route,
  * bgp_evpn_flood_control_change.
  *
@@ -61,6 +62,8 @@ extern void __wrap_bgp_evpn_flood_control_change(struct bgp *bgp);
 extern void __real_bgp_evpn_flood_control_change(struct bgp *bgp);
 extern void __wrap_bgp_evpn_vrf_install_routes(struct bgp *bgp_vrf);
 extern void __real_bgp_evpn_vrf_install_routes(struct bgp *bgp_vrf);
+extern void __wrap_bgp_evpn_vrf_rt2_receive_apply(struct bgp *bgp_vrf);
+extern void __real_bgp_evpn_vrf_rt2_receive_apply(struct bgp *bgp_vrf);
 extern void __wrap_bgp_evpn_handle_router_id_update(struct bgp *bgp, int withdraw);
 extern void __real_bgp_evpn_handle_router_id_update(struct bgp *bgp, int withdraw);
 extern struct evpn_bd *__wrap_evpn_bd_lookup(struct bgp *bgp, vni_t vni);

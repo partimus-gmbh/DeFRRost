@@ -148,6 +148,7 @@ static void refused(const char *name, const char *json, const char *want)
 	",\"rd\":{\"as2\":{\"administrator\":" admin ",\"assigned-number\":" number "}}"
 #define RD_AS4(admin, number)                                                                     \
 	",\"rd\":{\"as4\":{\"administrator\":" admin ",\"assigned-number\":" number "}}"
+#define RT2_STRIP "\"rt2-irb-model\":{\"receive\":\"strip-symmetric\"}"
 #define RD_IPV4(admin, number)                                                                    \
 	",\"rd\":{\"ipv4\":{\"administrator\":\"" admin "\",\"assigned-number\":" number "}}"
 #define RD_INDEX(index) ",\"rd\":{\"auto-index\":" index "}"
@@ -229,6 +230,14 @@ static void base_instance_cases(void)
 		X_SVC "/evpn/rt2-irb-model/send: " BGP_MODEL_EVPN_NO_BASE);
 	accepted("base instance: the default of the node's rt2-irb-model send needs nothing",
 		 TREE(SVC("") VRFS(UL)));
+	refused("base instance: the node's rt2-irb-model receive",
+		TREE(SVC(",\"evpn\":{\"rt2-irb-model\":{\"receive\":\"strip-symmetric\"}}")
+			     VRFS(UL)),
+		X_SVC "/evpn/rt2-irb-model/receive: " BGP_MODEL_EVPN_NO_BASE);
+	refused("base instance: a domain's rt2-irb-model receive", TREE(SVC_DOM(RT2_STRIP)),
+		X_DOM "/evpn/rt2-irb-model/receive: " BGP_MODEL_EVPN_NO_BASE);
+	accepted("base instance: rt2-irb-model receive of the domain with vrf default's AS",
+		 TREE(SVC_DOM_BASE(RT2_STRIP)));
 	accepted("base instance: a domain and a bridge domain's VNI, owned by zebra too",
 		 TREE(SVC(VPLS(BD("bd100", "100", ""))) T1()));
 	accepted("base instance: flooding of the domain and of a bridge domain, owned by zebra too",
@@ -283,6 +292,20 @@ static void l3vni_cases(void)
 		 TREE(SVC() BT1L(BASE(""),
 				 "\"evpn\":{\"rt2-irb-model\":{\"send\":\"asymmetric-only\"}}" IPVRF(
 					 "\"l3vni\":4001"))));
+	refused("l3vni: the tenant's rt2-irb-model receive without an l3vni",
+		TREE(SVC() BT1L(BASE(""),
+				"\"evpn\":{\"rt2-irb-model\":{\"receive\":\"strip-symmetric\"}}")),
+		X_T1 "/evpn/rt2-irb-model/receive: " BGP_MODEL_EVPN_RT2_NO_L3VNI);
+	accepted("l3vni: the tenant's rt2-irb-model receive with an l3vni",
+		 TREE(SVC() BT1L(BASE(""),
+				 "\"evpn\":{\"rt2-irb-model\":{\"receive\":\"strip-symmetric\"}}" IPVRF(
+					 "\"l3vni\":4001"))));
+	refused("l3vni: an IP-VRF's rt2-irb-model receive without the l3vni",
+		TREE(SVC() BT1L(BASE(""),
+				IPVRF_("\"rt2-irb-model\":{\"receive\":\"accept-symmetric\"}"))),
+		X_IPVRF "/evpn/rt2-irb-model/receive: " BGP_MODEL_EVPN_NO_L3VNI);
+	accepted("l3vni: an IP-VRF's rt2-irb-model receive with the l3vni",
+		 TREE(SVC() BT1L(BASE(""), IPVRF_("\"l3vni\":4001," RT2_STRIP))));
 	refused("l3vni: subnet routes of a bridge domain without an IP-VRF",
 		TREE(SVC(VPLS(BD("bd100", "100", ",\"advertise-subnet-prefix-route\":\"enable\"")))
 			     BT1(BASE(""))),

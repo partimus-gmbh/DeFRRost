@@ -1566,9 +1566,10 @@ static enum bgp_evpn_autort_cfgd mevpn_autort(const struct lyd_node *entry, enum
 	case ZSVC_AUTORT_NEVER:
 		return BGP_EVPN_AUTORT_ADD_NEVER;
 	case ZSVC_AUTORT_IF_NO_MANUAL:
+		return BGP_EVPN_AUTORT_ADD_IF_NO_MANUAL;
+	case ZSVC_AUTORT_UNSET:
 		break;
 	}
-	/* unset and if-no-manual are the default mode */
 	return BGP_EVPN_AUTORT_NOT_CFGD;
 }
 
@@ -1775,15 +1776,19 @@ static void mevpn_vrf_family_apply(struct bgp *bgp_vrf, afi_t afi, const struct 
 static void mevpn_ipvrf_settings_apply(struct bgp *bgp_vrf, struct mevpn_ipvrf *ip,
 				       const struct lyd_node *tenant, const struct lyd_node *entry)
 {
-	bool asymmetric = false;
+	bool asymmetric = false, strip = false;
 
 	mevpn_vrf_rd_pip_apply(bgp_vrf, ip, entry);
 	/* the format of the IP-VRF's auto route targets is the instance's */
 	mevpn_vrf_rts_apply(bgp_vrf, entry);
 
-	if (tenant && entry)
-		asymmetric = zsvc_resolve_rt2_send(tenant, yang_dnode_get_string(entry, "name")) ==
-			     ZSVC_RT2_ASYMMETRIC_ONLY;
+	if (tenant && entry) {
+		const char *domain = yang_dnode_get_string(entry, "name");
+
+		asymmetric = zsvc_resolve_rt2_send(tenant, domain) == ZSVC_RT2_ASYMMETRIC_ONLY;
+		strip = zsvc_resolve_rt2_receive(tenant, domain) == ZSVC_RT2_STRIP_SYMMETRIC;
+	}
+	bgp_evpn_vrf_rt2_strip_symmetric_set(bgp_vrf, strip);
 	if (ip)
 		ip->asymmetric = asymmetric;
 	mevpn_vrf_rt2_apply(bgp_vrf, asymmetric);

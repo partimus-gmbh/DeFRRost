@@ -426,6 +426,9 @@ static void display_l3vni(struct vty *vty, struct bgp *bgp_vrf, json_object *jso
 	const char *vni_filter = CHECK_FLAG(bgp_vrf->vrf_flags, BGP_VRF_L3VNI_PREFIX_ROUTES_ONLY)
 					 ? "prefix-routes-only"
 					 : "none";
+	const char *rt2_receive = bgp_vrf->evpn_info && bgp_vrf->evpn_info->rt2_strip_symmetric
+					  ? "strip-symmetric"
+					  : "accept-symmetric";
 
 	bgp_evpn = bgp_get_evpn();
 
@@ -438,6 +441,7 @@ static void display_l3vni(struct vty *vty, struct bgp *bgp_vrf, json_object *jso
 		if (soo_str)
 			json_object_string_add(json, "siteOfOrigin", soo_str);
 		json_object_string_add(json, "vniFilter", vni_filter);
+		json_object_string_add(json, "rt2Receive", rt2_receive);
 	} else {
 		vty_out(vty, "VNI: %d", bgp_vrf->l3vni);
 		if (is_l3vni_live(bgp_vrf))
@@ -475,6 +479,7 @@ static void display_l3vni(struct vty *vty, struct bgp *bgp_vrf, json_object *jso
 		json_object_object_add(json, "l2Vnis", json_l2vnis);
 	} else {
 		vty_out(vty, "  L3VNI Usage Filter: %s\n", vni_filter);
+		vty_out(vty, "  Received MAC/IP routes: %s\n", rt2_receive);
 		vty_out(vty, "  L2-VNI List:\n");
 		vty_out(vty, "    ");
 		for (ALL_LIST_ELEMENTS_RO(bgp_vrf->l2vnis, node, vpn))
