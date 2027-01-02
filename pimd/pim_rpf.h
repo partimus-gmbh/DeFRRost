@@ -32,6 +32,7 @@ struct pim_nexthop {
 	pim_addr mrib_nexthop_addr;      /* MRIB.next_hop(S) */
 	uint32_t mrib_metric_preference; /* MRIB.pref(S) */
 	uint32_t mrib_route_metric;      /* MRIB.metric(S) */
+	uint8_t mrib_prefix_len;	 /* how long the prefix of that route is */
 	struct pim_neighbor *nbr;
 };
 

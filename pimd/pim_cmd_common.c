@@ -1298,7 +1298,7 @@ void pim_show_state(struct pim_instance *pim, struct vty *vty,
 											  : ' ',
 					 CHECK_FLAG(oif->flags, PIM_OIF_FLAG_PROTO_STAR) ? '*'
 											 : ' ',
-					 channel_oif_no_forward(oif) ? 'M' : ' ');
+					 channel_oif_no_forward(c_oil, oif) ? 'M' : ' ');
 
 				if (first_oif) {
 					first_oif = 0;
@@ -1484,7 +1484,7 @@ void pim_show_upstream(struct pim_instance *pim, struct vty *vty,
 		pim_time_timer_to_hhmmss(msdp_reg_timer, sizeof(msdp_reg_timer),
 					 up->t_msdp_reg_timer);
 
-		pim_upstream_state2brief_str(up->join_state, state_str,
+		pim_upstream_state2brief_str(pim_upstream_shown_state(up), state_str,
 					     sizeof(state_str));
 		if (up->reg_state != PIM_REG_NOINFO) {
 			char tmp_str[PIM_REG_STATE_STR_LEN];
@@ -1545,9 +1545,8 @@ void pim_show_upstream(struct pim_instance *pim, struct vty *vty,
 			json_object_string_add(json_row, "source", src_str);
 			json_object_string_add(json_row, "group", grp_str);
 			json_object_string_add(json_row, "state", state_str);
-			json_object_string_add(
-				json_row, "joinState",
-				pim_upstream_state2str(up->join_state));
+			json_object_string_add(json_row, "joinState",
+					       pim_upstream_state2str(pim_upstream_shown_state(up)));
 			json_object_string_add(
 				json_row, "regState",
 				pim_reg_state2str(up->reg_state, state_str,
@@ -2661,15 +2660,13 @@ void pim_show_interfaces_single(struct pim_instance *pim, struct vty *vty,
 			json_object_int_add(
 				json_row, "propagationDelay",
 				pim_ifp->pim_propagation_delay_msec);
-			json_object_int_add(
-				json_row, "propagationDelayHighest",
-				pim_ifp->pim_neighbors_highest_propagation_delay_msec);
+			json_object_int_add(json_row, "propagationDelayHighest",
+					    pim_neighbors_highest_propagation_delay_msec(pim_ifp));
 			json_object_int_add(
 				json_row, "overrideInterval",
 				pim_ifp->pim_override_interval_msec);
-			json_object_int_add(
-				json_row, "overrideIntervalHighest",
-				pim_ifp->pim_neighbors_highest_override_interval_msec);
+			json_object_int_add(json_row, "overrideIntervalHighest",
+					    pim_neighbors_highest_override_interval_msec(pim_ifp));
 			if (pim_ifp->bsm_enable)
 				json_object_boolean_true_add(json_row,
 							     "bsmEnabled");
@@ -2810,7 +2807,7 @@ void pim_show_interfaces_single(struct pim_instance *pim, struct vty *vty,
 				pim_if_effective_propagation_delay_msec(ifp));
 			vty_out(vty, "Effective Override Interval  : %d msec\n",
 				pim_if_effective_override_interval_msec(ifp));
-			vty_out(vty, "Join Prune Override Interval : %d msec\n",
+			vty_out(vty, "Join Prune Override Interval : %u msec\n",
 				pim_if_jp_override_interval_msec(ifp));
 			vty_out(vty, "\n");
 			vty_out(vty, "\n");
@@ -2820,11 +2817,11 @@ void pim_show_interfaces_single(struct pim_instance *pim, struct vty *vty,
 			vty_out(vty, "Propagation Delay           : %d msec\n",
 				pim_ifp->pim_propagation_delay_msec);
 			vty_out(vty, "Propagation Delay (Highest) : %d msec\n",
-				pim_ifp->pim_neighbors_highest_propagation_delay_msec);
+				pim_neighbors_highest_propagation_delay_msec(pim_ifp));
 			vty_out(vty, "Override Interval           : %d msec\n",
 				pim_ifp->pim_override_interval_msec);
 			vty_out(vty, "Override Interval (Highest) : %d msec\n",
-				pim_ifp->pim_neighbors_highest_override_interval_msec);
+				pim_neighbors_highest_override_interval_msec(pim_ifp));
 			vty_out(vty, "\n");
 			vty_out(vty, "\n");
 
@@ -4044,7 +4041,7 @@ void show_mroute(struct pim_instance *pim, struct vty *vty, pim_sgaddr *sg, bool
 				strlcat(state_str, "F", sizeof(state_str));
 			if (c_oil->up->sptbit == PIM_UPSTREAM_SPTBIT_TRUE)
 				strlcat(state_str, "T", sizeof(state_str));
-			if (PIM_UPSTREAM_DM_TEST_INTERFACE(c_oil->up->flags))
+			if (c_oil->up->dense)
 				strlcat(state_str, "D", sizeof(state_str));
 		}
 		if (pim_channel_oil_empty(c_oil))
@@ -4100,7 +4097,7 @@ void show_mroute(struct pim_instance *pim, struct vty *vty, pim_sgaddr *sg, bool
 			char origin[16];
 
 			/* do not display muted OIFs */
-			if (channel_oif_no_forward(oif))
+			if (channel_oif_no_forward(c_oil, oif))
 				continue;
 
 			if (c_oil->iif.index == oif->index &&

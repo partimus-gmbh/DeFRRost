@@ -1181,7 +1181,7 @@ static bool igmp_oil_lists_interface(struct interface *ifp, struct channel_oil *
 		return false;
 
 	oif = channel_oil_oif_find(c_oil, pim_ifp->mroute_vif_index);
-	if (!oif || channel_oif_no_forward(oif))
+	if (!oif || channel_oif_no_forward(c_oil, oif))
 		return false;
 
 	if (c_oil->iif.index == oif->index && !pim_mroute_allow_iif_in_oil(c_oil, oif->index))

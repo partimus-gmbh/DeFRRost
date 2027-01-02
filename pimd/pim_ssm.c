@@ -16,6 +16,7 @@
 #include "pimd.h"
 #include "pim_instance.h"
 #include "pim_ssm.h"
+#include "pim_dm.h"
 #include "pim_igmp.h"
 #include "pim_ifchannel.h"
 #include "pim_iface.h"
@@ -43,7 +44,7 @@ void pim_ssm_range_reevaluate(struct pim_instance *pim)
 	 * will
 	 * disappear in time for SSM groups.
 	 */
-	pim_upstream_dense_reevaluate(pim);
+	pim_dm_flows_reevaluate(pim);
 	pim_upstream_register_reevaluate(pim);
 #if PIM_IPV == 4
 	igmp_source_forward_reevaluate_all(pim);

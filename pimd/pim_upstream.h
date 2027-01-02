@@ -20,6 +20,7 @@
 #include "pimd/pim_str.h"
 
 struct interface;
+struct pim_dm_flow;
 struct pim_ifchannel;
 struct pim_instance;
 
@@ -72,17 +73,10 @@ struct pim_instance;
  * This flag is only relevant for (S,G) entries.
  */
 #define PIM_UPSTREAM_FLAG_MASK_USE_RPT                 (1 << 20)
-/* Bit 21 is retired, do not reuse */
-
-#define PIM_UPSTREAM_DM_FLAG_MASK_INTERFACE            (1 << 22)
-
-#define PIM_UPSTREAM_DM_FLAG_MASK_PRUNE                (1 << 23)
-
+/* Bits 21, 22 and 23 are retired, do not reuse */
 
 #define PIM_UPSTREAM_FLAG_ALL 0xFFFFFFFF
 
-#define PIM_UPSTREAM_DM_TEST_PRUNE(flags) ((flags) & PIM_UPSTREAM_DM_FLAG_MASK_PRUNE)
-#define PIM_UPSTREAM_DM_TEST_INTERFACE(flags) ((flags) & PIM_UPSTREAM_DM_FLAG_MASK_INTERFACE)
 #define PIM_UPSTREAM_FLAG_TEST_DR_JOIN_DESIRED(flags) ((flags) & PIM_UPSTREAM_FLAG_MASK_DR_JOIN_DESIRED)
 #define PIM_UPSTREAM_FLAG_TEST_DR_JOIN_DESIRED_UPDATED(flags) ((flags) & PIM_UPSTREAM_FLAG_MASK_DR_JOIN_DESIRED_UPDATED)
 #define PIM_UPSTREAM_FLAG_TEST_FHR(flags) ((flags) & PIM_UPSTREAM_FLAG_MASK_FHR)
@@ -104,8 +98,6 @@ struct pim_instance;
 #define PIM_UPSTREAM_FLAG_TEST_USE_RPT(flags) ((flags) & PIM_UPSTREAM_FLAG_MASK_USE_RPT)
 #define PIM_UPSTREAM_FLAG_TEST_CAN_BE_LHR(flags) ((flags) & (PIM_UPSTREAM_FLAG_MASK_SRC_IGMP | PIM_UPSTREAM_FLAG_MASK_SRC_VXLAN_TERM))
 
-#define PIM_UPSTREAM_DM_SET_PRUNE(flags) ((flags) |= PIM_UPSTREAM_DM_FLAG_MASK_PRUNE)
-#define PIM_UPSTREAM_DM_SET_INTERFACE(flags) ((flags) |= PIM_UPSTREAM_DM_FLAG_MASK_INTERFACE)
 #define PIM_UPSTREAM_FLAG_SET_DR_JOIN_DESIRED(flags) ((flags) |= PIM_UPSTREAM_FLAG_MASK_DR_JOIN_DESIRED)
 #define PIM_UPSTREAM_FLAG_SET_DR_JOIN_DESIRED_UPDATED(flags) ((flags) |= PIM_UPSTREAM_FLAG_MASK_DR_JOIN_DESIRED_UPDATED)
 #define PIM_UPSTREAM_FLAG_SET_FHR(flags) ((flags) |= PIM_UPSTREAM_FLAG_MASK_FHR)
@@ -124,8 +116,6 @@ struct pim_instance;
 #define PIM_UPSTREAM_FLAG_SET_SRC_VXLAN_TERM(flags) ((flags) |= PIM_UPSTREAM_FLAG_MASK_SRC_VXLAN_TERM)
 #define PIM_UPSTREAM_FLAG_SET_USE_RPT(flags) ((flags) |= PIM_UPSTREAM_FLAG_MASK_USE_RPT)
 
-#define PIM_UPSTREAM_DM_UNSET_PRUNE(flags) ((flags) &= ~PIM_UPSTREAM_DM_FLAG_MASK_PRUNE)
-#define PIM_UPSTREAM_DM_UNSET_INTERFACE(flags) ((flags) &= ~PIM_UPSTREAM_DM_FLAG_MASK_INTERFACE)
 
 #define PIM_UPSTREAM_FLAG_UNSET_DR_JOIN_DESIRED(flags) ((flags) &= ~PIM_UPSTREAM_FLAG_MASK_DR_JOIN_DESIRED)
 #define PIM_UPSTREAM_FLAG_UNSET_DR_JOIN_DESIRED_UPDATED(flags) ((flags) &= ~PIM_UPSTREAM_FLAG_MASK_DR_JOIN_DESIRED_UPDATED)
@@ -218,10 +208,15 @@ struct pim_upstream {
 	struct pim_rpf rpf;
 
 	struct event *t_join_timer;
-	struct event *t_prune_timer;
-	struct event *t_staterefresh_timer;
-	struct event *t_graft_timer;
 	struct event *t_prune_limit_timer;
+
+	/*
+	 * What dense mode knows of the flow. One that has it is dense, and
+	 * join_state is NOTJOINED then: its joins and the register are those of
+	 * sparse mode. The timer is for the next deadline of the record.
+	 */
+	struct pim_dm_flow *dense;
+	struct event *t_dense;
 
 	/*
 	 * RST(S,G)
@@ -312,6 +307,8 @@ void pim_upstream_switch(struct pim_instance *pim, struct pim_upstream *up,
 			 enum pim_upstream_state new_state);
 
 const char *pim_upstream_state2str(enum pim_upstream_state join_state);
+/* A dense flow has no join. It is shown as joined while it has an output. */
+enum pim_upstream_state pim_upstream_shown_state(const struct pim_upstream *up);
 #define PIM_REG_STATE_STR_LEN 12
 const char *pim_reg_state2str(enum pim_reg_state state, char *state_str,
 			      size_t state_str_len);
@@ -330,9 +327,6 @@ void pim_upstream_init(struct pim_instance *pim);
 void pim_upstream_terminate(struct pim_instance *pim);
 
 void join_timer_start(struct pim_upstream *up);
-void staterefresh_timer_start(struct pim_upstream *up);
-void graft_timer_start(struct pim_upstream *up);
-void prune_timer_start(struct pim_upstream *up);
 void prune_limit_timer_start(struct pim_upstream *up);
 bool should_limit_prune(struct pim_upstream *up);
 int pim_upstream_compare(const struct pim_upstream *up1,
@@ -341,7 +335,11 @@ DECLARE_RBTREE_UNIQ(rb_pim_upstream, struct pim_upstream, upstream_rb,
 		    pim_upstream_compare);
 
 void pim_upstream_register_reevaluate(struct pim_instance *pim);
-void pim_upstream_dense_reevaluate(struct pim_instance *pim);
+
+/* Between sparse and dense mode, for pim_dm.c alone. False: the flow is deleted. */
+void pim_upstream_becomes_dense(struct pim_upstream *up);
+bool pim_upstream_becomes_sparse(struct pim_upstream *up);
+struct pim_upstream *pim_upstream_stream_release(struct pim_upstream *up);
 
 /*
  * Which groups switch over to the shortest path tree can be other ones now. The
@@ -360,7 +358,5 @@ void pim_upstream_update_use_rpt(struct pim_upstream *up,
 		bool update_mroute);
 void pim_upstream_reeval_use_rpt(struct pim_instance *pim);
 int pim_upstream_could_register(struct pim_upstream *up);
-bool pim_sg_is_reevaluate_oil_req(struct pim_instance *pim,
-				  struct pim_upstream *up);
-bool pim_upstream_up_connected(struct pim_upstream *up);
+bool pim_sg_is_reevaluate_oil_req(struct pim_instance *pim, struct pim_upstream *up);
 #endif /* PIM_UPSTREAM_H */

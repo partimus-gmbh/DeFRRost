@@ -288,11 +288,8 @@ int pim_mroute_msg_nocache(int fd, struct interface *ifp, const kernmsg *msg)
 	struct pim_upstream *up = NULL;
 	pim_sgaddr sg;
 	bool desync = false;
-	bool update_oil = false;
 	bool dodense = false;
 	int flags = PIM_UPSTREAM_FLAG_MASK_SRC_STREAM;
-	struct interface *ifp2 = NULL;
-	struct pim_interface *pim_ifp2 = NULL;
 
 	memset(&sg, 0, sizeof(sg));
 	sg.src = msg->msg_im_src;
@@ -352,43 +349,13 @@ int pim_mroute_msg_nocache(int fd, struct interface *ifp, const kernmsg *msg)
 			}
 		}
 
-		if (HAVE_DENSE_MODE(pim_ifp->pim_mode)) {
-			/* If in a dense mode, we may need to set up flooding routes */
-			if (pim_ifp->pim_mode == PIM_MODE_DENSE) {
-				/* Dense only, set up flooding */
-				dodense = true;
-			} else if (pim_ifp->pim_mode == PIM_MODE_SPARSE_DENSE) {
-				if (rpg) {
-					/* Sparse-dense but we have an RP, no flooding */
-					dodense = false;
-				} else {
-					/* Sparse-dense and no RP, set up flooding */
-					dodense = true;
-				}
-			}
-		}
-
+		dodense = pim_iface_grp_dm(pim_ifp, sg.grp);
 		if (!dodense && !rpg)
 			return 0;
 	}
 
 
 	if (dodense) {
-		/*
-		For proper dense handling....
-
-		Non-ssm group packet, coming in on any interface, that has no route i.e. what we hare handling here
-
-		Find or add upstream
-			and set up forwarding to all dense interfaces
-			and forward to all sparse-dense interfaces, if no RP
-			and all passive interfaces, if joined and no RP
-		*/
-
-		/* Make sure the group is allowed in dense mode */
-		if (!pim_is_dm_prefix_filter(pim_ifp->pim, sg.grp))
-			return 0;
-
 		/* Only handle groups not filtered */
 		/* TODO: Should we still install a "blackhole" mroute to stop this upcall then?? */
 		if (pim_is_group_filtered(pim_ifp, &sg.grp, &sg.src))
@@ -444,51 +411,10 @@ int pim_mroute_msg_nocache(int fd, struct interface *ifp, const kernmsg *msg)
 			pim_upstream_mroute_iif_update(up->channel_oil, __func__);
 		}
 
-		FOR_ALL_INTERFACES (pim_ifp->pim->vrf, ifp2) {
-			struct pim_ifchannel *ch_flood, *ch_flood_rpt;
-
-			pim_ifp2 = ifp2->info;
-
-			/* Make sure the interface has PIM enabled and is not the current interface and is a dense type mode */
-			if (!pim_ifp2 || !pim_ifp2->pim_enable || ifp2->ifindex == ifp->ifindex ||
-			    !HAVE_DENSE_MODE(pim_ifp2->pim_mode))
-				continue;
-
-			/* Flood if has neighbors or IGMP join */
-			if (pim_ifp2->pim_neighbor_list->count ||
-			    pim_gm_has_igmp_join(ifp2, sg.grp)) {
-				pim_ifchannel_find(ifp2, &sg, &ch_flood, &ch_flood_rpt);
-				if (ch_flood) {
-					if (PIM_UPSTREAM_DM_TEST_PRUNE(ch_flood->flags))
-						continue;
-					if (pim_macro_ch_lost_assert(ch_flood))
-						continue;
-				}
-				pim_channel_add_dm_oif(up->channel_oil, ifp2);
-				update_oil = true;
-			}
-		}
-
-		if (update_oil || desync) {
-			PIM_UPSTREAM_DM_SET_INTERFACE(up->flags);
-			PIM_UPSTREAM_FLAG_UNSET_USE_RPT(up->flags);
-			PIM_UPSTREAM_FLAG_UNSET_DR_JOIN_DESIRED(up->flags);
+		/* where it goes to, and what the RPF neighbor hears of it */
+		pim_dm_flow_packet(up);
+		if (desync)
 			pim_upstream_mroute_update(up->channel_oil, __func__);
-		}
-
-		/* If the router is an originator send state refresh */
-		if (update_oil && PIM_UPSTREAM_FLAG_TEST_FHR(up->flags)) {
-			up->pim->staterefresh_counter = 0;
-			pim_send_staterefresh(up);
-			staterefresh_timer_start(up);
-		}
-
-		/* We have no where to flood this traffic, prune it */
-		if (!update_oil) {
-			PIM_UPSTREAM_DM_SET_PRUNE(up->flags);
-			pim_dm_prune_send(up->rpf, up, 0);
-			prune_timer_start(up);
-		}
 
 		return 0;
 	}

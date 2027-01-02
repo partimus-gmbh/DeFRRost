@@ -540,6 +540,11 @@ int pim_channel_add_oif(struct channel_oil *channel_oil, struct interface *oif,
 	return 0;
 }
 
+static bool oil_is_dense(const struct channel_oil *oil)
+{
+	return oil->up && oil->up->dense;
+}
+
 int pim_channel_oil_empty(struct channel_oil *c_oil)
 {
 	struct channel_oif *oif;
@@ -554,6 +559,8 @@ int pim_channel_oil_empty(struct channel_oil *c_oil)
 	 */
 	frr_each (channel_oif_list, &c_oil->oif_list, oif) {
 		if (oif->index == PIM_OIF_PIM_REGISTER_VIF)
+			continue;
+		if (oil_is_dense(c_oil) && !CHECK_FLAG(oif->flags, PIM_OIF_FLAG_PROTO_DM))
 			continue;
 
 		empty = false;
@@ -605,11 +612,24 @@ struct channel_oif *channel_oil_oif_add(struct channel_oil *oil, ifindex_t index
 	return oif;
 }
 
+bool channel_oil_dm_oif(struct channel_oil *oil, ifindex_t index)
+{
+	const struct channel_oif *oif = channel_oil_oif_find(oil, index);
+
+	return oif && CHECK_FLAG(oif->flags, PIM_OIF_FLAG_PROTO_DM);
+}
+
+bool channel_oif_no_forward(const struct channel_oil *oil, const struct channel_oif *oif)
+{
+	if (CHECK_FLAG(oif->flags, PIM_OIF_FLAG_MUTE))
+		return true;
+
+	return oil_is_dense(oil) && !CHECK_FLAG(oif->flags, PIM_OIF_FLAG_PROTO_DM);
+}
+
 struct channel_oif *pim_channel_add_dm_oif(struct channel_oil *c_oil, struct interface *ifp)
 {
 	struct pim_interface *pim_ifp = ifp->info;
-	struct pim_ifchannel *ch, *throwaway;
-	pim_sgaddr sg = { .src = c_oil->source, .grp = c_oil->group };
 	struct channel_oif *coif;
 
 	coif = channel_oil_oif_add(c_oil, pim_ifp->mroute_vif_index, PIM_OIF_FLAG_PROTO_DM);
@@ -620,12 +640,6 @@ struct channel_oif *pim_channel_add_dm_oif(struct channel_oil *c_oil, struct int
 		SET_FLAG(coif->flags, PIM_OIF_FLAG_MUTE);
 	else
 		UNSET_FLAG(coif->flags, PIM_OIF_FLAG_MUTE);
-
-	pim_ifchannel_find(ifp, &sg, &ch, &throwaway);
-	if (ch && pim_macro_ch_lost_assert(ch))
-		SET_FLAG(coif->flags, PIM_OIF_FLAG_ASSERT_LOSER);
-	else
-		UNSET_FLAG(coif->flags, PIM_OIF_FLAG_ASSERT_LOSER);
 
 	return coif;
 }
@@ -659,7 +673,7 @@ void channel_oil_to_mfcc(struct channel_oil *oil, struct mfcctl *mfcc)
 	frr_each (channel_oif_list, &oil->oif_list, oif) {
 		if (oif->index == oil->iif.index && !pim_mroute_allow_iif_in_oil(oil, oif->index))
 			continue;
-		if (channel_oif_no_forward(oif))
+		if (channel_oif_no_forward(oil, oif))
 			continue;
 
 		mfcc->mfcc_ttls[oif->index] = PIM_MROUTE_MIN_TTL;
@@ -682,7 +696,7 @@ void channel_oil_to_mfcc(struct channel_oil *oil, struct mf6cctl *mf6cc)
 	frr_each (channel_oif_list, &oil->oif_list, oif) {
 		if (oif->index == oil->iif.index && !pim_mroute_allow_iif_in_oil(oil, oif->index))
 			continue;
-		if (channel_oif_no_forward(oif))
+		if (channel_oif_no_forward(oil, oif))
 			continue;
 
 		IF_SET(oif->index, &mf6cc->mf6cc_ifset);

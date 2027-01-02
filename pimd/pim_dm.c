@@ -9,6 +9,7 @@
 #include <zebra.h>
 
 #include <lib/linklist.h>
+#include <lib/monotime.h>
 #include <lib/prefix.h>
 #include <lib/vty.h>
 #include <lib/vrf.h>
@@ -20,8 +21,16 @@
 #include "pim_instance.h"
 #include "pim_iface.h"
 #include "pim_dm.h"
+#include "pim_dm_flow.h"
 #include "pim_igmp.h"
+#include "pim_igmpv3.h"
+#include "pim6_mld.h"
 #include "pim_join.h"
+#include "pim_memory.h"
+#include "pim_mroute.h"
+#include "pim_neighbor.h"
+#include "pim_oil.h"
+#include "pim_state_refresh.h"
 #include "pim_util.h"
 #include "pim_ifchannel.h"
 #include "pim_assert.h"
@@ -29,27 +38,380 @@
 #include "pim_policy_ask.h"
 #include "if.h"
 
+DEFINE_MTYPE_STATIC(PIMD, PIM_DM_FLOW, "PIM dense mode flow");
+
+static_assert(PIM_DM_VIFS >= MAXVIFS, "a flow has a place for each interface");
+
+/*
+ * The dense flows of an instance.
+ *
+ * What dense mode does with an (S,G) is decided in pim_dm_flow.c alone. What is
+ * here reads the surroundings for it, and does what it answers. up->dense is the
+ * record, and a flow is dense when it has one. Whoever changes something that the
+ * decision looks at calls pim_dm_flow_look(): the flow is asked once more from
+ * the main loop, however many changes there were.
+ */
+
+/*
+ * Whether the flow has to be dense: where it comes from says it. Without a route
+ * to the source it stays what it is, as long as the group may be that. An entry
+ * that something else set up with its own incoming interface is never dense.
+ */
+static bool dense_wanted(const struct pim_upstream *up)
+{
+	const struct interface *ifp = up->rpf.source_nexthop.interface;
+
+	if (pim_addr_is_any(up->sg.src) || PIM_UPSTREAM_FLAG_TEST_STATIC_IIF(up->flags) ||
+	    PIM_UPSTREAM_FLAG_TEST_SRC_VXLAN(up->flags))
+		return false;
+	if (ifp && ifp->info)
+		return pim_iface_grp_dm(ifp->info, up->sg.grp);
+	return up->dense && pim_is_grp_dm(up->pim, up->sg.grp);
+}
+
+/* The RPF neighbor. Without a PIM neighbor there it is the next hop. */
+static pim_addr dense_rpf_addr(const struct pim_upstream *up)
+{
+	if (!pim_addr_is_any(up->rpf.rpf_addr))
+		return up->rpf.rpf_addr;
+	return up->rpf.source_nexthop.mrib_nexthop_addr;
+}
+
+bool pim_dm_has_member(struct interface *ifp, const pim_sgaddr *sg)
+{
+	struct pim_interface *pim_ifp = ifp->info;
+	const struct static_group *stgrp;
+	const struct listnode *node;
+#if PIM_IPV == 4
+	const struct gm_group *group;
+
+	for (ALL_LIST_ELEMENTS_RO(pim_ifp->gm_group_list, node, group))
+		if (!pim_addr_cmp(sg->grp, group->group_addr) &&
+		    igmp_group_wants_source(group, sg->src))
+			return true;
+#else
+	if (pim_ifp->mld && gm_wants_source(pim_ifp->mld, sg))
+		return true;
+#endif
+	for (ALL_LIST_ELEMENTS_RO(pim_ifp->static_group_list, node, stgrp))
+		if (!pim_addr_cmp(sg->grp, stgrp->group_addr) &&
+		    (pim_addr_is_any(stgrp->source_addr) ||
+		     !pim_addr_cmp(sg->src, stgrp->source_addr)))
+			return true;
+	return false;
+}
+
+static void read_interface(struct pim_upstream *up, struct interface *ifp,
+			   struct pim_dm_if_facts *f)
+{
+	struct pim_interface *pim_ifp = ifp->info;
+	struct pim_ifchannel *ch, *chrpt, *starch, *throwaway;
+	const struct pim_neighbor *neigh;
+	pim_sgaddr star = { .src = PIMADDR_ANY, .grp = up->sg.grp };
+
+	pim_ifchannel_find(ifp, &up->sg, &ch, &chrpt);
+	pim_ifchannel_find(ifp, &star, &starch, &throwaway);
+
+	f->lost = ch && pim_macro_ch_lost_assert(ch);
+	if (pim_ifp->pim_enable && pim_iface_grp_dm(pim_ifp, up->sg.grp)) {
+		f->flood = listcount(pim_ifp->pim_neighbor_list) > 0;
+		if (listcount(pim_ifp->pim_neighbor_list) > 1) {
+			f->override = pim_if_jp_override_interval_msec(ifp);
+		} else if (f->flood) {
+			neigh = listnode_head(pim_ifp->pim_neighbor_list);
+			f->only = neigh->source_addr;
+		}
+		f->member = pim_dm_has_member(ifp, &up->sg);
+	} else {
+		f->join = pim_upstream_evaluate_join_desired_interface(up, ch, chrpt, starch);
+	}
+}
+
+static void read_facts(struct pim_upstream *up, struct pim_dm_facts *facts)
+{
+	struct interface *rpf_ifp = up->rpf.source_nexthop.interface;
+	struct pim_interface *pim_ifp;
+	struct interface *ifp;
+
+	memset(facts, 0, sizeof(*facts));
+	facts->iif = PIM_DM_NO_VIF;
+	facts->dense = dense_wanted(up);
+	if (!facts->dense)
+		return;
+
+	facts->alive = pim_upstream_is_kat_running(up);
+	facts->graft_period = PIM_DEFAULT_GRAFT_RETRY_PERIOD * 1000;
+	facts->refresh_period = up->pim->staterefresh_time * 1000;
+
+	pim_ifp = rpf_ifp ? rpf_ifp->info : NULL;
+	if (pim_ifp && pim_ifp->mroute_vif_index >= 0) {
+		facts->iif = pim_ifp->mroute_vif_index;
+		facts->rpf = dense_rpf_addr(up);
+		facts->connected = pim_if_connected_to_source(rpf_ifp, up->sg.src);
+		facts->holdtime = pim_if_jp_hold(pim_ifp) * 1000;
+		facts->join_delay = pim_if_t_override_msec(rpf_ifp);
+	}
+
+	FOR_ALL_INTERFACES (up->pim->vrf, ifp) {
+		int vif;
+
+		pim_ifp = ifp->info;
+		if (!pim_ifp || ifp == up->pim->regiface)
+			continue;
+		vif = pim_ifp->mroute_vif_index;
+		if (vif < 0 || vif >= PIM_DM_VIFS)
+			continue;
+		read_interface(up, ifp, &facts->ifs[vif]);
+		facts->n_ifs = MAX(facts->n_ifs, vif + 1);
+	}
+}
+
+static void send_to(struct interface *ifp, pim_addr to, struct pim_upstream *up,
+		    enum pim_dm_msg msg)
+{
+	struct pim_rpf rpf = {
+		.source_nexthop.interface = ifp,
+		.source_nexthop.mrib_nexthop_addr = to,
+		.rpf_addr = to,
+	};
+	struct pim_jp_sources js = { .up = up, .is_join = msg != PIM_DM_MSG_PRUNE };
+	struct pim_jp_agg_group jag = { .group = up->sg.grp };
+	struct list groups = {}, sources = {};
+
+	/* a source on a loopback interface has nobody to tell */
+	if (if_is_loopback(ifp))
+		return;
+
+	jag.sources = &sources;
+	listnode_add(&groups, &jag);
+	listnode_add(&sources, &js);
+
+	if (msg == PIM_DM_MSG_GRAFT)
+		pim_graft_send(&rpf, &groups);
+	else
+		pim_joinprune_send(&rpf, &groups);
+
+	list_delete_all_node(&sources);
+	list_delete_all_node(&groups);
+}
+
+/* The outputs that dense mode decided on. True when one is another one. */
+static bool set_outputs(struct pim_upstream *up)
+{
+	bool changed = false;
+
+	for (int vif = 0; vif < MAXVIFS; vif++) {
+		bool is = channel_oil_dm_oif(up->channel_oil, vif);
+		bool wants = pim_dm_why_output(up->dense->ifs[vif].why);
+
+		if (is == wants)
+			continue;
+		if (PIM_DEBUG_PIM_EVENTS)
+			zlog_debug("%s: dense (%s:%u:%u)%s output vif %d is %s (%s)", __func__,
+				   PIM_DEBUG_VRF(up->pim->vrf), up->sg_str, vif,
+				   wants ? "on" : "off", pim_dm_why2str(up->dense->ifs[vif].why));
+		if (wants)
+			pim_channel_add_dm_oif(up->channel_oil,
+					       pim_if_find_by_vif_index(up->pim, vif));
+		else
+			channel_oil_oif_delete(up->channel_oil, vif, PIM_OIF_FLAG_PROTO_DM);
+		changed = true;
+	}
+	return changed;
+}
+
+/*
+ * RFC 3973 4.4.2.2, PruneEcho: a Prune with this router as the upstream neighbor.
+ * One of the LAN whose Join got lost hears it and sends the Join again.
+ */
+static void send_echoes(struct pim_upstream *up, const struct pim_dm_actions *act)
+{
+	for (int vif = 0; vif < MAXVIFS; vif++) {
+		struct interface *ifp;
+		struct pim_interface *pim_ifp;
+
+		if (!act->echo[vif])
+			continue;
+		ifp = pim_if_find_by_vif_index(up->pim, vif);
+		pim_ifp = ifp->info;
+		send_to(ifp, pim_ifp->primary_address, up, PIM_DM_MSG_PRUNE);
+	}
+}
+
+static void on_look(struct event *t);
+
+static void flow_begins(struct pim_upstream *up)
+{
+	up->dense = XCALLOC(MTYPE_PIM_DM_FLOW, sizeof(*up->dense));
+	pim_upstream_becomes_dense(up);
+}
+
+/* The record goes, for a flow that turned sparse or one that is deleted. */
+void pim_dm_flow_free(struct pim_upstream *up)
+{
+	event_cancel(&up->t_dense);
+	XFREE(MTYPE_PIM_DM_FLOW, up->dense);
+}
+
+static int64_t now_msec(void)
+{
+	struct timeval tv;
+
+	monotime(&tv);
+	return (int64_t)tv.tv_sec * 1000 + tv.tv_usec / 1000;
+}
+
+/*
+ * Ask the decision, and do what it says. A State Refresh that arrived is handed
+ * on. False when the flow is no more.
+ */
+static bool flow_step(struct pim_upstream *up, const struct pim_dm_event *ev,
+		      const struct pim_staterefresh *arrived)
+{
+	struct pim_dm_actions act;
+	struct pim_dm_facts facts;
+	int64_t now = now_msec();
+	bool update;
+
+	read_facts(up, &facts);
+	if (!up->dense) {
+		if (!facts.dense)
+			return true;
+		flow_begins(up);
+	}
+
+	event_cancel(&up->t_dense);
+	pim_dm_flow_step(up->dense, &facts, ev, now, &act);
+
+	if (up->dense->kind == PIM_DM_SPARSE) {
+		pim_dm_flow_free(up);
+		return pim_upstream_becomes_sparse(up);
+	}
+
+	update = set_outputs(up);
+	if (facts.iif != PIM_DM_NO_VIF && up->channel_oil->iif.index != (ifindex_t)facts.iif)
+		pim_upstream_mroute_iif_update(up->channel_oil, __func__);
+	if (update || !up->channel_oil->installed)
+		pim_upstream_mroute_update(up->channel_oil, __func__);
+
+	if (act.msg != PIM_DM_MSG_NONE)
+		send_to(up->rpf.source_nexthop.interface, dense_rpf_addr(up), up, act.msg);
+	send_echoes(up, &act);
+	if (act.refresh && arrived)
+		pim_staterefresh_send(up, arrived);
+	else if (act.refresh)
+		pim_staterefresh_originate(up);
+	if (act.next)
+		event_add_timer_msec(router->master, on_look, up, MAX(act.next - now, 1),
+				     &up->t_dense);
+	if (act.forget)
+		return pim_upstream_stream_release(up) != NULL;
+	return true;
+}
+
+static bool flow_look(struct pim_upstream *up)
+{
+	const struct pim_dm_event ev = { .type = PIM_DM_EV_LOOK, .vif = PIM_DM_NO_VIF };
+
+	return flow_step(up, &ev, NULL);
+}
+
+static void on_look(struct event *t)
+{
+	flow_look(EVENT_ARG(t));
+}
+
+void pim_dm_flow_new(struct pim_upstream *up)
+{
+	if (!dense_wanted(up))
+		return;
+	flow_begins(up);
+	pim_dm_flow_look(up);
+}
+
+void pim_dm_flow_look(struct pim_upstream *up)
+{
+	if (!up->dense && !dense_wanted(up))
+		return;
+	event_cancel(&up->t_dense);
+	event_add_event(router->master, on_look, up, 0, &up->t_dense);
+}
+
+struct pim_upstream *pim_dm_flow_silent(struct pim_upstream *up)
+{
+	event_cancel(&up->t_ka_timer);
+	return flow_look(up) ? up : NULL;
+}
+
+void pim_dm_flow_packet(struct pim_upstream *up)
+{
+	const struct pim_dm_event ev = { .type = PIM_DM_EV_PACKET, .vif = PIM_DM_NO_VIF };
+
+	flow_step(up, &ev, NULL);
+}
+
+bool pim_dm_flow_forwards(const struct pim_upstream *up)
+{
+	return pim_dm_flow_has_output(up->dense);
+}
+
+bool pim_dm_flow_pruned(const struct pim_upstream *up, int vif)
+{
+	return vif >= 0 && vif < PIM_DM_VIFS && up->dense && pim_dm_if_pruned(&up->dense->ifs[vif]);
+}
+
+void pim_dm_group_look(struct pim_instance *pim, pim_addr group_addr)
+{
+	struct pim_upstream *up;
+
+	if (pim->stopping)
+		return;
+	frr_each (rb_pim_upstream, &pim->upstream_head, up)
+		if (!pim_addr_cmp(up->sg.grp, group_addr))
+			pim_dm_flow_look(up);
+}
+
+void pim_dm_neighbor_new(struct interface *ifp)
+{
+	struct pim_interface *pim_ifp = ifp->info;
+	const struct pim_dm_event ev = {
+		.type = PIM_DM_EV_NEIGHBOR,
+		.vif = pim_ifp->mroute_vif_index,
+	};
+	struct pim_upstream *up;
+
+	if (!HAVE_DENSE_MODE(pim_ifp->pim_mode))
+		return;
+	frr_each_safe (rb_pim_upstream, &pim_ifp->pim->upstream_head, up)
+		if (up->dense)
+			flow_step(up, &ev, NULL);
+}
+
+void pim_dm_neighbor_gone(struct interface *ifp)
+{
+	struct pim_interface *pim_ifp = ifp->info;
+	struct pim_upstream *up;
+
+	if (pim_ifp->pim->stopping)
+		return;
+	frr_each (rb_pim_upstream, &pim_ifp->pim->upstream_head, up)
+		if (up->dense)
+			pim_dm_flow_look(up);
+}
+
+/* Each flow gets the kind that its group has now, and each dense one is asked. */
+void pim_dm_flows_reevaluate(struct pim_instance *pim)
+{
+	struct pim_upstream *up;
+
+	frr_each_safe (rb_pim_upstream, &pim->upstream_head, up)
+		flow_look(up);
+}
+
 void pim_dm_range_reevaluate(struct pim_instance *pim)
 {
+	pim_dm_flows_reevaluate(pim);
 #if PIM_IPV == 4
-	/* 1. Setup register state for (S,G) entries if G has changed from DM
-	 * to
-	 *    ASM.
-	 * 2. check existing (*,G) IGMP registrations to see if they are
-	 * still ASM. if they are now SSM delete them.
-	 * 3. Allow channel setup for IGMP (*,G) members if G is now ASM
-	 * 4. I could tear down all (*,G), (S,G,rpt) states. But that is an
-	 * unnecessary sladge hammer and may not be particularly useful as it is
-	 * likely the SPT switchover has already happened for flows along such
-	 * RPTs.
-	 * As for the RPT states it seems that the best thing to do is let them
-	 * age
-	 * out gracefully. As long as the FHR and LHR do the right thing RPTs
-	 * will
-	 * disappear in time for SSM groups.
-	 */
-	pim_upstream_dense_reevaluate(pim);
-	pim_upstream_register_reevaluate(pim);
 	igmp_source_forward_reevaluate_all(pim);
 #endif
 }
@@ -57,80 +419,109 @@ void pim_dm_range_reevaluate(struct pim_instance *pim)
 void pim_dm_change_iif_mode(struct interface *ifp, enum pim_iface_mode mode)
 {
 	struct pim_interface *pim_ifp = ifp->info;
-	struct channel_oil *c_oil;
+
+	if (!pim_ifp || pim_ifp->pim_mode == mode)
+		return;
+	pim_ifp->pim_mode = mode;
+	pim_dm_flows_reevaluate(pim_ifp->pim);
+}
+
+/* The flow that a message on an interface in dense mode is about, NULL for none. */
+static struct pim_upstream *message_flow(struct interface *ifp, pim_sgaddr *sg)
+{
+	struct pim_interface *pim_ifp = ifp->info;
+	struct pim_upstream *up;
+
+	if (!pim_ifp || !pim_ifp->pim_enable || !pim_iface_grp_dm(pim_ifp, sg->grp))
+		return NULL;
+	up = pim_upstream_find(pim_ifp->pim, sg);
+	return up && up->dense ? up : NULL;
+}
+
+static void message_arrived(struct interface *ifp, pim_sgaddr *sg, enum pim_dm_event_type type,
+			    pim_addr from, pim_addr to, int64_t holdtime)
+{
+	struct pim_interface *pim_ifp = ifp->info;
+	struct pim_upstream *up = message_flow(ifp, sg);
+	const struct pim_dm_event ev = {
+		.type = type,
+		.vif = pim_ifp ? pim_ifp->mroute_vif_index : PIM_DM_NO_VIF,
+		.from = from,
+		.to = to,
+		.holdtime = holdtime,
+	};
+
+	if (up)
+		flow_step(up, &ev, NULL);
+}
+
+void pim_dm_recv_graft(struct interface *ifp, pim_addr from, pim_sgaddr *sg)
+{
+	struct pim_interface *pim_ifp = ifp->info;
 
 	if (!pim_ifp)
 		return;
-
-	if (HAVE_DENSE_MODE(mode) && !HAVE_DENSE_MODE(pim_ifp->pim_mode)) {
-		/* Enabling Dense Mode on the interface
-		 * If it has no neighbors and no IGMP joins to a dense group, then nothing else to do.
-		 * Otherwise, go through all installed multicast routes with dense groups and add this interface to the OIL.
-		 * Also check if the route upstream is using a dense mode interface, or the group is joined somewhere, and it's set to prune
-		 * then turn off the prune and instead send a graft
-		 */
-		pim_ifp->pim_mode = mode;
-		if (listcount(pim_ifp->pim_neighbor_list) > 0 || pim_dm_check_gm_group_list(ifp)) {
-			frr_each (rb_pim_oil, &pim_ifp->pim->channel_oil_head, c_oil) {
-				if (pim_iface_grp_dm(pim_ifp, c_oil->group) && c_oil->installed) {
-					pim_channel_add_dm_oif(c_oil, ifp);
-					pim_upstream_mroute_update(c_oil, __func__);
-					if (pim_upstream_up_connected(c_oil->up) &&
-					    PIM_UPSTREAM_DM_TEST_PRUNE(c_oil->up->flags)) {
-						PIM_UPSTREAM_DM_UNSET_PRUNE(c_oil->up->flags);
-						event_cancel(&c_oil->up->t_prune_timer);
-						pim_dm_graft_send(c_oil->up->rpf, c_oil->up);
-						graft_timer_start(c_oil->up);
-					}
-				}
-			}
-		}
-	} else if (!HAVE_DENSE_MODE(mode) && HAVE_DENSE_MODE(pim_ifp->pim_mode)) {
-		frr_each (rb_pim_oil, &pim_ifp->pim->channel_oil_head, c_oil) {
-			if (pim_iface_grp_dm(pim_ifp, c_oil->group) && c_oil->installed) {
-				channel_oil_oif_delete(c_oil, pim_ifp->mroute_vif_index,
-						       PIM_OIF_FLAG_PROTO_DM |
-							       PIM_OIF_FLAG_ASSERT_LOSER);
-				pim_upstream_mroute_update(c_oil, __func__);
-				if (!pim_upstream_up_connected(c_oil->up)) {
-					event_cancel(&c_oil->up->t_graft_timer);
-					PIM_UPSTREAM_DM_SET_PRUNE(c_oil->up->flags);
-					pim_dm_prune_send(c_oil->up->rpf, c_oil->up, 0);
-					prune_timer_start(c_oil->up);
-				}
-			}
-		}
-	}
-	pim_ifp->pim_mode = mode;
+	++pim_ifp->pim_ifstat_graft_recv;
+	message_arrived(ifp, sg, PIM_DM_EV_GRAFT, from, pim_ifp->primary_address, 0);
 }
 
-void pim_dm_graft_send(struct pim_rpf rpf, struct pim_upstream *up)
+void pim_dm_recv_graft_ack(struct interface *ifp, pim_addr from, pim_sgaddr *sg)
 {
-	struct list groups, sources;
-	struct pim_jp_agg_group jag;
-	struct pim_jp_sources js;
+	message_arrived(ifp, sg, PIM_DM_EV_GRAFT_ACK, from, PIMADDR_ANY, 0);
+}
 
-	memset(&groups, 0, sizeof(groups));
-	memset(&sources, 0, sizeof(sources));
-	jag.sources = &sources;
+/*
+ * RFC 3973 4.4.2: one that names another router of the LAN as the upstream
+ * neighbor is not for this one. It matters when that is the RPF neighbor, 4.4.1.
+ */
+void pim_dm_recv_jp(struct interface *ifp, pim_addr from, pim_addr upstream, pim_sgaddr *sg,
+		    bool is_join, uint16_t holdtime)
+{
+	struct pim_interface *pim_ifp = ifp->info;
+	enum pim_dm_event_type type;
 
-	listnode_add(&groups, &jag);
-	listnode_add(jag.sources, &js);
+	if (!pim_addr_cmp(upstream, pim_ifp->primary_address))
+		type = is_join ? PIM_DM_EV_JOIN : PIM_DM_EV_PRUNE;
+	else
+		type = is_join ? PIM_DM_EV_SEE_JOIN : PIM_DM_EV_SEE_PRUNE;
+	message_arrived(ifp, sg, type, from, upstream, (int64_t)holdtime * 1000);
+}
 
-	jag.group = up->sg.grp;
-	js.up = up;
-	js.is_join = true;
+void pim_dm_recv_refresh(struct interface *ifp, pim_addr from, pim_sgaddr *sg,
+			 bool prune_indicator, const struct pim_staterefresh *arrived)
+{
+	struct pim_interface *pim_ifp = ifp->info;
+	const struct pim_dm_event ev = {
+		.type = PIM_DM_EV_REFRESH,
+		.vif = pim_ifp->mroute_vif_index,
+		.from = from,
+		.prune_indicator = prune_indicator,
+		.goes_on = arrived->ttl > 0,
+	};
+	struct pim_upstream *up = message_flow(ifp, sg);
+
+	if (up) {
+		flow_step(up, &ev, arrived);
+		return;
+	}
 
 	/*
-	 * dm: rpf.rpf_addr is set to zero (anyaddr)
-	 * set it to the address of the interface that send it!
+	 * The neighbor has a Prune of ours in force, and refreshes it for as long
+	 * as the source sends. A router that does not know the flow, because it
+	 * started again or its group was sparse, gets no packet that says so.
 	 */
-	rpf.rpf_addr = rpf.source_nexthop.mrib_nexthop_addr;
-
-	pim_graft_send(&rpf, &groups);
-
-	list_delete_all_node(jag.sources);
-	list_delete_all_node(&groups);
+	if (!prune_indicator || !pim_ifp->pim_enable || !pim_iface_grp_dm(pim_ifp, sg->grp) ||
+	    pim_is_group_filtered(pim_ifp, &sg->grp, &sg->src) ||
+	    pim_upstream_find(pim_ifp->pim, sg))
+		return;
+	up = pim_upstream_add(pim_ifp->pim, sg, ifp, PIM_UPSTREAM_FLAG_MASK_SRC_STREAM, __func__,
+			      NULL);
+	if (!up->dense || up->rpf.source_nexthop.interface != ifp ||
+	    pim_addr_cmp(dense_rpf_addr(up), from)) {
+		pim_upstream_del(pim_ifp->pim, up, __func__);
+		return;
+	}
+	flow_step(up, &ev, arrived);
 }
 
 static void pim_dm_assert_wrongif(struct interface *ifp, pim_sgaddr sg, struct pim_upstream *up)
@@ -197,40 +588,26 @@ void pim_dm_wrongif(struct interface *ifp, pim_sgaddr sg, struct pim_upstream *u
 }
 
 /* Send a prune immediately to all neighbors on an interface.
- * Used for wrong-interface traffic on P2P links and at the FHR.
+ * Used for wrong-interface traffic on P2P links and at the FHR. None of them is
+ * the RPF neighbor, so the flow and its outputs stay as they are.
  */
 void pim_dm_prune_wrongif(struct interface *ifp, pim_sgaddr sg, struct pim_upstream *up)
 {
 	struct pim_interface *pim_ifp = ifp->info;
+	struct pim_neighbor *neigh;
+	struct listnode *node;
 
-	if (!up)
+	if (!up || should_limit_prune(up) || !listcount(pim_ifp->pim_neighbor_list))
 		return;
 
-	if (should_limit_prune(up))
-		return;
-
-	/* Just in case, cancel any possible graft timer */
-	event_cancel(&up->t_graft_timer);
-
-	PIM_UPSTREAM_DM_SET_PRUNE(up->flags);
-
-	/* Prune to each neighbor on the received interface */
-	if (pim_ifp->pim_neighbor_list->count > 0) {
-		struct listnode *neighnode;
-		struct pim_neighbor *neigh;
-		struct pim_rpf rpf;
-
-		rpf.source_nexthop.interface = ifp;
-		for (ALL_LIST_ELEMENTS_RO(pim_ifp->pim_neighbor_list, neighnode, neigh)) {
-			rpf.source_nexthop.mrib_nexthop_addr = neigh->source_addr;
-			if (PIM_DEBUG_PIM_J_P)
-				zlog_debug("%s: Sending immediate prune for (S,G)=(%s:%u:%u)%pSG to neighbor %pPA on interface %s",
-					   __func__, PIM_DEBUG_VRF(ifp->vrf), &up->sg,
-					   &neigh->source_addr, ifp->name);
-			pim_dm_prune_send(rpf, up, 0);
-		}
-		prune_limit_timer_start(up);
+	for (ALL_LIST_ELEMENTS_RO(pim_ifp->pim_neighbor_list, node, neigh)) {
+		if (PIM_DEBUG_PIM_J_P)
+			zlog_debug("%s: Sending immediate prune for (S,G)=(%s:%u:%u)%pSG to neighbor %pPA on interface %s",
+				   __func__, PIM_DEBUG_VRF(ifp->vrf), &up->sg, &neigh->source_addr,
+				   ifp->name);
+		send_to(ifp, neigh->source_addr, up, PIM_DM_MSG_PRUNE);
 	}
+	prune_limit_timer_start(up);
 }
 
 /* React to an Assert state change on a dense-mode (S,G) interface.
@@ -238,337 +615,32 @@ void pim_dm_prune_wrongif(struct interface *ifp, pim_sgaddr sg, struct pim_upstr
  * RFC 3973 4.6: the Assert loser must stop forwarding the duplicate onto the
  * shared LAN. If it also has no downstream receivers on that interface, it
  * prunes toward the Assert winner so the winner can drop the OIF and the tree
- * can converge. When the Assert is cancelled (back to NoInfo) the interface is
- * re-added so normal dense flooding resumes.
+ * can converge.
  */
 void pim_dm_assert_state_changed(struct pim_ifchannel *ch, enum pim_ifassert_state new_state)
 {
 	struct interface *ifp = ch->interface;
-	struct pim_interface *pim_ifp = ifp->info;
 	struct pim_upstream *up = ch->upstream;
-	struct channel_oif *coif;
 
-	if (!pim_ifp || !up || !up->channel_oil)
+	if (!ifp->info || !up || !up->dense)
 		return;
-
-	coif = channel_oil_oif_find(up->channel_oil, pim_ifp->mroute_vif_index);
-	if (new_state != PIM_IFASSERT_I_AM_LOSER && coif &&
-	    CHECK_FLAG(coif->flags, PIM_OIF_FLAG_ASSERT_LOSER)) {
-		UNSET_FLAG(coif->flags, PIM_OIF_FLAG_ASSERT_LOSER);
-		pim_upstream_mroute_update(up->channel_oil, __func__);
-	}
-
-	if (!pim_iface_grp_dm(pim_ifp, ch->sg.grp))
-		return;
+	pim_dm_flow_look(up);
 
 	/* Only downstream (non-RPF) interfaces are forwarding OIFs here. While
 	 * RPF is unresolved (transiently NULL during reconvergence) we cannot
-	 * tell whether ifp is the RPF interface, so skip the OIL update.
+	 * tell whether ifp is the RPF interface.
 	 */
-	if (!up->rpf.source_nexthop.interface || up->rpf.source_nexthop.interface == ifp)
+	if (new_state != PIM_IFASSERT_I_AM_LOSER || !pim_iface_grp_dm(ifp->info, ch->sg.grp) ||
+	    !up->rpf.source_nexthop.interface || up->rpf.source_nexthop.interface == ifp ||
+	    pim_dm_has_member(ifp, &ch->sg))
 		return;
 
-	if (new_state == PIM_IFASSERT_I_AM_LOSER) {
-		/* Defer to the Assert winner: stop forwarding the duplicate
-		 * back onto this LAN.  Suppress the OIF rather than removing
-		 * it, so that any other protocol holding it (e.g. a local
-		 * IGMP/MLD join) keeps its subscription until the Assert is
-		 * over.  The suppression only stops dense mode's own
-		 * forwarding: `channel_oif_no_forward()` ignores this flag once
-		 * dense mode no longer owns the OIF, matching the GM path, which
-		 * never consults the Assert either.
-		 */
-		if (coif && !CHECK_FLAG(coif->flags, PIM_OIF_FLAG_ASSERT_LOSER)) {
-			SET_FLAG(coif->flags, PIM_OIF_FLAG_ASSERT_LOSER);
-			pim_upstream_mroute_update(up->channel_oil, __func__);
-		}
-
-		/* With no local receivers on this interface, ask the winner to
-		 * stop forwarding the duplicate to us so its OIF clears too.
-		 */
-		if (!pim_gm_has_igmp_join(ifp, ch->sg.grp)) {
-			struct pim_rpf rpf;
-
-			rpf.source_nexthop.interface = ifp;
-			rpf.source_nexthop.mrib_nexthop_addr = ch->ifassert_winner;
-			if (PIM_DEBUG_PIM_J_P)
-				zlog_debug("%s: (S,G)=(%s:%u:%u)%s Assert loser on %s, pruning winner %pPA",
-					   __func__, PIM_DEBUG_VRF(ch->interface->vrf), ch->sg_str,
-					   ifp->name, &ch->ifassert_winner);
-			pim_dm_prune_send(rpf, up, 0);
-		}
-	} else if (new_state == PIM_IFASSERT_NOINFO) {
-		/* Assert cancelled: resume dense flooding on this interface if
-		 * it still has neighbors or local receivers and is not pruned,
-		 * either on this interface (ch->flags) or for the whole (S,G)
-		 * upstream (up->flags). Re-adding an OIF while the upstream is
-		 * globally pruned would install an OIF that never sees traffic;
-		 * mirror the up->flags guard used in pim_dm_prune_iff_on_timer().
-		 */
-		if ((pim_ifp->pim_neighbor_list->count || pim_gm_has_igmp_join(ifp, ch->sg.grp)) &&
-		    !PIM_UPSTREAM_DM_TEST_PRUNE(ch->flags) &&
-		    !PIM_UPSTREAM_DM_TEST_PRUNE(up->flags) &&
-		    (!coif || !CHECK_FLAG(coif->flags, PIM_OIF_FLAG_PROTO_DM))) {
-			if (pim_channel_add_dm_oif(up->channel_oil, ifp))
-				pim_upstream_mroute_update(up->channel_oil, __func__);
-		}
-	}
+	if (PIM_DEBUG_PIM_J_P)
+		zlog_debug("%s: (S,G)=(%s:%u:%u)%s Assert loser on %s, pruning winner %pPA",
+			   __func__, PIM_DEBUG_VRF(ch->interface->vrf), ch->sg_str, ifp->name,
+			   &ch->ifassert_winner);
+	send_to(ifp, ch->ifassert_winner, up, PIM_DM_MSG_PRUNE);
 }
-
-/*
- * The Assert suppression dense mode records on an OIF is a cache of
- * `pim_macro_ch_lost_assert()`, which reads the ifchannel.  Once the ifchannel
- * is gone nothing backs that cache and no further Assert transition can arrive
- * to clear it, so release it here or the OIF stays out of the MFC for good.
- *
- * Note this cannot be solved by deriving the suppression when the MFC is built
- * instead: the kernel only sees a new OIL when something calls
- * `pim_upstream_mroute_update()`, and with the ifchannel gone nothing else
- * would.  The push below is the point of this hook as much as the flag is.
- *
- * Deliberately not gated on the group still being dense: outliving dense mode
- * is exactly the case being handled.
- */
-void pim_dm_ifchannel_deleting(struct pim_ifchannel *ch)
-{
-	struct pim_interface *pim_ifp = ch->interface->info;
-	struct pim_upstream *up = ch->upstream;
-	struct channel_oif *coif;
-
-	if (!pim_ifp || !up || !up->channel_oil)
-		return;
-
-	coif = channel_oil_oif_find(up->channel_oil, pim_ifp->mroute_vif_index);
-	if (!coif || !CHECK_FLAG(coif->flags, PIM_OIF_FLAG_ASSERT_LOSER))
-		return;
-
-	UNSET_FLAG(coif->flags, PIM_OIF_FLAG_ASSERT_LOSER);
-	pim_upstream_mroute_update(up->channel_oil, __func__);
-}
-
-void pim_dm_prune_send(struct pim_rpf rpf, struct pim_upstream *up, bool is_join)
-{
-	struct list groups, sources;
-	struct pim_jp_agg_group jag;
-	struct pim_jp_sources js;
-
-	memset(&groups, 0, sizeof(groups));
-	memset(&sources, 0, sizeof(sources));
-	jag.sources = &sources;
-
-	listnode_add(&groups, &jag);
-	listnode_add(jag.sources, &js);
-
-	jag.group = up->sg.grp;
-	js.up = up;
-	js.is_join = is_join;
-
-	/*
-	 * dm:  rpf.rpf_addr is set to zero (anyaddr)
-	 * set it to the address of the interface that send it!
-	 */
-	rpf.rpf_addr = rpf.source_nexthop.mrib_nexthop_addr;
-
-	pim_joinprune_send(&rpf, &groups);
-
-	list_delete_all_node(jag.sources);
-	list_delete_all_node(&groups);
-}
-
-bool pim_dm_check_gm_group_list(struct interface *ifp)
-{
-	struct listnode *node;
-	struct listnode *nextnode;
-	struct gm_group *ij;
-	struct pim_interface *pim_ifp;
-
-	pim_ifp = ifp->info;
-
-	if (!pim_ifp || !pim_ifp->gm_group_list)
-		return false;
-	for (ALL_LIST_ELEMENTS(pim_ifp->gm_group_list, node, nextnode, ij))
-		if (pim_iface_grp_dm(pim_ifp, ij->group_addr))
-			return true;
-
-	return false;
-}
-
-/* Returns true if this interface has an IGMP for this group */
-bool pim_gm_has_igmp_join(struct interface *ifp, pim_addr group_addr)
-{
-	struct listnode *node;
-	struct listnode *nextnode;
-	struct gm_group *ij;
-	struct pim_interface *pim_ifp;
-
-	pim_ifp = ifp->info;
-
-	if (!pim_ifp->gm_group_list)
-		return false;
-
-	for (ALL_LIST_ELEMENTS(pim_ifp->gm_group_list, node, nextnode, ij))
-		if (!pim_addr_cmp(group_addr, ij->group_addr))
-			return true;
-
-	return false;
-}
-
-void pim_dm_recv_graft(struct interface *ifp, pim_sgaddr *sg)
-{
-	struct pim_upstream *up;
-	struct pim_interface *pim_ifp = ifp->info;
-	pim_addr group_addr = sg->grp;
-	struct pim_ifchannel *ch, *throwaway;
-	struct channel_oif *coif;
-
-	if (!pim_ifp || !pim_ifp->pim_enable)
-		return;
-
-	++pim_ifp->pim_ifstat_graft_recv;
-
-	if (!HAVE_DENSE_MODE(pim_ifp->pim_mode))
-		return;
-
-	up = pim_upstream_find(pim_ifp->pim, sg);
-
-	if (!up)
-		return;
-
-	coif = channel_oil_oif_find(up->channel_oil, pim_ifp->mroute_vif_index);
-	if (pim_iface_grp_dm(pim_ifp, group_addr) &&
-	    !(coif && CHECK_FLAG(coif->flags, PIM_OIF_FLAG_PROTO_DM))) {
-		pim_channel_add_dm_oif(up->channel_oil, ifp);
-		pim_upstream_mroute_update(up->channel_oil, __func__);
-
-		pim_ifchannel_find(ifp, sg, &ch, &throwaway);
-
-		if (ch) {
-			PIM_UPSTREAM_DM_UNSET_PRUNE(ch->flags);
-			event_cancel(&ch->t_ifjoin_expiry_timer);
-
-			/*
-			 * As in `pim_dm_prune_iff_on_timer()`, only drop the
-			 * ifchannel once the dense mode prune was the last thing
-			 * left on it.  `pim_ifchannel_delete()` releases this
-			 * interface's PIM and GM ownership of the OIF, so
-			 * deleting an ifchannel still in use would undo the
-			 * co-ownership restored just above.
-			 */
-			if (ch->flags == 0)
-				pim_ifchannel_delete(ch);
-		}
-
-		/* dm: forward graft message */
-		if (PIM_UPSTREAM_DM_TEST_PRUNE(up->flags)) {
-			PIM_UPSTREAM_DM_UNSET_PRUNE(up->flags);
-			event_cancel(&up->t_prune_timer);
-			pim_dm_graft_send(up->rpf, up);
-			graft_timer_start(up);
-		}
-	}
-}
-
-
-void pim_dm_recv_prune(struct interface *ifp, struct pim_neighbor *neigh, uint16_t holdtime,
-		       pim_addr upstream, pim_sgaddr *sg, uint8_t source_flags)
-{
-	struct pim_upstream *up;
-	struct pim_interface *pim_ifp;
-	pim_addr group_addr = sg->grp;
-	struct pim_ifchannel *ch, *throwaway;
-
-	struct interface *ifp2 = NULL;
-	struct pim_interface *pim_ifp2;
-	bool sg_connected;
-	struct vrf *vrf;
-
-	pim_ifp = ifp->info;
-	if (!pim_ifp || !pim_ifp->pim_enable)
-		return;
-
-	if (!HAVE_DENSE_MODE(pim_ifp->pim_mode))
-		return;
-
-	up = pim_upstream_find(pim_ifp->pim, sg);
-
-	if (!up)
-		return;
-
-	sg_connected = false;
-	vrf = up->pim->vrf;
-
-	if (pim_iface_grp_dm(pim_ifp, group_addr) &&
-	    channel_oil_oif_find(up->channel_oil, pim_ifp->mroute_vif_index)) {
-		channel_oil_oif_delete(up->channel_oil, pim_ifp->mroute_vif_index,
-				       PIM_OIF_FLAG_PROTO_DM);
-		pim_upstream_mroute_update(up->channel_oil, __func__);
-
-		/* dm: we need to forward the prune upstream if needed */
-		FOR_ALL_INTERFACES (vrf, ifp2) {
-			pim_ifp2 = ifp2->info;
-
-			if (!pim_ifp2)
-				continue;
-			if (HAVE_DENSE_MODE(pim_ifp2->pim_mode) && ifp2->ifindex != ifp->ifindex &&
-			    channel_oil_oif_find(up->channel_oil, pim_ifp2->mroute_vif_index)) {
-				sg_connected = true;
-				break;
-			}
-			if (pim_gm_has_igmp_join(ifp2, sg->grp)) {
-				sg_connected = true;
-				break;
-			}
-		}
-
-		if (!sg_connected) {
-			PIM_UPSTREAM_DM_SET_PRUNE(up->flags);
-			pim_dm_prune_send(up->rpf, up, 0);
-			prune_timer_start(up);
-		}
-
-		pim_ifchannel_find(ifp, sg, &ch, &throwaway);
-		if (!ch)
-			ch = pim_ifchannel_add(ifp, sg, source_flags,
-					       PIM_UPSTREAM_DM_FLAG_MASK_PRUNE);
-		PIM_UPSTREAM_DM_SET_PRUNE(ch->flags);
-		ch->prune_holdtime = holdtime;
-		event_cancel(&ch->t_ifjoin_expiry_timer);
-		event_add_timer(router->master, pim_dm_prune_iff_on_timer, ch, holdtime,
-				&ch->t_ifjoin_expiry_timer);
-	}
-}
-
-void pim_dm_prune_iff_on_timer(struct event *t)
-{
-	struct pim_ifchannel *ch;
-	struct pim_upstream *up;
-	struct interface *ifp;
-	struct pim_interface *pim_ifp;
-	bool lost_assert;
-
-	ch = EVENT_ARG(t);
-
-	ifp = ch->interface;
-	pim_ifp = ifp->info;
-	up = pim_upstream_find(pim_ifp->pim, &ch->sg);
-
-	/* Save assert state before pim_ifchannel_delete() may free ch. */
-	lost_assert = pim_macro_ch_lost_assert(ch);
-
-	PIM_UPSTREAM_DM_UNSET_PRUNE(ch->flags);
-	if (ch->flags == 0)
-		pim_ifchannel_delete(ch);
-
-	if (!up)
-		return;
-	pim_upstream_keep_alive_timer_start(up, pim_ifp->pim->keep_alive_time);
-	if (up->channel_oil && up->channel_oil->installed &&
-	    !PIM_UPSTREAM_DM_TEST_PRUNE(up->flags) && !lost_assert) {
-		pim_channel_add_dm_oif(up->channel_oil, ifp);
-		pim_upstream_mroute_update(up->channel_oil, __func__);
-	}
-}
-
 
 bool pim_is_dm_prefix_filter(struct pim_instance *pim, pim_addr group_addr)
 {

@@ -380,6 +380,7 @@ int pim_hello_recv(struct interface *ifp, pim_addr src_addr, uint8_t *tlv_buf,
 	*/
 
 	pim_neighbor_update(neigh, hello_options, hello_option_holdtime,
+			    hello_option_propagation_delay, hello_option_override_interval,
 			    hello_option_dr_priority, hello_option_addr_list);
 	/* actual addr list is saved under neighbor */
 	return 0;
