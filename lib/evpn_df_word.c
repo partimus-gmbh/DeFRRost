@@ -155,9 +155,12 @@ uint64_t evpn_df_read_look(struct evpn_df_read *read, uint64_t taken, uint64_t l
 }
 
 /* Something that was received within the 3 s of wait does not count yet. */
-static bool work_left(const struct evpn_df_timer *wait, const struct evpn_df_received *received)
+static bool work_left(struct evpn_df_timer *wait, const struct evpn_df_received *received,
+		      uint64_t now)
 {
-	return received->open || received->until < wait->since + EVPN_DF_WAIT_MS;
+	if (!wait->parsed && received->until >= wait->since + EVPN_DF_WAIT_MS)
+		wait->parsed = now;
+	return !wait->parsed || (received->owed && received->owed <= wait->parsed);
 }
 
 void evpn_df_wait_look(struct evpn_df_timer *wait, const struct evpn_df_timer *first, bool stands,
@@ -170,7 +173,7 @@ void evpn_df_wait_look(struct evpn_df_timer *wait, const struct evpn_df_timer *f
 	else if (wait->wait == EVPN_DF_WAIT_RUNS && !evpn_df_wait_rest(wait, now))
 		wait->wait = EVPN_DF_WAIT_WORK;
 	if (wait->wait == EVPN_DF_WAIT_WORK &&
-	    (!work_left(wait, received) || first->wait == EVPN_DF_WAIT_OVER))
+	    (!work_left(wait, received, now) || first->wait == EVPN_DF_WAIT_OVER))
 		wait->wait = EVPN_DF_WAIT_OVER;
 }
 

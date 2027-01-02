@@ -74,6 +74,8 @@ for case in [
     "work that does not end has its bound",
     "alone is said behind the work of what was received",
     "a unicast next hop without an answer holds nobody up",
+    "a route that came behind the 3 s holds nobody up",
+    "a look does not read the paths of a next hop",
     "packets of a neighbor without EVPN hold nobody up",
     "a neighbor that sends without a pause holds nobody up",
     "a node that is to stay says so",

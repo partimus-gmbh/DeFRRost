@@ -1043,22 +1043,6 @@ static bool df_session_up(const struct peer *peer)
 	return peer_established(peer->connection) && peer->afc_nego[AFI_L2VPN][SAFI_EVPN];
 }
 
-/* The routes by which the election knows another node */
-static bool df_path_counts(const struct bgp_path_info *path)
-{
-	const struct prefix_evpn *p = (const struct prefix_evpn *)bgp_dest_get_prefix(path->net);
-
-	return bgp_dest_table(path->net)->safi == SAFI_EVPN &&
-	       (p->prefix.route_type == BGP_EVPN_ES_ROUTE ||
-		p->prefix.route_type == BGP_EVPN_AD_ROUTE);
-}
-
-/* zebra owes the answer about the next hop of one of them. Behind it they count at once. */
-static bool df_answer_owed(struct bgp *bgp)
-{
-	return bgp_nht_question_open_for(bgp, df_path_counts);
-}
-
 /* What was read up to then is parsed, of each neighbor with EVPN. */
 static uint64_t df_parsed_until(const struct bgp *bgp)
 {
@@ -1125,7 +1109,8 @@ static void df_pass(struct event *event)
 		 */
 		if (!asked && bgp && es->df_first.wait == EVPN_DF_WAIT_RUNS) {
 			received.until = df_parsed_until(bgp);
-			received.open = df_answer_owed(bgp);
+			/* behind that answer an ES or A-D route counts at once */
+			received.owed = bgp_nht_election_waits_since(bgp);
 			asked = true;
 		}
 		held |= df_tell_zebra(es, &m, all, retry, &received);
@@ -1188,7 +1173,7 @@ static bool df_neighbors_count(struct bgp *bgp)
 		marker = df_session_up(peer) && CHECK_FLAG(peer->af_sflags[AFI_L2VPN][SAFI_EVPN],
 							   PEER_STATUS_EOR_RECEIVED);
 		if (marker && !peer->evpn_told && !asked) {
-			open = df_answer_owed(bgp);
+			open = bgp_nht_election_waits_since(bgp);
 			asked = true;
 		}
 		if (!df_session_up(peer))

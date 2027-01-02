@@ -165,6 +165,10 @@ struct bgp_nexthop_cache {
 	unsigned int path_count;
 	/* those among them whose own prefix is the address: the import check asks for that */
 	unsigned int own_prefix_count;
+	/* those that the election of a forwarder goes by: ES and A-D routes of EVPN */
+	unsigned int election_path_count;
+	/* since when there is one of them, in ms of monotime_ns() */
+	uint64_t election_since;
 	struct bgp *bgp;
 
 	/*

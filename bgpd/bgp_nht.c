@@ -240,22 +240,15 @@ static void bgp_nht_entry_answered(struct bgp_nexthop_cache *bnc)
 	bnc->answered_conn = bgp_zebra_num_connects();
 }
 
-static bool bgp_nht_entry_waits_for(const struct bgp_nexthop_cache *bnc,
-				    bool (*counts)(const struct bgp_path_info *path))
+static bool bgp_nht_entry_question_open(const struct bgp_nexthop_cache *bnc)
 {
-	const struct bgp_path_info *path;
-
-	LIST_FOREACH (path, &bnc->paths, nh_thread)
-		if (counts(path))
-			return true;
-	return false;
+	return bgp_gr_question_open(CHECK_FLAG(bnc->flags, BGP_NEXTHOP_REGISTERED),
+				    bnc->answered_conn, bgp_zebra_num_connects(),
+				    !LIST_EMPTY(&bnc->paths));
 }
 
-const struct bgp_nexthop_cache *
-bgp_nht_question_open_for(struct bgp *bgp, bool (*counts)(const struct bgp_path_info *path))
+const struct bgp_nexthop_cache *bgp_nht_question_open(struct bgp *bgp)
 {
-	const uint32_t conn = bgp_zebra_num_connects();
-
 	/* a view asks nobody */
 	if (bgp->inst_type == BGP_INSTANCE_TYPE_VIEW)
 		return NULL;
@@ -268,11 +261,7 @@ bgp_nht_question_open_for(struct bgp *bgp, bool (*counts)(const struct bgp_path_
 			struct bgp_nexthop_cache *bnc;
 
 			frr_each (bgp_nexthop_cache, caches[i], bnc)
-				if (bgp_gr_question_open(CHECK_FLAG(bnc->flags,
-								    BGP_NEXTHOP_REGISTERED),
-							 bnc->answered_conn, conn,
-							 !LIST_EMPTY(&bnc->paths)) &&
-				    (!counts || bgp_nht_entry_waits_for(bnc, counts)))
+				if (bgp_nht_entry_question_open(bnc))
 					return bnc;
 		}
 	}
@@ -280,9 +269,18 @@ bgp_nht_question_open_for(struct bgp *bgp, bool (*counts)(const struct bgp_path_
 	return NULL;
 }
 
-const struct bgp_nexthop_cache *bgp_nht_question_open(struct bgp *bgp)
+uint64_t bgp_nht_election_waits_since(struct bgp *bgp)
 {
-	return bgp_nht_question_open_for(bgp, NULL);
+	const struct bgp_nexthop_cache *bnc;
+	uint64_t since = 0;
+
+	/* a route of a neighbor asks no import check */
+	for (afi_t afi = AFI_IP; afi < AFI_MAX; afi++)
+		frr_each (bgp_nexthop_cache, &bgp->nexthop_cache_table[afi], bnc)
+			if (bnc->election_path_count && bgp_nht_entry_question_open(bnc) &&
+			    (!since || bnc->election_since < since))
+				since = bnc->election_since;
+	return since;
 }
 
 /* What the entry asks has changed: zebra is asked again, its answer ends */
@@ -2033,6 +2031,16 @@ static bool bgp_path_is_own_next_hop(const struct bgp_path_info *path,
 	return path->net && prefix_same(bgp_dest_get_prefix(path->net), &bnc->prefix);
 }
 
+/* The routes by which the election of a forwarder knows another node (bgp_evpn_df.c) */
+static bool bgp_path_is_of_election(const struct bgp_path_info *path)
+{
+	const struct prefix *p = path->net ? bgp_dest_get_prefix(path->net) : NULL;
+
+	return p && p->family == AF_EVPN &&
+	       (p->u.prefix_evpn.route_type == BGP_EVPN_ES_ROUTE ||
+		p->u.prefix_evpn.route_type == BGP_EVPN_AD_ROUTE);
+}
+
 /* A path is asked again for the inputs that it reads, a bit each */
 struct bgp_nht_reader {
 	struct bgp_path_info *path;
@@ -2436,6 +2444,8 @@ void path_nh_map(struct bgp_path_info *path, struct bgp_nexthop_cache *bnc,
 {
 	if (path->nexthop) {
 		path->nexthop->path_count--;
+		if (bgp_path_is_of_election(path))
+			path->nexthop->election_path_count--;
 		if (bgp_path_is_own_next_hop(path, path->nexthop))
 			path->nexthop->own_prefix_count--;
 		path->nexthop = NULL;
@@ -2450,6 +2460,8 @@ void path_nh_map(struct bgp_path_info *path, struct bgp_nexthop_cache *bnc,
 		path->nexthop->path_count++;
 		if (bgp_path_is_own_next_hop(path, bnc))
 			bnc->own_prefix_count++;
+		if (bgp_path_is_of_election(path) && !bnc->election_path_count++)
+			bnc->election_since = monotime_ns() / 1000000;
 	}
 }
 
