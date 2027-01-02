@@ -28,6 +28,10 @@
  * Behind each sequence another neighbor that takes each path comes up. It gets
  * the same paths, shares the update group with the first one, and both hear of
  * the next change of the path that is not selected.
+ *
+ * The neighbors have unicast or labeled unicast. Labeled unicast gets its routes
+ * from the unicast RIB and from one of its own, and its routes are read from the
+ * records of what was sent.
  */
 
 #include <zebra.h>
@@ -63,8 +67,9 @@
 struct zebra_privs_t bgpd_privs = {};
 struct event_loop *master;
 
-#define PATHS 2
-#define STEPS 4
+#define PATHS	   2
+#define ADDPATH_TX (PEER_CAP_ADDPATH_AF_TX_ADV | PEER_CAP_ADDPATH_AF_RX_RCV)
+#define STEPS	   4
 
 enum event_of_path { E_MED_10, E_MED_20, E_COMMUNITY, E_GOES, E_PATH_COUNT };
 #define E_ANSWER (PATHS * E_PATH_COUNT)
@@ -87,6 +92,8 @@ struct neighbor {
 };
 
 static as_t asn = 65000;
+/* the family of the neighbors, and the RIB that the prefix is in */
+static safi_t family = SAFI_UNICAST, rib = SAFI_UNICAST;
 static struct bgp *bgp;
 static struct neighbor neighbors[WHO_COUNT];
 static struct peer *sources[PATHS];
@@ -139,7 +146,7 @@ static void paths_read(struct neighbor *n, const uint8_t *p, size_t len, struct 
 	while (p < end) {
 		size_t place = 0;
 
-		if (bgp_addpath_encode_tx(n->peer, AFI_IP, SAFI_UNICAST)) {
+		if (bgp_addpath_encode_tx(n->peer, AFI_IP, family)) {
 			uint32_t id = (uint32_t)p[0] << 24 | p[1] << 16 | p[2] << 8 | p[3];
 
 			p += 4;
@@ -187,11 +194,28 @@ static void update_read(struct neighbor *n, struct stream *s)
 	paths_read(n, p, end - p, said);
 }
 
+/* what the records say that the neighbor was sent */
+static void records_read(struct neighbor *n)
+{
+	struct update_subgroup *subgrp = PAF_SUBGRP(peer_af_find(n->peer, AFI_IP, family));
+	struct bgp_adj_out *adj;
+	size_t place = 0;
+
+	memset(n->has, 0, sizeof(n->has));
+	RB_FOREACH (adj, bgp_adj_out_rb, &dest->adj_out) {
+		if (adj->subgroup != subgrp || !adj->attr)
+			continue;
+		assert(place <= PATHS);
+		n->has[place].med = adj->attr->med;
+		n->has[place++].community = community_val_get(bgp_attr_get_community(adj->attr), 0);
+	}
+}
+
 /* everything queued goes out, and every neighbor reads what was made for it */
 static void send_queued(void)
 {
 	for (size_t i = 0; i < WHO_COUNT; i++) {
-		struct peer_af *paf = peer_af_find(neighbors[i].peer, AFI_IP, SAFI_UNICAST);
+		struct peer_af *paf = peer_af_find(neighbors[i].peer, AFI_IP, family);
 
 		if (!PAF_SUBGRP(paf))
 			continue;
@@ -201,12 +225,15 @@ static void send_queued(void)
 			;
 	}
 	for (size_t i = 0; i < WHO_COUNT; i++) {
-		struct peer_af *paf = peer_af_find(neighbors[i].peer, AFI_IP, SAFI_UNICAST);
+		struct peer_af *paf = peer_af_find(neighbors[i].peer, AFI_IP, family);
 
 		while (PAF_SUBGRP(paf) && paf->next_pkt_to_send->buffer) {
-			update_read(&neighbors[i], paf->next_pkt_to_send->buffer);
+			if (family == SAFI_UNICAST)
+				update_read(&neighbors[i], paf->next_pkt_to_send->buffer);
 			bpacket_queue_advance_peer(paf);
 		}
+		if (PAF_SUBGRP(paf) && family != SAFI_UNICAST)
+			records_read(&neighbors[i]);
 	}
 }
 
@@ -260,7 +287,7 @@ static void path_comes(size_t i, struct said said)
 		bgp_path_attr_set(dest, pi, attr, BGP_PATH_ATTR_SET_ROUTE);
 		bgp_path_info_set_flag(dest, pi, BGP_PATH_ATTR_CHANGED);
 	}
-	bgp_process(bgp, dest, pi, AFI_IP, SAFI_UNICAST);
+	bgp_process(bgp, dest, pi, AFI_IP, rib);
 }
 
 static void path_goes(size_t i)
@@ -271,7 +298,7 @@ static void path_goes(size_t i)
 	if (!pi)
 		return;
 	bgp_path_info_mark_for_delete(dest, pi);
-	bgp_process(bgp, dest, pi, AFI_IP, SAFI_UNICAST);
+	bgp_process(bgp, dest, pi, AFI_IP, rib);
 }
 
 /* the path that is due to be selected, PATHS: none */
@@ -289,7 +316,7 @@ static bool said_same(struct said a, struct said b)
 
 static bool waits_for_zebra(void)
 {
-	return !bgp_check_advertise(bgp, dest, SAFI_UNICAST);
+	return !bgp_check_advertise(bgp, dest, rib);
 }
 
 static void neighbors_due(void)
@@ -327,7 +354,7 @@ static void step_do(unsigned int step)
 {
 	const struct said had[PATHS] = { says[0], says[1] };
 	const size_t had_best = best_due();
-	const bool multi = bgp->maxpaths[AFI_IP][SAFI_UNICAST].maxpaths_ebgp > 1;
+	const bool multi = bgp->maxpaths[AFI_IP][rib].maxpaths_ebgp > 1;
 	const bool had_both = multi && had[0].med == had[1].med;
 	const uint64_t version = dest->version;
 	const bool waited = waits_for_zebra();
@@ -342,8 +369,7 @@ static void step_do(unsigned int step)
 		if (zebra_has && bgp_dest_selected(dest)) {
 			bgp_zebra_update_fib_install_pending(dest, bgp, false);
 			SET_FLAG(dest->flags, BGP_NODE_FIB_INSTALLED);
-			group_announce_dest(bgp, AFI_IP, SAFI_UNICAST, dest,
-					    bgp_dest_selected(dest));
+			group_announce_dest(bgp, AFI_IP, rib, dest, bgp_dest_selected(dest));
 		} else {
 			UNSET_FLAG(dest->flags, BGP_NODE_FIB_INSTALLED);
 		}
@@ -398,14 +424,14 @@ static void step_do(unsigned int step)
 
 static struct update_subgroup *subgroup(enum who who)
 {
-	return PAF_SUBGRP(peer_af_find(neighbors[who].peer, AFI_IP, SAFI_UNICAST));
+	return PAF_SUBGRP(peer_af_find(neighbors[who].peer, AFI_IP, family));
 }
 
 static void neighbor_up(enum who who)
 {
 	memset(neighbors[who].has, 0, sizeof(neighbors[who].has));
 	update_group_remove_peer_afs(neighbors[who].peer);
-	update_group_adjust_peer(peer_af_find(neighbors[who].peer, AFI_IP, SAFI_UNICAST));
+	update_group_adjust_peer(peer_af_find(neighbors[who].peer, AFI_IP, family));
 	assert(subgroup(who));
 	subgroup_announce_route(subgroup(who), false);
 	walks_end();
@@ -504,35 +530,28 @@ static struct peer *peer_make(unsigned int host, as_t as)
 	str2sockunion(address, &su);
 	peer = peer_create(&su, NULL, bgp, as, AS_SPECIFIED, true, NULL, CONNECTION_OUTGOING);
 	assert(peer);
-	peer_activate(peer, AFI_IP, SAFI_UNICAST);
 	inet_pton(AF_INET, address, &peer->remote_id);
 	return peer;
 }
 
 static void start(void)
 {
-	struct prefix p;
-
 	if (bgp_get(&bgp, &asn, NULL, BGP_INSTANCE_TYPE_DEFAULT, NULL, ASNOTATION_PLAIN) < 0)
 		exit(2);
 	for (size_t i = 0; i < PATHS; i++)
 		sources[i] = peer_make(101 + i, 65001);
-	for (enum who who = BEST; who < WHO_COUNT; who++) {
-		struct peer *peer = peer_make(1 + who, asn);
-
-		neighbors[who].peer = peer;
-		/* set before the session is up: a change resets it */
-		if (who != BEST) {
-			bgp_addpath_set_peer_type(peer, AFI_IP, SAFI_UNICAST, BGP_ADDPATH_ALL, 0);
-			SET_FLAG(peer->af_cap[AFI_IP][SAFI_UNICAST],
-				 PEER_CAP_ADDPATH_AF_TX_ADV | PEER_CAP_ADDPATH_AF_RX_RCV);
-		}
-		SET_FLAG(peer->af_flags[AFI_IP][SAFI_UNICAST], PEER_FLAG_SEND_COMMUNITY);
-	}
+	for (enum who who = BEST; who < WHO_COUNT; who++)
+		neighbors[who].peer = peer_make(1 + who, asn);
 	/* the path with the lower router ID wins, not the older one */
 	SET_FLAG(bgp->flags, BGP_FLAG_COMPARE_ROUTER_ID);
-	str2prefix("10.0.1.0/24", &p);
-	dest = bgp_node_get(bgp->rib[AFI_IP][SAFI_UNICAST], &p);
+	SET_FLAG(bgp->flags, BGP_FLAG_SUPPRESS_DUPLICATES);
+	bgp->rmap_def_originate_eval_timer = RMAP_DEFAULT_ORIGINATE_EVAL_TIMER;
+}
+
+static void addpath_set(enum bgp_addpath_strat type)
+{
+	bgp_addpath_set_peer_type(neighbors[EACH].peer, AFI_IP, family, type, 0);
+	bgp_addpath_set_peer_type(neighbors[LATER].peer, AFI_IP, family, type, 0);
 }
 
 static void sessions(enum bgp_fsm_status status)
@@ -541,14 +560,124 @@ static void sessions(enum bgp_fsm_status status)
 		sources[i]->connection->status = status;
 	for (size_t i = 0; i < WHO_COUNT; i++) {
 		update_group_remove_peer_afs(neighbors[i].peer);
-		neighbors[i].peer->afc_nego[AFI_IP][SAFI_UNICAST] = status == Established;
+		neighbors[i].peer->afc_nego[AFI_IP][family] = status == Established;
 		neighbors[i].peer->connection->status = status;
 	}
 }
 
+/* the sessions are down: the neighbors get a family, the prefix a place in a RIB */
+static void family_begin(safi_t of, safi_t in)
+{
+	struct prefix p;
+
+	family = of;
+	rib = in;
+	bgp->maxpaths[AFI_IP][rib].maxpaths_ebgp = 1;
+	for (enum who who = BEST; who < WHO_COUNT; who++) {
+		struct peer *peer = neighbors[who].peer;
+
+		peer_activate(peer, AFI_IP, family);
+		SET_FLAG(peer->af_flags[AFI_IP][family], PEER_FLAG_SEND_COMMUNITY);
+		if (who != BEST)
+			SET_FLAG(peer->af_cap[AFI_IP][family], ADDPATH_TX);
+	}
+	/* before the sessions are up: a change resets them */
+	addpath_set(BGP_ADDPATH_ALL);
+	str2prefix("10.0.1.0/24", &p);
+	dest = bgp_node_get(bgp->rib[AFI_IP][rib], &p);
+	sessions(Established);
+}
+
+static void family_end(void)
+{
+	path_goes(0);
+	path_goes(1);
+	selections_run();
+	event_cancel(&bgp->t_rmap_def_originate_eval);
+	sessions(Idle);
+	addpath_set(BGP_ADDPATH_NONE);
+	bgp_dest_unlock_node(dest);
+	dest = NULL;
+	for (enum who who = BEST; who < WHO_COUNT; who++)
+		peer_deactivate(neighbors[who].peer, AFI_IP, family);
+}
+
+static bool result(const char *name)
+{
+	const bool ok = !bad[0];
+
+	if (!ok)
+		printf(" %s\n", bad);
+	bad[0] = '\0';
+	printf("who is told, %s: %s\n", name, ok ? "OK" : "failed");
+	return ok;
+}
+
+/* A path that cannot be selected comes, and the prefix has no other. */
+static bool no_path_selected(void)
+{
+	family_begin(SAFI_UNICAST, SAFI_UNICAST);
+	event_cancel(&bgp->t_rmap_def_originate_eval);
+	zebra_told = 0;
+	path_comes(0, (struct said){ .med = 10 });
+	bgp_path_info_unset_flag(dest, path_of(0), BGP_PATH_VALID);
+	selections_run();
+	due("a selected path", !!bgp_dest_selected(dest), false);
+	due("messages to zebra", zebra_told, 0);
+	due("the policy of a default route is asked",
+	    event_is_scheduled(bgp->t_rmap_def_originate_eval), true);
+	family_end();
+	return result("a path that cannot be selected");
+}
+
+static uint32_t id_of(size_t i)
+{
+	return path_of(i)->tx_addpath.addpath_tx_id[BGP_ADDPATH_ALL];
+}
+
+static uint32_t ids_in_use(void)
+{
+	/* the IDs are those of unicast, whichever RIB a path is in */
+	return bgp->tx_addpath.id_allocators[AFI_IP][SAFI_UNICAST][BGP_ADDPATH_ALL]->allocated;
+}
+
+/* the IDs of the paths where Add-Path comes behind them, goes, and the paths go */
+static bool ids(const char *name, safi_t in)
+{
+	struct prefix p;
+	uint32_t before;
+
+	str2prefix("10.0.1.0/24", &p);
+	family_begin(SAFI_LABELED_UNICAST, in);
+	/* a change resets a session */
+	for (enum who who = BEST; who < WHO_COUNT; who++)
+		neighbors[who].peer->connection->status = Idle;
+	addpath_set(BGP_ADDPATH_NONE);
+	path_comes(0, (struct said){ .med = 10 });
+	path_comes(1, (struct said){ .med = 20 });
+	selections_run();
+	due("an ID without Add-Path", id_of(0) || id_of(1), false);
+	addpath_set(BGP_ADDPATH_ALL);
+	due("an ID of each path", id_of(0) && id_of(1) && id_of(0) != id_of(1), true);
+	addpath_set(BGP_ADDPATH_NONE);
+	due("an ID that stays without Add-Path", id_of(0) || id_of(1), false);
+
+	addpath_set(BGP_ADDPATH_ALL);
+	before = ids_in_use();
+	path_goes(0);
+	path_goes(1);
+	selections_run();
+	/* the prefix gives back what its paths had */
+	bgp_dest_unlock_node(dest);
+	due("IDs in use behind the prefix", ids_in_use(), before - PATHS);
+	dest = bgp_node_get(bgp->rib[AFI_IP][rib], &p);
+	family_end();
+
+	return result(name);
+}
+
 int main(int argc, char **argv)
 {
-	struct bgp_maxpaths_cfg *maxpaths;
 	bool ok = true;
 
 	setvbuf(stdout, NULL, _IOLBF, 0);
@@ -564,12 +693,8 @@ int main(int argc, char **argv)
 	bgp_init();
 	bgp_pthreads_run();
 	start();
-	maxpaths = &bgp->maxpaths[AFI_IP][SAFI_UNICAST];
-	bgp->rmap_def_originate_eval_timer = RMAP_DEFAULT_ORIGINATE_EVAL_TIMER;
 
-	sessions(Established);
-	SET_FLAG(bgp->flags, BGP_FLAG_SUPPRESS_DUPLICATES);
-	maxpaths->maxpaths_ebgp = 1;
+	family_begin(SAFI_UNICAST, SAFI_UNICAST);
 	ok &= sequences("one best path");
 	UNSET_FLAG(bgp->flags, BGP_FLAG_SUPPRESS_DUPLICATES);
 	ok &= sequences("one best path, repeated UPDATEs allowed");
@@ -577,15 +702,20 @@ int main(int argc, char **argv)
 	SET_FLAG(bgp->flags, BGP_FLAG_SUPPRESS_FIB_PENDING);
 	ok &= sequences("one best path that waits for zebra");
 	UNSET_FLAG(bgp->flags, BGP_FLAG_SUPPRESS_FIB_PENDING);
-	maxpaths->maxpaths_ebgp = 2;
+	bgp->maxpaths[AFI_IP][rib].maxpaths_ebgp = 2;
 	ok &= sequences("a multipath");
+	family_end();
 
-	path_goes(0);
-	path_goes(1);
-	selections_run();
-	event_cancel(&bgp->t_rmap_def_originate_eval);
-	sessions(Idle);
-	bgp_dest_unlock_node(dest);
+	family_begin(SAFI_LABELED_UNICAST, SAFI_UNICAST);
+	ok &= sequences("labeled unicast from the unicast RIB");
+	family_end();
+	family_begin(SAFI_LABELED_UNICAST, SAFI_LABELED_UNICAST);
+	ok &= sequences("labeled unicast from its own RIB");
+	family_end();
+	ok &= no_path_selected();
+	ok &= ids("the IDs of paths in the unicast RIB", SAFI_UNICAST);
+	ok &= ids("the IDs of paths in the RIB of labeled unicast", SAFI_LABELED_UNICAST);
+
 	bgp_delete(bgp);
 	bgp_pthreads_finish();
 	return !ok;

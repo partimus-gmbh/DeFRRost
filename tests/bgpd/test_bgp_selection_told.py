@@ -15,5 +15,10 @@ for case in [
     "one best path, repeated UPDATEs allowed",
     "one best path that waits for zebra",
     "a multipath",
+    "labeled unicast from the unicast RIB",
+    "labeled unicast from its own RIB",
+    "a path that cannot be selected",
+    "the IDs of paths in the unicast RIB",
+    "the IDs of paths in the RIB of labeled unicast",
 ]:
     TestBgpSelectionTold.okfail("who is told, %s" % case)
