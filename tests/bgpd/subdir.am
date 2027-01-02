@@ -1104,6 +1104,8 @@ tests_bgpd_test_bgp_vpn_leak_LDFLAGS = $(AM_LDFLAGS) \
 	-Wl,--wrap=vpn_leak_to_vrf_withdraw \
 	-Wl,--wrap=if_get_vrf_loopback \
 	-Wl,--wrap=bgp_lp_get \
+	-Wl,--wrap=ecommunity_free \
+	-Wl,--wrap=bgp_attr_flush \
 	# end
 tests_bgpd_test_bgp_vpn_leak_SOURCES = \
 	tests/bgpd/test_bgp_cli_probe.c \

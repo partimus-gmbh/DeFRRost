@@ -42,6 +42,7 @@
 #include "bgpd/bgpd.h"
 #include "bgpd/bgp_aspath.h"
 #include "bgpd/bgp_attr.h"
+#include "bgpd/bgp_clist.h"
 #include "bgpd/bgp_community.h"
 #include "bgpd/bgp_copy.h"
 #include "bgpd/bgp_ecommunity.h"
@@ -210,6 +211,54 @@ void __wrap_bgp_lp_get(int type, void *labelid,
 	if (red && labelid == &red->vpn_policy[AFI_IP])
 		red_label_request = cbfunc;
 	__real_bgp_lp_get(type, labelid, cbfunc);
+}
+
+/*
+ * The extended communities freed while a case watches are kept, not
+ * freed, until the watch ends, so no address freed in it is handed out
+ * again in it. A flush that meets one of them counts it and leaves it.
+ */
+static bool ecom_watch;
+static struct ecommunity *ecom_freed[16];
+static int ecom_freed_count;
+static int flushes_of_freed;
+
+void __wrap_ecommunity_free(struct ecommunity **ecom)
+{
+	if (!ecom_watch || !*ecom) {
+		__real_ecommunity_free(ecom);
+		return;
+	}
+	assert(ecom_freed_count < (int)array_size(ecom_freed));
+	ecom_freed[ecom_freed_count++] = *ecom;
+	*ecom = NULL;
+}
+
+void __wrap_bgp_attr_flush(struct attr *attr)
+{
+	struct ecommunity *ecom = bgp_attr_get_ecommunity(attr);
+	int i;
+
+	for (i = 0; ecom_watch && ecom && i < ecom_freed_count; i++)
+		if (ecom_freed[i] == ecom) {
+			flushes_of_freed++;
+			bgp_attr_set_ecommunity(attr, NULL);
+			break;
+		}
+	__real_bgp_attr_flush(attr);
+}
+
+static void ecom_watch_start(void)
+{
+	flushes_of_freed = 0;
+	ecom_watch = true;
+}
+
+static void ecom_watch_end(void)
+{
+	ecom_watch = false;
+	while (ecom_freed_count)
+		__real_ecommunity_free(&ecom_freed[--ecom_freed_count]);
 }
 
 /*
@@ -2486,6 +2535,80 @@ static void rt_of_rd_case(void)
  * link's copy is in a table, no copy was set twice and no source freed
  * while copies held it.
  */
+/*
+ * RED's export map takes the route target its policy added away and
+ * leaves a site of origin: the copy is withdrawn, and the attribute's
+ * lists are freed by the flush of the attribute, once.
+ */
+static void export_map_rt_case(void)
+{
+	struct community_list_value rt9 = {
+		.seq = COMMUNITY_SEQ_NUMBER_AUTO,
+		.direct = COMMUNITY_PERMIT,
+		.value = ecommunity_str2com("65001:9", ECOMMUNITY_ROUTE_TARGET, 0),
+	};
+	struct route_map *map = route_map_get("RED-EXPORT-EC");
+	struct route_map_index *index = route_map_index_get(map, RMAP_PERMIT, 10);
+	struct bgp_path_info *pi = red_network_exported("10.17.1.0/24");
+
+	assert(pi && rt9.value);
+	community_list_replace(bgp_clist, EXTCOMMUNITY_LIST_MASTER, "RED-RT9",
+			       EXTCOMMUNITY_LIST_STANDARD, &rt9, 1);
+	assert(rt9.ret == 0);
+	assert(route_map_add_set(index, "extcommunity soo", "65001:6") == RMAP_COMPILE_SUCCESS);
+	assert(route_map_add_set(index, "extended-comm-list", "RED-RT9 delete") ==
+	       RMAP_COMPILE_SUCCESS);
+	red->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_TOVPN] = map;
+
+	probe_call("RED's network exported through a map that deletes the route target");
+	probe_due("before it", "the network's copy", copies_of(pi, "65001:7", false), 1);
+	ecom_watch_start();
+	vpn_leak_from_vrf_update(def, red, pi);
+	ecom_watch_end();
+	run_queues();
+	probe_due("after it", "the flushes that met a list freed before them", flushes_of_freed, 0);
+	probe_due("after it", "the network's copy", copies_of(pi, "65001:7", false), 0);
+	probe_end_case("the extended communities of an export", "the map deletes the route target");
+
+	red->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_TOVPN] = NULL;
+	route_map_index_delete(index, 0);
+	community_list_replace(bgp_clist, EXTCOMMUNITY_LIST_MASTER, "RED-RT9",
+			       EXTCOMMUNITY_LIST_STANDARD, NULL, 0);
+	red_end();
+}
+
+/*
+ * RED's export map sets no extended community: the copy is withdrawn, and
+ * the list the policy added goes when the map drops it, at each export.
+ */
+static void export_map_none_case(void)
+{
+	struct route_map *map = route_map_get("RED-EXPORT-EC");
+	struct route_map_index *index = route_map_index_get(map, RMAP_PERMIT, 10);
+	struct bgp_path_info *pi = red_network_exported("10.17.2.0/24");
+	size_t lists;
+
+	assert(pi);
+	assert(route_map_add_set(index, "extcommunity", "none") == RMAP_COMPILE_SUCCESS);
+	red->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_TOVPN] = map;
+	vpn_leak_from_vrf_update(def, red, pi);
+	run_queues();
+
+	probe_call("RED's network exported again through a map that sets no extended community");
+	probe_due("before it", "the network's copy", copies_of(pi, "65001:7", false), 0);
+	lists = MTYPE_ECOMMUNITY->n_alloc;
+	vpn_leak_from_vrf_update(def, red, pi);
+	run_queues();
+	probe_due("after it", "the extended communities held beyond those before it",
+		  MTYPE_ECOMMUNITY->n_alloc - lists, 0);
+	probe_due("after it", "the network's copy", copies_of(pi, "65001:7", false), 0);
+	probe_end_case("the extended communities of an export", "the map sets none");
+
+	red->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_TOVPN] = NULL;
+	route_map_index_delete(index, 0);
+	red_end();
+}
+
 static void copy_audit(const char *after)
 {
 	struct bgp_copy_audit audit;
@@ -2569,6 +2692,9 @@ int main(void)
 	export_inherited_service_case();
 	export_refused_takeover_case();
 	copy_audit("a source and its copies");
+	export_map_rt_case();
+	export_map_none_case();
+	copy_audit("the extended communities of an export");
 	oracle_sequences();
 	refused_import_case();
 	copy_audit("an import refused");
