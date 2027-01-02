@@ -1081,7 +1081,7 @@ struct bgp {
 	/* EVPN related information */
 
 	/* EVI hash table */
-	struct hash *vnihash;
+	struct hash *evpn_bd_hash;
 
 	/*
 	 * VNI hash table based on SVI ifindex as its key.
@@ -1089,7 +1089,7 @@ struct bgp {
 	 * overlay index recursive lookup.
 	 * For this purpose, a hashtable is added which optimizes this lookup.
 	 */
-	struct hash *vni_svi_hash;
+	struct hash *evpn_bd_svi_hash;
 
 	/* EVPN enable - advertise local VNIs and their MACs etc. */
 	int advertise_all_vni;
@@ -1188,7 +1188,7 @@ struct bgp {
 	struct bgp_evpn_effective_fq_rt_slu_head effective_fq_import_rts;
 	struct bgp_evpn_effective_fq_rt_slu_head effective_fq_export_rts;
 
-	/* list of corresponding l2vnis (struct bgpevpn) */
+	/* list of corresponding l2vnis (struct evpn_bd) */
 	struct list *l2vnis;
 
 	/* route map for advertise ipv4/ipv6 unicast (type-5 routes) */

@@ -55,7 +55,7 @@
 
 enum bgp_rd_index_kind {
 	BGP_RD_INDEX_INSTANCE = 1, /* struct bgp, vrf_rd_id */
-	BGP_RD_INDEX_VNI,	   /* struct bgpevpn, rd_id */
+	BGP_RD_INDEX_VNI,	   /* struct evpn_bd, rd_id */
 	BGP_RD_INDEX_ES_FRAG,	   /* struct bgp_evpn_es_frag, rd_id */
 	BGP_RD_INDEX_TREE,	   /* a bridge domain of the model's tree (claimed) */
 	BGP_RD_INDEX_TREE_IPVRF,   /* an IP-VRF of the model's tree (claimed) */

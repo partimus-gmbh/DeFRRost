@@ -1248,7 +1248,7 @@ tests_bgpd_test_bgp_evpn_policy_LDFLAGS = $(AM_LDFLAGS) \
 	-Wl,--wrap=bgp_evpn_handle_global_macvrf_soo_change \
 	-Wl,--wrap=bgp_evpn_mh_use_l3nhg_change \
 	-Wl,--wrap=bgp_evpn_mh_evi_per_es_frag_change \
-	-Wl,--wrap=bgp_evpn_lookup_vni \
+	-Wl,--wrap=evpn_bd_lookup \
 	# end
 tests_bgpd_test_bgp_evpn_policy_SOURCES = \
 	tests/bgpd/test_bgp_cli_probe.c \
@@ -1286,7 +1286,7 @@ tests_bgpd_test_bgp_commit_hold_LDFLAGS = $(AM_LDFLAGS) \
 	-Wl,--wrap=bgp_evpn_flood_control_change \
 	-Wl,--wrap=bgp_evpn_vrf_install_routes \
 	-Wl,--wrap=bgp_evpn_handle_router_id_update \
-	-Wl,--wrap=bgp_evpn_lookup_vni \
+	-Wl,--wrap=evpn_bd_lookup \
 	-Wl,--wrap=bgp_evpn_export_type5_route \
 	-Wl,--wrap=bgp_evpn_advertise_type5_route \
 	-Wl,--wrap=bgp_evpn_withdraw_type5_route \

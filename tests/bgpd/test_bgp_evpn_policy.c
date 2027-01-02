@@ -18,7 +18,7 @@
  * 100 in dc; the l3vpn RED with BGP and the IP-VRF of L3VNI 4000 in dc
  * (its VRF does not exist). Every commit writes the whole tree: the
  * settings of VNI 100, of the domain and of RED's IP-VRF as the case last
- * set them. A case that needs a live VNI sets VNI_FLAG_LIVE by hand and
+ * set them. A case that needs a live VNI sets EVPN_BD_FLAG_LIVE by hand and
  * clears it after.
  */
 
@@ -48,7 +48,7 @@
 #include "tests/bgpd/test_bgp_evpn_policy.h"
 
 static struct bgp *def, *red;
-static struct bgpevpn *vni100;
+static struct evpn_bd *vni100;
 
 /* The kinds of calls, counted per command. */
 enum callee {
@@ -105,24 +105,24 @@ static void counts_reset(void)
 
 /* The stand-ins. */
 
-void __wrap_bgp_evpn_handle_rd_change(struct bgp *bgp, struct bgpevpn *vpn, int withdraw)
+void __wrap_bgp_evpn_handle_rd_change(struct bgp *bgp, struct evpn_bd *vpn, int withdraw)
 {
 	count(withdraw ? C_RD_WITHDRAW : C_RD_ADVERTISE, bgp);
 }
 
-int __wrap_bgp_evpn_install_routes(struct bgp *bgp, struct bgpevpn *vpn)
+int __wrap_bgp_evpn_install_routes(struct bgp *bgp, struct evpn_bd *vpn)
 {
 	count(C_INSTALL, bgp);
 	return 0;
 }
 
-int __wrap_bgp_evpn_uninstall_routes(struct bgp *bgp, struct bgpevpn *vpn)
+int __wrap_bgp_evpn_uninstall_routes(struct bgp *bgp, struct evpn_bd *vpn)
 {
 	count(C_UNINSTALL, bgp);
 	return 0;
 }
 
-int __wrap_bgp_evpn_handle_export_rt_change(struct bgp *bgp, struct bgpevpn *vpn)
+int __wrap_bgp_evpn_handle_export_rt_change(struct bgp *bgp, struct evpn_bd *vpn)
 {
 	count(C_EXPORT, bgp);
 	return 0;
@@ -143,7 +143,7 @@ void __wrap_update_advertise_vrf_routes(struct bgp *bgp_vrf)
 	count(C_VRF_ROUTES, bgp_vrf);
 }
 
-int __wrap_update_routes_for_vni(struct bgp *bgp, struct bgpevpn *vpn)
+int __wrap_update_routes_for_vni(struct bgp *bgp, struct evpn_bd *vpn)
 {
 	count(C_VNI_ROUTES, bgp);
 	return 0;
@@ -181,9 +181,9 @@ void __wrap_bgp_evpn_mh_evi_per_es_frag_change(uint32_t limit)
 
 
 /* Counted nowhere: the real function. */
-struct bgpevpn *__wrap_bgp_evpn_lookup_vni(struct bgp *bgp, vni_t vni)
+struct evpn_bd *__wrap_evpn_bd_lookup(struct bgp *bgp, vni_t vni)
 {
-	return __real_bgp_evpn_lookup_vni(bgp, vni);
+	return __real_evpn_bd_lookup(bgp, vni);
 }
 
 /* The frame. */
@@ -215,12 +215,12 @@ static void direct_counts_due(const int *due)
 		probe_due("after it", callee_name[c], counted[c], due[c]);
 }
 
-static void live(struct bgpevpn *vpn, bool on)
+static void live(struct evpn_bd *vpn, bool on)
 {
 	if (on)
-		SET_FLAG(vpn->flags, VNI_FLAG_LIVE);
+		SET_FLAG(vpn->flags, EVPN_BD_FLAG_LIVE);
 	else
-		UNSET_FLAG(vpn->flags, VNI_FLAG_LIVE);
+		UNSET_FLAG(vpn->flags, EVPN_BD_FLAG_LIVE);
 }
 
 #define DUE(...) ((const int[C_N]){ __VA_ARGS__ })
@@ -314,8 +314,8 @@ static void vni_rd_cases(void)
 		    DUE([C_RD_WITHDRAW] = 1, [C_RD_ADVERTISE] = 1));
 	vni_evpn = rd_text(&vni100->prd);
 	commit_case("rd <the auto RD>", "the value of the auto RD, live", NONE);
-	probe_due("rd <the auto RD>", "the RD not stored as configured", !is_rd_configured(vni100),
-		  false);
+	probe_due("rd <the auto RD>", "the RD not stored as configured",
+		  !evpn_bd_is_rd_configured(vni100), false);
 	probe_end_case("rd <the auto RD>", "stored as configured");
 	vni_evpn = "";
 	commit_case("rd removed", "configured with the auto value, live", NONE);
@@ -555,8 +555,8 @@ int main(void)
 	red = bgp_lookup_by_name("RED");
 	assert(def && red);
 	assert(EVPN_ENABLED(def));
-	vni100 = bgp_evpn_lookup_vni(def, 100);
-	assert(vni100 && CHECK_FLAG(vni100->flags, VNI_FLAG_CFGD));
+	vni100 = evpn_bd_lookup(def, 100);
+	assert(vni100 && CHECK_FLAG(vni100->flags, EVPN_BD_FLAG_CFGD));
 	assert(bgp_lookup_by_vrf_id(vni100->tenant_vrf_id) == def);
 	probe_on_command = on_command;
 
