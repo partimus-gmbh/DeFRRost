@@ -18,6 +18,10 @@ TestRoutemapSetOrder.okfail("one order whatever the history: metric")
 TestRoutemapSetOrder.okfail("one order whatever the history: VPN next hop")
 TestRoutemapSetOrder.okfail("one order whatever the history: global IPv6 next hop")
 TestRoutemapSetOrder.okfail("one order whatever the history: EVPN gateway IP")
+TestRoutemapSetOrder.okfail("one order whatever the history: EVPN MPLS Label1")
+TestRoutemapSetOrder.okfail(
+    "one order whatever the history: EVPN MPLS Label2 and label of type 5"
+)
 TestRoutemapSetOrder.okfail("one order whatever the history: next hops of all families")
 TestRoutemapSetOrder.okfail("one order whatever the history: AIGP and metric")
 TestRoutemapSetOrder.okfail(

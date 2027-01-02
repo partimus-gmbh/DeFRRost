@@ -235,7 +235,34 @@ Match Conditions
 
 ``frr-bgp-route-map:evpn-vni``
    This is a BGP EVPN specific match condition which matches to EVPN VNI id.
-   The number is a range from (1-6777215).
+   The number is a range from (1-16777215). It only matches VXLAN routes of
+   type-1 (EAD), type-2 (MAC/IP Advertisement) and type-5 (IP Prefix), and
+   matches if any of their MPLS Label fields carries the VNI, so on type-2
+   routes both the L2VNI (MPLS Label1) and the L3VNI (MPLS Label2). Other
+   routes are ignored by this match rather than not matched: a route-map
+   entry whose matches all ignore a route is skipped, and if every entry
+   skips it, the route is permitted. The conditions below match a single
+   label field.
+
+``frr-bgp-route-map:evpn-l2vni``
+   Matches the L2VNI, the MPLS Label1 field of a type-2 route. Only VXLAN
+   routes match.
+
+``frr-bgp-route-map:evpn-l3vni``
+   Matches the L3VNI, the MPLS Label2 field of a type-2 route or the MPLS
+   Label field of a type-5 route. Only VXLAN routes match. A type-2 route
+   without MPLS Label2 does not match.
+
+``frr-bgp-route-map:evpn-rt2-mpls-label1``, ``frr-bgp-route-map:evpn-rt2-mpls-label2``, ``frr-bgp-route-map:evpn-rt5-mpls-label``
+   Match the MPLS Label1 or MPLS Label2 field of a type-2 route, or the MPLS
+   Label field of a type-5 route. These match routes of every
+   encapsulation. The value is a VNI on VXLAN routes (:rfc:`8365`, all 24
+   bits of the field) and an MPLS label on all other routes (the high-order
+   20 bits of the field).
+
+   For all five label conditions, a route that does not have the field, of
+   another route type, or of another encapsulation where only VXLAN is
+   matched, does not match. The number is a range from (0-16777215).
 
 .. _route-map-set-command:
 

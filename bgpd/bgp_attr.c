@@ -1363,6 +1363,10 @@ unsigned int attrhash_key_make(const void *p)
 	if (bgp_attr_get_pmsi_tnl_type(attr) == PMSI_TNLTYPE_INGR_REPL)
 		key = jhash(bgp_attr_get_tunn_id(attr)->s6_addr, IPV6_MAX_BYTELEN, key);
 	key = jhash(bgp_attr_get_rmac(attr), sizeof(struct ethaddr), key);
+	if (bgp_attr_get_evpn_label_set(attr)) {
+		MIX(attr->extra->evpn_label_set);
+		key = jhash(attr->extra->evpn_label, sizeof(attr->extra->evpn_label), key);
+	}
 	if (bgp_attr_get_nhc(attr))
 		MIX(bgp_nhc_hash_key_make(bgp_attr_get_nhc(attr)));
 	if (bgp_attr_get_ls_attr(attr))
@@ -1422,6 +1426,7 @@ bool attrhash_cmp(const void *p1, const void *p2)
 		    bgp_attr_get_partial_attrs(attr1) == bgp_attr_get_partial_attrs(attr2) &&
 		    !memcmp(bgp_attr_get_rmac(attr1), bgp_attr_get_rmac(attr2),
 			    sizeof(struct ethaddr)) &&
+		    bgp_attr_evpn_labels_same(attr1, attr2) &&
 		    bgp_nhc_same(bgp_attr_get_nhc(attr1), bgp_attr_get_nhc(attr2)) &&
 		    bgp_ls_attr_same(bgp_attr_get_ls_attr(attr1), bgp_attr_get_ls_attr(attr2)) &&
 		    (bgp_attr_get_pmsi_tnl_type(attr1) == bgp_attr_get_pmsi_tnl_type(attr2)) &&

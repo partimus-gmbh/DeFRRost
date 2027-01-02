@@ -741,10 +741,7 @@ struct bpacket *subgroup_update_packet(struct update_subgroup *subgrp)
 	uint32_t addpath_tx_id = 0;
 	struct prefix_rd *prd = NULL;
 	mpls_label_t *label_pnt = NULL;
-	mpls_label_t labels[BGP_MAX_LABELS] = { MPLS_INVALID_LABEL };
 	uint8_t num_labels = 0;
-	/* the labels of the packed tuple */
-	struct bgp_labels packed_labels = {};
 	struct bgp_ls_nlri *ls_nlri = NULL;
 	bool packet_is_upa = false;
 
@@ -897,16 +894,15 @@ struct bpacket *subgroup_update_packet(struct update_subgroup *subgrp)
 			prd = (struct prefix_rd *)bgp_dest_rd(dest);
 
 			/*
-			 * labeled unicast and an MPLS VPN
-			 * path with a next hop label binding: the labels of
-			 * bgp_path_adv_labels(), as the Adj-RIB-Out compared them.
+			 * The labels the update was queued with, not those of
+			 * the path as it is now: the attributes belong to
+			 * them. A path or a local label that changed since
+			 * queues the route again.
 			 */
-			if (safi == SAFI_LABELED_UNICAST ||
-			    (path && bgp_path_adv_nh_bound_label(path, peer, afi, safi))) {
-				bgp_path_adv_labels(dest, path, peer, afi, safi, labels,
-						    &num_labels);
-				label_pnt = &labels[0];
-			} else if (afi == AFI_BGP_LS && safi == SAFI_BGP_LS) {
+			num_labels = adv->labels ? adv->labels->num_labels : 0;
+			label_pnt = num_labels ? &adv->labels->label[0] : NULL;
+
+			if (afi == AFI_BGP_LS && safi == SAFI_BGP_LS) {
 				ls_nlri = dest->ls_nlri;
 				if (!ls_nlri) {
 					flog_err(EC_BGP_UPDATE_SND,
@@ -936,14 +932,6 @@ struct bpacket *subgroup_update_packet(struct update_subgroup *subgrp)
 						   " send UPDATE BGP-LS NLRI",
 						   subgrp->update_group->id, subgrp->id);
 				}
-			}
-
-			else {
-				num_labels = BGP_PATH_INFO_NUM_LABELS(path);
-				label_pnt =
-					num_labels
-						? &path->extra->labels->label[0]
-						: NULL;
 			}
 
 			if (stream_empty(snlri))
@@ -1000,16 +988,9 @@ struct bpacket *subgroup_update_packet(struct update_subgroup *subgrp)
 			subgrp->scount++;
 
 		adj->attr = bgp_attr_intern(adv->baa->attr);
-		/*
-		 * and the labels packed with them, by the
-		 * function the enqueue compares with: the packed tuple of
-		 * bgp_adj_out_set_subgroup()
-		 */
-		packed_labels.num_labels = 0;
-		bgp_path_adv_labels(dest, path, peer, afi, safi, packed_labels.label,
-				    &packed_labels.num_labels);
+		/* and the labels packed with them: the packed tuple of bgp_adj_out_set_subgroup() */
 		bgp_labels_unintern(&adj->labels);
-		adj->labels = bgp_labels_intern(&packed_labels);
+		adj->labels = bgp_labels_intern(adv->labels);
 		adv = bgp_advertise_clean_subgroup(subgrp, adj);
 	}
 
