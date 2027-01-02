@@ -28,10 +28,12 @@ The settings, each with its states:
 - the neighbor's connected-check: unset, set and unset on a session that is
   up, set by the group, set while the neighbor waits
 - the instance's ebgp-next-hop-connected-check: true, switched off while a
-  neighbor waits and while one is up, also beside the neighbor's own check
+  neighbor waits and while one is up, also beside the neighbor's own check,
+  switched on while one is up with and without fast-convergence
 - ebgp-multihop: unset, set at the start, set while the neighbor waits
 - fast-convergence and ttl-security-hops: off and on, each with the other
-- remote-as auto: learned as internal and as external
+- remote-as auto: learned as internal, also over two hops, and as external
+- local-as with dual-as: the neighbor expects either AS
 """
 
 import json
@@ -58,6 +60,7 @@ R2 = "10.0.1.2"
 R2_LOOPBACK = "10.0.0.2"
 R3 = "10.0.2.3"
 R4 = "10.0.3.4"
+R4_V6 = "2001:db8:3::4"
 LOOPBACK_ROUTE = R2_LOOPBACK + "/32"
 VIA_R2 = "172.16.1.0/24"
 # no connect timer runs out within this many seconds
@@ -131,7 +134,8 @@ def drops(r1, address):
 
 def registrations(r1, address):
     "bgpd's registrations of address in zebra: whether each needs connected."
-    entry = json.loads(r1.vtysh_cmd("show ip nht json"))["default"]["ipv4"]
+    ip, family = ("ipv6", "ipv6") if ":" in address else ("ip", "ipv4")
+    entry = json.loads(r1.vtysh_cmd("show {} nht json".format(ip)))["default"][family]
     return sorted(
         client["nhtConnected"]
         for resolution in entry.get(address, {}).get("resolutions", [])
@@ -298,10 +302,11 @@ def announced(r1, name, prefix, valid):
         expect(partial(route_is, r1, prefix, None))
 
 
-def settle(r1):
+def settle(r1, name="r4"):
     """Return when bgpd has the answers to all it has asked zebra so far: here
-    is the answer to a question that bgpd asks after them."""
-    with announced(r1, "r4", "172.16.6.0/24", True):
+    is the answer to a question that bgpd asks after them, for a route of the
+    router name."""
+    with announced(r1, name, "172.16.6.0/24", True):
         pass
 
 
@@ -313,10 +318,11 @@ MULTIHOP = {"ebgp-multihop": 5}
 #
 
 
-@pytest.mark.parametrize("address, connected", [(R3, True)])
+@pytest.mark.parametrize("address, connected", [(R4, False), (R3, True)])
 def test_learned_as_decides_the_question(r1, address, connected):
     """A neighbor with remote-as auto is asked for as external until its OPEN
-    comes. r3 is external and needs a connected route from then on, too."""
+    comes. r4 turns out internal and takes any route from then on, r3 is
+    external and needs a connected one."""
     edit_ok(r1, "delete", BGP + "/neighbor[address='{}']".format(address))
     expect(partial(is_gone, r1, address))
     merge(
@@ -337,6 +343,146 @@ def test_learned_as_decides_the_question(r1, address, connected):
     assert drops(r1, address) == 0
 
 
+@pytest.mark.parametrize(
+    "ip, r3_net, r4_net, length",
+    [
+        ("ip", "10.0.2.", "10.0.3.", "0/24"),
+        ("ip -6", "2001:db8:2::", "2001:db8:3::", "/64"),
+    ],
+    ids=["ipv4", "ipv6"],
+)
+def test_learned_internal_over_two_hops(r1, ip, r3_net, r4_net, length):
+    """r4 takes any AS from r3, two hops away over r1. Until the OPEN of r3
+    says that it is internal, r4 sends with a hop limit of one."""
+    r3, r4 = (get_topogen().gears[name] for name in ("r3", "r4"))
+    dials = {
+        "address": r4_net + "4",
+        "remote-as": 65001,
+        "local-as": {"as-number": 65001},
+        "timers": {"connect-retry": 1},
+    }
+    waits = {"address": r3_net + "3", "remote-as": "auto"}
+    sides = [(r3, r3_net, r4_net, dials), (r4, r4_net, r3_net, waits)]
+    try:
+        for router, own, other, entry in sides:
+            router.cmd_raises(
+                "{} route add {}{} via {}1".format(ip, other, length, own)
+            )
+            merge(router, {"neighbor": [entry]})
+        for router, _, _, entry in sides:
+            expect(partial(session, router, entry["address"]))
+    finally:
+        for router, _, other, entry in sides:
+            path = "/neighbor[address='{}']".format(entry["address"])
+            edit_ok(router, "remove", BGP + path)
+            expect(partial(is_gone, router, entry["address"]))
+            router.run("{} route del {}{}".format(ip, other, length))
+
+
+@contextmanager
+def connected_route_gone(r1):
+    """r1 reaches r4 by a route of the kernel alone: its address has no subnet
+    any more. The session keeps its address."""
+
+    def selected(prefix):
+        # wait for one route before the other goes: between them zebra has none
+        routes = json.loads(r1.vtysh_cmd("show ip route json")).get(prefix, [])
+        return None if any(entry.get("selected") for entry in routes) else routes
+
+    r1.cmd_raises("ip addr add 10.0.3.1/32 dev r1-eth2")
+    r1.cmd_raises("ip route add 10.0.3.4/32 dev r1-eth2")
+    expect(partial(selected, "10.0.3.4/32"))
+    r1.cmd_raises("ip addr del 10.0.3.1/24 dev r1-eth2")
+    try:
+        yield
+    finally:
+        r1.run("ip addr add 10.0.3.1/24 dev r1-eth2")
+        expect(partial(selected, "10.0.3.0/24"))
+        r1.run("ip route del 10.0.3.4/32 dev r1-eth2")
+        r1.run("ip addr del 10.0.3.1/32 dev r1-eth2")
+
+
+def r4_expects(r1_address, as_number):
+    "r4 has r1 as a neighbor of this AS, and waits for its connection."
+    merge(
+        get_topogen().gears["r4"],
+        {
+            "neighbor": [
+                {
+                    "address": r1_address,
+                    "remote-as": as_number,
+                    "transport": {"passive-mode": True},
+                }
+            ]
+        },
+    )
+
+
+@pytest.mark.parametrize("address", [R4, R4_V6], ids=["ipv4", "ipv6"])
+def test_either_local_as(r1, address):
+    """r1 presents AS 65009 to r4, or its own 65001 where r4 refuses the other
+    one. The session is internal with 65001 and takes any route, external with
+    65009 and needs a connected one."""
+    r4 = get_topogen().gears["r4"]
+    own = address[:-1] + "1"
+    if address == R4:
+        edit_ok(r1, "delete", BGP + "/neighbor[address='{}']".format(address))
+        expect(partial(is_gone, r1, address))
+    try:
+        r4_expects(own, 65001)
+        with instance_leaf(r1, "fast-convergence", True):
+            merge(
+                r1,
+                {
+                    "neighbor": [
+                        {
+                            "address": address,
+                            "remote-as": 65001,
+                            "local-as": {"as-number": 65009, "dual-as": True},
+                            "timers": {"connect-retry": 1},
+                        }
+                    ]
+                },
+            )
+            expect(partial(session, r1, address))
+            expect(partial(registered, r1, address, False))
+            if address == R4:
+                before = drops(r1, address)
+                with connected_route_gone(r1):
+                    # r4's routes have our own AS in front, as its local AS
+                    settle(r1, "r3")
+                    assert session(r1, address) is None
+                assert drops(r1, address) == before
+
+            r4_expects(own, 65009)
+            expect(partial(session, r1, address, False))
+            expect(partial(session, r1, address))
+            expect(partial(registered, r1, address, True))
+            if address == R4:
+                with connected_route_gone(r1):
+                    expect(partial(session, r1, address, False), count=15)
+                expect(partial(session, r1, address))
+    finally:
+        edit_ok(r1, "delete", BGP + "/neighbor[address='{}']".format(address))
+        expect(partial(is_gone, r1, address))
+        if address == R4:
+            r4_expects(own, 65001)
+            merge(
+                r1,
+                {
+                    "neighbor": [
+                        {
+                            "address": address,
+                            "remote-as": "auto",
+                            "timers": {"connect-retry": 1},
+                        }
+                    ]
+                },
+            )
+        else:
+            edit_ok(r4, "delete", BGP + "/neighbor[address='{}']".format(own))
+
+
 def instance_check_off(r1):
     return instance_leaf(r1, "ebgp-next-hop-connected-check", False)
 
@@ -350,10 +496,11 @@ def leaf_set(r1, leaf, value):
 @pytest.mark.parametrize(
     "change",
     [
+        instance_check_off,
         partial(leaf_set, leaf="connected-check", value=False),
         partial(leaf_set, leaf="ebgp-multihop", value=5),
     ],
-    ids=["neighbor", "multihop"],
+    ids=["instance", "neighbor", "multihop"],
 )
 def test_waiting_neighbor_starts_when_any_route_will_do(r1, change):
     """r2 at its loopback waits for a connected route. A setting that lets it
@@ -366,7 +513,7 @@ def test_waiting_neighbor_starts_when_any_route_will_do(r1, change):
             expect(partial(session, r1, R2_LOOPBACK), count=SOON)
 
 
-@pytest.mark.parametrize("own", [False])
+@pytest.mark.parametrize("own", [None, False])
 def test_instance_check_off_while_up(r1, own):
     """The instance's check ends on a session that is up: the neighbor takes
     any route from then on, as it does already with its own check off. The
@@ -380,6 +527,24 @@ def test_instance_check_off_while_up(r1, own):
             assert drops(r1, R2) == 0
             assert session(r1, R2) is None
             assert registered(r1, R2, False) is None
+
+
+@pytest.mark.parametrize("fast", [False, True])
+def test_instance_check_on_while_up(r1, fast):
+    """The instance's check begins on a session over a route that is not
+    connected: with fast-convergence the session goes, else it stays."""
+    with loopback_reached(r1), instance_leaf(r1, "fast-convergence", fast):
+        with instance_check_off(r1):
+            with neighbor(r1, R2_LOOPBACK):
+                expect(partial(session, r1, R2_LOOPBACK))
+                merge(r1, {"ebgp-next-hop-connected-check": True})
+                expect(partial(registered, r1, R2_LOOPBACK, True))
+                settle(r1)
+                if fast:
+                    expect(partial(session, r1, R2_LOOPBACK, False), count=15)
+                else:
+                    assert drops(r1, R2_LOOPBACK) == 0
+                    assert session(r1, R2_LOOPBACK) is None
 
 
 @pytest.mark.parametrize("before, after", [(None, False), (False, None)])

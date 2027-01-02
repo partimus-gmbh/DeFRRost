@@ -110,13 +110,17 @@ struct bgp_peer_nht_step bgp_peer_nht_step(const struct bgp_peer_nht_facts *fact
 		step.tell_incoming = lost;
 		break;
 	case BGP_PEER_NHT_CHANGED:
+		if (facts->request_queued)
+			break;
+		fallthrough;
+	case BGP_PEER_NHT_SETTLED:
 	case BGP_PEER_NHT_TAKEOVER:
 		if (facts->known == BGP_NHT_UNKNOWN || facts->known == facts->told)
 			break;
 		step.told = facts->known;
 		step.tell = true;
 		/* at a takeover the other connection is the one that goes */
-		step.tell_incoming = lost && ev == BGP_PEER_NHT_CHANGED;
+		step.tell_incoming = lost && ev != BGP_PEER_NHT_TAKEOVER;
 		break;
 	case BGP_PEER_NHT_TAKEOVER_ATTACHED:
 		step.told = facts->known;
@@ -418,6 +422,7 @@ struct bgp_peer_nht_step bgp_peer_nht_event(struct peer *peer, enum bgp_peer_nht
 		.known = peer->nht_entry ? bgp_nht_entry_known(peer->nht_entry) : BGP_NHT_UNKNOWN,
 		.zebra_seen = bgp_zebra_num_connects() != 0,
 		.ask_again = connection->nht_ask_again,
+		.request_queued = event_is_scheduled(peer->t_nht_request),
 	};
 	struct bgp_peer_nht_step step = bgp_peer_nht_step(&facts, ev);
 	bool up = facts.known == BGP_NHT_UP;
@@ -441,6 +446,8 @@ void peer_nh_map(struct peer *peer, struct bgp_nexthop_cache *bnc)
 	peer->nht_entry = bnc;
 	if (bnc)
 		LIST_INSERT_HEAD(&bnc->peers, peer, nht_thread);
+	else
+		event_cancel(&peer->t_nht_request);
 	/* what it was told was about the other entry */
 	bgp_peer_nht_event(peer, BGP_PEER_NHT_LOST);
 	/* and so is the attempt under way */
