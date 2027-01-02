@@ -925,8 +925,7 @@ static bool subgroup_announce_dests(struct bgp_table *table, safi_t safi_rib, vo
 			if (bgp_path_is_selected(ri))
 				subgroup_process_announce_selected(
 					subgrp, ri, dest, afi, safi,
-					bgp_addpath_id_for_peer(peer, afi, safi_rib,
-								&ri->tx_addpath));
+					bgp_addpath_id_for_peer(peer, afi, safi, &ri->tx_addpath));
 		}
 	}
 	return false;
@@ -1221,7 +1220,7 @@ void subgroup_default_originate_unconfig(struct update_subgroup *subgrp)
 	if (!dest)
 		return;
 
-	addpath_capable = bgp_addpath_encode_tx(peer, afi, safi_rib);
+	addpath_capable = bgp_addpath_encode_tx(peer, afi, safi);
 
 	if (addpath_capable) {
 		/* For Add-Path, announce all eligible paths with proper path-limit */
@@ -1231,8 +1230,7 @@ void subgroup_default_originate_unconfig(struct update_subgroup *subgrp)
 		pi = bgp_dest_selected(dest);
 		if (pi)
 			subgroup_process_announce_selected(subgrp, pi, dest, afi, safi_rib,
-							   bgp_addpath_id_for_peer(peer, afi,
-										   safi_rib,
+							   bgp_addpath_id_for_peer(peer, afi, safi,
 										   &pi->tx_addpath));
 	}
 	bgp_dest_unlock_node(dest);

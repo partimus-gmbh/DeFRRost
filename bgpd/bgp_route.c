@@ -4038,7 +4038,7 @@ bool subgroup_process_announce_selected(struct update_subgroup *subgrp,
 					afi_t afi, safi_t safi, uint32_t addpath_tx_id)
 {
 	const struct prefix *p;
-	struct peer *onlypeer, *peer;
+	struct peer *onlypeer;
 	struct attr attr = { 0 }, *pattr = &attr;
 	struct bgp *bgp;
 	bool advertise;
@@ -4046,7 +4046,6 @@ bool subgroup_process_announce_selected(struct update_subgroup *subgrp,
 
 	p = bgp_dest_get_prefix(dest);
 	bgp = SUBGRP_INST(subgrp);
-	peer = SUBGRP_PEER(subgrp);
 	onlypeer = ((SUBGRP_PCOUNT(subgrp) == 1) ? (SUBGRP_PFIRST(subgrp))->peer
 						 : NULL);
 
@@ -4082,26 +4081,6 @@ bool subgroup_process_announce_selected(struct update_subgroup *subgrp,
 						bgp_attr_flush(pattr);
 
 					announced = true;
-
-					/* Remove paths from Adj-RIB-Out if it's not a best (selected) path.
-					 * Why should we keep Adj-RIB-Out with stale paths?
-					 */
-					if (!bgp_addpath_encode_tx(peer, afi, safi)) {
-						struct bgp_adj_out *adj, *adj_next;
-
-						RB_FOREACH_SAFE (adj, bgp_adj_out_rb,
-								 &dest->adj_out, adj_next) {
-							if (adj->subgroup != subgrp)
-								continue;
-
-							if (!adj->adv &&
-							    adj->addpath_tx_id != addpath_tx_id) {
-								bgp_adj_out_unset_subgroup(dest,
-											   subgrp,
-											   adj->addpath_tx_id);
-							}
-						}
-					}
 				} else {
 					bgp_adj_out_unset_subgroup(dest, subgrp, addpath_tx_id);
 					bgp_attr_flush(pattr);
@@ -5122,7 +5101,9 @@ static inline void bgp_gr_start_route_select_timer(struct bgp *bgp, afi_t afi, s
  * The EVPN wait ended: the unicast tables that waited for it go on. A table
  * with deferred paths is selected (by the route-select timer, a table can
  * hold more than one batch), one whose own wait ended without paths left is
- * complete. A table that is not in a graceful restart of its own holds
+ * complete. That one waited for this end only, so it is complete also when
+ * its instance lost its L3VNI meanwhile and nothing says any more that the
+ * table waited. A table that is not in a graceful restart of its own holds
  * deferred imports only: it opens its wait toward zebra here.
  */
 static void bgp_evpn_handle_deferred_bestpath_for_vrfs(void)
@@ -5133,6 +5114,10 @@ static void bgp_evpn_handle_deferred_bestpath_for_vrfs(void)
 	safi_t safi = SAFI_UNICAST;
 
 	for (ALL_LIST_ELEMENTS_RO(bm->bgp, node, bgp_vrf)) {
+		/* its end at zebra ends its restart there */
+		if (CHECK_FLAG(bgp_vrf->flags, BGP_FLAG_DELETE_IN_PROGRESS))
+			continue;
+
 		for (afi = AFI_IP; afi <= AFI_IP6; afi++) {
 			struct graceful_restart_info *gr_info = &bgp_vrf->gr_info[afi][safi];
 
@@ -5147,8 +5132,7 @@ static void bgp_evpn_handle_deferred_bestpath_for_vrfs(void)
 				continue;
 
 			if (!gr_info->gr_deferred) {
-				if (bgp_gr_holds_evpn_imports(bgp_vrf, afi, safi) &&
-				    !gr_info->route_sync_tier2 &&
+				if (!gr_info->route_sync_tier2 &&
 				    BGP_GR_SELECT_DEFER_DONE(bgp_vrf, afi, safi))
 					bgp_process_gr_deferral_complete(bgp_vrf, afi, safi);
 				continue;
