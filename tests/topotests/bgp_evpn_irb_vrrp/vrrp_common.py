@@ -499,17 +499,21 @@ def check_held(node, devs=(VRRP_DEV4, VRRP_DEV6), down=True):
 #
 
 
-def vrrpd_router(node, vrid=GROUP_ID, ifname=SVI):
-    "vrrpd's virtual router vrid on ifname (show vrrp json), None without one."
+def vrrpd_router(node, vrid=GROUP_ID, ifname=SVI, services=None):
+    """vrrpd's virtual router vrid on ifname (show vrrp json), None without
+    one. A set's router and a classic group can share vrid on ifname:
+    services True takes the set's, False the classic one, None either."""
     for vr in node.vtysh_cmd("show vrrp json", isjson=True):
-        if vr.get("vrid") == vrid and vr.get("interface") == ifname:
+        if vr.get("vrid") != vrid or vr.get("interface") != ifname:
+            continue
+        if services is None or services == ("servicesSet" in vr):
             return vr
     return None
 
 
 def vrrpd_instance(node, family, vrid=GROUP_ID, ifname=SVI):
-    "The v4 or v6 part of vrrpd's virtual router, {} without one."
-    return (vrrpd_router(node, vrid, ifname) or {}).get(
+    "The v4 or v6 part of the set's virtual router in vrrpd, {} without one."
+    return (vrrpd_router(node, vrid, ifname, services=True) or {}).get(
         "v4" if family == "ipv4" else "v6", {}
     )
 
@@ -540,7 +544,7 @@ def check_role(node, role, families=FAMILIES):
 
 def vrrpd_status(node, families=FAMILIES):
     "{family: status} of the set's instances in vrrpd, None without a router."
-    vr = vrrpd_router(node) or {}
+    vr = vrrpd_router(node, services=True) or {}
     return {
         fam: vr.get("v4" if fam == "ipv4" else "v6", {}).get("status")
         for fam in families

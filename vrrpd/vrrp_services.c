@@ -366,8 +366,9 @@ static struct interface *vrrp_svc_release(struct vrrp_svc_set *s, struct interfa
 /*
  * Bring the set's virtual router in line with its configuration and its
  * bindings: none without a configuration, without a binding or while
- * another virtual router holds the VRID on the SVI. The set lets go of
- * what it no longer holds before it takes anything.
+ * another set's virtual router holds the VRID on the SVI. A classic one
+ * there waits for the set (vrrp_vrid.h). The set lets go of what it no
+ * longer holds before it takes anything.
  */
 static void vrrp_svc_apply(struct vrrp_svc_set *s)
 {
@@ -381,8 +382,9 @@ static void vrrp_svc_apply(struct vrrp_svc_set *s)
 	}
 
 	if (!s->vr) {
+		/* a classic router there waits for the set, another set's does not */
 		other = vrrp_lookup(parent, s->cfg.vrid);
-		if (other) {
+		if (other && other->services) {
 			snprintfrr(s->why, sizeof(s->why), "group-id %u in use on %s", s->cfg.vrid,
 				   parent->name);
 			vrrp_svc_report_all(s);
@@ -540,8 +542,8 @@ static void vrrp_svc_wake(struct event *event)
 }
 
 /*
- * A virtual router went, a set's or a classic one: a set waiting for its
- * VRID may run. It tries from the event loop, never inside the
+ * A virtual router went: a set waiting for its VRID, held by another
+ * set's, may run. It tries from the event loop, never inside the
  * destruction, while an interface on its way out may still be found.
  */
 void vrrp_services_vrid_released(void)

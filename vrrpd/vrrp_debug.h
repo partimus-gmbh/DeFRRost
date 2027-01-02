@@ -13,7 +13,6 @@
 
 /* VRRP debugging records */
 extern struct debug vrrp_dbg_arp;
-extern struct debug vrrp_dbg_auto;
 extern struct debug vrrp_dbg_ndisc;
 extern struct debug vrrp_dbg_pkt;
 extern struct debug vrrp_dbg_proto;
@@ -53,14 +52,10 @@ int vrrp_debug_status_write(struct vty *vty);
  * proto
  *    Turn protocol debugging on or off
  *
- * autoconf
- *    Turn autoconfiguration debugging on or off
- *
  * pkt
  *    Turn packet debugging on or off
  */
-void vrrp_debug_set(struct interface *ifp, uint8_t vrid, int vtynode,
-		    bool onoff, bool proto, bool autoconf, bool pkt, bool sock,
-		    bool ndisc, bool arp, bool zebra);
+void vrrp_debug_set(struct interface *ifp, uint8_t vrid, int vtynode, bool onoff, bool proto,
+		    bool pkt, bool sock, bool ndisc, bool arp, bool zebra);
 
 #endif /* __VRRP_DEBUG_H__ */

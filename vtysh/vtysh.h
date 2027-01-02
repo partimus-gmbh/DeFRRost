@@ -62,11 +62,9 @@ extern struct event_loop *master;
 #define VTYSH_PREFIX_LIST_SHOW                                                                    \
 	VTYSH_ZEBRA | VTYSH_OSPFD | VTYSH_OSPF6D | VTYSH_BGPD |       \
 		VTYSH_ISISD | VTYSH_PIMD | VTYSH_PIM6D | VTYSH_FABRICD
-#define VTYSH_INTERFACE_SUBSET                                                 \
-	VTYSH_OSPFD | VTYSH_OSPF6D | \
-		VTYSH_ISISD | VTYSH_PIMD | VTYSH_PIM6D |         \
-		VTYSH_PBRD | VTYSH_FABRICD |     \
-		VTYSH_VRRPD | VTYSH_MGMTD
+#define VTYSH_INTERFACE_SUBSET                                                                    \
+	VTYSH_OSPFD | VTYSH_OSPF6D | VTYSH_ISISD | VTYSH_PIMD | VTYSH_PIM6D | VTYSH_PBRD |        \
+		VTYSH_FABRICD | VTYSH_MGMTD
 #define VTYSH_INTERFACE VTYSH_INTERFACE_SUBSET | VTYSH_BGPD
 #define VTYSH_VRF	VTYSH_INTERFACE_SUBSET | VTYSH_BGPD
 #define VTYSH_KEYS	VTYSH_MGMTD | VTYSH_OSPF6D | VTYSH_OSPFD | VTYSH_ISISD

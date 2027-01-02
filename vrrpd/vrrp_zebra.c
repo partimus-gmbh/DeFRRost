@@ -22,6 +22,17 @@
 
 static struct zclient *vrrp_zclient;
 
+DEFINE_MTYPE_STATIC(VRRPD, VRRP_IF, "VRRP interface");
+
+/* The zebra sessions vrrpd had, the current one included: 0 before the first */
+static uint32_t vrrp_zebra_session;
+
+/* What vrrpd keeps of an interface, in its info */
+struct vrrp_if {
+	/* the zebra session that reported the device and did not delete it, 0: none */
+	uint32_t session;
+};
+
 static void vrrp_zebra_debug_if_state(struct interface *ifp, const char *func)
 {
 	DEBUGD(&vrrp_dbg_zebra,
@@ -53,6 +64,8 @@ static void vrrp_zebra_debug_if_dump_address(struct interface *ifp,
 
 static void vrrp_zebra_connected(struct zclient *zclient)
 {
+	/* what the earlier zebra reported is no longer known */
+	vrrp_zebra_session++;
 	zclient_send_reg_requests(zclient, VRF_DEFAULT);
 	vrrp_services_zebra_connected();
 }
@@ -92,10 +105,40 @@ static int vrrp_router_id_update_zebra(int command, struct zclient *zclient,
 	return 0;
 }
 
+bool vrrp_if_known(const struct interface *ifp)
+{
+	const struct vrrp_if *vif = ifp ? ifp->info : NULL;
+
+	return vif && vif->session && vif->session == vrrp_zebra_session &&
+	       ifp->ifindex != IFINDEX_INTERNAL;
+}
+
+/* zebra reported ifp's device in this session (known), or deleted it */
+static void vrrp_if_report(struct interface *ifp, bool known)
+{
+	struct vrrp_if *vif = ifp->info;
+
+	if (!vif && !known)
+		return;
+	if (!vif)
+		ifp->info = vif = XCALLOC(MTYPE_VRRP_IF, sizeof(*vif));
+	vif->session = known ? vrrp_zebra_session : 0;
+}
+
+/* lib frees ifp for good: a configured object without a device included */
+static int vrrp_ifp_freed(struct interface *ifp)
+{
+	vrrp_if_freed(ifp);
+	XFREE(MTYPE_VRRP_IF, ifp->info);
+
+	return 0;
+}
+
 int vrrp_ifp_create(struct interface *ifp)
 {
 	vrrp_zebra_debug_if_state(ifp, __func__);
 
+	vrrp_if_report(ifp, true);
 	vrrp_if_add(ifp);
 
 	return 0;
@@ -105,6 +148,7 @@ int vrrp_ifp_destroy(struct interface *ifp)
 {
 	vrrp_zebra_debug_if_state(ifp, __func__);
 
+	vrrp_if_report(ifp, false);
 	vrrp_if_del(ifp);
 
 	return 0;
@@ -183,6 +227,14 @@ static int vrrp_zebra_if_address_del(int command, struct zclient *client,
 
 void vrrp_zebra_radv_set(struct vrrp_router *r, bool enable)
 {
+	if (!vrrp_if_known(r->mvl_ifp)) {
+		DEBUGD(&vrrp_dbg_zebra,
+		       VRRP_LOGPFX VRRP_LOGPFX_VRID
+		       "Not asking zebra for router advertisements %s on %s: zebra has not reported it since it connected",
+		       r->vr->vrid, enable ? "on" : "off", r->mvl_ifp ? r->mvl_ifp->name : "-");
+		return;
+	}
+
 	DEBUGD(&vrrp_dbg_zebra,
 	       VRRP_LOGPFX VRRP_LOGPFX_VRID
 	       "Requesting Zebra to turn router advertisements %s for %s",
@@ -194,6 +246,14 @@ void vrrp_zebra_radv_set(struct vrrp_router *r, bool enable)
 
 void vrrp_zclient_send_interface_protodown(struct interface *ifp, bool down)
 {
+	if (!vrrp_if_known(ifp)) {
+		DEBUGD(&vrrp_dbg_zebra,
+		       VRRP_LOGPFX
+		       "Not asking zebra for protodown %s of %s: zebra has not reported it since it connected",
+		       down ? "on" : "off", ifp->name);
+		return;
+	}
+
 	DEBUGD(&vrrp_dbg_zebra,
 	       VRRP_LOGPFX "Requesting Zebra to set %s protodown %s", ifp->name,
 	       down ? "on" : "off");
@@ -214,6 +274,7 @@ void vrrp_zebra_init(void)
 	hook_register_prio(if_up, 0, vrrp_ifp_up);
 	hook_register_prio(if_down, 0, vrrp_ifp_down);
 	hook_register_prio(if_unreal, 0, vrrp_ifp_destroy);
+	hook_register_prio(if_del, 0, vrrp_ifp_freed);
 
 	/* Socket for receiving updates from Zebra daemon */
 	vrrp_zclient = zclient_new(master, &zclient_options_default, vrrp_handlers,
