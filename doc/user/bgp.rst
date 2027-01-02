@@ -1019,6 +1019,39 @@ However, it MUST defer route selection for an address family until it either.
    that do not advertise the graceful restart capability).
 2. The Selection_Deferral_Timer timeout.
 
+A neighbor counts if it is configured and enabled, with the address family and
+graceful restart. One whose session does not come up, or goes down again before
+its End-of-RIB, is waited for until the timer ends. A commit that disables or
+deletes it ends that. An address family that no neighbor has waits for none.
+
+*Zebra* keeps the routes of a VRF for a restart of bgpd if graceful restart is in
+effect at one of its neighbors, or, while the VRF has no neighbor, if its own mode
+is ``restarter``. With every neighbor disabled it keeps none.
+
+A VRF whose IP-VRF is declared in an EVPN domain, and that has no ``mode`` of its
+own, follows the VRF of the EVPN instance: the routes it imports from EVPN stay if
+graceful restart is in effect there. Its own ``mode`` ends that, also ``helper``,
+while the mode of all instances or of one of its neighbors does not.
+``show bgp vrfs [VRFNAME] [json]`` says by whose setting the routes stay.
+
+The end of the wait is said to two others. zebra keeps the routes of the life
+before until it hears that a table is complete, and a neighbor keeps them until
+it gets End-of-RIB. Both throw away then what they did not get again, so both
+hear it behind the routes, those included that come from another table:
+
+- A VRF that imports routes from another one, by name or by route target, also
+  waits for that one. By route target every VRF that exports to the VPN counts.
+- A VRF that imports from the VPN also waits for L2VPN EVPN, whose labeled IP
+  prefix routes come that way.
+- End-of-RIB of L2VPN EVPN waits for the VRFs that advertise their unicast routes
+  as IP prefix routes.
+- End-of-RIB of the VPN waits for the VRFs that export to it, and for L2VPN EVPN.
+
+So a neighbor of one VRF that stays away can hold back End-of-RIB of L2VPN EVPN
+until the selection deferral timer of that VRF ends. The stale path time of the
+neighbors has to be longer. ``show bgp vrfs [VRFNAME] [json]`` names what a
+table waits for.
+
 .. _bgp-per-peer-graceful-restart:
 
 BGP Per Peer Graceful Restart
@@ -2417,6 +2450,18 @@ been introduced for the express purpose of efficient ES failovers.
   On dataplanes that support layer3 nexthop groups the feature can be turned
   on.
 
+  bgpd numbers these groups. Zebra names a stretch of numbers of which it has
+  no group when bgpd connects, and bgpd takes its numbers from the first one
+  it was told for as long as it runs. After a graceful restart the groups of
+  the bgpd before therefore stay as they are under the routes that are kept on
+  them, and each goes when its last route has moved to a group of the new
+  bgpd, after the time zebra keeps an unused group (``nexthop-group
+  keep-time``). A kept group loses a VTEP that no host of the tenant is behind
+  any more, as long as another one is left in it. Until zebra has named the
+  numbers, and when all of them are in use, a segment has no group and its host
+  routes go by next hop. ``show bgp l2vpn evpn es-vrf`` shows the numbers
+  (``nhgNumbers`` in JSON) and those of each segment in a tenant.
+
 - Local ES (MAC/Neigh) failover via ES-redirect.
   On dataplanes that do not have support for ES-redirect the feature can be
   turned off via the following zebra config -
@@ -2830,6 +2875,13 @@ incoming/outgoing directions.
    evpn related basic info like l3vni, router-mac, vxlan-interface.
    User can get that information as JSON format when ``json`` keyword
    at the end of cli is presented.
+
+   For an instance that restarts gracefully the JSON format, and the output for
+   one VRF, also tell for each address family what is still to be said:
+   ``zebraWord`` that the table is complete, ``neighborWord`` End-of-RIB. Each is
+   ``none`` (nothing is held back), ``owed`` (it waits), ``marked`` or ``queued``
+   (it is on its way behind the routes). ``waitsFor`` is the first table it waits
+   for, by VRF and address family.
 
    .. code-block:: frr
 

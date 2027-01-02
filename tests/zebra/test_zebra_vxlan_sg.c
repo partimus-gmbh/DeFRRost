@@ -203,7 +203,7 @@ static void connect_session(unsigned int session)
 	/* a user holds it, so its close ends the session and leaves the object */
 	client->busy_count = 1;
 	TAILQ_INIT(&client->gr_info_queue);
-	zserv_client_list_add_tail(&zrouter.client_list, client);
+	zserv_client_connected(client);
 	sessions[session] = client;
 	zserv_client_identified(client);
 }

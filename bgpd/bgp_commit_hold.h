@@ -43,7 +43,10 @@
  *   import sees the EVPN routes installed and an EVPN export sees the VPN
  *   routes leaked by then are re-exported by their own best path runs;
  * - P5 sessions: the session hold's release, one action per neighbor,
- *   after everything that records into it (the leak release's replays);
+ *   after everything that records into it (the leak release's replays).
+ *   The transaction is not held any more then, and graceful restart looks
+ *   at what stands (bgp_gr_commit_ends()): the record of each instance at
+ *   zebra, and for whom a table still waits;
  * - P6 replay requests to zebra: model mode only, after the release
  *   (bgp_model_evpn_requests()).
  *

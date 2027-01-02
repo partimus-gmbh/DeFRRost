@@ -497,7 +497,7 @@ static void bgp_session(void)
 	bgp.sock = -1;
 	bgp.ended = true;
 	TAILQ_INIT(&bgp.gr_info_queue);
-	zserv_client_list_add_tail(&zrouter.client_list, &bgp);
+	zserv_client_connected(&bgp);
 }
 
 static double seconds(void)
@@ -649,7 +649,7 @@ static void device_end_kernel(void)
 	vx = vxlan_new(7207, 27, br);
 	zevpn = zebra_evpn_add(7207);
 	bind_to(zevpn, vx);
-	zebra_evpn_vtep_add(zevpn, &vtep, VXLAN_FLOOD_HEAD_END_REPL);
+	zebra_evpn_vtep_add(zevpn, &vtep, VXLAN_FLOOD_HEAD_END_REPL, 1);
 	mac = zebra_evpn_mac_add(zevpn, &addr);
 	SET_FLAG(mac->flags, ZEBRA_MAC_REMOTE);
 	mac->fwd_info.r_vtep_ip = vtep;
@@ -665,7 +665,7 @@ static void device_end_kernel(void)
 	svd_carry(vx, 7208, 28);
 	zevpn = zebra_evpn_add(7208);
 	bind_to(zevpn, vx);
-	zebra_evpn_vtep_add(zevpn, &vtep, VXLAN_FLOOD_HEAD_END_REPL);
+	zebra_evpn_vtep_add(zevpn, &vtep, VXLAN_FLOOD_HEAD_END_REPL, 1);
 	queued = dplane_get_in_queue_len();
 	if_delete(&vx);
 	check("kernel: a single VXLAN device freed ends its instance before its VNI table, asking the kernel for nothing",
@@ -2921,8 +2921,8 @@ static void rmac_follows_the_source_family(void)
 	assert(str2ipaddr("::ffff:198.51.100.1", &one) == 0);
 	assert(str2ipaddr("::ffff:198.51.100.2", &two) == 0);
 	assert(str2prefix("203.0.113.1/32", &host1.p) && str2prefix("203.0.113.2/32", &host2.p));
-	zebra_vxlan_evpn_vrf_route_add(VRF_DEFAULT, &mac, &one, &host1);
-	zebra_vxlan_evpn_vrf_route_add(VRF_DEFAULT, &mac, &two, &host2);
+	zebra_vxlan_evpn_vrf_route_add(VRF_DEFAULT, &mac, &one, &host1, 1);
+	zebra_vxlan_evpn_vrf_route_add(VRF_DEFAULT, &mac, &two, &host2, 1);
 	ok = ep_shows(show, rmac, "vtepIp", "::ffff:198.51.100.2");
 	check("router MAC: an IPv6 source has the last next hop as it was sent",
 	      ep_mac_to("::ffff:198.51.100.2") && ok);

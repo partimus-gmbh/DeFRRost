@@ -45,6 +45,7 @@
 #include "bgpd/bgp_zebra.h"
 #include "bgpd/bgp_packet.h"
 #include "bgpd/bgp_keepalives.h"
+#include "bgpd/bgp_instance_cfg.h"
 #include "bgpd/bgp_network.h"
 #include "bgpd/bgp_errors.h"
 #include "bgpd/bgp_script.h"
@@ -324,8 +325,6 @@ static int bgp_vrf_enable(struct vrf *vrf)
 {
 	struct bgp *bgp;
 	vrf_id_t old_vrf_id;
-	int ret = BGP_GR_FAILURE;
-	(void)ret; /* for unused variable warning */
 
 	if (BGP_DEBUG(zebra, ZEBRA))
 		zlog_debug("VRF enable add %s id %u", vrf->name, vrf->vrf_id);
@@ -339,7 +338,8 @@ static int bgp_vrf_enable(struct vrf *vrf)
 		/* We have instance configured, link to VRF and make it "up". */
 		bgp_vrf_link(bgp, vrf);
 
-		VTY_BGP_GR_ROUTER_DETECT_AND_SEND_CAPABILITY_TO_ZEBRA(bgp, bgp->peer, ret);
+		/* in front of the routes of the VRF */
+		bgp_instance_gr_tell_zebra(bgp);
 
 		bgp_handle_socket(bgp, vrf, old_vrf_id, true);
 		bgp_instance_up(bgp);
@@ -614,7 +614,6 @@ CPP_NOTICE("Remove `--no_zebra` option as that it is deprecated")
 
 	frr_config_fork();
 	/* must be called after fork() */
-	bgp_gr_apply_running_config();
 	bgp_pthreads_run();
 	frr_run(bm->master);
 

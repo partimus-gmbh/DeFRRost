@@ -2188,6 +2188,7 @@ static void zread_nhg_del(ZAPI_HANDLER_ARGS)
 	nhe->type = api_nhg.proto;
 	nhe->zapi_instance = client->instance;
 	nhe->zapi_session = client->session_id;
+	nhe->session = zserv_client_number(client);
 
 	frrtrace(2, frr_zebra, zread_nhg_del, api_nhg.id, api_nhg.proto);
 
@@ -2240,6 +2241,7 @@ static void zread_nhg_add(ZAPI_HANDLER_ARGS)
 	nhe->type = api_nhg.proto;
 	nhe->zapi_instance = client->instance;
 	nhe->zapi_session = client->session_id;
+	nhe->session = zserv_client_number(client);
 
 	/* Take over the list(s) of nexthops */
 	nhe->nhg.nexthop = nhg->nexthop;
@@ -2306,7 +2308,7 @@ static void zread_route_add(ZAPI_HANDLER_ARGS)
 		vrf_id, api.type, api.instance, api.flags, api.nhgid,
 		api.tableid ? api.tableid : zvrf->table_id, api.metric, api.mtu,
 		api.distance, api.tag);
-	re->session = client->generation;
+	re->session = zserv_client_number(client);
 
 	if (!CHECK_FLAG(api.message, ZAPI_MESSAGE_NHG)
 	    && (!CHECK_FLAG(api.message, ZAPI_MESSAGE_NEXTHOP)
@@ -2579,7 +2581,8 @@ stream_failure:
 	return;
 }
 
-static void zsend_capabilities(struct zserv *client, struct zebra_vrf *zvrf)
+static void zsend_capabilities(struct zserv *client, struct zebra_vrf *zvrf,
+			       struct nhg_window window)
 {
 	struct stream *s = stream_new(ZEBRA_SMALL_PACKET_SIZE);
 
@@ -2588,6 +2591,8 @@ static void zsend_capabilities(struct zserv *client, struct zebra_vrf *zvrf)
 	stream_putl(s, zrouter.zav.multipath_num);
 	stream_putc(s, zrouter.zav.v6_with_v4_nexthop);
 	stream_putc(s, zrouter.graceful_restart);
+	stream_putl(s, window.first);
+	stream_putl(s, window.last);
 	stream_putw_at(s, 0, stream_get_endp(s));
 	zserv_send_message(client, s);
 }
@@ -2603,7 +2608,8 @@ void zsend_capabilities_all_clients(void)
 		if (client->synchronous)
 			continue;
 
-		zsend_capabilities(client, zvrf);
+		/* it may not have said yet which daemon it is */
+		zsend_capabilities(client, zvrf, (struct nhg_window){});
 	}
 }
 
@@ -2665,7 +2671,8 @@ static void zread_hello(ZAPI_HANDLER_ARGS)
 	}
 
 	if (!client->synchronous) {
-		zsend_capabilities(client, zvrf);
+		/* from here on zebra hears no older session about groups */
+		zsend_capabilities(client, zvrf, zebra_nhg_free_window(client->proto));
 		zebra_vrf_update_all(client);
 		zsend_vrf_inventory_done(client);
 	}
@@ -2752,7 +2759,8 @@ static void zread_mpls_labels_add(ZAPI_HANDLER_ARGS)
 	if (zapi_labels_validate(&zl) < 0)
 		return;
 
-	mpls_zapi_labels_process(true /*add*/, false /*replace*/, zvrf, &zl);
+	mpls_zapi_labels_process(true /*add*/, false /*replace*/, zvrf, &zl,
+				 zserv_client_number(client));
 }
 
 /*
@@ -2782,7 +2790,8 @@ static void zread_mpls_labels_delete(ZAPI_HANDLER_ARGS)
 	if (!mpls_enabled)
 		return;
 
-	mpls_zapi_labels_process(false /*add*/, false /*replace*/, zvrf, &zl);
+	mpls_zapi_labels_process(false /*add*/, false /*replace*/, zvrf, &zl,
+				 zserv_client_number(client));
 }
 
 /*
@@ -2818,7 +2827,8 @@ static void zread_mpls_labels_replace(ZAPI_HANDLER_ARGS)
 	if (zapi_labels_validate(&zl) < 0)
 		return;
 
-	mpls_zapi_labels_process(true /*add*/, true /*replace*/, zvrf, &zl);
+	mpls_zapi_labels_process(true /*add*/, true /*replace*/, zvrf, &zl,
+				 zserv_client_number(client));
 }
 
 static void zread_sr_policy_set(ZAPI_HANDLER_ARGS)
@@ -4259,6 +4269,32 @@ void (*const zserv_handlers[])(ZAPI_HANDLER_ARGS) = {
 };
 
 /*
+ * Whether command is about what a daemon has zebra hold for it that is marked
+ * with the number of its session: routes, next-hop groups, remote EVPN state.
+ */
+static bool zapi_is_marked_state(uint16_t command)
+{
+	switch (command) {
+	case ZEBRA_ROUTE_ADD:
+	case ZEBRA_ROUTE_DELETE:
+	case ZEBRA_NHG_ADD:
+	case ZEBRA_NHG_DEL:
+	case ZEBRA_REMOTE_ES_VTEP_ADD:
+	case ZEBRA_REMOTE_ES_VTEP_DEL:
+	case ZEBRA_REMOTE_VTEP_ADD:
+	case ZEBRA_REMOTE_VTEP_DEL:
+	case ZEBRA_REMOTE_MACIP_ADD:
+	case ZEBRA_REMOTE_MACIP_PEERS:
+	case ZEBRA_REMOTE_MACIP_DEL:
+	case ZEBRA_EVPN_REMOTE_NH_ADD:
+	case ZEBRA_EVPN_REMOTE_NH_DEL:
+		return true;
+	default:
+		return false;
+	}
+}
+
+/*
  * Process a batch of zapi messages.
  */
 void zserv_handle_commands(struct zserv *client, struct stream_fifo *fifo)
@@ -4314,6 +4350,18 @@ void zserv_handle_commands(struct zserv *client, struct stream_fifo *fifo)
 		if (hdr.command >= array_size(zserv_handlers)
 		    || zserv_handlers[hdr.command] == NULL) {
 			zserv_error_invalid_msg_type(client, &hdr, msg, zvrf);
+			goto continue_loop;
+		}
+
+		/*
+		 * The daemon is there again and this session is at its end: the
+		 * new one says all anew. What it takes back goes with its close.
+		 */
+		if (zapi_is_marked_state(hdr.command) && !zserv_client_is_newest(client)) {
+			if (IS_ZEBRA_DEBUG_PACKET && IS_ZEBRA_DEBUG_RECV)
+				zlog_debug("%s of an older session of %s dropped",
+					   zserv_command_string(hdr.command),
+					   zebra_route_string(client->proto));
 			goto continue_loop;
 		}
 

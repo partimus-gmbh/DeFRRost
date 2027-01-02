@@ -24,6 +24,7 @@
 #include "lib/workqueue.h"    /* for work_queue */
 #include "lib/hook.h"         /* for DECLARE_HOOK, DECLARE_KOOH */
 /* clang-format on */
+#include "zebra/zebra_gr_record.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -52,24 +53,19 @@ struct client_gr_info {
 	uint32_t stale_removal_time;
 	enum zserv_client_capabilities capabilities;
 
-	/* GR commands */
-	bool do_delete;
-	bool gr_enable;
-	bool stale_client;
-
-	/* Route sync and enable flags for AFI/SAFI */
+	/* what is stale of the client in the VRF, and what ends that */
+	struct zebra_gr_record record;
+	/* the families the client said it will be complete in, for the show */
 	bool af_enabled[AFI_MAX];
-	bool route_sync[AFI_MAX];
 
-	/* Book keeping */
-	void *stale_client_ptr;
+	/* the session that has the record, or what is left of the client */
+	struct zserv *client;
 	struct event *t_stale_removal;
 	/*
 	 * The stale time that is over, whose end waits in the meta queue. No two
 	 * have one number, 0: none since the timer was started last.
 	 */
 	uint64_t stale_over;
-	void *client_ptr;
 	time_t route_sync_done_time;
 
 	TAILQ_ENTRY(client_gr_info) gr_info;
@@ -110,11 +106,20 @@ struct zserv {
 	bool delete_pending;
 
 	/*
-	 * The sessions one life of a daemon opened (its ordinary session, its
-	 * label manager session): they share fate, the close of one closes
-	 * the others (zserv_close_client()). Given at the HELLO
-	 * (zserv_client_identified()), 0 for a session that names no
-	 * protocol. Main pthread only.
+	 * The place of the session in the order of the connections: a later
+	 * one has a higher number, whenever the HELLOs are handled. It marks
+	 * what the session says (rib_session_is_stale()). Given when the
+	 * session is listed (zserv_client_connected()), 0 before that.
+	 */
+	uint32_t number;
+
+	/*
+	 * The name of the daemon's life the session is of. The sessions of one
+	 * life (its ordinary session, its label manager session) share fate, the
+	 * close of one closes the others (zserv_close_client()). Given at the
+	 * HELLO (zserv_client_identified()), 0 for a session that names no
+	 * protocol. A name only: a life with a lower one can be the later one.
+	 * Main pthread only.
 	 */
 	uint32_t generation;
 
@@ -269,7 +274,6 @@ struct zserv {
 	 */
 	uint32_t gr_instance_count;
 	time_t restart_time;
-	time_t update_pending_time;
 	/*
 	 * The number of the client's last session that ended, this one or one
 	 * before it: a route sent by it or by an earlier one is stale
@@ -435,11 +439,37 @@ extern void zserv_release_client(struct zserv *client);
 extern void zserv_close_client(struct zserv *client);
 
 /*
- * The session said who it is (its HELLO named a protocol): it joins the
- * sessions of the daemon's life of the same protocol and instance, or
- * starts a new life when that life has a session of its session id
- * already (the daemon restarted while the old sessions are listed).
- * Calls zserv_client_hello.
+ * A session is there: its daemon connected. It gets its number and is the last
+ * of the client list from now on, which is in the order of the numbers.
+ */
+extern void zserv_client_connected(struct zserv *client);
+
+/*
+ * The number that what the session client says is marked with
+ * (rib_session_is_stale()).
+ */
+static inline uint32_t zserv_client_number(const struct zserv *client)
+{
+	return client->number;
+}
+
+/* Whether the session with that number is still there. */
+extern bool zserv_session_is_open(uint32_t number);
+
+/*
+ * Whether client is the session that a lookup of its protocol, instance and
+ * session id finds, and none that connected behind it ended before and is kept
+ * for its restart: none of its daemon connected behind it and said HELLO.
+ */
+extern bool zserv_client_is_newest(const struct zserv *client);
+
+/*
+ * The session said who it is (its HELLO named a protocol): it joins the life
+ * of the session of its protocol and instance that connected last before it,
+ * or if that life has a session of its session id already (the daemon
+ * restarted while the old sessions are listed), the life of the first one
+ * behind it. If that one has too, it starts a life. The HELLOs can be handled
+ * in another order than the connections came. Calls zserv_client_hello.
  */
 extern void zserv_client_identified(struct zserv *client);
 
@@ -473,9 +503,21 @@ FRR_NORETURN void zebra_finalize(struct event *event);
  * Graceful restart functions.
  */
 extern void zebra_gr_client_final_shutdown(struct zserv *client);
-extern int zebra_gr_client_disconnect(struct zserv *client);
+extern bool zebra_gr_client_disconnect(struct zserv *client);
+/*
+ * The session ends: its routes go that no restart of the client keeps, before
+ * zebra_gr_client_disconnect() hands the records on. Returns how many.
+ */
+extern unsigned long zebra_gr_client_routes_end(struct zserv *client);
+/* Whether the EVPN state that the session said stays for a restart, asked before that as well. */
+extern bool zebra_gr_keeps_evpn_state(struct zserv *client);
 extern void zebra_gr_client_reconnect(struct zserv *client);
+/* zebra ends: no client that is away and no sweep outlives it. */
 extern void zebra_gr_stale_client_cleanup(void);
+/* Whether zebra keeps the state of a session of the client that connected behind this one. */
+extern bool zebra_gr_is_older_than_stale(const struct zserv *client);
+/* Whether the session that has the record said that the family is complete. */
+extern bool zebra_gr_is_complete(const struct client_gr_info *info, afi_t afi);
 extern void zread_client_capabilities(struct zserv *client, struct zmsghdr *hdr,
 				      struct stream *msg,
 				      struct zebra_vrf *zvrf);

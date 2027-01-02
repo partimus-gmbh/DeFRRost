@@ -234,7 +234,9 @@ void zebra_mpls_print_fec(struct vty *vty, struct zebra_vrf *zvrf,
  * when the meta-q item runs.
  */
 void mpls_zapi_labels_process(bool add_p, bool replace_p, struct zebra_vrf *zvrf,
-			      const struct zapi_labels *zl);
+			      const struct zapi_labels *zl, uint32_t session);
+/* The session ends: its adds that wait in the meta-q go. */
+void mpls_zapi_labels_client_gone(const struct zserv *client);
 void zebra_mpls_zapi_labels_process(bool add_p, bool replace_p, struct zebra_vrf *zvrf,
 				    const struct zapi_labels *zl);
 

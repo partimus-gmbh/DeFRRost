@@ -168,11 +168,8 @@ struct zebra_neigh {
 	/* used for ageing out the PEER_ACTIVE flag */
 	struct event *hold_timer;
 
-	/*
-	 * Timestamp of when this entry was created/refreshed.
-	 * This field is used to do GR stale entry cleanup
-	 */
-	uint64_t gr_refresh_time;
+	/* of an L2VNI, read from the kernel at a graceful start: nobody has said it yet */
+	bool restored;
 };
 
 static inline bool zebra_neigh_cmp(const struct zebra_neigh *n1, const struct zebra_neigh *n2)
@@ -215,9 +212,6 @@ struct neigh_walk_ctx {
 	struct vty *vty;	  /* Used by VTY handlers */
 	uint32_t count;		  /* Used by VTY handlers */
 	struct json_object *json; /* Used for JSON Output */
-	bool gr_stale_cleanup;	  /* Used for cleaning up stale entries after GR
-				   */
-	uint64_t gr_cleanup_time;
 };
 
 /**************************** SYNC neigh handling **************************/

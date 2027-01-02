@@ -32,9 +32,69 @@ TestBgpGrTimers.okfail("instance that ended: no tier-2 wait is open")
 TestBgpGrTimers.okfail("selection deferral that expires: the wait ended")
 TestBgpGrTimers.okfail("selection deferral that expires: its argument is freed")
 
+for restart in ["", ", without a graceful restart of bgpd"]:
+    for table in ["IPv4 Unicast", "L2VPN EVPN"]:
+        tiers = "two tiers, %s%s" % (table, restart)
+        TestBgpGrTimers.okfail(tiers)
+        TestBgpGrTimers.okfail("%s, routes wait for their installation" % tiers)
+
+for neighbors in [
+    "a neighbor of another AS and one of this",
+    "a neighbor that is near and one far away",
+    "two neighbors of this AS",
+    "a new neighbor of this AS",
+    "a new neighbor of another AS",
+    "three neighbors",
+    "a new third neighbor",
+]:
+    for load in ["", ", no load ends"]:
+        for table in ["IPv4 Unicast", "L2VPN EVPN"]:
+            for restart in ["", ", bgpd restarts gracefully"]:
+                TestBgpGrTimers.okfail(
+                    "who is waited for, %s%s%s: %s" % (neighbors, restart, load, table)
+                )
+
 for table in ["IPv4 Unicast", "L2VPN EVPN"]:
-    TestBgpGrTimers.okfail("two tiers, %s" % table)
-    TestBgpGrTimers.okfail("two tiers, %s, routes wait for their installation" % table)
+    for restart in ["", ", bgpd restarts gracefully"]:
+        TestBgpGrTimers.okfail(
+            "End-of-RIB of one before the session of the other%s: %s" % (restart, table)
+        )
+
+for commit in [
+    "restarter without a neighbor",
+    "a neighbor that inherits comes",
+    "the only neighbor is disabled",
+    "one that inherits comes beside it",
+    "another one takes the place of that",
+    "both are disabled",
+    "the last neighbor goes",
+    "the mode moves to a neighbor",
+    "a disabled neighbor alone comes with the mode",
+    "neither has it",
+]:
+    TestBgpGrTimers.okfail("the record at zebra: %s" % commit)
+
+for mode in [
+    "none",
+    "helper",
+    "disable",
+    "none again",
+    "restarter",
+    "the mode of all instances",
+    "helper beside it",
+    "the mode of a neighbor",
+]:
+    TestBgpGrTimers.okfail("a mode of its own: %s" % mode)
+
+for commit in [
+    "the neighbor is shut",
+    "the neighbor goes",
+    "the neighbor loses the family",
+    "the neighbor does without graceful restart",
+    "another neighbor takes its place",
+    "the instance is changed elsewhere",
+]:
+    TestBgpGrTimers.okfail("a commit in the wait: %s" % commit)
 
 for timer in ["restart timer", "long-lived stale timer"]:
     TestBgpGrTimers.okfail("configured neighbor, %s: waits" % timer)

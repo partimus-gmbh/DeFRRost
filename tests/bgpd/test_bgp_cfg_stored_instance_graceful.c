@@ -80,28 +80,29 @@ int __wrap_bgp_zebra_send_capabilities(struct bgp *bgp, bool disable)
 /*
  * What zebra was told last once `messages` messages got the answers of
  * the case, starting from told: only a message that is written down
- * changes it, and every message of an instance without peers says that
- * BGP does not restart gracefully.
+ * changes it, and every message says what the mode wants.
  */
-static enum zebra_gr_mode told_due(enum zebra_gr_mode told, const char *answers, int messages)
+static enum zebra_gr_mode told_due(enum zebra_gr_mode told, enum zebra_gr_mode wanted,
+				   const char *answers, int messages)
 {
 	int n = strlen(answers);
 	int i;
 
 	for (i = 0; i < messages; i++)
 		if (answers[i < n ? i : n - 1] == 'W')
-			told = ZEBRA_GR_DISABLE;
+			told = wanted;
 	return told;
 }
 
-/* The messages of the last call were for bgp and said that BGP does not restart. */
-static void messages_due(const struct bgp *bgp)
+/* The messages of the last call were for bgp and said what the mode wants. */
+static void messages_due(const struct bgp *bgp, enum zebra_gr_mode wanted)
 {
 	int i;
 
 	for (i = 0; i < zebra.calls && i < (int)array_size(zebra.bgp); i++) {
 		stored_due("a message for another instance", zebra.bgp[i] != bgp, false);
-		stored_due("a message that BGP restarts gracefully", !zebra.disable[i], false);
+		stored_due("a message that says the other thing",
+			   zebra.disable[i] != (wanted == ZEBRA_GR_DISABLE), false);
 	}
 }
 
@@ -177,7 +178,8 @@ enum start { CHANGE, IDLE, OTHER, NO_MODE };
 static const struct scenario {
 	const char *says;
 	enum start start;
-	enum zebra_gr_mode told;
+	/* what zebra was told is what the mode wants once the setter is through */
+	bool told;
 	const char *answers;
 	enum bgp_cfg_result want;
 	int messages;
@@ -185,42 +187,37 @@ static const struct scenario {
 	/* only for a setter that looks at zebra twice */
 	bool second_look;
 } scenarios[] = {
-	{ "the mode changes, nothing to tell zebra", CHANGE, ZEBRA_GR_DISABLE, "W", BGP_CFG_OK, 0,
-	  NOTE },
-	{ "the mode changes, zebra takes the message", CHANGE, ZEBRA_GR_ENABLE, "W", BGP_CFG_OK, 1,
-	  NOTE },
-	{ "the mode changes, the message fails", CHANGE, ZEBRA_GR_ENABLE, "F",
-	  BGP_CFG_STORED_REFUSED, 1, INVALID },
-	{ "the mode changes, both messages succeed", CHANGE, ZEBRA_GR_ENABLE, "S", BGP_CFG_OK, 2,
-	  NOTE, true },
-	{ "the mode changes, the second message fails", CHANGE, ZEBRA_GR_ENABLE, "SF",
+	{ "the mode changes, nothing to tell zebra", CHANGE, true, "W", BGP_CFG_OK, 0, NOTE },
+	{ "the mode changes, zebra takes the message", CHANGE, false, "W", BGP_CFG_OK, 1, NOTE },
+	{ "the mode changes, the message fails", CHANGE, false, "F", BGP_CFG_STORED_REFUSED, 1,
+	  INVALID },
+	{ "the mode changes, both messages succeed", CHANGE, false, "S", BGP_CFG_OK, 2, NOTE,
+	  true },
+	{ "the mode changes, the second message fails", CHANGE, false, "SF",
 	  BGP_CFG_STORED_REFUSED, 2, NOTE INVALID, true },
-	{ "nothing to do, nothing to tell zebra", IDLE, ZEBRA_GR_DISABLE, "W", BGP_CFG_OK, 0, "" },
-	{ "nothing to do, zebra takes the message", IDLE, ZEBRA_GR_ENABLE, "W", BGP_CFG_OK, 1, "" },
-	{ "nothing to do, the message fails", IDLE, ZEBRA_GR_ENABLE, "F", BGP_CFG_STORED_REFUSED,
-	  1, INVALID },
+	{ "nothing to do, nothing to tell zebra", IDLE, true, "W", BGP_CFG_OK, 0, "" },
+	{ "nothing to do, zebra takes the message", IDLE, false, "W", BGP_CFG_OK, 1, "" },
+	{ "nothing to do, the message fails", IDLE, false, "F", BGP_CFG_STORED_REFUSED, 1,
+	  INVALID },
 	/* a removal while the instance has the mode of the other command */
-	{ "the other mode stays, nothing to tell zebra", OTHER, ZEBRA_GR_DISABLE, "W", BGP_CFG_OK,
-	  0, "" },
-	{ "the other mode stays, zebra takes the message", OTHER, ZEBRA_GR_ENABLE, "W", BGP_CFG_OK,
-	  1, "" },
-	{ "the other mode stays, the message fails", OTHER, ZEBRA_GR_ENABLE, "F",
-	  BGP_CFG_STORED_REFUSED, 1, INVALID },
-	{ "the mode in place is none, nothing to tell zebra", NO_MODE, ZEBRA_GR_DISABLE, "W",
-	  BGP_CFG_REFUSED, 0, FAILED },
-	{ "the mode in place is none, zebra takes the message", NO_MODE, ZEBRA_GR_ENABLE, "W",
+	{ "the other mode stays, nothing to tell zebra", OTHER, true, "W", BGP_CFG_OK, 0, "" },
+	{ "the other mode stays, zebra takes the message", OTHER, false, "W", BGP_CFG_OK, 1, "" },
+	{ "the other mode stays, the message fails", OTHER, false, "F", BGP_CFG_STORED_REFUSED, 1,
+	  INVALID },
+	{ "the mode in place is none, nothing to tell zebra", NO_MODE, true, "W", BGP_CFG_REFUSED,
+	  0, FAILED },
+	{ "the mode in place is none, zebra takes the message", NO_MODE, false, "W",
 	  BGP_CFG_REFUSED, 1, FAILED },
 	/* the text of the failed message, and a refusal: the mode is not in place */
-	{ "the mode in place is none, the message fails", NO_MODE, ZEBRA_GR_ENABLE, "F",
-	  BGP_CFG_REFUSED, 1, INVALID },
+	{ "the mode in place is none, the message fails", NO_MODE, false, "F", BGP_CFG_REFUSED, 1,
+	  INVALID },
 };
 
 /*
  * A setter of the mode of an instance, and then once more while zebra
  * takes every message and writes it down: the second call finds the mode
  * the first one left, has nothing to do and tries the message when it is
- * still due, which is when the first call left zebra told that BGP
- * restarts gracefully.
+ * still due, which is when the first call left zebra told the other thing.
  */
 static void instance_case(const struct form *form, const struct scenario *scenario)
 {
@@ -231,13 +228,16 @@ static void instance_case(const struct form *form, const struct scenario *scenar
 							     : GLOBAL_INVALID;
 	enum global_mode after = scenario->start == CHANGE ? form->to : before;
 	/* from the fixture and the answers of the case, not from the instance */
-	enum zebra_gr_mode told = told_due(scenario->told, scenario->answers, scenario->messages);
+	enum zebra_gr_mode wanted = after == GLOBAL_GR ? ZEBRA_GR_ENABLE : ZEBRA_GR_DISABLE;
+	enum zebra_gr_mode other = after == GLOBAL_GR ? ZEBRA_GR_DISABLE : ZEBRA_GR_ENABLE;
+	enum zebra_gr_mode start = scenario->told ? wanted : other;
+	enum zebra_gr_mode told = told_due(start, wanted, scenario->answers, scenario->messages);
 	char name[160];
 	struct bgp *bgp;
 
 	snprintfrr(name, sizeof(name), "%s of an instance: %s", form->says, scenario->says);
 	bgp = stored_begin(name);
-	arrange(bgp, before, scenario->told);
+	arrange(bgp, before, start);
 	zebra.answers = scenario->answers;
 	zebra.calls = 0;
 
@@ -245,7 +245,7 @@ static void instance_case(const struct form *form, const struct scenario *scenar
 	texts_due(&out, scenario->texts);
 	stored_due("the mode", bgp->global_gr_present_state, after);
 	stored_due("the number of messages to zebra", zebra.calls, scenario->messages);
-	messages_due(bgp);
+	messages_due(bgp, wanted);
 	stored_due("what zebra was told last", bgp->present_zebra_gr_state, told);
 
 	/*
@@ -266,11 +266,11 @@ static void instance_case(const struct form *form, const struct scenario *scenar
 	texts_due(&out, after == GLOBAL_INVALID ? FAILED : "");
 	stored_due("the mode after the second call", bgp->global_gr_present_state, after);
 	stored_due("the number of messages to zebra of the second call", zebra.calls,
-		   told == ZEBRA_GR_ENABLE);
-	messages_due(bgp);
+		   told != wanted);
+	messages_due(bgp, wanted);
 	/* written down by the second call, or left by the first */
 	stored_due("what zebra was told last after the second call", bgp->present_zebra_gr_state,
-		   ZEBRA_GR_DISABLE);
+		   wanted);
 	stored_end();
 }
 

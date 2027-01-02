@@ -2,7 +2,8 @@
 /*
  * What zebra knows of the dataplane's object under a nexthop group's id
  * (zebra/zebra_nhg_fib.c): every event in every state, and every two events
- * one after the other, with each answer to what is asked beside the state.
+ * one after the other, with each answer to what is asked beside the state. And
+ * what is left of a group that is kept for its routes when a member goes.
  *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
  */
@@ -422,6 +423,264 @@ static bool what_is_held(void)
 	return true;
 }
 
+/* each group of up to four members, each set of held ones, each that can go */
+static bool what_is_kept(void)
+{
+	const uint16_t most = 4;
+	bool ok = true;
+
+	for (uint32_t i = 0; i < 4U << most; i++) {
+		bool said = i & 1, used = i & 2;
+		uint32_t holds = i >> 2;
+
+		for (uint16_t count = 0; count <= most; count++) {
+			for (uint16_t gone = 0; gone <= most; gone++) {
+				struct nhg_kept_member members[4];
+				uint32_t others = holds & ((1U << count) - 1) & ~(1U << gone);
+				bool goes = !said && used && gone < count &&
+					    !(holds & (1U << gone)) && others;
+				uint16_t left, at = 0;
+
+				for (uint16_t m = 0; m < count; m++)
+					members[m] = (struct nhg_kept_member){
+						.id = 10 + m,
+						.held = holds & (1U << m),
+					};
+				left = nhg_kept_left(said, used, members, count, 10 + gone);
+				ok &= left == count - goes;
+				for (uint16_t m = 0; m < count; m++) {
+					if (goes && m == gone)
+						continue;
+					ok &= at < left && members[at].id == 10U + m &&
+					      members[at].held == !!(holds & (1U << m));
+					at++;
+				}
+			}
+		}
+	}
+	return ok;
+}
+
+/*
+ * A group of three leaves, and what a daemon says of them: it holds a leaf or
+ * lets it go. zebra has these words in a queue. When a hold ends, by a word or
+ * by a sweep, "look at this leaf" goes to the queue's end.
+ */
+#define LEAVES 3
+#define WAITS  4
+
+enum hold { NOT_HELD, HELD_BEFORE, HELD_NOW };
+enum queued { NOTHING_WAITS, HOLD, LET_GO, LOOK };
+
+struct kept {
+	/* the leaves in the group, a bit each */
+	uint8_t members;
+	bool said, used;
+	enum hold holds[LEAVES];
+	struct {
+		enum queued what;
+		uint8_t leaf;
+		/* a look: with all that waited in front of it the leaf is held */
+		bool held;
+	} queue[WAITS];
+};
+
+/* the rule that is left out */
+static enum kept_fault {
+	NO_KEPT_FAULT,
+	/* the last member that is held may go */
+	ALSO_WITHOUT_ANOTHER,
+	/* the members of a group that a session holds go too */
+	ALSO_WHEN_SAID,
+	/* a look goes to the front of the queue */
+	LOOK_FIRST,
+	KEPT_FAULTS,
+} kept_fault;
+
+static void wait_in_line(struct kept *kept, enum queued what, uint8_t leaf)
+{
+	bool held = kept->holds[leaf] != NOT_HELD;
+	size_t i;
+
+	for (i = 0; i < WAITS && kept->queue[i].what; i++) {
+		if (kept->queue[i].leaf == leaf && kept->queue[i].what != LOOK)
+			held = kept->queue[i].what == HOLD;
+	}
+	assert(i < WAITS);
+	if (what == LOOK && kept_fault == LOOK_FIRST) {
+		memmove(&kept->queue[1], &kept->queue[0], i * sizeof(kept->queue[0]));
+		i = 0;
+	}
+	kept->queue[i].what = what;
+	kept->queue[i].leaf = leaf;
+	kept->queue[i].held = held;
+}
+
+static uint32_t waiting(const struct kept *kept)
+{
+	uint32_t count = 0;
+
+	while (count < WAITS && kept->queue[count].what)
+		count++;
+	return count;
+}
+
+/* zebra looks at a leaf: false when the group is not what it has to be then */
+static bool looks(struct kept *kept, uint8_t leaf, bool held)
+{
+	struct nhg_kept_member members[LEAVES];
+	uint8_t before = kept->members, others = 0;
+	uint16_t count = 0, left;
+
+	for (uint8_t i = 0; i < LEAVES; i++) {
+		if (!(before & (1U << i)))
+			continue;
+		members[count++] = (struct nhg_kept_member){
+			.id = i,
+			.held = kept->holds[i] != NOT_HELD,
+		};
+		if (i != leaf && kept->holds[i] != NOT_HELD)
+			others |= 1U << i;
+	}
+	left = nhg_kept_left(kept->said && kept_fault != ALSO_WHEN_SAID, kept->used, members,
+			     count, leaf);
+	if (kept_fault == ALSO_WITHOUT_ANOTHER && !kept->said && kept->used && left == count &&
+	    kept->holds[leaf] == NOT_HELD) {
+		kept->members &= ~(1U << leaf);
+	} else {
+		kept->members = 0;
+		for (uint16_t i = 0; i < left; i++)
+			kept->members |= 1U << members[i].id;
+	}
+
+	/* a daemon's group is what it says, one without routes is nobody's concern */
+	if (kept->said || !kept->used)
+		return kept->members == before;
+	/* the others stay, and the leaf that the daemon holds by its last word */
+	if ((before & ~kept->members & ~(1U << leaf)) || (held && kept->members != before))
+		return false;
+	/* a leaf that is let go is not there while there is a better one */
+	if (others && kept->holds[leaf] == NOT_HELD)
+		return !(kept->members & (1U << leaf));
+	return kept->members == before;
+}
+
+static bool handles_first(struct kept *kept)
+{
+	enum queued what = kept->queue[0].what;
+	uint8_t leaf = kept->queue[0].leaf;
+	bool held = kept->queue[0].held, before = kept->holds[leaf] != NOT_HELD;
+
+	memmove(&kept->queue[0], &kept->queue[1], (WAITS - 1) * sizeof(kept->queue[0]));
+	memset(&kept->queue[WAITS - 1], 0, sizeof(kept->queue[0]));
+	if (what == LOOK)
+		return looks(kept, leaf, held);
+	kept->holds[leaf] = what == HOLD ? HELD_NOW : NOT_HELD;
+	if (what == LET_GO && before)
+		wait_in_line(kept, LOOK, leaf);
+	return true;
+}
+
+/* one thing more happens: a word of a leaf, or one of these */
+enum kept_event {
+	FIRST_IS_HANDLED = 2 * LEAVES,
+	STALE_HOLDS_ARE_SWEPT,
+	SESSION_ENDS,
+	GROUP_IS_SAID,
+	ROUTE_COMES_OR_GOES,
+	KEPT_EVENTS,
+};
+
+/* false: it cannot happen now */
+static bool kept_step(struct kept *kept, uint32_t event, bool *ok)
+{
+	uint32_t stale = 0;
+
+	if (event < FIRST_IS_HANDLED) {
+		if (waiting(kept) == WAITS)
+			return false;
+		wait_in_line(kept, event % 2 ? HOLD : LET_GO, event / 2);
+		return true;
+	}
+
+	switch ((enum kept_event)event) {
+	case FIRST_IS_HANDLED:
+		if (!waiting(kept))
+			return false;
+		*ok = handles_first(kept);
+		return true;
+	case STALE_HOLDS_ARE_SWEPT:
+		for (uint8_t i = 0; i < LEAVES; i++)
+			stale += kept->holds[i] == HELD_BEFORE;
+		if (!stale || waiting(kept) + stale > WAITS)
+			return false;
+		for (uint8_t i = 0; i < LEAVES; i++) {
+			if (kept->holds[i] != HELD_BEFORE)
+				continue;
+			kept->holds[i] = NOT_HELD;
+			wait_in_line(kept, LOOK, i);
+		}
+		return true;
+	case SESSION_ENDS:
+		if (!kept->said)
+			return false;
+		kept->said = false;
+		for (uint8_t i = 0; i < LEAVES; i++)
+			if (kept->holds[i] == HELD_NOW)
+				kept->holds[i] = HELD_BEFORE;
+		return true;
+	case GROUP_IS_SAID:
+		kept->said = true;
+		kept->members = (1U << LEAVES) - 1;
+		return true;
+	case ROUTE_COMES_OR_GOES:
+		kept->used = !kept->used;
+		return true;
+	case KEPT_EVENTS:
+		break;
+	}
+	return false;
+}
+
+static unsigned long kept_steps;
+
+/* so many events in a row, in each order */
+static bool kept_ways(const struct kept *kept, uint32_t length)
+{
+	for (uint32_t event = 0; length && event < KEPT_EVENTS; event++) {
+		struct kept next = *kept;
+		bool ok = true;
+
+		if (!kept_step(&next, event, &ok))
+			continue;
+		kept_steps++;
+		if (!ok || !next.members || !kept_ways(&next, length - 1))
+			return false;
+	}
+	return true;
+}
+
+static bool every_order_of_holds(void)
+{
+	struct kept kept = { .members = (1U << LEAVES) - 1, .used = true };
+	bool ok;
+
+	/* the daemon before held them all, the one behind it has said nothing */
+	for (uint8_t i = 0; i < LEAVES; i++)
+		kept.holds[i] = HELD_BEFORE;
+	kept_fault = NO_KEPT_FAULT;
+	ok = kept_ways(&kept, 6);
+	printf("%lu events in rows of 6\n", kept_steps);
+	/* each rule is needed */
+	for (kept_fault = NO_KEPT_FAULT + 1; kept_fault < KEPT_FAULTS; kept_fault++)
+		if (kept_ways(&kept, 6)) {
+			fprintf(stderr, "  rule %d can be left out\n", kept_fault);
+			ok = false;
+		}
+	kept_fault = NO_KEPT_FAULT;
+	return ok;
+}
+
 int main(int argc, char **argv)
 {
 	report("every event in every state", every_event());
@@ -429,6 +688,8 @@ int main(int argc, char **argv)
 	report("a request names ids, weights and requests", what_was_named());
 	report("what is left of a request is known", what_was_left());
 	report("a group that went and came again does not count as held", what_is_held());
+	report("what is left of a kept group", what_is_kept());
+	report("every order of holds on the leaves of a group", every_order_of_holds());
 	printf("end.\n");
 	return failed;
 }

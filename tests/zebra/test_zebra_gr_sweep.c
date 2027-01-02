@@ -11,9 +11,10 @@
 #include <zebra.h>
 
 #include <linux/rtnetlink.h>
+#include <sys/resource.h>
+#include <sys/wait.h>
 
 #include "lib/frrevent.h"
-#include "lib/monotime.h"
 #include "lib/privs.h"
 #include "lib/srcdest_table.h"
 #include "lib/stream.h"
@@ -24,11 +25,15 @@
 #include "zebra/zebra_evpn.h"
 #include "zebra/zebra_evpn_domain.h"
 #include "zebra/zebra_evpn_mac.h"
+#include "zebra/zebra_evpn_mh.h"
+#include "zebra/zebra_evpn_neigh.h"
+#include "zebra/zebra_evpn_rcv.h"
 #include "zebra/zebra_mpls.h"
 #include "zebra/zebra_nhg.h"
 #include "zebra/zebra_router.h"
 #include "zebra/zebra_vrf.h"
 #include "zebra/zebra_vxlan.h"
+#include "zebra/zebra_vxlan_private.h"
 #include "zebra/zserv.h"
 
 /* what zebra/main.c has for the rest of zebra */
@@ -56,6 +61,14 @@ enum zebra_dplane_result __wrap_dplane_route_delete(struct route_node *rn, struc
 	return ZEBRA_DPLANE_REQUEST_SUCCESS;
 }
 
+__typeof__(dplane_get_in_queue_len) __wrap_dplane_get_in_queue_len;
+
+/* nothing takes from the dataplane's queue here, a full one would stop zebra's */
+uint32_t __wrap_dplane_get_in_queue_len(void)
+{
+	return 0;
+}
+
 static int failed;
 
 static void check(const char *name, bool ok)
@@ -66,7 +79,7 @@ static void check(const char *name, bool ok)
 }
 
 /* the session objects of the test, never freed */
-static struct zserv sessions[64];
+static struct zserv sessions[128];
 static unsigned int nsessions;
 
 /* a client says that it has graceful restart in the VRF vrf_id, or has not */
@@ -75,7 +88,8 @@ static void gr_says(struct zserv *client, vrf_id_t vrf_id, enum zserv_client_cap
 	struct stream *s = stream_new(64);
 
 	stream_putl(s, cap);
-	stream_putl(s, 120); /* the stale removal time */
+	if (cap == ZEBRA_CLIENT_GR_CAPABILITIES)
+		stream_putl(s, 120); /* the stale removal time */
 	stream_putl(s, vrf_id);
 	zread_client_capabilities(client, NULL, s, NULL);
 	stream_free(s);
@@ -91,8 +105,8 @@ static void gr_capable(struct zserv *client)
 	gr_capable_in(client, VRF_DEFAULT);
 }
 
-/* client is a session after its hello, which takes over a restart of its client */
-static void says_hello(struct zserv *client, uint8_t proto, unsigned short instance)
+/* client is a session after its hello */
+static void says_hello_only(struct zserv *client, uint8_t proto, unsigned short instance)
 {
 	memset(client, 0, sizeof(*client));
 	client->stale_up_to = RIB_CUT_NONE;
@@ -102,8 +116,14 @@ static void says_hello(struct zserv *client, uint8_t proto, unsigned short insta
 	/* zebra never frees it: the delete of an unreleased one waits */
 	client->ended = true;
 	TAILQ_INIT(&client->gr_info_queue);
-	zserv_client_list_add_tail(&zrouter.client_list, client);
+	zserv_client_connected(client);
 	zserv_client_identified(client);
+}
+
+/* the same with graceful restart: it takes over a restart of its client */
+static void says_hello(struct zserv *client, uint8_t proto, unsigned short instance)
+{
+	says_hello_only(client, proto, instance);
 	zebra_gr_client_reconnect(client);
 	gr_capable(client);
 }
@@ -116,6 +136,25 @@ static struct zserv *session(uint8_t proto, unsigned short instance)
 	client = &sessions[nsessions++];
 	says_hello(client, proto, instance);
 	return client;
+}
+
+/* one without graceful restart */
+static struct zserv *plain_session(uint8_t proto, unsigned short instance)
+{
+	struct zserv *client;
+
+	assert(nsessions < array_size(sessions));
+	client = &sessions[nsessions++];
+	says_hello_only(client, proto, instance);
+	return client;
+}
+
+/* zebra sees the end of the connection. A user of the session holds the object. */
+static void session_closes(struct zserv *client)
+{
+	client->ended = false;
+	client->busy_count = 1;
+	zserv_close_client(client);
 }
 
 /* the second in which everything happens but where a case says otherwise */
@@ -230,7 +269,8 @@ static void link_entry(uint8_t n, struct route_entry *re)
 /* the client sends the route n */
 static void sends(struct zserv *client, uint8_t n)
 {
-	struct route_entry *re = entry(client->proto, client->instance, 0, client->generation);
+	struct route_entry *re = entry(client->proto, client->instance, 0,
+				       zserv_client_number(client));
 
 	re->uptime = NOW;
 	link_entry(n, re);
@@ -324,6 +364,178 @@ static void second_end(void)
 	check("a second end before the first sweep: what the third session sent stays", present(7));
 }
 
+/*
+ * The client's next session switches graceful restart off before it said that
+ * its routes are complete: nobody else would sweep what it did not send again.
+ */
+static void switched_off_in_the_restart(void)
+{
+	struct zserv *client = session(ZEBRA_ROUTE_BGP, 5);
+	struct stream *s = stream_new(64);
+
+	sends(client, 40);
+	sends(client, 41);
+	session_ends(client);
+	client = session(ZEBRA_ROUTE_BGP, 5);
+	sends(client, 40);
+	stream_putl(s, ZEBRA_CLIENT_GR_DISABLE);
+	stream_putl(s, VRF_DEFAULT);
+	zread_client_capabilities(client, NULL, s, NULL);
+	stream_free(s);
+	/* each family in an event of its own */
+	for (unsigned int i = 0; i < ZEBRA_GR_NFAMILIES; i++)
+		run_events_to("zebra_gr_delete_stale_route_table_afi");
+	check("graceful restart switched off in a restart: what was not sent again goes",
+	      !present(41));
+	check("graceful restart switched off in a restart: what was sent again stays", present(40));
+}
+
+/*
+ * The client says that its IPv4 routes are complete and never speaks of its
+ * IPv6 routes: the stale time is what ends the restart for those.
+ */
+static void one_family_complete(void)
+{
+	struct zserv *client = session(ZEBRA_ROUTE_BGP, 6);
+	struct client_gr_info *info;
+
+	sends(client, 42);
+	session_ends(client);
+	client = session(ZEBRA_ROUTE_BGP, 6);
+	routes_complete(client);
+	info = TAILQ_FIRST(&client->gr_info_queue);
+	check("the stale time runs on behind the end of one family of two",
+	      info && info->t_stale_removal);
+}
+
+/*
+ * Two sessions of one client are there at once, the newer one ends first and
+ * is kept for its restart, then the older one ends. In a process of its own:
+ * whether it lives through that.
+ */
+static void older_session_ends_last(void)
+{
+	pid_t pid = fork();
+	int status = 0;
+
+	if (pid == 0) {
+		struct rlimit no_core = {};
+		struct zserv *older, *newer;
+
+		setrlimit(RLIMIT_CORE, &no_core);
+		older = session(ZEBRA_ROUTE_BGP, 7);
+		sends(older, 43);
+		newer = session(ZEBRA_ROUTE_BGP, 7);
+		sends(newer, 44);
+		session_ends(newer);
+		session_ends(older);
+		_exit(present(44) ? 0 : 1);
+	}
+	check("an older session may end behind the newer one that is kept",
+	      pid > 0 && waitpid(pid, &status, 0) == pid && WIFEXITED(status) &&
+		      WEXITSTATUS(status) == 0);
+}
+
+static void says_complete(struct zserv *client, afi_t afi)
+{
+	struct stream *s = stream_new(64);
+
+	stream_putl(s, ZEBRA_CLIENT_ROUTE_UPDATE_COMPLETE);
+	stream_putl(s, afi);
+	stream_putl(s, SAFI_UNICAST);
+	stream_putl(s, VRF_DEFAULT);
+	zread_client_capabilities(client, NULL, s, NULL);
+	stream_free(s);
+}
+
+static bool stale_time_runs(const struct zserv *client);
+static bool is_stale_client(const struct zserv *client);
+static void queue_runs(void);
+
+/*
+ * The end of an old session is seen behind the hello of the next one, which has
+ * graceful restart as well and said that all its routes are complete, or not
+ * yet: the restart is the next one's, there is one record and one stale time.
+ */
+static void old_session_ends_beside_the_next(void)
+{
+	struct zserv *old = session(ZEBRA_ROUTE_BGP, 30), *new;
+
+	zrouter.ribq->spec.hold = 0;
+	sends(old, 45);
+	new = session(ZEBRA_ROUTE_BGP, 30);
+	sends(new, 46);
+	says_complete(new, AFI_IP);
+	says_complete(new, AFI_IP6);
+	session_ends(old);
+	queue_runs();
+	check("an old session that ends behind a complete one: its routes go at once",
+	      !present(45) && present(46));
+	check("an old session that ends behind a complete one: no stale time runs",
+	      !is_stale_client(old) && !stale_time_runs(new));
+
+	old = session(ZEBRA_ROUTE_BGP, 31);
+	sends(old, 45);
+	new = session(ZEBRA_ROUTE_BGP, 31);
+	sends(new, 46);
+	session_ends(old);
+	check("an old session that ends in the wait of the next one: the stale time is the next one's",
+	      !is_stale_client(old) && stale_time_runs(new) && present(45));
+	says_complete(new, AFI_IP);
+	queue_runs();
+	check("an old session that ends in the wait of the next one: its routes go with that",
+	      !present(45) && present(46));
+}
+
+/* what the client said in one restart says nothing of the next one */
+static void nothing_complete_in_a_new_restart(void)
+{
+	struct zserv *client = session(ZEBRA_ROUTE_BGP, 32);
+
+	session_ends(client);
+	client = session(ZEBRA_ROUTE_BGP, 32);
+	says_complete(client, AFI_IP);
+	says_complete(client, AFI_IP6);
+	check("the stale time ends when both families are complete", !stale_time_runs(client));
+	session_ends(client);
+	client = session(ZEBRA_ROUTE_BGP, 32);
+	says_complete(client, AFI_IP);
+	check("a family that was complete in the last restart is waited for",
+	      stale_time_runs(client));
+}
+
+/* a sweep is on its way when the client gives graceful restart up */
+static void switched_off_behind_a_complete_family(void)
+{
+	struct zserv *client = session(ZEBRA_ROUTE_BGP, 33);
+
+	sends(client, 47);
+	session_ends(client);
+	client = session(ZEBRA_ROUTE_BGP, 33);
+	says_complete(client, AFI_IP);
+	gr_says(client, VRF_DEFAULT, ZEBRA_CLIENT_GR_DISABLE);
+	for (unsigned int i = 0; i <= ZEBRA_GR_NFAMILIES; i++)
+		run_events_to("zebra_gr_delete_stale_route_table_afi");
+	check("a sweep that waits in the queue needs no record", !present(47));
+}
+
+/* in a process of its own: whether zebra lives through every order */
+static void in_a_process(void (*cases)(void))
+{
+	pid_t pid = fork();
+	int status = 0;
+
+	if (pid == 0) {
+		struct rlimit no_core = {};
+
+		setrlimit(RLIMIT_CORE, &no_core);
+		cases();
+		_exit(failed);
+	}
+	if (pid < 0 || waitpid(pid, &status, 0) != pid || !WIFEXITED(status) || WEXITSTATUS(status))
+		failed = 1;
+}
+
 /* two instances of one daemon end one after the other */
 static void two_instances(void)
 {
@@ -359,7 +571,10 @@ static void large_instance(void)
 	/* one without graceful restart loses its routes with its session, not instance 45's */
 	link_entry(17, entry(ZEBRA_ROUTE_OSPF, 301, 0, RIB_SESSION_ZEBRA));
 	link_entry(18, entry(ZEBRA_ROUTE_OSPF, 45, 0, RIB_SESSION_ZEBRA));
-	rib_score_proto_table(ZEBRA_ROUTE_OSPF, 301, table());
+	rib_sweep_client(&(struct rib_sweep){ .proto = ZEBRA_ROUTE_OSPF,
+					      .instance = 301,
+					      .cut = RIB_CUT_ALL },
+			 0);
 	check("the end of an instance above 255 takes its routes", !present(17));
 	check("the end of an instance above 255 keeps those of another one", present(18));
 }
@@ -369,7 +584,6 @@ static void zebra_restarted(void)
 {
 	struct zserv *bgp;
 
-	zrouter.gr_stale_cleanup_time_recorded = false;
 	kernel_names(ZEBRA_ROUTE_BGP, 12, true, NOW);
 	kernel_names(ZEBRA_ROUTE_BGP, 13, true, NOW);
 	bgp = session(ZEBRA_ROUTE_BGP, 0);
@@ -517,7 +731,6 @@ static void restored_mac(void)
 	struct zebra_evpn *zevpn;
 	const struct zevpn_binding *unbound;
 	struct zevpn_binding bound;
-	time_t before = monotime(NULL);
 	struct zebra_mac *mac;
 
 	/* EVPN on in the default VRF */
@@ -533,10 +746,11 @@ static void restored_mac(void)
 	zevpn->binding = unbound;
 	mac = zebra_evpn_mac_add(zevpn, &sent);
 	SET_FLAG(mac->flags, ZEBRA_MAC_REMOTE);
+	zebra_evpn_rcv_remote_add(zevpn, &sent, NULL, 0, 0, 0, &vtep, zero_esi, &vtep, 1);
 
 	check("a remote MAC read back from the kernel is there",
 	      zebra_evpn_mac_lookup(zevpn, &restored) != NULL);
-	zebra_evpn_stale_entries_cleanup(before);
+	zebra_evpn_stale_entries_cleanup(RIB_CUT_ZEBRA_START);
 	check("a remote MAC read back from the kernel and not sent goes",
 	      !zebra_evpn_mac_lookup(zevpn, &restored));
 	check("a remote MAC sent after the start stays",
@@ -545,9 +759,8 @@ static void restored_mac(void)
 
 /*
  * Two sessions of one client, A and B, in every order: B may say hello before
- * the end of A is seen. Each sends the route both have, A one of its own too.
- * Not reached: a session that ends while the one before or after it is kept
- * stale beside it, zebra_gr_client_disconnect() asserts there is none.
+ * the end of A is seen, and end before that too. Each sends the route both
+ * have, A one of its own too.
  */
 enum order_event {
 	A_SENDS_BOTH,
@@ -577,8 +790,6 @@ struct order {
 	struct zserv *both, *own;
 	/* a sweep must have taken what the session sent */
 	bool a_over, b_over;
-	/* A ended before B's hello */
-	bool b_took_over;
 };
 
 static struct client_gr_info *order_timer(void)
@@ -593,8 +804,6 @@ static struct client_gr_info *order_timer(void)
 
 static bool order_event_possible(const struct order *o, enum order_event ev)
 {
-	bool stale = zserv_stale_client_list_count(&zrouter.stale_client_list);
-
 	if (o->done[ev] >= (ev == TIME_OVER ? 2 : 1))
 		return false;
 	switch (ev) {
@@ -603,14 +812,13 @@ static bool order_event_possible(const struct order *o, enum order_event ev)
 	case A_COMPLETE:
 		return o->a;
 	case A_ENDS:
-		return o->a && !stale;
+		return o->a;
 	case B_HELLO:
 		return true;
 	case B_SENDS_BOTH:
 	case B_COMPLETE:
-		return o->b;
 	case B_ENDS:
-		return o->b && !stale;
+		return o->b;
 	case TIME_OVER:
 		return order_timer() != NULL;
 	case NORDER_EVENTS:
@@ -636,12 +844,16 @@ static void order_event_happens(struct order *o, enum order_event ev)
 	case A_ENDS:
 		session_ends(&order_a);
 		o->a = false;
+		/* B is complete already: what A left goes now */
+		if (o->b && o->done[B_COMPLETE]) {
+			run_events_to("zebra_gr_delete_stale_route_table_afi");
+			o->a_over = true;
+		}
 		break;
 	case A_COMPLETE:
 		routes_complete(&order_a);
 		break;
 	case B_HELLO:
-		o->b_took_over = !o->a;
 		says_hello(&order_b, ZEBRA_ROUTE_ISIS, 7);
 		o->b = true;
 		break;
@@ -655,7 +867,7 @@ static void order_event_happens(struct order *o, enum order_event ev)
 		break;
 	case B_COMPLETE:
 		routes_complete(&order_b);
-		o->a_over = o->a_over || o->b_took_over;
+		o->a_over = o->a_over || !o->a;
 		break;
 	case TIME_OVER:
 		info = order_timer();
@@ -835,66 +1047,6 @@ static void vrf_with_routes(struct zebra_vrf *zvrf, const char *name, vrf_id_t v
 								   SAFI_UNICAST);
 }
 
-/*
- * bgpd restarts with graceful restart in the EVPN VRF underlay and does not
- * send a route again that it imported from there into the tenant's VRF,
- * where it has none. EVPN is on, or goes off while bgpd is away. Whether the
- * route is gone behind the sweep that was scheduled for underlay.
- */
-static bool imported_route_goes(struct zebra_vrf *underlay, struct zebra_vrf *tenant, bool on)
-{
-	vrf_id_t vrf_id = zvrf_id(underlay);
-	struct prefix p = prefix_of(77);
-	struct zserv *old, *next;
-	struct route_entry *re;
-	struct route_node *rn;
-	rib_dest_t *dest;
-	bool gone;
-
-	zevpn_domain_select(underlay);
-	old = session(ZEBRA_ROUTE_BGP, 0);
-	gr_capable_in(old, vrf_id);
-	re = entry(ZEBRA_ROUTE_BGP, 0, 0, old->generation);
-	re->vrf_id = zvrf_id(tenant);
-	re->uptime = NOW;
-	rn = srcdest_rnode_get(tenant->table[AFI_IP][SAFI_UNICAST], &p, NULL);
-	dest = rib_dest_from_rnode(rn);
-	if (!dest)
-		dest = zebra_rib_create_dest(rn);
-	re_list_add_head(&dest->routes, re);
-	session_ends(old);
-
-	if (!on)
-		zevpn_domain_select(NULL);
-	next = session(ZEBRA_ROUTE_BGP, 0);
-	gr_capable_in(next, vrf_id);
-	zebra_gr_process_client(AFI_L2VPN, vrf_id, ZEBRA_ROUTE_BGP, 0, old->generation, NOW + 1,
-				false);
-	run_events_to("zebra_gr_delete_stale_route_table_afi");
-	gone = CHECK_FLAG(re->status, ROUTE_ENTRY_REMOVED);
-	meta_queue_free(zrouter.mq, tenant);
-	re_list_del(&dest->routes, re);
-	zebra_rib_route_entry_free(re);
-	zserv_client_list_del(&zrouter.client_list, next);
-	return gone;
-}
-
-static void evpn_off_over_a_restart(void)
-{
-	static struct zebra_vrf zvrf_u, zvrf_red;
-
-	vrf_with_routes(&zvrf_u, "U", 60, 1060);
-	vrf_with_routes(&zvrf_red, "RED", 10, 1010);
-	check("bgpd's restart sweeps what it imported from the default VRF",
-	      imported_route_goes(&zvrf_default, &zvrf_red, true));
-	check("the same where EVPN went off while bgpd was away",
-	      imported_route_goes(&zvrf_default, &zvrf_red, false));
-	check("bgpd's restart sweeps what it imported from another underlay",
-	      imported_route_goes(&zvrf_u, &zvrf_red, true));
-	check("not where EVPN went off while bgpd was away: the sweep of that VRF does nothing",
-	      !imported_route_goes(&zvrf_u, &zvrf_red, false));
-}
-
 static bool is_stale_client(const struct zserv *client)
 {
 	struct zserv *stale;
@@ -952,7 +1104,7 @@ static void end_round(struct event *event)
 /* zebra comes to all that is in its queue, and to what is due behind that */
 static void queue_runs(void)
 {
-	for (int round = 0; round < 3 || zrouter.mq->size; round++) {
+	for (int idle = 0; idle < 3; idle = zrouter.mq->size ? 0 : idle + 1) {
 		struct event ev;
 		bool done = false;
 
@@ -1092,6 +1244,715 @@ static void every_order_with_a_late_queue(void)
 	      !wrong && ran > 1000);
 }
 
+/* the VRFs of the routes that go by their VRF: each with a table of its own */
+#define RED_ID	   21
+#define RED_TABLE  1021
+#define BLUE_ID	   22
+#define BLUE_TABLE 1022
+/* the number of a table no VRF has */
+#define OWN_TABLE 2000
+
+static struct zebra_vrf zvrf_red_table, zvrf_blue_table;
+
+/* nothing of the queue is processed any more */
+static void queue_is_emptied(void)
+{
+	meta_queue_free(zrouter.mq, &zvrf_default);
+	meta_queue_free(zrouter.mq, &zvrf_red_table);
+	meta_queue_free(zrouter.mq, &zvrf_blue_table);
+}
+
+/* client sends the route n of the VRF for the table of that number, zebra queues it */
+static void queues_route(struct zserv *client, vrf_id_t vrf_id, uint32_t table_id, safi_t safi,
+			 uint8_t n)
+{
+	struct route_entry *re = zebra_rib_route_entry_new(vrf_id, client->proto, client->instance,
+							   0, no_nexthops.id, table_id, 0, 0, 0, 0);
+	struct prefix p = prefix_of(n);
+
+	re->session = zserv_client_number(client);
+	rib_add_multipath_nhe(AFI_IP, safi, &p, NULL, re, NULL, false, false);
+}
+
+static struct route_entry *entry_in(uint32_t table_id, safi_t safi, uint8_t n)
+{
+	struct route_table *in = zebra_router_find_table(&zvrf_default, table_id, AFI_IP, safi);
+	struct route_entry *re, *found = NULL;
+	struct prefix p = prefix_of(n);
+	struct route_node *rn;
+
+	rn = in ? srcdest_rnode_lookup(in, &p, NULL) : NULL;
+	if (!rn)
+		return NULL;
+	RNODE_FOREACH_RE (rn, re)
+		if (!CHECK_FLAG(re->status, ROUTE_ENTRY_REMOVED))
+			found = re;
+	route_unlock_node(rn);
+	return found;
+}
+
+/* the queue comes to the routes that wait in it, their next hops are nobody's */
+static void routes_enter(uint32_t table_id, safi_t safi, uint8_t first, uint8_t last)
+{
+	run_events_to("work_queue_run");
+	for (uint8_t n = first; n <= last; n++) {
+		struct route_entry *re = entry_in(table_id, safi, n);
+
+		if (!re)
+			continue;
+		/* zebra lets go of a group without a nexthop when it processes the route */
+		re->nhe = &no_nexthops;
+		re->nhe_id = no_nexthops.id;
+	}
+	queue_is_emptied();
+}
+
+static void sends_route(struct zserv *client, vrf_id_t vrf_id, uint32_t table_id, uint8_t n)
+{
+	queues_route(client, vrf_id, table_id, SAFI_UNICAST, n);
+	routes_enter(table_id, SAFI_UNICAST, n, n);
+}
+
+/* client has sent all its routes of the family in the VRF, and zebra sweeps */
+static void complete_in(struct zserv *client, vrf_id_t vrf_id, afi_t afi)
+{
+	struct stream *s = stream_new(64);
+
+	stream_putl(s, ZEBRA_CLIENT_ROUTE_UPDATE_COMPLETE);
+	stream_putl(s, afi);
+	stream_putl(s, afi == AFI_L2VPN ? SAFI_EVPN : SAFI_UNICAST);
+	stream_putl(s, vrf_id);
+	zread_client_capabilities(client, NULL, s, NULL);
+	stream_free(s);
+	run_events_to("zebra_gr_delete_stale_route_table_afi");
+	queue_is_emptied();
+}
+
+/* the client's session in the VRFs with graceful restart: red, blue or both */
+static struct zserv *session_in(uint8_t proto, unsigned short instance, bool red, bool blue)
+{
+	struct zserv *client = session(proto, instance);
+
+	if (red)
+		gr_capable_in(client, RED_ID);
+	if (blue)
+		gr_capable_in(client, BLUE_ID);
+	return client;
+}
+
+/* nothing is left of the client */
+static void client_over(struct zserv *client)
+{
+	order_session_over(client, true);
+	queue_is_emptied();
+}
+
+/*
+ * A route map puts routes into tables by a number, of no VRF or of another one:
+ * they go with the end of the restart in their own VRF, wherever they are.
+ */
+static void tables_of_a_number(void)
+{
+	struct zserv *client = session_in(ZEBRA_ROUTE_BGP, 20, true, true);
+
+	sends_route(client, VRF_DEFAULT, OWN_TABLE, 101);
+	sends_route(client, VRF_DEFAULT, OWN_TABLE, 102);
+	sends_route(client, RED_ID, BLUE_TABLE, 103);
+	sends_route(client, RED_ID, BLUE_TABLE, 104);
+	sends_route(client, BLUE_ID, BLUE_TABLE, 105);
+	check("the routes are in the tables of their numbers",
+	      entry_in(OWN_TABLE, SAFI_UNICAST, 101) && entry_in(OWN_TABLE, SAFI_UNICAST, 102) &&
+		      entry_in(BLUE_TABLE, SAFI_UNICAST, 103) &&
+		      entry_in(BLUE_TABLE, SAFI_UNICAST, 104) &&
+		      entry_in(BLUE_TABLE, SAFI_UNICAST, 105));
+	session_ends(client);
+	client = session_in(ZEBRA_ROUTE_BGP, 20, true, true);
+	sends_route(client, VRF_DEFAULT, OWN_TABLE, 102);
+	sends_route(client, RED_ID, BLUE_TABLE, 104);
+
+	complete_in(client, VRF_DEFAULT, AFI_IP);
+	check("a route in a table of no VRF goes with the restart",
+	      !entry_in(OWN_TABLE, SAFI_UNICAST, 101));
+	check("a route in a table of no VRF that is sent again stays",
+	      entry_in(OWN_TABLE, SAFI_UNICAST, 102));
+	complete_in(client, BLUE_ID, AFI_IP);
+	check("the end of a VRF's restart takes its routes",
+	      !entry_in(BLUE_TABLE, SAFI_UNICAST, 105));
+	check("it leaves those of another VRF in its table",
+	      entry_in(BLUE_TABLE, SAFI_UNICAST, 103));
+	complete_in(client, RED_ID, AFI_IP);
+	check("a route in the table of another VRF goes with the restart of its own",
+	      !entry_in(BLUE_TABLE, SAFI_UNICAST, 103));
+	check("a route in the table of another VRF that is sent again stays",
+	      entry_in(BLUE_TABLE, SAFI_UNICAST, 104));
+	client_over(client);
+}
+
+/*
+ * A table that one VRF used by its number becomes another VRF's own: the
+ * routes that are in it already are still found by the VRF they are of.
+ */
+static void table_gets_a_vrf(void)
+{
+	struct zserv *client = session_in(ZEBRA_ROUTE_BGP, 21, true, false);
+	struct rib_table_info *info;
+
+	sends_route(client, RED_ID, OWN_TABLE + 1, 106);
+	info = rib_table_info(
+		zebra_router_find_table(&zvrf_default, OWN_TABLE + 1, AFI_IP, SAFI_UNICAST));
+	info->zvrf = &zvrf_blue_table;
+	session_ends(client);
+	client = session_in(ZEBRA_ROUTE_BGP, 21, true, false);
+	complete_in(client, RED_ID, AFI_IP);
+	check("a route goes with its VRF's restart when its table is another VRF's by then",
+	      !entry_in(OWN_TABLE + 1, SAFI_UNICAST, 106));
+	client_over(client);
+}
+
+/*
+ * bgpd has graceful restart in the EVPN VRF and in BLUE: what it imported from
+ * there is kept in BLUE alone, for BLUE's own restart.
+ */
+static void imports_in_tables_of_a_number(void)
+{
+	struct zserv *client;
+
+	zevpn_domain_select(&zvrf_default);
+	client = session_in(ZEBRA_ROUTE_BGP, 0, false, true);
+	sends_route(client, RED_ID, OWN_TABLE, 107);
+	sends_route(client, BLUE_ID, OWN_TABLE, 108);
+	session_closes(client);
+	check("an import in a table of no VRF goes with the session",
+	      !entry_in(OWN_TABLE, SAFI_UNICAST, 107));
+	client = session_in(ZEBRA_ROUTE_BGP, 0, false, true);
+	complete_in(client, VRF_DEFAULT, AFI_L2VPN);
+	check("not one of a VRF with graceful restart of its own",
+	      entry_in(OWN_TABLE, SAFI_UNICAST, 108));
+	complete_in(client, BLUE_ID, AFI_IP);
+	check("that goes with the restart of its VRF", !entry_in(OWN_TABLE, SAFI_UNICAST, 108));
+	client_over(client);
+	zevpn_domain_select(NULL);
+}
+
+/*
+ * bgpd has graceful restart in the EVPN VRF underlay alone and ends. EVPN is on,
+ * or went off before. Whether an import into RED is gone.
+ */
+static bool import_goes(struct zebra_vrf *underlay, bool on)
+{
+	struct zserv *client = plain_session(ZEBRA_ROUTE_BGP, 0);
+	bool gone;
+
+	zevpn_domain_select(underlay);
+	gr_capable_in(client, zvrf_id(underlay));
+	sends_route(client, RED_ID, RED_TABLE, 77);
+	if (!on)
+		zevpn_domain_select(NULL);
+	session_closes(client);
+	gone = !entry_in(RED_TABLE, SAFI_UNICAST, 77);
+	queue_is_emptied();
+	stale_time_over(client);
+	queue_is_emptied();
+	zevpn_domain_select(NULL);
+	return gone;
+}
+
+static void imports_without_a_restart(void)
+{
+	static struct zebra_vrf zvrf_u;
+
+	vrf_with_routes(&zvrf_u, "U", 60, 1060);
+	check("an import goes with the session, the EVPN VRF alone restarts",
+	      import_goes(&zvrf_default, true) && import_goes(&zvrf_u, true));
+	check("the same where EVPN went off before",
+	      import_goes(&zvrf_default, false) && import_goes(&zvrf_u, false));
+}
+
+/* no client says that its multicast routes are complete: a restart keeps none */
+static void only_unicast_is_kept(void)
+{
+	struct zserv *client = session(ZEBRA_ROUTE_BGP, 22);
+
+	sends_route(client, VRF_DEFAULT, RT_TABLE_MAIN, 109);
+	queues_route(client, VRF_DEFAULT, RT_TABLE_MAIN, SAFI_MULTICAST, 110);
+	routes_enter(RT_TABLE_MAIN, SAFI_MULTICAST, 110, 110);
+	check("a multicast route is there", entry_in(RT_TABLE_MAIN, SAFI_MULTICAST, 110));
+	session_closes(client);
+	check("graceful restart keeps a unicast route", entry_in(RT_TABLE_MAIN, SAFI_UNICAST, 109));
+	check("graceful restart keeps no multicast route",
+	      !entry_in(RT_TABLE_MAIN, SAFI_MULTICAST, 110));
+	queue_is_emptied();
+	stale_time_over(client);
+	queue_is_emptied();
+}
+
+/*
+ * A daemon without graceful restart is there again when zebra sees the end of
+ * its old session: that takes what the old one said, also what still waits in
+ * the queue, and nothing of the new one's.
+ */
+static void old_session_closes_last(void)
+{
+	struct zserv *old = plain_session(ZEBRA_ROUTE_ISIS, 23), *new;
+
+	sends_route(old, VRF_DEFAULT, RT_TABLE_MAIN, 111);
+	sends_route(old, VRF_DEFAULT, RT_TABLE_MAIN, 112);
+	sends_route(old, RED_ID, BLUE_TABLE, 113);
+	new = plain_session(ZEBRA_ROUTE_ISIS, 23);
+	sends_route(new, VRF_DEFAULT, RT_TABLE_MAIN, 112);
+	sends_route(new, RED_ID, BLUE_TABLE, 114);
+	queues_route(old, VRF_DEFAULT, RT_TABLE_MAIN, SAFI_UNICAST, 115);
+	queues_route(new, VRF_DEFAULT, RT_TABLE_MAIN, SAFI_UNICAST, 116);
+	session_closes(old);
+	check("an old session that closes last takes its routes",
+	      !entry_in(RT_TABLE_MAIN, SAFI_UNICAST, 111) &&
+		      !entry_in(BLUE_TABLE, SAFI_UNICAST, 113));
+	check("an old session that closes last leaves the routes of the new one",
+	      entry_in(RT_TABLE_MAIN, SAFI_UNICAST, 112) &&
+		      entry_in(BLUE_TABLE, SAFI_UNICAST, 114));
+	routes_enter(RT_TABLE_MAIN, SAFI_UNICAST, 111, 116);
+	check("its routes that wait in the queue go with it",
+	      !entry_in(RT_TABLE_MAIN, SAFI_UNICAST, 115));
+	check("a route of the new session that waits in the queue stays",
+	      entry_in(RT_TABLE_MAIN, SAFI_UNICAST, 116));
+	session_closes(new);
+	check("the last session takes the rest",
+	      !entry_in(RT_TABLE_MAIN, SAFI_UNICAST, 112) &&
+		      !entry_in(BLUE_TABLE, SAFI_UNICAST, 114) &&
+		      !entry_in(RT_TABLE_MAIN, SAFI_UNICAST, 116));
+	queue_is_emptied();
+}
+
+/*
+ * One of each kind of state that a session of bgpd can leave in zebra: routes of
+ * the EVPN VRF and of RED, in the table of the VRF and in BLUE's, a multicast
+ * route, a host, an address to flood to, a leaf that a segment has as a next hop
+ * in RED, the router MAC of another one and a peer of a segment. RED gives its
+ * routes to bgpd's imports.
+ */
+enum kind {
+	MAIN_ROUTE,
+	RED_ROUTE,
+	RED_ROUTE_IN_BLUE,
+	MULTICAST_ROUTE,
+	HOST,
+	FLOOD_ADDRESS,
+	NEXT_HOP,
+	ROUTER_MAC,
+	PEER,
+	NKINDS
+};
+
+static const char *const kind_names[NKINDS] = {
+	"a route of the EVPN VRF",
+	"a route of a tenant",
+	"a route of a tenant in another table",
+	"a multicast route",
+	"a host",
+	"an address to flood to",
+	"a next hop of a tenant",
+	"a router MAC of a tenant",
+	"a peer of a segment",
+};
+
+static struct zebra_evpn *kinds_evpn;
+static struct zebra_l3vni *kinds_l3vni;
+static struct interface kinds_vxlan = { .name = "vxlan2" };
+static const esi_t kinds_segment = { .val = { 0x03, 0, 0, 0x5e, 0, 0x53, 0xab, 0, 0, 1 } };
+
+static uint8_t kind_n(enum kind kind, unsigned int item)
+{
+	return 120 + kind * 2 + item;
+}
+
+static struct ipaddr kind_vtep(enum kind kind, unsigned int item)
+{
+	struct ipaddr vtep = { .ipa_type = IPADDR_V4 };
+
+	vtep.ipaddr_v4.s_addr = htonl(0xc0000200 | kind_n(kind, item));
+	return vtep;
+}
+
+static struct ethaddr kind_mac(enum kind kind, unsigned int item)
+{
+	return (struct ethaddr){ .octet = { 0x00, 0x00, 0x5e, 0x00, 0x53, kind_n(kind, item) } };
+}
+
+/* The instances of the hosts and of RED. RED's has a device that zebra never writes to. */
+static void kinds_instances(vni_t vni, vni_t l3vni)
+{
+	static struct zebra_if vxlan_info, bridge_info;
+	static struct interface bridge = { .name = "br", .info = &bridge_info };
+	static struct zevpn_binding bound;
+
+	kinds_vxlan.info = &vxlan_info;
+	kinds_vxlan.flags = IFF_UP | IFF_RUNNING;
+	vxlan_info.brslave_info.br_if = &bridge;
+	vxlan_info.zif_type = ZEBRA_IF_VXLAN;
+	vxlan_info.l2info.vxl.vni_info.iftype = ZEBRA_VXLAN_IF_VNI;
+	kinds_evpn = zebra_evpn_add(vni);
+	kinds_l3vni = zl3vni_add(l3vni);
+	bound = *kinds_l3vni->binding;
+	bound.vxlan_if = &kinds_vxlan;
+	kinds_l3vni->binding = &bound;
+	kinds_l3vni->vrf_id = RED_ID;
+	zvrf_red_table.l3vni = l3vni;
+}
+
+/* zebra takes an address to flood to for an instance with a device, there is no dataplane here */
+static void says_flood_address(struct zserv *client, struct ipaddr *vtep)
+{
+	const struct zevpn_binding *unbound = kinds_evpn->binding;
+	struct zevpn_binding bound = *unbound;
+
+	bound.vxlan_if = &kinds_vxlan;
+	kinds_evpn->binding = &bound;
+	zebra_vxlan_remote_vtep_add(VRF_DEFAULT, kinds_evpn->vni, vtep, VXLAN_FLOOD_DISABLED,
+				    zserv_client_number(client));
+	kinds_evpn->binding = unbound;
+}
+
+static void says_kind(struct zserv *client, enum kind kind, unsigned int item)
+{
+	/* the segment's own hold on a next hop, not that of a route */
+	struct evpn_nh_holder holder = { .p = prefix_of(kind_n(kind, item)),
+					 .vrf_id = VRF_UNKNOWN };
+	struct ipaddr vtep = kind_vtep(kind, item);
+	struct ethaddr mac = kind_mac(kind, item);
+
+	switch (kind) {
+	case MAIN_ROUTE:
+		sends_route(client, VRF_DEFAULT, RT_TABLE_MAIN, kind_n(kind, item));
+		break;
+	case RED_ROUTE:
+		sends_route(client, RED_ID, RED_TABLE, kind_n(kind, item));
+		break;
+	case RED_ROUTE_IN_BLUE:
+		sends_route(client, RED_ID, BLUE_TABLE, kind_n(kind, item));
+		break;
+	case MULTICAST_ROUTE:
+		queues_route(client, VRF_DEFAULT, RT_TABLE_MAIN, SAFI_MULTICAST,
+			     kind_n(kind, item));
+		routes_enter(RT_TABLE_MAIN, SAFI_MULTICAST, kind_n(kind, item), kind_n(kind, item));
+		break;
+	case HOST:
+		zebra_evpn_rcv_remote_add(kinds_evpn, &mac, NULL, 0, 0, 0, &vtep, zero_esi, &vtep,
+					  zserv_client_number(client));
+		break;
+	case FLOOD_ADDRESS:
+		says_flood_address(client, &vtep);
+		break;
+	case NEXT_HOP:
+	case ROUTER_MAC:
+		zebra_vxlan_evpn_vrf_route_add(RED_ID, &mac, &vtep, &holder,
+					       zserv_client_number(client));
+		break;
+	case PEER:
+		zebra_evpn_remote_es_add(&kinds_segment, &vtep, true, 0, 0,
+					 zserv_client_number(client));
+		break;
+	case NKINDS:
+		break;
+	}
+}
+
+static bool kind_there(enum kind kind, unsigned int item)
+{
+	const struct zebra_evpn_es *es = zebra_evpn_es_find(&kinds_segment);
+	const struct zebra_evpn_es_vtep *es_vtep;
+	struct ipaddr vtep = kind_vtep(kind, item);
+	struct ethaddr mac = kind_mac(kind, item);
+	struct zebra_neigh next_hop = { .ip = vtep };
+	const struct listnode *node;
+
+	switch (kind) {
+	case MAIN_ROUTE:
+		return entry_in(RT_TABLE_MAIN, SAFI_UNICAST, kind_n(kind, item));
+	case RED_ROUTE:
+		return entry_in(RED_TABLE, SAFI_UNICAST, kind_n(kind, item));
+	case RED_ROUTE_IN_BLUE:
+		return entry_in(BLUE_TABLE, SAFI_UNICAST, kind_n(kind, item));
+	case MULTICAST_ROUTE:
+		return entry_in(RT_TABLE_MAIN, SAFI_MULTICAST, kind_n(kind, item));
+	case HOST:
+		return zebra_evpn_rcv_names(kinds_evpn, &mac, NULL, RIB_CUT_NONE);
+	case FLOOD_ADDRESS:
+		return zebra_evpn_vtep_find(kinds_evpn, &vtep);
+	case NEXT_HOP:
+		return zebra_neigh_db_find(kinds_l3vni->nh_table, &next_hop);
+	case ROUTER_MAC:
+		return zl3vni_rmac_lookup(kinds_l3vni, &mac);
+	case PEER:
+		if (es)
+			for (ALL_LIST_ELEMENTS_RO(es->es_vtep_list, node, es_vtep))
+				if (ipaddr_is_same(&es_vtep->vtep_ip, &vtep))
+					return true;
+		return false;
+	case NKINDS:
+		break;
+	}
+	return false;
+}
+
+/* the VRFs in which bgpd has graceful restart */
+#define IN_EVPN_VRF 1
+#define IN_RED	    2
+
+/* whether the end of a session leaves what it said for the restart */
+static bool kind_kept(enum kind kind, unsigned int restarts)
+{
+	switch (kind) {
+	case MAIN_ROUTE:
+	case HOST:
+	case FLOOD_ADDRESS:
+	case NEXT_HOP:
+	case ROUTER_MAC:
+	case PEER:
+		return restarts & IN_EVPN_VRF;
+	case RED_ROUTE:
+	case RED_ROUTE_IN_BLUE:
+		/* also what bgpd imported from the EVPN VRF */
+		return restarts & IN_RED;
+	case MULTICAST_ROUTE:
+	case NKINDS:
+		break;
+	}
+	return false;
+}
+
+static struct zserv *kinds_session(unsigned int restarts)
+{
+	struct zserv *client = plain_session(ZEBRA_ROUTE_BGP, 0);
+
+	zebra_gr_client_reconnect(client);
+	if (restarts & IN_EVPN_VRF)
+		gr_capable(client);
+	if (restarts & IN_RED)
+		gr_capable_in(client, RED_ID);
+	return client;
+}
+
+static void says_kinds(struct zserv *client, unsigned int items)
+{
+	for (enum kind kind = 0; kind < NKINDS; kind++)
+		for (unsigned int item = 0; item < items; item++)
+			says_kind(client, kind, item);
+}
+
+static void complete_everywhere(struct zserv *client, unsigned int restarts)
+{
+	if (restarts & IN_RED) {
+		complete_in(client, RED_ID, AFI_IP);
+		complete_in(client, RED_ID, AFI_IP6);
+	}
+	if (restarts & IN_EVPN_VRF) {
+		complete_in(client, VRF_DEFAULT, AFI_IP);
+		complete_in(client, VRF_DEFAULT, AFI_IP6);
+		complete_in(client, VRF_DEFAULT, AFI_L2VPN);
+	}
+}
+
+/* which of its sessions' ends zebra sees when */
+enum ends { ONE_SESSION, OLD_ENDS_LAST, NEW_ENDS_FIRST, NENDS };
+
+static bool kinds_are(const char *when, unsigned int restarts, enum ends ends, bool second)
+{
+	bool ok = true;
+
+	for (enum kind kind = 0; kind < NKINDS; kind++) {
+		bool first = ends == OLD_ENDS_LAST || kind_kept(kind, restarts);
+
+		if (kind_there(kind, 0) == first &&
+		    kind_there(kind, 1) == (second && kind_kept(kind, restarts)))
+			continue;
+		printf("  %s, restarts in %u, order %d: %s\n", when, restarts, ends,
+		       kind_names[kind]);
+		ok = false;
+	}
+	return ok;
+}
+
+/*
+ * Every kind, said twice in the old session and once in the next one, with
+ * graceful restart in no VRF, in the EVPN VRF, in the tenant's and in both: the
+ * end of the old session leaves what a restart of that VRF will end, and the
+ * end of the restart what the next session said.
+ */
+static void every_kind(void)
+{
+	bool closes = true, completes = true;
+
+	zevpn_domain_select(&zvrf_default);
+	kinds_instances(5555, 5557);
+	for (unsigned int i = 0; i < 4 * NENDS; i++) {
+		unsigned int restarts = i % 4;
+		enum ends ends = i / 4;
+		struct zserv *old = kinds_session(restarts), *next;
+
+		says_kinds(old, 2);
+		if (ends == ONE_SESSION) {
+			session_closes(old);
+			queue_is_emptied();
+			closes = kinds_are("the end", restarts, ends, true) && closes;
+			next = kinds_session(restarts);
+			says_kinds(next, 1);
+		} else {
+			next = kinds_session(restarts);
+			says_kinds(next, 1);
+			if (ends == NEW_ENDS_FIRST)
+				session_closes(next);
+			session_closes(old);
+			queue_is_emptied();
+			closes = kinds_are("the end", restarts, ends, true) && closes;
+			if (ends == NEW_ENDS_FIRST) {
+				next = kinds_session(restarts);
+				says_kinds(next, 1);
+			}
+		}
+		complete_everywhere(next, restarts);
+		completes = kinds_are("the restart is over", restarts, OLD_ENDS_LAST, false) &&
+			    completes;
+		/* without graceful restart nothing is left for the next round */
+		gr_says(next, VRF_DEFAULT, ZEBRA_CLIENT_GR_DISABLE);
+		gr_says(next, RED_ID, ZEBRA_CLIENT_GR_DISABLE);
+		queue_is_emptied();
+		session_closes(next);
+		queue_is_emptied();
+	}
+	check("the end of a session leaves what the restart of its VRF will end", closes);
+	check("the end of the restart leaves what the next session said", completes);
+	zevpn_domain_select(NULL);
+}
+
+/* a session says two of each kind, an old one too as long as zebra hears it */
+static void heard_ones_say(struct zserv *const *lives, unsigned int n)
+{
+	for (unsigned int i = 0; i < n; i++)
+		if (lives[i] && zserv_client_is_newest(lives[i]))
+			says_kinds(lives[i], 2);
+}
+
+#define NLIVES 3
+
+/*
+ * bgpd starts up to three times, each time with graceful restart in other VRFs
+ * (two bits of restarts), and is gone. Each step is the end of the life of that
+ * number, or with NLIVES the next start.
+ */
+static bool nothing_is_left(unsigned int restarts, const unsigned int *steps)
+{
+	struct zserv *lives[NLIVES], *stale;
+	unsigned int first = nsessions, started = 0;
+	bool ok = true;
+
+	for (unsigned int step = 0; step < 2 * NLIVES; step++) {
+		if (steps[step] == NLIVES) {
+			lives[started] = kinds_session(restarts >> (2 * started) & 3);
+			started++;
+		} else {
+			session_closes(lives[steps[step]]);
+			lives[steps[step]] = NULL;
+		}
+		heard_ones_say(lives, started);
+		queue_is_emptied();
+	}
+	/* nobody comes back: what is kept has a stale time that ends it */
+	while ((stale = zserv_stale_client_list_first(&zrouter.stale_client_list))) {
+		if (!stale_time_runs(stale)) {
+			printf("  restarts in %x: a stale client without a stale time\n", restarts);
+			return false;
+		}
+		stale_time_over(stale);
+		queue_is_emptied();
+	}
+	queue_runs();
+	for (enum kind kind = 0; kind < NKINDS; kind++) {
+		if (!kind_there(kind, 0) && !kind_there(kind, 1))
+			continue;
+		printf("  restarts in %x, order", restarts);
+		for (unsigned int step = 0; step < 2 * NLIVES; step++)
+			printf(" %u", steps[step]);
+		printf(": %s\n", kind_names[kind]);
+		ok = false;
+	}
+	nsessions = first;
+	return ok;
+}
+
+/* each order of the starts and the ends, a life starts behind the one before it */
+static unsigned int each_order_of_lives(unsigned int *steps, unsigned int step,
+					unsigned int started, unsigned int ended,
+					unsigned int *wrong)
+{
+	unsigned int n = 0;
+
+	if (step == 2 * NLIVES) {
+		for (unsigned int restarts = 0; restarts < 1U << (2 * NLIVES); restarts++, n++)
+			*wrong += !nothing_is_left(restarts, steps);
+		return n;
+	}
+	if (started < NLIVES) {
+		steps[step] = NLIVES;
+		n += each_order_of_lives(steps, step + 1, started + 1, ended, wrong);
+	}
+	for (unsigned int i = 0; i < started; i++) {
+		if (ended & 1U << i)
+			continue;
+		steps[step] = i;
+		n += each_order_of_lives(steps, step + 1, started, ended | 1U << i, wrong);
+	}
+	return n;
+}
+
+static void bgpd_never_comes_back(void)
+{
+	unsigned int steps[2 * NLIVES], wrong = 0, n;
+
+	zrouter.ribq->spec.hold = 0;
+	zevpn_domain_select(&zvrf_default);
+	kinds_instances(5556, 5558);
+	n = each_order_of_lives(steps, 0, 0, 0, &wrong);
+	printf("  %u orders, %u wrong\n", n, wrong);
+	check("nothing is left of a bgpd that never comes back", n == 15 * 64 && !wrong);
+	zevpn_domain_select(NULL);
+}
+
+/* ospfd restarts in one of two VRFs: it has graceful restart there only */
+static void restart_in_one_vrf(void)
+{
+	struct zserv *client = plain_session(ZEBRA_ROUTE_OSPF, 24);
+
+	gr_capable_in(client, RED_ID);
+	sends_route(client, RED_ID, RED_TABLE, 117);
+	sends_route(client, BLUE_ID, BLUE_TABLE, 118);
+	session_closes(client);
+	check("a session leaves the routes of the VRF with graceful restart",
+	      entry_in(RED_TABLE, SAFI_UNICAST, 117));
+	check("a session leaves no route of a VRF without it",
+	      !entry_in(BLUE_TABLE, SAFI_UNICAST, 118));
+	queue_is_emptied();
+	stale_time_over(client);
+	queue_is_emptied();
+}
+
+/* each case with routes of several VRFs and tables, through zebra's queue */
+static void routes_by_their_vrf(void)
+{
+	vrf_with_routes(&zvrf_red_table, "red-t", RED_ID, RED_TABLE);
+	vrf_with_routes(&zvrf_blue_table, "blue-t", BLUE_ID, BLUE_TABLE);
+	zvrf_default.table[AFI_IP][SAFI_MULTICAST] =
+		zebra_router_get_table(&zvrf_default, RT_TABLE_MAIN, AFI_IP, SAFI_MULTICAST);
+	tables_of_a_number();
+	table_gets_a_vrf();
+	imports_in_tables_of_a_number();
+	imports_without_a_restart();
+	only_unicast_is_kept();
+	old_session_closes_last();
+	restart_in_one_vrf();
+	in_a_process(every_kind);
+	in_a_process(bgpd_never_comes_back);
+}
+
 /* the client gives graceful restart up in the VRF and takes it again while the end waits */
 static void restart_taken_up_again(void)
 {
@@ -1109,6 +1970,127 @@ static void restart_taken_up_again(void)
 	if (is_stale_client(next))
 		stale_time_over(next);
 	check("that goes with its own time", !is_stale_client(next));
+}
+
+static bool has_a_record(struct zserv *client)
+{
+	return !TAILQ_EMPTY(&client->gr_info_queue);
+}
+
+/*
+ * The client comes back without graceful restart: the restart of the session
+ * before it goes on, and ends with its own end. The next one would be nobody's.
+ */
+static void restart_nobody_asks_for(void)
+{
+	struct zserv *old = session(ZEBRA_ROUTE_BGP, 34), *next;
+
+	session_ends(old);
+	next = plain_session(ZEBRA_ROUTE_BGP, 34);
+	zebra_gr_client_reconnect(next);
+	check("the restart goes on when the client comes back without graceful restart",
+	      has_a_record(next) && stale_time_runs(next));
+	stale_time_over(next);
+	check("the record ends with the stale time when the session did not ask for it",
+	      !has_a_record(next));
+	client_over(next);
+
+	old = session(ZEBRA_ROUTE_BGP, 35);
+	session_ends(old);
+	next = plain_session(ZEBRA_ROUTE_BGP, 35);
+	zebra_gr_client_reconnect(next);
+	says_complete(next, AFI_IP);
+	says_complete(next, AFI_IP6);
+	check("the same when the session says that all is complete", !has_a_record(next));
+	client_over(next);
+
+	old = session(ZEBRA_ROUTE_BGP, 36);
+	session_ends(old);
+	next = session(ZEBRA_ROUTE_BGP, 36);
+	stale_time_over(next);
+	check("the record of a session that asked for it stays", has_a_record(next));
+	client_over(next);
+}
+
+static int gr_allocated(void *arg, struct memgroup *mg, struct memtype *mt)
+{
+	size_t *n = arg;
+
+	if (mt && strmatch(mt->name, "GR"))
+		*n += atomic_load_explicit(&mt->n_alloc, memory_order_relaxed);
+	return 0;
+}
+
+/* how many records of clients and sweeps to come zebra has */
+static size_t gr_objects(void)
+{
+	size_t n = 0;
+
+	qmem_walk(gr_allocated, &n);
+	return n;
+}
+
+/* where the restart of a client is when zebra ends */
+enum end_of_zebra {
+	CLIENT_IS_AWAY,
+	TIME_IS_OVER,
+	QUEUE_CAME_TO_THE_END,
+	CLIENT_IS_COMPLETE,
+	QUEUE_CAME_TO_THE_SWEEPS,
+	NENDS_OF_ZEBRA,
+};
+
+/*
+ * zebra ends while a restart in two VRFs is under way: it has no record and no
+ * sweep behind that, and what it still had of the client's routes is left to
+ * the zebra that comes next.
+ */
+static void zebra_ends(void)
+{
+	bool freed = true, left = true, gone = true;
+
+	for (enum end_of_zebra end = 0; end < NENDS_OF_ZEBRA; end++) {
+		size_t before = gr_objects();
+		uint8_t route = 200 + end;
+		struct zserv *client = session_in(ZEBRA_ROUTE_BGP, 40 + end, true, false);
+		bool there, stale = end < CLIENT_IS_COMPLETE;
+
+		sends(client, route);
+		session_ends(client);
+		if (end == TIME_IS_OVER || end == QUEUE_CAME_TO_THE_END)
+			stale_time_ends(client);
+		if (!stale) {
+			client = session_in(ZEBRA_ROUTE_BGP, 40 + end, true, false);
+			says_complete(client, AFI_IP);
+			says_complete(client, AFI_IP6);
+		}
+		if (end == QUEUE_CAME_TO_THE_END || end == QUEUE_CAME_TO_THE_SWEEPS)
+			run_events_to("work_queue_run");
+		there = present(route);
+
+		atomic_store_explicit(&zrouter.in_shutdown, true, memory_order_relaxed);
+		zebra_gr_stale_client_cleanup();
+		if (!stale) {
+			zserv_client_list_del(&zrouter.client_list, client);
+			zebra_gr_client_final_shutdown(client);
+		}
+		if (zrouter.mq->size)
+			run_events_to("work_queue_run");
+		if (gr_objects() != before) {
+			printf("  end %d: %zu objects left\n", end, gr_objects() - before);
+			freed = false;
+		}
+		gone = gone && !is_stale_client(client);
+		queue_runs();
+		if (present(route) != there) {
+			printf("  end %d: the route is swept\n", end);
+			left = false;
+		}
+		atomic_store_explicit(&zrouter.in_shutdown, false, memory_order_relaxed);
+	}
+	check("zebra ends in a restart: no client that is away is left", gone);
+	check("zebra ends in a restart: no record and no sweep is left", freed);
+	check("zebra ends in a restart: the routes are left to the next zebra", left);
 }
 
 static void default_vrf(void)
@@ -1140,18 +2122,26 @@ int main(int argc, char **argv)
 	next_session();
 	no_next_session();
 	second_end();
+	switched_off_in_the_restart();
+	one_family_complete();
+	older_session_ends_last();
+	in_a_process(old_session_ends_beside_the_next);
+	in_a_process(nothing_complete_in_a_new_restart);
+	in_a_process(switched_off_behind_a_complete_family);
 	two_instances();
 	large_instance();
 	zebra_restarted();
 	start_of_zebra();
 	kernel_names_a_route_again();
 	sweep_beside_a_replay();
-	every_order_of_two_sessions();
+	in_a_process(every_order_of_two_sessions);
 	restored_mac();
-	evpn_off_over_a_restart();
 	vrf_ends_with_the_stale_time();
 	restart_taken_up_again();
+	restart_nobody_asks_for();
+	routes_by_their_vrf();
 	every_order_with_a_late_queue();
+	in_a_process(zebra_ends);
 
 	printf("end.\n");
 	return failed;

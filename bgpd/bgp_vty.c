@@ -45,6 +45,7 @@
 #include "bgpd/bgp_debug.h"
 #include "bgpd/bgp_errors.h"
 #include "bgpd/bgp_fsm.h"
+#include "bgpd/bgp_gr_words.h"
 #include "bgpd/bgp_nht.h"
 #include "bgpd/bgp_nexthop.h"
 #include "bgpd/bgp_network.h"
@@ -692,8 +693,7 @@ static int bgp_clear_with_output(struct vty *vty, struct bgp_cfg_out *out, struc
 	struct peer *peer;
 	bool afi_safi_unspec = false;
 	bool use_batch = false;
-
-	VTY_BGP_GR_DEFINE_LOOP_VARIABLE;
+	struct listnode *node, *nnode;
 
 	afi_safi_unspec = ((afi == AFI_UNSPEC) && (safi == SAFI_UNSPEC));
 
@@ -716,9 +716,6 @@ static int bgp_clear_with_output(struct vty *vty, struct bgp_cfg_out *out, struc
 
 			bgp_peer_gr_flags_update(peer);
 
-			if (CHECK_FLAG(peer->flags, PEER_FLAG_GRACEFUL_RESTART))
-				gr_router_detected = true;
-
 			ret = bgp_peer_clear(peer, afi, safi, &nnode,
 							  stype);
 
@@ -726,13 +723,7 @@ static int bgp_clear_with_output(struct vty *vty, struct bgp_cfg_out *out, struc
 				bgp_clear_vty_error(vty, out, peer, afi, safi, ret);
 		}
 
-		if (gr_router_detected
-		    && bgp->present_zebra_gr_state == ZEBRA_GR_DISABLE) {
-			bgp_zebra_send_capabilities(bgp, false);
-		} else if (!gr_router_detected
-			   && bgp->present_zebra_gr_state == ZEBRA_GR_ENABLE) {
-			bgp_zebra_send_capabilities(bgp, true);
-		}
+		bgp_instance_gr_tell_zebra(bgp);
 
 		/* This is to apply read-only mode on this clear. */
 		if (stype == BGP_CLEAR_HARD) {
@@ -781,8 +772,7 @@ static int bgp_clear_with_output(struct vty *vty, struct bgp_cfg_out *out, struc
 		}
 
 		bgp_peer_gr_flags_update(peer);
-		VTY_BGP_GR_ROUTER_DETECT(bgp, peer, peer->bgp->peer);
-		VTY_SEND_BGP_GR_CAPABILITY_TO_ZEBRA(peer->bgp, ret);
+		bgp_instance_gr_tell_zebra(peer->bgp);
 
 		ret = bgp_peer_clear(peer, afi, safi, NULL, stype);
 
@@ -855,9 +845,6 @@ static int bgp_clear_with_output(struct vty *vty, struct bgp_cfg_out *out, struc
 
 			bgp_peer_gr_flags_update(peer);
 
-			if (CHECK_FLAG(peer->flags, PEER_FLAG_GRACEFUL_RESTART))
-				gr_router_detected = true;
-
 			ret = bgp_peer_clear(peer, afi, safi, &nnode, stype);
 
 			if (ret < 0)
@@ -866,13 +853,7 @@ static int bgp_clear_with_output(struct vty *vty, struct bgp_cfg_out *out, struc
 				found = true;
 		}
 
-		if (gr_router_detected
-		    && bgp->present_zebra_gr_state == ZEBRA_GR_DISABLE) {
-			bgp_zebra_send_capabilities(bgp, false);
-		} else if (!gr_router_detected
-			   && bgp->present_zebra_gr_state == ZEBRA_GR_ENABLE) {
-			bgp_zebra_send_capabilities(bgp, true);
-		}
+		bgp_instance_gr_tell_zebra(bgp);
 		if (use_batch)
 			bgp_clearing_batch_end_event_start(bgp);
 		if (!found)
@@ -900,9 +881,6 @@ static int bgp_clear_with_output(struct vty *vty, struct bgp_cfg_out *out, struc
 
 			bgp_peer_gr_flags_update(peer);
 
-			if (CHECK_FLAG(peer->flags, PEER_FLAG_GRACEFUL_RESTART))
-				gr_router_detected = true;
-
 			ret = bgp_peer_clear(peer, afi, safi, &nnode, stype);
 
 			if (ret < 0)
@@ -911,13 +889,7 @@ static int bgp_clear_with_output(struct vty *vty, struct bgp_cfg_out *out, struc
 				found = true;
 		}
 
-		if (gr_router_detected
-		    && bgp->present_zebra_gr_state == ZEBRA_GR_DISABLE) {
-			bgp_zebra_send_capabilities(bgp, false);
-		} else if (!gr_router_detected
-			   && bgp->present_zebra_gr_state == ZEBRA_GR_ENABLE) {
-			bgp_zebra_send_capabilities(bgp, true);
-		}
+		bgp_instance_gr_tell_zebra(bgp);
 
 		if (use_batch)
 			bgp_clearing_batch_end_event_start(bgp);
@@ -2032,6 +2004,7 @@ static void print_bgp_vrfs(struct bgp *bgp, struct vty *vty, json_object *json, 
 						bgp->gr_route_sync_pending);
 			json_object_object_add(json, "grs", json_grs);
 		}
+		bgp_gr_words_show(vty, bgp, json);
 		json_object_int_add(json, "grRestartTime", bgp->restart_time);
 		json_object_int_add(json, "grStalePathTime", bgp->stalepath_time);
 		json_object_int_add(json, "grSelectDeferTime", bgp->select_defer_time);
@@ -2281,6 +2254,7 @@ static int show_bgp_vrfs_detail_common(struct vty *vty, struct bgp *bgp, json_ob
 				vty_out(vty, "Route sync with zebra %s\n",
 					bgp->gr_route_sync_pending ? "pending" : "completed");
 			}
+			bgp_gr_words_show(vty, bgp, NULL);
 			vty_out(vty, "GR Restart Time Configured: %ds\n", bgp->restart_time);
 			vty_out(vty, "GR Stale Path Time Configured: %ds\n", bgp->stalepath_time);
 			vty_out(vty, "GR Select Defer Time Configured: %ds\n",

@@ -188,6 +188,8 @@ struct bgp_dest {
 #define BGP_NODE_LABEL_REQUESTED        (1 << 7)
 #define BGP_NODE_SOFT_RECONFIG (1 << 8)
 #define BGP_NODE_PROCESS_CLEAR		(1 << 9)
+/* no destination, a mark in the selection queue: bgp_process_mark() */
+#define BGP_NODE_MARK			(1 << 10)
 #define BGP_NODE_NHT_RESOLVED_NODE	(1 << 12)
 #define BGP_NODE_ZEBRA_ANNOUNCE_EARLY	(1 << 13)
 #define BGP_NODE_SELECT_PENDING		(1 << 14)

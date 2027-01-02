@@ -20,9 +20,11 @@
 #include "bgpd/bgpd.h"
 #include "bgpd/bgp_addpath.h"
 #include "bgpd/bgp_clear.h"
+#include "bgpd/bgp_commit_hold.h"
 #include "bgpd/bgp_conditional_adv.h"
 #include "bgpd/bgp_debug.h"
 #include "bgpd/bgp_fsm.h"
+#include "bgpd/bgp_gr_words.h"
 #include "bgpd/bgp_instance_cfg.h"
 #include "bgpd/bgp_io.h"
 #include "bgpd/bgp_mplsvpn.h"
@@ -56,6 +58,7 @@ enum bgp_cfg_result bgp_instance_gr_disable_eor_set(struct bgp *bgp)
 enum bgp_cfg_result bgp_instance_gr_disable_eor_unset(struct bgp *bgp)
 {
 	UNSET_FLAG(bgp->flags, BGP_FLAG_GR_DISABLE_EOR);
+	bgp_send_delayed_eor(bgp);
 	return BGP_CFG_OK;
 }
 
@@ -317,25 +320,38 @@ enum bgp_cfg_result bgp_instance_reject_as_sets_unset(struct bgp *bgp)
 
 /* The mode of graceful restart of an instance. */
 
+static bool gr_record_tell(struct bgp *bgp)
+{
+	bool wanted;
+
+	/* its record has ended (bgp_gr_words_instance_ends()), or stays for the next bgpd */
+	if (CHECK_FLAG(bgp->flags, BGP_FLAG_DELETE_IN_PROGRESS))
+		return true;
+	wanted = bgp_gr_restarter(bgp);
+	if (wanted == (bgp->present_zebra_gr_state == ZEBRA_GR_ENABLE))
+		return true;
+
+	return bgp_zebra_send_capabilities(bgp, !wanted) == BGP_GR_SUCCESS;
+}
+
 /* See bgp_instance_cfg.h. */
 bool bgp_instance_gr_tell_zebra(struct bgp *bgp)
 {
-	struct listnode *node, *nnode;
-	struct peer *peer;
-	bool gr_router_detected = false;
+	const struct listnode *node;
+	struct bgp *tenant;
+	bool told;
 
-	for (ALL_LIST_ELEMENTS(bgp->peer, node, nnode, peer)) {
-		if (CHECK_FLAG(peer->flags, PEER_FLAG_GRACEFUL_RESTART))
-			gr_router_detected = true;
-	}
-	if (gr_router_detected && bgp->present_zebra_gr_state == ZEBRA_GR_DISABLE) {
-		if (bgp_zebra_send_capabilities(bgp, false))
-			return false;
-	} else if (!gr_router_detected && bgp->present_zebra_gr_state == ZEBRA_GR_ENABLE) {
-		if (bgp_zebra_send_capabilities(bgp, true))
-			return false;
-	}
-	return true;
+	/* its end tells what stands then (bgp_gr_commit_ends()) */
+	if (bgp_commit_held())
+		return true;
+	told = gr_record_tell(bgp);
+	if (bgp != bgp_get_evpn())
+		return told;
+	/* those that follow it, when zebra does not know its VRF yet as well */
+	for (ALL_LIST_ELEMENTS_RO(bm->bgp, node, tenant))
+		if (tenant != bgp && bgp_gr_evpn_tenant(tenant))
+			(void)gr_record_tell(tenant);
+	return told;
 }
 
 struct bgp_gr_mode_step bgp_instance_gr_mode_command(struct bgp *bgp,

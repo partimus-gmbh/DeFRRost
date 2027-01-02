@@ -88,6 +88,7 @@ lib_libfrr_la_SOURCES = \
 	lib/network.c \
 	lib/nexthop.c \
 	lib/nexthop_group.c \
+	lib/nhg_numbers.c \
 	lib/northbound.c \
 	lib/northbound_cli.c \
 	lib/northbound_notif.c \
@@ -284,6 +285,7 @@ nobase_pkginclude_HEADERS += \
 	lib/nexthop.h \
 	lib/nexthop_group.h \
 	lib/nexthop_group_private.h \
+	lib/nhg_numbers.h \
 	lib/northbound.h \
 	lib/northbound_cli.h \
 	lib/openbsd-queue.h \

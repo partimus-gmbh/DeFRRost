@@ -64,6 +64,10 @@ bgpd/bgp_evpn_link_bind.c
 bgpd/bgp_evpn_link_bind.h
 bgpd/bgp_global_cfg.c
 bgpd/bgp_global_cfg.h
+bgpd/bgp_gr_table.c
+bgpd/bgp_gr_table.h
+bgpd/bgp_gr_words.c
+bgpd/bgp_gr_words.h
 bgpd/bgp_instance_cfg.c
 bgpd/bgp_instance_cfg.h
 bgpd/bgp_leak_hold.c
@@ -145,6 +149,8 @@ lib/mgmt_be_daemon.c
 lib/mgmt_be_daemon.h
 lib/model_driven.c
 lib/model_driven.h
+lib/nhg_numbers.c
+lib/nhg_numbers.h
 lib/policy_hold.c
 lib/policy_hold.h
 lib/policy_hold_engines.h
@@ -276,7 +282,11 @@ tests/bgpd/test_bgp_exact_match_tables.c
 tests/bgpd/test_bgp_gr_deferred.c
 tests/bgpd/test_bgp_gr_evpn_wait.c
 tests/bgpd/test_bgp_gr_evpn_wait.h
+tests/bgpd/test_bgp_gr_retention.c
+tests/bgpd/test_bgp_gr_table.c
 tests/bgpd/test_bgp_gr_timers.c
+tests/bgpd/test_bgp_gr_words.c
+tests/bgpd/test_bgp_gr_words.h
 tests/bgpd/test_bgp_instance_cfg_rules.c
 tests/bgpd/test_bgp_instance_cfg_rules.h
 tests/bgpd/test_bgp_instance_cfg_rules_lifecycle.c
@@ -426,6 +436,7 @@ tests/lib/test_model_driven_node.c
 tests/lib/test_nb_first_node.c
 tests/lib/test_nb_implicit_defaults.c
 tests/lib/test_nb_key_quotes.c
+tests/lib/test_nhg_numbers.c
 tests/lib/test_policy_hold.c
 tests/lib/test_policy_hold_lists_only.c
 tests/lib/test_policy_hold_no_engine.c
@@ -520,6 +531,7 @@ tests/zebra/test_zebra_evpn_port_loop.c
 tests/zebra/test_zebra_evpn_req.c
 tests/zebra/test_zebra_evpn_undeclared.c
 tests/zebra/test_zebra_evpn_undeclared_wire.c
+tests/zebra/test_zebra_gr_record.c
 tests/zebra/test_zebra_gr_sweep.c
 tests/zebra/test_zebra_l2_ports.c
 tests/zebra/test_zebra_l2_ports.h
@@ -614,6 +626,8 @@ zebra/zebra_fec_label.c
 zebra/zebra_fec_label.h
 zebra/zebra_fpm_conf.c
 zebra/zebra_fpm_conf.h
+zebra/zebra_gr_record.c
+zebra/zebra_gr_record.h
 zebra/zebra_nhg_fib.c
 zebra/zebra_nhg_fib.h
 zebra/zebra_pw_name.c

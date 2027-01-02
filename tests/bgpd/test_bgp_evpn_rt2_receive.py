@@ -61,6 +61,12 @@ CHECKS += [
 ]
 CHECKS += [
     "the copies of one host under a summary: strip-symmetric takes all",
+    "a segment before zebra's first word has no group",
+    "nor behind a word without numbers",
+    "it gets two of the first numbers zebra names",
+    "it keeps them when zebra names others",
+    "the next segment gets others, not those just given back",
+    "a segment has two numbers or none",
     "a host that moved to a local segment",
     "a host that moved to a local segment: strip-symmetric",
     "accept-symmetric while it is there",
