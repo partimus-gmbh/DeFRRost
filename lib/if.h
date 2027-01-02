@@ -334,6 +334,9 @@ struct interface {
 	 */
 	bool configured;
 
+	/* A client's session with the zebra that told it, see zapi_told_ends() */
+	uint32_t zapi_session;
+
 	QOBJ_FIELDS;
 };
 
@@ -471,6 +474,9 @@ struct connected {
 	 * "struct interface"
 	 */
 	uint32_t metric;
+
+	/* A client's session with the zebra that told it, see zapi_told_ends() */
+	uint32_t zapi_session;
 };
 
 DECLARE_DLIST(if_connected, struct connected, item);

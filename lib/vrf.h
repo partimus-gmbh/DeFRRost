@@ -75,6 +75,9 @@ struct vrf {
 	/* The table_id from the kernel */
 	struct vrf_data data;
 
+	/* A client's session with the zebra that told it, see zapi_told_ends() */
+	uint32_t zapi_session;
+
 	QOBJ_FIELDS;
 };
 RB_HEAD(vrf_id_head, vrf);

@@ -19,6 +19,10 @@
  *
  * A tenant can lose its L3VNI while it waits. It holds no imports then, but
  * its tables waited: the end of the EVPN wait completes them all the same.
+ *
+ * The file is two programs of about the same length: test_bgp_gr_evpn_ends (GR_EVPN_ENDS)
+ * has the walks over the ends of a table with a late L3VNI and of all tables together,
+ * test_bgp_gr_evpn_wait everything else.
  */
 
 #include <zebra.h>
@@ -50,6 +54,10 @@
 /* bgpd's privileges are defined in bgp_main.c, which a test program does not link */
 struct zebra_privs_t bgpd_privs = {};
 struct event_loop *master;
+
+#ifndef GR_EVPN_ENDS
+#define GR_EVPN_ENDS 0
+#endif
 
 #define RED_L3VNI 4001
 
@@ -2035,20 +2043,8 @@ static void a_session_in_front_of_the_load(void)
 	end();
 }
 
-int main(void)
+static void one_table_and_its_waits(void)
 {
-	/* a case that never ends or aborts leaves the lines in front of it */
-	setvbuf(stdout, NULL, _IOLBF, 0);
-	master = event_master_create(NULL);
-	bm = &test_bm;
-	bm->master = master;
-	bm->bgp = list_new();
-	zebra_announce_init(&bm->zebra_announce_head);
-	zebra_announce_init(&bm->zebra_announce_early_head);
-	instance(&evpn, "VRF default", BGP_INSTANCE_TYPE_DEFAULT, VRF_DEFAULT, 4000);
-	instance(&red, "VRF RED", BGP_INSTANCE_TYPE_VRF, 3, RED_L3VNI);
-	instance(&blue, "VRF BLUE", BGP_INSTANCE_TYPE_VRF, 4, 0);
-
 	begin("no EVPN instance holds no table");
 	reset();
 	bm->bgp_evpn = NULL;
@@ -2327,7 +2323,11 @@ int main(void)
 	begin("a table ends in every order, a neighbor, fib suppress");
 	table_every_order(true, true, false);
 	end();
+}
 
+/* the same, and the instance gets its L3VNI on the way */
+static void one_table_with_a_late_l3vni(void)
+{
 	begin("a table ends in every order, no neighbor, a late L3VNI");
 	table_every_order(false, false, true);
 	end();
@@ -2339,8 +2339,28 @@ int main(void)
 	begin("a table ends in every order, a neighbor, a late L3VNI, fib suppress");
 	table_every_order(true, true, true);
 	end();
+}
 
-	tables_end_in_every_order();
+int main(void)
+{
+	/* a case that never ends or aborts leaves the lines in front of it */
+	setvbuf(stdout, NULL, _IOLBF, 0);
+	master = event_master_create(NULL);
+	bm = &test_bm;
+	bm->master = master;
+	bm->bgp = list_new();
+	zebra_announce_init(&bm->zebra_announce_head);
+	zebra_announce_init(&bm->zebra_announce_early_head);
+	instance(&evpn, "VRF default", BGP_INSTANCE_TYPE_DEFAULT, VRF_DEFAULT, 4000);
+	instance(&red, "VRF RED", BGP_INSTANCE_TYPE_VRF, 3, RED_L3VNI);
+	instance(&blue, "VRF BLUE", BGP_INSTANCE_TYPE_VRF, 4, 0);
+
+	if (GR_EVPN_ENDS) {
+		one_table_with_a_late_l3vni();
+		tables_end_in_every_order();
+	} else {
+		one_table_and_its_waits();
+	}
 
 	reset();
 	return failed;

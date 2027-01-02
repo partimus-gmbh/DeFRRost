@@ -14,5 +14,7 @@ for line in (
     "every state, event, case and kind of client",
     "every sequence of four events of a client with state per VRF",
     "every sequence of four events of a client without state per VRF",
+    "what a client has from zebra, by the session that told it",
+    "every inventory of three sessions, complete or not",
 ):
     TestZclientVrfStep.okfail(line)

@@ -276,6 +276,8 @@ static void build_objects(void)
 
 /* the name zebra logs for the end of the VRF inventory */
 #define MARK "ZEBRA_VRF_INVENTORY_DONE"
+/* and for the end of the answer to an interface request */
+#define IF_MARK "ZEBRA_INTERFACE_INVENTORY_DONE"
 
 /* the inventory of a session's hello: which VRFs, in which order, its end */
 static void at_a_hello(void)
@@ -311,7 +313,8 @@ static void at_a_hello(void)
 static void interface_dump(void)
 {
 	struct zserv *client = session();
-	unsigned int first;
+	unsigned int first, last;
+	char got[4096];
 
 	hello(client, ZEBRA_ROUTE_STATIC, false);
 
@@ -319,10 +322,15 @@ static void interface_dump(void)
 	interface_request(client, VRF_DEFAULT);
 	expect("the interface dump names the interfaces the other clients have", client, first,
 	       IF_ADDS, "if(0 eth0) if(10 red-if)");
+	last = nframes[session_index(client)];
+	render(client, last ? last - 1 : 0, ALL_KINDS, got, sizeof(got));
+	check("the interface dump ends with its mark", strmatch(got, IF_MARK "(0 +0)"), got,
+	      IF_MARK "(0 +0)");
 
 	first = nframes[session_index(client)];
 	interface_request(client, HELD_ID);
 	expect("a held-down VRF's interface request answers none", client, first, IF_ADDS, "");
+	expect_none("the interface request of one VRF gets no mark", client, first, IF_MARK);
 
 	first = nframes[session_index(client)];
 	interface_request(client, RED_ID);
