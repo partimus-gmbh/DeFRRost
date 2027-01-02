@@ -1639,9 +1639,8 @@ static void nh_svd_hold(struct interface *svd_if, vrf_id_t tenant, vni_t vni, st
 		if (IS_ZEBRA_DEBUG_VXLAN)
 			zlog_debug("SVD NH ADD refcnt (%u) for nexthop %pIA", nh->refcnt, vtep_ip);
 
-		/* the first time we have seen it */
-		if (nh->refcnt == 1)
-			changed = true;
+		/* the kernel can have dropped the row, also of one that a route still goes by */
+		changed = true;
 	}
 
 	/* its row in the kernel follows */
@@ -1666,26 +1665,40 @@ static void zl3vni_nh_svd_hold(struct zebra_l3vni *zl3vni, struct zebra_neigh *n
 static void nh_svd_release(vni_t vni, struct zebra_neigh *n)
 {
 	struct zebra_neigh *nh = n->svd_nh;
-	const struct interface *svd_if;
 
 	if (!nh)
 		return;
 	n->svd_nh = NULL;
-
-	if (nh->refcnt)
-		nh->refcnt--;
-
 	if (IS_ZEBRA_DEBUG_VXLAN)
-		zlog_debug("L3VNI %u SVD NH Del refcnt (%u) for nexthop %pIA", vni, nh->refcnt,
+		zlog_debug("L3VNI %u SVD NH Del refcnt (%u) for nexthop %pIA", vni, nh->refcnt - 1,
 			   &n->ip);
+	zebra_vxlan_svd_nh_release(nh);
+}
 
-	/* Last refcnt on NH, remove it completely. */
-	if (nh->refcnt == 0) {
-		svd_if = nh->svd_if;
-		svd_nh_del(nh);
-		/* one that has ended took its rows along, there is nothing to kick */
-		zneigh_kick_on(svd_if, &n->ip);
-	}
+struct zebra_neigh *zebra_vxlan_svd_nh_hold(struct interface *svd_if, const struct ipaddr *ip,
+					    const struct ethaddr *mac)
+{
+	struct zebra_neigh *nh = svd_nh_lookup(svd_if, ip);
+
+	if (!nh && is_zero_mac(mac))
+		return NULL;
+	if (!nh)
+		nh = svd_nh_add(svd_if, ip, mac);
+	if (!nh->refcnt++)
+		zneigh_kick_on(svd_if, ip);
+	return nh;
+}
+
+void zebra_vxlan_svd_nh_release(struct zebra_neigh *nh)
+{
+	const struct interface *svd_if = nh->svd_if;
+	const struct ipaddr ip = nh->ip;
+
+	if (--nh->refcnt)
+		return;
+	svd_nh_del(nh);
+	/* one that has ended took its rows along, there is nothing to kick */
+	zneigh_kick_on(svd_if, &ip);
 }
 
 /*

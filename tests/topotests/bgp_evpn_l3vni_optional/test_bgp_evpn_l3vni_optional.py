@@ -357,9 +357,9 @@ def _expect_why(router, vrf, why):
         )
 
 
-def _neighbor(router, n):
-    "The MACs of r<n>'s VTEP address on vxlan48."
-    output = router.cmd_raises("ip -j neigh show 10.10.10.%d dev vxlan48" % n)
+def _neighbor(router, n, device="vxlan48"):
+    "The MACs of r<n>'s VTEP address on the device."
+    output = router.cmd_raises("ip -j neigh show 10.10.10.%d dev %s" % (n, device))
     return [entry.get("lladdr") for entry in json.loads(output or "[]")]
 
 
@@ -604,6 +604,116 @@ def test_consumer_packets_arrive(tgen, r3):
     for n in (1, 2):
         _expect_sent(r3, "meta", n)
         _expect_arrives(tgen, "meta", n)
+
+
+# Two single VXLAN devices, an endpoint for each. Which one is meta's is a commit.
+
+
+def _meta_on(router, endpoint):
+    named = {"frr-services:domain": [{"name": "dc", "endpoint": endpoint}]}
+    edits_ok(router, [("merge", META, named)])
+
+
+@pytest.fixture(name="two_devices")
+def fixture_two_devices(tgen, r3):
+    "meta goes to r1 over vxlan48, vxlan49 is there."
+    edits_ok(r3, _entry("meta", IMPORT_BOTH))
+    r3.cmd_raises(
+        "ip link add vxlan49 type vxlan dstport 4790 local 10.10.10.3 external"
+    )
+    r3.cmd_raises("ip link set dev vxlan49 up")
+    endpoints = [
+        {"name": name, "source-address": "10.10.10.3", "udp-port": port}
+        for name, port in (("vtep", 4789), ("other", 4790))
+    ]
+    domain = {"name": "dc", "transport": {"vxlan": {"endpoint": endpoints}}}
+    try:
+        edits_ok(r3, [("merge", SERVICES, {SERVICES_TOP: {"domain": [domain]}})])
+        _meta_on(r3, "vtep")
+        _expect_sent(r3, "meta", 1)
+        _expect_arrives(tgen, "meta", 1)
+        yield
+    finally:
+        edits_ok(
+            r3,
+            [
+                ("remove", META + "/endpoint", None),
+                ("remove", VTEP, None),
+                ("remove", VTEP.replace("'vtep'", "'other'"), None),
+            ],
+        )
+        r3.cmd("ip link del dev vxlan49")
+
+
+def _kernel_device(router, vrf, prefix):
+    "The devices of the kernel's route."
+    routes = router.cmd_raises("ip -j route show vrf %s %s" % (vrf, prefix))
+    return [route.get("dev") for route in json.loads(routes or "[]")]
+
+
+def _moved(r3):
+    "zebra has decided for vxlan49."
+    _expect(
+        lambda: _zebra_route(r3, "meta", PREFIXES[1][0]),
+        [("vxlan49", True, "10.10.10.3")],
+        "zebra's route of r1's prefix in meta",
+    )
+
+
+def test_consumer_moves_to_another_device(tgen, r3, two_devices):
+    "The route goes over vxlan49 then, r1's address has its neighbor there alone."
+    mac = _router_mac(tgen.gears["r1"])
+    _expect(lambda: _neighbor(r3, 1), [mac], "r3's neighbor of r1")
+    _meta_on(r3, "other")
+    _moved(r3)
+    prefix = PREFIXES[1][0]
+    _expect(
+        lambda: _kernel_device(r3, "meta", prefix), ["vxlan49"], "the kernel's route"
+    )
+    _expect(lambda: _neighbor(r3, 1, "vxlan49"), [mac], "r3's neighbor of r1")
+    _expect(lambda: _neighbor(r3, 1), [], "the neighbor on vxlan48")
+
+
+# The kernel takes no next hop to r1's address: it is a broadcast address for it. The
+# tunnels to it find their way before they come to that.
+REFUSES = (
+    "ip rule add pref 200 lookup local",
+    "ip rule del pref 0 lookup local",
+    "ip rule add pref 100 to 10.10.10.1 lookup main",
+    "ip route add broadcast 10.10.10.1 dev r3-eth0 table local",
+)
+TAKES = (
+    "ip route del broadcast 10.10.10.1 dev r3-eth0 table local",
+    "ip rule add pref 0 lookup local",
+    "ip rule del pref 100",
+    "ip rule del pref 200",
+)
+
+
+def test_consumer_moves_and_the_kernel_refuses(tgen, r3, two_devices):
+    """The kernel keeps the route over vxlan48 when it refuses the one over vxlan49, and
+    its neighbor there too: the packets still arrive at r1. IPv4 only: for IPv6 the old
+    route is deleted first."""
+    mac = _router_mac(tgen.gears["r1"])
+    prefix = PREFIXES[1][0]
+    _expect(lambda: _neighbor(r3, 1), [mac], "r3's neighbor of r1")
+    _run(r3, REFUSES)
+    try:
+        _expect(
+            lambda: _arrived(tgen, "meta", 1)["ipv4"], PINGS, "pings before", count=5
+        )
+        _meta_on(r3, "other")
+        _moved(r3)
+        _never(
+            lambda: _neighbor(r3, 1), [], "the neighbor on vxlan48 is gone", count=10
+        )
+        assert _kernel_device(r3, "meta", prefix) == ["vxlan48"], "no refusal"
+        assert _arrived(tgen, "meta", 1)["ipv4"] == PINGS, "pings behind the refusal"
+    finally:
+        _run(r3, TAKES)
+    _meta_on(r3, "vtep")
+    _expect_sent(r3, "meta", 1)
+    _expect_arrives(tgen, "meta", 1)
 
 
 def test_consumer_leaked_on(r3):
