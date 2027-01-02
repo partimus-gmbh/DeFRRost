@@ -33,6 +33,7 @@ bgpd_libbgp_a_SOURCES = \
 	bgpd/bgp_community_alias.c \
 	bgpd/bgp_community_wellknown.c \
 	bgpd/bgp_conditional_adv.c \
+	bgpd/bgp_copy.c \
 	bgpd/bgp_damp.c \
 	bgpd/bgp_debug.c \
 	bgpd/bgp_dump.c \
@@ -138,6 +139,7 @@ noinst_HEADERS += \
 	bgpd/bgp_community_alias.h \
 	bgpd/bgp_community_wellknown.h \
 	bgpd/bgp_conditional_adv.h \
+	bgpd/bgp_copy.h \
 	bgpd/bgp_damp.h \
 	bgpd/bgp_debug.h \
 	bgpd/bgp_dump.h \
@@ -252,6 +254,7 @@ bgpd_bgpd_bmp_la_LDFLAGS = $(MODULE_LDFLAGS)
 
 clippy_scan += \
 	bgpd/bgp_bmp.c \
+	bgpd/bgp_copy.c \
 	bgpd/bgp_debug.c \
 	bgpd/bgp_evpn_vty.c \
 	bgpd/bgp_labelpool.c \

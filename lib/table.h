@@ -212,6 +212,7 @@ extern void route_table_finish(struct route_table *table);
 extern struct route_node *route_top(struct route_table *table);
 extern struct route_node *route_top_nolock(struct route_table *table);
 extern struct route_node *route_next(struct route_node *node);
+extern struct route_node *route_next_nolock(struct route_node *node);
 extern struct route_node *route_next_until(struct route_node *node,
 					   const struct route_node *limit);
 extern struct route_node *route_node_get(struct route_table *table,

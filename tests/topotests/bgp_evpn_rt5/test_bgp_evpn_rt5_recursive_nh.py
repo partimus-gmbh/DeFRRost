@@ -38,6 +38,7 @@ from lib import topotest
 from lib.mgmt_edit import edit_ok
 from lib.topogen import Topogen, get_topogen
 from lib.topolog import logger
+from lib import bgp_copies
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.evpn, pytest.mark.fpm]
 
@@ -274,6 +275,7 @@ def test_protocols_convergence():
     test_func = partial(topotest.router_json_cmp, r2, "show fpm status json", expected)
     _, result = topotest.run_and_expect(test_func, None, count=30, wait=1)
     assert result is None, "r2 is not connected to the FPM listener:\n{}".format(result)
+    bgp_copies.check("test_protocols_convergence")
 
 
 def test_evpn_route_fpm_encap():
@@ -290,6 +292,7 @@ def test_evpn_route_fpm_encap():
     test_func = partial(_check_fpm_route_encap, r2, EVPN_PREFIX, REMOTE_VTEP, L3VNI)
     _, result = topotest.run_and_expect(test_func, None, count=30, wait=1)
     assert result is None, result
+    bgp_copies.check("test_evpn_route_fpm_encap")
 
 
 def test_recursive_route_fpm_encap():
@@ -349,6 +352,7 @@ configure terminal
     )
     _, result = topotest.run_and_expect(test_func, None, count=15, wait=1)
     assert result is None, result
+    bgp_copies.check("test_recursive_route_fpm_encap")
 
 
 def test_recursive_route_fpm_withdraw():
@@ -383,6 +387,7 @@ configure terminal
     test_func = partial(_check_fpm_route_withdrawn, r2, RECURSIVE_PREFIX)
     _, result = topotest.run_and_expect(test_func, None, count=15, wait=1)
     assert result is None, result
+    bgp_copies.check("test_recursive_route_fpm_withdraw")
 
 
 def test_memory_leak():

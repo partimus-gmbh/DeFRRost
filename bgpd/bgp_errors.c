@@ -594,6 +594,12 @@ static struct log_ref ferr_bgp_err[] = {
 		.suggestion = "Start bgpd again, or let watchfrr do it. If bgpd keeps ending right after its start, look in mgmtd's log for the refusal of bgpd's configuration, repair the configuration in mgmtd and start bgpd again.",
 	},
 	{
+		.code = EC_BGP_COPY_SOURCE_FREED,
+		.title = "A BGP path was freed while copies of it still held it",
+		.description = "A path that copies in other tables hold (a VRF route exported to the VPN RIB, a VPN or EVPN route imported into a VRF, a VNI or an Ethernet segment) reached its free while at least one copy still held a reference to it. The reference counts of the path are unbalanced. bgpd takes the record of the path's copies apart, so the record names no freed memory, and logs the path's address and the number of copies. The copies keep their references, which name freed memory.",
+		.suggestion = "Gather log files from the router and open an issue: this is a defect of bgpd. `show bgp copies` counts the copies whose source was freed while they held it.",
+	},
+	{
 		.code = END_FERR,
 	}
 };

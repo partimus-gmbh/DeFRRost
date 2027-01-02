@@ -13,3 +13,5 @@ for i in range(11):
 TestTable.onesimple("Verified pausing")
 TestTable.onesimple("Verified flowspec byte-prefix")
 TestTable.onesimple("Verified unique-mode successor")
+TestTable.onesimple("Verified walk without locks in a trie")
+TestTable.onesimple("Verified walk without locks in a unique-mode table")

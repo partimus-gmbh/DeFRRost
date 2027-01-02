@@ -26,6 +26,7 @@ from lib import topotest
 from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib.topolog import logger
 from lib.checkping import check_ping
+from lib import bgp_copies
 
 pytestmark = [
     pytest.mark.bgpd,
@@ -82,6 +83,7 @@ def test_router_bgp_as_pretty():
 
     output = tgen.gears["r1"].vtysh_cmd("show run")
     assert "router bgp 65500\n" in output, "router bgp 65500 not found in show run"
+    bgp_copies.check("test_router_bgp_as_pretty")
 
 
 def test_vrf_bgp_list():
@@ -112,6 +114,7 @@ router bgp 99 vrf DONNA
     test_func = partial(topotest.router_json_cmp, r1, "show bgp vrfs json", expect)
     result, diff = topotest.run_and_expect(test_func, None, count=15, wait=1)
     assert result, "BGP VRF list check failed:\n{}".format(diff)
+    bgp_copies.check("test_vrf_bgp_list")
 
 
 def test_vrf_route_leak_donna():
@@ -181,6 +184,7 @@ def test_vrf_route_leak_donna():
     )
     result, diff = topotest.run_and_expect(test_func, None, count=15, wait=1)
     assert result, "BGP VRF DONNA check failed:\n{}".format(diff)
+    bgp_copies.check("test_vrf_route_leak_donna")
 
 
 def test_vrf_route_leak_eva():
@@ -240,6 +244,7 @@ def test_vrf_route_leak_eva():
     )
     result, diff = topotest.run_and_expect(test_func, None, count=15, wait=1)
     assert result, "BGP VRF EVA check failed:\n{}".format(diff)
+    bgp_copies.check("test_vrf_route_leak_eva")
 
 
 def test_vrf_route_leak_default():
@@ -291,6 +296,7 @@ def test_vrf_route_leak_default():
     test_func = partial(topotest.router_json_cmp, r1, "show ip route json", expect)
     result, diff = topotest.run_and_expect(test_func, None, count=15, wait=1)
     assert result, "BGP VRF default check failed:\n{}".format(diff)
+    bgp_copies.check("test_vrf_route_leak_default")
 
 
 def test_ping():
@@ -306,6 +312,7 @@ def test_ping():
 
     logger.info("Ping from default to DONNA")
     check_ping("r1", "10.0.0.1", True, 10, 0.5, source_addr="10.0.4.1")
+    bgp_copies.check("test_ping")
 
 
 def test_vrf_route_leak_donna_after_eva_down():
@@ -350,6 +357,7 @@ interface EVA
     test_func = partial(check_vrf_table, r1, "DONNA", expect)
     result, diff = topotest.run_and_expect(test_func, None, count=15, wait=1)
     assert result, "BGP VRF DONNA check failed:\n{}".format(diff)
+    bgp_copies.check("test_vrf_route_leak_donna_after_eva_down")
 
 
 def test_vrf_route_leak_donna_after_eva_up():
@@ -405,6 +413,7 @@ interface EVA
     )
     result, diff = topotest.run_and_expect(test_func, None, count=15, wait=1)
     assert result, "BGP VRF DONNA check failed:\n{}".format(diff)
+    bgp_copies.check("test_vrf_route_leak_donna_after_eva_up")
 
 
 def test_vrf_route_leak_donna_add_vrf_zita():
@@ -448,6 +457,7 @@ router bgp 65500 vrf ZITA
     test_func = partial(topotest.router_json_cmp, r1, "show bgp vrfs json", expect)
     result, diff = topotest.run_and_expect(test_func, None, count=15, wait=1)
     assert result, "BGP VRF list check failed:\n{}".format(diff)
+    bgp_copies.check("test_vrf_route_leak_donna_add_vrf_zita")
 
 
 def test_vrf_route_leak_donna_set_zita_up():
@@ -489,6 +499,7 @@ interface ZITA
     )
     result, diff = topotest.run_and_expect(test_func, None, count=15, wait=1)
     assert result, "BGP VRF DONNA check failed:\n{}".format(diff)
+    bgp_copies.check("test_vrf_route_leak_donna_set_zita_up")
 
 
 def test_vrf_route_leak_donna_delete_vrf_zita():
@@ -511,6 +522,7 @@ def test_vrf_route_leak_donna_delete_vrf_zita():
     )
     result, diff = topotest.run_and_expect(test_func, None, count=15, wait=1)
     assert result, "BGP VRF DONNA check failed:\n{}".format(diff)
+    bgp_copies.check("test_vrf_route_leak_donna_delete_vrf_zita")
 
 
 def test_show_bgp_rd_json_output():
@@ -531,6 +543,7 @@ def test_show_bgp_rd_json_output():
 
     # will fail with json.decoder.JSONDecodeError if JSON is malformed
     json.loads(r1.vtysh_cmd(f"show bgp ipv4 vpn rd {list(rds)[0]} json"))
+    bgp_copies.check("test_show_bgp_rd_json_output")
 
 
 def test_vrf_route_leak_donna_delete_eva_instance():
@@ -562,6 +575,7 @@ no router bgp 65500 vrf EVA
     )
     result, diff = topotest.run_and_expect(test_func, None, count=15, wait=1)
     assert result, "BGP VRF DONNA check failed:\n{}".format(diff)
+    bgp_copies.check("test_vrf_route_leak_donna_delete_eva_instance")
 
 
 def test_vrf_route_leak_donna_unimport_deleted_eva():
@@ -605,6 +619,7 @@ router bgp 65500 vrf DONNA
     )
     result, diff = topotest.run_and_expect(test_func, None, count=15, wait=1)
     assert result, "Zebra VRF DONNA check failed:\n{}".format(diff)
+    bgp_copies.check("test_vrf_route_leak_donna_unimport_deleted_eva")
 
 
 def test_memory_leak():

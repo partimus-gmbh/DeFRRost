@@ -76,6 +76,7 @@ from lib.mgmt_edit import (
 # Required to instantiate the topology builder class.
 from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib.topolog import logger
+from lib import bgp_copies
 
 # The spines, leaves and TORs run bgpd --model: BGP and EVPN are the YANG
 # section of their frr.conf. A TOR's VNI 1000 is a bridge domain of the
@@ -627,6 +628,7 @@ def test_the_configuration_loads():
 
     for rname in MODEL_ROUTERS:
         config_loads_ok(tgen.gears[rname])
+    bgp_copies.check("test_the_configuration_loads")
 
 
 def test_evpn_es():
@@ -648,6 +650,7 @@ def test_evpn_es():
 
     assertmsg = '"{}" ES content incorrect'.format(dut_name)
     assert result is None, assertmsg
+    bgp_copies.check("test_evpn_es")
     # tgen.mininet_cli()
 
 
@@ -697,6 +700,7 @@ def test_evpn_es_bridge_vlan_changes():
         partial(evpn_verify_local_es_evi, dut, [esi]), None, count=30, wait=2
     )
     assert result is None, "after adding the VLAN back: %s" % result
+    bgp_copies.check("test_evpn_es_bridge_vlan_changes")
 
 
 def test_evpn_es_attach_adopts_port_macs():
@@ -743,6 +747,7 @@ def test_evpn_es_attach_adopts_port_macs():
         partial(evpn_verify_local_es_evi, dut, [esi]), None, count=30, wait=2
     )
     assert result is None, "ES-EVI after re-adding the ES: %s" % result
+    bgp_copies.check("test_evpn_es_attach_adopts_port_macs")
 
 
 def test_evpn_mh_bgpd_restart_replays_local_es_evi():
@@ -787,6 +792,7 @@ def test_evpn_mh_bgpd_restart_replays_local_es_evi():
         dut_name, result
     )
     assert result is None, assertmsg
+    bgp_copies.check("test_evpn_mh_bgpd_restart_replays_local_es_evi")
 
 
 def test_evpn_ead_update():
@@ -842,6 +848,7 @@ def test_evpn_ead_update():
     _, result = topotest.run_and_expect(test_fn, None, count=20, wait=3)
     assertmsg = '"{}" ES incorrect after remote link flap'.format(dut_name)
     assert result is None, assertmsg
+    bgp_copies.check("test_evpn_ead_update")
 
     # tgen.mininet_cli()
 
@@ -920,6 +927,7 @@ def test_evpn_mac():
         _, result = topotest.run_and_expect(test_fn, None, count=20, wait=3)
         assertmsg = '"{}" remote MAC content incorrect'.format(tor.name)
         assert result is None, assertmsg
+    bgp_copies.check("test_evpn_mac")
 
 
 def check_kernel_fdb_nhid(dut, mac):
@@ -980,6 +988,7 @@ def test_evpn_mh_zebra_restart_replays_remote_state():
 
     _, result = topotest.run_and_expect(check_all, None, count=40, wait=3)
     assert result is None, "after zebra restart: %s" % result
+    bgp_copies.check("test_evpn_mh_zebra_restart_replays_remote_state")
 
 
 def rd_routes(dut, rd):
@@ -1057,6 +1066,7 @@ def test_evpn_vni_pvid_removed():
         partial(check_rd_routes, remote, rd, True), None, count=30, wait=2
     )
     assert result is None, "PVID back: %s" % result
+    bgp_copies.check("test_evpn_vni_pvid_removed")
 
 
 def test_evpn_df():
@@ -1100,6 +1110,7 @@ def test_evpn_df():
         _, result = topotest.run_and_expect(test_fn, None, count=20, wait=3)
         assertmsg = '"{}" DF role incorrect'.format(tor.name)
         assert result is None, assertmsg
+    bgp_copies.check("test_evpn_df")
 
     # tgen.mininet_cli()
 
@@ -1193,6 +1204,7 @@ def test_evpn_vtep_change():
     delete_address_on_interface(
         remote_tor.tgen, remote_tor.name, "lo", f"{secondary_vtep}/32"
     )
+    bgp_copies.check("test_evpn_vtep_change")
 
 
 def test_evpn_uplink_tracking():
@@ -1233,6 +1245,7 @@ def test_evpn_uplink_tracking():
     _, result = topotest.run_and_expect(test_fn, None, count=20, wait=3)
     assertmsg = '"{}" protodown rc incorrect'.format(dut_name)
     assert result is None, assertmsg
+    bgp_copies.check("test_evpn_uplink_tracking")
 
 
 def test_evpn_access_vlan_vni_count():
@@ -1267,6 +1280,7 @@ def test_evpn_access_vlan_vni_count():
     if output and "VLAN" in output:
         assertmsg = "VNI-count column missing in 'show evpn access-vlan' output"
         assert "VNI-count" in output, assertmsg
+    bgp_copies.check("test_evpn_access_vlan_vni_count")
 
 
 def test_evpn_es_config_without_bridge():
@@ -1314,6 +1328,7 @@ def test_evpn_es_config_without_bridge():
                 evpn mh es-sys-mac 44:38:39:ff:ff:01
             """
         )
+    bgp_copies.check("test_evpn_es_config_without_bridge")
 
 
 def check_es_evpn_routes(tgen, dut, observer, esi, mac, vni):
@@ -1457,6 +1472,7 @@ def test_evpn_mh_bgp_instance_delete_readd():
         assert result is None, result
 
     assert dut.check_router_running() == "", "torm11 daemons are not running"
+    bgp_copies.check("test_evpn_mh_bgp_instance_delete_readd")
 
 
 @pytest.mark.skip(
@@ -1553,6 +1569,7 @@ def test_evpn_mh_skip_evpn_imported_smoke():
     finally:
         for tor in tors:
             configure_skip(tor, False)
+    bgp_copies.check("test_evpn_mh_skip_evpn_imported_smoke")
 
 
 if __name__ == "__main__":

@@ -43,6 +43,7 @@ from lib.common_config import (
 )
 from lib.mgmt_edit import config_loads_ok, edit_ok
 from lib.topolog import logger
+from lib import bgp_copies
 
 # Required to instantiate the topology builder class.
 
@@ -198,6 +199,7 @@ def test_the_configuration_loads():
 
     for rname in ("PE1", "PE2"):
         config_loads_ok(tgen.gears[rname])
+    bgp_copies.check("test_the_configuration_loads")
 
 
 def test_pe1_converge_evpn():
@@ -237,6 +239,7 @@ def test_pe1_converge_evpn():
     if result:
         logger.warning("%s", result)
         assert None, '"{}" missing expected MACs'.format(pe1.name)
+    bgp_copies.check("test_pe1_converge_evpn")
 
 
 def test_pe2_converge_evpn():
@@ -267,6 +270,7 @@ def test_pe2_converge_evpn():
     if result:
         logger.warning("%s", result)
         assert None, '"{}" missing expected MACs'.format(pe2.name)
+    bgp_copies.check("test_pe2_converge_evpn")
 
 
 def test_learning_pe1():
@@ -280,6 +284,7 @@ def test_learning_pe1():
     host1 = tgen.gears["host1"]
     pe1 = tgen.gears["PE1"]
     evpn_mac_learn_test(host1, pe1)
+    bgp_copies.check("test_learning_pe1")
 
 
 def test_learning_pe2():
@@ -293,6 +298,7 @@ def test_learning_pe2():
     host2 = tgen.gears["host2"]
     pe2 = tgen.gears["PE2"]
     evpn_mac_learn_test(host2, pe2)
+    bgp_copies.check("test_learning_pe2")
 
 
 def test_local_remote_mac_pe1():
@@ -306,6 +312,7 @@ def test_local_remote_mac_pe1():
     pe1 = tgen.gears["PE1"]
     pe2 = tgen.gears["PE2"]
     evpn_mac_test_local_remote(pe1, pe2)
+    bgp_copies.check("test_local_remote_mac_pe1")
 
 
 def test_local_remote_mac_pe2():
@@ -319,6 +326,7 @@ def test_local_remote_mac_pe2():
     pe1 = tgen.gears["PE1"]
     pe2 = tgen.gears["PE2"]
     evpn_mac_test_local_remote(pe2, pe1)
+    bgp_copies.check("test_local_remote_mac_pe2")
 
     # Memory leak test template
 
@@ -434,6 +442,7 @@ def test_ip_pe1_learn():
     # lets populate that arp cache
     host1.run("ping -c1 10.10.1.1")
     ip_learn_test(tgen, host1, pe1, pe2, "10.10.1.55")
+    bgp_copies.check("test_ip_pe1_learn")
     # tgen.mininet_cli()
 
 
@@ -453,6 +462,7 @@ def test_ip_pe2_learn():
     # lets populate that arp cache
     host2.run("ping -c1 10.10.1.3")
     ip_learn_test(tgen, host2, pe2, pe1, "10.10.1.56")
+    bgp_copies.check("test_ip_pe2_learn")
     # tgen.mininet_cli()
 
 
@@ -513,6 +523,7 @@ def test_bgp_evpn_route_vni():
     )
 
     logger.info("PE1: Test passed")
+    bgp_copies.check("test_bgp_evpn_route_vni")
 
 
 def test_bgp_evpn_route_brief_json():
@@ -556,6 +567,7 @@ def test_bgp_evpn_route_brief_json():
         ), f"PE1: RD entry '{key}' in brief json should be a dict, got {type(val)}"
 
     logger.info("PE1: show bgp l2vpn evpn route brief [json] tests passed")
+    bgp_copies.check("test_bgp_evpn_route_brief_json")
 
 
 def test_bgp_evpn_neighbor_routes_json_brief():
@@ -661,6 +673,7 @@ def test_bgp_evpn_neighbor_routes_json_brief():
     assert saw_nlri, "PE1: brief json RD should contain at least one NLRI entry"
 
     logger.info("PE1: neighbor routes json / json brief tests passed")
+    bgp_copies.check("test_bgp_evpn_neighbor_routes_json_brief")
 
 
 def test_evpn_l2vni_vlan_bridge_json():
@@ -694,6 +707,7 @@ def test_evpn_l2vni_vlan_bridge_json():
 
         assertmsg = "L2 VNI 101 (PE2): 'bridge' field should be present in JSON"
         assert "bridge" in output, assertmsg
+    bgp_copies.check("test_evpn_l2vni_vlan_bridge_json")
 
 
 def test_evpn_vni_summary_output():
@@ -729,6 +743,7 @@ def test_evpn_vni_summary_output():
                 assertmsg = "VNI {} JSON should have 'bridge' field".format(vni_key)
                 assert "bridge" in vni_data, assertmsg
                 break
+    bgp_copies.check("test_evpn_vni_summary_output")
 
 
 def test_evpn_l3vni_vlan_bridge():
@@ -762,6 +777,7 @@ def test_evpn_l3vni_vlan_bridge():
 
         assertmsg = "L3 VNI 999 (PE2): text output should contain 'Type: L3'"
         assert "Type: L3" in output, assertmsg
+    bgp_copies.check("test_evpn_l3vni_vlan_bridge")
 
 
 def show_interface_vxlan101_json(pe, expected):
@@ -790,6 +806,7 @@ def test_tvd_vxlan_interface_json():
 
     assertmsg = '"{}" show interface vxlan101 json output mismatch'.format(pe1.name)
     assert result is None, assertmsg
+    bgp_copies.check("test_tvd_vxlan_interface_json")
 
 
 def test_tvd_vxlan_interface_vty():
@@ -815,6 +832,7 @@ def test_tvd_vxlan_interface_vty():
         ), '"{}" show interface vxlan101 missing "{}"\nFull output:\n{}'.format(
             pe1.name, s, output
         )
+    bgp_copies.check("test_tvd_vxlan_interface_vty")
 
 
 def evpn_vni_rd(pe, vni):
@@ -859,6 +877,7 @@ def test_imet():
     _, result = topotest.run_and_expect(test_fn, None, count=10, wait=3)
     assertmsg = f"{dut_name} IMET not present/incorrect, result:{result}"
     assert result is None, assertmsg
+    bgp_copies.check("test_imet")
 
 
 def _evpn_mac_vni_json_nummacs(pe, command, vni, macs):
@@ -911,6 +930,7 @@ def test_evpn_mac_vni_all_json_nummacs():
     finally:
         for mac in macs:
             pe1.run("bridge fdb del {} dev PE1-eth0 master static".format(mac))
+    bgp_copies.check("test_evpn_mac_vni_all_json_nummacs")
 
 
 def _evpn_mac_in_vni(pe, vni, mac):
@@ -1010,6 +1030,7 @@ def test_evpn_unmapped_vlan_mac_not_in_other_vni():
             "remove",
             "/frr-services:services/vpls[name='bd1001']",
         )
+    bgp_copies.check("test_evpn_unmapped_vlan_mac_not_in_other_vni")
 
 
 def test_remote_neigh_uninstall_on_vxlan_down():
@@ -1036,6 +1057,7 @@ def test_remote_neigh_uninstall_on_vxlan_down():
     _, result = topotest.run_and_expect(test_func, True, count=20, wait=3)
     assertmsg = "PE1 still has neighbor 10.10.1.56 after VxLAN down"
     assert result, assertmsg
+    bgp_copies.check("test_remote_neigh_uninstall_on_vxlan_down")
 
 
 def test_memory_leak():

@@ -368,16 +368,20 @@ static struct bgp_path_info_extra *bgp_path_info_extra_new(void)
  * this way the table, its nodes and the instance stay until the last
  * leaked path lets go, in either order of deletion of the two instances.
  */
-void bgp_path_info_leak_parent_set(struct bgp_path_info *pi, struct bgp_path_info *parent)
+void bgp_path_info_leak_parent_set(struct bgp_path_info *pi, struct bgp_path_info *parent,
+				   enum bgp_copy_kind kind)
 {
 	struct bgp_dest *dest = parent->net;
 	struct bgp_table *table = bgp_dest_table(dest);
+	struct bgp_copy_link *link = &pi->extra->vrfleak->link;
 
+	bgp_copy_relink(link);
 	pi->extra->vrfleak->parent = bgp_path_info_lock(parent);
 	bgp_dest_lock_node(dest);
 	bgp_table_lock(table);
 	if (table->bgp)
 		bgp_lock(table->bgp);
+	bgp_copy_link(link, pi, parent, kind);
 }
 
 /*
@@ -416,6 +420,10 @@ void bgp_path_info_extra_free(struct bgp_path_info_extra **extra)
 		return;
 
 	e = *extra;
+
+	/* off the record of its parent before the reference is given back */
+	if (e->vrfleak)
+		bgp_copy_unlink(&e->vrfleak->link);
 
 	if (e->damp_info)
 		bgp_damp_info_free(e->damp_info, NULL, 0);
@@ -550,6 +558,11 @@ bool bgp_path_info_labels_same(const struct bgp_path_info *bpi,
 void bgp_path_info_free_with_caller(const char *name,
 				    struct bgp_path_info *path)
 {
+	unsigned int held = bgp_copy_source_free(path);
+
+	if (held)
+		flog_err(EC_BGP_COPY_SOURCE_FREED, "%s: path %p freed while %u copies hold it",
+			 name, path, held);
 	frrtrace(2, frr_bgp, bgp_path_info_free, path, name);
 	bgp_path_info_attr_release(path);
 
@@ -19703,6 +19716,7 @@ DEFUN(show_bgp_aggregate, show_bgp_aggregate_cmd,
 /* Allocate routing table structure and install commands. */
 void bgp_route_init(void)
 {
+	bgp_copy_vty_init();
 	install_element(VIEW_NODE, &show_ip_bgp_instance_all_cmd);
 	install_element(VIEW_NODE, &show_ip_bgp_afi_safi_statistics_cmd);
 	install_element(VIEW_NODE, &show_ip_bgp_l2vpn_evpn_statistics_cmd);

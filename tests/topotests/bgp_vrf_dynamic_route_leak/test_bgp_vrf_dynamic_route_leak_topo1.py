@@ -60,6 +60,7 @@ from lib.bgp import (
     verify_bgp_rib,
 )
 from lib.topojson import build_config_from_json
+from lib import bgp_copies
 
 
 pytestmark = [
@@ -740,6 +741,7 @@ def test_dynamic_imported_routes_advertised_to_iBGP_peer_p0(request):
         )
 
     write_test_footer(tc_name)
+    bgp_copies.check("test_dynamic_imported_routes_advertised_to_iBGP_peer_p0")
 
 
 def test_dynamic_imported_matching_prefix_based_on_community_list_p0(request):
@@ -1380,6 +1382,7 @@ def test_dynamic_imported_matching_prefix_based_on_community_list_p0(request):
         )
 
     write_test_footer(tc_name)
+    bgp_copies.check("test_dynamic_imported_matching_prefix_based_on_community_list_p0")
 
 
 def test_routemap_operatons_with_dynamic_import_p0(request):
@@ -1841,6 +1844,7 @@ def test_routemap_operatons_with_dynamic_import_p0(request):
         )
 
     write_test_footer(tc_name)
+    bgp_copies.check("test_routemap_operatons_with_dynamic_import_p0")
 
 
 def test_verify_cli_json_p1(request):
@@ -1871,6 +1875,7 @@ def test_verify_cli_json_p1(request):
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
     write_test_footer(tc_name)
+    bgp_copies.check("test_verify_cli_json_p1")
 
 
 if __name__ == "__main__":

@@ -58,6 +58,7 @@ from lib.bgp import (
     verify_bgp_rib,
 )
 from lib.topojson import build_config_from_json
+from lib import bgp_copies
 
 pytestmark = [
     pytest.mark.bgpd,
@@ -572,6 +573,7 @@ def test_bgp_best_path_with_dynamic_import_p0(request):
         )
 
     write_test_footer(tc_name)
+    bgp_copies.check("test_bgp_best_path_with_dynamic_import_p0")
 
 
 def test_modify_route_map_match_set_clauses_p1(request):
@@ -890,6 +892,7 @@ def test_modify_route_map_match_set_clauses_p1(request):
         )
 
     write_test_footer(tc_name)
+    bgp_copies.check("test_modify_route_map_match_set_clauses_p1")
 
 
 if __name__ == "__main__":
