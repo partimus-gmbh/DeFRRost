@@ -2353,6 +2353,28 @@ nodist_tests_bgpd_test_bgp_neighbor_routes_SOURCES = \
 	# end
 EXTRA_DIST += tests/bgpd/test_bgp_neighbor_routes.py
 
+# who is told of a selection: zebra, and the neighbors with one path or each
+if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_selection_told
+endif
+tests_bgpd_test_bgp_selection_told_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_selection_told_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_selection_told_LDADD = $(BGP_TEST_LDADD)
+tests_bgpd_test_bgp_selection_told_LDFLAGS = $(AM_LDFLAGS) \
+	-Wl,--wrap=bgp_zebra_route_install \
+	# end
+tests_bgpd_test_bgp_selection_told_SOURCES = \
+	tests/bgpd/test_bgp_selection_told.c \
+	tests/bgpd/test_bgp_schema.c \
+	tests/bgpd/test_bgp_schema.h \
+	# end
+nodist_tests_bgpd_test_bgp_selection_told_SOURCES = \
+	yang/frr-bgp.yang.c \
+	yang/frr-bfd.yang.c \
+	yang/frr-services.yang.c \
+	# end
+EXTRA_DIST += tests/bgpd/test_bgp_selection_told.py
+
 # the outbound maximum of a neighbor and the count it is held against
 if BGPD
 check_PROGRAMS += tests/bgpd/test_bgp_eor_refresh

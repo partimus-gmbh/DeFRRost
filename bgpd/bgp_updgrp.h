@@ -337,6 +337,8 @@ struct updwalk_context {
 	struct vty *vty;
 	struct bgp_dest *dest;
 	struct bgp_path_info *pi;
+	/* for the receivers of each path alone (group_announce_dest_addpath()) */
+	bool addpath_only;
 	uint64_t updgrp_id;
 	uint64_t subgrp_id;
 	updgrp_walkcb cb;
@@ -513,6 +515,8 @@ extern void group_announce_route(struct bgp *bgp, afi_t afi, safi_t safi,
 				 struct bgp_path_info *pi);
 extern void group_announce_dest(struct bgp *bgp, afi_t afi, safi_t rib_safi, struct bgp_dest *dest,
 				struct bgp_path_info *pi);
+extern void group_announce_dest_addpath(struct bgp *bgp, afi_t afi, safi_t rib_safi,
+					struct bgp_dest *dest, struct bgp_path_info *pi);
 extern safi_t bgp_lu_out_owner(struct bgp *bgp, afi_t afi, const struct prefix *p);
 extern void subgroup_clear_table(struct update_subgroup *subgrp);
 extern void update_group_announce(struct bgp *bgp);
