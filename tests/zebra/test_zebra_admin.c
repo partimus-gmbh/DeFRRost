@@ -48,6 +48,7 @@ struct world {
 	/* what the bond with LACP that the link is in has seen of it last, and never sees a loss */
 	enum zebra_admin_loss loss;
 	bool lacp;
+	bool plain; /* the link is in no bond */
 	enum word word;
 	bool due;    /* a shutdown that zebra was told of, and that has not met the link up yet */
 	bool missed; /* the message of a link that went up then was lost */
@@ -151,7 +152,7 @@ static bool open_question(const struct world *w)
 /* what zebra says of it to the step */
 static bool believes_open(const struct world *w)
 {
-	return w->placed && open_question(w);
+	return !w->plain && w->placed && open_question(w);
 }
 
 /* The link is up or down now, and was before. Its bond has not looked yet. */
@@ -198,7 +199,9 @@ static int kernel_write(struct world *w, enum zebra_admin_op op)
 /* One event, and all that follows from it at once. */
 static void tell(struct world *w, struct zebra_admin_event ev)
 {
-	struct zebra_admin_env env = { .device = w->device, .open_question = believes_open(w) };
+	struct zebra_admin_env env = { .device = w->device,
+				       .open_question = believes_open(w),
+				       .starts_or_ends = !w->running };
 	enum zebra_admin_op op, last = ZEBRA_ADMIN_NOTHING;
 	unsigned int rounds = 0;
 
@@ -226,7 +229,8 @@ static void tell(struct world *w, struct zebra_admin_event ev)
 		} else {
 			if (op == ZEBRA_ADMIN_UP && holds(w))
 				say(w, "set up in spite of a hold");
-			if (op == ZEBRA_ADMIN_UP && open_question(w))
+			/* a link in no bond is waited for if it has a mark */
+			if (op == ZEBRA_ADMIN_UP && open_question(w) && (!w->plain || w->mark))
 				say(w, "set up before anybody knows");
 			if (op == ZEBRA_ADMIN_UP && !w->placed)
 				say(w, "set up before its place is read");
@@ -770,6 +774,85 @@ static void shutdown_waits(void)
 	check(!w.up, "a hold that found the link down has not written it");
 }
 
+/* a link that is in no bond, down, and zebra starts */
+static struct world plain_at_start(bool mark)
+{
+	struct world w = start_of(false);
+
+	w.plain = true;
+	w.running = false;
+	w.starting = true;
+	w.mark = mark;
+	return w;
+}
+
+/* An entry of a segment can name any link. The start is waited for where a mark tells of a hold. */
+static void plain_links(void)
+{
+	struct world w = plain_at_start(false);
+
+	act(&w, ACT_NO_SHUT);
+	check(w.up, "no link without a mark waits for the end of the start");
+
+	w = plain_at_start(false);
+	act(&w, ACT_SHUT);
+	act(&w, ACT_OTHER_UP);
+	act(&w, ACT_DELIVER);
+	check(!w.up, "nor does a shutdown that was remembered");
+
+	w = plain_at_start(true);
+	act(&w, ACT_NO_SHUT);
+	check(!w.up && w.mark, "one with a mark waits, whatever the operator says");
+	act(&w, ACT_START_OVER);
+	check(w.up && !w.mark, "nobody holds it: it goes up with the end of the start");
+
+	w = plain_at_start(true);
+	w.hold[0] = true;
+	want(&w, ZEBRA_ADMIN_NO_BOND, true);
+	act(&w, ACT_NO_SHUT);
+	act(&w, ACT_START_OVER);
+	check(!w.up && w.mark, "an entry closes it: it was never up");
+	/* and zebra ends */
+	w.running = false;
+	w.starting = true;
+	w.hold[0] = false;
+	want(&w, ZEBRA_ADMIN_NO_BOND, false);
+	check(!w.up && w.mark, "what ends with zebra lets no link go");
+
+	/*
+	 * The device has another name now, and with it a new record: the entry that closes
+	 * that name is heard before the mark is found. The other way round it goes up.
+	 */
+	for (int entry_first = 0; entry_first < 2; entry_first++) {
+		w = start_of(false);
+		w.plain = w.mark = true;
+		if (entry_first) {
+			w.hold[0] = true;
+			want(&w, ZEBRA_ADMIN_NO_BOND, true);
+		}
+		simple(&w, ZEBRA_ADMIN_EV_FOUND);
+		check(w.up != entry_first && w.mark == entry_first,
+		      "a renamed link that its new name closes is not set up in between");
+	}
+
+	/* let go, but the look failed. Then it is in a bridge again, before the next one */
+	for (int entry_first = 0; entry_first < 2; entry_first++) {
+		w = start_of(true);
+		w.plain = w.hold[0] = true;
+		want(&w, ZEBRA_ADMIN_NO_BOND, true);
+		w.hold[0] = false;
+		w.blind = 1;
+		want(&w, ZEBRA_ADMIN_NO_BOND, false);
+		check(!w.up, "nobody has looked yet");
+		if (entry_first) {
+			w.hold[0] = true;
+			want(&w, ZEBRA_ADMIN_NO_BOND, true);
+		}
+		simple(&w, ZEBRA_ADMIN_EV_LINK);
+		check(w.up != entry_first, "nor is one that joins a bridge before it went up");
+	}
+}
+
 static void by_hand(void)
 {
 	struct world w = start_of(true);
@@ -1056,6 +1139,7 @@ int main(void)
 	table = malloc(table_size * sizeof(*table));
 	assert(table);
 	by_hand();
+	plain_links();
 	uplinks();
 	search("a link", false, false);
 	search("a link without marks", true, false);

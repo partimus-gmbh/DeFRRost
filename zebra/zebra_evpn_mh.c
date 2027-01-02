@@ -3241,9 +3241,19 @@ static void zebra_evpn_es_show_forwarders(struct vty *vty, const struct zebra_ev
 		json_object_object_add(json, "forwarders", json_fwds);
 }
 
+/* The device of an entry that has no segment because it is no bond: its own link can be held */
+static const struct interface *zebra_evpn_es_conf_no_bond(const struct zebra_es_conf *entry)
+{
+	if (zebra_evpn_es_conf_state(entry) != ZEBRA_ES_NOT_A_BOND)
+		return NULL;
+	return zebra_ns_lookup_ifp_name(zebra_ns_get(), entry->ifname);
+}
+
 /* What the configuration says of a segment and why it is attached or is not */
 static void zebra_evpn_es_conf_json(json_object *json, const struct zebra_es_conf *entry)
 {
+	const struct interface *ifp;
+
 	if (!entry)
 		return;
 	json_object_string_add(json, "name", entry->name);
@@ -3251,15 +3261,24 @@ static void zebra_evpn_es_conf_json(json_object *json, const struct zebra_es_con
 			       zebra_evpn_es_conf_state2str(zebra_evpn_es_conf_state(entry)));
 	json_object_string_add(json, "mode", entry->single_active ? "single-active" : "all-active");
 	json_object_string_add(json, "adminState", entry->disabled ? "disable" : "enable");
+	ifp = zebra_evpn_es_conf_no_bond(entry);
+	if (ifp)
+		zebra_if_admin_show_json(json, ifp);
 }
 
 static void zebra_evpn_es_conf_show(struct vty *vty, const struct zebra_es_conf *entry)
 {
-	if (entry)
-		vty_out(vty, " Name: %s\n Attachment: %s\n Mode: %s%s\n", entry->name,
-			zebra_evpn_es_conf_state2str(zebra_evpn_es_conf_state(entry)),
-			entry->single_active ? "single-active" : "all-active",
-			entry->disabled ? ", disabled" : "");
+	const struct interface *ifp;
+
+	if (!entry)
+		return;
+	vty_out(vty, " Name: %s\n Attachment: %s\n Mode: %s%s\n", entry->name,
+		zebra_evpn_es_conf_state2str(zebra_evpn_es_conf_state(entry)),
+		entry->single_active ? "single-active" : "all-active",
+		entry->disabled ? ", disabled" : "");
+	ifp = zebra_evpn_es_conf_no_bond(entry);
+	if (ifp)
+		zebra_if_admin_show(vty, ifp);
 }
 
 /* Whether the port of a local segment is closed, and what it waits for */

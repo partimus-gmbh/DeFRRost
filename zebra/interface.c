@@ -696,6 +696,7 @@ static void if_apply_config(struct interface *ifp)
 	else if (zif->multicast == IF_ZEBRA_DATA_OFF)
 		if_unset_flags(ifp, IFF_MULTICAST);
 
+	zebra_evpn_es_conf_closes(ifp);
 	zebra_if_admin_event(ifp, ZEBRA_ADMIN_EV_FOUND);
 
 	if (zif->shutdown == IF_ZEBRA_DATA_ON) {
@@ -3182,6 +3183,7 @@ static void zebra_if_dplane_ifp_handling(struct zebra_dplane_ctx *ctx)
 
 		if (ifp && ifp->info) {
 			if_pd_event(ifp, &ev);
+			zebra_evpn_es_conf_closes(ifp);
 			zebra_if_admin_event(ifp, ZEBRA_ADMIN_EV_LINK);
 		}
 	}

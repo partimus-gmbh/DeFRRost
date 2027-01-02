@@ -2695,7 +2695,8 @@ same:
 - ``single-active``: one PE for each VLAN, the others drop each frame of the VLAN
   in both directions (RFC 7432 section 14.1.1). For a switch, or a network of
   switches, with a separate port to each PE. Never for a bundle: it would go on
-  sending a part of its flows to the PE that drops them.
+  sending a part of its flows to the PE that drops them. At the PE the port still has
+  to be a bond, one with one member (:ref:`evpn-es-plain-port`).
 
 ``admin-state disable`` closes the port for every VLAN and announces nothing of the
 segment, so the other PEs serve it. The link stays up. Where the device below has a

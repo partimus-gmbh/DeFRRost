@@ -76,8 +76,8 @@ static bool admin_loss_known(struct zebra_admin *adm, enum zebra_admin_loss loss
 
 /* What the link needs, by what was just read of it. */
 static enum zebra_admin_op admin_decide(struct zebra_admin *adm,
-					const struct zebra_admin_reading *r, bool open_question,
-					int64_t now)
+					const struct zebra_admin_reading *r,
+					const struct zebra_admin_env *env, int64_t now)
 {
 	int64_t until = adm->unseen_until;
 
@@ -98,7 +98,7 @@ static enum zebra_admin_op admin_decide(struct zebra_admin *adm,
 
 	/* where the link is decides who may have a hold for it */
 	if (!r->up && (adm->held || adm->pull)) {
-		if (open_question || !r->placed)
+		if (env->open_question || (env->starts_or_ends && adm->held) || !r->placed)
 			return ZEBRA_ADMIN_NOTHING;
 		return admin_loss_known(adm, r->loss, until, now) ? ZEBRA_ADMIN_UP
 								  : ZEBRA_ADMIN_NOTHING;
@@ -127,7 +127,7 @@ static enum zebra_admin_op admin_pace(struct zebra_admin *adm, enum zebra_admin_
 }
 
 static enum zebra_admin_op admin_read(struct zebra_admin *adm, const struct zebra_admin_reading *r,
-				      bool open_question, int64_t now)
+				      const struct zebra_admin_env *env, int64_t now)
 {
 	enum zebra_admin_op op;
 
@@ -137,7 +137,7 @@ static enum zebra_admin_op admin_read(struct zebra_admin *adm, const struct zebr
 		adm->unseen_until = 0;
 		return ZEBRA_ADMIN_NOTHING;
 	}
-	op = admin_pace(adm, admin_decide(adm, r, open_question, now), now);
+	op = admin_pace(adm, admin_decide(adm, r, env, now), now);
 	if (op == ZEBRA_ADMIN_NOTHING && !adm->timer_at)
 		adm->timer_at = adm->unseen_until;
 	/* the message that tells of the place comes, unless it was lost */
@@ -191,7 +191,7 @@ enum zebra_admin_op zebra_admin_step(struct zebra_admin *adm, const struct zebra
 					     .push = admin_shut(adm) };
 		return ZEBRA_ADMIN_NOTHING;
 	case ZEBRA_ADMIN_EV_READING:
-		return admin_read(adm, &ev->reading, env->open_question, now);
+		return admin_read(adm, &ev->reading, env, now);
 	case ZEBRA_ADMIN_EV_DONE:
 		admin_done(adm, ev->error);
 		break;

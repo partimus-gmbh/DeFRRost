@@ -13,6 +13,7 @@
 #include "lib/yang_wrappers.h"
 
 #include "zebra/interface.h"
+#include "zebra/zebra_admin_if.h"
 #include "zebra/zebra_evpn_es_conf.h"
 #include "zebra/zebra_evpn_mh.h"
 #include "zebra/zebra_ns.h"
@@ -27,6 +28,48 @@ static int es_conf_cmp(const void *a, const void *b)
 	return memcmp(&one->esi, &two->esi, ESI_BYTES);
 }
 
+/* so many devices the kernel has on top of each other at the most */
+#define ES_CONF_LEVELS 8
+
+struct es_conf_above {
+	unsigned int levels;
+	bool bridged;
+};
+
+static int es_conf_look_above(struct interface *upper, void *arg);
+
+/* The frames of the device get into a bridge: by itself, by its bond or by a VLAN device on it */
+static bool es_conf_bridged(const struct interface *ifp, unsigned int levels)
+{
+	const struct zebra_if *zif = ifp->info;
+	struct es_conf_above above = { .levels = levels - 1 };
+
+	if (zif->brslave_info.bridge_ifindex != IFINDEX_INTERNAL)
+		return true;
+	if (!levels)
+		return false;
+	if (zif->bondslave_info.bond_if && es_conf_bridged(zif->bondslave_info.bond_if, levels - 1))
+		return true;
+	zebra_l2_uppers_walk_all(ifp->ifindex, es_conf_look_above, &above);
+	return above.bridged;
+}
+
+static int es_conf_look_above(struct interface *upper, void *arg)
+{
+	struct es_conf_above *above = arg;
+
+	above->bridged = es_conf_bridged(upper, above->levels);
+	return above->bridged ? ZNS_WALK_STOP : ZNS_WALK_CONTINUE;
+}
+
+/* The entry of the bond closes it. That of a segment that is all-active does not. NULL: no bond */
+static bool es_conf_closes(const struct interface *bond_if)
+{
+	const struct zebra_es_conf *entry = bond_if ? zebra_evpn_es_conf_at(bond_if->name) : NULL;
+
+	return entry && zebra_es_conf_kind(entry) != EVPN_ES_ENTRY_ALL_ACTIVE;
+}
+
 /* The device as the plan asks for it. One that zebra has not read has no index. */
 static struct zebra_es_plan_port es_conf_port(const struct interface *ifp)
 {
@@ -38,8 +81,58 @@ static struct zebra_es_plan_port es_conf_port(const struct interface *ifp)
 		return port;
 	port.found = true;
 	port.bond = zif->zif_type == ZEBRA_IF_BOND;
+	port.vxlan = zif->zif_type == ZEBRA_IF_VXLAN;
+	port.bridged = !port.bond && es_conf_bridged(ifp, ES_CONF_LEVELS);
+	port.closed_by_bond = es_conf_closes(zif->bondslave_info.bond_if);
 	port.ifindex = ifp->ifindex;
 	return port;
+}
+
+/*
+ * The link of a device that an entry closes though no segment can be there, or does not any
+ * more. entry: the one that names ifp, or NULL.
+ */
+static void es_conf_hold(struct interface *ifp, const struct zebra_es_conf *entry,
+			 enum zebra_es_plan_turn turn)
+{
+	const struct zebra_if *zif = ifp->info;
+	struct zebra_es_plan_entry plan = { .names_interface = true };
+	bool held;
+
+	if (!zif)
+		return;
+	held = CHECK_FLAG(zif->admin.reasons, ZEBRA_ADMIN_BIT(ZEBRA_ADMIN_NO_BOND));
+	if (entry) {
+		plan.port = es_conf_port(ifp);
+		plan.kind = zebra_es_conf_kind(entry);
+	}
+	if (!zebra_es_plan_hold_turns(entry ? &plan : NULL, held, turn))
+		return;
+	if (!held && zif->bondslave_info.bond_if)
+		zlog_warn("Ethernet segment %s: %s is a member of the bond %s, so nothing closes it beside the ports of the other nodes. Its link is held down. Name the bond in the segment, not the member",
+			  entry->name, ifp->name, zif->bondslave_info.bond_if->name);
+	else if (!held)
+		zlog_warn("Ethernet segment %s: %s is in a bridge and is no bond, so nothing closes it beside the ports of the other nodes. Its link is held down. Make a bond with one member of it, and name the bond in the segment",
+			  entry->name, ifp->name);
+	zebra_if_admin_want(ifp, ZEBRA_ADMIN_NO_BOND, !held);
+}
+
+/* The device of each of these entries, by the entry that names it now: those of now or of before */
+static void es_conf_hold_all(const struct zebra_es_conf *confs, enum zebra_es_plan_turn turn)
+{
+	const struct zebra_es_conf *entry;
+	struct interface *ifp;
+
+	darr_foreach_p (confs, entry) {
+		if (!entry->ifname[0])
+			continue;
+		ifp = zebra_ns_lookup_ifp_name(zebra_ns_get(), entry->ifname);
+		if (ifp)
+			es_conf_hold(ifp,
+				     confs == es_confs ? entry
+						       : zebra_evpn_es_conf_at(entry->ifname),
+				     turn);
+	}
 }
 
 struct es_conf_walk {
@@ -145,19 +238,36 @@ static int es_conf_load(const struct lyd_node *dnode, void *arg)
 
 void zebra_evpn_es_conf_commit(const struct lyd_node *tree)
 {
-	darr_reset(es_confs);
+	struct zebra_es_conf *before = es_confs;
+
+	es_confs = NULL;
 	if (tree)
 		yang_dnode_iterate(es_conf_load, NULL, tree,
 				   "/frr-services:services/ethernet-segment");
 	if (es_confs)
 		qsort(es_confs, darr_len(es_confs), sizeof(*es_confs), es_conf_cmp);
+	es_conf_hold_all(es_confs, ZEBRA_ES_PLAN_CLOSES);
 	es_conf_pass();
+	es_conf_hold_all(es_confs, ZEBRA_ES_PLAN_OPENS);
+	es_conf_hold_all(before, ZEBRA_ES_PLAN_OPENS);
+	darr_free(before);
 }
 
 void zebra_evpn_es_conf_device(const char *ifname)
 {
+	/* it can be a device on the one that an entry names, or its bond, or one that is gone */
+	es_conf_hold_all(es_confs, ZEBRA_ES_PLAN_CLOSES);
 	if (zebra_evpn_es_conf_at(ifname))
 		es_conf_pass();
+	es_conf_hold_all(es_confs, ZEBRA_ES_PLAN_OPENS);
+}
+
+void zebra_evpn_es_conf_closes(struct interface *ifp)
+{
+	const struct zebra_es_conf *entry = zebra_evpn_es_conf_at(ifp->name);
+
+	if (entry)
+		es_conf_hold(ifp, entry, ZEBRA_ES_PLAN_CLOSES);
 }
 
 size_t zebra_evpn_es_conf_entries(const struct zebra_es_conf **entries)
