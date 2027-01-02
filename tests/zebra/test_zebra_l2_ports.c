@@ -21,6 +21,7 @@
 #include "zebra/interface.h"
 #include "zebra/rib.h"
 #include "zebra/zebra_evpn.h"
+#include "zebra/zebra_evpn_fdb_wire.h"
 #include "zebra/zebra_evpn_mh.h"
 #include "zebra/zebra_l2.h"
 #include "zebra/zebra_l2_bridge_if.h"
@@ -397,6 +398,7 @@ static void cost_with(unsigned int n, unsigned int *neigh, unsigned int *mac)
 {
 	struct ethaddr addr = { .octet = { 2, 0, 0, 0, 0, 1 } };
 	struct interface *br = NULL, *vx;
+	struct zfdb_br_about about;
 	struct ipaddr ip = {};
 	char name[IFNAMSIZ];
 	unsigned int i;
@@ -417,7 +419,8 @@ static void cost_with(unsigned int n, unsigned int *neigh, unsigned int *mac)
 	*neigh = nr_asked + nr_walked;
 	ask(false);
 	nr_walked = 0;
-	zebra_vxlan_local_mac_del(br, br, &addr, 0);
+	about = zfdb_br_about(br, 0, &addr);
+	zebra_vxlan_local_mac_del(&about);
 	*mac = nr_walked;
 
 	for (i = 0; i < n; i++) {

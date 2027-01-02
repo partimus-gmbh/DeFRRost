@@ -129,14 +129,18 @@ static struct zebra_l3vni *l3_on(const struct interface *svi)
 		       : NULL;
 }
 
-/* The L2 instance that has the SVI's VLAN, if it uses this SVI. Asked for each neighbor */
-static struct zebra_evpn *l2_on(const struct interface *svi)
+struct zebra_evpn *zneigh_l2_at(const struct interface *svi)
 {
 	const struct svi_place place = place_of(svi);
 
-	struct zebra_evpn *zevpn;
+	return place_right(&place) ? zfdb_br_listener(place.br_if, place.vlan) : NULL;
+}
 
-	zevpn = place_right(&place) ? zfdb_br_listener(place.br_if, place.vlan) : NULL;
+/* The L2 instance that has the SVI's VLAN, if it uses this SVI. Asked for each neighbor */
+static struct zebra_evpn *l2_on(const struct interface *svi)
+{
+	struct zebra_evpn *zevpn = zneigh_l2_at(svi);
+
 	return zevpn && zebra_evpn_svi(zevpn) == svi ? zevpn : NULL;
 }
 

@@ -120,15 +120,32 @@ extern void zfdb_br_kick_mac(const struct zevpn_binding *binding, const struct e
 /* The same for each row zebra has written in the VLAN, or in the bridge */
 extern void zfdb_br_kick_vlan_rows(const struct interface *br_if, vlanid_t vlan);
 extern void zfdb_br_kick_bridge(const struct interface *br_if);
+struct dplane_fdb_row;
+/* The bridge that a row names. NULL: it names none, or zebra has not got it */
+extern struct interface *zfdb_row_bridge(const struct dplane_fdb_row *row);
+
+/*
+ * What a row of a bridge is about: the L2 instance that listens in the VLAN and
+ * its entry of the MAC, each NULL if there is none. They are looked up once for
+ * a row, and everybody who hears it takes them from here. They hold until the
+ * next pass over the sets (zebra_evpn_adv_settle()), so no longer than the row.
+ */
+struct zfdb_br_about {
+	const struct interface *br_if;
+	vlanid_t vlan;
+	struct ethaddr mac;
+	struct zebra_evpn *zevpn;
+	struct zebra_mac *zmac;
+};
+extern struct zfdb_br_about zfdb_br_about(const struct interface *br_if, vlanid_t vlan,
+					  const struct ethaddr *mac);
 /*
  * The kernel has told of a row on an access port, or that it has gone. True if
  * that is a host's word, only then the tables hear it. Else it is zebra's own
  * write, or older than one: the key is looked at where the two may differ.
  */
-extern bool zfdb_br_row_heard(const struct interface *br_if, vlanid_t vlan,
-			      const struct ethaddr *mac, const struct zfdb_br_word *word);
-extern bool zfdb_br_row_gone(const struct interface *br_if, vlanid_t vlan,
-			     const struct ethaddr *mac, const struct interface *port);
+extern bool zfdb_br_row_heard(const struct zfdb_br_about *about, const struct zfdb_br_word *word);
+extern bool zfdb_br_row_gone(const struct zfdb_br_about *about, ifindex_t port);
 /* The bridge filters by VLAN now, or no more: all its keys are other ones */
 extern void zfdb_br_filtering_switched(struct interface *br_if);
 /*

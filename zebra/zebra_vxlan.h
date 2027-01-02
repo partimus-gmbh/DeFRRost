@@ -214,10 +214,7 @@ extern void zebra_vxlan_evpn_replay_sync(ZAPI_HANDLER_ARGS);
 extern void zebra_vxlan_evpn_replay_sync_flush(void);
 extern void zebra_vxlan_sg_replay(ZAPI_HANDLER_ARGS);
 
-extern ifindex_t get_l3vni_svi_ifindex(vrf_id_t vrf_id);
-extern ifindex_t get_l3vni_vxlan_ifindex(vrf_id_t vrf_id);
 extern vni_t get_l3vni_vni(vrf_id_t vrf_id);
-extern bool is_vrf_l3vni_svd_backed(vrf_id_t vrf_id);
 extern void zebra_vxlan_print_specific_nh_l3vni(struct vty *vty, vni_t l3vni,
 						struct ipaddr *ip, bool uj);
 extern void zebra_vxlan_print_evpn(struct vty *vty, bool uj);
@@ -253,7 +250,6 @@ extern void zebra_vxlan_print_nh_l3vni(struct vty *vty, vni_t vni,
 				       bool use_json);
 extern void zebra_vxlan_print_nh_svd(struct vty *vty, bool use_json);
 extern void zebra_vxlan_print_nh_all_l3vni(struct vty *vty, bool use_json);
-extern void zebra_vxlan_print_l3vni(struct vty *vty, vni_t vni, bool use_json);
 extern void zebra_vxlan_print_vrf_vni(struct vty *vty, struct zebra_vrf *zvrf,
 				      json_object *json_vrfs);
 extern void zebra_vxlan_svi_up(struct interface *ifp);
@@ -262,14 +258,12 @@ extern void zebra_vxlan_svi_up(struct interface *ifp);
  * the instances find: it is up again or has another MAC, or it is in another VRF.
  */
 extern void zebra_vxlan_svi_vrf_changed(struct interface *svi);
-extern int zebra_vxlan_local_mac_add_update(struct interface *ifp,
-					    struct interface *br_if,
-					    struct ethaddr *mac, vlanid_t vid,
-					    bool sticky, bool local_inactive,
-						bool dp_static);
-extern int zebra_vxlan_local_mac_del(struct interface *ifp,
-				     struct interface *br_if,
-				     struct ethaddr *mac, vlanid_t vid);
+struct zfdb_br_about;
+/* A host's row on the port ifp is there, or is gone: about is what it is about */
+extern int zebra_vxlan_local_mac_add_update(const struct zfdb_br_about *about,
+					    struct interface *ifp, bool sticky,
+					    bool local_inactive, bool dp_static);
+extern int zebra_vxlan_local_mac_del(const struct zfdb_br_about *about);
 extern int zebra_vxlan_check_readd_vtep(struct interface *ifp, vni_t vni, struct ipaddr *vtep_ip);
 extern void zebra_vxlan_if_up(struct interface *ifp);
 extern int zebra_vxlan_if_add(struct interface *ifp);

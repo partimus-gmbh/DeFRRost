@@ -30,6 +30,7 @@
 extern "C" {
 #endif
 
+struct zebra_evpn;
 struct zevpn_binding;
 
 /* ---- the kicks ---- */
@@ -62,6 +63,11 @@ extern void zneigh_kick_instance(const struct zevpn_binding *binding);
  */
 extern void zneigh_kick_vlan(const struct interface *br_if, vlanid_t vlan);
 extern void zneigh_kick_bridge(const struct interface *br_if);
+/*
+ * The L2 instance that serves where the device is an SVI: that of a VLAN on a
+ * bridge that filters, or a bridge that does not. NULL: none, or it is no SVI.
+ */
+extern struct zebra_evpn *zneigh_l2_at(const struct interface *svi);
 /* The SVI has come up or is in another VRF: the addresses of both its instances */
 extern void zneigh_svi_changed(const struct interface *svi);
 

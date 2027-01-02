@@ -3996,10 +3996,10 @@ static struct dplane_fdb_row netlink_fdb_row(const struct ndmsg *ndm, struct rta
 	if (ndm->ndm_flags & NTF_SELF) {
 		if (netlink_fdb_dev_row_read(ndm, tb, &row.dev))
 			row.of = DPLANE_FDB_ROW_OF_DEVICE;
-	} else if (tb[NDA_MASTER] && RTA_PAYLOAD(tb[NDA_MASTER]) == sizeof(uint32_t) &&
-		   netlink_fdb_br_row_read(ndm, tb, *(uint32_t *)RTA_DATA(tb[NDA_MASTER]),
-					   &row.br)) {
-		row.of = DPLANE_FDB_ROW_OF_BRIDGE;
+	} else if (tb[NDA_MASTER] && RTA_PAYLOAD(tb[NDA_MASTER]) == sizeof(uint32_t)) {
+		row.bridge = *(uint32_t *)RTA_DATA(tb[NDA_MASTER]);
+		if (netlink_fdb_br_row_read(ndm, tb, row.bridge, &row.br))
+			row.of = DPLANE_FDB_ROW_OF_BRIDGE;
 	}
 	return row;
 }

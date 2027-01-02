@@ -707,17 +707,20 @@ static void dev_row_heard(struct interface *vxlan_if, vni_t vni, const struct et
 	leftover_found(vxlan_if, vni, mac);
 }
 
-static void br_row_heard(const struct interface *vxlan_if, vlanid_t vlan,
-			 const struct ethaddr *mac, const struct zfdb_br_row *row)
+/*
+ * The object of the row is in the bridge that the row names, wherever zebra has
+ * the device by now. A leftover is one where the two are the same.
+ */
+static void br_row_heard(const struct interface *vxlan_if, const struct interface *br_if,
+			 vlanid_t vlan, const struct ethaddr *mac, const struct zfdb_br_row *row)
 {
-	const struct interface *br_if =
-		((const struct zebra_if *)vxlan_if->info)->brslave_info.br_if;
+	const struct zebra_if *zif = vxlan_if->info;
 	const struct zfdb_br_obj *obj;
 	enum zfdb_heard_ring ring;
 	struct zfdb_heard say;
 	vni_t vni = 0;
 
-	if (!br_if || !br_if->info)
+	if (!br_if)
 		return;
 	/* without filtering a row with a VLAN is a copy, and the one without is the key's */
 	if (vlan && !IS_ZEBRA_IF_BRIDGE_VLAN_AWARE((const struct zebra_if *)br_if->info))
@@ -727,7 +730,7 @@ static void br_row_heard(const struct interface *vxlan_if, vlanid_t vlan,
 		.sent = zfdb_heard_br_sent(obj),
 		.row = zfdb_heard_br_row(row, obj),
 	};
-	if (!obj && say.row == ZFDB_HEARD_MARKED)
+	if (!obj && say.row == ZFDB_HEARD_MARKED && zif->brslave_info.br_if == br_if)
 		vni = vni_in_vlan(vxlan_if, br_if, vlan);
 	ring = heard(&say, vni, mac);
 	if (ring == ZFDB_HEARD_NOTHING)
@@ -758,7 +761,7 @@ void zfdb_row_heard(struct interface *vxlan_if, vni_t vni, vlanid_t vlan,
 			dev_row_heard(vxlan_if, vni, mac, there ? &row->dev : NULL);
 		return;
 	case DPLANE_FDB_ROW_OF_BRIDGE:
-		br_row_heard(vxlan_if, vlan, mac, there ? &row->br : NULL);
+		br_row_heard(vxlan_if, zfdb_row_bridge(row), vlan, mac, there ? &row->br : NULL);
 		return;
 	}
 }

@@ -25,11 +25,11 @@
 #include "zebra/zebra_vxlan_if.h"
 #include "zebra/zebra_evpn.h"
 #include "zebra/zebra_evpn_adv.h"
-#include "zebra/zebra_evpn_fdb_wire.h"
 #include "zebra/zebra_evpn_l2.h"
 #include "zebra/zebra_evpn_rcv.h"
 #include "zebra/zebra_evpn_mac.h"
 #include "zebra/zebra_evpn_neigh.h"
+#include "zebra/zebra_evpn_neigh_wire.h"
 #include "zebra/zebra_evpn_mh.h"
 #include "zebra/zebra_evpn_adapter_dev.h"
 #include "zebra/zebra_services.h"
@@ -668,7 +668,6 @@ void zebra_evpn_adv_schedule_if(struct interface *ifp)
 {
 	struct zebra_if *zif = ifp->info;
 	struct interface *svi = ifp;
-	struct zebra_if *svi_zif;
 
 	if (!zif || adv_terminating || !is_evpn_enabled())
 		return;
@@ -679,12 +678,7 @@ void zebra_evpn_adv_schedule_if(struct interface *ifp)
 		if (!svi || !svi->info)
 			return;
 	}
-	svi_zif = svi->info;
-	if (IS_ZEBRA_IF_VLAN(svi) && svi_zif->link)
-		zebra_evpn_adv_schedule(zfdb_br_listener(svi_zif->link, svi_zif->l2info.vl.vid),
-					false);
-	else if (IS_ZEBRA_IF_BRIDGE(svi))
-		zebra_evpn_adv_schedule(zfdb_br_listener(svi, 0), false);
+	zebra_evpn_adv_schedule(zneigh_l2_at(svi), false);
 }
 
 void zebra_evpn_adv_applied_walk(struct zebra_evpn *zevpn,

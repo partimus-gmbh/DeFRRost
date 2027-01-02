@@ -2813,6 +2813,14 @@ static void tell_all(void)
 	tell_irb_peer();
 }
 
+/* The kernel tells of a row of the MAC on the port */
+static void host_speaks(struct interface *port, const struct ethaddr *mac)
+{
+	const struct zfdb_br_about about = zfdb_br_about(bridge, BD_VLAN, mac);
+
+	zebra_vxlan_local_mac_add_update(&about, port, false, false, false);
+}
+
 static void tell_begin(void)
 {
 	struct interface *host, *segment;
@@ -2822,10 +2830,9 @@ static void tell_begin(void)
 	grace_ends();
 	segment = bridge_port(segment_new());
 	host = bridge_port(dev_new("host-port", ZEBRA_IF_OTHER, VRF_DEFAULT));
-	zebra_vxlan_local_mac_add_update(host, bridge, &local_mac, BD_VLAN, false, false, false);
-	zebra_vxlan_local_mac_add_update(segment, bridge, &active_mac, BD_VLAN, false, false,
-					 false);
-	zebra_vxlan_local_mac_add_update(segment, bridge, &proxy_mac, BD_VLAN, false, false, false);
+	host_speaks(host, &local_mac);
+	host_speaks(segment, &active_mac);
+	host_speaks(segment, &proxy_mac);
 	/* as once bgpd was told of it: a peer's word on its hosts is a mark from then on */
 	es = zebra_evpn_es_find(&local_esi);
 	assert(es);
@@ -3850,7 +3857,7 @@ static void host_talks_here(void)
 		zif->brslave_info.br_if = bridge;
 		set_up(port, true);
 	}
-	zebra_vxlan_local_mac_add_update(port, bridge, &restored_mac, BD_VLAN, false, false, false);
+	host_speaks(port, &restored_mac);
 }
 
 /* What zebra has the restored MAC for, and whether bgpd was told of it from first on */
@@ -4012,6 +4019,7 @@ static void bridge_row_told(struct interface *vx, vlanid_t vlan, const struct et
 {
 	const struct dplane_fdb_row row = {
 		.of = DPLANE_FDB_ROW_OF_BRIDGE,
+		.bridge = bridge->ifindex,
 		.br = {
 			.port = vx->ifindex,
 			.sticky = is_static,

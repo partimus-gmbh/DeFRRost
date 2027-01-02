@@ -1087,9 +1087,10 @@ static struct ethaddr host_mac(uint8_t host)
 /* The kernel tells the MAC of a host on the VLAN vid. */
 static void mac_told_as(vlanid_t vid, uint8_t host, bool sticky, bool inactive)
 {
-	struct ethaddr mac = host_mac(host);
+	const struct ethaddr mac = host_mac(host);
+	const struct zfdb_br_about about = zfdb_br_about(bridge, vid, &mac);
 
-	zebra_vxlan_local_mac_add_update(host_port, bridge, &mac, vid, sticky, inactive, false);
+	zebra_vxlan_local_mac_add_update(&about, host_port, sticky, inactive, false);
 }
 
 static void mac_told(vlanid_t vid, uint8_t host)
@@ -1176,9 +1177,10 @@ static struct zserv *bgpd_session(void)
 
 static void mac_gone(vlanid_t vid, uint8_t host)
 {
-	struct ethaddr mac = host_mac(host);
+	const struct ethaddr mac = host_mac(host);
+	const struct zfdb_br_about about = zfdb_br_about(bridge, vid, &mac);
 
-	zebra_vxlan_local_mac_del(host_port, bridge, &mac, vid);
+	zebra_vxlan_local_mac_del(&about);
 }
 
 /* The kernel tells the address 10.1.0.<host> of a host on svi. */
