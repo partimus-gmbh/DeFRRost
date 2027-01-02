@@ -14,6 +14,7 @@ moves a restarted daemon has not seen, and which of the two leaves of the
 segment heard a host last, which the hosts' bond decides.
 """
 
+import json
 import re
 from concurrent.futures import ThreadPoolExecutor
 
@@ -117,6 +118,15 @@ EXPECTED = {
         # held for the other leaf, as peerActive and peerProxy say
         r"|state: ('static' != ''|'' != 'static'))$"
     ),
+    # the mark of another node of the segment is the first number that was free
+    "number of a node of the segment": re.compile(
+        r"\| bumFilter \| splitHorizonVteps \| \[\] \| index: \d+ != \d+$"
+    ),
+    # one of the devices is named
+    "device named in a filter's state": re.compile(
+        r"\| bumFilter \| reason: 'per-VNI device \S+ unsupported' != 'per-VNI "
+        r"device \S+ unsupported'$"
+    ),
     # after a graceful start zebra keeps the rows of the zebra before it that
     # are right, and asks the kernel nothing about them
     "VXLAN device's row taken over from an earlier zebra": re.compile(
@@ -186,6 +196,18 @@ def _settings(router):
     return out
 
 
+def _filters(router):
+    """The tc filters of the ports and of the bridge, without their numbers:
+    the mark of a node of the segment has an index that zebra chooses."""
+    script = (
+        "for d in $(ls /sys/class/net); do for h in ingress egress; do "
+        'tc filter show dev $d $h | sed "s/^/$d $h /"; done; done'
+    )
+    number = re.compile(r"\b(0x[0-9a-f]+|(handle|index|ref|bind) \S+|(?<=mark )\d{6,})")
+    lines = router.cmd(script).splitlines()
+    return {"tc": sorted(number.sub("#", line) for line in lines if line.strip())}
+
+
 def _groups(router):
     """The kernel's FDB next-hop groups, each by the VTEPs of its members, and
     the FDB rows that use one."""
@@ -228,6 +250,7 @@ def read(router):
             out["shows"][cmd % tenant] = _shown(router, cmd % tenant)
     out["groups"] = _groups(router)
     out["settings"] = _settings(router)
+    out["filters"] = _filters(router)
     out["devices"] = {
         row["ifname"]: {
             "up": "UP" in row["flags"],
@@ -299,6 +322,27 @@ def inconsistent(state):
         if not found or not any(key.startswith(found.group(1)) for key in rows):
             lines.append(line)
     return lines
+
+
+def waiting(router):
+    "The tables of bgpd that still wait after a restart, a line each."
+    lines = []
+    for name, vrf in evpn_state.show(router, "show bgp vrfs json")["vrfs"].items():
+        for table in vrf.get("gracefulRestartTables", []):
+            words = {table.get("zebraWord", "none"), table.get("neighborWord", "none")}
+            if "waitsFor" in table or words != {"none"}:
+                lines.append("still waits: %s: %s" % (name, table))
+    return lines
+
+
+def starting(router):
+    """What zebra waits for before it takes out the filters of a life before,
+    at most a minute, in a list, [] when that is over."""
+    try:
+        start = json.loads(router.vtysh_cmd("show evpn es-filter json")).get("start")
+    except ValueError:
+        return []
+    return ["the filters' start: %s" % start] if start != "over" else []
 
 
 def quiet(routers, last=None, steady=4, count=60, wait=1):

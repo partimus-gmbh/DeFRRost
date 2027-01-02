@@ -23,7 +23,9 @@ from .fabric import (
     MEMBER,
     ON_SEGMENT,
     PLACES,
+    PORT,
     SEGMENT,
+    SPARE,
     TENANTS,
     UPLINK,
     Leaf,
@@ -35,6 +37,9 @@ from .fabric import (
 
 IRB = (1, 2, 3, 4)
 L3 = tuple(TENANTS)
+# seeds from this number on restart daemons gracefully, and draw what happens
+# to a leaf while its bgpd waits for the End-of-RIB of the spine
+WAITS = 1000
 
 
 class Driver:
@@ -46,6 +51,8 @@ class Driver:
         self.fabric = fabric
         self.at = {host: place for host, (_, place) in HOSTS.items()}
         self.uplink = {leaf.name: "up", "leaf3": "up"}
+        # the spine holds its End-of-RIB back
+        self.held = False
 
     #
     # what reaches the nodes
@@ -56,7 +63,16 @@ class Driver:
             shell_all(self.fabric.gears[name or self.leaf.name], commands)
 
     def commit(self, old):
-        if self.fabric:
+        if not self.fabric:
+            return
+        try:
+            push(self.fabric.gears[self.leaf.name], self.leaf, old)
+        except AssertionError as err:
+            # bgpd ended for a new zebra's VRFs in the middle of the commit
+            if "went away before it validated" not in str(err):
+                raise
+            topotest.sleep(1, "the daemon that went away has ended")
+            assert not self.fabric.crashed(), "after %s" % err
             push(self.fabric.gears[self.leaf.name], self.leaf, old)
 
     def pause(self, seconds):
@@ -360,9 +376,79 @@ class Driver:
             self.fabric.restart(self.leaf.name, daemons.split("+"), gap)
         return True
 
+    #
+    # while bgpd waits after a graceful restart
+    #
+
+    def hold(self, on):
+        "The spine sends no End-of-RIB, or sends it: the wait of a leaf ends."
+        if self.held == on:
+            return False
+        self.held = on
+        if self.fabric:
+            self.fabric.hold(on)
+        return True
+
+    def tenant(self, name, there):
+        "The entry of a tenant goes, or comes, with what of its bridge domains needs it."
+        if self.leaf.cfg["tenant"][name] == there:
+            return False
+        old = self.leaf.copy()
+        self.leaf.cfg["tenant"][name] = there
+        self.commit(old)
+        return True
+
+    def mode(self, name, mode):
+        "A tenant gets a mode of graceful restart of its own, or none."
+        if self.leaf.cfg["mode"][name] == mode or not self.leaf.cfg["tenant"][name]:
+            return False
+        old = self.leaf.copy()
+        self.leaf.cfg["mode"][name] = mode
+        self.commit(old)
+        return True
+
+    def underlay(self, vrf):
+        "The domain moves to another underlay VRF, or back."
+        if self.leaf.cfg["underlay"] == vrf:
+            return False
+        if not self.leaf.dev["spare"]:
+            self.leaf.dev["spare"] = True
+            self.shell(self.leaf.spare_add())
+        old = self.leaf.copy()
+        self.leaf.cfg["underlay"] = vrf
+        self.commit(old)
+        return True
+
+    def trip(self, host, place, gap):
+        "A host moves to place and back."
+        home = self.at.get(host)
+        if home is None or home == place:
+            return False
+        self.host(host, place)
+        self.pause(gap)
+        return self.host(host, home)
+
+    def port(self, state):
+        "The port of the leaf's own hosts goes down or comes up."
+        if self.leaf.dev["port"] == state:
+            return False
+        self.leaf.dev["port"] = state
+        self.shell(["ip link set %s %s" % (PORT % self.leaf.name, state)])
+        return True
+
+    def vrf_again(self, tenant, gap):
+        "The VRF device of a tenant is deleted and made again."
+        if not self.vrf(tenant, False):
+            return False
+        self.pause(gap)
+        return self.vrf(tenant, True)
+
     def end(self, all_up):
         """The sessions are up again, since what the peers see is compared,
         and with all_up every device that is down comes up."""
+        self.underlay("default")
+        self.port("up")
+        self.hold(False)
         self.session("own", "up")
         self.session("peer", "up")
         if not all_up:
@@ -414,10 +500,57 @@ def _candidate(rng, leaf):
     return rng.choices([k[1] for k in kinds], [k[0] for k in kinds])[0]
 
 
+def _waiting(rng, leaf):
+    "One event for a leaf whose bgpd waits, not yet with its pause."
+    gap = rng.choice((0, 0.2, 1, 3))
+    flag = rng.random() < 0.5
+    tenant = rng.choice(L3)
+    kinds = [
+        (4, ("restart", rng.choice(("bgpd", "bgpd", "zebra", "zebra+bgpd")), gap)),
+        (5, ("tenant", tenant, flag)),
+        (4, ("mode", tenant, rng.choice((None, "restarter", "helper", "disable")))),
+        (3, ("underlay", rng.choice(("default", SPARE)))),
+        (6, ("trip", rng.choice(list(HOSTS)), rng.choice(PLACES), gap)),
+        (4, ("port", rng.choice(("up", "down")))),
+        (3, ("vrf_again", tenant, gap)),
+        (12, _candidate(rng, leaf)),
+    ]
+    return rng.choices([k[1] for k in kinds], [k[0] for k in kinds])[0]
+
+
+def _draw_waits(rng, driver):
+    "Two or three waits, each with three to seven events in it."
+    events = []
+
+    def _add(source):
+        while True:
+            event = source() + (_pause(rng),)
+            # a tenant without its device at the end is known to go wrong
+            if event[0] == "vrf" and not event[2]:
+                continue
+            if driver.play(event):
+                events.append(event)
+                return
+
+    for _ in range(rng.randint(2, 3)):
+        for _ in range(rng.randint(1, 4)):
+            _add(lambda: _candidate(rng, driver.leaf))
+        _add(lambda: ("hold", True))
+        daemons = rng.choice(("bgpd", "bgpd", "zebra", "zebra+bgpd", "zebra+bgpd"))
+        _add(lambda: ("restart", daemons, rng.choice((0, 1, 3))))
+        for _ in range(rng.randint(3, 7)):
+            _add(lambda: _waiting(rng, driver.leaf))
+        _add(lambda: ("hold", False))
+    return events
+
+
 def draw(seed, name):
-    "The events of a seed on the leaf name: 40 to 60 that change something."
+    """The events of a seed on the leaf name: 40 to 60 that change something,
+    or those of some waits."""
     rng = random.Random(seed)
     driver = Driver(Leaf(name))
+    if seed >= WAITS:
+        return _draw_waits(rng, driver)
     events = []
     for _ in range(rng.randint(40, 60)):
         while True:

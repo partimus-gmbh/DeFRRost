@@ -21,6 +21,11 @@ are down at the end come up. After the last event:
 - zebra and bgpd are killed, every device is deleted and made again, the
   daemons start: the state of the three leaves is the one before.
 
+Seeds from 1000 on (events.WAITS) draw two or three graceful restarts instead,
+each with the End-of-RIB of the spine held back, and what happens to the leaf
+while it waits: a second restart, tenants that go, come and change their mode,
+the domain in another underlay VRF, hosts that visit, ports that go down.
+
 A seed that fails names its events and writes them and both states to the
 log directory. Options (conftest.py): --evpn-seeds, --evpn-keep to run some
 events of a seed alone, --evpn-shrink to have the list cut down.
@@ -59,8 +64,12 @@ pytestmark = [pytest.mark.bgpd, pytest.mark.staticd]
 # kind of event but the end of a tenant's VRF device
 SEEDS = ((13, "7-22"), (22, "26-41"), (24, "6-21"))
 GRACEFUL = "/frr-bgp:bgp/all-instances/graceful-restart"
+SPINE_BGP = "/frr-vrf:vrf[name='default']/frr-bgp:bgp"
 # seconds zebra keeps what it finds in the kernel at a graceful start
 ZEBRA_KEEPS = 10
+# seconds in which a restarted leaf of a seed with waits can begin to wait
+WINDOW = 60
+DEFAULT_WINDOW = 120
 # seconds after which no entry waits for the segment's peer (evpn mh holdtimes)
 HELD = 5
 
@@ -92,6 +101,7 @@ class Fabric:
         self.have = {name: Leaf(name) for name in LEAVES}
         self.graceful = {name: False for name in LEAVES}
         self.hosts = Hosts(tgen, self.have)
+        self.held = False
         # daemons that ended for a new zebra's VRFs
         self.ended = 0
 
@@ -107,6 +117,17 @@ class Fabric:
         order = [d for d in ("zebra", "bgpd", "staticd") if d in daemons]
         result = net.startRouterDaemons(order, replay_config=False)
         assert not result, "%s: %s" % (name, result)
+        if "bgpd" in daemons and self.graceful[name]:
+            self.load(name)
+
+    def load(self, name):
+        """What watchfrr does with a daemon it started: vtysh loads a file. The
+        end of the load opens the waits of bgpd, the file can say nothing new."""
+        router = self.gears[name]
+        path = os.path.join(router.gearlogdir, "debugs.conf")
+        with open(path, "w") as out:
+            out.write("debug bgp graceful-restart\n")
+        router.cmd_raises("vtysh -f %s" % path)
 
     def restart(self, name, daemons, gap):
         self.kill(name, daemons)
@@ -114,14 +135,31 @@ class Fabric:
         self.start(name, daemons)
 
     def set_graceful(self, name, on):
+        """on is False, True, or the seconds in which a leaf that restarted can
+        begin to wait."""
         if self.graceful[name] == on:
             return
         self.graceful[name] = on
         if on:
-            document = {"frr-bgp:graceful-restart": {"mode": "restarter"}}
+            content = {"mode": "restarter"}
+            if on is not True:
+                content["restart-time"] = on
+            document = {"frr-bgp:graceful-restart": content}
             edit_ok(self.gears[name], "merge", GRACEFUL, document)
         else:
             edit_ok(self.gears[name], "remove", GRACEFUL)
+
+    def hold(self, on):
+        "The spine holds its End-of-RIB back, or sends it."
+        if self.held == on:
+            return
+        self.held = on
+        if on:
+            document = {"frr-bgp:bgp": {"graceful-restart": {"send-end-of-rib": False}}}
+            edit_ok(self.gears["spine"], "merge", SPINE_BGP, document)
+        else:
+            path = SPINE_BGP + "/graceful-restart/send-end-of-rib"
+            edit_ok(self.gears["spine"], "remove", path)
 
     def clean_start(self, name, leaf, old=None):
         """The daemons of a leaf start on devices made from nothing, with the
@@ -209,14 +247,28 @@ def fabric(request):
     tgen.stop_topology()
 
 
+def waits_end(fab, target):
+    """No table of bgpd waits any more, and zebra took out what it does not need
+    of the filters of a life before: the lines of what is left."""
+    leaf = fab.leaves[target]
+    windowed = fab.graceful[target] not in (False, True)
+
+    def _none():
+        return (compare.waiting(leaf) if windowed else []) + compare.starting(leaf)
+
+    # an instance that a commit made has the default window
+    return topotest.run_and_expect(_none, [], count=DEFAULT_WINDOW + 15, wait=1)[1]
+
+
 def base(fab, target, graceful):
     "The fabric as every seed finds it."
+    fab.hold(False)
     for name in LEAVES:
         fab.gears[name].cmd("ip link set %s up" % (UPLINK % name))
         fresh = Leaf(name)
         used = fab.have[name]
         if name == target or (used.cfg, used.dev) != (fresh.cfg, fresh.dev):
-            fab.set_graceful(name, graceful and name == target)
+            fab.set_graceful(name, graceful if name == target else False)
             fab.clean_start(name, fresh, used)
     fab.hosts.reset()
     fab.wait_sessions()
@@ -233,7 +285,7 @@ def run(fab, seed, drawn, keep):
     """Play the events of drawn that keep numbers, compare: the lines that
     say what is wrong."""
     target = name_of(seed)
-    base(fab, target, seed % 4 >= 2)
+    base(fab, target, WINDOW if seed >= events.WAITS else seed % 4 >= 2)
     driver = events.Driver(fab.have[target], fab)
     for number in keep:
         logger.info("seed %d event %d: %s", seed, number, drawn[number])
@@ -254,7 +306,7 @@ def run(fab, seed, drawn, keep):
         return ["crash after the last event: %s" % lost]
     fab.wait_sessions()
 
-    problems = []
+    problems = waits_end(fab, target)
     # longer than the hold times of the segment's entries
     topotest.sleep(HELD, "entries held for the segment's peer run out")
     fab.hosts.forget_gone()
