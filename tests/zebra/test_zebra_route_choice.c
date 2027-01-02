@@ -1400,13 +1400,19 @@ static void entry_goes(int type)
 		   RT_TABLE_MAIN, 0, 0, false);
 }
 
-/* somebody else deletes the route in the kernel, zebra asks for it again */
-static void route_deleted_in_the_kernel(int type)
+/* somebody else deletes the route in the kernel, with these next hops or with any */
+static void kernel_deletes_route(int type, const struct nexthop *nexthops)
 {
 	assert(kernel.first == kernel.end);
 	kernel.route.there = false;
 	rib_delete(afi, SAFI_UNICAST, VRF_DEFAULT, type, 0, ZEBRA_FLAG_SELFROUTE, &subject, NULL,
-		   NULL, 0, RT_TABLE_MAIN, 0, 0, true);
+		   nexthops, 0, RT_TABLE_MAIN, 0, 0, true);
+}
+
+/* and zebra asks for it again */
+static void route_deleted_in_the_kernel(int type)
+{
+	kernel_deletes_route(type, NULL);
 	settle();
 	assert(kernel.end - kernel.first == 1);
 }
@@ -1714,6 +1720,57 @@ static void every_pair(void)
 
 static int failed;
 
+/*
+ * The map of the daemon's protocol changes while the prefix waits its turn for
+ * another reason, another entry of it here: the change is not lost.
+ */
+static bool map_changes_while_queued(int waits_for)
+{
+	bool good;
+
+	denied = DEVICE_BIT(A);
+	daemon_sends(BOTH, 0);
+	entry_comes(waits_for, 0, 0);
+	assert(rest());
+	denied = 0;
+	rib_update(RIB_UPDATE_RMAP_CHANGE, ZEBRA_ROUTE_BGP);
+	/* the walk of the change comes in front of the queue */
+	rib_queue_add(node());
+	assert(rest());
+	entry_goes(waits_for);
+	assert(rest());
+	good = goes_by(BOTH);
+	route_goes(ZEBRA_ROUTE_BGP);
+	return good;
+}
+
+/*
+ * The daemon has sent its route anew, and the prefix waits its turn, when
+ * somebody else deletes the old one in the kernel: zebra asks for the new one,
+ * and not for the old one before.
+ */
+static bool lost_while_queued(void)
+{
+	struct nexthop_group old = {};
+	bool good;
+
+	daemon_sends(DEVICE_BIT(A), 0);
+	assert(rest());
+	kernel.route.requests = 0;
+	daemon_sends(DEVICE_BIT(B), 0);
+	gateways_on(&old, DEVICE_BIT(A));
+	kernel_deletes_route(ZEBRA_ROUTE_BGP, old.nexthop);
+	nexthops_free(old.nexthop);
+	assert(rest());
+	good = goes_by(DEVICE_BIT(B));
+	if (kernel.route.requests != 1) {
+		printf("  %u requests\n", kernel.route.requests);
+		good = false;
+	}
+	route_goes(ZEBRA_ROUTE_BGP);
+	return good;
+}
+
 static void says(const char *mode, const char *what, bool good)
 {
 	printf("%s: %s: %s\n", mode, what, good ? "OK" : "failed");
@@ -1781,6 +1838,11 @@ static void every_case(const char *mode)
 	says(mode, "the one for the FIB lost, then another one for it",
 	     override_lost_and_replaced(true));
 	says(mode, "the one for the FIB lost, then it goes", override_lost_and_replaced(false));
+	says(mode, "the map changes while a kernel's route waits",
+	     map_changes_while_queued(ZEBRA_ROUTE_KERNEL));
+	says(mode, "the map changes while a static route waits",
+	     map_changes_while_queued(ZEBRA_ROUTE_STATIC));
+	says(mode, "lost in the kernel while a new one waits", lost_while_queued());
 	/* a daemon's group is an object */
 	if (!kernel.objects)
 		return;

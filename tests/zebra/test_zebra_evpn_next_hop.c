@@ -259,15 +259,6 @@ static void neigh_row_set(const struct dplane_neigh_set *neigh)
 		kernel_remove(svi, true, NULL, &neigh->key.ip);
 }
 
-enum zebra_dplane_result __wrap_dplane_rem_neigh_add(const struct interface *ifp,
-						     const struct ipaddr *ip,
-						     const struct ethaddr *mac, uint32_t flags,
-						     bool was_static)
-{
-	kernel_write(ifp, true, mac, ip);
-	return ZEBRA_DPLANE_REQUEST_QUEUED;
-}
-
 enum zebra_dplane_result __wrap_dplane_rem_neigh_delete(const struct interface *ifp,
 							const struct ipaddr *ip)
 {
@@ -2337,6 +2328,7 @@ static void check_devices(const char *name, const struct interface *const vx[2],
 {
 	char title[128], got[128] = "";
 
+	device_rows_settle();
 	for (unsigned int i = 0; i < 2; i++) {
 		const struct kernel_row *row = kernel_find(vx[i], true, NULL);
 

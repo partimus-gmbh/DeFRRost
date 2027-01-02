@@ -216,6 +216,19 @@ static bool host_said(const struct ethaddr *mac, const struct zneigh_obj *obj)
 	       !zebra_wrote(mac, obj);
 }
 
+/*
+ * Whether the host of a row answers here. While the kernel asks it (DELAY,
+ * PROBE) that is not known, and is soon: until then the host is what it was,
+ * and one that nothing was heard of has not answered.
+ */
+static bool host_answers(const struct zneigh_facts *facts, const struct zneigh_row *row)
+{
+	if (CHECK_FLAG(row->state, NUD_REACHABLE | NUD_NOARP | NUD_PERMANENT))
+		return true;
+	return CHECK_FLAG(row->state, NUD_DELAY | NUD_PROBE) && facts->kind == ZNEIGH_KIND_LOCAL &&
+	       facts->active && mac_same(&row->mac, &facts->mac);
+}
+
 enum zneigh_news zneigh_news(const struct zneigh_facts *facts, const struct zneigh_row *row,
 			     const struct zneigh_obj *obj)
 {
@@ -226,11 +239,12 @@ enum zneigh_news zneigh_news(const struct zneigh_facts *facts, const struct znei
 	case ZNEIGH_NOBODYS:
 		return ZNEIGH_NEWS_GONE;
 	case ZNEIGH_HOSTS:
-		return ZNEIGH_NEWS_HOST;
+		return !facts->segments || host_answers(facts, row) ? ZNEIGH_NEWS_ANSWERED
+								    : ZNEIGH_NEWS_NOT_ACTIVE;
 	case ZNEIGH_REMOTE:
 		break;
 	case ZNEIGH_SYNC:
-		if (row->state == NUD_REACHABLE)
+		if (host_answers(facts, row))
 			return ZNEIGH_NEWS_ANSWERED;
 		if (facts->kind == ZNEIGH_KIND_LOCAL &&
 		    (mac_same(&row->mac, &facts->mac) || host_said(&row->mac, obj)))

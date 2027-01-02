@@ -544,14 +544,13 @@ static void zebra_neigh_ipaddr_update(struct zebra_dplane_ctx *ctx)
 				zebra_neigh_add(ifp, &ip, &mac, ndm_state);
 
 			if (link_if)
-				zneigh_row_heard(ifp, &ip, row,
-						 dplane_ctx_neigh_get_local_inactive(ctx));
+				zneigh_row_heard(ifp, &ip, row);
 			return;
 		}
 
 		zebra_neigh_del(ifp, &ip);
 		if (link_if)
-			zneigh_row_heard(ifp, &ip, &none, false);
+			zneigh_row_heard(ifp, &ip, &none);
 		return;
 	}
 
@@ -563,7 +562,7 @@ static void zebra_neigh_ipaddr_update(struct zebra_dplane_ctx *ctx)
 	/* a row that zebra wants comes back by that */
 	zebra_neigh_del(ifp, &ip);
 	if (link_if)
-		zneigh_row_heard(ifp, &ip, &none, false);
+		zneigh_row_heard(ifp, &ip, &none);
 }
 
 /*

@@ -381,12 +381,9 @@ static int netlink_extract_gre_info(struct rtattr *link_data, struct zebra_l2inf
 				"IFLA_GRE_LOCAL missing from GRE IF message");
 
 		frrtrace(1, frr_zebra, if_netlink_parse_error, 2);
-	} else if (ipv6) {
-		ipaddr_set_v6(&gre_info->vtep_ip,
-			      (struct in6_addr *)RTA_DATA(attr[IFLA_GRE_LOCAL]));
 	} else {
-		ipaddr_set_v4(&gre_info->vtep_ip,
-			      *(struct in_addr *)RTA_DATA(attr[IFLA_GRE_LOCAL]));
+		netlink_attr_ipaddr(attr[IFLA_GRE_LOCAL], ipv6 ? AF_INET6 : AF_INET,
+				    &gre_info->vtep_ip);
 	}
 	if (!attr[IFLA_GRE_REMOTE]) {
 		if (IS_ZEBRA_DEBUG_KERNEL)
@@ -394,12 +391,9 @@ static int netlink_extract_gre_info(struct rtattr *link_data, struct zebra_l2inf
 				"IFLA_GRE_REMOTE missing from GRE IF message");
 
 		frrtrace(1, frr_zebra, if_netlink_parse_error, 3);
-	} else if (ipv6) {
-		ipaddr_set_v6(&gre_info->vtep_ip_remote,
-			      (struct in6_addr *)RTA_DATA(attr[IFLA_GRE_REMOTE]));
 	} else {
-		ipaddr_set_v4(&gre_info->vtep_ip_remote,
-			      *(struct in_addr *)RTA_DATA(attr[IFLA_GRE_REMOTE]));
+		netlink_attr_ipaddr(attr[IFLA_GRE_REMOTE], ipv6 ? AF_INET6 : AF_INET,
+				    &gre_info->vtep_ip_remote);
 	}
 
 	if (!attr[IFLA_GRE_LINK]) {
@@ -428,6 +422,7 @@ static int netlink_extract_vxlan_info(struct rtattr *link_data,
 {
 	uint8_t svd = 0;
 	struct rtattr *attr[IFLA_VXLAN_MAX + 1];
+	struct ipaddr group;
 	vni_t vni_in_msg;
 	ifindex_t ifindex_link;
 
@@ -465,14 +460,12 @@ static int netlink_extract_vxlan_info(struct rtattr *link_data,
 
 
 	if (attr[IFLA_VXLAN_LOCAL]) {
-		ipaddr_set_v4(&vxl_info->vtep_ip,
-			      *(struct in_addr *)RTA_DATA(attr[IFLA_VXLAN_LOCAL]));
+		netlink_attr_ipaddr(attr[IFLA_VXLAN_LOCAL], AF_INET, &vxl_info->vtep_ip);
 		if (IS_ZEBRA_DEBUG_KERNEL)
 			zlog_debug("IFLA_VXLAN_LOCAL VXLAN IF message, local address V4: %pIA",
 				   &vxl_info->vtep_ip);
 	} else if (attr[IFLA_VXLAN_LOCAL6]) {
-		ipaddr_set_v6(&vxl_info->vtep_ip,
-			      (struct in6_addr *)RTA_DATA(attr[IFLA_VXLAN_LOCAL6]));
+		netlink_attr_ipaddr(attr[IFLA_VXLAN_LOCAL6], AF_INET6, &vxl_info->vtep_ip);
 		if (IS_ZEBRA_DEBUG_KERNEL)
 			zlog_debug("IFLA_VXLAN_LOCAL VXLAN IF message, local address V6: %pIA",
 				   &vxl_info->vtep_ip);
@@ -484,12 +477,8 @@ static int netlink_extract_vxlan_info(struct rtattr *link_data,
 		frrtrace(1, frr_zebra, if_netlink_parse_error, 6);
 	}
 
-	if (attr[IFLA_VXLAN_GROUP]) {
-		if (!svd)
-			vxl_info->vni_info.vni.mcast_grp =
-				*(struct in_addr *)RTA_DATA(
-					attr[IFLA_VXLAN_GROUP]);
-	}
+	if (!svd && netlink_attr_ipaddr(attr[IFLA_VXLAN_GROUP], AF_INET, &group))
+		vxl_info->vni_info.vni.mcast_grp = group.ipaddr_v4;
 
 	if (!attr[IFLA_VXLAN_LINK]) {
 		if (IS_ZEBRA_DEBUG_KERNEL)
@@ -1212,6 +1201,7 @@ netlink_put_intf_update_msg(struct nl_batch *bth, struct zebra_dplane_ctx *ctx)
  */
 int netlink_interface_addr_dplane(struct nlmsghdr *h, int startup /*ignored*/, void *arg)
 {
+	static const int addresses[] = { IFA_LOCAL, IFA_ADDRESS, IFA_BROADCAST };
 	int len;
 	struct ifaddrmsg *ifa;
 	struct rtattr *tb[IFA_MAX + 1];
@@ -1221,6 +1211,7 @@ int netlink_interface_addr_dplane(struct nlmsghdr *h, int startup /*ignored*/, v
 	uint32_t metric = METRIC_MAX;
 	uint32_t kernel_flags = 0;
 	struct zebra_dplane_ctx *ctx;
+	struct ipaddr ip;
 	struct prefix p;
 
 	ifa = NLMSG_DATA(h);
@@ -1263,6 +1254,17 @@ int netlink_interface_addr_dplane(struct nlmsghdr *h, int startup /*ignored*/, v
 		kernel_flags = *(int *)RTA_DATA(tb[IFA_FLAGS]);
 	else
 		kernel_flags = ifa->ifa_flags;
+
+	for (size_t i = 0; i < array_size(addresses); i++) {
+		if (!tb[addresses[i]] ||
+		    netlink_attr_ipaddr(tb[addresses[i]], ifa->ifa_family, &ip))
+			continue;
+		if (IS_ZEBRA_DEBUG_KERNEL)
+			zlog_debug("%s: %s: IFA attribute %d is no address, len %zu", __func__,
+				   nl_msg_type_to_str(h->nlmsg_type), addresses[i],
+				   (size_t)RTA_PAYLOAD(tb[addresses[i]]));
+		return 0;
+	}
 
 	if (IS_ZEBRA_DEBUG_KERNEL) { /* remove this line to see initial ifcfg */
 		char buf[PREFIX_STRLEN];

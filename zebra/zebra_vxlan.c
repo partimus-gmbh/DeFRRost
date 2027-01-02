@@ -85,8 +85,6 @@ static int zl3vni_nh_del(struct zebra_l3vni *zl3vni, struct zebra_neigh *n);
 static struct zebra_neigh *svd_nh_add(struct interface *svd_if, const struct ipaddr *vtep_ip,
 				      const struct ethaddr *rmac);
 static void svd_nh_del(struct zebra_neigh *n);
-static int svd_nh_install(struct zebra_l3vni *zl3vni, struct zebra_neigh *n);
-static int svd_nh_uninstall(struct zebra_neigh *n);
 static void zl3vni_nh_svd_release(struct zebra_l3vni *zl3vni, struct zebra_neigh *n);
 
 /* l3-vni rmac related APIs */
@@ -1383,14 +1381,14 @@ static void zl3vni_rmac_nh_part(struct zebra_l3vni *zl3vni, struct zebra_neigh *
 /*
  * Common code for look up of nh hash entry.
  */
-static struct zebra_neigh *_nh_lookup(struct zebra_neigh_db_head *table, struct interface *svd_if,
-				      const struct ipaddr *ip)
+static struct zebra_neigh *_nh_lookup(struct zebra_neigh_db_head *table,
+				      const struct interface *svd_if, const struct ipaddr *ip)
 {
 	struct zebra_neigh tmp;
 
 	memset(&tmp, 0, sizeof(tmp));
 	memcpy(&tmp.ip, ip, sizeof(struct ipaddr));
-	tmp.svd_if = svd_if;
+	tmp.svd_if = (struct interface *)svd_if;
 
 	return zebra_neigh_db_find(table, &tmp);
 }
@@ -1406,9 +1404,17 @@ struct zebra_neigh *zl3vni_nh_lookup(struct zebra_l3vni *zl3vni, const struct ip
 /*
  * Look up nh hash entry on a SVD.
  */
-static struct zebra_neigh *svd_nh_lookup(struct interface *svd_if, const struct ipaddr *ip)
+static struct zebra_neigh *svd_nh_lookup(const struct interface *svd_if, const struct ipaddr *ip)
 {
 	return _nh_lookup(svd_nh_table, svd_if, ip);
+}
+
+const struct ethaddr *zebra_vxlan_svd_nh_mac(const struct interface *svd_if,
+					     const struct ipaddr *ip)
+{
+	const struct zebra_neigh *n = svd_nh_lookup(svd_if, ip);
+
+	return n && n->refcnt && !is_zero_mac(&n->emac) ? &n->emac : NULL;
 }
 
 /*
@@ -1504,55 +1510,6 @@ static void svd_nh_del_terminate(struct zebra_neigh *n)
 	XFREE(MTYPE_L3NEIGH, n);
 }
 
-
-/*
- * Install SVD remote nh as neigh into the kernel.
- */
-static int svd_nh_install(struct zebra_l3vni *zl3vni, struct zebra_neigh *n)
-{
-	struct interface *ifp = n->svd_if;
-	uint8_t flags;
-	int ret = 0;
-
-	if (zl3vni && !is_l3vni_oper_up(zl3vni))
-		return -1;
-
-	if (!(n->flags & ZEBRA_NEIGH_REMOTE)
-	    || !(n->flags & ZEBRA_NEIGH_REMOTE_NH))
-		return 0;
-
-	flags = DPLANE_NTF_EXT_LEARNED;
-	if (n->flags & ZEBRA_NEIGH_ROUTER_FLAG)
-		flags |= DPLANE_NTF_ROUTER;
-
-	frrtrace(4, frr_zebra, evpn_dplane_remote_nh_add, &n->emac, &n->ip, zl3vni->vrf_id, ifp);
-	dplane_rem_neigh_add(ifp, &n->ip, &n->emac, flags,
-			     false /*was_static*/);
-
-	return ret;
-}
-
-/*
- * Uninstall SVD remote nh from the kernel.
- */
-static int svd_nh_uninstall(struct zebra_neigh *n)
-{
-	struct interface *ifp = n->svd_if;
-
-	if (!(n->flags & ZEBRA_NEIGH_REMOTE)
-	    || !(n->flags & ZEBRA_NEIGH_REMOTE_NH))
-		return 0;
-
-	/* one that has ended took it along, any other has it, up or down */
-	if (!ifp || !zevpn_dev_live_incarnation(ifp->ifindex))
-		return 0;
-
-	frrtrace(3, frr_zebra, evpn_dplane_remote_nh_del, &n->emac, &n->ip, ifp);
-	dplane_rem_neigh_delete(ifp, &n->ip);
-
-	return 0;
-}
-
 /* Add remote vtep as a neigh entry */
 static int zl3vni_remote_nh_add(struct zebra_l3vni *zl3vni, const struct ipaddr *vtep_ip,
 				const struct ethaddr *rmac, const struct evpn_nh_holder *holder,
@@ -1645,7 +1602,7 @@ static void zl3vni_nh_svd_hold(struct zebra_l3vni *zl3vni, struct zebra_neigh *n
 {
 	const struct ipaddr *vtep_ip = &n->ip;
 	struct zebra_neigh *nh;
-	bool install = false;
+	bool changed = false;
 
 	/* SVD backed VNI check */
 	if (!IS_ZL3VNI_SVD_BACKED(zl3vni))
@@ -1679,7 +1636,7 @@ static void zl3vni_nh_svd_hold(struct zebra_l3vni *zl3vni, struct zebra_neigh *n
 			 vtep_ip, nh->refcnt);
 
 		memcpy(&nh->emac, rmac, ETH_ALEN);
-		install = true;
+		changed = true;
 	}
 
 	if (!n->svd_nh) {
@@ -1690,21 +1647,22 @@ static void zl3vni_nh_svd_hold(struct zebra_l3vni *zl3vni, struct zebra_neigh *n
 
 		/* the first time we have seen it */
 		if (nh->refcnt == 1)
-			install = true;
+			changed = true;
 	}
 
-	/* install (update) the nh neigh in kernel */
-	if (install && !is_zero_mac(&nh->emac))
-		svd_nh_install(zl3vni, nh);
+	/* its row in the kernel follows */
+	if (changed)
+		zneigh_kick_on(nh->svd_if, &nh->ip);
 }
 
 /*
  * Release the reference the L3VNI next hop n holds to the SVD neighbor of
- * its address; the last reference uninstalls and deletes it.
+ * its address; the last reference deletes it, and its row in the kernel goes.
  */
 static void zl3vni_nh_svd_release(struct zebra_l3vni *zl3vni, struct zebra_neigh *n)
 {
 	struct zebra_neigh *nh = n->svd_nh;
+	const struct interface *svd_if;
 
 	if (!nh)
 		return;
@@ -1719,8 +1677,10 @@ static void zl3vni_nh_svd_release(struct zebra_l3vni *zl3vni, struct zebra_neigh
 
 	/* Last refcnt on NH, remove it completely. */
 	if (nh->refcnt == 0) {
-		svd_nh_uninstall(nh);
+		svd_if = nh->svd_if;
 		svd_nh_del(nh);
+		/* one that has ended took its rows along, there is nothing to kick */
+		zneigh_kick_on(svd_if, &n->ip);
 	}
 }
 
@@ -2084,8 +2044,8 @@ void zl3vni_svd_hold(struct zebra_l3vni *zl3vni, bool write)
 			continue;
 		if (!n->svd_nh)
 			zl3vni_nh_svd_hold(zl3vni, n, &n->emac, &hle->holder.p);
-		if (write && n->svd_nh && !is_zero_mac(&n->svd_nh->emac))
-			svd_nh_install(zl3vni, n->svd_nh);
+		if (write && n->svd_nh)
+			zneigh_kick_on(n->svd_nh->svd_if, &n->ip);
 	}
 }
 

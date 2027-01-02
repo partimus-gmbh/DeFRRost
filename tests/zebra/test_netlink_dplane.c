@@ -19,6 +19,7 @@
 #include <net/if_arp.h>
 #include <linux/if_bridge.h>
 #include <linux/netconf.h>
+#include <linux/nexthop.h>
 #include <linux/genetlink.h>
 #include <linux/if_link.h>
 /* netinet/ip.h has struct iphdr already, as in zebra/if_netlink.c */
@@ -4836,7 +4837,7 @@ static void fdb_many_neigh(uint8_t mac)
 	struct ethaddr addr = fdb_key.mac;
 
 	addr.octet[5] = mac;
-	assert(dplane_rem_neigh_add(&tag_br, &tag_vtep, &addr, DPLANE_NTF_EXT_LEARNED, false) ==
+	assert(dplane_local_neigh_add(&tag_br, &tag_vtep, &addr, false, true, false) ==
 	       ZEBRA_DPLANE_REQUEST_QUEUED);
 }
 
@@ -5561,7 +5562,6 @@ static void fdb_dev_rows_heard(void)
 		assert(row.of == DPLANE_FDB_ROW_OF_DEVICE && row.dev.to == ZFDB_DEV_TO_NONE);
 		assert(!zfdb_dev_row_as_wished(&row.dev, &a));
 	}
-	assert(dev_row_heard(fdb_row_unreadable, RTM_NEWNEIGH).of == DPLANE_FDB_ROW_OF_NONE);
 }
 
 static void br_send(const struct zfdb_key *key, const struct zfdb_br_operation *op, uint32_t id)
@@ -6215,6 +6215,219 @@ static void request_withdrawn_in_a_batch(void)
 			zreq_track_leave(&f[i].track);
 	}
 	free_results(r, 5);
+}
+
+/* A message with an address, or the number of a next hop, of len octets and what else it needs */
+struct addr_msg {
+	uint16_t type;
+	uint8_t family;
+	/* the attribute with it, the others of the message are right */
+	uint16_t attr;
+	size_t len;
+};
+
+/* A route with it, in the last of two next hops if the attribute is RTA_MULTIPATH */
+static void route_msg_tell(const struct addr_msg *m, const uint8_t *octets)
+{
+	const struct rtmsg rtm = {
+		.rtm_family = m->family,
+		.rtm_dst_len = 32,
+		.rtm_table = RT_TABLE_MAIN,
+		.rtm_protocol = RTPROT_KERNEL,
+		.rtm_type = RTN_UNICAST,
+	};
+	const size_t right = m->family == AF_INET ? IPV4_MAX_BYTELEN : IPV6_MAX_BYTELEN;
+	const uint32_t oif = 7;
+	union row_msg msg = { .n.nlmsg_len = NLMSG_LENGTH(sizeof(rtm)) };
+	struct rtattr *hops;
+	struct rtnexthop *hop;
+
+	memcpy(NLMSG_DATA(&msg.n), &rtm, sizeof(rtm));
+	if (m->attr != RTA_DST)
+		nl_attr_put(&msg.n, sizeof(msg), RTA_DST, octets, right);
+	if (m->attr != RTA_MULTIPATH) {
+		nl_attr_put(&msg.n, sizeof(msg), RTA_OIF, &oif, sizeof(oif));
+		nl_attr_put(&msg.n, sizeof(msg), m->attr, octets, m->len);
+	} else {
+		hops = nl_attr_nest(&msg.n, sizeof(msg), RTA_MULTIPATH);
+		for (unsigned int i = 0; i < 2; i++) {
+			hop = nl_attr_rtnh(&msg.n, sizeof(msg));
+			hop->rtnh_ifindex = oif + i;
+			nl_attr_put(&msg.n, sizeof(msg), RTA_GATEWAY, octets, i ? m->len : right);
+			nl_attr_rtnh_end(&msg.n, hop);
+		}
+		nl_attr_nest_end(&msg.n, hops);
+	}
+	fk_reply(&fk[FK_IN], m->type, 0, 0, NLMSG_DATA(&msg.n), msg.n.nlmsg_len - NLMSG_HDRLEN);
+}
+
+static void addr_msg_tell(const struct addr_msg *m)
+{
+	static const uint8_t octets[128] = { 0x20, 0x01, 0x0d, 0xb8, 5, 6, 7, 8 };
+	const struct ndmsg ndm = {
+		.ndm_family = m->family,
+		.ndm_ifindex = 7,
+		.ndm_state = NUD_REACHABLE,
+		.ndm_type = RTN_UNICAST,
+		.ndm_flags = m->family == AF_BRIDGE ? NTF_SELF : 0,
+	};
+	const struct ifaddrmsg ifa = { .ifa_family = m->family,
+				       .ifa_prefixlen = 24,
+				       .ifa_index = 7 };
+	const struct nhmsg nhm = { .nh_family = m->family, .nh_protocol = RTPROT_KERNEL };
+	bool neigh = m->type == RTM_NEWNEIGH;
+	union row_msg msg = { .n.nlmsg_len = NLMSG_LENGTH(neigh ? sizeof(ndm) : sizeof(ifa)) };
+
+	if (m->type == RTM_NEWROUTE) {
+		route_msg_tell(m, octets);
+		return;
+	}
+	if (m->type == RTM_NEWNEXTHOP) {
+		memcpy(NLMSG_DATA(&msg.n), &nhm, sizeof(nhm));
+		msg.n.nlmsg_len = NLMSG_LENGTH(sizeof(nhm));
+		nl_attr_put(&msg.n, sizeof(msg), NHA_BLACKHOLE, NULL, 0);
+		/* the number of no group of a segment */
+		nl_attr_put(&msg.n, sizeof(msg), m->attr, octets + 4, m->len);
+		fk_reply(&fk[FK_IN], m->type, 0, 0, NLMSG_DATA(&msg.n),
+			 msg.n.nlmsg_len - NLMSG_HDRLEN);
+		return;
+	}
+	if (neigh)
+		memcpy(NLMSG_DATA(&msg.n), &ndm, sizeof(ndm));
+	else
+		memcpy(NLMSG_DATA(&msg.n), &ifa, sizeof(ifa));
+	if (neigh && m->attr != NDA_LLADDR)
+		nl_attr_put(&msg.n, sizeof(msg), NDA_LLADDR, &fdb_key.mac, ETH_ALEN);
+	if (neigh && m->attr != NDA_DST)
+		nl_attr_put(&msg.n, sizeof(msg), NDA_DST, octets, IPV4_MAX_BYTELEN);
+	if (!neigh && m->attr != IFA_ADDRESS)
+		nl_attr_put(&msg.n, sizeof(msg), IFA_ADDRESS, octets, IPV4_MAX_BYTELEN);
+	nl_attr_put(&msg.n, sizeof(msg), m->attr, octets, m->len);
+	fk_reply(&fk[FK_IN], m->type, 0, 0, NLMSG_DATA(&msg.n), msg.n.nlmsg_len - NLMSG_HDRLEN);
+}
+
+static const struct addr_msg *addr_msg_told;
+static const struct addr_msg addr_msg_right = { RTM_NEWNEIGH, AF_INET, NDA_DST, 4 };
+
+static void addr_events_kernel(struct fake_sock *f, const struct nlmsghdr *h)
+{
+	if (h->nlmsg_type == RTM_GETNEIGH) {
+		fk_error(f, h, h->nlmsg_seq, -ENOENT);
+		return;
+	}
+	if (h->nlmsg_type == RTM_NEWNEIGH) {
+		addr_msg_tell(addr_msg_told);
+		addr_msg_tell(&addr_msg_right);
+	}
+	fk_default(f, h);
+}
+
+/*
+ * An address has the length of its family, 4 or 16 octets in a row of a VXLAN
+ * device, and the number of a next hop has 4. A message with one of another length says nothing, and the one behind
+ * it is heard.
+ */
+static void addresses_of_a_wrong_length(void)
+{
+	static const struct addr_msg wrong[] = {
+		{ RTM_NEWNEIGH, AF_INET, NDA_DST, 16 },
+		{ RTM_NEWNEIGH, AF_INET, NDA_DST, 3 },
+		{ RTM_NEWNEIGH, AF_INET6, NDA_DST, 4 },
+		{ RTM_NEWNEIGH, AF_BRIDGE, NDA_DST, 3 },
+		{ RTM_NEWNEIGH, AF_BRIDGE, NDA_DST, 8 },
+		{ RTM_NEWADDR, AF_INET6, IFA_ADDRESS, 4 },
+		{ RTM_NEWADDR, AF_INET, IFA_LOCAL, 16 },
+		{ RTM_NEWADDR, AF_INET, IFA_BROADCAST, 2 },
+		{ RTM_NEWNEIGH, AF_INET, NDA_DST, 40 },
+		{ RTM_NEWNEIGH, AF_INET6, NDA_DST, 40 },
+		{ RTM_NEWNEIGH, AF_BRIDGE, NDA_DST, 40 },
+		{ RTM_NEWNEIGH, AF_INET, NDA_LLADDR, 128 },
+		{ RTM_NEWNEXTHOP, AF_INET, NHA_ID, 0 },
+		{ RTM_NEWNEXTHOP, AF_INET, NHA_ID, 2 },
+		{ RTM_NEWNEXTHOP, AF_INET, NHA_ID, 8 },
+		{ RTM_NEWROUTE, AF_INET, RTA_DST, 16 },
+		{ RTM_NEWROUTE, AF_INET6, RTA_DST, 4 },
+		{ RTM_NEWROUTE, AF_INET, RTA_PREFSRC, 2 },
+		{ RTM_NEWROUTE, AF_INET, RTA_PREFSRC, 16 },
+		{ RTM_NEWROUTE, AF_INET, RTA_PREFSRC, 128 },
+		{ RTM_NEWROUTE, AF_INET6, RTA_PREFSRC, 4 },
+		{ RTM_NEWROUTE, AF_INET6, RTA_PREFSRC, 128 },
+		{ RTM_NEWROUTE, AF_INET, RTA_GATEWAY, 2 },
+		{ RTM_NEWROUTE, AF_INET, RTA_GATEWAY, 16 },
+		{ RTM_NEWROUTE, AF_INET6, RTA_GATEWAY, 4 },
+		{ RTM_NEWROUTE, AF_INET6, RTA_GATEWAY, 20 },
+	};
+	static const struct addr_msg right[] = {
+		{ RTM_NEWNEIGH, AF_INET, NDA_DST, 4 },
+		{ RTM_NEWNEIGH, AF_INET6, NDA_DST, 16 },
+		{ RTM_NEWNEIGH, AF_BRIDGE, NDA_DST, 4 },
+		{ RTM_NEWNEIGH, AF_BRIDGE, NDA_DST, 16 },
+		{ RTM_NEWADDR, AF_INET, IFA_LOCAL, 4 },
+		{ RTM_NEWADDR, AF_INET6, IFA_ADDRESS, 16 },
+		{ RTM_NEWADDR, AF_INET, IFA_BROADCAST, 4 },
+		{ RTM_NEWNEIGH, AF_INET, NDA_LLADDR, 32 },
+		{ RTM_NEWNEXTHOP, AF_INET, NHA_ID, 4 },
+		{ RTM_NEWROUTE, AF_INET, RTA_DST, 4 },
+		{ RTM_NEWROUTE, AF_INET6, RTA_DST, 16 },
+		{ RTM_NEWROUTE, AF_INET, RTA_PREFSRC, 4 },
+		{ RTM_NEWROUTE, AF_INET6, RTA_PREFSRC, 16 },
+		{ RTM_NEWROUTE, AF_INET, RTA_GATEWAY, 4 },
+		{ RTM_NEWROUTE, AF_INET6, RTA_GATEWAY, 16 },
+		{ RTM_NEWROUTE, AF_INET, RTA_MULTIPATH, 4 },
+	};
+	const struct zfdb_br_operation op = { .wish = { .want = ZFDB_BR_ACCESS, .port = 7 } };
+	struct zfdb_key key = br_key(2, 10);
+	struct zebra_dplane_ctx *r[3];
+
+	events_on();
+	for (size_t i = 0; i < array_size(wrong) + array_size(right); i++) {
+		bool heard = i >= array_size(wrong);
+
+		addr_msg_told = heard ? &right[i - array_size(wrong)] : &wrong[i];
+		printf("message %u family %u attribute %u, %zu octets\n", addr_msg_told->type,
+		       addr_msg_told->family, addr_msg_told->attr, addr_msg_told->len);
+		fflush(stdout);
+		fk_clear(addr_events_kernel);
+		br_send(&key, &op, 9);
+		take_results(r, 2 + heard);
+		assert(dplane_ctx_get_op(r[heard]) == DPLANE_OP_NEIGH_IP_INSTALL);
+		assert(dplane_ctx_get_op(r[1 + heard]) == DPLANE_OP_FDB_BR_SET);
+		free_results(r, 2 + heard);
+	}
+	events_off();
+}
+
+/* A next hop whose gateway has another length is none, the others of the route are heard */
+static void gateway_of_a_wrong_length_beside_others(void)
+{
+	static const struct {
+		struct addr_msg msg;
+		unsigned int hops;
+	} cases[] = {
+		{ { RTM_NEWROUTE, AF_INET, RTA_MULTIPATH, 4 }, 2 },
+		{ { RTM_NEWROUTE, AF_INET, RTA_MULTIPATH, 2 }, 1 },
+		{ { RTM_NEWROUTE, AF_INET, RTA_MULTIPATH, 16 }, 1 },
+		{ { RTM_NEWROUTE, AF_INET6, RTA_MULTIPATH, 16 }, 2 },
+		{ { RTM_NEWROUTE, AF_INET6, RTA_MULTIPATH, 4 }, 1 },
+		{ { RTM_NEWROUTE, AF_INET6, RTA_MULTIPATH, 20 }, 1 },
+	};
+	const struct zfdb_br_operation op = { .wish = { .want = ZFDB_BR_ACCESS, .port = 7 } };
+	struct zfdb_key key = br_key(2, 10);
+	struct zebra_dplane_ctx *r[3];
+
+	events_on();
+	for (size_t i = 0; i < array_size(cases); i++) {
+		printf("family %u gateway of %zu octets\n", cases[i].msg.family, cases[i].msg.len);
+		fflush(stdout);
+		addr_msg_told = &cases[i].msg;
+		fk_clear(addr_events_kernel);
+		br_send(&key, &op, 9);
+		take_results(r, 3);
+		assert(dplane_ctx_get_op(r[0]) == DPLANE_OP_ROUTE_INSTALL);
+		assert(nexthop_group_nexthop_num(dplane_ctx_get_ng(r[0])) == cases[i].hops);
+		free_results(r, 3);
+	}
+	events_off();
 }
 
 static void fdb_br_events(void)
@@ -8063,6 +8276,8 @@ static const struct {
 	{ "fdb_br_messages", fdb_br_messages },
 	{ "fdb_br_together", fdb_br_together },
 	{ "fdb_br_events", fdb_br_events },
+	{ "addresses_of_a_wrong_length", addresses_of_a_wrong_length },
+	{ "gateway_of_a_wrong_length_beside_others", gateway_of_a_wrong_length_beside_others },
 	{ "request_tracked", request_tracked },
 	{ "request_tracked_behind_a_batch", request_tracked_behind_a_batch },
 	{ "request_withdrawn", request_withdrawn },

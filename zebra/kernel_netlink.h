@@ -145,6 +145,14 @@ extern void netlink_parse_rtattr_flags(struct rtattr **tb, int max,
 /* Parse attributes carried in a message. */
 void netlink_parse_rtattr_msg(struct rtattr **tb, int max,
 			      const struct nlmsghdr *msg);
+struct ipaddr;
+
+/*
+ * The address in an attribute, of the family (AF_INET, AF_INET6), or of the one
+ * that its length says for AF_UNSPEC. False, with ip cleared, if there is no
+ * attribute or it has another length than such an address.
+ */
+extern bool netlink_attr_ipaddr(const struct rtattr *attr, int family, struct ipaddr *ip);
 extern const char *nl_msg_type_to_str(uint16_t msg_type);
 extern const char *nl_msg_type_to_str_sock(uint16_t msg_type, int proto);
 extern const char *nl_rtproto_to_str(uint8_t rtproto);

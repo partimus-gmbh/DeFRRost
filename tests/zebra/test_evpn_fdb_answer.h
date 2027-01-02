@@ -60,14 +60,14 @@ static inline void neigh_row_told(struct interface *svi, const struct ipaddr *ip
 		.mac = *mac,
 	};
 
-	zneigh_row_heard(svi, ip, &row, false);
+	zneigh_row_heard(svi, ip, &row);
 }
 
 static inline void neigh_row_gone(struct interface *svi, const struct ipaddr *ip)
 {
 	static const struct zneigh_row none;
 
-	zneigh_row_heard(svi, ip, &none, false);
+	zneigh_row_heard(svi, ip, &none);
 }
 
 /* The answer to one operation goes to the table that sent it, and *ctx ends */

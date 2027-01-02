@@ -10,10 +10,6 @@
 
 #include "zebra/zebra_dplane.h"
 
-extern enum zebra_dplane_result __wrap_dplane_rem_neigh_add(const struct interface *ifp,
-							    const struct ipaddr *ip,
-							    const struct ethaddr *mac,
-							    uint32_t flags, bool was_static);
 extern enum zebra_dplane_result __wrap_dplane_rem_neigh_delete(const struct interface *ifp,
 							       const struct ipaddr *ip);
 

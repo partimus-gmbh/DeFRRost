@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 /*
- * The neighbor rows of SVIs and zebra's tables: what the wish of a row is made
- * of (zebra_evpn_neigh_row.h), when it is asked anew, and what a message of
- * the kernel about a row says.
+ * The neighbor rows of SVIs and of single VXLAN devices, and zebra's tables:
+ * what the wish of a row is made of (zebra_evpn_neigh_row.h), when it is
+ * asked anew, and what a message of the kernel about a row on an SVI says.
  *
  * Whoever changes an entry of an L2 instance, a next hop of an L3 instance or
  * which of them an SVI belongs to kicks here, behind the change. A kick names
@@ -40,7 +40,7 @@ struct zevpn_binding;
  * of an L3 one, or its end. ip is not that of an entry that is freed already.
  */
 extern void zneigh_kick(const struct zevpn_binding *binding, const struct ipaddr *ip);
-/* The same where the SVI is known */
+/* The same where the SVI is known, or a next hop on a single VXLAN device */
 extern void zneigh_kick_on(const struct interface *svi, const struct ipaddr *ip);
 /*
  * A host with this MAC is not let have the address, or not any more, since a
@@ -79,12 +79,11 @@ extern void zneigh_show(struct vty *vty, struct json_object *json,
 
 /*
  * The kernel has told of the row of an address on the device, row is all zero
- * if there is none any more. local_inactive: a host that has not answered for
- * a while, with segments. The tables hear what is news to them, and the row
+ * if there is none any more. The tables hear what is news to them, and the row
  * is brought back to the wish if it differs.
  */
 extern void zneigh_row_heard(struct interface *ifp, const struct ipaddr *ip,
-			     const struct zneigh_row *row, bool local_inactive);
+			     const struct zneigh_row *row);
 
 /*
  * The kernel has deleted the device, that still has all it had: the hosts here

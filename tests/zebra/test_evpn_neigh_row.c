@@ -468,15 +468,17 @@ enum entry_name { E_NONE, E_LOCAL, E_SYNC, E_REMOTE, E_NEXT_HOP, E_NO_L2, E_MAX 
 
 /*
  * The entry has MAC A. zebra wrote A last and B before, C is new.
+ * answers: the state of the row says so, or the kernel asks a host that did
  * newer: the row has the entry's MAC, or one that a host has put into it
  */
 static const struct news_line {
 	enum zneigh_whose whose;
-	int reachable, local, newer;
+	int answers, local, newer;
 	enum zneigh_news news;
 } news_lines[] = {
 	{ ZNEIGH_NOBODYS, X, X, X, ZNEIGH_NEWS_GONE },
-	{ ZNEIGH_HOSTS, X, X, X, ZNEIGH_NEWS_HOST },
+	{ ZNEIGH_HOSTS, 1, X, X, ZNEIGH_NEWS_ANSWERED },
+	{ ZNEIGH_HOSTS, 0, X, X, ZNEIGH_NEWS_NOT_ACTIVE },
 	{ ZNEIGH_REMOTE, X, X, X, ZNEIGH_NEWS_NONE },
 	{ ZNEIGH_SYNC, 1, X, X, ZNEIGH_NEWS_ANSWERED },
 	{ ZNEIGH_SYNC, 0, 1, 1, ZNEIGH_NEWS_NOT_ACTIVE },
@@ -488,9 +490,30 @@ static unsigned int walked_news;
 /* What is known of the row, the MAC it had last is one of A to C */
 enum { KNOWS_NO_OBJECT, KNOWS_NOTHING, KNOWS_A, KNOWS_B, KNOWS_C, KNOWS_MAX };
 
-/* wrote_a: zebra has written the entry's MAC. If not, the entry is newer than the operation */
+/* Whether the host of the row answers here, by the state of the row and by what it was before */
+static bool host_answers(const struct krow *k, enum zneigh_whose whose, bool local, bool segments,
+			 bool active)
+{
+	switch (k->state) {
+	case NUD_REACHABLE:
+	case NUD_NOARP:
+	case NUD_PERMANENT:
+		return true;
+	case NUD_DELAY:
+	case NUD_PROBE:
+		return (whose == ZNEIGH_HOSTS && !segments) || (local && active && k->mac == A);
+	default:
+		return whose == ZNEIGH_HOSTS && !segments;
+	}
+}
+
+/*
+ * wrote_a: zebra has written the entry's MAC. If not, the entry is newer than the operation
+ * segments: the node announces the hosts that answer alone
+ * active: the entry's host did
+ */
 static bool news_line_right(const struct krow *k, enum zneigh_whose whose, enum entry_name entry,
-			    bool wrote_a, int knows)
+			    bool wrote_a, int knows, bool segments, bool active)
 {
 	const int had = knows >= KNOWS_A ? knows - KNOWS_A + A : NO_MAC;
 	const struct zneigh_obj obj = {
@@ -506,17 +529,20 @@ static bool news_line_right(const struct krow *k, enum zneigh_whose whose, enum 
 			: entry == E_REMOTE ? ZNEIGH_KIND_REMOTE
 					    : ZNEIGH_KIND_LOCAL,
 		.peer_active = entry == E_SYNC,
+		.active = active,
+		.segments = segments,
 		.mac = mac_of(entry == E_NONE ? NO_MAC : A),
 	};
 	struct zneigh_row row = read_row(k);
 	enum zneigh_news news = news_of(&facts, &row, knows == KNOWS_NO_OBJECT ? NULL : &obj);
 	bool newer = k->mac == A || (k->mac == C && had != NO_MAC && had != C);
 	bool local = entry == E_LOCAL || entry == E_SYNC;
+	bool answers = host_answers(k, whose, local, segments, active);
 	const struct news_line *line = news_lines;
 
 	if (entry == E_NEXT_HOP || entry == E_NO_L2)
 		return news == ZNEIGH_NEWS_NONE;
-	while (line->whose != whose || !fits(line->reachable, k->state == NUD_REACHABLE) ||
+	while (line->whose != whose || !fits(line->answers, answers) ||
 	       !fits(line->local, local) || !fits(line->newer, newer))
 		line++;
 	return news == line->news;
@@ -528,7 +554,7 @@ static bool news_right(void)
 	for (unsigned int m = 0; m < array_size(marks); m++)
 		for (unsigned int s = 0; s < array_size(states); s++)
 			for (int mac = A; mac <= C; mac++)
-				for (int entry = 0; entry < 2 * E_MAX * KNOWS_MAX; entry++) {
+				for (int entry = 0; entry < 8 * E_MAX * KNOWS_MAX; entry++) {
 					struct krow k = { .there = true,
 							  .learned = marks[m].learned,
 							  .synced = marks[m].synced,
@@ -541,8 +567,9 @@ static bool news_right(void)
 							     state_has_mac(states[s])
 								     ? marks[m].whose
 								     : ZNEIGH_NOBODYS,
-							     entry / 2 % E_MAX, entry % 2,
-							     entry / (2 * E_MAX)))
+							     entry / 8 % E_MAX, entry % 2,
+							     entry / (8 * E_MAX), entry & 2,
+							     entry & 4))
 						return false;
 				}
 	return true;
@@ -2372,7 +2399,7 @@ int main(int argc, char **argv)
 	       walked_facts, walked_news, walked_starts, walked_paths, walked_writers,
 	       walked_orders, walked_states, walked_sayings);
 	check("the walks have the size they were written for",
-	      walked_facts == 61440 && walked_news == 19440 && walked_starts == 368 &&
+	      walked_facts == 61440 && walked_news == 77760 && walked_starts == 368 &&
 		      walked_paths == 8968 && walked_writers == 190848 &&
 		      walked_states == 322447 && walked_sayings == 111010);
 
