@@ -563,3 +563,47 @@ uint64_t zevpn_msg_entry(const struct zevpn_inst_entry *entry, const struct zapi
 		zapi_evpn_name_l3(&own, entry->key.domain, entry->key.entry, entry->vni);
 	return zapi_evpn_name_same(&own, name) ? entry->incarnation : 0;
 }
+
+static int index_cmp(const void *a, const void *b)
+{
+	const struct zevpn_inst_entry *const *x = a, *const *y = b;
+	int cmp = numcmp((*x)->vni, (*y)->vni);
+
+	return cmp ? cmp : zevpn_inst_key_cmp(&(*x)->key, &(*y)->key);
+}
+
+const struct zevpn_inst_entry **zevpn_entry_index(const struct zevpn_inst_entry *inv,
+						  unsigned int n_inv, enum zevpn_inst_kind kind)
+{
+	const struct zevpn_inst_entry **index = NULL;
+
+	for (unsigned int i = 0; i < n_inv; i++)
+		if (inv[i].key.kind == kind)
+			*darr_append(index) = &inv[i];
+	if (darr_len(index) > 1)
+		qsort(index, darr_len(index), sizeof(*index), index_cmp);
+	return index;
+}
+
+const struct zevpn_inst_entry *zevpn_entry_find(const struct zevpn_inst_entry *const *index,
+						vni_t vni, const struct zevpn_inst_key *key)
+{
+	unsigned int lo = 0, hi = darr_len(index), mid;
+	int cmp;
+
+	/* the first one that is not in front of it */
+	while (lo < hi) {
+		mid = lo + (hi - lo) / 2;
+		cmp = numcmp(index[mid]->vni, vni);
+		if (!cmp && key)
+			cmp = zevpn_inst_key_cmp(&index[mid]->key, key);
+		if (cmp < 0)
+			lo = mid + 1;
+		else
+			hi = mid;
+	}
+	if (lo == darr_len(index) || index[lo]->vni != vni ||
+	    (key && zevpn_inst_key_cmp(&index[lo]->key, key)))
+		return NULL;
+	return index[lo];
+}

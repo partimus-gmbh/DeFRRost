@@ -131,10 +131,12 @@ def remote_vteps(router, vni):
 
 
 def check_vni_type(router, vni, kind):
-    "zebra has vni as kind (L2, L3), or not at all with kind None."
+    "zebra has an instance of vni of kind (L2, L3), or none with kind None."
     if kind is None:
         out = strict_json(router, "show evpn vni %d json" % vni)
-        return None if out == {} else "VNI %d: %s" % (vni, out)
+        if out == {} or (out and out.get("instance") is False):
+            return None
+        return "VNI %d: %s" % (vni, out)
     return topotest.json_cmp(zebra_vni(router, vni), {"vni": vni, "type": kind})
 
 
@@ -149,11 +151,15 @@ def check_no_l2(router, vni):
 
 
 def check_l2_vnis(router, vnis):
-    "zebra has exactly the L2VNIs vnis, read from an answer of zebra."
+    "zebra has instances of exactly the L2VNIs vnis, read from an answer of zebra."
     out = strict_json(router, "show evpn vni json")
     if not isinstance(out, dict):
         return "show evpn vni json gave no JSON answer"
-    got = sorted(int(v) for v, entry in out.items() if entry.get("type") == "L2")
+    got = sorted(
+        int(v)
+        for v, entry in out.items()
+        if entry.get("type") == "L2" and entry.get("instance")
+    )
     return None if got == sorted(vnis) else "L2VNIs %s, not %s" % (got, sorted(vnis))
 
 
@@ -167,9 +173,12 @@ def check_r1_at_r2(tgen, vni, present):
     return "VNI %d at r2: remote VTEPs %s" % (vni, vteps)
 
 
-# what show evpn json reports also while EVPN is off: the VNIs of the kernel
-# that nobody declares
-UNDECLARED_REPORTS = (
+# what show evpn json reports also while EVPN is off: how many VNIs are declared, and
+# the VNIs of the kernel that nobody declares
+REPORTS_WHILE_OFF = (
+    "numVnis",
+    "numL2Vnis",
+    "numL3Vnis",
     "undeclaredVnis",
     "undeclaredVnisReason",
     "undeclaredUnknownDevices",
@@ -177,12 +186,12 @@ UNDECLARED_REPORTS = (
 
 
 def check_evpn_off(router):
-    """zebra has EVPN off: show evpn json has nothing but the VNIs that nobody
-    declares (UNDECLARED_REPORTS)."""
+    """zebra has EVPN off: show evpn json has nothing but what is declared and what
+    nobody declares (REPORTS_WHILE_OFF)."""
     out = strict_json(router, "show evpn json")
     if out is None:
         return "show evpn json gave no JSON answer"
-    out = {key: val for key, val in out.items() if key not in UNDECLARED_REPORTS}
+    out = {key: val for key, val in out.items() if key not in REPORTS_WHILE_OFF}
     return None if out == {} else "EVPN on: %s" % out
 
 

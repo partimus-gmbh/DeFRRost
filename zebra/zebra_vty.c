@@ -3585,7 +3585,7 @@ DEFUN (show_evpn_vni_vni,
 	bool uj = use_json(argc, argv);
 
 	vni = strtoul(argv[3]->arg, NULL, 10);
-	zebra_vxlan_print_vni(vty, vni, uj, NULL);
+	zebra_vxlan_print_vni(vty, vni, uj);
 	return CMD_SUCCESS;
 }
 

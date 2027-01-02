@@ -435,6 +435,21 @@ extern void zevpn_l2_plan_free(struct zevpn_l2_plan *plan);
 extern uint64_t zevpn_msg_entry(const struct zevpn_inst_entry *entry,
 				const struct zapi_evpn_name *name);
 
+/*
+ * The entries of kind (n_inv entries in inv) in the order of their VNIs, those with one
+ * VNI in the order of their keys (darr, NULL for none). Each entry is in it once, also
+ * the second one of a VNI, which a commit refuses.
+ */
+extern const struct zevpn_inst_entry **zevpn_entry_index(const struct zevpn_inst_entry *inv,
+							 unsigned int n_inv,
+							 enum zevpn_inst_kind kind);
+/*
+ * The entry with vni and key in such an index, NULL: none. Without a key the first one of
+ * the VNI: it owns the VNI, as the plan of the L2 instances takes it.
+ */
+extern const struct zevpn_inst_entry *zevpn_entry_find(const struct zevpn_inst_entry *const *index,
+						       vni_t vni, const struct zevpn_inst_key *key);
+
 #ifdef __cplusplus
 }
 #endif

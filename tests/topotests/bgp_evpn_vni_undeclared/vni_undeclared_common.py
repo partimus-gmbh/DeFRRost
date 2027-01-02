@@ -149,7 +149,15 @@ def expect(get, want, what, count=40):
 
 
 def vnis(router):
-    return set(router.vtysh_cmd("show evpn vni json", isjson=True) or {})
+    "The VNIs that zebra has an instance for."
+    out = router.vtysh_cmd("show evpn vni json", isjson=True) or {}
+    return {vni for vni, entry in out.items() if entry["instance"]}
+
+
+def served(router):
+    "Those that are up."
+    out = router.vtysh_cmd("show evpn vni json", isjson=True) or {}
+    return {vni for vni, entry in out.items() if entry["state"] == "Up"}
 
 
 def domain(router):

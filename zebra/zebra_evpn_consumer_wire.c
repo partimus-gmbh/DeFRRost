@@ -127,12 +127,23 @@ static void consumer_become(struct zevpn_consumer *c, const struct zevpn_consume
 					  EVPN_LOOK_TENANT | (moves.settle ? EVPN_LOOK_SETTLE : 0));
 }
 
-static struct zevpn_consumer *consumer_of(const char *linux_vrf)
+static struct zevpn_consumer *consumer_find(const char *linux_vrf)
 {
-	struct zevpn_consumer key = {}, *c;
+	struct zevpn_consumer key = {};
 
 	strlcpy(key.linux_vrf, linux_vrf, sizeof(key.linux_vrf));
-	c = zevpn_consumers_find(&consumers, &key);
+	return zevpn_consumers_find(&consumers, &key);
+}
+
+const struct zevpn_consumer *zevpn_consumer_named(const char *linux_vrf)
+{
+	return consumer_find(linux_vrf);
+}
+
+static struct zevpn_consumer *consumer_of(const char *linux_vrf)
+{
+	struct zevpn_consumer *c = consumer_find(linux_vrf);
+
 	if (c)
 		return c;
 	c = XCALLOC(MTYPE_ZEVPN_CONSUMER, sizeof(*c));

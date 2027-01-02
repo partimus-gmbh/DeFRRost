@@ -222,6 +222,7 @@ CASES = [
     "undeclared: an entry that went in a pause has a next one",
     "undeclared: behind the last entry, which went, there is none",
     "undeclared: but one that came just above it",
+    "domain: its state leaf has a value while the selected VRF is in no list",
     "segment: a bond without one is not asked for",
     "segment: it comes to a bond that is a port already, and that is asked for at once",
     "segment: it leaves with the look out, and the bond is not asked for any more",

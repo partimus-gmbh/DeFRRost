@@ -4430,6 +4430,32 @@ with optional ``json`` and ``json brief``) is documented in the BGP chapter,
    after 200 ms and later every 10 seconds, and ``nextTryMsecs`` says when. The
    first refusal of a kind is a warning in the log.
 
+.. clicmd:: show evpn vni [json]
+
+   Display every VNI that a bridge domain (``L2``) or a tenant (``L3``) of
+   ``frr-services`` declares, also one that has no instance and also while EVPN is
+   off. The last column is ``Up`` or the reason why the VNI is down. In JSON each VNI
+   has ``state`` (``Up`` or ``Down``), ``downReason`` while it is down, and
+   ``instance``: whether zebra has made one for it. Without an instance there are no
+   MACs, no neighbors and no VTEPs, and the entry has its state alone, with
+   ``ambiguousVxlanIntfs`` if several devices carry the VNI.
+
+   The reason is the first one that holds, the same here, in ``show evpn vni VNI``, in
+   ``show evpn vni detail``, in ``show evpn domain`` and in the read-only leaf
+   ``instance-state`` of the bridge domain or of the tenant in the services tree. Next to
+   those of ``show vrf vni`` there are two for a VNI without an instance:
+
+   - ``starting``: zebra has not read the kernel yet, or it makes the instance with its
+     first read over this underlay, which is still to come.
+   - ``no-instance``: zebra knows no reason. This is a defect.
+
+   An L2VNI has no instance for ``evpn-disabled``, ``transport-disabled``,
+   ``ambiguous`` and ``no-vxlan-device`` either. An L3VNI keeps its instance.
+
+.. clicmd:: show evpn vni detail [json]
+
+   Display each of these VNIs as ``show evpn vni VNI`` does.
+
 .. clicmd:: show evpn vni (1-16777215) [json]
 
    Display one L2VNI or L3VNI: its VXLAN device, bridge, SVI and tenant, and
@@ -4487,8 +4513,8 @@ with optional ``json`` and ``json brief``) is documented in the BGP chapter,
 
 .. clicmd:: show evpn [json]
 
-   Display how many VNIs zebra serves and its global EVPN settings, while EVPN
-   is on, and with them ``leftoverRows``, the search for forwarding entries that
+   Display how many VNIs are declared, whether they are up or not (``show evpn
+   vni``), and while EVPN is on zebra's global EVPN settings and with them ``leftoverRows``, the search for forwarding entries that
    no node announces:
 
    - ``startOver``: whether zebra's start is over. Before that
@@ -4579,27 +4605,22 @@ with optional ``json`` and ``json brief``) is documented in the BGP chapter,
    written, ``routerMac``). The incarnation
    is a number that changes exactly when the VNI or the tenant changes or
    the instance is declared anew, a change of the Linux VRF keeps it. The
-   state is ``live``, or ``pending`` with the first reason that holds: the
-   domain's, ``transport disabled``, then for an L2 instance ``not admitted``,
-   ``no carrier`` (no VXLAN device carries the VNI), ``several carriers`` (with
-   their count), ``sole carrier linked in another namespace``, ``no EVPN
-   VRF``, ``no instance``, ``carrier down``,
-   ``carrier not a bridge port``, ``endpoint-address``, ``endpoint-port`` or ``endpoint-unread``
-   (:ref:`evpn-vxlan-endpoints`), ``access VLAN blocked`` (the kernel does not
-   forward the VLAN on the carrier's port), ``no access VLAN`` (the carrier's bridge
-   filters VLANs and the VNI has no VLAN on the port, or the carrier is a
-   single VXLAN device on a bridge that does not filter), ``SVI in the VRF of
-   another tenant``, ``bridge unsettled`` (the carrier was bound while its last
-   message named a bridge that zebra did not know yet, zebra announces the
-   instance once it does), and for an L3 instance ``Linux VRF not active``, ``Linux
-   VRF not found by its id`` (another VRF has the same ID), ``Linux VRF not
-   taken up yet`` (as for the underlay) or the L3VNI's down reason. Live is a local
+   state is ``live``, or ``pending`` with the reason (``reason``) that ``show evpn
+   vni`` has. ``ambiguous`` comes with the number of devices that carry the VNI
+   (``carriers``), and ``no-vrf`` with what is wrong with the VRF (``detail``): ``Linux
+   VRF not active``, ``Linux VRF not found by its id`` (another VRF has the same ID) or
+   ``Linux VRF not taken up yet`` (as for the underlay). Live is a local
    state: it says nothing about what bgpd has. An L2 instance also shows
    ``readyForBgp`` (the instance's ready flag as it holds it) and
    ``tenantVrf``: ``not compared`` without a tenant, an instance or a tenant
    VRF with an ID, else ``same`` or ``different`` for the VRF the instance
    holds (``instanceVrf``, the default VRF without an SVI). zebra holds no
    instance that is not listed here.
+
+   The read-only leaf ``evpn-state`` of the domain in the services tree has the
+   domain's state: ``up``, ``starting``, ``underlay-vrf-not-active``,
+   ``underlay-vrf-not-found``, ``underlay-vrf-not-taken-up`` or, while the VRF
+   that EVPN runs in goes, ``underlay-vrf-not-listed``.
 
 .. clicmd:: show evpn device [json]
 

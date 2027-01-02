@@ -33,8 +33,8 @@ extern "C" {
 #endif
 
 /*
- * Why an instance does not serve: the first one that applies, in this order.
- * The last one is not zevpn_place_decide()'s.
+ * Why a declared instance does not serve: the first one that applies, in this order.
+ * The last three are not zevpn_place_decide()'s.
  */
 enum zevpn_word {
 	ZEVPN_PLACE_UP = 0,
@@ -60,6 +60,10 @@ enum zevpn_word {
 	ZEVPN_PLACE_VRF_MISMATCH,
 	/* the endpoint has no pair for it: the caller's word, never that of zevpn_place_decide() */
 	ZEVPN_PLACE_BRIDGE_UNSETTLED,
+	/* there is no instance (zevpn_absent_word()): zebra makes it when it has started */
+	ZEVPN_PLACE_STARTING,
+	/* there is none, and nothing says why */
+	ZEVPN_PLACE_NO_INSTANCE,
 	ZEVPN_PLACE_WORDS,
 };
 
@@ -77,6 +81,21 @@ extern bool zevpn_place_claims(enum zevpn_word word);
  * takes away what an earlier zebra wrote.
  */
 extern bool zevpn_place_refuses(enum zevpn_word word);
+
+/*
+ * zevpn_l2_plan() makes an L2 instance exactly for the VNI that has this word by the
+ * facts of now: the other words need no instance to be true.
+ */
+extern bool zevpn_word_has_instance(enum zevpn_word word);
+
+/*
+ * The word of a declared instance that zebra has not made. facts: the word of an L2
+ * instance by the facts of now. started: zebra applies the declaration.
+ * read_ahead: the first full read under the selected underlay is still to begin, it
+ * makes the L2 instances. An L3 instance is there from the declaration on.
+ */
+extern enum zevpn_word zevpn_absent_word(enum zevpn_inst_kind kind, enum zevpn_word facts,
+					 bool started, bool read_ahead);
 
 /*
  * An interface of the kernel in one of its lives, ifindex 0: none. A rename is the

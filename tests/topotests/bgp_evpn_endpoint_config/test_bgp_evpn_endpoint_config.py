@@ -569,12 +569,11 @@ def _transport(pe, admin_state):
 @pytest.mark.parametrize("admin_state", ["enable", "disable"])
 @pytest.mark.parametrize("vni", [100, 300])
 def test_declared_bridge_domain_without_instance_is_shown(vni, admin_state):
-    """The show of the domain names the reason why a declared VNI has no
-    instance, for a device for one VNI and for the single one. The show of the
-    VNI has what zebra has an instance for: not this one"""
+    """The shows of the domain, of the VNI and of all VNIs name the reason why a
+    declared VNI has no instance, for a device for one VNI and for the single one"""
     pe1 = _gears()[0]
     _expect_served("before the instance goes")
-    want = "transport disabled" if admin_state == "disable" else "no carrier"
+    want = "transport-disabled" if admin_state == "disable" else "no-vxlan-device"
     vid = vni - 270
     try:
         if admin_state == "disable":
@@ -585,8 +584,13 @@ def test_declared_bridge_domain_without_instance_is_shown(vni, admin_state):
             pe1.cmd_raises(
                 "bridge vlan del vid %d dev svd tunnel_info id %d" % (vid, vni)
             )
-        _expect(functools.partial(_vni, pe1, vni, "vni"), (None,), "VNI %d" % vni)
-        assert str(vni) not in _show(pe1, "show evpn vni")
+        _expect(
+            functools.partial(_vni, pe1, vni, "instance", "downReason"),
+            (False, want),
+            "VNI %d" % vni,
+        )
+        entry = _show(pe1, "show evpn vni")[str(vni)]
+        assert (entry["instance"], entry["downReason"]) == (False, want), entry
         _expect(
             functools.partial(_declared, pe1, vni),
             [("pending", want)],

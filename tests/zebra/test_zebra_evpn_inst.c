@@ -25,6 +25,7 @@
 
 #include "zebra/zebra_bd_tenant.h"
 #include "zebra/zebra_evpn_inst.h"
+#include "zebra/zebra_evpn_place.h"
 
 static int failed;
 
@@ -2302,6 +2303,120 @@ static void l2_shared_vni(void)
 	check("L2: of two entries with one VNI the first by its key has it, an L3 entry none", ok);
 }
 
+/*
+ * Every inventory of up to four entries, of each kind, two VNIs and two names, in any
+ * order and also with one VNI several times: the index has each entry of its kind once and
+ * in order, and what is found in it is what a walk over all entries finds.
+ */
+static void entry_index(void)
+{
+	static const enum zevpn_inst_kind kinds[] = { ZEVPN_INST_L2, ZEVPN_INST_L3,
+						      ZEVPN_INST_CONSUMER };
+	static const char *const names[] = { "a", "b" };
+	static const vni_t asked[] = { 0, V1, V2 };
+	struct zevpn_inst_entry all[array_size(kinds) * array_size(names) * 2], inv[4];
+	const unsigned int n_all = array_size(all);
+	unsigned int cases = 0;
+	bool ok = true;
+
+	for (unsigned int i = 0; i < n_all; i++)
+		all[i] = entry_of((struct zevpn_inst_key){ kinds[i / 4], "dc", "" },
+				  kinds[i / 4] == ZEVPN_INST_CONSUMER ? 0 : asked[1 + i / 2 % 2],
+				  "", "", i);
+	for (unsigned int i = 0; i < n_all; i++)
+		strlcpy(all[i].key.entry, names[i % 2], sizeof(all[i].key.entry));
+
+	for (unsigned int form = 0; form < (n_all + 1) * (n_all + 1) * (n_all + 1) * (n_all + 1);
+	     form++) {
+		unsigned int n = 0, rest = form;
+
+		for (unsigned int i = 0; i < array_size(inv); i++, rest /= n_all + 1)
+			if (rest % (n_all + 1))
+				inv[n++] = all[rest % (n_all + 1) - 1];
+		for (unsigned int k = 0; k < array_size(kinds); k++) {
+			const struct zevpn_inst_entry **index = zevpn_entry_index(inv, n, kinds[k]);
+			unsigned int of_kind = 0, once = 0;
+
+			for (unsigned int i = 0; i < n; i++) {
+				of_kind += inv[i].key.kind == kinds[k];
+				for (unsigned int j = 0; j < darr_len(index); j++)
+					once += index[j] == &inv[i];
+			}
+			ok &= darr_len(index) == of_kind && once == of_kind;
+			for (unsigned int j = 1; j < darr_len(index); j++)
+				ok &= index[j - 1]->vni < index[j]->vni ||
+				      (index[j - 1]->vni == index[j]->vni &&
+				       zevpn_inst_key_cmp(&index[j - 1]->key, &index[j]->key) <= 0);
+
+			for (unsigned int q = 0; q < array_size(asked) * 3; q++) {
+				struct zevpn_inst_key key = { kinds[k], "dc", "" };
+				const struct zevpn_inst_entry *want = NULL, *got;
+				const vni_t vni = asked[q / 3];
+				const char *name = q % 3 ? names[q % 3 - 1] : NULL;
+
+				if (name)
+					strlcpy(key.entry, name, sizeof(key.entry));
+				for (unsigned int i = 0; i < n; i++)
+					if (inv[i].key.kind == kinds[k] && inv[i].vni == vni &&
+					    (!name || strmatch(inv[i].key.entry, name)) &&
+					    (!want ||
+					     zevpn_inst_key_cmp(&inv[i].key, &want->key) < 0))
+						want = &inv[i];
+				got = zevpn_entry_find(index, vni, name ? &key : NULL);
+				ok &= !want == !got &&
+				      (!want || (got->vni == vni &&
+						 !zevpn_inst_key_cmp(&got->key, &want->key)));
+				cases++;
+			}
+			darr_free(index);
+		}
+	}
+	check("inventory: each entry is in the order of the VNIs, and is found as in a walk",
+	      ok && cases == 13 * 13 * 13 * 13 * 27);
+}
+
+/*
+ * The plan of a declared VNI makes an instance exactly if the word by the same facts
+ * is one that an instance has: each selection, the transport on and off, no device,
+ * one and several, and what else can be with the one.
+ */
+static void l2_word_of_plan(void)
+{
+	static const int carried[] = { BY_NONE, BY_DEVICE_1, BY_SEVERAL };
+	const struct zevpn_inst_entry entry =
+		entry_of((struct zevpn_inst_key){ ZEVPN_INST_L2, "dc", "bd1" }, V1, "", "", 1);
+	const struct l2_call call = { .run = ZEVPN_L2_RUN_ALL };
+	unsigned int starts = 0;
+	bool ok = true;
+
+	for (unsigned int bits = 0; bits < 3 * 128; bits++) {
+		const int by = carried[bits / 128];
+		const struct zevpn_place_facts facts = {
+			.kind = ZEVPN_INST_L2,
+			.evpn = bits & 1,
+			.transport = bits & 2,
+			.carriers = by == BY_NONE      ? 0
+				    : by == BY_SEVERAL ? 2
+						       : 1,
+			.vxlan = { .id = { 10, 1 },
+				   .up = bits & 4,
+				   .link_other_ns = bits & 8,
+				   .vlan = bits & 16 ? 99 : 0 },
+			.endpoint = { .source.ipa_type = bits & 32 ? IPADDR_V4 : IPADDR_NONE },
+			.bridge = { .id = { .ifindex = bits & 64 ? 20 : 0 }, .filters = true },
+		};
+		const struct l2_world w = { .carried = { by }, .transport = facts.transport };
+		const struct l2_state z = { .held = facts.evpn, .number = facts.evpn ? 7 : 0 };
+		const bool due = zevpn_word_has_instance(zevpn_place_decide(&facts).word);
+		struct zevpn_l2_plan plan;
+
+		l2_plan(&z, &w, &entry, 1, call, &plan);
+		ok = l2_plan_is(&plan, 0, due) && ok;
+		starts += due;
+	}
+	check("L2: an instance starts exactly for a word that an instance has", ok && starts == 32);
+}
+
 /* The parts of an instance's name, one bit each: every pair of an entry and a name of a message */
 static void msg_entry_cases(void)
 {
@@ -2371,6 +2486,8 @@ int main(int argc, char **argv)
 	l2_one_value();
 	l2_settings();
 	l2_shared_vni();
+	l2_word_of_plan();
+	entry_index();
 	msg_entry_cases();
 
 	printf("end.\n");

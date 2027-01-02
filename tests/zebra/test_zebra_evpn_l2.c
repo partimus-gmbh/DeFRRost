@@ -34,6 +34,7 @@
 #include "lib/debug.h"
 #include "lib/frrevent.h"
 #include "lib/if.h"
+#include "lib/json.h"
 #include "lib/lib_vty.h"
 #include "lib/northbound.h"
 #include "lib/printfrr.h"
@@ -3169,7 +3170,118 @@ static char *show_by(const char *cmd)
 	return out;
 }
 
-/* While EVPN is off no show has an instance to say, and none needs an EVPN VRF. */
+/* An entry of a show in JSON: "101 up*", "*" for one with an instance, else why it is down */
+static void entry_says(char *said, size_t size, json_object *entry)
+{
+	json_object *vni = NULL, *state = NULL, *down = NULL, *instance = NULL;
+
+	json_object_object_get_ex(entry, "vni", &vni);
+	json_object_object_get_ex(entry, "state", &state);
+	json_object_object_get_ex(entry, "downReason", &down);
+	json_object_object_get_ex(entry, "instance", &instance);
+	csnprintfrr(said, size, "%s%s %s%s", *said ? "; " : "", json_object_get_string(vni),
+		    down    ? json_object_get_string(down)
+		    : state ? json_object_get_string(state)
+			    : "says nothing",
+		    json_object_get_boolean(instance) ? "*" : "");
+}
+
+/* Why the domain's show has the VNI down, without what it holds */
+static void domain_entry_says(char *said, size_t size, vni_t vni)
+{
+	json_object *json = json_tokener_parse(show_by("show evpn domain json"));
+	json_object *list = NULL, *at, *value;
+
+	json_object_object_get_ex(json, "instances", &list);
+	for (size_t i = 0; list && i < json_object_array_length(list); i++) {
+		at = json_object_array_get_idx(list, i);
+		if (json_object_object_get_ex(at, "vni", &value) &&
+		    (vni_t)json_object_get_int64(value) == vni)
+			csnprintfrr(said, size, "%s%u %s", *said ? "; " : "", vni,
+				    json_object_object_get_ex(at, "reason", &value)
+					    ? json_object_get_string(value)
+					    : "Up");
+	}
+	json_object_put(json);
+}
+
+/* How the declared VNIs stand: the list, the details, the one VNI and the domain say the same */
+static void check_vnis(const char *name, const char *want)
+{
+	char said[256] = "", details[256] = "", single[256] = "", domain[256] = "", got[1024];
+	char stars[256] = "", cmd[64];
+	json_object *json = json_tokener_parse(show_by("show evpn vni json")), *one;
+	struct json_object_iterator at, end;
+	const char *key;
+
+	JSON_FOREACH (json, at, end) {
+		key = json_object_iter_peek_name(&at);
+		entry_says(said, sizeof(said), json_object_iter_peek_value(&at));
+		snprintfrr(cmd, sizeof(cmd), "show evpn vni %s json", key);
+		one = json_tokener_parse(show_by(cmd));
+		entry_says(single, sizeof(single), one);
+		json_object_put(one);
+		domain_entry_says(domain, sizeof(domain), strtoul(key, NULL, 10));
+	}
+	json_object_put(json);
+	json = json_tokener_parse(show_by("show evpn vni detail json"));
+	for (size_t i = 0;
+	     json_object_is_type(json, json_type_array) && i < json_object_array_length(json); i++)
+		entry_says(details, sizeof(details), json_object_array_get_idx(json, i));
+	json_object_put(json);
+
+	/* the domain's show does not say it with a star */
+	for (size_t i = 0, n = 0; said[i]; i++)
+		if (said[i] != '*')
+			stars[n++] = said[i];
+	snprintfrr(got, sizeof(got), "%s", *said ? said : "none");
+	if (!strmatch(said, details))
+		csnprintfrr(got, sizeof(got), ", the details %s", details);
+	if (!strmatch(said, single))
+		csnprintfrr(got, sizeof(got), ", one by one %s", single);
+	if (!strmatch(stars, domain))
+		csnprintfrr(got, sizeof(got), ", the domain %s", domain);
+	check(name, got, want);
+}
+
+/* The device that an entry without an instance shows, "102 None " */
+static void no_device_says(char *said, size_t size, json_object *entry)
+{
+	json_object *vni = NULL, *device = NULL, *instance = NULL;
+
+	json_object_object_get_ex(entry, "vni", &vni);
+	json_object_object_get_ex(entry, "vxlanIf", &device);
+	json_object_object_get_ex(entry, "instance", &instance);
+	if (!json_object_get_boolean(instance))
+		csnprintfrr(said, size, "%s %s ", json_object_get_string(vni),
+			    device ? json_object_get_string(device) : "says nothing");
+}
+
+/* The list, the details and the one VNI show it alike */
+static void check_no_device(const char *name, const char *want)
+{
+	char said[256] = "", details[256] = "", single[256] = "", got[1024], cmd[64];
+	json_object *json = json_tokener_parse(show_by("show evpn vni json")), *one;
+	struct json_object_iterator at, end;
+
+	JSON_FOREACH (json, at, end) {
+		no_device_says(said, sizeof(said), json_object_iter_peek_value(&at));
+		snprintfrr(cmd, sizeof(cmd), "show evpn vni %s json",
+			   json_object_iter_peek_name(&at));
+		one = json_tokener_parse(show_by(cmd));
+		no_device_says(single, sizeof(single), one);
+		json_object_put(one);
+	}
+	json_object_put(json);
+	json = json_tokener_parse(show_by("show evpn vni detail json"));
+	for (size_t i = 0; i < json_object_array_length(json); i++)
+		no_device_says(details, sizeof(details), json_object_array_get_idx(json, i));
+	json_object_put(json);
+	snprintfrr(got, sizeof(got), "%s/ %s/ %s", said, details, single);
+	check(name, got, want);
+}
+
+/* While EVPN is off no show has a host to say, and none needs an EVPN VRF. */
 static void off_shows(const char *when)
 {
 	static const char *const shows[] = {
@@ -3213,6 +3325,87 @@ static void off_shows(const char *when)
 		check(name, strstr(show_by(shows[i]), "02:00:00:00:01:01") ? "a host" : "no host",
 		      "no host");
 	}
+}
+
+/* The names of the enumeration of the leaf at path, each with a blank behind it */
+static void enum_of(const char *path, char *names, size_t size)
+{
+	const struct lysc_node *node = lys_find_path(ly_native_ctx, NULL, path, 0);
+	const struct lysc_type_enum *type;
+
+	names[0] = '\0';
+	if (!node || node->nodetype != LYS_LEAF)
+		return;
+	type = (const struct lysc_type_enum *)((const struct lysc_node_leaf *)node)->type;
+	if (type->basetype != LY_TYPE_ENUM)
+		return;
+	for (size_t i = 0; i < LYA_COUNT(type->enums); i++)
+		csnprintfrr(names, size, "%s ", type->enums[i].name);
+}
+
+/* The state leaves have a value for each word that zebra has, and no other one */
+static void leaf_names(void)
+{
+	static const char *const paths[] = {
+		"/frr-services:services/vpls/domain/evpn/instance-state",
+		"/frr-vrf:vrf/frr-services:l3vpn/domain/evpn/instance-state",
+	};
+	char want[1024] = "", got[1024];
+
+	for (enum zevpn_word word = ZEVPN_PLACE_UP; word < ZEVPN_PLACE_WORDS; word++)
+		csnprintfrr(want, sizeof(want), "%s ", zevpn_word_name(word) ?: "up");
+	enum_of(paths[0], got, sizeof(got));
+	check("leaves: the state of a bridge domain's VNI", got, want);
+	enum_of(paths[1], got, sizeof(got));
+	check("leaves: the state of a tenant", got, want);
+
+	want[0] = '\0';
+	for (enum zebra_evpn_off off = ZEBRA_EVPN_RUNS; off < ZEBRA_EVPN_OFF_REASONS; off++)
+		if (zebra_evpn_off_name(off))
+			csnprintfrr(want, sizeof(want), "%s ", zebra_evpn_off_name(off));
+	enum_of("/frr-services:services/domain/evpn-state", got, sizeof(got));
+	check("leaves: the state of a domain", got, want);
+}
+
+/* Each declared VNI is in every show, with the reason of the instance or for having none */
+static void declared_rows(void)
+{
+	static const char bds[] = RED_BD("bd1", "101") "," BD("bd2", "102");
+	struct interface *second;
+	struct zebra_evpn *zevpn;
+
+	declare_as("dc", "default", true, L3VPN_JSON("dc"), bds);
+	zebra_settle();
+	check_vnis("declared: no device",
+		   "101 no-vxlan-device; 102 no-vxlan-device; 4001 no-vxlan-device*");
+	check_no_device("declared: each JSON view has None for the device",
+			"101 None 102 None / 101 None 102 None / 101 None 102 None ");
+	vxlan_new("vx101", 101, 11, false);
+	zebra_settle();
+	check_vnis("declared: one has a device",
+		   "101 Up*; 102 no-vxlan-device; 4001 no-vxlan-device*");
+	/* the life of an instance is that of its declaration */
+	zevpn = zebra_evpn_lookup(101);
+	zevpn->incarnation++;
+	check_vnis("declared: the instance is that of another declaration",
+		   "101 no-instance; 102 no-vxlan-device; 4001 no-vxlan-device*");
+	zevpn->incarnation--;
+	second = vxlan_new("vx101b", 101, 12, false);
+	zebra_settle();
+	check_vnis("declared: it has two devices",
+		   "101 ambiguous; 102 no-vxlan-device; 4001 no-vxlan-device*");
+	declare_as("dc", "default", false, L3VPN_JSON("dc"), bds);
+	zebra_settle();
+	check_vnis("declared: the transport is disabled",
+		   "101 transport-disabled; 102 transport-disabled; 4001 transport-disabled*");
+	declare_as("dc", "default", true, L3VPN_JSON("dc"), bds);
+	vxlan_free(second);
+	zebra_settle();
+	check_vnis("declared: enabled again, with one device",
+		   "101 Up*; 102 no-vxlan-device; 4001 no-vxlan-device*");
+	declare_json(NO_DOMAIN_JSON);
+	zebra_settle();
+	check_vnis("declared: no domain", "none");
 }
 
 /* A commit takes the domain away in front of zebra's start. */
@@ -3278,11 +3471,14 @@ static void start_rows(void)
 	      strstr(show_by("show evpn domain json"), "\"reason\":\"zebra is starting\"") ? "yes"
 											   : "no",
 	      "yes");
+	check_vnis("start: in front of it the VNIs wait for it", "101 starting; 102 starting");
 	check_kernel_reads("start: in front of it nothing is read", 0);
 	zebra_evpn_start();
 	check("start: the EVPN VRF is selected", zebra_evpn_on() ? "on" : "off", "on");
 	if (configured_late) {
 		check_kernel_reads("start: the configuration is not whole yet", 0);
+		check_vnis("start: the instances come with the first read",
+			   "101 starting; 102 starting");
 		configuration_read();
 	}
 	check_kernel_reads("start: one read of all", 2);
@@ -3363,6 +3559,7 @@ static void off_rows(void)
 	vrf_device_gone("U");
 	declare_as("dc", "U", true, L3VPN_JSON("dc"), RED_BD("bd1", "101"));
 	off_shows("no underlay");
+	check_vnis("off: each declared VNI is there", "101 evpn-disabled; 4001 evpn-disabled*");
 	check("off: a held L3VNI is shown",
 	      strstr(show_by("show evpn vni 4001"), "4001") ? "yes" : "no", "yes");
 	mac_told(11, 1);
@@ -4359,7 +4556,7 @@ static void ep_same_name_rows(void)
 	first = sent_count();
 	ep_declare(true, RED_BD("bd1", "101") "," BLUE_BD("bd2", "102"));
 	check_ep("same name: one declared since is not announced", first, "");
-	check("same name: it says why", l2_says(102), "pending, carrier not a bridge port");
+	check("same name: it says why", l2_says(102), "pending, no-bridge");
 
 	ep_bridge_again("epbr701", 701, 731);
 	check_bgpd_ep("same name: the bridge comes, bgpd has the bridge domain on it", 101,
@@ -5277,7 +5474,7 @@ static void ep_underlay_rows(void)
 	ep_101.link_other_ns = true;
 	link_message(&ep_101);
 	check("underlay: a link in another namespace", l2_says(101),
-	      "pending, sole carrier linked in another namespace");
+	      "pending, link-other-namespace");
 
 	ep_101.link_other_ns = false;
 	link_message(&ep_101);
@@ -5692,6 +5889,8 @@ int main(int argc, char **argv)
 	printf("-- a single device\n");
 	renamed_svd = true;
 	in_child("renamed, a segment, a single device: ran to the end", renamed_segment_rows);
+	leaf_names();
+	in_child("declared: ran to the end", declared_rows);
 	in_child("unchanged: ran to the end", unchanged_rows);
 	in_child("order: ran to the end", order_rows);
 	in_child("order, moved: ran to the end", order_moved_rows);

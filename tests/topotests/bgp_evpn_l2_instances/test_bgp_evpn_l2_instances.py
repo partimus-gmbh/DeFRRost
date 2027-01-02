@@ -189,7 +189,11 @@ def check_seen(tgen, vnis):
     held = show(r1, "show evpn vni")
     if held is None:
         return "show evpn vni gave no JSON"
-    held = sorted(int(v) for v, entry in held.items() if entry["type"] == "L2")
+    held = sorted(
+        int(v)
+        for v, entry in held.items()
+        if entry["type"] == "L2" and entry["instance"]
+    )
     if held != sorted(vnis):
         return "r1 has the L2VNIs %s, not %s" % (held, sorted(vnis))
     for router, peer in ((r1, "r2"), (tgen.gears["r2"], "r1")):
@@ -422,7 +426,8 @@ def test_l2_and_l3_end_in_either_order(tgen):
         entry = show(r1, "show evpn vni %d" % vni)
         if vni == L3VNI:
             return check_l3vni(r1, "Down")
-        return None if entry == {} else "VNI %d: %s" % (vni, entry)
+        want = {"downReason": "no-vxlan-device", "instance": False}
+        return topotest.json_cmp(entry, want)
 
     for order in ((101, L3VNI), (L3VNI, 101)):
         for vni in order:

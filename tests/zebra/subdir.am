@@ -657,6 +657,7 @@ tests_zebra_test_zebra_evpn_inst_SOURCES = \
 	tests/zebra/test_zebra_evpn_inst.c \
 	zebra/zebra_bd_tenant.c \
 	zebra/zebra_evpn_inst.c \
+	zebra/zebra_evpn_place.c \
 	# end
 EXTRA_DIST += \
 	tests/zebra/test_zebra_evpn_inst.py \
@@ -1338,7 +1339,7 @@ tests_zebra_test_zebra_evpn_learn_wire_LDFLAGS = $(AM_LDFLAGS) -Wl,--wrap=zserv_
 	-Wl,--wrap=dplane_fdb_read_for_bridge -Wl,--wrap=dplane_neigh_read_for_vlan \
 	-Wl,--wrap=dplane_ctx_get_evpn_replay_read -Wl,--wrap=zebra_rib_queue_evpn_look \
 	-Wl,--wrap=dplane_tagged_enqueue -Wl,--wrap=zebra_evpn_vni_admitted \
-	-Wl,--wrap=dplane_ctx_mac_get_of_read \
+	-Wl,--wrap=dplane_ctx_mac_get_of_read -Wl,--wrap=zevpn_domain_transport \
 	-Wl,--wrap=zevpn_vlan_at -Wl,--wrap=zebra_evpn_mac_lookup
 tests_zebra_test_zebra_evpn_learn_wire_LDADD = \
 	$(filter-out zebra/main.$(OBJEXT),$(am_zebra_zebra_OBJECTS)) \
@@ -1544,6 +1545,7 @@ tests_zebra_test_zebra_evpn_adapter_LDFLAGS = $(AM_LDFLAGS) -Wl,--wrap=dplane_ta
 	-Wl,--wrap=dplane_port_vlan_read -Wl,--wrap=dplane_ctx_get_port_vlans \
 	-Wl,--wrap=dplane_ctx_get_port_vlan_read_usec -Wl,--wrap=zevpn_dev_step \
 	-Wl,--wrap=zevpn_undeclared_bell -Wl,--wrap=zebra_evpn_full_read_ahead \
+	-Wl,--wrap=zevpn_domain_transport -Wl,--wrap=zevpn_entry_declared \
 	-Wl,--wrap=hash_iterate -Wl,--wrap=hash_walk
 tests_zebra_test_zebra_evpn_adapter_LDADD = \
 	$(filter-out zebra/main.$(OBJEXT),$(am_zebra_zebra_OBJECTS)) \

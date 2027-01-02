@@ -82,7 +82,9 @@ module frr-services {
   revision 2026-12-26 {
     description
       "endpoint/router-mac: the router MAC beside the address of a VXLAN
-       endpoint.";
+       endpoint.
+       evpn-state of a domain, evpn/instance-state of a bridge domain
+       and of a tenant in it: whether EVPN runs, and why not.";
   }
   revision 2026-12-25 {
     description
@@ -603,6 +605,143 @@ module frr-services {
     }
     description
       "How a bridge domain is bound to its SVI.";
+  }
+
+  typedef evpn-domain-state {
+    type enumeration {
+      enum up {
+        description
+          "EVPN runs over the underlay of the domain.";
+      }
+      enum underlay-vrf-not-listed {
+        description
+          "The VRF that EVPN is in is no longer in zebra's list of VRFs,
+           it is being deleted. Whether EVPN runs is not known.";
+      }
+      enum starting {
+        description
+          "zebra has not applied the configuration yet: it reads the
+           interfaces and the VRFs of the kernel first.";
+      }
+      enum underlay-vrf-not-active {
+        description
+          "The Linux VRF of underlay-vrf is not there or not up.";
+      }
+      enum underlay-vrf-not-found {
+        description
+          "The Linux VRF of underlay-vrf has no number of its own.";
+      }
+      enum underlay-vrf-not-taken-up {
+        description
+          "The Linux VRF of underlay-vrf is there, EVPN has not moved to
+           it yet.";
+      }
+    }
+    description
+      "Whether EVPN runs in a domain. A disabled transport is not told
+       here, see transport/vxlan/admin-state.";
+  }
+
+  typedef evpn-instance-state {
+    type enumeration {
+      enum up {
+        description
+          "The instance serves: frames of its VNI pass, and bgpd has it.";
+      }
+      enum evpn-disabled {
+        description
+          "EVPN does not run in the domain, see its evpn-state.";
+      }
+      enum transport-disabled {
+        description
+          "The transport of the domain has admin-state disable.";
+      }
+      enum no-vrf {
+        description
+          "The Linux VRF of the tenant is not there or not usable.";
+      }
+      enum ambiguous {
+        description
+          "Several VXLAN devices carry the VNI. For a tenant without an
+           l3vni: several single VXLAN devices can be the one it sends
+           from.";
+      }
+      enum no-vxlan-device {
+        description
+          "No VXLAN device carries the VNI, or none is the one that a
+           tenant without an l3vni sends from.";
+      }
+      enum link-other-namespace {
+        description
+          "The link of the VXLAN device is in another network namespace.";
+      }
+      enum endpoint-address {
+        description
+          "The VXLAN device does not have the address of the endpoint.";
+      }
+      enum endpoint-port {
+        description
+          "The VXLAN device does not have the UDP port of the endpoint.";
+      }
+      enum endpoint-unread {
+        description
+          "The address or the UDP port of the VXLAN device is not known.";
+      }
+      enum vxlan-device-down {
+        description
+          "The VXLAN device is down.";
+      }
+      enum no-bridge {
+        description
+          "The VXLAN device is no port of a bridge.";
+      }
+      enum vlan-blocked {
+        description
+          "The bridge port of the VXLAN device does not forward in the
+           VLAN of the VNI.";
+      }
+      enum no-vlan {
+        description
+          "The VNI has no VLAN on the bridge, or the bridge of a single
+           VXLAN device does not filter VLANs.";
+      }
+      enum vlan-claimed-twice {
+        description
+          "Several VNIs of its kind are on the VLAN, and another one has
+           it.";
+      }
+      enum no-svi {
+        description
+          "The bridge has no SVI for the l3vni.";
+      }
+      enum svi-down {
+        description
+          "The SVI of the l3vni is down.";
+      }
+      enum vrf-mismatch {
+        description
+          "The SVI is in another VRF than the tenant's.";
+      }
+      enum bridge-unsettled {
+        description
+          "zebra waits for the bridge of the VXLAN device.";
+      }
+      enum starting {
+        description
+          "zebra has not made the instance yet: it starts, or the first
+           read of the kernel's tables over this underlay is still to
+           come.";
+      }
+      enum no-instance {
+        description
+          "zebra has no instance and knows no reason for it. This is a
+           defect of zebra.";
+      }
+    }
+    description
+      "How an EVPN instance of this node stands: up, or the first reason
+       why not. 'show evpn vni' and 'show evpn domain' have the same
+       words.";
   }
 
   typedef irb-advertise-state {
@@ -1223,6 +1362,13 @@ module frr-services {
            that ends takes EVPN with it until it comes back.";
       }
 
+      leaf evpn-state {
+        type evpn-domain-state;
+        config false;
+        description
+          "Whether EVPN runs in the domain, and why not.";
+      }
+
       container evpn {
         description
           "EVPN defaults of the bridge domains in this domain. How routes
@@ -1736,6 +1882,12 @@ module frr-services {
                IP prefix routes of the tenant, for peers without an
                IRB in this bridge domain. Unset: disable. enable needs
                the bridge domain's vrf, 'default' for the default VRF.";
+          }
+          leaf instance-state {
+            type evpn-instance-state;
+            config false;
+            description
+              "Whether the bridge domain's VNI serves, and why not.";
           }
           container receive-state {
             config false;
@@ -3267,6 +3419,13 @@ module frr-services {
                originates none, and what is written beside this leaf
                for that (rd, export route targets, ip-prefix-routes,
                advertise-primary-ip) is kept and waits for an l3vni.";
+          }
+          leaf instance-state {
+            type evpn-instance-state;
+            config false;
+            description
+              "Whether the tenant's l3vni serves, or without one whether
+               the tenant has a VXLAN device to send from, and why not.";
           }
           uses evpn-route-distinguisher;
           uses evpn-route-targets;

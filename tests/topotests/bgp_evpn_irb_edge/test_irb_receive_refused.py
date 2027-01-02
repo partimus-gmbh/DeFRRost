@@ -111,7 +111,7 @@ def test_remote_mac_told_with_its_vlan():
 
     def vni_up(leaf):
         out = json.loads(leaf.vtysh_cmd("show evpn vni %d json" % vni) or "{}")
-        if out.get("vni") == vni:
+        if out.get("instance"):
             return None
         return "%s: no VNI %d yet: %s" % (leaf.name, vni, out)
 
