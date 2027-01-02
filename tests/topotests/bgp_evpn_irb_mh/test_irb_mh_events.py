@@ -15,6 +15,7 @@ holds exactly the IRB entries of mode 1, hm is advertised with the ESI,
 and the single-homed hosts reach hm.
 """
 
+import functools
 import os
 import sys
 
@@ -47,21 +48,25 @@ from irb_mh_common import (
     diag,
     es_config,
     check_bgp_up,
+    check_claimed,
     check_es,
     check_es_both,
     check_host_route,
     check_irb,
     check_learning,
     check_mem,
+    check_no_peer,
     check_sets,
     check_zebra_host,
     expect,
+    expect_answer,
     hm_announce,
     irb_entries,
     mobility_seq,
     mode1_dataplane,
     ping,
     report_dups,
+    segment_mode,
     set_active,
     start,
     stop,
@@ -232,8 +237,10 @@ def _hm_comes_back(tgen):
 def test_host_move_to_single_homed_port():
     """hm's MAC and address move from the ES to the single-homed port
     leaf2-eth3 and back. leaf2 advertises the host without the ESI and
-    with a higher MAC mobility sequence, then with the ESI again and a
-    still higher one. The IRB routes stay static all along."""
+    with a higher MAC mobility sequence. No word of leaf1 stays with the host
+    at that port, so its routes go with the port. Then leaf2 advertises it
+    with the ESI again, with no lower sequence. The IRB routes stay static
+    all along."""
     tgen = _tgen()
     set_active(tgen, "leaf2")
     hm_announce(tgen)
@@ -250,6 +257,9 @@ def test_host_move_to_single_homed_port():
     expect(moved)
     seq1 = mobility_seq(tgen, "leaf2", 100, HM_IP)
     expect(check_zebra_host, tgen.gears["leaf1"], 100, HM_IP, kind="remote")
+    # what leaf1 said of the host on the ES says nothing of it at this port
+    for ip in (HM_IP, HM_IP6):
+        expect(check_no_peer, tgen.gears["leaf2"], 100, ip)
     expect(check_irb, tgen, MODE)
     for host in ("h1", "h3"):
         for dst in (HM_IP, HM_IP6):
@@ -260,7 +270,7 @@ def test_host_move_to_single_homed_port():
 
     def back():
         s = mobility_seq(tgen, "leaf2", 100, HM_IP)
-        return None if s > seq1 else "sequence %d, was %d" % (s, seq1)
+        return None if s >= seq1 else "sequence %d, was %d" % (s, seq1)
 
     expect(back)
     expect(check_zebra_host, tgen.gears["leaf1"], 100, HM_IP)
@@ -273,6 +283,46 @@ def test_host_move_to_single_homed_port():
         diag(tgen, "hm back on the ES")
         raise
     case_reply_on_peer(tgen, MODE, "leaf1", "ipv4")
+
+
+def test_single_active_and_back():
+    """The segment becomes single-active under a host that both leaves
+    advertise, leaf2 by the word of leaf1. A port that is closed shares no
+    hosts, so leaf2 loses the addresses at once and not when the time for that
+    word is over, which is minutes. They stay leaf1's own. Then both have them
+    again."""
+    tgen = _tgen()
+    leaf1, leaf2 = (tgen.gears[leaf] for leaf in LEAVES)
+    _settled(tgen)
+    set_active(tgen, "leaf1")
+    hm_announce(tgen)
+    for ip in (HM_IP, HM_IP6):
+        expect_answer(leaf1, 100, ip)
+        for leaf in LEAVES:
+            expect(check_host_route, tgen, leaf, 100, ip)
+    segment_mode(tgen, "single-active")
+    try:
+        for ip in (HM_IP, HM_IP6):
+            topotest.expect_within(
+                functools.partial(
+                    check_host_route, tgen, "leaf2", 100, ip, present=False
+                ),
+                None,
+                15,
+                "leaf2 is closed, the route of %s" % ip,
+            )
+        hm_announce(tgen)
+        for ip in (HM_IP, HM_IP6):
+            expect(ping, tgen.gears["h1"], ip)
+            expect_answer(leaf1, 100, ip)
+            expect(check_claimed, tgen, "leaf1", ip, True)
+            expect(check_zebra_host, leaf2, 100, ip, kind="remote")
+            assert (
+                check_host_route(tgen, "leaf2", 100, ip, present=False) is None
+            ), "leaf2 has said a host of a closed port"
+    finally:
+        segment_mode(tgen, "all-active")
+    _settled(tgen)
 
 
 def test_report_duplicates():

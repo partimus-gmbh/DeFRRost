@@ -3765,17 +3765,19 @@ static bool ip_moves_here_twice(bool detect_evpn, bool detect_default, bool evpn
 	if (!evpn)
 		zevpn_domain_select(NULL);
 
-	zebra_evpn_local_neigh_update(zevpn, br, &ip, &mac, false, false);
+	zebra_evpn_local_neigh_update(zevpn, br, &ip, &mac, false, ZADDR_HOST_ANSWERED,
+				      ZADDR_SPOKE);
 	for (int i = 0; i < 2; i++) {
 		n = zebra_evpn_neigh_lookup(zevpn, &ip);
 		UNSET_FLAG(n->flags, ZEBRA_NEIGH_LOCAL);
 		SET_FLAG(n->flags, ZEBRA_NEIGH_REMOTE);
 		mac.octet[5]++;
-		zebra_evpn_local_neigh_update(zevpn, br, &ip, &mac, false, false);
+		zebra_evpn_local_neigh_update(zevpn, br, &ip, &mac, false, ZADDR_HOST_ANSWERED,
+					      ZADDR_SPOKE);
 	}
 	found = zebra_evpn_neigh_lookup(zevpn, &ip)->dad_duplicate;
 
-	zebra_evpn_neigh_del_all(zevpn, 0, 0, DEL_ALL_NEIGH, NULL);
+	zebra_evpn_neigh_del_all(zevpn, 0, DEL_ALL_NEIGH, NULL);
 	zebra_evpn_mac_del_all(zevpn, 0, 0, DEL_ALL_MAC, NULL);
 	l2_freed(zevpn);
 	zvrf_default.dup_addr_detect = of_default;
@@ -3818,7 +3820,8 @@ static void neighbor_without_the_devices_vrf(void)
 	vx->vrf = vrf_get(7642, "ep-unknown");
 	assert(!vx->vrf->info);
 
-	zebra_evpn_local_neigh_update(zevpn, br, &ip, &mac, false, false);
+	zebra_evpn_local_neigh_update(zevpn, br, &ip, &mac, false, ZADDR_HOST_ANSWERED,
+				      ZADDR_SPOKE);
 	check("neighbor: it comes, zebra has nothing of its device's VRF",
 	      zebra_evpn_neigh_lookup(zevpn, &ip));
 	zebra_evpn_neigh_del_ip(zevpn, &ip);
@@ -3826,7 +3829,7 @@ static void neighbor_without_the_devices_vrf(void)
 	      !zebra_evpn_neigh_lookup(zevpn, &ip) && !hashcount(zevpn->mac_table));
 
 	vx->vrf = of_device;
-	zebra_evpn_neigh_del_all(zevpn, 0, 0, DEL_ALL_NEIGH, NULL);
+	zebra_evpn_neigh_del_all(zevpn, 0, DEL_ALL_NEIGH, NULL);
 	zebra_evpn_mac_del_all(zevpn, 0, 0, DEL_ALL_MAC, NULL);
 	l2_freed(zevpn);
 	evpn_goes(false);

@@ -336,6 +336,7 @@ frr_northbound*
 /zebra/test_evpn_fdb_heard
 /zebra/test_evpn_fdb_look
 /zebra/test_evpn_fdb_turns
+/zebra/test_evpn_addr_owner
 /zebra/test_evpn_mac_owner
 /zebra/test_evpn_neigh_claim
 /zebra/test_evpn_neigh_here

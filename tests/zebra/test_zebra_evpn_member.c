@@ -4684,7 +4684,7 @@ static void order_begin(void)
 	if (walked.prefix)
 		withdraw_prefix();
 	zl3vni_remote_flush(zl3vni_lookup(RED_L3VNI));
-	zebra_evpn_neigh_del_all(zevpn, 0, 0, DEL_ALL_NEIGH, NULL);
+	zebra_evpn_neigh_del_all(zevpn, 0, DEL_ALL_NEIGH, NULL);
 	zebra_evpn_mac_del_all(zevpn, 0, 0, DEL_ALL_MAC, NULL);
 	zebra_evpn_vtep_del_all(zevpn, NULL);
 	zebra_evpn_rcv_flush(zevpn);

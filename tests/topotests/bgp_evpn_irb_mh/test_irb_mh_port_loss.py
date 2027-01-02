@@ -19,7 +19,8 @@ which takes hm's carrier with it, and the bond itself goes down.
 A leaf without the port sees no frame of the segment's hosts. It claims
 none of them as active there, so a host that goes silent leaves EVPN while
 the port is down, and one that lives on behind the other leaf stays. These
-tests use hosts of a MAC address alone, whose frames hm sends.
+tests use hosts of a MAC address alone, whose frames hm sends. The same goes
+for the addresses of a host that the leaf has as active neighbors.
 
 The VXLAN device has a row of its own for a MAC on the network, beside the
 bridge's. It goes with the bridge's, when the port returns and when the
@@ -53,16 +54,22 @@ from irb_mh_common import (
     case_config,
     case_config_loads,
     case_convergence,
+    check_claimed,
     check_es,
     check_es_both,
+    check_host_route,
+    check_zebra_host,
     config,
     es_config,
     expect,
+    expect_answer,
     hm_announce,
     host_paths,
+    leaf_ping,
     mode1_dataplane,
     peer_of,
     ping,
+    segment_mode,
     set_active,
     start,
     stop,
@@ -222,6 +229,44 @@ def test_port_out_of_the_bridge(leaf):
     hosts_reach_hm(tgen, leaf)
 
 
+def test_addresses_are_not_claimed():
+    """hm goes silent as leaf1 loses its port, with its addresses as active
+    neighbors in leaf1's kernel: leaf1 no longer advertises them as active,
+    and does again when hm answers on the port that is back."""
+    tgen = _tgen()
+    leaf1 = tgen.gears["leaf1"]
+    ips = (HM_IP, HM_IP6)
+
+    def seen(ip):
+        "Traffic has leaf1's kernel ask hm, whose answer makes the neighbor active."
+        return ping(tgen.gears["h1"], ip) or check_zebra_host(
+            leaf1, 100, ip, active=True
+        )
+
+    # longer than the test: the neighbors do not turn stale by themselves
+    topotest.neigh_reachable_time(leaf1, ms=600000, devs=["vlan100"])
+    set_active(tgen, "leaf1")
+    hm_announce(tgen)
+    for ip in ips:
+        expect(seen, ip)
+        expect(check_claimed, tgen, "leaf1", ip, True)
+
+    leaf1.cmd_raises("ip link set %s down" % ES_IF)
+    try:
+        expect(check_es, leaf1, up=False)
+        for ip in ips:
+            expect(check_claimed, tgen, "leaf1", ip, False)
+    finally:
+        topotest.neigh_reachable_time(leaf1, devs=["vlan100"])
+        leaf1.cmd_raises("ip link set %s up" % ES_IF)
+
+    expect(check_es_both, tgen, count=60)
+    hm_announce(tgen)
+    for ip in ips:
+        expect(seen, ip)
+        expect(check_claimed, tgen, "leaf1", ip, True)
+
+
 @pytest.fixture(name="ageing", scope="module")
 def fixture_ageing():
     "Silent hosts age within seconds on both leaves."
@@ -351,6 +396,81 @@ def test_live_host_stays(ageing):
         holds(alive, seconds=2 * AGEING + 2 * HOLD)
     finally:
         ports(tgen, ["leaf1"], "up")
+    expect(check_es_both, tgen, count=60)
+
+
+def test_quiet_host_at_single_active():
+    """At a single-active segment leaf1 serves the VLAN, and no other leaf can
+    speak for hm. It keeps hm's addresses while hm sends frames without any ARP
+    or ND, for longer than its neighbor entries stay fresh, and leaf2 says none
+    of them."""
+    tgen = _tgen()
+    leaf1 = tgen.gears["leaf1"]
+
+    def kept():
+        speak(tgen, "leaf1", HM_MAC)
+        for ip in (HM_IP, HM_IP6):
+            wrong = (
+                check_host_route(tgen, "leaf1", 100, ip)
+                or check_host_route(tgen, "leaf2", 100, ip, present=False)
+                or check_zebra_host(leaf1, 100, ip, active=True)
+            )
+            if wrong:
+                return wrong
+        return None
+
+    set_active(tgen, "leaf1")
+    segment_mode(tgen, "single-active")
+    try:
+        hm_announce(tgen)
+        for ip in (HM_IP, HM_IP6):
+            expect_answer(leaf1, 100, ip)
+        expect(kept)
+        holds(kept, seconds=75)
+    finally:
+        segment_mode(tgen, "all-active")
+    expect(check_es_both, tgen, count=60)
+
+
+def test_host_that_answers_nobody():
+    """leaf2 has hm by the word of leaf1 alone, as a remote host while the
+    segment is single-active and leaf2 is closed, and as a peer's host once it
+    is all-active again. It is asked by leaf2 and no answer comes there: hm
+    answers no ARP first, and all it says goes to leaf1 later. leaf2 keeps its
+    row, and nobody withdraws anything."""
+    tgen = _tgen()
+    leaf1, leaf2, hm = (tgen.gears[name] for name in ("leaf1", "leaf2", "hm"))
+
+    def stays(kind, said_by):
+        speak(tgen, "leaf1", HM_MAC)
+        leaf_ping(leaf2, HM_IP)
+        rows = json.loads(leaf2.cmd_raises("ip -j neigh show %s dev vlan100" % HM_IP))
+        if [r.get("lladdr") for r in rows] != [HM_MAC]:
+            return "leaf2: the kernel's row of %s is %s" % (HM_IP, rows)
+        for leaf in LEAVES:
+            wrong = check_host_route(tgen, leaf, 100, HM_IP, present=leaf in said_by)
+            if wrong:
+                return wrong
+        return check_zebra_host(leaf2, 100, HM_IP, kind=kind)
+
+    set_active(tgen, "leaf1")
+    hm_announce(tgen)
+    expect_answer(leaf1, 100, HM_IP)
+    segment_mode(tgen, "single-active")
+    try:
+        expect(stays, "remote", ["leaf1"])
+        hm.cmd_raises("sysctl -w net.ipv4.conf.all.arp_ignore=8")
+        holds(stays, "remote", ["leaf1"], seconds=20)
+        # with leaf2 open it is leaf1 that has to hear hm, or both let it go
+        hm.cmd_raises("sysctl -w net.ipv4.conf.all.arp_ignore=0")
+        segment_mode(tgen, "all-active")
+        expect(stays, "local", LEAVES)
+        expect(check_zebra_host, leaf2, 100, HM_IP, active=False)
+        # a question and its end take 8 s
+        holds(stays, "local", LEAVES, seconds=20)
+    finally:
+        hm.cmd_raises("sysctl -w net.ipv4.conf.all.arp_ignore=0")
+        segment_mode(tgen, "all-active")
     expect(check_es_both, tgen, count=60)
 
 

@@ -158,7 +158,10 @@ struct zfdb_br_row {
 	} state;
 	bool sticky;
 	bool extern_learn;
-	/* the kernel tells of its activity. Every put of zebra on an access port asks for it */
+	/*
+	 * The kernel tells of its activity. Every put of zebra on an access port asks for it,
+	 * but for the one that takes "inactive" from a static row: ZFDB_BR_PHASE_PUT_BARE
+	 */
 	bool watched;
 	bool inactive;
 	/* local, and of the bridge itself or of a device above it */
@@ -182,7 +185,7 @@ enum zfdb_br_msg {
 };
 
 /* The most messages one operation sends */
-#define ZFDB_BR_MSG_MAX 11
+#define ZFDB_BR_MSG_MAX 12
 
 struct zfdb_br_answer {
 	/* a device that was asked for is a row here */
@@ -216,7 +219,7 @@ enum zfdb_br_outcome {
 /* Each object has one: the widths are for its size */
 struct zfdb_br_result {
 	enum zfdb_br_outcome outcome;
-	/* stands: nobody has spoken there, also if the wish says otherwise */
+	/* stands: nobody has spoken there, for a host also if the wish says otherwise */
 	bool inactive : 1;
 	/* the row to unlearn may still be there */
 	bool unlearn_again : 1;
@@ -246,6 +249,8 @@ enum zfdb_br_phase {
 	/* the own entry goes: a sticky destination takes its place, else it is deleted */
 	ZFDB_BR_PHASE_PUT_OVER_ENTRY,
 	ZFDB_BR_PHASE_DELETE_ENTRY,
+	/* a static row for a moment without the watch, which takes "inactive" with it */
+	ZFDB_BR_PHASE_PUT_BARE,
 	ZFDB_BR_PHASE_PUT,
 	/* zebra's row that a refused put has left */
 	ZFDB_BR_PHASE_DELETE_REFUSED,

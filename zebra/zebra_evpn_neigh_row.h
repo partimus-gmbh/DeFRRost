@@ -38,6 +38,7 @@
 
 #include "lib/prefix.h"
 
+#include "zebra/zebra_evpn_addr_owner.h"
 #include "zebra/zebra_evpn_fdb.h"
 #include "zebra/zebra_evpn_fdb_obj.h"
 
@@ -135,6 +136,14 @@ struct zneigh_facts {
 	 * in the row, and no answer of it was heard since, here or by a peer
 	 */
 	bool announced;
+	/* local, no peer has it: it has said so at another place, and is asked where it is */
+	bool asks;
+	/* local, a peer has it: it has not answered here, whatever its row says */
+	bool unheard;
+	/* local: its MAC is at a port here that is up, so an answer makes the host active */
+	bool in_reach;
+	/* local: it has answered, and its MAC was at another place then */
+	bool elsewhere;
 	bool router;
 	/*
 	 * the host is at a segment of this node. A peer can hear it instead, so it is
@@ -217,14 +226,20 @@ struct zneigh_wish {
 	 * mark is written in NUD_PROBE: the kernel asks the host, and without an
 	 * answer the row ends. Left as it is it could stay for good. The host that
 	 * gets a remote row is asked in any case: it has only claimed the address.
-	 * With a MAC: so is the host of a row of the kernel's own that is stale
+	 * With a MAC: so is the host of a row of the kernel's own that is stale.
+	 * Sync, with stale: an answer would count here, so the host of a row in NUD_REACHABLE
+	 * is asked. Where none counts each answer would only bring the next question
 	 */
 	bool ask;
+	/* sync: the tables know of no answer here, a row in NUD_REACHABLE does not stay so */
+	bool stale;
 	/*
 	 * with ask: a row of the kernel's own in NUD_REACHABLE is not asked. The host has
 	 * answered the question for its claim, and that is told
 	 */
 	bool ask_once;
+	/* with ask_once: it is asked in any state, what it has answered was at another place */
+	bool moved;
 	/*
 	 * sync: the MAC that the row has as far as the tables know, zero if that is not
 	 * sure. A row with a third one has the word of a host that was not read yet
@@ -430,6 +445,16 @@ extern bool zneigh_is_old(const struct zneigh_facts *facts, const struct zneigh_
 /* zneigh_facts.announced from this message on, for the entry with the MAC of the row */
 extern bool zneigh_announced(const struct zneigh_facts *facts, const struct zneigh_row *row,
 			     const struct zneigh_obj *obj);
+/* The kernel says that the host of the row answers, or is told so by an operator */
+extern bool zneigh_row_answers(const struct zneigh_row *row);
+extern enum zaddr_spoke zneigh_row_spoke(const struct zneigh_row *row);
+/*
+ * What the news of the row say of the host in it, for the entry with that MAC. was: what
+ * the entry had of its host before, of whichever MAC
+ */
+extern enum zaddr_host zneigh_host_word(const struct zneigh_facts *facts,
+					const struct zneigh_row *row, const struct zneigh_obj *obj,
+					enum zneigh_news what, enum zaddr_host was);
 /*
  * Whether a route with this MAC and number takes the address from the entry with the
  * number has. told: BGP has the entry

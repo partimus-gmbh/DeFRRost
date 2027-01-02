@@ -50,7 +50,7 @@ struct zevpn_hosts_now {
 	bool shut_seen;
 	/* the rows of the bridge were read since zebra has the port */
 	bool read;
-	/* no host of the VLAN is at the port */
+	/* no host of the VLAN is at the port, and bgpd has no address of one that was */
 	bool empty;
 	/* a row of the VLAN has still to go from the port */
 	bool rows;

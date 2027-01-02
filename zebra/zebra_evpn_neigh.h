@@ -14,6 +14,7 @@
 
 #include "zebra/debug.h"
 
+#include "zebra/zebra_evpn_addr_look.h"
 #include "zebra/zebra_evpn_base.h"
 #include "zebra/zebra_evpn_mac.h"
 #include "zebra/zebra_evpn_neigh_row.h"
@@ -89,7 +90,10 @@ struct zebra_neigh {
 #define ZEBRA_NEIGH_ROUTER_FLAG 0x10
 /* 0x20 is free: a duplicate is no flag, see dad_duplicate */
 #define ZEBRA_NEIGH_SVI_IP 0x40
-/* rxed from an ES peer */
+/*
+ * What the words on the address of a local neighbor come to, a copy of the verdict that
+ * zebra_evpn_addr_look.c alone writes: a peer of the ES hears the host, or did lately
+ */
 #define ZEBRA_NEIGH_ES_PEER_ACTIVE 0x80
 /* rxed from an ES peer as a proxy advertisement */
 #define ZEBRA_NEIGH_ES_PEER_PROXY 0x100
@@ -156,16 +160,35 @@ struct zebra_neigh {
 	time_t dad_dup_detect_time;
 
 	time_t uptime;
-	/* used for ageing out the PEER_ACTIVE flag */
+
+	/*
+	 * The words on the address of a local neighbor that is no set's, but for the kept
+	 * route, see zebra_evpn_addr_look.h. Who hears one writes it.
+	 *
+	 * host: what the kernel's row says of a host with the MAC of the entry, and its R
+	 */
+	enum zaddr_host host;
+	bool host_router;
+	/* the number of its last word, and of the question to it, see struct zaddr_stay */
+	uint64_t spoken;
+	uint64_t asked;
+	/* the row is an operator's word: it holds at each place, and nobody is asked for it */
+	bool host_permanent;
+	/* an active peer of the segment said this MAC, and is believed until the timer ends */
+	bool held;
+	esi_t held_esi;
 	struct event *hold_timer;
+
+	/* What the last look made of them: it is an address of this node for bgpd */
+	bool said;
+	/* and what bgpd has of it */
+	struct zaddr_told told;
 
 	/*
 	 * the row as the kernel told of it last, all zero if it did not. The kernel says
 	 * nothing of a row when the host's port gets or loses a segment
 	 */
 	struct zneigh_row heard;
-	/* zneigh_facts.announced, for the MAC in heard */
-	bool announced;
 };
 
 static inline bool zebra_neigh_cmp(const struct zebra_neigh *n1, const struct zebra_neigh *n2)
@@ -216,57 +239,8 @@ static inline bool zebra_evpn_neigh_is_static(struct zebra_neigh *neigh)
 	return !!(neigh->flags & ZEBRA_NEIGH_ALL_PEER_FLAGS);
 }
 
-static inline bool zebra_evpn_neigh_is_ready_for_bgp(struct zebra_neigh *n)
-{
-	bool mac_ready;
-	bool neigh_ready;
-
-	/* A neighbor that is not linked to a MAC (transiently, while
-	 * being re-linked) is not advertisable.
-	 */
-	mac_ready = n->mac && zevpn_mac_at_node(&n->mac->own);
-	neigh_ready =
-		((n->flags & ZEBRA_NEIGH_LOCAL) && IS_ZEBRA_NEIGH_ACTIVE(n)
-		 && (!(n->flags & ZEBRA_NEIGH_LOCAL_INACTIVE)
-		     || (n->flags & ZEBRA_NEIGH_ES_PEER_ACTIVE)))
-			? true
-			: false;
-
-	return mac_ready && neigh_ready;
-}
-
-static inline void zebra_evpn_neigh_stop_hold_timer(struct zebra_neigh *n)
-{
-	if (!event_is_scheduled(n->hold_timer))
-		return;
-
-	if (IS_ZEBRA_DEBUG_EVPN_MH_NEIGH)
-		zlog_debug("sync-neigh vni %u ip %pIA mac %pEA 0x%x hold stop",
-			   n->zevpn->vni, &n->ip, &n->emac, n->flags);
-	event_cancel(&n->hold_timer);
-}
-
 void zebra_evpn_sync_neigh_static_chg(struct zebra_neigh *n, bool old_n_static, bool new_n_static,
 				      const char *caller);
-
-static inline void zebra_evpn_neigh_clear_sync_info(struct zebra_neigh *n)
-{
-	bool old_n_static = false;
-	bool new_n_static = false;
-
-	if (n->flags & ZEBRA_NEIGH_ALL_PEER_FLAGS) {
-		if (IS_ZEBRA_DEBUG_EVPN_MH_NEIGH)
-			zlog_debug("sync-neigh vni %u ip %pIA mac %pEA 0x%x clear",
-				   n->zevpn->vni, &n->ip, &n->emac, n->flags);
-
-		old_n_static = zebra_evpn_neigh_is_static(n);
-		UNSET_FLAG(n->flags, ZEBRA_NEIGH_ALL_PEER_FLAGS | ZEBRA_NEIGH_ES_PEER_ROUTER);
-		new_n_static = zebra_evpn_neigh_is_static(n);
-		if (old_n_static != new_n_static)
-			zebra_evpn_sync_neigh_static_chg(n, old_n_static, new_n_static, __func__);
-	}
-	zebra_evpn_neigh_stop_hold_timer(n);
-}
 
 int remote_neigh_count(struct zebra_mac *zmac);
 
@@ -295,12 +269,6 @@ void zebra_evpn_neigh_of_mac_changed(const struct zebra_mac *mac);
  */
 void zebra_evpn_neigh_remote_settle(struct zebra_neigh *n, bool has_svi);
 /*
- * BGP has n: a local neighbor that is ready for it
- * (zebra_evpn_neigh_is_ready_for_bgp()) and that the freeze does not
- * hold. Every update keeps BGP at that, and the replay to BGP sends by it.
- */
-bool zebra_evpn_neigh_for_bgp(struct zebra_neigh *n);
-/*
  * Forget n's duplicate address detection: the duplicate flag, its moves
  * and its recovery timer. The kernel and BGP keep what they have of n
  * (zebra_evpn_neigh_dad_release() for an entry that stays).
@@ -324,30 +292,25 @@ void zebra_evpn_neigh_dad_release(struct zebra_evpn *zevpn, struct zebra_neigh *
 void zebra_evpn_neigh_dad_policy(struct zebra_evpn *zevpn, struct zebra_neigh *n, bool old_freeze);
 void zebra_evpn_neigh_release_mac(struct zebra_evpn *zevpn, struct zebra_mac *mac);
 /*
- * Tell BGP the local neighbor n, with its sequence number and its MAC's
- * ES. Nothing is sent for a neighbor the freeze holds
- * (zebra_evpn_neigh_frozen()): no caller can advertise a frozen duplicate.
- */
-int zebra_evpn_neigh_send_add_to_client(const struct zebra_neigh *n);
-/* Take the local neighbor n from BGP. */
-int zebra_evpn_neigh_send_del_to_client(struct zebra_neigh *n, int state, bool force);
-/*
  * Whether a peer's route with macaddr, seq and arp_nd takes n: a local neighbor
  * with a higher number keeps the address, unless the route binds it immutably
  * to another MAC.
  */
-bool zebra_evpn_neigh_is_bgp_seq_ok(struct zebra_evpn *zevpn, struct zebra_neigh *n,
-				    const struct ethaddr *macaddr, uint32_t seq, uint8_t arp_nd,
-				    bool sync);
 int zebra_evpn_neigh_del(struct zebra_evpn *zevpn, struct zebra_neigh *n);
-void zebra_evpn_sync_neigh_del(struct zebra_neigh *n);
-struct zebra_neigh *zebra_evpn_proc_sync_neigh_update(struct zebra_evpn *zevpn,
-						      struct zebra_neigh *n, uint16_t ipa_len,
-						      const struct ipaddr *ipaddr, uint8_t flags,
-						      uint8_t arp_nd, uint32_t seq,
-						      const esi_t *esi, struct zebra_mac *mac);
-void zebra_evpn_neigh_del_all(struct zebra_evpn *zevpn, int uninstall, int upd_client,
-			      uint32_t flags, struct l2vni_walk_ctx *l2_wctx);
+/*
+ * The local neighbor of the peer's route r that has the address: n is made anew for its MAC
+ * if it has another one, or NULL
+ */
+/* The number of a host behind the one that had seq. The last one that there is does not wrap */
+static inline uint32_t zebra_evpn_neigh_seq_above(uint32_t seq)
+{
+	return seq == UINT32_MAX ? seq : seq + 1;
+}
+
+struct zebra_neigh *zebra_evpn_neigh_of_peer(struct zebra_evpn *zevpn, struct zebra_neigh *n,
+					     const struct zebra_evpn_rcv_route *r);
+void zebra_evpn_neigh_del_all(struct zebra_evpn *zevpn, int uninstall, uint32_t flags,
+			      struct l2vni_walk_ctx *l2_wctx);
 struct zebra_neigh *zebra_evpn_neigh_lookup(struct zebra_evpn *zevpn,
 					    const struct ipaddr *ip);
 
@@ -363,8 +326,7 @@ void zebra_evpn_process_neigh_on_remote_mac_del(struct zebra_evpn *zevpn,
 						struct zebra_mac *zmac);
 void zebra_evpn_local_neigh_update(struct zebra_evpn *zevpn, struct interface *ifp,
 				   const struct ipaddr *ip, const struct ethaddr *macaddr,
-				   bool is_router, bool local_inactive);
-void zebra_evpn_send_neigh_to_client(struct zebra_evpn *zevpn);
+				   bool is_router, enum zaddr_host host, enum zaddr_spoke spoke);
 void zebra_evpn_clear_dup_neigh_hash(struct zebra_evpn *zevpn, struct zebra_neigh *n);
 void zebra_evpn_print_neigh(const struct zebra_neigh *n, void *ctxt, json_object *json);
 void zebra_evpn_print_neigh_hash(struct neigh_walk_ctx *ctx, const struct zebra_neigh *n,
@@ -384,7 +346,10 @@ struct zebra_neigh *zebra_evpn_neigh_irb_set(struct zebra_evpn *zevpn, const str
 extern void zebra_evpn_neigh_arp_nd_reconcile(void);
 void zebra_evpn_neigh_remote_uninstall(struct zebra_evpn *zevpn, struct zebra_neigh *n,
 				       struct zebra_mac *mac, const struct ipaddr *ipaddr);
-int zebra_evpn_neigh_del_ip(struct zebra_evpn *zevpn, const struct ipaddr *ip);
+/* The kernel has no row of the address any more: no host here has it */
+void zebra_evpn_neigh_del_ip(struct zebra_evpn *zevpn, const struct ipaddr *ip);
+/* The same for each address that a host had on the device ifindex, 0 for any */
+void zebra_evpn_neigh_hosts_end(struct zebra_evpn *zevpn, ifindex_t ifindex);
 
 
 #ifdef __cplusplus

@@ -2976,7 +2976,9 @@ IRB device, the kernel's neighbors with it are not learned.
    MAC local on the node. Recovering or clearing a MAC recovers the
    addresses on it. A change of the freeze, on, off or its time, applies
    to the duplicates there are. Without the freeze a duplicate is reported
-   and nothing is held.
+   and nothing is held. A peer's route with the same sequence number as a
+   host here whose MAC the bridge does not know waits about three seconds
+   for the host's answer, and counts as no move when none comes.
 
 ``evpn default-gateway-community receive`` of the node, a domain or a bridge domain
    ``ignore`` (unset) gives the Default Gateway community no meaning on

@@ -2678,7 +2678,6 @@ static void early_rows(void)
 {
 	struct interface *vx, *svi;
 	unsigned int first;
-	const char *want;
 	char name[160];
 
 	host_port = port_new();
@@ -2695,13 +2694,12 @@ static void early_rows(void)
 	neigh_told(svi, 1);
 	zebra_settle();
 	early_event(vx, svi);
-	/* nor of the end of one that this zebra never told it of. A host that goes is withdrawn, told or not */
-	want = early == EARLY_SVI_DOWN ? "-1 10.1.0.1" : "";
+	/* nor of the end of one that this zebra never told it of, or of a host there */
 	snprintfrr(name, sizeof(name), "early, %s: bgpd is not told of it", early_names[early]);
-	check_hosts(name, first, 102, want);
+	check_hosts(name, first, 102, "");
 	mac_told(12, 2);
 	snprintfrr(name, sizeof(name), "early, %s: nor of a host behind it", early_names[early]);
-	check_hosts(name, first, 102, want);
+	check_hosts(name, first, 102, "");
 	first = sent_count();
 	configuration_read();
 	kernel_reads_end();

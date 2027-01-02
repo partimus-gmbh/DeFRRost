@@ -67,7 +67,13 @@ sys.path.append(os.path.join(CWD, "../bgp_evpn_irb_edge"))
 # pylint: disable=C0413,W0611
 from lib import topotest
 from lib.evpn import evpn_zebra_es
-from lib.evpn_segment import beside_segments, no_segment_ok, segment_ok, type3
+from lib.evpn_segment import (
+    beside_segments,
+    no_segment_ok,
+    segment_ok,
+    segment_path,
+    type3,
+)
 from lib.mgmt_edit import config_loads_ok
 from lib.topogen import Topogen
 from lib.topolog import logger
@@ -588,6 +594,14 @@ def mobility_seq(tgen, origin, vni, ip, mac=HM_MAC):
     return 0
 
 
+def check_claimed(tgen, leaf, ip, claimed):
+    "leaf's route of hm's address says that hm is active there, or it does not."
+    got = [ecomm(p) for p in host_paths(tgen, leaf, 100, HM_MAC, ip) or []]
+    if any("Proxy" not in e for e in got) != claimed:
+        return "%s: route of %s is %s, expected claimed %s" % (leaf, ip, got, claimed)
+    return None
+
+
 def check_zebra_host(leaf, vni, ip, mac=HM_MAC, kind="local", active=None):
     """zebra's neighbor entry of a host on leaf: of type kind with mac.
     active True: not local-inactive, i.e. learned on this leaf. active
@@ -599,6 +613,15 @@ def check_zebra_host(leaf, vni, ip, mac=HM_MAC, kind="local", active=None):
         return "%s vni %d %s: local-inactive: %s" % (leaf.name, vni, ip, n)
     if active is False and not n.get("localInactive"):
         return "%s vni %d %s: not local-inactive: %s" % (leaf.name, vni, ip, n)
+    return None
+
+
+def check_no_peer(leaf, vni, ip):
+    "zebra's neighbor entry of a host on leaf is local, and no peer has it or had it."
+    n = zebra_neigh(leaf, vni, ip)
+    peer = ("peerActive", "peerProxy", "peerActiveHold")
+    if not n or n.get("type") != "local" or any(k in n for k in peer):
+        return "%s vni %d %s: %s, expected no word of a peer" % (leaf.name, vni, ip, n)
     return None
 
 
@@ -637,6 +660,18 @@ def ping(node, target, vrf=None):
 
 def leaf_ping(leaf, target):
     return ping(leaf, target, vrf="t10")
+
+
+def expect_answer(leaf, vni, ip):
+    """leaf asks the host itself, so what it has is not only its peer's word.
+    zebra writes the row of a peer's host as stale, and the kernel asks 5 s
+    behind the first packet."""
+
+    def answers():
+        leaf_ping(leaf, ip)
+        return check_zebra_host(leaf, vni, ip, active=True)
+
+    expect(answers)
 
 
 def report_dups(what):
@@ -858,8 +893,8 @@ def segment_down_checks(tgen, mode, down, leaf_pings):
     """down has lost the segment: the other leaf has it with no ES peer and
     is DF, the IRB routes of both leaves are unchanged, hm is advertised
     by the other leaf with the ESI, every path to hm works, and down
-    still resolves hm over the peer. leaf_pings: down's own pings to hm
-    must get through."""
+    still resolves hm over the peer, without a claim that hm is there.
+    leaf_pings: down's own pings to hm must get through."""
     up = peer_of(down)
     expect(check_es, tgen.gears[down], up=False)
     expect(check_es, tgen.gears[up], peer=False, df=True, count=60)
@@ -877,8 +912,12 @@ def segment_down_checks(tgen, mode, down, leaf_pings):
             expect(ping, tgen.gears[host], dst)
     for family in ("ipv4", "ipv6"):
         target = resolve(tgen, down, up, family)
-        expect(check_host_route, tgen, up, 100, target)
+        if mode != 2:
+            expect(check_host_route, tgen, up, 100, target)
         expect(ping, tgen.gears[ROUTED[down]], target)
+        # in mode 2 the reply goes to down's own MAC. What it hears by the
+        # network says of no host that it is active at down's segment port
+        expect(check_claimed, tgen, down, target, False)
         if leaf_pings:
             expect(leaf_ping, tgen.gears[down], target)
 
@@ -939,6 +978,18 @@ def es_config(leaf, add):
         return
     preference = 50000 if leaf.name == "leaf1" else None
     segment_ok(leaf, ES_IF, type3("44:38:39:ff:ff:01", 1), preference=preference)
+
+
+def segment_mode(tgen, mode):
+    "The mode of the ES on both leaves."
+    entry = {"name": ES_IF, "mode": mode}
+    for leaf in LEAVES:
+        edit_ok(
+            tgen.gears[leaf],
+            "merge",
+            segment_path(ES_IF),
+            {"frr-services:ethernet-segment": [entry]},
+        )
 
 
 def diag(tgen, what):
