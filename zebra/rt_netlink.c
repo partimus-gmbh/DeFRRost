@@ -3976,9 +3976,13 @@ static int netlink_macfdb_change(struct nlmsghdr *h, int len)
 	if (tb[NDA_NH_ID])
 		nhg_id = *(uint32_t *)RTA_DATA(tb[NDA_NH_ID]);
 
-	if (ndm->ndm_state & NUD_STALE)
-		local_inactive = true;
-
+	/*
+	 * A local entry is inactive only while the kernel tracks its activity
+	 * (NFEA_ACTIVITY_NOTIFY): then the kernel tells when traffic makes it
+	 * active again. An expired dynamic entry (NUD_STALE) is not: a frame
+	 * refreshes it without a notification. A static entry zebra wrote for
+	 * an ES peer has the notify bit and NUD_NOARP.
+	 */
 	if (tb[NDA_FDB_EXT_ATTRS]) {
 		struct rtattr *attr = tb[NDA_FDB_EXT_ATTRS];
 		struct rtattr *nfea_tb[NFEA_MAX + 1] = {0};
@@ -3989,7 +3993,7 @@ static int netlink_macfdb_change(struct nlmsghdr *h, int len)
 
 			nfy_flags = *(uint8_t *)RTA_DATA(
 				nfea_tb[NFEA_ACTIVITY_NOTIFY]);
-			if (nfy_flags & FDB_NOTIFY_BIT)
+			if ((nfy_flags & FDB_NOTIFY_BIT) && (ndm->ndm_state & NUD_NOARP))
 				dp_static = true;
 			if (nfy_flags & FDB_NOTIFY_INACTIVE_BIT)
 				local_inactive = true;
@@ -4293,14 +4297,18 @@ ssize_t netlink_macfdb_update_ctx(struct zebra_dplane_ctx *ctx, void *data,
 		if (update_flags & DPLANE_MAC_SELF_ONLY)
 			flags &= ~NTF_MASTER;
 	} else {
-		/* local mac */
+		/*
+		 * local mac: static with activity tracking, and inactive only
+		 * tracked, static or not, so that the kernel tells zebra when
+		 * traffic makes it active (the kernel refuses inactive alone).
+		 */
 		if (update_flags & DPLANE_MAC_SET_STATIC) {
 			nfy_flags |= FDB_NOTIFY_BIT;
 			state |= NUD_NOARP;
 		}
 
 		if (update_flags & DPLANE_MAC_SET_INACTIVE)
-			nfy_flags |= FDB_NOTIFY_INACTIVE_BIT;
+			nfy_flags |= FDB_NOTIFY_BIT | FDB_NOTIFY_INACTIVE_BIT;
 
 		nfy = true;
 	}
