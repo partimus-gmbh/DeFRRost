@@ -3105,24 +3105,6 @@ void bgp_model_evpn_vrf_back(struct bgp *bgp_vrf)
 		mevpn_ipvrf_request(ip);
 }
 
-void bgp_model_evpn_vrf_changed(const struct vrf *vrf)
-{
-	struct mevpn_bd *bd;
-	struct mevpn_at at;
-	struct bgp *base;
-
-	if (!mevpn.inited || !mevpn.on)
-		return;
-	base = mevpn_base();
-	frr_each (mevpn_bds, &mevpn.bds, bd) {
-		/* the reason names the tenant's VRF */
-		if (strcmp(bd->vrf, vrf->name))
-			continue;
-		at = mevpn_at_of(base, bd);
-		mevpn_evaluate(bd, &at);
-	}
-}
-
 const char *bgp_model_evpn_vni_vrf(vni_t vni)
 {
 	const struct mevpn_bd *bd = mevpn_find(vni);

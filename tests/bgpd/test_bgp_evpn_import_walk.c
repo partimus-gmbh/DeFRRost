@@ -1416,7 +1416,7 @@ void __wrap_bgp_zebra_evpn_remote_end(const struct zapi_evpn_name *name)
 		printfrr("  zebra: the hosts of the bridge domain end\n");
 }
 
-/* The VRF RED goes from the kernel or is there again, as bgpd's bridge domains see it. */
+/* The VRF RED goes from the kernel or is there again. */
 static void red_there(bool there)
 {
 	struct vrf *vrf = vrf_lookup_by_name("RED");
@@ -1425,7 +1425,6 @@ static void red_there(bool there)
 		SET_FLAG(vrf->status, VRF_ACTIVE);
 	else
 		UNSET_FLAG(vrf->status, VRF_ACTIVE);
-	bgp_model_evpn_vrf_changed(vrf);
 }
 
 /*
