@@ -21,6 +21,9 @@ CASES = [
     "bgpd: match script is refused in VALIDATE exactly where scripting is not built",
     "bgpd: two clauses that install one rule are refused in one entry, each alone is taken",
     "bgpd: a required boolean operand is refused at false and taken at true",
+    "bgpd: set evpn gateway-ip allocates nothing for a route it skips",
+    "bgpd: set evpn gateway-ip frees the overlay index of the attribute's own it replaces",
+    "bgpd: set evpn gateway-ip leaves an interned overlay index to its holders",
 ]
 
 for case in CASES:

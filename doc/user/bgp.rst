@@ -1682,6 +1682,13 @@ BGP Extended Communities in Route Map
    - ``10`` Can match on a specific endpoint, null endpoint or any endpoint.
    - ``11`` Reserved for future use and should not be used.
 
+``frr-bgp-route-map:set-extcommunity-evpn-rmac``
+   This set action sets the EVPN Router's MAC extended community
+   (``extcommunity-evpn-rmac``). It is applied to EVPN type-5 (IP Prefix) and
+   type-2 (MAC/IP Advertisement) routes. On type-2 routes it applies whether or
+   not the route carries an IP address or an MPLS Label2 (L3VNI). All other
+   route types are left unchanged.
+
 .. seealso:: :ref:`wecmp_linkbw`
 
 .. _bgp-large-communities-attribute:
@@ -2110,6 +2117,12 @@ A downstream VNI route that is leaked further to another instance of the same
 router goes through the VRF device of the instance it was imported into, or
 keeps its VNI, as ``evpn-route-next-hop`` of the import says, as every leaked
 EVPN route does (:ref:`bgp-vrf-leak-evpn-routes`).
+
+.. note::
+
+   For caveats of Downstream VNI on Linux, see
+   :ref:`evpn-downstream-vni-rp-filter` and
+   :ref:`evpn-downstream-vni-source`.
 
 .. _bgp-evpn-route-target-configuration:
 

@@ -3636,6 +3636,33 @@ static void handle_tunnel_ip_change(struct bgp *bgp_vrf, struct bgp *bgp_evpn, s
 	return;
 }
 
+/*
+ * The labels of an EVPN route are not part of its attribute, and an UPDATE
+ * can change them alone. A path that copies the route into another table (a
+ * VRF, a bridge domain, the VPN table) holds a reference of its own on them.
+ * An update of such a path is only "no change" if attribute and labels are
+ * the same, and it sets both.
+ */
+static const struct bgp_labels *evpn_route_labels(const struct bgp_path_info *route)
+{
+	return BGP_PATH_INFO_NUM_LABELS(route) ? route->extra->labels : NULL;
+}
+
+static bool evpn_copy_labels_same(const struct bgp_path_info *copy,
+				  const struct bgp_path_info *route)
+{
+	const struct bgp_labels *labels = evpn_route_labels(route);
+
+	return bgp_path_info_labels_same(copy, labels ? labels->label : NULL,
+					 labels ? labels->num_labels : 0);
+}
+
+static void evpn_copy_labels_set(struct bgp_dest *dest, struct bgp_path_info *copy,
+				 const struct bgp_path_info *route)
+{
+	bgp_path_labels_set(dest, copy, evpn_route_labels(route));
+}
+
 static struct bgp_path_info *
 bgp_create_evpn_bgp_path_info(struct bgp_path_info *parent_pi,
 			      struct bgp_dest *dest, struct attr *attr)
@@ -3872,12 +3899,13 @@ static int install_evpn_route_entry_in_vrf(struct bgp *bgp_vrf,
 		new_pi = true;
 	} else {
 		if (!CHECK_FLAG(pi->flags, BGP_PATH_REMOVED) && attrhash_cmp(pi->attr, &attr) &&
+		    evpn_copy_labels_same(pi, parent_pi) &&
 		    bgp_path_info_extra_same(pi, parent_pi)) {
 			bgp_dest_unlock_node(dest);
 			bgp_attr_extra_discard(&attr);
 			return 0;
 		}
-		/* The attribute has changed. */
+		/* The attribute or the labels have changed. */
 		/* Add (or update) attribute to hash. */
 		attr_new = bgp_attr_intern(&attr);
 
@@ -3903,11 +3931,27 @@ static int install_evpn_route_entry_in_vrf(struct bgp *bgp_vrf,
 			bgp_path_info_set_flag(pi->net, pi, BGP_PATH_IGP_CHANGED);
 
 		bgp_path_attr_set(dest, pi, attr_new, BGP_PATH_ATTR_SET_ROUTE);
+		evpn_copy_labels_set(dest, pi, parent_pi);
 		bgp_path_info_extra_propagate(pi, parent_pi);
 	}
 
-	/* Gateway IP nexthop should be resolved */
+	/*
+	 * An RT-5 can carry an overlay index (RFC 9136, Table 1). With a GW IP
+	 * overlay index it works like a static route "prefix X via GW IP Y".
+	 * The BGP next hop is meaningless, and the originator need not be in
+	 * the path to X. Traffic for X must be sent to Y, so Y MUST resolve,
+	 * and the path is only valid while it does.
+	 *
+	 * Y is resolved by nexthop tracking in this VRF, and only with
+	 * resolve-gateway-ip enabled. In addition, Y must be a host known
+	 * from a MAC/IP route (RT-2), either in the EVI of the L2VNI SVI that
+	 * Y resolves over, or in any EVI of this VRF if Y resolves over the
+	 * L3VNI SVI (symmetric IRB host route). See
+	 * bgp_evpn_is_gateway_ip_resolved().
+	 */
 	if (bre && bre->type == OVERLAY_INDEX_GATEWAY_IP) {
+		/* the note of a route without GW IP, see below */
+		bgp_path_info_note_unset(pi, BGP_PATH_ANNC_NH_SELF);
 		if (bgp_find_or_add_nexthop(bgp_vrf, bgp_vrf, afi, safi, pi, NULL, 0, NULL, NULL))
 			bgp_path_info_set_flag(dest, pi, BGP_PATH_VALID);
 		else {
@@ -3920,7 +3964,48 @@ static int install_evpn_route_entry_in_vrf(struct bgp *bgp_vrf,
 			bgp_path_info_unset_flag(dest, pi, BGP_PATH_VALID);
 		}
 	} else {
-		/* as it is an importation, change nexthop */
+		/*
+		 * A route without GW IP. It is an RT-2 MAC+IP host route, or an
+		 * RT-5 for the Interface-less IP-VRF-to-IP-VRF Model (RFC 9136,
+		 * 4.4.1) with no ESI, no GW IP, and with the Router's MAC
+		 * extended community and the label (L3VNI) set. Note that the
+		 * Router's MAC is an overlay index type in Table 1 too. For this
+		 * RT-5 case Table 1 gives the overlay index as "MAC or None",
+		 * depending on local policy:
+		 * - MAC: resolve the Router's MAC recursively via an RT-2 that
+		 *   advertises it, and forward to the VTEP of that RT-2. RFC
+		 *   9136 uses it in the example of 4.4.3 (Interface-ful
+		 *   IP-VRF-to-IP-VRF with Unnumbered SBD IRB).
+		 * - None: no recursive resolution. Forward to the BGP next hop,
+		 *   the VTEP, with the label. The Router's MAC is only used as
+		 *   inner destination MAC.
+		 * FRR always uses None. "None" without any Router's MAC is the
+		 * IP NVO tunnel case only. VXLAN is an Ethernet NVO tunnel, so
+		 * the Router's MAC must be present. An ESI overlay index is not
+		 * resolved here either.
+		 *
+		 * The VRF path is only imported while its parent EVPN path is
+		 * valid, and the parent tracks the VTEP in the underlay. So the
+		 * VRF path needs no nexthop tracking of its own and is valid,
+		 * as bgp_create_evpn_bgp_path_info() makes a new one. Only the
+		 * GW IP branch above links a VRF path to nexthop tracking, and
+		 * only it and that tracking clear BGP_PATH_VALID. A linked path
+		 * therefore had a GW IP before, so unlink it. Marking the path
+		 * valid repairs a GW IP that did not resolve, and changes
+		 * nothing on any other update.
+		 */
+		if (!new_pi) {
+			if (pi->nexthop)
+				bgp_unlink_nexthop(pi);
+			bgp_path_info_set_flag(dest, pi, BGP_PATH_VALID);
+		}
+		/*
+		 * The nexthop of this route is a VTEP and thus only meaningful
+		 * within EVPN. When the VRF re-advertises this route to a
+		 * non-EVPN peer, for example a CE via IPv4 unicast, announce
+		 * ourselves as next hop. A GW IP path does not get this, its GW
+		 * IP is reachable in the VRF and stays the next hop.
+		 */
 		bgp_path_info_note_set(pi, BGP_PATH_ANNC_NH_SELF);
 	}
 
@@ -3993,16 +4078,16 @@ static int install_evpn_route_entry_in_vni_common(struct bgp *bgp, struct evpn_b
 
 		new_local_es = bgp_evpn_attr_is_local_es(pi->attr);
 	} else {
-		/* Return early if attributes haven't changed
+		/* Return early if attributes and labels haven't changed
 		 * and dest isn't flagged for removal.
 		 * dest will be unlocked by either
 		 * install_evpn_route_entry_in_vni_mac() or
 		 * install_evpn_route_entry_in_vni_ip()
 		 */
 		if (!CHECK_FLAG(pi->flags, BGP_PATH_REMOVED) &&
-		    attrhash_cmp(pi->attr, parent_pi->attr))
+		    attrhash_cmp(pi->attr, parent_pi->attr) && evpn_copy_labels_same(pi, parent_pi))
 			return 0;
-		/* The attribute has changed. */
+		/* The attribute or the labels have changed. */
 		/* Add (or update) attribute to hash. */
 		attr_new = bgp_attr_intern(parent_pi->attr);
 
@@ -4047,6 +4132,7 @@ static int install_evpn_route_entry_in_vni_common(struct bgp *bgp, struct evpn_b
 				   new_local_es ? "local" : "non-local");
 
 		bgp_path_attr_set(dest, pi, attr_new, BGP_PATH_ATTR_SET_ROUTE);
+		evpn_copy_labels_set(dest, pi, parent_pi);
 	}
 
 	bgp_dest_set_defer_flag(dest, false);
@@ -5086,8 +5172,6 @@ static int install_uninstall_type5_route_in_vpn_rib(struct bgp *bgp, struct pref
 	struct ecommunity *ecom;
 	struct prefix_rd *prd;
 	struct prefix p = {};
-	const mpls_label_t *labels;
-	uint8_t num_labels;
 	afi_t afi;
 
 	if (!bgp_evpn_type5_route_is_vpn(evp, pi))
@@ -5146,9 +5230,6 @@ static int install_uninstall_type5_route_in_vpn_rib(struct bgp *bgp, struct pref
 		return 0;
 	}
 
-	num_labels = BGP_PATH_INFO_NUM_LABELS(pi);
-	labels = num_labels ? pi->extra->labels->label : NULL;
-
 	bgp_attr_dup_into(&attr, pi->attr);
 	ecom = ecommunity_filter(bgp_attr_get_ecommunity(&attr), bgp_evpn_filter_vpn_ecommunity,
 				 NULL);
@@ -5163,14 +5244,13 @@ static int install_uninstall_type5_route_in_vpn_rib(struct bgp *bgp, struct pref
 		bgp_evpn_path_info_extra_get(vpn_pi);
 		vpn_pi->extra->evpn->type5_originator = pi;
 
-		if (num_labels)
+		if (BGP_PATH_INFO_NUM_LABELS(pi))
 			vpn_pi->extra->labels = bgp_labels_intern(pi->extra->labels);
 
 		bgp_path_info_add(dest, vpn_pi);
 	} else {
 		if (!CHECK_FLAG(vpn_pi->flags, BGP_PATH_REMOVED) &&
-		    attrhash_cmp(vpn_pi->attr, &attr) &&
-		    bgp_path_info_labels_same(vpn_pi, labels, num_labels)) {
+		    attrhash_cmp(vpn_pi->attr, &attr) && evpn_copy_labels_same(vpn_pi, pi)) {
 			bgp_attr_extra_discard(&attr);
 			return 0;
 		}
@@ -5181,9 +5261,7 @@ static int install_uninstall_type5_route_in_vpn_rib(struct bgp *bgp, struct pref
 			bgp_path_info_restore(dest, vpn_pi);
 
 		bgp_path_attr_set(dest, vpn_pi, attr_new, BGP_PATH_ATTR_SET_ROUTE);
-
-		if (!bgp_path_info_labels_same(vpn_pi, labels, num_labels))
-			bgp_path_labels_set(dest, vpn_pi, num_labels ? pi->extra->labels : NULL);
+		evpn_copy_labels_set(dest, vpn_pi, pi);
 	}
 
 	bgp_process(bgp_vpn, dest, vpn_pi, afi, SAFI_MPLS_VPN);

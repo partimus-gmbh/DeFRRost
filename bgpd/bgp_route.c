@@ -6394,6 +6394,7 @@ void bgp_update(struct peer *peer, const struct prefix *p, uint32_t addpath_id,
 	}
 
 	int same_attr = 0;
+	bool labels_changed;
 	const struct prefix *bgp_nht_param_prefix;
 
 	bgp_update_rx_note_prefix(peer, p);
@@ -7078,7 +7079,7 @@ void bgp_update(struct peer *peer, const struct prefix *p, uint32_t addpath_id,
 		bgp_path_attr_set(dest, pi, attr_new, BGP_PATH_ATTR_SET_ROUTE);
 
 		/* Update MPLS label */
-		bgp_path_labels_set(dest, pi, &bgp_labels);
+		labels_changed = bgp_path_labels_set(dest, pi, &bgp_labels);
 
 		/* Propagate fields written to the rmap-transient extra
 		 * (e.g. "set sr-te color") onto the real path.
@@ -7158,7 +7159,7 @@ void bgp_update(struct peer *peer, const struct prefix *p, uint32_t addpath_id,
 					     bgp_nht_param_prefix, accept_own);
 
 
-		/* If this is an EVPN route and some attribute has changed,
+		/* If this is an EVPN route and some attribute or a label has changed,
 		 * or we are explicitly told to perform a route import, process
 		 * route for import. If the extended community has changed, we
 		 * would
@@ -7171,7 +7172,7 @@ void bgp_update(struct peer *peer, const struct prefix *p, uint32_t addpath_id,
 		 * the attributes for the route in the VNI(s).
 		 */
 		if (safi == SAFI_EVPN) {
-			if ((!same_attr || force_evpn_import) &&
+			if ((!same_attr || labels_changed || force_evpn_import) &&
 			    CHECK_FLAG(pi->flags, BGP_PATH_VALID))
 				bgp_evpn_import_route(bgp, afi, safi, p, pi);
 

@@ -1508,7 +1508,9 @@ identity set-extcommunity-color {
       leaf extcommunity-evpn-rmac {
         type yang:mac-address;
         description
-          "Specify the EVPN router MAC value";
+          "The EVPN router MAC. Set on EVPN type-5 (IP prefix) and type-2
+           (MAC/IP advertisement) routes, on type-2 routes with or without
+           an IP address or an L3VNI. Other routes are left unchanged.";
       }
     }
     case l3vpn-nexthop-encapsulation {
