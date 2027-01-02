@@ -137,6 +137,12 @@ extern const struct lyd_node *zsvc_resolve_macvrf_soo(const struct lyd_node *dom
 /* advertise-subnet-prefix-route of a BD: BD > disable (false). */
 extern bool zsvc_resolve_advertise_subnet(const struct lyd_node *bd);
 
+/*
+ * The entry of the VXLAN endpoint of a BD or an IP-VRF (entry): the one its leaf
+ * names, else the one named default of its domain, else NULL.
+ */
+extern const struct lyd_node *zsvc_endpoint_of(const struct lyd_node *entry);
+
 #ifdef __cplusplus
 }
 #endif

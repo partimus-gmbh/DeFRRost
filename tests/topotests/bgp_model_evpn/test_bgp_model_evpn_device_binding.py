@@ -58,11 +58,11 @@ L3VNI is up only while the SVI its device leads to is in its VRF.
 - A port of br4001 whose VNI has no object, visited before vxlan4001,
   does not hide the L3VNI from br4001's VRF move.
 - A device of 4001 whose link is in another namespace counts against
-  vxlan4001, and left alone binds nothing: 4001 has no device.
+  vxlan4001, and left alone it is 4001's, which does not serve there.
 - A traditional device made with VNI zero next to a single VXLAN device
   carries no VNI: zebra stays up and counts it nowhere.
 - The L3VNI of BLUE over a device linked in another namespace turned
-  into an L2VNI in one commit: no device binds it.
+  into an L2VNI in one commit: neither serves.
 - The tenant of bd120 follows its VLAN-unaware bridge into BLUE while its
   VXLAN port is down.
 - With 4001 on a single VXLAN device, an ambiguous L3VNI of BLUE on a
@@ -1359,9 +1359,8 @@ def test_svi_found_past_a_port_without_vni(tgen):
 def test_survivor_with_its_link_in_another_namespace(tgen):
     """vxfor, a device of 4001 made in r2's namespace and moved to r1 (its
     link stays in r2's), in br4001b of RED: 4001 is ambiguous with
-    vxlan4001. vxlan4001 deleted: vxfor is left alone, but a device whose
-    link is in another namespace binds no VNI, as when the L3VNI is
-    declared over it or zebra builds its VNIs: 4001 has no device, and
+    vxlan4001. vxlan4001 deleted: vxfor is left alone and is 4001's, but no
+    VNI serves on a device whose link is in another namespace:
     link-other-namespace is the reason.
     Restored: vxfor deleted, vxlan4001 made again in br4001."""
     r1 = tgen.gears["r1"]
@@ -1389,7 +1388,7 @@ def test_survivor_with_its_link_in_another_namespace(tgen):
             check_l3vni(
                 r1,
                 state="Down",
-                vxlanIntf="None",
+                vxlanIntf="vxfor",
                 downReason="link-other-namespace",
                 ambiguousVxlanIntfs=None,
             )
@@ -1523,12 +1522,11 @@ def vni4003(router):
     return json.loads(router.vtysh_cmd("show evpn vni 4003 json"))
 
 
-def test_l3vni_to_l2vni_binds_no_device_linked_elsewhere(tgen):
+def test_l3vni_to_l2vni_on_a_device_linked_elsewhere(tgen):
     """vxfor3, a device of 4003 made in r2's namespace and moved to r1 (its
     link stays in r2's), in br4003 of BLUE, which the port d4003 keeps up.
-    BLUE declares the L3VNI 4003: no device binds it. One commit removes
-    it and declares 4003 on bd4003 of BLUE: zebra has no L2VNI 4003, as
-    when bd4003 is declared alone, and bgpd is sent none."""
+    BLUE declares the L3VNI 4003, which does not serve there. One commit
+    removes it and declares 4003 on bd4003 of BLUE: nor does the L2VNI."""
     r1 = tgen.gears["r1"]
     r2 = tgen.gears["r2"]
     l3 = {
@@ -1572,9 +1570,15 @@ def test_l3vni_to_l2vni_binds_no_device_linked_elsewhere(tgen):
         declared = True
         expect(
             lambda: topotest.json_cmp(
-                vni4003(r1), {"vni": 4003, "type": "L3", "vxlanIntf": "None"}
+                vni4003(r1),
+                {
+                    "vni": 4003,
+                    "type": "L3",
+                    "vxlanIntf": "vxfor3",
+                    "downReason": "link-other-namespace",
+                },
             ),
-            "L3VNI 4003 without device",
+            "L3VNI 4003 refuses its device",
         )
         edits_ok(
             r1,
@@ -1588,15 +1592,19 @@ def test_l3vni_to_l2vni_binds_no_device_linked_elsewhere(tgen):
             ],
         )
 
-        def l3_gone():
-            out = vni4003(r1)
-            return (
-                "zebra keeps L3VNI 4003: %s" % out if out.get("type") == "L3" else None
-            )
-
-        expect(l3_gone, "L3VNI 4003 removed")
-        out = vni4003(r1)
-        assert out == {}, "zebra has VNI 4003: %s" % out
+        expect(
+            lambda: topotest.json_cmp(
+                vni4003(r1),
+                {
+                    "vni": 4003,
+                    "type": "L2",
+                    "state": "Down",
+                    "vxlanInterface": "vxfor3",
+                    "downReason": "link-other-namespace",
+                },
+            ),
+            "L2VNI 4003 refuses its device",
+        )
     finally:
         for dev in ("vxfor3", "d4003", "br4003"):
             del_link(r1, dev)

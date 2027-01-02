@@ -246,3 +246,16 @@ bool zsvc_resolve_advertise_subnet(const struct lyd_node *bd)
 {
 	return svc_enabled(bd, "evpn/advertise-subnet-prefix-route", false);
 }
+
+const struct lyd_node *zsvc_endpoint_of(const struct lyd_node *entry)
+{
+	const struct lyd_node *domain = svc_domain_of(entry), *child;
+	const struct lyd_node *vxlan = domain ? yang_dnode_get(domain, "transport/vxlan") : NULL;
+	const char *name = svc_value(entry, "endpoint"), *want = name ? name : "default";
+
+	LY_LIST_FOR (vxlan ? lyd_child(vxlan) : NULL, child)
+		if (svc_is(child, "endpoint") &&
+		    !strcmp(yang_dnode_get_string(child, "name"), want))
+			return child;
+	return NULL;
+}

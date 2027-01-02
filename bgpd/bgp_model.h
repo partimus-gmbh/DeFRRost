@@ -971,7 +971,7 @@ extern bool bgp_model_vpn_has_rt(const struct lyd_node *vpn, const char *set);
 	"an RD names the routes of one EVPN instance (RFC 7432 section 7.9) and a static EVPN route is of none: write another RD"
 /* advertise-primary-ip/address that bgp_evpn_primary_ip_usable() refuses */
 #define BGP_MODEL_EVPN_PIP_ADDRESS                                                                \
-	"remote VTEPs encapsulate towards the primary address: write a unicast address that is not unspecified, broadcast, loopback or link-local"
+	"remote VTEPs encapsulate towards the primary address: write a unicast address that is not unspecified, broadcast, loopback or link-local, nor an IPv4-mapped IPv6 address"
 /* behind "automatic RD index N is in A and in B: " */
 #define BGP_MODEL_EVPN_SHARED_INDEX                                                               \
 	"two automatic RDs with one index are one RD: write rd auto-index or an RD in one of them"
@@ -991,8 +991,8 @@ extern size_t bgp_model_evpn_rd_walk_steps(void);
 
 /*
  * Whether ip, of either family, can be the primary address of a tenant
- * (advertise-pip): an address remote VTEPs encapsulate towards, so not the
- * unspecified, a loopback, a multicast or a link-local address. The rule of
+ * (advertise-pip): an address remote VTEPs encapsulate towards
+ * (ipaddr_can_be_vtep()). The rule of
  * advertise-primary-ip/address, and of the IPv6 address bgpd derives when
  * none is configured (bgpd/bgp_evpn.c).
  */

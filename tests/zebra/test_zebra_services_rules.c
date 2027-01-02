@@ -201,7 +201,7 @@ static void not_built(const char *name, const char *json, const char *xpath)
 #define BUILT_IPVRF                                                                                   \
 	"\"evpn\":{\"rt2-irb-model\":{\"send\":\"asymmetric-only\","                                  \
 	"\"receive\":\"strip-symmetric\"}},"                                                          \
-	"\"domain\":[{\"name\":\"dc\",\"evpn\":{\"l3vni\":4001,"                                      \
+	"\"domain\":[{\"name\":\"dc\",\"endpoint\":\"a\",\"evpn\":{\"l3vni\":4001,"                   \
 	"\"rd\":{\"as2\":{\"administrator\":65000,\"assigned-number\":4001}},"                        \
 	"\"route-target\":{\"export\":{\"as2\":[{\"global-admin\":65000,\"local-admin\":4001}]}},"    \
 	"\"ip-prefix-routes\":{"                                                                      \
@@ -219,18 +219,19 @@ static void not_built(const char *name, const char *json, const char *xpath)
  * block of the tenant t1 with tenant, the bridge domain's evpn with bd, each
  * after the communities.
  */
-#define BUILT_TREE_WITH(node, under, dom, tenant, bd)                                                           \
-	TREE_RM1(VRF_DFLT_ENTRY                                                                                 \
-		 ",{\"name\":\"underlay\",\"type\":\"underlay\"},"                                              \
-		 "{\"name\":\"t1\",\"type\":\"tenant\",\"frr-services:l3vpn\":{" tenant "}}",                   \
-		 "\"evpn\":{" COMMUNITIES node "},"                                                             \
-		 "\"domain\":[{\"name\":\"dc\"," under                                                          \
-		 "\"transport\":{\"vxlan\":{\"admin-state\":\"enable\"}},\"evpn\":{" COMMUNITIES dom            \
-		 "}}],"                                                                                         \
-		 "\"vpls\":[{\"name\":\"bd100\",\"vrf\":\"t1\",\"domain\":[{"                                   \
-		 "\"name\":\"dc\",\"evpn\":{\"vni\":100,\"mac-ip\":{\"advertise\":\"disable\"}," COMMUNITIES bd \
-		 "}}]}],"                                                                                       \
-		 "\"ethernet-segment\":[" SEG("s1", "01",                                                       \
+#define BUILT_TREE_WITH(node, under, dom, tenant, bd)                                                                              \
+	TREE_RM1(VRF_DFLT_ENTRY                                                                                                    \
+		 ",{\"name\":\"underlay\",\"type\":\"underlay\"},"                                                                 \
+		 "{\"name\":\"t1\",\"type\":\"tenant\",\"frr-services:l3vpn\":{" tenant "}}",                                      \
+		 "\"evpn\":{" COMMUNITIES node "},"                                                                                \
+		 "\"domain\":[{\"name\":\"dc\"," under                                                                             \
+		 "\"transport\":{\"vxlan\":{\"admin-state\":\"enable\",\"endpoint\":[{\"name\":\"a\","                             \
+		 "\"source-address\":\"192.0.2.1\",\"udp-port\":8472}]}},\"evpn\":{" COMMUNITIES dom                               \
+		 "}}],"                                                                                                            \
+		 "\"vpls\":[{\"name\":\"bd100\",\"vrf\":\"t1\",\"domain\":[{"                                                      \
+		 "\"name\":\"dc\",\"endpoint\":\"a\",\"evpn\":{\"vni\":100,\"mac-ip\":{\"advertise\":\"disable\"}," COMMUNITIES bd \
+		 "}}]}],"                                                                                                          \
+		 "\"ethernet-segment\":[" SEG("s1", "01",                                                                          \
 					      SEG_AT("bond1") ",\"df-election\":{\"preference\":5}") "]")
 /* Every row that is built, written with a value. */
 #define BUILT_TREE                                                                                \
@@ -530,6 +531,92 @@ static void transport_cases(void)
 						      "\"evpn\":{\"l3vni\":4001}}]"),
 		      DOM_ONLY ",\"vpls\":[{\"name\":\"bd100\",\"vrf\":\"t1\","
 			       "\"domain\":[{\"name\":\"dc\",\"evpn\":{\"vni\":100}}]}]"));
+}
+
+/*
+ * The endpoints of a VXLAN transport, and who names one.
+ */
+
+#define DOM_ENDPOINTS(list)                                                                       \
+	"\"domain\":[{\"name\":\"dc\",\"underlay-vrf\":\"default\","                              \
+	"\"transport\":{\"vxlan\":{\"endpoint\":[" list "]}}}]"
+#define ENDPOINT(name, body) "{\"name\":\"" name "\"," body "}"
+#define SOURCE(address)	     "\"source-address\":\"" address "\""
+#define X_ENDPOINT(name)     X_DOM "/transport/vxlan/endpoint[name='" name "']"
+#define X_PORT_A	     X_ENDPOINT("a") "/udp-port"
+#define X_SOURCE_B	     X_ENDPOINT("b") "/source-address"
+/* the tenant t1 with the L3VNI l3vni and the bridge domain bd100 of it, each with its leaf */
+#define ENDPOINT_USERS(list, l3vni, l3, l2)                                                       \
+	TREE(VRF_DFLT_ENTRY "," TENANT("t1", "\"domain\":[{\"name\":\"dc\"" l3 l3vni "}]"),       \
+	     DOM_ENDPOINTS(list) ",\"vpls\":[{\"name\":\"bd100\",\"vrf\":\"t1\",\"domain\":[{"    \
+				 "\"name\":\"dc\"" l2 ",\"evpn\":{\"vni\":100}}]}]")
+#define L3VNI_4001  ",\"evpn\":{\"l3vni\":4001}"
+#define NAMES(name) ",\"endpoint\":\"" name "\""
+
+static void endpoint_address(const char *address, bool usable)
+{
+	char json[1024], name[128], want[512];
+
+	snprintfrr(name, sizeof(name), "endpoint: %s, %s", address, usable ? "taken" : "refused");
+	/* nobody names the second one: it is asked all the same */
+	snprintfrr(json, sizeof(json),
+		   SVC(DOM_ENDPOINTS(
+			   ENDPOINT("default", SOURCE("192.0.2.11")) "," ENDPOINT("b",
+										  SOURCE("%s")))),
+		   address);
+	snprintfrr(want, sizeof(want), "%s: %s cannot be the address of a VTEP", X_SOURCE_B,
+		   address);
+	if (usable)
+		accepted(name, json);
+	else
+		refused(name, json, want);
+}
+
+static void endpoint_cases(void)
+{
+	static const char *const usable[] = { "192.0.2.1", "240.0.0.1", "2001:db8::1", "fd00::1" };
+	static const char *const others[] = {
+		"0.0.0.0", "255.255.255.255", "127.0.0.1", "169.254.1.1",    "224.0.0.5", "::",
+		"::1",	   "fe80::1",	      "ff02::5",   "::ffff:10.0.0.1"
+	};
+	struct lyd_node *tree;
+	const char *port;
+
+	accepted("endpoint: a domain with two, of both families",
+		 SVC(DOM_ENDPOINTS(ENDPOINT("default", SOURCE("192.0.2.11")) "," ENDPOINT(
+			 "b", SOURCE("2001:db8::1") ",\"udp-port\":8472"))));
+	accepted("endpoint: two with one address",
+		 SVC(DOM_ENDPOINTS(
+			 ENDPOINT("a", SOURCE("192.0.2.11")) "," ENDPOINT("b",
+									  SOURCE("192.0.2.11")))));
+	accepted("endpoint: a bridge domain and its tenant name one each",
+		 ENDPOINT_USERS(ENDPOINT("a",
+					 SOURCE("192.0.2.11")) "," ENDPOINT("b",
+									    SOURCE("192.0.2.12")),
+				L3VNI_4001, NAMES("a"), NAMES("b")));
+	unparsed("endpoint: a bridge domain names one that is not there",
+		 ENDPOINT_USERS(ENDPOINT("a", SOURCE("192.0.2.11")), L3VNI_4001, NAMES("a"),
+				NAMES("b")));
+	unparsed("endpoint: a tenant names one that is not there",
+		 ENDPOINT_USERS(ENDPOINT("a", SOURCE("192.0.2.11")), L3VNI_4001, NAMES("b"),
+				NAMES("a")));
+	unparsed("endpoint: a tenant without an L3VNI names one",
+		 ENDPOINT_USERS(ENDPOINT("a", SOURCE("192.0.2.11")), "", NAMES("a"), NAMES("a")));
+	unparsed("endpoint: one without an address",
+		 SVC(DOM_ENDPOINTS(ENDPOINT("a", "\"udp-port\":4789"))));
+	unparsed("endpoint: the port zero",
+		 SVC(DOM_ENDPOINTS(ENDPOINT("a", SOURCE("192.0.2.11") ",\"udp-port\":0"))));
+
+	tree = parsed(SVC(DOM_ENDPOINTS(ENDPOINT("a", SOURCE("192.0.2.11")))));
+	port = tree && yang_dnode_exists(tree, X_PORT_A) ? yang_dnode_get_string(tree, X_PORT_A)
+							 : NULL;
+	check("endpoint: the port of one that writes none is 4789", port && strmatch(port, "4789"));
+	lyd_free_all(tree);
+
+	for (size_t i = 0; i < array_size(usable); i++)
+		endpoint_address(usable[i], true);
+	for (size_t i = 0; i < array_size(others); i++)
+		endpoint_address(others[i], false);
 }
 
 /*
@@ -1250,6 +1337,67 @@ static void inventory_cases(void)
 		     parsed_unvalidated(TREE(VRF_DFLT_ENTRY, DOM_ONLY "," VPLS_NO_VNI)), "");
 }
 
+/* "name address port", "none" */
+static void endpoint_text(const struct zevpn_inst_endpoint *ep, char *buf, size_t size)
+{
+	if (IS_IPADDR_NONE(&ep->source))
+		snprintfrr(buf, size, "none");
+	else
+		snprintfrr(buf, size, "%s %pIA %u", ep->name, &ep->source, ep->udp_port);
+}
+
+#define ENDPOINT_D ENDPOINT("default", SOURCE("192.0.2.11"))
+#define ENDPOINT_B ENDPOINT("b", SOURCE("2001:db8::1") ",\"udp-port\":8472")
+
+/*
+ * The endpoint of a bridge domain and of its tenant: with one named default
+ * or without, with one named b or without, each names b or none.
+ */
+static void inventory_endpoints(void)
+{
+	static const char *const lists[] = { "", ENDPOINT_D, ENDPOINT_B,
+					     ENDPOINT_D "," ENDPOINT_B };
+	unsigned int wrong = 0, n = 0;
+
+	for (unsigned int form = 0; form < 16; form++) {
+		const bool has_default = form & 1, has_b = form & 2;
+		const bool names[] = { form & 4, form & 8 };
+		struct zevpn_inst_entry *inv, *e;
+		struct lyd_node *tree;
+		char json[1024];
+
+		snprintfrr(json, sizeof(json), ENDPOINT_USERS("%s", L3VNI_4001, "%s", "%s"),
+			   names[1] ? NAMES("b") : "", lists[form % 4], names[0] ? NAMES("b") : "");
+		tree = parsed(json);
+		n++;
+		if ((names[0] || names[1]) && !has_b) {
+			wrong += tree != NULL;
+			lyd_free_all(tree);
+			continue;
+		}
+		inv = tree ? zsvc_inventory_build(tree) : NULL;
+		wrong += darr_len(inv) != 2;
+		darr_foreach_p (inv, e) {
+			const char *want = names[e->key.kind == ZEVPN_INST_L3]
+						   ? "b 2001:db8::1 8472"
+					   : has_default ? "default 192.0.2.11 4789"
+							 : "none";
+			char got[128];
+
+			endpoint_text(&e->endpoint, got, sizeof(got));
+			if (strmatch(got, want))
+				continue;
+			printf("form %u, VNI %u: got '%s' where '%s' was due\n", form, e->vni, got,
+			       want);
+			wrong++;
+		}
+		darr_free(inv);
+		lyd_free_all(tree);
+	}
+	printf("%u of %u forms wrong\n", wrong, n);
+	check("inventory: the endpoint of a bridge domain and of its tenant, every form", !wrong);
+}
+
 /*
  * zebra loads a bridge domain's IRB when the tree has the irb node (the
  * vpls finish): a tree with the defaults libyang adds has it only where
@@ -1314,12 +1462,14 @@ int main(int argc, char **argv)
 	built_cases();
 	transport_cases();
 	not_built_rows();
+	endpoint_cases();
 	rule_cases();
 	segment_cases();
 	row_and_order_cases();
 	mac_cases();
 	underlay_cases();
 	inventory_cases();
+	inventory_endpoints();
 	irb_presence_cases();
 	standby_cases();
 

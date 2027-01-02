@@ -224,34 +224,15 @@ void zebra_vxlan_vni_carriers(vni_t vni, const struct interface *except,
 	zebra_vxlan_vni_carriers_walk(vni, except, vni_carrier_count, c);
 }
 
-/*
- * Whether ifp may bind the object of a VNI it alone carries: not while its
- * link is in another namespace than the EVPN instance's. It is a carrier
- * all the same (zebra_vxlan_vni_carriers()).
- */
-static bool vni_device_eligible(const struct interface *ifp)
-{
-	return ifp->info && !zevpn_dev_link_is_away(ifp);
-}
-
-void zebra_vxlan_carrier_set(struct zevpn_l2_carrier *c, const struct interface *ifp)
-{
-	bool eligible = vni_device_eligible(ifp);
-
-	c->kind = eligible ? ZEVPN_L2_CARRIER_ONE : ZEVPN_L2_CARRIER_FOREIGN;
-	c->device = eligible ? ifp : NULL;
-}
-
 static int carriers_all_vni(struct zebra_if *zif, struct zebra_vxlan_vni *vnip, void *arg)
 {
-	struct zevpn_l2_carrier **carriers = arg, *c;
+	struct zevpn_l2_carrier **carriers = arg;
 
 	/* zero is no VNI */
 	if (!vnip || !vnip->vni)
 		return 0;
-	c = darr_append(*carriers);
-	c->vni = vnip->vni;
-	zebra_vxlan_carrier_set(c, zif->ifp);
+	*darr_append(*carriers) = (struct zevpn_l2_carrier){ vnip->vni, ZEVPN_L2_CARRIER_ONE,
+							     zif->ifp };
 	return 0;
 }
 
@@ -263,7 +244,7 @@ static int carriers_all_ns(struct interface *ifp, void *arg)
 		return ZNS_WALK_CONTINUE;
 	if (IS_ZEBRA_VXLAN_IF_SVD(zif) && !VNI_INFO_FROM_ZEBRA_IF(zif)->vni_table)
 		return ZNS_WALK_CONTINUE;
-	if (!vni_device_eligible(ifp)) {
+	if (zevpn_dev_link_is_away(ifp)) {
 		if (IS_ZEBRA_DEBUG_VXLAN)
 			zlog_debug("Intf %s(%u) link not in same namespace as BGP EVPN core instance",
 				   ifp->name, ifp->ifindex);
@@ -307,7 +288,7 @@ struct interface *zebra_vxlan_vni_device(vni_t vni, const struct interface *exce
 	struct zebra_vni_carriers c;
 
 	zebra_vxlan_vni_carriers(vni, except, &c);
-	return c.count == 1 && vni_device_eligible(c.ifp[0]) ? c.ifp[0] : NULL;
+	return c.count == 1 ? c.ifp[0] : NULL;
 }
 
 static void zebra_vxlan_if_add_vni(struct interface *ifp, struct zebra_vxlan_vni *vnip,
@@ -428,8 +409,8 @@ static void zebra_vxlan_if_add_vni(struct interface *ifp, struct zebra_vxlan_vni
 	    !zevpn_l2_entry_applied(vni))
 		zlog_debug("L2-VNI %u intf %s(%u) not declared, no EVPN for it", vni, ifp->name,
 			   ifp->ifindex);
-	if (IS_ZEBRA_DEBUG_VXLAN && !vni_device_eligible(ifp))
-		zlog_debug("VNI %u of intf %s(%u): link in another namespace, not bound", vni,
+	if (IS_ZEBRA_DEBUG_VXLAN && zevpn_dev_link_is_away(ifp))
+		zlog_debug("VNI %u of intf %s(%u): link in another namespace, not used", vni,
 			   ifp->name, ifp->ifindex);
 	/* and one that stays */
 	zevpn_due_vni(vni);

@@ -292,7 +292,7 @@ void zevpn_l2_look(struct zebra_evpn *zevpn, bool asked)
 	/* serving needs the pair of the endpoint */
 	zevpn_ep_look(b);
 	*word = now.word;
-	if (now.word == ZEVPN_PLACE_UP && !zevpn->pair.held) {
+	if (now.word == ZEVPN_PLACE_UP && !zevpn_pair_serves(b, &zevpn->pair)) {
 		*word = ZEVPN_PLACE_BRIDGE_UNSETTLED;
 		if (was)
 			l2_withdraw(zevpn, true);
@@ -454,7 +454,7 @@ static struct zevpn_l2_carrier l2_carrier_of(vni_t vni, const struct interface *
 	if (found.count > 1)
 		carrier.kind = ZEVPN_L2_CARRIER_SEVERAL;
 	else if (found.count)
-		zebra_vxlan_carrier_set(&carrier, found.ifp[0]);
+		carrier = (struct zevpn_l2_carrier){ vni, ZEVPN_L2_CARRIER_ONE, found.ifp[0] };
 	return carrier;
 }
 

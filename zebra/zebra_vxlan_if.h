@@ -102,9 +102,8 @@ extern void zevpn_device_end(struct interface *ifp, vni_t vni, bool freed);
  * visits every one of them.
  *
  * zebra_vxlan_vni_device(): the one device that carries vni (but except),
- * NULL if none or several do, or if the one has its link in another
- * namespace than the EVPN instance's: such a device counts as a carrier
- * but binds nothing.
+ * NULL if none or several do. Whether an instance serves there is not asked:
+ * zevpn_place_decide().
  */
 struct zebra_vni_carriers {
 	unsigned int count;
@@ -123,8 +122,6 @@ extern void zebra_vxlan_vni_carriers_walk(vni_t vni, const struct interface *exc
 extern struct interface *zebra_vxlan_vni_device(vni_t vni, const struct interface *except);
 /* The same for all VNIs at once, by one walk over the devices, in the order of the VNIs (darr) */
 extern struct zevpn_l2_carrier *zebra_vxlan_carriers_all(void);
-/* c, a VNI, is carried by ifp alone */
-extern void zebra_vxlan_carrier_set(struct zevpn_l2_carrier *c, const struct interface *ifp);
 
 #ifdef __cplusplus
 }

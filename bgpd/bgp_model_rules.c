@@ -4507,23 +4507,7 @@ static int evpn_family_validate(const struct lyd_node *fam, char *errmsg, size_t
 
 bool bgp_evpn_primary_ip_usable(const struct ipaddr *ip)
 {
-	in_addr_t v4;
-
-	switch (ip->ipa_type) {
-	case IPADDR_V4:
-		v4 = ntohl(ip->ipaddr_v4.s_addr);
-		/* the limited broadcast address reaches no single VTEP (RFC 919) */
-		return v4 != INADDR_ANY && v4 != INADDR_BROADCAST && !IPV4_NET127(v4) &&
-		       !IPV4_CLASS_D(v4) && !IPV4_LINKLOCAL(v4);
-	case IPADDR_V6:
-		return !IN6_IS_ADDR_UNSPECIFIED(&ip->ipaddr_v6) &&
-		       !IN6_IS_ADDR_LOOPBACK(&ip->ipaddr_v6) &&
-		       !IN6_IS_ADDR_MULTICAST(&ip->ipaddr_v6) &&
-		       !IN6_IS_ADDR_LINKLOCAL(&ip->ipaddr_v6);
-	case IPADDR_NONE:
-		break;
-	}
-	return false;
+	return ipaddr_can_be_vtep(ip);
 }
 
 /* The primary address of the IP-VRF of evpn, if written, is one remote VTEPs can use. */

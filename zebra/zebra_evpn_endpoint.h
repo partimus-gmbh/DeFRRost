@@ -177,7 +177,7 @@ extern bool zevpn_ep_settled(const struct zevpn_ep_bridges *bridges);
 /* What the effects depend on beside the two pairs */
 struct zevpn_ep_state {
 	enum zevpn_inst_kind kind;
-	/* the instance has a device */
+	/* the instance has a device, whose tunnel is in this namespace */
 	bool bound;
 	/* zevpn_ep_settled() */
 	bool settled;
