@@ -4417,6 +4417,19 @@ static void bgp_evpn_remote_es_evi_flush(struct bgp_evpn_es_evi *es_evi)
 	bgp_evpn_es_evi_remote_info_re_eval(es_evi);
 }
 
+/*
+ * zebra dropped the VNI: the EAD routes the VNI imported went with its
+ * tables, so no peer is active through it. zebra is told so, and told again
+ * when the VNI is back and imports. The local ES-EVIs are zebra's to end.
+ */
+void bgp_evpn_vni_remote_es_evi_flush(struct evpn_bd *vpn)
+{
+	struct bgp_evpn_es_evi *es_evi, *es_evi_next;
+
+	RB_FOREACH_SAFE (es_evi, bgp_es_evi_rb_head, &vpn->es_evi_rb_tree, es_evi_next)
+		bgp_evpn_remote_es_evi_flush(es_evi);
+}
+
 /* Initialize the ES tables maintained per-L2_VNI */
 void bgp_evpn_vni_es_init(struct evpn_bd *vpn)
 {

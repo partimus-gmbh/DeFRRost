@@ -1,0 +1,669 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+/*
+ * The record of zebra's EVPN messages and the model of the bgpd that reads
+ * them, see test_zebra_evpn_bgpd.h.
+ *
+ * Copyright (c) 2026 Robin Christ for partimus GmbH
+ */
+
+#include <zebra.h>
+
+#include "lib/darr.h"
+#include "lib/frrevent.h"
+#include "lib/ipaddr.h"
+#include "lib/prefix.h"
+#include "lib/printfrr.h"
+#include "lib/stream.h"
+#include "lib/zclient.h"
+
+#include "zebra/zebra_router.h"
+#include "zebra/zebra_vrf.h"
+#include "zebra/zebra_vxlan.h"
+#include "zebra/zserv.h"
+
+#include "tests/zebra/test_zebra_evpn_bgpd.h"
+
+/* a VRF bgpd was told */
+struct known_vrf {
+	vrf_id_t vrf_id;
+	char name[VRF_NAMSIZ];
+};
+
+struct cached_prefix {
+	struct prefix p;
+	/* sent since the last full replay was asked */
+	bool seen;
+};
+
+/* A tenant: its BGP instance, its IP-VRF, either may be missing */
+struct tenant {
+	char name[VRF_NAMSIZ];
+	bool instance;
+	/* the VRF the instance is linked to, VRF_UNKNOWN for none */
+	vrf_id_t vrf_id;
+	/* the instance's published L3VNI, 0 for none, and its cache (darr) */
+	vni_t published;
+	struct cached_prefix *prefixes;
+	/* the IP-VRF's declared L3VNI, 0 for no IP-VRF */
+	vni_t l3vni;
+	/* the L3VNI zebra bound it to, 0 for none */
+	vni_t bound;
+	/* the full replay left its binding out */
+	bool absent;
+};
+
+static struct {
+	const struct zserv *session;
+	bool evpn_on;
+	char underlay[VRF_NAMSIZ];
+	struct known_vrf *vrfs; /* darr */
+	struct tenant *tenants; /* darr */
+	/* the full replay asked last and not answered, 0 for none */
+	uint32_t replay;
+	/* the SYNC due for the replay taken last, and the one sent, 0 for none */
+	bool sync_due;
+	uint32_t sync;
+	uint32_t last_id;
+} bgpd;
+
+static struct sent *sent; /* darr */
+/* the prefixes held per VRF id, whoever listens */
+static struct {
+	vrf_id_t vrf_id;
+	char text[PREFIX_STRLEN];
+} *on_wire; /* darr */
+
+static struct known_vrf *vrf_of_id(vrf_id_t vrf_id)
+{
+	struct known_vrf *v;
+
+	darr_foreach_p (bgpd.vrfs, v)
+		if (v->vrf_id == vrf_id)
+			return v;
+	return NULL;
+}
+
+static struct known_vrf *vrf_of_name(const char *name)
+{
+	struct known_vrf *v;
+
+	darr_foreach_p (bgpd.vrfs, v)
+		if (strmatch(v->name, name))
+			return v;
+	return NULL;
+}
+
+static struct tenant *tenant_of(const char *name)
+{
+	struct tenant *t;
+
+	darr_foreach_p (bgpd.tenants, t)
+		if (strmatch(t->name, name))
+			return t;
+	return NULL;
+}
+
+static struct tenant *tenant_get(const char *name)
+{
+	struct tenant *t = tenant_of(name);
+
+	if (t)
+		return t;
+	t = darr_append(bgpd.tenants);
+	memset(t, 0, sizeof(*t));
+	strlcpy(t->name, name, sizeof(t->name));
+	t->vrf_id = VRF_UNKNOWN;
+	return t;
+}
+
+/* The tenant whose instance is linked to the VRF of the id: a prefix is taken by it alone. */
+static struct tenant *instance_of(vrf_id_t vrf_id)
+{
+	struct tenant *t;
+
+	darr_foreach_p (bgpd.tenants, t)
+		if (t->instance && t->vrf_id == vrf_id)
+			return t;
+	return NULL;
+}
+
+static void publish(struct tenant *t)
+{
+	if (t->instance && t->vrf_id != VRF_UNKNOWN && t->bound && t->bound == t->l3vni)
+		t->published = t->bound;
+}
+
+static void got_vrf_add(vrf_id_t vrf_id, const char *name)
+{
+	struct known_vrf *v = vrf_of_name(name);
+	struct tenant *t;
+
+	/* the name is known under another id: refused */
+	if (v && v->vrf_id != vrf_id)
+		return;
+	if (!v) {
+		v = vrf_of_id(vrf_id);
+		/* the VRF of the id takes the name, its instance stays linked */
+		if (!v)
+			v = darr_append(bgpd.vrfs);
+		v->vrf_id = vrf_id;
+		strlcpy(v->name, name, sizeof(v->name));
+	}
+	t = tenant_of(name);
+	if (t && t->instance && !instance_of(vrf_id))
+		t->vrf_id = vrf_id;
+}
+
+static void got_vrf_delete(vrf_id_t vrf_id)
+{
+	struct known_vrf *v = vrf_of_id(vrf_id);
+	struct tenant *t = instance_of(vrf_id);
+
+	if (t) {
+		t->vrf_id = VRF_UNKNOWN;
+		t->published = 0;
+		t->bound = 0;
+		darr_free(t->prefixes);
+	}
+	if (v)
+		darr_remove(bgpd.vrfs, v - bgpd.vrfs);
+}
+
+static void got_l3vni_add(vrf_id_t vrf_id, vni_t vni)
+{
+	struct known_vrf *v = vrf_of_id(vrf_id);
+	struct tenant *t = v ? tenant_of(v->name) : NULL;
+
+	/* by the name bgpd has for the id */
+	if (!t || !bgpd.evpn_on || !t->l3vni || t->l3vni != vni)
+		return;
+	t->bound = vni;
+	t->absent = false;
+	publish(t);
+}
+
+static void got_l3vni_del(vrf_id_t vrf_id, vni_t vni)
+{
+	struct known_vrf *v = vrf_of_id(vrf_id);
+	struct tenant *instance = instance_of(vrf_id);
+	struct tenant *t = instance ? instance : v ? tenant_of(v->name) : NULL;
+
+	if (!t)
+		return;
+	if (t->bound == vni)
+		t->bound = 0;
+	if (instance && instance->published == vni)
+		instance->published = 0;
+}
+
+static void got_prefix(vrf_id_t vrf_id, const struct prefix *p, bool add)
+{
+	struct tenant *t = instance_of(vrf_id);
+	struct cached_prefix *c, *found = NULL;
+
+	if (!t)
+		return;
+	darr_foreach_p (t->prefixes, c)
+		if (prefix_same(&c->p, p))
+			found = c;
+	if (!add) {
+		if (found)
+			darr_remove(t->prefixes, found - t->prefixes);
+		return;
+	}
+	if (!found) {
+		found = darr_append(t->prefixes);
+		found->p = *p;
+	}
+	found->seen = true;
+}
+
+/* The DONE of a full replay: only the one asked last, of the underlay as bgpd knows it, counts. */
+static void got_done_all(vrf_id_t vrf_id, bool ready, uint32_t id)
+{
+	struct known_vrf *underlay = vrf_of_name(bgpd.underlay);
+	struct tenant *t;
+
+	if (!bgpd.evpn_on || !underlay || underlay->vrf_id != vrf_id || !ready || !id ||
+	    id != bgpd.replay)
+		return;
+	bgpd.replay = 0;
+	bgpd.sync_due = true;
+	darr_foreach_p (bgpd.tenants, t)
+		t->absent = t->l3vni && !t->bound;
+}
+
+/* The echo of the SYNC sent last sweeps what the replay left out. */
+static void got_sync(uint32_t id)
+{
+	struct tenant *t;
+	unsigned int i;
+
+	if (!id || id != bgpd.sync)
+		return;
+	bgpd.sync = 0;
+	darr_foreach_p (bgpd.tenants, t) {
+		if (t->published && t->published != t->bound)
+			t->published = 0;
+		for (i = darr_len(t->prefixes); i > 0; i--)
+			if (!t->prefixes[i - 1].seen)
+				darr_remove(t->prefixes, i - 1);
+	}
+}
+
+static void wire_prefix(vrf_id_t vrf_id, const char *text, bool add)
+{
+	unsigned int i;
+
+	for (i = 0; i < darr_len(on_wire); i++)
+		if (on_wire[i].vrf_id == vrf_id && strmatch(on_wire[i].text, text))
+			break;
+	if (add && i == darr_len(on_wire)) {
+		darr_append(on_wire);
+		on_wire[i].vrf_id = vrf_id;
+		strlcpy(on_wire[i].text, text, sizeof(on_wire[i].text));
+	} else if (!add && i < darr_len(on_wire)) {
+		darr_remove(on_wire, i);
+	}
+}
+
+/* The body of a VNI_ADD */
+static void vni_add_text(struct stream *msg, struct sent *m)
+{
+	struct ipaddr vtep;
+	vrf_id_t tenant;
+	struct in_addr group;
+	ifindex_t svi;
+
+	STREAM_GETL(msg, m->vni);
+	STREAM_GET_IPADDR(msg, &vtep);
+	STREAM_GET(&tenant, msg, sizeof(tenant));
+	STREAM_GET(&group, msg, sizeof(group));
+	STREAM_GET(&svi, msg, sizeof(svi));
+	snprintfrr(m->text, sizeof(m->text),
+		   "VNI_ADD vrf %u vni %u ip %pIA tenant %u group %pI4 svi %d", m->vrf_id, m->vni,
+		   &vtep, tenant, &group, svi);
+stream_failure:
+	return;
+}
+
+/* The body of an L3VNI_ADD */
+static void l3vni_add_text(struct stream *msg, struct sent *m)
+{
+	struct ethaddr rmac, vrr;
+	struct ipaddr vtep;
+	uint32_t reserved, svi, anycast;
+
+	STREAM_GETL(msg, m->vni);
+	STREAM_GET(&rmac, msg, sizeof(rmac));
+	STREAM_GET_IPADDR(msg, &vtep);
+	STREAM_GETL(msg, reserved);
+	STREAM_GETL(msg, svi);
+	STREAM_GET(&vrr, msg, sizeof(vrr));
+	STREAM_GETL(msg, anycast);
+	assert(!reserved);
+	snprintfrr(m->text, sizeof(m->text),
+		   "L3VNI_ADD vrf %u vni %u rmac %pEA ip %pIA svi %u vrr %pEA%s", m->vrf_id,
+		   m->vni, &rmac, &vtep, svi, &vrr, anycast ? " anycast" : "");
+stream_failure:
+	return;
+}
+
+int __wrap_zserv_send_message(struct zserv *client, struct stream *msg)
+{
+	bool heard = client == bgpd.session;
+	struct sent *m = darr_append(sent);
+	char name[VRF_NAMSIZ], text[PREFIX_STRLEN];
+	uint8_t complete, scope, ready;
+	struct vrf_data data;
+	struct zmsghdr hdr;
+	struct prefix p;
+	uint32_t id;
+	bool add;
+
+	memset(m, 0, sizeof(*m));
+	stream_set_getp(msg, 0);
+	zapi_parse_header(msg, &hdr);
+	m->to = client;
+	m->command = hdr.command;
+	m->vrf_id = hdr.vrf_id;
+	switch (hdr.command) {
+	case ZEBRA_VRF_ADD:
+		STREAM_GET(&data, msg, sizeof(data));
+		STREAM_GET(name, msg, VRF_NAMSIZ);
+		snprintfrr(m->text, sizeof(m->text), "VRF_ADD vrf %u %s", hdr.vrf_id, name);
+		if (heard)
+			got_vrf_add(hdr.vrf_id, name);
+		break;
+	case ZEBRA_VRF_DELETE:
+		snprintfrr(m->text, sizeof(m->text), "VRF_DELETE vrf %u", hdr.vrf_id);
+		if (heard)
+			got_vrf_delete(hdr.vrf_id);
+		break;
+	case ZEBRA_VNI_ADD:
+		vni_add_text(msg, m);
+		break;
+	case ZEBRA_VNI_DEL:
+		STREAM_GETL(msg, m->vni);
+		snprintfrr(m->text, sizeof(m->text), "VNI_DEL vrf %u vni %u", hdr.vrf_id, m->vni);
+		break;
+	case ZEBRA_L3VNI_ADD:
+		l3vni_add_text(msg, m);
+		if (heard)
+			got_l3vni_add(hdr.vrf_id, m->vni);
+		break;
+	case ZEBRA_L3VNI_DEL:
+		STREAM_GETL(msg, m->vni);
+		snprintfrr(m->text, sizeof(m->text), "L3VNI_DEL vrf %u vni %u", hdr.vrf_id, m->vni);
+		if (heard)
+			got_l3vni_del(hdr.vrf_id, m->vni);
+		break;
+	case ZEBRA_IP_PREFIX_ROUTE_ADD:
+	case ZEBRA_IP_PREFIX_ROUTE_DEL:
+		add = hdr.command == ZEBRA_IP_PREFIX_ROUTE_ADD;
+		STREAM_GET(&p, msg, sizeof(p));
+		prefix2str(&p, text, sizeof(text));
+		snprintfrr(m->text, sizeof(m->text), "PREFIX_%s vrf %u %s", add ? "ADD" : "DEL",
+			   hdr.vrf_id, text);
+		wire_prefix(hdr.vrf_id, text, add);
+		if (heard)
+			got_prefix(hdr.vrf_id, &p, add);
+		break;
+	case ZEBRA_EVPN_REPLAY_DONE:
+		STREAM_GETC(msg, complete);
+		STREAM_GETC(msg, scope);
+		STREAM_GETL(msg, m->vni);
+		STREAM_GETC(msg, ready);
+		STREAM_GETL(msg, id);
+		snprintfrr(m->text, sizeof(m->text), "DONE vrf %u %s vni %u%s%s%s", hdr.vrf_id,
+			   scope == ZAPI_EVPN_REPLAY_ALL     ? "all"
+			   : scope == ZAPI_EVPN_REPLAY_IPVRF ? "ip-vrf"
+							     : "l2vni",
+			   m->vni, complete ? "" : " incomplete", ready ? "" : " not ready",
+			   id ? "" : " unasked");
+		if (heard && scope == ZAPI_EVPN_REPLAY_ALL)
+			got_done_all(hdr.vrf_id, ready, id);
+		break;
+	case ZEBRA_EVPN_REPLAY_SYNC:
+		STREAM_GETL(msg, id);
+		snprintfrr(m->text, sizeof(m->text), "SYNC vrf %u", hdr.vrf_id);
+		if (heard)
+			got_sync(id);
+		break;
+	}
+	stream_free(msg);
+	return 0;
+
+stream_failure:
+	printf("cannot read a message of command %u\n", hdr.command);
+	exit(1);
+}
+
+/* the full replay's reads that are out: their kind and number (darr) */
+static struct kernel_read {
+	enum dplane_op_e op;
+	uint32_t read;
+} *reads, read_now;
+
+static enum zebra_dplane_result read_asked(enum dplane_op_e op, uint32_t read)
+{
+	*darr_append(reads) = (struct kernel_read){ .op = op, .read = read };
+	return ZEBRA_DPLANE_REQUEST_QUEUED;
+}
+
+enum zebra_dplane_result __wrap_dplane_fdb_read(struct zebra_ns *zns, uint32_t read)
+{
+	return read_asked(DPLANE_OP_FDB_READ, read);
+}
+
+enum zebra_dplane_result __wrap_dplane_neigh_read(struct zebra_ns *zns, uint32_t read)
+{
+	return read_asked(DPLANE_OP_NEIGH_READ, read);
+}
+
+uint32_t __wrap_dplane_ctx_get_evpn_replay_read(const struct zebra_dplane_ctx *ctx)
+{
+	return read_now.read;
+}
+
+void kernel_reads_end(void)
+{
+	struct zebra_dplane_ctx *ctx;
+
+	while (darr_len(reads)) {
+		read_now = reads[0];
+		darr_remove(reads, 0);
+		ctx = dplane_ctx_alloc();
+		dplane_ctx_set_op(ctx, read_now.op);
+		dplane_ctx_set_status(ctx, ZEBRA_DPLANE_REQUEST_SUCCESS);
+		zebra_vxlan_evpn_replay_read_done(ctx);
+		dplane_ctx_fini(&ctx);
+	}
+}
+
+static unsigned int nr_svd_notices;
+
+void __wrap_zebra_nhg_svd_changed(const struct interface *ifp)
+{
+	nr_svd_notices++;
+	__real_zebra_nhg_svd_changed(ifp);
+}
+
+unsigned int svd_notices(void)
+{
+	return nr_svd_notices;
+}
+
+static void settled(struct event *event)
+{
+	*(bool *)EVENT_ARG(event) = true;
+}
+
+void zebra_settle(void)
+{
+	struct event event;
+	bool done = false;
+
+	event_add_timer_msec(zrouter.master, settled, &done, 5, NULL);
+	while (!done && event_fetch(zrouter.master, &event))
+		event_call(&event);
+}
+
+unsigned int sent_count(void)
+{
+	return darr_len(sent);
+}
+
+const struct sent *sent_at(unsigned int i)
+{
+	return i < darr_len(sent) ? &sent[i] : NULL;
+}
+
+void sent_text(unsigned int first, char *buf, size_t size)
+{
+	unsigned int i;
+
+	buf[0] = '\0';
+	for (i = first; i < darr_len(sent); i++)
+		if (sent[i].text[0])
+			snprintfrr(buf + strlen(buf), size - strlen(buf), "%s%s",
+				   buf[0] ? "; " : "", sent[i].text);
+}
+
+struct zserv *bgpd_connect(void)
+{
+	static struct zserv sessions[16];
+	static unsigned int n;
+	struct zserv *client;
+	struct tenant *t;
+
+	assert(n < array_size(sessions));
+	client = &sessions[n++];
+	client->proto = ZEBRA_ROUTE_BGP;
+	client->sock = -1;
+	client->ended = true;
+	TAILQ_INIT(&client->gr_info_queue);
+	zserv_client_list_add_tail(&zrouter.client_list, client);
+	bgpd.session = client;
+	/* a binding is the word of the zebra session that gave it, what is published stays */
+	darr_foreach_p (bgpd.tenants, t) {
+		t->bound = 0;
+		t->absent = false;
+	}
+	bgpd.replay = 0;
+	/* the VRF inventory of the hello */
+	zebra_vrf_update_all(client);
+	return client;
+}
+
+void bgpd_disconnect(struct zserv *client)
+{
+	zserv_client_list_del(&zrouter.client_list, client);
+	if (bgpd.session == client)
+		bgpd.session = NULL;
+}
+
+void bgpd_close(struct zserv *client, bool gr)
+{
+	const struct hookent *he;
+
+	client->gr_instance_count = gr;
+	/* zserv.c alone can call its hook by name */
+	for (he = _hook_zserv_client_close.entries; he; he = he->next)
+		((int (*)(struct zserv *))he->hookfn)(client);
+	bgpd_disconnect(client);
+}
+
+void bgpd_evpn_set(const char *underlay)
+{
+	bgpd.evpn_on = underlay != NULL;
+	strlcpy(bgpd.underlay, underlay ? underlay : "", sizeof(bgpd.underlay));
+}
+
+void bgpd_instance_set(const char *vrf, bool there)
+{
+	struct tenant *t = tenant_get(vrf);
+	struct known_vrf *v = vrf_of_name(vrf);
+
+	if (t->instance == there)
+		return;
+	t->instance = there;
+	t->vrf_id = there && v ? v->vrf_id : VRF_UNKNOWN;
+	t->published = 0;
+	darr_free(t->prefixes);
+	/* the binding kept for an instance that comes later */
+	publish(t);
+}
+
+void bgpd_ipvrf_set(const char *vrf, vni_t l3vni)
+{
+	struct tenant *t = tenant_get(vrf);
+
+	if (t->l3vni == l3vni)
+		return;
+	/* unpublished with its IP-VRF, the prefixes stay the instance's */
+	t->l3vni = l3vni;
+	t->bound = 0;
+	t->published = 0;
+	t->absent = false;
+}
+
+/* A request in zebra's hands: its handler reads the body from the stream. */
+static void ask(uint8_t scope, vni_t vni, const char *vrf, uint32_t id)
+{
+	struct zmsghdr hdr = { .command = ZEBRA_EVPN_REPLAY, .vrf_id = VRF_DEFAULT };
+	char name[VRF_NAMSIZ] = "";
+	struct zserv *client = (struct zserv *)bgpd.session;
+	struct stream *s = stream_new(ZEBRA_SMALL_PACKET_SIZE);
+
+	assert(client);
+	stream_putc(s, scope);
+	stream_putl(s, vni);
+	if (scope == ZAPI_EVPN_REPLAY_IPVRF) {
+		strlcpy(name, vrf, sizeof(name));
+		stream_put(s, name, sizeof(name));
+	}
+	stream_putl(s, id);
+	zebra_vxlan_evpn_replay(client, &hdr, s, zebra_vrf_lookup_by_id(VRF_DEFAULT));
+	stream_free(s);
+}
+
+void bgpd_ask_all(void)
+{
+	struct cached_prefix *c;
+	struct tenant *t;
+
+	darr_foreach_p (bgpd.tenants, t)
+		darr_foreach_p (t->prefixes, c)
+			c->seen = false;
+	/* the echo of the SYNC before sweeps nothing */
+	bgpd.sync = 0;
+	bgpd.sync_due = false;
+	bgpd.replay = ++bgpd.last_id;
+	ask(ZAPI_EVPN_REPLAY_ALL, 0, NULL, bgpd.replay);
+}
+
+void bgpd_ask_ipvrf(const char *vrf, vni_t vni)
+{
+	ask(ZAPI_EVPN_REPLAY_IPVRF, vni, vrf, ++bgpd.last_id);
+}
+
+void bgpd_sync(void)
+{
+	struct zserv *client = (struct zserv *)bgpd.session;
+	struct known_vrf *underlay = vrf_of_name(bgpd.underlay);
+	struct zmsghdr hdr = { .command = ZEBRA_EVPN_REPLAY_SYNC };
+	struct stream *s;
+
+	/* bgpd sends one for a replay it took, no other */
+	if (!bgpd.sync_due || !client || !underlay)
+		return;
+	hdr.vrf_id = underlay->vrf_id;
+	bgpd.sync_due = false;
+	bgpd.sync = ++bgpd.last_id;
+	s = stream_new(ZEBRA_SMALL_PACKET_SIZE);
+	stream_putl(s, bgpd.sync);
+	zebra_vxlan_evpn_replay_sync(client, &hdr, s, zebra_vrf_lookup_by_id(hdr.vrf_id));
+	stream_free(s);
+}
+
+void bgpd_holds_text(const char *vrf, char *buf, size_t size)
+{
+	const struct tenant *t = tenant_of(vrf);
+	const struct cached_prefix *c;
+
+	buf[0] = '\0';
+	if (!t || !t->instance) {
+		strlcpy(buf, "no instance", size);
+		return;
+	}
+	if (t->published)
+		snprintfrr(buf, size, "L3VNI %u", t->published);
+	darr_foreach_p (t->prefixes, c)
+		snprintfrr(buf + strlen(buf), size - strlen(buf), "%s%pFX", buf[0] ? ", " : "",
+			   &c->p);
+	if (!buf[0])
+		strlcpy(buf, "-", size);
+}
+
+bool bgpd_bound(const char *vrf)
+{
+	const struct tenant *t = tenant_of(vrf);
+
+	return t && t->bound;
+}
+
+bool bgpd_replay_out(void)
+{
+	return bgpd.replay != 0;
+}
+
+bool bgpd_sent_prefix(vrf_id_t vrf_id, const char *p)
+{
+	unsigned int i;
+
+	for (i = 0; i < darr_len(on_wire); i++)
+		if (on_wire[i].vrf_id == vrf_id && strmatch(on_wire[i].text, p))
+			return true;
+	return false;
+}

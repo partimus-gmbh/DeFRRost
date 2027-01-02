@@ -13,7 +13,8 @@ VLAN and its VNI; giving the L3VNI back cleared that VNI, and binding the
 L2VNI did not restore it.
 
 RED's service L3VNI 300, then bd300 declared again (an L2VNI): a neighbor
-of vlan30 is then a local entry of VNI 300.
+of vlan30 is then a local entry of VNI 300. The same with one commit for each
+move, with the VXLAN device up and down at the commit.
 
 r1 alone runs a model bgpd: br0 with VLANs 10 (VNI 100) and 30 (VNI 300) on
 vxlan0, the SVIs vlan10 and vlan30 in VRF RED.
@@ -48,6 +49,7 @@ from evpn_mode_lib import (
     check_vni_type,
     expect,
     services,
+    zebra_vni,
 )
 
 pytestmark = [
@@ -155,6 +157,29 @@ def test_l3vni_back_to_l2(tgen):
     edits_ok(r1, vrf_edits("merge", services((100, 300))))
     expect(check_vni_type, r1, 300, "L2")
     expect(neighbor_learned(r1, 300, "10.30.0.5", "00:00:5e:00:53:05"))
+
+
+@pytest.mark.parametrize("device", ["up", "down"])
+def test_vni_moves_in_one_commit(tgen, device):
+    """VNI 300 becomes RED's L3VNI in one commit and bd300's in another, with
+    vxlan0 up or down at the commits and up after each."""
+    r1 = tgen.gears["r1"]
+    to_l3 = [("remove", ROOT + "/vpls[name='bd300']", None), ("merge", RED, RED_L3VNI)]
+    to_l2 = [("remove", RED + "/frr-services:l3vpn/domain[name='dc']", None)]
+    to_l2 += vrf_edits("merge", services((100, 300)))
+    for edits, kind in ((to_l3, "L3"), (to_l2, "L2")):
+        r1.cmd_raises("ip link set vxlan0 %s" % device)
+        edits_ok(r1, edits)
+        expect(check_vni_type, r1, 300, kind)
+        r1.cmd_raises("ip link set vxlan0 up")
+        if kind == "L3":
+            expect(
+                lambda: topotest.json_cmp(
+                    zebra_vni(r1, 300), {"type": "L3", "state": "Up"}
+                )
+            )
+    address = "10.30.0.%d" % (6 if device == "up" else 7)
+    expect(neighbor_learned(r1, 300, address, "00:00:5e:00:53:05"))
 
 
 def test_memory_leaks(tgen):

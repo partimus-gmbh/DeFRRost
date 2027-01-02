@@ -7,7 +7,11 @@
  *   the invariants checked after each step;
  * - the plan of a commit and the numbering: every pair of inventories of
  *   two L2 keys and one L3 key, with their Linux VRF changed or not, each
- *   old key live or not.
+ *   old key live or not;
+ * - the binding of the L3 instances: every world of two vrf entries, two
+ *   VRFs and the mode, every event and every sequence of two in it, and
+ *   every world to every other in one run, against what the worlds alone
+ *   say.
  *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
  */
@@ -801,6 +805,721 @@ static void plan_rows(void)
 	darr_free(acts);
 }
 
+/* ------------------------------------------------------------------ */
+/* the binding of the L3 instances                                    */
+/* ------------------------------------------------------------------ */
+
+/*
+ * A world is a declaration, the VRFs A and B and whether the mode is
+ * stated:
+ * - declaration 0 has no domain; 1 + 13 * k + inv has the inventory inv
+ *   over the underlay U (k 0), U with the transport off (1) or A (2);
+ * - U is a VRF of its own that is always usable.
+ */
+#define N_INVS	      13
+#define N_DECLS	      (1 + 3 * N_INVS)
+#define N_VRF_PAIRS   37
+#define N_WORLDS      (N_DECLS * N_VRF_PAIRS * 2)
+#define N_VRF_CHANGES 348
+
+/* the two keys of an inventory: absent, or an L3VNI and the VRF named (0: A, 1: B) */
+struct inv_key {
+	bool there;
+	vni_t vni;
+	int name;
+};
+
+static struct inv_key invs[N_INVS][2];
+
+/* what can be of a VRF's name */
+enum vrf_kind {
+	NO_VRF,
+	NOT_ACTIVE,
+	/* active, its id leads to another object */
+	NOT_FOUND,
+	USABLE,
+};
+
+struct vrf_state {
+	enum vrf_kind kind;
+	/* USABLE: one of two objects under one of two ids */
+	int object;
+	uint32_t id;
+};
+
+static struct vrf_state vrf_pairs[N_VRF_PAIRS][2];
+
+/* objects of the VRFs: only their addresses count */
+static const char objects[5];
+#define OBJECT_U     (&objects[2])
+#define OBJECT_OTHER (&objects[3])
+#define ID_U	     9
+
+struct world {
+	int decl;
+	int vrfs;
+	bool mode;
+};
+
+static struct world world_of(int i)
+{
+	return (struct world){ i / (N_VRF_PAIRS * 2), i / 2 % N_VRF_PAIRS, i % 2 };
+}
+
+static bool vrf_state_same(const struct vrf_state *a, const struct vrf_state *b)
+{
+	return a->kind == b->kind &&
+	       (a->kind != USABLE || (a->object == b->object && a->id == b->id));
+}
+
+static void worlds_init(void)
+{
+	static const struct vrf_state states[] = {
+		{ NO_VRF },	  { NOT_ACTIVE },   { NOT_FOUND },    { USABLE, 0, 0 },
+		{ USABLE, 0, 1 }, { USABLE, 1, 0 }, { USABLE, 1, 1 },
+	};
+	const struct vrf_state *a, *b;
+	unsigned int i, j, n = 0;
+
+	for (i = 0; i < 5; i++)
+		for (j = 0; j < 5; j++) {
+			struct inv_key x = {}, y = {};
+
+			if (i)
+				x = (struct inv_key){ true, i > 2 ? V2 : V1, (i - 1) % 2 };
+			if (j)
+				y = (struct inv_key){ true, j > 2 ? V2 : V1, (j - 1) % 2 };
+			/* a commit refuses two entries with one L3VNI or one Linux VRF */
+			if (i && j && (x.vni == y.vni || x.name == y.name))
+				continue;
+			assert(n < N_INVS);
+			invs[n][0] = x;
+			invs[n++][1] = y;
+		}
+	assert(n == N_INVS);
+	n = 0;
+	for (i = 0; i < array_size(states); i++)
+		for (j = 0; j < array_size(states); j++) {
+			a = &states[i];
+			b = &states[j];
+			if (a->kind == USABLE && b->kind == USABLE &&
+			    (a->object == b->object || a->id == b->id))
+				continue;
+			assert(n < N_VRF_PAIRS);
+			vrf_pairs[n][0] = *a;
+			vrf_pairs[n++][1] = *b;
+		}
+	assert(n == N_VRF_PAIRS);
+}
+
+/* what the world says, worked out here from the world alone */
+
+static struct zevpn_vrf_ref ref_of(int name, int vrfs)
+{
+	const struct vrf_state *s = &vrf_pairs[vrfs][name];
+
+	if (s->kind != USABLE)
+		return (struct zevpn_vrf_ref){};
+	return (struct zevpn_vrf_ref){ &objects[s->object], s->id };
+}
+
+static struct zevpn_vrf_ref asked_in(const struct world *w)
+{
+	if (!w->mode || !w->decl)
+		return (struct zevpn_vrf_ref){};
+	if ((w->decl - 1) / N_INVS == 2)
+		return ref_of(0, w->vrfs);
+	return (struct zevpn_vrf_ref){ OBJECT_U, ID_U };
+}
+
+static bool transport_in(const struct world *w)
+{
+	return w->decl && (w->decl - 1) / N_INVS != 1;
+}
+
+/* the key k as declared, and as applied */
+static struct inv_key declared_in(const struct world *w, int k)
+{
+	return w->decl ? invs[(w->decl - 1) % N_INVS][k] : (struct inv_key){};
+}
+
+static struct inv_key applied_in(const struct world *w, int k)
+{
+	return w->mode ? declared_in(w, k) : (struct inv_key){};
+}
+
+static struct zevpn_vrf_ref bound_in(const struct world *w, int k)
+{
+	struct inv_key key = applied_in(w, k);
+
+	if (!key.there || !asked_in(w).object || !transport_in(w))
+		return (struct zevpn_vrf_ref){};
+	return ref_of(key.name, w->vrfs);
+}
+
+static bool ref_eq(struct zevpn_vrf_ref a, struct zevpn_vrf_ref b)
+{
+	return a.object == b.object && (!a.object || a.id == b.id);
+}
+
+/* a commit refuses an underlay beside the default VRF that has an L3VNI of its own */
+static bool world_refused(const struct world *w)
+{
+	int k;
+
+	if (!w->decl || (w->decl - 1) / N_INVS != 2)
+		return false;
+	for (k = 0; k < 2; k++)
+		if (declared_in(w, k).there && !declared_in(w, k).name)
+			return true;
+	return false;
+}
+
+/*
+ * zebra as the program drives it: the stored inventory with its
+ * incarnations, the set of the last run and the selection it left.
+ */
+struct zstate {
+	/* the incarnation of each key as stored, 0 for none */
+	uint64_t stored[2];
+	uint64_t counter;
+	struct zevpn_l3_elem set[2];
+	unsigned int n_set;
+	struct zevpn_vrf_ref held;
+};
+
+static const struct zevpn_inst_key l3_keys[2] = {
+	{ ZEVPN_INST_L3, "dc", "one" },
+	{ ZEVPN_INST_L3, "dc", "two" },
+};
+static const char *const vrf_names[2] = { "A", "B" };
+
+/* the entries of a declaration, in the order that is not the keys' */
+static unsigned int entries_of(const struct world *w, const uint64_t incarnations[2],
+			       struct zevpn_inst_entry entries[2])
+{
+	unsigned int n = 0;
+	struct inv_key key;
+	int k;
+
+	for (k = 1; k >= 0; k--) {
+		key = declared_in(w, k);
+		if (!key.there)
+			continue;
+		entries[n] = entry_of(l3_keys[k], key.vni, "", vrf_names[key.name],
+				      incarnations ? incarnations[k] : 0);
+		n++;
+	}
+	return n;
+}
+
+/* The commit of to's declaration after from's, by the production numbering. */
+static void number(const struct world *from, const struct world *to, struct zstate *z)
+{
+	struct zevpn_inst_entry before[2], after[2];
+	struct zevpn_inst_action *acts = NULL;
+	unsigned int n_before, n_after, i;
+
+	n_before = entries_of(from, z->stored, before);
+	n_after = entries_of(to, NULL, after);
+	zevpn_commit_plan(before, n_before, NULL, after, n_after, &acts);
+	zevpn_inventory_number(before, n_before, after, n_after, acts, darr_len(acts), &z->counter);
+	darr_free(acts);
+	z->stored[0] = z->stored[1] = 0;
+	for (i = 0; i < n_after; i++)
+		z->stored[zevpn_inst_key_cmp(&after[i].key, &l3_keys[0]) ? 1 : 0] =
+			after[i].incarnation;
+}
+
+/* The numbering depends on the declarations alone: each path of two commits once. */
+struct numbered {
+	uint64_t stored[2];
+	uint64_t counter;
+};
+
+static struct numbered numbered1[N_DECLS];
+static struct numbered numbered2[N_DECLS][N_DECLS];
+static struct numbered numbered3[N_DECLS][N_DECLS][N_DECLS];
+
+static struct numbered number_after(const struct numbered *n, int from, int to)
+{
+	struct zstate z = { .stored = { n->stored[0], n->stored[1] }, .counter = n->counter };
+	struct world a = { .decl = from }, b = { .decl = to };
+
+	number(&a, &b, &z);
+	return (struct numbered){ { z.stored[0], z.stored[1] }, z.counter };
+}
+
+static void numbered_init(void)
+{
+	static const struct numbered none = { .counter = 1 };
+	int a, b, c;
+
+	for (a = 0; a < N_DECLS; a++) {
+		numbered1[a] = number_after(&none, 0, a);
+		for (b = 0; b < N_DECLS; b++) {
+			numbered2[a][b] = number_after(&numbered1[a], a, b);
+			for (c = 0; c < N_DECLS; c++)
+				numbered3[a][b][c] = number_after(&numbered2[a][b], b, c);
+		}
+	}
+}
+
+static void facts_of(int vrfs, struct zevpn_vrf_facts facts[2], unsigned int *n)
+{
+	const struct vrf_state *s;
+	int name;
+
+	*n = 0;
+	for (name = 0; name < 2; name++) {
+		s = &vrf_pairs[vrfs][name];
+		if (s->kind == NO_VRF)
+			continue;
+		memset(&facts[*n], 0, sizeof(facts[*n]));
+		strlcpy(facts[*n].name, vrf_names[name], sizeof(facts[*n].name));
+		facts[*n].ref.object = s->kind == USABLE ? &objects[s->object] : OBJECT_OTHER;
+		facts[*n].ref.id = s->id;
+		facts[*n].known = true;
+		facts[*n].active = s->kind != NOT_ACTIVE;
+		facts[*n].found_by_id = s->kind == USABLE;
+		(*n)++;
+	}
+}
+
+/* one expected action */
+struct due {
+	enum zevpn_l3_action_kind kind;
+	int key;
+	vni_t vni;
+	struct zevpn_vrf_ref vrf, selection;
+};
+
+/* What a run from w0 to w1 must do, by the two worlds alone. */
+static unsigned int due_actions(const struct world *w0, const struct world *w1, struct due due[8])
+{
+	struct zevpn_vrf_ref sel0 = asked_in(w0), sel1 = asked_in(w1), none = {};
+	struct zevpn_vrf_ref b0[2], b1[2];
+	struct inv_key a0[2], a1[2];
+	bool same[2], rebound[2];
+	unsigned int n = 0;
+	int k;
+
+	for (k = 0; k < 2; k++) {
+		a0[k] = applied_in(w0, k);
+		a1[k] = applied_in(w1, k);
+		b0[k] = bound_in(w0, k);
+		b1[k] = bound_in(w1, k);
+		same[k] = a0[k].there && a1[k].there && a0[k].vni == a1[k].vni;
+		rebound[k] = !same[k] || !ref_eq(b0[k], b1[k]) ||
+			     (b0[k].object && !ref_eq(sel0, sel1));
+	}
+	for (k = 0; k < 2; k++)
+		if (b0[k].object && rebound[k])
+			due[n++] = (struct due){ ZEVPN_L3_LOSS, k, a0[k].vni, b0[k], sel0 };
+	for (k = 0; k < 2; k++)
+		if (a0[k].there && !same[k])
+			due[n++] = (struct due){ ZEVPN_L3_RETIRE, k, a0[k].vni, none, none };
+	for (k = 0; k < 2; k++)
+		if (a1[k].there && !same[k])
+			due[n++] = (struct due){ ZEVPN_L3_MAKE, k, a1[k].vni, none, none };
+	for (k = 0; k < 2; k++)
+		if (b1[k].object && rebound[k])
+			due[n++] = (struct due){ ZEVPN_L3_GAIN, k, a1[k].vni, b1[k], sel1 };
+	return n;
+}
+
+/* The set and the selection against the last world, and the elements against the set before. */
+static const char *set_wrong(const struct zevpn_l3_plan *plan, const struct zstate *before,
+			     const struct world *w0, const struct world *w1,
+			     const uint64_t stored[2])
+{
+	struct zevpn_vrf_ref sel = asked_in(w1), vrf;
+	const struct zevpn_l3_elem *e;
+	struct inv_key key, old;
+	unsigned int n = 0, m = 0;
+	int k;
+
+	for (k = 0; k < 2; k++) {
+		key = applied_in(w1, k);
+		old = applied_in(w0, k);
+		if (key.there) {
+			if (n >= darr_len(plan->after))
+				return "an element is missing";
+			e = &plan->after[n++];
+			vrf = bound_in(w1, k);
+			if (zevpn_inst_key_cmp(&e->entry.key, &l3_keys[k]) ||
+			    e->entry.vni != key.vni ||
+			    strcmp(e->entry.linux_vrf, vrf_names[key.name]) ||
+			    e->entry.incarnation != stored[k] || !stored[k])
+				return "an element has not its entry's values";
+			if (!ref_eq(e->vrf, vrf) || zevpn_l3_live(e) != !!vrf.object)
+				return "an element is bound to another VRF than it should be";
+			if (!ref_eq(e->selection, vrf.object ? sel : (struct zevpn_vrf_ref){}))
+				return "an element is bound under another selection";
+			/* another instance exactly when the key is new or has another L3VNI */
+			if (old.there && (before->set[m].entry.incarnation ==
+					  e->entry.incarnation) != (old.vni == key.vni))
+				return "an incarnation";
+		}
+		if (old.there)
+			m++;
+	}
+	if (n != darr_len(plan->after))
+		return "an element too many";
+	if (n == 2 && plan->after[0].vrf.object && plan->after[1].vrf.object &&
+	    (plan->after[0].vrf.object == plan->after[1].vrf.object ||
+	     plan->after[0].vrf.id == plan->after[1].vrf.id))
+		return "two instances are bound to one VRF";
+	return NULL;
+}
+
+static const char *actions_wrong(const struct zevpn_l3_plan *plan, const struct world *w0,
+				 const struct world *w1)
+{
+	struct zevpn_vrf_ref sel0 = asked_in(w0), sel1 = asked_in(w1);
+	unsigned int selection = 0, i, n;
+	struct due due[8];
+
+	if (!ref_eq(sel0, sel1))
+		selection = (sel0.object ? ZEVPN_SELECTION_OFF : 0) |
+			    (sel1.object ? ZEVPN_SELECTION_ON : 0);
+	if (plan->selection != selection)
+		return "what happens to the selection";
+	n = due_actions(w0, w1, due);
+	if (n != darr_len(plan->actions))
+		return "the number of actions";
+	for (i = 0; i < n; i++)
+		if (plan->actions[i].kind != due[i].kind ||
+		    zevpn_inst_key_cmp(&plan->actions[i].key, &l3_keys[due[i].key]) ||
+		    plan->actions[i].vni != due[i].vni ||
+		    !ref_eq(plan->actions[i].vrf, due[i].vrf) ||
+		    !ref_eq(plan->actions[i].selection, due[i].selection))
+			return "an action or its place";
+	return NULL;
+}
+
+/* One run of z from the world w0 to w1, whose stored inventory is numbered. */
+static void run(struct zstate *z, const struct world *w0, const struct world *w1,
+		const struct numbered *numbered, unsigned long long at)
+{
+	struct zevpn_inst_entry entries[2];
+	struct zevpn_vrf_facts facts[2];
+	struct zevpn_l3_world world = { .entries = entries, .vrfs = facts, .held = z->held };
+	struct zevpn_l3_plan plan;
+	const char *wrong;
+	unsigned int i;
+
+	if (w1->mode)
+		world.n_entries = entries_of(w1, numbered->stored, entries);
+	facts_of(w1->vrfs, facts, &world.n_vrfs);
+	world.asked = asked_in(w1);
+	world.transport = transport_in(w1);
+	zevpn_l3_plan(z->set, z->n_set, &world, &plan);
+	wrong = actions_wrong(&plan, w0, w1);
+	if (!wrong)
+		wrong = set_wrong(&plan, z, w0, w1, numbered->stored);
+	if (wrong)
+		violation("binding of the L3 instances", wrong, at);
+	z->n_set = MIN(darr_len(plan.after), array_size(z->set));
+	for (i = 0; i < z->n_set; i++)
+		z->set[i] = plan.after[i];
+	z->held = world.asked;
+	zevpn_l3_plan_free(&plan);
+}
+
+/* the world after event e of w, false for no event of w */
+#define N_EVENTS (N_DECLS + N_VRF_PAIRS + 1)
+
+static bool event_of(const struct world *w, int e, struct world *next)
+{
+	const struct vrf_state *a = vrf_pairs[w->vrfs], *b;
+
+	*next = *w;
+	if (e < N_DECLS) {
+		next->decl = e;
+		return true;
+	}
+	if (e < N_DECLS + N_VRF_PAIRS) {
+		/* one name's VRF is something else */
+		next->vrfs = e - N_DECLS;
+		b = vrf_pairs[next->vrfs];
+		return vrf_state_same(&a[0], &b[0]) != vrf_state_same(&a[1], &b[1]);
+	}
+	/* the mode is stated, once more too: that does nothing */
+	next->mode = true;
+	return true;
+}
+
+static void from_nothing(struct zstate *z, const struct world *w, unsigned long long at)
+{
+	static const struct world nothing;
+
+	memset(z, 0, sizeof(*z));
+	run(z, &nothing, w, &numbered1[w->decl], at);
+}
+
+static void l3_events(void)
+{
+	unsigned long long cells = 0, sequences = 0, refused = 0;
+	struct zstate z0, z1, z2;
+	struct world w0, w1, w2;
+	bool sequences_ok, ok;
+	int i, e1, e2;
+
+	violated = false;
+	for (i = 0; i < N_WORLDS; i++) {
+		w0 = world_of(i);
+		refused += world_refused(&w0);
+		from_nothing(&z0, &w0, i);
+	}
+	printf("%llu of %d worlds have a declaration that a commit refuses\n", refused, N_WORLDS);
+	check("binding: every world from nothing", !violated && N_WORLDS == 2960);
+
+	violated = false;
+	for (i = 0; i < N_WORLDS; i++) {
+		w0 = world_of(i);
+		from_nothing(&z0, &w0, i);
+		for (e1 = 0; e1 < N_EVENTS; e1++) {
+			if (!event_of(&w0, e1, &w1))
+				continue;
+			z1 = z0;
+			run(&z1, &w0, &w1, &numbered2[w0.decl][w1.decl], cells);
+			cells++;
+		}
+	}
+	ok = !violated && cells == 149200;
+	check("binding: every event in every world", ok);
+
+	violated = false;
+	for (i = 0; i < N_WORLDS; i++) {
+		w0 = world_of(i);
+		from_nothing(&z0, &w0, i);
+		for (e1 = 0; e1 < N_EVENTS; e1++) {
+			if (!event_of(&w0, e1, &w1))
+				continue;
+			z1 = z0;
+			run(&z1, &w0, &w1, &numbered2[w0.decl][w1.decl], sequences);
+			for (e2 = 0; e2 < N_EVENTS; e2++) {
+				if (!event_of(&w1, e2, &w2))
+					continue;
+				z2 = z1;
+				run(&z2, &w1, &w2, &numbered3[w0.decl][w1.decl][w2.decl],
+				    sequences);
+				sequences++;
+			}
+		}
+	}
+	sequences_ok = !violated && sequences == 7529360;
+	if (!sequences_ok)
+		fprintf(stderr, "cells %llu, sequences %llu\n", cells, sequences);
+	check("binding: every sequence of two events", sequences_ok);
+}
+
+/*
+ * Every world to every world in one run: names moved between the VRFs
+ * without an event, together with a commit or an event of another VRF.
+ */
+static void l3_pairs(void)
+{
+	unsigned long long pairs = 0;
+	struct world w0, w1;
+	struct zstate z0, z1;
+	int i, j;
+
+	violated = false;
+	for (i = 0; i < N_WORLDS; i++) {
+		w0 = world_of(i);
+		from_nothing(&z0, &w0, i);
+		for (j = 0; j < N_WORLDS; j++) {
+			w1 = world_of(j);
+			/* the mode never goes back */
+			if (w0.mode && !w1.mode)
+				continue;
+			z1 = z0;
+			run(&z1, &w0, &w1, &numbered2[w0.decl][w1.decl], pairs);
+			pairs++;
+		}
+	}
+	check("binding: every world to every world in one run", !violated && pairs == 6571200);
+}
+
+/* The domain renamed under each world: every instance ends and another one starts. */
+static void l3_domain_renamed(void)
+{
+	static const enum zevpn_l3_action_kind kinds[] = { ZEVPN_L3_LOSS, ZEVPN_L3_RETIRE,
+							   ZEVPN_L3_MAKE, ZEVPN_L3_GAIN };
+	struct zevpn_inst_entry before[2], after[2];
+	struct zevpn_inst_action *acts = NULL;
+	struct zevpn_l3_world world;
+	struct zevpn_vrf_facts facts[2];
+	struct zevpn_l3_plan plan;
+	unsigned int n, k, i, a, renamed = 0;
+	uint64_t counter;
+	struct zstate z;
+	struct world w;
+	bool ok = true;
+
+	for (i = 0; i < N_WORLDS; i++) {
+		w = world_of(i);
+		if (!w.mode || !w.decl)
+			continue;
+		from_nothing(&z, &w, i);
+		counter = numbered1[w.decl].counter;
+		n = entries_of(&w, numbered1[w.decl].stored, before);
+		entries_of(&w, NULL, after);
+		for (k = 0; k < n; k++)
+			strlcpy(after[k].key.domain, "dc2", sizeof(after[k].key.domain));
+		zevpn_commit_plan(before, n, NULL, after, n, &acts);
+		zevpn_inventory_number(before, n, after, n, acts, darr_len(acts), &counter);
+		darr_reset(acts);
+		world = (struct zevpn_l3_world){ .entries = after,
+						 .n_entries = n,
+						 .vrfs = facts,
+						 .held = z.held,
+						 .asked = asked_in(&w),
+						 .transport = transport_in(&w) };
+		facts_of(w.vrfs, facts, &world.n_vrfs);
+		zevpn_l3_plan(z.set, z.n_set, &world, &plan);
+		ok = ok && !plan.selection && darr_len(plan.after) == n;
+		for (k = 0, a = 0; k < array_size(kinds); k++) {
+			unsigned int due = 0, j;
+
+			/* a held instance neither loses nor gains */
+			for (j = 0; j < n; j++)
+				due += kinds[k] == ZEVPN_L3_RETIRE || kinds[k] == ZEVPN_L3_MAKE ||
+				       zevpn_l3_live(&z.set[j]);
+			while (a < darr_len(plan.actions) && plan.actions[a].kind == kinds[k]) {
+				ok = ok &&
+				     !strcmp(plan.actions[a].key.domain, k < 2 ? "dc" : "dc2");
+				a++;
+				due--;
+			}
+			ok = ok && !due;
+		}
+		ok = ok && a == darr_len(plan.actions);
+		for (k = 0; k < n; k++)
+			ok = ok && after[k].incarnation >= numbered1[w.decl].counter;
+		zevpn_l3_plan_free(&plan);
+		renamed++;
+	}
+	darr_free(acts);
+	check("binding: the domain renamed ends each instance and starts another",
+	      ok && renamed == 39 * N_VRF_PAIRS);
+}
+
+static void vrf_usable_table(void)
+{
+	struct zevpn_vrf_facts f = { .name = "A" };
+	bool ok = true;
+	int i;
+
+	for (i = 0; i < 16; i++) {
+		f.ref.object = i & 1 ? &objects[0] : NULL;
+		f.active = i & 2;
+		f.known = i & 4;
+		f.found_by_id = i & 8;
+		ok = ok && zevpn_vrf_facts_usable(&f) == (i == 15);
+	}
+	check("a VRF is usable with all of its four facts alone", ok);
+}
+
+/* The blocked VLAN: every fact with every message, then every sequence of six. */
+static void vlan_blocked_cases(void)
+{
+	/* what a message says alone: it blocks, it ends the block, or it says nothing of it */
+	static const int says[] = {
+		[ZEVPN_VLAN_TOLD_FORWARDING] = 0, [ZEVPN_VLAN_TOLD_BLOCKING] = 1,
+		[ZEVPN_VLAN_TOLD_OTHER] = -1,	  [ZEVPN_VLAN_TOLD_SAME] = -1,
+		[ZEVPN_VLAN_TOLD_ANOTHER] = 0,
+	};
+	const unsigned int n = array_size(says);
+	unsigned int before, told, i, at, code, codes = 1;
+	bool ok = true, blocked, want;
+
+	for (before = 0; before < 2; before++)
+		for (told = 0; told < n; told++)
+			if (zevpn_vlan_blocked(before, told) !=
+			    (says[told] < 0 ? !!before : !!says[told]))
+				ok = false;
+	check("VLAN: every message on a VLAN that is blocked and one that is not", ok);
+
+	for (i = 0; i < 6; i++)
+		codes *= n;
+	for (ok = true, code = 0; code < codes; code++) {
+		/* the last message that says anything counts, none is no block */
+		blocked = want = false;
+		for (i = 0, at = code; i < 6; i++, at /= n) {
+			blocked = zevpn_vlan_blocked(blocked, at % n);
+			if (says[at % n] >= 0)
+				want = says[at % n];
+			if (blocked != want)
+				ok = false;
+		}
+	}
+	check("VLAN: every sequence of six messages, the last that says it counts", ok);
+}
+
+/* The VLAN's record as zebra keeps it: it names one VNI and counts the references of the others. */
+struct vlan_record {
+	/* another VNI came first, the VNI's own references are counted in extra */
+	bool other;
+	/* no other VNI: the record names the VNI */
+	bool named;
+	unsigned int extra;
+};
+
+static void vlan_ref_cases(void)
+{
+	unsigned int code, i, at, n_events = 2, len = 8;
+	bool ok = true, broken = false;
+
+	for (i = 0; i < 8; i++) {
+		bool given = i & 1, other = i & 2;
+		enum zevpn_vlan_ref_event event = i & 4 ? ZEVPN_VLAN_REF_TAKE : ZEVPN_VLAN_REF_GIVE;
+		struct zevpn_vlan_ref_answer a = zevpn_vlan_ref_step(given, event, other);
+
+		if (a.given_back != (event == ZEVPN_VLAN_REF_GIVE))
+			ok = false;
+		if (a.tell != (event == ZEVPN_VLAN_REF_GIVE ? !given : given || !other))
+			ok = false;
+	}
+	check("VLAN reference: every event on every state", ok);
+
+	/* the device's own reference stands at the start of every sequence */
+	for (code = 0; code < 2U << len; code++) {
+		struct vlan_record vlan = { .other = code & 1 };
+		bool given = false;
+
+		vlan.named = !vlan.other;
+		vlan.extra = vlan.other;
+		for (i = 0, at = code >> 1; i < len; i++, at /= n_events) {
+			enum zevpn_vlan_ref_event event = at % n_events;
+			struct zevpn_vlan_ref_answer a = zevpn_vlan_ref_step(given, event,
+									     vlan.other);
+
+			given = a.given_back;
+			if (a.tell && event == ZEVPN_VLAN_REF_TAKE) {
+				if (vlan.other)
+					vlan.extra++;
+				else
+					vlan.named = true;
+			} else if (a.tell) {
+				if (vlan.other && !vlan.extra)
+					broken = true;
+				else if (vlan.other)
+					vlan.extra--;
+				else
+					vlan.named = false;
+			}
+			/* the device counts once, or not at all once it gave it back */
+			if (vlan.other ? vlan.extra != !given : vlan.named != !given)
+				broken = true;
+		}
+	}
+	check("VLAN reference: every sequence of eight events counts the device once at most",
+	      !broken);
+}
+
 int main(int argc, char **argv)
 {
 	struct kind_values l2, l3;
@@ -815,6 +1534,14 @@ int main(int argc, char **argv)
 	sequences(&l3, "step: every sequence of up to six events of an L3 key", 2222220ULL);
 	plan_rows();
 	plan_cases();
+	worlds_init();
+	numbered_init();
+	vrf_usable_table();
+	l3_events();
+	l3_pairs();
+	l3_domain_renamed();
+	vlan_blocked_cases();
+	vlan_ref_cases();
 
 	printf("end.\n");
 	return failed;

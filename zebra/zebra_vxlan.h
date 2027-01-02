@@ -31,12 +31,26 @@ struct zebra_dplane_ctx;
 struct zebra_vxlan_if_update_ctx;
 
 /*
- * EVPN on follows the mode the connected bgpd stated (ZEBRA_EVPN_MODE):
- * off while unset; model, a domain that frr-services declares whose
- * underlay VRF is active. Every reader goes through zebra_evpn_on(), or zebra_evpn_on_vrf() where
- * a message names its VRF: on, and that VRF is the EVPN VRF.
+ * EVPN is on while a VRF is selected for it. The selection follows the mode
+ * the connected bgpd stated (ZEBRA_EVPN_MODE: off while unset) and the
+ * domain that frr-services declares, at each commit and each VRF that is
+ * enabled or disabled: a rename of a VRF changes it at the next of these.
+ * Every reader goes through zebra_evpn_on(), or zebra_evpn_on_vrf() where a
+ * message names its VRF: on, and that VRF is the EVPN VRF.
  */
 extern bool zebra_evpn_on(void);
+/*
+ * The number of the selection: another one with every EVPN VRF that is
+ * selected and with every end of one. What bgpd tells of remote ends
+ * belongs to the selection it is told under. All of it that zebra holds
+ * goes when that ends, so what is still queued then is dropped by its
+ * number (process_subq_evpn()).
+ */
+extern uint64_t zebra_evpn_selection_number(void);
+/* bgpd stated the model mode: what frr-services declares is applied */
+extern bool zebra_evpn_model_mode(void);
+/* the VRF name of the underlay that is applied: in model mode with a domain declared, else NULL */
+extern const char *zebra_evpn_underlay_name(void);
 extern bool zebra_evpn_on_vrf(const struct zebra_vrf *zvrf);
 
 /*
@@ -47,7 +61,8 @@ extern bool zebra_evpn_on_vrf(const struct zebra_vrf *zvrf);
  * only: live does not say that vrf is the VRF the selection was set to, a
  * VRF made after that one ended can hold the same address. Unless
  * unlisted, on is zebra_evpn_on() and reason, while off, the first of: no
- * domain, mode unset, underlay VRF not active, unknown.
+ * domain, mode unset, underlay VRF not active, not found by its id, not
+ * taken up yet.
  * With unlisted the reason says so and on is not known. model is whether
  * the mode is model mode, as the admission of the VNIs tests it, mode the
  * mode's name.
@@ -80,9 +95,7 @@ static inline bool is_evpn_enabled(void)
 /*
  * A VNI is admitted (zebra makes its zevpn and announces it) while EVPN is
  * on: the VNI of a bridge domain of frr-services while the domain's
- * transport/vxlan/admin-state is enable. While EVPN is off zebra keeps the
- * local zevpns an L3VNI to L2VNI transition makes; EVPN going on retires
- * those not admitted.
+ * transport/vxlan/admin-state is enable.
  */
 extern bool zebra_evpn_vni_admitted(vni_t vni);
 
@@ -111,11 +124,12 @@ struct zebra_evpn_bd_decl {
  *   (the VNIs and L3VNIs admitted);
  * - bds: the bridge domains' VNIs, a darr sorted by VNI without
  *   duplicates; their flooding and subnet advertisement;
- * - l3vnis: the l3vpns' L3VNIs by VRF name;
+ * - l3vnis: the l3vpns' L3VNIs, for the log: the L3 instances follow the
+ *   inventory (zevpn_inventory_applied());
  * - dad: the domain's duplicate address detection, as one set;
  * - mode_owned: the first path only a model bgpd's mode applies (logged
  *   as ignored while the mode is unset), "" if none.
- * The callee takes the darrs (bds, l3vnis) and sets them NULL.
+ * The callee takes the darr bds and sets it NULL.
  */
 struct zebra_evpn_decl {
 	bool domain;
@@ -144,21 +158,13 @@ extern bool zebra_evpn_dad_not_applied(void);
 extern void zebra_evpn_dad_applied_check(void);
 
 /*
- * An L3VNI is admitted (zebra sends it to the client, replays it and
- * realizes it on an oper-up) while it is a realized service L3VNI, which
- * it is only while EVPN is on.
+ * An L3VNI is admitted (zebra sends it to the client and replays it) while
+ * its instance is live: bound to its tenant's VRF (zebra_evpn_l3.h).
  */
 extern bool zebra_evpn_l3vni_admitted(vni_t vni);
 
-/*
- * Realize the service L3VNIs that are wanted and take back the rest, all
- * removals before any add: after a commit of frr-services, a mode change,
- * and a VRF that became active or inactive.
- */
-extern void zebra_evpn_l3vni_reconcile(void);
-
-/* A VRF became active or inactive: the service L3VNIs follow it by name. */
-extern void zebra_evpn_vrf_state_changed(struct zebra_vrf *zvrf);
+/* A VRF became active or inactive: the EVPN VRF and the L3 instances follow. */
+extern void zebra_evpn_vrf_state_changed(void);
 
 /*
  * The model-mode settings of a new zevpn (flooding, subnet advertisement);
@@ -239,10 +245,6 @@ extern ifindex_t get_l3vni_svi_ifindex(vrf_id_t vrf_id);
 extern ifindex_t get_l3vni_vxlan_ifindex(vrf_id_t vrf_id);
 extern vni_t get_l3vni_vni(vrf_id_t vrf_id);
 extern bool is_vrf_l3vni_svd_backed(vrf_id_t vrf_id);
-extern int zebra_vxlan_vrf_delete(struct zebra_vrf *zvrf);
-extern int zebra_vxlan_vrf_enable(struct zebra_vrf *zvrf);
-extern int zebra_vxlan_vrf_disable(struct zebra_vrf *zvrf);
-extern int zebra_vxlan_vrf_delete(struct zebra_vrf *zvrf);
 extern void zebra_vxlan_print_specific_nh_l3vni(struct vty *vty, vni_t l3vni,
 						struct ipaddr *ip, bool uj);
 extern void zebra_vxlan_print_evpn(struct vty *vty, bool uj);
@@ -343,7 +345,6 @@ extern int zebra_vxlan_if_update(struct interface *ifp,
 				 struct zebra_vxlan_if_update_ctx *ctx);
 extern int zebra_vxlan_if_del(struct interface *ifp);
 extern void zebra_vxlan_if_ref_cleanup(struct interface *ifp);
-extern void zebra_vxlan_process_vrf_vni_cmd(struct zebra_vrf *zvrf, vni_t vni, int add);
 extern void zebra_vxlan_init_tables(struct zebra_vrf *zvrf);
 extern bool zebra_evpn_owner(uint8_t proto, unsigned short instance);
 extern void zebra_vxlan_close_tables(struct zebra_vrf *zvrf);

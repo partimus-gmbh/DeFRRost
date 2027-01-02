@@ -86,8 +86,9 @@ static void default_vrf(void)
 }
 
 /*
- * EVPN on or off: the model mode and a commit's declaration of the domain
- * (or of none) with the default VRF as its underlay, the reconcile not run.
+ * The model mode and a commit's declaration of the domain (or of none) with
+ * the default VRF as its underlay, the pass not run: EVPN is on while a VRF
+ * is selected (zevpn_evpn_vrf_set()).
  */
 static void evpn_declared(bool on)
 {
@@ -204,6 +205,7 @@ static void the_mark(void)
 
 	default_vrf();
 	evpn_declared(true);
+	zevpn_evpn_vrf_set(&zvrf_default);
 	devs_make(&d, 41, 42, 6001, 20, true);
 	devs_make(&d2, 43, 44, 6001, 20, true);
 	zevpn = zebra_evpn_add(6001);
@@ -237,26 +239,29 @@ static void the_mark(void)
 	      ok);
 
 	/* EVPN off: the gap, with an instance present */
-	evpn_declared(false);
+	zevpn_evpn_vrf_set(NULL);
 	ok = zevpn_l2_target(6001).facts.gap == ZEVPN_GAP_EVPN_OFF;
-	evpn_declared(true);
+	zevpn_evpn_vrf_set(&zvrf_default);
 	ok = ok && zevpn_l2_target(6001).facts.gap == ZEVPN_GAP_NONE &&
 	     zevpn_l2_target(6002).facts.gap == ZEVPN_GAP_NO_INSTANCE;
 	check("pull: EVPN off answers its gap whatever instance exists, a VNI without one answers no instance",
 	      ok);
 
-	/* the EVPN table's setter: the default fallback is no change */
+	/* the EVPN table's setter: the VRF that is selected is no change, none is */
 	m = mark_of(6001);
-	zevpn_evpn_vrf_set(NULL);
 	zevpn_evpn_vrf_set(&zvrf_default);
 	ok = mark_of(6001) == m;
+	zevpn_evpn_vrf_set(NULL);
+	zevpn_evpn_vrf_set(&zvrf_default);
+	ok = ok && mark_of(6001) > m;
+	m = mark_of(6001);
 	zvrf_other.vrf = zvrf_default.vrf;
 	zebra_vxlan_init_tables(&zvrf_other);
 	zevpn_evpn_vrf_set(&zvrf_other);
 	zevpn_evpn_vrf_set(&zvrf_default);
 	ok = ok && zrouter.evpn_vrf == &zvrf_default && mark_of(6001) > m;
 	zevpn_evpn_vrf_set(NULL);
-	check("mark: the EVPN table's setter takes a value only when the effective table changes, also undone",
+	check("mark: the EVPN table's setter takes a value only when the selection changes, also undone",
 	      ok);
 
 	zevpn_set_vxlan(zevpn->binding, NULL);
@@ -1184,8 +1189,9 @@ static void free_walk(void)
 	/* as zebra makes every VRF's EVPN tables */
 	zebra_vxlan_init_tables(&zvrf_red);
 	l3vx = vxlan_new(7211, 0, NULL);
-	zebra_vxlan_process_vrf_vni_cmd(&zvrf_red, 7211, 1);
-	zl3vni = zl3vni_lookup(7211);
+	/* an instance bound to its device, as one is that is held or live */
+	zl3vni = zl3vni_add(7211);
+	zevpn_set_vxlan(zl3vni->binding, l3vx);
 
 	/* the pointers' values only, if_delete() clears them */
 	gone = svi;
@@ -1412,17 +1418,11 @@ static void register_refuses_none(void)
 		      zevpn_req_register(result_none, NULL) != ZEVPN_REQ_CLASS_NONE);
 }
 
-/*
- * EVPN goes off or on in the default VRF as a commit makes it: the
- * declaration, then the reconcile's first step, the settle of whether EVPN
- * is on, and the selection of the underlay where it goes on.
- */
+/* EVPN goes off or on in the default VRF as a commit makes it: the declaration, then the selection */
 static void evpn_goes(bool on)
 {
 	evpn_declared(on);
-	zevpn_source_settle();
-	if (on)
-		zevpn_evpn_vrf_set(&zvrf_default);
+	zevpn_evpn_vrf_set(on ? &zvrf_default : NULL);
 }
 
 static void mark_over_evpn_off(void)

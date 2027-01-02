@@ -9,7 +9,8 @@
  *   asks for;
  * - the plan of a commit: the actions that take the inventory of the last
  *   commit to the inventory of this one, and the numbering of the new
- *   inventory's incarnations.
+ *   inventory's incarnations;
+ * - the plan of the L3 instances' bindings to their tenants' VRFs.
  *
  * Every state, event and action holds its values by copy: none points into
  * the tree, an inventory or a result of another step.
@@ -201,6 +202,168 @@ extern void zevpn_inventory_number(const struct zevpn_inst_entry *before, unsign
 				   struct zevpn_inst_entry *after, unsigned int n_after,
 				   const struct zevpn_inst_action *actions, unsigned int n_actions,
 				   uint64_t *counter);
+
+/*
+ * The binding of the L3 instances to the tenants' VRFs, a comparison of
+ * what a set of instances holds with what should be. It takes no event and
+ * remembers no action of another run.
+ */
+
+/*
+ * A VRF by value: its object, which is compared and never read, and its
+ * id. No object is no VRF: 0 is the id of the default VRF.
+ */
+struct zevpn_vrf_ref {
+	const void *object;
+	uint32_t id;
+};
+
+extern bool zevpn_vrf_ref_same(const struct zevpn_vrf_ref *a, const struct zevpn_vrf_ref *b);
+
+/* What zebra knows of the VRF of a name. */
+struct zevpn_vrf_facts {
+	char name[ZEVPN_INST_NAMSIZ];
+	/* no object: there is no VRF of the name */
+	struct zevpn_vrf_ref ref;
+	bool active;
+	/* zebra has its own state of it */
+	bool known;
+	/* the id index gives this object for its id */
+	bool found_by_id;
+};
+
+/* Whether an instance may be bound to the VRF: it is there and every fact holds. */
+extern bool zevpn_vrf_facts_usable(const struct zevpn_vrf_facts *facts);
+
+/* One L3 instance of the set. */
+struct zevpn_l3_elem {
+	/* its entry of the applied inventory as of the last run */
+	struct zevpn_inst_entry entry;
+	/* its binding: the VRF, none for a held instance, and the selection it was made under */
+	struct zevpn_vrf_ref vrf;
+	struct zevpn_vrf_ref selection;
+};
+
+extern bool zevpn_l3_live(const struct zevpn_l3_elem *elem);
+
+/* What a run finds. */
+struct zevpn_l3_world {
+	/* the applied inventory's L3 entries (n_entries), empty before the mode is stated */
+	const struct zevpn_inst_entry *entries;
+	unsigned int n_entries;
+	/* the VRFs of the entries' Linux VRF names (n_vrfs), one per name; a name not there has none */
+	const struct zevpn_vrf_facts *vrfs;
+	unsigned int n_vrfs;
+	/* the EVPN VRF selected and the one the declaration asks for, no object for none */
+	struct zevpn_vrf_ref held;
+	struct zevpn_vrf_ref asked;
+	/* the transport's admin-state is enable */
+	bool transport;
+};
+
+/* What a run does, in this order, each kind in the order of the keys. */
+enum zevpn_l3_action_kind {
+	/* the instance lets go of its VRF */
+	ZEVPN_L3_LOSS,
+	/* the instance, held, ends */
+	ZEVPN_L3_RETIRE,
+	/* an instance starts, held */
+	ZEVPN_L3_MAKE,
+	/* the instance is bound to a VRF */
+	ZEVPN_L3_GAIN,
+};
+
+struct zevpn_l3_action {
+	enum zevpn_l3_action_kind kind;
+	struct zevpn_inst_key key;
+	vni_t vni;
+	/* the binding a loss ends and a gain starts, none for the others */
+	struct zevpn_vrf_ref vrf;
+	struct zevpn_vrf_ref selection;
+};
+
+/* What happens to the selection; both: off, then on in the other VRF. */
+#define ZEVPN_SELECTION_OFF 0x01
+#define ZEVPN_SELECTION_ON  0x02
+
+struct zevpn_l3_plan {
+	unsigned int selection; /* ZEVPN_SELECTION_* */
+	/* darr */
+	struct zevpn_l3_action *actions;
+	/* the set after the actions, in the order of the keys (darr) */
+	struct zevpn_l3_elem *after;
+};
+
+/*
+ * The plan from the set (n_set elements, in the order of the keys, as a
+ * plan leaves them) to the world. An instance should be bound to the
+ * usable VRF of its Linux VRF name under the selection asked for while
+ * there is one and the transport is on, else to none.
+ * - an element whose incarnation the entries do not have: a loss if it is
+ *   bound, a retire;
+ * - an entry without an element: a make;
+ * - an element bound otherwise than it should be, by the object, the id or
+ *   the selection: a loss if it is bound, a gain if it should be bound.
+ * Every element after has the values of its entry, with an action or
+ * without. The plan's arrays are the caller's: zevpn_l3_plan_free().
+ */
+extern void zevpn_l3_plan(const struct zevpn_l3_elem *set, unsigned int n_set,
+			  const struct zevpn_l3_world *world, struct zevpn_l3_plan *plan);
+extern void zevpn_l3_plan_free(struct zevpn_l3_plan *plan);
+
+/*
+ * The VLAN of a VNI on the VXLAN device that carries the VNI. Two facts of
+ * it are kept with the VNI of the device, by nothing else: whether the
+ * kernel blocks the VLAN, and whether the device's reference on it is given
+ * back. A VNI that starts, and one that gets another VLAN, has neither.
+ */
+
+/* What the kernel tells of the VLAN */
+enum zevpn_vlan_told {
+	/* its state on the device's port */
+	ZEVPN_VLAN_TOLD_FORWARDING,
+	ZEVPN_VLAN_TOLD_BLOCKING,
+	/* disabled, listening or learning */
+	ZEVPN_VLAN_TOLD_OTHER,
+	/* the VLAN of the VNI: the one it has, or another one */
+	ZEVPN_VLAN_TOLD_SAME,
+	ZEVPN_VLAN_TOLD_ANOTHER,
+};
+
+/*
+ * Whether the VLAN is blocked after the kernel's message. A VLAN no message
+ * told of forwards: that is the kernel's default for a VLAN that joins a
+ * port, and zebra reads the states of those that are there when it starts.
+ * Only blocking blocks, only forwarding ends it.
+ */
+extern bool zevpn_vlan_blocked(bool blocked, enum zevpn_vlan_told told);
+
+/*
+ * The device counts once for its VLAN, from the VLAN's start to its end.
+ * An instance of the VNI may give that reference back meanwhile (GIVE: an
+ * L2 instance whose port goes down, an L3 instance on a single VXLAN device
+ * that ends), and one that comes takes it again (TAKE).
+ */
+enum zevpn_vlan_ref_event {
+	ZEVPN_VLAN_REF_GIVE,
+	ZEVPN_VLAN_REF_TAKE,
+};
+
+struct zevpn_vlan_ref_answer {
+	/* the reference is given back after the event */
+	bool given_back;
+	/* the VLAN's record is to be told: of the release at GIVE, of the reference at TAKE */
+	bool tell;
+};
+
+/*
+ * other_holds: the VLAN names another VNI, which counts every reference it
+ * is told of. A VLAN that names this VNI or none is told of a reference that
+ * was not given back too: it counts none twice, and one that lost its name
+ * (the device joined the bridge late) gets it.
+ */
+extern struct zevpn_vlan_ref_answer
+zevpn_vlan_ref_step(bool given_back, enum zevpn_vlan_ref_event event, bool other_holds);
 
 #ifdef __cplusplus
 }
