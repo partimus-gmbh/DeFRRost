@@ -26,6 +26,9 @@ C_PATH="@e_frr_sysconfdir@${suffix}" # /etc/frr
 V_PATH="@e_frr_runstatedir@${suffix}" # /var/run/frr
 B_PATH="@e_bindir@"
 VTYSH="@e_vtysh_bin@" # /usr/bin/vtysh
+# how long a stop of all, and a start or a restart, wait for another script, in s
+LOCK_WAIT_STOP=10
+LOCK_WAIT_START=60
 FRR_USER="@enable_user@" # frr
 FRR_GROUP="@enable_group@" # frr
 FRR_VTY_GROUP="@enable_vty_group@" # frrvty
@@ -134,6 +137,40 @@ daemon_list() {
 }
 
 #
+# one script at a time
+#
+
+# The time since the boot, in 1/100 s
+uptime_now() {
+	local up
+	read -r up _ < /proc/uptime && echo $((10#${up/./}))
+}
+
+# A daemon that is started beside a stop of all outlives it, and two scripts that work on the
+# ports of a dead zebra undo what the other one has done. So one that works on all daemons is
+# alone (-x), and those that work on one daemon each are beside each other (-s). The lock is on
+# the run directory itself, as descriptor 9, and ends with the script. It waits $2 s at most.
+daemons_lock() {
+	local until
+	command -v flock > /dev/null 2>&1 && { exec 9< "$V_PATH"; } 2> /dev/null || return 0
+	until=$(($(uptime_now) + 100 * $2))
+	until flock "$1" -n 9; do
+		[ "$(uptime_now)" -lt $until ] || return 1
+		sleep .1
+	done
+}
+
+daemons_unlock() {
+	exec 9<&-
+}
+
+run_dir_prep() {
+	test -d "$V_PATH" && return
+	install -g "$FRR_GROUP" -o "$FRR_USER" -m "$FRR_CONFIG_MODE" -d "$V_PATH"
+	chmod gu+x "${V_PATH}"
+}
+
+#
 # individual daemon management
 #
 
@@ -203,10 +240,7 @@ daemon_start() {
 	[ "$daemon_max_fds" != "" ] && ulimit -n "$daemon_max_fds" > /dev/null 2> /dev/null
 	profile_check || return 1
 	daemon_prep "$daemon" "$inst" || return 1
-	if test ! -d "$V_PATH"; then
-		install -g "$FRR_GROUP" -o "$FRR_USER" -m "$FRR_CONFIG_MODE" -d "$V_PATH"
-		chmod gu+x "${V_PATH}"
-	fi
+	run_dir_prep
 
 	eval wrap="\$${daemon}_wrap"
 	bin="$D_PATH/$daemon"
@@ -220,7 +254,8 @@ daemon_start() {
 	fi
 
 	log_success_msg "Starting $daemon with command: '$cmd'"
-	if eval "$cmd"; then
+	# the daemon would hold the lock for as long as it runs
+	if eval "$cmd" 9<&-; then
 		log_success_msg "Started $dmninst"
 		if $all; then
 			debug "Skipping startup of vtysh until all have started"
@@ -233,6 +268,99 @@ daemon_start() {
 	fi
 }
 
+# When process $1 began, in ticks since the boot. Another one that gets its number has another
+# time. Nothing: there is none, or the kernel does not say it.
+proc_began() {
+	local stat
+	stat="$(cat "/proc/$1/stat" 2> /dev/null)"
+	# the name of the program can have blanks and parentheses, the state is behind it
+	set -- ${stat##*) }
+	echo "${20}"
+}
+
+# The process $1 that began at $2. 0: it runs. 1: it has ended, if somebody has asked for its
+# end or not. 2: there is a process with that number, and nobody can say which one.
+proc_runs() {
+	local stat
+	stat="$(cat "/proc/$1/stat" 2> /dev/null)"
+	if [ -z "$stat" ]; then
+		kill -0 "$1" 2> /dev/null || return 1
+		return 2
+	fi
+	set -- "$2" ${stat##*) }
+	case "$2" in
+	Z | X) return 1 ;;
+	esac
+	[ -n "$1" ] && [ -n "${21}" ] || return 2
+	[ "${21}" = "$1" ]
+}
+
+proc_ended() {
+	proc_runs "$1" "$2"
+	[ $? -eq 1 ]
+}
+
+# Signal $1 to the process $2 that began at $3, and to no other one that has its number by now.
+# What is left is the moment between the look and the signal.
+proc_signal() {
+	proc_runs "$2" "$3" || return
+	debug "kill -$1 $2"
+	kill "-$1" "$2" 2> /dev/null
+}
+
+# The file behind descriptor 8 as /proc/locks names it: DEVICE:NUMBER, and the device is that of
+# its mount. stat(1) can name another one, as for a file of a btrfs subvolume. Where the kernel
+# does not show the mount, as behind a chroot, any device does.
+lock_place() {
+	local key value mount= id device= line
+	while read -r key value; do
+		[ "$key" = "mnt_id:" ] && mount="$value"
+	done 2> /dev/null < "/proc/$BASHPID/fdinfo/8"
+	while read -r id _ line; do
+		[ "$id" = "$mount" ] && device="${line%% *}"
+	done 2> /dev/null < /proc/self/mountinfo
+	if [ -n "$device" ]; then
+		device="$(printf '%02x:%02x' "${device%:*}" "${device#*:}")"
+	else
+		device='[0-9a-f]+:[0-9a-f]+'
+	fi
+	id="$(stat -L -c %i /dev/fd/8 2> /dev/null)" && echo "$device:$id"
+}
+
+# The daemon of pidfile $1, in $pid and $began. A number in a file says little: it can be that of
+# any process by now. But a daemon locks its pidfile when it begins and holds the lock for life
+# (lib/pid_output.c), so who has the lock is the daemon of that name, instance and path space.
+# 0: it runs. 1: there is none, $fail says why. 2: nobody can say it, and $fail says that.
+daemon_of() {
+	local place locks
+	began=
+	pid="$(cat "$1" 2> /dev/null)" || { fail="pid file not found"; return 1; }
+	[ -n "$pid" ] || { fail="pid file is empty"; return 1; }
+	[[ "$pid" =~ ^[1-9][0-9]*$ ]] || { fail="pid file names no process"; return 1; }
+	began="$(proc_began "$pid")"
+	proc_ended "$pid" "$began" && { fail="pid $pid not running"; return 1; }
+	place="$({ lock_place 8< "$1"; } 2> /dev/null)" && locks="$(cat /proc/locks 2> /dev/null)" || {
+		fail="nobody can say whether pid $pid is that daemon"
+		return 2
+	}
+	grep -qE "^[0-9]+: POSIX +[A-Z]+ +WRITE +$pid $place 0 EOF" <<< "$locks" || {
+		fail="pid $pid is another process"
+		return 1
+	}
+	# the number has not changed hands meanwhile
+	proc_runs "$pid" "$began" && return 0
+	fail="nobody can say which process pid $pid is"
+	return 2
+}
+
+# Pidfile $1 of the daemon that had the number $2 and has ended. One that somebody has started
+# meanwhile has written its own number there.
+pidfile_end() {
+	local pid began fail
+	daemon_of "$1"
+	[ $? -eq 1 ] && [ "$pid" = "$2" ] && rm -f "$1"
+}
+
 # zebra closes the ports of its single-active Ethernet segments before it ends.
 # While it has not, there is this file with the commands for tc that close them
 # (zebra/zebra_evpn_lease_fsm.h). They are for a zebra that is gone: behind them
@@ -242,38 +370,20 @@ evpn_ports_open() {
 	[ -f "$V_PATH/evpn-closed.tc" ]
 }
 
-# When process $1 began, in ticks since the boot. Another one that gets its number has another
-# time. Nothing: it is not known, then the number alone says who it is.
-proc_began() {
-	local stat
-	stat="$(cat "/proc/$1/stat" 2> /dev/null)"
-	# the name of the program can have blanks and parentheses, the state is behind it
-	set -- ${stat##*) }
-	echo "${20}"
-}
-
-# The process $1 that began at $2
-proc_runs() {
-	local began
-	kill -0 "$1" 2> /dev/null || return 1
-	began="$(proc_began "$1")"
-	[ -z "$2" ] || [ -z "$began" ] || [ "$began" = "$2" ]
-}
-
-# zebra is dead, and its number $2 in pidfile $1 has gone to another process. A file that is
-# older than the pidfile is one of the zebra before, whose number can have been the same.
-zebra_is_another() {
-	local began now
-	evpn_ports_open && [ ! "$1" -nt "$V_PATH/evpn-closed.tc" ] || return 1
-	began="$(sed -n "s/^# process $2 //p" "$V_PATH/evpn-closed.tc")"
-	now="$(proc_began "$2")"
-	[ -n "$began" ] && [ -n "$now" ] && [ "$now" != "$began" ]
-}
-
 # The device with index $1 has the name $2 now
 evpn_has_name() {
 	local index
 	{ read -r index < "/sys/class/net/$2/ifindex"; } 2> /dev/null && [ "$index" = "$1" ]
+}
+
+# A command of the work on the ports of a dead zebra. A kernel that does not answer must not keep
+# the stop from its end: the command is ended at the time $1, in 1/100 s since the boot, and one
+# that would begin behind it does not run.
+run_until() {
+	local left=$(($1 - $(uptime_now)))
+	shift
+	[ $left -gt 0 ] || return 124
+	timeout -k 1 "$((left / 100)).$(printf %02d $((left % 100)))" "$@"
 }
 
 # The file knows a port by its index, the name can be another one behind the end of zebra, or
@@ -281,11 +391,12 @@ evpn_has_name() {
 # that is gone is not in names, and only one whole dump of the kernel tells that. It goes by
 # the index, so a device that gets another name meanwhile is in it. False, and unnamed=1:
 # there is none. A warning of ip, as that the dump was interrupted, is no line of a device.
+# $1: no later than that
 evpn_read_names() {
 	local shown line index name
 	names=()
 	unnamed=1
-	shown="$(ip -o link 2>&1)" || return 1
+	shown="$(run_until "$1" ip -o link 2>&1)" || return 1
 	while read -r line; do
 		# 7: NAME: or 7: NAME@LOWER:, and a name can have an @ itself
 		if ! [[ "$line" =~ ^([0-9]+):\ ([^:]+): ]]; then
@@ -306,37 +417,73 @@ evpn_port_is_gone() {
 	[ $unnamed -eq 0 ] && [ -z "${names[$1]+there}" ]
 }
 
-# The commands of the file for the ports that are there, or for the one with index $1
+# The commands of the file for the ports that are there, or for the one with index $1, into
+# $commands
 evpn_closing_commands() {
-	local words dev=
-	while read -r -a words; do
+	local line words dev=
+	commands=()
+	for line in "${closing[@]}"; do
+		read -r -a words <<< "$line"
 		if [ "${words[0]} ${words[1]}" = "# port" ]; then
 			dev="${names[${words[2]}]}"
 			[ -z "$1" ] || [ "$1" = "${words[2]}" ] || dev=
 		elif [ -n "$dev" ] && [ "${words[2]}" = "dev" ]; then
 			words[3]="$dev"
-			echo "${words[*]}"
+			commands+=("${words[*]}")
 		fi
-	done < "$V_PATH/evpn-closed.tc"
+	done
+}
+
+# The file is as zebra has written it: its last line is there, and each port has the commands for
+# both hooks that drop what is tagged and all the rest, and that take the accepts away. With one
+# that is cut nobody knows what is missing, and so it closes no port.
+evpn_file_is_whole() {
+	local line index= hook what
+	local put='^filter replace dev [^ ]+ (ingress|egress) chain [0-9]+ protocol (802\.1Q|all) pref [0-9]+ handle 0x[0-9a-f]+ flower action drop$'
+	local del='^filter del dev [^ ]+ (ingress|egress) chain [0-9]+ protocol [^ ]+ pref [0-9]+$'
+	local -A has
+	[ "${#closing[@]}" -gt 0 ] && [ "${closing[-1]}" = "# end" ] || return 1
+	for line in "${closing[@]}"; do
+		if [[ "$line" =~ ^#\ port\ ([0-9]+)\  ]]; then
+			index="${BASH_REMATCH[1]}"
+		elif [[ "$line" =~ $put ]]; then
+			has["$index ${BASH_REMATCH[1]} ${BASH_REMATCH[2]}"]=1
+		elif [[ "$line" =~ $del ]]; then
+			has["$index ${BASH_REMATCH[1]} del"]=1
+		fi
+	done
+	for index in "${ports[@]}"; do
+		for hook in ingress egress; do
+			for what in 802.1Q all del; do
+				[ -n "${has["$index $hook $what"]}" ] || return 1
+			done
+		done
+	done
 }
 
 # The kernel has each filter that the file puts at the port with index $1, and none that it
-# deletes, or it has no such port any more
+# deletes, or it has no such port any more. What is not known in time is not so. $2: no later
 evpn_port_closed() {
-	local words shown
+	local line words hook commands
+	local -A shown
 	evpn_port_is_gone "$1" && return 0
 	[ -n "${names[$1]}" ] || return 1
-	while read -r -a words; do
+	for hook in ingress egress; do
+		shown[$hook]="$(run_until "$2" tc filter show dev "${names[$1]}" $hook 2> /dev/null)" ||
+			return 1
+	done
+	evpn_closing_commands "$1"
+	for line in "${commands[@]}"; do
+		read -r -a words <<< "$line"
 		[ "${words[0]}" = "filter" ] || continue
 		# filter replace|del dev DEV HOOK chain CHAIN protocol PROTOCOL pref PREF [handle HANDLE ...]
-		shown="$(tc filter show dev "${words[3]}" "${words[4]}" 2> /dev/null)" || return 1
 		if [ "${words[1]}" = "del" ]; then
-			! grep -q " pref ${words[10]} " <<< "$shown" || return 1
+			! grep -q " pref ${words[10]} " <<< "${shown[${words[4]}]}" || return 1
 		else
 			grep -qE " pref ${words[10]} flower chain ${words[6]} handle ${words[12]}( |$)" \
-				<<< "$shown" || return 1
+				<<< "${shown[${words[4]}]}" || return 1
 		fi
-	done < <(evpn_closing_commands "$1")
+	done
 	# tc knows the port by its name alone
 	evpn_has_name "$1" "${names[$1]}"
 }
@@ -350,65 +497,162 @@ evpn_link_is_down() {
 
 # As zebra holds the port of a segment down: the members of a bond, else the port
 # itself. By the altname, set in front of it, the next zebra knows that the link was up
-# and sets it up again (zebra/zebra_admin_if.c).
+# and sets it up again (zebra/zebra_admin_if.c). $2: no later
 evpn_port_down() {
 	local link links="$1" down=0
 	[ -s "/sys/class/net/$1/bonding/slaves" ] && links="$(cat "/sys/class/net/$1/bonding/slaves")"
 	for link in $links; do
 		evpn_link_is_down "$link" && continue
-		ip link property add dev "$link" altname "frr-held-$(cat "/sys/class/net/$link/ifindex")" \
+		run_until "$2" ip link property add dev "$link" altname "frr-held-$(cat "/sys/class/net/$link/ifindex")" \
 			> /dev/null 2>&1
-		ip link set dev "$link" down > /dev/null 2>&1
+		run_until "$2" ip link set dev "$link" down > /dev/null 2>&1
 		evpn_link_is_down "$link" || down=1
 	done
 	return $down
 }
 
-# False if a port may still be open
+# False if a port may still be open. Whatever the kernel does it has an end: 5 s for the filters,
+# 5 more for the links of the ports that tc does not close, and 3 to ask once more for a link
+# that is not down then. The last command can take 1 s longer.
 evpn_ports_close() {
-	local index dev ports open try left=0 unnamed
+	local index dev line ports=() open still try whole=true unnamed closing commands
+	local filters_by links_by last_by
 	local -A names
+	filters_by=$(($(uptime_now) + 500))
+	links_by=$((filters_by + 500))
+	last_by=$((links_by + 300))
 	evpn_ports_open || return 0
-	mapfile -t ports < <(sed -n 's/^# port \([0-9]*\) .*/\1/p' "$V_PATH/evpn-closed.tc")
+	# once: the file can go or change meanwhile
+	mapfile -t closing < "$V_PATH/evpn-closed.tc"
+	for line in "${closing[@]}"; do
+		[[ "$line" =~ ^#\ port\ ([0-9]+)\  ]] && ports+=("${BASH_REMATCH[1]}")
+	done
 	if [ "${#ports[@]}" -eq 0 ]; then
 		log_failure_msg "$V_PATH/evpn-closed.tc names no port, a port of a single-active Ethernet segment may still be OPEN"
 		return 1
 	fi
-	evpn_read_names
+	evpn_read_names $filters_by
 	open=("${ports[@]}")
-	if ! command -v tc > /dev/null 2>&1; then
+	evpn_file_is_whole || whole=false
+	if ! $whole; then
+		log_warning_msg "$V_PATH/evpn-closed.tc is not whole, so the links of the ports that it names go down"
+	elif ! command -v tc > /dev/null 2>&1; then
 		log_warning_msg "zebra left the ports of single-active Ethernet segments open, and there is no tc to close them"
 	else
 		for try in 1 2; do
-			evpn_closing_commands | tc -force -batch - > /dev/null 2>&1
+			evpn_closing_commands
+			printf '%s\n' "${commands[@]:-#}" |
+				run_until $filters_by tc -force -batch - > /dev/null 2>&1
 			open=()
 			for index in "${ports[@]}"; do
-				evpn_port_closed "$index" || open+=("$index")
+				evpn_port_closed "$index" $filters_by || open+=("$index")
 			done
 			[ "${#open[@]}" -gt 0 ] || break
-			evpn_read_names
+			[ "$(uptime_now)" -lt $filters_by ] || break
+			evpn_read_names $filters_by
 		done
 	fi
 	if [ "${#open[@]}" -eq 0 ]; then
 		log_warning_msg "zebra left the ports of single-active Ethernet segments open, they are closed now"
 		return 0
 	fi
+	for try in 1 2; do
+		# the time for tc can have ended within the last dump
+		[ $unnamed -eq 0 ] || evpn_read_names $links_by
+		still=()
+		for index in "${open[@]}"; do
+			dev="${names[$index]}"
+			evpn_port_is_gone "$index" && continue
+			if [ -n "$dev" ] && evpn_port_down "$dev" $links_by; then
+				log_failure_msg "The filters that close port $dev of a single-active Ethernet segment are not there. The links of port $dev are down instead, until the next zebra closes it"
+			else
+				still+=("$index")
+			fi
+		done
+		open=("${still[@]}")
+		[ "${#open[@]}" -gt 0 ] && [ $try -eq 1 ] || break
+		sleep .2
+		links_by=$last_by
+		unnamed=1
+	done
 	for index in "${open[@]}"; do
 		dev="${names[$index]}"
-		evpn_port_is_gone "$index" && continue
-		if [ -n "$dev" ] && evpn_port_down "$dev"; then
-			log_failure_msg "The filters that close port $dev of a single-active Ethernet segment are not there. The links of port $dev are down instead, until the next zebra closes it"
-		else
-			log_failure_msg "The port ${dev:-with index $index} of a single-active Ethernet segment may still be OPEN beside the one of another node, which is a loop. Set its links down"
-			left=1
-		fi
+		log_failure_msg "The port ${dev:-with index $index} of a single-active Ethernet segment may still be OPEN beside the one of another node, which is a loop. Set its links down"
 	done
-	return $left
+	$whole || log_failure_msg "$V_PATH/evpn-closed.tc was cut: a port of a single-active Ethernet segment that it does not name any more may still be OPEN"
+	$whole && [ "${#open[@]}" -eq 0 ]
 }
 
-# 3: a port may still be open, zebra left it open or still runs with it
+# Whether zebra answers within 2 s. A vtysh that is not there or fails says nothing of zebra.
+zebra_answers() {
+	[ -x "$VTYSH" ] || return 0
+	timeout -k 1 2 "$VTYSH" $nsopt -d zebra -c "show ip router-id" > /dev/null 2>&1
+	case $? in
+	124 | 137) return 1 ;;
+	esac
+}
+
+# The kernel writes the core of process $pid: none of its threads runs any more
+core_is_written() {
+	grep -qs '^CoreDumping:[[:blank:]]*1' "/proc/$pid/status"
+}
+
+# The end of a zebra that does not answer, $pid and $began. One that hangs in the kernel does
+# not end by any signal, so it is not waited for: its threads do nothing more on their own
+# behind that. 4 s at most.
+zebra_end() {
+	local cnt=20 sig=KILL
+	[ "$FRR_COLLECT_CORE" = "1" ] && sig=ABRT
+	proc_signal $sig "$pid" "$began"
+	until proc_ended "$pid" "$began" || core_is_written; do
+		sleep .1
+		[ $((cnt -= 1)) -gt 0 ] && continue
+		[ $sig = KILL ] && return
+		sig=KILL
+		cnt=20
+		proc_signal KILL "$pid" "$began"
+	done
+}
+
+# In front of a stop of all. Another node opens its port 3 s behind the end of the sessions of
+# bgpd, and zebra closes the ports of its single-active Ethernet segments when it ends. Where it
+# will not do that the script does it, before any other daemon gets its signal: zebra is dead,
+# it does not answer, or nobody can say who it is. That one gets no signal, and can open a port
+# again. What came of it is in $ports_are, and the stop goes on in any case. True: it was done.
+evpn_ports_first() {
+	local pid began fail
+	evpn_ports_open || return 1
+	is_user_root || return 1
+	daemon_of "$V_PATH/zebra.pid"
+	case $? in
+	0)
+		zebra_answers && return 1
+		log_warning_msg "zebra does not answer, it is ended before the other daemons"
+		zebra_end
+		proc_ended "$pid" "$began" && log_success_msg "Stopped zebra" &&
+			pidfile_end "$V_PATH/zebra.pid" "$pid"
+		;;
+	1) ;;
+	*) log_warning_msg "The ports of single-active Ethernet segments are closed without zebra: $fail" ;;
+	esac
+	ports_are=closed
+	evpn_ports_close || ports_are=open
+}
+
+# The same behind the end of zebra, if it was not done in front of it
+evpn_ports_end() {
+	case "$ports_are" in
+	closed) return 0 ;;
+	open) return 1 ;;
+	esac
+	evpn_ports_close
+}
+
+# 3: a port may still be open, zebra left it open or still runs with it. Or nobody can say
+# whether the daemon runs: then nothing is done, it can be any process.
+# $ports_are: what evpn_ports_first() did, and zebra had its signal then
 daemon_stop() {
-	local dmninst daemon inst pidfile vtyfile pid began cnt fail closes killed closed left
+	local dmninst daemon inst pidfile vtyfile pid began cnt fail closes killed closed left runs
 	daemon_inst "$1"
 
 	is_user_root || exit 1
@@ -424,51 +668,51 @@ daemon_stop() {
 	pidfile="$V_PATH/$daemon${inst:+-$inst}.pid"
 	vtyfile="$V_PATH/$daemon${inst:+-$inst}.vty"
 
-	[ -r "$pidfile" ] || fail="pid file not found"
-	if $all && [ -n "$fail" ]; then
-		$closes && { evpn_ports_close || return 3; }
+	if $all && [ ! -r "$pidfile" ]; then
+		$closes && { evpn_ports_end || return 3; }
 		return 0
 	fi
-	[ -z "$fail" ] && pid="$(cat "$pidfile")"
-	[ -z "$fail" -a -z "$pid" ] && fail="pid file is empty"
-	[ -n "$fail" ] || kill -0 "$pid" 2>/dev/null || fail="pid $pid not running"
-	[ -z "$fail" ] && $closes && zebra_is_another "$pidfile" "$pid" && fail="pid $pid is another process"
-
-	if [ -n "$fail" ]; then
+	daemon_of "$pidfile"
+	runs=$?
+	if [ $runs -eq 2 ]; then
+		log_failure_msg "Cannot stop $dmninst: $fail"
+		$closes && evpn_ports_open && log_failure_msg "zebra can still run, a port of a single-active Ethernet segment may still be OPEN beside the one of another node, which is a loop"
+		still_running=1
+		return 3
+	fi
+	if [ $runs -ne 0 ]; then
 		[ "$2" = "--quiet" ] || log_failure_msg "Cannot stop $dmninst: $fail"
-		$closes && { evpn_ports_close || return 3; }
+		$closes && { evpn_ports_end || return 3; }
 		return 1
 	fi
 
-	began="$(proc_began "$pid")"
-	if [ "$FRR_COLLECT_CORE" = "1" ]; then
-		debug "kill -6 $pid"
-		kill -6 "$pid"
+	[ "$FRR_COLLECT_CORE" = "1" ] && sig=ABRT
+	killed=false
+	if $closes && [ -n "$ports_are" ]; then
+		killed=true
 	else
-		debug "kill -$sig $pid"
-		kill -$sig "$pid"
+		proc_signal "$sig" "$pid" "$began"
 	fi
 
 	cnt=1200
-	killed=false
 	closed=false
 	left=0
-	while proc_runs "$pid" "$began"; do
+	until proc_ended "$pid" "$began"; do
 		sleep .1
 		[ $(( cnt -= 1 )) -gt 0 ] || break
-		$closes && ! $killed && ! $closed && evpn_ports_open || continue
-		# no thread of it runs any more, and the core can take its time
-		if grep -qs '^CoreDumping:[[:blank:]]*1' "/proc/$pid/status"; then
-			evpn_ports_close || left=3
+		$closes && ! $closed && evpn_ports_open || continue
+		# the core can take its time
+		if core_is_written; then
+			evpn_ports_end || left=3
 			closed=true
 		# another node opens 3 s behind the end of bgpd
-		elif [ $cnt -le 1180 ]; then
+		elif ! $killed && [ $cnt -le 1180 ]; then
 			log_warning_msg "zebra did not close the ports of single-active Ethernet segments in 2 s, killing it"
-			kill -KILL "$pid" 2>/dev/null
+			proc_signal KILL "$pid" "$began"
 			killed=true
 		fi
 	done
-	if proc_runs "$pid" "$began"; then
+	if ! proc_ended "$pid" "$began"; then
 		[ "$2" = "--quiet" ] || log_failure_msg "Failed to stop $dmninst, pid $pid still running"
 		still_running=1
 		if $closes && ! $closed && evpn_ports_open; then
@@ -479,23 +723,26 @@ daemon_stop() {
 		return $left
 	else
 		[ "$2" = "--quiet" ] || log_success_msg "Stopped $dmninst"
-		rm -f "$pidfile"
-		$closes && ! $closed && { evpn_ports_close || left=3; }
+		pidfile_end "$pidfile" "$pid"
+		$closes && ! $closed && { evpn_ports_end || left=3; }
 		return $left
 	fi
 }
 
+# 1: it does not run, 3: it was not started, 4: nobody can say it
 daemon_status() {
-	local dmninst daemon inst pidfile pid fail
+	local dmninst daemon inst pidfile pid began fail
 	daemon_inst "$1"
 
 	pidfile="$V_PATH/$daemon${inst:+-$inst}.pid"
 
 	[ -r "$pidfile" ] || return 3
-	pid="$(cat "$pidfile")"
-	[ -z "$pid" ] && return 1
-	kill -0 "$pid" 2>/dev/null || return 1
-	return 0
+	daemon_of "$pidfile"
+	case $? in
+	0) return 0 ;;
+	1) return 1 ;;
+	esac
+	return 4
 }
 
 print_status() {
@@ -521,19 +768,59 @@ all_start() {
 	vtysh_b
 }
 
-# 1: a port may still be open, zebra left it open or still runs with it
+# The daemons that have a pidfile, configured or not, as an instance that was taken out of the
+# configuration while it ran
+pidfile_list() {
+	local file name
+	for file in "$V_PATH"/*.pid; do
+		name="${file##*/}"
+		name="${name%.pid}"
+		case " $DAEMONS " in *" ${name%%-*} "*) echo "$name" ;; esac
+	done
+}
+
+# False: a daemon runs, or nobody can say whether it does. A stop that somebody else undoes at
+# the same time is none.
+all_ended() {
+	local name pid began fail runs=0
+	for name in $(pidfile_list); do
+		daemon_of "$V_PATH/$name.pid"
+		case $? in
+		0) log_failure_msg "$name runs, pid $pid" ;;
+		1) continue ;;
+		*) log_failure_msg "$name can still run: $fail" ;;
+		esac
+		runs=1
+	done
+	return $runs
+}
+
+# 1: a port may still be open, zebra left it open or still runs with it, or a daemon that had
+# to end runs
 all_stop() {
-	local pids reversed open=0
+	local pids reversed open=0 ports_are= first
 
 	daemon_list enabled_daemons disabled_daemons
-	[ "$1" = "--reallyall" ] && enabled_daemons="$enabled_daemons $disabled_daemons"
+	if [ "$1" = "--reallyall" ]; then
+		enabled_daemons="$enabled_daemons $disabled_daemons"
+		for dmninst in $(pidfile_list); do
+			case " $enabled_daemons " in *" $dmninst "*) continue ;; esac
+			enabled_daemons="$enabled_daemons $dmninst"
+		done
+	fi
 
 	reversed=""
 	for dmninst in $enabled_daemons; do
 		reversed="$dmninst $reversed"
 	done
 
+	if evpn_ports_first; then
+		daemon_stop zebra "$1" &
+		first=$!
+		pids=$first
+	fi
 	for dmninst in $reversed; do
+		[ -n "$first" ] && [ "$dmninst" = "zebra" ] && continue
 		daemon_stop "$dmninst" "$1" &
 		pids="$pids $!"
 	done
@@ -542,7 +829,26 @@ all_stop() {
 		# the process that stopped it could not say it here itself
 		[ $? -eq 3 ] && still_running=1 open=1
 	done
+	[ "$1" != "--reallyall" ] || all_ended || still_running=1 open=1
 	return $open
+}
+
+# All that runs, once watchfrr has ended and taken its commands along. One of a watchfrr that
+# was killed goes on, and is waited for. The status is that of all_stop().
+stop_daemons() {
+	local failed
+	daemons_lock -x $LOCK_WAIT_STOP ||
+		log_warning_msg "Another script is still at work on the daemons, they are stopped beside it"
+	all_stop --reallyall
+	failed=$?
+	daemons_unlock
+	return $failed
+}
+
+# What the init script stops
+stop_frr() {
+	daemon_stop watchfrr
+	stop_daemons
 }
 
 all_status() {
@@ -602,7 +908,7 @@ fi
 #
 
 frrcommon_main() {
-	local cmd
+	local cmd lock=-s
 
 	debug "frrcommon_main" "$@"
 
@@ -611,6 +917,21 @@ frrcommon_main() {
 
 	case "$cmd" in
 	start|restart) profile_check || return 1;;
+	esac
+
+	[ "$1" = "all" ] || [ -z "$1" ] && lock=-x
+	case "$cmd" in
+	start|restart)
+		run_dir_prep
+		daemons_lock $lock $LOCK_WAIT_START || {
+			log_failure_msg "Cannot $cmd ${1:-all}: another script is still at work on the daemons"
+			return 1
+		}
+		;;
+	stop)
+		daemons_lock $lock $LOCK_WAIT_STOP ||
+			log_warning_msg "Another script is still at work on the daemons, ${1:-all} is stopped beside it"
+		;;
 	esac
 
 	if [ "$1" = "all" ] || [ -z "$1" ]; then

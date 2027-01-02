@@ -12,6 +12,8 @@
 
 #include <net/if.h>
 #include <linux/if.h>
+#include <linux/if_bonding.h>
+#include <linux/if_link.h>
 #include <linux/rtnetlink.h>
 
 #include "lib/command.h"
@@ -21,6 +23,7 @@
 #include "lib/if.h"
 #include "lib/lib_vty.h"
 #include "lib/libfrr.h"
+#include "lib/netlink_parser.h"
 #include "lib/northbound.h"
 #include "lib/printfrr.h"
 #include "lib/privs.h"
@@ -29,6 +32,7 @@
 #include "lib/yang.h"
 
 #include "zebra/interface.h"
+#include "zebra/kernel_netlink.h"
 #include "zebra/rib.h"
 #include "zebra/table_manager.h"
 #include "zebra/zebra_admin_if.h"
@@ -42,11 +46,15 @@
 #include "zebra/zebra_evpn_lease.h"
 #include "zebra/zebra_evpn_mh.h"
 #include "zebra/zebra_evpn_mh_dp.h"
+#include "zebra/zebra_evpn_mh_hold_if.h"
 #include "zebra/zebra_evpn_mh_hosts_wire.h"
+#include "zebra/zebra_evpn_mh_leave_if.h"
+#include "zebra/zebra_evpn_mh_signal_if.h"
 #include "zebra/zebra_l2_bridge_if.h"
 #include "zebra/zebra_neigh.h"
 #include "zebra/zebra_ns.h"
 #include "zebra/zebra_router.h"
+#include "zebra/zebra_run_file.h"
 #include "zebra/zebra_vrf.h"
 #include "zebra/zebra_vxlan.h"
 #include "zebra/zebra_vxlan_private.h"
@@ -314,12 +322,45 @@ static void check_vlans(const char *name, const char *want)
 /* The entry of the segment, as a commit has it. NULL: all-active and enabled. */
 static const struct zebra_es_conf *configured;
 
-/* There is no kernel to ask for the bond: it speaks no LACP */
-__typeof__(zebra_if_bond_lacp) __wrap_zebra_if_bond_lacp;
+/* There is no kernel to ask for the bond: it speaks no LACP, until a case has it otherwise */
+static struct zebra_if_lacp bond_lacp;
+
+__typeof__(zebra_if_bond_lacp) __wrap_zebra_if_bond_lacp, __real_zebra_if_bond_lacp;
 
 struct zebra_if_lacp __wrap_zebra_if_bond_lacp(const struct zebra_if *bond_port)
 {
-	return (struct zebra_if_lacp){};
+	return bond_lacp;
+}
+
+/* What the port and its links have of an earlier zebra: nothing, until a case has it otherwise */
+static struct zebra_if_marks port_marks;
+
+__typeof__(zebra_if_marks) __wrap_zebra_if_marks;
+
+struct zebra_if_marks __wrap_zebra_if_marks(const struct zebra_if *bond_port)
+{
+	return port_marks;
+}
+
+/* zebra has read the links that are there */
+static bool links_read;
+
+__typeof__(zebra_if_admin_started) __wrap_zebra_if_admin_started;
+
+bool __wrap_zebra_if_admin_started(void)
+{
+	return links_read;
+}
+
+/* A load of the operator's text ends */
+static void (*load_ends)(struct vty *vty);
+
+__typeof__(cmd_init_config_callbacks) __wrap_cmd_init_config_callbacks;
+
+void __wrap_cmd_init_config_callbacks(void (*start)(struct vty *vty), void (*end)(struct vty *vty),
+				      void (*closes)(struct vty *vty))
+{
+	load_ends = end;
 }
 
 __typeof__(zebra_evpn_es_conf_find) __wrap_zebra_evpn_es_conf_find;
@@ -1498,6 +1539,33 @@ static void left_rows(void)
 }
 
 /* Two bgpd that are there at once count alike */
+/* What bgpd hears of the port, one after the other, without what is only said again */
+static char links_said[64];
+
+static const char *const link_says[] = {
+	[ZAPI_EVPN_ES_DOWN] = "down",
+	[ZAPI_EVPN_ES_UP] = "up",
+	[ZAPI_EVPN_ES_WAITS] = "waits",
+};
+
+static void link_said(struct stream *msg)
+{
+	const char *last = strrchr(links_said, ' ');
+	const char *says;
+	struct ipaddr from;
+	uint8_t link;
+
+	stream_forward_getp(msg, sizeof(esi_t));
+	if (!stream_get_ipaddr(msg, &from))
+		assert(!"a segment without an address");
+	link = stream_getc(msg);
+	assert(link < array_size(link_says));
+	says = link_says[link];
+	if (!strmatch(last ? last + 1 : links_said, says))
+		snprintfrr(links_said + strlen(links_said), sizeof(links_said) - strlen(links_said),
+			   "%s%s", links_said[0] ? ", " : "", says);
+}
+
 /* What bgpd is sent, in its order: the end of a host, of an address, and the word that a VLAN is closed */
 int __wrap_zserv_send_message(struct zserv *client, struct stream *msg)
 {
@@ -1505,6 +1573,8 @@ int __wrap_zserv_send_message(struct zserv *client, struct stream *msg)
 
 	if (!zapi_parse_header(msg, &hdr))
 		assert(!"a message without a header");
+	if (hdr.command == ZEBRA_LOCAL_ES_ADD)
+		link_said(msg);
 	if (hosts_too && (hdr.command == ZEBRA_MACIP_DEL || hdr.command == ZEBRA_EVPN_ES_CLOSED))
 		snprintfrr(told + strlen(told), sizeof(told) - strlen(told), "%s%s",
 			   told[0] ? " | " : "",
@@ -2161,6 +2231,537 @@ static void end_rows(void)
 	      "");
 }
 
+/* Whether the wait for the first routes ends within so many seconds, as the show has it */
+static bool waits_at_most(unsigned int seconds)
+{
+	struct json_object *json = json_object_new_object();
+	struct json_object *timer;
+	unsigned int hours, minutes, rest;
+	bool ok;
+
+	zebra_evpn_mh_hold_show_json(json);
+	ok = json_object_object_get_ex(json, "startupDelayTimer", &timer) &&
+	     sscanf(json_object_get_string(timer), "%u:%u:%u", &hours, &minutes, &rest) == 3 &&
+	     hours * 3600 + minutes * 60 + rest <= seconds;
+	json_object_free(json);
+	return ok;
+}
+
+/* What the node does with the hold of a port, by one look at each */
+static void hold_rows(void)
+{
+	struct zebra_evpn_es *es;
+
+	segment_new();
+	es = port->es_info.es;
+	zmh_info->startup_delay_time = 180;
+	links_read = true;
+	/*
+	 * A pass has read the row of an earlier zebra at the links, and nobody has asked the port
+	 * since: the first look at the node is the one that finds it.
+	 */
+	es->hold.looked = es->hold.rows = true;
+	load_ends(NULL);
+	events_run();
+	events_run();
+	settle();
+	snprintfrr(told, sizeof(told), "%s, %s", es->hold.hold.old ? "found" : "not found",
+		   waits_at_most(10) ? "10 s at most" : "longer");
+	check("hold: a port of an earlier zebra, found by the look that begins the wait",
+	      "found, 10 s at most");
+
+	/* the bond speaks no LACP: nothing keeps the hosts off it */
+	es->hold.no_lacp = true;
+	es->hold.rows = false;
+	zmh_info->uplinks = (struct zebra_admin_uplinks){ .configured = 1, .down = true };
+	zebra_evpn_mh_hold_look();
+	zebra_evpn_mh_bond_look(port);
+	settle();
+	snprintfrr(told, sizeof(told), "%s, %s", zebra_evpn_es_is_held(es) ? "held" : "not held",
+		   es->rise.up ? "up" : "down");
+	check("hold: no uplink, without LACP", "not held, up");
+	es->hold.no_lacp = false;
+	zebra_evpn_es_hold_run(es);
+	settle();
+	snprintfrr(told, sizeof(told), "%s, %s", zebra_evpn_es_is_held(es) ? "held" : "not held",
+		   es->rise.up ? "up" : "down");
+	check("hold: its bond speaks LACP meanwhile", "held, down");
+
+	zmh_info->uplinks = (struct zebra_admin_uplinks){};
+	zebra_evpn_es_detach(es);
+	settle();
+	told[0] = '\0';
+}
+
+/* The bond of the port gets a link, or loses it */
+static void link_set(struct zebra_if *link, bool joins)
+{
+	link->zif_slave_type = joins ? ZEBRA_IF_SLAVE_BOND : ZEBRA_IF_SLAVE_NONE;
+	link->bondslave_info.bond_if = joins ? port->ifp : NULL;
+	if (joins) {
+		port->bond_info.mbr_zifs = list_new();
+		listnode_add(port->bond_info.mbr_zifs, link);
+	} else {
+		list_delete(&port->bond_info.mbr_zifs);
+	}
+}
+
+__typeof__(zebra_evpn_mh_dp_es_changed) __wrap_zebra_evpn_mh_dp_es_changed,
+	__real_zebra_evpn_mh_dp_es_changed;
+__typeof__(zebra_evpn_es_signal_run) __wrap_zebra_evpn_es_signal_run,
+	__real_zebra_evpn_es_signal_run;
+/* a pass over the filters was asked for, and what tells the host was looked at */
+static bool filters_asked, sign_asked;
+
+void __wrap_zebra_evpn_mh_dp_es_changed(struct zebra_evpn_es *es)
+{
+	filters_asked = true;
+	__real_zebra_evpn_mh_dp_es_changed(es);
+}
+
+void __wrap_zebra_evpn_es_signal_run(struct zebra_evpn_es *es)
+{
+	sign_asked = true;
+	__real_zebra_evpn_es_signal_run(es);
+}
+
+static void setting(enum zevpn_hold_method method)
+{
+	static struct zebra_es_conf entry;
+
+	entry = *configured;
+	entry.link_hold = method;
+	configured = &entry;
+	zebra_evpn_es_hold_run(port->es_info.es);
+}
+
+/* The setting of the segment changes: what the port, its link and the filters get */
+static void check_setting(const char *name, const struct zebra_if *link,
+			  enum zevpn_hold_method method, const char *want)
+{
+	struct zebra_evpn_es *es = port->es_info.es;
+	const uint32_t reasons = ZEBRA_ADMIN_BIT(ZEBRA_ADMIN_START_DELAY) |
+				 ZEBRA_ADMIN_BIT(ZEBRA_ADMIN_UPLINKS) |
+				 ZEBRA_ADMIN_BIT(ZEBRA_ADMIN_STOP);
+	struct zevpn_dp_dev dev = { .sign_known = true };
+
+	filters_asked = sign_asked = false;
+	setting(method);
+	zebra_evpn_es_hold_rows(es, &dev);
+	snprintfrr(told, sizeof(told), "%s%s%s%s%s%s",
+		   zebra_evpn_es_is_held(es) ? "held" : "not held",
+		   CHECK_FLAG(link->admin.reasons, reasons) ? ", links down" : "",
+		   dev.out_of_sync ? ", out of sync" : "", dev.short_timeout ? ", each second" : "",
+		   filters_asked ? ", filters" : "", sign_asked ? ", sign" : "");
+	check(name, want);
+}
+
+/* What the operator reads of it, as text and as JSON */
+static void check_shown(const char *name, const char *text, const char *json)
+{
+	const struct zebra_evpn_es *es = port->es_info.es;
+	struct json_object *object = json_object_new_object();
+	struct vty *vty = vty_new();
+	char part[128], *out;
+
+	vty->type = VTY_TERM;
+	zebra_evpn_es_hold_show(vty, es, NULL);
+	out = buffer_getstr(vty->obuf);
+	out[strcspn(out, "\r\n")] = '\0';
+	strlcpy(told, out, sizeof(told));
+	XFREE(MTYPE_TMP, out);
+	vty_close(vty);
+	check(name, text);
+
+	zebra_evpn_es_hold_show(NULL, es, object);
+	strlcpy(told, json_object_to_json_string_ext(object, JSON_C_TO_STRING_PLAIN), sizeof(told));
+	json_object_free(object);
+	snprintfrr(part, sizeof(part), "%s, JSON", name);
+	check(part, json);
+}
+
+/* Each value of the setting, and a change of it while the port serves and while it is held */
+static void setting_rows(void)
+{
+	struct zebra_if *link = dev_new("member2", ZEBRA_IF_OTHER)->info;
+	struct zevpn_dp_dev dev = { .sign_known = true };
+	struct zebra_evpn_es *es;
+
+	links_read = true;
+	zmh_info->startup_delay_time = 0;
+	zebra_evpn_mh_hold_look();
+	segment_new();
+	es = port->es_info.es;
+	configure(false, false);
+	link_set(link, true);
+	check_setting("setting: the port serves, and the host is asked each second", link,
+		      ZEVPN_HOLD_LACP_OUT_OF_SYNC, "not held, each second");
+	check_setting("setting: none, and the host is asked as it likes", link, ZEVPN_HOLD_NONE,
+		      "not held, filters, sign");
+	check_setting("setting: admin-down while the port serves", link, ZEVPN_HOLD_ADMIN_DOWN,
+		      "not held, sign");
+	check_shown("setting: shown while the port serves", " Link hold: admin-down",
+		    "{\"linkHold\":\"admin-down\",\"linkHoldEffect\":\"admin-down\"}");
+
+	zmh_info->uplinks = (struct zebra_admin_uplinks){ .configured = 1, .down = true };
+	zebra_evpn_mh_hold_look();
+	check_setting("setting: admin-down without an uplink", link, ZEVPN_HOLD_ADMIN_DOWN,
+		      "held, links down");
+	check_shown("setting: shown by the links", " Link hold: admin-down, held for: uplinks-down",
+		    "{\"linkHold\":\"admin-down\",\"linkHoldEffect\":\"admin-down\",\"linkHeldFor\":\"uplinks-down\"}");
+	check_setting("setting: LACP for the links that are down", link,
+		      ZEVPN_HOLD_LACP_OUT_OF_SYNC, "held, out of sync, each second, filters, sign");
+	check_setting("setting: none while the port is held", link, ZEVPN_HOLD_NONE,
+		      "not held, filters, sign");
+	check_shown("setting: shown as not held", " Link hold: none, not held though: uplinks-down",
+		    "{\"linkHold\":\"none\",\"linkHoldEffect\":\"none\",\"linkNotHeldFor\":\"uplinks-down\"}");
+	check_setting("setting: admin-down while the hosts send here", link, ZEVPN_HOLD_ADMIN_DOWN,
+		      "held, links down, filters, sign");
+	port->es_info.es->hold.no_lacp = true;
+	check_setting("setting: admin-down needs no LACP", link, ZEVPN_HOLD_ADMIN_DOWN,
+		      "held, links down");
+	check_setting("setting: the default does", link, ZEVPN_HOLD_LACP_OUT_OF_SYNC,
+		      "not held, filters, sign");
+	check_shown("setting: shown without an effect",
+		    " Link hold: lacp-out-of-sync, no effect: the port does not speak LACP, not held though: uplinks-down",
+		    "{\"linkHold\":\"lacp-out-of-sync\",\"linkHoldEffect\":\"none\",\"linkNotHeldFor\":\"uplinks-down\"}");
+
+	es->hold.no_lacp = false;
+	es->hold.looked = es->hold.rows = true;
+	check_setting("setting: LACP, and the kernel has the row", link,
+		      ZEVPN_HOLD_LACP_OUT_OF_SYNC, "held, out of sync, each second, filters, sign");
+	check_setting("setting: admin-down, and the row stays until the link is down", link,
+		      ZEVPN_HOLD_ADMIN_DOWN, "held, links down, out of sync, filters, sign");
+	port_marks.down = true;
+	filters_asked = false;
+	zebra_if_admin_event(link->ifp, ZEBRA_ADMIN_EV_LINK);
+	events_run();
+	events_run();
+	zebra_evpn_es_hold_rows(es, &dev);
+	snprintfrr(told, sizeof(told), "%s%s%s", zebra_evpn_es_is_held(es) ? "held" : "not held",
+		   dev.out_of_sync ? ", out of sync" : "", filters_asked ? ", filters" : "");
+	check("setting: the kernel tells that the link is down, and the row goes", "held, filters");
+	port_marks.down = false;
+
+	zmh_info->uplinks = (struct zebra_admin_uplinks){};
+	zebra_evpn_mh_hold_look();
+	link_set(link, false);
+	zebra_evpn_es_detach(port->es_info.es);
+	configured = NULL;
+	settle();
+	links_read = false;
+	told[0] = '\0';
+}
+
+/* A change of the setting while it is not known yet what the port was found in */
+static void setting_early_rows(void)
+{
+	struct zebra_if *link = port->ifp->info;
+
+	links_read = true;
+	port_marks.served = true;
+	segment_new();
+	configure(false, false);
+	settle();
+	assert(!port->es_info.es->hold.wish.known);
+	check_setting("setting: none before the port is known, and the host is asked as it likes",
+		      link, ZEVPN_HOLD_NONE, "not held, filters");
+	check_setting("setting: LACP before the port is known, and it is asked each second", link,
+		      ZEVPN_HOLD_LACP_OUT_OF_SYNC, "not held, each second, filters");
+	check_setting("setting: the same once more before the port is known", link,
+		      ZEVPN_HOLD_LACP_OUT_OF_SYNC, "not held, each second");
+
+	port_marks.served = false;
+	zebra_evpn_es_detach(port->es_info.es);
+	configured = NULL;
+	settle();
+	links_read = false;
+	told[0] = '\0';
+}
+
+/* What this node does with the port in front of a stop, and what bgpd and the script hear */
+static void check_stop(const char *name, const char *want)
+{
+	const struct zebra_evpn_es *es = port->es_info.es;
+	char path[MAXPATHLEN];
+
+	for (unsigned int i = 0; i < 3; i++)
+		events_run();
+	settle();
+	snprintfrr(told, sizeof(told), "%s, %s, %s",
+		   zebra_evpn_es_is_held(es) ? "held" : "not held", link_says[es->link_told],
+		   access(zebra_run_file_path(path, ZEVPN_LEAVE_FILE), F_OK) ? "no file" : "file");
+	check(name, want);
+}
+
+/* The mode of a segment that is given up changes: all that bgpd hears of the port meanwhile */
+static void check_mode(const char *name, bool single_active, const char *want)
+{
+	links_said[0] = '\0';
+	configure(single_active, false);
+	for (unsigned int i = 0; i < 3; i++)
+		events_run();
+	settle();
+	strlcpy(told, links_said, sizeof(told));
+	check(name, want);
+}
+
+/* What the kernel says of the member of a bond with LACP. A state below 0 is not in its answer */
+struct member_says {
+	const char *name;
+	bool elsewhere; /* the member is in no bond */
+	bool no_data;	/* nor is any other value of the bond's port */
+	int here, host;
+	const char *want;
+};
+
+static const struct member_says *kernel_says;
+
+__typeof__(netlink_talk) __wrap_netlink_talk, __real_netlink_talk;
+
+int __wrap_netlink_talk(netlink_parse_filter_t filter, struct nlmsghdr *n,
+			enum netlink_expect expect, struct nlsock *nl, struct zebra_ns *zns,
+			bool startup, void *arg, int *nl_err)
+{
+	const struct member_says *says = kernel_says;
+	struct {
+		struct nlmsghdr n;
+		struct ifinfomsg ifi;
+		char buf[256];
+	} answer = {
+		.n = { .nlmsg_len = NLMSG_LENGTH(sizeof(answer.ifi)), .nlmsg_type = RTM_NEWLINK },
+		.ifi = { .ifi_flags = IFF_UP | IFF_LOWER_UP },
+	};
+	struct rtattr *info, *data;
+
+	if (!says)
+		return __real_netlink_talk(filter, n, expect, nl, zns, startup, arg, nl_err);
+	assert(n->nlmsg_type == RTM_GETLINK);
+	answer.ifi.ifi_index = ((struct ifinfomsg *)NLMSG_DATA(n))->ifi_index;
+	info = nl_attr_nest(&answer.n, sizeof(answer), IFLA_LINKINFO);
+	if (answer.ifi.ifi_index == port->ifp->ifindex) {
+		nl_attr_put(&answer.n, sizeof(answer), IFLA_INFO_KIND, "bond", sizeof("bond"));
+		data = nl_attr_nest(&answer.n, sizeof(answer), IFLA_INFO_DATA);
+		nl_attr_put8(&answer.n, sizeof(answer), IFLA_BOND_MODE, BOND_MODE_8023AD);
+		nl_attr_nest_end(&answer.n, data);
+	} else if (!says->elsewhere) {
+		nl_attr_put(&answer.n, sizeof(answer), IFLA_INFO_SLAVE_KIND, "bond",
+			    sizeof("bond"));
+		data = says->no_data
+			       ? NULL
+			       : nl_attr_nest(&answer.n, sizeof(answer), IFLA_INFO_SLAVE_DATA);
+		if (says->here >= 0)
+			nl_attr_put8(&answer.n, sizeof(answer),
+				     IFLA_BOND_SLAVE_AD_ACTOR_OPER_PORT_STATE, says->here);
+		if (says->host >= 0)
+			nl_attr_put16(&answer.n, sizeof(answer),
+				      IFLA_BOND_SLAVE_AD_PARTNER_OPER_PORT_STATE, says->host);
+		if (data)
+			nl_attr_nest_end(&answer.n, data);
+	}
+	nl_attr_nest_end(&answer.n, info);
+	return filter(&answer.n, 0, arg);
+}
+
+/* What is not known of a host counts as one that is there and sends */
+static void host_sends_rows(void)
+{
+	static const struct member_says rows[] = {
+		{ "host: it sends by the link", false, false, 0, LACP_STATE_DISTRIBUTING,
+		  "is there, sends" },
+		{ "host: it has left the link", false, false, 0, 0, "is there, does not send" },
+		{ "host: nobody is heard, and the last state is a default", false, false,
+		  LACP_STATE_DEFAULTED, LACP_STATE_DISTRIBUTING, "is not there, does not send" },
+		{ "host: the link is in no bond yet", true, true, -1, -1,
+		  "is not there, does not send" },
+		{ "host: its state is not in the answer", false, false, 0, -1, "is there, sends" },
+		{ "host: nobody is heard, and there is no state of one", false, false,
+		  LACP_STATE_DEFAULTED, -1, "is not there, does not send" },
+		{ "host: the state of the bond's own port is not in the answer", false, false, -1,
+		  0, "is there, sends" },
+		{ "host: the bond says nothing of the link", false, true, -1, -1,
+		  "is there, sends" },
+	};
+	struct zebra_if *link = dev_new("member3", ZEBRA_IF_OTHER)->info;
+	const int sock = zebra_ns_get()->netlink_cmd.sock;
+
+	link_set(link, true);
+	for (size_t i = 0; i < array_size(rows); i++) {
+		struct zebra_if_lacp lacp;
+
+		kernel_says = &rows[i];
+		zebra_ns_get()->netlink_cmd.sock = 0;
+		lacp = __real_zebra_if_bond_lacp(port);
+		zebra_ns_get()->netlink_cmd.sock = sock;
+		kernel_says = NULL;
+		snprintfrr(told, sizeof(told), "%s, %s", lacp.partner ? "is there" : "is not there",
+			   lacp.host_sends ? "sends" : "does not send");
+		check(rows[i].name, rows[i].want);
+	}
+	link_set(link, false);
+	told[0] = '\0';
+}
+
+/* What holds the link down, beside the reasons that were there */
+static void check_link(const char *name, const struct zebra_if *link, uint32_t before,
+		       const char *want)
+{
+	snprintfrr(told, sizeof(told), "%s",
+		   link->admin.reasons == before ? "no more reason" : "one more reason");
+	check(name, want);
+}
+
+/* A pass over the filters has ended, and has seen all closed */
+static void pass_ends(void)
+{
+	const struct zevpn_dp_facts facts = {};
+	const struct zevpn_dp_evidence evidence = { .qdiscs = ZEVPN_DP_QDISCS_READ };
+	const struct zevpn_dp_pass pass = { .ended = 1 };
+	const struct zevpn_dp_view view = { .facts = &facts, .evidence = &evidence, .pass = &pass };
+
+	zebra_evpn_es_hold_pass(&view, 0);
+}
+
+/* A stop is asked for. One request lasts longer than all of this */
+static void stop_rows(void)
+{
+	struct zserv client = bgpd_new(session);
+	static struct zebra_es_conf whole;
+	struct zebra_evpn_es *es;
+	struct zebra_if *link;
+	uint32_t reasons;
+
+	links_read = true;
+	zmh_info->startup_delay_time = 0;
+	zebra_evpn_mh_hold_look();
+	bond_lacp = (struct zebra_if_lacp){
+		.speaks = true, .partner = true, .host_takes = true, .host_sends = true
+	};
+	segment_new();
+	late_begins(L_FROM_OPEN);
+	peer(1, true);
+	zserv_client_list_add_tail(&zrouter.client_list, &client);
+	zebra_evpn_mh_leave_init();
+	check_stop("stop: another node serves it, and the host hears LACP", "not held, up, file");
+	es = port->es_info.es;
+	es->hold.no_lacp = true;
+	zebra_evpn_es_hold_run(es);
+	check_stop("stop: nothing tells the host of a segment that all nodes serve",
+		   "not held, up, no file");
+	setting(ZEVPN_HOLD_ADMIN_DOWN);
+	check_stop("stop: its links do, where that is set", "not held, up, file");
+	es->hold.no_lacp = false;
+	setting(ZEVPN_HOLD_NONE);
+	check_stop("stop: the host is told nothing though it hears LACP", "not held, up, no file");
+	setting(ZEVPN_HOLD_LACP_OUT_OF_SYNC);
+	check_stop("stop: and is told again", "not held, up, file");
+	es->hold.no_lacp = true;
+
+	/* it served for a zebra before this one, and whether it has a row is not read yet */
+	port_marks.served = true;
+	late_begins(L_FROM_SINGLE_ACTIVE);
+	es = port->es_info.es;
+	peer(1, false);
+	check_stop("stop: nobody else has the segment, and zebra need not be asked",
+		   "not held, up, no file");
+	peer(1, true);
+	check_stop("stop: another node serves it too", "not held, up, file");
+	check_form("stop: its VLAN is open", "closed, locked, whole");
+
+	zebra_evpn_mh_leave_asked();
+	check_stop("stop: the script waits for a port that is not read yet", "not held, up, file");
+	es->hold.looked = true;
+	zebra_evpn_es_hold_run(es);
+	port_marks.served = false;
+	check_stop("stop: the port is given up, and announced until it is closed",
+		   "held, up, file");
+	check_form("stop: its VLANs close", "closed, locked");
+	pass_ends();
+	check_stop("stop: it was seen closed", "held, down, file");
+	setting(ZEVPN_HOLD_NONE);
+	check_stop("stop: one node serves it and the host is told nothing: given up all the same",
+		   "not held, down, file");
+	setting(ZEVPN_HOLD_ADMIN_DOWN);
+	check_stop("stop: its links are to go down meanwhile", "held, down, file");
+	setting(ZEVPN_HOLD_LACP_OUT_OF_SYNC);
+	check_stop("stop: LACP again", "held, down, file");
+
+	check_mode("stop: all nodes serve it now, and bgpd hears that the host sends here", false,
+		   "waits");
+	check_stop("stop: all nodes serve it now, and the host sends here", "held, waits, file");
+	check_mode("stop: one node does again, and bgpd hears that its VLANs are not closed", true,
+		   "up");
+	pass_ends();
+	check_stop("stop: they are closed", "held, down, file");
+	check_mode("stop: all nodes do again, and bgpd hears of the host once more", false,
+		   "waits");
+	port_marks.served = true;
+	late_attach(&esi);
+	es = port->es_info.es;
+	check_stop("stop: a segment comes to a port that served, while the script waits",
+		   "not held, up, file");
+	port_marks.served = false;
+	late_attach(&esi);
+	es = port->es_info.es;
+	check_stop("stop: a segment that comes while the script waits", "held, waits, file");
+	link = dev_new("member1", ZEBRA_IF_OTHER)->info;
+	link_set(link, true);
+	reasons = link->admin.reasons;
+	zebra_evpn_es_hold_run(es);
+	check_link("stop: its link is not touched", link, reasons, "no more reason");
+	/* one node serves the whole port now, which tells a host without LACP by its link */
+	whole = *configured;
+	whole.port_active = true;
+	configured = &whole;
+	es->hold.no_lacp = true;
+	zebra_evpn_es_hold_run(es);
+	check_link("stop: its link goes down for that", link, reasons, "one more reason");
+	whole.port_active = false;
+	es->hold.no_lacp = false;
+	zebra_evpn_es_hold_run(es);
+	check_link("stop: and up again for LACP", link, reasons, "no more reason");
+	link_set(link, false);
+
+	es->hold.looked = es->hold.rows = true;
+	zebra_evpn_es_hold_run(es);
+	check_stop("stop: the kernel has the sign to the host, which still sends",
+		   "held, waits, file");
+	bond_lacp.host_sends = false;
+	zebra_evpn_es_hold_run(es);
+	check_stop("stop: the host has left", "held, down, no file");
+	peer(1, false);
+	check_stop("stop: the other node goes, and this one is on its way", "held, down, no file");
+
+	es->hold.no_lacp = true;
+	zebra_evpn_es_hold_run(es);
+	check_stop("stop: its bond ends LACP, and it goes on until zebra ends",
+		   "not held, up, no file");
+
+	/* nobody waits for this one */
+	peer(1, true);
+	configure(true, false);
+	late_attach(&esi);
+	check_stop("stop: a segment that comes when the script has gone on",
+		   "not held, up, no file");
+	zebra_evpn_mh_leave_asked();
+	check_stop("stop: another request, and it is given up too", "held, up, file");
+	pass_ends();
+	check_stop("stop: it was seen closed too", "held, down, file");
+	es = port->es_info.es;
+	es->hold.looked = es->hold.rows = true;
+	check_mode("stop: all nodes serve that one now, and the host is gone", false, "down");
+	check_mode("stop: one node does, and what its host has left stays so", true, "down");
+	zebra_evpn_mh_leave_ends();
+	check_stop("stop: zebra ends", "held, down, no file");
+
+	peer(1, false);
+	settle();
+	zserv_client_list_del(&zrouter.client_list, &client);
+	bond_lacp = (struct zebra_if_lacp){};
+	links_read = false;
+	told[0] = '\0';
+}
+
 int main(int argc, char **argv)
 {
 	char dir[] = "/tmp/test_zebra_evpn_mh.XXXXXX";
@@ -2213,6 +2814,11 @@ int main(int argc, char **argv)
 	word_of_before_rows();
 	segment_leaves_rows();
 	late_walk();
+	hold_rows();
+	setting_rows();
+	setting_early_rows();
+	host_sends_rows();
+	stop_rows();
 	end_rows();
 	line_rows();
 	fflush(stdout);

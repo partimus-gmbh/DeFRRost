@@ -1213,8 +1213,8 @@ def test_evpn_vtep_change():
 def test_evpn_uplink_tracking():
     """
     1. Wait for access ports to come out of startup-delay
-    2. disable uplinks and check if access ports have been set down
-    3. enable uplinks and check if access ports have been set up, and wait
+    2. disable uplinks and check that LACP keeps the hosts off the access ports
+    3. enable uplinks and check that it does not any more, and wait
        for the end of the startup-delay that begins with them
     """
 
@@ -1233,7 +1233,7 @@ def test_evpn_uplink_tracking():
     shutdown_bringup_interface_in_kernel(dut.tgen, dut.name, f"{dut_name}-eth0", False)
     shutdown_bringup_interface_in_kernel(dut.tgen, dut.name, f"{dut_name}-eth1", False)
 
-    # check if the access ports have been set down
+    # check that the hosts are told to use another node
     for port in ("torm11-eth2", "torm11-eth3"):
         test_fn = partial(evpn_verify_uplinks_down, dut, port, True)
         _, result = topotest.run_and_expect(test_fn, None, count=20, wait=3)
@@ -1243,7 +1243,7 @@ def test_evpn_uplink_tracking():
     shutdown_bringup_interface_in_kernel(dut.tgen, dut.name, f"{dut_name}-eth0", True)
     shutdown_bringup_interface_in_kernel(dut.tgen, dut.name, f"{dut_name}-eth1", True)
 
-    # check if the access ports have been set up, and the startup-delay is over
+    # check that they are not any more, and the startup-delay is over
     for port in ("torm11-eth2", "torm11-eth3"):
         test_fn = partial(evpn_verify_uplinks_down, dut, port, False)
         _, result = topotest.run_and_expect(test_fn, None, count=20, wait=3)

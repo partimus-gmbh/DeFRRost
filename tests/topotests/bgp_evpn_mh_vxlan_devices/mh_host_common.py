@@ -11,6 +11,7 @@ to h3 behind leaf3, and how often the kernel says that a link goes and comes.
 
 import json
 import os
+import re
 import sys
 import time
 
@@ -146,6 +147,35 @@ def host_bond(mode):
     for name in ES_LEAVES:
         bond(tgen.gears[name], ES_IF, [member(tgen.gears[name])], mode)
     bond(hm, HOST_BOND, ["hm-eth0", "hm-eth1"], mode)
+
+
+# the bond takes frames from that link and sends there (IEEE 802.1AX)
+DISTRIBUTING = 0x20
+
+
+def host_sends(leaf):
+    "What the host says of itself in LACP on the link to leaf."
+    text = leaf.cmd_raises("cat /proc/net/bonding/%s" % ES_IF)
+    state = re.search(r"details partner lacp pdu:.*?port state: (\d+)", text, re.S)
+    return bool(int(state.group(1)) & DISTRIBUTING)
+
+
+def _rate(node, dev, rate):
+    node.cmd_raises("ip link set %s down" % dev)
+    node.cmd_raises("ip link set %s type bond lacp_rate %s" % (dev, rate))
+    node.cmd_raises("ip link set %s up" % dev)
+
+
+def lacp_rate(rate):
+    "How often the host and the leaves ask for a frame of LACP."
+    _rate(running().gears["hm"], HOST_BOND, rate)
+    for name in ES_LEAVES:
+        _rate(running().gears[name], ES_IF, rate)
+    for name in ES_LEAVES:
+        leaf = running().gears[name]
+        topotest.expect_within(
+            lambda leaf=leaf: host_sends(leaf), True, 60, "the host sends by " + name
+        )
 
 
 def told(node, during, dev=None):

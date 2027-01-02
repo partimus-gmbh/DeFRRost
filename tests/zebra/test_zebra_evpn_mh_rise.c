@@ -28,6 +28,10 @@ enum fault {
 	FAULT_WAITS_ONCE_MORE,
 	FAULT_NO_ANSWER_IS_NO,
 	FAULT_NO_ANSWER_FOR_THE_LIMIT,
+	FAULT_THE_HOST_IS_ASKED_ONCE,
+	FAULT_UP_WHILE_IT_IS_HELD,
+	FAULT_THE_WAIT_RUNS_IN_THE_HOLD,
+	FAULT_THE_HOLD_IS_SAID_AS_A_WAIT,
 	FAULT_MAX,
 };
 
@@ -46,6 +50,11 @@ static const char *const fault_names[FAULT_MAX] = {
 	[FAULT_WAITS_ONCE_MORE] = "a port that is up waits for a node that comes",
 	[FAULT_NO_ANSWER_IS_NO] = "no answer of the kernel counts as no LACP",
 	[FAULT_NO_ANSWER_FOR_THE_LIMIT] = "the kernel is asked once and then after the limit",
+	[FAULT_THE_HOST_IS_ASKED_ONCE] = "the host is looked at once and then after the limit",
+	[FAULT_UP_WHILE_IT_IS_HELD] = "a port counts as up while this node keeps the host off it",
+	[FAULT_THE_WAIT_RUNS_IN_THE_HOLD] = "the time runs while this node keeps the host off",
+	[FAULT_THE_HOLD_IS_SAID_AS_A_WAIT] =
+		"bgpd hears that LACP is awaited while the port is held",
 };
 
 static enum fault fault;
@@ -65,21 +74,29 @@ static bool step(struct zevpn_rise *rise, struct zevpn_rise_facts facts, int64_t
 		facts.unknown = false;
 	if (fault == FAULT_WAITS_ALONE)
 		facts.other = true;
-	if (fault == FAULT_WAITS_ONCE_MORE && facts.waits && facts.other && !facts.distributes)
+	if (fault == FAULT_WAITS_ONCE_MORE && facts.waits && facts.other && !facts.host_takes)
 		rise->up = false;
-	if (fault == FAULT_DOWN_WITH_LACP && facts.waits && !facts.distributes)
+	if (fault == FAULT_DOWN_WITH_LACP && facts.waits && !facts.host_takes)
 		rise->up = false;
+	if (fault == FAULT_UP_WHILE_IT_IS_HELD)
+		facts.held = false;
 	if (fault == FAULT_THE_LIMIT_BEGINS_ANEW)
 		rise->since = 0;
 	up = zevpn_rise_step(rise, &facts, now, look_at);
 	if (fault == FAULT_NOT_ASKED_AGAIN)
 		*look_at = 0;
-	if (fault == FAULT_NO_ANSWER_FOR_THE_LIMIT && *look_at)
+	if (fault == FAULT_NO_ANSWER_FOR_THE_LIMIT && facts.unknown && *look_at)
 		*look_at = rise->since + ZEVPN_RISE_WAIT;
-	if (fault == FAULT_NO_LIMIT && facts.waits && !facts.distributes && !before.up)
+	if (fault == FAULT_THE_HOST_IS_ASKED_ONCE && !facts.unknown && *look_at)
+		*look_at = rise->since + ZEVPN_RISE_WAIT;
+	if (fault == FAULT_NO_LIMIT && facts.waits && !facts.host_takes && !before.up)
 		up = rise->up = false;
 	if (fault == FAULT_THE_WAIT_OUTLASTS_THE_LINK && !facts.link)
 		rise->since = before.since;
+	if (fault == FAULT_THE_WAIT_RUNS_IN_THE_HOLD && facts.held && facts.link)
+		rise->since = before.since;
+	if (fault == FAULT_THE_HOLD_IS_SAID_AS_A_WAIT && facts.held && facts.link)
+		rise->since = now;
 	if (fault == FAULT_UP_WITHOUT_A_LINK && !facts.link)
 		rise->up = before.up;
 	return up;
@@ -97,11 +114,11 @@ static enum zapi_evpn_es_link says(const struct zevpn_rise *rise, bool announced
 	return fault == FAULT_SAID_AS_UP ? ZAPI_EVPN_ES_UP : link;
 }
 
-/* The facts are toggled one by one, the time goes on by a second or to what was named */
-enum { LINK, WAITS, DISTRIBUTES, OTHER, UNKNOWN, FACTS, SECOND = FACTS, DUE, ACTS };
+/* The facts are toggled one by one, the time goes on by half of the limit or to what was named */
+enum { LINK, WAITS, HOST_TAKES, OTHER, UNKNOWN, HELD, FACTS, HALF = FACTS, DUE, ACTS };
 
 static const char *const act_names[ACTS] = {
-	"link", "LACP", "distributes", "other", "no answer", "a second", "due",
+	"link", "LACP", "the host takes", "other", "no answer", "held", "half of the limit", "due",
 };
 
 /* long enough for a wait, a link that goes in it, and a second wait to its end */
@@ -111,7 +128,7 @@ struct world {
 	struct zevpn_rise rise;
 	bool facts[FACTS];
 	int64_t now, look_at;
-	/* what must hold, from the facts and a clock of its own */
+	/* what must hold, from the facts and a clock of its own: since the host could use it */
 	bool up;
 	int64_t link_since;
 };
@@ -133,24 +150,25 @@ static void look(struct world *w, int depth)
 	const struct zevpn_rise_facts facts = {
 		.link = f[LINK],
 		.waits = f[WAITS] && !f[UNKNOWN],
-		.distributes = f[DISTRIBUTES] && !f[UNKNOWN],
+		.host_takes = f[HOST_TAKES] && !f[UNKNOWN],
 		.unknown = f[UNKNOWN],
 		.other = f[OTHER],
+		.held = f[HELD],
 	};
+	const bool there = f[LINK] && !f[HELD];
 	const bool before = w->up;
 	int64_t due = 0;
 	bool up;
 
-	if (!f[LINK])
+	if (!there)
 		w->link_since = 0;
 	else if (!w->link_since)
 		w->link_since = w->now;
-	w->up = f[LINK] && (before || !f[OTHER] || (!f[UNKNOWN] && (!f[WAITS] || f[DISTRIBUTES])) ||
-			    w->now - w->link_since >= ZEVPN_RISE_WAIT);
-	if (f[LINK] && !w->up)
-		due = w->link_since + ZEVPN_RISE_WAIT;
-	if (due && f[UNKNOWN])
-		due = MIN(due, w->now + ZEVPN_RISE_ASK);
+	w->up = there && (before || !f[OTHER] || (!f[UNKNOWN] && (!f[WAITS] || f[HOST_TAKES])) ||
+			  w->now - w->link_since >= ZEVPN_RISE_WAIT);
+	if (there && !w->up)
+		due = MIN(w->link_since + ZEVPN_RISE_WAIT,
+			  w->now + (f[UNKNOWN] ? ZEVPN_RISE_ASK : ZEVPN_RISE_LOOK));
 
 	up = step(&w->rise, facts, w->now, &w->look_at);
 	steps++;
@@ -158,9 +176,9 @@ static void look(struct world *w, int depth)
 		say(up ? "it counts as up too early" : "it does not count as up", depth);
 	if (w->look_at != due)
 		say("the time is wrong", depth);
-	if (says(&w->rise, up) != (w->up     ? ZAPI_EVPN_ES_UP
-				   : f[LINK] ? ZAPI_EVPN_ES_WAITS
-					     : ZAPI_EVPN_ES_DOWN))
+	if (says(&w->rise, up) != (w->up   ? ZAPI_EVPN_ES_UP
+				   : there ? ZAPI_EVPN_ES_WAITS
+					   : ZAPI_EVPN_ES_DOWN))
 		say("bgpd hears something else of the port", depth);
 	/* the segment can end while its port is up */
 	if (w->up && says(&w->rise, false) != ZAPI_EVPN_ES_DOWN)
@@ -176,8 +194,8 @@ static void walk(const struct world *from, int depth)
 		path[depth] = act;
 		if (act < FACTS)
 			w.facts[act] = !w.facts[act];
-		else if (act == SECOND)
-			w.now += 1000;
+		else if (act == HALF)
+			w.now += ZEVPN_RISE_WAIT / 2;
 		else if (w.look_at)
 			w.now = MAX(w.now, w.look_at);
 		else
@@ -200,19 +218,21 @@ static bool by_hand(void)
 	struct zevpn_rise_facts f = { .link = true, .waits = true, .other = true };
 	struct zevpn_rise r = {};
 	int64_t at;
-	bool ok = !step(&r, f, 1000, &at) && at == 11000;
+	bool ok = !step(&r, f, 1000, &at) && at == 1100;
 
-	/* the host has agreed */
-	f.distributes = true;
+	/* the bond gives frames to the link by now, and the host does not take them */
+	ok &= !step(&r, f, 3400, &at) && at == 3500;
+	/* it does */
+	f.host_takes = true;
 	ok &= step(&r, f, 3500, &at) && !at;
 	/* it is silent for a moment */
-	f.distributes = false;
+	f.host_takes = false;
 	ok &= step(&r, f, 60000, &at) && !at;
 	f.link = false;
 	ok &= !step(&r, f, 61000, &at) && !at;
 	/* a host without LACP */
 	f.link = true;
-	ok &= !step(&r, f, 70000, &at) && at == 80000;
+	ok &= !step(&r, f, 70000, &at) && at == 70100;
 	ok &= !step(&r, f, 79999, &at) && at == 80000;
 	ok &= step(&r, f, 80000, &at) && !at;
 	/* another mode, or a bond without LACP */
@@ -238,7 +258,7 @@ static bool with_another(void)
 	f.link = false;
 	ok &= !step(&two, f, 2000, &at);
 	f.link = true;
-	ok &= !step(&two, f, 5000, &at) && at == 5000 + ZEVPN_RISE_WAIT &&
+	ok &= !step(&two, f, 5000, &at) && at == 5000 + ZEVPN_RISE_LOOK &&
 	      says(&two, false) == ZAPI_EVPN_ES_WAITS;
 	/* the port of the other goes in that time: its own waits too when it returns */
 	f.other = false;
@@ -262,8 +282,8 @@ static bool without_an_answer(void)
 
 	/* then it is a bond with LACP: its time runs from the link on */
 	ok = !step(&r, none, 1000, &at) && at == 1500 && says(&r, false) == ZAPI_EVPN_ES_WAITS;
-	ok &= !step(&r, lacp, 1500, &at) && at == 11000;
-	f.distributes = true;
+	ok &= !step(&r, lacp, 1500, &at) && at == 1600;
+	f.host_takes = true;
 	ok &= step(&r, f, 3500, &at) && !at;
 	/* one is lost behind that */
 	ok &= step(&r, none, 4000, &at) && !at;
@@ -282,7 +302,31 @@ static bool without_an_answer(void)
 	ok &= !step(&r, none, 1000, &at) && !step(&r, f, 1200, &at) && !at &&
 	      says(&r, false) == ZAPI_EVPN_ES_DOWN;
 	return ok && !step(&r, none, 20000, &at) && at == 20500 && !step(&r, lacp, 20500, &at) &&
-	       at == 30000;
+	       at == 20600;
+}
+
+/* This node has kept the host off its link and lets it go: the host is back a little later. */
+static bool behind_a_hold(void)
+{
+	struct zevpn_rise_facts f = { .link = true, .waits = true, .other = true };
+	struct zevpn_rise r = { .up = true };
+	int64_t at;
+	bool ok;
+
+	f.held = true;
+	ok = !step(&r, f, 1000, &at) && !at && says(&r, false) == ZAPI_EVPN_ES_DOWN;
+	/* however long that was, the time begins with its end */
+	ok &= !step(&r, f, 60000, &at) && !at;
+	f.held = false;
+	ok &= !step(&r, f, 60010, &at) && at == 60010 + ZEVPN_RISE_LOOK &&
+	      says(&r, false) == ZAPI_EVPN_ES_WAITS;
+	f.host_takes = true;
+	ok &= step(&r, f, 60700, &at) && !at;
+	/* a port that is to be elected is back at once */
+	f = (struct zevpn_rise_facts){ .link = true, .other = true, .held = true };
+	ok &= !step(&r, f, 70000, &at) && !at;
+	f.held = false;
+	return ok && step(&r, f, 70010, &at) && !at;
 }
 
 static void check(const char *what, bool ok)
@@ -300,6 +344,7 @@ int main(void)
 	check("by hand", by_hand());
 	check("beside another node", with_another());
 	check("without an answer of the kernel", without_an_answer());
+	check("behind a hold", behind_a_hold());
 	walk_all();
 	check("every sequence of facts and times", !failures);
 	bad = failures;

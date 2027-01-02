@@ -27,7 +27,9 @@
 #include "zebra/zebra_evpn_mh.h"
 #include "zebra/zebra_evpn_mh_dp.h"
 #include "zebra/zebra_evpn_mh_dp_fsm.h"
+#include "zebra/zebra_evpn_mh_hold_if.h"
 #include "zebra/zebra_router.h"
+#include "zebra/zebra_run_file.h"
 
 /* No file of zebra's own is longer. */
 #define CLOSING_FILE_MAX (4 * 1024 * 1024)
@@ -56,62 +58,14 @@ static struct {
 	.reader = { .fd = -1 },
 };
 
-static const char *run_path(char buf[MAXPATHLEN], const char *name)
-{
-	snprintfrr(buf, MAXPATHLEN, "%s/%s", frr_runstatedir, name);
-	return buf;
-}
-
 /* ---- the file that closes the ports of a dead zebra ---- */
 
-/* When this process began, in ticks since the boot, 0: the kernel does not say */
-static uint64_t process_began(void)
-{
-	char stat[1024], *field;
-	ssize_t len;
-	int fd;
-
-	fd = open("/proc/self/stat", O_RDONLY | O_CLOEXEC);
-	if (fd < 0)
-		return 0;
-	len = readn(fd, (uint8_t *)stat, sizeof(stat) - 1);
-	close(fd);
-	stat[MAX(len, 0)] = '\0';
-	/* the second one, a name in parentheses, can have blanks. It is the 22nd */
-	field = strrchr(stat, ')');
-	for (unsigned int i = 2; field && i < 22; i++) {
-		field = strchr(field, ' ');
-		field = field ? field + 1 : NULL;
-	}
-	return field ? strtoull(field, NULL, 10) : 0;
-}
-
-/* 0 or the errno. The old file stands until the new one is whole. */
+/* 0 or the errno */
 static int closing_write(const char *path)
 {
-	char *text = zevpn_closing_text(&zl.closing, getpid(), process_began());
-	const size_t len = strlen(text);
-	char made[MAXPATHLEN + 4];
-	int fd, error = 0;
+	char *text = zevpn_closing_text(&zl.closing, getpid(), zebra_process_began());
+	const int error = zebra_run_file_write(path, text);
 
-	snprintfrr(made, sizeof(made), "%s.new", path);
-	if (unlink(made) < 0 && errno != ENOENT)
-		error = errno;
-	fd = error ? -1 : open(made, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0640);
-	if (fd < 0) {
-		error = error ? error : errno;
-	} else {
-		ssize_t put = writen(fd, (const uint8_t *)text, len);
-
-		if (put != (ssize_t)len)
-			error = put < 0 ? errno : ENOSPC;
-		if (close(fd) < 0 && !error)
-			error = errno;
-		if (!error && rename(made, path) < 0)
-			error = errno;
-		if (error)
-			unlink(made);
-	}
 	darr_free(text);
 	return error;
 }
@@ -160,7 +114,7 @@ static bool closing_read_first(void)
 
 	if (zevpn_closing_next(&zl.closing) != ZEVPN_CLOSING_READ)
 		return true;
-	error = closing_read(run_path(path, ZEVPN_CLOSING_FILE));
+	error = closing_read(zebra_run_file_path(path, ZEVPN_CLOSING_FILE));
 	zevpn_closing_done(&zl.closing, ZEVPN_CLOSING_READ, error);
 	if (error && error != before)
 		flog_err_sys(EC_LIB_SYSTEM_CALL,
@@ -182,7 +136,7 @@ static void closing_sync(void)
 	what = zevpn_closing_next(&zl.closing);
 	if (what == ZEVPN_CLOSING_NOTHING)
 		return;
-	run_path(path, ZEVPN_CLOSING_FILE);
+	zebra_run_file_path(path, ZEVPN_CLOSING_FILE);
 	if (what == ZEVPN_CLOSING_WRITE)
 		error = closing_write(path);
 	else if (unlink(path) < 0 && errno != ENOENT)
@@ -226,8 +180,8 @@ void zebra_evpn_lease_look(void)
 	if (!zl.lease.wanted || zl.lease.ends)
 		return;
 	event.now = evpn_lease_now();
-	event.answer = evpn_lease_reader_ask(&zl.reader, run_path(path, EVPN_LEASE_FILE),
-					     event.now);
+	event.answer = evpn_lease_reader_ask(&zl.reader,
+					     zebra_run_file_path(path, EVPN_LEASE_FILE), event.now);
 	event.until = zl.reader.until;
 	lease_step(&event);
 }
@@ -278,7 +232,7 @@ void zebra_evpn_lease_segments(void)
 bool zebra_evpn_lease_opens(const struct zebra_evpn_es *es)
 {
 	return es->entry != EVPN_ES_ENTRY_SINGLE_ACTIVE ||
-	       (es->zif && zevpn_lease_holds(&zl.lease) &&
+	       (es->zif && !zebra_evpn_es_is_given_up(es) && zevpn_lease_holds(&zl.lease) &&
 		zevpn_closing_covers(&zl.closing, es->zif->ifp->ifindex));
 }
 
@@ -407,6 +361,8 @@ static void lease_reason(char *buf, size_t len, const struct zebra_evpn_es *es)
 
 	if (zl.lease.ends)
 		snprintfrr(buf, len, "zebra ends");
+	else if (zebra_evpn_es_is_given_up(es))
+		snprintfrr(buf, len, "a stop is asked for");
 	else if (zl.reader.error == ESRCH)
 		snprintfrr(buf, len, "bgpd is gone");
 	else if (zl.reader.error)

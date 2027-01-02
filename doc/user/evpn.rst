@@ -4273,16 +4273,24 @@ of it comes back. It is the same when BFD is not heeded here: do not set
   closes the ports by the file. It does the same when it finds zebra dead. The script
   runs when FRR is stopped or restarted, and when watchfrr starts the daemons anew. With
   ``FRR_COLLECT_CORE=1`` a core gets its time: the script closes the ports beside it.
+- **It closes them in front of the stop if it can.** When all daemons are stopped, the
+  script looks first whether zebra runs and answers. If it is dead, or says nothing for
+  2 s, the script closes the ports at once, and only then ends bgpd. So no other node
+  opens its port meanwhile. This work takes 10 s at most, also when ``tc`` or ``ip`` hangs.
 - **The script looks whether a port is closed.** It finds the port by its index,
-  so also one that was renamed in the meantime, and it leaves a process alone that got the
-  number of a dead zebra. If the kernel does not have the filters
-  behind the commands of ``tc``, it tries them once more. If they are still not there, or
+  so also one that was renamed in the meantime. A process that got the number of a dead
+  daemon gets no signal: the daemon is the one that holds the lock on its pidfile. If
+  nobody can say who that is, the stop fails, and nothing was done.
+  If the kernel does not have the filters behind the commands of ``tc``, it tries them once more. If they are still not there, or
   there is no ``tc``, it sets the links of the port down: the members of a bond, else the
   port itself. The next zebra sets them up again, by the additional name
   ``frr-held-INDEX`` that they have then. The script logs an error for each such port. If
   that fails too it logs that the port may still be open, and the stop fails with exit
   status 1. Set the links down by hand then. It fails the same way if zebra does not
   even end when it is killed, and the file is still there: the port may be open then.
+- **Status 1 means also that a daemon runs.** The script looks once more at the end of a
+  stop. Two scripts do not work on the daemons at once: a stop waits up to 10 s for a
+  restart that is under way, and watchfrr ends its own when it is stopped.
 - **A file that zebra cannot read stays.** If a zebra that starts cannot read
   ``evpn-closed.tc``, or it is not a whole file of zebra's, nobody knows which ports the
   one before left open. zebra logs an error and tries again. No VLAN of a single-active

@@ -25,9 +25,9 @@
 #include "zebra_nb.h"
 #include "zebra/zebra_evpn_mh_dp.h"
 #include "zebra/zebra_evpn_mh_dp_fsm.h"
+#include "zebra/zebra_evpn_mh_hold_if.h"
 #include "zebra/zebra_evpn_mh_rise.h"
 #include "zebra/zebra_evpn_mh_signal_if.h"
-#include "zebra/zebra_evpn_mh_start.h"
 #include "zebra/zebra_evpn_es_vtep_said.h"
 #include "zebra/zebra_evpn_mh_hosts_wire.h"
 #include "zebra/zebra_evpn_nhg_wire.h"
@@ -81,10 +81,6 @@ struct zebra_evpn_es {
 	struct zebra_if *zif;
 	/* [EVPNES_LOCAL] its index when the ES was attached */
 	ifindex_t attached_ifindex;
-	/* [EVPNES_LOCAL] what its port has of zevpn_start_step() */
-	enum zevpn_start_marks start_marks;
-	enum zevpn_start_ports start_ports;
-	int start_error; /* errno of the last write of the mark, 0: it went well */
 
 	/* list of ES-EVIs associated with the ES */
 	struct list *es_evi_list;
@@ -161,9 +157,13 @@ struct zebra_evpn_es {
 	struct zevpn_es_port port_told;
 	/* [EVPNES_LOCAL] the sign to the host, written by zebra_evpn_mh_signal_if.c alone */
 	struct zebra_evpn_es_signal signal;
+	/* [EVPNES_LOCAL] what keeps the hosts off the port, by zebra_evpn_mh_hold_if.c alone */
+	struct zebra_evpn_es_hold hold;
 	/* [EVPNES_LOCAL] when its port counts as up, written by zebra_evpn_es_port_up() alone */
 	struct zevpn_rise rise;
 	struct event *t_rise;
+	/* [EVPNES_READY_FOR_BGP] what bgpd was told of the port last */
+	enum zapi_evpn_es_link link_told;
 };
 RB_HEAD(zebra_es_rb_head, zebra_evpn_es);
 RB_PROTOTYPE(zebra_es_rb_head, zebra_evpn_es, rb_node, zebra_es_rb_cmp);
@@ -390,7 +390,7 @@ struct zebra_evpn_mh_info {
 	int neigh_hold_time;
 #define ZEBRA_EVPN_MH_NEIGH_HOLD_TIME_DEF (18 * 60)
 
-	/* the longest hold of the ports of a node that is new, zebra_evpn_mh_start.h */
+	/* the longest hold of the ports of a node that is new, zebra_evpn_mh_hold.h */
 	int startup_delay_time; /* seconds */
 #define ZEBRA_EVPN_MH_STARTUP_DELAY_DEF (3 * 60)
 
@@ -565,6 +565,10 @@ extern int zebra_evpn_mh_startup_delay_update(struct vty *vty,
 extern void zebra_evpn_mh_uplink_oper_update(struct zebra_if *zif);
 /* now, and not behind the configuration or the message that runs: the start is over */
 extern void zebra_evpn_mh_uplinks_judge(void);
+/* Another node of the segment is announced as one that hosts are reached by. */
+extern bool zebra_evpn_es_other_serves(const struct zebra_evpn_es *es);
+/* What the port is for bgpd can have changed: it hears it if so */
+extern void zebra_evpn_es_link_say(struct zebra_evpn_es *es);
 
 /*
  * A link of a port is a device whose link the hosts there see: each member of a bond, and

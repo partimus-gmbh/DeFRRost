@@ -82,7 +82,10 @@ module frr-services {
   revision 2026-12-30 {
     description
       "The ids of the BGP Domain Path (RFC 10039): domain-path-id of a
-       tenant in a domain, and auto-domain-path-id of a domain.";
+       tenant in a domain, and auto-domain-path-id of a domain.
+       evpn/multihoming/link-hold and ethernet-segment/link-hold: how
+       the port of a segment is held while this node can not serve its
+       hosts.";
   }
   revision 2026-12-28 {
     description
@@ -618,6 +621,36 @@ module frr-services {
     }
     description
       "How a bridge domain is bound to its SVI.";
+  }
+
+  typedef evpn-link-hold {
+    type enumeration {
+      enum lacp-out-of-sync {
+        value 0;
+        description
+          "The bond of the host is told by LACP to use its other links.
+           The link stays up. At a port without LACP the host is told
+           nothing, but at a port-active segment, where the links go
+           down.";
+      }
+      enum admin-down {
+        value 1;
+        description
+          "The links are set down. A transceiver can need seconds to
+           minutes to come back.";
+      }
+      enum none {
+        value 2;
+        description
+          "The host is told nothing. What it sends here meanwhile is
+           lost.";
+      }
+    }
+    description
+      "How the port of a segment is held while this node can not serve
+       its hosts: when FRR is stopped and another node serves the
+       segment, while no uplink has a link, and at a start until the
+       first routes are in.";
   }
 
   typedef evpn-domain-state {
@@ -1310,6 +1343,19 @@ module frr-services {
              are passed on to peers as received.";
         }
       }
+      container multihoming {
+        description
+          "EVPN multihoming (RFC 7432 section 8) of this node.";
+        leaf link-hold {
+          type evpn-link-hold;
+          default "lacp-out-of-sync";
+          description
+            "How the port of a segment is held while this node can not
+             serve its hosts: when FRR is stopped and another node
+             serves the segment, while no uplink has a link, and at a
+             start until the first routes are in.";
+        }
+      }
     }
 
     list domain {
@@ -1711,6 +1757,13 @@ module frr-services {
                one.";
           }
         }
+      }
+
+      leaf link-hold {
+        type evpn-link-hold;
+        description
+          "How the port of the segment is held while this node can not
+           serve its hosts. Unset: that of the node.";
       }
 
       leaf attachment-state {

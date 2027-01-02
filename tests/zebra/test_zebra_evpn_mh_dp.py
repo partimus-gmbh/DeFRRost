@@ -114,6 +114,7 @@ for case in [
     "verdict: a write that was refused",
     "verdict: every set of reasons, in their order",
     "shut: a port whose VLANs are closed, all of them",
+    "link: the rows of LACP were read at this device",
     "shut: a port that was closed before, none of its rows",
     "shut: a port that had no row, and that no pass asks",
     "shut: each VLAN of a closed port",

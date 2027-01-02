@@ -54,14 +54,13 @@ start)
 	daemon_start watchfrr
 	;;
 stop)
-	daemon_stop watchfrr
-	all_stop --reallyall
+	stop_frr
 	exit ${still_running:-0}
 	;;
 
 restart|force-reload)
-	daemon_stop watchfrr
-	all_stop --reallyall
+	# it gives the lock back: watchfrr has the daemons started by a script of its own
+	stop_frr
 
 	daemon_list daemons
 	watchfrr_options="$watchfrr_options $daemons"
@@ -107,6 +106,7 @@ reload)
 
 	# If we disable an arbitrary daemon and do reload,
 	# disabled daemon is still running and we should stop it.
+	daemons_lock -s $LOCK_WAIT_STOP
 	for daemon in $disabled_daemons; do
 		if grep -q "$daemon" <<< "$watchfrr_cmdline"; then
 			daemon_stop "$daemon" &
@@ -117,6 +117,7 @@ reload)
 	for pid in $pids; do
 		wait "$pid" || fail=1
 	done
+	daemons_unlock
 
 	# make systemd not kill watchfrr after ExecReload completes
 	# 3 goats were sacrificed to restore sanity after coding this

@@ -37,6 +37,15 @@ for case in [
     "two of three routers go with their entries: one look",
     "the last entry goes: one look",
     "every setting of a router, on its entry's Linux VRF",
+    "hold: neither the node nor the segment sets it",
+    "hold: the node alone",
+    "hold: no other setting is looked at",
+    "hold: the node's is another one",
+    "hold: a segment has its own",
+    "hold: the node's goes, the segment's stays",
+    "hold: the segment alone",
+    "hold: the node takes what the segment gives up",
+    "hold: both go",
 ]:
     TestZebraServicesCommit.okfail(case)
 

@@ -48,7 +48,7 @@
 #include "zebra/zebra_evpn_mac.h"
 #include "zebra/zebra_router.h"
 #include "zebra/zebra_evpn_mh.h"
-#include "zebra/zebra_evpn_mh_start_if.h"
+#include "zebra/zebra_evpn_mh_leave_if.h"
 #include "zebra/zebra_evpn_es_conf.h"
 #include "zebra/zebra_evpn_es_word.h"
 #include "zebra/zebra_evpn_adapter_dev.h"
@@ -1964,6 +1964,7 @@ static void zebra_evpn_es_role_update(struct zebra_evpn_es *es, const char *call
 	else
 		zebra_evpn_mh_dp_es_changed(es);
 	es->df_moved = false;
+	zebra_evpn_mh_leave_bell();
 
 	if (zevpn_role_too_many_peers(&es->role) && !zevpn_role_too_many_peers(&was))
 		zlog_warn("es %s vtep count %u exceeds filter cnt %d", es->esi_str,
@@ -2191,14 +2192,23 @@ static void zebra_evpn_es_free(struct zebra_evpn_es **esp)
 	*esp = NULL;
 }
 
+/* What bgpd hears of the port. */
+static enum zapi_evpn_es_link zebra_evpn_es_link(const struct zebra_evpn_es *es)
+{
+	return zevpn_hold_caps(&es->hold.wish,
+			       zevpn_rise_says(&es->rise,
+					       CHECK_FLAG(es->flags, ZEBRA_EVPNES_SERVES)));
+}
+
 /* Inform BGP about local ES addition */
 static int zebra_evpn_es_send_add_to_client(struct zebra_evpn_es *es)
 {
 	struct zserv *client;
 	struct stream *s;
-	enum zapi_evpn_es_link link;
+	const enum zapi_evpn_es_link link = zebra_evpn_es_link(es);
 	bool bypass;
 
+	es->link_told = link;
 	client = zserv_find_client(ZEBRA_ROUTE_BGP, 0);
 	/* BGP may not be running. */
 	if (!client)
@@ -2209,7 +2219,6 @@ static int zebra_evpn_es_send_add_to_client(struct zebra_evpn_es *es)
 	zclient_create_header(s, ZEBRA_LOCAL_ES_ADD, zebra_vrf_get_evpn_id());
 	stream_put(s, &es->esi, sizeof(esi_t));
 	stream_put_ipaddr(s, &zmh_info->es_originator_ip);
-	link = zevpn_rise_says(&es->rise, CHECK_FLAG(es->flags, ZEBRA_EVPNES_SERVES));
 	stream_putc(s, link);
 	bypass = !!(es->flags & ZEBRA_EVPNES_BYPASS);
 	stream_putc(s, bypass);
@@ -2284,6 +2293,7 @@ static void zebra_evpn_es_re_eval_send_to_client(struct zebra_evpn_es *es,
 	if (old_ready == new_ready)
 		return;
 
+	zebra_evpn_mh_leave_bell();
 	zaddr_segment_changed(es);
 	if (new_ready) {
 		es->df_told = zebra_evpn_es_number_draw(es);
@@ -2514,6 +2524,7 @@ static void zebra_evpn_es_take_config(struct zebra_evpn_es *es, const struct zeb
 	evpn_port_attach(&es->port_lock, es->entry);
 	if (zebra_evpn_if_bypass(zif, es->entry))
 		SET_FLAG(es->flags, ZEBRA_EVPNES_BYPASS);
+	zebra_evpn_es_hold_begin(es, zif);
 	zebra_evpn_es_signal_begin(es, zebra_evpn_es_port_up(es, zif, true));
 }
 
@@ -2543,8 +2554,7 @@ static void zebra_evpn_es_rise_timer(struct event *event)
 	zebra_evpn_mh_bond_look(EVENT_ARG(event));
 }
 
-/* Another node of the segment is announced as one that hosts are reached by. */
-static bool zebra_evpn_es_other_serves(const struct zebra_evpn_es *es)
+bool zebra_evpn_es_other_serves(const struct zebra_evpn_es *es)
 {
 	const struct zebra_evpn_es_vtep *es_vtep;
 	const struct listnode *node;
@@ -2567,17 +2577,20 @@ static bool zebra_evpn_es_port_up(struct zebra_evpn_es *es, struct zebra_if *zif
 	struct zevpn_rise_facts facts = {
 		.link = up && zebra_evpn_es_port_link(zif),
 		.other = zebra_evpn_es_other_serves(es),
+		.held = zebra_evpn_es_hold_ends_up(es),
 	};
 	const int64_t now = monotime_ns() / 1000000;
 	int64_t look_at;
 
+	es->hold.rise_held = facts.held;
+	zebra_evpn_es_hold_look(es, zif);
 	/* a port that counts as up is not asked for LACP */
-	if (facts.link && !es->rise.up && es->entry == EVPN_ES_ENTRY_ALL_ACTIVE &&
+	if (facts.link && !facts.held && !es->rise.up && es->entry == EVPN_ES_ENTRY_ALL_ACTIVE &&
 	    !CHECK_FLAG(es->flags, ZEBRA_EVPNES_BYPASS)) {
 		const struct zebra_if_lacp lacp = zebra_if_bond_lacp(zif);
 
 		facts.waits = lacp.speaks;
-		facts.distributes = lacp.distributes;
+		facts.host_takes = lacp.host_takes;
 		facts.unknown = lacp.unknown;
 	}
 	up = zevpn_rise_step(&es->rise, &facts, now, &look_at);
@@ -2643,7 +2656,7 @@ static void zebra_evpn_es_local_info_set(struct zebra_evpn_es *es, struct zebra_
 	 */
 	zebra_evpn_es_flush_local_macs(es, zif->ifp, "local ES add");
 
-	zebra_evpn_mh_start_attached(es);
+	zebra_evpn_es_hold_run(es);
 
 	/* Set the VTEPs as local ES peers (link existing es_vteps to mh_vtep_list) */
 	for (ALL_LIST_ELEMENTS_RO(es->es_vtep_list, node, zvtep))
@@ -2678,14 +2691,13 @@ static void zebra_evpn_es_local_info_clear(struct zebra_evpn_es **esp)
 	/* a peer can hold the segment, for which this node is none of its nodes from here on */
 	zebra_evpn_es_told_ends(es);
 
-	zebra_evpn_mh_start_detaches(es);
-
 	/* remove the DF filter, the BUM filters and the backup NHG, while the port is known */
 	zebra_evpn_es_role_update(es, __func__);
 	zebra_evpn_es_port_sync(es, __func__);
 
 	/* clear the es from the parent interface */
 	zebra_evpn_es_signal_end(es);
+	zebra_evpn_es_hold_end(es);
 	event_cancel(&es->t_rise);
 	es->rise = (struct zevpn_rise){};
 	zif->es_info.es = NULL;
@@ -3136,18 +3148,21 @@ void zebra_evpn_es_settings(struct zebra_evpn_es *es)
 		return;
 	es->entry = entry;
 	evpn_port_entry(&es->port_lock, entry);
+	zebra_evpn_es_hold_mode(es);
 	es->covered = zevpn_dp_covered_form(es->covered, was_closed, zebra_evpn_es_dp_closed(es));
 	/* what bgpd said was said to the entry as it was */
 	zebra_evpn_es_df_life_begins(es);
 	zevpn_hosts_form_changed(es);
 	/* the form of the port goes by the entry too */
 	es->df_moved = true;
+	/* whether the port counts as up goes by the mode, for LACP and for the hold */
+	zebra_evpn_mh_bond_look(es->zif);
 	zebra_evpn_es_role_eval(es, __func__);
 	if (CHECK_FLAG(es->flags, ZEBRA_EVPNES_READY_FOR_BGP))
 		zebra_evpn_es_send_add_to_client(es);
 	zebra_evpn_es_bypass_update(es, es->zif->ifp, false);
-	/* the mode decides whether the port waits for LACP */
-	zebra_evpn_mh_bond_look(es->zif);
+	/* what the host hears of a port that is held goes by the mode */
+	zebra_evpn_es_hold_run(es);
 	zebra_evpn_lease_segments();
 }
 
@@ -3259,6 +3274,13 @@ static void zebra_evpn_es_serves_moved(struct zebra_evpn_es *es, bool links, con
 		zebra_evpn_es_send_add_to_client(es);
 }
 
+void zebra_evpn_es_link_say(struct zebra_evpn_es *es)
+{
+	if (CHECK_FLAG(es->flags, ZEBRA_EVPNES_READY_FOR_BGP) &&
+	    zebra_evpn_es_link(es) != es->link_told)
+		zebra_evpn_es_send_add_to_client(es);
+}
+
 void zebra_evpn_es_signal_run(struct zebra_evpn_es *es)
 {
 	if (zebra_evpn_es_signal_look(es))
@@ -3275,8 +3297,9 @@ void zebra_evpn_es_if_oper_state_change(struct zebra_if *zif, bool up)
 
 	up = zebra_evpn_es_port_up(es, zif, up);
 	if (old_up == up) {
-		if (waited != !!es->rise.since && CHECK_FLAG(es->flags, ZEBRA_EVPNES_READY_FOR_BGP))
-			zebra_evpn_es_send_add_to_client(es);
+		if (waited != !!es->rise.since)
+			zebra_evpn_mh_leave_bell();
+		zebra_evpn_es_link_say(es);
 		return;
 	}
 
@@ -3461,8 +3484,10 @@ static void zebra_evpn_es_port_show(struct vty *vty, const struct zebra_evpn_es 
 			json_object_boolean_true_add(json, "bypassIgnored");
 		zebra_evpn_lease_es_show(vty, es, json);
 		zebra_evpn_es_signal_show(vty, es, json);
+		zebra_evpn_es_hold_show(vty, es, json);
 		return;
 	}
+	zebra_evpn_es_hold_show(vty, es, NULL);
 	if (ignored)
 		vty_out(vty, " LACP bypass: ignored, the segment is not all-active\n");
 	if (es->t_rise)
@@ -3856,7 +3881,7 @@ void zebra_evpn_mh_json(json_object *json)
 {
 	json_object_int_add(json, "macHoldtime", zmh_info->mac_hold_time);
 	json_object_int_add(json, "neighHoldtime", zmh_info->neigh_hold_time);
-	zebra_evpn_mh_start_show_json(json);
+	zebra_evpn_mh_hold_show_json(json);
 	json_object_int_add(json, "uplinkConfigCount", zmh_info->uplinks.configured);
 	json_object_int_add(json, "uplinkActiveCount", zmh_info->uplinks.good);
 	json_object_boolean_add(json, "uplinksDown", zmh_info->uplinks.down);
@@ -3871,7 +3896,7 @@ void zebra_evpn_mh_print(struct vty *vty)
 	vty_out(vty, "EVPN MH:\n");
 	vty_out(vty, "  mac-holdtime: %ds, neigh-holdtime: %ds\n",
 		zmh_info->mac_hold_time, zmh_info->neigh_hold_time);
-	zebra_evpn_mh_start_show(vty);
+	zebra_evpn_mh_hold_show(vty);
 	vty_out(vty, "  uplink-cfg-cnt: %u, uplink-active-cnt: %u%s\n",
 		zmh_info->uplinks.configured, zmh_info->uplinks.good,
 		zmh_info->uplinks.down ? ", the ports of the segments are held down" : "");
@@ -4068,39 +4093,50 @@ void zebra_evpn_link_held(struct interface *ifp)
 {
 	struct zebra_evpn_es *es = zebra_evpn_link_es(ifp);
 
-	if (es && !zebra_router_in_shutdown())
+	if (es && !zebra_router_in_shutdown()) {
 		zebra_evpn_es_signal_bell(es);
+		zebra_evpn_es_hold_link(es);
+	}
 }
 
 bool zebra_evpn_link_unjudged(const struct interface *ifp)
 {
 	const struct zebra_evpn_es *es = zebra_evpn_link_es(ifp);
 
-	return es &&
-	       (es->covered == ZEBRA_EVPN_ES_COVERED_NOT_KNOWN || !zebra_evpn_mh_start_judged());
+	return es && (es->covered == ZEBRA_EVPN_ES_COVERED_NOT_KNOWN || !es->hold.wish.known);
 }
 
 /*
  * The link is held down for as long as the segment's filters cannot cover its port, while
- * the node has no uplink, and while it is new and has no routes of the others.
+ * the host is told by its links to use another node, and where the hosts are kept off the port
+ * by its links.
  */
 static void zebra_evpn_link_hold(struct zebra_if *zif)
 {
+	static const struct {
+		enum zevpn_hold_why why;
+		enum zebra_admin_reason reason;
+	} holds[] = {
+		{ ZEVPN_HOLD_NO_UPLINK, ZEBRA_ADMIN_UPLINKS },
+		{ ZEVPN_HOLD_START, ZEBRA_ADMIN_START_DELAY },
+		{ ZEVPN_HOLD_STOP, ZEBRA_ADMIN_STOP },
+	};
 	const struct zebra_evpn_es *es = zebra_evpn_link_es(zif->ifp);
-	bool uplinks_down = es && zmh_info->uplinks.down;
-	bool start = es && zebra_evpn_mh_start_holds();
+	const struct zevpn_hold_wish *hold = es && es->hold.wish.down ? &es->hold.wish : NULL;
 	bool sign = es && es->signal.wish.down;
 
 	/* each word costs a look at the link. The sign first: with the last one a link goes up */
 	if (sign != !!CHECK_FLAG(zif->admin.reasons, ZEBRA_ADMIN_BIT(ZEBRA_ADMIN_SIGNAL)))
 		zebra_if_admin_want(zif->ifp, ZEBRA_ADMIN_SIGNAL, sign);
-	/* it takes over from the uplinks when they return */
-	if (start && !CHECK_FLAG(zif->admin.reasons, ZEBRA_ADMIN_BIT(ZEBRA_ADMIN_START_DELAY)))
-		zebra_if_admin_want(zif->ifp, ZEBRA_ADMIN_START_DELAY, true);
-	if (uplinks_down != !!CHECK_FLAG(zif->admin.reasons, ZEBRA_ADMIN_BIT(ZEBRA_ADMIN_UPLINKS)))
-		zebra_if_admin_want(zif->ifp, ZEBRA_ADMIN_UPLINKS, uplinks_down);
-	if (!start && CHECK_FLAG(zif->admin.reasons, ZEBRA_ADMIN_BIT(ZEBRA_ADMIN_START_DELAY)))
-		zebra_if_admin_want(zif->ifp, ZEBRA_ADMIN_START_DELAY, false);
+	/* the one that takes over from another is there before that ends */
+	for (size_t i = 0; i < array_size(holds); i++)
+		if (hold && hold->why == holds[i].why &&
+		    !CHECK_FLAG(zif->admin.reasons, ZEBRA_ADMIN_BIT(holds[i].reason)))
+			zebra_if_admin_want(zif->ifp, holds[i].reason, true);
+	for (size_t i = 0; i < array_size(holds); i++)
+		if (!(hold && hold->why == holds[i].why) &&
+		    CHECK_FLAG(zif->admin.reasons, ZEBRA_ADMIN_BIT(holds[i].reason)))
+			zebra_if_admin_want(zif->ifp, holds[i].reason, false);
 
 	if (!es)
 		zebra_if_admin_want(zif->ifp, ZEBRA_ADMIN_UNCOVERED, false);
@@ -4159,8 +4195,8 @@ void zebra_evpn_mh_es_covered(struct zebra_evpn_es *es, enum zebra_evpn_es_cover
 
 /*
  * The verdict on the uplinks. While none of them has a link, what a host sends
- * into its segment's port here gets nowhere: the ports go down, and the host uses
- * its links to the other nodes.
+ * into its segment's port here gets nowhere: it is kept off the port, and uses its links to
+ * the other nodes.
  */
 void zebra_evpn_mh_uplinks_judge(void)
 {
@@ -4170,14 +4206,14 @@ void zebra_evpn_mh_uplinks_judge(void)
 	if (!zebra_admin_uplinks_judge(all, zebra_if_admin_started()))
 		return;
 	if (all->down)
-		zlog_warn("EVPN multihoming: all %u uplinks are down, the ports of the Ethernet segments go down",
+		zlog_warn("EVPN multihoming: all %u uplinks are down, the hosts are kept off the ports of the Ethernet segments",
 			  all->configured);
 	else
 		zlog_info("EVPN multihoming: %u of %u uplinks are up, the ports of the Ethernet segments are not held for them any more",
 			  all->good, all->configured);
 
 	/* the routes of the others come back only now, and ours get to them */
-	zebra_evpn_mh_start_look();
+	zebra_evpn_mh_hold_look();
 }
 
 static void zebra_evpn_mh_uplinks_event(struct event *t)
@@ -4313,7 +4349,7 @@ int zebra_evpn_mh_startup_delay_update(struct vty *vty, uint32_t duration,
 
 	zmh_info->startup_delay_time = duration;
 
-	zebra_evpn_mh_start_look();
+	zebra_evpn_mh_hold_look();
 
 	return 0;
 }
@@ -4336,7 +4372,7 @@ void zebra_evpn_mh_init(void)
 			zebra_evpn_acc_vl_cmp, "access VLAN hash table");
 
 	zmh_info->startup_delay_time = ZEBRA_EVPN_MH_STARTUP_DELAY_DEF;
-	zebra_evpn_mh_start_init();
+	zebra_evpn_mh_hold_init();
 }
 
 void zebra_evpn_mh_terminate(void)
@@ -4346,7 +4382,7 @@ void zebra_evpn_mh_terminate(void)
 	event_cancel(&zmh_info->t_df_kept);
 	event_cancel(&zmh_info->t_uplinks);
 	zevpn_hosts_terminate();
-	zebra_evpn_mh_start_fini();
+	zebra_evpn_mh_hold_fini();
 	list_delete(&zmh_info->local_es_list);
 
 	frr_each_safe (mh_vtep_list, &zmh_info->mh_vtep_list, mh_vtep)
