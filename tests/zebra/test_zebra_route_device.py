@@ -1,0 +1,30 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# Copyright (c) 2026 Robin Christ for partimus GmbH
+#
+import frrtest
+
+
+class TestZebraRouteDevice(frrtest.TestMultiOut):
+    program = "./test_zebra_route_device"
+
+
+# the cases of test_zebra_route_device.c, in the order it runs them
+PROMISES = [
+    "zebra says installed of what the kernel has and of nothing else",
+    "a route is in the kernel when one of its devices is up",
+    "a route is written only if the kernel lacks it and a device is up",
+    "a route is not sent before its group",
+]
+
+WALKS = [
+    "at a device's loss",
+    "at a device's return",
+    "for the kernel's own routes",
+]
+
+for mode in ("next hops in the routes", "next hops as objects"):
+    for promise in PROMISES:
+        TestZebraRouteDevice.okfail("%s: %s" % (mode, promise))
+for walk in WALKS:
+    TestZebraRouteDevice.okfail("a walk %s looks up each device once" % walk)

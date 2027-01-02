@@ -23,7 +23,9 @@ Each case runs with IPv4 (a primary and a secondary address) and with IPv6:
   comes back while it is away
 - the first address has no route of its own in the kernel (noprefixroute), and
   a route somebody adds for its subnet is the connected one until it is deleted
-  or goes with the link or the last address
+  or goes with the link or the last address, and while there is a carrier
+- routes of every form that somebody gave the kernel, while an interface loses
+  its link, its carrier or its last IPv4 address
 - one IPv4 address with two prefix lengths
 - IPv6 with duplicate address detection
 - the first address has no route of its own in the kernel, and a route is added
@@ -394,6 +396,141 @@ def test_route_added_goes_with_the_link(tgen, af):
     case.check("route added again", case.a)
     case.delete(case.a)
     case.check("last address deleted")
+    case.done()
+
+
+@BOTH
+@pytest.mark.parametrize("added", ["with a carrier", "without a carrier"])
+def test_route_added_and_the_carrier(tgen, af, added):
+    """The address has no route of its own in the kernel. The one added by hand
+    stays there without a carrier, and the kernel tells nothing of it when the
+    carrier goes and comes."""
+    case = Case(tgen, af)
+    subnet = str(ipaddress.ip_interface(case.a).network)
+    case.add(case.a, "noprefixroute")
+    if added == "with a carrier":
+        case.ip("route add %s dev %s metric 100" % (subnet, case.ifname))
+        case.check("route added", case.a)
+        case.r1.cmd_raises("ip link set %s carrier off" % case.ifname)
+        case.check("carrier lost", case.a)
+    else:
+        case.r1.cmd_raises("ip link set %s carrier off" % case.ifname)
+        case.check("carrier lost", case.a)
+        case.ip("route add %s dev %s metric 100" % (subnet, case.ifname))
+        case.check("route added", case.a)
+    case.r1.cmd_raises("ip link set %s carrier on" % case.ifname)
+    case.check("carrier back", case.a)
+    case.done()
+
+
+@pytest.mark.parametrize("whose", ["own", "other"])
+@pytest.mark.parametrize("loss", ["link", "carrier", "last IPv4 address"])
+def test_kernel_routes_through_a_loss(tgen, loss, whose):
+    """Somebody gave the kernel routes in every form: over an interface with an
+    IPv4 address, over one without, by a nexthop object. One of the interfaces
+    loses something. What the kernel drops then it mostly drops in silence, and
+    zebra has what the kernel has."""
+    case = Case(tgen, 4)
+    case.steps = 0
+    r1, number = case.r1, Case.count
+    # with an address, with another one, and without any
+    own, other, bare = (case.ifname + end for end in ("", "x", "n"))
+    for name in (other, bare):
+        r1.cmd_raises("ip link add %s type dummy" % name)
+        r1.cmd_raises("ip link set %s up" % name)
+    case.add(case.a)
+    address = "10.78.%d.1/24" % number
+    r1.cmd_raises("ip addr add %s dev %s" % (address, other))
+    # zebra numbers its own from the highest it saw: stay below
+    objects = [1000000 - number * 100 - end for end in (1, 2, 3, 4)]
+    ways = ("dev " + own, "dev " + bare, "blackhole", "dev " + other)
+    for ident, how in zip(objects, ways):
+        r1.cmd_raises("ip nexthop add id %d %s" % (ident, how))
+        r1.cmd_raises("ip -6 nexthop add id %d %s" % (ident - 10, how))
+
+    gateways = {4: "via " + case.gateway, 6: "via fe80::9 dev " + own}
+    another = {4: "via 10.78.%d.9" % number, 6: "via fe80::9 dev " + other}
+    routes = {}
+    for af in (4, 6):
+        forms = [
+            "dev " + own,
+            gateways[af],
+            "nexthop %s nexthop %s" % (gateways[af], another[af]),
+            "dev " + bare,
+            "dev " + other,
+        ] + ["nhid %d" % (ident - (10 if af == 6 else 0)) for ident in objects]
+        for i, form in enumerate(forms):
+            prefix = "10.%d.%d.0/24" if af == 4 else "2001:db8:%d:%d::/64"
+            prefix = prefix % (80 + i, number)
+            routes[prefix] = "IPv%d %s" % (af, form)
+            r1.cmd_raises("ip -%d route add %s %s" % (af, prefix, form))
+
+    def zebra():
+        found = set()
+        for command in ("show ip route json", "show ipv6 route json"):
+            found |= set(json.loads(r1.vtysh_cmd(command)))
+        return found
+
+    def kernel():
+        found = set()
+        for af in (4, 6):
+            entries = json.loads(r1.cmd_raises("ip -j -%d route show" % af) or "[]")
+            found |= {entry["dst"] for entry in entries if "dst" in entry}
+        return found
+
+    def check(step):
+        # zebra's queue goes in order: what came before this route is done
+        case.steps += 1
+        mark = "10.79.%d.%d" % (number, case.steps)
+        r1.cmd_raises("ip route add blackhole %s/32" % mark)
+        _, there = topotest.run_and_expect(
+            lambda: mark + "/32" in zebra(), True, 40, 0.5
+        )
+        assert there, "%s: zebra does not come to %s" % (step, mark)
+        has, want = zebra() & set(routes), kernel() & set(routes)
+        for prefix in sorted(has ^ want):
+            who = "zebra" if prefix in has else "the kernel"
+            case.wrong.append("%s: %s only in %s" % (step, routes[prefix], who))
+        return want
+
+    assert check("all there") == set(routes)
+    ifname = own if whose == "own" else other
+
+    def shown():
+        entry = json.loads(r1.vtysh_cmd("show interface %s json" % ifname))[ifname]
+        up = (entry["administrativeStatus"], entry.get("operationalStatus", "down"))
+        return up + (any("." in ip["address"] for ip in entry.get("ipAddresses", [])),)
+
+    lose, back, state = {
+        "link": ("link set %s down", "link set %s up", ("down", "down", True)),
+        "carrier": (
+            "link set %s carrier off",
+            "link set %s carrier on",
+            ("up", "down", True),
+        ),
+        "last IPv4 address": (
+            "addr del %s dev %%s" % (case.a if whose == "own" else address),
+            "addr add %s dev %%s" % (case.a if whose == "own" else address),
+            ("up", "up", False),
+        ),
+    }[loss]
+    r1.cmd_raises("ip " + lose % ifname)
+    _, got = topotest.run_and_expect(shown, state, 40, 0.5)
+    assert got == state, "zebra has %s as %s" % (ifname, got)
+    left = check("lost")
+    assert left and left != set(routes), "the kernel keeps %s" % left
+    r1.cmd_raises("ip " + back % ifname)
+    state = ("up", "up", True)
+    _, got = topotest.run_and_expect(shown, state, 40, 0.5)
+    assert got == state, "zebra has %s as %s" % (ifname, got)
+    assert check("back") == left
+
+    for step in range(1, case.steps + 1):
+        r1.cmd_raises("ip route del blackhole 10.79.%d.%d/32" % (number, step))
+    for name in (other, bare):
+        r1.cmd_raises("ip link del %s" % name)
+    for ident in (objects[2], objects[2] - 10):
+        r1.cmd_raises("ip nexthop del id %d" % ident)
     case.done()
 
 
