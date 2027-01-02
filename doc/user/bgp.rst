@@ -2696,11 +2696,14 @@ restart the PE forwards on, whether bgpd was stopped or crashed, until the new b
 has the routes or the restart time is over. Beside PEs that keep its routes for that
 time nothing changes at the segment.
 
-A PE that does not keep them does not take part in graceful restart for EVPN: SR OS is
-one. For it this PE has left the segment, so it becomes the DF as well after its own
-delay, and lets out at the segment what this PE floods to it. Until bgpd is back the
-hosts then get the overlay's broadcast twice, and their own broadcast back. Without
-graceful restart such a segment has no BUM traffic for some seconds instead.
+**Do not use graceful restart of bgpd for L2VPN EVPN on a segment that is shared with a
+PE that has none for EVPN.** SR OS is one, as seen with 25.10 and 26.3. When the session
+ends this PE has left the segment for it, so it becomes the DF as well after its own
+delay, 3 seconds by default, and lets out at the segment what this PE floods to it, while
+this PE forwards on. Until bgpd is back the hosts get the overlay's broadcast twice, and
+their own broadcast back: with bgpd away for 15 seconds both forwarded for 14. Without
+graceful restart only one of the two forwards at a time, and the segment has no BUM
+traffic for about 4 seconds.
 
 If the preference is changed meanwhile so that another PE is the DF, both forward until
 the new bgpd has the End-of-RIB of its neighbors, for ``select-defer-time`` at most.
