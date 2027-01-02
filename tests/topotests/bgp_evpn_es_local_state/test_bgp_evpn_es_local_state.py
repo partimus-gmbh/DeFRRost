@@ -57,6 +57,9 @@ H1_MAC = "00:00:5e:00:53:11"
 CE = "10.10.200.2"
 # the segment of hostbond1 in the frr.conf
 ESI = "03:44:38:39:ff:ff:02:00:00:01"
+# two hosts of the segment that the ports learn and that say nothing
+HOST_MAC = "00:00:5e:00:53:21"
+MARKER_MAC = "00:00:5e:00:53:22"
 MARKERS = ["10.10.%d.0/24" % n for n in range(220, 250)]
 
 
@@ -241,9 +244,26 @@ def group_is(leaf3, use, active):
     return check
 
 
+def updates_from(router, neighbor):
+    out = router.vtysh_cmd("show bgp neighbors %s json" % neighbor, isjson=True)
+    return out[neighbor]["messageStats"]["updatesRecv"]
+
+
 def updates_from_leaf3(ce):
-    out = ce.vtysh_cmd("show bgp neighbors 10.10.200.1 json", isjson=True)
-    return out["10.10.200.1"]["messageStats"]["updatesRecv"]
+    return updates_from(ce, "10.10.200.1")
+
+
+def mac_is(leaf, mac, **want):
+    "A check: zebra's entry of mac in the VNI 100 has the values of want."
+
+    def check():
+        entry = leaf.vtysh_cmd("show evpn mac vni 100 mac %s json" % mac, isjson=True)
+        entry = next((v for k, v in entry.items() if k.lower() == mac), entry)
+        if any(entry.get(name) != value for name, value in want.items()):
+            return "%s at zebra: %s" % (mac, json.dumps(entry))
+        return None
+
+    return check
 
 
 def ce_has(ce, prefix):
@@ -276,6 +296,11 @@ def a_d_per_evi(tgen, on):
 
 def segment(leaf, text):
     config(leaf, "configure terminal\ninterface hostbond1\n" + text)
+
+
+def port_learns(leaf, mac):
+    "The port of the segment at leaf learns mac."
+    leaf.cmd_raises("bridge fdb replace %s dev hostbond1 master dynamic vlan 1" % mac)
 
 
 def h1_speaks(tgen):
@@ -436,6 +461,29 @@ def test_bypass_and_back(tgen):
 
     h1_silent(tgen)
     expect(not_synchronized, "h1 at leaf1 without leaf2's route")
+
+
+def test_the_peer_s_word_is_not_passed_on(tgen):
+    """leaf1 and leaf2 have a host on their segment. What leaf2 says of it, by
+    proxy, active and by proxy again, is for leaf1's zebra: leaf3 gets one
+    UPDATE of the host from leaf1 and no other."""
+    leaf1, leaf2, leaf3 = (tgen.gears[name] for name in LEAVES)
+    segment_at_leaf1(tgen)
+    before = updates_from(leaf3, "192.168.1.1")
+
+    port_learns(leaf1, HOST_MAC)
+    expect(mac_is(leaf3, HOST_MAC, type="remote"), "the host at leaf3")
+    expect(mac_is(leaf1, HOST_MAC, peerProxy=True, peerActive=None), "leaf2 by proxy")
+    port_learns(leaf2, HOST_MAC)
+    expect(mac_is(leaf1, HOST_MAC, peerActive=True), "the host active at leaf2")
+    leaf2.cmd_raises("bridge fdb del %s dev hostbond1 master vlan 1" % HOST_MAC)
+    expect(mac_is(leaf1, HOST_MAC, peerProxy=True, peerActive=None), "by proxy again")
+
+    # behind all that leaf1 had to say before it
+    port_learns(leaf1, MARKER_MAC)
+    expect(mac_is(leaf3, MARKER_MAC, type="remote"), "the second host at leaf3")
+    sent = updates_from(leaf3, "192.168.1.1") - before
+    assert sent == 2, "leaf1 sent %d UPDATEs for two hosts" % sent
 
 
 def test_memory_leaks(tgen):
