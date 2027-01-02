@@ -971,7 +971,7 @@ def test_mgmtd_checks_the_rules_of_the_configuration_alone(tgen):
 def test_affinity_map_named_by_a_flex_algo_stays(tgen):
     """An affinity map a flex-algo names cannot be deleted, with isisd up
     and with isisd down: running never holds a name without its map. The
-    name and its map deleted in one commit (a load of both lines) are
+    name and its map deleted in one commit (a file of both lines) are
     taken, and isisd restarted alone afterwards takes its whole
     configuration."""
     if tgen.routers_have_failure():
@@ -1012,23 +1012,19 @@ def test_affinity_map_named_by_a_flex_algo_stays(tgen):
             assert error == "", error
         assert wait_backend(r2, "isisd") is None
         assert excluded(1 << 5) is None
-        steps = [
-            ["a", "mgmtd", line, CMD_SUCCESS]
-            for line in (
-                "enable",
-                "configure terminal file-lock",
-                "XFRR_start_configuration",
-                "router isis 1",
-                "flex-algo 131",
-                "no affinity exclude-any green",
-                "exit",
-                "exit",
-                "no affinity-map green",
-                "XFRR_end_configuration",
-            )
-        ] + [["a", "mgmtd", None]]
-        replies = vty_recorder.run_steps(r2, steps)
-        assert len(replies) == len(steps), "the load stopped early: %s" % replies
+        lines = (
+            "router isis 1",
+            " flex-algo 131",
+            "  no affinity exclude-any green",
+            " exit",
+            "exit",
+            "no affinity-map green",
+        )
+        r2.cmd_raises(
+            "printf '%s' > /tmp/delete-green.conf" % "\\n".join(lines + ("",))
+        )
+        out = r2.cmd("vtysh -f /tmp/delete-green.conf 2>&1; echo exit=$?")
+        assert "exit=0" in out, "the load of both deletes was refused: %s" % out
         running = r2.vtysh_cmd("show running-config")
         assert "green" not in running, running
         assert excluded(0) is None

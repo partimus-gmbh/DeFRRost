@@ -53,6 +53,8 @@ struct mgmt_txn {
 /* ---------------------------- */
 
 extern void txn_cfg_cleanup(struct txn_req *txn_req);
+/* The commit of txn, past PREPARED, ends now as at its apply bound. false: none */
+extern bool txn_cfg_end_apply(struct mgmt_txn *txn);
 extern void txn_cfg_handle_error(uint64_t txn_id, struct mgmt_be_client_adapter *adapter,
 				 const char *errstr);
 extern int txn_cfg_be_client_connect(struct mgmt_be_client_adapter *adapter);

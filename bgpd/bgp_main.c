@@ -59,9 +59,6 @@
 #include "bgpd/bgp_vpn_label.h"
 #include "bgpd/bgp_rd_index.h"
 
-DEFINE_HOOK(bgp_hook_config_write_vrf, (struct vty *vty, struct vrf *vrf),
-	    (vty, vrf));
-
 DEFINE_HOOK(bgp_hook_vrf_update, (struct vrf *vrf, bool enabled),
 	    (vrf, enabled));
 
@@ -404,29 +401,15 @@ static int bgp_vrf_disable(struct vrf *vrf)
 	return 0;
 }
 
-static int bgp_vrf_config_write(struct vty *vty)
-{
-	struct vrf *vrf;
-
-	RB_FOREACH (vrf, vrf_name_head, &vrfs_by_name) {
-		if (vrf->vrf_id == VRF_DEFAULT) {
-			vty_out(vty, "!\n");
-			continue;
-		}
-		vty_out(vty, "vrf %s\n", vrf->name);
-
-		hook_call(bgp_hook_config_write_vrf, vty, vrf);
-
-		vty_out(vty, "exit-vrf\n!\n");
-	}
-
-	return 0;
-}
-
+/*
+ * bgpd has no line of its own inside a `vrf` block: the VRFs it knows
+ * include those only the kernel has, so a header written for each of
+ * them would turn state into configuration.
+ */
 static void bgp_vrf_init(void)
 {
 	vrf_init(bgp_vrf_new, bgp_vrf_enable, bgp_vrf_disable, bgp_vrf_delete);
-	vrf_cmd_init(bgp_vrf_config_write);
+	vrf_cmd_init(NULL);
 }
 
 static void bgp_vrf_terminate(void)

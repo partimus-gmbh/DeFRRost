@@ -78,8 +78,7 @@ struct nb_config *vty_mgmt_candidate_config;
 
 void (*vty_new_mgmt_cb)(struct vty *vty);
 void (*vty_close_mgmt_cb)(struct vty *vty);
-int (*vty_config_enter_mgmt_cb)(struct vty *vty, bool file_lock);
-void (*vty_config_node_exit_mgmt_cb)(struct vty *vty);
+bool (*vty_load_line_mgmt_cb)(struct vty *vty, const char *line);
 int (*nb_cli_apply_changes_mgmt_cb)(struct vty *vty, const char *xpath_base_abs);
 int (*nb_cli_apply_computed_mgmt_cb)(struct vty *vty, const char *xpath_base_abs,
 				     int (*compute)(struct vty *vty, void *arg), void *arg);
@@ -331,6 +330,10 @@ int vty_out(struct vty *vty, const char *format, ...)
 			fprintf(vty->of_saved, "%s", filtered);
 			fflush(vty->of_saved);
 		}
+		break;
+	case VTY_STAGE:
+		/* the staging entry reads it per line */
+		buffer_put(vty->obuf, (uint8_t *)filtered, strlen(filtered));
 		break;
 	case VTY_SHELL_SERV:
 	case VTY_FILE:
@@ -643,13 +646,6 @@ static int vty_command(struct vty *vty, char *buf)
 	GETRUSAGE(&before);
 
 	/*
-	 * A declaration that the load is complete holds for the command right
-	 * after it, any command: only the end of the session may come then,
-	 * and every other command withdraws it.
-	 */
-	vty->mgmt_load_after_complete = vty->mgmt_load_complete;
-	vty->mgmt_load_complete = false;
-	/*
 	 * One request of a vty at a time: while one is outstanding no line
 	 * runs, whatever reads the lines (vtysh's read waits for the answer, a
 	 * terminal's does not).
@@ -657,12 +653,10 @@ static int vty_command(struct vty *vty, char *buf)
 	if (vty->mgmt_req_pending_cmd) {
 		vty_out(vty, "%% The last command waits for its answer: this one did not run\n");
 		ret = CMD_WARNING;
-	} else
+	} else if (vty_load_line_mgmt_cb && !vty_load_line_mgmt_cb(vty, buf))
+		ret = CMD_WARNING;
+	else
 		ret = cmd_execute(vty, buf, NULL, 0);
-	vty->mgmt_load_after_complete = false;
-	/* a command that answers later tells it in vty_mgmt_resume_response() */
-	if (vty->mgmt_load && ret != CMD_SUCCESS && ret != CMD_SUSPEND)
-		vty->mgmt_load_failed = true;
 
 	GETRUSAGE(&after);
 
@@ -1752,6 +1746,42 @@ struct vty *vty_new(void)
 	return new;
 }
 
+struct vty *vty_stage_new(struct nb_config *target)
+{
+	struct vty *vty = XCALLOC(MTYPE_VTY, sizeof(struct vty));
+
+	vty->type = VTY_STAGE;
+	vty->fd = vty->wfd = -1;
+	vty->pass_fd = -1;
+	vty->lbuf = buffer_new(0);
+	vty->obuf = buffer_new(0);
+	vty->buf = XCALLOC(MTYPE_VTY, VTY_BUFSIZ);
+	vty->max = VTY_BUFSIZ;
+	vty->node = CONFIG_NODE;
+	vty->config = true;
+	vty->candidate_config = target;
+	return vty;
+}
+
+void vty_stage_free(struct vty **vtyp)
+{
+	struct vty *vty = *vtyp;
+
+	if (!vty)
+		return;
+	assert(vty->type == VTY_STAGE);
+	/* nothing is armed on it (vty_event()), a caller's event goes with it */
+	event_cancel(&vty->t_read);
+	event_cancel(&vty->t_write);
+	event_cancel(&vty->t_timeout);
+	event_cancel(&vty->t_nb_wait);
+	buffer_free(vty->lbuf);
+	buffer_free(vty->obuf);
+	XFREE(MTYPE_VTY, vty->buf);
+	darr_free(vty->cfg_changes);
+	XFREE(MTYPE_VTY, vty);
+	*vtyp = NULL;
+}
 
 /* allocate and initialise vty */
 static struct vty *vty_new_init(int vty_sock)
@@ -2328,10 +2358,8 @@ void vty_pass_fd(struct vty *vty, int fd)
  * the rest of its route-map entry stays). So in such a backend the line
  * also waits until the first configuration is applied
  * (mgmt_be_client_config_awaited()), within the same bound. A backend that
- * did not ask is not held. A load that locks mgmtd's datastores ("configure
- * terminal file-lock") would hold up that configuration itself, so it waits
- * for it before it takes the lock (VTYSH_AWAIT_CONFIGURATION). The load
- * begins as that line comes in: the first configuration is part of it, as
+ * did not ask is not held. A load waits for that configuration once, before
+ * its configuration mode (VTYSH_AWAIT_CONFIGURATION). The load begins as that line comes in: the first configuration is part of it, as
  * the commits of the load are (cmd_config_load_begin()).
  *
  * When the wait runs out the line runs, the log says so, and the session
@@ -2362,11 +2390,10 @@ enum vtysh_nb_cause {
 };
 
 /*
- * The line a vtysh load sends before it locks mgmtd's datastores
- * (vtysh/vtysh_config.c, vtysh_read_file(); the command is in
+ * The line a vtysh load sends before its configuration mode
+ * (vtysh/vtysh_config.c, vtysh_read_load(); the command is in
  * lib/lib_vty.c). It waits for the first configuration outside the
- * configuration node: under the lock of the load mgmtd cannot send it, and
- * a line of the load would wait for it in vain until the bound.
+ * configuration node, once for the load instead of at its first line.
  */
 #define VTYSH_AWAIT_CONFIGURATION "XFRR_await_configuration"
 
@@ -3101,16 +3128,8 @@ bool vty_read_config(struct nb_config *config, const char *config_file,
 	return true;
 }
 
-int vty_config_enter(struct vty *vty, bool file_lock)
+int vty_config_enter(struct vty *vty)
 {
-	int ret = CMD_SUCCESS;
-
-	if (vty_config_enter_mgmt_cb)
-		ret = vty_config_enter_mgmt_cb(vty, file_lock);
-
-	if (ret != CMD_SUCCESS)
-		return ret;
-
 	vty->node = CONFIG_NODE;
 	vty->config = true;
 	vty->private_config = false;
@@ -3155,9 +3174,6 @@ int vty_config_node_exit(struct vty *vty)
 	/* TODO: could we check for un-commited changes here? */
 
 	vty->pending_allowed = false;
-
-	if (vty_config_node_exit_mgmt_cb)
-		vty_config_node_exit_mgmt_cb(vty);
 
 	/*
 	 * Perform any pending commits. A failure fails the command that left
@@ -3210,6 +3226,14 @@ static void vty_event_serv(enum vty_event event, struct vty_serv *vty_serv)
 
 static void vty_event(enum vty_event event, struct vty *vty)
 {
+	/*
+	 * A staging vty has no session and is freed after its lines: nothing
+	 * reads from it, writes to it or times it out. A line that sets the
+	 * timeout of vtys changes only the process default there.
+	 */
+	if (vty->type == VTY_STAGE)
+		return;
+
 	switch (event) {
 #ifdef VTYSH
 	case VTYSH_READ:

@@ -118,7 +118,7 @@ Install the init.d service
 
 .. code-block:: console
 
-   sudo install -m 755 tools/frr /etc/init.d/frr
+   sudo install -m 755 tools/frrinit.sh /etc/init.d/frr
 
 Enable daemons
 ^^^^^^^^^^^^^^

@@ -22,6 +22,7 @@
 #include "mgmtd/mgmt_be_adapter.h"
 #include "mgmtd/mgmt_fe_adapter.h"
 #include "mgmtd/mgmt_ds.h"
+#include "mgmtd/mgmt_load_rx.h"
 #include "mgmtd/mgmt_history.h"
 
 #include "mgmtd/mgmt_vty_clippy.c"
@@ -398,7 +399,7 @@ static int mgmtd_config_write(struct vty *vty)
 }
 
 #ifdef HAVE_MGMTD_TESTC
-DEFPY(mgmt_test_config_value, mgmt_test_config_value_cmd,
+DEFPY_YANG(mgmt_test_config_value, mgmt_test_config_value_cmd,
       "mgmt test-config-value VALUE",
       MGMTD_STR
       "Set test configuration value\n"
@@ -409,7 +410,7 @@ DEFPY(mgmt_test_config_value, mgmt_test_config_value_cmd,
 	return nb_cli_apply_changes(vty, NULL);
 }
 
-DEFPY(no_mgmt_test_config_value, no_mgmt_test_config_value_cmd,
+DEFPY_YANG(no_mgmt_test_config_value, no_mgmt_test_config_value_cmd,
       "no mgmt test-config-value",
       NO_STR
       MGMTD_STR
@@ -498,6 +499,7 @@ void mgmt_vty_init(void)
 	mgmt_fe_client_lib_vty_init();
 
 	mgmt_yang_section_init();
+	mgmt_load_rx_init();
 	mgmt_mdcli_init();
 	/*
 	 * TODO: Register and handlers for auto-completion here.

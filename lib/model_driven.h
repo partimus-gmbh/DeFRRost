@@ -139,6 +139,15 @@ static inline bool yang_config_json_ws(char c)
 	return c == ' ' || c == '\t' || c == '\n' || c == '\r';
 }
 
+/*
+ * Whether data, len bytes with a NUL after them, is a YANG section in strict
+ * JSON (RFC 8259): one object with nothing but JSON white space before and
+ * behind it, or white space alone. No NUL byte, no comments, single quotes
+ * or trailing commas, which json-c accepts. libyang's JSON parser reads the
+ * first value and nothing behind it: data is checked with this before it.
+ */
+extern bool yang_config_json_is_section(const char *data, size_t len);
+
 #ifdef __cplusplus
 }
 #endif

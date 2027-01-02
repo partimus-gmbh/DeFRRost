@@ -341,11 +341,9 @@ without a section included, removes that BGP instance and ends its sessions.
 
 Each loader treats the section as it treats the text:
 
-``vtysh -b`` and mgmtd's own file at startup
-   Start from no model-driven configuration. The section becomes the
-   model-driven configuration, a file without one has none. The per-daemon
-   files mgmtd reads at startup add up: each section merges into those of
-   the files read before it, as their text does.
+``vtysh -b``
+   Starts from no model-driven configuration. The section becomes the
+   model-driven configuration, a file without one has none.
 
 ``frr-reload.py --reload``
    Replaces. The section replaces the model-driven configuration, a file
@@ -368,64 +366,60 @@ Each loader treats the section as it treats the text:
    ``FILE.yang-rejected`` is left as it is. The service scripts load the file
    so into a daemon they start alone. ``vtysh -d mgmtd`` loads the section.
 
+vtysh hands mgmtd its share of a file, the lines mgmtd takes and the
+section, as one load request: ``vtysh -b``, ``vtysh -f``, ``copy FILE
+running-config`` and ``vtysh --load-mgmtd-replace -f FILE`` all do so. mgmtd
+builds the configuration of the request apart from the candidate and commits
+it in one transaction, or refuses it whole: a line it does not take, a
+section that does not parse or names a module that is not model-driven, a
+commit that fails. A refused request changes neither datastore, and vtysh
+prints mgmtd's answer, one line with ``load-answer`` in it, and exits with
+an error. Half of mgmtd's share never takes effect.
+
 A load commits the whole model-driven part of the candidate. While a global
 MD-CLI session has changes in the candidate that are not committed, the
-section is refused before either datastore changes: commit or discard them
-and load the file again.
+load is refused before either datastore changes: commit or discard them
+and load the file again. While another session holds a part mgmtd's load
+needs, an exclusive MD-CLI session for example, or a commit runs, vtysh
+waits, prints who holds it, and tries again for up to 60 seconds. A session
+in a mode of the MD-CLI does not begin a load.
 
-A load holds every part of mgmtd's candidate and running, of both engines,
-from ``configure terminal file-lock`` to the end of its configuration mode.
-Nothing of another session comes between its text and its section: an
-MD-CLI change or commit, a native client's lock, edit or commit and a
-legacy command of another session are refused meanwhile and name the
-session of the load, and the initial configuration of a backend waits for
-it. A load does not begin while another session holds a part, an exclusive
-MD-CLI session for example, or a commit runs: vtysh waits and prints who
-holds it. A part of the load that fails (its text or its section) ends the
-hold at once, so another session works without waiting for the load to
-leave, and mgmtd takes no further part of that load: a section sent after
-a failed text is refused. mgmtd takes a section only in such a load, after
-the end of its text, and once.
-
-vtysh applies the section in a commit of its own after the text, mgmtd adds
-the section of its own file to its one startup commit. When the section is
-refused (it does not parse, names a module that is not model-driven, or its
-commit fails), the text part stays applied and the section is saved to
-``FILE.yang-rejected`` next to the file, so that a later ``write memory``
-cannot lose it. vtysh prints where it saved it, mgmtd logs it. A file with a
-section fails the same way when mgmtd does not run.
-
-When the commit of the text part fails (a daemon refuses it, or running
-changed while its lines waited), the file is not loaded: vtysh does not send
-the section, saves it to ``FILE.yang-rejected``, says that the commit of the
-text part failed and exits with an error. Half a file never takes effect
-this way. ``vtysh -b``, ``vtysh -f`` and ``copy FILE running-config`` all do
-so. A line that fails on its own, such as an unknown command, does not stop
-the section: the rest of the text is committed, the section is loaded, and
-the load fails at its end. ``vtysh -b`` and ``vtysh -f`` hand the file to
-each daemon in a process of its own, and the process that sends the section
-sees the commit of the text that goes through mgmtd only. A daemon that is
-no backend of mgmtd and refuses its text fails the load, but does not keep
-the section from being loaded.
-
-``vtysh -f`` and the startup loaders hand the text on while they read it, line
-by line, and not as one transaction. When the file cannot be read to its end,
-the load fails, and the read error does not roll back the changes that were
+To the daemons other than mgmtd, ``vtysh -f`` and the startup loaders hand
+the text on while they read it, line by line, and not as one transaction.
+vtysh reads the whole file before it sends anything. When a daemon fails,
+the load fails, and that does not roll back the changes that were
 applied by then. A ``no`` line that was applied has removed its
 configuration, so a load that failed this way can leave less configuration
 than there was before, not only more. A line that was read is not applied for
 that alone: a line that waits in a batch still depends on the commit of that
 batch, which comes after the error as it comes at the end of a file, and
-which applies none of its lines when it is refused. mgmtd keeps every line it
-takes from vtysh for one commit. A classic daemon behind vtysh, and mgmtd
-reading its own startup files, collect the lines of commands that change
-YANG-modelled configuration and commit them in batches.
+which applies none of its lines when it is refused. A classic daemon behind
+vtysh collects the lines of commands that change YANG-modelled configuration
+and commits them in batches.
 ``frr-reload.py`` reads the whole file through ``vtysh -m`` before it changes
 anything, and changes nothing when that read fails.
 
 ``vtysh -C`` checks that the section is one JSON object in strict JSON syntax
 (no comments, single quotes or trailing commas) and nothing after it.
 ``vtysh -m`` copies the section unchanged.
+
+.. _md-cli-load-limits:
+
+Limits of a load
+----------------
+
+Some IS-IS interface lines depend on their order. A line that needs IS-IS on
+the interface is ignored with a message when it comes before
+``ip router isis`` or ``ipv6 router isis``. Files written by FRR have the
+right order.
+
+A configuration file is guaranteed to load when FRR wrote it. In other files
+a line with an error refuses the whole load and is named with its line
+number. A replace removes configuration the file does not contain, also
+configuration that no line of a file can express.
+
+A load or a reload is refused while the global candidate holds uncommitted
+changes: commit or discard them first.
 
 .. _md-cli-system:
 
@@ -446,11 +440,13 @@ their authentication. Every daemon takes both from mgmtd::
    /configure key-chains key-chain KC key 1 key-string secret
    /configure key-chains key-chain KC key 1 send-lifetime end-time "2027-01-01T00:00:00Z"
 
-The classic command ``allow-reserved-ranges`` (``frr-host``) still sets the
-same thing, one model at a time: a commit that leaves the host settings held
-by both ``frr-host`` and ``frr-system`` is refused, from either side, and the
-refusal names a node of each. A change that moves the setting from one model
-to the other in one commit is taken.
+``allow-reserved-ranges`` makes the addresses of ``0.0.0.0/8``,
+``127.0.0.0/8`` and ``240.0.0.0/4`` valid for peers, next hops and routes, as
+between two routers on one host that peer over loopback addresses. A
+configuration file sets it in its YANG section; an address of a reserved range
+in the text of the same file is taken, the load commits both at once::
+
+   /configure system allow-reserved-ranges true
 
 The logging is applied as a whole: each daemon makes its destinations from
 the whole ``logging`` tree and from its start options (``--log``,

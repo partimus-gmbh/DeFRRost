@@ -64,9 +64,10 @@ def test_quit_during_config(tgen):
     wl.snapshot()
     config_proc = r1.popen(load_command)
     try:
-        # Wait for part of the configuration to start being applied
-        wl.wait_for_match(re.escape(r"sid fcbb:bbbb:1:101::/64"), timeout=30)
-        logging.info("partial config applied, waiting for completion")
+        # mgmtd takes the file as one request: once it is submitted, mgmtd
+        # stages and applies it
+        wl.wait_for_match(re.escape("XFRR_load_submit "), timeout=30)
+        logging.info("the load is submitted, stopping the router while it applies")
 
         # Now stop the router to see if we get any core files
         r1.stopRouter(False)

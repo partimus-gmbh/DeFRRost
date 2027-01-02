@@ -112,8 +112,7 @@ module frr-system {
       description
         "true: addresses of 0.0.0.0/8, 127.0.0.0/8 and 240.0.0.0/4 are
          valid for peers, next hops and routes, as between two routers
-         on one host that peer over loopback addresses (classic
-         'allow-reserved-ranges').";
+         on one host that peer over loopback addresses.";
     }
 
     container logging {

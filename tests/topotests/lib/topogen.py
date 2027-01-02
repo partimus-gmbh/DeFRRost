@@ -57,6 +57,16 @@ CWD = os.path.dirname(os.path.realpath(__file__))
 TEST_START_MARK = "=== TEST-START:"
 TEST_END_MARK = "=== TEST-END:"
 
+# What vtysh prints of a load of a file whose share of mgmtd was not
+# committed whole: mgmtd's answer when it is not "committed", or vtysh's
+# own line when the request was not submitted or its answer is unknown.
+LOAD_NOT_COMMITTED = re.compile(
+    r"load-answer (?!committed( unchanged)?$)"
+    r"|% mgmtd's share of .* was not submitted$"
+    r"|% mgmtd's answer to the load of .* is not understood: "
+    r"|% mgmtd did not answer the load of "
+)
+
 # pylint: disable=C0103
 # Global Topogen variable. This is being used to keep the Topogen available on
 # all test functions without declaring a test local variable.
@@ -475,20 +485,21 @@ class Topogen(object):
             loads = getattr(router.net, "config_loads", [])
             before = len(loads)
             router.start()
-            # A start whose YANG section was rejected runs the text part
-            # alone: the suite would test daemons without their model
-            # configuration and fail far from the cause, or not at all.
-            # Suites that test a rejection restart through router.start().
-            rejected = [
-                out
+            # A start whose load mgmtd did not commit whole runs without
+            # (a part of) its configuration: the suite would test daemons
+            # without it and fail far from the cause, or not at all. Suites
+            # that test a refusal restart through router.start().
+            refused = [
+                line
                 for _, out in getattr(router.net, "config_loads", [])[before:]
-                if "% The YANG section of " in out and " was not loaded" in out
+                for line in out.splitlines()
+                if LOAD_NOT_COMMITTED.match(line)
             ]
             assert (
-                not rejected
-            ), "%s: the YANG section of its configuration was rejected:\n%s" % (
+                not refused
+            ), "%s: the load of its start configuration was not committed:\n%s" % (
                 router.name,
-                "\n".join(rejected),
+                "\n".join(refused),
             )
 
     def stop_topology(self):

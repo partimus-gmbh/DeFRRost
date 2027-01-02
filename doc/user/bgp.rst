@@ -385,9 +385,8 @@ it checks only what mgmtd checks.
 
 ``show mgmt backend-adapter all`` lists bgpd from its registration on. A
 listed bgpd has not necessarily received its configuration: while another
-session holds the lock on mgmtd's running datastore (a file load,
-``configure terminal file-lock``), the initial configuration waits, and bgpd
-is listed. bgpd's own commands (``show bgp summary``, ``show bgp
+session holds the lock on mgmtd's running datastore (the commit of a file
+load, for example), the initial configuration waits, and bgpd is listed. bgpd's own commands (``show bgp summary``, ``show bgp
 state-text``) show the configuration it runs with.
 
 One mgmtd has one bgpd in model mode. Two of them register under the same

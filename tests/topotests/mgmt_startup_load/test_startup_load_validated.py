@@ -10,8 +10,9 @@ other commit, while they wait for their first configuration.
 A file that mgmtd's schema accepts and that a backend's own checks refuse
 is refused at the load, by `vtysh -b` at the start of every daemon and by
 `vtysh -b` after mgmtd restarted under zebra and staticd: vtysh exits
-non-zero and says why, a refused YANG section is kept in
-frr.conf.yang-rejected, running does not hold the refused content, and
+non-zero and says why, mgmtd's share of the file (its text lines and
+its YANG section) is refused whole as one load request, no copy of the
+section is written next to the file, running stays as it was, and
 every backend that holds no configuration then gets its first
 configuration without it, on the connection it has: none refuses it and
 reconnects. staticd, which outlived mgmtd with its SID, keeps it after a
@@ -40,7 +41,7 @@ CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(CWD)
 
 # pylint: disable=C0413
-from lib.static_sids import sid_text
+from lib.static_sids import has_sid, sid_text
 from startup_lib import (
     FRR_CONF,
     not_in_sync_ok,
@@ -55,6 +56,8 @@ pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd, pytest.mark.staticd]
 
 DAEMONS = ["zebra", "staticd", "bgpd"]
 DIVIDER = "yang-config json"
+# vtysh's line for mgmtd's answer to a refused load request
+ANSWER_REFUSED = "load-answer refused"
 TEXT = sid_text(SID) + "!\n"
 RMAP = "/frr-route-map:lib"
 MULTICAST = "224.0.0.5"
@@ -160,19 +163,21 @@ def refused(router, command, why):
 
 
 def section_refused(router, command, path, section, why):
-    """command loads path, which holds TEXT and section: the section is
-    refused for why and kept in path.yang-rejected, the text is applied."""
+    """command loads path, which holds TEXT and section: mgmtd refuses its
+    share whole for why, no copy of the section is written next to path,
+    running keeps its route-maps and staticd its SID as they were."""
     router.cmd("rm -f %s.yang-rejected" % path)
     write_daemon_file(router, path, with_section(section))
     before = maps(router)
+    sid_before = has_sid(router, SID)
     out = refused(router, command, why)
-    assert "was not loaded, it is saved in %s.yang-rejected" % path in out, out
-    kept = router.cmd_raises("cat %s.yang-rejected" % path)
-    assert kept == DIVIDER + "\n" + json.dumps(section, indent=2) + "\n", kept
+    assert ANSWER_REFUSED in out, out
+    rejected = router.cmd("ls %s.yang-rejected 2>&1" % path)
+    assert "No such file" in rejected, rejected
     assert maps(router) == before, "running holds a refused route-map: %s" % maps(
         router
     )
-    sid_ok(router)
+    assert has_sid(router, SID) == sid_before, "the refused text changed the SID"
 
 
 def text_refused(router, command, path):
@@ -200,6 +205,17 @@ def survivors_kept(router):
     sid_ok(router)
 
 
+def sid_loaded(router):
+    "Load TEXT alone, so staticd runs the SID before mgmtd is restarted."
+    path = "/tmp/sid.conf"
+    write_daemon_file(router, path, TEXT)
+    try:
+        run_ok(router, "vtysh -f " + path)
+    finally:
+        router.cmd("rm -f " + path)
+    sid_ok(router)
+
+
 def restart_mgmtd(router):
     """Stop mgmtd and start it again under zebra and staticd. bgpd --model
     ends with its connection to mgmtd, so it is stopped and started anew
@@ -217,12 +233,14 @@ def test_start_with_a_section_a_backend_refuses(tgen):
     section_refused(r1, "vtysh -b", FRR_CONF, ADD_ZERO, ADD_ZERO_WHY)
     backends_took_running(r1)
     assert "ADD-ZERO" not in maps(r1)
+    assert not has_sid(r1, SID), "the SID of the refused file applied"
 
 
 def test_mgmtd_alone_with_a_section_bgpd_cannot_apply(tgen):
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1 = tgen.gears["r1"]
+    sid_loaded(r1)
     restart_mgmtd(r1)
     wait_connected(r1, DAEMONS)
     section_refused(r1, "vtysh -b", FRR_CONF, RPKI, RPKI_WHY)

@@ -6,9 +6,9 @@
 mgmtd's startup configuration and the first configuration of its backends.
 
 mgmtd sends a backend that connects its first configuration only once its
-startup configuration is complete: its own files are read and, when
-/etc/frr/frr.conf exists, a load of a configuration file has ended (vtysh
--b or -f), at the latest 60 s after mgmtd's start.
+startup configuration is complete: at once when /etc/frr/frr.conf is
+absent at its start, else when a load request has ended (vtysh -b or -f),
+at the latest 60 s after mgmtd's start.
 `show mgmt backend-adapter all` tells the state (Startup-Config), whether
 running holds a whole startup configuration (Running-Config), and for each
 backend whether it holds configuration (Holds-Config) and whether its first
@@ -38,7 +38,7 @@ SID = "fcbb:bbbb:1:fe09::/64"
 DEBUG = "debug northbound callbacks configuration"
 
 LOADED = "complete: a configuration load ended"
-OWN_FILES = "complete: mgmtd's configuration files are read"
+NO_FILE = "complete: there is no integrated configuration file"
 TIMED_OUT = "complete: no configuration load ended within %d s" % BOUND
 WAITING = "waiting for a load of %s" % FRR_CONF
 

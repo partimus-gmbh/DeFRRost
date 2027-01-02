@@ -78,6 +78,13 @@ struct txn_req_commit {
 	char *info_msgs; /* darr: collected info messages from backends */
 
 	/*
+	 * A load's commit: its target came with the request, its end goes to
+	 * the load (struct mgmt_txn_load_hooks), recorded where it happens.
+	 */
+	const struct mgmt_txn_load_hooks *load;
+	struct mgmt_load_commit_end load_end;
+
+	/*
 	 * The statistics of this commit. The frontend session or the backend
 	 * it is for may go while it runs: txn_finish_commit() gives them to
 	 * it only when it is still there.
@@ -183,6 +190,13 @@ static void txn_cfg_adapter_acked(struct txn_req_commit *ccreq,
 static int txn_cfg_send_txn_delete(struct mgmt_be_client_adapter *adapter, uint64_t txn_id);
 static bool txn_cfg_unsent_lost(struct txn_req_commit *ccreq, uint64_t lost);
 
+/* The first problem of the apply is the one the end records */
+static void txn_cfg_apply_problem(struct txn_req_commit *ccreq, enum mgmt_load_apply apply)
+{
+	if (ccreq->load_end.apply == MGMT_LOAD_APPLY_ACK)
+		ccreq->load_end.apply = apply;
+}
+
 /* ------------------------------------- */
 /* Utility Functions for Commit Requests */
 /* ------------------------------------- */
@@ -228,8 +242,9 @@ void txn_cfg_cleanup(struct txn_req *txn_req)
 	_dbg("Deleting COMMITCFG req-id: %" PRIu64 " txn-id: %" PRIu64, txn_req->req_id, txn_id);
 
 	/*
-	 * A commit that ends without its finish (mgmtd ends): it failed. After
-	 * TERMINATE the owner frees what it took and changes no data.
+	 * A commit that ends without its finish (mgmtd ends before its apply
+	 * decision, mgmt_txn_end_applies()): it failed. After TERMINATE the
+	 * owner frees what it took and changes no data.
 	 */
 	txn_cfg_op_end(ccreq, MGMTD_INTERNAL_ERROR);
 
@@ -724,6 +739,10 @@ static void txn_cfg_send_cfg_apply(struct txn_req_commit *ccreq)
 		ccreq->mgmtd_nb_txn = NULL;
 		/* what mgmtd could not apply, as a backend's apply reply says it */
 		txn_cfg_add_info(ccreq, "mgmtd", errmsg);
+		if (errmsg[0]) {
+			ccreq->load_end.problems.mgmtd = true;
+			txn_cfg_apply_problem(ccreq, MGMT_LOAD_APPLY_ERROR);
+		}
 	}
 
 	msg = mgmt_msg_native_alloc_msg(struct mgmt_msg_cfg_apply_req, 0,
@@ -764,6 +783,10 @@ static void txn_finish_commit(struct txn_req_commit *ccreq, enum mgmt_result res
 {
 	struct txn_req *txn_req = as_txn_req(ccreq);
 	struct mgmt_txn *txn = txn_req->txn;
+	const struct mgmt_txn_load_hooks *load = ccreq->load;
+	struct mgmt_load_commit_end load_end = ccreq->load_end;
+	uint64_t txn_id = txn->txn_id;
+	char *load_text = NULL;
 	struct mgmt_be_client_adapter *adapter;
 	enum mgmt_owner_tell tell;
 	mgmt_be_client_id_t id;
@@ -815,6 +838,18 @@ static void txn_finish_commit(struct txn_req_commit *ccreq, enum mgmt_result res
 		else
 			retry = ccreq->clients;
 		TXN_DECREF(txn);
+	} else if (load) {
+		/*
+		 * The load answers, after the request is freed. A failure of
+		 * mgmtd's own before PREPARED (its local prepare) is a refusal by
+		 * mgmtd.
+		 */
+		load_text = XSTRDUP(MTYPE_TMP, error_if_any ?: "");
+		if (load_end.changed && ccreq->phase == MGMTD_COMMIT_PHASE_SEND_CFG &&
+		    load_end.prepare == MGMT_LOAD_COMMIT_PREPARED) {
+			load_end.prepare = MGMT_LOAD_COMMIT_REFUSED;
+			load_end.refusers.mgmtd = true;
+		}
 	} else if (tell == MGMT_OWNER_TELL_LOG) {
 		/* its session went: the edit's backup goes with the request */
 		txn_cfg_log_detached(ccreq, result, error_if_any);
@@ -847,6 +882,10 @@ static void txn_finish_commit(struct txn_req_commit *ccreq, enum mgmt_result res
 		_log_warn("Initial config of '%s' failed, it gets it again on reconnect",
 			  adapter->name);
 		msg_conn_disconnect(adapter->conn, false);
+	}
+	if (load) {
+		load->ended(txn_id, &load_end, load_text);
+		XFREE(MTYPE_TMP, load_text);
 	}
 }
 
@@ -888,6 +927,8 @@ static void txn_cfg_next_phase(struct txn_req_commit *ccreq)
 			/* every backend validated it: running takes it from here */
 			mgmt_ds_owner_step(&event, &answer, NULL);
 		}
+		if (ccreq->load)
+			ccreq->load->prepared(ccreq->req.txn->txn_id, &ccreq->load_end);
 		txn_cfg_send_cfg_apply(ccreq);
 		break;
 	case MGMTD_COMMIT_PHASE_FINISH:
@@ -928,6 +969,23 @@ static void txn_cfg_adapter_acked(struct txn_req_commit *ccreq,
 	txn_cfg_next_phase(ccreq);
 }
 
+/*
+ * The apply of a commit past PREPARED ends now: it cannot be undone, the
+ * commit succeeds. Each backend that did not acknowledge it is a problem,
+ * named with why: the cleanup disconnects it, it syncs to running again.
+ */
+static void txn_cfg_apply_ends(struct txn_req_commit *ccreq, const char *why)
+{
+	struct mgmt_be_client_adapter *adapter;
+	mgmt_be_client_id_t id;
+
+	ccreq->load_end.problems.ids |= ccreq->clients_wait;
+	txn_cfg_apply_problem(ccreq, MGMT_LOAD_APPLY_TIMEOUT);
+	FOREACH_BE_ADAPTER_BITS (id, adapter, ccreq->clients_wait)
+		txn_cfg_add_info(ccreq, adapter->name, why);
+	txn_finish_commit(ccreq, MGMTD_SUCCESS, ccreq->info_msgs);
+}
+
 static void txn_cfg_timeout(struct event *event)
 {
 	struct txn_req *txn_req;
@@ -943,6 +1001,8 @@ static void txn_cfg_timeout(struct event *event)
 	 * phase we return an error and abort the commit.
 	 */
 	if (ccreq->phase < MGMTD_COMMIT_PHASE_APPLY_CFG) {
+		ccreq->load_end.prepare = MGMT_LOAD_COMMIT_TIMEOUT;
+		ccreq->load_end.refusers.ids |= ccreq->clients_wait;
 		_log_err("Backend timeout validating txn-id: %" PRIu64 " waiting: 0x%" PRIx64
 			 " aborting commit",
 			 txn_req->txn->txn_id, ccreq->clients_wait);
@@ -952,9 +1012,22 @@ static void txn_cfg_timeout(struct event *event)
 		_log_warn("Backend timeout applying txn-id: %" PRIu64 " waiting: 0x%" PRIx64
 			  ", applying commit",
 			  txn_req->txn->txn_id, ccreq->clients_wait);
-		txn_finish_commit(ccreq, MGMTD_SUCCESS,
-				  "Some backend clients taking too long to apply the changes.");
+		txn_cfg_apply_ends(ccreq,
+				   "did not apply the changes in time, it gets running when it connects again");
 	}
+}
+
+bool txn_cfg_end_apply(struct mgmt_txn *txn)
+{
+	struct txn_req_commit *ccreq = txn_txn_req_commit(txn);
+
+	if (!ccreq || ccreq->phase != MGMTD_COMMIT_PHASE_APPLY_CFG)
+		return false;
+	_log_warn("mgmtd ends while txn-id: %" PRIu64 " applies, waiting: 0x%" PRIx64
+		  ", applying commit",
+		  txn->txn_id, ccreq->clients_wait);
+	txn_cfg_apply_ends(ccreq, "had not applied the changes when mgmtd ended");
+	return true;
 }
 
 /*
@@ -1066,6 +1139,8 @@ static void txn_cfg_handle_cfg_reply(struct txn_req_commit *ccreq, bool success,
 		_log_err("CFG_REQ to '%s' failed err: %s", adapter->name, error_if_any ?: "None");
 		/* its refusal is its answer: nothing more comes from it for the commit */
 		UNSET_IDBIT(ccreq->clients_wait, adapter->id);
+		ccreq->load_end.prepare = MGMT_LOAD_COMMIT_REFUSED;
+		SET_IDBIT(ccreq->load_end.refusers.ids, adapter->id);
 		txn_finish_commit(ccreq, MGMTD_VALIDATION_ERROR,
 				  error_if_any ?: "config validation failed by backend daemon");
 		return;
@@ -1097,6 +1172,10 @@ void mgmt_txn_handle_cfg_apply_reply(uint64_t txn_id, struct mgmt_be_client_adap
 		return;
 
 	txn_cfg_add_info(ccreq, adapter->name, errmsg);
+	if (errmsg && errmsg[0]) {
+		SET_IDBIT(ccreq->load_end.problems.ids, adapter->id);
+		txn_cfg_apply_problem(ccreq, MGMT_LOAD_APPLY_ERROR);
+	}
 	txn_cfg_adapter_acked(ccreq, adapter);
 }
 
@@ -1203,16 +1282,30 @@ static bool txn_cfg_backend_lost(struct txn_req_commit *ccreq,
 				 struct mgmt_be_client_adapter *adapter)
 {
 	uint64_t txn_id = ccreq->req.txn->txn_id;
+	bool validated = IS_IDBIT_SET(ccreq->clients, adapter->id) &&
+			 !IS_IDBIT_SET(ccreq->proposed, adapter->id);
 	char errmsg[BUFSIZ];
 
 	UNSET_IDBIT(ccreq->clients, adapter->id);
 	UNSET_IDBIT(ccreq->proposed, adapter->id);
-	if (!IS_IDBIT_SET(ccreq->clients_wait, adapter->id))
+	if (!IS_IDBIT_SET(ccreq->clients_wait, adapter->id)) {
+		if (validated && ccreq->phase == MGMTD_COMMIT_PHASE_SEND_CFG) {
+			/* what it validated it does not apply: running reaches it later */
+			_log_warn("Backend '%s' went away after it validated txn-id: %" PRIu64,
+				  adapter->name, txn_id);
+			txn_cfg_add_info(ccreq, adapter->name,
+					 "went away after it validated the changes, it gets running when it connects again");
+			ccreq->load_end.lost_validated = true;
+			SET_IDBIT(ccreq->load_end.problems.ids, adapter->id);
+		}
 		return false;
+	}
 	UNSET_IDBIT(ccreq->clients_wait, adapter->id);
 
 	switch (ccreq->phase) {
 	case MGMTD_COMMIT_PHASE_SEND_CFG:
+		ccreq->load_end.prepare = MGMT_LOAD_COMMIT_LOST;
+		SET_IDBIT(ccreq->load_end.refusers.ids, adapter->id);
 		_log_err("Backend '%s' went away before it validated txn-id: %" PRIu64
 			 ", aborting commit",
 			 adapter->name, txn_id);
@@ -1225,6 +1318,8 @@ static bool txn_cfg_backend_lost(struct txn_req_commit *ccreq,
 			  adapter->name, txn_id);
 		txn_cfg_add_info(ccreq, adapter->name,
 				 "went away before it applied the changes, it gets running when it connects again");
+		SET_IDBIT(ccreq->load_end.problems.ids, adapter->id);
+		txn_cfg_apply_problem(ccreq, MGMT_LOAD_APPLY_LOST);
 		break;
 	case MGMTD_COMMIT_PHASE_FINISH:
 		break;
@@ -1327,11 +1422,14 @@ static int txn_get_config_changes(struct txn_req_commit *ccreq, struct nb_config
 	/*
 	 * What running becomes: the modules of the commit's engines from the
 	 * candidate, the others as they are in running. A change of another
-	 * engine in the candidate is neither committed nor validated here.
+	 * engine in the candidate is neither committed nor validated here. A
+	 * load brought its own target: the candidate is not read.
 	 */
-	assert(!ccreq->target);
-	ccreq->target = nb_config_dup_engines(mgmt_ds_get_nb_config(ccreq->dst_ds_ctx), nb_config,
-					      ccreq->engines);
+	if (!ccreq->load) {
+		assert(!ccreq->target);
+		ccreq->target = nb_config_dup_engines(mgmt_ds_get_nb_config(ccreq->dst_ds_ctx),
+						      nb_config, ccreq->engines);
+	}
 	nb_config = ccreq->target;
 
 	/*
@@ -1346,12 +1444,14 @@ static int txn_get_config_changes(struct txn_req_commit *ccreq, struct nb_config
 			strlcpy(err_buf, "Validation failed", sizeof(err_buf));
 		return txn_set_config_error(txn_req, MGMTD_VALIDATION_ERROR, err_buf);
 	}
+	ccreq->load_end.valid = true;
 
 	nb_config_diff(mgmt_ds_get_nb_config(ccreq->dst_ds_ctx), nb_config, cfg_chgs);
 	if (RB_EMPTY(nb_config_cbs, cfg_chgs)) {
 		return txn_set_config_error(txn_req, MGMTD_NO_CFG_CHANGES,
 					    "No changes found to be committed!");
 	}
+	ccreq->load_end.changed = true;
 
 	/*
 	 * Cross-tree checks of the modules mgmtd hands to backends, before
@@ -1361,6 +1461,7 @@ static int txn_get_config_changes(struct txn_req_commit *ccreq, struct nb_config
 					    sizeof(err_buf) - 1);
 	if (ret != NB_OK) {
 		nb_config_diff_del_changes(cfg_chgs);
+		ccreq->load_end.valid = false;
 		return txn_set_config_error(txn_req, MGMTD_VALIDATION_ERROR, err_buf);
 	}
 	return 0;
@@ -1373,6 +1474,19 @@ static int txn_get_config_changes(struct txn_req_commit *ccreq, struct nb_config
  * Return: -1 on setup failure -- should immediately handle error, Otherwise 0
  * and will reply to session with any downstream error.
  */
+/* The commit's changes to the backends, or its end at once */
+static void txn_cfg_start(struct txn_req_commit *ccreq)
+{
+	struct nb_config_cbs changes = { 0 };
+	int ret;
+
+	ret = txn_get_config_changes(ccreq, &changes);
+	if (ret == 0)
+		ret = txn_cfg_send_config_changes(ccreq, &changes, 0);
+	if (ret)
+		txn_finish_commit(ccreq, ccreq->req.error, ccreq->req.err_info);
+}
+
 void mgmt_txn_send_commit_config_req(uint64_t txn_id, uint64_t req_id, enum mgmt_ds_id src_ds_id,
 				     struct mgmt_ds_ctx *src_ds_ctx, enum mgmt_ds_id dst_ds_id,
 				     struct mgmt_ds_ctx *dst_ds_ctx, unsigned int engines,
@@ -1381,8 +1495,6 @@ void mgmt_txn_send_commit_config_req(uint64_t txn_id, uint64_t req_id, enum mgmt
 {
 	struct mgmt_txn *txn;
 	struct txn_req_commit *ccreq;
-	struct nb_config_cbs changes = { 0 };
-	int ret;
 
 	txn = txn_lookup(txn_id);
 	assert(txn && txn->type == MGMTD_TXN_TYPE_CONFIG);
@@ -1407,10 +1519,29 @@ void mgmt_txn_send_commit_config_req(uint64_t txn_id, uint64_t req_id, enum mgmt
 	ccreq->record = record;
 	ccreq->engines = engines;
 	ccreq->edit = edit;
+	txn_cfg_start(ccreq);
+}
 
-	ret = txn_get_config_changes(ccreq, &changes);
-	if (ret == 0)
-		ret = txn_cfg_send_config_changes(ccreq, &changes, 0);
-	if (ret)
-		txn_finish_commit(ccreq, ccreq->req.error, ccreq->req.err_info);
+void mgmt_txn_send_load_commit(uint64_t txn_id, uint64_t req_id, struct nb_config *target,
+			       unsigned int engines, const struct mgmt_txn_load_hooks *hooks)
+{
+	struct mgmt_txn *txn = txn_lookup(txn_id);
+	struct txn_req_commit *ccreq;
+
+	assert(txn && txn->type == MGMTD_TXN_TYPE_CONFIG && !txn_txn_req_commit(txn));
+	assert(target && hooks);
+
+	ccreq = txn_req_commit_alloc(txn, req_id);
+	/* the load had mgmt_owner admit it as its op, of origin LOAD */
+	assert(mgmt_ds_owner()->op.txn == txn_id);
+	ccreq->op = true;
+	ccreq->src_ds_id = MGMTD_DS_CANDIDATE;
+	ccreq->src_ds_ctx = mgmt_ds_get_ctx_by_id(mm, MGMTD_DS_CANDIDATE);
+	ccreq->dst_ds_id = MGMTD_DS_RUNNING;
+	ccreq->dst_ds_ctx = mgmt_ds_get_ctx_by_id(mm, MGMTD_DS_RUNNING);
+	ccreq->record = true;
+	ccreq->engines = engines;
+	ccreq->target = target;
+	ccreq->load = hooks;
+	txn_cfg_start(ccreq);
 }

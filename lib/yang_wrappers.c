@@ -312,6 +312,16 @@ int yang_get_default_enum(const char *xpath_fmt, ...)
 	return yang_str2enum(xpath, value);
 }
 
+int yang_dnode_get_enum_or_default(const struct lyd_node *dnode, const char *xpath)
+{
+	char path[XPATH_MAXLEN];
+
+	if (yang_dnode_exists(dnode, xpath))
+		return yang_dnode_get_enum(dnode, "%s", xpath);
+	lysc_path(dnode->schema, LYSC_PATH_DATA, path, sizeof(path));
+	return yang_get_default_enum("%s/%s", path, xpath);
+}
+
 /*
  * Primitive type: int8.
  */

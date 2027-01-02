@@ -210,12 +210,15 @@ extern const struct mgmt_owner *mgmt_ds_owner(void);
 extern bool mgmt_ds_md_candidate_may_differ(void);
 
 /*
- * Whether the model-driven part of the candidate differs from running's,
- * for a decision that needs the real difference. The trees are compared
- * (implicit defaults left out) only while the owner's mark says they may
- * differ; found equal, the mark is cleared. Not between an edit and its
- * end.
+ * The engines of @engines (CLI_ENGINE_BIT) whose part of the candidate
+ * differs from running's, for a decision that needs the real difference.
+ * An engine's trees are compared (implicit defaults left out) only while
+ * the owner's mark says they may differ; found equal, its mark is cleared.
+ * Not between an edit and its end.
  */
+extern unsigned int mgmt_ds_candidate_differs(unsigned int engines);
+
+/* mgmt_ds_candidate_differs() of the model-driven engine */
 extern bool mgmt_ds_md_candidate_differs(void);
 
 /*
@@ -236,6 +239,18 @@ extern enum mgmt_owner_ds mgmt_ds_owner_id(enum mgmt_ds_id ds_id);
  * ds_id, by its lock or for an operation. 0 when no session holds it.
  */
 extern uint64_t mgmt_ds_holder(enum mgmt_ds_id ds_id, enum cli_engine engine);
+
+/*
+ * The holder an answer of mgmt_owner names, as text for a refusal: "session
+ * 7", "the load txn-id 3 of session 7", "mgmtd for the initial configuration
+ * of a backend". NULL when the answer names nobody.
+ */
+extern const char *mgmt_ds_holder_text(const struct mgmt_owner_answer *answer, char *buf,
+				       size_t size);
+
+/* The datastore of the cell an answer names held: dflt when it names no cell. */
+extern enum mgmt_ds_id mgmt_ds_holder_ds(const struct mgmt_owner_answer *answer,
+					 enum mgmt_ds_id dflt);
 
 /*
  * Fetch northbound configuration for a given datastore context.

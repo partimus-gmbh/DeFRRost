@@ -37,6 +37,11 @@ int pim_debug_config_write(struct vty *vty)
 {
 	int writes = 0;
 
+	/*
+	 * A line is written only where this daemon reads it: MSDP, mtrace,
+	 * VXLAN, ssmpingd, static, AutoRP and dense mode debugs are pimd's.
+	 */
+#if PIM_IPV == 4
 	if (PIM_DEBUG_MSDP_EVENTS) {
 		vty_out(vty, "debug msdp events\n");
 		++writes;
@@ -49,6 +54,7 @@ int pim_debug_config_write(struct vty *vty)
 		vty_out(vty, "debug msdp internal\n");
 		++writes;
 	}
+#endif
 	if (PIM_DEBUG_GM_EVENTS) {
 		vty_out(vty, "debug " GM_AF_DBG " events\n");
 		++writes;
@@ -77,10 +83,12 @@ int pim_debug_config_write(struct vty *vty)
 		++writes;
 	}
 
+#if PIM_IPV == 4
 	if (PIM_DEBUG_MTRACE) {
 		vty_out(vty, "debug mtrace\n");
 		++writes;
 	}
+#endif
 
 	if (PIM_DEBUG_PIM_EVENTS) {
 		vty_out(vty, "debug " PIM_AF_DBG " events\n");
@@ -119,15 +127,19 @@ int pim_debug_config_write(struct vty *vty)
 		++writes;
 	}
 
+#if PIM_IPV == 4
 	if (PIM_DEBUG_VXLAN) {
 		vty_out(vty, "debug " PIM_AF_DBG " vxlan\n");
 		++writes;
 	}
+#endif
 
+#if PIM_IPV == 4
 	if (PIM_DEBUG_SSMPINGD) {
 		vty_out(vty, "debug ssmpingd\n");
 		++writes;
 	}
+#endif
 
 	if (PIM_DEBUG_PIM_HELLO) {
 		vty_out(vty, "debug " PIM_AF_DBG " packets hello\n");
@@ -144,40 +156,50 @@ int pim_debug_config_write(struct vty *vty)
 		++writes;
 	}
 
+#if PIM_IPV == 4
 	if (PIM_DEBUG_STATIC) {
 		vty_out(vty, "debug pim static\n");
 		++writes;
 	}
+#endif
 
 	if (PIM_DEBUG_PIM_NHT) {
 		vty_out(vty, "debug " PIM_AF_DBG " nht\n");
 		++writes;
 	}
 
+#if PIM_IPV == 4
 	if (PIM_DEBUG_PIM_NHT_RP) {
 		vty_out(vty, "debug pim nht rp\n");
 		++writes;
 	}
+#endif
 
 	if (PIM_DEBUG_PIM_NHT_DETAIL) {
 		vty_out(vty, "debug " PIM_AF_DBG " nht detail\n");
 		++writes;
 	}
 
+#if PIM_IPV == 4
 	if (PIM_DEBUG_AUTORP) {
 		vty_out(vty, "debug pim autorp\n");
 		++writes;
 	}
+#endif
 
+#if PIM_IPV == 4
 	if (PIM_DEBUG_GRAFT) {
 		vty_out(vty, "debug pim graft\n");
 		++writes;
 	}
+#endif
 
+#if PIM_IPV == 4
 	if (PIM_DEBUG_STATE_REFRESH) {
 		vty_out(vty, "debug pim state-refresh\n");
 		++writes;
 	}
+#endif
 
 	return writes;
 }

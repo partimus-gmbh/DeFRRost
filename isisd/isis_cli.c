@@ -150,7 +150,17 @@ static void isis_warn_csnp_interval_unused(struct vty *vty, bool disabled, bool 
  */
 static bool isis_iface_p2p_configured(const struct lyd_node *dnode)
 {
-	return yang_dnode_get_enum(dnode, "network-type") == CIRCUIT_T_P2P;
+	return yang_dnode_get_enum_or_default(dnode, "network-type") == CIRCUIT_T_P2P;
+}
+
+/*
+ * A leaf of the interface with a default can be absent from a candidate that
+ * is not validated (an edit tree merged into it brings no defaults): it
+ * holds its default.
+ */
+static bool isis_iface_leaf_is_default(const struct lyd_node *dnode, const char *xpath)
+{
+	return !yang_dnode_exists(dnode, xpath) || yang_dnode_is_default(dnode, xpath);
 }
 
 /* One change below the interface's IS-IS container, made only where it exists. */
@@ -166,7 +176,7 @@ static int isis_iface_change_compute(struct vty *vty, void *arg)
 
 	if (!isis_iface_cfg_dnode(vty)) {
 		vty_out(vty, "ISIS is not enabled on this circuit\n");
-		return CMD_SUCCESS;
+		return CMD_WARNING_CONFIG_FAILED;
 	}
 	nb_cli_enqueue_change(vty, change->xpath, change->operation, change->value);
 	return CMD_SUCCESS;
@@ -174,7 +184,7 @@ static int isis_iface_change_compute(struct vty *vty, void *arg)
 
 /*
  * Apply the change if the interface has IS-IS enabled in the candidate, read
- * once the edit is admitted, else say that it has not.
+ * once the edit is admitted, else say that it has not and fail the line.
  */
 static int isis_iface_apply_change(struct vty *vty, const char *xpath, enum nb_operation operation,
 				   const char *value)
@@ -208,12 +218,12 @@ DEFPY_YANG(ip_router_isis, ip_router_isis_cmd,
 	return nb_cli_apply_changes(vty, NULL);
 }
 
-ALIAS_HIDDEN(ip_router_isis, ip_router_isis_vrf_cmd,
-	     "ip router isis WORD$tag vrf NAME$vrf_name",
-	     "Interface Internet Protocol config commands\n"
-	     "IP router interface commands\n"
-	     "IS-IS routing protocol\n"
-	     "Routing process tag\n" VRF_CMD_HELP_STR)
+ALIAS_YANG_HIDDEN(ip_router_isis, ip_router_isis_vrf_cmd,
+		  "ip router isis WORD$tag vrf NAME$vrf_name",
+		  "Interface Internet Protocol config commands\n"
+		  "IP router interface commands\n"
+		  "IS-IS routing protocol\n"
+		  "Routing process tag\n" VRF_CMD_HELP_STR)
 
 DEFPY_YANG(ip6_router_isis, ip6_router_isis_cmd,
 	   "ipv6 router isis WORD$tag",
@@ -229,12 +239,12 @@ DEFPY_YANG(ip6_router_isis, ip6_router_isis_cmd,
 	return nb_cli_apply_changes(vty, NULL);
 }
 
-ALIAS_HIDDEN(ip6_router_isis, ip6_router_isis_vrf_cmd,
-	     "ipv6 router isis WORD$tag vrf NAME$vrf_name",
-	     "Interface Internet Protocol config commands\n"
-	     "IP router interface commands\n"
-	     "IS-IS routing protocol\n"
-	     "Routing process tag\n" VRF_CMD_HELP_STR)
+ALIAS_YANG_HIDDEN(ip6_router_isis, ip6_router_isis_vrf_cmd,
+		  "ipv6 router isis WORD$tag vrf NAME$vrf_name",
+		  "Interface Internet Protocol config commands\n"
+		  "IP router interface commands\n"
+		  "IS-IS routing protocol\n"
+		  "Routing process tag\n" VRF_CMD_HELP_STR)
 
 /* Turn off one address family, or IS-IS on the interface with the last one. */
 static int no_ip_router_isis_compute(struct vty *vty, void *arg)
@@ -277,15 +287,13 @@ DEFPY_YANG(no_ip_router_isis, no_ip_router_isis_cmd,
 	return nb_cli_apply_computed_changes(vty, NULL, no_ip_router_isis_compute, (void *)ip);
 }
 
-ALIAS_HIDDEN(no_ip_router_isis, no_ip_router_isis_vrf_cmd,
-	     "no <ip|ipv6>$ip router isis WORD$tag vrf NAME$vrf_name",
-	     NO_STR
-	     "Interface Internet Protocol config commands\n"
-	     "IP router interface commands\n"
-	     "IP router interface commands\n"
-	     "IS-IS routing protocol\n"
-	     "Routing process tag\n"
-	     VRF_CMD_HELP_STR)
+ALIAS_YANG_HIDDEN(no_ip_router_isis, no_ip_router_isis_vrf_cmd,
+		  "no <ip|ipv6>$ip router isis WORD$tag vrf NAME$vrf_name",
+		  NO_STR "Interface Internet Protocol config commands\n"
+			 "IP router interface commands\n"
+			 "IP router interface commands\n"
+			 "IS-IS routing protocol\n"
+			 "Routing process tag\n" VRF_CMD_HELP_STR)
 
 void cli_show_ip_isis_ipv4(struct vty *vty, const struct lyd_node *dnode, bool show_defaults)
 {
@@ -1197,7 +1205,7 @@ void cli_show_isis_admin_group_send_zero(struct vty *vty, const struct lyd_node 
 /*
  * XPath: /frr-isisd:isis/instance/asla-legacy-flag
  */
-DEFPY_HIDDEN(isis_asla_legacy_flag, isis_asla_legacy_flag_cmd,
+DEFPY_YANG_HIDDEN(isis_asla_legacy_flag, isis_asla_legacy_flag_cmd,
 	     "[no] asla-legacy-flag",
 	     NO_STR "Set the legacy flag (aka. L-FLAG) in the ASLA Sub-TLV.\n")
 {
@@ -2023,7 +2031,7 @@ void cli_show_isis_prefix_sid_algorithm(struct vty *vty, const struct lyd_node *
 /*
  * XPath: /frr-isisd:isis/instance/segment-routing-srv6/locator
  */
-DEFPY (isis_srv6_locator,
+DEFPY_YANG (isis_srv6_locator,
        isis_srv6_locator_cmd,
        "[no] locator NAME$loc_name",
        NO_STR
@@ -2725,11 +2733,11 @@ static int isis_periodic_csnp_compute(struct vty *vty, void *arg)
 
 	if (!dnode) {
 		vty_out(vty, "ISIS is not enabled on this circuit\n");
-		return CMD_SUCCESS;
+		return CMD_WARNING_CONFIG_FAILED;
 	}
 
-	interval_set = !yang_dnode_is_default(dnode, "csnp-interval/level-1") ||
-		       !yang_dnode_is_default(dnode, "csnp-interval/level-2");
+	interval_set = !isis_iface_leaf_is_default(dnode, "csnp-interval/level-1") ||
+		       !isis_iface_leaf_is_default(dnode, "csnp-interval/level-2");
 	if (isis_iface_p2p_configured(dnode))
 		isis_warn_csnp_interval_unused(vty, disable, interval_set);
 
@@ -3729,7 +3737,7 @@ DEFPY_YANG(dplane_sr_mpls, dplane_sr_mpls_cmd, "[no] dataplane sr-mpls",
 	return nb_cli_apply_changes(vty, NULL);
 }
 
-DEFPY_HIDDEN(dplane_srv6, dplane_srv6_cmd, "[no] dataplane srv6",
+DEFPY_YANG_HIDDEN(dplane_srv6, dplane_srv6_cmd, "[no] dataplane srv6",
 	     NO_STR
 	     "Advertise and participate in the specified Data-Planes\n"
 	     "Advertise and participate in SRv6 data-plane\n")
@@ -3738,7 +3746,7 @@ DEFPY_HIDDEN(dplane_srv6, dplane_srv6_cmd, "[no] dataplane srv6",
 	return nb_cli_apply_changes(vty, NULL);
 }
 
-DEFPY_HIDDEN(dplane_ip, dplane_ip_cmd, "[no] dataplane ip",
+DEFPY_YANG_HIDDEN(dplane_ip, dplane_ip_cmd, "[no] dataplane ip",
 	     NO_STR
 	     "Advertise and participate in the specified Data-Planes\n"
 	     "Advertise and participate in IP data-plane\n")
@@ -3763,12 +3771,12 @@ DEFPY_YANG(metric_type, metric_type_cmd,
 		type = "te-default";
 	} else if (delay) {
 		type = "min-uni-link-delay";
-	} else {
+	} else if (!no) {
 		vty_out(vty, "Error: unknown metric type\n");
-		return CMD_SUCCESS;
+		return CMD_WARNING_CONFIG_FAILED;
 	}
 
-	if (!igp)
+	if (!no && !igp)
 		vty_out(vty,
 			"Warning: this version can advertise a Flex-Algorithm Definition (FAD) with the %s metric.\n"
 			"However, participation in a Flex-Algorithm with such a metric is not yet supported.\n",

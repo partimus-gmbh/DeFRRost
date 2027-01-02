@@ -18,6 +18,7 @@
 #include "mgmtd/mgmt_history.h"
 #include "mgmtd/mgmt_txn.h"
 #include "mgmtd/mgmt_ds.h"
+#include "mgmtd/mgmt_load.h"
 
 #define MGMTD_SOCKET_BUF_SIZE 65535
 #define MGMTD_MAX_COMMIT_LIST 10
@@ -27,9 +28,9 @@ extern struct debug mgmt_debug_ds;
 extern struct debug mgmt_debug_fe;
 extern struct debug mgmt_debug_txn;
 
-#define MGMT_DEBUG_BE_CHECK() DEBUG_MODE_CHECK(&mgmt_debug_be, DEBUG_MODE_ALL)
-#define MGMT_DEBUG_DS_CHECK() DEBUG_MODE_CHECK(&mgmt_debug_ds, DEBUG_MODE_ALL)
-#define MGMT_DEBUG_FE_CHECK() DEBUG_MODE_CHECK(&mgmt_debug_fe, DEBUG_MODE_ALL)
+#define MGMT_DEBUG_BE_CHECK()  DEBUG_MODE_CHECK(&mgmt_debug_be, DEBUG_MODE_ALL)
+#define MGMT_DEBUG_DS_CHECK()  DEBUG_MODE_CHECK(&mgmt_debug_ds, DEBUG_MODE_ALL)
+#define MGMT_DEBUG_FE_CHECK()  DEBUG_MODE_CHECK(&mgmt_debug_fe, DEBUG_MODE_ALL)
 #define MGMT_DEBUG_TXN_CHECK() DEBUG_MODE_CHECK(&mgmt_debug_tx, DEBUG_MODE_ALL)
 
 /* The first 1000 session IDs are reserved for backend clients IDs */
@@ -37,7 +38,7 @@ extern struct debug mgmt_debug_txn;
 #define MGMT_FE_SESSION_ID_MAX UINTPTR_MAX
 
 #define MGMT_BE_CLIENT_TO_SESSION_ID(client_id)	 ((client_id) + 1)
-#define MGMT_FE_SESSION_TO_CLIENT_ID(session_id) (assert((session_id) > 0), ((session_id)-1))
+#define MGMT_FE_SESSION_TO_CLIENT_ID(session_id) (assert((session_id) > 0), ((session_id) - 1))
 
 struct mgmt_txn;
 
@@ -91,8 +92,7 @@ extern void mgmt_reset(void);
 extern time_t mgmt_clock(void);
 
 extern int mgmt_config_write(struct vty *vty);
-extern struct vty *mgmt_vty_read_config(const char *config_file,
-					char *config_default_dir);
+extern struct vty *mgmt_vty_read_config(const char *config_file, char *config_default_dir);
 extern void mgmt_master_init(struct event_loop *master, const int buffer_size);
 
 extern void mgmt_init(void);
@@ -116,12 +116,6 @@ enum vty_mgmt_commit {
 	 * recorded in the commit history.
 	 */
 	VTY_MGMT_COMMIT_ONE,
-	/*
-	 * The commit of a part of a file load, its text or its YANG section,
-	 * recorded: its op, admitted for the session's load
-	 * (mgmt_fe_vty_op_step()), fails the load when it fails.
-	 */
-	VTY_MGMT_COMMIT_LOAD,
 };
 
 /*
@@ -136,23 +130,25 @@ extern int vty_mgmt_send_get_data_req(struct vty *vty, uint8_t datastore, LYD_FO
 extern void vty_mgmt_resume_response(struct vty *vty, int ret);
 
 
-extern int vty_mgmt_send_config_data(struct vty *vty, const char *xpath_base, bool implicit_commit,
+extern int vty_mgmt_send_config_data(struct vty *vty, const char *xpath_base,
 				     int (*compute)(struct vty *vty, void *arg), void *arg);
 
 struct mgmt_owner_answer;
 /*
- * A refused operation of the vty on the part of engine (mgmt_owner's
- * answer): the text of the LOCK it replaced, naming the datastore whose
- * part could not be taken.
+ * A refused operation of the vty (mgmt_owner's answer): the text of the
+ * LOCK it replaced, naming the datastore whose part could not be taken and
+ * its holder, both as mgmt_owner names them.
  */
-extern void vty_mgmt_refuse_op(struct vty *vty, enum cli_engine engine,
-			       const struct mgmt_owner_answer *answer);
+extern void vty_mgmt_refuse_op(struct vty *vty, const struct mgmt_owner_answer *answer);
+
 /*
- * A part of a file load mgmt_owner refused (part: "text" or "YANG
- * section"): why, in the words of the load.
+ * Why the vty's session may not start or use workflow now
+ * (mgmt_workflow_admit(), mgmtd/mgmt_load.h), NULL when it may. A load
+ * request is no workflow the session is in here: a line beside it drops it.
  */
-extern void vty_mgmt_refuse_part(struct vty *vty, const char *part,
-				 const struct mgmt_owner_answer *answer);
+extern const char *vty_mgmt_workflow_refusal(struct vty *vty, enum mgmt_workflow workflow);
+/* Whether the vty may start or use workflow now; on false it said why. */
+extern bool vty_mgmt_workflow_admit(struct vty *vty, enum mgmt_workflow workflow);
 /* engine's lock of the candidate, and the release of what the vty holds of engine */
 extern int vty_mgmt_lock_candidate(struct vty *vty, enum cli_engine engine);
 extern void vty_mgmt_unlock_for_change(struct vty *vty, enum cli_engine engine);
@@ -160,6 +156,8 @@ extern void vty_mgmt_unlock_for_change(struct vty *vty, enum cli_engine engine);
 /* The MD-CLI engine, mgmtd/mgmt_mdcli.c */
 extern void mgmt_mdcli_init(void);
 extern void mgmt_mdcli_session_close(struct vty *vty);
+/* The name of the mode the vty's MD-CLI session is in, NULL when in none */
+extern const char *mgmt_mdcli_session_mode(struct vty *vty);
 /* True if the get-data reply was for the MD-CLI, which rendered it. */
 extern bool mgmt_mdcli_get_reply(struct vty *vty, LYD_FORMAT format, const void *result,
 				 size_t len);
@@ -167,12 +165,12 @@ extern bool mgmt_mdcli_get_reply(struct vty *vty, LYD_FORMAT format, const void 
 /* The YANG section of the configuration file, mgmtd/mgmt_yang_section.c */
 extern void mgmt_yang_section_init(void);
 extern void mgmt_yang_section_free(struct vty *vty);
-extern bool mgmt_yang_section_read_file(struct vty *vty, FILE *fp, const char *path, bool replace);
 /*
  * Parse JSON data (len bytes, NUL-terminated after them) that holds the
- * configuration of model-driven modules only, nothing else. A NUL byte
- * inside it is an error. On an error *tree is NULL and errmsg says why,
- * with what as the name of the data.
+ * configuration of model-driven modules only, nothing else: one JSON object,
+ * or white space alone (no data). A NUL byte inside it, or a byte before or
+ * behind the object but white space, is an error. On an error *tree is
+ * NULL and errmsg says why, with what as the name of the data.
  */
 extern int mgmt_md_config_parse(const char *data, size_t len, const char *what,
 				struct lyd_node **tree, char *errmsg, size_t errmsg_len);

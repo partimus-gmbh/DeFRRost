@@ -5,7 +5,7 @@
 #
 """
 No configuration at all, neither frr.conf nor a per-daemon file:
-mgmtd's startup configuration is complete once it looked for its files,
+mgmtd's startup configuration is complete at its start,
 zebra and staticd get their (empty) first configuration right away.
 """
 
@@ -19,7 +19,7 @@ CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(CWD)
 
 # pylint: disable=C0413
-from startup_lib import OWN_FILES, startup_config, wait_first_config
+from startup_lib import NO_FILE, startup_config, wait_first_config
 
 pytestmark = [pytest.mark.mgmtd, pytest.mark.staticd]
 
@@ -53,4 +53,4 @@ def test_no_configuration(tgen):
     read = [f for f in files if f in MGMTD_READS]
     assert not read, "configuration files for mgmtd: %s" % read
     wait_first_config(r1, timeout=20)
-    assert startup_config(r1) == OWN_FILES
+    assert startup_config(r1) == NO_FILE

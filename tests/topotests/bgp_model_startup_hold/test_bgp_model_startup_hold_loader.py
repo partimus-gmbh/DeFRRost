@@ -36,7 +36,7 @@ from hold_lib import (
     AWAIT,
     END,
     GAVE_UP,
-    LOCK,
+    CONFIGURE,
     START,
     WAITING,
     Loader,
@@ -141,7 +141,7 @@ def test_loader_killed_in_the_load(tgen):
             loader.send(AWAIT)
             assert wait_record(r1, offset, WAITING) is None
         assert wait_held(r1) is None
-        loader.send(LOCK, START, ACK)
+        loader.send(CONFIGURE, START, ACK)
         assert wait_ack(r1) is None
         nothing_released(r1, offset)
         loader.kill()
@@ -163,7 +163,7 @@ def test_wait_runs_out(tgen):
             loader.send(AWAIT)
             assert wait_record(r1, offset, WAITING) is None
             assert wait_record(r1, offset, GAVE_UP, retry_timeout=90) is None
-            loader.send(LOCK, START, ACK)
+            loader.send(CONFIGURE, START, ACK)
             assert wait_ack(r1) is None
         assert wait_held(r1) is None
         nothing_released(r1, offset)

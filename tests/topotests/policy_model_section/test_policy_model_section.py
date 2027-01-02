@@ -288,10 +288,12 @@ def test_reload(tgen):
 
 def test_rejected_section(tgen):
     """A section mgmtd refuses (a prefix-list entry whose ge is below its
-    prefix length) is kept in FILE.yang-rejected, the text part stays and
-    mgmtd runs no route-map and no list. ospfd keeps the binding to the
-    absent RM and redistributes nothing: a route-map that is not there
-    denies every route."""
+    prefix length) refuses mgmtd's share of the file whole, its text lines
+    included: mgmtd runs no route-map, no list and no interface address,
+    and no copy of the section is written next to the file. ospfd, whose
+    lines are not mgmtd's, keeps the binding to the absent RM and
+    redistributes nothing: a route-map that is not there denies every
+    route."""
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r3 = tgen.gears["r3"]
@@ -306,12 +308,13 @@ def test_rejected_section(tgen):
         restart(node)
         loads, node.net.config_loads = node.net.config_loads, []
         assert loads and loads[-1][0] != 0, "the load was not refused: %s" % loads
-        kept = node.cmd_raises("cat %s.yang-rejected" % path)
-        assert "ipv4-prefix-length-greater-or-equal" in kept, kept
+        assert "load-answer refused" in loads[-1][1], loads[-1][1]
+        rejected = node.cmd("ls %s.yang-rejected 2>&1" % path)
+        assert "No such file" in rejected, rejected
         assert policy_in_running(node) == ([], []), policy_in_running(node)
         text, now = running_config(node)
         assert now is None or not (ROUTE_MAP in now or FILTER in now), now
         lines = text.splitlines()
         assert " redistribute connected route-map RM" in lines, text
-        assert " ip address 10.%s.1.1/24" % name[1] in lines, text
+        assert " ip address 10.%s.1.1/24" % name[1] not in lines, text
         wait_externals(r3, node, {})
