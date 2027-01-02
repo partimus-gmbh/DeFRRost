@@ -37,15 +37,15 @@ enum zebra_admin_reason {
 	ZEBRA_ADMIN_OPERATOR, /* "shutdown" */
 	/* the filters of an all-active segment cannot cover it as it is built */
 	ZEBRA_ADMIN_UNCOVERED,
-	/* protodown is what these two ask for, the link is left alone */
-	ZEBRA_ADMIN_START_DELAY,
+	/* no uplink of the node has a link */
 	ZEBRA_ADMIN_UPLINKS,
+	/* protodown is what this one asks for, the link is left alone */
+	ZEBRA_ADMIN_START_DELAY,
 	ZEBRA_ADMIN_REASONS,
 };
 
 #define ZEBRA_ADMIN_BIT(reason) (1u << (reason))
-#define ZEBRA_ADMIN_BY_PROTODOWN                                                                  \
-	(ZEBRA_ADMIN_BIT(ZEBRA_ADMIN_START_DELAY) | ZEBRA_ADMIN_BIT(ZEBRA_ADMIN_UPLINKS))
+#define ZEBRA_ADMIN_BY_PROTODOWN ZEBRA_ADMIN_BIT(ZEBRA_ADMIN_START_DELAY)
 
 /* the first write is done at once, the same again after 100 ms, doubled up to this */
 #define ZEBRA_ADMIN_PAUSE_MIN 100
@@ -55,6 +55,21 @@ enum zebra_admin_reason {
 /* a link that is held is looked at so often, a message can be lost */
 #define ZEBRA_ADMIN_LOOK_AGAIN 30000
 
+/*
+ * A bond with LACP looks at its members every 100 ms or so, and picks its
+ * aggregator at times of its own. If a member is back before the bond has seen it
+ * go, and the pick fell in between, no aggregator is active, and the bond stays
+ * without a carrier for good. It never does once the bond has seen the loss.
+ */
+enum zebra_admin_loss {
+	ZEBRA_ADMIN_LOSS_SEEN,	  /* or the link is in no such bond */
+	ZEBRA_ADMIN_LOSS_DELAYED, /* seen, and the bond waits its downdelay */
+	ZEBRA_ADMIN_LOSS_UNSEEN,
+};
+
+/* so long is the bond waited for, a message tells when it has seen the loss */
+#define ZEBRA_ADMIN_LOSS_WAIT 3000
+
 /* what a look at the link in the kernel brought */
 struct zebra_admin_reading {
 	bool ok; /* false: no reading, the rest says nothing */
@@ -62,6 +77,7 @@ struct zebra_admin_reading {
 	bool mark;
 	/* the kernel has it in the same bond or bridge as zebra, or both in none */
 	bool placed;
+	enum zebra_admin_loss loss; /* of a link that is down */
 };
 
 enum zebra_admin_op {
@@ -93,6 +109,9 @@ struct zebra_admin {
 	uint32_t pause;
 	/* errno of the last write or look that failed since one went well, 0: none */
 	int error;
+
+	/* the link goes up then though its bond has not seen it down, 0: no such wait */
+	int64_t unseen_until;
 
 	/* when the one timer fires, 0: it does not run */
 	int64_t timer_at;
@@ -139,6 +158,33 @@ extern bool zebra_admin_holds(const struct zebra_admin *adm);
 extern enum zebra_admin_op zebra_admin_step(struct zebra_admin *adm,
 					    const struct zebra_admin_event *ev,
 					    const struct zebra_admin_env *env, int64_t now);
+
+/*
+ * The uplinks of the node, for ZEBRA_ADMIN_UPLINKS. The counts follow each word
+ * of the configuration and each message at once. The verdict is made behind
+ * them, by an event of its own: a commit names the uplinks one by one, and
+ * halfway through it the only ones named can be those that are down.
+ */
+struct zebra_admin_uplinks {
+	uint32_t configured;
+	uint32_t good; /* of these: has a link */
+	bool down;     /* the verdict: there are uplinks and none is good */
+};
+
+/* one of them, as it is counted */
+struct zebra_admin_uplink {
+	bool configured, good;
+};
+
+/* An uplink is now as in to. True: the verdict can have changed, judge it soon. */
+extern bool zebra_admin_uplink_set(struct zebra_admin_uplinks *all, struct zebra_admin_uplink *one,
+				   struct zebra_admin_uplink to);
+
+/*
+ * The verdict. True: it is another one, tell the ports. Before zebra has read all
+ * links and its configuration there is none, a link that is not read looks down.
+ */
+extern bool zebra_admin_uplinks_judge(struct zebra_admin_uplinks *all, bool started);
 
 #ifdef __cplusplus
 }

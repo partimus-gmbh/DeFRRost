@@ -363,10 +363,9 @@ struct zebra_evpn_mh_info {
 #define ZEBRA_EVPN_MH_STARTUP_DELAY_DEF (3 * 60)
 	struct event *startup_delay_timer;
 
-	/* Number of configured uplinks */
-	uint32_t uplink_cfg_cnt;
-	/* Number of operationally-up uplinks */
-	uint32_t uplink_oper_up_cnt;
+	/* the interfaces with "evpn mh uplink", and the event that judges them */
+	struct zebra_admin_uplinks uplinks;
+	struct event *t_uplinks;
 
 	/* These protodown bits are inherited by all ES bonds */
 	uint32_t protodown_rc;
@@ -514,11 +513,18 @@ extern int zebra_evpn_mh_startup_delay_update(struct vty *vty,
 					      uint32_t duration,
 					      bool set_default);
 extern void zebra_evpn_mh_uplink_oper_update(struct zebra_if *zif);
+/* now, and not behind the configuration or the message that runs: the start is over */
+extern void zebra_evpn_mh_uplinks_judge(void);
 extern void zebra_evpn_mh_update_protodown_bond_mbr(struct zebra_if *zif,
 						    bool clear,
 						    const char *caller);
 extern bool zebra_evpn_is_es_bond(struct interface *ifp);
 extern bool zebra_evpn_is_es_bond_member(struct interface *ifp);
+/*
+ * A member of the bond has another link, or is one from now on or no longer: is
+ * its segment up? The bond can have no word of its own for it.
+ */
+extern void zebra_evpn_mh_bond_look(struct zebra_if *bond_zif);
 /* a member of a segment's bond, and nobody knows yet whether its link can be up */
 extern bool zebra_evpn_mh_member_unjudged(struct interface *ifp);
 extern void zebra_evpn_mh_es_covered(struct zebra_evpn_es *es, bool covered);

@@ -253,33 +253,6 @@ def test_a_member_comes_and_goes(leaves):
     is_now(leaf, HELD, AT_ONCE_S)
 
 
-def test_the_uplinks_beside_the_hold(leaves):
-    "The uplinks' reason for protodown comes and goes, the hold stays."
-    leaf = leaves[1]
-    uplink = "configure terminal\ninterface leaf2-eth0\n%s"
-
-    def _protodown():
-        name = member(leaf)
-        shown = json.loads(leaf.vtysh_cmd("show interface %s json" % name))[name]
-        return shown.get("protodownReason", ""), reasons(leaf)
-
-    in_form(leaf, "per-vni")
-    is_now(leaf, HELD)
-    config(leaf, uplink % "evpn mh uplink")
-    try:
-        leaf.cmd_raises("ip link set leaf2-eth0 down")
-        topotest.expect_within(
-            _protodown,
-            ("(uplinks-down)", [REASON, "uplinks-down"]),
-            AT_ONCE_S,
-            "both reasons",
-        )
-    finally:
-        leaf.cmd_raises("ip link set leaf2-eth0 up")
-        config(leaf, uplink % "no evpn mh uplink")
-    is_now(leaf, HELD)
-
-
 # Broadcast at 1 ms, so many frames of a type nobody else sends, and who counts them
 STREAM = """
 import socket, sys, time

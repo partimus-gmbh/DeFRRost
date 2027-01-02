@@ -11,11 +11,11 @@ RD it had, its EAD per EVI route included, and it keeps what it imported
 and goes on importing, seen at the peer r2 and in r1's zebra.
 
 r1 has the tenant RED with bd100 (VNI 100, br100 in VRF RED) and
-hostbond1 in br100, an Ethernet segment: r1 sends an EAD per EVI
-route of the segment for VNI 100 under bd100's RD 10.0.0.1:100. r2 is a
-VTEP of VNI 100 whose bridge holds static entries of two hosts
-(dummy devices in br100): r2's RT-2 routes, which r1 imports into its
-zebra as remote MACs.
+hostbond1 in vb100, the bridge under br100, an Ethernet segment: r1 sends
+an EAD per EVI route of the segment for VNI 100 under bd100's RD
+10.0.0.1:100. r2 is a VTEP of VNI 100 whose bridge holds static entries of
+two hosts (dummy devices in br100): r2's RT-2 routes, which r1 imports into
+its zebra as remote MACs.
 
 bd100 is given the configured RD 10.0.0.1:300, the automatic RD of bd300
 (VNI 300, no device): bgpd runs with zebra's router ID, so the commit
@@ -36,7 +36,7 @@ import sys
 
 import pytest
 from lib import topotest
-from lib.evpn_segment import no_segment_ok
+from lib.evpn_segment import add_segment_bridge, no_segment_ok
 from lib.mgmt_edit import edits_ok
 from lib.topogen import Topogen
 
@@ -133,12 +133,12 @@ def tgen(request):
     r1 = tgen.gears["r1"]
     r1.cmd_raises("ip link add RED type vrf table 10")
     r1.cmd_raises("ip link set RED up")
-    add_vni(r1, VNI, "RED")
+    add_segment_bridge(r1, VNI, LO["r1"], "RED")
     add_vni(tgen.gears["r2"], VNI)
     r1.cmd_raises("ip link add hostbond1 type bond mode active-backup")
     r1.cmd_raises("ip link set r1-eth1 down")
     r1.cmd_raises("ip link set r1-eth1 master hostbond1")
-    r1.cmd_raises("ip link set hostbond1 master br%d" % VNI)
+    r1.cmd_raises("ip link set hostbond1 master vb%d" % VNI)
     r1.cmd_raises("ip link set hostbond1 up")
     r1.cmd_raises("ip link set r1-eth1 up")
     r1.load_frr_config(

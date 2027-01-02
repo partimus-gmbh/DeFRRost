@@ -68,6 +68,22 @@ static int admin_talk(const struct interface *ifp, struct admin_msg *msg, uint16
 	return 0;
 }
 
+/* The kind of a device or of its master, in what the kernel said of it. */
+static bool admin_is_kind(const struct rtattr *a, const char *kind)
+{
+	size_t size = strlen(kind) + 1;
+
+	return a && RTA_PAYLOAD(a) >= size && !memcmp(RTA_DATA(a), kind, size);
+}
+
+static bool admin_read_u32(const struct rtattr *a, uint32_t *value)
+{
+	if (!a || RTA_PAYLOAD(a) < sizeof(*value))
+		return false;
+	memcpy(value, RTA_DATA(a), sizeof(*value));
+	return true;
+}
+
 static void admin_mark_name(const struct interface *ifp, char *name, size_t size)
 {
 	snprintfrr(name, size, ADMIN_MARK "%d", ifp->ifindex);
@@ -94,41 +110,63 @@ static bool admin_read_mark(const struct interface *ifp, struct rtattr *names)
  * zebra has the link in the bond or the bridge that the kernel has it in. For as
  * long as it has not, a message is on its way, or the bond is not read yet.
  */
-static bool admin_read_placed(const struct interface *ifp, struct rtattr *const *tb)
+static bool admin_read_placed(const struct interface *ifp, struct rtattr *const *tb,
+			      struct rtattr *const *info)
 {
 	const struct zebra_if *zif = ifp->info;
 	const struct interface *bond_if = zif->bondslave_info.bond_if;
 	ifindex_t bond = IFINDEX_INTERNAL, bridge = IFINDEX_INTERNAL;
-	struct rtattr *info[IFLA_INFO_MAX + 1] = {};
-	const char *kind;
+	uint32_t master;
 
-	if (tb[IFLA_LINKINFO])
-		netlink_parse_rtattr_nested(info, IFLA_INFO_MAX, tb[IFLA_LINKINFO]);
-	if (tb[IFLA_MASTER] && info[IFLA_INFO_SLAVE_KIND]) {
-		kind = RTA_DATA(info[IFLA_INFO_SLAVE_KIND]);
-		if (!strcmp(kind, "bond"))
-			bond = *(uint32_t *)RTA_DATA(tb[IFLA_MASTER]);
-		else if (!strcmp(kind, "bridge"))
-			bridge = *(uint32_t *)RTA_DATA(tb[IFLA_MASTER]);
+	if (admin_read_u32(tb[IFLA_MASTER], &master)) {
+		if (admin_is_kind(info[IFLA_INFO_SLAVE_KIND], "bond"))
+			bond = master;
+		else if (admin_is_kind(info[IFLA_INFO_SLAVE_KIND], "bridge"))
+			bridge = master;
 	}
 	return bond == (bond_if ? bond_if->ifindex : IFINDEX_INTERNAL) &&
 	       bridge == zif->brslave_info.bridge_ifindex;
+}
+
+/* What the bond has seen of a member that is down. Only LACP tells of its port's state. */
+static enum zebra_admin_loss admin_read_loss(struct rtattr *const *info)
+{
+	struct rtattr *slave[IFLA_BOND_SLAVE_MAX + 1] = {};
+
+	if (!admin_is_kind(info[IFLA_INFO_SLAVE_KIND], "bond") || !info[IFLA_INFO_SLAVE_DATA])
+		return ZEBRA_ADMIN_LOSS_SEEN;
+	netlink_parse_rtattr_nested(slave, IFLA_BOND_SLAVE_MAX, info[IFLA_INFO_SLAVE_DATA]);
+	if (!slave[IFLA_BOND_SLAVE_AD_ACTOR_OPER_PORT_STATE] ||
+	    !slave[IFLA_BOND_SLAVE_MII_STATUS] ||
+	    RTA_PAYLOAD(slave[IFLA_BOND_SLAVE_MII_STATUS]) < sizeof(uint8_t))
+		return ZEBRA_ADMIN_LOSS_SEEN;
+	/* the kernel's BOND_LINK_UP and BOND_LINK_FAIL, then come DOWN and BACK */
+	switch (*(uint8_t *)RTA_DATA(slave[IFLA_BOND_SLAVE_MII_STATUS])) {
+	case 0:
+		return ZEBRA_ADMIN_LOSS_UNSEEN;
+	case 1:
+		return ZEBRA_ADMIN_LOSS_DELAYED;
+	}
+	return ZEBRA_ADMIN_LOSS_SEEN;
 }
 
 static int admin_look_answer(struct nlmsghdr *h, int startup, void *arg)
 {
 	struct admin_link *link = arg;
 	struct ifinfomsg *ifi = NLMSG_DATA(h);
-	struct rtattr *tb[IFLA_MAX + 1];
+	struct rtattr *tb[IFLA_MAX + 1], *info[IFLA_INFO_MAX + 1] = {};
 	int len = h->nlmsg_len - NLMSG_LENGTH(sizeof(*ifi));
 
 	if (h->nlmsg_type != RTM_NEWLINK || len < 0 || ifi->ifi_index != link->ifp->ifindex)
 		return 0;
 	netlink_parse_rtattr(tb, IFLA_MAX, IFLA_RTA(ifi), len);
+	if (tb[IFLA_LINKINFO])
+		netlink_parse_rtattr_nested(info, IFLA_INFO_MAX, tb[IFLA_LINKINFO]);
 	link->reading.ok = true;
 	link->reading.up = !!(ifi->ifi_flags & IFF_UP);
 	link->reading.mark = tb[IFLA_PROP_LIST] && admin_read_mark(link->ifp, tb[IFLA_PROP_LIST]);
-	link->reading.placed = admin_read_placed(link->ifp, tb);
+	link->reading.placed = admin_read_placed(link->ifp, tb, info);
+	link->reading.loss = admin_read_loss(info);
 	return 0;
 }
 
@@ -140,6 +178,44 @@ static struct zebra_admin_reading admin_look(const struct interface *ifp)
 	if (admin_talk(ifp, &msg, RTM_GETLINK, admin_look_answer, &link))
 		link.reading.ok = false;
 	return link.reading;
+}
+
+struct admin_bond {
+	bool carrier;
+	bool monitors; /* it looks at the links of its members, by itself or with ARP */
+};
+
+static int admin_bond_answer(struct nlmsghdr *h, int startup, void *arg)
+{
+	struct admin_bond *bond = arg;
+	struct ifinfomsg *ifi = NLMSG_DATA(h);
+	struct rtattr *tb[IFLA_MAX + 1], *info[IFLA_INFO_MAX + 1] = {};
+	struct rtattr *data[IFLA_BOND_MAX + 1] = {};
+	int len = h->nlmsg_len - NLMSG_LENGTH(sizeof(*ifi));
+	uint32_t miimon, arp_interval;
+
+	if (h->nlmsg_type != RTM_NEWLINK || len < 0)
+		return 0;
+	netlink_parse_rtattr(tb, IFLA_MAX, IFLA_RTA(ifi), len);
+	if (tb[IFLA_LINKINFO])
+		netlink_parse_rtattr_nested(info, IFLA_INFO_MAX, tb[IFLA_LINKINFO]);
+	if (!admin_is_kind(info[IFLA_INFO_KIND], "bond") || !info[IFLA_INFO_DATA])
+		return 0;
+	netlink_parse_rtattr_nested(data, IFLA_BOND_MAX, info[IFLA_INFO_DATA]);
+	bond->carrier = CHECK_FLAG(ifi->ifi_flags, IFF_LOWER_UP);
+	if (admin_read_u32(data[IFLA_BOND_MIIMON], &miimon) &&
+	    admin_read_u32(data[IFLA_BOND_ARP_INTERVAL], &arp_interval))
+		bond->monitors = miimon || arp_interval;
+	return 0;
+}
+
+bool zebra_if_bond_can_pass(const struct interface *ifp, bool members)
+{
+	struct admin_msg msg = { .n.nlmsg_len = NLMSG_LENGTH(sizeof(struct ifinfomsg)) };
+	struct admin_bond bond = { .carrier = true, .monitors = true };
+
+	(void)admin_talk(ifp, &msg, RTM_GETLINK, admin_bond_answer, &bond);
+	return members ? bond.monitors : bond.carrier;
 }
 
 static int admin_write_mark(const struct interface *ifp, bool on, const char *name)
@@ -259,6 +335,9 @@ void zebra_if_admin_event(struct interface *ifp, enum zebra_admin_event_type typ
 {
 	const struct zebra_admin_event ev = { .type = type };
 
+	/* its bond says nothing of it if it does not look at links */
+	if (type == ZEBRA_ADMIN_EV_LINK)
+		zebra_l2_bond_member_told(ifp);
 	/* every link is looked at when the start is over */
 	if (type != ZEBRA_ADMIN_EV_FOUND || admin_started)
 		admin_event(ifp, &ev);
@@ -314,7 +393,14 @@ static int admin_found(struct interface *ifp, void *arg)
 void zebra_if_admin_start(void)
 {
 	admin_started = true;
+	/* before a link that the last zebra held goes up */
+	zebra_evpn_mh_uplinks_judge();
 	zebra_ns_ifp_walk_all(admin_found, NULL);
+}
+
+bool zebra_if_admin_started(void)
+{
+	return admin_started;
 }
 
 void zebra_if_admin_fini(struct interface *ifp)

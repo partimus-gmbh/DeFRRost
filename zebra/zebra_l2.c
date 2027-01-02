@@ -202,6 +202,21 @@ static void zebra_l2_bond_lacp_bypass_eval(struct zebra_if *bond_zif)
 					    new_bypass);
 }
 
+/* Behind each change of the bond's members: what the bond has from them */
+static void zebra_l2_bond_members_changed(struct zebra_if *bond_zif)
+{
+	zebra_l2_bond_lacp_bypass_eval(bond_zif);
+	zebra_evpn_mh_bond_look(bond_zif);
+}
+
+void zebra_l2_bond_member_told(const struct interface *ifp)
+{
+	const struct zebra_if *zif = ifp->info;
+
+	if (zif->bondslave_info.bond_if)
+		zebra_evpn_mh_bond_look(zif->bondslave_info.bond_if->info);
+}
+
 /* The bond is wherever its index is: in a VRF its members are not in that one */
 static void zebra_l2_map_slave_to_bond(struct zebra_if *zif)
 {
@@ -231,7 +246,7 @@ static void zebra_l2_map_slave_to_bond(struct zebra_if *zif)
 			if (zebra_evpn_is_es_bond(bond_if))
 				zebra_evpn_mh_update_protodown_bond_mbr(
 					zif, false /*clear*/, __func__);
-			zebra_l2_bond_lacp_bypass_eval(bond_zif);
+			zebra_l2_bond_members_changed(bond_zif);
 		}
 	} else {
 		if (IS_ZEBRA_DEBUG_EVPN_MH_ES || IS_ZEBRA_DEBUG_EVENT)
@@ -262,7 +277,7 @@ void zebra_l2_unmap_slave_from_bond(struct zebra_if *zif)
 							__func__);
 	listnode_delete(bond_zif->bond_info.mbr_zifs, zif);
 	bond_slave->bond_if = NULL;
-	zebra_l2_bond_lacp_bypass_eval(bond_zif);
+	zebra_l2_bond_members_changed(bond_zif);
 }
 
 /* The members came before the bond, or it is an interface again under its index */

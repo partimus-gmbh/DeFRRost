@@ -270,6 +270,8 @@ extern void zebra_vlan_bitmap_compute(struct interface *ifp,
 extern void zebra_vlan_mbr_re_eval(struct interface *ifp,
 		bitfield_t vlan_bitmap);
 extern void zebra_l2if_update_bond(struct interface *ifp, bool add);
+/* the kernel told of ifp, and its bond may have to know */
+extern void zebra_l2_bond_member_told(const struct interface *ifp);
 
 #ifdef __cplusplus
 }

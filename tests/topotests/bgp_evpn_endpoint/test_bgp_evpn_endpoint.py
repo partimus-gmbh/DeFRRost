@@ -665,7 +665,8 @@ def test_segment_when_the_address_it_follows_goes():
     pe1.cmd_raises("ip link add memb1 type dummy")
     pe1.cmd_raises("ip link add bond1 type bond mode active-backup")
     pe1.cmd_raises("ip link set memb1 master bond1")
-    pe1.cmd_raises("ip link set bond1 master br100 up")
+    # beside a device for one VNI zebra holds the port of a segment down
+    pe1.cmd_raises("ip link set bond1 master brs up")
     config(pe1, "configure terminal\nevpn mh startup-delay 0\n")
     segment_ok(pe1, "bond1", type3("44:38:39:ff:ff:01", 1))
 

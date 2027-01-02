@@ -2244,6 +2244,27 @@ static void zebra_evpn_es_take_config(struct zebra_evpn_es *es, const struct zeb
 		SET_FLAG(es->flags, ZEBRA_EVPNES_BYPASS);
 }
 
+/*
+ * A segment's port is up while its bond has a carrier, and a bond that looks at its
+ * members' links gives that up in its own time, with its own delays. One without
+ * link monitoring, which is how the kernel makes it unless it is told otherwise,
+ * has a carrier for good: there the members' links count.
+ */
+static bool zebra_evpn_es_port_up(const struct zebra_if *zif)
+{
+	const struct list *members = zif->bond_info.mbr_zifs;
+	const struct listnode *node;
+	const struct zebra_if *member;
+
+	if (!if_is_operative(zif->ifp))
+		return false;
+	if (members)
+		for (ALL_LIST_ELEMENTS_RO(members, node, member))
+			if (if_is_operative(member->ifp))
+				return true;
+	return zebra_if_bond_can_pass(zif->ifp, members && !list_isempty(members));
+}
+
 static void zebra_evpn_es_local_info_set(struct zebra_evpn_es *es, struct zebra_if *zif)
 {
 	struct zebra_evpn_es_vtep *zvtep;
@@ -2271,7 +2292,7 @@ static void zebra_evpn_es_local_info_set(struct zebra_evpn_es *es, struct zebra_
 	es->zif = zif;
 	zevpn_port_segment(zif->ifp->ifindex);
 	es->attached_ifindex = zif->ifp->ifindex;
-	if (if_is_operative(zif->ifp))
+	if (zebra_evpn_es_port_up(zif))
 		es->flags |= ZEBRA_EVPNES_OPER_UP;
 	zfdb_dev_kick_es(es);
 
@@ -2845,6 +2866,7 @@ void zebra_evpn_es_if_oper_state_change(struct zebra_if *zif, bool up)
 	struct zebra_mac *mac;
 	struct listnode *node;
 
+	up = up && zebra_evpn_es_port_up(zif);
 	if (old_up == up)
 		return;
 
@@ -3350,10 +3372,9 @@ void zebra_evpn_mh_json(json_object *json)
 		json, "startupDelayTimer",
 		event_timer_to_hhmmss(thread_buf, sizeof(thread_buf),
 				      zmh_info->startup_delay_timer));
-	json_object_int_add(json, "uplinkConfigCount",
-			    zmh_info->uplink_cfg_cnt);
-	json_object_int_add(json, "uplinkActiveCount",
-			    zmh_info->uplink_oper_up_cnt);
+	json_object_int_add(json, "uplinkConfigCount", zmh_info->uplinks.configured);
+	json_object_int_add(json, "uplinkActiveCount", zmh_info->uplinks.good);
+	json_object_boolean_add(json, "uplinksDown", zmh_info->uplinks.down);
 	/* the base L2VNI and the ES originator it gives */
 	if (zmh_info->es_base_evpn)
 		json_object_int_add(json, "esBaseVni", zmh_info->es_base_evpn->vni);
@@ -3363,14 +3384,7 @@ void zebra_evpn_mh_json(json_object *json)
 		json_array = json_object_new_array();
 		if (CHECK_FLAG(zmh_info->protodown_rc,
 			       ZEBRA_PROTODOWN_EVPN_STARTUP_DELAY))
-			json_object_array_add(
-				json_array,
-				json_object_new_string("startupDelay"));
-		if (CHECK_FLAG(zmh_info->protodown_rc,
-			       ZEBRA_PROTODOWN_EVPN_UPLINK_DOWN))
-			json_object_array_add(
-				json_array,
-				json_object_new_string("uplinkDown"));
+			json_object_array_add(json_array, json_object_new_string("startupDelay"));
 		json_object_object_add(json, "protodownReasons", json_array);
 	}
 }
@@ -3387,8 +3401,9 @@ void zebra_evpn_mh_print(struct vty *vty)
 		zmh_info->startup_delay_time,
 		event_timer_to_hhmmss(thread_buf, sizeof(thread_buf),
 				      zmh_info->startup_delay_timer));
-	vty_out(vty, "  uplink-cfg-cnt: %u, uplink-active-cnt: %u\n",
-		zmh_info->uplink_cfg_cnt, zmh_info->uplink_oper_up_cnt);
+	vty_out(vty, "  uplink-cfg-cnt: %u, uplink-active-cnt: %u%s\n",
+		zmh_info->uplinks.configured, zmh_info->uplinks.good,
+		zmh_info->uplinks.down ? ", the ports of the segments are held down" : "");
 	if (zmh_info->protodown_rc)
 		vty_out(vty, "  protodown reasons: %s\n",
 			zebra_protodown_rc_str(zmh_info->protodown_rc, pd_buf,
@@ -3563,6 +3578,12 @@ bool zebra_evpn_is_es_bond_member(struct interface *ifp)
 			  ->es_info.es;
 }
 
+void zebra_evpn_mh_bond_look(struct zebra_if *bond_zif)
+{
+	if (bond_zif->es_info.es && !zebra_router_in_shutdown())
+		zebra_evpn_es_if_oper_state_change(bond_zif, true);
+}
+
 bool zebra_evpn_mh_member_unjudged(struct interface *ifp)
 {
 	const struct zebra_if *zif = ifp->info;
@@ -3574,11 +3595,19 @@ bool zebra_evpn_mh_member_unjudged(struct interface *ifp)
 	return bond_zif->es_info.es->covered == ZEBRA_EVPN_ES_COVERED_NOT_KNOWN;
 }
 
-/* The member is held down for as long as the segment's filters cannot cover it. */
+/*
+ * The member is held down for as long as the segment's filters cannot cover it,
+ * and while the node has no uplink.
+ */
 static void zebra_evpn_mh_member_hold(struct zebra_if *zif)
 {
 	const struct zebra_if *bond_zif = zif->bondslave_info.bond_if->info;
 	const struct zebra_evpn_es *es = bond_zif->es_info.es;
+	bool uplinks_down = es && zmh_info->uplinks.down;
+
+	/* each word costs a look at the link */
+	if (uplinks_down != !!CHECK_FLAG(zif->admin.reasons, ZEBRA_ADMIN_BIT(ZEBRA_ADMIN_UPLINKS)))
+		zebra_if_admin_want(zif->ifp, ZEBRA_ADMIN_UPLINKS, uplinks_down);
 
 	if (!es)
 		zebra_if_admin_want(zif->ifp, ZEBRA_ADMIN_UNCOVERED, false);
@@ -3631,8 +3660,6 @@ void zebra_evpn_mh_update_protodown_bond_mbr(struct zebra_if *zif, bool clear,
 	}
 	zebra_if_admin_want(zif->ifp, ZEBRA_ADMIN_START_DELAY,
 			    !!(protodown_rc & ZEBRA_PROTODOWN_EVPN_STARTUP_DELAY));
-	zebra_if_admin_want(zif->ifp, ZEBRA_ADMIN_UPLINKS,
-			    !!(protodown_rc & ZEBRA_PROTODOWN_EVPN_UPLINK_DOWN));
 	if (clear)
 		zebra_if_admin_event(zif->ifp, ZEBRA_ADMIN_EV_LEFT);
 	else
@@ -3757,90 +3784,73 @@ static void zebra_evpn_mh_update_protodown(uint32_t protodown_rc, bool set)
 	zebra_evpn_mh_update_protodown_es_all();
 }
 
-static inline bool zebra_evpn_mh_is_all_uplinks_down(void)
+/*
+ * The verdict on the uplinks. While none of them has a link, what a host sends
+ * into its segment's port here gets nowhere: the ports go down, and the host uses
+ * its links to the other nodes.
+ */
+void zebra_evpn_mh_uplinks_judge(void)
 {
-	return zmh_info->uplink_cfg_cnt && !zmh_info->uplink_oper_up_cnt;
+	struct zebra_admin_uplinks *all = &zmh_info->uplinks;
+	struct zebra_evpn_es *es;
+	struct listnode *node;
+
+	event_cancel(&zmh_info->t_uplinks);
+	if (!zebra_admin_uplinks_judge(all, zebra_if_admin_started()))
+		return;
+	if (all->down)
+		zlog_warn("EVPN multihoming: all %u uplinks are down, the ports of the Ethernet segments go down",
+			  all->configured);
+	else
+		zlog_info("EVPN multihoming: %u of %u uplinks are up, the ports of the Ethernet segments are not held for them any more",
+			  all->good, all->configured);
+
+	/* the routes of the others come back only now, and ours get to them */
+	if (!all->down && all->good)
+		zebra_evpn_mh_startup_delay_timer_start("uplink-up");
+	for (ALL_LIST_ELEMENTS_RO(zmh_info->local_es_list, node, es))
+		zebra_evpn_mh_members_hold(es->zif);
 }
 
-static void zebra_evpn_mh_uplink_oper_flags_update(struct zebra_if *zif,
-						   bool set)
+static void zebra_evpn_mh_uplinks_event(struct event *t)
 {
-	if (set && if_is_operative(zif->ifp)) {
-		if (!(zif->flags & ZIF_FLAG_EVPN_MH_UPLINK_OPER_UP)) {
-			zif->flags |= ZIF_FLAG_EVPN_MH_UPLINK_OPER_UP;
-			++zmh_info->uplink_oper_up_cnt;
-		}
-	} else {
-		if (zif->flags & ZIF_FLAG_EVPN_MH_UPLINK_OPER_UP) {
-			zif->flags &= ~ZIF_FLAG_EVPN_MH_UPLINK_OPER_UP;
-			if (zmh_info->uplink_oper_up_cnt)
-				--zmh_info->uplink_oper_up_cnt;
-		}
-	}
+	/* the ports stay as they are when zebra ends */
+	if (!zebra_router_in_shutdown())
+		zebra_evpn_mh_uplinks_judge();
+}
+
+/* One uplink, or what is one no longer: the counts now, the verdict behind them. */
+static void zebra_evpn_mh_uplink_update(struct zebra_if *zif, bool configured)
+{
+	struct zebra_admin_uplinks *all = &zmh_info->uplinks;
+	struct zebra_admin_uplink one = {
+		.configured = CHECK_FLAG(zif->flags, ZIF_FLAG_EVPN_MH_UPLINK),
+		.good = CHECK_FLAG(zif->flags, ZIF_FLAG_EVPN_MH_UPLINK_OPER_UP),
+	};
+	const struct zebra_admin_uplink to = {
+		.configured = configured,
+		.good = if_is_operative(zif->ifp),
+	};
+
+	if (!zebra_admin_uplink_set(all, &one, to))
+		return;
+	COND_FLAG(zif->flags, ZIF_FLAG_EVPN_MH_UPLINK, one.configured);
+	COND_FLAG(zif->flags, ZIF_FLAG_EVPN_MH_UPLINK_OPER_UP, one.good);
+	if (IS_ZEBRA_DEBUG_EVPN_MH_ES)
+		zlog_debug("mh uplink %s(%u): %s, %s; uplinks cfg %u up %u", zif->ifp->name,
+			   zif->ifp->ifindex, one.configured ? "configured" : "not configured",
+			   to.good ? "up" : "down", all->configured, all->good);
+	event_add_event(zrouter.master, zebra_evpn_mh_uplinks_event, NULL, 0, &zmh_info->t_uplinks);
 }
 
 void zebra_evpn_mh_uplink_cfg_update(struct zebra_if *zif, bool set)
 {
-	bool old_protodown = zebra_evpn_mh_is_all_uplinks_down();
-	bool new_protodown;
-
-	if (set) {
-		if (zif->flags & ZIF_FLAG_EVPN_MH_UPLINK)
-			return;
-
-		zif->flags |= ZIF_FLAG_EVPN_MH_UPLINK;
-		++zmh_info->uplink_cfg_cnt;
-	} else {
-		if (!(zif->flags & ZIF_FLAG_EVPN_MH_UPLINK))
-			return;
-
-		zif->flags &= ~ZIF_FLAG_EVPN_MH_UPLINK;
-		if (zmh_info->uplink_cfg_cnt)
-			--zmh_info->uplink_cfg_cnt;
-	}
-
-	zebra_evpn_mh_uplink_oper_flags_update(zif, set);
-	new_protodown = zebra_evpn_mh_is_all_uplinks_down();
-	if (old_protodown == new_protodown)
-		return;
-
-	if (IS_ZEBRA_DEBUG_EVPN_MH_ES)
-		zlog_debug(
-			"mh-uplink-cfg-chg on if %s/%d %s uplinks cfg %u up %u",
-			zif->ifp->name, zif->ifp->ifindex, set ? "set" : "down",
-			zmh_info->uplink_cfg_cnt, zmh_info->uplink_oper_up_cnt);
-
-	zebra_evpn_mh_update_protodown(ZEBRA_PROTODOWN_EVPN_UPLINK_DOWN,
-				       new_protodown);
+	zebra_evpn_mh_uplink_update(zif, set);
 }
 
 void zebra_evpn_mh_uplink_oper_update(struct zebra_if *zif)
 {
-	bool old_protodown = zebra_evpn_mh_is_all_uplinks_down();
-	bool new_protodown;
-
-	zebra_evpn_mh_uplink_oper_flags_update(zif, true /*set*/);
-
-	if (IS_ZEBRA_DEBUG_EVPN_MH_ES)
-		zlog_debug(
-			"mh-uplink-oper-chg on if %s/%d %s; uplinks cfg %u up %u",
-			zif->ifp->name, zif->ifp->ifindex,
-			if_is_operative(zif->ifp) ? "up" : "down",
-			zmh_info->uplink_cfg_cnt, zmh_info->uplink_oper_up_cnt);
-
-	new_protodown = zebra_evpn_mh_is_all_uplinks_down();
-	if (old_protodown == new_protodown)
-		return;
-
-	/* if protodown_rc XXX_UPLINK_DOWN is about to be cleared
-	 * fire up the start-up delay timer to allow the EVPN network
-	 * to converge (Type-2 routes need to be advertised and processed)
-	 */
-	if (!new_protodown && (zmh_info->uplink_oper_up_cnt == 1))
-		zebra_evpn_mh_startup_delay_timer_start("uplink-up");
-
-	zebra_evpn_mh_update_protodown(ZEBRA_PROTODOWN_EVPN_UPLINK_DOWN,
-				       new_protodown);
+	zebra_evpn_mh_uplink_update(zif, CHECK_FLAG(zif->flags, ZIF_FLAG_EVPN_MH_UPLINK));
 }
 
 static void zebra_evpn_mh_startup_delay_exp_cb(struct event *t)
@@ -4004,6 +4014,7 @@ void zebra_evpn_mh_terminate(void)
 	struct zebra_evpn_mh_vtep *mh_vtep;
 
 	event_cancel(&zmh_info->t_df_kept);
+	event_cancel(&zmh_info->t_uplinks);
 	list_delete(&zmh_info->local_es_list);
 
 	frr_each_safe (mh_vtep_list, &zmh_info->mh_vtep_list, mh_vtep)
