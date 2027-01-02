@@ -234,7 +234,6 @@ static char *state_paths[] = {
 static const char *const isisd_config_xpaths[] = {
 	"/frr-isisd:isis",
 	"/frr-interface:lib",
-	"/ietf-key-chain:key-chains",
 	"/frr-affinity-map:lib",
 };
 
@@ -391,7 +390,7 @@ int main(int argc, char **argv, char **envp)
 #endif /* FABRICD */
 #ifndef FABRICD
 	/* mgmtd owns the key chains */
-	keychain_init_new(true);
+	keychain_init();
 #endif /* ifndef FABRICD */
 	isis_spf_init();
 	isis_redist_init();

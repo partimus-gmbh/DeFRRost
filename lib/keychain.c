@@ -333,17 +333,9 @@ void keychain_terminate(void)
 	list_delete(&keychain_list);
 }
 
-void keychain_init_new(bool in_backend)
-{
-	keychain_list = list_new();
-
-	if (!in_backend)
-		keychain_cli_init();
-}
-
 void keychain_init(void)
 {
-	keychain_init_new(false);
+	keychain_list = list_new();
 }
 
 const struct frr_yang_module_info ietf_key_chain_deviation_info = {

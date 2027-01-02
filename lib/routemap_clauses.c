@@ -774,8 +774,7 @@ const struct routemap_process routemap_processes[] = {
 	  "pimd/pim6_main.c" },
 	/* the parent reads and tells lde and ldpe the name (ldp_zebra.c) */
 	{ "ldpd", 0, P_FILTER | P_LISTS | P_FINFO, "ldpd/ldpd.c", "the parent process only" },
-	/* reads no map, unloads frr-route-map; its access-class never filters */
-	{ "sharpd", 0, P_FILTER | P_FINFO | P_RINFO, "sharpd/sharp_main.c" },
+	{ "sharpd", 0, P_FILTER | P_LISTS | P_FINFO, "sharpd/sharp_main.c" },
 	{ "pbrd", 0, P_FILTER | P_LISTS | P_FINFO, "pbrd/pbr_main.c" },
 	{ "staticd", 0, P_FILTER | P_LISTS | P_FINFO, "staticd/static_main.c" },
 	{ "bfdd", 0, P_FILTER | P_LISTS | P_FINFO, "bfdd/bfdd.c" },

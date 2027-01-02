@@ -711,8 +711,8 @@ extern void command_setup_early_logging(const char *dest, const char *level);
 extern void cmd_show_lib_debugs(struct vty *vty);
 
 /*
- * The host's commands, in a process that is not a backend of mgmtd for
- * /frr-host (python/mgmt_backends.py, "owned"). mgmtd, which shows the
+ * The host's commands, in a process without a client of mgmtd: mgmtd
+ * itself (python/mgmt_backends.py, "client"). mgmtd, which shows the
  * host's configuration from its datastore and applies it to itself as
  * well, takes the host's text into the callbacks of frr-host.
  */

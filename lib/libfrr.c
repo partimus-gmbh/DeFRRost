@@ -685,6 +685,8 @@ struct event_loop *frr_init(void)
 	struct zprivs_ids_t ids;
 	char p_instance[16] = "", p_pathspace[256] = "";
 	const char *dir;
+	/* the process has a client of mgmtd (lib/mgmt_be_daemon.h) */
+	bool mgmt_client = di->mgmt_backend || (di->flags & FRR_POLICY_BACKEND);
 
 	dir = di->module_path ? di->module_path : frr_moduledir;
 
@@ -758,7 +760,8 @@ struct event_loop *frr_init(void)
 		cmd_init(-1);
 	else {
 		cmd_init(1);
-		if (!mgmt_be_daemon_owned(di->name)) {
+		/* a client of mgmtd takes host and logging from it */
+		if (!mgmt_client) {
 			host_cli_init();
 			log_cli_init();
 		}
@@ -784,7 +787,7 @@ struct event_loop *frr_init(void)
 	 * and file refuse what it takes from mgmtd. It connects once the event
 	 * loop runs.
 	 */
-	if (di->mgmt_backend || (di->flags & FRR_POLICY_BACKEND))
+	if (mgmt_client)
 		mgmt_be_daemon_client_create(master, di->name, di->instance, di->mgmt_backend);
 
 	frr_memory_init(master);

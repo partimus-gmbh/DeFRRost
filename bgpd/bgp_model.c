@@ -2515,12 +2515,11 @@ static const char *const bgp_config_xpaths[] = {
 	L3VPN "/domain",
 	L3VPN "/vpls/domain",
 	/*
-	 * The BFD profiles a neighbor names (a leafref) and the key chains
-	 * the profiles name: bgpd validates them as mgmtd does and applies
-	 * nothing of them (frr_bfd_bgpd_info).
+	 * The BFD profiles a neighbor names (a leafref): bgpd validates them
+	 * as mgmtd does and applies nothing of them (frr_bfd_bgpd_info). The
+	 * key chains the profiles name come with every client's roots.
 	 */
 	"/frr-bfd:bfd/profile",
-	"/ietf-key-chain:key-chains",
 };
 
 /*

@@ -702,6 +702,12 @@ Example configuration of keychain:
 
 .. clicmd:: ipv6 ospf6 authentication keychain KEYCHAIN_NAME
 
+   ospf6d takes the key chains from mgmtd and looks the chain up for each
+   packet: a change committed in mgmtd applies from the next packet after
+   ospf6d took it. A key chain that an interface names may be deleted, the
+   interface then has no key: its neighbors drop its packets and it drops
+   theirs until a key chain of that name exists again.
+
 
 Running configuration:
 ----------------------
