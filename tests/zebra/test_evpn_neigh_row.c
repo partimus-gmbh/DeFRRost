@@ -3565,6 +3565,50 @@ static bool seq_wrote(void)
 
 /* ---- the checks and the faults ---- */
 
+/*
+ * An object that is made for a row the entry has heard of: a host that puts its MAC into
+ * the row before zebra has read the result of the first operation has claimed the address.
+ */
+static bool new_object_hears_a_claim(void)
+{
+	static const enum zfdb_state under_way[] = { ZFDB_DUE, ZFDB_OUT, ZFDB_HOLD };
+
+	for (unsigned int i = 0; i < array_size(under_way); i++) {
+		struct zneigh_facts facts = {
+			.has_l2 = true,
+			.known = true,
+			.at_segment = true,
+			.kind = ZNEIGH_KIND_LOCAL,
+			.mac = mac_of(A),
+			.before = { .there = true, .mac = mac_of(A) },
+		};
+		struct zneigh_row row = {
+			.whose = ZNEIGH_SYNC,
+			.state = NUD_STALE,
+			.mac = mac_of(B),
+		};
+		struct zneigh_obj obj = { .state = under_way[i] };
+
+		if (obj.state == ZFDB_OUT) {
+			obj.sent.want = ZNEIGH_WANT_SYNC;
+			obj.sent.mac = mac_of(A);
+		}
+		if (news_of(&facts, &row, &obj) != ZNEIGH_NEWS_NOT_ACTIVE ||
+		    !zneigh_announced(&facts, &row, &obj))
+			return false;
+		/* the MAC that was there before is no news, nor is one that nothing was known of */
+		row.mac = mac_of(A);
+		if (zneigh_announced(&facts, &row, &obj))
+			return false;
+		row.mac = mac_of(B);
+		facts.before.there = false;
+		facts.before.mac = mac_of(NO_MAC);
+		if (zneigh_announced(&facts, &row, &obj))
+			return false;
+	}
+	return true;
+}
+
 static const struct {
 	const char *name;
 	bool (*run)(void);
@@ -3601,6 +3645,8 @@ static const struct {
 	{ "object: an answer for an SVI that has ended changes nothing", seq_answer_of_an_old_svi },
 	{ "object: a host the kernel has learned makes no object", seq_host_without_object },
 	{ "object: a MAC that was written is known until the row has it", seq_wrote },
+	{ "object: a new one hears a claim in front of its first result",
+	  new_object_hears_a_claim },
 	{ "news: every order of a host, the peer, the row and a restart", sayings_right },
 	{ "news: every order of a host that comes, the peers' route and the row", claims_right },
 	{ "news: every order of a host that comes back with its MAC, the route and the row",
