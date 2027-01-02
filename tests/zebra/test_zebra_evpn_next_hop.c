@@ -57,6 +57,8 @@
 #include "zebra/table_manager.h"
 #include "zebra/zebra_backend.h"
 #include "zebra/zebra_evpn.h"
+#include "zebra/zebra_evpn_adapter.h"
+#include "zebra/zebra_evpn_fdb_wire.h"
 #include "zebra/zebra_evpn_mh.h"
 #include "zebra/zebra_l2.h"
 #include "zebra/zebra_l2_bridge_if.h"
@@ -250,6 +252,42 @@ enum zebra_dplane_result __wrap_dplane_rem_neigh_delete(const struct interface *
 }
 
 /* the VLAN-aware bridge, and the SVI of RED's L3VNI on it */
+/* What zebra has asked for of the VXLAN devices' own rows, not answered yet */
+static struct dplane_ctx_list_head asked;
+
+__typeof__(dplane_tagged_enqueue) __real_dplane_tagged_enqueue;
+__typeof__(dplane_tagged_enqueue) __wrap_dplane_tagged_enqueue;
+
+void __wrap_dplane_tagged_enqueue(struct zebra_dplane_ctx **ctx)
+{
+	if (dplane_ctx_get_op(*ctx) != DPLANE_OP_FDB_DEV_SET) {
+		__real_dplane_tagged_enqueue(ctx);
+		return;
+	}
+	dplane_ctx_enqueue_tail(&asked, *ctx);
+	*ctx = NULL;
+}
+
+/*
+ * zebra sends what is due for those rows and the kernel takes it all. Until
+ * then a row that is read may be one that zebra is about to take away, and
+ * zebra makes no router MAC of it.
+ */
+static void device_rows_settle(void)
+{
+	struct zebra_dplane_ctx *ctx;
+
+	zfdb_dev_send_due();
+	while ((ctx = dplane_ctx_dequeue(&asked))) {
+		struct dplane_fdb_dev *op = dplane_ctx_get_fdb_dev(ctx);
+
+		op->result.outcome = op->wish.to == ZFDB_DEV_TO_NONE ? ZFDB_DEV_NO_ROW
+								     : ZFDB_DEV_STANDS;
+		zevpn_req_route(ctx);
+		dplane_ctx_fini(&ctx);
+	}
+}
+
 static struct interface *bridge, *red_svi;
 
 /* The kinds of runs: RED's VXLAN device, and the VNI bgpd's routes have */
@@ -496,6 +534,7 @@ static void kernel_has_next_hop(struct interface *vx)
 
 	inet_pton(AF_INET, VTEP, &vtep.ipaddr_v4);
 	prefix_str2mac(RMAC_A, &mac);
+	device_rows_settle();
 	kernel_write(vx, false, &mac, &vtep);
 	kernel_write(red_svi, true, &mac, &vtep);
 	zrouter.graceful_restart = true;
@@ -1254,10 +1293,12 @@ static void rmac_rows(const char *device)
 	rmac_source(device, "no source and no router MAC, nothing is written", vx, NULL, "");
 	prefix_str2mac(RMAC_A, &mac);
 	assert(str2ipaddr(NH_2_MAPPED, &row) == 0);
+	device_rows_settle();
 	zebra_vxlan_stale_remote_mac_add_l3vni(zl3vni, &mac, row);
 	rmac_step(device, "one read from the kernel, its next hop comes: written as IPv4",
 		  NH_2_MAPPED, RMAC_A, "=" NH_2);
 	rmac_step(device, "it leaves, the row goes", NH_2_MAPPED, NULL, "-" NH_2);
+	device_rows_settle();
 	zebra_vxlan_stale_remote_mac_add_l3vni(zl3vni, &mac, row);
 	mac_writes[0] = '\0';
 	zl3vni_remote_flush(zl3vni);
@@ -1537,6 +1578,7 @@ static void rmac_sweeps(const char *device)
 
 		/* two next hops from before zebra's start, which no route has told yet */
 		assert(str2ipaddr(nh[0], &row) == 0);
+		device_rows_settle();
 		zebra_vxlan_stale_remote_mac_add_l3vni(zl3vni, &mac, row);
 		kernel_reads(nh[0]);
 		kernel_reads(nh[1]);
@@ -1622,6 +1664,7 @@ static void row_read(struct interface *vx, const char *dst)
 
 	assert(str2ipaddr(dst, &vtep) == 0);
 	prefix_str2mac(RMAC_A, &mac);
+	device_rows_settle();
 	kernel_write(vx, false, &mac, &vtep);
 	zebra_vxlan_stale_remote_mac_add(vx, &mac, vtep, false, RED_L3VNI);
 }
@@ -2163,6 +2206,7 @@ int main(int argc, char **argv)
 	nb_init(zrouter.master, modules, array_size(modules), false);
 	zebra_if_init();
 	zebra_dplane_init(no_results);
+	dplane_ctx_q_init(&asked);
 	zrouter.ra_wheel = wheel_init(zrouter.master, 1000, 1, ra_key, ra_run, NULL);
 	zebra_rib_init();
 	/* no wait before a run, and none for the dataplane, whose thread does not run */

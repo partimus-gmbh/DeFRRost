@@ -315,6 +315,13 @@ extern void zebra_evpn_init(void);
 extern void zebra_vxlan_macvlan_up(struct interface *ifp);
 extern void zebra_vxlan_macvlan_down(struct interface *ifp);
 extern int vni_list_cmp(void *p1, void *p2);
+/*
+ * The kernel shows an entry with one of zebra's marks for vni on the VXLAN
+ * device ifp. True if zebra has the MAC here: the entry is a leftover or that
+ * of a segment that is down, and the device's row follows zebra's tables.
+ */
+extern bool zebra_vxlan_leftover_of_local_mac(const struct interface *ifp, vni_t vni,
+					      const struct ethaddr *macaddr);
 extern int zebra_vxlan_dp_network_mac_add(struct interface *ifp, struct interface *br_if,
 					  struct ethaddr *macaddr, vlanid_t vid, vni_t vni,
 					  uint32_t nhg_id, bool sticky, bool dp_static,

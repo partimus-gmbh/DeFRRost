@@ -1362,14 +1362,16 @@ static bool seq_order(void)
 
 static bool seq_one_key(void)
 {
-	struct zfdb_dev_key two = bench_key(2), none = bench_key(3);
+	struct zfdb_dev_key two = bench_key(2), three = bench_key(3);
 
 	kick(1, W_A);
 	kick(2, W_B);
-	zfdb_dev_table_send_key(&b.table, &two);
-	zfdb_dev_table_send_key(&b.table, &two);
-	zfdb_dev_table_send_key(&b.table, &none);
-	return b.n == 1 && was_sent(0, 2, W_B) && state(1) == ZFDB_DEV_DUE;
+	/* one that is due already, and one without an object */
+	b.wish[3] = W_GROUP1;
+	zfdb_dev_table_write(&b.table, &two);
+	zfdb_dev_table_write(&b.table, &three);
+	return b.n == 2 && was_sent(0, 2, W_B) && was_sent(1, 3, W_GROUP1) && b.wakes == 2 &&
+	       state(1) == ZFDB_DEV_DUE && state(2) == ZFDB_DEV_OUT && state(3) == ZFDB_DEV_OUT;
 }
 
 static bool seq_no_key(void)

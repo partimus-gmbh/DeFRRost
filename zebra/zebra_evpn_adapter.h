@@ -113,6 +113,11 @@ extern struct zevpn_end_item *zevpn_device_ends(const struct interface *ifp, vni
  */
 extern void zevpn_free_walk(const struct interface *ifp);
 
+/* fn for each instance, L2 and L3, that is bound to the VXLAN device ifp */
+extern void zevpn_bindings_walk(const struct interface *ifp,
+				void (*fn)(const struct zevpn_binding *binding,
+					   const struct interface *ifp));
+
 /*
  * The selection of the EVPN VRF may have changed (zevpn_domain_select()): it
  * takes a new change mark where the source of the pulls (its number, EVPN
@@ -232,6 +237,12 @@ extern void zevpn_dev_walk(void (*fn)(const struct zevpn_dev_record *record, voi
 extern int64_t zevpn_dev_live_incarnation(ifindex_t ifindex);
 
 /*
+ * Whether zebra has seen the device of ifindex down, or not running, since
+ * the last call. A device that was not has kept its rows.
+ */
+extern bool zevpn_dev_take_down(ifindex_t ifindex);
+
+/*
  * The VLANs of the VXLAN devices in a bridge as zebra has last seen them
  * (zebra_evpn_port.h). The intake makes and ends the part of a device with
  * its attachment, the adapter asks the dataplane for them by itself.
@@ -278,6 +289,13 @@ extern uint32_t zevpn_req_mac(uint8_t cls, enum dplane_op_e op, uint32_t update_
  */
 extern uint32_t zevpn_req_tc(uint8_t cls, enum dplane_tc_own_ask ask, ifindex_t ifindex,
 			     const struct zebra_tc_own *filter);
+
+/*
+ * The same for the VXLAN device's row of a MAC. The answer is in
+ * dplane_ctx_get_fdb_dev() of the result's context.
+ */
+extern uint32_t zevpn_req_fdb_dev(uint8_t cls, const struct zfdb_dev_key *key,
+				  const struct zfdb_dev_wish *wish, bool ours);
 
 /* The requester lost interest in id: its result is counted and dropped */
 extern void zevpn_req_forget(uint8_t cls, uint32_t id);

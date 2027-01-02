@@ -11,6 +11,7 @@ Each test has MACs of its own, and first waits until zebra says what the change
 means. Then the rows have to follow.
 """
 
+import errno
 import json
 import os
 import sys
@@ -51,6 +52,7 @@ from fdb_rows_common import (  # noqa: E402
     unmap_vni,
     vxlan_device,
     write_static,
+    zebra_mac,
 )
 
 
@@ -454,6 +456,35 @@ def test_room_in_a_full_table(leaves):
 
         # zebra asks again every 10 s
         topotest.expect_within(written, [], 12, "the refused MACs without their rows")
+    finally:
+        empty(leaf1, leaf2, macs)
+
+
+def test_the_show_says_why_a_row_is_missing(leaves):
+    "What zebra shows of the VXLAN device's row: it stands, it was refused, none."
+    leaf1, leaf2, _ = leaves
+    macs = ["00:00:5e:00:57:%02x" % n for n in range(FEW)]
+
+    def open_rows():
+        out = leaf1.vtysh_cmd("show evpn mac vni 300 json", isjson=True)
+        return out.get("numVxlanRowsOpen")
+
+    try:
+        taken, refused = fill(leaf1, leaf2, macs)
+        row = zebra_mac(leaf1, taken[0], 300)["vxlanRow"]
+        assert row["state"] == "stands" and "errno" not in row, row
+        row = zebra_mac(leaf1, refused[0], 300)["vxlanRow"]
+        assert row["state"] in ("refused", "waiting"), row
+        assert row["errno"] == errno.ENOSPC and row["error"], row
+        assert row["state"] == "waiting" or row["nextTryMsecs"] <= 10000, row
+        assert open_rows() == len(refused)
+        host = "00:00:5e:00:57:ff"
+        speak(leaf1, host, vlan=30)
+        expect(is_here(leaf1, host, 300), "%s on p1" % host)
+        assert zebra_mac(leaf1, host, 300)["vxlanRow"] == {"state": "none"}
+        text = leaf1.vtysh_cmd("show evpn mac vni 300 mac %s" % refused[0])
+        assert "No space left on device" in text, text
+        forget(leaf1, host, vlan=30)
     finally:
         empty(leaf1, leaf2, macs)
 

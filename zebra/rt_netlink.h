@@ -51,8 +51,16 @@ extern ssize_t netlink_route_multipath_msg_encode(int cmd,
 						  uint8_t *data, size_t datalen,
 						  bool fpm, bool force_nhg,
 						  bool force_rr);
+/* Which of a remote MAC's two rows a message is for */
+enum netlink_macfdb_rows {
+	/* the bridge's and the VXLAN device's: FPM, which has one entry for both */
+	NETLINK_MACFDB_BOTH = 0,
+	/* the bridge's alone: the kernel */
+	NETLINK_MACFDB_BRIDGE,
+};
+
 extern ssize_t netlink_macfdb_update_ctx(struct zebra_dplane_ctx *ctx,
-					 void *data, size_t datalen);
+					 enum netlink_macfdb_rows rows, void *data, size_t datalen);
 
 extern int netlink_route_change(struct nlmsghdr *h, int startup, void *arg);
 extern void netlink_route_read(struct zebra_ns *zns);

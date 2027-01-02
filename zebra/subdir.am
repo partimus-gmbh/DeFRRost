@@ -81,6 +81,7 @@ zebra_zebra_SOURCES = \
 	zebra/zebra_evpn_device.c \
 	zebra/zebra_evpn_endpoint.c \
 	zebra/zebra_evpn_fdb.c \
+	zebra/zebra_evpn_fdb_wire.c \
 	zebra/zebra_evpn_pace.c \
 	zebra/zebra_evpn_port.c \
 	zebra/zebra_rib_update.c \
@@ -173,6 +174,7 @@ nobase_pkginclude_HEADERS += \
 	zebra/zebra_evpn_device.h \
 	zebra/zebra_evpn_endpoint.h \
 	zebra/zebra_evpn_fdb.h \
+	zebra/zebra_evpn_fdb_wire.h \
 	zebra/zebra_evpn_pace.h \
 	zebra/zebra_evpn_port.h \
 	zebra/zebra_rib_update.h \
