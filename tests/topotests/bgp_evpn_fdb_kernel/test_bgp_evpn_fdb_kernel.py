@@ -41,6 +41,21 @@ and p2, VTEPs A and B, an fdb next hop group 10 of A and 11 of B).
   replace answers the row as it was; the replace's notification follows.
 - A VXLAN device made with the index of a deleted one gets that index
   and none of its rows; made without one, it gets an index never used.
+- Both rows, read by key and compared with a wish, reach the wish from
+  whatever was there, by writing only what differs. A dynamic put on the
+  VXLAN port clears no mark of the row it finds, and no put clears
+  "ext", so a row with a mark too many is deleted. A row on an access port
+  is overwritten to move to the VXLAN port, so no message tells that the
+  MAC left the access port. A put does not clear "inactive". A row that is
+  not zebra's stays where nothing is wished.
+- Create only is ignored for a dynamic row of the bridge: it takes the
+  row that is there and keeps its marks. It is safe where a read showed
+  no bridge row.
+- A device row refused in the message for both rows leaves the moved
+  bridge row behind.
+- A frame for the MAC goes where the device row says, also when the bridge
+  has no row and floods it. Without a device row it goes to the flood
+  entry, also when the bridge has a row.
 
 Each case writes what the kernel did to CASE.json in the test's log
 directory and to the log.
@@ -50,6 +65,7 @@ import json
 import os
 import subprocess
 import sys
+from errno import EEXIST, EINVAL
 
 import pytest
 
@@ -854,6 +870,226 @@ def test_ageing_is_notified(logdir):
         100: ("p1", False, False, False, False)
     }
     assert recs[-1]["rows"]["bridge"] == []
+
+
+# The rows a read may find: zebra's own, another writer's, halves of a pair.
+SW = "bridge fdb replace %s dev " % M
+FOUND_ROWS = {
+    "none": [],
+    "own": [["local_add"]],
+    "accessP1": [["access", "p1"]],
+    "accessP1inactive": [["access", "p1", False, True, True]],
+    "accessP2": [["access", "p2"]],
+    "accessP1sticky": [["access", "p1", True]],
+    "stickyA": [["dev_add", True, "A"], ["br_add", True, "A"]],
+    "extA": [["dev_add", False, "A"], ["br_add", False, "A"]],
+    "stickyB": [["dev_add", True, "B"], ["br_add", True, "B"]],
+    "extB": [["dev_add", False, "B"], ["br_add", False, "B"]],
+    "stickyNH10": [["dev_add", True, 10], ["br_add", True, 10]],
+    "extNH10": [["dev_add", False, 10], ["br_add", False, 10]],
+    "extNH11": [["dev_add", False, 11], ["br_add", False, 11]],
+    "learnedP1": [["learn", M]],
+    "staticP1": [["cmd", SW + "p1 master static vlan 100"]],
+    "staticVxlan": [
+        ["cmd", SW + "vxlan0 master static vlan 100"],
+        ["cmd", SW + "vxlan0 self static dst 10.0.0.9 src_vni 100"],
+    ],
+    "extOverOwn": [["local_add"], ["dev_add", False, "A"], ["br_add", False, "A"]],
+    "deviceOnly": [["dev_add", True, "A"]],
+    "bridgeOnly": [["br_add", True, "A"]],
+    # a second address for a unicast MAC: the device ignores it, but the row
+    # is no longer sticky
+    "secondAddress": [
+        ["dev_add", True, "A"],
+        [
+            "cmd",
+            "bridge fdb append %s dev vxlan0 self static dst 10.0.0.7 src_vni 100" % M,
+        ],
+    ],
+}
+
+
+def vxlan(dst, sticky):
+    return {"want": "vxlan", "dst": dst, "sticky": sticky}
+
+
+WISHES = {
+    "none": {"want": "none"},
+    "own": {"want": "own"},
+    "accessP1": {"want": "access", "port": "p1"},
+    "accessP1inactive": {"want": "access", "port": "p1", "inactive": True},
+    "accessP2": {"want": "access", "port": "p2"},
+    "accessP1sticky": {"want": "access", "port": "p1", "sticky": True},
+    "stickyA": vxlan("A", True),
+    "extA": vxlan("A", False),
+    "stickyB": vxlan("B", True),
+    "extB": vxlan("B", False),
+    "stickyNH10": vxlan(10, True),
+    "extNH10": vxlan(10, False),
+    "extNH11": vxlan(11, False),
+    "learn": {"want": "learn"},
+    "unlearn": {"want": "learn", "unlearn": True},
+}
+
+
+def arow(r):
+    "A bridge row with its activity bits."
+    return brow(r) + (r["notify"], r["inactive"])
+
+
+def both(rs):
+    return ([arow(r) for r in rs["bridge"]], [drow(r) for r in rs["device"]])
+
+
+def wished(name):
+    "The rows of a wish, as (bridge rows, device rows)."
+    w = WISHES[name]
+    sticky, idle = w.get("sticky", False), (False, False)
+    if w["want"] == "own":
+        return ([BR_LOCAL + idle], [])
+    if w["want"] == "access":
+        act = (True, w.get("inactive", False))
+        return ([(w["port"], False, sticky, True, False) + act], [])
+    if w["want"] == "vxlan":
+        dst = {"A": A, "B": B}.get(w["dst"], w["dst"])
+        return ([(VX_STICKY if sticky else VX_EXT) + idle], [(dst, sticky, not sticky)])
+    return ([], [])
+
+
+def expected(found, before, wish):
+    "The rows after a wish: exactly its own, with the exceptions below."
+    want = WISHES[wish]["want"]
+    bridge, device = wished(wish)
+    # another writer's device row, without a mark, stays where none is wished
+    device = device or [d for d in before[1] if not (d[1] or d[2])]
+    # an access row that stays one keeps "inactive": a put does not clear it
+    if found == "accessP1inactive" and want == "access":
+        bridge = [bridge[0][:-1] + (True,)]
+    if want in ("none", "learn"):
+        # a row that is not zebra's stays, unlearn takes it from an access port
+        if found in ("staticP1", "learnedP1") and wish != "unlearn":
+            bridge = before[0]
+        if found == "staticVxlan":
+            bridge = before[0]
+        # the kernel's own learning: its row ages from now on
+        if wish == "learn" and found.startswith("access"):
+            bridge = [(before[0][0][0],) + (False,) * 6]
+        if want == "learn" and found == "own":
+            bridge = before[0]
+    return bridge, device
+
+
+@pytest.mark.parametrize("found", list(FOUND_ROWS))
+def test_wish_over_found_rows(logdir, found):
+    "Each wish over one kind of found rows: read, compared, written."
+    make, steps = FOUND_ROWS[found], []
+    for w in WISHES.values():
+        steps += [["wipe"]] + make + [["rows"], ["set", w], ["set", w]]
+    _, recs = run(logdir, "wish-over-%s" % found, "none", steps)
+    n, bad = len(make) + 4, []
+    for i, wish in enumerate(WISHES):
+        old, rec, again = recs[i * n + n - 3 : i * n + n]
+        before, after = both(old["rows"]), both(rec["rows"])
+        assert bool(before[0] or before[1]) == bool(make), before
+        what = "%s: before %s, sent %s, after %s" % (wish, before, rec["sent"], after)
+        logger.info("%s", what)
+        # create only is refused by a device row without a bridge row
+        if any(e for s, e in rec["sent"] if s != "create both"):
+            bad.append("refused: " + what)
+        if after != expected(found, before, wish):
+            bad.append("%s, expected %s" % (what, expected(found, before, wish)))
+        gone = [r for r in rec["ntf"] if r["msg"] == "DEL"]
+        if any(r["dev"] in ("p1", "p2") for r in gone) and WISHES[wish]["want"] in (
+            "access",
+            "vxlan",
+        ):
+            bad.append("an access port lost the MAC: %s, told %s" % (what, gone))
+        # a put tells no delete of what it replaced
+        dels = len([1 for s, e in rec["sent"] if "delete" in s and not e])
+        if len(gone) != dels:
+            bad.append("%d deletes told: %s, told %s" % (len(gone), what, gone))
+        if again["sent"] or again["ntf"]:
+            bad.append("written again: %s: %s" % (what, again["sent"]))
+    assert not bad, "\n".join(bad)
+
+
+@pytest.mark.parametrize("found", list(FOUND_ROWS))
+def test_create_only_over_found_rows(logdir, found):
+    "One message for both rows, create only, without a read before it."
+    make, steps, bad = FOUND_ROWS[found], [], []
+    names = [w for w in WISHES if WISHES[w]["want"] == "vxlan"]
+    for w in names:
+        steps += [["wipe"]] + make + [["rows"], ["create", WISHES[w]]]
+    _, recs = run(logdir, "create-over-%s" % found, "none", steps)
+    n = len(make) + 3
+    for i, wish in enumerate(names):
+        old, rec = recs[i * n + n - 2 : i * n + n]
+        before, after = both(old["rows"]), both(rec["rows"])
+        bridge, device = wished(wish)
+        err = EEXIST if before[1] else 0
+        if before[0] and WISHES[wish]["sticky"]:
+            # obeyed: nothing changes
+            err, (bridge, device) = EEXIST, before
+        elif before[0]:
+            # ignored: the row moves and keeps its marks, "ext" is added
+            row = before[0][0]
+            bridge = [("vxlan0",) + row[1:4] + (True,) + row[5:]]
+        device = before[1] or device
+        if (rec["errno"], after) != (err, (bridge, device)):
+            bad.append(
+                "%s: before %s, errno %s, after %s, expected %s %s"
+                % (wish, before, rec["errno"], after, err, (bridge, device))
+            )
+    assert not bad, "\n".join(bad)
+
+
+@pytest.mark.parametrize("sticky", [False, True])
+@pytest.mark.parametrize("found", ["none", "own", "accessP1", "extA", "stickyNH10"])
+def test_refused_device_row(logdir, found, sticky):
+    """A device row to a group that does not exist. One message for both
+    rows leaves the bridge row on the VXLAN port. A set step leaves
+    neither row on the VXLAN device, also not the device row that the
+    refused put was to replace."""
+    make, wish = FOUND_ROWS[found], vxlan(99, sticky)
+    name = "refused-%s-%s" % (found, sticky)
+    steps = make + [["rows"], ["set", wish], ["wipe"], ["create", wish]]
+    _, recs = run(logdir, name, "none", steps)
+    old, rec, _, one = recs[len(make) :]
+    before, after = both(old["rows"]), both(rec["rows"])
+    # the refusal comes before a row on another port is touched
+    bridge = [r for r in before[0] if r[0] != "vxlan0"]
+    assert after == (bridge, []), "%s: sent %s" % (name, rec["sent"])
+    assert [e for s, e in rec["sent"] if s == "device put"] == [EINVAL], rec["sent"]
+    if found == "stickyNH10" and sticky:
+        # a group is replaced in place: the old row is still there
+        assert rec["sent"] == [
+            ["device put", EINVAL],
+            ["bridge delete vxlan0", 0],
+            ["device delete", 0],
+        ]
+        told = [(r["msg"], r["kind"], r["dev"]) for r in rec["ntf"]]
+        assert told == [("DEL", "bridge", "vxlan0"), ("DEL", "device", "vxlan0")]
+        assert rec["ntf"][1]["nh"] == 10, rec["ntf"]
+    assert one["errno"] == EINVAL
+    assert both(one["rows"]) == (
+        [(VX_STICKY if sticky else VX_EXT) + (False, False)],
+        [],
+    )
+
+
+FLOOD = "bridge fdb append 00:00:00:00:00:00 dev vxlan0 self dst %s src_vni 100" % B
+
+
+@pytest.mark.parametrize("found", ["none", "extA", "deviceOnly", "bridgeOnly"])
+def test_frame_with_half_a_pair(logdir, found):
+    """Where a frame for M goes, with a flood entry to B. The VXLAN device
+    looks in its own table, however the bridge came to send it there."""
+    make = FOUND_ROWS[found]
+    _, recs = run(
+        logdir, "frame-%s" % found, "none", [["cmd", FLOOD]] + make + [["frame"]]
+    )
+    to = A if found in ("extA", "deviceOnly") else B
+    assert recs[-1]["to"] == [[to, 100]], recs[-1]
 
 
 if __name__ == "__main__":
