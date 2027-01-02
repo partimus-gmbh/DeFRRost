@@ -2114,31 +2114,51 @@ int vrrp_event(struct vrrp_router *r, int event)
 /*
  * Bind any pending interfaces.
  *
- * mvl_ifp
- *    macvlan interface that some VRRP instances might want to bind to
+ * A classic router and its macvlan are a pair of two interfaces, the macvlan
+ * and its base, which zebra reports in either order and one without the other:
+ * an event of each of them can be the one that completes the pair.
+ *
+ * ifp
+ *    interface with an event: a macvlan that a router might want to bind to,
+ *    or the base interface of routers without a macvlan
  */
-static void vrrp_bind_pending(struct interface *mvl_ifp)
+static void vrrp_bind_pending(struct interface *ifp)
 {
 	struct vrrp_vrouter *vr;
+	struct listnode *ln;
+	struct list *vrs;
 
-	DEBUGD(&vrrp_dbg_zebra,
-	       VRRP_LOGPFX
-	       "Searching for instances that could use interface %s",
-	       mvl_ifp->name);
+	DEBUGD(&vrrp_dbg_zebra, VRRP_LOGPFX "Searching for instances that could use interface %s",
+	       ifp->name);
 
-	vr = vrrp_lookup_by_if_mvl(mvl_ifp);
+	vr = vrrp_lookup_by_if_mvl(ifp);
 
 	if (vr) {
 		DEBUGD(&vrrp_dbg_zebra,
 		       VRRP_LOGPFX VRRP_LOGPFX_VRID
 		       "<-- This instance can probably use interface %s",
-		       vr->vrid, mvl_ifp->name);
+		       vr->vrid, ifp->name);
 
-		if (mvl_ifp->hw_addr[4] == 0x01 && !vr->v4->mvl_ifp)
+		if (ifp->hw_addr[4] == 0x01 && !vr->v4->mvl_ifp)
 			vrrp_attach_interface(vr->v4);
-		else if (mvl_ifp->hw_addr[4] == 0x02 && !vr->v6->mvl_ifp)
+		else if (ifp->hw_addr[4] == 0x02 && !vr->v6->mvl_ifp)
 			vrrp_attach_interface(vr->v6);
 	}
+
+	/* a base zebra does not report has no macvlan */
+	if (!vrrp_if_known(ifp))
+		return;
+
+	vrs = vrrp_lookup_by_if_any(ifp);
+	for (ALL_LIST_ELEMENTS_RO(vrs, ln, vr)) {
+		if (vr->ifp != ifp)
+			continue;
+		if (!vr->v4->mvl_ifp)
+			vrrp_attach_interface(vr->v4);
+		if (!vr->v6->mvl_ifp)
+			vrrp_attach_interface(vr->v6);
+	}
+	list_delete(&vrs);
 }
 
 void vrrp_device_released(struct interface *dev)
