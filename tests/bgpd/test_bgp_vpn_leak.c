@@ -6093,6 +6093,230 @@ static void export_selection_multipath_case(void)
 }
 
 /*
+ * What the comparison of a copy reads at its source. RED's neighbor has sent a
+ * route, PURPLE imports it, its policy sets MED 0, and has a route of its own
+ * neighbor beside it. The copy is compared with the MED of its source and not
+ * with its own, so a change of it can leave the copy as it is and PURPLE selects
+ * again all the same. The two routes differ in nothing but the router ID of the
+ * neighbor, RED's has the lower one: each of these writes alone makes it lose.
+ */
+#define COMPARED_PREFIX "10.20.4.0/24"
+#define COMPARED_MED	50
+#define PURPLE_NEIGHBOR                                                                           \
+	"\"router-id\":\"192.0.2.8\",\"neighbor\":[{\"address\":\"192.0.2.19\",\"remote-as\":65001}]"
+
+enum compared_write {
+	COMPARED_HIGHER_MED,
+	COMPARED_AS_PATH,
+	COMPARED_ORIGIN,
+	COMPARED_ORIGINATOR_ID,
+	COMPARED_CLUSTER_LIST,
+	COMPARED_WRITES,
+};
+
+static const char *const compared_writes[COMPARED_WRITES] = {
+	[COMPARED_HIGHER_MED] = "a higher MED",
+	[COMPARED_AS_PATH] = "a longer AS path",
+	[COMPARED_ORIGIN] = "another ORIGIN",
+	[COMPARED_ORIGINATOR_ID] = "a higher ORIGINATOR_ID",
+	[COMPARED_CLUSTER_LIST] = "the ORIGINATOR_ID of the other and a CLUSTER_LIST",
+};
+
+static struct bgp *compared_purple;
+static struct peer *compared_rival;
+
+/* COMPARED_PREFIX with med from a neighbor of bgp */
+static struct bgp_path_info *compared_receive(struct bgp *bgp, struct peer *from, uint32_t med)
+{
+	struct bgp_attr_section section;
+	struct bgp_path_info *pi;
+	struct bgp_dest *dest;
+	struct prefix p;
+	struct attr attr;
+
+	assert(str2prefix(COMPARED_PREFIX, &p));
+	bgp_attr_default_set(&attr, bgp, BGP_ORIGIN_IGP);
+	attr.nexthop = from->connection->su.sin.sin_addr;
+	bgp_attr_set(&attr, BGP_ATTR_NEXT_HOP);
+	attr.mp_nexthop_len = 0;
+	bgp_attr_set_med(&attr, med);
+	bgp_attr_section_begin(&section, &attr);
+	bgp_update(from, &p, 0, &attr, AFI_IP, SAFI_UNICAST, ZEBRA_ROUTE_BGP, BGP_ROUTE_NORMAL,
+		   NULL, NULL, 0, 0, NULL, NULL);
+	bgp_attr_section_end(&section, &attr);
+	bgp_attr_unintern_sub(&attr);
+
+	dest = bgp_node_lookup(bgp->rib[AFI_IP][SAFI_UNICAST], &p);
+	assert(dest);
+	for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next)
+		if (pi->peer == from)
+			break;
+	bgp_dest_unlock_node(dest);
+	assert(pi);
+	return pi;
+}
+
+/* The attribute alone is written, no pass of the export follows */
+static void compared_write(struct bgp_path_info *pi, enum compared_write what)
+{
+	struct in_addr id = compared_rival->remote_id;
+	struct attr attr;
+
+	bgp_attr_dup_into(&attr, pi->attr);
+	switch (what) {
+	case COMPARED_HIGHER_MED:
+		bgp_attr_set_med(&attr, COMPARED_MED + 1);
+		break;
+	case COMPARED_AS_PATH:
+		attr.aspath = aspath_add_seq(aspath_dup(attr.aspath), 65009);
+		break;
+	case COMPARED_ORIGIN:
+		attr.origin = BGP_ORIGIN_INCOMPLETE;
+		break;
+	case COMPARED_ORIGINATOR_ID:
+		id.s_addr = htonl(ntohl(id.s_addr) + 1);
+		bgp_attr_set_originator_id(&attr, id);
+		break;
+	case COMPARED_CLUSTER_LIST:
+		bgp_attr_set_originator_id(&attr, id);
+		bgp_attr_prepend_cluster_id(red, &attr);
+		break;
+	case COMPARED_WRITES:
+		assert(!"no write");
+	}
+	bgp_path_attr_set(pi->net, pi, bgp_attr_intern(&attr), BGP_PATH_ATTR_SET_ROUTE);
+}
+
+/* The comparisons in PURPLE until nothing waits any more */
+static uint64_t compared_runs(void)
+{
+	uint64_t runs = compared_purple->bestpath_runs;
+
+	run_queues();
+	return compared_purple->bestpath_runs - runs;
+}
+
+static struct bgp_path_info *compared_import(const struct bgp_path_info *source)
+{
+	struct bgp_path_info *copy = the_copy(source);
+
+	assert(copy && str2prefix(COMPARED_PREFIX, &own_p));
+	return import_of(compared_purple, copy);
+}
+
+static void compared_sources_case(void)
+{
+	static const char policy[] = "PURPLE-IMPORT-MED";
+	struct bgp_path_info *source, *import, *rival;
+	struct attr *had, *before;
+	uint64_t once, version;
+	char what[96];
+
+	made[I_PURPLE] = true;
+	leak[I_PURPLE] = IMPORT_RT(RT(9)) "," IMPORT_ON;
+	more[I_PURPLE] = PURPLE_NEIGHBOR;
+	red_with_neighbor();
+	compared_purple = bgp_lookup_by_name("PURPLE");
+	assert(compared_purple);
+	compared_purple->vrf_id = FAKE_VRF_ID + 1;
+	compared_rival = lookup(compared_purple, "192.0.2.19");
+	assert(compared_rival);
+	session_up(red_peer, true);
+	session_up(compared_rival, true);
+	red_peer->remote_id = red_peer->connection->su.sin.sin_addr;
+	compared_rival->remote_id = compared_rival->connection->su.sin.sin_addr;
+	policy_put(policy, "accept set-metric 0");
+	bgp_rmap_bind(&compared_purple->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_FROMVPN],
+		      policy);
+
+	source = compared_receive(red, red_peer, COMPARED_MED);
+	run_queues();
+	import = compared_import(source);
+	assert(import);
+	had = bgp_attr_intern(import->attr);
+
+	probe_call("RED's route with a higher MED, nothing beside its copies");
+	compared_receive(red, red_peer, COMPARED_MED + 1);
+	probe_due("after it", "the comparisons in PURPLE", compared_runs(), 0);
+	probe_end_case("a source and the comparison of its copy", "the copy alone");
+	compared_receive(red, red_peer, COMPARED_MED);
+	run_queues();
+
+	rival = compared_receive(compared_purple, compared_rival, COMPARED_MED);
+	run_queues();
+	bgp_process(compared_purple, import->net, import, AFI_IP, SAFI_UNICAST);
+	once = compared_runs();
+	assert(once);
+
+	probe_call("RED's route with a higher MED, PURPLE's policy sets 0 again");
+	probe_due("before it", "the copy selected", bgp_path_is_selected(import), true);
+	compared_receive(red, red_peer, COMPARED_MED + 1);
+	run_queues();
+	probe_due("after it", "the copy's attribute the one it had", import->attr == had, true);
+	probe_due("after it", "PURPLE's own route selected", bgp_path_is_selected(rival), true);
+	probe_end_case("a source and the comparison of its copy", "a MED that loses");
+
+	probe_call("the same route once more");
+	version = rival->net->version;
+	compared_receive(red, red_peer, COMPARED_MED + 1);
+	probe_due("after it", "the comparisons in PURPLE", compared_runs(), 0);
+	probe_due("after it", "the version in PURPLE", rival->net->version, version);
+	probe_end_case("a source and the comparison of its copy", "the same message again");
+
+	probe_call("RED's route with a MED that wins, then with another one that wins");
+	compared_receive(red, red_peer, COMPARED_MED - 1);
+	run_queues();
+	probe_due("before it", "the copy selected", bgp_path_is_selected(import), true);
+	version = import->net->version;
+	compared_receive(red, red_peer, COMPARED_MED - 2);
+	probe_due("after it", "the comparisons in PURPLE, those of one selection", compared_runs(),
+		  once);
+	probe_due("after it", "the copy selected", bgp_path_is_selected(import), true);
+	probe_due("after it", "the version in PURPLE", import->net->version, version);
+	probe_end_case("a source and the comparison of its copy", "a MED that wins as before");
+
+	compared_receive(red, red_peer, COMPARED_MED);
+	run_queues();
+	for (unsigned int i = 0; i < COMPARED_WRITES; i++) {
+		before = bgp_attr_intern(source->attr);
+		probe_call(compared_writes[i]);
+		probe_due("before it", "the copy selected", bgp_path_is_selected(import), true);
+		compared_write(source, i);
+		probe_due("after it", "the copy marked as changed",
+			  !!CHECK_FLAG(import->flags, BGP_PATH_ATTR_CHANGED), false);
+		run_queues();
+		probe_due("after it", "PURPLE's own route selected", bgp_path_is_selected(rival),
+			  true);
+		bgp_path_attr_set(source->net, source, before, BGP_PATH_ATTR_SET_ROUTE);
+		run_queues();
+		probe_due("behind its end", "the copy selected", bgp_path_is_selected(import),
+			  true);
+		snprintfrr(what, sizeof(what), "the source with %s", compared_writes[i]);
+		probe_end_case("a source and the comparison of its copy", what);
+	}
+
+	probe_call("RED's route is stale, then it comes again as it was");
+	bgp_path_info_set_flag(source->net, source, BGP_PATH_STALE);
+	probe_due("before it", "the comparisons in PURPLE", compared_runs(), 0);
+	compared_receive(red, red_peer, COMPARED_MED);
+	probe_due("after it", "the route stale", !!CHECK_FLAG(source->flags, BGP_PATH_STALE),
+		  false);
+	probe_due("after it", "the comparisons in PURPLE, those of one selection", compared_runs(),
+		  once);
+	probe_end_case("a source and the comparison of its copy", "the source stale no longer");
+
+	bgp_attr_unintern(&had);
+	bgp_rmap_bind(&compared_purple->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_FROMVPN], NULL);
+	red_withdraw(COMPARED_PREFIX);
+	red_withdraw_from(compared_rival, COMPARED_PREFIX);
+	run_queues();
+	session_up(red_peer, false);
+	session_up(compared_rival, false);
+	compared_purple->vrf_id = VRF_UNKNOWN;
+	red_end();
+}
+
+/*
  * One neighbor's path that carries a bandwidth of its own: selected again
  * or exported again without a change, nothing is passed and nothing is
  * written. Its own bandwidth changed, its copy has the new one.
@@ -6195,8 +6419,9 @@ static void bandwidth_given(struct bgp *bgp, struct bgp_path_info *pi, uint64_t 
  * Each imports the other's network with a bandwidth its import map sets,
  * and prefers its own: what one exports changes no selected path of the
  * other, so the event ends. The writes are that of the network and of its
- * copy, and their two tables are processed once each: the import keeps the
- * bandwidth its map sets, so it is not written.
+ * copy: the import keeps the bandwidth its map sets, so it is not written. The
+ * tables of the two are processed once each, and once that of the import, whose
+ * comparison reads the network.
  */
 static void reciprocal_imports_case(void)
 {
@@ -6226,7 +6451,7 @@ static void reciprocal_imports_case(void)
 	probe_call("the bandwidth of RED's network from 1000 to 3000");
 	attr_writes = 0;
 	bandwidth_given(red, red_net, 3000);
-	probe_due("after it", "the queues run", run_queues_at_most(RUNS_LIMIT), 2);
+	probe_due("after it", "the queues run", run_queues_at_most(RUNS_LIMIT), 3);
 	probe_due("after it", "the writes of an attribute", attr_writes, 2);
 	probe_due("after it", "RED's network selected", is_selected(red_net), true);
 	probe_due("after it", "BLUE's network selected", is_selected(blue_net), true);
@@ -6238,7 +6463,7 @@ static void reciprocal_imports_case(void)
 	attr_writes = 0;
 	vpn_leak_from_vrf_update(def, red, red_net);
 	bgp_process(red, red_net->net, red_net, AFI_IP, SAFI_UNICAST);
-	probe_due("after it", "the queues run", run_queues_at_most(RUNS_LIMIT), 1);
+	probe_due("after it", "the queues run", run_queues_at_most(RUNS_LIMIT), 2);
 	probe_due("after it", "the writes of an attribute", attr_writes, 0);
 	probe_end_case("two VRFs that import each other's network", "nothing changed");
 
@@ -8895,6 +9120,8 @@ int main(void)
 	reciprocal_imports_case();
 	contradicting_imports_case();
 	copy_audit("two VRFs that import each other's network");
+	compared_sources_case();
+	copy_audit("a source and the comparison of its copy");
 	export_selection_deferred_case();
 	neighbors_there(true);
 	export_selection_cleared_case();
