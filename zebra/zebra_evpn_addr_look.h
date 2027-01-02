@@ -5,9 +5,9 @@
  * The words on an address are the kernel's row (zebra_neigh.host), the route that is kept
  * for it while it is applied (zebra_evpn_rcv.h), and the word of an active peer that has
  * ended and is held (zebra_neigh.held). Who hears one writes it and calls the look. That
- * asks zebra_evpn_addr_owner.h who has the address now, and makes the entry of it: the
- * flags LOCAL_INACTIVE, ES_PEER_ACTIVE and ES_PEER_PROXY, the hold timer and what bgpd
- * has are written here alone. An entry ends with the last word on it.
+ * asks zebra_evpn_addr_owner.h who has the address now, and makes the entry of it: its
+ * verdict (zebra_neigh.now), the hold timer and what bgpd has are written here alone. An
+ * entry ends with the last word on it.
  *
  * So a look can free the entry, and the MAC that was there for it alone. Inside a walk
  * over the entries of a MAC or an instance an address is only noted, by name: its turn
@@ -154,13 +154,26 @@ extern void zaddr_peer_ends(struct zebra_evpn *zevpn, const struct zebra_evpn_rc
 /* No peer is believed any more for the address of n */
 extern void zaddr_hold_ends(struct zebra_neigh *n);
 
+/* ZEBRA_MACIP_ARP_ND_* of the peer's route that n is of, or of the word that is held of one */
+extern uint8_t zaddr_peers_arp_nd(const struct zebra_neigh *n);
+
 /* A local neighbor that is no set's: the words on it say what it is */
 extern bool zaddr_is_judged(const struct zebra_neigh *n);
 
 /* Whether the route from another node that is kept for n, a local neighbor, takes the address */
 extern bool zaddr_remote_takes(const struct zebra_neigh *n);
 
-/* What was told to bgpd of n is brought in line with n->said and with what goes with it */
+/* The row of an address is the same by both: whether the host was heard lately is no part of it */
+extern bool zaddr_same_row(const struct zaddr_verdict *a, const struct zaddr_verdict *b);
+
+/* For the debug messages: who has it, and who hears the host */
+struct zaddr_text_buf {
+	char text[48];
+};
+extern const char *zaddr_text(const struct zaddr_verdict *verdict, struct zaddr_text_buf *buf);
+#define ZADDR_TEXT(n) zaddr_text(&(n)->now, &(struct zaddr_text_buf){})
+
+/* What was told to bgpd of n is brought in line with n->now.said and with what goes with it */
 extern void zaddr_tell(struct zebra_neigh *n);
 
 /* The entry goes: bgpd loses the address, if it has it. In front of all else */

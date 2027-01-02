@@ -23,6 +23,7 @@
 #include "zebra/zebra_evpn_fdb.h"
 #include "zebra/zebra_evpn_mac_owner.h"
 #include "zebra/zebra_evpn_mh_hosts_wire.h"
+#include "zebra/zebra_evpn_nh_mac.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -47,8 +48,8 @@ struct host_rb_entry {
 
 	struct evpn_nh_holder holder;
 
-	/* the session that said it last (rib_session_is_stale()) */
-	uint32_t session;
+	/* what it says of the router MAC, and the session that said it last */
+	struct evpn_nh_word word;
 };
 
 /*

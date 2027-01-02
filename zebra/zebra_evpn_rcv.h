@@ -138,6 +138,7 @@ struct zebra_evpn_rcv_route {
 	esi_t esi;
 	uint32_t session; /* that said it, see rib_session_is_stale() */
 	bool refused;	 /* this node owns its MAC or address */
+	bool moved;	 /* its VTEP or number is not the one that was installed last */
 	uint8_t applied; /* ZEBRA_EVPN_RCV_* zebra installed for it */
 };
 
@@ -317,6 +318,8 @@ extern bool zebra_evpn_rcv_immutable(const struct ipaddr *ip, uint8_t arp_nd);
 /* The route that is kept for the address, NULL for none */
 extern const struct zebra_evpn_rcv_route *zebra_evpn_rcv_of_address(struct zebra_evpn *zevpn,
 								    const struct ipaddr *ip);
+/* The same, if it says the MAC that the neighbor has */
+extern const struct zebra_evpn_rcv_route *zebra_evpn_rcv_of_neigh(const struct zebra_neigh *n);
 /*
  * The route from another node has its address: it goes in, whatever refused it when it came
  */

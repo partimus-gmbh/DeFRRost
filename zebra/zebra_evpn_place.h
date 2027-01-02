@@ -320,6 +320,8 @@ struct zevpn_l3_moves {
 	/* being up */
 	bool hold;	/* references on the neighbor of the single device */
 	bool neighbors; /* the neighbors of the single device are written */
+	/* being down: the neighbors of the single device are for those that are up */
+	bool rest;
 };
 
 extern struct zevpn_l3_moves zevpn_l3_moves(const struct zevpn_stand *held,

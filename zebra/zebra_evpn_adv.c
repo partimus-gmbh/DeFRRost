@@ -312,8 +312,7 @@ static void zebra_evpn_adv_macip_add(struct zebra_evpn *zevpn,
 	struct zebra_mac *mac;
 	struct zebra_neigh *n = zebra_evpn_neigh_lookup(zevpn, &entry->ip);
 	uint32_t flags = ZEBRA_NEIGH_IRB;
-	bool owned = n && CHECK_FLAG(n->flags, ZEBRA_NEIGH_IRB) &&
-		     CHECK_FLAG(n->flags, ZEBRA_NEIGH_LOCAL);
+	bool owned = n && n->now.who == ZADDR_GATEWAY;
 
 	/* a peer's route for the address is refused from now on */
 	if (!owned)
@@ -340,8 +339,7 @@ static void zebra_evpn_adv_macip_del(struct zebra_evpn *zevpn,
 	struct zebra_neigh *n = zebra_evpn_neigh_lookup(zevpn, &entry->ip);
 	struct zebra_mac *mac;
 
-	if (!n || !CHECK_FLAG(n->flags, ZEBRA_NEIGH_IRB) ||
-	    !CHECK_FLAG(n->flags, ZEBRA_NEIGH_LOCAL))
+	if (!n || n->now.who != ZADDR_GATEWAY)
 		return;
 
 	if (IS_ZEBRA_DEBUG_VXLAN)
@@ -404,7 +402,7 @@ static bool zebra_evpn_adv_entry_is_current(struct zebra_evpn *zevpn,
 
 	if (!n || !n->mac || memcmp(&n->emac, &entry->macaddr, ETH_ALEN))
 		return false;
-	if (!CHECK_FLAG(n->flags, ZEBRA_NEIGH_LOCAL) || !CHECK_FLAG(n->flags, ZEBRA_NEIGH_IRB))
+	if (n->now.who != ZADDR_GATEWAY)
 		return false;
 	if (n->ifindex != entry->ifindex)
 		return false;

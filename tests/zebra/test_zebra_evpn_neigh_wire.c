@@ -547,10 +547,10 @@ static const char *entry(void)
 	if (!n)
 		return "none";
 	snprintfrr(buf, sizeof(buf), "%s %c%s%s",
-		   CHECK_FLAG(n->flags, ZEBRA_NEIGH_REMOTE) ? "remote" : "local",
+		   zebra_evpn_neigh_is_remote(n) ? "remote" : "local",
 		   'a' + n->emac.octet[5] - 0x0a,
 		   zebra_evpn_neigh_is_static(n) ? " by the peer" : "",
-		   CHECK_FLAG(n->flags, ZEBRA_NEIGH_LOCAL_INACTIVE) ? " not active" : "");
+		   zebra_evpn_neigh_is_silent(n) ? " not active" : "");
 	return buf;
 }
 
@@ -1107,7 +1107,7 @@ static void other_has(const char *name, uint8_t last, bool want)
 {
 	const struct ipaddr addr = host(last);
 	const struct zebra_neigh *n = zebra_evpn_neigh_lookup(evpn2, &addr);
-	bool ok = (n && CHECK_FLAG(n->flags, ZEBRA_NEIGH_LOCAL)) == want;
+	bool ok = (n && zebra_evpn_neigh_is_local(n)) == want;
 
 	printf("%s, %s: %s\n", ipv6 ? "IPv6" : "IPv4", name, ok ? "OK" : "failed");
 	failed |= !ok;
@@ -2050,7 +2050,7 @@ static void told_is(const char *name, uint8_t last, bool want)
 {
 	const struct ipaddr addr = host(last);
 	struct zebra_neigh *n = zebra_evpn_neigh_lookup(evpn, &addr);
-	bool told = n && n->said;
+	bool told = n && n->now.said;
 
 	printf("%s, %s, bgpd %s: %s\n", ipv6 ? "IPv6" : "IPv4", name,
 	       want ? "has it" : "does not have it", told == want ? "OK" : "failed");
@@ -2361,6 +2361,98 @@ static void route_behind_a_held_one(void)
 	host_is("a host that is held, another one elsewhere with a lower number", 4, "local a");
 	zneigh_svi_deleted(svi10);
 	host_is("the SVI ends, and the one here with it", 4, "remote b");
+}
+
+/* What the show says under the word, "-" for nothing */
+static void shown_is(const char *name, uint8_t last, const char *word, const char *want)
+{
+	struct json_object *json = json_object_new_object(), *value = NULL;
+	const struct ipaddr addr = host(last);
+	const struct zebra_neigh *n = zebra_evpn_neigh_lookup(evpn, &addr);
+	const char *got = "-";
+	bool ok;
+
+	if (n)
+		zebra_evpn_print_neigh(n, NULL, json);
+	if (json_object_object_get_ex(json, word, &value))
+		got = json_object_get_string(value);
+	ok = !strcmp(got, want);
+	printf("%s, %s, %s: %s\n", ipv6 ? "IPv6" : "IPv4", name, word, ok ? "OK" : "failed");
+	if (!ok)
+		printf("  shown: %s\n  wanted: %s\n", got, want);
+	failed |= !ok;
+	json_object_free(json);
+}
+
+static void segment_peer_with(uint8_t last, const struct ethaddr *mac, uint8_t flags,
+			      uint8_t arp_nd)
+{
+	const struct ipaddr addr = host(last);
+	struct ipaddr peer = vtep(7), none = {};
+
+	zebra_evpn_rem_macip_add(evpn->vni, mac, IPADDRSZ(&addr), &addr,
+				 flags | ZEBRA_MACIP_TYPE_SYNC_PATH, arp_nd, ++sequence, &none,
+				 &own, &peer, 1);
+}
+
+/* A router that a peer hears stays one while the word on it is believed behind its end */
+static void router_that_is_held(void)
+{
+	const struct ipaddr addr = host(4);
+	const char *router = ipv6 ? "svi10 4 sync a router" : "svi10 4 sync a";
+
+	segment_peer_has(4, &mac_a);
+	zmh_info->neigh_hold_time = 1000;
+	segment_peer_with(4, &mac_a, 0, ZEBRA_MACIP_ARP_ND_SEND | ZEBRA_MACIP_ARP_ND_ROUTER);
+	settle();
+	rows("a peer hears a router", router);
+	shown_is("a peer hears a router", 4, "arpNdCommunity", "true");
+	segment_peer_ends(&addr, &mac_a);
+	settle();
+	rows("a router, its peer's word is held", router);
+	shown_is("a router, its peer's word is held", 4, "arpNdCommunity", "true");
+	segment_peer_with(4, &mac_a, ZEBRA_MACIP_TYPE_PROXY_ADVERT, 0);
+	settle();
+	rows("held, and by proxy it is no router", "svi10 4 sync a");
+	shown_is("held, and by proxy it is no router", 4, "arpNdCommunity", "false");
+	segment_peer_ends(&addr, &mac_a);
+	settle();
+	rows("held, the word by proxy ends", "svi10 4 sync a");
+	shown_is("held, the word by proxy ends", 4, "arpNdCommunity", "false");
+}
+
+/* The MAC of a host elsewhere is a duplicate: the address is one with the next number */
+static void number_of_a_route(void)
+{
+	mac_route_with(evpn, &mac_b, 0);
+	route_with(evpn, 4, &mac_b, 0, 0, 7);
+	settle();
+	shown_is("a route has the address", 4, "remoteSequence", "7");
+	zebra_vrf_get_evpn()->dup_addr_detect = true;
+	UNSET_FLAG(zmh_info->flags, ZEBRA_EVPN_MH_DUP_ADDR_DETECT_OFF);
+	zebra_evpn_mac_lookup(evpn, &mac_b)->dad_duplicate = true;
+	route_with(evpn, 4, &mac_b, 0, 0, 7);
+	shown_is("its MAC is a duplicate, the same route", 4, "isDuplicate", "false");
+	route_with(evpn, 4, &mac_b, 0, 0, 8);
+	shown_is("its MAC is a duplicate, the next number", 4, "isDuplicate", "true");
+	shown_is("its MAC is a duplicate, the next number", 4, "remoteSequence", "8");
+}
+
+/* The show keeps the number of the route from which the address came to a host here */
+static void number_that_is_left(void)
+{
+	mac_learned(plain_port(), &mac_c);
+	mac_route_with(evpn, &mac_b, 0);
+	route_with(evpn, 4, &mac_b, 0, 0, 7007);
+	settle();
+	kernel_has(svi10, 4, ZNEIGH_HOSTS, &mac_c, NUD_REACHABLE);
+	settle();
+	host_is("the host answers here", 4, "local c");
+	shown_is("the host answers here", 4, "remoteSequence", "7007");
+	shown_is("the host answers here", 4, "localSequence", "7008");
+	route_ends(evpn, 4, &mac_b);
+	settle();
+	shown_is("the route of before ends", 4, "remoteSequence", "7007");
 }
 
 /* A peer says an address by proxy and at once as active, while its MAC goes to another port */
@@ -4017,8 +4109,7 @@ static void start_with_many_hosts(void)
 	for (unsigned int i = 0; i < MANY_HOSTS; i++) {
 		addr = one_of_many(i);
 		n = zebra_evpn_neigh_lookup(evpn, &addr);
-		here += n && CHECK_FLAG(n->flags, ZEBRA_NEIGH_LOCAL) &&
-			!CHECK_FLAG(n->flags, ZEBRA_NEIGH_LOCAL_INACTIVE);
+		here += n && zebra_evpn_neigh_is_local(n) && !zebra_evpn_neigh_is_silent(n);
 	}
 	printf("%s, a start with many hosts, each is here: %s\n", ipv6 ? "IPv6" : "IPv4",
 	       here == MANY_HOSTS ? "OK" : "failed");
@@ -4035,7 +4126,7 @@ static unsigned int many_said(unsigned int many, bool question)
 	for (unsigned int i = 0; i < many; i++) {
 		addr = one_of_many(i);
 		n = zebra_evpn_neigh_lookup(evpn, &addr);
-		said += n && n->said && (!question || n->asked > n->mac->stay.since);
+		said += n && n->now.said && (!question || n->asked > n->mac->stay.since);
 	}
 	return said;
 }
@@ -4908,6 +4999,9 @@ int main(int argc, char **argv)
 		alone(waits_for_the_segment);
 		alone(route_behind_a_belief);
 		alone(route_behind_a_held_one);
+		alone(router_that_is_held);
+		alone(number_of_a_route);
+		alone(number_that_is_left);
 		alone(move_in_front);
 		alone(move_between);
 		alone(move_behind);

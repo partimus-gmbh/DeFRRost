@@ -392,6 +392,60 @@ def test_l3vni_moves_to_the_other_device(remote):
     _expect(remote, "blue is withdrawn", {"svd1": mac, "svd2": None}, ["red"])
 
 
+def _not_in_use(remote):
+    "The router MACs of remote that pe1 says svd1 has no room for, by tenant"
+    pe1 = get_topogen().gears["pe1"]
+    command = "show evpn next-hops svd ip %s json" % _vtep(remote)
+    shown = pe1.vtysh_cmd(command, isjson=True).get("svd1", {})
+    return {
+        entry["vrf"]: entry["routerMac"]
+        for entry in shown.get("routerMacsNotInUse", [])
+    }
+
+
+def _expect_one_device(remote, what, macs, tenant, up=tuple(TENANTS)):
+    "Both L3VNIs are on svd1, whose neighbor has the router MAC of tenant"
+    reached = [tenant]
+    # a route to an L3VNI of pe1 leaves through the SVI, which has a neighbor
+    # of its own in each tenant
+    if remote == "pe2":
+        reached = [t for t in up if _advertises(remote, t)]
+    _expect(remote, what, {"svd1": macs[tenant], "svd2": None}, reached)
+
+
+@each_first
+@each_remote
+def test_two_router_macs_on_one_device(remote, first):
+    """The L3VNI of blue moves to red's device, and the VTEP has another router
+    MAC in each tenant. The device has room for one of them: that of the tenant
+    that came first stays as long as that is up and has a route, then the other
+    one has it. Routes to a VNI that is no L3VNI here leave through the device
+    itself: only the tenant whose router MAC is there reaches the VTEP"""
+    macs, other = _two_macs(remote), OTHER[first]
+    pe1 = get_topogen().gears["pe1"]
+    _start(remote, macs, ())
+    _move(pe1, "blue", "red", "blue")
+    try:
+        _advertise(remote, first, True)
+        _expect_one_device(remote, "%s has a route" % first, macs, first)
+        _advertise(remote, other, True)
+        _expect_one_device(remote, "%s has one too" % other, macs, first)
+        assert _not_in_use(remote) == {other: macs[other]}
+        _advertise(remote, first, False)
+        _expect_one_device(remote, "%s is withdrawn" % first, macs, other)
+        assert _not_in_use(remote) == {}
+        _advertise(remote, first, True)
+        _expect_one_device(remote, "%s is back" % first, macs, other)
+        pe1.cmd_raises("ip link set svi-%s down" % other)
+        _expect_one_device(remote, "%s is down" % other, macs, first, up=(first,))
+        pe1.cmd_raises("ip link set svi-%s up" % other)
+        _expect_one_device(remote, "%s is up" % other, macs, first)
+    finally:
+        pe1.cmd_raises("ip link set svi-%s up" % other)
+        _move(pe1, "blue", "blue", "red")
+    _expect(remote, "blue has its device", _by_device(macs), TENANTS)
+
+
 def test_devices_go_down_and_up_without_bgpd():
     """The same while bgpd of pe1 is away for a graceful restart: nobody sends
     a route again, what a device gets when it is up is what zebra has. The last

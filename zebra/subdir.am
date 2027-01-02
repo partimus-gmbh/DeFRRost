@@ -104,6 +104,7 @@ zebra_zebra_SOURCES = \
 	zebra/zebra_evpn_neigh.c \
 	zebra/zebra_evpn_neigh_row.c \
 	zebra/zebra_evpn_neigh_wire.c \
+	zebra/zebra_evpn_nh_mac.c \
 	zebra/zebra_evpn_nh_stay.c \
 	zebra/zebra_dvni_src.c \
 	zebra/zebra_evpn_req.c \
@@ -298,6 +299,7 @@ nobase_pkginclude_HEADERS += \
 	zebra/zebra_evpn_neigh.h \
 	zebra/zebra_evpn_neigh_row.h \
 	zebra/zebra_evpn_neigh_wire.h \
+	zebra/zebra_evpn_nh_mac.h \
 	zebra/zebra_evpn_nh_stay.h \
 	zebra/zebra_evpn_teach.h \
 	zebra/zebra_evpn_teach_dev.h \

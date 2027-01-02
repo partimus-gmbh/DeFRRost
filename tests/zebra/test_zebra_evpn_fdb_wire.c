@@ -877,10 +877,8 @@ static bool peers_part(unsigned int peer)
 	return mac() && mac()->es && mac()->own.peer_active == !!(peer & PEER_MAC) &&
 	       mac()->own.peer_proxy == !!(peer & PEER_MAC_PROXY) &&
 	       mac()->sync_neigh_cnt == address && !!n == address &&
-	       (!n ||
-		(!!CHECK_FLAG(n->flags, ZEBRA_NEIGH_ES_PEER_ACTIVE) == !!(peer & PEER_ADDRESS) &&
-		 !!CHECK_FLAG(n->flags, ZEBRA_NEIGH_ES_PEER_PROXY) ==
-			 !!(peer & PEER_ADDRESS_PROXY)));
+	       (!n || (n->now.peer_active == !!(peer & PEER_ADDRESS) &&
+		       n->now.peer_proxy == !!(peer & PEER_ADDRESS_PROXY)));
 }
 
 /* A host that was heard here, static or not, has the MAC as it was, and nobody else has a part */
