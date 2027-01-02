@@ -31,6 +31,8 @@ struct bgp_evpn_es_facts {
 	bool local;
 	/* its routes are to be out: evpn_ho_es.out, by the port and the settings */
 	bool out;
+	/* the port has its link, and the host takes no frame from it yet */
+	bool waits;
 	/* the mode they say, or the one of the settings while they are not out */
 	bool single_active;
 	/* a disabled one has no route at all, its port is closed */
@@ -48,9 +50,14 @@ struct bgp_evpn_es_facts {
 
 /* What the segment gives its routes. A zeroed one wants nothing. */
 struct bgp_evpn_es_want {
-	/* the ES route and the EAD per ES routes */
+	/*
+	 * The ES route. By it the others know the frames that this node sends them for the
+	 * host, and send none of them back to it. So it is out before the first can come.
+	 */
+	bool es;
+	/* the EAD per ES routes: the others send to the hosts by this node */
 	bool reach;
-	/* the ES route waits, the others do not */
+	/* the ES route waits for what it says, the others do not */
 	bool say_waits;
 	/* the EAD per EVI routes */
 	bool evis;

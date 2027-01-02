@@ -409,7 +409,8 @@ static enum evpn_df_mode df_mode_said(struct df_members *m, unsigned int i, cons
 
 /*
  * What member i has for the EVI. This node's own are out, whether its own bridge
- * domain imports them or not: a route is out when what it is of holds its RD.
+ * domain imports them or not: a route is out when what it is of holds its RD, and the one
+ * per ES only when the host takes frames from the port too. The others go by it as well.
  */
 static struct df_routes df_routes_of(const struct bgp_evpn_es_evi *es_evi, struct df_members *m,
 				     unsigned int i)
@@ -418,7 +419,8 @@ static struct df_routes df_routes_of(const struct bgp_evpn_es_evi *es_evi, struc
 	struct df_routes routes;
 
 	if (i == m->own) {
-		routes.per_es = es_evi->es_frag && es_evi->es_frag->rd_held;
+		routes.per_es = es_evi->es_frag && es_evi->es_frag->rd_held &&
+				!CHECK_FLAG(es_evi->es->flags, BGP_EVPNES_WAITS);
 		routes.per_evi = CHECK_FLAG(es_evi->es->flags, BGP_EVPNES_ADV_EVI) &&
 				 evpn_bd_is_live(es_evi->vpn) && evpn_bd_held_rd(es_evi->vpn) &&
 				 !bgp_evpn_handover_first_waits(es_evi);

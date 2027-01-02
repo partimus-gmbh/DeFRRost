@@ -3673,7 +3673,10 @@ To have the broadcast of an all-active segment filtered, and the link up:
 - The filters are about broadcast and multicast by the group bit of the
   destination MAC. Unknown unicast from the overlay passes on every node. A
   switch below an all-active segment that has no bundle over its ports to the
-  nodes gets each such frame more than once, also those it sent itself.
+  nodes gets each such frame more than once, also those it sent itself. A server
+  with a bond gets those it sent itself too, by another node of the segment. An
+  address is unknown when its host has been silent for longer than the bridges
+  keep it.
 - A segment can have up to 10 other nodes, counted by their Ethernet segment
   routes (Type 4). With more, only the DF role is enforced, zebra logs a warning,
   and the nexthop group of the segment has the first 10 next hops.

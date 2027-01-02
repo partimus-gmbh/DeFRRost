@@ -3985,7 +3985,7 @@ static int bgp_zebra_process_local_es_add(ZAPI_CALLBACK_ARGS)
 	struct stream *s = NULL;
 	char buf[ESI_STR_LEN];
 	struct ipaddr originator_ip = { .ipa_type = IPADDR_V4 };
-	uint8_t active;
+	enum zapi_evpn_es_link link;
 	uint8_t bypass;
 	uint64_t number, newest;
 	bool locked;
@@ -4001,7 +4001,7 @@ static int bgp_zebra_process_local_es_add(ZAPI_CALLBACK_ARGS)
 			 vrf_id, esi_to_str(&esi, buf, sizeof(buf)));
 		return -1;
 	}
-	active = stream_getc(s);
+	link = stream_getc(s);
 	bypass = stream_getc(s);
 	number = stream_getq(s);
 	locked = stream_getc(s);
@@ -4009,12 +4009,12 @@ static int bgp_zebra_process_local_es_add(ZAPI_CALLBACK_ARGS)
 
 	if (BGP_DEBUG(zebra, ZEBRA))
 		zlog_debug("Rx add ESI %s originator-ip %pIA active %u number %" PRIu64 " %s",
-			   esi_to_str(&esi, buf, sizeof(buf)), &originator_ip, active, number,
+			   esi_to_str(&esi, buf, sizeof(buf)), &originator_ip, link, number,
 			   bypass ? "bypass" : "");
 
-	frrtrace(4, frr_bgp, evpn_mh_local_es_add_zrecv, &esi, &originator_ip, active, bypass);
+	frrtrace(4, frr_bgp, evpn_mh_local_es_add_zrecv, &esi, &originator_ip, link, bypass);
 
-	bgp_evpn_local_es_add(bgp, &esi, originator_ip, active, number, !!bypass, locked, newest);
+	bgp_evpn_local_es_add(bgp, &esi, originator_ip, link, number, !!bypass, locked, newest);
 
 	return 0;
 }

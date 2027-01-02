@@ -1446,7 +1446,8 @@ tests_zebra_test_zebra_evpn_mh_CPPFLAGS = $(TESTS_CPPFLAGS)
 tests_zebra_test_zebra_evpn_mh_LDFLAGS = $(AM_LDFLAGS) -Wl,--wrap=dplane_br_port_update \
 	-Wl,--wrap=dplane_tagged_enqueue -Wl,--wrap=zebra_evpn_es_conf_find \
 	-Wl,--wrap=evpn_lease_reader_ask -Wl,--wrap=zfdb_br_owed \
-	-Wl,--wrap=zebra_evpn_es_evi_left -Wl,--wrap=zevpn_dp_picture_closed
+	-Wl,--wrap=zebra_evpn_es_evi_left -Wl,--wrap=zevpn_dp_picture_closed \
+	-Wl,--wrap=zebra_if_bond_lacp
 tests_zebra_test_zebra_evpn_mh_LDADD = \
 	$(filter-out zebra/main.$(OBJEXT),$(am_zebra_zebra_OBJECTS)) \
 	$(nodist_zebra_zebra_OBJECTS) $(zebra_zebra_LDADD) -ldl
@@ -1485,7 +1486,7 @@ tests_zebra_test_zebra_evpn_fdb_wire_LDFLAGS = $(AM_LDFLAGS) -Wl,--wrap=dplane_t
 	-Wl,--wrap=zsvc_adv_warn_delay -Wl,--wrap=zsvc_adv_desired -Wl,--wrap=zebra_evpn_vni_admitted \
 	-Wl,--wrap=zebra_evpn_on \
 	-Wl,--wrap=dplane_fdb_read -Wl,--wrap=_event_add_timer -Wl,--wrap=dplane_ctx_get_evpn_replay_read \
-	-Wl,--wrap=hash_iterate
+	-Wl,--wrap=hash_iterate -Wl,--wrap=zebra_if_bond_lacp
 tests_zebra_test_zebra_evpn_fdb_wire_LDADD = \
 	$(filter-out zebra/main.$(OBJEXT),$(am_zebra_zebra_OBJECTS)) \
 	$(nodist_zebra_zebra_OBJECTS) $(zebra_zebra_LDADD) -ldl
@@ -1971,6 +1972,20 @@ tests_zebra_test_zebra_admin_LDADD = $(ALL_TESTS_LDADD)
 tests_zebra_test_zebra_admin_SOURCES = tests/zebra/test_zebra_admin.c zebra/zebra_admin.c
 EXTRA_DIST += \
 	tests/zebra/test_zebra_admin.py \
+	# end
+# when the port of a segment counts as up, without I/O
+if ZEBRA
+check_PROGRAMS += tests/zebra/test_zebra_evpn_mh_rise
+endif
+tests_zebra_test_zebra_evpn_mh_rise_CFLAGS = $(TESTS_CFLAGS)
+tests_zebra_test_zebra_evpn_mh_rise_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_zebra_test_zebra_evpn_mh_rise_LDADD = $(ALL_TESTS_LDADD)
+tests_zebra_test_zebra_evpn_mh_rise_SOURCES = \
+	tests/zebra/test_zebra_evpn_mh_rise.c \
+	zebra/zebra_evpn_mh_rise.c \
+	# end
+EXTRA_DIST += \
+	tests/zebra/test_zebra_evpn_mh_rise.py \
 	# end
 # how a host is told to use another node, without I/O
 if ZEBRA

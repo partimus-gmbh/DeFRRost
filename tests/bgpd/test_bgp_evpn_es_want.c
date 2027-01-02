@@ -5,8 +5,8 @@
  *
  * The answers are checked against rules written out by hand, for every fact.
  * Then a segment with two EVIs in one or two fragments is run through every
- * event from every state that any order of events reaches: a port, bypass, the
- * preference, the originator address, its end, an EVI that comes, goes or gets
+ * event from every state that any order of events reaches: a port, one whose host
+ * takes no frame yet, bypass, the preference, the originator address, its end, an EVI that comes, goes or gets
  * other route targets, the settings, the router ID, and RDs of which there are
  * none, or one too few. A table of routes by their keys follows the answers
  * the way bgp_evpn_mh.c follows them. Behind each event
@@ -56,7 +56,7 @@ enum rds { RDS_ALL, RDS_BASE_ONLY, RDS_NONE };
 
 struct node {
 	/* the segment */
-	bool local, ends, up, bypass, evis_out;
+	bool local, ends, up, waits, bypass, evis_out;
 	uint8_t address, preference;
 	/* enum evpn_es_entry: the settings of its entry */
 	uint8_t entry;
@@ -89,6 +89,7 @@ enum leave_out {
 	THE_NOTE_THAT_IT_IS_AWAY,
 	THE_NOTE_THAT_IT_IS_OUT,
 	THE_ENTRY,
+	THE_END_OF_THE_WAIT,
 	LEFT_OUT_COUNT
 };
 
@@ -107,6 +108,7 @@ static const char *const left_out_names[LEFT_OUT_COUNT] = {
 	[THE_NOTE_THAT_IT_IS_AWAY] = "the note that the ES route went",
 	[THE_NOTE_THAT_IT_IS_OUT] = "the note that the ES route went out undecided",
 	[THE_ENTRY] = "all routes at a change of the mode or the administrative state",
+	[THE_END_OF_THE_WAIT] = "the EAD per ES routes when the host takes frames",
 };
 
 static enum leave_out left_out;
@@ -145,6 +147,7 @@ static struct bgp_evpn_es_want wants(const struct node *n)
 		.local = n->local && !n->ends,
 		/* as with EVIs that are closed at once: evpn_ho_es_step() has the others */
 		.out = n->up && !n->bypass && !disabled,
+		.waits = n->waits,
 		.single_active = n->entry == EVPN_ES_ENTRY_SINGLE_ACTIVE,
 		.disabled = disabled,
 		.evi_tx = n->evi_tx,
@@ -288,7 +291,7 @@ static void segment_ends(struct node *n)
 	n->ends = true;
 	es_settle(n);
 	n->evis_out = false;
-	n->up = false;
+	n->up = n->waits = false;
 	for (int i = 0; i < EVIS; i++)
 		evi_leaves(n, i);
 	for (int place = 0; place < FRAGS; place++)
@@ -298,9 +301,11 @@ static void segment_ends(struct node *n)
 	n->address = n->preference = 0;
 }
 
-static void segment_is(struct node *n, uint8_t address, bool up, bool bypass, uint8_t preference)
+static void segment_is(struct node *n, uint8_t address, bool up, bool waits, bool bypass,
+		       uint8_t preference)
 {
 	const struct bgp_evpn_es_want nothing = {};
+	const bool agreed = up && n->up && n->waits && !waits;
 	bool reachable = n->up && !n->bypass;
 
 	if (n->local && n->address != address) {
@@ -311,6 +316,7 @@ static void segment_is(struct node *n, uint8_t address, bool up, bool bypass, ui
 	}
 	n->address = address;
 	n->up = up;
+	n->waits = waits;
 	n->bypass = bypass;
 	if (left_out != THE_PREFERENCE || !n->local)
 		n->preference = preference;
@@ -318,7 +324,8 @@ static void segment_is(struct node *n, uint8_t address, bool up, bool bypass, ui
 		n->local = true;
 		n->frags[0].there = true;
 	}
-	es_settle(n);
+	if (left_out != THE_END_OF_THE_WAIT || !agreed)
+		es_settle(n);
 }
 
 static void evi_comes(struct node *n, int i)
@@ -409,14 +416,18 @@ static const struct what {
 		STEP
 	} kind;
 	uint8_t address, value;
-	bool up, bypass;
+	bool up, bypass, waits;
 } events[] = {
 	{ SEGMENT, 0, 0, true, false },
 	{ SEGMENT, 0, 1, true, false },
+	{ SEGMENT, 0, 0, true, false, true },
+	{ SEGMENT, 0, 1, true, false, true },
+	{ SEGMENT, 0, 0, true, true, true },
 	{ SEGMENT, 0, 0, false, false },
 	{ SEGMENT, 0, 0, true, true },
 	{ SEGMENT, 0, 0, false, true },
 	{ SEGMENT, 1, 0, true, false },
+	{ SEGMENT, 1, 0, true, false, true },
 	{ SEGMENT, 1, 0, false, false },
 	{ SEGMENT, 1, 0, true, true },
 	{ .kind = SEGMENT_ENDS },
@@ -446,7 +457,7 @@ static void happens(struct node *n, const struct what *what)
 {
 	switch (what->kind) {
 	case SEGMENT:
-		segment_is(n, what->address, what->up, what->bypass, what->value);
+		segment_is(n, what->address, what->up, what->waits, what->bypass, what->value);
 		break;
 	case SEGMENT_ENDS:
 		segment_ends(n);
@@ -507,7 +518,9 @@ static struct table table_of(const struct node *n)
 {
 	const bool disabled = n->entry == EVPN_ES_ENTRY_DISABLED;
 	const bool single = n->entry == EVPN_ES_ENTRY_SINGLE_ACTIVE;
-	bool reachable = n->local && n->up && !n->bypass && !disabled;
+	const bool reachable = n->local && n->up && !n->bypass && !disabled;
+	/* the others send to its hosts by this node */
+	const bool serves = reachable && !n->waits;
 	struct table t = {};
 
 	for (int place = 0; place < FRAGS; place++) {
@@ -517,12 +530,12 @@ static struct table table_of(const struct node *n)
 			continue;
 		if (!place && n->decided)
 			t.es[n->address][f->router][0] = OUT | n->preference;
-		if (f->evis)
+		if (f->evis && !n->waits)
 			t.ead_es[n->address][f->router][place] = OUT | targets_of(n, f->evis);
 	}
 	for (int i = 0; i < EVIS; i++)
 		if (n->local && n->evis[i].local && !disabled &&
-		    (single ? reachable : n->evi_tx && (reachable || n->evi_down_links)))
+		    (single ? serves : n->evi_tx && (serves || n->evi_down_links)))
 			t.ead_evi[n->address][i] = OUT | n->evis[i].targets;
 	return t;
 }
@@ -647,7 +660,7 @@ static bool answers_right(void)
 {
 	bool ok = true;
 
-	for (unsigned int bits = 0; bits < 1 << 7; bits++) {
+	for (unsigned int bits = 0; bits < 1 << 8; bits++) {
 		const struct bgp_evpn_es_facts facts = {
 			.local = bits & 1,
 			.out = bits & 2,
@@ -656,10 +669,13 @@ static bool answers_right(void)
 			.evi_down_links = bits & 16,
 			.say_waits = bits & 32,
 			.disabled = bits & 64,
+			.waits = bits & 128,
 		};
 		const struct bgp_evpn_es_want want = bgp_evpn_es_want(&facts);
 		/* local and out, for as long as it is not closed also when it is disabled */
-		const bool reach = (bits & 3) == 3;
+		const bool es = (bits & 3) == 3;
+		/* and the host takes frames from the port */
+		const bool reach = es && !(bits & 128);
 		/* local, sent, and out or kept for down links */
 		bool evis = (bits & 9) == 9 && (reach || (bits & (16 | 64)) == 16);
 
@@ -667,11 +683,11 @@ static bool answers_right(void)
 		if (facts.single_active)
 			evis = reach;
 
-		ok = ok && want.reach == reach && want.evis == evis;
+		ok = ok && want.es == es && want.reach == reach && want.evis == evis;
 		for (int rd = 0; rd < 2; rd++) {
-			ok = ok && bgp_evpn_es_may_have_es(&want, rd) == (reach && rd);
+			ok = ok && bgp_evpn_es_may_have_es(&want, rd) == (es && rd);
 			/* it alone waits for what it says */
-			ok = ok && bgp_evpn_es_want_es(&want, rd) == (reach && rd && !(bits & 32));
+			ok = ok && bgp_evpn_es_want_es(&want, rd) == (es && rd && !(bits & 32));
 			for (unsigned int n = 0; n < 3; n++)
 				ok = ok && bgp_evpn_es_want_ead_es(&want, rd, n) ==
 						   (reach && rd && n > 0);
