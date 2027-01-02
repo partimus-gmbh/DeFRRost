@@ -4,6 +4,7 @@ endif
 
 if MGMTD
 check_PROGRAMS += tests/mgmtd/test_mgmt_owner
+check_PROGRAMS += tests/mgmtd/test_mgmt_be_reply
 endif
 tests_mgmtd_test_mgmt_owner_CFLAGS = $(TESTS_CFLAGS)
 tests_mgmtd_test_mgmt_owner_CPPFLAGS = $(TESTS_CPPFLAGS)
@@ -14,3 +15,13 @@ tests_mgmtd_test_mgmt_owner_SOURCES = \
 	mgmtd/mgmt_owner.c \
 	# end
 EXTRA_DIST += tests/mgmtd/test_mgmt_owner.py
+
+tests_mgmtd_test_mgmt_be_reply_CFLAGS = $(TESTS_CFLAGS)
+tests_mgmtd_test_mgmt_be_reply_CPPFLAGS = $(TESTS_CPPFLAGS)
+# the decision alone: it calls nothing of libfrr
+tests_mgmtd_test_mgmt_be_reply_LDADD =
+tests_mgmtd_test_mgmt_be_reply_SOURCES = \
+	tests/mgmtd/test_mgmt_be_reply.c \
+	mgmtd/mgmt_be_reply.c \
+	# end
+EXTRA_DIST += tests/mgmtd/test_mgmt_be_reply.py
