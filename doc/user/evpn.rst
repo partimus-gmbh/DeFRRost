@@ -645,6 +645,18 @@ detection counts from zero: if the duplicate is still there, it is frozen
 again after ``max-moves`` moves. Remove a duplicate before you rename the
 domain.
 
+The settings of a device belong to its name. When a device is renamed in the
+kernel, also while it is up, zebra ends it under the old name and begins it
+under the new one. The rename of a VXLAN device withdraws its bridge domains
+once and announces them again: on all routers of the domain their hosts go and
+come back once. The rename of a bond with an Ethernet segment moves it to the
+segment that names the new name, or to none, and its hosts are missing until
+they send again. So rename such devices in a maintenance window.
+
+Do not rename devices while zebra starts. If one is renamed and another takes
+its old name in the milliseconds in which zebra reads the devices, zebra can
+miss the addresses and VLANs of the first one until it is started again.
+
 In this example the underlay is the VRF ``underlay``, the bridge domain
 ``bd100`` has no SVI:
 
