@@ -47,32 +47,44 @@ else
 	EXTRA_CONFIGURE+=" --disable-doc "
 fi
 
-if [ ! -e Makefile ]; then
+if [ "${TOPOTEST_SANITIZER}" != "0" ]; then
+	export CC="gcc"
+	export CFLAGS="-O1 -g -fsanitize=address -fno-omit-frame-pointer"
+	export LDFLAGS="-g -fsanitize=address -ldl"
+fi
+
+CONFIGURE_ARGS=(
+	--enable-dev-build
+	--with-moduledir=/usr/lib/frr/modules
+	--prefix=/usr
+	--sysconfdir=/etc
+	--localstatedir=/var
+	--sbindir=/usr/lib/frr
+	--enable-multipath=256
+	--enable-fpm
+	--enable-rpki
+	--enable-grpc
+	--enable-scripting
+	--enable-sharpd
+	--enable-mgmtd-test-be-client
+	$EXTRA_CONFIGURE
+	--with-pkg-extra-version=-topotests
+)
+
+# A build cache configured with other options is configured again, so a
+# changed option list never runs with the binaries of the old one.
+CONFIGURE_STAMP="$(printf '%s\n' "${CONFIGURE_ARGS[@]}" "CC=${CC}" "CFLAGS=${CFLAGS}" "LDFLAGS=${LDFLAGS}")"
+
+if [ ! -e Makefile ] || [ "$(cat .topotest-configure 2>/dev/null)" != "${CONFIGURE_STAMP}" ]; then
 	if [ "${TOPOTEST_SANITIZER}" != "0" ]; then
-		export CC="gcc"
-		export CFLAGS="-O1 -g -fsanitize=address -fno-omit-frame-pointer"
-		export LDFLAGS="-g -fsanitize=address -ldl"
 		touch .address_sanitizer
 	else
 		rm -f .address_sanitizer
 	fi
 
-	bash configure >&3 \
-		--enable-dev-build \
-		--with-moduledir=/usr/lib/frr/modules \
-		--prefix=/usr \
-		--sysconfdir=/etc \
-		--localstatedir=/var \
-		--sbindir=/usr/lib/frr \
-		--enable-multipath=0 \
-		--enable-fpm \
-		--enable-grpc \
-		--enable-scripting \
-		--enable-sharpd \
-		--enable-mgmtd-test-be-client \
-		$EXTRA_CONFIGURE \
-		--with-pkg-extra-version=-topotests \
-		|| log_fatal "failed to configure the sources"
+	bash configure >&3 "${CONFIGURE_ARGS[@]}" || \
+		log_fatal "failed to configure the sources"
+	printf '%s' "${CONFIGURE_STAMP}" > .topotest-configure
 fi
 
 # if '.address_sanitizer' file exists it means we are using address sanitizer.
