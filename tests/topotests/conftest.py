@@ -31,6 +31,8 @@ from munet.testing.util import pause_test
 
 from lib import roundtrip, topolog, topotest
 
+pytest_plugins = ["lib.xdist_lost_worker"]
+
 # the kernel's memory kills before this process (each worker of a parallel
 # run counts from its own start)
 OOM_KILLS_AT_START = topotest.kernel_oom_kills()

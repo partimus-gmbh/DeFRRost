@@ -238,14 +238,17 @@ for development. A VM has two disks and no network:
 
 - the root disk is `out/rootfs.img` of `build.sh`, attached read-only.
   The guest mounts it under an overlay with a tmpfs (`PVE_TMPFS`) on
-  top, so the logs live in RAM. The VM's tag
+  top, so what a job writes to the root is in RAM. The VM's tag
   `frr-topotest-disk-<checksum>` records which rootfs it has, `run`
   replaces the disk of a VM that has another one (a rebuilt rootfs) and
   unlinks exactly the volume this swap detached, never another one.
 - the build cache disk (`PVE_CACHE_GB`, SCSI serial `topotest-cache`)
   on `/root/persist` keeps the FRR build and the tree under test across
   boots, so a VM switches kernels without building FRR again. `run`
-  adds it to a VM that lacks it.
+  adds it to a VM that lacks it. The logs of the routers
+  (`/tmp/topotests`) are on it too, in `.topotest-rundir`: `pve.sh`
+  names the directory in the job, `docker/inner/entrypoint.sh` empties
+  it and binds it. The logs of the last job stay until the next one.
 - the job comes in as an ISO on the CD-ROM drive: a 2048 byte header
   and a zstd tar of the tracked files of the tree as they are in the
   working directory (uncommitted changes included), the file list and

@@ -27,6 +27,16 @@ cd "${FRR_BUILD_DIR}/tests/topotests"
 log_info "Setting permissions on /tmp so we can generate logs"
 chmod 1777 /tmp
 
+# The logs of a long run are many gigabytes. A runner whose /tmp is in memory
+# names a directory on its disk for them (vm/pve.sh). What the last job left
+# there goes.
+if [ -n "${TOPOTEST_RUNDIR_DISK:-}" ] && mountpoint -q "$(dirname "$TOPOTEST_RUNDIR_DISK")"; then
+	log_info "Logs of the routers on the disk, $TOPOTEST_RUNDIR_DISK"
+	rm -rf "$TOPOTEST_RUNDIR_DISK"
+	mkdir -p "$TOPOTEST_RUNDIR_DISK" /tmp/topotests
+	mount --bind "$TOPOTEST_RUNDIR_DISK" /tmp/topotests
+fi
+
 # ExaBGP warns and stalls ~15s per peer when reverse DNS for peer hostnames
 # is missing (e.g. bgp_peer_shut starts twenty ExaBGP peers).
 if ! grep -qE '[[:space:]]peer1([[:space:]]|$)' /etc/hosts; then
