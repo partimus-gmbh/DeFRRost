@@ -32,7 +32,10 @@ sys.path.append(os.path.join(CWD, "../"))
 # pylint: disable=C0413
 from lib import topotest
 from lib.topogen import Topogen, get_topogen
-from lib.mgmt_edit import edit_ok
+from lib.mgmt_edit import (
+    edit_ok,
+    vrf_xpath,
+)
 
 pytestmark = [pytest.mark.bgpd]
 
@@ -97,26 +100,24 @@ def test_bgp_maximum_prefix_invalid():
     edit_ok(
         router,
         "merge",
-        "/frr-services:services",
+        vrf_xpath("default"),
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "default",
-                        "frr-bgp:bgp": {
-                            "address-family": {
-                                "ipv4-unicast": {
-                                    "distance": {
-                                        "external": 123,
-                                        "internal": 123,
-                                        "local": 123,
-                                    }
+            "frr-vrf:vrf": [
+                {
+                    "name": "default",
+                    "frr-bgp:bgp": {
+                        "address-family": {
+                            "ipv4-unicast": {
+                                "distance": {
+                                    "external": 123,
+                                    "internal": 123,
+                                    "local": 123,
                                 }
                             }
-                        },
-                    }
-                ]
-            }
+                        }
+                    },
+                }
+            ]
         },
     )
 

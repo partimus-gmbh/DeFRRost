@@ -37,7 +37,7 @@ CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(os.path.join(CWD, "../"))
 
 
-BGP_XPATH = "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp"
+BGP_XPATH = "/frr-vrf:vrf[name='default']/frr-bgp:bgp"
 
 
 def build_topo(tgen):
@@ -171,10 +171,10 @@ def _build_static_routes_config(path, total_routes=100000):
 
     # the routes as the YANG section of the file: vtysh -f merges it
     routes = [{"prefix": prefix, "blackhole": {}} for prefix in ordered]
-    l3vpn = {"name": "default", "frr-static:static-routes": {"route": routes}}
+    entry = {"name": "default", "frr-static:static-routes": {"route": routes}}
     with open(path, "w", encoding="utf-8") as cfg:
         cfg.write("yang-config json\n")
-        json.dump({"frr-services:services": {"l3vpn": [l3vpn]}}, cfg)
+        json.dump({"frr-vrf:vrf": [entry]}, cfg)
         cfg.write("\n")
 
 
@@ -282,11 +282,9 @@ def test_delete_bgp_during_batch_clearing():
             'echo "commit"; echo "quit-config") | vtysh'
         )
         assert "%" not in output, f"vtysh reported an error: {output}"
-        running = datastore(r1, "running", "/frr-services:services")
+        running = datastore(r1, "running", "/frr-vrf:vrf")
         assert not [
-            l3vpn
-            for l3vpn in running.get("frr-services:services", {}).get("l3vpn", [])
-            if "frr-bgp:bgp" in l3vpn
+            entry for entry in running.get("frr-vrf:vrf", []) if "frr-bgp:bgp" in entry
         ], f"the instance was not deleted: {output} {running}"
 
         # Give the cancelled resume event time to fire if it was left queued.
@@ -298,7 +296,7 @@ def test_delete_bgp_during_batch_clearing():
         native_edit_ok(
             r1,
             "merge",
-            "/frr-services:services",
+            "/",
             yang_section(os.path.join(CWD, "r1/frr.conf")),
         )
 

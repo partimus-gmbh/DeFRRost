@@ -27,14 +27,21 @@ import sys
 
 import pytest
 from lib import topotest
-from lib.mgmt_edit import edit_ok, native_edit_ok, native_edit_refused
+from lib.mgmt_edit import (
+    edits_ok,
+    edits_refused,
+    native_edit_ok,
+    native_edit_refused,
+    VRF,
+    VRF_LIST,
+)
 from lib.topogen import Topogen
 
 CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(CWD)
 
 # pylint: disable=C0413
-from services_lib import BGP, with_base
+from services_lib import BGP, DC, ipvrf_tenant, join, L3VPN_BLOCK, merge_base, with_base
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
@@ -42,7 +49,7 @@ ROOT = "/frr-services:services"
 MODULE = "frr-services:services"
 RMAP = "/frr-route-map:lib"
 FILTER = "/frr-filter:lib"
-ROOTS = [ROOT, RMAP, FILTER]
+ROOTS = [ROOT, VRF, RMAP, FILTER]
 LO = {"r1": "10.0.0.1", "r2": "10.0.0.2"}
 RD = "10.0.0.1:4001"
 NET1, NET3 = "10.10.1.0", "10.10.3.0"
@@ -85,20 +92,9 @@ def family(v4=None, v6=None):
 
 def red(evpn):
     "The services: the domain dc and the tenant RED with the IP-VRF evpn."
-    ipvrf = {"l3vni": 4001}
-    ipvrf.update(evpn)
-    return {
-        MODULE: {
-            "domain": [{"name": "dc", "transport": {"vxlan": {}}}],
-            "l3vpn": [
-                {
-                    "name": "RED",
-                    "domain": [{"name": "dc", "evpn": ipvrf}],
-                    "frr-bgp:bgp": REDISTRIBUTE,
-                }
-            ],
-        }
-    }
+    return join(
+        {MODULE: {"domain": [DC]}}, ipvrf_tenant("RED", 4001, evpn, REDISTRIBUTE)
+    )
 
 
 def deny_map(name, plist, kind="ipv4", sets=None):
@@ -314,8 +310,8 @@ def check_backend(r1):
 
 
 def put(r1, tree):
-    "The services tree becomes tree, beside the BGP of l3vpn default."
-    edit_ok(r1, "replace", ROOT, with_base(tree, BASE))
+    "The services tree becomes tree, beside the BGP of vrf default."
+    edits_ok(r1, with_base(tree, BASE))
 
 
 ALL = [NET1, NET3, NET6_1, NET6_3]
@@ -329,7 +325,7 @@ ALL = [NET1, NET3, NET6_1, NET6_3]
 def test_base_instance_policy_and_session(tgen):
     r1 = tgen.gears["r1"]
     expect(lambda: check_backend(r1), "bgpd is no backend")
-    edit_ok(r1, "merge", BGP, BASE)
+    merge_base(r1, BASE)
     native_edit_ok(r1, "merge", "/", POLICY)
     expect(lambda: check_session(tgen), "no session")
 
@@ -483,12 +479,9 @@ def test_advertise_off_with_the_map(tgen):
 def test_missing_map_refused(tgen):
     "A map that is not in the tree is refused by mgmtd."
     r1 = tgen.gears["r1"]
-    tree = with_base(red(family(v4={"export-route-map": "NONE"}, v6={})), BASE)
-    native_edit_refused(
+    edits_refused(
         r1,
-        "replace",
-        ROOT,
-        tree,
+        with_base(red(family(v4={"export-route-map": "NONE"}, v6={})), BASE),
         "NONE",
         ROOTS,
         nets_at_r2(tgen, [NET1, NET6_1, NET6_3]),
@@ -513,13 +506,10 @@ def test_map_without_advertise_refused(tgen):
     "The leaf without advertise enable is refused."
     r1 = tgen.gears["r1"]
     tree = red(family(v6={}))
-    tree[MODULE]["l3vpn"][0]["domain"][0]["evpn"]["ip-prefix-routes"]["ipv4"] = {
-        "export-route-map": "DENY3"
-    }
-    native_edit_refused(
+    ipvrf = tree[VRF_LIST][0][L3VPN_BLOCK]["domain"][0]["evpn"]
+    ipvrf["ip-prefix-routes"]["ipv4"] = {"export-route-map": "DENY3"}
+    edits_refused(
         r1,
-        "replace",
-        ROOT,
         with_base(tree, BASE),
         "write advertise enable in the family",
         ROOTS,

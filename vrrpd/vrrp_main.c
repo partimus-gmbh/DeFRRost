@@ -26,6 +26,7 @@
 #include "lib/vty.h"
 
 #include "vrrp.h"
+#include "vrrp_backend.h"
 #include "vrrp_debug.h"
 #include "vrrp_services.h"
 #include "vrrp_vty.h"
@@ -101,27 +102,12 @@ struct frr_signal_t vrrp_signals[] = {
 	},
 };
 
-static const struct frr_yang_module_info *const vrrp_yang_modules[] = {
-	&frr_filter_info,
-	&frr_vrf_info,
-	&frr_interface_info,
-	&frr_vrrpd_info,
-	&frr_services_vrrpd_info,
-};
+static const struct frr_yang_module_info *const vrrp_yang_modules[] = { VRRP_YANG_MODULES };
 
-/*
- * Besides the policy roots: the classic groups of frr-vrrpd with the
- * interface entries they live under, and the sets of redundancy-mode vrrp.
- */
-static const char *const vrrp_mgmt_config_xpaths[] = {
-	"/frr-interface:lib",
-	VRRP_SERVICES_CONFIG_XPATHS,
-};
+/* Besides the policy roots, see vrrp_backend.h */
+static const char *const vrrp_mgmt_config_xpaths[] = { VRRP_CONFIG_XPATHS };
 
-/* the state of the classic groups */
-static const char *const vrrp_mgmt_oper_xpaths[] = {
-	"/frr-interface:lib/interface/frr-vrrpd:vrrp",
-};
+static const char *const vrrp_mgmt_oper_xpaths[] = { VRRP_OPER_XPATHS };
 
 static const struct mgmt_be_client_cbs vrrp_mgmt_backend = {
 	.config_xpaths = vrrp_mgmt_config_xpaths,

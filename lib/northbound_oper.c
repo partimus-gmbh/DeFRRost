@@ -101,9 +101,19 @@ struct nb_op_yield_state {
 	bool query_list_entry; /* XXX query was for a specific list entry */
 
 	/* top-level module walk state */
+	bool walk_roots;	      /* the walk of every root ("/") */
 	struct yang_module *module;   /* current module */
 	const struct lysc_node *node; /* current schema node */
 	struct lyd_node *top_level_tree;
+
+	/* the read of a root list's entries, a walk of the query per entry */
+	const struct lysc_node *rl_snode; /* the root list, NULL when none */
+	char *rl_rest;			  /* the query below the list's step */
+	struct nb_op_rl_cursor rl_cursor;
+
+	/* a walk of several branches goes past one that fails */
+	enum nb_error partial; /* the error of the first branch that failed */
+	bool stopped;	       /* the finish callback ended the walk */
 
 	/* For now we support a single use of this. */
 	const struct lyd_node *user_tree;
@@ -215,6 +225,7 @@ static inline void nb_op_free_yield_state(struct nb_op_yield_state *ys,
 		darr_free(ys->node_infos);
 		darr_free(ys->xpath_orig);
 		darr_free(ys->xpath);
+		darr_free(ys->rl_rest);
 		if (ys->top_level_tree)
 			lyd_free_all(ys->top_level_tree);
 		XFREE(MTYPE_NB_YIELD_STATE, ys);
@@ -307,36 +318,51 @@ static uint nb_op_get_position_predicate(struct nb_op_yield_state *ys, struct nb
 }
 
 /**
- * _move_back_to_next() - move back to the next lookup-next schema
+ * _move_back_to_next() - after a yield the entry at level @i is gone or is
+ * another object: move back to the list the walk iterates that will go on.
+ *
+ * Only the walk advances a list it iterates. An entry the query names, the
+ * trunk's or a specific one below it, is never advanced here: its read
+ * ends, and whoever named it chooses what follows (the caller of the walk,
+ * or the read of a root list from its own cursor). The data read of the
+ * lost entry goes with it.
+ *
+ * Return: NB_YIELD when the walk resumes at the list now on top (a lookup
+ * next from the keys it still has), NB_OK when nothing the walk iterates
+ * is left, NB_ERR_NOT_FOUND when an entry of the trunk was lost: the query
+ * names an entry that is gone.
  */
-static bool _move_back_to_next(struct nb_op_yield_state *ys, int i)
+static enum nb_error _move_back_to_next(struct nb_op_yield_state *ys, int i)
 {
 	struct nb_op_node_info *ni;
-	int j;
-
-	/*
-	 * We will free the subtree we are trimming back to, or we will be done
-	 * with the walk and will free the root on cleanup.
-	 */
+	int lost = i, j;
 
 	/* pop any node_info we dropped below on entry */
 	for (j = darr_ilen(ys->node_infos) - 1; j > i; j--)
 		ys_pop_inner(ys);
 
-	for (; i >= ys->walk_root_level; i--) {
-		if (ys->node_infos[i].has_lookup_next)
+	if (lost <= ys->walk_root_level) {
+		/* the whole answer was of the lost entry */
+		lyd_free_all(ys_root_node(ys));
+		ys->node_infos[0].inner = NULL;
+		return NB_ERR_NOT_FOUND;
+	}
+	ys_free_inner(ys, &ys->node_infos[lost]);
+
+	for (; i > ys->walk_root_level; i--) {
+		ni = &ys->node_infos[i];
+		if (ni->has_lookup_next && !ni->query_specific_entry)
 			break;
 		ys_pop_inner(ys);
 	}
-
-	if (i < ys->walk_root_level)
-		return false;
+	if (i <= ys->walk_root_level)
+		return NB_OK;
 
 	ni = &ys->node_infos[i];
 
 	/*
-	 * The i'th node has been lost after a yield so trim it from the tree
-	 * now.
+	 * The i'th node has been lost after a yield, or is the list above the
+	 * lost one: trim it from the tree now.
 	 */
 	ys_free_inner(ys, ni);
 	ni->list_entry = NULL;
@@ -346,14 +372,19 @@ static bool _move_back_to_next(struct nb_op_yield_state *ys, int i)
 	 * this, by doing a lookup-next with the keys which we still have.
 	 */
 
-	return true;
+	return NB_YIELD;
 }
 
-static void nb_op_resume_data_tree(struct nb_op_yield_state *ys)
+/*
+ * Return: NB_YIELD to resume the walk, else how the walk ends
+ * (_move_back_to_next()).
+ */
+static enum nb_error nb_op_resume_data_tree(struct nb_op_yield_state *ys)
 {
 	struct nb_op_node_info *pni, *ni;
 	struct nb_node *nn;
 	const void *list_entry;
+	enum nb_error ret;
 	uint i;
 
 	/*
@@ -388,18 +419,16 @@ static void nb_op_resume_data_tree(struct nb_op_yield_state *ys)
 		/* Verify the entry is still present */
 		list_entry = nb_op_list_lookup_entry(ys, nn, pni, NULL, &ni->keys);
 		if (!list_entry || list_entry != ni->list_entry) {
-			/* May be NULL or a different pointer
-			 * move back to first of
-			 * container with last lookup_next list node
-			 * (which may be this one) and get next.
-			 */
-			if (!_move_back_to_next(ys, i))
+			/* May be NULL or a different pointer */
+			ret = _move_back_to_next(ys, i);
+			if (ret != NB_YIELD)
 				DEBUGD(&nb_dbg_events,
 				       "%s: Nothing to resume after delete during walk (yield)",
 				       __func__);
-			return;
+			return ret;
 		}
 	}
+	return NB_YIELD;
 }
 
 /*
@@ -1835,7 +1864,19 @@ static enum nb_error _walk(struct nb_op_yield_state *ys, bool is_resume)
 			 */
 
 			if (!node) {
-				err = yang_lyd_new_list(ni[-1].inner, sib->module, sib->name,
+				/*
+				 * A new entry of a list the walk iterates. A
+				 * root list's entries are read one walk each,
+				 * as the trunk: the walk never iterates them.
+				 */
+				if (!pni) {
+					flog_err(EC_LIB_NB_OPERATIONAL_DATA,
+						 "%s: an entry of %s without a parent node",
+						 __func__, sib->name);
+					darr_free(xpath_child);
+					return NB_ERR_INCONSISTENCY;
+				}
+				err = yang_lyd_new_list(pni->inner, sib->module, sib->name,
 							&ni->keys, &node);
 				if (err) {
 					ret = NB_ERR_RESOURCE;
@@ -1881,31 +1922,26 @@ static void nb_op_walk_continue(struct event *event)
 	DEBUGD(&nb_dbg_cbs_state, "northbound oper-state: resuming %s",
 	       ys->xpath);
 
-	nb_op_resume_data_tree(ys);
-
-	/* if we've popped past the walk start level we're done */
-	if (darr_lasti(ys->node_infos) < ys->walk_root_level)
-		goto finish;
-
-	/* otherwise we are at a resumable node */
-	assert(darr_last(ys->node_infos) &&
-	       darr_last(ys->node_infos)->has_lookup_next);
-
-	ret = _walk(ys, true);
+	ret = nb_op_resume_data_tree(ys);
 	if (ret == NB_YIELD) {
-		ret = nb_op_yield(ys);
-		if (ret == NB_OK)
-			return;
+		/* we are at a resumable node */
+		assert(darr_last(ys->node_infos) && darr_last(ys->node_infos)->has_lookup_next);
+
+		ret = _walk(ys, true);
+		if (ret == NB_YIELD) {
+			ret = nb_op_yield(ys);
+			if (ret == NB_OK)
+				return;
+		}
 	}
-finish:
 	assert(ret != NB_YIELD);
-	/* If we are doing a root level walk, continue that. */
-	if (ys->module) {
+	/* If we are doing a walk of several branches, continue that. */
+	if (ys->walk_roots || ys->rl_snode) {
 		nb_op_root_walk_branch_finished(ys, ret);
 		return;
 	}
 	/* Otherwise call the user's callback */
-	(*ys->finish)(ys_root_node(ys), ys->finish_arg, ret);
+	(*ys->finish)(ret == NB_OK ? ys_root_node(ys) : NULL, ys->finish_arg, ret);
 	nb_op_free_yield_state(ys, false);
 }
 
@@ -1988,8 +2024,10 @@ static enum nb_error nb_op_yield(struct nb_op_yield_state *ys)
 		 * it takes finish to process the batch.
 		 */
 		ret = (*ys->finish)(ys_root_node(ys), ys->finish_arg, NB_YIELD);
-		if (ret != NB_OK)
+		if (ret != NB_OK) {
+			ys->stopped = true;
 			return ret;
+		}
 		/* now trim out that data we just "finished" */
 		nb_op_trim_yield_state(ys);
 
@@ -2211,6 +2249,393 @@ static void nb_op_root_walk_continue(struct event *event)
 }
 
 
+/* ------------------------------------------- */
+/* The read of a root list's entries: its cursor */
+/* ------------------------------------------- */
+
+enum nb_op_rl_find nb_op_rl_find(const struct nb_op_rl_cursor *cursor, bool has_lookup_next)
+{
+	switch (cursor->state) {
+	case NB_OP_RL_START:
+		return NB_OP_RL_FIND_FIRST;
+	case NB_OP_RL_AT:
+		return has_lookup_next ? NB_OP_RL_FIND_NEXT_KEYS : NB_OP_RL_FIND_NEXT_ENTRY;
+	case NB_OP_RL_END:
+		break;
+	}
+	return NB_OP_RL_FIND_NONE;
+}
+
+static bool nb_op_rl_keys_equal(const struct yang_list_keys *a, const struct yang_list_keys *b)
+{
+	if (a->num != b->num)
+		return false;
+	for (uint i = 0; i < a->num; i++)
+		if (strcmp(a->key[i], b->key[i]))
+			return false;
+	return true;
+}
+
+enum nb_op_rl_verdict nb_op_rl_step(struct nb_op_rl_cursor *cursor, enum nb_op_rl_event event,
+				    const struct yang_list_keys *keys)
+{
+	if (cursor->state == NB_OP_RL_END)
+		return NB_OP_RL_DONE;
+
+	switch (event) {
+	case NB_OP_RL_FOUND:
+		if (cursor->state == NB_OP_RL_AT && nb_op_rl_keys_equal(&cursor->keys, keys))
+			break;
+		cursor->keys = *keys;
+		cursor->state = NB_OP_RL_AT;
+		return NB_OP_RL_WALK;
+	case NB_OP_RL_NONE:
+		cursor->state = NB_OP_RL_END;
+		return NB_OP_RL_DONE;
+	case NB_OP_RL_LOST:
+	case NB_OP_RL_FAILED:
+		break;
+	}
+	cursor->state = NB_OP_RL_END;
+	return NB_OP_RL_STOPPED;
+}
+
+bool nb_op_rl_may_yield(const struct nb_op_rl_cursor *cursor, bool has_lookup_next)
+{
+	return cursor->state == NB_OP_RL_AT && has_lookup_next;
+}
+
+/* -------------------------------------------- */
+/* The read of a root list's entries: the walk  */
+/* -------------------------------------------- */
+
+static bool nb_op_rl_has_lookup_next(const struct nb_node *nn)
+{
+	return nn->cbs.lookup_next && !CHECK_FLAG(nn->flags, F_NB_NODE_HAS_GET_TREE);
+}
+
+/* The process answers the list's entries (the walker's own test for a list). */
+static bool nb_op_rl_answered(const struct nb_node *nn)
+{
+	if (CHECK_FLAG(nn->flags, F_NB_NODE_HAS_GET_TREE))
+		return true;
+	return nn->cbs.get_next && nn->cbs.get_keys && nn->cbs.lookup_entry;
+}
+
+static void nb_op_rl_begin(struct nb_op_yield_state *ys, const struct lysc_node *snode,
+			   const char *rest)
+{
+	ys->rl_snode = snode;
+	darr_in_strdup(ys->rl_rest, rest);
+	memset(&ys->rl_cursor, 0, sizeof(ys->rl_cursor));
+	ys->rl_cursor.state = nb_op_rl_answered(snode->priv) ? NB_OP_RL_START : NB_OP_RL_END;
+}
+
+/*
+ * Find the entry after the cursor and point ys->xpath at the query for it.
+ * The entries the read finds are released at once: the walk of an entry
+ * finds it again by its keys.
+ */
+static enum nb_op_rl_verdict nb_op_rl_next_entry(struct nb_op_yield_state *ys)
+{
+	struct nb_node *nn = ys->rl_snode->priv;
+	struct nb_op_rl_cursor *cursor = &ys->rl_cursor;
+	enum nb_op_rl_event event = NB_OP_RL_NONE;
+	enum nb_op_rl_verdict verdict;
+	struct yang_list_keys keys = {};
+	const void *entry = NULL, *at;
+	char preds[XPATH_MAXLEN];
+
+	switch (nb_op_rl_find(cursor, nb_op_rl_has_lookup_next(nn))) {
+	case NB_OP_RL_FIND_FIRST:
+		entry = nb_op_list_get_next(ys, nn, NULL, NULL);
+		break;
+	case NB_OP_RL_FIND_NEXT_KEYS:
+		entry = nb_callback_lookup_next(nn, NULL, &cursor->keys);
+		break;
+	case NB_OP_RL_FIND_NEXT_ENTRY:
+		at = nb_op_list_lookup_entry(ys, nn, NULL, NULL, &cursor->keys);
+		if (!at) {
+			event = NB_OP_RL_LOST;
+			break;
+		}
+		entry = nb_op_list_get_next(ys, nn, NULL, at);
+		nb_op_list_list_entry_done(ys, nn, NULL, at);
+		break;
+	case NB_OP_RL_FIND_NONE:
+		break;
+	}
+	if (entry) {
+		event = nb_op_list_get_keys(ys, nn, entry, &keys) == NB_OK ? NB_OP_RL_FOUND
+									   : NB_OP_RL_FAILED;
+		nb_op_list_list_entry_done(ys, nn, NULL, entry);
+	}
+
+	verdict = nb_op_rl_step(cursor, event, &keys);
+	if (verdict == NB_OP_RL_STOPPED)
+		flog_warn(EC_LIB_NB_OPERATIONAL_DATA,
+			  "%s: the read of %s stopped before its end: %s", __func__, nn->xpath,
+			  event == NB_OP_RL_LOST     ? "the entry read last is gone"
+			  : event == NB_OP_RL_FAILED ? "the keys of an entry are not readable"
+						     : "the list does not advance");
+	if (verdict != NB_OP_RL_WALK)
+		return verdict;
+
+	yang_get_key_preds(preds, ys->rl_snode, &cursor->keys, sizeof(preds));
+	darr_in_strdup(ys->xpath, nn->xpath);
+	darr_in_strcat(ys->xpath, preds);
+	darr_in_strcat(ys->xpath, ys->rl_rest);
+	return verdict;
+}
+
+/*
+ * Skip a predicate "[...]" at s, the predicates and strings inside it
+ * included; NULL when it does not end.
+ */
+static const char *nb_op_skip_predicate(const char *s)
+{
+	uint depth = 0;
+	char quote = 0;
+
+	assert(*s == '[');
+	for (; *s; s++) {
+		if (quote) {
+			if (*s == quote)
+				quote = 0;
+		} else if (*s == '\'' || *s == '"')
+			quote = *s;
+		else if (*s == '[')
+			depth++;
+		else if (*s == ']' && --depth == 0)
+			return s + 1;
+	}
+	return NULL;
+}
+
+/* Whether the first len characters of xpath name a data node, keys given for every list. */
+static bool nb_op_names_one_node(const char *xpath, size_t len)
+{
+	struct lyd_node *node = NULL;
+	uint32_t llopts = 0;
+	char *path = NULL;
+	LY_ERR err;
+
+	darr_in_strdup(path, xpath);
+	path[len] = 0;
+	ly_temp_log_options(&llopts);
+	err = yang_new_path2(NULL, ly_native_ctx, path, NULL, 0, 0, &node, NULL);
+	ly_temp_log_options(NULL);
+	darr_free(path);
+	if (node)
+		lyd_free_all(node);
+	return err == LY_SUCCESS;
+}
+
+/* Whether node is step or a node above it. */
+static bool nb_op_snode_at_or_above(const struct lysc_node *node, const struct lysc_node *step)
+{
+	for (; step; step = step->parent)
+		if (step == node)
+			return true;
+	return false;
+}
+
+/*
+ * Whether a read of a path below the last step of the first len characters
+ * of xpath gives every node the step's predicates read: the step's node, a
+ * node above it, or a key of a list among them. False when libyang cannot
+ * tell.
+ */
+static bool nb_op_predicates_read_kept(const char *xpath, size_t len)
+{
+	struct ly_set *steps = NULL, *atoms = NULL;
+	const struct lysc_node *step, *atom;
+	uint32_t llopts = 0;
+	char *path = NULL;
+	bool kept = false;
+
+	darr_in_strdup(path, xpath);
+	path[len] = 0;
+	ly_temp_log_options(&llopts);
+	if (lys_find_xpath(ly_native_ctx, NULL, path, 0, &steps) == LY_SUCCESS &&
+	    steps->count == 1 &&
+	    lys_find_xpath_atoms(ly_native_ctx, NULL, path, 0, &atoms) == LY_SUCCESS) {
+		step = steps->snodes[0];
+		kept = true;
+		for (uint32_t i = 0; kept && i < atoms->count; i++) {
+			atom = atoms->snodes[i];
+			kept = nb_op_snode_at_or_above(atom, step) ||
+			       (lysc_is_key(atom) && nb_op_snode_at_or_above(atom->parent, step));
+		}
+	}
+	ly_temp_log_options(NULL);
+	ly_set_free(steps, NULL);
+	ly_set_free(atoms, NULL);
+	darr_free(path);
+	return kept;
+}
+
+/* Whether the step name between s and end is one a plain path has. */
+static bool nb_op_step_plain(const char *s, const char *end)
+{
+	if (s == end || (end - s == 1 && *s == '.') || (end - s == 2 && !strncmp(s, "..", 2)))
+		return false;
+	for (; s < end; s++)
+		if (strchr("*()@|=<>!'\" \t", *s))
+			return false;
+	return true;
+}
+
+/*
+ * The length of xpath up to and with the first step whose predicates read
+ * a node that a read of the steps after it would not give; 0 when there is
+ * none, or xpath is no plain path of steps and predicates. The reader
+ * evaluates such a predicate on what the read gives: the read gives the
+ * step's nodes whole, the reader picks what the steps after it select.
+ */
+static size_t nb_op_filter_end(const char *xpath)
+{
+	const char *step = xpath, *name_end, *end;
+
+	if (xpath[0] != '/')
+		return 0;
+	while (*step == '/') {
+		name_end = step + 1 + strcspn(step + 1, "/[");
+		if (!nb_op_step_plain(step + 1, name_end))
+			return 0;
+		for (end = name_end; end && *end == '['; end = nb_op_skip_predicate(end))
+			;
+		if (!end || (*end && *end != '/'))
+			return 0;
+		if (end != name_end && *end == '/' &&
+		    !nb_op_predicates_read_kept(xpath, end - xpath))
+			return end - xpath;
+		step = end;
+	}
+	return 0;
+}
+
+/*
+ * A query whose first step is a keyed list at the root without a predicate
+ * that gives all its keys: set up the read of the list's entries.
+ */
+static bool nb_op_rl_query(struct nb_op_yield_state *ys)
+{
+	const char *xpath = ys->xpath, *end, *rest;
+	const struct nb_node *nn;
+	char *step = NULL;
+
+	if (xpath[0] != '/' || xpath[1] == '/' || xpath[1] == 0)
+		return false;
+	end = xpath + 1 + strcspn(xpath + 1, "/[");
+	darr_in_strdup(step, xpath);
+	step[end - xpath] = 0;
+	nn = nb_node_find(step);
+	darr_free(step);
+	if (!nn || nn->snode->parent || nn->snode->nodetype != LYS_LIST ||
+	    !yang_snode_num_keys(nn->snode))
+		return false;
+
+	for (rest = end; rest && *rest == '['; rest = nb_op_skip_predicate(rest))
+		;
+	if (!rest)
+		return false;
+
+	/* Predicates that make one entry: the ordinary walk. */
+	if (rest != end && nb_op_names_one_node(xpath, rest - xpath))
+		return false;
+
+	nb_op_rl_begin(ys, nn->snode, rest);
+	return true;
+}
+
+/* A keyed list whose entries the walk reads one by one. */
+static bool nb_op_is_root_list(const struct lysc_node *snode)
+{
+	return snode->nodetype == LYS_LIST && !snode->parent && yang_snode_num_keys(snode) &&
+	       snode->priv;
+}
+
+/* A branch of a walk of several failed: the walk goes on without it. */
+static void nb_op_branch_failed(struct nb_op_yield_state *ys, enum nb_error ret)
+{
+	flog_warn(EC_LIB_NB_OPERATIONAL_DATA, "%s: the read of %s failed (%s), the walk goes on",
+		  __func__, ys->xpath, nb_err_name(ret));
+	if (ys->partial == NB_OK)
+		ys->partial = ret;
+}
+
+/*
+ * Point ys->xpath at the next branch of the walk: the next entry of the root
+ * list being read, or the next root ("/"). False when there is none.
+ */
+static bool nb_op_root_walk_next(struct nb_op_yield_state *ys)
+{
+	for (;;) {
+		if (ys->rl_snode) {
+			switch (nb_op_rl_next_entry(ys)) {
+			case NB_OP_RL_WALK:
+				return true;
+			case NB_OP_RL_STOPPED:
+				darr_in_strdup(ys->xpath,
+					       ((struct nb_node *)ys->rl_snode->priv)->xpath);
+				nb_op_branch_failed(ys, NB_ERR_INCONSISTENCY);
+				break;
+			case NB_OP_RL_DONE:
+				break;
+			}
+			ys->rl_snode = NULL;
+		}
+		if (!ys->walk_roots)
+			return false;
+
+		ys->node = _next_top_level_node(ys);
+		if (!ys->node)
+			return false;
+		if (nb_op_is_root_list(ys->node)) {
+			nb_op_rl_begin(ys, ys->node, "");
+			continue;
+		}
+		darr_in_strdup(ys->xpath, "/");
+		darr_in_strcat(ys->xpath, ys->module->name);
+		darr_in_strcat(ys->xpath, ":");
+		darr_in_strcat(ys->xpath, ys->node->name);
+		return true;
+	}
+}
+
+/*
+ * The walk may yield before its next branch: unless it reads a root list
+ * whose cursor cannot find its next entry again after a yield.
+ */
+static bool nb_op_root_walk_may_yield(const struct nb_op_yield_state *ys)
+{
+	if (!ys->rl_snode || ys->rl_cursor.state != NB_OP_RL_AT)
+		return true;
+	return nb_op_rl_may_yield(&ys->rl_cursor, nb_op_rl_has_lookup_next(ys->rl_snode->priv));
+}
+
+/*
+ * An entry read for a path below the list that holds no node of the path's
+ * end: the entry is no part of what the path selects.
+ */
+static bool nb_op_rl_empty_stem(const struct nb_op_yield_state *ys, struct lyd_node *tree)
+{
+	const struct lysc_node *tip;
+	struct lyd_node *node;
+
+	if (!ys->rl_snode || !ys->rl_rest || !ys->rl_rest[0] || tree->schema != ys->rl_snode ||
+	    !darr_len(ys->schema_path))
+		return false;
+	tip = *darr_last(ys->schema_path);
+	LYD_TREE_DFS_BEGIN (tree, node) {
+		if (node->schema == tip)
+			return false;
+		LYD_TREE_DFS_END(tree, node);
+	}
+	return true;
+}
+
 static void *nb_op_root_walk_branch_finished(struct nb_op_yield_state *ys, enum nb_error ret)
 {
 	unsigned long min_us = MAX(1, NB_OP_WALK_INTERVAL_US / 50000);
@@ -2218,14 +2643,36 @@ static void *nb_op_root_walk_branch_finished(struct nb_op_yield_state *ys, enum 
 	LY_ERR err;
 
 	do {
-		const struct lyd_node *tree = ys_root_node(ys);
+		struct lyd_node *tree = ys_root_node(ys);
 
+		/*
+		 * A branch that fails is left out, the walk goes on unless the
+		 * caller stopped it. Not found is a branch without data.
+		 */
+		if (ret != NB_OK) {
+			if (ys->stopped)
+				break;
+			if (ret != NB_ERR_NOT_FOUND)
+				nb_op_branch_failed(ys, ret);
+			if (tree) {
+				lyd_free_all(tree);
+				ys->node_infos[0].inner = NULL;
+				tree = NULL;
+			}
+			ret = NB_OK;
+		}
+
+		if (tree && nb_op_rl_empty_stem(ys, tree)) {
+			lyd_free_all(tree);
+			ys->node_infos[0].inner = NULL;
+			tree = NULL;
+		}
 		if (tree) {
 			/*
 			 * Merge results.
 			 */
 			if (!ys->top_level_tree)
-				ys->top_level_tree = (struct lyd_node *)tree;
+				ys->top_level_tree = tree;
 			else {
 				/* merge the new data into the existing tree */
 				err = lyd_merge_siblings(&ys->top_level_tree, tree,
@@ -2246,7 +2693,8 @@ static void *nb_op_root_walk_branch_finished(struct nb_op_yield_state *ys, enum 
 		/* make sure tree == NULL for when we are called back */
 		assert(ys_root_node(ys) == NULL);
 
-		if (tree && monotime_since(&ys->start_time, NULL) > NB_OP_WALK_INTERVAL_US) {
+		if (tree && monotime_since(&ys->start_time, NULL) > NB_OP_WALK_INTERVAL_US &&
+		    nb_op_root_walk_may_yield(ys)) {
 			/* come back for next branch */
 			event_add_timer_tv(event_loop, nb_op_root_walk_continue, ys, &tv,
 					   &ys->walk_ev);
@@ -2254,17 +2702,10 @@ static void *nb_op_root_walk_branch_finished(struct nb_op_yield_state *ys, enum 
 		}
 
 		/*
-		 * Process next schema node
+		 * Process next branch
 		 */
-
-		ys->node = _next_top_level_node(ys);
-		if (!ys->node)
+		if (!nb_op_root_walk_next(ys))
 			break;
-
-		darr_in_strdup(ys->xpath, "/");
-		darr_in_strcat(ys->xpath, ys->module->name);
-		darr_in_strcat(ys->xpath, ":");
-		darr_in_strcat(ys->xpath, ys->node->name);
 
 		ret = nb_op_walk_start(ys);
 		if (ret == NB_YIELD) {
@@ -2273,10 +2714,16 @@ static void *nb_op_root_walk_branch_finished(struct nb_op_yield_state *ys, enum 
 				return ys;
 			assert(ret != NB_YIELD);
 		}
-	} while (ret == NB_OK);
+	} while (true);
 
-	/* We are done with the top-level walk */
-	(*ys->finish)(ys->top_level_tree, ys->finish_arg, ret);
+	/*
+	 * We are done with the top-level walk: what the branches gave, with
+	 * the error of the first that failed, or the error that ended it.
+	 */
+	if (ret != NB_OK)
+		(*ys->finish)(NULL, ys->finish_arg, ret);
+	else
+		(*ys->finish)(ys->top_level_tree, ys->finish_arg, ys->partial);
 	nb_op_free_yield_state(ys, false);
 	return NULL;
 }
@@ -2287,12 +2734,29 @@ void *nb_oper_walk(const char *xpath, struct yang_translator *translator,
 {
 	struct nb_op_yield_state *ys;
 	enum nb_error ret;
+	size_t cut;
 
 	ys = nb_op_create_yield_state(xpath, translator, flags, should_batch,
 				      cb, cb_arg, finish, finish_arg);
 
 	/* Handle root level query specially */
-	if (!strcmp(xpath, "/") || !strcmp(xpath, "/*"))
+	if (!strcmp(xpath, "/") || !strcmp(xpath, "/*")) {
+		ys->walk_roots = true;
+		return nb_op_root_walk_branch_finished(ys, NB_OK);
+	}
+
+	/*
+	 * A predicate that reads what the rest of the query does not: read
+	 * what it filters whole, the reader filters.
+	 */
+	cut = nb_op_filter_end(ys->xpath);
+	if (cut) {
+		darr_setlen(ys->xpath, cut + 1);
+		ys->xpath[cut] = 0;
+	}
+
+	/* A root list's entries, one by one */
+	if (nb_op_rl_query(ys))
 		return nb_op_root_walk_branch_finished(ys, NB_OK);
 
 	ret = nb_op_walk_start(ys);
@@ -2303,7 +2767,7 @@ void *nb_oper_walk(const char *xpath, struct yang_translator *translator,
 	}
 
 	assert(ret != NB_YIELD);
-	(void)(*ys->finish)(ys_root_node(ys), ys->finish_arg, ret);
+	(void)(*ys->finish)(ret == NB_OK ? ys_root_node(ys) : NULL, ys->finish_arg, ret);
 	nb_op_free_yield_state(ys, false);
 	return NULL;
 }

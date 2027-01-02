@@ -347,23 +347,20 @@ static int bindings_validate(struct refs_walk *walk, const struct lyd_node *root
 int bgp_model_policy_refs_validate(const struct lyd_node *tree, char *errmsg, size_t errmsg_len)
 {
 	struct refs_walk walk = { .tree = tree, .errmsg = errmsg, .errmsg_len = errmsg_len };
-	const struct lyd_node *l3vpn, *domain;
+	const struct lyd_node *vrf, *domain;
 	size_t at;
 	int ret;
 
 	if (!tree)
 		return NB_OK;
 	ret = bindings_validate(&walk, bgp_model_top(tree));
-	for (l3vpn = bgp_model_tenant_next(tree, NULL); ret == NB_OK && l3vpn;
-	     l3vpn = bgp_model_tenant_next(tree, l3vpn)) {
-		ret = bindings_validate(&walk, yang_dnode_get(l3vpn, "frr-bgp:bgp"));
+	for (vrf = bgp_model_tenant_next(tree, NULL); ret == NB_OK && vrf;
+	     vrf = bgp_model_tenant_next(tree, vrf)) {
+		ret = bindings_validate(&walk, yang_dnode_get(vrf, "frr-bgp:bgp"));
 		/* the IP-VRF of the tenant in each domain */
-		LY_LIST_FOR (lyd_child(l3vpn), domain) {
-			if (ret != NB_OK)
-				break;
-			if (!strcmp(domain->schema->name, "domain"))
-				ret = bindings_validate(&walk, domain);
-		}
+		for (domain = bgp_model_ipvrf_next(vrf, NULL); ret == NB_OK && domain;
+		     domain = bgp_model_ipvrf_next(vrf, domain))
+			ret = bindings_validate(&walk, domain);
 	}
 	for (at = 0; at < array_size(walk.done); at++)
 		ly_set_erase(&walk.done[at], NULL);

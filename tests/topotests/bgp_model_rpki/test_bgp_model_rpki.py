@@ -6,7 +6,7 @@
 """
 RPKI configured through the model (frr-bgp-rpki), bgpd --model -M rpki.
 
-r2 starts with the tree of r2/frr.conf: l3vpn default with the cache of
+r2 starts with the tree of r2/frr.conf: vrf default with the cache of
 preference 1 at r1 (port 15432), the tenant red (VRF vrf10) with the cache
 at r3. r1 runs RTR caches on ports 15432 and 15433 of both its addresses,
 r3 one on port 15432 (the rtrd.py of bgp_rpki_topo1: each logs the
@@ -59,10 +59,10 @@ from lib.topogen import Topogen, get_topogen
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
-SERVICES = "/frr-services:services"
-BASE = SERVICES + "/l3vpn[name='default']/frr-bgp:bgp"
+VRF = "/frr-vrf:vrf"
+BASE = "/frr-vrf:vrf[name='default']/frr-bgp:bgp"
 RPKI = BASE + "/frr-bgp-rpki:rpki"
-RED = SERVICES + "/l3vpn[name='red']/frr-bgp:bgp"
+RED = "/frr-vrf:vrf[name='red']/frr-bgp:bgp"
 RED_RPKI = RED + "/frr-bgp-rpki:rpki"
 MODULE = "frr-bgp-rpki:rpki"
 
@@ -320,7 +320,7 @@ def test_the_configuration_loads(tgen):
 
 def test_both_vrfs_connect_from_the_section(tgen):
     r2 = tgen.gears["r2"]
-    wait_for(synced(r2, "192.0.2.1", 15432), "l3vpn default", count=90)
+    wait_for(synced(r2, "192.0.2.1", 15432), "vrf default", count=90)
     wait_for(synced(r2, "192.0.3.3", 15432, vrf="vrf10"), "red", count=90)
     for vrf in (None, "vrf10"):
         got = configuration(r2, vrf)
@@ -416,16 +416,14 @@ def test_expire_interval(tgen):
 def test_refusals(tgen):
     r2 = tgen.gears["r2"]
     before = connections(tgen, "r1", 15432)
-    edit_refused(
-        r2, "merge", RPKI, {MODULE: {"expire-interval": 1000}}, EXPIRE, SERVICES
-    )
+    edit_refused(r2, "merge", RPKI, {MODULE: {"expire-interval": 1000}}, EXPIRE, VRF)
     edit_refused(
         r2,
         "merge",
         RPKI,
         {MODULE: {"polling-period": 7201}},
         EXPIRE,
-        SERVICES,
+        VRF,
     )
     ssh = {
         "preference": 3,
@@ -438,7 +436,7 @@ def test_refusals(tgen):
         RPKI,
         {MODULE: {"cache": [ssh]}},
         SSH_NAME if ssh_built(r2) else NO_SSH,
-        SERVICES,
+        VRF,
     )
     edit_refused(
         r2,
@@ -446,7 +444,7 @@ def test_refusals(tgen):
         RPKI,
         {MODULE: {"cache": [cache(preference=4, **{"source-address": "2001:db8::2"})]}},
         SOURCE_FAMILY,
-        SERVICES,
+        VRF,
     )
     wait_for(synced(r2, "192.0.2.1", 15432), "the connection after the refusals")
     assert connections(tgen, "r1", 15432) == before
@@ -593,7 +591,7 @@ def test_an_ssh_cache(tgen):
         },
     }
     if not ssh_built(r2):
-        edit_refused(r2, "merge", RPKI, {MODULE: {"cache": [ssh]}}, NO_SSH, SERVICES)
+        edit_refused(r2, "merge", RPKI, {MODULE: {"cache": [ssh]}}, NO_SSH, VRF)
         assert sorted(servers(r2)) == [1]
         return
     rpki_merge(r2, {"cache": [ssh]})
@@ -634,7 +632,7 @@ def test_the_last_cache_and_the_rpki_of_a_vrf(tgen):
     # the rpki of red: deleted ends its connection, the default VRF's stays
     edit_ok(r2, "delete", RED_RPKI)
     wait_for(no_rpki(r2, "vrf10"), "red without rpki")
-    wait_for(synced(r2, "192.0.2.1", 15432), "l3vpn default beside red")
+    wait_for(synced(r2, "192.0.2.1", 15432), "vrf default beside red")
     restarted(
         tgen,
         lambda: rpki_merge(
@@ -679,12 +677,12 @@ def settled_descriptors(router):
 
 
 def tenant(name, vrf, bgp=True, rpki=True):
-    l3vpn = {"name": name, "vrf": vrf}
+    entry = {"name": name, "linux-vrf": vrf}
     if bgp:
-        l3vpn["frr-bgp:bgp"] = {"router-id": "10.0.0.2"}
+        entry["frr-bgp:bgp"] = {"router-id": "10.0.0.2"}
     if rpki:
-        l3vpn["frr-bgp:bgp"][MODULE] = {"retry-interval": 9}
-    return {"frr-services:services": {"l3vpn": [l3vpn]}}
+        entry["frr-bgp:bgp"][MODULE] = {"retry-interval": 9}
+    return {"frr-vrf:vrf": [entry]}
 
 
 def test_a_removed_tenant_frees_its_rpki(tgen):
@@ -702,11 +700,11 @@ def test_a_removed_tenant_frees_its_rpki(tgen):
         r2.cmd_raises("ip link set %s up" % vrf)
     for _ in range(2):
         for name, vrf, below, without in removals:
-            xpath = SERVICES + "/l3vpn[name='%s']" % name
+            xpath = "/frr-vrf:vrf[name='%s']" % name
             if without is not None:
-                edit_ok(r2, "merge", SERVICES, tenant(name, vrf, **without))
+                edit_ok(r2, "merge", xpath, tenant(name, vrf, **without))
             want = settled_descriptors(r2)
-            edit_ok(r2, "merge", SERVICES, tenant(name, vrf))
+            edit_ok(r2, "merge", xpath, tenant(name, vrf))
 
             def timer():
                 got = configuration(r2, vrf)
@@ -727,7 +725,7 @@ def test_a_removed_tenant_frees_its_rpki(tgen):
             wait_for(freed, "%s without %s" % (name, below or "the tenant"))
             assert configuration(r2, vrf) == {}
     for name in ("blue1", "blue2"):
-        edit_ok(r2, "delete", SERVICES + "/l3vpn[name='%s']" % name)
+        edit_ok(r2, "delete", "/frr-vrf:vrf[name='%s']" % name)
 
 
 def test_cold_start(tgen):
@@ -737,7 +735,7 @@ def test_cold_start(tgen):
     r2.net.killRouterDaemons(["bgpd"])
     r2.net.startRouterDaemons(["bgpd"])
     config_loads_ok(r2)
-    wait_for(synced(r2, "192.0.2.1", 15432), "l3vpn default after the start", count=90)
+    wait_for(synced(r2, "192.0.2.1", 15432), "vrf default after the start", count=90)
     wait_for(
         synced(r2, "192.0.3.3", 15432, vrf="vrf10"), "red after the start", count=90
     )
@@ -761,10 +759,10 @@ def backend(router, present=True):
 
 def test_without_the_module(tgen):
     r4 = tgen.gears["r4"]
-    xpath = SERVICES + "/l3vpn[name='default']/frr-bgp:bgp/frr-bgp-rpki:rpki"
+    xpath = "/frr-vrf:vrf[name='default']/frr-bgp:bgp/frr-bgp-rpki:rpki"
     data = {MODULE: {"cache": [cache(host="192.0.4.1")]}}
     wait_for(backend(r4), "r4's bgpd is no backend of mgmtd")
-    edit_refused(r4, "merge", xpath, data, NO_MODULE, SERVICES)
+    edit_refused(r4, "merge", xpath, data, NO_MODULE, VRF)
 
     r4.net.killRouterDaemons(["bgpd"])
     wait_for(backend(r4, present=False), "r4's bgpd did not stop")

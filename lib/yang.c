@@ -433,6 +433,38 @@ unsigned int yang_snode_num_keys(const struct lysc_node *snode)
 	return count;
 }
 
+LY_ERR yang_dnode_select(const struct lyd_node *tree, const char *xpath,
+			 struct lyd_node **selection)
+{
+	struct ly_set *set = NULL;
+	struct lyd_node *dup;
+	LY_ERR err;
+
+	*selection = NULL;
+	if (!tree)
+		return LY_SUCCESS;
+	err = lyd_find_xpath(tree, xpath, &set);
+	for (uint32_t k = 0; !err && k < set->count; k++) {
+		/* as yang_dnode_dup(): a copy fails only when memory does */
+		err = lyd_dup_single(set->dnodes[k], NULL,
+				     LYD_DUP_RECURSIVE | LYD_DUP_WITH_PARENTS | LYD_DUP_WITH_FLAGS,
+				     &dup);
+		assert(!err);
+		while (lyd_parent(dup))
+			dup = lyd_parent(dup);
+		/* the copies of one tree never collide: shared parents merge */
+		err = lyd_merge_siblings(selection, dup, LYD_MERGE_DESTRUCT | LYD_MERGE_WITH_FLAGS);
+	}
+	ly_set_free(set, NULL);
+	if (err) {
+		lyd_free_all(*selection);
+		*selection = NULL;
+	} else if (*selection) {
+		*selection = lyd_first_sibling(*selection);
+	}
+	return err;
+}
+
 char *yang_dnode_get_path(const struct lyd_node *dnode, char *xpath,
 			  size_t xpath_len)
 {

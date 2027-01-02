@@ -16,8 +16,8 @@ that two FRR routers with IPv6-only EVPN peering and IPv6 VTEPs can
 exchange type-3 routes and install remote VTEPs.
 
 r1 and r2 run bgpd --model: BGP and EVPN are the YANG section of their
-frr.conf. Each declares VNI 101 as the bridge domain bd101 of l3vpn
-default.
+frr.conf. Each declares VNI 101 as the pure layer 2 bridge domain
+bd101.
 """
 
 import json

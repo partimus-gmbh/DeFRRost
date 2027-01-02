@@ -15,36 +15,36 @@ from lib.topolog import logger
 BGPD_MODEL = ("bgpd", "--model -M bmp")
 
 
-def bgp_xpath(l3vpn="default"):
-    "The xpath of the BGP instance of an l3vpn."
-    return "/frr-services:services/l3vpn[name='%s']/frr-bgp:bgp" % l3vpn
+def bgp_xpath(vrf="default"):
+    "The xpath of the BGP instance of a vrf entry."
+    return "/frr-vrf:vrf[name='%s']/frr-bgp:bgp" % vrf
 
 
-def bmp_xpath(l3vpn="default"):
-    "The xpath of the BMP configuration of an l3vpn's BGP instance."
-    return bgp_xpath(l3vpn) + "/frr-bgp-bmp:bmp"
+def bmp_xpath(vrf="default"):
+    "The xpath of the BMP configuration of a vrf entry's BGP instance."
+    return bgp_xpath(vrf) + "/frr-bgp-bmp:bmp"
 
 
-def station_group_xpath(name, l3vpn="default"):
-    "The xpath of a BMP station-group of an l3vpn's BGP instance."
-    return bmp_xpath(l3vpn) + "/station-group[name='%s']" % name
+def station_group_xpath(name, vrf="default"):
+    "The xpath of a BMP station-group of a vrf entry's BGP instance."
+    return bmp_xpath(vrf) + "/station-group[name='%s']" % name
 
 
-def station_group_merge(router, name, leaves, l3vpn="default"):
-    """Merge leaves into the BMP station-group name of an l3vpn and commit.
+def station_group_merge(router, name, leaves, vrf="default"):
+    """Merge leaves into the BMP station-group name of a vrf entry and commit.
     Returns the output of the commit."""
     group = {"name": name}
     group.update(leaves)
     return edit_ok(
         router,
         "merge",
-        bmp_xpath(l3vpn),
+        bmp_xpath(vrf),
         {"frr-bgp-bmp:bmp": {"station-group": [group]}},
     )
 
 
-def rd_merge(router, l3vpn, administrator, number):
-    "Set the export RD of both unicast families of an l3vpn in one commit."
+def rd_merge(router, vrf, administrator, number):
+    "Set the export RD of both unicast families of a vrf entry in one commit."
     rd = {
         "vpn-leaking": {
             "export-route-distinguisher": {
@@ -55,24 +55,22 @@ def rd_merge(router, l3vpn, administrator, number):
     edit_ok(
         router,
         "merge",
-        bgp_xpath(l3vpn),
+        bgp_xpath(vrf),
         {"frr-bgp:bgp": {"address-family": {"ipv4-unicast": rd, "ipv6-unicast": rd}}},
     )
 
 
-def router_id_merge(router, l3vpn, router_id):
-    "Set the router-id of an l3vpn's BGP instance."
-    edit_ok(
-        router, "merge", bgp_xpath(l3vpn), {"frr-bgp:bgp": {"router-id": router_id}}
-    )
+def router_id_merge(router, vrf, router_id):
+    "Set the router-id of a vrf entry's BGP instance."
+    edit_ok(router, "merge", bgp_xpath(vrf), {"frr-bgp:bgp": {"router-id": router_id}})
 
 
-def neighbors_admin_state(router, neighbors, state, l3vpn="default"):
-    "Set the admin-state of neighbors of an l3vpn's BGP instance in one commit."
+def neighbors_admin_state(router, neighbors, state, vrf="default"):
+    "Set the admin-state of neighbors of a vrf entry's BGP instance in one commit."
     edit_ok(
         router,
         "merge",
-        bgp_xpath(l3vpn),
+        bgp_xpath(vrf),
         {
             "frr-bgp:bgp": {
                 "neighbor": [{"address": n, "admin-state": state} for n in neighbors]
@@ -81,10 +79,10 @@ def neighbors_admin_state(router, neighbors, state, l3vpn="default"):
     )
 
 
-def networks_update(router, prefixes, update=True, l3vpn="default"):
-    """Announce prefixes as networks of the unicast families of an l3vpn's
+def networks_update(router, prefixes, update=True, vrf="default"):
+    """Announce prefixes as networks of the unicast families of a vrf entry's
     BGP instance, or withdraw them (update False), in one commit."""
-    xpath = bgp_xpath(l3vpn)
+    xpath = bgp_xpath(vrf)
     families = {}
     for prefix in prefixes:
         network = ipaddress.ip_network(prefix)

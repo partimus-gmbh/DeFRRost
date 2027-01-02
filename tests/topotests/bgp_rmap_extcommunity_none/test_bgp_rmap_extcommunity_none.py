@@ -25,7 +25,10 @@ sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
 from lib import topotest
-from lib.mgmt_edit import edit_ok
+from lib.mgmt_edit import (
+    edit_ok,
+    vrf_xpath,
+)
 from lib.topogen import Topogen, TopoRouter, get_topogen
 
 
@@ -91,25 +94,23 @@ def test_bgp_extcommunity_none():
     edit_ok(
         router,
         "merge",
-        "/frr-services:services",
+        vrf_xpath("default"),
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "default",
-                        "frr-bgp:bgp": {
-                            "neighbor": [
-                                {
-                                    "address": "192.168.1.2",
-                                    "address-family": {
-                                        "ipv4-unicast": {"import-route-map": "r2"}
-                                    },
-                                }
-                            ]
-                        },
-                    }
-                ]
-            }
+            "frr-vrf:vrf": [
+                {
+                    "name": "default",
+                    "frr-bgp:bgp": {
+                        "neighbor": [
+                            {
+                                "address": "192.168.1.2",
+                                "address-family": {
+                                    "ipv4-unicast": {"import-route-map": "r2"}
+                                },
+                            }
+                        ]
+                    },
+                }
+            ]
         },
     )
 

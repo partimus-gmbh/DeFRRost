@@ -1,0 +1,101 @@
+{
+  "frr-services:services": {
+    "domain": [
+      {
+        "name": "dc",
+        "transport": {
+          "vxlan": {}
+        }
+      }
+    ],
+    "vpls": [
+      {
+        "name": "web-frontend",
+        "vrf": "tenant-red",
+        "domain": [
+          {
+            "name": "dc",
+            "evpn": {
+              "vni": 100
+            }
+          }
+        ],
+        "irb": {}
+      },
+      {
+        "name": "pure-l2-backup",
+        "domain": [
+          {
+            "name": "dc",
+            "evpn": {
+              "vni": 999
+            }
+          }
+        ]
+      }
+    ]
+  },
+  "frr-vrf:vrf": [
+    {
+      "name": "default",
+      "type": "underlay",
+      "frr-bgp:bgp": {
+        "autonomous-system": 64500,
+        "router-id": "192.0.2.11",
+        "group": [
+          {
+            "name": "FABRIC",
+            "remote-as": "internal",
+            "domain": [
+              "dc"
+            ],
+            "address-family": {
+              "l2vpn-evpn": {
+                "admin-state": "enable"
+              }
+            }
+          }
+        ],
+        "neighbor": [
+          {
+            "address": "192.0.2.250",
+            "group": "FABRIC"
+          }
+        ]
+      }
+    },
+    {
+      "name": "tenant-red",
+      "type": "tenant",
+      "linux-vrf": "red",
+      "frr-services:l3vpn": {
+        "domain": [
+          {
+            "name": "dc",
+            "evpn": {
+              "l3vni": 2001,
+              "route-target": {
+                "import": {
+                  "as2": [
+                    {
+                      "global-admin": 64500,
+                      "local-admin": 101
+                    }
+                  ]
+                },
+                "export": {
+                  "as2": [
+                    {
+                      "global-admin": 64500,
+                      "local-admin": 101
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        ]
+      }
+    }
+  ]
+}

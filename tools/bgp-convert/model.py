@@ -15,12 +15,34 @@ classic lines left it in.
 """
 
 import glob
+import importlib.util
 import json
 import os
 import re
 
-# The l3vpn that holds the instance of the default VRF.
-DEFAULT_L3VPN = "default"
+# The root list of VRFs (frr-vrf), which holds every instance but views.
+VRF = "frr-vrf:vrf"
+# The vrf entry that holds the instance of the default VRF.
+DEFAULT_VRF = "default"
+# The longest VRF name the kernel takes. A classic VRF of a longer name
+# has no Linux VRF, so no vrf entry can name it.
+IFNAMSIZ = 15
+VRF_NAME = "a VRF name of more than 15 characters"
+
+
+def _load_migrate():
+    """tools/vrf-migrate/migrate.py, the one place of the rules that derive
+    a vrf entry's type."""
+    path = os.path.join(
+        os.path.dirname(os.path.abspath(__file__)), "..", "vrf-migrate", "migrate.py"
+    )
+    spec = importlib.util.spec_from_file_location("vrf_migrate", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+_migrate = _load_migrate()
 
 # The families a neighbor is in when no layer says (YANG defaults of
 # neighbor-defaults/address-family/*/admin-state).
@@ -45,16 +67,58 @@ FAMILY_ORDER = [
 ]
 
 
-def l3vpn_vrf(entry):
-    "The VRF of an l3vpn entry of frr-services: its vrf, else its name."
-    return entry.get("vrf", entry["name"])
+def linux_vrf(entry):
+    "The Linux VRF of a vrf entry: its linux-vrf, else its name."
+    return entry.get("linux-vrf", entry["name"])
+
+
+def vrf_entry(doc, vrf, make=True):
+    """The entry of doc's vrf list whose Linux VRF is vrf. Where there is
+    none: None, or with make a new entry of the VRF's name, default
+    first."""
+    entries = doc.setdefault(VRF, []) if make else doc.get(VRF, [])
+    for entry in entries:
+        if linux_vrf(entry) == vrf:
+            return entry
+    if not make:
+        return None
+    entry = {"name": vrf}
+    if vrf == DEFAULT_VRF:
+        entries.insert(0, entry)
+    else:
+        entries.append(entry)
+    return entry
+
+
+# a type and what it permits: (underlay, tenant)
+_TYPE_FLAGS = {t: k for k, t in _migrate.TYPES.items()}
+
+
+def with_types(doc):
+    """doc with the type each vrf entry's configuration needs, by the rules
+    of tools/vrf-migrate (entry_type()). A type written is kept where it
+    permits more: the converter adds what a configuration needs and never
+    takes a permission away."""
+    svc = doc.get(_migrate.SVC) or {}
+    underlays = {d.get("underlay-vrf") for d in svc.get("domain") or []}
+    vpls_vrfs = {v.get("vrf") for v in svc.get("vpls") or []}
+    entries = doc.get(VRF) or []
+    for i, entry in enumerate(entries):
+        need = _TYPE_FLAGS[_migrate.entry_type(entry, underlays, vpls_vrfs)]
+        has = _TYPE_FLAGS[None if entry.get("type") == "plain" else entry.get("type")]
+        want = _migrate.TYPES[(need[0] or has[0], need[1] or has[1])]
+        if want is None or entry.get("type") == want:
+            continue
+        rest = {k: v for k, v in entry.items() if k != "type"}
+        entries[i] = _migrate._with_after(rest, ("name",), "type", want)
+    return doc
 
 
 def place_instance(doc, kind, name, tree):
     """Put an instance's subtree into the document. The only place that
     knows where an instance lives in the model: the base instance is the
-    bgp of the l3vpn named default, a view is an entry of the view list of
-    frr-bgp:bgp, the instance of a VRF is the bgp of the l3vpn of that
+    bgp of the vrf entry default, a view is an entry of the view list of
+    frr-bgp:bgp, the instance of a VRF is the bgp of the vrf entry of that
     name."""
     if kind == "view":
         views = doc.setdefault("frr-bgp:bgp", {}).setdefault("view", [])
@@ -63,21 +127,21 @@ def place_instance(doc, kind, name, tree):
         views.append(entry)
         return
     if kind == "base":
-        name = DEFAULT_L3VPN
+        name = DEFAULT_VRF
     elif kind != "vrf":
         raise ValueError("instance kind %s" % kind)
-    l3vpns = doc.setdefault("frr-services:services", {}).setdefault("l3vpn", [])
-    for entry in l3vpns:
+    entries = doc.setdefault(VRF, [])
+    for entry in entries:
         if entry["name"] == name:
             merged = dict(tree)
-            merged.update(entry["frr-bgp:bgp"])
+            merged.update(entry.get("frr-bgp:bgp", {}))
             entry["frr-bgp:bgp"] = merged
             return
     entry = {"name": name, "frr-bgp:bgp": tree}
-    if name == DEFAULT_L3VPN:
-        l3vpns.insert(0, entry)
+    if name == DEFAULT_VRF:
+        entries.insert(0, entry)
     else:
-        l3vpns.append(entry)
+        entries.append(entry)
 
 
 def place_all_instances(doc, tree):
@@ -210,6 +274,7 @@ def document_rds(result, pins=None):
         ]
     place_all_instances(doc, tree)
     pins, notes = source_rds(doc, pins)
+    with_types(doc)
     return doc, pins, notes
 
 
@@ -226,11 +291,11 @@ _LEAKING = (
 )
 
 
-def _l3vpn_bgps(doc):
-    """The bgp of each l3vpn of doc that has one, by the l3vpn's name."""
+def _vrf_bgps(doc):
+    """The bgp of each vrf entry of doc that has one, by the entry's name."""
     return {
         entry["name"]: entry["frr-bgp:bgp"]
-        for entry in doc.get("frr-services:services", {}).get("l3vpn", [])
+        for entry in doc.get(VRF, [])
         if "frr-bgp:bgp" in entry
     }
 
@@ -286,8 +351,8 @@ def _rd_text(rd):
 
 
 def source_rds(doc, pins=None):
-    """Write export-route-distinguisher on each family of an l3vpn that
-    another l3vpn imports (import-from-instance) and that has none: the
+    """Write export-route-distinguisher on each family of a vrf entry that
+    another entry imports (import-from-instance) and that has none: the
     model needs it, classic generates one from the router ID and an index
     of the order the instances were made. The RD is the one pinned for the
     family, else the one of the instance's other family, else a new one
@@ -296,13 +361,13 @@ def source_rds(doc, pins=None):
     the RDs follow from the configuration, not from the order of its
     blocks.
 
-    pins: {(l3vpn name, family): RD} of a state before (an RD written stays
+    pins: {(vrf name, family): RD} of a state before (an RD written stays
     as long as the instance does, so that a later source does not move it
     and an import made again finds it). A pinned family that is no source
     any more keeps its RD while it neither imports nor leaks with the VPN
-    table (leaks_nothing()). Returns (pins, notes): the pins of the l3vpns that
-    still have a bgp, and a line per l3vpn that got a new RD."""
-    bgps = _l3vpn_bgps(doc)
+    table (leaks_nothing()). Returns (pins, notes): the pins of the entries
+    that still have a bgp, and a line per entry that got a new RD."""
+    bgps = _vrf_bgps(doc)
     sources = set()
     for name, bgp in bgps.items():
         for family in bgp.get("address-family", {}):
@@ -316,7 +381,7 @@ def source_rds(doc, pins=None):
     made = {}
     for name, family in sorted(
         sources | set(pins),
-        key=lambda k: (k[0] != DEFAULT_L3VPN, k[0], FAMILY_ORDER.index(k[1])),
+        key=lambda k: (k[0] != DEFAULT_VRF, k[0], FAMILY_ORDER.index(k[1])),
     ):
         bgp = bgps[name]
         vpn = _leaking(bgp, family)
@@ -326,7 +391,7 @@ def source_rds(doc, pins=None):
             continue
         rd = pins.get((name, family)) or of_instance.get(name)
         if rd is None:
-            rd = _new_rd(bgp, bgps.get(DEFAULT_L3VPN), used)
+            rd = _new_rd(bgp, bgps.get(DEFAULT_VRF), used)
             used.add(_rd_text(rd))
             of_instance[name] = rd
         if (name, family) not in pins:
@@ -338,7 +403,7 @@ def source_rds(doc, pins=None):
         ] = json.loads(json.dumps(rd))
         bgp["address-family"] = {f: afs[f] for f in _ordered_families(afs)}
     notes = [
-        "RD %s written on l3vpn %s (%s), which another instance imports"
+        "RD %s written on vrf %s (%s), which another instance imports"
         % (_rd_text(pins[(name, families[0])]), name, ", ".join(families))
         for name, families in sorted(made.items())
     ]
@@ -443,11 +508,27 @@ def _module_file(name, yang_dirs):
     return None
 
 
-def model_driven(name, yang_dirs):
-    """Whether the module name is marked model-driven (frr-cli.yang), the
-    only modules mgmtd takes in a section, as the first of yang_dirs that
-    has it says. A module no directory has is left to yanglint, which says
-    that it is missing."""
+def _top_statements(text):
+    """The top-level data nodes of a module's text: {name: the text of the
+    statement's body up to its first substatement that opens a block}."""
+    out = {}
+    for m in re.finditer(
+        r"^  (?:container|list|leaf|leaf-list|choice|anydata|anyxml)\s+([\w.-]+)\s*\{",
+        text,
+        re.M,
+    ):
+        end = text.find("{", m.end())
+        out[m.group(1)] = text[m.end() : end if end >= 0 else len(text)]
+    return out
+
+
+def model_driven(top, yang_dirs):
+    """Whether the top-level node top ("module:node") is model-driven
+    (frr-cli.yang), the only top-level nodes mgmtd takes in a section, as
+    the first of yang_dirs that has the module says: the module is marked,
+    or the node's own statement is. A module no directory has is left to
+    yanglint, which says that it is missing."""
+    name, _, node = top.partition(":")
     path = _module_file(name, yang_dirs)
     if path is None:
         return True
@@ -462,7 +543,10 @@ def model_driven(name, yang_dirs):
     if not found:
         return False
     mark = r"^\s*%s:model-driven\s*;" % re.escape(found.group(1))
-    return re.search(mark, text, re.M) is not None
+    if re.search(r"^  %s:model-driven\s*;" % re.escape(found.group(1)), text, re.M):
+        return True
+    body = _top_statements(text).get(node)
+    return body is not None and re.search(mark, body, re.M) is not None
 
 
 def module_files(doc, yang_dirs):

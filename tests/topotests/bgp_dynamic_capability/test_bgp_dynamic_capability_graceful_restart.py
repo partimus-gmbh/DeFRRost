@@ -25,7 +25,10 @@ sys.path.append(os.path.join(CWD, "../"))
 # pylint: disable=C0413
 from lib import topotest
 from lib.topogen import Topogen, get_topogen
-from lib.mgmt_edit import edit_ok
+from lib.mgmt_edit import (
+    edit_ok,
+    vrf_xpath,
+)
 from lib.common_config import step
 
 
@@ -103,21 +106,19 @@ def test_bgp_dynamic_capability_graceful_restart():
     edit_ok(
         r2,
         "merge",
-        "/frr-services:services",
+        vrf_xpath("default"),
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "default",
-                        "frr-bgp:bgp": {
-                            "graceful-restart": {
-                                "restart-time": 123,
-                                "long-lived-stale-time": 5,
-                            }
-                        },
-                    }
-                ]
-            }
+            "frr-vrf:vrf": [
+                {
+                    "name": "default",
+                    "frr-bgp:bgp": {
+                        "graceful-restart": {
+                            "restart-time": 123,
+                            "long-lived-stale-time": 5,
+                        }
+                    },
+                }
+            ]
         },
     )
 
@@ -174,16 +175,14 @@ def test_bgp_dynamic_capability_graceful_restart():
     edit_ok(
         r2,
         "merge",
-        "/frr-services:services",
+        vrf_xpath("default"),
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "default",
-                        "frr-bgp:bgp": {"graceful-restart": {"notification": False}},
-                    }
-                ]
-            }
+            "frr-vrf:vrf": [
+                {
+                    "name": "default",
+                    "frr-bgp:bgp": {"graceful-restart": {"notification": False}},
+                }
+            ]
         },
     )
 
@@ -231,16 +230,14 @@ def test_bgp_dynamic_capability_graceful_restart():
     edit_ok(
         r1,
         "merge",
-        "/frr-services:services",
+        vrf_xpath("default"),
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "default",
-                        "frr-bgp:bgp": {"graceful-restart": {"mode": "disable"}},
-                    }
-                ]
-            }
+            "frr-vrf:vrf": [
+                {
+                    "name": "default",
+                    "frr-bgp:bgp": {"graceful-restart": {"mode": "disable"}},
+                }
+            ]
         },
     )
 

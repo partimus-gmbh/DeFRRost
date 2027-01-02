@@ -64,7 +64,14 @@ from lib.evpn import (
     evpn_vxlan_dynamic_nh_fdb_reject,
 )
 
-from lib.mgmt_edit import config_loads_ok, datastore, edit_ok
+from lib.mgmt_edit import (
+    config_loads_ok,
+    datastore,
+    edit_ok,
+    edits_ok,
+    vrf_edits,
+    vrf_xpath,
+)
 
 # Required to instantiate the topology builder class.
 from lib.topogen import Topogen, TopoRouter, get_topogen
@@ -72,7 +79,7 @@ from lib.topolog import logger
 
 # The spines, leaves and TORs run bgpd --model: BGP and EVPN are the YANG
 # section of their frr.conf. A TOR's VNI 1000 is a bridge domain of the
-# l3vpn default, as its SVI vlan1000 carries addresses in the default VRF.
+# vrf default, as its SVI vlan1000 carries addresses in the default VRF.
 MODEL_ROUTERS = (
     "spine1",
     "spine2",
@@ -1374,7 +1381,7 @@ def check_rebuilt_es(tgen, dut, observer, esi, originator, mac, vni, vni_count):
     return "\n".join(errors) if errors else None
 
 
-BGP = "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp"
+BGP = "/frr-vrf:vrf[name='default']/frr-bgp:bgp"
 
 
 def check_default_instance_absent(dut):
@@ -1408,16 +1415,12 @@ def test_evpn_mh_bgp_instance_delete_readd():
     originator = tor_ips["torm11"]
     _, mac = compute_host_ip_mac("hostd12")
     vni = 1000
-    services = datastore(dut, "running", "/frr-services:services")
+    services = datastore(dut, "running", vrf_xpath("default"))
     (default,) = [
-        l3vpn
-        for l3vpn in services["frr-services:services"]["l3vpn"]
-        if l3vpn["name"] == "default"
+        entry for entry in services["frr-vrf:vrf"] if entry["name"] == "default"
     ]
     instance = {
-        "frr-services:services": {
-            "l3vpn": [{"name": "default", "frr-bgp:bgp": default["frr-bgp:bgp"]}]
-        }
+        "frr-vrf:vrf": [{"name": "default", "frr-bgp:bgp": default["frr-bgp:bgp"]}]
     }
 
     test_fn = partial(evpn_verify_type4_route, observer, esi, originator, True)
@@ -1445,7 +1448,7 @@ def test_evpn_mh_bgp_instance_delete_readd():
         _, result = topotest.run_and_expect(test_fn, None, count=30, wait=1)
         assert result is None, result
 
-        edit_ok(dut, "merge", "/frr-services:services", instance)
+        edits_ok(dut, vrf_edits("merge", instance))
 
         test_fn = partial(
             check_rebuilt_es, tgen, dut, observer, esi, originator, mac, vni, vni_count

@@ -41,7 +41,7 @@ from lib import static_model
 from lib import topotest
 from lib.topogen import Topogen, get_topogen
 from lib.topolog import logger
-from lib.mgmt_edit import edit_ok
+from lib.mgmt_edit import edit_ok, edits_ok, vrf_edits
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.sharpd, pytest.mark.staticd]
 
@@ -110,13 +110,12 @@ def test_register_nexthops():
     _expect_nht(r1, "10.9.1.1", {"sharp": None}, "sharpd registration")
 
     logger.info("bgpd tracks 10.9.1.1 (iBGP neighbor)")
-    edit_ok(
+    edits_ok(
         r1,
-        "merge",
-        "/frr-services:services",
-        {
-            "frr-services:services": {
-                "l3vpn": [
+        vrf_edits(
+            "merge",
+            {
+                "frr-vrf:vrf": [
                     {
                         "name": "default",
                         "frr-bgp:bgp": {
@@ -126,8 +125,8 @@ def test_register_nexthops():
                         },
                     }
                 ]
-            }
-        },
+            },
+        ),
     )
     _expect_nht(r1, "10.9.1.1", {"sharp": None, "bgp": None}, "bgpd registration")
 

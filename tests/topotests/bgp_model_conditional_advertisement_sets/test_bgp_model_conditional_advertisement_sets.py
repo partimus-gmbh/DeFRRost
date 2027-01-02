@@ -59,7 +59,7 @@ B6 = "2001:db8:b::/48"
 
 RMAP = "/frr-route-map:lib"
 FILTER = "/frr-filter:lib"
-BGP = "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp"
+BGP = "/frr-vrf:vrf[name='default']/frr-bgp:bgp"
 FAMILY = BGP + "/neighbor[address='%s']/address-family/ipv4-unicast"
 FAMILY_V6 = BGP + "/neighbor[address='%s']/address-family/ipv6-unicast"
 COND = FAMILY + "/conditional-advertisement"
@@ -163,9 +163,7 @@ def next_hop_v6(address):
 
 def instance(data):
     "data merged into r1's BGP instance."
-    return {
-        "frr-services:services": {"l3vpn": [{"name": "default", "frr-bgp:bgp": data}]}
-    }
+    return {"frr-vrf:vrf": [{"name": "default", "frr-bgp:bgp": data}]}
 
 
 def outbound(r1, value):

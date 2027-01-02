@@ -30,7 +30,13 @@ from lib import topotest
 from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib.topolog import logger
 from lib.common_config import shutdown_bringup_interface_in_kernel
-from lib.mgmt_edit import config_loads_ok, datastore, edit_ok
+from lib.vrf_types import typed
+from lib.mgmt_edit import (
+    config_loads_ok,
+    datastore,
+    edit_ok,
+    vrf_xpath,
+)
 
 # Required to instantiate the topology builder class.
 
@@ -39,9 +45,8 @@ pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
 # r1 and r2 run bgpd --model: BGP is the YANG section of their frr.conf,
 # and a change of a test is a commit of the tree
-# the instance of the default VRF: the BGP of l3vpn default
-BGP = "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp"
-SERVICES = "/frr-services:services"
+# the instance of the default VRF: the BGP of vrf default
+BGP = "/frr-vrf:vrf[name='default']/frr-bgp:bgp"
 
 # the vpn-leaking of IPv4 unicast of r1's vrf2 as the tree has it now, None
 # while vrf2 has no BGP
@@ -60,7 +65,7 @@ def import_rt(address, number):
 
 
 def retain_commit(router, value):
-    "retain-all-vpn-routes of IPv4 VPN of router's BGP of l3vpn default."
+    "retain-all-vpn-routes of IPv4 VPN of router's BGP of vrf default."
     edit_ok(
         router,
         "merge",
@@ -74,35 +79,28 @@ def retain_commit(router, value):
 
 
 def vrf2_commit(router, vpn):
-    """r1's vrf2 with the vpn-leaking vpn (None: vrf2 has no BGP, classic
-    no router bgp 65500 vrf vrf2), the other l3vpns as frr.conf has them
-    and the BGP of l3vpn default as running has it (retain_commit()
-    changes it): the services replaced whole, so that a list or a leaf
-    that the classic command removes is gone."""
+    """r1's vrf2 with the vpn-leaking vpn (None: no vrf2, classic no router
+    bgp 65500 vrf vrf2), its entry replaced whole, so that a list or a leaf
+    that the classic command removes is gone. The type its content asks is
+    written."""
     VRF2_VPN[0] = vpn
-    services = section("r1")["frr-services:services"]
-    default = [entry for entry in services["l3vpn"] if entry["name"] == "default"]
-    assert len(default) == 1, services
-    base = datastore(router, "running", BGP)
-    assert "frr-bgp:bgp" in base, base
-    default[0]["frr-bgp:bgp"] = base["frr-bgp:bgp"]
-    if vpn is not None:
-        services["l3vpn"].append(
-            {
-                "name": "vrf2",
-                "frr-bgp:bgp": {
-                    "autonomous-system": 65500,
-                    "router-id": "192.0.2.1",
-                    "address-family": {
-                        "ipv4-unicast": {
-                            "redistribute": [{"protocol": "connected"}],
-                            "vpn-leaking": vpn,
-                        }
-                    },
-                },
-            }
-        )
-    edit_ok(router, "replace", SERVICES, {"frr-services:services": services})
+    if vpn is None:
+        edit_ok(router, "remove", vrf_xpath("vrf2"))
+        return
+    entry = {
+        "name": "vrf2",
+        "frr-bgp:bgp": {
+            "autonomous-system": 65500,
+            "router-id": "192.0.2.1",
+            "address-family": {
+                "ipv4-unicast": {
+                    "redistribute": [{"protocol": "connected"}],
+                    "vpn-leaking": vpn,
+                }
+            },
+        },
+    }
+    edit_ok(router, "replace", vrf_xpath("vrf2"), typed({"frr-vrf:vrf": [entry]}))
 
 
 def vrf2_vpn(**change):

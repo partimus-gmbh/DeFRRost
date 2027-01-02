@@ -63,7 +63,10 @@ from lib.bgp import (
     clear_bgp,
 )
 from lib.topojson import build_config_from_json
-from lib.mgmt_edit import edit_ok
+from lib.mgmt_edit import (
+    edit_ok,
+    vrf_xpath,
+)
 
 
 pytestmark = [
@@ -99,7 +102,7 @@ Loopabck_IP = {
 }
 
 
-BGP_XPATH = "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp"
+BGP_XPATH = "/frr-vrf:vrf[name='default']/frr-bgp:bgp"
 
 
 def neighbor_merge(tgen, rname, address, leaves):
@@ -107,16 +110,14 @@ def neighbor_merge(tgen, rname, address, leaves):
     edit_ok(
         tgen.gears[rname],
         "merge",
-        "/frr-services:services",
+        vrf_xpath("default"),
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "default",
-                        "frr-bgp:bgp": {"neighbor": [dict(leaves, address=address)]},
-                    }
-                ]
-            }
+            "frr-vrf:vrf": [
+                {
+                    "name": "default",
+                    "frr-bgp:bgp": {"neighbor": [dict(leaves, address=address)]},
+                }
+            ]
         },
     )
 

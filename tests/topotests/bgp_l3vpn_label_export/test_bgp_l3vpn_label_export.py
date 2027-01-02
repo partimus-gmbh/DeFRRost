@@ -31,7 +31,13 @@ from lib.common_config import (
     step,
     shutdown_bringup_interface_in_kernel,
 )
-from lib.mgmt_edit import config_loads_ok, edit_ok, edits_ok
+from lib.mgmt_edit import (
+    config_loads_ok,
+    edit_ok,
+    edits_ok,
+    vrf_edits,
+    vrf_xpath,
+)
 
 pytestmark = [
     pytest.mark.bgpd,
@@ -42,29 +48,26 @@ pytestmark = [
 
 # r1 and r2 run bgpd --model: BGP is the tree of rN/bgp.json, and a change
 # of a test is a commit of the tree
-SERVICES = "/frr-services:services"
 VRF1_VPN = (
-    SERVICES + "/l3vpn[name='vrf1']/frr-bgp:bgp/address-family/ipv4-unicast/vpn-leaking"
+    "/frr-vrf:vrf[name='vrf1']/frr-bgp:bgp/address-family/ipv4-unicast/vpn-leaking"
 )
 
 
 def vrf1_vpn_commit(router, vpn):
-    "A merge of vpn into the vpn-leaking of IPv4 unicast of router's l3vpn vrf1."
+    "A merge of vpn into the vpn-leaking of IPv4 unicast of router's vrf vrf1."
     edit_ok(
         router,
         "merge",
-        SERVICES,
+        vrf_xpath("vrf1"),
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "vrf1",
-                        "frr-bgp:bgp": {
-                            "address-family": {"ipv4-unicast": {"vpn-leaking": vpn}}
-                        },
-                    }
-                ]
-            }
+            "frr-vrf:vrf": [
+                {
+                    "name": "vrf1",
+                    "frr-bgp:bgp": {
+                        "address-family": {"ipv4-unicast": {"vpn-leaking": vpn}}
+                    },
+                }
+            ]
         },
     )
 
@@ -158,10 +161,7 @@ def test_the_configuration_loads():
         config_loads_ok(router)
         with open(os.path.join(CWD, rname, "bgp.json")) as conf:
             tree = json.load(conf)
-        edits_ok(
-            router,
-            [("merge", "/" + module, {module: data}) for module, data in tree.items()],
-        )
+        edits_ok(router, vrf_edits("merge", tree))
 
 
 def check_bgp_vpn_prefix(label, rname="r1", rd=None):

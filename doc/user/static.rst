@@ -26,8 +26,8 @@ Static Routes
 
 Static routes are configured in the model-driven module ``frr-static``,
 with the MD-CLI (:ref:`md-cli`): the routes of a VRF are the
-``static-routes`` of the ``l3vpn`` of ``frr-services`` that holds the VRF,
-the default VRF's those of the l3vpn ``default``. Each route lists its next
+``static-routes`` of the VRF's entry in the list of VRFs
+(:ref:`vrf-model`), the default VRF's those of the entry ``default``. Each route lists its next
 hops (gateways, interfaces, a blackhole), each next hop with its own
 distance, metric, tag and weight. The next hops of a route with the same
 distance and metric are one ECMP set, the others take over when it cannot
@@ -38,22 +38,20 @@ A route to 192.0.2.0/24 through 10.0.0.2 at distance 20 and a blackhole
 for 198.51.100.0/24, as the tree of a commit::
 
    {
-     "frr-services:services": {
-       "l3vpn": [
-         {
-           "name": "default",
-           "frr-static:static-routes": {
-             "route": [
-               {
-                 "prefix": "192.0.2.0/24",
-                 "gateway": [{"address": "10.0.0.2", "distance": 20}]
-               },
-               {"prefix": "198.51.100.0/24", "blackhole": {}}
-             ]
-           }
+     "frr-vrf:vrf": [
+       {
+         "name": "default",
+         "frr-static:static-routes": {
+           "route": [
+             {
+               "prefix": "192.0.2.0/24",
+               "gateway": [{"address": "10.0.0.2", "distance": 20}]
+             },
+             {"prefix": "198.51.100.0/24", "blackhole": {}}
+           ]
          }
-       ]
-     }
+       }
+     ]
    }
 
 There are no ``ip route``, ``ipv6 route`` and ``ip mroute`` commands: a

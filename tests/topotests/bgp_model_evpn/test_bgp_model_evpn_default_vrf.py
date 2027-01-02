@@ -6,10 +6,10 @@
 
 """
 EVPN in the default VRF with a model bgpd (r1: zebra, mgmtd, bgpd
---model): l3vpn default holds bridge domains and an IP-VRF of its own like
+--model): vrf default holds bridge domains and an IP-VRF of its own like
 any tenant.
 
-r1's l3vpn default has the IP-VRF in dc with the L3VNI 4000 (vxlan4000 in
+r1's vrf default has the IP-VRF in dc with the L3VNI 4000 (vxlan4000 in
 the bridge br4000, the default VRF's L3 SVI) and IPv4 prefix routes, its
 BGP originates 10.10.9.0/24 (network, a dummy device holds the subnet).
 Its bridge domains are bd100 (br100 with 10.10.100.1/24, an SVI with
@@ -17,7 +17,7 @@ addresses in the default VRF, h1 behind it) and bd200 (br200 without an
 address: pure L2). The tenant RED (VRF RED) has bd300 on a VLAN-aware
 bridge without a VLAN device: a bridge domain without an SVI.
 
-r2 is a model VTEP too, the observer: l3vpn default with the IP-VRF of
+r2 is a model VTEP too, the observer: vrf default with the IP-VRF of
 the L3VNI 4000, the bridge domains of VNIs 200 and 300, and the RT-5
 10.20.9.0/24 from its default instance. r1's routes are read in r2's EVPN table and its default tables
 (BGP and zebra), r1's imports in r1's.
@@ -33,16 +33,18 @@ import sys
 import pytest
 from lib import static_model
 from lib import topotest
-from lib.mgmt_edit import edit_ok, edits_ok
+from lib.mgmt_edit import edit_ok, edits_ok, vrf_entries, VRF_LIST, vrf_list_edits
 from lib.topogen import Topogen
 
 CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(CWD)
+from lib.vrf_types import typed
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
 ROOT = "/frr-services:services"
 MODULE = "frr-services:services"
+L3VPN_BLOCK = "frr-services:l3vpn"
 LO = {"r1": "10.0.0.1", "r2": "10.0.0.2"}
 H1 = "10.10.100.11"
 R1_NET = "10.10.9.0/24"
@@ -65,7 +67,7 @@ BASE_BGP = {
     "address-family": {"ipv4-unicast": {"network": [{"prefix": R1_NET}]}},
 }
 
-# the IP-VRF of l3vpn default in dc
+# the IP-VRF of vrf default in dc
 DEFAULT_IPVRF = {
     "name": "dc",
     "evpn": {"l3vni": 4000, "ip-prefix-routes": {"ipv4": {"advertise": "enable"}}},
@@ -104,18 +106,18 @@ def services(
     red_bgp=None,
     default_last=False,
 ):
-    """The domain dc, l3vpn default with the bridge domains of default_vnis,
+    """The domain dc, vrf default with the bridge domains of default_vnis,
     its BGP (bgp) and its IP-VRF (ipvrf), RED with those of red_vnis, each
     with the RD red_rd where given, and with the IP-VRF of the L3VNI
     RED_L3VNI where red_ipvrf. With unicast the session to r2 carries IPv4
     unicast as well. Where given: node_evpn is the node's evpn container,
-    domain_evpn dc's, default_evpn l3vpn default's, ipvrf_evpn more leaves
+    domain_evpn dc's, default_evpn vrf default's, ipvrf_evpn more leaves
     of the evpn of its IP-VRF, default_leak the vpn-leaking of its IPv4
-    unicast, red_bgp RED's BGP. default_last puts l3vpn default after RED
+    unicast, red_bgp RED's BGP. default_last puts vrf default after RED
     in the list."""
     default = {"name": "default"}
-    if default_vnis:
-        default["vpls"] = [vpls(vni) for vni in default_vnis]
+    # bridge domains of vrf default without irb: pure layer 2, no vrf
+    vplss = [vpls(vni) for vni in default_vnis or ()]
     if bgp:
         default["frr-bgp:bgp"] = dict(BASE_BGP)
     if bgp and unicast:
@@ -133,36 +135,40 @@ def services(
                 "vpn-leaking": default_leak,
             }
         }
+    block = {}
     if default_evpn:
-        default["evpn"] = default_evpn
+        block["evpn"] = default_evpn
     if ipvrf:
         evpn = dict(DEFAULT_IPVRF["evpn"])
         evpn.update(ipvrf_evpn or {})
-        default["domain"] = [{"name": DEFAULT_IPVRF["name"], "evpn": evpn}]
+        block["domain"] = [{"name": DEFAULT_IPVRF["name"], "evpn": evpn}]
+    if block:
+        default[L3VPN_BLOCK] = block
     red = {"name": "RED"}
-    if red_vnis:
-        red["vpls"] = [vpls(vni, red_rd) for vni in red_vnis]
+    vplss += [dict(vpls(vni, red_rd), vrf="RED") for vni in red_vnis or ()]
     if red_ipvrf:
-        red["domain"] = [{"name": "dc", "evpn": {"l3vni": RED_L3VNI}}]
+        red[L3VPN_BLOCK] = {"domain": [{"name": "dc", "evpn": {"l3vni": RED_L3VNI}}]}
     if red_bgp:
         red["frr-bgp:bgp"] = red_bgp
-    domain = {"name": "dc", "transport": {"vxlan": {}}}
+    domain = {"name": "dc", "transport": {"vxlan": {}}, "underlay-vrf": "default"}
     if domain_evpn:
         domain["evpn"] = domain_evpn
     tree = {
-        MODULE: {
-            "domain": [domain],
-            "l3vpn": [red, default] if default_last else [default, red],
-        }
+        VRF_LIST: [red, default] if default_last else [default, red],
+        MODULE: {"domain": [domain], "vpls": vplss},
     }
     if node_evpn:
         tree[MODULE]["evpn"] = node_evpn
-    return tree
+    return typed(tree)
 
 
 def put(r1, tree):
-    "The services tree becomes tree, r1's static routes kept."
-    edit_ok(r1, "replace", ROOT, static_model.with_routes(r1, tree))
+    """The services and the vrf entries become those of tree, r1's static
+    routes kept."""
+    new = static_model.with_routes(r1, {VRF_LIST: tree[VRF_LIST]})[VRF_LIST]
+    edits = vrf_list_edits(vrf_entries(r1), new)
+    edits.append(("replace", ROOT, {MODULE: tree[MODULE]}))
+    edits_ok(r1, edits)
 
 
 def add_bridge_vni(router, vni, vrf=None, address=None):
@@ -456,7 +462,7 @@ def h1_speaks(tgen):
 
 def l3vni_at_r1(r1, present=True):
     """A check: r1's zebra runs the L3VNI 4000 of the default VRF, up, and
-    r1's bgpd holds it in the default instance as the IP-VRF of l3vpn
+    r1's bgpd holds it in the default instance as the IP-VRF of vrf entry
     default with its auto RD; or zebra runs no L3VNI and no instance of
     bgpd holds one."""
 
@@ -559,11 +565,11 @@ def r1_vtep_at_r2(tgen, vni, present=True):
 
 
 def default_vrf_whole(tgen):
-    """Everything l3vpn default holds, at r1 and at r2: the L3VNI, the RT-5
+    """Everything vrf default holds, at r1 and at r2: the L3VNI, the RT-5
     in both directions, h1 symmetric, both bridge domains."""
     r1 = tgen.gears["r1"]
     expect(lambda: check_session(tgen), "no session")
-    expect(l3vni_at_r1(r1), "the L3VNI of l3vpn default at r1")
+    expect(l3vni_at_r1(r1), "the L3VNI of vrf default at r1")
     expect(rt5_at_r2(tgen, R1_NET, [DEFAULT_RD]), "r1's RT-5 at r2")
     expect(bgp_installed(tgen.gears["r2"], R1_NET, LO["r1"]), "r1's RT-5 in r2's RIB")
     expect(bgp_installed(r1, R2_NET, LO["r2"]), "r2's RT-5 in r1's RIB")
@@ -586,7 +592,7 @@ def default_vrf_whole(tgen):
 
 
 def test_l3vpn_default_with_evpn(tgen):
-    """The whole tree: the IP-VRF of l3vpn default is published in the
+    """The whole tree: the IP-VRF of vrf default is published in the
     default instance under its auto RD, its RT-5 reaches r2's default VRF
     and r2's reaches r1's, h1 goes out symmetric (the L3VNI's RT and
     Router's MAC) and r2 installs its host route, the pure L2 bd200 is at
@@ -601,7 +607,7 @@ def test_l3vpn_default_with_evpn(tgen):
 def test_bridge_domain_without_svi_links_to_no_ip_vrf(tgen):
     """RED's bd300 has no SVI: zebra reports it in the default VRF, it is
     published, and neither zebra nor bgpd links it to the L3VNI of the
-    default VRF, which is not its l3vpn's."""
+    default VRF, which is not its vrf entry's."""
     r1 = tgen.gears["r1"]
     expect(
         lambda: topotest.json_cmp(
@@ -669,7 +675,7 @@ def vni_without_svi_at_r1(r1, vni):
 
 
 def test_svi_of_a_bridge_domain_goes_and_returns(tgen):
-    """bd500 of l3vpn default is on a VLAN-aware bridge whose VLAN device
+    """bd500 of vrf default is on a VLAN-aware bridge whose VLAN device
     vlan500 is its SVI: it links to the default L3VNI. Its VXLAN device
     goes, then its SVI, and the device comes back without the SVI: bd500
     is L2 only, published and linked to no L3VNI, in zebra and in bgpd.
@@ -712,7 +718,7 @@ def test_tenant_bridge_domain_with_its_svi_in_the_default_vrf(tgen):
     """RED's bd300 gets the VLAN device vlan300 as its SVI, which is in the
     default VRF: bgpd keeps bd300 unpublished for the wrong VRF, and
     neither zebra nor bgpd links it to the default L3VNI, the L3VNI of
-    another l3vpn; also not where the default L3VNI comes after the SVI.
+    another vrf entry; also not where the default L3VNI comes after the SVI.
     The SVI gone: bd300 is published again."""
     r1 = tgen.gears["r1"]
     add_vlan_svi(r1, 300)
@@ -730,7 +736,7 @@ def test_tenant_bridge_domain_with_its_svi_in_the_default_vrf(tgen):
 
 
 def test_l3vni_of_default_removed_and_added(tgen):
-    """The IP-VRF of l3vpn default removed: zebra and bgpd drop the L3VNI,
+    """The IP-VRF of vrf default removed: zebra and bgpd drop the L3VNI,
     r2 loses r1's RT-5 and h1's host route, h1 goes out without the L3
     attributes, r1 loses r2's RT-5. Added again: all of it is back."""
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
@@ -764,7 +770,7 @@ def default_pip_is(r1, want):
 
 
 def test_advertise_pip_of_default_without_ip_vrf(tgen):
-    """The default instance shows the primary IP advertised as l3vpn
+    """The default instance shows the primary IP advertised as vrf entry
     default leaves it unset, with and without its IP-VRF and after any
     history: after the IP-VRF went, at a start of bgpd without it, and with
     it again."""
@@ -786,7 +792,7 @@ def test_advertise_pip_of_default_without_ip_vrf(tgen):
 
 
 def test_default_bgp_ended_while_its_ip_vrf_is_published(tgen):
-    """One commit removes the BGP and the IP-VRF of l3vpn default while
+    """One commit removes the BGP and the IP-VRF of vrf default while
     the IP-VRF is published: bgpd unpublishes it before the default
     instance ends, zebra drops the L3VNI, r2 has nothing of r1. The tree
     put back: all of it is back."""
@@ -972,10 +978,8 @@ def r2_gateway_ip(r2, on):
     default instance, advertises its IP prefix routes with the gateway IP
     except VIA_GW_NET, and sends r1 VIA_GW_NET over IPv4 unicast with the
     next hop GW_IP; or none of it."""
-    r2_bgp = ROOT + "/l3vpn[name='default']/frr-bgp:bgp"
-    r2_ipv4 = (
-        ROOT + "/l3vpn[name='default']/domain[name='dc']/evpn/ip-prefix-routes/ipv4"
-    )
+    r2_bgp = "/frr-vrf:vrf[name='default']/frr-bgp:bgp"
+    r2_ipv4 = "/frr-vrf:vrf[name='default']/frr-services:l3vpn/domain[name='dc']/evpn/ip-prefix-routes/ipv4"
     if on:
         bgp = {
             "frr-bgp:bgp": {
@@ -1249,7 +1253,7 @@ def l3vni_route_at_r2(tgen, prefix, nexthop, present=True):
 
 
 #
-# rt2-irb-model send of l3vpn default
+# rt2-irb-model send of vrf default
 #
 
 
@@ -1260,7 +1264,7 @@ def rt2(send):
 
 def rt2_tree(level, send, ipvrf_send=None):
     """services() with rt2-irb-model send at level: node, domain, tenant
-    (l3vpn default's evpn) or ip-vrf (the evpn of its IP-VRF); with
+    (vrf default's evpn) or ip-vrf (the evpn of its IP-VRF); with
     ipvrf_send also at the IP-VRF, which is over the others."""
     kwargs = {}
     ipvrf = {}
@@ -1317,7 +1321,7 @@ def rt2_is(tgen, symmetric, what):
 
 @pytest.mark.parametrize("level", ["node", "domain", "tenant", "ip-vrf"])
 def test_rt2_irb_model_of_default(tgen, level):
-    """rt2-irb-model send for l3vpn default, set at level on the live
+    """rt2-irb-model send for vrf default, set at level on the live
     bridge domain bd100 with h1: unset, symmetric; asymmetric-only, h1's
     MAC/IP route without the L3 attributes and r2 without its host route,
     the RT-5 unchanged; prefer-symmetric, symmetric again; asymmetric-only
@@ -1346,7 +1350,7 @@ def test_rt2_irb_model_of_default(tgen, level):
 
 
 def test_rt2_asymmetric_only_of_default_at_a_start(tgen):
-    """l3vpn default with rt2-irb-model send asymmetric-only, bgpd
+    """vrf default with rt2-irb-model send asymmetric-only, bgpd
     restarted: the IP-VRF is published with it, h1's MAC/IP route goes out
     without the L3 attributes from the start. Unset: symmetric."""
     r1 = tgen.gears["r1"]
@@ -1354,7 +1358,7 @@ def test_rt2_asymmetric_only_of_default_at_a_start(tgen):
         put(r1, rt2_tree("tenant", "asymmetric-only"))
         rt2_is(tgen, False, "asymmetric-only")
         restart_bgpd(tgen)
-        expect(l3vni_at_r1(r1), "the L3VNI of l3vpn default after the restart")
+        expect(l3vni_at_r1(r1), "the L3VNI of vrf default after the restart")
         rt2_is(tgen, False, "asymmetric-only after the restart")
         put(r1, services())
         rt2_is(tgen, True, "unset after the restart")
@@ -1364,7 +1368,7 @@ def test_rt2_asymmetric_only_of_default_at_a_start(tgen):
 
 
 #
-# advertise-primary-ip of the IP-VRF of l3vpn default
+# advertise-primary-ip of the IP-VRF of vrf default
 #
 
 # The anycast VTEP address of the default VRF's VNIs while the primary IP
@@ -1512,7 +1516,7 @@ def pip(advertise):
 
 def test_advertise_primary_ip_of_default(tgen):
     """The VNIs of the default VRF on an anycast VTEP address, the anycast
-    MAC on the L3VNI's SVI. advertise-primary-ip of l3vpn default's
+    MAC on the L3VNI's SVI. advertise-primary-ip of vrf default's
     IP-VRF: unset, r1's RT-5 at r2 with the router ID and br4000's MAC;
     disable, with the anycast address and MAC; enable, the router ID
     again; disable again; at a start of bgpd with disable, the same;
@@ -1540,7 +1544,7 @@ def test_advertise_primary_ip_of_default(tgen):
 
 
 #
-# the order of the l3vpn list
+# the order of the vrf entry list
 #
 
 # the RD of the default instance's IPv4 routes that RED imports
@@ -1591,7 +1595,7 @@ def red_imports_default(r1):
 
 
 def test_default_last_in_the_l3vpn_list(tgen):
-    """bgpd without any instance; one commit gives l3vpn default and RED
+    """bgpd without any instance; one commit gives vrf default and RED
     their BGP, with default after RED in the list (RED's key also sorts
     before it) and RED importing default's IPv4 routes: the default
     instance is made first, RED has R1_NET. The same after a restart of

@@ -7,8 +7,8 @@
 The base BGP instance through the model.
 
 r1 runs bgpd in model mode (bgpd --model): the instance is made and ended
-by a commit of the BGP of l3vpn default
-(/frr-services:services/l3vpn[name='default']/frr-bgp:bgp, the settings of
+by a commit of the BGP of vrf default
+(/frr-vrf:vrf[name='default']/frr-bgp:bgp, the settings of
 all instances at /frr-bgp:bgp), the classic `router bgp` is no command there
 and bgpd writes no BGP text.
 """
@@ -23,6 +23,7 @@ from lib.mgmt_edit import (
     edit_refused,
     edits_ok,
     vtysh_lines,
+    typed_merge,
 )
 from lib.topogen import Topogen
 from lib.vty_recorder import CMD_ERR_NO_MATCH, CMD_SUCCESS
@@ -33,8 +34,8 @@ pytestmark = [
     pytest.mark.mgmtd,
 ]
 
-# the BGP of l3vpn default, the instance of the default VRF
-BGP = "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp"
+# the BGP of vrf default, the instance of the default VRF
+BGP = "/frr-vrf:vrf[name='default']/frr-bgp:bgp"
 # the top of the model: the views and all-instances, never an instance
 TOP = "/frr-bgp:bgp"
 MODULE = "frr-bgp:bgp"
@@ -135,7 +136,7 @@ def test_another_as_is_refused_while_the_instance_runs(tgen):
         "merge",
         BGP,
         {MODULE: {"autonomous-system": 65002}},
-        "l3vpn default: its BGP runs with AS 65001: remove it before giving it AS 65002",
+        "vrf default: its BGP runs with AS 65001: remove it before giving it AS 65002",
         BGP,
         unchanged=lambda: wait_local_as(r1, 65001) is None,
     )
@@ -566,7 +567,8 @@ def test_a_default_family_of_neighbors_reaches_the_instance(tgen, name, value, l
         pytest.skip(tgen.errors)
     r1 = tgen.gears["r1"]
     assert line not in state_lines(r1), "%s is shown before the commit" % line
-    edit_ok(r1, "merge", BGP, {MODULE: family(name, value)})
+    # a VPN or EVPN family asks vrf default for the type underlay
+    edits_ok(r1, [typed_merge(r1, "default", {MODULE: family(name, value)})])
     assert line in state_lines(r1), state_lines(r1)
     edit_ok(r1, "delete", "%s/neighbor-defaults/address-family/%s" % (BGP, name))
     assert line not in state_lines(r1), state_lines(r1)

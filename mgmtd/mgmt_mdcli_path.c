@@ -77,6 +77,7 @@ void mdcli_pos_root(struct mdcli_pos *pos)
 {
 	pos->region = MDCLI_ROOT;
 	pos->depth = 0;
+	pos->select = false;
 	pos->lv[0].snode = NULL;
 	pos->lv[0].xpath_len = 0;
 	pos->lv[0].disp_len = 1;
@@ -249,12 +250,26 @@ static void each_in(const struct lysc_node *first, enum mdcli_region region, mdc
 	}
 }
 
+struct md_root_arg {
+	mdcli_child_fn fn;
+	void *arg;
+};
+
+static void md_root_fn(const struct lysc_node *c, void *arg)
+{
+	struct md_root_arg *ra = arg;
+
+	if (yang_snode_engine(c) == CLI_ENGINE_MD)
+		ra->fn(c, ra->arg);
+}
+
 /* The children of parent, NULL for the top of a region: the model-driven
- * modules in /configure, every implemented module in /state.
+ * roots in /configure, the roots of every implemented module in /state.
  */
 void mdcli_each_child(const struct lysc_node *parent, enum mdcli_region region, mdcli_child_fn fn,
 		      void *arg)
 {
+	struct md_root_arg ra = { .fn = fn, .arg = arg };
 	const struct lys_module *module;
 	uint32_t idx = 0;
 
@@ -265,9 +280,10 @@ void mdcli_each_child(const struct lysc_node *parent, enum mdcli_region region, 
 	while ((module = ly_ctx_get_module_iter(ly_native_ctx, &idx))) {
 		if (!module->implemented || !module->compiled)
 			continue;
-		if (region == MDCLI_CONFIGURE && !yang_module_is_model_driven(module))
-			continue;
-		each_in(module->compiled->data, region, fn, arg);
+		if (region == MDCLI_CONFIGURE)
+			each_in(module->compiled->data, region, md_root_fn, &ra);
+		else
+			each_in(module->compiled->data, region, fn, arg);
 	}
 }
 
@@ -548,13 +564,15 @@ static enum mdcli_walk walk_region(struct mdcli_session *s, struct mdcli_pos *po
 }
 
 static enum mdcli_walk walk_list(struct mdcli_session *s, struct mdcli_pos *pos,
-				 const struct lysc_node *snode, struct mdcli_word *w, int n, int *i)
+				 const struct lysc_node *snode, struct mdcli_word *w, int n,
+				 int *i, enum mdcli_walk_select select)
 {
 	const struct lysc_node *k;
 	size_t nkeys = key_count(snode);
+	bool every = select == MDCLI_SELECT_LIST && *i == n;
 	char name[256];
 
-	if (*i + (int)nkeys > n) {
+	if (*i + (int)nkeys > n && !every) {
 		vty_out(s->vty, "%% %s needs %zu key value%s\n", snode->name, nkeys,
 			nkeys == 1 ? "" : "s");
 		return MDCLI_WALK_ERR;
@@ -562,6 +580,10 @@ static enum mdcli_walk walk_list(struct mdcli_session *s, struct mdcli_pos *pos,
 	add_xpath_node(pos->xpath, sizeof(pos->xpath), snode);
 	strlcat(pos->disp, " ", sizeof(pos->disp));
 	strlcat(pos->disp, mdcli_name(snode, pos->region, name, sizeof(name)), sizeof(pos->disp));
+	if (every) {
+		pos->select = true;
+		return MDCLI_WALK_SELECT;
+	}
 	LY_LIST_FOR (lysc_node_child(snode), k) {
 		char buf[XPATH_MAXLEN];
 		const char *value;
@@ -637,7 +659,8 @@ static enum mdcli_walk walk_leaf(struct mdcli_session *s, struct mdcli_pos *pos,
 }
 
 enum mdcli_walk mdcli_walk(struct mdcli_session *s, struct mdcli_pos *pos, struct mdcli_word *w,
-			   int n, int *i, struct mdcli_leaf *leaf, struct nb_cfg_change **changes)
+			   int n, int *i, struct mdcli_leaf *leaf, struct nb_cfg_change **changes,
+			   enum mdcli_walk_select select)
 {
 	const struct lysc_node *snode;
 	unsigned int count;
@@ -678,10 +701,11 @@ enum mdcli_walk mdcli_walk(struct mdcli_session *s, struct mdcli_pos *pos, struc
 			strlcat(pos->disp, " ", sizeof(pos->disp));
 			strlcat(pos->disp, mdcli_name(snode, pos->region, name, sizeof(name)),
 				sizeof(pos->disp));
+			r = MDCLI_WALK_END;
 			break;
 		case LYS_LIST:
-			r = walk_list(s, pos, snode, w, n, i);
-			if (r != MDCLI_WALK_END)
+			r = walk_list(s, pos, snode, w, n, i, select);
+			if (r != MDCLI_WALK_END && r != MDCLI_WALK_SELECT)
 				return r;
 			break;
 		case LYS_LEAF:
@@ -695,6 +719,9 @@ enum mdcli_walk mdcli_walk(struct mdcli_session *s, struct mdcli_pos *pos, struc
 		pos->lv[pos->depth].snode = snode;
 		pos->lv[pos->depth].xpath_len = strlen(pos->xpath);
 		pos->lv[pos->depth].disp_len = strlen(pos->disp);
+		/* a selection is a read: nothing to create */
+		if (r == MDCLI_WALK_SELECT)
+			return r;
 		r = walk_create(s, pos, snode, changes);
 		if (r != MDCLI_WALK_END)
 			return r;
@@ -947,7 +974,8 @@ void mdcli_complete(struct mdcli_session *s, char *line)
 	/* the messages of the walk are no candidates: they go nowhere */
 	quiet = mdcli_vty_discard_new();
 	s->vty = quiet;
-	r = mdcli_walk(s, &pos, w, n, &i, &leaf, NULL);
+	/* a list without its key values stops the walk: its keys are offered */
+	r = mdcli_walk(s, &pos, w, n, &i, &leaf, NULL, MDCLI_SELECT_NONE);
 	s->vty = vty;
 	mdcli_vty_discard_close(quiet);
 	if (r == MDCLI_WALK_LEAF && i == n) {

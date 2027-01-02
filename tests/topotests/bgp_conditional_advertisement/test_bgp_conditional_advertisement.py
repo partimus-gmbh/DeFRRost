@@ -135,7 +135,7 @@ pytestmark = [
     pytest.mark.bgpd,
 ]
 
-BGP = "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp"
+BGP = "/frr-vrf:vrf[name='default']/frr-bgp:bgp"
 R3_FAMILY = BGP + "/neighbor[address='10.10.20.3']/address-family/ipv4-unicast"
 
 

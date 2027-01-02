@@ -29,8 +29,8 @@ CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(CWD)
 
 # pylint: disable=C0413
-from lib.mgmt_edit import edit_ok
-from af_lib import BGP, MODULE
+from lib.mgmt_edit import edit_ok, edits_ok
+from af_lib import BGP, MODULE, bgp_edit
 from scalars_lib import (
     EBGP,
     IBGP,
@@ -190,7 +190,7 @@ def test_the_same_tree_after_a_cold_start(tgen):
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1 = tgen.gears["r1"]
-    edit_ok(r1, "merge", BGP, {MODULE: {"best-path": {"compare-router-id": True}}})
+    edits_ok(r1, [bgp_edit(r1, {"best-path": {"compare-router-id": True}})])
     commit(r1, paths({"ebgp": 1}))
     wait_for(hops_are(r1, EBGP, [R2]), "ebgp 1: r2's path, the lower router ID")
     same_tree(tgen, lambda: observe_paths(tgen), "maximum-paths", NAMES)

@@ -28,6 +28,9 @@ from lib.mgmt_edit import (
     edit_refused,
     edits_ok,
     edits_refused,
+    vrf_edits,
+    vrf_entries,
+    vrf_list_edits,
 )
 from lib.topogen import Topogen
 
@@ -35,7 +38,7 @@ pytestmark = [pytest.mark.mgmtd, pytest.mark.staticd]
 
 CWD = os.path.dirname(os.path.realpath(__file__))
 
-SERVICES = "/frr-services:services"
+VRF = "/frr-vrf:vrf"
 BFD = "/frr-bfd:bfd"
 
 
@@ -62,12 +65,12 @@ def skip_on_failure(tgen):
 #
 
 
-def l3vpn(name, routes, vrf=None):
-    "An l3vpn entry with routes, the list of its static routes."
+def vrf_entry(name, routes, vrf=None):
+    "A vrf entry with routes, the list of its static routes."
     entry = {"name": name, "frr-static:static-routes": {"route": routes}}
     if vrf:
-        entry["vrf"] = vrf
-    return {"frr-services:services": {"l3vpn": [entry]}}
+        entry["linux-vrf"] = vrf
+    return {"frr-vrf:vrf": [entry]}
 
 
 def blackhole(prefix):
@@ -75,10 +78,10 @@ def blackhole(prefix):
 
 
 def clear(node):
-    "No l3vpn."
-    if datastore(node, "running", SERVICES):
-        edit_ok(node, "delete", SERVICES)
-    assert datastore(node, "running", SERVICES) == {}
+    "No vrf entry."
+    if datastore(node, "running", VRF):
+        edits_ok(node, vrf_list_edits(vrf_entries(node), []))
+    assert datastore(node, "running", VRF) == {}
 
 
 #
@@ -107,16 +110,14 @@ def test_blackhole_beside_forwarding_refused(tgen, blackhole, gateway, shared):
         "blackhole": blackhole,
         "gateway": [dict(address="10.0.1.2", **gateway)],
     }
-    edit_refused(
+    edits_refused(
         r1,
-        "merge",
-        SERVICES,
-        l3vpn("default", [route]),
+        vrf_edits("merge", vrf_entry("default", [route])),
         "the blackhole and a next hop that forwards share " + shared,
-        SERVICES,
+        [VRF],
     )
     route["blackhole"] = {"distance": 250}
-    edit_ok(r1, "merge", SERVICES, l3vpn("default", [route]))
+    edits_ok(r1, vrf_edits("merge", vrf_entry("default", [route])))
     clear(r1)
 
 
@@ -126,20 +127,20 @@ def test_ecmp_over_zebra_refused(tgen):
     r1 = tgen.gears["r1"]
     clear(r1)
     gws = [{"address": "10.0.1.%d" % n} for n in (2, 3, 4)]
-    edit_refused(
+    edits_refused(
         r1,
-        "merge",
-        SERVICES,
-        l3vpn("default", [{"prefix": "10.0.0.0/8", "gateway": gws}]),
+        vrf_edits(
+            "merge", vrf_entry("default", [{"prefix": "10.0.0.0/8", "gateway": gws}])
+        ),
         "3 next hops share distance 1 and metric 0, zebra takes 2 in one route",
-        SERVICES,
+        [VRF],
     )
     gws[2]["distance"] = 2
-    edit_ok(
+    edits_ok(
         r1,
-        "merge",
-        SERVICES,
-        l3vpn("default", [{"prefix": "10.0.0.0/8", "gateway": gws}]),
+        vrf_edits(
+            "merge", vrf_entry("default", [{"prefix": "10.0.0.0/8", "gateway": gws}])
+        ),
     )
     clear(r1)
 
@@ -165,13 +166,11 @@ def test_encap_source_refused(tgen, source, shown):
             }
         ],
     }
-    edit_refused(
+    edits_refused(
         r1,
-        "merge",
-        SERVICES,
-        l3vpn("default", [route]),
+        vrf_edits("merge", vrf_entry("default", [route])),
         "the outer source of SRv6 is a unicast address other than ::1, not " + shown,
-        SERVICES,
+        [VRF],
     )
 
 
@@ -190,19 +189,15 @@ def monitored(prefix, gateway, **bfd):
     return {"prefix": prefix, "gateway": [{"address": gateway, "bfd": bfd}]}
 
 
-def route_path(prefix, l3vpn_name="default"):
-    return (
-        SERVICES
-        + "/l3vpn[name='%s']/frr-static:static-routes/route[prefix='%s']"
-        % (
-            l3vpn_name,
-            prefix,
-        )
+def route_path(prefix, vrf_name="default"):
+    return VRF + "[name='%s']/frr-static:static-routes/route[prefix='%s']" % (
+        vrf_name,
+        prefix,
     )
 
 
 def bfd_clear(node):
-    "No l3vpn and no frr-bfd."
+    "No vrf entry and no frr-bfd."
     clear(node)
     if datastore(node, "running", BFD):
         edit_ok(node, "delete", BFD)
@@ -214,22 +209,24 @@ def test_bfd_profile_must_exist(tgen):
     With the profile in the same commit it is taken."""
     r1 = tgen.gears["r1"]
     bfd_clear(r1)
-    edit_refused(
+    edits_refused(
         r1,
-        "merge",
-        SERVICES,
-        l3vpn("default", [monitored("10.0.0.0/8", "10.0.1.2", profile="P")]),
+        vrf_edits(
+            "merge",
+            vrf_entry("default", [monitored("10.0.0.0/8", "10.0.1.2", profile="P")]),
+        ),
         'Invalid leafref value "P"',
-        SERVICES,
+        [VRF],
     )
     edits_ok(
         r1,
         [
             ("merge", BFD, profiles("P")),
-            (
+            *vrf_edits(
                 "merge",
-                SERVICES,
-                l3vpn("default", [monitored("10.0.0.0/8", "10.0.1.2", profile="P")]),
+                vrf_entry(
+                    "default", [monitored("10.0.0.0/8", "10.0.1.2", profile="P")]
+                ),
             ),
         ],
     )
@@ -243,11 +240,12 @@ def test_bfd_profile_in_use_not_deleted(tgen):
     r1 = tgen.gears["r1"]
     bfd_clear(r1)
     edit_ok(r1, "merge", BFD, profiles("P", "Q"))
-    edit_ok(
+    edits_ok(
         r1,
-        "merge",
-        SERVICES,
-        l3vpn("default", [monitored("10.0.0.0/8", "10.0.1.2", profile="P")]),
+        vrf_edits(
+            "merge",
+            vrf_entry("default", [monitored("10.0.0.0/8", "10.0.1.2", profile="P")]),
+        ),
     )
     # across two commits
     edit_refused(
@@ -262,15 +260,16 @@ def test_bfd_profile_in_use_not_deleted(tgen):
     edits_refused(
         r1,
         [
-            (
+            *vrf_edits(
                 "merge",
-                SERVICES,
-                l3vpn("default", [monitored("10.9.0.0/16", "10.0.1.2", profile="Q")]),
+                vrf_entry(
+                    "default", [monitored("10.9.0.0/16", "10.0.1.2", profile="Q")]
+                ),
             ),
             ("delete", BFD + "/profile[name='Q']", None),
         ],
         'Invalid leafref value "Q"',
-        [SERVICES, BFD],
+        [VRF, BFD],
     )
     # the name and the profile go in one commit
     edits_ok(
@@ -298,10 +297,11 @@ def test_bfd_profile_with_a_key_chain(tgen):
         r1,
         [
             ("merge", BFD, profiles("P", authentication={"key-chain": "KC"})),
-            (
+            *vrf_edits(
                 "merge",
-                SERVICES,
-                l3vpn("default", [monitored("10.0.0.0/8", "10.0.1.2", profile="P")]),
+                vrf_entry(
+                    "default", [monitored("10.0.0.0/8", "10.0.1.2", profile="P")]
+                ),
             ),
         ],
     )
@@ -320,13 +320,13 @@ def test_bfd_on_gateways_only(tgen, kind, next_hop):
     "BFD on an interface or a blackhole is not in the schema."
     r1 = tgen.gears["r1"]
     bfd_clear(r1)
-    edit_refused(
+    edits_refused(
         r1,
-        "merge",
-        SERVICES,
-        l3vpn("default", [dict(prefix="10.0.0.0/8", **next_hop)]),
+        vrf_edits(
+            "merge", vrf_entry("default", [dict(prefix="10.0.0.0/8", **next_hop)])
+        ),
         'Node "bfd" not found as a child of "%s" node' % kind,
-        SERVICES,
+        [VRF],
     )
 
 

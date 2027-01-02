@@ -262,7 +262,7 @@ def test_two_sets_on_one_svi():
             edit_ok(
                 tgen.gears[gw],
                 "remove",
-                "/frr-services:services/l3vpn[name='T10']/vpls[name='bd%d']"
+                "/frr-services:services/vpls[name='bd%d']"
                 "/irb/anycast[name='gwb']" % VNI,
             )
             tgen.gears[gw].cmd("ip link del %s" % DEV_B)

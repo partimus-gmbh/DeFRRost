@@ -703,7 +703,7 @@ def test_configure_gua_on_unnumbered_intf(request):
     edit_ok(
         tgen.gears["r1"],
         "merge",
-        "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp",
+        "/frr-vrf:vrf[name='default']/frr-bgp:bgp",
         {
             "frr-bgp:bgp": {
                 "interface-neighbor": [

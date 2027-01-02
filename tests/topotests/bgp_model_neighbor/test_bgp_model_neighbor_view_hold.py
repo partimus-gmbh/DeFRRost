@@ -6,7 +6,7 @@
 """
 The one decision per neighbor and commit (bgpd/bgp_session_hold.h) for the
 neighbor of a view, seen at the other end: r1 (bgpd --model)
-runs the BGP of l3vpn default and the view v1 with the neighbor r2.
+runs the BGP of vrf default and the view v1 with the neighbor r2.
 
 The removals of every instance run after the rows of every instance and
 before any instance makes a neighbor (bgp_model_instances_neighbors_apply(),
@@ -90,7 +90,7 @@ def shut_down_and_remove(r1, notify):
 
 
 def commit_with_removal(r1, tree):
-    """Merge tree (split() into the BGP of l3vpn default and the top) and
+    """Merge tree (split() into the BGP of vrf default and the top) and
     remove r2 from the view in one commit of the MD-CLI (as one_commit() of
     test_bgp_model_neighbor_hold): it must succeed."""
     edits = [("merge", path, data) for path, data in split(tree)]

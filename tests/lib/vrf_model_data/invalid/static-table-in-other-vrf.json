@@ -1,0 +1,20 @@
+{
+  "frr-vrf:vrf": [
+    {
+      "name": "red",
+      "frr-static:static-routes": {
+        "table": [
+          {
+            "id": 10,
+            "route": [
+              {
+                "prefix": "10.0.0.0/8",
+                "blackhole": {}
+              }
+            ]
+          }
+        ]
+      }
+    }
+  ]
+}

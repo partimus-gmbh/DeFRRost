@@ -51,11 +51,12 @@ import sys
 
 import pytest
 from lib import topotest
-from lib.mgmt_edit import edit_ok
+from lib.mgmt_edit import edit_ok, edits_ok, VRF_LIST
 from lib.topogen import Topogen
 
 CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(CWD)
+from services_lib import with_base
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
@@ -78,58 +79,65 @@ LAST_FAMILY_LOGS = {}
 
 
 def l3vpn_bgp(vrf):
-    "The path of the BGP instance of the l3vpn vrf."
-    return ROOT + "/l3vpn[name='%s']/frr-bgp:bgp" % vrf
+    "The path of the BGP instance of the vrf entry vrf."
+    return "/frr-vrf:vrf[name='%s']/frr-bgp:bgp" % vrf
 
 
 R1_DEFAULT = l3vpn_bgp("default")
 R1_NEIGHBOR = R1_DEFAULT + "/neighbor[address='%s']" % PEER_DEFAULT
 
-SERVICES = {
-    MODULE: {
-        "domain": [{"name": "dc", "transport": {"vxlan": {}}}],
-        "l3vpn": [
-            {
-                "name": "default",
-                "frr-bgp:bgp": {
-                    "autonomous-system": 65000,
-                    "router-id": LO["r1"],
-                    "admin-state": "disable",
-                    "graceful-restart": {"select-defer-time": SELECT_DEFER},
-                    "neighbor-defaults": {
-                        "timers": {"connect-retry": 1},
-                        "address-family": {
-                            "ipv4-unicast": {"admin-state": "enable"},
-                            "l2vpn-evpn": {"admin-state": "disable"},
-                        },
-                    },
-                    "neighbor": [
-                        {
-                            "address": PEER_DEFAULT,
-                            "remote-as": 65000,
-                            "admin-state": "disable",
-                        }
-                    ],
-                },
+# the BGP of vrf default
+DEFAULT_BGP = {
+    "frr-bgp:bgp": {
+        "autonomous-system": 65000,
+        "router-id": LO["r1"],
+        "admin-state": "disable",
+        "graceful-restart": {"select-defer-time": SELECT_DEFER},
+        "neighbor-defaults": {
+            "timers": {"connect-retry": 1},
+            "address-family": {
+                "ipv4-unicast": {"admin-state": "enable"},
+                "l2vpn-evpn": {"admin-state": "disable"},
             },
+        },
+        "neighbor": [
             {
-                "name": "RED",
-                "domain": [{"name": "dc", "evpn": {"l3vni": 4001}}],
-                "frr-bgp:bgp": {
-                    "router-id": LO["r1"],
-                    "graceful-restart": {
-                        "mode": "restarter",
-                        "select-defer-time": SELECT_DEFER,
-                    },
-                    "neighbor-defaults": {
-                        "timers": {"connect-retry": 1},
-                        "address-family": {"ipv4-unicast": {"admin-state": "enable"}},
-                    },
-                    "neighbor": [{"address": PEER_RED, "remote-as": 65000}],
-                },
-            },
+                "address": PEER_DEFAULT,
+                "remote-as": 65000,
+                "admin-state": "disable",
+            }
         ],
     }
+}
+SERVICES = {
+    VRF_LIST: [
+        {
+            "name": "default",
+            "type": "underlay",
+        },
+        {
+            "name": "RED",
+            "type": "tenant",
+            "frr-services:l3vpn": {"domain": [{"name": "dc", "evpn": {"l3vni": 4001}}]},
+            "frr-bgp:bgp": {
+                "router-id": LO["r1"],
+                "graceful-restart": {
+                    "mode": "restarter",
+                    "select-defer-time": SELECT_DEFER,
+                },
+                "neighbor-defaults": {
+                    "timers": {"connect-retry": 1},
+                    "address-family": {"ipv4-unicast": {"admin-state": "enable"}},
+                },
+                "neighbor": [{"address": PEER_RED, "remote-as": 65000}],
+            },
+        },
+    ],
+    MODULE: {
+        "domain": [
+            {"name": "dc", "transport": {"vxlan": {}}, "underlay-vrf": "default"}
+        ]
+    },
 }
 
 
@@ -403,7 +411,7 @@ def test_start(tgen):
             "r2's %s says it restarted itself" % vrf,
             count=30,
         )
-    edit_ok(r1, "replace", ROOT, SERVICES)
+    edits_ok(r1, with_base(SERVICES, DEFAULT_BGP))
     expect(
         lambda: None
         if session(r1, "RED", PEER_RED) == "Established"

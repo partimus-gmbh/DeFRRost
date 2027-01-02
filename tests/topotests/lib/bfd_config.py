@@ -13,27 +13,27 @@ from lib.md_cli import md_ok
 from lib.mgmt_edit import refused, vtysh_lines
 
 BFD = "/configure bfd"
-L3VPN = '/configure services l3vpn "%s" bfd'
+VRF = '/configure vrf "%s" bfd'
 
 
-def l3vpn(name="default"):
-    "The frr-bfd container of an l3vpn."
-    return L3VPN % name
+def vrf_bfd(name="default"):
+    "The frr-bfd container of a vrf entry."
+    return VRF % name
 
 
 def single_hop(peer, ifname, vrf="default"):
     "A single hop entry: its peer's address and its interface."
-    return '%s single-hop %s "%s"' % (l3vpn(vrf), peer, ifname)
+    return '%s single-hop %s "%s"' % (vrf_bfd(vrf), peer, ifname)
 
 
 def multi_hop(peer, source, vrf="default"):
     "A multi hop entry: its peer's address and its local address."
-    return "%s multi-hop %s %s" % (l3vpn(vrf), peer, source)
+    return "%s multi-hop %s %s" % (vrf_bfd(vrf), peer, source)
 
 
 def sbfd(name, vrf="default"):
     "An S-BFD entry."
-    return '%s sbfd "%s"' % (l3vpn(vrf), name)
+    return '%s sbfd "%s"' % (vrf_bfd(vrf), name)
 
 
 def profile(name):
@@ -53,9 +53,9 @@ def xpath(path):
     if words[:2] == ["/configure", "bfd"]:
         out, rest = "/frr-bfd:bfd", words[2:]
     else:
-        assert words[:3] == ["/configure", "services", "l3vpn"], path
-        out = "/frr-services:services/l3vpn[name='%s']/frr-bfd:bfd" % words[3]
-        rest = words[5:]
+        assert words[:2] == ["/configure", "vrf"], path
+        out = "/frr-vrf:vrf[name='%s']/frr-bfd:bfd" % words[2]
+        rest = words[4:]
     keys = {
         "profile": ("name",),
         "single-hop": ("address", "interface"),

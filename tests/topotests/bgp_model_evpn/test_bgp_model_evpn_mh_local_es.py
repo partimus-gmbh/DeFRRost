@@ -36,14 +36,14 @@ import sys
 
 import pytest
 from lib import topotest
-from lib.mgmt_edit import edit_ok
+from lib.mgmt_edit import edit_ok, edits_ok
 from lib.topogen import Topogen
 
 CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(CWD)
 
 # pylint: disable=C0413
-from services_lib import BGP, with_base
+from services_lib import DC, join, merge_base, tenant, with_base
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
@@ -75,23 +75,11 @@ BASE = {
 
 def services():
     "The domain dc and the tenant RED with a bridge domain per VNI."
-    return {
-        MODULE: {
-            "domain": [{"name": "dc", "transport": {"vxlan": {}}}],
-            "l3vpn": [
-                {
-                    "name": "RED",
-                    "vpls": [
-                        {
-                            "name": "bd%d" % vni,
-                            "domain": [{"name": "dc", "evpn": {"vni": vni}}],
-                        }
-                        for vni in VNIS
-                    ],
-                }
-            ],
-        }
-    }
+    vplss = [
+        {"name": "bd%d" % vni, "domain": [{"name": "dc", "evpn": {"vni": vni}}]}
+        for vni in VNIS
+    ]
+    return join({MODULE: {"domain": [DC]}}, tenant("RED", vpls=vplss))
 
 
 def build_topo(tgen):
@@ -310,8 +298,8 @@ def test_base_and_bridge_domains(tgen):
     (the limit unset: 128). Its RD is the base fragment's."""
     r1 = tgen.gears["r1"]
     expect(backend(r1), "bgpd is no backend")
-    edit_ok(r1, "merge", BGP, BASE)
-    edit_ok(r1, "replace", ROOT, with_base(services(), BASE))
+    merge_base(r1, BASE)
+    edits_ok(r1, with_base(services(), BASE))
     expect(lambda: check_session(tgen), "no session", count=90)
     expect(split_as(tgen, DEFAULT_LIMIT), "unset", count=90)
     BASE_RD["rd"] = list(ead_es_at_r2(tgen))[0]
@@ -508,9 +496,7 @@ def test_rd_change_withdraws_a_kept_ead_evi(tgen):
     assert old and old.get("rd"), "VNI %d at r1: %s" % (vni, old)
     old_rd = old["rd"]
     new_rd = "65000:41"
-    rd_path = (
-        ROOT + "/l3vpn[name='RED']/vpls[name='bd%d']/domain[name='dc']/evpn/rd" % vni
-    )
+    rd_path = ROOT + "/vpls[name='bd%d']/domain[name='dc']/evpn/rd" % vni
 
     def old_rd_gone():
         for name in ("r1", "r2"):
@@ -539,7 +525,7 @@ def test_rd_change_withdraws_a_kept_ead_evi(tgen):
             "name": "bd%d" % vni,
             "domain": [{"name": "dc", "evpn": {"vni": vni, "rd": rd}}],
         }
-        edit_ok(r1, "merge", ROOT, {MODULE: {"l3vpn": [{"name": "RED", "vpls": [bd]}]}})
+        edit_ok(r1, "merge", ROOT, {MODULE: {"vpls": [bd]}})
         expect(rd_is(new_rd), "bd%d's new RD" % vni)
         expect(old_rd_gone, "the old RD's EAD per EVI route withdrawn")
     finally:

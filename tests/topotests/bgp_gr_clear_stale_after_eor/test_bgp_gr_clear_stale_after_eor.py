@@ -158,7 +158,7 @@ def test_bgp_gr_clear_stale_after_eor():
     edit_ok(
         r1,
         "delete",
-        "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp"
+        "/frr-vrf:vrf[name='default']/frr-bgp:bgp"
         "/address-family/ipv4-unicast/network[prefix='172.16.255.2/32']",
     )
     # A daemon's start merges the router's frr.conf into mgmtd again: the

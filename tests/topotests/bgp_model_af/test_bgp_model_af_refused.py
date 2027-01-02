@@ -46,6 +46,7 @@ from af_lib import (
     R1,
     TOP,
     backend,
+    bgp_edit,
     peer,
     commit,
     established,
@@ -337,7 +338,7 @@ def test_empty_families_are_taken_while_bgpd_is_away(tgen):
     edits_ok(
         r1,
         [
-            ("merge", BGP, {MODULE: empty_families("10.0.0.2")}),
+            bgp_edit(r1, empty_families("10.0.0.2")),
             ("merge", TOP, {MODULE: view(families)}),
         ],
     )

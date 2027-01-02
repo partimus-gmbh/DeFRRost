@@ -75,7 +75,12 @@ sys.path.append(os.path.join(CWD, "../"))
 from lib import topotest
 from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib.common_config import step
-from lib.mgmt_edit import edit_ok, edits_ok
+from lib.mgmt_edit import (
+    edit_ok,
+    edits_ok,
+    vrf_edits,
+    vrf_xpath,
+)
 
 pytestmark = [pytest.mark.bfdd, pytest.mark.bgpd, pytest.mark.staticd]
 
@@ -349,13 +354,12 @@ def test_bgp_up_does_not_recreate_bfd_session():
         record_baseline()
 
     step("Bring all r1 neighbors up")
-    edit_ok(
+    edits_ok(
         r1,
-        "merge",
-        "/frr-services:services",
-        {
-            "frr-services:services": {
-                "l3vpn": [
+        vrf_edits(
+            "merge",
+            {
+                "frr-vrf:vrf": [
                     {
                         "name": "default",
                         "frr-bgp:bgp": {
@@ -391,8 +395,8 @@ def test_bgp_up_does_not_recreate_bfd_session():
                         },
                     },
                 ]
-            }
-        },
+            },
+        ),
     )
 
     def _bgp_up():
@@ -527,26 +531,24 @@ def test_bfd_config_change_while_pending():
     edit_ok(
         r1,
         "merge",
-        "/frr-services:services",
+        vrf_xpath("default"),
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "default",
-                        "frr-bgp:bgp": {
-                            "neighbor": [
-                                {
-                                    "address": "198.51.100.5",
-                                    "remote-as": "external",
-                                    "admin-state": "disable",
-                                    "connected-check": False,
-                                    "bfd": {"enabled": True},
-                                }
-                            ]
-                        },
-                    }
-                ]
-            }
+            "frr-vrf:vrf": [
+                {
+                    "name": "default",
+                    "frr-bgp:bgp": {
+                        "neighbor": [
+                            {
+                                "address": "198.51.100.5",
+                                "remote-as": "external",
+                                "admin-state": "disable",
+                                "connected-check": False,
+                                "bfd": {"enabled": True},
+                            }
+                        ]
+                    },
+                }
+            ]
         },
     )
     time.sleep(2)
@@ -556,7 +558,7 @@ def test_bfd_config_change_while_pending():
     edit_ok(
         r1,
         "delete",
-        "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/neighbor[address='198.51.100.5']/bfd",
+        "/frr-vrf:vrf[name='default']/frr-bgp:bgp/neighbor[address='198.51.100.5']/bfd",
     )
     time.sleep(2)
     assert PENDING_REMOVE not in bfd_peers(r1)
@@ -569,20 +571,18 @@ def test_bfd_config_change_while_pending():
     edit_ok(
         r1,
         "merge",
-        "/frr-services:services",
+        vrf_xpath("default"),
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "default",
-                        "frr-bgp:bgp": {
-                            "neighbor": [
-                                {"address": "198.51.100.5", "bfd": {"enabled": True}}
-                            ]
-                        },
-                    }
-                ]
-            }
+            "frr-vrf:vrf": [
+                {
+                    "name": "default",
+                    "frr-bgp:bgp": {
+                        "neighbor": [
+                            {"address": "198.51.100.5", "bfd": {"enabled": True}}
+                        ]
+                    },
+                }
+            ]
         },
     )
     time.sleep(2)
@@ -590,23 +590,21 @@ def test_bfd_config_change_while_pending():
     edit_ok(
         r1,
         "merge",
-        "/frr-services:services",
+        vrf_xpath("default"),
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "default",
-                        "frr-bgp:bgp": {
-                            "neighbor": [
-                                {
-                                    "address": "198.51.100.5",
-                                    "bfd": {"wait-for-bfd-up": True},
-                                }
-                            ]
-                        },
-                    }
-                ]
-            }
+            "frr-vrf:vrf": [
+                {
+                    "name": "default",
+                    "frr-bgp:bgp": {
+                        "neighbor": [
+                            {
+                                "address": "198.51.100.5",
+                                "bfd": {"wait-for-bfd-up": True},
+                            }
+                        ]
+                    },
+                }
+            ]
         },
     )
 
@@ -621,32 +619,30 @@ def test_bfd_config_change_while_pending():
     edit_ok(
         r1,
         "merge",
-        "/frr-services:services",
+        vrf_xpath("default"),
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "default",
-                        "frr-bgp:bgp": {
-                            "group": [
-                                {
-                                    "name": "PGP",
-                                    "remote-as": "external",
-                                    "connected-check": False,
-                                    "bfd": {"enabled": True},
-                                }
-                            ],
-                            "neighbor": [
-                                {
-                                    "address": "198.51.100.6",
-                                    "group": "PGP",
-                                    "admin-state": "disable",
-                                }
-                            ],
-                        },
-                    }
-                ]
-            }
+            "frr-vrf:vrf": [
+                {
+                    "name": "default",
+                    "frr-bgp:bgp": {
+                        "group": [
+                            {
+                                "name": "PGP",
+                                "remote-as": "external",
+                                "connected-check": False,
+                                "bfd": {"enabled": True},
+                            }
+                        ],
+                        "neighbor": [
+                            {
+                                "address": "198.51.100.6",
+                                "group": "PGP",
+                                "admin-state": "disable",
+                            }
+                        ],
+                    },
+                }
+            ]
         },
     )
     time.sleep(2)
@@ -654,18 +650,16 @@ def test_bfd_config_change_while_pending():
     edit_ok(
         r1,
         "merge",
-        "/frr-services:services",
+        vrf_xpath("default"),
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "default",
-                        "frr-bgp:bgp": {
-                            "group": [{"name": "PGP", "bfd": {"wait-for-bfd-up": True}}]
-                        },
-                    }
-                ]
-            }
+            "frr-vrf:vrf": [
+                {
+                    "name": "default",
+                    "frr-bgp:bgp": {
+                        "group": [{"name": "PGP", "bfd": {"wait-for-bfd-up": True}}]
+                    },
+                }
+            ]
         },
     )
 
@@ -681,17 +675,17 @@ def test_bfd_config_change_while_pending():
         [
             (
                 "delete",
-                "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/neighbor[address='198.51.100.6']",
+                "/frr-vrf:vrf[name='default']/frr-bgp:bgp/neighbor[address='198.51.100.6']",
                 None,
             ),
             (
                 "delete",
-                "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/neighbor[address='198.51.100.5']",
+                "/frr-vrf:vrf[name='default']/frr-bgp:bgp/neighbor[address='198.51.100.5']",
                 None,
             ),
             (
                 "delete",
-                "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/group[name='PGP']",
+                "/frr-vrf:vrf[name='default']/frr-bgp:bgp/group[name='PGP']",
                 None,
             ),
         ],

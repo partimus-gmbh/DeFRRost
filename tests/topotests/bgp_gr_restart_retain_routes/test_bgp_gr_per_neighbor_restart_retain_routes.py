@@ -139,13 +139,13 @@ def test_bgp_gr_restart_present_in_write_terminal():
     r3 = tgen.gears["r3"]
 
     def check_convergence():
-        output = datastore(r3, "running", "/frr-services:services")
-        l3vpns = output.get("frr-services:services", {}).get("l3vpn", [])
+        output = datastore(r3, "running", "/frr-vrf:vrf")
+        entries = output.get("frr-vrf:vrf", [])
         groups = [
             group
-            for l3vpn in l3vpns
-            if l3vpn.get("name") == "default"
-            for group in l3vpn.get("frr-bgp:bgp", {}).get("group", [])
+            for entry in entries
+            if entry.get("name") == "default"
+            for group in entry.get("frr-bgp:bgp", {}).get("group", [])
             if group.get("name") == "PG"
         ]
         if not groups:

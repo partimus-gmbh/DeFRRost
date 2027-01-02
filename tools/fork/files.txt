@@ -170,6 +170,7 @@ staticd/static_publish.h
 staticd/static_publisher.c
 staticd/static_publisher.h
 staticd/static_publisher_conf.c
+tests/bfdd/test_bfd_backend.c
 tests/bfdd/test_bfd_client_regs.c
 tests/bfdd/test_bfd_discr.c
 tests/bfdd/test_bfd_hold.c
@@ -259,6 +260,7 @@ tests/bgpd/test_bgp_model_policy_refs.c
 tests/bgpd/test_bgp_model_process.c
 tests/bgpd/test_bgp_model_process.h
 tests/bgpd/test_bgp_model_rpki_rules.c
+tests/bgpd/test_bgp_model_tables.c
 tests/bgpd/test_bgp_model_vpn_rules.c
 tests/bgpd/test_bgp_neighbor_cfg_rules.c
 tests/bgpd/test_bgp_neighbor_cfg_rules.h
@@ -293,7 +295,9 @@ tests/bgpd/test_bgp_vpn_policy.h
 tests/bgpd/test_bgp_vty_return.c
 tests/bgpd/test_bmp_fanq.c
 tests/bgpd/test_rmap_set_words.c
+tests/helpers/c/root_list_module.h
 tests/isisd/test_isis_cfg_hold.c
+tests/lib/northbound/test_cb_count.c
 tests/lib/northbound/test_cli_apply.c
 tests/lib/northbound/test_config_diff.c
 tests/lib/northbound/test_daemon_client.c
@@ -302,6 +306,8 @@ tests/lib/northbound/test_edit_tree_del.c
 tests/lib/northbound/test_edit_undo.c
 tests/lib/northbound/test_finish_object.c
 tests/lib/northbound/test_local_apply.c
+tests/lib/northbound/test_oper_rl_cursor.c
+tests/lib/northbound/test_oper_root_list.c
 tests/lib/northbound/test_owned_paths.c
 tests/lib/northbound/test_roots_closed.c
 tests/lib/northbound/test_runtime_check.c
@@ -314,6 +320,7 @@ tests/lib/test_key_chain_refs.c
 tests/lib/test_keychain_model.c
 tests/lib/test_keychain_time.c
 tests/lib/test_log_plan.c
+tests/lib/test_model_driven_node.c
 tests/lib/test_nb_first_node.c
 tests/lib/test_nb_implicit_defaults.c
 tests/lib/test_nb_key_quotes.c
@@ -327,6 +334,9 @@ tests/lib/test_routemap_deps.c
 tests/lib/test_routemap_runtime.c
 tests/lib/test_system_model.c
 tests/lib/test_system_rules.c
+tests/lib/test_vrf_lib_nodes.c
+tests/lib/test_vrf_model_names.c
+tests/lib/test_vrf_model_yang.c
 tests/lib/test_vty_backup.c
 tests/lib/test_vty_stage.c
 tests/lib/test_yang_enum.c
@@ -340,14 +350,18 @@ tests/mgmtd/test_mgmt_conf_files.c
 tests/mgmtd/test_mgmt_edit_way.c
 tests/mgmtd/test_mgmt_load.c
 tests/mgmtd/test_mgmt_load_run.c
+tests/mgmtd/test_mgmt_mdcli_root_list.c
 tests/mgmtd/test_mgmt_owner.c
 tests/mgmtd/test_mgmt_stage.c
 tests/mgmtd/test_mgmt_stage_table.c
 tests/pathd/test_srte_policy_name.c
+tests/staticd/test_static_backend.c
 tests/staticd/test_static_model_bfd_session.c
 tests/staticd/test_static_model_plan.c
 tests/staticd/test_static_model_rules.c
 tests/staticd/test_static_publisher.c
+tests/vrrpd/test_vrrp_services_vpls.c
+tests/vrrpd/test_vrrp_tables.c
 tests/vrrpd/test_vrrp_vrid.c
 tests/vtysh/test_vtysh_deliver.c
 tests/vtysh/test_vtysh_load.c
@@ -359,6 +373,7 @@ tests/zebra/test_netlink_dump.c
 tests/zebra/test_nhg_evpn_labels.c
 tests/zebra/test_nhg_resolved.c
 tests/zebra/test_rib_update.c
+tests/zebra/test_zebra_bd_tenant.c
 tests/zebra/test_zebra_client_session.c
 tests/zebra/test_zebra_errors.c
 tests/zebra/test_zebra_evpn_full.c
@@ -367,7 +382,10 @@ tests/zebra/test_zebra_pw_name.c
 tests/zebra/test_zebra_router_rules.c
 tests/zebra/test_zebra_services_resolve.c
 tests/zebra/test_zebra_services_rules.c
+tests/zebra/test_zebra_tables.c
 tests/zebra/test_zebra_vrf_settings.c
+tests/zebra/test_zebra_vrrp_inst.c
+vrrpd/vrrp_backend.h
 vrrpd/vrrp_cli.c
 vrrpd/vrrp_services.c
 vrrpd/vrrp_services.h
@@ -380,6 +398,9 @@ vtysh/vtysh_load.h
 vtysh/vtysh_mdcli.c
 vtysh/vtysh_mdcli.h
 zebra/netlink_reply.c
+zebra/zebra_backend.h
+zebra/zebra_bd_tenant.c
+zebra/zebra_bd_tenant.h
 zebra/zebra_dvni_src.c
 zebra/zebra_dvni_src.h
 zebra/zebra_evpn_adv.c
@@ -406,5 +427,7 @@ zebra/zebra_services_resolve.c
 zebra/zebra_services_resolve.h
 zebra/zebra_vrf_settings.c
 zebra/zebra_vrf_settings.h
+zebra/zebra_vrrp_inst.c
+zebra/zebra_vrrp_inst.h
 # also
 # warnings wait

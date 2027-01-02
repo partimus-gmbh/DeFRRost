@@ -81,7 +81,7 @@ void bfd_state_map(const struct bfd_state_facts *f, struct bfd_state_entry *e)
 	e->kind = f->kind;
 	e->multi_hop = kind_multi_hop(f->kind);
 	e->vrf = f->vrf;
-	e->l3vpn = f->l3vpn;
+	e->vrf_entry = f->vrf_entry;
 	e->peer = f->peer;
 	e->local = f->local;
 	e->ifname = f->ifname && f->ifname[0] ? f->ifname : NULL;

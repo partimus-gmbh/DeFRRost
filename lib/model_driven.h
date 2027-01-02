@@ -1,13 +1,14 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 /*
- * Model-driven modules and the YANG section of the configuration file.
+ * Model-driven configuration and the YANG section of the configuration file.
  *
- * A module that carries the statement frr-cli:model-driven is owned by the
- * MD-CLI, every other module by the legacy CLI. Ownership of a data tree
- * goes by the module of its top-level node, so a node that one module
- * augments into another module's tree belongs to the owner of that tree.
+ * A top-level node is owned by the MD-CLI when it or its module carries
+ * the statement frr-cli:model-driven, else by the legacy CLI: one module
+ * may hold roots of both. Ownership of a data tree goes by its top-level
+ * node, so a node that one module augments into another module's tree
+ * belongs to the owner of that tree.
  *
- * The configuration of the model-driven modules is saved after the text
+ * The configuration of the model-driven roots is saved after the text
  * configuration of a file, behind the line YANG_CONFIG_SECTION_DIVIDER, as
  * one JSON document up to the end of the file.
  *
@@ -46,14 +47,14 @@ enum cli_engine {
 
 extern const char *cli_engine_name(enum cli_engine engine);
 
-/* True for a module that carries frr-cli:model-driven. */
-extern bool yang_module_is_model_driven(const struct lys_module *module);
-
-/* The engine that owns module. */
-extern enum cli_engine yang_module_engine(const struct lys_module *module);
+struct lysc_node;
+/* The engine that owns the schema tree snode is part of, decided by the
+ * tree's top-level node.
+ */
+extern enum cli_engine yang_snode_engine(const struct lysc_node *snode);
 
 /* The engine that owns the data tree dnode is part of, decided by the
- * module of the tree's top-level node.
+ * tree's top-level node.
  */
 extern enum cli_engine yang_dnode_engine(const struct lyd_node *dnode);
 
@@ -62,10 +63,15 @@ extern enum cli_engine yang_dnode_engine(const struct lyd_node *dnode);
  */
 extern const struct lys_module *yang_xpath_module(const char *xpath);
 
-/* The engine that owns the data at xpath, by the module of its first node.
- * False for the root and for a module that is not loaded.
+/* The engine that owns the data at xpath, by its first node. A module of
+ * one kind decides for every root of its own, one it does not have
+ * included. False for the root, for a module that is not loaded and for a
+ * root that a module of both kinds does not have.
  */
 extern bool yang_xpath_engine(const char *xpath, enum cli_engine *engine);
+
+/* The first node of xpath as module:name in buf, NULL for the root. */
+extern const char *yang_xpath_top_name(const char *xpath, char *buf, size_t size);
 
 /* The engines whose trees differ between a and b (with their siblings). A
  * value set explicitly differs from the same value as an implicit default.

@@ -63,8 +63,8 @@ static void commit(const char *af)
 	char text[1024];
 
 	snprintf(text, sizeof(text),
-		 "{\"frr-services:services\":{\"l3vpn\":[{\"name\":\"default\","
-		 "\"frr-bgp:bgp\":{\"autonomous-system\":65001,\"router-id\":\"10.0.0.1\"%s%s%s}}]}}",
+		 "{\"frr-vrf:vrf\":[{\"name\":\"default\",\"type\":\"shared\","
+		 "\"frr-bgp:bgp\":{\"autonomous-system\":65001,\"router-id\":\"10.0.0.1\"%s%s%s}}]}",
 		 af[0] ? ",\"address-family\":{" : "", af, af[0] ? "}" : "");
 	ncalls = 0;
 	if (!model_committed(text)) {

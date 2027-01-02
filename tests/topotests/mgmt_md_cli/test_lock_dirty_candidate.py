@@ -7,7 +7,7 @@
 Replacements of the model-driven candidate while it holds changes that are
 not committed.
 
-A global MD-CLI session adds the l3vpn T5 and leaves the mode, the shared
+A global MD-CLI session adds the bridge domain T5 and leaves the mode, the shared
 candidate keeps T5. A change that would replace the whole model-driven
 part of the candidate is then refused, with "the candidate holds changes
 that are not committed", and T5 stays: entering the exclusive mode, load
@@ -32,7 +32,7 @@ CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(CWD)
 
 # pylint: disable=C0413
-from lock_lib import ROUTING, l3vpn, names, reset, services_data
+from lock_lib import ROUTING, vpls, names, reset, services_data
 
 pytestmark = [pytest.mark.mgmtd, pytest.mark.staticd]
 
@@ -63,7 +63,7 @@ def skip_on_failure(tgen):
 
 def leave_t5(node):
     "A global MD-CLI session adds T5 and leaves, the shared candidate keeps it."
-    out = md_ok(node, ["edit-config global", l3vpn("T5"), "quit-config"])
+    out = md_ok(node, ["edit-config global", vpls("T5"), "quit-config"])
     assert "keeps the changes" in out, out
     assert names(node, "candidate") == ["T5"] and names(node) == []
 
@@ -114,7 +114,7 @@ def test_rollback_on_dirty_candidate(tgen):
     stays."""
     r1 = tgen.gears["r1"]
     try:
-        for lines in ([l3vpn("T7")], ["delete /configure services"]):
+        for lines in ([vpls("T7")], ["delete /configure services"]):
             md_ok(r1, ["edit-config exclusive"] + lines + ["commit", "quit-config"])
         leave_t5(r1)
         out = md(r1, ["edit-config global", "rollback 1", "quit-config"])

@@ -37,7 +37,7 @@ from lib.mgmt_edit import config_loads_ok, edit_ok
 pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
 # committed only once BGP is up, so the initial dump sees negotiated peers
-BMP = "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/frr-bgp-bmp:bmp"
+BMP = "/frr-vrf:vrf[name='default']/frr-bgp:bgp/frr-bgp-bmp:bmp"
 BMP_TARGET = {
     "frr-bgp-bmp:bmp": {
         "station-group": [

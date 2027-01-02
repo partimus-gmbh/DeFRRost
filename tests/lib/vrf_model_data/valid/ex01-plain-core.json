@@ -1,0 +1,53 @@
+{
+  "frr-vrf:vrf": [
+    {
+      "name": "default",
+      "frr-bgp:bgp": {
+        "autonomous-system": 64500,
+        "router-id": "192.0.2.1",
+        "neighbor": [
+          {
+            "address": "198.51.100.2",
+            "remote-as": 64600,
+            "address-family": {
+              "ipv4-unicast": {
+                "admin-state": "enable"
+              }
+            }
+          }
+        ]
+      },
+      "frr-static:static-routes": {
+        "route": [
+          {
+            "prefix": "203.0.113.0/24",
+            "blackhole": {}
+          }
+        ]
+      },
+      "frr-bfd:bfd": {
+        "single-hop": [
+          {
+            "address": "198.51.100.2",
+            "interface": "eth0"
+          }
+        ]
+      }
+    },
+    {
+      "name": "mgmt",
+      "frr-static:static-routes": {
+        "route": [
+          {
+            "prefix": "0.0.0.0/0",
+            "gateway": [
+              {
+                "address": "192.168.0.1"
+              }
+            ]
+          }
+        ]
+      }
+    }
+  ]
+}

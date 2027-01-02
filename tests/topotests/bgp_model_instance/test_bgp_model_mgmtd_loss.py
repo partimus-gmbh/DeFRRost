@@ -41,16 +41,15 @@ pytestmark = [
 ]
 
 CWD = os.path.dirname(os.path.realpath(__file__))
-# the BGP of l3vpn default, the instance of the default VRF
-BGP = "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp"
+# the BGP of vrf default, the instance of the default VRF
+BGP = "/frr-vrf:vrf[name='default']/frr-bgp:bgp"
 # the top of the model: the views and all-instances, never an instance
 TOP = "/frr-bgp:bgp"
 BGP_MODULE = "frr-bgp:bgp"
 POLICY = "/frr-bgp-policy:bgp-policy"
 POLICY_MODULE = "frr-bgp-policy:bgp-policy"
-SERVICES_MODULE = "frr-services:services"
-# the key of the BGP of l3vpn default in bgp_trees()
-BASE_KEY = "l3vpn default"
+# the key of the BGP of vrf default in bgp_trees()
+BASE_KEY = "vrf default"
 CONF = "/etc/frr/frr.conf"
 
 # bgpd's record of its end (EC_BGP_MGMTD_LOST), in two parts
@@ -211,11 +210,11 @@ def pruned(data):
 
 def bgp_trees(data):
     """The BGP configuration of a JSON dump of configuration, pruned: the
-    BGP of l3vpn default (BASE_KEY), /frr-bgp:bgp (BGP_MODULE) and the
+    BGP of vrf default (BASE_KEY), /frr-bgp:bgp (BGP_MODULE) and the
     policy module (POLICY_MODULE), each where it holds something."""
-    l3vpns = data.get(SERVICES_MODULE, {}).get("l3vpn", [])
+    l3vpns = data.get("frr-vrf:vrf", [])
     base = [entry.get(BGP_MODULE) for entry in l3vpns if entry.get("name") == "default"]
-    assert len(base) <= 1, "l3vpn default more than once: %s" % l3vpns
+    assert len(base) <= 1, "vrf default more than once: %s" % l3vpns
     found = {
         BASE_KEY: base[0] if base else None,
         BGP_MODULE: data.get(BGP_MODULE),
@@ -757,7 +756,7 @@ def test_a_single_daemon_load_leaves_the_section_to_mgmtd(tgen):
         pytest.skip(tgen.errors)
     r1 = tgen.gears["r1"]
     l3vpn = {"name": "default", BGP_MODULE: SPLIT_BGP}
-    section = json.dumps({SERVICES_MODULE: {"l3vpn": [l3vpn]}}) + "\n"
+    section = json.dumps({"frr-vrf:vrf": [l3vpn]}) + "\n"
     write_file(r1, CONF, SPLIT_TEXT + "yang-config json\n" + section)
     before = mgmtd_trees(r1).get(BASE_KEY)
     assert before != SPLIT_BGP, "mgmtd holds the section already: %s" % before

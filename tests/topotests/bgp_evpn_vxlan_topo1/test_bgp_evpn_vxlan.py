@@ -12,8 +12,8 @@
 test_bgp_evpn_vxlan.py: Test VXLAN EVPN MAC a route signalling over BGP.
 
 PE1 and PE2 run bgpd --model: their configuration is frr.conf, BGP and
-EVPN its YANG section. VNI 101 is the bridge domain bd101 of l3vpn
-default, 999 the L3VNI of the tenant vrf-blue.
+EVPN its YANG section. VNI 101 is the pure layer 2 bridge
+domain bd101, 999 the L3VNI of the tenant vrf-blue.
 """
 
 import os
@@ -944,13 +944,13 @@ def test_evpn_unmapped_vlan_mac_not_in_other_vni():
     mapped_mac = "02:00:00:00:03:e9"
 
     # zebra admits a VNI under a model bgpd only where the tree declares
-    # it: VNI 1001 is the bridge domain bd1001 of l3vpn default.
+    # it: VNI 1001 is bd1001, a pure layer 2 bridge domain.
     bd1001 = {"name": "bd1001", "domain": [{"name": "dc", "evpn": {"vni": 1001}}]}
     edit_ok(
         pe1,
         "merge",
         "/frr-services:services",
-        {"frr-services:services": {"l3vpn": [{"name": "default", "vpls": [bd1001]}]}},
+        {"frr-services:services": {"vpls": [bd1001]}},
     )
 
     pe1.run("ip link add name brmap type bridge stp_state 0 vlan_filtering 1")
@@ -1008,7 +1008,7 @@ def test_evpn_unmapped_vlan_mac_not_in_other_vni():
         edit_ok(
             pe1,
             "remove",
-            "/frr-services:services/l3vpn[name='default']/vpls[name='bd1001']",
+            "/frr-services:services/vpls[name='bd1001']",
         )
 
 

@@ -158,12 +158,12 @@ void __wrap_peer_on_policy_change(struct peer *peer, afi_t afi, safi_t safi, int
  * comma).
  */
 #define FIXTURE(more)                                                                             \
-	"{\"frr-services:services\":{\"l3vpn\":[{\"name\":\"default\",\"frr-bgp:bgp\":{"          \
+	"{\"frr-vrf:vrf\":[{\"name\":\"default\",\"type\":\"shared\",\"frr-bgp:bgp\":{"           \
 	"\"autonomous-system\":65001,\"neighbor\":[" more                                         \
 		NEIGHBOR("192.0.2.2", "65002") "," NEIGHBOR("192.0.2.3", "65002") "," NEIGHBOR(   \
 			"192.0.2.4", "65002") "],"                                                \
 					      "\"group\":[{\"name\":\"MA\",\"remote-as\":65002}," \
-					      "{\"name\":\"MB\",\"remote-as\":65002}]}}]}}"
+					      "{\"name\":\"MB\",\"remote-as\":65002}]}}]}"
 
 static struct bgp *bgp;
 /* 192.0.2.2, .3 and .4 */

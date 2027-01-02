@@ -25,7 +25,10 @@ sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
 from lib import topotest
-from lib.mgmt_edit import edits_ok
+from lib.mgmt_edit import (
+    edits_ok,
+    vrf_xpath,
+)
 from lib.topogen import Topogen, get_topogen
 
 pytestmark = [pytest.mark.bgpd]
@@ -55,7 +58,7 @@ def setup_module(mod):
     tgen.start_router()
 
 
-BGP = "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp"
+BGP = "/frr-vrf:vrf[name='default']/frr-bgp:bgp"
 PEER = "192.168.255.1"
 NEIGHBOR = BGP + "/neighbor[address='%s']" % PEER
 LIMIT = "address-family/ipv4-unicast/advertised-prefix-limit"
@@ -65,8 +68,8 @@ def merge(bgp):
     "The edit merging bgp into the default instance."
     return (
         "merge",
-        "/frr-services:services",
-        {"frr-services:services": {"l3vpn": [{"name": "default", "frr-bgp:bgp": bgp}]}},
+        vrf_xpath("default"),
+        {"frr-vrf:vrf": [{"name": "default", "frr-bgp:bgp": bgp}]},
     )
 
 

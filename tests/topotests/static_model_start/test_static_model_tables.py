@@ -17,7 +17,7 @@ import time
 
 import pytest
 from lib import topotest
-from lib.mgmt_edit import edit_ok, edits_ok
+from lib.mgmt_edit import edit_ok, edits_ok, vrf_edits, vrf_entries, vrf_list_edits
 from lib.static_model import rib_static, static_reasons
 from lib.topogen import Topogen
 
@@ -25,8 +25,8 @@ pytestmark = [pytest.mark.mgmtd, pytest.mark.staticd]
 
 CWD = os.path.dirname(os.path.realpath(__file__))
 
-SERVICES = "/frr-services:services"
-ROUTES = SERVICES + "/l3vpn[name='default']/frr-static:static-routes"
+VRF = "/frr-vrf:vrf"
+ROUTES = "/frr-vrf:vrf[name='default']/frr-static:static-routes"
 
 
 @pytest.fixture(scope="module")
@@ -71,7 +71,7 @@ def all_inactive_with_a_reason(node, prefix, table):
 
 
 def set_static(node, tables):
-    "The static routes of the default l3vpn become tables, in one commit."
+    "The static routes of the vrf entry default become tables, in one commit."
     if tables:
         tree = {"frr-static:static-routes": {"table": tables}}
         edits_ok(node, [("replace", ROUTES, tree)])
@@ -124,35 +124,33 @@ def kernel_has(node, prefix, table):
     return prefix in node.run("ip -4 route show table %d %s" % (table, prefix))
 
 
-def put_two_l3vpns(node, prefix):
-    """The default l3vpn with a blackhole of prefix in the explicit table
-    10 and tag 1, the l3vpn blue in VRF blue with a blackhole of prefix at
+def put_two_vrfs(node, prefix):
+    """The vrf entry default with a blackhole of prefix in the explicit table
+    10 and tag 1, the vrf entry blue in VRF blue with a blackhole of prefix at
     the same distance and metric and tag 2: one commit."""
     tree = {
-        "frr-services:services": {
-            "l3vpn": [
-                {
-                    "name": "default",
-                    "frr-static:static-routes": {
-                        "table": [
-                            {
-                                "id": 10,
-                                "route": [{"prefix": prefix, "blackhole": {"tag": 1}}],
-                            }
-                        ]
-                    },
+        "frr-vrf:vrf": [
+            {
+                "name": "default",
+                "frr-static:static-routes": {
+                    "table": [
+                        {
+                            "id": 10,
+                            "route": [{"prefix": prefix, "blackhole": {"tag": 1}}],
+                        }
+                    ]
                 },
-                {
-                    "name": "blue",
-                    "vrf": "blue",
-                    "frr-static:static-routes": {
-                        "route": [{"prefix": prefix, "blackhole": {"tag": 2}}]
-                    },
+            },
+            {
+                "name": "blue",
+                "linux-vrf": "blue",
+                "frr-static:static-routes": {
+                    "route": [{"prefix": prefix, "blackhole": {"tag": 2}}]
                 },
-            ]
-        }
+            },
+        ]
     }
-    edits_ok(node, [("replace", SERVICES, tree)])
+    edits_ok(node, vrf_edits("replace", tree))
 
 
 def stays(what, func, want, seconds=3):
@@ -165,14 +163,14 @@ def stays(what, func, want, seconds=3):
 
 def test_a_vrf_takes_the_table_of_an_explicit_route(tgen):
     """The default VRF's route in the explicit table 10 is installed. VRF
-    blue is made on table 10, its l3vpn has a route of the same prefix,
+    blue is made on table 10, its vrf entry has a route of the same prefix,
     distance and metric, which zebra keeps as one route with the explicit
     one: blue's route ends in zebra and in the kernel's table 10 and stays,
     the explicit route is held inactive with its reason. blue deleted: the
     explicit route is installed in table 10 again."""
     r1 = tgen.gears["r1"]
     p = "10.65.0.0/16"
-    put_two_l3vpns(r1, p)
+    put_two_vrfs(r1, p)
     expect(
         "the explicit route in zebra's table 10",
         lambda: rib_static(r1, p, table=10),
@@ -207,7 +205,7 @@ def test_a_vrf_takes_the_table_of_an_explicit_route(tgen):
     expect(
         "the explicit route in the kernel again", lambda: kernel_has(r1, p, 10), True
     )
-    edit_ok(r1, "delete", SERVICES)
+    edits_ok(r1, vrf_list_edits(vrf_entries(r1), []))
 
 
 if __name__ == "__main__":

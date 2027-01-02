@@ -42,7 +42,7 @@ ALL = {A, B, D}
 
 RMAP = "/frr-route-map:lib"
 FILTER = "/frr-filter:lib"
-BGP = "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp"
+BGP = "/frr-vrf:vrf[name='default']/frr-bgp:bgp"
 ROOTS = [RMAP, FILTER, BGP]
 COND = BGP + "/neighbor[address='%s']/address-family/ipv4-unicast" % R3
 COND += "/conditional-advertisement"
@@ -101,9 +101,7 @@ def conditional(data):
     family = {"ipv4-unicast": {"conditional-advertisement": data}}
     neighbor = {"address": R3, "address-family": family}
     return {
-        "frr-services:services": {
-            "l3vpn": [{"name": "default", "frr-bgp:bgp": {"neighbor": [neighbor]}}]
-        }
+        "frr-vrf:vrf": [{"name": "default", "frr-bgp:bgp": {"neighbor": [neighbor]}}]
     }
 
 
@@ -114,14 +112,12 @@ def interval(seconds):
         "merge",
         "/",
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "default",
-                        "frr-bgp:bgp": {"conditional-advertisement-interval": seconds},
-                    }
-                ]
-            }
+            "frr-vrf:vrf": [
+                {
+                    "name": "default",
+                    "frr-bgp:bgp": {"conditional-advertisement-interval": seconds},
+                }
+            ]
         },
     )
 
@@ -193,7 +189,7 @@ def r2_network(prefix, present):
     "A step: r2 originates prefix, or no longer."
 
     def step(tgen):
-        path = "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp"
+        path = "/frr-vrf:vrf[name='default']/frr-bgp:bgp"
         if present:
             family = {"ipv4-unicast": {"network": [{"prefix": prefix}]}}
             edits = [("merge", path, {"frr-bgp:bgp": {"address-family": family}})]
@@ -416,7 +412,7 @@ def test_advertised_routes_outlast_announcements(tgen):
             }
         )
     )
-    family = data["frr-services:services"]["l3vpn"][0]["frr-bgp:bgp"]["neighbor"][0]
+    family = data["frr-vrf:vrf"][0]["frr-bgp:bgp"]["neighbor"][0]
     family["address-family"]["ipv4-unicast"]["export-route-map"] = "OUT"
     native_edit_ok(r1, "merge", "/", data)
     wait_prefixes(r3, {A, D})
@@ -441,18 +437,16 @@ def r1_network(present):
                 "merge",
                 "/",
                 {
-                    "frr-services:services": {
-                        "l3vpn": [
-                            {
-                                "name": "default",
-                                "frr-bgp:bgp": {
-                                    "address-family": {
-                                        "ipv4-unicast": {"network": [{"prefix": NET}]}
-                                    }
-                                },
-                            }
-                        ]
-                    }
+                    "frr-vrf:vrf": [
+                        {
+                            "name": "default",
+                            "frr-bgp:bgp": {
+                                "address-family": {
+                                    "ipv4-unicast": {"network": [{"prefix": NET}]}
+                                }
+                            },
+                        }
+                    ]
                 },
             )
         else:

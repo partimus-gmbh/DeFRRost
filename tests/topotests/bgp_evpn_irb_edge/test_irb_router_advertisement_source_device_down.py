@@ -11,6 +11,7 @@ stops names nothing new.
 Topology, fixtures and helpers: irb_router_advertisement_source_common.py.
 """
 
+from lib.mgmt_edit import edits_ok
 import os
 import sys
 
@@ -20,13 +21,15 @@ sys.path.append(CWD)
 
 # pylint: disable=C0413
 from irb_edge_common import (
+    T10,
     LEAVES,
     MODULE,
     ROOT,
+    VRF,
     check_vteps,
     edit_ok,
-    keep_bgp,
     expect,
+    keep_bgp,
     services,
     unique_ip6,
     vpls,
@@ -157,8 +160,13 @@ def test_a_router_that_stops_names_nothing_new():
             vpls(100, irb100("leaf1", ra)),
             vpls(200, irb200(None)),
         )
-        cfg[MODULE]["l3vpn"][0]["vrf"] = vrf
-        edit_ok(leaf1, "replace", ROOT, keep_bgp(leaf1, cfg))
+        edits_ok(
+            leaf1,
+            [
+                ("replace", ROOT, keep_bgp(leaf1, cfg)),
+                ("merge", T10, {"frr-vrf:vrf": [{"name": "T10", "linux-vrf": vrf}]}),
+            ],
+        )
 
     tenant(old, "t10")
     expect(check_onlink, h1, H1DEV, old_prefix)

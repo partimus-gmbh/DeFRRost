@@ -37,7 +37,7 @@ def _bgp(link, build=True, state=None):
         }
     }
     doc, _ = bgp_model_config.edits(TOPO, entry, "r1", build=build, state=state or {})
-    return doc["frr-services:services"]["l3vpn"][0]["frr-bgp:bgp"]
+    return doc["frr-vrf:vrf"][0]["frr-bgp:bgp"]
 
 
 def test_a_new_member_takes_the_group():

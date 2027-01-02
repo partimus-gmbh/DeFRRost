@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 /*
  * The RPKI model (frr-bgp-rpki): the rpki container of the BGP of an
- * l3vpn, the RPKI of the l3vpn's VRF. bgpd applies it with its rpki module
+ * vrf entry, the RPKI of the vrf entry's VRF. bgpd applies it with its rpki module
  * (bgpd/bgp_rpki_model.c), through the setters the classic commands use
  * (bgpd/bgp_rpki_cfg.h).
  *
@@ -22,7 +22,7 @@
 extern const char *const bgp_model_rpki_leaves[];
 extern const size_t bgp_model_rpki_leaves_count;
 
-/* The rpki container of the BGP node bgp of an l3vpn, NULL where it writes nothing. */
+/* The rpki container of the BGP node bgp of a vrf entry, NULL where it writes nothing. */
 extern const struct lyd_node *bgp_model_rpki_of(const struct lyd_node *bgp);
 
 /* The first node of the tree of root that writes RPKI, NULL where none. */
@@ -62,7 +62,7 @@ extern const struct frr_yang_module_info frr_bgp_rpki_info;
  * The RPKI of every VRF, registered by the rpki module. The apply of every
  * commit (and of the tree at the start) calls it once, after the instances
  * and their neighbors, with the whole tree. RPKI belongs to the VRF of an
- * l3vpn, not to its instance: a VRF whose l3vpn has no rpki (or no BGP, or
+ * vrf entry, not to its instance: a VRF whose vrf entry has no rpki (or no BGP, or
  * no longer exists) has none, its RPKI is freed.
  */
 DECLARE_HOOK(bgp_model_rpki_apply, (const struct lyd_node *tree), (tree));

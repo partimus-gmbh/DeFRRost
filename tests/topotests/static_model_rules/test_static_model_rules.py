@@ -18,14 +18,22 @@ r1 has 10.0.1.1/24 and 2001:db8:1::1/64 on r1-eth0, 10.0.2.1/24 on r1-eth1.
 import os
 
 import pytest
-from lib.mgmt_edit import datastore, edit_ok, edits_refused
+from lib.mgmt_edit import (
+    datastore,
+    edit_ok,
+    edits_ok,
+    edits_refused,
+    vrf_edits,
+    vrf_entries,
+    vrf_list_edits,
+)
 from lib.topogen import Topogen
 
 pytestmark = [pytest.mark.bfdd, pytest.mark.mgmtd, pytest.mark.staticd]
 
 CWD = os.path.dirname(os.path.realpath(__file__))
 
-SERVICES = "/frr-services:services"
+VRF = "/frr-vrf:vrf"
 BFD = "/frr-bfd:bfd"
 
 
@@ -48,19 +56,15 @@ def skip_on_failure(tgen):
 
 
 def static(tree):
-    "The default l3vpn with the static routes tree."
-    return {
-        "frr-services:services": {
-            "l3vpn": [{"name": "default", "frr-static:static-routes": tree}]
-        }
-    }
+    "The vrf entry default with the static routes tree."
+    return {"frr-vrf:vrf": [{"name": "default", "frr-static:static-routes": tree}]}
 
 
 def refused(node, tree, message, profiles=None):
     """A commit of the static routes tree, with the BFD profiles named
     in profiles made first, is refused with message and changes nothing."""
-    if datastore(node, "running", SERVICES):
-        edit_ok(node, "delete", SERVICES)
+    if datastore(node, "running", VRF):
+        edits_ok(node, vrf_list_edits(vrf_entries(node), []))
     if datastore(node, "running", BFD):
         edit_ok(node, "delete", BFD)
     if profiles:
@@ -70,7 +74,7 @@ def refused(node, tree, message, profiles=None):
             BFD,
             {"frr-bfd:bfd": {"profile": [{"name": n} for n in profiles]}},
         )
-    edits_refused(node, [("merge", SERVICES, static(tree))], message, [SERVICES])
+    edits_refused(node, vrf_edits("merge", static(tree)), message, [VRF])
 
 
 def test_source_prefix_of_length_0(tgen):

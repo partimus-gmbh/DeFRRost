@@ -22,7 +22,7 @@ VNI 100 (VLAN 100) and VNI 200 (VLAN 200). Two IRB layouts:
 
 The bridge domains are configured as frr-services JSON through the
 MD-CLI's edit command. bgpd runs in model mode: each node's BGP instance
-is the l3vpn default of its frr.conf. The few modules whose subject is a
+is the vrf entry default of its frr.conf. The few modules whose subject is a
 classic bgpd load the files under classic/ instead.
 """
 
@@ -51,17 +51,21 @@ from lib.mgmt_edit import (
     edit_refused,
     edits_ok,
     rejections,
+    vrf_edits,
+    vrf_xpath,
     vtysh_ok,
+    typed_merge,
 )
 
 CWD = os.path.dirname(os.path.realpath(__file__))
 
 ROOT = "/frr-services:services"
 MODULE = "frr-services:services"
-L3VPN = ROOT + "/l3vpn[name='T10']"
-VPLS = L3VPN + "/vpls[name='{}']"
+VRF = "/frr-vrf:vrf"
+T10 = VRF + "[name='T10']"
+VPLS = ROOT + "/vpls[name='{}']"
 DAD = ROOT + '/domain[name="dc"]/evpn/duplicate-address-detection'
-BGP = ROOT + "/l3vpn[name='default']/frr-bgp:bgp"
+BGP = "/frr-vrf:vrf[name='default']/frr-bgp:bgp"
 
 LEAVES = ("leaf1", "leaf2")
 LEAF_IDX = {"leaf1": 1, "leaf2": 2}
@@ -151,18 +155,13 @@ def classic_bgpd():
 
 
 def bgp_merge(leaf, bgp):
-    "A merge of bgp into the BGP instance of leaf's l3vpn default."
-    edit_ok(
-        leaf,
-        "merge",
-        ROOT,
-        {MODULE: {"l3vpn": [{"name": "default", "frr-bgp:bgp": bgp}]}},
-    )
+    "A merge of bgp into the BGP instance of leaf's vrf default."
+    edits_ok(leaf, [typed_merge(leaf, "default", {"frr-bgp:bgp": bgp})])
 
 
 def neighbor_set(leaf, address, path, value):
     """Set the leaf (or leaf-list) at path below neighbor address of the
-    BGP instance of leaf's l3vpn default with a merge. value None removes
+    BGP instance of leaf's vrf default with a merge. value None removes
     what path names, which may end in a predicate ("leaf-list[.='6']")."""
     if value is None:
         edit_ok(leaf, "remove", "%s/neighbor[address='%s']/%s" % (BGP, address, path))
@@ -174,8 +173,8 @@ def neighbor_set(leaf, address, path, value):
     bgp_merge(leaf, {"neighbor": [node]})
 
 
-def ip_vrf(leaf, l3vni, router_id=None, families=(), l3vpn="T10"):
-    """Make l3vpn's VRF an EVPN IP-VRF with L3VNI l3vni and a BGP
+def ip_vrf(leaf, l3vni, router_id=None, families=(), vrf="T10"):
+    """Make the vrf entry vrf an EVPN IP-VRF with L3VNI l3vni and a BGP
     instance (router_id its router ID), advertising the routes of
     families ("ipv4", "ipv6") as IP prefix routes."""
     bgp = {"autonomous-system": 65000}
@@ -184,9 +183,13 @@ def ip_vrf(leaf, l3vni, router_id=None, families=(), l3vpn="T10"):
     evpn = {"l3vni": l3vni}
     if families:
         evpn["ip-prefix-routes"] = {f: {"advertise": "enable"} for f in families}
-    entry = {"name": l3vpn, "domain": [{"name": "dc", "evpn": evpn}]}
-    entry["frr-bgp:bgp"] = bgp
-    edit_ok(leaf, "merge", ROOT, {MODULE: {"l3vpn": [entry]}})
+    entry = {
+        "name": vrf,
+        "type": "tenant",
+        "frr-bgp:bgp": bgp,
+        "frr-services:l3vpn": {"domain": [{"name": "dc", "evpn": evpn}]},
+    }
+    edit_ok(leaf, "merge", vrf_xpath(vrf), {"frr-vrf:vrf": [entry]})
 
 
 def set_dad(leaf, dad):
@@ -513,26 +516,34 @@ def irb_mode1(vni):
 
 
 def vpls(vni, irb=None):
-    v = {"name": bd(vni), "domain": [{"name": "dc", "evpn": {"vni": vni}}]}
+    "Bridge domain bd<vni> of the tenant T10."
+    v = {
+        "name": bd(vni),
+        "vrf": "T10",
+        "domain": [{"name": "dc", "evpn": {"vni": vni}}],
+    }
     if irb is not None:
         v["irb"] = irb
     return v
 
 
 def services(*vplss):
+    """frr-services with the domain dc over vrf default and the bridge
+    domains vplss of the tenant T10, whose vrf entry the stored
+    configuration holds."""
     return {
         MODULE: {
-            "domain": [{"name": "dc", "transport": {"vxlan": {}}}],
-            "l3vpn": [{"name": "T10", "vrf": "t10", "vpls": list(vplss)}],
+            "domain": [
+                {"name": "dc", "transport": {"vxlan": {}}, "underlay-vrf": "default"}
+            ],
+            "vpls": list(vplss),
         }
     }
 
 
 def vpls_merge(vni, node):
     "A merge of node below bridge domain bd<vni>."
-    return {
-        MODULE: {"l3vpn": [{"name": "T10", "vpls": [dict({"name": bd(vni)}, **node)]}]}
-    }
+    return {MODULE: {"vpls": [dict({"name": bd(vni)}, **node)]}}
 
 
 def set_leaf(leaf, vni, path, value):
@@ -552,16 +563,12 @@ def set_leaf(leaf, vni, path, value):
 
 def keep_bgp(leaf, data):
     """data, the whole frr-services configuration a replace of ROOT
-    writes, with what of leaf's running configuration is the node's BGP
-    and no service of a test: the l3vpn default, which holds the BGP
-    instance, and domain dc's duplicate address detection."""
+    writes, with what of leaf's running configuration is no service of a
+    test: domain dc's duplicate address detection. The vrf entries, which
+    hold the BGP instances, are no part of ROOT."""
     data = copy.deepcopy(data)
     svc = data.setdefault(MODULE, {})
-    l3vpns = [e for e in svc.get("l3vpn", []) if e["name"] != "default"]
     run = datastore(leaf, "running", ROOT).get(MODULE, {})
-    base = [e for e in run.get("l3vpn", []) if e["name"] == "default"]
-    if base or l3vpns:
-        svc["l3vpn"] = base + l3vpns
     dad = [
         d["evpn"]["duplicate-address-detection"]
         for d in run.get("domain", [])
@@ -739,14 +746,13 @@ def set_state(leaf, vni, kind="unique", name="gw"):
     out = json.loads(
         leaf.vtysh_cmd("show mgmt get-data %s with-config json" % VPLS.format(bd(vni)))
     )
-    for l3vpn in out.get(MODULE, {}).get("l3vpn", []):
-        for v in l3vpn.get("vpls", []):
-            irb = v.get("irb", {})
-            if kind == "unique":
-                s = irb.get("unique", {})
-            else:
-                s = next((a for a in irb.get("anycast", []) if a["name"] == name), {})
-            return s.get("advertise-state"), s.get("advertise-detail")
+    for v in out.get(MODULE, {}).get("vpls", []):
+        irb = v.get("irb", {})
+        if kind == "unique":
+            s = irb.get("unique", {})
+        else:
+            s = next((a for a in irb.get("anycast", []) if a["name"] == name), {})
+        return s.get("advertise-state"), s.get("advertise-detail")
     return None, None
 
 
@@ -1302,18 +1308,17 @@ def effective(values, levels=LEVELS, default=None):
 
 
 def bd_evpn_oper(leaf, vni):
-    """l3vpn/vpls/domain[dc]/evpn of bridge domain bd<vni> with its
+    """vpls/domain[dc]/evpn of bridge domain bd<vni> with its
     operational leaves, parsed strictly: get-data must answer JSON."""
     out = leaf.vtysh_cmd(
         "show mgmt get-data %s with-config json"
         % VPLS.format(bd(vni)).replace("'", '"')
     )
     data = json.loads(out)
-    for l3vpn in data.get(MODULE, {}).get("l3vpn", []):
-        for v in l3vpn.get("vpls", []):
-            for dom in v.get("domain", []):
-                if dom.get("name") == "dc":
-                    return dom.get("evpn", {})
+    for v in data.get(MODULE, {}).get("vpls", []):
+        for dom in v.get("domain", []):
+            if dom.get("name") == "dc":
+                return dom.get("evpn", {})
     return {}
 
 

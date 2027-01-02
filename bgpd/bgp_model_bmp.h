@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 /*
- * The BMP model (frr-bgp-bmp): the bmp container of the BGP of an l3vpn
+ * The BMP model (frr-bgp-bmp): the bmp container of the BGP of a vrf entry
  * and of a view. bgpd applies it with its bmp module (bgpd/bgp_bmp_model.c),
  * through the setters the classic commands use.
  *
@@ -36,22 +36,22 @@ extern void bgp_model_bmp_leaf_path(const struct lyd_node *node, char *path, siz
 extern const struct lyd_node *bgp_model_bmp_unbuilt(const struct lyd_node *bmp,
 						    const char *const *rows, size_t count);
 
-/* The bmp container of inst (the BGP of an l3vpn, or a view), NULL where it has none. */
+/* The bmp container of inst (the BGP of a vrf entry, or a view), NULL where it has none. */
 extern const struct lyd_node *bgp_model_bmp_of(const struct lyd_node *inst);
 
 /*
  * The first node of the tree of root that writes BMP: a list entry or a
  * leaf the tree writes itself below the bmp container of the BGP of an
- * l3vpn or of a view. NULL where the tree has no BMP.
+ * vrf entry or of a view. NULL where the tree has no BMP.
  */
 extern const struct lyd_node *bgp_model_bmp_first(const struct lyd_node *root);
 
 /*
  * The name of the instance a monitor-instance names, as bgpd names its
- * instances: NULL for l3vpn default (the default instance), the VRF of the
- * l3vpn otherwise. root: the tree.
+ * instances: NULL for vrf default (the default instance), the VRF of the
+ * vrf entry otherwise. root: the tree.
  */
-extern const char *bgp_model_bmp_instance_name(const struct lyd_node *root, const char *l3vpn);
+extern const char *bgp_model_bmp_instance_name(const struct lyd_node *root, const char *vrf);
 
 /* The rules of the BMP of a candidate: mgmtd and bgpd run them. */
 extern int bgp_model_bmp_rules(const struct nb_config *candidate,
@@ -75,7 +75,7 @@ extern const struct frr_yang_module_info frr_bgp_bmp_info;
  * The BMP of an instance that runs, registered by the bmp module. The apply
  * of every commit (and of the tree at the start) calls it after every
  * instance is made and set and has its neighbors, once per instance that
- * runs: bgp, its node inst (the BGP of an l3vpn, or a view) in the tree
+ * runs: bgp, its node inst (the BGP of a vrf entry, or a view) in the tree
  * tree. An instance that ends takes its BMP with it (the module's hook of
  * the instance delete).
  */

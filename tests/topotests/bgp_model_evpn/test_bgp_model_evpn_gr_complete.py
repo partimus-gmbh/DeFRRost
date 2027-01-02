@@ -9,12 +9,12 @@ A graceful restart of a model bgpd (r1: zebra, mgmtd, bgpd --model) that
 holds EVPN state in zebra, while its EVPN peer's End-of-RIB comes late or
 in time.
 
-r1's l3vpn default has the IP-VRF in dc with the L3VNI 4000 (vxlan4000 in
+r1's vrf default has the IP-VRF in dc with the L3VNI 4000 (vxlan4000 in
 br4000) and the bridge domain bd200 (br200, pure L2). The tenant RED (VRF
 RED, L3VNI 4001) has an IP-VRF and a BGP instance without peers. r1's
 session to r2 carries EVPN only.
 
-r2 is a VTEP with a model bgpd: the IP-VRFs of l3vpn default (L3VNI
+r2 is a VTEP with a model bgpd: the IP-VRFs of vrf default (L3VNI
 4000) and RED (L3VNI 4001), two RT-5s of each (KEPT and GONE), and bd200
 with the MACs MAC_KEPT and MAC_GONE on a port of br200. So r1 holds:
 
@@ -52,13 +52,13 @@ import sys
 import time
 
 import pytest
-from lib import static_model
 from lib import topotest
-from lib.mgmt_edit import edit_ok
+from lib.mgmt_edit import edit_ok, edits_ok, VRF_LIST
 from lib.topogen import Topogen
 
 CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(CWD)
+from services_lib import with_base
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
@@ -67,7 +67,7 @@ MODULE = "frr-services:services"
 TOP = "/frr-bgp:bgp"
 GR = TOP + "/all-instances/graceful-restart"
 # r2's default instance
-R2_BGP = ROOT + "/l3vpn[name='default']/frr-bgp:bgp"
+R2_BGP = "/frr-vrf:vrf[name='default']/frr-bgp:bgp"
 LO = {"r1": "10.0.0.1", "r2": "10.0.0.2"}
 # r2's RT-5s by the VRF they are imported into at r1
 KEPT = {"default": "10.20.9.0/24", "RED": "10.30.9.0/24"}
@@ -99,28 +99,29 @@ BGP = {
 }
 
 SERVICES = {
+    VRF_LIST: [
+        {
+            "name": "default",
+            "type": "shared",
+            "frr-services:l3vpn": {"domain": [{"name": "dc", "evpn": {"l3vni": 4000}}]},
+        },
+        {
+            "name": "RED",
+            "type": "tenant",
+            "frr-services:l3vpn": {"domain": [{"name": "dc", "evpn": {"l3vni": 4001}}]},
+            "frr-bgp:bgp": {
+                "address-family": {
+                    "ipv4-unicast": {"network": [{"prefix": "10.10.7.0/24"}]}
+                }
+            },
+        },
+    ],
     MODULE: {
-        "domain": [{"name": "dc", "transport": {"vxlan": {}}}],
-        "l3vpn": [
-            {
-                "name": "default",
-                "vpls": [
-                    {"name": "bd200", "domain": [{"name": "dc", "evpn": {"vni": 200}}]}
-                ],
-                "frr-bgp:bgp": BGP,
-                "domain": [{"name": "dc", "evpn": {"l3vni": 4000}}],
-            },
-            {
-                "name": "RED",
-                "domain": [{"name": "dc", "evpn": {"l3vni": 4001}}],
-                "frr-bgp:bgp": {
-                    "address-family": {
-                        "ipv4-unicast": {"network": [{"prefix": "10.10.7.0/24"}]}
-                    }
-                },
-            },
+        "domain": [
+            {"name": "dc", "transport": {"vxlan": {}}, "underlay-vrf": "default"}
         ],
-    }
+        "vpls": [{"name": "bd200", "domain": [{"name": "dc", "evpn": {"vni": 200}}]}],
+    },
 }
 
 
@@ -471,7 +472,7 @@ def r2_end_of_rib(r2, send):
 def r2_networks(r2, nets, on):
     "r2 originates the RT-5s of nets (KEPT, GONE), or not."
     for vrf, net in nets.items():
-        bgp = ROOT + "/l3vpn[name='%s']/frr-bgp:bgp" % vrf
+        bgp = "/frr-vrf:vrf[name='%s']/frr-bgp:bgp" % vrf
         if not on:
             edit_ok(
                 r2,
@@ -600,7 +601,7 @@ def test_start(tgen):
     expect(lambda: check_backend(r2), "no backends at r2", count=90)
     # starts r2's startup window again, with R2_RESTART_TIME
     edit_ok(r2, "remove", R2_BGP + "/admin-state")
-    edit_ok(r1, "replace", ROOT, static_model.with_routes(r1, SERVICES))
+    edits_ok(r1, with_base(SERVICES, {"frr-bgp:bgp": BGP}))
     expect(lambda: check_session(tgen), "no session", count=90)
     expect(
         lambda: None if r1_sessions(r1) else "r1 to r2 is not up", "no session at r1"

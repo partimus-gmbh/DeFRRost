@@ -23,7 +23,7 @@ import json
 import subprocess
 
 from lib import topotest
-from lib.mgmt_edit import vtysh_ok
+from lib.mgmt_edit import _session, vtysh_ok
 
 HOLD = "mgmt backend test hold-apply"
 RELEASE = "mgmt backend test release-apply"
@@ -58,16 +58,10 @@ def wait(check, why):
 
 def commit_args(edits):
     """vtysh's arguments for one commit of edits in the MD-CLI, in an
-    exclusive session, as lib/mgmt_edit.py writes an edit: edits is a list
-    of (op, xpath, data)."""
-    lines = ["/!md-cli", "edit-config exclusive"]
-    for op, xpath, data in edits:
-        lines.append(
-            "edit %s %s %s" % (op, xpath, json.dumps(data, separators=(",", ":")))
-        )
-    lines += ["commit", "quit-config"]
+    exclusive session, the lines lib/mgmt_edit.py writes for it: edits is a
+    list of (op, xpath, data), data None for remove and delete."""
     args = ["vtysh"]
-    for line in lines:
+    for line in _session(edits):
         args += ["-c", line]
     return args
 

@@ -36,7 +36,10 @@ sys.path.append(os.path.join(CWD, "../"))
 from lib import static_model
 from lib import topotest
 from lib.topogen import Topogen, get_topogen
-from lib.mgmt_edit import edit_ok
+from lib.mgmt_edit import (
+    edit_ok,
+    vrf_xpath,
+)
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.staticd]
 
@@ -101,34 +104,32 @@ def redistribute(vrf, kind, table, present=True):
     unicast family of the instance of vrf (None: the default one). kind is
     table or table-direct."""
     r1 = get_topogen().gears["r1"]
-    l3vpn = vrf or "default"
+    name = vrf or "default"
     leaf = "redistribute-" + kind
     if present:
         edit_ok(
             r1,
             "merge",
-            "/frr-services:services",
+            vrf_xpath(name),
             {
-                "frr-services:services": {
-                    "l3vpn": [
-                        {
-                            "name": l3vpn,
-                            "frr-bgp:bgp": {
-                                "address-family": {
-                                    "ipv4-unicast": {leaf: [{"table-id": table}]}
-                                }
-                            },
-                        }
-                    ]
-                }
+                "frr-vrf:vrf": [
+                    {
+                        "name": name,
+                        "frr-bgp:bgp": {
+                            "address-family": {
+                                "ipv4-unicast": {leaf: [{"table-id": table}]}
+                            }
+                        },
+                    }
+                ]
             },
         )
     else:
         edit_ok(
             r1,
             "delete",
-            "/frr-services:services/l3vpn[name='{}']/frr-bgp:bgp/address-family"
-            "/ipv4-unicast/{}[table-id='{}']".format(l3vpn, leaf, table),
+            "/frr-vrf:vrf[name='{}']/frr-bgp:bgp/address-family"
+            "/ipv4-unicast/{}[table-id='{}']".format(name, leaf, table),
         )
 
 

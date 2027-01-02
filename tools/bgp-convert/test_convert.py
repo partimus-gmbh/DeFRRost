@@ -41,16 +41,16 @@ def refusals(text):
     ]
 
 
-def l3vpn(doc, name):
-    """The bgp of the l3vpn name in a document."""
-    entries = [e for e in doc["frr-services:services"]["l3vpn"] if e["name"] == name]
+def vrf_entry(doc, name):
+    """The bgp of the vrf entry name in a document."""
+    entries = [e for e in doc["frr-vrf:vrf"] if e["name"] == name]
     assert len(entries) == 1, doc
     return entries[0]["frr-bgp:bgp"]
 
 
 def bgp(text):
-    """The base instance: the bgp of l3vpn default."""
-    return l3vpn(doc_of(text), "default")
+    """The base instance: the bgp of vrf default."""
+    return vrf_entry(doc_of(text), "default")
 
 
 def top(text):
@@ -78,19 +78,17 @@ def test_file_keeps_other_daemons_text_and_appends_the_section():
     new, fres = conffile.convert_text(text)
     assert fres.refusals == []
     expected_doc = {
-        "frr-services:services": {
-            "l3vpn": [
-                {
-                    "name": "default",
-                    "frr-bgp:bgp": {
-                        "autonomous-system": 65001,
-                        "router-id": "10.0.0.1",
-                        "ebgp-requires-policy": False,
-                        "neighbor": [{"address": "10.0.0.2", "remote-as": "external"}],
-                    },
-                }
-            ]
-        }
+        "frr-vrf:vrf": [
+            {
+                "name": "default",
+                "frr-bgp:bgp": {
+                    "autonomous-system": 65001,
+                    "router-id": "10.0.0.1",
+                    "ebgp-requires-policy": False,
+                    "neighbor": [{"address": "10.0.0.2", "remote-as": "external"}],
+                },
+            }
+        ]
     }
     assert new == (
         "hostname r1\n"
@@ -184,7 +182,7 @@ def test_a_section_with_the_profile_joins_the_bgp():
     assert fres.refusals == []
     _, doc = conffile.split_section(new)
     assert doc["frr-defaults:defaults"] == DATACENTER["frr-defaults:defaults"]
-    assert "frr-services:services" in doc
+    assert "frr-vrf:vrf" in doc
 
 
 def test_the_section_is_the_later_word_on_the_profile():
@@ -236,7 +234,7 @@ def test_an_empty_section_is_no_configuration():
             assert new is None
     new, fres = conffile.convert_text("router bgp 65001\nyang-config json\n \n")
     assert fres.refusals == []
-    assert "frr-services:services" in conffile.split_section(new)[1]
+    assert "frr-vrf:vrf" in conffile.split_section(new)[1]
 
 
 def test_a_section_that_is_no_json_is_refused():
@@ -303,7 +301,7 @@ def test_a_list_of_bgp_after_an_instance_is_a_top_level_line():
             "extended-community-list",
             "large-community-list",
         ]
-        (peer,) = l3vpn(doc, "default")["neighbor"]
+        (peer,) = vrf_entry(doc, "default")["neighbor"]
         assert peer["remote-as"] == 2
     new, fres = conffile.convert_text(
         "router bgp 1\n"
@@ -321,9 +319,7 @@ def test_a_file_without_bgp_is_not_changed():
 
 
 def test_a_file_with_a_section_of_more_than_policy_is_refused():
-    text = conffile.with_section(
-        "router bgp 1\n", {"frr-services:services": {"l3vpn": [{"name": "a"}]}}
-    )
+    text = conffile.with_section("router bgp 1\n", {"frr-vrf:vrf": [{"name": "a"}]})
     assert refusals(text)[0][2] == conffile.SECTION_NOT_POLICY
 
 
@@ -337,7 +333,7 @@ def test_bgp_joins_the_route_maps_and_lists_of_the_section():
     assert "Route-maps and lists" not in new
     doc = json.loads(new.split("\nyang-config json\n")[1])
     assert doc["frr-route-map:lib"] == rmap["frr-route-map:lib"]
-    assert "frr-services:services" in doc
+    assert "frr-vrf:vrf" in doc
 
 
 def test_a_section_and_its_note_split_off_the_text_they_were_added_to():
@@ -360,12 +356,10 @@ def test_one_function_places_each_kind_of_instance():
         "frr-bgp:bgp": {
             "view": [{"name": "v", "autonomous-system": 2}],
         },
-        "frr-services:services": {
-            "l3vpn": [
-                {"name": "default", "frr-bgp:bgp": {"autonomous-system": 1}},
-                {"name": "blue", "frr-bgp:bgp": {"autonomous-system": 3}},
-            ]
-        },
+        "frr-vrf:vrf": [
+            {"name": "default", "frr-bgp:bgp": {"autonomous-system": 1}},
+            {"name": "blue", "frr-bgp:bgp": {"autonomous-system": 3}},
+        ],
     }
 
 
@@ -375,7 +369,7 @@ def test_vrf_and_view_instances():
         "router bgp 65002 view v1\n neighbor 10.2.0.2 remote-as 1\nexit\n"
         "router bgp 65003 vrf default\n bgp router-id 1.1.1.1\n"
     )
-    assert doc["frr-services:services"]["l3vpn"][1:] == [
+    assert doc["frr-vrf:vrf"][1:] == [
         {
             "name": "blue",
             "frr-bgp:bgp": {
@@ -384,7 +378,7 @@ def test_vrf_and_view_instances():
             },
         }
     ]
-    assert l3vpn(doc, "default")["autonomous-system"] == 65003
+    assert vrf_entry(doc, "default")["autonomous-system"] == 65003
     assert "autonomous-system" not in doc["frr-bgp:bgp"]
     assert doc["frr-bgp:bgp"]["view"][0]["name"] == "v1"
 
@@ -977,7 +971,7 @@ def test_vpn_leaking_typed_rd_and_rt():
         "  label vpn export auto\n"
         "  import vpn\n"
     )
-    leak = l3vpn(doc, "blue")["address-family"]["ipv4-unicast"]["vpn-leaking"]
+    leak = vrf_entry(doc, "blue")["address-family"]["ipv4-unicast"]["vpn-leaking"]
     assert leak == {
         "export-route-distinguisher": {
             "ipv4": {"administrator": "192.0.2.1", "assigned-number": 7}
@@ -1068,7 +1062,7 @@ def test_ranges_of_a_vrf_may_overlap_those_of_the_base_instance():
         + DYN.replace("router bgp 1", "router bgp 1 vrf red")
         + " bgp listen range 10.0.0.0/24 peer-group DYN\n"
     )
-    assert l3vpn(doc, "red")["dynamic-neighbors"]["range"] == [
+    assert vrf_entry(doc, "red")["dynamic-neighbors"]["range"] == [
         {"prefix": "10.0.0.0/24", "group": "DYN"}
     ]
 
@@ -1214,12 +1208,12 @@ def test_import_of_a_vrf_without_an_instance_is_refused():
     assert lines[0][0] == 3 and "without a BGP instance" in lines[0][2]
 
 
-def test_an_import_of_the_default_vrf_names_the_l3vpn_default():
+def test_an_import_of_the_default_vrf_names_the_vrf_default():
     doc = doc_of(
         "router bgp 1\n"
         "router bgp 1 vrf a\n address-family ipv4 unicast\n  import vrf default\n"
     )
-    leaking = l3vpn(doc, "a")["address-family"]["ipv4-unicast"]["vpn-leaking"]
+    leaking = vrf_entry(doc, "a")["address-family"]["ipv4-unicast"]["vpn-leaking"]
     assert leaking["import-from-instance"] == [{"instance": "default"}]
 
 
@@ -1228,7 +1222,7 @@ def _rd(case, admin, num):
 
 
 def _source_rd(doc, name, family="ipv4-unicast"):
-    leaking = l3vpn(doc, name).get("address-family", {}).get(family, {})
+    leaking = vrf_entry(doc, name).get("address-family", {}).get(family, {})
     return leaking.get("vpn-leaking", {}).get("export-route-distinguisher")
 
 
@@ -1276,7 +1270,7 @@ def test_a_vpn_network_takes_its_route_map():
         "  network 10.2.0.0/24 rd 1:2 label 200\n"
         " exit-address-family\n"
     )
-    bgp = doc["frr-services:services"]["l3vpn"][0]["frr-bgp:bgp"]
+    bgp = doc["frr-vrf:vrf"][0]["frr-bgp:bgp"]
     assert bgp["address-family"]["ipv4-vpn"]["network"]["rd-as2"] == [
         {
             "administrator": 1,
@@ -1352,7 +1346,7 @@ def test_a_source_with_an_rd_in_the_text_keeps_it():
 def test_the_rd_written_for_a_source_is_a_note():
     _, fres = conffile.convert_text(ROUTER_IDS)
     assert fres.notes == [
-        "RD 10.0.0.1:1 written on l3vpn b (ipv4-unicast), which another"
+        "RD 10.0.0.1:1 written on vrf b (ipv4-unicast), which another"
         " instance imports"
     ]
 
@@ -1425,7 +1419,7 @@ def _leak(lines, base=LEAK_BASE, name="red"):
 
 def test_vpn_leaking_with_everything_it_needs_converts():
     doc = doc_of(_leak(LEAK_FULL))
-    leak = l3vpn(doc, "red")["address-family"]["ipv4-unicast"]["vpn-leaking"]
+    leak = vrf_entry(doc, "red")["address-family"]["ipv4-unicast"]["vpn-leaking"]
     assert leak["export-to-vpn"] and leak["import-from-vpn"]
 
 
@@ -1515,5 +1509,120 @@ def test_validate_refuses_a_module_that_is_not_model_driven():
         "hostname r1\n", {"frr-vrf:lib": {"vrf": [{"name": "blue"}]}}
     )
     err = convert.validate(text, dirs)
-    assert err is not None and "frr-vrf" in err, err
+    assert err is not None and "frr-vrf:lib" in err, err
     assert "not model-driven" in err, err
+
+
+def test_validate_decides_by_the_top_level_node():
+    """frr-vrf marks its list vrf model-driven and leaves its lib to the
+    legacy CLI: a section with the list is taken."""
+    dirs = [YANG, os.path.join(YANG, "ietf")]
+    assert model.model_driven("frr-vrf:vrf", dirs)
+    assert not model.model_driven("frr-vrf:lib", dirs)
+    assert model.model_driven("frr-bgp:bgp", dirs)
+    text = conffile.with_section("hostname r1\n", {"frr-vrf:vrf": [{"name": "blue"}]})
+    assert convert.validate(text, _yang_dirs()) is None
+
+
+# ------------------------------------------------------------ type
+
+VPN = (
+    "router bgp 1\n"
+    " neighbor 10.0.0.2 remote-as 1\n"
+    " address-family ipv4 vpn\n"
+    "  neighbor 10.0.0.2 activate\n"
+    " exit-address-family\n"
+    "exit\n"
+)
+LEAK = (
+    "router bgp 1 vrf blue\n"
+    " address-family ipv4 unicast\n"
+    "  rd vpn export 1:1\n"
+    "  rt vpn both 1:1\n"
+    "  label vpn export auto\n"
+    "  export vpn\n"
+    "  import vpn\n"
+    " exit-address-family\n"
+    "exit\n"
+)
+
+
+def types(doc):
+    "The type of every vrf entry, None where none is written."
+    return {e["name"]: e.get("type") for e in doc["frr-vrf:vrf"]}
+
+
+@pytest.mark.parametrize(
+    "text,want",
+    [
+        ("router bgp 1\n neighbor 10.0.0.2 remote-as 1\n", {"default": None}),
+        (VPN, {"default": "underlay"}),
+        ("router bgp 1\nexit\n" + LEAK, {"default": None, "blue": "tenant"}),
+        (VPN + LEAK, {"default": "underlay", "blue": "tenant"}),
+        (
+            "router bgp 1\n"
+            " address-family ipv4 vpn\n"
+            "  network 10.9.0.0/24 rd 1:9 label 9\n"
+            " exit-address-family\n"
+            " address-family ipv4 unicast\n"
+            "  rd vpn export 1:2\n"
+            "  rt vpn both 1:2\n"
+            "  label vpn export auto\n"
+            "  export vpn\n"
+            " exit-address-family\n"
+            "exit\n",
+            {"default": "shared"},
+        ),
+        (
+            "router bgp 1\n!\nrouter bgp 1 vrf red\n"
+            " address-family ipv4 unicast\n  import vrf blue\n"
+            " exit-address-family\nexit\n!\nrouter bgp 1 vrf blue\nexit\n",
+            {"default": None, "red": None, "blue": None},
+        ),
+    ],
+)
+def test_the_type_follows_the_bgp_of_the_entry(text, want):
+    """A VPN family makes the entry an underlay, a leak with the VPN table a
+    tenant, both shared. An import from an instance needs no type."""
+    doc = doc_of(text)
+    assert types(doc) == want
+    for entry in doc["frr-vrf:vrf"]:
+        assert list(entry)[:2] == ["name", "type"] or "type" not in entry
+
+
+@pytest.mark.parametrize("text", [VPN, "router bgp 1\nexit\n" + LEAK, VPN + LEAK])
+def test_a_typed_section_validates(text):
+    new, fres = conffile.convert_text(text)
+    assert fres.refusals == [] and new is not None
+    assert convert.validate(new, _yang_dirs()) is None, new
+
+
+@pytest.mark.parametrize(
+    "tool,text",
+    [
+        (
+            "static",
+            "ip route 10.0.0.0/24 192.0.2.1 vrf blue nexthop-vrf default\n"
+            "ip route 10.1.0.0/24 192.0.2.1 nexthop-vrf red\n",
+        ),
+        (
+            "bfd",
+            "interface eth0\n ip address 10.0.1.1/24\nexit\n"
+            "bfd\n peer 10.0.1.2 interface eth0\n exit\n"
+            " peer 10.0.9.2 multihop local-address 10.0.9.1 vrf red\n exit\nexit\n",
+        ),
+        (
+            "zebra",
+            "ip router-id 10.0.0.1\nvrf red\n ip router-id 10.0.0.2\nexit-vrf\n",
+        ),
+    ],
+)
+def test_the_sections_of_the_other_daemons_validate(tool, text):
+    "The vrf entries static routes, BFD and zebra's router make validate."
+    import bfd
+    import static
+    import zebra
+
+    new = {"static": static, "bfd": bfd, "zebra": zebra}[tool].convert_text(text)[0]
+    assert new is not None
+    assert convert.validate(new, _yang_dirs()) is None, new

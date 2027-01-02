@@ -26,8 +26,8 @@ test_bgp_evpn_vxlan.py: Test VXLAN EVPN MAC and route signalling over BGP
 using Single Vxlan Device Configurtion
 
 PE1 and PE2 run bgpd --model: their configuration is frr.conf, BGP and
-EVPN its YANG section. VNI 101 is the bridge domain bd101 of l3vpn
-default, the L3VNIs are those of the tenants vrf-red, vrf-purple (PE1)
+EVPN its YANG section. VNI 101 is the pure layer 2 bridge
+domain bd101, the L3VNIs are those of the tenants vrf-red, vrf-purple (PE1)
 and vrf-blue (PE2).
 """
 
@@ -52,7 +52,11 @@ from lib.evpn import (
     evpn_mac_test_local_remote,
     evpn_show_vni_json_elide_ifindex,
 )
-from lib.mgmt_edit import config_loads_ok, edit_ok
+from lib.mgmt_edit import (
+    config_loads_ok,
+    edit_ok,
+    vrf_xpath,
+)
 from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib.topolog import logger
 from lib.common_config import (
@@ -555,20 +559,16 @@ def test_pe_advertise_aggr_evpn_route():
     edit_ok(
         pe1,
         "merge",
-        "/frr-services:services",
+        vrf_xpath("vrf-purple"),
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "vrf-purple",
-                        "frr-bgp:bgp": {
-                            "address-family": {
-                                "ipv4-unicast": {"aggregate": [aggregate]}
-                            }
-                        },
-                    }
-                ]
-            }
+            "frr-vrf:vrf": [
+                {
+                    "name": "vrf-purple",
+                    "frr-bgp:bgp": {
+                        "address-family": {"ipv4-unicast": {"aggregate": [aggregate]}}
+                    },
+                }
+            ]
         },
     )
 

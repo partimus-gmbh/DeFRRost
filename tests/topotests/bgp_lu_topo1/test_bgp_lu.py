@@ -284,7 +284,7 @@ def test_labelpool_instance_delete():
 
     r1 = tgen.gears["R1"]
 
-    edit_ok(r1, "delete", "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp")
+    edit_ok(r1, "delete", "/frr-vrf:vrf[name='default']/frr-bgp:bgp")
 
     r1.vtysh_cmd("show bgp labelpool requests")
     r1.vtysh_cmd("show bgp labelpool ledger")

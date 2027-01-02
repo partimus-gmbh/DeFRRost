@@ -17,10 +17,9 @@ import functools
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.evpn]
 
-ROOT = "/frr-services:services"
-BGP = ROOT + "/l3vpn[name='default']/frr-bgp:bgp"
+BGP = "/frr-vrf:vrf[name='default']/frr-bgp:bgp"
 # the IP-VRF of the default VRF in the domain dc
-IPVRF = ROOT + "/l3vpn[name='default']/domain[name='dc']"
+IPVRF = "/frr-vrf:vrf[name='default']/frr-services:l3vpn/domain[name='dc']"
 
 CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(os.path.join(CWD, "../"))
@@ -30,7 +29,11 @@ from lib import topotest
 from lib.topogen import Topogen, get_topogen
 from lib.topolog import logger
 from lib.common_config import shutdown_bringup_interface_in_kernel
-from lib.mgmt_edit import edit_ok, edits_ok
+from lib.mgmt_edit import (
+    edit_ok,
+    edits_ok,
+    vrf_edits,
+)
 
 
 def setup_module(mod):
@@ -127,13 +130,16 @@ def test_bgp_evpn_route_map_match_route_type2():
         evpn = {"vni": 10}
         if machine.name == "r2":
             evpn["rd"] = {"auto-index": 2}
-        vpls = {"name": "bd10", "domain": [{"name": "dc", "evpn": evpn}]}
-        default = {"name": "default", "vpls": [vpls]}
+        vpls = {
+            "name": "bd10",
+            "vrf": "default",
+            "domain": [{"name": "dc", "evpn": evpn}],
+        }
         edits_ok(
             machine,
             [
                 ("remove", IPVRF, None),
-                ("merge", ROOT, {"frr-services:services": {"l3vpn": [default]}}),
+                *vrf_edits("merge", {"frr-services:services": {"vpls": [vpls]}}),
             ],
         )
 

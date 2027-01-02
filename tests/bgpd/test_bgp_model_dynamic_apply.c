@@ -128,10 +128,10 @@ static void check(const char *name, bool ok)
 		failed = 1;
 }
 
-/* The BGP of l3vpn default with AS 65001 and body. */
+/* The BGP of vrf default with AS 65001 and body. */
 #define BGP(body)                                                                                 \
-	"{\"frr-services:services\":{\"l3vpn\":[{\"name\":\"default\",\"frr-bgp:bgp\":{"          \
-	"\"autonomous-system\":65001" body "}}]}}"
+	"{\"frr-vrf:vrf\":[{\"name\":\"default\",\"type\":\"shared\",\"frr-bgp:bgp\":{"           \
+	"\"autonomous-system\":65001" body "}}]}"
 /* The groups, each entry after a comma. */
 #define GROUPS(entries) ",\"group\":[" entries "]"
 /* A group name with remote-as and leaves (each after a comma). */
@@ -406,7 +406,7 @@ static struct peer *peer_at(struct bgp *bgp, const char *address)
 	return bgp ? peer_lookup(bgp, &su) : NULL;
 }
 
-/* The tree of the live cases: G and H in l3vpn default, ranges and other parts. */
+/* The tree of the live cases: G and H in vrf default, ranges and other parts. */
 #define LIVE(g_leaves, more, ranges)                                                              \
 	BGP(GROUPS(GROUP("G", "65002", g_leaves) "," GROUP_H) more DYNAMIC(ranges))
 #define LIVE_G LIVE("", "", RANGES(RANGE("192.0.2.0/24", "G")))
@@ -499,9 +499,9 @@ static void live_cases(void)
 	committed(LIVE("", "", RANGES(RANGE("192.0.2.0/24", "G"))));
 	committed("{\"frr-bgp:bgp\":{\"view\":[{\"name\":\"v1\",\"autonomous-system\":65010,"
 		  "\"neighbor\":[{\"address\":\"192.0.2.5\",\"remote-as\":65005}]}]},"
-		  "\"frr-services:services\":{\"l3vpn\":[{\"name\":\"default\",\"frr-bgp:bgp\":{"
+		  "\"frr-vrf:vrf\":[{\"name\":\"default\",\"type\":\"shared\",\"frr-bgp:bgp\":{"
 		  "\"autonomous-system\":65001" GROUPS(GROUP("G", "65002", "") "," GROUP_H)
-			  DYNAMIC(RANGES(RANGE("192.0.2.0/24", "G"))) "}}]}}");
+			  DYNAMIC(RANGES(RANGE("192.0.2.0/24", "G"))) "}}]}");
 	bgp = bgp_get_default();
 	check("live: a neighbor of a view at a dynamic neighbor's address takes it",
 	      was && !peer_at(bgp, "192.0.2.5") && bgp->dynamic_neighbors_count == 0);

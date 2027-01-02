@@ -82,7 +82,14 @@ from lib.evpn import (
 from lib.topogen import Topogen, get_topogen
 from lib.topolog import logger
 from lib.frr_conf_yang import yang_section
-from lib.mgmt_edit import datastore, edit_ok, edits_input_ok, edits_ok
+from lib.mgmt_edit import (
+    datastore,
+    edit_ok,
+    edits_input_ok,
+    edits_ok,
+    vrf_edits,
+    vrf_xpath,
+)
 
 pytestmark = [
     pytest.mark.bgpd,
@@ -106,8 +113,8 @@ MULTI_SOURCE_GREEN_PREFIX = "192.168.100.1/32"
 MULTI_SOURCE_BLUE_PREFIX = "192.168.101.1/32"
 INITIAL_IMPORT_PREFIX = "192.168.102.1/32"
 PE_VRFS = ("GREEN", "BLUE", "PURPLE")
-SERVICES = "/frr-services:services"
 SERVICES_KEY = "frr-services:services"
+VRF_KEY = "frr-vrf:vrf"
 GREEN_L3VNI = 101
 BLUE_L3VNI = 102
 PURPLE_L3VNI = 103
@@ -325,26 +332,26 @@ def _configure_static_route(router, vrf, prefix, present):
 
 
 def _reload_frr_config(router):
-    "Apply the router's frr.conf services configuration again, unchanged."
+    "Apply the router's frr.conf vrf entries and services again, unchanged."
     data = yang_section(os.path.join(CWD, router.name, "frr.conf"))
-    services = {SERVICES_KEY: data[SERVICES_KEY]}
-    edit_ok(router, "merge", SERVICES, services)
+    doc = {key: data[key] for key in (VRF_KEY, SERVICES_KEY) if key in data}
+    edits_ok(router, vrf_edits("merge", doc))
 
 
 def _prefix_routes_xpath(vrf, family="ipv4"):
-    return (
-        SERVICES
-        + "/l3vpn[name='{0}']/domain[name='dc']/evpn/ip-prefix-routes/{1}".format(
-            vrf, family
-        )
+    return vrf_xpath(
+        vrf, "/frr-services:l3vpn/domain[name='dc']/evpn/ip-prefix-routes/" + family
     )
 
 
 def _prefix_routes_merge(vrf, leaves, family="ipv4"):
     "An edit that merges leaves into the vrf's IP prefix routes of family."
     evpn = {"ip-prefix-routes": {family: leaves}}
-    l3vpn = {"name": vrf, "domain": [{"name": "dc", "evpn": evpn}]}
-    return ("merge", SERVICES, {SERVICES_KEY: {"l3vpn": [l3vpn]}})
+    entry = {
+        "name": vrf,
+        "frr-services:l3vpn": {"domain": [{"name": "dc", "evpn": evpn}]},
+    }
+    return ("merge", vrf_xpath(vrf), {VRF_KEY: [entry]})
 
 
 # Routes per merge: an MD-CLI line of mgmtd holds at most 8 KiB.
@@ -354,8 +361,8 @@ ROUTES_PER_MERGE = 64
 def _static_blackholes_merge(vrf, prefixes):
     "An edit that merges blackhole static routes to prefixes into the vrf."
     routes = [{"prefix": prefix, "blackhole": {}} for prefix in prefixes]
-    l3vpn = {"name": vrf, "frr-static:static-routes": {"route": routes}}
-    return ("merge", SERVICES, {SERVICES_KEY: {"l3vpn": [l3vpn]}})
+    entry = {"name": vrf, "frr-static:static-routes": {"route": routes}}
+    return ("merge", vrf_xpath(vrf), {VRF_KEY: [entry]})
 
 
 def _configure_skip_evpn_imported(router, vrf, enabled):
@@ -371,26 +378,27 @@ def _configure_skip_evpn_imported(router, vrf, enabled):
 
 def _configure_vrf_import(router, destination_vrf, source_vrf, present):
     "Add or remove an IPv4 unicast VRF import."
-    xpath = (
-        SERVICES + "/l3vpn[name='{0}']/frr-bgp:bgp/address-family/ipv4-unicast"
-        "/vpn-leaking/import-from-instance[instance='{1}']"
-    ).format(destination_vrf, source_vrf)
+    xpath = vrf_xpath(
+        destination_vrf,
+        "/frr-bgp:bgp/address-family/ipv4-unicast"
+        "/vpn-leaking/import-from-instance[instance='{}']".format(source_vrf),
+    )
     if not present:
         edit_ok(router, "remove", xpath)
         return
     leak = {"import-from-instance": [{"instance": source_vrf}]}
     bgp = {"address-family": {"ipv4-unicast": {"vpn-leaking": leak}}}
-    l3vpn = {"name": destination_vrf, "frr-bgp:bgp": bgp}
-    edit_ok(router, "merge", SERVICES, {SERVICES_KEY: {"l3vpn": [l3vpn]}})
+    entry = {"name": destination_vrf, "frr-bgp:bgp": bgp}
+    edit_ok(router, "merge", vrf_xpath(destination_vrf), {VRF_KEY: [entry]})
 
 
 def _prefix_routes(router, vrf, family="ipv4"):
     "The running configuration of the vrf's IP prefix routes of family."
-    running = datastore(router, "running", SERVICES)
-    for l3vpn in running.get(SERVICES_KEY, {}).get("l3vpn", []):
-        if l3vpn.get("name") != vrf:
+    running = datastore(router, "running", vrf_xpath(vrf))
+    for entry in running.get(VRF_KEY, []):
+        if entry.get("name") != vrf:
             continue
-        for domain in l3vpn.get("domain", []):
+        for domain in entry.get("frr-services:l3vpn", {}).get("domain", []):
             routes = domain.get("evpn", {}).get("ip-prefix-routes", {})
             return routes.get(family, {})
     return {}

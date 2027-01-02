@@ -345,6 +345,16 @@ extern struct lyd_node *yang_dnode_get(const struct lyd_node *dnode,
 				       const char *xpath);
 
 /*
+ * Every node of tree that xpath selects, copied with its subtree and its
+ * parents, the copies merged into one tree in *selection (free it with
+ * lyd_free_all()): the entries of a list path without keys side by side.
+ * NULL when xpath selects nothing. An error when the xpath does not
+ * resolve, its messages stay in the context's error list.
+ */
+extern LY_ERR yang_dnode_select(const struct lyd_node *tree, const char *xpath,
+				struct lyd_node **selection);
+
+/*
  * Find a libyang data node by its YANG data path.
  *
  * dnode

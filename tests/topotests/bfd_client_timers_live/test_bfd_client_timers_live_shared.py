@@ -44,7 +44,7 @@ from lib import static_model
 from lib import topotest
 from lib.topogen import Topogen, get_topogen
 from lib.md_cli import md_ok
-from lib.mgmt_edit import edit_ok
+from lib.mgmt_edit import edit_ok, edits_ok, vrf_edits
 
 pytestmark = [pytest.mark.bfdd, pytest.mark.bgpd, pytest.mark.staticd]
 
@@ -95,20 +95,19 @@ def bfd_timers(router, address, multiplier, rx, tx, profile=None):
     }
     if profile:
         bfd["profile"] = profile
-    edit_ok(
+    edits_ok(
         router,
-        "merge",
-        "/frr-services:services",
-        {
-            "frr-services:services": {
-                "l3vpn": [
+        vrf_edits(
+            "merge",
+            {
+                "frr-vrf:vrf": [
                     {
                         "name": "default",
                         "frr-bgp:bgp": {"neighbor": [{"address": address, "bfd": bfd}]},
                     }
                 ]
-            }
-        },
+            },
+        ),
     )
 
 
@@ -270,7 +269,7 @@ def test_a_configured_entry_runs_with_its_own_profile_or_none():
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1 = tgen.gears["r1"]
-    entry = '/configure services l3vpn "default" bfd single-hop %s "r1-eth0"' % R2
+    entry = '/configure vrf "default" bfd single-hop %s "r1-eth0"' % R2
     since = r1_session()
     md_ok(r1, ["edit-config exclusive", entry, "commit", "exit all", "quit-config"])
     want = {"detect-multiplier": 3, "transmit-interval": 300, "receive-interval": 300}
@@ -317,20 +316,19 @@ def test_staticd_leaves_bgp_s_settings_run():
 
 def bgp_bfd(bfd):
     "Merge bfd into r1's BFD settings of its BGP neighbor r2."
-    edit_ok(
+    edits_ok(
         get_topogen().gears["r1"],
-        "merge",
-        "/frr-services:services",
-        {
-            "frr-services:services": {
-                "l3vpn": [
+        vrf_edits(
+            "merge",
+            {
+                "frr-vrf:vrf": [
                     {
                         "name": "default",
                         "frr-bgp:bgp": {"neighbor": [{"address": R2, "bfd": bfd}]},
                     }
                 ]
-            }
-        },
+            },
+        ),
     )
 
 

@@ -100,7 +100,7 @@ def test_bgp_unnumbered_removal():
     edit_ok(
         tgen.gears["r1"],
         "delete",
-        "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/interface-neighbor[interface='r1-eth0']",
+        "/frr-vrf:vrf[name='default']/frr-bgp:bgp/interface-neighbor[interface='r1-eth0']",
     )
 
     step("Ensure that BGP does not crash")

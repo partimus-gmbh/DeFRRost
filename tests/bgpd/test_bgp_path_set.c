@@ -795,15 +795,15 @@ static void add_case(void)
 int main(void)
 {
 	static const char *const tree[] = {
-		"{\"frr-services:services\":{\"l3vpn\":[{\"name\":\"default\",",
+		"{\"frr-vrf:vrf\":[{\"name\":\"default\",\"type\":\"shared\",",
 		"\"frr-bgp:bgp\":{\"autonomous-system\":65001,\"router-id\":\"192.0.2.1\",",
 		"\"neighbor\":[{\"address\":\"192.0.2.2\",\"remote-as\":65001,",
 		"\"address-family\":{\"ipv4-unicast\":{\"admin-state\":\"enable\"}}}],",
 		"\"address-family\":{\"ipv4-unicast\":{\"aggregate\":[{\"prefix\":",
 		"\"10.0.0.0/8\"}]}}}},",
-		"{\"name\":\"RED\",\"vrf\":\"RED\",\"frr-bgp:bgp\":{\"autonomous-system\":65001,",
+		"{\"name\":\"RED\",\"type\":\"tenant\",\"linux-vrf\":\"RED\",\"frr-bgp:bgp\":{\"autonomous-system\":65001,",
 		"\"address-family\":{\"ipv4-unicast\":{\"aggregate\":[{\"prefix\":",
-		"\"10.0.0.0/8\"}]}}}}]}}",
+		"\"10.0.0.0/8\"}]}}}}]}",
 	};
 	char text[1024] = "";
 	size_t i;

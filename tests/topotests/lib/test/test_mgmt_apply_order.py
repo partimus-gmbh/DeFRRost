@@ -20,7 +20,14 @@ CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(os.path.join(CWD, "../../"))
 
 # pylint: disable=C0413
-from lib.mgmt_apply_order import HOLD, RELEASE, STATE, deliver  # noqa: E402
+from lib.mgmt_apply_order import (  # noqa: E402
+    HOLD,
+    RELEASE,
+    STATE,
+    commit_args,
+    deliver,
+)
+from lib.mgmt_edit import _session  # noqa: E402
 
 TXN = 7
 
@@ -161,3 +168,17 @@ def test_a_failed_hold_releases_the_holds_before_it():
             pass
     assert not backends["zebra"].hold, router.net.calls
     assert router.net.commit is None
+
+
+def test_commit_args_write_an_edit_as_the_mgmt_edit_session_does():
+    """A remove carries no data: its line ends at the path, as in every
+    other MD-CLI session of the library."""
+    edits = [
+        ("remove", "/frr-vrf:vrf[name='RED']", None),
+        ("merge", "/frr-services:services", {"frr-services:services": {}}),
+    ]
+    args = commit_args(edits)
+    assert args[0] == "vtysh", args
+    assert args[1::2] == ["-c"] * (len(args) // 2), args
+    assert args[2::2] == _session(edits), args
+    assert "edit remove /frr-vrf:vrf[name='RED']" in args, args

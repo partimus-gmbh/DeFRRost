@@ -32,12 +32,26 @@ static const char *svc_value(const struct lyd_node *node, const char *path)
 	return leaf ? lyd_get_value(leaf) : NULL;
 }
 
-/* The top-level node of the tree of node: /frr-services:services. */
+/* /frr-services:services of the tree of node, NULL if none. */
 static const struct lyd_node *svc_top(const struct lyd_node *node)
 {
+	const struct lyd_node *top;
+
 	while (node && lyd_parent(node))
 		node = lyd_parent(node);
-	return node;
+	for (top = node ? lyd_first_sibling(node) : NULL; top; top = top->next)
+		if (!strcmp(top->schema->name, "services") &&
+		    !strcmp(top->schema->module->name, "frr-services"))
+			return top;
+	return NULL;
+}
+
+/* The l3vpn block of a tenant: tenant itself, or the block of a vrf entry. */
+static const struct lyd_node *svc_tenant_block(const struct lyd_node *tenant)
+{
+	if (tenant && tenant->schema->nodetype == LYS_LIST)
+		return yang_dnode_get(tenant, "frr-services:l3vpn");
+	return tenant;
 }
 
 static bool svc_is(const struct lyd_node *node, const char *name)
@@ -85,18 +99,19 @@ static bool svc_enabled(const struct lyd_node *node, const char *path, bool unse
 	return value ? !strcmp(value, "enable") : unset;
 }
 
-enum zsvc_rt2_send zsvc_resolve_rt2_send(const struct lyd_node *l3vpn, const char *domain)
+enum zsvc_rt2_send zsvc_resolve_rt2_send(const struct lyd_node *tenant, const char *domain)
 {
 	const char *const path = "evpn/rt2-irb-model/send";
+	const struct lyd_node *l3vpn = svc_tenant_block(tenant);
 	const char *value;
 
 	value = svc_value(svc_ipvrf(l3vpn, domain), path);
 	if (!value)
 		value = svc_value(l3vpn, path);
 	if (!value)
-		value = svc_value(zsvc_domain_named(l3vpn, domain), path);
+		value = svc_value(zsvc_domain_named(tenant, domain), path);
 	if (!value)
-		value = svc_value(svc_top(l3vpn), path);
+		value = svc_value(svc_top(tenant), path);
 	if (value && !strcmp(value, "asymmetric-only"))
 		return ZSVC_RT2_ASYMMETRIC_ONLY;
 	return ZSVC_RT2_PREFER_SYMMETRIC;

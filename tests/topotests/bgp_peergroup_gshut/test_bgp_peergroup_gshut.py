@@ -40,7 +40,11 @@ from lib import topotest
 from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib.topolog import logger
 from lib.topotest import json_cmp
-from lib.mgmt_edit import edit_ok, edits_ok
+from lib.mgmt_edit import (
+    edit_ok,
+    edits_ok,
+    vrf_xpath,
+)
 
 # Save the Current Working Directory to find configuration files.
 CWD = os.path.dirname(os.path.realpath(__file__))
@@ -243,20 +247,16 @@ def test_peer_group_graceful_shutdown():
     edit_ok(
         r2,
         "merge",
-        "/frr-services:services",
+        vrf_xpath("default"),
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "default",
-                        "frr-bgp:bgp": {
-                            "group": [
-                                {"name": "PEER-GROUP1", "graceful-shutdown": True}
-                            ]
-                        },
-                    }
-                ]
-            }
+            "frr-vrf:vrf": [
+                {
+                    "name": "default",
+                    "frr-bgp:bgp": {
+                        "group": [{"name": "PEER-GROUP1", "graceful-shutdown": True}]
+                    },
+                }
+            ]
         },
     )
 
@@ -276,7 +276,7 @@ def test_peer_group_graceful_shutdown():
     edit_ok(
         r2,
         "delete",
-        "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/group[name='PEER-GROUP1']/graceful-shutdown",
+        "/frr-vrf:vrf[name='default']/frr-bgp:bgp/group[name='PEER-GROUP1']/graceful-shutdown",
     )
 
     # Verify GSHUT is disabled on both peers
@@ -330,13 +330,11 @@ def test_peer_group_graceful_shutdown_hierarchy():
     edit_ok(
         r2,
         "merge",
-        "/frr-services:services",
+        vrf_xpath("default"),
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {"name": "default", "frr-bgp:bgp": {"graceful-shutdown": True}}
-                ]
-            }
+            "frr-vrf:vrf": [
+                {"name": "default", "frr-bgp:bgp": {"graceful-shutdown": True}}
+            ]
         },
     )
 
@@ -355,20 +353,18 @@ def test_peer_group_graceful_shutdown_hierarchy():
     edit_ok(
         r2,
         "merge",
-        "/frr-services:services",
+        vrf_xpath("default"),
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "default",
-                        "frr-bgp:bgp": {
-                            "neighbor": [
-                                {"address": "172.16.1.1", "graceful-shutdown": True}
-                            ]
-                        },
-                    }
-                ]
-            }
+            "frr-vrf:vrf": [
+                {
+                    "name": "default",
+                    "frr-bgp:bgp": {
+                        "neighbor": [
+                            {"address": "172.16.1.1", "graceful-shutdown": True}
+                        ]
+                    },
+                }
+            ]
         },
     )
 
@@ -385,13 +381,11 @@ def test_peer_group_graceful_shutdown_hierarchy():
     edit_ok(
         r2,
         "merge",
-        "/frr-services:services",
+        vrf_xpath("default"),
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {"name": "default", "frr-bgp:bgp": {"graceful-shutdown": False}}
-                ]
-            }
+            "frr-vrf:vrf": [
+                {"name": "default", "frr-bgp:bgp": {"graceful-shutdown": False}}
+            ]
         },
     )
 
@@ -410,7 +404,7 @@ def test_peer_group_graceful_shutdown_hierarchy():
     edit_ok(
         r2,
         "delete",
-        "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/neighbor[address='172.16.1.1']/graceful-shutdown",
+        "/frr-vrf:vrf[name='default']/frr-bgp:bgp/neighbor[address='172.16.1.1']/graceful-shutdown",
     )
 
     # Verify R1 no longer receives GSHUT community (disabled at both global and neighbor level)
@@ -426,20 +420,16 @@ def test_peer_group_graceful_shutdown_hierarchy():
     edit_ok(
         r2,
         "merge",
-        "/frr-services:services",
+        vrf_xpath("default"),
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "default",
-                        "frr-bgp:bgp": {
-                            "group": [
-                                {"name": "PEER-GROUP1", "graceful-shutdown": True}
-                            ]
-                        },
-                    }
-                ]
-            }
+            "frr-vrf:vrf": [
+                {
+                    "name": "default",
+                    "frr-bgp:bgp": {
+                        "group": [{"name": "PEER-GROUP1", "graceful-shutdown": True}]
+                    },
+                }
+            ]
         },
     )
 
@@ -467,7 +457,7 @@ def test_peer_group_graceful_shutdown_hierarchy():
     edit_ok(
         r2,
         "delete",
-        "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/group[name='PEER-GROUP1']/graceful-shutdown",
+        "/frr-vrf:vrf[name='default']/frr-bgp:bgp/group[name='PEER-GROUP1']/graceful-shutdown",
     )
 
     # Verify R1 no longer receives GSHUT community (disabled at all levels)
@@ -494,18 +484,16 @@ def test_peer_group_graceful_shutdown_move_peer():
     edit_ok(
         r2,
         "merge",
-        "/frr-services:services",
+        vrf_xpath("default"),
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "default",
-                        "frr-bgp:bgp": {
-                            "group": [{"name": "PEER-GROUP2", "remote-as": "external"}]
-                        },
-                    }
-                ]
-            }
+            "frr-vrf:vrf": [
+                {
+                    "name": "default",
+                    "frr-bgp:bgp": {
+                        "group": [{"name": "PEER-GROUP2", "remote-as": "external"}]
+                    },
+                }
+            ]
         },
     )
 
@@ -529,20 +517,16 @@ def test_peer_group_graceful_shutdown_move_peer():
     edit_ok(
         r2,
         "merge",
-        "/frr-services:services",
+        vrf_xpath("default"),
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "default",
-                        "frr-bgp:bgp": {
-                            "group": [
-                                {"name": "PEER-GROUP1", "graceful-shutdown": True}
-                            ]
-                        },
-                    }
-                ]
-            }
+            "frr-vrf:vrf": [
+                {
+                    "name": "default",
+                    "frr-bgp:bgp": {
+                        "group": [{"name": "PEER-GROUP1", "graceful-shutdown": True}]
+                    },
+                }
+            ]
         },
     )
 
@@ -557,21 +541,19 @@ def test_peer_group_graceful_shutdown_move_peer():
     edit_ok(
         r2,
         "merge",
-        "/frr-services:services",
+        vrf_xpath("default"),
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "default",
-                        "frr-bgp:bgp": {
-                            "neighbor": [
-                                {"address": "172.16.1.1", "group": "PEER-GROUP2"},
-                                {"address": "172.16.2.2", "group": "PEER-GROUP2"},
-                            ]
-                        },
-                    }
-                ]
-            }
+            "frr-vrf:vrf": [
+                {
+                    "name": "default",
+                    "frr-bgp:bgp": {
+                        "neighbor": [
+                            {"address": "172.16.1.1", "group": "PEER-GROUP2"},
+                            {"address": "172.16.2.2", "group": "PEER-GROUP2"},
+                        ]
+                    },
+                }
+            ]
         },
     )
 
@@ -622,21 +604,19 @@ def test_peer_group_graceful_shutdown_move_peer():
     edit_ok(
         r2,
         "merge",
-        "/frr-services:services",
+        vrf_xpath("default"),
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "default",
-                        "frr-bgp:bgp": {
-                            "neighbor": [
-                                {"address": "172.16.1.1", "group": "PEER-GROUP1"},
-                                {"address": "172.16.2.2", "group": "PEER-GROUP1"},
-                            ]
-                        },
-                    }
-                ]
-            }
+            "frr-vrf:vrf": [
+                {
+                    "name": "default",
+                    "frr-bgp:bgp": {
+                        "neighbor": [
+                            {"address": "172.16.1.1", "group": "PEER-GROUP1"},
+                            {"address": "172.16.2.2", "group": "PEER-GROUP1"},
+                        ]
+                    },
+                }
+            ]
         },
     )
 
@@ -670,12 +650,12 @@ def test_peer_group_graceful_shutdown_move_peer():
         [
             (
                 "delete",
-                "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/group[name='PEER-GROUP2']",
+                "/frr-vrf:vrf[name='default']/frr-bgp:bgp/group[name='PEER-GROUP2']",
                 None,
             ),
             (
                 "delete",
-                "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/group[name='PEER-GROUP1']/graceful-shutdown",
+                "/frr-vrf:vrf[name='default']/frr-bgp:bgp/group[name='PEER-GROUP1']/graceful-shutdown",
                 None,
             ),
         ],
@@ -696,20 +676,16 @@ def test_peer_group_graceful_shutdown_preserve_after_restart():
     edit_ok(
         r2,
         "merge",
-        "/frr-services:services",
+        vrf_xpath("default"),
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "default",
-                        "frr-bgp:bgp": {
-                            "group": [
-                                {"name": "PEER-GROUP1", "graceful-shutdown": True}
-                            ]
-                        },
-                    }
-                ]
-            }
+            "frr-vrf:vrf": [
+                {
+                    "name": "default",
+                    "frr-bgp:bgp": {
+                        "group": [{"name": "PEER-GROUP1", "graceful-shutdown": True}]
+                    },
+                }
+            ]
         },
     )
 
@@ -753,7 +729,7 @@ def test_peer_group_graceful_shutdown_preserve_after_restart():
     edit_ok(
         r2,
         "delete",
-        "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/group[name='PEER-GROUP1']/graceful-shutdown",
+        "/frr-vrf:vrf[name='default']/frr-bgp:bgp/group[name='PEER-GROUP1']/graceful-shutdown",
     )
 
 
@@ -786,26 +762,24 @@ def test_peer_group_graceful_shutdown_originated_routes():
     edit_ok(
         r2,
         "merge",
-        "/frr-services:services",
+        vrf_xpath("default"),
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "default",
-                        "frr-bgp:bgp": {
-                            "address-family": {
-                                "ipv4-unicast": {
-                                    "network": [{"prefix": "10.30.30.2/32"}],
-                                    "redistribute": [
-                                        {"protocol": "connected"},
-                                        {"protocol": "static"},
-                                    ],
-                                }
+            "frr-vrf:vrf": [
+                {
+                    "name": "default",
+                    "frr-bgp:bgp": {
+                        "address-family": {
+                            "ipv4-unicast": {
+                                "network": [{"prefix": "10.30.30.2/32"}],
+                                "redistribute": [
+                                    {"protocol": "connected"},
+                                    {"protocol": "static"},
+                                ],
                             }
-                        },
-                    }
-                ]
-            }
+                        }
+                    },
+                }
+            ]
         },
     )
 
@@ -856,20 +830,16 @@ def test_peer_group_graceful_shutdown_originated_routes():
     edit_ok(
         r2,
         "merge",
-        "/frr-services:services",
+        vrf_xpath("default"),
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "default",
-                        "frr-bgp:bgp": {
-                            "group": [
-                                {"name": "PEER-GROUP1", "graceful-shutdown": True}
-                            ]
-                        },
-                    }
-                ]
-            }
+            "frr-vrf:vrf": [
+                {
+                    "name": "default",
+                    "frr-bgp:bgp": {
+                        "group": [{"name": "PEER-GROUP1", "graceful-shutdown": True}]
+                    },
+                }
+            ]
         },
     )
 
@@ -892,7 +862,7 @@ def test_peer_group_graceful_shutdown_originated_routes():
     edit_ok(
         r2,
         "delete",
-        "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/group[name='PEER-GROUP1']/graceful-shutdown",
+        "/frr-vrf:vrf[name='default']/frr-bgp:bgp/group[name='PEER-GROUP1']/graceful-shutdown",
     )
 
     success, result = topotest.run_and_expect(
@@ -904,7 +874,7 @@ def test_peer_group_graceful_shutdown_originated_routes():
     edit_ok(
         r2,
         "delete",
-        "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/address-family",
+        "/frr-vrf:vrf[name='default']/frr-bgp:bgp/address-family",
     )
     static_model.vtysh_cmd(
         r2,
@@ -959,20 +929,16 @@ def test_peer_group_graceful_shutdown_session_stability():
     edit_ok(
         r2,
         "merge",
-        "/frr-services:services",
+        vrf_xpath("default"),
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "default",
-                        "frr-bgp:bgp": {
-                            "group": [
-                                {"name": "PEER-GROUP1", "graceful-shutdown": True}
-                            ]
-                        },
-                    }
-                ]
-            }
+            "frr-vrf:vrf": [
+                {
+                    "name": "default",
+                    "frr-bgp:bgp": {
+                        "group": [{"name": "PEER-GROUP1", "graceful-shutdown": True}]
+                    },
+                }
+            ]
         },
     )
 
@@ -1002,7 +968,7 @@ def test_peer_group_graceful_shutdown_session_stability():
     edit_ok(
         r2,
         "delete",
-        "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/group[name='PEER-GROUP1']/graceful-shutdown",
+        "/frr-vrf:vrf[name='default']/frr-bgp:bgp/group[name='PEER-GROUP1']/graceful-shutdown",
     )
 
     # Verify each condition separately

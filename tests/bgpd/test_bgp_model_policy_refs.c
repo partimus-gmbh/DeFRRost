@@ -82,7 +82,7 @@ static void check(const char *name, bool ok)
 /*
  * The parts of a tree: the route-maps (the items of the list), the
  * content of frr-filter:lib and of frr-bgp-policy:bgp-policy, and the
- * BGP of l3vpn default after its AS.
+ * BGP of vrf default after its AS.
  */
 struct parts {
 	const char *maps;
@@ -91,11 +91,13 @@ struct parts {
 	const char *bgp;
 	/* the content of /frr-bgp:bgp, NULL for none */
 	const char *top;
-	/* l3vpn entries after l3vpn default, each with a comma in front */
-	const char *l3vpns;
+	/* vrf entries after vrf default, each with a comma in front */
+	const char *vrfs;
+	/* the services, the domain over vrf default, NULL for none */
+	const char *svc;
 };
 
-/* r2's IPv4 unicast settings family in l3vpn default */
+/* r2's IPv4 unicast settings family in vrf default */
 #define NEIGHBOR_AF(family)                                                                       \
 	",\"neighbor\":[{\"address\":\"192.0.2.2\",\"remote-as\":65002,"                          \
 	"\"address-family\":{\"ipv4-unicast\":{" family "}}}]"
@@ -148,11 +150,12 @@ struct parts {
 static void json_of(const struct parts *parts, char *buf, size_t size)
 {
 	snprintfrr(buf, size,
-		   "{\"frr-route-map:lib\":{\"route-map\":[%s]},\"frr-filter:lib\":{%s},\"frr-bgp-policy:bgp-policy\":{%s}%s%s%s,\"frr-services:services\":{\"l3vpn\":[{\"name\":\"default\",\"frr-bgp:bgp\":{\"autonomous-system\":65001%s}}%s]}}",
+		   "{\"frr-route-map:lib\":{\"route-map\":[%s]},\"frr-filter:lib\":{%s},\"frr-bgp-policy:bgp-policy\":{%s}%s%s%s,\"frr-vrf:vrf\":[{\"name\":\"default\",\"type\":\"shared\",\"frr-bgp:bgp\":{\"autonomous-system\":65001%s}}%s]%s%s}",
 		   parts->maps, parts->filter ? parts->filter : "",
 		   parts->policy ? parts->policy : "", parts->top ? ",\"frr-bgp:bgp\":{" : "",
 		   parts->top ? parts->top : "", parts->top ? "}" : "",
-		   parts->bgp ? parts->bgp : "", parts->l3vpns ? parts->l3vpns : "");
+		   parts->bgp ? parts->bgp : "", parts->vrfs ? parts->vrfs : "",
+		   parts->svc ? ",\"frr-services:services\":" : "", parts->svc ? parts->svc : "");
 }
 
 /* A validated tree of parts, as mgmtd holds a candidate. */
@@ -240,7 +243,7 @@ static int commit_on(const struct parts *before, const struct parts *after, char
 }
 
 /*
- * The references of the bindings of the BGP of l3vpn default: lists,
+ * The references of the bindings of the BGP of vrf default: lists,
  * calls, set clauses, and maps no binding names.
  */
 static void reference_cases(void)
@@ -294,8 +297,7 @@ static void reference_cases(void)
 	refused("refs: the import map of a neighbor of a view", &parts,
 		"route-map M entry 10 names community-list C, which does not exist");
 	parts.top = NULL;
-	parts.l3vpns = ",{\"name\":\"t1\",\"frr-bgp:bgp\":{\"autonomous-system\":65003" IMPORT_M
-		       "}}";
+	parts.vrfs = ",{\"name\":\"t1\",\"frr-bgp:bgp\":{\"autonomous-system\":65003" IMPORT_M "}}";
 	refused("refs: the import map of a neighbor of a tenant", &parts,
 		"route-map M entry 10 names community-list C, which does not exist");
 }
@@ -397,15 +399,19 @@ static void set_cases(void)
  * export.
  */
 #define IPVRF_EXPORT_M                                                                                \
-	",{\"name\":\"t1\",\"domain\":[{\"name\":\"dc\",\"evpn\":{\"l3vni\":4001,"                    \
-	"\"ip-prefix-routes\":{\"ipv4\":{\"advertise\":\"enable\",\"export-route-map\":\"M\"}}}}]}]," \
-	"\"domain\":[{\"name\":\"dc\",\"transport\":{\"vxlan\":{}}}"
+	",{\"name\":\"t1\",\"type\":\"tenant\",\"frr-services:l3vpn\":{\"domain\":[{\"name\":\"dc\"," \
+	"\"evpn\":{\"l3vni\":4001,\"ip-prefix-routes\":{\"ipv4\":{\"advertise\":\"enable\","          \
+	"\"export-route-map\":\"M\"}}}}]}}"
+/* the domain dc over vrf default */
+#define SVC_DC                                                                                    \
+	"{\"domain\":[{\"name\":\"dc\",\"underlay-vrf\":\"default\",\"transport\":{\"vxlan\":{}}}]}"
 
 static void evpn_export_cases(void)
 {
 	struct parts parts = {
 		.maps = M_COMM_C,
-		.l3vpns = IPVRF_EXPORT_M,
+		.vrfs = IPVRF_EXPORT_M,
+		.svc = SVC_DC,
 	};
 
 	refused("evpn: the community-list an IP-VRF's export map names does not exist", &parts,
@@ -651,7 +657,7 @@ static LY_ERR binding_node(struct lysc_node *snode, void *arg, ly_bool *dfs_cont
 
 /*
  * Every leaf of frr-bgp that names a route-map, in /frr-bgp:bgp and
- * below the l3vpn entries of frr-services, has its row: a binding the
+ * below the vrf entries of frr-services, has its row: a binding the
  * schema gains is a case here before it is taken.
  */
 static void binding_table_cases(void)
@@ -883,7 +889,7 @@ static void built_binding_cases(size_t i)
 		   ",\"neighbor\":[{\"address\":\"192.0.2.2\",\"remote-as\":65002,"
 		   "\"address-family\":{\"ipv4-unicast\":{%s}}}]}}",
 		   first);
-	parts.l3vpns = neighbor;
+	parts.vrfs = neighbor;
 	snprintfrr(name, sizeof(name), "built: %s of a neighbor of a tenant",
 		   built_bindings[i].name);
 	taken(name, &parts);
@@ -1074,7 +1080,7 @@ static const struct {
 static void af_parts(unsigned int kind, const char *family, const char *body, struct parts *parts,
 		     char *buf, size_t size)
 {
-	parts->bgp = parts->top = parts->l3vpns = NULL;
+	parts->bgp = parts->top = parts->vrfs = NULL;
 	switch (kind) {
 	case IN_BASE:
 		snprintfrr(buf, size, ",\"address-family\":{\"%s\":{%s}}", family, body);
@@ -1092,7 +1098,7 @@ static void af_parts(unsigned int kind, const char *family, const char *body, st
 			   ",{\"name\":\"t1\",\"frr-bgp:bgp\":{\"autonomous-system\":65003,"
 			   "\"address-family\":{\"%s\":{%s}}}}",
 			   family, body);
-		parts->l3vpns = buf;
+		parts->vrfs = buf;
 		break;
 	}
 }
@@ -1125,7 +1131,7 @@ static void af_binding_cases(size_t i)
 		unsigned int kind;
 		const char *text;
 	} kinds[] = {
-		{ IN_BASE, "of l3vpn default" },
+		{ IN_BASE, "of vrf default" },
 		{ IN_VIEW, "of a view" },
 		{ IN_TENANT, "of a tenant" },
 	};

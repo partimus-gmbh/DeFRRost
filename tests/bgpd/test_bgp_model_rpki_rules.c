@@ -113,16 +113,16 @@ static void refused(const char *name, const char *json, const char *want)
 	check(name, ok);
 }
 
-/* l3vpn default with AS 65001 and rpki, beside l3vpn red (VRF vrf-red) with rpki. */
-#define TREE(rpki, red_rpki)                                                                      \
-	"{\"frr-services:services\":{\"l3vpn\":["                                                 \
-	"{\"name\":\"default\",\"frr-bgp:bgp\":{\"autonomous-system\":65001,"                     \
-	"\"frr-bgp-rpki:rpki\":{" rpki "}}},"                                                     \
-	"{\"name\":\"red\",\"vrf\":\"vrf-red\",\"frr-bgp:bgp\":{\"autonomous-system\":65001,"     \
-	"\"frr-bgp-rpki:rpki\":{" red_rpki "}}},{\"name\":\"blue\"}]}}"
+/* vrf default with AS 65001 and rpki, beside vrf red (VRF vrf-red) with rpki. */
+#define TREE(rpki, red_rpki)                                                                        \
+	"{\"frr-vrf:vrf\":["                                                                        \
+	"{\"name\":\"default\",\"type\":\"shared\",\"frr-bgp:bgp\":{\"autonomous-system\":65001,"   \
+	"\"frr-bgp-rpki:rpki\":{" rpki "}}},"                                                       \
+	"{\"name\":\"red\",\"linux-vrf\":\"vrf-red\",\"frr-bgp:bgp\":{\"autonomous-system\":65001," \
+	"\"frr-bgp-rpki:rpki\":{" red_rpki "}}},{\"name\":\"blue\"}]}"
 
-#define DEFAULT_RPKI "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/frr-bgp-rpki:rpki"
-#define RED_RPKI     "/frr-services:services/l3vpn[name='red']/frr-bgp:bgp/frr-bgp-rpki:rpki"
+#define DEFAULT_RPKI "/frr-vrf:vrf[name='default']/frr-bgp:bgp/frr-bgp-rpki:rpki"
+#define RED_RPKI     "/frr-vrf:vrf[name='red']/frr-bgp:bgp/frr-bgp-rpki:rpki"
 
 /* The refusals of a value the socket cannot use. */
 #define ZONE "an IPv4 address takes no zone, host must be an address without one or a name"
@@ -144,7 +144,7 @@ static void refused(const char *name, const char *json, const char *want)
 
 static void tree_cases(void)
 {
-	accepted("tree: every leaf of l3vpn default with a tcp cache", TREE(EVERY_LEAF, ""));
+	accepted("tree: every leaf of vrf default with a tcp cache", TREE(EVERY_LEAF, ""));
 	accepted("tree: no RPKI", TREE("", ""));
 	accepted("tree: a tcp cache of a tenant by name, an IPv4 source",
 		 TREE("", CACHE("cache.example", ",\"source-address\":\"192.0.2.2\"" TCP)));
@@ -310,7 +310,7 @@ static void first_case(const char *name, const char *json, const char *want)
 	yang_dnode_free(tree);
 }
 
-/* bgp_model_rpki_of() of l3vpn default: written or not. */
+/* bgp_model_rpki_of() of vrf default: written or not. */
 static void of_case(const char *name, const char *json, bool want)
 {
 	char errmsg[1024];
@@ -319,7 +319,7 @@ static void of_case(const char *name, const char *json, bool want)
 	bool got;
 
 	assert(tree);
-	bgp = yang_dnode_get(tree, "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp");
+	bgp = yang_dnode_get(tree, "/frr-vrf:vrf[name='default']/frr-bgp:bgp");
 	got = bgp_model_rpki_of(bgp) != NULL;
 	if (got != want)
 		printf("got %d where %d was due\n", got, want);
@@ -338,13 +338,13 @@ int main(int argc, char **argv)
 	nb_init(master, modules, array_size(modules), false);
 
 	schema_case("schema: every node below rpki is a row bgpd applies",
-		    "/frr-services:services/l3vpn/frr-bgp:bgp/frr-bgp-rpki:rpki");
+		    "/frr-vrf:vrf/frr-bgp:bgp/frr-bgp-rpki:rpki");
 	tree_cases();
 	cache_cases();
 	first_case("first: none in a tree without RPKI", TREE("", ""), "");
 	first_case("first: a timer of a tenant", TREE("", "\"retry-interval\":30"),
 		   RED_RPKI "/retry-interval");
-	first_case("first: a cache of l3vpn default", TREE(CACHE("192.0.2.1", TCP), ""),
+	first_case("first: a cache of vrf default", TREE(CACHE("192.0.2.1", TCP), ""),
 		   DEFAULT_RPKI "/cache[preference='1']");
 	of_case("of: defaults only write nothing", TREE("", ""), false);
 	of_case("of: a timer at its default value writes it", TREE("\"polling-period\":3600", ""),

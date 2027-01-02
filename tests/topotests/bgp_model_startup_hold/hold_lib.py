@@ -48,7 +48,7 @@ CWD = os.path.dirname(os.path.realpath(__file__))
 # r1's neighbours, by address
 PEERS = {"10.0.1.2": "r2", "10.0.2.3": "r3"}
 DEBUGS = ("debug bgp neighbor-events", "debug bgp graceful-restart")
-BGP = "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp"
+BGP = "/frr-vrf:vrf[name='default']/frr-bgp:bgp"
 BGP_MODULE = "frr-bgp:bgp"
 
 # the lines a load sends bgpd (vtysh/vtysh_config.c, vtysh_read_load())

@@ -27,13 +27,14 @@ import os
 import sys
 
 from lib import topotest
-from lib.mgmt_edit import config_loads_ok, edits_ok
+from lib.mgmt_edit import config_loads_ok, edits_ok, type_edits, typed_merge
 from lib.topogen import Topogen
 
 CWD = os.path.dirname(os.path.realpath(__file__))
 
 # one check behind every cold-start comparison
 sys.path.append(os.path.join(CWD, "../bgp_model_af"))
+
 # pylint: disable=C0413
 from scalars_lib import settled
 
@@ -42,8 +43,8 @@ R2 = "192.0.2.2"
 R1_S2 = "198.51.100.1"
 R3 = "198.51.100.3"
 
-# the BGP of l3vpn default, the instance of the default VRF
-BGP = "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp"
+# the BGP of vrf default, the instance of the default VRF
+BGP = "/frr-vrf:vrf[name='default']/frr-bgp:bgp"
 # the top of the model: the views and all-instances, never an instance
 TOP = "/frr-bgp:bgp"
 MODULE = "frr-bgp:bgp"
@@ -102,13 +103,20 @@ def backend(router, present=True):
     return check
 
 
+def bgp_edit(router, bgp, vrf="default"):
+    """The merge of bgp (the content of frr-bgp:bgp) into router's vrf
+    entry vrf, with the type its families and leaks ask joined to the one
+    the entry has."""
+    return typed_merge(router, vrf, {"frr-bgp:bgp": bgp})
+
+
 def put(r1, tree):
     """Replace r1's BGP by tree in one commit: it must succeed. The views
     and all-instances of tree replace those of TOP (none in tree: TOP
-    goes), the rest is the BGP of l3vpn default."""
+    goes), the rest is the BGP of vrf default."""
     base = {key: value for key, value in tree.items() if key not in TOP_NODES}
     top = {key: value for key, value in tree.items() if key in TOP_NODES}
-    edits = [("replace", BGP, {MODULE: base})]
+    edits = [("replace", BGP, {MODULE: base})] + type_edits("default", {MODULE: base})
     if top:
         edits.append(("replace", TOP, {MODULE: top}))
     else:
@@ -126,9 +134,9 @@ def tree_of(neighbors, groups=None):
 
 
 def merge(router, data):
-    """Merge data, a tree of the BGP of l3vpn default, into router's and
+    """Merge data, a tree of the BGP of vrf default, into router's and
     commit it: it must succeed."""
-    edits_ok(router, [("merge", BGP, {MODULE: data})])
+    edits_ok(router, [bgp_edit(router, data)])
 
 
 def merged(data, more):

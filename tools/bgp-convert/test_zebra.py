@@ -236,7 +236,7 @@ def test_refused(text, reason):
     assert [r[2] for r in refusals] == [reason]
 
 
-# (a setting of a VRF, the path of its node below the l3vpn's router, its value)
+# (a setting of a VRF, the path of its node below the vrf entry's router, its value)
 VRF_COMMANDS = [
     ("ip router-id 10.0.0.1", ["router-id"], "10.0.0.1"),
     ("router-id 10.0.0.1", ["router-id"], "10.0.0.1"),
@@ -277,12 +277,9 @@ VRF_COMMANDS = [
 ]
 
 
-def l3vpns(section):
-    "The l3vpn entries of a converted section: {name: entry}."
-    return {
-        entry["name"]: entry
-        for entry in section.get("frr-services:services", {}).get("l3vpn", [])
-    }
+def vrf_entries(section):
+    "The vrf entries of a converted section: {name: entry}."
+    return {entry["name"]: entry for entry in section.get("frr-vrf:vrf", [])}
 
 
 def node_at(router, path):
@@ -294,25 +291,25 @@ def node_at(router, path):
 @pytest.mark.parametrize("line,path,value", VRF_COMMANDS)
 def test_vrf_command_top_level(line, path, value):
     """A setting of a VRF at the top level is the default VRF's: it goes
-    into the l3vpn default, made with only its name."""
+    into the vrf entry default, made with only its name."""
     head, section = converted("hostname r1\n%s\n!\n" % line)
     assert line not in head
-    assert list(l3vpns(section)) == ["default"]
-    entry = l3vpns(section)["default"]
+    assert list(vrf_entries(section)) == ["default"]
+    entry = vrf_entries(section)["default"]
     assert set(entry) == {"name", zebra.TOP}
     assert node_at(entry[zebra.TOP], path) == value
 
 
 @pytest.mark.parametrize("line,path,value", VRF_COMMANDS)
 def test_vrf_command_in_vrf_block(line, path, value):
-    """A setting in a VRF block goes into the l3vpn of the VRF, made with
+    """A setting in a VRF block goes into the vrf entry of the VRF, made with
     only its name. The block and its other lines stay."""
     text = "hostname r1\nvrf red\n %s\n ip route 10.0.0.0/8 blackhole\nexit-vrf\n!\n"
     head, section = converted(text % line)
     assert head.startswith(
         "hostname r1\nvrf red\n ip route 10.0.0.0/8 blackhole\nexit-vrf\n"
     ), head
-    entry = l3vpns(section)["red"]
+    entry = vrf_entries(section)["red"]
     assert set(entry) == {"name", zebra.TOP}
     assert node_at(entry[zebra.TOP], path) == value
 
@@ -326,39 +323,41 @@ def test_vrf_command_in_vrf_block(line, path, value):
     ],
 )
 def test_router_id_with_vrf(line, leaf):
-    "A router ID that names its VRF at the top level goes into that l3vpn."
+    "A router ID that names its VRF at the top level goes into that vrf entry."
     head, section = converted("hostname r1\n%s\n!\n" % line)
     assert line not in head
-    assert list(l3vpns(section)) == ["red"]
-    assert leaf in l3vpns(section)["red"][zebra.TOP]
+    assert list(vrf_entries(section)) == ["red"]
+    assert leaf in vrf_entries(section)["red"][zebra.TOP]
 
 
 def test_vrf_settings_beside_router_wide():
     """The settings of two VRFs and the router wide ones: one router per
-    l3vpn, and frr-router's router."""
+    vrf entry, and frr-router's router."""
     head, section = converted(
         "hostname r1\nip forwarding\nip router-id 10.0.0.1\nvrf red\n"
         " ip router-id 10.0.0.2\n ip protocol bgp route-map RM\nexit-vrf\n!\n"
     )
     assert section[zebra.TOP] == {"forwarding": {"ipv4": True}}
-    assert l3vpns(section)["default"][zebra.TOP] == {"router-id": "10.0.0.1"}
-    assert l3vpns(section)["red"][zebra.TOP] == {
+    assert vrf_entries(section)["default"][zebra.TOP] == {"router-id": "10.0.0.1"}
+    assert vrf_entries(section)["red"][zebra.TOP] == {
         "router-id": "10.0.0.2",
         "install-filter": {"ipv4": {"protocol": [{"name": "bgp", "route-map": "RM"}]}},
     }
 
 
-def test_into_the_l3vpn_of_the_vrf():
-    """The section's l3vpn of the VRF takes the router, by its vrf or by
+def test_into_the_vrf_entry_of_the_linux_vrf():
+    """The section's vrf entry of the VRF takes the router, by its linux-vrf or by
     its name, with the rest of the section as it was."""
     section = {
         "frr-route-map:lib": {"route-map": [{"name": "RM"}]},
-        "frr-services:services": {
-            "l3vpn": [
-                {"name": "T10", "vrf": "red", "frr-bgp:bgp": {"autonomous-system": 1}},
-                {"name": "blue", "frr-bgp:bgp": {"autonomous-system": 2}},
-            ]
-        },
+        "frr-vrf:vrf": [
+            {
+                "name": "T10",
+                "linux-vrf": "red",
+                "frr-bgp:bgp": {"autonomous-system": 1},
+            },
+            {"name": "blue", "frr-bgp:bgp": {"autonomous-system": 2}},
+        ],
     }
     text = (
         "hostname r1\nvrf red\n ip router-id 10.0.0.1\nexit-vrf\nvrf blue\n"
@@ -369,10 +368,10 @@ def test_into_the_l3vpn_of_the_vrf():
         + "\n"
     )
     _, new = converted(text)
-    assert list(l3vpns(new)) == ["T10", "blue"]
-    assert l3vpns(new)["T10"][zebra.TOP] == {"router-id": "10.0.0.1"}
-    assert l3vpns(new)["blue"][zebra.TOP] == {"router-id": "10.0.0.2"}
-    assert l3vpns(new)["T10"]["frr-bgp:bgp"] == {"autonomous-system": 1}
+    assert list(vrf_entries(new)) == ["T10", "blue"]
+    assert vrf_entries(new)["T10"][zebra.TOP] == {"router-id": "10.0.0.1"}
+    assert vrf_entries(new)["blue"][zebra.TOP] == {"router-id": "10.0.0.2"}
+    assert vrf_entries(new)["T10"]["frr-bgp:bgp"] == {"autonomous-system": 1}
     assert new["frr-route-map:lib"] == section["frr-route-map:lib"]
 
 
@@ -389,7 +388,7 @@ def test_vrf_settings_of_a_converted_file():
     )
     _, new = converted(text)
     assert new[zebra.TOP] == section[zebra.TOP]
-    assert l3vpns(new)["default"][zebra.TOP] == {"router-id": "10.0.0.1"}
+    assert vrf_entries(new)["default"][zebra.TOP] == {"router-id": "10.0.0.1"}
 
 
 def test_vrf_block_ends_with_exit():
@@ -399,8 +398,8 @@ def test_vrf_block_ends_with_exit():
         "ip router-id 10.0.0.1\n"
     )
     assert section[zebra.TOP] == {"forwarding": {"ipv4": True}}
-    assert l3vpns(section)["default"][zebra.TOP] == {"router-id": "10.0.0.1"}
-    assert l3vpns(section)["red"][zebra.TOP] == {"router-id": "10.0.0.2"}
+    assert vrf_entries(section)["default"][zebra.TOP] == {"router-id": "10.0.0.1"}
+    assert vrf_entries(section)["red"][zebra.TOP] == {"router-id": "10.0.0.2"}
 
 
 def test_table_range_of_the_default_vrf_block():
@@ -432,13 +431,13 @@ def test_table_range_of_the_default_vrf_block():
         (
             "hostname r1\nvrf red\n ip router-id 10.0.0.1\nexit-vrf\n"
             + conffile.DIVIDER
-            + '\n{"frr-services:services": {"l3vpn": [{"name": "red", "frr-router:router": {}}]}}\n',
+            + '\n{"frr-vrf:vrf": [{"name": "red", "frr-router:router": {}}]}\n',
             "IN_SECTION",
         ),
     ],
 )
 def test_vrf_refused(text, reason):
-    "A file with a VRF setting the l3vpn cannot take is left as it is."
+    "A file with a VRF setting the vrf entry cannot take is left as it is."
     new, refusals = zebra.convert_text(text)
     assert new is None
     assert [r[2] for r in refusals] == [getattr(zebra, reason, reason)]

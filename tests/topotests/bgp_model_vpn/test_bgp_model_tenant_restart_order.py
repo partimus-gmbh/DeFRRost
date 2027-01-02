@@ -32,16 +32,21 @@ sys.path.append(os.path.join(CWD, "../"))
 sys.path.append(CWD)
 
 # pylint: disable=C0413
-from lib.mgmt_edit import backend_init_held, config_loads_ok, edit_ok, edits_ok
+from lib.mgmt_edit import (
+    backend_init_held,
+    config_loads_ok,
+    edit_ok,
+    edits_ok,
+    vrf_xpath,
+)
 from lib.topogen import Topogen
 from tenant_lib import (
     BGP,
-    SERVICES,
     TOP,
     UNLINKED,
     backend,
     instance_is,
-    l3vpn,
+    vrf_entry,
     linked,
     make_vrf,
     vrfs,
@@ -184,10 +189,15 @@ def test_the_configuration_runs(tgen):
     edit_ok(
         r1,
         "merge",
-        SERVICES,
-        l3vpn("RED", "red", {"autonomous-system": 65010, "router-id": "10.0.1.9"}),
+        vrf_xpath("RED"),
+        vrf_entry("RED", "red", {"autonomous-system": 65010, "router-id": "10.0.1.9"}),
     )
-    edit_ok(r1, "merge", SERVICES, l3vpn("BLUE", "blue", {"autonomous-system": 65020}))
+    edit_ok(
+        r1,
+        "merge",
+        vrf_xpath("BLUE"),
+        vrf_entry("BLUE", "blue", {"autonomous-system": 65020}),
+    )
     # a VRF of the view's name, after the view
     make_vrf(r1, "green", 11, "10.0.2.1")
     wait_for(all_run(r1), "the configuration does not run")

@@ -64,14 +64,13 @@ sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
 from lib import topotest
-from lib.mgmt_edit import edits_ok
+from lib.mgmt_edit import VRF_LIST, edits_ok, typed_merge, vrf_xpath
 from lib.topogen import Topogen, get_topogen
 from lib.topolog import logger
 
 pytestmark = [pytest.mark.bgpd]
 
 PINGS = 3
-SERVICES = "/frr-services:services"
 VXLAN_PORTS = "4789-4793"
 
 # the prefixes of r2's (and r5's) tenants and the address each answers on
@@ -602,11 +601,9 @@ def test_route_resolving_through_dvni_route():
         for prefix, (gateway, _) in sorted(RECURSIVE.items())
     ]
     content = {
-        "frr-services:services": {
-            "l3vpn": [{"name": "hub", "frr-static:static-routes": {"route": routes}}]
-        }
+        VRF_LIST: [{"name": "hub", "frr-static:static-routes": {"route": routes}}]
     }
-    edits_ok(r1, [("merge", SERVICES, content)])
+    edits_ok(r1, [("merge", vrf_xpath("hub"), content)])
     expected = [
         {
             "interfaceName": "vxlan48",
@@ -621,9 +618,7 @@ def test_route_resolving_through_dvni_route():
         message = "r1: route %s in hub resolves to %s, expected %s"
         assert result == expected, message % (prefix, result, expected)
         _expect_outer_source(r1, "hub", host, r2, "10.10.10.1")
-    edits_ok(
-        r1, [("remove", SERVICES + "/l3vpn[name='hub']/frr-static:static-routes", None)]
-    )
+    edits_ok(r1, [("remove", vrf_xpath("hub", "/frr-static:static-routes"), None)])
 
 
 def test_device_without_local_address():
@@ -734,8 +729,7 @@ def test_label_l3vni_lends_its_device():
     tgen = _skip_on_failure()
     _vrf(tgen.gears["r3"], "y3", 1005)
     content = {
-        "name": "y3",
-        "domain": [{"name": "dc", "evpn": {"l3vni": 3000}}],
+        "frr-services:l3vpn": {"domain": [{"name": "dc", "evpn": {"l3vni": 3000}}]},
         "frr-bgp:bgp": {"autonomous-system": 65000, "router-id": "10.0.0.3"},
     }
     _after_event(
@@ -747,7 +741,7 @@ def test_label_l3vni_lends_its_device():
             "ip link set dev vlan601 master y3",
             "ip link set dev vlan601 up",
         ],
-        [("merge", SERVICES, {"frr-services:services": {"l3vpn": [content]}})],
+        [typed_merge(tgen.gears["r3"], "y3", content)],
         ["hub3", "t2"],
         True,
         "10.10.10.3",

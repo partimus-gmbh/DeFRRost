@@ -8173,8 +8173,8 @@ struct evpn_bd *evpn_bd_lookup(struct bgp *bgp, vni_t vni)
  * the VRF zebra binds vpn into and holds an L3VNI. Only a VNI zebra binds
  * to an SVI links (a VNI that is not live has none), and the bridge
  * domain decides as well (bgp_model_evpn_vni_links_to()): zebra
- * names the default VRF for a VNI without an SVI, whichever l3vpn
- * declares it, and the default instance may hold an L3VNI.
+ * names the default VRF for a VNI without an SVI, whichever vrf the vpls
+ * names, and the default instance may hold an L3VNI.
  */
 static bool evpn_bd_links_to(const struct evpn_bd *vpn, const struct bgp *bgp_vrf)
 {

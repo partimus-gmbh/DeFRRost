@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 /*
- * Model-driven modules and the YANG section of the configuration file.
+ * Model-driven configuration and the YANG section of the configuration file.
  *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
  */
@@ -12,6 +12,7 @@
 
 #include "model_driven.h"
 #include "northbound.h"
+#include "printfrr.h"
 #include "yang.h"
 
 /* mgmtd keeps frr-cli itself, no daemon applies it. */
@@ -32,7 +33,8 @@ const char *cli_engine_name(enum cli_engine engine)
 	return "unknown";
 }
 
-bool yang_module_is_model_driven(const struct lys_module *module)
+/* True for a module that carries frr-cli:model-driven as its own statement */
+static bool module_is_model_driven(const struct lys_module *module)
 {
 	const struct lysc_ext_instance *ext;
 	LYA_COUNT_T i;
@@ -49,45 +51,112 @@ bool yang_module_is_model_driven(const struct lys_module *module)
 	return false;
 }
 
-enum cli_engine yang_module_engine(const struct lys_module *module)
+/* True for a schema node that carries frr-cli:model-driven as its own statement */
+static bool snode_is_model_driven(const struct lysc_node *snode)
 {
-	return yang_module_is_model_driven(module) ? CLI_ENGINE_MD : CLI_ENGINE_LEGACY;
+	LYA_COUNT_T i;
+
+	for (i = 0; i < LYA_COUNT(snode->exts); i++)
+		if (!strcmp(snode->exts[i].def->name, "model-driven") &&
+		    !strcmp(snode->exts[i].def->module->name, "frr-cli"))
+			return true;
+	return false;
+}
+
+enum cli_engine yang_snode_engine(const struct lysc_node *snode)
+{
+	/* the top of the tree snode is in: an augmented node goes with its target */
+	while (snode->parent)
+		snode = snode->parent;
+	if (module_is_model_driven(snode->module) || snode_is_model_driven(snode))
+		return CLI_ENGINE_MD;
+	return CLI_ENGINE_LEGACY;
 }
 
 enum cli_engine yang_dnode_engine(const struct lyd_node *dnode)
 {
 	while (lyd_parent(dnode))
 		dnode = lyd_parent(dnode);
-	return yang_module_engine(lyd_owner_module(dnode));
+	/* an opaque node has no schema: no module the MD-CLI owns knows it */
+	return dnode->schema ? yang_snode_engine(dnode->schema) : CLI_ENGINE_LEGACY;
 }
 
-const struct lys_module *yang_xpath_module(const char *xpath)
+/* The first node of xpath: its module's name and its own, false for none */
+static bool xpath_top(const char *xpath, const char **module, size_t *module_len,
+		      const char **name, size_t *name_len)
 {
 	const char *colon, *stop;
-	char name[256];
-	size_t len;
 
 	while (*xpath == '/')
 		xpath++;
 	colon = strchr(xpath, ':');
-	stop = strpbrk(xpath, "/[");
-	if (!colon || (stop && stop < colon))
+	stop = xpath + strcspn(xpath, "/[ \t");
+	if (!colon || colon > stop || colon == xpath || colon + 1 == stop)
+		return false;
+	*module = xpath;
+	*module_len = colon - xpath;
+	*name = colon + 1;
+	*name_len = stop - (colon + 1);
+	return true;
+}
+
+const struct lys_module *yang_xpath_module(const char *xpath)
+{
+	const char *module, *name;
+	size_t module_len, name_len;
+	char buf[256];
+
+	if (!xpath_top(xpath, &module, &module_len, &name, &name_len) || module_len >= sizeof(buf))
 		return NULL;
-	len = colon - xpath;
-	if (!len || len >= sizeof(name))
+	memcpy(buf, module, module_len);
+	buf[module_len] = '\0';
+	return ly_ctx_get_module_implemented(ly_native_ctx, buf);
+}
+
+const char *yang_xpath_top_name(const char *xpath, char *buf, size_t size)
+{
+	const char *module, *name;
+	size_t module_len, name_len;
+
+	if (!xpath_top(xpath, &module, &module_len, &name, &name_len))
 		return NULL;
-	memcpy(name, xpath, len);
-	name[len] = '\0';
-	return ly_ctx_get_module_implemented(ly_native_ctx, name);
+	snprintfrr(buf, size, "%.*s:%.*s", (int)module_len, module, (int)name_len, name);
+	return buf;
 }
 
 bool yang_xpath_engine(const char *xpath, enum cli_engine *engine)
 {
 	const struct lys_module *module = yang_xpath_module(xpath);
+	const struct lysc_node *top = NULL, *found = NULL;
+	unsigned int engines = 0;
+	const char *mname, *name;
+	size_t mlen, len;
 
-	if (!module)
+	if (!module || !module->compiled)
 		return false;
-	*engine = yang_module_engine(module);
+	xpath_top(xpath, &mname, &mlen, &name, &len);
+	while ((top = lys_getnext(top, NULL, module->compiled, 0))) {
+		engines |= CLI_ENGINE_BIT(yang_snode_engine(top));
+		if (strlen(top->name) == len && !strncmp(top->name, name, len))
+			found = top;
+	}
+
+	if (!engines)
+		engines = CLI_ENGINE_BIT(module_is_model_driven(module) ? CLI_ENGINE_MD
+									: CLI_ENGINE_LEGACY);
+	/*
+	 * A module of one kind decides for every root, one it does not have
+	 * included (a wildcard, a typo that lib refuses later). In a module
+	 * of both kinds only a root it has tells the engine.
+	 */
+	if (engines != CLI_ENGINE_ALL) {
+		*engine = engines == CLI_ENGINE_BIT(CLI_ENGINE_MD) ? CLI_ENGINE_MD
+								   : CLI_ENGINE_LEGACY;
+		return true;
+	}
+	if (!found)
+		return false;
+	*engine = yang_snode_engine(found);
 	return true;
 }
 

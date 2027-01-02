@@ -31,7 +31,13 @@ import sys
 import pytest
 from lib import topotest
 from lib.evpn import evpn_zebra_replay_barrier
-from lib.mgmt_edit import config, edit_ok
+from lib.mgmt_edit import (
+    config,
+    edit_ok,
+    edits_ok,
+    vrf_edits,
+    vrf_xpath,
+)
 from lib.topogen import Topogen
 
 CWD = os.path.dirname(os.path.realpath(__file__))
@@ -39,6 +45,7 @@ sys.path.append(CWD)
 
 # pylint: disable=C0413
 from evpn_mode_lib import (
+    merge_default_bgp,
     MODULE,
     ROOT,
     add_vni,
@@ -61,8 +68,6 @@ pytestmark = [
     pytest.mark.mgmtd,
 ]
 
-# The instance of the default VRF: the BGP of l3vpn default.
-BGP = "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp"
 SG = "zebra VxLAN multicast group"
 RETIRED_4002 = "Adding L2-VNI 4002 - transition from L3-VNI"
 LEGACY_BLUE = "configure terminal\nvrf BLUE\nvni 4001\nexit-vrf\n"
@@ -81,23 +86,29 @@ MODEL_BGP = {
     }
 }
 SERVICES = {
+    "frr-vrf:vrf": [
+        {"name": "default", "type": "underlay"},
+        {
+            "name": "RED",
+            "type": "tenant",
+            "frr-services:l3vpn": {"domain": [{"name": "dc", "evpn": {"l3vni": 4002}}]},
+        },
+    ],
     MODULE: {
-        "domain": [{"name": "dc", "transport": {"vxlan": {}}}],
-        "l3vpn": [
-            {
-                "name": "RED",
-                "domain": [{"name": "dc", "evpn": {"l3vni": 4002}}],
-                "vpls": [bridge_domain("bd100", 100)],
-            }
+        "domain": [
+            {"name": "dc", "transport": {"vxlan": {}}, "underlay-vrf": "default"}
         ],
-    }
+        "vpls": [dict(bridge_domain("bd100", 100), vrf="RED")],
+    },
 }
 GREEN_L3VNI = {
-    MODULE: {
-        "l3vpn": [
-            {"name": "GREEN", "domain": [{"name": "dc", "evpn": {"l3vni": 4003}}]}
-        ]
-    }
+    "frr-vrf:vrf": [
+        {
+            "name": "GREEN",
+            "type": "tenant",
+            "frr-services:l3vpn": {"domain": [{"name": "dc", "evpn": {"l3vni": 4003}}]},
+        }
+    ]
 }
 
 
@@ -176,12 +187,12 @@ def check_l3_up(router, vni):
 
 def test_domain_removal_retires_l3vni_unannounced(tgen):
     """RED's L3VNI 4002 is realized. The services removed but for the BGP
-    of l3vpn default: EVPN is off, 4002 goes to a local L2VNI and no VNI
+    of vrf default: EVPN is off, 4002 goes to a local L2VNI and no VNI
     add reaches bgpd."""
     r1 = tgen.gears["r1"]
     expect(check_backend, r1)
-    edit_ok(r1, "merge", BGP, MODEL_BGP)
-    edit_ok(r1, "merge", ROOT, SERVICES)
+    merge_default_bgp(r1, MODEL_BGP)
+    edits_ok(r1, vrf_edits("merge", SERVICES))
     expect(check_l3_up, r1, 4002)
     at = log_length(r1)
     before = vni_adds(r1)
@@ -216,17 +227,19 @@ def test_l3_to_l2_takes_the_mcast_group(tgen):
     and zebra creates the group's entries, (S,G) and (*,G). The suite runs
     no pimd: zebra's own entries are what is checked."""
     r1 = tgen.gears["r1"]
-    edit_ok(r1, "merge", ROOT, SERVICES)
-    edit_ok(r1, "merge", ROOT, GREEN_L3VNI)
+    edits_ok(r1, vrf_edits("merge", SERVICES))
+    edit_ok(r1, "merge", vrf_xpath("GREEN"), GREEN_L3VNI)
     expect(check_evpn_on, r1, evpnMode="model")
     expect(check_vni_type, r1, 4003, "L3")
     at = log_length(r1)
     entries = zebra_allocations(r1, SG)
     # the same VNI declared as GREEN's bridge domain in the commit that
     # removes its l3vni: a model bgpd realizes declared VNIs only
-    green_l2 = {"name": "GREEN", "vpls": [bridge_domain("bd4003", 4003)]}
-    data = {MODULE: dict(SERVICES[MODULE])}
-    data[MODULE]["l3vpn"] = SERVICES[MODULE]["l3vpn"] + [green_l2]
+    green_l2 = dict(bridge_domain("bd4003", 4003), vrf="GREEN")
+    data = {
+        "frr-vrf:vrf": SERVICES["frr-vrf:vrf"] + [{"name": "GREEN", "type": "tenant"}],
+        MODULE: dict(SERVICES[MODULE], vpls=SERVICES[MODULE]["vpls"] + [green_l2]),
+    }
     services_beside_bgp(r1, "replace", data, MODEL_BGP)
     expect(
         lambda: topotest.json_cmp(

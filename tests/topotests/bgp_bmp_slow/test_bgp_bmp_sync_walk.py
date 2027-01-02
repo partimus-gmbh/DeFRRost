@@ -188,28 +188,25 @@ def _not_staying(tgen, after):
 
 
 def _services(router):
-    """The l3vpns of the running configuration by name, None unless it has
-    the station-group t: a failed or empty show proves nothing."""
-    tree = datastore(router, "running", "/frr-services:services")
-    l3vpns = {
-        l3vpn["name"]: l3vpn
-        for l3vpn in tree.get("frr-services:services", {}).get("l3vpn", [])
-    }
+    """The vrf entries of the running configuration by name, None unless it
+    has the station-group t: a failed or empty show proves nothing."""
+    tree = datastore(router, "running", "/frr-vrf:vrf")
+    entries = {entry["name"]: entry for entry in tree.get("frr-vrf:vrf", [])}
     groups = (
-        l3vpns.get("default", {})
+        entries.get("default", {})
         .get("frr-bgp:bgp", {})
         .get("frr-bgp-bmp:bmp", {})
         .get("station-group", [])
     )
-    return l3vpns if any(g.get("name") == "t" for g in groups) else None
+    return entries if any(g.get("name") == "t" for g in groups) else None
 
 
 def _monitored(router):
     "monitor-instance of the station-group t, None as for _services()."
-    l3vpns = _services(router)
-    if l3vpns is None:
+    entries = _services(router)
+    if entries is None:
         return None
-    groups = l3vpns["default"]["frr-bgp:bgp"]["frr-bgp-bmp:bmp"]["station-group"]
+    groups = entries["default"]["frr-bgp:bgp"]["frr-bgp-bmp:bmp"]["station-group"]
     return [g for g in groups if g["name"] == "t"][0].get("monitor-instance", [])
 
 
@@ -396,8 +393,8 @@ def test_import_removed_while_walked():
     r1 = tgen.gears["r1"]
     bmp1 = tgen.gears["bmp1"]
 
-    networks(r1, [VRFA_DEFAULT] + [_vrfa_prefix(i) for i in range(NVRFA)], l3vpn="vrfa")
-    networks(r1, [_vrfb_prefix(i) for i in range(NVRFB)], l3vpn="vrfb")
+    networks(r1, [VRFA_DEFAULT] + [_vrfa_prefix(i) for i in range(NVRFA)], vrf="vrfa")
+    networks(r1, [_vrfb_prefix(i) for i in range(NVRFB)], vrf="vrfb")
     _expect_vrf_routes(r1, "vrfa", NVRFA + 1)
     _expect_vrf_routes(r1, "vrfb", NVRFB)
 
@@ -411,7 +408,7 @@ def test_import_removed_while_walked():
         # vrfa's default route went out first: its withdrawal is queued.
         # When the queue is written, the walk stands at the top of vrfb's
         # table and counts the default route as passed.
-        networks(r1, [VRFA_DEFAULT], present=False, l3vpn="vrfa")
+        networks(r1, [VRFA_DEFAULT], present=False, vrf="vrfa")
         _expect_vrf_routes(r1, "vrfa", NVRFA)
         monitor_instance(r1, "t", "vrfa", False)
     finally:
@@ -463,8 +460,8 @@ def test_imported_instance_deleted_while_walked():
         edit_ok(r1, "remove", bgp_xpath("vrfa"))
 
         def vrfa_configured():
-            l3vpns = _services(r1)
-            return None if l3vpns is None else "frr-bgp:bgp" in l3vpns.get("vrfa", {})
+            entries = _services(r1)
+            return None if entries is None else "frr-bgp:bgp" in entries.get("vrfa", {})
 
         _, still = topotest.run_and_expect(vrfa_configured, False, count=30, wait=1)
         assert still is False, "vrfa is not deleted (running configuration: %s)" % still

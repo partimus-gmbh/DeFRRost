@@ -32,7 +32,15 @@ sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
 from lib import topotest
-from lib.mgmt_edit import config_loads_ok, edit_ok, edit_refused
+from lib.mgmt_edit import (
+    VRF,
+    config_loads_ok,
+    edit_ok,
+    edit_refused,
+    edits_ok,
+    edits_refused,
+    vrf_edits,
+)
 from lib.topogen import Topogen
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
@@ -45,9 +53,9 @@ NOT_BUILT = "this setting is not built yet, remove it from the configuration"
 ONE_DOMAIN = "Only one domain is supported: domain "
 
 X_DOM = ROOT + "/domain[name='dc']"
-X_IPVRF = ROOT + "/l3vpn[name='t1']/domain[name='dc']"
-X_BD = ROOT + "/l3vpn[name='t1']/vpls[name='bd100']/domain[name='dc']"
-VPLS = ROOT + '/l3vpn[name="t1"]/vpls[name="bd100"]'
+X_IPVRF = "/frr-vrf:vrf[name='t1']/frr-services:l3vpn/domain[name='dc']"
+X_BD = ROOT + "/vpls[name='bd100']/domain[name='dc']"
+VPLS = ROOT + '/vpls[name="bd100"]'
 
 COMMUNITIES = {
     "default-gateway-community": {"receive": "as-static"},
@@ -62,35 +70,36 @@ COMMUNITIES = {
 # Every built leaf, written with a value: the node, the domain dc and the
 # bridge domain bd100 of the tenant t1 with VNI 100 in it.
 BUILT = {
+    "frr-vrf:vrf": [
+        {"name": "default", "type": "underlay"},
+        {"name": "t1", "type": "tenant"},
+    ],
     MODULE: {
         "evpn": COMMUNITIES,
         "domain": [
             {
                 "name": "dc",
                 "transport": {"vxlan": {"admin-state": "enable"}},
+                "underlay-vrf": "default",
                 "evpn": COMMUNITIES,
             }
         ],
-        "l3vpn": [
+        "vpls": [
             {
-                "name": "t1",
-                "vpls": [
+                "name": "bd100",
+                "vrf": "t1",
+                "domain": [
                     {
-                        "name": "bd100",
-                        "domain": [
-                            {
-                                "name": "dc",
-                                "evpn": dict(
-                                    {"vni": 100, "mac-ip": {"advertise": "disable"}},
-                                    **COMMUNITIES
-                                ),
-                            }
-                        ],
+                        "name": "dc",
+                        "evpn": dict(
+                            {"vni": 100, "mac-ip": {"advertise": "disable"}},
+                            **COMMUNITIES
+                        ),
                     }
                 ],
             }
         ],
-    }
+    },
 }
 
 
@@ -103,17 +112,18 @@ def domain_evpn(data):
 
 
 def tenant(data):
-    return {MODULE: {"l3vpn": [dict({"name": "t1"}, **data)]}}
+    "The vrf entry t1 with data in it."
+    return {"frr-vrf:vrf": [dict({"name": "t1"}, **data)]}
 
 
 def ipvrf(evpn):
-    return tenant({"domain": [{"name": "dc", "evpn": evpn}]})
+    return tenant({"frr-services:l3vpn": {"domain": [{"name": "dc", "evpn": evpn}]}})
 
 
 def bridge_domain(evpn):
-    return tenant(
-        {"vpls": [{"name": "bd100", "domain": [{"name": "dc", "evpn": evpn}]}]}
-    )
+    return {
+        MODULE: {"vpls": [{"name": "bd100", "domain": [{"name": "dc", "evpn": evpn}]}]}
+    }
 
 
 def prefix_routes(family, data):
@@ -167,8 +177,8 @@ NOT_BUILT_CASES = [
     ),
     (
         "tenant-rt2",
-        tenant({"evpn": ASYMMETRIC}),
-        ROOT + "/l3vpn[name='t1']/evpn/rt2-irb-model/send",
+        tenant({"frr-services:l3vpn": {"evpn": ASYMMETRIC}}),
+        "/frr-vrf:vrf[name='t1']/frr-services:l3vpn/evpn/rt2-irb-model/send",
     ),
     (
         "ipvrf-rd",
@@ -229,20 +239,20 @@ NOT_BUILT_CASES += [
 ]
 
 # frr-bgp's rules run before frr-services' in mgmtd (bgpd/bgp_model.h): this
-# module writes no BGP in l3vpn default, so a leaf that only bgpd applies is refused
+# module writes no BGP in vrf default, so a leaf that only bgpd applies is refused
 # for that; a bridge domain's subnet routes need the tenant's L3VNI. The path
 # is the same.
 NO_BASE = (
-    "bgpd applies this EVPN setting in the EVPN of the domain's underlay-l3vpn "
-    "(unset: l3vpn default): write its BGP with an autonomous-system"
+    "bgpd applies this EVPN setting in the EVPN of the domain's underlay-vrf: "
+    "write its BGP with an autonomous-system"
 )
 SUBNET_NO_L3VNI = (
     "subnet routes are IP prefix routes of the tenant's IP-VRF: "
-    "write l3vni in the l3vpn's entry of this domain"
+    "write l3vni in the entry of this domain of the l3vpn block of the vpls's vrf"
 )
 TENANT_NO_AS = (
-    "l3vpn t1: the BGP of an l3vpn needs an AS: "
-    "write autonomous-system in it or in l3vpn default"
+    "vrf t1: the BGP of a vrf needs an AS: "
+    "write autonomous-system in it or in vrf default"
 )
 
 
@@ -258,7 +268,17 @@ CASES = [(i, data, refusal(i, xpath)) for i, data, xpath in NOT_BUILT_CASES]
 CASES += [
     (
         "r1-second-domain",
-        {MODULE: {"domain": [{"name": "dc2", "transport": {"vxlan": {}}}]}},
+        {
+            MODULE: {
+                "domain": [
+                    {
+                        "name": "dc2",
+                        "transport": {"vxlan": {}},
+                        "underlay-vrf": "default",
+                    }
+                ]
+            }
+        },
         ONE_DOMAIN,
     ),
     (
@@ -273,22 +293,28 @@ CASES += [
         # of one user per VNI refuses
         tenant(
             {
-                "domain": [{"name": "dc", "evpn": {"l3vni": 100}}],
                 "frr-bgp:bgp": {"autonomous-system": 65000},
+                "frr-services:l3vpn": {
+                    "domain": [{"name": "dc", "evpn": {"l3vni": 100}}]
+                },
             }
         ),
-        "VNI 100 is used twice in domain dc: l3vpn t1 vpls bd100 and the L3VNI of l3vpn t1",
+        "VNI 100 is used twice in domain dc: the L3VNI of vrf t1 and vpls bd100",
     ),
     (
         "r2-two-bridge-domains",
-        tenant(
-            {
+        {
+            MODULE: {
                 "vpls": [
-                    {"name": "bd2", "domain": [{"name": "dc", "evpn": {"vni": 100}}]}
+                    {
+                        "name": "bd2",
+                        "vrf": "t1",
+                        "domain": [{"name": "dc", "evpn": {"vni": 100}}],
+                    }
                 ]
             }
-        ),
-        "VNI 100 is used twice in domain dc: l3vpn t1 vpls bd100 and l3vpn t1 vpls bd2",
+        },
+        "VNI 100 is used twice in domain dc: vpls bd100 and vpls bd2",
     ),
 ]
 IDS = [case[0] for case in CASES]
@@ -339,12 +365,11 @@ def send_in_use(router):
         data = json.loads(out)
     except ValueError:
         return None
-    for l3vpn in data.get(MODULE, {}).get("l3vpn", []):
-        for vpls in l3vpn.get("vpls", []):
-            for dom in vpls.get("domain", []):
-                if dom.get("name") == "dc":
-                    nd = dom.get("evpn", {}).get("arp-nd-community", {})
-                    return nd.get("oper-send"), nd.get("send-origin")
+    for vpls in data.get(MODULE, {}).get("vpls", []):
+        for dom in vpls.get("domain", []):
+            if dom.get("name") == "dc":
+                nd = dom.get("evpn", {}).get("arp-nd-community", {})
+                return nd.get("oper-send"), nd.get("send-origin")
     return None
 
 
@@ -368,17 +393,16 @@ def in_use(router):
         data = json.loads(out)
     except ValueError:
         return {}
-    for l3vpn in data.get(MODULE, {}).get("l3vpn", []):
-        for vpls in l3vpn.get("vpls", []):
-            for dom in vpls.get("domain", []):
-                if dom.get("name") != "dc":
-                    continue
-                got = {}
-                for container, leaves in IN_USE.items():
-                    values = dom.get("evpn", {}).get(container, {})
-                    for oper, origin in leaves:
-                        got[(container, oper)] = (values.get(oper), values.get(origin))
-                return got
+    for vpls in data.get(MODULE, {}).get("vpls", []):
+        for dom in vpls.get("domain", []):
+            if dom.get("name") != "dc":
+                continue
+            got = {}
+            for container, leaves in IN_USE.items():
+                values = dom.get("evpn", {}).get(container, {})
+                for oper, origin in leaves:
+                    got[(container, oper)] = (values.get(oper), values.get(origin))
+            return got
     return {}
 
 
@@ -447,7 +471,7 @@ def test_the_built_leaves_are_taken(tgen):
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1 = tgen.gears["r1"]
-    edit_ok(r1, "merge", ROOT, BUILT)
+    edits_ok(r1, vrf_edits("merge", BUILT))
     wait_for(
         zebra_sends(r1, ("gateway-only", "bridge-domain")),
         "zebra did not take the bridge domain",
@@ -465,7 +489,7 @@ def test_the_built_leaves_are_taken(tgen):
     for container in IN_USE:
         edit_ok(r1, "remove", X_DOM + "/evpn/" + container)
     wait_for(zebra_uses(r1, built_in_use("global")), "the node's values")
-    edit_ok(r1, "merge", ROOT, BUILT)
+    edits_ok(r1, vrf_edits("merge", BUILT))
     wait_for(zebra_uses(r1, built_in_use("bridge-domain")), "BUILT again")
 
 
@@ -474,7 +498,7 @@ def test_refused_with_the_daemons(tgen, data, message):
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1 = tgen.gears["r1"]
-    edit_refused(r1, "merge", ROOT, data, message, ROOT)
+    edits_refused(r1, vrf_edits("merge", data), message, [ROOT, VRF])
 
 
 def test_the_transport_is_one_container(tgen):
@@ -512,7 +536,7 @@ def test_refused_while_the_daemons_are_away(tgen, data, message):
     r1 = tgen.gears["r1"]
     out = r1.vtysh_cmd("show mgmt backend-adapter all")
     assert "zebra" not in out and "bgpd" not in out, out
-    edit_refused(r1, "merge", ROOT, data, message, ROOT)
+    edits_refused(r1, vrf_edits("merge", data), message, [ROOT, VRF])
 
 
 def test_built_leaves_are_taken_while_the_daemons_are_away(tgen):

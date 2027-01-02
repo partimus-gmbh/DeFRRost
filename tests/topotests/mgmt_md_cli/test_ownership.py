@@ -87,9 +87,14 @@ def skip_on_failure(tgen):
 #
 
 
-def l3vpn(name):
-    "The MD-CLI line that adds l3vpn name with a VRF of the same name."
-    return '/configure services l3vpn "%s" vrf %s' % (name, name.lower())
+def vpls(name):
+    """The MD-CLI line that adds the bridge domain name: an edit, which
+    stays at the root, where quit-config works. A path line that ends at a
+    list entry moves into the entry."""
+    data = {"frr-services:services": {"vpls": [{"name": name}]}}
+    return "edit merge /frr-services:services " + json.dumps(
+        data, separators=(",", ":")
+    )
 
 
 def contents(name, xpath):
@@ -106,10 +111,10 @@ def legacy(lines):
     return {"shell": "vtysh " + args}
 
 
-def l3vpns(text):
-    "The names of the l3vpn entries in the JSON of a contents() step."
+def bridge_domains(text):
+    "The names of the bridge domains in the JSON of a contents() step."
     data = json.loads(text)
-    return [e["name"] for e in data.get(MODULE, {}).get("l3vpn", [])]
+    return [e["name"] for e in data.get(MODULE, {}).get("vpls", [])]
 
 
 def expect_sid(node, prefix, present=True):
@@ -170,8 +175,8 @@ def zebra(node, signal):
 
 
 def md_commit_cmd(mode, name):
-    "A vtysh -c run, to mgmtd alone, that commits l3vpn name in an MD-CLI mode."
-    line = l3vpn(name).replace('"', '\\"')
+    "A vtysh -c run, to mgmtd alone, that commits the bridge domain name in an MD-CLI mode."
+    line = vpls(name).replace('"', '\\"')
     return (
         'vtysh -d mgmtd -c /!md-cli -c "edit-config %s" -c "%s"'
         " -c commit -c quit-config" % (mode, line)
@@ -187,7 +192,7 @@ WAIT_COMMIT = (
 
 
 def md_commit_waiting(node, name, out):
-    """Stop zebra, start an MD-CLI commit of l3vpn name in the background and
+    """Stop zebra, start an MD-CLI commit of the bridge domain name in the background and
     wait until it holds the datastores: it waits for zebra's reply."""
     zebra(node, "STOP")
     background(node, md_commit_cmd("exclusive", name), out)
@@ -253,7 +258,7 @@ def test_legacy_commit_leaves_global_md_edits(tgen):
         [
             {"send": "/!md-cli"},
             {"send": "edit-config global"},
-            {"send": l3vpn("T40")},
+            {"send": vpls("T40")},
             legacy(sid_lines("fcbb:bbbb:1:fe70::/64")),
             contents("running", ROOT),
             contents("candidate", ROOT),
@@ -263,10 +268,12 @@ def test_legacy_commit_leaves_global_md_edits(tgen):
     )
     assert not rejections(res[3]), res[3]
     expect_sid(r1, "fcbb:bbbb:1:fe70::/64")
-    assert "T40" not in l3vpns(res[4]), (
+    assert "T40" not in bridge_domains(res[4]), (
         "a legacy commit took the MD-CLI edit: " + res[4]
     )
-    assert "T40" in l3vpns(res[5]), "the MD-CLI edit left the candidate: " + res[5]
+    assert "T40" in bridge_domains(res[5]), (
+        "the MD-CLI edit left the candidate: " + res[5]
+    )
     assert services(r1) == {}
     assert services(r1, "candidate") == {}
     no_sid(r1, "fcbb:bbbb:1:fe70::/64")
@@ -282,7 +289,7 @@ def test_refused_legacy_commit_keeps_md_edits(tgen):
         [
             {"send": "/!md-cli"},
             {"send": "edit-config global"},
-            {"send": l3vpn("T41")},
+            {"send": vpls("T41")},
             legacy(REFUSED),
             contents("candidate", ROOT),
             contents("running", INTERFACES),
@@ -292,7 +299,7 @@ def test_refused_legacy_commit_keeps_md_edits(tgen):
         ],
     )
     assert REFUSAL in res[3], res[3]
-    assert "T41" in l3vpns(res[4]), (
+    assert "T41" in bridge_domains(res[4]), (
         "a refused legacy commit dropped the MD-CLI edit: " + res[4]
     )
     assert json.loads(res[5]) == json.loads(
@@ -347,7 +354,7 @@ def test_exclusive_md_leaves_legacy_free(tgen):
         [
             {"send": "/!md-cli"},
             {"send": "edit-config exclusive"},
-            {"send": l3vpn("T42")},
+            {"send": vpls("T42")},
             legacy(sid_lines("fcbb:bbbb:1:fe70::/64")),
             HOLDERS,
             {"shell": start},
@@ -369,7 +376,7 @@ def test_exclusive_md_leaves_legacy_free(tgen):
         holder,
         res[6],
     )
-    assert "T42" not in l3vpns(res[7]), res[7]
+    assert "T42" not in bridge_domains(res[7]), res[7]
     assert "exit=0" in res[9], res[9]
     expect_sid(r1, "fcbb:bbbb:1:fe71::/64")
     assert services(r1) == {}
@@ -396,7 +403,7 @@ def test_global_edit_during_commit(tgen):
                 {"send": "edit-config global"},
                 {"signal": ["zebra", "STOP"], "shell": start},
                 {"shell": WAIT_COMMIT},
-                {"send": l3vpn("T51")},
+                {"send": vpls("T51")},
                 {"send": "quit-config"},
                 {"signal": ["zebra", "CONT"]},
             ],
@@ -406,13 +413,13 @@ def test_global_edit_during_commit(tgen):
     assert "holding" in res[3], "no commit held the datastores: " + res[3]
     wait_for(lambda: finished(r1, out), "the MD-CLI commit to end")
     assert "rc=0" in r1.cmd("cat " + out), r1.cmd("cat " + out)
-    assert "T50" in [e["name"] for e in services(r1).get("l3vpn", [])]
-    candidate = [e["name"] for e in services(r1, "candidate").get("l3vpn", [])]
+    assert "T50" in [e["name"] for e in services(r1).get("vpls", [])]
+    candidate = [e["name"] for e in services(r1, "candidate").get("vpls", [])]
     assert "holds the candidate" in res[4], (
         "the edit during the commit was not refused at once:\n" + res[4]
     )
     assert "T51" not in candidate, candidate
-    assert "T51" not in [e["name"] for e in services(r1).get("l3vpn", [])]
+    assert "T51" not in [e["name"] for e in services(r1).get("vpls", [])]
 
     md_ok(
         r1,

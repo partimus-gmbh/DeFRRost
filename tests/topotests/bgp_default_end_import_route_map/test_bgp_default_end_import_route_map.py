@@ -10,7 +10,7 @@ from it, on a model bgpd, where that import had an import route-map.
 
 vrf2 imports from the default instance (import-from-instance default)
 with import-route-map rm-import. Its whole vpn-leaking goes, then the BGP
-of l3vpn default goes: in one commit, and in two. vrf2 stays. Nothing
+of vrf default goes: in one commit, and in two. vrf2 stays. Nothing
 imports through the VPN tables of the default instance any more, so it
 must end: bgpd runs vrf2 alone (bgpInstanceCount 1) and the running
 configuration has vrf2's BGP alone.
@@ -32,15 +32,20 @@ sys.path.append(os.path.join(CWD, "../"))
 # pylint: disable=C0413
 from lib import topotest
 from lib.common_config import shutdown_bringup_interface_in_kernel, step
-from lib.mgmt_edit import datastore, edits_ok
+from lib.vrf_types import typed
+from lib.mgmt_edit import (
+    datastore,
+    edits_ok,
+    vrf_edits,
+)
 from lib.topogen import Topogen, get_topogen
 
 pytestmark = [pytest.mark.bgpd]
 
 AS_NUM = 65001
 
-SERVICES = "/frr-services:services"
-L3VPN = SERVICES + "/l3vpn[name='{}']"
+VRF = "/frr-vrf:vrf"
+L3VPN = "/frr-vrf:vrf[name='{}']"
 VRF2_LEAKING = (
     L3VPN.format("vrf2") + "/frr-bgp:bgp/address-family/ipv4-unicast/vpn-leaking"
 )
@@ -74,16 +79,15 @@ def teardown_module(mod):
 
 
 def _running_instances(router):
-    "{l3vpn name: AS} of every l3vpn with BGP in mgmtd's running configuration."
+    "{vrf name: AS} of every vrf entry with BGP in mgmtd's running configuration."
     try:
-        out = datastore(router, "running", SERVICES)
+        out = datastore(router, "running", VRF)
     except ValueError:
         return None
-    services = out.get("frr-services:services", out.get("services", {}))
     return {
-        l3vpn["name"]: l3vpn["frr-bgp:bgp"].get("autonomous-system")
-        for l3vpn in services.get("l3vpn", [])
-        if "frr-bgp:bgp" in l3vpn
+        entry["name"]: entry["frr-bgp:bgp"].get("autonomous-system")
+        for entry in out.get("frr-vrf:vrf", [])
+        if "frr-bgp:bgp" in entry
     }
 
 
@@ -107,48 +111,47 @@ def _expect(func, *args):
 
 
 def _start_edit():
-    "l3vpn default and vrf2's import from it with its route-map, in one merge."
+    """vrf default and vrf2's import from it with its route-map, in one
+    merge, the types the content asks written."""
     data = {
-        "frr-services:services": {
-            "l3vpn": [
-                {
-                    "name": "default",
-                    "frr-bgp:bgp": {
-                        "autonomous-system": AS_NUM,
-                        "router-id": "10.200.200.200",
-                        "ebgp-requires-policy": False,
-                        "address-family": {
-                            "ipv4-unicast": {
-                                "redistribute": [{"protocol": "connected"}],
-                                "vpn-leaking": {
-                                    "export-route-distinguisher": {
-                                        "ipv4": {
-                                            "administrator": "10.200.200.200",
-                                            "assigned-number": 1,
-                                        }
+        "frr-vrf:vrf": [
+            {
+                "name": "default",
+                "frr-bgp:bgp": {
+                    "autonomous-system": AS_NUM,
+                    "router-id": "10.200.200.200",
+                    "ebgp-requires-policy": False,
+                    "address-family": {
+                        "ipv4-unicast": {
+                            "redistribute": [{"protocol": "connected"}],
+                            "vpn-leaking": {
+                                "export-route-distinguisher": {
+                                    "ipv4": {
+                                        "administrator": "10.200.200.200",
+                                        "assigned-number": 1,
                                     }
-                                },
-                            }
-                        },
-                    },
-                },
-                {
-                    "name": "vrf2",
-                    "frr-bgp:bgp": {
-                        "address-family": {
-                            "ipv4-unicast": {
-                                "vpn-leaking": {
-                                    "import-from-instance": [{"instance": "default"}],
-                                    "import-route-map": "rm-import",
                                 }
-                            }
+                            },
                         }
                     },
                 },
-            ]
-        }
+            },
+            {
+                "name": "vrf2",
+                "frr-bgp:bgp": {
+                    "address-family": {
+                        "ipv4-unicast": {
+                            "vpn-leaking": {
+                                "import-from-instance": [{"instance": "default"}],
+                                "import-route-map": "rm-import",
+                            }
+                        }
+                    }
+                },
+            },
+        ]
     }
-    return ("merge", SERVICES, data)
+    return vrf_edits("merge", typed(data))
 
 
 def _both_run(router):
@@ -188,7 +191,7 @@ def test_default_ends_after_the_import():
     r1 = tgen.gears["r1"]
 
     step("The default comes back with vrf2's import and its route-map")
-    edits_ok(r1, [_start_edit()])
+    edits_ok(r1, _start_edit())
     _both_run(r1)
 
     step("vrf2's leaking ends, the default instance stays")
@@ -243,12 +246,8 @@ def _switch_edit():
         "import-route-target": VPN_RT,
         "import-route-map": "rm-import",
     }
-    data = {
-        "frr-services:services": {
-            "l3vpn": [leaking("default", export), leaking("vrf2", imports)]
-        }
-    }
-    return ("merge", SERVICES, data)
+    data = {"frr-vrf:vrf": [leaking("default", export), leaking("vrf2", imports)]}
+    return vrf_edits("merge", typed(data))
 
 
 def test_import_from_vpn_after_the_import():
@@ -258,11 +257,11 @@ def test_import_from_vpn_after_the_import():
     r1 = tgen.gears["r1"]
 
     step("The default instance and vrf2, which imports from it with a route-map")
-    edits_ok(r1, [_start_edit()])
+    edits_ok(r1, _start_edit())
     _both_run(r1)
 
     step("vrf2 imports from the VPN instead, the default exports to it, one commit")
-    edits_ok(r1, [("delete", VRF2_LEAKING, None), _switch_edit()])
+    edits_ok(r1, [("delete", VRF2_LEAKING, None)] + _switch_edit())
     res = _expect(_imports_by_route_target, r1)
     assert res is None, "after the switch to the VPN: {}".format(res)
     res = _expect(_has_loopback, r1)

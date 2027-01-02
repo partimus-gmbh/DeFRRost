@@ -55,7 +55,11 @@ from lib import topotest
 from lib.topogen import Topogen, get_topogen
 from lib.topolog import logger
 from lib.common_config import step
-from lib.mgmt_edit import edit_ok, edits_ok
+from lib.mgmt_edit import (
+    edit_ok,
+    edits_ok,
+    vrf_xpath,
+)
 
 pytestmark = [pytest.mark.bfdd, pytest.mark.bgpd]
 
@@ -189,52 +193,52 @@ def test_bgp_bfd_unnumbered_subif_churn_recovery():
             [
                 (
                     "delete",
-                    "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/interface-neighbor[interface='r1-eth0.109']",
+                    "/frr-vrf:vrf[name='default']/frr-bgp:bgp/interface-neighbor[interface='r1-eth0.109']",
                     None,
                 ),
                 (
                     "delete",
-                    "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/interface-neighbor[interface='r1-eth0.108']",
+                    "/frr-vrf:vrf[name='default']/frr-bgp:bgp/interface-neighbor[interface='r1-eth0.108']",
                     None,
                 ),
                 (
                     "delete",
-                    "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/interface-neighbor[interface='r1-eth0.107']",
+                    "/frr-vrf:vrf[name='default']/frr-bgp:bgp/interface-neighbor[interface='r1-eth0.107']",
                     None,
                 ),
                 (
                     "delete",
-                    "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/interface-neighbor[interface='r1-eth0.106']",
+                    "/frr-vrf:vrf[name='default']/frr-bgp:bgp/interface-neighbor[interface='r1-eth0.106']",
                     None,
                 ),
                 (
                     "delete",
-                    "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/interface-neighbor[interface='r1-eth0.105']",
+                    "/frr-vrf:vrf[name='default']/frr-bgp:bgp/interface-neighbor[interface='r1-eth0.105']",
                     None,
                 ),
                 (
                     "delete",
-                    "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/interface-neighbor[interface='r1-eth0.104']",
+                    "/frr-vrf:vrf[name='default']/frr-bgp:bgp/interface-neighbor[interface='r1-eth0.104']",
                     None,
                 ),
                 (
                     "delete",
-                    "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/interface-neighbor[interface='r1-eth0.103']",
+                    "/frr-vrf:vrf[name='default']/frr-bgp:bgp/interface-neighbor[interface='r1-eth0.103']",
                     None,
                 ),
                 (
                     "delete",
-                    "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/interface-neighbor[interface='r1-eth0.102']",
+                    "/frr-vrf:vrf[name='default']/frr-bgp:bgp/interface-neighbor[interface='r1-eth0.102']",
                     None,
                 ),
                 (
                     "delete",
-                    "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/interface-neighbor[interface='r1-eth0.101']",
+                    "/frr-vrf:vrf[name='default']/frr-bgp:bgp/interface-neighbor[interface='r1-eth0.101']",
                     None,
                 ),
                 (
                     "delete",
-                    "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/interface-neighbor[interface='r1-eth0.100']",
+                    "/frr-vrf:vrf[name='default']/frr-bgp:bgp/interface-neighbor[interface='r1-eth0.100']",
                     None,
                 ),
             ],
@@ -254,69 +258,67 @@ def test_bgp_bfd_unnumbered_subif_churn_recovery():
         edit_ok(
             r1,
             "merge",
-            "/frr-services:services",
+            vrf_xpath("default"),
             {
-                "frr-services:services": {
-                    "l3vpn": [
-                        {
-                            "name": "default",
-                            "frr-bgp:bgp": {
-                                "interface-neighbor": [
-                                    {
-                                        "interface": "r1-eth0.100",
-                                        "remote-as": "external",
-                                        "bfd": {"enabled": True, "profile": "fast"},
-                                    },
-                                    {
-                                        "interface": "r1-eth0.101",
-                                        "remote-as": "external",
-                                        "bfd": {"enabled": True, "profile": "fast"},
-                                    },
-                                    {
-                                        "interface": "r1-eth0.102",
-                                        "remote-as": "external",
-                                        "bfd": {"enabled": True, "profile": "fast"},
-                                    },
-                                    {
-                                        "interface": "r1-eth0.103",
-                                        "remote-as": "external",
-                                        "bfd": {"enabled": True, "profile": "fast"},
-                                    },
-                                    {
-                                        "interface": "r1-eth0.104",
-                                        "remote-as": "external",
-                                        "bfd": {"enabled": True, "profile": "fast"},
-                                    },
-                                    {
-                                        "interface": "r1-eth0.105",
-                                        "remote-as": "external",
-                                        "bfd": {"enabled": True, "profile": "fast"},
-                                    },
-                                    {
-                                        "interface": "r1-eth0.106",
-                                        "remote-as": "external",
-                                        "bfd": {"enabled": True, "profile": "fast"},
-                                    },
-                                    {
-                                        "interface": "r1-eth0.107",
-                                        "remote-as": "external",
-                                        "bfd": {"enabled": True, "profile": "fast"},
-                                    },
-                                    {
-                                        "interface": "r1-eth0.108",
-                                        "remote-as": "external",
-                                        "bfd": {"enabled": True, "profile": "fast"},
-                                    },
-                                    {
-                                        "interface": "r1-eth0.109",
-                                        "remote-as": "external",
-                                        "bfd": {"enabled": True, "profile": "fast"},
-                                    },
-                                ]
-                            },
-                        }
-                    ]
-                }
+                "frr-vrf:vrf": [
+                    {
+                        "name": "default",
+                        "frr-bgp:bgp": {
+                            "interface-neighbor": [
+                                {
+                                    "interface": "r1-eth0.100",
+                                    "remote-as": "external",
+                                    "bfd": {"enabled": True, "profile": "fast"},
+                                },
+                                {
+                                    "interface": "r1-eth0.101",
+                                    "remote-as": "external",
+                                    "bfd": {"enabled": True, "profile": "fast"},
+                                },
+                                {
+                                    "interface": "r1-eth0.102",
+                                    "remote-as": "external",
+                                    "bfd": {"enabled": True, "profile": "fast"},
+                                },
+                                {
+                                    "interface": "r1-eth0.103",
+                                    "remote-as": "external",
+                                    "bfd": {"enabled": True, "profile": "fast"},
+                                },
+                                {
+                                    "interface": "r1-eth0.104",
+                                    "remote-as": "external",
+                                    "bfd": {"enabled": True, "profile": "fast"},
+                                },
+                                {
+                                    "interface": "r1-eth0.105",
+                                    "remote-as": "external",
+                                    "bfd": {"enabled": True, "profile": "fast"},
+                                },
+                                {
+                                    "interface": "r1-eth0.106",
+                                    "remote-as": "external",
+                                    "bfd": {"enabled": True, "profile": "fast"},
+                                },
+                                {
+                                    "interface": "r1-eth0.107",
+                                    "remote-as": "external",
+                                    "bfd": {"enabled": True, "profile": "fast"},
+                                },
+                                {
+                                    "interface": "r1-eth0.108",
+                                    "remote-as": "external",
+                                    "bfd": {"enabled": True, "profile": "fast"},
+                                },
+                                {
+                                    "interface": "r1-eth0.109",
+                                    "remote-as": "external",
+                                    "bfd": {"enabled": True, "profile": "fast"},
+                                },
+                            ]
+                        },
+                    }
+                ]
             },
         )
 

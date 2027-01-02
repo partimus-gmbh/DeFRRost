@@ -52,7 +52,7 @@ from test_mgmt_load_request_vtysh import (
 
 pytestmark = [pytest.mark.mgmtd]
 
-L3VPN = '{"frr-services:services": {"l3vpn": [{"name": "%s", "vrf": "owed"}]}}\n'
+VRF = '{"frr-vrf:vrf": [{"name": "%s", "linux-vrf": "owed"}]}\n'
 
 
 @pytest.fixture(scope="module")
@@ -113,7 +113,7 @@ def test_dirty_names_the_engine(tgen):
     before = descriptions(r1)
     md_ok(
         r1,
-        ["edit-config global", '/configure services l3vpn "D1" vrf d1', "quit-config"],
+        ["edit-config global", '/configure vrf "D1" linux-vrf d1', "quit-config"],
     )
     try:
         path = write_file(r1, "f9.conf", lo_text("dirty"))
@@ -274,7 +274,7 @@ def test_backend_registers_during_a_load(tgen):
     path = write_file(
         r1,
         "s1.conf",
-        lo_text("owed") + "yang-config json\n" + L3VPN % "OWED",
+        lo_text("owed") + "yang-config json\n" + VRF % "OWED",
     )
     r1.net.killRouterDaemons(["staticd"])
     hold(r1)
@@ -297,7 +297,7 @@ def test_backend_registers_during_a_load(tgen):
     )
     assert descriptions(r1).get("lo") == "owed", descriptions(r1)
     running = r1.vtysh_cmd(
-        "show mgmt datastore-contents running xpath /frr-services:services json"
+        "show mgmt datastore-contents running xpath /frr-vrf:vrf json"
     )
     assert "OWED" in running, running
 

@@ -114,3 +114,14 @@ nodist_tests_mgmtd_test_mgmt_stage_table_SOURCES = \
 if STATICD
 nodist_tests_mgmtd_test_mgmt_stage_table_SOURCES += yang/frr-staticd.yang.c
 endif
+
+if MGMTD
+check_PROGRAMS += tests/mgmtd/test_mgmt_mdcli_root_list
+endif
+tests_mgmtd_test_mgmt_mdcli_root_list_CFLAGS = $(TESTS_CFLAGS)
+tests_mgmtd_test_mgmt_mdcli_root_list_CPPFLAGS = $(TESTS_CPPFLAGS)
+# the MD-CLI through mgmtd's command entry, without its event loop
+tests_mgmtd_test_mgmt_mdcli_root_list_LDADD = mgmtd/libmgmtd.a mgmtd/libmgmt_be_nb.la \
+	$(ALL_TESTS_LDADD) $(LIBM) $(LIBYANG_LIBS)
+tests_mgmtd_test_mgmt_mdcli_root_list_SOURCES = tests/mgmtd/test_mgmt_mdcli_root_list.c
+EXTRA_DIST += tests/mgmtd/test_mgmt_mdcli_root_list.py

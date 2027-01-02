@@ -20,6 +20,7 @@
 #include "lib_errors.h"
 #include "northbound.h"
 #include "northbound_cli.h"
+#include "darr.h"
 
 /* Set by the owner (zebra). */
 bool vrf_notify_oper_changes;
@@ -828,7 +829,7 @@ int vrf_sockunion_socket(const union sockunion *su, vrf_id_t vrf_id,
 /*
  * XPath: /frr-vrf:lib/vrf
  */
-static int lib_vrf_create(struct nb_cb_create_args *args)
+int lib_vrf_create(struct nb_cb_create_args *args)
 {
 	const char *vrfname;
 	struct vrf *vrfp;
@@ -846,7 +847,7 @@ static int lib_vrf_create(struct nb_cb_create_args *args)
 	return NB_OK;
 }
 
-static int lib_vrf_destroy(struct nb_cb_destroy_args *args)
+int lib_vrf_destroy(struct nb_cb_destroy_args *args)
 {
 	struct vrf *vrfp;
 
@@ -871,8 +872,7 @@ static int lib_vrf_destroy(struct nb_cb_destroy_args *args)
 	return NB_OK;
 }
 
-static void lib_vrf_cli_write(struct vty *vty, const struct lyd_node *dnode,
-			      bool show_defaults)
+void lib_vrf_cli_write(struct vty *vty, const struct lyd_node *dnode, bool show_defaults)
 {
 	const char *name = yang_dnode_get_string(dnode, "name");
 
@@ -882,7 +882,7 @@ static void lib_vrf_cli_write(struct vty *vty, const struct lyd_node *dnode,
 	}
 }
 
-static void lib_vrf_cli_write_end(struct vty *vty, const struct lyd_node *dnode)
+void lib_vrf_cli_write_end(struct vty *vty, const struct lyd_node *dnode)
 {
 	const char *name = yang_dnode_get_string(dnode, "name");
 
@@ -890,7 +890,7 @@ static void lib_vrf_cli_write_end(struct vty *vty, const struct lyd_node *dnode)
 		vty_out(vty, "exit-vrf\n");
 }
 
-static const void *lib_vrf_get_next(struct nb_cb_get_next_args *args)
+const void *lib_vrf_get_next(struct nb_cb_get_next_args *args)
 {
 	struct vrf *vrfp = (struct vrf *)args->list_entry;
 
@@ -903,7 +903,7 @@ static const void *lib_vrf_get_next(struct nb_cb_get_next_args *args)
 	return vrfp;
 }
 
-static int lib_vrf_get_keys(struct nb_cb_get_keys_args *args)
+int lib_vrf_get_keys(struct nb_cb_get_keys_args *args)
 {
 	struct vrf *vrfp = (struct vrf *)args->list_entry;
 
@@ -913,7 +913,7 @@ static int lib_vrf_get_keys(struct nb_cb_get_keys_args *args)
 	return NB_OK;
 }
 
-static const void *lib_vrf_lookup_entry(struct nb_cb_lookup_entry_args *args)
+const void *lib_vrf_lookup_entry(struct nb_cb_lookup_entry_args *args)
 {
 	const char *vrfname = args->keys->key[0];
 
@@ -922,7 +922,7 @@ static const void *lib_vrf_lookup_entry(struct nb_cb_lookup_entry_args *args)
 	return vrf;
 }
 
-static const void *lib_vrf_lookup_next(struct nb_cb_lookup_entry_args *args)
+const void *lib_vrf_lookup_next(struct nb_cb_lookup_entry_args *args)
 {
 	const char *vrfname = args->keys->key[0];
 	struct vrf vrfkey, *vrf;
@@ -940,8 +940,7 @@ static const void *lib_vrf_lookup_next(struct nb_cb_lookup_entry_args *args)
 /*
  * XPath: /frr-vrf:lib/vrf/state/id
  */
-static struct yang_data *
-lib_vrf_state_id_get_elem(struct nb_cb_get_elem_args *args)
+struct yang_data *lib_vrf_state_id_get_elem(struct nb_cb_get_elem_args *args)
 {
 	struct vrf *vrfp = (struct vrf *)args->list_entry;
 
@@ -951,12 +950,20 @@ lib_vrf_state_id_get_elem(struct nb_cb_get_elem_args *args)
 /*
  * XPath: /frr-vrf:lib/vrf/state/active
  */
-static struct yang_data *
-lib_vrf_state_active_get_elem(struct nb_cb_get_elem_args *args)
+struct yang_data *lib_vrf_state_active_get_elem(struct nb_cb_get_elem_args *args)
 {
 	struct vrf *vrfp = (struct vrf *)args->list_entry;
 
 	return yang_data_new_bool(args->xpath, CHECK_FLAG(vrfp->status, VRF_ACTIVE) ? true : false);
+}
+
+/*
+ * XPath: /frr-vrf:vrf, in a process that does not apply the list. Such a
+ * process subscribes to no part of it, or to leaves of it that its own
+ * objects read.
+ */
+static void vrf_model_apply_none(struct nb_cb_apply_finish_args *args)
+{
 }
 
 /* clang-format off */
@@ -965,37 +972,18 @@ lib_vrf_state_active_get_elem(struct nb_cb_get_elem_args *args)
 const struct frr_yang_module_info frr_vrf_info = {
 	.name = "frr-vrf",
 	.nodes = {
+		FRR_VRF_LIB_NODES,
+		/*
+		 * The root list in a process that does not apply it: an object
+		 * that applies nothing, so no configuration node below it needs
+		 * a callback.
+		 */
 		{
-			.xpath = "/frr-vrf:lib/vrf",
+			.xpath = "/frr-vrf:vrf",
 			.cbs = {
-				/*
-				 * A VRF's leaves go with it, also where the
-				 * VRF object stays (its kernel device is up):
-				 * the daemons' state of each is removed.
-				 */
-				.flags = F_NB_CB_DESTROY_RECURSE,
-				.create = lib_vrf_create,
-				.destroy = lib_vrf_destroy,
-				.cli_show = lib_vrf_cli_write,
-				.cli_show_end = lib_vrf_cli_write_end,
-				.get_next = lib_vrf_get_next,
-				.get_keys = lib_vrf_get_keys,
-				.lookup_entry = lib_vrf_lookup_entry,
-				.lookup_next = lib_vrf_lookup_next,
+				.flags = F_NB_CB_FINISH_OBJECT | F_NB_CB_STATE_ELSEWHERE,
+				.apply_finish = vrf_model_apply_none,
 			},
-			.priority = NB_DFLT_PRIORITY - 2,
-		},
-		{
-			.xpath = "/frr-vrf:lib/vrf/state/id",
-			.cbs = {
-				.get_elem = lib_vrf_state_id_get_elem,
-			}
-		},
-		{
-			.xpath = "/frr-vrf:lib/vrf/state/active",
-			.cbs = {
-				.get_elem = lib_vrf_state_active_get_elem,
-			}
 		},
 		{
 			.xpath = NULL,
@@ -1006,6 +994,8 @@ const struct frr_yang_module_info frr_vrf_info = {
 const struct frr_yang_module_info frr_vrf_cli_info = {
 	.name = "frr-vrf",
 	.ignore_cfg_cbs = true,
+	/* the Linux VRF names of the root list, before any daemon sees them */
+	.validate_candidate = vrf_model_validate_candidate,
 	.nodes = {
 		{
 			.xpath = "/frr-vrf:lib/vrf",
@@ -1020,11 +1010,115 @@ const struct frr_yang_module_info frr_vrf_cli_info = {
 	}
 };
 
-const char *vrf_of_l3vpn(const struct lyd_node *l3vpn, bool *configured)
+const char *vrf_model_linux_name(const struct vrf_model_name *entry)
 {
-	bool has_vrf = yang_dnode_exists(l3vpn, "vrf");
+	return entry->linux_vrf ? entry->linux_vrf : entry->name;
+}
+
+/* an entry in the order of its Linux name, then its name */
+struct vrf_model_name_sorted {
+	const char *linux_name;
+	const char *name;
+	size_t index;
+};
+
+static int vrf_model_name_cmp(const void *a, const void *b)
+{
+	const struct vrf_model_name_sorted *x = a, *y = b;
+	int c = strcmp(x->linux_name, y->linux_name);
+
+	return c ? c : strcmp(x->name, y->name);
+}
+
+struct vrf_model_names_check vrf_model_names_check(const struct vrf_model_name *entries, size_t n)
+{
+	struct vrf_model_names_check check = { .verdict = VRF_MODEL_NAMES_OK };
+	struct vrf_model_name_sorted *sorted;
+	size_t i;
+
+	for (i = 0; i < n; i++)
+		if (strlen(vrf_model_linux_name(&entries[i])) > VRF_LINUX_NAME_MAX) {
+			check.verdict = VRF_MODEL_NAMES_TOO_LONG;
+			check.first = i;
+			return check;
+		}
+	if (n < 2)
+		return check;
+
+	/* sorted, the entries that share a name are neighbors */
+	sorted = XCALLOC(MTYPE_TMP, n * sizeof(*sorted));
+	for (i = 0; i < n; i++) {
+		sorted[i].linux_name = vrf_model_linux_name(&entries[i]);
+		sorted[i].name = entries[i].name;
+		sorted[i].index = i;
+	}
+	qsort(sorted, n, sizeof(*sorted), vrf_model_name_cmp);
+	for (i = 1; i < n; i++)
+		if (!strcmp(sorted[i - 1].linux_name, sorted[i].linux_name)) {
+			check.verdict = VRF_MODEL_NAMES_SHARED;
+			check.first = sorted[i - 1].index;
+			check.second = sorted[i].index;
+			break;
+		}
+	XFREE(MTYPE_TMP, sorted);
+	return check;
+}
+
+const char *vrf_model_linux_vrf(const struct lyd_node *vrf, bool *configured)
+{
+	bool has = yang_dnode_exists(vrf, "linux-vrf");
 
 	if (configured)
-		*configured = has_vrf;
-	return yang_dnode_get_string(l3vpn, has_vrf ? "vrf" : "name");
+		*configured = has;
+	return yang_dnode_get_string(vrf, has ? "linux-vrf" : "name");
+}
+
+static bool vrf_model_is_entry(const struct lyd_node *dnode)
+{
+	return dnode->schema->nodetype == LYS_LIST && !strcmp(dnode->schema->name, "vrf") &&
+	       !strcmp(dnode->schema->module->name, "frr-vrf");
+}
+
+int vrf_model_validate_candidate(const struct nb_config *candidate,
+				 const struct nb_config_cbs *changes, char *errmsg, size_t errmsg_len)
+{
+	struct vrf_model_name *entries = NULL;
+	struct vrf_model_names_check check;
+	const struct lyd_node *dnode;
+	int ret = NB_OK;
+
+	if (!candidate->dnode)
+		return NB_OK;
+	LY_LIST_FOR (lyd_first_sibling(candidate->dnode), dnode) {
+		struct vrf_model_name *e;
+
+		if (!vrf_model_is_entry(dnode))
+			continue;
+		e = darr_append(entries);
+		e->name = yang_dnode_get_string(dnode, "name");
+		e->linux_vrf = yang_dnode_exists(dnode, "linux-vrf")
+				       ? yang_dnode_get_string(dnode, "linux-vrf")
+				       : NULL;
+	}
+
+	check = vrf_model_names_check(entries, darr_len(entries));
+	switch (check.verdict) {
+	case VRF_MODEL_NAMES_OK:
+		break;
+	case VRF_MODEL_NAMES_TOO_LONG:
+		snprintfrr(errmsg, errmsg_len,
+			   "vrf %s: the Linux VRF name %s is longer than %d characters, set linux-vrf",
+			   entries[check.first].name, vrf_model_linux_name(&entries[check.first]),
+			   VRF_LINUX_NAME_MAX);
+		ret = NB_ERR_VALIDATION;
+		break;
+	case VRF_MODEL_NAMES_SHARED:
+		snprintfrr(errmsg, errmsg_len, "Linux VRF %s is the VRF of vrf %s and of vrf %s",
+			   vrf_model_linux_name(&entries[check.first]), entries[check.first].name,
+			   entries[check.second].name);
+		ret = NB_ERR_VALIDATION;
+		break;
+	}
+	darr_free(entries);
+	return ret;
 }

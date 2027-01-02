@@ -41,8 +41,8 @@ from lib.mgmt_edit import edit_ok, edits_ok
 from lib.router_model import (
     install_filter,
     install_filter_xpath,
-    l3vpn_router_delete,
-    l3vpn_router_merge,
+    vrf_router_delete,
+    vrf_router_merge,
 )
 from lib.common_config import (
     required_linux_kernel_version,
@@ -1395,7 +1395,7 @@ def test_nexthop_groups_with_route_maps():
             }
         },
     )
-    l3vpn_router_merge(r1, "default", install_filter("sharp", "NH-SRC"))
+    vrf_router_merge(r1, "default", install_filter("sharp", "NH-SRC"))
 
     net["r1"].cmd(
         'vtysh -c "sharp install routes {} nexthop-group test 1"'.format(route_str)
@@ -1419,7 +1419,7 @@ def test_nexthop_groups_with_route_maps():
 
     # Remove NHG routes and route-map
     net["r1"].cmd('vtysh -c "sharp remove routes {} 1"'.format(route_str))
-    l3vpn_router_delete(r1, "default", install_filter_xpath("sharp"))
+    vrf_router_delete(r1, "default", install_filter_xpath("sharp"))
     edit_ok(r1, "delete", "/frr-route-map:lib/route-map[name='NH-SRC']")
 
     ## Route-Map Deny/Permit with same nexthop group
@@ -1481,7 +1481,7 @@ def test_nexthop_groups_with_route_maps():
             ),
         ],
     )
-    l3vpn_router_merge(r1, "default", install_filter("sharp", "NOPE"))
+    vrf_router_merge(r1, "default", install_filter("sharp", "NOPE"))
 
     # This route should be permitted
     net["r1"].cmd(
@@ -1513,7 +1513,7 @@ def test_nexthop_groups_with_route_maps():
     # Remove NHG routes and route-map
     net["r1"].cmd('vtysh -c "sharp remove routes {} 1"'.format(permit_route_str))
     net["r1"].cmd('vtysh -c "sharp remove routes {} 1"'.format(deny_route_str))
-    l3vpn_router_delete(r1, "default", install_filter_xpath("sharp"))
+    vrf_router_delete(r1, "default", install_filter_xpath("sharp"))
     edits_ok(
         r1,
         [

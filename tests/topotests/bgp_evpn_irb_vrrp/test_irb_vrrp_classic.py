@@ -68,7 +68,7 @@ pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
 PRIORITY = {"gw1": 150, "gw2": 100}
 CLASSIC_PRIORITY = 50
-HELD = "held by the vrrp set l3vpn T10 vpls %s anycast gw" % bd(VNI)
+HELD = "held by the vrrp set vpls %s vrf T10 anycast gw" % bd(VNI)
 INACTIVE = (
     "the vrrp set that held the VRID is gone, the group starts when it is applied again"
 )

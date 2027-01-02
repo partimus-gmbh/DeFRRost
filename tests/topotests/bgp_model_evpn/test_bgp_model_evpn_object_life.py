@@ -42,14 +42,14 @@ import sys
 
 import pytest
 from lib import topotest
-from lib.mgmt_edit import edit_ok, edits_ok
+from lib.mgmt_edit import edit_ok, edits_ok, vrf_edits
 from lib.topogen import Topogen
 
 CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(CWD)
 
 # pylint: disable=C0413
-from services_lib import BGP
+from services_lib import BGP, DC, join, merge_base, tenant
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
@@ -57,7 +57,6 @@ ROOT = "/frr-services:services"
 MODULE = "frr-services:services"
 LO = {"r1": "10.0.0.1", "r2": "10.0.0.2"}
 DOMAIN = ROOT + "/domain[name='dc']"
-L3VPN = ROOT + "/l3vpn[name='RED']"
 SILENT_MAC = "00:00:5e:00:53:51"
 R2_MAC = "00:00:5e:00:53:52"
 AMBIGUOUS = "VNI 100 is carried by"
@@ -80,39 +79,27 @@ BASE = {
 
 
 def bd_entry(vni):
-    return L3VPN + "/vpls[name='bd%d']/domain[name='dc']" % vni
+    return ROOT + "/vpls[name='bd%d']/domain[name='dc']" % vni
 
 
 def services(vnis):
     "The domain dc and the tenant RED with a bridge domain per VNI."
-    return {
-        MODULE: {
-            "domain": [{"name": "dc", "transport": {"vxlan": {}}}],
-            "l3vpn": [
-                {
-                    "name": "RED",
-                    "vpls": [
-                        {
-                            "name": "bd%d" % vni,
-                            "domain": [{"name": "dc", "evpn": {"vni": vni}}],
-                        }
-                        for vni in vnis
-                    ],
-                }
-            ],
-        }
-    }
+    vplss = [
+        {"name": "bd%d" % vni, "domain": [{"name": "dc", "evpn": {"vni": vni}}]}
+        for vni in vnis
+    ]
+    return join({MODULE: {"domain": [DC]}}, tenant("RED", vpls=vplss))
 
 
 def bd_data(vni, evpn):
     "The tree of bd<vni>'s entry of the domain with evpn."
     vpls = {"name": "bd%d" % vni, "domain": [{"name": "dc", "evpn": evpn}]}
-    return {MODULE: {"l3vpn": [{"name": "RED", "vpls": [vpls]}]}}
+    return {MODULE: {"vpls": [vpls]}}
 
 
 def domain_data(**fields):
     "The tree of the domain dc with fields."
-    domain = {"name": "dc", "transport": {"vxlan": {}}}
+    domain = {"name": "dc", "transport": {"vxlan": {}}, "underlay-vrf": "default"}
     domain.update(fields)
     return {MODULE: {"domain": [domain]}}
 
@@ -301,9 +288,9 @@ def test_base_and_bridge_domain(tgen):
     "The base instance, the domain and bd100: r2 has r1's RT-3 and the silent host."
     r1 = tgen.gears["r1"]
     expect(backends(r1, ["bgpd", "zebra"]), "bgpd or zebra is no backend")
-    edit_ok(r1, "merge", BGP, BASE)
+    merge_base(r1, BASE)
     expect(lambda: check_session(tgen), "no session")
-    edit_ok(r1, "merge", ROOT, services((100,)))
+    edits_ok(r1, vrf_edits("merge", services((100,))))
     expect(rt3_at_r2(tgen, ["10.0.0.1:100"]), "no RT-3 of 100")
     expect(silent_at_r2(tgen, ["10.0.0.1:100"]), "the silent host is not at r2")
 
@@ -322,14 +309,14 @@ def test_base_made_again_while_the_full_replay_is_outstanding(tgen):
     try:
         edit_ok(r1, "remove", BGP)
         expect(vni_absent(r1, 100), "VNI 100 stays without the base")
-        edit_ok(r1, "merge", BGP, BASE)
+        merge_base(r1, BASE)
         expect(
             vni_has(r1, 100, inKernel="True", modelReason="none"),
             "the outstanding replay did not send its adds",
         )
         edit_ok(r1, "remove", BGP)
         expect(vni_absent(r1, 100), "VNI 100 stays without the base")
-        edit_ok(r1, "merge", BGP, BASE)
+        merge_base(r1, BASE)
     finally:
         r1.vtysh_cmd("no " + PLUG)
     expect(
@@ -579,14 +566,11 @@ def test_vxlan_disabled_and_rd_changed_while_zebra_is_stopped(tgen):
     edits_ok(
         r1,
         [
-            (
-                "merge",
-                ROOT,
-                domain_data(transport={"vxlan": {"admin-state": "disable"}}),
+            *vrf_edits(
+                "merge", domain_data(transport={"vxlan": {"admin-state": "disable"}})
             ),
-            (
+            *vrf_edits(
                 "merge",
-                ROOT,
                 bd_data(
                     100,
                     {

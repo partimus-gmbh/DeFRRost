@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 /*
  * The RPKI model (frr-bgp-rpki) in bgpd's rpki module: the rpki container
- * of the BGP of each l3vpn is applied onto the RPKI of the l3vpn's VRF
+ * of the BGP of each vrf entry is applied onto the RPKI of the vrf entry's VRF
  * through the setters of bgp_rpki_cfg.h.
  *
  * The apply compares the tree with what the VRF's RPKI holds and calls a
@@ -9,8 +9,8 @@
  * connection, and a bgpd started with the tree gets what the same tree
  * committed live gives. A change of a timer is stored for the next start
  * of the connection. A cache whose settings change is deleted and added
- * again. The RPKI of a VRF whose l3vpn has no rpki, or no BGP, or that no
- * l3vpn names, is freed with its sockets. Every node below rpki is applied here (bgp_model_rpki_leaves).
+ * again. The RPKI of a VRF whose vrf entry has no rpki, or no BGP, or that no
+ * vrf entry names, is freed with its sockets. Every node below rpki is applied here (bgp_model_rpki_leaves).
  *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
  */
@@ -26,25 +26,25 @@
 #include "bgpd/bgp_model_rpki.h"
 #include "bgpd/bgp_rpki_cfg.h"
 
-/* The VRF of the RPKI of l3vpn as the setters name it: NULL for the default VRF. */
-static const char *vrf_of(const struct lyd_node *l3vpn)
+/* The VRF of the RPKI of vrf entry as the setters name it: NULL for the default VRF. */
+static const char *vrf_of(const struct lyd_node *vrf)
 {
-	if (!strcmp(yang_dnode_get_string(l3vpn, "name"), BGP_MODEL_L3VPN_DEFAULT))
+	if (!strcmp(yang_dnode_get_string(vrf, "name"), BGP_MODEL_VRF_DEFAULT))
 		return NULL;
-	return bgp_model_tenant_vrf(l3vpn);
+	return bgp_model_tenant_vrf(vrf);
 }
 
 /* The written rpki container of the VRF vrf (NULL: default) in tree, NULL where none. */
 static const struct lyd_node *rpki_of_vrf(const struct lyd_node *tree, const char *vrf)
 {
-	const struct lyd_node *l3vpn;
+	const struct lyd_node *vrf_entry;
 
-	for (l3vpn = bgp_model_tenant_next_bgp(tree, NULL); l3vpn;
-	     l3vpn = bgp_model_tenant_next_bgp(tree, l3vpn)) {
-		const char *name = vrf_of(l3vpn);
+	for (vrf_entry = bgp_model_tenant_next_bgp(tree, NULL); vrf_entry;
+	     vrf_entry = bgp_model_tenant_next_bgp(tree, vrf_entry)) {
+		const char *name = vrf_of(vrf_entry);
 
 		if (name == vrf || (name && vrf && !strcmp(name, vrf)))
-			return bgp_model_rpki_of(bgp_model_tenant_bgp(l3vpn));
+			return bgp_model_rpki_of(bgp_model_tenant_bgp(vrf_entry));
 	}
 	return NULL;
 }
@@ -124,21 +124,21 @@ static void caches_apply(struct rpki_vrf *rpki_vrf, const struct lyd_node *rpki)
 /* The RPKI of every VRF (bgp_model_rpki_apply). */
 static int rpki_model_apply(const struct lyd_node *tree)
 {
-	const struct lyd_node *l3vpn, *rpki;
+	const struct lyd_node *vrf_entry, *rpki;
 	struct rpki_vrf *rpki_vrf, *next;
 
-	/* what no l3vpn holds is freed */
+	/* what no vrf entry holds is freed */
 	for (rpki_vrf = rpki_vrf_next(NULL); rpki_vrf; rpki_vrf = next) {
 		next = rpki_vrf_next(rpki_vrf);
 		if (!rpki_of_vrf(tree, rpki_vrf_name(rpki_vrf)))
 			rpki_vrf_delete(rpki_vrf);
 	}
-	for (l3vpn = bgp_model_tenant_next_bgp(tree, NULL); l3vpn;
-	     l3vpn = bgp_model_tenant_next_bgp(tree, l3vpn)) {
-		rpki = bgp_model_rpki_of(bgp_model_tenant_bgp(l3vpn));
+	for (vrf_entry = bgp_model_tenant_next_bgp(tree, NULL); vrf_entry;
+	     vrf_entry = bgp_model_tenant_next_bgp(tree, vrf_entry)) {
+		rpki = bgp_model_rpki_of(bgp_model_tenant_bgp(vrf_entry));
 		if (!rpki)
 			continue;
-		rpki_vrf = rpki_vrf_get(vrf_of(l3vpn));
+		rpki_vrf = rpki_vrf_get(vrf_of(vrf_entry));
 		timers_apply(rpki_vrf, rpki);
 		caches_apply(rpki_vrf, rpki);
 	}

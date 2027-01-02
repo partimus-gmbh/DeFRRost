@@ -1,8 +1,8 @@
 #!/usr/bin/env python
 # SPDX-License-Identifier: GPL-2.0-or-later
 """
-The model edits of a JSON topology's l2vpn evpn input: the domain, a
-tenant's IP prefix routes, RD and route targets and the neighbors of the
+The model edits of a JSON topology's l2vpn evpn input: the domain and
+its underlay vrf entry, a tenant's IP prefix routes, RD and route targets and the neighbors of the
 l2vpn-evpn family; and of the VNI of a VRF, its L3VNI.
 """
 
@@ -18,7 +18,9 @@ sys.path.append(os.path.join(CWD, "../../"))
 from lib import bgp_model_config
 
 DOMAIN = bgp_model_config.EVPN_DOMAIN
-SERVICES = ("frr-services:services", None)
+VRF_LIST = "frr-vrf:vrf"
+# the domain the helper declares: its underlay is the vrf entry default
+DECLARED = {"name": DOMAIN, "transport": {"vxlan": {}}, "underlay-vrf": "default"}
 
 TOPO = {
     "r1": {
@@ -41,22 +43,22 @@ def _edits(evpn, vrf=None, build=False, state=None):
     )
 
 
-def _l3vpn(doc, name):
-    (entry,) = [e for e in doc["frr-services:services"]["l3vpn"] if e["name"] == name]
+def _vrf(doc, name):
+    (entry,) = [e for e in doc[VRF_LIST] if e["name"] == name]
     return entry
 
 
 def _tenant(doc, name):
-    (domain,) = _l3vpn(doc, name)["domain"]
+    (domain,) = _vrf(doc, name)["frr-services:l3vpn"]["domain"]
     assert domain["name"] == DOMAIN
     return domain["evpn"]
 
 
 def test_advertise_all_vni_declares_the_domain():
     doc, removes = _edits({"advertise-all-vni": True})
-    assert doc["frr-services:services"]["domain"] == [
-        {"name": DOMAIN, "transport": {"vxlan": {}}}
-    ]
+    assert doc["frr-services:services"]["domain"] == [DECLARED]
+    # the underlay of the domain
+    assert _vrf(doc, "default")["type"] == "underlay"
     assert removes == []
 
 
@@ -75,19 +77,25 @@ def test_advertise_writes_the_tenants_ip_prefix_routes():
         }
     }
     # a tenant names the domain, which must exist
-    assert doc["frr-services:services"]["domain"][0]["name"] == DOMAIN
+    assert doc["frr-services:services"]["domain"] == [DECLARED]
+    # the default VRF is the underlay of the domain and a tenant in it
+    assert _vrf(doc, "default")["type"] == "shared"
 
 
 def test_the_domain_of_the_running_state_is_kept():
     state = {
+        VRF_LIST: [{"name": "default", "type": "underlay"}],
         "frr-services:services": {
-            "domain": [{"name": "dc", "transport": {"vxlan": {}}}]
-        }
+            "domain": [
+                {"name": "dc", "transport": {"vxlan": {}}, "underlay-vrf": "default"}
+            ]
+        },
     }
     doc, _ = _edits({"advertise": {"ipv4": {"unicast": {}}}}, state=state)
-    assert "domain" not in doc["frr-services:services"]
-    (domain,) = _l3vpn(doc, "default")["domain"]
+    assert "frr-services:services" not in doc
+    (domain,) = _vrf(doc, "default")["frr-services:l3vpn"]["domain"]
     assert domain["name"] == "dc"
+    assert _vrf(doc, "default")["type"] == "shared"
 
 
 def test_advertise_with_a_route_map_and_its_removal():
@@ -98,7 +106,7 @@ def test_advertise_with_a_route_map_and_its_removal():
     }
     doc, removes = _edits({"advertise": {"ipv6": {"unicast": {"delete": True}}}})
     assert [bgp_model_config.xpath(r) for r in removes] == [
-        "/frr-services:services/l3vpn[name='default']/domain[name='%s']"
+        "/frr-vrf:vrf[name='default']/frr-services:l3vpn/domain[name='%s']"
         "/evpn/ip-prefix-routes/ipv6" % DOMAIN
     ]
 
@@ -108,26 +116,42 @@ def test_a_vrf_vni_is_the_tenants_l3vni():
         [{"name": "RED", "vni": 75100}, {"name": "BLUE", "no_vni": 75200}], {}
     )
     assert doc == {
-        "frr-services:services": {
-            "l3vpn": [
-                {"name": "RED", "domain": [{"name": DOMAIN, "evpn": {"l3vni": 75100}}]}
-            ],
-            "domain": [{"name": DOMAIN, "transport": {"vxlan": {}}}],
-        }
+        VRF_LIST: [
+            {
+                "name": "RED",
+                "type": "tenant",
+                "frr-services:l3vpn": {
+                    "domain": [{"name": DOMAIN, "evpn": {"l3vni": 75100}}]
+                },
+            },
+            {"name": "default", "type": "underlay"},
+        ],
+        "frr-services:services": {"domain": [DECLARED]},
     }
     assert [bgp_model_config.xpath(r) for r in removes] == [
-        "/frr-services:services/l3vpn[name='BLUE']/domain[name='%s']/evpn/l3vni"
+        "/frr-vrf:vrf[name='BLUE']/frr-services:l3vpn/domain[name='%s']/evpn/l3vni"
         % DOMAIN
     ]
 
 
 def test_a_vrf_vni_takes_the_domain_of_the_state():
-    state = {"frr-services:services": {"domain": [{"name": "dc"}]}}
+    state = {
+        VRF_LIST: [{"name": "default", "type": "underlay"}, {"name": "RED"}],
+        "frr-services:services": {
+            "domain": [{"name": "dc", "underlay-vrf": "default"}]
+        },
+    }
     doc, _ = bgp_model_config.vni_edits([{"name": "RED", "vni": 1}], state)
     assert doc == {
-        "frr-services:services": {
-            "l3vpn": [{"name": "RED", "domain": [{"name": "dc", "evpn": {"l3vni": 1}}]}]
-        }
+        VRF_LIST: [
+            {
+                "name": "RED",
+                "type": "tenant",
+                "frr-services:l3vpn": {
+                    "domain": [{"name": "dc", "evpn": {"l3vni": 1}}]
+                },
+            }
+        ]
     }
 
 
@@ -137,9 +161,9 @@ def test_rd_and_its_removal():
         "ipv4": {"administrator": "50.50.50.50", "assigned-number": 50}
     }
     doc, removes = _edits({"no rd": "50.50.50.50:50"}, vrf="RED")
-    assert "domain" not in _l3vpn(doc, "RED")
+    assert "frr-services:l3vpn" not in _vrf(doc, "RED")
     assert [bgp_model_config.xpath(r) for r in removes] == [
-        "/frr-services:services/l3vpn[name='RED']/domain[name='%s']/evpn/rd" % DOMAIN
+        "/frr-vrf:vrf[name='RED']/frr-services:l3vpn/domain[name='%s']/evpn/rd" % DOMAIN
     ]
 
 
@@ -168,8 +192,30 @@ def test_route_targets_and_their_removal():
         "export": {"as4": [{"global-admin": 70000, "local-admin": 7}]},
     }
     assert [bgp_model_config.xpath(r) for r in removes] == [
-        "/frr-services:services/l3vpn[name='RED']/domain[name='%s']/evpn"
+        "/frr-vrf:vrf[name='RED']/frr-services:l3vpn/domain[name='%s']/evpn"
         "/route-target/export/as2[global-admin='500'][local-admin='500']" % DOMAIN
+    ]
+
+
+def test_edit_list_edits_each_vrf_entry_at_its_path():
+    doc = {
+        VRF_LIST: [{"name": "default", "type": "underlay"}, {"name": "RED"}],
+        "frr-services:services": {"domain": [DECLARED]},
+    }
+    removes = [(("frr-vrf:vrf", "BLUE"), ("frr-bgp:bgp", None))]
+    assert bgp_model_config.edit_list(doc, removes) == [
+        ("remove", "/frr-vrf:vrf[name='BLUE']/frr-bgp:bgp", None),
+        (
+            "merge",
+            "/frr-vrf:vrf[name='default']",
+            {VRF_LIST: [{"name": "default", "type": "underlay"}]},
+        ),
+        ("merge", "/frr-vrf:vrf[name='RED']", {VRF_LIST: [{"name": "RED"}]}),
+        (
+            "merge",
+            "/frr-services:services",
+            {"frr-services:services": {"domain": [DECLARED]}},
+        ),
     ]
 
 
@@ -194,23 +240,23 @@ def test_route_targets_merge_by_both_keys():
 
 def test_neighbor_activation_in_l2vpn_evpn():
     doc, _ = _edits({"neighbor": {"r2": {"ipv4": {"r1": "activate"}}}})
-    bgp = _l3vpn(doc, "default")["frr-bgp:bgp"]
+    bgp = _vrf(doc, "default")["frr-bgp:bgp"]
     (peer,) = bgp["neighbor"]
     assert peer == {
         "address": "10.0.0.2",
         "address-family": {"l2vpn-evpn": {"admin-state": "enable"}},
     }
     # activation alone declares no domain
-    assert "domain" not in doc["frr-services:services"]
+    assert "frr-services:services" not in doc
     doc, _ = _edits({"neighbor": {"r2": {"ipv4": {"r1": "deactivate"}}}})
-    (peer,) = _l3vpn(doc, "default")["frr-bgp:bgp"]["neighbor"]
+    (peer,) = _vrf(doc, "default")["frr-bgp:bgp"]["neighbor"]
     assert peer["address-family"] == {"l2vpn-evpn": {"admin-state": "disable"}}
 
 
 def test_neighbor_route_map_and_next_hop_self_in_l2vpn_evpn():
     link = {"route_maps": [{"name": "RM", "direction": "out"}], "next_hop_self": True}
     doc, _ = _edits({"neighbor": {"r2": {"ipv4": {"r1": link}}}})
-    (peer,) = _l3vpn(doc, "default")["frr-bgp:bgp"]["neighbor"]
+    (peer,) = _vrf(doc, "default")["frr-bgp:bgp"]["neighbor"]
     assert peer["address-family"] == {
         "l2vpn-evpn": {"export-route-map": "RM", "next-hop-self": {"enabled": True}}
     }
@@ -248,8 +294,11 @@ def _vrf_build(tmp_path, bgpd):
 def test_a_vrf_vni_has_the_tenant_as_its_only_owner(tmp_path):
     text, built = _vrf_build(tmp_path, bgpd=True)
     assert "vni" not in text, text
-    (red,) = built["frr-services:services"]["l3vpn"]
-    assert red["domain"] == [{"name": DOMAIN, "evpn": {"l3vni": 75100}}]
+    red = _vrf(built, "RED")
+    assert red["frr-services:l3vpn"]["domain"] == [
+        {"name": DOMAIN, "evpn": {"l3vni": 75100}}
+    ]
+    assert red["type"] == "tenant"
 
 
 def test_a_vrf_vni_without_bgpd_is_zebras(tmp_path):
@@ -263,8 +312,8 @@ def test_deleting_a_vrf_instance_takes_its_evpn_settings():
     the VRF's BGP instance: they go with it. The L3VNI is zebra's."""
     bgp = {"local_as": "100", "vrf": "RED", "delete": True}
     _, removes = bgp_model_config.edits(TOPO, {"bgp": bgp}, "r1", state={})
-    tenant = "/frr-services:services/l3vpn[name='RED']"
-    evpn = "%s/domain[name='%s']/evpn" % (tenant, DOMAIN)
+    tenant = "/frr-vrf:vrf[name='RED']"
+    evpn = "%s/frr-services:l3vpn/domain[name='%s']/evpn" % (tenant, DOMAIN)
     assert sorted(bgp_model_config.xpath(r) for r in removes) == sorted(
         [
             tenant + "/frr-bgp:bgp",
@@ -276,27 +325,27 @@ def test_deleting_a_vrf_instance_takes_its_evpn_settings():
 
 
 def test_a_base_instance_with_another_as_goes_with_the_tenants_l3vnis():
-    """An L3VNI takes its AS from l3vpn default: the removal of a base
+    """An L3VNI takes its AS from vrf default: the removal of a base
     instance whose AS differs from the start's takes the L3VNIs and what
     needs them, and the start brings them back."""
 
     def data(asn):
         return {
-            "frr-services:services": {
-                "l3vpn": [
-                    {"name": "default", "frr-bgp:bgp": {"autonomous-system": asn}},
-                    {
-                        "name": "RED",
-                        "domain": [{"name": DOMAIN, "evpn": {"l3vni": 4001}}],
+            VRF_LIST: [
+                {"name": "default", "frr-bgp:bgp": {"autonomous-system": asn}},
+                {
+                    "name": "RED",
+                    "frr-services:l3vpn": {
+                        "domain": [{"name": DOMAIN, "evpn": {"l3vni": 4001}}]
                     },
-                ]
-            }
+                },
+            ]
         }
 
     removes = bgp_model_config.changed_as(data(100), data(200))
-    evpn = "/frr-services:services/l3vpn[name='RED']/domain[name='%s']/evpn" % DOMAIN
+    evpn = "/frr-vrf:vrf[name='RED']/frr-services:l3vpn/domain[name='%s']/evpn" % DOMAIN
     assert sorted(bgp_model_config.xpath(r) for r in removes) == sorted(
-        ["/frr-services:services/l3vpn[name='default']/frr-bgp:bgp", evpn + "/l3vni"]
+        ["/frr-vrf:vrf[name='default']/frr-bgp:bgp", evpn + "/l3vni"]
         + [evpn + "/" + key for key in bgp_model_config.TENANT_EVPN_KEYS]
     )
     assert bgp_model_config.changed_as(data(100), data(100)) == []

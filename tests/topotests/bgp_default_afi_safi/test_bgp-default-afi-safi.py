@@ -30,7 +30,10 @@ sys.path.append(os.path.join(CWD, "../"))
 from lib.topogen import Topogen, get_topogen
 from lib.common_config import step
 from lib.topotest import platform_has_evpn
-from lib.mgmt_edit import edit_ok
+from lib.mgmt_edit import (
+    edit_ok,
+    vrf_xpath,
+)
 
 
 def build_topo(tgen):
@@ -79,23 +82,18 @@ def test_bgp_default_ipv4_ipv6_unicast():
         edit_ok(
             tgen.gears["r1"],
             "merge",
-            "/frr-services:services",
+            vrf_xpath("default"),
             {
-                "frr-services:services": {
-                    "l3vpn": [
-                        {
-                            "name": "default",
-                            "frr-bgp:bgp": {
-                                "neighbor": [
-                                    {
-                                        "address": "192.168.255.254",
-                                        "remote-as": "external",
-                                    }
-                                ]
-                            },
-                        }
-                    ]
-                }
+                "frr-vrf:vrf": [
+                    {
+                        "name": "default",
+                        "frr-bgp:bgp": {
+                            "neighbor": [
+                                {"address": "192.168.255.254", "remote-as": "external"}
+                            ]
+                        },
+                    }
+                ]
             },
         )
 
@@ -113,23 +111,18 @@ def test_bgp_default_ipv4_ipv6_unicast():
         edit_ok(
             tgen.gears["r2"],
             "merge",
-            "/frr-services:services",
+            vrf_xpath("default"),
             {
-                "frr-services:services": {
-                    "l3vpn": [
-                        {
-                            "name": "default",
-                            "frr-bgp:bgp": {
-                                "neighbor": [
-                                    {
-                                        "address": "192.168.255.254",
-                                        "remote-as": "external",
-                                    }
-                                ]
-                            },
-                        }
-                    ]
-                }
+                "frr-vrf:vrf": [
+                    {
+                        "name": "default",
+                        "frr-bgp:bgp": {
+                            "neighbor": [
+                                {"address": "192.168.255.254", "remote-as": "external"}
+                            ]
+                        },
+                    }
+                ]
             },
         )
 
@@ -147,23 +140,18 @@ def test_bgp_default_ipv4_ipv6_unicast():
         edit_ok(
             tgen.gears["r3"],
             "merge",
-            "/frr-services:services",
+            vrf_xpath("default"),
             {
-                "frr-services:services": {
-                    "l3vpn": [
-                        {
-                            "name": "default",
-                            "frr-bgp:bgp": {
-                                "neighbor": [
-                                    {
-                                        "address": "192.168.255.254",
-                                        "remote-as": "external",
-                                    }
-                                ]
-                            },
-                        }
-                    ]
-                }
+                "frr-vrf:vrf": [
+                    {
+                        "name": "default",
+                        "frr-bgp:bgp": {
+                            "neighbor": [
+                                {"address": "192.168.255.254", "remote-as": "external"}
+                            ]
+                        },
+                    }
+                ]
             },
         )
 
@@ -183,23 +171,18 @@ def test_bgp_default_ipv4_ipv6_unicast():
         edit_ok(
             tgen.gears["r4"],
             "merge",
-            "/frr-services:services",
+            vrf_xpath("default"),
             {
-                "frr-services:services": {
-                    "l3vpn": [
-                        {
-                            "name": "default",
-                            "frr-bgp:bgp": {
-                                "neighbor": [
-                                    {
-                                        "address": "192.168.255.254",
-                                        "remote-as": "external",
-                                    }
-                                ]
-                            },
-                        }
-                    ]
-                }
+                "frr-vrf:vrf": [
+                    {
+                        "name": "default",
+                        "frr-bgp:bgp": {
+                            "neighbor": [
+                                {"address": "192.168.255.254", "remote-as": "external"}
+                            ]
+                        },
+                    }
+                ]
             },
         )
 

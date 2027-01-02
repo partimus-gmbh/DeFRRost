@@ -5,14 +5,14 @@
 #
 """
 A bgpd
---model makes, changes and ends the BGP of tenants, l3vpn entries of
+--model makes, changes and ends the BGP of tenants, vrf entries of
 frr-services, as instances of their VRFs.
 
 r1 runs bgpd --model with a base instance (AS 65001) and r2 as its
 neighbor; r2 runs bgpd --model (AS 65002). The tenants have no neighbors
 yet: what they promise shows at r1, in bgpd (show bgp vrfs json,
 show bgp state-text), the kernel (the VRF device a tenant links to) and
-zebra (its l3vpn state). r2's session to the base instance shows that a
+zebra (its vrf entry state). r2's session to the base instance shows that a
 tenant's commit does not touch the base.
 
 - A tenant made before its VRF waits unlinked, links when the VRF appears
@@ -42,12 +42,20 @@ sys.path.append(os.path.join(CWD, "../"))
 sys.path.append(CWD)
 
 # pylint: disable=C0413
-from lib.mgmt_edit import config_loads_ok, edit_ok, edit_refused
+from lib.mgmt_edit import (
+    VRF,
+    edits_ok,
+    vrf_edits,
+    config_loads_ok,
+    edit_ok,
+    edit_refused,
+    vrf_xpath,
+    typed_merge,
+)
 from lib.topogen import Topogen
 from tenant_lib import (
     BASE,
     BGP,
-    SERVICES,
     UNLINKED,
     backend,
     blocks,
@@ -55,7 +63,7 @@ from tenant_lib import (
     delete_vrf,
     established,
     instance_is,
-    l3vpn,
+    vrf_entry,
     linked,
     make_vrf,
     restart_bgpd,
@@ -81,10 +89,10 @@ INSTANCE = {
 
 # the texts of bgpd/bgp_model.h and bgpd/bgp_model.c
 NO_AS = (
-    "l3vpn BLUE: the BGP of an l3vpn needs an AS: write autonomous-system in it "
-    "or in l3vpn default"
+    "vrf BLUE: the BGP of a vrf needs an AS: write autonomous-system in it "
+    "or in vrf default"
 )
-AS_RUNS = "l3vpn RED: its BGP runs with AS 65010: remove it before giving it AS 65011"
+AS_RUNS = "vrf RED: its BGP runs with AS 65010: remove it before giving it AS 65011"
 
 # r2's session to r1 before the tenants (test_the_base_session_comes_up())
 BEFORE = {}
@@ -103,18 +111,16 @@ def tgen(request):
 
 
 def oper_vrf(router, name):
-    "The VRF zebra runs the l3vpn name in (its oper-vrf), None where none."
-    out = router.vtysh_cmd(
-        "show mgmt get-data %s/l3vpn[name='%s']/oper-vrf json" % (SERVICES, name)
-    )
-    for entry in json.loads(out).get("frr-services:services", {}).get("l3vpn", []):
+    "The VRF zebra runs the vrf entry name in (its oper-vrf), None where none."
+    out = router.vtysh_cmd("show mgmt get-data %s json" % vrf_xpath(name, "/oper-vrf"))
+    for entry in json.loads(out).get("frr-vrf:vrf", []):
         if entry.get("name") == name:
             return entry.get("oper-vrf")
     return None
 
 
 def oper_vrf_is(router, name, want):
-    "A check: zebra runs the l3vpn name in the VRF want."
+    "A check: zebra runs the vrf entry name in the VRF want."
 
     def check():
         got = oper_vrf(router, name)
@@ -137,7 +143,7 @@ def test_the_base_session_comes_up(tgen):
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
-    edit_ok(r1, "merge", BGP, {"frr-bgp:bgp": INSTANCE})
+    edits_ok(r1, [typed_merge(r1, "default", {"frr-bgp:bgp": INSTANCE})])
     wait_for(established(r2, R1), "r2 never reached r1")
     BEFORE.update(session(r2, R1))
 
@@ -148,7 +154,12 @@ def test_a_tenant_waits_for_its_vrf(tgen):
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1 = tgen.gears["r1"]
-    edit_ok(r1, "merge", SERVICES, l3vpn("RED", "red", {"autonomous-system": 65010}))
+    edit_ok(
+        r1,
+        "merge",
+        vrf_xpath("RED"),
+        vrf_entry("RED", "red", {"autonomous-system": 65010}),
+    )
     wait_for(
         instance_is(r1, "red", {"as": 65010, "vrfId": UNLINKED}),
         "the tenant RED waits for red",
@@ -174,7 +185,9 @@ def test_the_router_id_of_a_tenant(tgen):
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1 = tgen.gears["r1"]
-    edit_ok(r1, "merge", SERVICES, l3vpn("RED", bgp={"router-id": "10.9.9.9"}))
+    edit_ok(
+        r1, "merge", vrf_xpath("RED"), vrf_entry("RED", bgp={"router-id": "10.9.9.9"})
+    )
     wait_for(instance_is(r1, "red", {"routerId": "10.9.9.9"}), "the router-id written")
     assert "bgp router-id 10.9.9.9" in blocks(r1)["vrf red"], blocks(r1)
     edit_ok(r1, "delete", tenant_path("RED") + "/router-id")
@@ -189,7 +202,9 @@ def test_the_vrf_goes_and_comes_back(tgen):
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1 = tgen.gears["r1"]
-    edit_ok(r1, "merge", SERVICES, l3vpn("RED", bgp={"fast-convergence": True}))
+    edit_ok(
+        r1, "merge", vrf_xpath("RED"), vrf_entry("RED", bgp={"fast-convergence": True})
+    )
     old = linked(r1, "red")["vrfId"]
     delete_vrf(r1, "red")
     wait_for(instance_is(r1, "red", {"vrfId": UNLINKED}), "RED kept the link")
@@ -207,7 +222,12 @@ def test_a_tenant_without_an_as_has_the_base_instances(tgen):
         pytest.skip(tgen.errors)
     r1 = tgen.gears["r1"]
     make_vrf(r1, "blue", 20, "10.0.2.1")
-    edit_ok(r1, "merge", SERVICES, l3vpn("BLUE", "blue", {"router-id": "10.0.2.9"}))
+    edit_ok(
+        r1,
+        "merge",
+        vrf_xpath("BLUE"),
+        vrf_entry("BLUE", "blue", {"router-id": "10.0.2.9"}),
+    )
     wait_for(
         instance_is(
             r1, "blue", linked(r1, "blue", routerId="10.0.2.9", **{"as": 65001})
@@ -240,10 +260,10 @@ def test_the_as_of_a_running_tenant_does_not_change(tgen):
     edit_refused(
         r1,
         "merge",
-        SERVICES,
-        l3vpn("RED", bgp={"autonomous-system": 65011}),
+        vrf_xpath("RED"),
+        vrf_entry("RED", bgp={"autonomous-system": 65011}),
         AS_RUNS,
-        SERVICES,
+        VRF,
         unchanged=lambda: instance_is(r1, "red", {"as": 65010})(),
     )
 
@@ -265,7 +285,12 @@ def test_a_vrf_move_with_a_bgp_edit_in_one_commit(tgen):
     r1 = tgen.gears["r1"]
     make_vrf(r1, "red2", 11, "10.0.3.1")
     wait_for(oper_vrf_is(r1, "RED", "red"), "zebra runs RED in red")
-    edit_ok(r1, "merge", SERVICES, l3vpn("RED", "red2", {"router-id": "10.7.7.7"}))
+    edit_ok(
+        r1,
+        "merge",
+        vrf_xpath("RED"),
+        vrf_entry("RED", "red2", {"router-id": "10.7.7.7"}),
+    )
     wait_for(oper_vrf_is(r1, "RED", "red2"), "zebra did not move RED")
     wait_for(instance_is(r1, "red", None), "the instance of red stayed")
     wait_for(
@@ -284,20 +309,24 @@ def test_two_services_swap_their_vrfs(tgen):
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1 = tgen.gears["r1"]
-    edit_ok(r1, "merge", SERVICES, l3vpn("BLUE", bgp={"autonomous-system": 65001}))
-    wait_for(instance_is(r1, "blue", {"as": 65001}), "BLUE with its own AS 65001")
     edit_ok(
         r1,
         "merge",
-        SERVICES,
-        {
-            "frr-services:services": {
-                "l3vpn": [
-                    {"name": "RED", "vrf": "blue"},
-                    {"name": "BLUE", "vrf": "red2"},
+        vrf_xpath("BLUE"),
+        vrf_entry("BLUE", bgp={"autonomous-system": 65001}),
+    )
+    wait_for(instance_is(r1, "blue", {"as": 65001}), "BLUE with its own AS 65001")
+    edits_ok(
+        r1,
+        vrf_edits(
+            "merge",
+            {
+                "frr-vrf:vrf": [
+                    {"name": "RED", "linux-vrf": "blue"},
+                    {"name": "BLUE", "linux-vrf": "red2"},
                 ]
-            }
-        },
+            },
+        ),
     )
     wait_for(
         instance_is(
@@ -382,7 +411,7 @@ def test_the_base_instance_ends_beside_a_tenant_of_its_own_as(tgen):
     wait_for(established(r2, R1, up=False), "r2 kept its session")
     assert BASE not in blocks(r1), blocks(r1)
     wait_for(same_tenants(r1, before), "the tenants changed with the base instance")
-    edit_ok(r1, "merge", BGP, {"frr-bgp:bgp": INSTANCE})
+    edits_ok(r1, [typed_merge(r1, "default", {"frr-bgp:bgp": INSTANCE})])
     wait_for(established(r2, R1), "r2 never reached r1 again")
     wait_for(same_tenants(r1, before), "the tenants changed with the base instance")
 

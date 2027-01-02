@@ -9,7 +9,7 @@ class TestBgpModelAfRules(frrtest.TestMultiOut):
     program = "./test_bgp_model_af_rules"
 
 
-# the lists of every instance, then of l3vpn default only
+# the lists of every instance, then of vrf default only
 ENTRIES = [
     "network",
     "aggregate",
@@ -130,23 +130,23 @@ CASES = [
     "table: every node below a family of each kind of instance is in exactly one table",
     "table: every row names a list or a leaf in each family and kind it is for",
     "yang: prefer-global-next-hop in IPv6 unicast and multicast only",
-    "walk: every family of l3vpn default empty, with its defaults",
+    "walk: every family of vrf default empty, with its defaults",
     "walk: every family of a view empty",
     "walk: every family of the BGP of a tenant empty",
     "walk: every family of the BGP of a tenant that runs empty",
 ]
 for entry in ENTRIES:
-    CASES.append("walk: a bare %s entry of l3vpn default" % entry)
+    CASES.append("walk: a bare %s entry of vrf default" % entry)
     CASES.append("walk: a bare %s entry of a view" % entry)
     CASES.append("walk: a bare %s entry of a tenant" % entry)
 for entry in BASE_ENTRIES:
-    CASES.append("walk: a bare %s entry of l3vpn default" % entry)
+    CASES.append("walk: a bare %s entry of vrf default" % entry)
     CASES.append("walk: a bare %s entry of a tenant" % entry)
 for scalar in SCALARS:
     CASES.append("walk: a leaf of %s" % scalar)
 CASES += [
     "walk: the default value written itself",
-    "walk: a network of l3vpn default with backdoor",
+    "walk: a network of vrf default with backdoor",
     "walk: a leaf of a view",
     "walk: a network of the BGP of a tenant",
     "walk: a redistribution of the BGP of a tenant",
@@ -207,37 +207,37 @@ CASES += [
     "rule: an install-interface of 15 characters",
 ]
 CASES += [
-    "labeled unicast: labeled unicast and the families of l3vpn default only are not of a view "
+    "labeled unicast: labeled unicast and the families of vrf default only are not of a view "
     "and a tenant, every family of default",
     "labeled unicast: every node built in labeled unicast of default is not of the family in a "
     "view and a tenant",
     "labeled unicast: a network of IPv4 labeled unicast in a view",
     "labeled unicast: maximum-paths of IPv6 labeled unicast in a view",
     "labeled unicast: an aggregate of IPv6 labeled unicast in a tenant",
-    "labeled unicast: a network of IPv4 labeled unicast in l3vpn default",
+    "labeled unicast: a network of IPv4 labeled unicast in vrf default",
     "labeled unicast: a network of IPv4 multicast in a view",
-    "tenant: an l3vpn without BGP",
-    "tenant: an l3vpn with an empty BGP",
-    "tenant: l3vpn default beside an l3vpn without BGP",
+    "tenant: a vrf without BGP",
+    "tenant: a vrf with an empty BGP",
+    "tenant: vrf default beside a vrf without BGP",
     "tenant: a tenant's family is refused by its table before its other leaves",
 ]
 CASES += [
     "tenant instance: a tenant with only autonomous-system",
     "tenant instance: a tenant leaf written itself with its default value",
-    "tenant instance: a tenant without an AS takes the one of l3vpn default",
-    "tenant instance: a tenant without an AS and no l3vpn default",
-    "tenant instance: a tenant without an AS beside l3vpn default without one",
-    "tenant instance: a tenant without an AS beside l3vpn default without BGP",
+    "tenant instance: a tenant without an AS takes the one of vrf default",
+    "tenant instance: a tenant without an AS and no vrf default",
+    "tenant instance: a tenant without an AS beside vrf default without one",
+    "tenant instance: a tenant without an AS beside vrf default without BGP",
     "tenant neighbor: a neighbor of a tenant is built",
     "tenant neighbor: a group of a tenant is built",
     "tenant instance: router-id 0.0.0.0 of a tenant",
     "tenant instance: a wait of a tenant above the delay it takes from all instances",
     "tenant instance: a wait of a tenant below the delay it takes from all instances",
-    "tenant instance: an l3vpn named base, with BGP",
+    "tenant instance: a vrf named base, with BGP",
     "tenant instance: a VRF named base",
     "tenant instance: the VRF of a tenant is the default VRF by its vrf leaf",
-    "tenant instance: l3vpn default with a vrf leaf",
-    "tenant instance: l3vpn default by its name",
+    "tenant instance: vrf default with a vrf leaf",
+    "tenant instance: vrf default by its name",
     "tenant instance: a VRF named core",
 ]
 CASES += [
@@ -247,30 +247,39 @@ CASES += [
     "tenant family: table-direct of the main table in a tenant",
     "tenant family: export-srv6-sid of a tenant is not built",
     "tenant family: a family of a tenant without an AS, taken by its table, then the rule of its AS",
-    "tenant family: a tenant without an AS of its own redistributes with the AS of l3vpn "
+    "tenant family: a tenant without an AS of its own redistributes with the AS of vrf "
     "default",
 ]
 CASES += [
-    "default: l3vpn default with BGP and no AS",
-    "default: l3vpn default without BGP, a tenant with its own AS",
+    "default: vrf default with BGP and no AS",
+    "default: vrf default without BGP, a tenant with its own AS",
     "default: a VPN family in a tenant",
     "default: a flowspec family in a tenant",
     "default: the link-state family in a tenant",
     "default: the SRv6 SID of the global table in a tenant",
     "default: a VPN family of a neighbor of a tenant",
     "default: the EVPN family of neighbor-defaults of a tenant",
-    "default: a VPN family of a neighbor of l3vpn default",
+    "default: a VPN family of a neighbor of vrf default",
     "default: the walk takes default first before BLUE and zz",
     "default: the walk takes default first and the tenants by name, zz and BLUE written first",
     "default: the walk has no default without its BGP",
     "default: one export RD in BLUE and default, BLUE before default in the tree",
     "default: one export RD in zz and default, default written last",
-    "default: a tenant leaks with l3vpn default behind it in the tree",
+    "default: a tenant leaks with vrf default behind it in the tree",
     "xpath: the kind and the xpath of every instance are each other's inverse",
-    "xpath: the VRF default is l3vpn default, also in an empty tree",
-    "xpath: an instance the tree has not is an l3vpn of its VRF's name or a view",
-    "xpath: the name of an l3vpn of another VRF is taken",
+    "xpath: the VRF default is vrf default, also in an empty tree",
+    "xpath: an instance the tree has not is a vrf of its VRF's name or a view",
+    "xpath: the name of a vrf of another VRF is taken",
     "xpath: no kind of none of the three",
+    "type: ipv4-vpn of a plain vrf default",
+    "type: ipv6-vpn of a tenant vrf default",
+    "type: ipv4-vpn of an underlay vrf default",
+    "type: ipv6-vpn of a shared vrf default",
+    "type: EVPN of a plain vrf default without a domain",
+    "type: EVPN of an underlay vrf default without a domain",
+    "type: an empty VPN family is no family written",
+    "type: labeled unicast, flowspec and link state of a plain vrf default",
+    "type: the rule of the families comes first, ipv4-vpn of a plain tenant",
 ]
 
 for case in CASES:

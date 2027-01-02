@@ -114,6 +114,32 @@ static int nb_node_new_cb(const struct lysc_node *snode, void *arg)
 	return YANG_ITER_CONTINUE;
 }
 
+/* At or below an F_NB_CB_STATE_ELSEWHERE node: another process answers its state. */
+static bool nb_node_state_elsewhere(const struct nb_node *nb_node)
+{
+	const struct lysc_node *snode;
+
+	for (snode = nb_node->snode; snode; snode = snode->parent) {
+		const struct nb_node *n = snode->priv;
+
+		if (n && CHECK_FLAG(n->cbs.flags, F_NB_CB_STATE_ELSEWHERE))
+			return true;
+	}
+	return false;
+}
+
+static void nb_node_set_config_only_subtree(const struct lysc_node *snode)
+{
+	const struct lysc_node *child;
+	struct nb_node *nb_node = snode->priv;
+
+	if (nb_node)
+		SET_FLAG(nb_node->flags, F_NB_NODE_CONFIG_ONLY);
+	if (!CHECK_FLAG(snode->nodetype, LYS_LEAF | LYS_LEAFLIST))
+		LY_LIST_FOR (lysc_node_child(snode), child)
+			nb_node_set_config_only_subtree(child);
+}
+
 /* Set the config only flags field accordingly */
 static int nb_node_set_config_only(const struct lysc_node *snode)
 {
@@ -124,6 +150,12 @@ static int nb_node_set_config_only(const struct lysc_node *snode)
 	/* A node another module put here, and that module is not loaded as ours. */
 	if (!nb_node)
 		return false;
+
+	/* The state of the subtree is not this process's to answer. */
+	if (nb_node_state_elsewhere(nb_node)) {
+		nb_node_set_config_only_subtree(snode);
+		return false;
+	}
 
 	have_oper_state = (CHECK_FLAG(snode->flags, LYS_CONFIG_R) || nb_node->cbs.get ||
 			   nb_node->cbs.get_elem || nb_node->cbs.get_next ||
@@ -303,8 +335,26 @@ static unsigned int nb_node_validate_cbs(const struct nb_node *nb_node)
 
 {
 	unsigned int error = 0;
-	bool state_optional = CHECK_FLAG(nb_node->flags, F_NB_NODE_HAS_GET_TREE);
+	bool elsewhere = nb_node_state_elsewhere(nb_node);
+	bool state_optional = CHECK_FLAG(nb_node->flags, F_NB_NODE_HAS_GET_TREE) || elsewhere;
 	bool config_optional;
+
+	if (CHECK_FLAG(nb_node->flags, F_NB_NODE_REGISTERED_TWICE)) {
+		flog_err(EC_LIB_NB_CBS_VALIDATION,
+			 "callbacks for '%s' given twice by the callback tables of the process",
+			 nb_node->xpath);
+		error++;
+	}
+
+	/* A getter where the process says it answers no state. */
+	if (elsewhere &&
+	    (nb_node->cbs.get || nb_node->cbs.get_elem || nb_node->cbs.get_next ||
+	     nb_node->cbs.get_keys || nb_node->cbs.lookup_entry || nb_node->cbs.lookup_next)) {
+		flog_err(EC_LIB_NB_CBS_VALIDATION,
+			 "state callback for '%s', whose state another process answers",
+			 nb_node->xpath);
+		error++;
+	}
 
 	/*
 	 * An object without its reconciler would accept and drop config, also
@@ -3569,6 +3619,13 @@ static void nb_load_callbacks(const struct frr_yang_module_info *module)
 			continue;
 		}
 
+		/* A second entry would replace the first one's callbacks. */
+		if (CHECK_FLAG(nb_node->flags, F_NB_NODE_REGISTERED)) {
+			SET_FLAG(nb_node->flags, F_NB_NODE_REGISTERED_TWICE);
+			continue;
+		}
+		SET_FLAG(nb_node->flags, F_NB_NODE_REGISTERED);
+
 		nb_node->cbs = module->nodes[i].cbs;
 		priority = module->nodes[i].priority;
 		if (priority != 0)
@@ -3576,11 +3633,18 @@ static void nb_load_callbacks(const struct frr_yang_module_info *module)
 	}
 }
 
-void nb_validate_callbacks(void)
+unsigned int nb_validate_callbacks_count(void)
 {
 	unsigned int errors = 0;
 
 	yang_snodes_iterate(NULL, nb_node_validate, 0, &errors);
+	return errors;
+}
+
+void nb_validate_callbacks(void)
+{
+	unsigned int errors = nb_validate_callbacks_count();
+
 	if (errors > 0) {
 		flog_err(
 			EC_LIB_NB_CBS_VALIDATION,
@@ -3714,8 +3778,8 @@ static void nb_enum_unknown(const struct lysc_node *leaf, const struct lysc_type
 		 "%s: the enums of %s match definitions with and without values", __func__, path);
 }
 
-void nb_init(struct event_loop *tm, const struct frr_yang_module_info *const modules[],
-	     size_t nmodules, bool load_library)
+void nb_load_modules(const struct frr_yang_module_info *const modules[], size_t nmodules,
+		     bool load_library)
 {
 	struct yang_module *loaded[nmodules + 3 + array_size(nb_policy_augments)];
 	size_t nloaded = 0;
@@ -3790,6 +3854,12 @@ void nb_init(struct event_loop *tm, const struct frr_yang_module_info *const mod
 	/* Set config / oper-state flag in nb_nodes based on type and callbacks */
 	for (size_t i = 0; i < nmodules; i++)
 		nb_module_set_config_only(loaded[i]->info);
+}
+
+void nb_init(struct event_loop *tm, const struct frr_yang_module_info *const modules[],
+	     size_t nmodules, bool load_library)
+{
+	nb_load_modules(modules, nmodules, load_library);
 
 	/* Validate northbound callbacks. */
 	nb_validate_callbacks();

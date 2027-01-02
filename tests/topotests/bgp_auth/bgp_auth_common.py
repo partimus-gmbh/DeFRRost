@@ -38,7 +38,13 @@ import os
 
 from lib import common_config
 from lib.frr_conf_yang import yang_section
-from lib.mgmt_edit import datastore, edit_ok, edits_ok, native_edit_ok
+from lib.mgmt_edit import (
+    datastore,
+    edit_ok,
+    edits_ok,
+    native_edit_ok,
+    vrf_xpath,
+)
 from lib.topogen import get_topogen
 
 CWD = os.path.dirname(os.path.realpath(__file__))
@@ -55,14 +61,14 @@ def vrf_str(vrf):
 
 def remove_bgp(router):
     "Removes every BGP instance of router in one commit."
-    running = datastore(router, "running", "/frr-services:services")
+    running = datastore(router, "running", "/frr-vrf:vrf")
     edits = [
         (
             "delete",
-            "/frr-services:services/l3vpn[name='%s']/frr-bgp:bgp" % entry["name"],
+            "/frr-vrf:vrf[name='%s']/frr-bgp:bgp" % entry["name"],
             None,
         )
-        for entry in running.get("frr-services:services", {}).get("l3vpn", [])
+        for entry in running.get("frr-vrf:vrf", [])
         if "frr-bgp:bgp" in entry
     ]
     if edits:
@@ -93,7 +99,7 @@ def set_password(router, vrf, peer, password):
         edit_ok(
             router,
             "delete",
-            "/frr-services:services/l3vpn[name='%s']/frr-bgp:bgp/%s[%s='%s']"
+            "/frr-vrf:vrf[name='%s']/frr-bgp:bgp/%s[%s='%s']"
             "/tcp-md5-password" % (name, lst, key, peer),
         )
         return
@@ -101,8 +107,8 @@ def set_password(router, vrf, peer, password):
     edit_ok(
         router,
         "merge",
-        "/frr-services:services",
-        {"frr-services:services": {"l3vpn": [{"name": name, "frr-bgp:bgp": bgp}]}},
+        vrf_xpath(name),
+        {"frr-vrf:vrf": [{"name": name, "frr-bgp:bgp": bgp}]},
     )
 
 

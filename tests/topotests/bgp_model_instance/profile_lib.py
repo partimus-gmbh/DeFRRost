@@ -23,7 +23,7 @@ from lib.mgmt_edit import datastore, edit_ok, edits_ok
 from lib.topotest import write_daemon_file
 from munet.testing.util import retry
 
-BGP = "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp"
+BGP = "/frr-vrf:vrf[name='default']/frr-bgp:bgp"
 TOP = "/frr-bgp:bgp"
 MODULE = "frr-bgp:bgp"
 DEFAULTS = "/frr-defaults:defaults"

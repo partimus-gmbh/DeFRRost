@@ -65,7 +65,7 @@ def skip_on_failure(tgen):
 def test_legacy_path_edit_with_model_driven_sibling(tgen):
     """A native session holds the model-driven candidate. Another edits
     running at /frr-routing:routing with a SID and, as a sibling in its
-    data, the l3vpn T9: the edit is refused, the candidate holds neither
+    data, the bridge domain T9: the edit is refused, the candidate holds neither
     T9 nor the SID, running neither."""
     r1 = tgen.gears["r1"]
     sid = "fcbb:bbbb:1:fe31::/64"

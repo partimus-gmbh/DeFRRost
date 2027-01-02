@@ -31,7 +31,7 @@ from lib import topotest
 from lib.common_config import step, shutdown_bringup_interface_in_kernel
 from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib.topolog import logger
-from lib.mgmt_edit import datastore, edit_ok, edits_ok
+from lib.mgmt_edit import datastore, edit_ok, edits_ok, vrf_edits
 from time import sleep
 
 
@@ -534,13 +534,12 @@ def test_route_map_usage():
             }
         },
     )
-    edit_ok(
+    edits_ok(
         r1,
-        "merge",
-        "/frr-services:services",
-        {
-            "frr-services:services": {
-                "l3vpn": [
+        vrf_edits(
+            "merge",
+            {
+                "frr-vrf:vrf": [
                     {
                         "name": "default",
                         "frr-router:router": {
@@ -555,8 +554,8 @@ def test_route_map_usage():
                         },
                     }
                 ]
-            }
-        },
+            },
+        ),
     )
     sleep(4)
     static_model.vtysh_cmd(

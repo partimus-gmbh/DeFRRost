@@ -22,7 +22,7 @@ extern "C" {
 struct lyd_node;
 
 /*
- * A configured destination: the VRF name as zebra sees it (vrf_of_l3vpn()),
+ * A configured destination: the VRF name as zebra sees it (vrf_model_linux_vrf()),
  * the table selector, AFI, SAFI as sent (multicast for a multicast route),
  * the masked destination and the masked source prefix. A source of length
  * zero is none and is held as all zero, so a source-specific route from ::/0
@@ -65,7 +65,7 @@ struct static_pub_conf {
 
 /*
  * The static routes of frr-static in the tree root (NULL for none) into
- * conf, the next hop VRFs through the l3vpn names of that tree. Free with
+ * conf, the next hop VRFs through the vrf names of that tree. Free with
  * static_pub_conf_free().
  */
 extern void static_pub_collect(const struct lyd_node *root, struct static_pub_conf *conf);

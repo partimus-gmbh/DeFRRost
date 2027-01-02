@@ -1,0 +1,17 @@
+{
+  "frr-services:services": {
+    "vpls": [
+      {
+        "name": "bd",
+        "vrf": "default",
+        "irb": {}
+      }
+    ]
+  },
+  "frr-vrf:vrf": [
+    {
+      "name": "default",
+      "type": "shared"
+    }
+  ]
+}

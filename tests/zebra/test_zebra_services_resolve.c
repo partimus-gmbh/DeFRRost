@@ -86,10 +86,10 @@ static void member(char *buf, size_t size, const char *key, const char *value)
 
 #define X_SVC	  "/frr-services:services"
 #define X_DOM	  X_SVC "/domain[name='dc']"
-#define X_T1	  X_SVC "/l3vpn[name='t1']"
-#define X_IPVRF	  X_T1 "/domain[name='dc']"
-#define X_BD	  X_T1 "/vpls[name='bd100']/domain[name='dc']"
-#define DOMAIN_DC "\"name\":\"dc\",\"transport\":{\"vxlan\":{}}"
+#define X_T1	  "/frr-vrf:vrf[name='t1']"
+#define X_IPVRF	  X_T1 "/frr-services:l3vpn/domain[name='dc']"
+#define X_BD	  X_SVC "/vpls[name='bd100']/domain[name='dc']"
+#define DOMAIN_DC "\"name\":\"dc\",\"underlay-vrf\":\"default\",\"transport\":{\"vxlan\":{}}"
 
 /* A JSON string of value, NULL for NULL. */
 static const char *quoted(char *buf, size_t size, const char *value)
@@ -102,14 +102,16 @@ static const char *quoted(char *buf, size_t size, const char *value)
 
 /*
  * The tree with: services/evpn (node), the domain dc's evpn (domain), the
- * tenant t1 with its evpn (tenant), its IP-VRF in dc (ipvrf, NULL: none)
- * and its bridge domain bd100 in dc with VNI 100 (bd, NULL: none). Each a
- * JSON object body, NULL where the tree writes none.
+ * tenant t1 (an entry of /frr-vrf:vrf) with the evpn of its l3vpn block
+ * (tenant), its IP-VRF in dc (ipvrf, NULL: none) and its bridge domain
+ * bd100 in dc with VNI 100 (bd, NULL: none). Each a JSON object body, NULL
+ * where the tree writes none. The default VRF is the domain's underlay.
  */
 static struct lyd_node *tree_of(const char *node, const char *domain, const char *tenant,
 				const char *ipvrf, const char *bd)
 {
-	char json[4096], dom[1024] = "", t1[2048] = "", top[3072] = "", obj[1024];
+	char json[6144], dom[1024] = "", t1[2048] = "", top[3072] = "", obj[1024];
+	char entry[2304];
 
 	snprintfrr(dom, sizeof(dom), DOMAIN_DC);
 	if (domain) {
@@ -117,7 +119,6 @@ static struct lyd_node *tree_of(const char *node, const char *domain, const char
 		member(dom, sizeof(dom), "evpn", obj);
 	}
 
-	snprintfrr(t1, sizeof(t1), "\"name\":\"t1\"");
 	if (tenant) {
 		snprintfrr(obj, sizeof(obj), "{%s}", tenant);
 		member(t1, sizeof(t1), "evpn", obj);
@@ -128,9 +129,9 @@ static struct lyd_node *tree_of(const char *node, const char *domain, const char
 	}
 	if (bd) {
 		snprintfrr(obj, sizeof(obj),
-			   "[{\"name\":\"bd100\",\"domain\":[{\"name\":\"dc\",\"evpn\":{\"vni\":100%s%s}}]}]",
+			   "[{\"name\":\"bd100\",\"vrf\":\"t1\",\"domain\":[{\"name\":\"dc\",\"evpn\":{\"vni\":100%s%s}}]}]",
 			   bd[0] ? "," : "", bd);
-		member(t1, sizeof(t1), "vpls", obj);
+		member(top, sizeof(top), "vpls", obj);
 	}
 
 	if (node) {
@@ -139,10 +140,10 @@ static struct lyd_node *tree_of(const char *node, const char *domain, const char
 	}
 	snprintfrr(obj, sizeof(obj), "[{%s}]", dom);
 	member(top, sizeof(top), "domain", obj);
-	snprintfrr(json, sizeof(json), "[{%s}]", t1);
-	member(top, sizeof(top), "l3vpn", json);
-
-	snprintfrr(json, sizeof(json), "{\"frr-services:services\":{%s}}", top);
+	snprintfrr(entry, sizeof(entry),
+		   "{\"name\":\"t1\",\"type\":\"tenant\",\"frr-services:l3vpn\":{%s}}", t1);
+	snprintfrr(json, sizeof(json), "{\"frr-vrf:vrf\":[%s,%s],\"frr-services:services\":{%s}}",
+		   "{\"name\":\"default\",\"type\":\"shared\"}", entry, top);
 	return parsed(json);
 }
 

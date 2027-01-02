@@ -27,14 +27,14 @@ import pytest
 from lib import topotest
 from lib.evpn import evpn_zebra_replay_ask
 from lib.mgmt_apply_order import deliver
-from lib.mgmt_edit import config, edit_ok, edits_ok
+from lib.mgmt_edit import config, edit_ok, edits_ok, vrf_edits
 from lib.topogen import Topogen
 
 CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(CWD)
 
 # pylint: disable=C0413
-from services_lib import BGP, with_base
+from services_lib import BGP, join, merge_base, tenant, with_base
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
@@ -46,11 +46,10 @@ H1 = "10.10.100.11"
 SILENT_MAC = "00:00:5e:00:53:21"
 LOCAL_MAC = "00:00:5e:00:53:11"
 DOMAIN = ROOT + "/domain[name='dc']"
-L3VPN = ROOT + "/l3vpn[name='RED']"
 
 
 def bd_entry(vni):
-    return L3VPN + "/vpls[name='bd%d']/domain[name='dc']" % vni
+    return ROOT + "/vpls[name='bd%d']/domain[name='dc']" % vni
 
 
 BASE = {
@@ -71,26 +70,14 @@ BASE = {
 
 def services(vnis, domain_evpn=None):
     "The domain dc and the tenant RED with a bridge domain per VNI."
-    domain = {"name": "dc", "transport": {"vxlan": {}}}
+    domain = {"name": "dc", "transport": {"vxlan": {}}, "underlay-vrf": "default"}
     if domain_evpn:
         domain["evpn"] = domain_evpn
-    return {
-        MODULE: {
-            "domain": [domain],
-            "l3vpn": [
-                {
-                    "name": "RED",
-                    "vpls": [
-                        {
-                            "name": "bd%d" % vni,
-                            "domain": [{"name": "dc", "evpn": {"vni": vni}}],
-                        }
-                        for vni in vnis
-                    ],
-                }
-            ],
-        }
-    }
+    vplss = [
+        {"name": "bd%d" % vni, "domain": [{"name": "dc", "evpn": {"vni": vni}}]}
+        for vni in vnis
+    ]
+    return join({MODULE: {"domain": [domain]}}, tenant("RED", vpls=vplss))
 
 
 def add_vni(router, vni, vrf=None, group=None):
@@ -291,13 +278,13 @@ def check_backend(r1):
 def bd_data(vni, evpn):
     "The tree of bd<vni>'s entry of the domain with evpn."
     vpls = {"name": "bd%d" % vni, "domain": [{"name": "dc", "evpn": evpn}]}
-    return {MODULE: {"l3vpn": [{"name": "RED", "vpls": [vpls]}]}}
+    return {MODULE: {"vpls": [vpls]}}
 
 
 def merge_bd(r1, vni, evpn):
     """Merge evpn into bd<vni>'s entry of the domain. A merge's data is the
     node its path names: the tree from the module's top goes to ROOT."""
-    edit_ok(r1, "merge", ROOT, bd_data(vni, evpn))
+    edits_ok(r1, vrf_edits("merge", bd_data(vni, evpn)))
 
 
 def merge_domain_evpn(r1, evpn):
@@ -311,10 +298,10 @@ def merge_domain_evpn(r1, evpn):
 
 
 def test_base_instance_and_session(tgen):
-    "The BGP of l3vpn default and its neighbor r2: no EVPN without a domain."
+    "The BGP of vrf default and its neighbor r2: no EVPN without a domain."
     r1 = tgen.gears["r1"]
     expect(lambda: check_backend(r1), "bgpd is no backend")
-    edit_ok(r1, "merge", BGP, BASE)
+    merge_base(r1, BASE)
     expect(lambda: check_session(tgen), "no session")
     expect(rt3_rds(tgen, []), "r1 sends RT-3 without a domain")
 
@@ -325,15 +312,15 @@ def test_domain_and_bridge_domains_in_one_commit(tgen, order):
     applying first: EVPN goes on in both, the full replay brings the VNIs,
     r2 has r1's RT-3 of 100 and 200 under their auto RDs (router-id:VNI);
     300 floods by its multicast group, no RT-3. The services removed (the
-    BGP of l3vpn default stays): r2 loses them."""
+    BGP of vrf default stays): r2 loses them."""
     r1 = tgen.gears["r1"]
-    with deliver(r1, list(order), [("merge", ROOT, services((100, 200, 300)))]):
+    with deliver(r1, list(order), vrf_edits("merge", services((100, 200, 300)))):
         pass
     expect(rt3_rds(tgen, ["10.0.0.1:100", "10.0.0.1:200"]), "RT-3 of 100 and 200")
     expect(r1_vtep_at_r2(tgen, 100, True), "r1 is no VTEP of 100 at r2")
     expect(r1_vtep_at_r2(tgen, 300, False), "r1 floods 300 by RT-3")
     expect(vni_has(r1, 100, inKernel="True", modelReason="none"), "100 not live")
-    edit_ok(r1, "replace", ROOT, with_base(None, BASE))
+    edits_ok(r1, with_base(None, BASE))
     expect(rt3_rds(tgen, []), "RT-3 of r1 stays after the services went")
     expect(
         lambda: None if "vni" not in bgp_vni(r1, 100) else bgp_vni(r1, 100),
@@ -351,11 +338,11 @@ def test_silent_host_of_a_bridge_domain_declared_later(tgen, order):
     the final RD. bd100 removed: the RT-2 goes."""
     r1 = tgen.gears["r1"]
     # replace, not merge: the case before leaves bd100 declared
-    edit_ok(r1, "replace", ROOT, with_base(services((200,)), BASE))
+    edits_ok(r1, with_base(services((200,)), BASE))
     expect(rt3_rds(tgen, ["10.0.0.1:200"]), "EVPN not on with bd200")
     r1.cmd("bridge fdb del %s dev hostbond1 master static" % SILENT_MAC)
     r1.cmd_raises("bridge fdb add %s dev hostbond1 master static" % SILENT_MAC)
-    with deliver(r1, list(order), [("merge", ROOT, services((100, 200)))]):
+    with deliver(r1, list(order), vrf_edits("merge", services((100, 200)))):
         pass
 
     def rt2_of_host():
@@ -363,14 +350,14 @@ def test_silent_host_of_a_bridge_domain_declared_later(tgen, order):
         return None if got == ["10.0.0.1:100"] else "the host's RT-2 under %s" % got
 
     expect(rt2_of_host, "the silent host is not at r2")
-    edit_ok(r1, "remove", L3VPN + "/vpls[name='bd100']")
+    edit_ok(r1, "remove", ROOT + "/vpls[name='bd100']")
     expect(
         lambda: None
         if not r1_routes_at_r2(tgen, "macip", SILENT_MAC)
         else r1_routes_at_r2(tgen, "macip", SILENT_MAC),
         "the host's RT-2 stays",
     )
-    edit_ok(r1, "merge", ROOT, services((100, 200)))
+    edits_ok(r1, vrf_edits("merge", services((100, 200))))
     expect(rt2_of_host, "the silent host is not back at r2")
 
 
@@ -390,7 +377,7 @@ def test_rd_configured_index_and_vni(tgen):
             r1,
             [
                 ("remove", bd_entry(100) + "/evpn/rd", None),
-                ("merge", ROOT, bd_data(100, {"vni": 100, "rd": rd})),
+                *vrf_edits("merge", bd_data(100, {"vni": 100, "rd": rd})),
             ],
         )
         expect(rt3_rds(tgen, [text, "10.0.0.1:200"]), "RT-3 of 100 under %s" % text)
@@ -409,7 +396,7 @@ def test_route_targets_and_auto_modes(tgen):
     auto RT); a wildcard import beside the auto one with always. r2 sees
     the export route targets on r1's RT-3."""
     r1 = tgen.gears["r1"]
-    rt = L3VPN + "/vpls[name='bd100']/domain[name='dc']/evpn/route-target"
+    rt = ROOT + "/vpls[name='bd100']/domain[name='dc']/evpn/route-target"
     manual = {"as2": [{"global-admin": 65000, "local-admin": 1111}]}
     merge_bd(r1, 100, {"vni": 100, "route-target": {"export": manual}})
     expect(vni_rts(r1, 100, "exportRts", ["65000:1111"]), "manual export")

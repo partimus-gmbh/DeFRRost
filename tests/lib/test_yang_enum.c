@@ -169,6 +169,7 @@ static const char *const models[] = {
 	"frr-route-types",
 	"frr-routing",
 	"frr-services",
+	"frr-static",
 	"frr-staticd",
 	"frr-vpn-types",
 	"frr-vrf",

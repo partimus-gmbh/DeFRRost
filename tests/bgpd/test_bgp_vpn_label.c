@@ -20,8 +20,8 @@
  * - A label granted while the VRF device of the instance went and came
  *   back with another ID reaches the instance.
  *
- * The process is a model bgpd without zebra: commits of l3vpn default
- * and the l3vpns RED and BLUE set the labels, the label manager is the
+ * The process is a model bgpd without zebra: commits of vrf default
+ * and the vrfs RED and BLUE set the labels, the label manager is the
  * stand-ins of test_bgp_vpn_label.h, a chunk of the pool is given by hand
  * (bgp_lp_event_chunk()), the queued callbacks run by hand. Nothing is
  * exported, so a label that arrives leaks nothing; the VRFs are made by
@@ -127,12 +127,12 @@ static void l3vpn_text(char *to, size_t size, const char *name, const char *cons
 				   strmatch(label[i], "auto") ? "\"" : "", label[i],
 				   strmatch(label[i], "auto") ? "\"" : "");
 	snprintfrr(to, size,
-		   "{\"name\":\"%s\",\"vrf\":\"%s\",\"frr-bgp:bgp\":{\"autonomous-system\":65001%s%s%s%s}}",
+		   "{\"name\":\"%s\",\"type\":\"tenant\",\"linux-vrf\":\"%s\",\"frr-bgp:bgp\":{\"autonomous-system\":65001%s%s%s%s}}",
 		   name, name, label[0] || label[1] ? ",\"address-family\":{" : "", family[0],
 		   family[1], label[0] || label[1] ? "}" : "");
 }
 
-/* Commit l3vpn default, RED and BLUE with the labels; due to be taken. */
+/* Commit vrf default, RED and BLUE with the labels; due to be taken. */
 static void labels_commit(const char *what)
 {
 	char red_text[512], blue_text[512], line[256];
@@ -140,8 +140,8 @@ static void labels_commit(const char *what)
 	l3vpn_text(red_text, sizeof(red_text), "RED", labels[L_RED]);
 	l3vpn_text(blue_text, sizeof(blue_text), "BLUE", labels[L_BLUE]);
 	snprintfrr(tree_text, sizeof(tree_text),
-		   "{\"frr-services:services\":{\"l3vpn\":[{\"name\":\"default\","
-		   "\"frr-bgp:bgp\":{\"autonomous-system\":65001}},%s,%s]}}",
+		   "{\"frr-vrf:vrf\":[{\"name\":\"default\",\"type\":\"shared\","
+		   "\"frr-bgp:bgp\":{\"autonomous-system\":65001}},%s,%s]}",
 		   red_text, blue_text);
 	snprintfrr(line, sizeof(line), "the commit of %s being taken", what);
 	if (!model_committed(tree_text)) {
@@ -237,7 +237,7 @@ static void shared_case(void)
 
 /*
  * BLUE takes the value RED gives up in the same commit. BLUE is applied
- * first (the l3vpns in the order of their names), so it waits for RED's
+ * first (the vrfs in the order of their names), so it waits for RED's
  * range and gets it when RED lets it go.
  */
 static void taken_case(void)

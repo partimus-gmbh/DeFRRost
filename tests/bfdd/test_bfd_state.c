@@ -158,7 +158,7 @@ static void facts_of(struct bfd_state_facts *f, size_t k, size_t h, size_t s, si
 	memset(f, 0, sizeof(*f));
 	f->kind = kinds[k].kind;
 	f->vrf = "default";
-	f->l3vpn = h == 0 ? "default" : NULL;
+	f->vrf_entry = h == 0 ? "default" : NULL;
 	f->peer = "10.0.1.2";
 	f->local = kinds[k].multi_hop ? "10.0.1.1" : NULL;
 	f->ifname = kinds[k].kind == BFD_KIND_SINGLE_HOP ? "eth0" : "";
@@ -217,7 +217,7 @@ static bool one_session(size_t k, size_t h, size_t s, size_t a, bool echo)
 	ok = text_is("kind", bfd_state_kind_name(e.kind), kinds[k].name) && ok;
 	ok = number_is("multi-hop", e.multi_hop, kinds[k].multi_hop) && ok;
 	ok = text_is("vrf", e.vrf, "default") && ok;
-	ok = text_is("l3vpn", e.l3vpn, h == 0 ? "default" : NULL) && ok;
+	ok = text_is("vrf entry", e.vrf_entry, h == 0 ? "default" : NULL) && ok;
 	ok = text_is("address", e.peer, "10.0.1.2") && ok;
 	ok = text_is("source-address", e.local, kinds[k].multi_hop ? "10.0.1.1" : NULL) && ok;
 	ok = text_is("interface", e.ifname, kinds[k].kind == BFD_KIND_SINGLE_HOP ? "eth0" : NULL) &&

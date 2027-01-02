@@ -2,7 +2,7 @@
 /*
  * The local MAC/IP routes of a VNI of a model bgpd as zebra adds and
  * deletes them (bgp_evpn_local_macip_add(), bgp_evpn_local_macip_del()),
- * with l3vpn default 65001, bd100 (VNI 100, rd auto-index 10) live and no
+ * with vrf default 65001, bd100 (VNI 100, rd auto-index 10) live and no
  * zebra. The VNI table holds one local path per IP, the global table one
  * route per MAC and IP:
  * - an IP added with a first MAC, then deleted with a second MAC (zebra
@@ -61,12 +61,12 @@ static void check(const char *name, bool ok)
 static bool commit(void)
 {
 	const char *json =
-		"{\"frr-services:services\":{\"domain\":[{\"name\":\"dc\",\"transport\":{\"vxlan\":{}}}],"
-		"\"l3vpn\":[{\"name\":\"default\",\"frr-bgp:bgp\":{\"autonomous-system\":65001}},"
-		"{\"name\":\"RED\",\"vpls\":["
-		"{\"name\":\"bd100\",\"domain\":[{\"name\":\"dc\",\"evpn\":{\"vni\":100,"
-		"\"rd\":{\"auto-index\":10}}}]}"
-		"]}]}}";
+		"{\"frr-services:services\":{\"domain\":[{\"name\":\"dc\",\"underlay-vrf\":\"default\",\"transport\":{\"vxlan\":{}}}],"
+		"\"vpls\":["
+		"{\"name\":\"bd100\",\"vrf\":\"RED\",\"domain\":[{\"name\":\"dc\",\"evpn\":{\"vni\":100,"
+		"\"rd\":{\"auto-index\":10}}}]}]},"
+		"\"frr-vrf:vrf\":[{\"name\":\"default\",\"type\":\"underlay\","
+		"\"frr-bgp:bgp\":{\"autonomous-system\":65001}},{\"name\":\"RED\",\"type\":\"tenant\"}]}";
 	struct lyd_node *dnode = NULL;
 
 	if (lyd_parse_data_mem(ly_native_ctx, json, LYD_JSON, LYD_PARSE_STRICT,

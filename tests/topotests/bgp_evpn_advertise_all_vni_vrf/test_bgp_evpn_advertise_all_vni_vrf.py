@@ -26,7 +26,7 @@ Topology::
 
 Each PE also has a default BGP instance without EVPN.
 
-The domain dc names the l3vpn "underlay" as its underlay-l3vpn: the BGP
+The domain dc names the vrf entry "underlay" as its underlay-vrf: the BGP
 instance of VRF "underlay" is the EVPN instance and carries the EVPN
 session.
 
@@ -40,7 +40,7 @@ The test verifies:
 * real host-to-host traffic crosses VXLAN;
 * the remote host MAC is programmed in the VXLAN FDB;
 * an EVPN session in another BGP instance is refused while the domain
-  names the underlay l3vpn;
+  names the vrf entry underlay;
 * the VPN route that the EVPN instance puts into the default instance's
   VPN table reaches a BMP collector of the default instance's Loc-RIB
   as a route of the default instance, live and in a sync, and its
@@ -66,7 +66,13 @@ from lib.common_config import (
     required_linux_kernel_version,
     shutdown_bringup_interface_in_kernel,
 )
-from lib.mgmt_edit import edit_ok, edit_refused, edits_ok, edits_refused
+from lib.mgmt_edit import (
+    edit_ok,
+    edit_refused,
+    edits_ok,
+    edits_refused,
+    vrf_xpath,
+)
 from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib.topolog import logger
 
@@ -575,7 +581,7 @@ def test_remote_host_macs_are_programmed_in_vxlan_fdb():
             )
 
 
-DEFAULT_BGP = "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp"
+DEFAULT_BGP = "/frr-vrf:vrf[name='default']/frr-bgp:bgp"
 NOT_OF_FAMILY = (
     "bgpd has no such setting in this address family of this instance, "
     "remove it from the configuration"
@@ -584,7 +590,7 @@ NOT_OF_FAMILY = (
 
 def test_other_bgp_instance_cannot_take_evpn_ownership():
     """An EVPN session of the default instance is refused while the domain's
-    underlay is the l3vpn underlay, and EVPN stays where it is."""
+    underlay is the vrf entry underlay, and EVPN stays where it is."""
     tgen = _routers_have_failure()
 
     for name, config in PE_CONFIG.items():
@@ -600,59 +606,61 @@ def test_other_bgp_instance_cannot_take_evpn_ownership():
             DEFAULT_BGP,
             {"frr-bgp:bgp": {"neighbor": [neighbor]}},
             NOT_OF_FAMILY,
-            "/frr-services:services",
+            VRF,
         )
         _expect_evpn(pe, _evpn_in(UNDERLAY_VRF), count=5)
 
 
 SVC = "/frr-services:services"
+VRF = "/frr-vrf:vrf"
 DOMAIN = SVC + "/domain[name='dc']"
-UNDERLAY_LEAF = DOMAIN + "/underlay-l3vpn"
-UNDERLAY_L3VPN = SVC + f"/l3vpn[name='{UNDERLAY_VRF}']"
-UNDERLAY_BGP = UNDERLAY_L3VPN + "/frr-bgp:bgp"
+UNDERLAY_LEAF = DOMAIN + "/underlay-vrf"
+UNDERLAY_BGP = vrf_xpath(UNDERLAY_VRF, "/frr-bgp:bgp")
 
 
 def _model_tree(name):
-    """The frr-services tree of name's frr.conf."""
+    """The YANG section of name's frr.conf."""
     with open(os.path.join(CWD, name, "frr.conf"), encoding="utf-8") as conf:
         text = conf.read()
     return json.loads(text.split("yang-config json\n", 1)[1])
 
 
 def _underlay_entry(name):
-    """The l3vpn underlay of name's frr.conf, its BGP with the EVPN session."""
-    l3vpns = _model_tree(name)["frr-services:services"]["l3vpn"]
-    return [entry for entry in l3vpns if entry["name"] == UNDERLAY_VRF][0]
+    """The vrf entry underlay of name's frr.conf, its BGP with the EVPN session."""
+    entries = _model_tree(name)["frr-vrf:vrf"]
+    return [entry for entry in entries if entry["name"] == UNDERLAY_VRF][0]
 
 
-def _set_underlay(pe, l3vpn, has_session=True):
-    """One commit: underlay-l3vpn set to l3vpn (None: unset), and the EVPN
-    session of the l3vpn underlay put back where it is the underlay,
+def _set_underlay(pe, vrf, has_session=True):
+    """One commit: underlay-vrf set to vrf, typed underlay, and the EVPN
+    session of the vrf entry underlay put back where it is the underlay,
     removed (if it has_session) where it is not (another instance's EVPN
     session is refused)."""
     session = UNDERLAY_BGP + "/neighbor[address='{}']/address-family/l2vpn-evpn".format(
         PE_CONFIG[pe.name]["peer_ip"]
     )
-    if l3vpn is None:
-        edits = [("delete", UNDERLAY_LEAF, None)]
-    else:
-        edits = [
-            (
-                "merge",
-                SVC,
-                {
-                    "frr-services:services": {
-                        "domain": [{"name": "dc", "underlay-l3vpn": l3vpn}]
-                    }
-                },
-            )
-        ]
-    if l3vpn == UNDERLAY_VRF:
+    edits = [
+        (
+            "merge",
+            vrf_xpath(vrf),
+            {"frr-vrf:vrf": [{"name": vrf, "type": "underlay"}]},
+        ),
+        (
+            "merge",
+            SVC,
+            {
+                "frr-services:services": {
+                    "domain": [{"name": "dc", "underlay-vrf": vrf}]
+                }
+            },
+        ),
+    ]
+    if vrf == UNDERLAY_VRF:
         edits.append(
             (
                 "merge",
-                SVC,
-                {"frr-services:services": {"l3vpn": [_underlay_entry(pe.name)]}},
+                vrf_xpath(vrf),
+                {"frr-vrf:vrf": [_underlay_entry(pe.name)]},
             )
         )
     elif has_session:
@@ -683,7 +691,7 @@ def _expect_underlay_works(tgen):
 
 
 def test_underlay_default_named():
-    """underlay-l3vpn default: EVPN moves to the default VRF in zebra and to
+    """underlay-vrf default: EVPN moves to the default VRF in zebra and to
     the default instance in bgpd, the session of the underlay instance goes
     with the commit."""
     tgen = _routers_have_failure()
@@ -696,21 +704,21 @@ def test_underlay_default_named():
         assert not _bgp_established(pe, PE_CONFIG[name]["peer_ip"])
 
 
-def test_underlay_unset():
-    """underlay-l3vpn removed: the default VRF, as when it names default."""
+def test_underlay_unset_refused():
+    """underlay-vrf is mandatory: its delete is refused and EVPN stays in
+    the default VRF."""
     tgen = _routers_have_failure()
 
     for name in PE_CONFIG:
-        _set_underlay(tgen.gears[name], None, has_session=False)
-    for name in PE_CONFIG:
         pe = tgen.gears[name]
+        edit_refused(
+            pe, "delete", UNDERLAY_LEAF, None, 'Mandatory node "underlay-vrf"', SVC
+        )
         _expect_evpn(pe, _evpn_in("default"))
-        zebra = json.loads(pe.vtysh_cmd("show evpn json"))
-        assert zebra.get("declaredUnderlayVrf") == "default", zebra
 
 
 def test_underlay_named_again():
-    """underlay-l3vpn back to the l3vpn underlay with its session: EVPN
+    """underlay-vrf back to the vrf entry underlay with its session: EVPN
     starts again in its VRF and the VNI learns the remote VTEP."""
     tgen = _routers_have_failure()
 
@@ -784,7 +792,7 @@ def test_static_evpn_route_of_the_underlay_arrives():
 
 def test_static_evpn_route_refused_outside_the_underlay():
     """The same route in the default instance, which has no EVPN session
-    while the domain names the l3vpn underlay, is refused."""
+    while the domain names the vrf entry underlay, is refused."""
     tgen = _routers_have_failure()
 
     pe1 = tgen.gears["pe1"]
@@ -794,14 +802,14 @@ def test_static_evpn_route_refused_outside_the_underlay():
         DEFAULT_BGP,
         STATIC_ROUTE,
         DEFAULT_BGP + STATIC_PATH + ": " + NOT_OF_FAMILY,
-        SVC,
+        VRF,
     )
     _expect_static_route(tgen.gears["pe2"], True, count=5)
 
 
 def test_underlay_move_refused_while_static_route_stays():
     """A move of the underlay to default that leaves the static route in the
-    l3vpn underlay is refused, as one that leaves its EVPN session there.
+    vrf entry underlay is refused, as one that leaves its EVPN session there.
     The route removed: pe2 loses it."""
     tgen = _routers_have_failure()
 
@@ -815,16 +823,21 @@ def test_underlay_move_refused_while_static_route_stays():
             ("delete", session, None),
             (
                 "merge",
+                vrf_xpath("default"),
+                {"frr-vrf:vrf": [{"name": "default", "type": "underlay"}]},
+            ),
+            (
+                "merge",
                 SVC,
                 {
                     "frr-services:services": {
-                        "domain": [{"name": "dc", "underlay-l3vpn": "default"}]
+                        "domain": [{"name": "dc", "underlay-vrf": "default"}]
                     }
                 },
             ),
         ],
         UNDERLAY_BGP + STATIC_PATH + ": " + NOT_OF_FAMILY,
-        [SVC],
+        [SVC, VRF],
     )
     _expect_evpn(pe1, _evpn_in(UNDERLAY_VRF), count=5)
     _expect_static_route(pe2, True, count=5)
@@ -833,12 +846,12 @@ def test_underlay_move_refused_while_static_route_stays():
     _expect_static_route(pe2, False)
 
 
-def test_underlay_l3vpn_cannot_go():
-    """The l3vpn the domain names cannot be removed."""
+def test_underlay_vrf_entry_cannot_go():
+    """The vrf entry the domain names cannot be removed."""
     tgen = _routers_have_failure()
 
     pe = tgen.gears["pe1"]
-    edit_refused(pe, "delete", UNDERLAY_L3VPN, None, "underlay", SVC)
+    edit_refused(pe, "delete", vrf_xpath(UNDERLAY_VRF), None, "underlay", VRF)
     _expect_evpn(pe, _evpn_in(UNDERLAY_VRF), count=5)
 
 
@@ -859,8 +872,8 @@ def test_underlay_instance_deleted_and_created():
         edit_ok(
             tgen.gears[name],
             "merge",
-            SVC,
-            {"frr-services:services": {"l3vpn": [_underlay_entry(name)]}},
+            vrf_xpath(UNDERLAY_VRF),
+            {"frr-vrf:vrf": [_underlay_entry(name)]},
         )
     _expect_underlay_works(tgen)
 
@@ -924,9 +937,9 @@ def _export_map_path(pe):
 
 
 def _default_bgp_entry(name):
-    """The BGP of l3vpn default in name's frr.conf."""
-    l3vpns = _model_tree(name)["frr-services:services"]["l3vpn"]
-    return [entry for entry in l3vpns if entry["name"] == "default"][0]["frr-bgp:bgp"]
+    """The BGP of vrf default in name's frr.conf."""
+    entries = _model_tree(name)["frr-vrf:vrf"]
+    return [entry for entry in entries if entry["name"] == "default"][0]["frr-bgp:bgp"]
 
 
 def _show_json(router, command):
@@ -945,7 +958,7 @@ def _underlay_instance_runs(router):
 
 
 def test_evpn_without_default_bgp():
-    """pe2 without l3vpn default's BGP: EVPN goes on in the underlay, whose
+    """pe2 without the BGP of vrf default: EVPN goes on in the underlay, whose
     instance has an AS of its own."""
     tgen = _routers_have_failure()
 
@@ -1053,7 +1066,7 @@ def test_evpn_off_gives_the_role_back():
 
 
 def test_default_bgp_back():
-    """l3vpn default's BGP back on pe2: EVPN stays in the underlay."""
+    """vrf default's BGP back on pe2: EVPN stays in the underlay."""
     tgen = _routers_have_failure()
 
     pe2 = tgen.gears["pe2"]
@@ -1089,8 +1102,8 @@ def test_vpn_route_goes_with_the_evpn_instance():
     edit_ok(
         pe2,
         "merge",
-        SVC,
-        {"frr-services:services": {"l3vpn": [_underlay_entry("pe2")]}},
+        vrf_xpath(UNDERLAY_VRF),
+        {"frr-vrf:vrf": [_underlay_entry("pe2")]},
     )
     _expect_underlay_works(tgen)
     _stop_vpn_route(pe1)
@@ -1259,8 +1272,8 @@ def test_bmp_loc_rib_withdrawal_when_the_evpn_instance_goes():
     edit_ok(
         pe2,
         "merge",
-        SVC,
-        {"frr-services:services": {"l3vpn": [_underlay_entry("pe2")]}},
+        vrf_xpath(UNDERLAY_VRF),
+        {"frr-vrf:vrf": [_underlay_entry("pe2")]},
     )
     _expect_underlay_works(tgen)
     _stop_vpn_route(pe1)

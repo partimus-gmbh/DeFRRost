@@ -79,12 +79,12 @@ ROUTES_KEY = {
     "received-routes": "receivedRoutes",
     "filtered-routes": "receivedRoutes",
 }
-BGP = "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp"
+BGP = "/frr-vrf:vrf[name='default']/frr-bgp:bgp"
 MODULE = "frr-bgp:bgp"
 
 
 def bgp(data):
-    "data in the BGP of l3vpn default, for a merge."
+    "data in the BGP of vrf default, for a merge."
     return {MODULE: data}
 
 

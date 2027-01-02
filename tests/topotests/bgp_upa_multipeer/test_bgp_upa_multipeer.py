@@ -108,29 +108,21 @@ from lib import static_model
 from lib import topotest
 from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib.common_config import step, kill_router_daemons, start_router_daemons
-from lib.mgmt_edit import datastore, edit_ok, edits_ok
+from lib.mgmt_edit import datastore, edit_ok, edits_ok, typed_merge
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.staticd]
 
 
-IPV4_UNICAST = (
-    "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp"
-    "/address-family/ipv4-unicast"
-)
+IPV4_UNICAST = "/frr-vrf:vrf[name='default']/frr-bgp:bgp" "/address-family/ipv4-unicast"
 NEIGHBOR_IPV4_UNICAST = (
-    "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp"
+    "/frr-vrf:vrf[name='default']/frr-bgp:bgp"
     "/neighbor[address='{}']/address-family/ipv4-unicast"
 )
 
 
 def bgp_merge(router, bgp):
     "Merges bgp into the BGP of router's default instance."
-    edit_ok(
-        router,
-        "merge",
-        "/frr-services:services",
-        {"frr-services:services": {"l3vpn": [{"name": "default", "frr-bgp:bgp": bgp}]}},
-    )
+    edits_ok(router, [typed_merge(router, "default", {"frr-bgp:bgp": bgp})])
 
 
 def networks(router, prefixes, present=True):
@@ -1050,12 +1042,12 @@ def test_neighbor_upa_dynamic_toggle():
     # Step 1: Verify baseline - R2 has 'neighbor upa'
     step("Step 7.1: Verify baseline - R2 has 'neighbor upa' configured")
 
-    config = datastore(r1, "running", "/frr-services:services")
+    config = datastore(r1, "running", "/frr-vrf:vrf")
     neighbors = [
         neighbor
-        for l3vpn in config.get("frr-services:services", {}).get("l3vpn", [])
-        if l3vpn.get("name") == "default"
-        for neighbor in l3vpn.get("frr-bgp:bgp", {}).get("neighbor", [])
+        for entry in config.get("frr-vrf:vrf", [])
+        if entry.get("name") == "default"
+        for neighbor in entry.get("frr-bgp:bgp", {}).get("neighbor", [])
         if neighbor.get("address") == "10.0.2.2"
     ]
     assert neighbors, "Baseline failed: no neighbor 10.0.2.2 in running: {}".format(

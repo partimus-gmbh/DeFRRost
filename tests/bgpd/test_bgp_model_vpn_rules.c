@@ -7,8 +7,8 @@
  * - export-to-vpn needs an RD, a route
  *   target and a label, in that order; import-from-vpn needs a route
  *   target; what is written without the switch is taken;
- * - the leaking of a tenant needs the BGP of l3vpn default with its AS;
- *   l3vpn default runs only with its AS;
+ * - the leaking of a tenant needs the BGP of vrf default with its AS;
+ *   vrf default runs only with its AS;
  * - a view has no leaking (not of the family);
  * - an RD is used by one instance at most, its two families may share
  *   it, the cases are compared as typed;
@@ -114,13 +114,16 @@ static void refused(const char *name, const char *json, const char *want)
 
 /* /frr-bgp:bgp with body: the views and all-instances. */
 #define TOP(body) "\"frr-bgp:bgp\":{" body "}"
-/* The l3vpn name with an AS of its own and body as its BGP. */
-#define T(name, body)                                                                             \
-	"{\"name\":\"" name "\",\"frr-bgp:bgp\":{\"autonomous-system\":65001" body "}}"
-#define TENANTS(list) "\"frr-services:services\":{\"l3vpn\":[" list "]}"
+/* The vrf entry name of the given type, with an AS of its own and body as its BGP. */
+#define TT(name, type, body)                                                                      \
+	"{\"name\":\"" name "\",\"type\":\"" type                                                 \
+	"\",\"frr-bgp:bgp\":{\"autonomous-system\":65001" body "}}"
+/* the same of type shared, which leaks and runs the VPN families */
+#define T(name, body) TT(name, "shared", body)
+#define TENANTS(list) "\"frr-vrf:vrf\":[" list "]"
 #define TREE(a)	      "{" a "}"
 #define TREE2(a, b)   "{" a "," b "}"
-/* The entry of l3vpn default with its AS and body, an element of TENANTS(). */
+/* The entry of vrf default with its AS and body, an element of TENANTS(). */
 #define BASE(body) T("default", body)
 /* ,"address-family":{"ipv4-unicast":{"vpn-leaking":{body}}} */
 #define V4(body) ",\"address-family\":{\"ipv4-unicast\":{\"vpn-leaking\":{" body "}}}"
@@ -141,18 +144,16 @@ static void refused(const char *name, const char *json, const char *want)
 	EXPORT "," RD("as2", "65001", number) "," RT("export") "," LABEL(label)
 
 #define BASE_V4                                                                                   \
-	"/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/address-family/ipv4-unicast/vpn-leaking: "
-#define T1_V4                                                                                     \
-	"/frr-services:services/l3vpn[name='t1']/frr-bgp:bgp/address-family/ipv4-unicast/vpn-leaking: "
-#define T1_V6                                                                                     \
-	"/frr-services:services/l3vpn[name='t1']/frr-bgp:bgp/address-family/ipv6-unicast/vpn-leaking: "
+	"/frr-vrf:vrf[name='default']/frr-bgp:bgp/address-family/ipv4-unicast/vpn-leaking: "
+#define T1_V4 "/frr-vrf:vrf[name='t1']/frr-bgp:bgp/address-family/ipv4-unicast/vpn-leaking: "
+#define T1_V6 "/frr-vrf:vrf[name='t1']/frr-bgp:bgp/address-family/ipv6-unicast/vpn-leaking: "
 
-/* The helpers on the vpn-leaking container of the IPv4 unicast of l3vpn default of json. */
+/* The helpers on the vpn-leaking container of the IPv4 unicast of vrf default of json. */
 static const struct lyd_node *vpn_of(struct lyd_node *tree)
 {
 	return yang_dnode_get(
 		tree,
-		"/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/address-family/ipv4-unicast/vpn-leaking");
+		"/frr-vrf:vrf[name='default']/frr-bgp:bgp/address-family/ipv4-unicast/vpn-leaking");
 }
 
 static void helper_cases(void)
@@ -236,26 +237,29 @@ static void export_import_cases(void)
 /* The AS of the leaking of a tenant; a view has no leaking */
 static void base_as_view_cases(void)
 {
-	refused("base AS: a tenant leaks without l3vpn default",
+	refused("base AS: a tenant leaks without vrf default",
 		TREE(TENANTS(T("t1", V4(IMPORT "," RT("import"))))), T1_V4 BGP_MODEL_VPN_NO_BASE);
-	refused("base AS: a tenant leaks beside l3vpn default without an AS, refused for that AS",
+	refused("base AS: a tenant leaks beside vrf default without an AS, refused for that AS",
 		TREE(TENANTS(
-			"{\"name\":\"default\",\"frr-bgp:bgp\":{\"router-id\":\"192.0.2.9\"}}," T(
+			"{\"name\":\"default\",\"type\":\"shared\",\"frr-bgp:bgp\":{\"router-id\":\"192.0.2.9\"}}," T(
 				"t1", V4(RD("as2", "65001", "1"))))),
-		"l3vpn default: " BGP_MODEL_DEFAULT_NO_AS);
-	refused("base AS: a tenant leaks beside l3vpn default without BGP",
-		TREE(TENANTS("{\"name\":\"default\"}," T("t1", V4(RD("as2", "65001", "1"))))),
+		"vrf default: " BGP_MODEL_DEFAULT_NO_AS);
+	refused("base AS: a tenant leaks beside vrf default without BGP",
+		TREE(TENANTS(
+			"{\"name\":\"default\",\"type\":\"shared\"}," T("t1", V4(RD("as2", "65001",
+										    "1"))))),
 		T1_V4 BGP_MODEL_VPN_NO_BASE);
 	refused("base AS: refused before the rule of export", TREE(TENANTS(T("t1", V4(EXPORT)))),
 		T1_V4 BGP_MODEL_VPN_NO_BASE);
-	accepted("base AS: a tenant without leaking needs no l3vpn default",
+	accepted("base AS: a tenant without leaking needs no vrf default",
 		 TREE(TENANTS(T("t1", ""))));
-	accepted("base AS: a tenant leaks beside l3vpn default",
+	accepted("base AS: a tenant leaks beside vrf default",
 		 TREE(TENANTS(BASE("") "," T("t1", V4(EXPORT_ALL("1", "100"))))));
-	refused("base AS: the own leaking of l3vpn default needs its AS",
-		TREE(TENANTS("{\"name\":\"default\",\"frr-bgp:bgp\":{\"router-id\":\"192.0.2.9\"" V4(
-			EXPORT_ALL("1", "100")) "}}")),
-		"l3vpn default: " BGP_MODEL_DEFAULT_NO_AS);
+	refused("base AS: the own leaking of vrf default needs its AS",
+		TREE(TENANTS(
+			"{\"name\":\"default\",\"type\":\"shared\",\"frr-bgp:bgp\":{\"router-id\":\"192.0.2.9\"" V4(
+				EXPORT_ALL("1", "100")) "}}")),
+		"vrf default: " BGP_MODEL_DEFAULT_NO_AS);
 	refused("view: export-to-vpn in a view",
 		TREE(TOP("\"view\":[{\"name\":\"v1\",\"autonomous-system\":65010" V4(EXPORT) "}]")),
 		"view v1: /frr-bgp:bgp/view[name='v1']/address-family/ipv4-unicast/vpn-leaking/export-to-vpn: " BGP_MODEL_NOT_OF_FAMILY);
@@ -264,16 +268,16 @@ static void base_as_view_cases(void)
 /* An RD or a manual label is used by one instance at most */
 static void unique_rd_label_cases(void)
 {
-	refused("RD: l3vpn default and a tenant with one RD",
+	refused("RD: vrf default and a tenant with one RD",
 		TREE(TENANTS(
 			BASE(V4(EXPORT_ALL("1", "100"))) "," T("t1", V6(EXPORT_ALL("1", "200"))))),
-		"export-route-distinguisher as2 65001:1 is in l3vpn default and in l3vpn t1: " BGP_MODEL_VPN_SHARED_RD);
+		"export-route-distinguisher as2 65001:1 is in vrf default and in vrf t1: " BGP_MODEL_VPN_SHARED_RD);
 	refused("RD: two tenants with one RD, also without export",
 		TREE(TENANTS(BASE(
 			"") "," T("t1", V4(RD("ipv4", "\"192.0.2.1\"",
 					      "5"))) "," T("t2",
 							   V4(RD("ipv4", "\"192.0.2.1\"", "5"))))),
-		"export-route-distinguisher ipv4 192.0.2.1:5 is in l3vpn t1 and in l3vpn t2: " BGP_MODEL_VPN_SHARED_RD);
+		"export-route-distinguisher ipv4 192.0.2.1:5 is in vrf t1 and in vrf t2: " BGP_MODEL_VPN_SHARED_RD);
 	accepted("RD: the two families of one instance share an RD",
 		 TREE(TENANTS(BASE(
 			 "") "," T("t1", V46(EXPORT_ALL("1", "100"), EXPORT_ALL("1", "100"))))));
@@ -287,13 +291,13 @@ static void unique_rd_label_cases(void)
 					    RD("as2", "65000",
 					       "3"))) "," T("t2", V46(RD("as2", "65000", "3"),
 								      RD("as2", "65000", "9"))))),
-		"export-route-distinguisher as2 65000:3 is in l3vpn t1 and in l3vpn t2: " BGP_MODEL_VPN_SHARED_RD);
+		"export-route-distinguisher as2 65000:3 is in vrf t1 and in vrf t2: " BGP_MODEL_VPN_SHARED_RD);
 	refused("label: two tenants with one manual label",
 		TREE(TENANTS(BASE(
 			"") "," T("t1",
 				  V4(EXPORT_ALL("1", "100"))) "," T("t2",
 								    V6(EXPORT_ALL("2", "100"))))),
-		"export-label 100 is in l3vpn t1 and in l3vpn t2: " BGP_MODEL_VPN_SHARED_LABEL);
+		"export-label 100 is in vrf t1 and in vrf t2: " BGP_MODEL_VPN_SHARED_LABEL);
 	accepted("label: the two families of one instance share a label",
 		 TREE(TENANTS(BASE(
 			 "") "," T("t1", V46(EXPORT_ALL("1", "100"), EXPORT_ALL("1", "100"))))));
@@ -308,9 +312,9 @@ static void unique_rd_label_cases(void)
 
 #define IMP(key)   "\"import-from-instance\":[{\"instance\":\"" key "\"}]"
 #define BASE_V4_AT                                                                                \
-	"/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/address-family/ipv4-unicast/vpn-leaking/"
+	"/frr-vrf:vrf[name='default']/frr-bgp:bgp/address-family/ipv4-unicast/vpn-leaking/"
 #define T1_V4_AT                                                                                  \
-	"/frr-services:services/l3vpn[name='t1']/frr-bgp:bgp/address-family/ipv4-unicast/"        \
+	"/frr-vrf:vrf[name='t1']/frr-bgp:bgp/address-family/ipv4-unicast/"                        \
 	"vpn-leaking/"
 
 static void import_helper_cases(void)
@@ -321,7 +325,7 @@ static void import_helper_cases(void)
 
 	tree = parsed(TREE(TENANTS(
 		BASE(V4(IMP("t1"))) ","
-				    "{\"name\":\"t1\",\"vrf\":\"red\",\"frr-bgp:bgp\":{"
+				    "{\"name\":\"t1\",\"linux-vrf\":\"red\",\"frr-bgp:bgp\":{"
 				    "\"autonomous-system\":65001" V4(IMP("default")) "}}")));
 	entry = tree ? yang_dnode_get(tree, BASE_V4_AT "import-from-instance[instance='t1']")
 		     : NULL;
@@ -329,8 +333,7 @@ static void import_helper_cases(void)
 	     !strcmp(bgp_model_vpn_import_vrf(entry), "red");
 	check("import helper: an entry names the VRF of the service it names", ok);
 
-	t1 = tree ? yang_dnode_get(tree, "/frr-services:services/l3vpn[name='t1']/frr-bgp:bgp")
-		  : NULL;
+	t1 = tree ? yang_dnode_get(tree, "/frr-vrf:vrf[name='t1']/frr-bgp:bgp") : NULL;
 	entry = t1 ? yang_dnode_get(t1,
 				    "address-family/ipv4-unicast/vpn-leaking/import-from-instance[instance='default']")
 		   : NULL;
@@ -340,8 +343,7 @@ static void import_helper_cases(void)
 
 	ok = t1 && !strcmp(bgp_model_instance_key(t1), "t1") &&
 	     !strcmp(bgp_model_instance_key(
-			     yang_dnode_get(tree,
-					    "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp")),
+			     yang_dnode_get(tree, "/frr-vrf:vrf[name='default']/frr-bgp:bgp")),
 		     "default");
 	check("import helper: the key of an instance is its service's name, default too", ok);
 
@@ -352,11 +354,11 @@ static void import_helper_cases(void)
 	lyd_free_all(tree);
 
 	tree = parsed(TREE(TENANTS(BASE("") "," T("t1", V4(IMP("t2"))) ",{\"name\":\"t2\"}")));
-	entry = tree ? yang_dnode_get(tree, "/frr-services:services/l3vpn[name='t1']/frr-bgp:bgp/"
+	entry = tree ? yang_dnode_get(tree, "/frr-vrf:vrf[name='t1']/frr-bgp:bgp/"
 					    "address-family/ipv4-unicast/vpn-leaking/"
 					    "import-from-instance[instance='t2']")
 		     : NULL;
-	check("import helper: an l3vpn without BGP names no VRF",
+	check("import helper: a vrf without BGP names no VRF",
 	      entry && !bgp_model_vpn_import_vrf(entry));
 	lyd_free_all(tree);
 }
@@ -364,18 +366,18 @@ static void import_helper_cases(void)
 /* The rules of the leaking for the import between instances */
 static void import_rule_cases(void)
 {
-	refused("instance import: l3vpn default imports from itself",
+	refused("instance import: vrf default imports from itself",
 		TREE(TENANTS(BASE(V4(IMP("default"))))),
 		BASE_V4_AT "import-from-instance[instance='default']: " BGP_MODEL_VPN_IMPORT_SELF);
 	refused("instance import: a tenant imports from itself",
 		TREE(TENANTS(BASE("") "," T("t1", V4(IMP("t1"))))),
 		T1_V4_AT "import-from-instance[instance='t1']: " BGP_MODEL_VPN_IMPORT_SELF);
-	refused("instance import: an l3vpn without BGP",
+	refused("instance import: a vrf without BGP",
 		TREE(TENANTS(BASE("") "," T("t1", V4(IMP("t2"))) ",{\"name\":\"t2\"}")),
 		T1_V4_AT "import-from-instance[instance='t2']: " BGP_MODEL_VPN_IMPORT_NO_BGP);
-	accepted("instance import: a tenant imports l3vpn default",
+	accepted("instance import: a tenant imports vrf default",
 		 TREE(TENANTS(BASE(V4(RD("as2", "65001", "1"))) "," T("t1", V4(IMP("default"))))));
-	accepted("instance import: l3vpn default imports a tenant",
+	accepted("instance import: vrf default imports a tenant",
 		 TREE(TENANTS(BASE(V4(IMP("t1"))) "," T("t1", V4(RD("as2", "65001", "1"))))));
 	accepted("instance import: two instances import each other",
 		 TREE(TENANTS(BASE(V4(IMP(
@@ -440,8 +442,8 @@ static void import_rule_cases(void)
 		TREE(TENANTS(BASE(V4(IMP(
 			"t1"))) "," T("t1", V4(RD("as2", "65001",
 						  "1"))) "," T("t2", V4(EXPORT_ALL("1", "100"))))),
-		"export-route-distinguisher as2 65001:1 is in l3vpn t1 and in l3vpn t2: " BGP_MODEL_VPN_SHARED_RD);
-	refused("base AS: a tenant imports without l3vpn default",
+		"export-route-distinguisher as2 65001:1 is in vrf t1 and in vrf t2: " BGP_MODEL_VPN_SHARED_RD);
+	refused("base AS: a tenant imports without vrf default",
 		TREE(TENANTS(T("t1", V4(IMP("t2"))) "," T("t2", V4(RD("as2", "65001", "1"))))),
 		T1_V4 BGP_MODEL_VPN_NO_BASE);
 	refused("view: import-from-instance in a view",
@@ -453,10 +455,10 @@ static void import_rule_cases(void)
 
 /* ,"evpn-route-next-hop":"value" */
 #define EVPN_NH(value) "\"evpn-route-next-hop\":\"" value "\""
-/* the entry of l3vpn default that imports t1, with body after its key */
+/* the entry of vrf default that imports t1, with body after its key */
 #define IMP_WITH(body) "\"import-from-instance\":[{\"instance\":\"t1\"" body "}]"
 
-/* The value of the entry of l3vpn default for t1 in the tree of family and entry. */
+/* The value of the entry of vrf default for t1 in the tree of family and entry. */
 static bool evpn_nh_is(const char *family, const char *entry_body, enum bgp_model_evpn_nh want)
 {
 	char json[1024];
@@ -478,7 +480,7 @@ static bool evpn_nh_is(const char *family, const char *entry_body, enum bgp_mode
 	return ok;
 }
 
-/* The family's value in the tree whose IPv4 vpn-leaking of l3vpn default is body. */
+/* The family's value in the tree whose IPv4 vpn-leaking of vrf default is body. */
 static bool family_evpn_nh_is(const char *body, enum bgp_model_evpn_nh want)
 {
 	char json[1024];
@@ -541,6 +543,46 @@ static void evpn_next_hop_cases(void)
 		"view v1: /frr-bgp:bgp/view[name='v1']/address-family/ipv4-unicast/vpn-leaking/evpn-route-next-hop: " BGP_MODEL_NOT_OF_FAMILY);
 }
 
+/*
+ * Leaking with the VPN table is of a vrf of type tenant or shared, the
+ * first node of it refused by its path; vrf default's own leaking too. A
+ * direct import between instances has no type rule. The rules of the
+ * leaking come first.
+ */
+#define T1_V4_EXPORT "/frr-vrf:vrf[name='t1']/frr-bgp:bgp/address-family/ipv4-unicast/vpn-leaking/"
+#define DEFAULT_V4_EXPORT                                                                         \
+	"/frr-vrf:vrf[name='default']/frr-bgp:bgp/address-family/ipv4-unicast/vpn-leaking/"
+static void type_cases(void)
+{
+	refused("type: a plain vrf leaks with the VPN table",
+		TREE(TENANTS(BASE("") "," TT("t1", "plain", V4(EXPORT_ALL("7", "100"))))),
+		T1_V4_EXPORT "export-to-vpn: " BGP_MODEL_TYPE_TENANT);
+	refused("type: an underlay vrf imports from the VPN table",
+		TREE(TENANTS(BASE("") "," TT("t1", "underlay", V4(IMPORT "," RT("import"))))),
+		T1_V4_EXPORT "import-from-vpn: " BGP_MODEL_TYPE_TENANT);
+	refused("type: a plain vrf writes an export RD without the switch",
+		TREE(TENANTS(BASE("") "," TT("t1", "plain", V4(RD("as2", "65001", "7"))))),
+		T1_V4_EXPORT "export-route-distinguisher: " BGP_MODEL_TYPE_TENANT);
+	accepted("type: a tenant vrf leaks with the VPN table",
+		 TREE(TENANTS(BASE("") "," TT("t1", "tenant", V4(EXPORT_ALL("7", "100"))))));
+	accepted("type: a shared vrf leaks with the VPN table",
+		 TREE(TENANTS(BASE("") "," TT("t1", "shared", V4(EXPORT_ALL("7", "100"))))));
+	refused("type: vrf default of type underlay leaks with the VPN table",
+		TREE(TENANTS(TT("default", "underlay", V4(EXPORT_ALL("7", "100"))))),
+		DEFAULT_V4_EXPORT "export-to-vpn: " BGP_MODEL_TYPE_TENANT);
+	accepted("type: the switches written false are no leaking",
+		 TREE(TENANTS(BASE(
+			 "") "," TT("t1", "plain",
+				    V4("\"export-to-vpn\":false,\"import-from-vpn\":false")))));
+	accepted("type: a plain vrf imports from another instance",
+		 TREE(TENANTS(BASE(V4(RD("as2", "65001", "9"))) "," TT("t1", "plain",
+								       V4(IMP("default"))))));
+	refused("type: the rule of the leaking comes first, a plain vrf without an RD",
+		TREE(TENANTS(BASE("") "," TT("t1", "plain",
+					     V6(EXPORT "," RT("export") "," LABEL("100"))))),
+		T1_V6 BGP_MODEL_VPN_EXPORT_NO_RD);
+}
+
 int main(int argc, char **argv)
 {
 	master = event_master_create(NULL);
@@ -558,6 +600,7 @@ int main(int argc, char **argv)
 	import_helper_cases();
 	import_rule_cases();
 	evpn_next_hop_cases();
+	type_cases();
 
 	printf("end.\n");
 

@@ -104,7 +104,7 @@ def configure(lines):
 
 def table_direct(router, op, vrf):
     "op (merge, remove) table-direct 2000 as a redistribution of vrf's IPv4 unicast."
-    xpath = "/frr-services:services/l3vpn[name='%s']/frr-bgp:bgp" % vrf
+    xpath = "/frr-vrf:vrf[name='%s']/frr-bgp:bgp" % vrf
     if op == "remove":
         edit_ok(
             router,
@@ -117,12 +117,8 @@ def table_direct(router, op, vrf):
     edit_ok(
         router,
         op,
-        "/frr-services:services",
-        {
-            "frr-services:services": {
-                "l3vpn": [{"name": vrf, "frr-bgp:bgp": {"address-family": af}}]
-            }
-        },
+        "/frr-vrf:vrf[name='%s']" % vrf,
+        {"frr-vrf:vrf": [{"name": vrf, "frr-bgp:bgp": {"address-family": af}}]},
     )
 
 

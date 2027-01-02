@@ -28,7 +28,14 @@ import os
 import time
 
 import pytest
-from lib.mgmt_edit import datastore, edit_ok, edits_ok
+from lib.mgmt_edit import (
+    datastore,
+    edit_ok,
+    edits_ok,
+    vrf_edits,
+    vrf_entries,
+    vrf_list_edits,
+)
 from lib.topogen import Topogen
 from lib.topotest import run_and_expect
 
@@ -36,7 +43,7 @@ pytestmark = [pytest.mark.bfdd, pytest.mark.mgmtd, pytest.mark.staticd]
 
 CWD = os.path.dirname(os.path.realpath(__file__))
 
-SERVICES = "/frr-services:services"
+VRF = "/frr-vrf:vrf"
 BFD = "/frr-bfd:bfd"
 GW = "10.0.1.2"
 GW2 = "10.0.2.2"
@@ -80,17 +87,17 @@ def skip_on_failure(tgen):
 def routes_of(*routes, name="default", vrf=None):
     entry = {"name": name, "frr-static:static-routes": {"route": list(routes)}}
     if vrf:
-        entry["vrf"] = vrf
-    return {"frr-services:services": {"l3vpn": [entry]}}
+        entry["linux-vrf"] = vrf
+    return {"frr-vrf:vrf": [entry]}
 
 
 def set_routes(node, *routes, name="default", vrf=None):
-    """The static routes of the l3vpn name become routes, in one commit."""
-    path = SERVICES + "/l3vpn[name='%s']/frr-static:static-routes" % name
+    """The static routes of the vrf entry name become routes, in one commit."""
+    path = VRF + "[name='%s']/frr-static:static-routes" % name
     edits = []
     if datastore(node, "running", path):
         edits.append(("delete", path, None))
-    edits.append(("merge", SERVICES, routes_of(*routes, name=name, vrf=vrf)))
+    edits.extend(vrf_edits("merge", routes_of(*routes, name=name, vrf=vrf)))
     edits_ok(node, edits)
 
 
@@ -173,10 +180,10 @@ def drop(node, iface, on=True):
 
 
 def reset(tgen):
-    "r1 without l3vpn and frr-bfd, no session, nothing dropped."
+    "r1 without vrf entries and frr-bfd, no session, nothing dropped."
     r1 = tgen.gears["r1"]
-    if datastore(r1, "running", SERVICES):
-        edit_ok(r1, "delete", SERVICES)
+    if datastore(r1, "running", VRF):
+        edits_ok(r1, vrf_list_edits(vrf_entries(r1), []))
     if datastore(r1, "running", BFD):
         edit_ok(r1, "delete", BFD)
     for name in ("r2", "r3"):
@@ -196,7 +203,7 @@ def reset(tgen):
 
 
 def test_multi_hop_gateway_in_a_vrf(tgen):
-    """A multi-hop gateway of an l3vpn in VRF blue, its source automatic:
+    """A multi-hop gateway of a vrf entry in VRF blue, its source automatic:
     the session runs in blue from the address blue's route to the gateway
     leaves by, up, and the route is installed in blue."""
     r1 = tgen.gears["r1"]
@@ -289,7 +296,7 @@ def test_route_deleted_inside_the_hold_down(tgen):
 
     expect("r1: hold-down after Admin Down then Down", armed)
     since = len(r1.net.getLog("log", "staticd") or "")
-    edit_ok(r1, "delete", SERVICES)
+    edits_ok(r1, vrf_list_edits(vrf_entries(r1), []))
     expect_installed(r1, P1, [])
     # the hold-down is 5 s
     time.sleep(8)

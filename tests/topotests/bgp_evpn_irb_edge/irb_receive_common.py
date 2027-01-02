@@ -513,9 +513,8 @@ def vpls_oper(leaf, vni):
         data = json.loads(out)
     except ValueError:
         return {}
-    for l3vpn in data.get(MODULE, {}).get("l3vpn", []):
-        for v in l3vpn.get("vpls", []):
-            return v
+    for v in data.get(MODULE, {}).get("vpls", []):
+        return v
     return {}
 
 

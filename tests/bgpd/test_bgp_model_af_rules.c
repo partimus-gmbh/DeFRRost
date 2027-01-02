@@ -4,42 +4,42 @@
  * check them (bgpd/bgp_model_af_rules.c, called by bgpd/bgp_model_rules.c),
  * on trees of the real schema (frr-bgp):
  * - the tables against the schema: every node below a family of an
- *   instance of each kind (l3vpn default, a view, the BGP of a tenant)
+ *   instance of each kind (vrf default, a view, the BGP of a tenant)
  *   is in exactly one of the tables built, not built and not of the
  *   family, and every row names such a node, so that a node the schema
  *   gets cannot be taken and ignored; a family the kind has not (labeled
- *   unicast of a view or a tenant, the families of l3vpn default only in a
+ *   unicast of a view or a tenant, the families of vrf default only in a
  *   tenant) is in no table;
  * - the walk on trees: an empty family is accepted, an entry of a list
  *   bgpd does not build is refused by its existence, a leaf the tree writes
- *   itself by its path, as not built or as not of its family, in l3vpn
+ *   itself by its path, as not built or as not of its family, in vrf entry
  *   default, a view and the BGP of a tenant;
  * - what libyang makes of a prefix key with host bits;
  * - the leaves and lists bgpd builds: each taken in
- *   every family of its row, in l3vpn default, a view and
+ *   every family of its row, in vrf default, a view and
  *   the BGP of a tenant;
  * - the dampening rule: suppress-threshold not below reuse-threshold;
  * - the rules on the entries of the lists: the prefix of the family, no
  *   link-local network, no aggregate of a host route, no table-direct of
  *   the main or local table, no label-index 0;
  * - labeled unicast not of the family in a view and a tenant,
- *   every node bgpd builds there in l3vpn default included; an l3vpn
+ *   every node bgpd builds there in vrf default included; a vrf
  *   without BGP taken;
  * - the instance leaves of a tenant taken (and its neighbors and
- *   groups too), its AS its own or the one of l3vpn default, its
+ *   groups too), its AS its own or the one of vrf default, its
  *   instance rules with the values of all-instances, the default VRF
- *   l3vpn default's alone;
+ *   vrf default's alone;
  * - the families of a tenant taken with the rules of the families of
- *   l3vpn default;
- * - the vpn-leaking of l3vpn default and of a tenant taken
+ *   vrf default;
+ * - the vpn-leaking of vrf default and of a tenant taken
  *   (but its SID and flowspec redirect), not of the family
  *   in a view, and retain-all-vpn-routes taken; the rules of the
  *   leaking are test_bgp_model_vpn_rules.c's;
- * - import-from-instance taken in l3vpn default and a
+ * - import-from-instance taken in vrf default and a
  *   tenant, each naming the other as a source with its RD; its rules
  *   and its refusal in a view are test_bgp_model_vpn_rules.c's;
- * - l3vpn default: its AS needed, its families refused in a tenant, every
- *   walk over the l3vpns from default on, then the tenants by name,
+ * - vrf default: its AS needed, its families refused in a tenant, every
+ *   walk over the vrfs from default on, then the tenants by name,
  *   whatever order the input writes them in;
  * - the kind of an instance node and the xpath of an instance
  *   (bgp_model_instance_xpath()) round-trip.
@@ -182,10 +182,10 @@ static void not_of_family(const char *name, const char *json, const char *node)
 	refused_as(name, json, node, BGP_MODEL_NOT_OF_FAMILY);
 }
 
-/* The BGP of l3vpn default with its AS and body. */
+/* The BGP of vrf default with its AS and body. */
 #define BGP(body)                                                                                 \
-	"{\"frr-services:services\":{\"l3vpn\":[{\"name\":\"default\",\"frr-bgp:bgp\":{"          \
-	"\"autonomous-system\":65001," body "}}]}}"
+	"{\"frr-vrf:vrf\":[{\"name\":\"default\",\"type\":\"shared\",\"frr-bgp:bgp\":{"           \
+	"\"autonomous-system\":65001," body "}}]}"
 #define AF(body) "\"address-family\":{" body "}"
 /* /frr-bgp:bgp with body: the views and all-instances. */
 #define TOP(body) "{\"frr-bgp:bgp\":{" body "}}"
@@ -193,22 +193,23 @@ static void not_of_family(const char *name, const char *json, const char *node)
 #define VIEW(body) "\"view\":[{\"name\":\"v1\",\"autonomous-system\":65010," body "}]"
 /* The BGP of the tenant t1 with body. */
 #define TENANT(body)                                                                              \
-	"{\"frr-services:services\":{\"l3vpn\":[{\"name\":\"t1\",\"frr-bgp:bgp\":{" body "}}]}}"
+	"{\"frr-vrf:vrf\":[{\"name\":\"t1\",\"type\":\"tenant\",\"frr-bgp:bgp\":{" body "}}]}"
 /*
  * The BGP of the tenant t1 with an AS of its own and body: an instance that
- * runs, so that what is taken is taken whole, beside l3vpn default with
+ * runs, so that what is taken is taken whole, beside vrf default with
  * its AS, which a tenant's leaking needs.
  */
-#define TENANT_RUNS(body)                                                                         \
-	"{\"frr-services:services\":{\"l3vpn\":["                                                 \
-	"{\"name\":\"default\",\"frr-bgp:bgp\":{\"autonomous-system\":65001}},"                   \
-	"{\"name\":\"t1\",\"frr-bgp:bgp\":{\"autonomous-system\":65001," body "}}]}}"
+#define TENANT_RUNS(body)                                                                           \
+	"{\"frr-vrf:vrf\":["                                                                        \
+	"{\"name\":\"default\",\"type\":\"shared\",\"frr-bgp:bgp\":{\"autonomous-system\":65001}}," \
+	"{\"name\":\"t1\",\"type\":\"tenant\",\"frr-bgp:bgp\":{\"autonomous-system\":65001," body   \
+	"}}]}"
 
-#define BASE_AF "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/address-family/"
-/* the families of the BGP of every l3vpn in the schema */
-#define L3VPN_AF  "/frr-services:services/l3vpn/frr-bgp:bgp/address-family/"
+#define BASE_AF "/frr-vrf:vrf[name='default']/frr-bgp:bgp/address-family/"
+/* the families of the BGP of every vrf in the schema */
+#define VRF_AF	  "/frr-vrf:vrf/frr-bgp:bgp/address-family/"
 #define VIEW_AF	  "/frr-bgp:bgp/view[name='v1']/address-family/"
-#define TENANT_AF "/frr-services:services/l3vpn[name='t1']/frr-bgp:bgp/address-family/"
+#define TENANT_AF "/frr-vrf:vrf[name='t1']/frr-bgp:bgp/address-family/"
 
 /*
  * The tables against the schema.
@@ -257,11 +258,9 @@ static const struct {
 	const char *families;
 	unsigned int kind;
 } kinds[] = {
-	{ "default", "/frr-services:services/l3vpn/frr-bgp:bgp/address-family",
-	  BGP_MODEL_AF_IN_BASE },
+	{ "default", "/frr-vrf:vrf/frr-bgp:bgp/address-family", BGP_MODEL_AF_IN_BASE },
 	{ "view", "/frr-bgp:bgp/view/address-family", BGP_MODEL_AF_IN_VIEW },
-	{ "tenant", "/frr-services:services/l3vpn/frr-bgp:bgp/address-family",
-	  BGP_MODEL_AF_IN_TENANT },
+	{ "tenant", "/frr-vrf:vrf/frr-bgp:bgp/address-family", BGP_MODEL_AF_IN_TENANT },
 };
 
 static const struct bgp_model_af_row *const tables[] = {
@@ -303,7 +302,7 @@ static void table_cases(void)
 	unsigned int count;
 	size_t k, t, nodes = 0;
 
-	/* the families of the schema are the ones of the enum: an l3vpn's all, a view's six */
+	/* the families of the schema are the ones of the enum: a vrf's all, a view's six */
 	for (k = 0; k < array_size(kinds); k++) {
 		families = schema_at(NULL, kinds[k].families);
 		assert(families);
@@ -377,10 +376,10 @@ static void table_cases(void)
 	      rows_named);
 
 	check("yang: prefer-global-next-hop in IPv6 unicast and multicast only",
-	      schema_at(NULL, L3VPN_AF "ipv6-unicast/prefer-global-next-hop") &&
-		      schema_at(NULL, L3VPN_AF "ipv6-multicast/prefer-global-next-hop") &&
-		      !schema_at(NULL, L3VPN_AF "ipv6-labeled-unicast/prefer-global-next-hop") &&
-		      !schema_at(NULL, L3VPN_AF "ipv6-vpn/prefer-global-next-hop") &&
+	      schema_at(NULL, VRF_AF "ipv6-unicast/prefer-global-next-hop") &&
+		      schema_at(NULL, VRF_AF "ipv6-multicast/prefer-global-next-hop") &&
+		      !schema_at(NULL, VRF_AF "ipv6-labeled-unicast/prefer-global-next-hop") &&
+		      !schema_at(NULL, VRF_AF "ipv6-vpn/prefer-global-next-hop") &&
 		      !schema_at(NULL, "/frr-bgp:bgp/view/address-family/ipv6-labeled-unicast"
 				       "/prefer-global-next-hop"));
 }
@@ -389,7 +388,7 @@ static void table_cases(void)
  * The walk on trees.
  */
 
-/* Every family of the BGP of an l3vpn, empty. */
+/* Every family of the BGP of a vrf, empty. */
 #define EMPTY_BASE                                                                                \
 	AF("\"ipv4-unicast\":{},\"ipv4-multicast\":{},\"ipv4-labeled-unicast\":{},"               \
 	   "\"ipv6-unicast\":{},\"ipv6-multicast\":{},\"ipv6-labeled-unicast\":{},"               \
@@ -462,7 +461,7 @@ static const struct {
 	 */
 };
 
-/* The lists of l3vpn default only; the rd lists bgpd builds. */
+/* The lists of vrf default only; the rd lists bgpd builds. */
 static const struct {
 	const char *name;
 	const char *data;
@@ -510,14 +509,14 @@ static void walk_cases(void)
 	char json[1024], node[512], name[128];
 	size_t i;
 
-	accepted("walk: every family of l3vpn default empty, with its defaults", BGP(EMPTY_BASE));
+	accepted("walk: every family of vrf default empty, with its defaults", BGP(EMPTY_BASE));
 	accepted("walk: every family of a view empty", TOP(VIEW(EMPTY_OTHER)));
 	accepted("walk: every family of the BGP of a tenant empty", TENANT(EMPTY_BASE));
 	accepted("walk: every family of the BGP of a tenant that runs empty",
 		 TENANT_RUNS(EMPTY_BASE));
 
 	for (i = 0; i < array_size(entries); i++) {
-		snprintfrr(name, sizeof(name), "walk: a bare %s entry of l3vpn default",
+		snprintfrr(name, sizeof(name), "walk: a bare %s entry of vrf default",
 			   entries[i].name);
 		snprintfrr(json, sizeof(json), BGP(AF("%s")), entries[i].data);
 		snprintfrr(node, sizeof(node), BASE_AF "%s", entries[i].node);
@@ -537,7 +536,7 @@ static void walk_cases(void)
 		else
 			not_built(name, json, node);
 
-		/* a tenant has the lists of l3vpn default */
+		/* a tenant has the lists of vrf default */
 		snprintfrr(name, sizeof(name), "walk: a bare %s entry of a tenant",
 			   entries[i].name);
 		snprintfrr(json, sizeof(json), TENANT_RUNS(AF("%s")), entries[i].data);
@@ -548,7 +547,7 @@ static void walk_cases(void)
 			not_built(name, json, node);
 	}
 	for (i = 0; i < array_size(base_entries); i++) {
-		snprintfrr(name, sizeof(name), "walk: a bare %s entry of l3vpn default",
+		snprintfrr(name, sizeof(name), "walk: a bare %s entry of vrf default",
 			   base_entries[i].name);
 		snprintfrr(json, sizeof(json), BGP(AF("%s")), base_entries[i].data);
 		snprintfrr(node, sizeof(node), BASE_AF "%s", base_entries[i].node);
@@ -557,7 +556,7 @@ static void walk_cases(void)
 		else
 			not_built(name, json, node);
 
-		/* the schema has it in every l3vpn, the rules in default only */
+		/* the schema has it in every vrf entry, the rules in default only */
 		snprintfrr(name, sizeof(name), "walk: a bare %s entry of a tenant",
 			   base_entries[i].name);
 		snprintfrr(json, sizeof(json), TENANT_RUNS(AF("%s")), base_entries[i].data);
@@ -577,11 +576,11 @@ static void walk_cases(void)
 		BASE_AF "ipv4-unicast/srv6-sid-export/behavior-dt46: " BGP_MODEL_NOT_BUILT);
 	refused("walk: the route-map of the SRv6 SID of the global table",
 		"{\"frr-route-map:lib\":{\"route-map\":[{\"name\":\"RM\"}]},"
-		"\"frr-services:services\":{\"l3vpn\":[{\"name\":\"default\",\"frr-bgp:bgp\":{"
+		"\"frr-vrf:vrf\":[{\"name\":\"default\",\"type\":\"shared\",\"frr-bgp:bgp\":{"
 		"\"autonomous-system\":65001," AF(
-			"\"ipv4-unicast\":{\"srv6-sid-export\":{\"route-map\":\"RM\"}}") "}}]}}",
+			"\"ipv4-unicast\":{\"srv6-sid-export\":{\"route-map\":\"RM\"}}") "}}]}",
 		BASE_AF "ipv4-unicast/srv6-sid-export/route-map: " BGP_MODEL_NOT_BUILT);
-	accepted("walk: a network of l3vpn default with backdoor",
+	accepted("walk: a network of vrf default with backdoor",
 		 BGP(AF("\"ipv4-unicast\":{\"network\":[{" P4 ",\"backdoor\":true}]}")));
 	refused("walk: a leaf of a view",
 		TOP(VIEW(AF("\"ipv6-unicast\":{\"vpn-leaking\":{\"export-to-vpn\":true}}"))),
@@ -673,7 +672,7 @@ static void host_bit_cases(void)
 
 /*
  * The leaves and lists bgpd builds: each with data that
- * writes it, taken in every family of its row of l3vpn default, of a
+ * writes it, taken in every family of its row of vrf default, of a
  * view and of the BGP of a tenant. data6: the data
  * in the IPv6 families, where it holds a prefix (NULL: data). list: the
  * list whose entry the data writes, which a refusal names (NULL: none).
@@ -872,15 +871,15 @@ static const struct {
 #define SOURCE_RD                                                                                 \
 	"\"vpn-leaking\":{\"export-route-distinguisher\":{\"as2\":{\"administrator\":65001,"      \
 	"\"assigned-number\":1}}}"
-/* l3vpn default with a family (name, body), the tenant t1 with one (name, body). */
+/* vrf default with a family (name, body), the tenant t1 with one (name, body). */
 #define BASE_AND_T1                                                                               \
-	"{\"frr-services:services\":{\"l3vpn\":[{\"name\":\"default\",\"frr-bgp:bgp\":{"          \
+	"{\"frr-vrf:vrf\":[{\"name\":\"default\",\"type\":\"shared\",\"frr-bgp:bgp\":{"           \
 	"\"autonomous-system\":65001,\"address-family\":{\"%s\":{%s}}}},"                         \
-	"{\"name\":\"t1\",\"frr-bgp:bgp\":{"                                                      \
-	"\"autonomous-system\":65001,\"address-family\":{\"%s\":{%s}}}}]}}"
+	"{\"name\":\"t1\",\"type\":\"tenant\",\"frr-bgp:bgp\":{"                                  \
+	"\"autonomous-system\":65001,\"address-family\":{\"%s\":{%s}}}}]}"
 
 /*
- * import-from-instance taken in fam (ipv4-unicast or ipv6-unicast): l3vpn
+ * import-from-instance taken in fam (ipv4-unicast or ipv6-unicast): vrf entry
  * default imports t1, then t1 imports default, the source with its RD
  * each time; the entry with the leaves entry (",..." or "").
  */
@@ -893,11 +892,11 @@ static bool import_from_instance_taken(const char *fam, const char *entry)
 	snprintfrr(json, sizeof(json), BASE_AND_T1, fam, import, fam, SOURCE_RD);
 	ok = rules_on(json, errmsg, sizeof(errmsg)) == NB_OK;
 	if (!ok)
-		printf("l3vpn default imports t1 in %s: %s\n", fam, errmsg);
+		printf("vrf default imports t1 in %s: %s\n", fam, errmsg);
 	snprintfrr(import, sizeof(import), IMPORT_OF("default"), entry);
 	snprintfrr(json, sizeof(json), BASE_AND_T1, fam, SOURCE_RD, fam, import);
 	if (rules_on(json, errmsg, sizeof(errmsg)) != NB_OK) {
-		printf("t1 imports l3vpn default in %s: %s\n", fam, errmsg);
+		printf("t1 imports vrf default in %s: %s\n", fam, errmsg);
 		ok = false;
 	}
 	return ok;
@@ -1060,10 +1059,10 @@ static void damp_rule_cases(void)
 
 static void label_mode_cases(void)
 {
-	refused("label: per-next-hop in IPv4 unicast of l3vpn default",
+	refused("label: per-next-hop in IPv4 unicast of vrf default",
 		BGP(AF("\"ipv4-unicast\":{" LABEL_ALLOCATION("per-next-hop") "}")),
 		BASE_AF "ipv4-unicast/vpn-leaking/export-label-allocation: " BGP_MODEL_NOT_BUILT);
-	refused("label: per-next-hop in IPv6 unicast of l3vpn default",
+	refused("label: per-next-hop in IPv6 unicast of vrf default",
 		BGP(AF("\"ipv6-unicast\":{" LABEL_ALLOCATION("per-next-hop") "}")),
 		BASE_AF "ipv6-unicast/vpn-leaking/export-label-allocation: " BGP_MODEL_NOT_BUILT);
 	refused("label: per-next-hop in a tenant",
@@ -1076,7 +1075,7 @@ static void label_mode_cases(void)
 	not_of_family("label: per-next-hop in a view",
 		      TOP(VIEW(AF("\"ipv4-unicast\":{" LABEL_ALLOCATION("per-next-hop") "}"))),
 		      VIEW_AF "ipv4-unicast/vpn-leaking/export-label-allocation");
-	accepted("label: per-vrf written in l3vpn default",
+	accepted("label: per-vrf written in vrf default",
 		 BGP(AF("\"ipv4-unicast\":{" LABEL_ALLOCATION("per-vrf") "}")));
 	accepted("label: per-vrf written in a tenant",
 		 TENANT_RUNS(AF("\"ipv6-unicast\":{" LABEL_ALLOCATION("per-vrf") "}")));
@@ -1215,7 +1214,7 @@ static void list_rule_cases(void)
 		 BGP(AF("\"ipv4-flowspec\":{\"install-interface\":[\"abcdefghijklmno\"]}")));
 }
 
-#define TENANT_BGP "/frr-services:services/l3vpn[name='t1']/frr-bgp:bgp/"
+#define TENANT_BGP "/frr-vrf:vrf[name='t1']/frr-bgp:bgp/"
 
 /* Whether af is one of the labeled unicast families. */
 static bool is_labeled(enum bgp_model_af af)
@@ -1230,8 +1229,8 @@ static bool is_of_every_kind(enum bgp_model_af af)
 }
 
 /*
- * Labeled unicast is of l3vpn default alone:
- * every node bgpd builds there in l3vpn default is refused in a view
+ * Labeled unicast is of vrf default alone:
+ * every node bgpd builds there in vrf default is refused in a view
  * and in a tenant as not of the family, by the node the refusal names.
  */
 static void labeled_cases(void)
@@ -1248,7 +1247,7 @@ static void labeled_cases(void)
 			printf("%s: of the wrong kinds\n", bgp_model_af_name(af));
 			of_kind = false;
 		}
-	check("labeled unicast: labeled unicast and the families of l3vpn default only are not of a view and a tenant, every family of default",
+	check("labeled unicast: labeled unicast and the families of vrf default only are not of a view and a tenant, every family of default",
 	      of_kind && bgp_model_af_of_kind(BGP_MODEL_AF_COUNT, BGP_MODEL_AF_IN_VIEW));
 
 	for (i = 0; i < array_size(built_leaves); i++) {
@@ -1301,25 +1300,24 @@ static void labeled_cases(void)
 		TENANT(AF("\"ipv6-labeled-unicast\":{\"aggregate\":[{" P6 "}]}")),
 		TENANT_AF
 		"ipv6-labeled-unicast/aggregate[prefix='2001:db8::/64']: " BGP_MODEL_NOT_OF_FAMILY);
-	accepted("labeled unicast: a network of IPv4 labeled unicast in l3vpn default",
+	accepted("labeled unicast: a network of IPv4 labeled unicast in vrf default",
 		 BGP(AF("\"ipv4-labeled-unicast\":{\"network\":[{" P4 "}]}")));
 	accepted("labeled unicast: a network of IPv4 multicast in a view",
 		 TOP(VIEW(AF("\"ipv4-multicast\":{\"network\":[{" P4 "}]}"))));
 }
 
 /*
- * The BGP of a tenant: an l3vpn without BGP, or with
+ * The BGP of a tenant: a vrf without BGP, or with
  * the node empty, is taken; its families are refused by their tables.
  * Its instance leaves are built (tenant_instance_cases()).
  */
 static void tenant_cases(void)
 {
-	accepted("tenant: an l3vpn without BGP",
-		 "{\"frr-services:services\":{\"l3vpn\":[{\"name\":\"t1\"}]}}");
-	accepted("tenant: an l3vpn with an empty BGP", TENANT(""));
-	accepted("tenant: l3vpn default beside an l3vpn without BGP",
-		 "{\"frr-services:services\":{\"l3vpn\":[{\"name\":\"default\",\"frr-bgp:bgp\":{"
-		 "\"autonomous-system\":65001}},{\"name\":\"t1\"}]}}");
+	accepted("tenant: a vrf without BGP", "{\"frr-vrf:vrf\":[{\"name\":\"t1\"}]}");
+	accepted("tenant: a vrf with an empty BGP", TENANT(""));
+	accepted("tenant: vrf default beside a vrf without BGP",
+		 "{\"frr-vrf:vrf\":[{\"name\":\"default\",\"type\":\"shared\",\"frr-bgp:bgp\":{"
+		 "\"autonomous-system\":65001}},{\"name\":\"t1\"}]}");
 	/*
 	 * the families keep the texts of their tables, refused before the
 	 * other leaves (vpn-leaking stays not built)
@@ -1329,19 +1327,19 @@ static void tenant_cases(void)
 		TENANT_AF "ipv4-unicast/vpn-leaking/export-srv6-sid: " BGP_MODEL_NOT_BUILT);
 }
 
-/* The l3vpn t1 with its vrf leaf and body as its BGP. */
+/* The vrf t1 with its vrf leaf and body as its BGP. */
 #define TENANT_IN(vrf, body)                                                                      \
-	"{\"frr-services:services\":{\"l3vpn\":[{\"name\":\"t1\",\"vrf\":\"" vrf "\","            \
-	"\"frr-bgp:bgp\":{" body "}}]}}"
-/* l3vpn default with base as its BGP and the l3vpn t1 with body as its BGP. */
+	"{\"frr-vrf:vrf\":[{\"name\":\"t1\",\"type\":\"tenant\",\"linux-vrf\":\"" vrf "\","       \
+	"\"frr-bgp:bgp\":{" body "}}]}"
+/* vrf default with base as its BGP and the vrf t1 with body as its BGP. */
 #define WITH_BASE(base, body)                                                                     \
-	"{\"frr-services:services\":{\"l3vpn\":[{\"name\":\"default\",\"frr-bgp:bgp\":{" base     \
-	"}},{\"name\":\"t1\",\"frr-bgp:bgp\":{" body "}}]}}"
+	"{\"frr-vrf:vrf\":[{\"name\":\"default\",\"type\":\"shared\",\"frr-bgp:bgp\":{" base      \
+	"}},{\"name\":\"t1\",\"type\":\"tenant\",\"frr-bgp:bgp\":{" body "}}]}"
 /* WITH_BASE() with all-instances. */
 #define WITH_BASE_ALL(all, base, body)                                                            \
-	"{\"frr-bgp:bgp\":{\"all-instances\":{" all "}},\"frr-services:services\":{\"l3vpn\":["   \
-	"{\"name\":\"default\",\"frr-bgp:bgp\":{" base                                            \
-	"}},{\"name\":\"t1\",\"frr-bgp:bgp\":{" body "}}]}}"
+	"{\"frr-bgp:bgp\":{\"all-instances\":{" all "}},\"frr-vrf:vrf\":["                        \
+	"{\"name\":\"default\",\"type\":\"shared\",\"frr-bgp:bgp\":{" base                        \
+	"}},{\"name\":\"t1\",\"type\":\"tenant\",\"frr-bgp:bgp\":{" body "}}]}"
 #define TENANT_AS "\"autonomous-system\":65001"
 
 /*
@@ -1353,16 +1351,16 @@ static void tenant_instance_cases(void)
 	accepted("tenant instance: a tenant with only autonomous-system", TENANT(TENANT_AS));
 	accepted("tenant instance: a tenant leaf written itself with its default value",
 		 TENANT(TENANT_AS ",\"neighbor-defaults\":{\"admin-state\":\"enable\"}"));
-	accepted("tenant instance: a tenant without an AS takes the one of l3vpn default",
+	accepted("tenant instance: a tenant without an AS takes the one of vrf default",
 		 WITH_BASE("\"autonomous-system\":65001", "\"router-id\":\"192.0.2.1\""));
-	refused("tenant instance: a tenant without an AS and no l3vpn default",
-		TENANT("\"router-id\":\"192.0.2.1\""), "l3vpn t1: " BGP_MODEL_TENANT_NO_AS);
-	refused("tenant instance: a tenant without an AS beside l3vpn default without one",
+	refused("tenant instance: a tenant without an AS and no vrf default",
+		TENANT("\"router-id\":\"192.0.2.1\""), "vrf t1: " BGP_MODEL_TENANT_NO_AS);
+	refused("tenant instance: a tenant without an AS beside vrf default without one",
 		WITH_BASE("\"router-id\":\"192.0.2.2\"", "\"router-id\":\"192.0.2.1\""),
-		"l3vpn default: " BGP_MODEL_DEFAULT_NO_AS);
-	refused("tenant instance: a tenant without an AS beside l3vpn default without BGP",
-		"{\"frr-services:services\":{\"l3vpn\":[{\"name\":\"default\"},{\"name\":\"t1\",\"frr-bgp:bgp\":{\"router-id\":\"192.0.2.1\"}}]}}",
-		"l3vpn t1: " BGP_MODEL_TENANT_NO_AS);
+		"vrf default: " BGP_MODEL_DEFAULT_NO_AS);
+	refused("tenant instance: a tenant without an AS beside vrf default without BGP",
+		"{\"frr-vrf:vrf\":[{\"name\":\"default\",\"type\":\"shared\"},{\"name\":\"t1\",\"type\":\"tenant\",\"frr-bgp:bgp\":{\"router-id\":\"192.0.2.1\"}}]}",
+		"vrf t1: " BGP_MODEL_TENANT_NO_AS);
 	/* a tenant's neighbors and groups are built */
 	accepted("tenant neighbor: a neighbor of a tenant is built",
 		 TENANT(TENANT_AS
@@ -1371,40 +1369,40 @@ static void tenant_instance_cases(void)
 		 TENANT(TENANT_AS ",\"group\":[{\"name\":\"PG\"}]"));
 	refused("tenant instance: router-id 0.0.0.0 of a tenant",
 		TENANT(TENANT_AS ",\"router-id\":\"0.0.0.0\""),
-		"l3vpn t1: router-id 0.0.0.0 is no BGP identifier: remove router-id to let zebra choose one");
+		"vrf t1: router-id 0.0.0.0 is no BGP identifier: remove router-id to let zebra choose one");
 	refused("tenant instance: a wait of a tenant above the delay it takes from all instances",
 		WITH_BASE_ALL("\"update-delay\":{\"maximum-delay\":10}",
 			      "\"autonomous-system\":65001",
 			      "\"update-delay\":{\"establish-wait\":20}"),
-		"l3vpn t1: %Failed: update-delay less than the establish-wait!");
+		"vrf t1: %Failed: update-delay less than the establish-wait!");
 	accepted("tenant instance: a wait of a tenant below the delay it takes from all instances",
 		 WITH_BASE_ALL("\"update-delay\":{\"maximum-delay\":30}",
 			       "\"autonomous-system\":65001",
 			       "\"update-delay\":{\"establish-wait\":20}"));
-	accepted("tenant instance: an l3vpn named base, with BGP",
-		 "{\"frr-services:services\":{\"l3vpn\":[{\"name\":\"base\",\"frr-bgp:bgp\":{" TENANT_AS
-		 "}}]}}");
+	accepted("tenant instance: a vrf named base, with BGP",
+		 "{\"frr-vrf:vrf\":[{\"name\":\"base\",\"type\":\"tenant\",\"frr-bgp:bgp\":{" TENANT_AS
+		 "}}]}");
 	accepted("tenant instance: a VRF named base", TENANT_IN("base", TENANT_AS));
 
-	/* the default VRF is l3vpn default's alone: the YANG refuses it, no rule reads zebra */
+	/* the default VRF is vrf default's alone: the YANG refuses it, no rule reads zebra */
 	yang_refused("tenant instance: the VRF of a tenant is the default VRF by its vrf leaf",
 		     TENANT_IN("default", TENANT_AS),
-		     "The default VRF is the l3vpn named 'default'.");
-	yang_refused("tenant instance: l3vpn default with a vrf leaf",
-		     "{\"frr-services:services\":{\"l3vpn\":[{\"name\":\"default\",\"vrf\":\"d1\"}]}}",
-		     "The l3vpn named 'default' is the default VRF and takes no vrf.");
-	accepted("tenant instance: l3vpn default by its name",
-		 "{\"frr-services:services\":{\"l3vpn\":[{\"name\":\"default\",\"frr-bgp:bgp\":{" TENANT_AS
-		 "}}]}}");
+		     "The default VRF is the vrf named 'default'.");
+	yang_refused("tenant instance: vrf default with a vrf leaf",
+		     "{\"frr-vrf:vrf\":[{\"name\":\"default\",\"type\":\"shared\",\"linux-vrf\":\"d1\"}]}",
+		     "The vrf named 'default' is the default VRF and takes no linux-vrf.");
+	accepted("tenant instance: vrf default by its name",
+		 "{\"frr-vrf:vrf\":[{\"name\":\"default\",\"type\":\"shared\",\"frr-bgp:bgp\":{" TENANT_AS
+		 "}}]}");
 	accepted("tenant instance: a VRF named core", TENANT_IN("core", TENANT_AS));
 }
 
 /*
  * The families of a tenant are taken with the rules of the families of
- * l3vpn default, by the path of the tenant's node; its vpn-leaking
+ * vrf default, by the path of the tenant's node; its vpn-leaking
  * is not built. Refused before the rule of its AS:
- * the tenant below has none and no l3vpn default gives one. The families
- * of l3vpn default only are refused in a tenant as not of the family.
+ * the tenant below has none and no vrf default gives one. The families
+ * of vrf default only are refused in a tenant as not of the family.
  */
 static void tenant_family_cases(void)
 {
@@ -1429,57 +1427,58 @@ static void tenant_family_cases(void)
 		TENANT_AF "ipv6-unicast/vpn-leaking/export-srv6-sid: " BGP_MODEL_NOT_BUILT);
 	refused("tenant family: a family of a tenant without an AS, taken by its table, then the rule of its AS",
 		TENANT(AF("\"ipv4-unicast\":{\"network\":[{" P4 "}]}")),
-		"l3vpn t1: " BGP_MODEL_TENANT_NO_AS);
-	accepted("tenant family: a tenant without an AS of its own redistributes with the AS of l3vpn default",
+		"vrf t1: " BGP_MODEL_TENANT_NO_AS);
+	accepted("tenant family: a tenant without an AS of its own redistributes with the AS of vrf default",
 		 WITH_BASE("\"autonomous-system\":65001",
 			   AF("\"ipv4-unicast\":{\"redistribute-table-direct\":[{\"table-id\":2000}]}")));
 }
 
 /*
- * The l3vpns BLUE (VRF b1), default and zz, written in the order the
- * strings give them. The l3vpn list is not ordered-by user: libyang keeps
+ * The vrfs BLUE (VRF b1), default and zz, written in the order the
+ * strings give them. The vrf list is not ordered-by user: libyang keeps
  * it sorted by name, so every tree of them has BLUE, default, zz.
  */
-#define L3VPN_BLUE(body)    "{\"name\":\"BLUE\",\"vrf\":\"b1\",\"frr-bgp:bgp\":{" body "}}"
-#define L3VPN_DEFAULT(body) "{\"name\":\"default\",\"frr-bgp:bgp\":{" body "}}"
-#define L3VPN_ZZ(body)	    "{\"name\":\"zz\",\"frr-bgp:bgp\":{" body "}}"
-#define L3VPNS(a, b, c)	    "{\"frr-services:services\":{\"l3vpn\":[" a "," b "," c "]}}"
+#define VRF_BLUE(body)                                                                            \
+	"{\"name\":\"BLUE\",\"type\":\"tenant\",\"linux-vrf\":\"b1\",\"frr-bgp:bgp\":{" body "}}"
+#define VRF_DEFAULT_ENTRY(body)                                                                   \
+	"{\"name\":\"default\",\"type\":\"shared\",\"frr-bgp:bgp\":{" body "}}"
+#define VRF_ZZ(body)  "{\"name\":\"zz\",\"type\":\"tenant\",\"frr-bgp:bgp\":{" body "}}"
+#define VRFS(a, b, c) "{\"frr-vrf:vrf\":[" a "," b "," c "]}"
 #define EXPORT_RD                                                                                 \
 	"\"address-family\":{\"ipv4-unicast\":{\"vpn-leaking\":{\"export-route-distinguisher\":"  \
 	"{\"as2\":{\"administrator\":65001,\"assigned-number\":9}}}}}"
 
-/* The names of the l3vpns the walk of json gives, one after the other, in names. */
+/* The names of the vrfs the walk of json gives, one after the other, in names. */
 static void walk_names(const char *json, char *names, size_t size)
 {
 	struct lyd_node *tree = tree_of(json);
-	const struct lyd_node *l3vpn;
+	const struct lyd_node *vrf;
 
 	names[0] = '\0';
-	for (l3vpn = bgp_model_tenant_next_bgp(tree, NULL); l3vpn;
-	     l3vpn = bgp_model_tenant_next_bgp(tree, l3vpn)) {
-		strlcat(names, yang_dnode_get_string(l3vpn, "name"), size);
+	for (vrf = bgp_model_tenant_next_bgp(tree, NULL); vrf;
+	     vrf = bgp_model_tenant_next_bgp(tree, vrf)) {
+		strlcat(names, yang_dnode_get_string(vrf, "name"), size);
 		strlcat(names, " ", size);
 	}
 	lyd_free_all(tree);
 }
 
 /*
- * The BGP of l3vpn default: it runs with an AS of its own, the families
- * of default only are refused in every other l3vpn, and every walk over
- * the l3vpns takes default first, although the tree has BLUE before it,
+ * The BGP of vrf default: it runs with an AS of its own, the families
+ * of default only are refused in every other vrf entry, and every walk over
+ * the vrfs takes default first, although the tree has BLUE before it,
  * then the others by name, whatever order the input writes them in.
  */
 static void l3vpn_default_cases(void)
 {
 	char names[256];
 
-	refused("default: l3vpn default with BGP and no AS",
-		"{\"frr-services:services\":{\"l3vpn\":[" L3VPN_DEFAULT(
-			"\"router-id\":\"192.0.2.1\"") "]}}",
-		"l3vpn default: " BGP_MODEL_DEFAULT_NO_AS);
-	accepted("default: l3vpn default without BGP, a tenant with its own AS",
-		 "{\"frr-services:services\":{\"l3vpn\":[{\"name\":\"default\"}," L3VPN_ZZ(
-			 TENANT_AS) "]}}");
+	refused("default: vrf default with BGP and no AS",
+		"{\"frr-vrf:vrf\":[" VRF_DEFAULT_ENTRY("\"router-id\":\"192.0.2.1\"") "]}",
+		"vrf default: " BGP_MODEL_DEFAULT_NO_AS);
+	accepted("default: vrf default without BGP, a tenant with its own AS",
+		 "{\"frr-vrf:vrf\":[{\"name\":\"default\",\"type\":\"shared\"}," VRF_ZZ(
+			 TENANT_AS) "]}");
 	not_of_family("default: a VPN family in a tenant",
 		      TENANT_RUNS(AF("\"ipv4-vpn\":{\"retain-all-vpn-routes\":false}")),
 		      TENANT_AF "ipv4-vpn/retain-all-vpn-routes");
@@ -1498,41 +1497,42 @@ static void l3vpn_default_cases(void)
 		"default: a VPN family of a neighbor of a tenant",
 		TENANT_RUNS(
 			"\"neighbor\":[{\"address\":\"192.0.2.9\",\"remote-as\":65009,\"address-family\":{\"ipv4-vpn\":{\"admin-state\":\"enable\"}}}]"),
-		"l3vpn[name='t1']/frr-bgp:bgp/neighbor[address='192.0.2.9']/address-family/ipv4-vpn/admin-state");
+		"vrf[name='t1']/frr-bgp:bgp/neighbor[address='192.0.2.9']/address-family/ipv4-vpn/admin-state");
 	not_of_family(
 		"default: the EVPN family of neighbor-defaults of a tenant",
 		TENANT_RUNS(
 			"\"neighbor-defaults\":{\"address-family\":{\"l2vpn-evpn\":{\"admin-state\":\"enable\"}}}"),
-		"l3vpn[name='t1']/frr-bgp:bgp/neighbor-defaults/address-family/l2vpn-evpn/admin-state");
-	accepted("default: a VPN family of a neighbor of l3vpn default",
+		"vrf[name='t1']/frr-bgp:bgp/neighbor-defaults/address-family/l2vpn-evpn/admin-state");
+	accepted("default: a VPN family of a neighbor of vrf default",
 		 BGP("\"neighbor\":[{\"address\":\"192.0.2.9\",\"remote-as\":65009,\"address-family\":{\"ipv4-vpn\":{\"admin-state\":\"enable\"}}}]"));
 
-	walk_names(L3VPNS(L3VPN_BLUE(TENANT_AS), L3VPN_DEFAULT(TENANT_AS), L3VPN_ZZ(TENANT_AS)),
+	walk_names(VRFS(VRF_BLUE(TENANT_AS), VRF_DEFAULT_ENTRY(TENANT_AS), VRF_ZZ(TENANT_AS)),
 		   names, sizeof(names));
 	printf("walk of BLUE, default, zz: %s\n", names);
 	check("default: the walk takes default first before BLUE and zz",
 	      !strcmp(names, "default BLUE zz "));
-	walk_names(L3VPNS(L3VPN_ZZ(TENANT_AS), L3VPN_BLUE(TENANT_AS), L3VPN_DEFAULT(TENANT_AS)),
+	walk_names(VRFS(VRF_ZZ(TENANT_AS), VRF_BLUE(TENANT_AS), VRF_DEFAULT_ENTRY(TENANT_AS)),
 		   names, sizeof(names));
 	printf("walk of zz, BLUE, default: %s\n", names);
 	check("default: the walk takes default first and the tenants by name, zz and BLUE written first",
 	      !strcmp(names, "default BLUE zz "));
-	walk_names(L3VPNS(L3VPN_ZZ(TENANT_AS), L3VPN_BLUE(TENANT_AS), "{\"name\":\"default\"}"),
+	walk_names(VRFS(VRF_ZZ(TENANT_AS), VRF_BLUE(TENANT_AS),
+			"{\"name\":\"default\",\"type\":\"shared\"}"),
 		   names, sizeof(names));
 	check("default: the walk has no default without its BGP", !strcmp(names, "BLUE zz "));
 
 	/* a refusal across instances names default first, BLUE before it in the tree or not */
 	refused("default: one export RD in BLUE and default, BLUE before default in the tree",
-		L3VPNS(L3VPN_BLUE(TENANT_AS "," EXPORT_RD), L3VPN_DEFAULT(TENANT_AS "," EXPORT_RD),
-		       L3VPN_ZZ(TENANT_AS)),
-		"export-route-distinguisher as2 65001:9 is in l3vpn default and in l3vpn BLUE: " BGP_MODEL_VPN_SHARED_RD);
+		VRFS(VRF_BLUE(TENANT_AS "," EXPORT_RD), VRF_DEFAULT_ENTRY(TENANT_AS "," EXPORT_RD),
+		     VRF_ZZ(TENANT_AS)),
+		"export-route-distinguisher as2 65001:9 is in vrf default and in vrf BLUE: " BGP_MODEL_VPN_SHARED_RD);
 	refused("default: one export RD in zz and default, default written last",
-		L3VPNS(L3VPN_ZZ(TENANT_AS "," EXPORT_RD), L3VPN_BLUE(TENANT_AS),
-		       L3VPN_DEFAULT(TENANT_AS "," EXPORT_RD)),
-		"export-route-distinguisher as2 65001:9 is in l3vpn default and in l3vpn zz: " BGP_MODEL_VPN_SHARED_RD);
+		VRFS(VRF_ZZ(TENANT_AS "," EXPORT_RD), VRF_BLUE(TENANT_AS),
+		     VRF_DEFAULT_ENTRY(TENANT_AS "," EXPORT_RD)),
+		"export-route-distinguisher as2 65001:9 is in vrf default and in vrf zz: " BGP_MODEL_VPN_SHARED_RD);
 	/* a tenant's leaking needs default's AS, read although default is behind it in the tree */
-	accepted("default: a tenant leaks with l3vpn default behind it in the tree",
-		 L3VPNS(L3VPN_ZZ(TENANT_AS), L3VPN_BLUE(EXPORT_RD), L3VPN_DEFAULT(TENANT_AS)));
+	accepted("default: a tenant leaks with vrf default behind it in the tree",
+		 VRFS(VRF_ZZ(TENANT_AS), VRF_BLUE(EXPORT_RD), VRF_DEFAULT_ENTRY(TENANT_AS)));
 }
 
 /* Whether the xpath of kind and name in tree is the one of node, and node's kind is kind. */
@@ -1576,17 +1576,17 @@ static bool xpath_is(const struct lyd_node *tree, unsigned int kind, const char 
 static void instance_xpath_cases(void)
 {
 	struct lyd_node *tree = tree_of(
-		"{\"frr-bgp:bgp\":{\"view\":[{\"name\":\"v1\",\"autonomous-system\":65010},{\"name\":\"west'1\",\"autonomous-system\":65011}]},\"frr-services:services\":{\"l3vpn\":[" L3VPN_ZZ(
-			TENANT_AS) "," L3VPN_BLUE(TENANT_AS) "," L3VPN_DEFAULT(TENANT_AS) "]}}");
-	const char *l3vpn = "/frr-services:services/l3vpn";
+		"{\"frr-bgp:bgp\":{\"view\":[{\"name\":\"v1\",\"autonomous-system\":65010},{\"name\":\"west'1\",\"autonomous-system\":65011}]},\"frr-vrf:vrf\":[" VRF_ZZ(
+			TENANT_AS) "," VRF_BLUE(TENANT_AS) "," VRF_DEFAULT_ENTRY(TENANT_AS) "]}");
+	const char *list = "/frr-vrf:vrf";
 	const struct lyd_node *node;
 	bool ok = true;
 
-	node = yang_dnode_getf(tree, "%s[name='default']/frr-bgp:bgp", l3vpn);
+	node = yang_dnode_getf(tree, "%s[name='default']/frr-bgp:bgp", list);
 	ok = node && round_trip(tree, node, BGP_MODEL_AF_IN_BASE, NULL) && ok;
-	node = yang_dnode_getf(tree, "%s[name='BLUE']/frr-bgp:bgp", l3vpn);
+	node = yang_dnode_getf(tree, "%s[name='BLUE']/frr-bgp:bgp", list);
 	ok = node && round_trip(tree, node, BGP_MODEL_AF_IN_TENANT, "b1") && ok;
-	node = yang_dnode_getf(tree, "%s[name='zz']/frr-bgp:bgp", l3vpn);
+	node = yang_dnode_getf(tree, "%s[name='zz']/frr-bgp:bgp", list);
 	ok = node && round_trip(tree, node, BGP_MODEL_AF_IN_TENANT, "zz") && ok;
 	node = yang_dnode_get(tree, "/frr-bgp:bgp/view[name='v1']");
 	ok = node && round_trip(tree, node, BGP_MODEL_AF_IN_VIEW, "v1") && ok;
@@ -1595,12 +1595,11 @@ static void instance_xpath_cases(void)
 	ok = xpath_is(tree, BGP_MODEL_AF_IN_TENANT, "default", BGP_MODEL_BASE);
 	ok = xpath_is(NULL, BGP_MODEL_AF_IN_TENANT, "default", BGP_MODEL_BASE) && ok;
 	ok = xpath_is(NULL, BGP_MODEL_AF_IN_BASE, NULL, BGP_MODEL_BASE) && ok;
-	check("xpath: the VRF default is l3vpn default, also in an empty tree", ok);
-	ok = xpath_is(tree, BGP_MODEL_AF_IN_TENANT, "c1",
-		      "/frr-services:services/l3vpn[name='c1']/frr-bgp:bgp");
+	check("xpath: the VRF default is vrf default, also in an empty tree", ok);
+	ok = xpath_is(tree, BGP_MODEL_AF_IN_TENANT, "c1", "/frr-vrf:vrf[name='c1']/frr-bgp:bgp");
 	ok = xpath_is(tree, BGP_MODEL_AF_IN_VIEW, "v2", "/frr-bgp:bgp/view[name='v2']") && ok;
-	check("xpath: an instance the tree has not is an l3vpn of its VRF's name or a view", ok);
-	check("xpath: the name of an l3vpn of another VRF is taken",
+	check("xpath: an instance the tree has not is a vrf of its VRF's name or a view", ok);
+	check("xpath: the name of a vrf of another VRF is taken",
 	      xpath_is(tree, BGP_MODEL_AF_IN_TENANT, "BLUE", NULL));
 	check("xpath: no kind of none of the three",
 	      xpath_is(tree, BGP_MODEL_AF_IN_ALL, "v1", NULL));
@@ -1617,6 +1616,48 @@ static void instance_xpath_cases(void)
 	ok = xpath_is(tree, BGP_MODEL_AF_IN_VIEW, "a b", NULL) && ok;
 	check("xpath: a name the type of its key refuses has no xpath", ok);
 	lyd_free_all(tree);
+}
+
+/* vrf default of the given type, with its AS and body */
+#define BGP_TYPED(type, body)                                                                     \
+	"{\"frr-vrf:vrf\":[{\"name\":\"default\",\"type\":\"" type "\",\"frr-bgp:bgp\":{"         \
+	"\"autonomous-system\":65001," body "}}]}"
+#define VPN4_WRITTEN AF("\"ipv4-vpn\":{\"retain-all-vpn-routes\":false}")
+#define VPN6_WRITTEN AF("\"ipv6-vpn\":{\"retain-all-vpn-routes\":false}")
+#define EVPN_WRITTEN                                                                              \
+	AF("\"l2vpn-evpn\":{\"network\":{\"rd-as2\":[{\"administrator\":65000,"                   \
+	   "\"assigned-number\":7,\"ethernet-tag\":0,\"prefix\":\"192.0.2.0/24\",\"label\":10}]}}")
+
+/*
+ * The VPN families and EVPN, written in the instance, are of a vrf of type
+ * underlay or shared; the families free in every type of vrf default
+ * (labeled unicast, flowspec, link state) have no type rule.
+ */
+static void type_cases(void)
+{
+	refused_as("type: ipv4-vpn of a plain vrf default", BGP_TYPED("plain", VPN4_WRITTEN),
+		   BASE_AF "ipv4-vpn/retain-all-vpn-routes", BGP_MODEL_TYPE_UNDERLAY);
+	refused_as("type: ipv6-vpn of a tenant vrf default", BGP_TYPED("tenant", VPN6_WRITTEN),
+		   BASE_AF "ipv6-vpn/retain-all-vpn-routes", BGP_MODEL_TYPE_UNDERLAY);
+	accepted("type: ipv4-vpn of an underlay vrf default", BGP_TYPED("underlay", VPN4_WRITTEN));
+	accepted("type: ipv6-vpn of a shared vrf default", BGP_TYPED("shared", VPN6_WRITTEN));
+	refused_as("type: EVPN of a plain vrf default without a domain",
+		   BGP_TYPED("plain", EVPN_WRITTEN), BASE_AF "l2vpn-evpn/network/rd-as2",
+		   BGP_MODEL_TYPE_UNDERLAY);
+	accepted("type: EVPN of an underlay vrf default without a domain",
+		 BGP_TYPED("underlay", EVPN_WRITTEN));
+	accepted("type: an empty VPN family is no family written",
+		 BGP_TYPED("plain", AF("\"ipv4-vpn\":{}")));
+	accepted("type: labeled unicast, flowspec and link state of a plain vrf default",
+		 BGP_TYPED("plain", AF("\"ipv4-labeled-unicast\":{\"network\":[{" P4
+				       "}]},\"ipv4-flowspec\":{"
+				       "\"install-interface\":[\"eth0\"]},\"link-state\":{"
+				       "\"distribute-fabric-topology\":{\"enabled\":true}}")));
+	not_of_family("type: the rule of the families comes first, ipv4-vpn of a plain tenant",
+		      "{\"frr-vrf:vrf\":[{\"name\":\"default\",\"type\":\"shared\",\"frr-bgp:bgp\":{"
+		      "\"autonomous-system\":65001}},{\"name\":\"t1\",\"frr-bgp:bgp\":{"
+		      "\"autonomous-system\":65001," VPN4_WRITTEN "}}]}",
+		      TENANT_AF "ipv4-vpn/retain-all-vpn-routes");
 }
 
 int main(int argc, char **argv)
@@ -1642,6 +1683,7 @@ int main(int argc, char **argv)
 	tenant_family_cases();
 	l3vpn_default_cases();
 	instance_xpath_cases();
+	type_cases();
 
 	printf("end.\n");
 

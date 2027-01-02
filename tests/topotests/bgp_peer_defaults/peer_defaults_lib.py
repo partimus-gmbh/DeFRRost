@@ -13,7 +13,7 @@ and the readers of bgpd's answers. A test file that needs more routers names the
 import json
 
 from lib import topotest
-from lib.mgmt_edit import config_loads_ok, datastore, edit_ok
+from lib.mgmt_edit import config_loads_ok, datastore, edit_ok, edits_ok, typed_merge
 from lib.topogen import Topogen
 
 R1 = "192.0.2.1"
@@ -69,17 +69,12 @@ def established(router, address):
     return check
 
 
-BGP = "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp"
+BGP = "/frr-vrf:vrf[name='default']/frr-bgp:bgp"
 
 
 def bgp_merge(router, bgp):
     "Merges bgp, the data of the default instance, into router's model."
-    edit_ok(
-        router,
-        "merge",
-        "/frr-services:services",
-        {"frr-services:services": {"l3vpn": [{"name": "default", "frr-bgp:bgp": bgp}]}},
-    )
+    edits_ok(router, [typed_merge(router, "default", {"frr-bgp:bgp": bgp})])
 
 
 def bgp_remove(router, path=""):

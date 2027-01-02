@@ -37,7 +37,7 @@ from lib.static_sids import sid_text
 from lock_lib import (
     ROUTING,
     contents,
-    l3vpn,
+    vpls,
     names,
     reset,
     routing,
@@ -110,7 +110,7 @@ def test_text_file_waits_for_exclusive_md_session(tgen):
             [
                 {"send": "/!md-cli"},
                 {"send": "edit-config exclusive"},
-                {"send": l3vpn("T45")},
+                {"send": vpls("T45")},
                 HOLDERS,
                 {"shell": start},
                 {"shell": waiting},

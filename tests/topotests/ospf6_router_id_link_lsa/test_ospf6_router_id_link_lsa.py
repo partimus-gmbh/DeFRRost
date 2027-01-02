@@ -47,7 +47,7 @@ sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
 from lib import topotest
-from lib.mgmt_edit import edit_ok
+from lib.mgmt_edit import edit_ok, edits_ok, vrf_edits
 from lib.topogen import Topogen, get_topogen
 from lib.topolog import logger
 
@@ -142,20 +142,19 @@ def test_ospf6_link_lsa_reoriginated_on_router_id_change():
         pytest.skip(tgen.errors)
 
     # r1 has no neighbour yet, so ospf6d accepts the router-id change.
-    edit_ok(
+    edits_ok(
         tgen.gears["r1"],
-        "merge",
-        "/frr-services:services",
-        {
-            "frr-services:services": {
-                "l3vpn": [
+        vrf_edits(
+            "merge",
+            {
+                "frr-vrf:vrf": [
                     {
                         "name": "default",
                         "frr-router:router": {"router-id": NEW_ROUTER_ID},
                     }
                 ]
-            }
-        },
+            },
+        ),
     )
 
     logger.info("waiting for r1 to re-originate its Link-LSA as %s", NEW_ROUTER_ID)

@@ -1,0 +1,8 @@
+{
+  "frr-vrf:vrf": [
+    {
+      "name": "blue",
+      "linux-vrf": "default"
+    }
+  ]
+}

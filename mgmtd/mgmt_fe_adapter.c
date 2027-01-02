@@ -1218,14 +1218,15 @@ static void fe_session_handle_get_data(struct mgmt_fe_session_ctx *session, void
 					      session->session_id, ly_last_errmsg());
 			goto done;
 		} else if (nb_oper_is_yang_lib_query(msg->xpath)) {
-			struct lyd_node *result;
+			struct lyd_node *result, *copy = NULL;
 
 			yang_lyd_trim_xpath(&ylib, msg->xpath);
 			result = ylib;
 			if (CHECK_FLAG(msg->flags, GET_DATA_FLAG_EXACT))
-				result = yang_dnode_get(result, msg->xpath);
+				result = mgmt_ds_exact_data(result, msg->xpath, &copy);
 			(void)fe_session_send_tree_data(session, req_id, false, msg->result_type,
 							wd_options, result, 0);
+			lyd_free_all(copy);
 			goto done;
 		}
 	}

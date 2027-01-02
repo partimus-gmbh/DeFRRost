@@ -407,7 +407,7 @@ static void switch_to(bool md)
 	} else {
 		vty_out(gvty, "Now in the legacy CLI\n");
 		vty_out(gvty,
-			"Model-driven modules are read-only here, change them in the MD-CLI\n");
+			"Model-driven top-level nodes are read-only here, change them in the MD-CLI\n");
 	}
 	md_active = md;
 }

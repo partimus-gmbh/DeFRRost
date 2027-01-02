@@ -39,14 +39,22 @@ import sys
 
 import pytest
 from lib import topotest
-from lib.mgmt_edit import config, config_loads_ok, edit_ok, edit_refused, edits_ok
+from lib.mgmt_edit import (
+    config,
+    config_loads_ok,
+    edit_ok,
+    edit_refused,
+    edits_ok,
+    vrf_edits,
+    VRF_LIST,
+)
 from lib.topogen import Topogen
 
 CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(CWD)
 
 # pylint: disable=C0413
-from services_lib import BGP, with_base
+from services_lib import BGP, DC, join, merge_base, tenant, with_base
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
@@ -57,7 +65,6 @@ ROOT = "/frr-services:services"
 MODULE = "frr-services:services"
 LO = {"r1": "10.0.0.1", "r2": "10.0.0.2"}
 DOMAIN = ROOT + "/domain[name='dc']"
-L3VPN = ROOT + "/l3vpn[name='RED']"
 # the top of frr-bgp: the views and all-instances
 TOP = "/frr-bgp:bgp"
 NEIGHBOR = BGP + "/neighbor[address='192.168.1.2']"
@@ -85,39 +92,27 @@ BASE = {
 
 
 def bd_entry(vni):
-    return L3VPN + "/vpls[name='bd%d']/domain[name='dc']" % vni
+    return ROOT + "/vpls[name='bd%d']/domain[name='dc']" % vni
 
 
 def services(vnis):
     "The domain dc and the tenant RED with a bridge domain per VNI."
-    return {
-        MODULE: {
-            "domain": [{"name": "dc", "transport": {"vxlan": {}}}],
-            "l3vpn": [
-                {
-                    "name": "RED",
-                    "vpls": [
-                        {
-                            "name": "bd%d" % vni,
-                            "domain": [{"name": "dc", "evpn": {"vni": vni}}],
-                        }
-                        for vni in vnis
-                    ],
-                }
-            ],
-        }
-    }
+    vplss = [
+        {"name": "bd%d" % vni, "domain": [{"name": "dc", "evpn": {"vni": vni}}]}
+        for vni in vnis
+    ]
+    return join({MODULE: {"domain": [DC]}}, tenant("RED", vpls=vplss))
 
 
 def bd_data(vni, evpn):
     "The tree of bd<vni>'s entry of the domain with evpn."
     vpls = {"name": "bd%d" % vni, "domain": [{"name": "dc", "evpn": evpn}]}
-    return {MODULE: {"l3vpn": [{"name": "RED", "vpls": [vpls]}]}}
+    return {MODULE: {"vpls": [vpls]}}
 
 
 def domain_data(**fields):
     "The tree of the domain dc with fields."
-    domain = {"name": "dc", "transport": {"vxlan": {}}}
+    domain = {"name": "dc", "transport": {"vxlan": {}}, "underlay-vrf": "default"}
     domain.update(fields)
     return {MODULE: {"domain": [domain]}}
 
@@ -385,12 +380,12 @@ def view_is(tgen, want):
 
 
 def test_base_and_bridge_domains(tgen):
-    "The BGP of l3vpn default with a four-byte AS, the domain and bd100, bd200."
+    "The BGP of vrf default with a four-byte AS, the domain and bd100, bd200."
     r1 = tgen.gears["r1"]
     expect(backends(r1, ["bgpd", "zebra"]), "bgpd or zebra is no backend")
-    edit_ok(r1, "merge", BGP, BASE)
+    merge_base(r1, BASE)
     expect(lambda: check_session(tgen), "no session")
-    edit_ok(r1, "merge", ROOT, services((100, 200)))
+    edits_ok(r1, vrf_edits("merge", services((100, 200))))
     expect(rt3_rds(tgen, ["10.0.0.1:100", "10.0.0.1:200"]), "RT-3 of 100 and 200")
 
 
@@ -423,11 +418,11 @@ def test_four_byte_as_auto_route_target(tgen):
     expect(same_as_r2(as_vni), "as-vni with a four-byte AS")
     expect(r1_vtep_at_r2(tgen, 100, True), "r2 does not import r1's RT-3 of 100")
     for router in (r2, r1):
-        edit_ok(
+        edits_ok(
             router,
-            "merge",
-            ROOT,
-            domain_data(evpn={"auto-route-target-format": "rfc8365"}),
+            vrf_edits(
+                "merge", domain_data(evpn={"auto-route-target-format": "rfc8365"})
+            ),
         )
     expect(same_as_r2(rfc8365), "rfc8365 with a four-byte AS")
     expect(r1_vtep_at_r2(tgen, 100, True), "r2 does not import r1's rfc8365 RT-3")
@@ -551,12 +546,15 @@ def test_duplicate_address_detection(tgen):
             "%s: no duplicate at move %d of the window" % (what, max_moves),
         )
 
-    edit_ok(
+    edits_ok(
         r1,
-        "merge",
-        ROOT,
-        domain_data(
-            evpn={"duplicate-address-detection": {"detect": "enable", "max-moves": 3}}
+        vrf_edits(
+            "merge",
+            domain_data(
+                evpn={
+                    "duplicate-address-detection": {"detect": "enable", "max-moves": 3}
+                }
+            ),
         ),
     )
     threshold(3, "detection on with max-moves 3")
@@ -565,9 +563,8 @@ def test_duplicate_address_detection(tgen):
         r1,
         [
             ("remove", dad, None),
-            (
+            *vrf_edits(
                 "merge",
-                ROOT,
                 domain_data(
                     evpn={"duplicate-address-detection": {"detect": "disable"}}
                 ),
@@ -625,18 +622,18 @@ def test_multihoming_ead_per_evi_send(tgen):
 
     expect(lambda: None if ead_at_r2(tgen, EAD_ES_TAG) else "none", "no EAD-ES at r2")
     expect(evi(True), "no EAD-EVI at r2")
-    edit_ok(
+    edits_ok(
         r1,
-        "merge",
-        ROOT,
-        domain_data(evpn={"multihoming": {"ead-evi-send": "disable"}}),
+        vrf_edits(
+            "merge", domain_data(evpn={"multihoming": {"ead-evi-send": "disable"}})
+        ),
     )
     expect(evi(False), "ead-evi-send disable")
-    edit_ok(
+    edits_ok(
         r1,
-        "merge",
-        ROOT,
-        domain_data(evpn={"multihoming": {"ead-evi-send": "enable"}}),
+        vrf_edits(
+            "merge", domain_data(evpn={"multihoming": {"ead-evi-send": "enable"}})
+        ),
     )
     expect(evi(True), "ead-evi-send enable")
     edit_ok(r1, "remove", DOMAIN + "/evpn/multihoming")
@@ -655,18 +652,19 @@ def test_multihoming_ead_es_route_target(tgen):
 
         return check
 
-    edit_ok(
+    edits_ok(
         r1,
-        "merge",
-        ROOT,
-        domain_data(
-            evpn={
-                "multihoming": {
-                    "ead-es-route-target": {
-                        "as2": [{"global-admin": 65000, "local-admin": 4444}]
+        vrf_edits(
+            "merge",
+            domain_data(
+                evpn={
+                    "multihoming": {
+                        "ead-es-route-target": {
+                            "as2": [{"global-admin": 65000, "local-admin": 4444}]
+                        }
                     }
                 }
-            }
+            ),
         ),
     )
     expect(carries(True), "the EAD-ES route target at r2")
@@ -696,13 +694,17 @@ def test_vxlan_admin_state(tgen):
     r1 = tgen.gears["r1"]
     state = DOMAIN + "/transport/vxlan/admin-state"
     both = ["10.0.0.1:100", "10.0.0.1:200"]
-    edit_ok(
-        r1, "merge", ROOT, domain_data(transport={"vxlan": {"admin-state": "disable"}})
+    edits_ok(
+        r1,
+        vrf_edits(
+            "merge", domain_data(transport={"vxlan": {"admin-state": "disable"}})
+        ),
     )
     expect(rt3_rds(tgen, []), "admin-state disable")
     expect(bgp_without_vni(r1, 100), "bgpd holds VNI 100 with admin-state disable")
-    edit_ok(
-        r1, "merge", ROOT, domain_data(transport={"vxlan": {"admin-state": "enable"}})
+    edits_ok(
+        r1,
+        vrf_edits("merge", domain_data(transport={"vxlan": {"admin-state": "enable"}})),
     )
     expect(rt3_rds(tgen, both), "admin-state enable")
     expect(
@@ -719,7 +721,7 @@ def test_bridge_domain_declared_while_zebra_is_stopped(tgen):
     r1 = tgen.gears["r1"]
     r1.net.killRouterDaemons(["zebra"])
     expect(backends(r1, ["zebra"], present=False), "zebra did not stop")
-    edit_ok(r1, "merge", ROOT, services((100, 200, 300)))
+    edits_ok(r1, vrf_edits("merge", services((100, 200, 300))))
     expect(vni_has(r1, 300, inKernel="False"), "bd300 live without zebra")
     error = r1.net.startRouterDaemons(["zebra"], replay_config=False)
     assert error == "", "starting zebra: %s" % error
@@ -734,69 +736,58 @@ def test_bridge_domain_declared_while_zebra_is_stopped(tgen):
 
 # the tree of the cold start: settings of the domain and of each bridge domain
 FULL_TREE = {
+    VRF_LIST: [{"name": "RED", "type": "tenant"}],
     MODULE: {
         "domain": [
             {
                 "name": "dc",
                 "transport": {"vxlan": {}},
+                "underlay-vrf": "default",
                 "evpn": {
                     "mac-vrf-site-of-origin": {
                         "as2": {"global-admin": 65000, "local-admin": 55}
-                    },
+                    }
                 },
             }
         ],
-        "l3vpn": [
+        "vpls": [
             {
-                "name": "RED",
-                "vpls": [
+                "name": "bd100",
+                "vrf": "RED",
+                "domain": [
                     {
-                        "name": "bd100",
-                        "domain": [
-                            {
-                                "name": "dc",
-                                "evpn": {
-                                    "vni": 100,
-                                    "rd": {
-                                        "as2": {
-                                            "administrator": 65000,
-                                            "assigned-number": 7,
-                                        }
-                                    },
-                                    "route-target": {
-                                        "export": {
-                                            "as2": [
-                                                {
-                                                    "global-admin": 65000,
-                                                    "local-admin": 1111,
-                                                }
-                                            ],
-                                            "auto-route-target": "always",
-                                        }
-                                    },
-                                },
-                            }
-                        ],
-                    },
-                    {
-                        "name": "bd200",
-                        "domain": [
-                            {
-                                "name": "dc",
-                                "evpn": {"vni": 200, "rd": {"auto-index": 9}},
-                            }
-                        ],
-                    },
-                    {
-                        "name": "bd300",
-                        "domain": [
-                            {"name": "dc", "evpn": {"vni": 300, "flooding": "disable"}}
-                        ],
-                    },
+                        "name": "dc",
+                        "evpn": {
+                            "vni": 100,
+                            "rd": {
+                                "as2": {"administrator": 65000, "assigned-number": 7}
+                            },
+                            "route-target": {
+                                "export": {
+                                    "as2": [
+                                        {"global-admin": 65000, "local-admin": 1111}
+                                    ],
+                                    "auto-route-target": "always",
+                                }
+                            },
+                        },
+                    }
                 ],
-            }
+            },
+            {
+                "name": "bd200",
+                "vrf": "RED",
+                "domain": [
+                    {"name": "dc", "evpn": {"vni": 200, "rd": {"auto-index": 9}}}
+                ],
+            },
+            {
+                "name": "bd300",
+                "vrf": "RED",
+                "domain": [{"name": "dc", "evpn": {"vni": 300, "flooding": "disable"}}],
+            },
         ],
-    }
+    },
 }
 
 LIVE = {}
@@ -826,7 +817,7 @@ def test_cold_start_against_live_edit(tgen):
     daemon of r1 stopped and started with the written configuration: r2
     sees r1's routes and r1's bgpd holds its VNIs as they were live."""
     r1 = tgen.gears["r1"]
-    edit_ok(r1, "replace", ROOT, with_base(FULL_TREE, BASE))
+    edits_ok(r1, with_base(FULL_TREE, BASE))
     expect(rt3_rds(tgen, ["65000:7", "10.0.0.1:9"]), "the live tree at r2")
     expect(r1_vtep_at_r2(tgen, 300, False), "bd300 floods by RT-3")
     expect(

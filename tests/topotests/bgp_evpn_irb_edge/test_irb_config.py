@@ -156,11 +156,10 @@ def anycast_oper(leaf, vni, name):
     out = leaf.vtysh_cmd(
         "show mgmt get-data %s with-config json" % VPLS.format(bd(vni)), isjson=True
     )
-    for l3vpn in out.get(MODULE, {}).get("l3vpn", []):
-        for v in l3vpn.get("vpls", []):
-            for a in v.get("irb", {}).get("anycast", []):
-                if a["name"] == name:
-                    return a
+    for v in out.get(MODULE, {}).get("vpls", []):
+        for a in v.get("irb", {}).get("anycast", []):
+            if a["name"] == name:
+                return a
     return {}
 
 
@@ -280,7 +279,9 @@ def new_vpls(irb):
     return (
         "merge",
         ROOT,
-        vpls_merge(300, {"domain": vpls(300)["domain"], "irb": irb}),
+        vpls_merge(
+            300, {"vrf": vpls(300)["vrf"], "domain": vpls(300)["domain"], "irb": irb}
+        ),
     )
 
 

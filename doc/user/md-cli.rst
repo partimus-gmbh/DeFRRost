@@ -7,20 +7,25 @@ The MD-CLI and the legacy CLI
 vtysh has two command line engines.
 
 The **legacy CLI** is the CLI FRR always had: every configuration command
-takes effect at once. It configures every YANG module that is not
-model-driven.
+takes effect at once. It configures every top-level node of the YANG
+schema that is not model-driven.
 
 The **MD-CLI** (model-driven CLI) edits a candidate configuration and applies
 it with a commit. Its commands come from the YANG schema of the model-driven
-modules, so every node of such a module can be configured and read, and
-nothing else. Its workflow follows the model-driven CLI of Nokia SR OS:
+top-level nodes, so every node below such a node can be configured and
+read, and nothing else. Its workflow follows the model-driven CLI of Nokia SR OS:
 configuration modes, a context that moves through the tree, ``compare``,
 ``validate``, ``commit`` and ``info``.
 
-Every YANG module has one owner. A module that carries the ``model-driven``
-extension of :file:`frr-cli.yang` belongs to the MD-CLI, every other module
-to the legacy CLI. Today the model-driven modules are ``frr-services``,
-``frr-cli``, the BGP modules ``frr-bgp``, ``frr-bgp-policy``, ``frr-bgp-bmp``
+Every top-level node of the YANG schema has one owner. The ``model-driven``
+extension of :file:`frr-cli.yang` marks a module, whose top-level nodes then
+all belong to the MD-CLI, or one top-level node, which belongs to the MD-CLI
+while the module's other top-level nodes stay with the legacy CLI: the list
+``vrf`` of ``frr-vrf`` is model-driven (:ref:`vrf-model`), its ``lib`` is not.
+Every other top-level node belongs to the legacy CLI. A node that a module
+augments into the tree of another node belongs to the owner of that tree.
+Today the model-driven configuration is the list ``vrf`` of ``frr-vrf``, the
+modules ``frr-services``, ``frr-cli``, the BGP modules ``frr-bgp``, ``frr-bgp-policy``, ``frr-bgp-bmp``
 and ``frr-bgp-rpki``, zebra's router wide settings ``frr-router``, this
 router's name, domain and logging ``frr-system``, the key chains
 ``frr-key-chain``, the static routes ``frr-static`` (and
@@ -139,8 +144,8 @@ value sets that leaf. Paths start at the context, or at the root when they
 start with ``/``. List entries take their keys after the list name, quoted
 when needed::
 
-   /configure services l3vpn "T10" vrf t10
-   /configure services l3vpn "T10" vpls "bd100" domain "dc" evpn vni 100
+   /configure vrf "T10" linux-vrf t10
+   /configure services vpls "bd100" domain "dc" evpn vni 100
 
 ``?`` lists the words that may follow, with the description of each YANG
 node, and the tab key completes a word, list keys of the candidate
@@ -174,7 +179,7 @@ single value adds one.
 .. clicmd:: edit <create|delete|merge|replace|remove> XPATH [json|xml] [DATA]
 
    Apply a YANG data tree at an xpath, as a NETCONF or RESTCONF edit does.
-   The xpath must name a node of a model-driven module. The rest of the line
+   The xpath must name a node of a model-driven top-level node. The rest of the line
    is the data, JSON unless ``xml`` is given.
 
 .. clicmd:: load <merge|replace> FILE
@@ -190,8 +195,8 @@ single value adds one.
    The legacy configuration is not touched, a commit applies the result.
 
 ``edit``, ``load`` and ``rollback`` work in the exclusive and global modes,
-change only the model-driven modules of the candidate, and are refused whole
-when a change would reach a module of the legacy CLI.
+change only the model-driven top-level nodes of the candidate, and are
+refused whole when a change would reach a top-level node of the legacy CLI.
 
 Compare, validate, commit
 =========================
@@ -252,7 +257,7 @@ Reading the configuration and the state
    ``compare`` and in the saved configuration an unset setting does not
    appear.
 
-``/state`` holds the operational state of the model-driven modules, read
+``/state`` holds the operational state of the model-driven top-level nodes, read
 with ``info`` like the configuration.
 
 ``show`` and ``/show`` run the show commands of the legacy CLI. A whole
@@ -263,7 +268,7 @@ Commits of the two engines
 ==========================
 
 Each engine has its own lock of the candidate and of running. A commit
-commits only the modules of its own engine: a legacy command never takes
+commits only the top-level nodes of its own engine: a legacy command never takes
 along edits that an MD-CLI session has not committed, and an exclusive
 MD-CLI session never blocks the legacy CLI.
 
@@ -279,11 +284,11 @@ Rules of the legacy CLI
 - Every configuration command takes effect at once. There is no candidate,
   no commit and no rollback in the legacy CLI.
 
-- A command whose change reaches a model-driven module is refused before it
+- A command whose change reaches a model-driven top-level node is refused before it
   changes anything, in every daemon and in every input (a terminal,
   ``vtysh -c``, ``vtysh -f``, the startup file, a daemon's own file)::
 
-     % frr-services is model-driven, the MD-CLI configures it
+     % frr-services:services is model-driven, the MD-CLI configures it
 
   The other commands of the same input apply.
 
@@ -302,6 +307,79 @@ Rules of the legacy CLI
   configuration``) and its sqlite rollback log (``--enable-config-rollbacks``)
   are gone.
 
+.. _vrf-model:
+
+The list of VRFs
+================
+
+The list ``vrf`` of ``frr-vrf`` (``/configure vrf NAME``, ``/frr-vrf:vrf``
+in a path or a JSON tree) holds one entry per VRF of this node, with what
+runs in it: the BGP instance (``bgp``), the static routes
+(``static-routes``), zebra's settings (``router``), the BFD sessions
+(``bfd``) and, for a tenant, its EVPN attachment (the ``l3vpn`` block with
+its ``domain`` list). The entry ``default`` is the default VRF. An entry
+that holds nothing is kept and written.
+
+Two things are called VRF here:
+
+- the entry of the list, named by its key ``name`` (up to 64 characters).
+  Every other node that names a VRF of the model names an entry: a bridge
+  domain's ``vrf``, a domain's ``underlay-vrf``, a static next hop's
+  ``vrf``, BGP's ``import-from-instance`` and BMP's ``monitor-instance``.
+- the Linux VRF, the VRF device of the kernel, whose name is at most 15
+  characters. An entry runs in the Linux VRF its ``linux-vrf`` names, else
+  in the one of its own name. A name longer than 15 characters needs
+  ``linux-vrf``. ``default`` takes no ``linux-vrf``, and no ``linux-vrf`` is
+  ``default``. Two entries with one Linux VRF are refused, and a BGP view
+  takes neither the name of an entry nor its Linux VRF.
+
+::
+
+   /configure vrf "red"
+   /configure vrf "tenant-blue-production" linux-vrf blue
+
+.. _vrf-model-type:
+
+The type of a VRF
+-----------------
+
+``type`` says what a VRF may be used for: ``plain`` (the default),
+``underlay``, ``tenant`` or ``shared``. It only gates validation: a commit
+whose configuration its type does not allow is refused, naming the first
+node that needs another type, and a change of the type alone changes
+nothing that runs.
+
+``underlay`` (or ``shared``) is needed for
+
+- the families ``l2vpn-evpn``, ``ipv4-vpn`` and ``ipv6-vpn`` of the VRF's
+  BGP (the instance, a neighbor, an interface neighbor, a group or the
+  ``neighbor-defaults``), and a session's ``domain``,
+- being a domain's ``underlay-vrf``.
+
+``tenant`` (or ``shared``) is needed for
+
+- leaking with the VPN table in a unicast family's ``vpn-leaking``: a switch
+  ``export-to-vpn`` or ``import-from-vpn``, the import or export route
+  targets, the export RD, label, label allocation or next hop,
+- the ``l3vpn`` block: its ``domain`` list (``l3vni``, RD, route targets,
+  IP prefix routes) and the tenant wide ``evpn``,
+- being a bridge domain's ``vrf``.
+
+``plain`` allows none of these. ``shared`` allows all of them, for example
+the default VRF that carries the fabric's sessions and has an L3VNI of its
+own. The type adds no permission beyond these: the VPN, flowspec, labeled
+unicast, link-state and unreachability families stay in ``vrf default``
+only and EVPN in the underlay's instance only, whatever the types. Unicast
+and multicast families, ``import-from-instance``, BMP and RPKI need no
+type.
+
+A bridge domain names its tenant in ``vrf`` (a fixed value of the bridge
+domain): a change of a bridge domain's ``vrf`` retires the bridge domain
+and makes it again in the new tenant, as a delete and an add would.
+
+``info /configure vrf`` shows every entry, ``info /configure vrf "red"``
+one. In JSON the list is ``"frr-vrf:vrf"``.
+
 .. _md-cli-persistence:
 
 The model-driven configuration in the configuration file
@@ -319,24 +397,22 @@ configuration.
    !
    yang-config json
    {
-     "frr-services:services": {
-       "l3vpn": [
-         {
-           "name": "default",
-           "frr-bgp:bgp": {
-             "autonomous-system": 65000,
-             "router-id": "10.10.10.10"
-           }
+     "frr-vrf:vrf": [
+       {
+         "name": "default",
+         "frr-bgp:bgp": {
+           "autonomous-system": 65000,
+           "router-id": "10.10.10.10"
          }
-       ],
-       ...
-     }
+       }
+     ],
+     ...
    }
 
-The BGP of the default VRF is part of ``frr-services``, as the l3vpn named
+The BGP of the default VRF is part of the list of VRFs, as the entry named
 ``default`` (:ref:`bgp-model-mode`). A replace of the model-driven
 configuration (``frr-reload.py --reload``, a ``yang-config json replace``
-section, ``load replace``) with one that has no ``l3vpn default``, a file
+section, ``load replace``) with one that has no ``vrf default``, a file
 without a section included, removes that BGP instance and ends its sessions.
 
 Each loader treats the section as it treats the text:
@@ -371,7 +447,8 @@ section, as one load request: ``vtysh -b``, ``vtysh -f`` and ``vtysh
 --load-mgmtd-replace -f FILE`` all do so. mgmtd
 builds the configuration of the request apart from the candidate and commits
 it in one transaction, or refuses it whole: a line it does not take, a
-section that does not parse or names a module that is not model-driven, a
+section that does not parse or names a top-level node that is not
+model-driven, a
 commit that fails. A refused request changes neither datastore, and vtysh
 prints mgmtd's answer, one line with ``load-answer`` in it, and exits with
 an error. Half of mgmtd's share never takes effect. A file that holds a NUL
