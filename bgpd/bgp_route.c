@@ -4824,7 +4824,7 @@ void bgp_process_main_one(struct bgp *bgp, struct bgp_dest *dest, afi_t afi, saf
 			safi2str(safi), old_select, new_select);
 
 	/* the policy of a default route asks each path of the table, not the best alone */
-	if ((old_select || new_select) && bgp->rmap_def_originate_eval_timer &&
+	if (bgp->rmap_def_originate_eval_timer &&
 	    !event_is_scheduled(bgp->t_rmap_def_originate_eval))
 		event_add_timer(bm->master, update_group_refresh_default_originate_route_map, bgp,
 				bgp->rmap_def_originate_eval_timer,
