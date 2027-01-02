@@ -403,6 +403,7 @@ static struct interface *svi_new(const char *name, vlanid_t vid, vrf_id_t vrf_id
 	zif->link = bridge;
 	zif->link_ifindex = bridge->ifindex;
 	zif->l2info.vl.vid = vid;
+	zebra_l2_upper_set(zif);
 	svi->hw_addr[0] = 0x02;
 	svi->hw_addr[5] = vid;
 	svi->hw_addr_len = ETH_ALEN;
@@ -4508,6 +4509,7 @@ static void ep_many_rows(void)
 		struct zebra_vxlan_vni tmp = { .vni = 10000 + i, .access_vlan = 100 + i % 3000 };
 
 		(void)hash_get(zif->l2info.vxl.vni_info.vni_table, &tmp, zebra_vxlan_vni_alloc);
+		zebra_vxlan_if_vni_written(zif, &tmp);
 		zevpn = zebra_evpn_add(10000 + i);
 		zevpn->key = (struct zevpn_inst_key){ ZEVPN_INST_L2, "dc", "many" };
 		zevpn_vxlan_if_set(zevpn, vx, true);

@@ -58,14 +58,8 @@ extern void zevpn_l3_run_starts(struct zevpn_l3_run *run);
  * what that was told. It asks nobody what has happened and does nothing if
  * nothing differs. asked: bgpd is told in any case. Nobody else calls it than
  * zevpn_look_due(), a tenant's loss and a request for one tenant.
- *
- * A round is one look behind the other with nothing changed in between.
- * More than a few search the interfaces once for all of them. NULL: a round of one.
  */
-struct zevpn_l3_round;
-extern struct zevpn_l3_round *zevpn_l3_round_begin(unsigned int looks);
-extern void zevpn_l3_round_end(struct zevpn_l3_round **round);
-extern void zevpn_l3_look(struct zebra_l3vni *zl3vni, bool asked, struct zevpn_l3_round *round);
+extern void zevpn_l3_look(struct zebra_l3vni *zl3vni, bool asked);
 /*
  * The interface ends and the instance stands on it. Its rows are looked at under
  * the interface's index of now, then the binding names it no more. bgpd is told

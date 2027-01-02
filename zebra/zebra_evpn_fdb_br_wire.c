@@ -103,11 +103,6 @@ static void speaker_l3(struct zebra_l3vni *zl3vni, struct speakers_walk *walk)
 		walk->found.l3 = zl3vni;
 }
 
-static void speaker_l3_each(struct hash_bucket *bucket, void *arg)
-{
-	speaker_l3(bucket->data, arg);
-}
-
 static int speaker_vni(struct zebra_if *zif, struct zebra_vxlan_vni *vnip, void *arg)
 {
 	struct zebra_evpn *zevpn = zebra_evpn_lookup(vnip->vni);
@@ -131,6 +126,7 @@ static struct zfdb_br_speakers speakers_find(const struct interface *br_if, vlan
 {
 	struct speakers_walk walk = { .br_if = br_if, .vlan = vlan };
 	bool filters = IS_ZEBRA_IF_BRIDGE_VLAN_AWARE((const struct zebra_if *)br_if->info);
+	struct speakers_walk others = walk;
 	struct zebra_l3vni *zl3vni;
 	struct zebra_evpn *zevpn;
 	vni_t vni;
@@ -150,10 +146,14 @@ static struct zfdb_br_speakers speakers_find(const struct interface *br_if, vlan
 	zl3vni = vni ? zl3vni_lookup(vni) : NULL;
 	if (zl3vni && zebra_vxlan_bound_via(zl3vni->binding->vxlan_if, vni, br_if, vlan))
 		walk.found.l3 = zl3vni;
+	if (walk.found.l2 && walk.found.l3)
+		return walk.found;
+	/* the bridge names one VNI of a VLAN, and none once that has left */
+	zebra_vxlan_vlan_carriers_walk(vlan, speaker_vni, &others);
 	if (!walk.found.l2)
-		zevpn_bindings_each(speaker_l2, &walk);
-	if (!walk.found.l3 && zrouter.l3vni_table)
-		hash_iterate(zrouter.l3vni_table, speaker_l3_each, &walk);
+		walk.found.l2 = others.found.l2;
+	if (!walk.found.l3)
+		walk.found.l3 = others.found.l3;
 	return walk.found;
 }
 
@@ -172,58 +172,12 @@ struct zfdb_br_speakers zfdb_br_speakers(const struct interface *br_if, vlanid_t
 	return kept[slot].speakers;
 }
 
-/*
- * The L2 instances that were found by a look through all of them, for a VLAN
- * whose VNI the bridge's table does not name: it keeps one VNI of a VLAN, and
- * none any more once that has left, whoever else is there. Most VLANs without
- * a VNI are in no instance at all, and each of their hosts asks. So what was
- * found is kept until somebody tells that who has a VLAN has changed.
- */
-#define LISTENERS_KEPT 4096
-
-static struct {
-	/* it grows with each change, what was found before counts no more */
-	uint64_t change;
-	struct {
-		uint64_t change;
-		ifindex_t br_ifindex;
-		vlanid_t vlan;
-		/* 0: there is none */
-		vni_t vni;
-	} kept[LISTENERS_KEPT];
-} listeners = { .change = 1 };
-
-void zfdb_br_listeners_changed(void)
-{
-	listeners.change++;
-}
-
 static struct zebra_evpn *l2_bound(vni_t vni, const struct interface *br_if, vlanid_t vlan)
 {
 	struct zebra_evpn *zevpn = vni ? zebra_evpn_lookup(vni) : NULL;
 
 	return zevpn && zebra_vxlan_bound_via(zevpn->binding->vxlan_if, vni, br_if, vlan) ? zevpn
 											  : NULL;
-}
-
-static struct zebra_evpn *l2_looked_for(const struct interface *br_if, vlanid_t vlan)
-{
-	__typeof__(listeners.kept[0]) *last =
-		&listeners.kept[(br_if->ifindex * 31U + vlan) % LISTENERS_KEPT];
-	struct zebra_evpn *zevpn;
-
-	if (last->change == listeners.change && last->br_ifindex == br_if->ifindex &&
-	    last->vlan == vlan) {
-		zevpn = l2_bound(last->vni, br_if, vlan);
-		if (zevpn || !last->vni)
-			return zevpn;
-	}
-	zevpn = zfdb_br_speakers(br_if, vlan).l2;
-	last->change = listeners.change;
-	last->br_ifindex = br_if->ifindex;
-	last->vlan = vlan;
-	last->vni = zevpn ? zevpn->vni : 0;
-	return zevpn;
 }
 
 struct zebra_evpn *zfdb_br_listener(const struct interface *br_if, vlanid_t vlan)
@@ -234,7 +188,7 @@ struct zebra_evpn *zfdb_br_listener(const struct interface *br_if, vlanid_t vlan
 	if (!vlan || !IS_ZEBRA_IF_BRIDGE_VLAN_AWARE((const struct zebra_if *)br_if->info))
 		return zfdb_br_speakers(br_if, vlan).l2;
 	zevpn = l2_bound(zebra_l2_bridge_if_vni_find(br_if->info, vlan), br_if, vlan);
-	return zevpn ? zevpn : l2_looked_for(br_if, vlan);
+	return zevpn ? zevpn : zfdb_br_speakers(br_if, vlan).l2;
 }
 
 /* ---- the claims ---- */
@@ -735,7 +689,6 @@ void zfdb_br_kick_vlan_rows(const struct interface *br_if, vlanid_t vlan)
 	struct zfdb_table *table = table_get();
 	struct zfdb_key key = key_of(br_if, vlan, NULL);
 
-	zfdb_br_listeners_changed();
 	if (table && key.incarnation)
 		zfdb_table_kick_vni(table, key.ifindex, key.incarnation, key.vlan);
 	zneigh_kick_vlan(br_if, vlan);
@@ -746,7 +699,6 @@ void zfdb_br_kick_bridge(const struct interface *br_if)
 	struct zfdb_table *table = table_get();
 	struct zfdb_key key = key_of(br_if, 0, NULL);
 
-	zfdb_br_listeners_changed();
 	if (table && key.incarnation)
 		zfdb_table_kick_device(table, key.ifindex, key.incarnation);
 	zneigh_kick_bridge(br_if);
@@ -961,7 +913,6 @@ void zfdb_br_show(struct vty *vty, struct json_object *json, const struct zevpn_
 void zfdb_br_device_ended(ifindex_t ifindex, int64_t incarnation)
 {
 	/* another bridge can have the number */
-	zfdb_br_listeners_changed();
 	if (!br_rows.made)
 		return;
 	/* the rows went with the bridge, a remote FIB hears that of each */

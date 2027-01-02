@@ -674,6 +674,7 @@ static void vlan_of(struct interface *vxlan, vni_t vni, vlanid_t vlan)
 	if (was)
 		zebra_evpn_vl_vxl_deref(was, vni, zif);
 	vnip->access_vlan = vlan;
+	zebra_vxlan_if_vni_written(zif, vnip);
 	zebra_evpn_vl_vxl_ref(vlan, vni, zif);
 	zfdb_br_kick_vlan(br, was);
 	zfdb_dev_kick_device(vxlan);
@@ -686,6 +687,7 @@ static struct interface *vxlan_new(const char *name, vni_t vni)
 
 	zif->l2info.vxl.vni_info.iftype = ZEBRA_VXLAN_IF_VNI;
 	zif->l2info.vxl.vni_info.vni.vni = vni;
+	zebra_vxlan_if_vni_written(zif, &zif->l2info.vxl.vni_info.vni);
 	port_in(ifp);
 	return ifp;
 }
@@ -698,6 +700,7 @@ static struct interface *svi_new(const char *name, vlanid_t vlan)
 	zif->link = br;
 	zif->link_ifindex = br->ifindex;
 	zif->l2info.vl.vid = vlan;
+	zebra_l2_upper_set(zif);
 	device_told(ifp);
 	return ifp;
 }
@@ -1006,6 +1009,7 @@ static void index_again(void)
 	zevpn_set_svi(evpn->binding, NULL);
 	device_ends(svi10);
 	((struct zebra_if *)svi10->info)->l2info.vl.vid = 40;
+	zebra_l2_upper_set(svi10->info);
 	device_told(svi10);
 	answer_all();
 	memset(kernel, 0, sizeof(kernel));
@@ -1458,8 +1462,10 @@ static void two_in_a_vlan_single(void)
 	struct hash *table = zebra_vxlan_vni_table_create();
 	struct zebra_if *zif = single->info;
 
-	for (unsigned int i = 0; i < array_size(vnis); i++)
+	for (unsigned int i = 0; i < array_size(vnis); i++) {
 		(void)hash_get(table, &vnis[i], zebra_vxlan_vni_alloc);
+		zebra_vxlan_if_vni_written(zif, &vnis[i]);
+	}
 	zif->l2info.vxl.vni_info.iftype = ZEBRA_VXLAN_IF_SVD;
 	zif->l2info.vxl.vni_info.vni_table = table;
 	port_in(single);
@@ -1657,6 +1663,7 @@ int main(int argc, char **argv)
 	zif = vx->info;
 	zif->l2info.vxl.vni_info.iftype = ZEBRA_VXLAN_IF_VNI;
 	zif->l2info.vxl.vni_info.vni.vni = 100;
+	zebra_vxlan_if_vni_written(zif, &zif->l2info.vxl.vni_info.vni);
 	port_in(vx);
 	evpn = zebra_evpn_add(100);
 	evpn->key = (struct zevpn_inst_key){ ZEVPN_INST_L2, "dc", "bd100" };

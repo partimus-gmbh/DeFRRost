@@ -36,6 +36,15 @@ extern void zebra_vxlan_vni_table_destroy(struct hash *vni_table);
 extern int zebra_vxlan_if_vni_table_create(struct zebra_if *zif);
 extern int zebra_vxlan_if_vni_table_destroy(struct zebra_if *zif);
 /*
+ * vnip, of the device or its table, has just come or got another VLAN. Who writes
+ * one of them calls it: who asks for the devices of a VNI or a VLAN finds none else.
+ * A map does it by itself (zebra_vxlan_if_vni_table_add_update()).
+ */
+extern void zebra_vxlan_if_vni_written(const struct zebra_if *zif,
+				       const struct zebra_vxlan_vni *vnip);
+/* The one VNI of a traditional device ends with it */
+extern void zebra_vxlan_if_own_vni_end(const struct zebra_if *zif);
+/*
  * The device's entry of the VNI. One that is leaving is found: what hangs on the VNI
  * ends with it. Whether the device carries the VNI is asked with !vnip->leaving, and
  * the walks below pass over a leaving one.
@@ -140,6 +149,11 @@ extern void zebra_vxlan_vni_carriers_walk(vni_t vni, const struct interface *exc
 					  void (*func)(struct interface *ifp,
 						       struct zebra_vxlan_vni *vnip, void *arg),
 					  void *arg);
+/* The same for the VNIs that have the VLAN, on any bridge, the lowest VNI first */
+extern void zebra_vxlan_vlan_carriers_walk(vlanid_t vlan,
+					   int (*func)(struct zebra_if *zif,
+						       struct zebra_vxlan_vni *vnip, void *arg),
+					   void *arg);
 extern struct interface *zebra_vxlan_vni_device(vni_t vni, const struct interface *except);
 /* The same for all VNIs at once, by one walk over the devices, in the order of the VNIs (darr) */
 extern struct zevpn_l2_carrier *zebra_vxlan_carriers_all(void);

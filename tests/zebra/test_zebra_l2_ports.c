@@ -118,6 +118,7 @@ static struct interface *port_new(const char *name, ifindex_t ifindex, vni_t vni
 	zif->zif_slave_type = ZEBRA_IF_SLAVE_BRIDGE;
 	zif->l2info.vxl.vni_info.iftype = ZEBRA_VXLAN_IF_VNI;
 	zif->l2info.vxl.vni_info.vni.vni = vni;
+	zebra_vxlan_if_vni_written(zif, &zif->l2info.vxl.vni_info.vni);
 	return vx;
 }
 

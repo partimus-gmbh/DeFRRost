@@ -67,6 +67,19 @@ struct zebra_l2info_bridge {
 	struct zebra_l2_bridge_if bridge;
 };
 
+PREDECL_RBTREE_UNIQ(zif_uppers);
+
+/* A VLAN or MAC-VLAN device among those on its lower link (zebra_l2_uppers_walk()) */
+struct zif_upper {
+	struct zif_uppers_item item;
+	/* 0: in no tree */
+	ifindex_t lower;
+	/* 0 of a MAC-VLAN */
+	vlanid_t vlan;
+	ifindex_t ifindex;
+	struct zebra_if *zif;
+};
+
 /* zebra L2 interface information - VLAN interface */
 struct zebra_l2info_vlan {
 	vlanid_t vid; /* VLAN id */
@@ -231,6 +244,18 @@ extern void
 zebra_l2_bridge_add_update(struct interface *ifp,
 			   const struct zebra_l2info_bridge *bridge_info);
 extern void zebra_l2_bridge_del(struct interface *ifp);
+/*
+ * zif's kind, its lower link or its VLAN is another one, or the kind ends (drop).
+ * Who writes one of the three calls it: a device that is not found here is no SVI.
+ */
+extern void zebra_l2_upper_set(struct zebra_if *zif);
+extern void zebra_l2_upper_drop(struct zebra_if *zif);
+/*
+ * The VLAN devices of a VLAN on lower, or with vlan 0 the MAC-VLANs on it, the lowest
+ * index first, until func returns ZNS_WALK_STOP
+ */
+extern void zebra_l2_uppers_walk(ifindex_t lower, vlanid_t vlan,
+				 int (*func)(struct interface *ifp, void *arg), void *arg);
 extern void zebra_l2_vlanif_update(struct interface *ifp,
 				   const struct zebra_l2info_vlan *vlan_info);
 extern void zebra_l2_greif_add_update(struct interface *ifp,

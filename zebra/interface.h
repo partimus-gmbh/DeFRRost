@@ -211,6 +211,7 @@ struct zebra_if {
 	/* Link fields - for sub-interfaces. */
 	ifindex_t link_ifindex;
 	struct interface *link;
+	struct zif_upper upper;
 
 #define INTERFACE_SPEED_ERROR_READ    -1
 #define INTERFACE_SPEED_ERROR_UNKNOWN -2

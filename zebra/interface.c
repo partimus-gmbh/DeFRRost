@@ -231,6 +231,8 @@ static void zebra_if_kind_release(struct zebra_if *zif)
 		/* a traditional device's one VNI is a value in the table's place */
 		if (IS_ZEBRA_VXLAN_IF_SVD(zif))
 			zebra_vxlan_if_vni_table_destroy(zif);
+		else
+			zebra_vxlan_if_own_vni_end(zif);
 		break;
 	case ZEBRA_IF_OTHER:
 	case ZEBRA_IF_VRF:
@@ -246,6 +248,7 @@ static void zebra_if_kind_release(struct zebra_if *zif)
 		break;
 	}
 	memset(&zif->l2info, 0, sizeof(zif->l2info));
+	zebra_l2_upper_drop(zif);
 }
 
 /*
@@ -1116,6 +1119,7 @@ void zebra_if_update_link(struct interface *ifp, ifindex_t link_ifindex)
 	zif = (struct zebra_if *)ifp->info;
 	zif->link_ifindex = link_ifindex;
 	zif->link = if_lookup_by_index_per_ns(zebra_ns_get(), link_ifindex);
+	zebra_l2_upper_set(zif);
 }
 
 /*
@@ -1805,6 +1809,7 @@ static inline void zebra_if_set_ziftype(struct interface *ifp,
 		/* a VXLAN device carries no VNI until its add */
 		zebra_if_kind_release(zif);
 		zif->zif_type = zif_type;
+		zebra_l2_upper_set(zif);
 		/* If the if_type has been set to bond initialize ES info
 		 * against it. XXX - note that we don't handle the case where
 		 * a zif changes from bond to non-bond; it is really
