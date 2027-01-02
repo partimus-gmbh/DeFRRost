@@ -4770,6 +4770,8 @@ int zebra_vxlan_dp_network_mac_add(struct interface *ifp, struct interface *br_i
 {
 	struct zebra_evpn_es *es;
 	struct interface *acc_ifp;
+	struct zebra_if *zif = ifp->info;
+	struct zebra_vxlan_vni *vnip = NULL;
 
 	/* If netlink message is with vid, it will have no nexthop.
 	 * So skip it.
@@ -4781,9 +4783,14 @@ int zebra_vxlan_dp_network_mac_add(struct interface *ifp, struct interface *br_i
 		return 0;
 	}
 
-	/* Get vxlan's vid for netlink message has no it. */
-	vid = ((struct zebra_if *)ifp->info)
-		      ->l2info.vxl.vni_info.vni.access_vlan;
+	/*
+	 * The message has no VLAN: take the access VLAN of the VNI. A device
+	 * for all VNIs keeps it per VNI in a table, and what the device of
+	 * one VNI has in that place of the union is not a VLAN there.
+	 */
+	if (vni || IS_ZEBRA_VXLAN_IF_VNI(zif))
+		vnip = zebra_vxlan_if_vni_find(zif, vni);
+	vid = vnip ? vnip->access_vlan : 0;
 
 	/*
 	 * An extern_learn entry to a VTEP, without a nexthop group, is one
