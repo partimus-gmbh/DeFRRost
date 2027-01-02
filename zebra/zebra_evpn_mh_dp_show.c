@@ -254,14 +254,52 @@ static const char *dp_reasons_text(char *buf, size_t len, const struct zevpn_dp_
 /* a text for each kind of reason */
 #define DP_REASONS_LEN (ZEVPN_DP_REASON_MAX * 160)
 
+/*
+ * A line for the log that is not written yet, with all it says: the segment, its port and
+ * the devices can have gone or have another name by then.
+ */
+struct dp_line {
+	enum {
+		DP_LINE_LASTS,
+		DP_LINE_CLOSED,
+		DP_LINE_PER_VNI,
+		DP_LINE_ON_TOP,
+		DP_LINE_COVERED,
+	} kind;
+	char esi[ESI_STR_LEN];
+	char port[IFNAMSIZ];
+	/* LASTS: the state. CLOSED: of whom, since when. PER_VNI, ON_TOP: the device, its bridge */
+	const char *state;
+	char whom[DP_WHOM_LEN];
+	char since[DP_TIME_LEN];
+	char dev[DP_DEV_LEN];
+	char bridge[DP_DEV_LEN];
+	/* LASTS, CLOSED: a darr */
+	char *reasons;
+};
+
+/* a darr, in the order in which it was found */
+static struct dp_line *dp_lines;
+
+static struct dp_line *dp_line_add(const struct zebra_evpn_es *es, int kind)
+{
+	struct dp_line *line = darr_appendz(dp_lines);
+
+	line->kind = kind;
+	strlcpy(line->esi, es->esi_str, sizeof(line->esi));
+	strlcpy(line->port, es->zif->ifp->name, sizeof(line->port));
+	return line;
+}
+
 void zebra_evpn_mh_dp_es_log(const struct zebra_evpn_es *es, const struct zevpn_dp_verdict *verdict)
 {
+	struct dp_line *line = dp_line_add(es, DP_LINE_LASTS);
 	struct zevpn_dp_verdict first = *verdict;
 	char reason[DP_REASONS_LEN];
 
 	first.reason_count = MIN(first.reason_count, 1);
-	zlog_warn("Ethernet segment %s on %s: BUM filter %s: %s", es->esi_str, es->zif->ifp->name,
-		  dp_state_text(first.state), dp_reasons_text(reason, sizeof(reason), &first));
+	line->state = dp_state_text(first.state);
+	line->reasons = darr_strdup(dp_reasons_text(reason, sizeof(reason), &first));
 }
 
 /* Whose filters a port that stays closed waits for. */
@@ -276,34 +314,71 @@ static const char *dp_whom(char buf[DP_WHOM_LEN], const struct zevpn_dp_verdict 
 void zebra_evpn_mh_dp_es_closed(const struct zebra_evpn_es *es,
 				const struct zevpn_dp_verdict *verdict)
 {
-	char reasons[DP_REASONS_LEN], at[DP_TIME_LEN], whom[DP_WHOM_LEN];
+	struct dp_line *line = dp_line_add(es, DP_LINE_CLOSED);
+	char reasons[DP_REASONS_LEN], whom[DP_WHOM_LEN];
 
-	zlog_warn("Ethernet segment %s on %s: broadcast of the overlay stays closed since %s, until the filters for %s are there: %s",
-		  es->esi_str, es->zif->ifp->name, dp_time(at, verdict->closed_since),
-		  dp_whom(whom, verdict), dp_reasons_text(reasons, sizeof(reasons), verdict));
+	dp_time(line->since, verdict->closed_since);
+	strlcpy(line->whom, dp_whom(whom, verdict), sizeof(line->whom));
+	line->reasons = darr_strdup(dp_reasons_text(reasons, sizeof(reasons), verdict));
 }
 
 void zebra_evpn_mh_dp_es_warn(const struct zebra_evpn_es *es,
 			      const struct zevpn_dp_uncovered *uncovered)
 {
-	const char *port = es->zif->ifp->name;
-	char dev[DP_DEV_LEN], bridge[DP_DEV_LEN];
+	struct dp_line *line =
+		dp_line_add(es, uncovered->kind == ZEVPN_DP_REASON_START     ? DP_LINE_COVERED
+				: uncovered->kind == ZEVPN_DP_REASON_PER_VNI ? DP_LINE_PER_VNI
+									     : DP_LINE_ON_TOP);
+
+	if (line->kind == DP_LINE_COVERED)
+		return;
+	dp_dev_name(line->dev, uncovered->device);
+	dp_dev_name(line->bridge, uncovered->bridge);
+}
+
+static void dp_line_write(const struct dp_line *line)
+{
 	const char *harm =
 		"Broadcast is NOT filtered: a host behind the segment would get each frame twice and hear its own ones. The members of the port are held down until this is over.";
 
-	if (uncovered->kind == ZEVPN_DP_REASON_START) {
-		zlog_notice("Ethernet segment %s on %s: no unsupported VXLAN device or sub-interface any more",
-			    es->esi_str, port);
-		return;
-	}
-	dp_dev_name(dev, uncovered->device);
-	dp_dev_name(bridge, uncovered->bridge);
-	if (uncovered->kind == ZEVPN_DP_REASON_PER_VNI)
+	switch (line->kind) {
+	case DP_LINE_LASTS:
+		zlog_warn("Ethernet segment %s on %s: BUM filter %s: %s", line->esi, line->port,
+			  line->state, line->reasons);
+		break;
+	case DP_LINE_CLOSED:
+		zlog_warn("Ethernet segment %s on %s: broadcast of the overlay stays closed since %s, until the filters for %s are there: %s",
+			  line->esi, line->port, line->since, line->whom, line->reasons);
+		break;
+	case DP_LINE_PER_VNI:
 		zlog_warn("Ethernet segment %s on %s is NOT SUPPORTED: %s in bridge %s is a VXLAN device for one VNI. %s Use one device in external vnifilter mode",
-			  es->esi_str, port, dev, bridge, harm);
-	else
+			  line->esi, line->port, line->dev, line->bridge, harm);
+		break;
+	case DP_LINE_ON_TOP:
 		zlog_warn("Ethernet segment %s on %s is NOT SUPPORTED: sub-interface %s of the port is in bridge %s. %s Put %s itself into a VLAN-aware bridge with one device in external vnifilter mode",
-			  es->esi_str, port, dev, bridge, harm, port);
+			  line->esi, line->port, line->dev, line->bridge, harm, line->port);
+		break;
+	case DP_LINE_COVERED:
+		zlog_notice("Ethernet segment %s on %s: no unsupported VXLAN device or sub-interface any more",
+			    line->esi, line->port);
+		break;
+	}
+}
+
+bool zebra_evpn_mh_dp_lines(void)
+{
+	return darr_len(dp_lines);
+}
+
+void zebra_evpn_mh_dp_lines_write(void)
+{
+	struct dp_line *line;
+
+	darr_foreach_p (dp_lines, line) {
+		dp_line_write(line);
+		darr_free(line->reasons);
+	}
+	darr_free(dp_lines);
 }
 
 const struct zevpn_dp_es *zebra_evpn_mh_dp_es_of(const struct zevpn_dp_facts *facts,

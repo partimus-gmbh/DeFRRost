@@ -36,6 +36,7 @@
 #include "zebra/zebra_evpn_domain.h"
 #include "zebra/zebra_evpn_fdb_wire.h"
 #include "zebra/zebra_evpn_mh.h"
+#include "zebra/zebra_evpn_mh_dp.h"
 #include "zebra/zebra_l2_bridge_if.h"
 #include "zebra/zebra_neigh.h"
 #include "zebra/zebra_ns.h"
@@ -62,7 +63,7 @@ void zebra_finalize(struct event *event)
 static int failed;
 
 /* what the dataplane was told of a port since the last check */
-static char told[1024];
+static char told[2048];
 
 __typeof__(dplane_br_port_update) __wrap_dplane_br_port_update;
 
@@ -833,6 +834,88 @@ static void configured_first_rows(void)
 	check("none asks for bypass", "closed, 1 peers, group");
 }
 
+static void line_told(struct zlog_target *target, struct zlog_msg *msgs[], size_t n)
+{
+	for (size_t i = 0; i < n; i++) {
+		size_t len, used = strlen(told);
+		const char *text = zlog_msg_text(msgs[i], &len);
+
+		snprintfrr(told + used, sizeof(told) - used, "%s%s %.*s", used ? " | " : "",
+			   zlog_msg_prio(msgs[i]) == LOG_WARNING ? "warning:" : "notice:", (int)len,
+			   text);
+	}
+}
+
+/*
+ * What a pass has to tell is composed in front of its writes and written behind them. By
+ * then the segment can have gone.
+ */
+static void line_rows(void)
+{
+	static struct zlog_target target = { .prio_min = LOG_NOTICE, .logfn = line_told };
+	const struct zevpn_dp_verdict missing = {
+		.state = ZEVPN_DP_NOT_ENFORCED,
+		.reason_count = 2,
+		.reasons = { { .kind = ZEVPN_DP_REASON_NOT_BRIDGED },
+			     { .kind = ZEVPN_DP_REASON_QDISCS } },
+		.closed_without = { .ipa_type = IPADDR_V4, .ipaddr_v4.s_addr = htonl(0xc0000207) },
+	};
+	const struct zevpn_dp_uncovered per_vni = { .kind = ZEVPN_DP_REASON_PER_VNI,
+						    .device = 901,
+						    .bridge = 902 };
+	const struct zevpn_dp_uncovered on_top = { .kind = ZEVPN_DP_REASON_ON_TOP,
+						   .device = 903,
+						   .bridge = 902 };
+	const struct zevpn_dp_uncovered none = { .kind = ZEVPN_DP_REASON_START };
+	const struct zebra_evpn_es *es = port->es_info.es;
+	char *closed;
+
+	settle();
+	told[0] = '\0';
+	zlog_target_replace(NULL, &target);
+
+	zebra_evpn_mh_dp_es_log(es, &missing);
+	check("lines: composed, and not written", "");
+	zebra_evpn_mh_dp_lines_write();
+	check("lines: a state that lasts, with its first reason",
+	      "warning: Ethernet segment 00:01:02:03:04:05:06:07:08:09 on bond2: BUM filter not enforced: not bridged");
+
+	zebra_evpn_mh_dp_es_closed(es, &missing);
+	zebra_evpn_mh_dp_lines_write();
+	/* the time of the day is that of the machine */
+	closed = strstr(told, "closed since ");
+	if (closed) {
+		closed += strlen("closed since ");
+		memmove(closed, closed + strcspn(closed, ","),
+			strlen(closed + strcspn(closed, ",")) + 1);
+	}
+	check("lines: a port that stays closed, with all reasons",
+	      "warning: Ethernet segment 00:01:02:03:04:05:06:07:08:09 on bond2: broadcast of the overlay stays closed since , until the filters for VTEP 192.0.2.7 are there: not bridged; the qdiscs cannot be read");
+
+	zebra_evpn_mh_dp_es_warn(es, &per_vni);
+	zebra_evpn_mh_dp_lines_write();
+	check("lines: a device for one VNI",
+	      "warning: Ethernet segment 00:01:02:03:04:05:06:07:08:09 on bond2 is NOT SUPPORTED: device 901 in bridge device 902 is a VXLAN device for one VNI. Broadcast is NOT filtered: a host behind the segment would get each frame twice and hear its own ones. The members of the port are held down until this is over. Use one device in external vnifilter mode");
+	zebra_evpn_mh_dp_es_warn(es, &on_top);
+	zebra_evpn_mh_dp_lines_write();
+	check("lines: a sub-interface of the port",
+	      "warning: Ethernet segment 00:01:02:03:04:05:06:07:08:09 on bond2 is NOT SUPPORTED: sub-interface device 903 of the port is in bridge device 902. Broadcast is NOT filtered: a host behind the segment would get each frame twice and hear its own ones. The members of the port are held down until this is over. Put bond2 itself into a VLAN-aware bridge with one device in external vnifilter mode");
+
+	/* two passes, and the segment is deleted before what they have to tell is written */
+	zebra_evpn_mh_dp_es_log(es, &missing);
+	zebra_evpn_mh_dp_es_warn(es, &none);
+	zebra_evpn_es_detach(port->es_info.es);
+	assert(!port->es_info.es);
+	settle();
+	told[0] = '\0';
+	zebra_evpn_mh_dp_lines_write();
+	check("lines: of two passes, in their order, and the segment has gone",
+	      "warning: Ethernet segment 00:01:02:03:04:05:06:07:08:09 on bond2: BUM filter not enforced: not bridged | notice: Ethernet segment 00:01:02:03:04:05:06:07:08:09 on bond2: no unsupported VXLAN device or sub-interface any more");
+	zebra_evpn_mh_dp_lines_write();
+	check("lines: each once", "");
+	zlog_target_replace(&target, NULL);
+}
+
 /* zebra's modules with its callbacks, as zebra/main.c has them */
 static const struct frr_yang_module_info *const modules[] = { ZEBRA_YANG_MODULES };
 
@@ -871,6 +954,7 @@ int main(int argc, char **argv)
 	alone_rows();
 	replaced_rows();
 	configured_first_rows();
+	line_rows();
 
 	/* the dataplane's provider and the requests it queued stay: no thread runs it */
 	_exit(failed);

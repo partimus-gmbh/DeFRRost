@@ -902,6 +902,23 @@ extern enum zevpn_dp_warning zevpn_dp_warned_step(enum zevpn_dp_reason_kind *war
 extern void zevpn_dp_verdict(struct zevpn_dp_verdict *verdict, const struct zevpn_dp_view *view,
 			     const struct zevpn_dp_es *es, int64_t now);
 
+/*
+ * The same for more than one segment of the view: what does not depend on the segment, each
+ * device with its look and what is wanted there, is put together once. The view has to stay
+ * as it is until _fini().
+ */
+struct dp_ctx;
+struct zevpn_dp_picture {
+	/* a darr of one */
+	struct dp_ctx *ctx;
+};
+extern void zevpn_dp_picture_make(struct zevpn_dp_picture *picture,
+				  const struct zevpn_dp_view *view, int64_t now);
+extern void zevpn_dp_picture_verdict(struct zevpn_dp_verdict *verdict,
+				     const struct zevpn_dp_picture *picture,
+				     const struct zevpn_dp_es *es);
+extern void zevpn_dp_picture_fini(struct zevpn_dp_picture *picture);
+
 extern enum zevpn_dp_state zevpn_dp_reason_state(enum zevpn_dp_reason_kind kind);
 
 /* The devices of the segment that its verdict is about, a darr the caller frees. */

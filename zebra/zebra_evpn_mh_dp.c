@@ -86,6 +86,8 @@ static struct {
 	bool ring_bell;
 	struct event *t_ring;
 	struct event *t_wake;
+	/* what the passes have for the log, behind their writes */
+	struct event *t_lines;
 } dp;
 
 static int64_t dp_now(void)
@@ -457,19 +459,21 @@ static struct zevpn_dp_view dp_view(void)
  * A state that is not in force and lasts gets a line in the log, one for each
  * reason. What the filters do not cover gets one at once, and one when it is over.
  */
-static void dp_tell_log(const struct zevpn_dp_view *view)
+static void dp_judge(const struct zevpn_dp_view *view)
 {
 	const struct zevpn_dp_es *fact;
+	struct zevpn_dp_picture picture;
 	struct zevpn_dp_verdict verdict;
 	enum zevpn_dp_warning warning;
 	struct zebra_evpn_es *es;
 	struct listnode *node;
 
+	zevpn_dp_picture_make(&picture, view, dp.now);
 	for (ALL_LIST_ELEMENTS_RO(zmh_info->local_es_list, node, es)) {
 		fact = zebra_evpn_mh_dp_es_of(view->facts, es);
 		if (!fact)
 			continue;
-		zevpn_dp_verdict(&verdict, view, fact, dp.now);
+		zevpn_dp_picture_verdict(&verdict, &picture, fact);
 		if (zevpn_dp_lasting_step(&es->dp_lasting, &verdict, dp.loop.start_over))
 			zebra_evpn_mh_dp_es_log(es, &verdict);
 		if (zevpn_dp_waited_step(&es->dp_waited, &verdict, dp.now))
@@ -481,6 +485,12 @@ static void dp_tell_log(const struct zevpn_dp_view *view)
 			zebra_evpn_mh_es_covered(es,
 						 verdict.uncovered.kind == ZEVPN_DP_REASON_START);
 	}
+	zevpn_dp_picture_fini(&picture);
+}
+
+static void dp_lines_due(struct event *event)
+{
+	zebra_evpn_mh_dp_lines_write();
 }
 
 static void dp_pass_end(void)
@@ -536,7 +546,9 @@ static void dp_pass_end(void)
 		zlog_debug("segment filters: a pass over %u devices took %" PRId64 " us, %u writes",
 			   dp.pass.look_count, dp.pass.ended - dp.pass.began,
 			   (unsigned int)darr_len(plan.writes));
-	dp_tell_log(&view);
+	dp_judge(&view);
+	if (zebra_evpn_mh_dp_lines())
+		event_add_event(zrouter.master, dp_lines_due, NULL, 0, &dp.t_lines);
 	zevpn_dp_sending_begin(&dp.sending, &plan, view.facts);
 	event.plan = &dp.sending.plan;
 	event.facts = view.facts;
@@ -821,6 +833,8 @@ void zebra_evpn_mh_dp_stop(void)
 	hook_unregister(zebra_tc_result, dp_tc_result);
 	event_cancel(&dp.t_ring);
 	event_cancel(&dp.t_wake);
+	event_cancel(&dp.t_lines);
+	zebra_evpn_mh_dp_lines_write();
 	if (dp.started)
 		zevpn_dp_loop_fini(&dp.loop);
 	dp_looks_free(&dp.run);
