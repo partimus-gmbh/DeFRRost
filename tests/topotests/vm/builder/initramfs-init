@@ -1,0 +1,69 @@
+#!/bin/sh
+# SPDX-License-Identifier: ISC
+#
+# Copyright (c) 2026 Robin Christ for partimus GmbH
+#
+# /init of the topotest VM initramfs (busybox). Loads the modules the
+# kernel needs for the root disk and the shares, mounts the rootfs,
+# copies the kernel's modules from the initramfs into a tmpfs on
+# /usr/lib/modules, then hands over to tini and topotest-vm-init.
+
+# On failure power off, so run.sh sees QEMU stop at once. With
+# topotest.debug on the kernel command line drop to a shell instead.
+fail() {
+	echo "initramfs: $*"
+	if grep -qw topotest.debug /proc/cmdline; then
+		exec sh
+	fi
+	echo 1 > /proc/sys/kernel/sysrq
+	echo o > /proc/sysrq-trigger
+	sleep 60
+}
+
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+mount -t devtmpfs devtmpfs /dev
+
+while read -r m; do
+	insmod "/lib/modules/$m.ko" || echo "initramfs: insmod $m failed"
+done < /modules.order
+
+# The root disk is the file system labelled topotest-root (virtio-blk in
+# the local VM, SCSI on Proxmox VE). Disks probe asynchronously, wait up
+# to 10 s.
+i=0
+while ! root=$(findfs LABEL=topotest-root 2>/dev/null); do
+	i=$((i + 1))
+	[ $i -le 200 ] || fail "no disk labelled topotest-root"
+	sleep 0.05
+done
+
+# topotest.overlay=<size> (pve.sh): the root disk is read-only, a tmpfs
+# of that size takes every write. Otherwise (run.sh) the root is
+# mounted writable, QEMU throws the writes away (snapshot=on).
+ovl=$(sed -n 's/.*topotest\.overlay=\([^ ]*\).*/\1/p' /proc/cmdline)
+if [ -n "$ovl" ]; then
+	mkdir -p /lower /rw
+	mount -t ext4 -o ro,noload "$root" /lower || fail "cannot mount $root"
+	mount -t tmpfs -o "size=$ovl,mode=755" tmpfs /rw || fail "cannot mount the tmpfs"
+	mkdir -p /rw/upper /rw/work
+	mount -t overlay -o lowerdir=/lower,upperdir=/rw/upper,workdir=/rw/work overlay /newroot ||
+		fail "cannot mount the overlay"
+else
+	mount -t ext4 -o rw "$root" /newroot || fail "cannot mount $root"
+fi
+# The modules come with the kernel in the initramfs (build.sh), the
+# root disk has none. switch_root empties the initramfs, so they move
+# into a tmpfs of their own.
+kver=$(uname -r)
+[ -d "/modroot/$kver" ] || fail "the initramfs has no modules for $kver, rebuild it with build.sh"
+mkdir -p /newroot/usr/lib/modules
+mount -t tmpfs -o mode=755 modules /newroot/usr/lib/modules ||
+	fail "cannot mount the modules tmpfs"
+cp -a "/modroot/$kver" /newroot/usr/lib/modules/ || fail "cannot copy the modules"
+rm -rf /modroot
+
+umount /proc
+umount /sys
+mount -o move /dev /newroot/dev
+exec switch_root /newroot /usr/bin/tini -- /usr/local/sbin/topotest-vm-init
