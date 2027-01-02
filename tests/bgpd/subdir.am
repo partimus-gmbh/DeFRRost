@@ -1667,6 +1667,26 @@ nodist_tests_bgpd_test_bgp_nht_vrf_link_SOURCES = \
 	# end
 EXTRA_DIST += tests/bgpd/test_bgp_nht_vrf_link.py
 
+# the connected prefixes of an instance while addresses, its VRF and it go
+if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_connected
+endif
+tests_bgpd_test_bgp_connected_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_connected_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_connected_LDADD = $(BGP_TEST_LDADD)
+tests_bgpd_test_bgp_connected_SOURCES = \
+	tests/bgpd/test_bgp_connected.c \
+	tests/bgpd/test_bgp_schema.c \
+	tests/bgpd/test_bgp_schema.h \
+	# end
+nodist_tests_bgpd_test_bgp_connected_SOURCES = \
+	yang/frr-bgp.yang.c \
+	yang/frr-bfd.yang.c \
+	yang/frr-bgp-policy.yang.c \
+	yang/frr-services.yang.c \
+	# end
+EXTRA_DIST += tests/bgpd/test_bgp_connected.py
+
 # what the entries of one address ask zebra, and which of them take an answer
 if BGPD
 check_PROGRAMS += tests/bgpd/test_bgp_nht_question
