@@ -17,7 +17,7 @@ tests_vtysh_test_vtysh_deliver_SOURCES = \
 	# end
 EXTRA_DIST += tests/vtysh/test_vtysh_deliver.py
 # the vtysh binary itself, no program of its own
-EXTRA_DIST += tests/vtysh/test_vtysh_exit.py
+EXTRA_DIST += tests/vtysh/test_vtysh_deliver_exit.py
 
 tests_vtysh_test_vtysh_input_CFLAGS = $(TESTS_CFLAGS)
 tests_vtysh_test_vtysh_input_CPPFLAGS = $(TESTS_CPPFLAGS)
