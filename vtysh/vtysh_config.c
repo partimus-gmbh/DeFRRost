@@ -396,8 +396,6 @@ void vtysh_config_parse_line(void *arg, const char *line)
 			}
 		} else if (strncmp(line, "interface", strlen("interface")) == 0)
 			config = config_get(INTERFACE_NODE, line);
-		else if (strncmp(line, "pseudowire", strlen("pseudowire")) == 0)
-			config = config_get(PW_NODE, line);
 		else if (strncmp(line, "vrf", strlen("vrf")) == 0)
 			config = config_get(VRF_NODE, line);
 		else if (strncmp(line, "nexthop-group", strlen("nexthop-group"))

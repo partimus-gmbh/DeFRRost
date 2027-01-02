@@ -448,8 +448,16 @@ static int rmap_clause_validate(const struct nb_context *context, const struct l
 	row = routemap_clause_by_value(yang_dnode_get_string(dnode, "%s", key));
 	if (!row)
 		return NB_OK;
-	if (!(context && context->snapshot) && !routemap_clause_runtime_ok(row, errmsg, errmsg_len))
+	switch (nb_runtime_check(context, routemap_clause_runtime_ok(row, errmsg, errmsg_len))) {
+	case NB_RUNTIME_REFUSE:
 		return NB_ERR_VALIDATION;
+	case NB_RUNTIME_INACTIVE:
+		/* its entry holds it inactive, as below */
+		errmsg[0] = '\0';
+		break;
+	case NB_RUNTIME_APPLY:
+		break;
+	}
 
 	LY_LIST_FOR (lyd_child(lyd_parent(dnode)), sibling) {
 		if (sibling == dnode || sibling->schema != dnode->schema)
@@ -477,8 +485,9 @@ static int rmap_value_validate(struct nb_cb_modify_args *args, bool set, bool ge
 {
 	const char *value = yang_dnode_get_string(args->dnode, NULL);
 
-	if (!generic || (args->context && args->context->snapshot) ||
-	    route_map_rule_compiles(set, rule, value))
+	if (!generic ||
+	    nb_runtime_check(args->context, route_map_rule_compiles(set, rule, value)) !=
+		    NB_RUNTIME_REFUSE)
 		return NB_OK;
 	snprintfrr(args->errmsg, args->errmsg_len, "%s %s: the value \"%s\" is not valid here",
 		   set ? "set" : "match", rule, value);

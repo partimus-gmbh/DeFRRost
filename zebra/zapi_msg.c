@@ -3397,15 +3397,10 @@ static void zread_pseudowire(ZAPI_HANDLER_ARGS)
 	pw = zebra_pw_find(zvrf, ifname);
 	switch (hdr->command) {
 	case ZEBRA_PW_ADD:
-		if (pw) {
+		if (!zebra_pw_client_add(zvrf, ifname, protocol, client))
 			flog_warn(EC_ZEBRA_PSEUDOWIRE_EXISTS,
-				  "%s: pseudowire %s already exists [%s]",
-				  __func__, ifname,
+				  "%s: pseudowire %s already exists [%s]", __func__, ifname,
 				  zserv_command_string(hdr->command));
-			return;
-		}
-
-		zebra_pw_add(zvrf, ifname, protocol, client);
 		break;
 	case ZEBRA_PW_DELETE:
 		if (!pw || pw->client != client) {

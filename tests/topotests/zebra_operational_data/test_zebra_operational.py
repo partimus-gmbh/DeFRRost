@@ -11,6 +11,7 @@ Test zebra operational values
 
 import pytest
 import json
+from lib.mgmt_edit import edit_ok
 from lib.topogen import Topogen
 from lib.topolog import logger
 from lib import topotest
@@ -48,29 +49,38 @@ def tgen(request):
     tgen.stop_topology()
 
 
+def set_ipv6_forwarding(router, on):
+    edit_ok(
+        router,
+        "merge",
+        "/frr-router:router",
+        {"frr-router:router": {"forwarding": {"ipv6": on}}},
+    )
+
+
 def test_zebra_operationalr(tgen):
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
 
     r1 = tgen.gears["r1"]
 
-    output = json.loads(r1.vtysh_cmd("show mgmt get-data /frr-zebra:zebra/state"))
+    output = json.loads(r1.vtysh_cmd("show mgmt get-data /frr-router:router/state"))
 
     logger.info("Output")
     logger.info(output)
 
     logger.info("Ensuring that the max-multipath value is returned")
-    assert "max-multipath" in output["frr-zebra:zebra"]["state"].keys()
+    assert "max-multipath" in output["frr-router:router"]["state"].keys()
 
     logger.info("Checking IP forwarding states")
-    state = output["frr-zebra:zebra"]["state"]
-    assert "ip-forwarding" in state.keys(), "IPv4 forwarding state not found"
+    state = output["frr-router:router"]["state"]
+    assert "ipv4-forwarding" in state.keys(), "IPv4 forwarding state not found"
     assert "ipv6-forwarding" in state.keys(), "IPv6 forwarding state not found"
     assert "mpls-forwarding" in state.keys(), "MPLS forwarding state not found"
 
     # Verify the values are boolean
     assert isinstance(
-        state["ip-forwarding"], bool
+        state["ipv4-forwarding"], bool
     ), "IPv4 forwarding state should be boolean"
     assert isinstance(
         state["ipv6-forwarding"], bool
@@ -85,12 +95,12 @@ def test_zebra_operationalr(tgen):
     initial_ipv6_state = state["ipv6-forwarding"]
 
     # Turn off IPv6 forwarding
-    r1.vtysh_cmd("configure terminal\nno ipv6 forwarding\nexit")
+    set_ipv6_forwarding(r1, False)
 
     # Get updated state with timeout for state transition
     def check_ipv6_forwarding_disabled():
-        output = json.loads(r1.vtysh_cmd("show mgmt get-data /frr-zebra:zebra"))
-        new_state = output["frr-zebra:zebra"]["state"]
+        output = json.loads(r1.vtysh_cmd("show mgmt get-data /frr-router:router"))
+        new_state = output["frr-router:router"]["state"]
         return new_state["ipv6-forwarding"] is False
 
     _, result = topotest.run_and_expect(
@@ -100,12 +110,12 @@ def test_zebra_operationalr(tgen):
 
     # Restore original state if it was enabled
     if initial_ipv6_state:
-        r1.vtysh_cmd("configure terminal\nipv6 forwarding\nexit")
+        set_ipv6_forwarding(r1, True)
 
         # Verify state is restored with timeout
         def check_ipv6_forwarding_restored():
-            output = json.loads(r1.vtysh_cmd("show mgmt get-data /frr-zebra:zebra"))
-            final_state = output["frr-zebra:zebra"]["state"]
+            output = json.loads(r1.vtysh_cmd("show mgmt get-data /frr-router:router"))
+            final_state = output["frr-router:router"]["state"]
             return final_state["ipv6-forwarding"] is True
 
         _, result = topotest.run_and_expect(

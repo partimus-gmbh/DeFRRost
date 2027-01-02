@@ -1491,11 +1491,16 @@ static void interface_vrf_change(enum dplane_op_e op, struct vrf *vrf, vrf_id_t 
 			zlog_debug("DPLANE_OP_INTF_UPDATE for VRF %s(%u) table %u", name, vrf_id,
 				   tableid);
 
+		struct vrf *had = vrf_lookup_by_id(vrf_id);
+		bool renamed = had && strcmp(had->name, name);
+
 		vrf = vrf_update(vrf_id, name);
 		if (!vrf) {
 			flog_err(EC_LIB_INTERFACE, "VRF %s id %u not created", name, vrf_id);
 			return;
 		}
+		if (renamed && vrf == had)
+			zebra_vrf_renamed(vrf);
 
 		/*
 		 * This is the only place that we get the actual kernel table_id

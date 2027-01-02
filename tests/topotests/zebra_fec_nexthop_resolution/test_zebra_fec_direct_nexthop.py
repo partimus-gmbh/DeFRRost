@@ -14,7 +14,7 @@ FEC 10.0.1.1/32 has a label forwarding entry that needs no resolution.
 
 - fec-nexthop-resolution set to true on r3: the entry stays, in zebra and
   in the kernel.
-- no mpls fec nexthop-resolution (resolution off again): the entry stays.
+- mpls-fec-nexthop-resolution removed (resolution off again): the entry stays.
   frr-vrf is configured by the legacy CLI, whose no form sets the leaf to
   false; its removal (the destroy) is checked with no vrf in
   bgp_evpn_zebra_model/test_zebra_no_vrf_settings.py. Both reevaluate the
@@ -36,7 +36,8 @@ sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
 from lib import topotest
-from lib.mgmt_edit import config, edit_ok
+from lib.mgmt_edit import edit_ok
+from lib.router_model import fec_nexthop_resolution
 from lib.topogen import Topogen
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
@@ -195,18 +196,18 @@ def test_resolution_on_keeps_the_entry(tgen):
     r3 = tgen.gears["r3"]
     label = fec_label(r3)
     at = log_length(r3)
-    config(r3, "configure terminal\nmpls fec nexthop-resolution\n")
+    fec_nexthop_resolution(r3, True)
     expect(lambda: processed(r3, label, at), "entry processed")
     assert check_entry(r3) is None, check_entry(r3)
 
 
 def test_resolution_off_keeps_the_entry(tgen):
-    """no mpls fec nexthop-resolution (resolution off): the reevaluation
+    """mpls-fec-nexthop-resolution removed (resolution off): the reevaluation
     processes the entry, which stays, in zebra and in the kernel."""
     r3 = tgen.gears["r3"]
     label = fec_label(r3)
     at = log_length(r3)
-    config(r3, "configure terminal\nno mpls fec nexthop-resolution\n")
+    fec_nexthop_resolution(r3, False)
     expect(lambda: processed(r3, label, at), "entry processed")
     assert check_entry(r3) is None, check_entry(r3)
 
@@ -279,10 +280,10 @@ def test_reevaluation_frees_the_route_node(tgen):
             lambda: None if fec_label(r3, extra) else "no FEC label of %s" % extra,
             "FEC of %s" % extra,
         )
-        for setting in ("", "no "):
+        for setting in (True, False):
             label = fec_label(r3, extra)
             at = log_length(r3)
-            config(r3, "configure terminal\n%smpls fec nexthop-resolution\n" % setting)
+            fec_nexthop_resolution(r3, setting)
             expect(lambda: processed(r3, label, at), "entry processed")
     finally:
         edit_ok(r1, "remove", network)

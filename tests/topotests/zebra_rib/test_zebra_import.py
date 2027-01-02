@@ -18,8 +18,14 @@ import platform
 # Import topogen and topotest helpers
 from lib import topotest
 from lib.topogen import Topogen, get_topogen
-from lib.mgmt_edit import edit_ok, rejections, vtysh_ok
+from lib.mgmt_edit import edit_ok, edit_refused
 from lib.policy_model import running
+from lib.router_model import (
+    TOP,
+    check_table_imports,
+    table_import,
+    table_import_delete,
+)
 from lib.topolog import logger
 from lib.common_config import step, write_test_header
 
@@ -222,20 +228,6 @@ def route_maps(r1):
     return [m["name"] for m in running(r1, "frr-route-map:lib").get("route-map", [])]
 
 
-def check_show_running(r1, present=None, absent=None):
-    showrun = r1.vtysh_cmd("show running")
-
-    for entry in present or []:
-        if entry not in showrun:
-            return f"Missing '{entry}' in show running:\n{showrun}"
-
-    for entry in absent or []:
-        if entry in showrun:
-            return f"Unexpected '{entry}' in show running:\n{showrun}"
-
-    return None
-
-
 def test_zebra_urib_import(request):
     "Verify router starts with the initial URIB"
     tgen = get_topogen()
@@ -254,12 +246,7 @@ def test_zebra_urib_import(request):
     _, result = topotest.run_and_expect(test_func, None, count=20, wait=1)
     assert result is None, '"r1" JSON output mismatches'
 
-    r1.vtysh_cmd(
-        """
-        conf term
-         ip import-table 10 
-        """
-    )
+    table_import(r1, "ipv4-unicast", 10)
 
     import_json_file = "{}/r1/import_table_2.json".format(CWD)
     expected = json.loads(open(import_json_file).read())
@@ -267,7 +254,9 @@ def test_zebra_urib_import(request):
     _, result = topotest.run_and_expect(test_func, None, count=20, wait=1)
     assert result is None, '"r1" JSON output mismatches'
 
-    test_func = partial(check_show_running, r1, present=["ip import-table 10"])
+    test_func = partial(
+        check_table_imports, r1, present=[("ipv4-unicast", 10, None, None)]
+    )
     _, result = topotest.run_and_expect(test_func, None)
     assert result is None, result
 
@@ -299,29 +288,19 @@ def test_zebra_urib_import(request):
     assert result is None, '"r1" JSON output mismatches'
 
     step("Disable table import and verify it goes back to the initial table")
-    r1.vtysh_cmd(
-        """
-        conf term
-         no ip import-table 10 
-        """
-    )
+    table_import_delete(r1, "ipv4-unicast", 10)
 
     expected = json.loads(open(initial_json_file).read())
     test_func = partial(topotest.router_json_cmp, r1, "show ip route json", expected)
     _, result = topotest.run_and_expect(test_func, None)
     assert result is None, '"r1" JSON output mismatches'
 
-    test_func = partial(check_show_running, r1, absent=["ip import-table 10"])
+    test_func = partial(check_table_imports, r1, absent=[("ipv4-unicast", 10)])
     _, result = topotest.run_and_expect(test_func, None)
     assert result is None, result
 
     step("Re-import with distance and verify correct distance")
-    r1.vtysh_cmd(
-        """
-        conf term
-         ip import-table 10 distance 123
-        """
-    )
+    table_import(r1, "ipv4-unicast", 10, distance=123)
 
     import_json_file = "{}/r1/import_table_4.json".format(CWD)
     expected = json.loads(open(import_json_file).read())
@@ -363,18 +342,13 @@ def test_zebra_urib_import(request):
     r1.run(f"ip route del table 10 {replace_prefix} via 10.0.0.2 dev r1-eth0")
 
     test_func = partial(
-        check_show_running, r1, present=["ip import-table 10 distance 123"]
+        check_table_imports, r1, present=[("ipv4-unicast", 10, 123, None)]
     )
     _, result = topotest.run_and_expect(test_func, None)
     assert result is None, result
 
     step("Re-import with route-map and verify show running")
-    r1.vtysh_cmd(
-        """
-        conf term
-         no ip import-table 10 distance 123
-        """
-    )
+    table_import_delete(r1, "ipv4-unicast", 10)
     edit_ok(
         r1,
         "merge",
@@ -390,12 +364,7 @@ def test_zebra_urib_import(request):
             }
         },
     )
-    r1.vtysh_cmd(
-        """
-        conf term
-         ip import-table 10 distance 123 route-map IMPORT-FILTER
-        """
-    )
+    table_import(r1, "ipv4-unicast", 10, distance=123, route_map="IMPORT-FILTER")
 
     expected = json.loads(open(import_json_file).read())
     test_func = partial(topotest.router_json_cmp, r1, "show ip route json", expected)
@@ -403,9 +372,9 @@ def test_zebra_urib_import(request):
     assert result is None, '"r1" JSON output mismatches'
 
     test_func = partial(
-        check_show_running,
+        check_table_imports,
         r1,
-        present=["ip import-table 10 distance 123 route-map IMPORT-FILTER"],
+        present=[("ipv4-unicast", 10, 123, "IMPORT-FILTER")],
     )
     _, result = topotest.run_and_expect(test_func, None)
     assert result is None, result
@@ -413,18 +382,13 @@ def test_zebra_urib_import(request):
         r1
     ), "route-map IMPORT-FILTER not in mgmtd's running data"
 
-    r1.vtysh_cmd(
-        """
-        conf term
-         no ip import-table 10 route-map IMPORT-FILTER
-        """
-    )
+    table_import_delete(r1, "ipv4-unicast", 10)
     edit_ok(r1, "delete", "/frr-route-map:lib/route-map[name='IMPORT-FILTER']")
 
     test_func = partial(
-        check_show_running,
+        check_table_imports,
         r1,
-        absent=["ip import-table 10 distance 123 route-map IMPORT-FILTER"],
+        absent=[("ipv4-unicast", 10)],
     )
     _, result = topotest.run_and_expect(test_func, None)
     assert result is None, result
@@ -448,12 +412,7 @@ def test_zebra_static_route_preferred_over_sharp_import(request):
     prefix = "10.50.50.50/32"
     prefix_start = "10.50.50.50"
 
-    r1.vtysh_cmd(
-        """
-        conf term
-         ip import-table 10 distance 123
-        """
-    )
+    table_import(r1, "ipv4-unicast", 10, distance=123)
 
     step("Install a static route into table 10")
     r1.vtysh_cmd(
@@ -510,13 +469,8 @@ def test_zebra_import_kernel_route_removed(request):
     r1 = tgen.gears["r1"]
     _cleanup_added_import_test_routes(r1)
 
-    r1.vtysh_cmd(
-        """
-        conf term
-         ip import-table 10 distance 123
-         ipv6 import-table 10
-        """
-    )
+    table_import(r1, "ipv4-unicast", 10, distance=123)
+    table_import(r1, "ipv6-unicast", 10)
     r1.run("ip link add imp0 type dummy")
     r1.run("ip link set imp0 up")
 
@@ -552,12 +506,7 @@ def test_zebra_import_kernel_route_removed(request):
     assert result is None, result
 
     r1.run("ip link del imp0")
-    r1.vtysh_cmd(
-        """
-        conf term
-         no ipv6 import-table 10
-        """
-    )
+    table_import_delete(r1, "ipv6-unicast", 10)
 
 
 def test_zebra_mrib_import(request):
@@ -579,12 +528,7 @@ def test_zebra_mrib_import(request):
     _, result = topotest.run_and_expect(test_func, None)
     assert result is None, '"r1" JSON output mismatches'
 
-    r1.vtysh_cmd(
-        """
-        conf term
-         ip import-table 10 mrib
-        """
-    )
+    table_import(r1, "ipv4-multicast", 10)
 
     import_json_file = "{}/r1/import_mrib_table_2.json".format(CWD)
     expected = json.loads(open(import_json_file).read())
@@ -592,7 +536,9 @@ def test_zebra_mrib_import(request):
     _, result = topotest.run_and_expect(test_func, None)
     assert result is None, '"r1" JSON output mismatches'
 
-    test_func = partial(check_show_running, r1, present=["ip import-table 10 mrib"])
+    test_func = partial(
+        check_table_imports, r1, present=[("ipv4-multicast", 10, None, None)]
+    )
     _, result = topotest.run_and_expect(test_func, None)
     assert result is None, result
 
@@ -624,29 +570,19 @@ def test_zebra_mrib_import(request):
     assert result is None, '"r1" JSON output mismatches'
 
     step("Disable table import and verify it goes back to the initial table")
-    r1.vtysh_cmd(
-        """
-        conf term
-         no ip import-table 10 mrib
-        """
-    )
+    table_import_delete(r1, "ipv4-multicast", 10)
 
     expected = json.loads(open(initial_json_file).read())
     test_func = partial(topotest.router_json_cmp, r1, "show ip rpf json", expected)
     _, result = topotest.run_and_expect(test_func, None)
     assert result is None, '"r1" JSON output mismatches'
 
-    test_func = partial(check_show_running, r1, absent=["ip import-table 10 mrib"])
+    test_func = partial(check_table_imports, r1, absent=[("ipv4-multicast", 10)])
     _, result = topotest.run_and_expect(test_func, None)
     assert result is None, result
 
     step("Re-import with distance and verify correct distance")
-    r1.vtysh_cmd(
-        """
-        conf term
-         ip import-table 10 mrib distance 123
-        """
-    )
+    table_import(r1, "ipv4-multicast", 10, distance=123)
 
     import_json_file = "{}/r1/import_mrib_table_4.json".format(CWD)
     expected = json.loads(open(import_json_file).read())
@@ -655,7 +591,7 @@ def test_zebra_mrib_import(request):
     assert result is None, '"r1" JSON output mismatches'
 
     test_func = partial(
-        check_show_running, r1, present=["ip import-table 10 mrib distance 123"]
+        check_table_imports, r1, present=[("ipv4-multicast", 10, 123, None)]
     )
     _, result = topotest.run_and_expect(test_func, None)
     assert result is None, result
@@ -673,25 +609,36 @@ def test_zebra_import_bad_values(request):
     r1 = tgen.gears["r1"]
     _cleanup_added_import_test_routes(r1)
 
-    # 0, 254 and 255 are outside the range of the command, 252 is refused
-    # by frr-zebra
-    invids = [0, 252, 254, 255]
+    # 0 is no table, 252 to 255 are the kernel's reserved tables (compat,
+    # default, main, local)
+    invids = [0, 252, 253, 254, 255]
     step("Verify invalid table IDs are rejected")
     for tid in invids:
-        rc, stdout, stderr = r1.net.cmd_status(
-            f"vtysh -c 'conf term' -c 'ip import-table {tid}'", warn=False
+        edit_refused(
+            r1,
+            "merge",
+            TOP,
+            {
+                "frr-router:router": {
+                    "rib": {
+                        "kernel-table-import": [
+                            {"afi-safi": "ipv4-unicast", "table-id": tid}
+                        ]
+                    }
+                }
+            },
+            "out of the allowed range",
+            TOP,
         )
-        assert rejections(
-            stdout + stderr
-        ), f"Pass with invalid table ID {tid}: {stdout}"
 
     valids = [1, 251]
     step("Verify valid table IDs are accepted")
     for tid in valids:
-        rc, stdout, stderr = r1.net.cmd_status(
-            f"vtysh -c 'conf term' -c 'ip import-table {tid}'", warn=False
+        table_import(r1, "ipv4-unicast", tid)
+        assert (
+            check_table_imports(r1, present=[("ipv4-unicast", tid, None, None)]) is None
         )
-        vtysh_ok(r1, f"ip import-table {tid}", rc, stdout + stderr)
+        table_import_delete(r1, "ipv4-unicast", tid)
 
 
 def test_memory_leak():

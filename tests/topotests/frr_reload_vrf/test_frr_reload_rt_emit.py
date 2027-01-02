@@ -93,7 +93,7 @@ def test_single_delete_matches_lines_to_config(reload, entry):
 @pytest.mark.parametrize(
     "entry",
     [
-        (("no ipv6 forwarding",), None),
+        (("no debug zebra events",), None),
         (("ip route 192.0.2.0/24 192.0.2.1",), None),
         (("no bgp community-list standard CL",), None),
         (VRF_CTX, "vni 4001"),

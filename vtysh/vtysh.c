@@ -1412,13 +1412,6 @@ static struct cmd_node interface_node = {
 	.prompt = "%s(config-if)# ",
 };
 
-static struct cmd_node pw_node = {
-	.name = "pw",
-	.node = PW_NODE,
-	.parent_node = CONFIG_NODE,
-	.prompt = "%s(config-pw)# ",
-};
-
 static struct cmd_node segment_routing_node = {
 	.name = "segment-routing",
 	.node = SEGMENT_ROUTING_NODE,
@@ -2426,15 +2419,6 @@ DEFUNSH(VTYSH_INTERFACE, vtysh_interface, vtysh_interface_cmd,
 	return CMD_SUCCESS;
 }
 
-DEFUNSH(VTYSH_MGMTD, vtysh_pseudowire, vtysh_pseudowire_cmd,
-	"pseudowire IFNAME",
-	"Static pseudowire configuration\n"
-	"Pseudowire name\n")
-{
-	vty->node = PW_NODE;
-	return CMD_SUCCESS;
-}
-
 DEFUNSH(VTYSH_NH_GROUP,
 	vtysh_nexthop_group, vtysh_nexthop_group_cmd,
 	"nexthop-group NHGNAME",
@@ -2495,18 +2479,6 @@ DEFUNSH(VTYSH_INTERFACE, vtysh_quit_interface, vtysh_quit_interface_cmd, "quit",
 	"Exit current mode and down to previous mode\n")
 {
 	return vtysh_exit_interface(self, vty, argc, argv);
-}
-
-DEFUNSH(VTYSH_MGMTD, vtysh_exit_pseudowire, vtysh_exit_pseudowire_cmd, "exit",
-	"Exit current mode and down to previous mode\n")
-{
-	return vtysh_exit(vty);
-}
-
-DEFUNSH(VTYSH_MGMTD, vtysh_quit_pseudowire, vtysh_quit_pseudowire_cmd, "quit",
-	"Exit current mode and down to previous mode\n")
-{
-	return vtysh_exit_pseudowire(self, vty, argc, argv);
 }
 
 static char *do_prepend(struct vty *vty, struct cmd_token **argv, int argc)
@@ -4942,7 +4914,6 @@ void vtysh_init_vty(void)
 	install_node(&pim_node);
 	install_node(&pim6_node);
 	install_node(&link_params_node);
-	install_node(&pw_node);
 	install_node(&vrf_node);
 	install_node(&vty_node);
 	install_node(&srv6_node);
@@ -5148,10 +5119,6 @@ void vtysh_init_vty(void)
 	install_element(LINK_PARAMS_NODE, &vtysh_exit_link_params_cmd);
 	install_element(LINK_PARAMS_NODE, &vtysh_quit_link_params_cmd);
 
-	install_element(CONFIG_NODE, &vtysh_pseudowire_cmd);
-	install_element(PW_NODE, &vtysh_end_all_cmd);
-	install_element(PW_NODE, &vtysh_exit_pseudowire_cmd);
-	install_element(PW_NODE, &vtysh_quit_pseudowire_cmd);
 
 	install_element(CONFIG_NODE, &vtysh_vrf_cmd);
 	install_element(VRF_NODE, &exit_vrf_config_cmd);

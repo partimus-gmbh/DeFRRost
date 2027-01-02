@@ -521,12 +521,16 @@ module frr-services {
   typedef linux-ifname {
     type string {
       length "1..15";
-      pattern '[!-.0-~]+';
+      pattern '[!-.0-9;-~]+';
+      pattern '\.\.?' {
+        modifier invert-match;
+      }
     }
     description
-      "FRR/Linux device name: printable ASCII without space and '/', at
-       most IFNAMSIZ - 1 bytes. ASCII makes the length in characters the
-       length in bytes, so a name is stored and compared unchanged.";
+      "FRR/Linux device name: printable ASCII without space, '/' and ':',
+       not '.' or '..', at most IFNAMSIZ - 1 bytes, as the kernel takes a
+       device name. ASCII makes the length in characters the length in
+       bytes, so a name is stored and compared unchanged.";
   }
 
   typedef irb-advertise-state {

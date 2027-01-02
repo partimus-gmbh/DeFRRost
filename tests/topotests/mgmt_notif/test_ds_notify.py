@@ -16,6 +16,7 @@ import re
 import pytest
 from lib.common_config import step
 from lib.topogen import Topogen
+from lib.router_model import l3vpn_router_delete, l3vpn_router_merge, router_config
 from lib.topotest import json_cmp
 from munet.base import Timeout
 from munet.testing.util import readline, retry, waitline
@@ -308,7 +309,8 @@ def test_backend_datastore_router_id(tgen):
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
 
-    r1 = tgen.gears["r1"].net
+    gear = tgen.gears["r1"]
+    r1 = gear.net
 
     check_kernel_32(r1, "11.11.11.11", 1, "")
 
@@ -352,14 +354,14 @@ def test_backend_datastore_router_id(tgen):
             wait=1,
         )
         assert ok, result
-        r1.cmd_raises('vtysh -c "conf t" -c "router-id 1.2.3.4"')
+        l3vpn_router_merge(gear, "default", {"router-id": "1.2.3.4"})
         wait_op_json(
             p.stdout,
             "REPLACE",
             '/frr-vrf:lib/vrf[name="default"]/frr-zebra:zebra/router-id',
             js4_chg,
         )
-        r1.cmd_raises('vtysh -c "conf t" -c "no router-id"')
+        l3vpn_router_delete(gear, "default", "/router-id")
         wait_op_json(
             p.stdout,
             "REPLACE",
@@ -370,31 +372,25 @@ def test_backend_datastore_router_id(tgen):
         #
         # IPv6 Router ID
         #
-        r1.cmd_raises('vtysh -c "conf t" -c "ipv6 router-id aa::bb"')
+        l3vpn_router_merge(gear, "default", {"ipv6-router-id": "aa::bb"})
         wait_op_json(
             p.stdout,
             "REPLACE",
             '/frr-vrf:lib/vrf[name="default"]/frr-zebra:zebra/ipv6-router-id',
             js6_new,
         )
-        r1.cmd_raises('vtysh -c "conf t" -c "ipv6 router-id aa::cc"')
+        l3vpn_router_merge(gear, "default", {"ipv6-router-id": "aa::cc"})
         wait_op_json(
             p.stdout,
             "REPLACE",
             '/frr-vrf:lib/vrf[name="default"]/frr-zebra:zebra/ipv6-router-id',
             js6_chg,
         )
-        # r1.cmd_raises('vtysh -c "conf t" -c "no ipv6 router-id"')
-        # wait_op_json(
-        #     p.stdout,
-        #     "DELETE",
-        #     '/frr-vrf:lib/vrf[name="default"]/frr-zebra:zebra/ipv6-router-id',
-        # )
     finally:
         p.kill()
         p.wait()
-        r1.cmd_status('vtysh -c "conf t" -c "no ipv6 router-id"', warn=False)
-        r1.cmd_status('vtysh -c "conf t" -c "no router-id"', warn=False)
+        if router_config(gear, "default"):
+            l3vpn_router_delete(gear, "default", "")
 
 
 @retry(retry_timeout=30, initial_wait=0.5)

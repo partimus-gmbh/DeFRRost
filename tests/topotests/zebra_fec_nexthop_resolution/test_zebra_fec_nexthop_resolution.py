@@ -35,6 +35,7 @@ sys.path.append(os.path.join(CWD, "../"))
 from lib import topotest
 from lib.topogen import Topogen, get_topogen
 from lib.common_config import step
+from lib.router_model import fec_nexthop_resolution
 from lib.checkping import check_ping
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.isisd, pytest.mark.ospfd]
@@ -165,10 +166,9 @@ def test_zebra_fec_nexthop_resolution_bgp():
             return None
         return False
 
-    tgen.gears["r3"].vtysh_cmd("config \n no mpls fec nexthop-resolution \n end")
-    tgen.gears["r3"].vtysh_cmd("config \n mpls fec nexthop-resolution \n end")
-    tgen.gears["r5"].vtysh_cmd("config \n no mpls fec nexthop-resolution \n end")
-    tgen.gears["r5"].vtysh_cmd("config \n mpls fec nexthop-resolution \n end")
+    for name in ("r3", "r5"):
+        fec_nexthop_resolution(tgen.gears[name], False)
+        fec_nexthop_resolution(tgen.gears[name], True)
 
     test_func1 = functools.partial(_check_bgp_session)
     _, result1 = topotest.run_and_expect(test_func1, None, count=60, wait=0.5)

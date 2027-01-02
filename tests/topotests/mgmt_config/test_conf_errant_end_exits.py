@@ -172,10 +172,17 @@ def cleanup_config(r1, tempdir, logpath):
 
     yield
 
-    r1.cmd_nostatus("vtysh -c 'conf t' -c 'no allow-external-route-update'")
-    r1.cmd_nostatus("vtysh -c 'conf t' -c 'no router-id 1.2.3.4'")
-    r1.cmd_nostatus("vtysh -c 'conf t' -c 'no ip table range 2 3'")
-    test_func = lambda: check_show_running(r1, absent=["ip table range 2 3"])
+    r1.cmd_nostatus("vtysh -c 'conf t' -c 'no evpn mh mac-holdtime 1000'")
+    r1.cmd_nostatus("vtysh -c 'conf t' -c 'no evpn mh neigh-holdtime 1000'")
+    r1.cmd_nostatus("vtysh -c 'conf t' -c 'no evpn mh startup-delay 100'")
+    test_func = lambda: check_show_running(
+        r1,
+        absent=[
+            "evpn mh mac-holdtime 1000",
+            "evpn mh neigh-holdtime 1000",
+            "evpn mh startup-delay 100",
+        ],
+    )
     _, result = topotest.run_and_expect(test_func, None, count=20, wait=1)
     assert result is None, result
 
@@ -313,8 +320,8 @@ def test_zebra_one_exit_file(r1, confdir, tempdir, logpath):
 
     test_func = lambda: check_show_running(
         r1,
-        present=["allow-external-route-update"],
-        absent=["router-id 1.2.3.4"],
+        present=["evpn mh mac-holdtime 1000"],
+        absent=["evpn mh neigh-holdtime 1000"],
     )
     _, result = topotest.run_and_expect(test_func, None, count=20, wait=1)
     assert result is None, result
@@ -331,8 +338,8 @@ def test_zebra_one_exit_redir(r1, confdir, tempdir, logpath):
 
     test_func = lambda: check_show_running(
         r1,
-        present=["allow-external-route-update"],
-        absent=["router-id 1.2.3.4"],
+        present=["evpn mh mac-holdtime 1000"],
+        absent=["evpn mh neigh-holdtime 1000"],
     )
     _, result = topotest.run_and_expect(test_func, None, count=20, wait=1)
     assert result is None, result
@@ -349,8 +356,8 @@ def test_zebra_early_exit_file(r1, confdir, tempdir, logpath):
 
     test_func = lambda: check_show_running(
         r1,
-        present=["allow-external-route-update"],
-        absent=["router-id 1.2.3.4", "ip table range 2 3"],
+        present=["evpn mh mac-holdtime 1000"],
+        absent=["evpn mh neigh-holdtime 1000", "evpn mh startup-delay 100"],
     )
     _, result = topotest.run_and_expect(test_func, None, count=20, wait=1)
     assert result is None, result
@@ -367,8 +374,8 @@ def test_zebra_early_exit_redir(r1, confdir, tempdir, logpath):
 
     test_func = lambda: check_show_running(
         r1,
-        present=["allow-external-route-update"],
-        absent=["router-id 1.2.3.4", "ip table range 2 3"],
+        present=["evpn mh mac-holdtime 1000"],
+        absent=["evpn mh neigh-holdtime 1000", "evpn mh startup-delay 100"],
     )
     _, result = topotest.run_and_expect(test_func, None, count=20, wait=1)
     assert result is None, result
@@ -386,9 +393,9 @@ def test_zebra_early_end_file(r1, confdir, tempdir, logpath):
     test_func = lambda: check_show_running(
         r1,
         present=[
-            "allow-external-route-update",
-            "router-id 1.2.3.4",
-            "ip table range 2 3",
+            "evpn mh mac-holdtime 1000",
+            "evpn mh neigh-holdtime 1000",
+            "evpn mh startup-delay 100",
         ],
     )
     _, result = topotest.run_and_expect(test_func, None, count=20, wait=1)
@@ -406,8 +413,8 @@ def test_zebra_early_end_redir(r1, confdir, tempdir, logpath):
 
     test_func = lambda: check_show_running(
         r1,
-        present=["allow-external-route-update"],
-        absent=["router-id 1.2.3.4", "ip table range 2 3"],
+        present=["evpn mh mac-holdtime 1000"],
+        absent=["evpn mh neigh-holdtime 1000", "evpn mh startup-delay 100"],
     )
     _, result = topotest.run_and_expect(test_func, None, count=20, wait=1)
     assert result is None, result

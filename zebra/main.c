@@ -49,6 +49,7 @@
 #include "zebra/zebra_srv6.h"
 #include "zebra/zebra_srv6_vty.h"
 #include "zebra/zebra_services.h"
+#include "zebra/zebra_router_model.h"
 #include "zebra/zebra_evpn_adv.h"
 
 #define ZEBRA_PTM_SUPPORT
@@ -233,6 +234,8 @@ void zebra_finalize(struct event *dummy)
 	zebra_rib_terminate();
 	zebra_router_terminate();
 
+	zebra_router_vrf_terminate();
+
 	zebra_mpls_terminate();
 
 	zebra_pw_terminate();
@@ -286,6 +289,7 @@ static const struct frr_yang_module_info *const zebra_yang_modules[] = {
 	&frr_interface_info,
 	&frr_route_map_info,
 	&frr_zebra_info,
+	&frr_router_info,
 	&frr_vrf_info,
 	&frr_routing_info,
 	&frr_affinity_map_info,
@@ -295,7 +299,7 @@ static const struct frr_yang_module_info *const zebra_yang_modules[] = {
 
 static const char *const zebra_config_xpaths[] = {
 	"/frr-affinity-map:lib",
-	"/frr-zebra:zebra",
+	"/frr-router:router",
 	"/frr-interface:lib",
 	"/frr-vrf:lib",
 	"/frr-services:services",
@@ -305,7 +309,7 @@ static const char *const zebra_oper_xpaths[] = {
 	"/frr-backend:clients",
 	"/frr-interface:lib/interface",
 	"/frr-vrf:lib/vrf",
-	"/frr-zebra:zebra",
+	"/frr-router:router",
 	"/frr-services:services",
 };
 
@@ -417,7 +421,7 @@ int main(int argc, char **argv)
 			// batch_mode = 1;
 			break;
 		case 'a':
-			zrouter.allow_delete = true;
+			zrouter.allow_delete_option = true;
 			break;
 		case 'e': {
 			unsigned long int parsed_multipath =

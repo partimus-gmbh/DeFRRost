@@ -245,12 +245,13 @@ def test_unconfigured_interface_leaves_the_kernel(tgen):
     assert DUMMY not in zebra_interfaces(r1)
 
 
-def resolve_via_default(router, vrf):
-    command = (
-        "show ip nht json" if vrf == "default" else "show ip nht vrf %s json" % vrf
-    )
-    out = json.loads(router.vtysh_cmd(command) or "{}")
-    return out.get(vrf, {}).get("ipv4", {}).get("resolveViaDefault")
+def vni_of(router, vrf):
+    "The L3VNI zebra holds for vrf, None if none."
+    out = json.loads(router.vtysh_cmd("show vrf vni json") or "{}")
+    for entry in out.get("vrfs", []):
+        if entry.get("vrf") == vrf:
+            return entry.get("vni")
+    return None
 
 
 def test_kernel_vrf_unconfigured(tgen):
@@ -259,13 +260,12 @@ def test_kernel_vrf_unconfigured(tgen):
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1 = tgen.gears["r1"]
-    unset = resolve_via_default(r1, "red")
-    assert unset is not None
+    assert vni_of(r1, "red") is None
     configure(
         r1,
         [
             "vrf red",
-            " %sip nht resolve-via-default" % ("no " if unset else ""),
+            " vni 4100",
             "exit-vrf",
             "interface red",
             " description the device of red",
@@ -273,17 +273,13 @@ def test_kernel_vrf_unconfigured(tgen):
         ],
     )
     expect(
-        lambda: None
-        if resolve_via_default(r1, "red") is (not unset)
-        else "resolveViaDefault %s" % resolve_via_default(r1, "red"),
+        lambda: None if vni_of(r1, "red") == 4100 else "VNI %s" % vni_of(r1, "red"),
         "the setting of red",
     )
 
     configure(r1, ["no vrf red"])
     expect(
-        lambda: None
-        if resolve_via_default(r1, "red") is unset
-        else "resolveViaDefault %s" % resolve_via_default(r1, "red"),
+        lambda: None if vni_of(r1, "red") is None else "VNI %s" % vni_of(r1, "red"),
         "red unconfigured",
     )
     assert "red" in zebra_interfaces(r1)
@@ -296,24 +292,23 @@ def test_default_vrf_unconfigured(tgen):
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1 = tgen.gears["r1"]
-    unset = resolve_via_default(r1, "default")
-    assert unset is not None
-    configure(r1, ["%sip nht resolve-via-default" % ("no " if unset else "")])
+    assert vni_of(r1, "default") is None
+    configure(r1, ["vni 4101"])
     expect(
         lambda: None
-        if resolve_via_default(r1, "default") is (not unset)
-        else "resolveViaDefault %s" % resolve_via_default(r1, "default"),
+        if vni_of(r1, "default") == 4101
+        else "VNI %s" % vni_of(r1, "default"),
         "the setting of the default VRF",
     )
 
     configure(r1, ["no vrf default"])
     expect(
         lambda: None
-        if resolve_via_default(r1, "default") is unset
-        else "resolveViaDefault %s" % resolve_via_default(r1, "default"),
+        if vni_of(r1, "default") is None
+        else "VNI %s" % vni_of(r1, "default"),
         "the default VRF unconfigured",
     )
-    assert "ip nht resolve-via-default" not in running(r1)
+    assert "vni 4101" not in running(r1)
     r2_reaches_r1(tgen.gears["r2"])
 
 

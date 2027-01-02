@@ -242,6 +242,8 @@ void zebra_mpls_zapi_labels_process(bool add_p, bool replace_p, struct zebra_vrf
  * Upon reconfiguring nexthop-resolution updates, update the
  * lsp entries accordingly.
  */
+/* FEC nexthop resolution of zvrf on or off, the FECs reevaluated on a change */
+void zebra_mpls_fec_nexthop_resolution_set(struct zebra_vrf *zvrf, bool on);
 void zebra_mpls_fec_nexthop_resolution_update(struct zebra_vrf *zvrf);
 
 /*

@@ -1,0 +1,866 @@
+// SPDX-License-Identifier: BSD-2-Clause
+module frr-router {
+  yang-version 1.1;
+  namespace "http://frrouting.org/yang/router";
+  prefix frr-rtr;
+
+  import ietf-inet-types {
+    prefix inet;
+  }
+  import ietf-yang-types {
+    prefix yang;
+  }
+  import ietf-routing-types {
+    prefix rt-types;
+  }
+  import frr-cli {
+    prefix frr-cli;
+  }
+  import frr-services {
+    prefix frr-svc;
+  }
+  import frr-route-map {
+    prefix frr-rm;
+  }
+  import frr-route-types {
+    prefix frr-route-types;
+  }
+  import frr-defaults {
+    prefix frr-def;
+  }
+
+  frr-cli:model-driven;
+
+  organization
+    "FRRouting";
+  contact
+    "FRR Users List: <mailto:frog@lists.frrouting.org>
+     FRR Development List: <mailto:dev@lists.frrouting.org>";
+  description
+    "The router wide settings that zebra applies: forwarding, the RIB,
+     nexthop groups, the kernel interface, the table manager, MPLS
+     labels, static LSPs and static pseudowires, and the FPM. And
+     zebra's settings of the VRF of an l3vpn, below the l3vpn.
+
+     A leaf with a YANG default is a router wide setting that nothing
+     inherits. A leaf without one states after 'Unset:' what an unset
+     leaf means. A change takes effect at once unless its description
+     says otherwise.
+
+     Copyright (c) 2026 Robin Christ for partimus GmbH
+
+     Redistribution and use in source and binary forms, with or without
+     modification, are permitted provided that the following conditions
+     are met:
+
+     1. Redistributions of source code must retain the above copyright notice,
+     this list of conditions and the following disclaimer.
+
+     2. Redistributions in binary form must reproduce the above copyright
+     notice, this list of conditions and the following disclaimer in the
+     documentation and/or other materials provided with the distribution.
+
+     THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+     \"AS IS\" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+     LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+     A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
+     HOLDER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+     SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
+     LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+     DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+     THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+     (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+     OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.";
+
+  revision 2026-12-16 {
+    description
+      "Initial revision.";
+  }
+
+  typedef route-map-ref {
+    type leafref {
+      path "/frr-rm:lib/frr-rm:route-map/frr-rm:name";
+    }
+    description
+      "An existing route-map. A route-map in use cannot be deleted.";
+  }
+
+  typedef static-mpls-label {
+    type union {
+      type rt-types:mpls-label-general-use;
+      type enumeration {
+        enum explicit-null {
+          description
+            "The explicit null label of the address family: 0 for IPv4,
+             2 for IPv6.";
+        }
+        enum implicit-null {
+          description
+            "The implicit null label: the label is popped.";
+        }
+      }
+    }
+    description
+      "An MPLS label of a static binding.";
+  }
+
+  typedef afi-safi {
+    type enumeration {
+      enum ipv4-unicast {
+        description
+          "The IPv4 unicast RIB.";
+      }
+      enum ipv4-multicast {
+        description
+          "The IPv4 multicast RIB (RPF lookups).";
+      }
+      enum ipv6-unicast {
+        description
+          "The IPv6 unicast RIB.";
+      }
+      enum ipv6-multicast {
+        description
+          "The IPv6 multicast RIB (RPF lookups).";
+      }
+    }
+    description
+      "A RIB of zebra.";
+  }
+
+  feature scripting {
+    description
+      "zebra is built with Lua scripting.";
+  }
+
+  grouping install-filter-v4 {
+    description
+      "Route-maps that decide which IPv4 routes of a protocol zebra
+       installs.";
+    leaf all-protocols {
+      type route-map-ref;
+      description
+        "Route-map for the routes of every protocol that has no entry
+         in the list. Unset: none.";
+    }
+    list protocol {
+      key "name";
+      description
+        "The route-map of a protocol's routes.";
+      leaf name {
+        type frr-route-types:frr-route-types-v4 {
+          enum static;
+          enum ospf;
+          enum isis;
+          enum bgp;
+          enum sharp;
+          enum openfabric;
+        }
+        description
+          "The protocol.";
+      }
+      leaf route-map {
+        type route-map-ref;
+        mandatory true;
+        description
+          "The route-map. A route it denies is not installed.";
+      }
+    }
+  }
+
+  grouping install-filter-v6 {
+    description
+      "Route-maps that decide which IPv6 routes of a protocol zebra
+       installs.";
+    leaf all-protocols {
+      type route-map-ref;
+      description
+        "Route-map for the routes of every protocol that has no entry
+         in the list. Unset: none.";
+    }
+    list protocol {
+      key "name";
+      description
+        "The route-map of a protocol's routes.";
+      leaf name {
+        type frr-route-types:frr-route-types-v6 {
+          enum static;
+          enum ospf6;
+          enum isis;
+          enum bgp;
+          enum sharp;
+          enum openfabric;
+        }
+        description
+          "The protocol.";
+      }
+      leaf route-map {
+        type route-map-ref;
+        mandatory true;
+        description
+          "The route-map. A route it denies is not installed.";
+      }
+    }
+  }
+
+  grouping nht-filter-v4 {
+    description
+      "Route-maps that decide which routes resolve the IPv4 nexthops a
+       protocol tracks.";
+    leaf all-protocols {
+      type route-map-ref;
+      description
+        "Route-map for the nexthops of every protocol that has no entry
+         in the list. Unset: none.";
+    }
+    list protocol {
+      key "name";
+      description
+        "The route-map for a protocol's nexthops.";
+      leaf name {
+        type frr-route-types:frr-route-types-v4 {
+          enum static;
+          enum ospf;
+          enum isis;
+          enum bgp;
+          enum sharp;
+          enum openfabric;
+        }
+        description
+          "The protocol that tracks the nexthops.";
+      }
+      leaf route-map {
+        type route-map-ref;
+        mandatory true;
+        description
+          "The route-map. A route it denies resolves none of the
+           protocol's nexthops.";
+      }
+    }
+  }
+
+  grouping nht-filter-v6 {
+    description
+      "Route-maps that decide which routes resolve the IPv6 nexthops a
+       protocol tracks.";
+    leaf all-protocols {
+      type route-map-ref;
+      description
+        "Route-map for the nexthops of every protocol that has no entry
+         in the list. Unset: none.";
+    }
+    list protocol {
+      key "name";
+      description
+        "The route-map for a protocol's nexthops.";
+      leaf name {
+        type frr-route-types:frr-route-types-v6 {
+          enum static;
+          enum ospf6;
+          enum isis;
+          enum bgp;
+          enum sharp;
+          enum openfabric;
+        }
+        description
+          "The protocol that tracks the nexthops.";
+      }
+      leaf route-map {
+        type route-map-ref;
+        mandatory true;
+        description
+          "The route-map. A route it denies resolves none of the
+           protocol's nexthops.";
+      }
+    }
+  }
+
+  grouping label-block {
+    description
+      "A range of MPLS labels.";
+    leaf start {
+      type rt-types:mpls-label-general-use;
+      mandatory true;
+      description
+        "The first label of the block.";
+    }
+    leaf end {
+      type rt-types:mpls-label-general-use;
+      mandatory true;
+      must ". >= ../start" {
+        error-message
+          "The end of the label block is below its start.";
+      }
+      description
+        "The last label of the block.";
+    }
+  }
+
+  container router {
+    description
+      "Router wide settings applied by zebra.";
+
+    container forwarding {
+      description
+        "Forwarding in the kernel, of the default VRF and of every VRF
+         device.";
+      leaf ipv4 {
+        type boolean;
+        description
+          "IPv4 forwarding on or off. Unset: zebra leaves the kernel's
+           setting as it finds it, and deleting the leaf leaves the
+           kernel's setting as it is.";
+      }
+      leaf ipv6 {
+        type boolean;
+        description
+          "IPv6 forwarding on or off. Unset: zebra leaves the kernel's
+           setting as it finds it, and deleting the leaf leaves the
+           kernel's setting as it is.";
+      }
+    }
+
+    container rib {
+      description
+        "How zebra processes routes.";
+      leaf work-queue-hold-time {
+        type uint32 {
+          range "0..10000";
+        }
+        units "milliseconds";
+        default "10";
+        description
+          "Time the RIB work queue waits before it runs.";
+      }
+      leaf zapi-packets {
+        type uint32 {
+          range "1..10000";
+        }
+        default "1000";
+        description
+          "ZAPI messages zebra reads from a client before it does other
+           work.";
+      }
+      leaf dataplane-queue-limit {
+        type uint32 {
+          range "0..10000";
+        }
+        default "200";
+        description
+          "Limit of the queue of updates toward the dataplane.";
+      }
+      leaf route-map-delay {
+        type uint32 {
+          range "0..600";
+        }
+        units "seconds";
+        default "5";
+        description
+          "Delay before a changed route-map is applied to the RIB, 0
+           applies it at once.";
+      }
+      leaf allow-external-route-update {
+        type boolean;
+        default "false";
+        description
+          "Accept that another program changes or deletes in the kernel
+           a route FRR installed, instead of installing FRR's route
+           again. zebra's start
+           option -a turns it on as well: zebra accepts such changes when
+           the option or this leaf asks for it, so false does not turn
+           off what -a turned on.";
+      }
+      leaf resolve-via-backup {
+        type boolean;
+        default "true";
+        description
+          "Recursive resolution may use the backup nexthops of a
+           route.";
+      }
+      leaf pbr-nexthop-resolve {
+        type boolean;
+        default "false";
+        description
+          "PBR resolves the nexthop of a policy recursively.";
+      }
+      leaf on-rib-process-script {
+        if-feature scripting;
+        type string {
+          length "1..255";
+        }
+        description
+          "Lua script run on every route zebra processes. Unset: none.";
+      }
+      list kernel-table-import {
+        key "afi-safi table-id";
+        description
+          "Routes of a kernel table imported into a RIB. zebra refuses a
+           commit that imports its main table (state main-table).";
+        leaf afi-safi {
+          type afi-safi;
+          description
+            "The RIB the routes go to.";
+        }
+        leaf table-id {
+          type uint32 {
+            range "1..251";
+          }
+          description
+            "The kernel table. The kernel reserves 252 to 255 (compat,
+             default, main, local).";
+        }
+        leaf distance {
+          type uint8 {
+            range "1..255";
+          }
+          default "15";
+          description
+            "Administrative distance of the imported routes.";
+        }
+        leaf route-map {
+          type route-map-ref;
+          description
+            "Route-map applied on import. Unset: every route of the
+             table is imported.";
+        }
+      }
+    }
+
+    container nexthop-group {
+      description
+        "Nexthop groups.";
+      leaf kernel-install {
+        type boolean;
+        default "true";
+        description
+          "Install nexthop groups as kernel nexthop objects. A change
+           takes effect for the routes zebra installs after it: a route
+           installed before keeps its form until zebra installs it
+           again.";
+      }
+      leaf protocol-only {
+        type boolean;
+        default "false";
+        description
+          "Use kernel nexthop objects only for the nexthop groups that
+           protocols create. A change takes effect for the routes zebra
+           installs after it.";
+      }
+      leaf keep-time {
+        type uint16 {
+          range "1..3600";
+        }
+        units "seconds";
+        default "180";
+        description
+          "Time an unused nexthop group is kept. A change takes effect
+           for the groups that become unused after it: a group kept
+           already goes after the time it was given.";
+      }
+      container resilience {
+        presence
+          "Resilient nexthop groups.";
+        description
+          "Resilient nexthop groups.";
+        leaf buckets {
+          type uint16 {
+            range "1..256";
+          }
+          mandatory true;
+          description
+            "Number of buckets.";
+        }
+        leaf idle-timer {
+          type uint32 {
+            range "1..4294967295";
+          }
+          units "seconds";
+          mandatory true;
+          description
+            "Idle timer.";
+        }
+        leaf unbalanced-timer {
+          type uint32 {
+            range "1..4294967295";
+          }
+          units "seconds";
+          mandatory true;
+          description
+            "Unbalanced timer.";
+        }
+      }
+    }
+
+    container kernel {
+      description
+        "zebra's interface to the Linux kernel.";
+      container netlink-batch {
+        presence
+          "A batch buffer of its own size.";
+        description
+          "Netlink batching of messages to the kernel. A change takes effect with the
+           next batch zebra sends. Absent: zebra's own sizes.";
+        leaf size {
+          type uint32 {
+            range "1..1048576";
+          }
+          units "bytes";
+          mandatory true;
+          description
+            "Size of the batch buffer.";
+        }
+        leaf send-threshold {
+          type uint32 {
+            range "1..1048576";
+          }
+          units "bytes";
+          mandatory true;
+          description
+            "Fill level at which the batch is sent.";
+        }
+      }
+      leaf protodown-reason-bit {
+        type uint8 {
+          range "0..31";
+        }
+        default "7";
+        description
+          "The protodown reason bit FRR sets on a device it holds down. A change takes effect
+           for the protodown zebra sets or clears after it: a device
+           held down with the bit before keeps that bit, which zebra then
+           reads as the reason of another program.";
+      }
+    }
+
+    container table-manager {
+      description
+        "The kernel tables zebra hands out to its clients.";
+      container range {
+        presence
+          "A range of its own.";
+        description
+          "The range of tables the table manager hands out. The kernel's reserved tables 252 to 255 are
+           not in a range. A change takes effect for the tables handed
+           out after it: a client keeps the tables it holds. Absent:
+           tables 1 to 251 and from 256 on.";
+        must "end < 252 or start > 255" {
+          error-message
+            "The range holds one of the reserved tables 252 to 255.";
+        }
+        leaf start {
+          type uint32 {
+            range "1..4294967295";
+          }
+          mandatory true;
+          description
+            "The first table.";
+        }
+        leaf end {
+          type uint32 {
+            range "1..4294967295";
+          }
+          mandatory true;
+          must ". >= ../start" {
+            error-message
+              "The end of the table range is below its start.";
+          }
+          description
+            "The last table.";
+        }
+      }
+    }
+
+    container mpls {
+      description
+        "MPLS labels, static LSPs and static pseudowires of the default
+         VRF.";
+      container global-label-block {
+        presence
+          "A block of its own.";
+        description
+          "The global label block: the labels that label indexes of FECs
+           derive from. Absent: 8000
+           to 50000.";
+        uses label-block;
+      }
+      container dynamic-label-block {
+        presence
+          "A block of its own.";
+        description
+          "The block the label manager gives dynamic label chunks from. Absent: all labels from
+           16, the first that is not reserved.";
+        uses label-block;
+      }
+      list static-lsp {
+        key "in-label";
+        description
+          "Static label switched paths.";
+        leaf in-label {
+          type rt-types:mpls-label-general-use;
+          description
+            "The incoming label.";
+        }
+        list next-hop {
+          key "address";
+          min-elements 1;
+          description
+            "The nexthops of the label switched path.";
+          leaf address {
+            type inet:ip-address-no-zone;
+            description
+              "The gateway address of the nexthop.";
+          }
+          leaf out-label {
+            type static-mpls-label;
+            mandatory true;
+            description
+              "The outgoing label.";
+          }
+        }
+      }
+      list fec-binding {
+        key "prefix";
+        description
+          "Static bindings of a label to a FEC, a prefix. zebra tells the label to the clients that
+           register the FEC.";
+        leaf prefix {
+          type inet:ip-prefix;
+          description
+            "The prefix of the FEC.";
+        }
+        leaf label {
+          type static-mpls-label;
+          mandatory true;
+          must ". = 'explicit-null' or . = 'implicit-null' or "
+             + "count(../../fec-binding[label = current()]) = 1" {
+            error-message
+              "The label is bound to another prefix already.";
+          }
+          description
+            "The label bound to the prefix. A label other than a null
+             label is bound to one prefix only.";
+        }
+      }
+      list pseudowire {
+        key "interface";
+        description
+          "Static pseudowires, without LDP. One
+           is set up when it has its labels and a neighbor. While LDP
+           holds a pseudowire of the device, the static one waits for
+           it.";
+        leaf interface {
+          type frr-svc:linux-ifname;
+          description
+            "The pseudowire device.";
+        }
+        leaf neighbor {
+          type inet:ip-address-no-zone;
+          description
+            "The remote end. Unset: the pseudowire is not set up.";
+        }
+        leaf local-label {
+          type rt-types:mpls-label-general-use;
+          must "../remote-label" {
+            error-message
+              "local-label needs remote-label.";
+          }
+          description
+            "The label the remote end sends with. Unset: the
+             pseudowire is not set up.";
+        }
+        leaf remote-label {
+          type rt-types:mpls-label-general-use;
+          must "../local-label" {
+            error-message
+              "remote-label needs local-label.";
+          }
+          description
+            "The label sent to the remote end. Unset: the pseudowire is
+             not set up.";
+        }
+        leaf control-word {
+          type boolean;
+          default "true";
+          description
+            "Include the control word in the pseudowire's packets.";
+        }
+      }
+    }
+
+    container fpm {
+      description
+        "The Forwarding Plane Manager, of zebra's module dplane_fpm_nl.
+         While zebra runs without the module, it refuses a commit that
+         gives a leaf here another value than its default. Such settings
+         that zebra finds committed when it starts without the module
+         are kept and not applied (state fpm-module).";
+      container server {
+        presence
+          "Connect to an FPM server.";
+        description
+          "The FPM server. Absent: zebra connects
+           to no server.";
+        leaf address {
+          type inet:ip-address-no-zone;
+          mandatory true;
+          description
+            "Address of the server.";
+        }
+        leaf port {
+          type inet:port-number {
+            range "1..65535";
+          }
+          default "2620";
+          description
+            "TCP port of the server.";
+        }
+      }
+      leaf use-next-hop-groups {
+        type boolean;
+        default "true";
+        description
+          "Send nexthop groups to the server.";
+      }
+      leaf use-route-replace {
+        type boolean;
+        default "true";
+        description
+          "Send a route replace instead of a delete and an add.";
+      }
+    }
+
+    container state {
+      config false;
+      description
+        "What zebra runs with.";
+      leaf max-multipath {
+        type uint16;
+        description
+          "Largest number of ECMP nexthops (zebra's start option -e).";
+      }
+      leaf main-table {
+        type uint32;
+        description
+          "The kernel table zebra takes as the main one (zebra's start
+           option -R). A kernel table import of it that zebra finds
+           committed when it starts is kept and not applied.";
+      }
+      leaf fpm-module {
+        type boolean;
+        description
+          "Whether zebra runs with its module dplane_fpm_nl, which takes
+           the settings of fpm. Without it, the settings there are not
+           applied.";
+      }
+      leaf ipv4-forwarding {
+        type boolean;
+        description
+          "IPv4 forwarding in the kernel.";
+      }
+      leaf ipv6-forwarding {
+        type boolean;
+        description
+          "IPv6 forwarding in the kernel.";
+      }
+      leaf mpls-forwarding {
+        type boolean;
+        description
+          "MPLS forwarding in the kernel.";
+      }
+    }
+  }
+
+  augment "/frr-svc:services/frr-svc:l3vpn" {
+    description
+      "zebra's settings of the VRF of an l3vpn.";
+    container router {
+      description
+        "zebra's settings of the VRF of the l3vpn: its vrf, else the
+         VRF named as the l3vpn. They are held while the VRF does not
+         exist and applied when it appears. An l3vpn without them
+         changes nothing in zebra.";
+      leaf router-id {
+        type yang:dotted-quad;
+        must ". != '0.0.0.0'" {
+          error-message "A router ID is not 0.0.0.0.";
+        }
+        description
+          "Router ID of the VRF, announced to
+           the routing protocols of the VRF. Unset: zebra chooses the
+           highest address of a loopback device of the VRF, else the
+           highest address of the VRF.";
+      }
+      leaf ipv6-router-id {
+        type inet:ipv6-address-no-zone;
+        must ". != '::'" {
+          error-message "An IPv6 router ID is not '::'.";
+        }
+        description
+          "IPv6 router ID of the VRF. Unset:
+           zebra chooses as for router-id, from the IPv6 addresses.";
+      }
+      container next-hop-tracking {
+        description
+          "How the nexthops that protocols track resolve.";
+        leaf ipv4-resolve-via-default {
+          type boolean;
+          frr-def:profile "frr-def:traditional" {
+            frr-def:value "true";
+          }
+          frr-def:profile "frr-def:datacenter" {
+            frr-def:value "false";
+          }
+          description
+            "Tracked IPv4 nexthops and recursive routes may resolve
+             through the default route. Unset: the active profile decides,
+             traditional true, datacenter false, also when the profile
+             changes.";
+        }
+        leaf ipv6-resolve-via-default {
+          type boolean;
+          frr-def:profile "frr-def:traditional" {
+            frr-def:value "true";
+          }
+          frr-def:profile "frr-def:datacenter" {
+            frr-def:value "false";
+          }
+          description
+            "As ipv4-resolve-via-default, for IPv6 nexthops.";
+        }
+        container ipv4-filter {
+          description
+            "Route-maps that decide which routes resolve the IPv4
+             nexthops of a protocol. Unset: every route resolves
+             them.";
+          uses nht-filter-v4;
+        }
+        container ipv6-filter {
+          description
+            "As ipv4-filter, for IPv6 nexthops.";
+          uses nht-filter-v6;
+        }
+      }
+      container install-filter {
+        description
+          "Route-maps that decide which routes of a protocol zebra
+           installs. Unset: every route that wins is installed.";
+        container ipv4 {
+          description
+            "IPv4 routes.";
+          uses install-filter-v4;
+        }
+        container ipv6 {
+          description
+            "IPv6 routes.";
+          uses install-filter-v6;
+        }
+      }
+      leaf mpls-fec-nexthop-resolution {
+        type boolean;
+        description
+          "The LSP of a BGP labeled route may resolve its nexthop
+           recursively, as an IP route does. Unset: false, the LSP is installed only
+           with a directly connected nexthop.";
+      }
+    }
+  }
+}

@@ -33,7 +33,10 @@ Besides the common invocation options (:ref:`common-invocation-options`), the
 .. option:: -a, --allow_delete
 
    Allow other processes to delete zebra routes. This option enables zebra to
-   accept route deletion requests from external processes.
+   accept route deletion requests from external processes. The setting
+   ``allow-external-route-update`` does the same: zebra accepts such changes
+   when the option or the setting asks for it, so the setting cannot turn off
+   what the option turned on.
 
 .. option:: -r, --retain
 
@@ -336,64 +339,35 @@ Under link parameter statement, the following commands set the different TE valu
    for InterASv2 link in OSPF (RFC5392).  Note that this option is not yet
    supported for ISIS (RFC5316).
 
-Global Commands
-------------------------
-
-.. clicmd:: zebra protodown reason-bit (0-31)
-
-   This command is only supported for linux and a kernel > 5.1.
-   Change reason-bit frr uses for setting protodown. We default to 7, but
-   if another userspace app ever conflicts with this, you can change it here.
-   The descriptor for this bit should exist in :file:`/etc/iproute2/protodown_reasons.d/`
-   to display with :clicmd:`ip -d link show`.
+.. _zebra-nexthop-tracking:
 
 Nexthop Tracking
 ================
 
-Nexthop tracking doesn't resolve nexthops via the default route by default.
-Allowing this might be useful when e.g. you want to allow BGP to peer across
-the default route.
+Whether the default route may resolve a tracked nexthop is set per VRF, in
+the router of the VRF's l3vpn (:ref:`zebra-l3vpn-router`):
+``next-hop-tracking ipv4-resolve-via-default`` and
+``ipv6-resolve-via-default``. Allowing this might be useful when e.g. you
+want to allow BGP to peer across the default route. A VRF that does not set
+it follows the profile of defaults (see :ref:`profile`): on in
+``traditional``, off in ``datacenter``. A change of the profile applies at
+once to every such VRF, including the default VRF.
 
-.. clicmd:: zebra nexthop-group keep (1-3600)
+``next-hop-tracking ipv4-filter`` and ``ipv6-filter`` hold the route-maps
+that decide which routes may resolve the nexthops a protocol tracks: one
+per protocol in the list ``protocol``, and ``all-protocols`` for every
+protocol without an entry. A route the route-map denies resolves none of
+the protocol's nexthops.
 
-   Set the time that zebra will keep a created and installed nexthop group
-   before removing it from the system if the nexthop group is no longer
-   being used.  The default time is 180 seconds.
-
-.. clicmd:: zebra nexthop-group resilience buckets (1-256) idle-timer (1-4294967295) unbalanced-timer (1-4294967295)
-
-   Make every multipath nexthop group that zebra itself creates a resilient
-   nexthop group, using the specified number of buckets, idle timer and
-   unbalanced timer.  This applies the same resilient hashing parameters that
-   can be configured per group under ``nexthop-group NAME`` to all zebra-owned
-   groups.  A nexthop group that an upper level protocol has already requested
-   to be resilient keeps its own parameters and is not overridden.
-
-.. clicmd:: ip nht resolve-via-default
-
-   Allow IPv4 nexthop tracking to resolve via the default route. This parameter
-   is configured per-VRF, so the command is also available in the VRF subnode.
-
-   A VRF that does not set it follows the profile of defaults (see
-   :ref:`profile`): on in ``traditional``, off in ``datacenter``. A change of
-   the profile applies at once to every such VRF, including the default VRF.
-   The ``no`` form turns it off, it does not return the VRF to the profile:
-   ``default ip nht resolve-via-default`` does, and frr-reload.py uses it for
-   a line the new file no longer has. A set value is written in the running
-   configuration, also when it equals the profile's value.
-
-.. clicmd:: ipv6 nht resolve-via-default
-
-   Allow IPv6 nexthop tracking to resolve via the default route. This parameter
-   is configured per-VRF, so the command is also available in the VRF subnode.
-
-   A VRF that does not set it follows the profile of defaults (see
-   :ref:`profile`): on in ``traditional``, off in ``datacenter``. A change of
-   the profile applies at once to every such VRF, including the default VRF.
-   The ``no`` form turns it off, it does not return the VRF to the profile:
-   ``default ipv6 nht resolve-via-default`` does, and frr-reload.py uses it for
-   a line the new file no longer has. A set value is written in the running
-   configuration, also when it equals the profile's value.
+The nexthop groups zebra creates are router wide settings
+(:ref:`zebra-router-model`). ``nexthop-group keep-time`` is the time zebra
+keeps a nexthop group that is no longer used before it removes it from the
+system, 180 seconds by default. ``nexthop-group resilience`` with
+``buckets``, ``idle-timer`` and ``unbalanced-timer`` makes every multipath
+nexthop group that zebra itself creates a resilient nexthop group with these
+parameters, the same that can be configured per group under
+``nexthop-group NAME``. A nexthop group that an upper level protocol has
+already requested to be resilient keeps its own parameters.
 
 .. clicmd:: show ip nht [vrf NAME] [A.B.C.D|X:X::X:X] [mrib] [json]
 
@@ -422,9 +396,8 @@ PBR dataplane programming
 Some dataplanes require the PBR nexthop to be resolved into a SMAC, DMAC and
 outgoing interface
 
-.. clicmd:: pbr nexthop-resolve
-
-   Resolve PBR nexthop via ip neigh tracking
+``/configure router rib pbr-nexthop-resolve true`` resolves the PBR nexthop
+via ip neigh tracking.
 
 .. _administrative-distance:
 
@@ -583,8 +556,7 @@ Some commands in relationship to VRF:
    ``no vrf VRF`` removes everything configured for the VRF and for the
    interface of the same name, as if each command were removed on its own. A
    VRF the kernel has stays, and so does the default VRF: ``no vrf default``
-   removes what is configured for the default VRF, such as
-   ``ip nht resolve-via-default``.
+   removes what is configured for the default VRF, such as its ``vni``.
 
 .. clicmd:: show vrf [json]
 
@@ -619,10 +591,16 @@ routing based on netfilter criteria and IP rules. In order to avoid
 conflicts between VRF allocated routing tables and those services, Zebra
 proposes to define a chunk of routing tables to use by other services.
 
-Allocation configuration can be done like below, with the range of the
-chunk of routing tables to be used by the given service.
+The chunk is ``table-manager range`` of the router wide settings
+(:ref:`zebra-router-model`), from ``start`` to ``end``. Without it the
+table manager hands out tables 1 to 251 and from 256 on. The kernel's
+reserved tables 252 to 255 are never in a range. A change applies to the
+tables handed out after it: a client keeps the tables it holds.
 
-.. clicmd:: ip table range <STARTTABLENO> <ENDTABLENO>
+::
+
+   /configure router table-manager range start 10000
+   /configure router table-manager range end 20000
 
 .. _zebra-ecmp:
 
@@ -794,15 +772,15 @@ The swap action is generally used for LSR devices, which swap a packet with a
 label, with an other label. The Pop action is used on LER devices, at the
 termination of the MPLS traffic; this is used to remove MPLS header.
 
-.. clicmd:: mpls lsp INCOMING_LABEL GATEWAY OUTGOING_LABEL|explicit-null|implicit-null
+A static LSP is an entry of ``/configure router mpls static-lsp``, keyed by
+its incoming label, with one entry of ``next-hop`` per gateway:
 
-   INCOMING_LABEL and OUTGOING_LABEL are MPLS labels with values ranging from 16
-   to 1048575.
-   GATEWAY is the gateway IP address where to send MPLS packet.
-   The outgoing label can either be a value or have an explicit-null label header. This
-   specific header can be read by IP devices. The incoming label can also be removed; in
-   that case the implicit-null keyword is used, and the outgoing packet emitted is an IP
-   packet without MPLS header.
+``static-lsp IN-LABEL next-hop GATEWAY out-label OUT-LABEL``
+   IN-LABEL and a numeric OUT-LABEL are MPLS labels from 16 to 1048575.
+   GATEWAY is the IP address the packet is sent to. OUT-LABEL
+   ``explicit-null`` sends the packet with an explicit null label header,
+   which IP devices can read. ``implicit-null`` removes the incoming label:
+   the packet leaves as an IP packet without an MPLS header.
 
 You can check that the MPLS actions are stored in the zebra MPLS table, by looking at the
 presence of the entry.
@@ -811,9 +789,9 @@ presence of the entry.
 
 ::
 
-   zebra(configure)# mpls lsp 18 10.125.0.2 implicit-null
-   zebra(configure)# mpls lsp 19 10.125.0.2 20
-   zebra(configure)# mpls lsp 21 10.125.0.2 explicit-null
+   /configure router mpls static-lsp 18 next-hop 10.125.0.2 out-label implicit-null
+   /configure router mpls static-lsp 19 next-hop 10.125.0.2 out-label 20
+   /configure router mpls static-lsp 21 next-hop 10.125.0.2 out-label explicit-null
    zebra# show mpls table
    Inbound                            Outbound
    Label     Type          Nexthop     Label
@@ -852,24 +830,23 @@ Allocated label chunks table can be dumped using the command
    Proto ospf: [20000/21000]
    Proto isis: [22000/23000]
 
-.. clicmd:: mpls label dynamic-block (16-1048575) (16-1048575)
-
-   Define a range of labels where dynamic label requests will
-   allocate label chunks from. This command guarantees that
-   static label values outside that range will not conflict
-   with the dynamic label requests. When the dynamic-block
-   range is configured, static label requests that match that
-   range are not accepted.
+``/configure router mpls dynamic-label-block`` with ``start`` and ``end``
+is the range of labels dynamic label requests get their chunks from. Static
+label values outside that range then never conflict with dynamic label
+requests, and a static label request inside the range is not accepted.
+``global-label-block`` with ``start`` and ``end`` is the global label block,
+the labels that the label indexes of FECs derive from, 8000 to 50000
+without it.
 
 FEC nexthop entry resolution over MPLS networks
 -----------------------------------------------
 
 The LSP associated with a BGP labeled route is normally restricted to
 directly-connected nexthops. If connected nexthops are not available,
-the LSP entry will not be installed. This command permits the use of
-recursive resolution for LSPs, similar to that available for IP routes.
-
-.. clicmd:: mpls fec nexthop-resolution
+the LSP entry will not be installed. ``mpls-fec-nexthop-resolution true``
+in the router of the VRF's l3vpn (:ref:`zebra-l3vpn-router`) permits the
+use of recursive resolution for these LSPs, similar to that available for
+IP routes.
 
 .. _zebra-srv6:
 
@@ -1247,29 +1224,15 @@ zebra Route Filtering
 =====================
 
 Zebra supports :dfn:`prefix-list` s and :ref:`route-map` s to match routes
-received from other FRR components. The permit/deny facilities provided by
-these commands can be used to filter which routes zebra will install in the
-kernel.
-
-.. clicmd:: ip protocol PROTOCOL route-map ROUTEMAP
-
-   Apply a route-map filter to routes for the specified protocol. PROTOCOL can
-   be:
-
-   - any,
-   - bgp,
-   - isis,
-   - openfabric,
-   - ospf,
-   - ospf6,
-   - sharp,
-   - static,
-   - table.
-
-   If you choose any as the option that will cause all protocols that are sending
-   routes to zebra.  You can specify a :dfn:`ip protocol PROTOCOL route-map ROUTEMAP`
-   on a per vrf basis, by entering this command under vrf mode for the vrf you
-   want to apply the route-map against.
+received from other FRR components. The install filter of a VRF, in the
+router of its l3vpn (:ref:`zebra-l3vpn-router`), decides with them which
+routes zebra installs in the kernel: ``install-filter ipv4`` and ``ipv6``
+hold one route-map per protocol in the list ``protocol``, and
+``all-protocols`` for every protocol without an entry. A route the
+route-map denies is not installed. A protocol is one of ``kernel``,
+``connected``, ``local``, ``static``, ``ospf``, ``isis``, ``bgp``,
+``table``, ``sharp`` and ``openfabric`` for IPv4, the same with ``ospf6``
+in place of ``ospf`` for IPv6.
 
 .. clicmd:: set src ADDRESS
 
@@ -1279,7 +1242,7 @@ kernel.
 
 The following creates a prefix-list that matches all addresses, a route-map
 that sets the preferred source address, and applies the route-map to all
-*ospf* routes.
+*ospf* routes of the default VRF.
 
 .. code-block:: frr
 
@@ -1288,7 +1251,9 @@ that sets the preferred source address, and applies the route-map to all
      match ip address prefix-list ANY
      set src 10.0.0.1
 
-   ip protocol ospf route-map RM1
+::
+
+   /configure services l3vpn "default" router install-filter ipv4 protocol ospf route-map "RM1"
 
 IPv6 example for OSPFv3.
 
@@ -1299,7 +1264,9 @@ IPv6 example for OSPFv3.
      match ipv6 address prefix-list ANY
      set src 2001:db8:425:1000::3
 
-   ipv6 protocol ospf6 route-map RM6
+::
+
+   /configure services l3vpn "default" router install-filter ipv6 protocol ospf6 route-map "RM6"
 
 
 .. note::
@@ -1310,10 +1277,9 @@ IPv6 example for OSPFv3.
    interface goes down, use ``net.ipv6.conf.all.keep_addr_on_down``
    :ref:`sysctl option <zebra-sysctl>`.
 
-.. clicmd:: zebra route-map delay-timer (0-600)
-
-   Set the delay before any route-maps are processed in zebra.  The
-   default time for this is 5 seconds.
+``/configure router rib route-map-delay`` is the delay in seconds before a
+changed route-map is applied to the RIB, 5 by default. 0 applies it at
+once.
 
 
 .. _zebra-table-import:
@@ -1327,12 +1293,22 @@ added or deleted from the alternate table.
 Zebra also supports importing into the main multicast RIB (MRIB) which can be used
 to affect how multicast RPF lookups are performed as described in :ref: `_pim-multicast-rib`.
 
-.. clicmd:: ip import-table (1-252) [mrib] [distance (1-255)] [route-map RMAP_NAME]
-.. clicmd:: ipv6 import-table (1-252) [mrib] [distance (1-255)] [route-map RMAP_NAME]
+An entry of ``/configure router rib kernel-table-import``, keyed by the RIB
+and the kernel table, imports that table: ``ipv4-unicast`` or
+``ipv6-unicast`` into the main URIB, ``ipv4-multicast`` or
+``ipv6-multicast`` into the MRIB. ``distance`` overrides the default
+distance of the imported routes. ``route-map`` filters the routes that are
+imported, without it every route of the table is. The table is one of 1
+to 251: the kernel reserves 252 to 255. ``distance`` is 15 by default.
+A commit that imports the main table ``zebra`` runs with (its start option
+``-R``, the state leaf ``main-table`` of ``frr-router``) is refused. An
+import of it that ``zebra`` finds committed when it starts, made while it
+ran with another main table, is kept and not imported, and ``zebra`` logs
+it.
 
-   Import table, by given table id, into the main URIB (or MRIB). Optional distance can override
-   the default distance when importing routes from the alternate table. An optional route map
-   can be provided to filter routes that are imported into the main table.
+::
+
+   /configure router rib kernel-table-import ipv4-unicast 10 distance 50 route-map "RM"
 
 
 .. _zebra-fib-push-interface:
@@ -1385,42 +1361,150 @@ the FPM a complete copy of the forwarding table(s) when it reconnects.
 For more details on the implementation, please read the developer's manual FPM
 section.
 
+.. _zebra-router-model:
+
+Router wide settings in the MD-CLI
+==================================
+
+zebra's router wide settings are the model-driven module ``frr-router``
+(``/configure router``, see :ref:`md-cli`): forwarding, the RIB, nexthop
+groups, the kernel interface, the table manager's range, MPLS label blocks,
+static LSPs, FEC bindings, static pseudowires and the FPM. A leaf with a
+default is a setting of one layer. ``forwarding ipv4`` and ``forwarding
+ipv6`` have none: unset, ``zebra`` leaves the kernel's setting as it finds
+it. Each leaf's description says when a change takes effect.
+
+::
+
+   edit-config exclusive
+   /configure router forwarding ipv6 true
+   /configure router rib route-map-delay 1
+   /configure router nexthop-group keep-time 60
+   /configure router kernel protodown-reason-bit 5
+   /configure router mpls global-label-block start 16000
+   /configure router mpls global-label-block end 23999
+   commit
+   quit-config
+
+Settings that no other section of this chapter names:
+
+``rib work-queue-hold-time (0-10000)``
+   The time in milliseconds the RIB work queue waits before it runs, 10 by
+   default.
+
+``rib zapi-packets (1-10000)``
+   The number of ZAPI messages zebra reads from a client before it does
+   other work, 1000 by default.
+
+``rib allow-external-route-update true|false``
+   Accept that another program changes or deletes in the kernel a route FRR
+   installed, instead of installing FRR's route again. Off by default. The
+   start option ``-a`` turns it on as well: zebra accepts such changes when
+   the option or this leaf asks for it.
+
+``rib resolve-via-backup true|false``
+   Whether recursive resolution may use the backup nexthops of a route, on
+   by default.
+
+``nexthop-group kernel-install true|false`` and ``protocol-only true|false``
+   Whether zebra installs nexthop groups as kernel nexthop objects (on by
+   default), and whether it does so only for the nexthop groups that
+   protocols create (off by default). A change applies to the routes zebra
+   installs after it.
+
+``kernel netlink-batch`` with ``size`` and ``send-threshold``
+   The size of the buffer in which zebra batches netlink messages to the
+   kernel, and the fill level at which it sends a batch. Without it zebra
+   uses its own sizes. Meant for tests.
+
+``kernel protodown-reason-bit (0-31)``
+   The reason bit FRR uses for setting protodown, only on Linux with a
+   kernel newer than 5.1. 7 by default: if another userspace program uses
+   it, change it here. The descriptor for this bit should exist in
+   :file:`/etc/iproute2/protodown_reasons.d/` to display with
+   :clicmd:`ip -d link show`.
+
+``mpls fec-binding PREFIX label LABEL``
+   The label bound to the FEC of PREFIX, a value from 16 to 1048575,
+   ``explicit-null`` or ``implicit-null``.
+
+``mpls pseudowire IFNAME``
+   A static pseudowire on the interface IFNAME, without LDP: ``neighbor``,
+   ``local-label`` with ``remote-label``, and ``control-word``. It is set up
+   when it has its labels and a neighbor. While LDP holds a pseudowire of
+   the device, the static one waits for it.
+
+.. _zebra-l3vpn-router:
+
+Settings of a VRF in the MD-CLI
+===============================
+
+zebra's settings of a VRF are the router of the VRF's l3vpn,
+``/configure services l3vpn NAME router``, an augment of the module
+``frr-router``. The l3vpn ``default`` holds the settings of the default
+VRF. An l3vpn's VRF is its ``vrf`` leaf, else its name. An l3vpn whose VRF
+does not exist yet keeps its settings, and zebra applies them when the VRF
+appears. None of these leaves has a default: unset, zebra behaves as
+described for each.
+
+::
+
+   edit-config exclusive
+   /configure services l3vpn "default" router router-id 10.0.0.1
+   /configure services l3vpn "blue" router next-hop-tracking ipv4-resolve-via-default true
+   /configure services l3vpn "blue" router install-filter ipv4 all-protocols "RM-INSTALL"
+   commit
+   quit-config
+
+``router-id A.B.C.D`` and ``ipv6-router-id X:X::X:X``
+   The router-id zebra announces to the routing protocols of the VRF, so
+   that all daemons use the same one. Unset, zebra chooses the highest
+   address of a loopback device of the VRF, else the highest address of
+   the VRF. :clicmd:`show [ip] router-id [vrf NAME]` and
+   :clicmd:`show ipv6 router-id [vrf NAME]` display it.
+
+``next-hop-tracking``
+   ``ipv4-resolve-via-default``, ``ipv6-resolve-via-default``,
+   ``ipv4-filter`` and ``ipv6-filter``, see :ref:`zebra-nexthop-tracking`.
+
+``install-filter``
+   ``ipv4`` and ``ipv6``, see :ref:`zebra-route-filtering`.
+
+``mpls-fec-nexthop-resolution true|false``
+   Whether the LSP of a BGP labeled route may resolve its nexthop
+   recursively. Unset, it is off.
+
 FPM Commands
 ============
 
-The FPM settings are configuration of mgmtd, in the YANG module
-``frr-zebra-fpm`` (``/frr-zebra:zebra/frr-zebra-fpm:fpm``). mgmtd always
-takes them. A ``zebra`` started with the module takes them from mgmtd, a
-``zebra`` started without it gets none of them and mgmtd keeps them for
-its next start with the module.
+The FPM settings are ``/configure router fpm`` of the module
+``frr-router`` (:ref:`zebra-router-model`). They are taken by the module
+``dplane_fpm_nl``: a ``zebra`` started without it refuses a commit that
+gives one of them another value than its default, naming the module,
+instead of keeping settings nothing applies. Such settings that ``zebra``
+finds committed when it starts without the module, made while it ran
+with it or while it did not run, are kept and not applied: ``zebra``
+logs this once, and the state leaf ``fpm-module`` of ``frr-router`` is
+false.
 
-.. clicmd:: fpm address <A.B.C.D|X:X::X:X> [port (1-65535)]
+``fpm server address ADDRESS [port (1-65535)]``
+   The FPM server, port 2620 by default. Once configured ``zebra`` will
+   attempt to connect to it immediately. A changed address or port makes
+   ``zebra`` connect again and send the whole table. Without ``server``
+   ``zebra`` closes any current connection and does not connect.
 
-   Configures the FPM server address. Once configured ``zebra`` will attempt
-   to connect to it immediately. A changed address or port makes ``zebra``
-   connect again and send the whole table.
+``fpm use-next-hop-groups true|false``
+   Use the netlink messages ``RTM_NEWNEXTHOP`` / ``RTM_DELNEXTHOP`` to group
+   repeated route next hop information. ``false`` uses the old known FPM
+   behavior of including next hop information in the route (e.g.
+   ``RTM_NEWROUTE``) messages. A change makes ``zebra`` connect again and
+   send the whole table. On by default.
 
-   The ``no`` form disables FPM entirely. ``zebra`` will close any current
-   connections and will not attempt to connect to it anymore.
-
-.. clicmd:: fpm use-next-hop-groups
-
-   Use the new netlink messages ``RTM_NEWNEXTHOP`` / ``RTM_DELNEXTHOP`` to
-   group repeated route next hop information.
-
-   The ``no`` form uses the old known FPM behavior of including next hop
-   information in the route (e.g. ``RTM_NEWROUTE``) messages.
-
-   A change makes ``zebra`` connect again and send the whole table. On by
+``fpm use-route-replace true|false``
+   Use the netlink ``NLM_F_REPLACE`` flag for updating routes instead of two
+   different messages to update a route (``RTM_DELROUTE`` +
+   ``RTM_NEWROUTE``). A change applies to the route updates after it. On by
    default.
-
-.. clicmd:: fpm use-route-replace
-
-   Use the netlink ``NLM_F_REPLACE`` flag for updating routes instead of
-   two different messages to update a route
-   (``RTM_DELROUTE`` + ``RTM_NEWROUTE``).
-
-   A change applies to the route updates after it. On by default.
 
 .. clicmd:: show fpm counters [json]
 
@@ -1480,10 +1564,9 @@ order to off-load work from the main zebra pthread.
    present.
 
 
-.. clicmd:: zebra dplane limit [NUMBER]
-
-   Configure the limit on the number of pending updates that are
-   waiting to be processed by the dataplane pthread.
+``/configure router rib dataplane-queue-limit (0-10000)`` is the limit on
+the number of pending updates that are waiting to be processed by the
+dataplane pthread, 200 by default.
 
 
 DPDK dataplane
@@ -1493,8 +1576,8 @@ The zebra DPDK subsystem programs the dataplane via rte_XXX APIs.
 This module needs be compiled in via "--enable-dp-dpdk=yes"
 and enabled at start up time via the zebra daemon option "-M dplane_dpdk".
 
-To program the PBR rules as rte_flows you additionally need to configure
-"pbr nexthop-resolve". This is used to expland the PBR actions into the
+To program the PBR rules as rte_flows you additionally need to set
+``/configure router rib pbr-nexthop-resolve true``. This is used to expland the PBR actions into the
 {SMAC, DMAC, outgoing port} needed by rte_flow.
 
 
@@ -1809,35 +1892,18 @@ Router-id
 =========
 
 Many routing protocols require a router-id to be configured. To have a
-consistent router-id across all daemons, the following commands are available
-to configure and display the router-id:
-
-.. clicmd:: [ip] router-id A.B.C.D
-
-   Allow entering of the router-id.  This command also works under the
-   vrf subnode, to allow router-id's per vrf.
-
-.. clicmd:: [ip] router-id A.B.C.D vrf NAME
-
-   Configure the router-id of this router from the configure NODE.
-   A show run of this command will display the router-id command
-   under the vrf sub node.  This command is deprecated and will
-   be removed at some point in time in the future.
+consistent router-id across all daemons, zebra announces one per VRF: it is
+``router-id`` and ``ipv6-router-id`` of the router of the VRF's l3vpn
+(:ref:`zebra-l3vpn-router`), else one zebra chooses from the addresses of
+the VRF.
 
 .. clicmd:: show [ip] router-id [vrf NAME]
 
-   Display the user configured router-id.
-
-For protocols requiring an IPv6 router-id, the following commands are available:
-
-.. clicmd:: ipv6 router-id X:X::X:X
-
-   Configure the IPv6 router-id of this router. Like its IPv4 counterpart,
-   this command works under the vrf subnode, to allow router-id's per vrf.
+   Display the IPv4 router-id of the VRF, the default VRF without ``vrf``.
 
 .. clicmd:: show ipv6 router-id [vrf NAME]
 
-   Display the user configured IPv6 router-id.
+   Display the IPv6 router-id of the VRF.
 
 .. _zebra-sysctl:
 
@@ -2017,11 +2083,10 @@ Debugging
 Scripting
 =========
 
-.. clicmd:: zebra on-rib-process script SCRIPT
-
-   Set a Lua script for :ref:`on-rib-process-dplane-results` hook call.
-   SCRIPT is the basename of the script, without ``.lua``. The ``no`` form
-   removes the script: no script runs at the hook call.
+``/configure router rib on-rib-process-script SCRIPT`` sets a Lua script for
+the :ref:`on-rib-process-dplane-results` hook call. SCRIPT is the basename
+of the script, without ``.lua``. Unset, no script runs at the hook call.
+The leaf exists only in a build with scripting.
 
 Data structures
 ---------------
@@ -2187,7 +2252,7 @@ on_rib_process_dplane_results
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 Called when RIB processes dataplane events.
-Set script location with the ``zebra on-rib-process script SCRIPT`` command.
+Set script location with ``/configure router rib on-rib-process-script SCRIPT``.
 
 **Arguments**
 

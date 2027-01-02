@@ -24,9 +24,7 @@ Source of truth
 The knob list below is derived directly from the "install_element(VRF_NODE, ...)"
 call sites in the tree (verified, not guessed):
 
-    zebra/zebra_cli.c      ip/ipv6 router-id, ip/ipv6 protocol route-map,
-                           ip/ipv6 nht route-map, ip/ipv6 nht resolve-via-default,
-                           vni
+    zebra/zebra_cli.c      vni
     staticd/static_vty.c   ip/ipv6 route (vrf forms)
     pimd/pim_cmd.c         ip pim rp, ssm/spt prefix-list, register-accept-list,
                            keep-alive-timer, ecmp[/rebalance], ssmpingd,
@@ -106,16 +104,6 @@ def rp6_alt(i):
     return _c6("2001:db8:{:x}:{:x}::101".format(o2, o3))
 
 
-def router_id4(i):
-    o2, o3 = _octets(i)
-    return "10.255.{}.{}".format(o2, o3)
-
-
-def router_id6(i):
-    o2, o3 = _octets(i)
-    return _c6("2001:db8:ffff:{:x}::{:x}".format(o2, o3))
-
-
 def ssmpingd4(i):
     o2, o3 = _octets(i)
     return "10.{}.{}.250".format(o2, o3)
@@ -129,8 +117,6 @@ def ssmpingd6(i):
 # Global (non-VRF) objects the knobs reference. They must exist in the target
 # config or the daemon will reject the referencing command.
 YANG_SECTION = "yang-config json"
-RMAP_PROTO = "RM-PROTO"
-RMAP_NHT = "RM-NHT"
 PLIST4_RP = "PL4-RP"
 PLIST4_SSM = "PL4-SSM"
 PLIST4_SPT = "PL4-SPT"
@@ -155,8 +141,8 @@ def _prefix_list(family, name, prefix, le):
 
 
 def global_policy():
-    """Route-maps and prefix-lists referenced by the VRF knobs, as the data
-    of their modules.
+    """Prefix-lists referenced by the VRF knobs, as the data of their
+    module.
 
     They are *not* VRF knobs, so frr-reload will not batch-delete them;
     they simply have to exist.
@@ -170,12 +156,6 @@ def global_policy():
                 _prefix_list("ipv4", PLIST4_REG, "10.0.0.0/8", 32),
                 _prefix_list("ipv6", PLIST6_RP, "ff05::/16", 128),
                 _prefix_list("ipv6", PLIST6_SPT, "ff3e::/32", 128),
-            ]
-        },
-        "frr-route-map:lib": {
-            "route-map": [
-                {"name": name, "entry": [{"sequence": 10, "action": "permit"}]}
-                for name in (RMAP_PROTO, RMAP_NHT)
             ]
         },
     }
@@ -223,49 +203,6 @@ def _k(kid, daemons, afi, fn):
 
 
 ZEBRA_KNOBS = [
-    _k(
-        "ip_router_id",
-        ["zebra"],
-        4,
-        lambda i: ["ip router-id {}".format(router_id4(i))],
-    ),
-    _k(
-        "ipv6_router_id",
-        ["zebra"],
-        6,
-        lambda i: ["ipv6 router-id {}".format(router_id6(i))],
-    ),
-    _k(
-        "ip_protocol_rmap",
-        ["zebra"],
-        4,
-        lambda i: ["ip protocol bgp route-map {}".format(RMAP_PROTO)],
-    ),
-    _k(
-        "ipv6_protocol_rmap",
-        ["zebra"],
-        6,
-        lambda i: ["ipv6 protocol bgp route-map {}".format(RMAP_PROTO)],
-    ),
-    _k(
-        "ip_nht_rmap",
-        ["zebra"],
-        4,
-        lambda i: ["ip nht bgp route-map {}".format(RMAP_NHT)],
-    ),
-    _k(
-        "ipv6_nht_rmap",
-        ["zebra"],
-        6,
-        lambda i: ["ipv6 nht bgp route-map {}".format(RMAP_NHT)],
-    ),
-    # NOTE: "ip/ipv6 nht resolve-via-default" is intentionally NOT in the
-    # round-trip catalog. The command sets the leaf on and its "no" form
-    # sets it off, both written in running-config; no command deletes the
-    # leaf. So a deleted "ip nht resolve-via-default" line comes back as
-    # "no ip nht resolve-via-default", not as the unset leaf that follows
-    # the profile. The batch-delete path is already exercised by the other
-    # zebra knobs.
     _k("vni", ["zebra"], None, lambda i: ["vni {}".format(vni_id(i))]),
 ]
 

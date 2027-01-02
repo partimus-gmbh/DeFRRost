@@ -201,7 +201,7 @@ static int rules_on(const struct edit *before, const struct edit *extra, char *e
 		return NB_ERR;
 	}
 	nb_config_diff(was, is, &changes);
-	ret = nb_candidate_validate_modules(is, &changes, errmsg, errmsg_len);
+	ret = nb_candidate_validate_modules(NULL, is, &changes, errmsg, errmsg_len);
 	nb_config_diff_del_changes(&changes);
 	nb_config_free(is);
 	nb_config_free(was);
@@ -986,7 +986,7 @@ static struct nb_config *accepted_tree(const struct edit *first, const struct ed
 		return NULL;
 	empty = nb_config_new(NULL);
 	nb_config_diff(empty, is, &changes);
-	ret = nb_candidate_validate_modules(is, &changes, errmsg, sizeof(errmsg));
+	ret = nb_candidate_validate_modules(NULL, is, &changes, errmsg, sizeof(errmsg));
 	nb_config_diff_del_changes(&changes);
 	nb_config_free(empty);
 	if (ret == NB_OK)

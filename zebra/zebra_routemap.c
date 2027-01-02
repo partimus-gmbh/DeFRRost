@@ -1189,6 +1189,11 @@ static void zebra_route_map_update_timer(struct event *event)
 	 */
 }
 
+uint32_t zebra_route_map_get_delay_timer(void)
+{
+	return zebra_rmap_update_timer;
+}
+
 void zebra_route_map_set_delay_timer(uint32_t value)
 {
 	zebra_rmap_update_timer = value;
@@ -1213,7 +1218,7 @@ void zebra_routemap_finish(void)
 
 	/*
 	 * Release any per-import-table route-map name strings that were
-	 * never explicitly removed via "no ip import-table ...".  The import
+	 * never explicitly removed by deleting the kernel table import.  The import
 	 * table machinery only frees the string when the import is torn down
 	 * at runtime, so on a clean SIGTERM shutdown the configured names
 	 * leak.

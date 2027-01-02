@@ -23,8 +23,8 @@ sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
 from lib import topotest
-from lib.topogen import Topogen, TopoRouter, get_topogen
-from lib.mgmt_edit import datastore, edit_ok
+from lib.topogen import Topogen, get_topogen
+from lib.mgmt_edit import datastore, edit_ok, edits_ok
 
 pytestmark = [pytest.mark.bgpd]
 
@@ -52,13 +52,9 @@ def setup_module(mod):
     router_list = tgen.routers()
 
     for _, (rname, router) in enumerate(router_list.items(), 1):
-        router.load_config(
-            TopoRouter.RD_ZEBRA, os.path.join(CWD, "{}/zebra.conf".format(rname))
-        )
-        router.load_config(
-            TopoRouter.RD_BGP,
-            os.path.join(CWD, "{}/bgpd.conf".format(rname)),
-            "--model",
+        router.load_frr_config(
+            os.path.join(CWD, "{}/frr.conf".format(rname)),
+            ["zebra", ("bgpd", "--model")],
         )
 
     tgen.start_router()
@@ -327,8 +323,33 @@ def test_ip_protocol_any_fib_filter():
         pytest.skip(tgen.errors)
 
     r2 = tgen.gears["r2"]
-    r2.vtysh_cmd("conf\nno ip protocol bgp")
-    r2.vtysh_cmd("conf\nip protocol any route-map LIMIT")
+    install = (
+        "/frr-services:services/l3vpn[name='default']/frr-router:router/install-filter"
+    )
+    edits_ok(
+        r2,
+        [
+            ("delete", install + "/ipv4/protocol[name='bgp']", None),
+            (
+                "merge",
+                "/frr-services:services",
+                {
+                    "frr-services:services": {
+                        "l3vpn": [
+                            {
+                                "name": "default",
+                                "frr-router:router": {
+                                    "install-filter": {
+                                        "ipv4": {"all-protocols": "LIMIT"}
+                                    }
+                                },
+                            }
+                        ]
+                    }
+                },
+            ),
+        ],
+    )
     test_bgp_route()
 
 
