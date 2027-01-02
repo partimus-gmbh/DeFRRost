@@ -948,6 +948,172 @@ static void sweeps_of_more_than_one_turn(void)
 	zebra_evpn_stale_entries_cleanup(RIB_CUT_ALL);
 }
 
+/* what zebra has of a VTEP of the segment */
+enum peer_is { NO_PEER, NO_NEXT_HOP, IS_NEXT_HOP };
+
+static enum peer_is peer_is(const struct ipaddr *vtep)
+{
+	const struct zebra_evpn_es *es = zebra_evpn_es_find(&segment);
+	const struct zebra_evpn_es_vtep *es_vtep;
+	const struct listnode *node;
+
+	if (es)
+		for (ALL_LIST_ELEMENTS_RO(es->es_vtep_list, node, es_vtep))
+			if (ipaddr_is_same(&es_vtep->vtep_ip, vtep))
+				return es_vtep->nh ? IS_NEXT_HOP : NO_NEXT_HOP;
+	return NO_PEER;
+}
+
+/* what waits in the meta queue is done */
+static void queue_done(void)
+{
+	while (zebra_rib_meta_queue_size())
+		zrouter.ribq->spec.workfunc(zrouter.ribq, zrouter.mq);
+}
+
+/* bgpd says flags of vtep, 0: it is no VTEP of the segment any more. It waits in the queue */
+static void peer_queued(struct zserv *client, const struct ipaddr *vtep, uint32_t flags)
+{
+	if (flags)
+		zebra_rib_queue_evpn_rem_es_add(&segment, vtep, flags, 0, 0, client);
+	else
+		zebra_rib_queue_evpn_rem_es_del(&segment, vtep, client);
+}
+
+/*
+ * bgpd says of a VTEP of a segment whether its ES route is there and whether it
+ * is a next hop. A restarted bgpd has the ES routes long before it knows the
+ * next hops: the one of the session before stays until the restart ends, or
+ * until the new session, once it said it itself, takes it back. What a session
+ * took back goes also when it ends before zebra gets to it, and nothing comes
+ * by such a word.
+ */
+static void peer_of_a_segment_over_a_restart(void)
+{
+	struct ipaddr vtep = turn_row_vtep(0), other = turn_row_vtep(1);
+	struct zserv *client;
+	bool ok;
+
+	queue_done();
+	client = next_session();
+	peer_queued(client, &vtep, PEER_FLAGS);
+	peer_queued(client, &other, PEER_FLAGS);
+	queue_done();
+	goes_for_a_restart(client);
+	client = next_session();
+	peer_queued(client, &vtep, ZAPI_ES_VTEP_FLAG_ESR_RXED);
+	queue_done();
+	check("an ES route behind a restart leaves the next hop",
+	      peer_is(&vtep) == IS_NEXT_HOP && peer_is(&other) == IS_NEXT_HOP);
+	peer_queued(client, &vtep, 0);
+	queue_done();
+	ok = peer_is(&vtep) == IS_NEXT_HOP;
+	peer_queued(client, &vtep, ZAPI_ES_VTEP_FLAG_ESR_RXED);
+	queue_done();
+	check("so does an ES route that goes and comes again", ok && peer_is(&vtep) == IS_NEXT_HOP);
+	evpn_update(client, ZEBRA_CLIENT_ROUTE_UPDATE_COMPLETE);
+	run_events_to("zebra_gr_delete_stale_route_table_afi");
+	check("the end of the restart takes the next hop that was not said again",
+	      peer_is(&vtep) == NO_NEXT_HOP && peer_is(&other) == NO_PEER);
+
+	peer_queued(client, &vtep, PEER_FLAGS);
+	queue_done();
+	peer_queued(client, &vtep, ZAPI_ES_VTEP_FLAG_ESR_RXED);
+	goes_for_a_restart(client);
+	queue_done();
+	check("a next hop taken back goes, also when its session ends first",
+	      peer_is(&vtep) == NO_NEXT_HOP);
+
+	client = next_session();
+	peer_queued(client, &vtep, PEER_FLAGS);
+	peer_queued(client, &other, ZAPI_ES_VTEP_FLAG_ESR_RXED);
+	goes_for_a_restart(client);
+	queue_done();
+	check("nothing comes by the words of a session that ended",
+	      peer_is(&vtep) == NO_NEXT_HOP && peer_is(&other) == NO_PEER);
+
+	client = next_session();
+	evpn_update(client, ZEBRA_CLIENT_ROUTE_UPDATE_COMPLETE);
+	run_events_to("zebra_gr_delete_stale_route_table_afi");
+	goes_for_a_restart(client);
+	unstale(zserv_stale_client_list_first(&zrouter.stale_client_list));
+	zebra_evpn_stale_entries_cleanup(RIB_CUT_ALL);
+}
+
+/* bgpd says that it has no graceful restart in the default VRF any more */
+static void gr_ends(struct zserv *client)
+{
+	struct stream *s = stream_new(64);
+
+	stream_putl(s, ZEBRA_CLIENT_GR_DISABLE);
+	stream_putl(s, VRF_DEFAULT);
+	zread_client_capabilities(client, NULL, s, NULL);
+	stream_free(s);
+}
+
+/* the stale time of the client's only record is over, with every sweep that brings */
+static bool stale_time_over(struct zserv *client)
+{
+	struct client_gr_info *info = TAILQ_FIRST(&client->gr_info_queue);
+	void (*expiry)(struct event *e);
+
+	if (!info || !info->t_stale_removal)
+		return false;
+	expiry = info->t_stale_removal->func;
+	event_cancel(&info->t_stale_removal);
+	event_execute(zrouter.master, expiry, info, 0, NULL);
+	run_events_to("zebra_gr_delete_stale_info_client");
+	return true;
+}
+
+/*
+ * The next hop of a segment that the session before said stays for the new one
+ * to say it again. Whatever ends that wait ends the next hop: a bgpd that has
+ * no graceful restart any more, or does not speak of one. The end of another
+ * bgpd or of the label manager's session is none of it.
+ */
+static void every_end_of_a_restart_ends_the_next_hop(void)
+{
+	enum { NOT_ENABLED, NOT_SPOKEN_OF, ENDS } end;
+	static const char *const names[ENDS] = {
+		[NOT_ENABLED] = "a next hop goes with a bgpd without graceful restart",
+		[NOT_SPOKEN_OF] = "a next hop goes with the stale time",
+	};
+	struct ipaddr vtep = turn_row_vtep(0);
+	struct zserv *client, *other;
+	bool ok;
+
+	for (end = 0; end < ENDS; end++) {
+		client = next_session();
+		peer_queued(client, &vtep, PEER_FLAGS);
+		queue_done();
+		goes_for_a_restart(client);
+
+		client = session(ZEBRA_ROUTE_BGP, 0, 0, false);
+		zebra_gr_client_reconnect(client);
+		peer_queued(client, &vtep, ZAPI_ES_VTEP_FLAG_ESR_RXED);
+		queue_done();
+		other = session(ZEBRA_ROUTE_BGP, 7, 0, false);
+		unlist(other);
+		close_hooks(other);
+		other = session(ZEBRA_ROUTE_BGP, 0, 1, true);
+		unlist(other);
+		close_hooks(other);
+		ok = peer_is(&vtep) == IS_NEXT_HOP;
+
+		if (end == NOT_SPOKEN_OF) {
+			ok = ok && stale_time_over(client);
+		} else {
+			gr_ends(client);
+			for (enum zebra_gr_family family = 0; family < ZEBRA_GR_NFAMILIES; family++)
+				run_events_to("zebra_gr_delete_stale_route_table_afi");
+		}
+		check(names[end], ok && peer_is(&vtep) == NO_NEXT_HOP);
+		unlist(client);
+		zebra_evpn_stale_entries_cleanup(RIB_CUT_ALL);
+	}
+}
+
 /*
  * bgpd's new session took over a restart whose stale timer runs, and
  * closes too before it completes. The timer it inherited ends the
@@ -1267,6 +1433,8 @@ int main(int argc, char **argv)
 	handed_over_restart_sweeps_evpn_state();
 	what_a_life_said_goes_with_it();
 	sweeps_of_more_than_one_turn();
+	peer_of_a_segment_over_a_restart();
+	every_end_of_a_restart_ends_the_next_hop();
 	second_close_under_the_inherited_timer();
 	lookup_finds_the_newest();
 	numbers_follow_the_connections(true);

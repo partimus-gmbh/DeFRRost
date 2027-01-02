@@ -199,6 +199,8 @@ struct wq_evpn_wrapper {
 	uint64_t selection;
 	/* the number of the session that said it, RIB_SESSION_KERNEL for NEXT_HOP */
 	uint32_t session;
+	/* REM_ES, add_p: that session ended, what the message gives is not taken */
+	bool ended;
 };
 
 #define WQ_EVPN_WRAPPER_TYPE_VRFROUTE     0x01
@@ -2618,11 +2620,13 @@ static void process_subq_evpn(struct listnode *lnode)
 		else
 			zebra_vxlan_evpn_vrf_route_del(w->vrf_id, &w->ip, &holder);
 	} else if (w->type == WQ_EVPN_WRAPPER_TYPE_REM_ES) {
-		if (w->add_p)
+		if (w->ended)
+			zebra_evpn_remote_es_take_back(&w->esi, &w->ip, w->flags, w->session);
+		else if (w->add_p)
 			zebra_evpn_remote_es_add(&w->esi, &w->ip, w->flags, w->df_alg, w->df_pref,
 						 w->session);
 		else
-			zebra_evpn_remote_es_del(&w->esi, &w->ip);
+			zebra_evpn_remote_es_del(&w->esi, &w->ip, w->session);
 	} else if (w->type == WQ_EVPN_WRAPPER_TYPE_REM_MACIP) {
 		uint16_t ipa_len = 0;
 
@@ -4146,6 +4150,18 @@ int zebra_rib_queue_evpn_remote_end(vni_t vni, const struct zserv *client)
 	return mq_add_handler(w, rib_meta_queue_evpn_add);
 }
 
+/*
+ * Whether an add says too that the session took something back: a VTEP of a
+ * segment is told with all the session has of it (struct zevpn_es_vtep_word).
+ * An add of another kind only replaces the values of its row.
+ */
+static bool evpn_add_takes_back(const struct wq_evpn_wrapper *w)
+{
+	const uint32_t all = ZAPI_ES_VTEP_FLAG_ESR_RXED | ZAPI_ES_VTEP_FLAG_NEXT_HOP;
+
+	return w->type == WQ_EVPN_WRAPPER_TYPE_REM_ES && (w->flags & all) != all;
+}
+
 void zebra_rib_queue_evpn_client_gone(const struct zserv *client)
 {
 	struct list *l = zrouter.mq ? zrouter.mq->subq[META_QUEUE_EVPN] : NULL;
@@ -4159,10 +4175,15 @@ void zebra_rib_queue_evpn_client_gone(const struct zserv *client)
 		/*
 		 * An add applied after the close would outlive the session.
 		 * A delete is a withdrawal the session made: graceful restart
-		 * keeps the state it removes, and nobody sends it again.
+		 * keeps the state it removes, and nobody sends it again. So is
+		 * what an add does not have any more.
 		 */
 		if (w->session != zserv_client_number(client) || !w->add_p)
 			continue;
+		if (evpn_add_takes_back(w)) {
+			w->ended = true;
+			continue;
+		}
 		XFREE(MTYPE_WQ_WRAPPER, w);
 		list_delete_node(l, node);
 		meta_queue_item_gone(zrouter.mq);

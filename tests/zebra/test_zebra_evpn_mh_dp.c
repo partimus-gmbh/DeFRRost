@@ -182,7 +182,7 @@ static bool role_right(const struct zevpn_role_facts *f, const struct zevpn_role
 	enum zevpn_role_reason reason = ZEVPN_ROLE_ELECTED;
 
 	for (i = 0; i < f->peer_count; i++) {
-		if (f->peers[i].leaving)
+		if (f->peers[i].leaving || !f->peers[i].es_route)
 			continue;
 		if (!silent) {
 			if (a->peer_count <= ES_VTEP_MAX_CNT &&
@@ -190,8 +190,6 @@ static bool role_right(const struct zevpn_role_facts *f, const struct zevpn_role
 				return false;
 			filtered++;
 		}
-		if (!f->peers[i].es_route)
-			continue;
 		if (f->peers[i].df_alg != EVPN_MH_DF_ALG_PREF)
 			others++;
 		nodes[voters].pref = f->peers[i].df_pref;
@@ -545,9 +543,9 @@ static bool world_right(const struct world *w)
 		return true;
 	want.non_df = w->local && !w->bypass && (w->delay || (w->ready && (!w->up || stronger)));
 	want.backup_nhg = w->local && w->group ? 77 : 0;
-	if (filters && w->peer[0])
+	if (filters && w->peer[0] >= 2)
 		want.peers[want.peer_count++] = addr(7);
-	if (filters && w->peer[1])
+	if (filters && w->peer[1] >= 2)
 		want.peers[want.peer_count++] = addr(8);
 	return port_same(&want, &w->kernel);
 }

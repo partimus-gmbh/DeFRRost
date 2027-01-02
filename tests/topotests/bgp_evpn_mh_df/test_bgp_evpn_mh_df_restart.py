@@ -18,6 +18,8 @@ topology):
   on the DF too. So it does while bgpd has no session to its neighbor yet.
 - bgpd alone, with and without graceful restart: the filters are right at the
   end, and how long the host had frames twice is written down.
+- bgpd alone, in the wait of a graceful restart: the other node is the segment's
+  next hop all the time, though bgpd says its ES route first.
 """
 
 import os
@@ -507,6 +509,54 @@ def test_bgpd_alone(graceful):
     assert lost == 0
     if graceful:
         assert doubled == 0
+
+
+def _the_other_node(leaf):
+    "The one node beside leaf that its zebra has for the segment."
+    vteps = evpn_zebra_es(leaf, ESI).get("vteps", [])
+    return vteps[0] if len(vteps) == 1 else {}
+
+
+def _bgpd_has_the_es_route(leaf):
+    found = leaf.vtysh_cmd("show bgp l2vpn evpn es %s json" % ESI, isjson=True)
+    return any("esr" in vtep.get("flags", []) for vtep in found.get("vteps", []))
+
+
+def test_the_next_hop_while_bgpd_waits(spine_started):
+    """bgpd of leaf1 starts again gracefully and the spine's End-of-RIB is late: it
+    knows leaf2's ES route and does not know yet whether leaf2 is a next hop.
+    zebra keeps the one it has, and the new one is said when the wait ends."""
+    tgen = _whole()
+    leaf, spine = tgen.gears["leaf1"], tgen.gears["spine"]
+
+    def _next_hop_there():
+        other = _the_other_node(leaf)
+        return None if "nexthopId" in other else "leaf1: no next hop: %s" % other
+
+    _restarter(tgen, leaf)
+    _end_of_rib(spine, False)
+    assert _next_hop_there() is None
+    before = _the_other_node(leaf)
+    try:
+        kill_router_daemons(tgen, "leaf1", ["bgpd"], save_config=False)
+        assert _next_hop_there() is None, "it went with bgpd"
+        start_router_daemons(tgen, "leaf1", ["bgpd"])
+        topotest.expect_within(
+            lambda: _bgpd_has_the_es_route(leaf), True, START, "leaf1: the ES route"
+        )
+        assert _evpn_waits(leaf), "leaf1: bgpd does not wait"
+        holds(_next_hop_there, seconds=10)
+        assert _evpn_waits(leaf), "leaf1: the wait was over meanwhile"
+        assert _the_other_node(leaf) == before
+        _end_of_rib(spine, True)
+        topotest.expect_within(
+            lambda: _evpn_waits(leaf), False, 20, "leaf1: the end of the wait"
+        )
+        holds(_next_hop_there, seconds=5)
+    finally:
+        _end_of_rib(spine, True)
+        _no_restarter(tgen, leaf)
+    assert _the_other_node(leaf) == before
 
 
 if __name__ == "__main__":

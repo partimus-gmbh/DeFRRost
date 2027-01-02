@@ -140,6 +140,9 @@ static const esi_t esi = { { 0x00, 1, 2, 3, 4, 5, 6, 7, 8, 9 } };
 #define ES_ROUTE ZAPI_ES_VTEP_FLAG_ESR_RXED
 #define NEXT_HOP ZAPI_ES_VTEP_FLAG_NEXT_HOP
 
+/* the session of bgpd that speaks */
+static uint32_t session = 1;
+
 /* What bgpd says of 192.0.2.last, no flags: it is no VTEP of the segment any more */
 static void peer_said(uint8_t last, uint32_t flags, uint16_t pref)
 {
@@ -147,9 +150,9 @@ static void peer_said(uint8_t last, uint32_t flags, uint16_t pref)
 
 	ip.ipaddr_v4.s_addr = htonl(0xc0000200 | last);
 	if (flags)
-		zebra_evpn_remote_es_add(&esi, &ip, flags, EVPN_MH_DF_ALG_PREF, pref, 1);
+		zebra_evpn_remote_es_add(&esi, &ip, flags, EVPN_MH_DF_ALG_PREF, pref, session);
 	else
-		zebra_evpn_remote_es_del(&esi, &ip);
+		zebra_evpn_remote_es_del(&esi, &ip, session);
 }
 
 /* 192.0.2.last is a peer of the segment with the preference pref, or is none any more for 0 */
@@ -345,9 +348,62 @@ static void next_hop_rows(void)
 
 	peer_said(7, NEXT_HOP, 0);
 	check("next hop: one without an ES route is not elected",
-	      "group of 1 | open, 1 peers, group");
+	      "group of 1 | open, 0 peers, group");
 	peer_said(7, ES_ROUTE | NEXT_HOP, STRONG);
 	check("next hop: its ES route comes behind", "closed, 1 peers, group");
+	groups_too = false;
+}
+
+/* Ten can be filtered, those with an ES route: what is a next hop alone takes no place of them */
+static void ten_peers_rows(void)
+{
+	unsigned int i;
+
+	for (i = 0; i < 8; i++)
+		peer(20 + i, WEAK);
+	told[0] = '\0';
+	peer_said(28, NEXT_HOP, 0);
+	check("ten peers: a tenth next hop without an ES route", "");
+	peer_said(29, ES_ROUTE, WEAK);
+	check("ten peers: a tenth ES route that is no next hop", "closed, 10 peers, group");
+	peer_said(28, ES_ROUTE | NEXT_HOP, WEAK);
+	check("ten peers: the eleventh ES route", "closed, 0 peers, group");
+	peer_said(28, NEXT_HOP, 0);
+	check("ten peers: it goes, the next hop stays", "closed, 10 peers, group");
+	for (i = 0; i < 10; i++)
+		peer(20 + i, 0);
+	told[0] = '\0';
+}
+
+/*
+ * A new session of bgpd says of a peer what it knows by then. What it has not
+ * said is the word of the session before, until the restart ends.
+ */
+static void restart_rows(void)
+{
+	groups_too = true;
+	session = 2;
+	peer_said(7, ES_ROUTE, STRONG);
+	check("restart: the ES route comes first, the next hop stays", "");
+	peer_said(7, ES_ROUTE, STRONG + 1);
+	check("restart: another preference says nothing of the next hop", "");
+	zebra_evpn_remote_es_cleanup(1, NULL);
+	check("restart: it ends and nobody said the next hop again",
+	      "closed, 1 peers | group ends | nexthop ends");
+	peer_said(7, ES_ROUTE | NEXT_HOP, STRONG);
+	check("restart: the next hop comes late", "group of 1 | closed, 1 peers, group");
+
+	session = 3;
+	peer_said(7, NEXT_HOP, 0);
+	check("restart: the next hop comes first, the ES route stays", "");
+	peer_said(7, ES_ROUTE | NEXT_HOP, STRONG);
+	zebra_evpn_remote_es_cleanup(2, NULL);
+	check("restart: it ends and both were said again", "");
+	peer_said(7, ES_ROUTE, STRONG);
+	check("restart: the session that said the next hop takes it back",
+	      "closed, 1 peers | group ends | nexthop ends");
+	peer_said(7, ES_ROUTE | NEXT_HOP, STRONG);
+	told[0] = '\0';
 	groups_too = false;
 }
 
@@ -445,6 +501,8 @@ int main(int argc, char **argv)
 	rows();
 	order_rows();
 	next_hop_rows();
+	ten_peers_rows();
+	restart_rows();
 	replaced_rows();
 	configured_first_rows();
 

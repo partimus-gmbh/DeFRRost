@@ -21,6 +21,7 @@
 #include "zebra_nb.h"
 #include "zebra/zebra_evpn_mh_dp.h"
 #include "zebra/zebra_evpn_mh_dp_fsm.h"
+#include "zebra/zebra_evpn_es_vtep_said.h"
 
 /* Ethernet Segment entry -
  * - Local and remote ESs are maintained in a global RB tree,
@@ -179,13 +180,14 @@ struct zebra_evpn_es_vtep {
 	struct ipaddr vtep_ip;
 
 	uint32_t flags;
-	/* Rxed Type-4 route from this VTEP */
-#define ZEBRA_EVPNES_VTEP_RXED_ESR (1 << 0)
 #define ZEBRA_EVPNES_VTEP_DEL_IN_PROG (1 << 1)
 	/* ES VTEP is associated with a local ES (on mh_vtep_list) */
 #define ZEBRA_EVPNES_VTEP_LOCAL (1 << 2)
 
-	/* MAC nexthop info, while bgpd says that the VTEP is a next hop */
+	/* what bgpd said of it, which session last */
+	struct zevpn_es_vtep_facts facts;
+
+	/* MAC nexthop info, while facts say that the VTEP is a next hop */
 	struct zebra_evpn_l2_nh *nh;
 
 	/* memory used for adding the entry to es->es_vtep_list */
@@ -194,13 +196,6 @@ struct zebra_evpn_es_vtep {
 	/* [LOCAL ES only] backpointer to global MH VTEP; link in mh_vtep->es_vtep_list */
 	struct zebra_evpn_mh_vtep *mh_vtep;
 	struct mh_vtep_es_list_item vtep_listnode;
-
-	/* the session that said it last (rib_session_is_stale()) */
-	uint32_t session;
-
-	/* Parameters for DF election */
-	uint8_t df_alg;
-	uint16_t df_pref;
 
 	/* XXX - maintain a backpointer to struct zebra_vtep */
 };
@@ -381,9 +376,16 @@ extern void zebra_evpn_mh_vtep_show(struct vty *vty, bool uj);
 extern void zebra_evpn_update_all_es(struct zebra_evpn *zevpn);
 extern void zebra_evpn_es_evi_resend_ready(struct zebra_evpn *zevpn);
 extern void zebra_evpn_proc_remote_es(ZAPI_HANDLER_ARGS);
+/*
+ * What a session of bgpd says of a VTEP of the segment (zevpn_es_vtep_hear()).
+ * flags: ZAPI_ES_VTEP_FLAG_*. zebra_evpn_remote_es_take_back() is for a message
+ * whose session ended before zebra got to it: only what it does not have counts.
+ */
 int zebra_evpn_remote_es_add(const esi_t *esi, struct ipaddr *vtep_ip, uint32_t flags,
 			     uint8_t df_alg, uint16_t df_pref, uint32_t session);
-int zebra_evpn_remote_es_del(const esi_t *esi, struct ipaddr *vtep_ip);
+void zebra_evpn_remote_es_take_back(const esi_t *esi, struct ipaddr *vtep_ip, uint32_t flags,
+				    uint32_t session);
+int zebra_evpn_remote_es_del(const esi_t *esi, struct ipaddr *vtep_ip, uint32_t session);
 extern void zebra_evpn_es_evi_show(struct vty *vty, bool uj, int detail);
 extern void zebra_evpn_es_evi_show_vni(struct vty *vty, bool uj,
 		vni_t vni, int detail);

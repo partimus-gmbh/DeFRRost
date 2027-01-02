@@ -2993,8 +2993,9 @@ to the segment once per node.
 
 - The filters are about broadcast and multicast by the group bit of the
   destination MAC. Unknown unicast from the overlay passes on every node.
-- A segment can have up to 10 other nodes. With more, only the DF role is
-  enforced.
+- A segment can have up to 10 other nodes, counted by their Ethernet segment
+  routes (Type 4). With more, only the DF role is enforced, zebra logs a warning,
+  and the nexthop group of the segment has the first 10 next hops.
 
 zebra reads the filters of the devices back: at each change it hears of, after
 its own writes, and 30 seconds after the last time. What it finds missing or
@@ -3057,6 +3058,8 @@ What zebra keeps for itself
   are back, or after a minute. A ``bias-drop`` or a ``non-df-drop`` that zebra
   finds then says that the segment had another node. Another node is back with
   its Ethernet segment route (Type 4), its Ethernet A-D routes can come later.
+  An outside program that takes out such a drop while zebra starts, just when zebra
+  has written one of its own for another node, can make zebra wait the whole minute.
 - A tc client of zebra's ZAPI is refused a filter with a preference or a handle
   of these ranges. It is also refused to delete one if what it names can reach a
   filter of zebra's: the preference is in the range or not given, the handle is
@@ -3653,7 +3656,9 @@ with optional ``json`` and ``json brief``) is documented in the BGP chapter,
    route (Type 4) or their Ethernet A-D routes (Type 1). One with ``dfPreference``
    has sent the first and takes part in the election of the DF. One without
    ``nexthopId``, ``nh: 0`` in the text, has sent no Ethernet A-D route that is in
-   use here yet: no MAC of the segment is sent to it.
+   use here yet: no MAC of the segment is sent to it. While bgpd is in the wait of a
+   graceful restart the ``nexthopId`` from before stays, until bgpd knows whether the
+   node is a next hop or the restart ends.
 
    ``redirect`` is ``not enforced``: a unicast frame to a segment whose port is
    down is not sent to its other nodes.

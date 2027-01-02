@@ -110,14 +110,9 @@ static void bgp_evpn_local_es_down(struct bgp *bgp,
 		struct bgp_evpn_es *es);
 static void bgp_evpn_local_type1_evi_route_del(struct bgp *bgp,
 		struct bgp_evpn_es *es);
-static struct bgp_evpn_es_vtep *
-bgp_evpn_es_vtep_add(struct bgp *bgp, struct bgp_evpn_es *es,
-		     struct ipaddr vtep_ip, bool esr, uint8_t df_alg,
-		     uint16_t df_pref, int *zret);
-static enum zclient_send_status bgp_evpn_es_vtep_del(struct bgp *bgp,
-						     struct bgp_evpn_es *es,
-						     struct ipaddr vtep_ip,
-						     bool esr);
+static struct bgp_evpn_es_vtep *bgp_evpn_es_vtep_add(struct bgp *bgp, struct bgp_evpn_es *es,
+						     struct ipaddr vtep_ip, bool esr,
+						     uint8_t df_alg, uint16_t df_pref, int *zret);
 static void bgp_evpn_es_cons_checks_pend_add(struct bgp_evpn_es *es);
 static void bgp_evpn_es_cons_checks_pend_del(struct bgp_evpn_es *es);
 static struct bgp_evpn_es_evi *bgp_evpn_local_es_evi_do_del(struct bgp_evpn_es_evi *es_evi);
@@ -138,7 +133,10 @@ static void bgp_evpn_es_ask(const esi_t *esi);
 static struct bgp_evpn_es_evi *bgp_evpn_es_evi_free_internal(struct bgp_evpn_es_evi *es_evi,
 							     bool force);
 static struct bgp_evpn_es_evi *bgp_evpn_es_evi_free(struct bgp_evpn_es_evi *es_evi);
-static void bgp_evpn_es_vtep_esr_drain(struct bgp *bgp, struct bgp_evpn_es *es);
+static struct ipaddr bgp_evpn_es_peer_named(const struct bgp_dest *dest);
+static void bgp_evpn_es_peer_settle(struct bgp *bgp, struct bgp_evpn_es *es,
+				    const struct ipaddr *vtep_ip);
+static void bgp_evpn_es_peers_settle(struct bgp *bgp, struct bgp_evpn_es *es);
 
 /******************************************************************************
  * per-ES (Ethernet Segment) routing table
@@ -147,9 +145,11 @@ static void bgp_evpn_es_vtep_esr_drain(struct bgp *bgp, struct bgp_evpn_es *es);
  * 1. Local and remote ESR (Type-4)
  * 2. Local EAD-per-ES (Type-1).
  *
- * Key for these routes is {ESI, VTEP-IP} so the path selection is practically
- * a no-op i.e. all paths lead to same VTEP-IP (i.e. result in the same VTEP
- * being added to same ES).
+ * Key for these routes is {ESI, originator IP}. The VTEP is the next hop of
+ * the selected path: mostly that same address, but two paths can differ in it
+ * and two originators can share it. So behind each selection the whole table
+ * says of the VTEP that was named before and of the one that is named now
+ * whether it is a peer of the ES (bgp_evpn_es_peer_settle()).
  *
  * Note the following routes go into the VNI routing table (instead of the
  * ES routing table) -
@@ -164,7 +164,6 @@ static int bgp_evpn_es_route_select_install_now(struct bgp *bgp, struct bgp_evpn
 						struct bgp_dest *dest, struct bgp_path_info *pi)
 {
 	int ret = 0;
-	int zret = 0;
 	afi_t afi = AFI_L2VPN;
 	safi_t safi = SAFI_EVPN;
 	struct bgp_path_info *old_select; /* old best */
@@ -183,20 +182,11 @@ static int bgp_evpn_es_route_select_install_now(struct bgp *bgp, struct bgp_evpn
 	 * If the best path hasn't changed - see if something needs to be
 	 * updated
 	 */
-	if (old_select && old_select == new_select
-	    && old_select->type == ZEBRA_ROUTE_BGP
-	    && old_select->sub_type == BGP_ROUTE_IMPORTED
-	    && !CHECK_FLAG(dest->flags, BGP_NODE_USER_CLEAR)
-	    && !CHECK_FLAG(old_select->flags, BGP_PATH_ATTR_CHANGED)
-	    && !bgp_addpath_is_addpath_used(&bgp->tx_addpath, afi, safi)) {
-		if (bgp_zebra_has_route_changed(old_select)) {
-			struct ipaddr vtep_ip = {};
-
-			bgp_evpn_mh_get_vtep_ip(old_select->attr, &vtep_ip);
-			bgp_evpn_es_vtep_add(bgp, es, vtep_ip, true /*esr*/,
-					     bgp_attr_get_df_alg(old_select->attr),
-					     bgp_attr_get_df_pref(old_select->attr), &zret);
-		}
+	if (old_select && old_select == new_select && old_select->type == ZEBRA_ROUTE_BGP &&
+	    old_select->sub_type == BGP_ROUTE_IMPORTED &&
+	    !CHECK_FLAG(dest->flags, BGP_NODE_USER_CLEAR) &&
+	    !CHECK_FLAG(old_select->flags, BGP_PATH_ATTR_CHANGED) &&
+	    !bgp_addpath_is_addpath_used(&bgp->tx_addpath, afi, safi)) {
 		bgp_path_select_flags_unset(old_select, BGP_PATH_MULTIPATH_CHG);
 		bgp_zebra_clear_route_change_flags(dest);
 		return ret;
@@ -217,32 +207,6 @@ static int bgp_evpn_es_route_select_install_now(struct bgp *bgp, struct bgp_evpn
 		bgp_path_select_flags_unset(new_select, BGP_PATH_MULTIPATH_CHG);
 	}
 
-	if (new_select && new_select->type == ZEBRA_ROUTE_BGP
-			&& new_select->sub_type == BGP_ROUTE_IMPORTED) {
-		struct ipaddr vtep_ip = {};
-
-		bgp_evpn_mh_get_vtep_ip(new_select->attr, &vtep_ip);
-		bgp_evpn_es_vtep_add(bgp, es, vtep_ip, true /*esr */,
-				     bgp_attr_get_df_alg(new_select->attr),
-				     bgp_attr_get_df_pref(new_select->attr), &zret);
-	} else {
-		if (old_select && old_select->type == ZEBRA_ROUTE_BGP &&
-		    old_select->sub_type == BGP_ROUTE_IMPORTED) {
-			struct ipaddr vtep_ip = {};
-			uint8_t nhfamily = NEXTHOP_FAMILY(old_select->attr->mp_nexthop_len);
-
-			if (nhfamily == AF_INET) {
-				ipaddr_set_v4(&vtep_ip, old_select->attr->mp_nexthop_global_in);
-			} else if (nhfamily == AF_INET6) {
-				ipaddr_set_v6(&vtep_ip, &old_select->attr->mp_nexthop_global);
-			} else {
-				/* default condition */
-				ipaddr_set_v4(&vtep_ip, old_select->attr->nexthop);
-			}
-			bgp_evpn_es_vtep_del(bgp, es, vtep_ip, true /*esr*/);
-		}
-	}
-
 	/* Clear any route change flags. */
 	bgp_zebra_clear_route_change_flags(dest);
 
@@ -253,14 +217,32 @@ static int bgp_evpn_es_route_select_install_now(struct bgp *bgp, struct bgp_evpn
 	return ret;
 }
 
-/* The selection of dest: it takes every change of a path of dest made before it ends. */
+/*
+ * The selection of dest: it takes every change of a path of dest made before it
+ * ends. was: the VTEP dest named before the first of them. What comes goes
+ * first, so an ES whose peer has another address is not without one for a moment.
+ */
+static int bgp_evpn_es_route_select_install_from(struct bgp *bgp, struct bgp_evpn_es *es,
+						 struct bgp_dest *dest, struct bgp_path_info *pi,
+						 const struct ipaddr *was)
+{
+	int ret = bgp_evpn_es_route_select_install_now(bgp, es, dest, pi);
+	struct ipaddr named = bgp_evpn_es_peer_named(dest);
+
+	bgp_evpn_es_peer_settle(bgp, es, &named);
+	if (!ipaddr_is_same(&named, was))
+		bgp_evpn_es_peer_settle(bgp, es, was);
+	bgp_path_dest_selection_taken(dest);
+	return ret;
+}
+
+/* The same where the selected path has the attribute it was selected with. */
 static int bgp_evpn_es_route_select_install(struct bgp *bgp, struct bgp_evpn_es *es,
 					    struct bgp_dest *dest, struct bgp_path_info *pi)
 {
-	int ret = bgp_evpn_es_route_select_install_now(bgp, es, dest, pi);
+	const struct ipaddr was = bgp_evpn_es_peer_named(dest);
 
-	bgp_path_dest_selection_taken(dest);
-	return ret;
+	return bgp_evpn_es_route_select_install_from(bgp, es, dest, pi, &was);
 }
 
 /* Install Type-1/Type-4 route entry in the per-ES routing table */
@@ -272,11 +254,13 @@ static int bgp_evpn_es_route_install(struct bgp *bgp,
 	struct bgp_dest *dest BGP_DEST_AUTOUNLOCK = NULL;
 	struct bgp_path_info *pi = NULL;
 	struct attr *attr_new = NULL;
+	struct ipaddr was;
 
 	/* Create (or fetch) route within the VNI.
 	 * NOTE: There is no RD here.
 	 */
 	dest = bgp_node_get(es->route_table, (struct prefix *)p);
+	was = bgp_evpn_es_peer_named(dest);
 
 	/* Check if route entry is already present. */
 	for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next)
@@ -322,7 +306,7 @@ static int bgp_evpn_es_route_install(struct bgp *bgp,
 	}
 
 	/* Perform route selection and update zebra, if required. */
-	ret = bgp_evpn_es_route_select_install(bgp, es, dest, pi);
+	ret = bgp_evpn_es_route_select_install_from(bgp, es, dest, pi, &was);
 
 	return ret;
 }
@@ -364,13 +348,31 @@ static int bgp_evpn_es_route_uninstall(struct bgp *bgp, struct bgp_evpn_es *es,
 	return ret;
 }
 
-/* Install or uninstall a Type-4 route in the per-ES routing table */
+/* Whether attr has a route target, the one of an Ethernet segment included. */
+static bool evpn_attr_has_route_target(const struct attr *attr)
+{
+	const struct ecommunity *ecom = bgp_attr_exists(attr, BGP_ATTR_EXT_COMMUNITIES)
+						? bgp_attr_get_ecommunity(attr)
+						: NULL;
+
+	for (uint32_t i = 0; ecom && i < ecom->size; i++)
+		if (ecom->val[i * ecom->unit_size + 1] == ECOMMUNITY_ROUTE_TARGET)
+			return true;
+	return false;
+}
+
+/*
+ * Install or uninstall a Type-4 route in the per-ES routing table. A path there
+ * follows its attribute in place. One without a route target is not for this
+ * table, whether it comes, changes to that or was there before the ES.
+ */
 int bgp_evpn_es_route_install_uninstall(struct bgp *bgp, struct bgp_evpn_es *es,
 		afi_t afi, safi_t safi, struct prefix_evpn *evp,
 		struct bgp_path_info *pi, int install)
 {
 	int ret = 0;
 
+	install = install && evpn_attr_has_route_target(pi->attr);
 	if (install)
 		ret = bgp_evpn_es_route_install(bgp, es, evp, pi);
 	else
@@ -414,7 +416,7 @@ static void bgp_evpn_es_route_del_all(struct bgp *bgp, struct bgp_evpn_es *es)
 	}
 
 	/* The imported Type-4 routes were reaped, not uninstalled */
-	bgp_evpn_es_vtep_esr_drain(bgp, es);
+	bgp_evpn_es_peers_settle(bgp, es);
 }
 
 /* Purge all path-info entries from the ES table during daemon shutdown.
@@ -982,21 +984,9 @@ static int bgp_evpn_type4_remote_routes_import(struct bgp *bgp,
 				if (!bgp_evpn_type4_prefix_match(evp, es))
 					continue;
 
-				if (install)
-					ret = bgp_evpn_es_route_install(
-							bgp, es, evp, pi);
-				else
-					ret = bgp_evpn_es_route_uninstall(
-							bgp, es, evp, pi);
-
+				ret = bgp_evpn_es_route_install_uninstall(bgp, es, afi, safi, evp,
+									  pi, install);
 				if (ret) {
-					flog_err(
-						EC_BGP_EVPN_FAIL,
-						"Failed to %s EVPN %pFX route in ESI %s",
-						install ? "install"
-							: "uninstall",
-						evp, es->esi_str);
-
 					bgp_rd_iter_done(&rd_it);
 					bgp_dest_unlock_node(dest);
 					return ret;
@@ -1724,36 +1714,88 @@ bgp_evpn_es_vtep_do_del(struct bgp *bgp, struct bgp_evpn_es_vtep *es_vtep,
 	return ret;
 }
 
-static enum zclient_send_status bgp_evpn_es_vtep_del(struct bgp *bgp,
-						     struct bgp_evpn_es *es,
-						     struct ipaddr vtep_ip,
-						     bool esr)
+/* The selected Type-4 route at dest of the ES table, if another node originated it */
+static struct bgp_path_info *bgp_evpn_es_peer_route(const struct bgp_dest *dest)
 {
-	struct bgp_evpn_es_vtep *es_vtep;
-	enum zclient_send_status ret = ZCLIENT_SEND_SUCCESS;
+	struct bgp_path_info *pi = bgp_dest_selected(dest);
 
-	es_vtep = bgp_evpn_es_vtep_find(es, vtep_ip);
-	if (es_vtep)
-		ret = bgp_evpn_es_vtep_do_del(bgp, es_vtep, esr);
-
-	return ret;
+	return pi && pi->type == ZEBRA_ROUTE_BGP && pi->sub_type == BGP_ROUTE_IMPORTED ? pi : NULL;
 }
 
-/* The ES table of es was emptied without route selection (its paths
- * reaped): the ESR references that its imported Type-4 routes took on the
- * VTEPs were never dropped. Drop them now, as the uninstall would have, so
- * a VTEP without EVI references is freed (else the reaped table would
- * leave the VTEP held by a stale ESR reference, and the ES's free would
- * drop the list without freeing the VTEP).
- */
-static void bgp_evpn_es_vtep_esr_drain(struct bgp *bgp, struct bgp_evpn_es *es)
+/* The VTEP that dest of the ES table names as a peer of the ES, IPADDR_NONE without one */
+static struct ipaddr bgp_evpn_es_peer_named(const struct bgp_dest *dest)
+{
+	const struct bgp_path_info *pi = bgp_evpn_es_peer_route(dest);
+	struct ipaddr vtep_ip = {};
+
+	if (pi)
+		bgp_evpn_mh_get_vtep_ip(pi->attr, &vtep_ip);
+	return vtep_ip;
+}
+
+/* The route that makes vtep_ip a peer of the ES: the first in the table that names it */
+static struct bgp_path_info *bgp_evpn_es_peer_route_of(struct bgp_evpn_es *es,
+						       const struct ipaddr *vtep_ip)
+{
+	struct bgp_path_info *pi;
+	struct bgp_dest *dest;
+	struct ipaddr named;
+
+	if (!es->route_table)
+		return NULL;
+
+	for (dest = bgp_table_top(es->route_table); dest; dest = bgp_route_next(dest)) {
+		pi = bgp_evpn_es_peer_route(dest);
+		if (!pi)
+			continue;
+		named = bgp_evpn_es_peer_named(dest);
+		if (!ipaddr_is_same(&named, vtep_ip))
+			continue;
+		bgp_dest_unlock_node(dest);
+		return pi;
+	}
+	return NULL;
+}
+
+/* A selected route of the ES table names vtep_ip now, or does not any more. */
+static void bgp_evpn_es_peer_settle(struct bgp *bgp, struct bgp_evpn_es *es,
+				    const struct ipaddr *vtep_ip)
+{
+	const struct bgp_path_info *pi;
+	struct bgp_evpn_es_vtep *es_vtep;
+	uint16_t df_pref;
+	uint8_t df_alg;
+	bool peer;
+	int zret = 0;
+
+	if (IS_IPADDR_NONE(vtep_ip))
+		return;
+
+	pi = bgp_evpn_es_peer_route_of(es, vtep_ip);
+	es_vtep = bgp_evpn_es_vtep_find(es, *vtep_ip);
+	peer = es_vtep && CHECK_FLAG(es_vtep->flags, BGP_EVPNES_VTEP_ESR);
+	if (!pi) {
+		if (peer)
+			bgp_evpn_es_vtep_do_del(bgp, es_vtep, true);
+		return;
+	}
+	df_alg = bgp_attr_get_df_alg(pi->attr);
+	df_pref = bgp_attr_get_df_pref(pi->attr);
+	if (!peer || es_vtep->df_alg != df_alg || es_vtep->df_pref != df_pref)
+		bgp_evpn_es_vtep_add(bgp, es, *vtep_ip, true /*esr*/, df_alg, df_pref, &zret);
+}
+
+/* The ES table was emptied without a selection: its peers go. */
+static void bgp_evpn_es_peers_settle(struct bgp *bgp, struct bgp_evpn_es *es)
 {
 	struct bgp_evpn_es_vtep *es_vtep;
 	struct listnode *node, *next;
 
-	for (ALL_LIST_ELEMENTS(es->es_vtep_list, node, next, es_vtep))
-		if (CHECK_FLAG(es_vtep->flags, BGP_EVPNES_VTEP_ESR))
-			bgp_evpn_es_vtep_do_del(bgp, es_vtep, true);
+	for (ALL_LIST_ELEMENTS(es->es_vtep_list, node, next, es_vtep)) {
+		const struct ipaddr vtep_ip = es_vtep->vtep_ip;
+
+		bgp_evpn_es_peer_settle(bgp, es, &vtep_ip);
+	}
 }
 
 /********************** ES MAC-IP paths *************************************
@@ -5659,7 +5701,7 @@ void bgp_evpn_es_instance_del_cleanup(struct bgp *bgp)
 		/* The ES table was reaped without route selection, so the
 		 * ESR references taken by the imported Type-4 routes remain.
 		 */
-		bgp_evpn_es_vtep_esr_drain(bgp, es);
+		bgp_evpn_es_peers_settle(bgp, es);
 
 		bgp_evpn_es_local_info_clear(es, false);
 	}
