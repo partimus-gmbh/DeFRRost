@@ -6886,13 +6886,6 @@ void bgp_update(struct peer *peer, const struct prefix *p, uint32_t addpath_id,
 	if (peer->bgp->nexthop_prefer_global[afi][safi])
 		SET_FLAG(new_attr.nh_flags, BGP_ATTR_NH_MP_PREFER_GLOBAL);
 
-	if (pi && pi->attr->rmap_table_id != new_attr.rmap_table_id) {
-		if (bgp_path_is_selected(pi))
-			/* remove from RIB previous entry */
-			bgp_zebra_route_install(dest, pi, bgp, false, NULL,
-						false);
-	}
-
 	/* rfc7999:
 	 * A BGP speaker receiving an announcement tagged with the
 	 * BLACKHOLE community SHOULD add the NO_ADVERTISE or

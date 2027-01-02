@@ -465,9 +465,7 @@ static void subgroup_coalesce_timer(struct event *event)
 	 * to
 	 * announce, this is the method currently employed to trigger the EOR.
 	 */
-	if (!bgp_update_delay_active(SUBGRP_INST(subgrp)) &&
-	    !(bgp_fibupd_safi(safi) && BGP_SUPPRESS_FIB_ENABLED(bgp))) {
-
+	if (!bgp_update_delay_active(SUBGRP_INST(subgrp)) && !bgp_waits_for_fib(bgp, safi)) {
 		struct peer_af *paf;
 		struct peer *peer;
 
@@ -763,8 +761,7 @@ bool bgp_adj_out_set_subgroup(struct bgp_dest *dest,
 			 * the flag PEER_STATUS_ADV_DELAY which will allow
 			 * more routes to be sent in the update message
 			 */
-			if (bgp_fibupd_safi(safi) &&
-			    BGP_SUPPRESS_FIB_ENABLED(bgp)) {
+			if (bgp_waits_for_fib(bgp, safi)) {
 				adv_peer = PAF_PEER(paf);
 				if (!bgp_adv_fifo_count(
 						&subgrp->sync->withdraw))

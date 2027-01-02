@@ -16,8 +16,8 @@ through a Feed:
 
 The module run as a script is the speaker: it opens the session, answers
 nothing but keepalives and sends every line of a pipe, a message in
-hexadecimal. It speaks IPv4 and IPv6 unicast, labeled unicast and VPN, and
-EVPN. The session ends with it.
+hexadecimal. It speaks IPv4 and IPv6 unicast, multicast, labeled unicast, VPN
+and flowspec, and EVPN. The session ends with it.
 """
 
 import ipaddress
@@ -35,11 +35,17 @@ sys.path.append(os.path.join(CWD, "../"))
 from lib import bgp_evpn_inject as wire
 
 UNICAST = 1
+MULTICAST = 2
 LABELED = 4
 VPN = 128
+FLOWSPEC = 133
 AFI_IP = 1
 AFI_IP6 = 2
-FAMILIES = [(afi, safi) for afi in (1, 2) for safi in (UNICAST, LABELED, VPN)]
+FAMILIES = [
+    (afi, safi)
+    for afi in (AFI_IP, AFI_IP6)
+    for safi in (UNICAST, MULTICAST, LABELED, VPN, FLOWSPEC)
+]
 FAMILIES.append((wire.AFI_L2VPN, wire.SAFI_EVPN))
 ACCEPT_OWN = (0xFFFF, 0x0001)
 
@@ -78,6 +84,20 @@ def nlri(prefix, label=None, rd=None):
     if label is not None:
         return LABELED, _nlri(prefix, _label(label))
     return UNICAST, _nlri(prefix)
+
+
+def flow_to(prefix):
+    "The NLRI of the flowspec rule for the packets to prefix (RFC 8955, 8956)."
+    network = ipaddress.ip_network(prefix)
+    octets = network.network_address.packed[: (network.prefixlen + 7) // 8]
+    offset = b"\x00" if network.version == 6 else b""
+    rule = struct.pack("!BB", 1, network.prefixlen) + offset + octets
+    return struct.pack("!B", len(rule)) + rule
+
+
+def traffic_rate(rate):
+    "The flowspec action that limits the packets to rate octets a second."
+    return struct.pack("!BBHf", 0x80, 0x06, 0, rate)
 
 
 def ip_prefix(prefix, label, rd):
@@ -121,7 +141,8 @@ def _update(attrs):
 
 def _reach(afi, safi, next_hop, routes, **attrs):
     "The UPDATE that announces routes, a list of NLRI."
-    address = ipaddress.ip_address(next_hop).packed
+    # a flowspec rule has no next hop
+    address = ipaddress.ip_address(next_hop).packed if next_hop else b""
     if safi == VPN:
         address = b"\x00" * 8 + address
     value = struct.pack("!HBB", afi, safi, len(address)) + address + b"\x00"
@@ -148,6 +169,39 @@ def withdraw(prefix, label=None, rd=None):
     "The UPDATE that withdraws a prefix."
     safi, route = nlri(prefix, label, rd)
     return _unreach(afi_of(prefix), safi, [route])
+
+
+def announce_multicast(prefix, next_hop, **attrs):
+    "The UPDATE that announces a prefix of the multicast SAFI."
+    return _reach(afi_of(prefix), MULTICAST, next_hop, [_nlri(prefix)], **attrs)
+
+
+def withdraw_multicast(prefix):
+    "The UPDATE that withdraws a prefix of the multicast SAFI."
+    return _unreach(afi_of(prefix), MULTICAST, [_nlri(prefix)])
+
+
+def announce_flow(prefix, rate, **attrs):
+    "The UPDATE that announces the rule: the packets to prefix at most at rate."
+    targets = (traffic_rate(rate),)
+    return _reach(
+        afi_of(prefix), FLOWSPEC, None, [flow_to(prefix)], targets=targets, **attrs
+    )
+
+
+def withdraw_flow(prefix):
+    "The UPDATE that withdraws the rule for the packets to prefix."
+    return _unreach(afi_of(prefix), FLOWSPEC, [flow_to(prefix)])
+
+
+def announce_evpn(route, next_hop, **attrs):
+    "The UPDATE that announces an EVPN route, its NLRI."
+    return _reach(wire.AFI_L2VPN, wire.SAFI_EVPN, next_hop, [route], **attrs)
+
+
+def withdraw_evpn(route):
+    "The UPDATE that withdraws an EVPN route."
+    return _unreach(wire.AFI_L2VPN, wire.SAFI_EVPN, [route])
 
 
 def announce_ip_prefix(prefix, next_hop, label, rd, **attrs):
