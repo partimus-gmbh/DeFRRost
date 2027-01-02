@@ -52,3 +52,17 @@ TestAttrParse.okfail(
 TestAttrParse.okfail(
     "local-pref-len-0-ebgp-oad: LOCAL_PREF length 0 over an OAD session is treat-as-withdraw"
 )
+for neighbor in ("internal", "external", "OAD", "confederation"):
+    for case in (
+        "no AS 0",
+        "AS_PATH",
+        "AS_PATH in the middle",
+        "AGGREGATOR",
+        "two octets, no AS 0",
+        "two octets, AS_PATH",
+        "two octets, AS_PATH where AS4_PATH takes its place",
+        "two octets, AGGREGATOR",
+        "two octets, AS4_PATH",
+        "two octets, AS4_AGGREGATOR",
+    ):
+        TestAttrParse.okfail(f"AS 0, {neighbor} neighbor, {case}")

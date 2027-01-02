@@ -19,11 +19,13 @@
 #include "qobj.h"
 #include "vty.h"
 #include "stream.h"
+#include "printfrr.h"
 #include "privs.h"
 #include "memory.h"
 #include "filter.h"
 
 #include "bgpd/bgpd.h"
+#include "bgpd/bgp_aspath.h"
 #include "bgpd/bgp_attr.h"
 #include "bgpd/bgp_community_alias.h"
 #include "bgpd/bgp_debug.h"
@@ -620,6 +622,228 @@ static void parse_test(struct peer *peer, const struct attr_test *t)
 	bgp_attr_unintern_sub(&attr);
 }
 
+/*
+ * AS 0 (RFC 7607 section 2) in each attribute that carries AS numbers, by each
+ * sort of neighbor, from a speaker with four-octet AS numbers and from one
+ * without.
+ */
+#define NEIGHBOR_AS   65001
+#define CONFED_ID     64999
+#define CONFED_PEER   65010
+#define NO_AGGREGATOR 0
+#define WITHDRAWN     NULL
+/* an AS that a two-octet speaker writes as it is */
+#define TRANSIT 64500
+#define FAR_AS	70000
+
+static const struct as_zero_neighbor {
+	const char *name;
+	enum bgp_peer_sort sort;
+	enum bgp_peer_sub_sort sub_sort;
+	as_t as;
+} as_zero_neighbors[] = {
+	{ "internal", BGP_PEER_IBGP, 0, 65000 },
+	{ "external", BGP_PEER_EBGP, 0, NEIGHBOR_AS },
+	{ "OAD", BGP_PEER_EBGP, BGP_PEER_EBGP_OAD, NEIGHBOR_AS },
+	{ "confederation", BGP_PEER_CONFED, 0, CONFED_PEER },
+};
+
+#define AS_ZERO_PATH_MAX 3
+
+static const struct as_zero_test {
+	const char *name;
+	/* from a speaker with two-octet AS numbers */
+	bool as2;
+	/* behind the AS of the neighbor */
+	int path_len;
+	as_t path[AS_ZERO_PATH_MAX];
+	/* AS4_PATH, 0 long for none */
+	int as4_len;
+	as_t as4[AS_ZERO_PATH_MAX];
+	bool aggregator;
+	as_t aggregator_as;
+	bool as4_aggregator;
+	as_t as4_aggregator_as;
+	/* the path behind the AS of the neighbor, WITHDRAWN for a withdrawal */
+	const char *want_path;
+	as_t want_aggregator;
+} as_zero_tests[] = {
+	{ .name = "no AS 0", .path_len = 1, .path = { TRANSIT }, .want_path = "64500" },
+	{ .name = "AS_PATH", .path_len = 1, .path = { 0 }, .want_path = WITHDRAWN },
+	{ .name = "AS_PATH in the middle",
+	  .path_len = 3,
+	  .path = { TRANSIT, 0, TRANSIT },
+	  .want_path = WITHDRAWN },
+	{ .name = "AGGREGATOR",
+	  .path_len = 1,
+	  .path = { TRANSIT },
+	  .aggregator = true,
+	  .want_path = "64500" },
+	{ .name = "two octets, no AS 0",
+	  .as2 = true,
+	  .path_len = 2,
+	  .path = { TRANSIT, BGP_AS_TRANS },
+	  .as4_len = 1,
+	  .as4 = { FAR_AS },
+	  .aggregator = true,
+	  .aggregator_as = BGP_AS_TRANS,
+	  .as4_aggregator = true,
+	  .as4_aggregator_as = FAR_AS,
+	  .want_path = "64500 70000",
+	  .want_aggregator = FAR_AS },
+	{ .name = "two octets, AS_PATH",
+	  .as2 = true,
+	  .path_len = 1,
+	  .path = { 0 },
+	  .want_path = WITHDRAWN },
+	{ .name = "two octets, AS_PATH where AS4_PATH takes its place",
+	  .as2 = true,
+	  .path_len = 2,
+	  .path = { TRANSIT, 0 },
+	  .as4_len = 1,
+	  .as4 = { FAR_AS },
+	  .want_path = WITHDRAWN },
+	{ .name = "two octets, AGGREGATOR",
+	  .as2 = true,
+	  .path_len = 1,
+	  .path = { TRANSIT },
+	  .aggregator = true,
+	  .want_path = "64500" },
+	{ .name = "two octets, AS4_PATH",
+	  .as2 = true,
+	  .path_len = 2,
+	  .path = { TRANSIT, BGP_AS_TRANS },
+	  .as4_len = 1,
+	  .as4 = { 0 },
+	  .want_path = "64500 23456" },
+	{ .name = "two octets, AS4_AGGREGATOR",
+	  .as2 = true,
+	  .path_len = 1,
+	  .path = { TRANSIT },
+	  .aggregator = true,
+	  .aggregator_as = BGP_AS_TRANS,
+	  .as4_aggregator = true,
+	  .want_path = "64500",
+	  .want_aggregator = BGP_AS_TRANS },
+};
+
+static void put_as(struct stream *s, bool as2, as_t as)
+{
+	if (as2)
+		stream_putw(s, as);
+	else
+		stream_putl(s, as);
+}
+
+/* The path attributes of t as this neighbor sends them. */
+static size_t as_zero_put(struct stream *s, const struct as_zero_neighbor *from,
+			  const struct as_zero_test *t)
+{
+	bool confed = from->sort == BGP_PEER_CONFED;
+	size_t width = t->as2 ? 2 : 4;
+
+	stream_put(s, (const uint8_t[]){ 0x40, BGP_ATTR_ORIGIN, 1, 0 }, 4);
+
+	/* the neighbor in a segment of its own, for a confederation in one of that kind */
+	stream_putc(s, BGP_ATTR_FLAG_TRANS);
+	stream_putc(s, BGP_ATTR_AS_PATH);
+	stream_putc(s, 2 + width + 2 + t->path_len * width);
+	stream_putc(s, confed ? AS_CONFED_SEQUENCE : AS_SEQUENCE);
+	stream_putc(s, 1);
+	put_as(s, t->as2, from->as);
+	stream_putc(s, AS_SEQUENCE);
+	stream_putc(s, t->path_len);
+	for (int i = 0; i < t->path_len; i++)
+		put_as(s, t->as2, t->path[i]);
+
+	stream_put(s, (const uint8_t[]){ 0x40, BGP_ATTR_NEXT_HOP, 4, 10, 0, 0, 2 }, 7);
+	if (from->sort != BGP_PEER_EBGP)
+		stream_put(s, (const uint8_t[]){ 0x40, BGP_ATTR_LOCAL_PREF, 4, 0, 0, 0, 100 }, 7);
+
+	if (t->aggregator) {
+		stream_putc(s, BGP_ATTR_FLAG_OPTIONAL | BGP_ATTR_FLAG_TRANS);
+		stream_putc(s, BGP_ATTR_AGGREGATOR);
+		stream_putc(s, width + 4);
+		put_as(s, t->as2, t->aggregator_as);
+		stream_putl(s, 0x0a000001);
+	}
+	if (t->as4_len) {
+		stream_putc(s, BGP_ATTR_FLAG_OPTIONAL | BGP_ATTR_FLAG_TRANS);
+		stream_putc(s, BGP_ATTR_AS4_PATH);
+		stream_putc(s, 2 + t->as4_len * 4);
+		stream_putc(s, AS_SEQUENCE);
+		stream_putc(s, t->as4_len);
+		for (int i = 0; i < t->as4_len; i++)
+			stream_putl(s, t->as4[i]);
+	}
+	if (t->as4_aggregator) {
+		stream_putc(s, BGP_ATTR_FLAG_OPTIONAL | BGP_ATTR_FLAG_TRANS);
+		stream_putc(s, BGP_ATTR_AS4_AGGREGATOR);
+		stream_putc(s, 8);
+		stream_putl(s, t->as4_aggregator_as);
+		stream_putl(s, 0x0a000001);
+	}
+	return stream_get_endp(s);
+}
+
+static bool as_zero_test(struct peer *peer, const struct as_zero_neighbor *from,
+			 const struct as_zero_test *t)
+{
+	struct bgp_nlri mp_update = {}, mp_withdraw = {};
+	struct attr attr = {};
+	enum bgp_attr_parse_ret ret;
+	const char *path = "";
+	char want[64];
+	size_t len;
+	as_t aggregator;
+	bool ok;
+
+	peer->sort = from->sort;
+	peer->sub_sort = from->sub_sort;
+	peer->as = from->as;
+	peer->local_as = 65000;
+	peer->as_type = AS_SPECIFIED;
+	assert(peer_sort(peer) == from->sort);
+
+	stream_reset(peer->connection->curr);
+	len = as_zero_put(peer->connection->curr, from, t);
+	if (t->as2)
+		UNSET_FLAG(peer->cap, PEER_CAP_AS4_RCV | PEER_CAP_AS4_ADV);
+	ret = bgp_attr_parse(peer->connection, &attr, len, &mp_update, &mp_withdraw, true);
+	SET_FLAG(peer->cap, PEER_CAP_AS4_RCV | PEER_CAP_AS4_ADV);
+
+	if (attr.aspath)
+		path = aspath_print(attr.aspath);
+	aggregator = bgp_attr_exists(&attr, BGP_ATTR_AGGREGATOR) ? attr.aggregator_as
+								 : NO_AGGREGATOR;
+	if (t->want_path) {
+		snprintfrr(want, sizeof(want), from->sort == BGP_PEER_CONFED ? "(%u) %s" : "%u %s",
+			   from->as, t->want_path);
+		ok = ret == BGP_ATTR_PARSE_PROCEED && strmatch(path, want) &&
+		     aggregator == t->want_aggregator;
+	} else {
+		ok = ret == BGP_ATTR_PARSE_WITHDRAW;
+	}
+	printf("  %s, path \"%s\", aggregator %u\n", parse_ret_str(ret), path, aggregator);
+	bgp_attr_unintern_sub(&attr);
+	return ok;
+}
+
+static void as_zero_run(struct bgp *bgp, struct peer *peer)
+{
+	bgp_confederation_id_set(bgp, CONFED_ID, "64999");
+	bgp_confederation_peers_add(bgp, CONFED_PEER, "65010");
+	for (size_t n = 0; n < array_size(as_zero_neighbors); n++) {
+		for (size_t i = 0; i < array_size(as_zero_tests); i++) {
+			bool ok = as_zero_test(peer, &as_zero_neighbors[n], &as_zero_tests[i]);
+
+			printf("AS 0, %s neighbor, %s: %s\n", as_zero_neighbors[n].name,
+			       as_zero_tests[i].name, ok ? "OK" : "failed!");
+			failed += !ok;
+		}
+	}
+}
+
 static struct bgp *bgp;
 static as_t asn = 65000;
 
@@ -673,6 +897,7 @@ int main(void)
 
 	for (i = 0; i < array_size(attr_tests); i++)
 		parse_test(peer, &attr_tests[i]);
+	as_zero_run(bgp, peer);
 
 	printf("failures: %d\n", failed);
 	return failed;

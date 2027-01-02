@@ -1045,7 +1045,9 @@ static void ospf6_asbr_routemap_update_timer(struct event *event)
 		if (!CHECK_FLAG(red->flag, OSPF6_IS_RMAP_CHANGED))
 			continue;
 
-		if (ROUTEMAP(red)) {
+		if (type == DEFAULT_ROUTE) {
+			ospf6_default_update(ospf6);
+		} else if (ROUTEMAP(red)) {
 			if (IS_OSPF6_DEBUG_ASBR)
 				zlog_debug(
 					"%s: route-map %s update, reset redist %s",
@@ -1117,6 +1119,10 @@ void ospf6_asbr_routemap_update(const char *mapname)
 							mapname,
 							ZROUTE_NAME(
 								type));
+				if (type == DEFAULT_ROUTE) {
+					ospf6_default_update(ospf6);
+					continue;
+				}
 				ospf6_asbr_redistribute_unset(ospf6, red, type);
 				route_map_bind(&red->route_map, mapname);
 				ospf6_asbr_redistribute_set(ospf6, type);
@@ -1186,6 +1192,7 @@ static struct ospf6_redist *ospf6_redist_add(struct ospf6 *ospf6, int type,
 
 	listnode_add(ospf6->redist[type], red);
 	ospf6->redistribute++;
+	ospf6_asbr_status_update(ospf6);
 
 	return red;
 }
@@ -1200,15 +1207,20 @@ static void ospf6_redist_del(struct ospf6 *ospf6, struct ospf6_redist *red,
 		}
 		XFREE(MTYPE_OSPF6_REDISTRIBUTE, red);
 		ospf6->redistribute--;
+		ospf6_asbr_status_update(ospf6);
 	}
 }
 
-/*Set the status of the ospf instance to ASBR based on the status parameter,
- * rechedule SPF calculation, originate router LSA*/
-void ospf6_asbr_status_update(struct ospf6 *ospf6, int status)
+/*
+ * The instance is an ASBR while it redistributes or translates the LSAs of an
+ * NSSA: whoever changes one of the two counts calls this. A change of the status
+ * schedules the SPF calculation and the router LSAs.
+ */
+void ospf6_asbr_status_update(struct ospf6 *ospf6)
 {
 	struct listnode *lnode, *lnnode;
 	struct ospf6_area *oa;
+	bool status = ospf6->redistribute || ospf6->nssa_translators;
 
 	zlog_info("ASBR[%s:Status:%d]: Update", ospf6->name, status);
 
@@ -1239,9 +1251,6 @@ void ospf6_asbr_status_update(struct ospf6 *ospf6, int status)
 static void ospf6_asbr_redistribute_set(struct ospf6 *ospf6, int type)
 {
 	ospf6_zebra_redistribute(type, ospf6->vrf_id);
-
-	++ospf6->redist_count;
-	ospf6_asbr_status_update(ospf6, ospf6->redist_count);
 }
 
 static void ospf6_asbr_redistribute_unset(struct ospf6 *ospf6,
@@ -1261,10 +1270,10 @@ static void ospf6_asbr_redistribute_unset(struct ospf6 *ospf6,
 		ospf6_asbr_redistribute_remove(info->type, 0, &route->prefix,
 					       ospf6);
 	}
+	/* the default route of the table may be one of this type */
+	ospf6_default_update(ospf6);
 
 	route_map_bind(&red->route_map, NULL);
-	--ospf6->redist_count;
-	ospf6_asbr_status_update(ospf6, ospf6->redist_count);
 }
 
 /* When an area is unstubified, flood all the external LSAs in the area */
@@ -1377,10 +1386,13 @@ static void ospf6_external_lsa_fwd_addr_set(struct ospf6 *ospf6,
 	}
 }
 
-void ospf6_asbr_redistribute_add(int type, ifindex_t ifindex,
-				 struct prefix *prefix, unsigned int nexthop_num,
-				 const struct in6_addr *nexthop, route_tag_t tag,
-				 struct ospf6 *ospf6, uint32_t metric)
+/*
+ * Announce the route unless its type is not redistributed or its route-map
+ * refuses it. Refused: false, and what is announced for the prefix stays.
+ */
+bool ospf6_asbr_redistribute_try(int type, ifindex_t ifindex, struct prefix *prefix,
+				 unsigned int nexthop_num, const struct in6_addr *nexthop,
+				 route_tag_t tag, struct ospf6 *ospf6, uint32_t metric)
 {
 	route_map_result_t ret;
 	struct ospf6_route troute;
@@ -1392,11 +1404,11 @@ void ospf6_asbr_redistribute_add(int type, ifindex_t ifindex,
 	red = ospf6_redist_lookup(ospf6, type, 0);
 
 	if (!red)
-		return;
+		return false;
 
 	if ((type != DEFAULT_ROUTE)
 	    && !ospf6_zebra_is_redistribute(type, ospf6->vrf_id))
-		return;
+		return false;
 
 	memset(&troute, 0, sizeof(troute));
 	memset(&tinfo, 0, sizeof(tinfo));
@@ -1410,7 +1422,7 @@ void ospf6_asbr_redistribute_add(int type, ifindex_t ifindex,
 	if (ROUTEMAP_NAME(red) && !ROUTEMAP(red)) {
 		zlog_warn("route-map \"%s\" not found, suppress redistributing",
 			  ROUTEMAP_NAME(red));
-		return;
+		return false;
 	}
 
 	/* apply route-map */
@@ -1426,9 +1438,7 @@ void ospf6_asbr_redistribute_add(int type, ifindex_t ifindex,
 			if (IS_OSPF6_DEBUG_ASBR)
 				zlog_debug("Denied by route-map \"%s\"",
 					   ROUTEMAP_NAME(red));
-			ospf6_asbr_redistribute_remove(type, ifindex, prefix,
-						       ospf6);
-			return;
+			return false;
 		}
 	}
 
@@ -1448,9 +1458,6 @@ void ospf6_asbr_redistribute_add(int type, ifindex_t ifindex,
 			else
 				match->path.cost = metric_value(ospf6, type, 0);
 
-			if (!IN6_IS_ADDR_UNSPECIFIED(&tinfo.forwarding))
-				memcpy(&info->forwarding, &tinfo.forwarding,
-				       sizeof(struct in6_addr));
 			info->tag = tinfo.tag;
 		} else {
 			/* If there is no route-map, simply update the tag and
@@ -1462,6 +1469,9 @@ void ospf6_asbr_redistribute_add(int type, ifindex_t ifindex,
 		}
 
 		info->type = type;
+		/* nothing of the route that this one replaces */
+		info->forwarding = tinfo.forwarding;
+		list_delete_all_node(match->nh_list);
 
 		if (nexthop_num && nexthop) {
 			ospf6_route_add_nexthop(match, ifindex, nexthop);
@@ -1474,9 +1484,7 @@ void ospf6_asbr_redistribute_add(int type, ifindex_t ifindex,
 		match->path.origin.id = htonl(info->id);
 		ospf6_handle_external_lsa_origination(ospf6, match, prefix);
 
-		ospf6_asbr_status_update(ospf6, ospf6->redistribute);
-
-		return;
+		return true;
 	}
 
 	/* create new entry */
@@ -1523,8 +1531,16 @@ void ospf6_asbr_redistribute_add(int type, ifindex_t ifindex,
 	route = ospf6_route_add(route, ospf6->external_table);
 	ospf6_handle_external_lsa_origination(ospf6, route, prefix);
 
-	ospf6_asbr_status_update(ospf6, ospf6->redistribute);
+	return true;
+}
 
+void ospf6_asbr_redistribute_add(int type, ifindex_t ifindex, struct prefix *prefix,
+				 unsigned int nexthop_num, const struct in6_addr *nexthop,
+				 route_tag_t tag, struct ospf6 *ospf6, uint32_t metric)
+{
+	if (!ospf6_asbr_redistribute_try(type, ifindex, prefix, nexthop_num, nexthop, tag, ospf6,
+					 metric))
+		ospf6_asbr_redistribute_remove(type, ifindex, prefix, ospf6);
 }
 
 static void ospf6_asbr_external_lsa_remove_by_id(struct ospf6 *ospf6,
@@ -1641,8 +1657,6 @@ void ospf6_asbr_redistribute_remove(int type, ifindex_t ifindex,
 
 	ospf6_route_remove(match, ospf6->external_table);
 	XFREE(MTYPE_OSPF6_EXTERNAL_INFO, info);
-
-	ospf6_asbr_status_update(ospf6, ospf6->redistribute);
 }
 
 DEFPY (ospf6_redistribute,
@@ -1836,49 +1850,6 @@ static void ospf6_redistribute_show_config(struct vty *vty, struct ospf6 *ospf6,
 		vty_out(vty, "Total %d routes\n", total);
 }
 
-static void ospf6_redistribute_default_set(struct ospf6 *ospf6, int originate)
-{
-	struct prefix_ipv6 p = {};
-	struct in6_addr nexthop = {};
-	int cur_originate = ospf6->default_originate;
-
-	p.family = AF_INET6;
-	p.prefixlen = 0;
-
-	ospf6->default_originate = originate;
-
-	switch (cur_originate) {
-	case DEFAULT_ORIGINATE_NONE:
-		break;
-	case DEFAULT_ORIGINATE_ZEBRA:
-		zclient_redistribute_default(ZEBRA_REDISTRIBUTE_DEFAULT_DELETE,
-					     ospf6_zclient, AFI_IP6, ospf6->vrf_id);
-		ospf6_asbr_redistribute_remove(DEFAULT_ROUTE, 0,
-					       (struct prefix *)&p, ospf6);
-
-		break;
-	case DEFAULT_ORIGINATE_ALWAYS:
-		ospf6_asbr_redistribute_remove(DEFAULT_ROUTE, 0,
-					       (struct prefix *)&p, ospf6);
-		break;
-	}
-
-	switch (originate) {
-	case DEFAULT_ORIGINATE_NONE:
-		break;
-	case DEFAULT_ORIGINATE_ZEBRA:
-		zclient_redistribute_default(ZEBRA_REDISTRIBUTE_DEFAULT_ADD,
-					     ospf6_zclient, AFI_IP6, ospf6->vrf_id);
-
-		break;
-	case DEFAULT_ORIGINATE_ALWAYS:
-		ospf6_asbr_redistribute_add(DEFAULT_ROUTE, 0,
-					    (struct prefix *)&p, 0, &nexthop, 0,
-					    ospf6, 0);
-		break;
-	}
-}
-
 /* Default Route originate. */
 DEFPY (ospf6_default_route_originate,
        ospf6_default_route_originate_cmd,
@@ -1931,7 +1902,7 @@ DEFPY (ospf6_default_route_originate,
 	/* updating route map details */
 	route_map_bind(&red->route_map, rtmap);
 
-	ospf6_redistribute_default_set(ospf6, default_originate);
+	ospf6_default_originate_set(ospf6, default_originate);
 	return CMD_SUCCESS;
 }
 
@@ -1960,7 +1931,7 @@ DEFPY (no_ospf6_default_information_originate,
 	route_map_bind(&red->route_map, NULL);
 	ospf6_redist_del(ospf6, red, DEFAULT_ROUTE);
 
-	ospf6_redistribute_default_set(ospf6, DEFAULT_ORIGINATE_NONE);
+	ospf6_default_originate_set(ospf6, DEFAULT_ORIGINATE_NONE);
 	return CMD_SUCCESS;
 }
 
@@ -2532,7 +2503,7 @@ void ospf6_asbr_redistribute_disable(struct ospf6 *ospf6)
 	if (red) {
 		route_map_bind(&red->route_map, NULL);
 		ospf6_redist_del(ospf6, red, type);
-		ospf6_redistribute_default_set(ospf6, DEFAULT_ORIGINATE_NONE);
+		ospf6_default_originate_set(ospf6, DEFAULT_ORIGINATE_NONE);
 	}
 }
 
@@ -2542,7 +2513,10 @@ void ospf6_asbr_redistribute_reset(struct ospf6 *ospf6)
 	struct ospf6_redist *red;
 	char buf[RMAP_NAME_MAXLEN];
 
-	for (type = 0; type <= ZEBRA_ROUTE_MAX; type++) {
+	/* as a new LSA first: the redistributions below can change its values */
+	ospf6_default_reset(ospf6);
+
+	for (type = 0; type < ZEBRA_ROUTE_MAX; type++) {
 		buf[0] = '\0';
 		if (type == ZEBRA_ROUTE_OSPF6)
 			continue;
@@ -2550,11 +2524,6 @@ void ospf6_asbr_redistribute_reset(struct ospf6 *ospf6)
 		if (!red)
 			continue;
 
-		if (type == DEFAULT_ROUTE) {
-			ospf6_redistribute_default_set(
-				ospf6, ospf6->default_originate);
-			continue;
-		}
 		if (ROUTEMAP_NAME(red))
 			strlcpy(buf, ROUTEMAP_NAME(red), sizeof(buf));
 

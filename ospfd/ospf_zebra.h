@@ -67,7 +67,7 @@ extern int ospf_redistribute_update(struct ospf *ospf, struct ospf_redist *red, 
 extern int ospf_redistribute_set(struct ospf *ospf, struct ospf_redist *red, int type,
 				 unsigned short instance, int mtype, int mvalue);
 extern int ospf_redistribute_unset(struct ospf *ospf, int type, unsigned short instance);
-extern int ospf_redistribute_default_set(struct ospf *ospf, int originate, int mtype, int mvalue);
+extern int ospf_redistribute_default_set(struct ospf *ospf, int originate);
 extern void ospf_zebra_import_default_route(struct ospf *ospf, bool unreg);
 extern int ospf_distribute_list_out_set(struct ospf *ospf, int type, const char *name);
 extern int ospf_distribute_list_out_unset(struct ospf *ospf, int type, const char *name);

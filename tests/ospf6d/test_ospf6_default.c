@@ -1,0 +1,453 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+/*
+ * The default route that ospf6d announces: from every state of the setting, the
+ * redistribution, the table, the route-map and zebra's session each two events
+ * behind each other, and after each event the external route and its LSA have
+ * the values that the state asks for, whatever way led there.
+ *
+ * Copyright (c) 2026 Robin Christ for partimus GmbH
+ */
+
+#include <zebra.h>
+
+#include "command.h"
+#include "frrevent.h"
+#include "linklist.h"
+#include "memory.h"
+#include "printfrr.h"
+#include "privs.h"
+#include "routemap.h"
+#include "vrf.h"
+#include "zclient.h"
+
+#include "libospf.h"
+#include "ospf6d/ospf6_proto.h"
+#include "ospf6d/ospf6_lsa.h"
+#include "ospf6d/ospf6_lsdb.h"
+#include "ospf6d/ospf6_route.h"
+#include "ospf6d/ospf6_zebra.h"
+#include "ospf6d/ospf6_top.h"
+#include "ospf6d/ospf6_asbr.h"
+#include "ospf6d/ospf6_default.h"
+#include "ospf6d/ospf6d.h"
+
+#define ROUTE_TAG     77
+#define OTHER_TAG     88
+#define SETTING_TAG   0
+#define NOT_ANNOUNCED (-1)
+#define METRIC_ZEBRA  DEFAULT_DEFAULT_ORIGINATE_METRIC
+#define METRIC_ALWAYS DEFAULT_DEFAULT_ALWAYS_METRIC
+
+struct event_loop *master;
+struct zebra_privs_t ospf6d_privs;
+
+static struct prefix default_prefix = { .family = AF_INET6 };
+static struct ospf6 ospf6 = { .vrf_id = VRF_DEFAULT, .fd = -1 };
+static struct ospf6_redist red = { .dmetric = { .type = -1, .value = -1 } };
+static int failed;
+
+enum map { MAP_NONE, MAP_ROUTE_TAG, MAP_NOT_ROUTE_TAG, MAP_DENY, MAP_MISSING, MAPS };
+static const char *const map_names[MAPS] = {
+	[MAP_NONE] = NULL,   [MAP_ROUTE_TAG] = "ROUTE-TAG", [MAP_NOT_ROUTE_TAG] = "NOT-ROUTE-TAG",
+	[MAP_DENY] = "DENY", [MAP_MISSING] = "MISSING",
+};
+
+enum table { TABLE_EMPTY, TABLE_ROUTE, TABLE_OTHER, TABLES };
+static const route_tag_t table_tags[TABLES] = { 0, ROUTE_TAG, OTHER_TAG };
+
+/* What holds outside of ospf6d. */
+static struct state {
+	int originate;
+	bool redistributed;
+	enum table table;
+	enum map map;
+	bool session;
+	/* the table lost its route while the session was away: nobody says so */
+	bool untold;
+} now;
+
+enum happens {
+	LINE_NONE,
+	LINE_PLAIN,
+	LINE_ALWAYS,
+	REDISTRIBUTE,
+	NO_REDISTRIBUTE,
+	TABLE_GETS_ROUTE,
+	TABLE_GETS_OTHER,
+	TABLE_LOSES,
+	MAP_CHANGES,
+	SESSION_ENDS = MAP_CHANGES + MAPS,
+	SESSION_BACK,
+	PROCESS_RESET,
+	HAPPENS,
+};
+
+static void check(const char *what, bool ok)
+{
+	printf("%s: %s\n", what, ok ? "OK" : "failed!");
+	if (!ok)
+		failed++;
+}
+
+static bool map_accepts(enum map map, route_tag_t tag)
+{
+	switch (map) {
+	case MAP_NONE:
+		return true;
+	case MAP_ROUTE_TAG:
+		return tag == ROUTE_TAG;
+	case MAP_NOT_ROUTE_TAG:
+		return tag != ROUTE_TAG;
+	case MAP_DENY:
+	case MAP_MISSING:
+	case MAPS:
+		break;
+	}
+	return false;
+}
+
+/* The tag that is announced in this state, asked without the way to it. */
+static int wanted(const struct state *state)
+{
+	bool told = state->table != TABLE_EMPTY &&
+		    (state->originate == DEFAULT_ORIGINATE_ZEBRA || state->redistributed);
+
+	if (state->originate == DEFAULT_ORIGINATE_NONE)
+		return NOT_ANNOUNCED;
+	if (told && map_accepts(state->map, table_tags[state->table]))
+		return table_tags[state->table];
+	if (state->originate == DEFAULT_ORIGINATE_ALWAYS && map_accepts(state->map, SETTING_TAG))
+		return SETTING_TAG;
+	return NOT_ANNOUNCED;
+}
+
+/* What zebra has of the registrations of ospf6d. */
+static bool zebra_tells(void)
+{
+	return vrf_bitmap_check(&ospf6_zclient->default_information[AFI_IP6], VRF_DEFAULT) ||
+	       ospf6_zebra_is_redistribute(ZEBRA_ROUTE_STATIC, VRF_DEFAULT);
+}
+
+static void zebra_tell(void)
+{
+	struct ospf6_default_table table = {
+		.type = ZEBRA_ROUTE_STATIC,
+		.ifindex = 5,
+		.nexthop_num = 1,
+		.tag = table_tags[now.table],
+	};
+
+	if (!now.session || !zebra_tells())
+		return;
+	if (now.table == TABLE_EMPTY)
+		ospf6_default_table_gone(&ospf6);
+	else
+		ospf6_default_table_set(&ospf6, &table);
+}
+
+static void map_set(enum map map)
+{
+	now.map = map;
+	route_map_bind(&red.route_map, map_names[map]);
+	ospf6_default_update(&ospf6);
+}
+
+static void originate_set(int originate)
+{
+	bool plain = now.originate == DEFAULT_ORIGINATE_ZEBRA;
+
+	now.originate = originate;
+	ospf6_default_originate_set(&ospf6, originate);
+	/* zebra answers a registration with the route, but not with its absence */
+	if (!plain && originate == DEFAULT_ORIGINATE_ZEBRA && now.table != TABLE_EMPTY)
+		zebra_tell();
+}
+
+static void redistribute_set(bool on)
+{
+	vrf_bitmap_t *types = &ospf6_zclient->redist[AFI_IP6][ZEBRA_ROUTE_STATIC];
+
+	if (on == now.redistributed)
+		return;
+	now.redistributed = on;
+	if (on) {
+		vrf_bitmap_set(types, VRF_DEFAULT);
+		if (now.table != TABLE_EMPTY)
+			zebra_tell();
+	} else {
+		vrf_bitmap_unset(types, VRF_DEFAULT);
+		ospf6_default_update(&ospf6);
+	}
+}
+
+static void table_set(enum table table)
+{
+	if (table == now.table)
+		return;
+	now.table = table;
+	if (now.session)
+		zebra_tell();
+	else if (table == TABLE_EMPTY)
+		now.untold = true;
+}
+
+static void happens(enum happens what)
+{
+	if (what >= MAP_CHANGES && what < SESSION_ENDS) {
+		map_set(what - MAP_CHANGES);
+		return;
+	}
+	switch (what) {
+	case LINE_NONE:
+		originate_set(DEFAULT_ORIGINATE_NONE);
+		break;
+	case LINE_PLAIN:
+		originate_set(DEFAULT_ORIGINATE_ZEBRA);
+		break;
+	case LINE_ALWAYS:
+		originate_set(DEFAULT_ORIGINATE_ALWAYS);
+		break;
+	case REDISTRIBUTE:
+		redistribute_set(true);
+		break;
+	case NO_REDISTRIBUTE:
+		redistribute_set(false);
+		break;
+	case TABLE_GETS_ROUTE:
+		table_set(TABLE_ROUTE);
+		break;
+	case TABLE_GETS_OTHER:
+		table_set(TABLE_OTHER);
+		break;
+	case TABLE_LOSES:
+		table_set(TABLE_EMPTY);
+		break;
+	case SESSION_ENDS:
+		now.session = false;
+		break;
+	case SESSION_BACK:
+		if (now.session)
+			break;
+		now.session = true;
+		if (now.table != TABLE_EMPTY)
+			zebra_tell();
+		break;
+	case PROCESS_RESET:
+		ospf6_default_reset(&ospf6);
+		break;
+	case MAP_CHANGES:
+	case HAPPENS:
+		break;
+	}
+}
+
+/* The tag of the one default LSA that is not taken out, NOT_ANNOUNCED for none. */
+static int announced(uint32_t *metric, int *count)
+{
+	const struct ospf6_as_external_lsa *external;
+	struct ospf6_lsa *lsa;
+	int tag = NOT_ANNOUNCED;
+	uint32_t net;
+
+	*count = 0;
+	for (ALL_LSDB_TYPED(ospf6.lsdb, htons(OSPF6_LSTYPE_AS_EXTERNAL), lsa)) {
+		if (OSPF6_LSA_IS_MAXAGE(lsa))
+			continue;
+		(*count)++;
+		external = lsa_after_header(lsa->header);
+		*metric = OSPF6_ASBR_METRIC(external);
+		tag = SETTING_TAG;
+		if (CHECK_FLAG(external->bits_metric, OSPF6_ASBR_BIT_T)) {
+			memcpy(&net, external + 1, sizeof(net));
+			tag = ntohl(net);
+		}
+	}
+	return tag;
+}
+
+static void print_state(const struct state *state)
+{
+	const struct ospf6_route *route = ospf6_route_lookup(&default_prefix, ospf6.external_table);
+	const struct ospf6_external_info *info = route ? route->route_option : NULL;
+	uint32_t metric = 0;
+	int count, tag;
+
+	tag = announced(&metric, &count);
+	printf("   from line %d redistributed %d table %d map %d session %d\n", state->originate,
+	       state->redistributed, state->table, state->map, state->session);
+	printf("   now line %d redistributed %d table %d map %d session %d, wanted tag %d\n",
+	       now.originate, now.redistributed, now.table, now.map, now.session, wanted(&now));
+	printf("   route tag %d cost %d next hops %d, %d LSAs, tag %d metric %u\n",
+	       route ? (int)info->tag : NOT_ANNOUNCED, route ? (int)route->path.cost : -1,
+	       route ? (int)listcount(route->nh_list) : 0, count, tag, metric);
+}
+
+static bool as_wanted(void)
+{
+	const struct ospf6_route *route = ospf6_route_lookup(&default_prefix, ospf6.external_table);
+	const struct ospf6_external_info *info = route ? route->route_option : NULL;
+	int count, tag, want = wanted(&now);
+	uint32_t metric = 0;
+
+	tag = announced(&metric, &count);
+	if (count != (route ? 1 : 0))
+		return false;
+	if (route && ((route_tag_t)tag != info->tag || metric != route->path.cost))
+		return false;
+	if (route &&
+	    metric != (now.originate == DEFAULT_ORIGINATE_ZEBRA ? METRIC_ZEBRA : METRIC_ALWAYS))
+		return false;
+
+	/* zebra's word is missing: the last one holds, but the setting still does */
+	if (!now.session || (now.untold && now.table == TABLE_EMPTY)) {
+		if (now.originate == DEFAULT_ORIGINATE_NONE)
+			return !route;
+		if (now.originate == DEFAULT_ORIGINATE_ALWAYS && map_accepts(now.map, SETTING_TAG))
+			return route != NULL;
+		return true;
+	}
+	/* one next hop, the one of the table, or none */
+	if (route && tag != SETTING_TAG && listcount(route->nh_list) != 1)
+		return false;
+	return tag == want;
+}
+
+/* Nothing set, then each part of state behind the other. */
+static void state_enter(const struct state *state)
+{
+	happens(SESSION_BACK);
+	happens(LINE_NONE);
+	happens(NO_REDISTRIBUTE);
+	happens(TABLE_LOSES);
+	ospf6.default_table = (struct ospf6_default_table){};
+	now.untold = false;
+	ospf6_lsdb_remove_all(ospf6.lsdb);
+	ospf6_lsdb_remove_all(ospf6.lsdb_self);
+
+	happens(MAP_CHANGES + state->map);
+	originate_set(state->originate);
+	redistribute_set(state->redistributed);
+	table_set(state->table);
+	if (!state->session)
+		happens(SESSION_ENDS);
+}
+
+static bool from_state(const struct state *state, int *runs)
+{
+	for (int first = 0; first < HAPPENS; first++) {
+		for (int second = 0; second < HAPPENS; second++) {
+			state_enter(state);
+			if (!as_wanted()) {
+				print_state(state);
+				return false;
+			}
+			for (int step = 0; step < 2; step++) {
+				happens(step ? second : first);
+				(*runs)++;
+				if (as_wanted())
+					continue;
+				print_state(state);
+				printf("   events %d %d, wrong behind %d\n", first, second,
+				       step + 1);
+				return false;
+			}
+		}
+	}
+	return true;
+}
+
+/* The order of the sources, by all that the choice sees. */
+static bool sources_in_order(void)
+{
+	bool ok = true;
+
+	for (int table = 0; table < 2; table++) {
+		enum ospf6_default_source first = table ? OSPF6_DEFAULT_TABLE
+							: OSPF6_DEFAULT_NOBODY;
+
+		for (int asked = OSPF6_DEFAULT_NOBODY_YET; asked <= OSPF6_DEFAULT_NOBODY; asked++) {
+			ok &= ospf6_default_next(DEFAULT_ORIGINATE_NONE, table, asked) ==
+			      OSPF6_DEFAULT_NOBODY;
+			ok &= ospf6_default_next(DEFAULT_ORIGINATE_ZEBRA, table, asked) ==
+			      (asked == OSPF6_DEFAULT_NOBODY_YET ? first : OSPF6_DEFAULT_NOBODY);
+		}
+		ok &= ospf6_default_next(DEFAULT_ORIGINATE_ALWAYS, table,
+					 OSPF6_DEFAULT_NOBODY_YET) ==
+		      (table ? OSPF6_DEFAULT_TABLE : OSPF6_DEFAULT_SETTING);
+		ok &= ospf6_default_next(DEFAULT_ORIGINATE_ALWAYS, table, OSPF6_DEFAULT_TABLE) ==
+		      OSPF6_DEFAULT_SETTING;
+		ok &= ospf6_default_next(DEFAULT_ORIGINATE_ALWAYS, table, OSPF6_DEFAULT_SETTING) ==
+		      OSPF6_DEFAULT_NOBODY;
+	}
+	return ok;
+}
+
+static void maps_make(void)
+{
+	struct route_map *map;
+
+	map = route_map_get(map_names[MAP_ROUTE_TAG]);
+	assert(route_map_add_match(route_map_index_get(map, RMAP_PERMIT, 10), "tag", "77",
+				   RMAP_EVENT_MATCH_ADDED) == RMAP_COMPILE_SUCCESS);
+	map = route_map_get(map_names[MAP_NOT_ROUTE_TAG]);
+	assert(route_map_add_match(route_map_index_get(map, RMAP_DENY, 10), "tag", "77",
+				   RMAP_EVENT_MATCH_ADDED) == RMAP_COMPILE_SUCCESS);
+	route_map_index_get(map, RMAP_PERMIT, 20);
+	route_map_index_get(route_map_get(map_names[MAP_DENY]), RMAP_DENY, 10);
+}
+
+int main(int argc, char **argv)
+{
+	static const char *const lines[] = {
+		[DEFAULT_ORIGINATE_NONE] = "no line",
+		[DEFAULT_ORIGINATE_ZEBRA] = "a line without always",
+		[DEFAULT_ORIGINATE_ALWAYS] = "always",
+	};
+	struct state state = {};
+	int runs = 0;
+
+	master = event_master_create(NULL);
+	cmd_init(1);
+	zlog_aux_init("NONE: ", ZLOG_DISABLED);
+	ospf6_master_init(master);
+	/* the node of the commands that ospf6_asbr_init() installs */
+	ospf6_top_init();
+	ospf6_asbr_init();
+	/* never connected: what it registers is kept, nothing is sent */
+	ospf6_zclient = zclient_new(master, &zclient_options_default, NULL, 0);
+	ospf6_zclient->sock = -1;
+
+	ospf6.name = XSTRDUP(MTYPE_TMP, VRF_DEFAULT_NAME);
+	ospf6.router_id = htonl(INADDR_LOOPBACK);
+	ospf6.area_list = list_new();
+	ospf6.lsdb = ospf6_lsdb_create(&ospf6);
+	ospf6.lsdb_self = ospf6_lsdb_create(&ospf6);
+	ospf6.external_table = OSPF6_ROUTE_TABLE_CREATE(GLOBAL, EXTERNAL_ROUTES);
+	ospf6.external_table->scope = &ospf6;
+	ospf6.rt_aggr_tbl = route_table_init();
+	ospf6.external_id = OSPF6_EXT_INIT_LS_ID;
+	ospf6.redist[DEFAULT_ROUTE] = list_new();
+	listnode_add(ospf6.redist[DEFAULT_ROUTE], &red);
+	now.session = true;
+	maps_make();
+
+	check("the table comes before the setting", sources_in_order());
+	for (state.originate = 0; state.originate <= DEFAULT_ORIGINATE_ALWAYS; state.originate++) {
+		char what[128];
+		bool ok = true;
+
+		for (int bits = 0; ok && bits < 2 * 2 * TABLES * MAPS; bits++) {
+			state.redistributed = bits & 1;
+			state.session = bits & 2;
+			state.table = (bits / 4) % TABLES;
+			state.map = bits / 4 / TABLES;
+			ok = from_state(&state, &runs);
+		}
+		snprintfrr(what, sizeof(what), "two events from every state with %s",
+			   lines[state.originate]);
+		check(what, ok);
+	}
+	check("every pair of events ran",
+	      runs == 3 * 2 * 2 * TABLES * MAPS * HAPPENS * HAPPENS * 2);
+	return failed ? 1 : 0;
+}

@@ -43,7 +43,6 @@ from lib.topogen import Topogen, get_topogen
 
 from bgp_rfc7606 import (
     ALL_SORTS,
-    IBGP,
     PEER_ADDR,
     PEER_NAME,
     WITHDRAW,
@@ -59,20 +58,6 @@ from bgp_rfc7606 import (
 from bgp_rfc7606_treat_as_withdraw.cases import CASES
 
 pytestmark = [pytest.mark.bgpd]
-
-# (peer sort, case name) pairs where FRR knowingly departs from the clause the
-# case cites. Each entry is a bgpd bug to be fixed on its own, not a licence to
-# weaken the expectation in cases.py, so the marks are strict: fixing bgpd
-# turns the xpass into a failure here and the entry must then be removed.
-KNOWN_DEVIATIONS = {
-    (IBGP, "aspath-as-zero"): (
-        "FRR applies the RFC 7607 AS 0 check only to eBGP peers -- see the "
-        "`peer->sort == BGP_PEER_EBGP &&` guard on aspath_check_as_zero() in "
-        "bgp_attr_aspath_check(), bgpd/bgp_attr.c. RFC 7607 section 2 draws no "
-        "distinction between internal and external peers: an UPDATE carrying "
-        "AS 0 in AS_PATH is malformed however it arrives."
-    ),
-}
 
 # Copied into every peerN/ directory so ExaBGP can import them, removed again
 # by teardown_module().
@@ -177,13 +162,7 @@ def _params():
     params = []
     for sort in ALL_SORTS:
         for case in cases_for(CASES, sort, WITHDRAW):
-            reason = KNOWN_DEVIATIONS.get((sort, case.name))
-            marks = [pytest.mark.xfail(reason=reason, strict=True)] if reason else []
-            params.append(
-                pytest.param(
-                    sort, case, id="{}-{}".format(sort, case.name), marks=marks
-                )
-            )
+            params.append(pytest.param(sort, case, id="{}-{}".format(sort, case.name)))
     return params
 
 
