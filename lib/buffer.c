@@ -209,6 +209,7 @@ void buffer_put_crlf(struct buffer *b, const void *origp, size_t origsize)
 
 		p += chunk;
 		data->cp += chunk;
+		b->in += chunk;
 
 		if (lf && size <= avail) {
 			/* we just copied up to (including) a '\n' */
@@ -218,6 +219,7 @@ void buffer_put_crlf(struct buffer *b, const void *origp, size_t origsize)
 			if (data->cp == b->size)
 				data = buffer_add(b);
 			data->data[data->cp++] = '\n';
+			b->in += 2;
 
 			p++;
 			lf = memchr(p, '\n', end - p);
