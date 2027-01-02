@@ -1605,9 +1605,11 @@ static unsigned int xpath_steps(const char *xpath, size_t ends[], unsigned int m
  * What a set of changes needs to be undone: the data at the deepest node
  * all of them are below (path), as it was before them. When that node did
  * not exist, undoing frees the first node on its path that did not exist
- * (created). A path that ends at a leaf-list or a list without a
- * predicate matches every instance of it, the node that holds them is
- * kept then. Changes without a common node, or with dependency callbacks
+ * (created), the first node of the path when the tree is empty. A path
+ * that ends at a leaf-list or a list without a predicate matches every
+ * instance of it, and an instance of an ordered-by user leaf-list or list
+ * has a place among its siblings that a copy put back would lose: the
+ * node that holds them is kept then. Changes without a common node, or with dependency callbacks
  * that edit elsewhere, keep the top-level trees of all modules instead.
  * Either way a failed set of changes leaves no edit behind, at the cost of
  * what it touches.
@@ -1642,20 +1644,28 @@ static void nb_edit_undo_add(struct nb_edit_undo *undo, const char *xpath, bool 
 	undo->path[n ? ends[n - 1] : 0] = '\0';
 }
 
-/* A path that names every instance of a leaf-list or list: its parent. */
+/*
+ * A path that names every instance of a leaf-list or list, or one instance
+ * of an ordered-by user one: its parent, until neither holds.
+ */
 static void nb_edit_undo_scope(struct nb_edit_undo *undo)
 {
-	size_t ends[NB_EDIT_UNDO_STEPS], len = strlen(undo->path);
+	size_t ends[NB_EDIT_UNDO_STEPS], len;
 	const struct nb_node *nb_node;
+	const struct lysc_node *snode;
 	unsigned int n;
 
-	if (!len || undo->path[len - 1] == ']')
-		return;
-	nb_node = nb_node_find(undo->path);
-	if (!nb_node || !(nb_node->snode->nodetype & (LYS_LEAFLIST | LYS_LIST)))
-		return;
-	n = xpath_steps(undo->path, ends, NB_EDIT_UNDO_STEPS);
-	undo->path[n > 1 ? ends[n - 2] : 0] = '\0';
+	while ((len = strlen(undo->path))) {
+		nb_node = nb_node_find(undo->path);
+		if (!nb_node)
+			return;
+		snode = nb_node->snode;
+		if (!(snode->nodetype & (LYS_LEAFLIST | LYS_LIST)) ||
+		    (undo->path[len - 1] == ']' && !(snode->flags & LYS_ORDBY_USER)))
+			return;
+		n = xpath_steps(undo->path, ends, NB_EDIT_UNDO_STEPS);
+		undo->path[n > 1 ? ends[n - 2] : 0] = '\0';
+	}
 }
 
 static void dnode_free(struct nb_config *config, struct lyd_node *dnode)
@@ -1710,9 +1720,9 @@ static int nb_edit_undo_save(struct nb_edit_undo *undo, const struct nb_config *
 	n = xpath_steps(undo->path, ends, NB_EDIT_UNDO_STEPS);
 	prefix = XSTRDUP(MTYPE_TMP, undo->path);
 	strlcpy(undo->created, undo->path, sizeof(undo->created));
-	while (n > 1 && config->dnode) {
+	while (n > 1) {
 		prefix[ends[n - 2]] = '\0';
-		if (yang_dnode_get(config->dnode, prefix))
+		if (config->dnode && yang_dnode_get(config->dnode, prefix))
 			break;
 		strlcpy(undo->created, prefix, sizeof(undo->created));
 		n--;
@@ -1759,14 +1769,15 @@ static void nb_edit_undo_restore(struct nb_edit_undo *undo, struct nb_config *co
 	lyd_new_implicit_all(&config->dnode, ly_native_ctx, LYD_IMPLICIT_NO_STATE, NULL);
 }
 
-void nb_candidate_edit_config_changes(struct nb_config *candidate_config,
-				      struct nb_cfg_change cfg_changes[], size_t num_cfg_changes,
-				      const char *xpath_base, bool in_backend, char *err_buf,
-				      int err_bufsize, bool *error)
+size_t nb_candidate_edit_config_changes(struct nb_config *candidate_config,
+					struct nb_cfg_change cfg_changes[], size_t num_cfg_changes,
+					const char *xpath_base, bool in_backend, char *err_buf,
+					int err_bufsize, bool *error)
 {
 	enum nb_change_result result = NB_CHANGE_OK;
 	struct nb_edit_undo undo = {};
 	char xpath[XPATH_MAXLEN];
+	size_t applied = 0;
 
 	*error = false;
 
@@ -1781,7 +1792,7 @@ void nb_candidate_edit_config_changes(struct nb_config *candidate_config,
 		snprintfrr(err_buf, err_bufsize,
 			   "%% Failed to edit configuration.\n\nCould not copy the candidate to undo the changes.\n");
 		*error = true;
-		return;
+		return 0;
 	}
 
 	/* Edit candidate configuration. */
@@ -1791,7 +1802,9 @@ void nb_candidate_edit_config_changes(struct nb_config *candidate_config,
 		nb_change_xpath(change, xpath_base, xpath, sizeof(xpath));
 		result = nb_candidate_edit_config_change(candidate_config, change->operation, xpath,
 							 change->value, in_backend);
-		if (result != NB_CHANGE_OK)
+		if (result == NB_CHANGE_OK)
+			applied++;
+		else
 			*error = true;
 		if (result == NB_CHANGE_ERR)
 			break;
@@ -1805,6 +1818,7 @@ void nb_candidate_edit_config_changes(struct nb_config *candidate_config,
 	} else {
 		lyd_free_all(undo.saved);
 	}
+	return applied;
 }
 
 bool nb_candidate_needs_update(const struct nb_config *candidate)

@@ -277,6 +277,7 @@ static void open_edit(struct mgmt_owner *o, const struct mgmt_owner_event *ev,
 	o->edit.origin = ev->origin;
 	o->edit.engines = engines;
 	o->edit.take = take;
+	o->edit.destructive = ev->destructive;
 }
 
 /* The YANG section of the session's load, before it replaces the candidate */
@@ -774,10 +775,40 @@ static bool needs_session(enum mgmt_owner_event_type type)
 	case MGMT_OWNER_INIT_END:
 	case MGMT_OWNER_READ_DONE:
 	case MGMT_OWNER_TERMINATE:
+	case MGMT_OWNER_CLEAN:
 	case MGMT_OWNER_EVENT_COUNT:
 		break;
 	}
 	return false;
+}
+
+/*
+ * The engines whose candidate may differ from running after the step. An
+ * edit's end marks what it changed; a reset of the model-driven part
+ * outside an op makes it running's. Outside an op a comparison that found
+ * the trees equal clears; during one the op's end may still change
+ * running, so the mark waits for it. Every effect that copies running or
+ * the op's target over the candidate clears; a backup put back leaves the
+ * mark as it was before the edit, which no step between them changed.
+ */
+static void keep_mark(struct mgmt_owner *o, const struct mgmt_owner_edit *edit, bool op_before,
+		      const struct mgmt_owner_event *ev, const struct mgmt_owner_answer *ans,
+		      const struct mgmt_owner_effects *fx)
+{
+	unsigned int mark = o->differ;
+	unsigned int changed = ev->changed & MGMT_OWNER_ENGINES_ALL;
+
+	if (ev->type == MGMT_OWNER_EDIT_DONE && edit->session == ev->session &&
+	    ans->verdict == MGMT_OWNER_ADMIT && ev->ok) {
+		if (edit->origin == MGMT_OWNER_MDCLI_REPLACE && !edit->destructive && !op_before)
+			mark &= ~changed;
+		else
+			mark |= changed;
+	}
+	if (ev->type == MGMT_OWNER_CLEAN && !op_before)
+		mark &= ~ev->engines;
+	mark &= ~(fx->accept | fx->discard | fx->restore_running);
+	o->differ = mark & MGMT_OWNER_ENGINES_ALL;
 }
 
 void mgmt_owner_init(struct mgmt_owner *o)
@@ -789,6 +820,9 @@ void mgmt_owner_init(struct mgmt_owner *o)
 void mgmt_owner_step(struct mgmt_owner *o, const struct mgmt_owner_event *ev,
 		     struct mgmt_owner_answer *ans, struct mgmt_owner_effects *fx)
 {
+	struct mgmt_owner_edit edit = o->edit;
+	bool op_before = o->op.txn != 0;
+
 	memset(ans, 0, sizeof(*ans));
 	memset(fx, 0, sizeof(*fx));
 
@@ -850,11 +884,14 @@ void mgmt_owner_step(struct mgmt_owner *o, const struct mgmt_owner_event *ev,
 	case MGMT_OWNER_TERMINATE:
 		o->terminating = true;
 		break;
+	case MGMT_OWNER_CLEAN:
+		break;
 	case MGMT_OWNER_EVENT_COUNT:
 	default:
 		refuse(ans, MGMT_OWNER_PROTOCOL);
-		break;
+		return;
 	}
+	keep_mark(o, &edit, op_before, ev, ans, fx);
 }
 
 /*
@@ -929,9 +966,11 @@ bool mgmt_owner_encode(const struct mgmt_owner *o, const struct mgmt_owner_domai
 	put(&p, o->edit.origin, 4);
 	put(&p, o->edit.engines, 2);
 	put(&p, o->edit.take, 4);
+	put(&p, o->edit.destructive, 1);
 	put(&p, o->init_readers, 2);
 	put(&p, o->reading, 1);
 	put(&p, o->terminating, 1);
+	put(&p, o->differ, 2);
 	*key = p.key;
 	return p.fits;
 }
@@ -959,9 +998,11 @@ bool mgmt_owner_decode(uint64_t key, const struct mgmt_owner_domain *d, struct m
 	o->edit.origin = get(&p, 4);
 	o->edit.engines = get(&p, 2);
 	o->edit.take = get(&p, 4);
+	o->edit.destructive = get(&p, 1);
 	o->init_readers = get(&p, 2);
 	o->reading = get(&p, 1);
 	o->terminating = get(&p, 1);
+	o->differ = get(&p, 2);
 	return fits && o->load.phase < MGMT_OWNER_LOAD_PHASE_COUNT &&
 	       o->op.origin < MGMT_OWNER_ORIGIN_COUNT && o->edit.origin < MGMT_OWNER_ORIGIN_COUNT;
 }

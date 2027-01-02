@@ -553,6 +553,11 @@ def __parse_args():
         "running stays",
     )
     parser.add_argument(
+        "--candidate",
+        action="store_true",
+        help="with --edit: edit the candidate only, nothing is committed",
+    )
+    parser.add_argument(
         "--format",
         choices=["json", "xml"],
         default="json",
@@ -700,7 +705,7 @@ def __main():
                 sess.edit(op, xpath, data, candidate=True, fmt=fmt)
                 sess.commit(COMMIT_ACTION_VALIDATE)
             else:
-                changed = sess.edit(op, xpath, data, fmt=fmt)
+                changed = sess.edit(op, xpath, data, candidate=args.candidate, fmt=fmt)
         except NativeMessageError as error:
             # the refusal on stdout, for the caller to read
             print("REFUSED %s: %s" % (error.error, error.errstr.decode("utf-8")))

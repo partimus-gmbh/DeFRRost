@@ -12,7 +12,9 @@
  * - a model of the data applies its effects: per engine the changes staged
  *   and not in running, those of the op's own edit, and those admitted
  *   after the op's admission (struct wstate),
- * - the invariants are checked (enum check).
+ * - the invariants are checked (enum check), among them the owner's mark
+ *   of the engines whose candidate may differ from running against the
+ *   model's staged changes.
  * A failure is printed with the shortest sequence of events that reaches
  * it. Then fixed sequences replay named cases, each with the answers and
  * effects it expects.
@@ -126,6 +128,7 @@ static const char *const event_names[MGMT_OWNER_EVENT_COUNT] = {
 	[MGMT_OWNER_INIT_END] = "INIT_END",
 	[MGMT_OWNER_READ_DONE] = "READ_DONE",
 	[MGMT_OWNER_TERMINATE] = "TERMINATE",
+	[MGMT_OWNER_CLEAN] = "CLEAN",
 };
 
 /* no "OK" and no "failed" here: the pytest file reads those words */
@@ -197,6 +200,9 @@ static void event_text(const struct wev *w, char *buf, size_t len)
 		addf(buf, len, "%s%s)", ev->complete ? ", complete" : "",
 		     ev->text_pending ? ", text pending" : "");
 		break;
+	case MGMT_OWNER_CLEAN:
+		addf(buf, len, "%s)", engines_names[ev->engines & ENG_ALL]);
+		break;
 	case MGMT_OWNER_PREPARED:
 	case MGMT_OWNER_LOAD_BEGIN:
 	case MGMT_OWNER_TEXT_EMPTY:
@@ -261,6 +267,7 @@ enum check {
 	CHK_BACKUP,    /* an edit's end puts back from its backup what it changed */
 	CHK_LOAD,      /* nothing of another session during a load */
 	CHK_PROGRESS,  /* every state cleans up, nobody waits on itself */
+	CHK_DIFFER,    /* the mark covers what is staged, what makes running clears it */
 	CHK_COUNT,
 };
 
@@ -276,6 +283,7 @@ static const char *const check_names[CHK_COUNT] = {
 	[CHK_BACKUP] = "a failed edit puts back what it changed",
 	[CHK_LOAD] = "nothing of another session during a load",
 	[CHK_PROGRESS] = "progress after cleanup",
+	[CHK_DIFFER] = "the mark of a candidate that may differ",
 };
 
 struct report {
@@ -512,7 +520,8 @@ static struct expect predict(const struct mgmt_owner *o, const struct mgmt_owner
 	struct expect x;
 	bool with_session = ev->type != MGMT_OWNER_PREPARED && ev->type != MGMT_OWNER_END &&
 			    ev->type != MGMT_OWNER_INIT_BEGIN && ev->type != MGMT_OWNER_INIT_END &&
-			    ev->type != MGMT_OWNER_READ_DONE && ev->type != MGMT_OWNER_TERMINATE;
+			    ev->type != MGMT_OWNER_READ_DONE && ev->type != MGMT_OWNER_TERMINATE &&
+			    ev->type != MGMT_OWNER_CLEAN;
 
 	if (o->edit.session && ev->type != MGMT_OWNER_EDIT_DONE)
 		return refused(MGMT_OWNER_PROTOCOL);
@@ -624,6 +633,7 @@ static struct expect predict(const struct mgmt_owner *o, const struct mgmt_owner
 		return o->init_readers ? admitted() : refused(MGMT_OWNER_PROTOCOL);
 	case MGMT_OWNER_READ_DONE:
 	case MGMT_OWNER_TERMINATE:
+	case MGMT_OWNER_CLEAN:
 		return admitted();
 	case MGMT_OWNER_EVENT_COUNT:
 		break;
@@ -887,6 +897,13 @@ static void model(const struct wstate *pre, const struct mgmt_owner_event *ev,
 	else
 		model_effects(pre, ev, ans, fx, post, rep);
 
+	/*
+	 * The caller found the trees equal: nothing is staged. During an op the
+	 * model keeps what it counts as changed after it, the owner its mark.
+	 */
+	if (ev->type == MGMT_OWNER_CLEAN && ans->verdict == MGMT_OWNER_ADMIT && !pre->o.op.txn)
+		post->dirty &= ~(ev->engines & ENG_ALL);
+
 	if (ev->type == MGMT_OWNER_EDIT && ans->verdict == MGMT_OWNER_ADMIT)
 		post->destructive = ev->destructive;
 	else if (!post->o.edit.session)
@@ -1137,6 +1154,8 @@ static void check_refusal(const struct wstate *pre, const struct mgmt_owner_even
 		want.load.phase = MGMT_OWNER_LOAD_FAILED;
 		want.load.orphan = false;
 	}
+	/* running over the candidate makes it running's */
+	want.differ &= ~((fx->restore_running | fx->discard) & ENG_ALL);
 	if (!mgmt_owner_encode(&want, &domain, &k1) ||
 	    !mgmt_owner_encode(&post->o, &domain, &k2) || k1 != k2)
 		fail(rep, CHK_REFUSAL, "the refused %s changed the owner's state",
@@ -1219,6 +1238,45 @@ static void check_load(const struct wstate *pre, const struct mgmt_owner_event *
 }
 
 /* Nobody is busy on itself or on its own load */
+/*
+ * The owner's mark of the engines whose candidate may differ from running:
+ * set on every engine the model holds a staged change of, cleared by what
+ * makes the candidate running's (an accept, a discard, a put-back of
+ * running, a reset of the model-driven part outside an op, a comparison
+ * that found the trees equal outside an op), and set by nothing but an
+ * edit that changed the engine.
+ */
+static void check_differ(const struct wstate *pre, const struct mgmt_owner_event *ev,
+			 const struct mgmt_owner_answer *ans, const struct mgmt_owner_effects *fx,
+			 const struct wstate *post, struct report *rep)
+{
+	unsigned int mark = post->o.differ, cleared, grown;
+	bool admitted = ans->verdict == MGMT_OWNER_ADMIT;
+	bool edit_end = ev->type == MGMT_OWNER_EDIT_DONE && pre->o.edit.session &&
+			pre->o.edit.session == ev->session;
+
+	if (mark & ~ENG_ALL)
+		fail(rep, CHK_DIFFER, "the mark names engines that do not exist: 0x%x", mark);
+	if (staged(post) & ~mark)
+		fail(rep, CHK_DIFFER, "the mark is clear on %s, which holds a staged change",
+		     engines_names[staged(post) & ~mark & ENG_ALL]);
+
+	cleared = (fx->accept | fx->discard | fx->restore_running) & ENG_ALL;
+	if (admitted && !pre->o.op.txn && ev->type == MGMT_OWNER_CLEAN)
+		cleared |= ev->engines & ENG_ALL;
+	if (admitted && edit_end && ev->ok && !pre->o.op.txn &&
+	    pre->o.edit.origin == MGMT_OWNER_MDCLI_REPLACE && !pre->destructive)
+		cleared |= ev->changed & ENG_ALL;
+	if (mark & cleared)
+		fail(rep, CHK_DIFFER, "%s made the candidate running's, the mark stays on %s",
+		     event_names[ev->type], engines_names[mark & cleared]);
+
+	grown = mark & ~pre->o.differ;
+	if (grown & ~(edit_end && admitted && ev->ok ? ev->changed : 0))
+		fail(rep, CHK_DIFFER, "%s set the mark on %s, which it did not change",
+		     event_names[ev->type], engines_names[grown & ENG_ALL]);
+}
+
 static void check_self(const struct wstate *pre, const struct mgmt_owner_event *ev,
 		       const struct mgmt_owner_answer *ans, struct report *rep)
 {
@@ -1269,6 +1327,7 @@ static void walk_step(const struct wstate *pre, const struct wev *w, struct wsta
 	check_backup(pre, &ev, fx, rep);
 	check_load(pre, &ev, ans, fx, rep);
 	check_self(pre, &ev, ans, rep);
+	check_differ(pre, &ev, ans, fx, post, rep);
 }
 
 /* ------------------------------------------------------------------ */
@@ -1502,6 +1561,8 @@ static void make_events(void)
 	add_event((struct mgmt_owner_event){ .type = MGMT_OWNER_INIT_END }, -1);
 	add_event((struct mgmt_owner_event){ .type = MGMT_OWNER_READ_DONE }, -1);
 	add_event((struct mgmt_owner_event){ .type = MGMT_OWNER_TERMINATE }, -1);
+	for (unsigned int e = ENG_L; e <= ENG_ALL; e++)
+		add_event((struct mgmt_owner_event){ .type = MGMT_OWNER_CLEAN, .engines = e }, -1);
 }
 
 /*
@@ -2016,6 +2077,11 @@ static struct mgmt_owner_event e_type(enum mgmt_owner_event_type type)
 static struct mgmt_owner_event e_end(enum mgmt_owner_result result)
 {
 	return (struct mgmt_owner_event){ .type = MGMT_OWNER_END, .result = result };
+}
+
+static struct mgmt_owner_event e_clean(unsigned int engines)
+{
+	return (struct mgmt_owner_event){ .type = MGMT_OWNER_CLEAN, .engines = engines };
 }
 
 static struct mgmt_owner_event e_exit(bool complete, bool pending)
@@ -2642,6 +2708,95 @@ static bool seq_nothing_inside_an_edit(struct seq *q)
 	return !q->bad;
 }
 
+static bool seq_mark_commit_reset(struct seq *q)
+{
+	ready(q);
+	EXPECT(q, !q->ws.o.differ);
+	stage(q, S1, MGMT_OWNER_MDCLI_EDIT, ENG_M);
+	EXPECT(q, q->ws.o.differ == ENG_M);
+	ADMIT(q, e_commit(MGMT_OWNER_MDCLI_COMMIT, 0, false), S1);
+	EXPECT(q, q->ws.o.differ == ENG_M);
+	ADMIT(q, e_type(MGMT_OWNER_PREPARED), NOS);
+	ADMIT(q, e_end(MGMT_OWNER_OK), NOS);
+	EXPECT(q, q->fx.accept == ENG_M && !q->ws.o.differ);
+	/* the model-driven part back to running */
+	stage(q, S1, MGMT_OWNER_MDCLI_EDIT, ENG_M);
+	ADMIT(q, e_edit(MGMT_OWNER_MDCLI_REPLACE, ENG_M, false), S1);
+	ADMIT(q, e_done(ENG_M, true, false), S1);
+	EXPECT(q, !q->ws.o.differ);
+	/* a replace by other data is a change */
+	ADMIT(q, e_edit(MGMT_OWNER_MDCLI_REPLACE, ENG_M, true), S1);
+	ADMIT(q, e_done(ENG_M, true, false), S1);
+	EXPECT(q, q->ws.o.differ == ENG_M);
+	return !q->bad;
+}
+
+static bool seq_mark_failed_edit(struct seq *q)
+{
+	ready(q);
+	ADMIT(q, e_edit(MGMT_OWNER_MDCLI_EDIT, ENG_M, false), S1);
+	ADMIT(q, e_done(ENG_M, false, false), S1);
+	EXPECT(q, q->fx.restore_backup == ENG_M && !q->ws.o.differ);
+	stage(q, S1, MGMT_OWNER_MDCLI_EDIT, ENG_M);
+	ADMIT(q, e_edit(MGMT_OWNER_MDCLI_EDIT, ENG_M, false), S1);
+	ADMIT(q, e_done(ENG_M, false, false), S1);
+	EXPECT(q, q->ws.o.differ == ENG_M);
+	/* undone from its backup, the legacy part is as it was */
+	ADMIT(q, e_edit(MGMT_OWNER_MDCLI_EDIT, ENG_M, false), S1);
+	REFUSE(q, e_done(ENG_ALL, true, false), S1, OUT_OF_MASK);
+	EXPECT(q, q->ws.o.differ == ENG_M);
+	/* a classic command whose commit cannot start: running over the candidate */
+	ADMIT(q, e_edit(MGMT_OWNER_VTY_ONE, ENG_L, false), S2);
+	REFUSE(q, e_done(ENG_L, true, false), S2, NO_TXN);
+	EXPECT(q, q->fx.restore_running == ENG_L && q->ws.o.differ == ENG_M);
+	return !q->bad;
+}
+
+static bool seq_mark_equal(struct seq *q)
+{
+	ready(q);
+	stage(q, S1, MGMT_OWNER_MDCLI_EDIT, ENG_M);
+	ADMIT(q, e_clean(ENG_M), NOS);
+	EXPECT(q, !q->ws.o.differ);
+	/* during an op the mark stays: the op's end may change running */
+	stage(q, S1, MGMT_OWNER_MDCLI_EDIT, ENG_M);
+	native_locks(q, S2, LEG);
+	stage(q, S2, MGMT_OWNER_NATIVE_EDIT, ENG_L);
+	EXPECT(q, q->ws.o.differ == ENG_ALL);
+	ADMIT(q, e_commit(MGMT_OWNER_NATIVE_APPLY, LEG, false), S2);
+	ADMIT(q, e_clean(ENG_ALL), NOS);
+	EXPECT(q, q->ws.o.differ == ENG_ALL);
+	ADMIT(q, e_type(MGMT_OWNER_PREPARED), NOS);
+	ADMIT(q, e_end(MGMT_OWNER_OK), NOS);
+	EXPECT(q, q->ws.o.differ == ENG_M);
+	ADMIT(q, e_clean(ENG_M), NOS);
+	EXPECT(q, !q->ws.o.differ);
+	/* nothing comes between an edit and its end */
+	ADMIT(q, e_edit(MGMT_OWNER_MDCLI_EDIT, ENG_M, false), S1);
+	REFUSE(q, e_clean(ENG_M), NOS, PROTOCOL);
+	ADMIT(q, e_done(ENG_M, true, false), S1);
+	EXPECT(q, q->ws.o.differ == ENG_M);
+	return !q->bad;
+}
+
+static bool seq_mark_no_change_abort(struct seq *q)
+{
+	ready(q);
+	stage(q, S1, MGMT_OWNER_MDCLI_EDIT, ENG_M);
+	ADMIT(q, e_commit(MGMT_OWNER_MDCLI_COMMIT, 0, false), S1);
+	ADMIT(q, e_end(MGMT_OWNER_NO_CHANGE), NOS);
+	/* the commit compared what validation made of the candidate, not the candidate */
+	EXPECT(q, q->ws.o.differ == ENG_M);
+	ADMIT(q, e_clean(ENG_M), NOS);
+	native_locks(q, S2, MD);
+	stage(q, S2, MGMT_OWNER_NATIVE_EDIT, ENG_M);
+	EXPECT(q, q->ws.o.differ == ENG_M);
+	ADMIT(q, e_commit(MGMT_OWNER_NATIVE_ABORT, MD, false), S2);
+	ADMIT(q, e_end(MGMT_OWNER_OK), NOS);
+	EXPECT(q, q->fx.discard == ENG_M && !q->ws.o.differ);
+	return !q->bad;
+}
+
 static const struct {
 	const char *name;
 	bool (*run)(struct seq *q);
@@ -2671,6 +2826,10 @@ static const struct {
 	{ "nothing before mgmtd's files are read", seq_read_guard },
 	{ "a second lock and an unlock of a free cell", seq_lock_twice },
 	{ "a failed load gives way to another load", seq_failed_load_gives_way },
+	{ "the mark of an MD-CLI edit, its commit and a reset", seq_mark_commit_reset },
+	{ "a failed edit leaves the mark as it was", seq_mark_failed_edit },
+	{ "an equal candidate clears the mark outside an op", seq_mark_equal },
+	{ "a commit without change keeps the mark, an abort clears it", seq_mark_no_change_abort },
 };
 
 /*

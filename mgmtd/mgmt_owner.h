@@ -15,6 +15,15 @@
  * configurations of backends hold running together while one of them reads
  * it ("init"). Until mgmtd's own files are read, nothing is admitted.
  *
+ * The owner also keeps, per engine, whether the candidate may differ from
+ * running: an edit that changed the engine sets it, what makes the
+ * candidate running's (a commit's accept, an abort, a put-back of running,
+ * a reset of the model-driven part) clears it, and so does CLEAN, which a
+ * caller sends when an exact comparison found the trees equal. It is never
+ * clear while the candidate holds a change, it may be set while it holds
+ * none (an edit undone by the next one): a decision that needs the real
+ * difference compares the trees when it is set.
+ *
  * mgmt_owner_step() is the one transition: no allocation, no I/O, no
  * global state. The state has a fixed size, mgmt_owner_encode() packs it
  * into one key by its fields, so equal states have equal keys.
@@ -94,6 +103,7 @@ enum mgmt_owner_event_type {
 	MGMT_OWNER_INIT_END,
 	MGMT_OWNER_READ_DONE, /* mgmtd's own files are read */
 	MGMT_OWNER_TERMINATE,
+	MGMT_OWNER_CLEAN, /* an exact comparison found candidate and running equal */
 	MGMT_OWNER_EVENT_COUNT,
 };
 
@@ -161,7 +171,7 @@ struct mgmt_owner_event {
 	enum mgmt_owner_origin origin; /* EDIT, COMMIT */
 	enum mgmt_owner_ds ds;	       /* LOCK, UNLOCK */
 	enum mgmt_owner_engine engine; /* LOCK, UNLOCK, a native COMMIT */
-	unsigned int engines;	       /* EDIT: the engines it may change */
+	unsigned int engines;	       /* EDIT: the engines it may change, CLEAN: found equal */
 	unsigned int dirty;	       /* EDIT: the engines whose candidate differs from running */
 	/*
 	 * EDIT_DONE: the engines whose candidate the edit changed, compared
@@ -225,6 +235,7 @@ struct mgmt_owner_edit {
 	enum mgmt_owner_origin origin;
 	unsigned int engines;
 	unsigned int take;
+	bool destructive;
 };
 
 struct mgmt_owner_load {
@@ -241,6 +252,7 @@ struct mgmt_owner {
 	unsigned int init_readers;
 	bool reading;
 	bool terminating;
+	unsigned int differ; /* engines whose candidate may differ from running */
 };
 
 /* The session ids and the transaction id a key can name */

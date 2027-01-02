@@ -27,6 +27,7 @@ CHECKS = [
     "a failed edit puts back what it changed",
     "nothing of another session during a load",
     "progress after cleanup",
+    "the mark of a candidate that may differ",
 ]
 
 SEQUENCES = [
@@ -55,6 +56,10 @@ SEQUENCES = [
     "nothing before mgmtd's files are read",
     "a second lock and an unlock of a free cell",
     "a failed load gives way to another load",
+    "the mark of an MD-CLI edit, its commit and a reset",
+    "a failed edit leaves the mark as it was",
+    "an equal candidate clears the mark outside an op",
+    "a commit without change keeps the mark, an abort clears it",
 ]
 
 for part in PARTS:
