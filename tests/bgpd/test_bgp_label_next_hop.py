@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# Copyright (c) 2026 Robin Christ for partimus GmbH
+#
+import frrtest
+
+
+class TestBgpLabelNextHop(frrtest.TestMultiOut):
+    program = "./test_bgp_label_next_hop"
+
+
+TestBgpLabelNextHop.okfail(
+    "a label goes with the next hop of the router that gave it out"
+)
+TestBgpLabelNextHop.okfail("the next hop of an EVPN route stays the end of its tunnel")

@@ -5436,8 +5436,7 @@ void bgp_attr_extcom_tunnel_type(struct attr *attr,
  * for IPv4 with extended next hop and for the link-state family, the
  * family itself where there is no next hop, else the attribute's.
  */
-static afi_t bgp_packet_nexthop_afi(struct peer *peer, afi_t afi, safi_t safi,
-				    const struct attr *attr)
+afi_t bgp_packet_nexthop_afi(struct peer *peer, afi_t afi, safi_t safi, const struct attr *attr)
 {
 	if (afi == AFI_IP && (safi == SAFI_UNICAST || safi == SAFI_LABELED_UNICAST ||
 			      safi == SAFI_MPLS_VPN || safi == SAFI_MULTICAST))
@@ -5542,7 +5541,8 @@ size_t bgp_packet_mpattr_start(struct stream *s, struct peer *peer, afi_t afi,
 					   IPV6_MAX_BYTELEN);
 			} else {
 				stream_putc(s, IPV6_MAX_BYTELEN);
-				if (PEER_HAS_LINK_LOCAL_CAPABILITY(peer))
+				/* the end of a tunnel is no gateway on the link */
+				if (PEER_HAS_LINK_LOCAL_CAPABILITY(peer) && safi != SAFI_EVPN)
 					stream_put(s, &attr->mp_nexthop_local, IPV6_MAX_BYTELEN);
 				else
 					stream_put(s, &attr->mp_nexthop_global, IPV6_MAX_BYTELEN);

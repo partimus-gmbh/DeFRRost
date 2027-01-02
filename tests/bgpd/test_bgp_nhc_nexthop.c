@@ -60,6 +60,8 @@ struct nhc_case {
 	const char *nhc_want;
 	/* the peers take a link-local next hop only */
 	bool link_local_only;
+	/* the link-state family sends its next hop as an IPv6 one */
+	bool link_state_v6;
 };
 
 /* the code of a TLV this router does not generate */
@@ -76,6 +78,9 @@ static const struct nhc_case cases[] = {
 	  NULL, "2001:db8::7", BGP_ATTR_NHLEN_IPV6_GLOBAL, "203.0.113.9" },
 	{ "link-state-v4-session-kept", AFI_BGP_LS, SAFI_BGP_LS, BGP_PEER_IBGP, NULL, "192.0.2.7",
 	  NULL, BGP_ATTR_NHLEN_IPV4, "192.0.2.7" },
+	{ "link-state-v6-session-kept-link-local-only", AFI_BGP_LS, SAFI_BGP_LS, BGP_PEER_IBGP,
+	  NULL, NULL, "2001:db8::7", BGP_ATTR_NHLEN_IPV6_GLOBAL, "2001:db8::7", NHC_MADE_HERE,
+	  NULL, true, true },
 	{ "ipv4-received-next-hop-self", AFI_IP, SAFI_UNICAST, BGP_PEER_EBGP, "0.0.0.0", NULL,
 	  NULL, 0, "203.0.113.9", NHC_RECEIVED, "192.0.2.50" },
 	{ "ipv4-received-beside-multipath", AFI_IP, SAFI_UNICAST, BGP_PEER_EBGP, "0.0.0.0", NULL,
@@ -179,7 +184,8 @@ static void run_case(const struct nhc_case *c)
 	conf.max_packet_size = BGP_STANDARD_MESSAGE_MAX_PACKET_SIZE;
 	SET_FLAG(conf.cap, PEER_CAP_AS4_ADV | PEER_CAP_AS4_RCV);
 	SET_FLAG(conf.flags, PEER_FLAG_SEND_NHC_ATTRIBUTE);
-	SET_FLAG(conf.af_flags[AFI_BGP_LS][SAFI_BGP_LS], PEER_FLAG_BGP_LS_IPV4);
+	SET_FLAG(conf.af_flags[AFI_BGP_LS][SAFI_BGP_LS],
+		 c->link_state_v6 ? PEER_FLAG_BGP_LS_IPV6 : PEER_FLAG_BGP_LS_IPV4);
 	if (c->link_local_only) {
 		SET_FLAG(conf.flags, PEER_FLAG_CAPABILITY_LINK_LOCAL);
 		SET_FLAG(conf.cap, PEER_CAP_LINK_LOCAL_ADV | PEER_CAP_LINK_LOCAL_RCV);

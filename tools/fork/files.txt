@@ -156,6 +156,8 @@ bgpd/bgp_model_rules.c
 bgpd/bgp_model_vpn.c
 bgpd/bgp_neighbor_cfg.c
 bgpd/bgp_neighbor_cfg.h
+bgpd/bgp_next_hop_sent.c
+bgpd/bgp_next_hop_sent.h
 bgpd/bgp_nhg_wait.c
 bgpd/bgp_nhg_wait.h
 bgpd/bgp_own_as.c
@@ -483,6 +485,7 @@ tests/bgpd/test_bgp_instance_cli_process.h
 tests/bgpd/test_bgp_instance_life.c
 tests/bgpd/test_bgp_instances_end.c
 tests/bgpd/test_bgp_instances_end.h
+tests/bgpd/test_bgp_label_next_hop.c
 tests/bgpd/test_bgp_label_owner.c
 tests/bgpd/test_bgp_labelpool_retry.c
 tests/bgpd/test_bgp_labelpool_retry.h

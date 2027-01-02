@@ -481,13 +481,15 @@ static void vni_case(void)
 		for (size_t i = 0; i < array_size(peers); i++) {
 			const uint32_t want = !peers[i].stays ? 500 : evpn ? 0 : 100;
 			mpls_label_t labels[BGP_MAX_LABELS] = {};
+			struct attr sent = *route.path.attr;
 			uint8_t num = 0;
 			uint32_t got;
 
+			sent.nexthop.s_addr = peers[i].stays ? htonl(0xc0000207) : INADDR_ANY;
 			to.sort = peers[i].sort;
 			to.af_flags[AFI_IP][SAFI_LABELED_UNICAST] = peers[i].flag;
 			bgp_path_adv_labels(dest, &route.path, &to, AFI_IP, SAFI_LABELED_UNICAST,
-					    NULL, labels, &num);
+					    &sent, labels, &num);
 			got = bgp_is_valid_label(&labels[0]) ? decode_label(&labels[0]) : 0;
 			if (got == want && num == (want ? 1 : 0))
 				continue;
