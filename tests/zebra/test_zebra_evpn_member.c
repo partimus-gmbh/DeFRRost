@@ -2289,10 +2289,13 @@ static void check_restored(const char *name, const char *want)
 	assert(l3 && zevpn);
 	if (zebra_evpn_vtep_find(zevpn, &restored_vtep))
 		strlcat(got, "flood ", sizeof(got));
-	/* a deleted one that a neighbor holds on to has no kernel row */
+	/* a deleted one that a neighbor holds on to has no kernel row, one it needs has */
 	mac = zebra_evpn_mac_lookup(zevpn, &restored_mac);
 	if (mac)
-		strlcat(got, CHECK_FLAG(mac->flags, ZEBRA_MAC_AUTO) ? "held-MAC " : "MAC ",
+		strlcat(got,
+			!CHECK_FLAG(mac->flags, ZEBRA_MAC_AUTO)	   ? "MAC "
+			: CHECK_FLAG(mac->flags, ZEBRA_MAC_REMOTE) ? "neighbor's-MAC "
+								   : "held-MAC ",
 			sizeof(got));
 	if (zebra_evpn_neigh_lookup(zevpn, &restored_host))
 		strlcat(got, "neighbor ", sizeof(got));
@@ -2495,6 +2498,33 @@ static void told_end_rows(void)
 	tell_all();
 	queue_settle();
 	check_told("told: it is taken again", ALL_TOLD);
+}
+
+/*
+ * A turn of a sweep takes as many rows as are left to it, the peers of an IRB
+ * MAC are rows too. The next turn goes on.
+ */
+static void told_sweep_turn_rows(void)
+{
+	struct zebra_evpn *zevpn;
+	unsigned int left = 0;
+	struct l2vni_walk_ctx turn = {
+		.gr_stale_cleanup = true,
+		.stale_up_to = RIB_CUT_ALL,
+		.left = &left,
+	};
+
+	tell_begin();
+	zevpn = zebra_evpn_lookup(BD_VNI);
+	zebra_evpn_cfg_cleanup(zevpn, &turn);
+	queue_settle();
+	check("told, a sweep's turn is over: the peers of an IRB MAC wait for the next",
+	      zebra_evpn_rcv_paths(zevpn, &irb_mac) ? "wait" : "gone", "wait");
+	left = 100;
+	zebra_evpn_cfg_cleanup(zevpn, &turn);
+	queue_settle();
+	check("told, a sweep's next turn: they go",
+	      zebra_evpn_rcv_paths(zevpn, &irb_mac) ? "stay" : "gone", "gone");
 }
 
 /* What waits in zebra's queue in front of the end goes with it, what is read behind it stays. */
@@ -3303,6 +3333,37 @@ static void withdrawn_macip_rows(void)
 	say_macip();
 	withdraws_macip(1, &restored_mac, other);
 	check_restored("a host of the session, withdrawn for another leaf", "flood");
+}
+
+/*
+ * The host of an ended session, and the next one says its MAC with the address
+ * alone. The neighbor needs the MAC: the end of the restart takes the route of
+ * the MAC as a withdrawal does and leaves what forwards to it. That goes with
+ * the address.
+ */
+static void address_said_alone_rows(void)
+{
+	const struct ipaddr no_ip = { .ipa_type = IPADDR_NONE };
+
+	graceful_start();
+	for (unsigned int by_sweep = 0; by_sweep < 2; by_sweep++) {
+		say_macip();
+		zebra_evpn_rem_macip_add(BD_VNI, &restored_mac, IPV4_MAX_BYTELEN, &restored_host,
+					 0, 0, 0, &restored_vtep, zero_esi, &restored_vtep, 2);
+		queue_settle();
+		if (by_sweep)
+			zebra_evpn_remote_end(zebra_evpn_lookup(BD_VNI), 1, NULL);
+		else
+			withdraws_address(2, &restored_mac, &no_ip, restored_vtep);
+		queue_settle();
+		check_restored(by_sweep ? "an address said again alone, the restart ends"
+					: "an address said again alone, the MAC is withdrawn",
+			       "flood neighbor's-MAC neighbor");
+		withdraws_address(2, &restored_mac, &restored_host, restored_vtep);
+		check_restored(by_sweep ? "an address said again alone, withdrawn behind the restart"
+					: "an address said again alone, withdrawn behind the MAC",
+			       "flood");
+	}
 }
 
 /* the same of a host whose rows the kernel had, before any session said it */
@@ -4317,6 +4378,8 @@ int main(int argc, char **argv)
 	in_child("restored, prefix said: the cases ran to their end", restored_prefix_said_rows);
 	in_child("restored, all said: the cases ran to their end", restored_all_said_rows);
 	in_child("a withdrawn host: the cases ran to their end", withdrawn_macip_rows);
+	in_child("an address said again alone: the cases ran to their end",
+		 address_said_alone_rows);
 	in_child("a withdrawn host of no session: the cases ran to their end",
 		 withdrawn_macip_restored_rows);
 	in_child("restored, flood deleted: the cases ran to their end",
@@ -4335,6 +4398,7 @@ int main(int argc, char **argv)
 	in_child("restored in time: the cases ran to their end", restored_in_time_rows);
 	in_child("told: the cases ran to their end", told_end_rows);
 	in_child("told, queued: the cases ran to their end", told_end_queued_rows);
+	in_child("told, a sweep's turn: the cases ran to their end", told_sweep_turn_rows);
 	in_child("told, an older session: the cases ran to their end", told_end_older_rows);
 	in_child("told, a close behind it: the cases ran to their end", told_end_close_rows);
 	in_child("told, a close: the cases ran to their end", told_close_rows);

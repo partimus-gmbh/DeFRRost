@@ -145,19 +145,25 @@ bool zebra_gr_is_complete(const struct client_gr_info *info, afi_t afi)
 	return family != ZEBRA_GR_NFAMILIES && info->record.complete[family];
 }
 
+/* whether the record guards the EVPN state too */
+static bool zebra_gr_guards_evpn(const struct client_gr_info *info)
+{
+	struct zebra_vrf *evpn = zebra_gr_evpn_vrf();
+
+	return evpn && zvrf_id(evpn) == info->vrf_id &&
+	       zebra_evpn_owner(info->client->proto, info->client->instance);
+}
+
 /*
- * Something happened to the client's record of a VRF: do what the record says.
- * The record can be gone behind it, and a client that is away with it.
+ * Do what the record says. It can be gone behind it, and a client that is away
+ * with it. taken: what is left of a stale time that goes on here.
  */
-static void zebra_gr_event_in_vrf(struct client_gr_info *info, enum zebra_gr_event event,
-				  enum zebra_gr_family family)
+static void zebra_gr_do(struct client_gr_info *info, struct zebra_gr_todo todo,
+			struct timeval taken)
 {
 	static uint64_t stale_times_over;
 	struct zserv *client = info->client;
-	struct zebra_vrf *evpn = zebra_gr_evpn_vrf();
-	bool guards_evpn = evpn && zvrf_id(evpn) == info->vrf_id &&
-			   zebra_evpn_owner(client->proto, client->instance);
-	struct zebra_gr_todo todo = zebra_gr_record_step(&info->record, event, family, guards_evpn);
+	enum zebra_gr_family family;
 
 	/* behind all that is in the queue. No sweep needs the record, it can have ended by then */
 	for (family = 0; family < ZEBRA_GR_NFAMILIES; family++)
@@ -169,6 +175,12 @@ static void zebra_gr_event_in_vrf(struct client_gr_info *info, enum zebra_gr_eve
 		info->stale_over = 0;
 		event_add_timer(zrouter.master, zebra_gr_route_stale_delete_timer_expiry, info,
 				info->stale_removal_time, &info->t_stale_removal);
+	}
+	if (todo.timer_taken) {
+		info->stale_over = 0;
+		event_cancel(&info->t_stale_removal);
+		event_add_timer_tv(zrouter.master, zebra_gr_route_stale_delete_timer_expiry, info,
+				   &taken, &info->t_stale_removal);
 	}
 	if (todo.timer_stops)
 		event_cancel(&info->t_stale_removal);
@@ -184,6 +196,36 @@ static void zebra_gr_event_in_vrf(struct client_gr_info *info, enum zebra_gr_eve
 		if (away)
 			zebra_gr_stale_client_over(client);
 	}
+}
+
+/* Something happened to the client's record of a VRF. */
+static void zebra_gr_event_in_vrf(struct client_gr_info *info, enum zebra_gr_event event,
+				  enum zebra_gr_family family)
+{
+	zebra_gr_do(info,
+		    zebra_gr_record_step(&info->record, event, family, zebra_gr_guards_evpn(info)),
+		    (struct timeval){});
+}
+
+/*
+ * An older session of the client that has the record ends behind it, older is
+ * its record of the VRF.
+ */
+static void zebra_gr_older_ends(struct client_gr_info *info, const struct client_gr_info *older)
+{
+	struct timeval left = {}, own;
+	bool older_first = false;
+
+	if (older->record.timer)
+		left = event_timer_remain(older->t_stale_removal);
+	if (older->record.timer && info->record.timer) {
+		own = event_timer_remain(info->t_stale_removal);
+		older_first = timercmp(&left, &own, <);
+	}
+	zebra_gr_do(info,
+		    zebra_gr_record_older_ends(&info->record, &older->record, older_first,
+					       zebra_gr_guards_evpn(info)),
+		    left);
 }
 
 /*
@@ -209,21 +251,21 @@ bool zebra_gr_is_older_than_stale(const struct zserv *client)
 
 /*
  * The end of a session is seen behind the one that came after it: what it said
- * is stale, and the records of the later one say what ends that. Where the
- * later one has no record this one's goes on there.
+ * is stale where it has a record, and the record of the later one says what ends
+ * that. Where the later one has none this one's goes on there. Where only the
+ * later one has a record nothing is left of this one.
  */
 static void zebra_gr_records_go_to(struct zserv *next, struct zserv *client)
 {
-	struct client_gr_info *info, *ninfo;
+	struct client_gr_info *info, *later;
 	bool away = zserv_find_client(next->proto, next->instance) != next;
 
 	next->restart_time = client->restart_time;
 	next->stale_up_to = rib_cut_raise(next->stale_up_to, zserv_client_number(client));
-	TAILQ_FOREACH_SAFE (info, &next->gr_info_queue, gr_info, ninfo)
-		zebra_gr_event_in_vrf(info, ZEBRA_GR_OLDER_SESSION_ENDS, 0);
-
 	while ((info = TAILQ_FIRST(&client->gr_info_queue))) {
-		if (zebra_gr_client_info_find(next, info->vrf_id)) {
+		later = zebra_gr_client_info_find(next, info->vrf_id);
+		if (later) {
+			zebra_gr_older_ends(later, info);
 			zebra_gr_client_info_free(client, info);
 			continue;
 		}

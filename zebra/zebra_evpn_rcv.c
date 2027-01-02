@@ -1025,15 +1025,19 @@ void zebra_evpn_rcv_routes_end(struct zebra_evpn *zevpn, int64_t cut, unsigned i
 	}
 }
 
-void zebra_evpn_rcv_peers_end(struct zebra_evpn *zevpn, int64_t cut)
+void zebra_evpn_rcv_peers_end(struct zebra_evpn *zevpn, int64_t cut, unsigned int *left)
 {
 	struct zebra_evpn_rcv_mac *m;
 
 	frr_each_safe (zebra_evpn_rcv_macs, &zevpn->rcv.macs, m) {
 		struct ethaddr mac = m->mac;
 
-		if (rib_session_is_stale(m->session, cut))
-			zebra_evpn_rcv_paths_set(zevpn, &mac, NULL, false, 0);
+		if (zebra_evpn_sweep_turn_over(left))
+			return;
+		if (!rib_session_is_stale(m->session, cut))
+			continue;
+		zebra_evpn_sweep_row_ends(left);
+		zebra_evpn_rcv_paths_set(zevpn, &mac, NULL, false, 0);
 	}
 }
 

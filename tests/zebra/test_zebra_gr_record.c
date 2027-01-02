@@ -2,7 +2,8 @@
 /*
  * The record of a client with graceful restart in a VRF, in every order of
  * the events of its sessions, of its stale time and of zebra's queue. No I/O:
- * the program walks every state that is reachable and does each event in it.
+ * the program walks every state that is reachable and does each event in it. One
+ * of them is the end of an older session, with each record that can have.
  *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
  */
@@ -43,8 +44,8 @@ struct state {
 #define NCHOICES (ZEBRA_GR_NEVENTS * ZEBRA_GR_NFAMILIES)
 
 static const char *const event_names[] = {
-	"pending", "complete",	 "enabled",   "disabled", "ends",
-	"back",	   "older ends", "time over", "end due",
+	"pending", "complete",	"enabled", "disabled",	 "ends",
+	"back",	   "time over", "end due", "older ends",
 };
 
 static unsigned int state_number(const struct state *s)
@@ -69,8 +70,6 @@ static bool can_happen(const struct history *h, enum zebra_gr_event event)
 		return !h->away;
 	case ZEBRA_GR_SESSION_BACK:
 		return h->away;
-	case ZEBRA_GR_OLDER_SESSION_ENDS:
-		return true;
 	case ZEBRA_GR_TIME_OVER:
 		return h->timer;
 	case ZEBRA_GR_END_DUE:
@@ -99,11 +98,6 @@ static void happens(struct history *h, enum zebra_gr_event event, uint8_t family
 	case ZEBRA_GR_SESSION_BACK:
 		h->away = false;
 		break;
-	case ZEBRA_GR_OLDER_SESSION_ENDS:
-		/* what it said is older than what the end of the later one made stale */
-		if (!h->away)
-			h->stale = EVERY;
-		break;
 	case ZEBRA_GR_TIME_OVER:
 		h->timer = false;
 		h->waits = true;
@@ -120,6 +114,9 @@ static void happens(struct history *h, enum zebra_gr_event event, uint8_t family
 	}
 }
 
+/* what stands for the end of an older session, no event of the record */
+#define OLDER_ENDS ZEBRA_GR_NEVENTS
+
 /* what is wrong with the answer to the event, NULL: nothing. guarded: the families of the record */
 static const char *wrong(const struct zebra_gr_record *record, struct history *h,
 			 enum zebra_gr_event event, const struct zebra_gr_todo *todo,
@@ -129,11 +126,13 @@ static const char *wrong(const struct zebra_gr_record *record, struct history *h
 
 	if ((todo->timer_starts && h->timer) || (todo->timer_stops && !h->timer))
 		return "the timer starts twice, or stops and did not run";
-	if (event == ZEBRA_GR_OLDER_SESSION_ENDS && todo->sweep & ~h->said)
+	if (event == OLDER_ENDS && todo->sweep & ~h->said)
 		return "a family is swept that the session is not complete in";
+	if (event != OLDER_ENDS && todo->timer_taken)
+		return "a stale time is taken from nobody";
 	h->stale &= ~todo->sweep;
-	h->timer = (h->timer || todo->timer_starts) && !todo->timer_stops;
-	if (todo->timer_starts)
+	h->timer = (h->timer || todo->timer_starts || todo->timer_taken) && !todo->timer_stops;
+	if (todo->timer_starts || todo->timer_taken)
 		h->waits = false;
 	if (todo->end_waits != (event == ZEBRA_GR_TIME_OVER))
 		return "the end of a stale time";
@@ -158,13 +157,55 @@ static const char *wrong(const struct zebra_gr_record *record, struct history *h
 }
 
 /*
+ * An older session ends behind the one of s, with the record older or none. What
+ * is wrong with the answer, NULL: nothing. The stale time of what it said is the
+ * one of the two that is over first, or a new one if none runs, and there is none
+ * without anything stale.
+ */
+static const char *older_ends(struct state *s, const struct zebra_gr_record *older,
+			      bool older_first, bool evpn, uint8_t guarded)
+{
+	const struct zebra_gr_todo nothing = {};
+	const struct zebra_gr_record before = s->record;
+	bool ran = s->h.timer, away = s->h.away;
+	struct zebra_gr_todo todo = zebra_gr_record_older_ends(&s->record, older, older_first,
+							       evpn);
+	const char *fault;
+
+	if (!older)
+		return memcmp(&todo, &nothing, sizeof(todo)) ||
+				       memcmp(&before, &s->record, sizeof(before))
+			       ? "nothing is kept of the older session and something happens"
+			       : NULL;
+	/* the later session ended too: what the older one said was stale with that */
+	if (!away)
+		s->h.stale = EVERY;
+	fault = wrong(&s->record, &s->h, OLDER_ENDS, &todo, guarded);
+	if (fault)
+		return fault;
+	if (todo.timer_starts && (ran || older->timer))
+		return "a stale time starts anew beside one that runs";
+	if (todo.timer_taken && (!older->timer || (ran && !older_first)))
+		return "a stale time is taken that does not run or is over later";
+	if (s->h.timer && older->timer && !todo.timer_taken && (!ran || older_first))
+		return "the stale time that is over first is lost";
+	return NULL;
+}
+
+struct walk {
+	struct state states[NSTATES];
+	unsigned int n;
+};
+
+/*
  * From the record of a new client on, every event in every state that some
  * order of events leads to. evpn: 0 not the EVPN VRF, 1 the EVPN VRF, 2 it
- * becomes that and stops being it at any time.
+ * becomes that and stops being it at any time. olders: the walk of an older
+ * session alone, which can end at any time, NULL: there is none.
  */
-static bool every_order(unsigned int evpn, unsigned int *nstates)
+static bool every_order(unsigned int evpn, struct walk *walk, const struct walk *olders)
 {
-	static struct state states[NSTATES];
+	struct state *states = walk->states;
 	static bool known[NSTATES];
 	unsigned int done = 0, n = 1;
 
@@ -200,8 +241,33 @@ static bool every_order(unsigned int evpn, unsigned int *nstates)
 			known[state_number(&next)] = true;
 			states[n++] = next;
 		}
+		/* choice 0 and 1: without a record */
+		for (unsigned int choice = 0; olders && choice < 2 + olders->n * 4; choice++) {
+			const struct state *older = choice < 2 ? NULL
+							       : &olders->states[(choice - 2) / 4];
+			bool is_evpn = choice % 2;
+			uint8_t guarded = evpn == 1 ? EVERY : EVERY & ~(1 << ZEBRA_GR_EVPN);
+			struct state next = states[done];
+			const char *fault;
+
+			/* it is there until it ends */
+			if ((evpn < 2 && is_evpn != evpn) || (older && older->h.away))
+				continue;
+			fault = older_ends(&next, older ? &older->record : NULL,
+					   choice >= 2 && (choice - 2) % 4 / 2, is_evpn, guarded);
+			if (fault && !(evpn == 2 && strstr(fault, "behind the end"))) {
+				printf("  %s: %s, %s, EVPN VRF %d\n", fault,
+				       event_names[OLDER_ENDS],
+				       states[done].h.away ? "away" : "there", is_evpn);
+				return false;
+			}
+			if (known[state_number(&next)])
+				continue;
+			known[state_number(&next)] = true;
+			states[n++] = next;
+		}
 	}
-	*nstates = n;
+	walk->n = n;
 	return true;
 }
 
@@ -310,13 +376,26 @@ static void every_end_of_a_session(void)
 
 int main(int argc, char **argv)
 {
-	unsigned int one = 0, two = 0, three = 0;
+	static const char *const names[] = {
+		"every order of events, a VRF without EVPN state",
+		"every order of events, the EVPN VRF",
+		"every order of events, the EVPN VRF changes",
+	};
+	static const char *const two_names[] = {
+		"every order of two sessions, a VRF without EVPN state",
+		"every order of two sessions, the EVPN VRF",
+		"every order of two sessions, the EVPN VRF changes",
+	};
+	static struct walk one, two;
+	bool enough = true;
 
-	check("every order of events, a VRF without EVPN state", every_order(0, &one));
-	check("every order of events, the EVPN VRF", every_order(1, &two));
-	check("every order of events, the EVPN VRF changes", every_order(2, &three));
-	printf("  %u, %u and %u states\n", one, two, three);
-	check("the walks reached more than a few states", one > 20 && two > 20 && three > 20);
+	for (unsigned int evpn = 0; evpn < 3; evpn++) {
+		check(names[evpn], every_order(evpn, &one, NULL));
+		check(two_names[evpn], every_order(evpn, &two, &one));
+		printf("  %u and %u states\n", one.n, two.n);
+		enough = enough && one.n > 20 && two.n >= one.n;
+	}
+	check("the walks reached more than a few states", enough);
 	one_stale_time();
 	nothing_complete_in_a_new_restart();
 	every_end_of_a_session();

@@ -553,13 +553,14 @@ static bool walk_message(struct walk *w, unsigned int m, bool set, bool whole)
 	return true;
 }
 
-static bool walk_all(uint8_t proto0, uint8_t proto1, bool set, bool whole)
+/* The first session has the id 0, the second one id1. */
+static bool walk_all(uint8_t proto0, uint8_t proto1, uint32_t id1, bool set, bool whole)
 {
 	struct walk w = {};
 	unsigned int sequence, rest, step, i;
 
 	w.client[0] = session(proto0, 0);
-	w.client[1] = session(proto1, 0);
+	w.client[1] = session(proto1, id1);
 	w.observer = session(ZEBRA_ROUTE_STATIC, 0);
 	ask(w.observer, PLAIN, 1);
 
@@ -582,17 +583,18 @@ static bool walk_all(uint8_t proto0, uint8_t proto1, bool set, bool whole)
 
 static bool walk_registrations(void)
 {
-	return walk_all(ZEBRA_ROUTE_BGP, ZEBRA_ROUTE_OSPF, true, false);
+	return walk_all(ZEBRA_ROUTE_BGP, ZEBRA_ROUTE_OSPF, 0, true, false);
 }
 
+/* two sessions of one daemon: of two with one id zebra hears the later one alone */
 static bool walk_registrations_of_one_protocol(void)
 {
-	return walk_all(ZEBRA_ROUTE_BGP, ZEBRA_ROUTE_BGP, true, false);
+	return walk_all(ZEBRA_ROUTE_BGP, ZEBRA_ROUTE_BGP, 1, true, false);
 }
 
 static bool walk_evaluations(void)
 {
-	return walk_all(ZEBRA_ROUTE_BGP, ZEBRA_ROUTE_OSPF, false, true);
+	return walk_all(ZEBRA_ROUTE_BGP, ZEBRA_ROUTE_OSPF, 0, false, true);
 }
 
 /* A register repeated at once, alone or beside another question. */
@@ -634,18 +636,22 @@ static bool repeat_beside_another_question(void)
 
 /*
  * Two sessions of one protocol and instance: a daemon started again whose
- * old session still stands. first and second are what each asks.
+ * old session still stands. first and second are what each asks, the old one
+ * before the new one is there. What it asks behind that is not heard.
  */
 static bool two_lives(enum question first, enum question second, bool real_close)
 {
 	struct zserv *old = session(ZEBRA_ROUTE_BGP, 0);
-	struct zserv *new = session(ZEBRA_ROUTE_BGP, 0);
+	struct zserv *new;
 
+	ask(old, first, 1);
+	new = session(ZEBRA_ROUTE_BGP, 0);
 	if (!expect(old->generation != new->generation, "two lives of the daemon"))
 		return false;
-	ask(old, first, 1);
 	forget();
 	ask(new, second, 2);
+	ask(old, first, 3);
+	unask(old, first);
 	if (!expect(answered_to(new, second, 2) == 1 && answered(new) == 1,
 		    "the second session has the answer to its question") ||
 	    !expect(answered_to(old, first, 1) == answered(old),

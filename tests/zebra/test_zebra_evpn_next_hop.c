@@ -1761,6 +1761,16 @@ static void check_leaves(const char *device, const char *family, const char *nam
 	check(title, got, want);
 }
 
+static const struct {
+	const char *family;
+	const char *nh[3];
+} leaf_forms[] = {
+	{ "IPv4", { "198.51.100.1", "198.51.100.2", "198.51.100.3" } },
+	{ "IPv6", { "2001:db8::1", "2001:db8::2", "2001:db8::3" } },
+	/* an IPv6 host behind IPv4 VTEPs: bgpd says leaf and group in this form */
+	{ "mapped", { "::ffff:198.51.100.1", "::ffff:198.51.100.2", "::ffff:198.51.100.3" } },
+};
+
 /*
  * Groups of bgpd over leaves of RED while bgpd restarts. One that is there for
  * its route alone loses a leaf that bgpd needs no more, whether it says so or
@@ -1781,9 +1791,9 @@ static void kept_groups(const char *device)
 	vxlan_up(vx, true);
 	assert(is_l3vni_oper_up(zl3vni_lookup(RED_L3VNI)));
 
-	for (unsigned int i = 0; i < array_size(swept); i++) {
-		const char *const *nh = swept[i];
-		const char *family = i ? "IPv6" : "IPv4";
+	for (unsigned int i = 0; i < array_size(leaf_forms); i++) {
+		const char *const *nh = leaf_forms[i].nh;
+		const char *family = leaf_forms[i].family;
 		unsigned int n = i * 10 + 1;
 
 		/* bgpd says its leaves and its groups, and it ends */

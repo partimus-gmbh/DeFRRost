@@ -444,7 +444,11 @@ void pim_zebra_init(void)
 	pim_zclient->zebra_connected = pim_zebra_connected;
 	pim_zclient->nexthop_update = pim_nexthop_update;
 
-	zclient_init(pim_zclient, ZEBRA_ROUTE_PIM, 0, &pimd_privs);
+	/*
+	 * zebra knows a daemon by its protocol and instance, and hears only the
+	 * last session of it: pimd is instance 0, pim6d beside it instance 1.
+	 */
+	zclient_init(pim_zclient, ZEBRA_ROUTE_PIM, PIM_IPV == 4 ? 0 : 1, &pimd_privs);
 	if (PIM_DEBUG_PIM_TRACE) {
 		zlog_notice("%s: zclient socket initialized", __func__);
 	}
