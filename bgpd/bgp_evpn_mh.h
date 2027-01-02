@@ -97,7 +97,10 @@ struct bgp_evpn_es {
 #define BGP_EVPNES_REMOTE          (1 << 1)
 	/* local ES link is oper-up */
 #define BGP_EVPNES_OPER_UP         (1 << 2)
-	/* enable generation of EAD-EVI routes */
+	/*
+	 * The EAD-EVI routes of the local ES-EVIs are out, as a set. Written by
+	 * bgp_evpn_es_settle_to() alone.
+	 */
 #define BGP_EVPNES_ADV_EVI         (1 << 3)
 	/* consistency checks pending */
 #define BGP_EVPNES_CONS_CHECK_PEND (1 << 4)
@@ -105,6 +108,8 @@ struct bgp_evpn_es {
 #define BGP_EVPNES_BYPASS (1 << 5)
 	/* local ES from an earlier zebra, not replayed by the new one yet */
 #define BGP_EVPNES_ZEBRA_STALE (1 << 6)
+	/* the local half ends: no route of its own is out or comes */
+#define BGP_EVPNES_ENDS (1 << 7)
 	/* bits needed for printing the flags + null */
 #define BGP_EVPN_FLAG_STR_SZ 7
 

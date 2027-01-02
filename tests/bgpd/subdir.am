@@ -2560,6 +2560,17 @@ tests_bgpd_test_bgp_evpn_es_told_LDADD = $(BGP_TEST_LDADD)
 tests_bgpd_test_bgp_evpn_es_told_SOURCES = tests/bgpd/test_bgp_evpn_es_told.c
 EXTRA_DIST += tests/bgpd/test_bgp_evpn_es_told.py
 
+# which routes of its own a node has out for a local Ethernet segment, over all
+# facts and through every event in every state
+if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_evpn_es_want
+endif
+tests_bgpd_test_bgp_evpn_es_want_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_evpn_es_want_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_evpn_es_want_LDADD = $(BGP_TEST_LDADD)
+tests_bgpd_test_bgp_evpn_es_want_SOURCES = tests/bgpd/test_bgp_evpn_es_want.c
+EXTRA_DIST += tests/bgpd/test_bgp_evpn_es_want.py
+
 # what zebra says of a local Ethernet segment while bgpd runs no EVPN
 if BGPD
 check_PROGRAMS += tests/bgpd/test_bgp_evpn_es_no_role
