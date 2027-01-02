@@ -31,6 +31,11 @@ for case in [
     "a tenant whose neighbor sent nothing completes in every order",
     "a tenant without neighbors completes in every order",
     "a tenant that ended its wait unopened completes in every order",
+    "imports are selected before their table is complete",
+    "imports are selected before their table is complete, fib suppress",
+    "imports do not end the wait of a tenant for its neighbor",
+    "imports do not end the wait of a tenant for its neighbor, fib suppress",
+    "imports are selected behind the startup window without a load",
     "the end of the EVPN wait leaves a tenant still to open",
     "the end of the EVPN wait leaves a tenant being deleted",
 ]:

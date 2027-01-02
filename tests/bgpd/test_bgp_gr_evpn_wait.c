@@ -74,6 +74,9 @@ static void end(void)
 static void instance(struct bgp *bgp, const char *name, enum bgp_instance_type type,
 		     vrf_id_t vrf_id, vni_t l3vni)
 {
+	afi_t afi;
+	safi_t safi;
+
 	memset(bgp, 0, sizeof(*bgp));
 	bgp->name_pretty = XSTRDUP(MTYPE_TMP, name);
 	bgp->inst_type = type;
@@ -82,6 +85,8 @@ static void instance(struct bgp *bgp, const char *name, enum bgp_instance_type t
 	bgp->peer = list_new();
 	bgp->global_gr_present_state = GLOBAL_GR;
 	bgp->select_defer_time = 3600;
+	FOREACH_AFI_SAFI_GR (afi, safi)
+		bgp->rib[afi][safi] = bgp_table_init(bgp, afi, safi);
 	listnode_add(bm->bgp, bgp);
 }
 
@@ -101,7 +106,7 @@ static void reset(void)
 		all[i]->gr_route_sync_pending = false;
 	}
 	SET_FLAG(bm->flags, BM_FLAG_GRACEFUL_RESTART);
-	UNSET_FLAG(bm->flags, BM_FLAG_GR_COMPLETE);
+	UNSET_FLAG(bm->flags, BM_FLAG_GR_COMPLETE | BM_FLAG_CONFIG_LOADED);
 	bm->bgp_evpn = &evpn;
 	red.l3vni = RED_L3VNI;
 }
@@ -189,6 +194,7 @@ static void every_order(void)
 		orders *= HAPPENINGS;
 		for (int order = 0; order < orders; order++) {
 			char what[128] = "a wait can end after";
+			bool heard = false;
 
 			reset();
 			for (int i = 0, rest = order; i < length; i++, rest /= HAPPENINGS) {
@@ -206,6 +212,7 @@ static void every_order(void)
 					gr_info->select_defer_over = true;
 					bgp_process_gr_deferral_complete(&evpn, AFI_L2VPN,
 									 SAFI_EVPN);
+					heard = true;
 					break;
 				case ROUTE_GOES:
 					route_goes(&evpn, AFI_L2VPN, SAFI_EVPN, false);
@@ -215,6 +222,10 @@ static void every_order(void)
 				}
 			}
 			due(what, waits_can_end(&evpn), true);
+			/* no neighbor sends another End-of-RIB: only the timer would end it */
+			strlcat(what, ", the timer runs", sizeof(what));
+			if (heard)
+				due(what, event_is_scheduled(gr_info->t_select_deferral), false);
 		}
 	}
 }
@@ -257,8 +268,14 @@ static struct bgp_dest *red_routes(afi_t afi)
 {
 	struct prefix p = { .family = afi2family(afi), .prefixlen = 16 };
 
-	red.rib[afi][SAFI_UNICAST] = bgp_table_init(&red, afi, SAFI_UNICAST);
 	return bgp_node_get(red.rib[afi][SAFI_UNICAST], &p);
+}
+
+static void red_routes_end(afi_t afi, struct bgp_dest *dest)
+{
+	bgp_dest_unlock_node(dest);
+	bgp_table_finish(&red.rib[afi][SAFI_UNICAST]);
+	red.rib[afi][SAFI_UNICAST] = bgp_table_init(&red, afi, SAFI_UNICAST);
 }
 
 /* the route-select timer of RED fired: every deferred route is selected */
@@ -374,10 +391,8 @@ static void red_every_order(enum tenant tenant, bool suppress, bool daemon_resta
 		due("the daemon's restart over", !!CHECK_FLAG(bm->flags, BM_FLAG_GR_COMPLETE),
 		    daemon_restarts);
 
-		for (afi_t afi = AFI_IP; afi <= AFI_IP6; afi++) {
-			bgp_dest_unlock_node(dest[afi]);
-			bgp_table_finish(&red.rib[afi][SAFI_UNICAST]);
-		}
+		for (afi_t afi = AFI_IP; afi <= AFI_IP6; afi++)
+			red_routes_end(afi, dest[afi]);
 	}
 }
 
@@ -385,6 +400,172 @@ static void red_every_way(enum tenant tenant)
 {
 	for (int way = 0; way < 4; way++)
 		red_every_order(tenant, way & 1, way & 2);
+}
+
+/*
+ * RED has imports of EVPN routes, deferred while the EVPN wait is open. What
+ * selects them, what opens and what ends the wait of RED's own neighbor come in
+ * every order around the end of the load, and more than once.
+ */
+enum import_event {
+	IMPORTS_EVPN_WAIT_ENDS,
+	IMPORTS_LOAD_ENDS,
+	IMPORTS_SELECTED,
+	IMPORTS_NEIGHBOR_SENT_ALL,
+	IMPORTS_TIMER,
+	IMPORT_EVENTS
+};
+
+/* how many of them make an order */
+#define IMPORT_LENGTH 5
+
+static struct peer red_neighbor;
+static struct peer_connection red_connection = { .peer = &red_neighbor };
+
+static void window_ends(struct event *event)
+{
+}
+
+static void imports_happens(enum import_event now, bool neighbor, bool *own_over)
+{
+	bool heard = now == IMPORTS_NEIGHBOR_SENT_ALL && neighbor;
+
+	if (now == IMPORTS_EVPN_WAIT_ENDS) {
+		if (completed(&evpn, AFI_L2VPN, SAFI_EVPN))
+			return;
+		wait_done(&evpn, AFI_L2VPN, SAFI_EVPN);
+		bgp_process_gr_deferral_complete(&evpn, AFI_L2VPN, SAFI_EVPN);
+	}
+	if (now == IMPORTS_LOAD_ENDS && !neighbor)
+		bgp_gr_peerless_start(&red);
+	/* a neighbor that comes up opens the wait too */
+	if ((now == IMPORTS_LOAD_ENDS && neighbor) || heard)
+		bgp_gr_start_all_deferral_timers(&red);
+	if (now == IMPORTS_LOAD_ENDS)
+		SET_FLAG(bm->flags, BM_FLAG_CONFIG_LOADED);
+
+	for (afi_t afi = AFI_IP; afi <= AFI_IP6; afi++) {
+		struct graceful_restart_info *gr_info = &red.gr_info[afi][SAFI_UNICAST];
+
+		if (heard) {
+			UNSET_FLAG(red_neighbor.af_sflags[afi][SAFI_UNICAST],
+				   PEER_STATUS_GR_WAIT_EOR);
+			*own_over = true;
+			if (!gr_info->select_defer_over)
+				bgp_gr_check_path_select(&red, afi, SAFI_UNICAST);
+		}
+		if (now == IMPORTS_SELECTED && gr_info->t_route_select)
+			bgp_do_deferred_path_selection(&red, afi, SAFI_UNICAST);
+		if (now == IMPORTS_TIMER && gr_info->t_select_deferral) {
+			bgp_gr_timer_cancel(&gr_info->t_select_deferral);
+			gr_info->select_defer_over = true;
+			*own_over = true;
+			bgp_do_deferred_path_selection(&red, afi, SAFI_UNICAST);
+		}
+	}
+}
+
+static void imports_order(int order, bool neighbor, bool suppress)
+{
+	static const char *const names[] = { "the EVPN wait ends", "load ends", "imports selected",
+					     "End-of-RIB", "timer" };
+	struct bgp_dest *dest[AFI_MAX] = {};
+	char what[256] = "RED IPv4 or IPv6 has deferred imports";
+	bool own_over = !neighbor;
+
+	reset();
+	if (suppress)
+		SET_FLAG(red.flags, BGP_FLAG_SUPPRESS_FIB_PENDING);
+	if (neighbor)
+		listnode_add(red.peer, &red_neighbor);
+	evpn.gr_info[AFI_L2VPN][SAFI_EVPN].af_enabled = true;
+	event_add_timer(master, window_ends, NULL, 3600, &red.t_startup);
+	for (afi_t afi = AFI_IP; afi <= AFI_IP6; afi++) {
+		SET_FLAG(red_neighbor.af_sflags[afi][SAFI_UNICAST], PEER_STATUS_GR_WAIT_EOR);
+		dest[afi] = red_routes(afi);
+		bgp_dest_defer(dest[afi]);
+	}
+
+	/* behind the order what has to come once, and what the timers do then */
+	for (int i = 0, rest = order; i < IMPORT_LENGTH + 4; i++, rest /= IMPORT_EVENTS) {
+		static const enum import_event last[] = { IMPORTS_EVPN_WAIT_ENDS, IMPORTS_LOAD_ENDS,
+							  IMPORTS_TIMER, IMPORTS_SELECTED };
+		enum import_event now;
+
+		if (i < IMPORT_LENGTH)
+			now = rest % IMPORT_EVENTS;
+		else
+			now = last[i - IMPORT_LENGTH];
+		strlcat(what, i ? ", " : ": ", sizeof(what));
+		strlcat(what, names[now], sizeof(what));
+		imports_happens(now, neighbor, &own_over);
+
+		for (afi_t afi = AFI_IP; afi <= AFI_IP6; afi++) {
+			if (!completed(&red, afi, SAFI_UNICAST))
+				continue;
+			due(what, red.gr_info[afi][SAFI_UNICAST].gr_deferred, false);
+			due("the own wait of RED over", own_over, true);
+		}
+	}
+	red_other_families_end();
+	due("RED IPv4 complete", completed(&red, AFI_IP, SAFI_UNICAST), true);
+	due("RED IPv6 complete", completed(&red, AFI_IP6, SAFI_UNICAST), true);
+	due("RED pending", red.gr_route_sync_pending, false);
+	event_cancel(&red.t_startup);
+	if (case_bad)
+		printf("%s\n", what);
+
+	for (afi_t afi = AFI_IP; afi <= AFI_IP6; afi++)
+		red_routes_end(afi, dest[afi]);
+	if (neighbor)
+		listnode_delete(red.peer, &red_neighbor);
+}
+
+static void imports_every_order(bool neighbor, bool suppress)
+{
+	int orders = 1;
+
+	for (int i = 0; i < IMPORT_LENGTH; i++)
+		orders *= IMPORT_EVENTS;
+	red_neighbor.host = XSTRDUP(MTYPE_TMP, "neighbor of RED");
+	red_neighbor.bgp = &red;
+	red_neighbor.connection = &red_connection;
+	red_neighbor.flags = PEER_FLAG_CONFIG_NODE | PEER_FLAG_GRACEFUL_RESTART;
+	red_neighbor.afc[AFI_IP][SAFI_UNICAST] = 1;
+	red_neighbor.afc[AFI_IP6][SAFI_UNICAST] = 1;
+	/* the first bad order says enough */
+	for (int order = 0; order < orders && !case_bad; order++)
+		imports_order(order, neighbor, suppress);
+	XFREE(MTYPE_TMP, red_neighbor.host);
+}
+
+/*
+ * No load ends and the neighbor of RED stays away: the imports wait for RED's
+ * startup window and are selected behind it.
+ */
+static void imports_without_load(void)
+{
+	struct graceful_restart_info *gr_info = &red.gr_info[AFI_IP][SAFI_UNICAST];
+	struct bgp_dest *dest = red_routes(AFI_IP);
+
+	reset();
+	listnode_add(red.peer, &red_neighbor);
+	evpn.gr_info[AFI_L2VPN][SAFI_EVPN].af_enabled = true;
+	bgp_dest_defer(dest);
+	event_add_timer(master, window_ends, NULL, 3600, &red.t_startup);
+	imports_happens(IMPORTS_EVPN_WAIT_ENDS, true, &(bool){ false });
+	due("RED selected in its startup window", !!gr_info->t_route_select, false);
+	due("RED IPv4 complete", completed(&red, AFI_IP, SAFI_UNICAST), false);
+
+	event_cancel(&red.t_startup);
+	UNSET_FLAG(bm->flags, BM_FLAG_GRACEFUL_RESTART);
+	bgp_gr_evpn_wait_check();
+	due("RED selected behind its startup window", !!gr_info->t_route_select, true);
+	bgp_do_deferred_path_selection(&red, AFI_IP, SAFI_UNICAST);
+	due("RED IPv4 complete behind it", completed(&red, AFI_IP, SAFI_UNICAST), true);
+
+	red_routes_end(AFI_IP, dest);
+	listnode_delete(red.peer, &red_neighbor);
 }
 
 /*
@@ -580,6 +761,26 @@ int main(void)
 
 	begin("a tenant that ended its wait unopened completes in every order");
 	red_every_way(NEVER_OPENED);
+	end();
+
+	begin("imports are selected before their table is complete");
+	imports_every_order(false, false);
+	end();
+
+	begin("imports are selected before their table is complete, fib suppress");
+	imports_every_order(false, true);
+	end();
+
+	begin("imports do not end the wait of a tenant for its neighbor");
+	imports_every_order(true, false);
+	end();
+
+	begin("imports do not end the wait of a tenant for its neighbor, fib suppress");
+	imports_every_order(true, true);
+	end();
+
+	begin("imports are selected behind the startup window without a load");
+	imports_without_load();
 	end();
 
 	begin("the end of the EVPN wait leaves a tenant still to open");
