@@ -3845,6 +3845,8 @@ The next node does not wait for it then. A second later the route is withdrawn.
 Without a goodbye the VLAN is on no node for 3 seconds, since the one before can still be open:
 
 - when FRR is stopped, or the node dies;
+- when the node has lost its way to the others, then for the hold time too, see
+  :ref:`evpn-single-active-ports`;
 - when a VLAN of a port that is down could not be closed within 3 seconds, or a new zebra does
   not know a VLAN that the one before had;
 - when BGP put the goodbye and the withdrawal into one, as to a neighbor that reads slowly;
@@ -4036,6 +4038,30 @@ of all single-active segments of the node close when that time is over, when the
 session ends, and when bgpd ends or is killed. They open again by a new word of bgpd.
 ``show evpn es`` says why no VLAN may be open, and ``show bgp l2vpn evpn es-lease`` has
 the neighbors.
+
+**A node that loses all its uplinks can say no goodbye.** The other nodes keep its routes
+until the reflectors, or itself where they have a session with it, give it up. Then they
+wait their 3 s. So its VLANs are dark for the hold time and 3 s, also with ``evpn mh
+uplink``: that closes the port here, and nobody hears of it. **Run BFD on all EVPN sessions
+of the nodes of a segment, at both ends**: ``bfd/enabled`` of the neighbor, and bfdd.
+Measured, with the link of the uplink down and with a link that stays up and loses all
+frames, no VLAN was ever open at two nodes, and it was dark for
+
+- 3.8 to 4.0 s with BFD at its defaults (300 ms, 3 packets),
+- 12 s with a hold time of 9 s, and 33 s with one of 30 s, without BFD.
+
+One session without BFD is enough to have the hold time again. A node that loses one of two
+reflectors, or a session with another node beside them, keeps its VLANs.
+
+With BFD each end finds out by itself, and the node that is cut off has to be closed when
+another one opens. So **BFD of a node of the segment may take at most 1.5 s longer than
+that of its neighbor.** It takes the ``transmit-interval`` of the neighbor, or the
+``receive-interval`` here if that is more, times the ``detect-multiplier`` of the neighbor.
+The same intervals and the same multiplier at both ends are right. If it takes 15 s here and
+0.9 s there, two nodes have the VLAN open from the fourth second on. That is a loop as soon as
+this node has a way to the others: where only the way to the reflectors was lost, or when all
+of it comes back. It is the same when BFD is not heeded here: do not set
+``check-control-plane-failure`` for these sessions together with graceful restart.
 
 - **zebra closes the ports before it ends**, and does not end while one is open. Each
   second it logs the ports that are left. That goes for the ports of an earlier zebra too,
@@ -4850,6 +4876,8 @@ with optional ``json`` and ``json brief``) is documented in the BGP chapter,
      zebra closes the ports.
    - The machine sleeps for longer than the hold time: until zebra has looked
      once behind its return.
+   - BFD tells a neighbor much earlier than this node that they have lost each other,
+     see :ref:`evpn-single-active-ports`.
    - bgpd and zebra both hang, seen with a hold time of 3 s: until zebra goes on or
      is ended.
 
