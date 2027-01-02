@@ -413,6 +413,19 @@ def kill_router_daemons(tgen, router, daemons, save_config=True):
         return errormsg
 
 
+def stop_router_daemons(tgen, router, daemons):
+    """
+    The daemons end by themselves on SIGTERM, as a service manager stops them:
+    each has its time to say goodbye to its neighbors and to zebra, which
+    kill_router_daemons() takes from it. start_router_daemons() starts them
+    again. A daemon that does not end fails the call.
+    * `tgen`  : topogen object
+    * `router`: Device under test
+    * `daemons`: list of daemons to be ended
+    """
+    tgen.routers()[router].stopDaemons(daemons)
+
+
 def start_router_daemons(tgen, router, daemons):
     """
     Daemons defined by user would be started

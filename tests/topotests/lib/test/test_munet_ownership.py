@@ -879,6 +879,48 @@ def scenario_killed_daemons_restored():
         asyncio.run(unet.async_delete())
 
 
+def scenario_stop_daemons():
+    """stopRouterDaemons() ends exactly the daemons named with SIGTERM, waits
+    for them and records them. One that does not run, or stays, fails it."""
+    bins = bindir()
+    unet = topology()
+    r1 = unet.add_host("r1", cls=make_router_class(), private_mounts=[RUN])
+    procs = []
+    try:
+        bgpd = daemon(r1, bins, "bgpd")
+        ospf1 = daemon(r1, bins, "ospfd", "ospfd-1")
+        ospf2 = daemon(r1, bins, "ospfd", "ospfd-2")
+        procs += [bgpd, ospf1, ospf2]
+        r1.stopRouterDaemons("bgpd")
+        assert bgpd.wait(10) == -signal.SIGTERM
+        assert r1.core_checks == 1
+        assert r1.killed_by_test == {"bgpd"}
+        assert not exists(r1, "%s/bgpd.pid" % RUN)
+        r1.stopRouterDaemons(["ospfd-1"])
+        assert ospf1.wait(10) == -signal.SIGTERM and ospf2.poll() is None
+        assert r1.killed_by_test == {"bgpd", "ospfd-1"}
+
+        for names, limit, what in (
+            (["bgpd"], 5, "do not run"),
+            (["ospf"], 5, "do not run"),
+            (["ospfd"], 1, "did not end"),
+        ):
+            # it takes no signal while it is stopped
+            ospf2.send_signal(signal.SIGSTOP)
+            try:
+                r1.stopRouterDaemons(names, limit)
+            except AssertionError as error:
+                assert what in str(error), error
+            else:
+                assert False, "%s: no failure" % names
+        assert r1.killed_by_test == {"bgpd", "ospfd-1"}
+        ospf2.send_signal(signal.SIGCONT)
+        assert ospf2.wait(10) == -signal.SIGTERM
+    finally:
+        stop(*procs)
+        asyncio.run(unet.async_delete())
+
+
 SCENARIOS = {
     "daemon_instance": scenario_daemon_instance,
     "leader_replaced": scenario_leader_replaced,
@@ -886,6 +928,7 @@ SCENARIOS = {
     "nested_teardown": scenario_nested_teardown,
     "list_daemons_pidfiles": scenario_list_daemons_pidfiles,
     "kill_daemons": scenario_kill_daemons,
+    "stop_daemons": scenario_stop_daemons,
     "killed_daemons_restored": scenario_killed_daemons_restored,
     "commands_enter_held_namespaces": scenario_commands_enter_held_namespaces,
     "teardown_reaps_only_own": scenario_teardown_reaps_only_own,

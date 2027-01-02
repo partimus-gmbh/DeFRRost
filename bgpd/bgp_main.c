@@ -144,6 +144,7 @@ static FRR_NORETURN void bgp_shutdown(int status)
 	/* Disable BFD events to avoid wasting processing. */
 	bfd_protocol_integration_set_shutdown(true);
 
+	bgp_zebra_end_retained();
 	bgp_terminate();
 
 	bgp_exit(status);

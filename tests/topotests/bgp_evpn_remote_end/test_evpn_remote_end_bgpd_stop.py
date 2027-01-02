@@ -9,8 +9,8 @@ of the tenant, its routes and the remote MAC addresses, so frames and packets
 go on. Without graceful restart zebra takes all of it away when the session
 closes.
 
-bgpd ends by SIGTERM, as a service stop ends it, and by SIGKILL. What it takes
-back from zebra itself at a SIGTERM with graceful restart is not looked at.
+bgpd ends by SIGTERM, as a service stop ends it, and by SIGKILL. zebra cannot
+tell one from the other: with graceful restart it keeps the same behind both.
 
 Topology: remote_end_common.py. Every test starts from the whole state with
 bgpd running.
@@ -83,15 +83,8 @@ KEPT = {
 TENANT = ("routed", "tenant", "packets-to-segment")
 
 
-# what stays also when bgpd ends by itself
-STAYS = ("frames", "sync-mark")
-
-
-@pytest.mark.parametrize(
-    "sig,what",
-    [pytest.param(signal.SIGTERM, what, id="term-" + what) for what in STAYS]
-    + [pytest.param(signal.SIGKILL, what, id="kill-" + what) for what in KEPT],
-)
+@pytest.mark.parametrize("what", list(KEPT))
+@pytest.mark.parametrize("sig", [signal.SIGTERM, signal.SIGKILL], ids=["term", "kill"])
 def test_kept_with_graceful_restart(sig, what):
     "bgpd has ended and is not back: pe1 has what it had, look after look."
     look, want = KEPT[what]

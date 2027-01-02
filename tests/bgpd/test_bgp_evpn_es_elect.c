@@ -881,7 +881,8 @@ static bool do_not_preempt_differs(void)
 static bool an_unknown_bit_differs(void)
 {
 	node_says(ABOVE, &(struct says){ .alg = 2, .caps = 0x0101, .pref = 7 }, 1, false);
-	return SHOWN("mismatch", "bit 7", "bit 15") && told(1, "bit 7", "bit 15");
+	/* the line names the first and counts the rest */
+	return SHOWN("mismatch", "bit 7", "bit 15") && told(1, "bit 7", "1 more");
 }
 
 static bool the_algorithm_differs(void)

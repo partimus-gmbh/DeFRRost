@@ -412,33 +412,50 @@ static bool df_two_possible(const struct df_members *m, const struct evpn_df_ans
 
 /*
  * How the others differ from this node, NULL (no darr) if none does. Any
- * difference between two members is one between this node and one of them.
+ * difference between two members is one between this node and one of them. A
+ * piece for the algorithm and one for the capabilities, each with the first
+ * member that differs, however many there are: the show has all of them.
  */
 static char *df_mismatch_text(const struct df_members *m, const struct evpn_df_answer *answer)
 {
 	const struct evpn_df_member *own = &m->members[m->own], *member;
+	const struct evpn_df_member *other_alg = NULL, *other_caps = NULL;
 	char one[BGP_EVPN_DF_NAME_LEN], two[BGP_EVPN_DF_NAME_LEN];
+	unsigned int algs = 0, caps = 0, bits = 0;
 	char *text = NULL;
 
 	darr_foreach_p (m->members, member) {
-		if (member->say.alg != own->say.alg)
-			darr_in_strcatf(text, "%s%pIA says %s, this node %s", text ? "; " : "",
-					&member->originator,
-					bgp_evpn_df_alg_name(member->say.alg, one),
-					bgp_evpn_df_alg_name(own->say.alg, two));
-		for (unsigned int bit = 0; bit < DF_BITS; bit++) {
-			if (!CHECK_FLAG((member->say.caps ^ own->say.caps) & answer->caps_differ,
-					df_bit(bit)))
-				continue;
+		if (member->say.alg != own->say.alg && !algs++)
+			other_alg = member;
+		if (((member->say.caps ^ own->say.caps) & answer->caps_differ) && !caps++)
+			other_caps = member;
+	}
+	if (other_alg) {
+		darr_in_strcatf(text, "%pIA says %s, this node %s", &other_alg->originator,
+				bgp_evpn_df_alg_name(other_alg->say.alg, one),
+				bgp_evpn_df_alg_name(own->say.alg, two));
+		if (algs > 1)
+			darr_in_strcatf(text, ", %u more nodes differ", algs - 1);
+	}
+	/* DP and AC-DF are the first of the bits that have a name */
+	for (unsigned int bit = 0; other_caps && bit < DF_BITS; bit++) {
+		if (!CHECK_FLAG((other_caps->say.caps ^ own->say.caps) & answer->caps_differ,
+				df_bit(bit)))
+			continue;
+		if (!bits++)
 			darr_in_strcatf(text, "%s%pIA %s %s, this node %s", text ? "; " : "",
-					&member->originator,
-					CHECK_FLAG(member->say.caps, df_bit(bit)) ? "says"
-										  : "does not say",
+					&other_caps->originator,
+					CHECK_FLAG(other_caps->say.caps, df_bit(bit))
+						? "says"
+						: "does not say",
 					df_bit_name(bit, one),
 					CHECK_FLAG(own->say.caps, df_bit(bit)) ? "does"
 									       : "does not");
-		}
 	}
+	if (bits > 1)
+		darr_in_strcatf(text, ", %u more capabilities differ", bits - 1);
+	if (caps > 1)
+		darr_in_strcatf(text, ", %u more nodes differ", caps - 1);
 	if (text)
 		darr_in_strcatf(text, " (%s: %s%s%s)",
 				answer->reason == EVPN_DF_AGREED ? "kept" : "fallback",
