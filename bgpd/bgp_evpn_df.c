@@ -237,7 +237,8 @@ static void df_members_free(struct df_members *m)
 /*
  * The members are the selected ES routes in the table of es, each by its
  * originator address. This node is the one whose path it is itself, whoever
- * else sends a route with its address.
+ * else sends a route with its address. While it waits it is none for itself: the others
+ * have its route to know its frames, and it takes no role from it.
  */
 static struct df_members df_members_get(struct bgp_evpn_es *es)
 {
@@ -255,8 +256,11 @@ static struct df_members df_members_get(struct bgp_evpn_es *es)
 		if (p->prefix.route_type != BGP_EVPN_ES_ROUTE || !pi ||
 		    CHECK_FLAG(pi->flags, BGP_PATH_REMOVED))
 			continue;
-		if (pi == bgp_evpn_published_path(bgp, dest, bgp_evpn_publisher_es(es)))
+		if (pi == bgp_evpn_published_path(bgp, dest, bgp_evpn_publisher_es(es))) {
+			if (es->df_own.state == EVPN_DF_OWN_WAITS)
+				continue;
 			m.own = darr_len(m.members);
+		}
 		member = darr_append(m.members);
 		member->originator = p->prefix.es_addr.ip;
 		member->say = bgp_evpn_df_attr_say(pi->attr);
@@ -674,7 +678,7 @@ static struct evpn_df_tell_facts df_tell_facts(const struct bgp_evpn_es *es)
 		.rd_awaited = !(es->es_base_frag && es->es_base_frag->rd_held) &&
 			      bgp_model_evpn_rd_pass_waits(),
 		.table_waits = df_table_waits(es),
-		.returns = es->df_back && bgp_evpn_df_own_waits(es),
+		.returns = es->df_back,
 	};
 }
 
@@ -738,6 +742,9 @@ static void df_back_ends(struct bgp_evpn_es *es)
 
 void bgp_evpn_df_own_out(struct bgp_evpn_es *es)
 {
+	/* the wait goes on behind the route that says so */
+	if (es->df_own.state == EVPN_DF_OWN_WAITS)
+		return;
 	df_back_ends(es);
 	if (es->df_own.state == EVPN_DF_OWN_AWAY)
 		es->df_own.state = EVPN_DF_OWN_CONFIGURED;
@@ -767,9 +774,39 @@ void bgp_evpn_df_own_ask(struct bgp_evpn_es *es)
 	bgp_evpn_df_mark(es);
 }
 
+/* zebra holds a word from before for an EVI of es, and this bgpd has not said its own. */
+static bool df_es_unsaid(const struct bgp_evpn_es *es)
+{
+	const struct bgp_evpn_es_evi *es_evi;
+	struct listnode *node;
+
+	for (ALL_LIST_ELEMENTS_RO(es->es_evi_list, node, es_evi))
+		if (CHECK_FLAG(es_evi->flags, BGP_EVPNES_EVI_LOCAL) && evpn_df_unsaid(&es_evi->df))
+			return true;
+	return false;
+}
+
+/*
+ * bgpd restarts gracefully, and zebra has not named all of the segment, or holds a word from
+ * before that waits for the table or for an import. The end of each of them asks again.
+ */
+static bool df_old_stands(const struct bgp_evpn_es *es)
+{
+	const struct bgp_evpn_es_evi *es_evi;
+	struct listnode *node;
+
+	if (df_table_waits(es))
+		return bgp_model_evpn_replay_open() || df_es_unsaid(es);
+	for (ALL_LIST_ELEMENTS_RO(es->es_evi_list, node, es_evi))
+		if (CHECK_FLAG(es_evi->flags, BGP_EVPNES_EVI_LOCAL) &&
+		    evpn_df_unsaid(&es_evi->df) && bgp_evpn_import_waits(es_evi->vpn))
+			return true;
+	return false;
+}
+
 /*
  * The step of this node by what the others say. The settle asks for it where the ES route
- * waits, and sends what it says.
+ * comes back, and sends what it says.
  */
 static void df_own_look(struct bgp_evpn_es *es, bool conf_changed)
 {
@@ -779,6 +816,7 @@ static void df_own_look(struct bgp_evpn_es *es, bool conf_changed)
 		.knows_others = bgp_evpn_first_routes_in() && es->df_back &&
 				df_now() - es->df_back >= EVPN_DF_WAIT_MS,
 		.conf_changed = conf_changed,
+		.old_stands = es->df_own.state == EVPN_DF_OWN_AWAY && df_old_stands(es),
 		.originator = es->originator_ip,
 	};
 	struct evpn_df_member *others = NULL;
@@ -948,7 +986,7 @@ static void df_pass(struct event *event)
 	struct bgp_evpn_es *es;
 	struct listnode *node;
 	struct df_members m;
-	bool held = false, all, retry;
+	bool held = false, all, retry, words_first;
 
 	for (ALL_LIST_ELEMENTS_RO(bgp_mh_info->local_es_list, node, es)) {
 		if (!es->df_marked && !es->df_retry && !bgp_evpn_df_marks_count(&es->df_marks))
@@ -960,8 +998,15 @@ static void df_pass(struct event *event)
 		all = es->df_marked;
 		retry = es->df_retry;
 		es->df_marked = es->df_retry = false;
-		/* in front of the election, which is by what this node says from here on */
-		df_own_look(es, false);
+		/*
+		 * In front of the election, which is by what this node says from here on. Behind
+		 * a graceful restart zebra hears first that the role is gone: with the new route
+		 * another node takes it. Nobody waits for zebra to have done it, so both can
+		 * forward for as long as at each other change of the role.
+		 */
+		words_first = es->df_own.state == EVPN_DF_OWN_AWAY && df_es_unsaid(es);
+		if (!words_first)
+			df_own_look(es, false);
 		m = df_members_get(es);
 		/* it is in the word of each EVI, whichever of them asked */
 		all |= m.other != es->df_other || df_neighbors_told != es->df_sure;
@@ -971,6 +1016,8 @@ static void df_pass(struct event *event)
 			df_log(es, &m);
 		held |= df_tell_zebra(es, &m, all, retry);
 		df_members_free(&m);
+		if (words_first)
+			df_own_look(es, false);
 	}
 	/* the end of the restart waits for these words */
 	if (held)
@@ -1103,17 +1150,14 @@ void bgp_evpn_df_table_look(bool waits)
 
 bool bgp_evpn_df_words_unsaid(void)
 {
-	const struct bgp_evpn_es_evi *es_evi;
 	const struct bgp_evpn_es *es;
-	struct listnode *node, *evi_node;
+	struct listnode *node;
 
 	if (!bgp_mh_info)
 		return false;
 	for (ALL_LIST_ELEMENTS_RO(bgp_mh_info->local_es_list, node, es))
-		for (ALL_LIST_ELEMENTS_RO(es->es_evi_list, evi_node, es_evi))
-			if (CHECK_FLAG(es_evi->flags, BGP_EVPNES_EVI_LOCAL) &&
-			    evpn_df_unsaid(&es_evi->df))
-				return true;
+		if (df_es_unsaid(es))
+			return true;
 	return false;
 }
 
@@ -1253,6 +1297,10 @@ static const char *df_own_route(const struct bgp_evpn_es *es, const struct df_me
 {
 	if (m->own != EVPN_DF_NONE)
 		return "out";
+	if (es->df_own.state == EVPN_DF_OWN_WAITS)
+		return bgp_evpn_first_routes_in()
+			       ? "out, takes no role yet, and waits for the ES routes of the others"
+			       : "out, takes no role yet, and waits for the first routes of the neighbors";
 	if (!bgp_evpn_df_conf_find(&es->esi))
 		return "no entry";
 	if (!CHECK_FLAG(es->flags, BGP_EVPNES_OPER_UP))
@@ -1261,6 +1309,8 @@ static const char *df_own_route(const struct bgp_evpn_es *es, const struct df_me
 		return "LACP bypass";
 	if (!es->es_base_frag || !es->es_base_frag->rd_held)
 		return "no RD";
+	if (bgp_evpn_df_own_waits(es) && df_old_stands(es))
+		return "back, the others have the one from before the restart";
 	if (bgp_evpn_df_own_waits(es))
 		return bgp_evpn_first_routes_in()
 			       ? "back, and waits for the ES routes of the others"
@@ -1461,7 +1511,7 @@ void bgp_evpn_df_es_json(struct bgp_evpn_es *es, json_object *json)
 	json_object_string_add(json_df, "ownRoute", df_own_route(es, &m));
 	json_object_boolean_add(json_df, "nonRevertive", conf && conf->non_revertive);
 	json_object_boolean_add(json_df, "preferenceTaken", es->df_own.state == EVPN_DF_OWN_TAKEN);
-	if (es->df_own.state == EVPN_DF_OWN_TAKEN)
+	if (es->df_own.state == EVPN_DF_OWN_TAKEN || es->df_own.state == EVPN_DF_OWN_WAITS)
 		json_object_int_add(json_df, "preferenceInUse", es->df_own.pref);
 	df_dont_preempt_json(conf, &m, json_df);
 	df_wait_json(es, json_df);
@@ -1540,6 +1590,9 @@ void bgp_evpn_df_es_show(struct vty *vty, struct bgp_evpn_es *es)
 					: "");
 		if (es->df_own.state == EVPN_DF_OWN_TAKEN)
 			vty_out(vty, "  preference in use: %u, that of the node in charge\n",
+				es->df_own.pref);
+		if (es->df_own.state == EVPN_DF_OWN_WAITS)
+			vty_out(vty, "  preference in use: %u, no role is taken with it\n",
 				es->df_own.pref);
 		df_dont_preempt_show(vty, conf, &m);
 		darr_foreach_p (conf->ranges, range)

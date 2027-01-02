@@ -196,9 +196,10 @@ def bgpd_restarts(tgen, name):
 
 
 @pytest.mark.parametrize("stays", (True, None), ids=("stays", "unset"))
-def test_first_es_route_waits_for_the_neighbors(tgen, stays):
+def test_leaf_that_starts_waits_for_the_neighbors(tgen, stays):
     """bgpd of leaf1 starts, and one neighbor did not say its End-of-RIB yet: leaf1 does
-    not know whether another node is in charge. Without the setting it says its own."""
+    not know whether another node is in charge, and says what takes no role. Without the
+    setting it says its own."""
     leaf = tgen.gears["leaf1"]
     entry(tgen, "leaf1", 300, stays)
     entry(tgen, "leaf2", 200, stays)
@@ -209,7 +210,7 @@ def test_first_es_route_waits_for_the_neighbors(tgen, stays):
         assert not shown["firstRoutesIn"], shown
         assert "first routes" in shown["ownRoute"], shown
         assert "EVPN sessions" in shown["firstRoutesWait"], shown
-        assert lab.sent(tgen, "leaf1") == []
+        says(tgen, "leaf1", 0, False, limit=2)
         tgen.exabgp.end_of_rib()
         says(tgen, "leaf1", 200, False)
         lab.stays(tgen, ports(NONE, ALL), "leaf2 is in charge", seconds=2)

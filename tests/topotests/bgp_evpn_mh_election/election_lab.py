@@ -464,6 +464,54 @@ class Stream:
         return bad or None
 
 
+class Site:
+    """Broadcasts of h1 into its port to leaf, one in vlan every so many ms. As long as
+    no other leaf on the segment knows leaf it lets them out again to h1."""
+
+    def __init__(self, tgen, leaf, vlan, every=10):
+        self.tgen, self.leaf, self.vlan, self.every = tgen, leaf, vlan, every
+        self.port = next(theirs for _, host, theirs in PORTS[leaf] if host == ONE.host)
+        tgen.probes += 1
+        self.first = tgen.probes << 16
+        self.sender = tgen.gears[ONE.host].popen(
+            "exec python3 -I %s site %d %d %s %s %d"
+            % (
+                shlex.quote(FRAMES),
+                self.first,
+                every,
+                shlex.quote("%s-site-%d" % (tgen.heard[ONE.host], tgen.probes)),
+                self.port,
+                vlan,
+            )
+        )
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        self.sender.send_signal(signal.SIGTERM)
+        self.sender.wait(timeout=10)
+
+    def _had(self, host):
+        "{port of host: the rounds that came out there}"
+        got = collections.defaultdict(set)
+        with open(self.tgen.heard[host], encoding="utf-8") as lines:
+            for line in lines:
+                words = line.split()
+                if len(words) != 3 or not line.endswith("\n"):
+                    continue
+                if int(words[1]) >= self.first and int(words[2]) == self.vlan:
+                    got[words[0]].add(int(words[1]) - self.first)
+        return got
+
+    def back(self):
+        "The rounds that came back to h1, and those that were flooded to each other leaf."
+        back = set().union(*self._had(ONE.host).values())
+        flooded = {LEAF_AT[port]: had for port, had in self._had("w").items()}
+        flooded.pop(self.leaf, None)
+        return back, flooded
+
+
 def openings(tgen, names=PAIR):
     "{(leaf, host): the VLANs whose broadcast from the overlay leaves the port}."
     vnis = ",".join("%d:%d" % pair for pair in VNI.items())

@@ -10,13 +10,15 @@ Broadcasts that each say their VLAN, to see which port lets which VLAN out.
     vlan_frames.py listen FILE PORT...
     vlan_frames.py vxlan TAG SOURCE VLAN:VNI,... LEAF...
     vlan_frames.py tagged TAG PORT VLAN,...
-    vlan_frames.py stream TAG EVERY SOURCE VLAN:VNI,... LEAF...
+    vlan_frames.py stream TAG EVERY FILE SOURCE VLAN:VNI,... LEAF...
+    vlan_frames.py site TAG EVERY FILE PORT VLAN,...
 
 listen writes one line "PORT TAG VLAN" for each such frame that comes in at a
 PORT, until SIGTERM. vxlan sends one broadcast in each VNI straight to the VXLAN
 device of each LEAF, as a VTEP with the address SOURCE. tagged sends one from
 PORT in each VLAN. stream is vxlan every EVERY ms until SIGTERM, each round with the
-next TAG: how many rounds a host got twice, or not at all, is a time.
+next TAG: how many rounds a host got twice, or not at all, is a time. site is the same
+for tagged, and goes on while PORT is down. Both write each round into FILE.
 """
 
 import errno
@@ -80,25 +82,44 @@ def vxlan(tag, source, vlans, *leaves):
                 sock.sendto(header + frame(int(tag), vlan, False), (leaf, 4789))
 
 
-def stream(tag, every, path, source, vlans, *leaves):
+def rounds(tag, every, path, send):
     "path gets the number of each round that is out, whether anybody hears it or not."
     due = time.monotonic()
     with open(path, "w", encoding="utf-8") as sent:
         for number in itertools.count(int(tag)):
-            vxlan(number, source, vlans, *leaves)
+            send(number)
             print(number, file=sent, flush=True)
             due += int(every) / 1000
             time.sleep(max(0, due - time.monotonic()))
 
 
+def stream(tag, every, path, source, vlans, *leaves):
+    rounds(tag, every, path, lambda number: vxlan(number, source, vlans, *leaves))
+
+
 def tagged(tag, port, vlans):
-    sock = socket.socket(socket.AF_PACKET, socket.SOCK_RAW)
-    sock.bind((port, 0))
-    for vlan in map(int, vlans.split(",")):
-        sock.send(frame(int(tag), vlan, True))
+    with socket.socket(socket.AF_PACKET, socket.SOCK_RAW) as sock:
+        sock.bind((port, 0))
+        for vlan in map(int, vlans.split(",")):
+            sock.send(frame(int(tag), vlan, True))
+
+
+def site(tag, every, path, port, vlans):
+    def send(number):
+        try:
+            tagged(number, port, vlans)
+        except OSError as error:
+            if error.errno not in (errno.ENETDOWN, errno.ENXIO):
+                raise
+
+    rounds(tag, every, path, send)
 
 
 if __name__ == "__main__":
-    {"listen": listen, "vxlan": vxlan, "tagged": tagged, "stream": stream}[sys.argv[1]](
-        *sys.argv[2:]
-    )
+    {
+        "listen": listen,
+        "vxlan": vxlan,
+        "tagged": tagged,
+        "stream": stream,
+        "site": site,
+    }[sys.argv[1]](*sys.argv[2:])
