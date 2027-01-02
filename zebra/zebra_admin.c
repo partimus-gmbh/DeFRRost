@@ -33,7 +33,7 @@ static void admin_want(struct zebra_admin *adm, enum zebra_admin_reason reason, 
 	COND_FLAG(adm->reasons, ZEBRA_ADMIN_BIT(reason), on);
 	if (reason != ZEBRA_ADMIN_OPERATOR)
 		return;
-	adm->push = on && device;
+	adm->push = on;
 	adm->pull = !on && device;
 }
 
@@ -45,8 +45,6 @@ static enum zebra_admin_op admin_hold(struct zebra_admin *adm, const struct zebr
 		adm->old_mark = false;
 	}
 	adm->pull = false;
-	if (!r->up)
-		adm->push = false;
 	if (r->up)
 		return r->mark || adm->unmarkable || adm->wrote == ZEBRA_ADMIN_MARK
 			       ? ZEBRA_ADMIN_DOWN
@@ -94,10 +92,8 @@ static enum zebra_admin_op admin_decide(struct zebra_admin *adm,
 		return admin_hold(adm, r);
 
 	if (admin_shut(adm)) {
-		if (r->up && adm->push)
-			return ZEBRA_ADMIN_DOWN;
-		adm->push = false;
-		return admin_over(adm, r);
+		/* one that is down is not written yet, the link can be set up at any time */
+		return r->up && adm->push ? ZEBRA_ADMIN_DOWN : admin_over(adm, r);
 	}
 
 	/* where the link is decides who may have a hold for it */
@@ -155,8 +151,8 @@ static void admin_done(struct zebra_admin *adm, int error)
 	adm->error = error;
 	if (adm->wrote == ZEBRA_ADMIN_MARK)
 		adm->unmarkable = !!error;
-	/* the operator's word is tried once, unless a hold tried it for him */
-	if (adm->wrote == ZEBRA_ADMIN_DOWN && !zebra_admin_holds(adm))
+	/* the operator's word is tried once, a hold that tries it for him goes on */
+	if (adm->wrote == ZEBRA_ADMIN_DOWN && !(error && zebra_admin_holds(adm)))
 		adm->push = false;
 	if (adm->wrote == ZEBRA_ADMIN_UP)
 		adm->pull = false;
@@ -190,7 +186,9 @@ enum zebra_admin_op zebra_admin_step(struct zebra_admin *adm, const struct zebra
 		adm->old_mark = true;
 		break;
 	case ZEBRA_ADMIN_EV_GONE:
-		*adm = (struct zebra_admin){ .reasons = adm->reasons & ~ADMIN_HOLDS };
+		/* the next device of the name has not been set down yet */
+		*adm = (struct zebra_admin){ .reasons = adm->reasons & ~ADMIN_HOLDS,
+					     .push = admin_shut(adm) };
 		return ZEBRA_ADMIN_NOTHING;
 	case ZEBRA_ADMIN_EV_READING:
 		return admin_read(adm, &ev->reading, env->open_question, now);

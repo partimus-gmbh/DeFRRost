@@ -49,6 +49,8 @@ struct world {
 	enum zebra_admin_loss loss;
 	bool lacp;
 	enum word word;
+	bool due;    /* a shutdown that zebra was told of, and that has not met the link up yet */
+	bool missed; /* the message of a link that went up then was lost */
 
 	bool free_up;
 	/* nobody can know any more what free_up is: no mark could be put, or it was taken off */
@@ -215,6 +217,7 @@ static void tell(struct world *w, struct zebra_admin_event ev)
 				w->blind--;
 			else {
 				w->looked = true;
+				w->missed = false;
 				ev.reading.up = w->up;
 				ev.reading.mark = w->mark && !w->hides_marks;
 				ev.reading.placed = w->placed;
@@ -236,6 +239,8 @@ static void tell(struct world *w, struct zebra_admin_event ev)
 				say(w, "set up before the bond has seen it down");
 			if (op == ZEBRA_ADMIN_DOWN && !holds(w) && w->word != WORD_SHUT)
 				say(w, "set down for nobody");
+			if (op == ZEBRA_ADMIN_DOWN && !holds(w) && w->word == WORD_SHUT && !w->due)
+				say(w, "a shutdown is written again");
 			if (op == ZEBRA_ADMIN_DOWN && holds(w) && !w->mark && !w->adm.unmarkable &&
 			    last != ZEBRA_ADMIN_MARK && !w->lost_track)
 				say(w, "held without a mark");
@@ -252,6 +257,8 @@ static void tell(struct world *w, struct zebra_admin_event ev)
 			/* what is wanted by the operator alone is tried once */
 			if (ev.error && op == ZEBRA_ADMIN_DOWN && !holds(w))
 				w->free_up = w->up;
+			if (op == ZEBRA_ADMIN_DOWN && (!ev.error || !holds(w)))
+				w->due = false;
 			if (ev.error && op == ZEBRA_ADMIN_UP && !w->adm.held)
 				w->free_up = w->up;
 			last = op;
@@ -283,19 +290,13 @@ static void tell_uplinks(struct world *w)
 	want(w, ZEBRA_ADMIN_UPLINKS, w->uplinks_down);
 }
 
-/* The end of the first message of a device. One that is shut is left as it is. */
+/* The end of the first message of a device. */
 static void found(struct world *w)
 {
-	bool up = w->up, due = w->adm.push;
-
 	if (!w->fresh)
 		return;
 	w->fresh = false;
-	if (w->word == WORD_SHUT)
-		w->free_up = up;
 	simple(w, ZEBRA_ADMIN_EV_FOUND);
-	if (w->word == WORD_SHUT && !due && !holds(w) && w->up != up)
-		say(w, "a shutdown from before the device is written");
 }
 
 static bool act(struct world *w, enum act a)
@@ -307,6 +308,8 @@ static bool act(struct world *w, enum act a)
 		if (!alive)
 			return false;
 		w->word = WORD_SHUT;
+		w->due = true;
+		w->missed = false;
 		w->either = false;
 		if (w->device)
 			w->free_up = false;
@@ -318,6 +321,7 @@ static bool act(struct world *w, enum act a)
 		if (!alive || (a == ACT_UNSET && w->word != WORD_SHUT))
 			return false;
 		w->word = a == ACT_UNSET ? WORD_NONE : WORD_UP;
+		w->due = w->missed = false;
 		w->either = false;
 		if (w->device)
 			w->free_up = true;
@@ -350,7 +354,7 @@ static bool act(struct world *w, enum act a)
 		w->up = a == ACT_OTHER_UP;
 		link_changed(w, !w->up);
 		/* a link that is held and goes up by another hand was wanted up */
-		w->free_up = w->up;
+		w->free_up = w->up && !w->due;
 		/*
 		 * Down beside a hold that comes or goes: nobody can tell whose it
 		 * was. The operator's "up" can still wait, and is done behind it.
@@ -377,6 +381,7 @@ static bool act(struct world *w, enum act a)
 		if (!w->told)
 			return false;
 		w->told = false;
+		w->missed = w->due && w->up;
 		return true;
 	case ACT_TIME:
 		if (!w->adm.timer_at)
@@ -408,7 +413,7 @@ static bool act(struct world *w, enum act a)
 		if (!alive)
 			return false;
 		w->running = w->starting = w->looked = false;
-		w->told = false;
+		w->told = w->due = w->missed = false;
 		/* the end of a shutdown that waited for the verdict is not said again */
 		if (w->adm.pull && w->word == WORD_NONE)
 			w->either = true;
@@ -456,7 +461,8 @@ static bool act(struct world *w, enum act a)
 		if (!w->device)
 			return false;
 		w->device = w->up = w->mark = w->told = w->free_up = w->lost_track = false;
-		w->looked = false;
+		w->looked = w->missed = false;
+		w->due = alive && w->word == WORD_SHUT;
 		w->either = false;
 		w->loss = ZEBRA_ADMIN_LOSS_SEEN;
 		w->hold[0] = w->hold[1] = w->judged = false;
@@ -469,13 +475,20 @@ static bool act(struct world *w, enum act a)
 		w->placed = w->out = false;
 		return true;
 	case ACT_RENAMED:
-		/* another record: what is configured under the new name, and what the link shows */
+		/* another record: what is configured under the new name, before it had a device */
 		if (!w->running || !w->device || !w->placed)
 			return false;
 		if (w->adm.pull || (w->adm.held && !w->mark) || (w->adm.old_mark && w->mark))
 			w->either = true;
 		memset(&w->adm, 0, sizeof(w->adm));
-		w->adm.reasons = w->word == WORD_SHUT ? ZEBRA_ADMIN_BIT(ZEBRA_ADMIN_OPERATOR) : 0;
+		w->device = false;
+		if (w->word == WORD_SHUT)
+			want(w, ZEBRA_ADMIN_OPERATOR, true);
+		w->device = true;
+		w->due = w->word == WORD_SHUT;
+		w->missed = false;
+		if (w->due)
+			w->free_up = false;
 		w->hold[0] = w->hold[1] = w->judged = w->placed = w->told = w->looked = false;
 		w->fresh = true;
 		w->out = false;
@@ -538,8 +551,10 @@ static void settle(struct world w)
 		if (w.adm.timer_at && w.adm.timer_at < now + ZEBRA_ADMIN_LOOK_AGAIN)
 			(void)act(&w, ACT_TIME);
 	}
-	/* a message can be lost */
+	/* a message can be lost, a shutdown that waits is written with the next one */
 	(void)act(&w, ACT_TIME);
+	if (w.missed)
+		simple(&w, ZEBRA_ADMIN_EV_LINK);
 	for (unsigned int i = 0; i < 3 && w.adm.timer_at && !holds(&w); i++)
 		(void)act(&w, ACT_TIME);
 
@@ -686,6 +701,75 @@ static struct world start_of(bool up)
 	return w;
 }
 
+static void up_and_read(struct world *w)
+{
+	act(w, ACT_OTHER_UP);
+	act(w, ACT_DELIVER);
+}
+
+/* A shutdown is configured, and the link is down or there is none. */
+static void shutdown_waits(void)
+{
+	struct world w = start_of(true);
+
+	act(&w, ACT_GONE);
+	act(&w, ACT_SHUT);
+	act(&w, ACT_COMES);
+	act(&w, ACT_PLACE);
+	up_and_read(&w);
+	check(!w.up, "a device that is made down is shut when it is set up");
+	up_and_read(&w);
+	check(w.up, "and who sets it up later is not overruled");
+
+	act(&w, ACT_GONE);
+	act(&w, ACT_COMES);
+	act(&w, ACT_OTHER_UP);
+	act(&w, ACT_PLACE);
+	check(!w.up, "the next device is made up, and is shut at once");
+	up_and_read(&w);
+	check(w.up, "and once");
+
+	act(&w, ACT_RENAMED);
+	act(&w, ACT_PLACE);
+	check(!w.up, "a device that is up gets the name");
+
+	w = start_of(false);
+	act(&w, ACT_SHUT);
+	act(&w, ACT_END);
+	act(&w, ACT_START);
+	act(&w, ACT_START_OVER);
+	up_and_read(&w);
+	check(!w.up, "a new zebra waits too");
+	up_and_read(&w);
+	check(w.up, "but writes it once");
+
+	w = start_of(false);
+	act(&w, ACT_SHUT);
+	act(&w, ACT_UNSET);
+	act(&w, ACT_OTHER_DOWN);
+	act(&w, ACT_DELIVER);
+	up_and_read(&w);
+	check(w.up, "a shutdown that has ended waits no more");
+
+	/* a hold that takes the link down has written the shutdown with it */
+	w = start_of(false);
+	act(&w, ACT_SHUT);
+	act(&w, ACT_HOLD);
+	up_and_read(&w);
+	check(!w.up, "held");
+	act(&w, ACT_FREE);
+	check(!w.up && !w.mark, "the shutdown is left");
+	up_and_read(&w);
+	check(w.up, "and was written with the hold");
+
+	w = start_of(false);
+	act(&w, ACT_SHUT);
+	act(&w, ACT_HOLD);
+	act(&w, ACT_FREE);
+	up_and_read(&w);
+	check(!w.up, "a hold that found the link down has not written it");
+}
+
 static void by_hand(void)
 {
 	struct world w = start_of(true);
@@ -719,6 +803,8 @@ static void by_hand(void)
 	act(&w, ACT_OTHER_UP);
 	act(&w, ACT_DELIVER);
 	check(w.up, "a shutdown is written once");
+
+	shutdown_waits();
 
 	/* somebody sets the link up every 10 ms, for a second */
 	w = start_of(true);

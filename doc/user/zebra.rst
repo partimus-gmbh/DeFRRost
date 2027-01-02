@@ -185,7 +185,12 @@ Standard Commands
 .. clicmd:: shutdown
    :daemon: zebra
 
-   Up or down the current interface.
+   Up or down the current interface. The link is set down once: at once if it is
+   up, otherwise the first time that it is up, whoever sets it up. That is also so
+   if the device does not exist yet. Who sets the link up after that, for example
+   with ``ip link set up``, is not overruled. A device that is deleted and made
+   again, one that is renamed to the name of the interface, and a restart of zebra
+   begin anew: the link is set down the next time that it is up.
 
 
 .. clicmd:: ip address ADDRESS/PREFIX

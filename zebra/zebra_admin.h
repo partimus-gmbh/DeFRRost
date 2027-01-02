@@ -26,11 +26,15 @@ extern "C" {
  * leads to a look, and a write follows from a look alone.
  *
  * The operator's shutdown is written once, and so is its end: a link somebody
- * else sets up or down afterwards stays that way. Every other reason holds the
- * link: it goes down again whoever sets it up, and when the last hold ends it
- * is as it would be without them, or down if a shutdown is configured then. So zebra has to know which link is down
- * by a hold alone. It has a mark in the kernel, put before the link goes
- * down and taken off after it is up: it outlives zebra, and a new one finds it.
+ * else sets up or down afterwards stays that way. A shutdown waits for as long as
+ * there is no device or its link is down, and is written when the link is up for
+ * the first time. Each device that gets the name begins anew, and each zebra.
+ *
+ * Every other reason holds the link: it goes down again whoever sets it up, and
+ * when the last hold ends it is as it would be without them, or down if a shutdown
+ * is configured then. So zebra has to know which link is down by a hold alone. It
+ * has a mark in the kernel, put before the link goes down and taken off after it
+ * is up: it outlives zebra, and a new one finds it.
  */
 
 enum zebra_admin_reason {
@@ -94,7 +98,7 @@ struct zebra_admin {
 	/* of ZEBRA_ADMIN_BIT() */
 	uint32_t reasons;
 
-	/* the operator's word that is not written yet: down, up */
+	/* the operator's word that is not written yet: down, which waits for a link that is up, up */
 	bool push, pull;
 	/* a hold took the link down, or keeps it from going up: without holds it is up */
 	bool held;
@@ -124,7 +128,7 @@ enum zebra_admin_event_type {
 	ZEBRA_ADMIN_EV_TIMER,  /* the timer fired */
 	/*
 	 * The first message of the device is applied, or zebra's start is over: the
-	 * link is looked at. A shutdown from before the device is not written.
+	 * link is looked at.
 	 */
 	ZEBRA_ADMIN_EV_FOUND,
 	ZEBRA_ADMIN_EV_LEFT,	/* it is no member of its bond any more: no hold is left */
