@@ -5096,39 +5096,8 @@ void bgp_config_write_evpn_info(struct vty *vty, struct bgp *bgp, afi_t afi, saf
 		vty_out(vty, "  auto-route-target export rfc8365-compatible\n");
 }
 
-#ifdef DEV_BUILD
-/*
- * A test hook, in a development build: a delete of an L3VNI from zebra
- * that comes late, as zebra's message would (bgp_evpn_local_l3vni_del()).
- * It acts only when the VRF's instance is bound to that L3VNI.
- */
-DEFPY_HIDDEN (test_bgp_evpn_l3vni_delete,
-	      test_bgp_evpn_l3vni_delete_cmd,
-	      "test bgp evpn l3vni-delete (1-16777215)$l3vni vrf NAME$vrf_name",
-	      "Test\n"
-	      BGP_STR
-	      "EVPN\n"
-	      "Process an L3VNI delete as zebra sends it\n"
-	      "L3VNI\n"
-	      "VRF\n"
-	      "VRF name\n")
-{
-	struct vrf *vrf = vrf_lookup_by_name(vrf_name);
-
-	if (!vrf) {
-		vty_out(vty, "%% No VRF %s\n", vrf_name);
-		return CMD_WARNING;
-	}
-	bgp_evpn_local_l3vni_del(l3vni, vrf->vrf_id);
-	return CMD_SUCCESS;
-}
-#endif /* DEV_BUILD */
-
 void bgp_ethernetvpn_init(void)
 {
-#ifdef DEV_BUILD
-	install_element(ENABLE_NODE, &test_bgp_evpn_l3vni_delete_cmd);
-#endif
 	install_element(VIEW_NODE, &show_ip_bgp_l2vpn_evpn_cmd);
 	install_element(VIEW_NODE, &show_ip_bgp_l2vpn_evpn_rd_cmd);
 	install_element(VIEW_NODE, &show_ip_bgp_l2vpn_evpn_all_tags_cmd);
