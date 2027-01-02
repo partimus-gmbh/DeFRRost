@@ -91,8 +91,14 @@ def add_vxlan(router, vni):
 
 
 def add_bridge_vni(router, vni, vrf=None):
-    "A traditional VXLAN device for vni in a bridge br<vni> of its own."
-    router.cmd_raises("ip link add br%d type bridge" % vni)
+    """A traditional VXLAN device for vni in a bridge br<vni> of its own.
+
+    The bridge has a MAC of its own. Without one the kernel gives it the
+    lowest of its ports, and a port that comes or goes can change it. Then
+    the kernel drops every neighbor on the bridge, and r2 withdraws its
+    hosts until they speak again."""
+    mac = "00:bb:00:%s:%02x:%02x" % (router.name[1:].zfill(2), vni >> 8, vni & 255)
+    router.cmd_raises("ip link add br%d address %s type bridge" % (vni, mac))
     if vrf:
         router.cmd_raises("ip link set br%d master %s" % (vni, vrf))
     router.cmd_raises("ip link set br%d up" % vni)

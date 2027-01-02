@@ -3151,6 +3151,13 @@ Some high-level config considerations:
 
   * IPv6 address autoconfiguration can be disabled via ``addrgenmode none``.
 
+* A bridge with an SVI should have a MAC address of its own, set before hosts
+  use it (``ip link set br100 address aa:bb:cc:00:00:64``). Without one the
+  kernel gives the bridge the lowest MAC address of its ports, so a port that
+  joins or leaves can change it. The kernel then drops every ARP and ND entry
+  of the SVI, and zebra withdraws the MAC/IP routes of these hosts until they
+  send again.
+
 * An SVI for an L2VNI is only needed for routing (IRB) or ARP/ND suppression.
 
   * ARP/ND suppression is a kernel function, it is not managed by FRR.
