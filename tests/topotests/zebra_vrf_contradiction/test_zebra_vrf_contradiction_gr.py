@@ -68,9 +68,12 @@ def restart_with(r1, setting):
 
 
 def red_is_another_vrf(r1):
-    "RED's device is PINK now, and a new RED without ports has another table."
+    """RED's device is PINK when zebra is back, and a new RED without ports has
+    another table."""
+    zebra_away(r1)
     vrf_rename(r1, "RED", "PINK")
     vrf_device(r1, "RED", 11)
+    zebra_back(r1)
 
 
 AFTER = {11: {STATIC_RED}, 20: {BGP_BLUE, STATIC_BLUE}}
@@ -83,7 +86,7 @@ def test_without_graceful_restart(tgen, setting):
     restart_with(r1, setting)
     sizes = log_sizes(r1, DAEMONS)
     red_is_another_vrf(r1)
-    each_ends_once(r1, DAEMONS, sizes, "RED")
+    each_ends_once(r1, DAEMONS, sizes, "PINK")
     expect(check_routes, r1, {})
     start_again(r1, DAEMONS, AFTER)
 
@@ -96,7 +99,7 @@ def test_new_bgpd_takes_over_what_is_its_own(tgen):
     restart_with(r1, {"mode": "restarter", "rib-stale-time": 180})
     sizes = log_sizes(r1, DAEMONS)
     red_is_another_vrf(r1)
-    each_ends_once(r1, DAEMONS, sizes, "RED")
+    each_ends_once(r1, DAEMONS, sizes, "PINK")
     expect(check_routes, r1, {10: {BGP_RED}, 20: {BGP_BLUE}}, count=10)
     r1.startDaemons(DAEMONS)
     before = pids(r1)
@@ -110,7 +113,7 @@ def test_routes_stay_until_the_stale_time_ends(tgen):
     restart_with(r1, {"mode": "restarter", "rib-stale-time": 15})
     sizes = log_sizes(r1, DAEMONS)
     red_is_another_vrf(r1)
-    each_ends_once(r1, DAEMONS, sizes, "RED")
+    each_ends_once(r1, DAEMONS, sizes, "PINK")
     expect(check_routes, r1, {10: {BGP_RED}, 20: {BGP_BLUE}}, count=10)
     expect(check_routes, r1, {})
     start_again(r1, DAEMONS, AFTER)

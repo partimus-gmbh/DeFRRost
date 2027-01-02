@@ -80,15 +80,7 @@ from lib.mgmt_edit import (
 )
 from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib.topolog import logger
-from lib.vrf_contradiction import (
-    each_ends_once,
-    exit_status,
-    log_sizes,
-    pids,
-    processes,
-    start_new,
-    vrf_rename,
-)
+from lib.vrf_contradiction import pids, vrf_rename
 
 pytestmark = [
     pytest.mark.bgpd,
@@ -1072,19 +1064,17 @@ def test_underlay_vrf_deleted_and_created():
 
 def test_domain_underlay_renamed_and_back():
     """The kernel renames the underlay VRF and back, no commit and no event of
-    another VRF between: EVPN runs on in the VRF it runs in, shown under its
-    new name as not the underlay's, and as before with the name back."""
+    another VRF between: EVPN is off, for there is no underlay, and as before
+    with the name back."""
     tgen = _routers_have_failure()
 
     pe = tgen.gears["pe1"]
     pe.run(f"ip link set dev {UNDERLAY_VRF} down")
     pe.run(f"ip link set dev {UNDERLAY_VRF} name {UNDERLAY_VRF}2")
     away = {
-        "state": "on",
-        "reason": None,
-        "evpnVrf.selection": "live",
-        "evpnVrf.name": UNDERLAY_VRF + "2",
-        "evpnVrf.isUnderlay": False,
+        "state": "off",
+        "reason": "underlay VRF not active",
+        "evpnVrf.selection": "none",
     }
     try:
         # the rename itself is what zebra follows, not something after it
@@ -1371,9 +1361,8 @@ def test_domain_underlay_renamed_then_deleted():
 
 
 def test_domain_vrf_renamed_into_the_underlay():
-    """The underlay VRF is made under another name, renamed to its own, and
-    then an unrelated VRF comes: EVPN is on in it, and no VNI is in the
-    default VRF."""
+    """The underlay VRF is made under another name and renamed to its own: EVPN
+    is on in it, and no VNI is in the default VRF."""
     tgen = _routers_have_failure()
 
     pe = tgen.gears["pe1"]
@@ -1393,12 +1382,10 @@ def test_domain_vrf_renamed_into_the_underlay():
     pe.run("ip link set dev X down")
     pe.run(f"ip link set dev X name {UNDERLAY_VRF}")
     pe.run(f"ip link set dev {UNDERLAY_VRF} up")
-    _linux_vrf(pe, "OTHER", 1105)
     _expect_domain(pe, {"state": "on", "evpnVrf.name": UNDERLAY_VRF})
     _expect_all_declared(pe)
     # the devices back in it, as a new underlay VRF gets them
     pe.run(f"ip link del {UNDERLAY_VRF}")
-    pe.run("ip link del OTHER")
     _prepare_underlay_linux(pe, config)
     _wait_for_underlay_address(pe, config)
     _expect_underlay_works(tgen)
@@ -1407,26 +1394,17 @@ def test_domain_vrf_renamed_into_the_underlay():
 
 def test_domain_tenant_linux_vrf_renamed():
     """The kernel renames RED2 to RED3 and a new VRF RED2 comes: RED's L3
-    instance is bound to the new one, and down, as its SVI is in RED3. bgpd
-    and staticd know RED2 by the number RED3 has now: each ends once, zebra
-    and mgmtd run on. New ones take mgmtd's configuration and zebra's VRFs,
-    and EVPN runs again. Then the vrf entry names RED3: the instance is live
-    there, the same one."""
+    instance is bound to the new one, and down, as its SVI is in RED3. No
+    daemon ends. Then the vrf entry names RED3: the instance is live there, the
+    same one."""
     tgen = _routers_have_failure()
 
     pe = tgen.gears["pe1"]
-    ending = ["bgpd", "staticd"]
     before = pids(pe)
     assert sorted(before) == ["bgpd", "mgmtd", "staticd", "zebra"], before
-    sizes = log_sizes(pe, ending)
-    held = processes(pe, ending)
     # RED3 keeps the table it had as RED2
     vrf_rename(pe, "RED2", "RED3")
     _linux_vrf(pe, "RED2", 1104)
-    each_ends_once(pe, ending, sizes, "RED2")
-    assert {d: exit_status(held[d]) for d in ending} == {d: 75 for d in ending}
-    assert pids(pe) == {d: before[d] for d in ("mgmtd", "zebra")}
-    start_new(pe, ending)
     _expect_underlay_works(tgen)
     _expect_domain(pe, DOMAIN_ON)
     _expect_domain(
@@ -1452,6 +1430,7 @@ def test_domain_tenant_linux_vrf_renamed():
         RED,
         count=60,
     )
+    assert pids(pe) == before
 
 
 def test_domain_cases_removed():

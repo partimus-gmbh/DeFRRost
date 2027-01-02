@@ -198,8 +198,11 @@ for case in [
     "single device: a VNI leaves it",
     "single device: and the instance goes",
     "single device: ran to the end",
-    "underlay renamed: a device made again has its instance",
-    "underlay renamed: beside the others",
+    "underlay renamed: every instance ends",
+    "underlay renamed: a device made then has none",
+    "underlay renamed: nor has the other",
+    "underlay named back: both start",
+    "underlay named back: both are there",
     "underlay renamed: ran to the end",
     "before: both have what bgpd told",
     "blocked: its VNI goes",
@@ -383,7 +386,8 @@ for case in [
     TestZebraEvpnL2.okfail(case)
 
 for case in [
-    "underlay renamed, all asked for: no VRF has the name, both end",
+    "underlay renamed: no VRF has the name, both end",
+    "underlay renamed, all asked for: nothing is told",
     "underlay renamed, all asked for: EVPN is off",
     "underlay renamed, all asked for: the answer",
     "underlay named back, all asked for: one read",

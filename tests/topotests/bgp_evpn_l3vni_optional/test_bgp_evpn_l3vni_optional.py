@@ -95,7 +95,10 @@ def _vrf_commands(name, table):
 def _svd_commands(local, vlans):
     "br48 with vxlan48, vlans maps a VLAN to (VNI, the VRF of its SVI)."
     commands = [
-        "ip link add br48 type bridge stp_state 0 vlan_filtering 1",
+        # its own MAC: without one it takes the lowest of its ports, and a change of
+        # that takes the neighbors off its VLAN devices
+        "ip link add br48 address 02:00:00:00:48:%02x type bridge stp_state 0"
+        " vlan_filtering 1" % int(local.rsplit(".", 1)[1]),
         "ip link add vxlan48 type vxlan dstport 4789 local %s nolearning external ttl 64"
         % local,
         "ip link set dev vxlan48 master br48",
@@ -860,6 +863,37 @@ def test_consumer_before_its_linux_vrf(r3):
             _expect(lambda: _paths(r3, "late", PREFIXES[1][0]), 0, "late has no VRF")
     finally:
         edits_ok(r3, [("remove", vrf_xpath("late"), None)])
+
+
+def test_consumer_vrf_renamed(r3):
+    """The kernel gives the Linux VRF another name while it is up: the entry of the
+    old name has no VRF, that of the new one takes the routes, and back."""
+    names = ("late", "later")
+    edits = []
+    for name in names:
+        entry = _entry(name, IMPORT_BOTH)
+        entry[1][2][VRF_LIST][0]["frr-bgp:bgp"] = {
+            "autonomous-system": 65000,
+            "router-id": "10.0.0.3",
+        }
+        edits += entry
+    try:
+        edits_ok(r3, edits)
+        _run(r3, _vrf_commands("late", 1010))
+        _expect_sent(r3, "late", 1)
+        for old, new in (names, names[::-1]):
+            _run(r3, ["ip link set dev %s name %s" % (old, new)])
+            _expect_sent(r3, new, 1)
+            for prefix in PREFIXES[1]:
+                _expect(
+                    lambda v=old, p=prefix: _paths(r3, v, p), 0, old + " has no VRF"
+                )
+        _run(r3, ["ip link del dev late"])
+        _expect(lambda: _paths(r3, "late", PREFIXES[1][0]), 0, "late has no VRF")
+    finally:
+        for name in names:
+            r3.cmd("ip link del dev " + name)
+        edits_ok(r3, [("remove", vrf_xpath(name), None) for name in names])
 
 
 def _restart(tgen, daemon):

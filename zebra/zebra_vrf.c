@@ -140,6 +140,9 @@ static int zebra_vrf_number_over(struct vrf *vrf)
 
 	numbers_told_del(&numbers_told, told);
 	XFREE(MTYPE_ZEBRA_VRF_TOLD, told);
+	/* its interfaces first: a client looks for them in the VRF */
+	if (!zebra_router_in_shutdown())
+		zebra_if_vrf_goes(vrf);
 	zebra_vrf_delete_update(vrf->info);
 	zebra_redistribute_vrf_forget(vrf->vrf_id);
 	return 0;
@@ -721,9 +724,6 @@ const char *zebra_vrf_table_refusal(struct zebra_vrf *zvrf, char *buf, size_t si
 void zebra_vrf_device_table(struct vrf *vrf, uint32_t table_id)
 {
 	struct zebra_vrf *zvrf = vrf->info;
-	struct interface *ifp;
-	struct connected *ifc;
-	bool was_refused;
 	char reason[64 + VRF_NAMSIZ];
 
 	/* a VRF that is up keeps the table it took */
@@ -743,7 +743,6 @@ void zebra_vrf_device_table(struct vrf *vrf, uint32_t table_id)
 		return;
 	}
 
-	was_refused = zvrf->refused_table_id != 0;
 	zvrf->refused_table_id = 0;
 	/*
 	 * The table id is set before the VRF is enabled because (at the very
@@ -755,16 +754,8 @@ void zebra_vrf_device_table(struct vrf *vrf, uint32_t table_id)
 		return;
 	}
 
-	if (!was_refused)
-		return;
-
-	/* the connected routes of the interfaces it got while it was down */
-	FOR_ALL_INTERFACES (vrf, ifp) {
-		if (!if_is_operative(ifp))
-			continue;
-		frr_each (if_connected, ifp->connected, ifc)
-			connected_up(ifp, ifc);
-	}
+	/* the interfaces it got while it was down */
+	zebra_if_vrf_came(vrf);
 }
 
 /* The kernel's VRF device of vrf is gone: it names no table any more. */
@@ -777,22 +768,19 @@ void zebra_vrf_device_gone(struct vrf *vrf)
 }
 
 /*
- * The kernel renamed the VRF device of vrf, and vrf took the new name with
- * all it holds (vrf_update()): no new or delete callback runs for it.
+ * vrf was known by its number alone, from a port that came before its device,
+ * and has its name now: the callback for a new VRF ran without one.
  */
-void zebra_vrf_renamed(struct vrf *vrf)
+void zebra_vrf_named(struct vrf *vrf)
 {
 	if (IS_ZEBRA_DEBUG_EVENT)
-		zlog_debug("VRF %s renamed, id %u", vrf->name, vrf->vrf_id);
+		zlog_debug("VRF id %u is %s", vrf->vrf_id, vrf->name);
 
-	/* its clients know one held down by the old name, the add comes when it is up */
-	if (!vrf_is_enabled(vrf))
-		zebra_vrf_number_over(vrf);
+	/* what a hello said of it was no name, the add comes when it is up */
+	zebra_vrf_number_over(vrf);
 
-	/* the settings of an l3vpn's router follow the name, not the VRF */
+	/* the settings of an l3vpn's router are those of the name */
 	zebra_router_vrf_changed();
-
-	zebra_evpn_vrf_renamed();
 }
 
 /* table_id is no VRF's own any more: the first VRF that waits for it takes it. */
