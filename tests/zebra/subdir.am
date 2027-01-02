@@ -294,6 +294,22 @@ tests_zebra_test_zebra_client_session_SOURCES = tests/zebra/test_zebra_client_se
 EXTRA_DIST += \
 	tests/zebra/test_zebra_client_session.py \
 	# end
+# zebra's clients in front of a full meta queue
+if ZEBRA
+check_PROGRAMS += tests/zebra/test_zebra_client_queue
+endif
+tests_zebra_test_zebra_client_queue_CFLAGS = $(TESTS_CFLAGS)
+tests_zebra_test_zebra_client_queue_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_zebra_test_zebra_client_queue_LDFLAGS = $(AM_LDFLAGS) -Wl,--wrap=zserv_handle_commands \
+	-Wl,--wrap=frr_pthread_run -Wl,--wrap=frr_pthread_stop \
+	-Wl,--wrap=dplane_get_in_queue_len -Wl,--wrap=zebra_dplane_init
+tests_zebra_test_zebra_client_queue_LDADD = \
+	$(filter-out zebra/main.$(OBJEXT),$(am_zebra_zebra_OBJECTS)) \
+	$(nodist_zebra_zebra_OBJECTS) $(zebra_zebra_LDADD) -ldl
+tests_zebra_test_zebra_client_queue_SOURCES = tests/zebra/test_zebra_client_queue.c
+EXTRA_DIST += \
+	tests/zebra/test_zebra_client_queue.py \
+	# end
 # which client sessions are told the multicast groups of the VXLAN devices
 if ZEBRA
 check_PROGRAMS += tests/zebra/test_zebra_vxlan_sg
@@ -454,6 +470,19 @@ tests_zebra_test_zebra_vrf_table_LDADD = \
 tests_zebra_test_zebra_vrf_table_SOURCES = tests/zebra/test_zebra_vrf_table.c
 EXTRA_DIST += \
 	tests/zebra/test_zebra_vrf_table.py \
+	# end
+# the connected routes of a subnet the kernel has routes of its own for
+if ZEBRA
+check_PROGRAMS += tests/zebra/test_zebra_connected_rib
+endif
+tests_zebra_test_zebra_connected_rib_CFLAGS = $(TESTS_CFLAGS)
+tests_zebra_test_zebra_connected_rib_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_zebra_test_zebra_connected_rib_LDADD = \
+	$(filter-out zebra/main.$(OBJEXT),$(am_zebra_zebra_OBJECTS)) \
+	$(nodist_zebra_zebra_OBJECTS) $(zebra_zebra_LDADD) -ldl
+tests_zebra_test_zebra_connected_rib_SOURCES = tests/zebra/test_zebra_connected_rib.c
+EXTRA_DIST += \
+	tests/zebra/test_zebra_connected_rib.py \
 	# end
 # the order of a VRF's tables addressed by an explicit table id
 if ZEBRA

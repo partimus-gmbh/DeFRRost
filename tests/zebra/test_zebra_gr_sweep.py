@@ -51,6 +51,8 @@ CASES = [
     "the same where EVPN went off while bgpd was away",
     "bgpd's restart sweeps what it imported from another underlay",
     "not where EVPN went off while bgpd was away: the sweep of that VRF does nothing",
+    "the stale time is over in a VRF: the client waits for the queue",
+    "the VRF ends before that: nothing is left of the client",
 ]
 
 for case in CASES:

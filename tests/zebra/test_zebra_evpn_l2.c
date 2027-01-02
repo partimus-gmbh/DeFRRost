@@ -2831,18 +2831,8 @@ static const char *const rows_end_name[ROWS_ENDS] = {
 };
 static enum rows_end rows_end;
 
-static void ep_filter_host_rows(void)
+static void rows_end_happens(void)
 {
-	char name[96];
-
-	ep_devices();
-	ep_declare(false, BD("bd1", "101"));
-	nr_rows = 0;
-	remote_host(101, true);
-	check_rows("filter, hosts: the kernel has the remote host",
-		   "VNI 101 on ep101, VLAN 0 on ep101, neighbor on epbr701");
-	ep_filters(701, RED_ID, true);
-
 	switch (rows_end) {
 	case END_ADDRESS:
 		ep_101.source = EP_B;
@@ -2864,9 +2854,91 @@ static void ep_filter_host_rows(void)
 	case ROWS_ENDS:
 		break;
 	}
+}
+
+static void ep_filter_host_rows(void)
+{
+	char name[96];
+
+	ep_devices();
+	ep_declare(false, BD("bd1", "101"));
+	nr_rows = 0;
+	remote_host(101, true);
+	check_rows("filter, hosts: the kernel has the remote host",
+		   "VNI 101 on ep101, VLAN 0 on ep101, neighbor on epbr701");
+	ep_filters(701, RED_ID, true);
+
+	rows_end_happens();
 	snprintfrr(name, sizeof(name), "filter, hosts: %s, no row is left behind",
 		   rows_end_name[rows_end]);
 	check_rows(name, rows_end == END_VLAN ? "VNI 101 on ep101, VLAN 10 on ep101" : "");
+}
+
+static bool neighbor_on(const struct interface *ifp)
+{
+	for (unsigned int i = 0; i < nr_rows; i++)
+		if (rows[i].kind == ROW_NEIGH && rows[i].ifp == ifp)
+			return true;
+	return false;
+}
+
+/*
+ * The bridge filters and the VNI has no VLAN, so zebra has no SVI for its
+ * hosts and writes no neighbor for a new one. The bridge itself has one of
+ * the same address, which the kernel learned or an operator made: it stays,
+ * whatever ends the host.
+ */
+static void ep_filter_neighbor_of_another(void)
+{
+	const struct interface *br;
+	char name[96];
+
+	ep_devices();
+	ep_declare(false, BD("bd1", "101"));
+	ep_filters(701, RED_ID, true);
+	br = if_lookup_by_name("epbr701", RED_ID);
+	nr_rows = 0;
+	remote_host(101, true);
+	check("filter, another's neighbor: zebra writes none for the host",
+	      neighbor_on(br) ? "written" : "none", "none");
+	row_new(ROW_NEIGH, br, 0);
+	rows_end_happens();
+	snprintfrr(name, sizeof(name), "filter, another's neighbor: %s, it is still there",
+		   rows_end_name[rows_end]);
+	check(name, neighbor_on(br) ? "there" : "deleted", "there");
+}
+
+/*
+ * A neighbor zebra wrote before it was restarted is its own: the kernel names
+ * it, and it goes with the host.
+ */
+static void ep_neighbor_from_before(void)
+{
+	struct ipaddr ip = { .ipa_type = IPADDR_V4 }, no_ip = { .ipa_type = IPADDR_NONE };
+	struct ipaddr vtep = { .ipa_type = IPADDR_V4 };
+	struct ethaddr mac = remote_mac;
+	esi_t no_esi = {};
+	struct interface *br;
+
+	inet_pton(AF_INET, "192.0.2.2", &vtep.ipaddr_v4);
+	inet_pton(AF_INET, "10.1.0.9", &ip.ipaddr_v4);
+	ep_devices();
+	ep_declare(false, BD("bd1", "101"));
+	br = if_lookup_by_name("epbr701", RED_ID);
+	zebra_rib_queue_evpn_rem_vtep_add(VRF_DEFAULT, 101, &vtep, VXLAN_FLOOD_HEAD_END_REPL,
+					  bgpd_session());
+	zebra_rib_queue_evpn_rem_macip_add(101, &remote_mac, &no_ip, 0, 0, 0, &vtep, &no_esi,
+					   &vtep, bgpd_session());
+	queue_settle();
+	nr_rows = 0;
+	row_new(ROW_NEIGH, br, 0);
+	zrouter.graceful_restart = true;
+	zebra_vxlan_handle_kernel_neigh_update(br, br, &ip, &mac, NUD_NOARP, true, false, false,
+					       false);
+	zrouter.graceful_restart = false;
+	remote_host(101, false);
+	check("restart, a neighbor from before: it goes with the host",
+	      neighbor_on(br) ? "there" : "deleted", "deleted");
 }
 
 /*
@@ -3650,6 +3722,10 @@ int main(int argc, char **argv)
 	in_child("filters, an early hello: ran to the end", ep_filter_early_hello_rows);
 	for (rows_end = 0; rows_end < ROWS_ENDS; rows_end++)
 		in_child("filter, hosts: ran to the end", ep_filter_host_rows);
+	for (rows_end = 0; rows_end < ROWS_ENDS; rows_end++)
+		in_child("filter, another's neighbor: ran to the end",
+			 ep_filter_neighbor_of_another);
+	in_child("restart, a neighbor from before: ran to the end", ep_neighbor_from_before);
 	in_child("filter, hosts, a single device: ran to the end", ep_filter_single_host_rows);
 	in_child("other SVI: ran to the end", ep_other_svi_rows);
 	in_child("segment: ran to the end", ep_segment_rows);

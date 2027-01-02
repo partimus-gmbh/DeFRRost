@@ -1,0 +1,488 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+/*
+ * The connected routes in zebra's RIB for a subnet the kernel has routes of
+ * its own for, one for each metric. An address without a prefix route leaves
+ * the subnet to them, any other address of it asks for the one connected
+ * route. Kernel routes and addresses come and go in every order, for IPv4 and
+ * IPv6, through the RIB itself.
+ *
+ * Copyright (c) 2026 Robin Christ for partimus GmbH
+ */
+
+#include <zebra.h>
+
+#include <linux/if.h>
+#include <linux/rtnetlink.h>
+
+#include "lib/command.h"
+#include "lib/debug.h"
+#include "lib/frrevent.h"
+#include "lib/if.h"
+#include "lib/lib_vty.h"
+#include "lib/nexthop_group.h"
+#include "lib/northbound.h"
+#include "lib/printfrr.h"
+#include "lib/privs.h"
+#include "lib/srcdest_table.h"
+#include "lib/vrf.h"
+#include "lib/wheel.h"
+
+#include "zebra/connected.h"
+#include "zebra/interface.h"
+#include "zebra/rib.h"
+#include "zebra/router-id.h"
+#include "zebra/table_manager.h"
+#include "zebra/zebra_backend.h"
+#include "zebra/zebra_evpn.h"
+#include "zebra/zebra_neigh.h"
+#include "zebra/zebra_router.h"
+#include "zebra/zebra_vrf.h"
+#include "zebra/zebra_vxlan.h"
+#include "zebra/zserv.h"
+
+/* what zebra/main.c has for the rest of zebra */
+struct zebra_privs_t zserv_privs;
+uint32_t rt_table_main_id = RT_TABLE_MAIN;
+uint32_t rcvbufsize = 128 * 1024;
+
+void zebra_main_router_started(void)
+{
+}
+
+void zebra_finalize(struct event *event)
+{
+	_exit(1);
+}
+
+static int failed;
+
+static void check(const char *family, const char *name, bool ok)
+{
+	printf("%s: %s: %s\n", family, name, ok ? "OK" : "failed");
+	if (!ok)
+		failed = 1;
+}
+
+#define IFINDEX 7
+
+static struct interface *ifp;
+
+/* of a family: a subnet, an address that leaves it to the kernel, one that asks */
+struct family {
+	const char *name, *subnet, *quiet, *asks;
+	int af;
+};
+
+static const struct family families[] = {
+	{ "IPv4", "192.0.2.0/24", "192.0.2.1", "192.0.2.2", AF_INET },
+	{ "IPv6", "2001:db8::/64", "2001:db8::1", "2001:db8::2", AF_INET6 },
+};
+
+/* the metrics of the kernel's routes, and of the address that asks */
+enum { LOW = 100, HIGH = 200, ASKED = 300 };
+
+static void settle(void)
+{
+	struct event ev;
+	unsigned int i;
+
+	for (i = 0; i < 1000 && zrouter.mq->size; i++)
+		if (event_fetch(zrouter.master, &ev))
+			event_call(&ev);
+	assert(!zrouter.mq->size);
+}
+
+static struct prefix subnet_of(const struct family *f)
+{
+	struct prefix p;
+
+	assert(str2prefix(f->subnet, &p));
+	return p;
+}
+
+/* the kernel says that its route for the subnet with the metric comes or goes */
+static void kernel_route_from(const struct family *f, const char *from, uint32_t metric, bool comes)
+{
+	struct prefix p = subnet_of(f), src;
+	struct prefix_ipv6 *src_p = NULL;
+	struct nexthop *nh = nexthop_from_ifindex(IFINDEX, VRF_DEFAULT);
+
+	if (from) {
+		assert(str2prefix(from, &src));
+		src_p = (struct prefix_ipv6 *)&src;
+	}
+	if (comes) {
+		struct route_entry *re = zebra_rib_route_entry_new(VRF_DEFAULT, ZEBRA_ROUTE_KERNEL,
+								   0, 0, 0, RT_TABLE_MAIN, metric,
+								   0, 0, 0);
+		struct nexthop_group *ng = nexthop_group_new();
+
+		ng->nexthop = nh;
+		rib_add_multipath(family2afi(f->af), SAFI_UNICAST, &p, src_p, re, ng, false, true);
+		nexthop_group_delete(&ng);
+	} else {
+		rib_delete(family2afi(f->af), SAFI_UNICAST, VRF_DEFAULT, ZEBRA_ROUTE_KERNEL, 0, 0,
+			   &p, src_p, nh, 0, RT_TABLE_MAIN, metric, 0, true);
+		nexthop_free(nh);
+	}
+	settle();
+}
+
+static void kernel_route(const struct family *f, uint32_t metric, bool comes)
+{
+	kernel_route_from(f, NULL, metric, comes);
+}
+
+/* the kernel says that an address comes or goes, the quiet one or the one that asks */
+static void address(const struct family *f, bool asks, bool comes)
+{
+	int flags = asks ? 0 : ZEBRA_IFA_NOPREFIXROUTE;
+	struct prefix p = subnet_of(f);
+	const char *addr = asks ? f->asks : f->quiet;
+
+	assert(inet_pton(f->af, addr, &p.u.prefix) == 1);
+	if (f->af == AF_INET) {
+		if (comes)
+			connected_add_ipv4(ifp, flags, &p.u.prefix4, p.prefixlen, NULL, NULL,
+					   ASKED);
+		else
+			connected_delete_ipv4(ifp, 0, &p.u.prefix4, p.prefixlen, NULL);
+	} else {
+		if (comes)
+			connected_add_ipv6(ifp, flags, &p.u.prefix6, NULL, p.prefixlen, NULL,
+					   ASKED);
+		else
+			connected_delete_ipv6(ifp, &p.u.prefix6, NULL, p.prefixlen);
+	}
+	settle();
+}
+
+/*
+ * Beside the quiet address one comes that asks, or that goes. For IPv4 it is
+ * a secondary of the quiet one and asks when that is gone.
+ */
+static void asking_address(const struct family *f, bool comes)
+{
+	if (f->af == AF_INET6) {
+		address(f, true, comes);
+	} else if (comes) {
+		address(f, true, true);
+		address(f, false, false);
+	} else {
+		address(f, true, false);
+		address(f, false, true);
+	}
+}
+
+/* The metrics of the subnet's connected routes in the RIB, a bit for each, 0: there is none. */
+#define BIT(metric) (1u << ((metric) / 100))
+#define TWICE	    (1u << 30)
+#define OTHER	    (1u << 31)
+
+static unsigned int connected_routes_from(const struct family *f, const char *from)
+{
+	struct route_table *table = zebra_vrf_table(family2afi(f->af), SAFI_UNICAST, VRF_DEFAULT);
+	struct prefix p = subnet_of(f), src;
+	unsigned int metrics = 0;
+	struct route_entry *re;
+	struct route_node *rn;
+
+	if (from)
+		assert(str2prefix(from, &src));
+	rn = srcdest_rnode_lookup(table, &p, from ? (struct prefix_ipv6 *)&src : NULL);
+	if (!rn)
+		return 0;
+	RNODE_FOREACH_RE (rn, re) {
+		if (CHECK_FLAG(re->status, ROUTE_ENTRY_REMOVED))
+			continue;
+		if (re->type != ZEBRA_ROUTE_CONNECT || re->metric % 100 || re->metric > ASKED)
+			metrics |= OTHER;
+		else
+			metrics |= metrics & BIT(re->metric) ? TWICE : BIT(re->metric);
+	}
+	route_unlock_node(rn);
+	return metrics;
+}
+
+static unsigned int connected_routes(const struct family *f)
+{
+	return connected_routes_from(f, NULL);
+}
+
+/* The metric of the connected route zebra goes by, 0: of none */
+static uint32_t selected(const struct family *f)
+{
+	struct route_table *table = zebra_vrf_table(family2afi(f->af), SAFI_UNICAST, VRF_DEFAULT);
+	const struct route_entry *re = NULL;
+	struct prefix p = subnet_of(f);
+	struct route_node *rn = route_node_lookup(table, &p);
+
+	if (rn) {
+		re = rib_dest_from_rnode(rn)->selected_fib;
+		route_unlock_node(rn);
+	}
+	return re ? re->metric : 0;
+}
+
+/* Two routes of the kernel, and the one that is told first, or last, goes first. */
+static void two_kernel_routes(const struct family *f)
+{
+	static const struct {
+		const char *name;
+		uint32_t first, second, goes, stays;
+	} orders[] = {
+		{ "100, then 200, 100 goes", LOW, HIGH, LOW, HIGH },
+		{ "100, then 200, 200 goes", LOW, HIGH, HIGH, LOW },
+		{ "200, then 100, 100 goes", HIGH, LOW, LOW, HIGH },
+		{ "200, then 100, 200 goes", HIGH, LOW, HIGH, LOW },
+	};
+	char name[96];
+
+	address(f, false, true);
+	for (size_t i = 0; i < array_size(orders); i++) {
+		kernel_route(f, orders[i].first, true);
+		kernel_route(f, orders[i].second, true);
+		snprintfrr(name, sizeof(name), "%s: both are connected routes, the first is 100",
+			   orders[i].name);
+		check(f->name, name,
+		      connected_routes(f) == (BIT(LOW) | BIT(HIGH)) && selected(f) == LOW);
+		kernel_route(f, orders[i].goes, false);
+		snprintfrr(name, sizeof(name), "%s: the subnet stays connected by %u",
+			   orders[i].name, orders[i].stays);
+		check(f->name, name,
+		      connected_routes(f) == BIT(orders[i].stays) &&
+			      selected(f) == orders[i].stays);
+		kernel_route(f, orders[i].stays, false);
+		snprintfrr(name, sizeof(name), "%s: it is not connected after the last",
+			   orders[i].name);
+		check(f->name, name, !connected_routes(f) && !selected(f));
+	}
+
+	kernel_route(f, LOW, true);
+	kernel_route(f, LOW, true);
+	check(f->name, "a route the kernel names twice is one", connected_routes(f) == BIT(LOW));
+	kernel_route(f, HIGH, false);
+	check(f->name, "it stays when another goes that zebra does not have",
+	      connected_routes(f) == BIT(LOW));
+	kernel_route(f, LOW, false);
+	check(f->name, "it goes with the kernel's", !connected_routes(f));
+	address(f, false, false);
+}
+
+/* An address without the flag has its own connected route, whatever the kernel has. */
+static void beside_an_address(const struct family *f)
+{
+	address(f, true, true);
+	check(f->name, "an address that asks has the connected route",
+	      connected_routes(f) == BIT(ASKED));
+	kernel_route(f, LOW, true);
+	kernel_route(f, HIGH, true);
+	check(f->name, "it is the only one beside two of the kernel",
+	      connected_routes(f) == BIT(ASKED) && selected(f) == ASKED);
+	kernel_route(f, LOW, false);
+	kernel_route(f, HIGH, false);
+	check(f->name, "it stays when those go", connected_routes(f) == BIT(ASKED));
+	address(f, true, false);
+	check(f->name, "it goes with the address", !connected_routes(f));
+
+	address(f, false, true);
+	kernel_route(f, LOW, true);
+	kernel_route(f, HIGH, true);
+	asking_address(f, true);
+	check(f->name, "an address that asks takes the place of two of the kernel",
+	      connected_routes(f) == BIT(ASKED) && selected(f) == ASKED);
+	kernel_route(f, HIGH, false);
+	kernel_route(f, LOW, false);
+	check(f->name, "its route is there when both are gone", connected_routes(f) == BIT(ASKED));
+	asking_address(f, false);
+	address(f, false, false);
+	check(f->name, "none is left without addresses", !connected_routes(f));
+}
+
+/* zebra goes through the tables since a device went down, or lost its last IPv4 address */
+static void walk(enum rib_update_event event)
+{
+	rib_update_handle_vrf_all(event, ZEBRA_ROUTE_KERNEL);
+	settle();
+}
+
+/* What the kernel drops with a device, or with its last IPv4 address, it does not tell of. */
+static void dropped_in_silence(const struct family *f)
+{
+	bool ipv4 = f->af == AF_INET;
+
+	address(f, false, true);
+	kernel_route(f, LOW, true);
+	kernel_route(f, HIGH, true);
+	walk(RIB_UPDATE_INTERFACE_DOWN);
+	check(f->name, "the kernel's stay when another device goes down",
+	      connected_routes(f) == (BIT(LOW) | BIT(HIGH)));
+	UNSET_FLAG(ifp->flags, IFF_UP);
+	walk(RIB_UPDATE_INTERFACE_DOWN);
+	check(f->name, "the kernel's go with their device", !connected_routes(f) && !selected(f));
+	SET_FLAG(ifp->flags, IFF_UP);
+
+	kernel_route(f, LOW, true);
+	address(f, false, false);
+	walk(RIB_UPDATE_KERNEL_LAST_IPV4_ADDRESS_DELETED);
+	check(f->name,
+	      ipv4 ? "the kernel's goes with the last address" : "the kernel's stays without one",
+	      connected_routes(f) == (ipv4 ? 0 : BIT(LOW)));
+	kernel_route(f, LOW, false);
+
+	address(f, true, true);
+	UNSET_FLAG(ifp->flags, IFF_UP);
+	walk(RIB_UPDATE_INTERFACE_DOWN);
+	check(f->name, "the route of an address goes with the address alone",
+	      connected_routes(f) == BIT(ASKED));
+	SET_FLAG(ifp->flags, IFF_UP);
+	address(f, true, false);
+}
+
+/* Only IPv6 has routes for packets from a prefix. */
+static void from_a_prefix(const struct family *f)
+{
+	static const char from[] = "2001:db8:7::/64";
+
+	address(f, false, true);
+	kernel_route(f, LOW, true);
+	kernel_route_from(f, from, LOW, true);
+	check(f->name, "a route from a prefix is one beside the other",
+	      connected_routes(f) == BIT(LOW) && connected_routes_from(f, from) == BIT(LOW));
+	kernel_route_from(f, from, LOW, false);
+	check(f->name, "it goes with the kernel's", !connected_routes_from(f, from));
+	check(f->name, "the other stays", connected_routes(f) == BIT(LOW));
+	kernel_route_from(f, from, LOW, true);
+	kernel_route(f, LOW, false);
+	check(f->name, "the other goes with the kernel's", !connected_routes(f));
+	check(f->name, "the one from a prefix stays", connected_routes_from(f, from) == BIT(LOW));
+	kernel_route_from(f, from, LOW, false);
+	address(f, false, false);
+}
+
+/* Every sequence of six: a route of the kernel comes or goes, or the address that asks. */
+enum { EV_LOW, EV_HIGH, EV_ASKS, EVENTS };
+#define LENGTH 6
+
+static void every_order(const struct family *f)
+{
+	bool there[EVENTS] = {};
+	unsigned int sequences = 1, want = 0;
+	bool ok = true;
+
+	for (int i = 0; i < LENGTH; i++)
+		sequences *= EVENTS;
+	address(f, false, true);
+	for (unsigned int seq = 0; ok && seq < sequences; seq++) {
+		unsigned int left = seq;
+
+		for (int i = 0; ok && i < LENGTH; i++, left /= EVENTS) {
+			unsigned int ev = left % EVENTS;
+			uint32_t metric = ev == EV_LOW ? LOW : HIGH;
+
+			there[ev] = !there[ev];
+			if (ev == EV_ASKS) {
+				asking_address(f, there[ev]);
+				/* the kernel does not say again what it has */
+				want = there[ev] ? BIT(ASKED) : 0;
+			} else {
+				kernel_route(f, metric, there[ev]);
+				if (!there[EV_ASKS])
+					want = there[ev] ? want | BIT(metric) : want & ~BIT(metric);
+			}
+			ok = connected_routes(f) == want;
+			if (!ok)
+				printf("  sequence %u, event %d: %#x, not %#x\n", seq, i,
+				       connected_routes(f), want);
+		}
+	}
+	check(f->name, "every order: a connected route for each the kernel has, or the address's",
+	      ok);
+	if (there[EV_LOW])
+		kernel_route(f, LOW, false);
+	if (there[EV_HIGH])
+		kernel_route(f, HIGH, false);
+	if (there[EV_ASKS])
+		asking_address(f, false);
+	address(f, false, false);
+}
+
+static void main_tables(struct zebra_vrf *zvrf)
+{
+	zvrf->table_id = RT_TABLE_MAIN;
+	for (afi_t afi = AFI_IP; afi <= AFI_IP6; afi++)
+		for (safi_t safi = SAFI_UNICAST; safi <= SAFI_MULTICAST; safi++)
+			zvrf->table[afi][safi] = zebra_router_get_table(zvrf, RT_TABLE_MAIN, afi,
+									safi);
+}
+
+static int no_results(struct dplane_ctx_list_head *ctxs)
+{
+	return 0;
+}
+
+static unsigned int ra_key(const void *arg)
+{
+	return 0;
+}
+
+static void ra_run(void *arg)
+{
+}
+
+/* zebra's modules with its callbacks, as zebra/main.c has them */
+static const struct frr_yang_module_info *const modules[] = { ZEBRA_YANG_MODULES };
+
+int main(int argc, char **argv)
+{
+	struct vrf *def;
+
+	setvbuf(stdout, NULL, _IOLBF, 0);
+	zrouter.master = event_master_create("test");
+	zserv_client_list_init(&zrouter.client_list);
+	zserv_stale_client_list_init(&zrouter.stale_client_list);
+	cmd_init(1);
+	cmd_hostname_set("test");
+	vty_init(zrouter.master, false);
+	lib_cmd_init();
+	debug_init();
+	nb_init(zrouter.master, modules, array_size(modules), false);
+	zebra_if_init();
+	zebra_dplane_init(no_results);
+	zrouter.nhgs = hash_create_size(8, zebra_nhg_hash_key, zebra_nhg_hash_equal,
+					"test next-hop groups");
+	zrouter.nhgs_id = hash_create_size(8, zebra_nhg_id_key, zebra_nhg_hash_id_equal,
+					   "test next-hop groups by id");
+	zrouter.ra_wheel = wheel_init(zrouter.master, 1000, 1, ra_key, ra_run, NULL);
+	zebra_rib_init();
+	zebra_evpn_init();
+	zebra_vxlan_init();
+	zebra_neigh_init();
+	/* before zebra's callbacks are there: they open a socket for it */
+	def = vrf_get(VRF_DEFAULT, VRF_DEFAULT_NAME);
+	table_manager_enable(zebra_vrf_alloc(def));
+	vrf_enable(def);
+	zebra_vrf_init();
+	router_id_init(def->info);
+	main_tables(def->info);
+	/* nothing takes the requests, and the route queue is not to wait for that */
+	dplane_set_in_queue_limit(UINT32_MAX, true);
+
+	ifp = if_get_by_name("eth0", VRF_DEFAULT, VRF_DEFAULT_NAME);
+	if_set_index(ifp, IFINDEX);
+	ifp->flags = IFF_UP | IFF_RUNNING | IFF_LOWER_UP;
+	SET_FLAG(ifp->status, ZEBRA_INTERFACE_ACTIVE);
+
+	for (size_t i = 0; i < array_size(families); i++) {
+		two_kernel_routes(&families[i]);
+		beside_an_address(&families[i]);
+		dropped_in_silence(&families[i]);
+		if (families[i].af == AF_INET6)
+			from_a_prefix(&families[i]);
+		every_order(&families[i]);
+	}
+
+	printf("end.\n");
+	/* the dataplane's provider and the requests it queued stay: no thread runs it */
+	_exit(failed);
+}

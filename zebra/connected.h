@@ -46,7 +46,8 @@ extern enum connected_kernel_route connected_kernel_route_comes(vrf_id_t vrf_id,
 								const struct prefix *p,
 								const struct nexthop *nh);
 extern void connected_kernel_route_goes(vrf_id_t vrf_id, uint32_t table_id, afi_t afi,
-					const struct prefix *p, const struct nexthop *nh);
+					const struct prefix *p, const struct prefix_ipv6 *src_p,
+					const struct nexthop *nh, uint32_t metric);
 
 extern void connected_add_ipv6(struct interface *ifp, int flags,
 			       const struct in6_addr *address,
