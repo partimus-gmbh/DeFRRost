@@ -52,7 +52,7 @@ DAEMONS = {
     "bgpd": {"owned": True, "client": True},
     "bfdd": {"owned": True, "client": True},
     "fabricd": {"client": True},
-    "isisd": {"client": True},
+    "isisd": {"owned": True, "client": True},
     "ldpd": {"client": True},
     "ospf6d": {"client": True},
     "ospfd": {"client": True},

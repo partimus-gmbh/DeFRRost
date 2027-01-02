@@ -26,6 +26,7 @@
 
 #include "mgmtd/mgmt_vty_clippy.c"
 #include "bfdd/bfdd_nb.h"
+#include "isisd/isis_nb.h"
 #include "staticd/static_vty.h"
 #include "zebra/zebra_cli.h"
 #include "zebra/dplane_fpm_nl_cli.h"
@@ -462,6 +463,7 @@ void mgmt_vty_init(void)
 	bfdd_cli_init();
 	zebra_fpm_cli_init();
 	vrrp_cli_init();
+	isis_cli_init();
 #ifdef HAVE_STATICD
 	static_vty_init();
 #endif

@@ -147,8 +147,7 @@ static uint64_t ns_string_remove_session(uintptr_t session_id)
 		if (list_isempty(ns->sessions)) {
 			_dbg("do not notify session-id: %lu on %s", (unsigned long)session_id,
 			     ns->s);
-			clients |= mgmt_be_interested_clients(ns->s, MGMT_BE_XPATH_SUBSCR_TYPE_OPER,
-							      "add-notify-select");
+			clients |= mgmt_be_oper_clients(ns->s, "add-notify-select");
 			ns_string_del(head, ns);
 			ns_string_free(ns);
 		}
@@ -178,8 +177,7 @@ static uint64_t ns_string_add_string(const char *path, size_t plen, uintptr_t se
 	strlcpy(ns->s, path, plen + 1);
 
 	_dbg("notify session-id: %lu on %s", (unsigned long)session_id, ns->s);
-	clients = mgmt_be_interested_clients(ns->s, MGMT_BE_XPATH_SUBSCR_TYPE_OPER,
-					     "add-notify-select");
+	clients = mgmt_be_oper_clients(ns->s, "add-notify-select");
 	*all_matched |= clients;
 
 	e = ns_string_add(head, ns);
@@ -261,8 +259,7 @@ static uint64_t fe_session_notify_clients(struct mgmt_fe_session_ctx *session)
 
 	/* Resolve BE adapters that can serve the session's selector set. */
 	darr_foreach_p (session->periodic_xpaths, sp)
-		clients |= mgmt_be_interested_clients(*sp, MGMT_BE_XPATH_SUBSCR_TYPE_OPER,
-						      "periodic-notify-timer");
+		clients |= mgmt_be_oper_clients(*sp, "periodic-notify-timer");
 
 	return clients;
 }
@@ -1248,8 +1245,7 @@ static void fe_session_handle_get_data(struct mgmt_fe_session_ctx *session, void
 	darr_free(snodes);
 
 	if (in_oper)
-		clients = mgmt_be_interested_clients(msg->xpath, MGMT_BE_XPATH_SUBSCR_TYPE_OPER,
-						     "GET-DATA");
+		clients = mgmt_be_oper_clients(msg->xpath, "GET-DATA");
 
 	if (!clients && !ylib && !CHECK_FLAG(msg->flags, GET_DATA_FLAG_CONFIG)) {
 		_dbg("No backends provide xpath: %s for txn-id: %" PRIu64 " session-id: %" PRIu64,

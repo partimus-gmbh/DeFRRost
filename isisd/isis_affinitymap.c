@@ -59,8 +59,7 @@ static void isis_affinity_map_update(const char *affmap_name, uint16_t old_pos,
 
 void isis_affinity_map_init(void)
 {
-	affinity_map_init();
-
+	/* the affinity maps are mgmtd's: no commands of their own */
 	affinity_map_set_update_hook(isis_affinity_map_update);
 }
 

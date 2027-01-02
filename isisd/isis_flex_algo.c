@@ -240,6 +240,22 @@ bool isis_flex_algo_state(const struct isis_area *area, int algorithm, int level
 	return data->state[level - 1];
 }
 
+/*
+ * Whether the LSP of the level takes part in the algorithm: its router
+ * capability names the algorithm beside the SR-MPLS SRGB, which needs a
+ * router capability and segment routing on, and the elected definition is
+ * one this node supports. lsp_build() advertises by the same rule, the SPF
+ * compares this with what the LSP advertised (isis_flex_algo_state()).
+ */
+bool isis_flex_algo_participates(const struct isis_area *area, int algorithm, int level)
+{
+	uint32_t router_id;
+
+	if (!area->srdb.enabled || !isis_lsp_router_capability(area, &router_id))
+		return false;
+	return isis_flex_algo_elected_supported(algorithm, area, level) != NULL;
+}
+
 struct isis_router_cap_fad *
 isis_flex_algo_elected_supported_local_fad(int algorithm, const struct isis_area *area, int level,
 					   struct isis_router_cap_fad **fad)

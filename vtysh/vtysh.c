@@ -1916,8 +1916,7 @@ DEFUNSH(VTYSH_LDPD, ldp_member_pseudowire_ifname,
 }
 #endif
 
-#ifdef HAVE_ISISD
-DEFUNSH(VTYSH_ISISD, router_isis, router_isis_cmd,
+DEFUNSH(VTYSH_MGMTD, router_isis, router_isis_cmd,
 	"router isis WORD [vrf NAME]",
 	ROUTER_STR
 	"ISO IS-IS\n"
@@ -1927,7 +1926,7 @@ DEFUNSH(VTYSH_ISISD, router_isis, router_isis_cmd,
 	return CMD_SUCCESS;
 }
 
-DEFUNSH(VTYSH_ISISD, isis_flex_algo, isis_flex_algo_cmd, "flex-algo (128-255)",
+DEFUNSH(VTYSH_MGMTD, isis_flex_algo, isis_flex_algo_cmd, "flex-algo (128-255)",
 	"Flexible Algorithm\n"
 	"Flexible Algorithm Number\n")
 {
@@ -1935,7 +1934,7 @@ DEFUNSH(VTYSH_ISISD, isis_flex_algo, isis_flex_algo_cmd, "flex-algo (128-255)",
 	return CMD_SUCCESS;
 }
 
-DEFUNSH(VTYSH_ISISD, isis_srv6_enable, isis_srv6_enable_cmd,
+DEFUNSH(VTYSH_MGMTD, isis_srv6_enable, isis_srv6_enable_cmd,
 	"segment-routing srv6",
 	SR_STR
 	"Enable Segment Routing over IPv6 (SRv6)\n")
@@ -1944,14 +1943,13 @@ DEFUNSH(VTYSH_ISISD, isis_srv6_enable, isis_srv6_enable_cmd,
 	return CMD_SUCCESS;
 }
 
-DEFUNSH(VTYSH_ISISD, isis_srv6_node_msd, isis_srv6_node_msd_cmd,
+DEFUNSH(VTYSH_MGMTD, isis_srv6_node_msd, isis_srv6_node_msd_cmd,
        "node-msd",
 	"Segment Routing over IPv6 (SRv6) Maximum SRv6 SID Depths\n")
 {
 	vty->node = ISIS_SRV6_NODE_MSD_NODE;
 	return CMD_SUCCESS;
 }
-#endif /* HAVE_ISISD */
 
 #ifdef HAVE_FABRICD
 DEFUNSH(VTYSH_FABRICD, router_openfabric, router_openfabric_cmd, "router openfabric WORD",
@@ -2406,55 +2404,53 @@ ALIAS(vtysh_exit_ldpd, vtysh_quit_ldpd_cmd, "quit",
       "Exit current mode and down to previous mode\n")
 #endif
 
-#ifdef HAVE_ISISD
-DEFUNSH(VTYSH_ISISD, vtysh_exit_isisd, vtysh_exit_isisd_cmd, "exit",
+DEFUNSH(VTYSH_MGMTD, vtysh_exit_isisd, vtysh_exit_isisd_cmd, "exit",
 	"Exit current mode and down to previous mode\n")
 {
 	return vtysh_exit(vty);
 }
 
-DEFUNSH(VTYSH_ISISD, vtysh_quit_isisd, vtysh_quit_isisd_cmd, "quit",
+DEFUNSH(VTYSH_MGMTD, vtysh_quit_isisd, vtysh_quit_isisd_cmd, "quit",
 	"Exit current mode and down to previous mode\n")
 {
 	return vtysh_exit_isisd(self, vty, argc, argv);
 }
 
-DEFUNSH(VTYSH_ISISD, vtysh_exit_isis_flex_algo, vtysh_exit_isis_flex_algo_cmd,
+DEFUNSH(VTYSH_MGMTD, vtysh_exit_isis_flex_algo, vtysh_exit_isis_flex_algo_cmd,
 	"exit", "Exit current mode and down to previous mode\n")
 {
 	return vtysh_exit(vty);
 }
 
-DEFUNSH(VTYSH_ISISD, vtysh_quit_isis_flex_algo, vtysh_quit_isis_flex_algo_cmd,
+DEFUNSH(VTYSH_MGMTD, vtysh_quit_isis_flex_algo, vtysh_quit_isis_flex_algo_cmd,
 	"quit", "Exit current mode and down to previous mode\n")
 {
 	return vtysh_exit_isisd(self, vty, argc, argv);
 }
 
-DEFUNSH(VTYSH_ISISD, vtysh_exit_isis_srv6_enable, vtysh_exit_isis_srv6_enable_cmd,
+DEFUNSH(VTYSH_MGMTD, vtysh_exit_isis_srv6_enable, vtysh_exit_isis_srv6_enable_cmd,
 	"exit", "Exit current mode and down to previous mode\n")
 {
 	return vtysh_exit_isisd(self, vty, argc, argv);
 }
 
-DEFUNSH(VTYSH_ISISD, vtysh_quit_isis_srv6_enable, vtysh_quit_isis_srv6_enable_cmd,
+DEFUNSH(VTYSH_MGMTD, vtysh_quit_isis_srv6_enable, vtysh_quit_isis_srv6_enable_cmd,
 	"quit", "Exit current mode and down to previous mode\n")
 {
 	return vtysh_exit_isisd(self, vty, argc, argv);
 }
 
-DEFUNSH(VTYSH_ISISD, vtysh_exit_isis_srv6_node_msd, vtysh_exit_isis_srv6_node_msd_cmd,
+DEFUNSH(VTYSH_MGMTD, vtysh_exit_isis_srv6_node_msd, vtysh_exit_isis_srv6_node_msd_cmd,
 	"exit", "Exit current mode and down to previous mode\n")
 {
 	return vtysh_exit(vty);
 }
 
-DEFUNSH(VTYSH_ISISD, vtysh_quit_isis_srv6_node_msd, vtysh_quit_isis_srv6_node_msd_cmd,
+DEFUNSH(VTYSH_MGMTD, vtysh_quit_isis_srv6_node_msd, vtysh_quit_isis_srv6_node_msd_cmd,
 	"quit", "Exit current mode and down to previous mode\n")
 {
 	return vtysh_exit_isisd(self, vty, argc, argv);
 }
-#endif /* HAVE_ISISD */
 
 DEFUNSH(VTYSH_MGMTD, vtysh_exit_bfdd, vtysh_exit_bfdd_cmd, "exit",
 	"Exit current mode and down to previous mode\n")
@@ -5156,8 +5152,7 @@ void vtysh_init_vty(void)
 	install_element(LDP_PSEUDOWIRE_NODE, &vtysh_end_all_cmd);
 #endif
 
-	/* isisd */
-#ifdef HAVE_ISISD
+	/* isisd, configured in mgmtd */
 	install_element(CONFIG_NODE, &router_isis_cmd);
 	install_element(ISIS_NODE, &vtysh_exit_isisd_cmd);
 	install_element(ISIS_NODE, &vtysh_quit_isisd_cmd);
@@ -5178,7 +5173,6 @@ void vtysh_init_vty(void)
 	install_element(ISIS_SRV6_NODE_MSD_NODE,
 			&vtysh_quit_isis_srv6_node_msd_cmd);
 	install_element(ISIS_SRV6_NODE_MSD_NODE, &vtysh_end_all_cmd);
-#endif /* HAVE_ISISD */
 
 	/* fabricd */
 #ifdef HAVE_FABRICD
