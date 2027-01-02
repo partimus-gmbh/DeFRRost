@@ -170,6 +170,8 @@ struct bgp_nexthop_cache {
 	LIST_HEAD(nht_peer_list, peer) peers;
 	LIST_HEAD(path_list, bgp_path_info) paths;
 	unsigned int path_count;
+	/* those among them whose own prefix is the address: the import check asks for that */
+	unsigned int own_prefix_count;
 	struct bgp *bgp;
 
 	/*
@@ -178,6 +180,9 @@ struct bgp_nexthop_cache {
 	 */
 	struct bgp_nht_request *request;
 };
+
+/* Paths that are on no entry, linked as those of an entry are */
+LIST_HEAD(bgp_path_nht_list, bgp_path_info);
 
 extern int bgp_nexthop_cache_compare(const struct bgp_nexthop_cache *a,
 				     const struct bgp_nexthop_cache *b);
@@ -194,6 +199,7 @@ struct tip_addr {
 
 /* Forward declaration(s). */
 struct peer;
+struct bgp_nexthop;
 struct update_subgroup;
 struct bgp_dest;
 struct attr;
@@ -214,6 +220,11 @@ extern void bgp_connected_add(struct bgp *bgp, struct connected *c);
 extern void bgp_connected_delete(struct bgp *bgp, struct connected *c);
 extern void bgp_connected_drop(struct bgp *bgp);
 extern void bgp_peers_nexthop_refresh(struct bgp *bgp);
+/*
+ * The next hops of peer's session were written, old is what they were: whoever
+ * writes them calls it, for the routes whose next-hop question reads them.
+ */
+extern void bgp_peer_nexthop_changed(struct peer *peer, const struct bgp_nexthop *old);
 extern bool bgp_subgrp_multiaccess_check_v4(struct in_addr nexthop,
 					    struct update_subgroup *subgrp,
 					    struct peer *exclude);

@@ -372,7 +372,11 @@ struct bgp_path_info {
 	/* Hash linkage for pi_hash in bgp_table */
 	struct bgp_pi_hash_item pi_hash_link;
 
-	/* For nexthop linked list */
+	/*
+	 * In the list of its next-hop entry, or without one in a list of an
+	 * instance (enum bgp_path_nht_by), or in none. Only path_nh_map() and
+	 * path_nh_list() write it.
+	 */
 	LIST_ENTRY(bgp_path_info) nh_thread;
 
 	/* Back pointer to the prefix node */
@@ -475,6 +479,13 @@ struct bgp_path_info {
  * immutable binding: bgp_evpn_immutable_mark().
  */
 #define BGP_PATH_EVPN_BOUND (1 << 26)
+/*
+ * Why a path has BGP_PATH_STALE: a graceful restart of its neighbor keeps it,
+ * until it is sent again or the neighbor has sent all. Without this mark an
+ * enhanced route refresh waits for it. What the session knows of the restart
+ * ends earlier, when it is Established again. Not shown.
+ */
+#define BGP_PATH_RESTART_KEPT (1 << 27)
 
 	/* BGP route type.  This can be static, RIP, OSPF, BGP etc.  */
 	uint8_t type;
@@ -1137,6 +1148,11 @@ extern void bgp_withdraw(struct peer *peer, const struct prefix *p,
 			 uint32_t addpath_id, afi_t afi, safi_t safi, int type,
 			 int sub_type, struct prefix_rd *prd,
 			 mpls_label_t *label, uint8_t num_labels);
+/*
+ * A received L3VPN route comes in the encapsulation that is configured for its
+ * neighbor. True for every other path.
+ */
+extern bool bgp_path_encapsulation_accepted(const struct bgp_path_info *pi);
 extern void bgp_update_check_valid_flags(struct peer *peer, struct bgp_dest *dest, afi_t afi,
 					 safi_t safi, struct bgp_path_info *pi, bool accept_own);
 

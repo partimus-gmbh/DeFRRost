@@ -437,6 +437,16 @@ static bool bgp_nexthop_outbound_differs(const struct peer *peer, const struct b
 	return peer->sort == BGP_PEER_EBGP && !bgp_nexthop_link_same(old, new);
 }
 
+void bgp_peer_nexthop_changed(struct peer *peer, const struct bgp_nexthop *old)
+{
+	if (old->ifindex != peer->nexthop.ifindex)
+		bgp_nht_input_changed(peer->bgp, peer, BGP_NHT_INPUT_LINK);
+	/* the capability counts for a session that has a link-local address itself */
+	if (!!IN6_IS_ADDR_LINKLOCAL(&old->v6_local) !=
+	    !!IN6_IS_ADDR_LINKLOCAL(&peer->nexthop.v6_local))
+		bgp_nht_input_changed(peer->bgp, peer, BGP_NHT_INPUT_CAPABILITY);
+}
+
 /* Derive peer's next hops again and apply what changed to its session. */
 static void bgp_peer_nexthop_refresh(struct peer *peer)
 {
@@ -467,6 +477,7 @@ static void bgp_peer_nexthop_refresh(struct peer *peer)
 		return;
 
 	peer->nexthop = nexthop;
+	bgp_peer_nexthop_changed(peer, &old);
 
 	if (BGP_DEBUG(zebra, ZEBRA))
 		zlog_debug("%pBP nexthop changed: ifp %s -> %s, v4 %pI4 -> %pI4, global %pI6 -> %pI6, local %pI6 -> %pI6, shared network %d -> %d, link %pFX -> %pFX",
@@ -1461,6 +1472,9 @@ void bgp_scan_init(struct bgp *bgp)
 {
 	afi_t afi;
 
+	LIST_INIT(&bgp->nht_by_neighbor);
+	LIST_INIT(&bgp->nht_by_check);
+
 	for (afi = AFI_IP; afi < AFI_MAX; afi++) {
 		bgp_nexthop_cache_init(&bgp->nexthop_cache_table[afi]);
 		bgp_nexthop_cache_init(&bgp->import_check_table[afi]);
@@ -1479,6 +1493,8 @@ void bgp_scan_vty_init(void)
 void bgp_scan_finish(struct bgp *bgp)
 {
 	afi_t afi;
+
+	bgp_path_nht_lists_reset(bgp);
 
 	for (afi = AFI_IP; afi < AFI_MAX; afi++) {
 		/* Only the current one needs to be reset. */
