@@ -445,20 +445,35 @@ static char *zencrypt(const char *passwd)
 
 static bool full_cli;
 
+/*
+ * Whether the configuration of the process prints the leaf of frr-host
+ * from its datastore (mgmtd): this host's value then is not printed again.
+ */
+static bool host_leaf_shown_by_model(const char *xpath)
+{
+	struct nb_node *nb_node;
+
+	if (!ly_native_ctx)
+		return false;
+	nb_node = nb_node_find(xpath);
+	return nb_node && nb_node->cbs.cli_show;
+}
+
 /* This function write configuration of this host. */
 static int config_write_host(struct vty *vty)
 {
 	const char *name;
 
 	name = cmd_hostname_get();
-	if (name && name[0] != '\0')
+	if (name && name[0] != '\0' && !host_leaf_shown_by_model("/frr-host:host/hostname"))
 		vty_out(vty, "hostname %s\n", name);
 
 	name = cmd_domainname_get();
-	if (name && name[0] != '\0')
+	if (name && name[0] != '\0' && !host_leaf_shown_by_model("/frr-host:host/domainname"))
 		vty_out(vty, "domainname %s\n", name);
 
-	if (cmd_allow_reserved_ranges_get())
+	if (cmd_allow_reserved_ranges_get() &&
+	    !host_leaf_shown_by_model("/frr-host:host/allow-reserved-ranges"))
 		vty_out(vty, "allow-reserved-ranges\n");
 
 	/* The following are all configuration commands that are not sent to
@@ -1981,80 +1996,50 @@ DEFUN (show_startup_config,
 	return CMD_SUCCESS;
 }
 
+DEFINE_HOOK(cmd_host_identity_changed, (), ());
+
+/* Whether the field took the value: false when it held it already. */
+static bool host_name_set(char **field, const char *value)
+{
+	if (*field ? value && !strcmp(*field, value) : !value)
+		return false;
+	XFREE(MTYPE_HOST, *field);
+	*field = value ? XSTRDUP(MTYPE_HOST, value) : NULL;
+	return true;
+}
+
 int cmd_domainname_set(const char *domainname)
 {
-	XFREE(MTYPE_HOST, host.domainname);
-	host.domainname = domainname ? XSTRDUP(MTYPE_HOST, domainname) : NULL;
+	if (host_name_set(&host.domainname, domainname))
+		hook_call(cmd_host_identity_changed);
 	return CMD_SUCCESS;
-}
-
-/* Hostname configuration */
-DEFUN(config_domainname,
-      domainname_cmd,
-      "domainname WORD",
-      "Set system's domain name\n"
-      "This system's domain name\n")
-{
-	struct cmd_token *word = argv[1];
-
-	if (!isalpha((unsigned char)word->arg[0])) {
-		vty_out(vty, "Please specify string starting with alphabet\n");
-		return CMD_WARNING_CONFIG_FAILED;
-	}
-
-	return cmd_domainname_set(word->arg);
-}
-
-DEFUN(config_no_domainname,
-      no_domainname_cmd,
-      "no domainname [DOMAINNAME]",
-      NO_STR
-      "Reset system's domain name\n"
-      "domain name of this router\n")
-{
-	return cmd_domainname_set(NULL);
 }
 
 int cmd_hostname_set(const char *hostname)
 {
-	XFREE(MTYPE_HOST, host.name);
-	host.name = hostname ? XSTRDUP(MTYPE_HOST, hostname) : NULL;
+	if (host_name_set(&host.name, hostname))
+		hook_call(cmd_host_identity_changed);
 	return CMD_SUCCESS;
 }
 
-/* Hostname configuration */
-DEFUN (config_hostname,
-       hostname_cmd,
-       "hostname WORD",
-       "Set system's network name\n"
-       "This system's network name\n")
+void cmd_hostname_reset(void)
 {
-	struct cmd_token *word = argv[1];
+	struct utsname names;
 
-	if (!isalnum((unsigned char)word->arg[0])) {
-		vty_out(vty,
-		    "Please specify string starting with alphabet or number\n");
-		return CMD_WARNING_CONFIG_FAILED;
-	}
-
-	/* With reference to RFC 1123 Section 2.1 */
-	if (strlen(word->arg) > HOSTNAME_LEN) {
-		vty_out(vty, "Hostname length should be less than %d chars\n",
-			HOSTNAME_LEN);
-		return CMD_WARNING_CONFIG_FAILED;
-	}
-
-	return cmd_hostname_set(word->arg);
+	uname(&names);
+	cmd_hostname_set(names.nodename);
 }
 
-DEFUN (config_no_hostname,
-       no_hostname_cmd,
-       "no hostname [HOSTNAME]",
-       NO_STR
-       "Reset system's network name\n"
-       "Host name of this router\n")
+void cmd_domainname_reset(void)
 {
-	return cmd_hostname_set(NULL);
+#ifdef HAVE_STRUCT_UTSNAME_DOMAINNAME
+	struct utsname names;
+
+	uname(&names);
+	cmd_domainname_set(strcmp(names.domainname, "(none)") ? names.domainname : NULL);
+#else
+	cmd_domainname_set(NULL);
+#endif
 }
 
 /* VTY interface password set. */
@@ -2627,19 +2612,11 @@ void cmd_init(int terminal)
 	cmdvec = vector_init(VECTOR_MIN_SIZE);
 
 	/* Default host value settings. */
-	host.name = XSTRDUP(MTYPE_HOST, names.nodename);
+	cmd_hostname_reset();
+	cmd_domainname_reset();
 	host.system = XSTRDUP(MTYPE_HOST, names.sysname);
 	host.release = XSTRDUP(MTYPE_HOST, names.release);
 	host.version = XSTRDUP(MTYPE_HOST, names.version);
-
-#ifdef HAVE_STRUCT_UTSNAME_DOMAINNAME
-	if ((strcmp(names.domainname, "(none)") == 0))
-		host.domainname = NULL;
-	else
-		host.domainname = XSTRDUP(MTYPE_HOST, names.domainname);
-#else
-	host.domainname = NULL;
-#endif
 	host.password = NULL;
 	host.enable = NULL;
 	host.config = NULL;
@@ -2693,11 +2670,6 @@ void cmd_init(int terminal)
 		workqueue_cmd_init();
 		hash_cmd_init();
 	}
-
-	install_element(CONFIG_NODE, &hostname_cmd);
-	install_element(CONFIG_NODE, &no_hostname_cmd);
-	install_element(CONFIG_NODE, &domainname_cmd);
-	install_element(CONFIG_NODE, &no_domainname_cmd);
 
 	if (terminal > 0) {
 		full_cli = true;

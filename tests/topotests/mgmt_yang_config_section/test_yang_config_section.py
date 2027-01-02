@@ -2862,6 +2862,7 @@ PROFILE_FILES = [
     ("mgmtd", with_section("!\n", DATACENTER), True),
     ("zebra", with_section("!\n", DATACENTER), True),
     ("staticd", with_section("!\n", DATACENTER), True),
+    ("bgpd", with_section("!\n", DATACENTER), True),
     ("frr", '! no "frr-defaults:defaults" here\n', False),
     ("frr", with_section("!\n", {"frr-defaults:defaults": {}}), False),
     ("frr", "!\n" + DIVIDER + "\n" + '{"frr-defaults:defaults": { }}\n', False),
@@ -2870,7 +2871,7 @@ PROFILE_FILES = [
         with_section('interface lo\n description "frr-defaults:defaults"\n', {}),
         False,
     ),
-    ("bgpd", with_section("!\n", DATACENTER), False),
+    ("ospfd", with_section("!\n", DATACENTER), False),
 ]
 
 

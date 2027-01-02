@@ -87,6 +87,8 @@ EXPECTED = {
     },
     "bgpd": {
         "config": {
+            "/frr-host:host",
+            "/frr-logging:logging",
             "/frr-bgp:bgp",
             "/frr-bgp-policy:bgp-policy",
             FILTER,
@@ -100,6 +102,7 @@ EXPECTED = {
             L3VPN + "/vpls/domain",
             DEFAULTS,
         },
+        "rpc": {"/frr-logging"},
     },
     "vrrpd": {
         "config": {FILTER, DEFAULTS, L3VPN + "/vrf", L3VPN + "/vpls/irb"},

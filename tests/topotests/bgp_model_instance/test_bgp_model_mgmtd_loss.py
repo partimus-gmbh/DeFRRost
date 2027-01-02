@@ -724,17 +724,32 @@ def test_a_new_bgpd_takes_the_snapshot_before_any_commit(tgen):
         restore(r1)
 
 
-# r1's frr.conf for the single daemon load: a text part with a precision other than
-# the topology's 6, and a YANG section
-SPLIT_TEXT = """log timestamp precision 5
-!
-interface r1-eth0
+# r1's frr.conf for the single daemon load: a text part with a description of
+# the interface (a command bgpd's vty holds itself), and a YANG section
+IFNAME = "r1-eth0"
+SPLIT_DESCRIPTION = "split-text"
+SPLIT_TEXT = """interface %s
  ip address 192.0.2.1/24
+ description %s
 exit
 !
-"""
+""" % (
+    IFNAME,
+    SPLIT_DESCRIPTION,
+)
 SPLIT_BGP = {"autonomous-system": 65001, "default-local-preference": 222}
 SENTINEL = "sentinel, not a section\n"
+
+
+def bgpd_description(router):
+    """The description of IFNAME in bgpd's running configuration
+    (show configuration running), None without one."""
+    out = router.vtysh_cmd("show configuration running json bgpd")
+    tree = json.loads(out) if out.strip() else {}
+    for entry in tree.get("frr-interface:lib", {}).get("interface", []):
+        if entry.get("name") == IFNAME:
+            return entry.get("description")
+    return None
 
 
 def test_a_single_daemon_load_leaves_the_section_to_mgmtd(tgen):
@@ -754,8 +769,12 @@ def test_a_single_daemon_load_leaves_the_section_to_mgmtd(tgen):
     kept = r1.cmd_raises("cat " + REJECTED)
     why = "sidecar: vtysh -b -d bgpd wrote %r into it" % kept
     assert kept == SENTINEL, why
-    shown = r1.vtysh_cmd("show logging", daemon="bgpd")
-    assert "Timestamp precision: 5" in shown.splitlines(), shown
+    description = bgpd_description(r1)
+    why = "text: bgpd holds the description %s, the file has %s" % (
+        description,
+        SPLIT_DESCRIPTION,
+    )
+    assert description == SPLIT_DESCRIPTION, why
     status, out = vtysh_status(r1, "-b -d mgmtd")
     assert status == 0, "vtysh -b -d mgmtd exited %s\n%s" % (status, out)
     assert mgmtd_trees(r1).get(BASE_KEY) == SPLIT_BGP

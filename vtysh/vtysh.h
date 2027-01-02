@@ -76,8 +76,7 @@ extern struct event_loop *master;
 #define VTYSH_DPDK VTYSH_ZEBRA
 /*
  * VTYSH_MGMT_BACKEND: the daemons whose host and logging configuration mgmtd
- * owns, the "owned" ones of python/mgmt_backends.py. bgpd is not one, it
- * keeps the host and logging commands of its own.
+ * owns, the "owned" ones of python/mgmt_backends.py.
  */
 #include "lib/mgmt_backends.h"
 #define VTYSH_MGMT_FRONTEND VTYSH_MGMTD

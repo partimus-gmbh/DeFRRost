@@ -91,6 +91,8 @@ struct mgmt_be_client_adapter **mgmt_be_adapters_by_id;
  * processing changes from the front end clients
  */
 static const char *const mgmtd_config_xpaths[] = {
+	/* mgmtd's own hostname and domainname too */
+	"/frr-host:host",
 	"/frr-logging:logging",
 	/* the profile of defaults, also mgmtd's (defaults_nb.h) */
 	"/frr-defaults:defaults",
