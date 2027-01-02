@@ -128,6 +128,34 @@ tests_zebra_test_zebra_route_answers_SOURCES = \
 EXTRA_DIST += \
 	tests/zebra/test_zebra_route_answers.py \
 	# end
+# what the clients that redistribute have been told of a prefix;
+# test_zebra_redist_told.h says what is stood in
+if ZEBRA
+check_PROGRAMS += tests/zebra/test_zebra_redist_told
+endif
+tests_zebra_test_zebra_redist_told_CFLAGS = $(TESTS_CFLAGS)
+tests_zebra_test_zebra_redist_told_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_zebra_test_zebra_redist_told_LDADD = \
+	$(filter-out zebra/main.$(OBJEXT),$(am_zebra_zebra_OBJECTS)) \
+	$(nodist_zebra_zebra_OBJECTS) $(zebra_zebra_LDADD) -ldl
+tests_zebra_test_zebra_redist_told_LDFLAGS = $(AM_LDFLAGS) \
+	-Wl,--wrap=zebra_dplane_init \
+	-Wl,--wrap=dplane_nexthop_delete \
+	-Wl,--wrap=dplane_intf_speed_get \
+	-Wl,--wrap=dplane_route_add \
+	-Wl,--wrap=dplane_route_update \
+	-Wl,--wrap=dplane_route_delete \
+	-Wl,--wrap=dplane_ctx_get_seq \
+	-Wl,--wrap=dplane_ctx_get_old_seq \
+	-Wl,--wrap=zserv_send_message \
+	# end
+tests_zebra_test_zebra_redist_told_SOURCES = \
+	tests/zebra/test_zebra_redist_told.c \
+	tests/zebra/test_zebra_redist_told.h \
+	# end
+EXTRA_DIST += \
+	tests/zebra/test_zebra_redist_told.py \
+	# end
 # which next hop is active and which entry is in the kernel;
 # test_zebra_route_choice.h says what is stood in
 if ZEBRA
@@ -1626,6 +1654,20 @@ tests_zebra_test_zebra_services_step_SOURCES = \
 	zebra/zebra_services_step.c \
 	# end
 EXTRA_DIST += tests/zebra/test_zebra_services_step.py
+
+
+# what the clients that redistribute are to be told of a prefix, without I/O
+if ZEBRA
+check_PROGRAMS += tests/zebra/test_zebra_redist_step
+endif
+tests_zebra_test_zebra_redist_step_CFLAGS = $(TESTS_CFLAGS)
+tests_zebra_test_zebra_redist_step_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_zebra_test_zebra_redist_step_LDADD = $(ALL_TESTS_LDADD)
+tests_zebra_test_zebra_redist_step_SOURCES = \
+	tests/zebra/test_zebra_redist_step.c \
+	zebra/zebra_redist_step.c \
+	# end
+EXTRA_DIST += tests/zebra/test_zebra_redist_step.py
 
 
 # who has an address of a gateway set, without I/O

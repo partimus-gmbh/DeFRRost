@@ -552,15 +552,77 @@ void zsend_redistribute_snapshot_ends_release(void)
 	}
 }
 
-int zsend_redistribute_route(int cmd, struct zserv *client, const struct route_node *rn,
-			     const struct route_entry *re, vrf_id_t *to_vrf)
+static void redistribute_counted(struct zserv *client, afi_t afi, bool add)
+{
+	switch (afi) {
+	case AFI_IP:
+		if (add)
+			client->redist_v4_add_cnt++;
+		else
+			client->redist_v4_del_cnt++;
+		break;
+	case AFI_IP6:
+		if (add)
+			client->redist_v6_add_cnt++;
+		else
+			client->redist_v6_del_cnt++;
+		break;
+	case AFI_L2VPN:
+	case AFI_MAX:
+	case AFI_BGP_LS:
+	case AFI_UNSPEC:
+		break;
+	}
+}
+
+static int redistribute_message(int cmd, struct zserv *client, struct zapi_route *api)
+{
+	struct stream *s = stream_new_expandable(ZEBRA_MAX_PACKET_SIZ);
+
+	/* Encode route and send. */
+	if (zapi_route_encode(cmd, s, api) < 0) {
+		stream_free(s);
+		return -1;
+	}
+
+	if (IS_ZEBRA_DEBUG_SEND)
+		zlog_debug("%s: %s to client %s: type %s, (%s:%u:%u)%pFX", __func__,
+			   zserv_command_string(cmd), zebra_route_string(client->proto),
+			   zebra_route_string(api->type), vrf_id_to_name(api->vrf_id), api->vrf_id,
+			   api->tableid, &api->prefix);
+	redistribute_counted(client, family2afi(api->prefix.family),
+			     cmd == ZEBRA_REDISTRIBUTE_ROUTE_ADD);
+	return zserv_send_message(client, s);
+}
+
+int zsend_redistribute_withdraw(struct zserv *client, const struct route_node *rn, uint8_t type,
+				unsigned short instance, vrf_id_t vrf_id)
+{
+	const struct prefix *p, *src_p;
+	struct zapi_route api;
+
+	zapi_route_init(&api);
+	srcdest_rnode_prefixes(rn, &p, &src_p);
+	api.vrf_id = vrf_id;
+	api.type = type;
+	api.safi = SAFI_UNICAST;
+	api.instance = instance;
+	api.prefix = *p;
+	if (src_p) {
+		SET_FLAG(api.message, ZAPI_MESSAGE_SRCPFX);
+		memcpy(&api.src_prefix, src_p, sizeof(api.src_prefix));
+	}
+	return redistribute_message(ZEBRA_REDISTRIBUTE_ROUTE_DEL, client, &api);
+}
+
+int zsend_redistribute_route(struct zserv *client, const struct route_node *rn,
+			     const struct route_entry *re, const vrf_id_t *to_vrf)
 {
 	struct zapi_route api;
 	struct zapi_nexthop *api_nh;
 	struct nexthop *nexthop;
 	const struct prefix *p, *src_p;
 	uint16_t count = 0;
-	afi_t afi;
 
 	zapi_route_init(&api);
 	srcdest_rnode_prefixes(rn, &p, &src_p);
@@ -575,27 +637,6 @@ int zsend_redistribute_route(int cmd, struct zserv *client, const struct route_n
 	} else
 		api.instance = re->instance;
 	api.flags = re->flags;
-
-	afi = family2afi(p->family);
-	switch (afi) {
-	case AFI_IP:
-		if (cmd == ZEBRA_REDISTRIBUTE_ROUTE_ADD)
-			client->redist_v4_add_cnt++;
-		else
-			client->redist_v4_del_cnt++;
-		break;
-	case AFI_IP6:
-		if (cmd == ZEBRA_REDISTRIBUTE_ROUTE_ADD)
-			client->redist_v6_add_cnt++;
-		else
-			client->redist_v6_del_cnt++;
-		break;
-	case AFI_L2VPN:
-	case AFI_MAX:
-	case AFI_BGP_LS:
-	case AFI_UNSPEC:
-		break;
-	}
 
 	/* Prefix. */
 	api.prefix = *p;
@@ -665,20 +706,7 @@ int zsend_redistribute_route(int cmd, struct zserv *client, const struct route_n
 	SET_FLAG(api.message, ZAPI_MESSAGE_MTU);
 	api.mtu = re->mtu;
 
-	struct stream *s = stream_new_expandable(ZEBRA_MAX_PACKET_SIZ);
-
-	/* Encode route and send. */
-	if (zapi_route_encode(cmd, s, &api) < 0) {
-		stream_free(s);
-		return -1;
-	}
-
-	if (IS_ZEBRA_DEBUG_SEND)
-		zlog_debug("%s: %s to client %s: type %s, (%s:%u:%u)%pFX", __func__,
-			   zserv_command_string(cmd), zebra_route_string(client->proto),
-			   zebra_route_string(api.type), vrf_id_to_name(api.vrf_id), api.vrf_id,
-			   api.tableid, &api.prefix);
-	return zserv_send_message(client, s);
+	return redistribute_message(ZEBRA_REDISTRIBUTE_ROUTE_ADD, client, &api);
 }
 
 /*
