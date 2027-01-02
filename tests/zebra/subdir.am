@@ -785,6 +785,20 @@ tests_zebra_test_evpn_fdb_br_SOURCES = \
 EXTRA_DIST += \
 	tests/zebra/test_evpn_fdb_br.py \
 	# end
+# who has a MAC, without I/O
+if ZEBRA
+check_PROGRAMS += tests/zebra/test_evpn_mac_owner
+endif
+tests_zebra_test_evpn_mac_owner_CFLAGS = $(TESTS_CFLAGS)
+tests_zebra_test_evpn_mac_owner_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_zebra_test_evpn_mac_owner_LDADD = $(ALL_TESTS_LDADD)
+tests_zebra_test_evpn_mac_owner_SOURCES = \
+	tests/zebra/test_evpn_mac_owner.c \
+	zebra/zebra_evpn_mac_owner.c \
+	# end
+EXTRA_DIST += \
+	tests/zebra/test_evpn_mac_owner.py \
+	# end
 # what a gateway set asks of the bridge's row, without I/O
 if ZEBRA
 check_PROGRAMS += tests/zebra/test_evpn_fdb_gw

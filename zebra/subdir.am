@@ -84,6 +84,7 @@ zebra_zebra_SOURCES = \
 	zebra/zebra_evpn_claim.c \
 	zebra/zebra_evpn_rcv.c \
 	zebra/zebra_evpn_mac.c \
+	zebra/zebra_evpn_mac_owner.c \
 	zebra/zebra_evpn_neigh.c \
 	zebra/zebra_evpn_neigh_row.c \
 	zebra/zebra_evpn_neigh_wire.c \
@@ -244,6 +245,7 @@ nobase_pkginclude_HEADERS += \
 	zebra/zebra_evpn_claim.h \
 	zebra/zebra_evpn_rcv.h \
 	zebra/zebra_evpn_mac.h \
+	zebra/zebra_evpn_mac_owner.h \
 	zebra/zebra_evpn_neigh.h \
 	zebra/zebra_evpn_neigh_row.h \
 	zebra/zebra_evpn_neigh_wire.h \

@@ -279,6 +279,18 @@ static void zebra_evpn_rcv_route_apply(struct zebra_evpn *zevpn, struct zebra_ev
 		zebra_evpn_rcv_route_install(zevpn, r);
 }
 
+void zebra_evpn_rcv_mac_in_force(struct zebra_evpn *zevpn, const struct ethaddr *mac,
+				 bool remote_alone)
+{
+	struct zebra_evpn_rcv_route *r = zebra_evpn_rcv_route_find(zevpn, mac, NULL);
+
+	if (!r || !zserv_session_is_open(r->session))
+		return;
+	if (remote_alone && zebra_evpn_rcv_outcome(zevpn, r) != ZEBRA_EVPN_RCV_REMOTE)
+		return;
+	zebra_evpn_rcv_route_apply(zevpn, r, NULL);
+}
+
 /*
  * A peer's route with I for ip replaces the kept one with I and another
  * MAC, see zebra_evpn_rcv.h. The next warning after a quiet interval
@@ -748,6 +760,77 @@ static void zebra_evpn_rcv_settings_reconcile_evpn(struct zebra_evpn *zevpn, voi
 void zebra_evpn_rcv_settings_reconcile(void)
 {
 	zevpn_l2_walk(zebra_evpn_rcv_settings_reconcile_evpn, NULL);
+}
+
+/* Whether the MAC-only route kept for mac is what zebra has for it, or why not */
+static enum zebra_evpn_rcv_force zebra_evpn_rcv_route_force(const struct zebra_evpn *zevpn,
+							    const struct zebra_evpn_rcv_route *r,
+							    const struct zebra_mac *mac)
+{
+	const uint8_t outcome = zebra_evpn_rcv_outcome(zevpn, r);
+
+	if (r->refused)
+		return ZEBRA_EVPN_RCV_OWN_MAC;
+	if (outcome == ZEBRA_EVPN_RCV_NONE)
+		return zebra_evpn_rcv_flags_static(zevpn, r->flags)
+			       ? ZEBRA_EVPN_RCV_STATIC_ON_SEGMENT
+			       : ZEBRA_EVPN_RCV_SEGMENT_NOT_READY;
+	if (CHECK_FLAG(mac->flags, ZEBRA_MAC_LOCAL)) {
+		if (outcome == ZEBRA_EVPN_RCV_SYNC &&
+		    CHECK_FLAG(mac->flags, ZEBRA_MAC_ALL_PEER_FLAGS))
+			return ZEBRA_EVPN_RCV_IN_FORCE;
+		return ZEBRA_EVPN_RCV_HOST;
+	}
+	if (outcome == ZEBRA_EVPN_RCV_SYNC || !CHECK_FLAG(mac->flags, ZEBRA_MAC_REMOTE) ||
+	    CHECK_FLAG(mac->flags, ZEBRA_MAC_AUTO))
+		return ZEBRA_EVPN_RCV_WAITING;
+	return ZEBRA_EVPN_RCV_IN_FORCE;
+}
+
+void zebra_evpn_rcv_route_show(struct vty *vty, json_object *json, const struct zebra_mac *mac)
+{
+	static const struct {
+		const char *word;
+		const char *text;
+	} reasons[] = {
+		[ZEBRA_EVPN_RCV_OWN_MAC] = { "ownMac", "the MAC is this node's own" },
+		[ZEBRA_EVPN_RCV_STATIC_ON_SEGMENT] = { "staticOnSegment",
+						       "a static MAC of a segment of this node" },
+		[ZEBRA_EVPN_RCV_SEGMENT_NOT_READY] = { "segmentNotReady",
+						       "the segment is not ready" },
+		[ZEBRA_EVPN_RCV_HOST] = { "host", "a host is here with the MAC" },
+		[ZEBRA_EVPN_RCV_WAITING] = { "waiting", "bgpd has to say it again" },
+	};
+	const struct zebra_evpn_rcv_route *r = zebra_evpn_rcv_route_find(mac->zevpn, &mac->macaddr,
+									 NULL);
+	const bool on_segment = r && memcmp(&r->esi, zero_esi, sizeof(r->esi));
+	enum zebra_evpn_rcv_force force;
+	char esi[ESI_STR_LEN];
+	json_object *json_route;
+
+	if (!r)
+		return;
+	force = zebra_evpn_rcv_route_force(mac->zevpn, r, mac);
+	if (!json) {
+		vty_out(vty, " BGP route: VTEP %pIA", &r->peer);
+		if (on_segment)
+			vty_out(vty, " ESI %s", esi_to_str(&r->esi, esi, sizeof(esi)));
+		vty_out(vty, " Seq: %u", r->seq);
+		if (force == ZEBRA_EVPN_RCV_IN_FORCE)
+			vty_out(vty, " in force\n");
+		else
+			vty_out(vty, " not in force: %s\n", reasons[force].text);
+		return;
+	}
+	json_route = json_object_new_object();
+	json_object_string_addf(json_route, "vtep", "%pIA", &r->peer);
+	if (on_segment)
+		json_object_string_add(json_route, "esi", esi_to_str(&r->esi, esi, sizeof(esi)));
+	json_object_int_add(json_route, "mmSeqNum", r->seq);
+	json_object_boolean_add(json_route, "inForce", force == ZEBRA_EVPN_RCV_IN_FORCE);
+	if (force != ZEBRA_EVPN_RCV_IN_FORCE)
+		json_object_string_add(json_route, "reason", reasons[force].word);
+	json_object_object_add(json, "bgpRoute", json_route);
 }
 
 void zebra_evpn_rcv_local_claim(struct zebra_evpn *zevpn, const struct ethaddr *mac,

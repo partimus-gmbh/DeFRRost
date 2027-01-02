@@ -1,0 +1,147 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+/*
+ * Who has a MAC, decided without I/O.
+ *
+ * Three speak for a MAC, each for itself: the kernel for a host on a port of
+ * this node, a peer of a segment that is here too, and a route that says the
+ * host is behind the network. An IRB set of this node stands above them. Each
+ * event changes the part of the one that speaks. What the MAC is follows from
+ * all of them, and so does what bgpd is told.
+ *
+ * bgpd says one route for a MAC, zebra keeps it (zebra_evpn_rcv.h). It is here
+ * only while it is in force. One that lost against a host stays kept, and is
+ * asked for (ZEVPN_MAC_ASK) by each event that ends what it lost against. A port
+ * that is away does not end it: the MAC is on the segment still.
+ *
+ * bgpd's own path of a MAC ends by zebra's word alone. So whether bgpd was
+ * told is kept, and a MAC that was told is taken back once, whoever has gone
+ * meanwhile.
+ *
+ * Copyright (c) 2026 Robin Christ for partimus GmbH
+ */
+
+#ifndef _ZEBRA_EVPN_MAC_OWNER_H
+#define _ZEBRA_EVPN_MAC_OWNER_H
+
+#include <stdbool.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* The kernel's word */
+enum zevpn_mac_host {
+	ZEVPN_MAC_HOST_NONE,
+	/*
+	 * A row at the port, but the host was not heard there: the port is away,
+	 * or a peer of the segment says the host. It is left when the peer goes,
+	 * and ages in the kernel.
+	 */
+	ZEVPN_MAC_HOST_SILENT,
+	ZEVPN_MAC_HOST_HEARD,
+};
+
+/* The route that says the host is behind the network */
+enum zevpn_mac_remote {
+	ZEVPN_MAC_REMOTE_NONE,
+	/* its route is gone, neighbors behind the network still need the row */
+	ZEVPN_MAC_REMOTE_NEEDED,
+	ZEVPN_MAC_REMOTE_SAID,
+};
+
+struct zevpn_mac_owners {
+	enum zevpn_mac_host host;
+	bool host_static;
+
+	/* the peers of the segment the MAC is on. Active also while it is held */
+	bool peer_active;
+	bool peer_proxy;
+
+	enum zevpn_mac_remote remote;
+	bool remote_static;
+	uint32_t remote_seq;
+
+	bool gateway;
+	bool gateway_route; /* the set announces the MAC with a route of its own */
+
+	bool addresses; /* a peer of the segment says an address of the MAC */
+	bool frozen;	/* a duplicate that is kept out of bgpd and the kernel */
+	uint32_t seq;	/* this node's number, it falls only when nothing is left of the MAC */
+	bool told;	/* bgpd has a path of this node */
+};
+
+enum zevpn_mac_event_type {
+	ZEVPN_MAC_HOST_SPEAKS,
+	ZEVPN_MAC_HOST_ENDS,
+	ZEVPN_MAC_HOST_FLUSHED, /* the port forgets all it has, a peer's word too */
+	ZEVPN_MAC_PORT_AWAY,
+	ZEVPN_MAC_PEER_SAYS,
+	ZEVPN_MAC_PEER_ADDRESS_SAID, /* an address of the MAC, nothing about a MAC that somebody has */
+	ZEVPN_MAC_REMOTE_SAYS,
+	ZEVPN_MAC_ROUTE_ENDS, /* bgpd took the route back, or it is none for this MAC any more */
+	ZEVPN_MAC_HOLD_ENDS,
+};
+
+struct zevpn_mac_event {
+	enum zevpn_mac_event_type type;
+	bool elsewhere; /* host, peer: not at the segment the MAC is on */
+	bool silent;	/* host: the kernel has the row but has not heard the host */
+	bool is_static; /* host, remote route */
+	bool proxy;	/* peer: another one has it active */
+	bool needed;	/* an end: neighbors need the row, for a route those behind the network */
+	uint32_t seq;	/* peer, remote route */
+};
+
+/* What an event asks of the caller */
+#define ZEVPN_MAC_REFUSED    0x01 /* somebody has the MAC and keeps it: nothing has changed */
+#define ZEVPN_MAC_LOST	     0x02 /* the route lost against the host, the one before it is over */
+#define ZEVPN_MAC_ASK	     0x04 /* the route that is kept may be in force now */
+#define ZEVPN_MAC_ASK_REMOTE 0x80 /* the same, but a peer's is not asked: bgpd says it again */
+#define ZEVPN_MAC_HOLD	     0x08 /* a peer's active word ends when the timer does */
+#define ZEVPN_MAC_UNHOLD     0x10 /* no timer any more */
+#define ZEVPN_MAC_MOVED_HERE 0x20 /* a host took the MAC from a route */
+#define ZEVPN_MAC_MOVED_AWAY 0x40 /* a route took the MAC from this node */
+
+extern uint32_t zevpn_mac_step(struct zevpn_mac_owners *own, const struct zevpn_mac_event *ev);
+
+/* The MAC is on a port or a segment of this node */
+static inline bool zevpn_mac_is_here(const struct zevpn_mac_owners *own)
+{
+	return !own->gateway && own->host != ZEVPN_MAC_HOST_NONE;
+}
+
+/* Its host was heard here, or is by an active peer of the segment */
+static inline bool zevpn_mac_is_ready(const struct zevpn_mac_owners *own)
+{
+	return zevpn_mac_is_here(own) && (own->host == ZEVPN_MAC_HOST_HEARD || own->peer_active);
+}
+
+/* What bgpd is to have of this node */
+struct zevpn_mac_word {
+	bool said;
+	bool proxy;
+	bool is_static;
+	uint32_t seq;
+};
+
+extern struct zevpn_mac_word zevpn_mac_word(const struct zevpn_mac_owners *own);
+
+enum zevpn_mac_tell {
+	ZEVPN_MAC_TELL_NOTHING,
+	ZEVPN_MAC_TELL_ADD,
+	ZEVPN_MAC_TELL_DEL,
+};
+
+/*
+ * What bgpd is told now: was is the word in front of the event, elsewhere that
+ * the segment has changed. The caller notes in own->told what it could send.
+ */
+extern enum zevpn_mac_tell zevpn_mac_tell(const struct zevpn_mac_owners *own,
+					  const struct zevpn_mac_word *was, bool elsewhere);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* _ZEBRA_EVPN_MAC_OWNER_H */

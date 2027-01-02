@@ -396,7 +396,7 @@ static void zebra_evpn_adv_mac_only_del(struct zebra_evpn *zevpn, const struct e
 		zlog_debug("VNI %u: withdrawing IRB MAC %pEA (MAC-only)", zevpn->vni, macaddr);
 	UNSET_FLAG(mac->flags, ZEBRA_MAC_IRB_MAC_ONLY);
 	if (zebra_evpn_send_to_client_ok(zevpn))
-		zebra_evpn_mac_send_del_to_client(mac, false);
+		zebra_evpn_mac_send_del_to_client(mac);
 	zebra_evpn_adv_mac_release(zevpn, mac);
 }
 
@@ -439,7 +439,7 @@ static void zebra_evpn_adv_withdraw_mac_cb(struct hash_bucket *bucket, void *arg
 	struct zebra_mac *mac = bucket->data;
 
 	if (CHECK_FLAG(mac->flags, ZEBRA_MAC_LOCAL))
-		zebra_evpn_mac_send_del_to_client(mac, false);
+		zebra_evpn_mac_send_del_to_client(mac);
 }
 
 /* Withdraw every local MAC and MAC/IP route of the EVPN. */
