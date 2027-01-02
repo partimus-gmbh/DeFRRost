@@ -3139,7 +3139,9 @@ route with gateway IP.
    overlay index, and only the best path for each prefix is exported to EVPN.
    With the gateway IP option, all paths are exported to EVPN using AddPath,
    and each path's nexthop becomes the gateway IP of the corresponding type-5
-   paths.
+   paths. With the option and without it a path that is not valid, for example
+   because its next hop is not reachable, is not exported. It is exported when it
+   becomes valid.
 
    Note that EVPN will still perform its own bestpath selection for each EVPN
    prefix, and addpath must be properly configured in EVPN to enable

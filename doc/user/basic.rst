@@ -415,6 +415,10 @@ These behave in another way with the same configuration:
 - *An import of a kernel table takes no route of another VRF.* The table is the one of VRF
   ``red``: its routes appeared in the default VRF. *zebra* logs a warning now, see
   :ref:`zebra-table-import`.
+- *A tenant announces no IP prefix route for a path that is not valid.* With
+  ``gateway-ip`` it did, also while the next hop of the path was not reachable, and
+  the other leaves sent their packets here. The same holds for a ``network`` that is not
+  in the RIB, with ``network-requires-rib-route``.
 
 A stored file with the line ``evpn mh redirect-off`` goes through
 ``frr-convert`` (:ref:`frr-convert`), which writes it without the line: no
