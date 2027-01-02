@@ -60,12 +60,14 @@ bgp_addpath_names(enum bgp_addpath_strat strat)
 };
 
 /*
- * Returns if any peer is transmitting addpaths for a given afi/safi.
+ * Whether a receiver of the RIB of afi/safi takes more than the selected path.
+ * Unicast and labeled unicast have one slot, and a receiver of labeled unicast gets
+ * routes of both RIBs.
  */
 bool bgp_addpath_is_addpath_used(struct bgp_addpath_bgp_data *d, afi_t afi,
 				 safi_t safi)
 {
-	return d->total_peercount[afi][safi] > 0;
+	return d->total_peercount[afi][bgp_cfg_safi(BGP_CFG_ADDPATH_TX, safi)] > 0;
 }
 
 /*
@@ -178,6 +180,9 @@ void bgp_addpath_free_node_data(struct bgp_addpath_bgp_data *bd,
 {
 	int i;
 
+	/* the IDs of the paths of the RIB (bgp_rib_safi()) */
+	safi = bgp_rib_safi(safi);
+
 	for (i = 0; i < BGP_ADDPATH_MAX; i++) {
 		idalloc_drain_pool(bd->id_allocators[afi][safi][i],
 				   &(nd->free_ids[i]));
@@ -243,6 +248,16 @@ static void bgp_addpath_flush_type_rn(struct bgp *bgp, afi_t afi, safi_t safi,
 	}
 }
 
+static void bgp_addpath_flush_rib(struct bgp *bgp, afi_t afi, safi_t rib_safi,
+				  enum bgp_addpath_strat addpath_type)
+{
+	struct bgp_rib_iter it;
+	struct bgp_dest *dest;
+
+	for (dest = bgp_rib_first(&it, bgp->rib[afi][rib_safi]); dest; dest = bgp_rib_next(&it))
+		bgp_addpath_flush_type_rn(bgp, afi, rib_safi, addpath_type, dest);
+}
+
 /*
  * Purge all addpath ID's on a BGP instance associated with the addpath
  * strategy, and afi/safi combination. This lets us let go of all memory held to
@@ -253,14 +268,12 @@ static void bgp_addpath_flush_type_rn(struct bgp *bgp, afi_t afi, safi_t safi,
 static void bgp_addpath_flush_type(struct bgp *bgp, afi_t afi, safi_t safi,
 				   enum bgp_addpath_strat addpath_type)
 {
-	struct bgp_rib_iter it;
-	struct bgp_dest *dest;
-
 	/* the IDs of the paths of the RIB (bgp_rib_safi()) */
 	safi = bgp_rib_safi(safi);
 
-	for (dest = bgp_rib_first(&it, bgp->rib[afi][safi]); dest; dest = bgp_rib_next(&it))
-		bgp_addpath_flush_type_rn(bgp, afi, safi, addpath_type, dest);
+	bgp_addpath_flush_rib(bgp, afi, safi, addpath_type);
+	if (safi == SAFI_UNICAST && bgp->rib[afi][SAFI_LABELED_UNICAST])
+		bgp_addpath_flush_rib(bgp, afi, SAFI_LABELED_UNICAST, addpath_type);
 
 	idalloc_destroy(bgp->tx_addpath.id_allocators[afi][safi][addpath_type]);
 	bgp->tx_addpath.id_allocators[afi][safi][addpath_type] = NULL;
@@ -279,6 +292,19 @@ static void bgp_addpath_populate_path(struct id_alloc *allocator,
 	}
 }
 
+static void bgp_addpath_populate_rib(struct bgp *bgp, afi_t afi, safi_t rib_safi,
+				     struct id_alloc *allocator,
+				     enum bgp_addpath_strat addpath_type)
+{
+	struct bgp_path_info *bi;
+	struct bgp_rib_iter it;
+	struct bgp_dest *dest;
+
+	for (dest = bgp_rib_first(&it, bgp->rib[afi][rib_safi]); dest; dest = bgp_rib_next(&it))
+		for (bi = bgp_dest_get_bgp_path_info(dest); bi; bi = bi->next)
+			bgp_addpath_populate_path(allocator, bi, addpath_type);
+}
+
 /*
  * Compute addpath ID's on a BGP instance associated with the addpath strategy,
  * and afi/safi combination. Since we won't waste the time computing addpath IDs
@@ -289,9 +315,6 @@ static void bgp_addpath_populate_path(struct id_alloc *allocator,
 static void bgp_addpath_populate_type(struct bgp *bgp, afi_t afi, safi_t safi,
 				    enum bgp_addpath_strat addpath_type)
 {
-	struct bgp_path_info *bi;
-	struct bgp_rib_iter it;
-	struct bgp_dest *dest;
 	char buf[200];
 	struct id_alloc *allocator;
 
@@ -313,9 +336,9 @@ static void bgp_addpath_populate_type(struct bgp *bgp, afi_t afi, safi_t safi,
 
 	allocator = bgp->tx_addpath.id_allocators[afi][safi][addpath_type];
 
-	for (dest = bgp_rib_first(&it, bgp->rib[afi][safi]); dest; dest = bgp_rib_next(&it))
-		for (bi = bgp_dest_get_bgp_path_info(dest); bi; bi = bi->next)
-			bgp_addpath_populate_path(allocator, bi, addpath_type);
+	bgp_addpath_populate_rib(bgp, afi, safi, allocator, addpath_type);
+	if (safi == SAFI_UNICAST && bgp->rib[afi][SAFI_LABELED_UNICAST])
+		bgp_addpath_populate_rib(bgp, afi, SAFI_LABELED_UNICAST, allocator, addpath_type);
 }
 
 /*
