@@ -3,7 +3,7 @@
  * The settings of a neighbor of the default instance or of a view in its
  * address families, in the model: the policy side, see
  * bgp_model_neighbor.h, and the session side (below). Of the leaves that
- * name a route-map, list or filter those of name_rows[] are built, each
+ * name a policy, list or filter those of name_rows[] are built, each
  * in the families whose node of the classic CLI has its command, and
  * conditional advertisement (the unit conditional-advertisement/, one
  * setter pair) in unicast, multicast, labeled unicast and VPN: the shared
@@ -19,7 +19,7 @@
  * - plain rows: one leaf, one flag (af_flag_rows[]), or one leaf, one value
  *   with its setter pair (weight, advertised-prefix-limit,
  *   default-originate/enabled);
- * - the names: one leaf that names a route-map or a list, one name bgpd
+ * - the names: one leaf that names policies or a list, one text bgpd
  *   stores with its setter pair (name_rows[]);
  * - the next hop, one owner per family: route-server-client,
  *   next-hop-self/enabled and force, and next-hop-unchanged, which is
@@ -78,7 +78,6 @@
 
 #include "log.h"
 #include "printfrr.h"
-#include "routemap.h"
 #include "yang.h"
 #include "yang_wrappers.h"
 
@@ -154,13 +153,13 @@ static const struct af_flag_row {
 #define WEIGHT	       "weight"
 #define PMAX_OUT      "advertised-prefix-limit"
 #define ORIGINATE     "default-originate/enabled"
-#define ORIGINATE_MAP  "default-originate/route-map"
+#define ORIGINATE_MAP  "default-originate/policy"
 #define ALLOW_OWN     "allow-own-as"
-#define ALLOW_OWN_MAP  "allow-own-as-route-map"
+#define ALLOW_OWN_MAP  "allow-own-as-policy"
 #define ALLOW_OWN_RUN  "allow-own-as-only-consecutive"
-#define COND_AMAP      "conditional-advertisement/advertise-route-map"
+#define COND_AMAP      "conditional-advertisement/advertise-policy"
 #define COND_SENSE     "conditional-advertisement/condition"
-#define COND_CMAP      "conditional-advertisement/condition-route-map"
+#define COND_CMAP      "conditional-advertisement/condition-policy"
 #define SOO_KEY	      "site-of-origin/as2/global-admin"
 #define DAMP_ON	      "dampening/enabled"
 #define DAMP_HALF     "dampening/half-life"
@@ -242,13 +241,13 @@ enum name_kind {
 #define IN_FILTERS (IN_TABLES | FAM_FLOWSPEC)
 
 /*
- * The leaves of a family that name a route-map or a list (owner
+ * The leaves of a family that name policies or a list (owner
  * BGP_MODEL_PLAIN), each with the families that have it, what bgpd
  * stores the name in and the direction of the routes it applies to: the
  * setter and its removal redo the routes of that direction where the
  * name changes, inbound by a replay (planned by af_plan()), outbound by
  * the update group's advertisement (no session action). The rules make
- * sure that the route-map or list is in the tree.
+ * sure that the policies or the list are in the tree.
  */
 static const struct name_row {
 	const char *path;
@@ -257,15 +256,15 @@ static const struct name_row {
 	/* FILTER_IN or FILTER_OUT (RMAP_IN, RMAP_OUT) */
 	int direct;
 } name_rows[] = {
-	{ "import-route-map", IN_EVERY, NAME_ROUTE_MAP, FILTER_IN },
-	{ "export-route-map", IN_EVERY, NAME_ROUTE_MAP, FILTER_OUT },
+	{ "import-policy", IN_EVERY, NAME_ROUTE_MAP, FILTER_IN },
+	{ "export-policy", IN_EVERY, NAME_ROUTE_MAP, FILTER_OUT },
 	{ "import-prefix-list", IN_TABLES, NAME_PREFIX_LIST, FILTER_IN },
 	{ "export-prefix-list", IN_TABLES, NAME_PREFIX_LIST, FILTER_OUT },
 	{ "import-access-list", IN_TABLES, NAME_ACCESS_LIST, FILTER_IN },
 	{ "export-access-list", IN_TABLES, NAME_ACCESS_LIST, FILTER_OUT },
 	{ "import-as-path-list", IN_FILTERS, NAME_AS_PATH_LIST, FILTER_IN },
 	{ "export-as-path-list", IN_FILTERS, NAME_AS_PATH_LIST, FILTER_OUT },
-	{ "unsuppress-route-map", IN_TABLES, NAME_UNSUPPRESS_MAP, FILTER_OUT },
+	{ "unsuppress-policy", IN_TABLES, NAME_UNSUPPRESS_MAP, FILTER_OUT },
 };
 
 #define NAME_COUNT array_size(name_rows)
@@ -306,21 +305,21 @@ struct af_want {
 	/* 0: none */
 	uint32_t pmax_out;
 	/*
-	 * conditional advertisement: the advertise-map (NULL: none), with the
-	 * condition map and sense of its layer; values of the tree
+	 * conditional advertisement: the policies that choose the routes (NULL:
+	 * none), with those of the condition and the sense of their layer
 	 */
 	const char *cond_amap;
 	const char *cond_cmap;
 	bool cond_exist;
 	bool originate;
-	/* the route-map of default-originate, a value of the tree; NULL: none */
+	/* the policies of default-originate (bgp_model_names()); NULL: none */
 	const char *originate_map;
-	/* the names of name_rows[], values of the tree; NULL: none */
+	/* the names of name_rows[] (bgp_model_names()); NULL: none */
 	const char *names[NAME_COUNT];
 	/* the slot of the family (see above): allow-own-as is there, and its value */
 	bool allowas;
 	struct own_as_allowance own_as;
-	/* its route-map, a value of the tree; NULL: none */
+	/* its policies (bgp_model_names()); NULL: none */
 	const char *allowas_map;
 	/*
 	 * unicast whose slot labeled unicast of its AFI gives (it is enabled):
@@ -436,6 +435,14 @@ static const char *af_string(const struct bgp_model_layers *layers, size_t fam, 
 	char full[XPATH_MAXLEN];
 
 	return bgp_model_inherited_string(layers, af_path(full, sizeof(full), fam, path), NULL);
+}
+
+/* The names of a leaf-list, all of the one layer that writes it. */
+static const char *af_names(const struct bgp_model_layers *layers, size_t fam, const char *path)
+{
+	char full[XPATH_MAXLEN];
+
+	return bgp_model_inherited_names(layers, af_path(full, sizeof(full), fam, path));
 }
 
 static bool af_written(const struct bgp_model_layers *layers, size_t fam, const char *path)
@@ -612,8 +619,8 @@ static void family_resolve(const struct bgp_model_layers *layers, size_t fam, st
 		want->weight = af_written(layers, fam, WEIGHT);
 		want->weight_value = af_number(layers, fam, WEIGHT, 0);
 		/* the unit: the layer that writes the advertise-map gives all three */
-		want->cond_amap = af_string(layers, fam, COND_AMAP);
-		want->cond_cmap = af_string(layers, fam, COND_CMAP);
+		want->cond_amap = af_names(layers, fam, COND_AMAP);
+		want->cond_cmap = af_names(layers, fam, COND_CMAP);
 		text = af_string(layers, fam, COND_SENSE);
 		want->cond_exist = !text || strcmp(text, "non-exist") != 0;
 	}
@@ -622,7 +629,7 @@ static void family_resolve(const struct bgp_model_layers *layers, size_t fam, st
 		want->pmax_out = af_number(layers, fam, PMAX_OUT, 0);
 	if (has_leaf(fam, FAM_UNICAST)) {
 		want->originate = af_bool(layers, fam, ORIGINATE, false);
-		want->originate_map = af_string(layers, fam, ORIGINATE_MAP);
+		want->originate_map = af_names(layers, fam, ORIGINATE_MAP);
 		want->damp = af_bool(layers, fam, DAMP_ON, false);
 		/* the unit: the layer that writes half-life gives all four (bgp_vty.c's defaults) */
 		want->half = af_number(layers, fam, DAMP_HALF, DEFAULT_HALF_LIFE);
@@ -636,14 +643,14 @@ static void family_resolve(const struct bgp_model_layers *layers, size_t fam, st
 	}
 	for (i = 0; i < NAME_COUNT; i++)
 		if (has_leaf(fam, name_rows[i].in))
-			want->names[i] = af_string(layers, fam, name_rows[i].path);
+			want->names[i] = af_names(layers, fam, name_rows[i].path);
 	/* unreachability has allow-own-as too */
 	if (has_leaf(fam, IN_LIMITS)) {
 		/* a number, unlimited or origin (the union of the YANG) */
 		text = af_string(layers, fam, ALLOW_OWN);
 		want->allowas = text != NULL;
 		want->own_as = own_as_read(text, af_bool(layers, fam, ALLOW_OWN_RUN, false));
-		want->allowas_map = af_string(layers, fam, ALLOW_OWN_MAP);
+		want->allowas_map = af_names(layers, fam, ALLOW_OWN_MAP);
 	}
 	if (has_leaf(fam, IN_ROUTES))
 		want->soo = soo_resolve(layers, fam);
@@ -863,7 +870,7 @@ static enum bgp_cfg_result name_unset(struct peer *peer, size_t fam, size_t i,
 	return BGP_CFG_OK;
 }
 
-/* default-originate with its route-map: one call sets both (peer_default_originate_set()). */
+/* default-originate with its policies: one call sets both (peer_default_originate_set()). */
 static bool originate_differs(const struct peer *peer, size_t fam, const struct af_want *want)
 {
 	const char *name =
@@ -902,7 +909,7 @@ static bool pmax_out_differs(const struct peer *peer, size_t fam, const struct a
 	       peer->pmax_out[bgp_model_fam(fam)->afi][bgp_model_fam(fam)->safi] != want->pmax_out;
 }
 
-/* allow-own-as: the flag, the value and its route-map (one call sets all). */
+/* allow-own-as: the flag, the value and its policies (one call sets all). */
 static bool allowas_differs(const struct peer *peer, size_t fam, const struct af_want *want)
 {
 	afi_t afi = bgp_model_fam(fam)->afi;
@@ -1442,7 +1449,7 @@ static void family_apply(struct peer *peer, const char *address, size_t fam,
 			   bgp_neighbor_af_maximum_prefix_out_set(peer, afi, safi, want->pmax_out));
 	if (has_leaf(fam, FAM_UNICAST)) {
 		/*
-		 * with its route-map or none (the call removes a map it is not
+		 * with its policies or none (the call removes those it is not
 		 * given); the update group advertises again, no session action
 		 */
 		if (want->originate && originate_differs(peer, fam, want))

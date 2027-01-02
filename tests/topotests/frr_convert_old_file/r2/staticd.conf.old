@@ -1,0 +1,8 @@
+hostname edge2
+!
+ip route 10.20.0.0/16 blackhole
+ip route 172.20.0.0/16 blackhole
+ip route 10.21.0.0/16 blackhole tag 21
+ipv6 route 2001:db8:20::/64 blackhole
+ipv6 route 2001:db8:77::/64 blackhole
+!

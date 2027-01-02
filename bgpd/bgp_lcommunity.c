@@ -10,6 +10,7 @@
 #include "memory.h"
 #include "prefix.h"
 #include "command.h"
+#include "frrstr.h"
 #include "filter.h"
 #include "jhash.h"
 #include "stream.h"
@@ -428,6 +429,47 @@ static const char *lcommunity_gettoken(const char *str,
 	return p;
 }
 
+/* Large communities as text, with a space between them, each three numbers. */
+static bool lcommunity_text_valid(const char *community)
+{
+	int octets;
+	char **splits, **communities;
+	char *endptr;
+	int num, num_communities;
+	int invalid = 0;
+
+	frrstr_split(community, " ", &communities, &num_communities);
+
+	for (int j = 0; j < num_communities; j++) {
+		octets = 0;
+		frrstr_split(communities[j], ":", &splits, &num);
+
+		for (int i = 0; i < num; i++) {
+			if (!isdigit((unsigned char)*splits[i]))
+				/* strtoul() takes white space and a sign */
+				invalid++;
+			else if (strtoul(splits[i], &endptr, 10) > UINT_MAX)
+				/* Larger than 4 octets */
+				invalid++;
+			else if (*endptr)
+				/* Not all characters were digits */
+				invalid++;
+
+			octets++;
+			XFREE(MTYPE_TMP, splits[i]);
+		}
+		XFREE(MTYPE_TMP, splits);
+
+		if (octets != 3)
+			invalid++;
+
+		XFREE(MTYPE_TMP, communities[j]);
+	}
+	XFREE(MTYPE_TMP, communities);
+
+	return (invalid > 0) ? false : true;
+}
+
 /*
   Convert string to large community attribute.
   When type is already known, please specify both str and type.
@@ -440,7 +482,7 @@ struct lcommunity *lcommunity_str2com(const char *str)
 	struct lcommunity *lcom = NULL;
 	struct lcommunity_val lval;
 
-	if (!lcommunity_list_valid(str, LARGE_COMMUNITY_LIST_STANDARD))
+	if (!lcommunity_text_valid(str))
 		return NULL;
 
 	do {
@@ -451,19 +493,6 @@ struct lcommunity *lcommunity_str2com(const char *str)
 	} while (str);
 
 	return lcom;
-}
-
-bool lcommunity_include(struct lcommunity *lcom, uint8_t *ptr)
-{
-	int i;
-	uint8_t *lcom_ptr;
-
-	for (i = 0; i < lcom->size; i++) {
-		lcom_ptr = lcom->val + (i * LCOMMUNITY_SIZE);
-		if (memcmp(ptr, lcom_ptr, LCOMMUNITY_SIZE) == 0)
-			return true;
-	}
-	return false;
 }
 
 bool lcommunity_match(const struct lcommunity *lcom1,
@@ -494,41 +523,6 @@ bool lcommunity_match(const struct lcommunity *lcom1,
 		return true;
 	else
 		return false;
-}
-
-/* Delete one lcommunity. */
-void lcommunity_del_val(struct lcommunity *lcom, uint8_t *ptr)
-{
-	int i = 0;
-	int c = 0;
-
-	if (!lcom->val)
-		return;
-
-	while (i < lcom->size) {
-		if (memcmp(lcom->val + i * LCOMMUNITY_SIZE, ptr,
-			   LCOMMUNITY_SIZE)
-		    == 0) {
-			c = lcom->size - i - 1;
-
-			if (c > 0)
-				memmove(lcom->val + i * LCOMMUNITY_SIZE,
-					lcom->val + (i + 1) * LCOMMUNITY_SIZE,
-					c * LCOMMUNITY_SIZE);
-
-			lcom->size--;
-
-			if (lcom->size > 0)
-				lcom->val =
-					XREALLOC(MTYPE_LCOMMUNITY_VAL,
-						 lcom->val, lcom_length(lcom));
-			else {
-				XFREE(MTYPE_LCOMMUNITY_VAL, lcom->val);
-			}
-			return;
-		}
-		i++;
-	}
 }
 
 static struct lcommunity *bgp_aggr_lcommunity_lookup(

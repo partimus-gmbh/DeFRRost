@@ -11,7 +11,7 @@
 Following tests are covered to test BGP Multi-VRF Dynamic Route Leaking:
 1. Verify that with multiple tenant VRFs, dynamically imported routes are
     further advertised to eBGP peers.
-2. Verify the route-map operations along with dynamic import command
+2. Verify the policy operations along with dynamic import command
 3. Verify that deleting static routes from originating VRF also deletes
     routes from other VRFs and peers.
 4. Verify that deleting and adding "import" command multiple times shows
@@ -44,11 +44,10 @@ from lib.common_config import (
     reset_config_on_routers,
     verify_rib,
     step,
-    create_route_maps,
     create_static_routes,
-    create_prefix_lists,
-    create_bgp_community_lists,
+    create_policy,
 )
+from lib.policy_statements import communities, entry, prefix_list, regex_list, statement
 
 from lib.topolog import logger
 from lib.bgp import (
@@ -548,7 +547,7 @@ def test_dynamic_import_routes_advertised_to_ebgp_peers_p0(request):
 
 def test_dynamic_imported_matching_prefix_based_on_community_list_p0(request):
     """
-    Verify the route-map operations along with dynamic import command
+    Verify the policy operations along with dynamic import command
     """
 
     tgen = get_topogen()
@@ -582,70 +581,60 @@ def test_dynamic_imported_matching_prefix_based_on_community_list_p0(request):
                 tc_name, result
             )
 
-    step(
-        "Configure route-map to set community attribute for a specific " "prefix on R3"
-    )
+    step("Configure policy to set community attribute for a specific " "prefix on R3")
     for addr_type in ADDR_TYPES:
         input_dict_pf = {
             "r3": {
-                "prefix_lists": {
-                    addr_type: {
-                        "pflist_ABC_{}".format(addr_type): [
-                            {
-                                "seqid": 10,
-                                "network": NETWORK1_1[addr_type],
-                                "action": "permit",
-                            }
-                        ]
-                    }
+                "policy": {
+                    "prefix-list": [
+                        prefix_list(
+                            "pflist_ABC_{}".format(addr_type), NETWORK1_1[addr_type]
+                        )
+                    ]
                 }
             }
         }
-        result = create_prefix_lists(tgen, input_dict_pf)
+        result = create_policy(tgen, input_dict_pf)
         assert result is True, "Testcase {} : Failed \n Error: {}".format(
             tc_name, result
         )
 
     input_dict_cl = {
         "r3": {
-            "bgp_community_lists": [
-                {
-                    "community_type": "expanded",
-                    "action": "permit",
-                    "name": "COMM",
-                    "value": COMM_VAL_1,
-                }
-            ]
+            "policy": {
+                "community-regex-list": [
+                    regex_list("community-regex-list", "COMM", COMM_VAL_1)
+                ]
+            }
         }
     }
-    result = create_bgp_community_lists(tgen, input_dict_cl)
+    result = create_policy(tgen, input_dict_cl)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
     for addr_type in ADDR_TYPES:
         input_dict_rm = {
             "r3": {
-                "route_maps": {
-                    "rmap_XYZ_{}".format(addr_type): [
-                        {
-                            "action": "permit",
-                            "match": {
-                                addr_type: {
-                                    "prefix_lists": "pflist_ABC_{}".format(addr_type)
-                                }
-                            },
-                            "set": {"community": {"num": COMM_VAL_1}},
-                        }
+                "policy": {
+                    "policy-statement": [
+                        statement(
+                            "rmap_XYZ_{}".format(addr_type),
+                            entry(
+                                10,
+                                {"prefix-list": "pflist_ABC_{}".format(addr_type)},
+                                {"community": {"set": communities(COMM_VAL_1)}},
+                            ),
+                        )
                     ]
                 }
             }
         }
-        result = create_route_maps(tgen, input_dict_rm)
+        result = create_policy(tgen, input_dict_rm)
         assert result is True, "Testcase {} : Failed \n Error: {}".format(
             tc_name, result
         )
 
     step(
-        "Apply this route-map on R3 to set community under vrf RED/BLUE "
+        "Apply this policy on R3 to set community under vrf RED/BLUE "
         "while redistributing the prefixes into BGP"
     )
     temp = {}
@@ -658,7 +647,7 @@ def test_dynamic_imported_matching_prefix_based_on_community_list_p0(request):
                             {
                                 "redist_type": "static",
                                 "attribute": {
-                                    "route-map": "rmap_XYZ_{}".format(addr_type)
+                                    "policy": ["rmap_XYZ_{}".format(addr_type)]
                                 },
                             }
                         ]
@@ -678,7 +667,7 @@ def test_dynamic_imported_matching_prefix_based_on_community_list_p0(request):
         )
 
     step(
-        "Verify that specific prefixes matched in route-map have community "
+        "Verify that specific prefixes matched in policy have community "
         "attribute value 100:100 tagged"
     )
     input_dict_comm = {"community": COMM_VAL_1}
@@ -691,31 +680,38 @@ def test_dynamic_imported_matching_prefix_based_on_community_list_p0(request):
         )
 
     step(
-        "Configure a route-map for filtering the prefixes based on community "
+        "Configure a policy for filtering the prefixes based on community "
         "attribute while importing into default vrf"
     )
     for addr_type in ADDR_TYPES:
         input_dict_rm = {
             "r3": {
-                "route_maps": {
-                    "rmap_IMP_{}".format(addr_type): [
-                        {
-                            "action": "permit",
-                            "seq_id": 10,
-                            "match": {"community_list": {"id": "COMM"}},
-                            "set": {"community": {"num": COMM_VAL_2}},
-                        }
+                "policy": {
+                    "policy-statement": [
+                        statement(
+                            "rmap_IMP_{}".format(addr_type),
+                            entry(
+                                10,
+                                {
+                                    "community": {
+                                        "regex-list": "COMM",
+                                        "match": "any-member",
+                                    }
+                                },
+                                {"community": {"set": communities(COMM_VAL_2)}},
+                            ),
+                        )
                     ]
                 }
             }
         }
-        result = create_route_maps(tgen, input_dict_rm)
+        result = create_policy(tgen, input_dict_rm)
         assert result is True, "Testcase {} : Failed \n Error: {}".format(
             tc_name, result
         )
 
     step(
-        "Apply the route-map while Importing vrf RED/BLUE's prefixes into "
+        "Apply the policy while Importing vrf RED/BLUE's prefixes into "
         "GREEN vrf on router R3"
     )
     temp = {}
@@ -738,7 +734,7 @@ def test_dynamic_imported_matching_prefix_based_on_community_list_p0(request):
             {
                 addr_type: {
                     "unicast": {
-                        "import": {"vrf": "route-map rmap_IMP_{}".format(addr_type)}
+                        "import": {"import-policy": ["rmap_IMP_{}".format(addr_type)]}
                     }
                 }
             }
@@ -882,28 +878,36 @@ def test_dynamic_imported_matching_prefix_based_on_community_list_p0(request):
                     tc_name, result
                 )
 
-    # A route-map in use cannot be deleted: its entry denies and permits again.
+    # A policy in use cannot be deleted: its entry denies and permits again.
     for action, value in zip(["Deny", "Permit again"], [True, False]):
         step(
-            "{} in route-map IMP when import and route-maps "
+            "{} in policy IMP when import and policies "
             "are applied in vrf GREEN".format(action)
         )
         for addr_type in ADDR_TYPES:
+            accept = {"community": {"set": communities(COMM_VAL_2)}}
             input_dict_rm = {
                 "r3": {
-                    "route_maps": {
-                        "rmap_IMP_{}".format(addr_type): [
-                            {
-                                "action": "deny" if value else "permit",
-                                "seq_id": 10,
-                                "match": {"community_list": {"id": "COMM"}},
-                                "set": {"community": {"num": COMM_VAL_2}},
-                            }
+                    "policy": {
+                        "policy-statement": [
+                            statement(
+                                "rmap_IMP_{}".format(addr_type),
+                                entry(
+                                    10,
+                                    {
+                                        "community": {
+                                            "regex-list": "COMM",
+                                            "match": "any-member",
+                                        }
+                                    },
+                                    "reject" if value else accept,
+                                ),
+                            )
                         ]
                     }
                 }
             }
-            result = create_route_maps(tgen, input_dict_rm)
+            result = create_policy(tgen, input_dict_rm)
             assert result is True, "Testcase {} : Failed \n Error: {}".format(
                 tc_name, result
             )

@@ -328,8 +328,8 @@ Route Filtering
 
 Standard BGP filtering mechanisms apply:
 
-- Route-maps for import/export policies
-- Prefix-lists for prefix filtering
+- Import and export policies (:ref:`policy`)
+- Prefix lists for prefix filtering
 - Community matching for policy control
 - AS-path filtering
 
@@ -395,7 +395,7 @@ Security Considerations
 
 - Enable unreachability SAFI only with trusted peers
 - Use BGP TCP-AO (RFC 5925) or MD5 authentication for session protection
-- Implement prefix filtering using route-maps
+- Implement prefix filtering using policies
 - Monitor UI-RIB size and growth patterns
 - Configure maximum-prefix limits for unreachability address-family
 - Consider information leakage implications (reveals network topology)

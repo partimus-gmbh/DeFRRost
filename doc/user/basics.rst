@@ -8,11 +8,13 @@ Basics
    :maxdepth: 2
 
    basic
+   frr-convert
    extlog
    vtysh
    md-cli
+   policy
+   policy-rewrite
    filter
-   routemap
    affinitymap
    ipv6
    kernel

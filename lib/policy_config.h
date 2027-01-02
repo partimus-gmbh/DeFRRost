@@ -19,6 +19,7 @@
 #ifndef _FRR_POLICY_CONFIG_H
 #define _FRR_POLICY_CONFIG_H
 
+#include "policy_chain.h"
 #include "policy_object.h"
 #include "policy_statement.h"
 
@@ -83,6 +84,19 @@ extern void policy_config_statement_set(struct policy_config *config, struct pol
  * is told each statement that reaches a name which changed.
  */
 extern void policy_config_settle(void);
+
+/*
+ * Ask the statements of a chain, whose kind is POLICY_STATEMENT, about a route
+ * (policy_apply()). A name that nothing defines rejects the route, the names
+ * behind it are not asked. False for NULL: what a place does that names no
+ * policy is up to the place, which looks for its chain first. result may be
+ * NULL.
+ */
+extern bool policy_chain_apply(const struct policy_chain *chain, const struct policy_route *route,
+			       struct policy_result *result);
+/* Whether a statement of such a chain answers yes (policy_chain_answer()). False for NULL. */
+extern bool policy_chain_contains(const struct policy_chain *chain, enum policy_question question,
+				  unsigned int family);
 
 #ifdef __cplusplus
 }

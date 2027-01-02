@@ -18,7 +18,8 @@
 #include "frrevent.h"
 #include "lib_vty.h"
 #include "northbound.h"
-#include "routemap.h"
+#include "policy_module.h"
+#include "vrf.h"
 #include "vty.h"
 #include "yang.h"
 
@@ -26,7 +27,8 @@ static struct event_loop *master;
 
 static const struct frr_yang_module_info *const modules[] = {
 	&frr_filter_info,
-	&frr_route_map_info,
+	&frr_vrf_info,
+	&frr_policy_info,
 };
 
 static int failed;
@@ -82,8 +84,8 @@ static bool diff_has(struct nb_config_cbs *changes, const char *module)
 	return false;
 }
 
-#define PL "/frr-filter:lib/prefix-list[type='ipv4'][name='PL']"
-#define RM "/frr-route-map:lib/route-map[name='RM']"
+#define AL "/frr-filter:lib/access-list[type='ipv4'][name='AL']"
+#define PS "/frr-policy:policy/policy-statement[name='PS']"
 
 int main(int argc, char **argv)
 {
@@ -99,31 +101,31 @@ int main(int argc, char **argv)
 	nb_init(master, modules, array_size(modules), false);
 
 	config = nb_config_dup(running_config);
-	edit(config, NB_OP_MODIFY, RM "/entry[sequence='5']/action", "permit");
-	edit(config, NB_OP_MODIFY, PL "/entry[sequence='5']/action", "permit");
-	edit(config, NB_OP_MODIFY, PL "/entry[sequence='5']/ipv4-prefix", "10.0.0.0/8");
+	edit(config, NB_OP_MODIFY, PS "/default-action/type", "accept");
+	edit(config, NB_OP_MODIFY, AL "/entry[sequence='5']/action", "permit");
+	edit(config, NB_OP_MODIFY, AL "/entry[sequence='5']/ipv4-prefix", "10.0.0.0/8");
 
 	drop_top(config, "frr-filter");
-	drop_top(config, "frr-route-map");
-	edit(config, NB_OP_MODIFY, RM "/entry[sequence='5']/action", "permit");
-	edit(config, NB_OP_MODIFY, PL "/entry[sequence='5']/action", "permit");
-	edit(config, NB_OP_MODIFY, PL "/entry[sequence='5']/ipv4-prefix", "10.0.0.0/8");
+	drop_top(config, "frr-policy");
+	edit(config, NB_OP_MODIFY, PS "/default-action/type", "accept");
+	edit(config, NB_OP_MODIFY, AL "/entry[sequence='5']/action", "permit");
+	edit(config, NB_OP_MODIFY, AL "/entry[sequence='5']/ipv4-prefix", "10.0.0.0/8");
 	check("first node: an edit that adds a module sorting first holds the tree by it",
 	      held_first(config));
 
 	copy = nb_config_dup(config);
 	check("first node: a copy holds every module of the tree",
-	      has(copy->dnode, PL) && has(copy->dnode, RM));
+	      has(copy->dnode, AL) && has(copy->dnode, PS));
 	nb_config_free(copy);
 
 	copy = nb_config_dup(running_config);
 	nb_config_replace(copy, config, true);
 	check("first node: a replace holds every module of the tree",
-	      has(copy->dnode, PL) && has(copy->dnode, RM));
+	      has(copy->dnode, AL) && has(copy->dnode, PS));
 
 	nb_config_diff(running_config, config, &changes);
 	check("first node: a diff against the tree sees every module",
-	      diff_has(&changes, "frr-filter") && diff_has(&changes, "frr-route-map"));
+	      diff_has(&changes, "frr-filter") && diff_has(&changes, "frr-policy"));
 	nb_config_diff_del_changes(&changes);
 
 	nb_config_free(copy);

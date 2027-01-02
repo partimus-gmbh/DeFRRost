@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 /*
- * An entry of an access- or prefix-list that changes from any of its forms
+ * An entry of an access list that changes from any of its forms
  * into any other one, in one commit and in two: it decides as an entry that
  * was made in the new form.
  *
@@ -15,7 +15,6 @@
 #include "frrevent.h"
 #include "lib_vty.h"
 #include "northbound.h"
-#include "plist.h"
 #include "prefix.h"
 #include "printfrr.h"
 #include "vty.h"
@@ -51,7 +50,6 @@ static const char *const probes6[] = {
 	"2001:db8:1::/48", "2001:db8:1:2::/64", "2001:db8:1:2::3/128", "2001:db8:2::/48", "::/0",
 	"fd00::1/128",
 };
-static const char *const probes_mac[] = { "02:00:00:00:00:01", "02:00:00:00:00:02" };
 
 static const struct form access4[] = {
 	{ { { "ipv4-prefix", "10.1.0.0/16" } }, "PPP... PPP..." },
@@ -109,34 +107,6 @@ static const struct form access6[] = {
 	{ { { "any", NULL } }, "PPPPPP PPPPPP" },
 };
 
-static const struct form access_mac[] = {
-	{ { { "mac", "02:00:00:00:00:01" } }, "P." },
-	{ { { "any", NULL } }, "PP" },
-};
-
-static const struct form plist4[] = {
-	{ { { "ipv4-prefix", "10.1.0.0/16" } }, "P....." },
-	{ { { "ipv4-prefix", "10.1.0.0/16" }, { "ipv4-prefix-length-lesser-or-equal", "24" } },
-	  "PP...." },
-	{ { { "ipv4-prefix", "10.1.0.0/16" }, { "ipv4-prefix-length-greater-or-equal", "24" } },
-	  ".PP..." },
-	{ { { "ipv4-prefix", "10.1.0.0/16" },
-	    { "ipv4-prefix-length-greater-or-equal", "20" },
-	    { "ipv4-prefix-length-lesser-or-equal", "28" } },
-	  ".P...." },
-	{ { { "ipv4-prefix", "0.0.0.0/0" } }, "....P." },
-	{ { { "any", NULL } }, "PPPPPP" },
-};
-
-static const struct form plist6[] = {
-	{ { { "ipv6-prefix", "2001:db8:1::/48" } }, "P....." },
-	{ { { "ipv6-prefix", "2001:db8:1::/48" }, { "ipv6-prefix-length-lesser-or-equal", "64" } },
-	  "PP...." },
-	{ { { "ipv6-prefix", "2001:db8:1::/48" }, { "ipv6-prefix-length-greater-or-equal", "64" } },
-	  ".PP..." },
-	{ { { "any", NULL } }, "PPPPPP" },
-};
-
 static const struct family {
 	const char *list;
 	const char *type;
@@ -149,11 +119,6 @@ static const struct family {
 	{ "access-list", "ipv4", AFI_IP, access4, array_size(access4), probes4,
 	  array_size(probes4) },
 	{ "access-list", "ipv6", AFI_IP6, access6, array_size(access6), probes6,
-	  array_size(probes6) },
-	{ "access-list", "mac", AFI_L2VPN, access_mac, array_size(access_mac), probes_mac,
-	  array_size(probes_mac) },
-	{ "prefix-list", "ipv4", AFI_IP, plist4, array_size(plist4), probes4, array_size(probes4) },
-	{ "prefix-list", "ipv6", AFI_IP6, plist6, array_size(plist6), probes6,
 	  array_size(probes6) },
 };
 
@@ -206,33 +171,23 @@ static void edit_form(struct nb_config *candidate, const struct family *fam, con
 
 static void decided(const struct family *fam, const char *name, char *buf)
 {
-	bool access = !strcmp(fam->list, "access-list");
 	struct prefix p, src;
 	size_t i;
 
 	for (i = 0; i < fam->probes_count; i++) {
 		str2prefix(fam->probes[i], &p);
-		if (access)
-			*buf++ = access_list_apply(access_list_lookup(fam->afi, name), &p) ==
-						 FILTER_PERMIT
-					 ? 'P'
-					 : '.';
-		else
-			*buf++ = prefix_list_apply(prefix_list_lookup(fam->afi, name), &p) ==
-						 PREFIX_PERMIT
-					 ? 'P'
-					 : '.';
+		*buf++ = access_list_apply(access_list_lookup(fam->afi, name), &p) == FILTER_PERMIT
+				 ? 'P'
+				 : '.';
 	}
-	if (access && fam->afi != AFI_L2VPN) {
-		*buf++ = ' ';
-		str2prefix(fam->afi == AFI_IP ? "10.1.2.3/32" : "2001:db8:1:2::3/128", &src);
-		for (i = 0; i < fam->probes_count; i++) {
-			str2prefix(fam->probes[i], &p);
-			*buf++ = access_list_apply_sadr(access_list_lookup(fam->afi, name), &src,
-							&p, NULL) == FILTER_PERMIT
-					 ? 'P'
-					 : '.';
-		}
+	*buf++ = ' ';
+	str2prefix(fam->afi == AFI_IP ? "10.1.2.3/32" : "2001:db8:1:2::3/128", &src);
+	for (i = 0; i < fam->probes_count; i++) {
+		str2prefix(fam->probes[i], &p);
+		*buf++ = access_list_apply_sadr(access_list_lookup(fam->afi, name), &src, &p,
+						NULL) == FILTER_PERMIT
+				 ? 'P'
+				 : '.';
 	}
 	*buf = '\0';
 }
@@ -250,11 +205,6 @@ static void notice(void)
 }
 
 static void access_notice(struct access_list *access)
-{
-	notice();
-}
-
-static void plist_notice(struct prefix_list *plist)
 {
 	notice();
 }
@@ -410,11 +360,8 @@ int main(int argc, char **argv)
 	debug_init();
 	nb_init(master, modules, array_size(modules), false);
 	access_list_init();
-	prefix_list_init();
 	access_list_add_hook(access_notice);
 	access_list_delete_hook(access_notice);
-	prefix_list_add_hook(plist_notice);
-	prefix_list_delete_hook(plist_notice);
 
 	for (i = 0; i < array_size(families); i++)
 		family_cases(&families[i]);

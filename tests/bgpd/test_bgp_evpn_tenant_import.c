@@ -48,7 +48,6 @@
 #include "frrevent.h"
 #include "hash.h"
 #include "printfrr.h"
-#include "routemap.h"
 #include "stream.h"
 #include "vrf.h"
 #include "workqueue.h"
@@ -75,6 +74,7 @@
 #include "bgpd/bgp_zebra.h"
 
 #include "tests/bgpd/test_bgp_evpn_attached.h"
+#include "tests/bgpd/test_bgp_policies.h"
 #include "tests/bgpd/test_bgp_evpn_rt2_receive.h"
 #include "tests/bgpd/test_bgp_model_evpn_zebra.h"
 #include "tests/bgpd/test_bgp_model_process.h"
@@ -1511,31 +1511,16 @@ static void route_target_cases(void)
 	}
 }
 
-/* The neighbor's inbound route-map: the clauses up to one without a name, or (NULL) none. */
-struct clause {
-	const char *set;
-	const char *value;
-};
-
-static void policy_set(enum route_map_type type, const struct clause *clauses)
+/* The import policy of the neighbor (policy_put()), NULL for none. */
+static void policy_set(const char *text)
 {
 	struct bgp_filter *filter = &from->filter[AFI_L2VPN][SAFI_EVPN];
-	static char map_name[] = POLICY;
-	struct route_map_index *index;
 
-	if (ROUTE_MAP_IN(filter)) {
-		route_map_delete(ROUTE_MAP_IN(filter));
-		bgp_rmap_bind(&filter->map[RMAP_IN], NULL);
-	}
-	if (!clauses)
-		return;
-	route_map_get(map_name);
-	bgp_rmap_bind(&filter->map[RMAP_IN], map_name);
-	index = route_map_index_get(ROUTE_MAP_IN(filter), type, 10);
-	for (; clauses->set; clauses++)
-		given("a clause of the route-map",
-		      route_map_add_set(index, clauses->set, clauses->value) ==
-			      RMAP_COMPILE_SUCCESS);
+	bgp_rmap_bind(&filter->map[RMAP_IN], text ? POLICY : NULL);
+	if (text)
+		policy_put(POLICY, text);
+	else
+		policy_gone(POLICY);
 }
 
 /* The policy changes and the neighbor's routes are stored: they go through it again. */
@@ -1553,24 +1538,22 @@ static bool copy_has(const struct route *r, vni_t label, const struct ethaddr *r
 	       !memcmp(bgp_attr_get_rmac(copy->attr), rmac, ETH_ALEN);
 }
 
-static const struct clause none[] = { {} };
-static const struct clause other_mac[] = { { "extcommunity evpn rmac", "02:00:00:00:03:02" }, {} };
-static const struct clause group_mac[] = { { "extcommunity evpn rmac", "01:00:5e:00:00:01" }, {} };
+static const char none[] = "reject";
+static const char other_mac[] = "accept set-router-mac 02:00:00:00:03:02";
+static const char group_mac[] = "accept set-router-mac 01:00:5e:00:00:01";
 /* the route targets come back, the router MAC does not */
-static const struct clause zero_gateway[] = { { "evpn gateway-ip ipv4", "0.0.0.0" }, {} };
-static const struct clause no_mac[] = { { "extcommunity", "none" },
-					{ "extcommunity rt", ROUTES_RT },
-					{} };
+static const char zero_gateway[] = "accept set-gateway-ip 0.0.0.0";
+static const char no_mac[] = "accept set-rt 65001:100,65001:4000";
 
 /* The import reads what the inbound policy left, not what the neighbor sent. */
 static void policy_cases(void)
 {
-	static const struct clause no_label[] = { { "evpn rt2-mpls-label2", "none" }, {} };
-	static const struct clause zero_label[] = { { "evpn rt2-mpls-label2", "0" }, {} };
+	static const char no_label[] = "accept set-rt2-label2 none";
+	static const char zero_label[] = "accept set-rt2-label2 0";
 	struct form f = usable[0], gateway = usable[1];
 	const struct route host = { &f, 210 }, via = { &gateway, 210 };
 
-	policy_set(RMAP_PERMIT, other_mac);
+	policy_set(other_mac);
 	f.rmac = NULL;
 	receive(&host);
 	check("a policy sets the router MAC of a route without one",
@@ -1591,13 +1574,13 @@ static void policy_cases(void)
 	      copy_has(&host, L3VNI, &other_rmac));
 	withdraw(&host);
 
-	policy_set(RMAP_PERMIT, no_mac);
+	policy_set(no_mac);
 	receive(&host);
 	given("the route a policy took its communities from", !!received(&host));
 	check("a policy takes the router MAC", !copy_in(red, &host));
 	withdraw(&host);
 
-	policy_set(RMAP_PERMIT, group_mac);
+	policy_set(group_mac);
 	gateway.gateway = true;
 	receive(&via);
 	check("a policy sets a group router MAC on a route with a gateway IP",
@@ -1606,18 +1589,18 @@ static void policy_cases(void)
 
 	/* it stands for a gateway that nothing resolves, not for a route without one */
 	gateway.gateway = false;
-	policy_set(RMAP_PERMIT, zero_gateway);
+	policy_set(zero_gateway);
 	receive(&via);
 	given("the route a policy gave a gateway IP of zero", !!received(&via));
 	check("a policy sets a gateway IP of zero", !copy_in(red, &via));
 	withdraw(&via);
 
-	policy_set(RMAP_PERMIT, no_label);
+	policy_set(no_label);
 	receive(&host);
 	check("a policy takes the second label", !copy_in(red, &host));
 	withdraw(&host);
 
-	policy_set(RMAP_PERMIT, zero_label);
+	policy_set(zero_label);
 	receive(&host);
 	check("a policy sets the second label to zero", !copy_in(red, &host));
 	withdraw(&host);
@@ -1631,7 +1614,7 @@ static void policy_cases(void)
 	check("a policy sets the second label of a route of GRE and VXLAN to zero",
 	      copy_has(&host, 1, &peer_rmac));
 	withdraw(&host);
-	policy_set(RMAP_PERMIT, NULL);
+	policy_set(NULL);
 }
 
 /* The policy changes under a route: with a stored one at once, else by the next UPDATE. */
@@ -1642,30 +1625,30 @@ static void policy_change_cases(void)
 
 	receive(&host);
 	drain_all();
-	policy_set(RMAP_PERMIT, other_mac);
+	policy_set(other_mac);
 	red_asks_again();
 	check("a policy changes, no route stored: the copy is that of the policy before",
 	      copy_has(&host, L3VNI, &peer_rmac));
 	receive(&host);
 	check("a policy changes, no route stored: the neighbor sends the route again",
 	      copy_has(&host, L3VNI, &other_rmac));
-	policy_set(RMAP_DENY, none);
+	policy_set(none);
 	receive(&host);
 	check("a policy refuses the route", !copy_in(red, &host));
 	drain_all();
-	policy_set(RMAP_PERMIT, NULL);
+	policy_set(NULL);
 
 	SET_FLAG(*flags, PEER_FLAG_SOFT_RECONFIG);
 	receive(&host);
 	drain_all();
-	policy_set(RMAP_PERMIT, other_mac);
+	policy_set(other_mac);
 	stored_replay();
 	check("a policy changes, the route stored: it sets another router MAC",
 	      copy_has(&host, L3VNI, &other_rmac));
-	policy_set(RMAP_PERMIT, no_mac);
+	policy_set(no_mac);
 	stored_replay();
 	check("a policy changes, the route stored: it takes the router MAC", !copy_in(red, &host));
-	policy_set(RMAP_PERMIT, NULL);
+	policy_set(NULL);
 	stored_replay();
 	check("a policy changes, the route stored: there is none",
 	      copy_has(&host, L3VNI, &peer_rmac));

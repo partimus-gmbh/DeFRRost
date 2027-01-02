@@ -8,8 +8,8 @@
 Each daemon is a backend of mgmtd through one client, and mgmtd's xpath
 registry shows what it subscribes to: its configuration, operational
 state and RPC paths, each daemon with exactly the paths below. Every
-client subscribes to the access- and prefix-lists, the route-maps and the
-key chains where its process loads their module, the profile of defaults,
+client subscribes to the access lists, the policies and the key chains
+where its process loads their module, the profile of defaults,
 host and logging, and takes the logging RPCs, also a daemon with no paths
 of its own and one whose file mgmtd does not read. Every client gets its
 first configuration.
@@ -21,8 +21,9 @@ bfdd, pbrd and sharpd.
 import os
 
 import pytest
-from lib import policy_model
 from lib.mgmt_edit import config_loads_ok
+from lib.policy_statements import ACCESS_LISTS as FILTER
+from lib.policy_statements import ROOT as POLICY
 from lib.topogen import Topogen
 from munet.testing.util import retry
 
@@ -53,8 +54,6 @@ EXTRA = [
 ]
 
 DEFAULTS = "/frr-defaults:defaults"
-FILTER = policy_model.FILTERS
-ROUTE_MAP = policy_model.ROUTE_MAPS
 SYSTEM = "/frr-system:system"
 FRR_KEY_CHAINS = "/frr-key-chain:key-chains"
 SERVICES = "/frr-services:services"
@@ -71,7 +70,8 @@ EXPECTED = {
             "/frr-affinity-map:lib",
             FILTER,
             SYSTEM,
-            ROUTE_MAP,
+            POLICY,
+            VRF + "/linux-vrf",
             "/frr-router:router",
             "/frr-interface:lib",
             "/frr-vrf:lib",
@@ -109,9 +109,8 @@ EXPECTED = {
         "config": {
             SYSTEM,
             "/frr-bgp:bgp",
-            policy_model.BGP_LISTS,
             FILTER,
-            ROUTE_MAP,
+            POLICY,
             VRF + "/linux-vrf",
             VRF + "/type",
             VRF + "/frr-bgp:bgp",
@@ -149,7 +148,8 @@ EXPECTED = {
     "ospfd": {
         "config": {
             FILTER,
-            ROUTE_MAP,
+            POLICY,
+            VRF + "/linux-vrf",
             DEFAULTS,
             SYSTEM,
             FRR_KEY_CHAINS,
@@ -159,7 +159,8 @@ EXPECTED = {
     "ospf6d": {
         "config": {
             FILTER,
-            ROUTE_MAP,
+            POLICY,
+            VRF + "/linux-vrf",
             DEFAULTS,
             SYSTEM,
             FRR_KEY_CHAINS,
@@ -169,11 +170,12 @@ EXPECTED = {
     "isisd": {
         "config": {
             FILTER,
-            ROUTE_MAP,
+            POLICY,
             DEFAULTS,
             SYSTEM,
             "/frr-isisd:isis",
             "/frr-interface:lib",
+            VRF + "/linux-vrf",
             FRR_KEY_CHAINS,
             "/frr-affinity-map:lib",
         },

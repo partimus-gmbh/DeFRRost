@@ -285,6 +285,13 @@ void policy_prefix_set_entry(const struct policy_prefix_set *set, uint32_t index
 	entry->hits = table->hits[index];
 }
 
+void policy_prefix_set_clear(struct policy_prefix_set *set, uint32_t index)
+{
+	const struct table *table = entry_table(set, &index);
+
+	table->hits[index] = 0;
+}
+
 struct policy_prefix_builder *policy_prefix_builder_new(void)
 {
 	return XCALLOC(MTYPE_POLICY_PREFIX_SET, sizeof(struct policy_prefix_builder));

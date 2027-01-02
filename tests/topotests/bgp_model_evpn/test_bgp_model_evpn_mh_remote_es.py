@@ -57,7 +57,8 @@ import sys
 
 import pytest
 from lib import topotest
-from lib import policy_model
+from lib.policy_statements import ROOT as POLICIES
+from lib.policy_statements import at_statement, entry, policy, statement
 from lib.evpn import (
     evpn_bgp_macip_esis,
     evpn_kernel_nexthop_group,
@@ -938,15 +939,12 @@ def r2_med(r2, on):
     "r2 sends its EVPN routes to r1 with the MED 50 (on), or without."
     leaf = (
         BGP + "/neighbor[address='192.168.1.1']/address-family/l2vpn-evpn"
-        "/export-route-map"
+        "/export-policy"
     )
     if on:
-        med = policy_model.entry(
-            10, "permit", actions=[policy_model.action("set-metric", 50)]
-        )
-        maps = policy_model.route_maps(policy_model.route_map("MED50", med))
-        edit_ok(r2, "merge", policy_model.ROUTE_MAPS, maps)
-        evpn = {"l2vpn-evpn": {"export-route-map": "MED50"}}
+        maps = policy(statement("MED50", entry(10, {}, {"metric": {"set": 50}})))
+        edit_ok(r2, "merge", POLICIES, maps)
+        evpn = {"l2vpn-evpn": {"export-policy": ["MED50"]}}
         neighbor = {"address": "192.168.1.1", "address-family": evpn}
         edit_ok(r2, "merge", BGP, {"frr-bgp:bgp": {"neighbor": [neighbor]}})
     else:
@@ -954,7 +952,7 @@ def r2_med(r2, on):
             r2,
             [
                 ("remove", leaf, None),
-                ("delete", policy_model.at_route_map("MED50"), None),
+                ("delete", at_statement("MED50"), None),
             ],
         )
 

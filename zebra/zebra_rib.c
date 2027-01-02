@@ -16,7 +16,6 @@
 #include "nexthop.h"
 #include "prefix.h"
 #include "prefix.h"
-#include "routemap.h"
 #include "sockunion.h"
 #include "srcdest_table.h"
 #include "table.h"
@@ -43,7 +42,6 @@
 #include "zebra/zebra_ns.h"
 #include "zebra/zebra_rib_update.h"
 #include "zebra/zebra_rnh.h"
-#include "zebra/zebra_routemap.h"
 #include "zebra/zebra_vrf.h"
 #include "zebra/zebra_services.h"
 #include "zebra/zebra_vxlan.h"
@@ -1556,16 +1554,14 @@ static void rib_process(struct route_node *rn)
 					 * and fib route, or only selected
 					 * or only fib
 					 *
-					 * This entry was denied by the 'ip
-					 * protocol
-					 * table' route-map, we need to delete
-					 * it */
+					 * This entry was rejected by the install
+					 * filter of the protocol table, we need to
+					 * delete it */
 					if (re != old_selected) {
 						if (IS_ZEBRA_DEBUG_RIB)
-							zlog_debug(
-								"%s: (%s:%u:%u)%pRN: imported via import-table but denied by the ip protocol table route-map",
-								__func__, VRF_LOGNAME(vrf),
-								vrf_id, re->table, rn);
+							zlog_debug("%s: (%s:%u:%u)%pRN: imported via import-table but rejected by the install filter of the protocol table",
+								   __func__, VRF_LOGNAME(vrf),
+								   vrf_id, re->table, rn);
 						rib_unlink(rn, re);
 						continue;
 					} else
@@ -2049,7 +2045,6 @@ static void rib_process_result_import_table_add(struct route_node *rn, struct ro
 {
 	struct zebra_vrf *zvrf;
 	rib_dest_t *dest;
-	const char *rmap_name;
 	afi_t afi;
 	safi_t safi;
 
@@ -2073,8 +2068,7 @@ static void rib_process_result_import_table_add(struct route_node *rn, struct ro
 		if (!is_zebra_import_table_enabled(afi, safi, re->vrf_id, re->table))
 			continue;
 
-		rmap_name = zebra_get_import_table_route_map(afi, safi, re->table);
-		zebra_add_import_table_entry(zvrf, safi, rn, re, rmap_name);
+		zebra_add_import_table_entry(zvrf, safi, rn, re);
 	}
 }
 

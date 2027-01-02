@@ -14,6 +14,7 @@
 #include "qobj.h"
 #include "compiler.h"
 #include "northbound.h"
+#include "policy_file.h"
 #include "zlog_live.h"
 #include "libfrr.h"
 #include "mgmt_fe_client.h"
@@ -423,9 +424,32 @@ extern int vty_show_refuse(struct vty *vty, bool use_json, const char *format, .
  */
 extern void vty_pass_fd(struct vty *vty, int fd);
 
-extern FILE *vty_open_config(const char *config_file, char *config_default_dir);
+/*
+ * The file, or its backup put into its place. NULL: *answer is
+ * POLICY_FILE_NOT_THERE, or POLICY_FILE_OLD_FORMAT for a backup that is
+ * refused, which stays where it is. The log says why.
+ */
+extern FILE *vty_open_config(const char *config_file, char *config_default_dir,
+			     enum policy_file_answer *answer);
+/*
+ * Read the configuration file and run its lines. The file is read whole before
+ * the first of them, and none is run for another answer than POLICY_FILE_READ,
+ * the log says why. After a read error the lines in front of it are run. A
+ * backup takes the place of a file that is not there.
+ */
+extern enum policy_file_answer vty_load_config(struct nb_config *config, const char *config_file,
+					       char *config_default_dir);
+/* The same, false for POLICY_FILE_NOT_THERE alone. */
 extern bool vty_read_config(struct nb_config *config, const char *config_file,
 			    char *config_default_dir);
+/*
+ * The same file again while the daemon runs. before() makes room for the new
+ * configuration and after() puts it into force, both may be NULL. Neither is
+ * called when the file is not there, is not read to its end or is refused: what
+ * runs goes on.
+ */
+extern void vty_reload_config(const char *config_file, char *config_default_dir,
+			      void (*before)(void), void (*after)(void));
 extern void vty_read_file(struct nb_config *config, FILE *confp);
 extern bool vty_read_file_finish(struct vty *vty, struct nb_config *config);
 extern void vty_time_print(struct vty *vty, int cr);

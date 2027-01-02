@@ -51,7 +51,15 @@ sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
 from lib import topotest
-from lib import policy_model
+from lib.policy_statements import (
+    ROOT,
+    at_statement,
+    entry,
+    found,
+    policy,
+    running,
+    statement,
+)
 from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib.common_config import retry
 from lib.mgmt_edit import (
@@ -402,17 +410,13 @@ def test_bgp_aigp_running_config():
         neighbors["192.168.7.101"].get("aigp") is True
     ), "r7, neighbor 192.168.7.101 aigp not in running: {}".format(bgp)
 
-    running = datastore(r7, "running", policy_model.ROUTE_MAPS)
-    for sequence, value in ((10, "igp-metric"), (20, "72")):
-        entry = policy_model.entry_at(running, "route-map", "rmap", sequence)
-        assert entry is not None, "r7, rmap {} not in running: {}".format(
-            sequence, running
-        )
-        want = policy_model.value_of(policy_model.action("aigp-metric", value))
-        assert policy_model.action_values(entry, "aigp-metric") == [
-            want
-        ], "r7, rmap {} set aigp-metric {} not in running: {}".format(
-            sequence, value, entry
+    tree = running(r7)
+    for name, value in ((10, "igp"), (20, 72)):
+        held = found(tree, "policy-statement", "rmap", name)
+        assert held is not None, "r7, rmap {} not in running: {}".format(name, tree)
+        got = held["action"].get("aigp-metric", {}).get("set")
+        assert str(got) == str(value), "r7, rmap {} aigp-metric {}, not {}".format(
+            name, got, value
         )
     assert not neighbors["192.168.7.102"].get(
         "aigp"
@@ -431,15 +435,8 @@ def test_bgp_aigp_metric_zero():
     edit_ok(
         r7,
         "merge",
-        policy_model.ROUTE_MAPS,
-        policy_model.route_maps(
-            policy_model.route_map(
-                "rmap",
-                policy_model.entry(
-                    20, actions=[policy_model.action("aigp-metric", "0")]
-                ),
-            )
-        ),
+        ROOT,
+        policy(statement("rmap", entry(20, {}, {"aigp-metric": {"set": "0"}}))),
     )
 
     result = check_aigp_metric(r6, "10.0.0.72/32", 0)
@@ -458,7 +455,7 @@ def test_bgp_aigp_no_set_metric():
     edit_ok(
         r7,
         "delete",
-        policy_model.at_action("rmap", 20, "aigp-metric"),
+        at_statement("rmap", 20) + "/action/aigp-metric",
     )
 
     result = check_aigp_metric(r6, "10.0.0.72/32", None)
@@ -477,14 +474,9 @@ def test_bgp_aigp_outbound_route_map():
     edit_ok(
         r6,
         "merge",
-        policy_model.ROUTE_MAPS,
-        policy_model.route_maps(
-            policy_model.route_map(
-                "set-nexthop",
-                policy_model.entry(
-                    10, actions=[policy_model.action("aigp-metric", "100")]
-                ),
-            )
+        ROOT,
+        policy(
+            statement("set-nexthop", entry(10, {}, {"aigp-metric": {"set": "100"}}))
         ),
     )
 

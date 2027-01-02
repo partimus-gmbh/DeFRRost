@@ -46,19 +46,30 @@ EXTRA_DIST += \
 	tests/ospf6d/test_neighbor_lifecycle.py \
 	# end
 
-# what ospf6d keeps of a route-map it asked about a route
+# what ospf6d keeps of a policy it asked about a route
 if OSPF6D
-check_PROGRAMS += tests/ospf6d/test_ospf6_routemap_object
+check_PROGRAMS += tests/ospf6d/test_ospf6_policy_routes
 endif
-tests_ospf6d_test_ospf6_routemap_object_CFLAGS = $(TESTS_CFLAGS)
-tests_ospf6d_test_ospf6_routemap_object_CPPFLAGS = $(TESTS_CPPFLAGS)
-tests_ospf6d_test_ospf6_routemap_object_LDADD = $(OSPF6_TEST_LDADD)
-tests_ospf6d_test_ospf6_routemap_object_SOURCES = \
-	tests/ospf6d/test_ospf6_routemap_object.c \
-	tests/lib/routemap_object.h \
-	tests/lib/routemap_takers.h \
+tests_ospf6d_test_ospf6_policy_routes_CFLAGS = $(TESTS_CFLAGS)
+tests_ospf6d_test_ospf6_policy_routes_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_ospf6d_test_ospf6_policy_routes_LDADD = $(OSPF6_TEST_LDADD)
+tests_ospf6d_test_ospf6_policy_routes_SOURCES = \
+	tests/ospf6d/test_ospf6_policy_routes.c \
 	# end
-EXTRA_DIST += tests/ospf6d/test_ospf6_routemap_object.py
+EXTRA_DIST += tests/ospf6d/test_ospf6_policy_routes.py
+
+# the policies that the lines of ospf6d name, and why one of them is refused
+if OSPF6D
+check_PROGRAMS += tests/ospf6d/test_ospf6_policy_bind
+endif
+tests_ospf6d_test_ospf6_policy_bind_CFLAGS = $(TESTS_CFLAGS)
+tests_ospf6d_test_ospf6_policy_bind_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_ospf6d_test_ospf6_policy_bind_LDADD = $(OSPF6_TEST_LDADD)
+tests_ospf6d_test_ospf6_policy_bind_SOURCES = \
+	tests/ospf6d/test_ospf6_policy_bind.c \
+	tests/ospfd/policy_bind_test.h \
+	# end
+EXTRA_DIST += tests/ospf6d/test_ospf6_policy_bind.py
 
 # the conditions and actions of ospf6d for a policy
 if OSPF6D
@@ -88,20 +99,6 @@ tests_ospf6d_test_ospf6_policy_render_SOURCES = \
 nodist_tests_ospf6d_test_ospf6_policy_render_SOURCES = yang/frr-policy.yang.c
 EXTRA_DIST += tests/ospf6d/test_ospf6_policy_render.py
 
-# the route-maps of the daemon against the policies that the converter makes of them
-if OSPF6D
-check_PROGRAMS += tests/ospf6d/test_ospf6_policy_old_new
-endif
-tests_ospf6d_test_ospf6_policy_old_new_CFLAGS = $(TESTS_CFLAGS)
-tests_ospf6d_test_ospf6_policy_old_new_CPPFLAGS = $(TESTS_CPPFLAGS)
-tests_ospf6d_test_ospf6_policy_old_new_LDADD = $(OSPF6_TEST_LDADD)
-tests_ospf6d_test_ospf6_policy_old_new_SOURCES = \
-	tests/ospf6d/test_ospf6_policy_old_new.c \
-	tests/lib/policy_old_new.h \
-	# end
-nodist_tests_ospf6d_test_ospf6_policy_old_new_SOURCES = yang/frr-policy.yang.c
-EXTRA_DIST += tests/ospf6d/test_ospf6_policy_old_new.py
-
 # the default route that ospf6d announces, over the setting, the table and zebra
 if OSPF6D
 check_PROGRAMS += tests/ospf6d/test_ospf6_default
@@ -111,3 +108,34 @@ tests_ospf6d_test_ospf6_default_CPPFLAGS = $(TESTS_CPPFLAGS)
 tests_ospf6d_test_ospf6_default_LDADD = $(OSPF6_TEST_LDADD)
 tests_ospf6d_test_ospf6_default_SOURCES = tests/ospf6d/test_ospf6_default.c
 EXTRA_DIST += tests/ospf6d/test_ospf6_default.py
+
+# what ospf6d does once behind a commit that changed policies
+if OSPF6D
+check_PROGRAMS += tests/ospf6d/test_ospf6_policy_step
+endif
+tests_ospf6d_test_ospf6_policy_step_CFLAGS = $(TESTS_CFLAGS)
+tests_ospf6d_test_ospf6_policy_step_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_ospf6d_test_ospf6_policy_step_LDADD = $(OSPF6_TEST_LDADD)
+tests_ospf6d_test_ospf6_policy_step_LDFLAGS = $(AM_LDFLAGS) \
+	-Wl,--wrap=ospf6_schedule_abr_task \
+	-Wl,--wrap=ospf6_interface_advertise_update \
+	-Wl,--wrap=ospf6_zebra_no_redistribute \
+	-Wl,--wrap=ospf6_zebra_redistribute \
+	# end
+tests_ospf6d_test_ospf6_policy_step_SOURCES = \
+	tests/ospf6d/test_ospf6_policy_step.c \
+	tests/ospf6d/test_ospf6_policy_step.h \
+	# end
+EXTRA_DIST += tests/ospf6d/test_ospf6_policy_step.py
+
+# what ospf6d asks the policies that a place holds
+if OSPF6D
+check_PROGRAMS += tests/ospf6d/test_ospf6_policy_ask
+endif
+tests_ospf6d_test_ospf6_policy_ask_CFLAGS = $(TESTS_CFLAGS)
+tests_ospf6d_test_ospf6_policy_ask_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_ospf6d_test_ospf6_policy_ask_LDADD = $(OSPF6_TEST_LDADD)
+tests_ospf6d_test_ospf6_policy_ask_SOURCES = \
+	tests/ospf6d/test_ospf6_policy_ask.c \
+	# end
+EXTRA_DIST += tests/ospf6d/test_ospf6_policy_ask.py

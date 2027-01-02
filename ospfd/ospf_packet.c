@@ -23,7 +23,6 @@
 #endif
 #include "vrf.h"
 #include "lib_errors.h"
-#include "plist.h"
 
 #include "ospfd/ospfd.h"
 #include "ospfd/ospf_network.h"
@@ -3530,14 +3529,8 @@ static enum ospf_read_return_enum ospf_read_helper(struct ospf *ospf)
 	 * source address and ignore the packet if it doesn't match. A filter
 	 * whose list nothing defines matches nothing.
 	 */
-	if (oi && OSPF_IF_PARAM(oi, nbr_filter)) {
-		struct prefix ip_src_prefix = { AF_INET, IPV4_MAX_BITLEN, { 0 } };
-
-		ip_src_prefix.u.prefix4 = iph->ip_src;
-		if (prefix_list_apply(OSPF_IF_PARAM(oi, nbr_filter),
-				      (struct prefix *)&(ip_src_prefix)) != PREFIX_PERMIT)
-			return OSPF_READ_CONTINUE;
-	}
+	if (oi && !ospf_neighbor_prefixes_permit(OSPF_IF_PARAM(oi, nbr_filter), iph->ip_src))
+		return OSPF_READ_CONTINUE;
 
 	/*
 	 * ospf_verify_header() relies on a valid "oi" and thus can be called

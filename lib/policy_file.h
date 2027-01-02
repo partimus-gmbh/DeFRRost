@@ -11,6 +11,8 @@
  * route-map where a list of policies belongs. A section with a syntax error
  * is asked up to its end all the same, its reader says what is wrong with it.
  *
+ * A reader asks in front of the first line that it gives to anybody.
+ *
  * No I/O and no log.
  *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
@@ -31,11 +33,13 @@ enum policy_file_answer {
 	POLICY_FILE_READ,
 	POLICY_FILE_NOT_THERE,
 	POLICY_FILE_OLD_FORMAT,
+	/* It is there and could not be read. A reader's own, nobody is asked for it. */
+	POLICY_FILE_NOT_READ,
 };
 
 /* The first member of the old format. */
 struct policy_file_old {
-	/* with its module, when the file has it. A long name is cut. */
+	/* its text, with its module when the file has it. A long name is cut. */
 	char name[64];
 	unsigned int line;
 };
@@ -51,8 +55,12 @@ extern enum policy_file_answer policy_file_ask(const char *text, size_t len,
 extern bool policy_section_is_old(const char *json, size_t len, unsigned int line,
 				  struct policy_file_old *old);
 
-/* What is said about the file at path, two lines. Returns as snprintfrr(). */
-extern int policy_file_say(char *buf, size_t size, const char *path,
+/*
+ * What is said about the text that is called what: one line, and with path, the
+ * file to convert, a second one. The last has no line end. Returns as
+ * snprintfrr().
+ */
+extern int policy_file_say(char *buf, size_t size, const char *what, const char *path,
 			   const struct policy_file_old *old);
 
 #ifdef __cplusplus

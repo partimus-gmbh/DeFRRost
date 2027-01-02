@@ -15,7 +15,7 @@
 #include "pim_oil.h"
 #include "pim_nht.h"
 #include "pim_dm.h"
-#include "pim_routemap.h"
+#include "pim_filter.h"
 #if PIM_IPV == 6
 #include "pim6_mld.h"
 #endif
@@ -193,13 +193,10 @@ static bool tib_sg_downstream_receivers_remain(struct pim_instance *pim, pim_sga
 					       struct interface *proxy_ifp)
 {
 	struct pim_interface *pim_proxy = proxy_ifp->info;
-	struct prefix_sg pfx;
 	struct interface *ifp;
 
 	if (!pim_proxy)
 		return false;
-
-	pim_sg_to_prefix(&sg, &pfx);
 
 	FOR_ALL_INTERFACES (pim->vrf, ifp) {
 		if (ifp == leave_oif || ifp == proxy_ifp)
@@ -207,7 +204,7 @@ static bool tib_sg_downstream_receivers_remain(struct pim_instance *pim, pim_sga
 		if (!tib_sg_ifp_has_downstream_interest(ifp, sg))
 			continue;
 		/* Same filter path used when creating the proxy join. */
-		if (!pim_filter_match(&pim_proxy->gm_proxy_filter, &pfx, proxy_ifp, ifp))
+		if (!pim_filter_match(&pim_proxy->gm_proxy_filter, &sg, proxy_ifp, ifp))
 			continue;
 		return true;
 	}
@@ -268,21 +265,19 @@ void tib_sg_downstream_ifaces_foreach(struct pim_instance *pim, pim_sgaddr sg,
 				      void (*cb)(struct interface *ifp, void *arg), void *arg)
 {
 	struct pim_interface *pim_proxy;
-	struct prefix_sg pfx;
 	struct interface *ifp;
 
 	if (!proxy_ifp || !proxy_ifp->info)
 		return;
 
 	pim_proxy = proxy_ifp->info;
-	pim_sg_to_prefix(&sg, &pfx);
 
 	FOR_ALL_INTERFACES (pim->vrf, ifp) {
 		if (ifp == skip_ifp || ifp == proxy_ifp)
 			continue;
 		if (!tib_sg_ifp_has_downstream_interest(ifp, sg))
 			continue;
-		if (!pim_filter_match(&pim_proxy->gm_proxy_filter, &pfx, proxy_ifp, ifp))
+		if (!pim_filter_match(&pim_proxy->gm_proxy_filter, &sg, proxy_ifp, ifp))
 			continue;
 		cb(ifp, arg);
 	}
@@ -303,9 +298,6 @@ void tib_sg_proxy_join_prune_check(struct pim_instance *pim, pim_sgaddr sg,
 			continue;
 
 		if (pim_ifp->gm_enable && pim_ifp->gm_proxy) {
-			struct prefix_sg pfx;
-
-			pim_sg_to_prefix(&sg, &pfx);
 			/*
 			 * Apply the proxy route-map only to joins.  Prunes must
 			 * always run so tightening the filter without cycling
@@ -317,10 +309,10 @@ void tib_sg_proxy_join_prune_check(struct pim_instance *pim, pim_sgaddr sg,
 			 * route-map would accept.
 			 */
 			if (join) {
-				if (!pim_filter_match(&pim_ifp->gm_proxy_filter, &pfx, ifp, oif)) {
+				if (!pim_filter_match(&pim_ifp->gm_proxy_filter, &sg, ifp, oif)) {
 					if (PIM_DEBUG_GM_TRACE)
-						zlog_debug("%s: proxy join for SG%pPSG from %s to %s filtered due to route-map",
-							   __func__, &pfx, oif->name, ifp->name);
+						zlog_debug("%s: proxy join for SG%pSG from %s to %s filtered due to route-map",
+							   __func__, &sg, oif->name, ifp->name);
 					continue;
 				}
 				pim_if_gm_join_add(ifp, sg.grp, sg.src, GM_JOIN_PROXY);

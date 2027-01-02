@@ -66,6 +66,8 @@ def as_it_was(tgen):
 
 def link(tgen, name, state):
     lab.run(tgen.gears["h1"], "ip link set %s %s" % (LINK[name], state))
+    if state == "down":
+        lab.has_left(tgen, name)
 
 
 def ports(leaf1, leaf2):

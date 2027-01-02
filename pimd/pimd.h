@@ -12,7 +12,6 @@
 #include "libfrr.h"
 #include "prefix.h"
 #include "vty.h"
-#include "plist.h"
 #include "filter.h"
 
 #include "pim_addr.h"
@@ -291,9 +290,5 @@ void pim_router_terminate(void);
 
 void pim_init(void);
 void pim_terminate(void);
-
-extern void pim_route_map_init(void);
-extern void pim_route_map_terminate(void);
-void pim_prefix_list_update(struct prefix_list *plist);
 
 #endif /* PIMD_H */

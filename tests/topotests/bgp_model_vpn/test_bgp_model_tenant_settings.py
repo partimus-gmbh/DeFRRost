@@ -142,6 +142,25 @@ def test_an_on_off_setting_reaches_the_tenant(tgen, path, value, line):
     assert line not in red_lines(r1), red_lines(r1)
 
 
+def test_a_reflecting_tenant_that_keeps_the_attributes(tgen):
+    """The actions of an export policy change reflected routes unless
+    apply-outbound-set-actions is false: written with each value, and not
+    written. The base instance stays."""
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    r1 = tgen.gears["r1"]
+    path = "route-reflection/apply-outbound-set-actions"
+    line = "bgp route-reflector allow-outbound-policy"
+    base = base_lines(r1)
+    assert line in red_lines(r1), red_lines(r1)
+    for value in (False, True, False):
+        commit_red(r1, nested(path, value))
+        assert (line in red_lines(r1)) == value, red_lines(r1)
+        assert base_lines(r1) == base, "RED's commit changed the base instance"
+    remove_red(r1, path)
+    assert line in red_lines(r1), red_lines(r1)
+
+
 @pytest.mark.parametrize("path,value,line", NUMBERS)
 def test_a_number_setting_reaches_the_tenant(tgen, path, value, line):
     if tgen.routers_have_failure():

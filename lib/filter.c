@@ -15,7 +15,6 @@
 #include "darr.h"
 #include "policy_hold.h"
 #include "policy_hold_engines.h"
-#include "routemap.h"
 #include "libfrr.h"
 #include "northbound_cli.h"
 #include "json.h"
@@ -23,12 +22,6 @@
 DEFINE_MTYPE_STATIC(LIB, ACCESS_LIST, "Access List");
 DEFINE_MTYPE_STATIC(LIB, ACCESS_LIST_STR, "Access List Str");
 DEFINE_MTYPE_STATIC(LIB, ACCESS_FILTER, "Access Filter");
-
-/* Static structure for mac access_list's master. */
-static struct access_master access_master_mac = {
-	NULL,
-	NULL,
-};
 
 /* Static structure for IPv4 access_list's master. */
 static struct access_master access_master_ipv4 = {
@@ -56,8 +49,6 @@ static struct access_master *access_master_get(afi_t afi)
 		return &access_master_ipv4;
 	else if (afi == AFI_IP6)
 		return &access_master_ipv6;
-	else if (afi == AFI_L2VPN)
-		return &access_master_mac;
 	return NULL;
 }
 
@@ -67,7 +58,7 @@ static struct access_master *access_master_get(afi_t afi)
  */
 static void access_hook_add(struct access_list *access)
 {
-	if (policy_hold_tell(POLICY_ACCESS_LIST, access->obj.afi, access->name))
+	if (policy_hold_tell(access->obj.afi, access->name))
 		return;
 	if (access_master_get(access->obj.afi)->add_hook)
 		access_master_get(access->obj.afi)->add_hook(access);
@@ -75,7 +66,7 @@ static void access_hook_add(struct access_list *access)
 
 static void access_hook_delete(struct access_list *access)
 {
-	if (policy_hold_tell(POLICY_ACCESS_LIST, access->obj.afi, access->name))
+	if (policy_hold_tell(access->obj.afi, access->name))
 		return;
 	if (access_master_get(access->obj.afi)->delete_hook)
 		access_master_get(access->obj.afi)->delete_hook(access);
@@ -376,7 +367,6 @@ void access_list_delete(struct access_list *access)
 		policy_object_edit(&access->obj, access->head, NULL);
 	policy_object_undefine(&access->obj);
 
-	route_map_notify_dependencies(access->name, RMAP_EVENT_FILTER_DELETED);
 	access_hook_delete(access);
 	policy_object_release(&access->obj);
 }
@@ -507,19 +497,15 @@ enum filter_type access_list_apply_sadr(struct access_list *access, union prefix
 /* Add hook function. */
 void access_list_add_hook(void (*func)(struct access_list *access))
 {
-	policy_hold_hook_check(func);
 	access_master_ipv4.add_hook = func;
 	access_master_ipv6.add_hook = func;
-	access_master_mac.add_hook = func;
 }
 
 /* Delete hook function. */
 void access_list_delete_hook(void (*func)(struct access_list *access))
 {
-	policy_hold_hook_check(func);
 	access_master_ipv4.delete_hook = func;
 	access_master_ipv6.delete_hook = func;
-	access_master_mac.delete_hook = func;
 }
 
 /* the setters write the hooks of all families */
@@ -544,7 +530,6 @@ void access_list_changed(struct access_list *access)
 {
 	/* Run hook function. */
 	access_hook_add(access);
-	route_map_notify_dependencies(access->name, RMAP_EVENT_FILTER_ADDED);
 }
 
 /*
@@ -694,27 +679,6 @@ static int filter_show(struct vty *vty, const char *name, afi_t afi,
 }
 
 /* show MAC access list - this only has MAC filters for now*/
-DEFUN (show_mac_access_list,
-       show_mac_access_list_cmd,
-       "show mac access-list",
-       SHOW_STR
-       "mac access lists\n"
-       "List mac access lists\n")
-{
-	return filter_show(vty, NULL, AFI_L2VPN, false);
-}
-
-DEFUN (show_mac_access_list_name,
-       show_mac_access_list_name_cmd,
-       "show mac access-list ACCESSLIST_MAC_NAME",
-       SHOW_STR
-       "mac access lists\n"
-       "List mac access lists\n"
-       "mac address\n")
-{
-	return filter_show(vty, argv[3]->arg, AFI_L2VPN, false);
-}
-
 DEFUN_NOSH (show_ip_access_list,
        show_ip_access_list_cmd,
        "show ip access-list [json]",
@@ -845,7 +809,6 @@ static void config_write_access_zebra(struct vty *vty, struct filter *mfilter,
 {
 	struct filter_zebra *filter;
 	struct prefix *p;
-	char buf[BUFSIZ];
 
 	filter = &mfilter->u.zfilter;
 	p = &filter->prefix;
@@ -856,37 +819,14 @@ static void config_write_access_zebra(struct vty *vty, struct filter *mfilter,
 	} else {
 		if (p->prefixlen == 0 && !filter->exact)
 			vty_out(vty, " any");
-		else if (p->family == AF_INET6 || p->family == AF_INET)
-			vty_out(vty, " %pFX%s", p,
-				filter->exact ? " exact-match" : "");
-		else if (p->family == AF_ETHERNET) {
-			if (p->prefixlen == 0)
-				vty_out(vty, " any");
-			else
-				vty_out(vty, " %s",
-					prefix_mac2str(&(p->u.prefix_eth), buf,
-						       sizeof(buf)));
-		}
+		else
+			vty_out(vty, " %pFX%s", p, filter->exact ? " exact-match" : "");
 
 		vty_out(vty, "\n");
 	}
 }
 
-static void access_list_reset_mac(void)
-{
-	struct access_list *access;
-
-	while ((access = access_list_next(AFI_L2VPN, NULL)))
-		access_list_delete(access);
-}
-
 /* Install vty related command. */
-static void access_list_init_mac(void)
-{
-	install_element(ENABLE_NODE, &show_mac_access_list_cmd);
-	install_element(ENABLE_NODE, &show_mac_access_list_name_cmd);
-}
-
 static void access_list_reset_ipv4(void)
 {
 	struct access_list *access;
@@ -915,7 +855,6 @@ static void access_list_autocomplete(vector comps, struct cmd_token *token)
 {
 	access_list_autocomplete_afi(AFI_IP, comps, token);
 	access_list_autocomplete_afi(AFI_IP6, comps, token);
-	access_list_autocomplete_afi(AFI_L2VPN, comps, token);
 }
 
 static void access_list4_autocomplete(vector comps, struct cmd_token *token)
@@ -928,21 +867,12 @@ static void access_list6_autocomplete(vector comps, struct cmd_token *token)
 	access_list_autocomplete_afi(AFI_IP6, comps, token);
 }
 
-static void access_list_mac_autocomplete(vector comps, struct cmd_token *token)
-{
-	access_list_autocomplete_afi(AFI_L2VPN, comps, token);
-}
-
 static const struct cmd_variable_handler access_list_handlers[] = {
-	{.tokenname = "ACCESSLIST_NAME",
-	 .completions = access_list_autocomplete},
-	{.tokenname = "ACCESSLIST4_NAME",
-	 .completions = access_list4_autocomplete},
-	{.tokenname = "ACCESSLIST6_NAME",
-	 .completions = access_list6_autocomplete},
-	{.tokenname = "ACCESSLIST_MAC_NAME",
-	 .completions = access_list_mac_autocomplete},
-	{.completions = NULL}};
+	{ .tokenname = "ACCESSLIST_NAME", .completions = access_list_autocomplete },
+	{ .tokenname = "ACCESSLIST4_NAME", .completions = access_list4_autocomplete },
+	{ .tokenname = "ACCESSLIST6_NAME", .completions = access_list6_autocomplete },
+	{ .completions = NULL }
+};
 
 static void access_list_reset_ipv6(void)
 {
@@ -964,8 +894,7 @@ void access_list_init_new(bool in_backend)
 
 	access_list_init_ipv4();
 	access_list_init_ipv6();
-	access_list_init_mac();
-	policy_hold_engine_set(POLICY_ACCESS_LIST, true);
+	policy_hold_engine_set();
 }
 
 void access_list_init(void)
@@ -977,7 +906,6 @@ void access_list_reset(void)
 {
 	access_list_reset_ipv4();
 	access_list_reset_ipv6();
-	access_list_reset_mac();
 }
 
 void access_list_terminate(void)

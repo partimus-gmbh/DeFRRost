@@ -57,14 +57,13 @@ extern void bgp_model_all_instances_shown(struct bgp_model_all_instances_shown *
  * process's list (frr_daemon_info.yang_modules). The BGP model, with the
  * VRFs (the root list vrf, which frr-bgp and frr-services augment). A
  * unit program loads the same tables. The tables of lib need filter.h,
- * if.h, routemap.h, vrf.h and keychain.h, those of bgpd
- * bgp_routemap_nb.h, bgp_model_bmp.h and bgp_model_rpki.h.
+ * if.h, policy_module.h, vrf.h and keychain.h, those of bgpd bgp_model_bmp.h
+ * and bgp_model_rpki.h.
  */
 #define BGP_MODEL_YANG_MODULES                                                                    \
-	&frr_filter_info, &frr_interface_info, &frr_route_map_info, &frr_vrf_bgpd_info,           \
-		&frr_bgp_route_map_info, &frr_services_bgpd_info, &frr_bgp_info,                  \
-		&frr_bgp_policy_info, &frr_bgp_bmp_info, &frr_bgp_rpki_info, &frr_bfd_bgpd_info,  \
-		&frr_key_chain_validate_info
+	&frr_filter_info, &frr_interface_info, &frr_policy_info, &frr_vrf_bgpd_info,              \
+		&frr_services_bgpd_info, &frr_bgp_info, &frr_bgp_bmp_info, &frr_bgp_rpki_info,    \
+		&frr_bfd_bgpd_info, &frr_key_chain_validate_info
 
 extern const struct frr_yang_module_info frr_bgp_info;
 /* The classic VRFs and the root list vrf, whose entries are bgpd's objects (bgp_model.c). */
@@ -73,8 +72,6 @@ extern const struct frr_yang_module_info frr_vrf_bgpd_info;
 extern const struct frr_yang_module_info frr_services_bgpd_info;
 /* The BFD profiles a neighbor names, held for validation (bgp_model.c). */
 extern const struct frr_yang_module_info frr_bfd_bgpd_info;
-/* The match lists and aliases of BGP (frr-bgp-policy), bgpd/bgp_model_policy.c. */
-extern const struct frr_yang_module_info frr_bgp_policy_info;
 
 struct bgp_cfg_out;
 
@@ -100,19 +97,6 @@ extern void bgp_model_soft_version_flags(bool on, bool latest, bool *old_flag, b
  * silent "no" would read the leaf as another value.
  */
 extern bool bgp_model_value_is(const struct lyd_node *inst, const char *path, const char *name);
-
-/*
- * The rules of frr-bgp-policy that read nothing but the candidate: what
- * bgpd would refuse of the lists and aliases, or leave out as a repeat.
- * mgmtd runs them at the commit, also while bgpd is away, and bgpd runs
- * them on what it receives.
- */
-extern int bgp_model_policy_rules(const struct nb_config *candidate,
-				  const struct nb_config_cbs *changes, char *errmsg,
-				  size_t errmsg_len);
-
-/* mgmtd's view of frr-bgp-policy: no config callbacks, only the rules. */
-extern const struct frr_yang_module_info frr_bgp_policy_cli_info;
 
 /*
  * The leaves of a tree: inst is a node of the tree, NULL for none, path is
@@ -238,8 +222,8 @@ enum bgp_model_unit {
 	BGP_MODEL_UNIT_PREFIX_LIMIT,
 	BGP_MODEL_UNIT_ADDPATH,
 	/*
-	 * Below a family container: conditional-advertisement/advertise-route-map
-	 * keys the condition and condition-route-map beside it (one classic
+	 * Below a family container: conditional-advertisement/advertise-policy
+	 * keys the condition and condition-policy beside it (one classic
 	 * command sets all three).
 	 */
 	BGP_MODEL_UNIT_COND_ADV,
@@ -377,6 +361,18 @@ extern const struct lyd_node *bgp_model_item_next(const struct lyd_node *layer, 
 						  const struct lyd_node *at);
 
 /*
+ * The names of the leaf-list at path below inst, in their order, as one text
+ * with a space between them: what a binding of bgpd holds (bgp_policy_bind.h).
+ * NULL where inst does not write it. It is there until the tree of the commit
+ * is applied (bgp_model_names_end()), bgpd/bgp_model.c.
+ */
+extern const char *bgp_model_names(const struct lyd_node *inst, const char *path);
+/* The same of the layer that a neighbor has the leaf-list from. */
+extern const char *bgp_model_inherited_names(const struct bgp_model_layers *layers,
+					     const char *path);
+extern void bgp_model_names_end(void);
+
+/*
  * The rules of a neighbor on its resolved values: whether they refuse, and
  * the text in text, as one line. The walk of bgp_model_instance_rules()
  * puts "neighbor ADDRESS: " in front, for an interface neighbor
@@ -396,11 +392,10 @@ extern bool bgp_model_unicast_labeled_refused(const char *afi, bool unicast, boo
  */
 extern bool bgp_model_neighbor_address_refused(const char *address, char *text, size_t size);
 /*
- * The name of a group: refused where a route-map's `match peer` or
- * `match src-peer` reads it as something else than a group name, an IPv4
- * or IPv6 address or the word local (route_match_peer_compile(),
- * bgpd/bgp_routemap.c). The walk of bgp_model_instance_rules() puts
- * "group NAME: " in front.
+ * The name of a group: refused where it is an IPv4 or IPv6 address. A show
+ * takes a neighbor by its address or by the name of its group
+ * (peer_lookup_in_view()) and reads such a name as the address. The walk of
+ * bgp_model_instance_rules() puts "group NAME: " in front.
  */
 extern bool bgp_model_group_name_refused(const char *name, char *text, size_t size);
 
@@ -1010,9 +1005,9 @@ extern void bgp_model_evpn_waiting(const struct lyd_node *root,
 /* gateway-ip or readvertise-evpn-routes written while advertise is not enable */
 #define BGP_MODEL_EVPN_NO_ADVERTISE                                                               \
 	"this setting shapes the advertised IP prefix routes: write advertise enable in the family"
-/* export-route-map written where the family has no route for it (evpn_maps_validate()) */
+/* export-policy written where the family has no route for it (evpn_maps_validate()) */
 #define BGP_MODEL_EVPN_MAP_NO_ROUTE                                                               \
-	"the map has no IP prefix route to judge: write enable for advertise or "                 \
+	"the policy has no IP prefix route to judge: write enable for advertise or "              \
 	"originate-default-route in the family, or for advertise-subnet-prefix-route in a "       \
 	"bridge domain of the vrf"
 /* behind "rd RD is in A and in B: " */
@@ -1282,6 +1277,12 @@ struct bgp_model_session_in {
  * one-administrative-domain, the external-only attribute codes) asks it.
  */
 extern enum bgp_model_session bgp_model_session_of(const struct bgp_model_session_in *in);
+/*
+ * The session type of neighbor, an entry of either kind with its layers, from
+ * the values it resolves to. BGP_MODEL_SESSION_NO_AS also without a remote-as.
+ */
+extern enum bgp_model_session bgp_model_neighbor_session(const struct lyd_node *neighbor,
+							 const struct bgp_model_layers *layers);
 
 /*
  * Why session is not external, as the end of a refusal text; NULL where

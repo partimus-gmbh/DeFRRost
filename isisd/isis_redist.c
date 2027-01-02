@@ -11,8 +11,11 @@
 #include "if.h"
 #include "linklist.h"
 #include "memory.h"
+#include "northbound.h"
+#include "policy_chain.h"
+#include "policy_check.h"
+#include "policy_config.h"
 #include "prefix.h"
-#include "routemap.h"
 #include "stream.h"
 #include "table.h"
 #include "vty.h"
@@ -25,6 +28,8 @@
 #include "isisd/isis_circuit.h"
 #include "isisd/isisd.h"
 #include "isisd/isis_lsp.h"
+#include "isisd/isis_policy_bind.h"
+#include "isisd/isis_policy_clauses.h"
 #include "isisd/isis_route.h"
 #include "isisd/isis_zebra.h"
 
@@ -189,6 +194,21 @@ static void isis_redist_uninstall(struct isis_area *area, int level,
 	lsp_regenerate_schedule(area, level, 0);
 }
 
+bool isis_redistribute_policy(const struct policy_chain *chain, const struct prefix *prefix,
+			      struct isis_ext_info *info, struct policy_result *result)
+{
+	struct policy_route route = {
+		.family = prefix->family == AF_INET ? POLICY_FAMILY_IPV4_UNICAST
+						    : POLICY_FAMILY_IPV6_UNICAST,
+		.prefix = prefix,
+		.match = info,
+		.set = info,
+		.ops = &isis_policy_route_ops,
+	};
+
+	return policy_chain_apply(chain, &route, result);
+}
+
 /* Update external reachability info of area for a given level
  * and prefix, using the given redistribution settings. */
 static void isis_redist_update_ext_reach(struct isis_area *area, int level,
@@ -198,16 +218,12 @@ static void isis_redist_update_ext_reach(struct isis_area *area, int level,
 					 struct isis_ext_info *info)
 {
 	struct isis_ext_info area_info;
-	route_map_result_t map_ret;
 
 	memcpy(&area_info, info, sizeof(area_info));
 	area_info.metric = redist->metric;
 
-	if (redist->map) {
-		map_ret = route_map_apply(redist->map, p, &area_info);
-		if (map_ret == RMAP_DENYMATCH)
-			area_info.distance = 255;
-	}
+	if (redist->policy && !isis_redistribute_policy(redist->policy, p, &area_info, NULL))
+		area_info.distance = 255;
 
 	/* Allow synthesized default routes only on always originate */
 	if (area_info.origin == DEFAULT_ROUTE
@@ -447,9 +463,8 @@ void isis_redist_update(struct isis_area *area, int level, int family, int type,
 	}
 }
 
-void isis_redist_set(struct isis_area *area, int level, int family, int type,
-		     uint32_t metric, const char *routemap, int originate_type,
-		     uint16_t table)
+void isis_redist_set(struct isis_area *area, int level, int family, int type, uint32_t metric,
+		     const char *policy, int originate_type, uint16_t table)
 {
 	int protocol = redist_protocol(family);
 	struct isis_redist *redist = isis_redist_get(area, family, type, level,
@@ -461,7 +476,7 @@ void isis_redist_set(struct isis_area *area, int level, int family, int type,
 
 	redist->redist = (type == DEFAULT_ROUTE) ? originate_type : 1;
 	redist->metric = metric;
-	route_map_bind(&redist->map, routemap);
+	isis_policy_bind(&redist->policy, policy);
 
 	if (!area->ext_reach[protocol][level - 1]) {
 		area->ext_reach[protocol][level - 1] = srcdest_table_init();
@@ -523,7 +538,7 @@ void isis_redist_unset(struct isis_area *area, int level, int family, int type,
 
 	redist_list = area->redist_settings[protocol][type][level - 1];
 	listnode_delete(redist_list, redist);
-	route_map_bind(&redist->map, NULL);
+	isis_policy_bind(&redist->policy, NULL);
 	XFREE(MTYPE_ISIS_REDISTRIBUTE, redist);
 
 	if (!er_table) {
@@ -559,6 +574,18 @@ void isis_redist_unset(struct isis_area *area, int level, int family, int type,
 				      area->isis->vrf_id, table);
 }
 
+void isis_redist_unset_all(struct isis_area *area, int level, int family, int type)
+{
+	struct list *settings = area->redist_settings[redist_protocol(family)][type][level - 1];
+	struct listnode *node, *nnode;
+	struct isis_redist *redist;
+
+	if (!settings)
+		return;
+	for (ALL_LIST_ELEMENTS(settings, node, nnode, redist))
+		isis_redist_unset(area, level, family, type, redist->table);
+}
+
 void isis_redist_area_finish(struct isis_area *area)
 {
 	struct route_node *rn;
@@ -579,7 +606,7 @@ void isis_redist_area_finish(struct isis_area *area)
 				for (ALL_LIST_ELEMENTS(redist_list, node, nnode,
 						       redist)) {
 					redist->redist = 0;
-					route_map_bind(&redist->map, NULL);
+					isis_policy_bind(&redist->policy, NULL);
 					isis_zebra_redistribute_unset(
 						afi_for_redist_protocol(protocol),
 						type, area->isis->vrf_id,
@@ -602,6 +629,19 @@ void isis_redist_area_finish(struct isis_area *area)
 }
 
 #ifdef FABRICD
+/* A line does not name a policy that its place can not apply, as no commit brings one. */
+static bool vty_policy_taken(struct vty *vty, const struct isis_area *area, int family, int type,
+			     const char *name)
+{
+	char errmsg[BUFSIZ];
+
+	if (!name || isis_policy_binding_check(running_config->dnode, area, family, type, name,
+					       errmsg, sizeof(errmsg)))
+		return true;
+	vty_out(vty, "%% %s\n", errmsg);
+	return false;
+}
+
 DEFUN (isis_redistribute,
        isis_redistribute_cmd,
        "redistribute <ipv4 " PROTO_IP_REDIST_STR "|ipv6 " PROTO_IP6_REDIST_STR ">"
@@ -613,8 +653,8 @@ DEFUN (isis_redistribute,
        PROTO_IP6_REDIST_HELP
        "Metric for redistributed routes\n"
        "ISIS default metric\n"
-       "Route map reference\n"
-       "Pointer to route-map entries\n")
+       "The policy that the routes pass\n"
+       "Name of a policy of /policy\n")
 {
 	int idx_afi = 1;
 	int idx_protocol = 2;
@@ -625,7 +665,7 @@ DEFUN (isis_redistribute,
 	uint8_t type;
 	int level;
 	unsigned long metric = 0;
-	const char *routemap = NULL;
+	const char *policy = NULL;
 
 	family = str2family(argv[idx_afi]->text);
 	if (family < 0)
@@ -652,10 +692,13 @@ DEFUN (isis_redistribute,
 
 	idx_metric_rmap = 1;
 	if (argv_find(argv, argc, "route-map", &idx_metric_rmap)) {
-		routemap = argv[idx_metric_rmap + 1]->arg;
+		policy = argv[idx_metric_rmap + 1]->arg;
 	}
 
-	isis_redist_set(area, level, family, type, metric, routemap, 0, 0);
+	if (!vty_policy_taken(vty, area, family, type, policy))
+		return CMD_WARNING_CONFIG_FAILED;
+
+	isis_redist_set(area, level, family, type, metric, policy, 0, 0);
 	return 0;
 }
 
@@ -705,8 +748,8 @@ DEFUN (isis_default_originate,
        "Always advertise default route\n"
        "Metric for default route\n"
        "ISIS default metric\n"
-       "Route map reference\n"
-       "Pointer to route-map entries\n")
+       "The policy that the routes pass\n"
+       "Name of a policy of /policy\n")
 {
 	int idx_afi = 2;
 	int idx_always = fabricd ? 3 : 4;
@@ -716,7 +759,7 @@ DEFUN (isis_default_originate,
 	int originate_type = DEFAULT_ORIGINATE;
 	int level;
 	unsigned long metric = 0;
-	const char *routemap = NULL;
+	const char *policy = NULL;
 
 	family = str2family(argv[idx_afi]->text);
 	if (family < 0)
@@ -740,8 +783,11 @@ DEFUN (isis_default_originate,
 
 	idx_metric_rmap = 1;
 	if (argv_find(argv, argc, "route-map", &idx_metric_rmap)) {
-		routemap = argv[idx_metric_rmap + 1]->arg;
+		policy = argv[idx_metric_rmap + 1]->arg;
 	}
+
+	if (!vty_policy_taken(vty, area, family, DEFAULT_ROUTE, policy))
+		return CMD_WARNING_CONFIG_FAILED;
 
 	if (family == AF_INET6 && originate_type != DEFAULT_ORIGINATE_ALWAYS) {
 		vty_out(vty,
@@ -750,8 +796,7 @@ DEFUN (isis_default_originate,
 			"so use with care or use default-originate always.\n");
 	}
 
-	isis_redist_set(area, level, family, DEFAULT_ROUTE, metric, routemap,
-			originate_type, 0);
+	isis_redist_set(area, level, family, DEFAULT_ROUTE, metric, policy, originate_type, 0);
 	return 0;
 }
 
@@ -819,8 +864,8 @@ int isis_redist_config_write(struct vty *vty, struct isis_area *area,
 				if (redist->metric)
 					vty_out(vty, " metric %u",
 						redist->metric);
-				if (redist->map)
-					vty_out(vty, " route-map %s", redist->map->name);
+				if (redist->policy)
+					vty_out(vty, " route-map %s", redist->policy->text);
 				vty_out(vty, "\n");
 				write++;
 			}
@@ -842,8 +887,8 @@ int isis_redist_config_write(struct vty *vty, struct isis_area *area,
 			vty_out(vty, " always");
 		if (redist->metric)
 			vty_out(vty, " metric %u", redist->metric);
-		if (redist->map)
-			vty_out(vty, " route-map %s", redist->map->name);
+		if (redist->policy)
+			vty_out(vty, " route-map %s", redist->policy->text);
 		vty_out(vty, "\n");
 		write++;
 	}

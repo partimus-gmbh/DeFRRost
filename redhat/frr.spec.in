@@ -235,6 +235,8 @@ Contributed/3rd party tools which may be of use with frr.
 
 %package pythontools
 Summary: python tools for frr
+# frr-convert checks a file with yanglint
+Requires: libyang-tools >= 6.4.13
 %if 0%{?rhel} && 0%{?rhel} < 7
 #python27 is available from ius community repo for RedHat/CentOS 6
 BuildRequires:  python27
@@ -400,6 +402,7 @@ sed -e '1c #!/usr/bin/python2.7' -i %{zeb_src}/tools/generate_support_bundle.py
 %else
 # Change frr-reload.py to use python3
 sed -e '1c #!/usr/bin/python3' -i %{zeb_src}/tools/frr-reload.py
+sed -e '1c #!/usr/bin/python3' -i %{zeb_src}/tools/bgp-convert/frr-convert
 sed -e '1c #!/usr/bin/python3' -i %{zeb_src}/tools/generate_support_bundle.py
 %endif
 
@@ -678,6 +681,7 @@ fi
 %{_libdir}/frr/modules/bgpd_bmp.so
 %{_libdir}/libmgmt_be_nb.so*
 %{_bindir}/*
+%exclude %{_bindir}/frr-convert
 %config(noreplace) %{configdir}/[!v]*.conf*
 %config(noreplace) %attr(750,%{frr_user},%{frr_user}) %{configdir}/daemons
 %if "%{initsystem}" == "systemd"
@@ -697,6 +701,8 @@ fi
 %doc tools
 
 %files pythontools
+%{_bindir}/frr-convert
+%{_datadir}/frr/convert
 %{_sbindir}/generate_support_bundle.py
 %{_sbindir}/frr-reload.py
 %{_sbindir}/frr_babeltrace.py

@@ -945,7 +945,7 @@ extern enum bgp_cfg_result bgp_neighbor_af_paths_limit_unset(struct peer *peer, 
 
 /*
  * The filters of a neighbor or of a peer-group in an address family:
- * distribute-list, prefix-list, filter-list, route-map, unsuppress-map and
+ * distribute-list, prefix-list, filter-list, policy, unsuppress-map and
  * advertise-map. Each setter calls one function of bgpd.c (or of
  * bgp_conditional_adv.c) with the values given, and answers what the
  * classic CLI answered for that function's code: the text of
@@ -955,7 +955,7 @@ extern enum bgp_cfg_result bgp_neighbor_af_paths_limit_unset(struct peer *peer, 
  * setter), so no setter here has a STORED result.
  *
  * direct is the direction as bgpd.c takes it: FILTER_IN or FILTER_OUT for
- * the lists, RMAP_IN or RMAP_OUT for the route-map (both are 0 and 1). The
+ * the lists, RMAP_IN or RMAP_OUT for the policy (both are 0 and 1). The
  * callees refuse any other value with BGP_ERR_INVALID_VALUE ("% Invalid
  * value") before they write. The classic helpers parse only "in" and "out",
  * so no command of the classic CLI reaches that refusal (each helper starts
@@ -963,7 +963,7 @@ extern enum bgp_cfg_result bgp_neighbor_af_paths_limit_unset(struct peer *peer, 
  *
  * The callees store the name given and, in the same place, the object of
  * that name that exists now (an access-list, a prefix-list or an AS path
- * list of that name, looked up by the callee; a route-map that the CALLER
+ * list of that name, looked up by the callee; a policy that the CALLER
  * hands over, NULL when there is none). A name that names nothing is
  * stored as well. The removals take no name: they remove what is
  * configured in that direction, whatever name the command was given.
@@ -1034,11 +1034,11 @@ extern enum bgp_cfg_result bgp_neighbor_af_filter_list_unset(struct peer *peer, 
  * CLI: neighbor <A.B.C.D|X:X::X:X|WORD> route-map RMAP_NAME <in|out>
  * CLI: no neighbor <A.B.C.D|X:X::X:X|WORD> route-map RMAP_NAME <in|out>
  *
- * The route-map need not be there yet. The setters call peer_route_map_set() and
+ * The policy need not be there yet. The setters call peer_route_map_set() and
  * peer_route_map_unset(), which refuse only the direct, before their first
  * write. Kept: peer_route_map_set() does nothing at all, also not on the
  * members of a group and not peer_on_policy_change(), when the neighbor or
- * group holds a route-map of the same name in direct.
+ * group holds a policy of the same name in direct.
  */
 extern enum bgp_cfg_result bgp_neighbor_af_route_map_set(struct peer *peer, afi_t afi, safi_t safi,
 							 int direct, const char *name,
@@ -1051,7 +1051,7 @@ extern enum bgp_cfg_result bgp_neighbor_af_route_map_unset(struct peer *peer, af
  * CLI: neighbor <A.B.C.D|X:X::X:X|WORD> unsuppress-map WORD
  * CLI: no neighbor <A.B.C.D|X:X::X:X|WORD> unsuppress-map WORD
  *
- * route_map as for the route-map. The setters call
+ * route_map as for the policy. The setters call
  * peer_unsuppress_map_set() and peer_unsuppress_map_unset(), which answer
  * 0 on every path.
  */
@@ -1065,7 +1065,7 @@ extern enum bgp_cfg_result bgp_neighbor_af_unsuppress_map_unset(struct peer *pee
 /*
  * CLI: [no$no] neighbor <A.B.C.D|X:X::X:X|WORD>$neighbor advertise-map RMAP_NAME$advertise_str <exist-map|non-exist-map>$exist RMAP_NAME$condition_str
  *
- * The two route-maps need not be there yet, condition is
+ * The two policies need not be there yet, condition is
  * CONDITION_EXIST or CONDITION_NON_EXIST. The setter calls
  * peer_advertise_map_set() (bgp_conditional_adv.c), which answers 0 on
  * every path. Unlike the other filters it also calls
@@ -1114,7 +1114,7 @@ struct ecommunity;
  *
  * The classic helper (peer_default_originate_set_vty() in bgp_vty.c) looks
  * the neighbor up by the text typed and calls these setters. rmap is the name
- * typed (NULL without route-map), which nothing need define yet.
+ * typed (NULL without policy), which nothing need define yet.
  *
  * The set calls peer_default_originate_set(), which answers 0 on every
  * path: no refusal. It sets the flag, binds the neighbor to rmap, removes
@@ -1183,10 +1183,10 @@ extern enum bgp_cfg_result bgp_neighbor_af_soo_unset(struct peer *peer, afi_t af
  * CLI: neighbor <A.B.C.D|X:X::X:X|WORD>$neighbor allowas-in [route-map RMAP_NAME$rmap_name] [<(1-10)$allow_num|origin$origin_kw>]
  * CLI: no neighbor <A.B.C.D|X:X::X:X|WORD>$neighbor allowas-in [route-map [RMAP_NAME]] [<(1-10)|origin>]
  *
- * rmap_name is the name typed, NULL without route-map; the callee looks the
- * route-map up by it.
+ * rmap_name is the name typed, NULL without policy; the callee looks the
+ * policy up by it.
  *
- * Neither refuses anything. A neighbor whose value or route-map is another one
+ * Neither refuses anything. A neighbor whose value or policy is another one
  * then, each member of a group for itself, replays its routes inbound
  * (peer_on_policy_change()). The removal does nothing when the flag is not set.
  */

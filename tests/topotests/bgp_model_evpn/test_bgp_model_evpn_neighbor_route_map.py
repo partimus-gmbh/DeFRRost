@@ -23,7 +23,7 @@ import sys
 
 import pytest
 from lib import topotest
-from lib import policy_model
+from lib.policy_statements import at_statement, entry, policy, statement
 from lib.mgmt_edit import edits_ok, native_edit_ok, VRF_LIST
 from lib.topogen import Topogen
 
@@ -175,15 +175,12 @@ def established(r1):
 
 def metric_map(name, metric):
     "Route-map name: entry 10 permits all and sets the MED metric."
-    entry = policy_model.entry(
-        10, "permit", actions=[policy_model.action("set-metric", metric)]
-    )
-    return policy_model.route_maps(policy_model.route_map(name, entry))
+    return policy(statement(name, entry(10, {}, {"metric": {"set": metric}})))
 
 
 def evpn_neighbor(leaf, name):
     "r1's neighbor r2 with the binding leaf (naming name) in l2vpn-evpn."
-    family = {"l2vpn-evpn": {leaf: name}}
+    family = {"l2vpn-evpn": {leaf: [name]}}
     bgp = {"neighbor": [{"address": R2, "address-family": family}]}
     return {VRF_LIST: [{"name": "default", "frr-bgp:bgp": bgp}]}
 
@@ -204,7 +201,7 @@ def test_sessions(tgen):
 
 @pytest.mark.parametrize(
     "leaf,router,origin",
-    [("import-route-map", "r1", "r2"), ("export-route-map", "r2", "r1")],
+    [("import-policy", "r1", "r2"), ("export-policy", "r2", "r1")],
     ids=["import", "export"],
 )
 def test_neighbor_route_map(tgen, leaf, router, origin):
@@ -223,7 +220,7 @@ def test_neighbor_route_map(tgen, leaf, router, origin):
         (lambda: native_edit_ok(r1, "merge", "/", tree), 50),
         (lambda: native_edit_ok(r1, "merge", "/", metric_map("M", 70)), 70),
         (lambda: native_edit_ok(r1, "remove", binding), 0),
-        (lambda: native_edit_ok(r1, "remove", policy_model.at_route_map("M")), 0),
+        (lambda: native_edit_ok(r1, "remove", at_statement("M")), 0),
     ):
         commit()
         expect(rt3_med_is(at, origin, want), "the MED %s" % want, count=30)

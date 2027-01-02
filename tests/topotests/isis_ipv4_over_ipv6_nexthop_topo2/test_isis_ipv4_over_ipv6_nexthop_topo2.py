@@ -41,7 +41,7 @@ sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
 from lib import topotest
-from lib import policy_model
+from lib.policy_statements import prefix_list, written
 from lib.common_config import required_linux_kernel_version, step
 from lib.topogen import Topogen, get_topogen
 from lib.mgmt_edit import edit_ok
@@ -302,20 +302,7 @@ def test_ldp_remote_lfa():
     _expect(_ldp_sessions)
 
     step("Enable remote LFA on r1 for the loopbacks")
-    edit_ok(
-        r1,
-        "merge",
-        policy_model.FILTERS,
-        policy_model.filters(
-            prefix_lists=[
-                policy_model.prefix_list(
-                    "ipv4",
-                    "PLIST",
-                    policy_model.prefix(5, "permit", "10.255.0.0/24", le=32),
-                )
-            ]
-        ),
-    )
+    edit_ok(r1, *written(prefix_list("PLIST", ("10.255.0.0/24", "orlonger"))))
     _config(
         r1,
         "router isis TEST",

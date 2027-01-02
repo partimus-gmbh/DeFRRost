@@ -198,6 +198,8 @@ extern void mgmt_ds_owner_step(const struct mgmt_owner_event *event,
  * over the candidate after a failure. A caller that passes no effects to
  * mgmt_ds_owner_step() expects none on the data. target and backup are
  * what the operation has: the owner asks for no effect without them.
+ * Where target becomes running, running has its tree afterwards and target
+ * has none. Else target keeps it. The caller frees target in both cases.
  */
 extern void mgmt_ds_owner_apply(const struct mgmt_owner_effects *effects, struct nb_config *target,
 				bool record, const struct nb_config *backup);
@@ -290,8 +292,9 @@ extern enum mgmt_ds_id mgmt_ds_holder_ds(const struct mgmt_owner_answer *answer,
 extern struct nb_config *mgmt_ds_get_nb_config(struct mgmt_ds_ctx *ds_ctx);
 
 /*
- * Set the configuration of a config datastore to a copy of config, and
- * record running in the commit history if updt_cmt_rec.
+ * Give a config datastore the tree of config itself, and record running in the
+ * commit history if updt_cmt_rec. The datastore has the tree afterwards, config
+ * has none (nb_config_take()) and is still its owner's to free.
  */
 extern void mgmt_ds_set_config(struct mgmt_ds_ctx *ds_ctx, struct nb_config *config,
 			       bool updt_cmt_rec);

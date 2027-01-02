@@ -25,7 +25,6 @@
 #include "zebra/zebra_srv6_vty.h"
 #include "zebra/zebra_rnh.h"
 #include "zebra/redistribute.h"
-#include "zebra/zebra_routemap.h"
 #include "zebra/zebra_dplane.h"
 
 #include "zebra/zebra_srv6_vty_clippy.c"

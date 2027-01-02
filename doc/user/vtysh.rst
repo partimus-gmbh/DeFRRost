@@ -288,6 +288,6 @@ We recommend you do not mix the use of the two types of files.
    Configuration changes made while some daemon is not running will be
    invisible to that daemon. The daemon will start up with its saved
    configuration (either in its individual configuration file, or in
-   :file:`frr.conf`).  This is particularly troublesome for route-maps and
-   prefix lists, which would otherwise be synchronized between daemons.
+   :file:`frr.conf`).  Routing policies and
+   lists are not concerned: *mgmtd* holds them, and a daemon gets them when it starts.
 

@@ -11,6 +11,8 @@
 #include "lib/zclient.h"
 #include "lib/memory.h"
 
+struct policy_config;
+
 DECLARE_MTYPE(ISIS_NEXTHOP_LABELS);
 
 PREDECL_RBTREE_UNIQ(lfa_tiebreaker_tree);
@@ -117,6 +119,8 @@ struct lfa_protected_resource {
 struct isis_vertex;
 
 /* Prototypes. */
+/* The set for remote LFA takes the router ID as a host, no set (NULL) takes every one. */
+bool isis_rlfa_prefixes_permit(struct policy_config *prefixes, const struct in_addr *rtr_id);
 void isis_spf_node_list_init(struct isis_spf_nodes *nodes);
 void isis_spf_node_list_clear(struct isis_spf_nodes *nodes);
 struct isis_spf_node *isis_spf_node_new(struct isis_spf_nodes *nodes, const uint8_t *sysid);

@@ -1,0 +1,8 @@
+hostname edge2
+!
+bfd
+ peer 192.0.2.10 interface r2-eth0
+ exit
+ !
+exit
+!

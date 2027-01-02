@@ -31,10 +31,15 @@ sys.path.append(os.path.join(CWD, "../"))
 # pylint: disable=C0413
 # Import topogen and topotest helpers
 from lib import topotest
-from lib import policy_model
 from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib.topolog import logger
 from lib.mgmt_edit import config, edit_ok
+from lib.policy_statements import (
+    ACCESS_LISTS,
+    access_list,
+    access_lists,
+    at_access_list,
+)
 from munet.testing.util import retry as vty_retry
 from lib.common_config import (
     create_interface_in_kernel,
@@ -658,31 +663,13 @@ def test_vty_access_class():
     r1 = tgen.gears["r1"]
     config(r1, "configure terminal\nline vty\n access-class VTYX\n")
     assert wait_vty(r1, 2615, False) is None
-    edit_ok(
-        r1,
-        "merge",
-        policy_model.FILTERS,
-        policy_model.filters(
-            access_lists=[
-                policy_model.access_list(
-                    "ipv4", "VTYX", policy_model.prefix(5, "permit", "127.0.0.1/32")
-                )
-            ]
-        ),
-    )
+    admitted = access_list("ipv4", "VTYX", (5, "permit", "127.0.0.1/32"))
+    edit_ok(r1, "merge", ACCESS_LISTS, access_lists(admitted))
     assert wait_vty(r1, 2615, True) is None
-    edit_ok(
-        r1,
-        "merge",
-        policy_model.FILTERS,
-        policy_model.filters(
-            access_lists=[
-                policy_model.access_list("ipv4", "VTYX", policy_model.entry(5, "deny"))
-            ]
-        ),
-    )
+    refused = access_list("ipv4", "VTYX", (5, "deny", {}))
+    edit_ok(r1, "merge", ACCESS_LISTS, access_lists(refused))
     assert wait_vty(r1, 2615, False) is None
-    edit_ok(r1, "delete", policy_model.at_access_list("ipv4", "VTYX"))
+    edit_ok(r1, "delete", at_access_list("ipv4", "VTYX"))
     config(r1, "configure terminal\nline vty\nno access-class VTYX")
     assert wait_vty(r1, 2615, True) is None
 

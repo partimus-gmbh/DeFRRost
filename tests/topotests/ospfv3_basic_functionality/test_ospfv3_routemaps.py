@@ -29,13 +29,14 @@ from lib.common_config import (
     write_test_header,
     write_test_footer,
     reset_config_on_routers,
-    create_prefix_lists,
     verify_rib,
     create_static_routes,
     step,
-    create_route_maps,
-    verify_prefix_lists,
+    verify_policy,
+    create_policy,
+    delete_policy,
 )
+from lib.policy_statements import entry, prefix_list, statement
 from lib.topolog import logger
 from lib.topojson import build_config_from_json
 
@@ -83,18 +84,18 @@ TOPOOLOGY =
       +---+     A3     +---+
 
 TESTCASES =
-2. Verify OSPF route map support functionality when route map is not
+2. Verify OSPF policy support functionality when policy is not
     configured at system level but configured in OSPF
-4. Verify OSPF route map support functionality
-    when route map actions are toggled.
-5. Verify OSPF route map support  functionality with multiple sequence
-    numbers in a single  route-map for different match/set clauses.
-6. Verify OSPF route map support functionality when we add/remove route-maps
+4. Verify OSPF policy support functionality
+    when policy actions are toggled.
+5. Verify OSPF policy support  functionality with multiple sequence
+    numbers in a single  policy for different match/set clauses.
+6. Verify OSPF policy support functionality when we add/remove policies
     with multiple set clauses and without any match statement.(Set only)
-7.  Verify OSPF route map support functionality when we
-    add/remove route-maps with multiple match clauses and without
+7.  Verify OSPF policy support functionality when we
+    add/remove policies with multiple match clauses and without
     any set statement.(Match only)
-8. Verify OSPF route map applied to ospf redistribution with  ipv6 prefix list
+8. Verify OSPF policy applied to ospf redistribution with  ipv6 prefix list
  """
 
 
@@ -163,7 +164,7 @@ def teardown_module():
 
 def test_ospfv3_routemaps_functionality_tc19_p0(request):
     """
-    OSPF Route map - Verify OSPF route map support functionality.
+    OSPF Policy - Verify OSPF policy support functionality.
 
     """
     tc_name = request.node.name
@@ -217,62 +218,50 @@ def test_ospfv3_routemaps_functionality_tc19_p0(request):
     # Create ip prefix list
     pfx_list = {
         "r0": {
-            "prefix_lists": {
-                "ipv6": {
-                    "pf_list_1_ipv6": [
-                        {
-                            "seqid": 10,
-                            "network": NETWORK["ipv6"][0],
-                            "action": "permit",
-                        },
-                        {"seqid": 11, "network": "any", "action": "deny"},
-                    ]
-                }
+            "policy": {
+                "prefix-list": [prefix_list("pf_list_1_ipv6", NETWORK["ipv6"][0])]
             }
         }
     }
-    result = create_prefix_lists(tgen, pfx_list)
+    result = create_policy(tgen, pfx_list)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
     step("verify that prefix-list is created in R0.")
-    result = verify_prefix_lists(tgen, pfx_list)
+    result = verify_policy(tgen, {"r0": {"prefix-list": ["pf_list_1_ipv6"]}})
     assert (
-        result is not True
+        result is True
     ), "Testcase {} : Failed \n, prefix list creation failed. Error: {}".format(
         tc_name, result
     )
 
-    # Create route map
+    # Create policy
     routemaps = {
         "r0": {
-            "route_maps": {
-                "rmap_ipv6": [
-                    {
-                        "action": "permit",
-                        "match": {"ipv6": {"prefix_lists": "pf_list_1_ipv6"}},
-                    }
+            "policy": {
+                "policy-statement": [
+                    statement("rmap_ipv6", entry(10, {"prefix-list": "pf_list_1_ipv6"}))
                 ]
             }
         }
     }
-    result = create_route_maps(tgen, routemaps)
+    result = create_policy(tgen, routemaps)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
     step(
-        "Configure route map rmap1 and redistribute static routes to"
-        " ospf using route map rmap1"
+        "Configure policy rmap1 and redistribute static routes to"
+        " ospf using policy rmap1"
     )
 
     ospf_red_r1 = {
         "r0": {
             "ospf6": {
-                "redistribute": [{"redist_type": "static", "route_map": "rmap_ipv6"}]
+                "redistribute": [{"redist_type": "static", "policy": "rmap_ipv6"}]
             }
         }
     }
     result = create_router_ospf(tgen, topo, ospf_red_r1)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
-    step("Verify that route map is activated in OSPF.")
+    step("Verify that policy is activated in OSPF.")
 
     step("Verify that route 10.0.20.1 is allowed and 10.0.20.2 is denied.")
     dut = "r1"
@@ -297,21 +286,12 @@ def test_ospfv3_routemaps_functionality_tc19_p0(request):
     # Create ip prefix list
     pfx_list = {
         "r0": {
-            "prefix_lists": {
-                "ipv6": {
-                    "pf_list_1_ipv6": [
-                        {
-                            "seqid": 10,
-                            "network": NETWORK["ipv6"][1],
-                            "action": "permit",
-                        },
-                        {"seqid": 11, "network": "any", "action": "deny"},
-                    ]
-                }
+            "policy": {
+                "prefix-list": [prefix_list("pf_list_1_ipv6", NETWORK["ipv6"][1])]
             }
         }
     }
-    result = create_prefix_lists(tgen, pfx_list)
+    result = create_policy(tgen, pfx_list)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
     step("Verify that route 10.0.20.2 is allowed and 10.0.20.1 is denied.")
@@ -352,34 +332,13 @@ def test_ospfv3_routemaps_functionality_tc19_p0(request):
         tc_name, result
     )
 
-    step("Delete and reconfigure prefix list.")
+    step("Empty and reconfigure prefix list.")
     # Create ip prefix list
-    pfx_list = {
-        "r0": {
-            "prefix_lists": {
-                "ipv6": {
-                    "pf_list_1_ipv6": [
-                        {
-                            "seqid": 10,
-                            "network": NETWORK["ipv6"][1],
-                            "action": "permit",
-                            "delete": True,
-                        },
-                        {
-                            "seqid": 11,
-                            "network": "any",
-                            "action": "deny",
-                            "delete": True,
-                        },
-                    ]
-                }
-            }
-        }
-    }
-    result = create_prefix_lists(tgen, pfx_list)
+    pfx_list = {"r0": {"policy": {"prefix-list": [prefix_list("pf_list_1_ipv6")]}}}
+    result = create_policy(tgen, pfx_list)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
-    result = verify_prefix_lists(tgen, pfx_list)
+    result = verify_policy(tgen, {"r0": {"prefix-list": ["pf_list_1_ipv6"]}})
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
     input_dict = {
@@ -407,21 +366,12 @@ def test_ospfv3_routemaps_functionality_tc19_p0(request):
 
     pfx_list = {
         "r0": {
-            "prefix_lists": {
-                "ipv6": {
-                    "pf_list_1_ipv6": [
-                        {
-                            "seqid": 10,
-                            "network": NETWORK["ipv6"][1],
-                            "action": "permit",
-                        },
-                        {"seqid": 11, "network": "any", "action": "deny"},
-                    ]
-                }
+            "policy": {
+                "prefix-list": [prefix_list("pf_list_1_ipv6", NETWORK["ipv6"][1])]
             }
         }
     }
-    result = create_prefix_lists(tgen, pfx_list)
+    result = create_policy(tgen, pfx_list)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
     step("Verify that route 10.0.20.2 is allowed and 10.0.20.1 is denied.")
@@ -467,9 +417,9 @@ def test_ospfv3_routemaps_functionality_tc19_p0(request):
 
 def test_ospfv3_routemaps_functionality_tc20_p0(request):
     """
-    OSPF route map support functionality.
+    OSPF policy support functionality.
 
-    Verify OSPF route map support functionality when route map is not
+    Verify OSPF policy support functionality when policy is not
     configured at system level but configured in OSPF
 
     """
@@ -497,11 +447,11 @@ def test_ospfv3_routemaps_functionality_tc20_p0(request):
     result = create_static_routes(tgen, input_dict)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
-    step("Redistribute to ospf using route map ( non existent route map)")
+    step("Redistribute to ospf using policy ( non existent policy)")
     ospf_red_r1 = {
         "r0": {
             "ospf6": {
-                "redistribute": [{"redist_type": "static", "route_map": "rmap_ipv6"}]
+                "redistribute": [{"redist_type": "static", "policy": "rmap_ipv6"}]
             }
         }
     }
@@ -532,64 +482,74 @@ def test_ospfv3_routemaps_functionality_tc20_p0(request):
     )
 
     step(
-        "configure the route map with the same name that is used "
+        "configure the policy with the same name that is used "
         "in the ospf with deny rule."
     )
 
-    # Create route map
-    routemaps = {"r0": {"route_maps": {"rmap_ipv6": [{"action": "deny"}]}}}
-    result = create_route_maps(tgen, routemaps)
-    assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
-
-    step("verify that now route map is activated & routes are denied in OSPF.")
-    dut = "r1"
-    protocol = "ospf"
-    result = verify_ospf6_rib(tgen, dut, input_dict, expected=False)
-    assert (
-        result is not True
-    ), "Testcase {} : Failed \n Route found in the RIB, Error: {}".format(
-        tc_name, result
-    )
-
-    result = verify_rib(
-        tgen, "ipv6", dut, input_dict, protocol=protocol, expected=False
-    )
-    assert (
-        result is not True
-    ), "Testcase {} : Failed \n Route found in the RIB, Error: {}".format(
-        tc_name, result
-    )
-
-    # Create route map
-    routemaps = {"r0": {"route_maps": {"rmap_ipv6": [{"action": "deny"}]}}}
-    result = create_route_maps(tgen, routemaps)
-    assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
-
-    step("verify that now route map is activated & routes are denied in OSPF.")
-    dut = "r1"
-    protocol = "ospf"
-    result = verify_ospf6_rib(tgen, dut, input_dict, expected=False)
-    assert (
-        result is not True
-    ), "Testcase {} : Failed \n Route found in the RIB, Error: {}".format(
-        tc_name, result
-    )
-
-    result = verify_rib(
-        tgen, "ipv6", dut, input_dict, protocol=protocol, expected=False
-    )
-    assert (
-        result is not True
-    ), "Testcase {} : Failed \n Route found in the RIB, Error: {}".format(
-        tc_name, result
-    )
-
-    step("Delete the route map.")
-    # Create route map
+    # Create policy
     routemaps = {
-        "r0": {"route_maps": {"rmap_ipv6": [{"action": "deny", "delete": True}]}}
+        "r0": {
+            "policy": {
+                "policy-statement": [statement("rmap_ipv6", entry(10, {}, "reject"))]
+            }
+        }
     }
-    result = create_route_maps(tgen, routemaps)
+    result = create_policy(tgen, routemaps)
+    assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
+
+    step("verify that now policy is activated & routes are denied in OSPF.")
+    dut = "r1"
+    protocol = "ospf"
+    result = verify_ospf6_rib(tgen, dut, input_dict, expected=False)
+    assert (
+        result is not True
+    ), "Testcase {} : Failed \n Route found in the RIB, Error: {}".format(
+        tc_name, result
+    )
+
+    result = verify_rib(
+        tgen, "ipv6", dut, input_dict, protocol=protocol, expected=False
+    )
+    assert (
+        result is not True
+    ), "Testcase {} : Failed \n Route found in the RIB, Error: {}".format(
+        tc_name, result
+    )
+
+    # Create policy
+    routemaps = {
+        "r0": {
+            "policy": {
+                "policy-statement": [statement("rmap_ipv6", entry(10, {}, "reject"))]
+            }
+        }
+    }
+    result = create_policy(tgen, routemaps)
+    assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
+
+    step("verify that now policy is activated & routes are denied in OSPF.")
+    dut = "r1"
+    protocol = "ospf"
+    result = verify_ospf6_rib(tgen, dut, input_dict, expected=False)
+    assert (
+        result is not True
+    ), "Testcase {} : Failed \n Route found in the RIB, Error: {}".format(
+        tc_name, result
+    )
+
+    result = verify_rib(
+        tgen, "ipv6", dut, input_dict, protocol=protocol, expected=False
+    )
+    assert (
+        result is not True
+    ), "Testcase {} : Failed \n Route found in the RIB, Error: {}".format(
+        tc_name, result
+    )
+
+    step("Delete the policy.")
+    # Create policy
+    routemaps = {"r0": {"policy-statement": ["rmap_ipv6"]}}
+    result = delete_policy(tgen, routemaps)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
     step(
@@ -619,10 +579,10 @@ def test_ospfv3_routemaps_functionality_tc20_p0(request):
 
 def test_ospfv3_routemaps_functionality_tc25_p0(request):
     """
-    OSPF route map support functionality.
+    OSPF policy support functionality.
 
-    Verify OSPF route map support functionality
-    when route map actions are toggled.
+    Verify OSPF policy support functionality
+    when policy actions are toggled.
 
     """
     tc_name = request.node.name
@@ -635,7 +595,7 @@ def test_ospfv3_routemaps_functionality_tc25_p0(request):
 
     step(
         "Create static routes(10.0.20.1/32) in R1 and redistribute "
-        "to OSPF using route map."
+        "to OSPF using policy."
     )
 
     # Create Static routes
@@ -656,16 +616,18 @@ def test_ospfv3_routemaps_functionality_tc25_p0(request):
     ospf_red_r0 = {
         "r0": {
             "ospf6": {
-                "redistribute": [{"redist_type": "static", "route_map": "rmap_ipv6"}]
+                "redistribute": [{"redist_type": "static", "policy": "rmap_ipv6"}]
             }
         }
     }
     result = create_router_ospf(tgen, topo, ospf_red_r0)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
-    step("Configure route map with permit rule")
-    # Create route map
-    routemaps = {"r0": {"route_maps": {"rmap_ipv6": [{"action": "permit"}]}}}
-    result = create_route_maps(tgen, routemaps)
+    step("Configure policy with permit rule")
+    # Create policy
+    routemaps = {
+        "r0": {"policy": {"policy-statement": [statement("rmap_ipv6", entry(10, {}))]}}
+    }
+    result = create_policy(tgen, routemaps)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
     step("Verify that route is advertised to R1.")
@@ -676,12 +638,16 @@ def test_ospfv3_routemaps_functionality_tc25_p0(request):
 
     result = verify_rib(tgen, "ipv6", dut, input_dict, protocol=protocol)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
-    step("Configure route map with deny rule")
-    # Create route map
+    step("Configure policy with deny rule")
+    # Create policy
     routemaps = {
-        "r0": {"route_maps": {"rmap_ipv6": [{"seq_id": 10, "action": "deny"}]}}
+        "r0": {
+            "policy": {
+                "policy-statement": [statement("rmap_ipv6", entry(10, {}, "reject"))]
+            }
+        }
     }
-    result = create_route_maps(tgen, routemaps)
+    result = create_policy(tgen, routemaps)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
     # Api call verify whether OSPF is converged
@@ -714,10 +680,10 @@ def test_ospfv3_routemaps_functionality_tc25_p0(request):
 
 def test_ospfv3_routemaps_functionality_tc22_p0(request):
     """
-    OSPF Route map - Multiple sequence numbers.
+    OSPF Policy - Multiple sequence numbers.
 
-    Verify OSPF route map support  functionality with multiple sequence
-    numbers in a single  route-map for different match/set clauses.
+    Verify OSPF policy support  functionality with multiple sequence
+    numbers in a single  policy for different match/set clauses.
 
     """
     tc_name = request.node.name
@@ -729,64 +695,51 @@ def test_ospfv3_routemaps_functionality_tc22_p0(request):
     reset_config_on_routers(tgen)
 
     step(
-        "Configure route map with seq number 10 to with ip prefix"
+        "Configure policy with seq number 10 to with ip prefix"
         " permitting route 10.0.20.1/32 in R1"
     )
     step(
-        "Configure route map with seq number 20 to with  ip prefix"
+        "Configure policy with seq number 20 to with  ip prefix"
         "  permitting route 10.0.20.2/32 in R1"
     )
 
-    # Create route map
+    # Create policy
+    # Create ip prefix list
+    input_dict_2 = {
+        "r0": {
+            "policy": {
+                "prefix-list": [prefix_list("pf_list_1_ipv6", NETWORK["ipv6"][0])]
+            }
+        }
+    }
+    result = create_policy(tgen, input_dict_2)
+    assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
+
+    # Create ip prefix list
+    input_dict_2 = {
+        "r0": {
+            "policy": {
+                "prefix-list": [prefix_list("pf_list_2_ipv6", NETWORK["ipv6"][1])]
+            }
+        }
+    }
+    result = create_policy(tgen, input_dict_2)
+    assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
+
     input_dict_3 = {
         "r0": {
-            "route_maps": {
-                "rmap_ipv6": [
-                    {
-                        "action": "permit",
-                        "seq_id": "10",
-                        "match": {"ipv6": {"prefix_lists": "pf_list_1_ipv6"}},
-                    },
-                    {
-                        "action": "permit",
-                        "seq_id": "20",
-                        "match": {"ipv6": {"prefix_lists": "pf_list_2_ipv6"}},
-                    },
+            "policy": {
+                "policy-statement": [
+                    statement(
+                        "rmap_ipv6",
+                        entry(10, {"prefix-list": "pf_list_1_ipv6"}),
+                        entry(20, {"prefix-list": "pf_list_2_ipv6"}),
+                    )
                 ]
             }
         }
     }
-    result = create_route_maps(tgen, input_dict_3)
-    assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
-
-    # Create ip prefix list
-    input_dict_2 = {
-        "r0": {
-            "prefix_lists": {
-                "ipv6": {
-                    "pf_list_1_ipv6": [
-                        {"seqid": 10, "network": NETWORK["ipv6"][0], "action": "permit"}
-                    ]
-                }
-            }
-        }
-    }
-    result = create_prefix_lists(tgen, input_dict_2)
-    assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
-
-    # Create ip prefix list
-    input_dict_2 = {
-        "r0": {
-            "prefix_lists": {
-                "ipv6": {
-                    "pf_list_2_ipv6": [
-                        {"seqid": 10, "network": NETWORK["ipv6"][1], "action": "permit"}
-                    ]
-                }
-            }
-        }
-    }
-    result = create_prefix_lists(tgen, input_dict_2)
+    result = create_policy(tgen, input_dict_3)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
     step("Configure static routes 10.0.20.1/32 and 10.0.20.2 in R1")
@@ -805,11 +758,11 @@ def test_ospfv3_routemaps_functionality_tc22_p0(request):
     result = create_static_routes(tgen, input_dict)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
-    step("Configure redistribute static route with route map.")
+    step("Configure redistribute static route with policy.")
     ospf_red_r0 = {
         "r0": {
             "ospf6": {
-                "redistribute": [{"redist_type": "static", "route_map": "rmap_ipv6"}]
+                "redistribute": [{"redist_type": "static", "policy": "rmap_ipv6"}]
             }
         }
     }
@@ -847,22 +800,22 @@ def test_ospfv3_routemaps_functionality_tc22_p0(request):
     result = verify_rib(tgen, "ipv6", dut, input_dict, protocol=protocol)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
-    step("Change route map with seq number 20 to deny.")
-    # Create route map
+    step("Change policy with seq number 20 to deny.")
+    # Create policy
     input_dict_3 = {
         "r0": {
-            "route_maps": {
-                "rmap_ipv6": [
-                    {
-                        "action": "deny",
-                        "seq_id": "20",
-                        "match": {"ipv6": {"prefix_lists": "pf_list_2_ipv6"}},
-                    }
+            "policy": {
+                "policy-statement": [
+                    statement(
+                        "rmap_ipv6",
+                        entry(10, {"prefix-list": "pf_list_1_ipv6"}),
+                        entry(20, {"prefix-list": "pf_list_2_ipv6"}, "reject"),
+                    )
                 ]
             }
         }
     }
-    result = create_route_maps(tgen, input_dict_3)
+    result = create_policy(tgen, input_dict_3)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
     step(
@@ -915,9 +868,9 @@ def test_ospfv3_routemaps_functionality_tc22_p0(request):
 
 def test_ospfv3_routemaps_functionality_tc23_p0(request):
     """
-    OSPF Route map - Multiple set clauses.
+    OSPF Policy - Multiple set clauses.
 
-    Verify OSPF route map support functionality when we add/remove route-maps
+    Verify OSPF policy support functionality when we add/remove policies
     with multiple set clauses and without any match statement.(Set only)
 
     """
@@ -931,7 +884,7 @@ def test_ospfv3_routemaps_functionality_tc23_p0(request):
 
     step(
         " Create static routes(10.0.20.1/32) in R1 and "
-        "redistribute to OSPF using route map."
+        "redistribute to OSPF using policy."
     )
     # Create Static routes
     input_dict = {
@@ -951,25 +904,25 @@ def test_ospfv3_routemaps_functionality_tc23_p0(request):
     ospf_red_r0 = {
         "r0": {
             "ospf6": {
-                "redistribute": [{"redist_type": "static", "route_map": "rmap_ipv6"}]
+                "redistribute": [{"redist_type": "static", "policy": "rmap_ipv6"}]
             }
         }
     }
     result = create_router_ospf(tgen, topo, ospf_red_r0)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
-    step("Configure route map with set clause (set metric)")
-    # Create route map
+    step("Configure policy with set clause (set metric)")
+    # Create policy
     routemaps = {
         "r0": {
-            "route_maps": {
-                "rmap_ipv6": [
-                    {"action": "permit", "seq_id": 10, "set": {"metric": 123}}
+            "policy": {
+                "policy-statement": [
+                    statement("rmap_ipv6", entry(10, {}, {"metric": {"set": 123}}))
                 ]
             }
         }
     }
-    result = create_route_maps(tgen, routemaps)
+    result = create_policy(tgen, routemaps)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
     step("Verify that configured metric is applied to ospf routes.")
@@ -983,21 +936,11 @@ def test_ospfv3_routemaps_functionality_tc23_p0(request):
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
     step("un configure the set clause")
-    # Create route map
+    # Create policy
     routemaps = {
-        "r0": {
-            "route_maps": {
-                "rmap_ipv6": [
-                    {
-                        "action": "permit",
-                        "seq_id": 10,
-                        "set": {"metric": 123, "delete": True},
-                    }
-                ]
-            }
-        }
+        "r0": {"policy": {"policy-statement": [statement("rmap_ipv6", entry(10, {}))]}}
     }
-    result = create_route_maps(tgen, routemaps)
+    result = create_policy(tgen, routemaps)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
     step("Verify that metric falls back to original metric for ospf routes.")
@@ -1015,10 +958,10 @@ def test_ospfv3_routemaps_functionality_tc23_p0(request):
 
 def test_ospfv3_routemaps_functionality_tc24_p0(request):
     """
-    OSPF Route map - Multiple set clauses.
+    OSPF Policy - Multiple set clauses.
 
-    Verify OSPF route map support functionality when we
-    add/remove route-maps with multiple match clauses and without
+    Verify OSPF policy support functionality when we
+    add/remove policies with multiple match clauses and without
     any set statement.(Match only)
 
     """
@@ -1032,7 +975,7 @@ def test_ospfv3_routemaps_functionality_tc24_p0(request):
 
     step(
         "Create static routes(10.0.20.1/32) in R1 and redistribute to "
-        "OSPF using route map."
+        "OSPF using policy."
     )
     # Create Static routes
     input_dict = {
@@ -1052,7 +995,7 @@ def test_ospfv3_routemaps_functionality_tc24_p0(request):
     ospf_red_r0 = {
         "r0": {
             "ospf6": {
-                "redistribute": [{"redist_type": "static", "route_map": "rmap_ipv6"}]
+                "redistribute": [{"redist_type": "static", "policy": "rmap_ipv6"}]
             }
         }
     }
@@ -1062,40 +1005,33 @@ def test_ospfv3_routemaps_functionality_tc24_p0(request):
     # Create ip prefix list
     pfx_list = {
         "r0": {
-            "prefix_lists": {
-                "ipv6": {
-                    "pf_list_1_ipv6": [
-                        {"seqid": 10, "network": "any", "action": "permit"}
-                    ]
-                }
+            "policy": {
+                "prefix-list": [prefix_list("pf_list_1_ipv6", ("::/0", "orlonger"))]
             }
         }
     }
-    result = create_prefix_lists(tgen, pfx_list)
+    result = create_policy(tgen, pfx_list)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
     step("verify that prefix-list is created in R0.")
-    result = verify_prefix_lists(tgen, pfx_list)
+    result = verify_policy(tgen, {"r0": {"prefix-list": ["pf_list_1_ipv6"]}})
     assert (
-        result is not True
+        result is True
     ), "Testcase {} : Failed \n Prefix list not  present. Error: {}".format(
         tc_name, result
     )
 
-    # Create route map
+    # Create policy
     routemaps = {
         "r0": {
-            "route_maps": {
-                "rmap_ipv6": [
-                    {
-                        "action": "permit",
-                        "match": {"ipv6": {"prefix_lists": "pf_list_1_ipv6"}},
-                    }
+            "policy": {
+                "policy-statement": [
+                    statement("rmap_ipv6", entry(10, {"prefix-list": "pf_list_1_ipv6"}))
                 ]
             }
         }
     }
-    result = create_route_maps(tgen, routemaps)
+    result = create_policy(tgen, routemaps)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
     step("Verify that metric falls back to original metric for ospf routes.")
@@ -1110,7 +1046,7 @@ def test_ospfv3_routemaps_functionality_tc24_p0(request):
 
     step(
         "Create static routes(10.0.20.1/32) in R1 and redistribute to "
-        "OSPF using route map."
+        "OSPF using policy."
     )
     # Create Static routes
     input_dict = {
@@ -1131,35 +1067,36 @@ def test_ospfv3_routemaps_functionality_tc24_p0(request):
     # Create ip prefix list
     pfx_list = {
         "r0": {
-            "prefix_lists": {
-                "ipv6": {
-                    "pf_list_1_ipv6": [
-                        {"seqid": 10, "network": "any", "action": "permit"}
-                    ]
-                }
+            "policy": {
+                "prefix-list": [prefix_list("pf_list_1_ipv6", ("::/0", "orlonger"))]
             }
         }
     }
-    result = create_prefix_lists(tgen, pfx_list)
+    result = create_policy(tgen, pfx_list)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
     step("verify that prefix-list is created in R0.")
-    result = verify_prefix_lists(tgen, pfx_list)
+    result = verify_policy(tgen, {"r0": {"prefix-list": ["pf_list_1_ipv6"]}})
     assert (
-        result is not True
+        result is True
     ), "Testcase {} : Failed \n Prefix list not  present. Error: {}".format(
         tc_name, result
     )
 
-    # Create route map
+    # Create policy
     routemaps = {
         "r0": {
-            "route_maps": {
-                "rmap_ipv6": [{"action": "permit", "match": {"ipv6": {"tag": "1000"}}}]
+            "policy": {
+                "policy-statement": [
+                    statement(
+                        "rmap_ipv6",
+                        entry(10, {"prefix-list": "pf_list_1_ipv6", "tag": 1000}),
+                    )
+                ]
             }
         }
     }
-    result = create_route_maps(tgen, routemaps)
+    result = create_policy(tgen, routemaps)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
     step("Verify that metric falls back to original metric for ospf routes.")
@@ -1172,21 +1109,18 @@ def test_ospfv3_routemaps_functionality_tc24_p0(request):
     result = verify_rib(tgen, "ipv6", dut, input_dict, protocol=protocol)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
-    step("Delete the match clause with tag in route map")
-    # Create route map
+    step("Delete the match clause with tag in policy")
+    # Create policy
     routemaps = {
         "r0": {
-            "route_maps": {
-                "rmap_ipv6": [
-                    {
-                        "action": "permit",
-                        "match": {"ipv6": {"tag": "1000", "delete": True}},
-                    }
+            "policy": {
+                "policy-statement": [
+                    statement("rmap_ipv6", entry(10, {"prefix-list": "pf_list_1_ipv6"}))
                 ]
             }
         }
     }
-    result = create_route_maps(tgen, routemaps)
+    result = create_policy(tgen, routemaps)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
     step("Verify that metric falls back to original metric for ospf routes.")
@@ -1199,22 +1133,19 @@ def test_ospfv3_routemaps_functionality_tc24_p0(request):
     result = verify_rib(tgen, "ipv6", dut, input_dict, protocol=protocol)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
-    step("Delete the match clause with metric in route map.")
+    step("Delete the match clause with metric in policy.")
 
-    # Create route map
+    # Create policy
     routemaps = {
         "r0": {
-            "route_maps": {
-                "rmap_ipv6": [
-                    {
-                        "action": "permit",
-                        "match": {"ipv6": {"prefix_lists": "pf_list_1_ipv6"}},
-                    }
+            "policy": {
+                "policy-statement": [
+                    statement("rmap_ipv6", entry(10, {"prefix-list": "pf_list_1_ipv6"}))
                 ]
             }
         }
     }
-    result = create_route_maps(tgen, routemaps)
+    result = create_policy(tgen, routemaps)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
     result = verify_ospf6_rib(tgen, dut, input_dict)

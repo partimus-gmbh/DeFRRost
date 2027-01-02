@@ -27,8 +27,8 @@ import os
 import sys
 
 from lib import topotest
-from lib import policy_model
-from lib.mgmt_edit import config_loads_ok, edits_ok, type_edits, typed_merge
+from lib.policy_statements import ROOT, policy
+from lib.mgmt_edit import edit_ok, config_loads_ok, edits_ok, type_edits, typed_merge
 from lib.topogen import Topogen
 
 CWD = os.path.dirname(os.path.realpath(__file__))
@@ -183,16 +183,11 @@ NO_DEFAULT_FAMILY = {
 }
 
 
-def policy(router, route_maps, prefix_lists=()):
-    """Merge route_maps and prefix_lists (of lib/policy_model.py) into router's mgmtd in one commit. Every daemon of
-    router takes its policy from there."""
-    edits = []
-    if prefix_lists:
-        filters = policy_model.filters(prefix_lists=list(prefix_lists))
-        edits.append(("merge", policy_model.FILTERS, filters))
-    maps = policy_model.route_maps(*list(route_maps))
-    edits.append(("merge", policy_model.ROUTE_MAPS, maps))
-    edits_ok(router, edits)
+def policies(router, made, prefix_lists=()):
+    """The policies made and prefix_lists, both of lib/policy_statements.py,
+    go into router's mgmtd in one commit. Every daemon of router takes its
+    policy from there."""
+    edit_ok(router, "merge", ROOT, policy(*prefix_lists, *made))
 
 
 def peer(router, local_as, r1_address, neighbor=None, networks=(), tree=None):

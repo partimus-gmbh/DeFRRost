@@ -14,6 +14,8 @@ import os
 import shlex
 import signal
 
+from lib.in_memory import InMemory
+
 from handover_lab import ES_PORT, within
 
 TOOL = os.path.join(os.path.dirname(os.path.realpath(__file__)), "port_rows.py")
@@ -64,7 +66,8 @@ class Rows:
     def __init__(self, tgen, names):
         Rows.runs += 1
         self.tgen, self.names = tgen, names
-        self.base = os.path.join(tgen.logdir, "rows%d" % Rows.runs)
+        self.files = InMemory(tgen.logdir)
+        self.base = self.files.path("rows%d" % Rows.runs)
         self.procs, self.spans = [], {}
 
     def __enter__(self):
@@ -86,6 +89,12 @@ class Rows:
         return self
 
     def __exit__(self, kind, value, trace):
+        try:
+            self._end(kind)
+        finally:
+            self.files.keep()
+
+    def _end(self, kind):
         for _, proc in self.procs:
             proc.send_signal(signal.SIGTERM)
         for _, proc in self.procs:

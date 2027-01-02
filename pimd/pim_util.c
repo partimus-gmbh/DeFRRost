@@ -8,11 +8,11 @@
 
 #include "log.h"
 #include "prefix.h"
-#include "plist.h"
-#include "plist_int.h"
+#include "policy_config.h"
 
 #include "pimd.h"
 #include "pim_instance.h"
+#include "pim_policy_ask.h"
 #include "pim_util.h"
 
 /*
@@ -205,21 +205,16 @@ enum filter_type pim_access_list_apply(struct access_list *access, const struct 
 
 bool pim_is_group_filtered(struct pim_interface *pim_ifp, pim_addr *grp, pim_addr *src)
 {
-	struct prefix grp_pfx = {};
-
 	/*
 	 * Filter if either group or (S,G) are denied. A list that nothing
 	 * defines denies every group.
 	 */
-	if (pim_ifp->boundary_oil_plist) {
-		pim_addr_to_prefix(&grp_pfx, *grp);
-		if (prefix_list_apply_ext(pim_ifp->boundary_oil_plist, NULL, &grp_pfx, true) ==
-		    PREFIX_DENY) {
-			if (PIM_DEBUG_EVENTS)
-				zlog_debug("Filtering group %pPA per prefix-list %s", grp,
-					   prefix_list_name(pim_ifp->boundary_oil_plist));
-			return true;
-		}
+	if (pim_ifp->boundary_oil_plist &&
+	    !pim_policy_list_covers(pim_ifp->boundary_oil_plist, *grp)) {
+		if (PIM_DEBUG_EVENTS)
+			zlog_debug("Filtering group %pPA per prefix-list %s", grp,
+				   pim_ifp->boundary_oil_plist->obj.name);
+		return true;
 	}
 #if PIM_IPV == 4
 	/* the extended access list has a source and a group of IPv4 */
@@ -273,27 +268,26 @@ bool pim_addr_is_multicast(pim_addr addr)
 
 bool pim_is_rp_allowed(struct pim_interface *pim_ifp, pim_addr *rp)
 {
-	struct prefix rp_pfx;
-	struct prefix_list *pl;
-
 	/* If allow-rp is not enabled, don't allow mismatched RPs */
 	if (!pim_ifp->allow_rp)
 		return false;
 
 	/* allow-rp enabled with no prefix-list means allow all RPs */
-	if (!pim_ifp->allow_rp_plist)
-		return true;
+	return !pim_ifp->allow_rp_plist || pim_policy_list_takes(pim_ifp->allow_rp_plist, *rp);
+}
 
-#if PIM_IPV == 4
-	rp_pfx.family = AF_INET;
-	rp_pfx.prefixlen = 32;
-	rp_pfx.u.prefix4 = *rp;
-#else
-	rp_pfx.family = AF_INET6;
-	rp_pfx.prefixlen = 128;
-	rp_pfx.u.prefix6 = *rp;
-#endif
+bool pim_is_neighbor_allowed(const struct pim_interface *pim_ifp, pim_addr addr)
+{
+	return !pim_ifp->nbr_plist || pim_policy_list_covers(pim_ifp->nbr_plist, addr);
+}
 
-	pl = prefix_list_lookup(PIM_AFI, pim_ifp->allow_rp_plist);
-	return pl ? prefix_list_apply(pl, &rp_pfx) == PREFIX_PERMIT : false;
+bool pim_is_register_accepted(const struct pim_instance *pim, pim_addr source)
+{
+	return !pim->register_plist || pim_policy_list_covers(pim->register_plist, source);
+}
+
+bool pim_is_spt_immediate(const struct pim_instance *pim, pim_addr group)
+{
+	return pim->spt.switchover == PIM_SPT_IMMEDIATE ||
+	       (pim->spt.plist && !pim_policy_list_covers(pim->spt.plist, group));
 }

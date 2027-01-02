@@ -8,7 +8,6 @@
 #include <zebra.h>
 
 #include "policy_release.h"
-#include "routemap.h"
 #include "zclient.h"
 
 #include "bgpd/bgpd.h"
@@ -61,6 +60,9 @@ static void step_neighbor(struct peer *peer, afi_t afi, safi_t safi)
 	unsigned int due = bgp_policy_due(bindings, array_size(bindings));
 	unsigned int causes = 0;
 
+	/* before the walk of the groups, which announces to the ones of now */
+	update_group_policies_changed(peer, afi, safi);
+
 	if (due & BGP_ACT_REPLAY)
 		causes |= BGP_IN_CAUSE_REPLAY;
 	if (due & BGP_ACT_FILTER)
@@ -69,7 +71,7 @@ static void step_neighbor(struct peer *peer, afi_t afi, safi_t safi)
 		bgp_peer_in_replay(peer, afi, safi, causes);
 
 	/*
-	 * A change of one of the two maps is one of the family's conditional
+	 * A change of one of the two policies is one of the family's conditional
 	 * configuration, for the scanner. The conditional advertisement is sent
 	 * again at once, as the other outbound bindings.
 	 */
@@ -254,7 +256,7 @@ static int group_walkcb(struct update_group *updgrp, void *arg)
 					   updgrp->id, subgrp->id);
 			frrtrace(3, frr_bgp, upd_announce_route_on_policy_change, 1, updgrp->id,
 				 subgrp->id);
-			/* a map that is gone withdraws the route */
+			/* a policy that is gone withdraws the route */
 			subgroup_default_originate(subgrp);
 		}
 		update_subgroup_set_needs_refresh(subgrp, 0);

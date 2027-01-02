@@ -17,9 +17,9 @@ for what in (
     "a set, or a half of it, without entries takes nothing",
     "an entry that no length can match is refused",
     "the hits of an entry survive a new set",
-    "the lowest number of an ordered list decides, as in a prefix-list",
+    "the lowest number of an ordered list decides",
     "the numbers and bounds of an ordered list at their ends",
-    "an ordered list without entries takes everything, as a prefix-list does",
+    "an ordered list without entries takes everything",
     "the hits of two ranges of one prefix go by their bounds",
 ):
     TestPolicyPrefixSet.okfail(what)

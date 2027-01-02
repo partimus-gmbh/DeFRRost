@@ -17,8 +17,9 @@
 #include "log.h"
 #include "sockunion.h" /* for inet_aton () */
 #include "zclient.h"
-#include "routemap.h"
-#include "plist.h"
+#include "mgmt_be_daemon.h"
+#include "policy_config.h"
+#include "policy_hold.h"
 #include "sockopt.h"
 #include "bfd.h"
 #include "libfrr.h"
@@ -41,6 +42,7 @@
 #include "ospfd/ospf_route.h"
 #include "ospfd/ospf_zebra.h"
 #include "ospfd/ospf_abr.h"
+#include "ospfd/ospf_policy_bind.h"
 #include "ospfd/ospf_flood.h"
 #include "ospfd/ospf_ase.h"
 #include "ospfd/ospf_ldp_sync.h"
@@ -666,14 +668,18 @@ void ospf_terminate(void)
 
 	SET_FLAG(om->options, OSPF_MASTER_SHUTDOWN);
 
+	/* no commit finds an instance or a policy that is gone */
+	mgmt_be_daemon_client_destroy();
+
 	for (ALL_LIST_ELEMENTS(om->ospf, node, nnode, ospf))
 		ospf_finish(ospf);
 
 	/* Cleanup GR */
 	ospf_gr_helper_stop();
 
-	/* Cleanup route maps */
-	route_map_finish();
+	/* nothing asks a policy any more */
+	policy_hold_step_set(NULL);
+	policy_config_end();
 
 	/* Cleanup vrf info */
 	ospf_vrf_terminate();
@@ -1037,8 +1043,8 @@ static void ospf_area_free(struct ospf_area *area)
 
 	access_list_release(area->export_list);
 	access_list_release(area->import_list);
-	prefix_list_release(area->plist_in);
-	prefix_list_release(area->plist_out);
+	ospf_prefixes_bind(&area->prefixes_in, NULL);
+	ospf_prefixes_bind(&area->prefixes_out, NULL);
 
 	/* Cancel timer. */
 	event_cancel(&area->t_stub_router);
@@ -1060,7 +1066,7 @@ void ospf_area_check_free(struct ospf *ospf, struct in_addr area_id)
 	    area->shortcut_configured == OSPF_SHORTCUT_DEFAULT &&
 	    area->external_routing == OSPF_AREA_DEFAULT && area->no_summary == 0 &&
 	    area->default_cost == 1 && !area->export_list && !area->import_list &&
-	    !area->plist_in && !area->plist_out && area->auth_type == OSPF_AUTH_NULL) {
+	    !area->prefixes_in && !area->prefixes_out && area->auth_type == OSPF_AUTH_NULL) {
 		listnode_delete(ospf->areas, area);
 		ospf_area_free(area);
 	}

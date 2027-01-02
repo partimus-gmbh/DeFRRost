@@ -15,8 +15,6 @@
 #include "memory.h"
 #include "qobj.h"
 #include "vty.h"
-#include "lib/plist.h"
-#include "lib/plist_int.h"
 
 #ifdef __cplusplus
 extern "C" {

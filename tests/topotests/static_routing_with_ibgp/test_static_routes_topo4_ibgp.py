@@ -11,7 +11,7 @@
 
 Following tests are covered in the script.
 
-- Verify static route are blocked from route-map and prefix-list
+- Verify static route are blocked from policy and prefix-list
     applied in BGP nbrs
 """
 
@@ -39,11 +39,10 @@ from lib.common_config import (
     verify_rib,
     check_address_types,
     step,
-    create_prefix_lists,
-    create_route_maps,
-    verify_prefix_lists,
-    verify_route_maps,
+    verify_policy,
+    create_policy,
 )
+from lib.policy_statements import entry, prefix_list, statement
 from lib.topolog import logger
 from lib.bgp import (
     verify_bgp_convergence,
@@ -137,7 +136,7 @@ def teardown_module():
 #####################################################
 def test_static_routes_rmap_pfxlist_p0_tc7_ibgp(request):
     """
-    Verify static route are blocked from route-map & prefix-list applied in BGP
+    Verify static route are blocked from policy & prefix-list applied in BGP
     nbrs
 
     """
@@ -261,38 +260,21 @@ def test_static_routes_rmap_pfxlist_p0_tc7_ibgp(request):
     for addr_type in ADDR_TYPES:
         input_dict_2 = {
             "r2": {
-                "prefix_lists": {
-                    addr_type: {
-                        "pf_list_1_{}".format(addr_type): [
-                            {
-                                "seqid": 10,
-                                "network": topo["routers"]["r2"]["links"]["vm3"][
-                                    addr_type
-                                ],
-                                "action": "permit",
-                            },
-                            {
-                                "seqid": 20,
-                                "network": topo["routers"]["r2"]["links"]["vm1"][
-                                    addr_type
-                                ],
-                                "action": "deny",
-                            },
-                        ],
-                        "pf_list_2_{}".format(addr_type): [
-                            {
-                                "seqid": 10,
-                                "network": topo["routers"]["r2"]["links"]["vm6"][
-                                    addr_type
-                                ],
-                                "action": "permit",
-                            }
-                        ],
-                    }
+                "policy": {
+                    "prefix-list": [
+                        prefix_list(
+                            "pf_list_1_{}".format(addr_type),
+                            topo["routers"]["r2"]["links"]["vm3"][addr_type],
+                        ),
+                        prefix_list(
+                            "pf_list_2_{}".format(addr_type),
+                            topo["routers"]["r2"]["links"]["vm6"][addr_type],
+                        ),
+                    ]
                 }
             }
         }
-        result = create_prefix_lists(tgen, input_dict_2)
+        result = create_policy(tgen, input_dict_2)
         assert result is True, "Testcase {} : Failed \n Error: {}".format(
             tc_name, result
         )
@@ -301,8 +283,16 @@ def test_static_routes_rmap_pfxlist_p0_tc7_ibgp(request):
             "Prefix list created with matching networks deny or permit "
             "show ip prefix list"
         )
-        result = verify_prefix_lists(tgen, input_dict_2)
-        assert result is not True, "Testcase {} : Failed \n  Error: {}".format(
+        made = {
+            "r2": {
+                "prefix-list": [
+                    "pf_list_1_{}".format(addr_type),
+                    "pf_list_2_{}".format(addr_type),
+                ]
+            }
+        }
+        result = verify_policy(tgen, made)
+        assert result is True, "Testcase {} : Failed \n  Error: {}".format(
             tc_name, result
         )
 
@@ -417,44 +407,24 @@ def test_static_routes_rmap_pfxlist_p0_tc7_ibgp(request):
                                     "r1": {
                                         "dest_link": {
                                             "r2-link0": {
-                                                "prefix_lists": [
-                                                    {
-                                                        "name": "pf_list_1_{}".format(
-                                                            addr_type
-                                                        ),
-                                                        "direction": "out",
-                                                    }
-                                                ]
+                                                "export-prefix-list": "pf_list_1_{}".format(
+                                                    addr_type
+                                                )
                                             },
                                             "r2-link1": {
-                                                "prefix_lists": [
-                                                    {
-                                                        "name": "pf_list_1_{}".format(
-                                                            addr_type
-                                                        ),
-                                                        "direction": "out",
-                                                    }
-                                                ]
+                                                "export-prefix-list": "pf_list_1_{}".format(
+                                                    addr_type
+                                                )
                                             },
                                             "r2-link2": {
-                                                "prefix_lists": [
-                                                    {
-                                                        "name": "pf_list_1_{}".format(
-                                                            addr_type
-                                                        ),
-                                                        "direction": "out",
-                                                    }
-                                                ]
+                                                "export-prefix-list": "pf_list_1_{}".format(
+                                                    addr_type
+                                                )
                                             },
                                             "r2-link3": {
-                                                "prefix_lists": [
-                                                    {
-                                                        "name": "pf_list_1_{}".format(
-                                                            addr_type
-                                                        ),
-                                                        "direction": "out",
-                                                    }
-                                                ]
+                                                "export-prefix-list": "pf_list_1_{}".format(
+                                                    addr_type
+                                                )
                                             },
                                         }
                                     }
@@ -482,44 +452,24 @@ def test_static_routes_rmap_pfxlist_p0_tc7_ibgp(request):
                                     "r3": {
                                         "dest_link": {
                                             "r2-link0": {
-                                                "prefix_lists": [
-                                                    {
-                                                        "name": "pf_list_2_{}".format(
-                                                            addr_type
-                                                        ),
-                                                        "direction": "out",
-                                                    }
-                                                ]
+                                                "export-prefix-list": "pf_list_2_{}".format(
+                                                    addr_type
+                                                )
                                             },
                                             "r2-link1": {
-                                                "prefix_lists": [
-                                                    {
-                                                        "name": "pf_list_2_{}".format(
-                                                            addr_type
-                                                        ),
-                                                        "direction": "out",
-                                                    }
-                                                ]
+                                                "export-prefix-list": "pf_list_2_{}".format(
+                                                    addr_type
+                                                )
                                             },
                                             "r2-link2": {
-                                                "prefix_lists": [
-                                                    {
-                                                        "name": "pf_list_2_{}".format(
-                                                            addr_type
-                                                        ),
-                                                        "direction": "out",
-                                                    }
-                                                ]
+                                                "export-prefix-list": "pf_list_2_{}".format(
+                                                    addr_type
+                                                )
                                             },
                                             "r2-link3": {
-                                                "prefix_lists": [
-                                                    {
-                                                        "name": "pf_list_2_{}".format(
-                                                            addr_type
-                                                        ),
-                                                        "direction": "out",
-                                                    }
-                                                ]
+                                                "export-prefix-list": "pf_list_2_{}".format(
+                                                    addr_type
+                                                )
                                             },
                                         }
                                     }
@@ -586,50 +536,10 @@ def test_static_routes_rmap_pfxlist_p0_tc7_ibgp(request):
                                 "neighbor": {
                                     "r1": {
                                         "dest_link": {
-                                            "r2-link0": {
-                                                "prefix_lists": [
-                                                    {
-                                                        "name": "pf_list_1_{}".format(
-                                                            addr_type
-                                                        ),
-                                                        "direction": "out",
-                                                        "delete": True,
-                                                    }
-                                                ]
-                                            },
-                                            "r2-link1": {
-                                                "prefix_lists": [
-                                                    {
-                                                        "name": "pf_list_1_{}".format(
-                                                            addr_type
-                                                        ),
-                                                        "direction": "out",
-                                                        "delete": True,
-                                                    }
-                                                ]
-                                            },
-                                            "r2-link2": {
-                                                "prefix_lists": [
-                                                    {
-                                                        "name": "pf_list_1_{}".format(
-                                                            addr_type
-                                                        ),
-                                                        "direction": "out",
-                                                        "delete": True,
-                                                    }
-                                                ]
-                                            },
-                                            "r2-link3": {
-                                                "prefix_lists": [
-                                                    {
-                                                        "name": "pf_list_1_{}".format(
-                                                            addr_type
-                                                        ),
-                                                        "direction": "out",
-                                                        "delete": True,
-                                                    }
-                                                ]
-                                            },
+                                            "r2-link0": {"export-prefix-list": None},
+                                            "r2-link1": {"export-prefix-list": None},
+                                            "r2-link2": {"export-prefix-list": None},
+                                            "r2-link3": {"export-prefix-list": None},
                                         }
                                     }
                                 }
@@ -653,50 +563,10 @@ def test_static_routes_rmap_pfxlist_p0_tc7_ibgp(request):
                                 "neighbor": {
                                     "r3": {
                                         "dest_link": {
-                                            "r2-link0": {
-                                                "prefix_lists": [
-                                                    {
-                                                        "name": "pf_list_2_{}".format(
-                                                            addr_type
-                                                        ),
-                                                        "direction": "out",
-                                                        "delete": True,
-                                                    }
-                                                ]
-                                            },
-                                            "r2-link1": {
-                                                "prefix_lists": [
-                                                    {
-                                                        "name": "pf_list_2_{}".format(
-                                                            addr_type
-                                                        ),
-                                                        "direction": "out",
-                                                        "delete": True,
-                                                    }
-                                                ]
-                                            },
-                                            "r2-link2": {
-                                                "prefix_lists": [
-                                                    {
-                                                        "name": "pf_list_2_{}".format(
-                                                            addr_type
-                                                        ),
-                                                        "direction": "out",
-                                                        "delete": True,
-                                                    }
-                                                ]
-                                            },
-                                            "r2-link3": {
-                                                "prefix_lists": [
-                                                    {
-                                                        "name": "pf_list_2_{}".format(
-                                                            addr_type
-                                                        ),
-                                                        "direction": "out",
-                                                        "delete": True,
-                                                    }
-                                                ]
-                                            },
+                                            "r2-link0": {"export-prefix-list": None},
+                                            "r2-link1": {"export-prefix-list": None},
+                                            "r2-link2": {"export-prefix-list": None},
+                                            "r2-link3": {"export-prefix-list": None},
                                         }
                                     }
                                 }
@@ -713,66 +583,64 @@ def test_static_routes_rmap_pfxlist_p0_tc7_ibgp(request):
 
         clear_bgp_and_verify(tgen, topo, "r2")
 
-        step("Create RouteMap_1 with prefix list P1 and weight 50")
-        # Create route map
+        step("Create RouteMap_1 with prefix list P1 and metric 50")
+        # Create policy
         rmap_dict = {
             "r2": {
-                "route_maps": {
-                    "rmap_pf_list_1_{}".format(addr_type): [
-                        {
-                            "action": "permit",
-                            "set": {"weight": 50},
-                            "match": {
-                                addr_type: {
-                                    "prefix_lists": "pf_list_1_{}".format(addr_type)
-                                }
-                            },
-                        }
+                "policy": {
+                    "policy-statement": [
+                        statement(
+                            "rmap_pf_list_1_{}".format(addr_type),
+                            entry(
+                                10,
+                                {"prefix-list": "pf_list_1_{}".format(addr_type)},
+                                {"metric": {"set": 50}},
+                            ),
+                        )
                     ]
                 }
             }
         }
-        result = create_route_maps(tgen, rmap_dict)
+        result = create_policy(tgen, rmap_dict)
         assert result is True, "Testcase {} : Failed \n Error: {}".format(
             tc_name, result
         )
 
-        step("Create RouteMap_2 with prefix list P2 and weight 50")
-        # Create route map
+        step("Create RouteMap_2 with prefix list P2 and metric 50")
+        # Create policy
         rmap_dict = {
             "r2": {
-                "route_maps": {
-                    "rmap_pf_list_2_{}".format(addr_type): [
-                        {
-                            "action": "permit",
-                            "set": {"weight": 50},
-                            "match": {
-                                addr_type: {
-                                    "prefix_lists": "pf_list_2_{}".format(addr_type)
-                                }
-                            },
-                        }
+                "policy": {
+                    "policy-statement": [
+                        statement(
+                            "rmap_pf_list_2_{}".format(addr_type),
+                            entry(
+                                10,
+                                {"prefix-list": "pf_list_2_{}".format(addr_type)},
+                                {"metric": {"set": 50}},
+                            ),
+                        )
                     ]
                 }
             }
         }
-        result = create_route_maps(tgen, rmap_dict)
+        result = create_policy(tgen, rmap_dict)
         assert result is True, "Testcase {} : Failed \n Error: {}".format(
             tc_name, result
         )
 
-        step("Verify Route-map created verify using show route-map")
+        step("Verify Policy created verify using show route-map")
         # verify rmap_pf_list_1 and rmap_pf_list_2 are present in router r2
         input_dict = {
             "r2": {
-                "route_maps": [
+                "policy-statement": [
                     "rmap_pf_list_1_{}".format(addr_type),
                     "rmap_pf_list_2_{}".format(addr_type),
                 ]
             }
         }
-        result = verify_route_maps(tgen, input_dict, expected=False)
-        assert result is not True, "Testcase {} : Failed \n Error: {}".format(
+        result = verify_policy(tgen, input_dict)
+        assert result is True, "Testcase {} : Failed \n Error: {}".format(
             tc_name, result
         )
 
@@ -788,39 +656,27 @@ def test_static_routes_rmap_pfxlist_p0_tc7_ibgp(request):
                                     "r1": {
                                         "dest_link": {
                                             "r2-link0": {
-                                                "route_maps": [
-                                                    {
-                                                        "name": "rmap_pf_list_1_"
-                                                        "{}".format(addr_type),
-                                                        "direction": "out",
-                                                    }
+                                                "export-policy": [
+                                                    "rmap_pf_list_1_"
+                                                    "{}".format(addr_type)
                                                 ]
                                             },
                                             "r2-link1": {
-                                                "route_maps": [
-                                                    {
-                                                        "name": "rmap_pf_list_1_"
-                                                        "{}".format(addr_type),
-                                                        "direction": "out",
-                                                    }
+                                                "export-policy": [
+                                                    "rmap_pf_list_1_"
+                                                    "{}".format(addr_type)
                                                 ]
                                             },
                                             "r2-link2": {
-                                                "route_maps": [
-                                                    {
-                                                        "name": "rmap_pf_list_1_"
-                                                        "{}".format(addr_type),
-                                                        "direction": "out",
-                                                    }
+                                                "export-policy": [
+                                                    "rmap_pf_list_1_"
+                                                    "{}".format(addr_type)
                                                 ]
                                             },
                                             "r2-link3": {
-                                                "route_maps": [
-                                                    {
-                                                        "name": "rmap_pf_list_1_"
-                                                        "{}".format(addr_type),
-                                                        "direction": "out",
-                                                    }
+                                                "export-policy": [
+                                                    "rmap_pf_list_1_"
+                                                    "{}".format(addr_type)
                                                 ]
                                             },
                                         }
@@ -849,39 +705,27 @@ def test_static_routes_rmap_pfxlist_p0_tc7_ibgp(request):
                                     "r3": {
                                         "dest_link": {
                                             "r2-link0": {
-                                                "route_maps": [
-                                                    {
-                                                        "name": "rmap_pf_list_2_"
-                                                        "{}".format(addr_type),
-                                                        "direction": "out",
-                                                    }
+                                                "export-policy": [
+                                                    "rmap_pf_list_2_"
+                                                    "{}".format(addr_type)
                                                 ]
                                             },
                                             "r2-link1": {
-                                                "route_maps": [
-                                                    {
-                                                        "name": "rmap_pf_list_2_"
-                                                        "{}".format(addr_type),
-                                                        "direction": "out",
-                                                    }
+                                                "export-policy": [
+                                                    "rmap_pf_list_2_"
+                                                    "{}".format(addr_type)
                                                 ]
                                             },
                                             "r2-link2": {
-                                                "route_maps": [
-                                                    {
-                                                        "name": "rmap_pf_list_2_"
-                                                        "{}".format(addr_type),
-                                                        "direction": "out",
-                                                    }
+                                                "export-policy": [
+                                                    "rmap_pf_list_2_"
+                                                    "{}".format(addr_type)
                                                 ]
                                             },
                                             "r2-link3": {
-                                                "route_maps": [
-                                                    {
-                                                        "name": "rmap_pf_list_2_"
-                                                        "{}".format(addr_type),
-                                                        "direction": "out",
-                                                    }
+                                                "export-policy": [
+                                                    "rmap_pf_list_2_"
+                                                    "{}".format(addr_type)
                                                 ]
                                             },
                                         }

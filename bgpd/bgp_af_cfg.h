@@ -65,7 +65,7 @@ extern enum bgp_cfg_result bgp_af_network_unset_rule(bool configured, struct bgp
 /*
  * Rule: what the removal gives matches the network in place. label_index
  * BGP_INVALID_LABEL_INDEX: none given. rmap NULL: none given,
- * configured_rmap NULL: none configured. A route-map is compared only
+ * configured_rmap NULL: none configured. A policy is compared only
  * when both are there (kept).
  */
 extern enum bgp_cfg_result bgp_af_network_unset_match_rule(uint32_t label_index,
@@ -90,8 +90,8 @@ extern enum bgp_cfg_result bgp_af_network_set_rule(uint32_t label_index, uint32_
  * destinations keep it while the RD has a network). Then the node of p
  * (bgp_node_get()). A network in place: the rule of the label index,
  * BGP_CFG_REFUSED with its text when it refuses. Nothing was made then:
- * the network in place means that the table of the RD was there. Else backdoor, the label (vpn and evpn) and the route-map
- * are written (no route-map: the one in place is removed), as are the
+ * the network in place means that the table of the RD was there. Else backdoor, the label (vpn and evpn) and the policy
+ * are written (no policy: the one in place is removed), as are the
  * evpn values (NULL: the one in place is removed). A new network is stored with all
  * of them. Then the network is
  * valid. bgp_static_withdraw() (with no RD) when a valid network changes
@@ -178,8 +178,8 @@ extern enum bgp_cfg_result bgp_af_aggregate_unset(struct bgp *bgp, afi_t afi, sa
  * CLI: no table-map WORD
  *
  * bgp_af_table_map_set(): name (not NULL) replaces the name in place, also
- * the name of a route-map that is not there. No refusal.
- * bgp_af_table_map_unset(): the name and the route-map are removed,
+ * the name of a policy that is not there. No refusal.
+ * bgp_af_table_map_unset(): the name and the policy are removed,
  * whatever name the command gave (kept: the classic handler does not
  * compare it), also when none was there. No refusal.
  * Both then call bgp_zebra_announce_table(bgp, afi, safi) when
@@ -297,12 +297,11 @@ extern enum bgp_cfg_result bgp_af_dampening_unset(struct bgp *bgp, afi_t afi, sa
  */
 
 /*
- * What a redistribute command does with the route-map or the metric of the
+ * What a redistribute command does with the policy or the metric of the
  * entry: the command names it (GIVE), or does not name it and removes what
  * the entry has (REMOVE, every form but one), or does not name it and keeps
  * what the entry has (KEEP, the IPv6 form of table-direct, kept).
  */
-struct route_map;
 
 enum bgp_af_redistribute_option {
 	BGP_AF_REDISTRIBUTE_REMOVE = 0,
@@ -312,12 +311,12 @@ enum bgp_af_redistribute_option {
 
 /*
  * The setter of every set form: bgp_redist_add() for (afi, type,
- * instance), then the route-map step and the metric step, in the order
+ * instance), then the policy step and the metric step, in the order
  * metric_first says (each handler passes the order of its classic body:
- * the metric first for the forms that name only a route-map and for the
- * forms that name the metric before the route-map), then
+ * the metric first for the forms that name only a policy and for the
+ * forms that name the metric before the policy), then
  * bgp_redistribute_set() with whether either step changed the entry. The
- * route-map step: GIVE calls bgp_redistribute_rmap_set() with rmap_name
+ * policy step: GIVE calls bgp_redistribute_rmap_set() with rmap_name
  * (the name as typed) and route_map (what the handler's lookup found, NULL
  * for none), REMOVE calls bgp_redistribute_rmap_unset(). The metric step:
  * GIVE calls bgp_redistribute_metric_set() with metric, REMOVE
@@ -328,7 +327,7 @@ enum bgp_af_redistribute_option {
  * BGP_CFG_STORED_WARNED: bgp_redistribute_set() answered CMD_WARNING, which
  * it does only when it was told that nothing changed and found the
  * registration of the type (and instance) for the VRF of bgp in place in
- * the process's zclient. The entry with the route-map and the metric of
+ * the process's zclient. The entry with the policy and the metric of
  * the command is in place then (written before, or as it was), and the
  * registration is in place (kept: the classic CLI answered CMD_WARNING
  * without a text). The registration of an instance of a protocol (ospf,
@@ -343,7 +342,7 @@ extern enum bgp_cfg_result bgp_af_redistribute_set(struct bgp *bgp, afi_t afi, i
 						   uint32_t metric, bool metric_first);
 /*
  * The setter of every removal: bgp_redistribute_unset() for (afi, type,
- * instance), whatever route-map or metric the command named (kept: the
+ * instance), whatever policy or metric the command named (kept: the
  * classic handlers ignore them). Always BGP_CFG_OK.
  */
 extern enum bgp_cfg_result bgp_af_redistribute_unset(struct bgp *bgp, afi_t afi, int type,

@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 /*
- * The rules of the BGP models that read nothing but the candidate tree: of
- * the match lists (frr-bgp-policy) and of the instances and their
- * neighbors (frr-bgp), with the resolver and the leaf table of the
- * neighbors that bgpd reads them by.
+ * The rules of the BGP model (frr-bgp) that read nothing but the candidate
+ * tree: of the instances and their neighbors, with the resolver and the leaf
+ * table of the neighbors that bgpd reads them by.
  *
  * mgmtd and bgpd compile this file. mgmtd refuses at the commit what bgpd
  * would refuse, also while bgpd is away: otherwise mgmtd's running holds
@@ -11,13 +10,7 @@
  * included, at every reconnect. bgpd runs the same code on what it
  * receives.
  *
- * Nothing here needs bgpd's state, parsers or attribute code. A value of a
- * standard community list entry is compared as the model types it: the
- * equality bgpd's lists use when they leave out an entry that repeats one
- * in front of it (community_list_dup_check()), as the values are built by
- * bgpd/bgp_model_policy.c. An extended community of the 4-byte-AS kind is
- * not the 2-byte-AS one with the same numbers, a well-known community is
- * the numbered one of its value.
+ * Nothing here needs bgpd's state, parsers or attribute code.
  *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
  */
@@ -29,28 +22,22 @@
 #include "frrstr.h"
 /* the primary address of a tenant */
 #include "ipaddr.h"
-#include "jhash.h"
 /* the addresses of the default VRF */
 #include "memory.h"
 #include "northbound.h"
 #include "prefix.h"
 #include "printfrr.h"
 #include "sockunion.h"
-#include "typesafe.h"
 /* the name of the default VRF */
 #include "vrf.h"
 #include "yang.h"
 #include "yang_wrappers.h"
 
-#include "bgpd/bgp_community_wellknown.h"
 #include "bgpd/bgp_model.h"
 #include "bgpd/bgp_model_dpath.h"
-#include "bgpd/bgp_model_policy_refs.h"
 #include "bgpd/bgp_regex.h"
 /* zebra's table of the EVPN service leaves */
 #include "zebra/zebra_services.h"
-
-#define POLICY "/frr-bgp-policy:bgp-policy"
 
 /* Whether the leaf of schema has the named value name. */
 static bool schema_has_value(const struct lysc_node *schema, const char *name)
@@ -153,468 +140,11 @@ const char *bgp_as_path_regex_refusal(const char *regstr)
 	return NULL;
 }
 
-/*
- * The lists of the tree.
- */
-
 /* Whether child is a node of the name. */
 static bool is_named(const struct lyd_node *child, const char *name)
 {
 	return !strcmp(child->schema->name, name);
 }
-
-/*
- * The child of node of the name, NULL without one. The lists have thousands of
- * entries, and a path is a parse and an evaluation for each.
- */
-static const struct lyd_node *child_of(const struct lyd_node *node, const char *name)
-{
-	const struct lyd_node *child;
-
-	LY_LIST_FOR (lyd_child(node), child)
-		if (is_named(child, name))
-			return child;
-	return NULL;
-}
-
-/*
- * What the entries of a list hold, each with its action, to find a repeated
- * one in one pass: the value as octets, a text or typed values.
- */
-PREDECL_HASH(held_values);
-
-struct held_value {
-	struct held_values_item item;
-	const struct lyd_node *entry;
-	bool permit;
-	size_t size;
-	uint8_t value[];
-};
-
-static int held_value_cmp(const struct held_value *one, const struct held_value *other)
-{
-	int ret = numcmp(one->permit, other->permit);
-
-	if (!ret)
-		ret = numcmp(one->size, other->size);
-	return ret ? ret : memcmp(one->value, other->value, one->size);
-}
-
-static uint32_t held_value_hash(const struct held_value *held)
-{
-	return jhash(held->value, held->size, held->permit);
-}
-
-DECLARE_HASH(held_values, struct held_value, item, held_value_cmp, held_value_hash);
-
-/* The entry that holds the value with this action already, NULL: now entry does. */
-static const struct lyd_node *held_before(struct held_values_head *held,
-					  const struct lyd_node *entry, bool permit,
-					  const void *value, size_t size)
-{
-	struct held_value *own = XMALLOC(MTYPE_TMP, sizeof(*own) + size), *first;
-
-	own->entry = entry;
-	own->permit = permit;
-	own->size = size;
-	memcpy(own->value, value, size);
-	first = held_values_add(held, own);
-	if (!first)
-		return NULL;
-	XFREE(MTYPE_TMP, own);
-	return first->entry;
-}
-
-static void held_values_end(struct held_values_head *held)
-{
-	struct held_value *one;
-
-	while ((one = held_values_pop(held)))
-		XFREE(MTYPE_TMP, one);
-	held_values_fini(held);
-}
-
-static bool permits(const struct lyd_node *entry)
-{
-	return leaf_is(child_of(entry, "action"), "permit");
-}
-
-/* What an AS path list holds that bgpd refuses or leaves out. */
-static int as_path_list_validate(const struct lyd_node *list, char *errmsg, size_t errmsg_len)
-{
-	const struct lyd_node *entry, *first;
-	struct held_values_head held;
-	const char *regex, *refusal;
-	int ret = NB_OK;
-
-	held_values_init(&held);
-	LY_LIST_FOR (lyd_child(list), entry) {
-		if (!is_named(entry, "entry"))
-			continue;
-		regex = yang_dnode_get_string(child_of(entry, "regex"), NULL);
-		refusal = bgp_as_path_regex_refusal(regex);
-		if (refusal) {
-			snprintfrr(errmsg, errmsg_len, "%s %s", refusal, regex);
-			ret = NB_ERR_VALIDATION;
-			break;
-		}
-		first = held_before(&held, entry, permits(entry), regex, strlen(regex));
-		if (first) {
-			snprintfrr(errmsg, errmsg_len, "as-path-list %s: entry %s repeats entry %s",
-				   yang_dnode_get_string(list, "name"),
-				   yang_dnode_get_string(entry, "sequence"),
-				   yang_dnode_get_string(first, "sequence"));
-			ret = NB_ERR_VALIDATION;
-			break;
-		}
-	}
-	held_values_end(&held);
-	return ret;
-}
-
-static int as_path_lists_validate(const struct lyd_node *policy, char *errmsg, size_t errmsg_len)
-{
-	const struct lyd_node *list;
-	int ret = NB_OK;
-
-	LY_LIST_FOR (lyd_child(policy), list) {
-		if (is_named(list, "as-path-list"))
-			ret = as_path_list_validate(list, errmsg, errmsg_len);
-		if (ret != NB_OK)
-			break;
-	}
-	return ret;
-}
-
-/*
- * The values of a standard entry, as the model types them: a set, sorted
- * and without repeats, as bgpd holds the value it builds of them (a
- * community, large community or extended community attribute is a sorted
- * set). Two entries hold the same value when the sets are equal.
- */
-struct typed_value {
-	/* the kind of value, then its numbers */
-	uint32_t part[4];
-};
-
-struct typed_values {
-	struct typed_value *at;
-	size_t count;
-};
-
-static void typed_add(struct typed_values *values, uint32_t kind, uint32_t one, uint32_t two,
-		      uint32_t three)
-{
-	struct typed_value *value;
-
-	values->at = XREALLOC(MTYPE_TMP, values->at, (values->count + 1) * sizeof(*values->at));
-	value = &values->at[values->count++];
-	value->part[0] = kind;
-	value->part[1] = one;
-	value->part[2] = two;
-	value->part[3] = three;
-}
-
-static int typed_order(const void *one, const void *other)
-{
-	return memcmp(one, other, sizeof(struct typed_value));
-}
-
-static void typed_sort(struct typed_values *values)
-{
-	size_t from, to = 0;
-
-	if (!values->count)
-		return;
-	qsort(values->at, values->count, sizeof(*values->at), typed_order);
-	for (from = 1; from < values->count; from++)
-		if (typed_order(&values->at[to], &values->at[from]))
-			values->at[++to] = values->at[from];
-	values->count = to + 1;
-}
-
-static uint16_t number16_of(const struct lyd_node *value, const char *leaf)
-{
-	return yang_dnode_get_uint16(child_of(value, leaf), NULL);
-}
-
-static uint32_t number32_of(const struct lyd_node *value, const char *leaf)
-{
-	return yang_dnode_get_uint32(child_of(value, leaf), NULL);
-}
-
-/* The well-known communities of the model, and the value bgpd reads for each. */
-static const struct {
-	const char *name;
-	uint32_t value;
-} well_known[] = {
-	{ "no-export", COMMUNITY_NO_EXPORT },
-	{ "no-advertise", COMMUNITY_NO_ADVERTISE },
-	{ "local-as", COMMUNITY_LOCAL_AS },
-	{ "no-peer", COMMUNITY_NO_PEER },
-	{ "blackhole", COMMUNITY_BLACKHOLE },
-	{ "graceful-shutdown", COMMUNITY_GSHUT },
-	{ "accept-own", COMMUNITY_ACCEPT_OWN },
-	{ "accept-own-nexthop", COMMUNITY_ACCEPT_OWN_NEXTHOP },
-	{ "llgr-stale", COMMUNITY_LLGR_STALE },
-	{ "no-llgr", COMMUNITY_NO_LLGR },
-	{ "route-filter-v4", COMMUNITY_ROUTE_FILTER_v4 },
-	{ "route-filter-v6", COMMUNITY_ROUTE_FILTER_v6 },
-	{ "route-filter-translated-v4", COMMUNITY_ROUTE_FILTER_TRANSLATED_v4 },
-	{ "route-filter-translated-v6", COMMUNITY_ROUTE_FILTER_TRANSLATED_v6 },
-};
-
-/*
- * A community is one 32-bit value, numbered or well-known: 65535:65281 is
- * no-export. false: a name bgpd has no value for.
- */
-static bool community_typed(const struct lyd_node *entry, struct typed_values *values)
-{
-	const struct lyd_node *value;
-	size_t at;
-
-	LY_LIST_FOR (lyd_child(entry), value) {
-		if (is_named(value, "community")) {
-			typed_add(values, 0,
-				  ((uint32_t)number16_of(value, "global-admin") << 16) |
-					  number16_of(value, "local-admin"),
-				  0, 0);
-		} else if (is_named(value, "well-known")) {
-			for (at = 0; at < array_size(well_known); at++)
-				if (leaf_is(value, well_known[at].name))
-					break;
-			if (at == array_size(well_known))
-				return false;
-			typed_add(values, 0, well_known[at].value, 0, 0);
-		}
-	}
-	return true;
-}
-
-static bool large_community_typed(const struct lyd_node *entry, struct typed_values *values)
-{
-	const struct lyd_node *value;
-
-	LY_LIST_FOR (lyd_child(entry), value)
-		if (is_named(value, "large-community"))
-			typed_add(values, 0, number32_of(value, "global-admin"),
-				  number32_of(value, "local-data-1"),
-				  number32_of(value, "local-data-2"));
-	return true;
-}
-
-/*
- * An extended community: its subtype (set: route-target 1, route-origin 2,
- * a color 3) and its encoding make its kind, as in its first two octets.
- */
-static void ext_community_set_typed(const struct lyd_node *entry, const char *set,
-				    uint32_t sub_type, struct typed_values *values)
-{
-	const struct lyd_node *parent = child_of(entry, set);
-	const struct lyd_node *value;
-	struct in_addr ip;
-
-	if (!parent)
-		return;
-	LY_LIST_FOR (lyd_child(parent), value) {
-		if (is_named(value, "as2")) {
-			typed_add(values, (sub_type << 2) | 0, number16_of(value, "global-admin"),
-				  number32_of(value, "local-admin"), 0);
-		} else if (is_named(value, "ipv4")) {
-			yang_dnode_get_ipv4(&ip, child_of(value, "global-admin"), NULL);
-			typed_add(values, (sub_type << 2) | 1, ntohl(ip.s_addr),
-				  number16_of(value, "local-admin"), 0);
-		} else if (is_named(value, "as4")) {
-			typed_add(values, (sub_type << 2) | 2, number32_of(value, "global-admin"),
-				  number16_of(value, "local-admin"), 0);
-		}
-	}
-}
-
-static bool ext_community_typed(const struct lyd_node *entry, struct typed_values *values)
-{
-	const struct lyd_node *value;
-
-	ext_community_set_typed(entry, "route-target", 1, values);
-	ext_community_set_typed(entry, "route-origin", 2, values);
-	/* a color: kind 3, its Color-Only bits and its value */
-	LY_LIST_FOR (lyd_child(entry), value)
-		if (is_named(value, "color"))
-			typed_add(values, 3 << 2,
-				  yang_dnode_get_uint8(child_of(value, "co-bits"), NULL),
-				  number32_of(value, "value"), 0);
-	return true;
-}
-
-struct clist_kind {
-	/* the list of the model */
-	const char *node;
-	/* the values of a standard entry; false: one bgpd does not read */
-	bool (*typed)(const struct lyd_node *entry, struct typed_values *values);
-};
-
-static const struct clist_kind clist_kinds[] = {
-	{ .node = "community-list", .typed = community_typed },
-	{ .node = "large-community-list", .typed = large_community_typed },
-	{ .node = "extended-community-list", .typed = ext_community_typed },
-};
-
-/*
- * The values of a standard entry, sorted: false where bgpd does not read
- * them, and bgpd reads no entry without a value.
- */
-static bool clist_entry_typed(const struct clist_kind *kind, const struct lyd_node *entry,
-			      struct typed_values *values)
-{
-	bool reads = kind->typed(entry, values);
-
-	typed_sort(values);
-	return reads && values->count;
-}
-
-/*
- * Why bgpd refuses an entry or leaves it out as one held already, NULL for
- * one it takes.
- */
-static const char *clist_entry_bad(const struct clist_kind *kind, const struct lyd_node *entry,
-				   bool expanded, struct held_values_head *held)
-{
-	struct typed_values values = {};
-	const void *value;
-	size_t size;
-	bool reads, repeats;
-
-	if (expanded) {
-		value = yang_dnode_get_string(child_of(entry, "regex"), NULL);
-		size = strlen(value);
-		reads = regex_compiles(value);
-	} else {
-		/* the values of the value clist_finish() builds */
-		reads = clist_entry_typed(kind, entry, &values);
-		value = values.at;
-		size = values.count * sizeof(*values.at);
-	}
-	/* the entries in front of it: bgpd leaves a repeated one out */
-	repeats = reads && held_before(held, entry, permits(entry), value, size);
-	XFREE(MTYPE_TMP, values.at);
-	if (!reads)
-		return "its value is not one bgpd reads";
-	return repeats ? "it repeats an entry in front of it" : NULL;
-}
-
-static int clist_validate(const struct clist_kind *kind, const struct lyd_node *list, char *errmsg,
-			  size_t errmsg_len)
-{
-	bool expanded = leaf_is(child_of(list, "type"), "expanded");
-	const struct lyd_node *entry;
-	struct held_values_head held;
-	const char *bad = NULL;
-
-	held_values_init(&held);
-	LY_LIST_FOR (lyd_child(list), entry) {
-		if (!is_named(entry, "entry"))
-			continue;
-		bad = clist_entry_bad(kind, entry, expanded, &held);
-		if (bad) {
-			snprintfrr(errmsg, errmsg_len, "%s %s entry %s: %s", kind->node,
-				   yang_dnode_get_string(list, "name"),
-				   yang_dnode_get_string(entry, "sequence"), bad);
-			break;
-		}
-	}
-	held_values_end(&held);
-	return bad ? NB_ERR_VALIDATION : NB_OK;
-}
-
-/* What the lists of a kind hold in a tree that bgpd refuses or leaves out. */
-static int clists_validate(const struct clist_kind *kind, const struct lyd_node *policy,
-			   char *errmsg, size_t errmsg_len)
-{
-	const struct lyd_node *list;
-	int ret = NB_OK;
-
-	LY_LIST_FOR (lyd_child(policy), list) {
-		if (is_named(list, kind->node))
-			ret = clist_validate(kind, list, errmsg, errmsg_len);
-		if (ret != NB_OK)
-			break;
-	}
-	return ret;
-}
-
-/*
- * An alias names one community: of the two lists together. Its name never
- * reads as a community (community_alias_name_reads_as_community(), the
- * rule of the classic command too).
- */
-static int aliases_validate(const struct lyd_node *policy, char *errmsg, size_t errmsg_len)
-{
-	const struct lyd_node *entry;
-	struct held_values_head held;
-	const char *alias;
-	int ret = NB_OK;
-
-	LY_LIST_FOR (lyd_child(policy), entry) {
-		if (!is_named(entry, "community-alias") &&
-		    !is_named(entry, "large-community-alias"))
-			continue;
-		alias = yang_dnode_get_string(child_of(entry, "alias"), NULL);
-		if (community_alias_name_reads_as_community(alias)) {
-			snprintfrr(errmsg, errmsg_len, COMMUNITY_ALIAS_READS_AS_COMMUNITY, alias);
-			return NB_ERR_VALIDATION;
-		}
-	}
-
-	held_values_init(&held);
-	LY_LIST_FOR (lyd_child(policy), entry) {
-		if (!is_named(entry, "community-alias"))
-			continue;
-		alias = yang_dnode_get_string(child_of(entry, "alias"), NULL);
-		held_before(&held, entry, true, alias, strlen(alias));
-	}
-	LY_LIST_FOR (lyd_child(policy), entry) {
-		const struct lyd_node *first;
-
-		if (!is_named(entry, "large-community-alias"))
-			continue;
-		alias = yang_dnode_get_string(child_of(entry, "alias"), NULL);
-		first = held_before(&held, entry, true, alias, strlen(alias));
-		/* two of one list with one name are refused by the model */
-		if (!first || !is_named(first, "community-alias"))
-			continue;
-		snprintfrr(errmsg, errmsg_len,
-			   "The alias %s names a community and a large community", alias);
-		ret = NB_ERR_VALIDATION;
-		break;
-	}
-	held_values_end(&held);
-	return ret;
-}
-
-int bgp_model_policy_rules(const struct nb_config *candidate, const struct nb_config_cbs *changes,
-			   char *errmsg, size_t errmsg_len)
-{
-	const struct lyd_node *policy;
-	size_t at;
-	int ret;
-
-	policy = candidate->dnode ? yang_dnode_get(candidate->dnode, POLICY) : NULL;
-	if (!policy)
-		return NB_OK;
-	ret = as_path_lists_validate(policy, errmsg, errmsg_len);
-	for (at = 0; ret == NB_OK && at < array_size(clist_kinds); at++)
-		ret = clists_validate(&clist_kinds[at], policy, errmsg, errmsg_len);
-	if (ret == NB_OK)
-		ret = aliases_validate(policy, errmsg, errmsg_len);
-	return ret;
-}
-
-const struct frr_yang_module_info frr_bgp_policy_cli_info = {
-	.name = "frr-bgp-policy",
-	.ignore_cfg_cbs = true,
-	.validate_candidate = bgp_model_policy_rules,
-	.nodes = { { .xpath = NULL } },
-};
 
 /*
  * The instances (frr-bgp).
@@ -1005,13 +535,13 @@ static const char *const addpath_others[] = {
 
 /* the condition goes with the advertise-map of its layer (unit_layers_validate()) */
 static const char *const cond_adv_keys[] = {
-	"conditional-advertisement/advertise-route-map",
+	"conditional-advertisement/advertise-policy",
 	NULL,
 };
 
 static const char *const cond_adv_others[] = {
 	"conditional-advertisement/condition",
-	"conditional-advertisement/condition-route-map",
+	"conditional-advertisement/condition-policy",
 	NULL,
 };
 
@@ -1108,8 +638,8 @@ const char *bgp_model_owner_name(enum bgp_model_owner owner)
 		AF_LEAF(f, "send-unchanged/as-path", BGP_MODEL_PLAIN),                            \
 		AF_LEAF(f, "send-unchanged/next-hop", BGP_MODEL_NEXT_HOP),                        \
 		AF_LEAF(f, "send-unchanged/med", BGP_MODEL_PLAIN),                                \
-		AF_LEAF(f, "import-route-map", BGP_MODEL_PLAIN),                                  \
-		AF_LEAF(f, "export-route-map", BGP_MODEL_PLAIN)
+		AF_LEAF(f, "import-policy", BGP_MODEL_PLAIN),                                     \
+		AF_LEAF(f, "export-policy", BGP_MODEL_PLAIN)
 /* unicast, multicast, labeled unicast, VPN and flowspec */
 #define AF_FILTERS(f)                                                                             \
 	AF_LEAF(f, "import-as-path-list", BGP_MODEL_PLAIN),                                       \
@@ -1126,7 +656,7 @@ const char *bgp_model_owner_name(enum bgp_model_owner owner)
 	AF_LEAF(f, "next-hop-self/enabled", BGP_MODEL_NEXT_HOP),                                  \
 		AF_LEAF(f, "next-hop-self/force", BGP_MODEL_NEXT_HOP),                            \
 		AF_LEAF(f, "allow-own-as", BGP_MODEL_ALLOW_OWN_AS),                               \
-		AF_LEAF(f, "allow-own-as-route-map", BGP_MODEL_ALLOW_OWN_AS),                     \
+		AF_LEAF(f, "allow-own-as-policy", BGP_MODEL_ALLOW_OWN_AS),                        \
 		AF_LEAF(f, "allow-own-as-only-consecutive", BGP_MODEL_ALLOW_OWN_AS),              \
 		AF_SOO(f, "as2/global-admin"), AF_SOO(f, "as2/local-admin"),                      \
 		AF_SOO(f, "ipv4/global-admin"), AF_SOO(f, "ipv4/local-admin"),                    \
@@ -1143,13 +673,13 @@ const char *bgp_model_owner_name(enum bgp_model_owner owner)
 		AF_LEAF(f, "advertised-prefix-limit", BGP_MODEL_PLAIN),                           \
 		AF_LEAF(f, "import-access-list", BGP_MODEL_PLAIN),                                \
 		AF_LEAF(f, "export-access-list", BGP_MODEL_PLAIN),                                \
-		AF_LEAF(f, "unsuppress-route-map", BGP_MODEL_PLAIN),                              \
-		AF_COND_ADV(f, "advertise-route-map"), AF_COND_ADV(f, "condition"),               \
-		AF_COND_ADV(f, "condition-route-map")
+		AF_LEAF(f, "unsuppress-policy", BGP_MODEL_PLAIN),                                 \
+		AF_COND_ADV(f, "advertise-policy"), AF_COND_ADV(f, "condition"),                  \
+		AF_COND_ADV(f, "condition-policy")
 /* unicast, multicast and labeled unicast */
 #define AF_UNICAST(f)                                                                             \
 	AF_LEAF(f, "default-originate/enabled", BGP_MODEL_PLAIN),                                 \
-		AF_LEAF(f, "default-originate/route-map", BGP_MODEL_PLAIN),                       \
+		AF_LEAF(f, "default-originate/policy", BGP_MODEL_PLAIN),                          \
 		AF_LEAF(f, "upa", BGP_MODEL_PLAIN),                                               \
 		AF_LEAF(f, "orf-prefix-list/send", BGP_MODEL_PLAIN),                              \
 		AF_LEAF(f, "orf-prefix-list/receive", BGP_MODEL_PLAIN),                           \
@@ -1190,7 +720,7 @@ const char *bgp_model_owner_name(enum bgp_model_owner owner)
 #define AF_UNREACH(f)                                                                             \
 	AF_PREFIX_LIMIT(f), AF_LEAF(f, "advertised-prefix-limit", BGP_MODEL_PLAIN),               \
 		AF_LEAF(f, "allow-own-as", BGP_MODEL_ALLOW_OWN_AS),                               \
-		AF_LEAF(f, "allow-own-as-route-map", BGP_MODEL_ALLOW_OWN_AS),                     \
+		AF_LEAF(f, "allow-own-as-policy", BGP_MODEL_ALLOW_OWN_AS),                        \
 		AF_LEAF(f, "allow-own-as-only-consecutive", BGP_MODEL_ALLOW_OWN_AS)
 
 /*
@@ -1585,20 +1115,10 @@ bool bgp_model_group_name_refused(const char *name, char *text, size_t size)
 {
 	union sockunion su;
 
-	/* as route_match_peer_compile() reads the argument of match peer */
-	if (!strcmp(name, "local")) {
-		strlcpy(text,
-			"a route-map's match peer reads this name as the word local, not as a group",
-			size);
-		return true;
-	}
-	if (str2sockunion(name, &su) == 0) {
-		strlcpy(text,
-			"a route-map's match peer reads this name as an address, not as a group",
-			size);
-		return true;
-	}
-	return false;
+	if (str2sockunion(name, &su) < 0)
+		return false;
+	strlcpy(text, "show bgp neighbors reads this name as an address, not as a group", size);
+	return true;
 }
 
 /*
@@ -2039,6 +1559,17 @@ static enum bgp_model_session neighbor_session(const struct lyd_node *inst, cons
 	return bgp_model_session_of(&in);
 }
 
+enum bgp_model_session bgp_model_neighbor_session(const struct lyd_node *neighbor,
+						  const struct bgp_model_layers *layers)
+{
+	const char *remote = bgp_model_inherited_string(layers, "remote-as", NULL);
+
+	if (!remote)
+		return BGP_MODEL_SESSION_NO_AS;
+	return neighbor_session(lyd_parent(neighbor), remote,
+				bgp_model_inherited_number(layers, "local-as/as-number", 0));
+}
+
 /*
  * The rules on the resolved values of a neighbor: local-as not
  * the instance's AS, the capability match, the strict mode of the role,
@@ -2177,19 +1708,6 @@ bool bgp_model_entry_has_family(const struct lyd_node *entry, const char *family
 	return false;
 }
 
-/*
- * The settings the node of the classic CLI of a family has that bgpd does
- * not build in it: refused as not built. A direct prefix-list of flowspec
- * matches no route, whose prefix is the flowspec rule, not an address.
- */
-static const char *const neighbor_af_not_built[] = {
-	AF_PREFIX "ipv4-flowspec/import-prefix-list",
-	AF_PREFIX "ipv4-flowspec/export-prefix-list",
-	AF_PREFIX "ipv6-flowspec/import-prefix-list",
-	AF_PREFIX "ipv6-flowspec/export-prefix-list",
-	NULL,
-};
-
 bool bgp_model_neighbor_not_of_family(const char *path)
 {
 	size_t family = family_prefix_len(path);
@@ -2198,7 +1716,7 @@ bool bgp_model_neighbor_not_of_family(const char *path)
 	const char *name;
 	size_t i;
 
-	if (!family || path_among(neighbor_af_not_built, path))
+	if (!family)
 		return false;
 	/* a family of a neighbor in the table of the families */
 	for (i = 0; i < BGP_MODEL_FAM_COUNT; i++) {
@@ -2339,7 +1857,7 @@ static bool filter_conflict_refused(const struct bgp_model_layers *layers, const
  * remove-private-as, which bgpd applies toward an external session only,
  * external only), next-hop-unchanged against next-hop-self, a
  * prefix-list against an access-list of the same direction, the
- * route-maps of default-originate and allow-own-as only with
+ * policies of default-originate and allow-own-as only with
  * default-originate and allow-own-as, allow-own-as-only-consecutive too, and
  * dampening's suppress-threshold not below its reuse-threshold. A family
  * that is disabled counts: bgpd holds its settings all the same.
@@ -2390,19 +1908,18 @@ static bool family_rules_refused(const struct lyd_node *neighbor,
 								"next-hop-self/force"),
 					       text, size))
 			return true;
-		if (family_leaf_written(layers, family, "default-originate/route-map") &&
+		if (family_leaf_written(layers, family, "default-originate/policy") &&
 		    !family_leaf_true(layers, family, "default-originate/enabled")) {
 			snprintfrr(text, size,
-				   AF_PREFIX "%s/default-originate/route-map: "
+				   AF_PREFIX "%s/default-originate/policy: "
 					     "needs default-originate/enabled true",
 				   family);
 			return true;
 		}
-		if (family_leaf_written(layers, family, "allow-own-as-route-map") &&
+		if (family_leaf_written(layers, family, "allow-own-as-policy") &&
 		    !family_leaf_written(layers, family, "allow-own-as")) {
 			snprintfrr(text, size,
-				   AF_PREFIX "%s/allow-own-as-route-map: needs allow-own-as",
-				   family);
+				   AF_PREFIX "%s/allow-own-as-policy: needs allow-own-as", family);
 			return true;
 		}
 		if (family_leaf_true(layers, family, "allow-own-as-only-consecutive") &&
@@ -2550,7 +2067,7 @@ static bool cond_adv_alone_refused(const char *family, bool advertise, bool cond
 		return false;
 	snprintfrr(text, size,
 		   AF_PREFIX
-		   "%s/conditional-advertisement: condition and condition-route-map are set only beside advertise-route-map",
+		   "%s/conditional-advertisement: condition and condition-policy are set only beside advertise-policy",
 		   family);
 	return true;
 }
@@ -2559,7 +2076,7 @@ static bool cond_adv_alone_refused(const char *family, bool advertise, bool cond
  * The units of each neighbor (either kind) and group entry of inst,
  * layer by layer, whose other leaves the YANG takes without their key: no
  * option of prefix-limit/ without the maximum it belongs to, no condition
- * of conditional-advertisement/ without its advertise-route-map.
+ * of conditional-advertisement/ without its advertise-policy.
  */
 static int unit_layers_validate(const struct lyd_node *inst, char *errmsg, size_t errmsg_len)
 {
@@ -4605,7 +4122,7 @@ static const struct lyd_node *evpn_ipvrf_of(const struct lyd_node *vrf, const ch
 /*
  * One family of an IP-VRF (fam: ip-prefix-routes/ipv4 or ipv6): gateway-ip and
  * readvertise-evpn-routes shape the routes that advertise enable sends, so
- * each written (also with its unset value) needs it. export-route-map judges
+ * each written (also with its unset value) needs it. export-policy judges
  * other routes too: evpn_map_waits().
  */
 static int evpn_family_validate(const struct lyd_node *fam, char *errmsg, size_t errmsg_len)
@@ -4626,7 +4143,7 @@ static int evpn_family_validate(const struct lyd_node *fam, char *errmsg, size_t
 /* An IP-VRF with an export map that only the subnet of a bridge domain can give a route. */
 struct evpn_map_ask {
 	const struct lyd_node *ipvrf;
-	/* the first such export-route-map of it, and its place in the order of the tree */
+	/* the first such export-policy of it, and its place in the order of the tree */
 	const struct lyd_node *map;
 	uint order;
 	/* a bridge domain of the tenant advertises its subnet */
@@ -4634,17 +4151,17 @@ struct evpn_map_ask {
 };
 
 /*
- * The export-route-map of the family fam of an IP-VRF, where the family itself has
+ * The export-policy of the family fam of an IP-VRF, where the family itself has
  * no route for it: neither the routes of the tenant nor a default route. NULL for
  * none and where it has one.
  */
 static const struct lyd_node *evpn_map_waits(const struct lyd_node *fam)
 {
-	if (!fam || !yang_dnode_exists(fam, "export-route-map") ||
+	if (!fam || !yang_dnode_exists(fam, "export-policy") ||
 	    bgp_model_value_is(fam, "advertise", "enable") ||
 	    bgp_model_value_is(fam, "originate-default-route", "enable"))
 		return NULL;
-	return yang_dnode_get(fam, "export-route-map");
+	return bgp_model_item_next(fam, "export-policy", NULL);
 }
 
 static int evpn_map_ask_cmp(const void *a, const void *b)
@@ -5181,41 +4698,8 @@ static int bgp_model_evpn_rules(const struct lyd_node *tree, char *errmsg, size_
 	return ret;
 }
 
-/* The modules of the policy objects a binding names, in bgp_model_validate_on. */
-static const char *const policy_modules[] = {
-	"frr-route-map",
-	"frr-filter",
-	"frr-bgp-policy",
-};
-
 /*
- * Whether every change of changes (NULL: unknown) is of a policy object:
- * the rules of the instances read no policy object, so on such a commit
- * only the references of the bound maps can change their result.
- */
-static bool policy_changes_only(const struct nb_config_cbs *changes)
-{
-	struct nb_config_cb *cb;
-	const char *module;
-	size_t at;
-
-	if (!changes || RB_EMPTY(nb_config_cbs, changes))
-		return false;
-	RB_FOREACH (cb, nb_config_cbs, (struct nb_config_cbs *)changes) {
-		module = lyd_owner_module(cb->dnode)->name;
-		for (at = 0; at < array_size(policy_modules); at++)
-			if (!strcmp(module, policy_modules[at]))
-				break;
-		if (at == array_size(policy_modules))
-			return false;
-	}
-	return true;
-}
-
-/*
- * The references of the maps the bindings name first
- * (bgp_model_policy_refs_validate()), alone on a commit that changes
- * policy objects only. Then /frr-bgp:bgp: what bgpd does not build of
+ * First /frr-bgp:bgp: what bgpd does not build of
  * all-instances, its interfaces, each view. Then the BGP of each vrf entry
  * (vrfs_validate()), the addresses and the ranges that vrf default and
  * the views share, the interface
@@ -5233,12 +4717,8 @@ int bgp_model_instance_rules(const struct nb_config *candidate,
 	const struct lyd_node *base = bgp_model_base(tree);
 	const struct lyd_node *all = top ? yang_dnode_get(top, "all-instances") : NULL;
 	const struct lyd_node *view;
-	int ret;
+	int ret = NB_OK;
 
-	/* a binding not built yet is refused by its path after its map is found sound */
-	ret = bgp_model_policy_refs_validate(tree, errmsg, errmsg_len);
-	if (ret != NB_OK || policy_changes_only(changes))
-		return ret;
 	if (top) {
 		ret = mrt_dump_validate(all, errmsg, errmsg_len);
 		if (ret == NB_OK)
@@ -5285,10 +4765,9 @@ const char *const bgp_model_validate_on[] = {
 	BGP_MODEL_SERVICES "/evpn",
 	BGP_MODEL_SERVICES "/domain",
 	BGP_MODEL_SERVICES "/vpls",
-	/* the maps and lists a binding names (bgp_model_policy_refs_validate()) */
-	"/frr-route-map:lib",
-	"/frr-filter:lib",
-	"/frr-bgp-policy:bgp-policy",
+	/* the names that bgpd shows for a community (frr_bgp_info) */
+	"/frr-policy:policy/community-alias",
+	"/frr-policy:policy/large-community-alias",
 	NULL,
 };
 

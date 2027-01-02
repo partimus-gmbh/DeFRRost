@@ -26,7 +26,7 @@ sys.path.append(os.path.join(CWD, "../"))
 # Import topogen and topotest helpers
 from lib import static_model
 from lib import topotest
-from lib import policy_model
+from lib.policy_statements import ACCESS_LISTS, access_list, access_lists
 from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib.topolog import logger
 from lib.mgmt_edit import edit_ok
@@ -509,19 +509,15 @@ def test_area_filters():
     edit_ok(
         tgen.gears["r2"],
         "merge",
-        policy_model.FILTERS,
-        policy_model.filters(
-            access_lists=[
-                policy_model.access_list(
-                    "ipv6", "ACL_EXPORT", policy_model.prefix(10, "deny", "any")
-                ),
-                policy_model.access_list(
-                    "ipv6",
-                    "ACL_IMPORT",
-                    policy_model.prefix(5, "permit", "2001:db8:2::/64"),
-                    policy_model.prefix(10, "deny", "any"),
-                ),
-            ]
+        ACCESS_LISTS,
+        access_lists(
+            access_list("ipv6", "ACL_EXPORT", (10, "deny", "any")),
+            access_list(
+                "ipv6",
+                "ACL_IMPORT",
+                (5, "permit", "2001:db8:2::/64"),
+                (10, "deny", "any"),
+            ),
         ),
     )
     tgen.gears["r2"].vtysh_cmd(
@@ -553,20 +549,10 @@ def test_area_filters():
     edit_ok(
         tgen.gears["r2"],
         "merge",
-        policy_model.FILTERS,
-        policy_model.filters(
-            access_lists=[
-                policy_model.access_list(
-                    "ipv6",
-                    "ACL_EXPORT",
-                    policy_model.prefix(5, "permit", "2001:db8:1::/64"),
-                ),
-                policy_model.access_list(
-                    "ipv6",
-                    "ACL_IMPORT",
-                    policy_model.prefix(6, "permit", "2001:db8:3::/64"),
-                ),
-            ]
+        ACCESS_LISTS,
+        access_lists(
+            access_list("ipv6", "ACL_EXPORT", (5, "permit", "2001:db8:1::/64")),
+            access_list("ipv6", "ACL_IMPORT", (6, "permit", "2001:db8:3::/64")),
         ),
     )
 

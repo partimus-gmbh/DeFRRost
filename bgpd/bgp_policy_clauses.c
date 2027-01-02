@@ -80,6 +80,23 @@ static void address_as_prefix(const struct ipaddr *address, struct prefix *host)
 }
 
 /*
+ * The neighbor of the route, or the instance's own one: with it goes the
+ * instance, its AS and its defaults. Every path of a table has one. Without one
+ * a condition does not hold and an action changes nothing, as the rules of a
+ * route-map have it that look first (match interface).
+ */
+static struct peer *neighbor_of(const struct bgp_policy_object *obj)
+{
+	return obj->path.peer;
+}
+
+/* The family of the addresses that a route is about. A flowspec rule has that of its packets. */
+static uint8_t address_family(const struct prefix *prefix)
+{
+	return prefix->family == AF_FLOWSPEC ? prefix->u.prefix_flowspec.family : prefix->family;
+}
+
+/*
  * The next hops of the route, by their own family: a global and a link-local
  * address, or one IPv4 address. A route without a next hop has the address 0
  * of the family of its prefix.
@@ -100,7 +117,7 @@ static unsigned int next_hops(const struct prefix *prefix, const struct bgp_poli
 	 * (bgp_attr_default_set()), also for an IPv4 route.
 	 */
 	if ((BGP_ATTR_MP_NEXTHOP_LEN_IP6(attr) && (global || local)) ||
-	    (prefix->family == AF_INET6 && attr->nexthop.s_addr == INADDR_ANY &&
+	    (address_family(prefix) == AF_INET6 && attr->nexthop.s_addr == INADDR_ANY &&
 	     attr->mp_nexthop_global_in.s_addr == INADDR_ANY)) {
 		SET_IPADDR_V6(&hop);
 		hop.ipaddr_v6 = attr->mp_nexthop_global;
@@ -246,7 +263,7 @@ static void next_hop_keep_label(const void *value, const struct prefix *prefix, 
 
 	address_as_prefix(value, &hop);
 	/* an IPv6 route is told an IPv4 next hop in its mapped form, all others as it is */
-	next_hop_give(attr, &hop, prefix->family == AF_INET6 ? AF_INET6 : hop.family);
+	next_hop_give(attr, &hop, address_family(prefix) == AF_INET6 ? AF_INET6 : hop.family);
 	SET_FLAG(attr->rmap_change_flags, BATTR_RMAP_LABEL_RECEIVED);
 }
 
@@ -480,6 +497,37 @@ static bool community_holds(const void *value, const struct prefix *prefix, cons
 			   POLICY_COMMUNITY_SIZE, community_text);
 }
 
+struct policy_config *bgp_policy_community_list_find(const char *name, bool large, bool exact)
+{
+	struct policy_config *list =
+		policy_config_find(large ? POLICY_LARGE_COMMUNITIES : POLICY_COMMUNITIES, name);
+
+	if (list || exact)
+		return list;
+	return policy_config_find(large ? POLICY_LARGE_COMMUNITY_PATTERNS
+					: POLICY_COMMUNITY_PATTERNS,
+				  name);
+}
+
+bool bgp_policy_community_list_has(const struct policy_config *list, const struct attr *attr,
+				   bool exact)
+{
+	const bool large = list->obj.kind == POLICY_LARGE_COMMUNITIES ||
+			   list->obj.kind == POLICY_LARGE_COMMUNITY_PATTERNS;
+	const struct lcommunity *lcom = bgp_attr_get_lcommunity(attr);
+	const struct community *com = bgp_attr_get_community(attr);
+	const struct bgp_policy_community_value asked = {
+		.list = &list->values,
+		.match = exact ? POLICY_COMMUNITY_EXACTLY_THESE : POLICY_COMMUNITY_ANY_MEMBER,
+	};
+
+	if (large)
+		return values_hold(&asked, lcom ? lcom->val : NULL, lcom ? lcom->size : 0,
+				   POLICY_LARGE_COMMUNITY_SIZE, large_community_text);
+	return values_hold(&asked, com ? com->val : NULL, com ? com->size : 0,
+			   POLICY_COMMUNITY_SIZE, community_text);
+}
+
 static bool large_community_holds(const void *value, const struct prefix *prefix,
 				  const void *object)
 {
@@ -670,36 +718,13 @@ static bool writes_route_target(const struct policy_value_set *set)
 	return false;
 }
 
-/* An open member takes off every value of its type. */
-static bool removes_route_target(const struct policy_value_set *set)
-{
-	uint32_t count = set ? policy_value_set_count(set) : 0;
-	bool open;
-
-	for (uint32_t i = 0; i < count; i++)
-		if (is_route_target(policy_value_set_member(set, i, &open)))
-			return true;
-	return false;
-}
-
-/* add: whether a route target is among the values, by its octets */
+/* set and add: whether a route target is among the values, by its octets */
 static unsigned int written_answers(const void *value)
 {
 	const struct bgp_policy_community_change *change = value;
 
 	if (writes_route_target(change->values) ||
 	    (change->list && writes_route_target(change->list->values)))
-		return TARGET;
-	return 0;
-}
-
-/* Any list and any pattern can take one off. */
-static unsigned int removed_answers(const void *value)
-{
-	const struct bgp_policy_community_change *change = value;
-
-	if (change->all || change->list || change->regex_list ||
-	    removes_route_target(change->values))
 		return TARGET;
 	return 0;
 }
@@ -797,8 +822,8 @@ const struct policy_action_type bgp_policy_set_extended_community = {
 	.rank = BGP_POLICY_RANK_COMMUNITY_ADD,
 	.change = extended_community_set,
 	.value_free = community_change_free,
-	/* it takes off whatever the route has */
-	.answers = CHANGE | TARGET,
+	.answers = CHANGE,
+	.answers_of = written_answers,
 };
 
 const struct policy_action_type bgp_policy_remove_extended_community = {
@@ -807,7 +832,6 @@ const struct policy_action_type bgp_policy_remove_extended_community = {
 	.change = extended_community_remove,
 	.value_free = community_change_free,
 	.answers = CHANGE,
-	.answers_of = removed_answers,
 };
 
 const struct policy_action_type bgp_policy_add_extended_community = {
@@ -1059,12 +1083,12 @@ static void as_path_replace(const void *value, const struct prefix *prefix, void
 {
 	const struct bgp_policy_as_path_replace *replace = value;
 	struct bgp_policy_object *obj = object;
-	const struct peer *peer = obj->path.peer;
+	const struct peer *peer = neighbor_of(obj);
 	struct attr *attr = obj->path.attr;
 	struct aspath *path;
 	as_t with = replace->with;
 
-	if (!attr->aspath)
+	if (!attr->aspath || (!with && !peer))
 		return;
 	if (!with)
 		with = peer->change_local_as ? peer->change_local_as : peer->local_as;
@@ -1152,11 +1176,12 @@ static bool next_hop_interface_holds(const void *value, const struct prefix *pre
 {
 	const struct bgp_policy_object *obj = object;
 	const struct attr *attr = next_hop_attr(obj);
+	const struct peer *peer = neighbor_of(obj);
 	const struct interface *ifp;
 
-	if (!attr->nh_ifindex)
+	if (!attr->nh_ifindex || !peer)
 		return false;
-	ifp = if_lookup_by_name(value, obj->path.peer->bgp->vrf_id);
+	ifp = if_lookup_by_name(value, peer->bgp->vrf_id);
 	return ifp && ifp->ifindex == attr->nh_ifindex;
 }
 
@@ -1349,17 +1374,19 @@ static bool vpn_dataplane_holds(const void *value, const struct prefix *prefix, 
 static bool rpki_holds(const void *value, const struct prefix *prefix, const void *object)
 {
 	const struct bgp_policy_object *obj = object;
+	struct peer *peer = neighbor_of(obj);
 
-	return number_is(value, bgp_prefix_rpki_state(obj->path.peer, obj->path.attr, prefix));
+	return peer && number_is(value, bgp_prefix_rpki_state(peer, obj->path.attr, prefix));
 }
 
 static bool aspa_holds(const void *value, const struct prefix *prefix, const void *object)
 {
 	const struct bgp_policy_aspa_value *asked = value;
 	const struct bgp_policy_object *obj = object;
+	struct peer *peer = neighbor_of(obj);
 
-	return bgp_path_aspa_state(obj->path.peer, obj->path.attr, asked->direction) ==
-	       (int)asked->state;
+	return peer &&
+	       bgp_path_aspa_state(peer, obj->path.attr, asked->direction) == (int)asked->state;
 }
 
 /* The state is the last octet (RFC 8097, 2). */
@@ -1387,20 +1414,27 @@ static bool rpki_extended_community_holds(const void *value, const struct prefix
 	}
 }
 
-/* The number that an action of a metric or a preference works with. */
-static uint32_t number_of(const struct bgp_policy_number *number, struct bgp_policy_object *obj)
+/* The number that an action of a metric or a preference works with. False: there is none. */
+static bool number_of(const struct bgp_policy_number *number, struct bgp_policy_object *obj,
+		      uint32_t *is)
 {
+	const struct peer *peer = neighbor_of(obj);
+
 	switch (number->source) {
 	case BGP_POLICY_NUMBER_FIXED:
-		return number->number;
+		*is = number->number;
+		return true;
 	case BGP_POLICY_NUMBER_ROUND_TRIP_TIME:
-		return obj->path.peer->rtt;
+		*is = peer ? peer->rtt : 0;
+		return peer;
 	case BGP_POLICY_NUMBER_IGP:
-		return bgp_path_igp_metric(&obj->path);
+		*is = bgp_path_igp_metric(&obj->path);
+		return true;
 	case BGP_POLICY_NUMBER_AIGP:
-		return MIN(bgp_attr_get_aigp_metric(obj->path.attr), UINT32_MAX);
+		*is = MIN(bgp_attr_get_aigp_metric(obj->path.attr), UINT32_MAX);
+		return true;
 	}
-	return 0;
+	return false;
 }
 
 static uint32_t sum_of(uint32_t a, uint32_t b)
@@ -1418,14 +1452,20 @@ static uint32_t metric_of(const struct attr *attr)
 	return bgp_attr_exists(attr, BGP_ATTR_MULTI_EXIT_DISC) ? attr->med : 0;
 }
 
-/* A route without the attribute has the preference that this router gives such a one. */
-static uint32_t local_preference_of(const struct bgp_policy_object *obj)
+/*
+ * A route without the attribute has the preference that this router gives such
+ * a one. False: no router is there to give it.
+ */
+static bool local_preference_of(const struct bgp_policy_object *obj, uint32_t *preference)
 {
 	const struct attr *attr = obj->path.attr;
+	const struct peer *peer = neighbor_of(obj);
+	const bool own = attr->local_pref || bgp_attr_exists(attr, BGP_ATTR_LOCAL_PREF);
 
-	if (attr->local_pref || bgp_attr_exists(attr, BGP_ATTR_LOCAL_PREF))
-		return attr->local_pref;
-	return obj->path.peer->bgp->default_local_pref;
+	if (!own && !peer)
+		return false;
+	*preference = own ? attr->local_pref : peer->bgp->default_local_pref;
+	return true;
 }
 
 static void local_preference_put(struct attr *attr, uint32_t preference)
@@ -1437,46 +1477,55 @@ static void local_preference_put(struct attr *attr, uint32_t preference)
 static void metric_set(const void *value, const struct prefix *prefix, void *object)
 {
 	struct bgp_policy_object *obj = object;
+	uint32_t number;
 
-	bgp_attr_set_med(obj->path.attr, number_of(value, obj));
+	if (number_of(value, obj, &number))
+		bgp_attr_set_med(obj->path.attr, number);
 }
 
 static void metric_add(const void *value, const struct prefix *prefix, void *object)
 {
 	struct bgp_policy_object *obj = object;
+	uint32_t number;
 
-	bgp_attr_set_med(obj->path.attr, sum_of(metric_of(obj->path.attr), number_of(value, obj)));
+	if (number_of(value, obj, &number))
+		bgp_attr_set_med(obj->path.attr, sum_of(metric_of(obj->path.attr), number));
 }
 
 static void metric_subtract(const void *value, const struct prefix *prefix, void *object)
 {
 	struct bgp_policy_object *obj = object;
+	uint32_t number;
 
-	bgp_attr_set_med(obj->path.attr,
-			 difference_of(metric_of(obj->path.attr), number_of(value, obj)));
+	if (number_of(value, obj, &number))
+		bgp_attr_set_med(obj->path.attr, difference_of(metric_of(obj->path.attr), number));
 }
 
 static void local_preference_set(const void *value, const struct prefix *prefix, void *object)
 {
 	struct bgp_policy_object *obj = object;
+	uint32_t number;
 
-	local_preference_put(obj->path.attr, number_of(value, obj));
+	if (number_of(value, obj, &number))
+		local_preference_put(obj->path.attr, number);
 }
 
 static void local_preference_add(const void *value, const struct prefix *prefix, void *object)
 {
 	struct bgp_policy_object *obj = object;
+	uint32_t number, preference;
 
-	local_preference_put(obj->path.attr,
-			     sum_of(local_preference_of(obj), number_of(value, obj)));
+	if (number_of(value, obj, &number) && local_preference_of(obj, &preference))
+		local_preference_put(obj->path.attr, sum_of(preference, number));
 }
 
 static void local_preference_subtract(const void *value, const struct prefix *prefix, void *object)
 {
 	struct bgp_policy_object *obj = object;
+	uint32_t number, preference;
 
-	local_preference_put(obj->path.attr,
-			     difference_of(local_preference_of(obj), number_of(value, obj)));
+	if (number_of(value, obj, &number) && local_preference_of(obj, &preference))
+		local_preference_put(obj->path.attr, difference_of(preference, number));
 }
 
 static void tag_set(const void *value, const struct prefix *prefix, void *object)
@@ -1632,6 +1681,55 @@ static void next_hop_to_ipv6(struct attr *attr)
 }
 
 /*
+ * On a flowspec rule the address of each family has its own field beside the
+ * other one. bgp_pbr.c redirects to the one of the family of the rule, so an
+ * address of the other family leaves it as it is. An IPv4 address has the length
+ * 4 with it, by which bgp_pbr.c takes an IPv6 rule for one without a next hop:
+ * none is set there.
+ */
+static void rule_next_hop_ipv4(struct attr *attr, struct in_addr hop)
+{
+	bgp_attr_set(attr, BGP_ATTR_NEXT_HOP);
+	attr->nexthop = hop;
+}
+
+static void rule_next_hop_global(struct attr *attr, const struct in6_addr *hop)
+{
+	attr->mp_nexthop_global = *hop;
+	if (!attr->mp_nexthop_len)
+		attr->mp_nexthop_len = BGP_ATTR_NHLEN_IPV6_GLOBAL;
+}
+
+static void rule_next_hop_local(struct attr *attr, const struct in6_addr *hop)
+{
+	attr->mp_nexthop_local = *hop;
+	attr->mp_nexthop_len = BGP_ATTR_NHLEN_IPV6_GLOBAL_AND_LL;
+}
+
+static void rule_next_hop_addresses(struct attr *attr, bool ipv4,
+				    const struct bgp_policy_next_hop_value *set)
+{
+	if (ipv4) {
+		rule_next_hop_ipv4(attr, set->ipv4);
+		attr->mp_nexthop_global_in = set->ipv4;
+		attr->mp_nexthop_len = BGP_ATTR_NHLEN_IPV4;
+		SET_FLAG(attr->rmap_change_flags, BATTR_RMAP_IPV4_NHOP_CHANGED);
+	}
+	if (set->has_ipv6_global) {
+		rule_next_hop_global(attr, &set->ipv6_global);
+		SET_FLAG(attr->rmap_change_flags, BATTR_RMAP_IPV6_GLOBAL_NHOP_CHANGED);
+	}
+	if (set->has_ipv6_link_local) {
+		rule_next_hop_local(attr, &set->ipv6_link_local);
+		SET_FLAG(attr->rmap_change_flags, BATTR_RMAP_IPV6_LL_NHOP_CHANGED);
+	}
+	if (set->ipv6_prefer_global) {
+		SET_FLAG(attr->nh_flags, BGP_ATTR_NH_MP_PREFER_GLOBAL);
+		SET_FLAG(attr->rmap_change_flags, BATTR_RMAP_IPV6_PREFER_GLOBAL_CHANGED);
+	}
+}
+
+/*
  * The leaves with an address add up over the entries: one says the global
  * address and a later one the link-local one. An address of the other family
  * ends those before it, as any other word does. An IPv4 address says nothing
@@ -1640,7 +1738,7 @@ static void next_hop_to_ipv6(struct attr *attr)
 static void next_hop_addresses(const void *value, const struct prefix *prefix, void *object)
 {
 	const struct bgp_policy_next_hop_value *set = value;
-	const bool ipv4 = prefix->family == AF_INET && set->has_ipv4;
+	const bool ipv4 = address_family(prefix) == AF_INET && set->has_ipv4;
 	const bool ipv6 = !ipv4 && (set->has_ipv6_global || set->has_ipv6_link_local);
 	struct bgp_policy_object *obj = object;
 	struct attr *attr = obj->path.attr;
@@ -1653,6 +1751,13 @@ static void next_hop_addresses(const void *value, const struct prefix *prefix, v
 	/* an IPv4 address alone says nothing about an IPv6 route */
 	if (!ipv4 && !ipv6 && !set->ipv6_prefer_global)
 		return;
+	if (prefix->family == AF_FLOWSPEC) {
+		if (!obj->next_hop_addresses)
+			next_hop_begin(obj);
+		obj->next_hop_addresses = true;
+		rule_next_hop_addresses(attr, ipv4, set);
+		return;
+	}
 	if (!obj->next_hop_addresses || ipv4 ||
 	    (ipv6 && CHECK_FLAG(attr->rmap_change_flags, BATTR_RMAP_IPV4_NHOP_CHANGED)))
 		next_hop_begin(obj);
@@ -1683,14 +1788,25 @@ static void next_hop_addresses(const void *value, const struct prefix *prefix, v
 static void next_hop_peer_address(const void *value, const struct prefix *prefix, void *object)
 {
 	struct bgp_policy_object *obj = object;
-	const struct peer_connection *connection = obj->received_from->connection;
+	const struct peer *peer = obj->received_from;
+	const struct peer_connection *connection = peer ? peer->connection : NULL;
 	const union sockunion *remote = connection ? connection->su_remote : NULL;
 	struct prefix hop = {};
 	struct attr *attr;
 
 	/* no IPv6 route is reached over an IPv4 address */
-	if (!remote || (sockunion_family(remote) == AF_INET && prefix->family == AF_INET6))
+	if (!remote || (sockunion_family(remote) == AF_INET && address_family(prefix) == AF_INET6))
 		return;
+	if (prefix->family == AF_FLOWSPEC) {
+		attr = next_hop_begin(obj);
+		if (sockunion_family(remote) == AF_INET)
+			rule_next_hop_ipv4(attr, remote->sin.sin_addr);
+		else if (IN6_IS_ADDR_LINKLOCAL(&remote->sin6.sin6_addr))
+			rule_next_hop_local(attr, &remote->sin6.sin6_addr);
+		else
+			rule_next_hop_global(attr, &remote->sin6.sin6_addr);
+		return;
+	}
 	attr = next_hop_begin(obj);
 	if (sockunion_family(remote) == AF_INET6 && IN6_IS_ADDR_LINKLOCAL(&remote->sin6.sin6_addr)) {
 		next_hop_to_ipv6(attr);
@@ -1913,7 +2029,8 @@ static uint64_t link_bandwidth_of(const struct bgp_policy_link_bandwidth *set,
 		return 0;
 	if (set->type == BGP_POLICY_BANDWIDTH_CUMULATIVE)
 		return bgp_path_info_mpath_cumbw(obj->path.net);
-	return obj->path.peer->bgp->lb_ref_bw * megabit * bgp_path_info_mpath_count(obj->path.net);
+	return neighbor_of(obj)->bgp->lb_ref_bw * megabit *
+	       bgp_path_info_mpath_count(obj->path.net);
 }
 
 /*
@@ -1924,11 +2041,12 @@ static void link_bandwidth_set(const void *value, const struct prefix *prefix, v
 {
 	const struct bgp_policy_link_bandwidth *set = value;
 	struct bgp_policy_object *obj = object;
-	struct peer *peer = obj->path.peer;
-	const bool no_ieee = CHECK_FLAG(peer->flags, PEER_FLAG_DISABLE_LINK_BW_ENCODING_IEEE);
-	const bool extended = CHECK_FLAG(peer->flags, PEER_FLAG_EXTENDED_LINK_BANDWIDTH);
-	const as_t as = bgp_local_as_for_peer(peer);
-	const uint64_t bandwidth = link_bandwidth_of(set, obj);
+	struct peer *peer = neighbor_of(obj);
+	const bool no_ieee = peer &&
+			     CHECK_FLAG(peer->flags, PEER_FLAG_DISABLE_LINK_BW_ENCODING_IEEE);
+	const bool extended = peer && CHECK_FLAG(peer->flags, PEER_FLAG_EXTENDED_LINK_BANDWIDTH);
+	const as_t as = peer ? bgp_local_as_for_peer(peer) : 0;
+	const uint64_t bandwidth = peer ? link_bandwidth_of(set, obj) : 0;
 	struct attr *attr = obj->path.attr;
 	struct ecommunity *old, *made;
 	struct ecommunity_val_ipv6 wide;

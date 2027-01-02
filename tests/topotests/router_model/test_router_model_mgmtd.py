@@ -45,7 +45,7 @@ TREE = [
     ROUTER + " forwarding ipv6 false",
     ROUTER + " rib work-queue-hold-time 20",
     ROUTER + " rib allow-external-route-update true",
-    ROUTER + ' rib kernel-table-import ipv4-unicast 10 route-map "RM"',
+    ROUTER + " rib kernel-table-import ipv4-unicast 10 policy [RM]",
     ROUTER + " nexthop-group keep-time 30",
     ROUTER + " nexthop-group resilience buckets 64",
     ROUTER + " nexthop-group resilience idle-timer 120",
@@ -70,7 +70,7 @@ TREE_JSON = {
             "work-queue-hold-time": 20,
             "allow-external-route-update": True,
             "kernel-table-import": [
-                {"afi-safi": "ipv4-unicast", "table-id": 10, "route-map": "RM"}
+                {"afi-safi": "ipv4-unicast", "table-id": 10, "policy": ["RM"]}
             ],
         },
         "nexthop-group": {
@@ -127,8 +127,8 @@ REFUSALS = [
         "The range holds one of the reserved tables 252 to 255.",
     ),
     (
-        "table import of a missing route-map",
-        [ROUTER + ' rib kernel-table-import ipv6-unicast 11 route-map "NOPE"'],
+        "table import of a missing policy",
+        [ROUTER + " rib kernel-table-import ipv6-unicast 11 policy [NOPE]"],
         "NOPE",
     ),
 ]

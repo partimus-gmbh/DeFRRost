@@ -27,7 +27,6 @@
 #include "prefix.h"
 #include "privs.h"
 #include "qobj.h"
-#include "routemap.h"
 #include "vty.h"
 
 #include "bgpd/bgpd.h"
@@ -43,6 +42,9 @@
 #include "bgpd/bgp_table.h"
 #include "bgpd/bgp_updgrp.h"
 #include "bgpd/bgp_vty.h"
+#include "bgpd/bgp_policy_ask.h"
+
+#include "tests/bgpd/test_bgp_policies.h"
 #include "tests/bgpd/test_bgp_attr_owner.h"
 #include "tests/bgpd/test_bgp_schema.h"
 
@@ -131,27 +133,26 @@ static bool aspath_was_freed(const struct aspath *aspath)
  */
 static void exclude_undefined_list_case(void)
 {
-	struct route_map *map = route_map_get("PREPEND-EXCLUDE");
-	struct route_map_index *index = route_map_index_get(map, RMAP_PERMIT, 10);
+	const char *const name = "PREPEND-EXCLUDE";
+	struct policy_chain *chain = policy_chain_hold_names(POLICY_STATEMENT, &name, 1);
 	struct aspath *received = aspath_intern(aspath_str2aspath("65001", ASNOTATION_PLAIN));
 	struct peer ebgp = { .sort = BGP_PEER_EBGP };
-	struct bgp_path_info path = {};
+	struct bgp_table *table = bgp_table_init(bgp, AFI_IP, SAFI_UNICAST);
+	struct bgp_dest *dest;
 	struct attr attr = {};
 	struct prefix p;
 	bool freed;
 	bool kept;
 
-	assert(route_map_add_set(index, "as-path prepend", "65010") == RMAP_COMPILE_SUCCESS);
-	assert(route_map_add_set(index, "as-path exclude", "as-path-access-list NOT-YET") ==
-	       RMAP_COMPILE_SUCCESS);
+	/* two entries: of one the exclusion runs before the prepend */
+	policy_put(name, "next-entry prepend 65010 accept exclude-list NOT-YET");
 	assert(str2prefix("192.0.2.0/24", &p));
+	dest = bgp_node_get(table, &p);
 	attr.aspath = received;
 	bgp_attr_set(&attr, BGP_ATTR_AS_PATH);
-	path.peer = &ebgp;
-	bgp_path_info_attr_init(&path, &attr);
 
 	aspath_watch_start();
-	route_map_apply(map, &p, &path);
+	assert(bgp_policy_ask_import(chain, AFI_IP, SAFI_UNICAST, &ebgp, dest, NULL, &attr, NULL));
 	freed = aspath_was_freed(attr.aspath);
 	kept = !strcmp(aspath_print(attr.aspath), "65010 65001");
 	bgp_attr_flush(&attr);
@@ -163,7 +164,10 @@ static void exclude_undefined_list_case(void)
 	check("exclude of an undefined list after a prepend frees no part of the attribute");
 
 	aspath_unintern(&received);
-	route_map_delete(map);
+	bgp_dest_unlock_node(dest);
+	bgp_table_unlock(table);
+	policy_chain_release(chain);
+	policy_gone(name);
 }
 
 /*
@@ -173,8 +177,6 @@ static void exclude_undefined_list_case(void)
  */
 static void suppress_map_case(void)
 {
-	struct route_map *map = route_map_get("SUPPRESS-PREPEND");
-	struct route_map_index *index = route_map_index_get(map, RMAP_PERMIT, 10);
 	struct bgp_cfg_out out = BGP_CFG_OUT_INIT;
 	struct aspath *empty = aspath_empty(ASNOTATION_PLAIN);
 	struct bgp_aggregate *aggregate;
@@ -182,7 +184,7 @@ static void suppress_map_case(void)
 	struct prefix network, aggr;
 	unsigned long before;
 
-	assert(route_map_add_set(index, "as-path prepend", "65010") == RMAP_COMPILE_SUCCESS);
+	policy_put("SUPPRESS-PREPEND", "accept prepend 65010");
 	assert(str2prefix("10.30.1.0/24", &network));
 	assert(str2prefix("10.30.0.0/16", &aggr));
 	assert(bgp_af_network_set(bgp, AFI_IP, SAFI_UNICAST, &network, NULL, NULL,
@@ -195,7 +197,7 @@ static void suppress_map_case(void)
 	assert(dest);
 	aggregate = bgp_dest_get_bgp_aggregate_info(dest);
 	bgp_dest_unlock_node(dest);
-	assert(aggregate && bgp_rmap_map(&aggregate->suppress_map) == map);
+	assert(aggregate && bgp_rmap_defined(&aggregate->suppress_map));
 
 	before = empty->refcnt;
 	assert(bgp_aggregate_route(bgp, &aggr, AFI_IP, SAFI_UNICAST, aggregate));
@@ -208,7 +210,7 @@ static void suppress_map_case(void)
 				    BGP_INVALID_LABEL_INDEX, NULL, &out) == BGP_CFG_OK);
 	bgp_cfg_out_fini(&out);
 	aspath_unintern(&empty);
-	route_map_delete(map);
+	policy_gone("SUPPRESS-PREPEND");
 }
 
 /*
@@ -220,8 +222,6 @@ static void suppress_map_case(void)
  */
 static void upa_announce_case(void)
 {
-	struct route_map *map = route_map_get("UPA-OUT");
-	struct route_map_index *index = route_map_index_get(map, RMAP_PERMIT, 10);
 	struct peer conf = {};
 	struct peer from = {};
 	struct peer_connection conf_connection = {};
@@ -242,9 +242,7 @@ static void upa_announce_case(void)
 	unsigned long lists;
 	bool sent;
 
-	assert(route_map_add_set(index, "extcommunity", "none") == RMAP_COMPILE_SUCCESS);
-	assert(route_map_add_set(index, "extcommunity bandwidth", "100 non-transitive") ==
-	       RMAP_COMPILE_SUCCESS);
+	policy_put("UPA-OUT", "accept set-extended-community none set-bandwidth 100n");
 
 	conf.bgp = bgp;
 	conf.connection = &conf_connection;
@@ -314,7 +312,7 @@ static void upa_announce_case(void)
 	bgp_dest_unlock_node(dest);
 	bgp_attr_unintern(&stored);
 	bgp_rmap_bind(&conf.filter[AFI_IP][SAFI_UNICAST].map[RMAP_OUT], NULL);
-	route_map_delete(map);
+	policy_gone("UPA-OUT");
 }
 
 /*
@@ -359,7 +357,6 @@ int main(void)
 	vrf_init(NULL, NULL, NULL, NULL);
 	bgp_option_set(BGP_OPT_NO_LISTEN);
 	bgp_attr_init();
-	bgp_route_map_init();
 
 	assert(bgp_get(&bgp, &asn, NULL, BGP_INSTANCE_TYPE_DEFAULT, NULL, ASNOTATION_PLAIN) >= 0);
 

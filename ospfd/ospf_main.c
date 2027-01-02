@@ -17,7 +17,6 @@
 #include "vty.h"
 #include "command.h"
 #include "filter.h"
-#include "plist.h"
 #include "stream.h"
 #include "log.h"
 #include "memory.h"
@@ -26,7 +25,7 @@
 #include "zclient.h"
 #include "vrf.h"
 #include "libfrr.h"
-#include "routemap.h"
+#include "policy_module.h"
 #include "keychain.h"
 #include "libagentx.h"
 
@@ -44,7 +43,8 @@
 #include "ospfd/ospf_gr.h"
 #include "ospfd/ospf_errors.h"
 #include "ospfd/ospf_ldp_sync.h"
-#include "ospfd/ospf_routemap_nb.h"
+#include "ospfd/ospf_policy_bind.h"
+#include "ospfd/ospf_policy_clauses.h"
 #include "ospfd/ospf_apiserver.h"
 
 #define OSPFD_STATE_NAME	 "%s/ospfd.json", frr_libstatedir
@@ -134,8 +134,8 @@ struct frr_signal_t ospf_signals[] = {
 };
 
 static const struct frr_yang_module_info *const ospfd_yang_modules[] = {
-	&frr_filter_info, &frr_interface_info,	    &frr_route_map_info,
-	&frr_vrf_info,	  &frr_ospf_route_map_info, &frr_key_chain_nb_info,
+	&frr_filter_info, &frr_interface_info,	  &frr_policy_info,
+	&frr_vrf_info,	  &frr_key_chain_nb_info,
 };
 
 /* actual paths filled in main() */
@@ -154,7 +154,7 @@ FRR_DAEMON_INFO(ospfd, OSPF,
 	.vty_port = OSPF_VTY_PORT,
 	.proghelp = "Implementation of the OSPFv2 routing protocol.",
 
-	/* the route-maps and the access- and prefix-lists come from mgmtd */
+	/* the policies and the access-lists come from mgmtd */
 	.flags = FRR_POLICY_BACKEND,
 
 	.signals = ospf_signals,
@@ -260,6 +260,8 @@ int main(int argc, char **argv)
 		state_paths[2] = NULL;
 	}
 
+	policy_module_start(&ospf_policy_daemon, ospf_policy_vote);
+
 	/* OSPF master init. */
 	ospf_master_init(frr_init());
 
@@ -273,7 +275,6 @@ int main(int argc, char **argv)
 
 	/* mgmtd owns the lists and the key chains: no commands of their own */
 	access_list_init_new(true);
-	prefix_list_init();
 	keychain_init();
 
 	/* Configuration processing callback initialization. */
@@ -294,7 +295,6 @@ int main(int argc, char **argv)
 	/* OSPF LDP IGP Sync init */
 	ospf_ldp_sync_init();
 
-	ospf_route_map_init();
 	ospf_opaque_init();
 	ospf_gr_init();
 	ospf_gr_helper_init();

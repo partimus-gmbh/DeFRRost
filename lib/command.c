@@ -48,7 +48,6 @@
 #include "mgmt_fe_client.h"
 #include "northbound_cli.h"
 #include "network.h"
-#include "routemap.h"
 #include "frregex_real.h"
 #include "json.h"
 
@@ -2600,7 +2599,6 @@ const char *host_config_get(void)
 
 void cmd_show_lib_debugs(struct vty *vty)
 {
-	route_map_show_debug(vty);
 	debug_status_write(vty);
 }
 

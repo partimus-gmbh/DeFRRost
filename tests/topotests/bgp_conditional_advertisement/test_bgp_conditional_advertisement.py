@@ -127,10 +127,10 @@ sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
 from lib import topotest
-from lib import policy_model
+from lib.policy_statements import ROOT, at_statement, entry, policy, statement
 from lib.topogen import Topogen, get_topogen
 from lib.topolog import logger
-from lib.mgmt_edit import edit_ok
+from lib.mgmt_edit import edit_ok, edits_ok
 
 pytestmark = [
     pytest.mark.bgpd,
@@ -147,19 +147,18 @@ def peer_policy(router, export=None, advertise=None):
     condition's route-map."""
     family = {}
     if export:
-        family["export-route-map"] = export
+        family["export-policy"] = [export]
     if advertise:
         family["conditional-advertisement"] = {
-            "advertise-route-map": advertise[0],
+            "advertise-policy": [advertise[0]],
             "condition": advertise[1],
-            "condition-route-map": advertise[2],
+            "condition-policy": [advertise[2]],
         }
     neighbor = {"address": "10.10.20.3", "address-family": {"ipv4-unicast": family}}
-    edit_ok(
-        router,
-        "merge",
-        BGP,
-        {"frr-bgp:bgp": {"neighbor": [neighbor]}},
+    # what is bound goes, a merge alone puts a policy behind it
+    edits = [("remove", R3_FAMILY + "/" + leaf, None) for leaf in family]
+    edits_ok(
+        router, edits + [("merge", BGP, {"frr-bgp:bgp": {"neighbor": [neighbor]}})]
     )
 
 
@@ -170,14 +169,14 @@ def no_advertise(router):
 
 def no_export(router):
     "Remove the export route-map of r3's IPv4 unicast in router."
-    edit_ok(router, "delete", R3_FAMILY + "/export-route-map")
+    edit_ok(router, "delete", R3_FAMILY + "/export-policy")
 
 
 def network(router, prefix, route_map=None):
     "Originate the IPv4 unicast network prefix in router, with route_map."
     entry = {"prefix": prefix}
     if route_map:
-        entry["route-map"] = route_map
+        entry["policy"] = [route_map]
     family = {"ipv4-unicast": {"network": [entry]}}
     edit_ok(router, "merge", BGP, {"frr-bgp:bgp": {"address-family": family}})
 
@@ -609,7 +608,7 @@ def test_bgp_conditional_advertisement_tc_4_1():
     edit_ok(
         router2,
         "delete",
-        policy_model.at_route_map("EXIST-MAP", 10),
+        at_statement("EXIST-MAP", 10),
     )
     peer_policy(router2, advertise=("ADV-MAP-1", "non-exist", "EXIST-MAP"))
 
@@ -658,18 +657,18 @@ def test_bgp_conditional_advertisement_tc_5_1():
     edit_ok(
         router2,
         "merge",
-        policy_model.ROUTE_MAPS,
-        policy_model.route_maps(
-            policy_model.route_map(
+        ROOT,
+        policy(
+            statement(
                 "EXIST-MAP",
-                policy_model.entry(
+                entry(
                     10,
-                    "permit",
-                    matches=[
-                        policy_model.match_list("match-community", "DEFAULT-ROUTE"),
-                        policy_model.match("ipv4-prefix-list", "DEFAULT-ROUTE"),
-                    ],
+                    {
+                        "community": {"list": "DEFAULT-ROUTE", "match": "any-member"},
+                        "prefix-list": "DEFAULT-ROUTE",
+                    },
                 ),
+                default="reject",
             )
         ),
     )

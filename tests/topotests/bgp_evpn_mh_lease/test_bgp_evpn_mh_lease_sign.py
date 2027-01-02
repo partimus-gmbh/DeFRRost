@@ -21,16 +21,19 @@ look at what it wrote:
 - A bgpd that ends says so, one that is killed loses the lock on the file.
 """
 
+import datetime
 import json
 import os
 import signal
 import subprocess
 import sys
+import time
 
 import pytest
 from lib import topotest
 from lib.common_config import start_router_daemons
 from lib.evpn_segment import beside_segments, segment_entry, segment_path, type3
+from lib.in_memory import InMemory
 from lib.mgmt_edit import edit_ok, edits_ok
 from lib.topogen import Topogen
 
@@ -120,10 +123,11 @@ class Watch:
 
     def __init__(self, tgen, name):
         self.leaf = tgen.gears["leaf"]
-        self.path = os.path.join(tgen.logdir, "leaf", "sign-%s.json" % name)
+        self.files = InMemory(os.path.join(tgen.logdir, "leaf"))
+        self.name = "sign-%s.json" % name
 
     def __enter__(self):
-        self.out = open(self.path, "w", encoding="ascii")
+        self.out = open(self.files.path(self.name), "w", encoding="ascii")
         self.proc = self.leaf.popen(
             [sys.executable, os.path.join(CWD, "sign_watch.py"), SIGN],
             stdout=self.out,
@@ -138,9 +142,10 @@ class Watch:
         self.proc.terminate()
         self.proc.wait()
         self.out.close()
+        self.files.keep()
 
     def readings(self, since=0):
-        with open(self.path, encoding="ascii") as lines:
+        with open(self.files.path(self.name), encoding="ascii") as lines:
             read = [json.loads(line) for line in lines if line.endswith("\n")]
         return [r for r in read if r["at"] >= since]
 
@@ -232,6 +237,22 @@ def established(leaf):
     }
 
 
+def given_up(tgen, name, since):
+    """When the reflector gave leaf up since then, by its own log, else None. In ms of the
+    clock of the sign: all nodes have one kernel."""
+    ahead = time.time() * 1000 - time.clock_gettime(time.CLOCK_BOOTTIME) * 1000
+    with open(os.path.join(tgen.logdir, name, "bgpd.log"), encoding="utf-8") as log:
+        for line in log:
+            if "%ADJCHANGE: neighbor 10.0.0.1" in line and " Down " in line:
+                # 2026/12/31 04:04:12.873123 BGP: ...
+                said = " ".join(line.split()[:2])
+                when = datetime.datetime.strptime(said, "%Y/%m/%d %H:%M:%S.%f")
+                at = when.timestamp() * 1000 - ahead
+                if at >= since:
+                    return at
+    return None
+
+
 def test_no_sign_without_a_need(tgen):
     "No file and no work while no segment is single-active, one within 3 s when one is."
     leaf = tgen.gears["leaf"]
@@ -282,20 +303,41 @@ def test_one_reflector_is_enough(tgen, leaf):
             assert held(r) and r["breaks"] == breaks, r
 
 
-def test_only_the_way_out_fails(tgen, leaf):
-    "Nothing of leaf arrives, all from the reflectors does: closed before they give up."
-    with Watch(tgen, "out") as watch:
+@pytest.mark.parametrize("pause", (0, 2), ids=("together", "one-by-one"))
+@pytest.mark.parametrize(
+    "order", (("rr1", "rr2"), ("rr2", "rr1")), ids=("rr2-last", "rr1-last")
+)
+def test_only_the_way_out_fails(tgen, leaf, order, pause):
+    """Nothing of leaf arrives, all from the reflectors does: closed before the last of them
+    gives leaf up. The other one may do so before that, and leaf itself may end a session.
+    """
+    with Watch(tgen, "out-%s-%d" % (order[1], pause)) as watch:
         breaks, since = watch.now()["breaks"], watch.now()["at"]
-        ups = established(leaf)
-        for name in REFLECTORS:
-            drop(tgen, name, True)
         try:
+            drop(tgen, order[0], True)
+            if pause:
+                topotest.sleep(pause, "the other one still hears of leaf")
+            drop(tgen, order[1], True)
             # their hold time began with the last message before the drop
             behind = watch.now()["at"]
             gone = watch.expect(
                 "not held", not_held, since, behind - since + HOLD + 200
             )
-            assert established(leaf) == ups, "the sessions ended first"
+            topotest.expect_within(
+                lambda: None in [given_up(tgen, name, since) for name in REFLECTORS],
+                False,
+                HOLD / 1000,
+                "both reflectors give leaf up",
+            )
+            ends = {name: given_up(tgen, name, since) for name in REFLECTORS}
+            # the sign was over at its deadline, whenever it was looked at behind that
+            over = [r for r in watch.readings(since) if held(r)][-1]["until"]
+            over = min(over, gone["at"])
+            topotest.logger.info(
+                "the sign is over at %d, given up: %s", over, sorted(ends.items())
+            )
+            late = over - max(ends.values())
+            assert late <= 0, "the sign ends %d ms too late: %s" % (late, ends)
             assert gone["at"] - since > HOLD - KEEPALIVE - 2 * RENEW - 500, gone
             watch.expect(
                 "a break", lambda r: r["breaks"] == breaks + 1, gone["at"], 1500

@@ -177,7 +177,7 @@ tests_zebra_test_zebra_route_choice_LDFLAGS = $(AM_LDFLAGS) \
 	-Wl,--wrap=zevpn_dev_record_of \
 	-Wl,--wrap=zneigh_kick_on \
 	-Wl,--wrap=zebra_dplane_init \
-	-Wl,--wrap=zebra_route_map_check \
+	-Wl,--wrap=zebra_policy_install_ask \
 	-Wl,--wrap=nexthop_active_update \
 	-Wl,--wrap=zebra_nhg_way_may_be_back \
 	-Wl,--wrap=dplane_nexthop_add \
@@ -2149,20 +2149,7 @@ EXTRA_DIST += \
 	tests/zebra/test_zebra_pd.py \
 	# end
 
-if ZEBRA
-check_PROGRAMS += tests/zebra/test_zebra_routemap_clauses
-endif
-tests_zebra_test_zebra_routemap_clauses_CFLAGS = $(TESTS_CFLAGS)
-tests_zebra_test_zebra_routemap_clauses_CPPFLAGS = $(TESTS_CPPFLAGS)
-tests_zebra_test_zebra_routemap_clauses_LDADD = $(tests_zebra_test_zebra_tc_ident_LDADD)
-tests_zebra_test_zebra_routemap_clauses_SOURCES = \
-	tests/zebra/test_zebra_routemap_clauses.c \
-	tests/lib/routemap_family.h \
-	tests/lib/routemap_takers.h \
-	# end
-EXTRA_DIST += tests/zebra/test_zebra_routemap_clauses.py
-
-# what zebra does about the route-maps that a commit changed
+# what zebra does about the policies that a commit changed
 if ZEBRA
 check_PROGRAMS += tests/zebra/test_zebra_policy_step
 endif
@@ -2170,26 +2157,13 @@ tests_zebra_test_zebra_policy_step_CFLAGS = $(TESTS_CFLAGS)
 tests_zebra_test_zebra_policy_step_CPPFLAGS = $(TESTS_CPPFLAGS)
 tests_zebra_test_zebra_policy_step_LDFLAGS = $(AM_LDFLAGS) -Wl,--wrap=rib_update_table \
 	-Wl,--wrap=zebra_evaluate_rnh \
-	-Wl,--wrap=zebra_import_table_route_map_check -Wl,--wrap=rib_delete
+	-Wl,--wrap=rib_add_multipath -Wl,--wrap=rib_delete
 tests_zebra_test_zebra_policy_step_LDADD = $(tests_zebra_test_zebra_tc_ident_LDADD)
 tests_zebra_test_zebra_policy_step_SOURCES = \
 	tests/zebra/test_zebra_policy_step.c \
 	tests/zebra/test_zebra_policy_step.h \
 	# end
 EXTRA_DIST += tests/zebra/test_zebra_policy_step.py
-
-# what zebra keeps of a route-map it asked about a next hop
-if ZEBRA
-check_PROGRAMS += tests/zebra/test_zebra_routemap_object
-endif
-tests_zebra_test_zebra_routemap_object_CFLAGS = $(TESTS_CFLAGS)
-tests_zebra_test_zebra_routemap_object_CPPFLAGS = $(TESTS_CPPFLAGS)
-tests_zebra_test_zebra_routemap_object_LDADD = $(tests_zebra_test_zebra_tc_ident_LDADD)
-tests_zebra_test_zebra_routemap_object_SOURCES = \
-	tests/zebra/test_zebra_routemap_object.c \
-	tests/lib/routemap_object.h \
-	# end
-EXTRA_DIST += tests/zebra/test_zebra_routemap_object.py
 
 # the conditions and actions of zebra for a policy
 if ZEBRA
@@ -2216,19 +2190,37 @@ tests_zebra_test_zebra_policy_render_SOURCES = \
 	tests/lib/policy_rows.h \
 	zebra/zebra_policy_clauses.c \
 	# end
-nodist_tests_zebra_test_zebra_policy_render_SOURCES = yang/frr-policy.yang.c
 EXTRA_DIST += tests/zebra/test_zebra_policy_render.py
 
-# the route-maps of the daemon against the policies that the converter makes of them
+# the source addresses that zebra refuses
 if ZEBRA
-check_PROGRAMS += tests/zebra/test_zebra_policy_old_new
+check_PROGRAMS += tests/zebra/test_zebra_policy_vote
 endif
-tests_zebra_test_zebra_policy_old_new_CFLAGS = $(TESTS_CFLAGS)
-tests_zebra_test_zebra_policy_old_new_CPPFLAGS = $(TESTS_CPPFLAGS)
-tests_zebra_test_zebra_policy_old_new_LDADD = $(tests_zebra_test_zebra_tc_ident_LDADD)
-tests_zebra_test_zebra_policy_old_new_SOURCES = \
-	tests/zebra/test_zebra_policy_old_new.c \
-	tests/lib/policy_old_new.h \
+tests_zebra_test_zebra_policy_vote_CFLAGS = $(TESTS_CFLAGS)
+tests_zebra_test_zebra_policy_vote_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_zebra_test_zebra_policy_vote_LDADD = $(ALL_TESTS_LDADD) $(LIBYANG_LIBS)
+tests_zebra_test_zebra_policy_vote_SOURCES = \
+	tests/zebra/test_zebra_policy_vote.c \
+	tests/lib/policy_render_test.h \
+	tests/lib/policy_rows.h \
+	zebra/zebra_policy_clauses.c \
+	zebra/zebra_policy_vote.c \
 	# end
-nodist_tests_zebra_test_zebra_policy_old_new_SOURCES = yang/frr-policy.yang.c
-EXTRA_DIST += tests/zebra/test_zebra_policy_old_new.py
+EXTRA_DIST += tests/zebra/test_zebra_policy_vote.py
+
+# the filters of a router that name lists of policies, read from trees
+if ZEBRA
+check_PROGRAMS += tests/zebra/test_zebra_router_policies
+endif
+tests_zebra_test_zebra_router_policies_CFLAGS = $(TESTS_CFLAGS)
+tests_zebra_test_zebra_router_policies_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_zebra_test_zebra_router_policies_LDADD = $(ALL_TESTS_LDADD) $(LIBYANG_LIBS)
+tests_zebra_test_zebra_router_policies_SOURCES = \
+	tests/zebra/test_zebra_router_policies.c \
+	tests/lib/policy_render_test.h \
+	tests/lib/policy_rows.h \
+	zebra/zebra_router_model.c \
+	zebra/zebra_vrf_settings.c \
+	# end
+nodist_tests_zebra_test_zebra_router_policies_SOURCES = yang/frr-router.yang.c
+EXTRA_DIST += tests/zebra/test_zebra_router_policies.py

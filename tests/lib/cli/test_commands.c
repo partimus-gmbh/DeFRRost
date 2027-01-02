@@ -57,13 +57,6 @@ static struct cmd_node interface_node = {
 	.prompt = "%s(config-if)# ",
 };
 
-static struct cmd_node rmap_node = {
-	.name = "routemap",
-	.node = RMAP_NODE,
-	.parent_node = CONFIG_NODE,
-	.prompt = "%s(config-route-map)# ",
-};
-
 static struct cmd_node zebra_node = {
 	.name = "zebra",
 	.node = ZEBRA_NODE,
@@ -187,7 +180,6 @@ static void test_init(void)
 
 	install_node(&bgp_node);
 	install_node(&interface_node);
-	install_node(&rmap_node);
 	install_node(&zebra_node);
 	install_node(&bgp_vpnv4_node);
 	install_node(&bgp_ipv4_node);

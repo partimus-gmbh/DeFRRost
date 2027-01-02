@@ -96,7 +96,7 @@ from lib.topogen import Topogen, get_topogen
 from lib.topolog import logger
 from lib import topotest
 from lib.common_config import step
-from util_pcap import PerInterfacePcapManager
+from pcap_manager import PerInterfacePcapManager
 
 CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(os.path.join(CWD, "../"))

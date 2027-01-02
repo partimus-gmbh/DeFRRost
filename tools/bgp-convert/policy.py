@@ -13,17 +13,18 @@ object in several files is one object when the data is equal. Every daemon
 takes route-maps and lists from mgmtd: its file loses their text.
 """
 
-import functools
 import ipaddress
 import os
 import re
 
 import classic
+import oldformat
 
 RMAP = "frr-route-map:lib"
 FILTER = "frr-filter:lib"
 BGP_POLICY = "frr-bgp-policy:bgp-policy"
 BGP_RMAP = "frr-bgp-route-map:"
+ZEBRA_RMAP = "frr-zebra-route-map:"
 MODULES = {RMAP, FILTER, BGP_POLICY}
 
 UNMAPPED = "a policy line the converter does not map yet"
@@ -45,10 +46,6 @@ ORDER = (
 )
 # The order in which the model runs the set clauses of one attribute.
 RANKS = {"CLEAR": 1, "REPLACE": 2, "ADD": 3}
-
-CLAUSES_C = os.path.join(
-    os.path.dirname(os.path.abspath(__file__)), "..", "..", "lib", "routemap_clauses.c"
-)
 
 _SEQ = r"(?: seq (\d+))?"
 _ACT = r"(permit|deny)"
@@ -224,6 +221,9 @@ def _metric(m):
         value = {"use-igp": True}
     elif word == "aigp":
         value = {"use-aigp": True}
+    elif word.endswith("rtt"):
+        how = {"": "use", "+": "add", "-": "subtract"}[word[:-3]]
+        value = {how + "-round-trip-time": True}
     elif word[0] == "+":
         value = {"add-metric": int(word[1:])}
     elif word[0] == "-":
@@ -237,6 +237,13 @@ def _community_string(words):
     additive = "additive" in words
     words = [w for w in words if w != "additive"]
     return " ".join(words + (["additive"] if additive else []))
+
+
+NOT_ANY_MORE = "there is no match %s any more, /policy has nothing for it"
+
+
+def _not_any_more(m):
+    raise ValueError(NOT_ANY_MORE % m[1])
 
 
 # The clauses of a route-map entry: pattern -> (match-condition or
@@ -438,7 +445,7 @@ CLAUSES = [
             None,
         ),
     ),
-    (r"set metric (\d+|[+-]\d+|igp|aigp)", lambda m: (_metric(m), None)),
+    (r"set metric (\d+|[+-]\d+|igp|aigp|[+-]?rtt)", lambda m: (_metric(m), None)),
     (
         # no other set clause starts with "lo"
         r"set %s ([+-]?\d+)" % _abbrev("local-preference", 2),
@@ -582,11 +589,11 @@ CLAUSES = [
         ),
     ),
     (
-        r"set (ip|ipv6) vpn next-hop (\S+)",
+        r"set (?:(ip|ipv4|ipv6) vpn|vpn(v4|v6)) next-hop (\S+)",
         lambda m: (
             _set(
-                BGP_RMAP + "%s-vpn-address" % _af(m[1]),
-                {BGP_RMAP + "%s-address" % _af(m[1]): m[2]},
+                BGP_RMAP + "%s-vpn-address" % _vpn_af(m),
+                {BGP_RMAP + "%s-address" % _vpn_af(m): m[3]},
             ),
             None,
         ),
@@ -718,11 +725,121 @@ CLAUSES = [
         ),
     ),
     (
-        r"set src (\d+\.\d+\.\d+\.\d+)",
+        r"set src (\S+)",
         lambda m: (
             _set(
-                "frr-zebra-route-map:src-address",
-                {"frr-zebra-route-map:ipv4-src-address": m[1]},
+                ZEBRA_RMAP + "src-address",
+                {ZEBRA_RMAP + "ipv%d-src-address" % (6 if ":" in m[1] else 4): m[1]},
+            ),
+            None,
+        ),
+    ),
+    (
+        r"match (ip|ipv6) address prefix-len (\d+)",
+        lambda m: (
+            _cond(
+                ZEBRA_RMAP + "%s-prefix-length" % _af(m[1]),
+                {ZEBRA_RMAP + "%s-prefix-length" % _af(m[1]): int(m[2])},
+            ),
+            None,
+        ),
+    ),
+    (
+        r"match ip next-hop prefix-len (\d+)",
+        lambda m: (
+            _cond(
+                ZEBRA_RMAP + "ipv4-next-hop-prefix-length",
+                {ZEBRA_RMAP + "ipv4-prefix-length": int(m[1])},
+            ),
+            None,
+        ),
+    ),
+    (
+        r"match source-instance (\d+)",
+        lambda m: (
+            _cond(
+                ZEBRA_RMAP + "source-instance",
+                {ZEBRA_RMAP + "source-instance": int(m[1])},
+            ),
+            None,
+        ),
+    ),
+    (
+        r"match mac address (\S+)",
+        lambda m: (
+            _cond(BGP_RMAP + "mac-address-list", {BGP_RMAP + "list-name": m[1]}),
+            ("access-list", ("mac", m[1])),
+        ),
+    ),
+    (
+        r"match evpn rd (\S+)",
+        lambda m: (
+            _cond(BGP_RMAP + "evpn-rd", {BGP_RMAP + "route-distinguisher": m[1]}),
+            None,
+        ),
+    ),
+    (
+        r"match ip route-source prefix-list (\S+)",
+        lambda m: (
+            _cond(
+                BGP_RMAP + "ip-route-source-prefix-list",
+                {BGP_RMAP + "list-name": m[1]},
+            ),
+            ("prefix-list", ("ipv4", m[1])),
+        ),
+    ),
+    (
+        r"match ip route-source (\S+)",
+        lambda m: (
+            _cond(BGP_RMAP + "ip-route-source", {BGP_RMAP + "list-name": m[1]}),
+            ("access-list", ("ipv4", m[1])),
+        ),
+    ),
+    (
+        r"match origin (egp|igp|incomplete)",
+        lambda m: (_cond(BGP_RMAP + "match-origin", {BGP_RMAP + "origin": m[1]}), None),
+    ),
+    (
+        r"match vpn dataplane (mpls|srv6|vxlan)",
+        lambda m: (
+            _cond(BGP_RMAP + "match-vpn-dataplane", {BGP_RMAP + "vpn-dataplane": m[1]}),
+            None,
+        ),
+    ),
+    (
+        r"match evpn default-route",
+        lambda m: (
+            _cond(
+                BGP_RMAP + "evpn-default-route",
+                {BGP_RMAP + "evpn-default-route": [None]},
+            ),
+            None,
+        ),
+    ),
+    (r"match (probability|script)( \S+)?", _not_any_more),
+    (
+        r"set (table|distance|label-index) (\d+)",
+        lambda m: (_set(BGP_RMAP + m[1], {BGP_RMAP + m[1]: int(m[2])}), None),
+    ),
+    (
+        r"set originator-id (\S+)",
+        lambda m: (
+            _set(BGP_RMAP + "originator-id", {BGP_RMAP + "originator-id": m[1]}),
+            None,
+        ),
+    ),
+    (
+        r"set aggregator as (?:(\d+)\.)?(\d+) (\S+)",
+        lambda m: (
+            _set(
+                BGP_RMAP + "aggregator",
+                {
+                    BGP_RMAP
+                    + "aggregator": {
+                        "aggregator-asn": (int(m[1] or 0) << 16) + int(m[2]),
+                        "aggregator-address": m[3],
+                    }
+                },
             ),
             None,
         ),
@@ -746,6 +863,11 @@ CLAUSES = [
         lambda m: (_set("frr-route-map:ipv6-next-hop", {"ipv6-address": m[1]}), None),
     ),
 ]
+
+
+def _vpn_af(m):
+    "The family in set ipv4 vpn next-hop, or in set vpnv4 next-hop."
+    return "ipv6" if "6" in (m[1] or m[2]) else "ipv4"
 
 
 def _af(word):
@@ -847,7 +969,7 @@ def _order(res):
     entry on the same attribute (lib/routemap_clauses.h: per attribute the
     clauses that clear it, then those that replace it, then those that add
     to it), where classic runs the sets in the order of the text."""
-    rows, _ = clause_table()
+    rows, _ = oldformat.clause_table()
     for (kind, name), obj in res.objects.items():
         if kind != "route-map":
             continue
@@ -1245,56 +1367,19 @@ def collect(reads):
     return objects, refusals
 
 
-@functools.lru_cache()
-def clause_table(path=CLAUSES_C):
-    """The rows of lib/routemap_clauses.c, the inventory the model checks a
-    bound map with: ({"module:identity": (set clause, daemons, flags, rank,
-    attribute, classic rule)}, {context name: the set clauses it keeps:
-    ALL, NONE or RIB})."""
-    with open(path) as f:
-        text = re.sub(r"/\*.*?\*/", "", f.read(), flags=re.S)
-    mods = dict(re.findall(r'#define (MOD_\w+)\s+"([^"]+)"', text))
-    rows = {}
-    body = text[text.index("routemap_clauses[] = {") :]
-    body = body[: body.index("\n};")]
-    for row in re.split(r"\n\s*\{ (?=MOD_)", body)[1:]:
-        m = re.match(
-            r'(MOD_\w+), "([^"]+)", (CL_MATCH|CL_SET),\s*"([^"]*)",\s*([^,]+),', row
-        )
-        if not m:
-            continue
-        daemons = set(re.findall(r"D_(\w+)", m[5]))
-        flags = set(re.findall(r"\.flags = (\w+)", row))
-        rank = re.search(r'RANK\((\w+), "([^"]+)"\)', row)
-        rows["%s:%s" % (mods[m[1]], m[2])] = (
-            m[3] == "CL_SET",
-            daemons,
-            flags,
-            rank[1] if rank else None,
-            rank[2] if rank else None,
-            m[4],
-        )
-    contexts = dict(
-        re.findall(
-            r'\[ROUTEMAP_CTX_\w+\] = \{ "([^"]+)", \w+, ROUTEMAP_SETS_(\w+)', text
-        )
-    )
-    return rows, contexts
-
-
 def classic_rule(identity):
     """The classic rule of a clause: route_map_add_match() and
     route_map_add_set() replace the clause of an entry with the same rule,
     which may be another identity of the model (set ip next-hop A.B.C.D and
     set ip next-hop peer-address)."""
-    row = clause_table()[0].get(identity)
+    row = oldformat.clause_table()[0].get(identity)
     return row[5] if row else identity
 
 
 def _not_applied(row, context):
     """Whether a binding of context drops the clause of row, as
     routemap_clause_honoured() decides for the daemon of the context."""
-    rows, contexts = clause_table()
+    rows, contexts = oldformat.clause_table()
     is_set, daemons, flags = row[:3]
     if "BGP" not in daemons:
         return True
@@ -1313,7 +1398,7 @@ def undefined(objects, refs):
     binding does not apply. Each at the first binding line that reaches
     it."""
     out, seen = [], set()
-    rows, _ = clause_table()
+    rows, _ = oldformat.clause_table()
 
     def refuse(what, lineno, text, reason):
         if what not in seen:
@@ -1348,11 +1433,11 @@ def _clause_ref(identity, value):
     """The policy object a clause of model data names, or None: the
     inverse of the names CLAUSES records."""
     name = identity.split(":", 1)[1]
-    af = "ipv6" if "ipv6" in name else "ipv4"
+    af = name[:3] if name.startswith("mac") else "ipv6" if "ipv6" in name else "ipv4"
     plain = {k.split(":", 1)[-1]: v for k, v in value.items()}
     if name.endswith("prefix-list"):
         return "prefix-list", (af, plain["list-name"])
-    if name.endswith("address-list") or name.endswith("next-hop-list"):
+    if name.endswith(("address-list", "next-hop-list", "route-source")):
         return "access-list", (af, plain["list-name"])
     if name == "as-path-list":
         return "as-path-list", plain["list-name"]

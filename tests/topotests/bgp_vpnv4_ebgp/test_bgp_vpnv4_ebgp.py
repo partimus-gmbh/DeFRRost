@@ -25,7 +25,17 @@ sys.path.append(os.path.join(CWD, "../"))
 # pylint: disable=C0413
 # Import topogen and topotest helpers
 from lib import topotest
-from lib import policy_model
+from lib.policy_statements import (
+    ROOT,
+    at_statement,
+    communities,
+    community_list,
+    entry,
+    listed,
+    policy,
+    prefix_list,
+    statement,
+)
 from lib.bgpcheck import (
     check_show_bgp_vpn_prefix_found,
     check_show_bgp_vpn_prefix_not_found,
@@ -78,14 +88,6 @@ def check_exported_with(router, prefix, *targets):
     assert result is None, "{}, {} not exported with {} alone: {}".format(
         router.name, prefix, text, result
     )
-
-
-def community_list(name, admin, local):
-    "The edit that adds the standard community list name: permit admin:local."
-    community = {"global-admin": admin, "local-admin": local}
-    entry = policy_model.entry(5, "permit", community=[community])
-    lists = [policy_model.community_list(name, entry, form="standard")]
-    return ("merge", policy_model.BGP_LISTS, policy_model.bgp_lists(community=lists))
 
 
 def _vrf1_lacks(router, prefix):
@@ -318,14 +320,22 @@ def test_export_route_target_with_routemap_with_export_route_target():
     edit_ok(
         router,
         "merge",
-        policy_model.ROUTE_MAPS,
-        policy_model.route_maps(
-            policy_model.route_map(
+        ROOT,
+        policy(
+            statement(
                 "RMAP",
-                policy_model.entry(
+                entry(
                     1,
-                    "permit",
-                    actions=[policy_model.action("set-extcommunity-rt", "52:100")],
+                    {},
+                    {
+                        "extended-community": {
+                            "add": {
+                                "route-target": {
+                                    "as2": [{"global-admin": 52, "local-admin": 100}]
+                                }
+                            }
+                        }
+                    },
                 ),
             )
         ),
@@ -336,7 +346,7 @@ def test_export_route_target_with_routemap_with_export_route_target():
         leaking(
             {
                 "export-route-target": route_target(52, 200),
-                "export-route-map": "RMAP",
+                "export-policy": ["RMAP"],
                 "export-to-vpn": True,
             }
         ),
@@ -369,7 +379,7 @@ def test_export_route_target_with_routemap_without_export_route_target():
     edit_ok(
         router,
         "delete",
-        policy_model.at_action("RMAP", 1, "set-extcommunity-rt"),
+        at_statement("RMAP", 1) + "/action/extended-community",
     )
 
     prefix = "172.31.0.1/32"
@@ -430,24 +440,17 @@ def test_export_suppress_route_target_with_route_map_command():
     router = tgen.gears["r1"]
     logger.info("r1, add an extended comm-list to delete 52:100")
 
-    entry = policy_model.entry(5, "permit", route_target=route_target(52, 100))
-    lists = [policy_model.community_list("1", entry, form="standard")]
+    targets = {"route-target": route_target(52, 100)}
     edit_ok(
-        router,
-        "merge",
-        policy_model.BGP_LISTS,
-        policy_model.bgp_lists(extended_community=lists),
+        router, "merge", ROOT, policy(listed("extended-community-list", "1", **targets))
     )
     edit_ok(
         router,
         "merge",
-        policy_model.ROUTE_MAPS,
-        policy_model.route_maps(
-            policy_model.route_map(
-                "RMAP",
-                policy_model.entry(
-                    1, actions=[policy_model.action("extended-comm-list-delete", "1")]
-                ),
+        ROOT,
+        policy(
+            statement(
+                "RMAP", entry(1, {}, {"extended-community": {"remove": {"list": "1"}}})
             )
         ),
     )
@@ -476,12 +479,22 @@ def test_export_add_route_target_to_route_map_command():
     edit_ok(
         router,
         "merge",
-        policy_model.ROUTE_MAPS,
-        policy_model.route_maps(
-            policy_model.route_map(
+        ROOT,
+        policy(
+            statement(
                 "RMAP",
-                policy_model.entry(
-                    1, actions=[policy_model.action("set-extcommunity-rt", "52:101")]
+                entry(
+                    1,
+                    {},
+                    {
+                        "extended-community": {
+                            "add": {
+                                "route-target": {
+                                    "as2": [{"global-admin": 52, "local-admin": 101}]
+                                }
+                            }
+                        }
+                    },
                 ),
             )
         ),
@@ -546,12 +559,10 @@ def test_adj_rib_in_label_change():
     edit_ok(
         r2,
         "merge",
-        policy_model.ROUTE_MAPS,
-        policy_model.route_maps(
-            policy_model.route_map("DENY-ALL", policy_model.entry(1, "deny"))
-        ),
+        ROOT,
+        policy(statement("DENY-ALL", entry(1, {}, "reject"))),
     )
-    vpn["import-route-map"] = "DENY-ALL"
+    vpn["import-policy"] = ["DENY-ALL"]
     bgp_merge(r2, "default", {"neighbor": [peer]})
 
     # check that 172.31.0.1 should not be present
@@ -583,7 +594,7 @@ def test_adj_rib_in_label_change_remove_rmap():
     r2 = tgen.gears["r2"]
     peer = "/frr-bgp:bgp/neighbor[address='192.168.0.1']"
     vpn = "/address-family/ipv4-vpn"
-    edit_ok(r2, "delete", vrf_xpath("default", peer + vpn + "/import-route-map"))
+    edit_ok(r2, "delete", vrf_xpath("default", peer + vpn + "/import-policy"))
     # Check BGP IPv4 route entry for 172.31.0.1 on r1
     logger.info(
         "Checking that 172.31.0.1 BGP update is present and has valid label on r2"
@@ -720,21 +731,16 @@ def test_export_route_map_match_community_from_ce():
     edit_ok(
         r100,
         "merge",
-        policy_model.ROUTE_MAPS,
-        policy_model.route_maps(
-            policy_model.route_map(
-                "CE_OUT",
-                policy_model.entry(
-                    1,
-                    "permit",
-                    actions=[policy_model.action("set-community", "65500:100")],
-                ),
+        ROOT,
+        policy(
+            statement(
+                "CE_OUT", entry(1, {}, {"community": {"set": communities("65500:100")}})
             )
         ),
     )
     bgp = unicast({"network": [{"prefix": "198.51.100.1/32"}]})
     bgp["network-requires-rib-route"] = False
-    export = {"ipv4-unicast": {"export-route-map": "CE_OUT"}}
+    export = {"ipv4-unicast": {"export-policy": ["CE_OUT"]}}
     bgp["neighbor"] = [{"address": "172.31.2.1", "address-family": export}]
     bgp_merge(r100, "default", bgp)
 
@@ -743,48 +749,40 @@ def test_export_route_map_match_community_from_ce():
     edits_ok(
         router,
         [
-            community_list("CE_COMM", 65500, 100),
+            ("merge", ROOT, policy(community_list("CE_COMM", "65500:100"))),
             (
                 "merge",
-                policy_model.FILTERS,
-                policy_model.filters(
-                    prefix_lists=[
-                        policy_model.prefix_list(
-                            "ipv4",
-                            "CE_PREFIX",
-                            policy_model.prefix(5, "permit", "198.51.100.1/32"),
-                        )
-                    ]
-                ),
+                ROOT,
+                policy(prefix_list("CE_PREFIX", "198.51.100.1/32")),
             ),
             (
                 "merge",
-                policy_model.ROUTE_MAPS,
-                policy_model.route_maps(
-                    policy_model.route_map(
+                ROOT,
+                policy(
+                    statement(
                         "RMAP_CE",
-                        policy_model.entry(
+                        entry(
                             10,
-                            "permit",
-                            matches=[
-                                policy_model.match("ipv4-prefix-list", "CE_PREFIX"),
-                                policy_model.match_list("match-community", "CE_COMM"),
-                            ],
+                            {
+                                "prefix-list": "CE_PREFIX",
+                                "community": {"list": "CE_COMM", "match": "any-member"},
+                            },
                         ),
-                        policy_model.entry(
-                            20,
-                            "deny",
-                            matches=[
-                                policy_model.match("ipv4-prefix-list", "CE_PREFIX")
-                            ],
-                        ),
-                        policy_model.entry(30, "permit"),
+                        entry(20, {"prefix-list": "CE_PREFIX"}, "reject"),
+                        entry(30, {}),
                     )
                 ),
             ),
         ],
     )
-    bgp_merge(router, "vrf1", leaking({"export-route-map": "RMAP_CE"}))
+    leaves = leaking({"export-policy": ["RMAP_CE"]})
+    edits_ok(
+        router,
+        [
+            ("remove", vrf_xpath("vrf1", LEAKING + "/export-policy"), None),
+            typed_merge(router, "vrf1", {"frr-bgp:bgp": leaves}),
+        ],
+    )
 
     prefix = "198.51.100.1/32"
     logger.info("r1, check that exported prefix {} is present".format(prefix))
@@ -813,7 +811,7 @@ def test_export_route_map_community_removed_from_ce():
     edit_ok(
         r100,
         "delete",
-        policy_model.at_action("CE_OUT", 1, "set-community"),
+        at_statement("CE_OUT", 1) + "/action/community",
     )
 
     router = tgen.gears["r1"]
@@ -855,19 +853,15 @@ def test_import_route_map_match_community_from_vpn():
     edit_ok(
         r2,
         "merge",
-        policy_model.ROUTE_MAPS,
-        policy_model.route_maps(
-            policy_model.route_map(
+        ROOT,
+        policy(
+            statement(
                 "SET_IMP_COMM",
-                policy_model.entry(
-                    1,
-                    "permit",
-                    actions=[policy_model.action("set-community", "65501:200")],
-                ),
+                entry(1, {}, {"community": {"set": communities("65501:200")}}),
             )
         ),
     )
-    network = {"prefix": "198.51.100.2/32", "route-map": "SET_IMP_COMM"}
+    network = {"prefix": "198.51.100.2/32", "policy": ["SET_IMP_COMM"]}
     bgp = unicast({"network": [network]})
     bgp["network-requires-rib-route"] = False
     bgp_merge(r2, "vrf1", bgp)
@@ -877,48 +871,36 @@ def test_import_route_map_match_community_from_vpn():
     edits_ok(
         router,
         [
-            community_list("IMP_COMM", 65501, 200),
+            ("merge", ROOT, policy(community_list("IMP_COMM", "65501:200"))),
             (
                 "merge",
-                policy_model.FILTERS,
-                policy_model.filters(
-                    prefix_lists=[
-                        policy_model.prefix_list(
-                            "ipv4",
-                            "IMP_PREFIX",
-                            policy_model.prefix(5, "permit", "198.51.100.2/32"),
-                        )
-                    ]
-                ),
+                ROOT,
+                policy(prefix_list("IMP_PREFIX", "198.51.100.2/32")),
             ),
             (
                 "merge",
-                policy_model.ROUTE_MAPS,
-                policy_model.route_maps(
-                    policy_model.route_map(
+                ROOT,
+                policy(
+                    statement(
                         "RMAP_IMP",
-                        policy_model.entry(
+                        entry(
                             10,
-                            "permit",
-                            matches=[
-                                policy_model.match("ipv4-prefix-list", "IMP_PREFIX"),
-                                policy_model.match_list("match-community", "IMP_COMM"),
-                            ],
+                            {
+                                "prefix-list": "IMP_PREFIX",
+                                "community": {
+                                    "list": "IMP_COMM",
+                                    "match": "any-member",
+                                },
+                            },
                         ),
-                        policy_model.entry(
-                            20,
-                            "deny",
-                            matches=[
-                                policy_model.match("ipv4-prefix-list", "IMP_PREFIX")
-                            ],
-                        ),
-                        policy_model.entry(30, "permit"),
+                        entry(20, {"prefix-list": "IMP_PREFIX"}, "reject"),
+                        entry(30, {}),
                     )
                 ),
             ),
         ],
     )
-    bgp_merge(router, "vrf1", leaking({"import-route-map": "RMAP_IMP"}))
+    bgp_merge(router, "vrf1", leaking({"import-policy": ["RMAP_IMP"]}))
 
     prefix = "198.51.100.2/32"
     logger.info("r1, check that {} is imported into vrf1".format(prefix))
@@ -948,7 +930,7 @@ def test_import_route_map_community_removed_from_vpn():
     edit_ok(
         r2,
         "delete",
-        policy_model.at_action("SET_IMP_COMM", 1, "set-community"),
+        at_statement("SET_IMP_COMM", 1) + "/action/community",
     )
 
     router = tgen.gears["r1"]

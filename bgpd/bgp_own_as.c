@@ -6,7 +6,6 @@
 #include <zebra.h>
 
 #include "prefix.h"
-#include "routemap.h"
 
 #include "bgpd/bgpd.h"
 #include "bgpd/bgp_aspath.h"
@@ -14,6 +13,7 @@
 #include "bgpd/bgp_debug.h"
 #include "bgpd/bgp_label.h"
 #include "bgpd/bgp_own_as.h"
+#include "bgpd/bgp_policy_ask.h"
 #include "bgpd/bgp_route.h"
 #include "bgpd/bgp_table.h"
 
@@ -169,46 +169,23 @@ enum own_as_receipt own_as_receipt(const struct aspath *aspath,
 	return OWN_AS_ACCEPTED;
 }
 
-/*
- * Whether the route-map beside the setting permits the route. A name without a
- * route-map permits none.
- */
+/* Whether the policies beside the setting accept the route. Without one none is accepted. */
 static bool own_as_gate_permits(struct peer *peer, afi_t afi, safi_t safi, struct bgp_dest *dest,
 				struct attr *attr, struct bgp_labels *labels)
 {
-	const char *name = peer->allowas_in_rmap[afi][safi].name;
-	struct route_map *map = bgp_rmap_map(&peer->allowas_in_rmap[afi][safi]);
-	const struct prefix *p = bgp_dest_get_prefix(dest);
-	struct bgp_path_info_extra extra;
-	struct bgp_path_info path;
-	route_map_result_t result;
-	/*
-	 * It is there to match: what it sets is set in a copy, with an extra
-	 * part of its own, and goes with it.
-	 */
-	struct attr copy;
+	const struct policy_chain *chain = bgp_rmap_chain(&peer->allowas_in_rmap[afi][safi]);
+	bool permits;
 
-	if (!map)
+	if (!chain)
 		return false;
-
-	bgp_attr_dup_into(&copy, attr);
-	prep_for_rmap_apply(&path, &extra, dest, NULL, peer, NULL, &copy);
-	if (labels && labels->num_labels)
-		extra.labels = labels;
-
+	/* labeled unicast has its setting in the place of unicast, and the policy its own family */
+	permits = bgp_policy_ask_own_as(chain, afi, bgp_peer_rx_safi(peer, afi, safi), peer, dest,
+					labels, attr);
 	if (BGP_DEBUG(update, UPDATE_IN))
-		zlog_debug("%s: Applying allowas-in route-map %s for prefix %pFX from peer %s",
-			   __func__, name, p, peer->host);
-
-	SET_FLAG(peer->rmap_type, PEER_RMAP_TYPE_ALLOWAS_IN);
-	result = route_map_apply(map, p, &path);
-	peer->rmap_type = 0;
-
-	if (BGP_DEBUG(update, UPDATE_IN))
-		zlog_debug("%s: Route-map %s result for %pFX: %s", __func__, name, p,
-			   result == RMAP_PERMITMATCH ? "PERMIT" : "DENY");
-	bgp_attr_flush(&copy);
-	return result == RMAP_PERMITMATCH;
+		zlog_debug("%s: allow-own-as-policy %s for %pFX from peer %s: %s", __func__,
+			   chain->text, bgp_dest_get_prefix(dest), peer->host,
+			   permits ? "accept" : "reject");
+	return permits;
 }
 
 static struct own_as_receiver own_as_receiver_of(const struct peer *peer)

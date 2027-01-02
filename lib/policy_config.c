@@ -303,3 +303,37 @@ void policy_config_settle(void)
 		}
 	} while (more);
 }
+
+static void chain_statements(const struct policy_chain *chain,
+			     struct policy_statement *statements[POLICY_CHAIN_MAX])
+{
+	unsigned int i;
+
+	assert(chain->count <= POLICY_CHAIN_MAX);
+	for (i = 0; i < chain->count; i++) {
+		assert(chain->policies[i]->kind == POLICY_STATEMENT);
+		statements[i] = policy_config_of(chain->policies[i])->statement;
+	}
+}
+
+bool policy_chain_apply(const struct policy_chain *chain, const struct policy_route *route,
+			struct policy_result *result)
+{
+	struct policy_statement *statements[POLICY_CHAIN_MAX];
+
+	if (!chain)
+		return policy_apply(NULL, 0, route, result);
+	chain_statements(chain, statements);
+	return policy_apply(statements, chain->count, route, result);
+}
+
+bool policy_chain_contains(const struct policy_chain *chain, enum policy_question question,
+			   unsigned int family)
+{
+	struct policy_statement *statements[POLICY_CHAIN_MAX];
+
+	if (!chain)
+		return false;
+	chain_statements(chain, statements);
+	return policy_chain_answer(statements, chain->count, question, family);
+}

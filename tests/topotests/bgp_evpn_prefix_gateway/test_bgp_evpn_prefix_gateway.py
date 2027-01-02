@@ -50,7 +50,16 @@ CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
-from lib import policy_model, topotest
+from lib.policy_statements import (
+    ROOT,
+    at_prefix_list,
+    at_statement,
+    entry,
+    policy,
+    prefix_list,
+    statement,
+)
+from lib import topotest
 from lib.common_config import kill_router_daemons
 from lib.mgmt_edit import config_loads_ok, edit_ok, edits_ok, vrf_xpath
 from lib.topogen import Topogen, get_topogen
@@ -440,19 +449,10 @@ def _hide_from_bgpd(router, prefix):
     path = vrf_xpath(VRF, "/frr-router:router/next-hop-tracking/ipv4-filter")
     if prefix is None:
         edit_ok(router, "remove", path)
-        edit_ok(router, "remove", policy_model.at_route_map("TRACKED"))
-        edit_ok(router, "remove", policy_model.at_prefix_list("ipv4", "HIDDEN"))
+        edit_ok(router, "remove", at_statement("TRACKED"))
+        edit_ok(router, "remove", at_prefix_list("HIDDEN"))
         return
-    hidden = policy_model.match("ipv4-next-hop-prefix-list", "HIDDEN")
-    tracked = policy_model.route_map(
-        "TRACKED",
-        policy_model.entry(10, "deny", matches=[hidden]),
-        policy_model.entry(20, "permit"),
-    )
-    plist = policy_model.prefix_list(
-        "ipv4", "HIDDEN", policy_model.prefix(5, "permit", prefix)
-    )
-    by_protocol = {"protocol": [{"name": "bgp", "route-map": "TRACKED"}]}
+    by_protocol = {"protocol": [{"name": "bgp", "policy": ["TRACKED"]}]}
     tracking = {"next-hop-tracking": {"ipv4-filter": by_protocol}}
     tenant = {"name": VRF, "frr-router:router": tracking}
     edits_ok(
@@ -460,13 +460,19 @@ def _hide_from_bgpd(router, prefix):
         [
             (
                 "merge",
-                policy_model.FILTERS,
-                policy_model.filters(prefix_lists=[plist]),
+                ROOT,
+                policy(prefix_list("HIDDEN", prefix)),
             ),
             (
                 "merge",
-                policy_model.ROUTE_MAPS,
-                policy_model.route_maps(tracked),
+                ROOT,
+                policy(
+                    statement(
+                        "TRACKED",
+                        entry(10, {"next-hop": {"prefix-list": "HIDDEN"}}, "reject"),
+                        entry(20, {}),
+                    )
+                ),
             ),
             ("merge", vrf_xpath(VRF), {"frr-vrf:vrf": [tenant]}),
         ],
@@ -610,12 +616,12 @@ def test_colored_prefix_follows_a_move(fabric):
 
 
 def _rib_route_map(router, name):
-    path = vrf_xpath(VRF, "/frr-bgp:bgp/address-family/ipv4-unicast/rib-route-map")
+    path = vrf_xpath(VRF, "/frr-bgp:bgp/address-family/ipv4-unicast/rib-policy")
     if name is None:
         edit_ok(router, "remove", path)
-        edit_ok(router, "remove", policy_model.at_route_map("TO-RIB"))
+        edit_ok(router, "remove", at_statement("TO-RIB"))
         return
-    rib_map = {"address-family": {"ipv4-unicast": {"rib-route-map": name}}}
+    rib_map = {"address-family": {"ipv4-unicast": {"rib-policy": [name]}}}
     entry = {"name": VRF, "frr-bgp:bgp": rib_map}
     edit_ok(router, "merge", vrf_xpath(VRF), {"frr-vrf:vrf": [entry]})
 
@@ -630,28 +636,32 @@ def test_rib_route_map_keeps_the_gateway(fabric):
     leaves.announce("b", [host("10.20.0.124")])
     _expect_kernel(r1, gateway + "/32", over_l3vni("a"), "the gateway's host route")
     _expect_kernel(r1, "10.20.0.124/32", over_l3vni("b"), "the other host route")
-    actions = [
-        policy_model.action("ipv4-next-hop", "10.20.0.124"),
-        policy_model.action("set-metric", 321),
-    ]
-    match = policy_model.match("ipv4-prefix-list", "BEHIND")
-    entries = [
-        policy_model.entry(10, "permit", matches=[match], actions=actions),
-        policy_model.entry(20, "permit"),
-    ]
-    plist = policy_model.prefix_list(
-        "ipv4", "BEHIND", policy_model.prefix(5, "permit", net)
+    maps = policy(
+        statement(
+            "TO-RIB",
+            *[
+                entry(
+                    10,
+                    {"prefix-list": "BEHIND"},
+                    {
+                        "next-hop": {"ipv4-address": "10.20.0.124"},
+                        "metric": {"set": 321},
+                    },
+                ),
+                entry(20, {}),
+            ],
+            default="reject"
+        )
     )
-    maps = policy_model.route_maps(policy_model.route_map("TO-RIB", *entries))
     edits_ok(
         r1,
         [
             (
                 "merge",
-                policy_model.FILTERS,
-                policy_model.filters(prefix_lists=[plist]),
+                ROOT,
+                policy(prefix_list("BEHIND", net)),
             ),
-            ("merge", policy_model.ROUTE_MAPS, maps),
+            ("merge", ROOT, maps),
         ],
     )
     _rib_route_map(r1, "TO-RIB")

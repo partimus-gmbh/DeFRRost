@@ -13,7 +13,6 @@
 #include "prefix.h"
 #include "vrf.h"
 #include "linklist.h"
-#include "plist.h"
 #include "hash.h"
 #include "ferr.h"
 #include "network.h"
@@ -45,7 +44,8 @@
 #include "pim_static.h"
 #include "pim_tib.h"
 #include "pim_util.h"
-#include "pim_routemap.h"
+#include "pim_filter.h"
+#include "pim_policy_ask.h"
 
 #include "pim6_mld.h"
 
@@ -233,9 +233,9 @@ void pim_if_delete(struct interface *ifp)
 	if (pim_ifp->bfd_config.profile)
 		XFREE(MTYPE_TMP, pim_ifp->bfd_config.profile);
 
-	XFREE(MTYPE_PIM_PLIST_NAME, pim_ifp->nbr_plist);
-	XFREE(MTYPE_PIM_PLIST_NAME, pim_ifp->allow_rp_plist);
-	prefix_list_release(pim_ifp->boundary_oil_plist);
+	pim_policy_list_bind(&pim_ifp->nbr_plist, NULL);
+	pim_policy_list_bind(&pim_ifp->allow_rp_plist, NULL);
+	pim_policy_list_bind(&pim_ifp->boundary_oil_plist, NULL);
 	access_list_release(pim_ifp->boundary_acl);
 	XFREE(MTYPE_PIM_INTERFACE, pim_ifp);
 
@@ -1826,13 +1826,12 @@ void pim_if_gm_proxy_init(struct pim_instance *pim, struct interface *oif)
 						  source_node, src)) {
 				pim_sgaddr sgaddr = { .src = src->source_addr,
 						      .grp = group->group_addr };
-				struct prefix_sg pfx;
 
-				pim_sg_to_prefix(&sgaddr, &pfx);
-				if (!pim_filter_match(&oif_pim->gm_proxy_filter, &pfx, oif, ifp)) {
+				if (!pim_filter_match(&oif_pim->gm_proxy_filter, &sgaddr, oif,
+						      ifp)) {
 					if (PIM_DEBUG_GM_TRACE)
-						zlog_debug("%s: proxy join for SG%pPSG from %s to %s filtered due to route-map",
-							   __func__, &pfx, ifp->name, oif->name);
+						zlog_debug("%s: proxy join for SG%pSG from %s to %s filtered due to route-map",
+							   __func__, &sgaddr, ifp->name, oif->name);
 					continue;
 				}
 

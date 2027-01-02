@@ -10,9 +10,7 @@
 #include "memory.h"
 #include "lib/jhash.h"
 #include "frrstr.h"
-#include "policy_hold.h"
 #include "policy_object.h"
-#include "routemap.h"
 #include "typesafe.h"
 
 #include "bgpd/bgpd.h"
@@ -173,15 +171,6 @@ static void community_alias_change(struct community_alias ***changed, struct com
 	*darr_append(*changed) = alias;
 }
 
-/* The route-maps that match the alias are told, in a commit by the hold at its end. */
-static void community_alias_tell(struct community_alias *alias)
-{
-	if (!policy_hold_tell(POLICY_COMMUNITY_ALIAS, 0, alias->name))
-		route_map_notify_dependencies(alias->name, alias->obj.present
-								   ? RMAP_EVENT_ALIAS_ADDED
-								   : RMAP_EVENT_ALIAS_DELETED);
-}
-
 void bgp_community_aliases_replace(const struct community_alias_value *values, size_t count)
 {
 	struct community_alias **changed = NULL, *alias;
@@ -220,7 +209,6 @@ void bgp_community_aliases_replace(const struct community_alias_value *values, s
 		alias->changed = false;
 		if (!alias->text)
 			policy_object_undefine(&alias->obj);
-		community_alias_tell(alias);
 		policy_object_release(&alias->obj);
 	}
 	darr_free(changed);

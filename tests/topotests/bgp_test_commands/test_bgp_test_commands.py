@@ -177,10 +177,10 @@ def _network(prefix, enable):
     )
 
 
-def _test_commands_built(router):
-    """Release the meta queue hold. False if bgpd was built without the
-    "bgp test" commands."""
-    return "Unknown command" not in router.vtysh_cmd("no bgp test metaq disable")
+def _need_test_commands(router):
+    """Release the meta queue hold. Skips the test when bgpd was built without
+    the "bgp test" commands."""
+    topotest.need_development_command(router, "no bgp test metaq disable")
 
 
 def _reset():
@@ -221,8 +221,7 @@ def test_metaq_disable():
         pytest.skip(tgen.errors)
 
     r2, r3 = tgen.gears["r2"], tgen.gears["r3"]
-    if not _test_commands_built(r2):
-        pytest.skip("the bgp test commands need --enable-dev-build")
+    _need_test_commands(r2)
     _reset()
 
     step("Plug the meta queue on r2, then originate {}".format(PFX4))
@@ -243,8 +242,7 @@ def test_updates_disable():
         pytest.skip(tgen.errors)
 
     r2, r3, r4, r5 = (tgen.gears[r] for r in ["r2", "r3", "r4", "r5"])
-    if not _test_commands_built(r2):
-        pytest.skip("the bgp test commands need --enable-dev-build")
+    _need_test_commands(r2)
     _reset()
 
     step("Plug UPDATEs on r2, then originate both prefixes")
@@ -276,8 +274,7 @@ def test_updates_disable_neighbor(held, held_pfx, other, other_pfx):
 
     r2 = tgen.gears["r2"]
     nbr = R3 if held == "r3" else R4
-    if not _test_commands_built(r2):
-        pytest.skip("the bgp test commands need --enable-dev-build")
+    _need_test_commands(r2)
     _reset()
 
     if held == "r3":

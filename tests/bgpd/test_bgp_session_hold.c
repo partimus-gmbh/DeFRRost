@@ -57,7 +57,6 @@
 #include "frrevent.h"
 #include "linklist.h"
 #include "monotime.h"
-#include "routemap.h"
 #include "sockunion.h"
 #include "stream.h"
 
@@ -76,6 +75,7 @@
 #include "bgpd/bgp_session_hold.h"
 #include "bgpd/bgp_updgrp.h"
 
+#include "tests/bgpd/test_bgp_policies.h"
 #include "tests/bgpd/test_bgp_cli_probe.h"
 #include "tests/bgpd/test_bgp_model_process.h"
 
@@ -1720,7 +1720,6 @@ static void af_pmax_cancel_case(safi_t safi)
 static void af_pmax_evpn_rd_case(void)
 {
 	static const char *const prefixes[] = { "203.0.113.0/24", "198.51.100.0/24" };
-	struct route_map_index *index;
 	struct prefix_evpn evp;
 	struct prefix_rd prd;
 	struct bgp_dest *dest;
@@ -1730,9 +1729,7 @@ static void af_pmax_evpn_rd_case(void)
 
 	assert(peer_activate(peer_a, AFI_L2VPN, SAFI_EVPN) == 0);
 	event_cancel(&peer_a->connection->t_start);
-	index = route_map_index_get(route_map_get("BY-RD"), RMAP_PERMIT, 10);
-	assert(route_map_add_match(index, "evpn rd", "65002:1", RMAP_EVENT_MATCH_ADDED) ==
-	       RMAP_COMPILE_SUCCESS);
+	policy_put("BY-RD", "accept rd 65002:1");
 	assert(peer_route_map_set(peer_a, AFI_L2VPN, SAFI_EVPN, RMAP_IN, "BY-RD") == 0);
 	assert(str2prefix_rd("65002:1", &prd));
 	bgp_attr_default_set(&attr, bgp, BGP_ORIGIN_IGP);
@@ -1777,14 +1774,12 @@ static void af_pmax_evpn_rd_case(void)
  */
 static void af_pmax_replaced_case(void)
 {
-	struct route_map_index *index;
 	struct bgp_path_info *pi;
 	struct bgp_dest *dest;
 	struct prefix p;
 	struct attr attr;
 
-	index = route_map_index_get(route_map_get("NONE-IN"), RMAP_DENY, 10);
-	assert(index);
+	policy_put("NONE-IN", "reject");
 	assert(peer_route_map_set(peer_a, AFI_IP, SAFI_UNICAST, RMAP_IN, "NONE-IN") == 0);
 	assert(str2prefix("203.0.113.0/24", &p));
 	bgp_attr_default_set(&attr, bgp, BGP_ORIGIN_IGP);
@@ -1830,7 +1825,6 @@ static void af_pmax_replaced_case(void)
  */
 static void af_pmax_evpn_vni_case(void)
 {
-	struct route_map_index *index;
 	struct bgp_labels labels = { .num_labels = 1 };
 	struct prefix_evpn evp;
 	struct prefix_rd prd;
@@ -1840,9 +1834,7 @@ static void af_pmax_evpn_vni_case(void)
 
 	assert(peer_activate(peer_a, AFI_L2VPN, SAFI_EVPN) == 0);
 	event_cancel(&peer_a->connection->t_start);
-	index = route_map_index_get(route_map_get("BY-VNI"), RMAP_PERMIT, 10);
-	assert(route_map_add_match(index, "evpn vni", "100", RMAP_EVENT_MATCH_ADDED) ==
-	       RMAP_COMPILE_SUCCESS);
+	policy_put("BY-VNI", "accept l3vni 100");
 	assert(peer_route_map_set(peer_a, AFI_L2VPN, SAFI_EVPN, RMAP_IN, "BY-VNI") == 0);
 	assert(str2prefix_rd("65002:1", &prd));
 	bgp_attr_default_set(&attr, bgp, BGP_ORIGIN_IGP);

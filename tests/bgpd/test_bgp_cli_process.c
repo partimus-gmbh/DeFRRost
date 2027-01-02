@@ -18,14 +18,12 @@
 #include "linklist.h"
 #include "memory.h"
 #include "northbound.h"
-#include "plist.h"
 #include "privs.h"
 #include "vrf.h"
 #include "vty.h"
 
 #include "bgpd/bgpd.h"
 #include "bgpd/bgp_attr.h"
-#include "bgpd/bgp_clist.h"
 #include "bgpd/bgp_dump.h"
 #include "bgpd/bgp_evpn_mh.h"
 #include "bgpd/bgp_filter.h"
@@ -45,7 +43,6 @@ struct event_loop *master;
 /* frr-bgp: bgpd reads its profile defaults from it */
 static const struct frr_yang_module_info *const modules[] = {
 	&frr_bgp_cli_info,
-	&frr_bgp_policy_cli_info,
 };
 
 void cli_process_startup(void)
@@ -77,7 +74,6 @@ void cli_process_shutdown(void)
 		bgp_delete(bgp);
 	bgp_dump_finish();
 	bgp_route_finish();
-	bgp_route_map_terminate();
 	bgp_attr_finish();
 	bgp_labels_finish();
 	bgp_lp_finish();
@@ -86,7 +82,6 @@ void cli_process_shutdown(void)
 	access_list_reset();
 	bgp_filter_reset();
 	prefix_list_reset();
-	community_list_terminate();
 	vrf_terminate();
 	bgp_zebra_destroy();
 

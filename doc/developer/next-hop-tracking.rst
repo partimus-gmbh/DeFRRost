@@ -157,7 +157,7 @@ Every register is answered. One that repeats the session's last message about
 the prefix, the register of the same question, is answered from the stored
 state of that one registration. Every other register evaluates the whole
 prefix and answers every registration of it, those of other clients included.
-Both kinds of answer pass the client's route-map for next hops.
+Both kinds of answer pass the policy of the client's next hop filter.
 
 bgpd can track one address for several users: a neighbor, the next hop of
 paths with and without a color, an EVPN gateway address, the import check of a
@@ -286,7 +286,7 @@ route that resolves it, a header of sixteen bytes: the registration's flags, its
 lifetime id, the producer (the RIB, the policy up, the policy's fallback), the
 number of the answer, whether its route may lead to an EVPN gateway and whether
 the address is in a bridge domain. The number is another one when the route or
-its next hops are, also where a route-map keeps the difference from the client.
+its next hops are, also where a policy keeps the difference from the client.
 
 The bridge domain is said of a connected route alone, its name follows the
 header (``struct zapi_nht_place``). zebra finds it by the SVI that the route

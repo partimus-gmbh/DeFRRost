@@ -34,7 +34,9 @@ from bgp_vpnv4_import_inputs.inputs_lib import (
     vrf_paths,
     wait_for,
 )
-from lib import policy_model, static_model, topotest
+from lib.policy_statements import ROOT, entry, policy, statement
+from lib import static_model
+from lib import topotest
 from lib.mgmt_edit import edit_ok, vrf_xpath
 from lib.topogen import Topogen
 
@@ -46,14 +48,7 @@ INTERFACE = "/frr-bgp:bgp/all-instances/interface[name='pe1-eth0']"
 LEAK = "/frr-bgp:bgp/address-family/ipv4-unicast/vpn-leaking"
 NEIGHBOR = "/frr-bgp:bgp/neighbor[address='192.168.0.2']"
 
-IGP_MAP = policy_model.route_maps(
-    policy_model.route_map(
-        "IGP",
-        policy_model.entry(
-            10, "permit", actions=[policy_model.action("set-metric", use_igp=True)]
-        ),
-    )
-)
+IGP_MAP = policy(statement("IGP", entry(10, {}, {"metric": {"set": "igp"}})))
 
 
 @pytest.fixture(scope="module")
@@ -170,7 +165,7 @@ def test_import_map_writes_igp_metric(pe1):
     "The MED of an import is the metric to the next hop, also after a change."
     way = "%s/32 encap mpls 100 via 192.168.0.2 metric %d"
     neighbor = vrf_xpath("default", NEIGHBOR)
-    edit_ok(pe1, "merge", policy_model.ROUTE_MAPS, IGP_MAP)
+    edit_ok(pe1, "merge", ROOT, IGP_MAP)
     # a next hop that need not be connected: a route of the kernel has a metric
     edit_ok(
         pe1,
@@ -178,7 +173,7 @@ def test_import_map_writes_igp_metric(pe1):
         neighbor,
         {"frr-bgp:neighbor": [{"address": "192.168.0.2", "ebgp-multihop": 2}]},
     )
-    leak(pe1, "t-plain", "import-route-map", "IGP")
+    leak(pe1, "t-plain", "import-policy", ["IGP"])
     pe1.cmd_raises("ip route add " + way % (NEXT_HOP, 30))
     try:
         wait_for(lambda: hop_metric(pe1, 30), "the next hop has not the metric 30", 60)
@@ -197,6 +192,6 @@ def test_import_map_writes_igp_metric(pe1):
             "the import has the metric of before",
         )
     finally:
-        edit_ok(pe1, "delete", vrf_xpath("t-plain", LEAK) + "/import-route-map")
+        edit_ok(pe1, "delete", vrf_xpath("t-plain", LEAK) + "/import-policy")
         edit_ok(pe1, "delete", neighbor + "/ebgp-multihop")
         pe1.run("ip route flush %s/32" % NEXT_HOP)

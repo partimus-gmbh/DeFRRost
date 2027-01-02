@@ -1,5 +1,8 @@
 {
-    "address_types": ["ipv4","ipv6"],
+    "address_types": [
+        "ipv4",
+        "ipv6"
+    ],
     "ipv4base": "10.0.0.0",
     "ipv4mask": 30,
     "ipv6base": "fd00::",
@@ -19,18 +22,27 @@
     "routers": {
         "r1": {
             "links": {
-                "r2-link1": {"ipv4": "auto", "ipv6": "auto", "vrf": "ISR"},
-                "r3-link1": {"ipv4": "auto", "ipv6": "auto"},
-                "r4-link1": {"ipv4": "auto", "ipv6": "auto"}
+                "r2-link1": {
+                    "ipv4": "auto",
+                    "ipv6": "auto",
+                    "vrf": "ISR"
+                },
+                "r3-link1": {
+                    "ipv4": "auto",
+                    "ipv6": "auto"
+                },
+                "r4-link1": {
+                    "ipv4": "auto",
+                    "ipv6": "auto"
+                }
             },
-            "vrfs":[
+            "vrfs": [
                 {
                     "name": "ISR",
                     "id": "1"
                 }
             ],
-            "bgp":
-            [
+            "bgp": [
                 {
                     "local_as": "100",
                     "vrf": "ISR",
@@ -59,10 +71,9 @@
                                                 "keepalivetimer": 1,
                                                 "holddowntimer": 3,
                                                 "next_hop_self": true,
-                                                "route_maps": [{
-                                                    "name": "rmap_global",
-                                                    "direction": "in"
-                                                }]
+                                                "import-policy": [
+                                                    "rmap_global"
+                                                ]
                                             }
                                         }
                                     }
@@ -96,10 +107,9 @@
                                             "r1-link1": {
                                                 "keepalivetimer": 1,
                                                 "holddowntimer": 3,
-                                                "route_maps": [{
-                                                    "name": "rmap_global",
-                                                    "direction": "in"
-                                                }]
+                                                "import-policy": [
+                                                    "rmap_global"
+                                                ]
                                             }
                                         }
                                     }
@@ -133,10 +143,9 @@
                                             "r1-link1": {
                                                 "keepalivetimer": 1,
                                                 "holddowntimer": 3,
-                                                "route_maps": [{
-                                                    "name": "rmap_global",
-                                                    "direction": "in"
-                                                }]
+                                                "import-policy": [
+                                                    "rmap_global"
+                                                ]
                                             }
                                         }
                                     }
@@ -146,51 +155,82 @@
                     }
                 }
             ],
-            "static_routes":[
+            "static_routes": [
                 {
-                    "network": ["11.11.11.1/32", "11.11.11.11/32"],
-                    "next_hop":"Null0",
+                    "network": [
+                        "11.11.11.1/32",
+                        "11.11.11.11/32"
+                    ],
+                    "next_hop": "Null0",
                     "vrf": "ISR"
                 },
                 {
-                    "network": ["11:11::1/128", "11:11::11/128"],
-                    "next_hop":"Null0",
+                    "network": [
+                        "11:11::1/128",
+                        "11:11::11/128"
+                    ],
+                    "next_hop": "Null0",
                     "vrf": "ISR"
                 },
                 {
-                    "network": ["10.10.10.10/32", "10.10.10.100/32"],
-                    "next_hop":"Null0"
+                    "network": [
+                        "10.10.10.10/32",
+                        "10.10.10.100/32"
+                    ],
+                    "next_hop": "Null0"
                 },
                 {
-                    "network": ["10:10::10/128", "10:10::100/128"],
-                    "next_hop":"Null0"
+                    "network": [
+                        "10:10::10/128",
+                        "10:10::100/128"
+                    ],
+                    "next_hop": "Null0"
                 }
             ],
-            "route_maps": {
-                "rmap_global": [{
-                    "action": "permit",
-                    "set": {
-                        "ipv6": {
-                            "nexthop": "prefer-global"
-                        }
+            "policy": {
+                "policy-statement": [
+                    {
+                        "name": "rmap_global",
+                        "entry": [
+                            {
+                                "name": "10",
+                                "action": {
+                                    "type": "accept",
+                                    "next-hop": {
+                                        "ipv6-prefer-global": [
+                                            null
+                                        ]
+                                    }
+                                }
+                            }
+                        ]
                     }
-                }]
+                ]
             }
         },
         "r2": {
             "links": {
-                "r1-link1": {"ipv4": "auto", "ipv6": "auto", "vrf": "ISR"},
-                "r3-link1": {"ipv4": "auto", "ipv6": "auto"},
-                "r4-link1": {"ipv4": "auto", "ipv6": "auto"}
+                "r1-link1": {
+                    "ipv4": "auto",
+                    "ipv6": "auto",
+                    "vrf": "ISR"
+                },
+                "r3-link1": {
+                    "ipv4": "auto",
+                    "ipv6": "auto"
+                },
+                "r4-link1": {
+                    "ipv4": "auto",
+                    "ipv6": "auto"
+                }
             },
-            "vrfs":[
+            "vrfs": [
                 {
                     "name": "ISR",
                     "id": "1"
                 }
             ],
-            "bgp":
-            [
+            "bgp": [
                 {
                     "local_as": "100",
                     "vrf": "ISR",
@@ -219,10 +259,9 @@
                                                 "keepalivetimer": 1,
                                                 "holddowntimer": 3,
                                                 "next_hop_self": true,
-                                                "route_maps": [{
-                                                    "name": "rmap_global",
-                                                    "direction": "in"
-                                                }]
+                                                "import-policy": [
+                                                    "rmap_global"
+                                                ]
                                             }
                                         }
                                     }
@@ -256,10 +295,9 @@
                                             "r2-link1": {
                                                 "keepalivetimer": 1,
                                                 "holddowntimer": 3,
-                                                "route_maps": [{
-                                                    "name": "rmap_global",
-                                                    "direction": "in"
-                                                }]
+                                                "import-policy": [
+                                                    "rmap_global"
+                                                ]
                                             }
                                         }
                                     }
@@ -293,10 +331,9 @@
                                             "r2-link1": {
                                                 "keepalivetimer": 1,
                                                 "holddowntimer": 3,
-                                                "route_maps": [{
-                                                    "name": "rmap_global",
-                                                    "direction": "in"
-                                                }]
+                                                "import-policy": [
+                                                    "rmap_global"
+                                                ]
                                             }
                                         }
                                     }
@@ -306,44 +343,71 @@
                     }
                 }
             ],
-            "static_routes":[
+            "static_routes": [
                 {
-                    "network": ["22.22.22.2/32", "22.22.22.22/32"],
-                    "next_hop":"Null0",
+                    "network": [
+                        "22.22.22.2/32",
+                        "22.22.22.22/32"
+                    ],
+                    "next_hop": "Null0",
                     "vrf": "ISR"
                 },
                 {
-                    "network": ["22:22::2/128", "22:22::22/128"],
-                    "next_hop":"Null0",
+                    "network": [
+                        "22:22::2/128",
+                        "22:22::22/128"
+                    ],
+                    "next_hop": "Null0",
                     "vrf": "ISR"
                 },
                 {
-                    "network": ["20.20.20.20/32", "20.20.20.200/32"],
-                    "next_hop":"Null0"
+                    "network": [
+                        "20.20.20.20/32",
+                        "20.20.20.200/32"
+                    ],
+                    "next_hop": "Null0"
                 },
                 {
-                    "network": ["20:20::20/128", "20:20::200/128"],
-                    "next_hop":"Null0"
+                    "network": [
+                        "20:20::20/128",
+                        "20:20::200/128"
+                    ],
+                    "next_hop": "Null0"
                 }
             ],
-            "route_maps": {
-                "rmap_global": [{
-                    "action": "permit",
-                    "set": {
-                        "ipv6": {
-                            "nexthop": "prefer-global"
-                        }
+            "policy": {
+                "policy-statement": [
+                    {
+                        "name": "rmap_global",
+                        "entry": [
+                            {
+                                "name": "10",
+                                "action": {
+                                    "type": "accept",
+                                    "next-hop": {
+                                        "ipv6-prefer-global": [
+                                            null
+                                        ]
+                                    }
+                                }
+                            }
+                        ]
                     }
-                }]
+                ]
             }
         },
         "r3": {
             "links": {
-                "r1-link1": {"ipv4": "auto", "ipv6": "auto"},
-                "r2-link1": {"ipv4": "auto", "ipv6": "auto"}
+                "r1-link1": {
+                    "ipv4": "auto",
+                    "ipv6": "auto"
+                },
+                "r2-link1": {
+                    "ipv4": "auto",
+                    "ipv6": "auto"
+                }
             },
-            "bgp":
-            [
+            "bgp": [
                 {
                     "local_as": "300",
                     "address_family": {
@@ -369,10 +433,9 @@
                                             "r3-link1": {
                                                 "keepalivetimer": 1,
                                                 "holddowntimer": 3,
-                                                "route_maps": [{
-                                                    "name": "rmap_global",
-                                                    "direction": "in"
-                                                }]
+                                                "import-policy": [
+                                                    "rmap_global"
+                                                ]
                                             }
                                         }
                                     }
@@ -406,10 +469,9 @@
                                             "r3-link1": {
                                                 "keepalivetimer": 1,
                                                 "holddowntimer": 3,
-                                                "route_maps": [{
-                                                    "name": "rmap_global",
-                                                    "direction": "in"
-                                                }]
+                                                "import-policy": [
+                                                    "rmap_global"
+                                                ]
                                             }
                                         }
                                     }
@@ -419,42 +481,69 @@
                     }
                 }
             ],
-            "static_routes":[
+            "static_routes": [
                 {
-                    "network": ["30.30.30.3/32", "30.30.30.30/32"],
-                    "next_hop":"Null0"
+                    "network": [
+                        "30.30.30.3/32",
+                        "30.30.30.30/32"
+                    ],
+                    "next_hop": "Null0"
                 },
                 {
-                    "network": ["30:30::3/128", "30:30::30/128"],
-                    "next_hop":"Null0"
+                    "network": [
+                        "30:30::3/128",
+                        "30:30::30/128"
+                    ],
+                    "next_hop": "Null0"
                 },
                 {
-                    "network": ["50.50.50.5/32", "50.50.50.50/32"],
-                    "next_hop":"Null0"
+                    "network": [
+                        "50.50.50.5/32",
+                        "50.50.50.50/32"
+                    ],
+                    "next_hop": "Null0"
                 },
                 {
-                    "network": ["50:50::5/128", "50:50::50/128"],
-                    "next_hop":"Null0"
+                    "network": [
+                        "50:50::5/128",
+                        "50:50::50/128"
+                    ],
+                    "next_hop": "Null0"
                 }
             ],
-            "route_maps": {
-                "rmap_global": [{
-                    "action": "permit",
-                    "set": {
-                        "ipv6": {
-                            "nexthop": "prefer-global"
-                        }
+            "policy": {
+                "policy-statement": [
+                    {
+                        "name": "rmap_global",
+                        "entry": [
+                            {
+                                "name": "10",
+                                "action": {
+                                    "type": "accept",
+                                    "next-hop": {
+                                        "ipv6-prefer-global": [
+                                            null
+                                        ]
+                                    }
+                                }
+                            }
+                        ]
                     }
-                }]
+                ]
             }
         },
         "r4": {
             "links": {
-                "r1-link1": {"ipv4": "auto", "ipv6": "auto"},
-                "r2-link1": {"ipv4": "auto", "ipv6": "auto"}
+                "r1-link1": {
+                    "ipv4": "auto",
+                    "ipv6": "auto"
+                },
+                "r2-link1": {
+                    "ipv4": "auto",
+                    "ipv6": "auto"
+                }
             },
-            "bgp":
-            [
+            "bgp": [
                 {
                     "local_as": "400",
                     "address_family": {
@@ -480,10 +569,9 @@
                                             "r4-link1": {
                                                 "keepalivetimer": 1,
                                                 "holddowntimer": 3,
-                                                "route_maps": [{
-                                                    "name": "rmap_global",
-                                                    "direction": "in"
-                                                }]
+                                                "import-policy": [
+                                                    "rmap_global"
+                                                ]
                                             }
                                         }
                                     }
@@ -517,10 +605,9 @@
                                             "r4-link1": {
                                                 "keepalivetimer": 1,
                                                 "holddowntimer": 3,
-                                                "route_maps": [{
-                                                    "name": "rmap_global",
-                                                    "direction": "in"
-                                                }]
+                                                "import-policy": [
+                                                    "rmap_global"
+                                                ]
                                             }
                                         }
                                     }
@@ -530,33 +617,55 @@
                     }
                 }
             ],
-            "static_routes":[
+            "static_routes": [
                 {
-                    "network": ["40.40.40.4/32", "40.40.40.40/32"],
-                    "next_hop":"Null0"
+                    "network": [
+                        "40.40.40.4/32",
+                        "40.40.40.40/32"
+                    ],
+                    "next_hop": "Null0"
                 },
                 {
-                    "network": ["40:40::4/128", "40:40::40/128"],
-                    "next_hop":"Null0"
+                    "network": [
+                        "40:40::4/128",
+                        "40:40::40/128"
+                    ],
+                    "next_hop": "Null0"
                 },
                 {
-                    "network": ["50.50.50.5/32", "50.50.50.50/32"],
-                    "next_hop":"Null0"
+                    "network": [
+                        "50.50.50.5/32",
+                        "50.50.50.50/32"
+                    ],
+                    "next_hop": "Null0"
                 },
                 {
-                    "network": ["50:50::5/128", "50:50::50/128"],
-                    "next_hop":"Null0"
+                    "network": [
+                        "50:50::5/128",
+                        "50:50::50/128"
+                    ],
+                    "next_hop": "Null0"
                 }
             ],
-            "route_maps": {
-                "rmap_global": [{
-                    "action": "permit",
-                    "set": {
-                        "ipv6": {
-                            "nexthop": "prefer-global"
-                        }
+            "policy": {
+                "policy-statement": [
+                    {
+                        "name": "rmap_global",
+                        "entry": [
+                            {
+                                "name": "10",
+                                "action": {
+                                    "type": "accept",
+                                    "next-hop": {
+                                        "ipv6-prefer-global": [
+                                            null
+                                        ]
+                                    }
+                                }
+                            }
+                        ]
                     }
-                }]
+                ]
             }
         }
     }

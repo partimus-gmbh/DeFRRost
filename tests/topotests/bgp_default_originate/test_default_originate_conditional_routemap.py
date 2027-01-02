@@ -8,11 +8,11 @@
 #
 """
 Following scenerios are covered.
-1. When there is change in route-map policy associated with default-originate, changes does not reflect.
-2. When route-map associated with default-originate is deleted, default route doesn't get withdrawn
-3. Update message is not being sent when only route-map is removed from the default-originate config.
+1. When there is change in policy policy associated with default-originate, changes does not reflect.
+2. When policy associated with default-originate is deleted, default route doesn't get withdrawn
+3. Update message is not being sent when only policy is removed from the default-originate config.
 4. SNT counter gets incremented on change of every policy associated with default-originate
-5. Route-map with multiple match clauses causes inconsistencies with default-originate.
+5. Policy with multiple match clauses causes inconsistencies with default-originate.
 6. BGP-Default originate behaviour with BGP attributes
 """
 import os
@@ -41,20 +41,20 @@ from lib.common_config import (
     verify_fib_routes,
     step,
     required_linux_kernel_version,
-    create_route_maps,
     interface_status,
-    create_prefix_lists,
     get_frr_ipv6_linklocal,
     start_topology,
     write_test_header,
-    verify_prefix_lists,
+    verify_policy,
     check_address_types,
     write_test_footer,
     reset_config_on_routers,
     create_static_routes,
     check_router_status,
-    delete_route_maps,
+    delete_policy,
+    create_policy,
 )
+from lib.policy_statements import entry, prefix_list, statement
 
 # Save the Current Working Directory to find configuration files.
 CWD = os.path.dirname(os.path.realpath(__file__))
@@ -153,6 +153,20 @@ def teardown_module():
     logger.info("=" * 40)
 
 
+def r3_policies(first, second):
+    """RMv4 and RMv6 of r3: the routes of the first list get the changes first,
+    those of the second list the changes second."""
+    made = [
+        statement(
+            name,
+            entry(1, {"prefix-list": one}, first),
+            entry(2, {"prefix-list": two}, second),
+        )
+        for name, one, two in (("RMv4", "Pv41", "Pv42"), ("RMv6", "Pv61", "Pv62"))
+    ]
+    return {"r3": {"policy": {"policy-statement": made}}}
+
+
 #####################################################
 #
 #                      Testcases
@@ -160,17 +174,14 @@ def teardown_module():
 #####################################################
 
 
-@pytest.mark.skip(
-    reason="the model refuses deleting a route-map that default-originate names"
-)
 def test_default_originate_delete_conditional_routemap(request):
     """
     "scenerio covered":
-    1. When there is change in route-map policy associated with default-originate, changes does not reflect.
-    2. When route-map associated with default-originate is deleted, default route doesn't get withdrawn
-    3. Update message is not being sent when only route-map is removed from the default-originate config.
+    1. When there is change in policy policy associated with default-originate, changes does not reflect.
+    2. When policy associated with default-originate is deleted, default route doesn't get withdrawn
+    3. Update message is not being sent when only policy is removed from the default-originate config.
     4. SNT counter gets incremented on change of every policy associated with default-originate
-    5. Route-map with multiple match clauses causes inconsistencies with default-originate.
+    5. Policy with multiple match clauses causes inconsistencies with default-originate.
     """
     tgen = get_topogen()
     global BGP_CONVERGENCE
@@ -318,29 +329,15 @@ def test_default_originate_delete_conditional_routemap(request):
     )
     input_dict_3 = {
         "r1": {
-            "prefix_lists": {
-                "ipv4": {
-                    "Pv4": [
-                        {
-                            "seqid": "1",
-                            "network": NETWORK1_1["ipv4"],
-                            "action": "permit",
-                        },
-                    ]
-                },
-                "ipv6": {
-                    "Pv6": [
-                        {
-                            "seqid": "1",
-                            "network": NETWORK1_1["ipv6"],
-                            "action": "permit",
-                        },
-                    ]
-                },
+            "policy": {
+                "prefix-list": [
+                    prefix_list("Pv4", NETWORK1_1["ipv4"]),
+                    prefix_list("Pv6", NETWORK1_1["ipv6"]),
+                ]
             }
         }
     }
-    result = create_prefix_lists(tgen, input_dict_3)
+    result = create_policy(tgen, input_dict_3)
     assert (
         result is True
     ), "Testcase {} : Failed  to configure the prefix list \n Error: {}".format(
@@ -348,49 +345,41 @@ def test_default_originate_delete_conditional_routemap(request):
     )
 
     step(
-        "Configure IPV4 and IPv6 route-map (RMv4 and RMv6) matching prefix-list (Pv4 and Pv6) respectively on R1"
+        "Configure IPV4 and IPv6 policy (RMv4 and RMv6) matching prefix-list (Pv4 and Pv6) respectively on R1"
     )
     input_dict_3 = {
         "r1": {
-            "route_maps": {
-                "RMv4": [
-                    {
-                        "action": "permit",
-                        "seq_id": "1",
-                        "match": {"ipv4": {"prefix_lists": "Pv4"}},
-                        "set": {
-                            "path": {
-                                "as_num": "5555",
-                                "as_action": "prepend",
-                            }
-                        },
-                    },
-                ],
-                "RMv6": [
-                    {
-                        "action": "permit",
-                        "seq_id": "1",
-                        "match": {"ipv6": {"prefix_lists": "Pv6"}},
-                        "set": {
-                            "path": {
-                                "as_num": "5555",
-                                "as_action": "prepend",
-                            }
-                        },
-                    },
-                ],
+            "policy": {
+                "policy-statement": [
+                    statement(
+                        "RMv4",
+                        entry(
+                            1,
+                            {"prefix-list": "Pv4"},
+                            {"as-path": {"prepend": {"as-number": 5555}}},
+                        ),
+                    ),
+                    statement(
+                        "RMv6",
+                        entry(
+                            1,
+                            {"prefix-list": "Pv6"},
+                            {"as-path": {"prepend": {"as-number": 5555}}},
+                        ),
+                    ),
+                ]
             }
         }
     }
-    result = create_route_maps(tgen, input_dict_3)
+    result = create_policy(tgen, input_dict_3)
     assert (
         result is True
-    ), "Testcase {} : Failed to configure the route map  \n Error: {}".format(
+    ), "Testcase {} : Failed to configure the policy  \n Error: {}".format(
         tc_name, result
     )
 
     step(
-        "Configure default-originate with route-map (RMv4 and RMv6) on R1, on BGP IPv4 and IPv6 address family "
+        "Configure default-originate with policy (RMv4 and RMv6) on R1, on BGP IPv4 and IPv6 address family "
     )
     local_as = get_dut_as_number(tgen, dut="r1")
     default_originate_config = {
@@ -399,10 +388,10 @@ def test_default_originate_delete_conditional_routemap(request):
                 "local_as": local_as,
                 "address_family": {
                     "ipv4": {
-                        "unicast": {"default_originate": {"r2": {"route_map": "RMv4"}}}
+                        "unicast": {"default_originate": {"r2": {"policy": ["RMv4"]}}}
                     },
                     "ipv6": {
-                        "unicast": {"default_originate": {"r2": {"route_map": "RMv6"}}}
+                        "unicast": {"default_originate": {"r2": {"policy": ["RMv6"]}}}
                     },
                 },
             }
@@ -448,43 +437,35 @@ def test_default_originate_delete_conditional_routemap(request):
         tc_name, result
     )
 
-    step("Changing the as-path  policy of the existing route-map")
+    step("Changing the as-path  policy of the existing policy")
     input_dict_3 = {
         "r1": {
-            "route_maps": {
-                "RMv4": [
-                    {
-                        "action": "permit",
-                        "seq_id": "1",
-                        "match": {"ipv4": {"prefix_lists": "Pv4"}},
-                        "set": {
-                            "path": {
-                                "as_num": "6666",
-                                "as_action": "prepend",
-                            }
-                        },
-                    },
-                ],
-                "RMv6": [
-                    {
-                        "action": "permit",
-                        "seq_id": "1",
-                        "match": {"ipv6": {"prefix_lists": "Pv6"}},
-                        "set": {
-                            "path": {
-                                "as_num": "6666",
-                                "as_action": "prepend",
-                            }
-                        },
-                    },
-                ],
+            "policy": {
+                "policy-statement": [
+                    statement(
+                        "RMv4",
+                        entry(
+                            1,
+                            {"prefix-list": "Pv4"},
+                            {"as-path": {"prepend": {"as-number": 6666}}},
+                        ),
+                    ),
+                    statement(
+                        "RMv6",
+                        entry(
+                            1,
+                            {"prefix-list": "Pv6"},
+                            {"as-path": {"prepend": {"as-number": 6666}}},
+                        ),
+                    ),
+                ]
             }
         }
     }
-    result = create_route_maps(tgen, input_dict_3)
+    result = create_policy(tgen, input_dict_3)
     assert (
         result is True
-    ), "Testcase {} : Failed to configure the route map  \n Error: {}".format(
+    ), "Testcase {} : Failed to configure the policy  \n Error: {}".format(
         tc_name, result
     )
 
@@ -546,45 +527,35 @@ def test_default_originate_delete_conditional_routemap(request):
         tc_name, result
     )
 
-    step("Remove the as-path policy from the route-map")
+    step("Remove the as-path policy from the policy")
     input_dict_3 = {
         "r1": {
-            "route_maps": {
-                "RMv4": [
-                    {
-                        "action": "permit",
-                        "seq_id": "1",
-                        "match": {"ipv4": {"prefix_lists": "Pv4"}},
-                        "set": {
-                            "path": {
-                                "as_num": "6666",
-                                "as_action": "prepend",
-                                "delete": True,
-                            }
-                        },
-                    },
-                ],
-                "RMv6": [
-                    {
-                        "action": "permit",
-                        "seq_id": "1",
-                        "match": {"ipv6": {"prefix_lists": "Pv6"}},
-                        "set": {
-                            "path": {
-                                "as_num": "6666",
-                                "as_action": "prepend",
-                                "delete": True,
-                            }
-                        },
-                    },
-                ],
+            "policy": {
+                "policy-statement": [
+                    statement(
+                        "RMv4",
+                        entry(
+                            1,
+                            {"prefix-list": "Pv4"},
+                            {"as-path": {"prepend": {"as-number": 6666}}},
+                        ),
+                    ),
+                    statement(
+                        "RMv6",
+                        entry(
+                            1,
+                            {"prefix-list": "Pv6"},
+                            {"as-path": {"prepend": {"as-number": 6666}}},
+                        ),
+                    ),
+                ]
             }
         }
     }
-    result = create_route_maps(tgen, input_dict_3)
+    result = create_policy(tgen, input_dict_3)
     assert (
         result is True
-    ), "Testcase {} : Failed to configure the route map  \n Error: {}".format(
+    ), "Testcase {} : Failed to configure the policy  \n Error: {}".format(
         tc_name, result
     )
 
@@ -616,19 +587,14 @@ def test_default_originate_delete_conditional_routemap(request):
         tc_name, result
     )
 
-    step("Delete the route-map ")
-
-    delete_routemap = {"r1": {"route_maps": ["RMv4", "RMv6"]}}
-    result = delete_route_maps(tgen, delete_routemap)
-    assert (
-        result is True
-    ), "Testcase {} : Failed  to delete the route-map\n Error: {}".format(
-        tc_name, result
+    step("A policy that default-originate names cannot be deleted")
+    named = {"r1": {"policy-statement": ["RMv4", "RMv6"]}}
+    result = delete_policy(tgen, named)
+    assert result is not True, "Testcase {} : Failed Error: {}".format(
+        tc_name, "the policies of default-originate are deleted"
     )
 
-    step(
-        "After deleting route-map , verify  the default route  in FIB and RIB are removed "
-    )
+    step("The default route stays in the RIB and the FIB of R2")
     DEFAULT_ROUTES = {"ipv4": "0.0.0.0/0", "ipv6": "0::0/0"}
     result = verify_rib_default_route(
         tgen,
@@ -637,13 +603,9 @@ def test_default_originate_delete_conditional_routemap(request):
         routes=DEFAULT_ROUTES,
         expected_nexthop=DEFAULT_ROUTE_NXT_HOP_R1,
         metric=0,
-        expected=False,
+        expected_aspath="6666",
     )
-    assert (
-        result is not True
-    ), "Testcase {} : After removing the route-map the default-route is not removed from R2 RIB\n Error: {}".format(
-        tc_name, result
-    )
+    assert result is True, "Testcase {} : Failed Error: {}".format(tc_name, result)
 
     result = verify_fib_default_route(
         tgen,
@@ -651,56 +613,43 @@ def test_default_originate_delete_conditional_routemap(request):
         dut="r2",
         routes=DEFAULT_ROUTES,
         expected_nexthop=DEFAULT_ROUTE_NXT_HOP_R1,
-        expected=False,
     )
-    assert (
-        result is not True
-    ), "Testcase {} :  After removing the route-map the default-route is not removed from R2 FIB \n Error: {}".format(
-        tc_name, result
-    )
+    assert result is True, "Testcase {} : Failed Error: {}".format(tc_name, result)
 
-    step("Create route-map with with sequnce number 10 ")
+    step("Create policy with with sequnce number 10 ")
     input_dict_3 = {
         "r1": {
-            "route_maps": {
-                "RMv4": [
-                    {
-                        "action": "permit",
-                        "seq_id": "10",
-                        "match": {"ipv4": {"prefix_lists": "Pv4"}},
-                        "set": {
-                            "path": {
-                                "as_num": "9999",
-                                "as_action": "prepend",
-                            }
-                        },
-                    },
-                ],
-                "RMv6": [
-                    {
-                        "action": "permit",
-                        "seq_id": "10",
-                        "match": {"ipv6": {"prefix_lists": "Pv6"}},
-                        "set": {
-                            "path": {
-                                "as_num": "9999",
-                                "as_action": "prepend",
-                            }
-                        },
-                    },
-                ],
+            "policy": {
+                "policy-statement": [
+                    statement(
+                        "RMv4",
+                        entry(
+                            10,
+                            {"prefix-list": "Pv4"},
+                            {"as-path": {"prepend": {"as-number": 9999}}},
+                        ),
+                    ),
+                    statement(
+                        "RMv6",
+                        entry(
+                            10,
+                            {"prefix-list": "Pv6"},
+                            {"as-path": {"prepend": {"as-number": 9999}}},
+                        ),
+                    ),
+                ]
             }
         }
     }
-    result = create_route_maps(tgen, input_dict_3)
+    result = create_policy(tgen, input_dict_3)
     assert (
         result is True
-    ), "Testcase {} : Failed to configure the route map  \n Error: {}".format(
+    ), "Testcase {} : Failed to configure the policy  \n Error: {}".format(
         tc_name, result
     )
 
     step(
-        "After Configuring the route-map the dut is expected to receive the  route policy (as-path) as 99999"
+        "After Configuring the policy the dut is expected to receive the  route policy (as-path) as 99999"
     )
     DEFAULT_ROUTES = {"ipv4": "0.0.0.0/0", "ipv6": "0::0/0"}
     result = verify_rib_default_route(
@@ -728,49 +677,39 @@ def test_default_originate_delete_conditional_routemap(request):
         tc_name, result
     )
 
-    step("Create another route-map with seq number less than the previous i. <10 ")
+    step("Create another policy with seq number less than the previous i. <10 ")
     input_dict_3 = {
         "r1": {
-            "route_maps": {
-                "RMv4": [
-                    {
-                        "action": "permit",
-                        "seq_id": "5",
-                        "match": {"ipv4": {"prefix_lists": "Pv4"}},
-                        "set": {
-                            "path": {
-                                "as_num": "7777",
-                                "as_action": "prepend",
-                            }
-                        },
-                    },
-                ],
-                "RMv6": [
-                    {
-                        "action": "permit",
-                        "seq_id": "5",
-                        "match": {"ipv6": {"prefix_lists": "Pv6"}},
-                        "set": {
-                            "path": {
-                                "as_num": "7777",
-                                "as_action": "prepend",
-                            }
-                        },
-                    },
-                ],
+            "policy": {
+                "policy-statement": [
+                    statement(
+                        "RMv4",
+                        entry(
+                            5,
+                            {"prefix-list": "Pv4"},
+                            {"as-path": {"prepend": {"as-number": 7777}}},
+                        ),
+                    ),
+                    statement(
+                        "RMv6",
+                        entry(
+                            5,
+                            {"prefix-list": "Pv6"},
+                            {"as-path": {"prepend": {"as-number": 7777}}},
+                        ),
+                    ),
+                ]
             }
         }
     }
-    result = create_route_maps(tgen, input_dict_3)
+    result = create_policy(tgen, input_dict_3)
     assert (
         result is True
-    ), "Testcase {} : Failed to configure the route map  \n Error: {}".format(
+    ), "Testcase {} : Failed to configure the policy  \n Error: {}".format(
         tc_name, result
     )
 
-    step(
-        "On creating new route-map  the route-map with lower seq id should be considered "
-    )
+    step("On creating new policy  the policy with lower seq id should be considered ")
     DEFAULT_ROUTES = {"ipv4": "0.0.0.0/0", "ipv6": "0::0/0"}
     result = verify_rib_default_route(
         tgen,
@@ -783,7 +722,7 @@ def test_default_originate_delete_conditional_routemap(request):
     )
     assert (
         result is True
-    ), "Testcase {} : Route-map with lowest prefix is not considered  \n Error: {}".format(
+    ), "Testcase {} : Policy with lowest prefix is not considered  \n Error: {}".format(
         tc_name, result
     )
 
@@ -797,7 +736,7 @@ def test_default_originate_delete_conditional_routemap(request):
     )
     assert (
         result is True
-    ), "Testcase {} :  Route-map with lowest prefix is not considered   \n Error: {}".format(
+    ), "Testcase {} :  Policy with lowest prefix is not considered   \n Error: {}".format(
         tc_name, result
     )
 
@@ -949,137 +888,61 @@ def test_verify_default_originate_after_BGP_attributes_p1(request):
     step(NOTE)
     input_dict_3 = {
         "r3": {
-            "prefix_lists": {
-                "ipv4": {
-                    "Pv41": [
-                        {
-                            "seqid": "1",
-                            "network": NETWORK1_1["ipv4"],
-                            "action": "permit",
-                        }
-                    ],
-                    "Pv42": [
-                        {"seqid": "1", "network": "200.1.1.1/24", "action": "permit"}
-                    ],
-                },
-                "ipv6": {
-                    "Pv61": [
-                        {
-                            "seqid": "1",
-                            "network": NETWORK1_1["ipv6"],
-                            "action": "permit",
-                        }
-                    ],
-                    "Pv62": [
-                        {"seqid": " 1", "network": "200::1/64", "action": "permit"}
-                    ],
-                },
+            "policy": {
+                "prefix-list": [
+                    prefix_list("Pv41", NETWORK1_1["ipv4"]),
+                    prefix_list("Pv42", "200.1.1.0/24"),
+                    prefix_list("Pv61", NETWORK1_1["ipv6"]),
+                    prefix_list("Pv62", "200::/64"),
+                ]
             }
         }
     }
-    result = create_prefix_lists(tgen, input_dict_3)
+    result = create_policy(tgen, input_dict_3)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
     step("verify IPv4 and IPv6 Prefix list got configured on R3")
-    input_dict = {"r3": {"prefix_lists": ["Pv41", "Pv61", "Pv42", "Pv62"]}}
-    result = verify_prefix_lists(tgen, input_dict)
+    input_dict = {"r3": {"prefix-list": ["Pv41", "Pv61", "Pv42", "Pv62"]}}
+    result = verify_policy(tgen, input_dict)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
     step(
-        "Configure 2 sequence of route-map for IPv4 seq1 permit Pv41 and seq2 permit Pv42 and for IPv6 seq1 permit Pv61 , seq2 permit Pv62 on R3"
+        "Configure 2 sequence of policy for IPv4 seq1 permit Pv41 and seq2 permit Pv42 and for IPv6 seq1 permit Pv61 , seq2 permit Pv62 on R3"
     )
     input_dict_3 = {
         "r3": {
-            "route_maps": {
-                "RMv4": [
-                    {
-                        "action": "permit",
-                        "seq_id": "1",
-                        "match": {"ipv4": {"prefix_lists": "Pv41"}},
-                    },
-                    {
-                        "action": "permit",
-                        "seq_id": "2",
-                        "match": {"ipv4": {"prefix_lists": "Pv42"}},
-                    },
-                ],
-                "RMv6": [
-                    {
-                        "action": "permit",
-                        "seq_id": "1",
-                        "match": {"ipv6": {"prefix_lists": "Pv61"}},
-                    },
-                    {
-                        "action": "permit",
-                        "seq_id": "2",
-                        "match": {"ipv6": {"prefix_lists": "Pv62"}},
-                    },
-                ],
+            "policy": {
+                "policy-statement": [
+                    statement(
+                        "RMv4",
+                        entry(1, {"prefix-list": "Pv41"}),
+                        entry(2, {"prefix-list": "Pv42"}),
+                    ),
+                    statement(
+                        "RMv6",
+                        entry(1, {"prefix-list": "Pv61"}),
+                        entry(2, {"prefix-list": "Pv62"}),
+                    ),
+                ]
             }
         }
     }
-    result = create_route_maps(tgen, input_dict_3)
+    result = create_policy(tgen, input_dict_3)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
     step(
-        "Apply on route-map seq1 set as-path prepend to 200 and route-map seq2 set  as-path prepend to 300 for IPv4 and IPv6 route-map "
+        "Apply on policy seq1 set as-path prepend to 200 and policy seq2 set  as-path prepend to 300 for IPv4 and IPv6 policy "
     )
-    route_map = {
-        "r3": {
-            "route_maps": {
-                "RMv4": [
-                    {
-                        "action": "permit",
-                        "seq_id": "1",
-                        "set": {
-                            "path": {
-                                "as_num": "200",
-                                "as_action": "prepend",
-                            }
-                        },
-                    },
-                    {
-                        "action": "permit",
-                        "seq_id": "2",
-                        "set": {
-                            "path": {
-                                "as_num": "300",
-                                "as_action": "prepend",
-                            }
-                        },
-                    },
-                ],
-                "RMv6": [
-                    {
-                        "action": "permit",
-                        "seq_id": "1",
-                        "set": {
-                            "path": {
-                                "as_num": "200",
-                                "as_action": "prepend",
-                            }
-                        },
-                    },
-                    {
-                        "action": "permit",
-                        "seq_id": "2",
-                        "set": {
-                            "path": {
-                                "as_num": "300",
-                                "as_action": "prepend",
-                            }
-                        },
-                    },
-                ],
-            }
-        }
-    }
+    route_map = r3_policies(
+        {"as-path": {"prepend": {"as-number": 200}}},
+        {"as-path": {"prepend": {"as-number": 300}}},
+    )
 
-    result = create_route_maps(tgen, route_map)
+    result = create_policy(tgen, route_map)
     assert result is True, "Test case {} : Failed \n Error: {}".format(tc_name, result)
 
     step(
-        " Configure default-originate with IPv4 and IPv6 route-map on R3 for R3-R2 IPv4 and IPv6 BGP neighbor"
+        " Configure default-originate with IPv4 and IPv6 policy on R3 for R3-R2 IPv4 and IPv6 BGP neighbor"
     )
 
     local_as = get_dut_as_number(tgen, dut="r3")
@@ -1089,10 +952,10 @@ def test_verify_default_originate_after_BGP_attributes_p1(request):
                 "local_as": local_as,
                 "address_family": {
                     "ipv4": {
-                        "unicast": {"default_originate": {"r2": {"route_map": "RMv4"}}}
+                        "unicast": {"default_originate": {"r2": {"policy": ["RMv4"]}}}
                     },
                     "ipv6": {
-                        "unicast": {"default_originate": {"r2": {"route_map": "RMv6"}}}
+                        "unicast": {"default_originate": {"r2": {"policy": ["RMv6"]}}}
                     },
                 },
             }
@@ -1117,60 +980,14 @@ def test_verify_default_originate_after_BGP_attributes_p1(request):
     )
 
     step(
-        "Modify AS prepend path adding one more value 500 in route-map sequence 1 and 600 for route-map sequence 2 for IPv4 and IPv6 route-map"
+        "Modify AS prepend path adding one more value 500 in policy sequence 1 and 600 for policy sequence 2 for IPv4 and IPv6 policy"
     )
-    route_map = {
-        "r3": {
-            "route_maps": {
-                "RMv4": [
-                    {
-                        "action": "permit",
-                        "seq_id": "1",
-                        "set": {
-                            "path": {
-                                "as_num": "500",
-                                "as_action": "prepend",
-                            }
-                        },
-                    },
-                    {
-                        "action": "permit",
-                        "seq_id": "2",
-                        "set": {
-                            "path": {
-                                "as_num": "600",
-                                "as_action": "prepend",
-                            }
-                        },
-                    },
-                ],
-                "RMv6": [
-                    {
-                        "action": "permit",
-                        "seq_id": "1",
-                        "set": {
-                            "path": {
-                                "as_num": "500",
-                                "as_action": "prepend",
-                            }
-                        },
-                    },
-                    {
-                        "action": "permit",
-                        "seq_id": "2",
-                        "set": {
-                            "path": {
-                                "as_num": "600",
-                                "as_action": "prepend",
-                            }
-                        },
-                    },
-                ],
-            }
-        }
-    }
+    route_map = r3_policies(
+        {"as-path": {"prepend": {"as-number": 500}}},
+        {"as-path": {"prepend": {"as-number": 600}}},
+    )
 
-    result = create_route_maps(tgen, route_map)
+    result = create_policy(tgen, route_map)
     assert result is True, "Test case {} : Failed \n Error: {}".format(tc_name, result)
     assert result is True, "Testcase {} : Failed Error: {}".format(tc_name, result)
 
@@ -1187,48 +1004,14 @@ def test_verify_default_originate_after_BGP_attributes_p1(request):
     assert result is True, "Testcase {} : Failed Error: {}".format(tc_name, result)
 
     step(
-        "Apply on route-map seq1 set metric value to  70 and route-map seq2 set  metric 80 IPv4 and IPv6 route-map"
+        "Apply on policy seq1 set metric value to  70 and policy seq2 set  metric 80 IPv4 and IPv6 policy"
     )
-    route_map = {
-        "r3": {
-            "route_maps": {
-                "RMv4": [
-                    {
-                        "action": "permit",
-                        "seq_id": "1",
-                        "set": {
-                            "metric": 70,
-                        },
-                    },
-                    {
-                        "action": "permit",
-                        "seq_id": "2",
-                        "set": {
-                            "metric": 80,
-                        },
-                    },
-                ],
-                "RMv6": [
-                    {
-                        "action": "permit",
-                        "seq_id": "1",
-                        "set": {
-                            "metric": 70,
-                        },
-                    },
-                    {
-                        "action": "permit",
-                        "seq_id": "2",
-                        "set": {
-                            "metric": 80,
-                        },
-                    },
-                ],
-            }
-        }
-    }
+    route_map = r3_policies(
+        {"as-path": {"prepend": {"as-number": 500}}, "metric": {"set": 70}},
+        {"as-path": {"prepend": {"as-number": 600}}, "metric": {"set": 80}},
+    )
 
-    result = create_route_maps(tgen, route_map)
+    result = create_policy(tgen, route_map)
     assert result is True, "Test case {} : Failed \n Error: {}".format(tc_name, result)
 
     step(
@@ -1247,48 +1030,14 @@ def test_verify_default_originate_after_BGP_attributes_p1(request):
     )
 
     step(
-        "Modify route-map seq1 configure metric 50 and route-map seq2 configure metric 100 IPv4 and IPv6 route-map "
+        "Modify policy seq1 configure metric 50 and policy seq2 configure metric 100 IPv4 and IPv6 policy "
     )
-    route_map = {
-        "r3": {
-            "route_maps": {
-                "RMv4": [
-                    {
-                        "action": "permit",
-                        "seq_id": "1",
-                        "set": {
-                            "metric": 50,
-                        },
-                    },
-                    {
-                        "action": "permit",
-                        "seq_id": "2",
-                        "set": {
-                            "metric": 100,
-                        },
-                    },
-                ],
-                "RMv6": [
-                    {
-                        "action": "permit",
-                        "seq_id": "1",
-                        "set": {
-                            "metric": 50,
-                        },
-                    },
-                    {
-                        "action": "permit",
-                        "seq_id": "2",
-                        "set": {
-                            "metric": 100,
-                        },
-                    },
-                ],
-            }
-        }
-    }
+    route_map = r3_policies(
+        {"as-path": {"prepend": {"as-number": 500}}, "metric": {"set": 50}},
+        {"as-path": {"prepend": {"as-number": 600}}, "metric": {"set": 100}},
+    )
 
-    result = create_route_maps(tgen, route_map)
+    result = create_policy(tgen, route_map)
     assert result is True, "Test case {} : Failed \n Error: {}".format(tc_name, result)
 
     step(
@@ -1306,67 +1055,10 @@ def test_verify_default_originate_after_BGP_attributes_p1(request):
     )
     assert result is True, "Testcase {} : Failed Error: {}".format(tc_name, result)
 
-    step("Delete AS-prepend  from IP4 and IPv6 route-map configured on R3 ")
-    route_map = {
-        "r3": {
-            "route_maps": {
-                "RMv4": [
-                    {
-                        "action": "permit",
-                        "seq_id": "1",
-                        "set": {
-                            "path": {
-                                "as_num": "500",
-                                "as_action": "prepend",
-                                "delete": True,
-                            },
-                            "delete": True,
-                        },
-                    },
-                    {
-                        "action": "permit",
-                        "seq_id": "2",
-                        "set": {
-                            "path": {
-                                "as_num": "600",
-                                "as_action": "prepend",
-                                "delete": True,
-                            },
-                            "delete": True,
-                        },
-                    },
-                ],
-                "RMv6": [
-                    {
-                        "action": "permit",
-                        "seq_id": "1",
-                        "set": {
-                            "path": {
-                                "as_num": "500",
-                                "as_action": "prepend",
-                                "delete": True,
-                            },
-                            "delete": True,
-                        },
-                    },
-                    {
-                        "action": "permit",
-                        "seq_id": "2",
-                        "set": {
-                            "path": {
-                                "as_num": "600",
-                                "as_action": "prepend",
-                                "delete": True,
-                            },
-                            "delete": True,
-                        },
-                    },
-                ],
-            }
-        }
-    }
+    step("Delete AS-prepend  from IP4 and IPv6 policy configured on R3 ")
+    route_map = r3_policies({"metric": {"set": 50}}, {"metric": {"set": 100}})
 
-    result = create_route_maps(tgen, route_map)
+    result = create_policy(tgen, route_map)
     assert result is True, "Test case {} : Failed \n Error: {}".format(tc_name, result)
 
     step(
@@ -1384,39 +1076,10 @@ def test_verify_default_originate_after_BGP_attributes_p1(request):
     )
     assert result is True, "Testcase {} : Failed Error: {}".format(tc_name, result)
 
-    step("Delete metric value  from IP4 and IPv6 route-map configured on R3 ")
-    route_map = {
-        "r3": {
-            "route_maps": {
-                "RMv4": [
-                    {
-                        "action": "permit",
-                        "seq_id": "1",
-                        "set": {"metric": 50, "delete": True},
-                    },
-                    {
-                        "action": "permit",
-                        "seq_id": "2",
-                        "set": {"metric": 100, "delete": True},
-                    },
-                ],
-                "RMv6": [
-                    {
-                        "action": "permit",
-                        "seq_id": "1",
-                        "set": {"metric": 50, "delete": True},
-                    },
-                    {
-                        "action": "permit",
-                        "seq_id": "2",
-                        "set": {"metric": 100, "delete": True},
-                    },
-                ],
-            }
-        }
-    }
+    step("Delete metric value  from IP4 and IPv6 policy configured on R3 ")
+    route_map = r3_policies({}, {})
 
-    result = create_route_maps(tgen, route_map)
+    result = create_policy(tgen, route_map)
     assert result is True, "Test case {} : Failed \n Error: {}".format(tc_name, result)
 
     step(
@@ -1554,7 +1217,7 @@ def test_verify_default_originate_after_BGP_attributes_p1(request):
             tc_name, result
         )
     step(
-        " Configure default-originate with IPv4 and IPv6 route-map on R3 for R3-R2 IPv4 and IPv6 BGP neighbor"
+        " Configure default-originate with IPv4 and IPv6 policy on R3 for R3-R2 IPv4 and IPv6 BGP neighbor"
     )
     local_as = get_dut_as_number(tgen, dut="r3")
     default_originate_config = {
@@ -1563,10 +1226,10 @@ def test_verify_default_originate_after_BGP_attributes_p1(request):
                 "local_as": local_as,
                 "address_family": {
                     "ipv4": {
-                        "unicast": {"default_originate": {"r2": {"route_map": "RMv4"}}}
+                        "unicast": {"default_originate": {"r2": {"policy": ["RMv4"]}}}
                     },
                     "ipv6": {
-                        "unicast": {"default_originate": {"r2": {"route_map": "RMv6"}}}
+                        "unicast": {"default_originate": {"r2": {"policy": ["RMv6"]}}}
                     },
                 },
             }
@@ -1589,48 +1252,13 @@ def test_verify_default_originate_after_BGP_attributes_p1(request):
     assert result is True, "Testcase {} : Failed Error: {}".format(tc_name, result)
 
     step(
-        "Configure local -preference to 50 on IPv4 and IPv6 route map seq1 and 60 on seq2"
+        "Configure local -preference to 50 on IPv4 and IPv6 policy seq1 and 60 on seq2"
     )
-    route_map = {
-        "r3": {
-            "route_maps": {
-                "RMv4": [
-                    {
-                        "action": "permit",
-                        "seq_id": "1",
-                        "set": {
-                            "locPrf": 50,
-                        },
-                    },
-                    {
-                        "action": "permit",
-                        "seq_id": "2",
-                        "set": {
-                            "locPrf": 60,
-                        },
-                    },
-                ],
-                "RMv6": [
-                    {
-                        "action": "permit",
-                        "seq_id": "1",
-                        "set": {
-                            "locPrf": 50,
-                        },
-                    },
-                    {
-                        "action": "permit",
-                        "seq_id": "2",
-                        "set": {
-                            "locPrf": 60,
-                        },
-                    },
-                ],
-            }
-        }
-    }
+    route_map = r3_policies(
+        {"local-preference": {"set": 50}}, {"local-preference": {"set": 60}}
+    )
 
-    result = create_route_maps(tgen, route_map)
+    result = create_policy(tgen, route_map)
     assert result is True, "Test case {} : Failed \n Error: {}".format(tc_name, result)
 
     step(
@@ -1649,48 +1277,13 @@ def test_verify_default_originate_after_BGP_attributes_p1(request):
     assert result is True, "Testcase {} : Failed Error: {}".format(tc_name, result)
 
     step(
-        "Modify local preference value to 150  on IPv4 and IPv6 route map seq1 and 160 on seq2"
+        "Modify local preference value to 150  on IPv4 and IPv6 policy seq1 and 160 on seq2"
     )
-    route_map = {
-        "r3": {
-            "route_maps": {
-                "RMv4": [
-                    {
-                        "action": "permit",
-                        "seq_id": "1",
-                        "set": {
-                            "locPrf": 150,
-                        },
-                    },
-                    {
-                        "action": "permit",
-                        "seq_id": "2",
-                        "set": {
-                            "locPrf": 160,
-                        },
-                    },
-                ],
-                "RMv6": [
-                    {
-                        "action": "permit",
-                        "seq_id": "1",
-                        "set": {
-                            "locPrf": 150,
-                        },
-                    },
-                    {
-                        "action": "permit",
-                        "seq_id": "2",
-                        "set": {
-                            "locPrf": 160,
-                        },
-                    },
-                ],
-            }
-        }
-    }
+    route_map = r3_policies(
+        {"local-preference": {"set": 150}}, {"local-preference": {"set": 160}}
+    )
 
-    result = create_route_maps(tgen, route_map)
+    result = create_policy(tgen, route_map)
     assert result is True, "Test case {} : Failed \n Error: {}".format(tc_name, result)
 
     step(

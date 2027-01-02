@@ -13,7 +13,6 @@
 #include "stream.h"
 #include "network.h"
 #include "vty.h"
-#include "plist.h"
 #include "lib/bfd.h"
 
 #include "pimd.h"

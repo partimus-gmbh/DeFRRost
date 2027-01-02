@@ -15,7 +15,6 @@ community feature
 import os
 import sys
 import json
-import copy
 import functools
 import pytest
 
@@ -26,10 +25,18 @@ sys.path.append(os.path.join(CWD, "../"))
 # pylint: disable=C0413
 # Import topogen and topotest helpers
 from lib import topotest
-from lib import policy_model
+from lib.policy_statements import (
+    POLICY,
+    ROOT,
+    found,
+    listed,
+    policy,
+    running,
+    written,
+)
 from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib.topolog import logger
-from lib.mgmt_edit import datastore, edit_ok
+from lib.mgmt_edit import edit_ok
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
@@ -122,15 +129,16 @@ def test_bgp_color_extended_communities():
     ), "10.10.10.0/24 ext community is correctly not installed, but SHOULD be"
 
 
-POLICY = policy_model.BGP_LISTS
+COLORS = "extended-community-list"
 
 
 def color_list(name, co_bits, value):
-    return policy_model.community_list(
-        name,
-        policy_model.entry(5, "permit", color=[{"co-bits": co_bits, "value": value}]),
-        form="standard",
-    )
+    "The list of one color. The word color says 00 as its bits, others are raw."
+    if not co_bits:
+        return listed(COLORS, name, color=[value])
+    octets = "0x%04x%08x" % (co_bits << 14, value)
+    raw = {"type": "0x03", "sub-type": "0x0b", "value": [octets]}
+    return listed(COLORS, name, raw=[raw])
 
 
 def test_bgp_color_extcommunity_list_config_roundtrip():
@@ -145,38 +153,32 @@ def test_bgp_color_extcommunity_list_config_roundtrip():
     edit_ok(
         r1,
         "merge",
-        POLICY,
-        policy_model.bgp_lists(
-            extended_community=[
-                color_list("COLOR1", 0, 100),
-                color_list("COLOR2", 3, 55555),
-            ]
-        ),
+        ROOT,
+        policy(color_list("COLOR1", 0, 100), color_list("COLOR2", 3, 55555)),
     )
 
-    def _held_line(name):
-        prefix = "bgp extcommunity-list standard {} ".format(name)
-        for line in r1.vtysh_cmd("show bgp state-text").splitlines():
-            if line.strip().startswith(prefix):
-                return line.strip()[len(prefix) :]
-        return None
+    def _held(name):
+        "What bgpd shows of the list, its name left out."
+        out = r1.vtysh_cmd("show bgp extcommunity-list {} detail".format(name))
+        assert name in out, "bgpd does not hold {}: {}".format(name, out)
+        return out.replace(name, "LIST")
 
-    for name, value in (("COLOR1", "00:100"), ("COLOR2", "11:55555")):
-        line = _held_line(name)
-        assert line == "seq 5 permit color {}".format(
-            value
-        ), "bgpd holds {} as {!r}".format(name, line)
+    # 11 are the first two bits of a color's flags, 55555 is 0xd903
+    for name, value in (
+        ("COLOR1", "color 100"),
+        ("COLOR2", "raw 0x03 0x0b 0xc0000000d903"),
+    ):
+        assert value in _held(name), "bgpd holds {} as {}".format(name, _held(name))
 
     # mgmtd's running data of a list, given back under a new name, makes
     # the same list in bgpd
-    data = datastore(r1, "running", POLICY)
-    running = policy_model.listed(data, "extended-community-list")
+    tree = running(r1)
     for name in ("COLOR1", "COLOR2"):
-        got = [copy.deepcopy(lst) for lst in running if lst["name"] == name]
-        assert len(got) == 1, "running data of {}: {}".format(name, running)
-        got[0]["name"] = "RT_{}".format(name)
-        edit_ok(r1, "merge", POLICY, policy_model.bgp_lists(extended_community=got))
-        assert _held_line("RT_{}".format(name)) == _held_line(name)
+        got = found(tree, COLORS, name)
+        assert got is not None, "running data of {}: {}".format(name, tree)
+        again = dict(got, name="RT_{}".format(name))
+        edit_ok(r1, "merge", ROOT, {POLICY: {COLORS: [again]}})
+        assert _held(again["name"]) == _held(name)
 
 
 def _r2_route_is(router, there):
@@ -195,17 +197,9 @@ def test_bgp_color_extcommunity_list_matches_its_color_only_bits():
 
     r2 = tgen.gears["r2"]
 
-    # the list is r2's only policy list: a replace of all of them changes
-    # the color of its entry in one commit
+    # the color of the list changes in one commit
     for co_bits, there in ((0, False), (1, True), (2, False), (1, True)):
-        edit_ok(
-            r2,
-            "replace",
-            POLICY,
-            policy_model.bgp_lists(
-                extended_community=[color_list("COLOR_IN", co_bits, 100)]
-            ),
-        )
+        edit_ok(r2, *written(color_list("COLOR_IN", co_bits, 100)))
         test_func = functools.partial(_r2_route_is, r2, there)
         _, result = topotest.run_and_expect(test_func, None, count=30, wait=1)
         assert result is None, "color {:02b}:100: r2 {} 10.10.10.0/24".format(

@@ -25,6 +25,10 @@ module frr-pim-rp {
     prefix "frr-interface";
   }
 
+  import frr-policy {
+    prefix frr-policy;
+  }
+
   organization
     "FRRouting";
 
@@ -76,12 +80,6 @@ module frr-pim-rp {
       "RFC XXXX: A YANG Data Model for PIM RP";
   }
 
-  typedef plist-ref {
-    type string;
-    description
-      "Type definition for prefix list references.";
-  }
-
   /*
    * Groupings
    */
@@ -105,7 +103,8 @@ module frr-pim-rp {
         }
 
         choice group-list-or-prefix-list {
-          description "Use group-list or prefix-list";
+          description
+            "Use group-list or prefix list";
           case group-list {
             leaf-list group-list{
               type frr-route-types:ip-multicast-group-prefix;
@@ -115,9 +114,9 @@ module frr-pim-rp {
           }
           case prefix-list {
             leaf prefix-list {
-              type plist-ref;
+              type frr-policy:loose-prefix-list-ref;
               description
-                "Group prefix-list filter";
+                "Group prefix list filter";
             }
           }
         }
@@ -145,14 +144,12 @@ module frr-pim-rp {
       }
 
       leaf group-list {
-        type plist-ref;
+        type frr-policy:loose-prefix-list-ref;
         description
-          "Restrict embedded RP prefix ranges.
-
-           The default is to treat all multicast groups in FF70::/12
-           range as embedded RP. When a group prefix list is configured
-           and group does not match one of its permit entries it will
-           be treated as regular multicast group.";
+          "Restrict embedded RP prefix ranges. The default is to treat all
+           multicast groups in FF70::/12 range as embedded RP. A group
+           outside of this prefix list is treated as a regular multicast
+           group.";
       }
 
       leaf maximum-rps {
@@ -208,7 +205,8 @@ module frr-pim-rp {
         }
 
         choice group-or-prefix-list {
-          description "Use group or prefix-list";
+          description
+            "Use group or prefix list";
           case group {
             leaf group {
               type frr-route-types:ip-multicast-group-prefix;
@@ -218,9 +216,9 @@ module frr-pim-rp {
           }
           case prefix-list {
             leaf prefix-list {
-              type plist-ref;
+              type frr-policy:loose-prefix-list-ref;
               description
-                "Group prefix-list filter";
+                "Group prefix list filter";
             }
           }
         }

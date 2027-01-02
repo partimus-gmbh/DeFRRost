@@ -371,6 +371,17 @@ extern void update_group_show(struct bgp *bgp, afi_t afi, safi_t safi,
 			      struct vty *vty, uint64_t subgrp_id, bool uj);
 extern void update_group_show_stats(struct bgp *bgp, struct vty *vty);
 extern void update_group_adjust_peer(struct peer_af *paf);
+/*
+ * The content of a policy of the peer can have changed, its chains are the same:
+ * whether it asks who gets the route decides about the group.
+ */
+extern void update_group_policies_changed(struct peer *peer, afi_t afi, safi_t safi);
+/*
+ * Who gets the routes of subgrp, for its policies: the neighbor of a group that a
+ * policy keeps it alone in for that, with its address and its interface, else the
+ * configuration that the neighbors of the group have in common.
+ */
+extern struct peer *update_subgroup_receiver(const struct update_subgroup *subgrp);
 extern int update_group_adjust_soloness(struct peer *peer, int set);
 /*
  * peer is sent the routes of this family that came from it as those of others.

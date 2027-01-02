@@ -24,7 +24,7 @@ sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
 from lib import topotest
-from lib import policy_model
+from lib.policy_statements import ROOT, as_path_list, policy
 from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib.topolog import logger
 from lib.mgmt_edit import (
@@ -93,15 +93,9 @@ def test_bgp_aspath_list_policy_change():
     edit_ok(
         r2,
         "merge",
-        policy_model.BGP_LISTS,
-        policy_model.bgp_lists(
-            as_path=[
-                policy_model.as_path_list(
-                    "BLOCK_AS65002",
-                    policy_model.entry(10, "deny", regex="_65002_"),
-                    policy_model.entry(20, "permit", regex=".*"),
-                )
-            ]
+        ROOT,
+        policy(
+            as_path_list("BLOCK_AS65002", (10, "deny", "_65002_"), (20, "permit", ".*"))
         ),
     )
 
@@ -155,14 +149,8 @@ def test_bgp_aspath_list_policy_change():
     edit_ok(
         r2,
         "merge",
-        policy_model.BGP_LISTS,
-        policy_model.bgp_lists(
-            as_path=[
-                policy_model.as_path_list(
-                    "BLOCK_AS65002", policy_model.entry(10, "permit")
-                )
-            ]
-        ),
+        ROOT,
+        policy(as_path_list("BLOCK_AS65002", (10, "permit", "_65002_"))),
     )
 
     logger.info("Step 5: Verify route automatically appears without manual clear")
@@ -224,15 +212,11 @@ def test_bgp_aspath_list_policy_change_peer_group():
         [
             (
                 "merge",
-                policy_model.BGP_LISTS,
-                policy_model.bgp_lists(
-                    as_path=[
-                        policy_model.as_path_list(
-                            "PG_FILTER",
-                            policy_model.entry(10, "deny", regex="_65002_"),
-                            policy_model.entry(20, "permit", regex=".*"),
-                        )
-                    ]
+                ROOT,
+                policy(
+                    as_path_list(
+                        "PG_FILTER", (10, "deny", "_65002_"), (20, "permit", ".*")
+                    )
                 ),
             ),
             (
@@ -294,12 +278,8 @@ def test_bgp_aspath_list_policy_change_peer_group():
     edit_ok(
         r2,
         "merge",
-        policy_model.BGP_LISTS,
-        policy_model.bgp_lists(
-            as_path=[
-                policy_model.as_path_list("PG_FILTER", policy_model.entry(10, "permit"))
-            ]
-        ),
+        ROOT,
+        policy(as_path_list("PG_FILTER", (10, "permit", "_65002_"))),
     )
 
     logger.info("Step 4: Verify route automatically appears for peer-group member")

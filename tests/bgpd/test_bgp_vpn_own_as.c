@@ -38,7 +38,6 @@
 #include "memory.h"
 #include "prefix.h"
 #include "printfrr.h"
-#include "routemap.h"
 #include "vrf.h"
 #include "workqueue.h"
 
@@ -60,6 +59,7 @@
 #include "bgpd/bgp_route.h"
 #include "bgpd/bgp_table.h"
 
+#include "tests/bgpd/test_bgp_policies.h"
 #include "tests/bgpd/test_bgp_model_process.h"
 #include "tests/bgpd/test_bgp_vpn_own_as.h"
 
@@ -871,52 +871,48 @@ static void faults_case(void)
 	end_case("each planted fault is found");
 }
 
-/* an import policy that permits all and counts */
-static enum route_map_cmd_result_t asked_match(void *rule, const struct prefix *prefix,
-					       void *object)
+/* an import policy that accepts all and counts */
+static bool asked_holds(const void *value, const struct prefix *prefix, const void *object)
 {
-	const struct bgp_path_info *path = object;
+	const struct bgp_policy_object *obj = object;
 
-	asked[*(int *)rule]++;
-	asked_other = asked_other || (asked_only && path->peer != asked_only);
-	return RMAP_MATCH;
+	asked[*(const uint32_t *)value]++;
+	asked_other = asked_other || (asked_only && obj->path.peer != asked_only);
+	return true;
 }
 
-static void *asked_compile(const char *arg)
+static void asked_free(void *value)
 {
-	int *rule = XMALLOC(MTYPE_ROUTE_MAP_COMPILED, sizeof(*rule));
-
-	*rule = atoi(arg);
-	return rule;
 }
 
-static void asked_free(void *rule)
-{
-	XFREE(MTYPE_ROUTE_MAP_COMPILED, rule);
-}
-
-static const struct route_map_rule_cmd asked_cmd = { "asked", asked_match, asked_compile,
-						     asked_free };
+static const struct policy_condition_type asked_type = {
+	.name = "asked",
+	.holds = asked_holds,
+	.value_free = asked_free,
+};
 
 static void policies_set(void)
 {
-	struct route_map_index *index;
-	struct route_map *map;
-	char name[20], arg[4];
+	static uint32_t numbers[IMPORTERS];
+	struct policy_builder *builder;
+	char name[20];
 	int to;
 
 	for (to = 0; to < IMPORTERS; to++) {
 		snprintfrr(name, sizeof(name), "ASKED-%d", to);
-		snprintfrr(arg, sizeof(arg), "%d", to);
-		map = route_map_get(name);
-		index = route_map_index_get(map, RMAP_PERMIT, 10);
-		if (!index->match_list.head)
-			assert(route_map_add_match(index, "asked", arg, RMAP_EVENT_MATCH_ADDED) ==
-			       RMAP_COMPILE_SUCCESS);
+		numbers[to] = to;
+		if (!policy_config_find(POLICY_STATEMENT, name)) {
+			builder = policy_builder_new();
+			policy_builder_entry(builder, "10", POLICY_ACCEPT);
+			policy_builder_condition(builder, &asked_type, &numbers[to]);
+			policy_config_statement_set(policy_config_define(POLICY_STATEMENT, name),
+						    policy_builder_finish(builder), NULL);
+			policy_config_settle();
+		}
 		bgp_rmap_bind(&target[to]->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_FROMVPN],
-			      map ? map->name : NULL);
+			      name);
 		bgp_rmap_bind(&target[to]->vpn_policy[AFI_IP6].rmap[BGP_VPN_POLICY_DIR_FROMVPN],
-			      map ? map->name : NULL);
+			      name);
 	}
 }
 
@@ -1252,20 +1248,15 @@ static void again_case(void)
  */
 static void duplicate_case(void)
 {
-	struct route_map *map = route_map_get("WRITES-OWN");
-	struct route_map_index *index = route_map_index_get(map, RMAP_PERMIT, 10);
 	struct bgp_cfg_out out = BGP_CFG_OUT_INIT;
 	const struct bgp_path_info *pi;
-	const char *own;
+	char text[40];
 	size_t s;
 
 	for (s = 0; s < SENDERS; s++) {
 		restart();
-		own = senders[s].as;
-		if (index->set_list.head)
-			route_map_delete_set(index, "as-path prepend",
-					     index->set_list.head->rule_str);
-		assert(route_map_add_set(index, "as-path prepend", own) == RMAP_COMPILE_SUCCESS);
+		snprintfrr(text, sizeof(text), "accept prepend %s", senders[s].as);
+		policy_put("WRITES-OWN", text);
 		assert(bgp_neighbor_af_route_map_set(senders[s].peer, senders[s].afi,
 						     senders[s].safi, RMAP_IN, "WRITES-OWN",
 						     &out) == BGP_CFG_OK);
@@ -1348,9 +1339,8 @@ int main(void)
 	/* zebra would have answered: the labels of the exports are reserved */
 	SET_FLAG(red->vpn_policy[AFI_IP].flags, BGP_VPN_POLICY_TOVPN_LABEL_MANUAL_REG);
 	SET_FLAG(def->vpn_policy[AFI_IP].flags, BGP_VPN_POLICY_TOVPN_LABEL_MANUAL_REG);
-	route_map_install_match(&asked_cmd);
-	route_map_index_get(route_map_get("DENY-ALL"), RMAP_DENY, 10);
-	route_map_index_get(route_map_get("PERMIT-ALL"), RMAP_PERMIT, 10);
+	policy_put("DENY-ALL", "reject");
+	policy_put("PERMIT-ALL", "accept");
 	peers_find();
 
 	policies_set();

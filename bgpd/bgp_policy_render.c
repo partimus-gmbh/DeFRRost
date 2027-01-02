@@ -521,6 +521,7 @@ static void as_path_list_set(const char *name, const struct lyd_node *list)
 				      ? AS_FILTER_PERMIT
 				      : AS_FILTER_DENY;
 		entry->regstr = policy_render_leaf(node, "regular-expression");
+		entry->name = policy_render_leaf(node, "name");
 	}
 	bgp_policy_as_path_list_set(name, entries, darr_len(entries));
 	darr_free(entries);

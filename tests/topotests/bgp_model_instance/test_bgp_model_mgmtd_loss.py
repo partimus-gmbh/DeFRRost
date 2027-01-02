@@ -26,7 +26,15 @@ import subprocess
 
 import pytest
 from lib import static_model, topotest
-from lib import policy_model
+from lib.policy_statements import (
+    POLICY,
+    ROOT,
+    as_path_list,
+    at,
+    communities,
+    listed,
+    policy,
+)
 from lib.mgmt_edit import (
     backend_init_held,
     config_loads_ok,
@@ -47,8 +55,6 @@ BGP = "/frr-vrf:vrf[name='default']/frr-bgp:bgp"
 # the top of the model: the views and all-instances, never an instance
 TOP = "/frr-bgp:bgp"
 BGP_MODULE = "frr-bgp:bgp"
-POLICY = policy_model.BGP_LISTS
-POLICY_MODULE = policy_model.BGP_POLICY
 # the key of the BGP of vrf default in bgp_trees()
 BASE_KEY = "vrf default"
 CONF = "/etc/frr/frr.conf"
@@ -212,14 +218,14 @@ def pruned(data):
 def bgp_trees(data):
     """The BGP configuration of a JSON dump of configuration, pruned: the
     BGP of vrf default (BASE_KEY), /frr-bgp:bgp (BGP_MODULE) and the
-    policy module (POLICY_MODULE), each where it holds something."""
+    policy module (POLICY), each where it holds something."""
     l3vpns = data.get("frr-vrf:vrf", [])
     base = [entry.get(BGP_MODULE) for entry in l3vpns if entry.get("name") == "default"]
     assert len(base) <= 1, "vrf default more than once: %s" % l3vpns
     found = {
         BASE_KEY: base[0] if base else None,
         BGP_MODULE: data.get(BGP_MODULE),
-        POLICY_MODULE: data.get(POLICY_MODULE),
+        POLICY: data.get(POLICY),
     }
     return {name: pruned(tree) for name, tree in found.items() if pruned(tree)}
 
@@ -348,7 +354,7 @@ def all_run(router):
 def seed(router):
     """r1's base: the instance with AS 65001 and no policy data, saved to
     frr.conf. The text part of the fixture's frr.conf has interfaces only."""
-    edit_ok(router, "remove", POLICY)
+    edit_ok(router, "remove", ROOT)
     edit_ok(router, "remove", TOP)
     edit_ok(router, "replace", BGP, {BGP_MODULE: {"autonomous-system": 65001}})
     assert "[OK]" in router.vtysh_cmd("write memory")
@@ -518,41 +524,43 @@ def test_bgpd_ends_when_mgmtd_ends(tgen):
         restore(r1)
 
 
-def as_path_list(name, action, regex):
-    "An AS path list of the policy module, with one entry."
-    entry = policy_model.entry(5, action, regex=regex)
-    return policy_model.as_path_list(name, entry)
-
-
 # A list A, a list B and an alias of the policy module; the instance with
 # default-local-preference written explicitly with its YANG default value.
-LIST_A = as_path_list("A", "permit", "^65010_")
-LIST_B = as_path_list("B", "deny", "^65020_")
-ALIAS = {"global-admin": 65001, "local-admin": 100, "alias": "CUST"}
+LIST_A = as_path_list("A", (5, "permit", "^65010_"))
+LIST_B = as_path_list("B", (5, "deny", "^65020_"))
+ALIAS = listed("community-alias", "CUST", value=communities("65001:100"))
 INSTANCE = {"autonomous-system": 65001, "default-local-preference": 100}
 FULL = {
     BASE_KEY: INSTANCE,
-    **policy_model.bgp_lists(as_path=[LIST_A, LIST_B], community_alias=[ALIAS]),
+    **policy(LIST_A, LIST_B, ALIAS),
 }
-FULL_LINES = [
-    "bgp as-path access-list A seq 5 permit ^65010_",
-    "bgp as-path access-list B seq 5 deny ^65020_",
-    "bgp community alias 65001:100 CUST",
-]
+FULL_ALIASES = ["bgp community alias 65001:100 CUST"]
+FULL_LISTS = {"A": [("permit", "^65010_")], "B": [("deny", "^65020_")]}
+
+
+@retry(retry_timeout=30)
+def wait_lists(router, want):
+    "bgpd shows the AS path lists want and no other."
+    shown = router.vtysh_cmd("show bgp as-path-access-list json", isjson=True)
+    got = {
+        name: [(entry["type"], entry["regExp"]) for entry in entries]
+        for name, entries in shown.items()
+    }
+    return None if got == want else "bgpd shows the lists %s" % got
 
 
 @pytest.mark.parametrize(
     "deletions,want",
     [
         pytest.param(
-            [policy_model.at_as_path_list("A")],
+            [at("as-path-list", "A")],
             {
                 BASE_KEY: INSTANCE,
-                **policy_model.bgp_lists(as_path=[LIST_B], community_alias=[ALIAS]),
+                **policy(LIST_B, ALIAS),
             },
             id="without-list-A",
         ),
-        pytest.param([BGP, POLICY], {}, id="without-all"),
+        pytest.param([BGP, ROOT], {}, id="without-all"),
     ],
 )
 def test_deletions_while_bgpd_is_away_reach_the_new_bgpd(tgen, deletions, want):
@@ -565,8 +573,9 @@ def test_deletions_while_bgpd_is_away_reach_the_new_bgpd(tgen, deletions, want):
     seed(r1)
     try:
         edit_ok(r1, "merge", BGP, {BGP_MODULE: INSTANCE})
-        edit_ok(r1, "merge", POLICY, {POLICY_MODULE: FULL[POLICY_MODULE]})
-        assert wait_state(r1, FULL_LINES) is None
+        edit_ok(r1, "merge", ROOT, {POLICY: FULL[POLICY]})
+        assert wait_state(r1, FULL_ALIASES) is None
+        assert wait_lists(r1, FULL_LISTS) is None
         assert "[OK]" in r1.vtysh_cmd("write memory")
         bgpd = daemon(r1, "bgpd")
         kill(r1, "mgmtd")

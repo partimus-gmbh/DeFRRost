@@ -6,9 +6,7 @@
 #
 
 import os
-import re
 import sys
-import json
 import pytest
 import functools
 
@@ -17,14 +15,15 @@ sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
 from lib import topotest
+from lib.mgmt_edit import edit_refused, edits_ok, vrf_xpath
 from lib.topogen import Topogen, get_topogen
 
 pytestmark = [
     pytest.mark.bgpd,
-    pytest.mark.skip(
-        reason="needs a form the model refuses by decision: a group without remote-as (test line 72)"
-    ),
 ]
+
+
+BGP = vrf_xpath("default", "/frr-bgp:bgp")
 
 
 def setup_module(mod):
@@ -35,7 +34,7 @@ def setup_module(mod):
     router_list = tgen.routers()
 
     for router in router_list.values():
-        router.load_frr_config()
+        router.load_frr_config(daemons=["zebra", ("bgpd", "--model")])
 
     tgen.start_router()
 
@@ -59,53 +58,48 @@ def test_bgp_peer_group_remote_as_ra_validation():
         bgpRAConfigured = output["r1-eth0"]["bgpRAConfigured"]
         return bgpRAConfigured is expected_value
 
-    # Add BGP peer group with remote-as external
-    r1.vtysh_cmd(
-        """
-        configure terminal
-        router bgp 65001
-          neighbor TEST_PG peer-group
-          neighbor TEST_PG remote-as external
-          neighbor r1-eth0 interface peer-group TEST_PG
-        """
-    )
-    test_func = functools.partial(_check_interface_bgp_ra, True)
-    _, result = topotest.run_and_expect(test_func, True, count=30, wait=1)
-    assert result is True, "Interface r1-eth0 should have BGP RA configured"
+    def _wait_for_bgp_ra(expected_value):
+        test_func = functools.partial(_check_interface_bgp_ra, expected_value)
+        _, result = topotest.run_and_expect(test_func, True, count=30, wait=1)
+        assert result is True, "Interface r1-eth0 should have BGP RA configured: %s" % (
+            expected_value
+        )
 
-    # Remove remote-as external from peer group
-    r1.vtysh_cmd(
-        """
-        configure terminal
-        router bgp 65001
-          no neighbor TEST_PG remote-as external
-        """
+    group = BGP + "/group[name='TEST_PG']"
+    member = BGP + "/interface-neighbor[interface='r1-eth0']"
+    remote_as = (
+        "merge",
+        group,
+        {"frr-bgp:group": [{"name": "TEST_PG", "remote-as": "external"}]},
     )
-    test_func = functools.partial(_check_interface_bgp_ra, False)
-    _, result = topotest.run_and_expect(test_func, True, count=30, wait=1)
-    assert result is True, "Interface r1-eth0 should not have BGP RA configured"
+    joined = (
+        "merge",
+        member,
+        {"frr-bgp:interface-neighbor": [{"interface": "r1-eth0", "group": "TEST_PG"}]},
+    )
 
-    # Re-add remote-as external to peer group
-    r1.vtysh_cmd(
-        """
-        configure terminal
-        router bgp 65001
-          neighbor TEST_PG remote-as external
-        """
-    )
-    test_func = functools.partial(_check_interface_bgp_ra, True)
-    _, result = topotest.run_and_expect(test_func, True, count=30, wait=1)
-    assert result is True, "Interface r1-eth0 should have BGP RA configured back"
+    # The remote-as of the group makes the member a neighbor
+    edits_ok(r1, [remote_as, joined])
+    _wait_for_bgp_ra(True)
 
-    # Clean up - remove the peer group configuration
-    r1.vtysh_cmd(
-        """
-        configure terminal
-        router bgp 65001
-          no neighbor r1-eth0 interface peer-group TEST_PG
-          no neighbor TEST_PG peer-group
-        """
+    # It stays while the member has none of its own
+    edit_refused(
+        r1,
+        "delete",
+        group + "/remote-as",
+        None,
+        "remote-as: neither the neighbor nor its group TEST_PG sets it",
+        BGP,
     )
+    _wait_for_bgp_ra(True)
+
+    # Without the member the interface has no BGP RA
+    edits_ok(r1, [("delete", member, None), ("delete", group + "/remote-as", None)])
+    _wait_for_bgp_ra(False)
+
+    # Both again
+    edits_ok(r1, [remote_as, joined])
+    _wait_for_bgp_ra(True)
 
 
 if __name__ == "__main__":

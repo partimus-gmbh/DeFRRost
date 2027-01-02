@@ -11,7 +11,7 @@ follow the name, not the VRF: the renamed VRF holds what the vrf entry of its
 new name wants, never what the vrf entry of its earlier name did.
 
 r1 has the kernel VRF RED. The router of the vrf entry RED sets RED's
-router-id and its install filter of static routes (the route-map DENY).
+router-id and its install filter of static routes (the policy DENY).
 The tests run in order and each starts from the state the one before left.
 """
 
@@ -30,7 +30,7 @@ pytestmark = [pytest.mark.mgmtd]
 
 RED_ID = "10.9.9.9"
 BLUE_ID = "10.8.8.8"
-RED_ROUTER = dict(install_filter("static", "DENY"), **{"router-id": RED_ID})
+RED_ROUTER = dict(install_filter("static", ["DENY"]), **{"router-id": RED_ID})
 
 
 @pytest.fixture(scope="module")
@@ -83,7 +83,7 @@ def check_filter(router, vrf, on):
         if len(l) == 3 and l[1] == ":" and l[0] != "Protocol" and l[2] != "none"
     ]
     want = [["static", ":", "DENY"]] if on else []
-    return None if bound == want else "route-maps of %s: %s" % (vrf, bound)
+    return None if bound == want else "policies of %s: %s" % (vrf, bound)
 
 
 def rename(router, old, new):

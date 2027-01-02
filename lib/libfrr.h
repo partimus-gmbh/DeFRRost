@@ -58,11 +58,10 @@ extern "C" {
 /* Set FRR_POLICY_BACKEND when the daemon has no paths of its own in mgmtd
  * (no frr_daemon_info.mgmt_backend) and takes from it what every client
  * takes: its host, logging, profile of defaults and, where it loads their
- * modules, route-maps, access- and prefix-lists and key chains.
+ * modules, routing policy, access lists and key chains.
  * frr_init() creates the process's client for them (lib/mgmt_be_daemon.h).
- * A daemon that loads the route-map or list modules initialises their
- * engines for a backend. The configuration of the lists and route-maps is
- * model-driven (lib/model_driven.h).
+ * A daemon that loads frr-policy or frr-filter prepares for what they bring
+ * (lib/policy_module.h, access_list_init_new()).
  */
 #define FRR_POLICY_BACKEND (1 << 10)
 

@@ -24,16 +24,22 @@ sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
 from lib import topotest
-from lib import policy_model
+from lib.policy_statements import (
+    ROOT,
+    entry,
+    policy,
+    prefix_list,
+    rebind,
+    statement,
+)
 from lib.topogen import Topogen, get_topogen
 from lib.topolog import logger
-from lib.mgmt_edit import edit_ok
+from lib.mgmt_edit import edit_ok, edits_ok, vrf_xpath
+
+UNICAST = vrf_xpath("default", "/frr-bgp:bgp/address-family/ipv4-unicast")
 
 pytestmark = [
     pytest.mark.bgpd,
-    pytest.mark.skip(
-        reason="needs a form the model has not built: a suppress-map bound before the map exists (test line 230)"
-    ),
 ]
 
 
@@ -58,14 +64,14 @@ def setup_module(mod):
     router = tgen.gears["r1"]
     router.load_frr_config(
         os.path.join(CWD, "r1/frr.conf"),
-        ["zebra", "bgpd"],
+        ["zebra", ("bgpd", "--model")],
     )
     router.start()
 
     router = tgen.gears["r2"]
     router.load_frr_config(
         os.path.join(CWD, "r2/frr.conf"),
-        ["zebra", "bgpd"],
+        ["zebra", ("bgpd", "--model")],
     )
     router.start()
 
@@ -90,6 +96,19 @@ def expect_route(router_name, routes_expected):
     _, result = topotest.run_and_expect(test_func, None, count=120, wait=1)
     assertmsg = '"{}" BGP convergence failure'.format(router_name)
     assert result is None, assertmsg
+
+
+def suppress_by(router, name):
+    "The policy name decides alone what the aggregate 192.168.2.0/24 suppresses."
+    aggregate = {"prefix": "192.168.2.0/24", "suppress-policy": [name]}
+    edits_ok(
+        router,
+        rebind(
+            UNICAST,
+            "/aggregate[prefix='192.168.2.0/24']/suppress-policy",
+            {"frr-bgp:ipv4-unicast": {"aggregate": [aggregate]}},
+        ),
+    )
 
 
 def test_expect_convergence():
@@ -156,16 +175,18 @@ def test_bgp_aggregate_address_match_and_suppress():
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
 
-    tgen.gears["r1"].vtysh_multicmd(
-        """
-configure terminal
-router bgp 65000
-address-family ipv4 unicast
-no aggregate-address 192.168.0.0/24 matching-MED-only
-no aggregate-address 192.168.1.0/24 matching-MED-only
-aggregate-address 192.168.0.0/24 matching-MED-only summary-only
-aggregate-address 192.168.1.0/24 matching-MED-only summary-only
-"""
+    edit_ok(
+        tgen.gears["r1"],
+        "merge",
+        UNICAST,
+        {
+            "frr-bgp:ipv4-unicast": {
+                "aggregate": [
+                    {"prefix": "192.168.0.0/24", "summary-only": True},
+                    {"prefix": "192.168.1.0/24", "summary-only": True},
+                ]
+            }
+        },
     )
 
     routes_expected = {
@@ -210,15 +231,7 @@ def test_bgp_aggregate_address_suppress_map():
     )
 
     # Change route map and test again.
-    tgen.gears["r1"].vtysh_multicmd(
-        """
-configure terminal
-router bgp 65000
-address-family ipv4 unicast
-no aggregate-address 192.168.2.0/24 suppress-map rm-sup-one
-aggregate-address 192.168.2.0/24 suppress-map rm-sup-two
-"""
-    )
+    suppress_by(tgen.gears["r1"], "rm-sup-two")
 
     expect_route(
         "r2",
@@ -232,20 +245,12 @@ aggregate-address 192.168.2.0/24 suppress-map rm-sup-two
 
 
 def test_bgp_aggregate_address_suppress_map_update_route_map():
-    "Test that the suppress-map late route map creation works."
+    "Test that an update of the suppress-map, which suppresses nothing first, works."
     tgen = get_topogen()
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
 
-    tgen.gears["r1"].vtysh_multicmd(
-        """
-configure terminal
-router bgp 65000
-address-family ipv4 unicast
-no aggregate-address 192.168.2.0/24 suppress-map rm-sup-two
-aggregate-address 192.168.2.0/24 suppress-map rm-sup-three
-"""
-    )
+    suppress_by(tgen.gears["r1"], "rm-sup-three")
 
     expect_route(
         "r2",
@@ -257,20 +262,18 @@ aggregate-address 192.168.2.0/24 suppress-map rm-sup-three
         },
     )
 
-    # Create missing route map and test again.
+    # Let the route map suppress one route and test again.
     edit_ok(
         tgen.gears["r1"],
         "merge",
-        policy_model.ROUTE_MAPS,
-        policy_model.route_maps(
-            policy_model.route_map(
+        ROOT,
+        policy(
+            prefix_list("sup-three", "192.168.2.3/32"),
+            statement(
                 "rm-sup-three",
-                policy_model.entry(
-                    10,
-                    "permit",
-                    matches=[policy_model.match("ipv4-address-list", "acl-sup-three")],
-                ),
-            )
+                entry(10, {"prefix-list": "sup-three"}),
+                default="reject",
+            ),
         ),
     )
 

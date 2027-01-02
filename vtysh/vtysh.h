@@ -90,9 +90,6 @@ enum display_type {
 	normal_display,
 	summary_display,
 	detail_display,
-	sequential_display,
-	longer_display,
-	first_match_display
 };
 
 extern enum vtysh_write_integrated vtysh_write_integrated;

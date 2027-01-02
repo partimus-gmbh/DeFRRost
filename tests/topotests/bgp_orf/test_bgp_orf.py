@@ -33,7 +33,7 @@ sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
 from lib import topotest
-from lib import policy_model
+from lib.policy_statements import ROOT, at_prefix_list, policy, prefix_list
 from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib.mgmt_edit import (
     edit_ok,
@@ -123,14 +123,8 @@ def test_bgp_orf():
     edit_ok(
         r2,
         "merge",
-        policy_model.FILTERS,
-        policy_model.filters(
-            prefix_lists=[
-                policy_model.prefix_list(
-                    "ipv4", "r1", policy_model.prefix(10, "permit", "10.10.10.2/32")
-                )
-            ]
-        ),
+        ROOT,
+        policy(prefix_list("r1", "10.10.10.2/32")),
     )
 
     def _bgp_orf_changed_r1():
@@ -178,7 +172,7 @@ def test_bgp_orf():
     edit_ok(
         r2,
         "delete",
-        policy_model.at_prefix_list("ipv4", "r1", 10),
+        at_prefix_list("r1", "10.10.10.2/32"),
     )
 
     test_func = functools.partial(_bgp_converge_r1)
@@ -385,14 +379,8 @@ def test_bgp_orf_stored_routes():
     edit_ok(
         r2,
         "merge",
-        policy_model.FILTERS,
-        policy_model.filters(
-            prefix_lists=[
-                policy_model.prefix_list(
-                    "ipv4", "second", policy_model.prefix(5, "permit", "10.10.10.2/32")
-                )
-            ]
-        ),
+        ROOT,
+        policy(prefix_list("second", "10.10.10.2/32")),
     )
     edit_ok(
         r2,
@@ -410,18 +398,12 @@ def test_bgp_orf_stored_routes():
     edit_ok(
         r2,
         "merge",
-        policy_model.FILTERS,
-        policy_model.filters(
-            prefix_lists=[
-                policy_model.prefix_list(
-                    "ipv4", "second", policy_model.prefix(10, "permit", "10.10.10.1/32")
-                )
-            ]
-        ),
+        ROOT,
+        policy(prefix_list("second", "10.10.10.1/32")),
     )
     _expect("one more entry in it", True, True)
 
-    edit_ok(r2, "delete", policy_model.at_prefix_list("ipv4", "second", 5))
+    edit_ok(r2, "delete", at_prefix_list("second", "10.10.10.2/32"))
     _expect("one entry less", True, False)
 
     leaf = vrf_xpath(
@@ -442,7 +424,7 @@ def test_bgp_orf_stored_routes():
         r2,
         [
             ("delete", leaf, None),
-            ("delete", policy_model.at_prefix_list("ipv4", "second"), None),
+            ("delete", at_prefix_list("second"), None),
         ],
     )
     _expect("the prefix-list and its name gone", True, True)

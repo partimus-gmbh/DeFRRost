@@ -25,7 +25,15 @@ sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
 from lib import topotest
-from lib import policy_model
+from lib.policy_statements import (
+    ACCESS_LISTS,
+    access_list,
+    access_lists,
+    at_access_list,
+    at_prefix_list,
+    prefix_list,
+    written,
+)
 from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib.topolog import logger
 from lib.mgmt_edit import edit_ok
@@ -66,6 +74,14 @@ def verify_router_running(router):
     if result:
         return "{} daemons are not running: {}".format(router.name, result)
     return None
+
+
+def to(address, mask):
+    "What an entry of an access list takes: from 10.0.20.2 to groups of address."
+    return {
+        "host": "10.0.20.2",
+        "destination-network": {"address": address, "mask": mask},
+    }
 
 
 def build_topo(tgen):
@@ -382,23 +398,9 @@ def test_pim_ssm_igmp_join_acl():
     edit_ok(
         r1,
         "merge",
-        policy_model.FILTERS,
-        policy_model.filters(
-            access_lists=[
-                policy_model.access_list(
-                    "ipv4",
-                    "pim-acl",
-                    policy_model.entry(
-                        5,
-                        "permit",
-                        host="10.0.20.2",
-                        destination_network={
-                            "address": "232.1.1.1",
-                            "mask": "0.0.0.128",
-                        },
-                    ),
-                )
-            ]
+        ACCESS_LISTS,
+        access_lists(
+            access_list("ipv4", "pim-acl", (5, "permit", to("232.1.1.1", "0.0.0.128")))
         ),
     )
     r2.vtysh_cmd(
@@ -529,7 +531,7 @@ def test_pim_boundary_list_deletion_and_mixed_acl():
     edit_ok(
         r1,
         "delete",
-        policy_model.at_access_list("ipv4", "pim-acl", 5),
+        at_access_list("ipv4", "pim-acl", 5),
     )
     r1.vtysh_cmd(
         """
@@ -583,7 +585,7 @@ def test_pim_boundary_list_deletion_and_mixed_acl():
     _, result = topotest.run_and_expect(test_func, None, count=20, wait=3)
     assert result is None, "Expected IGMP source to be absent but is present"
 
-    edit_ok(r1, "delete", policy_model.at_prefix_list("ipv4", "pim-oil-plist"))
+    edit_ok(r1, "delete", at_prefix_list("pim-oil-plist"))
     test_func = partial(verify_router_running, r1)
     _, result = topotest.run_and_expect(test_func, None, count=5, wait=1)
     assert result is None, result
@@ -604,21 +606,7 @@ def test_pim_boundary_list_deletion_and_mixed_acl():
         result is None
     ), "Expected IGMP source to be absent after prefix-list deletion"
 
-    edit_ok(
-        r1,
-        "merge",
-        policy_model.FILTERS,
-        policy_model.filters(
-            prefix_lists=[
-                policy_model.prefix_list(
-                    "ipv4",
-                    "pim-oil-plist",
-                    policy_model.prefix(10, "deny", "229.1.1.0/24"),
-                    policy_model.prefix(20, "permit", "any"),
-                )
-            ]
-        ),
-    )
+    edit_ok(r1, *written(prefix_list("pim-oil-plist", ("230.0.0.0/8", "orlonger"))))
     r1.vtysh_cmd(
         """
         configure terminal
@@ -657,7 +645,7 @@ def test_pim_boundary_list_deletion_and_mixed_acl():
     _, result = topotest.run_and_expect(test_func, None, count=20, wait=3)
     assert result is None, "Expected IGMP source to be absent but is present"
 
-    edit_ok(r1, "delete", policy_model.at_access_list("ipv4", "pim-acl"))
+    edit_ok(r1, "delete", at_access_list("ipv4", "pim-acl"))
     test_func = partial(verify_router_running, r1)
     _, result = topotest.run_and_expect(test_func, None, count=5, wait=1)
     assert result is None, result
@@ -681,26 +669,14 @@ def test_pim_boundary_list_deletion_and_mixed_acl():
     edit_ok(
         r1,
         "merge",
-        policy_model.FILTERS,
-        policy_model.filters(
-            access_lists=[
-                policy_model.access_list(
-                    "ipv4",
-                    "pim-acl",
-                    policy_model.entry(
-                        10,
-                        "deny",
-                        host="10.0.20.2",
-                        destination_network={
-                            "address": "232.1.1.0",
-                            "mask": "0.0.0.255",
-                        },
-                    ),
-                    policy_model.entry(
-                        20, "permit", source_any=[None], destination_any=[None]
-                    ),
-                )
-            ]
+        ACCESS_LISTS,
+        access_lists(
+            access_list(
+                "ipv4",
+                "pim-acl",
+                (10, "deny", to("232.1.1.0", "0.0.0.255")),
+                (20, "permit", {"source-any": [None], "destination-any": [None]}),
+            )
         ),
     )
     r1.vtysh_cmd(
@@ -724,24 +700,14 @@ def test_pim_boundary_list_deletion_and_mixed_acl():
     edit_ok(
         r1,
         "merge",
-        policy_model.FILTERS,
-        policy_model.filters(
-            access_lists=[
-                policy_model.access_list(
-                    "ipv4",
-                    "pim-mixed-acl",
-                    policy_model.prefix(10, "permit", "232.1.1.0/24"),
-                    policy_model.entry(
-                        20,
-                        "deny",
-                        host="10.0.20.2",
-                        destination_network={
-                            "address": "232.1.1.0",
-                            "mask": "0.0.0.255",
-                        },
-                    ),
-                )
-            ]
+        ACCESS_LISTS,
+        access_lists(
+            access_list(
+                "ipv4",
+                "pim-mixed-acl",
+                (10, "permit", "232.1.1.0/24"),
+                (20, "deny", to("232.1.1.0", "0.0.0.255")),
+            )
         ),
     )
     r1.vtysh_cmd(
@@ -765,7 +731,7 @@ def test_pim_boundary_list_deletion_and_mixed_acl():
     assert result is None, "Expected mixed ACL permit rule to win over later deny"
 
     # Cleanup
-    edit_ok(r1, "delete", policy_model.at_access_list("ipv4", "pim-mixed-acl"))
+    edit_ok(r1, "delete", at_access_list("ipv4", "pim-mixed-acl"))
     r1.vtysh_cmd(
         """
         configure terminal

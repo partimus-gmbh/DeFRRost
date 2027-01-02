@@ -9,7 +9,7 @@
 #include "linklist.h"
 #include "vty.h"
 #include "command.h"
-#include "plist.h"
+#include "policy_hold.h"
 #include "filter.h"
 
 #include "ospf6_proto.h"
@@ -1408,6 +1408,21 @@ static void install_element_ospf6_debug_event(void)
 	install_element(CONFIG_NODE, &debug_ospf6_event_cmd);
 }
 
+/*
+ * The policies that a commit changed, arrived and gone ones too: once for all
+ * of them, and for the instances that name one.
+ */
+static void ospf6_policy_step(void)
+{
+	struct listnode *node;
+	struct ospf6 *ospf6;
+
+	for (ALL_LIST_ELEMENTS_RO(om6->ospf6, node, ospf6)) {
+		ospf6_asbr_policy_step(ospf6);
+		ospf6_area_policy_step(ospf6);
+	}
+}
+
 /* Install ospf related commands. */
 void ospf6_init(struct event_loop *mst)
 {
@@ -1425,9 +1440,7 @@ void ospf6_init(struct event_loop *mst)
 	ospf6_gr_init();
 	ospf6_gr_helper_config_init();
 
-	/* initialize hooks for modifying filter rules */
-	prefix_list_add_hook(ospf6_plist_update);
-	prefix_list_delete_hook(ospf6_plist_update);
+	policy_hold_step_set(ospf6_policy_step);
 	access_list_add_hook(ospf6_filter_update);
 	access_list_delete_hook(ospf6_filter_update);
 

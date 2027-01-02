@@ -9,7 +9,6 @@
 
 #include "lib/json.h"
 #include "bgpd/bgp_route.h"
-#include "bgpd/bgp_clist.h"
 
 /* Large Communities value is twelve octets long.  */
 #define LCOMMUNITY_SIZE                        12
@@ -60,8 +59,6 @@ extern struct hash *lcommunity_hash(void);
 extern struct lcommunity *lcommunity_str2com(const char *str);
 extern bool lcommunity_match(const struct lcommunity *lcom1, const struct lcommunity *lcom2);
 extern char *lcommunity_str(struct lcommunity *lcom, bool make_json);
-extern bool lcommunity_include(struct lcommunity *lcom, uint8_t *ptr);
-extern void lcommunity_del_val(struct lcommunity *lcom, uint8_t *ptr);
 
 extern void bgp_compute_aggregate_lcommunity(
 					struct bgp_aggregate *aggregate,

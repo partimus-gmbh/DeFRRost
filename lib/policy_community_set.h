@@ -55,6 +55,18 @@ extern void policy_ext_community_add_color(struct policy_value_builder *builder,
 extern void policy_ext_community_add_raw(struct policy_value_builder *builder, uint8_t type,
 					 uint8_t subtype, const uint8_t *value);
 
+/* Room for the text of any value. */
+#define POLICY_COMMUNITY_TEXT_MAX 64
+
+/*
+ * The text of a member as the schema has it: a registered name or its two or
+ * three numbers. Of an extended community the kind and the form stand before
+ * it, for what is none of them the type and sub-type, of an open member alone.
+ */
+extern void policy_community_say(const void *value, char *buf, size_t len);
+extern void policy_large_community_say(const void *value, char *buf, size_t len);
+extern void policy_ext_community_say(const void *value, bool open, char *buf, size_t len);
+
 /* POSIX extended regular expressions, each compared with the text of one value. */
 struct policy_pattern_set;
 
@@ -62,6 +74,9 @@ struct policy_pattern_set;
 extern struct policy_pattern_set *policy_pattern_set_new(const char *const *patterns, size_t count,
 							 size_t *bad);
 extern void policy_pattern_set_free(struct policy_pattern_set *set);
+/* The patterns as they were given, numbered from 0. */
+extern size_t policy_pattern_set_count(const struct policy_pattern_set *set);
+extern const char *policy_pattern_set_text(const struct policy_pattern_set *set, size_t index);
 /* Whether a pattern matches the text of one value, for a removal by patterns. */
 extern bool policy_pattern_set_match(const struct policy_pattern_set *set, const char *text);
 

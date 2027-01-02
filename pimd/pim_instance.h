@@ -13,7 +13,7 @@
 #include "pim_bsm.h"
 #include "pim_vxlan_instance.h"
 #include "pim_oil.h"
-#include "pim_routemap.h"
+#include "pim_filter.h"
 #include "pim_upstream.h"
 #include "pim_mroute.h"
 #include "pim_autorp.h"
@@ -69,11 +69,12 @@ struct pim_instance {
 
 	struct {
 		enum pim_spt_switchover switchover;
-		char *plist;
+		/* The list of the groups that stay, held also while nothing defines it. NULL: all */
+		struct policy_config *plist;
 	} spt;
 
-	/* The name of the register-accept prefix-list */
-	char *register_plist;
+	/* The list of the sources of Register messages, held. NULL: every source */
+	struct policy_config *register_plist;
 
 	struct hash *nht_hash;
 	struct pim_lookup_mode_head rpf_mode;
@@ -175,8 +176,8 @@ struct pim_instance {
 	struct {
 		/** Embedded RP enable state. */
 		bool enable;
-		/** Embedded RP group prefix list. */
-		char *group_list;
+		/** Embedded RP group prefix list, held also while nothing defines it. NULL: all groups */
+		struct policy_config *group_list;
 		/** Maximum allowed number of embedded RPs at a time. */
 		uint32_t maximum_rps;
 

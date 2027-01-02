@@ -281,8 +281,8 @@ static void sequence(unsigned long number)
 
 	memset(&model, 0, sizeof(model));
 	keeping = false;
-	object[0] = policy_object_define(POLICY_ROUTE_MAP, 0, POLICY_SPACE_CONFIG, object_name[0]);
-	object[1] = policy_object_hold_name(POLICY_ROUTE_MAP, 0, POLICY_SPACE_CONFIG,
+	object[0] = policy_object_define(POLICY_STATEMENT, 0, POLICY_SPACE_CONFIG, object_name[0]);
+	object[1] = policy_object_hold_name(POLICY_STATEMENT, 0, POLICY_SPACE_CONFIG,
 					    object_name[1]);
 	model.own = 3;
 	memset(sequence_text, 0, sizeof(sequence_text));
@@ -307,7 +307,7 @@ int main(int argc, char **argv)
 	bool failed = false;
 	unsigned int i;
 
-	policy_object_ops_set(POLICY_ROUTE_MAP, &test_ops);
+	policy_object_ops_set(POLICY_STATEMENT, &test_ops);
 	for (i = 0; i < LENGTH; i++)
 		count *= EVENTS;
 	for (number = 0; number < count; number++)

@@ -14,7 +14,6 @@
 #include "stream.h"
 #include "ringbuf.h"
 #include "memory.h"
-#include "plist.h"
 #include "workqueue.h"
 #include "queue.h"
 #include "filter.h"

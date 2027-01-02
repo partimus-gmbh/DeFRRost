@@ -127,12 +127,17 @@ Package: frr-pythontools
 Architecture: all
 Depends: frr (<< ${source:Upstream-Version}.0-~),
          frr (>= ${source:Version}~),
+         libyang-tools (>= 6.4.13),
          python3:any,
          ${misc:Depends}
 Description: FRRouting suite - Python tools
  The FRRouting suite uses a small Python tool to provide configuration
  reload functionality, particularly useful when the interactive configuration
  shell is not used.
+ .
+ frr-convert turns the configuration of an older version into the format that
+ this version reads. The daemons name it when they refuse an old file. It checks
+ the result with yanglint of libyang-tools.
  .
  Without this package installed, "reload" (as a systemd or init script
  invocation) will not work for the FRR daemons.

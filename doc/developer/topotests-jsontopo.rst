@@ -80,7 +80,7 @@ repository hierarchy looks like this:
    ...
    ./lib # shared test/topology functions
    ./lib/topojson.py # library to create topology and configurations dynamically from json file
-   ./lib/common_config.py # library to create protocol's common configurations ex- static_routes, prefix_lists, route_maps etc.
+   ./lib/common_config.py # library to create protocol's common configurations ex- static_routes, policy etc.
    ./lib/bgp.py # library to create and test bgp configurations
 
 Defining the Topology and initial configuration in JSON file
@@ -360,7 +360,8 @@ Optional keywords/options in JSON:
 * ``holddowntimer`` : Hold down timer for BGP neighbor
 * ``static_routes`` : create static routes for routers
 * ``redistribute`` : redistribute static and/or connected routes
-* ``prefix_lists`` : create Prefix-lists for routers
+* ``policy`` : the prefix lists, community lists and policy statements of the
+  router, as data of ``/policy`` (``lib/policy_statements.py``)
 
 Building topology and configurations
 """"""""""""""""""""""""""""""""""""

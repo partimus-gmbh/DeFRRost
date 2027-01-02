@@ -4,9 +4,9 @@
 # Copyright (c) 2026 Robin Christ for partimus GmbH
 #
 """
-The export-route-map of a tenant judges each IP prefix route that the tenant
+The export-policy of a tenant judges each IP prefix route that the tenant
 originates: those of its own routes, the default route of originate-default-route
-and the subnet of a bridge domain. "set evpn gateway-ip" gives such a route its
+and the subnet of a bridge domain. "evpn gateway-ip" gives such a route its
 gateway IP, whatever gateway-ip says. A route with a gateway IP has no Router's MAC
 beside it (RFC 9136 Table 1), one without has that of fw1. See wan_default_common.py
 for the topology, fw1 is FRR as the firewall. No packets here.
@@ -24,7 +24,17 @@ sys.path.append(os.path.join(CWD, "../"))
 sys.path.append(CWD)
 
 # pylint: disable=C0413
-from lib import policy_model, topotest
+from lib.policy_statements import (
+    ROOT,
+    at_prefix_list,
+    at_statement,
+    entry,
+    policy,
+    prefix_list,
+    statement,
+    written,
+)
+from lib import topotest
 from lib.mgmt_edit import SERVICES, edits_ok, edits_refused, vrf_xpath
 from lib.topogen import get_topogen
 
@@ -54,7 +64,7 @@ L3VNI = 4001
 SUBNET = {"ipv4": "10.0.100.0/24", "ipv6": "2001:db8:100::/64"}
 OTHER = {"ipv4": "10.0.100.99", "ipv6": "2001:db8:100::99"}
 NONE = dict.fromkeys(FAMILIES)
-NEEDS = "the map has no IP prefix route to judge"
+NEEDS = "the policy has no IP prefix route to judge"
 
 
 def setup_module(mod):
@@ -75,47 +85,28 @@ def teardown_module(_mod):
 #
 
 
-def _gateway(family, address):
-    return policy_model.action("set-evpn-gateway-ip-" + family, address)
+def _gateway(address):
+    "The entry that accepts every route with the gateway IP address."
+    return entry(10, {}, {"evpn": {"gateway-ip": address}})
 
 
 def _named(name, family, *entries):
-    return policy_model.route_map(name + family[-1], *entries)
-
-
-def _permits(name, family, *prefixes):
-    "The entry of a map that permits what the prefix-list name has."
-    condition = policy_model.match(family + "-prefix-list", name + family[-1])
-    return policy_model.entry(10, "permit", matches=[condition])
+    return statement(name + family[-1], *entries, default="reject")
 
 
 def _maps():
     """The maps, one of each name for a family: GATEWAY sets the floating address as
-    gateway IP, HOP as next hop, WRONG has the gateway IP of the other family, LIST
-    permits the subnet of bd100 alone."""
-    maps, lists = [], []
+    gateway IP, PLAIN sets nothing, LIST permits the subnet of bd100 alone."""
+    made = []
     for family in FAMILIES:
-        other = FAMILIES[1 - FAMILIES.index(family)]
-        hop = "ipv4-next-hop" if family == "ipv4" else "ipv6-nexthop-global"
-        for name, action in (
-            ("GATEWAY", _gateway(family, FLOATING[family])),
-            ("HOP", policy_model.action(hop, FLOATING[family])),
-            ("WRONG", _gateway(other, FLOATING[other])),
-        ):
-            entry = policy_model.entry(10, "permit", actions=[action])
-            maps.append(_named(name, family, entry))
-        maps.append(_named("LIST", family, _permits("LIST", family)))
-        lists.append(
-            policy_model.prefix_list(
-                family,
-                "LIST" + family[-1],
-                policy_model.prefix(10, "permit", SUBNET[family]),
-            )
-        )
-    return [
-        ("merge", policy_model.FILTERS, policy_model.filters(prefix_lists=lists)),
-        ("merge", policy_model.ROUTE_MAPS, policy_model.route_maps(*maps)),
-    ]
+        name = "LIST" + family[-1]
+        made += [
+            _named("GATEWAY", family, _gateway(FLOATING[family])),
+            _named("PLAIN", family, entry(10, {})),
+            _named("LIST", family, entry(10, {"prefix-list": name})),
+            prefix_list(name, SUBNET[family]),
+        ]
+    return [written(each) for each in made]
 
 
 def _advertises(route_map=None, **leaves):
@@ -125,7 +116,7 @@ def _advertises(route_map=None, **leaves):
     for family in FAMILIES:
         data[family] = {name.replace("_", "-"): value for name, value in leaves.items()}
         if route_map:
-            data[family]["export-route-map"] = route_map + family[-1]
+            data[family]["export-policy"] = [route_map + family[-1]]
     return [
         ("remove", PREFIX_ROUTES, None),
         ("merge", PREFIX_ROUTES, {"frr-services:ip-prefix-routes": data}),
@@ -235,13 +226,12 @@ def _expect(default=None, subnet=None, since=0):
 
 
 @pytest.mark.parametrize("gateway_ip", ["enable", "disable", "unset"])
-@pytest.mark.parametrize("route_map", ["GATEWAY", "HOP", "WRONG"])
+@pytest.mark.parametrize("route_map", ["GATEWAY", "PLAIN"])
 @pytest.mark.parametrize("source", ["static", "originated"])
 def test_gateway_ip_and_the_map(fw1, source, route_map, gateway_ip):
-    """The gateway IP that the map sets counts whatever gateway-ip says, the next hop
-    that it sets with gateway-ip enable alone. The address of the other family is none
-    for the route: with gateway-ip enable a static route has its own next hop, and an
-    originated one has none."""
+    """The gateway IP that the map sets counts whatever gateway-ip says. Without one,
+    and with gateway-ip enable, a static route has its own next hop, and an originated
+    one has none."""
     leaves = {"advertise": "enable"}
     if gateway_ip != "unset":
         leaves["gateway_ip"] = gateway_ip
@@ -251,11 +241,57 @@ def test_gateway_ip_and_the_map(fw1, source, route_map, gateway_ip):
         fw1, _static_default(source == "static") + _advertises(route_map, **leaves)
     )
     wanted = NONE
-    if route_map == "GATEWAY" or (route_map == "HOP" and gateway_ip == "enable"):
+    if route_map == "GATEWAY":
         wanted = FLOATING
-    elif route_map == "WRONG" and gateway_ip == "enable" and source == "static":
+    elif gateway_ip == "enable" and source == "static":
         wanted = {"ipv4": "203.0.113.1", "ipv6": "2001:db8:113::1"}
     _expect(default=wanted)
+
+
+# what no map of a tenant's export sets, by the family of its binding
+REFUSED = [
+    (
+        "ipv4",
+        {"next-hop": {"ipv4-address": FLOATING["ipv4"]}},
+        "Use evpn gateway-ip for the gateway of the route.",
+    ),
+    (
+        "ipv6",
+        {"next-hop": {"ipv6-global": FLOATING["ipv6"]}},
+        "Use evpn gateway-ip for the gateway of the route.",
+    ),
+    (
+        "ipv4",
+        {"evpn": {"gateway-ip": FLOATING["ipv6"]}},
+        "The gateway IP is of the other family than the IPv4 prefixes of this binding.",
+    ),
+    (
+        "ipv6",
+        {"evpn": {"gateway-ip": FLOATING["ipv4"]}},
+        "The gateway IP is of the other family than the IPv6 prefixes of this binding.",
+    ),
+]
+
+
+@pytest.mark.parametrize(
+    "family,action,message",
+    REFUSED,
+    ids=["next-hop-4", "next-hop-6", "other-family-4", "other-family-6"],
+)
+def test_map_refused(fw1, family, action, message):
+    """A next hop, which is always this VTEP, and a gateway IP of the other family are
+    refused where a tenant's export binds the map. The routes stay as they are."""
+    leaves = {"advertise": "enable", "originate_default_route": "enable"}
+    edits_ok(fw1, _static_default(False) + _advertises("GATEWAY", **leaves))
+    _expect(default=FLOATING)
+    changed = _named("GATEWAY", family, entry(10, {}, action))
+    edits_refused(
+        fw1,
+        [written(changed)],
+        message,
+        [ROOT],
+        lambda: _expect(default=FLOATING),
+    )
 
 
 def test_gateway_ip_edited(fw1):
@@ -266,24 +302,15 @@ def test_gateway_ip_edited(fw1):
         + _advertises("GATEWAY", advertise="enable", originate_default_route="enable"),
     )
     _expect(default=FLOATING)
-    maps = [
-        _named(
-            "GATEWAY",
-            family,
-            policy_model.entry(10, actions=[_gateway(family, OTHER[family])]),
-        )
-        for family in FAMILIES
-    ]
-    edits_ok(fw1, [("merge", policy_model.ROUTE_MAPS, policy_model.route_maps(*maps))])
+    maps = [_named("GATEWAY", family, _gateway(OTHER[family])) for family in FAMILIES]
+    edits_ok(fw1, [("merge", ROOT, policy(*maps))])
     _expect(default=OTHER)
     edits_ok(
         fw1,
         [
             (
                 "remove",
-                policy_model.at_action(
-                    "GATEWAY" + family[-1], 10, "set-evpn-gateway-ip-" + family
-                ),
+                at_statement("GATEWAY" + family[-1], 10) + "/action/evpn/gateway-ip",
                 None,
             )
             for family in FAMILIES
@@ -303,7 +330,8 @@ def _warnings(fw1):
     return {
         family: sum(
             "originate-default-route is enabled" in line
-            and "LIST%s denies %s:" % (family[-1], DEFAULT[family]) in line
+            and "export-policy LIST%s rejects %s:" % (family[-1], DEFAULT[family])
+            in line
             for line in text.splitlines()
         )
         for family in FAMILIES
@@ -325,15 +353,18 @@ def test_map_denies(fw1):
         "bgpd does not tell that the map takes the default route away: %s" % after
     )
 
-    lists = [
-        policy_model.prefix_list(
-            family,
-            "LIST" + family[-1],
-            policy_model.prefix(20, "permit", DEFAULT[family]),
+    listed = [
+        (
+            "merge",
+            ROOT,
+            policy(
+                *[
+                    prefix_list("LIST" + family[-1], DEFAULT[family])
+                    for family in FAMILIES
+                ]
+            ),
         )
-        for family in FAMILIES
     ]
-    listed = [("merge", policy_model.FILTERS, policy_model.filters(prefix_lists=lists))]
     edits_ok(fw1, listed)
     _expect(default=NONE, subnet=NONE)
     edits_ok(
@@ -341,7 +372,7 @@ def test_map_denies(fw1):
         [
             (
                 "remove",
-                policy_model.at_prefix_list(family, "LIST" + family[-1], 20),
+                at_prefix_list("LIST" + family[-1], DEFAULT[family]),
                 None,
             )
             for family in FAMILIES
@@ -407,22 +438,28 @@ def test_subnet_alone(fw1):
     _expect(subnet=FLOATING)
     edits_ok(fw1, _advertises("LIST"))
     _expect(subnet=NONE)
-    entry = policy_model.entry(5, "deny")
-    maps = [_named("LIST", family, entry) for family in FAMILIES]
-    edits_ok(fw1, [("merge", policy_model.ROUTE_MAPS, policy_model.route_maps(*maps))])
+    in_front = [
+        written(
+            _named(
+                "LIST",
+                family,
+                entry(5, {}, "reject"),
+                entry(10, {"prefix-list": "LIST" + family[-1]}),
+            )
+        )
+        for family in FAMILIES
+    ]
+    edits_ok(fw1, in_front)
     _expect()
     edits_ok(
         fw1,
-        [
-            ("remove", policy_model.at_route_map("LIST" + family[-1], 5), None)
-            for family in FAMILIES
-        ],
+        [("remove", at_statement("LIST" + family[-1], 5), None) for family in FAMILIES],
     )
     _expect(subnet=NONE)
 
 
 def test_map_without_a_route_to_judge(fw1):
-    """export-route-map needs one of advertise, originate-default-route and a subnet of
+    """export-policy needs one of advertise, originate-default-route and a subnet of
     a bridge domain of the tenant. The last one that goes is refused as the map is."""
     roots = [EVPN, BRIDGE_DOMAIN]
     edits_refused(fw1, _advertises("GATEWAY"), NEEDS, roots)

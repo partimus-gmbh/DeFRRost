@@ -19,7 +19,14 @@ CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(CWD)
 
 # pylint: disable=C0413
-from lib import policy_model
+from lib.policy_statements import (
+    at,
+    at_statement,
+    entry,
+    policy,
+    regex_list,
+    statement,
+)
 from lib.mgmt_edit import edits_ok, native_edit_ok
 
 from handover_events import (
@@ -348,34 +355,31 @@ def without_the_words(leaf, direction, on):
     "bgpd of the leaf takes the communities of a handover out of the routes."
     neighbors = [
         "/frr-vrf:vrf[name='default'][type='underlay']/frr-bgp:bgp"
-        "/neighbor[address='%s']/address-family/l2vpn-evpn/%s-route-map"
+        "/neighbor[address='%s']/address-family/l2vpn-evpn/%s-policy"
         % (LO[name], direction)
         for name in REFLECTORS
     ]
     if not on:
         for neighbor in neighbors:
             native_edit_ok(leaf, "remove", neighbor)
-        native_edit_ok(leaf, "remove", policy_model.at_route_map("WORDS"))
+        native_edit_ok(leaf, "remove", at_statement("WORDS"))
         native_edit_ok(
             leaf,
             "remove",
-            policy_model.at_community_list("WORDS", kind="extended-community-list"),
+            at("extended-community-regex-list", "WORDS"),
         )
         return
-    words = policy_model.community_list(
-        "WORDS",
-        policy_model.entry(5, "permit", regex="^handover-"),
-        form="expanded",
-    )
-    entry = policy_model.entry(
-        10,
-        "permit",
-        actions=[policy_model.action("extended-comm-list-delete", "WORDS")],
-    )
-    family = {"l2vpn-evpn": {direction + "-route-map": "WORDS"}}
+    family = {"l2vpn-evpn": {direction + "-policy": ["WORDS"]}}
     tree = {
-        **policy_model.bgp_lists(extended_community=[words]),
-        **policy_model.route_maps(policy_model.route_map("WORDS", entry)),
+        **policy(
+            regex_list("extended-community-regex-list", "WORDS", "^handover-"),
+            statement(
+                "WORDS",
+                entry(
+                    10, {}, {"extended-community": {"remove": {"regex-list": "WORDS"}}}
+                ),
+            ),
+        ),
         "frr-vrf:vrf": [
             {
                 "name": "default",

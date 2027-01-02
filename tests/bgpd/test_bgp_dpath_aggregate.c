@@ -22,7 +22,6 @@
 #include <zebra.h>
 
 #include "printfrr.h"
-#include "routemap.h"
 #include "vrf.h"
 #include "workqueue.h"
 
@@ -40,6 +39,7 @@
 #include "bgpd/bgp_route.h"
 #include "bgpd/bgp_table.h"
 
+#include "tests/bgpd/test_bgp_policies.h"
 #include "tests/bgpd/test_bgp_dpath_aggregate.h"
 #include "tests/bgpd/test_bgp_model_process.h"
 
@@ -377,7 +377,6 @@ int main(void)
 		"{\"name\":\"BLUE\",\"linux-vrf\":\"BLUE\",\"type\":\"tenant\",\"frr-bgp:bgp\":{"
 		"\"autonomous-system\":65001,\"address-family\":{\"ipv4-unicast\":{\"vpn-leaking\":{"
 		"\"import-from-instance\":[{\"instance\":\"RED\"}]}}}}}]}";
-	struct route_map *map;
 	int failed = 0;
 
 	model_process_startup();
@@ -391,8 +390,7 @@ int main(void)
 	red = bgp_lookup_by_name("RED");
 	blue = bgp_lookup_by_name("BLUE");
 	assert(base && red && blue && str2prefix("10.30.0.0/16", &summary_prefix));
-	map = route_map_get("ALL");
-	(void)route_map_index_get(map, RMAP_PERMIT, 10);
+	policy_put("ALL", "accept");
 	drain_all();
 
 	for (enum shape shape = 0; shape < SHAPES; shape++) {

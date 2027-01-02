@@ -86,9 +86,9 @@ def advertise_map(tgen, peer, condition_map):
     entry["address-family"] = {
         "ipv4-unicast": {
             "conditional-advertisement": {
-                "advertise-route-map": "AM",
+                "advertise-policy": ["AM"],
                 "condition": "exist",
-                "condition-route-map": condition_map,
+                "condition-policy": [condition_map],
             }
         }
     }

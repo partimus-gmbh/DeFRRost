@@ -21,7 +21,8 @@ With --macs the frames go round that many source MACs too.
 
 watch reads every frame that comes in at the ports, before the port's tc
 filters and before the bridge. It keeps no sample: when the socket had to drop
-a frame, "lost" in the result is not 0. An event is
+a frame, "lost" in the result is not 0. The time of a frame is that of its
+arrival, by the kernel: this process may be held for seconds. An event is
 - "returned": a frame of a sender below this node came in from above,
 - "twice": a frame of another sender came in once more, at any of the ports.
 Each event is a line of the events file at once, the first MAX_LINES of them;
@@ -53,6 +54,8 @@ SOL_PACKET = 263
 PACKET_STATISTICS = 6
 SO_RCVBUFFORCE = 33
 RCVBUF = 64 << 20
+SO_TIMESTAMPNS = 35
+STAMP = struct.Struct("@ll")
 UDP_PORT = 9
 
 _stop = False
@@ -218,12 +221,20 @@ class Seen:
         )
 
 
+def arrival(ancillary):
+    "When the frame came, by the monotonic clock. The kernel stamps it by the wall clock."
+    seconds, nanoseconds = STAMP.unpack(ancillary[0][2])
+    age = time.time() - seconds - nanoseconds / 1e9
+    return time.monotonic() - age
+
+
 def watch(args):
     "Read the ports until told to stop, then DRAIN seconds more."
     socks = {}
     for dev in args.dev:
         sock = socket.socket(socket.AF_PACKET, socket.SOCK_RAW, socket.htons(ETH_P_ALL))
         sock.setsockopt(socket.SOL_SOCKET, SO_RCVBUFFORCE, RCVBUF)
+        sock.setsockopt(socket.SOL_SOCKET, SO_TIMESTAMPNS, 1)
         sock.bind((dev, ETH_P_ALL))
         sock.setblocking(False)
         socks[sock] = dev
@@ -239,14 +250,14 @@ def watch(args):
             for sock in select.select(list(socks), [], [], 0.05)[0]:
                 for _ in range(500):
                     try:
-                        data, address = sock.recvfrom(2048)
+                        data, ancillary, _, address = sock.recvmsg(2048, 64)
                     except BlockingIOError:
                         break
                     except OSError:
                         # the port went down, the socket works again when it is up
                         break
                     if address[2] != socket.PACKET_OUTGOING:
-                        seen.take(socks[sock], data, time.monotonic())
+                        seen.take(socks[sock], data, arrival(ancillary))
             if time.monotonic() > report:
                 report = time.monotonic() + 0.2
                 write_json(args.out + ".live", seen.result(0))

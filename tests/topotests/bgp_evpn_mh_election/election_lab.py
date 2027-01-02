@@ -36,6 +36,7 @@ from lib import evpn_wire as wire
 from lib import exabgp6_peer, topotest
 from lib.evpn_df_election import AC_DF, HIGHEST, HRW, LOWEST, MODULO, elect, say
 from lib.evpn_segment import segment_entry, segment_path
+from lib.in_memory import InMemory
 from lib.mgmt_edit import edits_ok
 from lib.topogen import Topogen
 from recorded import ESI
@@ -167,11 +168,12 @@ def lab(request, manual_eor=False):
     )
     tgen.exabgp.start()
     tgen.probes = 0
+    files = InMemory(tgen.logdir)
     tgen.heard = {}
     listeners = []
     for host in ("h1", "h2", "w"):
         ports = [theirs for theirs in LEAF_AT if theirs.startswith(host + "-")]
-        tgen.heard[host] = path = os.path.join(tgen.logdir, host + "-frames")
+        tgen.heard[host] = path = files.path(host + "-frames")
         args = " ".join(["listen", shlex.quote(path)] + ports)
         listeners.append(
             tgen.gears[host].popen(
@@ -188,6 +190,7 @@ def lab(request, manual_eor=False):
     for listener in listeners:
         listener.send_signal(signal.SIGTERM)
         listener.wait(timeout=10)
+    files.keep()
     tgen.exabgp.stop()
     tgen.stop_topology()
 
@@ -343,6 +346,15 @@ def sent(tgen, name, segment=ONE):
         if route["type"] == wire.ES and route["esi"] == segment.esi
     ]
     return df_communities(routes[0]["attrs"]) if len(routes) == 1 else routes
+
+
+def has_left(tgen, name):
+    """The leaf knows that its port at ONE is down, and took its route back. Its bond looks
+    at the link from time to time: one that is up again by then was never down for it, and
+    what a host gets says nothing of that while its own port is down."""
+    topotest.expect_within(
+        lambda: sent(tgen, name), [], START, "%s has left the segment" % name
+    )
 
 
 #

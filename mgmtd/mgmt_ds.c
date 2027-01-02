@@ -262,24 +262,17 @@ unsigned int mgmt_ds_candidate_differs(unsigned int engines)
 {
 	struct mgmt_owner_event clean = { .type = MGMT_OWNER_CLEAN };
 	struct mgmt_owner_answer answer;
-	struct lyd_node *run, *cand, *diff;
 	enum cli_engine engine;
 	unsigned int differ = 0;
 
 	FOREACH_CLI_ENGINE (engine) {
 		if (!(engines & owner.differ & CLI_ENGINE_BIT(engine)))
 			continue;
-		run = yang_dnode_dup_engine(running.root.cfg_root->dnode, engine);
-		cand = yang_dnode_dup_engine(candidate.root.cfg_root->dnode, engine);
-		diff = NULL;
-		if (lyd_diff_siblings(run, cand, 0, &diff) != LY_SUCCESS || diff)
+		if (yang_dnode_engine_differs(running.root.cfg_root->dnode,
+					      candidate.root.cfg_root->dnode, engine, false))
 			differ |= CLI_ENGINE_BIT(engine);
 		else
 			clean.engines |= CLI_ENGINE_BIT(engine);
-		ly_err_clean(ly_native_ctx, NULL);
-		lyd_free_all(diff);
-		lyd_free_all(run);
-		lyd_free_all(cand);
 	}
 	if (clean.engines)
 		mgmt_ds_owner_step(&clean, &answer, NULL);
@@ -435,7 +428,7 @@ enum mgmt_ds_id mgmt_ds_holder_ds(const struct mgmt_owner_answer *answer, enum m
 void mgmt_ds_set_config(struct mgmt_ds_ctx *ds_ctx, struct nb_config *config, bool updt_cmt_rec)
 {
 	assert(ds_ctx->config_ds);
-	nb_config_replace(ds_ctx->root.cfg_root, config, true);
+	nb_config_take(ds_ctx->root.cfg_root, config);
 	if (updt_cmt_rec && ds_ctx->ds_id == MGMTD_DS_RUNNING)
 		mgmt_history_new_record(ds_ctx);
 }

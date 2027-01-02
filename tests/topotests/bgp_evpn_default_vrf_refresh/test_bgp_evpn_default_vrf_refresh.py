@@ -32,7 +32,7 @@ import sys
 
 import pytest
 from lib import topotest
-from lib import policy_model
+from lib.policy_statements import ROOT, entry, policy, statement
 from lib.common_config import kill_router_daemons, start_router_daemons
 from lib.mgmt_edit import edit_ok, edits_ok
 from lib.topogen import Topogen
@@ -156,7 +156,7 @@ def converged(r1):
         [
             ("remove", UNICAST % family + "/" + node, None)
             for family in FAMILIES
-            for node in ("import-route-map", "prefix-limit")
+            for node in ("import-policy", "prefix-limit")
         ],
     )
     all_paths_on_new_session(r1)
@@ -233,14 +233,14 @@ def test_inbound_policy(tgen, family):
         unicast,
         {
             "frr-bgp:%s-unicast"
-            % family: {"import-route-map": "not-third-%s" % family[-1]}
+            % family: {"import-policy": ["not-third-%s" % family[-1]]}
         },
     )
     expect(refresh_ended(r1, before), "the refresh of the route-map")
     imports_held(r1, family, refused)
 
     before = marks(r1)
-    edit_ok(r1, "remove", unicast + "/import-route-map")
+    edit_ok(r1, "remove", unicast + "/import-policy")
     expect(refresh_ended(r1, before), "the refresh without the route-map")
     imports_held(r1, family)
 
@@ -291,15 +291,18 @@ def evpn_routes_change(tgen):
     has, in place."""
     r1 = tgen.gears["r1"]
     metric = next(METRICS)
-    entry = policy_model.entry(
-        10, "permit", actions=[policy_model.action("set-metric", metric)]
-    )
-    route_maps = [policy_model.route_map(name, entry) for name in ("evpn-4", "evpn-6")]
     edit_ok(
         tgen.gears["r2"],
         "merge",
-        policy_model.ROUTE_MAPS,
-        policy_model.route_maps(*route_maps),
+        ROOT,
+        policy(
+            *[
+                statement(
+                    name, entry(10, {}, {"metric": {"set": metric}}), default="reject"
+                )
+                for name in ("evpn-4", "evpn-6")
+            ]
+        ),
     )
 
     def changed(family, prefix):

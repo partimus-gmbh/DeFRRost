@@ -37,7 +37,7 @@ sys.path.append(CWD)
 
 # pylint: disable=C0413
 from lib import bgp_copies
-from lib import policy_model
+from lib.policy_statements import entry, policy, statement
 from lib.mgmt_edit import (
     config_loads_ok,
     edits_ok,
@@ -96,7 +96,7 @@ EXPORT = {
     },
     "export-route-target": {"as2": [{"global-admin": 65001, "local-admin": 101}]},
     "export-label": 101,
-    "export-route-map": "COMPUTED",
+    "export-policy": ["COMPUTED"],
 }
 
 RED = {
@@ -122,17 +122,17 @@ RED = {
 }
 
 # the export route-map of RED: the bandwidth by the number of multipaths
-COMPUTED_MAP = policy_model.route_maps(
-    policy_model.route_map(
+COMPUTED_MAP = policy(
+    statement(
         "COMPUTED",
-        policy_model.entry(
+        entry(
             10,
-            "permit",
-            actions=[
-                policy_model.action(
-                    "set-extcommunity-lb", {"lb-type": "computed-bandwidth"}
-                )
-            ],
+            {},
+            {
+                "extended-community": {
+                    "link-bandwidth": {"type": "number-of-multipaths"}
+                }
+            },
         ),
     )
 )

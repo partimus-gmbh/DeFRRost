@@ -13,10 +13,6 @@ module frr-pim {
     prefix frr-interface;
   }
 
-  import frr-route-map {
-    prefix frr-route-map;
-  }
-
   import frr-routing {
     prefix "frr-rt";
   }
@@ -27,6 +23,10 @@ module frr-pim {
 
   import ietf-inet-types {
     prefix "inet";
+  }
+
+  import frr-policy {
+    prefix frr-policy;
   }
 
   organization
@@ -76,12 +76,6 @@ module frr-pim {
     base frr-rt:routing-protocol;
     description
       "'Pim' routing pseudo-protocol.";
-  }
-
-  typedef plist-ref {
-    type string;
-    description
-      "Reference to a policy list.";
   }
 
   typedef access-list-ref {
@@ -219,13 +213,23 @@ module frr-pim {
         "RPF lookup modes.";
 
       leaf group-list {
-        type plist-ref;
+        type union {
+          type frr-policy:loose-prefix-list-ref;
+          type string {
+            length "0";
+          }
+        }
         description
           "Multicast group prefix list.";
       }
 
       leaf source-list {
-        type plist-ref;
+        type union {
+          type frr-policy:loose-prefix-list-ref;
+          type string {
+            length "0";
+          }
+        }
         description
           "Unicast source address prefix list.";
       }
@@ -319,27 +323,27 @@ module frr-pim {
       }
 
       leaf spt-infinity-prefix-list {
+        type frr-policy:loose-prefix-list-ref;
         when "../spt-action = 'PIM_SPT_INFINITY'" {
           description
-            "This leaf is only valid when the spt action
-             is PIM_SPT_INFINITY.";
+            "This leaf is only valid when the spt action              is
+             PIM_SPT_INFINITY.";
         }
-        type plist-ref;
         description
           "Prefix-List to control which groups to switch.";
       }
     }
 
     leaf ssm-prefix-list {
-        type plist-ref;
-        description
-          "Prefix-list used to define Source-Specific Multicast address range.";
+      type frr-policy:loose-prefix-list-ref;
+      description
+        "Prefix-list used to define Source-Specific Multicast address range.";
     }
 
     leaf dm-prefix-list {
-        type plist-ref;
-        description
-          "Prefix-list used to define Dense Mode Multicast address range.";
+      type frr-policy:loose-prefix-list-ref;
+      description
+        "Prefix-list used to define Dense Mode Multicast address range.";
     }
 
 
@@ -517,15 +521,16 @@ module frr-pim {
     }
 
     leaf register-accept-list {
-        type plist-ref;
-        description
-          "Only accept registers from a specific source prefix list.";
+      type frr-policy:loose-prefix-list-ref;
+      description
+        "Only accept registers from a specific source prefix list.";
     }
 
-    leaf pim-join-route-map {
-      type frr-route-map:route-map-ref;
+    leaf pim-join-policy {
+      type frr-policy:loose-policy-ref;
       description
-        "Pass PIM joins through specified route-map.";
+        "Only the joins for groups and sources that this policy accepts are
+         taken. Unset: all.";
     }
   } // global-pim-config-attributes
 
@@ -594,13 +599,14 @@ module frr-pim {
     }
 
     leaf neighbor-filter-prefix-list {
-      type plist-ref;
+      type frr-policy:loose-prefix-list-ref;
       description
-        "Optional prefix list restricting which IP source addresses may act as PIM
-         neighbors on this interface (evaluated for Hello, Join/Prune, and Assert
-         processing alongside other PIM interface checks). This is an additional
-         operator filter only; it does not independently enforce IPv6 link-local or
-         IPv4 connected-subnet requirements on the packet source.";
+        "Optional prefix list restricting which IP source addresses may act
+         as PIM neighbors on this interface (evaluated for Hello,
+         Join/Prune, and Assert processing alongside other PIM interface
+         checks). This is an additional operator filter only; it does not
+         independently enforce IPv6 link-local or IPv4 connected-subnet
+         requirements on the packet source.";
     }
 
     leaf join-prune-interval {
@@ -703,7 +709,7 @@ module frr-pim {
     }
 
     leaf allow-rp-rp-list {
-      type plist-ref;
+      type frr-policy:loose-prefix-list-ref;
       description
         "Prefix-list which the RP address must match to be accepted.";
     }
@@ -722,7 +728,7 @@ module frr-pim {
     }
 
     leaf multicast-boundary-oil {
-      type plist-ref;
+      type frr-policy:loose-prefix-list-ref;
       description
         "Prefix-List to define multicast boundary by group";
     }

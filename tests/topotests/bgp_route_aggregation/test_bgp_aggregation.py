@@ -38,9 +38,9 @@ from lib.common_config import (
     create_static_routes,
     check_address_types,
     step,
-    create_route_maps,
-    create_prefix_lists,
+    create_policy,
 )
+from lib.policy_statements import communities, entry, prefix_list, statement
 from lib.topolog import logger
 from lib.bgp import (
     verify_bgp_convergence,
@@ -809,70 +809,40 @@ def test_route_summarisation_with_as_set_p1(request):
         )
 
     step(
-        "Configure a route-map to attach a unique community attribute value "
+        "Configure a policy to attach a unique community attribute value "
         "to each of these prefixes, while re-distributing static."
     )
 
+    networks = [NETWORK_1_1, NETWORK_1_2, NETWORK_1_3, NETWORK_1_4, NETWORK_1_5]
+    comm_ids = [0, 1, 2, 3, 4]
     for addr_type in ADDR_TYPES:
-        for (
-            pfx,
-            seq_id,
-            network,
-        ) in zip(
-            [1, 2, 3, 4, 5],
-            [10, 20, 30, 40, 50],
-            [NETWORK_1_1, NETWORK_1_2, NETWORK_1_3, NETWORK_1_4, NETWORK_1_5],
-        ):
-            prefix_list = {
-                "r1": {
-                    "prefix_lists": {
-                        addr_type: {
-                            "pf_list_{}_{}".format(addr_type, pfx): [
-                                {
-                                    "seqid": seq_id,
-                                    "network": network[addr_type],
-                                    "action": "permit",
-                                }
-                            ]
-                        }
-                    }
-                }
-            }
-            result = create_prefix_lists(tgen, prefix_list)
-            assert result is True, "Test case {} : Failed \n Error: {}".format(
-                tc_name, result
-            )
+        lists = [
+            prefix_list("pf_list_{}_{}".format(addr_type, pfx), network[addr_type])
+            for pfx, network in enumerate(networks, 1)
+        ]
+        result = create_policy(tgen, {"r1": {"policy": {"prefix-list": lists}}})
+        assert result is True, "Test case {} : Failed \n Error: {}".format(
+            tc_name, result
+        )
 
-    step("Create route-map for applying prefix-list on r1")
+    step("Create policy for applying prefix-list on r1")
 
     for addr_type in ADDR_TYPES:
-        for pfx, comm_id in zip([1, 2, 3, 4, 5], [0, 1, 2, 3, 4]):
-            route_map = {
-                "r1": {
-                    "route_maps": {
-                        "rmap_{}".format(addr_type): [
-                            {
-                                "action": "permit",
-                                "match": {
-                                    addr_type: {
-                                        "prefix_lists": "pf_list_{}_{}".format(
-                                            addr_type, pfx
-                                        )
-                                    }
-                                },
-                                "set": {"community": {"num": COMMUNITY[comm_id]}},
-                            }
-                        ]
-                    }
-                }
-            }
-
-            result = create_route_maps(tgen, route_map)
-            assert result is True, "Testcase {} :Failed \n Error: {}".format(
-                tc_name, result
+        entries = [
+            entry(
+                10 * pfx,
+                {"prefix-list": "pf_list_{}_{}".format(addr_type, pfx)},
+                {"community": {"set": communities(COMMUNITY[comm_id])}},
             )
+            for pfx, comm_id in enumerate(comm_ids, 1)
+        ]
+        made = statement("rmap_{}".format(addr_type), *entries)
+        result = create_policy(tgen, {"r1": {"policy": {"policy-statement": [made]}}})
+        assert result is True, "Testcase {} :Failed \n Error: {}".format(
+            tc_name, result
+        )
 
-    step("Re-configure redistribute static with route-map")
+    step("Re-configure redistribute static with policy")
 
     for addr_type in ADDR_TYPES:
         input_redistribute = {
@@ -885,7 +855,7 @@ def test_route_summarisation_with_as_set_p1(request):
                                     {
                                         "redist_type": "static",
                                         "attribute": {
-                                            "route-map": "rmap_{}".format(addr_type)
+                                            "policy": ["rmap_{}".format(addr_type)]
                                         },
                                     }
                                 ]
@@ -1007,60 +977,34 @@ def test_route_summarisation_with_as_set_p1(request):
             tc_name, result
         )
 
+    networks += [NETWORK_3_1, NETWORK_4_1]
+    comm_ids += [7, 8]
     for addr_type in ADDR_TYPES:
-        for (
-            pfx,
-            seq_id,
-            network,
-        ) in zip([6, 7], [60, 70], [NETWORK_3_1, NETWORK_4_1]):
-            prefix_list = {
-                "r1": {
-                    "prefix_lists": {
-                        addr_type: {
-                            "pf_list_{}_{}".format(addr_type, pfx): [
-                                {
-                                    "seqid": seq_id,
-                                    "network": network[addr_type],
-                                    "action": "permit",
-                                }
-                            ]
-                        }
-                    }
-                }
-            }
-            result = create_prefix_lists(tgen, prefix_list)
-            assert result is True, "Test case {} : Failed \n Error: {}".format(
-                tc_name, result
-            )
+        lists = [
+            prefix_list("pf_list_{}_{}".format(addr_type, pfx), network[addr_type])
+            for pfx, network in enumerate(networks, 1)
+        ]
+        result = create_policy(tgen, {"r1": {"policy": {"prefix-list": lists}}})
+        assert result is True, "Test case {} : Failed \n Error: {}".format(
+            tc_name, result
+        )
 
-    step("Create route-map for applying prefix-list on r1")
+    step("Create policy for applying prefix-list on r1")
 
     for addr_type in ADDR_TYPES:
-        for pfx, comm_id in zip([6, 7], [7, 8]):
-            route_map = {
-                "r1": {
-                    "route_maps": {
-                        "rmap_{}".format(addr_type): [
-                            {
-                                "action": "permit",
-                                "match": {
-                                    addr_type: {
-                                        "prefix_lists": "pf_list_{}_{}".format(
-                                            addr_type, pfx
-                                        )
-                                    }
-                                },
-                                "set": {"community": {"num": COMMUNITY[comm_id]}},
-                            }
-                        ]
-                    }
-                }
-            }
-
-            result = create_route_maps(tgen, route_map)
-            assert result is True, "Testcase {} :Failed \n Error: {}".format(
-                tc_name, result
+        entries = [
+            entry(
+                10 * pfx,
+                {"prefix-list": "pf_list_{}_{}".format(addr_type, pfx)},
+                {"community": {"set": communities(COMMUNITY[comm_id])}},
             )
+            for pfx, comm_id in enumerate(comm_ids, 1)
+        ]
+        made = statement("rmap_{}".format(addr_type), *entries)
+        result = create_policy(tgen, {"r1": {"policy": {"policy-statement": [made]}}})
+        assert result is True, "Testcase {} :Failed \n Error: {}".format(
+            tc_name, result
+        )
 
     step(
         "Verify on R3 when route is added within the summary range, aggregated"

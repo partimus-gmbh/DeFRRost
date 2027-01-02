@@ -15,7 +15,6 @@
 
 #include "filter.h"
 #include "log.h"
-#include "routemap.h"
 #include "vrf.h"
 
 #include "ospf_memory.h"
@@ -99,11 +98,8 @@ struct ospf_redist {
 			      -1 means metric value is not set. */
 	} dmetric;
 
-	/* For redistribute route map: held, also while nothing defines it. NULL: none. */
-	struct route_map *route_map;
-#define ROUTEMAP_NAME(R) ((R)->route_map ? (R)->route_map->name : NULL)
-/* NULL while nothing defines the map */
-#define ROUTEMAP(R) (route_map_live((R)->route_map))
+	/* what the routes pass: held, also while nothing defines its policy. NULL: none */
+	struct policy_chain *policy;
 };
 
 /* OSPF area flood reduction info */
@@ -566,8 +562,8 @@ struct ospf_area {
 	/* Area acceptance list. */
 	struct access_list *import_list;
 	/* Type 3 LSA Area prefix-list. */
-	struct prefix_list *plist_in;
-	struct prefix_list *plist_out;
+	struct policy_config *prefixes_in;
+	struct policy_config *prefixes_out;
 
 	/* NSSA default-information-originate */
 	struct {
@@ -775,8 +771,6 @@ extern void ospf_area_del_if(struct ospf_area *oa, struct ospf_interface *oi);
 
 extern void ospf_interface_area_set(struct ospf *ospf, struct interface *ifp);
 extern void ospf_interface_area_unset(struct ospf *ospf, struct interface *ifp);
-
-extern void ospf_route_map_init(void);
 
 extern void ospf_master_init(struct event_loop *master);
 extern void ospf_vrf_init(void);

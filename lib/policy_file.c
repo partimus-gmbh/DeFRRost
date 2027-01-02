@@ -11,6 +11,10 @@
 #include "model_driven.h"
 #include "policy_file.h"
 #include "printfrr.h"
+#include "vty.h"
+
+/* converts the file that is named behind it */
+#define CONVERTER "frr-convert"
 
 #define FILTERS	       "frr-filter:lib"
 #define BINDING	       "route-map"
@@ -45,21 +49,54 @@ static void skip_space(struct scan *scan)
 			scan->line++;
 }
 
-/* Behind the quote that opens a string: its bytes as they stand, cut at the size of buf. */
+/*
+ * The character of the escape at the backslash at, and its length in *len. 0
+ * for one that is not printable ASCII, for one that is cut and for none: no
+ * name that is looked for has them, and the message prints them as they stand.
+ */
+static char escaped(const char *at, const char *end, size_t *len)
+{
+	unsigned int code = 0;
+
+	*len = MIN(end - at, 2);
+	if (*len < 2)
+		return 0;
+	if (at[1] == '"' || at[1] == '\\' || at[1] == '/')
+		return at[1];
+	if (at[1] != 'u' || end - at < 6)
+		return 0;
+	for (int i = 2; i < 6; i++) {
+		if (!isxdigit((unsigned char)at[i]))
+			return 0;
+		code = code * 16 + (isdigit((unsigned char)at[i])
+					    ? at[i] - '0'
+					    : tolower((unsigned char)at[i]) - 'a' + 10);
+	}
+	if (code < ' ' || code > '~')
+		return 0;
+	*len = 6;
+	return code;
+}
+
+/* Behind the quote that opens a string: its text, cut at the size of buf. */
 static void read_string(struct scan *scan, char *buf, size_t size)
 {
-	size_t used = 0;
+	size_t used = 0, len;
+	char one;
 
-	for (; scan->at < scan->end && *scan->at != '"'; scan->at++) {
-		if (*scan->at == '\n')
-			scan->line++;
-		if (used + 1 < size)
-			buf[used++] = *scan->at;
-		if (*scan->at == '\\' && scan->at + 1 < scan->end) {
-			scan->at++;
+	for (; scan->at < scan->end && *scan->at != '"'; scan->at += len) {
+		len = 1;
+		one = *scan->at == '\\' ? escaped(scan->at, scan->end, &len) : *scan->at;
+		if (one) {
 			if (used + 1 < size)
-				buf[used++] = *scan->at;
+				buf[used++] = one;
+		} else {
+			for (size_t i = 0; i < len && used + 1 < size; i++)
+				buf[used++] = scan->at[i];
 		}
+		for (size_t i = 0; i < len; i++)
+			if (scan->at[i] == '\n')
+				scan->line++;
 	}
 	buf[used] = '\0';
 	if (scan->at < scan->end)
@@ -145,31 +182,40 @@ bool policy_section_is_old(const char *json, size_t len, unsigned int line,
 
 enum policy_file_answer policy_file_ask(const char *text, size_t len, struct policy_file_old *old)
 {
-	/* the divider with the word behind it. A longer line is none. */
-	char divider[128];
-	const char *at = text, *next, *end = text + len;
+	/*
+	 * The loader takes a line that is longer than its buffer in pieces, and
+	 * looks for the divider in each (config_text_from_file()).
+	 */
+	char piece[VTY_BUFSIZ];
+	const char *newline;
+	unsigned int line = 1;
+	size_t size;
 
 	if (!text)
 		return POLICY_FILE_NOT_THERE;
-	for (unsigned int line = 1; at < end; line++, at = next) {
-		next = memchr(at, '\n', end - at);
-		next = next ? next + 1 : end;
-		if ((size_t)(next - at) >= sizeof(divider))
-			continue;
-		memcpy(divider, at, next - at);
-		divider[next - at] = '\0';
-		if (yang_config_section_is_divider(divider, NULL))
-			return policy_section_is_old(next, end - next, line + 1, old)
-				       ? POLICY_FILE_OLD_FORMAT
-				       : POLICY_FILE_READ;
+	while (len) {
+		size = MIN(len, sizeof(piece) - 1);
+		newline = memchr(text, '\n', size);
+		if (newline)
+			size = newline + 1 - text;
+		memcpy(piece, text, size);
+		piece[size] = '\0';
+		text += size;
+		len -= size;
+		if (newline)
+			line++;
+		if (yang_config_section_is_divider(piece, NULL))
+			return policy_section_is_old(text, len, line, old) ? POLICY_FILE_OLD_FORMAT
+									   : POLICY_FILE_READ;
 	}
 	return POLICY_FILE_READ;
 }
 
-int policy_file_say(char *buf, size_t size, const char *path, const struct policy_file_old *old)
+int policy_file_say(char *buf, size_t size, const char *what, const char *path,
+		    const struct policy_file_old *old)
 {
 	return snprintfrr(buf, size,
-			  "%s: routing policy in the format before /policy (\"%s\" in line %u). Nothing of this file was loaded.\n"
-			  "Convert it with: policy-migrate %s\n",
-			  path, old->name, old->line, path);
+			  "%s: routing policy in the format before /policy (\"%s\" in line %u). Nothing of it was loaded.%s%s",
+			  what, old->name, old->line,
+			  path ? "\nConvert it with: " CONVERTER " " : "", path ?: "");
 }

@@ -20,9 +20,7 @@
 #include "network.h"
 #include "memory.h"
 #include "filter.h"
-#include "routemap.h"
 #include "log.h"
-#include "plist.h"
 #include "linklist.h"
 #include "workqueue.h"
 #include "hash.h"
@@ -459,7 +457,7 @@ struct stream *bpacket_reformat_for_peer(struct bpacket *pkt,
 		 * The session's IPv6 global next hop. A session without one
 		 * sends its IPv4 next hop as an IPv4-mapped IPv6 address
 		 * where the next hop is the session's own. A next hop of the
-		 * route or of a route-map goes out as it is.
+		 * route or of a policy goes out as it is.
 		 */
 		session_v6nhg = &nh->v6_global;
 		if (IN6_IS_ADDR_UNSPECIFIED(&nh->v6_global) && nh->v4.s_addr != INADDR_ANY) {
@@ -561,7 +559,7 @@ struct stream *bpacket_reformat_for_peer(struct bpacket *pkt,
 		stream_get_from(&v4nh, s, vec->offset + 1, 4);
 		mod_v4nh = &v4nh;
 
-		/* No route-map changes allowed for EVPN nexthops. */
+		/* No policy changes allowed for EVPN nexthops. */
 		if (v4nh.s_addr == INADDR_ANY) {
 			mod_v4nh = &nh->v4;
 			nh_modified = 1;

@@ -45,7 +45,7 @@ VRF = "GREEN"
 ROUTER_ID = "10.9.9.9"
 PREFIX = "10.99.0.0/24"
 ROUTER = dict(
-    install_filter("static", "DENY"),
+    install_filter("static", ["DENY"]),
     **{
         "router-id": ROUTER_ID,
         "mpls-fec-nexthop-resolution": True,

@@ -48,6 +48,9 @@ enum cli_engine {
 extern const char *cli_engine_name(enum cli_engine engine);
 
 struct lysc_node;
+/* True for a module that carries frr-cli:model-driven as its own statement. */
+extern bool yang_module_is_model_driven(const struct lys_module *module);
+
 /* The engine that owns the schema tree snode is part of, decided by the
  * tree's top-level node.
  */
@@ -78,6 +81,16 @@ extern const char *yang_xpath_top_name(const char *xpath, char *buf, size_t size
  */
 extern unsigned int yang_dnode_engines_differ(const struct lyd_node *a, const struct lyd_node *b);
 
+/* Whether the trees of engine differ between a and b (with their siblings).
+ * With defaults every node counts, and a value set explicitly differs from the
+ * same value as an implicit default. Without, an implicit node is as good as
+ * none: two trees that differ in implicit nodes alone are the same, a value
+ * set explicitly still differs from its implicit default. Neither tree is
+ * copied or changed.
+ */
+extern bool yang_dnode_engine_differs(const struct lyd_node *a, const struct lyd_node *b,
+				      enum cli_engine engine, bool defaults);
+
 /* A copy of the top-level trees of tree (and its siblings) that engine owns,
  * NULL when there are none. A copy fails only when memory does, and that
  * stops the process as yang_dnode_dup() does.
@@ -88,6 +101,8 @@ extern struct lyd_node *yang_dnode_dup_engine(const struct lyd_node *tree, enum 
  * of src, as src has them: for a copy between datastores, which have their
  * implicit default nodes. None is added, for that costs more than the copy
  * itself. Data that may lack them goes through yang_dnode_replace_engine().
+ * Trees of *dst that hold the nodes of src already stay, with the flags of src:
+ * the result is the same, and nothing is copied.
  */
 extern void yang_dnode_copy_engine(struct lyd_node **dst, const struct lyd_node *src,
 				   enum cli_engine engine);

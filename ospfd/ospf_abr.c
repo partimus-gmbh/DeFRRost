@@ -15,7 +15,8 @@
 #include "table.h"
 #include "vty.h"
 #include "filter.h"
-#include "plist.h"
+#include "policy_config.h"
+#include "policy_prefix_set.h"
 #include "log.h"
 
 #include "ospfd/ospfd.h"
@@ -792,26 +793,18 @@ static int ospf_abr_nexthops_belong_to_area(struct ospf_route * or,
 
 /*
  * An area filter whose list nothing defines denies every prefix: the list
- * may not have arrived yet, and once it does its hook makes the ABR run
- * again (ospf_filter_update(), ospf_prefix_list_update()).
+ * may not have arrived yet, and once it does the ABR runs again
+ * (ospf_filter_update(), ospf_policy_step()).
  */
 static int ospf_abr_should_accept(struct prefix_ipv4 *p, struct ospf_area *area)
 {
 	return !area->import_list || access_list_apply(area->import_list, p) != FILTER_DENY;
 }
 
-static int ospf_abr_plist_in_check(struct ospf_area *area,
-				   struct ospf_route * or,
-				   struct prefix_ipv4 *p)
+bool ospf_abr_prefixes_permit(struct policy_config *prefixes, const struct prefix_ipv4 *p)
 {
-	return !area->plist_in || prefix_list_apply(area->plist_in, p) == PREFIX_PERMIT;
-}
-
-static int ospf_abr_plist_out_check(struct ospf_area *area,
-				    struct ospf_route * or,
-				    struct prefix_ipv4 *p)
-{
-	return !area->plist_out || prefix_list_apply(area->plist_out, p) == PREFIX_PERMIT;
+	return !prefixes ||
+	       policy_prefix_set_match(prefixes->prefixes.set, (const struct prefix *)p, false);
 }
 
 static void ospf_abr_announce_network(struct ospf *ospf, struct prefix_ipv4 *p,
@@ -845,7 +838,7 @@ static void ospf_abr_announce_network(struct ospf *ospf, struct prefix_ipv4 *p,
 			continue;
 		}
 
-		if (!ospf_abr_plist_in_check(area, or, p)) {
+		if (!ospf_abr_prefixes_permit(area->prefixes_in, p)) {
 			if (IS_DEBUG_OSPF_EVENT)
 				zlog_debug("%s: prefix (%s:%u:%u)%pFX was denied by prefix-list",
 					   __func__, OSPF_DEBUG_VRF(area->ospf), p);
@@ -995,11 +988,9 @@ static void ospf_abr_process_network_rt(struct ospf *ospf,
 			continue;
 		}
 
-		if (
-			or->path_type == OSPF_PATH_INTRA_AREA
-				  && !ospf_abr_plist_out_check(
-					     area, or,
-					     (struct prefix_ipv4 *)&rn->p)) {
+		if (or->path_type == OSPF_PATH_INTRA_AREA &&
+			      !ospf_abr_prefixes_permit(area->prefixes_out,
+							(struct prefix_ipv4 *)&rn->p)) {
 			if (IS_DEBUG_OSPF_EVENT)
 				zlog_debug("%s: denied by prefix-list",
 					   __func__);

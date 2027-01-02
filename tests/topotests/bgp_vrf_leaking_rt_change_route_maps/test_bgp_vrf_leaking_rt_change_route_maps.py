@@ -23,7 +23,7 @@ sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
 from lib import topotest
-from lib import policy_model
+from lib.policy_statements import entry, statement, written
 from lib.topogen import Topogen, get_topogen
 from lib.common_config import step, shutdown_bringup_interface_in_kernel
 from lib.mgmt_edit import edit_ok
@@ -80,15 +80,23 @@ def test_bgp_vrf_leaking_rt_change_route_maps():
     step("Overwrite RT list (remove rt 65500:11990 from route-map)")
     edit_ok(
         router,
-        "merge",
-        policy_model.ROUTE_MAPS,
-        policy_model.route_maps(
-            policy_model.route_map(
+        *written(
+            statement(
                 "rm",
-                policy_model.entry(
+                entry(
                     10,
-                    "permit",
-                    actions=[policy_model.action("set-extcommunity-rt", "65500:10100")],
+                    {},
+                    {
+                        "extended-community": {
+                            "add": {
+                                "route-target": {
+                                    "as2": [
+                                        {"global-admin": 65500, "local-admin": 10100}
+                                    ]
+                                }
+                            }
+                        }
+                    },
                 ),
             )
         ),

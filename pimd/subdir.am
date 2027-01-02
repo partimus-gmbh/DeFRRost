@@ -20,6 +20,7 @@ pim_common = \
 	pimd/pim_bsr_rpdb.c \
 	pimd/pim_cmd_common.c \
 	pimd/pim_errors.c \
+	pimd/pim_filter.c \
 	pimd/pim_hello.c \
 	pimd/pim_iface.c \
 	pimd/pim_ifchannel.c \
@@ -37,7 +38,6 @@ pim_common = \
 	pimd/pim_nht.c \
 	pimd/pim_oil.c \
 	pimd/pim_pim.c \
-	pimd/pim_routemap.c \
 	pimd/pim_rp.c \
 	pimd/pim_rpf.c \
 	pimd/pim_sock.c \
@@ -55,12 +55,16 @@ pim_common = \
 	pimd/pim_zebra.c \
 	pimd/pim_zlookup.c \
 	pimd/pim_vxlan.c \
+	pimd/pim_policy_ask.c \
+	pimd/pim_policy_bind.c \
 	pimd/pim_policy_clauses.c \
+	pimd/pim_policy_step.c \
 	pimd/pim_register.c \
 	pimd/pimd.c \
 	# end
 
-pimd_pimd_SOURCES = \
+# each daemon without its main()
+pim_ipv4 = \
 	$(pim_common) \
 	pimd/pim_autorp.c \
 	pimd/pim_cmd.c \
@@ -69,11 +73,15 @@ pimd_pimd_SOURCES = \
 	pimd/pim_igmp_stats.c \
 	pimd/pim_igmpv2.c \
 	pimd/pim_igmpv3.c \
-	pimd/pim_main.c \
 	pimd/pim_msdp.c \
 	pimd/pim_msdp_packet.c \
 	pimd/pim_msdp_socket.c \
 	pimd/pim_signals.c \
+	# end
+
+pimd_pimd_SOURCES = \
+	$(pim_ipv4) \
+	pimd/pim_main.c \
 	# end
 
 nodist_pimd_pimd_SOURCES = \
@@ -83,11 +91,15 @@ nodist_pimd_pimd_SOURCES = \
 	yang/frr-gmp.yang.c \
 	# end
 
-pimd_pim6d_SOURCES = \
+pim_ipv6 = \
 	$(pim_common) \
-	pimd/pim6_main.c \
 	pimd/pim6_mld.c \
 	pimd/pim6_cmd.c \
+	# end
+
+pimd_pim6d_SOURCES = \
+	$(pim_ipv6) \
+	pimd/pim6_main.c \
 	# end
 
 nodist_pimd_pim6d_SOURCES = \
@@ -106,6 +118,7 @@ noinst_HEADERS += \
 	pimd/pim_cmd.h \
 	pimd/pim_cmd_common.h \
 	pimd/pim_errors.h \
+	pimd/pim_filter.h \
 	pimd/pim_hello.h \
 	pimd/pim_iface.h \
 	pimd/pim_ifchannel.h \
@@ -131,9 +144,11 @@ noinst_HEADERS += \
 	pimd/pim_nht.h \
 	pimd/pim_oil.h \
 	pimd/pim_pim.h \
+	pimd/pim_policy_ask.h \
+	pimd/pim_policy_bind.h \
 	pimd/pim_policy_clauses.h \
+	pimd/pim_policy_step.h \
 	pimd/pim_register.h \
-	pimd/pim_routemap.h \
 	pimd/pim_rp.h \
 	pimd/pim_rpf.h \
 	pimd/pim_signals.h \

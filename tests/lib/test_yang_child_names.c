@@ -68,11 +68,13 @@ static const char names_aug_module[] =
 	"  augment \"/n:top/n:item/n:box\" { leaf in { type string; } leaf far { type string; } }\n"
 	"}\n";
 
-static const char route_map_data[] =
-	"{\"frr-route-map:lib\":{\"route-map\":[\n"
-	"{\"name\":\"a\",\"entry\":[{\"sequence\":10,\"action\":\"permit\"},\n"
-	"{\"sequence\":20,\"action\":\"deny\",\"description\":\"d\"}]},\n"
-	"{\"name\":\"b\",\"entry\":[{\"sequence\":5,\"action\":\"deny\"}]}]}}";
+static const char list_data[] =
+	"{\"frr-filter:lib\":{\"access-list\":[\n"
+	"{\"type\":\"ipv4\",\"name\":\"a\",\"remark\":\"d\",\"entry\":[\n"
+	"{\"sequence\":10,\"action\":\"permit\",\"ipv4-prefix\":\"10.0.0.0/8\"},\n"
+	"{\"sequence\":20,\"action\":\"deny\",\"ipv4-prefix\":\"10.1.0.0/16\"}]},\n"
+	"{\"type\":\"ipv4\",\"name\":\"b\",\"entry\":[\n"
+	"{\"sequence\":5,\"action\":\"deny\",\"ipv4-prefix\":\"10.0.0.0/8\"}]}]}}";
 /* clang-format on */
 
 static struct yang_module_embed names_embed = {
@@ -95,7 +97,7 @@ static const char *const models[] = {
 	"frr-static",
 	"frr-router",
 	"frr-bfd",
-	"frr-route-map",
+	"frr-filter",
 	"frr-test-names",
 	"frr-test-names-aug",
 };
@@ -340,7 +342,7 @@ static void compare_documents(void)
 	for (size_t i = 0; i <= files.gl_pathc; i++) {
 		tree = NULL;
 		if (i == files.gl_pathc)
-			tree = tree_of(route_map_data, LYD_PARSE_NO_STATE, LYD_VALIDATE_NO_STATE);
+			tree = tree_of(list_data, LYD_PARSE_NO_STATE, LYD_VALIDATE_NO_STATE);
 		else if (lyd_parse_data_path(ly_native_ctx, files.gl_pathv[i], LYD_JSON,
 					     LYD_PARSE_STRICT | LYD_PARSE_NO_STATE,
 					     LYD_VALIDATE_NO_STATE, &tree))

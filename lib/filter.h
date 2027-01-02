@@ -138,6 +138,7 @@ extern void access_list_reset(void);
  * calling the daemon's hooks: what they would update may be gone.
  */
 extern void access_list_terminate(void);
+/* Also beside the step of a daemon, then without the lists of MAC addresses (policy_hold.h). */
 extern void access_list_add_hook(void (*func)(struct access_list *));
 extern void access_list_delete_hook(void (*func)(struct access_list *));
 extern struct access_list *access_list_lookup(afi_t afi, const char *name);

@@ -24,7 +24,17 @@ seconds for the steps where a route of r2 comes and goes.
 import json
 
 import pytest
-from lib import policy_model
+from lib.policy_statements import (
+    ROOT,
+    at_prefix_list,
+    at_statement,
+    communities,
+    entry,
+    policy,
+    prefix_list,
+    statement,
+    written,
+)
 from lib.mgmt_edit import config_loads_ok, edits_ok, native_edit_ok, native_edit_refused
 from lib.topogen import Topogen
 from munet.testing.util import retry
@@ -41,10 +51,8 @@ ABSENT = "198.51.100.0/24"
 NET = "192.0.2.0/24"
 ALL = {A, B, D}
 
-RMAP = policy_model.ROUTE_MAPS
-FILTER = policy_model.FILTERS
 BGP = "/frr-vrf:vrf[name='default']/frr-bgp:bgp"
-ROOTS = [RMAP, FILTER, BGP]
+ROOTS = [ROOT, BGP]
 COND = BGP + "/neighbor[address='%s']/address-family/ipv4-unicast" % R3
 COND += "/conditional-advertisement"
 
@@ -77,35 +85,22 @@ def tgen(request):
     tgen.stop_topology()
 
 
-def route_map(name, plist_name, *sets):
-    """Route-map name: entry 10 permits what the IPv4 prefix-list plist_name
-    matches, with the set actions sets."""
-    condition = policy_model.match("ipv4-prefix-list", plist_name)
-    entry = policy_model.entry(
-        10, "permit", matches=[condition], actions=list(sets) or None
+def route_map(name, plist_name, action="accept"):
+    """Route-map name: entry 10 takes what the IPv4 prefix-list plist_name
+    has and does action, every other route is rejected."""
+    return statement(
+        name, entry(10, {"prefix-list": plist_name}, action), default="reject"
     )
-    return policy_model.route_map(name, entry)
 
 
 def deny_then_permit(name, plist_name):
     "Route-map name: what plist_name matches is denied, the rest permitted."
-    return policy_model.route_map(
+    return statement(
         name,
-        policy_model.entry(
-            10, "deny", matches=[policy_model.match("ipv4-prefix-list", plist_name)]
-        ),
-        policy_model.entry(20, "permit"),
+        entry(10, {"prefix-list": plist_name}, "reject"),
+        entry(20, {}),
+        default="reject",
     )
-
-
-def prefix_list(name, prefix):
-    "The IPv4 prefix-list name, permitting prefix."
-    entry = policy_model.prefix(5, "permit", prefix)
-    return policy_model.prefix_list("ipv4", name, entry)
-
-
-def lists(*items):
-    return policy_model.filters(prefix_lists=list(items))
 
 
 def conditional(data):
@@ -189,6 +184,11 @@ def merge(data):
     return lambda tgen: native_edit_ok(tgen.gears["r1"], "merge", "/", data)
 
 
+def put(made):
+    "The list made in place of the one of its name."
+    return lambda tgen: edits_ok(tgen.gears["r1"], [written(made)])
+
+
 def remove(*xpaths):
     def commit(tgen):
         for xpath in xpaths:
@@ -233,22 +233,25 @@ def test_conditional_advertisement(tgen):
     removal gives r3 all again."""
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
-    maps = policy_model.route_maps(route_map("ADV", "PA"), route_map("COND", "PC"))
     pair = {
-        "advertise-route-map": "ADV",
+        "advertise-policy": ["ADV"],
         "condition": "non-exist",
-        "condition-route-map": "COND",
+        "condition-policy": ["COND"],
     }
-    first = dict(maps)
-    first.update(lists(prefix_list("PA", B), prefix_list("PC", A)))
+    first = policy(
+        route_map("ADV", "PA"),
+        route_map("COND", "PC"),
+        prefix_list("PA", B),
+        prefix_list("PC", A),
+    )
     first.update(conditional(pair))
     steps(
         tgen,
         [
             (merge(first), {A, D}, ALL),
-            (merge(lists(prefix_list("PA", D))), {A, B}, ALL),
-            (merge(lists(prefix_list("PC", ABSENT))), ALL, ALL),
-            (merge(lists(prefix_list("PC", A))), {A, B}, ALL),
+            (put(prefix_list("PA", D)), {A, B}, ALL),
+            (put(prefix_list("PC", ABSENT)), ALL, ALL),
+            (put(prefix_list("PC", A)), {A, B}, ALL),
             (merge(conditional({"condition": "exist"})), ALL, ALL),
             (merge(conditional({"condition": "non-exist"})), {A, B}, ALL),
             (interval(5), {A, B}, ALL),
@@ -258,10 +261,10 @@ def test_conditional_advertisement(tgen):
             (remove(COND), ALL, ALL),
             (
                 remove(
-                    policy_model.at_route_map("ADV"),
-                    policy_model.at_route_map("COND"),
-                    policy_model.at_prefix_list("ipv4", "PA"),
-                    policy_model.at_prefix_list("ipv4", "PC"),
+                    at_statement("ADV"),
+                    at_statement("COND"),
+                    at_prefix_list("PA"),
+                    at_prefix_list("PC"),
                 ),
                 ALL,
                 ALL,
@@ -270,7 +273,7 @@ def test_conditional_advertisement(tgen):
     )
 
 
-def communities(router, prefix):
+def communities_of(router, prefix):
     "The communities of the best path of prefix in router's table, None for none."
     out = json.loads(router.vtysh_cmd("show bgp ipv4 unicast %s json" % prefix))
     best = [path for path in out.get("paths", []) if path.get("bestpath")]
@@ -280,7 +283,7 @@ def communities(router, prefix):
 
 @retry(retry_timeout=30, retry_sleep=0.5)
 def wait_communities(router, prefix, want):
-    got = communities(router, prefix)
+    got = communities_of(router, prefix)
     return (
         None
         if got == want
@@ -301,13 +304,13 @@ def test_the_sets_of_the_advertise_map(tgen):
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1 = tgen.gears["r1"]
-    adv = route_map("ADV", "PA", policy_model.action("set-community", "65000:1"))
-    data = policy_model.route_maps(adv, route_map("COND", "PC"))
-    data.update(lists(prefix_list("PA", B), prefix_list("PC", A)))
+    adv = route_map("ADV", "PA", {"community": {"set": communities("65000:1")}})
+    made = [adv, route_map("COND", "PC"), prefix_list("PA", B), prefix_list("PC", A)]
+    data = policy(*made)
     pair = {
-        "advertise-route-map": "ADV",
+        "advertise-policy": ["ADV"],
         "condition": "exist",
-        "condition-route-map": "COND",
+        "condition-policy": ["COND"],
     }
     data.update(conditional(pair))
     native_edit_ok(r1, "merge", "/", data)
@@ -316,10 +319,10 @@ def test_the_sets_of_the_advertise_map(tgen):
     wait_prefixes(tgen.gears["r3"], ALL)
     remove(
         COND,
-        policy_model.at_route_map("ADV"),
-        policy_model.at_route_map("COND"),
-        policy_model.at_prefix_list("ipv4", "PA"),
-        policy_model.at_prefix_list("ipv4", "PC"),
+        at_statement("ADV"),
+        at_statement("COND"),
+        at_prefix_list("PA"),
+        at_prefix_list("PC"),
     )(tgen)
     assert wait_communities(tgen.gears["r3"], B, None) is None
 
@@ -335,9 +338,9 @@ def test_missing_route_map_refused(tgen):
         "/",
         conditional(
             {
-                "advertise-route-map": "NONE",
+                "advertise-policy": ["NONE"],
                 "condition": "exist",
-                "condition-route-map": "NONE",
+                "condition-policy": ["NONE"],
             }
         ),
         "NONE",
@@ -351,16 +354,14 @@ def test_condition_without_advertise_map_refused(tgen):
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1, r3 = tgen.gears["r1"], tgen.gears["r3"]
-    maps = policy_model.route_maps(route_map("COND", "PC"))
-    data = dict(maps)
-    data.update(lists(prefix_list("PC", A)))
-    data.update(conditional({"condition": "exist", "condition-route-map": "COND"}))
+    data = policy(route_map("COND", "PC"), prefix_list("PC", A))
+    data.update(conditional({"condition": "exist", "condition-policy": ["COND"]}))
     native_edit_refused(
         r1,
         "merge",
         "/",
         data,
-        "condition and condition-route-map are set only beside advertise-route-map",
+        "condition and condition-policy are set only beside advertise-policy",
         ROOTS,
         lambda: _wait_prefixes(r3, ALL),
     )
@@ -401,24 +402,23 @@ def test_advertised_routes_outlast_announcements(tgen):
     r1, r3 = tgen.gears["r1"], tgen.gears["r3"]
     out = deny_then_permit("OUT", "PA")
     maps = [out, route_map("ADV", "PA"), route_map("COND", "PC")]
-    data = policy_model.route_maps(*maps)
-    data.update(lists(prefix_list("PA", B), prefix_list("PC", ABSENT)))
+    data = policy(*maps, prefix_list("PA", B), prefix_list("PC", ABSENT))
     data.update(
         conditional(
             {
-                "advertise-route-map": "ADV",
+                "advertise-policy": ["ADV"],
                 "condition": "exist",
-                "condition-route-map": "COND",
+                "condition-policy": ["COND"],
             }
         )
     )
     family = data["frr-vrf:vrf"][0]["frr-bgp:bgp"]["neighbor"][0]
-    family["address-family"]["ipv4-unicast"]["export-route-map"] = "OUT"
+    family["address-family"]["ipv4-unicast"]["export-policy"] = ["OUT"]
     native_edit_ok(r1, "merge", "/", data)
     wait_prefixes(r3, {A, D})
 
     since = updates_from_r1(r3)
-    native_edit_ok(r1, "merge", "/", lists(prefix_list("PC", A)))
+    native_edit_ok(r1, *written(prefix_list("PC", A)))
     wait_update(r3, since, ALL)
 
     since = updates_from_r1(r3)
@@ -466,18 +466,28 @@ def test_condition_met_by_a_local_route(tgen):
     native_edit_ok(
         r1,
         "remove",
-        BGP
-        + "/neighbor[address='%s']/address-family/ipv4-unicast/export-route-map" % R3,
+        BGP + "/neighbor[address='%s']/address-family/ipv4-unicast/export-policy" % R3,
     )
-    maps = policy_model.route_maps(route_map("ADV", "PA"), route_map("COND", "PC"))
-    first = dict(maps)
-    first.update(lists(prefix_list("PA", B), prefix_list("PC", NET)))
+    remove(
+        COND,
+        at_statement("ADV"),
+        at_statement("COND"),
+        at_statement("OUT"),
+        at_prefix_list("PA"),
+        at_prefix_list("PC"),
+    )(tgen)
+    first = policy(
+        route_map("ADV", "PA"),
+        route_map("COND", "PC"),
+        prefix_list("PA", B),
+        prefix_list("PC", NET),
+    )
     first.update(
         conditional(
             {
-                "advertise-route-map": "ADV",
+                "advertise-policy": ["ADV"],
                 "condition": "exist",
-                "condition-route-map": "COND",
+                "condition-policy": ["COND"],
             }
         )
     )
@@ -492,10 +502,10 @@ def test_condition_met_by_a_local_route(tgen):
             (
                 remove(
                     COND,
-                    policy_model.at_route_map("ADV"),
-                    policy_model.at_route_map("COND"),
-                    policy_model.at_prefix_list("ipv4", "PA"),
-                    policy_model.at_prefix_list("ipv4", "PC"),
+                    at_statement("ADV"),
+                    at_statement("COND"),
+                    at_prefix_list("PA"),
+                    at_prefix_list("PC"),
                 ),
                 ALL,
                 ALL,

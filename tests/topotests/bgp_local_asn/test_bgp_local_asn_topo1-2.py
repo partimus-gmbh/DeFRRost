@@ -53,7 +53,6 @@ from lib.common_config import (
     check_router_status,
     create_static_routes,
     verify_fib_routes,
-    create_route_maps,
     kill_router_daemons,
     start_router_daemons,
     shutdown_bringup_interface,

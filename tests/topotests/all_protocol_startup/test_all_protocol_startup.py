@@ -21,7 +21,6 @@ import pytest
 import glob
 from time import sleep
 from lib import static_model
-from lib import policy_model
 from lib.topolog import logger
 
 pytestmark = [
@@ -39,6 +38,16 @@ sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from lib import topotest
 from lib.topogen import Topogen, get_topogen
 from lib.mgmt_edit import edit_ok, edits_ok
+from lib.policy_statements import (
+    ROOT,
+    at_prefix_list,
+    at_statement,
+    entry,
+    policy,
+    prefix_list,
+    statement,
+    written,
+)
 from lib.router_model import (
     install_filter,
     install_filter_xpath,
@@ -1297,50 +1306,36 @@ def test_bgp_ipv6():
 
 
 def test_route_map():
-    global fatal_error
-    net = get_topogen().net
-
+    "Each daemon that asks policies shows those of the configuration."
     if fatal_error != "":
         pytest.skip(fatal_error)
 
-    thisDir = os.path.dirname(os.path.realpath(__file__))
-
-    print("\n\n** Verifying some basic routemap forward references\n")
+    print("\n\n** Verifying the policies that each daemon holds\n")
     print("*******************************************************\n")
-    failures = 0
-    for i in range(1, 2):
-        refroutemap = "{}/r{}/show_route_map.ref".format(thisDir, i)
-        if os.path.isfile(refroutemap):
-            with open(refroutemap) as file:
-                expected = file.read().rstrip()
-            expected = ("\n".join(expected.splitlines()) + "\n").splitlines(1)
+    r1 = get_topogen().gears["r1"]
+    # the entries in their order, what each does, and how often it was asked
+    want = {
+        "LIES": [("10", "reject", 0)],
+        "bgp-map": [("10", "accept", 0), ("20", "accept", 0)],
+    }
 
-            actual = (
-                net["r{}".format(i)]
-                .cmd('vtysh -c "show route-map" 2> /dev/null')
-                .rstrip()
-            )
-            actual = re.sub(r"\([0-9].* milli", "(X milli", actual)
-            actual = ("\n".join(actual.splitlines()) + "\n").splitlines(1)
+    def differs():
+        out = r1.vtysh_cmd("show route-map json", isjson=True)
+        wrong = {}
+        for daemon in ("zebra", "ospfd", "ospf6d", "bgpd", "isisd"):
+            held = {
+                name: [
+                    (rule["name"], rule["type"], rule["invoked"])
+                    for rule in shown["rules"]
+                ]
+                for name, shown in out.get(daemon, {}).items()
+            }
+            if held != want:
+                wrong[daemon] = held
+        return wrong
 
-            diff = topotest.get_textdiff(
-                actual,
-                expected,
-                title1="actual show route-map",
-                title2="expected show route-map",
-            )
-
-            if diff:
-                sys.stderr.write(
-                    "r{} failed show route-map command Check:\n{}\n".format(i, diff)
-                )
-                failures += 1
-            else:
-                print("r{} ok".format(i))
-
-            assert (
-                failures == 0
-            ), "Show route-map command failed for router r{}:\n{}".format(i, diff)
+    _, wrong = topotest.run_and_expect(differs, {}, count=20, wait=0.5)
+    assert wrong == {}, "not %s: %s" % (want, wrong)
 
 
 def test_nexthop_groups_with_route_maps():
@@ -1369,19 +1364,9 @@ def test_nexthop_groups_with_route_maps():
     src_str = "192.168.0.1"
 
     edit_ok(
-        r1,
-        "merge",
-        policy_model.ROUTE_MAPS,
-        policy_model.route_maps(
-            policy_model.route_map(
-                "NH-SRC",
-                policy_model.entry(
-                    111, "permit", actions=[policy_model.action("src-address", src_str)]
-                ),
-            )
-        ),
+        r1, *written(statement("NH-SRC", entry(111, {}, {"source-address": src_str})))
     )
-    vrf_router_merge(r1, "default", install_filter("sharp", "NH-SRC"))
+    vrf_router_merge(r1, "default", install_filter("sharp", ["NH-SRC"]))
 
     net["r1"].cmd(
         'vtysh -c "sharp install routes {} nexthop-group test 1"'.format(route_str)
@@ -1406,49 +1391,27 @@ def test_nexthop_groups_with_route_maps():
     # Remove NHG routes and route-map
     net["r1"].cmd('vtysh -c "sharp remove routes {} 1"'.format(route_str))
     vrf_router_delete(r1, "default", install_filter_xpath("sharp"))
-    edit_ok(r1, "delete", policy_model.at_route_map("NH-SRC"))
+    edit_ok(r1, "delete", at_statement("NH-SRC"))
 
     ## Route-Map Deny/Permit with same nexthop group
 
     permit_route_str = "3.3.3.1"
     deny_route_str = "3.3.3.2"
 
-    edits_ok(
+    edit_ok(
         r1,
-        [
-            (
-                "merge",
-                policy_model.FILTERS,
-                policy_model.filters(
-                    prefix_lists=[
-                        policy_model.prefix_list(
-                            "ipv4",
-                            "NOPE",
-                            policy_model.prefix(
-                                5, "permit", "{}/32".format(permit_route_str)
-                            ),
-                        )
-                    ]
-                ),
+        "merge",
+        ROOT,
+        policy(
+            prefix_list("NOPE", "{}/32".format(permit_route_str)),
+            statement(
+                "NOPE",
+                entry(111, {"prefix-list": "NOPE"}),
+                entry(222, {}, "reject"),
             ),
-            (
-                "merge",
-                policy_model.ROUTE_MAPS,
-                policy_model.route_maps(
-                    policy_model.route_map(
-                        "NOPE",
-                        policy_model.entry(
-                            111,
-                            "permit",
-                            matches=[policy_model.match("ipv4-prefix-list", "NOPE")],
-                        ),
-                        policy_model.entry(222, "deny"),
-                    )
-                ),
-            ),
-        ],
+        ),
     )
-    vrf_router_merge(r1, "default", install_filter("sharp", "NOPE"))
+    vrf_router_merge(r1, "default", install_filter("sharp", ["NOPE"]))
 
     # This route should be permitted
     net["r1"].cmd(
@@ -1484,8 +1447,8 @@ def test_nexthop_groups_with_route_maps():
     edits_ok(
         r1,
         [
-            ("delete", policy_model.at_route_map("NOPE"), None),
-            ("delete", policy_model.at_prefix_list("ipv4", "NOPE"), None),
+            ("delete", at_statement("NOPE"), None),
+            ("delete", at_prefix_list("NOPE"), None),
         ],
     )
 

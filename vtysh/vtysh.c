@@ -44,6 +44,8 @@
 #include "sockopt.h"
 #include "base64.h"
 #include "model_driven.h"
+#include "policy_file.h"
+#include "policy_object.h"
 #include "vtysh/vtysh_mdcli.h"
 #include "vtysh/vtysh_deliver.h"
 #include "vtysh/vtysh_load.h"
@@ -1249,6 +1251,22 @@ static char *trim(char *s)
 	return s;
 }
 
+/*
+ * Whether the policy of the YANG section at line of a file is old, which is
+ * told. path: NULL for standard input, which is no file to convert.
+ */
+static bool vtysh_section_refused(const char *path, const char *data, size_t len, unsigned int line)
+{
+	struct policy_file_old old;
+	char why[BUFSIZ];
+
+	if (!policy_section_is_old(data, len, line, &old))
+		return false;
+	policy_file_say(why, sizeof(why), path ?: "The input", path, &old);
+	fprintf(stderr, "%% %s\n", why);
+	return true;
+}
+
 int vtysh_mark_file(const char *filename)
 {
 	struct vty *vty;
@@ -1262,8 +1280,9 @@ int vtysh_mark_file(const char *filename)
 	char *vty_buf_copy = NULL;
 	char *vty_buf_trimmed = NULL;
 	bool section = false, replace = false;
+	const bool from_stdin = filename[0] == '-';
 
-	if (strncmp("-", filename, 1) == 0)
+	if (from_stdin)
 		confp = stdin;
 	else
 		confp = closefp = fopen(filename, "r");
@@ -1427,7 +1446,11 @@ int vtysh_mark_file(const char *filename)
 		size_t len;
 		char *data = yang_config_read(confp, &len);
 
-		if (data) {
+		if (data &&
+		    vtysh_section_refused(from_stdin ? NULL : filename, data, len, lineno + 1)) {
+			XFREE(MTYPE_TMP, data);
+			ret = CMD_WARNING_CONFIG_FAILED;
+		} else if (data) {
 			vty_out(vty, "%s%s%s\n", YANG_CONFIG_SECTION_DIVIDER, replace ? " " : "",
 				replace ? YANG_CONFIG_SECTION_REPLACE : "");
 			buffer_put(vty->obuf, data, len);
@@ -3585,9 +3608,12 @@ DEFUN (vtysh_show_running_config,
 	return vtysh_write_terminal(self, vty, argc, argv);
 }
 
+/* Room for a show of a policy or a list, the words around its name are fewer than 64. */
+#define SHOW_NAME_LINE (64 + POLICY_NAME_MAX)
+
 static void show_route_map_send(const char *route_map, bool unused, bool json)
 {
-	char command_line[128];
+	char command_line[SHOW_NAME_LINE];
 
 	if (unused)
 		snprintf(command_line, sizeof(command_line), "do show route-map-unused ");
@@ -3627,11 +3653,10 @@ DEFPY (show_route_map_unused,
 	return CMD_SUCCESS;
 }
 
-static void show_prefix_list_send(afi_t afi, const char *prefix_list,
-				  const char *seq, enum display_type dtype,
+static void show_prefix_list_send(afi_t afi, const char *prefix_list, enum display_type dtype,
 				  bool json)
 {
-	char command_line[128];
+	char command_line[SHOW_NAME_LINE];
 
 	if (afi == AFI_IP)
 		snprintf(command_line, sizeof(command_line),
@@ -3645,10 +3670,6 @@ static void show_prefix_list_send(afi_t afi, const char *prefix_list,
 		strlcat(command_line, "summary ", sizeof(command_line));
 	if (prefix_list)
 		strlcat(command_line, prefix_list, sizeof(command_line));
-	if (dtype == sequential_display) {
-		strlcat(command_line, " seq ", sizeof(command_line));
-		strlcat(command_line, seq, sizeof(command_line));
-	}
 	if (json)
 		strlcat(command_line, " json", sizeof(command_line));
 
@@ -3657,21 +3678,14 @@ static void show_prefix_list_send(afi_t afi, const char *prefix_list,
 
 DEFPY (show_ip_prefix_list,
        show_ip_prefix_list_cmd,
-       "show ip prefix-list [PREFIXLIST4_NAME$name [seq$dseq (1-4294967295)$arg]] [json$uj]",
+       "show ip prefix-list [PREFIXLIST4_NAME$name] [json$uj]",
        SHOW_STR
        IP_STR
        PREFIX_LIST_STR
        "Name of a prefix list\n"
-       "sequence number of an entry\n"
-       "Sequence number\n"
        JSON_STR)
 {
-	enum display_type dtype = normal_display;
-
-	if (dseq)
-		dtype = sequential_display;
-
-	show_prefix_list_send(AFI_IP, name, arg_str, dtype, !!uj);
+	show_prefix_list_send(AFI_IP, name, normal_display, !!uj);
 	return CMD_SUCCESS;
 }
 
@@ -3685,7 +3699,7 @@ DEFPY (show_ip_prefix_list_summary,
        "Name of a prefix list\n"
        JSON_STR)
 {
-	show_prefix_list_send(AFI_IP, name, NULL, summary_display, !!uj);
+	show_prefix_list_send(AFI_IP, name, summary_display, !!uj);
 	return CMD_SUCCESS;
 }
 
@@ -3699,27 +3713,20 @@ DEFPY (show_ip_prefix_list_detail,
        "Name of a prefix list\n"
        JSON_STR)
 {
-	show_prefix_list_send(AFI_IP, name, NULL, detail_display, !!uj);
+	show_prefix_list_send(AFI_IP, name, detail_display, !!uj);
 	return CMD_SUCCESS;
 }
 
 DEFPY (show_ipv6_prefix_list,
        show_ipv6_prefix_list_cmd,
-       "show ipv6 prefix-list [PREFIXLIST6_NAME$name [seq$dseq (1-4294967295)$arg]] [json$uj]",
+       "show ipv6 prefix-list [PREFIXLIST6_NAME$name] [json$uj]",
        SHOW_STR
        IPV6_STR
        PREFIX_LIST_STR
        "Name of a prefix list\n"
-       "sequence number of an entry\n"
-       "Sequence number\n"
        JSON_STR)
 {
-	enum display_type dtype = normal_display;
-
-	if (dseq)
-		dtype = sequential_display;
-
-	show_prefix_list_send(AFI_IP6, name, arg_str, dtype, !!uj);
+	show_prefix_list_send(AFI_IP6, name, normal_display, !!uj);
 	return CMD_SUCCESS;
 }
 
@@ -3733,7 +3740,7 @@ DEFPY (show_ipv6_prefix_list_summary,
        "Name of a prefix list\n"
        JSON_STR)
 {
-	show_prefix_list_send(AFI_IP6, name, NULL, summary_display, !!uj);
+	show_prefix_list_send(AFI_IP6, name, summary_display, !!uj);
 	return CMD_SUCCESS;
 }
 
@@ -3747,7 +3754,7 @@ DEFPY (show_ipv6_prefix_list_detail,
        "Name of a prefix list\n"
        JSON_STR)
 {
-	show_prefix_list_send(AFI_IP6, name, NULL, detail_display, !!uj);
+	show_prefix_list_send(AFI_IP6, name, detail_display, !!uj);
 	return CMD_SUCCESS;
 }
 

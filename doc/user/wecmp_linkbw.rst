@@ -123,7 +123,7 @@ Configuration Guide
 -------------------
 
 The configuration for weighted ECMP using BGP link bandwidth requires
-one essential step - using a route-map to inject the link bandwidth
+one essential step - using a routing policy (:ref:`policy`) to inject the link bandwidth
 extended community. An additional option is provided to control the
 processing of received link bandwidth.
 
@@ -131,7 +131,7 @@ Injecting link bandwidth into the network
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 At the "entry point" router that is injecting the prefix to which weighted
-load balancing must be performed, a route-map must be configured to
+load balancing must be performed, a policy must be configured to
 attach the link bandwidth extended community.
 
 For the use case of providing weighted load balancing for an anycast service,
@@ -140,19 +140,35 @@ router that is connected to servers which provide the anycast service and
 the bandwidth would be based on the number of multipaths for the destination.
 
 For the use case of load balancing to the exit router, the exit router should
-be configured with the route map specifying the a bandwidth value that
+be configured with the policy specifying the bandwidth value that
 corresponds to the bandwidth of the link connecting to its eBGP peer in the
 adjoining AS. In addition, the link bandwidth extended community must be
 explicitly configured to be non-transitive.
 
-This route-map is supported only at two attachment points:
-(a) the outbound route-map attached to a peer or peer-group, per address-family
-(b) the EVPN advertise route-map used to inject IPv4 or IPv6 unicast routes
-into EVPN as type-5 routes.
+The words are those of ``action extended-community link-bandwidth``. At a leaf in front of the
+servers of an anycast service, and at an exit router with a link of 10 Gbit/s::
 
-Since the link bandwidth origination is done by using a route-map, it can
+   /configure policy prefix-list "ANYCAST" prefix 192.0.2.53/32 exact
+   /configure policy policy-statement "ANYCAST-OUT" entry "anycast" from prefix-list "ANYCAST"
+   /configure policy policy-statement "ANYCAST-OUT" entry "anycast" action type accept
+   /configure policy policy-statement "ANYCAST-OUT" entry "anycast" action extended-community link-bandwidth type number-of-multipaths
+   /configure policy policy-statement "ANYCAST-OUT" default-action type accept
+   /configure vrf "default" bgp neighbor 198.51.100.2 address-family ipv4-unicast export-policy ["ANYCAST-OUT"]
+   /configure policy policy-statement "EXIT-OUT" entry "all" action type accept
+   /configure policy policy-statement "EXIT-OUT" entry "all" action extended-community link-bandwidth type value
+   /configure policy policy-statement "EXIT-OUT" entry "all" action extended-community link-bandwidth bandwidth 10000
+   /configure policy policy-statement "EXIT-OUT" entry "all" action extended-community link-bandwidth non-transitive
+   /configure vrf "default" bgp neighbor 192.0.2.1 address-family ipv4-unicast export-policy ["EXIT-OUT"]
+   commit
+
+Bind this policy at one of two places:
+(a) the ``export-policy`` of a neighbor or a group, per address family
+(b) the ``export-policy`` of a tenant's ``ip-prefix-routes``, which advertises IPv4 or IPv6
+unicast routes into EVPN as type-5 routes.
+
+Since the link bandwidth origination is done by using a policy, it can
 be constrained to certain prefixes (e.g., only for anycast services) or it
-can be generated for all prefixes. Further, when the route-map is used in
+can be generated for all prefixes. Further, when the policy is used in
 the neighbor context, the link bandwidth usage can be constrained to certain
 peers only.
 

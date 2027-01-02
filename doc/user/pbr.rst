@@ -124,7 +124,7 @@ specified in the rule are also applied to the packet.
    The specified DSCP may also be a standard name for a
    differentiated service code point such as ``cs0`` or ``af11``.
 
-   You may only specify one dscp per route map rule; to match on multiple
+   You may only specify one dscp per pbr-map rule; to match on multiple
    dscp values you will need to create several rules, one for each value.
 
 .. clicmd:: match ecn (0-3)

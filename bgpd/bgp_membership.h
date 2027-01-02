@@ -6,8 +6,8 @@
 /*
  * The logical group of a model neighbor. A model neighbor is a peer in
  * no bgpd peer-group (peer->group NULL): its settings are resolved from the
- * tree. What still needs the group is its name: `match peer NAME` and
- * `match src-peer NAME`, the update groups (members of different groups
+ * tree. What still needs the group is its name: the conditions
+ * received-from group and sent-to group of a policy, the update groups (members of different groups
  * are never in one), show and clear by group, the counts and the
  * completion. Those readers ask peer_group_name(), which answers for both a
  * bgpd group and a membership, so classic answers as for a bgpd group.

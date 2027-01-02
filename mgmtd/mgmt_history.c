@@ -8,7 +8,10 @@
 #include <zebra.h>
 #include "md5.h"
 #include "frrevent.h"
+#include "model_driven.h"
+#include "policy_file.h"
 #include "xref.h"
+#include "yang.h"
 
 #include "mgmt_fe_client.h"
 #include "mgmtd/mgmt.h"
@@ -195,6 +198,55 @@ const char *mgmt_history_record_file(unsigned int slot, const char **cmtid)
 		return cmt_info->cmt_json_file;
 	}
 	return NULL;
+}
+
+int mgmt_history_record_read(const char *path, const char *cmtid, struct lyd_node **tree,
+			     char *errmsg, size_t errmsg_len)
+{
+	char buf[BUFSIZ], what[64];
+	struct policy_file_old old;
+	char *data = NULL;
+	size_t len;
+	LY_ERR err;
+	FILE *fp;
+	int error;
+
+	*tree = NULL;
+	snprintfrr(what, sizeof(what), "The commit %s", cmtid);
+	fp = fopen(path, "r");
+	if (fp) {
+		data = yang_config_read(fp, &len);
+		error = errno;
+		fclose(fp);
+		errno = error;
+	}
+	if (!data) {
+		snprintfrr(errmsg, errmsg_len, "%s could not be read: %m", what);
+		return -1;
+	}
+	/* libyang reads up to a NUL byte, the rest would be unseen */
+	if (memchr(data, '\0', len)) {
+		XFREE(MTYPE_TMP, data);
+		snprintfrr(errmsg, errmsg_len, "%s holds a NUL byte", what);
+		return -1;
+	}
+	if (policy_section_is_old(data, len, 1, &old)) {
+		XFREE(MTYPE_TMP, data);
+		/* a record is not converted: it is of this node's own history */
+		policy_file_say(errmsg, errmsg_len, what, NULL, &old);
+		return -1;
+	}
+	err = lyd_parse_data_mem(ly_native_ctx, data, LYD_JSON,
+				 LYD_PARSE_ONLY | LYD_PARSE_STRICT | LYD_PARSE_NO_STATE, 0, tree);
+	XFREE(MTYPE_TMP, data);
+	if (err)
+		snprintfrr(errmsg, errmsg_len, "%s does not parse:\n%s", what,
+			   yang_print_errors(ly_native_ctx, buf, sizeof(buf)));
+	else if (!yang_config_holds_attribute(*tree, what, errmsg, errmsg_len))
+		return 0;
+	lyd_free_all(*tree);
+	*tree = NULL;
+	return -1;
 }
 
 void mgmt_history_new_record(struct mgmt_ds_ctx *ds_ctx)

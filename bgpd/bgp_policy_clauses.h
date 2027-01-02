@@ -279,4 +279,14 @@ extern const struct policy_action_type bgp_policy_add_large_community;
 extern const struct policy_action_type bgp_policy_prepend_as_path;
 extern const struct policy_action_type bgp_policy_set_link_bandwidth;
 
+/*
+ * A list of communities that a show names, of large ones, NULL for none: one of
+ * values, or one of patterns, which can not be asked for exactly these.
+ */
+extern struct policy_config *bgp_policy_community_list_find(const char *name, bool large,
+							    bool exact);
+/* Whether attr has a community of the list, exact: all of them and no other. */
+extern bool bgp_policy_community_list_has(const struct policy_config *list,
+					  const struct attr *attr, bool exact);
+
 #endif /* _FRR_BGP_POLICY_CLAUSES_H */

@@ -19,6 +19,7 @@ import os
 import subprocess
 import sys
 
+from lib.policy_statements import entry, policy, statement
 from lib import topotest
 from bgp_evpn_leak_dead_prefix import fabric
 from bgp_evpn_leak_dead_prefix.fabric import (
@@ -194,7 +195,7 @@ class Customers(fabric.Fabric):
         number = setting(pair, "as").get(side, fabric.AS)
         more = {}
         if side in setting(pair, "longer"):
-            more["export-route-map"] = "LONGER"
+            more["export-policy"] = ["LONGER"]
         bgp = self.external_bgp()
         bgp["autonomous-system"] = self.customer_as(pair, side)
         bgp["router-id"] = link(pair, side, "ipv4", 2)
@@ -226,21 +227,10 @@ class Customers(fabric.Fabric):
     def config(self, node):
         if node != CUSTOMER:
             return self.link_addresses(self.routers(node), 1) + super().config(node)
-        longer = {
-            "sequence": 10,
-            "action": "permit",
-            "set-action": [
-                {
-                    "action": "frr-bgp-route-map:as-path-prepend",
-                    "rmap-set-action": {
-                        "frr-bgp-route-map:prepend-as-path": str(fabric.ONE_AS)
-                    },
-                }
-            ],
-        }
+        prepend = {"as-path": {"prepend": {"as-number": fabric.ONE_AS}}}
         tree = {
             "frr-vrf:vrf": [self.customer(*which) for which in self.routers()],
-            "frr-route-map:lib": {"route-map": [{"name": "LONGER", "entry": [longer]}]},
+            **policy(statement("LONGER", entry(10, {}, prepend))),
         }
         return "%syang-config json\n%s\n" % (
             self.link_addresses(self.routers(), 2),

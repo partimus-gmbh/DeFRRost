@@ -41,7 +41,7 @@ In a nutshell, the current implementation provides the following features
 - By default, enabling RPKI does not change best path selection. In particular,
   invalid prefixes will still be considered during best path selection.
   However, the router can be configured to ignore all invalid prefixes.
-- Route maps can be configured to match a specific RPKI validation state. This
+- A policy can ask for a specific RPKI validation state (:ref:`policy`). This
   allows the creation of local policies, which handle BGP routes based on the
   outcome of the Prefix Origin Validation.
 - Updates from the RPKI cache servers are directly applied and path selection
@@ -123,18 +123,26 @@ by default.
 Validating BGP Updates
 ----------------------
 
-.. clicmd:: match rpki notfound|invalid|valid
+A policy asks for the state of a route (:ref:`policy-conditions`):
 
+``from rpki valid``, ``invalid`` or ``notfound``
+   The RPKI state of the prefix.
 
-    Create a clause for a route map to match prefixes with the specified RPKI
-    state.
-
-.. clicmd:: match rpki-extcommunity notfound|invalid|valid
-
-   Create a clause for a route map to match prefixes with the specified RPKI
-   state, that is derived from the Origin Validation State extended community
+``from rpki-extended-community valid``, ``invalid`` or ``notfound``
+   The RPKI state that is derived from the Origin Validation State extended community
    attribute (OVS). OVS extended community is non-transitive and is exchanged
    only between iBGP peers.
+
+This refuses invalid routes and prefers valid ones::
+
+   /configure policy policy-statement "RPKI" entry "invalid" from rpki invalid
+   /configure policy policy-statement "RPKI" entry "invalid" action type reject
+   /configure policy policy-statement "RPKI" entry "valid" from rpki valid
+   /configure policy policy-statement "RPKI" entry "valid" action type accept
+   /configure policy policy-statement "RPKI" entry "valid" action local-preference set 200
+   /configure policy policy-statement "RPKI" default-action type accept
+   /configure vrf "default" bgp neighbor 203.0.113.9 address-family ipv4-unicast import-policy ["RPKI"]
+   commit
 
 .. _debugging:
 
@@ -222,17 +230,22 @@ business relationship with the neighbor the route was received from:
 
 The same ``AS_PATH`` can therefore be invalid upstream and valid downstream.
 
-FRR takes the direction from the route-map rather than deriving it from
+FRR takes the direction from the policy rather than deriving it from
 the neighbor's local role. The two features are deliberately
 independent: configuring ``local-role`` also enables RFC 9234 Only-To-Customer
 route-leak handling and advertises the Role capability, which operators
 adopting ASPA may not want. State the direction explicitly instead, and attach
-the route-map to the matching session.
+the policy to the matching session.
 
-.. clicmd:: match aspa <upstream|downstream> <valid|invalid|unknown>
+``from aspa direction`` and ``from aspa state`` stand together: the ASPA verification
+state of the route's ``AS_PATH``, ``valid``, ``invalid`` or ``unknown``, evaluated in the
+direction ``upstream`` or ``downstream``. For a session with a customer::
 
-   Match the ASPA verification state of the route's ``AS_PATH``, evaluated in
-   the given direction.
+   /configure policy policy-statement "ASPA-CUSTOMER" entry "invalid" from aspa direction upstream
+   /configure policy policy-statement "ASPA-CUSTOMER" entry "invalid" from aspa state invalid
+   /configure policy policy-statement "ASPA-CUSTOMER" entry "invalid" action type reject
+   /configure vrf "default" bgp neighbor 198.51.100.2 address-family ipv4-unicast import-policy ["ASPA-CUSTOMER" "RPKI"]
+   commit
 
 .. note::
 
@@ -268,7 +281,7 @@ the route-map to the matching session.
    64501          64496
 
 The per-prefix detail view reports both directions, because outside a
-route-map there is no direction to choose:
+policy there is no direction to choose:
 
 .. code-block:: frr
 

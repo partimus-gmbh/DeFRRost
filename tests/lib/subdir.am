@@ -297,6 +297,20 @@ EXTRA_DIST += \
 	tests/lib/northbound/test_runtime_check.refout \
 	# end
 
+check_PROGRAMS += tests/lib/northbound/test_config_insert
+tests_lib_northbound_test_config_insert_CFLAGS = $(TESTS_CFLAGS)
+tests_lib_northbound_test_config_insert_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_lib_northbound_test_config_insert_LDADD = $(ALL_TESTS_LDADD) $(LIBYANG_LIBS)
+tests_lib_northbound_test_config_insert_SOURCES = tests/lib/northbound/test_config_insert.c
+EXTRA_DIST += tests/lib/northbound/test_config_insert.py
+
+check_PROGRAMS += tests/lib/northbound/test_config_take
+tests_lib_northbound_test_config_take_CFLAGS = $(TESTS_CFLAGS)
+tests_lib_northbound_test_config_take_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_lib_northbound_test_config_take_LDADD = $(ALL_TESTS_LDADD)
+tests_lib_northbound_test_config_take_SOURCES = tests/lib/northbound/test_config_take.c
+EXTRA_DIST += tests/lib/northbound/test_config_take.py
+
 check_PROGRAMS += tests/lib/northbound/test_local_apply
 tests_lib_northbound_test_local_apply_CFLAGS = $(TESTS_CFLAGS)
 tests_lib_northbound_test_local_apply_CPPFLAGS = $(TESTS_CPPFLAGS)
@@ -439,7 +453,6 @@ nodist_tests_lib_test_yang_enum_SOURCES = \
 	yang/frr-bfd.yang.c \
 	yang/frr-bgp.yang.c \
 	yang/frr-bgp-bmp.yang.c \
-	yang/frr-bgp-policy.yang.c \
 	yang/frr-bgp-rpki.yang.c \
 	yang/frr-gmp.yang.c \
 	yang/frr-isisd.yang.c \
@@ -517,7 +530,6 @@ nodist_tests_lib_test_vrf_model_yang_SOURCES = \
 	yang/frr-bfd.yang.c \
 	yang/frr-bgp.yang.c \
 	yang/frr-bgp-bmp.yang.c \
-	yang/frr-bgp-policy.yang.c \
 	yang/frr-bgp-rpki.yang.c \
 	yang/frr-router.yang.c \
 	yang/frr-services.yang.c \
@@ -745,12 +757,6 @@ tests_lib_test_ntop_SOURCES = tests/lib/test_ntop.c tests/helpers/c/prng.c
 EXTRA_DIST += tests/lib/test_ntop.py
 
 
-check_PROGRAMS += tests/lib/test_plist
-tests_lib_test_plist_CFLAGS = $(TESTS_CFLAGS)
-tests_lib_test_plist_CPPFLAGS = $(TESTS_CPPFLAGS)
-tests_lib_test_plist_LDADD = $(ALL_TESTS_LDADD)
-tests_lib_test_plist_SOURCES = tests/lib/test_plist.c tests/lib/cli/common_cli.c
-
 
 check_PROGRAMS += tests/lib/test_prefix2str
 tests_lib_test_prefix2str_CFLAGS = $(TESTS_CFLAGS)
@@ -758,30 +764,6 @@ tests_lib_test_prefix2str_CPPFLAGS = $(TESTS_CPPFLAGS)
 tests_lib_test_prefix2str_LDADD = $(ALL_TESTS_LDADD)
 tests_lib_test_prefix2str_SOURCES = tests/lib/test_prefix2str.c tests/helpers/c/prng.c
 EXTRA_DIST += tests/lib/test_prefix2str.py
-
-
-check_PROGRAMS += tests/lib/test_routemap_deps
-tests_lib_test_routemap_deps_CFLAGS = $(TESTS_CFLAGS)
-tests_lib_test_routemap_deps_CPPFLAGS = $(TESTS_CPPFLAGS)
-tests_lib_test_routemap_deps_LDADD = $(ALL_TESTS_LDADD)
-tests_lib_test_routemap_deps_SOURCES = tests/lib/test_routemap_deps.c
-EXTRA_DIST += tests/lib/test_routemap_deps.py
-
-
-check_PROGRAMS += tests/lib/test_routemap_set_order
-tests_lib_test_routemap_set_order_CFLAGS = $(TESTS_CFLAGS)
-tests_lib_test_routemap_set_order_CPPFLAGS = $(TESTS_CPPFLAGS)
-tests_lib_test_routemap_set_order_LDADD = $(ALL_TESTS_LDADD)
-tests_lib_test_routemap_set_order_SOURCES = tests/lib/test_routemap_set_order.c
-EXTRA_DIST += tests/lib/test_routemap_set_order.py
-
-# the walk over a map against a plain one, with the prefix index and without
-check_PROGRAMS += tests/lib/test_routemap_walk
-tests_lib_test_routemap_walk_CFLAGS = $(TESTS_CFLAGS)
-tests_lib_test_routemap_walk_CPPFLAGS = $(TESTS_CPPFLAGS)
-tests_lib_test_routemap_walk_LDADD = $(ALL_TESTS_LDADD)
-tests_lib_test_routemap_walk_SOURCES = tests/lib/test_routemap_walk.c tests/helpers/c/prng.c
-EXTRA_DIST += tests/lib/test_routemap_walk.py
 
 
 # the log destinations as a function of the settings and the start options
@@ -816,6 +798,14 @@ tests_lib_test_model_driven_node_LDADD = $(ALL_TESTS_LDADD) $(LIBYANG_LIBS) $(LI
 tests_lib_test_model_driven_node_SOURCES = tests/lib/test_model_driven_node.c
 EXTRA_DIST += tests/lib/test_model_driven_node.py
 
+# the comparison of one engine's trees, for every pair of a set of trees
+check_PROGRAMS += tests/lib/test_engine_compare
+tests_lib_test_engine_compare_CFLAGS = $(TESTS_CFLAGS)
+tests_lib_test_engine_compare_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_lib_test_engine_compare_LDADD = $(ALL_TESTS_LDADD) $(LIBYANG_LIBS) $(LIBDL)
+tests_lib_test_engine_compare_SOURCES = tests/lib/test_engine_compare.c
+EXTRA_DIST += tests/lib/test_engine_compare.py
+
 # a node found by the names below another one, against libyang's XPath
 check_PROGRAMS += tests/lib/test_yang_child_names
 tests_lib_test_yang_child_names_CFLAGS = $(TESTS_CFLAGS)
@@ -827,7 +817,6 @@ nodist_tests_lib_test_yang_child_names_SOURCES = \
 	yang/frr-bfd.yang.c \
 	yang/frr-bgp.yang.c \
 	yang/frr-bgp-bmp.yang.c \
-	yang/frr-bgp-policy.yang.c \
 	yang/frr-bgp-rpki.yang.c \
 	yang/frr-router.yang.c \
 	yang/frr-services.yang.c \
@@ -841,7 +830,6 @@ tests_lib_test_policy_model_CFLAGS = $(TESTS_CFLAGS)
 tests_lib_test_policy_model_CPPFLAGS = $(TESTS_CPPFLAGS)
 tests_lib_test_policy_model_LDADD = $(ALL_TESTS_LDADD) $(LIBYANG_LIBS)
 tests_lib_test_policy_model_SOURCES = tests/lib/test_policy_model.c
-nodist_tests_lib_test_policy_model_SOURCES = yang/frr-policy.yang.c
 noinst_HEADERS += tests/lib/policy_cases.h
 EXTRA_DIST += \
 	tests/lib/test_policy_cases.tbl \
@@ -862,7 +850,6 @@ tests_lib_test_policy_check_CFLAGS = $(TESTS_CFLAGS)
 tests_lib_test_policy_check_CPPFLAGS = $(TESTS_CPPFLAGS)
 tests_lib_test_policy_check_LDADD = $(ALL_TESTS_LDADD) $(LIBYANG_LIBS)
 tests_lib_test_policy_check_SOURCES = tests/lib/test_policy_check.c
-nodist_tests_lib_test_policy_check_SOURCES = yang/frr-policy.yang.c
 EXTRA_DIST += \
 	tests/lib/test_policy_check.py \
 	tests/lib/test_policy_places.tbl \
@@ -897,20 +884,6 @@ nodist_tests_lib_test_key_chain_refs_SOURCES = \
 	# end
 EXTRA_DIST += tests/lib/test_key_chain_refs.py
 
-check_PROGRAMS += tests/lib/test_routemap_clauses
-tests_lib_test_routemap_clauses_CFLAGS = $(TESTS_CFLAGS)
-tests_lib_test_routemap_clauses_CPPFLAGS = $(TESTS_CPPFLAGS)
-tests_lib_test_routemap_clauses_LDADD = $(ALL_TESTS_LDADD) $(LIBYANG_LIBS)
-tests_lib_test_routemap_clauses_SOURCES = tests/lib/test_routemap_clauses.c
-EXTRA_DIST += tests/lib/test_routemap_clauses.py
-
-check_PROGRAMS += tests/lib/test_routemap_runtime
-tests_lib_test_routemap_runtime_CFLAGS = $(TESTS_CFLAGS)
-tests_lib_test_routemap_runtime_CPPFLAGS = $(TESTS_CPPFLAGS)
-tests_lib_test_routemap_runtime_LDADD = $(ALL_TESTS_LDADD) $(LIBYANG_LIBS)
-tests_lib_test_routemap_runtime_SOURCES = tests/lib/test_routemap_runtime.c
-EXTRA_DIST += tests/lib/test_routemap_runtime.py
-
 check_PROGRAMS += tests/lib/test_policy_object
 tests_lib_test_policy_object_CFLAGS = $(TESTS_CFLAGS)
 tests_lib_test_policy_object_CPPFLAGS = $(TESTS_CPPFLAGS)
@@ -925,6 +898,13 @@ tests_lib_test_policy_chain_LDADD = $(ALL_TESTS_LDADD)
 tests_lib_test_policy_chain_SOURCES = tests/lib/test_policy_chain.c
 EXTRA_DIST += tests/lib/test_policy_chain.py
 
+check_PROGRAMS += tests/lib/test_policy_chain_ask
+tests_lib_test_policy_chain_ask_CFLAGS = $(TESTS_CFLAGS)
+tests_lib_test_policy_chain_ask_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_lib_test_policy_chain_ask_LDADD = $(ALL_TESTS_LDADD)
+tests_lib_test_policy_chain_ask_SOURCES = tests/lib/test_policy_chain_ask.c
+EXTRA_DIST += tests/lib/test_policy_chain_ask.py
+
 check_PROGRAMS += tests/lib/test_policy_release
 tests_lib_test_policy_release_CFLAGS = $(TESTS_CFLAGS)
 tests_lib_test_policy_release_CPPFLAGS = $(TESTS_CPPFLAGS)
@@ -932,15 +912,28 @@ tests_lib_test_policy_release_LDADD = $(ALL_TESTS_LDADD)
 tests_lib_test_policy_release_SOURCES = tests/lib/test_policy_release.c
 EXTRA_DIST += tests/lib/test_policy_release.py
 
+check_PROGRAMS += tests/lib/test_policy_step_access
+tests_lib_test_policy_step_access_CFLAGS = $(TESTS_CFLAGS)
+tests_lib_test_policy_step_access_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_lib_test_policy_step_access_LDADD = $(ALL_TESTS_LDADD) $(LIBYANG_LIBS)
+tests_lib_test_policy_step_access_SOURCES = tests/lib/test_policy_step_access.c
+EXTRA_DIST += tests/lib/test_policy_step_access.py
+
 check_PROGRAMS += tests/lib/test_policy_render_changes
 tests_lib_test_policy_render_changes_CFLAGS = $(TESTS_CFLAGS)
 tests_lib_test_policy_render_changes_CPPFLAGS = $(TESTS_CPPFLAGS)
 tests_lib_test_policy_render_changes_LDADD = $(ALL_TESTS_LDADD) $(LIBYANG_LIBS)
 tests_lib_test_policy_render_changes_SOURCES = tests/lib/test_policy_render_changes.c
-nodist_tests_lib_test_policy_render_changes_SOURCES = yang/frr-policy.yang.c
 noinst_HEADERS += tests/lib/policy_render_cases.h
 noinst_HEADERS += tests/lib/policy_render_test.h
 EXTRA_DIST += tests/lib/test_policy_render_changes.py
+
+check_PROGRAMS += tests/lib/test_policy_vty
+tests_lib_test_policy_vty_CFLAGS = $(TESTS_CFLAGS)
+tests_lib_test_policy_vty_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_lib_test_policy_vty_LDADD = $(ALL_TESTS_LDADD) $(LIBYANG_LIBS)
+tests_lib_test_policy_vty_SOURCES = tests/lib/test_policy_vty.c
+EXTRA_DIST += tests/lib/test_policy_vty.py
 
 check_PROGRAMS += tests/lib/test_policy_reach
 tests_lib_test_policy_reach_CFLAGS = $(TESTS_CFLAGS)
@@ -1005,26 +998,12 @@ tests_lib_test_policy_community_set_LDADD = $(ALL_TESTS_LDADD)
 tests_lib_test_policy_community_set_SOURCES = tests/lib/test_policy_community_set.c
 EXTRA_DIST += tests/lib/test_policy_community_set.py
 
-check_PROGRAMS += tests/lib/test_policy_hold
-tests_lib_test_policy_hold_CFLAGS = $(TESTS_CFLAGS)
-tests_lib_test_policy_hold_CPPFLAGS = $(TESTS_CPPFLAGS)
-tests_lib_test_policy_hold_LDADD = $(ALL_TESTS_LDADD) $(LIBYANG_LIBS)
-tests_lib_test_policy_hold_SOURCES = tests/lib/test_policy_hold.c
-EXTRA_DIST += tests/lib/test_policy_hold.py
-
 check_PROGRAMS += tests/lib/test_policy_hold_no_engine
 tests_lib_test_policy_hold_no_engine_CFLAGS = $(TESTS_CFLAGS)
 tests_lib_test_policy_hold_no_engine_CPPFLAGS = $(TESTS_CPPFLAGS)
 tests_lib_test_policy_hold_no_engine_LDADD = $(ALL_TESTS_LDADD) $(LIBYANG_LIBS)
 tests_lib_test_policy_hold_no_engine_SOURCES = tests/lib/test_policy_hold_no_engine.c
 EXTRA_DIST += tests/lib/test_policy_hold_no_engine.py
-
-check_PROGRAMS += tests/lib/test_policy_hold_lists_only
-tests_lib_test_policy_hold_lists_only_CFLAGS = $(TESTS_CFLAGS)
-tests_lib_test_policy_hold_lists_only_CPPFLAGS = $(TESTS_CPPFLAGS)
-tests_lib_test_policy_hold_lists_only_LDADD = $(ALL_TESTS_LDADD) $(LIBYANG_LIBS)
-tests_lib_test_policy_hold_lists_only_SOURCES = tests/lib/test_policy_hold_lists_only.c
-EXTRA_DIST += tests/lib/test_policy_hold_lists_only.py
 
 check_PROGRAMS += tests/lib/test_nb_key_quotes
 tests_lib_test_nb_key_quotes_CFLAGS = $(TESTS_CFLAGS)
@@ -1040,6 +1019,14 @@ tests_lib_test_nb_first_node_CPPFLAGS = $(TESTS_CPPFLAGS)
 tests_lib_test_nb_first_node_LDADD = $(ALL_TESTS_LDADD) $(LIBYANG_LIBS)
 tests_lib_test_nb_first_node_SOURCES = tests/lib/test_nb_first_node.c
 EXTRA_DIST += tests/lib/test_nb_first_node.py
+
+check_PROGRAMS += tests/lib/test_yang_constraints
+tests_lib_test_yang_constraints_CFLAGS = $(TESTS_CFLAGS)
+tests_lib_test_yang_constraints_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_lib_test_yang_constraints_LDADD = $(ALL_TESTS_LDADD) $(LIBYANG_LIBS)
+tests_lib_test_yang_constraints_SOURCES = tests/lib/test_yang_constraints.c
+EXTRA_DIST += tests/lib/test_yang_constraints.py
+
 
 check_PROGRAMS += tests/lib/test_nb_implicit_defaults
 tests_lib_test_nb_implicit_defaults_CFLAGS = $(TESTS_CFLAGS)
@@ -1069,13 +1056,6 @@ tests_lib_test_filter_build_CPPFLAGS = $(TESTS_CPPFLAGS)
 tests_lib_test_filter_build_LDADD = $(ALL_TESTS_LDADD) $(LIBYANG_LIBS)
 tests_lib_test_filter_build_SOURCES = tests/lib/test_filter_build.c
 EXTRA_DIST += tests/lib/test_filter_build.py
-
-check_PROGRAMS += tests/lib/test_routemap_build
-tests_lib_test_routemap_build_CFLAGS = $(TESTS_CFLAGS)
-tests_lib_test_routemap_build_CPPFLAGS = $(TESTS_CPPFLAGS)
-tests_lib_test_routemap_build_LDADD = $(ALL_TESTS_LDADD) $(LIBYANG_LIBS)
-tests_lib_test_routemap_build_SOURCES = tests/lib/test_routemap_build.c
-EXTRA_DIST += tests/lib/test_routemap_build.py
 
 check_PROGRAMS += tests/lib/test_filter_forms
 tests_lib_test_filter_forms_CFLAGS = $(TESTS_CFLAGS)
@@ -1287,6 +1267,14 @@ EXTRA_DIST += \
 	# end
 
 
+check_PROGRAMS += tests/lib/test_vty_old_file
+tests_lib_test_vty_old_file_CFLAGS = $(TESTS_CFLAGS)
+tests_lib_test_vty_old_file_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_lib_test_vty_old_file_LDADD = $(ALL_TESTS_LDADD) $(LIBDL)
+tests_lib_test_vty_old_file_SOURCES = tests/lib/test_vty_old_file.c
+EXTRA_DIST += tests/lib/test_vty_old_file.py
+
+
 check_PROGRAMS += tests/lib/test_vty_stage
 tests_lib_test_vty_stage_CFLAGS = $(TESTS_CFLAGS)
 tests_lib_test_vty_stage_CPPFLAGS = $(TESTS_CPPFLAGS)
@@ -1394,6 +1382,13 @@ tests_lib_test_frr_getopt_CPPFLAGS = $(TESTS_CPPFLAGS)
 tests_lib_test_frr_getopt_LDADD = $(ALL_TESTS_LDADD)
 tests_lib_test_frr_getopt_SOURCES = tests/lib/test_frr_getopt.c
 EXTRA_DIST += tests/lib/test_frr_getopt.py
+
+check_PROGRAMS += tests/lib/test_frr_config_read
+tests_lib_test_frr_config_read_CFLAGS = $(TESTS_CFLAGS)
+tests_lib_test_frr_config_read_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_lib_test_frr_config_read_LDADD = $(ALL_TESTS_LDADD)
+tests_lib_test_frr_config_read_SOURCES = tests/lib/test_frr_config_read.c
+EXTRA_DIST += tests/lib/test_frr_config_read.py
 
 check_PROGRAMS += tests/lib/test_bfd_timer
 tests_lib_test_bfd_timer_CFLAGS = $(TESTS_CFLAGS)

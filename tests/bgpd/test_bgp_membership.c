@@ -34,7 +34,6 @@
 #include "frrevent.h"
 #include "linklist.h"
 #include "prefix.h"
-#include "routemap.h"
 #include "sockunion.h"
 #include "vty.h"
 
@@ -46,6 +45,7 @@
 #include "bgpd/bgp_updgrp.h"
 
 #include "tests/bgpd/test_bgp_cli_probe.h"
+#include "tests/bgpd/test_bgp_policies.h"
 #include "tests/bgpd/test_bgp_model_process.h"
 
 extern void __wrap_bgp_notify_send(struct peer_connection *connection, uint8_t code,
@@ -240,36 +240,32 @@ static void set_case(void)
 	case_end("a membership is set and cleared without a session action");
 }
 
-/* `match peer NAME` and `match src-peer NAME` in a route-map evaluation. */
-static route_map_result_t evaluated(const char *map_name, struct peer *peer, bool src)
+/* Whether a condition of a policy with the group MA holds for a route from or to peer. */
+static bool evaluated(const struct policy_condition_type *type, struct peer *peer)
 {
-	struct bgp_path_info path = {};
+	const struct bgp_policy_object obj = { .received_from = peer, .sent_to = peer };
 	struct prefix p;
 
 	assert(str2prefix("198.51.100.0/24", &p));
-	if (src)
-		path.from = peer;
-	else
-		path.peer = peer;
-	return route_map_apply(route_map_lookup_by_name(map_name), &p, &path);
+	return type->holds("MA", &p, &obj);
 }
 
 static void match_case(void)
 {
-	case_start("route-maps that match by the name of a group");
+	case_start("conditions that name a group");
 	peer_membership_set(p2, ma);
-	probe_due("match peer MA", "the result for a member of MA", evaluated("RM-MA", p2, false),
-		  RMAP_PERMITMATCH);
-	probe_due("match peer MA", "the result for a neighbor in no group",
-		  evaluated("RM-MA", p3, false), RMAP_DENYMATCH);
-	probe_due("match src-peer MA", "the result for a member of MA",
-		  evaluated("RS-MA", p2, true), RMAP_PERMITMATCH);
-	probe_due("match src-peer MA", "the result for a neighbor in no group",
-		  evaluated("RS-MA", p3, true), RMAP_DENYMATCH);
+	probe_due("sent-to group MA", "the result for a member of MA",
+		  evaluated(&bgp_policy_sent_to_group, p2), true);
+	probe_due("sent-to group MA", "the result for a neighbor in no group",
+		  evaluated(&bgp_policy_sent_to_group, p3), false);
+	probe_due("received-from group MA", "the result for a member of MA",
+		  evaluated(&bgp_policy_received_from_group, p2), true);
+	probe_due("received-from group MA", "the result for a neighbor in no group",
+		  evaluated(&bgp_policy_received_from_group, p3), false);
 	peer_membership_set(p2, NULL);
 	probe_due("after the clear", "the result for the former member",
-		  evaluated("RM-MA", p2, false), RMAP_DENYMATCH);
-	case_end("match peer and match src-peer find a member by its group's name");
+		  evaluated(&bgp_policy_sent_to_group, p2), false);
+	case_end("sent-to group and received-from group find a member by its group's name");
 }
 
 /* `show bgp peer-group`, the neighbor lookup by name and `clear bgp peer-group`. */
@@ -431,15 +427,6 @@ static struct peer *lookup(const char *address)
 	return peer_lookup(bgp, &su);
 }
 
-/* The route-map name permit 10 with one match. */
-static void route_map_make(const char *name, const char *match, const char *arg)
-{
-	struct route_map_index *index = route_map_index_get(route_map_get(name), RMAP_PERMIT, 10);
-
-	assert(route_map_add_match(index, match, arg, RMAP_EVENT_MATCH_ADDED) ==
-	       RMAP_COMPILE_SUCCESS);
-}
-
 int main(void)
 {
 	model_process_startup();
@@ -458,8 +445,6 @@ int main(void)
 	ma = bgp_membership_lookup(bgp, "MA");
 	mb = bgp_membership_lookup(bgp, "MB");
 	assert(ma && mb);
-	route_map_make("RM-MA", "peer", "MA");
-	route_map_make("RS-MA", "src-peer", "MA");
 
 	set_case();
 	match_case();

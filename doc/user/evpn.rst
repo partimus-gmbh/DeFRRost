@@ -968,7 +968,7 @@ domain without ``vrf`` belongs in the default VRF. After a commit that changes
 or removes ``vrf``, bgpd withdraws the VNI with its MAC/IP routes for as long
 as the SVI is still in the old VRF. The MAC/IP routes of a bridge domain
 without ``vrf`` have the L2VNI as their only label, no Router's MAC and no route
-target of an IP-VRF. A route map on export that sets one of these still does.
+target of an IP-VRF. A policy on export that sets one of these still does.
 
 .. note::
 
@@ -1001,9 +1001,9 @@ target of an IP-VRF. A route map on export that sets one of these still does.
    domain and leaves it as it is.
 
 Two things are left to the operator when the default VRF has an IP-VRF. FRR
-has no guard for either. In model mode an EVPN neighbor has no inbound
-route-map, the ``export-route-map`` of a family in ``ip-prefix-routes`` is
-the one policy place for them, see :ref:`bgp-evpn-export-route-map`.
+has no guard for either. Three policies can be one: the ``import-policy`` and the
+``export-policy`` of an EVPN neighbor (:ref:`policy-evpn`), and the ``export-policy`` of a
+family in ``ip-prefix-routes``, see :ref:`bgp-evpn-export-policy`.
 
 * IP prefix routes imported into the default VRF are installed in the same
   table that carries the underlay. An imported route that covers the address
@@ -1015,17 +1015,16 @@ the one policy place for them, see :ref:`bgp-evpn-export-route-map`.
   the underlay prefixes the instance holds among them. With ``gateway-ip``
   enabled for the family, every path of a prefix goes out, each as an IP
   prefix route of its own (AddPath), not only the best one. The gateway IP is
-  where the packets of the path go, or the next hop that the
-  ``export-route-map`` sets. A path without a next hop, with a link-local one
+  where the packets of the path go, or the one that the
+  ``export-policy`` sets. A path without a next hop, with a link-local one
   alone, or an IPv4 one over IPv6 goes out without a gateway IP and leads to this
   VTEP: the detail show of the route says ``No gateway IP`` with the reason
   (``gatewayIPNone`` in JSON). Not exported are
   the routes the default VRF imported from EVPN and the routes an aggregate
   suppresses. What goes out is therefore what the table holds: the routes of
   the instance's ``network`` statements and of its redistribution, and the
-  routes its neighbors of that family send. In model mode neither a
-  ``network`` statement nor a redistribution takes a route-map yet. Keep the
-  underlay prefixes out with a deny of the family's ``export-route-map``, or
+  routes its neighbors of that family send. Keep the
+  underlay prefixes out with an entry of the family's ``export-policy`` that rejects them, or
   leave the family's IP prefix routes disabled.
 
 Two limits apply to IP prefix routes imported into a unicast table, the
@@ -1043,7 +1042,7 @@ default VRF's or a tenant's:
   send again. A host outside a segment goes earlier: when a neighbor whose
   End-of-RIB came withdraws it and no other path to it is left, zebra removes
   what it has of the host on the VTEP that was withdrawn. The host route in a
-  tenant whose unicast family has a ``rib-route-map`` waits: the map can have
+  tenant whose unicast family has a ``rib-policy`` waits: the policy can have
   changed its next hop. A host that comes to this node in the wait and goes
   back to its old leaf before the wait ends is kept as local until then: this
   node goes on announcing it, and most of what the host asks its gateway can be
@@ -1313,7 +1312,7 @@ per EVI route:
 
 What they lead to is in :ref:`evpn-single-active-segments`. The routes of an all-active segment
 have none of this, and neither have those of the Ethernet A-D per ES. Other products pass
-the community on and ignore it. A route map can take it out, or a BGP neighbor that filters
+the community on and ignore it. A policy can take it out, or a BGP neighbor that filters
 unknown communities.
 
 ``show bgp l2vpn evpn es-evi vni <VNI> detail`` has under ``Handover`` what this node says,

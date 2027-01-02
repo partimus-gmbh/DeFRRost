@@ -465,7 +465,6 @@ extern struct ecommunity *ecommunity_str2com(const char *str, int sub_type, int 
 extern bool encode_route_target_of_rd(const struct prefix_rd *prd, struct ecommunity_val *eval);
 extern struct ecommunity *ecommunity_route_target_of_rd(const struct prefix_rd *prd);
 extern char *ecommunity_ecom2str(struct ecommunity *ecom, int format, int filter);
-extern char *ecommunity_ecom2str_one(struct ecommunity *ecom, int format, int number);
 extern bool ecommunity_has_route_target(struct ecommunity *ecom);
 extern void ecommunity_strfree(char **s);
 extern bool ecommunity_include_one(struct ecommunity *ecom, uint8_t *ptr);
@@ -494,8 +493,6 @@ extern bool ecommunity_strip_non_transitive(struct ecommunity *ecom);
 extern struct ecommunity *ecommunity_filter(struct ecommunity *ecom,
 					    bool (*filter)(uint8_t *val, uint8_t usize, void *arg),
 					    void *arg);
-extern bool ecommunity_del_val(struct ecommunity *ecom,
-			       struct ecommunity_val *eval);
 struct bgp_pbr_entry_action;
 extern int ecommunity_fill_pbr_action(struct ecommunity_val *ecom_eval,
 				      struct bgp_pbr_entry_action *api,

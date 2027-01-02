@@ -10,10 +10,12 @@
 #include "prefix.h"
 #include "command.h"
 #include "vty.h"
-#include "routemap.h"
-#include "routemap_clauses.h"
 #include "table.h"
-#include "plist.h"
+#include "policy_chain.h"
+#include "policy_check.h"
+#include "policy_config.h"
+#include "policy_hold.h"
+#include "policy_release.h"
 #include "frrevent.h"
 #include "frrstr.h"
 #include "linklist.h"
@@ -36,6 +38,8 @@
 #include "ospf6_abr.h"
 #include "ospf6_intra.h"
 #include "ospf6_flood.h"
+#include "ospf6_policy_bind.h"
+#include "ospf6_policy_clauses.h"
 #include "ospf6_nssa.h"
 #include "ospf6d.h"
 #include "ospf6_spf.h"
@@ -52,6 +56,7 @@ DEFINE_MTYPE_STATIC(OSPF6D, OSPF6_EXTERNAL_RT_AGGR, "OSPF6 ASBR Summarisation");
 static void ospf6_asbr_redistribute_set(struct ospf6 *ospf6, int type);
 static void ospf6_asbr_redistribute_unset(struct ospf6 *ospf6,
 					  struct ospf6_redist *red, int type);
+static void ospf6_asbr_redistribute_again(struct ospf6 *ospf6, struct ospf6_redist *red, int type);
 
 #include "ospf6d/ospf6_asbr_clippy.c"
 
@@ -1029,8 +1034,14 @@ void ospf6_asbr_recalculate_external_routes(struct ospf6 *ospf6)
 }
 
 
+/* Something defines the policy that a redistribution names. */
+static bool is_defined(const struct policy_chain *policy)
+{
+	return policy && policy->policies[0]->present;
+}
+
 /* redistribute function */
-static void ospf6_asbr_routemap_update_timer(struct event *event)
+static void ospf6_asbr_policy_update_timer(struct event *event)
 {
 	struct ospf6 *ospf6 = EVENT_ARG(event);
 	struct ospf6_redist *red;
@@ -1042,30 +1053,28 @@ static void ospf6_asbr_routemap_update_timer(struct event *event)
 		if (!red)
 			continue;
 
-		if (!CHECK_FLAG(red->flag, OSPF6_IS_RMAP_CHANGED))
+		if (!CHECK_FLAG(red->flag, OSPF6_POLICY_CHANGED))
 			continue;
 
 		if (type == DEFAULT_ROUTE) {
 			ospf6_default_update(ospf6);
-		} else if (ROUTEMAP(red)) {
+		} else if (is_defined(red->policy)) {
 			if (IS_OSPF6_DEBUG_ASBR)
-				zlog_debug(
-					"%s: route-map %s update, reset redist %s",
-					__func__, ROUTEMAP_NAME(red),
-					ZROUTE_NAME(type));
+				zlog_debug("%s: policy %s update, reset redist %s", __func__,
+					   red->policy->text, ZROUTE_NAME(type));
 
 			ospf6_zebra_no_redistribute(type, ospf6->vrf_id);
 			ospf6_zebra_redistribute(type, ospf6->vrf_id);
 		}
 
-		UNSET_FLAG(red->flag, OSPF6_IS_RMAP_CHANGED);
+		UNSET_FLAG(red->flag, OSPF6_POLICY_CHANGED);
 	}
 }
 
 void ospf6_asbr_distribute_list_update(struct ospf6 *ospf6,
 				       struct ospf6_redist *red)
 {
-	SET_FLAG(red->flag, OSPF6_IS_RMAP_CHANGED);
+	SET_FLAG(red->flag, OSPF6_POLICY_CHANGED);
 
 	if (event_is_scheduled(ospf6->t_distribute_update))
 		return;
@@ -1073,80 +1082,31 @@ void ospf6_asbr_distribute_list_update(struct ospf6 *ospf6,
 	if (IS_OSPF6_DEBUG_ASBR)
 		zlog_debug("%s: trigger redistribute reset thread", __func__);
 
-	event_add_timer_msec(master, ospf6_asbr_routemap_update_timer, ospf6,
-			     OSPF_MIN_LS_INTERVAL, &ospf6->t_distribute_update);
+	event_add_timer_msec(master, ospf6_asbr_policy_update_timer, ospf6, OSPF_MIN_LS_INTERVAL,
+			     &ospf6->t_distribute_update);
 }
 
-void ospf6_asbr_routemap_update(const char *mapname)
+void ospf6_asbr_policy_step(struct ospf6 *ospf6)
 {
-	int type;
-	struct listnode *node, *nnode;
-	struct ospf6 *ospf6 = NULL;
 	struct ospf6_redist *red;
 
-	if (om6 == NULL)
-		return;
-
-	for (ALL_LIST_ELEMENTS(om6->ospf6, node, nnode, ospf6)) {
-		for (type = 0; type <= ZEBRA_ROUTE_MAX; type++) {
-			red = ospf6_redist_lookup(ospf6, type, 0);
-			if (!red || (ROUTEMAP_NAME(red) == NULL))
-				continue;
-			if (strcmp(ROUTEMAP_NAME(red), mapname))
-				continue;
-			if (ROUTEMAP(red)) {
-				if (IS_OSPF6_DEBUG_ASBR)
-					zlog_debug(
-							"%s: route-map %s update, reset redist %s",
-							__func__,
-							mapname,
-							ZROUTE_NAME(
-								type));
-
-				ospf6_asbr_distribute_list_update(ospf6, red);
-			} else {
-				/*
-				* if the mapname matches a
-				* route-map on ospf6 but the
-				* map doesn't exist, it is
-				* being deleted. flush and then
-				* readvertise
-				*/
-				if (IS_OSPF6_DEBUG_ASBR)
-					zlog_debug(
-							"%s: route-map %s deleted, reset redist %s",
-							__func__,
-							mapname,
-							ZROUTE_NAME(
-								type));
-				if (type == DEFAULT_ROUTE) {
-					ospf6_default_update(ospf6);
-					continue;
-				}
-				ospf6_asbr_redistribute_unset(ospf6, red, type);
-				route_map_bind(&red->route_map, mapname);
-				ospf6_asbr_redistribute_set(ospf6, type);
-			}
+	for (int type = 0; type <= ZEBRA_ROUTE_MAX; type++) {
+		red = ospf6_redist_lookup(ospf6, type, 0);
+		if (!red || !policy_chain_any(red->policy, policy_release_touched))
+			continue;
+		if (IS_OSPF6_DEBUG_ASBR)
+			zlog_debug("%s: policy %s %s, reset redist %s", __func__, red->policy->text,
+				   is_defined(red->policy) ? "update" : "deleted",
+				   ZROUTE_NAME(type));
+		if (is_defined(red->policy)) {
+			ospf6_asbr_distribute_list_update(ospf6, red);
+			continue;
 		}
-	}
-}
-
-static void ospf6_asbr_routemap_event(const char *name)
-{
-	int type;
-	struct listnode *node, *nnode;
-	struct ospf6 *ospf6;
-	struct ospf6_redist *red;
-
-	if (om6 == NULL)
-		return;
-	for (ALL_LIST_ELEMENTS(om6->ospf6, node, nnode, ospf6)) {
-		for (type = 0; type <= ZEBRA_ROUTE_MAX; type++) {
-			red = ospf6_redist_lookup(ospf6, type, 0);
-			if (red && ROUTEMAP_NAME(red)
-			    && (strcmp(ROUTEMAP_NAME(red), name) == 0))
-				ospf6_asbr_distribute_list_update(ospf6, red);
-		}
+		/* nothing defines it any more: flush, then ask for the routes again */
+		if (type == DEFAULT_ROUTE)
+			ospf6_default_update(ospf6);
+		else
+			ospf6_asbr_redistribute_again(ospf6, red, type);
 	}
 }
 
@@ -1273,7 +1233,17 @@ static void ospf6_asbr_redistribute_unset(struct ospf6 *ospf6,
 	/* the default route of the table may be one of this type */
 	ospf6_default_update(ospf6);
 
-	route_map_bind(&red->route_map, NULL);
+	ospf6_policy_bind(&red->policy, NULL);
+}
+
+/* Take the routes of a redistribution away and ask for them again, by the same policy. */
+static void ospf6_asbr_redistribute_again(struct ospf6 *ospf6, struct ospf6_redist *red, int type)
+{
+	struct policy_chain *policy = policy_chain_hold(red->policy);
+
+	ospf6_asbr_redistribute_unset(ospf6, red, type);
+	red->policy = policy;
+	ospf6_asbr_redistribute_set(ospf6, type);
 }
 
 /* When an area is unstubified, flood all the external LSAs in the area */
@@ -1386,17 +1356,53 @@ static void ospf6_external_lsa_fwd_addr_set(struct ospf6 *ospf6,
 	}
 }
 
+bool ospf6_redistribute_policy(const struct policy_chain *chain, const struct ospf6 *ospf6,
+			       const struct prefix *prefix, ifindex_t ifindex, route_tag_t tag,
+			       uint32_t metric, struct ospf6_policy_object *object,
+			       struct policy_result *result)
+{
+	struct policy_route route = {
+		.family = POLICY_FAMILY_IPV6_UNICAST,
+		.prefix = prefix,
+		.match = object,
+		.set = object,
+		.ops = &ospf6_policy_route_ops,
+	};
+
+	*object = (struct ospf6_policy_object){
+		.vrf_id = ospf6->vrf_id,
+		.ifindex = ifindex,
+		.table_metric = metric,
+		.tag = tag,
+	};
+	return policy_chain_apply(chain, &route, result);
+}
+
 /*
- * Announce the route unless its type is not redistributed or its route-map
+ * The values of a redistributed route: what its policy set, which is nothing
+ * without one, and those of the configuration for the rest.
+ */
+static void redistributed_values_set(struct ospf6 *ospf6, int type, struct ospf6_route *route,
+				     const struct ospf6_policy_object *set)
+{
+	struct ospf6_external_info *info = route->route_option;
+
+	route->path.metric_type = set->metric_type ? set->metric_type : metric_type(ospf6, type, 0);
+	route->path.cost = set->has_metric ? set->metric : metric_value(ospf6, type, 0);
+	info->forwarding = set->forwarding;
+	info->tag = set->tag;
+}
+
+/*
+ * Announce the route unless its type is not redistributed or its policy
  * refuses it. Refused: false, and what is announced for the prefix stays.
  */
 bool ospf6_asbr_redistribute_try(int type, ifindex_t ifindex, struct prefix *prefix,
 				 unsigned int nexthop_num, const struct in6_addr *nexthop,
 				 route_tag_t tag, struct ospf6 *ospf6, uint32_t metric)
 {
-	route_map_result_t ret;
-	struct ospf6_route troute;
-	struct ospf6_external_info tinfo;
+	/* without a policy */
+	struct ospf6_policy_object set = { .tag = tag };
 	struct ospf6_route *route, *match;
 	struct ospf6_external_info *info;
 	struct ospf6_redist *red;
@@ -1410,73 +1416,31 @@ bool ospf6_asbr_redistribute_try(int type, ifindex_t ifindex, struct prefix *pre
 	    && !ospf6_zebra_is_redistribute(type, ospf6->vrf_id))
 		return false;
 
-	memset(&troute, 0, sizeof(troute));
-	memset(&tinfo, 0, sizeof(tinfo));
-
 	if (IS_OSPF6_DEBUG_ASBR)
 		zlog_debug("Redistribute (%s:%u:%u)%pFX (%s)", OSPF6_DEBUG_VRF(ospf6), prefix,
 			   type == DEFAULT_ROUTE ? "default-information-originate"
 						 : ZROUTE_NAME(type));
 
-	/* if route-map was specified but not found, do not advertise */
-	if (ROUTEMAP_NAME(red) && !ROUTEMAP(red)) {
-		zlog_warn("route-map \"%s\" not found, suppress redistributing",
-			  ROUTEMAP_NAME(red));
+	/* a policy that nothing defines rejects too */
+	if (red->policy && !ospf6_redistribute_policy(red->policy, ospf6, prefix, ifindex, tag,
+						      metric, &set, NULL)) {
+		if (IS_OSPF6_DEBUG_ASBR)
+			zlog_debug("Rejected by policy \"%s\"", red->policy->text);
 		return false;
-	}
-
-	/* apply route-map */
-	if (ROUTEMAP(red)) {
-		troute.route_option = &tinfo;
-		troute.ospf6 = ospf6;
-		troute.path.redistribute_cost = metric;
-		tinfo.ifindex = ifindex;
-		tinfo.tag = tag;
-
-		ret = route_map_apply(ROUTEMAP(red), prefix, &troute);
-		if (ret == RMAP_DENYMATCH) {
-			if (IS_OSPF6_DEBUG_ASBR)
-				zlog_debug("Denied by route-map \"%s\"",
-					   ROUTEMAP_NAME(red));
-			return false;
-		}
 	}
 
 	match = ospf6_route_lookup(prefix, ospf6->external_table);
 	if (match) {
 		info = match->route_option;
-		/* copy result of route-map */
-		if (ROUTEMAP(red)) {
-			if (troute.path.metric_type)
-				match->path.metric_type =
-					troute.path.metric_type;
-			else
-				match->path.metric_type =
-					metric_type(ospf6, type, 0);
-			if (troute.path.cost)
-				match->path.cost = troute.path.cost;
-			else
-				match->path.cost = metric_value(ospf6, type, 0);
-
-			info->tag = tinfo.tag;
-		} else {
-			/* If there is no route-map, simply update the tag and
-			 * metric fields
-			 */
-			match->path.metric_type = metric_type(ospf6, type, 0);
-			match->path.cost = metric_value(ospf6, type, 0);
-			info->tag = tag;
-		}
-
+		redistributed_values_set(ospf6, type, match, &set);
 		info->type = type;
-		/* nothing of the route that this one replaces */
-		info->forwarding = tinfo.forwarding;
+		/* no next hop of the route that this one replaces */
 		list_delete_all_node(match->nh_list);
 
 		if (nexthop_num && nexthop) {
 			ospf6_route_add_nexthop(match, ifindex, nexthop);
 			/* Only set the forwarding address if not explicitly configured */
-			if (IN6_IS_ADDR_UNSPECIFIED(&tinfo.forwarding))
+			if (IN6_IS_ADDR_UNSPECIFIED(&set.forwarding))
 				ospf6_external_lsa_fwd_addr_set(ospf6, nexthop, &info->forwarding);
 		} else
 			ospf6_route_add_nexthop(match, ifindex, NULL);
@@ -1496,34 +1460,12 @@ bool ospf6_asbr_redistribute_try(int type, ifindex_t ifindex, struct prefix *pre
 		MTYPE_OSPF6_EXTERNAL_INFO, sizeof(struct ospf6_external_info));
 	route->route_option = info;
 
-	/* copy result of route-map */
-	if (ROUTEMAP(red)) {
-		if (troute.path.metric_type)
-			route->path.metric_type = troute.path.metric_type;
-		else
-			route->path.metric_type = metric_type(ospf6, type, 0);
-		if (troute.path.cost)
-			route->path.cost = troute.path.cost;
-		else
-			route->path.cost = metric_value(ospf6, type, 0);
-		if (!IN6_IS_ADDR_UNSPECIFIED(&tinfo.forwarding))
-			memcpy(&info->forwarding, &tinfo.forwarding,
-			       sizeof(struct in6_addr));
-		info->tag = tinfo.tag;
-	} else {
-		/* If there is no route-map, simply update the tag and metric
-		 * fields
-		 */
-		route->path.metric_type = metric_type(ospf6, type, 0);
-		route->path.cost = metric_value(ospf6, type, 0);
-		info->tag = tag;
-	}
-
+	redistributed_values_set(ospf6, type, route, &set);
 	info->type = type;
 	if (nexthop_num && nexthop) {
 		ospf6_route_add_nexthop(route, ifindex, nexthop);
 		/* Only set the forwarding address if not explicitly configured */
-		if (IN6_IS_ADDR_UNSPECIFIED(&tinfo.forwarding))
+		if (IN6_IS_ADDR_UNSPECIFIED(&set.forwarding))
 			ospf6_external_lsa_fwd_addr_set(ospf6, nexthop, &info->forwarding);
 	} else
 		ospf6_route_add_nexthop(route, ifindex, NULL);
@@ -1659,6 +1601,24 @@ void ospf6_asbr_redistribute_remove(int type, ifindex_t ifindex,
 	XFREE(MTYPE_OSPF6_EXTERNAL_INFO, info);
 }
 
+/* The policy that a redistribution has is the one of the name, NULL for none. */
+static bool is_named(const struct policy_chain *policy, const char *name)
+{
+	return policy && name ? strmatch(policy->text, name) : !policy && !name;
+}
+
+/* A line does not name a policy that its place can not apply, as no commit brings one. */
+static bool vty_policy_taken(struct vty *vty, const struct ospf6 *ospf6, int type, const char *name)
+{
+	char errmsg[BUFSIZ];
+
+	if (!name || ospf6_policy_binding_check(running_config->dnode, ospf6, type, name, errmsg,
+						sizeof(errmsg)))
+		return true;
+	vty_out(vty, "%% %s\n", errmsg);
+	return false;
+}
+
 DEFPY (ospf6_redistribute,
        ospf6_redistribute_cmd,
        "redistribute " FRR_REDIST_STR_OSPF6D "[{metric (0-16777214)|metric-type (1-2)$metric_type|route-map RMAP_NAME$rmap_str}]",
@@ -1687,16 +1647,16 @@ DEFPY (ospf6_redistribute,
 	if (!metric_type_str)
 		metric_type = -1;
 
+	if (!vty_policy_taken(vty, ospf6, type, rmap_str))
+		return CMD_WARNING_CONFIG_FAILED;
+
 	red = ospf6_redist_lookup(ospf6, type, 0);
 	if (!red) {
 		red = ospf6_redist_add(ospf6, type, 0);
 	} else {
 		/* Check if nothing has changed. */
-		if (red->dmetric.value == metric
-		    && red->dmetric.type == metric_type
-		    && ((!ROUTEMAP_NAME(red) && !rmap_str)
-			|| (ROUTEMAP_NAME(red) && rmap_str
-			    && strmatch(ROUTEMAP_NAME(red), rmap_str))))
+		if (red->dmetric.value == metric && red->dmetric.type == metric_type &&
+		    is_named(red->policy, rmap_str))
 			return CMD_SUCCESS;
 
 		ospf6_asbr_redistribute_unset(ospf6, red, type);
@@ -1704,7 +1664,7 @@ DEFPY (ospf6_redistribute,
 
 	red->dmetric.value = metric;
 	red->dmetric.type = metric_type;
-	route_map_bind(&red->route_map, rmap_str);
+	ospf6_policy_bind(&red->policy, rmap_str);
 	ospf6_asbr_redistribute_set(ospf6, type);
 
 	return CMD_SUCCESS;
@@ -1767,8 +1727,8 @@ int ospf6_redistribute_config_write(struct vty *vty, struct ospf6 *ospf6)
 			vty_out(vty, " metric %d", red->dmetric.value);
 		if (red->dmetric.type == 1)
 			vty_out(vty, " metric-type 1");
-		if (ROUTEMAP_NAME(red))
-			vty_out(vty, " route-map %s", ROUTEMAP_NAME(red));
+		if (red->policy)
+			vty_out(vty, " route-map %s", red->policy->text);
 		vty_out(vty, "\n");
 	}
 
@@ -1814,26 +1774,19 @@ static void ospf6_redistribute_show_config(struct vty *vty, struct ospf6 *ospf6,
 					       ZROUTE_NAME(type));
 			json_object_int_add(json_route, "numberOfRoutes",
 					    nroute[type]);
-			json_object_boolean_add(json_route,
-						"routeMapNamePresent",
-						ROUTEMAP_NAME(red));
+			json_object_boolean_add(json_route, "routeMapNamePresent", red->policy);
 		}
 
-		if (ROUTEMAP_NAME(red)) {
+		if (red->policy) {
 			if (use_json) {
-				json_object_string_add(json_route,
-						       "routeMapName",
-						       ROUTEMAP_NAME(red));
-				json_object_boolean_add(json_route,
-							"routeMapFound",
-							ROUTEMAP(red));
+				json_object_string_add(json_route, "routeMapName",
+						       red->policy->text);
+				json_object_boolean_add(json_route, "routeMapFound",
+							is_defined(red->policy));
 			} else
-				vty_out(vty,
-					"    %d: %s with route-map \"%s\"%s\n",
-					nroute[type], ZROUTE_NAME(type),
-					ROUTEMAP_NAME(red),
-					(ROUTEMAP(red) ? ""
-						       : " (not found !)"));
+				vty_out(vty, "    %d: %s with route-map \"%s\"%s\n", nroute[type],
+					ZROUTE_NAME(type), red->policy->text,
+					(is_defined(red->policy) ? "" : " (not found !)"));
 		} else {
 			if (!use_json)
 				vty_out(vty, "    %d: %s\n", nroute[type],
@@ -1861,16 +1814,18 @@ DEFPY (ospf6_default_route_originate,
        "OSPFv3 metric\n"
        "OSPFv3 metric type for default routes\n"
        "Set OSPFv3 External Type 1/2 metrics\n"
-       "Route map reference\n"
-       "Pointer to route-map entries\n")
+       "The policy that the routes pass\n"
+       "Name of a policy of /policy\n")
 {
 	int default_originate = DEFAULT_ORIGINATE_ZEBRA;
 	struct ospf6_redist *red;
-	bool sameRtmap = false;
 
 	VTY_DECLVAR_CONTEXT(ospf6, ospf6);
 
 	int cur_originate = ospf6->default_originate;
+
+	if (!vty_policy_taken(vty, ospf6, DEFAULT_ROUTE, rtmap))
+		return CMD_WARNING_CONFIG_FAILED;
 
 	red = ospf6_redist_add(ospf6, DEFAULT_ROUTE, 0);
 
@@ -1883,24 +1838,16 @@ DEFPY (ospf6_default_route_originate,
 	if (mtype_str == NULL)
 		mtype = -1;
 
-	/* To check if user is providing same route map */
-	if ((!rtmap && !ROUTEMAP_NAME(red)) ||
-	    (rtmap && ROUTEMAP_NAME(red) &&
-	     (strcmp(rtmap, ROUTEMAP_NAME(red)) == 0)))
-		sameRtmap = true;
-
 	/* Don't allow if the same lsa is already originated. */
-	if ((sameRtmap) && (red->dmetric.type == mtype)
-	    && (red->dmetric.value == mval)
-	    && (cur_originate == default_originate))
+	if (is_named(red->policy, rtmap) && (red->dmetric.type == mtype) &&
+	    (red->dmetric.value == mval) && (cur_originate == default_originate))
 		return CMD_SUCCESS;
 
 	/* Updating Metric details */
 	red->dmetric.type = mtype;
 	red->dmetric.value = mval;
 
-	/* updating route map details */
-	route_map_bind(&red->route_map, rtmap);
+	ospf6_policy_bind(&red->policy, rtmap);
 
 	ospf6_default_originate_set(ospf6, default_originate);
 	return CMD_SUCCESS;
@@ -1917,8 +1864,8 @@ DEFPY (no_ospf6_default_information_originate,
        "OSPFv3 metric\n"
        "OSPFv3 metric type for default routes\n"
        "Set OSPFv3 External Type 1/2 metrics\n"
-       "Route map reference\n"
-       "Pointer to route-map entries\n")
+       "The policy that the routes pass\n"
+       "Name of a policy of /policy\n")
 {
 	struct ospf6_redist *red;
 
@@ -1928,305 +1875,12 @@ DEFPY (no_ospf6_default_information_originate,
 	if (!red)
 		return CMD_SUCCESS;
 
-	route_map_bind(&red->route_map, NULL);
+	ospf6_policy_bind(&red->policy, NULL);
 	ospf6_redist_del(ospf6, red, DEFAULT_ROUTE);
 
 	ospf6_default_originate_set(ospf6, DEFAULT_ORIGINATE_NONE);
 	return CMD_SUCCESS;
 }
-
-/* Routemap Functions */
-static enum route_map_cmd_result_t
-ospf6_routemap_rule_match_address_prefixlist(void *rule, const struct prefix *prefix, void *object)
-{
-	return route_map_match_prefix_list(AFI_IP6, rule, prefix, false);
-}
-
-static void *
-ospf6_routemap_rule_match_address_prefixlist_compile(const char *arg)
-{
-	return XSTRDUP(MTYPE_ROUTE_MAP_COMPILED, arg);
-}
-
-static void ospf6_routemap_rule_match_address_prefixlist_free(void *rule)
-{
-	XFREE(MTYPE_ROUTE_MAP_COMPILED, rule);
-}
-
-static const struct route_map_rule_cmd
-		ospf6_routemap_rule_match_address_prefixlist_cmd = {
-	"ipv6 address prefix-list",
-	ospf6_routemap_rule_match_address_prefixlist,
-	ospf6_routemap_rule_match_address_prefixlist_compile,
-	ospf6_routemap_rule_match_address_prefixlist_free,
-};
-
-/* `match interface IFNAME' */
-/* Match function should return 1 if match is success else return
-   zero. */
-static enum route_map_cmd_result_t
-ospf6_routemap_rule_match_interface(void *rule, const struct prefix *prefix,
-				    void *object)
-{
-	struct interface *ifp;
-	struct ospf6_route *route;
-	struct ospf6_external_info *ei;
-
-	route = object;
-	ei = route->route_option;
-	ifp = if_lookup_by_name((char *)rule, route->ospf6->vrf_id);
-
-	if (ifp != NULL && ei->ifindex == ifp->ifindex)
-		return RMAP_MATCH;
-
-	return RMAP_NOMATCH;
-}
-
-/* Route map `interface' match statement.  `arg' should be
-   interface name. */
-static void *ospf6_routemap_rule_match_interface_compile(const char *arg)
-{
-	return XSTRDUP(MTYPE_ROUTE_MAP_COMPILED, arg);
-}
-
-/* Free route map's compiled `interface' value. */
-static void ospf6_routemap_rule_match_interface_free(void *rule)
-{
-	XFREE(MTYPE_ROUTE_MAP_COMPILED, rule);
-}
-
-/* Route map commands for interface matching. */
-static const struct route_map_rule_cmd
-		ospf6_routemap_rule_match_interface_cmd = {
-	"interface",
-	ospf6_routemap_rule_match_interface,
-	ospf6_routemap_rule_match_interface_compile,
-	ospf6_routemap_rule_match_interface_free
-};
-
-/* Match function for matching route tags */
-static enum route_map_cmd_result_t
-ospf6_routemap_rule_match_tag(void *rule, const struct prefix *p, void *object)
-{
-	route_tag_t *tag = rule;
-	struct ospf6_route *route = object;
-	struct ospf6_external_info *info = route->route_option;
-
-	if (info->tag == *tag)
-		return RMAP_MATCH;
-
-	return RMAP_NOMATCH;
-}
-
-static const struct route_map_rule_cmd
-		ospf6_routemap_rule_match_tag_cmd = {
-	"tag",
-	ospf6_routemap_rule_match_tag,
-	route_map_rule_tag_compile,
-	route_map_rule_tag_free,
-};
-
-static enum route_map_cmd_result_t
-ospf6_routemap_rule_set_metric_type(void *rule, const struct prefix *prefix,
-				    void *object)
-{
-	char *metric_type = rule;
-	struct ospf6_route *route = object;
-
-	if (strcmp(metric_type, "type-2") == 0)
-		route->path.metric_type = 2;
-	else
-		route->path.metric_type = 1;
-
-	return RMAP_OKAY;
-}
-
-static void *ospf6_routemap_rule_set_metric_type_compile(const char *arg)
-{
-	if (strcmp(arg, "type-2") && strcmp(arg, "type-1"))
-		return NULL;
-	return XSTRDUP(MTYPE_ROUTE_MAP_COMPILED, arg);
-}
-
-static void ospf6_routemap_rule_set_metric_type_free(void *rule)
-{
-	XFREE(MTYPE_ROUTE_MAP_COMPILED, rule);
-}
-
-static const struct route_map_rule_cmd
-		ospf6_routemap_rule_set_metric_type_cmd = {
-	"metric-type",
-	ospf6_routemap_rule_set_metric_type,
-	ospf6_routemap_rule_set_metric_type_compile,
-	ospf6_routemap_rule_set_metric_type_free,
-};
-
-struct ospf6_metric {
-	enum { metric_increment, metric_decrement, metric_absolute } type;
-	bool used;
-	uint32_t metric;
-};
-
-static enum route_map_cmd_result_t
-ospf6_routemap_rule_set_metric(void *rule, const struct prefix *prefix,
-			       void *object)
-{
-	struct ospf6_metric *metric;
-	struct ospf6_route *route;
-
-	/* Fetch routemap's rule information. */
-	metric = rule;
-	route = object;
-
-	/* Set metric out value. */
-	if (!metric->used)
-		return RMAP_OKAY;
-
-	if (route->path.redistribute_cost > OSPF6_EXT_PATH_METRIC_MAX)
-		route->path.redistribute_cost = OSPF6_EXT_PATH_METRIC_MAX;
-
-	if (metric->type == metric_increment) {
-		route->path.cost = route->path.redistribute_cost +
-				   metric->metric;
-
-		/* Check overflow */
-		if (route->path.cost > OSPF6_EXT_PATH_METRIC_MAX ||
-		    route->path.cost < metric->metric)
-			route->path.cost = OSPF6_EXT_PATH_METRIC_MAX;
-	} else if (metric->type == metric_decrement) {
-		route->path.cost = route->path.redistribute_cost -
-				   metric->metric;
-
-		/* Check overflow */
-		if (route->path.cost == 0 ||
-		    route->path.cost > route->path.redistribute_cost)
-			route->path.cost = 1;
-	} else if (metric->type == metric_absolute)
-		route->path.cost = metric->metric;
-
-	return RMAP_OKAY;
-}
-
-static void *ospf6_routemap_rule_set_metric_compile(const char *arg)
-{
-	struct ospf6_metric *metric;
-
-	metric = XCALLOC(MTYPE_ROUTE_MAP_COMPILED, sizeof(*metric));
-	metric->used = false;
-
-	if (all_digit(arg))
-		metric->type = metric_absolute;
-
-	if ((arg[0] == '+') && all_digit(arg + 1)) {
-		metric->type = metric_increment;
-		arg++;
-	}
-
-	if ((arg[0] == '-') && all_digit(arg + 1)) {
-		metric->type = metric_decrement;
-		arg++;
-	}
-
-	metric->metric = strtoul(arg, NULL, 10);
-
-	if (metric->metric > OSPF6_EXT_PATH_METRIC_MAX)
-		metric->metric = OSPF6_EXT_PATH_METRIC_MAX;
-
-	if (metric->metric)
-		metric->used = true;
-
-	return metric;
-}
-
-static void ospf6_routemap_rule_set_metric_free(void *rule)
-{
-	XFREE(MTYPE_ROUTE_MAP_COMPILED, rule);
-}
-
-static const struct route_map_rule_cmd
-		ospf6_routemap_rule_set_metric_cmd = {
-	"metric",
-	ospf6_routemap_rule_set_metric,
-	ospf6_routemap_rule_set_metric_compile,
-	ospf6_routemap_rule_set_metric_free,
-};
-
-static enum route_map_cmd_result_t
-ospf6_routemap_rule_set_forwarding(void *rule, const struct prefix *prefix,
-				   void *object)
-{
-	char *forwarding = rule;
-	struct ospf6_route *route = object;
-	struct ospf6_external_info *info = route->route_option;
-
-	if (inet_pton(AF_INET6, forwarding, &info->forwarding) != 1) {
-		memset(&info->forwarding, 0, sizeof(struct in6_addr));
-		return RMAP_ERROR;
-	}
-
-	return RMAP_OKAY;
-}
-
-static void *ospf6_routemap_rule_set_forwarding_compile(const char *arg)
-{
-	struct in6_addr a;
-	if (inet_pton(AF_INET6, arg, &a) != 1)
-		return NULL;
-	return XSTRDUP(MTYPE_ROUTE_MAP_COMPILED, arg);
-}
-
-static void ospf6_routemap_rule_set_forwarding_free(void *rule)
-{
-	XFREE(MTYPE_ROUTE_MAP_COMPILED, rule);
-}
-
-static const struct route_map_rule_cmd
-		ospf6_routemap_rule_set_forwarding_cmd = {
-	"forwarding-address",
-	ospf6_routemap_rule_set_forwarding,
-	ospf6_routemap_rule_set_forwarding_compile,
-	ospf6_routemap_rule_set_forwarding_free,
-};
-
-static enum route_map_cmd_result_t
-ospf6_routemap_rule_set_tag(void *rule, const struct prefix *p, void *object)
-{
-	route_tag_t *tag = rule;
-	struct ospf6_route *route = object;
-	struct ospf6_external_info *info = route->route_option;
-
-	info->tag = *tag;
-	return RMAP_OKAY;
-}
-
-static const struct route_map_rule_cmd ospf6_routemap_rule_set_tag_cmd = {
-	"tag",
-	ospf6_routemap_rule_set_tag,
-	route_map_rule_tag_compile,
-	route_map_rule_tag_free,
-};
-
-static void ospf6_routemap_init(void)
-{
-	/* mgmtd owns the route-maps: no commands of its own (FRR_POLICY_BACKEND) */
-	route_map_init_new(true);
-	routemap_clauses_daemon_set(ROUTEMAP_DAEMON_OSPF6D);
-
-	route_map_add_hook(ospf6_asbr_routemap_update);
-	route_map_delete_hook(ospf6_asbr_routemap_update);
-	route_map_event_hook(ospf6_asbr_routemap_event);
-
-	route_map_install_match(
-		&ospf6_routemap_rule_match_address_prefixlist_cmd);
-	route_map_install_match(&ospf6_routemap_rule_match_interface_cmd);
-	route_map_install_match(&ospf6_routemap_rule_match_tag_cmd);
-
-	route_map_install_set(&ospf6_routemap_rule_set_metric_type_cmd);
-	route_map_install_set(&ospf6_routemap_rule_set_metric_cmd);
-	route_map_install_set(&ospf6_routemap_rule_set_forwarding_cmd);
-	route_map_install_set(&ospf6_routemap_rule_set_tag_cmd);
-}
-
 
 /* Display functions */
 static char *ospf6_as_external_lsa_get_prefix_str(struct ospf6_lsa *lsa,
@@ -2471,8 +2125,6 @@ static struct ospf6_lsa_handler nssa_external_handler = {
 
 void ospf6_asbr_init(void)
 {
-	ospf6_routemap_init();
-
 	ospf6_install_lsa_handler(&as_external_handler);
 	ospf6_install_lsa_handler(&nssa_external_handler);
 
@@ -2501,7 +2153,7 @@ void ospf6_asbr_redistribute_disable(struct ospf6 *ospf6)
 	}
 	red = ospf6_redist_lookup(ospf6, DEFAULT_ROUTE, 0);
 	if (red) {
-		route_map_bind(&red->route_map, NULL);
+		ospf6_policy_bind(&red->policy, NULL);
 		ospf6_redist_del(ospf6, red, type);
 		ospf6_default_originate_set(ospf6, DEFAULT_ORIGINATE_NONE);
 	}
@@ -2511,33 +2163,26 @@ void ospf6_asbr_redistribute_reset(struct ospf6 *ospf6)
 {
 	int type;
 	struct ospf6_redist *red;
-	char buf[RMAP_NAME_MAXLEN];
 
 	/* as a new LSA first: the redistributions below can change its values */
 	ospf6_default_reset(ospf6);
 
 	for (type = 0; type < ZEBRA_ROUTE_MAX; type++) {
-		buf[0] = '\0';
 		if (type == ZEBRA_ROUTE_OSPF6)
 			continue;
 		red = ospf6_redist_lookup(ospf6, type, 0);
 		if (!red)
 			continue;
 
-		if (ROUTEMAP_NAME(red))
-			strlcpy(buf, ROUTEMAP_NAME(red), sizeof(buf));
-
-		ospf6_asbr_redistribute_unset(ospf6, red, type);
-		if (buf[0])
-			route_map_bind(&red->route_map, buf);
-		ospf6_asbr_redistribute_set(ospf6, type);
+		ospf6_asbr_redistribute_again(ospf6, red, type);
 	}
 }
 
 void ospf6_asbr_terminate(void)
 {
-	/* Cleanup route maps */
-	route_map_finish();
+	/* nothing asks a policy any more */
+	policy_hold_step_set(NULL);
+	policy_config_end();
 }
 
 DEFUN (debug_ospf6_asbr,
@@ -2592,8 +2237,8 @@ static void ospf6_default_originate_write(struct vty *vty, struct ospf6 *o)
 	if (red->dmetric.type >= 0)
 		vty_out(vty, " metric-type %d", red->dmetric.type);
 
-	if (ROUTEMAP_NAME(red))
-		vty_out(vty, " route-map %s", ROUTEMAP_NAME(red));
+	if (red->policy)
+		vty_out(vty, " route-map %s", red->policy->text);
 
 	vty_out(vty, "\n");
 }

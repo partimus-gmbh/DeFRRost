@@ -56,7 +56,6 @@ static struct event_loop *master;
 
 static const struct frr_yang_module_info *const modules[] = {
 	&frr_bgp_cli_info,
-	&frr_bgp_policy_cli_info,
 };
 
 static int failed;
@@ -906,9 +905,7 @@ static void interface_walk_cases(void)
 #define MAPPED                                                                                    \
 	"an IPv4 address in IPv6 spelling, which no IPv4 connection finds: write it as 192.0.2.2"
 
-#define AS_ADDRESS "a route-map's match peer reads this name as an address, not as a group"
-
-#define AS_LOCAL "a route-map's match peer reads this name as the word local, not as a group"
+#define AS_ADDRESS "show bgp neighbors reads this name as an address, not as a group"
 
 /* The rule on name refuses it with want, or (want NULL) takes it. */
 static void name_case(const char *name, const char *want)
@@ -939,7 +936,7 @@ static void address_name_cases(void)
 	name_case("192.0.2.99", AS_ADDRESS);
 	name_case("2001:db8::99", AS_ADDRESS);
 	name_case("::ffff:192.0.2.99", AS_ADDRESS);
-	name_case("local", AS_LOCAL);
+	name_case("local", NULL);
 	name_case("G", NULL);
 	name_case("local2", NULL);
 	name_case("192.0.2.0/24", NULL);
@@ -950,8 +947,7 @@ static void address_name_cases(void)
 	refused_default("walk: a group named as an address",
 			BGP("\"group\":[{\"name\":\"192.0.2.99\",\"remote-as\":\"external\"}]"),
 			"group 192.0.2.99: " AS_ADDRESS);
-	refused_default("walk: a group named local", BGP("\"group\":[{\"name\":\"local\"}]"),
-			"group local: " AS_LOCAL);
+	accepted("walk: a group named local", BGP("\"group\":[{\"name\":\"local\"}]"));
 	/* remote-as only from the group: a group not found is refused for it */
 	accepted("walk: a member of a group whose name holds a single quote",
 		 BGP("\"group\":[{\"name\":\"G\"},{\"name\":\"it's\",\"remote-as\":\"external\"}],"
@@ -1110,8 +1106,8 @@ static const char *const guesses[] = {
  * The leaves a rule takes only beside a sibling (bgp_model_rules.c): the
  * options of prefix-limit beside its maximum, the options of local-as
  * beside its as-number, which is not the instance's AS (65001, a view's
- * 65010), the route-map of default-originate beside its enabled true,
- * the route-map of allow-own-as and its only-consecutive beside
+ * 65010), the policy of default-originate beside its enabled true,
+ * the policy of allow-own-as and its only-consecutive beside
  * allow-own-as.
  */
 static const struct {
@@ -1126,12 +1122,12 @@ static const struct {
 	{ "local-as/prepend-on-receive", "local-as/as-number", "65003" },
 	{ "local-as/prepend-instance-as-on-send", "local-as/as-number", "65003" },
 	{ "local-as/dual-as", "local-as/as-number", "65003" },
-	{ "default-originate/route-map", "default-originate/enabled", "true" },
-	{ "allow-own-as-route-map", "allow-own-as", "1" },
+	{ "default-originate/policy", "default-originate/enabled", "true" },
+	{ "allow-own-as-policy", "allow-own-as", "1" },
 	{ "allow-own-as-only-consecutive", "allow-own-as", "1" },
-	{ "conditional-advertisement/condition-route-map",
-	  "conditional-advertisement/advertise-route-map", "M" },
-	{ "conditional-advertisement/condition", "conditional-advertisement/advertise-route-map",
+	{ "conditional-advertisement/condition-policy",
+	  "conditional-advertisement/advertise-policy", "M" },
+	{ "conditional-advertisement/condition", "conditional-advertisement/advertise-policy",
 	  "M" },
 };
 

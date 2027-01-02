@@ -316,9 +316,6 @@ def create_common_configurations(
             "debug_log_config": "! Debug log Config\n",
             "interface_config": "! Interfaces Config\n",
             "static_route": "! Static Route Config\n",
-            "prefix_list": "! Prefix List Config\n",
-            "bgp_community_list": "! Community List Config\n",
-            "route_maps": "! Route Maps Config\n",
             "bgp": "! BGP Config\n",
             "vrf": "! VRF Config\n",
             "ospf": "! OSPF Config\n",
@@ -782,9 +779,9 @@ def load_config_to_routers(tgen, routers, save_bkup=False):
 
     logger.debug("Entering API: load_config_to_routers")
 
-    from lib import policy_model, static_model
+    from lib import policy_statements, static_model
 
-    flushed, _ = policy_model.flush(tgen, routers)
+    flushed = policy_statements.flush(tgen, routers)
     if flushed is not True:
         logger.error("Model policy load failed: %s", flushed)
         return False
@@ -2580,204 +2577,119 @@ def create_static_routes(tgen, input_dict, build=False):
     return result
 
 
-def create_prefix_lists(tgen, input_dict, build=False):
+def create_policy(tgen, input_dict, build=False):
     """
-    Create ip prefix lists as per the config provided in input
-    JSON or input_dict, as model data of mgmtd (lib/policy_model.py)
+    Write policies and the lists they ask, as data of /policy
+    (lib/policy_statements.py). An object takes the place of the one that has
+    its name.
+
     Parameters
     ----------
     * `tgen` : Topogen object
-    * `input_dict` : Input dict data, required when configuring from testcase
-    * `build` : Only for initial setup phase this is set as True.
+    * `input_dict` : the objects of each router
+    * `build` : send them at the next load of the router
+
     Usage
     -----
-    # pf_lists_1: name of prefix-list, user defined
-    # seqid: prefix-list seqid, auto-generated if not given by user
-    # network: criteria for applying prefix-list
-    # action: permit/deny
-    # le: less than or equal number of bits
-    # ge: greater than or equal number of bits
-    Example
-    -------
     input_dict = {
         "r1": {
-            "prefix_lists":{
-                "ipv4": {
-                    "pf_list_1": [
-                        {
-                            "seqid": 10,
-                            "network": "any",
-                            "action": "permit",
-                            "le": "32",
-                            "ge": "30",
-                            "delete": True
-                        }
-                    ]
-                }
-            }
-        }
-    }
-    Returns
-    -------
-    errormsg or True
-    """
-
-    logger.debug("Entering lib API: {}".format(sys._getframe().f_code.co_name))
-    from lib import policy_model
-
-    return policy_model.configure(tgen, "prefix_lists", input_dict, build)
-
-
-def create_route_maps(tgen, input_dict, build=False):
-    """
-    Create route-map on the devices as per the arguments passed, as model
-    data of mgmtd (lib/policy_model.py)
-    Parameters
-    ----------
-    * `tgen` : Topogen object
-    * `input_dict` : Input dict data, required when configuring from testcase
-    * `build` : Only for initial setup phase this is set as True.
-    Usage
-    -----
-    # route_maps: key, value pair for route-map name and its attribute
-    # rmap_match_prefix_list_1: user given name for route-map
-    # action: PERMIT/DENY
-    # match: key,value pair for match criteria. prefix_list, community-list,
-             large-community-list or tag. Only one option at a time.
-    # prefix_list: name of prefix list
-    # large-community-list: name of large community list
-    # community-ist: name of community list
-    # tag: tag id for static routes
-    # set: key, value pair for modifying route attributes
-    # localpref: preference value for the network
-    # med: metric value advertised for AS
-    # aspath: set AS path value
-    # weight: weight for the route
-    # community: standard community value to be attached
-    # large_community: large community value to be attached
-    # community_additive: if set to "additive", adds community/large-community
-                          value to the existing values of the network prefix
-    Example:
-    --------
-    input_dict = {
-        "r1": {
-            "route_maps": {
-                "rmap_match_prefix_list_1": [
+            "policy": {
+                "prefix-list": [
                     {
-                        "action": "PERMIT",
-                        "match": {
-                            "ipv4": {
-                                "prefix_list": "pf_list_1"
+                        "name": "P",
+                        "prefix": [{"ip-prefix": "10.0.0.0/8", "type": "orlonger"}]
+                    }
+                ],
+                "policy-statement": [
+                    {
+                        "name": "S",
+                        "entry": [
+                            {
+                                "name": "1",
+                                "from": {"prefix-list": "P"},
+                                "action": {"type": "accept", "metric": {"set": 5}}
                             }
-                            "ipv6": {
-                                "prefix_list": "pf_list_1"
-                            }
-                            "large-community-list": {
-                                "id": "community_1",
-                                "exact_match": True
-                            }
-                            "community_list": {
-                                "id": "community_2",
-                                "exact_match": True
-                            }
-                            "tag": "tag_id"
-                        },
-                        "set": {
-                            "locPrf": 150,
-                            "metric": 30,
-                            "path": {
-                                "num": 20000,
-                                "action": "prepend",
-                            },
-                            "weight": 500,
-                            "community": {
-                                "num": "1:2 2:3",
-                                "action": additive
-                            }
-                            "large_community": {
-                                "num": "1:2:3 4:5;6",
-                                "action": additive
-                            },
-                        }
+                        ]
                     }
                 ]
             }
         }
     }
+
     Returns
     -------
-    errormsg(str) or True
+    True, or the text of the refusal
     """
+    from lib import policy_statements
 
-    logger.debug("Entering lib API: {}".format(sys._getframe().f_code.co_name))
-    from lib import policy_model
-
-    return policy_model.configure(tgen, "route_maps", input_dict, build)
+    return policy_statements.configure(tgen, input_dict, build)
 
 
-def delete_route_maps(tgen, input_dict):
+def delete_policy(tgen, input_dict):
     """
-    Delete ip route maps from device
-    * `tgen`  : Topogen object
-    * `input_dict` :  for which router,
-                      route map has to be deleted
-    Usage
-    -----
-    # Delete route-map rmap_1 and rmap_2 from router r1
-    input_dict = {
-        "r1": {
-            "route_maps": ["rmap_1", "rmap__2"]
-        }
-    }
-    result = delete_route_maps("ipv4", input_dict)
-    Returns
-    -------
-    errormsg(str) or True
-    """
-    logger.debug("Entering lib API: {}".format(sys._getframe().f_code.co_name))
+    Delete policies and lists by their names
 
-    for router in input_dict.keys():
-        route_maps = input_dict[router]["route_maps"][:]
-        rmap_data = input_dict[router]
-        rmap_data["route_maps"] = {}
-        for route_map_name in route_maps:
-            rmap_data["route_maps"].update({route_map_name: [{"delete": True}]})
-
-    return create_route_maps(tgen, input_dict)
-
-
-def create_bgp_community_lists(tgen, input_dict, build=False):
-    """
-    Create bgp community-list or large-community-list on the devices as per
-    the arguments passed. Takes list of communities in input.
-    Parameters
-    ----------
     * `tgen` : Topogen object
-    * `input_dict` : Input dict data, required when configuring from testcase
-    * `build` : Only for initial setup phase this is set as True.
-    The lists become model data of mgmtd (lib/policy_model.py).
-    Usage
-    -----
-    input_dict_1 = {
-        "r3": {
-            "bgp_community_lists": [
-                {
-                    "community_type": "standard",
-                    "action": "permit",
-                    "name": "rmap_lcomm_{}".format(addr_type),
-                    "value": "1:1:1 1:2:3 2:1:1 2:2:2",
-                    "large": True
-                    }
-                ]
-            }
-        }
-    }
-    result = create_bgp_community_lists(tgen, input_dict_1)
+    * `input_dict` : {"r1": {"policy-statement": ["S"], "prefix-list": ["P"]}}
+
+    Returns
+    -------
+    True, or the text of the refusal
     """
+    from lib import policy_statements
 
-    from lib import policy_model
+    return policy_statements.delete(tgen, input_dict)
 
-    return policy_model.configure(tgen, "bgp_community_lists", input_dict, build)
+
+# How a daemon shows the objects of a kind: the command, and whether it has JSON.
+SHOWN_POLICY = {
+    "policy-statement": (("show route-map", True),),
+    "prefix-list": (("show ip prefix-list", True), ("show ipv6 prefix-list", True)),
+    "community-list": (("show bgp community-list", False),),
+    "community-regex-list": (("show bgp community-list", False),),
+    "large-community-list": (("show bgp large-community-list", False),),
+    "large-community-regex-list": (("show bgp large-community-list", False),),
+}
+
+
+def _shown_policy(rnode, kind):
+    "The names of the objects of a kind that a daemon of rnode shows."
+    names = set()
+    for command, has_json in SHOWN_POLICY[kind]:
+        if has_json:
+            out = rnode.vtysh_cmd(command + " json", isjson=True)
+            for daemon in out.values():
+                names |= set(daemon)
+        else:
+            words = rnode.vtysh_cmd(command).split()
+            names |= {word.rstrip(":") for word in words}
+    return names
+
+
+@retry(retry_timeout=12)
+def verify_policy(tgen, input_dict, deleted=False, expected=True):
+    """
+    Each policy and each list is shown by a daemon of its router, or by none
+    with deleted.
+
+    * `tgen` : Topogen object
+    * `input_dict` : {"r1": {"policy-statement": ["S"], "prefix-list": ["P"]}}
+    * `deleted` : no daemon has them
+    * `expected` : expected results from API, by-default True
+
+    Returns
+    -------
+    errormsg(str) or True
+    """
+    for router, kinds in input_dict.items():
+        for kind, names in kinds.items():
+            shown = _shown_policy(tgen.routers()[router], kind)
+            for name in names:
+                if (name in shown) == deleted:
+                    return "{}: {} {} is {}".format(
+                        router, kind, name, "there" if deleted else "not there"
+                    )
+    return True
 
 
 def shutdown_bringup_interface(tgen, dut, intf_name, ifaceaction=False):
@@ -4025,121 +3937,6 @@ def verify_admin_distance_for_static_routes(tgen, input_dict):
     return True
 
 
-def verify_prefix_lists(tgen, input_dict):
-    """
-    Running "show ip prefix-list" command and verifying given prefix-list
-    is present in router.
-    Parameters
-    ----------
-    * `tgen` : topogen object
-    * `input_dict`: data to verify prefix lists
-    Usage
-    -----
-    # To verify pf_list_1 is present in router r1
-    input_dict = {
-        "r1": {
-            "prefix_lists": ["pf_list_1"]
-        }}
-    result = verify_prefix_lists("ipv4", input_dict, tgen)
-    Returns
-    -------
-    errormsg(str) or True
-    """
-
-    logger.debug("Entering lib API: {}".format(sys._getframe().f_code.co_name))
-
-    router_list = tgen.routers()
-    for router in input_dict.keys():
-        if router not in router_list:
-            continue
-
-        rnode = router_list[router]
-
-        # Show ip prefix list
-        show_prefix_list = run_frr_cmd(rnode, "show ip prefix-list")
-
-        # Verify Prefix list is deleted
-        prefix_lists_addr = input_dict[router]["prefix_lists"]
-        for addr_type in prefix_lists_addr:
-            if not check_address_types(addr_type):
-                continue
-            # show ip prefix list
-            if addr_type == "ipv4":
-                cmd = "show ip prefix-list"
-            else:
-                cmd = "show {} prefix-list".format(addr_type)
-            show_prefix_list = run_frr_cmd(rnode, cmd)
-            for prefix_list in prefix_lists_addr[addr_type].keys():
-                if prefix_list in show_prefix_list:
-                    errormsg = (
-                        "Prefix list {} is/are present in the router"
-                        " {}".format(prefix_list, router)
-                    )
-                    return errormsg
-
-                logger.info(
-                    "Prefix list %s is/are not present in the router" " from router %s",
-                    prefix_list,
-                    router,
-                )
-
-    logger.debug("Exiting lib API: {}".format(sys._getframe().f_code.co_name))
-    return True
-
-
-@retry(retry_timeout=12)
-def verify_route_maps(tgen, input_dict):
-    """
-    Running "show route-map" command and verifying given route-map
-    is present in router.
-    Parameters
-    ----------
-    * `tgen` : topogen object
-    * `input_dict`: data to verify prefix lists
-    Usage
-    -----
-    # To verify rmap_1 and rmap_2 are present in router r1
-    input_dict = {
-        "r1": {
-            "route_maps": ["rmap_1", "rmap_2"]
-        }
-    }
-    result = verify_route_maps(tgen, input_dict)
-    Returns
-    -------
-    errormsg(str) or True
-    """
-
-    logger.debug("Entering lib API: {}".format(sys._getframe().f_code.co_name))
-
-    router_list = tgen.routers()
-    for router in input_dict.keys():
-        if router not in router_list:
-            continue
-
-        rnode = router_list[router]
-        # Show ip route-map
-        show_route_maps = rnode.vtysh_cmd("show route-map")
-
-        # Verify route-map is deleted
-        route_maps = input_dict[router]["route_maps"]
-        for route_map in route_maps:
-            if route_map in show_route_maps:
-                errormsg = "Route map {} is not deleted from router" " {}".format(
-                    route_map, router
-                )
-                return errormsg
-
-        logger.info(
-            "Route map %s is/are deleted successfully from" " router %s",
-            route_maps,
-            router,
-        )
-
-    logger.debug("Exiting lib API: {}".format(sys._getframe().f_code.co_name))
-    return True
-
-
 @retry(retry_timeout=16)
 def verify_bgp_community(tgen, addr_type, router, network, input_dict=None):
     """
@@ -4268,64 +4065,6 @@ def get_ipv6_linklocal_address(topo, node, intf):
     )
 
     return errormsg
-
-
-def verify_create_community_list(tgen, input_dict):
-    """
-    API is to verify if large community list is created for any given DUT in
-    input_dict by running "sh bgp large-community-list {"comm_name"} detail"
-    command.
-    Parameters
-    ----------
-    * `tgen`: topogen object
-    * `input_dict`: having details like - for which router, large community
-                    needs to be verified
-    Usage
-    -----
-    input_dict = {
-        "r1": {
-            "large-community-list": {
-                "standard": {
-                     "Test1": [{"action": "PERMIT", "attribute":\
-                                    ""}]
-                }}}}
-    result = verify_create_community_list(tgen, input_dict)
-    Returns
-    -------
-    errormsg(str) or True
-    """
-
-    logger.debug("Entering lib API: {}".format(sys._getframe().f_code.co_name))
-
-    router_list = tgen.routers()
-    for router in input_dict.keys():
-        if router not in router_list:
-            continue
-
-        rnode = router_list[router]
-
-        logger.info("Verifying large-community is created for dut %s:", router)
-
-        for comm_data in input_dict[router]["bgp_community_lists"]:
-            comm_name = comm_data["name"]
-            comm_type = comm_data["community_type"]
-            show_bgp_community = run_frr_cmd(
-                rnode, "show bgp large-community-list {} detail".format(comm_name)
-            )
-
-            # Verify community list and type
-            if comm_name in show_bgp_community and comm_type in show_bgp_community:
-                logger.info(
-                    "BGP %s large-community-list %s is" " created", comm_type, comm_name
-                )
-            else:
-                errormsg = "BGP {} large-community-list {} is not" " created".format(
-                    comm_type, comm_name
-                )
-                return errormsg
-
-            logger.debug("Exiting lib API: {}".format(sys._getframe().f_code.co_name))
-            return True
 
 
 def verify_cli_json(tgen, input_dict):

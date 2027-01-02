@@ -15,8 +15,6 @@
 
 #include "lib/filter.h"
 #include "lib/filter_rules.h"
-#include "lib/plist.h"
-#include "lib/plist_int.h"
 #include "lib/policy_change.h"
 
 /*
@@ -93,14 +91,12 @@ static struct filter *filter_from_tree(const struct lyd_node *entry, int type)
 			filter->type = yang_dnode_get_enum(node, NULL) == YPLA_PERMIT
 					       ? FILTER_PERMIT
 					       : FILTER_DENY;
-		else if (!strcmp(form, "prefix") || !strcmp(form, "mac"))
+		else if (!strcmp(form, "prefix"))
 			yang_dnode_get_prefix(&zebra.prefix, node, NULL);
 		else if (!strcmp(form, "exact-match"))
 			zebra.exact = yang_dnode_get_bool(node, NULL);
 		else if (!strcmp(form, "any"))
-			zebra.prefix.family = type == YALT_IPV4	  ? AF_INET
-					      : type == YALT_IPV6 ? AF_INET6
-								  : AF_ETHERNET;
+			zebra.prefix.family = type == YALT_IPV4 ? AF_INET : AF_INET6;
 		else if (!strncmp(form, "destination-", strlen("destination-"))) {
 			form += strlen("destination-");
 			destination |= cisco.ipv6 ? wildcard6_get(node, form, &cisco.sadr6.dst,
@@ -129,42 +125,13 @@ static struct filter *filter_from_tree(const struct lyd_node *entry, int type)
 	return filter;
 }
 
-static struct prefix_list_entry *plist_entry_from_tree(const struct lyd_node *entry, int type)
-{
-	struct prefix_list_entry *ple = prefix_list_entry_new();
-	const struct lyd_node *node;
-	const char *form;
-
-	LY_LIST_FOR (lyd_child(entry), node) {
-		form = node_form(node);
-		if (!strcmp(form, "sequence"))
-			ple->seq = yang_dnode_get_uint32(node, NULL);
-		else if (!strcmp(form, "action"))
-			ple->type = yang_dnode_get_enum(node, NULL) == YPLA_PERMIT ? PREFIX_PERMIT
-										   : PREFIX_DENY;
-		else if (!strcmp(form, "prefix")) {
-			yang_dnode_get_prefix(&ple->prefix, node, NULL);
-			apply_mask(&ple->prefix);
-		} else if (!strcmp(form, "prefix-length-greater-or-equal"))
-			ple->ge = yang_dnode_get_uint8(node, NULL);
-		else if (!strcmp(form, "prefix-length-lesser-or-equal"))
-			ple->le = yang_dnode_get_uint8(node, NULL);
-		else if (!strcmp(form, "any")) {
-			ple->any = true;
-			ple->prefix.family = type == YPLT_IPV4 ? AF_INET : AF_INET6;
-			ple->le = type == YPLT_IPV4 ? IPV4_MAX_BITLEN : IPV6_MAX_BITLEN;
-		}
-	}
-	return ple;
-}
-
 /* count changes of one list, in the order of the sequences. */
 static void access_list_build(const struct policy_change *changes, size_t count)
 {
 	const struct lyd_node *list = changes->policy;
 	int type = yang_dnode_get_enum(list, "type");
 	const char *name = yang_dnode_get_string(list, "name");
-	afi_t afi = type == YALT_IPV4 ? AFI_IP : type == YALT_IPV6 ? AFI_IP6 : AFI_L2VPN;
+	afi_t afi = type == YALT_IPV4 ? AFI_IP : AFI_IP6;
 	struct filter *out, *in, *at = NULL;
 	struct access_list *access;
 	size_t i;
@@ -191,42 +158,6 @@ static void access_list_build(const struct policy_change *changes, size_t count)
 	access_list_changed(access);
 }
 
-static void prefix_list_build(const struct policy_change *changes, size_t count)
-{
-	const struct lyd_node *list = changes->policy;
-	int type = yang_dnode_get_enum(list, "type");
-	const char *name = yang_dnode_get_string(list, "name");
-	afi_t afi = type == YPLT_IPV4 ? AFI_IP : AFI_IP6;
-	struct prefix_list_entry *out, *in, *at = NULL;
-	struct prefix_list *plist;
-	size_t i;
-
-	if (changes->gone) {
-		plist = prefix_list_lookup(afi, name);
-		if (plist)
-			prefix_list_delete(plist);
-		return;
-	}
-	plist = prefix_list_get(afi, POLICY_SPACE_CONFIG, name);
-	policy_object_remark_set(&plist->obj, list_remark(list));
-	for (i = 0; i < count; i++) {
-		if (changes[i].sequence < 0)
-			continue;
-		out = prefix_list_entry_find(plist, at, changes[i].sequence);
-		in = changes[i].entry ? plist_entry_from_tree(changes[i].entry, type) : NULL;
-		if (in && out) {
-			in->refcnt = out->refcnt;
-			in->hitcnt = out->hitcnt;
-		}
-		if (in)
-			at = in;
-		else if (out)
-			at = out->prev;
-		policy_object_edit(&plist->obj, out, in);
-	}
-	prefix_list_changed(plist);
-}
-
 static void filter_apply_ahead(const struct nb_config_cbs *changes, const struct lyd_node *tree)
 {
 	struct policy_change *all = policy_changes_gather(changes, tree, "frr-filter");
@@ -234,10 +165,7 @@ static void filter_apply_ahead(const struct nb_config_cbs *changes, const struct
 
 	for (from = 0; from < darr_len(all); from = to) {
 		to = policy_changes_end(all, from);
-		if (!strcmp(all[from].policy->schema->name, "access-list"))
-			access_list_build(&all[from], to - from);
-		else
-			prefix_list_build(&all[from], to - from);
+		access_list_build(&all[from], to - from);
 	}
 	darr_free(all);
 }
@@ -262,8 +190,8 @@ static void filter_first_finding(const struct lyd_node *entry, const char *findi
 }
 
 /*
- * The access-list or prefix-list of the candidate that the change cb is
- * in, NULL for a change above the lists or of a list that goes.
+ * The access list of the candidate that the change cb is in, NULL for a
+ * change above the lists or of a list that goes.
  */
 static const struct lyd_node *filter_changed_list(const struct nb_config *candidate,
 						  const struct nb_config_cb *cb)

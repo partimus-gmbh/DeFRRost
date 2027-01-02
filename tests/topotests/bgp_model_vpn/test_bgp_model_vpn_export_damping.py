@@ -61,7 +61,7 @@ sys.path.append(CWD)
 
 # pylint: disable=C0413
 from lib import bgp_copies
-from lib import policy_model
+from lib.policy_statements import entry, policy, statement
 from lib.mgmt_edit import (
     config_loads_ok,
     edit_ok,
@@ -243,12 +243,9 @@ def r3_announces(r3, announce, prefix=ROUTE):
 
 def r3_med(r3, med):
     "r3 announces the route with the MED med, set by the route-map MED of its network."
-    entry = policy_model.entry(
-        10, "permit", actions=[policy_model.action("set-metric", med)]
-    )
-    network = {"prefix": ROUTE, "route-map": "MED"}
+    network = {"prefix": ROUTE, "policy": ["MED"]}
     tree = {
-        **policy_model.route_maps(policy_model.route_map("MED", entry)),
+        **policy(statement("MED", entry(10, {}, {"metric": {"set": med}}))),
         "frr-vrf:vrf": [
             {
                 "name": "default",

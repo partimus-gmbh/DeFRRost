@@ -29,7 +29,7 @@ sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
 from lib import topotest
-from lib import policy_model
+from lib.policy_statements import ROOT, entry, policy, statement
 from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib.common_config import step
 from lib.mgmt_edit import edit_ok, edits_ok, vrf_edits
@@ -334,21 +334,12 @@ def test_modify_bandwidth_extended_community():
     step("Modify r4's TO-R3 route-map to set bandwidth to 10000")
 
     # Modify the route-map on r4
+    faster = {"extended-community": {"link-bandwidth": {"bandwidth": 10000}}}
     edit_ok(
         r4,
         "merge",
-        policy_model.ROUTE_MAPS,
-        policy_model.route_maps(
-            policy_model.route_map(
-                "TO-R3",
-                policy_model.entry(
-                    10,
-                    actions=[
-                        policy_model.action("set-extcommunity-lb", {"bandwidth": 10000})
-                    ],
-                ),
-            )
-        ),
+        ROOT,
+        policy(statement("TO-R3", entry(10, {}, faster))),
     )
 
     step("Verify that r1's route to 10.1.1.1/32 now has updated weights (25 and 255)")

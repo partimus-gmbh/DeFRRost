@@ -11,7 +11,7 @@
 #include "command.h"
 #include "frrevent.h"
 #include "prefix.h"
-#include "plist.h"
+#include "policy_config.h"
 #include "zclient.h"
 
 #include "ospf6_proto.h"
@@ -24,6 +24,7 @@
 #include "ospf6_area.h"
 #include "ospf6_abr.h"
 #include "ospf6_interface.h"
+#include "ospf6_policy_bind.h"
 #include "ospf6_neighbor.h"
 #include "ospf6_intra.h"
 #include "ospf6_spf.h"
@@ -307,7 +308,7 @@ void ospf6_interface_delete(struct ospf6_interface *oi)
 	/* cut link */
 	oi->interface->info = NULL;
 
-	prefix_list_release(oi->plist);
+	ospf6_prefixes_bind(&oi->prefixes, NULL);
 
 	/* disable from area list if possible */
 	ospf6_area_interface_delete(oi);
@@ -469,18 +470,12 @@ void ospf6_interface_connected_route_update(struct interface *ifp)
 					     c->address);
 
 		/* apply filter */
-		if (oi->plist) {
-			enum prefix_list_type ret;
-
-			ret = prefix_list_apply(oi->plist, (void *)c->address);
-			if (ret == PREFIX_DENY) {
-				if (IS_OSPF6_DEBUG_INTERFACE)
-					zlog_debug("(%s:%u:%u)%pFX on %s filtered by prefix-list %s ",
-						   OSPF6_DEBUG_VRF(oi->area->ospf6), c->address,
-						   oi->interface->name,
-						   prefix_list_name(oi->plist));
-				continue;
-			}
+		if (!ospf6_area_prefixes_permit(oi->prefixes, c->address)) {
+			if (IS_OSPF6_DEBUG_INTERFACE)
+				zlog_debug("(%s:%u:%u)%pFX on %s filtered by prefix-list %s ",
+					   OSPF6_DEBUG_VRF(oi->area->ospf6), c->address,
+					   oi->interface->name, oi->prefixes->obj.name);
+			continue;
 		}
 
 		if (oi->type == OSPF_IFTYPE_LOOPBACK ||
@@ -2521,7 +2516,7 @@ DEFUN (no_ipv6_ospf6_mtu_ignore,
 
 /*
  * Apply the advertise prefix-list of oi again: on a change of its name, and
- * when the list it names changes, arrives or goes (ospf6_plist_update()).
+ * when the list it names changes, arrives or goes (ospf6_area_policy_step()).
  * A list that nothing defines advertises no prefix.
  */
 void ospf6_interface_advertise_update(struct ospf6_interface *oi)
@@ -2557,7 +2552,7 @@ DEFUN(ipv6_ospf6_advertise_prefix_list,
 		oi = ospf6_interface_create(ifp);
 	assert(oi);
 
-	prefix_list_bind(&oi->plist, AFI_IP6, argv[idx_word]->arg);
+	ospf6_prefixes_bind(&oi->prefixes, argv[idx_word]->arg);
 
 	ospf6_interface_advertise_update(oi);
 
@@ -2583,7 +2578,7 @@ DEFUN(no_ipv6_ospf6_advertise_prefix_list,
 		oi = ospf6_interface_create(ifp);
 	assert(oi);
 
-	prefix_list_bind(&oi->plist, AFI_IP6, NULL);
+	ospf6_prefixes_bind(&oi->prefixes, NULL);
 
 	ospf6_interface_advertise_update(oi);
 
@@ -2824,9 +2819,9 @@ static int config_write_ospf6_interface(struct vty *vty, struct vrf *vrf)
 			vty_out(vty, " ipv6 ospf6 instance-id %d\n",
 				oi->instance_id);
 
-		if (oi->plist)
+		if (oi->prefixes)
 			vty_out(vty, " ipv6 ospf6 advertise prefix-list %s\n",
-				prefix_list_name(oi->plist));
+				oi->prefixes->obj.name);
 
 		if (CHECK_FLAG(oi->flag, OSPF6_INTERFACE_PASSIVE))
 			vty_out(vty, " ipv6 ospf6 passive\n");

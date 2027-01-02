@@ -16,12 +16,12 @@ from functools import partial
 
 # pylint: disable=C0413
 # Import topogen and topotest helpers
-from lib import policy_model
+from lib.policy_statements import prefix_list, written
 from lib.topogen import Topogen, topotest, get_topogen
 from lib.topolog import logger
 from lib.pim import verify_pim_rp_info
 from lib.common_config import step, write_test_header
-from lib.mgmt_edit import edit_ok, edits_ok
+from lib.mgmt_edit import edit_ok
 
 from time import sleep
 
@@ -842,18 +842,7 @@ def test_pim_autorp_discovery_multiple_rp_different(request):
     step("Change R3 candidate to a prefix list")
     edit_ok(
         tgen.routers()["r3"],
-        "merge",
-        policy_model.FILTERS,
-        policy_model.filters(
-            prefix_lists=[
-                policy_model.prefix_list(
-                    "ipv4",
-                    "MYLIST",
-                    policy_model.prefix(5, "permit", "225.0.0.0/8"),
-                    policy_model.prefix(10, "permit", "226.0.0.0/8"),
-                )
-            ]
-        ),
+        *written(prefix_list("MYLIST", "225.0.0.0/8", "226.0.0.0/8")),
     )
     tgen.routers()["r3"].vtysh_cmd(
         """
@@ -958,23 +947,23 @@ def test_pim_autorp_discovery_neg_prefixes(request):
     if tgen.routers_have_failure():
         pytest.skip("skipped because of router(s) failure")
 
-    # Add negative prefixes to the R3 candidate prefix list
-    step("Change R3 candidate prefix list to include overlapping negative prefixes")
-    edit_ok(
-        tgen.routers()["r3"],
-        "merge",
-        policy_model.FILTERS,
-        policy_model.filters(
-            prefix_lists=[
-                policy_model.prefix_list(
-                    "ipv4",
-                    "MYLIST",
-                    policy_model.prefix(15, "deny", "225.1.0.0/16"),
-                    policy_model.prefix(20, "deny", "226.1.0.0/16"),
-                )
-            ]
-        ),
-    )
+    # A list has no negative prefix, so pimd of R3 announces none. Another
+    # candidate at its address does.
+    step("Announce the RP of R3 with overlapping negative prefixes")
+    r3 = tgen.gears["r3"]
+    r3.vtysh_cmd("configure terminal\nrouter pim\nno autorp announce 10.0.1.3")
+    command = [sys.executable, os.path.join(CWD, "../lib/send_autorp_announce.py")]
+    groups = ["225.0.0.0/8", "226.0.0.0/8", "-225.1.0.0/16", "-226.1.0.0/16"]
+    sender = r3.popen(command + ["10.0.1.3", "10.0.1.3"] + groups)
+
+    def stop_sender():
+        sender.kill()
+        sender.wait()
+        r3.vtysh_cmd(
+            "configure terminal\nrouter pim\nautorp announce 10.0.1.3 group-list MYLIST"
+        )
+
+    request.addfinalizer(stop_sender)
 
     step("Verify rp-info stays the same")
     expected = json.loads(
@@ -1150,22 +1139,8 @@ def test_pim_autorp_discovery_other_groups(request):
     if tgen.routers_have_failure():
         pytest.skip("skipped because of router(s) failure")
 
-    def announced(entries, mapping):
-        edits_ok(
-            tgen.routers()["r3"],
-            [
-                ("delete", policy_model.at_prefix_list("ipv4", "MYLIST"), None),
-                (
-                    "merge",
-                    policy_model.FILTERS,
-                    policy_model.filters(
-                        prefix_lists=[
-                            policy_model.prefix_list("ipv4", "MYLIST", *entries)
-                        ]
-                    ),
-                ),
-            ],
-        )
+    def announced(groups, mapping):
+        edit_ok(tgen.routers()["r3"], *written(prefix_list("MYLIST", *groups)))
         for rtr in ["r1", "r2", "r3", "r4"]:
             test_func = partial(
                 check_rp_mappings, tgen.gears[rtr], "10.0.1.3", [mapping]
@@ -1173,15 +1148,12 @@ def test_pim_autorp_discovery_other_groups(request):
             _, result = topotest.run_and_expect(test_func, None)
             assert result is None, "{}: {}".format(rtr, result)
 
-    several = [
-        policy_model.prefix(5, "permit", "225.0.0.0/8"),
-        policy_model.prefix(10, "permit", "226.0.0.0/8"),
-    ]
+    several = ["225.0.0.0/8", "226.0.0.0/8"]
     listed = {"prefixList": "__AUTORP_10.0.1.3__", "source": "AutoRP"}
 
     step("Announce one group that the list of before does not have")
     announced(
-        [policy_model.prefix(5, "permit", "227.0.0.0/8")],
+        ["227.0.0.0/8"],
         {"group": "227.0.0.0/8", "source": "AutoRP"},
     )
 

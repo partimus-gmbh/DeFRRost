@@ -54,14 +54,10 @@ void pim_dm_recv_prune(struct interface *ifp, struct pim_neighbor *neigh, uint16
 {
 }
 
-bool pim_filter_match(const struct pim_filter_ref *ref, const struct prefix_sg *sg,
+bool pim_filter_match(const struct pim_filter_ref *ref, const pim_sgaddr *sg,
 		      struct interface *interface, struct interface *source_interface)
 {
 	return true;
-}
-
-void pim_sg_to_prefix(const pim_sgaddr *sg, struct prefix_sg *prefix)
-{
 }
 
 void pim_hello_require(struct interface *ifp)

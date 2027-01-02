@@ -22,7 +22,7 @@ sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
 from lib import topotest
-from lib import policy_model
+from lib.policy_statements import ROOT, at_statement, entry, policy, statement
 from lib.topogen import Topogen, get_topogen
 from lib.mgmt_edit import (
     edit_ok,
@@ -118,7 +118,7 @@ def test_bgp_route_map_match_source_protocol():
     edit_ok(
         tgen.gears["r1"],
         "delete",
-        policy_model.at_match("r2", 10, "source-protocol"),
+        at_statement("r2", 10) + "/from/protocol",
     )
 
     tgen.gears["r1"].vtysh_cmd(
@@ -129,17 +129,8 @@ def test_bgp_route_map_match_source_protocol():
     edit_ok(
         tgen.gears["r1"],
         "merge",
-        policy_model.ROUTE_MAPS,
-        policy_model.route_maps(
-            policy_model.route_map(
-                "r4",
-                policy_model.entry(
-                    10,
-                    "permit",
-                    matches=[policy_model.match("source-protocol", "sharp")],
-                ),
-            )
-        ),
+        ROOT,
+        policy(statement("r4", entry(10, {"protocol": "sharp"}), default="reject")),
     )
     edit_ok(
         tgen.gears["r1"],
@@ -153,9 +144,9 @@ def test_bgp_route_map_match_source_protocol():
                         "address-family": {
                             "ipv4-unicast": {
                                 "redistribute": [
-                                    {"protocol": "connected", "route-map": "r4"},
-                                    {"protocol": "static", "route-map": "r4"},
-                                    {"protocol": "sharp", "route-map": "r4"},
+                                    {"protocol": "connected", "policy": ["r4"]},
+                                    {"protocol": "static", "policy": ["r4"]},
+                                    {"protocol": "sharp", "policy": ["r4"]},
                                 ]
                             }
                         }

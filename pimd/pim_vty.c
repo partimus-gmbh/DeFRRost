@@ -11,10 +11,9 @@
 #include "prefix.h"
 #include "vty.h"
 #include "vrf.h"
-#include "plist.h"
-#include "plist_int.h"
 #include "filter.h"
-#include "routemap.h"
+#include "policy_chain.h"
+#include "policy_config.h"
 
 #include "pimd.h"
 #include "pim_vty.h"
@@ -233,7 +232,7 @@ int pim_global_config_write_worker(struct pim_instance *pim, struct vty *vty)
 	}
 
 	if (pim->embedded_rp.group_list) {
-		vty_out(vty, " embedded-rp group-list %s\n", pim->embedded_rp.group_list);
+		vty_out(vty, " embedded-rp group-list %s\n", pim->embedded_rp.group_list->obj.name);
 		writes++;
 	}
 #endif /* PIM_IPV == 6 */
@@ -270,23 +269,22 @@ int pim_global_config_write_worker(struct pim_instance *pim, struct vty *vty)
 		vty_out(vty, " rp keep-alive-timer %d\n", pim->rp_keep_alive_time);
 		++writes;
 	}
-	if (ssm->plist_name) {
-		vty_out(vty, " ssm prefix-list %s\n", ssm->plist_name);
+	if (ssm->plist) {
+		vty_out(vty, " ssm prefix-list %s\n", ssm->plist->obj.name);
 		++writes;
 	}
-	if (dm->plist_name) {
-		vty_out(vty, " dm prefix-list %s\n", dm->plist_name);
+	if (dm->plist) {
+		vty_out(vty, " dm prefix-list %s\n", dm->plist->obj.name);
 		++writes;
 	}
 	if (pim->register_plist) {
-		vty_out(vty, " register-accept-list %s\n", pim->register_plist);
+		vty_out(vty, " register-accept-list %s\n", pim->register_plist->obj.name);
 		++writes;
 	}
 	if (pim->spt.switchover == PIM_SPT_INFINITY) {
 		if (pim->spt.plist)
-			vty_out(vty,
-				" spt-switchover infinity-and-beyond prefix-list %s\n",
-				pim->spt.plist);
+			vty_out(vty, " spt-switchover infinity-and-beyond prefix-list %s\n",
+				pim->spt.plist->obj.name);
 		else
 			vty_out(vty, " spt-switchover infinity-and-beyond\n");
 		++writes;
@@ -311,8 +309,8 @@ int pim_global_config_write_worker(struct pim_instance *pim, struct vty *vty)
 
 	writes += pim_lookup_mode_write(pim, vty);
 
-	if (pim->join_filter.rmap) {
-		vty_out(vty, " join-filter route-map %s\n", pim->join_filter.rmap->name);
+	if (pim->join_filter.policy) {
+		vty_out(vty, " join-filter route-map %s\n", pim->join_filter.policy->text);
 		++writes;
 	}
 
@@ -525,9 +523,9 @@ int pim_config_write(struct vty *vty, int writes, struct interface *ifp,
 	}
 
 	/* IF igmp/mld routemap */
-	if (pim_ifp->gmp_filter.rmap) {
+	if (pim_ifp->gmp_filter.policy) {
 		vty_out(vty, " " PIM_AF_NAME " " GM_AF_DBG " route-map %s\n",
-			pim_ifp->gmp_filter.rmap->name);
+			pim_ifp->gmp_filter.policy->text);
 		++writes;
 	}
 
@@ -544,9 +542,9 @@ int pim_config_write(struct vty *vty, int writes, struct interface *ifp,
 	 * Must be emitted before 'proxy' so that on config replay
 	 * pim_if_gm_proxy_init() runs with the filter already set.
 	 */
-	if (pim_ifp->gm_proxy_filter.rmap) {
+	if (pim_ifp->gm_proxy_filter.policy) {
 		vty_out(vty, " " PIM_AF_NAME " " GM_AF_DBG " proxy route-map %s\n",
-			pim_ifp->gm_proxy_filter.rmap->name);
+			pim_ifp->gm_proxy_filter.policy->text);
 		++writes;
 	}
 
@@ -578,7 +576,7 @@ int pim_config_write(struct vty *vty, int writes, struct interface *ifp,
 
 	if (pim_ifp->nbr_plist) {
 		vty_out(vty, " " PIM_AF_NAME " pim allowed-neighbors prefix-list %s\n",
-			pim_ifp->nbr_plist);
+			pim_ifp->nbr_plist->obj.name);
 		++writes;
 	}
 
@@ -633,7 +631,7 @@ int pim_config_write(struct vty *vty, int writes, struct interface *ifp,
 	if (pim_ifp->allow_rp) {
 		vty_out(vty, " " PIM_AF_NAME " pim allow-rp");
 		if (pim_ifp->allow_rp_plist)
-			vty_out(vty, " rp-list %s", pim_ifp->allow_rp_plist);
+			vty_out(vty, " rp-list %s", pim_ifp->allow_rp_plist->obj.name);
 		vty_out(vty, "\n");
 		++writes;
 	}
@@ -641,7 +639,7 @@ int pim_config_write(struct vty *vty, int writes, struct interface *ifp,
 	/* boundary */
 	if (pim_ifp->boundary_oil_plist) {
 		vty_out(vty, " " PIM_AF_NAME " multicast boundary oil %s\n",
-			prefix_list_name(pim_ifp->boundary_oil_plist));
+			pim_ifp->boundary_oil_plist->obj.name);
 		++writes;
 	}
 

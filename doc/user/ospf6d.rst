@@ -286,9 +286,11 @@ OSPF6 area
 
       router ospf6
        area 0.0.0.10 export-list foo
-      !
-      ipv6 access-list foo permit 2001:db8:1000::/64
-      ipv6 access-list foo deny any
+
+   The access list (:ref:`filter`) is configured in the MD-CLI::
+
+      /configure lib access-list ipv6 "foo" entry 5 action permit
+      /configure lib access-list ipv6 "foo" entry 5 ipv6-prefix 2001:db8:1000::/64
 
    With example above any intra-area paths from area 0.0.0.10 and from range
    2001:db8::/32 (for example 2001:db8:1::/64 and 2001:db8:2::/64) are announced
@@ -399,9 +401,10 @@ OSPF6 interface
 
    Ignore MTU mismatch on interface.
 
-.. clicmd:: ipv6 ospf6 advertise-prefix-list PREFIXLIST6_NAME
+.. clicmd:: ipv6 ospf6 advertise prefix-list PREFIXLIST6_NAME
 
-   Advertise prefix list on interface.
+   Advertise only the prefixes of the interface that are in this prefix list of
+   ``/policy``, see :ref:`policy-prefix-list`.
 
 OSPF6 point-to-point and point-to-multipoint operation
 ======================================================
@@ -513,17 +516,29 @@ of OSPFv3 routers.
    based on link bandwidth.)  Note that costs are directional in OSPF and the
    reverse direction must be set on the other router.
 
-OSPF6 route-map
-===============
+OSPF6 Routing Policy
+====================
 
-Usage of *ospfd6*'s route-map support.
+``redistribute`` and ``default-information originate`` take a policy statement of ``/policy``
+(:ref:`policy`). The word in the commands is ``route-map``, the name behind it is the
+name of the policy. A policy that is not there takes no route.
 
-.. clicmd:: set metric [+|-](0-4294967295)
-   :daemon: ospf6d
+The policy can ask for ``prefix-list``, ``next-hop interface``, ``tag`` and ``policy``. It
+can set, add and subtract the ``metric`` with numbers up to 16777215, and set the
+``metric-type``, the ``tag`` and the ``forwarding-address``. The line is refused for a
+policy with anything else, and so is a commit that adds it to a policy in use. What the
+policy sets wins over the metric and the type of the line::
 
-   Set a metric for matched route when sending announcement. Use plus (+) sign
-   to add a metric value to an existing metric. Use minus (-) sign to
-   subtract a metric value from an existing metric.
+   /configure policy prefix-list "LAN6" prefix 2001:db8:1::/48 orlonger
+   /configure policy policy-statement "TO-OSPF6" entry "lan" from prefix-list "LAN6"
+   /configure policy policy-statement "TO-OSPF6" entry "lan" action type accept
+   /configure policy policy-statement "TO-OSPF6" entry "lan" action metric add 10
+   commit
+
+.. code-block:: frr
+
+   router ospf6
+    redistribute static route-map TO-OSPF6
 
 .. _redistribute-routes-to-ospf6:
 
@@ -533,14 +548,15 @@ Redistribute routes to OSPF6
 .. clicmd:: redistribute <bgp|connected|isis|kernel|openfabric|sharp|static|table> [metric-type (1-2)] [metric (0-16777214)] [route-map WORD]
 
    Redistribute routes of the specified protocol or kind into OSPFv3, with the
-   metric type and metric set if specified, filtering the routes using the
-   given route-map if specified.
+   metric type and metric set if specified, filtering the routes with the
+   policy WORD if specified.
 
 .. clicmd:: default-information originate [{always|metric (0-16777214)|metric-type (1-2)|route-map WORD}]
 
-   The command injects default route in the connected areas. The always
-   argument injects the default route regardless of it being present in the
-   router. Metric values and route-map can also be specified optionally.
+   The command injects default route in the connected areas. The always argument injects the
+   default route regardless of it being present in the router. Metric values and a policy,
+   behind ``route-map``, can also be specified optionally. The policy is asked about the
+   default route, and what it changes applies to it.
 
 Graceful Restart
 ================
@@ -1056,20 +1072,7 @@ Larger example with policy and various options set:
    !
    router ospf6
     router-id 255.1.1.1
-    redistribute static route-map static-ospf6
-   !
-   access-list access4 permit 127.0.0.1/32
-   !
-   ipv6 access-list access6 permit 3ffe:501::/32
-   ipv6 access-list access6 permit 2001:200::/48
-   ipv6 access-list access6 permit ::1/128
-   !
-   ipv6 prefix-list test-prefix seq 1000 deny any
-   !
-   route-map static-ospf6 permit 10
-    match ipv6 address prefix-list test-prefix
-    set metric-type type-2
-    set metric 2000
+    redistribute static route-map TO-OSPF6
    !
    line vty
     access-class access4

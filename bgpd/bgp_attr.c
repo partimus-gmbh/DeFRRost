@@ -31,7 +31,7 @@
 #include "bgpd/bgp_errors.h"
 #include "bgpd/bgp_label.h"
 #include "bgpd/bgp_packet.h"
-#include "bgpd/bgp_policy_object.h"
+#include "bgpd/bgp_policy_ask.h"
 #include "bgpd/bgp_ecommunity.h"
 #include "bgpd/bgp_lcommunity.h"
 #include "bgpd/bgp_updgrp.h"
@@ -1960,16 +1960,15 @@ struct attr *bgp_attr_default_set(struct attr *attr, struct bgp *bgp,
 }
 
 /* Create the attributes for an aggregate */
-struct attr *bgp_attr_aggregate_intern(
-	struct bgp *bgp, uint8_t origin, struct aspath *aspath,
-	struct community *community, struct ecommunity *ecommunity,
-	struct lcommunity *lcommunity, struct bgp_aggregate *aggregate,
-	uint8_t atomic_aggregate, const struct prefix *p)
+struct attr *bgp_attr_aggregate_intern(struct bgp *bgp, uint8_t origin, struct aspath *aspath,
+				       struct community *community, struct ecommunity *ecommunity,
+				       struct lcommunity *lcommunity,
+				       struct bgp_aggregate *aggregate, uint8_t atomic_aggregate,
+				       const struct prefix *p, safi_t safi)
 {
 	struct aspath *interned;
 	struct attr attr;
 	struct attr *new;
-	route_map_result_t ret;
 
 	memset(&attr, 0, sizeof(attr));
 
@@ -2045,25 +2044,13 @@ struct attr *bgp_attr_aggregate_intern(
 	if (aggregate->dpath.partial)
 		bgp_attr_set_partial_attrs(&attr, 1ull << (BGP_ATTR_D_PATH - 1));
 
-	/* Apply route-map. The color it sets is none of an attribute, and goes. */
-	if (aggregate->rmap.name) {
-		struct bgp_policy_object asked;
-
-		bgp_policy_object_make(&asked, NULL, NULL, bgp->peer_self, NULL, &attr);
-
-		SET_FLAG(bgp->peer_self->rmap_type, PEER_RMAP_TYPE_AGGREGATE);
-
-		ret = route_map_apply(bgp_rmap_map(&aggregate->rmap), p, &asked.path);
-
-		bgp->peer_self->rmap_type = 0;
-
-		if (ret == RMAP_DENYMATCH) {
-			bgp_policy_object_drop(&asked);
-			bgp_attr_flush(&attr);
-			aspath_unintern(&interned);
-			return NULL;
-		}
-		bgp_policy_object_take(&asked, &attr);
+	/* the color that a policy sets is none of an attribute, and goes */
+	if (aggregate->rmap.name &&
+	    !bgp_policy_ask_made(bgp_rmap_chain(&aggregate->rmap), family2afi(p->family), safi,
+				 bgp, p, 0, &attr, NULL)) {
+		bgp_attr_flush(&attr);
+		aspath_unintern(&interned);
+		return NULL;
 	}
 
 	if (bgp_in_graceful_shutdown(bgp))

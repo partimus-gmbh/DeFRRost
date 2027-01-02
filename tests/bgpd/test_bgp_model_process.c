@@ -17,18 +17,16 @@
 #include "lib_vty.h"
 #include "linklist.h"
 #include "northbound.h"
-#include "plist.h"
 #include "policy_hold.h"
 #include "privs.h"
 #include "qobj.h"
-#include "routemap.h"
+#include "policy_module.h"
 #include "vrf.h"
 #include "vty.h"
 #include "yang.h"
 
 #include "bgpd/bgpd.h"
 #include "bgpd/bgp_attr.h"
-#include "bgpd/bgp_clist.h"
 #include "bgpd/bgp_dump.h"
 #include "bgpd/bgp_evpn_attach.h"
 #include "bgpd/bgp_evpn_mh.h"
@@ -49,13 +47,12 @@ __attribute__((weak)) struct event_loop *master;
 
 /*
  * bgpd's rules, whose callbacks the commit runs by hand (model_applied()),
- * and the route-maps, whose callbacks of the library the northbound runs
- * as in bgpd.
+ * and the policies, whose callbacks of the library the northbound runs as in
+ * bgpd.
  */
 static const struct frr_yang_module_info *const modules[] = {
+	&frr_policy_info,
 	&frr_bgp_cli_info,
-	&frr_bgp_policy_cli_info,
-	&frr_route_map_info,
 };
 
 static const struct frr_yang_module_info *const *modules_run = modules;
@@ -125,7 +122,6 @@ void model_process_shutdown(void)
 		bgp_delete(bgp);
 	bgp_dump_finish();
 	bgp_route_finish();
-	bgp_route_map_terminate();
 	bgp_attr_finish();
 	bgp_labels_finish();
 	bgp_lp_finish();
@@ -134,7 +130,6 @@ void model_process_shutdown(void)
 	access_list_reset();
 	bgp_filter_reset();
 	prefix_list_reset();
-	community_list_terminate();
 	vrf_terminate();
 	bgp_zebra_destroy();
 

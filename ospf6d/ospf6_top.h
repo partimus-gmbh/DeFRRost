@@ -7,8 +7,13 @@
 #define OSPF6_TOP_H
 
 #include "qobj.h"
-#include "routemap.h"
 #include "ospf6_default.h"
+
+struct policy_chain;
+struct prefix;
+struct vrf;
+struct vty;
+
 struct ospf6_master {
 
 	/* OSPFv3 instance. */
@@ -23,8 +28,8 @@ enum { OSPF6_LOG_ADJACENCY_CHANGES	= (1 << 0),
        OSPF6_SEND_EXTRA_DATA_TO_ZEBRA	= (1 << 2),
 };
 
-/* For processing route-map change update in the callback */
-#define OSPF6_IS_RMAP_CHANGED 0x01
+/* the policy changed, and the routes are asked for again when the delay is over */
+#define OSPF6_POLICY_CHANGED 0x01
 struct ospf6_redist {
 	uint8_t instance;
 
@@ -37,11 +42,8 @@ struct ospf6_redist {
 			    */
 	} dmetric;
 
-	/* For redistribute route map: held, also while nothing defines it. NULL: none. */
-	struct route_map *route_map;
-#define ROUTEMAP_NAME(R) ((R)->route_map ? (R)->route_map->name : NULL)
-/* NULL while nothing defines the map */
-#define ROUTEMAP(R) (route_map_live((R)->route_map))
+	/* what the routes pass: held, also while nothing defines its policy. NULL: none */
+	struct policy_chain *policy;
 };
 
 struct ospf6_gr_info {

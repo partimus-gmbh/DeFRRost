@@ -567,7 +567,7 @@ struct bgp_static {
 	/* Atomic set reference count (ie cause of pathlimit) */
 	uint32_t atomic;
 
-	/* BGP redistribute route-map.  */
+	/* BGP redistribute policy.  */
 	struct bgp_rmap rmap;
 
 	/* Route Distinguisher */
@@ -611,7 +611,7 @@ struct bgp_aggregate {
 	/** Match only equal MED. */
 	bool match_med;
 
-	/* Route-map for aggregated route. */
+	/* Policy for aggregated route. */
 	struct bgp_rmap rmap;
 
 	/* More-specific active routes contributing to this aggregate,
@@ -726,31 +726,27 @@ struct bgp_aggregate {
 #define DISTRIBUTE_OUT_NAME(F)  ((F)->dlist[FILTER_OUT].name)
 #define DISTRIBUTE_OUT(F)	bgp_dlist_list(&(F)->dlist[FILTER_OUT])
 
-#define PREFIX_LIST_IN_NAME(F)  ((F)->plist[FILTER_IN].name)
-#define PREFIX_LIST_IN(F)	bgp_plist_list(&(F)->plist[FILTER_IN])
+#define PREFIX_LIST_IN_NAME(F)	((F)->plist[FILTER_IN].name)
 #define PREFIX_LIST_OUT_NAME(F) ((F)->plist[FILTER_OUT].name)
-#define PREFIX_LIST_OUT(F)	bgp_plist_list(&(F)->plist[FILTER_OUT])
 
-#define FILTER_LIST_IN_NAME(F)  ((F)->aslist[FILTER_IN].name)
-#define FILTER_LIST_IN(F)	bgp_aslist_list(&(F)->aslist[FILTER_IN])
+#define FILTER_LIST_IN_NAME(F)	((F)->aslist[FILTER_IN].name)
 #define FILTER_LIST_OUT_NAME(F) ((F)->aslist[FILTER_OUT].name)
-#define FILTER_LIST_OUT(F)	bgp_aslist_list(&(F)->aslist[FILTER_OUT])
 
 #define ROUTE_MAP_IN_NAME(F)    ((F)->map[RMAP_IN].name)
-#define ROUTE_MAP_IN(F)		bgp_rmap_map(&(F)->map[RMAP_IN])
+#define ROUTE_MAP_IN(F)		bgp_rmap_chain(&(F)->map[RMAP_IN])
 #define ROUTE_MAP_OUT_NAME(F)   ((F)->map[RMAP_OUT].name)
-#define ROUTE_MAP_OUT(F)	bgp_rmap_map(&(F)->map[RMAP_OUT])
+#define ROUTE_MAP_OUT(F)	bgp_rmap_chain(&(F)->map[RMAP_OUT])
 
 #define UNSUPPRESS_MAP_NAME(F)  ((F)->usmap.name)
-#define UNSUPPRESS_MAP(F)	bgp_rmap_map(&(F)->usmap)
+#define UNSUPPRESS_MAP(F)	bgp_rmap_chain(&(F)->usmap)
 
 #define ADVERTISE_MAP_NAME(F) ((F)->advmap.amap.name)
-#define ADVERTISE_MAP(F)      bgp_rmap_map(&(F)->advmap.amap)
+#define ADVERTISE_MAP(F)      bgp_rmap_chain(&(F)->advmap.amap)
 
 #define ADVERTISE_CONDITION(F)	((F)->advmap.condition)
 
 #define CONDITION_MAP_NAME(F) ((F)->advmap.cmap.name)
-#define CONDITION_MAP(F)      bgp_rmap_map(&(F)->advmap.cmap)
+#define CONDITION_MAP(F)      bgp_rmap_chain(&(F)->advmap.cmap)
 
 /* path PREFIX (addpath rxid NUMBER) */
 #define PATH_ADDPATH_STR_BUFFER PREFIX2STR_BUFFER + 32
@@ -851,33 +847,6 @@ static inline bool is_pi_family_matching(const struct bgp_path_info *pi, afi_t a
 }
 
 extern struct bgp_path_info_extra *bgp_path_info_extra_get(struct bgp_path_info *path);
-
-/*
- * The path for a route-map whose set clauses the configuration refuses. Any
- * other gets a struct bgp_policy_object, in which a set clause finds all parts.
- */
-static inline void prep_for_rmap_apply(struct bgp_path_info *dst_pi,
-				       struct bgp_path_info_extra *dst_pie, struct bgp_dest *dest,
-				       struct bgp_path_info *src_pi, struct peer *peer,
-				       struct peer *from, struct attr *attr)
-{
-	memset(dst_pi, 0, sizeof(struct bgp_path_info));
-	memset(dst_pie, 0, sizeof(struct bgp_path_info_extra));
-	dst_pi->peer = peer;
-	dst_pi->from = from;
-	bgp_path_info_attr_init(dst_pi, attr);
-	dst_pi->net = dest;
-	dst_pi->extra = dst_pie;
-	if (src_pi) {
-		bgp_path_info_flags_copy(dst_pi, src_pi);
-		dst_pi->type = src_pi->type;
-		dst_pi->sub_type = src_pi->sub_type;
-		/* for bgp_path_igp_metric() to read by: dst_pi is on no list of the entry */
-		dst_pi->nexthop = src_pi->nexthop;
-		if (src_pi->extra)
-			memcpy(dst_pie, src_pi->extra, sizeof(struct bgp_path_info_extra));
-	}
-}
 
 static inline void bgp_path_info_extra_propagate(struct bgp_path_info *dst_bpi,
 						 const struct bgp_path_info *src_bpi)
@@ -1080,7 +1049,7 @@ extern bool bgp_path_info_nexthop_changed(struct bgp_path_info *pi,
 /*
  * The labels pi of dest goes to `to` with as it is now, at most
  * BGP_MAX_LABELS. attr is what goes with them (NULL: not known yet), with
- * the EVPN labels the outbound route-map set. A local label that is not
+ * the EVPN labels the outbound policy set. A local label that is not
  * allocated yet is MPLS_INVALID_LABEL in labels[0].
  */
 /*
@@ -1302,12 +1271,12 @@ extern bool subgroup_announce_check(struct bgp_dest *dest, struct bgp_path_info 
 				    struct update_subgroup *subgrp, const struct prefix *p,
 				    struct attr *attr);
 /*
- * The advertise-map amap of peer permits pi, the path of dest, as
- * subgroup_announce_check() decides it: on the attributes pi was received
- * with and the neighbor it came from.
+ * The policies of advertise-policy of peer, bound in afi and safi, accept pi, the
+ * path of dest, as subgroup_announce_check() decides it: on the attributes pi was
+ * received with and the neighbor it came from.
  */
-extern bool bgp_advmap_permits(struct route_map *amap, struct peer *peer, struct bgp_dest *dest,
-			       struct bgp_path_info *pi);
+extern bool bgp_advmap_permits(const struct policy_chain *amap, afi_t afi, safi_t safi,
+			       struct peer *peer, struct bgp_dest *dest, struct bgp_path_info *pi);
 
 /* for encap/vpn */
 extern struct bgp_dest *bgp_safi_node_lookup(struct bgp_table *table, safi_t safi,

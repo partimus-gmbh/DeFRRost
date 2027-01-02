@@ -49,7 +49,7 @@ Fully Converted To MGMTD
 - lib/if
 - lib/keychain
 - lib/log_vty
-- lib/routemap
+- lib/policy (:ref:`policy-dev`)
 - lib/vrf
 - staticd
 - zebra
@@ -142,8 +142,8 @@ Front-End Interface:
       VTYSH_ACL_SHOW).
     - remove if_cmd_init_default() => remove from VTYSH_INTERFACE_SUBSET
     - remove if_cmd_init() => remove from VTYSH_INTERFACE_SUBSET
-    - change route_map_init() to route_map_init_new(false) (leave in
-      VTYSH_RMAP_SHOW).
+    - for a daemon that asks policies: policy_module_start(), see
+      :ref:`policy-dev` (leave in VTYSH_RMAP_SHOW).
     - remove vrf_cmd_init(NULL)  => remove from VTYSH_INTERFACE_SUBSET
 
 
@@ -356,7 +356,7 @@ Below are the XPATH prefixes for ``ripd`` as well the initialization of it's
 	"/frr-system:system",
 	"/frr-interface:lib/interface",
 	"/frr-ripd:ripd",
-	"/frr-route-map:lib",
+	"/frr-policy:policy",
 	"/frr-vrf:lib",
 	"/frr-key-chain:key-chains",
     };

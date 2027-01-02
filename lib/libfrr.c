@@ -37,8 +37,7 @@
 #include "mgmt_be_client.h"
 #include "mgmt_be_daemon.h"
 #include "filter.h"
-#include "plist.h"
-#include "routemap.h"
+#include "orf_prefix_list.h"
 
 #include "lib/config_paths.h"
 
@@ -956,6 +955,23 @@ static void frr_daemonize(void)
 }
 
 /*
+ * A daemon that starts with a file of an old format, of which no line is run,
+ * would take all it has away from the network. It ends instead: the log has the
+ * file and how to convert it.
+ */
+static enum policy_file_answer config_file_read(const char *file)
+{
+	enum policy_file_answer answer = vty_load_config(vty_shared_candidate_config, file,
+							 config_default);
+
+	if (answer == POLICY_FILE_OLD_FORMAT) {
+		zlog_tls_buffer_flush();
+		exit(1);
+	}
+	return answer;
+}
+
+/*
  * Why is this a thread?
  *
  * The read in of config for integrated config happens *after*
@@ -968,15 +984,12 @@ static void frr_config_read_in(struct event *t)
 {
 	hook_call(frr_config_pre, master);
 
-	if (!vty_read_config(vty_shared_candidate_config, di->config_file,
-			     config_default)
-	    && di->backup_config_file) {
+	if (config_file_read(di->config_file) == POLICY_FILE_NOT_THERE && di->backup_config_file) {
 		char *orig = XSTRDUP(MTYPE_TMP, host_config_get());
 
 		zlog_info("Attempting to read backup config file: %s specified",
 			  di->backup_config_file);
-		vty_read_config(vty_shared_candidate_config,
-				di->backup_config_file, config_default);
+		config_file_read(di->backup_config_file);
 
 		host_config_set(orig);
 		XFREE(MTYPE_TMP, orig);
@@ -988,7 +1001,7 @@ static void frr_config_read_in(struct event *t)
 /*
  * A daemon whose client of mgmtd asks for its full configuration first
  * (config_first) reads its own file once that configuration is applied,
- * so that a name the file binds (a route-map of a redistribution, an
+ * so that a name the file binds (a policy of a redistribution, an
  * access-class) names an object that is there. At most VTY_NB_WAIT_SEC:
  * without mgmtd the file is read after it, logged.
  */
@@ -1233,14 +1246,11 @@ void frr_early_fini(void)
 
 	/*
 	 * The daemon tears its state down next, and a list it deletes on the
-	 * way (AutoRP's group lists in pimd, BGP's ORF lists) must not call
-	 * back into that state: the lists' hooks end here, the lists themselves
-	 * in frr_fini().
+	 * way must not call back into that state: the hooks of the access lists
+	 * end here, the lists themselves in frr_fini().
 	 */
 	access_list_add_hook(NULL);
 	access_list_delete_hook(NULL);
-	prefix_list_add_hook(NULL);
-	prefix_list_delete_hook(NULL);
 }
 
 void frr_fini(void)
@@ -1250,13 +1260,11 @@ void frr_fini(void)
 	mgmt_be_daemon_client_destroy();
 
 	/*
-	 * The library owns the route-maps and lists a process holds, whoever
-	 * configured them (mgmtd sends them to every backend): it frees them
-	 * here, the maps first, so a list freed after them tells no map.
+	 * The library owns the lists a process holds, whoever configured them
+	 * (mgmtd sends them to every backend): it frees them here.
 	 */
-	route_map_finish();
 	access_list_terminate();
-	prefix_list_terminate();
+	prefix_list_reset();
 
 	frr_memory_fini();
 

@@ -89,7 +89,8 @@ void bgp_revalidate_end(struct bgp *bgp)
 			bgp_revalidate_free(&bgp->revalidate[afi][safi]);
 }
 
-struct bgp *bgp_path_rpki_bgp(const struct bgp_path_info *path)
+/* The instance whose RPKI validator answers for path: the one its peer belongs to. */
+static struct bgp *bgp_path_rpki_bgp(const struct bgp_path_info *path)
 {
 	return path->peer->bgp;
 }
@@ -105,9 +106,8 @@ static void bgp_revalidate_vpn_exports(struct bgp *bgp, afi_t afi, const struct 
 
 	for (ALL_LIST_ELEMENTS_RO(bm->bgp, node, from)) {
 		if (CHECK_FLAG(from->flags, BGP_FLAG_DELETE_IN_PROGRESS) ||
-		    !bgp_vpn_map_reads(bgp_rmap_map(&from->vpn_policy[afi]
-							     .rmap[BGP_VPN_POLICY_DIR_TOVPN]),
-				       BGP_VPN_MAP_RPKI) ||
+		    !bgp_vpn_policy_reads(&from->vpn_policy[afi], BGP_VPN_POLICY_DIR_TOVPN,
+					  BGP_VPN_MAP_RPKI) ||
 		    !vpn_leak_to_vpn_active(from, afi, NULL, false))
 			continue;
 		table = from->rib[afi][SAFI_UNICAST];

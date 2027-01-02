@@ -15,11 +15,11 @@ sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
 from lib import topotest
-from lib import policy_model
+from lib.policy_statements import ROOT, entry, policy, rebind, statement
 from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib.common_config import step, shutdown_bringup_interface_in_kernel
 from lib.topolog import logger
-from lib.mgmt_edit import config_loads_ok, edit_ok
+from lib.mgmt_edit import edits_ok, config_loads_ok, edit_ok
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.staticd, pytest.mark.mgmtd]
 
@@ -50,18 +50,15 @@ def import_route_map(router, neighbor, name, base=BASE):
     "The import route-map of neighbor in IPv4 unicast: name, None deletes it."
     xpath = (
         base
-        + "/neighbor[address='%s']/address-family/ipv4-unicast/import-route-map"
-        % neighbor
+        + "/neighbor[address='%s']/address-family/ipv4-unicast/import-policy" % neighbor
     )
     if name is None:
         edit_ok(router, "delete", xpath)
         return
-    neighbor_merge(
-        router,
-        neighbor,
-        {"address-family": {"ipv4-unicast": {"import-route-map": name}}},
-        base,
-    )
+    family = {"ipv4-unicast": {"import-policy": [name]}}
+    data = {"frr-bgp:neighbor": [{"address": neighbor, "address-family": family}]}
+    path = base + "/neighbor[address='%s']" % neighbor
+    edits_ok(router, rebind(path, "/address-family/ipv4-unicast/import-policy", data))
 
 
 def build_topo(tgen):
@@ -400,15 +397,8 @@ def test_show_bgp_rpki_route_map():
     edit_ok(
         tgen.gears[rname],
         "merge",
-        policy_model.ROUTE_MAPS,
-        policy_model.route_maps(
-            policy_model.route_map(
-                "RPKI",
-                policy_model.entry(
-                    10, "permit", matches=[policy_model.match("rpki", "valid")]
-                ),
-            )
-        ),
+        ROOT,
+        policy(statement("RPKI", entry(10, {"rpki": "valid"}), default="reject")),
     )
     import_route_map(tgen.gears[rname], "192.0.2.1", "RPKI")
 
@@ -766,14 +756,10 @@ def test_rpki_route_map_deny_invalid():
     edit_ok(
         tgen.gears[rname],
         "merge",
-        policy_model.ROUTE_MAPS,
-        policy_model.route_maps(
-            policy_model.route_map(
-                "DENY-INVALID",
-                policy_model.entry(
-                    10, "deny", matches=[policy_model.match("rpki", "invalid")]
-                ),
-                policy_model.entry(20, "permit"),
+        ROOT,
+        policy(
+            statement(
+                "DENY-INVALID", entry(10, {"rpki": "invalid"}, "reject"), entry(20, {})
             )
         ),
     )
@@ -926,15 +912,12 @@ def test_rpki_extcommunity_match():
     edit_ok(
         r4,
         "merge",
-        policy_model.ROUTE_MAPS,
-        policy_model.route_maps(
-            policy_model.route_map(
+        ROOT,
+        policy(
+            statement(
                 "MATCH-OVS",
-                policy_model.entry(
-                    10,
-                    "permit",
-                    matches=[policy_model.match("rpki-extcommunity", "valid")],
-                ),
+                entry(10, {"rpki-extended-community": "valid"}),
+                default="reject",
             )
         ),
     )
@@ -1068,12 +1051,8 @@ interface r2-eth0
 
 
 # the route-map that keeps every route but the RPKI invalid ones
-DENY_INVALID = policy_model.route_maps(
-    policy_model.route_map(
-        "DENY-INVALID",
-        policy_model.entry(10, "deny", matches=[policy_model.match("rpki", "invalid")]),
-        policy_model.entry(20, "permit"),
-    )
+DENY_INVALID = policy(
+    statement("DENY-INVALID", entry(10, {"rpki": "invalid"}, "reject"), entry(20, {}))
 )
 
 
@@ -1134,7 +1113,7 @@ def _verdict_goes_with_the_rpki(base, neighbor, host, vrf=None):
     rpki = base + "/frr-bgp-rpki:rpki"
 
     step("Deny the RPKI invalid routes of {}, keeping its routes".format(neighbor))
-    edit_ok(r2, "merge", policy_model.ROUTE_MAPS, DENY_INVALID)
+    edit_ok(r2, "merge", ROOT, DENY_INVALID)
     _keep_pre_policy_routes(r2, neighbor, base, True)
     import_route_map(r2, neighbor, "DENY-INVALID", base)
     test_func = functools.partial(_route_present, r2, neighbor, "10.0.0.0/24", vrf)

@@ -27,12 +27,10 @@ from lib.bgp import (
     get_dut_as_number,
 )
 from lib.common_config import (
-    verify_prefix_lists,
+    verify_policy,
     verify_rib,
     step,
     required_linux_kernel_version,
-    create_route_maps,
-    create_prefix_lists,
     get_frr_ipv6_linklocal,
     start_topology,
     write_test_header,
@@ -41,7 +39,9 @@ from lib.common_config import (
     reset_config_on_routers,
     create_static_routes,
     check_router_status,
+    create_policy,
 )
+from lib.policy_statements import entry, prefix_list, statement
 from lib.topotest import platform_has_vrf
 
 pytestmark = [
@@ -1014,7 +1014,7 @@ def test_verify_default_originate_route_with_non_default_VRF_p1(request):
 
 def test_verify_default_originate_route_with_non_default_VRF_with_route_map_p1(request):
     """
-    "Verify default-originate route with non-default VRF with route-map import "
+    "Verify default-originate route with non-default VRF with policy import "
     """
     tgen = get_topogen()
     global BGP_CONVERGENCE
@@ -1146,77 +1146,41 @@ def test_verify_default_originate_route_with_non_default_VRF_with_route_map_p1(r
     )
     input_dict_3 = {
         "r2": {
-            "prefix_lists": {
-                "ipv4": {
-                    "Pv4": [
-                        {
-                            "seqid": "1",
-                            "network": NETWORK5_1["ipv4"],
-                            "action": "permit",
-                        },
-                        {"seqid": "2", "network": "0.0.0.0/0", "action": "permit"},
-                        {
-                            "seqid": "3",
-                            "network": NETWORK2_1["ipv4"],
-                            "action": "permit",
-                        },
-                    ]
-                },
-                "ipv6": {
-                    "Pv6": [
-                        {
-                            "seqid": "1",
-                            "network": NETWORK5_1["ipv6"],
-                            "action": "permit",
-                        },
-                        {"seqid": "2", "network": "0::0/0", "action": "permit"},
-                        {
-                            "seqid": "3",
-                            "network": NETWORK2_1["ipv6"],
-                            "action": "permit",
-                        },
-                    ]
-                },
+            "policy": {
+                "prefix-list": [
+                    prefix_list(
+                        "Pv4", NETWORK5_1["ipv4"], "0.0.0.0/0", NETWORK2_1["ipv4"]
+                    ),
+                    prefix_list("Pv6", NETWORK5_1["ipv6"], "::/0", NETWORK2_1["ipv6"]),
+                ]
             }
         }
     }
-    result = create_prefix_lists(tgen, input_dict_3)
+    result = create_policy(tgen, input_dict_3)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
     step("verify IPv4 and IPv6 Prefix list got configured on R3")
-    input_dict = {"r2": {"prefix_lists": ["Pv4", "Pv6"]}}
-    result = verify_prefix_lists(tgen, input_dict)
+    input_dict = {"r2": {"prefix-list": ["Pv4", "Pv6"]}}
+    result = verify_policy(tgen, input_dict)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
-    step(
-        "Configure IPv4/IPv6 route-map on R2 with deny sequence using above prefix-list"
-    )
+    step("Configure IPv4/IPv6 policy on R2 with deny sequence using above prefix-list")
     input_dict_3 = {
         "r2": {
-            "route_maps": {
-                "RMv4": [
-                    {
-                        "action": "deny",
-                        "seq_id": "1",
-                        "match": {"ipv4": {"prefix_lists": "Pv4"}},
-                    },
-                ],
-                "RMv6": [
-                    {
-                        "action": "deny",
-                        "seq_id": "1",
-                        "match": {"ipv6": {"prefix_lists": "Pv6"}},
-                    },
-                ],
+            "policy": {
+                "policy-statement": [
+                    statement("RMv4", entry(1, {"prefix-list": "Pv4"}, "reject")),
+                    statement("RMv6", entry(1, {"prefix-list": "Pv6"}, "reject")),
+                ]
             }
         }
     }
-    result = create_route_maps(tgen, input_dict_3)
+    result = create_policy(tgen, input_dict_3)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
     STEP = """
-    import Route-map anf non-default VRF into defailt vrf
-    import vrf route-map RM1
+    import Policy anf non-default VRF into defailt vrf
+    import vrf policy RM1
     import vrf red
     """
     step(STEP)
@@ -1244,8 +1208,8 @@ def test_verify_default_originate_route_with_non_default_VRF_with_route_map_p1(r
                 {
                     "local_as": local_as,
                     "address_family": {
-                        "ipv4": {"unicast": {"import": {"vrf": "route-map RMv4"}}},
-                        "ipv6": {"unicast": {"import": {"vrf": "route-map RMv6"}}},
+                        "ipv4": {"unicast": {"import": {"import-policy": ["RMv4"]}}},
+                        "ipv6": {"unicast": {"import": {"import-policy": ["RMv6"]}}},
                     },
                 }
             ]
@@ -1288,28 +1252,18 @@ def test_verify_default_originate_route_with_non_default_VRF_with_route_map_p1(r
             tc_name, result
         )
 
-    step("Change route-map sequence deny to permit")
+    step("Change policy sequence deny to permit")
     input_dict_3 = {
         "r2": {
-            "route_maps": {
-                "RMv4": [
-                    {
-                        "action": "permit",
-                        "seq_id": "1",
-                        "match": {"ipv4": {"prefix_lists": "Pv4"}},
-                    },
-                ],
-                "RMv6": [
-                    {
-                        "action": "permit",
-                        "seq_id": "1",
-                        "match": {"ipv6": {"prefix_lists": "Pv6"}},
-                    },
-                ],
+            "policy": {
+                "policy-statement": [
+                    statement("RMv4", entry(1, {"prefix-list": "Pv4"})),
+                    statement("RMv6", entry(1, {"prefix-list": "Pv6"})),
+                ]
             }
         }
     }
-    result = create_route_maps(tgen, input_dict_3)
+    result = create_policy(tgen, input_dict_3)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
     step(

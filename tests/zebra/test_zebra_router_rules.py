@@ -24,7 +24,7 @@ CASES = [
     "schema: a pseudowire device name of one dot",
     "schema: a pseudowire device name of two dots",
     "schema: resilience without its timers",
-    "schema: a table import that names no route-map",
+    "schema: a table import that names no policy",
     "schema: a table range that ends below its start",
     "schema: a table range over the reserved tables",
     "schema: a table range that ends in the reserved tables",
@@ -37,8 +37,8 @@ CASES = [
     "schema: kernel routes in an install filter",
     "schema: ospf6 in an IPv4 install filter",
     "schema: ospf in an IPv6 nexthop filter",
-    "schema: a filter of all protocols that names no route-map",
-    "schema: a protocol's filter without route-map",
+    "schema: a filter of all protocols that names no policy",
+    "schema: a protocol's filter without a policy",
 ]
 
 for case in CASES:

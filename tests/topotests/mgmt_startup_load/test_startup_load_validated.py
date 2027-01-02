@@ -18,10 +18,9 @@ configuration without it, on the connection it has: none refuses it and
 reconnects. staticd, which outlived mgmtd with its SID, keeps it after a
 refused load, not in sync, until a load is applied. The checks:
 
-- zebra and bgpd refuse a route-map entry that adds 0 to the metric,
-- bgpd without -M rpki refuses a match on rpki: a check of what the
-  process can apply, which a first configuration does not make (the
-  process holds such an entry inactive),
+- zebra refuses a policy with a source address that no packet can have,
+- bgpd without -M snmp refuses to answer as an AgentX subagent: a check of
+  what the process can apply,
 - zebra refuses a text line that gives an interface a multicast address.
 
 The same files loaded at run time by `vtysh -f` are refused the same way.
@@ -33,8 +32,8 @@ import re
 import sys
 
 import pytest
-from lib import policy_model
 from lib.mgmt_edit import datastore
+from lib.policy_statements import entry, names, policy, running, statement
 from lib.topogen import Topogen
 from lib.topotest import write_daemon_file
 
@@ -60,28 +59,17 @@ DIVIDER = "yang-config json"
 # vtysh's line for mgmtd's answer to a refused load request
 ANSWER_REFUSED = "load-answer refused"
 TEXT = sid_text(SID) + "!\n"
-RMAP = policy_model.ROUTE_MAPS
 MULTICAST = "224.0.0.5"
 
-ADD_ZERO = policy_model.route_maps(
-    policy_model.route_map(
-        "ADD-ZERO",
-        policy_model.entry(
-            10, "permit", actions=[policy_model.action("set-metric", add_metric=0)]
-        ),
-    )
+LOOPBACK = policy(statement("LOOPBACK", entry(10, {}, {"source-address": "127.0.0.1"})))
+LOOPBACK_WHY = (
+    'policy "LOOPBACK", entry "10": no packet can have the source address 127.0.0.1'
 )
-ADD_ZERO_WHY = "Can't add zero to metric"
 
-RPKI = policy_model.route_maps(
-    policy_model.route_map(
-        "RPKI",
-        policy_model.entry(
-            5, "permit", matches=[policy_model.match("rpki", "notfound")]
-        ),
-    )
-)
-RPKI_WHY = "its module is not loaded: bgpd -M rpki"
+AGENTX = {
+    "frr-bgp:bgp": {"all-instances": {"snmp": {"agentx": True}}},
+}
+AGENTX_WHY = "bgpd was started without the snmp module (-M snmp)"
 
 MULTICAST_ADDRESS = TEXT + "interface lo\n ip address %s/32\nexit\n" % MULTICAST
 MULTICAST_WHY = "invalid address %s/32" % MULTICAST
@@ -110,9 +98,9 @@ def with_section(section):
     return TEXT + DIVIDER + "\n" + json.dumps(section, indent=2) + "\n"
 
 
-def maps(router):
-    "The names of the route-maps of mgmtd's running datastore."
-    return policy_model.names(datastore(router, "running", RMAP), "route-map")
+def policies(router):
+    "The names of the policies of mgmtd's running datastore."
+    return names(running(router), "policy-statement")
 
 
 def interfaces(router):
@@ -137,16 +125,16 @@ def refused(router, command, why):
 def section_refused(router, command, path, section, why):
     """command loads path, which holds TEXT and section: mgmtd refuses its
     share whole for why, no copy of the section is written next to path,
-    running keeps its route-maps and staticd its SID as they were."""
+    running keeps its policies and staticd its SID as they were."""
     router.cmd("rm -f %s.yang-rejected" % path)
     write_daemon_file(router, path, with_section(section))
-    before = maps(router)
+    before = policies(router)
     sid_before = has_sid(router, SID)
     out = refused(router, command, why)
     assert ANSWER_REFUSED in out, out
     rejected = router.cmd("ls %s.yang-rejected 2>&1" % path)
     assert "No such file" in rejected, rejected
-    assert maps(router) == before, "running holds a refused route-map: %s" % maps(
+    assert policies(router) == before, "running holds a refused policy: %s" % policies(
         router
     )
     assert has_sid(router, SID) == sid_before, "the refused text changed the SID"
@@ -202,9 +190,9 @@ def test_start_with_a_section_a_backend_refuses(tgen):
         pytest.skip(tgen.errors)
     r1 = tgen.gears["r1"]
     wait_connected(r1, DAEMONS)
-    section_refused(r1, "vtysh -b", FRR_CONF, ADD_ZERO, ADD_ZERO_WHY)
+    section_refused(r1, "vtysh -b", FRR_CONF, LOOPBACK, LOOPBACK_WHY)
     backends_took_running(r1)
-    assert "ADD-ZERO" not in maps(r1)
+    assert "LOOPBACK" not in policies(r1)
     assert not has_sid(r1, SID), "the SID of the refused file applied"
 
 
@@ -215,7 +203,7 @@ def test_mgmtd_alone_with_a_section_bgpd_cannot_apply(tgen):
     sid_loaded(r1)
     restart_mgmtd(r1)
     wait_connected(r1, DAEMONS)
-    section_refused(r1, "vtysh -b", FRR_CONF, RPKI, RPKI_WHY)
+    section_refused(r1, "vtysh -b", FRR_CONF, AGENTX, AGENTX_WHY)
     survivors_kept(r1)
 
 
@@ -242,7 +230,7 @@ def test_mgmtd_alone_with_a_file_every_backend_takes(tgen):
         write_daemon_file(r1, FRR_CONF, conf.read())
     run_ok(r1, "vtysh -b")
     backends_took_running(r1)
-    assert maps(r1) == ["RM"]
+    assert policies(r1) == ["RM"]
     sid_ok(r1)
 
 
@@ -254,9 +242,9 @@ def test_load_at_run_time(tgen):
     r1 = tgen.gears["r1"]
     path = "/tmp/refused.conf"
     try:
-        for section, why in ((ADD_ZERO, ADD_ZERO_WHY), (RPKI, RPKI_WHY)):
+        for section, why in ((LOOPBACK, LOOPBACK_WHY), (AGENTX, AGENTX_WHY)):
             section_refused(r1, "vtysh -f " + path, path, section, why)
-            assert maps(r1) == ["RM"]
+            assert policies(r1) == ["RM"]
         text_refused(r1, "vtysh -f " + path, path)
         backends_took_running(r1)
     finally:

@@ -48,7 +48,14 @@ sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
 from lib import topotest
-from lib import policy_model
+from lib.policy_statements import (
+    ROOT,
+    entry,
+    policy,
+    prefix_list,
+    statement,
+    written,
+)
 from lib.mgmt_edit import (
     edits_ok,
     vrf_xpath,
@@ -69,8 +76,7 @@ pytestmark = [
 DUT = "torm11"
 SERVICES = "/frr-services:services"
 VRF1_RIB_MAP = (
-    "/frr-vrf:vrf"
-    + "[name='vrf1']/frr-bgp:bgp/address-family/ipv4-unicast/rib-route-map"
+    "/frr-vrf:vrf" + "[name='vrf1']/frr-bgp:bgp/address-family/ipv4-unicast/rib-policy"
 )
 HOST = "hostd21"
 CONTROL_IP = "45.0.0.121"
@@ -173,23 +179,9 @@ def expect(tgen, use_nhg, expected, message):
     assert result is None, "{}: {}".format(message, result)
 
 
-def tmap_entry(seq, action, match=False, metric=None):
-    "An entry of route-map TMAP: match the prefix-list TMAP_DENY, set metric."
-    denied = policy_model.match("ipv4-prefix-list", "TMAP_DENY")
-    return policy_model.entry(
-        seq,
-        action,
-        matches=[denied] if match else None,
-        actions=None if metric is None else [policy_model.action("set-metric", metric)],
-    )
-
-
-def tmap_merge(*entries):
-    return (
-        "merge",
-        policy_model.ROUTE_MAPS,
-        policy_model.route_maps(policy_model.route_map("TMAP", *list(entries))),
-    )
+# the prefixes that TMAP rejects or takes out, and the metric of all others
+DENIED = {"prefix-list": "TMAP_DENY"}
+CONTROL_ENTRY = entry(20, {}, {"metric": {"set": CONTROL_METRIC}})
 
 
 def apply_deny(dut, restore):
@@ -198,44 +190,21 @@ def apply_deny(dut, restore):
     time: bgpd hands every route of vrf1 to zebra again on it, so the knob
     set before applies to the installed routes too.
     """
-    if restore:
-        edits = [("remove", policy_model.at_route_map("TMAP", 5), None)]
-        entries = [tmap_entry(10, "deny", match=True)]
-    else:
-        edits = [
-            (
-                "merge",
-                policy_model.FILTERS,
-                policy_model.filters(
-                    prefix_lists=[
-                        policy_model.prefix_list(
-                            "ipv4",
-                            "TMAP_DENY",
-                            policy_model.prefix(5, "permit", denied_prefix()),
-                        )
-                    ]
-                ),
-            )
-        ]
-        entries = [
-            tmap_entry(10, "deny", match=True),
-            tmap_entry(20, "permit", metric=CONTROL_METRIC),
-        ]
-    edits_ok(dut, edits + [tmap_merge(*entries)])
+    edits = []
+    if not restore:
+        denied = prefix_list("TMAP_DENY", denied_prefix())
+        edits = [("merge", ROOT, policy(denied))]
+    denying = statement("TMAP", entry(10, DENIED, "reject"), CONTROL_ENTRY)
+    edits_ok(dut, edits + [written(denying)])
     edits_ok(dut, [("remove", VRF1_RIB_MAP, None)])
-    rib_map = {"address-family": {"ipv4-unicast": {"rib-route-map": "TMAP"}}}
-    entry = {"name": "vrf1", "frr-bgp:bgp": rib_map}
-    edits_ok(dut, [("merge", vrf_xpath("vrf1"), {"frr-vrf:vrf": [entry]})])
+    rib_map = {"address-family": {"ipv4-unicast": {"rib-policy": ["TMAP"]}}}
+    vrf = {"name": "vrf1", "frr-bgp:bgp": rib_map}
+    edits_ok(dut, [("merge", vrf_xpath("vrf1"), {"frr-vrf:vrf": [vrf]})])
 
 
 def apply_permit(dut):
-    edits_ok(
-        dut,
-        [
-            ("delete", policy_model.at_route_map("TMAP", 10), None),
-            tmap_merge(tmap_entry(5, "permit", match=True, metric=PERMITTED_METRIC)),
-        ],
-    )
+    permitted = entry(5, DENIED, {"metric": {"set": PERMITTED_METRIC}})
+    edits_ok(dut, [written(statement("TMAP", permitted, CONTROL_ENTRY))])
 
 
 def set_knob(dut, knob):

@@ -12,7 +12,6 @@
 
 #include "lib/command.h"
 #include "lib/filter.h"
-#include "lib/plist.h"
 #include "lib/if.h"
 #include "lib/libfrr.h"
 #include "lib/log.h"
@@ -161,12 +160,11 @@ int main(int argc, char **argv, char **envp)
 	master = frr_init();
 
 	/*
-	 * mgmtd owns the lists and sends both kinds: no commands of their own
+	 * mgmtd owns the lists: no commands of their own
 	 * (a backend of mgmtd). vrrpd applies none, a vty's access-class names
 	 * one.
 	 */
 	access_list_init_new(true);
-	prefix_list_init();
 	vrrp_debug_init();
 	vrrp_zebra_init();
 	vrrp_vty_init();

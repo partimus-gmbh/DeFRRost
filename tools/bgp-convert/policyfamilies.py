@@ -18,8 +18,12 @@ PLAIN4 = UNICAST4 + ("ipv4-labeled-unicast",)
 PLAIN6 = UNICAST6 + ("ipv6-labeled-unicast",)
 VPN = ("ipv4-vpn", "ipv6-vpn")
 EVPN = ("l2vpn-evpn",)
-IPV4 = PLAIN4 + VPN[:1]
-IPV6 = PLAIN6 + VPN[1:]
+FLOWSPEC = ("ipv4-flowspec", "ipv6-flowspec")
+UNREACHABILITY = ("ipv4-unreachability", "ipv6-unreachability")
+IPV4 = PLAIN4 + VPN[:1] + UNREACHABILITY[:1]
+IPV6 = PLAIN6 + VPN[1:] + UNREACHABILITY[1:]
+# an entry names one of these where the route-map is bound in it, and else not
+SELDOM = FLOWSPEC + UNREACHABILITY
 
 ALIKE = "alike"
 NEVER = "never"
@@ -50,6 +54,12 @@ BGP_CONDITIONS = {
     "match-vpn-dataplane": (VPN + EVPN, ("ipv4-unicast", "ipv6-unicast")),
 }
 
+# These ask for the table that has the path. All others ask for the family of
+# the route, by which a policy is asked too.
+OF_THE_TABLE = ("match-vpn-dataplane",)
+# what an instance imports is the path of the VPN table, for a unicast route
+FROM_VPN = ("vpn-leaking-import",)
+
 # The next hop of a route in zebra has a family of its own.
 ZEBRA_CONDITIONS = {
     "ipv4-next-hop-list": (UNICAST4, ()),
@@ -58,14 +68,15 @@ ZEBRA_CONDITIONS = {
     "ipv6-next-hop-type": (UNICAST6, UNICAST4),
 }
 
-# With a label or a VNI beside it a next hop means more: refused.
+# With a label or a VNI beside it a next hop means more: refused. That of a
+# flowspec rule is where an import redirects its packets to.
 BGP_ACTIONS = {
-    "ipv4-next-hop": (UNICAST4, IPV6),
-    "set-ipv4-nexthop": (UNICAST4, IPV6),
-    "ipv6-nexthop-global": (UNICAST6, ()),
-    "ipv6-next-hop": (UNICAST6, ()),
-    "ipv6-peer-address": (UNICAST6, ()),
-    "ipv6-prefer-global": (UNICAST6, ()),
+    "ipv4-next-hop": (UNICAST4 + FLOWSPEC[:1], IPV6 + FLOWSPEC[1:]),
+    "set-ipv4-nexthop": (UNICAST4 + FLOWSPEC[:1], IPV6 + FLOWSPEC[1:]),
+    "ipv6-nexthop-global": (UNICAST6 + FLOWSPEC, ()),
+    "ipv6-next-hop": (UNICAST6 + FLOWSPEC, ()),
+    "ipv6-peer-address": (UNICAST6 + FLOWSPEC, ()),
+    "ipv6-prefer-global": (UNICAST6 + FLOWSPEC, ()),
     "ipv4-vpn-address": (UNICAST4, ()),
     "ipv6-vpn-address": (UNICAST6, ()),
 }

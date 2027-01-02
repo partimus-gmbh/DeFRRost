@@ -16,10 +16,6 @@ module frr-isisd {
     prefix frr-vrf;
   }
 
-  import frr-route-map {
-    prefix frr-route-map;
-  }
-
   import frr-affinity-map {
     prefix frr-affinity-map;
   }
@@ -34,6 +30,10 @@ module frr-isisd {
 
   import frr-routing {
     prefix frr-rt;
+  }
+
+  import frr-policy {
+    prefix frr-policy;
   }
 
   organization
@@ -298,20 +298,15 @@ module frr-isisd {
       "Reference to a access list.";
   }
 
-  typedef prefix-list-ref {
-    type string;
-    description
-      "Reference to a prefix list.";
-  }
-
   grouping redistribute-attributes {
     description
       "Common optional attributes of any redistribute entry.";
-    leaf route-map {
-      type frr-route-map:route-map-ref;
+    leaf policy {
+      type frr-policy:loose-policy-ref;
       description
-        "Applies the conditions of the specified route-map to routes that
-         are redistributed into this routing instance.";
+        "The policy that a route passes on its way into this instance, with
+         the metric it sets. A route that it does not accept is not
+         redistributed. Unset: every route of the protocol.";
     }
 
     leaf metric {
@@ -515,7 +510,7 @@ module frr-isisd {
         "Remote LFA configuration.";
 
       leaf prefix-list {
-        type prefix-list-ref;
+        type frr-policy:loose-prefix-list-ref;
         description
           "Filter PQ node router ID based on prefix list.";
       }

@@ -30,7 +30,7 @@ sys.path.append(CWD)
 
 # pylint: disable=C0413
 from layers_lib import MEMBER, write
-from lib import policy_model
+from lib.policy_statements import communities, entry, large_communities, statement
 from lib.mgmt_edit import config_loads_ok, edit_ok, edit_refused
 from neighbor_lib import (
     BGP,
@@ -43,7 +43,7 @@ from neighbor_lib import (
     established,
     loads_ok,
     peer,
-    policy,
+    policies,
     remove,
     session,
     start,
@@ -140,22 +140,27 @@ def test_the_route_comes_with_both_attributes(tgen):
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
-    mark = [
-        policy_model.action("set-community", "65002:1"),
-        policy_model.action("set-large-community", "65002:1:1"),
-    ]
-    policy(
+    policies(
         r2,
         [
-            policy_model.route_map(
-                "MARK", policy_model.entry(10, "permit", actions=mark)
+            statement(
+                "MARK",
+                entry(
+                    10,
+                    {},
+                    {
+                        "community": {"set": communities("65002:1")},
+                        "large-community": {"set": large_communities("65002:1:1")},
+                    },
+                ),
+                default="reject",
             )
         ],
     )
     peer(
         r2,
         65002,
-        neighbor={"address-family": {"ipv4-unicast": {"export-route-map": "MARK"}}},
+        neighbor={"address-family": {"ipv4-unicast": {"export-policy": ["MARK"]}}},
         tree={
             "network-requires-rib-route": False,
             "address-family": {"ipv4-unicast": {"network": [{"prefix": PREFIX}]}},

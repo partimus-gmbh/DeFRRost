@@ -162,15 +162,25 @@
                     "ipv6": "auto"
                 }
             },
-            "route_maps": {
-                "rmap_global": [{
-                    "action": "permit",
-                    "set": {
-                        "ipv6": {
-                            "nexthop": "prefer-global"
-                        }
+            "policy": {
+                "policy-statement": [
+                    {
+                        "name": "rmap_global",
+                        "entry": [
+                            {
+                                "name": "10",
+                                "action": {
+                                    "type": "accept",
+                                    "next-hop": {
+                                        "ipv6-prefer-global": [
+                                            null
+                                        ]
+                                    }
+                                }
+                            }
+                        ]
                     }
-                }]
+                ]
             },
             "bgp": {
                 "local_as": "100",
@@ -207,18 +217,16 @@
                                         "r3-link1": {
                                             "keepalivetimer": 60,
                                             "holddowntimer": 180,
-                                            "route_maps": [{
-                                                "name": "rmap_global",
-                                                "direction": "in"
-                                            }]
+                                            "import-policy": [
+                                                "rmap_global"
+                                            ]
                                         },
                                         "r3-link2": {
                                             "keepalivetimer": 60,
                                             "holddowntimer": 180,
-                                            "route_maps": [{
-                                                "name": "rmap_global",
-                                                "direction": "in"
-                                            }]
+                                            "import-policy": [
+                                                "rmap_global"
+                                            ]
                                         }
                                     }
                                 }

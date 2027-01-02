@@ -36,7 +36,7 @@ sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
 from lib import topotest
-from lib import policy_model
+from lib.policy_statements import ROOT, entry, policy, statement
 from lib.mgmt_edit import edit_ok, rejections, vrf_xpath
 from lib.topogen import Topogen, get_topogen
 
@@ -216,26 +216,19 @@ def test_soft_reconfig_keeps_no_destination():
     before = settled_counts(r1)
 
     family = {"network": [{"prefix": R2_PREFIX}]}
-    entry = {
+    vrf = {
         "name": "default",
         "frr-bgp:bgp": {"address-family": {"ipv4-unicast": family}},
     }
-    edit_ok(r2, "merge", vrf_xpath("default"), {"frr-vrf:vrf": [entry]})
+    edit_ok(r2, "merge", vrf_xpath("default"), {"frr-vrf:vrf": [vrf]})
     expect(functools.partial(check_route, r1, show, R2_PREFIX, True), "no route")
     expect(functools.partial(check_local_pref, r1, R2_PREFIX, 111), "LP not applied")
 
     edit_ok(
         r1,
         "merge",
-        policy_model.ROUTE_MAPS,
-        policy_model.route_maps(
-            policy_model.route_map(
-                "LP",
-                policy_model.entry(
-                    10, actions=[policy_model.action("set-local-preference", "222")]
-                ),
-            )
-        ),
+        ROOT,
+        policy(statement("LP", entry(10, {}, {"local-preference": {"set": 222}}))),
     )
     expect(functools.partial(check_local_pref, r1, R2_PREFIX, 222), "LP not changed")
 

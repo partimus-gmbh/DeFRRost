@@ -26,7 +26,14 @@ sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
 from lib import topotest
-from lib import policy_model
+from lib.policy_statements import (
+    ROOT,
+    at_statement,
+    entry,
+    listed,
+    policy,
+    statement,
+)
 from lib.topogen import Topogen, get_topogen
 from lib.topolog import logger
 from lib.common_config import shutdown_bringup_interface_in_kernel
@@ -83,9 +90,12 @@ def teardown_module(mod):
 
 
 def neighbor_evpn(router, leaves):
-    "r1's EVPN of the neighbor 192.168.1.2 gets leaves (merged)."
+    "r1's EVPN of the neighbor 192.168.1.2 gets leaves, in place of what they hold."
     neighbor = {"address": "192.168.1.2", "address-family": {"l2vpn-evpn": leaves}}
-    edit_ok(router, "merge", BGP, {"frr-bgp:bgp": {"neighbor": [neighbor]}})
+    family = BGP + "/neighbor[address='192.168.1.2']/address-family/l2vpn-evpn/"
+    edits = [("remove", family + leaf, None) for leaf in leaves]
+    edits.append(("merge", BGP, {"frr-bgp:bgp": {"neighbor": [neighbor]}}))
+    edits_ok(router, edits)
 
 
 def test_bgp_evpn_route_map_match_route_type5():
@@ -161,31 +171,26 @@ def test_bgp_evpn_route_map_match_route_type2():
         .cmd(r"ip link show c2-eth0 | awk '/link\/ether/ {print $2}'")
         .rstrip()
     )
-    rt2 = policy_model.at_route_map("rt2", 30)
+    rt2 = at_statement("rt2", 30)
     # the MAC access-list the match of rt2 names: c2's MAC
-    mac_list = policy_model.access_list(
-        "mac", c2_mac, policy_model.entry(5, "permit", mac=c2_mac)
+    mac_list = listed("mac-list", c2_mac, mac=[{"address": c2_mac}])
+    edit_ok(
+        tgen.gears["r1"],
+        "merge",
+        ROOT,
+        policy(mac_list),
     )
     edit_ok(
         tgen.gears["r1"],
         "merge",
-        policy_model.FILTERS,
-        policy_model.filters(access_lists=[mac_list]),
-    )
-    edit_ok(
-        tgen.gears["r1"],
-        "merge",
-        policy_model.ROUTE_MAPS,
-        policy_model.route_maps(
-            policy_model.route_map(
-                "rt2",
-                policy_model.entry(
-                    30, "deny", matches=[policy_model.match("mac-address-list", c2_mac)]
-                ),
+        ROOT,
+        policy(
+            statement(
+                "rt2", entry(30, {"mac-list": c2_mac}, "reject"), default="reject"
             )
         ),
     )
-    neighbor_evpn(tgen.gears["r1"], {"import-route-map": "rt2"})
+    neighbor_evpn(tgen.gears["r1"], {"import-policy": ["rt2"]})
 
     def _check_filter_mac():
         output = json.loads(
@@ -213,26 +218,23 @@ def test_bgp_evpn_route_map_match_route_type2():
         [
             (
                 "delete",
-                policy_model.at_match("rt2", 30, "mac-address-list"),
+                at_statement("rt2", 30) + "/from/mac-list",
                 None,
             ),
             (
                 "merge",
-                policy_model.ROUTE_MAPS,
-                policy_model.route_maps(
-                    policy_model.route_map(
+                ROOT,
+                policy(
+                    statement(
                         "rt2",
-                        policy_model.entry(
-                            30,
-                            "deny",
-                            matches=[policy_model.match("evpn-route-type", "macip")],
-                        ),
+                        entry(30, {"evpn": {"route-type": ["mac-ip"]}}, "reject"),
+                        default="reject",
                     )
                 ),
             ),
         ],
     )
-    neighbor_evpn(tgen.gears["r1"], {"export-route-map": "rt2"})
+    neighbor_evpn(tgen.gears["r1"], {"export-policy": ["rt2"]})
 
     def _check_filter_type2():
         output = json.loads(

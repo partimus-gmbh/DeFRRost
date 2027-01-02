@@ -13,6 +13,7 @@
 #include "lib_errors.h"
 #include "defaults_yang.h"
 #include "yang.h"
+#include "yang_constraints.h"
 #include "yang_enum.h"
 #include "yang_translator.h"
 #include <libyang/version.h>
@@ -91,7 +92,7 @@ static const char *const frr_native_modules[] = {
 	"frr-isisd",
 	"frr-nexthop",
 	"frr-pathd",
-	"frr-route-map",
+	"frr-policy",
 	"frr-routing",
 	"frr-vrf",
 	"frr-vrrpd",
@@ -1218,6 +1219,24 @@ LY_ERR yang_config_merge(struct lyd_node **dst, struct lyd_node *src, uint32_t o
 	return err;
 }
 
+LY_ERR yang_config_insert_tree(struct lyd_node **root, struct lyd_node *tree)
+{
+	struct lyd_node *other;
+	LY_ERR err;
+
+	while (*root && (other = yang_dnode_other_case(*root, tree->schema))) {
+		if (CHECK_FLAG(tree->flags, LYD_DEFAULT)) {
+			lyd_free_tree(tree);
+			return LY_SUCCESS;
+		}
+		yang_dnode_take(other, root);
+	}
+	err = lyd_insert_sibling(*root, tree, root);
+	if (err)
+		lyd_free_tree(tree);
+	return err;
+}
+
 /*
  * The first attribute of node that came with the data. libyang itself keeps
  * the index of a list that the system orders as one, which nobody sent.
@@ -1738,6 +1757,7 @@ void yang_terminate(void)
 
 	yang_translator_terminate();
 	yang_enum_terminate();
+	yang_constraints_terminate();
 	/* it holds nodes of the context */
 	frr_profile_unload();
 

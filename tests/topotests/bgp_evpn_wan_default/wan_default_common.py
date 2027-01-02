@@ -48,7 +48,8 @@ sys.path.append(os.path.join(CWD, "../"))
 sys.path.append(os.path.join(CWD, "../bgp_evpn_irb_edge"))
 
 # pylint: disable=C0413
-from lib import policy_model, topotest
+from lib.policy_statements import ROOT, entry, policy, statement
+from lib import topotest
 from lib.common_config import kill_router_daemons, start_router_daemons
 from lib.keepalived import Instance, Keepalived, stop_all
 from lib.mgmt_edit import SERVICES, edits_ok, vrf_entry, vrf_xpath
@@ -424,14 +425,10 @@ def originate_floating(*vteps):
     arrive."""
     maps, routes = [], {}
     for family in FAMILIES:
-        gateway = policy_model.action("set-evpn-gateway-ip-" + family, FLOATING[family])
         name = "FLOATING" + family[-1]
-        maps.append(
-            policy_model.route_map(
-                name, policy_model.entry(10, "permit", actions=[gateway])
-            )
-        )
-        routes[family] = {"originate-default-route": "enable", "export-route-map": name}
+        gateway = {"evpn": {"gateway-ip": FLOATING[family]}}
+        maps.append(statement(name, entry(10, {}, gateway)))
+        routes[family] = {"originate-default-route": "enable", "export-policy": [name]}
     path = vrf_xpath(
         "T10", "/frr-services:l3vpn/domain[name='dc']/evpn/ip-prefix-routes"
     )
@@ -439,7 +436,7 @@ def originate_floating(*vteps):
         edits_ok(
             node,
             [
-                ("merge", policy_model.ROUTE_MAPS, policy_model.route_maps(*maps)),
+                ("merge", ROOT, policy(*maps)),
                 ("remove", path, None),
                 ("merge", path, {"frr-services:ip-prefix-routes": routes}),
             ],

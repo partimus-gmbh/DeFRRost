@@ -1,0 +1,28 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# Copyright (c) 2026 Robin Christ for partimus GmbH
+#
+import frrtest
+
+
+class TestIsisPolicyStep(frrtest.TestMultiOut):
+    program = "./test_isis_policy_step"
+
+
+for case in (
+    "a step for the policies, a hook for access lists",
+    "the lists of both levels of an area are one change of it",
+    "the list of one level is a change of the area",
+    "a prefix list that nothing names does nothing",
+    "a prefix list that goes is told like a change",
+    "an access list of a priority is a change of the area",
+    "an access list that nothing names does nothing",
+    "a policy that arrives is for its redistribution alone",
+    "a policy and its new list are one change",
+    "a prefix list in the policy is for the redistribution",
+    "two policies are for the redistribution of each, once",
+    "a policy that nothing names does nothing",
+    "a policy that goes is told like a change",
+):
+    TestIsisPolicyStep.okfail(case)
+TestIsisPolicyStep.exit_cleanly()

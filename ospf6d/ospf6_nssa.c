@@ -14,7 +14,6 @@
 #include "linklist.h"
 #include "command.h"
 #include "frrevent.h"
-#include "plist.h"
 #include "filter.h"
 
 #include "ospf6_proto.h"

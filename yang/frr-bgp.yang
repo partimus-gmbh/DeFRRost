@@ -25,12 +25,6 @@ module frr-bgp {
   import frr-vrf {
     prefix frr-vrf;
   }
-  import frr-bgp-policy {
-    prefix frr-bgp-policy;
-  }
-  import frr-route-map {
-    prefix frr-route-map;
-  }
   import frr-filter {
     prefix frr-filter;
   }
@@ -39,6 +33,10 @@ module frr-bgp {
   }
   import frr-interface {
     prefix frr-interface;
+  }
+
+  import frr-policy {
+    prefix frr-policy;
   }
 
   frr-cli:model-driven;
@@ -79,7 +77,7 @@ module frr-bgp {
      description states the value of an unset leaf.
 
      References: a neighbor's group and every policy reference
-     (route-map, prefix-list, access-list, AS path list) must name an
+     (policy, prefix list, access-list, AS path list) must name an
      existing object, so an object in use cannot be deleted.
 
      AS numbers are stored as numbers. The as-notation of an instance
@@ -181,14 +179,6 @@ module frr-bgp {
       "The AS a peer must be in.";
   }
 
-  typedef route-map-ref {
-    type leafref {
-      path "/frr-route-map:lib/frr-route-map:route-map/frr-route-map:name";
-    }
-    description
-      "An existing route-map.";
-  }
-
   typedef access-list-ref {
     type leafref {
       path "/frr-filter:lib/frr-filter:access-list/frr-filter:name";
@@ -196,23 +186,6 @@ module frr-bgp {
     description
       "An existing access-list. Where only one address family fits, a
        'must' at the reference checks the list's type.";
-  }
-
-  typedef prefix-list-ref {
-    type leafref {
-      path "/frr-filter:lib/frr-filter:prefix-list/frr-filter:name";
-    }
-    description
-      "An existing prefix-list. Where only one address family fits, a
-       'must' at the reference checks the list's type.";
-  }
-
-  typedef as-path-list-ref {
-    type leafref {
-      path "/frr-bgp-policy:bgp-policy/frr-bgp-policy:as-path-list/frr-bgp-policy:name";
-    }
-    description
-      "An existing AS path list.";
   }
 
   typedef interface-name-ref {
@@ -965,16 +938,28 @@ module frr-bgp {
 
   grouping peer-af-route-maps {
     description
-      "Route-maps applied to the routes of one family.";
-    leaf import-route-map {
-      type route-map-ref;
+      "Policies applied to the routes of one family.";
+    leaf-list import-policy {
+      type frr-policy:policy-ref;
+      ordered-by user;
+      max-elements 16;
       description
-        "Applied to routes received from the peer.";
+        "The policies that a route received from the peer passes. A rejected
+         route is refused. Unset: every route is taken, unless
+         ebgp-requires-policy refuses the routes of an external session. The
+         names are asked in order, and a route that none of them decides is
+         rejected.";
     }
-    leaf export-route-map {
-      type route-map-ref;
+    leaf-list export-policy {
+      type frr-policy:policy-ref;
+      ordered-by user;
+      max-elements 16;
       description
-        "Applied to routes sent to the peer.";
+        "The policies that a route passes on its way to the peer. A rejected
+         route is not sent. Unset: every route is sent, unless
+         ebgp-requires-policy holds the routes of an external session back.
+         The names are asked in order, and a route that none of them decides
+         is rejected.";
     }
   }
 
@@ -982,12 +967,12 @@ module frr-bgp {
     description
       "AS path lists applied to the routes of one family.";
     leaf import-as-path-list {
-      type as-path-list-ref;
+      type frr-policy:as-path-list-ref;
       description
         "Routes received from the peer must pass this AS path list.";
     }
     leaf export-as-path-list {
-      type as-path-list-ref;
+      type frr-policy:as-path-list-ref;
       description
         "Routes sent to the peer must pass this AS path list.";
     }
@@ -997,20 +982,24 @@ module frr-bgp {
     description
       "Prefix-lists and access-lists of one family, of any type.";
     leaf import-prefix-list {
-      type prefix-list-ref;
+      type frr-policy:prefix-list-ref;
       must "not(../import-access-list)" {
-        error-message "import-prefix-list and import-access-list exclude each other.";
+        error-message
+          "import-prefix-list and import-access-list exclude each other.";
       }
       description
-        "Routes received from the peer must pass this prefix-list.";
+        "The prefix of a route received from the peer must be in this prefix
+         list. A list without a prefix of the family refuses every route.";
     }
     leaf export-prefix-list {
-      type prefix-list-ref;
+      type frr-policy:prefix-list-ref;
       must "not(../export-access-list)" {
-        error-message "export-prefix-list and export-access-list exclude each other.";
+        error-message
+          "export-prefix-list and export-access-list exclude each other.";
       }
       description
-        "Routes sent to the peer must pass this prefix-list.";
+        "The prefix of a route sent to the peer must be in this prefix list.
+         A list without a prefix of the family holds every route back.";
     }
     leaf import-access-list {
       type access-list-ref;
@@ -1115,11 +1104,16 @@ module frr-bgp {
          route came through that AS once. Needs allow-own-as. Unset:
          false.";
     }
-    leaf allow-own-as-route-map {
-      type route-map-ref;
+    leaf-list allow-own-as-policy {
+      type frr-policy:policy-ref;
+      ordered-by user;
+      max-elements 16;
       description
-        "allow-own-as applies only to routes this route-map permits.
-         Unset: all routes.";
+        "allow-own-as holds for the routes that these policies accept. A
+         rejected route is refused, as without allow-own-as. Unset: all
+         routes. The policies only decide, what they change is thrown away.
+         The names are asked in order, and a route that none of them decides
+         is rejected.";
     }
   }
 
@@ -1249,44 +1243,60 @@ module frr-bgp {
     uses peer-af-send-unchanged;
     uses peer-af-dampening;
 
-    leaf unsuppress-route-map {
-      type route-map-ref;
+    leaf-list unsuppress-policy {
+      type frr-policy:policy-ref;
+      ordered-by user;
+      max-elements 16;
       description
-        "Routes suppressed by an aggregate's summary-only that this
-         route-map permits are still sent to the peer.";
+        "A route that an aggregate suppresses is sent to the peer when these
+         policies accept it, else it stays suppressed. A route that is not
+         suppressed is never asked. Unset: every suppressed route stays
+         suppressed. The names are asked in order, and a route that none of
+         them decides is rejected.";
     }
     container conditional-advertisement {
-      must "not(advertise-route-map) or (condition and condition-route-map)" {
-        error-message "A conditional advertisement needs condition and condition-route-map.";
+      must "not(advertise-policy) or (condition and condition-policy)" {
+        error-message
+          "A conditional advertisement needs condition and condition-policy.";
       }
       description
-        "Routes permitted by advertise-route-map are sent to the peer
-         only while the condition holds (draft-ietf-idr-conditional-
+        "Routes permitted by advertise-policy are sent to the peer only
+         while the condition holds (draft-ietf-idr-conditional-
          advertisement).";
-      leaf advertise-route-map {
-        type route-map-ref;
+      leaf-list advertise-policy {
+        type frr-policy:policy-ref;
+        ordered-by user;
+        max-elements 16;
         description
-          "Routes whose advertisement depends on the condition.";
+          "The routes that these policies accept are sent while the
+           condition holds. A rejected route does not depend on it,
+           export-policy is asked. Unset: no conditional advertisement. The
+           names are asked in order, and a route that none of them decides
+           is rejected.";
       }
       leaf condition {
         type enumeration {
           enum exist {
             description
-              "Sent while condition-route-map matches a route in the
-               table.";
+              "Sent while condition-policy matches a route in the table.";
           }
           enum non-exist {
             description
-              "Sent while condition-route-map matches no route.";
+              "Sent while condition-policy matches no route.";
           }
         }
         description
           "When the routes are sent.";
       }
-      leaf condition-route-map {
-        type route-map-ref;
+      leaf-list condition-policy {
+        type frr-policy:policy-ref;
+        ordered-by user;
+        max-elements 16;
         description
-          "Route-map matched against the table.";
+          "The condition looks for a route of the table that these policies
+           accept. A rejected route does not count. The policies only
+           decide. The names are asked in order, and a route that none of
+           them decides is rejected.";
       }
     }
     container addpath {
@@ -1346,12 +1356,12 @@ module frr-bgp {
       type enumeration {
         enum send {
           description
-            "This router sends its import prefix-list to the peer.";
+            "This router sends its import prefix list to the peer.";
         }
         enum receive {
           description
-            "This router accepts the peer's prefix-list for the routes
-             it sends.";
+            "This router accepts the peer's prefix list for the routes it
+             sends.";
         }
         enum both {
           description
@@ -1440,12 +1450,16 @@ module frr-bgp {
         description
           "A default route is sent. Unset: false.";
       }
-      leaf route-map {
-        type route-map-ref;
+      leaf-list policy {
+        type frr-policy:policy-ref;
+        ordered-by user;
+        max-elements 16;
         description
-          "The default route is sent while this route-map matches a
-           route in the table, with its set actions applied. Unset:
-           always.";
+          "The default route is sent while these policies accept a route of
+           the table, with what they change. A rejected route does not
+           count. Where none counts, the default route is withdrawn. Unset:
+           it is sent always. The names are asked in order, and a route that
+           none of them decides is rejected.";
       }
     }
     leaf weight {
@@ -1500,18 +1514,6 @@ module frr-bgp {
     description
       "Checks that the lists of an IPv4 family are IPv4 lists.";
     uses peer-af-prefix-lists {
-      refine "import-prefix-list" {
-        must "/frr-filter:lib/frr-filter:prefix-list[frr-filter:type = 'ipv4']"
-           + "[frr-filter:name = current()]" {
-          error-message "Not an IPv4 prefix-list.";
-        }
-      }
-      refine "export-prefix-list" {
-        must "/frr-filter:lib/frr-filter:prefix-list[frr-filter:type = 'ipv4']"
-           + "[frr-filter:name = current()]" {
-          error-message "Not an IPv4 prefix-list.";
-        }
-      }
       refine "import-access-list" {
         must "/frr-filter:lib/frr-filter:access-list[frr-filter:type = 'ipv4']"
            + "[frr-filter:name = current()]" {
@@ -1531,18 +1533,6 @@ module frr-bgp {
     description
       "Checks that the lists of an IPv6 family are IPv6 lists.";
     uses peer-af-prefix-lists {
-      refine "import-prefix-list" {
-        must "/frr-filter:lib/frr-filter:prefix-list[frr-filter:type = 'ipv6']"
-           + "[frr-filter:name = current()]" {
-          error-message "Not an IPv6 prefix-list.";
-        }
-      }
-      refine "export-prefix-list" {
-        must "/frr-filter:lib/frr-filter:prefix-list[frr-filter:type = 'ipv6']"
-           + "[frr-filter:name = current()]" {
-          error-message "Not an IPv6 prefix-list.";
-        }
-      }
       refine "import-access-list" {
         must "/frr-filter:lib/frr-filter:access-list[frr-filter:type = 'ipv6']"
            + "[frr-filter:name = current()]" {
@@ -1672,17 +1662,6 @@ module frr-bgp {
     uses peer-af-reflection;
     uses peer-af-received-routes;
     uses peer-af-send-unchanged;
-    leaf import-prefix-list {
-      type prefix-list-ref;
-      description
-        "Flowspec rules received from the peer must pass this
-         prefix-list.";
-    }
-    leaf export-prefix-list {
-      type prefix-list-ref;
-      description
-        "Flowspec rules sent to the peer must pass this prefix-list.";
-    }
   }
 
   grouping peer-af-unreachability {
@@ -1788,11 +1767,17 @@ module frr-bgp {
            length.";
       }
     }
-    leaf rib-route-map {
-      type route-map-ref;
+    leaf-list rib-policy {
+      type frr-policy:policy-ref;
+      ordered-by user;
+      max-elements 16;
       description
-        "Applied to routes before they are installed in the RIB, not to
-         routes sent to peers. Unset: none.";
+        "The policies that a best route passes on its way to the routing
+         table. A rejected route is taken out of the routing table and of
+         the kernel, BGP keeps it and still sends it to peers. Of several
+         paths each is asked alone. Unset: every best route goes to the
+         routing table. The names are asked in order. A chain that can leave
+         a route undecided is refused.";
     }
     container dampening {
       must "not(reuse-threshold or suppress-threshold or max-suppress-time)"
@@ -1911,10 +1896,15 @@ module frr-bgp {
   grouping af-originate-options {
     description
       "Options of a locally originated route.";
-    leaf route-map {
-      type route-map-ref;
+    leaf-list policy {
+      type frr-policy:policy-ref;
+      ordered-by user;
+      max-elements 16;
       description
-        "Sets the attributes of the route. Unset: none.";
+        "The policies that the route passes before it is originated, with
+         what they change. Rejected: it is not originated, one that was is
+         withdrawn. Unset: it is originated as it is. The names are asked in
+         order, and a route that none of them decides is rejected.";
     }
   }
 
@@ -1980,14 +1970,19 @@ module frr-bgp {
         description
           "The contributing routes are not advertised.";
       }
-      leaf suppress-route-map {
-        type route-map-ref;
+      leaf-list suppress-policy {
+        type frr-policy:policy-ref;
         must "../summary-only = 'false'" {
-          error-message "summary-only and suppress-route-map exclude each other.";
+          error-message
+            "summary-only and suppress-policy exclude each other.";
         }
+        ordered-by user;
+        max-elements 16;
         description
-          "The contributing routes this route-map permits are not
-           advertised. Unset: none.";
+          "The contributing routes that these policies accept are not sent
+           to peers. A rejected route is not suppressed. Unset: summary-only
+           decides. The policies only decide. The names are asked in order,
+           and a route that none of them decides is rejected.";
       }
       uses af-originate-options;
       leaf origin {
@@ -2144,10 +2139,15 @@ module frr-bgp {
       description
         "MED of the redistributed routes. Unset: the protocol's metric.";
     }
-    leaf route-map {
-      type route-map-ref;
+    leaf-list policy {
+      type frr-policy:policy-ref;
+      ordered-by user;
+      max-elements 16;
       description
-        "Selects and changes the redistributed routes. Unset: all.";
+        "The policies that a route passes on its way into BGP, with what
+         they change. A rejected route is not taken. Unset: every route of
+         the protocol. The names are asked in order, and a route that none
+         of them decides is rejected.";
     }
   }
 
@@ -2236,33 +2236,36 @@ module frr-bgp {
           "A VPN route carrying any of these is imported.";
         uses frr-vpn-types:route-target-set;
       }
-      leaf export-route-map {
-        type route-map-ref;
+      leaf-list export-policy {
+        type frr-policy:policy-ref;
+        ordered-by user;
+        max-elements 16;
         description
-          "Applied to routes exported to the VPN table. A next hop that
-           it sets to an address is told to neighbors, as that of
-           export-next-hop, and does not say where packets go. Unset:
-           none.";
+          "The policies that a route of the VRF passes on its way into the
+           VPN table, with what they change. A rejected route is not
+           exported. Unset: every route of the VRF. The names are asked in
+           order, and a route that none of them decides is rejected.";
       }
-      leaf import-route-map {
-        type route-map-ref;
+      leaf-list import-policy {
+        type frr-policy:policy-ref;
+        ordered-by user;
+        max-elements 16;
         description
-          "Applied to routes imported from the VPN table or from other
-           instances (import-from-instance). A next hop that it sets to
-           an address is told to the neighbors of this instance, and
-           does not say where packets go. Without one they are told this
-           router. Unset: none.";
+          "The policies that a VPN route passes on its way into the VRF,
+           behind the route targets, with what they change. A rejected route
+           is not imported. Unset: what the route targets take. The names
+           are asked in order, and a route that none of them decides is
+           rejected.";
       }
       leaf export-next-hop {
         type inet:ip-address-no-zone;
         description
-          "Next hop that neighbors are told for exported routes, of
-           either address family: an IPv4 one goes in its IPv4-mapped
-           form with an IPv6 prefix. It wins over one of
-           export-route-map. Unset: that one, else this router's address
-           toward the neighbor. It does not say where packets go: an
-           instance of this router that imports the route forwards by
-           the next hop of the route itself.";
+          "Next hop that neighbors are told for exported routes, of either
+           address family: an IPv4 one goes in its IPv4-mapped form with an
+           IPv6 prefix. It wins over one of export-policy. Unset: that one,
+           else this router's address toward the neighbor. It does not say
+           where packets go: an instance of this router that imports the
+           route forwards by the next hop of the route itself.";
       }
       leaf export-label {
         type union {
@@ -2404,10 +2407,14 @@ module frr-bgp {
           "One End.DT46 SID for IPv4 and IPv6; both families must then
            set the same sid.";
       }
-      leaf route-map {
-        type route-map-ref;
+      leaf-list policy {
+        type frr-policy:policy-ref;
+        ordered-by user;
+        max-elements 16;
         description
-          "Only routes this route-map permits get the SID. Unset: all.";
+          "Only routes that these policies accept get the SID. Unset: all.
+           The policies only decide. The names are asked in order, and a
+           route that none of them decides is rejected.";
       }
     }
   }
@@ -2651,10 +2658,15 @@ module frr-bgp {
       description
         "MPLS label of the route.";
     }
-    leaf route-map {
-      type route-map-ref;
+    leaf-list policy {
+      type frr-policy:policy-ref;
+      ordered-by user;
+      max-elements 16;
       description
-        "Sets the attributes of the route. Unset: none.";
+        "The policies that the route passes before it is originated, with
+         what they change. Rejected: it is not originated. Unset: it is
+         originated as it is. The names are asked in order, and a route that
+         none of them decides is rejected.";
     }
   }
 
@@ -3315,11 +3327,11 @@ module frr-bgp {
       }
       leaf apply-outbound-set-actions {
         type boolean;
-        default "false";
+        default true;
         description
-          "The set actions of an export route-map change reflected
-           routes. false: reflected routes keep their attributes (RFC
-           4456 section 8).";
+          "The actions of an export policy change reflected routes. false:
+           reflected routes keep their attributes (RFC 4456 section 8),
+           whatever the policy says.";
       }
     }
 
@@ -3593,25 +3605,24 @@ module frr-bgp {
         units "seconds";
         default "5";
         description
-          "How often the route-maps of default-originate are evaluated.";
+          "How often the policies of default-originate are evaluated.";
       }
-      leaf set-only-route-map {
+      leaf set-only-policy {
         type enumeration {
           enum require-route {
             description
-              "The default route is sent only while the table holds a
-               route, to which the route-map is applied.";
+              "The default route is sent only while the table holds a route,
+               to which the policy is applied.";
           }
           enum unconditional {
             description
-              "The default route is sent always, with the set actions
-               applied.";
+              "The default route is sent always, with the actions applied.";
           }
         }
         default "require-route";
         description
-          "When a default-originate route-map without match clauses
-           sends the default route.";
+          "When a default-originate policy without a condition sends the
+           default route.";
       }
     }
 

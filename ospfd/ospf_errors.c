@@ -13,12 +13,6 @@
 /* clang-format off */
 static struct log_ref ferr_ospf_warn[] = {
 	{
-		.code = EC_OSPF_SET_METRIC_PLUS,
-		.title = "OSPF does not support `set metric +rtt/-rtt`",
-		.description = "This implementation of OSPF does not currently support `set metric +rtt/-rtt`",
-		.suggestion = "Do not use this particular set command for an ospf route-map",
-	},
-	{
 		.code = EC_OSPF_AUTH,
 		.title = "OSPF has noticed an authentication issue",
 		.description = "Something has gone wrong with the calculation of the authentication data",

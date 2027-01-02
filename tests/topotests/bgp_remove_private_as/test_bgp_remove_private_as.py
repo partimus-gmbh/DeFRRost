@@ -39,9 +39,17 @@ sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
 from lib import topotest
-from lib import policy_model
+from lib.policy_statements import (
+    ROOT,
+    at_statement,
+    entry,
+    policy,
+    rebind,
+    statement,
+)
 from lib.topogen import Topogen, get_topogen
 from lib.mgmt_edit import (
+    edits_ok,
     edit_ok,
     vrf_xpath,
 )
@@ -58,6 +66,15 @@ def services(neighbor):
     return {
         "frr-vrf:vrf": [{"name": "default", "frr-bgp:bgp": {"neighbor": [neighbor]}}]
     }
+
+
+def _bind_r1(router, address):
+    "The policy r1 takes the place of the one that is bound to the neighbor."
+    family = "{}/neighbor[address='{}']/address-family/ipv4-unicast".format(
+        BGP, address
+    )
+    leaves = {"import-policy": ["r1"]}
+    edits_ok(router, rebind(family, "/import-policy", {"frr-bgp:ipv4-unicast": leaves}))
 
 
 def build_topo(tgen):
@@ -452,31 +469,22 @@ def test_bgp_remove_private_as():
         edit_ok(
             router,
             "merge",
-            policy_model.ROUTE_MAPS,
-            policy_model.route_maps(
-                policy_model.route_map(
-                    "r1",
-                    policy_model.entry(
-                        20,
-                        "permit",
-                        matches=[policy_model.match("match-as-path-count", 2)],
-                    ),
+            ROOT,
+            policy(
+                statement(
+                    "r1", entry(20, {"as-path": {"max-length": 2}}), default="reject"
                 )
             ),
         )
 
-        family = {"ipv4-unicast": {"import-route-map": "r1"}}
-        neighbor = {"address": "203.0.113.7", "address-family": family}
-        edit_ok(router, "merge", vrf_xpath("default"), services(neighbor))
+        _bind_r1(router, "203.0.113.7")
 
         """Check that 6 path have been received on R3"""
         test_func = partial(_bgp_count_1)
         _, result = topotest.run_and_expect(test_func, None, count=60, wait=0.5)
         assert result is None, "Failed to check that 6 paths have been keeped on R3"
 
-        family = {"ipv4-unicast": {"import-route-map": "r1"}}
-        neighbor = {"address": "203.0.113.5", "address-family": family}
-        edit_ok(router, "merge", vrf_xpath("default"), services(neighbor))
+        _bind_r1(router, "203.0.113.5")
 
         """Check that 6 path have been received on R3"""
         test_func = partial(_bgp_count_2)
@@ -505,7 +513,7 @@ def test_bgp_remove_private_as():
         edit_ok(
             router,
             "delete",
-            policy_model.at_match("r1", 20, "match-as-path-count"),
+            at_statement("r1", 20) + "/from/as-path/max-length",
         )
 
         test_func = partial(_bgp_count_two)

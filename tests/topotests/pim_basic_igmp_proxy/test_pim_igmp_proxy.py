@@ -41,7 +41,15 @@ sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
 from lib import topotest
-from lib import policy_model
+from lib.policy_statements import (
+    ROOT,
+    at_prefix_list,
+    at_statement,
+    entry,
+    policy,
+    prefix_list,
+    statement,
+)
 from lib.common_config import create_interface_in_kernel
 from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib.topolog import logger
@@ -376,6 +384,11 @@ def test_pim_igmp_proxy_leave():
     # tgen.mininet_cli()
 
 
+def proxy_filter(name, conditions):
+    "The policy name, which accepts the groups that meet conditions."
+    return statement(name, entry(10, {"multicast": conditions}))
+
+
 def test_pim_igmp_proxy_route_map():
     """
     TC:6 - Verify that 'ip igmp proxy route-map' filters proxied groups.
@@ -384,13 +397,13 @@ def test_pim_igmp_proxy_route_map():
       proxied on r1-eth1: 225.2.2.2, 225.3.3.3, 225.4.4.4, 225.5.5.5, 225.7.7.7
 
     Steps:
-      1. Configure a route-map on r1 that permits only 225.2.2.2 and 225.3.3.3.
+      1. Configure a policy on r1 that accepts only 225.2.2.2 and 225.3.3.3.
       2. Apply 'ip igmp proxy route-map PROXY_FILTER' on r1-eth1.
       3. Verify the line appears in 'show running-config' (config persistence
          regression test for the AF-agnostic pim_config_write path).
       4. Cycle proxy (no/re-enable) so pim_if_gm_proxy_init re-runs with the filter.
       5. Verify only 225.2.2.2 and 225.3.3.3 appear in the proxy list.
-      6. Add a new join that the route-map denies; verify it is NOT proxied.
+      6. Add a new join that the policy rejects; verify it is NOT proxied.
       7. Remove the route-map; cycle proxy again; verify all groups return and
          the line is no longer in running-config.
     """
@@ -400,43 +413,15 @@ def test_pim_igmp_proxy_route_map():
     r1 = tgen.gears["r1"]
     r2 = tgen.gears["r2"]
 
-    # Step 1+2: configure prefix-list, route-map, and apply to proxy interface
-    edits_ok(
+    # Step 1+2: configure prefix list, policy, and apply to proxy interface
+    edit_ok(
         r1,
-        [
-            (
-                "merge",
-                policy_model.FILTERS,
-                policy_model.filters(
-                    prefix_lists=[
-                        policy_model.prefix_list(
-                            "ipv4",
-                            "PROXY_GROUPS",
-                            policy_model.prefix(5, "permit", "225.2.2.2/32"),
-                            policy_model.prefix(10, "permit", "225.3.3.3/32"),
-                        )
-                    ]
-                ),
-            ),
-            (
-                "merge",
-                policy_model.ROUTE_MAPS,
-                policy_model.route_maps(
-                    policy_model.route_map(
-                        "PROXY_FILTER",
-                        policy_model.entry(
-                            10,
-                            "permit",
-                            matches=[
-                                policy_model.match(
-                                    "ipv4-multicast-group-prefix-list", "PROXY_GROUPS"
-                                )
-                            ],
-                        ),
-                    )
-                ),
-            ),
-        ],
+        "merge",
+        ROOT,
+        policy(
+            prefix_list("PROXY_GROUPS", "225.2.2.2/32", "225.3.3.3/32"),
+            proxy_filter("PROXY_FILTER", {"group-prefix-list": "PROXY_GROUPS"}),
+        ),
     )
     r1.vtysh_cmd(
         """
@@ -503,7 +488,7 @@ int r1-eth1
         result is None
     ), '"r1" IGMP interface state mismatch with proxy route-map applied'
 
-    # Step 5: add a new join that the route-map denies (225.9.9.9) — must NOT appear
+    # Step 5: add a new join that the policy rejects (225.9.9.9) — must NOT appear
     r2.vtysh_cmd(
         """
 conf
@@ -585,14 +570,14 @@ int r1-eth1
         "proxyRouteMap still present after route-map removal: %s" % out
     )
 
-    # cleanup route-map config
+    # cleanup policy config
     edits_ok(
         r1,
         [
-            ("delete", policy_model.at_route_map("PROXY_FILTER"), None),
+            ("delete", at_statement("PROXY_FILTER"), None),
             (
                 "delete",
-                policy_model.at_prefix_list("ipv4", "PROXY_GROUPS"),
+                at_prefix_list("PROXY_GROUPS"),
                 None,
             ),
         ],
@@ -615,7 +600,7 @@ def test_pim_igmp_proxy_source_interface_filter():
       All five proxied on r1-eth1.
 
     Steps:
-      1. Configure a route-map matching only source interface r1-eth2.
+      1. Configure a policy matching only source interface r1-eth2.
       2. Apply it and cycle proxy.
       3. Verify only 225.3.3.3 and 225.4.4.4 (from r1-eth2) are proxied.
       4. Verify groups from r1-eth0 are absent.
@@ -626,23 +611,12 @@ def test_pim_igmp_proxy_source_interface_filter():
 
     r1 = tgen.gears["r1"]
 
-    # Step 1+2: route-map matching source interface r1-eth2 only
+    # Step 1+2: policy matching source interface r1-eth2 only
     edit_ok(
         r1,
         "merge",
-        policy_model.ROUTE_MAPS,
-        policy_model.route_maps(
-            policy_model.route_map(
-                "PROXY_SRC_IFC",
-                policy_model.entry(
-                    10,
-                    "permit",
-                    matches=[
-                        policy_model.match("multicast-source-interface", "r1-eth2")
-                    ],
-                ),
-            )
-        ),
+        ROOT,
+        policy(proxy_filter("PROXY_SRC_IFC", {"source-interface": "r1-eth2"})),
     )
     r1.vtysh_cmd(
         """
@@ -711,7 +685,7 @@ int r1-eth1
     assert result is None, assertmsg
 
     # cleanup
-    edit_ok(r1, "delete", policy_model.at_route_map("PROXY_SRC_IFC"))
+    edit_ok(r1, "delete", at_statement("PROXY_SRC_IFC"))
 
 
 def test_pim_igmp_proxy_multi_downstream_leave():
@@ -814,19 +788,8 @@ def test_pim_igmp_proxy_filtered_downstream_leave():
     edit_ok(
         r1,
         "merge",
-        policy_model.ROUTE_MAPS,
-        policy_model.route_maps(
-            policy_model.route_map(
-                "PROXY_LEAVE_FILTER",
-                policy_model.entry(
-                    10,
-                    "permit",
-                    matches=[
-                        policy_model.match("multicast-source-interface", "r1-eth0")
-                    ],
-                ),
-            )
-        ),
+        ROOT,
+        policy(proxy_filter("PROXY_LEAVE_FILTER", {"source-interface": "r1-eth0"})),
     )
     r1.vtysh_cmd(
         "conf\ninterface r1-eth0\nip igmp join 239.0.0.2\ninterface r1-eth2\nip igmp join 239.0.0.2\ninterface r1-eth1\nip igmp proxy route-map PROXY_LEAVE_FILTER\nno ip igmp proxy\nip igmp proxy"
@@ -851,7 +814,7 @@ conf
     )
 
     # cleanup
-    edit_ok(r1, "delete", policy_model.at_route_map("PROXY_LEAVE_FILTER"))
+    edit_ok(r1, "delete", at_statement("PROXY_LEAVE_FILTER"))
     r1.vtysh_cmd(
         "conf\ninterface r1-eth2\nno ip igmp join 239.0.0.2\ninterface r1-eth1\nno ip igmp proxy route-map"
     )

@@ -193,7 +193,8 @@ single value adds one.
    The xpath must name a node of a model-driven top-level node. The rest of the line
    is the data, JSON unless ``xml`` is given. An attribute of the data is
    refused by name: ``insert`` of :rfc:`7950`, which says where an entry
-   goes, is the operation ``edit move`` here.
+   goes, is the operation ``edit move`` here. An edit needs data with at
+   least one node, ``{"module:name":{}}`` empties a container.
 
 .. clicmd:: edit move XPATH <first|last|before XPATH|after XPATH>
 
@@ -216,6 +217,10 @@ single value adds one.
 ``edit``, ``load`` and ``rollback`` work in the exclusive and global modes,
 change only the model-driven top-level nodes of the candidate, and are
 refused whole when a change would reach a top-level node of the legacy CLI.
+
+Setting a node of one case of a choice removes the nodes of its other cases from the
+candidate. Behind ``metric set 5`` in an entry of a policy ``metric add 7`` leaves the
+``add`` alone.
 
 Compare, validate, commit
 =========================

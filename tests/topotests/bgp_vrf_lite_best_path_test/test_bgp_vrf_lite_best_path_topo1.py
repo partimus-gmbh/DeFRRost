@@ -38,12 +38,12 @@ from lib.common_config import (
     check_address_types,
     write_test_footer,
     step,
-    create_route_maps,
-    create_prefix_lists,
     check_router_status,
     get_frr_ipv6_linklocal,
     shutdown_bringup_interface,
+    create_policy,
 )
+from lib.policy_statements import entry, prefix_list, statement
 
 from lib.topolog import logger
 from lib.bgp import (
@@ -167,7 +167,7 @@ def teardown_module():
 
 def disable_route_map_to_prefer_global_next_hop(tgen, topo):
     """
-    This API is to remove prefer global route-map applied on neighbors
+    This API is to remove prefer global policy applied on neighbors
 
     Parameter:
     ----------
@@ -192,17 +192,7 @@ def disable_route_map_to_prefer_global_next_hop(tgen, topo):
                             "unicast": {
                                 "neighbor": {
                                     "r2": {
-                                        "dest_link": {
-                                            "r1-link1": {
-                                                "route_maps": [
-                                                    {
-                                                        "name": "rmap_global",
-                                                        "direction": "in",
-                                                        "delete": True,
-                                                    }
-                                                ]
-                                            }
-                                        }
+                                        "dest_link": {"r1-link1": {"import-policy": []}}
                                     }
                                 }
                             }
@@ -216,17 +206,7 @@ def disable_route_map_to_prefer_global_next_hop(tgen, topo):
                             "unicast": {
                                 "neighbor": {
                                     "r3": {
-                                        "dest_link": {
-                                            "r1-link1": {
-                                                "route_maps": [
-                                                    {
-                                                        "name": "rmap_global",
-                                                        "direction": "in",
-                                                        "delete": True,
-                                                    }
-                                                ]
-                                            }
-                                        }
+                                        "dest_link": {"r1-link1": {"import-policy": []}}
                                     }
                                 }
                             }
@@ -240,17 +220,7 @@ def disable_route_map_to_prefer_global_next_hop(tgen, topo):
                             "unicast": {
                                 "neighbor": {
                                     "r4": {
-                                        "dest_link": {
-                                            "r1-link1": {
-                                                "route_maps": [
-                                                    {
-                                                        "name": "rmap_global",
-                                                        "direction": "in",
-                                                        "delete": True,
-                                                    }
-                                                ]
-                                            }
-                                        }
+                                        "dest_link": {"r1-link1": {"import-policy": []}}
                                     }
                                 }
                             }
@@ -269,17 +239,7 @@ def disable_route_map_to_prefer_global_next_hop(tgen, topo):
                             "unicast": {
                                 "neighbor": {
                                     "r1": {
-                                        "dest_link": {
-                                            "r2-link1": {
-                                                "route_maps": [
-                                                    {
-                                                        "name": "rmap_global",
-                                                        "direction": "in",
-                                                        "delete": True,
-                                                    }
-                                                ]
-                                            }
-                                        }
+                                        "dest_link": {"r2-link1": {"import-policy": []}}
                                     }
                                 }
                             }
@@ -293,17 +253,7 @@ def disable_route_map_to_prefer_global_next_hop(tgen, topo):
                             "unicast": {
                                 "neighbor": {
                                     "r3": {
-                                        "dest_link": {
-                                            "r2-link1": {
-                                                "route_maps": [
-                                                    {
-                                                        "name": "rmap_global",
-                                                        "direction": "in",
-                                                        "delete": True,
-                                                    }
-                                                ]
-                                            }
-                                        }
+                                        "dest_link": {"r2-link1": {"import-policy": []}}
                                     }
                                 }
                             }
@@ -317,17 +267,7 @@ def disable_route_map_to_prefer_global_next_hop(tgen, topo):
                             "unicast": {
                                 "neighbor": {
                                     "r4": {
-                                        "dest_link": {
-                                            "r2-link1": {
-                                                "route_maps": [
-                                                    {
-                                                        "name": "rmap_global",
-                                                        "direction": "in",
-                                                        "delete": True,
-                                                    }
-                                                ]
-                                            }
-                                        }
+                                        "dest_link": {"r2-link1": {"import-policy": []}}
                                     }
                                 }
                             }
@@ -345,17 +285,7 @@ def disable_route_map_to_prefer_global_next_hop(tgen, topo):
                             "unicast": {
                                 "neighbor": {
                                     "r1": {
-                                        "dest_link": {
-                                            "r3-link1": {
-                                                "route_maps": [
-                                                    {
-                                                        "name": "rmap_global",
-                                                        "direction": "in",
-                                                        "delete": True,
-                                                    }
-                                                ]
-                                            }
-                                        }
+                                        "dest_link": {"r3-link1": {"import-policy": []}}
                                     }
                                 }
                             }
@@ -369,17 +299,7 @@ def disable_route_map_to_prefer_global_next_hop(tgen, topo):
                             "unicast": {
                                 "neighbor": {
                                     "r2": {
-                                        "dest_link": {
-                                            "r3-link1": {
-                                                "route_maps": [
-                                                    {
-                                                        "name": "rmap_global",
-                                                        "direction": "in",
-                                                        "delete": True,
-                                                    }
-                                                ]
-                                            }
-                                        }
+                                        "dest_link": {"r3-link1": {"import-policy": []}}
                                     }
                                 }
                             }
@@ -397,17 +317,7 @@ def disable_route_map_to_prefer_global_next_hop(tgen, topo):
                             "unicast": {
                                 "neighbor": {
                                     "r1": {
-                                        "dest_link": {
-                                            "r4-link1": {
-                                                "route_maps": [
-                                                    {
-                                                        "name": "rmap_global",
-                                                        "direction": "in",
-                                                        "delete": True,
-                                                    }
-                                                ]
-                                            }
-                                        }
+                                        "dest_link": {"r4-link1": {"import-policy": []}}
                                     }
                                 }
                             }
@@ -421,17 +331,7 @@ def disable_route_map_to_prefer_global_next_hop(tgen, topo):
                             "unicast": {
                                 "neighbor": {
                                     "r2": {
-                                        "dest_link": {
-                                            "r4-link1": {
-                                                "route_maps": [
-                                                    {
-                                                        "name": "rmap_global",
-                                                        "direction": "in",
-                                                        "delete": True,
-                                                    }
-                                                ]
-                                            }
-                                        }
+                                        "dest_link": {"r4-link1": {"import-policy": []}}
                                     }
                                 }
                             }
@@ -645,73 +545,63 @@ def test_bgp_best_path_with_dynamic_import_p0(request):
 
         input_dict_pf = {
             "r1": {
-                "prefix_lists": {
-                    addr_type: {
-                        "pf_ls_{}".format(addr_type): [
-                            {
-                                "seqid": 10,
-                                "network": NETWORK3_4[addr_type],
-                                "action": "permit",
-                            }
-                        ]
-                    }
+                "policy": {
+                    "prefix-list": [
+                        prefix_list("pf_ls_{}".format(addr_type), NETWORK3_4[addr_type])
+                    ]
                 }
             }
         }
-        result = create_prefix_lists(tgen, input_dict_pf)
+        result = create_policy(tgen, input_dict_pf)
         assert result is True, "Testcase {} : Failed \n Error: {}".format(
             tc_name, result
         )
 
     for addr_type in ADDR_TYPES:
-        step("Create route-map to match prefix-list and set localpref 500")
+        step("Create policy to match prefix-list and set localpref 500")
 
         input_dict_rm = {
             "r1": {
-                "route_maps": {
-                    "rmap_PATH1_{}".format(addr_type): [
-                        {
-                            "action": "permit",
-                            "seq_id": 10,
-                            "match": {
-                                addr_type: {
-                                    "prefix_lists": "pf_ls_{}".format(addr_type)
-                                }
-                            },
-                            "set": {"locPrf": 500},
-                        }
+                "policy": {
+                    "policy-statement": [
+                        statement(
+                            "rmap_PATH1_{}".format(addr_type),
+                            entry(
+                                10,
+                                {"prefix-list": "pf_ls_{}".format(addr_type)},
+                                {"local-preference": {"set": 500}},
+                            ),
+                        )
                     ]
                 }
             }
         }
 
-        result = create_route_maps(tgen, input_dict_rm)
+        result = create_policy(tgen, input_dict_rm)
         assert result is True, "Testcase {} : Failed \n Error: {}".format(
             tc_name, result
         )
 
-        step("Create route-map to match prefix-list and set localpref 600")
+        step("Create policy to match prefix-list and set localpref 600")
 
         input_dict_rm = {
             "r1": {
-                "route_maps": {
-                    "rmap_PATH2_{}".format(addr_type): [
-                        {
-                            "action": "permit",
-                            "seq_id": 20,
-                            "match": {
-                                addr_type: {
-                                    "prefix_lists": "pf_ls_{}".format(addr_type)
-                                }
-                            },
-                            "set": {"locPrf": 600},
-                        }
+                "policy": {
+                    "policy-statement": [
+                        statement(
+                            "rmap_PATH2_{}".format(addr_type),
+                            entry(
+                                20,
+                                {"prefix-list": "pf_ls_{}".format(addr_type)},
+                                {"local-preference": {"set": 600}},
+                            ),
+                        )
                     ]
                 }
             }
         }
 
-        result = create_route_maps(tgen, input_dict_rm)
+        result = create_policy(tgen, input_dict_rm)
         assert result is True, "Testcase {} : Failed \n Error: {}".format(
             tc_name, result
         )
@@ -728,13 +618,10 @@ def test_bgp_best_path_with_dynamic_import_p0(request):
                                         "r3": {
                                             "dest_link": {
                                                 "r1-link1": {
-                                                    "route_maps": [
-                                                        {
-                                                            "name": "rmap_PATH1_{}".format(
-                                                                addr_type
-                                                            ),
-                                                            "direction": "in",
-                                                        }
+                                                    "import-policy": [
+                                                        "rmap_PATH1_{}".format(
+                                                            addr_type
+                                                        )
                                                     ]
                                                 }
                                             }
@@ -742,13 +629,10 @@ def test_bgp_best_path_with_dynamic_import_p0(request):
                                         "r4": {
                                             "dest_link": {
                                                 "r1-link1": {
-                                                    "route_maps": [
-                                                        {
-                                                            "name": "rmap_PATH2_{}".format(
-                                                                addr_type
-                                                            ),
-                                                            "direction": "in",
-                                                        }
+                                                    "import-policy": [
+                                                        "rmap_PATH2_{}".format(
+                                                            addr_type
+                                                        )
                                                     ]
                                                 }
                                             }
@@ -785,28 +669,26 @@ def test_bgp_best_path_with_dynamic_import_p0(request):
         )
 
     for addr_type in ADDR_TYPES:
-        step("Create route-map to match prefix-list and set localpref 700")
+        step("Create policy to match prefix-list and set localpref 700")
 
         input_dict_rm = {
             "r1": {
-                "route_maps": {
-                    "rmap_PATH1_{}".format(addr_type): [
-                        {
-                            "action": "permit",
-                            "seq_id": 10,
-                            "match": {
-                                addr_type: {
-                                    "prefix_lists": "pf_ls_{}".format(addr_type)
-                                }
-                            },
-                            "set": {"locPrf": 700},
-                        }
+                "policy": {
+                    "policy-statement": [
+                        statement(
+                            "rmap_PATH1_{}".format(addr_type),
+                            entry(
+                                10,
+                                {"prefix-list": "pf_ls_{}".format(addr_type)},
+                                {"local-preference": {"set": 700}},
+                            ),
+                        )
                     ]
                 }
             }
         }
 
-        result = create_route_maps(tgen, input_dict_rm)
+        result = create_policy(tgen, input_dict_rm)
         assert result is True, "Testcase {} : Failed \n Error: {}".format(
             tc_name, result
         )
@@ -826,31 +708,29 @@ def test_bgp_best_path_with_dynamic_import_p0(request):
         )
 
     for addr_type in ADDR_TYPES:
-        step("Create route-map to match prefix-list and set as-path prepend")
+        step("Create policy to match prefix-list and set as-path prepend")
 
         input_dict_rm = {
             "r1": {
-                "route_maps": {
-                    "rmap_PATH2_{}".format(addr_type): [
-                        {
-                            "action": "permit",
-                            "seq_id": 20,
-                            "match": {
-                                addr_type: {
-                                    "prefix_lists": "pf_ls_{}".format(addr_type)
-                                }
-                            },
-                            "set": {
-                                "localpref": 700,
-                                "path": {"as_num": "111", "as_action": "prepend"},
-                            },
-                        }
+                "policy": {
+                    "policy-statement": [
+                        statement(
+                            "rmap_PATH2_{}".format(addr_type),
+                            entry(
+                                20,
+                                {"prefix-list": "pf_ls_{}".format(addr_type)},
+                                {
+                                    "local-preference": {"set": 700},
+                                    "as-path": {"prepend": {"as-number": 111}},
+                                },
+                            ),
+                        )
                     ]
                 }
             }
         }
 
-        result = create_route_maps(tgen, input_dict_rm)
+        result = create_policy(tgen, input_dict_rm)
         assert result is True, "Testcase {} : Failed \n Error: {}".format(
             tc_name, result
         )

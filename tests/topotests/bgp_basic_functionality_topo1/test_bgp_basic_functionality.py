@@ -57,8 +57,6 @@ from lib.common_config import (
     addKernelRoute,
     apply_raw_config,
     check_address_types,
-    create_prefix_lists,
-    create_route_maps,
     create_static_routes,
     required_linux_kernel_version,
     reset_config_on_routers,
@@ -70,6 +68,14 @@ from lib.common_config import (
     verify_rib,
     write_test_footer,
     write_test_header,
+    create_policy,
+)
+from lib.policy_statements import (
+    communities,
+    entry,
+    large_communities,
+    prefix_list,
+    statement,
 )
 
 # pylint: disable=C0413
@@ -610,34 +616,20 @@ def test_BGP_attributes_with_vrf_default_keyword_p0(request):
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
     step(
-        "Create a route-map to match a specific prefix and modify"
+        "Create a policy to match a specific prefix and modify"
         "BGP attributes for matched prefix"
     )
     input_dict_2 = {
         "r3": {
-            "prefix_lists": {
-                "ipv4": {
-                    "ABC": [
-                        {
-                            "seqid": 10,
-                            "action": "permit",
-                            "network": NETWORK["ipv4"][0],
-                        }
-                    ]
-                },
-                "ipv6": {
-                    "XYZ": [
-                        {
-                            "seqid": 100,
-                            "action": "permit",
-                            "network": NETWORK["ipv6"][0],
-                        }
-                    ]
-                },
+            "policy": {
+                "prefix-list": [
+                    prefix_list("ABC", NETWORK["ipv4"][0]),
+                    prefix_list("XYZ", NETWORK["ipv6"][0]),
+                ]
             }
         }
     }
-    result = create_prefix_lists(tgen, input_dict_2)
+    result = create_policy(tgen, input_dict_2)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
     for addr_type in ADDR_TYPES:
@@ -646,55 +638,32 @@ def test_BGP_attributes_with_vrf_default_keyword_p0(request):
         else:
             pf_list = "XYZ"
 
+        changes = {
+            "as-path": {"prepend": {"as-number": 500}},
+            "origin": "egp",
+            "community": {"add": communities("500:500")},
+            "large-community": {"add": large_communities("500:500:500")},
+        }
         input_dict_6 = {
             "r3": {
-                "route_maps": {
-                    "BGP_ATTR_{}".format(addr_type): [
-                        {
-                            "action": "permit",
-                            "seq_id": 10,
-                            "match": {addr_type: {"prefix_lists": pf_list}},
-                            "set": {
-                                "aspath": {"as_num": 500, "as_action": "prepend"},
-                                "localpref": 500,
-                                "origin": "egp",
-                                "community": {"num": "500:500", "action": "additive"},
-                                "large_community": {
-                                    "num": "500:500:500",
-                                    "action": "additive",
-                                },
-                            },
-                        },
-                        {"action": "permit", "seq_id": 20},
+                "policy": {
+                    "policy-statement": [
+                        statement(
+                            "BGP_ATTR_{}".format(addr_type),
+                            entry(10, {"prefix-list": pf_list}, changes),
+                            entry(20, {}),
+                        )
                     ]
-                },
-                "BGP_ATTR_{}".format(addr_type): [
-                    {
-                        "action": "permit",
-                        "seq_id": 100,
-                        "match": {addr_type: {"prefix_lists": pf_list}},
-                        "set": {
-                            "aspath": {"as_num": 500, "as_action": "prepend"},
-                            "localpref": 500,
-                            "origin": "egp",
-                            "community": {"num": "500:500", "action": "additive"},
-                            "large_community": {
-                                "num": "500:500:500",
-                                "action": "additive",
-                            },
-                        },
-                    },
-                    {"action": "permit", "seq_id": 200},
-                ],
+                }
             }
         }
 
-        result = create_route_maps(tgen, input_dict_6)
+        result = create_policy(tgen, input_dict_6)
         assert result is True, "Testcase {} : Failed \n Error: {}".format(
             tc_name, result
         )
 
-    step("Apply the route-map on R3 in outbound direction for peer R4")
+    step("Apply the policy on R3 in outbound direction for peer R4")
 
     input_dict_7 = {
         "r3": {
@@ -705,14 +674,7 @@ def test_BGP_attributes_with_vrf_default_keyword_p0(request):
                             "neighbor": {
                                 "r4": {
                                     "dest_link": {
-                                        "r3": {
-                                            "route_maps": [
-                                                {
-                                                    "name": "BGP_ATTR_ipv4",
-                                                    "direction": "out",
-                                                }
-                                            ]
-                                        }
+                                        "r3": {"export-policy": ["BGP_ATTR_ipv4"]}
                                     }
                                 }
                             }
@@ -723,14 +685,7 @@ def test_BGP_attributes_with_vrf_default_keyword_p0(request):
                             "neighbor": {
                                 "r4": {
                                     "dest_link": {
-                                        "r3": {
-                                            "route_maps": [
-                                                {
-                                                    "name": "BGP_ATTR_ipv6",
-                                                    "direction": "out",
-                                                }
-                                            ]
-                                        }
+                                        "r3": {"export-policy": ["BGP_ATTR_ipv6"]}
                                     }
                                 }
                             }

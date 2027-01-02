@@ -58,7 +58,7 @@ NEIGHBOR = BGP + "/neighbor[address='%s']" % VTEP["r2"]
 GROUP = BGP + "/group[name='PEERS']"
 EVPN = "l2vpn-evpn"
 OTHERS = ("ipv4-unicast", "ipv6-unicast", "ipv4-vpn", "ipv6-vpn")
-LEAVES = ("allow-own-as", "allow-own-as-route-map", "allow-own-as-only-consecutive")
+LEAVES = ("allow-own-as", "allow-own-as-policy", "allow-own-as-only-consecutive")
 
 
 class Routes:
@@ -84,7 +84,7 @@ FAMILIES = pytest.mark.parametrize("routes", [V4, V6], ids=["ipv4", "ipv6"])
 
 
 def allow(value=None, gate=None, run=None, group=False, others=None):
-    """allow-own-as, allow-own-as-route-map and allow-own-as-only-consecutive
+    """allow-own-as, allow-own-as-policy (gate) and allow-own-as-only-consecutive
     (run) of r2 in EVPN, at the neighbor or at its group. others: allow-own-as in
     the unicast and the VPN families. None: unset."""
     edits = [
@@ -93,7 +93,8 @@ def allow(value=None, gate=None, run=None, group=False, others=None):
         for family in (EVPN,) + OTHERS
         for leaf in LEAVES
     ]
-    leaves = {k: v for k, v in zip(LEAVES, (value, gate, run)) if v is not None}
+    values = (value, gate and [gate], run)
+    leaves = {k: v for k, v in zip(LEAVES, values) if v is not None}
     holder = GROUP if group else NEIGHBOR
     if leaves:
         edits.append(

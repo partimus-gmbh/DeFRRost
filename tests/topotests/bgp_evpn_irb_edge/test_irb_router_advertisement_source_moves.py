@@ -69,13 +69,6 @@ from irb_router_advertisement_source_common import (
 )
 
 
-pytestmark = pytestmark + [
-    pytest.mark.skip(
-        reason="needs a form the model has not built: two bridge domains swapping their VNIs in one commit"
-    )
-]
-
-
 def test_a_router_that_moves_to_another_bridge_domain():
     """One commit on leaf1 swaps the VNIs of the two bridge domains and
     replaces bd100's on-link prefix and its route: the router of bd100

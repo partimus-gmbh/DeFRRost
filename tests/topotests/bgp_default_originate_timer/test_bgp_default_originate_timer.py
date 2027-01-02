@@ -25,7 +25,7 @@ sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
 from lib import topotest
-from lib import policy_model
+from lib.policy_statements import ROOT, entry, policy, statement
 from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib.common_config import step
 from lib.mgmt_edit import (
@@ -117,13 +117,8 @@ def test_bgp_default_originate_timer():
     edit_ok(
         r3,
         "merge",
-        policy_model.ROUTE_MAPS,
-        policy_model.route_maps(
-            policy_model.route_map(
-                "r1",
-                policy_model.entry(10, actions=[policy_model.action("set-metric", 1)]),
-            )
-        ),
+        ROOT,
+        policy(statement("r1", entry(10, {}, {"metric": {"set": 1}}))),
     )
 
     test_func = functools.partial(_bgp_default_received_from_r1)

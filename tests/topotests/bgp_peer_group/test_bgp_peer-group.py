@@ -25,16 +25,15 @@ sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
 from lib import topotest
-from lib import policy_model
+from lib.policy_statements import ROOT, at_statement, entry, policy, statement
 from lib.topogen import Topogen, get_topogen
 from lib.topolog import logger
-from lib.mgmt_edit import edit_ok, edits_ok
+from lib.mgmt_edit import edit_ok, edit_refused, edits_ok, vrf_entry, vrf_xpath
+
+BGP = vrf_xpath("default", "/frr-bgp:bgp")
 
 pytestmark = [
     pytest.mark.bgpd,
-    pytest.mark.skip(
-        reason="needs a form the model refuses by decision: a neighbor without remote-as after its group's is removed (test line 153)"
-    ),
 ]
 
 
@@ -63,7 +62,7 @@ def setup_module(mod):
     router_list = tgen.routers()
 
     for router in router_list.values():
-        router.load_frr_config()
+        router.load_frr_config(daemons=["zebra", ("bgpd", "--model")])
 
     tgen.start_router()
 
@@ -128,22 +127,41 @@ def test_bgp_peer_group():
     assert result is None, "Failed checking advertised routes from r3"
 
 
+def neighbor(address):
+    return BGP + "/neighbor[address='%s']" % address
+
+
+def merged(**content):
+    "The edit that merges content into the instance."
+    return "merge", BGP, {"frr-bgp:bgp": content}
+
+
+def check_neighbor(address, expected):
+    output = json.loads(tgen_r1().vtysh_cmd("show bgp neighbor json"))
+    return topotest.json_cmp(output, {address: expected})
+
+
+def wait_for_neighbor(address, **expected):
+    test_func = functools.partial(check_neighbor, address, expected)
+    _, result = topotest.run_and_expect(test_func, None, count=30, wait=1)
+    assert result is None, "Failed bgp convergence in r1: {}".format(result)
+
+
+def tgen_r1():
+    return get_topogen().gears["r1"]
+
+
 def test_show_running_remote_as_peer_group():
+    "A member keeps its own remote-as when its group has none."
     tgen = get_topogen()
 
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
 
-    output = (
-        tgen.gears["r1"]
-        .cmd(
-            'vtysh -c "show running" | grep "^ neighbor 192.168.252.2 remote-as 65004"'
-        )
-        .rstrip()
-    )
-    assert (
-        output == " neighbor 192.168.252.2 remote-as 65004"
-    ), "192.168.252.2 remote-as is flushed"
+    bgp = vrf_entry(tgen.gears["r1"], "default")["frr-bgp:bgp"]
+    held = {one["address"]: one.get("remote-as") for one in bgp["neighbor"]}
+    assert held["192.168.252.2"] == 65004, "192.168.252.2 remote-as is flushed"
+    wait_for_neighbor("192.168.252.2", peerGroup="PG2", remoteAs=65004)
 
 
 def test_bgp_peer_group_remote_as_del_readd():
@@ -153,39 +171,38 @@ def test_bgp_peer_group_remote_as_del_readd():
         pytest.skip(tgen.errors)
 
     r1 = tgen.gears["r1"]
-    logger.info("Remove bgp peer-group PG1 remote-as neighbor should be retained")
-    r1.cmd(
-        'vtysh -c "config t" -c "router bgp 65001" '
-        + ' -c "no neighbor PG1 remote-as external" '
+    remote_as = BGP + "/group[name='PG1']/remote-as"
+
+    logger.info("The remote-as of PG1 stays while its member has none of its own")
+    edit_refused(
+        r1,
+        "delete",
+        remote_as,
+        None,
+        "remote-as: neither the neighbor nor its group PG1 sets it",
+        BGP,
     )
+    wait_for_neighbor("192.168.251.2", peerGroup="PG1", bgpState="Established")
 
-    def _bgp_peer_group_remoteas_del():
-        output = json.loads(tgen.gears["r1"].vtysh_cmd("show bgp neighbor json"))
-        expected = {
-            "192.168.251.2": {"peerGroup": "PG1", "bgpState": "Active"},
-        }
-        return topotest.json_cmp(output, expected)
-
-    test_func = functools.partial(_bgp_peer_group_remoteas_del)
-    _, result = topotest.run_and_expect(test_func, None, count=30, wait=1)
-    assert result is None, "Failed bgp convergence in r1"
-
-    logger.info("Re-add bgp peer-group PG1 remote-as neighbor should be established")
-    r1.cmd(
-        'vtysh -c "config t" -c "router bgp 65001" '
-        + ' -c "neighbor PG1 remote-as external" '
+    logger.info("A member with a remote-as of its own keeps it without the group's")
+    edits_ok(
+        r1,
+        [
+            merged(neighbor=[{"address": "192.168.251.2", "remote-as": "external"}]),
+            ("delete", remote_as, None),
+        ],
     )
+    wait_for_neighbor("192.168.251.2", peerGroup="PG1", bgpState="Established")
 
-    def _bgp_peer_group_remoteas_add():
-        output = json.loads(tgen.gears["r1"].vtysh_cmd("show bgp neighbor json"))
-        expected = {
-            "192.168.251.2": {"peerGroup": "PG1", "bgpState": "Established"},
-        }
-        return topotest.json_cmp(output, expected)
-
-    test_func = functools.partial(_bgp_peer_group_remoteas_add)
-    _, result = topotest.run_and_expect(test_func, None, count=30, wait=1)
-    assert result is None, "Failed bgp convergence in r1"
+    logger.info("Give the remote-as back to PG1, the member has none again")
+    edits_ok(
+        r1,
+        [
+            merged(group=[{"name": "PG1", "remote-as": "external"}]),
+            ("delete", neighbor("192.168.251.2") + "/remote-as", None),
+        ],
+    )
+    wait_for_neighbor("192.168.251.2", peerGroup="PG1", bgpState="Established")
 
 
 def test_bgp_peer_group_with_non_peer_group_peer():
@@ -196,19 +213,24 @@ def test_bgp_peer_group_with_non_peer_group_peer():
 
     r1 = tgen.gears["r1"]
     logger.info("Change a peer r1-eth0 to be non peer group and PG2 to have two peers")
-    r1.vtysh_cmd(
-        """
-    configure terminal
-      router bgp 65001
-        no bgp ebgp-requires-policy
-        no neighbor 192.168.251.2 peer-group PG1
-        neighbor PG2 remote-as external
-        neighbor 192.168.251.2 peer-group PG2
-        no neighbor r1-eth0 interface peer-group PG
-        neighbor r1-eth0 interface remote-as external
-        address-family ipv4 unicast
-          redistribute connected
-    """
+    edits_ok(
+        r1,
+        [
+            ("delete", BGP + "/interface-neighbor[interface='r1-eth0']/group", None),
+            merged(
+                **{
+                    "ebgp-requires-policy": False,
+                    "group": [{"name": "PG2", "remote-as": "external"}],
+                    "neighbor": [{"address": "192.168.251.2", "group": "PG2"}],
+                    "interface-neighbor": [
+                        {"interface": "r1-eth0", "remote-as": "external"}
+                    ],
+                    "address-family": {
+                        "ipv4-unicast": {"redistribute": [{"protocol": "connected"}]}
+                    },
+                }
+            ),
+        ],
     )
 
     # Function to check if the route is properly advertised to all expected peers
@@ -269,34 +291,54 @@ def test_bgp_peer_group_with_non_peer_group_peer():
         peers_line_match is not None
     ), "The 'Advertised to peers:' section doesn't contain the peers"
 
-    # Verify all expected peers are in the peers line
-    all_peers_pattern = r"Advertised to peers:[\r\n]+\s+.*192\.168\.255\.3.*192\.168\.251\.2.*192\.168\.252\.2.*r1-eth0"
-    all_peers_match = re.search(all_peers_pattern, show_bgp_adv_str, re.DOTALL)
-    assert (
-        all_peers_match is not None
-    ), "Not all expected peers appear in the advertised peers list"
+    # Verify all expected peers are in the peers line, in any order
+    line = re.search(r"Advertised to peers:\s+(.*)", show_bgp_adv_str)
+    expected = {"192.168.255.3", "192.168.251.2", "192.168.252.2", "r1-eth0"}
+    assert set(line.group(1).split()) == expected, line.group(0)
 
     logger.info("Rollback config change")
-    r1.vtysh_cmd(
-        """
-    configure terminal
-      router bgp 65001
-        bgp ebgp-requires-policy
-        no neighbor 192.168.251.2 peer-group PG2
-        no neighbor PG2 remote-as external
-        neighbor 192.168.251.2 peer-group PG1
-        no neighbor r1-eth0 interface remote-as external
-        neighbor r1-eth0 interface peer-group PG
-        address-family ipv4 unicast
-          no redistribute connected
-    """
+    edits_ok(
+        r1,
+        [
+            merged(
+                **{
+                    "ebgp-requires-policy": True,
+                    "neighbor": [{"address": "192.168.251.2", "group": "PG1"}],
+                    "interface-neighbor": [{"interface": "r1-eth0", "group": "PG"}],
+                }
+            ),
+            ("delete", BGP + "/group[name='PG2']/remote-as", None),
+            (
+                "delete",
+                BGP + "/interface-neighbor[interface='r1-eth0']/remote-as",
+                None,
+            ),
+            (
+                "delete",
+                BGP + "/address-family/ipv4-unicast/redistribute[protocol='connected']",
+                None,
+            ),
+        ],
     )
+
+
+def conditional(condition):
+    "What show bgp neighbor says of the conditional advertisement."
+    return {
+        "ipv4Unicast": {
+            "advertiseMap": {
+                "condition": condition,
+                "conditionMap": "EXIST-MAP",
+                "advertiseMap": "ADV-MAP",
+            }
+        }
+    }
 
 
 def test_bgp_advertise_map_peer_group_config():
     """
-    Test that advertise-map configurations show correctly in running config
-    when a peer is part of a peer group. Tests both exist-map and non-exist-map.
+    A conditional advertisement of a member of a group: both conditions reach
+    bgpd, and it goes from there with its configuration.
     """
     tgen = get_topogen()
 
@@ -304,90 +346,47 @@ def test_bgp_advertise_map_peer_group_config():
         pytest.skip(tgen.errors)
 
     r1 = tgen.gears["r1"]
+    address = "192.168.252.2"
+    leaves = (
+        neighbor(address) + "/address-family/ipv4-unicast/conditional-advertisement"
+    )
 
-    # Create route-maps
     edit_ok(
         r1,
         "merge",
-        policy_model.ROUTE_MAPS,
-        policy_model.route_maps(
-            policy_model.route_map("ADV-MAP", policy_model.entry(10, "permit")),
-            policy_model.route_map("EXIST-MAP", policy_model.entry(10, "permit")),
+        ROOT,
+        policy(
+            statement("ADV-MAP", entry(10, {})), statement("EXIST-MAP", entry(10, {}))
         ),
     )
 
-    # First verify the peer is part of a peer group
-    output = r1.vtysh_cmd("show bgp neighbor 192.168.252.2 json")
-    json_output = json.loads(output)
-    assert (
-        "peerGroup" in json_output["192.168.252.2"]
-    ), "Peer is not part of a peer group"
+    for condition, shown in (("exist", "EXIST"), ("non-exist", "NON_EXIST")):
+        edit_ok(
+            r1,
+            "replace",
+            leaves,
+            {
+                "frr-bgp:conditional-advertisement": {
+                    "advertise-policy": ["ADV-MAP"],
+                    "condition": condition,
+                    "condition-policy": ["EXIST-MAP"],
+                }
+            },
+        )
+        wait_for_neighbor(
+            address, peerGroup="PG2", addressFamilyInfo=conditional(shown)
+        )
 
-    # Test 1: Configure advertise-map with exist-map
-    r1.vtysh_cmd(
-        """
-        configure terminal
-          router bgp 65001
-            address-family ipv4 unicast
-              neighbor 192.168.252.2 advertise-map ADV-MAP exist-map EXIST-MAP
-        """
-    )
-
-    output = r1.vtysh_cmd("show running-config")
-    exist_map_config = (
-        "neighbor 192.168.252.2 advertise-map ADV-MAP exist-map EXIST-MAP"
-    )
-
-    assert exist_map_config in output, (
-        f"Exist-map configuration not found or incorrect in running config. "
-        f"Expected: '{exist_map_config}'"
-    )
-
-    # Test 2: Configure advertise-map with non-exist-map
-    r1.vtysh_cmd(
-        """
-        configure terminal
-          router bgp 65001
-            address-family ipv4 unicast
-              neighbor 192.168.252.2 advertise-map ADV-MAP non-exist-map EXIST-MAP
-        """
-    )
-
-    output = r1.vtysh_cmd("show running-config")
-    non_exist_map_config = (
-        "neighbor 192.168.252.2 advertise-map ADV-MAP non-exist-map EXIST-MAP"
-    )
-
-    assert non_exist_map_config in output, (
-        f"Non-exist-map configuration not found or incorrect in running config. "
-        f"Expected: '{non_exist_map_config}'"
-    )
-
-    logger.info("exist/non-exist-map configuration correctly shown in running config")
-
-    # cleanup
     edits_ok(
         r1,
         [
-            (
-                "delete",
-                policy_model.at_route_map("EXIST-MAP", 10),
-                None,
-            ),
-            (
-                "delete",
-                policy_model.at_route_map("ADV-MAP", 10),
-                None,
-            ),
+            ("delete", leaves, None),
+            ("delete", at_statement("EXIST-MAP"), None),
+            ("delete", at_statement("ADV-MAP"), None),
         ],
     )
-    r1.vtysh_cmd(
-        """
-        configure terminal
-        router bgp 65001
-        address-family ipv4 unicast
-        no neighbor 192.168.252.2 advertise-map ADV-MAP non-exist-map EXIST-MAP
-        """
+    wait_for_neighbor(
+        address, addressFamilyInfo={"ipv4Unicast": {"advertiseMap": None}}
     )
 
 

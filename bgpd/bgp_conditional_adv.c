@@ -8,32 +8,27 @@
 #include <zebra.h>
 
 #include "bgpd/bgp_conditional_adv.h"
-#include "bgpd/bgp_policy_object.h"
+#include "bgpd/bgp_policy_ask.h"
 #include "bgpd/bgp_vty.h"
 
-/* rmap permits a path of table (a table of bgp_family_tables_walk()). */
-static bool bgp_check_rmap_prefixes_in_bgp_table(struct bgp_table *table, safi_t rib_safi,
-						 void *arg)
+/* The condition of a neighbor in a family. */
+struct cond_adv_condition {
+	const struct policy_chain *chain;
+	afi_t afi;
+	safi_t safi;
+};
+
+/* The condition arg accepts a path of table (a table of bgp_family_tables_walk()). */
+static bool bgp_condition_in_table(struct bgp_table *table, safi_t rib_safi, void *arg)
 {
-	struct route_map *rmap = arg;
-	struct bgp_policy_object asked;
+	const struct cond_adv_condition *condition = arg;
 	struct bgp_dest *dest;
 	struct bgp_path_info *pi;
-	const struct prefix *dest_p;
-	route_map_result_t ret;
 
 	for (dest = bgp_table_top(table); dest; dest = bgp_route_next(dest)) {
-		dest_p = bgp_dest_get_prefix(dest);
-		assert(dest_p);
-
 		for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next) {
-			bgp_policy_object_make(&asked, dest, pi, pi->peer, NULL, pi->attr);
-			RESET_FLAG(asked.attr.rmap_change_flags);
-
-			ret = route_map_apply(rmap, dest_p, &asked.path);
-			bgp_policy_object_drop(&asked);
-
-			if (ret == RMAP_PERMITMATCH) {
+			if (bgp_policy_ask_path(condition->chain, condition->afi, condition->safi,
+						dest, pi)) {
 				bgp_dest_unlock_node(dest);
 				return true;
 			}
@@ -43,13 +38,13 @@ static bool bgp_check_rmap_prefixes_in_bgp_table(struct bgp_table *table, safi_t
 	return false;
 }
 
-/* The advertisement or withdrawal of the routes an advertise-map permits. */
+/* The advertisement or withdrawal of the routes that advertise-policy accepts. */
 struct cond_adv_walk {
 	struct peer *peer;
 	afi_t afi;
 	safi_t safi;
 	struct update_subgroup *subgrp;
-	struct route_map *rmap;
+	const struct policy_chain *chain;
 	bool addpath_capable;
 };
 
@@ -77,12 +72,12 @@ static bool bgp_conditional_adv_table(struct bgp_table *table, safi_t rib_safi, 
 
 		for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next) {
 			if (!bgp_check_selected(pi, peer, walk->addpath_capable, afi, rib_safi) ||
-			    !bgp_advmap_permits(walk->rmap, peer, dest, pi))
+			    !bgp_advmap_permits(walk->chain, afi, safi, peer, dest, pi))
 				continue;
 
 			/*
 			 * The announcement of every route: it applies the
-			 * advertise-map of a met condition and keeps the routes
+			 * advertise-policy of a met condition and keeps the routes
 			 * of an unmet one out.
 			 */
 			if (subgroup_announce_check(dest, pi, subgrp, dest_p, &attr)) {
@@ -111,14 +106,15 @@ static bool bgp_conditional_adv_table(struct bgp_table *table, safi_t rib_safi, 
 }
 
 static void bgp_conditional_adv_routes(struct peer *peer, afi_t afi, safi_t safi,
-				       struct route_map *rmap, enum update_type update_type)
+				       const struct policy_chain *chain,
+				       enum update_type update_type)
 {
 	struct peer_af *paf;
 	struct cond_adv_walk walk = {
 		.peer = peer,
 		.afi = afi,
 		.safi = safi,
-		.rmap = rmap,
+		.chain = chain,
 	};
 
 	paf = peer_af_find(peer, afi, safi);
@@ -154,7 +150,8 @@ static void bgp_conditional_adv_family(struct peer *peer, afi_t afi, safi_t safi
 	struct peer_af *paf;
 	struct bgp_filter *filter;
 	struct update_subgroup *subgrp;
-	route_map_result_t ret;
+	struct cond_adv_condition condition;
+	bool met;
 
 	if (!peer->afc_nego[afi][safi])
 		return;
@@ -180,26 +177,18 @@ static void bgp_conditional_adv_family(struct peer *peer, afi_t afi, safi_t safi
 				   __func__, peer->host, get_afi_safi_str(afi, safi, false));
 	}
 
-	/* cmap (route-map attached to exist-map or
-	 * non-exist-map) map validation
-	 */
-	ret = bgp_family_tables_walk(bgp, afi, safi, bgp_check_rmap_prefixes_in_bgp_table,
-				     CONDITION_MAP(filter))
-		      ? RMAP_PERMITMATCH
-		      : RMAP_DENYMATCH;
+	condition = (struct cond_adv_condition){
+		.chain = CONDITION_MAP(filter),
+		.afi = afi,
+		.safi = safi,
+	};
+	met = bgp_family_tables_walk(bgp, afi, safi, bgp_condition_in_table, &condition);
 	bgp_cond_adv_debug("%s: Condition map routes %spresent in BGP table", __func__,
-			   ret == RMAP_PERMITMATCH ? "" : "not ");
+			   met ? "" : "not ");
 
-	/* Derive conditional advertisement status from
-	 * condition and return value of condition-map
-	 * validation.
-	 */
-	if (filter->advmap.condition == CONDITION_EXIST)
-		filter->advmap.update_type = (ret == RMAP_PERMITMATCH) ? UPDATE_TYPE_ADVERTISE
-								       : UPDATE_TYPE_WITHDRAW;
-	else
-		filter->advmap.update_type = (ret == RMAP_PERMITMATCH) ? UPDATE_TYPE_WITHDRAW
-								       : UPDATE_TYPE_ADVERTISE;
+	if (filter->advmap.condition != CONDITION_EXIST)
+		met = !met;
+	filter->advmap.update_type = met ? UPDATE_TYPE_ADVERTISE : UPDATE_TYPE_WITHDRAW;
 
 	/*
 	 * Update condadv update type so

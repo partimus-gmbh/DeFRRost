@@ -19,6 +19,7 @@
 #include "pim_rp.h"
 #include "pim_nht.h"
 #include "pim_mroute.h"
+#include "pim_policy_ask.h"
 #include "pim_oil.h"
 #include "pim_static.h"
 #include "pim_ssmpingd.h"
@@ -109,8 +110,8 @@ static void pim_instance_terminate(struct pim_instance *pim)
 	pim_autorp_finish(pim);
 #endif
 
-	XFREE(MTYPE_PIM_PLIST_NAME, pim->spt.plist);
-	XFREE(MTYPE_PIM_PLIST_NAME, pim->register_plist);
+	pim_policy_list_bind(&pim->spt.plist, NULL);
+	pim_policy_list_bind(&pim->register_plist, NULL);
 
 	pim_filter_ref_fini(&pim->join_filter);
 

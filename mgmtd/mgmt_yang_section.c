@@ -21,6 +21,7 @@
 #include "command.h"
 #include "model_driven.h"
 #include "northbound.h"
+#include "policy_file.h"
 #include "vty.h"
 #include "yang.h"
 
@@ -114,6 +115,7 @@ int mgmt_md_config_parse(const char *data, size_t len, const char *what, struct 
 			 char *errmsg, size_t errmsg_len)
 {
 	const struct lyd_node *node;
+	struct policy_file_old old;
 	char buf[BUFSIZ];
 	size_t at;
 
@@ -126,6 +128,11 @@ int mgmt_md_config_parse(const char *data, size_t len, const char *what, struct 
 	/* libyang reads the first value and not the bytes behind it */
 	if (!yang_config_json_is_section(data, len)) {
 		snprintfrr(errmsg, errmsg_len, "%s is not one JSON object", what);
+		return -1;
+	}
+	/* libyang says of an old policy that it does not know the name */
+	if (policy_section_is_old(data, len, 1, &old)) {
+		policy_file_say(errmsg, errmsg_len, what, "FILE", &old);
 		return -1;
 	}
 	/* no data is no configuration, libyang refuses an empty document */

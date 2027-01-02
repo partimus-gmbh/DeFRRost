@@ -34,7 +34,6 @@
 #include "command.h"
 #include "if.h"
 #include "mpls.h"
-#include "routemap.h"
 #include "sockunion.h"
 #include "vrf.h"
 #include "workqueue.h"
@@ -56,6 +55,7 @@
 #include "bgpd/bgp_route.h"
 #include "bgpd/bgp_zebra.h"
 
+#include "tests/bgpd/test_bgp_policies.h"
 #include "tests/bgpd/test_bgp_model_process.h"
 #include "tests/bgpd/test_bgp_nht_paths.h"
 
@@ -504,16 +504,9 @@ static uint64_t written(const char *prefix, bool aigp)
 
 static void import_map_case(safi_t safi, bool aigp, const char *name)
 {
-	struct route_map *map = route_map_get(aigp ? "RED-AIGP" : "RED-MED");
-	struct route_map_index *permit = route_map_index_get(map, RMAP_PERMIT, 10);
-
 	begin(name);
-	if (aigp)
-		assert(route_map_add_set(permit, "aigp-metric", "igp-metric") ==
-		       RMAP_COMPILE_SUCCESS);
-	else
-		assert(route_map_add_set(permit, "metric", "igp") == RMAP_COMPILE_SUCCESS);
-	bgp_rmap_bind(&red->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_FROMVPN], map->name);
+	policy_put("RED-READS", aigp ? "accept set-aigp igp" : "accept set-metric igp");
+	bgp_rmap_bind(&red->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_FROMVPN], "RED-READS");
 	/* one route comes before the answer about its next hop, the other after it */
 	sent(INTERNAL, ROUTE, safi);
 	answer(false, WAY_X | LABELLED, 10);
@@ -544,12 +537,11 @@ static void import_map_case(safi_t safi, bool aigp, const char *name)
  */
 static void import_map_beside_case(void)
 {
-	struct route_map *map = route_map_get("RED-BESIDE");
-	struct route_map_index *permit = route_map_index_get(map, RMAP_PERMIT, 10);
+	static const char name[] = "RED-BESIDE";
 
 	begin("an import map that reads the metric, an EVPN prefix route beside a VPN route");
-	assert(route_map_add_set(permit, "metric", "igp") == RMAP_COMPILE_SUCCESS);
-	bgp_rmap_bind(&red->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_FROMVPN], map->name);
+	policy_put(name, "accept set-metric igp");
+	bgp_rmap_bind(&red->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_FROMVPN], name);
 	sent(INTERNAL, ROUTE, SAFI_EVPN);
 	sent(INTERNAL, OTHER, SAFI_MPLS_VPN);
 	answer(false, WAY_X | LABELLED, 10);
@@ -592,11 +584,10 @@ static void connected_check(bool on)
  */
 static void import_map_move_case(void)
 {
-	struct route_map *map = route_map_get("RED-MOVE");
-	struct route_map_index *permit = route_map_index_get(map, RMAP_PERMIT, 10);
+	static const char name[] = "RED-MOVE";
 
-	assert(route_map_add_set(permit, "metric", "igp") == RMAP_COMPILE_SUCCESS);
-	bgp_rmap_bind(&red->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_FROMVPN], map->name);
+	policy_put(name, "accept set-metric igp");
+	bgp_rmap_bind(&red->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_FROMVPN], name);
 	/* the internal neighbor's route keeps the entry of any route */
 	sent(INTERNAL, OTHER, SAFI_MPLS_VPN);
 	answer(false, WAY_X | LABELLED, 20);
@@ -667,14 +658,12 @@ static bool import_goes(const char *hop, const struct attr *had)
  */
 static void import_moves_case(safi_t safi, const char *name)
 {
-	struct route_map *map = route_map_get("RED-HOP");
-	struct route_map_index *permit = route_map_index_get(map, RMAP_PERMIT, 10);
 	const struct bgp_path_info *import;
 	struct attr *had;
 
 	begin(name);
-	assert(route_map_add_set(permit, "ip next-hop", "192.0.2.77") == RMAP_COMPILE_SUCCESS);
-	bgp_rmap_bind(&red->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_FROMVPN], map->name);
+	policy_put("RED-HOP", "accept set-next-hop 192.0.2.77");
+	bgp_rmap_bind(&red->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_FROMVPN], "RED-HOP");
 	sent(INTERNAL, ROUTE, safi);
 	/* these two keep the entries of the next hops */
 	sent(INTERNAL, THIRD, safi);

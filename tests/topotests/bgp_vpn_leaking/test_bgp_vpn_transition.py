@@ -25,7 +25,7 @@ import os
 
 import pytest
 from lib import topotest
-from lib import policy_model
+from lib.policy_statements import ROOT, entry, policy, statement
 from lib.topogen import Topogen, get_topogen
 from lib.mgmt_edit import edit_ok
 
@@ -184,15 +184,13 @@ def test_route_map_defined_then_bound_and_removed():
     edit_ok(
         r1,
         "merge",
-        policy_model.ROUTE_MAPS,
-        policy_model.route_maps(
-            policy_model.route_map("G1LATE", policy_model.entry(10, "permit"))
-        ),
+        ROOT,
+        policy(statement("G1LATE", entry(10, {}))),
     )
-    leaking(r1, "RED", {"export-route-map": "G1LATE"})
+    leaking(r1, "RED", {"export-policy": ["G1LATE"]})
     barrier(r1, r2, "10.10.9.1/32")
     assert vpn_has(r2, RD, RED_NET) is None, "RED's route withdrawn with G1LATE"
-    leaking_remove(r1, "RED", "export-route-map")
+    leaking_remove(r1, "RED", "export-policy")
     barrier(r1, r2, "10.10.8.0/24")
     assert vpn_has(r2, RD, RED_NET) is None
 

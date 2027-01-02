@@ -11,7 +11,6 @@ class TestPimAutorpLists(frrtest.TestMultiOut):
 
 for case in (
     "a learned RP serves its groups and no others",
-    "a learned list is none of the configuration",
     "an RP that is announced again has its groups all the time",
     "an RP that is announced with other groups serves these",
     "an announcement with a group that is none leaves the RP the groups it has",
@@ -19,6 +18,15 @@ for case in (
     "another VRF that learns the address has groups of its own",
     "an RP that goes in one VRF serves the other as before",
     "an RP that is announced no more is gone",
+    "a range that is announced first as none of the RP is not served",
+    "the first range that has the group decides",
+    "an RP without an address is not learned with its ranges",
+    "the ranges of an RP without an address are gone",
+    "as many RPs as there can be are learned",
+    "one RP more is not learned with its ranges",
+    "the ranges of one RP more are gone",
+    "an RP among as many as there can be is announced again",
+    "the ranges end with their VRF",
     "a candidate whose list nothing defines is not announced",
     "a candidate is announced with its list, also with a long name",
     "a candidate without its list is announced no more",
@@ -45,6 +53,11 @@ for case in (
     "a configured RP takes the group of a learned one",
     "a configured RP keeps the group when the learned one expires",
     "a group is configured for another RP than the learned list that has it",
+    "a mapping agent sends the candidate that it hears",
+    "a mapping agent sends the candidate again",
+    "a mapping agent stops behind one with a higher address",
+    "a mapping agent that begins again sends the candidate",
+    "a mapping agent ends with what it sent",
 ):
     TestPimAutorpLists.okfail(case)
 TestPimAutorpLists.exit_cleanly()

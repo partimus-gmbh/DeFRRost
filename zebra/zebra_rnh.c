@@ -16,7 +16,6 @@
 #include "frrevent.h"
 #include "workqueue.h"
 #include "prefix.h"
-#include "routemap.h"
 #include "stream.h"
 #include "nexthop.h"
 #include "vrf.h"
@@ -34,7 +33,7 @@
 #include "zebra/redistribute.h"
 #include "zebra/debug.h"
 #include "zebra/zebra_rnh.h"
-#include "zebra/zebra_routemap.h"
+#include "zebra/zebra_policy_bind.h"
 #include "zebra/zebra_srte.h"
 #include "zebra/interface.h"
 #include "zebra/zebra_errors.h"
@@ -586,7 +585,7 @@ void zebra_rnh_register_set(struct rnh *rnh, uint64_t id)
 /*
  * Answer the registering client from the stored state of its registration:
  * the answer an evaluation gave or would give, through the client's
- * route-map as there. Without a state it is an empty nexthop group, but for
+ * filter as there. Without a state it is an empty nexthop group, but for
  * one that nothing can be said to now: that is owed its answer.
  */
 void zebra_add_rnh_client(struct rnh *rnh, struct zserv *client, struct zebra_vrf *zvrf)
@@ -737,22 +736,17 @@ static void zebra_rnh_clear_nexthop_rnh_filters(struct route_entry *re)
 	}
 }
 
-/* Apply the NHT route-map for a client to the route (and nexthops)
- * resolving a NH.
- */
-static int zebra_rnh_apply_nht_rmap(afi_t afi, struct zebra_vrf *zvrf,
-				    const struct prefix *resolving, struct route_entry *re,
-				    int proto)
+/* Ask the filter of a client's tracked next hops about the route (and next hops) resolving one. */
+static int zebra_rnh_apply_filter(afi_t afi, struct zebra_vrf *zvrf,
+				  const struct prefix *resolving, struct route_entry *re, int proto)
 {
 	int at_least_one = 0;
 	struct nexthop *nexthop;
-	route_map_result_t ret;
 
 	if (resolving && re) {
 		for (nexthop = re->nhe->nhg.nexthop; nexthop;
 		     nexthop = nexthop->next) {
-			ret = zebra_nht_route_map_check(afi, proto, resolving, zvrf, re, nexthop);
-			if (ret != RMAP_DENYMATCH)
+			if (zebra_policy_next_hop_ask(zvrf, afi, proto, re, resolving, nexthop))
 				at_least_one++; /* at least one valid NH */
 			else {
 				SET_FLAG(nexthop->flags,
@@ -793,12 +787,11 @@ static void zebra_rnh_notify_protocol_clients(struct zebra_vrf *zvrf, afi_t afi,
 	}
 
 	if (resolving && re) {
-		/* Apply route-map for this client to route resolving
+		/* Ask the filter for this client about the route resolving
 		 * this nexthop to see if it is filtered or not.
 		 */
 		zebra_rnh_clear_nexthop_rnh_filters(re);
-		num_resolving_nh = zebra_rnh_apply_nht_rmap(afi, zvrf, resolving, re,
-							    client->proto);
+		num_resolving_nh = zebra_rnh_apply_filter(afi, zvrf, resolving, re, client->proto);
 		if (num_resolving_nh)
 			rnh->filtered = false;
 		else
@@ -806,10 +799,9 @@ static void zebra_rnh_notify_protocol_clients(struct zebra_vrf *zvrf, afi_t afi,
 
 		if (IS_ZEBRA_DEBUG_NHT)
 			zlog_debug("(%s:%u:%u)%pRN: Notifying client %s about NH %s",
-				   VRF_LOGNAME(zvrf->vrf), zvrf->vrf->vrf_id,
-				   zvrf->table_id, nrn,
+				   VRF_LOGNAME(zvrf->vrf), zvrf->vrf->vrf_id, zvrf->table_id, nrn,
 				   zebra_route_string(client->proto),
-				   num_resolving_nh ? "" : "(filtered by route-map)");
+				   num_resolving_nh ? "" : "(filtered by policy)");
 	} else {
 		rnh->filtered = false;
 		if (IS_ZEBRA_DEBUG_NHT)

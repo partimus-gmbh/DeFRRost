@@ -20,9 +20,7 @@
 #include "network.h"
 #include "memory.h"
 #include "filter.h"
-#include "routemap.h"
 #include "log.h"
-#include "plist.h"
 #include "linklist.h"
 #include "workqueue.h"
 #include "hash.h"
@@ -37,6 +35,7 @@
 #include "bgpd/bgp_addpath.h"
 #include "bgpd/bgp_advertise.h"
 #include "bgpd/bgp_packet.h"
+#include "bgpd/bgp_policy_ask.h"
 #include "bgpd/bgp_membership.h"
 #include "bgpd/bgp_own_as.h"
 #include "bgpd/bgp_updgrp.h"
@@ -140,6 +139,7 @@ static void conf_copy(struct peer *dst, struct peer *src, afi_t afi,
 	dst->flags = src->flags;
 	dst->af_flags[afi][safi] = src->af_flags[afi][safi];
 	dst->pmax_out[afi][safi] = src->pmax_out[afi][safi];
+	dst->receiver_asked[afi][safi] = src->receiver_asked[afi][safi];
 	dst->own_as[afi][safi].allowance = src->own_as[afi][safi].allowance;
 	dst->max_packet_size = src->max_packet_size;
 	XFREE(MTYPE_BGP_PEER_HOST, dst->host);
@@ -171,7 +171,7 @@ static void conf_copy(struct peer *dst, struct peer *src, afi_t afi,
 
 	bgp_rmap_copy(&dst->default_rmap[afi][safi], &src->default_rmap[afi][safi]);
 	bgp_dlist_bind(&dstfilter->dlist[FILTER_OUT], afi, DISTRIBUTE_OUT_NAME(srcfilter));
-	bgp_plist_bind(&dstfilter->plist[FILTER_OUT], afi, PREFIX_LIST_OUT_NAME(srcfilter));
+	bgp_plist_bind(&dstfilter->plist[FILTER_OUT], PREFIX_LIST_OUT_NAME(srcfilter));
 	bgp_aslist_bind(&dstfilter->aslist[FILTER_OUT], FILTER_LIST_OUT_NAME(srcfilter));
 	bgp_rmap_copy(&dstfilter->map[RMAP_OUT], &srcfilter->map[RMAP_OUT]);
 	bgp_rmap_copy(&dstfilter->usmap, &srcfilter->usmap);
@@ -192,7 +192,7 @@ static void conf_release(struct peer *src, afi_t afi, safi_t safi)
 
 	bgp_rmap_copy_end(&src->default_rmap[afi][safi]);
 	bgp_dlist_bind(&srcfilter->dlist[FILTER_OUT], afi, NULL);
-	bgp_plist_bind(&srcfilter->plist[FILTER_OUT], afi, NULL);
+	bgp_plist_bind(&srcfilter->plist[FILTER_OUT], NULL);
 	bgp_aslist_bind(&srcfilter->aslist[FILTER_OUT], NULL);
 	bgp_rmap_copy_end(&srcfilter->map[RMAP_OUT]);
 	bgp_rmap_copy_end(&srcfilter->usmap);
@@ -249,38 +249,6 @@ static void *updgrp_hash_alloc(void *p)
 	return updgrp;
 }
 
-/**
- * The hash value for a peer is computed from the following variables:
- * v = f(
- *       1. IBGP (1) or EBGP (2)
- *       2. FLAGS based on configuration:
- *             LOCAL_AS_NO_PREPEND
- *             LOCAL_AS_REPLACE_AS
- *       3. AF_FLAGS based on configuration:
- *             Refer to definition in bgp_updgrp.h
- *       4. (AF-independent) Capability flags:
- *             AS4_RCV capability
- *       5. (AF-dependent) Capability flags:
- *             ADDPATH, ENHE
- *       6. MRAI
- *       7. peer-group name, of a bgpd peer-group or a logical one
- *       8. Outbound route-map name (neighbor route-map <> out)
- *       9. Outbound distribute-list name (neighbor distribute-list <> out)
- *       10. Outbound prefix-list name (neighbor prefix-list <> out)
- *       11. Outbound as-list name (neighbor filter-list <> out)
- *       12. Unsuppress map name (neighbor unsuppress-map <>)
- *       13. default rmap name (neighbor default-originate route-map <>)
- *       14. encoding of IPv6 next hops (global and link-local, link-local only)
- *       15. If peer is not told its own routes (a lonesoul, or allow-own-as
- *             unlimited toward another AS), peer ip address
- *       16. Local-as should match, if configured.
- *       17. maximum-prefix-out
- *       18. Local-role should also match, if configured.
- *       19. ORF: peers with ORF_PREFIX_RM_ADV and ORF_PREFIX_SM_RCV are
- *             each isolated into their own update-group (identified by
- *             peer address).
- *      )
- */
 /*
  * Whether the next hops a group of afi and safi sends to peer can be IPv6
  * next hops: their encoding depends on the session's link-local next hop
@@ -317,165 +285,167 @@ static uint32_t updgrp_nexthop_encoding(const struct peer *peer, afi_t afi, safi
 	return encoding;
 }
 
-#define SEED1 999331
-#define SEED2 2147483647
-#define SEED3 4258594758
-
-static uint32_t updgrp_chain_key(const struct bgp_rmap *bind, uint32_t key)
-{
-	return bind->chain ? jhash_1word(policy_chain_hash(bind->chain, SEED1), key) : key;
-}
-
 /*
  * The peers that must have an update group each: those that are not told the
  * routes that came from them, those with a maximum-prefix-out, those with
- * graceful shutdown, and those that send us an ORF.
+ * graceful shutdown, those that send us an ORF, and those with a policy that
+ * asks who gets the route.
  */
 static bool updgrp_is_alone(const struct peer *peer, afi_t afi, safi_t safi)
 {
 	return !bgp_peer_told_back(peer, afi, safi) ||
 	       CHECK_FLAG(peer->af_flags[afi][safi], PEER_FLAG_MAX_PREFIX_OUT) ||
 	       CHECK_FLAG(peer->flags, PEER_FLAG_GRACEFUL_SHUTDOWN) ||
+	       peer->receiver_asked[afi][safi] ||
 	       (CHECK_FLAG(peer->af_cap[afi][safi], PEER_CAP_ORF_PREFIX_RM_ADV) &&
 		CHECK_FLAG(peer->af_cap[afi][safi], PEER_CAP_ORF_PREFIX_SM_RCV));
 }
 
-static unsigned int updgrp_hash_key_make(const void *p)
+/* The texts of an update group's key, NULL for none. */
+enum updgrp_text {
+	/* the peer group, of bgpd or a logical one */
+	UPDGRP_GROUP,
+	/* chains of policies and lists: the same names are the same objects */
+	UPDGRP_EXPORT,
+	UPDGRP_UNSUPPRESS,
+	UPDGRP_ADVERTISE,
+	UPDGRP_DEFAULT,
+	UPDGRP_DLIST,
+	UPDGRP_PLIST,
+	UPDGRP_ASLIST,
+	/* the neighbor itself, when it has a group of its own */
+	UPDGRP_HOST,
+	UPDGRP_TEXTS,
+};
+
+/*
+ * What makes two neighbors one update group. The hash is made of all of it and
+ * all of it is compared, so a field belongs to both or to none.
+ */
+struct updgrp_key {
+	/* compared as memory: updgrp_key_read() clears the gaps too */
+	struct {
+		uint64_t flags, af_flags, af_flags_bgp_ls, cap;
+		uint32_t sort, sub_sort, af_cap;
+		uint32_t addpath_type, addpath_best_selected;
+		uint32_t paths_limit_send, paths_limit_receive;
+		uint32_t v_routeadv, max_packet_size, pmax_out;
+		as_t change_local_as;
+		/* with the detection of AS loops, else 0 */
+		as_t as;
+		/* what the condition yields, which is no part of the key itself */
+		uint32_t advmap_update_type;
+		uint32_t nexthop_encoding;
+		/* of the next hop of a network's EVPN route */
+		uint32_t evpn_nexthop_afi;
+		/* where a link-local next hop stays unchanged, else 0 */
+		struct in6_addr v6_global;
+		uint8_t role;
+		bool role_set;
+		/* a group of bgpd and a logical one can have one name */
+		bool logical_group;
+		/*
+		 * Not the same as to be alone: the policies of a neighbor that is
+		 * alone for another reason are asked without it.
+		 */
+		bool receiver_asked;
+	} numbers;
+	const char *texts[UPDGRP_TEXTS];
+	/* the site of origin by its octets: two encodings can have one text. NULL for none */
+	const struct ecommunity *soo;
+};
+
+static void updgrp_key_read(struct updgrp_key *key, const struct update_group *updgrp)
 {
-	const struct update_group *updgrp;
-	const struct peer *peer;
-	const struct bgp_filter *filter;
-	uint64_t flags;
-	uint32_t key;
-	bool role_cfgd;
-	afi_t afi;
-	safi_t safi;
-	const char *group_name;
+	const struct peer *peer = updgrp->conf;
+	const afi_t afi = updgrp->afi;
+	const safi_t safi = updgrp->safi;
+	const safi_t tx_safi = bgp_cfg_safi(BGP_CFG_ADDPATH_TX, safi);
+	const struct bgp_filter *filter = &peer->filter[afi][safi];
+	const uint64_t af_flags = peer->af_flags[afi][safi];
 
+	memset(key, 0, sizeof(*key));
+	/* remote-as auto: the sort is that of the OPEN message, update_group_create() */
+	key->numbers.sort = peer->sort;
+	key->numbers.sub_sort = peer->sub_sort;
+	key->numbers.flags = CHECK_FLAG(peer->flags, PEER_UPDGRP_FLAGS);
+	key->numbers.af_flags = CHECK_FLAG(af_flags, PEER_UPDGRP_AF_FLAGS);
+	key->numbers.af_flags_bgp_ls = CHECK_FLAG(peer->af_flags[AFI_BGP_LS][SAFI_BGP_LS],
+						  PEER_FLAG_BGP_LS_IPV4 | PEER_FLAG_BGP_LS_IPV6);
 	/*
-	 * IF YOU ADD AN ADDITION TO THE HASH KEY TO ENSURE
-	 * THAT THE UPDATE GROUP CALCULATION IS CORRECT THEN
-	 * PLEASE ADD IT TO THE DEBUG OUTPUT TOO AT THE BOTTOM
+	 * A neighbor that did not agree on the capability for link-local next
+	 * hops is in no group with one that did.
 	 */
-
-	updgrp = p;
-	peer = updgrp->conf;
-	afi = updgrp->afi;
-	safi = updgrp->safi;
-	flags = peer->af_flags[afi][safi];
-	filter = &peer->filter[afi][safi];
-
-	key = 0;
-
-	/* `remote-as auto` technically uses identical peer->sort.
-	 * After OPEN message is parsed, peer->sort is updated accordingly in
-	 * update_group_create, so we directly use it.
-	 */
-	key = jhash_1word(peer->sort, key);
-	key = jhash_1word(peer->sub_sort, key); /* OAD */
-	key = jhash_1word((peer->flags & PEER_UPDGRP_FLAGS), key);
-	key = jhash_1word((flags & PEER_UPDGRP_AF_FLAGS), key);
-	key = jhash_1word((uint32_t)peer->addpath_type[afi][bgp_cfg_safi(BGP_CFG_ADDPATH_TX, safi)],
-			  key);
-	key = jhash_1word(peer->addpath_best_selected[afi][bgp_cfg_safi(BGP_CFG_ADDPATH_TX, safi)],
-			  key);
-	key = jhash_1word(peer->addpath_paths_limit[afi][safi].receive, key);
-	key = jhash_1word(peer->addpath_paths_limit[afi][safi].send, key);
-	key = jhash_1word((peer->cap & PEER_UPDGRP_CAP_FLAGS), key);
-	key = jhash_1word((peer->af_cap[afi][safi] & PEER_UPDGRP_AF_CAP_FLAGS), key);
-	key = jhash_1word(peer->v_routeadv, key);
-	key = jhash_1word(peer->change_local_as, key);
-	key = jhash_1word(peer->max_packet_size, key);
-	key = jhash_1word(peer->pmax_out[afi][safi], key);
-
-
+	key->numbers.cap = CHECK_FLAG(peer->cap, PEER_UPDGRP_CAP_FLAGS | PEER_CAP_LINK_LOCAL_RCV |
+							 PEER_CAP_LINK_LOCAL_ADV);
+	key->numbers.af_cap = CHECK_FLAG(peer->af_cap[afi][safi], PEER_UPDGRP_AF_CAP_FLAGS);
+	key->numbers.addpath_type = peer->addpath_type[afi][tx_safi];
+	key->numbers.addpath_best_selected = peer->addpath_best_selected[afi][tx_safi];
+	key->numbers.paths_limit_send = peer->addpath_paths_limit[afi][safi].send;
+	key->numbers.paths_limit_receive = peer->addpath_paths_limit[afi][safi].receive;
+	key->numbers.v_routeadv = peer->v_routeadv;
+	key->numbers.max_packet_size = peer->max_packet_size;
+	key->numbers.pmax_out = peer->pmax_out[afi][safi];
+	key->numbers.change_local_as = peer->change_local_as;
 	if (CHECK_FLAG(peer->flags, PEER_FLAG_AS_LOOP_DETECTION))
-		key = jhash_2words(peer->as,
-				   CHECK_FLAG(peer->flags,
-					      PEER_FLAG_AS_LOOP_DETECTION),
-				   key);
-	group_name = peer_group_name(peer);
-	if (group_name)
-		key = jhash_1word(jhash(group_name, strlen(group_name), SEED1), key);
-
-	key = updgrp_chain_key(&filter->map[RMAP_OUT], key);
-
-	if (filter->dlist[FILTER_OUT].name)
-		key = jhash_1word(jhash(filter->dlist[FILTER_OUT].name,
-					strlen(filter->dlist[FILTER_OUT].name),
-					SEED1),
-				  key);
-
-	if (filter->plist[FILTER_OUT].name)
-		key = jhash_1word(jhash(filter->plist[FILTER_OUT].name,
-					strlen(filter->plist[FILTER_OUT].name),
-					SEED1),
-				  key);
-
-	if (filter->aslist[FILTER_OUT].name)
-		key = jhash_1word(jhash(filter->aslist[FILTER_OUT].name,
-					strlen(filter->aslist[FILTER_OUT].name),
-					SEED1),
-				  key);
-
-	key = updgrp_chain_key(&filter->usmap, key);
-	/* the condition is no part of the key, what it yields is (update_type) */
-	key = updgrp_chain_key(&filter->advmap.amap, key);
-
-	if (filter->advmap.update_type)
-		key = jhash_1word(filter->advmap.update_type, key);
-
-	key = updgrp_chain_key(&peer->default_rmap[afi][safi], key);
-
+		key->numbers.as = peer->as;
+	key->numbers.advmap_update_type = filter->advmap.update_type;
 	/*
 	 * An IPv6 next hop with a link-local address is encoded with 32 bytes,
 	 * one without with 16, and the 16 bytes hold the global or the
 	 * link-local address: the peers of a group agree on it.
 	 */
-	key = jhash_1word(updgrp_nexthop_encoding(peer, afi, safi), key);
-	/* by the host, which conf_copy() copies: updgrp_hash_cmp() asks the same */
-	if (updgrp_is_alone(peer, afi, safi))
-		key = jhash_1word(jhash(peer->host, strlen(peer->host), SEED2), key);
-
-	/*
-	 * Multiple sessions with the same neighbor should get their own
-	 * update-group if they have different roles.
-	 */
-	role_cfgd = CHECK_FLAG(peer->flags, PEER_FLAG_ROLE);
-	key = jhash_1word(role_cfgd, key);
-	if (role_cfgd)
-		key = jhash_1word(peer->local_role, key);
-
-	/* If the peer has disabled Link-Local Next Hop capability, but we
-	 * send it, it's not taken into consideration and we always merge both
-	 * peers into a single update-group. Make sure peer has its own update-group
-	 * if it has disabled (received) Link-Local Next Hop capability.
-	 */
-	key = jhash_2words(!!CHECK_FLAG(peer->cap, PEER_CAP_LINK_LOCAL_RCV),
-			   !!CHECK_FLAG(peer->cap, PEER_CAP_LINK_LOCAL_ADV), key);
-
-	if (peer->soo[afi][safi]) {
-		const char *soo_str = ecommunity_str(peer->soo[afi][safi]);
-
-		key = jhash_1word(jhash(soo_str, strlen(soo_str), SEED1), key);
-	}
-
-	if (afi == AFI_IP6 &&
-	    (CHECK_FLAG(peer->af_flags[afi][safi], PEER_FLAG_NEXTHOP_LOCAL_UNCHANGED)))
-		key = jhash(&peer->nexthop.v6_global, IPV6_MAX_BYTELEN, key);
-
-	/* the family of the next hop of a network's EVPN route */
+	key->numbers.nexthop_encoding = updgrp_nexthop_encoding(peer, afi, safi);
 	if (afi == AFI_L2VPN)
-		key = jhash_1word(bgp_evpn_self_nexthop_afi(peer), key);
+		key->numbers.evpn_nexthop_afi = bgp_evpn_self_nexthop_afi(peer);
+	if (afi == AFI_IP6 && CHECK_FLAG(af_flags, PEER_FLAG_NEXTHOP_LOCAL_UNCHANGED))
+		key->numbers.v6_global = peer->nexthop.v6_global;
+	/* the sessions with one neighbor can have different roles */
+	key->numbers.role_set = !!CHECK_FLAG(peer->flags, PEER_FLAG_ROLE);
+	if (key->numbers.role_set)
+		key->numbers.role = peer->local_role;
+	key->numbers.receiver_asked = peer->receiver_asked[afi][safi];
 
-	key = jhash_1word(CHECK_FLAG(peer->af_flags[AFI_BGP_LS][SAFI_BGP_LS], PEER_FLAG_BGP_LS_IPV4), key);
+	key->numbers.logical_group = !peer->group && peer->membership;
+	key->texts[UPDGRP_GROUP] = peer_group_name(peer);
+	key->texts[UPDGRP_EXPORT] = filter->map[RMAP_OUT].name;
+	key->texts[UPDGRP_UNSUPPRESS] = filter->usmap.name;
+	key->texts[UPDGRP_ADVERTISE] = filter->advmap.amap.name;
+	key->texts[UPDGRP_DEFAULT] = peer->default_rmap[afi][safi].name;
+	key->texts[UPDGRP_DLIST] = filter->dlist[FILTER_OUT].name;
+	key->texts[UPDGRP_PLIST] = filter->plist[FILTER_OUT].name;
+	key->texts[UPDGRP_ASLIST] = filter->aslist[FILTER_OUT].name;
+	key->soo = peer->soo[afi][safi];
+	if (updgrp_is_alone(peer, afi, safi))
+		key->texts[UPDGRP_HOST] = peer->host;
+}
 
-	key = jhash_1word(CHECK_FLAG(peer->af_flags[AFI_BGP_LS][SAFI_BGP_LS], PEER_FLAG_BGP_LS_IPV6), key);
+static uint32_t soo_octets(const struct ecommunity *soo)
+{
+	return soo ? soo->size * soo->unit_size : 0;
+}
 
-	/*
-	 * ANY NEW ITEMS THAT ARE ADDED TO THE key, ENSURE DEBUG
-	 * STATEMENT STAYS UP TO DATE
-	 */
+static unsigned int updgrp_hash_key_make(const void *p)
+{
+	const struct update_group *updgrp = p;
+	const struct peer *peer = updgrp->conf;
+	const afi_t afi = updgrp->afi;
+	const safi_t safi = updgrp->safi;
+	const struct bgp_filter *filter = &peer->filter[afi][safi];
+	const uint64_t flags = peer->af_flags[afi][safi];
+	struct updgrp_key read;
+	uint32_t key;
+	size_t i;
+
+	updgrp_key_read(&read, updgrp);
+	key = jhash(&read.numbers, sizeof(read.numbers), 999331);
+	for (i = 0; i < array_size(read.texts); i++)
+		if (read.texts[i])
+			key = jhash(read.texts[i], strlen(read.texts[i]), key + i);
+	if (read.soo)
+		key = jhash(read.soo->val, soo_octets(read.soo), key);
+
+	/* what is added to struct updgrp_key goes here too */
 	if (bgp_debug_neighbor_events(peer)) {
 		zlog_debug("%pBP Update Group Hash: sort: %d sub_sort: %d UpdGrpFlags: %ju UpdGrpAFFlags: %ju",
 			   peer, peer->sort, peer->sub_sort,
@@ -496,7 +466,7 @@ static unsigned int updgrp_hash_key_make(const void *p)
 			   CHECK_FLAG(peer->cap, PEER_CAP_LINK_LOCAL_ADV) ? " advertised" : "");
 		zlog_debug("%pBP Update Group Hash: max packet size: %u pmax_out: %u Peer Group: %s rmap out: %s",
 			   peer, peer->max_packet_size, peer->pmax_out[afi][safi],
-			   group_name ? group_name : "(NONE)",
+			   read.texts[UPDGRP_GROUP] ? read.texts[UPDGRP_GROUP] : "(NONE)",
 			   ROUTE_MAP_OUT_NAME(filter) ? ROUTE_MAP_OUT_NAME(filter) : "(NONE)");
 		zlog_debug(
 			"%pBP Update Group Hash: dlist out: %s plist out: %s aslist out: %s usmap out: %s advmap: %s %d",
@@ -516,9 +486,11 @@ static unsigned int updgrp_hash_key_make(const void *p)
 			ADVERTISE_MAP_NAME(filter) ? ADVERTISE_MAP_NAME(filter)
 						   : "(NONE)",
 			filter->advmap.update_type);
-		zlog_debug("%pBP Update Group Hash: default rmap: %s next hop encoding: %u", peer,
+		zlog_debug("%pBP Update Group Hash: default rmap: %s receiver asked: %d next hop encoding: %u",
+			   peer,
 			   peer->default_rmap[afi][safi].name ? peer->default_rmap[afi][safi].name
 							      : "(NONE)",
+			   peer->receiver_asked[afi][safi],
 			   updgrp_nexthop_encoding(peer, afi, safi));
 		zlog_debug("%pBP Update Group Hash: Lonesoul: %d told back: %d ORF prefix: %u max prefix out: %ju",
 			   peer, !!CHECK_FLAG(peer->flags, PEER_FLAG_LONESOUL),
@@ -542,142 +514,22 @@ static unsigned int updgrp_hash_key_make(const void *p)
 
 static bool updgrp_hash_cmp(const void *p1, const void *p2)
 {
-	const struct update_group *grp1;
-	const struct update_group *grp2;
-	const struct peer *pe1;
-	const struct peer *pe2;
-	uint64_t flags1;
-	uint64_t flags2;
-	const struct bgp_filter *fl1;
-	const struct bgp_filter *fl2;
-	afi_t afi;
-	safi_t safi;
+	struct updgrp_key one, other;
+	size_t i;
 
 	if (!p1 || !p2)
 		return false;
 
-	grp1 = p1;
-	grp2 = p2;
-	pe1 = grp1->conf;
-	pe2 = grp2->conf;
-	afi = grp1->afi;
-	safi = grp1->safi;
-	flags1 = pe1->af_flags[afi][safi];
-	flags2 = pe2->af_flags[afi][safi];
-	fl1 = &pe1->filter[afi][safi];
-	fl2 = &pe2->filter[afi][safi];
-
-	/* put EBGP and IBGP peers in different update groups */
-	if (pe1->sort != pe2->sort)
+	updgrp_key_read(&one, p1);
+	updgrp_key_read(&other, p2);
+	if (memcmp(&one.numbers, &other.numbers, sizeof(one.numbers)))
 		return false;
-
-	/* check peer flags */
-	if ((pe1->flags & PEER_UPDGRP_FLAGS)
-	    != (pe2->flags & PEER_UPDGRP_FLAGS))
-		return false;
-
-	/* If there is 'local-as' configured, it should match. */
-	if (pe1->change_local_as != pe2->change_local_as)
-		return false;
-
-	if (pe1->pmax_out[afi][safi] != pe2->pmax_out[afi][safi])
-		return false;
-
-	/* flags like route reflector client */
-	if ((flags1 & PEER_UPDGRP_AF_FLAGS) != (flags2 & PEER_UPDGRP_AF_FLAGS))
-		return false;
-
-	if (pe1->addpath_type[afi][bgp_cfg_safi(BGP_CFG_ADDPATH_TX, safi)] !=
-	    pe2->addpath_type[afi][bgp_cfg_safi(BGP_CFG_ADDPATH_TX, safi)])
-		return false;
-
-	/* the rest of the hash's addpath key: a collision must not join two numbers */
-	if (pe1->addpath_best_selected[afi][bgp_cfg_safi(BGP_CFG_ADDPATH_TX, safi)] !=
-	    pe2->addpath_best_selected[afi][bgp_cfg_safi(BGP_CFG_ADDPATH_TX, safi)])
-		return false;
-
-	if (pe1->addpath_paths_limit[afi][safi].send != pe2->addpath_paths_limit[afi][safi].send ||
-	    pe1->addpath_paths_limit[afi][safi].receive !=
-		    pe2->addpath_paths_limit[afi][safi].receive)
-		return false;
-
-	if ((pe1->cap & PEER_UPDGRP_CAP_FLAGS)
-	    != (pe2->cap & PEER_UPDGRP_CAP_FLAGS))
-		return false;
-
-	/* For aspath loop detection, the remote-as should match */
-	if (CHECK_FLAG(pe1->flags, PEER_FLAG_AS_LOOP_DETECTION) && (pe1->as != pe2->as))
-		return false;
-
-	if ((pe1->af_cap[afi][safi] & PEER_UPDGRP_AF_CAP_FLAGS)
-	    != (pe2->af_cap[afi][safi] & PEER_UPDGRP_AF_CAP_FLAGS))
-		return false;
-
-	/* a hash that two neighbors have in common does not make them one */
-	if (updgrp_is_alone(pe1, afi, safi) != updgrp_is_alone(pe2, afi, safi) ||
-	    (updgrp_is_alone(pe1, afi, safi) && !strmatch(pe1->host, pe2->host)))
-		return false;
-
-	if (pe1->v_routeadv != pe2->v_routeadv)
-		return false;
-
-	if (pe1->group != pe2->group)
-		return false;
-
-	/* members of two logical groups never share one (match peer NAME) */
-	if (pe1->membership != pe2->membership)
-		return false;
-
-	/* Roles can affect filtering */
-	if (!!CHECK_FLAG(pe1->flags, PEER_FLAG_ROLE) != !!CHECK_FLAG(pe2->flags, PEER_FLAG_ROLE))
-		return false;
-	if (CHECK_FLAG(pe1->flags, PEER_FLAG_ROLE) && pe1->local_role != pe2->local_role)
-		return false;
-
-	/* the same policies in the same order are one chain, and both hold theirs */
-	if (fl1->map[RMAP_OUT].chain != fl2->map[RMAP_OUT].chain ||
-	    fl1->usmap.chain != fl2->usmap.chain ||
-	    fl1->advmap.amap.chain != fl2->advmap.amap.chain ||
-	    pe1->default_rmap[afi][safi].chain != pe2->default_rmap[afi][safi].chain)
-		return false;
-
-	if ((fl1->dlist[FILTER_OUT].name && !fl2->dlist[FILTER_OUT].name)
-	    || (!fl1->dlist[FILTER_OUT].name && fl2->dlist[FILTER_OUT].name)
-	    || (fl1->dlist[FILTER_OUT].name && fl2->dlist[FILTER_OUT].name
-		&& strcmp(fl1->dlist[FILTER_OUT].name,
-			  fl2->dlist[FILTER_OUT].name)))
-		return false;
-
-	if ((fl1->plist[FILTER_OUT].name && !fl2->plist[FILTER_OUT].name)
-	    || (!fl1->plist[FILTER_OUT].name && fl2->plist[FILTER_OUT].name)
-	    || (fl1->plist[FILTER_OUT].name && fl2->plist[FILTER_OUT].name
-		&& strcmp(fl1->plist[FILTER_OUT].name,
-			  fl2->plist[FILTER_OUT].name)))
-		return false;
-
-	if ((fl1->aslist[FILTER_OUT].name && !fl2->aslist[FILTER_OUT].name)
-	    || (!fl1->aslist[FILTER_OUT].name && fl2->aslist[FILTER_OUT].name)
-	    || (fl1->aslist[FILTER_OUT].name && fl2->aslist[FILTER_OUT].name
-		&& strcmp(fl1->aslist[FILTER_OUT].name,
-			  fl2->aslist[FILTER_OUT].name)))
-		return false;
-
-	if (fl1->advmap.update_type != fl2->advmap.update_type)
-		return false;
-
-	if (updgrp_nexthop_encoding(pe1, afi, safi) != updgrp_nexthop_encoding(pe2, afi, safi))
-		return false;
-
-	if (afi == AFI_IP6 &&
-	    (CHECK_FLAG(flags1, PEER_FLAG_NEXTHOP_LOCAL_UNCHANGED) ||
-	     CHECK_FLAG(flags2, PEER_FLAG_NEXTHOP_LOCAL_UNCHANGED)) &&
-	    !IPV6_ADDR_SAME(&pe1->nexthop.v6_global, &pe2->nexthop.v6_global))
-		return false;
-
-	if (afi == AFI_L2VPN && bgp_evpn_self_nexthop_afi(pe1) != bgp_evpn_self_nexthop_afi(pe2))
-		return false;
-
-	return true;
+	for (i = 0; i < array_size(one.texts); i++)
+		if (!one.texts[i] != !other.texts[i] ||
+		    (one.texts[i] && !strmatch(one.texts[i], other.texts[i])))
+			return false;
+	return soo_octets(one.soo) == soo_octets(other.soo) &&
+	       (!one.soo || !memcmp(one.soo->val, other.soo->val, soo_octets(one.soo)));
 }
 
 bool bgp_peer_told_back(const struct peer *peer, afi_t afi, safi_t safi)
@@ -1934,6 +1786,43 @@ void update_group_show_stats(struct bgp *bgp, struct vty *vty)
 		bgp->update_group_stats.merge_checks_triggered);
 }
 
+/* Whether a policy of peer on the way out asks who gets the route. */
+static bool policies_ask_receiver(const struct peer *peer, afi_t afi, safi_t safi)
+{
+	const struct bgp_filter *filter = &peer->filter[afi][safi];
+	const struct policy_chain *const chains[] = {
+		bgp_rmap_chain(&filter->map[RMAP_OUT]),
+		bgp_rmap_chain(&filter->usmap),
+		bgp_rmap_chain(&filter->advmap.amap),
+		bgp_rmap_chain(&peer->default_rmap[afi][safi]),
+	};
+	size_t i;
+
+	for (i = 0; i < array_size(chains); i++)
+		if (bgp_policy_answers(chains[i], POLICY_ASK_RECEIVER, afi, safi))
+			return true;
+	return false;
+}
+
+void update_group_policies_changed(struct peer *peer, afi_t afi, safi_t safi)
+{
+	struct peer_af *paf = peer_af_find(peer, afi, safi);
+
+	if (paf && paf->subgroup &&
+	    policies_ask_receiver(peer, afi, safi) != peer->receiver_asked[afi][safi])
+		update_group_adjust_peer(paf);
+}
+
+struct peer *update_subgroup_receiver(const struct update_subgroup *subgrp)
+{
+	struct peer *conf = SUBGRP_PEER(subgrp);
+	const struct peer_af *paf = LIST_FIRST(&subgrp->peers);
+
+	if (paf && conf->receiver_asked[SUBGRP_AFI(subgrp)][SUBGRP_SAFI(subgrp)])
+		return paf->peer;
+	return conf;
+}
+
 /*
  * update_group_adjust_peer
  */
@@ -1959,6 +1848,9 @@ void update_group_adjust_peer(struct peer_af *paf)
 		return;
 	}
 
+	/* the group has a copy: a policy that changes leaves the groups as they are found */
+	peer->receiver_asked[paf->afi][paf->safi] = policies_ask_receiver(peer, paf->afi,
+									  paf->safi);
 	updgrp = update_group_find(paf);
 	if (!updgrp)
 		updgrp = update_group_create(paf);

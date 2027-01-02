@@ -107,7 +107,7 @@ module frr-static {
         range "1..4294967295";
       }
       description
-        "Route tag, for route-maps that match it. The RIB holds one tag
+        "Route tag, for policies that ask for it. The RIB holds one tag
          per ECMP set: the highest tag of its next hops, so a next hop
          without a tag in a set with tagged ones carries their tag too.
          Unset: none.";
