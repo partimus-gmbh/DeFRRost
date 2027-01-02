@@ -205,7 +205,6 @@ static void zevpn_l3_device_clear(struct zebra_l3vni *zl3vni)
 	zevpn_set_svi(zl3vni->binding, NULL);
 	zevpn_set_macvlan(zl3vni->binding, NULL);
 	zevpn_set_vxlan(zl3vni->binding, NULL);
-	memset(&zl3vni->local_vtep_ip, 0, sizeof(zl3vni->local_vtep_ip));
 }
 
 static void zevpn_l3_gain(struct zevpn_l3_item *item, const struct zevpn_l3_action *act)
@@ -316,6 +315,8 @@ static void zevpn_l3_run_kinds(struct zevpn_l3_run *run, bool ends)
 			zevpn_l3_loss(item);
 			break;
 		case ZEVPN_L3_RETIRE:
+			/* one held without its VRF can have a device all the same */
+			zevpn_l3_device_clear(item->zl3vni);
 			zl3vni_del(item->zl3vni);
 			darr_remove(zevpn_l3_set, item - zevpn_l3_set);
 			break;
@@ -354,7 +355,6 @@ static void zevpn_l3_replay_one(struct zebra_l3vni *zl3vni, struct interface *if
 	const struct zevpn_binding *b = zl3vni->binding;
 
 	frrtrace(4, frr_zebra, zevpn_build_vni_hash, zl3vni->vni, ifp->name, ifp->ifindex, 1);
-	zl3vni->local_vtep_ip = zif->l2info.vxl.vtep_ip;
 	zevpn_set_vxlan(b, ifp);
 	zevpn_set_vid(b, vnip->access_vlan);
 	zl3vni_bridge_if_set(zl3vni, zif->brslave_info.br_if, true /* set */);

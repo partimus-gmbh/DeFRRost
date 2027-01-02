@@ -17,6 +17,7 @@
 #include "lib/vxlan.h" /* vni_t */
 #include "lib/ipaddr.h"
 #include "zebra/zebra_evpn_adv.h"
+#include "zebra/zebra_evpn_endpoint.h"
 #include "zebra/zebra_evpn_inst.h"
 #include "zebra/zebra_evpn_rcv.h"
 
@@ -67,11 +68,11 @@ struct zebra_evpn {
 	/* List of remote VTEPs */
 	struct zebra_vtep *vteps;
 
-	/* Local IP */
-	struct ipaddr local_vtep_ip;
-
-	/* PIM-SM MDT group for BUM flooding */
-	struct in_addr mcast_grp;
+	/*
+	 * The local address and the group of flooded frames that bgpd, PIM
+	 * and the Ethernet segments were given. zevpn_ep_look() alone writes it.
+	 */
+	struct zevpn_ep_pair pair;
 
 	/* BUM flooding mode set by bgpd for this EVPN, or
 	 * VXLAN_FLOOD_INHERIT_GLOBAL for the global one (zvrf->vxlan_flood_ctrl)

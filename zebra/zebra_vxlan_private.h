@@ -18,6 +18,7 @@
 #include "zebra_evpn_mac.h"
 #include "zebra_evpn_neigh.h"
 #include "zebra/zebra_evpn_adapter_dev.h"
+#include "zebra/zebra_evpn_endpoint.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -37,8 +38,11 @@ struct zebra_l3vni {
 	/* The devices it is realized on, see zebra_evpn_adapter.h */
 	const struct zevpn_binding *binding;
 
-	/* Local IP */
-	struct ipaddr local_vtep_ip;
+	/*
+	 * The local address that bgpd was given and the remote router MACs are
+	 * written for. zevpn_ep_look() alone writes it.
+	 */
+	struct zevpn_ep_pair pair;
 
 	/* list of L2 VNIs associated with the L3 VNI */
 	struct list *l2vnis;
@@ -196,6 +200,8 @@ enum zl3vni_down_reason {
 	ZL3VNI_NO_SVI,
 	ZL3VNI_SVI_DOWN,
 	ZL3VNI_VRF_MISMATCH,
+	/* bound while its device's bridge was not settled: it holds no pair */
+	ZL3VNI_BRIDGE_UNSETTLED,
 };
 
 extern enum zl3vni_down_reason zl3vni_down_reason(const struct zebra_l3vni *zl3vni);
@@ -205,6 +211,8 @@ extern enum zl3vni_down_reason zl3vni_down_reason(const struct zebra_l3vni *zl3v
  * the interfaces: only the shows ask for that.
  */
 extern bool zl3vni_oper_up(const struct zebra_l3vni *zl3vni);
+/* Whether nothing but the pair it has to hold keeps it from being up. */
+extern bool zl3vni_up_but_for_pair(const struct zebra_l3vni *zl3vni);
 
 /* The reason's name in show output, NULL for ZL3VNI_UP. */
 extern const char *zl3vni_down_reason2str(enum zl3vni_down_reason reason);
@@ -330,17 +338,23 @@ extern void zebra_vxlan_sync_mac_dp_install(struct zebra_mac *mac,
 					    bool force_clear_static,
 					    const char *caller);
 extern bool zebra_evpn_do_dup_addr_detect(struct zebra_vrf *zvrf);
-extern void zebra_vxlan_sg_ref(struct ipaddr *local_vtep_ip, struct in_addr mcast_grp);
-extern void zebra_vxlan_sg_deref(struct ipaddr *local_vtep_ip, struct in_addr mcast_grp);
 /*
- * zevpn takes its device's local address and multicast group (the BUM
- * (S,G) reference moves with them, the ES base re-reads the address).
- * Every path that binds or refreshes an EVPN from its device uses it: the
- * device update (also while EVPN is off, the zevpn retained) and the build
- * or replay. True if anything changed.
+ * The VRF by whose settings duplicate addresses are found: the EVPN VRF,
+ * whichever VRF a device is in. NULL: none are, it does not have it on or
+ * there is none.
  */
-extern bool zebra_evpn_device_addr_set(struct zebra_evpn *zevpn, struct ipaddr *vtep_ip,
-				       struct in_addr mcast_grp);
+extern struct zebra_vrf *zebra_evpn_dup_addr_detect_vrf(void);
+/* PIM's entry for a pair it has one for (zevpn_ep_pim()): zevpn_ep_look() alone asks */
+extern void zebra_vxlan_sg_ref(const struct ipaddr *local_vtep_ip, struct in_addr mcast_grp);
+extern void zebra_vxlan_sg_deref(const struct ipaddr *local_vtep_ip, struct in_addr mcast_grp);
+/* The destination that the kernel's row of a remote router MAC has or gets */
+extern struct ipaddr zl3vni_rmac_row(const struct zebra_l3vni *zl3vni,
+				     const struct zebra_mac *zrmac);
+/*
+ * The L3VNI holds another source than before: every remote router MAC whose
+ * destination is another one for it is written.
+ */
+extern void zl3vni_rmacs_source_changed(struct zebra_l3vni *zl3vni, const struct ipaddr *before);
 extern void zebra_vxlan_process_l3vni_oper_up(struct zebra_l3vni *zl3vni);
 extern void zebra_vxlan_process_l3vni_oper_down(struct zebra_l3vni *zl3vni);
 extern void zebra_vxlan_stale_remote_mac_add_l3vni(struct zebra_l3vni *zl3vni,

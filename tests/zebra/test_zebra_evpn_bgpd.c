@@ -8,6 +8,9 @@
 
 #include <zebra.h>
 
+#include <net/if.h>
+#include <linux/if.h>
+
 #include "lib/darr.h"
 #include "lib/frrevent.h"
 #include "lib/ipaddr.h"
@@ -16,6 +19,9 @@
 #include "lib/stream.h"
 #include "lib/zclient.h"
 
+#include "zebra/interface.h"
+#include "zebra/zebra_evpn_adapter.h"
+#include "zebra/zebra_l2.h"
 #include "zebra/zebra_router.h"
 #include "zebra/zebra_vrf.h"
 #include "zebra/zebra_vxlan.h"
@@ -606,6 +612,129 @@ void __wrap_zebra_nhg_svd_changed(const struct interface *ifp)
 unsigned int svd_notices(void)
 {
 	return nr_svd_notices;
+}
+
+static void link_intake(const struct interface *vx, enum dplane_op_e op, ifindex_t in)
+{
+	struct zebra_if *zif = vx->info;
+	struct zebra_l2info_vxlan *vxl = &zif->l2info.vxl;
+	bool single = vxl->vni_info.iftype == ZEBRA_VXLAN_IF_SVD;
+	struct zebra_dplane_ctx *ctx = dplane_ctx_alloc();
+	struct zevpn_link_facts f = {
+		.vxlan_mode = single ? ZEVPN_VXLAN_MODE_SINGLE : ZEVPN_VXLAN_MODE_PER_VNI,
+		.vni_fact = single ? ZEVPN_FACT_NONE : ZEVPN_FACT_VALUE,
+		.source_fact = IS_IPADDR_NONE(&vxl->vtep_ip) ? ZEVPN_FACT_NONE : ZEVPN_FACT_VALUE,
+		.source = vxl->vtep_ip,
+		.udp_port_fact = ZEVPN_FACT_VALUE,
+		.udp_port = 4789,
+		.remote_fact = ZEVPN_FACT_NONE,
+	};
+
+	if (!single) {
+		f.vni = vxl->vni_info.vni.vni;
+		f.remote = vxl->vni_info.vni.mcast_grp;
+		if (f.remote.s_addr != INADDR_ANY)
+			f.remote_fact = ZEVPN_FACT_VALUE;
+	}
+	dplane_ctx_set_op(ctx, op);
+	dplane_ctx_set_status(ctx, ZEBRA_DPLANE_REQUEST_QUEUED);
+	dplane_ctx_set_ifname(ctx, vx->name);
+	dplane_ctx_set_ifindex(ctx, vx->ifindex);
+	dplane_ctx_set_ifp_family(ctx, AF_UNSPEC);
+	dplane_ctx_set_ifp_zif_type(ctx, ZEBRA_IF_VXLAN);
+	dplane_ctx_set_ifp_zif_slave_type(ctx, in ? ZEBRA_IF_SLAVE_BRIDGE : ZEBRA_IF_SLAVE_NONE);
+	dplane_ctx_set_ifp_master_ifindex(ctx, in);
+	dplane_ctx_set_ifp_vxlan_info(ctx, vxl);
+	dplane_ctx_set_ifp_link_facts(ctx, &f);
+	zevpn_dev_intake(ctx);
+	dplane_ctx_fini(&ctx);
+}
+
+void link_told_in(const struct interface *vx, ifindex_t in)
+{
+	link_intake(vx, DPLANE_OP_INTF_INSTALL, in);
+}
+
+void link_told(const struct interface *vx)
+{
+	link_told_in(vx, ((const struct zebra_if *)vx->info)->brslave_info.bridge_ifindex);
+}
+
+void link_gone(const struct interface *vx)
+{
+	link_intake(vx, DPLANE_OP_INTF_DELETE, 0);
+}
+
+void link_record(const char *name, ifindex_t ifindex, enum zebra_iftype kind, ifindex_t vrf)
+{
+	struct zebra_dplane_ctx *ctx = dplane_ctx_alloc();
+
+	dplane_ctx_set_op(ctx, name ? DPLANE_OP_INTF_INSTALL : DPLANE_OP_INTF_DELETE);
+	dplane_ctx_set_status(ctx, ZEBRA_DPLANE_REQUEST_QUEUED);
+	dplane_ctx_set_ifname(ctx, name ? name : "gone");
+	dplane_ctx_set_ifindex(ctx, ifindex);
+	dplane_ctx_set_ifp_family(ctx, AF_UNSPEC);
+	dplane_ctx_set_ifp_zif_type(ctx, kind);
+	dplane_ctx_set_ifp_zif_slave_type(ctx, vrf ? ZEBRA_IF_SLAVE_VRF : ZEBRA_IF_SLAVE_NONE);
+	dplane_ctx_set_ifp_master_ifindex(ctx, vrf);
+	zevpn_dev_intake(ctx);
+	dplane_ctx_fini(&ctx);
+}
+
+void link_message(const struct link_says *says)
+{
+	struct zebra_dplane_ctx *ctx = dplane_ctx_alloc();
+	uint8_t mac[ETH_ALEN] = { 0x02, 0, 0, 0, says->ifindex >> 8, says->ifindex };
+	struct zebra_l2info_vxlan vxlan = {
+		.vni_info.iftype = says->single ? ZEBRA_VXLAN_IF_SVD : ZEBRA_VXLAN_IF_VNI,
+	};
+	struct zevpn_link_facts f = {
+		.vxlan_mode = says->single ? ZEVPN_VXLAN_MODE_SINGLE : ZEVPN_VXLAN_MODE_PER_VNI,
+		.vni_fact = says->single ? ZEVPN_FACT_NONE : ZEVPN_FACT_VALUE,
+		.vni = says->single ? 0 : says->vni,
+		.source_fact = says->source_unread ? ZEVPN_FACT_UNKNOWN
+			       : says->source	   ? ZEVPN_FACT_VALUE
+						   : ZEVPN_FACT_NONE,
+		.udp_port_fact = ZEVPN_FACT_VALUE,
+		.udp_port = 4789,
+		.remote_fact = says->group ? ZEVPN_FACT_VALUE : ZEVPN_FACT_NONE,
+	};
+
+	if (!says->single)
+		vxlan.vni_info.vni.vni = says->vni;
+	if (says->source)
+		assert(str2ipaddr(says->source, &vxlan.vtep_ip) == 0);
+	if (says->group)
+		assert(inet_pton(AF_INET, says->group, &vxlan.vni_info.vni.mcast_grp) == 1);
+	f.source = vxlan.vtep_ip;
+	f.remote = vxlan.vni_info.vni.mcast_grp;
+	vxlan.ifindex_link = says->link;
+	dplane_ctx_set_ifp_typed_link_read(ctx, says->link_read);
+	dplane_ctx_set_ifp_link_other_ns(ctx, says->link_other_ns);
+
+	dplane_ctx_set_op(ctx, DPLANE_OP_INTF_INSTALL);
+	dplane_ctx_set_status(ctx, ZEBRA_DPLANE_REQUEST_QUEUED);
+	dplane_ctx_set_ifname(ctx, says->name);
+	dplane_ctx_set_ifindex(ctx, says->ifindex);
+	dplane_ctx_set_ifp_vrf_id(ctx, says->vrf_id);
+	dplane_ctx_set_ifp_family(ctx, AF_UNSPEC);
+	dplane_ctx_set_ifp_hw_addr(ctx, ETH_ALEN, mac);
+	dplane_ctx_set_ifp_flags(ctx, says->down ? 0 : IFF_UP | IFF_RUNNING | IFF_LOWER_UP);
+	dplane_ctx_set_ifp_change_flags(ctx, says->change);
+	dplane_ctx_set_ifp_master_ifindex(ctx, says->in ? says->in : (ifindex_t)says->vrf_id);
+	dplane_ctx_set_ifp_zif_slave_type(ctx, says->in	      ? ZEBRA_IF_SLAVE_BRIDGE
+					       : says->vrf_id ? ZEBRA_IF_SLAVE_VRF
+							      : ZEBRA_IF_SLAVE_NONE);
+	dplane_ctx_set_ifp_bridge_ifindex(ctx, says->in);
+	if (says->vni) {
+		dplane_ctx_set_ifp_zif_type(ctx, ZEBRA_IF_VXLAN);
+		dplane_ctx_set_ifp_vxlan_info(ctx, &vxlan);
+		dplane_ctx_set_ifp_link_facts(ctx, &f);
+	} else {
+		dplane_ctx_set_ifp_zif_type(ctx, ZEBRA_IF_BRIDGE);
+	}
+	zebra_if_dplane_result(ctx);
+	dplane_ctx_fini(&ctx);
 }
 
 static void settled(struct event *event)

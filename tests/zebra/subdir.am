@@ -471,12 +471,27 @@ tests_zebra_test_zebra_evpn_device_SOURCES = \
 EXTRA_DIST += \
 	tests/zebra/test_zebra_evpn_device.py \
 	# end
+# the endpoint of an EVPN instance and what a change of it does, without I/O
+if ZEBRA
+check_PROGRAMS += tests/zebra/test_zebra_evpn_endpoint
+endif
+tests_zebra_test_zebra_evpn_endpoint_CFLAGS = $(TESTS_CFLAGS)
+tests_zebra_test_zebra_evpn_endpoint_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_zebra_test_zebra_evpn_endpoint_LDADD = $(ALL_TESTS_LDADD)
+tests_zebra_test_zebra_evpn_endpoint_SOURCES = \
+	tests/zebra/test_zebra_evpn_endpoint.c \
+	zebra/zebra_evpn_endpoint.c \
+	# end
+EXTRA_DIST += \
+	tests/zebra/test_zebra_evpn_endpoint.py \
+	# end
 # the adapter of zebra's EVPN instances, all of zebra but its main()
 if ZEBRA
 check_PROGRAMS += tests/zebra/test_zebra_evpn_adapter
 endif
 tests_zebra_test_zebra_evpn_adapter_CFLAGS = $(TESTS_CFLAGS)
 tests_zebra_test_zebra_evpn_adapter_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_zebra_test_zebra_evpn_adapter_LDFLAGS = $(AM_LDFLAGS) -Wl,--wrap=dplane_rem_mac_add
 tests_zebra_test_zebra_evpn_adapter_LDADD = \
 	$(filter-out zebra/main.$(OBJEXT),$(am_zebra_zebra_OBJECTS)) \
 	$(nodist_zebra_zebra_OBJECTS) $(zebra_zebra_LDADD) -ldl

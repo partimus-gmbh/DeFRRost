@@ -77,6 +77,42 @@ for device in ["own device", "svd", "svd, another VNI"]:
             TestZebraEvpnNextHop.okfail("%s: %s" % (device, case))
 
 for device in ["own device", "svd"]:
+    for case in [
+        "router MAC: the first next hop",
+        "router MAC: the last one that comes is chosen",
+        "router MAC: its mapped form is chosen, the same row",
+        "router MAC: the IPv4 form leaves, no write",
+        "router MAC: an IPv6 source has the mapped form",
+        "router MAC: an IPv4 source has it as IPv4",
+        "router MAC: the chosen one leaves, the other one is left",
+        "router MAC: the last one leaves, the row goes",
+        "router MAC: the first next hop",
+        "router MAC: the last one that comes is chosen",
+        "router MAC: its mapped form is chosen, the same row",
+        "router MAC: the IPv4 form moves to another router MAC, no write",
+        "router MAC: the chosen one leaves, the other one is left",
+        "router MAC: the other router MAC goes",
+        "router MAC: the last one leaves, the row goes",
+        "router MAC: no source and no router MAC, nothing is written",
+        "router MAC: one read from the kernel, its next hop comes: written as IPv4",
+        "router MAC: it leaves, the row goes",
+        "router MAC: one read from the kernel goes in the form it had",
+        "the cases of a router MAC ran to their end",
+    ]:
+        TestZebraEvpnNextHop.okfail("%s: %s" % (device, case))
+
+for case in [
+    "downstream VNI: an L3VNI from before an unread address keeps it",
+    "downstream VNI: one bound after it has none",
+    "downstream VNI: a new address reaches the first one",
+    "downstream VNI: a new address reaches the second one",
+    "downstream VNI: no address reaches the first one",
+    "downstream VNI: no address reaches the second one",
+    "the cases of a downstream VNI ran to their end",
+]:
+    TestZebraEvpnNextHop.okfail("svd: %s" % case)
+
+for device in ["own device", "svd"]:
     for family in ["IPv4", "IPv6"]:
         for case in [
             "a sweep ends one that is not chosen",
