@@ -82,7 +82,6 @@ struct zebra_ns *zebra_ns_get(void);
 /* Manage collection of ifps per-NS */
 void zebra_ns_link_ifp(struct zebra_ns *zns, struct interface *ifp);
 void zebra_ns_unlink_ifp(struct interface *ifp);
-void zebra_ns_relink_ifp(struct zebra_ns *zns, struct interface *ifp);
 struct interface *zebra_ns_lookup_ifp(struct zebra_ns *zns, uint32_t ifindex);
 struct interface *zebra_ns_lookup_ifp_name(struct zebra_ns *zns, const char *ifname);
 

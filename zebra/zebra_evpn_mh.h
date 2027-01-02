@@ -367,6 +367,8 @@ extern bool zebra_evpn_vl_other_vni_holds(uint16_t vid, vni_t vni_id,
 					  const struct zebra_if *vxlan_zif);
 extern void zebra_evpn_vl_mbr_ref(uint16_t vid, struct zebra_if *zif);
 extern void zebra_evpn_vl_mbr_deref(uint16_t vid, struct zebra_if *zif);
+extern void zebra_evpn_port_bridge_join(struct zebra_if *zif);
+extern void zebra_evpn_port_bridge_leave(struct zebra_if *zif);
 extern void zebra_evpn_es_send_all_to_client(bool add);
 extern void zebra_evpn_es_if_oper_state_change(struct zebra_if *zif, bool up);
 extern void zebra_evpn_es_show(struct vty *vty, bool uj);
@@ -426,10 +428,8 @@ extern int zebra_evpn_mh_redirect_off(struct vty *vty, bool redirect_off);
 extern void zebra_evpn_l2_nh_show(struct vty *vty, bool uj);
 extern void zebra_evpn_acc_bd_svi_set(struct zebra_if *vlan_zif, struct zebra_if *br_zif,
 				      bool is_up);
-extern void
-zebra_evpn_access_bd_bridge_cleanup(vlanid_t vid, struct interface *br_if,
-				    struct zebra_evpn_access_bd *acc_bd);
-extern void zebra_evpn_acc_bd_bridge_take(struct zebra_if *br_zif);
+extern void zebra_evpn_access_bd_bridge_cleanup(vlanid_t vid, struct interface *br_if,
+						struct zebra_evpn_access_bd *acc_bd);
 extern void zebra_evpn_es_bypass_update(struct zebra_evpn_es *es,
 					struct interface *ifp, bool bypass);
 extern void zebra_evpn_proc_remote_nh(ZAPI_HANDLER_ARGS);
