@@ -620,14 +620,16 @@ def address_moves(tgen, ip, honor):
     """ip moves from a peer's binding without community (MAC1) to a host
     (MAC2, one move) and on to a peer's binding with I 1 (MAC3): a second
     move unless it does not count. Returns whether the address ended up a
-    duplicate."""
+    duplicate. The last binding has the higher sequence number of a real
+    move: with an equal one the lower MAC, MAC1, holds the address until
+    its route is withdrawn."""
     leaf2 = tgen.gears["leaf2"]
     reload_injector(tgen, [imm_route(MAC1, ip, flags=[])])
     expect(check_binding, leaf2, 200, ip, MAC1)
     kernel_learns(leaf2, 200, ip, MAC2)
     expect(check_neigh, leaf2, 200, ip, "local", MAC2)
     assert zebra_neigh(leaf2, 200, ip).get("detectionCount") == 1
-    reload_injector(tgen, [imm_route(MAC3, ip)])
+    reload_injector(tgen, [imm_route(MAC3, ip, seq=1)])
     expect(check_dad, leaf2, 200, ip, MAC3, not honor)
 
 
