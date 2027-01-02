@@ -262,6 +262,8 @@ static void bgp_path_flags_write(struct bgp_dest *dest, struct bgp_path_info *pi
 
 	if (in_table && CHECK_FLAG(before ^ after, BGP_PATH_SELECTION_INPUTS))
 		bgp_path_dest_mark(dest, pi);
+	if (CHECK_FLAG(before ^ after, BGP_PATH_REMOVED))
+		bgp_copy_removed_changed(pi);
 }
 
 void bgp_path_info_mark_for_delete(struct bgp_dest *dest, struct bgp_path_info *pi)

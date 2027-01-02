@@ -38,6 +38,7 @@
 #include "zebra/zebra_evpn_l2.h"
 #include "zebra/zebra_evpn_adv.h"
 #include "zebra/zebra_evpn_domain.h"
+#include "zebra/zebra_evpn_es_word.h"
 #include "zebra/zebra_evpn_fdb_read_wire.h"
 #include "zebra/zebra_evpn_l2.h"
 #include "zebra/zebra_evpn_own_wire.h"
@@ -477,6 +478,7 @@ struct zebra_evpn *zebra_evpn_add(vni_t vni)
 	zebra_evpn_rcv_init(zevpn);
 	zevpn->arp_nd_hosts = zsvc_vni_arp_nd_hosts(vni);
 	zebra_evpn_es_evi_init(zevpn);
+	zebra_evpn_es_words_begin(zevpn);
 
 	snprintf(buffer, sizeof(buffer), "Zebra EVPN MAC Table vni: %u", vni);
 	/* Create hash table for MAC */
@@ -513,6 +515,9 @@ int zebra_evpn_del(struct zebra_evpn *zevpn)
 	/* Drop the advertisement cache and any pending reconcile. */
 	zebra_evpn_adv_cleanup(zevpn);
 	zebra_evpn_rcv_cleanup(zevpn);
+
+	/* the MACs that are left are asked for their way */
+	zebra_evpn_es_words_finish(zevpn);
 
 	/* Free the neighbor hash table. */
 	zebra_neigh_db_fini(zevpn->neigh_table);
@@ -1206,6 +1211,8 @@ void zebra_evpn_remote_end(struct zebra_evpn *zevpn, int64_t cut, unsigned int *
 	zebra_evpn_neigh_del_all(zevpn, 1, 0, DEL_REMOTE_NEIGH, &wctx);
 	zebra_evpn_mac_del_all(zevpn, 1, 0, DEL_REMOTE_MAC | DEL_REMOTE_MAC_FROM_VTEP, &wctx);
 	zebra_evpn_vtep_del_all(zevpn, 1, &wctx);
+	/* behind the hosts: those that go are not asked for another way first */
+	zebra_evpn_es_words_end(zevpn, cut, left);
 }
 
 void zebra_evpn_remote_end_vni(vni_t vni, uint32_t session)

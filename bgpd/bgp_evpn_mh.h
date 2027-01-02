@@ -10,9 +10,11 @@
 #define _FRR_BGP_EVPN_MH_H
 
 #include "vxlan.h"
+#include "lib/evpn_es_forward.h"
 #include "zapi_evpn.h"
 #include "bgpd/bgp_evpn_es_answer.h"
 #include "bgpd/bgp_evpn_es_told.h"
+#include "bgpd/bgp_evpn_es_word.h"
 #include "bgpd/bgp_nhg_wait.h"
 #include "bgpd.h"
 #include "bgp_evpn.h"
@@ -168,11 +170,13 @@ struct bgp_evpn_es {
 	/*
 	 * The EAD-per-ES routes that the VNIs have imported, and those among them
 	 * that say single-active: the mode of the ES (evpn_es_mode()). Both counts
-	 * are of the entries in es_evi_vtep_list, written by
-	 * bgp_evpn_es_evi_vtep_ead_count() alone.
+	 * are of the entries in es_evi_vtep_list. An input of the words
+	 * (bgp_evpn_es_word.h), as all that is const here.
 	 */
-	unsigned int ead_es_cnt;
-	unsigned int single_active_cnt;
+	const unsigned int ead_es_cnt;
+	const unsigned int single_active_cnt;
+	/* one of these or a VTEP that is active changed */
+	struct bgp_evpn_es_words_segments_item word_mark;
 
 	uint32_t inconsistencies;
 	/* there are one or more EVIs whose VTEP list doesn't match
@@ -204,10 +208,9 @@ struct bgp_evpn_es_vtep {
 	uint32_t flags;
 	/* Rxed a Type4 route from this PE */
 #define BGP_EVPNES_VTEP_ESR	   (1 << 0)
-	/* Active (rxed EAD-ES and EAD-EVI) and can be included as
-	 * a nexthop
-	 */
-#define BGP_EVPNES_VTEP_ACTIVE (1 << 1)
+
+	/* rxed EAD-ES and EAD-EVI in an EVI, so it can be included as a nexthop */
+	const bool active;
 
 	uint32_t evi_cnt; /* es_evis referencing this vtep as an active path */
 
@@ -258,15 +261,15 @@ struct bgp_evpn_es_vrf {
 };
 
 /*
- * How the hosts of a tenant on a single-active ES are reached that one VTEP
- * reports (lib/evpn_es_forward.h). It is there while such a host route uses
+ * How the hosts of a tenant on a single-active ES are reached that go one way
+ * (lib/evpn_es_forward.h). It is there while such a host route uses
  * groups, also when nobody forwards for them. Its two groups have one member
  * each, so a change of the VTEPs is one message and none about a host.
  */
 struct bgp_evpn_es_fwd {
 	struct bgp_evpn_es_vrf *es_vrf;
-	/* the next hop of the hosts' EVPN routes, which can be none of the ES's VTEPs */
-	struct ipaddr reporter;
+	/* made of the next hop of the hosts' EVPN routes, which can be none of the ES's VTEPs */
+	struct evpn_es_way way;
 
 	/* for IPv4 and for IPv6 hosts, as in the ES-VRF. 0: it waits for numbers */
 	uint32_t nhg_id;
@@ -339,13 +342,15 @@ struct bgp_evpn_es_evi_vtep {
 #define BGP_EVPN_EVI_VTEP_EAD_PER_ES  (1 << 0) /* rxed EAD-per-ES */
 	/* Rxed an EAD-per-EVI route from the PE */
 #define BGP_EVPN_EVI_VTEP_EAD_PER_EVI (1 << 1) /* rxed EAD-per-EVI */
-	/* VTEP is active i.e. will result in the creation of an es-vtep */
-#define BGP_EVPN_EVI_VTEP_ACTIVE      (1 << 2)
 #define BGP_EVPN_EVI_VTEP_EAD         (BGP_EVPN_EVI_VTEP_EAD_PER_ES |\
 		BGP_EVPN_EVI_VTEP_EAD_PER_EVI)
 
+	/* VTEP is active i.e. will result in the creation of an es-vtep */
+	const bool active;
 	/* its EAD-per-ES route says that the ES is single-active */
-	bool single_active;
+	const bool single_active;
+	/* its EAD-per-EVI route says which node forwards here */
+	const struct evpn_ho_said said;
 
 	/* memory used for adding the entry to es_evi->es_evi_vtep_list */
 	struct listnode es_evi_listnode;
@@ -556,6 +561,9 @@ void bgp_evpn_es_evi_show_vni(struct vty *vty, vni_t vni,
 		bool uj, bool detail);
 void bgp_evpn_es_evi_show(struct vty *vty, bool uj, bool detail);
 struct bgp_evpn_es *bgp_evpn_es_find(const esi_t *esi);
+extern struct bgp_evpn_es_evi *bgp_evpn_es_evi_find(struct bgp_evpn_es *es, struct evpn_bd *vpn);
+extern struct bgp_evpn_es_evi_vtep *bgp_evpn_es_evi_vtep_find(struct bgp_evpn_es_evi *es_evi,
+							      struct ipaddr vtep_ip);
 extern void bgp_evpn_vrf_es_init(struct bgp *bgp_vrf);
 /*
  * Whether esi is a segment that is local to this node and not in LACP bypass.

@@ -32,6 +32,12 @@ for line in (
     "next hop: of EVPN and without a name, it is read",
     "next hop: with a name and not of EVPN, it is read",
     "next hop: of EVPN and with a name, it is read",
+    "word of a segment: what is read is what was said",
+    "word of a segment: a message that ends in it is refused",
+    "word of a segment: it is no longer than its bound",
+    "word of a segment: one that names nobody is refused",
+    "word of a segment: closed nodes beside a first name are refused",
+    "word of a segment: a flag that is none is refused",
 ):
     TestZapiEvpn.okfail(line)
 TestZapiEvpn.exit_cleanly()

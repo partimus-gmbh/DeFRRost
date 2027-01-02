@@ -2085,6 +2085,8 @@ static void bgp_zebra_announce_drop_from(struct zebra_announce_head *head, const
 	struct bgp_bp_install_node *inode;
 
 	frr_each_safe (zebra_announce, head, inode) {
+		if (inode->type == BGP_BP_INSTALL_ES_WORDS)
+			continue;
 		if (inode->type == BGP_BP_INSTALL_GR_WORD) {
 			struct bgp_gr_item *item = inode->ptr;
 
@@ -2204,6 +2206,10 @@ static void bgp_handle_route_announcements_to_zebra(struct event *e)
 			status = bgp_gr_entry_turn(inode->ptr);
 			XFREE(MTYPE_BGP_BP_INSTALL_NODE, inode);
 			break;
+		case BGP_BP_INSTALL_ES_WORDS:
+			/* what is left of it puts it at the tail again */
+			status = bgp_evpn_es_words_turn();
+			break;
 		}
 
 		if (status == ZCLIENT_SEND_BUFFERED)
@@ -2230,6 +2236,24 @@ void bgp_zebra_announce_gr_word(struct bgp_gr_item *item)
 	zebra_announce_add_tail(&bm->zebra_announce_head, inode);
 	event_add_event(bm->master, bgp_handle_route_announcements_to_zebra, NULL, 0,
 			&bm->t_bgp_zebra_route);
+}
+
+/* No allocation: it is there once, and its queue ends without it. */
+static struct bgp_bp_install_node es_words_node = { .type = BGP_BP_INSTALL_ES_WORDS };
+
+/* behind: the worker serves it, and knows by its status whether zebra reads more now. */
+void bgp_zebra_announce_es_words(bool behind)
+{
+	zebra_announce_add_tail(&bm->zebra_announce_head, &es_words_node);
+	if (!behind)
+		event_add_event(bm->master, bgp_handle_route_announcements_to_zebra, NULL, 0,
+				&bm->t_bgp_zebra_route);
+}
+
+void bgp_zebra_announce_es_words_end(void)
+{
+	if (zebra_announce_member(&bm->zebra_announce_head, &es_words_node))
+		zebra_announce_del(&bm->zebra_announce_head, &es_words_node);
 }
 
 /*
@@ -3618,6 +3642,7 @@ static void bgp_zebra_connected(struct zclient *zclient)
 			bgp_zebra_announce_table(bgp, afi, safi);
 		}
 	}
+	bgp_evpn_es_words_connected();
 	bgp_gr_vrfs_look();
 	bgp_gr_words_ask();
 

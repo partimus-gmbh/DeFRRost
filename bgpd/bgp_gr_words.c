@@ -264,10 +264,11 @@ static size_t evpn_walk_left(void)
 	return bgp_evpn_import_open(bgp_get_evpn());
 }
 
+/* What the nodes of the segments say is told to zebra, and the ways of the hosts follow it. */
 static bool evpn_work_open(const struct bgp *bgp, afi_t afi)
 {
 	return afi == AFI_L2VPN && bgp == bgp_get_evpn() &&
-	       (evpn_replay_open() || evpn_walk_left());
+	       (evpn_replay_open() || evpn_walk_left() || bgp_evpn_es_words_wait());
 }
 
 /*

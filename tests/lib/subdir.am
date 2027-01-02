@@ -631,6 +631,25 @@ tests_lib_test_evpn_es_forward_SOURCES = tests/lib/test_evpn_es_forward.c
 EXTRA_DIST += tests/lib/test_evpn_es_forward.py
 
 
+check_PROGRAMS += tests/lib/test_evpn_es_word
+tests_lib_test_evpn_es_word_CFLAGS = $(TESTS_CFLAGS)
+tests_lib_test_evpn_es_word_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_lib_test_evpn_es_word_LDADD = $(ALL_TESTS_LDADD)
+tests_lib_test_evpn_es_word_SOURCES = tests/lib/test_evpn_es_word.c
+EXTRA_DIST += \
+	tests/lib/test_evpn_es_word.py \
+	tests/lib/test_evpn_es_word.tbl \
+	# end
+
+
+check_PROGRAMS += tests/lib/test_evpn_handover
+tests_lib_test_evpn_handover_CFLAGS = $(TESTS_CFLAGS)
+tests_lib_test_evpn_handover_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_lib_test_evpn_handover_LDADD = $(ALL_TESTS_LDADD)
+tests_lib_test_evpn_handover_SOURCES = tests/lib/test_evpn_handover.c
+EXTRA_DIST += tests/lib/test_evpn_handover.py
+
+
 check_PROGRAMS += tests/lib/test_nhg_numbers
 tests_lib_test_nhg_numbers_CFLAGS = $(TESTS_CFLAGS)
 tests_lib_test_nhg_numbers_CPPFLAGS = $(TESTS_CPPFLAGS)

@@ -6,6 +6,8 @@
 #ifndef _QUAGGA_BGP_ATTR_EVPN_H
 #define _QUAGGA_BGP_ATTR_EVPN_H
 
+#include "lib/evpn_handover.h"
+
 #define MAX_ET 0xffffffff
 
 struct attr;
@@ -72,6 +74,8 @@ extern bool bgp_attr_esi_label(struct attr *attr, mpls_label_t *label);
  * so is enough: they are kept sorted, so which came first is not known.
  */
 extern bool bgp_attr_esi_single_active(const struct attr *attr);
+/* What the route's originator says of the bridge domain, of an Ethernet A-D per EVI route. */
+extern struct evpn_ho_said bgp_attr_evpn_said(const struct attr *attr);
 extern uint32_t bgp_attr_mac_mobility_seqnum(struct attr *attr);
 extern void bgp_attr_default_gw(struct attr *attr);
 

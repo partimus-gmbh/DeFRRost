@@ -17,6 +17,9 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#include "evpn_es_forward.h"
+/* esi_t */
+#include "prefix.h"
 /* vni_t */
 #include "vxlan.h"
 
@@ -124,6 +127,25 @@ extern int evpn_wire_id_cmp(const struct evpn_wire_id *a, const struct evpn_wire
 extern void zapi_evpn_hop_encode(struct stream *s, const struct zapi_evpn_hop *hop);
 /* False if the message ends in it or it says what the rules above exclude */
 extern bool zapi_evpn_hop_decode(struct stream *s, struct zapi_evpn_hop *hop);
+
+/*
+ * The words of an L2 instance (lib/evpn_es_forward.h), one for each segment.
+ * ZEBRA_EVPN_ES_FORWARDERS_ADD has the name of the instance, how many records
+ * follow in two octets, and these records. Each takes the place of the word that
+ * was said of its segment. ZEBRA_EVPN_ES_FORWARDERS_DEL ends words: it has the
+ * same front, and the ESIs alone.
+ */
+/* The octets of so many records with so many closed nodes among them. */
+#define ZAPI_EVPN_ES_WORDS_MAX(words, closed)                                                     \
+	((words) * (ESI_BYTES + 2) + (2 * (words) + (closed)) * (2 + IPV6_MAX_BYTELEN))
+/* word: it names somebody */
+extern void zapi_evpn_es_word_encode(struct stream *s, const esi_t *esi,
+				     const struct evpn_es_word *word);
+/*
+ * word: as in evpn_es_word_make(). False: the message ends in the record, or it
+ * is none that evpn_es_word_make() makes. The word says nothing then.
+ */
+extern bool zapi_evpn_es_word_decode(struct stream *s, esi_t *esi, struct evpn_es_word *word);
 
 /*
  * bgpd's request for zebra's EVPN state (ZEBRA_EVPN_REPLAY): all of it, or

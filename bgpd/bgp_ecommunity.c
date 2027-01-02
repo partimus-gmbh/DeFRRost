@@ -14,6 +14,7 @@
 #include "jhash.h"
 #include "stream.h"
 
+#include "lib/evpn_handover.h"
 #include "lib/printfrr.h"
 
 #include "bgpd/bgpd.h"
@@ -1707,26 +1708,15 @@ static char *_ecommunity_ecom2str(struct ecommunity *ecom, int format, int filte
 				l2mtu = ntohs(l2mtu);
 
 				snprintf(encbuf, sizeof(encbuf), "L2: Cflags %s%s%s%s, MTU %d",
-					 (CHECK_FLAG(flags,
-						     ECOMMUNITY_EVPN_SUBTYPE_LAYER2_ATTR_CONTROL_WORD_FLAG) ||
-					  CHECK_FLAG(flags,
-						     ECOMMUNITY_EVPN_SUBTYPE_LAYER2_ATTR_PRIMARY_PE_FLAG) ||
-					  CHECK_FLAG(flags,
-						     ECOMMUNITY_EVPN_SUBTYPE_LAYER2_ATTR_BACKUP_PE_FLAG))
+					 CHECK_FLAG(flags, EVPN_L2_ATTR_FLAG_PRIMARY |
+								   EVPN_L2_ATTR_FLAG_BACKUP |
+								   EVPN_L2_ATTR_FLAG_CONTROL_WORD)
 						 ? ""
 						 : "none",
-					 CHECK_FLAG(flags,
-						    ECOMMUNITY_EVPN_SUBTYPE_LAYER2_ATTR_PRIMARY_PE_FLAG)
-						 ? "P"
-						 : "",
-					 CHECK_FLAG(flags,
-						    ECOMMUNITY_EVPN_SUBTYPE_LAYER2_ATTR_BACKUP_PE_FLAG)
-						 ? "B"
-						 : "",
-					 CHECK_FLAG(flags,
-						    ECOMMUNITY_EVPN_SUBTYPE_LAYER2_ATTR_CONTROL_WORD_FLAG)
-						 ? "C"
-						 : "",
+					 CHECK_FLAG(flags, EVPN_L2_ATTR_FLAG_PRIMARY) ? "P" : "",
+					 CHECK_FLAG(flags, EVPN_L2_ATTR_FLAG_BACKUP) ? "B" : "",
+					 CHECK_FLAG(flags, EVPN_L2_ATTR_FLAG_CONTROL_WORD) ? "C"
+											   : "",
 					 l2mtu);
 			} else
 				unk_ecom = true;

@@ -11,6 +11,7 @@
 
 #include "bgpd/bgpd.h"
 #include "bgpd/bgp_ecommunity.h"
+#include "bgpd/bgp_evpn_es_word.h"
 #include "bgpd/bgp_evpn_import.h"
 #include "bgpd/bgp_evpn_import_plan.h"
 #include "bgpd/bgp_evpn_vrf_import.h"
@@ -182,6 +183,9 @@ struct evpn_bd {
 
 	/* List of local ESs */
 	struct list *local_es_evi_list;
+
+	/* what the nodes of the ESs say of this one */
+	struct bgp_evpn_bd_words es_words;
 
 	/* whether it still needs the routes that came before it */
 	struct evpn_import_member import;
@@ -707,6 +711,7 @@ static inline void evpn_bd_unlink_from_l3vni(struct evpn_bd *vpn)
 		listnode_delete(vpn->bgp_vrf->l2vnis, vpn);
 
 	bgp_evpn_es_evi_vrf_deref(vpn);
+	bgp_evpn_es_words_ask_all(vpn);
 
 	/* remove the backpointer to the vrf instance */
 	bgp_unlock(vpn->bgp_vrf);

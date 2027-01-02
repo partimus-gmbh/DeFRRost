@@ -25,6 +25,7 @@
 PREDECL_HASH(zebra_neigh_db);
 PREDECL_RBTREE_UNIQ(zebra_neigh_wait);
 PREDECL_RBTREE_UNIQ(zevpn_l2_set);
+PREDECL_RBTREE_UNIQ(zebra_evpn_es_words);
 
 struct zevpn_binding;
 
@@ -108,6 +109,8 @@ struct zebra_evpn {
 
 	/* RB tree of ES-EVIs */
 	struct zebra_es_evi_rb_head es_evi_rb_tree;
+	/* which nodes say that they forward here, of each segment: zebra_evpn_es_word_set() */
+	struct zebra_evpn_es_words_head es_words;
 
 	/* List of local ESs */
 	struct list *local_es_evi_list;

@@ -51,6 +51,7 @@ frr_northbound*
 /bgpd/test_bgp_evpn_es_no_role
 /bgpd/test_bgp_evpn_es_peers
 /bgpd/test_bgp_evpn_es_told
+/bgpd/test_bgp_evpn_es_word
 /bgpd/test_bgp_evpn_stored_routes
 /bgpd/test_bgp_peer_family_clear
 /bgpd/test_bgp_evpn_link_bind
@@ -182,6 +183,8 @@ frr_northbound*
 /lib/test_darr
 /lib/test_event_execute_threads
 /lib/test_evpn_es_forward
+/lib/test_evpn_es_word
+/lib/test_evpn_handover
 /lib/test_tmp_paths
 /lib/test_frrlua
 /lib/test_frrstr_xpath

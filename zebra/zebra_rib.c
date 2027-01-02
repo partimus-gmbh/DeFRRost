@@ -50,6 +50,7 @@
 #include "zebra/zapi_msg.h"
 #include "zebra/zebra_dplane.h"
 #include "zebra/zebra_trace.h"
+#include "zebra/zebra_evpn_es_word.h"
 #include "zebra/zebra_evpn_mh.h"
 #include "zebra/zebra_evpn_adapter.h"
 #include "zebra/zebra_evpn_way.h"
@@ -187,6 +188,7 @@ enum wq_evpn_type {
 	/* zebra's own: a look at the routes that name the tenant vrf_id (struct evpn_look) */
 	WQ_EVPN_WRAPPER_TYPE_LOOK,
 	WQ_EVPN_WRAPPER_TYPE_REMOTE_END,
+	WQ_EVPN_WRAPPER_TYPE_ES_WORD,
 };
 
 /* Wrapper structs for evpn/vxlan workqueue items. */
@@ -222,7 +224,15 @@ struct wq_evpn_wrapper {
 	uint64_t selection;
 	/* the number of the session that said it, RIB_SESSION_KERNEL for NEXT_HOP */
 	uint32_t session;
+	/* of ES_WORD, it ends with the entry */
+	struct evpn_es_word word;
 };
+
+static void wq_evpn_free(struct wq_evpn_wrapper *w)
+{
+	evpn_es_word_clear(&w->word);
+	XFREE(MTYPE_WQ_WRAPPER, w);
+}
 
 enum wq_label_types {
 	WQ_LABEL_FTN_UNINSTALL,
@@ -2633,6 +2643,7 @@ static bool wq_evpn_is_current(const struct wq_evpn_wrapper *w)
 	case WQ_EVPN_WRAPPER_TYPE_REM_MACIP:
 	case WQ_EVPN_WRAPPER_TYPE_REM_VTEP:
 	case WQ_EVPN_WRAPPER_TYPE_REMOTE_END:
+	case WQ_EVPN_WRAPPER_TYPE_ES_WORD:
 		zevpn = zebra_evpn_lookup(w->vni);
 		if (!zevpn || zevpn->incarnation != w->incarnation)
 			return false;
@@ -2810,10 +2821,11 @@ static void process_subq_evpn(struct listnode *lnode)
 			zebra_vxlan_remote_vtep_del(w->vrf_id, w->vni, &w->vtep_ip);
 	} else if (w->type == WQ_EVPN_WRAPPER_TYPE_REMOTE_END) {
 		zebra_evpn_remote_end_vni(w->vni, w->session);
+	} else if (w->type == WQ_EVPN_WRAPPER_TYPE_ES_WORD) {
+		zebra_evpn_es_word_said(w->vni, &w->esi, w->add_p ? &w->word : NULL, w->session);
 	}
 
-
-	XFREE(MTYPE_WQ_WRAPPER, w);
+	wq_evpn_free(w);
 }
 
 /*
@@ -4385,6 +4397,31 @@ int zebra_rib_queue_evpn_remote_end(vni_t vni, uint64_t incarnation, const struc
 	return mq_add_handler(w, rib_meta_queue_evpn_add);
 }
 
+int zebra_rib_queue_evpn_es_word(vni_t vni, uint64_t incarnation, const esi_t *esi,
+				 struct evpn_es_word *word, const struct zserv *client)
+{
+	struct wq_evpn_wrapper *w = XCALLOC(MTYPE_WQ_WRAPPER, sizeof(*w));
+	char buf[ESI_STR_LEN];
+
+	w->type = WQ_EVPN_WRAPPER_TYPE_ES_WORD;
+	w->add_p = word;
+	w->vni = vni;
+	w->incarnation = incarnation;
+	w->esi = *esi;
+	w->session = zserv_client_number(client);
+	if (word) {
+		w->publication = zebra_evpn_publication(vni, incarnation);
+		w->word = *word;
+		*word = (struct evpn_es_word){};
+	}
+
+	if (IS_ZEBRA_DEBUG_RIB_DETAILED)
+		zlog_debug("%s: VNI %u, %s of esi %s enqueued", __func__, vni,
+			   word ? "word" : "end of the word", esi_to_str(esi, buf, sizeof(buf)));
+
+	return mq_add_handler(w, rib_meta_queue_evpn_add);
+}
+
 void zebra_rib_queue_evpn_client_gone(const struct zserv *client)
 {
 	struct list *l = zrouter.mq ? zrouter.mq->subq[META_QUEUE_EVPN] : NULL;
@@ -4402,7 +4439,7 @@ void zebra_rib_queue_evpn_client_gone(const struct zserv *client)
 		 */
 		if (w->session != zserv_client_number(client) || !w->add_p)
 			continue;
-		XFREE(MTYPE_WQ_WRAPPER, w);
+		wq_evpn_free(w);
 		list_delete_node(l, node);
 		meta_queue_item_gone(zrouter.mq);
 		n++;
@@ -4452,7 +4489,7 @@ static void evpn_meta_queue_free(struct meta_queue *mq, struct list *l,
 
 		node->data = NULL;
 
-		XFREE(MTYPE_WQ_WRAPPER, w);
+		wq_evpn_free(w);
 
 		list_delete_node(l, node);
 		meta_queue_item_gone(mq);
