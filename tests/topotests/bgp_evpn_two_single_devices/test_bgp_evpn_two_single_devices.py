@@ -1,0 +1,358 @@
+#!/usr/bin/env python
+# SPDX-License-Identifier: ISC
+#
+# Copyright (c) 2026 Robin Christ for partimus GmbH
+#
+
+"""
+Two single VXLAN devices on one node, a tenant on each, and one remote VTEP
+that both tenants have routes through.
+
+    pe1 --+
+    pe2 --+-- s1 (10.0.0.0/24)
+    pe3 --+
+
+Every node has the tenant red on the device svd1 of the bridge br1 and the
+tenant blue on svd2 of br2. The two devices have the same UDP port and the
+same local address, which the kernel takes when both filter their VNIs
+(vnifilter). pe2 has the L3VNIs of pe1, so pe1 sends to it through the SVI of
+the L3VNI. pe3 has other ones, so pe1's routes to it leave through the single
+VXLAN device itself, with the router MAC of the neighbor on that device.
+
+The kernel keeps its neighbors by device: each of the two devices has the
+VTEP as a neighbor of its own, with the router MAC of the tenant on it, from
+the first route of that tenant to the last one.
+"""
+
+import functools
+import json
+import os
+import sys
+
+import pytest
+
+CWD = os.path.dirname(os.path.realpath(__file__))
+sys.path.append(os.path.join(CWD, "../"))
+
+# pylint: disable=C0413
+from lib import topotest
+from lib.common_config import required_linux_kernel_version
+from lib.mgmt_edit import config_loads_ok, edits_ok, typed_merge, vrf_entry, vrf_xpath
+from lib.topogen import Topogen, get_topogen
+
+pytestmark = [pytest.mark.bgpd, pytest.mark.evpn]
+
+NUMBER = {"pe1": 1, "pe2": 2, "pe3": 3}
+TENANTS = {
+    "red": {"table": 1001, "bridge": "br1", "device": "svd1", "vlan": 50},
+    "blue": {"table": 1002, "bridge": "br2", "device": "svd2", "vlan": 60},
+}
+L3VNI = {
+    "pe1": {"red": 500, "blue": 600},
+    "pe2": {"red": 500, "blue": 600},
+    "pe3": {"red": 510, "blue": 610},
+}
+OTHER = {"red": "blue", "blue": "red"}
+NETWORK = "/frr-bgp:bgp/address-family/ipv4-unicast/network[prefix='%s']"
+# how many looks in a row, one second apart, have to be good
+READS = 3
+
+each_remote = pytest.mark.parametrize("remote", ("pe2", "pe3"))
+each_first = pytest.mark.parametrize("first", ("red", "blue"))
+
+
+def build_topo(tgen):
+    switch = tgen.add_switch("s1")
+    for name in NUMBER:
+        tgen.add_router(name)
+        switch.add_link(tgen.gears[name], "%s-eth0" % name)
+
+
+def _prefix(name):
+    return "10.100.%d.0/24" % NUMBER[name]
+
+
+def _vtep(name):
+    return "10.0.0.%d" % NUMBER[name]
+
+
+def _mac(name, last=0):
+    return "00:00:5e:00:53:%02x" % (NUMBER[name] + last)
+
+
+def _at_once(node, lines):
+    "The commands of lines in one shell, nothing of the test between them"
+    node.cmd_raises(" && ".join(lines))
+
+
+def _add_l3vni(name, tenant, bridge, device):
+    "The commands that put the L3VNI of tenant on device, a port of bridge"
+    vlan, vni = TENANTS[tenant]["vlan"], L3VNI[name][tenant]
+    svi = "svi-%s" % tenant
+    return [
+        "bridge vni add vni %d dev %s" % (vni, device),
+        "bridge vlan add vid %d dev %s" % (vlan, device),
+        "bridge vlan add vid %d dev %s tunnel_info id %d" % (vlan, device, vni),
+        "bridge vlan add vid %d dev %s self" % (vlan, bridge),
+        "ip link add link %s name %s type vlan id %d" % (bridge, svi, vlan),
+        "ip link set %s addrgenmode none" % svi,
+        "ip link set %s master %s" % (svi, tenant),
+        "ip link set %s up" % svi,
+    ]
+
+
+def _del_l3vni(name, tenant, bridge, device):
+    "The commands that take the L3VNI of tenant from device"
+    vlan, vni = TENANTS[tenant]["vlan"], L3VNI[name][tenant]
+    return [
+        "ip link del svi-%s" % tenant,
+        "bridge vlan del vid %d dev %s self" % (vlan, bridge),
+        "bridge vlan del vid %d dev %s tunnel_info id %d" % (vlan, device, vni),
+        "bridge vlan del vid %d dev %s" % (vlan, device),
+        "bridge vni del vni %d dev %s" % (vni, device),
+    ]
+
+
+def _linux(node):
+    name = node.name
+    lines = ["sysctl -w net.ipv4.ip_forward=1"]
+    for tenant, data in TENANTS.items():
+        bridge, device = data["bridge"], data["device"]
+        lines += [
+            "ip link add %s type vrf table %d" % (tenant, data["table"]),
+            "ip link set %s up" % tenant,
+            "ip link add lan-%s type dummy" % tenant,
+            "ip link set lan-%s master %s" % (tenant, tenant),
+            "ip link set lan-%s up" % tenant,
+            "ip link add %s address %s type bridge stp_state 0 vlan_filtering 1"
+            % (bridge, _mac(name)),
+            "ip link set %s addrgenmode none" % bridge,
+            "ip link set %s up" % bridge,
+            "ip link add %s type vxlan dstport 4789 local %s nolearning"
+            " external vnifilter" % (device, _vtep(name)),
+            "ip link set %s master %s addrgenmode none" % (device, bridge),
+            "bridge link set dev %s vlan_tunnel on learning off" % device,
+        ]
+        lines += _add_l3vni(name, tenant, bridge, device)
+        lines.append("ip link set %s up" % device)
+    _at_once(node, lines)
+
+
+def setup_module(mod):
+    if not topotest.platform_has_vrf() or not topotest.platform_has_evpn():
+        pytest.skip("platform does not support VRF or EVPN")
+    if required_linux_kernel_version("5.18") is not True:
+        pytest.skip("Linux kernel >= 5.18 is required for vnifilter")
+
+    tgen = Topogen(build_topo, mod.__name__)
+    tgen.start_topology()
+    for name in NUMBER:
+        _linux(tgen.gears[name])
+        tgen.gears[name].load_frr_config(os.path.join(CWD, name, "frr.conf"))
+    tgen.start_router()
+
+
+def teardown_module(_mod):
+    get_topogen().stop_topology()
+
+
+def _json(node, command):
+    out = node.cmd_raises(command).strip()
+    return json.loads(out) if out else []
+
+
+def _neighbors(remote):
+    "The MAC address pe1's kernel has for remote's VTEP, by single VXLAN device"
+    pe1 = get_topogen().gears["pe1"]
+    found = {}
+    for data in TENANTS.values():
+        device = data["device"]
+        macs = [
+            entry.get("lladdr")
+            for entry in _json(pe1, "ip -j neigh show dev %s" % device)
+            if entry["dst"] == _vtep(remote)
+        ]
+        found[device] = macs[0] if macs else None
+    return found
+
+
+def _reached(remote):
+    "The tenants in which pe1 reaches remote's network"
+    pe1 = get_topogen().gears["pe1"]
+    ping = "ip vrf exec %s ping -c 1 -W 1 -I 10.100.1.1 10.100.%d.1"
+    return [
+        tenant
+        for tenant in TENANTS
+        if " 0% packet loss" in pe1.cmd(ping % (tenant, NUMBER[remote]))
+    ]
+
+
+def _state(remote):
+    return {"neighbors": _neighbors(remote), "reached": _reached(remote)}
+
+
+def _expect(remote, what, neighbors, reached, count=40):
+    """pe1's kernel has neighbors for remote's VTEP and pe1 reaches remote in
+    the tenants of reached, in READS looks one after the other"""
+    want = {
+        "neighbors": neighbors,
+        "reached": [tenant for tenant in TENANTS if tenant in reached],
+    }
+    good = []
+
+    def look():
+        state = _state(remote)
+        if state != want:
+            good.clear()
+            return state
+        good.append(state)
+        return want if len(good) >= READS else "%d good looks" % len(good)
+
+    ok, got = topotest.run_and_expect(look, want, count=count, wait=1)
+    assert ok, "%s, %s: %s, not %s" % (remote, what, got, want)
+
+
+def _advertise(remote, tenant, there):
+    "remote advertises its network in tenant, or no longer"
+    node = get_topogen().gears[remote]
+    if there:
+        network = {"network": [{"prefix": _prefix(remote)}]}
+        content = {"frr-bgp:bgp": {"address-family": {"ipv4-unicast": network}}}
+        edits_ok(node, [typed_merge(node, tenant, content)])
+    else:
+        path = vrf_xpath(tenant, NETWORK % _prefix(remote))
+        edits_ok(node, [("delete", path, None)])
+
+
+def _advertises(remote, tenant):
+    bgp = vrf_entry(get_topogen().gears[remote], tenant).get("frr-bgp:bgp", {})
+    unicast = bgp.get("address-family", {}).get("ipv4-unicast", {})
+    return bool(unicast.get("network"))
+
+
+def _by_device(macs):
+    "The MAC addresses of macs, by the device of their tenant in the setup"
+    return {TENANTS[tenant]["device"]: mac for tenant, mac in macs.items()}
+
+
+def _nothing_left(remote):
+    """pe1 has no route to remote any more. A neighbor that is still there is
+    the fault of an earlier test, which has failed for it: it goes by hand, so
+    that the next one finds its own fault"""
+    pe1 = get_topogen().gears["pe1"]
+    nothing = {"neighbors": _by_device(dict.fromkeys(TENANTS)), "reached": []}
+    functor = functools.partial(_state, remote)
+    if topotest.run_and_expect(functor, nothing, count=20, wait=1)[0]:
+        return
+    for device, mac in _neighbors(remote).items():
+        if mac:
+            pe1.cmd_raises("ip neigh del %s dev %s" % (_vtep(remote), device))
+    _expect(remote, "all withdrawn", nothing["neighbors"], [])
+
+
+def _start(remote, macs, tenants):
+    """remote has the router MAC of macs in each tenant and advertises its
+    network again, in one of tenants after the other: each device of pe1 has
+    the MAC address of its own tenant, pe1 reaches those tenants"""
+    tgen = get_topogen()
+    for name in NUMBER:
+        assert not tgen.gears[name].check_router_running()
+    for tenant in TENANTS:
+        if _advertises(remote, tenant):
+            _advertise(remote, tenant, False)
+    _nothing_left(remote)
+    lines = []
+    for tenant, mac in macs.items():
+        for device in (TENANTS[tenant]["bridge"], "svi-%s" % tenant):
+            lines.append("ip link set %s address %s" % (device, mac))
+    _at_once(tgen.gears[remote], lines)
+    there = dict.fromkeys(TENANTS)
+    for tenant in tenants:
+        _advertise(remote, tenant, True)
+        there[tenant] = macs[tenant]
+        what = "%s has a route" % tenant
+        _expect(remote, what, _by_device(there), [t for t in there if there[t]])
+
+
+def _move(node, tenant, new, old):
+    "The L3VNI of tenant leaves the device of the tenant old for that of new"
+    places = [(TENANTS[t]["bridge"], TENANTS[t]["device"]) for t in (old, new)]
+    lines = _del_l3vni(node.name, tenant, *places[0])
+    _at_once(node, lines + _add_l3vni(node.name, tenant, *places[1]))
+
+
+def _one_mac(remote):
+    return dict.fromkeys(TENANTS, _mac(remote))
+
+
+def _two_macs(remote):
+    return {"red": _mac(remote), "blue": _mac(remote, 0x10)}
+
+
+def test_the_configuration_loads():
+    for name in NUMBER:
+        config_loads_ok(get_topogen().gears[name])
+
+
+@each_first
+@each_remote
+@pytest.mark.parametrize("macs", (_one_mac, _two_macs), ids=("one-mac", "two-macs"))
+def test_neighbor_leaves_with_the_last_route_of_its_device(remote, first, macs):
+    """The routes of one tenant leave, then those of the other one: the
+    neighbor of each device goes with the routes over it and not before"""
+    macs = macs(remote)
+    _start(remote, macs, (first, OTHER[first]))
+    _advertise(remote, first, False)
+    left = {**macs, first: None}
+    what = "%s is withdrawn" % first
+    _expect(remote, what, _by_device(left), [OTHER[first]])
+    _advertise(remote, OTHER[first], False)
+    nothing = dict.fromkeys(TENANTS)
+    _expect(remote, "both are withdrawn", _by_device(nothing), [])
+
+
+@each_first
+@each_remote
+def test_device_goes_down_and_up(remote, first):
+    """The VTEP has another router MAC in each tenant. The device of the
+    tenant whose route came first goes down and up: it has the MAC address of
+    its own tenant again"""
+    macs = _two_macs(remote)
+    _start(remote, macs, (first, OTHER[first]))
+    device = TENANTS[first]["device"]
+    _at_once(
+        get_topogen().gears["pe1"],
+        ["ip link set %s down" % device, "ip link set %s up" % device],
+    )
+    _expect(remote, "%s was down" % device, _by_device(macs), TENANTS)
+
+
+@each_remote
+def test_l3vni_moves_to_the_other_device(remote):
+    """The L3VNI of red moves from svd1 to svd2, where blue then has a route
+    through the same VTEP with the same router MAC, and back. The neighbor
+    moves with it, and svd2 keeps its own for blue"""
+    mac = _mac(remote)
+    pe1 = get_topogen().gears["pe1"]
+    _start(remote, _one_mac(remote), ("red",))
+    _move(pe1, "red", "blue", "red")
+    try:
+        _expect(remote, "red on svd2", {"svd1": None, "svd2": mac}, ["red"])
+        _advertise(remote, "blue", True)
+        _expect(remote, "both on svd2", {"svd1": None, "svd2": mac}, TENANTS)
+    finally:
+        _move(pe1, "red", "red", "blue")
+    _expect(remote, "red is back", {"svd1": mac, "svd2": mac}, TENANTS)
+    _advertise(remote, "blue", False)
+    _expect(remote, "blue is withdrawn", {"svd1": mac, "svd2": None}, ["red"])
+
+
+def test_memory_leak():
+    tgen = get_topogen()
+    if not tgen.is_memleak_enabled():
+        pytest.skip("Memory leak test/report is disabled")
+    tgen.report_memory_leaks()
+
+
+if __name__ == "__main__":
+    sys.exit(pytest.main(["-s"] + sys.argv[1:]))
