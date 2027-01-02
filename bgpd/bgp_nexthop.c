@@ -25,6 +25,7 @@
 #include "bgpd/bgp_route.h"
 #include "bgpd/bgp_attr.h"
 #include "bgpd/bgp_nexthop.h"
+#include "bgpd/bgp_evpn_gateway_owner.h"
 #include "bgpd/bgp_nht.h"
 #include "bgpd/bgp_debug.h"
 #include "bgpd/bgp_damp.h"
@@ -92,6 +93,7 @@ struct bgp_nexthop_cache *bnc_new(struct bgp_nexthop_cache_head *tree, struct pr
 void bnc_free(struct bgp_nexthop_cache *bnc)
 {
 	bgp_nht_entry_release(bnc);
+	evpn_gw_free(&bnc->gateway);
 	bnc_nexthop_free(bnc);
 	bgp_nexthop_cache_del(bnc->tree, bnc);
 	XFREE(MTYPE_BGP_NEXTHOP_CACHE, bnc);
@@ -605,6 +607,7 @@ void bgp_connected_add(struct bgp *bgp, struct connected *ifc)
 		else
 			bc = bgp_connected_ref_new(dest);
 		bc->refcnt++;
+		evpn_gw_connected_changed(bgp, &p);
 	}
 
 	/* If it's a BGP unnumbered get her flowing if necessary. */
@@ -640,6 +643,20 @@ void bgp_connected_delete(struct bgp *bgp, struct connected *ifc)
 
 	/* the lock of the lookup */
 	bgp_dest_unlock_node(dest);
+	evpn_gw_connected_changed(bgp, &p);
+}
+
+int bgp_connected_len(const struct bgp *bgp, const struct prefix *address)
+{
+	struct bgp_dest *dest = bgp_node_match(bgp->connected_table[family2afi(address->family)],
+					       address);
+	int len = -1;
+
+	if (dest) {
+		len = bgp_dest_get_prefix(dest)->prefixlen;
+		bgp_dest_unlock_node(dest);
+	}
+	return len;
 }
 
 /*
@@ -1142,6 +1159,8 @@ static void bgp_show_nexthop(struct vty *vty, struct bgp *bgp, struct bgp_nextho
 	json_object *json_last_update = NULL;
 	json_object *json_nexthop = NULL;
 	char time_buf[64];
+	const char *state;
+	char why[128];
 
 	if (uj)
 		json_nexthop = json_object_new_object();
@@ -1231,6 +1250,13 @@ static void bgp_show_nexthop(struct vty *vty, struct bgp *bgp, struct bgp_nextho
 			if (!CHECK_FLAG(bnc->flags, BGP_NEXTHOP_REGISTERED))
 				vty_out(vty, "  Is not Registered\n");
 		}
+	}
+	if (bnc->gateway) {
+		state = evpn_gw_show(bnc->gateway, why, sizeof(why));
+		if (uj)
+			json_object_string_add(json_nexthop, "gatewayState", state);
+		else
+			vty_out(vty, "  Gateway: %s\n", why);
 	}
 	if (uj)
 		json_object_boolean_add(json_nexthop, "mustBeConnected",

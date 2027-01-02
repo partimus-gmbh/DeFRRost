@@ -49,10 +49,12 @@
 
 #include "bgpd/bgpd.h"
 #include "bgpd/bgp_evpn.h"
+#include "bgpd/bgp_evpn_gateway_owner.h"
 #include "bgpd/bgp_evpn_cfg.h"
 #include "bgpd/bgp_evpn_private.h"
 #include "bgpd/bgp_model_evpn.h"
 #include "bgpd/bgp_nexthop.h"
+#include "bgpd/bgp_nht.h"
 #include "bgpd/bgp_zebra.h"
 
 #include "tests/bgpd/test_bgp_model_evpn_bd_tenant.h"
@@ -437,20 +439,18 @@ static void counts_reset(void)
  */
 static bool resolves_gateway(const struct tenant *tenant)
 {
-	struct nexthop nexthop = { .ifindex = SVI(100) };
-	struct bgp_nexthop_cache bnc = { .bgp = instance(tenant), .nexthop = &nexthop };
+	struct bgp_nexthop_cache bnc = { .bgp = instance(tenant),
+					 .answer_place.kind = ZAPI_NHT_PLACE_BD };
 	struct ethaddr mac = { .octet = { 0x02, 0, 0, 0, 3, 1 } };
 	struct ipaddr ip;
 	esi_t esi = {};
-	bool out;
+	bool bound;
 
 	str2ipaddr("10.10.100.11", &ip);
 	str2prefix("10.10.100.11/32", &bnc.prefix);
+	given("bd100 has a name", bgp_model_evpn_vni_name(100, &bnc.answer_place.bd));
 	given("the host added", bgp_evpn_local_macip_add(base, 100, &mac, &ip, 0, 0, 0, &esi) == 0);
-	base->resolve_overlay_index = true;
-	out = bgp_evpn_is_gateway_ip_resolved(&bnc);
-	base->resolve_overlay_index = false;
-	return out;
+	return bgp_evpn_gateway_place(&bnc, &bound) == EVPN_GW_PLACE_LINKED && bound;
 }
 
 /* Everything of the case before gone; the first commit is the case's. */
@@ -688,12 +688,34 @@ static void connect_l3vni_cases(void)
 	      linked(100, &red));
 }
 
-/*
- * nht's answer for the gateway IP 10.10.100.11 of a prefix route of RED,
- * over bd100's SVI or over the one of RED's L3VNI: reachable, and resolved
- * as bgpd says now.
- */
-static struct bgp_nexthop_cache *gateway_answer(ifindex_t ifindex)
+/* The judgment that is due comes now. */
+static void judged(struct bgp *tenant)
+{
+	struct evpn_gw_work *work = tenant->evpn_gateways;
+	struct event ev = { .arg = work, .master = bm->master };
+	void (*run)(struct event *event);
+
+	if (!work || !work->t_judge)
+		return;
+	run = work->t_judge->func;
+	event_cancel(&work->t_judge);
+	run(&ev);
+}
+
+/* zebra's answer has the subnet in the bridge domain vni, 0: in none */
+static void placed(struct bgp_nexthop_cache *bnc, vni_t vni)
+{
+	bnc->answer_place = (struct zapi_nht_place){ .kind = ZAPI_NHT_PLACE_NONE };
+	if (vni) {
+		bnc->answer_place.kind = ZAPI_NHT_PLACE_BD;
+		given("the bridge domain has a name",
+		      bgp_model_evpn_vni_name(vni, &bnc->answer_place.bd));
+	}
+	evpn_gw_answered(bnc->gateway, true);
+}
+
+/* zebra's answer for the gateway IP 10.10.100.11 of a prefix route of RED: a subnet in vni. */
+static struct bgp_nexthop_cache *gateway_answer(vni_t vni)
 {
 	struct bgp *bgp = instance(&red);
 	struct bgp_nexthop_cache *bnc;
@@ -702,18 +724,30 @@ static struct bgp_nexthop_cache *gateway_answer(ifindex_t ifindex)
 	str2prefix("10.10.100.11/32", &p);
 	bnc = bnc_new(&bgp->nexthop_cache_table[AFI_IP], &p, 0, 0, true, false);
 	bnc->bgp = bgp;
+	bnc->gateway = evpn_gw_new(bnc);
 	bnc->nexthop = nexthop_new();
 	bnc->nexthop->type = NEXTHOP_TYPE_IPV4_IFINDEX;
-	bnc->nexthop->ifindex = ifindex;
-	SET_FLAG(bnc->flags, bgp_evpn_is_gateway_ip_resolved(bnc) ? BGP_NEXTHOP_VALID
-								  : BGP_NEXTHOP_EVPN_INCOMPLETE);
+	bnc->nexthop->ifindex = SVI(vni);
+	bnc->nexthop_num = 1;
+	bnc->answer_type = ZEBRA_ROUTE_CONNECT;
+	str2prefix("10.10.100.0/24", &bnc->resolved_prefix);
+	placed(bnc, vni);
 	return bnc;
 }
 
-static bool resolved(const struct bgp_nexthop_cache *bnc)
+static bool resolved(struct bgp_nexthop_cache *bnc)
 {
-	return CHECK_FLAG(bnc->flags, BGP_NEXTHOP_VALID) &&
+	judged(bnc->bgp);
+	return bnc->gateway->told.resolved && CHECK_FLAG(bnc->flags, BGP_NEXTHOP_VALID) &&
 	       !CHECK_FLAG(bnc->flags, BGP_NEXTHOP_EVPN_INCOMPLETE);
+}
+
+/* What the subnet's bridge domain says now, whatever was judged before */
+static bool known_in_the_subnet(const struct bgp_nexthop_cache *bnc)
+{
+	bool bound;
+
+	return bgp_evpn_gateway_place(bnc, &bound) == EVPN_GW_PLACE_LINKED && bound;
 }
 
 /* A host of bd100 that zebra reported is the gateway of a prefix route of RED. */
@@ -729,8 +763,8 @@ static void gateway_cases(void)
 	bgp_evpn_resolve_overlay_index_set(base);
 	given("the host added", bgp_evpn_local_macip_add(base, 100, &mac, &ip, 0, 0, 0, &esi) == 0);
 
-	bnc = gateway_answer(SVI(red.l3vni));
-	given("resolved over the SVI of RED's L3VNI", resolved(bnc));
+	bnc = gateway_answer(100);
+	given("resolved in the subnet of bd100", resolved(bnc));
 	add_svi(100, 0, VRF_DEFAULT);
 	given("bd100 live without an SVI", live(100) && linked(100, NULL));
 	check("a gateway known locally, its bridge domain loses its SVI: unresolved at once",
@@ -741,7 +775,7 @@ static void gateway_cases(void)
 	      resolved(bnc));
 	bnc_free(bnc);
 
-	bnc = gateway_answer(SVI(100));
+	bnc = gateway_answer(100);
 	given("resolved over bd100's SVI", resolved(bnc));
 	l3vni_del(&red);
 	given("bd100 linked to none", live(100) && linked(100, NULL));
@@ -749,22 +783,12 @@ static void gateway_cases(void)
 	l3vni_add(&red);
 	given("bd100 linked to RED", linked(100, &red));
 	check("a gateway known locally, RED's L3VNI back: resolved at once", resolved(bnc));
-	add_svi(100, SVI(200), RED_ID);
-	given("bd100 linked to RED with another SVI", linked(100, &red));
-	check("a gateway known locally, its bridge domain gets another SVI: unresolved at once",
+	placed(bnc, 0);
+	check("a gateway known locally, its subnet is in no bridge domain any more: unresolved at once",
 	      !resolved(bnc));
 	bnc_free(bnc);
 
 	bgp_evpn_resolve_overlay_index_unset(base);
-}
-
-/* The bridge domain the SVI hash has at svi, 0 for none. */
-static vni_t svi_holder(ifindex_t svi)
-{
-	struct evpn_bd key = { .svi_ifindex = svi };
-	const struct evpn_bd *vpn = hash_lookup(base->evpn_bd_svi_hash, &key);
-
-	return vpn ? vpn->vni : 0;
 }
 
 /* The host 10.10.100.11 of vni as zebra reports it. */
@@ -792,139 +816,164 @@ static void fresh_red_two(void)
 	bgp_evpn_resolve_overlay_index_set(base);
 	host_add(200);
 	given("both linked to RED", linked(100, &red) && linked(200, &red));
-	given("each has its SVI", svi_holder(SVI(100)) == 100 && svi_holder(SVI(200)) == 200);
 }
 
-/* An SVI passes from one bridge domain to another. */
-static void svi_cases(void)
+static struct interface *device(ifindex_t ifindex)
+{
+	char name[IFNAMSIZ];
+	struct interface *ifp;
+
+	snprintfrr(name, sizeof(name), "svi%u", ifindex);
+	ifp = if_get_by_name(name, RED_ID, "RED");
+	if_set_index(ifp, ifindex);
+	return ifp;
+}
+
+static void device_up(struct interface *ifp, bool up)
+{
+	ifp->status = ZEBRA_INTERFACE_ACTIVE;
+	COND_FLAG(ifp->flags, IFF_UP | IFF_RUNNING, up);
+	if (up)
+		bgp_nht_ifp_up(ifp);
+	else
+		bgp_nht_ifp_down(ifp);
+}
+
+/* The route to the gateway is over two devices: it is used while one of them is up. */
+static void device_cases(void)
 {
 	struct bgp_nexthop_cache *bnc;
+	struct interface *one, *two;
 
-	/* zebra goes, bd100 loses its device, bd200 gets bd100's SVI, zebra is back */
 	fresh_red_two();
-	bnc = gateway_answer(SVI(100));
-	given("unknown behind bd100's SVI", !resolved(bnc));
-	connected = false;
-	reconnect();
-	l3vni_add(&red);
-	add_svi(200, SVI(100), RED_ID);
-	host_add(200);
-	given("bd100 still there", live(100) && linked(200, &red));
-	echo();
-	given("bd100 gone, bd200 there", !live(100) && live(200) && linked(200, &red));
-	check("zebra again, bd100's SVI is bd200's now, its add before the echo: bd200 has the SVI",
-	      svi_holder(SVI(100)) == 200);
-	check("zebra again, bd100's SVI is bd200's now, its add before the echo: its host is a gateway",
-	      resolved(bnc));
+	one = device(SVI(100));
+	two = device(SVI(200));
+	device_up(one, true);
+	device_up(two, true);
+	bnc = gateway_answer(200);
+	bnc->nexthop->next = nexthop_new();
+	bnc->nexthop->next->type = NEXTHOP_TYPE_IPV4_IFINDEX;
+	bnc->nexthop->next->ifindex = SVI(100);
+	bnc->nexthop_num = 2;
+	given("resolved over two devices", resolved(bnc));
+	device_up(two, false);
+	check("one device of the route to a gateway goes down: a gateway still", resolved(bnc));
+	device_up(one, false);
+	check("the last device of the route to a gateway goes down: no gateway", !resolved(bnc));
+	device_up(two, true);
+	check("a device is up again and zebra says nothing: a gateway at once", resolved(bnc));
 	bnc_free(bnc);
-
-	fresh_red_two();
-	bnc = gateway_answer(SVI(100));
-	add_svi(200, SVI(100), RED_ID);
-	check("two bridge domains with one SVI: the first has it", svi_holder(SVI(100)) == 100);
-	add(200, RED_ID);
-	check("the second one goes back to its own SVI: the first keeps its own",
-	      svi_holder(SVI(100)) == 100 && svi_holder(SVI(200)) == 200);
-	add_svi(200, SVI(100), RED_ID);
-	del(100);
-	check("the first one deleted by zebra: the second has the SVI and its host is a gateway",
-	      svi_holder(SVI(100)) == 200 && resolved(bnc));
-	bnc_free(bnc);
-
-	fresh_red_two();
-	add_svi(100, SVI(200), RED_ID);
-	add_svi(200, SVI(100), RED_ID);
-	check("two bridge domains change their SVIs: each has the other's",
-	      svi_holder(SVI(100)) == 200 && svi_holder(SVI(200)) == 100);
+	if_delete(&one);
+	if_delete(&two);
 	bgp_evpn_resolve_overlay_index_unset(base);
 }
 
-/* what the walk of the SVIs expects: who has an SVI and who waits, in their order */
-struct svi_queue {
-	unsigned int n;
-	vni_t vnis[array_size(bds)];
-};
-
-static void svi_queue_drop(struct svi_queue *queue, vni_t vni)
+static bool shown(struct bgp_nexthop_cache *bnc, const char *state, const char *why)
 {
-	unsigned int kept = 0;
+	char got[128];
 
-	for (unsigned int i = 0; i < queue->n; i++)
-		if (queue->vnis[i] != vni)
-			queue->vnis[kept++] = queue->vnis[i];
-	queue->n = kept;
+	judged(bnc->bgp);
+	return strmatch(evpn_gw_show(bnc->gateway, got, sizeof(got)), state) && strmatch(got, why);
+}
+
+/* What the show says while zebra does not know its route well, and of a route that discards. */
+static void reason_cases(void)
+{
+	struct bgp_nexthop_cache *bnc;
+
+	fresh_red_two();
+	bnc = gateway_answer(200);
+	given("used in bd200", shown(bnc, "resolved", "in the bridge domain of VNI 200"));
+	bnc_free(bnc);
+	bnc = gateway_answer(0);
+	bnc->answer_place.kind = ZAPI_NHT_PLACE_UNKNOWN;
+	evpn_gw_answered(bnc->gateway, true);
+	check("the show of a gateway: the bridge domain of its subnet is not known yet",
+	      shown(bnc, "waiting", "the bridge domain of its subnet is not known yet"));
+	bnc->answer_type = ZEBRA_ROUTE_BGP;
+	bnc->answer_source = ZAPI_NHT_SOURCE_UNKNOWN;
+	bnc->resolved_prefix = bnc->prefix;
+	evpn_gw_answered(bnc->gateway, true);
+	check("the show of a gateway: what its host route is of is not known yet",
+	      shown(bnc, "waiting", "it is not known yet what its host route is of"));
+	bnc->nexthop->type = NEXTHOP_TYPE_BLACKHOLE;
+	evpn_gw_answered(bnc->gateway, true);
+	check("the show of a gateway: its route is a blackhole",
+	      shown(bnc, "no-route", "its route is a blackhole"));
+	bnc_free(bnc);
+	bgp_evpn_resolve_overlay_index_unset(base);
+}
+
+/* The subnet of the gateway passes from one bridge domain to another. */
+static void subnet_cases(void)
+{
+	struct bgp_nexthop_cache *bnc;
+
+	fresh_red_two();
+	bnc = gateway_answer(100);
+	check("the host is in another bridge domain than the subnet: no gateway", !resolved(bnc));
+	placed(bnc, 200);
+	check("the subnet is in the bridge domain of the host now: a gateway at once",
+	      resolved(bnc));
+	placed(bnc, 100);
+	given("the subnet is back in bd100", !resolved(bnc));
+	host_add(100);
+	check("the host appears in the subnet's bridge domain: a gateway at once", resolved(bnc));
+	del(100);
+	check("the subnet's bridge domain is deleted by zebra: no gateway at once", !resolved(bnc));
+	bnc_free(bnc);
+	bgp_evpn_resolve_overlay_index_unset(base);
 }
 
 /*
- * Every sequence of SVI_STEPS messages about three bridge domains: an add
- * without an SVI or with one of two, or a delete. After each the first of
- * those that have an SVI holds it, and the gateway behind the first SVI is
+ * Every sequence of STEPS messages about three bridge domains: an add without an
+ * SVI or with one of two, or a delete. After each the gateway in bd200's subnet is
  * what the question asked now says.
  */
-#define SVI_STEPS 4
+#define STEPS 4
 
-static void svi_walk_case(void)
+static void subnet_walk_case(void)
 {
-	const ifindex_t svis[] = { SVI(100), SVI(200) };
-	const unsigned int ops = array_size(bds) * (array_size(svis) + 2);
-	unsigned int sequences = 1, wrong_holder = 0, wrong_gateway = 0, gateways = 0;
-	unsigned int op, what, sequence;
-	struct svi_queue queues[array_size(svis)] = {};
+	const ifindex_t svis[] = { 0, SVI(100), SVI(200) };
+	const unsigned int ops = array_size(bds) * (array_size(svis) + 1);
+	unsigned int sequences = 1, wrong = 0, gateways = 0;
 	struct bgp_nexthop_cache *bnc;
-	vni_t vni;
 
 	fresh_red_two();
 	declare(300, "RED");
 	commit();
 	/* the commit has set it as the tree has it */
 	bgp_evpn_resolve_overlay_index_set(base);
-	bnc = gateway_answer(svis[0]);
-	for (unsigned int i = 0; i < SVI_STEPS; i++)
+	bnc = gateway_answer(200);
+	for (unsigned int i = 0; i < STEPS; i++)
 		sequences *= ops;
 	for (unsigned int s = 0; s < sequences; s++) {
+		unsigned int sequence = s;
+
 		for (size_t i = 0; i < array_size(bds); i++)
 			del(bds[i].vni);
-		memset(queues, 0, sizeof(queues));
-		if (hashcount(base->evpn_bd_svi_hash))
-			wrong_holder++;
-		sequence = s;
-		for (unsigned int step = 0; step < SVI_STEPS; step++, sequence /= ops) {
-			op = sequence % ops;
-			vni = bds[op % array_size(bds)].vni;
-			/* the SVI of that number, then none, then the delete */
-			what = op / array_size(bds);
-			for (size_t q = 0; q < array_size(svis); q++) {
-				/* an add with the SVI it has changes nothing */
-				if (what == q && live(vni) &&
-				    evpn_bd_lookup(base, vni)->svi_ifindex == svis[q])
-					continue;
-				svi_queue_drop(&queues[q], vni);
-				if (what == q)
-					queues[q].vnis[queues[q].n++] = vni;
-			}
-			if (what == array_size(svis) + 1) {
+		for (unsigned int step = 0; step < STEPS; step++, sequence /= ops) {
+			const unsigned int op = sequence % ops;
+			const vni_t vni = bds[op % array_size(bds)].vni;
+			const unsigned int what = op / array_size(bds);
+			const bool was_live = live(vni);
+
+			if (what == array_size(svis)) {
 				del(vni);
 			} else {
-				bool was_live = live(vni);
-
-				add_svi(vni, what < array_size(svis) ? svis[what] : 0, RED_ID);
+				add_svi(vni, svis[what], RED_ID);
 				if (vni == 200 && !was_live)
 					host_add(vni);
 			}
-			for (size_t q = 0; q < array_size(svis); q++)
-				if (svi_holder(svis[q]) != (queues[q].n ? queues[q].vnis[0] : 0))
-					wrong_holder++;
-			if (resolved(bnc) != bgp_evpn_is_gateway_ip_resolved(bnc))
-				wrong_gateway++;
+			wrong += resolved(bnc) != known_in_the_subnet(bnc);
 			gateways += resolved(bnc);
 		}
 	}
-	printf("%u sequences of %u messages about SVIs, %u wrong holders, %u wrong gateways, %u times resolved\n",
-	       sequences, SVI_STEPS, wrong_holder, wrong_gateway, gateways);
+	printf("%u sequences of %u messages, %u wrong gateways, %u times resolved\n", sequences,
+	       STEPS, wrong, gateways);
 	given("the gateway resolved in some sequences", gateways);
-	check("every sequence of messages: an SVI is held by the first that has it", !wrong_holder);
-	check("every sequence of messages: a gateway behind an SVI is looked at when its holder changes",
-	      !wrong_gateway);
+	check("every sequence of messages: a gateway is looked at when its bridge domain changes",
+	      !wrong);
 	bnc_free(bnc);
 	bgp_evpn_resolve_overlay_index_unset(base);
 }
@@ -1168,8 +1217,10 @@ int main(int argc, char **argv)
 	connect_cases();
 	connect_l3vni_cases();
 	gateway_cases();
-	svi_cases();
-	svi_walk_case();
+	subnet_cases();
+	device_cases();
+	reason_cases();
+	subnet_walk_case();
 	vrf_number_case();
 	crossed_names_case();
 	remade_cases();

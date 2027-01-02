@@ -59,6 +59,7 @@ for case in [
     "a table is complete when nothing holds it",
     "a table waits for the open questions of a tenant",
     "a table waits for the open questions of the EVPN instance",
+    "a table waits for the judgment of a gateway IP",
     "every route of a bridge domain is selected before EVPN is complete",
     "a table ends in every order, no neighbor",
     "a table ends in every order, no neighbor, fib suppress",

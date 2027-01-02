@@ -83,6 +83,7 @@
 #include "bgpd/bgp_encap_types.h"
 #include "bgpd/bgp_encap_tlv.h"
 #include "bgpd/bgp_evpn.h"
+#include "bgpd/bgp_evpn_gateway_owner.h"
 #include "bgpd/bgp_evpn_mh.h"
 #include "bgpd/bgp_evpn_hold.h"
 #include "bgpd/bgp_evpn_immutable.h"
@@ -13262,6 +13263,7 @@ void route_vty_out_detail(struct vty *vty, struct bgp *bgp, struct bgp_dest *bn,
 	struct attr *attr = pattr ? pattr : path->attr;
 	time_t tbuf;
 	char timebuf[32];
+	const struct prefix *hidden;
 	json_object *json_bestpath = NULL;
 	json_object *json_cluster_list = NULL;
 	json_object *json_cluster_list_list = NULL;
@@ -14047,6 +14049,13 @@ skip_nexthop:
 
 	if (!json_paths)
 		vty_out(vty, "\n");
+
+	hidden = evpn_gw_path_hides(path);
+	if (hidden && json_paths)
+		json_object_string_addf(json_path, "hidesGateway", "%pFXh", hidden);
+	else if (hidden)
+		vty_out(vty, "      Hides the gateway %pFXh, not %s\n", hidden,
+			path->sub_type == BGP_ROUTE_AGGREGATE ? "installed" : "used");
 
 	/* Line 4 display Community */
 	if (bgp_attr_exists(attr, BGP_ATTR_COMMUNITIES)) {

@@ -26,6 +26,10 @@ extern struct bgp_path_nht_result __wrap_bgp_path_nht_sync(struct bgp_path_info 
 extern bool __wrap_bgp_mac_exist(const struct ethaddr *mac);
 extern void __real_vpn_leak_from_vrf_withdraw(struct bgp *to_bgp, struct bgp *from_bgp,
 					      struct bgp_path_info *path_vrf);
+extern void __wrap_bgp_aggregate_increment(struct bgp *bgp, const struct prefix *p,
+					   struct bgp_path_info *pi, afi_t afi, safi_t safi);
+extern void __real_bgp_aggregate_increment(struct bgp *bgp, const struct prefix *p,
+					   struct bgp_path_info *pi, afi_t afi, safi_t safi);
 extern void __wrap_vpn_leak_from_vrf_withdraw(struct bgp *to_bgp, struct bgp *from_bgp,
 					      struct bgp_path_info *path_vrf);
 extern bool __real_bgp_evpn_path_es_link(struct bgp_path_info *pi, vni_t vni, const esi_t *esi);

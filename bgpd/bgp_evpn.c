@@ -33,7 +33,7 @@
 #include "bgpd/bgp_evpn_vrf_import.h"
 #include "bgpd/bgp_evpn_bd_link.h"
 #include "bgpd/bgp_evpn_df.h"
-#include "bgpd/bgp_evpn_gateway.h"
+#include "bgpd/bgp_evpn_gateway_owner.h"
 #include "bgpd/bgp_evpn_mh.h"
 #include "bgpd/bgp_ecommunity.h"
 #include "bgpd/bgp_encap_types.h"
@@ -86,21 +86,8 @@ DEFINE_MTYPE_STATIC(BGPD, BGP_EVPN_VRF_WILDCARD_IRT_NODE,
 /*
  * Static function declarations
  */
-static void bgp_evpn_remote_ip_hash_init(struct evpn_bd *evpn);
-static void bgp_evpn_remote_ip_hash_destroy(struct evpn_bd *evpn, bool force);
-static void bgp_evpn_remote_ip_hash_add(struct evpn_bd *vpn, struct bgp_path_info *pi);
-static void bgp_evpn_remote_ip_hash_del(struct evpn_bd *vpn, struct bgp_path_info *pi);
-static void bgp_evpn_remote_ip_hash_iterate(struct evpn_bd *vpn,
-					    void (*func)(struct hash_bucket *, void *), void *arg);
-static void evpn_bd_link_to_svi_hash(struct bgp *bgp, struct evpn_bd *vpn);
-static void evpn_bd_unlink_from_svi_hash(struct bgp *bgp, struct evpn_bd *vpn);
-static unsigned int evpn_bd_svi_hash_key_make(const void *p);
-static bool evpn_bd_svi_hash_cmp(const void *p1, const void *p2);
-static void bgp_evpn_gateway_ip_unresolve(struct evpn_bd *vpn, struct ipaddr *addr, bool force);
-static void bgp_evpn_gateway_ip_reevaluate(struct bgp *bgp_vrf, const struct prefix_evpn *evp);
+static void evpn_bd_host_changed(const struct evpn_bd *vpn, const struct prefix_evpn *evp);
 static struct bgp *evpn_bd_gateway_vrf(const struct evpn_bd *vpn);
-static void evpn_vrf_gateways_judge(struct bgp *bgp_vrf);
-static void evpn_consumer_gateways_judge(struct bgp *bgp_vrf);
 static bool bgp_evpn_pip_ip_usable(struct bgp *bgp_vrf, const struct ipaddr *vtep_ip);
 static struct ipaddr zero_vtep_ip = {
 	.ipa_type = IPADDR_V4,
@@ -886,6 +873,11 @@ static void derive_rd_rt_for_vni(struct bgp *bgp, struct evpn_bd *vpn)
 	bgp_evpn_derive_auto_rd(bgp, vpn);
 	bgp_evpn_derive_auto_rt_import(bgp, vpn);
 	bgp_evpn_derive_auto_rt_export(bgp, vpn);
+}
+
+struct bgp *evpn_path_underlay_vrf(const struct bgp_path_info *path)
+{
+	return path->peer->bgp;
 }
 
 bool bgp_path_evpn_gateway(const struct bgp_path_info *pi, struct bgp_evpn_gateway *gateway)
@@ -1960,6 +1952,9 @@ int evpn_route_select_install(struct bgp *bgp, struct evpn_bd *vpn, struct bgp_d
 	int ret = evpn_route_select_install_now(bgp, vpn, dest, pi);
 
 	if (vpn) {
+		if (bgp_dest_table(dest) == vpn->ip_table)
+			evpn_bd_host_changed(vpn,
+					     (const struct prefix_evpn *)bgp_dest_get_prefix(dest));
 		bgp_evpn_own_settle(bgp, vpn, dest);
 		bgp_evpn_df_route_look(vpn, (const struct prefix_evpn *)bgp_dest_get_prefix(dest));
 	}
@@ -3321,7 +3316,7 @@ static int update_evpn_route(struct bgp *bgp, struct evpn_bd *vpn, struct prefix
 	bgp_dest_unlock_node(dest);
 
 	/* The MAC/IP may be the gateway IP of a type-5 route */
-	bgp_evpn_gateway_ip_reevaluate(evpn_bd_gateway_vrf(vpn), p);
+	evpn_bd_host_changed(vpn, p);
 
 	/* If this is a new route or some attribute has changed, export the
 	 * route to the global table. The route will be advertised to peers
@@ -3462,7 +3457,7 @@ static int delete_evpn_route(struct bgp *bgp, struct evpn_bd *vpn, struct prefix
 	bgp_dest_unlock_node(dest);
 
 	/* The MAC/IP may be the gateway IP of a type-5 route */
-	bgp_evpn_gateway_ip_reevaluate(evpn_bd_gateway_vrf(vpn), p);
+	evpn_bd_host_changed(vpn, p);
 
 	return 0;
 }
@@ -3687,7 +3682,7 @@ static void delete_vni_type2_routes(struct bgp *bgp, struct evpn_bd *vpn)
 		dest = delete_vni_type2_route(bgp, vpn, dest);
 		assert(dest);
 		evp = (const struct prefix_evpn *)bgp_dest_get_prefix(dest);
-		bgp_evpn_gateway_ip_reevaluate(evpn_bd_gateway_vrf(vpn), evp);
+		evpn_bd_host_changed(vpn, evp);
 	}
 }
 
@@ -3727,9 +3722,8 @@ static void delete_all_vni_routes(struct bgp *bgp, struct evpn_bd *vpn)
 
 	for (dest = bgp_table_top(vpn->ip_table); dest;
 	     dest = bgp_route_next(dest)) {
-		for (pi = bgp_dest_get_bgp_path_info(dest);
-		     (pi != NULL) && (nextpi = pi->next, 1); pi = nextpi) {
-			bgp_evpn_remote_ip_hash_del(vpn, pi);
+		for (pi = bgp_dest_get_bgp_path_info(dest); (pi != NULL) && (nextpi = pi->next, 1);
+		     pi = nextpi) {
 			bgp_path_info_mark_for_delete(dest, pi);
 			dest = bgp_path_info_reap(dest, pi);
 
@@ -4007,14 +4001,14 @@ static void evpn_copy_metric_take(struct bgp_dest *dest, struct bgp_path_info *c
 /* attr_new is interned, and the reference becomes the new path's */
 static struct bgp_path_info *bgp_create_evpn_bgp_path_info(struct bgp_path_info *parent_pi,
 							   struct bgp_dest *dest,
-							   struct attr *attr_new)
+							   struct attr *attr_new, uint32_t flags)
 {
 	struct bgp_path_info *pi;
 
 	/* Create new route with its attribute. */
 	pi = info_make(parent_pi->type, BGP_ROUTE_IMPORTED, 0, parent_pi->peer,
 		       attr_new, dest);
-	bgp_path_info_flags_init(pi, BGP_PATH_VALID);
+	bgp_path_info_flags_init(pi, flags);
 	bgp_path_info_extra_get(pi);
 	if (!pi->extra->vrfleak)
 		pi->extra->vrfleak =
@@ -4195,6 +4189,14 @@ bool evpn_vrf_takes(const struct bgp *bgp_vrf, const struct prefix_evpn *evp,
 	return false;
 }
 
+/* Whether the copy goes through this gateway already */
+static bool evpn_copy_gateway_is(const struct bgp_path_info *pi, const struct ipaddr *gateway)
+{
+	struct bgp_evpn_gateway own;
+
+	return bgp_path_evpn_gateway(pi, &own) && ipaddr_is_same(own.address, gateway);
+}
+
 /*
  * Make the copy of a route in the VRF routing table what the route is there now,
  * and invoke route selection if that changes it: for a route that the IP-VRF
@@ -4298,13 +4300,22 @@ void evpn_vrf_copy_write(struct bgp *bgp_vrf, const struct prefix_evpn *evp,
 	}
 
 	if (action == EVPN_VRF_COPY_MAKE) {
-		pi = bgp_create_evpn_bgp_path_info(parent_pi, dest, attr_new);
+		pi = bgp_create_evpn_bgp_path_info(parent_pi, dest, attr_new,
+						   gateway_ip ? 0 : BGP_PATH_VALID);
 		new_pi = true;
 	} else {
 		/* the deferral of graceful restart is decided before a change queues dest */
 		bgp_dest_set_defer_flag(dest, false);
 
-		if (action == EVPN_VRF_COPY_RESTORE)
+		/*
+		 * One with a gateway IP is valid once there is a word on that, below:
+		 * the one of before is on the gateway of before.
+		 */
+		if (gateway_ip && !evpn_copy_gateway_is(pi, &bre->gw_ip))
+			bgp_path_info_unset_flag(dest, pi, BGP_PATH_VALID);
+		if (action == EVPN_VRF_COPY_RESTORE && gateway_ip)
+			bgp_path_info_restore_unusable(dest, pi);
+		else if (action == EVPN_VRF_COPY_RESTORE)
 			bgp_path_info_restore(dest, pi);
 
 		/* Mark if nexthop has changed. */
@@ -4338,8 +4349,7 @@ void evpn_vrf_copy_write(struct bgp *bgp_vrf, const struct prefix_evpn *evp,
 	 * resolve-gateway-ip enabled. In addition, Y must be a host known
 	 * from a MAC/IP route (RT-2), either in the EVI of the L2VNI SVI that
 	 * Y resolves over, or in any EVI of this VRF if Y resolves over the
-	 * L3VNI SVI (symmetric IRB host route). See
-	 * bgp_evpn_is_gateway_ip_resolved().
+	 * L3VNI SVI (symmetric IRB host route). See bgp_evpn_gateway_owner.h.
 	 */
 	if (gateway_ip) {
 		/* the note of a route without GW IP, see below */
@@ -4421,8 +4431,6 @@ void evpn_vrf_copy_write(struct bgp *bgp_vrf, const struct prefix_evpn *evp,
 
 	/* the copy is done: a group that starts or ends looks at its routes again */
 	bgp_evpn_path_nh_settle();
-	if (bgp_evpn_is_consumer(bgp_vrf))
-		bgp_evpn_gateway_ip_reevaluate(bgp_vrf, evp);
 }
 
 /*
@@ -4448,7 +4456,8 @@ static int install_evpn_route_entry_in_vni_common(struct bgp *bgp, struct evpn_b
 	if (!pi) {
 		/* Create an info */
 		pi = bgp_create_evpn_bgp_path_info(parent_pi, dest,
-						   bgp_attr_intern(parent_pi->attr));
+						   bgp_attr_intern(parent_pi->attr),
+						   BGP_PATH_VALID);
 
 		if (p->prefix.route_type == BGP_EVPN_MAC_IP_ROUTE) {
 			if (is_evpn_type2_dest_ipaddr_none(dest))
@@ -4519,9 +4528,6 @@ static int install_evpn_route_entry_in_vni_common(struct bgp *bgp, struct evpn_b
 
 	bgp_dest_set_defer_flag(dest, false);
 
-	/* Add this route to remote IP hashtable */
-	bgp_evpn_remote_ip_hash_add(vpn, pi);
-
 	/* Perform route selection and update zebra, if required. */
 	ret = evpn_route_select_install(bgp, vpn, dest, pi);
 
@@ -4549,8 +4555,6 @@ static int evpn_bd_copy_remove(struct bgp *bgp, struct evpn_bd *vpn, struct bgp_
 	struct bgp_dest *dest = pi->net;
 	struct bgp_path_info *local_pi;
 	int ret;
-
-	bgp_evpn_remote_ip_hash_del(vpn, pi);
 
 	/* Mark entry for deletion */
 	bgp_path_info_mark_for_delete(dest, pi);
@@ -4725,8 +4729,6 @@ void evpn_vrf_copy_end(struct bgp *bgp_vrf, struct bgp_path_info *pi)
 	bgp_process(bgp_vrf, dest, pi, afi, safi);
 
 	bgp_evpn_path_nh_settle();
-	if (bgp_evpn_is_consumer(bgp_vrf))
-		bgp_evpn_gateway_ip_reevaluate(bgp_vrf, evp);
 }
 
 void evpn_bd_copy_write(struct evpn_bd *vpn, enum evpn_import_part part,
@@ -6116,7 +6118,6 @@ static void bgp_evpn_vni_zebra_gone(struct bgp *bgp, struct evpn_bd *vpn)
 	bgp_evpn_es_words_ask_all(vpn);
 	bgp_evpn_irb_flush(vpn);
 
-	evpn_bd_unlink_from_svi_hash(bgp, vpn);
 	vpn->svi_ifindex = 0;
 
 	/* the reference bgp_evpn_local_vni_add() took going live */
@@ -6125,7 +6126,7 @@ static void bgp_evpn_vni_zebra_gone(struct bgp *bgp, struct evpn_bd *vpn)
 	UNSET_FLAG(vpn->flags, EVPN_BD_FLAG_LIVE);
 	/* a configured VNI stays: its link follows what zebra no longer binds */
 	evpn_bd_relink_l3vni(vpn, NULL, false);
-	evpn_consumer_gateways_judge(evpn_bd_gateway_vrf(vpn));
+	evpn_gw_tenant_changed(evpn_bd_gateway_vrf(vpn));
 
 	/* Pop items from bgp_zebra_announce FIFO for any VPN routes pending*/
 	bgp_zebra_evpn_pop_items_from_announce_fifo(vpn);
@@ -7812,23 +7813,6 @@ static void evpn_bd_link_to_l3vni(struct evpn_bd *vpn, struct bgp *bgp_vrf)
 }
 
 /*
- * The gateway IPs of prefix routes of bgp_vrf that a MAC/IP route of vpn
- * makes known, imported or local, checked again: vpn was linked to the
- * IP-VRF of bgp_vrf, is linked to it now, or its SVI changed.
- */
-static void evpn_bd_gateways_reevaluate(struct evpn_bd *vpn, struct bgp *bgp_vrf)
-{
-	struct bgp_dest *dest;
-
-	if (!evpn_resolve_overlay_index())
-		return;
-	for (dest = bgp_table_top(vpn->ip_table); dest; dest = bgp_route_next(dest))
-		bgp_evpn_gateway_ip_reevaluate(bgp_vrf,
-					       (const struct prefix_evpn *)bgp_dest_get_prefix(
-						       dest));
-}
-
-/*
  * vpn's link follows the configuration and what bgpd has published
  * (bgp_evpn_bd_link.h). The only place that makes a link, called at every
  * event that can change the answer: the VNI made, zebra's add and delete
@@ -7864,11 +7848,11 @@ static bool evpn_bd_relink_l3vni(struct evpn_bd *vpn, struct bgp *at_hand, bool 
 		}
 	}
 	if (held) {
-		evpn_bd_gateways_reevaluate(vpn, held);
+		evpn_gw_tenant_changed(held);
 		bgp_unlock(held);
 	}
 	if (changed && wanted)
-		evpn_bd_gateways_reevaluate(vpn, wanted);
+		evpn_gw_tenant_changed(wanted);
 	return changed;
 }
 
@@ -7930,9 +7914,6 @@ struct evpn_bd *evpn_bd_new(struct bgp *bgp, vni_t vni, struct ipaddr *originato
 	/* Add to hash */
 	(void)hash_get(bgp->evpn_bd_hash, vpn, hash_alloc_intern);
 
-	bgp_evpn_remote_ip_hash_init(vpn);
-	evpn_bd_link_to_svi_hash(bgp, vpn);
-
 	/* add to l2vni list on corresponding vrf */
 	evpn_bd_relink_l3vni(vpn, NULL, false);
 
@@ -7951,7 +7932,6 @@ struct evpn_bd *evpn_bd_new(struct bgp *bgp, vni_t vni, struct ipaddr *originato
 void evpn_bd_free(struct bgp *bgp, struct evpn_bd *vpn)
 {
 	evpn_bd_import_leave(bgp, vpn);
-	bgp_evpn_remote_ip_hash_destroy(vpn, false);
 	bgp_evpn_vni_es_cleanup(vpn);
 	evpn_bd_unlink_from_l3vni(vpn);
 	bgp_evpn_es_words_bd_end(vpn);
@@ -7970,8 +7950,7 @@ void evpn_bd_free(struct bgp *bgp, struct evpn_bd *vpn)
 	bgp_evpn_effective_fq_rt_slu_fini(&vpn->evi->effective_fq_import_rts);
 	bgp_evpn_effective_fq_rt_list_flush(&vpn->evi->effective_fq_export_rts);
 	bgp_evpn_effective_fq_rt_slu_fini(&vpn->evi->effective_fq_export_rts);
-	evpn_bd_unlink_from_svi_hash(bgp, vpn);
-	evpn_consumer_gateways_judge(evpn_bd_gateway_vrf(vpn));
+	evpn_gw_tenant_changed(evpn_bd_gateway_vrf(vpn));
 	hash_release(bgp->evpn_bd_hash, vpn);
 	if (vpn->evi->prd_pretty)
 		XFREE(MTYPE_BGP_NAME, vpn->evi->prd_pretty);
@@ -8613,7 +8592,7 @@ int bgp_evpn_local_l3vni_del_bgp(struct bgp *bgp_vrf, vni_t l3vni)
 	unlinked = list_new();
 	for (ALL_LIST_ELEMENTS(bgp_vrf->l2vnis, node, next, vpn)) {
 		evpn_bd_unlink_from_l3vni(vpn);
-		evpn_bd_gateways_reevaluate(vpn, bgp_vrf);
+		evpn_gw_tenant_changed(bgp_vrf);
 		listnode_add(unlinked, vpn);
 	}
 	for (ALL_LIST_ELEMENTS_RO(unlinked, node, vpn))
@@ -8652,7 +8631,7 @@ void bgp_evpn_consumer_start(struct bgp *bgp_vrf)
 	bgp_evpn_map_vrf_to_its_rts(bgp_vrf);
 	bgp_evpn_vrf_install_routes(bgp_vrf);
 	/* the hosts of its bridge domains were there before */
-	evpn_consumer_gateways_judge(bgp_vrf);
+	evpn_gw_tenant_changed(bgp_vrf);
 }
 
 /* It ends, while the instance still has the number: zebra is told of each route that goes. */
@@ -8660,8 +8639,7 @@ void bgp_evpn_consumer_end(struct bgp *bgp_vrf)
 {
 	evpn_vrf_import(bgp_vrf, EVPN_IMPORT_END, true);
 	bgp_vrf->evpn_info->consumer = false;
-	if (evpn_resolve_overlay_index())
-		evpn_vrf_gateways_judge(bgp_vrf);
+	evpn_gw_tenant_changed(bgp_vrf);
 	bgp_evpn_unmap_vrf_from_its_rts(bgp_vrf);
 }
 
@@ -8929,7 +8907,6 @@ int bgp_evpn_local_vni_add(struct bgp *bgp, vni_t vni,
 	struct evpn_bd *vpn;
 	struct prefix_evpn p;
 	struct bgp *bgp_evpn = bgp_get_evpn();
-	struct bgp *left = NULL;
 	bool moved;
 
 	/* Lookup VNI. If present and no change, exit. */
@@ -8952,17 +8929,14 @@ int bgp_evpn_local_vni_add(struct bgp *bgp, vni_t vni,
 		/* the SVI and its VRF change in one step: one look at the link follows */
 		moved = vpn->svi_ifindex != svi_ifindex || vpn->tenant_vrf_id != tenant_vrf_id;
 		if (moved) {
-			left = evpn_bd_gateway_vrf(vpn);
-			evpn_bd_unlink_from_svi_hash(bgp, vpn);
+			/* judged later: behind the relink the tenant that it leaves can be gone */
+			evpn_gw_tenant_changed(evpn_bd_gateway_vrf(vpn));
 			vpn->svi_ifindex = svi_ifindex;
 			vpn->tenant_vrf_id = tenant_vrf_id;
-			evpn_bd_link_to_svi_hash(bgp, vpn);
 		}
 		evpn_bd_relink_l3vni(vpn, NULL, moved);
-		if (moved) {
-			evpn_consumer_gateways_judge(left);
-			evpn_consumer_gateways_judge(evpn_bd_gateway_vrf(vpn));
-		}
+		if (moved)
+			evpn_gw_tenant_changed(evpn_bd_gateway_vrf(vpn));
 
 		/* If tunnel endpoint IP has changed, update (and delete prior
 		 * type-3 route, if needed.)
@@ -9099,12 +9073,6 @@ void bgp_evpn_cleanup(struct bgp *bgp)
 	bgp_evpn_vrf_wildcard_irt_fini(&bgp->vrf_wildcard_irt_nodes);
 
 	/*
-	 * The SVI hash owns none of its entries: evpn_bd_free() releases each
-	 * and frees the bridge domain, free_vni_entry() freed every one above.
-	 */
-	hash_clean_and_free(&bgp->evpn_bd_svi_hash, NULL);
-
-	/*
 	 * Why is the evpn_bd_hash freed at the top of this function and
 	 * then deleted here?
 	 */
@@ -9149,8 +9117,6 @@ void bgp_evpn_cleanup(struct bgp *bgp)
 void bgp_evpn_init(struct bgp *bgp)
 {
 	bgp->evpn_bd_hash = hash_create(evpn_bd_hash_key_make, evpn_bd_hash_cmp, "BGP VNI Hash");
-	bgp->evpn_bd_svi_hash = hash_create(evpn_bd_svi_hash_key_make, evpn_bd_svi_hash_cmp,
-					    "BGP VNI hash based on SVI ifindex");
 	bgp_evpn_l2vni_fq_irt_init(&bgp->l2vni_fq_irt_nodes);
 	bgp_evpn_l2vni_wildcard_irt_init(&bgp->l2vni_wildcard_irt_nodes);
 	bgp_evpn_vrf_fq_irt_init(&bgp->vrf_fq_irt_nodes);
@@ -9248,309 +9214,6 @@ bool bgp_evpn_is_prefix_nht_supported(const struct prefix *pfx)
 	return false;
 }
 
-static void *bgp_evpn_remote_ip_hash_alloc(void *p)
-{
-	const struct evpn_remote_ip *key = (const struct evpn_remote_ip *)p;
-	struct evpn_remote_ip *ip;
-
-	ip = XMALLOC(MTYPE_EVPN_REMOTE_IP, sizeof(struct evpn_remote_ip));
-	*ip = *key;
-	ip->macip_path_list = list_new();
-
-	return ip;
-}
-
-static unsigned int bgp_evpn_remote_ip_hash_key_make(const void *p)
-{
-	const struct evpn_remote_ip *ip = p;
-	const struct ipaddr *addr = &ip->addr;
-
-	if (IS_IPADDR_V4(addr))
-		return jhash_1word(addr->ipaddr_v4.s_addr, 0);
-
-	return jhash2(addr->ipaddr_v6.s6_addr32,
-		      array_size(addr->ipaddr_v6.s6_addr32), 0);
-}
-
-static bool bgp_evpn_remote_ip_hash_cmp(const void *p1, const void *p2)
-{
-	const struct evpn_remote_ip *ip1 = p1;
-	const struct evpn_remote_ip *ip2 = p2;
-
-	return !ipaddr_cmp(&ip1->addr, &ip2->addr);
-}
-
-static void bgp_evpn_remote_ip_hash_init(struct evpn_bd *vpn)
-{
-	if (!evpn_resolve_overlay_index())
-		return;
-
-	vpn->remote_ip_hash = hash_create(bgp_evpn_remote_ip_hash_key_make,
-					  bgp_evpn_remote_ip_hash_cmp,
-					  "BGP EVPN remote IP hash");
-}
-
-struct evpn_remote_ip_free_args {
-	struct evpn_bd *vpn;
-	bool force;
-};
-
-static void bgp_evpn_remote_ip_hash_free(struct hash_bucket *bucket, void *args)
-{
-	struct evpn_remote_ip *ip = (struct evpn_remote_ip *)bucket->data;
-	struct evpn_remote_ip_free_args *free_args = args;
-	struct evpn_bd *vpn = free_args->vpn;
-
-	bgp_evpn_gateway_ip_unresolve(vpn, &ip->addr, free_args->force);
-
-	list_delete(&ip->macip_path_list);
-
-	hash_release(vpn->remote_ip_hash, ip);
-	XFREE(MTYPE_EVPN_REMOTE_IP, ip);
-}
-
-/*
- * Free the remote IP hash of the EVI, unresolving the gateway IP nexthops it
- * resolved. With force, unresolve them even if another EVI still knows them.
- */
-static void bgp_evpn_remote_ip_hash_destroy(struct evpn_bd *vpn, bool force)
-{
-	struct evpn_remote_ip_free_args args = { .vpn = vpn, .force = force };
-
-	if (!evpn_resolve_overlay_index() || vpn->remote_ip_hash == NULL)
-		return;
-
-	hash_iterate(vpn->remote_ip_hash,
-		     (void (*)(struct hash_bucket *, void *))bgp_evpn_remote_ip_hash_free, &args);
-
-	hash_clean_and_free(&vpn->remote_ip_hash, NULL);
-}
-
-/* Add a remote MAC/IP route to hash table */
-static void bgp_evpn_remote_ip_hash_add(struct evpn_bd *vpn, struct bgp_path_info *pi)
-{
-	struct evpn_remote_ip tmp;
-	struct evpn_remote_ip *ip;
-	struct prefix_evpn *evp;
-
-	if (!evpn_resolve_overlay_index())
-		return;
-
-	if (pi->type != ZEBRA_ROUTE_BGP || pi->sub_type != BGP_ROUTE_IMPORTED
-	    || !CHECK_FLAG(pi->flags, BGP_PATH_VALID))
-		return;
-
-	evp = (struct prefix_evpn *)&pi->net->rn->p;
-
-	if (evp->family != AF_EVPN
-	    || evp->prefix.route_type != BGP_EVPN_MAC_IP_ROUTE
-	    || is_evpn_prefix_ipaddr_none(evp))
-		return;
-
-	tmp.addr = evp->prefix.macip_addr.ip;
-	ip = hash_lookup(vpn->remote_ip_hash, &tmp);
-	if (ip) {
-		if (listnode_lookup(ip->macip_path_list, pi) != NULL)
-			return;
-		(void)listnode_add(ip->macip_path_list, pi);
-		return;
-	}
-
-	ip = hash_get(vpn->remote_ip_hash, &tmp, bgp_evpn_remote_ip_hash_alloc);
-	(void)listnode_add(ip->macip_path_list, pi);
-
-	bgp_evpn_gateway_ip_reevaluate(evpn_bd_gateway_vrf(vpn), evp);
-}
-
-/* Delete a remote MAC/IP route from hash table */
-static void bgp_evpn_remote_ip_hash_del(struct evpn_bd *vpn, struct bgp_path_info *pi)
-{
-	struct evpn_remote_ip tmp;
-	struct evpn_remote_ip *ip;
-	struct prefix_evpn *evp;
-
-	if (!evpn_resolve_overlay_index())
-		return;
-
-	evp = (struct prefix_evpn *)&pi->net->rn->p;
-
-	if (evp->family != AF_EVPN
-	    || evp->prefix.route_type != BGP_EVPN_MAC_IP_ROUTE
-	    || is_evpn_prefix_ipaddr_none(evp))
-		return;
-
-	tmp.addr = evp->prefix.macip_addr.ip;
-	ip = hash_lookup(vpn->remote_ip_hash, &tmp);
-	if (ip == NULL)
-		return;
-
-	listnode_delete(ip->macip_path_list, pi);
-
-	if (ip->macip_path_list->count == 0) {
-		hash_release(vpn->remote_ip_hash, ip);
-		list_delete(&ip->macip_path_list);
-		XFREE(MTYPE_EVPN_REMOTE_IP, ip);
-		bgp_evpn_gateway_ip_reevaluate(evpn_bd_gateway_vrf(vpn), evp);
-	}
-}
-
-static void bgp_evpn_remote_ip_hash_iterate(struct evpn_bd *vpn,
-					    void (*func)(struct hash_bucket *, void *), void *arg)
-{
-	if (!evpn_resolve_overlay_index())
-		return;
-
-	hash_iterate(vpn->remote_ip_hash, func, arg);
-}
-
-static void show_remote_ip_entry(struct hash_bucket *bucket, void *args)
-{
-	char buf[INET6_ADDRSTRLEN];
-	struct listnode *node = NULL;
-	struct bgp_path_info *pi = NULL;
-	struct vty *vty = (struct vty *)args;
-	struct evpn_remote_ip *ip = (struct evpn_remote_ip *)bucket->data;
-
-	vty_out(vty, "  Remote IP: %s\n",
-		ipaddr2str(&ip->addr, buf, sizeof(buf)));
-	vty_out(vty, "      Linked MAC/IP routes:\n");
-	for (ALL_LIST_ELEMENTS_RO(ip->macip_path_list, node, pi))
-		vty_out(vty, "        %pFX\n", &pi->net->rn->p);
-}
-
-void bgp_evpn_show_remote_ip_hash(struct hash_bucket *bucket, void *args)
-{
-	struct evpn_bd *vpn = (struct evpn_bd *)bucket->data;
-	struct vty *vty = (struct vty *)args;
-
-	vty_out(vty, "VNI: %u\n", vpn->vni);
-	bgp_evpn_remote_ip_hash_iterate(
-		vpn,
-		(void (*)(struct hash_bucket *, void *))show_remote_ip_entry,
-		vty);
-	vty_out(vty, "\n");
-}
-
-static unsigned int evpn_bd_svi_hash_key_make(const void *p)
-{
-	const struct evpn_bd *vpn = p;
-
-	return jhash_1word(vpn->svi_ifindex, 0);
-}
-
-static bool evpn_bd_svi_hash_cmp(const void *p1, const void *p2)
-{
-	const struct evpn_bd *vpn1 = p1;
-	const struct evpn_bd *vpn2 = p2;
-
-	return (vpn1->svi_ifindex == vpn2->svi_ifindex);
-}
-
-static struct evpn_bd *evpn_bd_svi_hash_lookup(struct bgp *bgp, ifindex_t svi)
-{
-	struct evpn_bd *vpn;
-	struct evpn_bd tmp;
-
-	memset(&tmp, 0, sizeof(tmp));
-	tmp.svi_ifindex = svi;
-	vpn = hash_lookup(bgp->evpn_bd_svi_hash, &tmp);
-	return vpn;
-}
-
-/*
- * vpn, in no entry of the hash, has the SVI it names: it holds the entry, or
- * waits behind those that have the same SVI. An SVI that passes from one
- * bridge domain to another can be added for the new one before the old one
- * goes.
- */
-static void evpn_bd_link_to_svi_hash(struct bgp *bgp, struct evpn_bd *vpn)
-{
-	struct evpn_bd *at;
-
-	if (vpn->svi_ifindex == 0)
-		return;
-
-	at = hash_get(bgp->evpn_bd_svi_hash, vpn, hash_alloc_intern);
-	if (at == vpn)
-		return;
-	while (at->svi_next)
-		at = at->svi_next;
-	at->svi_next = vpn;
-}
-
-/*
- * vpn has the SVI it names no more. Only its holder ends an entry: the next
- * one that waits takes it, and the gateway IPs it knows are checked again.
- */
-static void evpn_bd_unlink_from_svi_hash(struct bgp *bgp, struct evpn_bd *vpn)
-{
-	struct evpn_bd *next = vpn->svi_next, *at;
-
-	if (vpn->svi_ifindex == 0)
-		return;
-
-	vpn->svi_next = NULL;
-	at = evpn_bd_svi_hash_lookup(bgp, vpn->svi_ifindex);
-	if (at != vpn) {
-		while (at && at->svi_next != vpn)
-			at = at->svi_next;
-		if (at)
-			at->svi_next = next;
-		return;
-	}
-	hash_release(bgp->evpn_bd_svi_hash, vpn);
-	if (!next)
-		return;
-	(void)hash_get(bgp->evpn_bd_svi_hash, next, hash_alloc_intern);
-	evpn_bd_gateways_reevaluate(next, evpn_bd_gateway_vrf(next));
-}
-
-void bgp_evpn_show_vni_svi_hash(struct hash_bucket *bucket, void *args)
-{
-	struct evpn_bd *evpn = (struct evpn_bd *)bucket->data;
-	struct vty *vty = (struct vty *)args;
-
-	vty_out(vty, "SVI: %u VNI: %u\n", evpn->svi_ifindex, evpn->vni);
-}
-
-/*
- * Check if the IP is a known host in the EVI: there is a remote MAC/IP route
- * for it (in the EVI remote_ip_hash table) or a local one (a locally
- * originated path in the EVI IP table).
- */
-static bool bgp_evpn_is_ip_known_in_vni(struct bgp *bgp_evpn, struct evpn_bd *vpn,
-					const struct ipaddr *addr)
-{
-	struct evpn_remote_ip tmp;
-	struct ethaddr mac = {};
-	struct ipaddr ip = *addr;
-	struct prefix_evpn p;
-	struct bgp_dest *dest;
-	struct bgp_path_info *pi;
-	bool found = false;
-
-	memset(&tmp, 0, sizeof(tmp));
-	tmp.addr = *addr;
-	if (vpn->remote_ip_hash && hash_lookup(vpn->remote_ip_hash, &tmp))
-		return true;
-
-	build_evpn_type2_prefix(&p, vpn->eth_tag, &mac, &ip);
-	dest = bgp_evpn_vni_ip_node_lookup(vpn->ip_table, &p, NULL);
-	if (!dest)
-		return false;
-
-	for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next) {
-		if (bgp_evpn_is_path_local(bgp_evpn, pi) &&
-		    !CHECK_FLAG(pi->flags, BGP_PATH_REMOVED)) {
-			found = true;
-			break;
-		}
-	}
-	bgp_dest_unlock_node(dest);
-
-	return found;
-}
-
 /*
  * The IP-VRF whose gateway IPs can be hosts of vpn: the one it is linked to. One
  * without an L3VNI that imports has no link, there it is the VRF of vpn's SVI that
@@ -9566,293 +9229,58 @@ static struct bgp *evpn_bd_gateway_vrf(const struct evpn_bd *vpn)
 	return bgp_vrf && bgp_evpn_is_consumer(bgp_vrf) ? bgp_vrf : NULL;
 }
 
-/* The unicast table of bgp_vrf has a copy of a MAC/IP route of the address host. */
-static bool evpn_vrf_has_host(struct bgp *bgp_vrf, const struct prefix *host)
+/* vpn has a selected path of the address, local or remote, under its own Ethernet tag */
+static bool evpn_bd_has_binding(const struct evpn_bd *vpn, const struct prefix *address)
 {
-	const struct prefix_evpn *evp;
 	const struct bgp_path_info *pi;
+	struct ethaddr mac = {};
+	struct ipaddr ip = {};
+	struct prefix_evpn p;
 	struct bgp_dest *dest;
+	bool bound;
 
-	dest = bgp_node_lookup(bgp_vrf->rib[family2afi(host->family)][SAFI_UNICAST], host);
+	if (address->family == AF_INET6)
+		ipaddr_set_v6(&ip, &address->u.prefix6);
+	else
+		ipaddr_set_v4(&ip, address->u.prefix4);
+	build_evpn_type2_prefix(&p, vpn->eth_tag, &mac, &ip);
+	dest = bgp_evpn_vni_ip_node_lookup(vpn->ip_table, &p, NULL);
 	if (!dest)
 		return false;
-	for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next) {
-		if (CHECK_FLAG(pi->flags, BGP_PATH_REMOVED) ||
-		    !CHECK_FLAG(pi->flags, BGP_PATH_VALID) || !pi->extra || !pi->extra->vrfleak ||
-		    !pi->extra->vrfleak->parent)
-			continue;
-		evp = (const struct prefix_evpn *)bgp_dest_get_prefix(
-			((struct bgp_path_info *)pi->extra->vrfleak->parent)->net);
-		if (evp->family == AF_EVPN && evp->prefix.route_type == BGP_EVPN_MAC_IP_ROUTE)
-			break;
-	}
+	pi = bgp_dest_selected(dest);
+	bound = pi && !CHECK_FLAG(pi->flags, BGP_PATH_REMOVED);
 	bgp_dest_unlock_node(dest);
-	return pi != NULL;
+	return bound;
 }
 
 /*
- * Whether the gateway IP that bnc tracks is resolved: zebra reaches it, and it is
- * a host that a remote or a local MAC/IP route names, in the place that zebra's
- * way to it says (bgp_evpn_gateway.h).
+ * Where the connected address that bnc tracks is: a bridge domain of its tenant, bound:
+ * that knows the address by a MAC/IP route, or none.
  */
-bool bgp_evpn_is_gateway_ip_resolved(struct bgp_nexthop_cache *bnc)
+enum evpn_gw_place bgp_evpn_gateway_place(const struct bgp_nexthop_cache *bnc, bool *bound)
 {
-	const ifindex_t ifindex = bnc->nexthop ? bnc->nexthop->ifindex : 0;
-	struct bgp_evpn_gateway_facts facts = {
-		.resolves = evpn_resolve_overlay_index(),
-		.ifindex = ifindex,
-		.l3vni_svi = bnc->bgp->l3vni_svi_ifindex,
-		.consumer = bgp_evpn_is_consumer(bnc->bgp),
-		.host_route = prefix_same(&bnc->resolved_prefix, &bnc->prefix),
-	};
+	const struct zapi_nht_place *place = &bnc->answer_place;
 	struct bgp *bgp_evpn = bgp_get_evpn();
-	struct evpn_bd *vpn = NULL;
-	struct listnode *node;
-	struct ipaddr addr = {};
+	const struct evpn_bd *vpn;
 
-	if (!bgp_evpn)
-		return false;
-	if (bnc->prefix.family == AF_INET)
-		ipaddr_set_v4(&addr, bnc->prefix.u.prefix4);
-	else if (bnc->prefix.family == AF_INET6)
-		ipaddr_set_v6(&addr, &bnc->prefix.u.prefix6);
-	else
-		return false;
-
-	if (facts.resolves && ifindex)
-		vpn = evpn_bd_svi_hash_lookup(bgp_evpn, ifindex);
-	facts.bd = vpn;
-	facts.bd_of_tenant = vpn && evpn_bd_gateway_vrf(vpn) == bnc->bgp;
-
-	switch (bgp_evpn_gateway_place(&facts)) {
-	case BGP_EVPN_GATEWAY_NOWHERE:
-		break;
-	case BGP_EVPN_GATEWAY_BD:
-		return bgp_evpn_is_ip_known_in_vni(bgp_evpn, vpn, &addr);
-	case BGP_EVPN_GATEWAY_TENANT_BDS:
-		for (ALL_LIST_ELEMENTS_RO(bnc->bgp->l2vnis, node, vpn))
-			if (bgp_evpn_is_ip_known_in_vni(bgp_evpn, vpn, &addr))
-				return true;
-		break;
-	case BGP_EVPN_GATEWAY_OWN_TABLE:
-		return evpn_vrf_has_host(bnc->bgp, &bnc->prefix);
-	}
-	return false;
+	*bound = false;
+	if (place->kind == ZAPI_NHT_PLACE_UNKNOWN)
+		return EVPN_GW_PLACE_UNKNOWN;
+	/* by the name: another one can have the VNI by now */
+	if (place->kind != ZAPI_NHT_PLACE_BD || !bgp_evpn || !bgp_model_evpn_live(&place->bd))
+		return EVPN_GW_PLACE_FOREIGN;
+	vpn = evpn_bd_lookup(bgp_evpn, place->bd.wire.vni);
+	if (!vpn || evpn_bd_gateway_vrf(vpn) != bnc->bgp)
+		return EVPN_GW_PLACE_FOREIGN;
+	*bound = evpn_bd_has_binding(vpn, &bnc->prefix);
+	return EVPN_GW_PLACE_LINKED;
 }
 
-/* Find the gateway IP nexthop for an IP address in a tenant VRF */
-static struct bgp_nexthop_cache *bgp_evpn_gateway_ip_bnc_find(struct bgp *bgp_vrf,
-							      const struct ipaddr *addr)
+/* A MAC/IP route comes to or goes from a bridge domain: its host can be a gateway */
+static void evpn_bd_host_changed(const struct evpn_bd *vpn, const struct prefix_evpn *evp)
 {
-	afi_t afi;
-	struct prefix p;
-
-	memset(&p, 0, sizeof(p));
-
-	if (addr->ipa_type == IPADDR_V4) {
-		afi = AFI_IP;
-		p.family = AF_INET;
-		memcpy(&(p.u.prefix4), &(addr->ipaddr_v4),
-		       sizeof(struct in_addr));
-		p.prefixlen = IPV4_MAX_BITLEN;
-	} else if (addr->ipa_type == IPADDR_V6) {
-		afi = AFI_IP6;
-		p.family = AF_INET6;
-		memcpy(&(p.u.prefix6), &(addr->ipaddr_v6),
-		       sizeof(struct in6_addr));
-		p.prefixlen = IPV6_MAX_BITLEN;
-	} else
-		return NULL;
-
-	return bnc_find(&bgp_vrf->nexthop_cache_table[afi], &p, 0, 0, true);
-}
-
-/*
- * What makes the gateway IP of bnc resolved may have changed: check again, if
- * it is L3 reachable. The IP may still (or now) be known from another MAC/IP
- * route, local or remote, or from another EVI.
- */
-static void evpn_gateway_judge(struct bgp_nexthop_cache *bnc)
-{
-	const bool resolved = bgp_evpn_is_gateway_ip_resolved(bnc);
-
-	if (resolved && CHECK_FLAG(bnc->flags, BGP_NEXTHOP_EVPN_INCOMPLETE)) {
-		UNSET_FLAG(bnc->flags, BGP_NEXTHOP_EVPN_INCOMPLETE);
-		SET_FLAG(bnc->flags, BGP_NEXTHOP_VALID);
-	} else if (!resolved && CHECK_FLAG(bnc->flags, BGP_NEXTHOP_VALID)) {
-		UNSET_FLAG(bnc->flags, BGP_NEXTHOP_VALID);
-		SET_FLAG(bnc->flags, BGP_NEXTHOP_EVPN_INCOMPLETE);
-	} else
-		return;
-
-	if (BGP_DEBUG(nht, NHT))
-		zlog_debug("%s(%u): mac/ip change, NH %pFX %s", bnc->bgp->name_pretty,
-			   bnc->bgp->vrf_id, &bnc->prefix, resolved ? "resolved" : "unresolved");
-
-	SET_FLAG(bnc->change_flags, BGP_NEXTHOP_MACIP_CHANGED);
-	evaluate_paths(bnc);
-}
-
-/*
- * A MAC/IP route was added to or deleted from an EVI of bgp_vrf (NULL: none) or
- * from its own table, or the EVI's link or SVI changed. The route's IP may be a
- * gateway IP of bgp_vrf.
- */
-static void bgp_evpn_gateway_ip_reevaluate(struct bgp *bgp_vrf, const struct prefix_evpn *evp)
-{
-	struct bgp_nexthop_cache *bnc;
-
-	if (!evpn_resolve_overlay_index() || !bgp_vrf)
-		return;
-
-	if (evp->prefix.route_type != BGP_EVPN_MAC_IP_ROUTE || is_evpn_prefix_ipaddr_none(evp))
-		return;
-
-	bnc = bgp_evpn_gateway_ip_bnc_find(bgp_vrf, &evp->prefix.macip_addr.ip);
-	if (bnc)
-		evpn_gateway_judge(bnc);
-}
-
-static void evpn_vrf_gateways_judge(struct bgp *bgp_vrf)
-{
-	struct bgp_nexthop_cache *bnc;
-
-	for (afi_t afi = AFI_IP; afi <= AFI_IP6; afi++)
-		frr_each_safe (bgp_nexthop_cache, &bgp_vrf->nexthop_cache_table[afi], bnc)
-			if (bnc->is_evpn_gwip_nexthop)
-				evpn_gateway_judge(bnc);
-}
-
-/*
- * The import of bgp_vrf (NULL: none) started, or an EVI that has its SVI there comes,
- * goes or gets another one. Without an L3VNI all gateway IPs are looked at. With one
- * the hosts of the EVI ask for theirs (evpn_bd_gateways_reevaluate()).
- */
-static void evpn_consumer_gateways_judge(struct bgp *bgp_vrf)
-{
-	if (bgp_vrf && bgp_evpn_is_consumer(bgp_vrf) && evpn_resolve_overlay_index())
-		evpn_vrf_gateways_judge(bgp_vrf);
-}
-
-/* The setting has another value: the gateway IPs of each IP-VRF without an L3VNI. */
-void bgp_evpn_consumers_gateways_judge(void)
-{
-	struct listnode *node;
-	struct bgp *bgp;
-
-	for (ALL_LIST_ELEMENTS_RO(bm->bgp, node, bgp))
-		if (bgp_evpn_is_consumer(bgp))
-			evpn_vrf_gateways_judge(bgp);
-}
-
-/*
- * Check if the IP is a known host in an EVI of the tenant VRF other than
- * exclude. That is enough to resolve a gateway IP reached over the L3VNI SVI,
- * see bgp_evpn_is_gateway_ip_resolved().
- */
-static bool bgp_evpn_ip_known_in_other_evi(struct bgp *bgp_vrf, const struct ipaddr *addr,
-					   const struct evpn_bd *exclude)
-{
-	struct bgp *bgp_evpn;
-	struct evpn_bd *vpn;
-	struct listnode *node;
-
-	bgp_evpn = bgp_get_evpn();
-	if (!bgp_evpn)
-		return false;
-
-	for (ALL_LIST_ELEMENTS_RO(bgp_vrf->l2vnis, node, vpn))
-		if (vpn != exclude && bgp_evpn_is_ip_known_in_vni(bgp_evpn, vpn, addr))
-			return true;
-
-	return false;
-}
-
-/*
- * The gateway IP addr that the EVI made known unresolved, when the EVI goes
- * away. With force, unresolve even a gateway IP that another EVI still knows,
- * for when gateway IP resolution is turned off.
- */
-static void bgp_evpn_gateway_ip_unresolve(struct evpn_bd *vpn, struct ipaddr *addr, bool force)
-{
-	struct bgp_nexthop_cache *bnc;
-
-	if (!vpn->bgp_vrf || vpn->svi_ifindex == 0)
-		return;
-
-	bnc = bgp_evpn_gateway_ip_bnc_find(vpn->bgp_vrf, addr);
-	if (!bnc)
-		return;
-
-	/*
-	 * The gateway IP is reachable through the SVI of this EVI, or through
-	 * the L3VNI SVI with the host route of a MAC/IP route of this EVI.
-	 */
-	if (!bnc->nexthop || (bnc->nexthop->ifindex != vpn->svi_ifindex &&
-			      (vpn->bgp_vrf->l3vni_svi_ifindex == 0 ||
-			       bnc->nexthop->ifindex != vpn->bgp_vrf->l3vni_svi_ifindex)))
-		return;
-
-	/*
-	 * Over the L3VNI SVI, a MAC/IP route in any EVI of the VRF resolves the
-	 * gateway IP: keep it while another EVI still knows the IP.
-	 */
-	if (!force && bnc->nexthop->ifindex != vpn->svi_ifindex &&
-	    bgp_evpn_ip_known_in_other_evi(vpn->bgp_vrf, addr, vpn))
-		return;
-
-	if (BGP_DEBUG(nht, NHT))
-		zlog_debug("%s(%u): vni %u mac/ip delete for NH %pFX", vpn->bgp_vrf->name_pretty,
-			   vpn->tenant_vrf_id, vpn->vni, &bnc->prefix);
-
-	if (CHECK_FLAG(bnc->flags, BGP_NEXTHOP_VALID)) {
-		UNSET_FLAG(bnc->flags, BGP_NEXTHOP_VALID);
-		SET_FLAG(bnc->flags, BGP_NEXTHOP_EVPN_INCOMPLETE);
-		SET_FLAG(bnc->change_flags, BGP_NEXTHOP_MACIP_CHANGED);
-		evaluate_paths(bnc);
-	}
-}
-
-void bgp_evpn_handle_resolve_overlay_index_set(struct hash_bucket *bucket,
-					       void *arg)
-{
-	struct evpn_bd *vpn = (struct evpn_bd *)bucket->data;
-	const struct prefix_evpn *evp;
-	struct bgp_dest *dest;
-	struct bgp_path_info *pi;
-
-	bgp_evpn_remote_ip_hash_init(vpn);
-
-	for (dest = bgp_table_top(vpn->ip_table); dest; dest = bgp_route_next(dest)) {
-		for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next)
-			bgp_evpn_remote_ip_hash_add(vpn, pi);
-
-		/* The gateway IP may be known from a local MAC/IP route */
-		evp = (const struct prefix_evpn *)bgp_dest_get_prefix(dest);
-		bgp_evpn_gateway_ip_reevaluate(evpn_bd_gateway_vrf(vpn), evp);
-	}
-}
-
-void bgp_evpn_handle_resolve_overlay_index_unset(struct hash_bucket *bucket,
-						 void *arg)
-{
-	struct evpn_bd *vpn = (struct evpn_bd *)bucket->data;
-	const struct prefix_evpn *evp;
-	struct bgp_dest *dest;
-	struct ipaddr ip;
-
-	bgp_evpn_remote_ip_hash_destroy(vpn, true);
-
-	/* Unresolve the gateway IPs known from local MAC/IP routes too */
-	for (dest = bgp_table_top(vpn->ip_table); dest; dest = bgp_route_next(dest)) {
-		evp = (const struct prefix_evpn *)bgp_dest_get_prefix(dest);
-		if (evp->prefix.route_type != BGP_EVPN_MAC_IP_ROUTE ||
-		    is_evpn_prefix_ipaddr_none(evp))
-			continue;
-
-		ip = evp->prefix.macip_addr.ip;
-		bgp_evpn_gateway_ip_unresolve(vpn, &ip, true);
-	}
+	if (evp->prefix.route_type == BGP_EVPN_MAC_IP_ROUTE)
+		evpn_gw_address_changed(evpn_bd_gateway_vrf(vpn), &evp->prefix.macip_addr.ip);
 }
 
 /*

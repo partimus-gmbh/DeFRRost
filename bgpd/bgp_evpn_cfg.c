@@ -28,6 +28,7 @@
 #include "vxlan.h"
 
 #include "bgpd/bgp_evpn_cfg.h"
+#include "bgpd/bgp_evpn_gateway_owner.h"
 #include "bgpd/bgp_addpath.h"
 #include "bgpd/bgp_attr.h"
 #include "bgpd/bgp_debug.h"
@@ -672,6 +673,15 @@ enum bgp_cfg_result bgp_evpn_advertise_type5_unset(struct bgp *bgp_vrf, afi_t af
 
 /* enable-resolve-overlay-index */
 
+static void evpn_gateways_changed(void)
+{
+	struct listnode *node;
+	struct bgp *bgp;
+
+	for (ALL_LIST_ELEMENTS_RO(bm->bgp, node, bgp))
+		evpn_gw_tenant_changed(bgp);
+}
+
 enum bgp_cfg_result bgp_evpn_resolve_overlay_index_set(struct bgp *bgp)
 {
 	bgp_commit_hold_scope(); /* one command, one transaction */
@@ -679,11 +689,7 @@ enum bgp_cfg_result bgp_evpn_resolve_overlay_index_set(struct bgp *bgp)
 		return BGP_CFG_OK;
 
 	bgp->resolve_overlay_index = true;
-	hash_iterate(bgp->evpn_bd_hash,
-		     (void (*)(struct hash_bucket *,
-			       void *))bgp_evpn_handle_resolve_overlay_index_set,
-		     NULL);
-	bgp_evpn_consumers_gateways_judge();
+	evpn_gateways_changed();
 
 	return BGP_CFG_OK;
 }
@@ -694,12 +700,8 @@ enum bgp_cfg_result bgp_evpn_resolve_overlay_index_unset(struct bgp *bgp)
 	if (!bgp->resolve_overlay_index)
 		return BGP_CFG_OK;
 
-	hash_iterate(bgp->evpn_bd_hash,
-		     (void (*)(struct hash_bucket *,
-			       void *))bgp_evpn_handle_resolve_overlay_index_unset,
-		     NULL);
 	bgp->resolve_overlay_index = false;
-	bgp_evpn_consumers_gateways_judge();
+	evpn_gateways_changed();
 
 	return BGP_CFG_OK;
 }

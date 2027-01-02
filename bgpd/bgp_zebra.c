@@ -52,6 +52,7 @@
 #include "bgpd/bgp_bfd.h"
 #include "bgpd/bgp_label.h"
 #include "bgpd/bgp_evpn.h"
+#include "bgpd/bgp_evpn_gateway_owner.h"
 #include "bgpd/bgp_evpn_gateway_judge.h"
 #include "bgpd/bgp_mplsvpn.h"
 #include "bgpd/bgp_network.h"
@@ -1895,8 +1896,12 @@ enum zclient_send_status bgp_zebra_announce_actual(struct bgp_dest *dest,
 	 * Withdraw the route instead of sending an ADD without nexthops:
 	 * zebra rejects such an ADD, logs a warning and keeps the previously
 	 * installed route, which then stays stale in the RIB/FIB.
+	 *
+	 * An aggregate that covers a gateway IP is announced and not installed: its
+	 * discard route would take the gateway's hosts from their subnet.
 	 */
-	if (!valid_nh_count && !nhg_id) {
+	if ((!valid_nh_count && !nhg_id) ||
+	    (info->sub_type == BGP_ROUTE_AGGREGATE && evpn_gw_path_hides(info))) {
 		enum zclient_send_status status = bgp_zebra_withdraw_actual(dest, info, bgp);
 
 		/* zebra answers for a route it gets: there is no installation to wait for */

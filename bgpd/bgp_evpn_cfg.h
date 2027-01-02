@@ -126,11 +126,8 @@ extern enum bgp_cfg_result bgp_evpn_advertise_type5_unset(struct bgp *bgp_vrf, a
 /*
  * CLI: [no$no] enable-resolve-overlay-index
  *
- * When the setting changes, the set turns it on
- * and then calls bgp_evpn_handle_resolve_overlay_index_set() for each VNI
- * of the instance (hash_iterate()), the removal calls
- * bgp_evpn_handle_resolve_overlay_index_unset() for each and then turns it
- * off. When it is in place, nothing.
+ * When the setting changes, every gateway of every tenant is judged again. When
+ * it is in place, nothing.
  */
 extern enum bgp_cfg_result bgp_evpn_resolve_overlay_index_set(struct bgp *bgp);
 extern enum bgp_cfg_result bgp_evpn_resolve_overlay_index_unset(struct bgp *bgp);

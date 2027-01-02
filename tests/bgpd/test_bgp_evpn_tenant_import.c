@@ -138,6 +138,8 @@ struct form {
 	bool foreign;
 	const esi_t *esi;
 	bool gateway;
+	/* and it is another address */
+	bool other_gateway;
 	/* a site of origin, a community that a copy keeps */
 	bool site;
 	enum due due;
@@ -193,9 +195,29 @@ bool __wrap_bgp_nht_peer_ask(struct peer *asking)
 	return true;
 }
 
+/* a gateway resolves */
+static bool gateway_resolves = true;
+/* the copies with a gateway that were valid when the word on it was asked for */
+static unsigned int valid_when_asked;
+/* the paths that the aggregates of the instances took in */
+static unsigned int aggregated;
+
 struct bgp_path_nht_result __wrap_bgp_path_nht_sync(struct bgp_path_info *pi)
 {
-	return (struct bgp_path_nht_result){ .says = true, .valid = true };
+	struct bgp_evpn_gateway unused;
+	const bool gateway = bgp_path_evpn_gateway(pi, &unused);
+
+	if (gateway && CHECK_FLAG(pi->flags, BGP_PATH_VALID))
+		valid_when_asked++;
+	return (struct bgp_path_nht_result){ .says = true, .valid = !gateway || gateway_resolves };
+}
+
+void __wrap_bgp_aggregate_increment(struct bgp *bgp, const struct prefix *p,
+				    struct bgp_path_info *pi, afi_t a, safi_t safi)
+{
+	if (safi == SAFI_UNICAST)
+		aggregated++;
+	__real_bgp_aggregate_increment(bgp, p, pi, a, safi);
 }
 
 bool __wrap_bgp_mac_exist(const struct ethaddr *mac)
@@ -451,7 +473,9 @@ static void put_nlri(struct stream *s, const struct route *r)
 	if (f->prefix_route) {
 		if (f->gateway)
 			given("a gateway IP",
-			      str2prefix(r->v6 ? "2001:db8:9::9" : "10.9.9.9", &gateway) == 1);
+			      str2prefix(f->other_gateway ? (r->v6 ? "2001:db8:9::8" : "10.9.9.8")
+							  : (r->v6 ? "2001:db8:9::9" : "10.9.9.9"),
+					 &gateway) == 1);
 		stream_putc(s, p.prefixlen);
 		stream_put(s, &p.u, bytes);
 		stream_put(s, &gateway.u, bytes);
@@ -1392,6 +1416,72 @@ static void two_path_cases(void)
 }
 
 /* An UPDATE takes the route target of the tenants from a route, the next one brings it. */
+static void judged_check(const char *family, const char *what, unsigned int asked,
+			 unsigned int taken)
+{
+	char name[200];
+
+	snprintfrr(name, sizeof(name), "the word on a gateway, %s: %s", family, what);
+	if (valid_when_asked != asked || aggregated != taken)
+		printf("  %u valid before it, %u taken into the aggregates\n", valid_when_asked,
+		       aggregated);
+	/* both tenants import it */
+	check(name, valid_when_asked == 2 * asked && aggregated == 2 * taken);
+	valid_when_asked = aggregated = 0;
+}
+
+/*
+ * A copy with a gateway IP is made and brought back as one that cannot be used, and
+ * so is one that gets another gateway: nobody counts it before the word on that.
+ */
+static void judged_cases(bool v6)
+{
+	const char *family = v6 ? "IPv6" : "IPv4";
+	struct form f = usable[1];
+	const struct route r = { &f, 213, v6 };
+
+	f.gateway = true;
+	gateway_resolves = false;
+	valid_when_asked = aggregated = 0;
+
+	receive(&r);
+	judged_check(family, "a new copy, it does not resolve", 0, 0);
+	drain_all();
+
+	withdraw_unreaped(&r);
+	receive(&r);
+	judged_check(family, "a copy that comes back, it does not resolve", 0, 0);
+	withdraw(&r);
+
+	gateway_resolves = true;
+	receive(&r);
+	judged_check(family, "a new copy, it resolves", 0, 1);
+	drain_all();
+
+	/* the word stands while the gateway is the same */
+	f.l3label = 5000;
+	receive(&r);
+	judged_check(family, "another label", 1, 1);
+	drain_all();
+
+	gateway_resolves = false;
+	f.other_gateway = true;
+	receive(&r);
+	judged_check(family, "another gateway, that one does not resolve", 0, 0);
+	drain_all();
+
+	f.gateway = false;
+	receive(&r);
+	drain_all();
+	given("a copy without a gateway", !!copy_in(red, &r));
+	valid_when_asked = aggregated = 0;
+	f.gateway = true;
+	receive(&r);
+	judged_check(family, "a gateway where there was none, it does not resolve", 0, 0);
+	gateway_resolves = true;
+	withdraw(&r);
+}
+
 static void route_target_cases(void)
 {
 	for (size_t j = 0; j < array_size(usable); j++) {
@@ -1663,6 +1753,24 @@ static void own_site_cases(void)
  * The L3VNI's message comes again. Nothing that zebra has of RED names the SVI,
  * so with another number of it nothing goes out again.
  */
+static void underlay_cases(const char *underlay)
+{
+	const struct route r = { &usable[0], 222 };
+	struct bgp_path_info own = { .peer = base->peer_self };
+	char name[96];
+
+	receive(&r);
+	own.net = received(&r)->net;
+	snprintfrr(name, sizeof(name), "%s: the VTEP of a received route is reached there",
+		   underlay);
+	check(name, evpn_path_underlay_vrf(received(&r)) == base);
+	snprintfrr(name, sizeof(name), "%s: a route of this node is of the same underlay",
+		   underlay);
+	check(name, evpn_path_underlay_vrf(&own) == base);
+	withdraw(&r);
+	drain_all();
+}
+
 static void svi_number_cases(void)
 {
 	struct form f = usable[0], kept = usable[0];
@@ -2651,6 +2759,8 @@ int main(int argc, char **argv)
 	gateway_cases();
 	unreaped_cases();
 	two_path_cases();
+	judged_cases(false);
+	judged_cases(true);
 	route_target_cases();
 	policy_cases();
 	policy_change_cases();
@@ -2662,6 +2772,7 @@ int main(int argc, char **argv)
 	segment_event_cases();
 	svi_number_cases();
 	own_site_cases();
+	underlay_cases("underlay default");
 
 	stop();
 	start(&shared);
@@ -2670,6 +2781,7 @@ int main(int argc, char **argv)
 	vrf_enable(vrf_get(UNDER_ID, "UNDER"));
 	start(&under);
 	no_default_instance_cases();
+	underlay_cases("underlay UNDER");
 	stop();
 	vrf_end("UNDER");
 	printf("end.\n");

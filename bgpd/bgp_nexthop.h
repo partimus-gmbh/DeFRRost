@@ -87,6 +87,8 @@ struct bgp_nexthop_cache {
 	 * shares the entry.
 	 */
 	bool is_evpn_gwip_nexthop;
+	/* what the tenant knows of that gateway, NULL for an entry of the other kind */
+	struct evpn_gw *gateway;
 
 	/*
 	 * The next hop has to be connected, as part of the entry's identity
@@ -105,23 +107,20 @@ struct bgp_nexthop_cache {
 	uint8_t change_flags;
 #define BGP_NEXTHOP_CHANGED	      (1 << 0)
 #define BGP_NEXTHOP_METRIC_CHANGED    (1 << 1)
-#define BGP_NEXTHOP_MACIP_CHANGED     (1 << 2)
 
 	struct nexthop *nexthop;
 	/* zebra's count of the answer that they are from, and its association */
 	uint32_t answer_change;
 	uint64_t answer_id;
-	/* and whether its route may lead to a gateway, an enum zapi_nht_source */
+	/* the protocol of its route, and whether that may lead to a gateway (zapi_nht_source) */
+	uint8_t answer_type;
 	uint8_t answer_source;
 	/* the bridge domain that the address is in by that answer */
 	struct zapi_nht_place answer_place;
 	time_t last_update;
 	uint16_t flags;
 
-/*
- * If the nexthop is EVPN gateway IP NH, VALID flag is set only if the nexthop
- * is RIB reachable as well as MAC/IP is present
- */
+/* Of a gateway IP: its paths were told that it is resolved (struct evpn_gw) */
 #define BGP_NEXTHOP_VALID      (1 << 0)
 #define BGP_NEXTHOP_REGISTERED (1 << 1)
 /* the question asks for a connected route */
@@ -135,21 +134,7 @@ struct bgp_nexthop_cache {
 #define BGP_STATIC_ROUTE_EXACT_MATCH  (1 << 5)
 #define BGP_NEXTHOP_LABELED_VALID     (1 << 6)
 
-/*
- * This flag is added for EVPN gateway IP nexthops.
- * If the nexthop is RIB reachable, but a MAC/IP is not yet
- * resolved, this flag is set.
- * Following table explains the combination of L3 and L2 reachability w.r.t.
- * VALID and INCOMPLETE flags
- *
- *                | MACIP resolved | MACIP unresolved
- *----------------|----------------|------------------
- * L3 reachable   | VALID      = 1 | VALID      = 0
- *                | INCOMPLETE = 0 | INCOMPLETE = 1
- * ---------------|----------------|--------------------
- * L3 unreachable | VALID      = 0 | VALID      = 0
- *                | INCOMPLETE = 0 | INCOMPLETE = 0
- */
+/* Of a gateway IP: there is a route to it, and it is not resolved */
 #define BGP_NEXTHOP_EVPN_INCOMPLETE (1 << 8)
 
 /*
@@ -226,6 +211,8 @@ extern char *bgp_nexthop_dump_bnc_change_flags(struct bgp_nexthop_cache *bnc,
 extern bool bgp_connected_prefix(const struct connected *ifc, struct prefix *p);
 extern void bgp_connected_add(struct bgp *bgp, struct connected *c);
 extern void bgp_connected_delete(struct bgp *bgp, struct connected *c);
+/* The length of the longest connected prefix that covers address, -1: none does */
+extern int bgp_connected_len(const struct bgp *bgp, const struct prefix *address);
 extern void bgp_connected_drop(struct bgp *bgp);
 extern void bgp_peers_nexthop_refresh(struct bgp *bgp);
 /*

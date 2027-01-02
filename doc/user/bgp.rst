@@ -2394,6 +2394,29 @@ A PE that receives a type-5 route with gateway IP overlay index should have
 overlay index resolution enabled to recursively resolve the overlay index
 nexthop and install the prefix into zebra.
 
+A gateway IP is used when the VRF reaches it by one of these two routes:
+
+- the host route of a MAC/IP route that the VRF imported
+- the connected route of a bridge domain of the VRF, and the domain has a MAC/IP
+  route of the address under its own Ethernet tag, received or its own
+
+No other route is enough, a static route or a prefix that covers the address
+for example. ``show bgp vrf NAME nexthop`` says for each gateway IP by what it
+is used or what is missing. In JSON ``gatewayState`` has it in a word:
+``resolved``, ``disabled``, ``no-route`` (none, a blackhole, or over a device that
+is down), ``waiting`` (zebra started again and does not know yet what the route is
+of), ``own-address``, ``no-source`` (the host route or
+the bridge domain does not vouch for the address) or ``not-bound`` (another
+route leads there).
+
+A route that this router made itself never takes a gateway IP away from the route
+that leads to it. A prefix route behind a gateway IP and a route from another VRF
+that come from one are not valid where they would do so, and an aggregate is
+announced but not installed. That is so for a host prefix of the gateway IP, and
+for a prefix inside of the connected subnet that covers the gateway IP. ``show
+bgp vrf NAME ipv4 unicast PREFIX`` names the gateway IP then, in JSON
+``hidesGateway``.
+
 .. _bgp-evpn-mac-vrf-site-of-origin:
 
 EVPN MAC-VRF Site-of-Origin

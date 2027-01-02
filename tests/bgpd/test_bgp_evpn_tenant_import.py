@@ -146,6 +146,18 @@ for kind in ("MAC/IP", "IP prefix"):
             TestBgpEvpnTenantImport.okfail(
                 "two paths, the usable %s route %s: %s:" % (kind, order, case)
             )
+for family in FAMILIES:
+    for case in (
+        "a new copy, it does not resolve",
+        "a copy that comes back, it does not resolve",
+        "a new copy, it resolves",
+        "another label",
+        "another gateway, that one does not resolve",
+        "a gateway where there was none, it does not resolve",
+    ):
+        TestBgpEvpnTenantImport.okfail(
+            "the word on a gateway, %s: %s:" % (family, case)
+        )
 for kind in ("MAC/IP", "IP prefix"):
     for case in (
         "the %s route loses the tenant's route target:",
@@ -278,6 +290,12 @@ for case in (
     "its segment is not local again:",
 ):
     TestBgpEvpnTenantImport.okfail(case)
+UNDERLAY = (
+    "the VTEP of a received route is reached there",
+    "a route of this node is of the same underlay",
+)
+for case in UNDERLAY:
+    TestBgpEvpnTenantImport.okfail("underlay default: %s:" % case)
 for case in (
     "the default VRF a tenant: the copy in the bridge domain has no group:",
     "the default VRF a tenant, the groups off: nothing waits in the bridge domain:",
@@ -290,4 +308,6 @@ for family in FAMILIES:
         "nor when the tenant asks again",
     ):
         TestBgpEvpnTenantImport.okfail("no default instance, %s: %s:" % (family, case))
+for case in UNDERLAY:
+    TestBgpEvpnTenantImport.okfail("underlay UNDER: %s:" % case)
 TestBgpEvpnTenantImport.onesimple("end.")

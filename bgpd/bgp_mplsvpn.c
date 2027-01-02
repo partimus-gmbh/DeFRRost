@@ -34,6 +34,7 @@
 #include "bgpd/bgp_nexthop.h"
 #include "bgpd/bgp_nht.h"
 #include "bgpd/bgp_evpn.h"
+#include "bgpd/bgp_evpn_gateway_owner.h"
 #include "bgpd/bgp_evpn_hold.h"
 #include "bgpd/bgp_memory.h"
 #include "bgpd/bgp_aspath.h"
@@ -1242,7 +1243,8 @@ bool vpn_leak_copy_forwards(struct bgp_path_info *copy)
 	    !copy->extra->vrfleak->bgp_orig || !copy->extra->vrfleak->parent)
 		return true;
 	from = copy->extra->vrfleak->bgp_orig;
-	if (from->vrf_id == VRF_UNKNOWN || !leak_copy_device_up(copy, table->safi))
+	if (from->vrf_id == VRF_UNKNOWN || !leak_copy_device_up(copy, table->safi) ||
+	    evpn_gw_path_hides(copy))
 		return false;
 
 	/*

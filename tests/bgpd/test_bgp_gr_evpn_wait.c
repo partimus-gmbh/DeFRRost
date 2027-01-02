@@ -39,6 +39,7 @@
 #include "bgpd/bgp_attr.h"
 #include "bgpd/bgp_attr_evpn.h"
 #include "bgpd/bgp_bfd.h"
+#include "bgpd/bgp_evpn_gateway_owner.h"
 #include "bgpd/bgp_evpn_private.h"
 #include "bgpd/bgp_fsm.h"
 #include "bgpd/bgp_gr_table.h"
@@ -1138,6 +1139,36 @@ static void question_open(struct bgp *bgp, bool evpn_later)
 	words_go();
 	due("IPv4 complete behind the answer", completed(bgp, AFI_IP, SAFI_UNICAST), true);
 	due("IPv6 complete behind the answer", completed(bgp, AFI_IP6, SAFI_UNICAST), true);
+}
+
+/* A gateway IP of RED waits for its judgment when the tables of RED end their own wait */
+static void judgment_open(void)
+{
+	struct prefix p = { .family = AF_INET, .prefixlen = 32 };
+	struct bgp_nexthop_cache *bnc;
+	void (*run)(struct event *event);
+	struct evpn_gw_work *work;
+	struct event ev = {};
+
+	reset();
+	wait_done(&evpn, AFI_L2VPN, SAFI_EVPN);
+	bgp_process_gr_deferral_complete(&evpn, AFI_L2VPN, SAFI_EVPN);
+	wait_done(&red, AFI_IP, SAFI_UNICAST);
+	bnc = bnc_new(&red.nexthop_cache_table[AFI_IP], &p, 0, 0, true, false);
+	bnc->bgp = &red;
+	bnc->gateway = evpn_gw_new(bnc);
+	evpn_gw_changed(bnc->gateway);
+	bgp_process_gr_deferral_complete(&red, AFI_IP, SAFI_UNICAST);
+	due("IPv4 complete with a judgment due", completed(&red, AFI_IP, SAFI_UNICAST), false);
+
+	work = red.evpn_gateways;
+	ev.arg = work;
+	run = work->t_judge->func;
+	event_cancel(&work->t_judge);
+	run(&ev);
+	words_go();
+	due("IPv4 complete behind the judgment", completed(&red, AFI_IP, SAFI_UNICAST), true);
+	bnc_free(bnc);
 }
 
 static void every_hold(void)
@@ -2302,6 +2333,10 @@ static void one_table_and_its_waits(void)
 
 	begin("a table waits for the open questions of the EVPN instance");
 	question_open(&evpn, false);
+	end();
+
+	begin("a table waits for the judgment of a gateway IP");
+	judgment_open();
 	end();
 
 	begin("every route of a bridge domain is selected before EVPN is complete");
