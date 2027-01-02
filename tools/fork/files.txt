@@ -426,6 +426,8 @@ tests/bgpd/test_bgp_schema.c
 tests/bgpd/test_bgp_schema.h
 tests/bgpd/test_bgp_session_hold.c
 tests/bgpd/test_bgp_session_hold.h
+tests/bgpd/test_bgp_show_vrfs.c
+tests/bgpd/test_bgp_show_vrfs.h
 tests/bgpd/test_bgp_static_networks.c
 tests/bgpd/test_bgp_static_networks.h
 tests/bgpd/test_bgp_update_attr.c

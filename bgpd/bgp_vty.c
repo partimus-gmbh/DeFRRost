@@ -1955,7 +1955,8 @@ static void print_bgp_vrfs_route_targets(struct vty *vty, struct bgp *bgp, json_
 	}
 }
 
-static void print_bgp_vrfs(struct bgp *bgp, struct vty *vty, json_object *json, const char *type)
+static void print_bgp_vrfs(struct bgp *bgp, struct vty *vty, const struct bgp_gr_open_tables *open,
+			   json_object *json, const char *type)
 {
 	int peers_cfg, peers_estb;
 	afi_t afi;
@@ -2005,7 +2006,7 @@ static void print_bgp_vrfs(struct bgp *bgp, struct vty *vty, json_object *json, 
 						bgp_gr_tables_open(bgp));
 			json_object_object_add(json, "grs", json_grs);
 		}
-		bgp_gr_words_show(vty, bgp, json);
+		bgp_gr_words_show(vty, bgp, open, json);
 		json_object_int_add(json, "grRestartTime", bgp->restart_time);
 		json_object_int_add(json, "grStalePathTime", bgp->stalepath_time);
 		json_object_int_add(json, "grSelectDeferTime", bgp->select_defer_time);
@@ -2205,7 +2206,8 @@ static void print_bgp_vrfs_detail_aggregate_lines(struct vty *vty, struct bgp *b
 	}
 }
 
-static int show_bgp_vrfs_detail_common(struct vty *vty, struct bgp *bgp, json_object *json,
+static int show_bgp_vrfs_detail_common(struct vty *vty, struct bgp *bgp,
+				       const struct bgp_gr_open_tables *open, json_object *json,
 				       const char *name, const char *type, bool use_vrf)
 {
 	int peers_cfg, peers_estb;
@@ -2218,7 +2220,7 @@ static int show_bgp_vrfs_detail_common(struct vty *vty, struct bgp *bgp, json_ob
 		enum global_mode gr_mode = bgp_global_gr_mode_get(bgp);
 
 		if (json) {
-			print_bgp_vrfs(bgp, vty, json, type);
+			print_bgp_vrfs(bgp, vty, open, json, type);
 		} else {
 			vty_out(vty, "BGP instance %s VRF id %d\n", bgp->name_pretty,
 				bgp->vrf_id == VRF_UNKNOWN ? -1 : (int)bgp->vrf_id);
@@ -2255,7 +2257,7 @@ static int show_bgp_vrfs_detail_common(struct vty *vty, struct bgp *bgp, json_ob
 				vty_out(vty, "Route sync with zebra %s\n",
 					bgp_gr_tables_open(bgp) ? "pending" : "completed");
 			}
-			bgp_gr_words_show(vty, bgp, NULL);
+			bgp_gr_words_show(vty, bgp, open, NULL);
 			vty_out(vty, "GR Restart Time Configured: %ds\n", bgp->restart_time);
 			vty_out(vty, "GR Stale Path Time Configured: %ds\n", bgp->stalepath_time);
 			vty_out(vty, "GR Select Defer Time Configured: %ds\n",
@@ -2346,7 +2348,7 @@ static int show_bgp_vrfs_detail_common(struct vty *vty, struct bgp *bgp, json_ob
 		}
 	} else {
 		if (json) {
-			print_bgp_vrfs(bgp, vty, json, type);
+			print_bgp_vrfs(bgp, vty, open, json, type);
 		} else {
 			vty_out(vty, "%4s  %-5d  %-16pI4  %-9u  %-10u  %-37s\n", type,
 				bgp->vrf_id == VRF_UNKNOWN ? -1 : (int)bgp->vrf_id,
@@ -2378,6 +2380,7 @@ DEFPY (show_bgp_vrfs,
 	json_object *json_vrf = NULL;
 	int count = 0;
 	const char *name = vrf_name;
+	struct bgp_gr_open_tables *open = NULL;
 	const char *type;
 
 	if (uj)
@@ -2405,7 +2408,9 @@ DEFPY (show_bgp_vrfs,
 		if (uj)
 			json_vrf = json_object_new_object();
 
-		show_bgp_vrfs_detail_common(vty, bgp, json_vrf, name, type, true);
+		open = bgp_gr_open_tables_new();
+		show_bgp_vrfs_detail_common(vty, bgp, open, json_vrf, name, type, true);
+		bgp_gr_open_tables_free(&open);
 
 		if (uj) {
 			json_object_object_add(json, name, json_vrf);
@@ -2415,9 +2420,11 @@ DEFPY (show_bgp_vrfs,
 		return CMD_SUCCESS;
 	}
 
-	if (uj)
+	/* the text form of all instances has no words of the restart */
+	if (uj) {
 		json_vrfs = json_object_new_object();
-
+		open = bgp_gr_open_tables_new();
+	}
 	for (ALL_LIST_ELEMENTS_RO(inst, node, bgp)) {
 		const char *bname;
 
@@ -2443,13 +2450,14 @@ DEFPY (show_bgp_vrfs,
 			type = "VRF";
 		}
 
-		show_bgp_vrfs_detail_common(vty, bgp, json_vrf, bname, type, false);
+		show_bgp_vrfs_detail_common(vty, bgp, open, json_vrf, bname, type, false);
 
 		if (uj)
 			json_object_object_add(json_vrfs, bname, json_vrf);
 	}
 
 	if (uj) {
+		bgp_gr_open_tables_free(&open);
 		json_object_object_add(json, "vrfs", json_vrfs);
 		json_object_int_add(json, "totalVrfs", count);
 		vty_json(vty, json);

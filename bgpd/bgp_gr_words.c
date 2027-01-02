@@ -298,12 +298,12 @@ struct open_table {
  * All of them, found once for a look at all words: there are few of them, and
  * mostly none, however many tables there are.
  */
-struct open_tables {
+struct bgp_gr_open_tables {
 	struct open_table *table;
 	size_t count, size;
 };
 
-static void open_table_add(struct open_tables *open, const struct open_table *table)
+static void open_table_add(struct bgp_gr_open_tables *open, const struct open_table *table)
 {
 	if (open->count == open->size) {
 		open->size = open->size ? 2 * open->size : 16;
@@ -344,7 +344,7 @@ static bool feeds(const struct open_table *feed, const struct bgp *bgp, afi_t af
  * their word: two instances that import from each other would wait for ever.
  */
 static unsigned int feeds_open(const struct bgp *bgp, afi_t afi, safi_t safi,
-			       enum bgp_gr_hearer hearer, const struct open_tables *open)
+			       enum bgp_gr_hearer hearer, const struct bgp_gr_open_tables *open)
 {
 	unsigned int count = 0;
 
@@ -359,7 +359,7 @@ static unsigned int feeds_open(const struct bgp *bgp, afi_t afi, safi_t safi,
  * one, and nothing of those two comes back into the third.
  */
 static unsigned int feeds_owing(const struct bgp *bgp, afi_t afi, safi_t safi,
-				const struct open_tables *open)
+				const struct bgp_gr_open_tables *open)
 {
 	unsigned int count = 0;
 
@@ -373,7 +373,7 @@ static unsigned int feeds_owing(const struct bgp *bgp, afi_t afi, safi_t safi,
 
 /* The table itself or one that feeds it with open work, for zebra's word. NULL: none. */
 static const struct open_table *work_open_for(const struct bgp *bgp, afi_t afi, safi_t safi,
-					      const struct open_tables *open)
+					      const struct bgp_gr_open_tables *open)
 {
 	for (size_t i = 0; i < open->count; i++) {
 		const struct open_table *table = &open->table[i];
@@ -387,7 +387,7 @@ static const struct open_table *work_open_for(const struct bgp *bgp, afi_t afi, 
 }
 
 /* work: ask also for the open work, which only a word for zebra waits for */
-static void open_tables_find(struct open_tables *open, bool work)
+static void open_tables_find(struct bgp_gr_open_tables *open, bool work)
 {
 	struct listnode *node;
 	struct bgp *bgp;
@@ -428,7 +428,8 @@ static void open_tables_find(struct open_tables *open, bool work)
 			const struct open_table table = {
 				.bgp = bgp, .afi = afi, .safi = SAFI_UNICAST, .owes = true
 			};
-			const struct open_tables first = { .table = open->table, .count = waiting };
+			const struct bgp_gr_open_tables first = { .table = open->table,
+								  .count = waiting };
 
 			if (info_of(bgp, afi, SAFI_UNICAST)->neighbor_word.state ==
 				    BGP_GR_WORD_NONE &&
@@ -453,7 +454,8 @@ static bool install_awaited(const struct bgp *bgp, afi_t afi, safi_t safi)
 }
 
 static struct bgp_gr_due word_facts(struct bgp *bgp, afi_t afi, safi_t safi,
-				    enum bgp_gr_hearer hearer, const struct open_tables *open)
+				    enum bgp_gr_hearer hearer,
+				    const struct bgp_gr_open_tables *open)
 {
 	struct graceful_restart_info *gr_info = info_of(bgp, afi, safi);
 	struct bgp_gr_due due = {
@@ -491,7 +493,8 @@ static struct bgp_gr_due word_facts(struct bgp *bgp, afi_t afi, safi_t safi,
 	return due;
 }
 
-static void open_table_look(struct open_tables *open, struct bgp *bgp, afi_t afi, safi_t safi)
+static void open_table_look(struct bgp_gr_open_tables *open, struct bgp *bgp, afi_t afi,
+			    safi_t safi)
 {
 	const struct open_table table = {
 		.bgp = bgp,
@@ -512,7 +515,7 @@ static bool word_due_now(struct bgp *bgp, afi_t afi, safi_t safi, enum bgp_gr_he
 {
 	const bool zebra = hearer == BGP_GR_ZEBRA;
 	struct bgp *bgp_evpn = bgp_get_evpn();
-	struct open_tables open = {};
+	struct bgp_gr_open_tables open = {};
 	struct bgp_gr_due due;
 
 	if (safi == SAFI_UNICAST
@@ -747,7 +750,7 @@ void bgp_gr_vrfs_look(void)
 
 /* Whether open work alone is left that the word waits for. */
 static bool word_look(struct bgp *bgp, afi_t afi, safi_t safi, enum bgp_gr_hearer hearer,
-		      const struct open_tables *open)
+		      const struct bgp_gr_open_tables *open)
 {
 	struct bgp_gr_due due = word_facts(bgp, afi, safi, hearer, open);
 
@@ -813,7 +816,7 @@ static void words_look_again(struct event *e);
 static void look_at_all(bool by_itself)
 {
 	struct listnode *node, *nnode;
-	struct open_tables open;
+	struct bgp_gr_open_tables open;
 	bool again = false, owed;
 	struct bgp *bgp;
 	afi_t afi;
@@ -1001,7 +1004,7 @@ static const char *word_state_str(enum bgp_gr_word_state state)
 
 /* The first table that the neighbors' word waits for, bgp NULL: none. */
 static struct open_table first_open(struct bgp *bgp, afi_t afi, safi_t safi,
-				    const struct open_tables *open)
+				    const struct bgp_gr_open_tables *open)
 {
 	const struct open_table self = { .bgp = bgp, .afi = afi, .safi = safi };
 	const struct open_table none = {};
@@ -1085,16 +1088,29 @@ static void open_work_show(struct vty *vty, const struct bgp *bgp, const struct 
 	json_object_object_add(json_table, "openWork", json_work);
 }
 
-void bgp_gr_words_show(struct vty *vty, struct bgp *bgp, json_object *json)
+struct bgp_gr_open_tables *bgp_gr_open_tables_new(void)
+{
+	struct bgp_gr_open_tables *open = XCALLOC(MTYPE_TMP, sizeof(*open));
+
+	open_tables_find(open, true);
+	return open;
+}
+
+void bgp_gr_open_tables_free(struct bgp_gr_open_tables **open)
+{
+	XFREE(MTYPE_TMP, (*open)->table);
+	XFREE(MTYPE_TMP, *open);
+}
+
+void bgp_gr_words_show(struct vty *vty, struct bgp *bgp, const struct bgp_gr_open_tables *open,
+		       json_object *json)
 {
 	const bool restarter = bgp_gr_restarter(bgp);
 	json_object *json_tables = NULL;
-	struct open_tables open;
 	afi_t afi;
 	safi_t safi;
 
 	retention_show(vty, bgp, json);
-	open_tables_find(&open, true);
 	if (json)
 		json_tables = json_object_new_array();
 	FOREACH_AFI_SAFI (afi, safi) {
@@ -1102,9 +1118,9 @@ void bgp_gr_words_show(struct vty *vty, struct bgp *bgp, json_object *json)
 			continue;
 
 		const struct graceful_restart_info *gr_info = info_of(bgp, afi, safi);
-		const struct open_table wait = first_open(bgp, afi, safi, &open);
+		const struct open_table wait = first_open(bgp, afi, safi, open);
 		const struct open_table *work = gr_info->zebra_word.state != BGP_GR_WORD_NONE
-							? work_open_for(bgp, afi, safi, &open)
+							? work_open_for(bgp, afi, safi, open)
 							: NULL;
 		const char *neighbors = word_state_str(gr_info->neighbor_word.state);
 		/* of an EVPN table that is not the EVPN instance's nobody is owed a word */
@@ -1152,7 +1168,6 @@ void bgp_gr_words_show(struct vty *vty, struct bgp *bgp, json_object *json)
 	}
 	if (json)
 		json_object_object_add(json, "gracefulRestartTables", json_tables);
-	XFREE(MTYPE_TMP, open.table);
 }
 
 void bgp_gr_words_instance_ends(struct bgp *bgp)

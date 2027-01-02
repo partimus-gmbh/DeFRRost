@@ -91,6 +91,11 @@ extern void bgp_evpn_domain_add_link(struct bgp_evpn_domain *dom, vni_t l3vni, c
 				     const char *vrf);
 extern void bgp_evpn_domain_update_end(void);
 
+/* Whether a link of any domain is of the Linux VRF vrf. */
+extern bool bgp_evpn_domain_vrf_linked(const char *vrf);
+/* The links bgp_evpn_domain_vrf_linked() compared so far, for its unit test. */
+extern size_t bgp_evpn_domain_links_compared(void);
+
 /* Every domain freed: at the end of bgpd. */
 extern void bgp_evpn_domain_terminate(void);
 
