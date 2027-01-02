@@ -139,9 +139,11 @@ static void hold_release(const struct nb_config_cbs *changes, const struct lyd_n
 	struct policy_hold_rec *rec;
 	uint i;
 
+	/* a value that stays is no change of its object */
 	if (changes)
 		RB_FOREACH (cb, nb_config_cbs, (struct nb_config_cbs *)changes)
-			record_change(cb->dnode);
+			if (!cb->same_value)
+				record_change(cb->dnode);
 
 	/*
 	 * Lists first: a map that names a changed list changed with it. The
