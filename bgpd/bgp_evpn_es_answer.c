@@ -31,6 +31,16 @@ enum bgp_evpn_es_group bgp_evpn_es_answer_group(bool setting, bool macip,
 	return BGP_EVPN_ES_GROUP_NONE;
 }
 
+enum bgp_evpn_es_host_fate bgp_evpn_es_host_fate_decide(const struct bgp_evpn_es_host_facts *facts)
+{
+	if (facts->runs && facts->removed)
+		return BGP_EVPN_ES_HOST_STAYS;
+	if (facts->runs && facts->names)
+		return facts->linked && facts->linked_there ? BGP_EVPN_ES_HOST_STAYS
+							    : BGP_EVPN_ES_HOST_JOINS;
+	return facts->linked ? BGP_EVPN_ES_HOST_LEAVES : BGP_EVPN_ES_HOST_STAYS;
+}
+
 bool bgp_evpn_es_ask_local(bool before, bool after)
 {
 	return before != after;

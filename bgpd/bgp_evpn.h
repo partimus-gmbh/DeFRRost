@@ -26,6 +26,13 @@ static inline bool bgp_evpn_enabled(const struct bgp *bgp)
 }
 
 #define EVPN_ENABLED(bgp) bgp_evpn_enabled(bgp)
+
+/* The role alone does not say it: while no domain runs, the default instance keeps the role. */
+static inline bool bgp_evpn_runs_over(const struct bgp *bgp)
+{
+	return bgp && bgp == bgp_get_evpn() && bgp_evpn_enabled(bgp);
+}
+
 static inline int is_evpn_enabled(void)
 {
 	struct bgp *bgp = NULL;
@@ -317,6 +324,13 @@ extern void bgp_evpn_zebra_connected(struct bgp *bgp);
 extern void bgp_evpn_zebra_replay_done(struct bgp *bgp, bool complete);
 extern void bgp_evpn_zebra_replay_synced(struct bgp *bgp, uint32_t id);
 extern void bgp_evpn_zebra_sync_forget(struct bgp *bgp);
+/*
+ * The VRF of the transport of bgp, over which EVPN runs, ends. Without it zebra
+ * has no EVPN state. One that ran ends each part by a message in front of this.
+ * One that came back without the VRF does not know them, and keeps the request
+ * of the replay until the VRF is there: what the zebra before had told goes now.
+ */
+extern void bgp_evpn_zebra_transport_away(struct bgp *bgp);
 /*
  * A source of bgp_vrf without a BGP path publishes p: the subnet of a bridge
  * domain of the tenant (advertise-subnet), or default-originate for the

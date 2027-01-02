@@ -49,6 +49,8 @@ for case in [
     "the end of the EVPN wait leaves a tenant being deleted",
     "a commit in the wait gives the domain to an instance",
     "a commit gives the domain to an instance when no import waits",
+    "a commit in the wait takes a tenant out of EVPN",
+    "a commit in the wait takes a tenant with a route out of EVPN",
     "a commit gives the domain to an instance that opened no wait",
     "a commit gives the domain to an instance without a wait or a neighbor",
     "a commit about something else leaves the selection alone",

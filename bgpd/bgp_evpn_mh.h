@@ -710,6 +710,17 @@ extern void bgp_evpn_es_vrf_ref(struct bgp_evpn_es_evi *es_evi,
 extern void bgp_evpn_path_mh_info_free(struct bgp_path_mh_info *mh_info);
 /* Whether pi is on the list of another segment now, not whether it is on one. */
 extern bool bgp_evpn_path_es_link(struct bgp_path_info *pi, vni_t vni, const esi_t *esi);
+/*
+ * Behind each change of a received route of a host: it is on the list of the
+ * segment it belongs to (bgp_evpn_es_host_fate_decide()), whoever imports it.
+ */
+extern void bgp_evpn_path_es_look(struct bgp_path_info *route);
+/*
+ * EVPN runs over bgp now or does not any more, its flag and the role are written.
+ * The received routes of hosts join their segments or leave them, and are
+ * selected by what the segments are now.
+ */
+extern void bgp_evpn_es_evpn_changed(struct bgp *bgp);
 /* pi is or comes from the route of a host on a single-active ES: it alone says where frames go. */
 extern bool bgp_evpn_path_es_single_active(struct bgp_path_info *pi);
 extern bool bgp_evpn_path_es_use_nhg(struct bgp *bgp_vrf,

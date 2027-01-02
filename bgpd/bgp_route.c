@@ -5384,8 +5384,8 @@ void bgp_gr_installation_wait_over(struct bgp *bgp, afi_t afi, safi_t safi)
  * each of them checks here when it changed. An ended wait releases the
  * tables that hold imports, and an L2VPN EVPN table that ended its own
  * deferral without a wait completes toward zebra, as at the end of an opened
- * wait. Both act only where something still waits for the wait, so a check
- * after its end changes nothing.
+ * wait. A table that holds no imports any more goes on in the open wait. All
+ * act only where something still waits, so a check after the end changes nothing.
  *
  * This is the only loop over the tables that go on together. It asks them until
  * none completes any more, and no table completes twice.
@@ -5399,11 +5399,9 @@ void bgp_gr_evpn_wait_check(void)
 	bgp_gr_words_ask();
 
 	do {
-		if (!bgp_gr_evpn_wait_ended())
-			return;
-
-		completed = bgp_evpn && bgp_gr_table_hold_get(bgp_evpn, AFI_L2VPN, SAFI_EVPN) ==
-						BGP_GR_HOLD_NONE;
+		completed = bgp_evpn && bgp_gr_evpn_wait_ended() &&
+			    bgp_gr_table_hold_get(bgp_evpn, AFI_L2VPN, SAFI_EVPN) ==
+				    BGP_GR_HOLD_NONE;
 		if (completed)
 			bgp_gr_table_completes(bgp_evpn, AFI_L2VPN, SAFI_EVPN);
 		completed |= bgp_evpn_handle_deferred_bestpath_for_vrfs();
@@ -5533,6 +5531,10 @@ static bool bgp_evpn_handle_deferred_bestpath_for_vrfs(void)
 				zlog_debug("%s: Evaluating deferred path selection for %s",
 					   bgp_vrf->name_pretty,
 					   get_afi_safi_str(afi, safi, false));
+
+			/* a tenant that a commit took out of EVPN does not */
+			if (bgp_gr_waits_for_evpn(bgp_vrf, afi, safi))
+				continue;
 
 			/* its own wait or a selection runs: their end goes on */
 			if (gr_info->t_route_select ||

@@ -299,17 +299,17 @@ void __wrap_vpn_leak_from_vrf_withdraw(struct bgp *to_bgp, struct bgp *from_bgp,
 }
 
 /*
- * The imports of the paths a neighbor sent with an identifier. An import links
- * a path to its segment once, however many route targets the path has: the
+ * The imports of the paths a neighbor sent with an identifier. An import looks
+ * at the segment of a path once, however many route targets the path has: the
  * segment is a fact of the path, not of a target.
  */
 static unsigned int imported;
 
-bool __wrap_bgp_evpn_path_es_link(struct bgp_path_info *pi, vni_t vni, const esi_t *esi)
+void __wrap_bgp_evpn_path_es_look(struct bgp_path_info *route)
 {
-	if (pi->addpath_rx_id)
+	if (route->addpath_rx_id)
 		imported++;
-	return __real_bgp_evpn_path_es_link(pi, vni, esi);
+	__real_bgp_evpn_path_es_look(route);
 }
 
 /* The frame. */
