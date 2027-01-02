@@ -46,6 +46,7 @@ sys.path.append(CWD)
 # pylint: disable=C0413
 from lib import exabgp6_peer, topotest
 from lib.evpn_segment import segment_ok, type3
+from lib.in_memory import InMemory
 from lib.topogen import get_topogen
 
 from irb_edge_common import (
@@ -213,6 +214,14 @@ def stop_injector():
         # ExaBGP may lose SIGTERM in its own signal handler
         proc.kill()
         proc.wait()
+    injector.pop("files").keep()
+
+
+def injector_path(tgen, name):
+    "A file of the injector: in memory while it runs, no write of its own holds it up."
+    if "files" in injector:
+        return injector["files"].path(name)
+    return os.path.join(tgen.logdir, name)
 
 
 def check_injected(leaf2, count):
@@ -258,18 +267,19 @@ def injector_peer(leaf2):
 
 def start_injector(tgen, routes, conf):
     "Start ExaBGP with routes and the configuration conf."
-    conf_path = os.path.join(tgen.logdir, "exabgp6.conf")
+    injector["files"] = InMemory(tgen.logdir, ["exabgp6.log"])
+    conf_path = injector_path(tgen, "exabgp6.conf")
     with open(conf_path, "w") as f:
         f.write(conf)
-    path = os.path.join(tgen.logdir, "inject-routes.json")
+    path = injector_path(tgen, "inject-routes.json")
     with open(path, "w") as f:
         json.dump(routes, f)
-    log = open(os.path.join(tgen.logdir, "exabgp6.log"), "a")
-    injector["proc"] = tgen.gears["spine"].popen(
-        ["env"] + EXABGP6_ENV + [EXABGP6, LAUNCHER, conf_path, path],
-        stdout=log,
-        stderr=log,
-    )
+    with open(injector_path(tgen, "exabgp6.log"), "a") as log:
+        injector["proc"] = tgen.gears["spine"].popen(
+            ["env"] + EXABGP6_ENV + [EXABGP6, LAUNCHER, conf_path, path],
+            stdout=log,
+            stderr=log,
+        )
 
 
 def inject(tgen, routes, conf=EXABGP6_CONF):
@@ -305,7 +315,7 @@ def reload_injector(tgen, routes):
     the removed ones. Returns once the injector has read them
     (<routes.json>.loaded, exabgp6_evpn.py): a check after it waits for
     leaf2, never for a reload the injector did not take."""
-    path = os.path.join(tgen.logdir, "inject-routes.json")
+    path = injector_path(tgen, "inject-routes.json")
     text = json.dumps(routes)
     with open(path, "w") as f:
         f.write(text)

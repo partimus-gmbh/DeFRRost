@@ -1476,13 +1476,27 @@ bool ospf6_asbr_redistribute_try(int type, ifindex_t ifindex, struct prefix *pre
 	return true;
 }
 
+/*
+ * zebra has this route for the prefix now. It tells of one at a time, and says of
+ * the one before it only by this that it is gone: also a route that is refused
+ * takes its place.
+ */
 void ospf6_asbr_redistribute_add(int type, ifindex_t ifindex, struct prefix *prefix,
 				 unsigned int nexthop_num, const struct in6_addr *nexthop,
 				 route_tag_t tag, struct ospf6 *ospf6, uint32_t metric)
 {
-	if (!ospf6_asbr_redistribute_try(type, ifindex, prefix, nexthop_num, nexthop, tag, ospf6,
-					 metric))
-		ospf6_asbr_redistribute_remove(type, ifindex, prefix, ospf6);
+	const struct ospf6_external_info *before;
+	const struct ospf6_route *match;
+
+	if (ospf6_asbr_redistribute_try(type, ifindex, prefix, nexthop_num, nexthop, tag, ospf6,
+					metric))
+		return;
+
+	match = ospf6_route_lookup(prefix, ospf6->external_table);
+	if (match) {
+		before = match->route_option;
+		ospf6_asbr_redistribute_remove(before->type, ifindex, prefix, ospf6);
+	}
 }
 
 static void ospf6_asbr_external_lsa_remove_by_id(struct ospf6 *ospf6,

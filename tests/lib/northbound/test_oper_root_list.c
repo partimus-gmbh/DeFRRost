@@ -51,6 +51,8 @@
 #include "printfrr.h"
 #include "yang.h"
 
+#include "tests/helpers/c/fork_alone.h"
+
 /* clang-format off */
 static const char module_orl[] =
 	"module frr-test-orl {\n"
@@ -822,7 +824,7 @@ static void in_child(const char *what, const struct frr_yang_module_info *info, 
 	pid_t pid;
 
 	fflush(stdout);
-	pid = fork();
+	pid = fork_alone();
 	assert(pid >= 0);
 	if (pid == 0) {
 		process(what, info, cases);

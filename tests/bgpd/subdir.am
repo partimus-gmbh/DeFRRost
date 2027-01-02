@@ -2372,6 +2372,24 @@ nodist_tests_bgpd_test_bgp_told_back_SOURCES = \
 EXTRA_DIST += tests/bgpd/test_bgp_told_back.py
 
 if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_updgrp_move
+endif
+tests_bgpd_test_bgp_updgrp_move_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_updgrp_move_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_updgrp_move_LDADD = $(BGP_TEST_LDADD)
+tests_bgpd_test_bgp_updgrp_move_SOURCES = \
+	tests/bgpd/test_bgp_updgrp_move.c \
+	tests/bgpd/test_bgp_schema.c \
+	tests/bgpd/test_bgp_schema.h \
+	# end
+nodist_tests_bgpd_test_bgp_updgrp_move_SOURCES = \
+	yang/frr-bgp.yang.c \
+	yang/frr-bfd.yang.c \
+	yang/frr-services.yang.c \
+	# end
+EXTRA_DIST += tests/bgpd/test_bgp_updgrp_move.py
+
+if BGPD
 check_PROGRAMS += tests/bgpd/test_bmp_fanq
 endif
 tests_bgpd_test_bmp_fanq_CFLAGS = $(TESTS_CFLAGS)

@@ -46,6 +46,7 @@ sys.path.append(os.path.join(CWD, "../"))
 from lib import evpn_wire as wire
 from lib import exabgp6_peer, topotest
 from lib.common_config import kill_router_daemons, start_router_daemons
+from lib.in_memory import InMemory
 from lib.mgmt_edit import config_loads_ok, edit_ok, vrf_xpath
 from lib.topogen import Topogen, get_topogen
 from lib.topolog import logger
@@ -98,6 +99,8 @@ Flow = collections.namedtuple("Flow", "tenant segment family")
 
 injectors = {}
 processes = []
+# what the nodes write down, in memory until they have ended
+records = []
 
 
 def build_topo(tgen):
@@ -139,7 +142,7 @@ def _popen(node, *arguments):
 
 def _record(node):
     "The packets that came to node."
-    return os.path.join(get_topogen().logdir, "frames-%s.txt" % node)
+    return records[0].path("frames-%s.txt" % node)
 
 
 def setup_module(mod):
@@ -179,6 +182,7 @@ def setup_module(mod):
     tgen.start_router()
     _c1_link("down")
 
+    records.append(InMemory(tgen.logdir))
     for segment in SEGMENTS.values():
         node = tgen.gears[segment.node]
         for vtep in segment.vteps:
@@ -195,6 +199,8 @@ def teardown_module(_mod):
     for process in processes:
         process.terminate()
         process.wait()
+    for files in records:
+        files.keep()
     get_topogen().stop_topology()
 
 

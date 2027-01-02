@@ -51,6 +51,8 @@ struct gm_join {
 	pim_addr source_addr;
 	int sock_fd;
 	enum gm_join_type join_type;
+	/* a member asks for it, within pim_if_gm_proxy_reevaluate() alone */
+	bool asked;
 	time_t sock_creation;
 };
 

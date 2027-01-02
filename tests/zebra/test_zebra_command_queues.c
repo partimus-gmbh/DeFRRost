@@ -32,6 +32,8 @@
 #include "zebra/zebra_evpn_mh.h"
 #include "zebra/zserv.h"
 
+#include "tests/helpers/c/fork_alone.h"
+
 /* above every command there is */
 #define COMMANDS 1000
 /* a body of zeros every handler can read what it wants of */
@@ -151,7 +153,7 @@ static int say_apart(uint16_t command, size_t body)
 	int status = 0;
 
 	fflush(stdout);
-	pid = fork();
+	pid = fork_alone();
 	assert(pid >= 0);
 	if (!pid) {
 		struct rlimit none = {};

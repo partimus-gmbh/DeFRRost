@@ -13,6 +13,7 @@ class TestZebraEvpnMhSignal(frrtest.TestMultiOut):
 CASES = [
     "by hand",
     "what else holds the links",
+    "what is known of the host",
     "the sign: every fact at any time",
     "two links of a host with active-backup",
     "two links of a bond with LACP",
@@ -34,6 +35,9 @@ CASES = [
     "fault: nobody says that something is not known",
     "fault: a broken link goes down for the sign",
     "fault: a host that ends its LACP is not noticed",
+    "fault: a silent host loses a link that nobody wants down",
+    "fault: a new zebra leaves a link down that nobody wants down",
+    "fault: a question without an answer sets a link up",
     "fault: a port that the sign holds is not announced",
     "fault: the link has no time to come up",
     "fault: a link that does not come up is waited for",

@@ -633,7 +633,7 @@ RIB (locally originated, learned from a peer, or leaked from another VRF) will
 be eligible to be exported to EVPN so long as they are valid and selected in
 the VRF's unicast table. Routes directly imported from EVPN are not exported
 again. The skip-evpn-imported option additionally prevents export of a route whose ultimate VRF-leak import parent is in the
-EVPN table. This avoids re-export loops for EVPN-origin routes leaked between
+EVPN table, and of a route in VPN form that the VRF imported from the VPN table. This avoids re-export loops for EVPN-origin routes leaked between
 VRFs.
 
 .. _evpn-underlay-vrf:
@@ -3969,6 +3969,35 @@ graceful restart is in effect, goes on to believe that this node serves: it open
 bgpd has said that it does not, or when the ``restart-time`` is over, and then 3 seconds later.
 At a single-active segment graceful restart of bgpd keeps nothing open, it makes this time longer.
 
+**What a restart of the node that serves costs a host of a single-active segment**: the longest time
+without a frame. Measured with two nodes at the segment and a third one behind them, all FRR, with a
+``connect-retry`` of 1 second, and with the default, by which the node takes its role back:
+
+.. list-table::
+   :header-rows: 1
+
+   * - What happens
+     - Graceful restart
+     - Without it
+   * - bgpd is killed and runs again 1 to 2 seconds later
+     - 4 to 6 seconds
+     - 3 to 5 seconds
+   * - bgpd is killed and runs again 6 to 7 seconds later
+     - 10 to 11 seconds
+     - 3 seconds
+   * - all daemons end in order and run again 3 to 7 seconds later
+     - 8 to 11 seconds
+     - 3 to 4 seconds
+   * - the same as the first, with ``non-revertive``
+     - 1 to 3 seconds
+     - 1 to 3 seconds
+
+A bgpd that is back fast is no gain by itself: the node is elected as soon as it has heard its
+neighbors, 3 seconds before it may open, and the other node stops asking for the VLANs then. With
+``non-revertive`` in the ``df-election`` of the segment the node does not take its role back, so
+the other node goes on asking and opens. It has the VLANs then until it goes itself, or until a
+commit changes a preference.
+
 A neighbor that is configured and does not answer is waited for, since it can be the node that
 serves: for the startup delay, 180 seconds when unset, and for 10 seconds where another
 neighbor passes on routes, as a route reflector does (:ref:`evpn-mh-missing-neighbor`). Behind a
@@ -3992,10 +4021,10 @@ as a VLAN can not be closed the others are not told, and ``waits`` in the show n
 **At the return of bgpd a VLAN is dark for the 3 seconds in front of its opening at most, but for
 those two cases,** also with a neighbor that is down. Another node that does not know the question
 below (SR OS, an older FRR) closes when it hears that this one has the role, and that is said when
-nothing but the 3 seconds is left. Between two nodes that both know the question nothing is dark:
-the other one goes on until it is asked. With graceful restart the others keep the last routes of
-this node until the new bgpd has its sessions, and serve from then on: the VLAN is dark until
-another node or this one has opened. In the two cases it is the wait for the neighbors and the
+nothing but the 3 seconds is left. Between two nodes that both know the question nothing is dark
+where the other one has the VLAN open by then: it goes on until it is asked. With graceful restart
+the others keep the last routes of this node until the new bgpd has its sessions, and serve from
+then on: the VLAN is dark until another node or this one has opened. In the two cases it is the wait for the neighbors and the
 3 seconds. ``select-defer-time`` is a part of it only where the ``graceful-restart`` of the BGP of this
 node has the ``mode`` ``restarter``. The default is ``helper``: it helps its neighbors and does not
 do it itself.
@@ -4090,6 +4119,25 @@ There is no setting for it, and time decides only where a node says nothing:
 - A node that says it is open is waited for **without a limit**, however slow it is. Two
   nodes that are not configured alike can each elect themselves: the one that is open stays
   it, and the other one asks until they agree.
+
+**Beside a node that does not know the question two nodes can be open while a route is late.**
+Each node elects by itself, from the routes that it has, and waits by a timer of its own
+(:rfc:`8584` section 2.1). Such a node opens when its 3 seconds are over, and does not ask who is
+open. It takes two changes, one close behind the other, and a route that comes to the node that is
+open more than 3 seconds later than to the other one.
+
+An example with three nodes. leaf1 has the VLAN, leaf2 is next, and an SR OS comes last. leaf1 gets
+a lower preference than both. leaf2 is elected, and leaf1 goes on until leaf2 asks. Then leaf2 loses
+its sessions, or its bgpd ends, before it does. The SR OS hears that leaf2 is gone, is elected and
+opens 3 seconds later. leaf1 closes when it hears the same. If that comes later than the SR OS
+opens, both are open from there until the route is at leaf1: the host gets broadcasts twice, and at a
+switch with a port to each frames go round. leaf1 says ``open`` for the VLAN until then. One change
+alone does not lead to it.
+
+What helps: do not change a preference while another node of the segment starts or stops. With
+``non-revertive`` a node that comes back does not take the VLANs again, which is one change less. And
+let no route reflector hold changes back for seconds, see
+:ref:`which reflectors do <evpn-nodes-that-do-not-hear-each-other>`.
 
 **The number of an EVI has to be the same on all nodes of the segment** with ``modulo``, with
 ``hrw`` and with an ``evi-range``. It decides who is elected, so two nodes with different numbers
@@ -4207,9 +4255,20 @@ node, or the segment is disabled.
   filters at the links of the bond, with the preferences 24 and 25, so the kernel needs
   the action ``pedit``. It also has the host's frames ask for an answer each second, so a
   host with the slow LACP rate changes as quickly.
-- The bond is in another mode, or nobody has answered with LACP for 10 s: zebra sets the
-  links down, as it does for the uplinks. They come up when the node is to serve. The host
-  needs link monitoring (``miimon``).
+- The bond is in another mode, or the port is no bond: zebra sets the links down, as it does
+  for the uplinks. They come up when the node is to serve. The host needs link monitoring
+  (``miimon``).
+
+A link of a bond with LACP stays up for as long as nobody answers there. A server that boots
+has its links minutes before it speaks LACP, and has all of them when it does.
+``show evpn es ESI`` says ``LACP: nobody answers`` meanwhile, and the JSON has
+``hostSpeaksLacp`` false. **If that stays so the server has no LACP, as with a static bond
+(``balance-xor``).** It does not hear the signal, and it sends about half of its frames to the
+node that drops them. Set the bond of the segment to a mode without LACP on all nodes for such
+a server, ``active-backup`` for example: then its links to the others are down. With
+``link-hold admin-down`` (:ref:`evpn-mh-link-hold`) a node whose bond speaks LACP sets its links
+down too, when nobody has answered for 10 s. They stay down until the node is to serve, also
+when the server speaks LACP by then: one that boots comes up with one link.
 
 A node whose links are down by this alone stays announced. When it is to serve, its link
 has 10 s to come up. Without one the node leaves the segment, another one serves, and it
@@ -4986,7 +5045,9 @@ with optional ``json`` and ``json brief``) is documented in the BGP chapter,
 
    A port-active segment has ``portActive`` true, ``hostSignal``: ``none``,
    ``lacp-out-of-sync`` or ``links-down``, ``canServe``: bgpd announces the segment by it,
-   and ``portShared``: a node of the segment does not say the port mode
+   and ``portShared``: a node of the segment does not say the port mode. While a bond that
+   speaks LACP has a link there is ``hostSpeaksLacp``, false if nobody answers, and none when
+   the kernel did not say it of a member
    (:ref:`evpn-port-active-segments`).
 
    ``vteps`` has the other nodes that bgpd knows from their Ethernet segment

@@ -19,6 +19,8 @@
 #include "lib/evpn_lease_file.h"
 #include "lib/printfrr.h"
 
+#include "tests/helpers/c/fork_alone.h"
+
 #define NOW UINT64_C(1000000)
 
 static int failed;
@@ -85,7 +87,7 @@ static struct child child_start(uint64_t first)
 	struct child child;
 
 	assert(pipe(to) == 0 && pipe(from) == 0);
-	child.pid = fork();
+	child.pid = fork_alone();
 	assert(child.pid >= 0);
 	if (!child.pid) {
 		struct evpn_lease_writer writer = { .fd = -1 };
@@ -143,7 +145,7 @@ static void beside_starts(void)
 	char at;
 
 	assert(pipe(beside.go) == 0 && pipe(beside.at) == 0);
-	beside.pid = fork();
+	beside.pid = fork_alone();
 	assert(beside.pid >= 0);
 	if (!beside.pid) {
 		close(beside.at[0]);

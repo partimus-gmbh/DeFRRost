@@ -25,7 +25,8 @@ every other download is checked against a sha256 recorded here.
 
 - `pins.conf`: Debian release and snapshot date, the builder container
   (by digest), the ExaBGP 6 Python version.
-- `inputs.lock`: libyang, ExaBGP 4 and 6, uv, with sha256 and URL.
+- `inputs.lock`: libyang, rtrlib, keepalived, ExaBGP 4 and 6, uv, with
+  sha256 and URL.
 - `kernels/<name>.lock`: the packages of one kernel, with sha256 and URL.
 - `packages.txt`: the Debian packages of the rootfs, following
   `tests/topotests/Dockerfile`. Its header lists the differences.
@@ -56,8 +57,8 @@ pinned Debian builder container with its apt sources pointed at the
 snapshot, and in it
 
 1. builds the rootfs with mmdebstrap from the snapshot, then builds
-   libyang and installs the pip packages, ExaBGP 4, and ExaBGP 6 with
-   Python 3.12 from uv, as the Dockerfile does,
+   libyang, rtrlib and keepalived and installs the pip packages,
+   ExaBGP 4, and ExaBGP 6 with Python 3.12 from uv,
 2. turns the rootfs tarball into `out/rootfs.img` (ext4, fixed UUID,
    hash seed and timestamps),
 3. unpacks every kernel into `out/kernels/<name>/` and generates its
@@ -249,6 +250,10 @@ for development. A VM has two disks and no network:
   (`/tmp/topotests`) are on it too, in `.topotest-rundir`: `pve.sh`
   names the directory in the job, `docker/inner/entrypoint.sh` empties
   it and binds it. The logs of the last job stay until the next one.
+  The disk has `discard=on` (`run` adds it to a disk that says nothing
+  about discard, the volume stays): the entrypoint trims it after it
+  removed the old logs, so their space goes back to the storage. A
+  volume that is reserved in full (no thin storage) keeps its space.
 - the job comes in as an ISO on the CD-ROM drive: a 2048 byte header
   and a zstd tar of the tracked files of the tree as they are in the
   working directory (uncommitted changes included), the file list and
@@ -284,6 +289,14 @@ SeaBIOS), with standard VGA, VirtIO SCSI single and the agent enabled.
   never replaced.
 - `pve.sh create NAME` creates the VM `<prefix>NAME` with the role
   runner.
+- To bring a new root image to the runners, keep the build that they use
+  and make the new one in another `TOPOTEST_VM_DIR`, named by a second
+  configuration file. With `TOPOTEST_PVE_CONF` set to it, `upload` and a
+  `run` on one VM try the image while the other VMs keep theirs. Then the
+  first file gets the new directory. The next `run` of each VM replaces
+  its root disk and empties its build cache, so it compiles all of FRR.
+  A `run` of the old configuration changes the VM back. Upload to every
+  host before its configuration changes, or the first `run` there does it.
 - `TOPOTEST_VM_KERNEL=K TOPOTEST_LOGS=DIR pve.sh run NAME [args]`
   reserves the VM, stops it, brings it to the current disks, kernel K
   and the job ISO, boots it, runs the job and unpacks the results into

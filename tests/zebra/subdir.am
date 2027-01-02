@@ -1764,6 +1764,20 @@ tests_zebra_test_zebra_services_step_SOURCES = \
 EXTRA_DIST += tests/zebra/test_zebra_services_step.py
 
 
+# when the clients that redistribute are told that they have every route, without I/O
+if ZEBRA
+check_PROGRAMS += tests/zebra/test_zebra_redist_ends
+endif
+tests_zebra_test_zebra_redist_ends_CFLAGS = $(TESTS_CFLAGS)
+tests_zebra_test_zebra_redist_ends_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_zebra_test_zebra_redist_ends_LDADD = $(ALL_TESTS_LDADD)
+tests_zebra_test_zebra_redist_ends_SOURCES = \
+	tests/zebra/test_zebra_redist_ends.c \
+	zebra/zebra_redist_ends.c \
+	# end
+EXTRA_DIST += tests/zebra/test_zebra_redist_ends.py
+
+
 # what the clients that redistribute are to be told of a prefix, without I/O
 if ZEBRA
 check_PROGRAMS += tests/zebra/test_zebra_redist_step
@@ -2224,3 +2238,16 @@ tests_zebra_test_zebra_router_policies_SOURCES = \
 	# end
 nodist_tests_zebra_test_zebra_router_policies_SOURCES = yang/frr-router.yang.c
 EXTRA_DIST += tests/zebra/test_zebra_router_policies.py
+
+# the packets of a router advertisement, all of zebra but its main()
+if ZEBRA
+check_PROGRAMS += tests/zebra/test_zebra_rtadv_packets
+endif
+tests_zebra_test_zebra_rtadv_packets_CFLAGS = $(TESTS_CFLAGS)
+tests_zebra_test_zebra_rtadv_packets_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_zebra_test_zebra_rtadv_packets_LDFLAGS = $(AM_LDFLAGS) -Wl,--wrap=sendmsg
+tests_zebra_test_zebra_rtadv_packets_LDADD = \
+	$(filter-out zebra/main.$(OBJEXT),$(am_zebra_zebra_OBJECTS)) \
+	$(nodist_zebra_zebra_OBJECTS) $(zebra_zebra_LDADD) -ldl
+tests_zebra_test_zebra_rtadv_packets_SOURCES = tests/zebra/test_zebra_rtadv_packets.c
+EXTRA_DIST += tests/zebra/test_zebra_rtadv_packets.py

@@ -36,6 +36,7 @@
 
 #include "tests/bgpd/test_bgp_instances_end.h"
 #include "tests/bgpd/test_bgp_model_process.h"
+#include "tests/helpers/c/fork_alone.h"
 
 #define FAKE_VRF_ID 4242
 #define TENANTS_MAX 100
@@ -209,7 +210,7 @@ int main(void)
 
 	for (i = 0; i < array_size(sizes); i++) {
 		fflush(NULL);
-		pid = fork();
+		pid = fork_alone();
 		assert(pid >= 0);
 		if (pid == 0) {
 			tenants = sizes[i];

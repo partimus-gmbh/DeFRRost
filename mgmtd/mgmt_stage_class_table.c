@@ -104,7 +104,7 @@ const struct mgmt_stage_class_entry mgmt_stage_class_table[] = {
 	DEFERRED(EXTLOG_NODE,
 		 "[no] destination file$type PATH [create$create [{user WORD|group WORD|mode PERMS}]|no-create$nocreate] [format <rfc3164|rfc5424|local-syslogd|journald>$fmt]"),
 	DEFERRED(EXTLOG_NODE,
-		 "[no] destination fifo$type PATH [create$create [{owner WORD|group WORD|permissions PERMS}]|no-create$nocreate] [format <rfc3164|rfc5424|local-syslogd|journald>$fmt]"),
+		 "[no] destination fifo$type PATH [create$create [{<user|owner> WORD$user|group WORD|<mode|permissions> PERMS}]|no-create$nocreate] [format <rfc3164|rfc5424|local-syslogd|journald>$fmt]"),
 	DEFERRED(EXTLOG_NODE,
 		 "[no] destination unix PATH [format <rfc3164|rfc5424|local-syslogd|journald>$fmt]"),
 	DEFERRED(EXTLOG_NODE, "[no] destination journald"),

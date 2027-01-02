@@ -2925,8 +2925,8 @@ int bgp_redistribute_unreg(struct bgp *bgp, afi_t afi, int type,
 	/*
 	 * the registration of this instance's VRF only: another instance's
 	 * of the same number stays. The registration and the routes are two
-	 * things: the zclient forgets the registration when zebra goes
-	 * (zclient_stop()), bgpd keeps the routes zebra sent. The routes held
+	 * things: the registration is forgotten when zebra goes
+	 * (bgp_zebra_disconnected()), bgpd keeps the routes zebra sent. The routes held
 	 * are withdrawn whether a registration is there or not, so that a
 	 * removal while zebra is away leaves none of them. CMD_WARNING for no
 	 * registration.
@@ -3709,8 +3709,8 @@ static void bgp_zebra_connected(struct zclient *zclient)
 			continue;
 
 		/*
-		 * the zclient forgot the registrations
-		 * of redistribution at the disconnection (zclient_stop()):
+		 * the registrations of redistribution were forgotten
+		 * at the disconnection (bgp_zebra_disconnected()):
 		 * written again from the configuration before the registration
 		 * replays them, for the default instance as for a VRF
 		 */
@@ -3788,7 +3788,7 @@ static void bgp_zebra_disconnected(struct zclient *zclient)
 
 	/*
 	 * seen in the log with debug bgp zebra, so that a
-	 * test knows the zclient forgot its registrations (zclient_stop())
+	 * test knows that the registrations are forgotten
 	 */
 	if (BGP_DEBUG(zebra, ZEBRA))
 		zlog_debug("zebra connection lost");
@@ -3858,9 +3858,15 @@ static void bgp_zebra_disconnected(struct zclient *zclient)
 	bgp_lp_event_zebra_down();
 	bgp_label_fec_registrations_lost();
 
-	/* the sources send what they still have in the next session */
-	for (ALL_LIST_ELEMENTS_RO(bm->bgp, node, bgp))
+	/*
+	 * the sources send what they still have in the next session. Without a
+	 * registration a change of a redistribution leaves the routes that are
+	 * held until then (bgp_redistribute_set()).
+	 */
+	for (ALL_LIST_ELEMENTS_RO(bm->bgp, node, bgp)) {
+		bgp_zclient_redist_write_all(bgp, false);
 		bgp_redistribute_unconfirm(bgp);
+	}
 }
 
 /* zebra replayed all of its EVPN state, see bgp_evpn_zebra_replay_done() */

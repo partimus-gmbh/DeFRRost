@@ -22,9 +22,9 @@ extern "C" {
 #endif
 
 enum yang_enum_numbers {
-	/* every enum of the definition has a value statement */
+	/* every enum of the type has a value statement in its definition */
 	YANG_ENUM_VALUES,
-	/* some enum of the definition has none: its number is a count */
+	/* some enum of the type has none there: its number is a count */
 	YANG_ENUM_COUNTED,
 	/* the definition is not found, or two candidates disagree */
 	YANG_ENUM_UNKNOWN,

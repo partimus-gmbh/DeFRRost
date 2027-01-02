@@ -421,13 +421,8 @@ def vrf_list_edits(old, new):
     return out
 
 
-# The rejections of a command line by a parser, vtysh's own or a daemon's
-# (vtysh/vtysh.c, lib/vty.c): the line never reached mgmtd's edit or commit.
-# They echo the line, and with it any text the line holds.
-PARSER_REJECTION = re.compile(
-    r"^% (\[\w+\] )?(Unknown command|Ambiguous command|Command incomplete)\b"
-    r"|^% There is no matched command"
-)
+# A line of these never reached mgmtd's edit or commit.
+PARSER_REJECTION = topotest.PARSER_REJECTION
 
 # vtysh's own lines when it reaches no mgmtd (vtysh/vtysh_mdcli.c,
 # vtysh/vtysh.c): mgmtd refused nothing

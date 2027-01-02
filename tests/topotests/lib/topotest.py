@@ -43,6 +43,15 @@ from lib import micronet
 from lib.kernel_routes import kernel_routes
 
 
+# The rejections of a command line by a parser, vtysh's own or a daemon's
+# (vtysh/vtysh.c, lib/vty.c), at the terminal and with its number in a file.
+# They echo the line, and with it any text the line holds.
+PARSER_REJECTION = re.compile(
+    r"(line \d+: )?% (\[\w+\] )?"
+    r"(Unknown command|Ambiguous command|Command incomplete|There is no matched command)\b"
+)
+
+
 def _load_mgmt_backends():
     """python/mgmt_backends.py of the source tree: the daemons mgmtd owns a
     part of and the ones started with it."""
@@ -984,7 +993,7 @@ def need_development_command(router, command):
     """Give router command, which development builds alone have. Skips the test
     in another build. In a development build the command must be there: one that
     is gone fails the test. Returns the command's output."""
-    out = router.vtysh_cmd(command)
+    out = router.vtysh_cmd(command, may_be_unknown=True)
     if "Unknown command" in out:
         lost = "%s: a development build has lost '%s'" % (router.name, command)
         assert not development_build(router), lost

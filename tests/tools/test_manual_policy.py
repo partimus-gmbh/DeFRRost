@@ -217,6 +217,7 @@ class Session:
         while words:
             assert words[0] in node.below, "%s has no %s" % (node.name, words[0])
             node, words = node.below[words[0]], words[1:]
+            words = self.parts(node, words)
             if node.type:
                 self.value(node, data, words)
                 return None
@@ -228,9 +229,30 @@ class Session:
                 data = here[0].setdefault(keys, {})
             else:
                 data = data.setdefault(node.name, {})
+                if "as2" in node.below and len(words) == 3:
+                    kind = node.below[words[0]]
+                    if not kind.keys:
+                        # a container has one value, its leafs in one word
+                        data.clear()
+                        data[kind.name] = dict(zip(kind.below, words[1:]))
+                        return None
         if move:
             self.at = (node, data)
         return here
+
+    @staticmethod
+    def parts(node, words):
+        "The words with a value of several parts, 64500:100, as its parts."
+        if not words or not re.match(r"[\d.*]+:[\d:]+$", words[0]):
+            return words
+        parts = words[0].split(":")
+        if len(node.keys) == len(parts):
+            return parts + words[1:]
+        if "as2" not in node.below:
+            return words
+        if "." in parts[0]:
+            return ["ipv4"] + parts + words[1:]
+        return ["as2" if int(parts[0]) < 65536 else "as4"] + parts + words[1:]
 
     @staticmethod
     def value(node, data, words):

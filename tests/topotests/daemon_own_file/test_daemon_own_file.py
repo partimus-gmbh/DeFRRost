@@ -228,6 +228,25 @@ def test_start_with_an_old_file(tgen):
     assert CONVERT + "/etc/frr/own-ospfd.conf" in out
 
 
+def test_start_with_a_file_that_does_not_read(tgen):
+    "A daemon ends at its start with a file that it cannot read. With an empty one it goes on."
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    r1 = tgen.gears["r1"]
+    status, out = start_ospfd(r1, "")
+    assert status == 124, "ospfd did not go on: %s" % out
+    path = "/etc/frr/own-ospfd.conf"
+    # it opens, and each read of it fails
+    r1.cmd_raises(f"rm {path} && mkdir {path}")
+    status, out, err = r1.net.cmd_status(
+        f"timeout 10 {r1.net.daemondir}/ospfd -f {path} --log stdout", warn=False
+    )
+    r1.cmd_raises(f"rmdir {path}")
+    assert status == 1, out + err
+    said = f"{path} after line 0, nothing of it is run: Is a directory"
+    assert said in out + err
+
+
 def description(router):
     data = router.vtysh_cmd("show interface lo json", isjson=True)
     return data["lo"].get("description")

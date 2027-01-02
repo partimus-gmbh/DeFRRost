@@ -32,7 +32,7 @@ import json
 import os
 import sys
 
-from lib import topotest
+from lib import bond, topotest
 from lib.common_config import check_router_status
 from lib.evpn_segment import add_segment_bridge
 from lib.mgmt_edit import config_loads_ok, edit_ok, vrf_xpath
@@ -411,9 +411,7 @@ class Stream:
 
 
 def sends_through(host, leaf):
-    host.cmd_raises(
-        "ip link set bond0 type bond active_slave %s-%s" % (host.name, leaf)
-    )
+    bond.send_on(host, "bond0", "%s-%s" % (host.name, leaf))
 
 
 def speaks_through(host, leaf, addresses):

@@ -1092,8 +1092,9 @@ Redistribution
    the 'always' keyword is given then the default is always advertised, even
    when there is no default present in the routing table.
 
-   The policy WORD decides which routes let the default be originated. It only decides: one that
-   changes something is refused. Metric and type are words of the line.
+   The policy WORD decides which routes let the default be originated. One accepted route is
+   enough, also one of a numbered table that waits behind another route of its prefix. It only
+   decides: one that changes something is refused. Metric and type are words of the line.
 
 .. _ospf-distribute-list:
 

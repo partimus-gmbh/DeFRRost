@@ -45,6 +45,12 @@ struct acl_values {
 	} v[ACL_VALUES_MAX];
 };
 
+/* Any order of the schema nodes: they are no members of one object, whose addresses compare. */
+static int snode_cmp(const struct lysc_node *a, const struct lysc_node *b)
+{
+	return numcmp((uintptr_t)a, (uintptr_t)b);
+}
+
 /* Add the leaf node to the values of av, sorted by its schema node. */
 static void acl_values_add(struct acl_values *av, const struct lyd_node *node)
 {
@@ -54,7 +60,7 @@ static void acl_values_add(struct acl_values *av, const struct lyd_node *node)
 		av->overflow = true;
 		return;
 	}
-	for (i = av->count; i > 0 && av->v[i - 1].snode > node->schema; i--)
+	for (i = av->count; i > 0 && snode_cmp(av->v[i - 1].snode, node->schema) > 0; i--)
 		av->v[i] = av->v[i - 1];
 	av->v[i].snode = node->schema;
 	av->v[i].value = lyd_get_value(node);
@@ -93,8 +99,9 @@ static int acl_values_cmp(const struct acl_values *a, const struct acl_values *b
 	if (a->count != b->count)
 		return a->count < b->count ? -1 : 1;
 	for (size_t i = 0; i < a->count; i++) {
-		if (a->v[i].snode != b->v[i].snode)
-			return a->v[i].snode < b->v[i].snode ? -1 : 1;
+		ret = snode_cmp(a->v[i].snode, b->v[i].snode);
+		if (ret)
+			return ret;
 		ret = strcmp(a->v[i].value, b->v[i].value);
 		if (ret)
 			return ret;

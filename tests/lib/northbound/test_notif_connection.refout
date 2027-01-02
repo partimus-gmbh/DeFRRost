@@ -1,0 +1,25 @@
+== changes before the first connection
+   errors of notifications: none
+== the first connection, nothing asked for yet
+   errors of notifications: none
+== it asks for the state
+   mgmtd hears: replace /frr-test-notif:state {"frr-test-notif:state":{"a":1,"b":1}}
+   errors of notifications: none
+== a change and a delete
+   mgmtd hears: delete /frr-test-notif:state/b
+   mgmtd hears: replace /frr-test-notif:state/a {"frr-test-notif:state":{"a":2}}
+   errors of notifications: none
+== the connection is lost with changes on the way
+   errors of notifications: none
+== changes without a connection
+   errors of notifications: none
+== a new connection, nothing asked for yet
+   errors of notifications: none
+== it asks for the state
+   mgmtd hears: replace /frr-test-notif:state {"frr-test-notif:state":{"a":5,"b":5}}
+   errors of notifications: none
+== a change over the new connection
+   mgmtd hears: replace /frr-test-notif:state/b {"frr-test-notif:state":{"b":6}}
+   errors of notifications: none
+== the client ends, the daemon goes on
+   errors of notifications: none

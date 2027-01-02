@@ -154,6 +154,59 @@ included.
 A leaf-list takes ``[a b]`` to replace all of its values in that order, a
 single value adds one.
 
+No path can name a value with both ``'`` and ``"``: a commit that brings one
+into a leaf-list is refused, from a file and from another client too. A list key
+cannot hold either of them.
+
+.. _md-cli-words:
+
+Communities, route targets and route distinguishers
+---------------------------------------------------
+
+The configuration holds these values in their parts, the MD-CLI takes and
+shows each as one word:
+
+.. list-table::
+   :header-rows: 1
+
+   * - Value
+     - Line
+   * - Community
+     - ``/configure policy community-list "C" community 64500:100``
+   * - Large community
+     - ``/configure policy large-community-list "L" large-community 64500:1:2``
+   * - Route target
+     - ``/configure services vpls "bd100" domain "dc" evpn route-target export 64500:100``
+   * - Route target to import, of any AS or address
+     - ``/configure services vpls "bd100" domain "dc" evpn route-target import *:100``
+   * - Route origin (site of origin)
+     - ``/configure policy extended-community-list "E" route-origin 192.0.2.1:5``
+   * - Route distinguisher
+     - ``/configure services vpls "bd100" domain "dc" evpn rd 192.0.2.1:7``
+   * - Domain id of D-PATH
+     - ``/configure vrf "T" l3vpn domain "dc" domain-path-id 65000:101``
+
+Route targets, route origins and route distinguishers have a type, which is
+sent with them. The word gives it: an AS number up to 65535 is ``as2`` (two
+octets, and a number up to 4294967295), a higher one ``as4`` (four octets,
+and a number up to 65535), an address is ``ipv4`` (and a number up to 65535).
+A small AS number in four octets is another value, it is typed and shown with
+the name of its type: ``rd as4 64500:100``. A word that fits no type is
+refused, as ``70000:70000``.
+
+A word is written as it is shown, without leading zeros. AS numbers are
+decimal, here and in leafs of their own. A community with a registered name is
+``well-known no-export``, not ``community no-export``.
+
+The parts can be typed one behind the other as well: ``community 64500 100``,
+``route-target export as2 64500 100``, and for a route distinguisher
+``rd as2 administrator 64500`` and ``rd as2 assigned-number 100``. The MD-CLI
+shows the word for them. JSON, XML, the xpath of ``edit`` and the
+configuration files have the parts.
+
+``?`` shows the form of a word, ``<0-65535>:<0-65535>`` for a community, and
+the words that the candidate has there. The tab key completes one of these.
+
 .. clicmd:: pwd
 
    Print the context.
@@ -479,7 +532,7 @@ section that does not parse or names a top-level node that is not
 model-driven, a
 commit that fails. A refused request changes neither datastore, and vtysh
 prints mgmtd's answer, one line with ``load-answer`` in it, and exits with
-an error. Half of mgmtd's share never takes effect. A file that holds a NUL
+an error. The file stays as it is, and no copy of a refused section is made. Half of mgmtd's share never takes effect. A file that holds a NUL
 byte is not loaded at all: vtysh says so and exits as for a file it cannot
 read.
 

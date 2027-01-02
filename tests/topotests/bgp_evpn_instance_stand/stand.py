@@ -20,7 +20,7 @@ import json
 import os
 
 import pytest
-from lib import topotest
+from lib import bond, topotest
 from lib.common_config import kill_router_daemons
 from lib.evpn_segment import carry_vni, segment_ok
 from lib.mgmt_edit import config, edits_ok, vrf_edits
@@ -308,7 +308,7 @@ def configure_segment(router):
 def hm_sends_to(tgen, router):
     "hm sends on its link to router alone."
     member = "eth" + router.name[1:]
-    sh(tgen.gears["hm"], "ip link set bond0 type bond active_slave " + member)
+    bond.send_on(tgen.gears["hm"], "bond0", member)
 
 
 def started(request, hosts=False, segment=False):

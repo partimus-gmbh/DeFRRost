@@ -3,7 +3,8 @@
  * What ospf6d keeps of the policy of a redistribution: the route in its
  * external table has what the last accept set, a metric of 0 too, and nothing
  * of an earlier one. A route that the policy rejects is not in the table,
- * whatever was set before the reject.
+ * whatever was set before the reject. Nor is the route of another source that
+ * the prefix had before: zebra tells of the one that has the place now.
  *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
  */
@@ -20,6 +21,7 @@
 #include "printfrr.h"
 #include "privs.h"
 #include "vrf.h"
+#include "zclient.h"
 
 #include "libospf.h"
 #include "ospf6d/ospf6_proto.h"
@@ -101,12 +103,8 @@ static struct policy_body *body_of(const struct changes *changes, enum end end)
 	return policy_builder_finish(builder);
 }
 
-/* The route that the redistribution leaves in the external table by this policy, NULL for none. */
-static struct ospf6_route *redistributed(struct ospf6 *ospf6, const struct changes *changes,
-					 enum end end)
+static void policy_becomes(const struct changes *changes, enum end end)
 {
-	struct prefix p;
-
 	policy_commit_begin();
 	if (end == GONE)
 		policy_config_undefine(policy_config_find(POLICY_STATEMENT, MAP));
@@ -115,7 +113,15 @@ static struct ospf6_route *redistributed(struct ospf6 *ospf6, const struct chang
 					    body_of(changes, end), NULL);
 	policy_config_settle();
 	policy_commit_end();
+}
 
+/* The route that the redistribution leaves in the external table by this policy, NULL for none. */
+static struct ospf6_route *redistributed(struct ospf6 *ospf6, const struct changes *changes,
+					 enum end end)
+{
+	struct prefix p;
+
+	policy_becomes(changes, end);
 	assert(str2prefix("2001:db8:1::/48", &p));
 	ospf6_asbr_redistribute_add(DEFAULT_ROUTE, 0, &p, 0, NULL, ROUTE_TAG, ospf6, ROUTE_METRIC);
 	return ospf6_route_lookup(&p, ospf6->external_table);
@@ -145,6 +151,91 @@ static bool has(const struct ospf6_route *route, uint32_t cost, uint8_t metric_t
 	printf("   cost %u, type %u, tag %u\n", route->path.cost, route->path.metric_type,
 	       (unsigned int)info->tag);
 	return false;
+}
+
+/* What zebra says of a prefix. */
+enum word {
+	/* redistributed without a policy */
+	STATIC,
+	/* redistributed by the policy */
+	KERNEL_ACCEPTED,
+	KERNEL_REFUSED,
+	KERNEL_UNDEFINED,
+	/* not redistributed, on its way when that ended */
+	CONNECTED,
+	/* the route that it told of last is gone */
+	TAKEN_BACK,
+	WORDS,
+};
+
+static const int type_of[WORDS] = {
+	[STATIC] = ZEBRA_ROUTE_STATIC,	       [KERNEL_ACCEPTED] = ZEBRA_ROUTE_KERNEL,
+	[KERNEL_REFUSED] = ZEBRA_ROUTE_KERNEL, [KERNEL_UNDEFINED] = ZEBRA_ROUTE_KERNEL,
+	[CONNECTED] = ZEBRA_ROUTE_CONNECT,     [TAKEN_BACK] = ZEBRA_ROUTE_SYSTEM,
+};
+
+/* The type that is in the external table behind each word is that of the last one. */
+static bool sources_follow(struct ospf6 *ospf6, const enum word *words, int count)
+{
+	static const struct changes changes = { UNSET, UNSET, UNSET };
+	const struct ospf6_route *route;
+	enum word told = TAKEN_BACK;
+	struct prefix p;
+	int has, wanted;
+
+	assert(str2prefix("2001:db8:2::/48", &p));
+	for (int i = 0; i < count; i++) {
+		if (words[i] == TAKEN_BACK) {
+			ospf6_asbr_redistribute_remove(type_of[told], 0, &p, ospf6);
+		} else {
+			policy_becomes(&changes, words[i] == KERNEL_REFUSED	? REJECTS
+						 : words[i] == KERNEL_UNDEFINED ? GONE
+										: ACCEPTS);
+			ospf6_asbr_redistribute_add(type_of[words[i]], 0, &p, 0, NULL, ROUTE_TAG,
+						    ospf6, ROUTE_METRIC);
+		}
+		told = words[i];
+
+		route = ospf6_route_lookup(&p, ospf6->external_table);
+		has = route ? ((const struct ospf6_external_info *)route->route_option)->type
+			    : ZEBRA_ROUTE_SYSTEM;
+		wanted = told == STATIC || told == KERNEL_ACCEPTED ? type_of[told]
+								   : ZEBRA_ROUTE_SYSTEM;
+		if (has == wanted)
+			continue;
+		printf("   words %d %d %d: type %d behind the number %d, wanted %d\n", words[0],
+		       words[1], words[2], has, i, wanted);
+		return false;
+	}
+	/* the next words begin with nothing */
+	ospf6_asbr_redistribute_remove(type_of[told], 0, &p, ospf6);
+	return true;
+}
+
+static void source_cases(struct ospf6 *ospf6)
+{
+	static const int asked[] = { ZEBRA_ROUTE_STATIC, ZEBRA_ROUTE_KERNEL };
+	static struct ospf6_redist reds[array_size(asked)];
+	enum word words[3];
+	bool ok = true;
+
+	/* never connected: what it registers is kept, nothing is sent */
+	ospf6_zclient = zclient_new(master, &zclient_options_default, NULL, 0);
+	ospf6_zclient->sock = -1;
+	for (size_t i = 0; i < array_size(asked); i++) {
+		ospf6->redist[asked[i]] = list_new();
+		listnode_add(ospf6->redist[asked[i]], &reds[i]);
+		vrf_bitmap_set(&ospf6_zclient->redist[AFI_IP6][asked[i]], VRF_DEFAULT);
+	}
+	ospf6_policy_bind(&reds[1].policy, MAP);
+
+	for (int number = 0; ok && number < WORDS * WORDS * WORDS; number++) {
+		words[0] = number / WORDS / WORDS;
+		words[1] = number / WORDS % WORDS;
+		words[2] = number % WORDS;
+		ok = sources_follow(ospf6, words, array_size(words));
+	}
+	check("a prefix has the source that zebra told of last, or none", ok);
 }
 
 static bool list_exists(const char *name)
@@ -222,6 +313,7 @@ int main(int argc, char **argv)
 			   end_names[end]);
 		check(what, has(redistributed(&ospf6, &none, ACCEPTS), 20, 2, ROUTE_TAG));
 	}
+	source_cases(&ospf6);
 	area_list_cases(&ospf6);
 	return failed ? 1 : 0;
 }

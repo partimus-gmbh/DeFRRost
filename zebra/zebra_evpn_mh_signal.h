@@ -22,8 +22,12 @@ extern "C" {
  *
  * - With LACP it says in its frames that the links are out of sync. They stay
  *   up, so a broken cable is seen, and the change to and from it is quick.
- * - Else the links go down, one more reason of zebra_admin.h. So they do if the
- *   bond speaks LACP and nobody answers: then the host has no LACP.
+ * - Else the links go down, one more reason of zebra_admin.h.
+ *
+ * A bond that speaks LACP and hears nobody keeps its links: a host that boots has a link long
+ * before it has LACP, and on a link that is down nobody would hear it when it has. If it
+ * never speaks LACP it is not told. The operator can have the links set down for that
+ * (link-hold admin-down): then they go down when nobody has answered for a while.
  *
  * The sign is given while each VLAN of the port is closed here, whatever closed
  * it: another node serves, bgpd is not there, or it hears nobody. And never else:
@@ -38,7 +42,7 @@ extern "C" {
  * and never 0.
  */
 
-/* so long nobody answers on a link that is up before it goes down */
+/* so long nobody answers on a link that is up before it goes down, where that is asked for */
 #define ZEVPN_SIGNAL_SILENT 10000
 /* so long has a link behind the end of the sign to come up, of a card and of LACP */
 #define ZEVPN_SIGNAL_RISES 10000
@@ -61,8 +65,12 @@ struct zevpn_signal_facts {
 	bool any_open;
 	/* each VLAN of the port was seen closed */
 	bool all_closed;
-	/* the port is a bond that speaks LACP */
+	/* the port is a bond that speaks LACP. Not known: it does */
 	bool lacp;
+	/* the kernel has said that once. Before, a link stays up or down as it is */
+	bool lacp_known;
+	/* the operator wants the links down where nobody answers with LACP */
+	bool silent_down;
 	/* one of its links is up */
 	bool link;
 	/* a hold took one down that was up: it comes up again when that hold ends */
@@ -84,9 +92,12 @@ struct zevpn_signal {
 	 * and is not held is free, or nobody would ever see it come back.
 	 */
 	bool down;
-	/* for want of an answer with LACP, or by an earlier zebra: LACP is not tried again */
+	/*
+	 * For want of an answer with LACP, or by an earlier zebra: LACP is not tried again for as
+	 * long as silent_down asks for that
+	 */
 	bool given_up;
-	/* since when nobody answers, 0: somebody does, or nobody was asked */
+	/* since when nobody answers, 0: somebody does, or it does not matter */
 	int64_t silent_since;
 };
 
@@ -120,7 +131,8 @@ enum zevpn_signal_hold {
 	ZEVPN_SIGNAL_HOLD_START,
 	/*
 	 * The zebra before. Whose hold that was it does not say, and nobody can answer on
-	 * such a link. So it counts as the sign, and the links stay down.
+	 * such a link. So it counts as the sign, and the links stay down but for a bond that
+	 * speaks LACP, without silent_down.
 	 */
 	ZEVPN_SIGNAL_HOLD_FOUND,
 };
@@ -149,10 +161,27 @@ struct zevpn_signal_seen {
 /*
  * The host is told, whatever becomes of zebra. A wish does not say that: a write for it can
  * be refused, and a link can have come up that no step has heard of yet.
+ *
+ * Only how long the end of zebra waits hangs on this, not what is left behind: the port is
+ * closed before, and stays so. So with LACP the rows are enough. Where nobody answers there is
+ * nobody to wait for, and who speaks later gets the sign from the kernel.
  */
 extern bool zevpn_signal_out(const struct zevpn_signal *signal,
 			     const struct zevpn_signal_wish *wish,
 			     const struct zevpn_signal_seen *seen);
+
+/* What is known of a host behind a bond that speaks LACP */
+enum zevpn_signal_hears {
+	ZEVPN_SIGNAL_HEARS_NOT_KNOWN,
+	ZEVPN_SIGNAL_HEARS_NOBODY,
+	ZEVPN_SIGNAL_HEARS_HOST,
+};
+
+/*
+ * For the operator. said: a link of the bond hears a partner. unread: the kernel did not say
+ * that of a link, or the opposite. The sign itself takes such a link for one that hears.
+ */
+extern enum zevpn_signal_hears zevpn_signal_hears(bool said, bool unread);
 
 /* What a port can serve by. */
 struct zevpn_serves_facts {

@@ -17,17 +17,22 @@
 #include "pim_instance.h"
 #include "pim_ssm.h"
 #include "pim_igmp.h"
+#include "pim_ifchannel.h"
+#include "pim_iface.h"
+#include "pim6_mld.h"
 #include "pim_policy_ask.h"
 
 void pim_ssm_range_reevaluate(struct pim_instance *pim)
 {
-#if PIM_IPV == 4
+	struct interface *ifp;
+
 	/* 1. Setup register state for (S,G) entries if G has changed from SSM
 	 * to
 	 *    ASM.
-	 * 2. check existing (*,G) IGMP registrations to see if they are
+	 * 2. check existing (*,G) IGMP and MLD registrations to see if they are
 	 * still ASM. if they are now SSM delete them.
-	 * 3. Allow channel setup for IGMP (*,G) members if G is now ASM
+	 * 3. Allow channel setup for the (*,G) members if G is now ASM, those
+	 *    of static groups too
 	 * 4. I could tear down all (*,G), (S,G,rpt) states. But that is an
 	 * unnecessary sladge hammer and may not be particularly useful as it is
 	 * likely the SPT switchover has already happened for flows along such
@@ -40,8 +45,15 @@ void pim_ssm_range_reevaluate(struct pim_instance *pim)
 	 */
 	pim_upstream_dense_reevaluate(pim);
 	pim_upstream_register_reevaluate(pim);
+#if PIM_IPV == 4
 	igmp_source_forward_reevaluate_all(pim);
+#else
+	gm_ssm_range_reevaluate(pim);
 #endif
+	pim_ifchannel_ssm_reevaluate(pim);
+	/* a static group of an interface without PIM, or with another DR, has a proxy alone */
+	FOR_ALL_INTERFACES (pim->vrf, ifp)
+		pim_if_gm_proxy_reevaluate(ifp);
 }
 
 int pim_is_grp_ssm(struct pim_instance *pim, pim_addr group_addr)
@@ -49,6 +61,11 @@ int pim_is_grp_ssm(struct pim_instance *pim, pim_addr group_addr)
 	const struct policy_config *plist = pim->ssm_info->plist;
 
 	return plist ? pim_policy_list_covers(plist, group_addr) : pim_addr_ssm(group_addr);
+}
+
+bool pim_is_star_g_ssm(struct pim_instance *pim, const pim_sgaddr *sg)
+{
+	return pim_addr_is_any(sg->src) && pim_is_grp_ssm(pim, sg->grp);
 }
 
 int pim_ssm_range_set(struct pim_instance *pim, vrf_id_t vrf_id,

@@ -48,7 +48,7 @@ import os
 import signal
 import socket
 
-from lib import evpn_state, evpn_state_kernel, evpn_state_zebra, topotest
+from lib import bond, evpn_state, evpn_state_kernel, evpn_state_zebra, topotest
 from lib.common_config import required_linux_kernel_version
 from lib.evpn_segment import add_segment_bridge
 from lib.mgmt_edit import (
@@ -579,9 +579,7 @@ def _all_there(tgen):
         tgen.gears[host].cmd_raises("ip route replace default via 10.10.100.1")
     for host, links in BONDED.items():
         # the sending link that the host had before its other link went down
-        tgen.gears[host].cmd_raises(
-            "ip link set bond type bond active_slave %s-eth0" % host
-        )
+        bond.send_on(tgen.gears[host], "bond", "%s-eth0" % host)
         for name, port, _ in links:
             tgen.gears[name].cmd_raises("ip link set %s up" % port)
     for host in list(PORTS) + list(BONDED):

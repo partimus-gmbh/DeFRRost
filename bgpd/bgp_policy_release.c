@@ -247,7 +247,7 @@ static int group_walkcb(struct update_group *updgrp, void *arg)
 					   updgrp->id, subgrp->id);
 			frrtrace(3, frr_bgp, upd_announce_route_on_policy_change, 0, updgrp->id,
 				 subgrp->id);
-			subgroup_announce_route(subgrp);
+			subgroup_announce_route(subgrp, false);
 		}
 		if (due & BGP_ACT_DEFAULT) {
 			if (bgp_debug_update(NULL, NULL, updgrp, 0))

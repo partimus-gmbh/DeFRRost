@@ -9,15 +9,15 @@ lines name, while these change, go and come back. The cases are the same for bot
 daemons, a Family has what differs.
 
 r1 has a receiver for the groups SERVED and OTHER and sends its joins to r2, the
-RP, whose list RP-GROUPS has both. On r2 the policy JOINS filters the joins,
-NEIGHBORS the neighbors, and SSM-RANGE is the range of SSM. Each case ends with
-what the files have.
+RP, whose list RP-GROUPS has both. SSM-RANGE is the range of SSM, each router has
+its own list of that name. On r2 the policy JOINS filters the joins, and
+NEIGHBORS the neighbors. Each case ends with what the files have.
 """
 
 import functools
 
 from lib import topotest
-from lib.mgmt_edit import edits_ok, edits_refused
+from lib.mgmt_edit import config, edits_ok, edits_refused
 
 POLICY = "/frr-policy:policy"
 JOINS = POLICY + "/policy-statement[name='JOINS']"
@@ -26,8 +26,9 @@ JOINS = POLICY + "/policy-statement[name='JOINS']"
 class Family:
     "One of the daemons with its commands and addresses."
 
-    def __init__(self, show, served, other, ranges, ssm, r1, r1_range):
-        self.show = show
+    def __init__(self, show, block, served, other, ranges, ssm, r1, r1_range):
+        # the word of the show commands, and the line that opens the daemon's block
+        self.show, self.block = show, block
         self.served, self.other = served, other
         # the ranges of SERVED and OTHER, and one with both
         self.served_range, self.other_range, self.all_range = ranges
@@ -111,6 +112,11 @@ def rp_groups(tgen, *edits):
         edits_ok(tgen.gears[name], list(edits))
 
 
+def in_block(router, family, line):
+    "Writes a line of the daemon's block."
+    config(router, "configure terminal\n%s\n%s\n" % (family.block, line))
+
+
 def start(tgen, family):
     "The files: r1 is a neighbor, and both groups have an RP."
     r2 = tgen.gears["r2"]
@@ -147,6 +153,24 @@ def ssm_range(tgen, family):
     expect(group_types, r2, family, {first: "ASM", second: "ASM", standard: "ASM"})
     edits_ok(r2, [prefix_list("SSM-RANGE", first_range)])
     expect(group_types, r2, family, {first: "SSM", second: "ASM", standard: "ASM"})
+
+
+def ssm_receivers(tgen, family):
+    "A receiver that is there has a (*,G) while the range of r1 does not have its group."
+    r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
+    first_range = family.ssm[0][0]
+    edits_ok(r1, [prefix_list("SSM-RANGE", first_range, family.served_range)])
+    expect(joins, r2, family, [family.other])
+    edits_ok(r1, [prefix_list("SSM-RANGE", first_range)])
+    expect(joins, r2, family, [family.served, family.other])
+    edits_ok(r1, [prefix_list("SSM-RANGE", family.all_range)])
+    expect(joins, r2, family, [])
+    in_block(r1, family, "no ssm prefix-list SSM-RANGE")
+    expect(joins, r2, family, [family.served, family.other])
+    in_block(r1, family, "ssm prefix-list SSM-RANGE")
+    expect(joins, r2, family, [])
+    edits_ok(r1, [prefix_list("SSM-RANGE", first_range)])
+    expect(joins, r2, family, [family.served, family.other])
 
 
 def join_filter(tgen, family):

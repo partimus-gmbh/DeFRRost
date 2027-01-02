@@ -688,6 +688,12 @@ static struct world *seen;
 static uint8_t *used;
 static unsigned int seen_count, *stack, stacked, limit;
 
+static void see_none(void)
+{
+	memset(used, 0, 1U << SEEN_BITS);
+	seen_count = 0;
+}
+
 static bool see(const struct world *world)
 {
 	const uint8_t *octet = (const uint8_t *)world;
@@ -946,13 +952,17 @@ static bool arrives(struct world *world, unsigned int from, unsigned int to)
 	return true;
 }
 
-/* Everything that can follow start, with up to two more events. False: a rule does not hold. */
+/*
+ * Everything that can follow start, with up to two more events. False: a rule does not hold. What
+ * follows a world that was seen behind another start of the shape was looked at there.
+ */
 static bool walk(const struct world *start)
 {
 	bool right = true;
 
-	memset(used, 0, 1U << SEEN_BITS);
-	seen_count = stacked = 0;
+	if (seen_count > limit / 2)
+		see_none();
+	stacked = 0;
 	sound = true;
 	right = see(start);
 	while (right && stacked) {
@@ -1007,6 +1017,7 @@ static bool every_start_of(struct shape of, uint8_t alg, unsigned int events)
 	const unsigned int prefs = nodes == 2 || of.modulo || of.last ? 9 : 27;
 
 	shape = of;
+	see_none();
 	for (unsigned int n = 0; n < prefs; n++)
 		for (unsigned int order = 0; order < (nodes == 2 ? 2 : 6); order++)
 			/* all are non-revertive, or all but one, or none */
@@ -1109,8 +1120,8 @@ int main(int argc, char **argv)
 	for (fault = NO_FAULT + 1; fault < FAULTS; fault++) {
 		/* the nodes of the walk have a segment with several forwarders */
 		bool walked = fault >= TAKES_A_ROLE_SHUT ||
-			      (two_nodes() && three_nodes(1) && three_nodes(2) &&
-			       one_apart(false) && one_apart(true));
+			      (two_nodes() && three_nodes(1) && one_apart(false) &&
+			       one_apart(true) && three_nodes(2));
 
 		if (walked && !every_step())
 			printf("(by the step alone) ");

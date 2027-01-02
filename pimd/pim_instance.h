@@ -185,6 +185,8 @@ struct pim_instance {
 		struct route_table *table;
 		/** Embedded RPs count */
 		size_t rp_count;
+		/** A holder of a group is gone: ask anew which RPs are used. */
+		struct event *t_holder_gone;
 	} embedded_rp;
 #endif /* PIM_IPV == 6 */
 };

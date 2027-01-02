@@ -3675,23 +3675,21 @@ bool vpn_path_is_evpn_projection(const struct bgp_path_info *pi)
 }
 
 /*
- * A route a peer sent that the accept-own admission took (bgp_accept_own()):
- * stored as imported, with the ACCEPT_OWN community, and the receipt
- * recorded the admission (BGP_PATH_ACCEPT_OWN).
+ * A route a peer sent that the accept-own admission took (bgp_accept_own()): the
+ * receipt noted it. Its imports have the note too, their parent tells them apart.
+ * The attributes do not say it, they are what the policy left of the route.
  */
 bool vpn_path_is_accept_own_admission(const struct bgp_path_info *pi)
 {
-	return pi->sub_type == BGP_ROUTE_IMPORTED && CHECK_FLAG(pi->flags, BGP_PATH_ACCEPT_OWN) &&
-	       !vpn_path_is_evpn_projection(pi) &&
-	       bgp_attr_exists(pi->attr, BGP_ATTR_COMMUNITIES) &&
-	       community_include(bgp_attr_get_community(pi->attr), COMMUNITY_ACCEPT_OWN);
+	return CHECK_FLAG(pi->flags, BGP_PATH_ACCEPT_OWN) &&
+	       !(pi->extra && pi->extra->vrfleak && pi->extra->vrfleak->parent);
 }
 
 /* A received path admitted by accept-own whose condition no longer holds. */
 static bool vpn_leak_accept_own_lost(struct bgp_path_info *bpi, afi_t afi)
 {
 	return vpn_path_is_accept_own_admission(bpi) &&
-	       !bgp_accept_own_eligible(bpi->peer, afi, SAFI_MPLS_VPN, bpi->attr);
+	       !bgp_accept_own_eligible(bpi->peer, afi, bpi->attr);
 }
 
 /* No neighbor of the VPN sent it: its owner asks the EVPN route whether it stays. */

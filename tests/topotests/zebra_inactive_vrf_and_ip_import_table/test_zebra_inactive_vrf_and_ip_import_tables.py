@@ -22,6 +22,7 @@ sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
 # Import topogen and topotest helpers
+from lib import static_model
 from lib import topotest
 from lib.topogen import Topogen, get_topogen
 from lib.topolog import logger
@@ -73,6 +74,40 @@ def test_zebra_inactive_vrf_and_ip_import_tables():
     daemons = r1.vtysh_cmd("show daemons").split()
 
     assert "zebra" in daemons, "Zebra not in daemons - probably crashed"
+
+
+def device_comes(r1, name, address, vrf=None):
+    r1.cmd_raises("ip link add %s type dummy" % name)
+    if vrf:
+        r1.cmd_raises("ip link set %s master %s" % (name, vrf))
+    r1.cmd_raises("ip link set %s up" % name)
+    r1.cmd_raises("ip addr add %s dev %s" % (address, name))
+
+
+def test_table_of_another_vrf():
+    """The default VRF imports kernel table 100, and VRF inside comes with that
+    table as its own: its routes are in its table, once, and nowhere else."""
+    r1 = get_topogen().gears["r1"]
+    r1.cmd_raises("ip link add inside type vrf table 100")
+    r1.cmd_raises("ip link set inside up")
+    device_comes(r1, "d-inside", "10.79.2.1/24", vrf="inside")
+    static_model.lines_ok(r1, ["ip route 203.0.113.0/24 10.79.2.2 vrf inside"])
+
+    def protocols(which):
+        "Of which RIB the protocols of the routes of inside, one for each entry"
+        out = r1.vtysh_cmd("show ip route %s json" % which, isjson=True)
+        return {
+            prefix: sorted(entry["protocol"] for entry in out.get(prefix, []))
+            for prefix in ("203.0.113.0/24", "10.79.2.0/24")
+        }
+
+    want = {"203.0.113.0/24": ["static"], "10.79.2.0/24": ["connected"]}
+    _, got = topotest.run_and_expect(
+        lambda: protocols("vrf inside"), want, count=20, wait=0.5
+    )
+    assert got == want
+    assert protocols("table 100") == want
+    assert protocols("vrf default") == {prefix: [] for prefix in want}
 
 
 def test_memory_leak():

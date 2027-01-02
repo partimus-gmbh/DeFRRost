@@ -806,7 +806,7 @@ configure terminal
     r2.vtysh_cmd(
         """
 configure terminal
- no debug zebra dplane detailed
+ no debug zebra dplane
 """
     )
     bgp_copies.check("test_evpn_multipath")

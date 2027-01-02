@@ -38,6 +38,7 @@ from bgp_vpnv4_import_inputs.inputs_lib import (
     wait_for,
 )
 from lib import topotest
+from lib.in_memory import InMemory
 from lib.mgmt_edit import edit_ok, vrf_xpath
 from lib.topogen import Topogen
 
@@ -268,9 +269,10 @@ class Cache:
 
     def __init__(self, router, pe1, vrf, address, number=1):
         self.router, self.pe1, self.vrf, self.address = router, pe1, vrf, address
-        base = os.path.join(router.tgen.logdir, router.name, "rpki%d" % number)
-        self.table = base + ".table"
-        self.log = base + ".log"
+        self.dir = os.path.join(router.tgen.logdir, router.name)
+        self.name = "rpki%d" % number
+        self.table = os.path.join(self.dir, self.name + ".table")
+        self.files = None
         self.port = PORT + number - 1
         self.server = None
 
@@ -287,8 +289,11 @@ class Cache:
     def serve(self):
         "Start the cache."
         script = os.path.join(CWD, "rtr_cache.py")
+        # it answers whatever the disk of the log directory does
+        self.files = InMemory(self.dir)
+        log = self.files.path(self.name + ".log")
         self.server = self.router.popen(
-            ["python3", script, self.log, str(self.port), self.table]
+            ["python3", script, log, str(self.port), self.table]
         )
 
     def configure(self, preference=1):
@@ -337,6 +342,7 @@ class Cache:
         if self.server:
             self.server.kill()
             self.server.wait()
+            self.files.keep()
 
 
 # the route's origin: (router, VRF there), its cache and the instance of the

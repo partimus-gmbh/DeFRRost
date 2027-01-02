@@ -221,11 +221,26 @@ The :file:`frr.conf` file is not written by any of the daemons; instead *vtysh*
 contains the necessary logic to collect configuration from all of the daemons,
 combine it and write it out.
 
-.. warning::
+A save replaces the file only when no line of it is lost for want of its
+daemon. The file and its backup (:file:`frr.conf.sav`) stay as they are, and
+the save fails:
 
-   Daemons must be running for *vtysh* to be able to collect their
-   configuration. Any configuration from non-running daemons is permanently
-   lost after doing a configuration save.
+- when a daemon that is connected does not give its configuration to the end,
+  because it ends or is killed meanwhile;
+- when a daemon does not run and the file has lines that no running daemon
+  takes. The message names the daemon and its first line::
+
+     % Error: zebra is not running and line 12 of /etc/frr/frr.conf is its configuration: evpn mh startup-delay 30
+     % Not saved, /etc/frr/frr.conf is kept as it is: start the daemon, or take its lines out of the file
+
+  This is also so for a daemon that is not enabled in
+  :file:`/etc/frr/daemons`. Start the daemon and save again, or, when its
+  configuration is not wanted any more, remove its lines from the file with an
+  editor.
+
+*mgmtd* has to run for every save. A line that no daemon knows does not hold up
+a save, and is not in the new file. *watchfrr* refuses the save as long as a
+daemon that it watches is down, and names it.
 
 Since the *vtysh* command may be running as ordinary user on the system,
 configuration writes will be tried through *watchfrr*, using the ``write

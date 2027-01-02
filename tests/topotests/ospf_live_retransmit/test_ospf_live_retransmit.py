@@ -15,6 +15,7 @@ import pytest
 
 from lib import static_model
 from lib import topotest
+from lib.in_memory import InMemory
 from lib.topogen import Topogen, get_topogen
 
 pytestmark = [pytest.mark.ospfd, pytest.mark.staticd]
@@ -130,7 +131,15 @@ def _sent_at(path):
 
 
 def _observe(router, label, expected):
-    path = Path(router.gearlogdir) / (label + ".pcap")
+    "The capture writes in memory: a write that the disk holds up loses packets."
+    files = InMemory(router.gearlogdir)
+    try:
+        _captured(router, Path(files.path(label + ".pcap")), expected)
+    finally:
+        files.keep()
+
+
+def _captured(router, path, expected):
     log_path = path.with_suffix(".capture.log")
     with log_path.open("w") as log, path.open("wb") as output:
         capture = router.popen(

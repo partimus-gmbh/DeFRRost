@@ -18,6 +18,7 @@ CASES = [
     "callbacks: an ipv6 cisco-style entry beside the ipv4 list of its name is taken",
     "callbacks: two entries that differ in a value one of them has are taken",
     "callbacks: an access-list whose name holds a quote is refused",
+    "callbacks: a list that cannot be noted for lack of memory is refused",
     "callbacks: a list of thousands of entries is taken in time",
 ]
 

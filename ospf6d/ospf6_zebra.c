@@ -11,6 +11,7 @@
 #include "prefix.h"
 #include "stream.h"
 #include "zclient.h"
+#include "darr.h"
 #include "memory.h"
 #include "route_opaque.h"
 #include "lib/bfd.h"
@@ -272,11 +273,51 @@ int ospf6_zebra_gr_disable(struct ospf6 *ospf6)
 	return ospf6_zebra_gr_update(ospf6, ZEBRA_CLIENT_GR_DISABLE, 0);
 }
 
+struct ospf6_redistributed {
+	int type;
+	struct prefix prefix;
+};
+
+/* A zebra that came back gave everything: what it did not give went while it was away. */
+static void ospf6_zebra_redistribute_given(vrf_id_t vrf_id, afi_t afi)
+{
+	struct ospf6_redistributed *gone = NULL;
+	struct ospf6_redistributed *each;
+	struct ospf6 *ospf6 = ospf6_lookup_by_vrf_id(vrf_id);
+	const struct ospf6_external_info *info;
+	struct ospf6_route *route;
+
+	if (!ospf6 || afi != AFI_IP6)
+		return;
+
+	for (route = ospf6_route_head(ospf6->external_table); route;
+	     route = ospf6_route_next(route)) {
+		info = route->route_option;
+		if (zclient_told_before(info->told))
+			*darr_append(gone) = (struct ospf6_redistributed){
+				.type = info->type,
+				.prefix = route->prefix,
+			};
+	}
+
+	if (IS_OSPF6_DEBUG_ZEBRA(RECV))
+		zlog_debug("%s: VRF %u: %u routes went while zebra was away", __func__, vrf_id,
+			   darr_len(gone));
+	darr_foreach_p (gone, each)
+		ospf6_asbr_redistribute_remove(each->type, 0, &each->prefix, ospf6);
+	darr_free(gone);
+
+	if (ospf6->default_table.there && zclient_told_before(ospf6->default_table.told))
+		ospf6_default_table_gone(ospf6);
+}
+
 static int ospf6_zebra_read_route(ZAPI_CALLBACK_ARGS)
 {
 	struct zapi_route api;
 	unsigned long ifindex = 0;
 	const struct in6_addr *nexthop = &in6addr_any;
+	struct ospf6_external_info *info;
+	struct ospf6_route *route;
 	struct ospf6 *ospf6;
 	struct prefix_ipv6 p;
 
@@ -317,6 +358,7 @@ static int ospf6_zebra_read_route(ZAPI_CALLBACK_ARGS)
 			.nexthop = *nexthop,
 			.tag = api.tag,
 			.metric = api.metric,
+			.told = zclient_told_now(),
 		};
 
 		if (cmd == ZEBRA_REDISTRIBUTE_ROUTE_ADD)
@@ -326,11 +368,18 @@ static int ospf6_zebra_read_route(ZAPI_CALLBACK_ARGS)
 		return 0;
 	}
 
-	if (cmd == ZEBRA_REDISTRIBUTE_ROUTE_ADD)
+	if (cmd == ZEBRA_REDISTRIBUTE_ROUTE_ADD) {
 		ospf6_asbr_redistribute_add(api.type, ifindex, &api.prefix,
 					    api.nexthop_num, nexthop, api.tag,
 					    ospf6, api.metric);
-	else
+		/* none where the policy refuses it */
+		route = ospf6_route_lookup(&api.prefix, ospf6->external_table);
+		if (route) {
+			info = route->route_option;
+			if (info->type == api.type)
+				info->told = zclient_told_now();
+		}
+	} else
 		ospf6_asbr_redistribute_remove(api.type, ifindex, &api.prefix,
 					       ospf6);
 
@@ -715,20 +764,6 @@ uint8_t ospf6_distance_apply(struct prefix_ipv6 *p, struct ospf6_route * or,
 	return 0;
 }
 
-/*
- * The zclient forgot the registrations of redistribution (zclient_stop()). They
- * are what the configuration says also while zebra is away: a line that is
- * entered then finds them, and the next connection sends them.
- */
-static void ospf6_zebra_disconnected(struct zclient *zclient)
-{
-	struct ospf6 *ospf6;
-	struct listnode *node;
-
-	for (ALL_LIST_ELEMENTS_RO(om6->ospf6, node, ospf6))
-		ospf6_set_redist_vrf_bitmaps(ospf6, true);
-}
-
 static void ospf6_zebra_connected(struct zclient *zclient)
 {
 	struct ospf6 *ospf6;
@@ -771,7 +806,7 @@ void ospf6_zebra_init(struct event_loop *mst)
 				    array_size(ospf6_handlers));
 	zclient_init(ospf6_zclient, ZEBRA_ROUTE_OSPF6, 0, &ospf6d_privs);
 	ospf6_zclient->zebra_connected = ospf6_zebra_connected;
-	ospf6_zclient->zebra_disconnected = ospf6_zebra_disconnected;
+	ospf6_zclient->redistribute_given = ospf6_zebra_redistribute_given;
 	ospf6_zclient->nexthop_update = ospf6_zebra_import_check_update;
 
 	/* Install command element for zebra node. */

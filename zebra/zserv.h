@@ -183,8 +183,8 @@ struct zserv {
 	vrf_bitmap_t redist_default[AFI_MAX];
 
 	/*
-	 * The ends of snapshots of registrations that wait for the end of
-	 * zebra's startup grace (zsend_redistribute_snapshot_done()).
+	 * The ends of snapshots of registrations that wait until the owners of
+	 * routes had their time (zsend_redistribute_snapshot_done()).
 	 */
 	struct stream_fifo *redist_snapshot_ends;
 

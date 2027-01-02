@@ -18,6 +18,8 @@
 
 #include "zebra/zebra_evpn_mh_hold.h"
 
+#include "tests/helpers/c/fork_alone.h"
+
 /* one tick of the clock, the longest wait for the first routes, and that of a restart */
 #define TICK	      1000
 #define LIMIT	      2
@@ -735,7 +737,7 @@ static void node_acts(struct node *n, const struct way *way, bool ends)
 
 /* ---- what happens ---- */
 
-enum event {
+enum happens {
 	EV_STARTS,
 	EV_READ,
 	EV_LOOKED,
@@ -1021,16 +1023,35 @@ static bool search_event(unsigned int head, unsigned int ev, unsigned int refuse
 	return true;
 }
 
+/*
+ * The kinds of the two ports, and whether the second one has another node. All have to be right
+ * without a fault.
+ */
+static const struct pair {
+	enum kind first, second;
+	bool other;
+} pairs[] = {
+	{ KIND_LACP, KIND_LACP, false },	{ KIND_PLAIN, KIND_LACP, false },
+	{ KIND_LACP_SINGLE, KIND_LACP, false }, { KIND_PLAIN_WHOLE, KIND_LACP, false },
+	{ KIND_LACP, KIND_PLAIN_WHOLE, true },
+};
+
+/* The pair that is searched first with a fault: that of a kind that has the fault. */
+static const unsigned int pair_of_fault[FAULT_MAX] = {
+	[FAULT_DOWN_WITHOUT_LACP] = 1,
+	[FAULT_LINKS_DO_NOT_TELL] = 3,
+};
+
 /* Two ports. Of the first one all changes, the second one has another node or has none. */
-static bool search_pair(enum kind first, enum kind second, bool other)
+static bool search_pair(const struct pair *pair)
 {
 	struct node n = { .look = NO_LOOK };
 
 	memset(seen, 0, sizeof(seen));
 	tail = 0;
-	n.ports[0].kind = first;
-	n.ports[1].kind = second;
-	n.ports[1].other = other;
+	n.ports[0].kind = pair->first;
+	n.ports[1].kind = pair->second;
+	n.ports[1].other = pair->other;
 	n.ports[1].other_stays = true;
 	(void)node_event(&n, EV_BOOT, &(struct way){ .dies = NEVER });
 	(void)is_new_state(&n);
@@ -1062,14 +1083,35 @@ static bool search_pair(enum kind first, enum kind second, bool other)
 	return !failed;
 }
 
+/* The search with a fault. It is over with the first thing that is wrong. */
 static bool search(void)
 {
 	failed = false;
+	for (unsigned int i = 0; i < array_size(pairs) && !failed; i++)
+		search_pair(&pairs[(pair_of_fault[fault] + i) % array_size(pairs)]);
+	return !failed;
+}
+
+static bool pair_right(unsigned int i)
+{
+	failed = false;
 	states = steps = 0;
-	for (enum kind first = 0; first < KIND_MAX; first++)
-		if (!search_pair(first, KIND_LACP, false))
-			return false;
-	return search_pair(KIND_LACP, KIND_PLAIN_WHOLE, true);
+	search_pair(&pairs[i]);
+	if (failed)
+		printf("  %s\n", failed_why);
+	printf("  pair %u: %u states, %u steps\n", i, states, steps);
+	return !failed;
+}
+
+/* Each pair in a process of its own: a minute for each. */
+static bool search_all(void)
+{
+	bool right[array_size(pairs)], all = true;
+
+	each_in_a_child(array_size(pairs), array_size(pairs), pair_right, right);
+	for (unsigned int i = 0; i < array_size(pairs); i++)
+		all &= right[i];
+	return all;
 }
 
 /* ---- by hand ---- */
@@ -1295,10 +1337,7 @@ int main(int argc, char **argv)
 	failures += report("what bgpd hears", what_is_said());
 	if (failed)
 		printf("  %s\n", failed_why);
-	failures += report("every event in every state", search());
-	if (failed)
-		printf("  %s\n", failed_why);
-	printf("  %u states, %u steps\n", states, steps);
+	failures += report("every event in every state", search_all());
 
 	for (fault = FAULT_NONE + 1; fault < FAULT_MAX; fault++) {
 		const bool found = !search();

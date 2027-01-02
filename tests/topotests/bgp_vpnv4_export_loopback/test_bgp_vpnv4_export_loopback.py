@@ -33,6 +33,7 @@ sys.path.append(os.path.join(CWD, "../"))
 # pylint: disable=C0413
 from lib import static_model, topotest
 from lib.common_config import shutdown_bringup_interface_in_kernel
+from lib.in_memory import InMemory
 from lib.mgmt_edit import edit_ok, vrf_xpath
 from lib.topogen import Topogen, get_topogen
 
@@ -240,14 +241,22 @@ def test_loopback_goes_down_and_comes_up(gears):
 
 def rpki_of_other(r1, r3):
     """A cache on r3 for the VRF other: its first answers are no answers for
-    the default instance, but every export that reads RPKI is decided again."""
-    base = os.path.join(r3.tgen.logdir, r3.name, "cache")
+    the default instance, but every export that reads RPKI is decided again.
+    Returns what ends it."""
+    files = InMemory(os.path.join(r3.tgen.logdir, r3.name))
+    base = files.path("cache")
     with open(base + ".table", "w", encoding="ascii") as table:
         table.write("65530 10.250.0.0/24\n")
     script = os.path.join(CWD, "../bgp_vpnv4_import_inputs/rtr_cache.py")
     server = r3.popen(
         ["python3", script, base + ".log", str(CACHE_PORT), base + ".table"]
     )
+
+    def end():
+        server.kill()
+        server.wait()
+        files.keep()
+
     cache = {"host": "192.168.3.3", "tcp": {"port": CACHE_PORT}, "preference": 1}
     data = {"polling-period": 1, "retry-interval": 1, "cache": [cache]}
     edit_ok(r1, "merge", vrf_xpath("other", RPKI), {"frr-bgp-rpki:rpki": data})
@@ -256,8 +265,12 @@ def rpki_of_other(r1, r3):
         got = show(r1, "show rpki prefix-table vrf other json").get("prefixes", [])
         return None if len(got) == 1 else got
 
-    wait_for(check, "other has no answers of its cache", 30)
-    return server
+    try:
+        wait_for(check, "other has no answers of its cache", 30)
+    except BaseException:
+        end()
+        raise
+    return end
 
 
 def test_next_hop_answers_while_the_loopback_is_down(gears):
@@ -269,10 +282,10 @@ def test_next_hop_answers_while_the_loopback_is_down(gears):
     sessions_are_up(r1)
     works(gears, LEARNED, "10.8.0.1")
     loopback(r1, "down")
-    server = None
+    end_cache = None
     try:
         loopback_known(r1, "down")
-        server = rpki_of_other(r1, r3)
+        end_cache = rpki_of_other(r1, r3)
         wait_for(lambda: absent(r2, LEARNED), "r2 has a route without a label")
         static_model.lines_ok(r1, "ip route 10.7.7.7/32 192.168.5.3")
 
@@ -289,9 +302,8 @@ def test_next_hop_answers_while_the_loopback_is_down(gears):
         loopback(r1, "up")
         static_model.lines_ok(r1, "no ip route 10.7.7.7/32 192.168.5.3")
         edit_ok(r1, "remove", vrf_xpath("other", RPKI))
-        if server:
-            server.kill()
-            server.wait()
+        if end_cache:
+            end_cache()
     works(gears, LEARNED, "10.8.0.1")
 
 

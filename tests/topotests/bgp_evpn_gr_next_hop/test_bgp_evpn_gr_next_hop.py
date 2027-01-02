@@ -43,6 +43,7 @@ sys.path.append(os.path.join(CWD, "../"))
 # pylint: disable=C0413
 from lib import topotest
 from lib.common_config import kill_router_daemons, start_router_daemons
+from lib.in_memory import InMemory
 from lib.mgmt_edit import edit_ok
 from lib.topogen import Topogen, get_topogen
 
@@ -172,8 +173,14 @@ class Monitor:
 
     def __init__(self, tgen, name):
         self.net = tgen.net["r1"]
-        self.path = os.path.join(tgen.logdir, "r1", "fdb-monitor-%s.log" % name)
+        self.name = "fdb-monitor-%s.log" % name
+        # a monitor that the disk holds up misses changes
+        self.files = InMemory(os.path.join(tgen.logdir, "r1"))
         self.proc = None
+
+    @property
+    def path(self):
+        return self.files.path(self.name)
 
     def start(self):
         pid = self.net.cmd(
@@ -201,6 +208,7 @@ class Monitor:
     def stop(self):
         self.proc.stop()
         self.proc.close()
+        self.files.keep()
         with open(self.path) as f:
             return f.read()
 

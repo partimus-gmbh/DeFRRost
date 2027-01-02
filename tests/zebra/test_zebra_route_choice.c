@@ -2050,12 +2050,17 @@ static bool mark_of_an_echo(void)
 static bool mark_stays_out_of_a_copy(void)
 {
 	struct zebra_vrf *zvrf = zebra_vrf_lookup_by_id(subject_vrf);
+	struct zebra_table_import import = { .safi = SAFI_UNICAST };
 	struct route_entry *re;
 	bool good = false;
 
 	daemon_marks(DEVICE_BIT(A), 1, ZEBRA_FLAG_GATEWAY_SOURCE);
 	assert(rest());
+	import.afi = family2afi(node()->p.family);
+	import.table_id = entry()->table;
+	zebra_table_imports_add(&zvrf->table_imports, &import);
 	assert(!zebra_add_import_table_entry(zvrf, SAFI_UNICAST, node(), entry()));
+	zebra_table_imports_del(&zvrf->table_imports, &import);
 	assert(rest());
 	RNODE_FOREACH_RE (node(), re)
 		if (re->type == ZEBRA_ROUTE_TABLE)

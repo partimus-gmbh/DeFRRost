@@ -124,7 +124,6 @@ void igmp_source_forward_reevaluate_all(struct pim_instance *pim)
 		struct pim_interface *pim_ifp = ifp->info;
 		struct listnode *grpnode, *grp_nextnode;
 		struct gm_group *grp;
-		struct pim_ifchannel *ch, *ch_temp;
 
 		if (!pim_ifp)
 			continue;
@@ -157,14 +156,6 @@ void igmp_source_forward_reevaluate_all(struct pim_instance *pim)
 				} /* scan group sources */
 			}
 		} /* scan igmp groups */
-
-		RB_FOREACH_SAFE (ch, pim_ifchannel_rb, &pim_ifp->ifchannel_rb,
-				 ch_temp) {
-			if (pim_is_grp_ssm(pim, ch->sg.grp)) {
-				if (pim_addr_is_any(ch->sg.src))
-					pim_ifchannel_delete(ch);
-			}
-		}
 	} /* scan interfaces */
 }
 

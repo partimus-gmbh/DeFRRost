@@ -320,6 +320,46 @@ def test_vrf_vni_refused(tgen):
     assert out.get("vrfs", []) == [], out
 
 
+# the kernel takes a quote in the name of an interface, no path can name the last one
+QUOTED = ["o'neil", 'say"hi"', 'it\'s"x"']
+
+
+def test_interface_names_with_quotes(tgen):
+    """An interface of the kernel whose name holds quotes comes, changes and
+    goes, and zebra stays."""
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    r1 = tgen.gears["r1"]
+    pid = r1.cmd_raises("cat /var/run/frr/zebra.pid").strip()
+
+    def quoted():
+        return {
+            name: entry.get("mtu")
+            for name, entry in zebra_interfaces(r1).items()
+            if "'" in name or '"' in name
+        }
+
+    def quoted_are(want):
+        def check():
+            got = quoted()
+            return None if got == want else "zebra has %s" % got
+
+        return check
+
+    for name in QUOTED:
+        r1.cmd_raises("ip link add %s type dummy" % shlex.quote(name))
+    expect(quoted_are({name: 1500 for name in QUOTED}), "zebra has the interfaces")
+    for name in QUOTED:
+        r1.cmd_raises("ip link set %s up mtu 1400" % shlex.quote(name))
+    expect(quoted_are({name: 1400 for name in QUOTED}), "zebra has their MTU")
+    assert "r1-eth0" in oper_interfaces(r1, "zebra")
+    for name in QUOTED:
+        r1.cmd_raises("ip link del %s" % shlex.quote(name))
+    expect(quoted_are({}), "the interfaces are gone")
+    assert r1.cmd_raises("cat /var/run/frr/zebra.pid").strip() == pid
+    assert not r1.check_router_running()
+
+
 def test_memory_leak(tgen):
     if not tgen.is_memleak_enabled():
         pytest.skip("Memory leak test/report is disabled")

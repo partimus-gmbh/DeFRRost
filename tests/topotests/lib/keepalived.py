@@ -5,12 +5,13 @@
 """
 keepalived as the VRRP speaker of a topotest node.
 
-The binary is the one in PATH, else /usr/local/sbin (the runners get it
-from the /usr/local overlay, the topotest image has none). A run without
-it fails at find_keepalived() with that said: nothing is skipped, so a
-run on a runner without the overlay cannot pass. At its first use with a
-binary the helper checks with `keepalived -t` that the binary accepts the
-configuration keywords FEATURES, and fails naming the one it refuses.
+The binary is the one in PATH, else /usr/local/sbin (the root image of the
+runner VMs has it there, built by vm/builder/customize.sh, the docker
+image has none). A run without it fails at find_keepalived() with that
+said: nothing is skipped, so a run in an image without it cannot pass. At
+its first use with a binary the helper checks with `keepalived -t` that
+the binary accepts the configuration keywords FEATURES, and fails naming
+the one it refuses.
 
 A Keepalived runs one keepalived on one node, in the foreground of a
 process of ours (node.popen(), so a signal reaches it or nobody), with
@@ -87,8 +88,8 @@ def find_keepalived():
     if path is None:
         path = shutil.which(PROGRAM, path=os.pathsep.join(SEARCH))
     assert path is not None, (
-        "keepalived not found in PATH (%s) nor in %s: this runner lacks the "
-        "keepalived build of the /usr/local overlay"
+        "keepalived not found in PATH (%s) nor in %s: the root image of this "
+        "runner lacks the build of vm/builder/customize.sh"
         % (os.environ.get("PATH", ""), ", ".join(SEARCH))
     )
     return path

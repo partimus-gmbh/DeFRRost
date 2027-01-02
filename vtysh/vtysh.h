@@ -226,6 +226,8 @@ struct vtysh_client {
 	unsigned int load_gen;
 	/* it got a marker of the running load, and not its end marker */
 	bool armed;
+	/* open when its daemon was asked for its configuration */
+	bool asked;
 	const char *name;
 	int flag;
 	char path[MAXPATHLEN];

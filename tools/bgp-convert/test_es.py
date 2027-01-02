@@ -415,6 +415,62 @@ def test_a_line_outside_of_an_interface_is_refused():
     assert refused(block("bond1") + PAIR[0] + "\n") == [(4, es.OUTSIDE)]
 
 
+@pytest.mark.parametrize(
+    "line",
+    [
+        "hostname r1",
+        "log syslog informational",
+        "password x",
+        "service integrated-vtysh-config",
+        "username x nopassword",
+        "banner motd line x",
+        "domainname example.com",
+        "agentx",
+        "fpm address 127.0.0.1",
+        "zebra nexthop kernel enable",
+        "access-list a seq 5 permit any",
+        "bgp as-path access-list a seq 5 permit ^1_",
+        "allow-reserved-ranges",
+        "router bgp 65000",
+        "vrf red",
+        "bfd",
+    ],
+)
+def test_a_line_of_the_configuration_ends_a_block_without_an_exit(line):
+    "FRR leaves the interface for such a line, and takes no segment behind it."
+    for start in (["interface bond1"], ["interface bond1", *PAIR]):
+        text = "\n".join([*start, line, " evpn mh es-df-pref 7"]) + "\n"
+        assert es.read(text).refusals == [
+            (len(start) + 2, "evpn mh es-df-pref 7", es.OUTSIDE)
+        ]
+        bgp = "\n".join([*start, line, " mpls bgp forwarding"]) + "\n"
+        assert (
+            len(start) + 2,
+            "mpls bgp outside an interface",
+        ) in [(r[0], r[2]) for r in classic.read(bgp).refusals]
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        " ip address 10.0.0.1/24",
+        " ipv6 nd suppress-ra",
+        " evpn mh uplink",
+        " mpls enable",
+        " no shutdown",
+        " description hostname r1",
+        " link-params",
+        "  enable",
+        "  neighbor 10.0.0.2 as 65000",
+        "!",
+    ],
+)
+def test_a_line_that_an_interface_takes_ends_no_block(line):
+    text = "\n".join(["interface bond1", line, *PAIR]) + "\n"
+    res = es.read(text)
+    assert res.refusals == [] and list(res.ports) == ["bond1"]
+
+
 # ---------------------------------------------------------------- the section
 
 

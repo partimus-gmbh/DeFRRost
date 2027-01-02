@@ -24,6 +24,7 @@ import os
 import subprocess
 
 from lib import evpn_wire
+from lib.in_memory import InMemory
 
 EXABGP6 = "/opt/exabgp6/bin/python"
 LIB = os.path.dirname(os.path.realpath(__file__))
@@ -120,16 +121,40 @@ class Peer:
         self.local_as = local_as
         self.peer_as = peer_as or local_as
         self.manual_eor = manual_eor
-        self.conf = os.path.join(logdir, "%s.conf" % name)
-        self.routes = os.path.join(logdir, "%s-routes.json" % name)
-        self.record = os.path.join(logdir, "%s-messages.jsonl" % name)
-        self.log = os.path.join(logdir, "%s.log" % name)
+        self.name = name
+        self.logdir = logdir
+        # where ExaBGP reads and writes while it runs: a disk that holds a write
+        # up would hold up the session and all that a test waits for
+        self.files = None
         self.proc = None
+
+    def _path(self, form):
+        name = form % self.name
+        if self.files is None:
+            return os.path.join(self.logdir, name)
+        return self.files.path(name)
+
+    @property
+    def conf(self):
+        return self._path("%s.conf")
+
+    @property
+    def routes(self):
+        return self._path("%s-routes.json")
+
+    @property
+    def record(self):
+        return self._path("%s-messages.jsonl")
+
+    @property
+    def log(self):
+        return self._path("%s.log")
 
     def start(self, routes=()):
         """Start ExaBGP with a new record, announcing routes (see
         lib/exabgp6_evpn.py for their form) to every neighbor."""
         self.stop()
+        self.files = InMemory(self.logdir, ["%s.log" % self.name])
         text = PROCESS % (EXABGP6, RECORDER, self.record)
         for peer in self.peers:
             text += NEIGHBOR % {
@@ -146,12 +171,12 @@ class Peer:
             json.dump(list(routes), f)
         with open(self.record, "w"):
             pass
-        log = open(self.log, "a")
-        self.proc = self.node.popen(
-            ["env"] + ENV + [EXABGP6, LAUNCHER, self.conf, self.routes],
-            stdout=log,
-            stderr=log,
-        )
+        with open(self.log, "a") as log:
+            self.proc = self.node.popen(
+                ["env"] + ENV + [EXABGP6, LAUNCHER, self.conf, self.routes],
+                stdout=log,
+                stderr=log,
+            )
 
     def end_of_rib(self):
         """Send the End-of-RIB of L2VPN EVPN on each established session: an
@@ -176,6 +201,7 @@ class Peer:
         return "ExaBGP exited with %s: %s" % (self.proc.returncode, tail)
 
     def stop(self):
+        "End ExaBGP. Its files are in the log directory then, under the same names."
         proc, self.proc = self.proc, None
         if proc is None:
             return
@@ -186,6 +212,7 @@ class Peer:
             # ExaBGP may lose SIGTERM in its own signal handler
             proc.kill()
             proc.wait()
+        self.files.keep()
 
     def messages(self, peer=None, kind=None):
         """The recorded messages in order, of one neighbor and one type

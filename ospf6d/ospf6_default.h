@@ -22,6 +22,8 @@ struct ospf6_default_table {
 	struct in6_addr nexthop;
 	route_tag_t tag;
 	uint32_t metric;
+	/* the session with that zebra, zclient_told_now() */
+	uint32_t told;
 };
 
 /* Who can give the default route its values, in the order in which they are asked. */

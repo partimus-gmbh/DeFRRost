@@ -46,6 +46,7 @@ tests_lib_test_resolver_SOURCES = tests/lib/test_resolver.c tests/lib/cli/common
 
 ##############################################################################
 noinst_HEADERS += \
+	tests/helpers/c/fork_alone.h \
 	tests/helpers/c/prng.h \
 	tests/helpers/c/root_list_module.h \
 	tests/helpers/c/tests.h \
@@ -177,6 +178,17 @@ tests_lib_northbound_test_daemon_client_SOURCES = tests/lib/northbound/test_daem
 EXTRA_DIST += \
 	tests/lib/northbound/test_daemon_client.py \
 	tests/lib/northbound/test_daemon_client.refout \
+	# end
+
+
+check_PROGRAMS += tests/lib/northbound/test_notif_connection
+tests_lib_northbound_test_notif_connection_CFLAGS = $(TESTS_CFLAGS)
+tests_lib_northbound_test_notif_connection_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_lib_northbound_test_notif_connection_LDADD = $(ALL_TESTS_LDADD)
+tests_lib_northbound_test_notif_connection_SOURCES = tests/lib/northbound/test_notif_connection.c
+EXTRA_DIST += \
+	tests/lib/northbound/test_notif_connection.py \
+	tests/lib/northbound/test_notif_connection.refout \
 	# end
 
 
@@ -444,6 +456,14 @@ tests_lib_test_frrstr_xpath_SOURCES = tests/lib/test_frrstr_xpath.c
 EXTRA_DIST += tests/lib/test_frrstr_xpath.py
 
 
+check_PROGRAMS += tests/lib/test_fork_alone
+tests_lib_test_fork_alone_CFLAGS = $(TESTS_CFLAGS)
+tests_lib_test_fork_alone_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_lib_test_fork_alone_LDADD = $(ALL_TESTS_LDADD)
+tests_lib_test_fork_alone_SOURCES = tests/lib/test_fork_alone.c
+EXTRA_DIST += tests/lib/test_fork_alone.py
+
+
 check_PROGRAMS += tests/lib/test_yang_enum
 tests_lib_test_yang_enum_CFLAGS = $(TESTS_CFLAGS)
 tests_lib_test_yang_enum_CPPFLAGS = $(TESTS_CPPFLAGS)
@@ -460,6 +480,7 @@ nodist_tests_lib_test_yang_enum_SOURCES = \
 	yang/frr-pim.yang.c \
 	yang/frr-pim-candidate.yang.c \
 	yang/frr-pim-rp.yang.c \
+	yang/frr-router.yang.c \
 	yang/frr-services.yang.c \
 	yang/frr-static.yang.c \
 	yang/frr-staticd.yang.c \
@@ -1067,7 +1088,7 @@ EXTRA_DIST += tests/lib/test_filter_forms.py
 check_PROGRAMS += tests/lib/test_filter_rules
 tests_lib_test_filter_rules_CFLAGS = $(TESTS_CFLAGS)
 tests_lib_test_filter_rules_CPPFLAGS = $(TESTS_CPPFLAGS)
-tests_lib_test_filter_rules_LDADD = $(ALL_TESTS_LDADD) $(LIBYANG_LIBS)
+tests_lib_test_filter_rules_LDADD = $(ALL_TESTS_LDADD) $(LIBYANG_LIBS) $(LIBDL)
 tests_lib_test_filter_rules_SOURCES = tests/lib/test_filter_rules.c
 EXTRA_DIST += tests/lib/test_filter_rules.py
 
@@ -1100,6 +1121,14 @@ tests_lib_test_if_names_CPPFLAGS = $(TESTS_CPPFLAGS)
 tests_lib_test_if_names_LDADD = $(ALL_TESTS_LDADD) $(LIBDL)
 tests_lib_test_if_names_SOURCES = tests/lib/test_if_names.c
 EXTRA_DIST += tests/lib/test_if_names.py
+
+
+check_PROGRAMS += tests/lib/test_if_state
+tests_lib_test_if_state_CFLAGS = $(TESTS_CFLAGS)
+tests_lib_test_if_state_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_lib_test_if_state_LDADD = $(ALL_TESTS_LDADD) $(LIBYANG_LIBS)
+tests_lib_test_if_state_SOURCES = tests/lib/test_if_state.c
+EXTRA_DIST += tests/lib/test_if_state.py
 
 
 check_PROGRAMS += tests/lib/test_if_numbers
@@ -1291,6 +1320,14 @@ tests_lib_test_xref_SOURCES = tests/lib/test_xref.c
 EXTRA_DIST += tests/lib/test_xref.py
 
 
+check_PROGRAMS += tests/lib/test_zlog_5424_config
+tests_lib_test_zlog_5424_config_CFLAGS = $(TESTS_CFLAGS)
+tests_lib_test_zlog_5424_config_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_lib_test_zlog_5424_config_LDADD = $(ALL_TESTS_LDADD)
+tests_lib_test_zlog_5424_config_SOURCES = tests/lib/test_zlog_5424_config.c
+EXTRA_DIST += tests/lib/test_zlog_5424_config.py
+
+
 check_PROGRAMS += tests/lib/test_zlog
 tests_lib_test_zlog_CFLAGS = $(TESTS_CFLAGS)
 tests_lib_test_zlog_CPPFLAGS = $(TESTS_CPPFLAGS)
@@ -1339,6 +1376,14 @@ tests_lib_test_zclient_redist_vrf_CPPFLAGS = $(TESTS_CPPFLAGS)
 tests_lib_test_zclient_redist_vrf_LDADD = $(ALL_TESTS_LDADD)
 tests_lib_test_zclient_redist_vrf_SOURCES = tests/lib/test_zclient_redist_vrf.c
 EXTRA_DIST += tests/lib/test_zclient_redist_vrf.py
+
+check_PROGRAMS += tests/lib/test_redist_zapi
+tests_lib_test_redist_zapi_CFLAGS = $(TESTS_CFLAGS)
+tests_lib_test_redist_zapi_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_lib_test_redist_zapi_LDADD = $(ALL_TESTS_LDADD)
+tests_lib_test_redist_zapi_SOURCES = tests/lib/test_redist_zapi.c
+EXTRA_DIST += tests/lib/test_redist_zapi.py
+
 
 check_PROGRAMS += tests/lib/test_vrf_zapi_add_case
 tests_lib_test_vrf_zapi_add_case_CFLAGS = $(TESTS_CFLAGS)

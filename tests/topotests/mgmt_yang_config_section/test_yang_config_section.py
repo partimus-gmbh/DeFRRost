@@ -21,7 +21,7 @@ and find both parts again: the text part in the daemons, the YANG part in
 mgmtd's running datastore and in zebra's operational state. A section that
 does not parse, does not validate, holds a list key with a quote or holds a
 root that is not model-driven is refused whole: the text part still loads
-and the section is kept in frr.conf.yang-rejected. vtysh -C, vtysh -m and
+and no copy of the section is made. vtysh -C, vtysh -m and
 frr-reload.py know the section too.
 """
 
@@ -696,6 +696,20 @@ def test_section_with_a_quote_in_a_key(tgen):
         )
         views = datastore(tgen.gears["r1"], "running", "/frr-bgp:bgp")
         assert "view" not in views.get("frr-bgp:bgp", {}), views
+
+
+def test_section_with_both_quotes_in_a_leaf_list(tgen):
+    """A YANG section with a value of a leaf-list that no path can name, one
+    with a single and a double quote, is refused whole."""
+    section = copy(EXPECTED)
+    filtered = {"path": "/tmp/filtered.log", "debug-text": ["there", 'it\'s "x"']}
+    section["frr-system:system"] = {"logging": {"filtered-file": filtered}}
+    refused_section(
+        tgen,
+        json.dumps(section, indent=2) + "\n",
+        '/frr-system:system/logging/filtered-file/debug-text: value it\'s "x", '
+        "a value of a leaf-list cannot hold both quotes",
+    )
 
 
 def test_native_edit_with_a_quote_in_a_key(tgen):

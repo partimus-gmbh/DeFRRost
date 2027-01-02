@@ -39,6 +39,8 @@
 #include "zebra/zebra_vxlan_private.h"
 #include "zebra/zserv.h"
 
+#include "tests/helpers/c/fork_alone.h"
+
 /* what zebra/main.c has for the rest of zebra */
 struct zebra_privs_t zserv_privs;
 uint32_t rt_table_main_id = RT_TABLE_MAIN;
@@ -464,7 +466,7 @@ static void one_family_complete(void)
  */
 static void older_session_ends_last(void)
 {
-	pid_t pid = fork();
+	pid_t pid = fork_alone();
 	int status = 0;
 
 	if (pid == 0) {
@@ -571,7 +573,7 @@ static void switched_off_behind_a_complete_family(void)
 /* in a process of its own: whether zebra lives through every order */
 static void in_a_process(void (*cases)(void))
 {
-	pid_t pid = fork();
+	pid_t pid = fork_alone();
 	int status = 0;
 
 	if (pid == 0) {

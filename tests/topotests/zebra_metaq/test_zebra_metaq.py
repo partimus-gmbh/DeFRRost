@@ -127,8 +127,10 @@ def test_zebra_metaq_plug_dedup():
             """
             configure terminal
             nexthop-group A
-            nexthop 10.1.1.{i} r1-eth0
-            """
+            nexthop 10.1.1.{} r1-eth0
+            """.format(
+                i
+            )
         )
         nhg_current = _get_nhg_current(r1)
         assert nhg_current == 1, (

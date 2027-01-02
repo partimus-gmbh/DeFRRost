@@ -361,8 +361,7 @@ default route of IPv4 and of IPv6:
 
      - ::
 
-          from evpn route-distinguisher as2 administrator 64500
-          from evpn route-distinguisher as2 assigned-number 1
+          from evpn route-distinguisher 64500:1
    * - ::
 
           match evpn default-route
@@ -762,7 +761,7 @@ At the ``export-policy``. ``peer-address`` meant this router there, it is ``self
 
      - ::
 
-          action community set community 64500 1
+          action community set community 64500:1
           action community set well-known no-export
    * - ::
 
@@ -770,7 +769,7 @@ At the ``export-policy``. ``peer-address`` meant this router there, it is ``self
 
      - ::
 
-          action community add community 64500 1
+          action community add community 64500:1
    * - ::
 
           set community none
@@ -805,14 +804,14 @@ At the ``export-policy``. ``peer-address`` meant this router there, it is ``self
 
      - ::
 
-          action large-community set large-community 64500 1 1
+          action large-community set large-community 64500:1:1
    * - ::
 
           set large-community 64500:1:1 additive
 
      - ::
 
-          action large-community add large-community 64500 1 1
+          action large-community add large-community 64500:1:1
    * - ::
 
           set large-community none
@@ -833,14 +832,14 @@ At the ``export-policy``. ``peer-address`` meant this router there, it is ``self
 
      - ::
 
-          action extended-community add route-target as2 64500 1
+          action extended-community add route-target 64500:1
    * - ::
 
           set extcommunity soo 64500:1
 
      - ::
 
-          action extended-community add route-origin as2 64500 1
+          action extended-community add route-origin 64500:1
    * - ::
 
           set extcommunity nt 192.0.2.1:0
@@ -1178,8 +1177,8 @@ become two, ``NAME-ipv4`` and ``NAME-ipv6``.
 
      - ::
 
-          /configure policy community-list "X" community 64500 1
-          /configure policy community-list "X" community 64500 2
+          /configure policy community-list "X" community 64500:1
+          /configure policy community-list "X" community 64500:2
    * - ::
 
           bgp community-list standard X seq 5 permit no-export
@@ -1200,14 +1199,14 @@ become two, ``NAME-ipv4`` and ``NAME-ipv6``.
 
      - ::
 
-          /configure policy large-community-list "X" large-community 64500 1 2
+          /configure policy large-community-list "X" large-community 64500:1:2
    * - ::
 
           bgp extcommunity-list standard X seq 5 permit rt 64500:1
 
      - ::
 
-          /configure policy extended-community-list "X" route-target as2 64500 1
+          /configure policy extended-community-list "X" route-target 64500:1
    * - ::
 
           bgp as-path access-list X seq 5 deny ^64501$
@@ -1225,7 +1224,7 @@ become two, ``NAME-ipv4`` and ``NAME-ipv6``.
 
      - ::
 
-          /configure policy community-alias "GOLD" value community 64500 1
+          /configure policy community-alias "GOLD" value community 64500:1
    * - ::
 
           mac access-list X seq 5 permit 00:00:5e:00:53:01
@@ -1287,8 +1286,8 @@ a policy of the list and asks it with ``from policy``:
 
      - ::
 
-          /configure policy community-list "X-5" community 64500 1
-          /configure policy community-list "X-10" community 64500 2
+          /configure policy community-list "X-5" community 64500:1
+          /configure policy community-list "X-10" community 64500:2
           /configure policy policy-statement "community-list-X"
           entry "5" from community list "X-5"
           entry "5" from community match all-members
@@ -1364,7 +1363,7 @@ Cut it in front of the target. What is behind the cut is a policy of its own,
 ``next-policy`` goes there, and so does a route that the first policy does not decide::
 
    /configure policy prefix-list "BOGONS" prefix 10.0.0.0/8 orlonger
-   /configure policy community-list "CUSTOMER" community 64500 100
+   /configure policy community-list "CUSTOMER" community 64500:100
    /configure policy policy-statement "IN"
    entry "10" from community list "CUSTOMER"
    entry "10" from community match any-member
@@ -1402,7 +1401,7 @@ the next entry is asked. So the deny needs an entry that says it::
    /configure policy policy-statement "TAG-IT" entry "10" from community match any-member
    /configure policy policy-statement "TAG-IT" entry "10" action type reject
    /configure policy policy-statement "TAG-IT" entry "20" action type accept
-   /configure policy policy-statement "TAG-IT" entry "20" action community add community 64500 200
+   /configure policy policy-statement "TAG-IT" entry "20" action community add community 64500:200
    /configure policy policy-statement "OUT"
    entry "10" from prefix-list "OURS"
    entry "10" from policy "TAG-IT"
@@ -1534,10 +1533,11 @@ until the line was written again.
 PIM
 ---
 
-A changed list of the dense mode range counts for the flows that are there. A flow whose group
-is not dense any more goes to the RP at once. A flow whose group has become dense is flooded
-only after its source was silent for the keep alive time, 210 s by default. A new RP for another
-range does not end a dense mode flow.
+A changed list of the dense mode range is asked again for the flows that are there. One whose
+group becomes sparse moves to the RP at once. One whose group becomes dense is not flooded at
+once: that begins when its source was silent for the keep alive time, 210 seconds by default, and
+sends again. Until then the joins of its neighbors run out, and new ones are refused. The same is
+true when the RP of a group goes. A new RP for another range does not end a dense mode flow.
 
 ``ipv6 multicast boundary oil`` filters joins and reports, and a list that is not there closes the
 interface for every group. *pim6d* took the line and did nothing. Look for it before the
@@ -1546,5 +1546,11 @@ upgrade.
 Receivers follow a changed prefix list of an RP, and lookups a changed list of the RPF lookup
 modes.
 
-Three lists still act on new groups only: the SSM range of IPv6, the embedded RP and the filter
-of the proxy.
+A changed SSM range, a changed list of the embedded RPs and a changed filter of the proxy act on
+the groups that are there. When a group with members of every source becomes one of SSM, *pimd*
+ends the membership. When it is none any more, the next IGMP report brings the members back, up
+to a query interval later. A smaller maximum of embedded RPs ends none that is there.
+
+A commit refuses candidate RPs that do not fit into one Auto-RP message: more than 255 RPs, more
+than 255 groups of one RP, or more than 65507 bytes. A candidate without a group is not
+announced. It went out for 0.0.0.0/0.

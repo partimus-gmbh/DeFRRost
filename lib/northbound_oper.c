@@ -820,7 +820,7 @@ static const struct lyd_node *_get_node_other_tree(const struct lyd_node *tree,
 			return NULL;
 		len = strlen(xpath);
 	} else {
-		if (!lyd_path(parent_node, LYD_PATH_STD, xpath, sizeof(xpath)))
+		if (!yang_dnode_path(parent_node, xpath, sizeof(xpath)))
 			return NULL;
 		len = strlen(xpath);
 		/* do we have room for slash and the node basename? */

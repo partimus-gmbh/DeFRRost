@@ -8,6 +8,8 @@
  * match: every getter refuses such a type (it aborts, a child process here
  * shows it) and returns the value statement's number otherwise. Then every
  * enumeration of the fork's models is checked: its kind of number is known.
+ * A type that restricts a typedef names some of the typedef's enums, whose
+ * numbers stay those of the typedef [RFC 7950 9.6.4.2].
  */
 #include <zebra.h>
 
@@ -18,18 +20,25 @@
 #include "yang_enum.h"
 #include "yang_wrappers.h"
 
+#include "tests/helpers/c/fork_alone.h"
+
 /* clang-format off */
 static const char test_module[] =
 	"module frr-test-enum {\n"
 	"  yang-version 1.1;\n"
 	"  namespace \"urn:frr:test-enum\";\n"
 	"  prefix te;\n"
+	"  feature on;\n"
+	"  feature off;\n"
 	"  typedef counted { type enumeration { enum zero; enum one; enum two; } }\n"
 	"  typedef valued {\n"
 	"    type enumeration { enum up { value 1; } enum down { value 2; } }\n"
 	"  }\n"
 	"  typedef partly { type enumeration { enum a { value 5; } enum b; } }\n"
+	"  typedef gated-off { type enumeration { enum a { value 5; } enum b { if-feature off; } } }\n"
+	"  typedef gated-on { type enumeration { enum a { value 5; } enum b { if-feature on; } } }\n"
 	"  typedef valued-again { type valued; }\n"
+	"  typedef valued-part { type valued { enum down; } }\n"
 	"  container c {\n"
 	"    leaf typedef-counted { type counted; }\n"
 	"    leaf typedef-valued { type valued; }\n"
@@ -47,6 +56,32 @@ static const char test_module[] =
 	"      type union { type uint8; type enumeration { enum auto; enum manual; } }\n"
 	"    }\n"
 	"    leaf union-valued { type union { type uint8; type valued; } }\n"
+	"    leaf part-valued { type valued { enum down; } default down; }\n"
+	"    leaf part-derived { type valued-again { enum up; } }\n"
+	"    leaf part-typedef { type valued-part; }\n"
+	"    leaf part-prefixed { type te:valued-part { enum down; } }\n"
+	"    leaf part-counted { type counted { enum one; } }\n"
+	"    leaf part-of-partly-valued { type partly { enum a; } }\n"
+	"    leaf part-of-partly-counted { type partly { enum b; } }\n"
+	"    leaf typedef-gated-off { type gated-off; }\n"
+	"    leaf typedef-gated-on { type gated-on; }\n"
+	"    leaf inline-gated-off {\n"
+	"      type enumeration { enum a { value 5; } enum b { if-feature off; } }\n"
+	"    }\n"
+	"    leaf inline-gated-on {\n"
+	"      type enumeration { enum a { value 5; } enum b { if-feature on; } }\n"
+	"    }\n"
+	"    leaf part-gated-off { type partly { enum a; enum b { if-feature off; } } }\n"
+	"    leaf part-gated-on { type partly { enum a; enum b { if-feature on; } } }\n"
+	"    leaf part-union { type union { type uint8; type valued { enum up; } } }\n"
+	"  }\n"
+	"  container scope-valued {\n"
+	"    typedef local { type enumeration { enum x { value 7; } enum y { value 8; } } }\n"
+	"    leaf scoped { type local { enum x; } }\n"
+	"  }\n"
+	"  container scope-counted {\n"
+	"    typedef local { type enumeration { enum x; enum y; } }\n"
+	"    leaf scoped { type local { enum x; } }\n"
 	"  }\n"
 	"  container twin-counted {\n"
 	"    leaf mode { type enumeration { enum off; enum on; } }\n"
@@ -110,7 +145,7 @@ static void refused(const char *name, int (*fn)(const char *path), const char *p
 	pid_t pid;
 
 	fflush(stdout);
-	pid = fork();
+	pid = fork_alone();
 	if (pid < 0) {
 		perror("fork");
 		exit(1);
@@ -154,6 +189,8 @@ static const char *const models[] = {
 	"frr-gmp",
 	"frr-interface",
 	"frr-isisd",
+	"frr-key-chain",
+	"frr-module-translator",
 	"frr-nexthop",
 	"frr-pathd",
 	"frr-pim",
@@ -161,10 +198,12 @@ static const char *const models[] = {
 	"frr-pim-rp",
 	"frr-policy",
 	"frr-route-types",
+	"frr-router",
 	"frr-routing",
 	"frr-services",
 	"frr-static",
 	"frr-staticd",
+	"frr-system",
 	"frr-vpn-types",
 	"frr-vrf",
 	"frr-vrrpd",
@@ -202,10 +241,22 @@ static void check_models(void)
 	yang_terminate();
 }
 
+static bool load_test_module(void)
+{
+	const char *features[] = { "on", NULL };
+	struct ly_in *in = NULL;
+	bool ok;
+
+	ok = !ly_in_new_memory(test_module, &in) &&
+	     !lys_parse(ly_native_ctx, in, LYS_IN_YANG, features, NULL);
+	ly_in_free(in, 0);
+	return ok;
+}
+
 int main(int argc, char **argv)
 {
 	yang_init(true, false, false);
-	if (lys_parse_mem(ly_native_ctx, test_module, LYS_IN_YANG, NULL)) {
+	if (!load_test_module()) {
 		printf("cannot load the test module: %s\n", ly_errmsg(ly_native_ctx));
 		return 1;
 	}
@@ -217,6 +268,22 @@ int main(int argc, char **argv)
 	set("/frr-test-enum:c/inline-valued", "high");
 	set("/frr-test-enum:c/union-counted", "manual");
 	set("/frr-test-enum:c/union-valued", "up");
+	set("/frr-test-enum:c/part-valued", "down");
+	set("/frr-test-enum:c/part-derived", "up");
+	set("/frr-test-enum:c/part-typedef", "down");
+	set("/frr-test-enum:c/part-prefixed", "down");
+	set("/frr-test-enum:c/part-counted", "one");
+	set("/frr-test-enum:c/part-of-partly-valued", "a");
+	set("/frr-test-enum:c/part-of-partly-counted", "b");
+	set("/frr-test-enum:c/part-union", "up");
+	set("/frr-test-enum:c/typedef-gated-off", "a");
+	set("/frr-test-enum:c/typedef-gated-on", "a");
+	set("/frr-test-enum:c/inline-gated-off", "a");
+	set("/frr-test-enum:c/inline-gated-on", "a");
+	set("/frr-test-enum:c/part-gated-off", "a");
+	set("/frr-test-enum:c/part-gated-on", "a");
+	set("/frr-test-enum:scope-valued/scoped", "x");
+	set("/frr-test-enum:scope-counted/scoped", "x");
 	set("/frr-test-enum:twin-counted/mode", "on");
 	set("/frr-test-enum:twin-valued/mode", "on");
 
@@ -239,6 +306,42 @@ int main(int argc, char **argv)
 	refused("get: a type that cannot be told from one without values is refused", get,
 		"/frr-test-enum:twin-valued/mode");
 	refused("get: its twin without values is refused", get, "/frr-test-enum:twin-counted/mode");
+
+	value("get: a part of a typedef with values gives the value",
+	      get("/frr-test-enum:c/part-valued"), 2);
+	value("get: a part of a typedef of a typedef gives the value",
+	      get("/frr-test-enum:c/part-derived"), 1);
+	value("get: a typedef that is a part of another gives the value",
+	      get("/frr-test-enum:c/part-typedef"), 2);
+	value("get: a part of a typedef named with its prefix gives the value",
+	      get("/frr-test-enum:c/part-prefixed"), 2);
+	value("get: a union member that is a part gives the value",
+	      get("/frr-test-enum:c/part-union"), 1);
+	value("get: a part whose enums all have a value gives it",
+	      get("/frr-test-enum:c/part-of-partly-valued"), 5);
+	refused("get: a part with an enum without a value is refused", get,
+		"/frr-test-enum:c/part-of-partly-counted");
+	refused("get: a part of a typedef without values is refused", get,
+		"/frr-test-enum:c/part-counted");
+	value("get: a part of a typedef of its own container gives the value",
+	      get("/frr-test-enum:scope-valued/scoped"), 7);
+	refused("get: the same without values is refused", get,
+		"/frr-test-enum:scope-counted/scoped");
+	/* an enum of a feature that is off is none of the type */
+	value("get: a typedef whose enum without a value is off gives the value",
+	      get("/frr-test-enum:c/typedef-gated-off"), 5);
+	refused("get: a typedef whose enum without a value is on is refused", get,
+		"/frr-test-enum:c/typedef-gated-on");
+	value("get: an inline type whose enum without a value is off gives the value",
+	      get("/frr-test-enum:c/inline-gated-off"), 5);
+	refused("get: an inline type whose enum without a value is on is refused", get,
+		"/frr-test-enum:c/inline-gated-on");
+	value("get: a part whose enum without a value is off gives the value",
+	      get("/frr-test-enum:c/part-gated-off"), 5);
+	refused("get: a part whose enum without a value is on is refused", get,
+		"/frr-test-enum:c/part-gated-on");
+	value("default: a part of a typedef with values gives the value",
+	      get_default("/frr-test-enum:c/part-valued"), 2);
 
 	value("str2enum: a type with values gives the value",
 	      str2enum("/frr-test-enum:c/inline-valued"), 20);

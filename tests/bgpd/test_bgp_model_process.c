@@ -39,7 +39,15 @@
 #include "bgpd/bgp_route.h"
 #include "bgpd/bgp_zebra.h"
 
+/*
+ * The mutex of the keepalive thread, in place of the object of the library.
+ * bgpd has a macro of the same name as lib/debug.h.
+ */
+#undef DEBUG_ON
+#include "bgpd/bgp_keepalives.c"
+
 #include "tests/bgpd/test_bgp_model_process.h"
+#include "tests/helpers/c/fork_alone.h"
 
 /* weak: a program that has its own, or links another harness that has them, keeps those */
 __attribute__((weak)) struct zebra_privs_t bgpd_privs = {};
@@ -59,6 +67,9 @@ static const struct frr_yang_module_info *const *modules_run = modules;
 static size_t modules_count = array_size(modules);
 
 static char refusal[1024];
+
+/* bgpd's two threads run in this process */
+static bool with_threads;
 
 void model_process_modules_set(const struct frr_yang_module_info *const with[], size_t count)
 {
@@ -106,7 +117,27 @@ void model_process_startup(void)
 	frr_pthread_init();
 	bgp_init();
 	bgp_pthreads_run();
+	with_threads = true;
 	hook_register(nb_transaction_applied, model_applied);
+}
+
+/*
+ * The I/O thread stands in an event of its loop. The keepalive thread has
+ * its mutex but while it waits, so whoever has it knows that the thread
+ * holds nothing.
+ */
+pid_t model_process_fork(void)
+{
+	pid_t pid;
+
+	if (!with_threads)
+		return fork_alone();
+	pthread_mutex_lock(peerhash_mtx);
+	pid = fork_beside(bgp_pth_io->master, 1);
+	pthread_mutex_unlock(peerhash_mtx);
+	if (!pid)
+		with_threads = false;
+	return pid;
 }
 
 void model_process_shutdown(void)
@@ -127,6 +158,7 @@ void model_process_shutdown(void)
 	bgp_lp_finish();
 	bgp_evpn_mh_finish();
 	bgp_pthreads_finish();
+	with_threads = false;
 	access_list_reset();
 	bgp_filter_reset();
 	prefix_list_reset();

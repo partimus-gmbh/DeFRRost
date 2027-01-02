@@ -20,8 +20,9 @@ sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
 from lib import topotest  # noqa: E402
+from lib.mgmt_edit import edit_ok  # noqa: E402
 
-from mh_devices_common import ES_IF, ES_LEAVES, running  # noqa: E402
+from mh_devices_common import ES_IF, ES_LEAVES, running, vtep  # noqa: E402
 from mh_port_down_common import member  # noqa: E402
 
 SYS_ID = "02:00:00:00:00:aa"
@@ -113,8 +114,9 @@ while True:
 """
 
 
-def bond(node, name, members, mode):
-    "The bond anew in this mode, with its members and its place in a bridge."
+def bond(node, name, members, mode, left_down=False):
+    """The bond anew in this mode, with its members and its place in a bridge. left_down: the
+    links of the members stay down, and somebody else sets them up."""
     for port in members:
         node.cmd_raises("ip link set %s nomaster" % port)
     node.cmd_raises("ip link set %s down" % name)
@@ -127,7 +129,8 @@ def bond(node, name, members, mode):
     for port in members:
         node.cmd_raises("ip link set %s down" % port)
         node.cmd_raises("ip link set %s master %s" % (port, name))
-        node.cmd_raises("ip link set %s up" % port)
+        # the kernel has set it up for the bond
+        node.cmd_raises("ip link set %s %s" % (port, "down" if left_down else "up"))
     node.cmd_raises("ip link set %s up" % name)
 
 
@@ -211,8 +214,65 @@ def _known(address):
     return rows
 
 
-# in ms: two leaves forward for as long as the route of one is under way to the other
-ROUTE_MS = 100
+# in ms: what the kernels take to filter as the zebra of each leaf has written to its log
+KERNEL_MS = 100
+# in ms: a leaf that has the route closes without a wait by time, the shortest is 3000
+CLOSES_MS = 1000
+STAMP = r"^\S+ (\d+):(\d+):(\d+\.\d+) .*"
+FORWARDS = re.compile(STAMP + r"df-change es \S+ non-df to df, ")
+ENDS = re.compile(STAMP + r"df-change es \S+ df to non-df, ")
+
+
+class Turns:
+    """In a with block: when leaf2 begins to forward, when leaf1 has the A-D route of that,
+    and when it does not forward any more, by what their daemons write to their logs. A leaf
+    whose port came back opens at once, and the other one closes when the route has come to
+    it. How long that takes is the load of the host."""
+
+    def __enter__(self):
+        self._begin = {}
+        logging = {"frr-system:system": {"logging": {"timestamp-precision": 3}}}
+        for name in ES_LEAVES:
+            edit_ok(running().gears[name], "merge", "/frr-system:system", logging)
+            for daemon in ("zebra", "bgpd"):
+                self._begin[name, daemon] = os.path.getsize(self._log(name, daemon))
+        return self
+
+    def __exit__(self, *_):
+        for name in ES_LEAVES:
+            path = "/frr-system:system/logging/timestamp-precision"
+            edit_ok(running().gears[name], "remove", path)
+        route = re.compile(STAMP + r"add es \S+ evi \d+ vtep %s ead" % vtep("leaf2"))
+        self._opens = self._read("leaf2", "zebra", FORWARDS)
+        self._hears = self._read("leaf1", "bgpd", route)
+        self._closes = self._read("leaf1", "zebra", ENDS)
+
+    @staticmethod
+    def _log(name, daemon):
+        return os.path.join(running().gears[name].gearlogdir, daemon + ".log")
+
+    def _read(self, name, daemon, what):
+        "The lines that are that, each in ms of the day."
+        with open(self._log(name, daemon), encoding="utf-8", errors="replace") as log:
+            log.seek(self._begin[name, daemon])
+            found = [what.match(line) for line in log]
+        return [
+            round((int(f[1]) * 3600 + int(f[2]) * 60 + float(f[3])) * 1000)
+            for f in found
+            if f
+        ]
+
+    def both_ms(self):
+        "How long both leaves forward. leaf1 closes as soon as it has the route."
+        seen = "leaf2 opens %s, leaf1 has the route %s and closes %s" % (
+            self._opens,
+            self._hears,
+            self._closes,
+        )
+        topotest.logger.info(seen)
+        assert self._opens and self._hears and self._closes, seen
+        assert self._closes[-1] - self._hears[-1] < CLOSES_MS, seen
+        return max(0, self._closes[-1] - self._opens[0])
 
 
 def _blocks(numbers):
@@ -226,12 +286,12 @@ def _blocks(numbers):
     return blocks
 
 
-def once_opened(result):
-    """What came twice did so in a row, for no longer than a route takes. On an all-active
-    segment a leaf whose port came back opens at once, and the other one closes when it
-    hears of that."""
-    blocks = result["twice at"]
-    return len(blocks) <= 1 and all(b - a < ROUTE_MS for a, b in blocks)
+def once_opened(result, turns):
+    """What came twice did so in a row, for no longer than both leaves forward by their
+    words."""
+    blocks, both = result["twice at"], turns.both_ms()
+    topotest.logger.info("both leaves forward for %d ms, twice at: %s", both, blocks)
+    return len(blocks) <= 1 and all(b - a < both + KERNEL_MS for a, b in blocks)
 
 
 def _result(got, count):

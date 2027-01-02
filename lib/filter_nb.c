@@ -220,16 +220,23 @@ static int filter_validate_candidate(const struct nb_config *candidate,
 	};
 	const struct lyd_node *list;
 	struct nb_config_cb *cb;
-	struct ly_set *lists;
+	struct ly_set *lists = NULL;
+	LY_ERR err;
 	uint32_t i;
 
-	if (ly_set_new(&lists))
-		return NB_ERR_RESOURCE;
+	err = ly_set_new(&lists);
 	RB_FOREACH (cb, nb_config_cbs, (struct nb_config_cbs *)changes) {
+		if (err)
+			break;
 		list = filter_changed_list(candidate, cb);
 		/* the set takes a list once */
 		if (list)
-			ly_set_add(lists, (void *)list, false, NULL);
+			err = ly_set_add(lists, (void *)list, false, NULL);
+	}
+	if (err) {
+		ly_set_free(lists, NULL);
+		snprintfrr(errmsg, errmsg_len, "no memory to check the changed access lists");
+		return NB_ERR_RESOURCE;
 	}
 	for (i = 0; i < lists->count && !first.found; i++)
 		filter_rules_check_list(lists->dnodes[i], filter_first_finding, &first);

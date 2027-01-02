@@ -112,7 +112,7 @@ void __wrap_bgp_route_refresh_send(struct peer_connection *connection, afi_t afi
 		seen[orf_type ? FILTER_SENT : ASKED]++;
 }
 
-void __wrap_subgroup_announce_route(struct update_subgroup *subgrp)
+void __wrap_subgroup_announce_route(struct update_subgroup *subgrp, bool all_routes)
 {
 	const struct peer *conf = SUBGRP_PEER(subgrp);
 	const struct peer_af *paf = peer_af_find(neighbor, AFI_IP, SAFI_UNICAST);

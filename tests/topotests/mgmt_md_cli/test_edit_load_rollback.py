@@ -390,6 +390,48 @@ def test_load_errors(tgen):
     assert names(r1) == ["A"]
 
 
+SYSTEM = "/frr-system:system"
+BOTH_QUOTES = 'it\'s "x"'
+BOTH_REFUSED = (
+    SYSTEM + "/logging/filtered-file/debug-text: value %s, "
+    "a value of a leaf-list cannot hold both quotes" % BOTH_QUOTES
+)
+
+
+def filter_texts(*texts):
+    "A log file with the debug messages that hold one of texts, as data."
+    filtered = {"path": "/tmp/filtered.log", "debug-text": list(texts)}
+    return {"frr-system:system": {"logging": {"filtered-file": filtered}}}
+
+
+def running_texts(node):
+    system = datastore(node, "running", SYSTEM).get("frr-system:system", {})
+    return system.get("logging", {}).get("filtered-file", {}).get("debug-text", [])
+
+
+def test_leaf_list_value_with_both_quotes(tgen):
+    """No path can name a value of a leaf-list with a single and a double
+    quote. The commit of a load and a native edit that add one to the entry
+    that is there, or bring the entry, are refused. A value with one kind of
+    quote is taken."""
+    r1 = tgen.gears["r1"]
+    pid = r1.cmd_raises("cat /var/run/frr/mgmtd.pid").strip()
+    for before in ([], ["there"], ["o'neil", 'say "hi"', "there"]):
+        if before:
+            write_daemon_file(r1, FILE, dumps(filter_texts(*before)))
+            commit_lines(r1, ["load merge " + FILE])
+            assert sorted(running_texts(r1)) == before
+        write_daemon_file(r1, FILE, dumps(filter_texts(BOTH_QUOTES)))
+        refused(r1, ["load merge " + FILE], BOTH_REFUSED)
+        native_edit_refused(
+            r1, "merge", SYSTEM, filter_texts(BOTH_QUOTES), BOTH_REFUSED, [SYSTEM]
+        )
+        assert sorted(running_texts(r1)) == before
+    assert r1.cmd_raises("cat /var/run/frr/mgmtd.pid").strip() == pid
+    commit_lines(r1, ["delete /configure system logging filtered-file"])
+    assert running_texts(r1) == []
+
+
 #
 # rollback
 #

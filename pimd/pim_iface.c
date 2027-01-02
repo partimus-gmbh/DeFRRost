@@ -31,6 +31,7 @@
 #include "pim_ifchannel.h"
 #include "pim_sock.h"
 #include "pim_time.h"
+#include "pim_ssm.h"
 #include "pim_ssmpingd.h"
 #include "pim_rp.h"
 #include "pim_rpf.h"
@@ -1511,6 +1512,12 @@ static bool static_group_activate(struct interface *ifp, struct static_group *st
 	sg.src = stgrp->source_addr;
 	sg.grp = stgrp->group_addr;
 
+	if (pim_is_star_g_ssm(pim_ifp->pim, &sg)) {
+		if (stgrp->oilp)
+			tib_sg_gm_prune(pim_ifp->pim, sg, ifp, &stgrp->oilp);
+		return false;
+	}
+
 	if (!pim_ifp->pim_enable) {
 		tib_sg_proxy_join_prune_check(pim_ifp->pim, sg, ifp, true);
 		return false;
@@ -1803,44 +1810,105 @@ static void pim_if_static_group_del_all(struct interface *ifp)
 					stgrp->source_addr);
 }
 
-void pim_if_gm_proxy_init(struct pim_instance *pim, struct interface *oif)
+/* A member on ifp asks for the group: the proxy interface joins it when its filter takes it. */
+static void gm_proxy_member(struct interface *proxy_ifp, struct interface *ifp, pim_addr group,
+			    pim_addr source)
 {
+	const struct pim_interface *pim_proxy = proxy_ifp->info;
+	const pim_sgaddr sg = { .src = source, .grp = group };
+	struct gm_join *ij;
+
+	if (pim_is_star_g_ssm(pim_proxy->pim, &sg))
+		return;
+	if (!pim_filter_match(&pim_proxy->gm_proxy_filter, &sg, proxy_ifp, ifp)) {
+		if (PIM_DEBUG_GM_TRACE)
+			zlog_debug("%s: proxy join for SG%pSG from %s to %s filtered due to route-map",
+				   __func__, &sg, ifp->name, proxy_ifp->name);
+		return;
+	}
+
+	pim_if_gm_join_add(proxy_ifp, group, source, GM_JOIN_PROXY);
+	if (!pim_proxy->gm_join_list)
+		return;
+	ij = gm_join_find(pim_proxy->gm_join_list, group, source);
+	if (ij)
+		ij->asked = true;
+}
+
+/* The members of ifp that its reports and static groups would bring to a proxy one by one. */
+static void gm_proxy_members(struct interface *proxy_ifp, struct interface *ifp)
+{
+	const struct pim_interface *pim_ifp = ifp->info;
+	const struct static_group *stgrp;
+	struct listnode *node;
+#if PIM_IPV == 4
+	const struct gm_group *group;
+	const struct gm_source *src;
+	struct listnode *source_node;
+
+	for (ALL_LIST_ELEMENTS_RO(pim_ifp->gm_group_list, node, group))
+		for (ALL_LIST_ELEMENTS_RO(group->group_source_list, source_node, src))
+			/* a source of an ASM group is not forwarded for itself */
+			if (pim_addr_is_any(src->source_addr) ||
+			    pim_is_grp_ssm(pim_ifp->pim, group->group_addr))
+				gm_proxy_member(proxy_ifp, ifp, group->group_addr,
+						src->source_addr);
+#else
+	struct gm_sg *sg;
+
+	if (pim_ifp->mld)
+		frr_each (gm_sgs, pim_ifp->mld->sgs, sg)
+			if (gm_sg_is_member(sg))
+				gm_proxy_member(proxy_ifp, ifp, sg->sgaddr.grp, sg->sgaddr.src);
+#endif
+
+	if (pim_ifp->static_group_list)
+		for (ALL_LIST_ELEMENTS_RO(pim_ifp->static_group_list, node, stgrp))
+			gm_proxy_member(proxy_ifp, ifp, stgrp->group_addr, stgrp->source_addr);
+}
+
+static void gm_proxy_covered(struct interface *ifp, void *arg)
+{
+	*(bool *)arg = true;
+}
+
+void pim_if_gm_proxy_reevaluate(struct interface *proxy_ifp)
+{
+	struct pim_interface *pim_proxy = proxy_ifp->info;
+	struct listnode *node, *next;
 	struct interface *ifp;
-	struct pim_interface *oif_pim = oif->info;
+	struct gm_join *ij;
 
-	FOR_ALL_INTERFACES (pim->vrf, ifp) {
-		struct pim_interface *pim_ifp = ifp->info;
-		struct listnode *source_node, *group_node;
-		struct gm_group *group;
-		struct gm_source *src;
+	if (!pim_proxy || !pim_proxy->gm_proxy)
+		return;
 
-		if (!pim_ifp)
+	if (pim_proxy->gm_join_list)
+		for (ALL_LIST_ELEMENTS_RO(pim_proxy->gm_join_list, node, ij))
+			ij->asked = false;
+
+	FOR_ALL_INTERFACES (pim_proxy->pim->vrf, ifp)
+		if (ifp != proxy_ifp && ifp->info)
+			gm_proxy_members(proxy_ifp, ifp);
+
+	/* The last join takes the list with it, and next is NULL then. */
+	node = pim_proxy->gm_join_list ? listhead(pim_proxy->gm_join_list) : NULL;
+	for (; node; node = next) {
+		bool covered = false;
+
+		next = listnextnode(node);
+		ij = listgetdata(node);
+		if (ij->asked || ij->join_type == GM_JOIN_STATIC)
 			continue;
 
-		if (ifp == oif) /* skip the source interface */
-			continue;
-
-		for (ALL_LIST_ELEMENTS_RO(pim_ifp->gm_group_list, group_node,
-					  group)) {
-			for (ALL_LIST_ELEMENTS_RO(group->group_source_list,
-						  source_node, src)) {
-				pim_sgaddr sgaddr = { .src = src->source_addr,
-						      .grp = group->group_addr };
-
-				if (!pim_filter_match(&oif_pim->gm_proxy_filter, &sgaddr, oif,
-						      ifp)) {
-					if (PIM_DEBUG_GM_TRACE)
-						zlog_debug("%s: proxy join for SG%pSG from %s to %s filtered due to route-map",
-							   __func__, &sgaddr, ifp->name, oif->name);
-					continue;
-				}
-
-				pim_if_gm_join_add(oif, group->group_addr,
-						   src->source_addr,
-						   GM_JOIN_PROXY);
-			}
-		}
-	} /* scan interfaces */
+		/* A (*,G) that is taken keeps the (S,G) of the group, as when a member leaves. */
+		tib_sg_downstream_ifaces_foreach(pim_proxy->pim,
+						 (pim_sgaddr){ .src = ij->source_addr,
+							       .grp = ij->group_addr },
+						 proxy_ifp, NULL, gm_proxy_covered, &covered);
+		if (!covered)
+			pim_if_gm_join_del(proxy_ifp, ij->group_addr, ij->source_addr,
+					   GM_JOIN_PROXY);
+	}
 }
 
 void pim_if_gm_proxy_finis(struct pim_instance *pim, struct interface *ifp)

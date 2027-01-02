@@ -33,6 +33,10 @@ chmod 1777 /tmp
 if [ -n "${TOPOTEST_RUNDIR_DISK:-}" ] && mountpoint -q "$(dirname "$TOPOTEST_RUNDIR_DISK")"; then
 	log_info "Logs of the routers on the disk, $TOPOTEST_RUNDIR_DISK"
 	rm -rf "$TOPOTEST_RUNDIR_DISK"
+	# The space goes back to the storage of the VM. ext4 trims what is
+	# free on the disk, so its journal is written out first.
+	sync -f "$(dirname "$TOPOTEST_RUNDIR_DISK")"
+	fstrim -v "$(dirname "$TOPOTEST_RUNDIR_DISK")" || log_info "The disk takes no trim"
 	mkdir -p "$TOPOTEST_RUNDIR_DISK" /tmp/topotests
 	mount --bind "$TOPOTEST_RUNDIR_DISK" /tmp/topotests
 fi

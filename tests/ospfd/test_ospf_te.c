@@ -44,6 +44,8 @@ static int export_msg(const struct ls_message *msg);
 
 #include "ospfd/ospf_te.c"
 
+#include "tests/helpers/c/fork_alone.h"
+
 struct event_loop *master;
 
 /* Referenced by ospfd objects that are linked in but not exercised here. */
@@ -1168,7 +1170,7 @@ static bool run_child(const struct tcase *tc, const struct wcase *wc)
 		perror("pipe");
 		return false;
 	}
-	pid = fork();
+	pid = fork_alone();
 	if (pid == 0) {
 		close(fds[0]);
 		_exit(tc ? run_case(tc, fds[1]) : run_wcase(wc, fds[1]));

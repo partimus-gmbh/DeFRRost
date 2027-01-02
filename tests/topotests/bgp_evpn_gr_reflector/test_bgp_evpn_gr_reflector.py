@@ -57,6 +57,7 @@ sys.path.append(os.path.join(CWD, "../"))
 # pylint: disable=C0413
 from lib import topotest
 from lib.common_config import kill_router_daemons, start_router_daemons
+from lib.in_memory import InMemory
 from lib.mgmt_edit import edit_ok
 from lib.topogen import Topogen, get_topogen
 from lib.topolog import logger
@@ -320,8 +321,14 @@ class Monitor:
     def __init__(self, tgen, leaf, name):
         self.net = tgen.net[leaf]
         self.vtep = VTEP[LEAVES[leaf]]
-        self.path = os.path.join(tgen.logdir, leaf, "fdb-monitor-%s.log" % name)
+        self.name = "fdb-monitor-%s.log" % name
+        # a monitor that the disk holds up misses changes
+        self.files = InMemory(os.path.join(tgen.logdir, leaf))
         self.proc = None
+
+    @property
+    def path(self):
+        return self.files.path(self.name)
 
     def start(self):
         pid = self.net.cmd(
@@ -347,6 +354,7 @@ class Monitor:
     def stop(self):
         self.proc.stop()
         self.proc.close()
+        self.files.keep()
 
     def away(self):
         """The MAC addresses that were deleted from the VXLAN device, and from when

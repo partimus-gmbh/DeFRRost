@@ -257,8 +257,12 @@ def test_zebra_gr_kernel_read_and_sweep():
 
     step("Kill zebra - kernel routes remain in place")
     kill_router_daemons(tgen, "r1", ["zebra"], save_config=True)
-    kill_router_daemons(tgen, "r1", ["sharpd"], save_config=True)
-    kill_router_daemons(tgen, "r1", ["staticd"], save_config=True)
+    kill_router_daemons(tgen, "r1", ["sharpd"], save_config=False)
+    kill_router_daemons(tgen, "r1", ["staticd"], save_config=False)
+
+    step("Take the groups of sharpd out of the stored file: nobody claims them")
+    r1.cmd_raises("sed -i '/^nexthop-group [a-z]*nhg$/,/^exit$/d' /etc/frr/frr.conf")
+    assert "nhg" not in r1.cmd_raises("cat /etc/frr/frr.conf")
 
     step("Verify routes are still in the kernel after zebra kill")
     output = r1.run("ip route show")

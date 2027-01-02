@@ -72,8 +72,11 @@ extern int zebra_add_import_table_entry(struct zebra_vrf *zvrf, safi_t safi, str
 					struct route_entry *re);
 extern int zebra_del_import_table_entry(struct zebra_vrf *zvrf, safi_t safi, struct route_node *rn,
 					struct route_entry *re);
-extern int is_zebra_import_table_enabled(afi_t afi, safi_t safi, vrf_id_t vrf_id,
-					 uint32_t table_id);
+/* Does the VRF import the table? One of the same number can be another VRF's import. */
+extern bool zebra_vrf_imports_table(const struct zebra_vrf *zvrf, afi_t afi, safi_t safi,
+				    uint32_t table_id);
+/* The VRF goes, and its imports with it. */
+extern void zebra_import_table_vrf_delete(struct zebra_vrf *zvrf);
 
 /* The imported routes of the VRF whose policies wait go through them again. */
 extern void zebra_import_table_policies_update(struct zebra_vrf *zvrf);

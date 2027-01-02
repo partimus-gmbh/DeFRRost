@@ -45,6 +45,8 @@
 #include "zebra/zebra_evpn_mh_dp_fsm.h"
 #include "zebra/zebra_evpn_port.h"
 
+#include "tests/helpers/c/fork_alone.h"
+
 DECLARE_MGROUP(ZEBRA);
 DEFINE_MGROUP(ZEBRA, "zebra");
 
@@ -1710,29 +1712,92 @@ static bool rival_for_ever(enum happens wish, enum happens what)
 	return ok;
 }
 
+static bool opens(void)
+{
+	return every_two(OPENS);
+}
+
+static bool no_vlan(void)
+{
+	return every_two(NO_VLAN);
+}
+
+static bool splits(void)
+{
+	return every_two(SPLITS);
+}
+
+static bool not_forwarder(void)
+{
+	return every_two(NOT_FORWARDER);
+}
+
+static bool closed_before_late(void)
+{
+	return closed_before(false);
+}
+
+static bool closed_before_unheard(void)
+{
+	return closed_before(true);
+}
+
+static bool rival_drop(void)
+{
+	return rival_for_ever(OPENS, RIVAL_DELETES_DROP);
+}
+
+static bool rival_clsact(void)
+{
+	return rival_for_ever(OPENS, RIVAL_CLSACT);
+}
+
+static bool rival_clsact_all_active(void)
+{
+	return rival_for_ever(SPLITS_OTHERWISE, RIVAL_CLSACT);
+}
+
+static const struct {
+	const char *name;
+	bool (*holds)(void);
+} checks[] = {
+	{ "closed with some open VLANs, every two things", opens },
+	{ "closed as a whole, every two things", no_vlan },
+	{ "all-active with answers that differ, every two things", splits },
+	{ "all-active and not the forwarder, every two things", not_forwarder },
+	{ "a kernel that was tested before, every two things", kernel_told },
+	{ "each planted fault is found", every_fault },
+	{ "VLANs 1, 2000 and 4094, every two things", words_far_apart },
+	{ "the VLANs of the port change while zebra asks for them", while_asked },
+	{ "closed beside a device for one VNI", per_vni },
+	{ "an earlier zebra had closed the port, its first look is late", closed_before_late },
+	{ "an earlier zebra had closed the port, its bond is heard of late",
+	  closed_before_unheard },
+	{ "an earlier zebra had closed the port, then another device or segment",
+	  closed_and_then_all },
+	{ "somebody deletes a drop again and again", rival_drop },
+	{ "somebody deletes the clsact again and again", rival_clsact },
+	{ "somebody deletes the clsact of an all-active port", rival_clsact_all_active },
+};
+
+static bool check_holds(unsigned int i)
+{
+	const bool holds = checks[i].holds();
+
+	printf("%lu runs: %s\n", runs, checks[i].name);
+	return holds;
+}
+
 int main(int argc, char **argv)
 {
+	bool right[array_size(checks)];
+
 	/* "wide": each step between each two things, minutes */
 	if (argc > 1 && !strcmp(argv[1], "wide"))
 		stride = 1;
-	check("closed with some open VLANs, every two things", every_two(OPENS));
-	check("closed as a whole, every two things", every_two(NO_VLAN));
-	check("all-active with answers that differ, every two things", every_two(SPLITS));
-	check("all-active and not the forwarder, every two things", every_two(NOT_FORWARDER));
-	check("a kernel that was tested before, every two things", kernel_told());
-	check("each planted fault is found", every_fault());
-	check("VLANs 1, 2000 and 4094, every two things", words_far_apart());
-	check("the VLANs of the port change while zebra asks for them", while_asked());
-	check("closed beside a device for one VNI", per_vni());
-	check("an earlier zebra had closed the port, its first look is late", closed_before(false));
-	check("an earlier zebra had closed the port, its bond is heard of late",
-	      closed_before(true));
-	check("an earlier zebra had closed the port, then another device or segment",
-	      closed_and_then_all());
-	check("somebody deletes a drop again and again", rival_for_ever(OPENS, RIVAL_DELETES_DROP));
-	check("somebody deletes the clsact again and again", rival_for_ever(OPENS, RIVAL_CLSACT));
-	check("somebody deletes the clsact of an all-active port",
-	      rival_for_ever(SPLITS_OTHERWISE, RIVAL_CLSACT));
-	printf("%lu runs\n", runs);
+	/* minutes one behind the other */
+	each_in_a_child(array_size(checks), 4, check_holds, right);
+	for (unsigned int i = 0; i < array_size(checks); i++)
+		check(checks[i].name, right[i]);
 	return failed;
 }

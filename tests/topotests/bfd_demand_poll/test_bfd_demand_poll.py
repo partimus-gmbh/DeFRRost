@@ -13,6 +13,7 @@ from pathlib import Path
 import pytest
 
 from lib import bfd_config
+from lib.in_memory import InMemory
 from lib.topogen import Topogen, get_topogen
 
 pytestmark = [pytest.mark.bfdd]
@@ -89,7 +90,15 @@ def packets(path):
     return records
 
 
-def test_demand_bit_poll_sequence():
+@pytest.fixture
+def capture_files():
+    "Where the capture writes: the test waits for each packet, whatever the disk does."
+    files = InMemory(get_topogen().gears["r1"].gearlogdir)
+    yield files
+    files.keep()
+
+
+def test_demand_bit_poll_sequence(capture_files):
     tgen = get_topogen()
     assert not tgen.routers_have_failure(), tgen.errors
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
@@ -119,8 +128,8 @@ def test_demand_bit_poll_sequence():
         for name, router in tgen.routers().items()
     }
     output_dir = Path(r1.gearlogdir)
-    capture_path = output_dir / "wire.pcap"
-    capture_log = output_dir / "capture.log"
+    capture_path = Path(capture_files.path("wire.pcap"))
+    capture_log = Path(capture_files.path("capture.log"))
     with capture_log.open("w") as output, capture_path.open("wb") as wire:
         capture = r1.popen(
             [

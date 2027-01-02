@@ -310,6 +310,8 @@ lib/policy_value_set.c
 lib/policy_value_set.h
 lib/policy_vty.c
 lib/policy_vty.h
+lib/redist_zapi.c
+lib/redist_zapi.h
 lib/system_model.c
 lib/system_model.h
 lib/vrf_zapi.c
@@ -337,6 +339,8 @@ mgmtd/mgmt_mdcli.h
 mgmtd/mgmt_mdcli_load.c
 mgmtd/mgmt_mdcli_path.c
 mgmtd/mgmt_mdcli_show.c
+mgmtd/mgmt_mdcli_word.c
+mgmtd/mgmt_mdcli_word.h
 mgmtd/mgmt_owner.c
 mgmtd/mgmt_owner.h
 mgmtd/mgmt_policy.c
@@ -363,6 +367,8 @@ ospfd/ospf_policy_bind.c
 ospfd/ospf_policy_bind.h
 ospfd/ospf_policy_clauses.c
 ospfd/ospf_policy_clauses.h
+ospfd/ospf_redist_source.c
+ospfd/ospf_redist_source.h
 pbrd/pbr_rule_state.c
 pbrd/pbr_rule_state.h
 pimd/pim_filter.c
@@ -684,6 +690,7 @@ tests/bgpd/test_bgp_static_networks.h
 tests/bgpd/test_bgp_told_back.c
 tests/bgpd/test_bgp_update_attr.c
 tests/bgpd/test_bgp_update_attr.h
+tests/bgpd/test_bgp_updgrp_move.c
 tests/bgpd/test_bgp_updgrp_policies.c
 tests/bgpd/test_bgp_vpn_export_plan.c
 tests/bgpd/test_bgp_vpn_import_inputs.c
@@ -723,6 +730,7 @@ tests/fuzz/test_fuzz_isisd_pdu.h
 tests/fuzz/test_fuzz_isisd_tlvs.c
 tests/fuzz/test_fuzz_prefix.c
 tests/fuzz/test_fuzz_vrrp.c
+tests/helpers/c/fork_alone.h
 tests/helpers/c/root_list_module.h
 tests/isisd/test_fabricd_policy_bind.c
 tests/isisd/test_isis_cfg_hold.c
@@ -754,6 +762,7 @@ tests/lib/northbound/test_edit_undo.c
 tests/lib/northbound/test_finish_object.c
 tests/lib/northbound/test_local_apply.c
 tests/lib/northbound/test_move.c
+tests/lib/northbound/test_notif_connection.c
 tests/lib/northbound/test_oper_rl_cursor.c
 tests/lib/northbound/test_oper_root_list.c
 tests/lib/northbound/test_order.c
@@ -785,12 +794,14 @@ tests/lib/test_evpn_port_step.c
 tests/lib/test_filter_build.c
 tests/lib/test_filter_forms.c
 tests/lib/test_filter_rules.c
+tests/lib/test_fork_alone.c
 tests/lib/test_frr_config_read.c
 tests/lib/test_frr_getopt.c
 tests/lib/test_frrstr_xpath.c
 tests/lib/test_hash_tables.c
 tests/lib/test_if_names.c
 tests/lib/test_if_numbers.c
+tests/lib/test_if_state.c
 tests/lib/test_key_chain_refs.c
 tests/lib/test_keychain_model.c
 tests/lib/test_keychain_time.c
@@ -823,6 +834,7 @@ tests/lib/test_policy_value_set.c
 tests/lib/test_policy_vty.c
 tests/lib/test_profile_reader.c
 tests/lib/test_profile_show.c
+tests/lib/test_redist_zapi.c
 tests/lib/test_system_model.c
 tests/lib/test_system_rules.c
 tests/lib/test_tmp_paths.c
@@ -851,12 +863,15 @@ tests/lib/test_zclient_vrf_default.c
 tests/lib/test_zclient_vrf_end.c
 tests/lib/test_zclient_vrf_session.c
 tests/lib/test_zclient_vrf_step.c
+tests/lib/test_zlog_5424_config.c
 tests/mgmtd/test_mgmt_be_reply.c
 tests/mgmtd/test_mgmt_conf_files.c
 tests/mgmtd/test_mgmt_edit_way.c
 tests/mgmtd/test_mgmt_load.c
 tests/mgmtd/test_mgmt_load_run.c
+tests/mgmtd/test_mgmt_mdcli_compact.c
 tests/mgmtd/test_mgmt_mdcli_root_list.c
+tests/mgmtd/test_mgmt_mdcli_word.c
 tests/mgmtd/test_mgmt_owner.c
 tests/mgmtd/test_mgmt_policy.c
 tests/mgmtd/test_mgmt_policy_bindings.c
@@ -880,6 +895,7 @@ tests/ospfd/test_ospf_policy_lists.c
 tests/ospfd/test_ospf_policy_lists.h
 tests/ospfd/test_ospf_policy_render.c
 tests/ospfd/test_ospf_policy_routes.c
+tests/ospfd/test_ospf_redist_source.c
 tests/ospfd/test_ospf_summary_lsid.c
 tests/ospfd/test_ospf_te.c
 tests/pathd/test_srte_policy_name.c
@@ -1022,6 +1038,7 @@ tests/zebra/test_zebra_policy_step.c
 tests/zebra/test_zebra_policy_step.h
 tests/zebra/test_zebra_policy_vote.c
 tests/zebra/test_zebra_pw_name.c
+tests/zebra/test_zebra_redist_ends.c
 tests/zebra/test_zebra_redist_step.c
 tests/zebra/test_zebra_redist_told.c
 tests/zebra/test_zebra_redist_told.h
@@ -1038,6 +1055,7 @@ tests/zebra/test_zebra_route_device.c
 tests/zebra/test_zebra_route_device.h
 tests/zebra/test_zebra_router_policies.c
 tests/zebra/test_zebra_router_rules.c
+tests/zebra/test_zebra_rtadv_packets.c
 tests/zebra/test_zebra_services_addr.c
 tests/zebra/test_zebra_services_commit.c
 tests/zebra/test_zebra_services_deliveries.c
@@ -1255,6 +1273,8 @@ zebra/zebra_policy_vote.h
 zebra/zebra_policy_vty.c
 zebra/zebra_pw_name.c
 zebra/zebra_pw_name.h
+zebra/zebra_redist_ends.c
+zebra/zebra_redist_ends.h
 zebra/zebra_redist_step.c
 zebra/zebra_redist_step.h
 zebra/zebra_req_clock.c

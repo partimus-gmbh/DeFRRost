@@ -26,6 +26,7 @@ pytestmark = [pytest.mark.mgmtd, pytest.mark.pim6d]
 
 FAMILY = cases.Family(
     show="ipv6",
+    block="router pim6",
     served="ff1e:1::1",
     other="ff1e:2::1",
     ranges=("ff1e:1::/32", "ff1e:2::/32", "ff1e::/16"),
@@ -66,6 +67,10 @@ def test_start(tgen):
 
 def test_ssm_range(tgen):
     cases.ssm_range(tgen, FAMILY)
+
+
+def test_ssm_receivers(tgen):
+    cases.ssm_receivers(tgen, FAMILY)
 
 
 def test_join_filter(tgen):

@@ -567,6 +567,8 @@ enum tcheck {
 	T_NODE,
 	T_UNSTOPPED,
 	T_SAVE,
+	T_SAVE_BROKE,
+	T_SAVE_LOST,
 	T_COUNT,
 };
 
@@ -581,6 +583,8 @@ static const char *const tcheck_names[T_COUNT] = {
 	"after a stop vtysh is out of the configuration, also after a do",
 	"a command without a stop keeps its status and node",
 	"a save is whole only when no daemon is left out",
+	"a save ends for each daemon asked that did not give its configuration",
+	"a line is lost for its daemons when none of them gave a configuration",
 };
 
 static unsigned long thits[T_COUNT];
@@ -638,6 +642,29 @@ static bool walk_stop(void)
 			cases++;
 			if (vtysh_save_whole(e, u) != (!e && !u))
 				thits[T_SAVE]++;
+		}
+	/* three daemons, each asked or not and with an answer or without */
+	for (unsigned int asked = 0; asked < 8; asked++)
+		for (unsigned int gave = 0; gave < 8; gave++) {
+			unsigned int broke = 0;
+
+			cases++;
+			for (unsigned int d = 1; d < 8; d <<= 1)
+				if ((asked & d) && !(gave & d))
+					broke |= d;
+			if (vtysh_save_broke(asked, gave) != broke)
+				thits[T_SAVE_BROKE]++;
+		}
+	/* a line of any of three daemons, of several or of none */
+	for (unsigned int mask = 0; mask < 8; mask++)
+		for (unsigned int gave = 0; gave < 8; gave++) {
+			bool kept = false;
+
+			cases++;
+			for (unsigned int d = 1; d < 8; d <<= 1)
+				kept |= (mask & d) && (gave & d);
+			if (vtysh_save_line_lost(mask, gave) != (kept ? 0 : mask))
+				thits[T_SAVE_LOST]++;
 		}
 	printf("stop: %lu cases, %.2f s\n", cases, seconds() - t0);
 	for (int k = 0; k < T_COUNT; k++) {

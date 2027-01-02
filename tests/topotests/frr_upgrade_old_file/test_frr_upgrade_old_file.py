@@ -122,6 +122,39 @@ def test_the_commands_of_the_init_script(r1, command):
     assert not there(r1, NEW)
 
 
+@pytest.mark.parametrize(
+    "command",
+    [
+        "frrinit.sh restart",
+        "frrinit.sh force-reload",
+        "frrinit.sh reload",
+        "watchfrr.sh restart all",
+    ],
+)
+def test_a_line_that_no_daemon_knows(r1, command):
+    out = refused(
+        r1,
+        "hostname r1\nroute-map M permit 10\nexit\n",
+        "%s/%s" % (r1.net.daemondir, command),
+    )
+    assert "%s has lines that no daemon knows" % CONF in out
+    assert "route-map M permit 10" in out
+    assert "no daemon is stopped or started" in out
+
+
+def test_one_daemon_beside_a_line_that_no_daemon_knows(r1):
+    "watchfrr restarts one that has crashed: mgmtd runs on with its configuration."
+    put(r1, "hostname r1\nroute-map M permit 10\nexit\n")
+    before = pids(r1)
+    # not into a pipe: the daemon keeps it open. The status is that of vtysh, for the line
+    r1.net.cmd_status(
+        "%s/watchfrr.sh restart ospfd > /etc/frr/restart.out 2>&1" % r1.net.daemondir,
+        warn=False,
+    )
+    after = pids(r1)
+    assert [d for d in DAEMONS if after[d] != before[d]] == ["ospfd"]
+
+
 def test_the_restart_of_one_daemon(r1):
     refused(r1, OLD_POLICY, "%s/watchfrr.sh restart ospfd" % r1.net.daemondir)
 

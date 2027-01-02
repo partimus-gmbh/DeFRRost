@@ -3950,7 +3950,7 @@ static void segment_forced_end_case(void)
 	given("a segment with nodes that say single-active",
 	      es && es->ead_es_cnt && es->single_active_cnt);
 	fflush(NULL);
-	child = fork();
+	child = model_process_fork();
 	given("a child", child >= 0);
 	if (!child) {
 		bm->terminating = true;

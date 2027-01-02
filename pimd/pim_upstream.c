@@ -270,6 +270,9 @@ struct pim_upstream *pim_upstream_del(struct pim_instance *pim,
 		pim_nht_delete_tracked(pim, up->upstream_addr, up, NULL);
 	}
 
+#if PIM_IPV == 6
+	pim_embedded_rp_holder_gone(pim, &up->sg.grp);
+#endif /* PIM_IPV == 6 */
 	XFREE(MTYPE_PIM_UPSTREAM, up);
 
 	return NULL;

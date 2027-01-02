@@ -270,6 +270,7 @@ static const struct policy_word {
 	{ "set-l3vni", .action = &bgp_policy_set_l3vni, policy_word_label },
 	{ "set-extended-community", .action = &bgp_policy_set_extended_community,
 	  policy_word_ext_community_none },
+	{ "set-community", .action = &bgp_policy_set_community, policy_word_community },
 	{ "add-community", .action = &bgp_policy_add_community, policy_word_community },
 	{ "add-soo", .action = &bgp_policy_add_extended_community, policy_word_soo },
 	{ "remove-rt", .action = &bgp_policy_remove_extended_community, policy_word_rt },
