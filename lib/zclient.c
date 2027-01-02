@@ -5906,6 +5906,23 @@ enum zclient_send_status zclient_interface_set_master(struct zclient *client,
 	return zclient_send_message(client);
 }
 
+void zapi_gr_kept_encode(struct stream *s, vrf_id_t vrf_id, uint8_t families)
+{
+	stream_reset(s);
+	zclient_create_header(s, ZEBRA_GR_KEPT, vrf_id);
+	stream_putc(s, families);
+	stream_putw_at(s, 0, stream_get_endp(s));
+}
+
+bool zapi_gr_kept_decode(struct stream *s, uint8_t *families)
+{
+	STREAM_GETC(s, *families);
+	return true;
+
+stream_failure:
+	return false;
+}
+
 /*
  * Send capabilities message to zebra
  */

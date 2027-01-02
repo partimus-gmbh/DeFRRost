@@ -305,7 +305,7 @@ static void at_a_hello(void)
 	check("the hello's last message is the mark", strmatch(got, MARK "(0 +0)"), got,
 	      MARK "(0 +0)");
 	expect("the hello sends the mark once, right after the inventory", client, 0, ALL_KINDS,
-	       "ZEBRA_CAPABILITIES(0 +15) vrf(0 default 254) vrf(10 RED 1010) vrf(20 HELD 254) vrf(30  0) " MARK
+	       "ZEBRA_CAPABILITIES(0 +15) ZEBRA_GR_KEPT(0 +1) vrf(0 default 254) vrf(10 RED 1010) vrf(20 HELD 254) vrf(30  0) " MARK
 	       "(0 +0)");
 }
 

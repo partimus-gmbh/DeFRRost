@@ -34,6 +34,9 @@ sends them, and then its own End-of-RIB. At that a neighbor drops what it
 kept from before the restart and did not get again (RFC 4724, section 4.2). A leaf
 that restarts tells zebra in the same way when its routes are complete.
 
+The reflector boots, too: its zebra is new and has nothing of before. No frame goes by
+what it forwards itself, so it restarts then as when its bgpd alone is new.
+
 A monitor of the kernel's MAC addresses runs at both leaves from before the stop of
 bgpd to the end, and h3 pings h2. One host of r3 goes while bgpd is stopped: it is
 the only one that r2's kernel deletes.
@@ -76,12 +79,15 @@ LOST = 10
 # how long a busy zebra leaves bgpd without an answer behind the last End-of-RIB
 BUSY = 3
 # who restarts, between which addresses the sessions run, and "busy" for a zebra that
-# is, "early" for neighbors that reach bgpd while it loads its configuration
+# is, "early" for neighbors that reach bgpd while it loads its configuration, "boot" for
+# a zebra that is new as well
 RESTARTS = [
     pytest.param("r1", "link", "", id="reflector-link"),
     pytest.param("r1", "loopback", "", id="reflector-loopback"),
     pytest.param("r1", "link", "busy", id="reflector-link-busy-zebra"),
     pytest.param("r1", "loopback", "early", id="reflector-loopback-early-neighbors"),
+    pytest.param("r1", "link", "boot", id="reflector-link-boot"),
+    pytest.param("r1", "loopback", "boot", id="reflector-loopback-boot"),
     pytest.param("r2", "link", "", id="leaf-link"),
     pytest.param("r2", "loopback", "", id="leaf-loopback"),
     pytest.param("r2", "loopback", "busy", id="leaf-loopback-busy-zebra"),
@@ -495,12 +501,13 @@ def test_restart(restarter, session, way):
     end = "rcvd End-of-RIB for L2VPN EVPN from %s " % address
     try:
         LOGS[restarter] = Log(tgen.gears[restarter])
-        kill_router_daemons(tgen, restarter, ["bgpd"], save_config=False)
+        daemons = ["zebra", "bgpd"] if way == "boot" else ["bgpd"]
+        kill_router_daemons(tgen, restarter, daemons, save_config=False)
         _host("del")
         if way != "early":
             _bgp_held(tgen.gears[restarter], True)
         try:
-            start_router_daemons(tgen, restarter, ["bgpd"])
+            start_router_daemons(tgen, restarter, daemons)
             _expect(lambda: LOGS[restarter].has(LOADED), True, "the load of bgpd")
             if way == "busy":
                 with Busy(tgen.gears[restarter]):

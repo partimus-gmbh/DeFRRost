@@ -46,6 +46,7 @@ from lib.common_config import (
     start_router_daemons,
     stop_router_daemons,
 )
+from lib.evpn import evpn_bgp_es
 from lib.mgmt_edit import edit_ok
 from lib.topogen import get_topogen
 from lib.topolog import logger
@@ -395,12 +396,19 @@ def _evpn_waits(leaf):
     )
 
 
+def _waits(leaf):
+    "Whether leaf has the first routes of its neighbors, and whether its table waits."
+    election = evpn_bgp_es(leaf, ESI).get("election", {})
+    return election.get("firstRoutesIn"), election.get("tableWaits")
+
+
 @pytest.mark.parametrize(
     "name, seconds, own", (("leaf1", 15, OF_DF), ("leaf2", 70, OF_NON_DF))
 )
 def test_the_wait_of_bgpd(spine_started, name, seconds, own):
     """zebra and bgpd of a leaf start again, bgpd gracefully, and the spine's
-    End-of-RIB is late. The leaf has the filters of its former life all the time,
+    End-of-RIB is late. The zebra is new and kept nothing, so no table waits, but the
+    first routes of the neighbors are not in. The leaf has the filters of its former life all the time,
     also for longer than the minute that zebra gives a drop nobody asks for. The new
     zebra has no word of bgpd: the DF is closed until bgpd has waited for the
     routes of others, and not for the End-of-RIB. The wait begins when its own ES
@@ -422,10 +430,10 @@ def test_the_wait_of_bgpd(spine_started, name, seconds, own):
         kill_router_daemons(tgen, name, ["zebra", "bgpd"], save_config=False)
         start_router_daemons(tgen, name, ["zebra", "bgpd"])
         topotest.expect_within(
-            lambda: _evpn_waits(leaf), True, START, "%s: bgpd waits" % name
+            lambda: _waits(leaf), (False, False), START, "%s: bgpd waits" % name
         )
         holds(_all_there, seconds=seconds)
-        assert _evpn_waits(leaf), "%s: the wait was over meanwhile" % name
+        assert _waits(leaf) == (False, False), "%s: the wait was over meanwhile" % name
         got = from_hm(tgen, ES_LEAVES, other)
         assert_copies(
             got, [("hm", HM_MEMBER[name])], 0, "broadcast of hm back through " + name

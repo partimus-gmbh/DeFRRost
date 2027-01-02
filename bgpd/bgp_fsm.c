@@ -32,6 +32,7 @@
 #include "bgpd/bgp_evpn_import_pass.h"
 #include "bgpd/bgp_evpn_lease.h"
 #include "bgpd/bgp_fsm.h"
+#include "bgpd/bgp_gr_kept.h"
 #include "bgpd/bgp_gr_table.h"
 #include "bgpd/bgp_gr_words.h"
 #include "bgpd/bgp_packet.h"
@@ -1690,6 +1691,9 @@ static enum bgp_gr_distance bgp_gr_peer_distance(const struct peer *peer)
 /*
  * For whom a table still waits. The session of a multihop neighbor can depend
  * on routes of the others, so it has a tier of its own behind theirs.
+ *
+ * The wait protects what zebra kept over the restart: a selection that is too early
+ * takes it away. A table of which nothing was kept waits for nobody.
  */
 struct bgp_gr_awaited bgp_gr_awaited(const struct bgp *bgp, afi_t afi, safi_t safi)
 {
@@ -1701,6 +1705,9 @@ struct bgp_gr_awaited bgp_gr_awaited(const struct bgp *bgp, afi_t afi, safi_t sa
 	struct bgp_gr_awaited awaited = {};
 	const struct listnode *node;
 	struct peer *peer;
+
+	if (bgp_gr_table_kept_nothing(bgp, afi, safi))
+		return awaited;
 
 	for (ALL_LIST_ELEMENTS_RO(bgp->peer, node, peer)) {
 		enum bgp_gr_distance distance;

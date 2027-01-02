@@ -21,6 +21,7 @@
 #include "bgpd/bgp_debug.h"
 #include "bgpd/bgp_errors.h"
 #include "bgpd/bgp_fsm.h"
+#include "bgpd/bgp_gr_kept.h"
 #include "bgpd/bgp_packet.h"
 #include "bgpd/bgp_open.h"
 #include "bgpd/bgp_aspath.h"
@@ -1866,7 +1867,7 @@ static void bgp_peer_send_gr_capability(struct stream *s, struct peer_connection
 			stream_putw(s, pkt_afi);
 			stream_putc(s, pkt_safi);
 
-			f_bit = bgp_gr_is_forwarding_preserved_for_safi(bgp, afi, safi);
+			f_bit = bgp_gr_says_forwarding(bgp, afi, safi);
 
 			if (BGP_DEBUG(graceful_restart, GRACEFUL_RESTART))
 				zlog_debug("... F-bit %s for %s",
@@ -1926,7 +1927,8 @@ static void bgp_peer_send_llgr_capability(struct stream *s, struct peer_connecti
 
 		stream_putw(s, pkt_afi);
 		stream_putc(s, pkt_safi);
-		stream_putc(s, LLGR_F_BIT);
+		/* nothing was kept: the neighbor does not go on with stale routes */
+		stream_putc(s, bgp_gr_says_forwarding_long(peer->bgp, afi, safi) ? LLGR_F_BIT : 0);
 		stream_put3(s, peer->bgp->llgr_stale_time);
 
 		SET_FLAG(peer->af_cap[afi][safi], PEER_CAP_LLGR_AF_ADV);

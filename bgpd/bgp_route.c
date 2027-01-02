@@ -97,6 +97,9 @@
 
 #include "bgpd/bgp_route_clippy.c"
 
+static bool bgp_gr_holds_evpn_imports(const struct bgp *bgp, afi_t afi, safi_t safi);
+static bool bgp_gr_own_wait_to_come(struct bgp *bgp, afi_t afi, safi_t safi);
+
 struct bgp_debug_vrf bgp_debug_vrf_get(struct bgp *bgp)
 {
 	struct bgp_debug_vrf dv = {
@@ -802,10 +805,17 @@ int bgp_dest_set_defer_flag(struct bgp_dest *dest, bool delete)
 	 * the EVPN wait: the end of that wait selects it. Not in an instance that
 	 * does not restart gracefully: zebra kept none of its routes, there is
 	 * nothing left to protect from a selection that is too early.
+	 *
+	 * The EVPN wait can end before the load does, and only the end of the load
+	 * opens the wait of the table for the neighbors of its own instance. Such
+	 * a path is deferred in between as well: that wait selects it, or the end
+	 * of the load when none opens.
 	 */
 	if (BGP_GR_SELECT_DEFERRAL_TIMER_IS_RUNNING(bgp, afi, safi) ||
 	    (pi_is_imported_from_evpn && bgp_gr_waits_for_evpn(bgp, afi, safi) &&
-	     bgp_gr_restarter(bgp))) {
+	     bgp_gr_restarter(bgp)) ||
+	    (pi_is_imported_from_evpn && bgp_gr_holds_evpn_imports(bgp, afi, safi) &&
+	     bgp_gr_own_wait_to_come(bgp, afi, safi))) {
 		bgp_dest_defer(dest);
 		if (BGP_DEBUG(graceful_restart, GRACEFUL_RESTART)) {
 			struct bgp_debug_vrf dv = bgp_dest_debug_vrf(dest);

@@ -150,7 +150,8 @@ extern void bgp_gr_open_tables_free(struct bgp_gr_open_tables **open);
 /*
  * Whether zebra keeps the routes of bgp over a restart and by whose word, into
  * json as "gracefulRestartRetention". The words of bgp, and for each table the
- * first one of open it waits for, as "gracefulRestartTables". Without json as
+ * first one of open it waits for, as "gracefulRestartTables", with "nothingKept"
+ * where it waited for no neighbor (bgp_gr_table_kept_nothing()). Without json as
  * lines, none for an instance that does not restart gracefully and waits for none.
  */
 extern void bgp_gr_words_show(struct vty *vty, struct bgp *bgp,

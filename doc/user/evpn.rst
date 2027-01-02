@@ -3828,7 +3828,8 @@ At a single-active segment graceful restart of bgpd keeps nothing open, it makes
 
 A neighbor that is configured and does not answer is waited for, for 10 seconds. Behind a
 graceful restart of this bgpd it is ``select-defer-time``, 120 seconds when unset: the routes
-that say who is open are not read before. That is no matter where another node serves
+that say who is open are not read before. On a node that boots it is the 10 seconds, since
+*zebra* kept nothing (:ref:`bgp-GR-preserve-forwarding-state`). That is no matter where another node serves
 meanwhile. In two cases the VLANs are dark for that long: a node that is alone at the
 segment, and with ``modulo`` and ``hrw`` each VLAN of the node that comes back, since the
 others keep its Ethernet Segment route of before and there is no preference to put in its place.
