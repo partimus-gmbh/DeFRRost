@@ -213,7 +213,8 @@ struct evpn_gw *evpn_gw_new(struct bgp_nexthop_cache *bnc)
 	}
 	work->gateways++;
 	gw->bnc = bnc;
-	gw->verdict = evpn_resolve_overlay_index() ? EVPN_GW_NO_ROUTE : EVPN_GW_OFF;
+	gw->verdict = bnc->bgp->gateway_mode == EVPN_GW_MODE_DISABLED ? EVPN_GW_OFF
+								      : EVPN_GW_NO_ROUTE;
 	evpn_gw_covering_changed(bnc);
 	return gw;
 }
@@ -337,8 +338,6 @@ static struct evpn_gw_evidence evpn_gw_look(const struct evpn_gw *gw)
 /* Judge a gateway and tell its paths. It can be gone behind that */
 static void evpn_gw_judge_now(struct evpn_gw *gw)
 {
-	const enum evpn_gw_mode mode = evpn_resolve_overlay_index() ? EVPN_GW_MODE_STRICT
-								    : EVPN_GW_MODE_DISABLED;
 	const struct evpn_gw_evidence evidence = evpn_gw_look(gw);
 	const struct evpn_gw_held held = {
 		.verdict = gw->verdict,
@@ -349,7 +348,7 @@ static void evpn_gw_judge_now(struct evpn_gw *gw)
 	struct bgp_nexthop_cache *bnc = gw->bnc;
 	enum evpn_gw_tell tell;
 
-	gw->verdict = evpn_gw_judge(mode, &held, &evidence);
+	gw->verdict = evpn_gw_judge(bnc->bgp->gateway_mode, &held, &evidence);
 	gw->by = evidence.answer;
 	tell = evpn_gw_step(&gw->told, gw->verdict, gw->changes, bnc->metric, gw->hiding);
 	gw->hiding = false;
@@ -403,11 +402,14 @@ static void evpn_gw_work_run(struct event *event)
 const char *evpn_gw_show(const struct evpn_gw *gw, char *why, size_t len)
 {
 	const struct bgp_nexthop_cache *bnc = gw->bnc;
+	const char *sources = bnc->bgp->gateway_mode == EVPN_GW_MODE_STRICT
+				      ? "a MAC/IP route"
+				      : "a MAC/IP route or an IP prefix route without a gateway";
 	const vni_t vni = bnc->answer_place.bd.wire.vni;
 
 	switch (gw->verdict) {
 	case EVPN_GW_OFF:
-		strlcpy(why, "resolve-gateway-ip is not enabled", len);
+		strlcpy(why, "gateway-ip-resolution is disabled", len);
 		return "disabled";
 	case EVPN_GW_NO_ROUTE:
 		if (!bnc->nexthop_num)
@@ -428,7 +430,7 @@ const char *evpn_gw_show(const struct evpn_gw *gw, char *why, size_t len)
 		return "own-address";
 	case EVPN_GW_NO_SOURCE:
 		if (gw->by == EVPN_GW_ANSWER_HOST)
-			strlcpy(why, "its host route is not of a MAC/IP route", len);
+			snprintfrr(why, len, "its host route is not of %s", sources);
 		else
 			snprintfrr(why, len, "bridge domain of VNI %u has no MAC/IP route of it",
 				   vni);
@@ -443,7 +445,7 @@ const char *evpn_gw_show(const struct evpn_gw *gw, char *why, size_t len)
 		return "not-bound";
 	case EVPN_GW_RESOLVED:
 		if (gw->by == EVPN_GW_ANSWER_HOST)
-			strlcpy(why, "by the host route of a MAC/IP route", len);
+			snprintfrr(why, len, "by the host route of %s", sources);
 		else
 			snprintfrr(why, len, "in the bridge domain of VNI %u", vni);
 		return "resolved";

@@ -1374,11 +1374,12 @@ static uint8_t bgp_zebra_path_from(const struct bgp_path_info *pi)
  * leaves out says nothing. Only a tenant has copies of MAC/IP routes, with an L3VNI
  * of its own or without.
  */
-static void bgp_zebra_gateway_source(const struct prefix *p, safi_t safi, const uint8_t *from,
-				     unsigned int count, struct zapi_route *api)
+static void bgp_zebra_gateway_source(const struct bgp *bgp, const struct prefix *p, safi_t safi,
+				     const uint8_t *from, unsigned int count,
+				     struct zapi_route *api)
 {
 	if (safi == SAFI_UNICAST && p->prefixlen == prefix_blen(p) * 8 &&
-	    evpn_gw_route_is_source(EVPN_GW_MODE_STRICT, from, count))
+	    evpn_gw_route_is_source(bgp->gateway_mode, from, count))
 		SET_FLAG(api->flags, ZEBRA_FLAG_GATEWAY_SOURCE);
 }
 
@@ -1447,7 +1448,7 @@ static void bgp_zebra_announce_parse_nexthop(struct bgp_path_info *info, const s
 		zapi_route_set_nhg_id(api, nhg_id);
 		/* the group stands for the best path */
 		from[0] = bgp_zebra_path_from(info);
-		bgp_zebra_gateway_source(p, safi, from, 1, api);
+		bgp_zebra_gateway_source(bgp, p, safi, from, 1, api);
 	} else {
 		if (nhg_id)
 			*nhg_id = 0;
@@ -1693,7 +1694,7 @@ static void bgp_zebra_announce_parse_nexthop(struct bgp_path_info *info, const s
 		from[*valid_nh_count] = bgp_zebra_path_from(mpinfo);
 		(*valid_nh_count)++;
 	}
-	bgp_zebra_gateway_source(p, safi, from, *valid_nh_count, api);
+	bgp_zebra_gateway_source(bgp, p, safi, from, *valid_nh_count, api);
 }
 
 static void bgp_debug_zebra_nh(struct zapi_route *api)
@@ -2023,6 +2024,30 @@ static void bgp_zebra_announce_dest(struct bgp *bgp, struct bgp_dest *dest)
 
 	if (pi && bgp_zebra_announce_eligible(pi))
 		bgp_zebra_route_install(dest, pi, bgp, true, NULL, false);
+}
+
+/* No other mark goes by the mode than that of a host route from an IP prefix route */
+void bgp_zebra_announce_gateway_marks(struct bgp *bgp)
+{
+	const struct bgp_path_info *pi;
+	const struct prefix *p;
+
+	if (!bgp_zclient || !bgp_install_info_to_zebra(bgp))
+		return;
+	for (afi_t afi = AFI_IP; afi <= AFI_IP6; afi++) {
+		struct bgp_table *table = bgp->rib[afi][SAFI_UNICAST];
+
+		for (struct bgp_dest *dest = table ? bgp_table_top(table) : NULL; dest;
+		     dest = bgp_route_next(dest)) {
+			p = bgp_dest_get_prefix(dest);
+			pi = p->prefixlen == prefix_blen(p) * 8 ? bgp_dest_get_bgp_path_info(dest)
+								: NULL;
+			while (pi && bgp_zebra_path_from(pi) != EVPN_GW_FROM_PREFIX)
+				pi = pi->next;
+			if (pi)
+				bgp_zebra_announce_dest(bgp, dest);
+		}
+	}
 }
 
 /* Announce all routes of a table to zebra */

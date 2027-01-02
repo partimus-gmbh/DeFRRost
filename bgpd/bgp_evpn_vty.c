@@ -4999,9 +4999,6 @@ void bgp_config_write_evpn_info(struct vty *vty, struct bgp *bgp, afi_t afi, saf
 		ecommunity_strfree(&ecom_str);
 	}
 
-	if (bgp->resolve_overlay_index)
-		vty_out(vty, "  enable-resolve-overlay-index\n");
-
 	/* the process's multihoming settings: the EVPN instance's only */
 	if (mh_owner && bgp_mh_info->evi_per_es_frag != BGP_EVPN_MAX_EVI_PER_ES_FRAG)
 		vty_out(vty, "  ead-es-frag evi-limit %u\n", bgp_mh_info->evi_per_es_frag);

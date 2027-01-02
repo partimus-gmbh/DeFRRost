@@ -197,14 +197,6 @@ extern struct bgp *evpn_path_underlay_vrf(const struct bgp_path_info *path);
 #define IS_PATH_IMPORTED_FROM_EVPN_TABLE(pi)                                                      \
 	(pi->sub_type == BGP_ROUTE_IMPORTED && is_route_parent_evpn(pi))
 
-static inline bool evpn_resolve_overlay_index(void)
-{
-	struct bgp *bgp = NULL;
-
-	bgp = bgp_get_evpn();
-	return bgp ? bgp->resolve_overlay_index : false;
-}
-
 /*
  * The selection of dest, a destination of a unicast table of bgp_vrf, has
  * run: every path of it gets the IP prefix route it should have now, or loses

@@ -1741,6 +1741,19 @@ static void mevpn_vrf_family_apply(struct bgp *bgp_vrf, afi_t afi, const struct 
 		bgp_evpn_default_originate_set(bgp_vrf, afi);
 }
 
+static enum evpn_gw_mode mevpn_gateway_mode(const struct lyd_node *tenant, const char *domain)
+{
+	switch (zsvc_resolve_gateway_mode(tenant, domain, NULL)) {
+	case ZSVC_GATEWAY_DISABLED:
+		return EVPN_GW_MODE_DISABLED;
+	case ZSVC_GATEWAY_STRICT:
+		return EVPN_GW_MODE_STRICT;
+	case ZSVC_GATEWAY_EXTENDED:
+		return EVPN_GW_MODE_EXTENDED;
+	}
+	assert(!"a mode without a name");
+}
+
 /*
  * The settings of the IP-VRF on its tenant instance bgp_vrf, from ip with
  * its tenant (a vrf entry) and its domain entry (NULL, NULL: every
@@ -1754,6 +1767,7 @@ static void mevpn_vrf_family_apply(struct bgp *bgp_vrf, afi_t afi, const struct 
 static void mevpn_ipvrf_settings_apply(struct bgp *bgp_vrf, struct mevpn_ipvrf *ip,
 				       const struct lyd_node *tenant, const struct lyd_node *entry)
 {
+	enum evpn_gw_mode gateways = EVPN_GW_MODE_DISABLED;
 	bool asymmetric = false, strip = false;
 
 	mevpn_vrf_rd_pip_apply(bgp_vrf, ip, entry);
@@ -1765,7 +1779,9 @@ static void mevpn_ipvrf_settings_apply(struct bgp *bgp_vrf, struct mevpn_ipvrf *
 
 		asymmetric = zsvc_resolve_rt2_send(tenant, domain) == ZSVC_RT2_ASYMMETRIC_ONLY;
 		strip = zsvc_resolve_rt2_receive(tenant, domain) == ZSVC_RT2_STRIP_SYMMETRIC;
+		gateways = mevpn_gateway_mode(tenant, domain);
 	}
+	bgp_evpn_gateway_mode_set(bgp_vrf, gateways);
 	bgp_evpn_vrf_rt2_strip_symmetric_set(bgp_vrf, strip);
 	if (ip)
 		ip->asymmetric = asymmetric;
@@ -1922,12 +1938,6 @@ static void mevpn_domain_apply(struct bgp *base, const struct lyd_node *domain)
 	bgp_cfg_out_fini(&out);
 
 	mevpn_ead_es_rts_apply(base, domain);
-
-	/* resolve-gateway-ip: the overlay index of received IP prefix routes */
-	if (zsvc_resolve_gateway_ip(domain))
-		bgp_evpn_resolve_overlay_index_set(base);
-	else
-		bgp_evpn_resolve_overlay_index_unset(base);
 }
 
 /* The IP-VRFs new declares (darr), in the order of the tree. One without an L3VNI has 0. */

@@ -166,9 +166,9 @@ NOT_BUILT_CASES = [
         X_DOM + "/evpn/mac-vrf-site-of-origin/as2/global-admin",
     ),
     (
-        "domain-resolve-gateway-ip",
-        domain_evpn({"resolve-gateway-ip": "enable"}),
-        X_DOM + "/evpn/resolve-gateway-ip",
+        "domain-gateway-ip-resolution",
+        domain_evpn({"gateway-ip-resolution": {"mode": "strict"}}),
+        X_DOM + "/evpn/gateway-ip-resolution/mode",
     ),
     (
         "domain-multihoming",

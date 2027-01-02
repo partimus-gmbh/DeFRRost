@@ -99,8 +99,8 @@ static bool red_default;
 static bool red_entry;
 static bool red_rt;
 static bool evpn_off;
-/* the domain resolves the gateway IP of a prefix route */
-static bool resolves;
+/* gateway-ip-resolution mode of the domain and of RED, NULL: unset */
+static const char *domain_mode, *red_mode;
 
 /* the connection to zebra, and the requests of replays sent over it */
 static bool connected = true;
@@ -221,26 +221,35 @@ static void debug_command(const char *line)
  */
 static void tenant_text(char *text, size_t size, const char *name, vni_t l3vni, bool entry, bool rt)
 {
-	char vni[32], ipvrf[384] = "";
+	char vni[32], mode[96], ipvrf[512] = "", list[384] = "";
 	const char *settings[3];
 	unsigned int n = 0;
 
+	snprintfrr(mode, sizeof(mode),
+		   "\"ip-prefix-routes\":{\"gateway-ip-resolution\":{\"mode\":\"%s\"}}",
+		   red_mode ? red_mode : "");
 	snprintfrr(vni, sizeof(vni), "\"l3vni\":%u", l3vni);
 	if (l3vni)
 		settings[n++] = vni;
 	if (red_default && !strcmp(name, "RED"))
 		settings[n++] =
 			"\"ip-prefix-routes\":{\"ipv4\":{\"originate-default-route\":\"enable\"}}";
+	else if (red_mode && !strcmp(name, "RED"))
+		settings[n++] = mode;
 	if (rt)
 		settings[n++] =
 			"\"route-target\":{\"import\":{\"as2\":[{\"global-admin\":65001,\"local-admin\":4000}]}}";
 
+	for (unsigned int i = 0; i < n; i++) {
+		if (i)
+			strlcat(list, ",", sizeof(list));
+		strlcat(list, settings[i], sizeof(list));
+	}
 	if (l3vni || entry)
 		snprintfrr(ipvrf, sizeof(ipvrf),
 			   ",\"frr-services:l3vpn\":{\"domain\":[{\"name\":\"%s\",\"evpn\":{"
-			   "%s%s%s%s%s}}]}",
-			   domain, n ? settings[0] : "", n > 1 ? "," : "",
-			   n > 1 ? settings[1] : "", n > 2 ? "," : "", n > 2 ? settings[2] : "");
+			   "%s}}]}",
+			   domain, list);
 	/* every line but the last ends with an opening brace */
 	snprintfrr(text, size,
 		   ",{"
@@ -268,8 +277,8 @@ static void vpls_text(char *text, size_t size)
 /* Commit the tree; false where the rules refuse it, nothing is applied then. */
 static bool committed(void)
 {
-	char red_text[512], blue_text[512] = "", green_text[512] = "", bds_text[512];
-	char text[2560];
+	char red_text[768], blue_text[768] = "", green_text[768] = "", bds_text[512];
+	char text[3328], mode[96] = "";
 
 	tenant_text(red_text, sizeof(red_text), "RED", red_l3vni, red_entry, red_rt);
 	if (three) {
@@ -277,6 +286,9 @@ static bool committed(void)
 		tenant_text(green_text, sizeof(green_text), "GREEN", 6000, false, false);
 	}
 	vpls_text(bds_text, sizeof(bds_text));
+	if (domain_mode)
+		snprintfrr(mode, sizeof(mode),
+			   ",\"evpn\":{\"gateway-ip-resolution\":{\"mode\":\"%s\"}}", domain_mode);
 	snprintfrr(text, sizeof(text),
 		   "{\"frr-services:services\":{"
 		   "\"domain\":[{"
@@ -284,9 +296,8 @@ static bool committed(void)
 		   "\"vxlan\":{%s}}%s}],\"vpls\":[%s]},\"frr-vrf:vrf\":[{"
 		   "\"name\":\"default\",\"type\":\"underlay\",\"frr-bgp:bgp\":{"
 		   "\"autonomous-system\":65001,\"router-id\":\"10.0.0.1\"}}%s%s%s]}",
-		   domain, evpn_off ? "\"admin-state\":\"disable\"" : "",
-		   resolves ? ",\"evpn\":{\"resolve-gateway-ip\":\"enable\"}" : "", bds_text,
-		   red_text, blue_text, green_text);
+		   domain, evpn_off ? "\"admin-state\":\"disable\"" : "", mode, bds_text, red_text,
+		   blue_text, green_text);
 	if (model_committed(text))
 		return true;
 	printf("refused: %s\n", model_refusal());
@@ -541,7 +552,7 @@ static void fresh(void)
 	red_entry = false;
 	red_rt = false;
 	evpn_off = false;
-	resolves = false;
+	domain_mode = red_mode = NULL;
 	red_l3vni = 4000;
 	given("the empty configuration", model_committed(NULL) && !red());
 	vrf_gone("RED");
@@ -1512,7 +1523,7 @@ static void consumer_that_resolves(void)
 	red_l3vni = 0;
 	red_entry = true;
 	red_rt = true;
-	resolves = true;
+	domain_mode = "strict";
 	commit();
 	done();
 	echo();
@@ -1548,13 +1559,13 @@ static void gateway_host_cases(void)
 	drain(red());
 
 	was = resolved(bnc);
-	resolves = false;
+	domain_mode = "disabled";
 	commit();
-	check("no L3VNI: resolve-gateway-ip disabled, a gateway is unresolved at once",
+	check("no L3VNI: the mode disabled, a gateway is unresolved at once",
 	      was && importers(GATEWAY_HOST) == 1 && !resolved(bnc));
-	resolves = true;
+	domain_mode = "strict";
 	commit();
-	check("no L3VNI: resolve-gateway-ip enabled, a gateway is resolved at once", resolved(bnc));
+	check("no L3VNI: the mode strict, a gateway is resolved at once", resolved(bnc));
 	bnc_free(bnc);
 
 	remote_host(peer, GATEWAY, false);
@@ -1563,6 +1574,20 @@ static void gateway_host_cases(void)
 	given("RED has a prefix route of that length", importers(GATEWAY_HOST) == 1);
 	bnc = gateway_answer(GATEWAY_HOST, VXLAN_IFINDEX, false);
 	check("no L3VNI: a prefix route of a host's length makes no gateway", !resolved(bnc));
+	given("strict of the domain", red()->gateway_mode == EVPN_GW_MODE_STRICT);
+	red_mode = "extended";
+	commit();
+	check("the mode of the tenant wins over that of its domain",
+	      red()->gateway_mode == EVPN_GW_MODE_EXTENDED);
+	red_mode = "disabled";
+	domain_mode = NULL;
+	commit();
+	check("the mode of the tenant wins over an unset one of its domain",
+	      red()->gateway_mode == EVPN_GW_MODE_DISABLED);
+	red_mode = NULL;
+	commit();
+	check("the mode is extended where nobody sets it",
+	      red()->gateway_mode == EVPN_GW_MODE_EXTENDED);
 	remote_host(peer, GATEWAY, true);
 	answered(bnc, GATEWAY_HOST, VXLAN_IFINDEX, true);
 	was = resolved(bnc);
@@ -1571,6 +1596,8 @@ static void gateway_host_cases(void)
 	commit();
 	answered(bnc, NULL, VXLAN_IFINDEX, false);
 	check("no L3VNI: the end of the entry leaves no gateway resolved", was && !resolved(bnc));
+	check("the mode is disabled in a tenant without a domain",
+	      red()->gateway_mode == EVPN_GW_MODE_DISABLED);
 	bnc_free(bnc);
 	drain(red());
 	drain(base);
@@ -1604,14 +1631,13 @@ static void gateway_bd_cases(void)
 	check("no L3VNI: the entry is back, a host of its bridge domain is a gateway at once",
 	      resolved(bnc));
 	was = resolved(bnc);
-	resolves = false;
+	domain_mode = "disabled";
 	commit();
-	check("no L3VNI: resolve-gateway-ip disabled, a host of a bridge domain is no gateway",
+	check("no L3VNI: the mode disabled, a host of a bridge domain is no gateway",
 	      was && !resolved(bnc));
-	resolves = true;
+	domain_mode = "strict";
 	commit();
-	check("no L3VNI: resolve-gateway-ip enabled, a host of a bridge domain is a gateway",
-	      resolved(bnc));
+	check("no L3VNI: the mode strict, a host of a bridge domain is a gateway", resolved(bnc));
 	was = resolved(bnc);
 	add_bd_on(200, 200 + 2000);
 	/* the old one is a device beside every bridge domain */

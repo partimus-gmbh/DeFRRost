@@ -73,6 +73,8 @@ extern void bgp_zebra_route_install(struct bgp_dest *dest, struct bgp_path_info 
 /* What waits for zebra is dropped: of the bridge domain vpn, without one of bgp. */
 extern void bgp_zebra_announce_drop(const struct bgp *bgp, const struct evpn_bd *vpn);
 extern void bgp_zebra_announce_table(struct bgp *bgp, afi_t afi, safi_t safi);
+/* The host routes whose mark as a gateway's route can go by the mode of the tenant */
+extern void bgp_zebra_announce_gateway_marks(struct bgp *bgp);
 extern void bgp_zebra_announce_prefix(struct bgp *bgp, afi_t afi, safi_t safi,
 				      const struct prefix *p);
 

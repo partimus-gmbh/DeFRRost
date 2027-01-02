@@ -19,6 +19,11 @@ bool evpn_gw_route_is_source(enum evpn_gw_mode mode, const uint8_t *from, unsign
 	return count;
 }
 
+bool evpn_gw_mark_depends(enum evpn_gw_mode one, enum evpn_gw_mode other)
+{
+	return (one == EVPN_GW_MODE_STRICT) != (other == EVPN_GW_MODE_STRICT);
+}
+
 bool evpn_gw_hides(uint8_t prefix_len, uint8_t host_len, int connected_len)
 {
 	return prefix_len == host_len || (connected_len >= 0 && prefix_len > connected_len);

@@ -82,6 +82,9 @@ enum fault {
 	COUNT_STARTS_AGAIN,
 	DRAIN_ASKS_TABLE,
 	ENDED_STAYS_LISTED,
+	MODE_JUDGES_NOBODY,
+	MODE_SENDS_NOTHING,
+	MARK_WITHOUT_MODE,
 	FAULTS,
 };
 
@@ -121,6 +124,11 @@ static const struct {
 			       VERDICT_FROM_NOTHING },
 	[ENDED_STAYS_LISTED] = { "a gateway that ends in a run stays on its list",
 				 KEYS_OF_LIVING_ONES },
+	[MODE_JUDGES_NOBODY] = { "a change of the mode judges no gateway", VERDICT_FROM_NOTHING },
+	[MODE_SENDS_NOTHING] = { "a change of the mode sends no host route again",
+				 VERDICT_FROM_NOTHING },
+	[MARK_WITHOUT_MODE] = { "a host route is marked as if every mode was strict",
+				VERDICT_FROM_NOTHING },
 };
 
 static enum fault fault;
@@ -342,11 +350,11 @@ static uint32_t select_prefix(uint32_t st, unsigned int p)
 	return (st & ~(3u << ST_HAS_AT(p))) | (has << ST_HAS_AT(p));
 }
 
-static enum evpn_gw_verdict judge_known(const struct evpn_gw_evidence *e)
+static enum evpn_gw_verdict judge_known(enum evpn_gw_mode mode, const struct evpn_gw_evidence *e)
 {
 	const struct evpn_gw_held none = {};
 
-	return evpn_gw_judge(EVPN_GW_MODE_STRICT, &none, e);
+	return evpn_gw_judge(mode, &none, e);
 }
 
 static bool answer_gateway(uint32_t st, unsigned int g)
@@ -371,7 +379,7 @@ static bool answer_gateway(uint32_t st, unsigned int g)
 	} else if (!ST_HAS(st, PFX_24) && !ST_HAS(st, PFX_DEFAULT)) {
 		e.answer = EVPN_GW_ANSWER_NONE;
 	}
-	return judge_known(&e) == EVPN_GW_RESOLVED;
+	return judge_known(EVPN_GW_MODE_STRICT, &e) == EVPN_GW_RESOLVED;
 }
 
 static void circle_walk(uint32_t st, unsigned int steps, uint32_t (*step)(uint32_t, unsigned int))
@@ -538,7 +546,7 @@ static uint32_t leaking_step(uint32_t st, unsigned int i)
 		} else if (!lk.host_route[t] && (copy_covers || (st & LK_BACK(t)))) {
 			e.answer = EVPN_GW_ANSWER_OTHER;
 		}
-		on = judge_known(&e) == EVPN_GW_RESOLVED;
+		on = judge_known(EVPN_GW_MODE_STRICT, &e) == EVPN_GW_RESOLVED;
 		break;
 	case 2:
 		bit = LK_COPY(t);
@@ -604,6 +612,22 @@ static bool summary_circles(void)
 	return found;
 }
 
+/* Two modes give a route another mark: for some next hop, and then the function says so */
+static bool depends_table(void)
+{
+	bool ok = true;
+
+	for (unsigned int n = 0; n < 9; n++) {
+		bool differs = false;
+
+		for (uint8_t from = 0; from < 8; from++)
+			differs |= evpn_gw_route_is_source(n % 3, &from, 1) !=
+				   evpn_gw_route_is_source(n / 3, &from, 1);
+		ok &= evpn_gw_mark_depends(n % 3, n / 3) == differs;
+	}
+	return ok;
+}
+
 /* The delivery */
 
 struct answer {
@@ -620,7 +644,9 @@ enum { OUT = 0, ATTACHED, REMOVED };
 #define QUEUE 3
 
 struct world {
-	/* the host route: the best path is a source, the other one is none */
+	/* the operator's: enum evpn_gw_mode */
+	uint8_t mode;
+	/* the host route: of a MAC/IP route the best path, of an IP prefix route the other one */
 	uint8_t best, other, best_denied;
 	/* zebra: what it has and what it said last */
 	uint8_t host, host_hops, place_known, count, resend;
@@ -688,10 +714,13 @@ static uint8_t host_built(const struct world *w)
 	if (w->best && !w->best_denied)
 		from[n++] = EVPN_GW_FROM_MACIP;
 	if (w->other)
-		from[n++] = EVPN_GW_FROM_OTHER;
+		from[n++] = EVPN_GW_FROM_PREFIX;
 	if (!n)
 		return HOST_NONE;
-	return evpn_gw_route_is_source(EVPN_GW_MODE_STRICT, from, n) ? HOST_SOURCE : HOST_NO_SOURCE;
+	return evpn_gw_route_is_source(fault == MARK_WITHOUT_MODE ? EVPN_GW_MODE_STRICT : w->mode,
+				       from, n)
+		       ? HOST_SOURCE
+		       : HOST_NO_SOURCE;
 }
 
 static uint8_t host_replayed(const struct world *w)
@@ -761,7 +790,7 @@ static bool attach(struct world *w)
 	if (w->there)
 		return true;
 	w->there = 1;
-	w->verdict = EVPN_GW_NO_ROUTE;
+	w->verdict = w->mode == EVPN_GW_MODE_DISABLED ? EVPN_GW_OFF : EVPN_GW_NO_ROUTE;
 	return zebra_looks(w, true);
 }
 
@@ -830,7 +859,7 @@ static enum evpn_gw_verdict judge(const struct world *w)
 		if (e.place == EVPN_GW_PLACE_UNKNOWN)
 			e.place = EVPN_GW_PLACE_FOREIGN;
 	}
-	return evpn_gw_judge(EVPN_GW_MODE_STRICT, &held, &e);
+	return evpn_gw_judge(w->mode, &held, &e);
 }
 
 static void judgment(struct world *w)
@@ -965,6 +994,9 @@ enum outer {
 	HIDER_COMES,
 	HIDER_WITHDRAWN,
 	HIDER_BACK,
+	MODE_DISABLED,
+	MODE_STRICT,
+	MODE_EXTENDED,
 	OUTERS,
 };
 
@@ -1008,6 +1040,20 @@ static bool device_changes(struct world *w, unsigned int i)
 	if (fault == EVIDENCE_GOES_WITH_DEVICE && !w->device_up[0] && !w->device_up[1])
 		memset(&w->evidence, 0, sizeof(w->evidence));
 	w->key = 1;
+	return true;
+}
+
+static bool mode_changes(struct world *w, enum evpn_gw_mode mode)
+{
+	const enum evpn_gw_mode was = w->mode;
+
+	if (was == mode)
+		return false;
+	w->mode = mode;
+	if (w->there && fault != MODE_JUDGES_NOBODY)
+		w->key = 1;
+	if (evpn_gw_mark_depends(was, mode) && fault != MODE_SENDS_NOTHING)
+		w->resend = 1;
 	return true;
 }
 
@@ -1103,6 +1149,12 @@ static bool outer_step(struct world *w, enum outer event)
 		w->hider = ATTACHED;
 		w->hider_valid = new_path_valid(w, true, RESTORED_VALID);
 		return true;
+	case MODE_DISABLED:
+		return mode_changes(w, EVPN_GW_MODE_DISABLED);
+	case MODE_STRICT:
+		return mode_changes(w, EVPN_GW_MODE_STRICT);
+	case MODE_EXTENDED:
+		return mode_changes(w, EVPN_GW_MODE_EXTENDED);
 	case OUTERS:
 		break;
 	}
@@ -1128,12 +1180,20 @@ static void rules_always(const struct world *w)
 static void rules_at_rest(const struct world *w)
 {
 	const struct answer now = zebra_answer(w);
-	const struct evpn_gw_evidence e = evidence_of(w, &now);
-	bool resolved = judge_known(&e) == EVPN_GW_RESOLVED;
+	struct evpn_gw_evidence e = evidence_of(w, &now);
+	const uint8_t from[] = { EVPN_GW_FROM_PREFIX };
+	bool resolved;
 	bool hidden = w->asks_other && w->connected;
 
 	if (!w->there)
 		return;
+	/* the mark that the paths give under the mode of now, whatever was sent */
+	if (w->host != HOST_NONE)
+		e.source = (w->best && !w->best_denied && !w->other) ||
+					   evpn_gw_route_is_source(w->mode, from, 1)
+				   ? ZAPI_NHT_SOURCE_YES
+				   : ZAPI_NHT_SOURCE_NO;
+	resolved = judge_known(w->mode, &e) == EVPN_GW_RESOLVED;
 	if ((w->verdict == EVPN_GW_RESOLVED) != resolved)
 		broken[VERDICT_FROM_NOTHING] = true;
 	if (resolved && w->told && w->told_hops != now.hops)
@@ -1146,6 +1206,7 @@ static void rules_at_rest(const struct world *w)
 static void deliveries(void)
 {
 	struct world w = {
+		.mode = EVPN_GW_MODE_STRICT,
 		.best = 1,
 		.place_known = 1,
 		.linked = 1,
@@ -1252,6 +1313,7 @@ int main(int argc, char **argv)
 	check("the verdict over all it is made of", judge_table());
 	check("what a host route is made of", source_table());
 	check("what the paths are told", step_table());
+	check("a change of the mode gives other marks", depends_table());
 	check("a summary of another protocol can circle, by its known limit", summary_circles());
 
 	worlds_size = 1 << 16;

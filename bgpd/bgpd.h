@@ -1195,10 +1195,10 @@ struct bgp {
 	struct hash *evpn_nh_table;
 
 	/*
-	 * The gateway IPs of EVPN IP prefix routes are resolved. Without it
-	 * they stay unresolved.
+	 * Which routes of this VRF lead to the gateway IPs that its EVPN IP
+	 * prefix routes name: enum evpn_gw_mode, bgp_evpn_gateway_mode_set().
 	 */
-	bool resolve_overlay_index;
+	uint8_t gateway_mode;
 
 	/* vrf flags */
 	uint32_t vrf_flags;

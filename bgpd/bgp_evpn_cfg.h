@@ -46,6 +46,7 @@
 #include "bgpd/bgp_attr.h"
 #include "bgpd/bgp_route.h"
 #include "bgpd/bgp_evpn.h"
+#include "bgpd/bgp_evpn_gateway_judge.h"
 #include "bgpd/bgp_evpn_private.h"
 
 struct ecommunity;
@@ -124,13 +125,10 @@ extern enum bgp_cfg_result bgp_evpn_advertise_type5_unset(struct bgp *bgp_vrf, a
 							  bool skip_evpn_imported);
 
 /*
- * CLI: [no$no] enable-resolve-overlay-index
- *
- * When the setting changes, every gateway of every tenant is judged again. When
- * it is in place, nothing.
+ * Which routes of the tenant bgp_vrf lead to a gateway IP. A change has its gateways
+ * judged again, and sends the host routes again that can have another mark now.
  */
-extern enum bgp_cfg_result bgp_evpn_resolve_overlay_index_set(struct bgp *bgp);
-extern enum bgp_cfg_result bgp_evpn_resolve_overlay_index_unset(struct bgp *bgp);
+extern void bgp_evpn_gateway_mode_set(struct bgp *bgp_vrf, enum evpn_gw_mode mode);
 
 /*
  * CLI: ead-es-route-target export RT

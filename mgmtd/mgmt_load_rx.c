@@ -231,6 +231,9 @@ static void req_finish(struct mgmt_load_req *req)
 	if (out->answer != MGMT_LOAD_COMMITTED || req->line) {
 		if (req->line)
 			snprintfrr(prefix, sizeof(prefix), "line %lu: ", req->line);
+		/* the log of a start has to say it too, the sender's output may be lost */
+		if (vty)
+			tell_text(NULL, req->line ? prefix : "", req->why);
 		tell_text(vty, req->line ? prefix : "", req->why);
 	}
 

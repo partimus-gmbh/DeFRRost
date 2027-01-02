@@ -431,6 +431,31 @@ module frr-services {
        routes of an anycast set.";
   }
 
+  typedef gateway-ip-resolution-mode {
+    type enumeration {
+      enum disabled {
+        description
+          "No route through a gateway IP is used.";
+      }
+      enum strict {
+        description
+          "The gateway is known from a MAC/IP route: its host route in
+           the VRF, or the connected subnet of a bridge domain of the
+           VRF that has a MAC/IP route of the address.";
+      }
+      enum extended {
+        description
+          "The same as strict, or a host route that an IP prefix route
+           without an overlay index brings.";
+      }
+    }
+    description
+      "Which routes of a VRF may lead to the gateway IP that a received
+       IP prefix route names as its overlay index (RFC 9136 section
+       3.2). No other route does, a static route or a covering prefix
+       for example.";
+  }
+
   typedef setting-origin {
     type enumeration {
       enum anycast-set {
@@ -441,6 +466,10 @@ module frr-services {
         description
           "Set on the bridge domain in this domain
            (vpls/domain/evpn).";
+      }
+      enum tenant {
+        description
+          "Set on the tenant (l3vpn/domain/evpn).";
       }
       enum domain {
         description
@@ -1202,12 +1231,15 @@ module frr-services {
             }
           }
         }
-        leaf resolve-gateway-ip {
-          type enable-disable;
+        container gateway-ip-resolution {
           description
-            "The gateway IP overlay index of received IP prefix routes is
-             resolved recursively (RFC 9136 section 3.2) and the route
-             installed through it. Unset: disable.";
+            "The gateway IP overlay index of received IP prefix routes.";
+          leaf mode {
+            type gateway-ip-resolution-mode;
+            description
+              "For every tenant in the domain that sets none. Unset:
+               extended.";
+          }
         }
         container duplicate-address-detection {
           description
@@ -3224,6 +3256,28 @@ module frr-services {
               description
                 "IPv6 routes.";
               uses ip-prefix-route-family;
+            }
+            container gateway-ip-resolution {
+              description
+                "The gateway IP overlay index of the IP prefix routes that
+                 the tenant receives, with an l3vni and without.";
+              leaf mode {
+                type gateway-ip-resolution-mode;
+                description
+                  "Unset: the domain's evpn/gateway-ip-resolution/mode.";
+              }
+              leaf oper-mode {
+                type gateway-ip-resolution-mode;
+                config false;
+                description
+                  "The mode in use.";
+              }
+              leaf mode-origin {
+                type setting-origin;
+                config false;
+                description
+                  "Where oper-mode comes from: tenant, domain or default.";
+              }
             }
           }
           container advertise-primary-ip {
