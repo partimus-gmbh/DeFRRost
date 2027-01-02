@@ -46,6 +46,7 @@ bgpd_libbgp_a_SOURCES = \
 	bgpd/bgp_evpn_es_answer.c \
 	bgpd/bgp_evpn_irb.c \
 	bgpd/bgp_evpn_mh.c \
+	bgpd/bgp_evpn_type5.c \
 	bgpd/bgp_evpn_vty.c \
 	bgpd/bgp_filter.c \
 	bgpd/bgp_flowspec.c \
@@ -172,6 +173,7 @@ noinst_HEADERS += \
 	bgpd/bgp_evpn_irb.h \
 	bgpd/bgp_evpn_mh.h \
 	bgpd/bgp_evpn_private.h \
+	bgpd/bgp_evpn_type5.h \
 	bgpd/bgp_evpn_vty.h \
 	bgpd/bgp_filter.h \
 	bgpd/bgp_flowspec.h \

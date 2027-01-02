@@ -1,0 +1,2187 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+/*
+ * Copyright (c) 2026 Robin Christ for partimus GmbH
+ */
+
+/*
+ * The IP prefix routes of the tenants, on real tables: a model bgpd
+ * (test_bgp_model_process.h) with vrf default 65001, which has the EVPN
+ * instance, a second underlay OTHER that can take it over, and the tenants RED
+ * (L3VNI 4000) and BLUE (L3VNI 4001), which imports RED's routes. RED has two
+ * external neighbors. Every event acts on both address families.
+ *
+ * The promise, after each event once the queues have run, in either mode:
+ * - each path of a tenant's unicast tables has the route that a second
+ *   question, written here from what the case did, says is due: one or none,
+ *   under the RD the tenant has now, with its VNI, the metric and the gateway
+ *   that are due, in the table of the instance that has the role. So have a
+ *   prefix of zebra and default-originate, and no other route is there;
+ * - the audit of the copies finds nothing (bgp_copy_audit());
+ * - a rebuild, all routes removed and all made again, gives the same routes
+ *   with the same attributes, labels and path ids.
+ * Before the queues have run, and in a hold, the audit alone, which leaves
+ * out what a selection that waits will decide.
+ *
+ * Every event and then every event: with the queues run in between, without,
+ * and both in one hold; from a start whose selections have run, and from one
+ * where a graceful restart defers those of RED's neighbors. Then cases that
+ * take more than two events, with what is due after each step, and random
+ * sequences.
+ */
+
+#include <zebra.h>
+
+#include "command.h"
+#include "darr.h"
+#include "frrevent.h"
+#include "linklist.h"
+#include "printfrr.h"
+#include "routemap.h"
+#include "vrf.h"
+#include "workqueue.h"
+#include "zapi_evpn.h"
+
+#include "bgpd/bgpd.h"
+#include "bgpd/bgp_af_cfg.h"
+#include "bgpd/bgp_aspath.h"
+#include "bgpd/bgp_attr.h"
+#include "bgpd/bgp_attr_evpn.h"
+#include "bgpd/bgp_copy.h"
+#include "bgpd/bgp_damp.h"
+#include "bgpd/bgp_ecommunity.h"
+#include "bgpd/bgp_evpn.h"
+#include "bgpd/bgp_evpn_cfg.h"
+#include "bgpd/bgp_evpn_hold.h"
+#include "bgpd/bgp_evpn_private.h"
+#include "bgpd/bgp_fsm.h"
+#include "bgpd/bgp_label.h"
+#include "bgpd/bgp_model_evpn.h"
+#include "bgpd/bgp_nht.h"
+#include "bgpd/bgp_rd.h"
+#include "bgpd/bgp_route.h"
+#include "bgpd/bgp_table.h"
+#include "bgpd/bgp_zebra.h"
+
+#include "tests/bgpd/test_bgp_evpn_type5_pass.h"
+#include "tests/bgpd/test_bgp_model_evpn_zebra.h"
+#include "tests/bgpd/test_bgp_model_process.h"
+
+#define RED_ID	   10
+#define BLUE_ID	   20
+#define OTHER_ID   30
+#define RED_L3VNI  4000
+#define RED_VNI	   100
+#define BLUE_L3VNI 4001
+#define N_FAMILIES 2
+
+/* the prefixes: one that every event of a path is about, one beside it */
+enum prefix_name { P_ONE, P_BESIDE, P_SUMMARY, P_ZEBRA, P_DEFAULT, P_EVPN, N_PREFIXES };
+static const char *const prefixes[N_PREFIXES][N_FAMILIES] = {
+	[P_ONE] = { "10.1.1.0/24", "2001:db8:1:1::/64" },
+	[P_BESIDE] = { "10.1.2.0/24", "2001:db8:1:2::/64" },
+	[P_SUMMARY] = { "10.1.0.0/16", "2001:db8:1::/48" },
+	[P_ZEBRA] = { "10.9.9.0/24", "2001:db8:9:9::/64" },
+	[P_DEFAULT] = { "0.0.0.0/0", "::/0" },
+	[P_EVPN] = { "10.5.5.0/24", "2001:db8:5:5::/64" },
+};
+static const afi_t afis[N_FAMILIES] = { AFI_IP, AFI_IP6 };
+
+enum mode { M_OFF, M_BEST, M_GATEWAY };
+static const char *const
+	mode_names[] = { [M_OFF] = "off", [M_BEST] = "best path", [M_GATEWAY] = "gateway IP" };
+enum map { MAP_NONE, MAP_METRIC, MAP_DENY, MAP_NEXTHOP };
+
+static struct bgp *base, *other, *red, *blue;
+static struct peer *first, *second, *leaf;
+static struct route_map_index *metric_rule;
+static int failed;
+/* the attributes made for IP prefix routes: with a router MAC */
+static unsigned int attrs_made;
+
+/* What the case did, and so what is due. */
+static struct {
+	enum mode mode;
+	enum map map;
+	uint32_t map_metric;
+	bool l3vni;
+	bool skip;
+	bool dflt;
+	bool zebra;
+	bool deferred;
+	bool held;
+	struct prefix_rd rd;
+} now;
+
+/* The stand-ins. */
+
+int __wrap_bgp_find_or_add_nexthop(struct bgp *bgp_route, struct bgp *bgp_nexthop, afi_t a,
+				   safi_t safi, struct bgp_path_info *p, struct peer *peer,
+				   int connected, const struct prefix *orig_prefix,
+				   struct bgp_path_info *source_bpi)
+{
+	return 1;
+}
+
+bool __wrap_bgp_zebra_evpn_connected(void)
+{
+	return true;
+}
+
+void __wrap_bgp_zebra_evpn_replay_request(enum zapi_evpn_replay_scope scope,
+					  const struct zapi_evpn_name *name, uint32_t id)
+{
+}
+
+struct attr *__wrap_bgp_attr_intern(struct attr *attr)
+{
+	if (!is_zero_mac(bgp_attr_get_rmac(attr)))
+		attrs_made++;
+	return __real_bgp_attr_intern(attr);
+}
+
+/* The frame. */
+
+static void check(const char *name, bool ok)
+{
+	printf("%s: %s\n", name, ok ? "OK" : "failed");
+	if (!ok)
+		failed = 1;
+}
+
+/* What a case stands on, not under test: without it the case says nothing. */
+static void given(const char *what, bool holds)
+{
+	if (holds)
+		return;
+	printf("setup failed: %s\n", what);
+	exit(2);
+}
+
+static struct prefix prefix_of(enum prefix_name name, unsigned int f)
+{
+	struct prefix p;
+
+	given("a prefix", str2prefix(prefixes[name][f], &p) == 1);
+	return p;
+}
+
+/* The work queue of one instance to its end: best paths, and removed paths reaped. */
+static bool drain(struct bgp *bgp)
+{
+	struct event ev = { .arg = bgp->process_queue, .master = bm->master };
+	bool ran = false;
+
+	while (bgp->process_queue && !work_queue_empty(bgp->process_queue)) {
+		event_cancel(&bgp->process_queue->event);
+		work_queue_run(&ev);
+		ran = true;
+	}
+	return ran;
+}
+
+static void drain_all(void)
+{
+	bool ran;
+
+	do {
+		ran = drain(red);
+		ran = drain(blue) || ran;
+		ran = drain(base) || ran;
+		ran = drain(other) || ran;
+	} while (ran);
+}
+
+/* The routes that are there. */
+
+struct found {
+	struct prefix_evpn evp;
+	struct prefix_rd rd;
+	uint32_t id;
+	struct attr *attr;
+	mpls_label_t label;
+	/* NULL for a route without a path */
+	const struct bgp_path_info *source;
+};
+
+static const struct bgp_path_info *source_of(const struct bgp_path_info *route)
+{
+	const struct bgp_path_info_extra_type5 *type5 = route->extra->evpn->type5;
+
+	return type5->from_path && type5->link.record ? type5->link.record->source : NULL;
+}
+
+static bool route_live(const struct bgp_path_info *pi)
+{
+	return pi->extra && pi->extra->evpn && pi->extra->evpn->type5 &&
+	       !CHECK_FLAG(pi->flags, BGP_PATH_REMOVED);
+}
+
+/*
+ * The live routes of tenant in the tables of both EVPN instances, a darr of
+ * them: strays counts those in the table that has not the role.
+ */
+static struct found *routes_of(const struct bgp *tenant, unsigned int *strays)
+{
+	struct bgp *instances[] = { base, other };
+	struct found *found = NULL;
+	struct bgp_path_info *pi;
+	struct bgp_rib_iter it;
+	struct bgp_dest *dest;
+	unsigned int i;
+
+	*strays = 0;
+	for (i = 0; i < array_size(instances); i++) {
+		struct bgp_table *rib = instances[i]->rib[AFI_L2VPN][SAFI_EVPN];
+
+		for (dest = bgp_rib_first(&it, rib); dest; dest = bgp_rib_next(&it))
+			for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next) {
+				if (!route_live(pi) ||
+				    pi->extra->evpn->publisher.number != tenant->generation)
+					continue;
+				*strays += instances[i] != bgp_get_evpn();
+				*darr_append(found) = (struct found){
+					.evp = *(const struct prefix_evpn *)bgp_dest_get_prefix(
+						dest),
+					.rd = *bgp_dest_rd(dest),
+					.id = pi->addpath_rx_id,
+					.attr = pi->attr,
+					.label = pi->extra->labels->label[0],
+					.source = source_of(pi),
+				};
+				if (pi->extra->evpn->type5->from_path && !source_of(pi))
+					(*strays)++;
+			}
+	}
+	return found;
+}
+
+/* The second question, from what the case did. */
+
+static bool path_due(const struct bgp *tenant, const struct bgp_path_info *pi, unsigned int f)
+{
+	struct prefix evpn = prefix_of(P_EVPN, f);
+	bool from_evpn = prefix_same(bgp_dest_get_prefix(pi->net), &evpn);
+
+	if (tenant == red && !now.l3vni)
+		return false;
+	if (now.mode == M_OFF || CHECK_FLAG(pi->flags, BGP_PATH_REMOVED | BGP_PATH_HISTORY |
+							       BGP_PATH_DAMPED | BGP_PATH_UPA))
+		return false;
+	if (pi->extra && pi->extra->aggr_suppressors && listcount(pi->extra->aggr_suppressors))
+		return false;
+	if (now.mode == M_BEST && pi->net->selected != pi)
+		return false;
+	/* RED has it from EVPN itself, BLUE from RED */
+	if (from_evpn && (tenant == red || now.skip))
+		return false;
+	return !(tenant == red && now.map == MAP_DENY && pi->attr->med == 10);
+}
+
+/* The route has what is due: its place, its VNI, its metric and its gateway. */
+static const char *route_wrong(const struct bgp *tenant, const struct found *r, unsigned int f)
+{
+	const struct bgp_route_evpn *index = bgp_attr_get_evpn_overlay(r->attr);
+	const struct prefix_rd *rd = tenant == red ? &now.rd : &tenant->vrf_prd;
+	mpls_label_t label = {};
+	struct ipaddr gateway = {};
+	bool gateway_due = r->source && now.mode == M_GATEWAY;
+	uint32_t metric;
+
+	if (memcmp(r->rd.val, rd->val, sizeof(rd->val)))
+		return "another RD";
+	vni2label(tenant == red ? RED_L3VNI : BLUE_L3VNI, &label);
+	if (r->label != label)
+		return "another label";
+	if (!r->source)
+		return index && index->type == OVERLAY_INDEX_GATEWAY_IP ? "a gateway IP" : NULL;
+	metric = r->source->attr->med;
+	if (tenant == red && now.map == MAP_METRIC)
+		metric = now.map_metric;
+	else if (tenant == red && now.map == MAP_NEXTHOP)
+		metric = r->source->extra ? r->source->extra->igpmetric : 0;
+	if (r->attr->med != metric)
+		return "another metric";
+	if (gateway_due && f == 0 && r->source->attr->nexthop.s_addr)
+		ipaddr_set_v4(&gateway, r->source->attr->nexthop);
+	else if (gateway_due && f == 1 &&
+		 !IN6_IS_ADDR_UNSPECIFIED(&r->source->attr->mp_nexthop_global))
+		ipaddr_set_v6(&gateway, &r->source->attr->mp_nexthop_global);
+	else
+		gateway_due = false;
+	if (gateway_due != (index && index->type == OVERLAY_INDEX_GATEWAY_IP))
+		return gateway_due ? "no gateway IP" : "a gateway IP";
+	if (gateway_due && ipaddr_cmp(&index->gw_ip, &gateway))
+		return "another gateway IP";
+	return NULL;
+}
+
+static bool unsourced_due(const struct bgp *tenant, enum prefix_name name)
+{
+	return tenant == red && now.l3vni && (name == P_ZEBRA ? now.zebra : now.dflt);
+}
+
+/* The routes of source, or those of name without one, how many in n. */
+static const struct found *route_of(const struct found *found, const struct bgp_path_info *source,
+				    enum prefix_name name, unsigned int f, unsigned int *n)
+{
+	const struct found *hit = NULL;
+	struct prefix p = prefix_of(name, f), of;
+
+	*n = 0;
+	for (unsigned int i = 0; i < darr_len(found); i++) {
+		ip_prefix_from_type5_prefix(&found[i].evp, &of);
+		if (found[i].source != source || (!source && !prefix_same(&p, &of)))
+			continue;
+		hit = &found[i];
+		(*n)++;
+	}
+	return hit;
+}
+
+static bool say(const char *what, const char *wrong, const struct bgp *tenant,
+		const struct prefix *p)
+{
+	printfrr("  %s: %s of %s, %pFX\n", what, wrong, tenant->name_pretty, p);
+	return false;
+}
+
+/* The routes of tenant are what is due. A deferred destination of best path mode waits. */
+static bool tenant_as_due(const char *what, struct bgp *tenant)
+{
+	static const enum prefix_name unsourced[] = { P_ZEBRA, P_DEFAULT };
+	unsigned int f, n, i, strays, due, sum = 0;
+	struct found *found = routes_of(tenant, &strays);
+	const struct found *r;
+	struct bgp_path_info *pi;
+	struct bgp_rib_iter it;
+	struct bgp_dest *dest;
+	struct prefix p;
+	const char *wrong;
+	bool ok = !strays;
+
+	if (strays)
+		printf("  %s: %u routes of %s in no place or of no source\n", what, strays,
+		       tenant->name_pretty);
+	for (f = 0; f < N_FAMILIES; f++) {
+		struct bgp_table *table = tenant->rib[afis[f]][SAFI_UNICAST];
+
+		for (dest = bgp_rib_first(&it, table); dest; dest = bgp_rib_next(&it))
+			for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next) {
+				r = route_of(found, pi, P_ONE, f, &n);
+				sum += n;
+				if (now.mode == M_BEST &&
+				    CHECK_FLAG(dest->flags, BGP_NODE_SELECT_DEFER))
+					continue;
+				due = path_due(tenant, pi, f);
+				wrong = n != due ? (n ? "a route too many" : "no route")
+					: r	 ? route_wrong(tenant, r, f)
+						 : NULL;
+				if (wrong)
+					ok = say(what, wrong, tenant, bgp_dest_get_prefix(dest));
+			}
+		for (i = 0; i < array_size(unsourced); i++) {
+			r = route_of(found, NULL, unsourced[i], f, &n);
+			sum += n;
+			due = unsourced_due(tenant, unsourced[i]);
+			wrong = n != due
+					? (n ? "a route without a path" : "no route without a path")
+				: r ? route_wrong(tenant, r, f)
+				    : NULL;
+			p = prefix_of(unsourced[i], f);
+			if (wrong)
+				ok = say(what, wrong, tenant, &p);
+		}
+	}
+	if (sum != darr_len(found)) {
+		printf("  %s: %u routes of %s, %u of a source\n", what, darr_len(found),
+		       tenant->name_pretty, sum);
+		ok = false;
+	}
+	darr_free(found);
+	return ok;
+}
+
+static bool audited(const char *what)
+{
+	struct bgp_copy_audit audit;
+
+	bgp_copy_audit(&audit, NULL, NULL);
+	if (!bgp_copy_audit_errors(&audit))
+		return true;
+	printf("  %s: the audit: twice %u, instance %u, RD %u, sourceless %u, unpublished %u, not as due %u, all %u\n",
+	       what, audit.type5_twice, audit.type5_instance, audit.type5_rd,
+	       audit.type5_sourceless, audit.type5_unsourced, audit.type5_not_as_due,
+	       bgp_copy_audit_errors(&audit));
+	return false;
+}
+
+static bool as_due(const char *what)
+{
+	bool ok = audited(what);
+
+	ok = tenant_as_due(what, red) && ok;
+	return tenant_as_due(what, blue) && ok;
+}
+
+static bool found_same(const struct found *a, const struct found *b)
+{
+	return prefix_same((const struct prefix *)&a->evp, (const struct prefix *)&b->evp) &&
+	       !memcmp(a->rd.val, b->rd.val, sizeof(a->rd.val)) && a->id == b->id &&
+	       a->attr == b->attr && a->label == b->label && a->source == b->source;
+}
+
+/* All routes of tenant removed and made again are the routes that were there. */
+static bool rebuilt(const char *what, struct bgp *tenant)
+{
+	unsigned int i, j, strays;
+	struct found *was = routes_of(tenant, &strays), *is;
+	bool ok;
+
+	for (i = 0; i < darr_len(was); i++)
+		was[i].attr = bgp_attr_intern(was[i].attr);
+	bgp_evpn_handle_vrf_rd_change(tenant, 1);
+	drain_all();
+	is = routes_of(tenant, &strays);
+	ok = !darr_len(is);
+	if (!ok)
+		printf("  %s: %u routes of %s behind the removal\n", what, darr_len(is),
+		       tenant->name_pretty);
+	darr_free(is);
+	bgp_evpn_handle_vrf_rd_change(tenant, 0);
+	drain_all();
+	is = routes_of(tenant, &strays);
+	for (i = 0; i < darr_len(was); i++) {
+		for (j = 0; j < darr_len(is); j++)
+			if (found_same(&was[i], &is[j]))
+				break;
+		if (j == darr_len(is))
+			ok = say(what, "a route that a rebuild does not give", tenant,
+				 (const struct prefix *)&was[i].evp);
+	}
+	if (darr_len(was) != darr_len(is)) {
+		printf("  %s: %u routes of %s, %u after a rebuild\n", what, darr_len(was),
+		       tenant->name_pretty, darr_len(is));
+		ok = false;
+	}
+	for (i = 0; i < darr_len(was); i++)
+		bgp_attr_unintern(&was[i].attr);
+	darr_free(was);
+	darr_free(is);
+	return ok;
+}
+
+/* The routes of RED for name that are live, of a path or without one. */
+static unsigned int live(enum prefix_name name, unsigned int f)
+{
+	unsigned int n = 0, strays;
+	struct found *found = routes_of(red, &strays);
+	struct prefix p = prefix_of(name, f), of;
+
+	for (unsigned int i = 0; i < darr_len(found); i++) {
+		ip_prefix_from_type5_prefix(&found[i].evp, &of);
+		n += prefix_same(&p, &of);
+	}
+	darr_free(found);
+	return n;
+}
+
+/* The same, n in each family. */
+static bool live_is(enum prefix_name name, unsigned int n)
+{
+	return live(name, 0) == n && live(name, 1) == n;
+}
+
+static unsigned int live_all(const struct bgp *tenant)
+{
+	unsigned int strays, n;
+	struct found *found = routes_of(tenant, &strays);
+
+	n = darr_len(found);
+	darr_free(found);
+	return n;
+}
+
+/* What the neighbors say. */
+
+static void attr_make(struct attr *attr, const struct peer *from, unsigned int f, uint32_t med,
+		      bool unreachable)
+{
+	struct ecommunity_val val;
+	struct ecommunity *ecom;
+	struct in_addr id;
+
+	memset(attr, 0, sizeof(*attr));
+	attr->origin = BGP_ORIGIN_IGP;
+	bgp_attr_set(attr, BGP_ATTR_ORIGIN);
+	attr->aspath = aspath_intern(aspath_str2aspath("65010", ASNOTATION_PLAIN));
+	bgp_attr_set(attr, BGP_ATTR_AS_PATH);
+	bgp_attr_set_med(attr, med);
+	attr->label_index = BGP_INVALID_LABEL_INDEX;
+	attr->label = MPLS_INVALID_LABEL;
+	if (f == 0) {
+		attr->nexthop = from->connection->su.sin.sin_addr;
+		bgp_attr_set(attr, BGP_ATTR_NEXT_HOP);
+	} else {
+		inet_pton(AF_INET6, from == first ? "2001:db8::1" : "2001:db8::2",
+			  &attr->mp_nexthop_global);
+		attr->mp_nexthop_len = BGP_ATTR_NHLEN_IPV6_GLOBAL;
+	}
+	if (unreachable) {
+		inet_aton("192.0.2.77", &id);
+		bgp_upa_extcom_new(id, 0, &val);
+		ecom = ecommunity_new();
+		ecommunity_add_val(ecom, &val, true, true);
+		bgp_attr_set_ecommunity(attr, ecommunity_intern(ecom));
+	}
+}
+
+static void announce_with(struct peer *from, enum prefix_name name, uint32_t med, bool unreachable)
+{
+	struct bgp_attr_section section;
+	struct attr attr;
+	struct prefix p;
+
+	for (unsigned int f = 0; f < N_FAMILIES; f++) {
+		p = prefix_of(name, f);
+		attr_make(&attr, from, f, med, unreachable);
+		bgp_attr_section_begin(&section, &attr);
+		bgp_update(from, &p, 0, &attr, afis[f], SAFI_UNICAST, ZEBRA_ROUTE_BGP,
+			   BGP_ROUTE_NORMAL, NULL, NULL, 0, 0, NULL, NULL);
+		bgp_attr_section_end(&section, &attr);
+		bgp_attr_unintern_sub(&attr);
+	}
+}
+
+static void announce(struct peer *from, enum prefix_name name, uint32_t med)
+{
+	announce_with(from, name, med, false);
+}
+
+static void withdraw(struct peer *from, enum prefix_name name)
+{
+	struct prefix p;
+
+	for (unsigned int f = 0; f < N_FAMILIES; f++) {
+		p = prefix_of(name, f);
+		bgp_withdraw(from, &p, 0, afis[f], SAFI_UNICAST, ZEBRA_ROUTE_BGP, BGP_ROUTE_NORMAL,
+			     NULL, NULL, 0);
+	}
+}
+
+/* The path of from for name, NULL for none that is not removed. */
+static struct bgp_path_info *path_of(const struct peer *from, enum prefix_name name, unsigned int f)
+{
+	struct prefix p = prefix_of(name, f);
+	struct bgp_dest *dest = bgp_node_lookup(red->rib[afis[f]][SAFI_UNICAST], &p);
+	struct bgp_path_info *pi = NULL;
+
+	if (!dest)
+		return NULL;
+	for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next)
+		if (pi->peer == from && !CHECK_FLAG(pi->flags, BGP_PATH_REMOVED))
+			break;
+	bgp_dest_unlock_node(dest);
+	return pi;
+}
+
+/* An IP prefix route of the EVPN neighbor for name, in the table of its RD. */
+static void leaf_says(enum prefix_name name, const struct prefix_rd *prd, const char *rt,
+		      bool there)
+{
+	/* the encapsulation VXLAN */
+	struct ecommunity_val vxlan = { .val = { ECOMMUNITY_ENCODE_OPAQUE,
+						 ECOMMUNITY_OPAQUE_SUBTYPE_ENCAP, 0, 0, 0, 0, 0,
+						 BGP_ENCAP_TYPE_VXLAN } };
+	struct ecommunity_val router_mac = { .val = { ECOMMUNITY_ENCODE_EVPN,
+						      ECOMMUNITY_EVPN_SUBTYPE_ROUTERMAC, 0x02, 0,
+						      0, 0, 9, 1 } };
+	struct bgp_attr_section section;
+	struct prefix_rd rd = *prd;
+	mpls_label_t label = {};
+	struct ecommunity *ecom;
+	struct prefix_evpn evp;
+	struct attr attr;
+	struct prefix p;
+
+	vni2label(RED_L3VNI, &label);
+	for (unsigned int f = 0; f < N_FAMILIES; f++) {
+		p = prefix_of(name, f);
+		build_type5_prefix_from_ip_prefix(&evp, &p);
+		if (!there) {
+			bgp_withdraw(leaf, (struct prefix *)&evp, 0, AFI_L2VPN, SAFI_EVPN,
+				     ZEBRA_ROUTE_BGP, BGP_ROUTE_NORMAL, &rd, NULL, 0);
+			continue;
+		}
+		attr_make(&attr, leaf, 0, 0, false);
+		attr.mp_nexthop_global_in = attr.nexthop;
+		attr.mp_nexthop_len = BGP_ATTR_NHLEN_IPV4;
+		ecom = ecommunity_str2com(rt, ECOMMUNITY_ROUTE_TARGET, 0);
+		given("a route target", !!ecom);
+		ecommunity_add_val(ecom, &vxlan, true, true);
+		ecommunity_add_val(ecom, &router_mac, true, true);
+		bgp_attr_set_ecommunity(&attr, ecommunity_intern(ecom));
+		bgp_attr_section_begin(&section, &attr);
+		bgp_update(leaf, (struct prefix *)&evp, 0, &attr, AFI_L2VPN, SAFI_EVPN,
+			   ZEBRA_ROUTE_BGP, BGP_ROUTE_NORMAL, &rd, &label, 1, 0, NULL, NULL);
+		bgp_attr_section_end(&section, &attr);
+		bgp_attr_unintern_sub(&attr);
+	}
+}
+
+/* The events. */
+
+static void path_comes(void)
+{
+	announce(first, P_ONE, 10);
+}
+
+static void path_changes(void)
+{
+	announce(first, P_ONE, 30);
+}
+
+static void path_goes(void)
+{
+	withdraw(first, P_ONE);
+}
+
+static void path_back(void)
+{
+	withdraw(first, P_ONE);
+	announce(first, P_ONE, 10);
+}
+
+static void other_path_comes(void)
+{
+	announce(second, P_ONE, 20);
+}
+
+static void other_path_changes(void)
+{
+	announce(second, P_ONE, 25);
+}
+
+/* as evaluate_paths() acts on another metric of the next hop */
+static void path_metric(void)
+{
+	struct bgp_path_info_extra *extra;
+	struct bgp_path_info *pi;
+
+	for (unsigned int f = 0; f < N_FAMILIES; f++) {
+		pi = path_of(first, P_ONE, f);
+		if (!pi)
+			continue;
+		extra = bgp_path_info_extra_get(pi);
+		extra->igpmetric = extra->igpmetric == 7 ? 9 : 7;
+		bgp_path_info_set_flag(pi->net, pi, BGP_PATH_IGP_CHANGED);
+		bgp_process(red, pi->net, pi, afis[f], SAFI_UNICAST);
+	}
+}
+
+static void other_path_goes(void)
+{
+	withdraw(second, P_ONE);
+}
+
+static void beside_changes(void)
+{
+	announce(first, P_BESIDE, 20);
+}
+
+static void beside_matches(void)
+{
+	announce(first, P_BESIDE, 10);
+}
+
+static void beside_goes(void)
+{
+	withdraw(first, P_BESIDE);
+}
+
+static void damped(void)
+{
+	for (unsigned int f = 0; f < N_FAMILIES; f++)
+		if (!CHECK_FLAG(red->af_flags[afis[f]][SAFI_UNICAST], BGP_CONFIG_DAMPENING))
+			bgp_damp_enable(red, afis[f], SAFI_UNICAST, 900, 750, 2000, 3600);
+	for (unsigned int i = 0; i < 3; i++)
+		path_back();
+}
+
+static void reused(void)
+{
+	for (unsigned int f = 0; f < N_FAMILIES; f++)
+		if (CHECK_FLAG(red->af_flags[afis[f]][SAFI_UNICAST], BGP_CONFIG_DAMPENING))
+			bgp_damp_info_clear(red, &red->damp[afis[f]][SAFI_UNICAST], afis[f],
+					    SAFI_UNICAST);
+}
+
+static void unreachable(void)
+{
+	announce_with(first, P_ONE, 10, true);
+}
+
+static void summary_set(bool one_med, const char *suppress_map)
+{
+	struct bgp_cfg_out out = BGP_CFG_OUT_INIT;
+	struct prefix p;
+
+	for (unsigned int f = 0; f < N_FAMILIES; f++) {
+		p = prefix_of(P_SUMMARY, f);
+		(void)bgp_af_aggregate_set(red, afis[f], SAFI_UNICAST, &p, NULL, !suppress_map,
+					   AGGREGATE_AS_UNSET, BGP_ORIGIN_UNSPECIFIED, one_med,
+					   suppress_map, false, false, 0, &out);
+	}
+	bgp_cfg_out_fini(&out);
+}
+
+static void summary_only(void)
+{
+	summary_set(false, NULL);
+}
+
+static void summary_one_med(void)
+{
+	summary_set(true, NULL);
+}
+
+/* The summary does not stand alone, its map takes every path. */
+static void summary_map(void)
+{
+	summary_set(false, "SUPPRESS");
+}
+
+static void summary_goes(void)
+{
+	struct bgp_cfg_out out = BGP_CFG_OUT_INIT;
+	struct bgp_dest *dest;
+	struct prefix p;
+
+	for (unsigned int f = 0; f < N_FAMILIES; f++) {
+		p = prefix_of(P_SUMMARY, f);
+		dest = bgp_node_lookup(red->aggregate[afis[f]][SAFI_UNICAST], &p);
+		if (!dest)
+			continue;
+		bgp_dest_unlock_node(dest);
+		(void)bgp_af_aggregate_unset(red, afis[f], SAFI_UNICAST, &p, &out);
+	}
+	bgp_cfg_out_fini(&out);
+}
+
+static void red_l3vni_add(void)
+{
+	struct ethaddr svi = { .octet = { 0x02, 0, 0, 0, 1, 1 } };
+	struct ethaddr vrr = { .octet = { 0x02, 0, 0, 0, 2, 1 } };
+	struct zapi_evpn_name name;
+	struct ipaddr vtep;
+
+	zapi_evpn_name_l3(&name, "dc", "RED", RED_L3VNI);
+	str2ipaddr("192.0.2.1", &vtep);
+	bgp_model_evpn_l3vni_add(&name, RED_ID, &svi, &vrr, &vtep, 1000, false);
+	now.l3vni = true;
+}
+
+static void red_l3vni_del(void)
+{
+	struct zapi_evpn_name name;
+
+	zapi_evpn_name_l3(&name, "dc", "RED", RED_L3VNI);
+	bgp_model_evpn_l3vni_del(&name, RED_ID);
+	now.l3vni = false;
+}
+
+static void rd_set(const char *rd)
+{
+	struct bgp_evpn_vrf_want want;
+
+	bgp_evpn_vrf_want_get(red, &want);
+	want.rd_cfgd = true;
+	want.rd_pretty = rd;
+	given("an RD", str2prefix_rd(rd, &want.prd) == 1);
+	bgp_evpn_vrf_policy_apply(red, &want);
+	now.rd = want.prd;
+}
+
+static void rd_new(void)
+{
+	rd_set("65001:99");
+}
+
+static void rd_first(void)
+{
+	rd_set("65001:4000");
+}
+
+static void mode_set_of(struct bgp *tenant, enum mode mode)
+{
+	for (unsigned int f = 0; f < N_FAMILIES; f++) {
+		if (mode == M_OFF) {
+			bgp_evpn_advertise_type5_unset(tenant, afis[f], SAFI_UNICAST, false, NULL,
+						       false);
+			continue;
+		}
+		if (mode == M_BEST)
+			bgp_evpn_advertise_type5_unset(tenant, afis[f], SAFI_UNICAST, true, NULL,
+						       false);
+		bgp_evpn_advertise_type5_set(tenant, afis[f], SAFI_UNICAST, mode == M_GATEWAY,
+					     NULL, false);
+	}
+}
+
+/* An export that goes off takes its map and skip-evpn-imported along. */
+static void mode_set(enum mode mode)
+{
+	mode_set_of(red, mode);
+	mode_set_of(blue, mode);
+	if (mode == M_OFF) {
+		now.map = MAP_NONE;
+		now.skip = false;
+	}
+	now.mode = mode;
+}
+
+static void mode_off(void)
+{
+	mode_set(M_OFF);
+}
+
+static void mode_best(void)
+{
+	mode_set(M_BEST);
+}
+
+static void mode_gateway(void)
+{
+	mode_set(M_GATEWAY);
+}
+
+static void map_set(const char *name, enum map map)
+{
+	if (now.mode == M_OFF)
+		return;
+	for (unsigned int f = 0; f < N_FAMILIES; f++)
+		bgp_evpn_advertise_type5_set(red, afis[f], SAFI_UNICAST, false, name, false);
+	now.map = map;
+}
+
+static void map_metric(void)
+{
+	map_set("METRIC", MAP_METRIC);
+}
+
+static void map_deny(void)
+{
+	map_set("DENY", MAP_DENY);
+}
+
+static void map_nexthop(void)
+{
+	map_set("NEXTHOP", MAP_NEXTHOP);
+}
+
+static void map_edited(void)
+{
+	now.map_metric = now.map_metric == 77 ? 78 : 77;
+	given("a new metric of the map",
+	      route_map_add_set(metric_rule, "metric", now.map_metric == 77 ? "77" : "78") ==
+		      RMAP_COMPILE_SUCCESS);
+	route_map_notify_event("METRIC");
+}
+
+static void map_goes_of(unsigned int f)
+{
+	static const char *const names[] = {
+		[MAP_METRIC] = "METRIC", [MAP_DENY] = "DENY", [MAP_NEXTHOP] = "NEXTHOP"
+	};
+
+	if (now.map != MAP_NONE)
+		bgp_evpn_advertise_type5_unset(red, afis[f], SAFI_UNICAST, false, names[now.map],
+					       false);
+}
+
+static void map_goes(void)
+{
+	for (unsigned int f = 0; f < N_FAMILIES; f++)
+		map_goes_of(f);
+	now.map = MAP_NONE;
+}
+
+static void skip_on(void)
+{
+	if (now.mode == M_OFF)
+		return;
+	for (unsigned int f = 0; f < N_FAMILIES; f++)
+		bgp_evpn_advertise_type5_set(blue, afis[f], SAFI_UNICAST, false, NULL, true);
+	now.skip = true;
+}
+
+static void skip_off(void)
+{
+	for (unsigned int f = 0; now.skip && f < N_FAMILIES; f++)
+		bgp_evpn_advertise_type5_unset(blue, afis[f], SAFI_UNICAST, false, NULL, true);
+	now.skip = false;
+}
+
+static void default_on(void)
+{
+	for (unsigned int f = 0; f < N_FAMILIES; f++)
+		bgp_evpn_default_originate_set(red, afis[f]);
+	now.dflt = true;
+}
+
+static void default_off(void)
+{
+	for (unsigned int f = 0; f < N_FAMILIES; f++)
+		bgp_evpn_default_originate_unset(red, afis[f]);
+	now.dflt = false;
+}
+
+/* as bgp_zebra_process_local_ip_prefix() acts on the message */
+static void zebra_prefix(bool add)
+{
+	struct zapi_evpn_name name;
+	struct prefix p;
+
+	zapi_evpn_name_l2(&name, "dc", "bd100", "RED", RED_VNI);
+	for (unsigned int f = 0; f < N_FAMILIES; f++) {
+		p = prefix_of(P_ZEBRA, f);
+		bgp_model_evpn_subnet(&name, &p, add);
+	}
+	now.zebra = add;
+}
+
+static void zebra_comes(void)
+{
+	zebra_prefix(true);
+}
+
+static void zebra_goes(void)
+{
+	zebra_prefix(false);
+}
+
+/*
+ * A commit ends each L3VNI before the role moves, and with it the routes
+ * without a path. Those of the paths are left here for the move itself.
+ */
+static void role_move(struct bgp *to)
+{
+	if (bgp_get_evpn() == to)
+		return;
+	default_off();
+	zebra_goes();
+	bgp_set_evpn(to);
+}
+
+static void role_other(void)
+{
+	role_move(other);
+}
+
+static void role_back(void)
+{
+	role_move(base);
+}
+
+struct happening {
+	const char *name;
+	void (*act)(void);
+};
+
+static const struct happening events[] = {
+	{ "a path comes", path_comes },
+	{ "a path changes", path_changes },
+	{ "a path goes", path_goes },
+	{ "a path goes and is back", path_back },
+	{ "another path of the prefix comes", other_path_comes },
+	{ "another path of the prefix changes", other_path_changes },
+	{ "another path of the prefix goes", other_path_goes },
+	{ "the next hop of a path has another metric", path_metric },
+	{ "the metric of another prefix changes", beside_changes },
+	{ "the metric of another prefix matches", beside_matches },
+	{ "a path of another prefix goes", beside_goes },
+	{ "a path is damped", damped },
+	{ "the dampening lets go", reused },
+	{ "a path announces its prefix as unreachable", unreachable },
+	{ "a summary alone", summary_only },
+	{ "a summary alone where the metrics match", summary_one_med },
+	{ "a summary with a suppress map", summary_map },
+	{ "the summary goes", summary_goes },
+	{ "the L3VNI ends", red_l3vni_del },
+	{ "the L3VNI is there", red_l3vni_add },
+	{ "a new RD", rd_new },
+	{ "the first RD", rd_first },
+	{ "the export off", mode_off },
+	{ "the export in best path mode", mode_best },
+	{ "the export with the gateway IP", mode_gateway },
+	{ "an export map that sets the metric", map_metric },
+	{ "an export map that denies", map_deny },
+	{ "an export map that sets the metric of the next hop", map_nexthop },
+	{ "the export map edited", map_edited },
+	{ "no export map", map_goes },
+	{ "imports of EVPN skipped", skip_on },
+	{ "imports of EVPN not skipped", skip_off },
+	{ "default-originate", default_on },
+	{ "no default-originate", default_off },
+	{ "a prefix of zebra", zebra_comes },
+	{ "no prefix of zebra", zebra_goes },
+	{ "the role moves", role_other },
+	{ "the role is back", role_back },
+};
+
+/* The start of a sequence. */
+
+static void never(struct event *event)
+{
+}
+
+/* A graceful restart defers what the neighbors of RED bring, or lets go. */
+static void defer(bool on)
+{
+	struct peer *from[] = { first, second };
+	unsigned int f, i;
+
+	for (i = 0; i < array_size(from); i++) {
+		if (on) {
+			SET_FLAG(from[i]->cap, PEER_CAP_RESTART_ADV | PEER_CAP_RESTART_RCV |
+						       PEER_CAP_GRACEFUL_RESTART_R_BIT_ADV);
+			SET_FLAG(from[i]->flags, PEER_FLAG_GRACEFUL_RESTART);
+		} else {
+			UNSET_FLAG(from[i]->cap, PEER_CAP_RESTART_ADV | PEER_CAP_RESTART_RCV |
+							 PEER_CAP_GRACEFUL_RESTART_R_BIT_ADV);
+			UNSET_FLAG(from[i]->flags, PEER_FLAG_GRACEFUL_RESTART);
+		}
+	}
+	for (f = 0; f < N_FAMILIES; f++) {
+		struct event **timer = &red->gr_info[afis[f]][SAFI_UNICAST].t_select_deferral;
+
+		if (on && !*timer)
+			event_add_timer(bm->master, never, NULL, 36000, timer);
+		if (on)
+			continue;
+		event_cancel(timer);
+	}
+	now.deferred = on;
+}
+
+/* The deferral ends: every destination that waited is selected. */
+static void defer_end(void)
+{
+	struct bgp_rib_iter it;
+	struct bgp_dest *dest;
+
+	if (!now.deferred)
+		return;
+	defer(false);
+	for (unsigned int f = 0; f < N_FAMILIES; f++) {
+		struct bgp_table *table = red->rib[afis[f]][SAFI_UNICAST];
+
+		for (dest = bgp_rib_first(&it, table); dest; dest = bgp_rib_next(&it))
+			if (CHECK_FLAG(dest->flags, BGP_NODE_SELECT_DEFER)) {
+				bgp_dest_defer_end(dest);
+				bgp_process(red, dest, bgp_dest_get_bgp_path_info(dest), afis[f],
+					    SAFI_UNICAST);
+			}
+	}
+}
+
+static void restart(enum mode mode, bool deferred)
+{
+	defer_end();
+	role_back();
+	mode_off();
+	default_off();
+	zebra_goes();
+	summary_goes();
+	for (unsigned int f = 0; f < N_FAMILIES; f++)
+		if (CHECK_FLAG(red->af_flags[afis[f]][SAFI_UNICAST], BGP_CONFIG_DAMPENING))
+			bgp_damp_disable(red, afis[f], SAFI_UNICAST);
+	path_goes();
+	other_path_goes();
+	beside_goes();
+	if (!now.l3vni)
+		red_l3vni_add();
+	rd_first();
+	drain_all();
+	given("no path and no route at the start",
+	      !path_of(first, P_ONE, 0) && !live_all(red) && !live_all(blue));
+
+	if (deferred)
+		defer(true);
+	mode_set(mode);
+	path_comes();
+	beside_matches();
+	if (!deferred)
+		drain_all();
+}
+
+/* One event and then another. */
+
+enum between { RUN, WAITING, HELD };
+static const char *const
+	between_names[] = { [RUN] = "", [WAITING] = ", the queue waiting", [HELD] = ", in one hold" };
+
+static bool ends_as_due(const char *what)
+{
+	bool ok = as_due(what);
+
+	if (now.deferred) {
+		defer_end();
+		drain_all();
+		ok = as_due(what) && ok;
+	}
+	ok = rebuilt(what, red) && ok;
+	return rebuilt(what, blue) && ok;
+}
+
+static bool pair(const struct happening *a, const struct happening *b, enum between gap,
+		 const char *what)
+{
+	bool ok = true;
+
+	if (gap == HELD)
+		bgp_evpn_hold_take();
+	a->act();
+	ok = audited(what) && ok;
+	if (gap == RUN) {
+		drain_all();
+		ok = as_due(what) && ok;
+	}
+	b->act();
+	ok = audited(what) && ok;
+	if (gap == HELD) {
+		bgp_evpn_hold_release();
+		ok = audited(what) && ok;
+	}
+	drain_all();
+	return ends_as_due(what) && ok;
+}
+
+static void pair_cases(void)
+{
+	char name[200], what[400];
+	bool ok;
+
+	for (enum mode mode = M_BEST; mode <= M_GATEWAY; mode++)
+		for (int deferred = 0; deferred < 2; deferred++)
+			for (enum between gap = RUN; gap <= HELD; gap++)
+				for (size_t i = 0; i < array_size(events); i++) {
+					snprintfrr(name, sizeof(name), "%s%s%s: %s",
+						   mode_names[mode], deferred ? ", deferred" : "",
+						   between_names[gap], events[i].name);
+					ok = true;
+					for (size_t j = 0; j < array_size(events); j++) {
+						snprintfrr(what, sizeof(what), "%s, then %s", name,
+							   events[j].name);
+						restart(mode, deferred);
+						ok = pair(&events[i], &events[j], gap, what) && ok;
+					}
+					check(name, ok);
+				}
+}
+
+/* In a hold what takes a route away acts at once, whatever waits. */
+
+static void hold_take(void)
+{
+	bgp_evpn_hold_take();
+	now.held = true;
+}
+
+static void hold_release(void)
+{
+	bgp_evpn_hold_release();
+	now.held = false;
+}
+
+static void check_mode(enum mode mode, const char *name, bool ok)
+{
+	char full[200];
+
+	snprintfrr(full, sizeof(full), "%s: %s", mode_names[mode], name);
+	check(full, ok);
+}
+
+static void at_once_cases(void)
+{
+	bool ok;
+
+	for (enum mode mode = M_BEST; mode <= M_GATEWAY; mode++) {
+		for (int held = 0; held < 2; held++) {
+			const char *when = held ? "in a hold" : "while the queue waits";
+			char name[200];
+
+			/* each with a change of a path that waits in the queue */
+			restart(mode, false);
+			if (held)
+				hold_take();
+			path_changes();
+			red_l3vni_del();
+			ok = live_is(P_ONE, 0) && live_is(P_BESIDE, 0) && audited("the L3VNI ends");
+			if (held)
+				hold_release();
+			drain_all();
+			snprintfrr(name, sizeof(name), "%s the end of the L3VNI takes every route",
+				   when);
+			check_mode(mode, name, ends_as_due(name) && ok);
+
+			restart(mode, false);
+			if (held)
+				hold_take();
+			path_changes();
+			mode_off();
+			ok = live_is(P_ONE, 0) && live_is(P_BESIDE, 0) && audited("the export off");
+			if (held)
+				hold_release();
+			drain_all();
+			snprintfrr(name, sizeof(name),
+				   "%s an export that goes off takes every route", when);
+			check_mode(mode, name, ends_as_due(name) && ok);
+
+			/* the selected path is removed, its successor not chosen */
+			restart(mode, false);
+			other_path_comes();
+			drain_all();
+			if (held)
+				hold_take();
+			path_goes();
+			rd_new();
+			ok = audited("a new RD");
+			if (mode == M_BEST || held)
+				ok = live_is(P_ONE, 0) && ok;
+			if (held)
+				hold_release();
+			drain_all();
+			snprintfrr(name, sizeof(name),
+				   "%s a new RD leaves no route under the old one", when);
+			check_mode(mode, name, ends_as_due(name) && live_is(P_ONE, 1) && ok);
+		}
+
+		restart(mode, false);
+		hold_take();
+		path_goes();
+		/* the removed path is reaped here, the pass behind it is held */
+		drain_all();
+		ok = live_is(P_ONE, 0) && live_is(P_BESIDE, 1);
+		hold_release();
+		drain_all();
+		check_mode(mode, "in a hold a path that goes takes its route along",
+			   ends_as_due("a path goes in a hold") && ok);
+
+		restart(mode, false);
+		default_on();
+		zebra_comes();
+		ok = live_is(P_DEFAULT, 1) && live_is(P_ZEBRA, 1);
+		hold_take();
+		default_off();
+		zebra_goes();
+		ok = live_is(P_DEFAULT, 0) && live_is(P_ZEBRA, 0) && ok;
+		hold_release();
+		drain_all();
+		check_mode(mode, "in a hold a route without a path goes with what published it",
+			   ends_as_due("the sources without a path go in a hold") && ok);
+
+		restart(mode, false);
+		hold_take();
+		default_on();
+		zebra_comes();
+		ok = live_is(P_DEFAULT, 0) && live_is(P_ZEBRA, 0);
+		hold_release();
+		ok = live_is(P_DEFAULT, 1) && live_is(P_ZEBRA, 1) && ok;
+		check_mode(mode, "a route without a path comes with the release",
+			   ends_as_due("the sources without a path come in a hold") && ok);
+	}
+}
+
+/* What the release exports of a prefix whose paths the hold changed. */
+
+static uint32_t metric_of(enum prefix_name name, unsigned int f)
+{
+	unsigned int strays;
+	struct found *found = routes_of(red, &strays);
+	struct prefix p = prefix_of(name, f), of;
+	uint32_t metric = 0;
+
+	for (unsigned int i = 0; i < darr_len(found); i++) {
+		ip_prefix_from_type5_prefix(&found[i].evp, &of);
+		if (prefix_same(&p, &of))
+			metric = found[i].attr->med;
+	}
+	darr_free(found);
+	return metric;
+}
+
+static void release_cases(void)
+{
+	bool ok;
+
+	for (enum mode mode = M_BEST; mode <= M_GATEWAY; mode++) {
+		restart(mode, false);
+		path_goes();
+		drain_all();
+		hold_take();
+		other_path_comes();
+		path_comes();
+		drain_all();
+		ok = live_is(P_ONE, 0);
+		hold_release();
+		ok = live_is(P_ONE, mode == M_BEST ? 1 : 2) && ok;
+		if (mode == M_BEST)
+			ok = metric_of(P_ONE, 0) == 10 && metric_of(P_ONE, 1) == 10 && ok;
+		check_mode(mode, "two paths that came in a hold: the selected one, or both",
+			   ends_as_due("two paths come in a hold") && ok);
+
+		restart(mode, false);
+		other_path_comes();
+		drain_all();
+		hold_take();
+		path_changes();
+		drain_all();
+		hold_release();
+		ok = live_is(P_ONE, mode == M_BEST ? 1 : 2);
+		if (mode == M_BEST)
+			ok = metric_of(P_ONE, 0) == 20 && metric_of(P_ONE, 1) == 20 && ok;
+		check_mode(mode, "the selected path moved in a hold: the new one, or both",
+			   ends_as_due("the selected path moves in a hold") && ok);
+
+		restart(mode, false);
+		damped();
+		reused();
+		drain_all();
+		ok = live_is(P_ONE, 1);
+		hold_take();
+		path_goes();
+		drain_all();
+		given("a path kept as history",
+		      path_of(first, P_ONE, 0) &&
+			      CHECK_FLAG(path_of(first, P_ONE, 0)->flags, BGP_PATH_HISTORY));
+		hold_release();
+		ok = live_is(P_ONE, 0) && ok;
+		check_mode(mode, "a path kept as history has no route at the release",
+			   ends_as_due("a path becomes history in a hold") && ok);
+
+		restart(mode, false);
+		hold_take();
+		other_path_comes();
+		mode_off();
+		drain_all();
+		hold_release();
+		ok = !live_all(red);
+		check_mode(mode, "a path that came in a hold that turned the export off has none",
+			   ends_as_due("the export off in a hold") && ok);
+
+		restart(mode, false);
+		hold_take();
+		map_deny();
+		hold_release();
+		ok = live_is(P_ONE, 0) && live_is(P_BESIDE, 0);
+		check_mode(mode, "a map that denies, set in a hold: the route goes at the release",
+			   ends_as_due("a map that denies in a hold") && ok);
+	}
+}
+
+/*
+ * Behind a graceful restart. What an event does is there before any queue
+ * runs in gateway mode, and at the end of the deferral in best path mode.
+ */
+static void deferred_cases(void)
+{
+	struct work_queue *queue = red->process_queue;
+	struct bgp_path_info *pi;
+	bool ok;
+
+	restart(M_GATEWAY, true);
+	given("the prefix is deferred",
+	      CHECK_FLAG(path_of(first, P_ONE, 0)->net->flags, BGP_NODE_SELECT_DEFER));
+	ok = live_is(P_ONE, 1);
+	path_goes();
+	ok = live_is(P_ONE, 0) && ok;
+	path_comes();
+	ok = live_is(P_ONE, 1) && ok;
+	/* the copies of BLUE, whose table waits for nobody */
+	drain_all();
+	check("gateway IP, deferred: a path has its route at once, and none once it goes",
+	      ends_as_due("a deferred path") && ok);
+
+	restart(M_BEST, true);
+	ok = live_is(P_ONE, 0);
+	defer_end();
+	drain_all();
+	ok = live_is(P_ONE, 1) && ok;
+	check("best path, deferred: the route comes with the end of the deferral",
+	      ends_as_due("a deferred path") && ok);
+
+	restart(M_GATEWAY, true);
+	announce(first, P_ONE, 20);
+	summary_one_med();
+	pi = path_of(first, P_ONE, 0);
+	given("a path that changed before", CHECK_FLAG(pi->flags, BGP_PATH_ATTR_CHANGED));
+	ok = live_is(P_ONE, 1) && live_is(P_BESIDE, 1);
+	beside_changes();
+	ok = live_is(P_ONE, 0) && live_is(P_BESIDE, 0) && ok;
+	beside_matches();
+	ok = live_is(P_ONE, 1) && live_is(P_BESIDE, 1) && ok;
+	drain_all();
+	check("gateway IP, deferred: another prefix's metric starts and ends the suppression",
+	      ends_as_due("a deferred path suppressed and let go") && ok);
+
+	restart(M_GATEWAY, true);
+	other_path_comes();
+	summary_only();
+	ok = live_is(P_ONE, 0);
+	/* without a queue the clear reaps at once, paths that nothing marked before */
+	red->process_queue = NULL;
+	for (unsigned int f = 0; f < N_FAMILIES; f++)
+		bgp_clear_route_remove(first, afis[f], SAFI_UNICAST);
+	red->process_queue = queue;
+	given("the clear has reaped", !path_of(first, P_ONE, 0));
+	drain_all();
+	check("gateway IP, deferred: the neighbor of a suppressed path is cleared",
+	      ends_as_due("a clear of a suppressed path") && live_is(P_ONE, 0) && ok);
+}
+
+/* The routes of RED that no neighbor sends, beside the paths of its neighbors. */
+
+static void network_set(uint32_t metric)
+{
+	struct bgp_static *network = bgp_static_new();
+	struct prefix p;
+
+	network->igpmetric = metric;
+	network->label_index = BGP_INVALID_LABEL_INDEX;
+	for (unsigned int f = 0; f < N_FAMILIES; f++) {
+		p = prefix_of(P_ONE, f);
+		bgp_static_update(red, &p, network, afis[f], SAFI_UNICAST);
+	}
+	bgp_static_free(network);
+}
+
+static void network_comes(void)
+{
+	network_set(40);
+}
+
+static void network_changes(void)
+{
+	network_set(41);
+}
+
+static void network_goes(void)
+{
+	struct prefix p;
+
+	for (unsigned int f = 0; f < N_FAMILIES; f++) {
+		p = prefix_of(P_ONE, f);
+		bgp_static_withdraw(red, &p, afis[f], SAFI_UNICAST, NULL);
+	}
+}
+
+static void redistributed(uint32_t metric)
+{
+	static const union g_addr nowhere;
+	struct prefix p;
+
+	for (unsigned int f = 0; f < N_FAMILIES; f++) {
+		p = prefix_of(P_ONE, f);
+		bgp_redist_add(red, afis[f], ZEBRA_ROUTE_STATIC, 0);
+		bgp_redistribute_add(red, &p, &nowhere, 0, NEXTHOP_TYPE_IFINDEX, 0,
+				     BLACKHOLE_UNSPEC, metric, ZEBRA_ROUTE_STATIC, 0, 0, 0, NULL);
+	}
+}
+
+static void redistributed_comes(void)
+{
+	redistributed(50);
+}
+
+static void redistributed_changes(void)
+{
+	redistributed(51);
+}
+
+static void redistributed_goes(void)
+{
+	struct prefix p;
+
+	for (unsigned int f = 0; f < N_FAMILIES; f++) {
+		p = prefix_of(P_ONE, f);
+		bgp_redistribute_delete(red, &p, ZEBRA_ROUTE_STATIC, 0);
+	}
+}
+
+/* A path of a neighbor that defers the selection of the summary's prefix. */
+static void beside_the_summary_comes(void)
+{
+	announce(second, P_SUMMARY, 5);
+}
+
+/* It suppresses nothing. Its origin is the worst one of its contributors. */
+static void summary_beside_all(void)
+{
+	struct bgp_cfg_out out = BGP_CFG_OUT_INIT;
+	struct prefix p;
+
+	for (unsigned int f = 0; f < N_FAMILIES; f++) {
+		p = prefix_of(P_SUMMARY, f);
+		(void)bgp_af_aggregate_set(red, afis[f], SAFI_UNICAST, &p, NULL, false,
+					   AGGREGATE_AS_UNSET, BGP_ORIGIN_UNSPECIFIED, false, NULL,
+					   false, false, 0, &out);
+	}
+	bgp_cfg_out_fini(&out);
+}
+
+/* Withdrawn once, a path with dampening is not suppressed. */
+static void dampening_on(void)
+{
+	for (unsigned int f = 0; f < N_FAMILIES; f++)
+		bgp_damp_enable(red, afis[f], SAFI_UNICAST, 900, 750, 2000, 3600);
+}
+
+/* The destination of P_ONE in BLUE, which has the imports of RED's paths. */
+static struct bgp_dest *blue_dest(unsigned int f)
+{
+	struct prefix p = prefix_of(P_ONE, f);
+	struct bgp_dest *dest = bgp_node_lookup(blue->rib[afis[f]][SAFI_UNICAST], &p);
+
+	given("BLUE has imports of the prefix", dest && bgp_dest_get_bgp_path_info(dest));
+	bgp_dest_unlock_node(dest);
+	return dest;
+}
+
+/*
+ * In a deferral an event asks for the path that it names and no other. So each
+ * writer of a path is to name the one it wrote, in RED and as an import in BLUE.
+ */
+static void deferred_writer_cases(void)
+{
+	static const struct happening writers[] = {
+		{ "a network comes", network_comes },
+		{ "a path changes", path_changes },
+		{ "a redistributed route comes", redistributed_comes },
+		{ "a network changes", network_changes },
+		{ "another path of the prefix changes", other_path_changes },
+		{ "a redistributed route changes", redistributed_changes },
+		{ "a path goes", path_goes },
+		{ "a network goes", network_goes },
+		{ "a path comes", path_comes },
+		{ "a redistributed route goes", redistributed_goes },
+		{ "another path of the prefix goes", other_path_goes },
+		{ "a path beside the summary comes", beside_the_summary_comes },
+		{ "a summary comes", summary_beside_all },
+		{ "the origin of the summary changes", redistributed_comes },
+		{ "the summary goes", summary_goes },
+		{ "dampening comes", dampening_on },
+		{ "a path goes and dampening keeps it", path_goes },
+		{ "a path that dampening kept is back", path_comes },
+	};
+	char name[200];
+	bool ok;
+
+	restart(M_GATEWAY, true);
+	other_path_comes();
+	drain_all();
+	for (unsigned int f = 0; f < N_FAMILIES; f++) {
+		given("the prefix is deferred",
+		      CHECK_FLAG(path_of(first, P_ONE, f)->net->flags, BGP_NODE_SELECT_DEFER));
+		bgp_dest_defer(blue_dest(f));
+	}
+	for (size_t i = 0; i < array_size(writers); i++) {
+		writers[i].act();
+		ok = tenant_as_due(writers[i].name, red);
+		drain_all();
+		snprintfrr(name, sizeof(name), "gateway IP, deferred in both tenants: %s",
+			   writers[i].name);
+		check(name, as_due(writers[i].name) && ok);
+	}
+	for (unsigned int f = 0; f < N_FAMILIES; f++) {
+		struct bgp_dest *dest = blue_dest(f);
+
+		bgp_dest_defer_end(dest);
+		bgp_process(blue, dest, NULL, afis[f], SAFI_UNICAST);
+	}
+	withdraw(second, P_SUMMARY);
+	redistributed_goes();
+	for (unsigned int f = 0; f < N_FAMILIES; f++)
+		bgp_redistribute_unset(red, afis[f], ZEBRA_ROUTE_STATIC, 0);
+	drain_all();
+	check("gateway IP, deferred in both tenants: the deferral ends",
+	      ends_as_due("the end of both deferrals"));
+}
+
+/*
+ * Another PE uses RED's RD: its path defers the selection of the destination
+ * of RED's route, so a removed route is not reaped.
+ */
+static void foreign_path_case(void)
+{
+	struct event **timer = &base->gr_info[AFI_L2VPN][SAFI_EVPN].t_select_deferral;
+	static const char *const rds[] = { "65001:4000", "65001:99" };
+	static const char foreign[] = "65001:7";
+	struct bgp_rib_iter it;
+	struct prefix_rd prd;
+	struct bgp_dest *dest;
+	unsigned int i;
+	bool ok = true;
+
+	restart(M_GATEWAY, false);
+	path_goes();
+	drain_all();
+	SET_FLAG(leaf->cap, PEER_CAP_RESTART_ADV | PEER_CAP_RESTART_RCV |
+				    PEER_CAP_GRACEFUL_RESTART_R_BIT_ADV);
+	SET_FLAG(leaf->flags, PEER_FLAG_GRACEFUL_RESTART);
+	event_add_timer(bm->master, never, NULL, 36000, timer);
+	for (i = 0; i < array_size(rds); i++) {
+		given("an RD", str2prefix_rd(rds[i], &prd) == 1);
+		leaf_says(P_ONE, &prd, foreign, true);
+	}
+	path_comes();
+	drain_all();
+	for (i = 0; i < 3; i++) {
+		rd_new();
+		drain_all();
+		ok = as_due("a new RD") && live_is(P_ONE, 1) && ok;
+		rd_first();
+		drain_all();
+		ok = as_due("the first RD") && live_is(P_ONE, 1) && ok;
+	}
+	check("another PE's path defers the route: one is live after each new RD", ok);
+	path_goes();
+	drain_all();
+	ok = as_due("the path goes") && live_is(P_ONE, 0);
+	path_comes();
+	drain_all();
+	ok = as_due("the path is back") && live_is(P_ONE, 1) && ok;
+	rd_new();
+	path_goes();
+	drain_all();
+	ok = as_due("the path goes behind a new RD") && live_is(P_ONE, 0) && ok;
+	/*
+	 * A path that is not the selected one is reaped before the pass runs.
+	 * Its live route is the older one of two, then the newer one.
+	 */
+	path_comes();
+	for (i = 0; i < 2; i++) {
+		rd_first();
+		other_path_comes();
+		drain_all();
+		rd_new();
+		drain_all();
+		if (i == 0)
+			rd_first();
+		drain_all();
+		other_path_goes();
+		drain_all();
+		ok = as_due("the path goes with two routes") && live_is(P_ONE, 1) && ok;
+	}
+	path_goes();
+	drain_all();
+	check("another PE's path defers the route: none is live once the path goes", ok);
+
+	event_cancel(timer);
+	UNSET_FLAG(leaf->cap, PEER_CAP_RESTART_ADV | PEER_CAP_RESTART_RCV |
+				      PEER_CAP_GRACEFUL_RESTART_R_BIT_ADV);
+	UNSET_FLAG(leaf->flags, PEER_FLAG_GRACEFUL_RESTART);
+	for (dest = bgp_rib_first(&it, base->rib[AFI_L2VPN][SAFI_EVPN]); dest;
+	     dest = bgp_rib_next(&it))
+		if (CHECK_FLAG(dest->flags, BGP_NODE_SELECT_DEFER)) {
+			bgp_dest_defer_end(dest);
+			bgp_process(base, dest, bgp_dest_get_bgp_path_info(dest), AFI_L2VPN,
+				    SAFI_EVPN);
+		}
+	drain_all();
+	for (i = 0; i < array_size(rds); i++) {
+		(void)str2prefix_rd(rds[i], &prd);
+		leaf_says(P_ONE, &prd, foreign, false);
+	}
+	drain_all();
+	check("another PE's path defers the route: the end of it", ends_as_due("the end"));
+}
+
+/*
+ * Random sequences, a hold open now and then. The numbers are the same in each
+ * run. No path is damped: what ends with a damped path that a copy still holds
+ * is not a question of its IP prefix route.
+ */
+static uint32_t random_state;
+
+static uint32_t random_below(uint32_t n)
+{
+	random_state = random_state * 1664525 + 1013904223;
+	return (random_state >> 16) % n;
+}
+
+static bool random_sequence(uint32_t seed)
+{
+	const struct happening *e;
+	unsigned int held = 0;
+	char what[200];
+	bool ok = true;
+
+	random_state = seed;
+	restart(seed % 2 ? M_BEST : M_GATEWAY, random_below(3) == 0);
+	for (unsigned int i = 0; ok && i < 60; i++) {
+		if (!held && random_below(8) == 0) {
+			hold_take();
+			held = 1 + random_below(4);
+		}
+		do
+			e = &events[random_below(array_size(events))];
+		while (e->act == damped);
+		e->act();
+		snprintfrr(what, sizeof(what), "seed %u, step %u: %s", seed, i, e->name);
+		ok = audited(what);
+		if (held && --held == 0) {
+			hold_release();
+			ok = audited(what) && ok;
+		}
+		if (!held && random_below(3) == 0) {
+			drain_all();
+			ok = as_due(what) && ok;
+		}
+	}
+	if (now.held)
+		hold_release();
+	drain_all();
+	return ends_as_due("the end of a sequence") && ok;
+}
+
+static void random_cases(void)
+{
+	bool ok = true;
+
+	for (uint32_t seed = 1; seed <= 200; seed++)
+		ok = random_sequence(seed) && ok;
+	check("random sequences", ok);
+}
+
+/* The instances. */
+
+#define NEIGHBOR(address)                                                                         \
+	"{\"address\":\"" address "\",\"remote-as\":65010,\"address-family\":{"                   \
+	"\"ipv4-unicast\":{\"admin-state\":\"enable\"},"                                          \
+	"\"ipv6-unicast\":{\"admin-state\":\"enable\"}}}"
+#define EXPORT_RD                                                                                 \
+	"{\"vpn-leaking\":{\"export-route-distinguisher\":{\"as2\":{\"administrator\":65001,"     \
+	"\"assigned-number\":10}}}}"
+#define FROM_RED "{\"vpn-leaking\":{\"import-from-instance\":[{\"instance\":\"RED\"}]}}"
+#define RED_TENANT                                                                                \
+	",{\"name\":\"RED\",\"linux-vrf\":\"RED\",\"type\":\"tenant\",\"frr-bgp:bgp\":{"          \
+	"\"autonomous-system\":65001,\"address-family\":{\"ipv4-unicast\":" EXPORT_RD             \
+	",\"ipv6-unicast\":" EXPORT_RD "},\"neighbor\":[" NEIGHBOR("10.0.1.1") "," NEIGHBOR(      \
+		"10.0.1.2") "]},\"frr-services:l3vpn\":{\"domain\":[{\"name\":\"dc\",\"evpn\":{"  \
+			    "\"l3vni\":4000"
+#define RED_TENANT_END "}}]}}"
+/* it has the subnet that zebra names */
+#define RED_BRIDGE_DOMAIN                                                                         \
+	",\"vpls\":[{\"name\":\"bd100\",\"vrf\":\"RED\",\"domain\":[{\"name\":\"dc\",\"evpn\":{"  \
+	"\"vni\":100}}]}]"
+
+/* What the tree says of the export of a tenant in both families. */
+static const char *exported_json(char *json, size_t size, enum mode mode, bool dflt)
+{
+	const char *gateway = mode == M_GATEWAY ? ",\"gateway-ip\":\"enable\"" : "";
+	const char *originate = dflt ? ",\"originate-default-route\":\"enable\"" : "";
+
+	json[0] = '\0';
+	if (mode != M_OFF)
+		snprintfrr(json, size,
+			   ",\"ip-prefix-routes\":{"
+			   "\"ipv4\":{\"advertise\":\"enable\"%s%s},\"ipv6\":{\"advertise\":\"enable\"%s%s}}",
+			   gateway, originate, gateway, originate);
+	return json;
+}
+
+#define EVPN_FAMILY ",\"address-family\":{\"l2vpn-evpn\":{\"admin-state\":\"enable\"}}"
+
+static bool tree_committed(bool with_red, const char *underlay, enum mode exported)
+{
+	static const char tree[] =
+		"{\"frr-services:services\":{\"domain\":[{"
+		"\"name\":\"dc\",\"underlay-vrf\":\"%s\",\"transport\":{"
+		"\"vxlan\":{}}}]%s},\"frr-vrf:vrf\":[{"
+		"\"name\":\"default\",\"type\":\"underlay\",\"frr-bgp:bgp\":{"
+		"\"autonomous-system\":65001,\"router-id\":\"192.0.2.1\",\"neighbor\":[{"
+		"\"address\":\"192.0.2.2\",\"remote-as\":65001%s}]}},{"
+		"\"name\":\"OTHER\",\"linux-vrf\":\"OTHER\",\"type\":\"underlay\",\"frr-bgp:bgp\":{"
+		"\"autonomous-system\":65001,\"router-id\":\"192.0.2.3\"}},{"
+		"\"name\":\"BLUE\",\"linux-vrf\":\"BLUE\",\"type\":\"tenant\",\"frr-bgp:bgp\":{"
+		"\"autonomous-system\":65001,\"address-family\":{"
+		"\"ipv4-unicast\":%s,\"ipv6-unicast\":%s}},\"frr-services:l3vpn\":{"
+		"\"domain\":[{\"name\":\"dc\",\"evpn\":{\"l3vni\":4001%s}}]}}%s%s%s]}";
+	const char *from = with_red ? FROM_RED : "{}";
+	/* only the instance with the role has the family */
+	const char *family = strcmp(underlay, "default") ? "" : EVPN_FAMILY;
+	char red_exports[400], blue_exports[400];
+	char json[4096];
+
+	snprintfrr(json, sizeof(json), tree, underlay, with_red ? RED_BRIDGE_DOMAIN : "", family,
+		   from, from, exported_json(blue_exports, sizeof(blue_exports), exported, false),
+		   with_red ? RED_TENANT : "",
+		   with_red ? exported_json(red_exports, sizeof(red_exports), exported, true) : "",
+		   with_red ? RED_TENANT_END : "");
+	return model_committed(json);
+}
+
+static struct peer *neighbor(struct bgp *bgp, const char *address, afi_t afi, safi_t safi)
+{
+	union sockunion su;
+	struct peer *peer;
+
+	str2sockunion(address, &su);
+	peer = peer_lookup(bgp, &su);
+	given("a peer of the instance", !!peer);
+	/* what its session would have brought */
+	peer->connection->status = Established;
+	peer->afc_nego[afi][safi] = 1;
+	peer->remote_id = su.sin.sin_addr;
+	return peer;
+}
+
+/* The neighbors of RED have no policy. Each commit asks for one. */
+static void red_open(void)
+{
+	UNSET_FLAG(red->flags, BGP_FLAG_EBGP_REQUIRES_POLICY);
+}
+
+static void red_found(void)
+{
+	red = bgp_lookup_by_vrf_id(RED_ID);
+	given("RED", !!red);
+	red_open();
+	first = neighbor(red, "10.0.1.1", AFI_IP, SAFI_UNICAST);
+	second = neighbor(red, "10.0.1.2", AFI_IP, SAFI_UNICAST);
+	first->afc_nego[AFI_IP6][SAFI_UNICAST] = second->afc_nego[AFI_IP6][SAFI_UNICAST] = 1;
+	red_l3vni_add();
+	given("RED holds its L3VNI", red->l3vni == RED_L3VNI);
+}
+
+static void blue_l3vni_add(void)
+{
+	struct ethaddr svi = { .octet = { 0x02, 0, 0, 0, 1, 2 } };
+	struct ethaddr vrr = { .octet = { 0x02, 0, 0, 0, 2, 2 } };
+	struct zapi_evpn_name name;
+	struct ipaddr vtep;
+
+	zapi_evpn_name_l3(&name, "dc", "BLUE", BLUE_L3VNI);
+	str2ipaddr("192.0.2.1", &vtep);
+	bgp_model_evpn_l3vni_add(&name, BLUE_ID, &svi, &vrr, &vtep, 1001, false);
+	given("BLUE holds its L3VNI", blue->l3vni == BLUE_L3VNI);
+}
+
+/* The EVPN neighbor and its route, which RED imports. */
+static void leaf_found(void)
+{
+	struct prefix_rd prd;
+
+	leaf = neighbor(base, "192.0.2.2", AFI_L2VPN, SAFI_EVPN);
+	given("an RD", str2prefix_rd("192.0.2.2:4", &prd) == 1);
+	leaf_says(P_EVPN, &prd, "65001:4000", true);
+	drain_all();
+}
+
+static void start(void)
+{
+	struct route_map_index *rule;
+	struct route_map *map;
+	struct prefix evpn;
+
+	vrf_enable(vrf_get(RED_ID, "RED"));
+	vrf_enable(vrf_get(BLUE_ID, "BLUE"));
+	vrf_enable(vrf_get(OTHER_ID, "OTHER"));
+	if (!tree_committed(true, "default", M_OFF)) {
+		printf("refused: %s\n", model_refusal());
+		exit(2);
+	}
+	base = bgp_get_default();
+	blue = bgp_lookup_by_vrf_id(BLUE_ID);
+	other = bgp_lookup_by_vrf_id(OTHER_ID);
+	given("the instances", base && blue && other && bgp_get_evpn() == base);
+	red_found();
+	blue_l3vni_add();
+
+	map = route_map_get("METRIC");
+	metric_rule = route_map_index_get(map, RMAP_PERMIT, 10);
+	now.map_metric = 78;
+	map_edited();
+	map = route_map_get("DENY");
+	given("a map that denies",
+	      route_map_add_match(route_map_index_get(map, RMAP_DENY, 10), "metric", "10",
+				  RMAP_EVENT_MATCH_ADDED) == RMAP_COMPILE_SUCCESS);
+	route_map_index_get(map, RMAP_PERMIT, 20);
+	rule = route_map_index_get(route_map_get("NEXTHOP"), RMAP_PERMIT, 10);
+	given("a map that reads the next hop",
+	      route_map_add_set(rule, "metric", "igp") == RMAP_COMPILE_SUCCESS);
+	route_map_index_get(route_map_get("SUPPRESS"), RMAP_PERMIT, 10);
+
+	leaf_found();
+	for (unsigned int f = 0; f < N_FAMILIES; f++) {
+		struct bgp_dest *dest;
+
+		evpn = prefix_of(P_EVPN, f);
+		dest = bgp_node_lookup(red->rib[afis[f]][SAFI_UNICAST], &evpn);
+		given("RED has an import of EVPN", dest && bgp_dest_get_bgp_path_info(dest));
+		bgp_dest_unlock_node(dest);
+		dest = bgp_node_lookup(blue->rib[afis[f]][SAFI_UNICAST], &evpn);
+		given("BLUE has RED's import of EVPN", dest && bgp_dest_get_bgp_path_info(dest));
+		bgp_dest_unlock_node(dest);
+	}
+}
+
+/* One commit takes RED away while it has routes of paths and without one. */
+static void tenant_end_case(void)
+{
+	uint64_t generation;
+	bool ok;
+
+	for (enum mode mode = M_BEST; mode <= M_GATEWAY; mode++) {
+		static struct bgp gone;
+		unsigned int strays;
+		struct found *found;
+
+		restart(mode, false);
+		default_on();
+		zebra_comes();
+		ok = live_is(P_DEFAULT, 1) && live_is(P_ZEBRA, 1) && live_is(P_ONE, 1);
+		generation = red->generation;
+		first->connection->status = second->connection->status = Idle;
+		given("a tree without RED", tree_committed(false, "default", M_OFF));
+		/* only the number and the name are read */
+		gone.generation = generation;
+		gone.name_pretty = (char *)"RED";
+		found = routes_of(&gone, &strays);
+		ok = !darr_len(found) && !strays && audited("RED ends") && ok;
+		darr_free(found);
+		drain(base);
+		drain(blue);
+		check_mode(mode, "the tenant ends in one commit with every kind of route", ok);
+
+		given("RED again", tree_committed(true, "default", M_OFF));
+		now.dflt = now.zebra = false;
+		now.l3vni = false;
+		red_found();
+		mode_set_of(blue, M_OFF);
+		rd_first();
+		drain_all();
+	}
+}
+
+/*
+ * A commit gives the domain another underlay, while the tenants have routes of
+ * paths and without one: no route is left in the table of the instance that
+ * had the role, and the other one has them once zebra names the L3VNIs and the
+ * subnet of RED's bridge domain again.
+ */
+static bool role_committed(struct bgp *to, const char *what)
+{
+	struct bgp *from = bgp_get_evpn();
+	struct bgp_path_info *pi;
+	struct bgp_rib_iter it;
+	struct bgp_dest *dest;
+	bool ok = true;
+
+	/* no session stands over a change of its families */
+	leaf->connection->status = Idle;
+	given("another underlay", tree_committed(true, to == base ? "default" : "OTHER", now.mode));
+	red_open();
+	/* the tree names none */
+	now.rd = red->vrf_prd;
+	given("the role moved", bgp_get_evpn() == to);
+	for (dest = bgp_rib_first(&it, from->rib[AFI_L2VPN][SAFI_EVPN]); dest;
+	     dest = bgp_rib_next(&it))
+		for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next)
+			ok = ok && !(route_live(pi) && pi->extra->evpn && pi->extra->evpn->type5);
+	ok = audited(what) && ok;
+	red_l3vni_add();
+	blue_l3vni_add();
+	zebra_comes();
+	if (to == base)
+		leaf_found();
+	drain_all();
+	return as_due(what) && live_is(P_DEFAULT, 1) && live_is(P_ZEBRA, 1) &&
+	       (now.deferred && now.mode == M_BEST ? live_is(P_ONE, 0) : live_is(P_ONE, 1)) && ok;
+}
+
+static void role_case(void)
+{
+	bool ok;
+
+	for (enum mode mode = M_BEST; mode <= M_GATEWAY; mode++)
+		for (int deferred = 0; deferred < 2; deferred++) {
+			restart(mode, deferred);
+			default_on();
+			zebra_comes();
+			drain_all();
+			ok = role_committed(other, "a commit moves the role");
+			/* a path that changed waits for its selection */
+			path_changes();
+			ok = role_committed(base, "a commit moves the role back") && ok;
+			ok = ends_as_due("the role moved twice") && ok;
+			default_off();
+			mode_off();
+			given("a tree without an export", tree_committed(true, "default", M_OFF));
+			red_open();
+			check_mode(mode,
+				   deferred ? "a commit moves the role and back, paths deferred"
+					    : "a commit moves the role and back",
+				   ok);
+		}
+}
+
+/* The live route made from source. */
+static struct bgp_path_info *route_from(const struct bgp_path_info *source)
+{
+	struct bgp_copy_link *link;
+
+	frr_each (bgp_copy_links, &source->copies->links, link)
+		if (link->kind == BGP_COPY_TYPE5_EXPORT &&
+		    !CHECK_FLAG(link->copy->flags, BGP_PATH_REMOVED))
+			return link->copy;
+	given("a route of the path", false);
+	return NULL;
+}
+
+/* A route is made again where something of it can have changed, and only there. */
+static void made_cases(void)
+{
+	struct bgp_labels labels = { .num_labels = 1 };
+	struct bgp_path_info *pi;
+	bool ok;
+
+	for (enum mode mode = M_BEST; mode <= M_GATEWAY; mode++) {
+		restart(mode, false);
+		other_path_comes();
+		drain_all();
+		attrs_made = 0;
+		path_metric();
+		drain_all();
+		ok = !attrs_made;
+		other_path_changes();
+		drain_all();
+		/* a change of a path that has a route does */
+		ok = !attrs_made == (mode == M_BEST) && ok;
+		check_mode(mode, "the metric of a next hop makes no route again",
+			   ends_as_due("a metric of a next hop") && ok);
+
+		restart(mode, false);
+		map_nexthop();
+		drain_all();
+		path_metric();
+		drain_all();
+		check_mode(mode, "a map that reads the metric of the next hop is asked again",
+			   ends_as_due("a metric that a map reads"));
+
+		/* the walk leaves a selected path that is removed to its selection */
+		restart(mode, false);
+		map_metric();
+		drain_all();
+		for (unsigned int f = 0; f < N_FAMILIES; f++) {
+			pi = path_of(first, P_ONE, f);
+			bgp_path_info_mark_for_delete(pi->net, pi);
+			map_goes_of(f);
+			bgp_path_info_restore(pi->net, pi);
+		}
+		now.map = MAP_NONE;
+		drain_all();
+		check_mode(mode, "a setting changes while the path is gone for a moment",
+			   ends_as_due("a path that is back") && live_is(P_ONE, 1));
+	}
+
+	/* a route that something still holds when it is reaped is not taken back */
+	restart(M_GATEWAY, false);
+	pi = bgp_path_info_lock(route_from(path_of(first, P_ONE, 0)));
+	summary_only();
+	drain_all();
+	ok = live_is(P_ONE, 0);
+	summary_goes();
+	drain_all();
+	ok = live_is(P_ONE, 1) && route_from(path_of(first, P_ONE, 0)) != pi && ok;
+	bgp_path_info_unlock(pi);
+	check("gateway IP: a reaped route that is still held is not taken back",
+	      ends_as_due("a route that is held") && ok);
+
+	restart(M_GATEWAY, false);
+	pi = route_from(path_of(first, P_ONE, 0));
+	vni2label(RED_L3VNI + 1, &labels.label[0]);
+	bgp_path_labels_set(pi->net, pi, &labels);
+	bgp_evpn_type5_vrf_pass(red);
+	drain_all();
+	check("gateway IP: a walk writes a route again that has another label",
+	      ends_as_due("another label"));
+
+	restart(M_GATEWAY, true);
+	other_path_comes();
+	attrs_made = 0;
+	path_metric();
+	check("gateway IP, deferred: the metric of a next hop makes no route again", !attrs_made);
+	drain_all();
+	check("gateway IP, deferred: the metric of a next hop",
+	      ends_as_due("a metric of a deferred path"));
+
+	/* the first change of the metric leaves a mark, the second finds it there */
+	restart(M_GATEWAY, true);
+	other_path_comes();
+	map_nexthop();
+	path_metric();
+	path_metric();
+	drain_all();
+	check("gateway IP, deferred: a map reads each new metric of the next hop",
+	      ends_as_due("a metric of a deferred path that a map reads"));
+
+	/* two paths with the mark of a change, which no selection takes */
+	restart(M_GATEWAY, true);
+	other_path_comes();
+	path_changes();
+	other_path_changes();
+	path_metric();
+	attrs_made = 0;
+	path_metric();
+	check("gateway IP, deferred: a change of one path makes no route of another again",
+	      attrs_made == N_FAMILIES);
+	attrs_made = 0;
+	for (unsigned int f = 0; f < N_FAMILIES; f++)
+		bgp_process(red, path_of(first, P_ONE, f)->net, NULL, afis[f], SAFI_UNICAST);
+	check("gateway IP, deferred: an event that names no path asks for each",
+	      attrs_made == 2 * N_FAMILIES);
+	drain_all();
+	check("gateway IP, deferred: two paths that changed",
+	      ends_as_due("two paths of a deferred prefix"));
+}
+
+static void vrf_end(const char *name)
+{
+	struct vrf *vrf = vrf_lookup_by_name(name);
+	struct bgp *held = vrf->info;
+
+	vrf_delete(vrf);
+	if (held)
+		bgp_unlock(held);
+}
+
+int main(int argc, char **argv)
+{
+	model_process_startup();
+	start();
+
+	at_once_cases();
+	release_cases();
+	deferred_cases();
+	deferred_writer_cases();
+	foreign_path_case();
+	tenant_end_case();
+	role_case();
+	made_cases();
+	pair_cases();
+	random_cases();
+
+	restart(M_GATEWAY, false);
+	default_on();
+	zebra_comes();
+	first->connection->status = second->connection->status = leaf->connection->status = Idle;
+	model_committed(NULL);
+	vrf_end("OTHER");
+	vrf_end("BLUE");
+	vrf_end("RED");
+	check("the EVPN instance ends with its tenants", !bgp_get_evpn());
+	printf("end.\n");
+	model_process_shutdown();
+	return failed;
+}

@@ -15,13 +15,15 @@
  * empty VNI table) and RED (a VRF instance with L3VNI 4001 and an IPv4
  * unicast table), the VNI 100 of EVPN, live, and a second bridge domain of
  * VNI 100 with another incarnation, which evpn_bd_lookup() answers once
- * the first has ended inside a hold. The paths of a case are put
- * into RED's table (or, for another VRF BLUE, into the global EVPN table)
- * by hand and taken out at its end.
+ * the first has ended inside a hold. No case needs a path in RED's table:
+ * which IP prefix routes the walk and the question of a prefix make of the
+ * paths is asked in test_bgp_evpn_type5_pass.c. The route that another
+ * VRF BLUE under RED's RD published is put into the global EVPN table by
+ * hand and taken out at the end of its case.
  *
  * What a topotest cannot hold: the order of the phases inside one
  * release, an instance that ends and another made at its address inside
- * one transaction, the source set of one prefix at the release. The
+ * one transaction. The
  * classic commands at r2 are in
  * tests/topotests/bgp_evpn_zebra_model/test_bgp_evpn_hold_classic.py.
  * A model commit with EVPN objects (router-id and RD in one commit, the
@@ -70,7 +72,6 @@ static struct evpn_bd vni100_again;
 static struct evpn_bd *vni100_answer;
 
 static struct attr attr0;
-static struct bgp_path_info path_a, path_b, path_c;
 
 /* bgp_commit_held() when the release last re-advertised for a router-id */
 static bool held_at_router_id;
@@ -101,19 +102,6 @@ static const char *name_of(const struct bgp *bgp)
 	if (bgp == &blue)
 		return "BLUE";
 	return "?";
-}
-
-static const char *path_of(const struct bgp_path_info *pi)
-{
-	if (!pi)
-		return "unsourced";
-	if (pi == &path_a)
-		return "path a";
-	if (pi == &path_b)
-		return "path b";
-	if (pi == &path_c)
-		return "path c";
-	return "path ?";
 }
 
 /* The lines of a log, as a NULL-terminated array. */
@@ -196,10 +184,10 @@ int __wrap_update_routes_for_vni(struct bgp *bgp, struct evpn_bd *vpn)
 	return 0;
 }
 
-void __wrap_update_advertise_vrf_routes(struct bgp *bgp_vrf)
+void __wrap_bgp_evpn_type5_vrf_pass(struct bgp *bgp_vrf)
 {
 	if (bgp_evpn_held()) {
-		__real_update_advertise_vrf_routes(bgp_vrf);
+		__real_bgp_evpn_type5_vrf_pass(bgp_vrf);
 		return;
 	}
 	log_line("advertise vrf %s", name_of(bgp_vrf));
@@ -269,30 +257,9 @@ bool __wrap_bgp_model_evpn_ipvrf_has_subnet(const struct bgp *bgp_vrf, const str
 	return bgp_vrf == &red && red_subnet && prefix_same(red_subnet, p);
 }
 
-void __wrap_bgp_evpn_export_type5_route(struct bgp *bgp, struct bgp_dest *dest,
-					struct bgp_path_info *pi, afi_t afi, safi_t safi)
+void __wrap_bgp_evpn_type5_prefix_ask(struct bgp *bgp_vrf, afi_t afi, const struct prefix *p)
 {
-	log_line("export %pFX %s", bgp_dest_get_prefix(dest), path_of(pi));
-}
-
-void __wrap_bgp_evpn_advertise_type5_route(struct bgp *bgp_vrf, struct bgp_path_info *originator,
-					   const struct prefix *p, struct attr *src_attr,
-					   afi_t afi, safi_t safi, uint32_t addpath_id)
-{
-	if (bgp_evpn_held()) {
-		__real_bgp_evpn_advertise_type5_route(bgp_vrf, originator, p, src_attr, afi, safi,
-						      addpath_id);
-		return;
-	}
-	log_line("advertise %pFX %s", p, path_of(originator));
-}
-
-void __wrap_bgp_evpn_withdraw_type5_route(struct bgp *bgp_vrf,
-					  const struct bgp_path_info *originator,
-					  const struct prefix *p, afi_t afi, safi_t safi)
-{
-	log_line("withdraw %pFX %s", p, path_of(originator));
-	__real_bgp_evpn_withdraw_type5_route(bgp_vrf, originator, p, afi, safi);
+	log_line("ask %pFX %s", p, name_of(bgp_vrf));
 }
 
 /* The fixture. */
@@ -361,43 +328,6 @@ static void prefix_of(struct prefix *p, const char *text)
 	assert(ret);
 }
 
-static void path_init(struct bgp_path_info *pi, struct bgp_dest *dest, uint32_t flags)
-{
-	memset(pi, 0, sizeof(*pi));
-	pi->net = dest;
-	bgp_path_info_attr_init(pi, &attr0);
-	pi->sub_type = BGP_ROUTE_NORMAL;
-	bgp_path_info_flags_init(pi, flags);
-}
-
-/*
- * The paths a, b, c of p in RED's unicast table, in this order, with their
- * flags, selected the selected one of them or NULL.
- */
-static struct bgp_dest *paths_make(const struct prefix *p, uint32_t fa, uint32_t fb, uint32_t fc,
-				   struct bgp_path_info *selected)
-{
-	struct bgp_dest *dest = bgp_node_get(red.rib[AFI_IP][SAFI_UNICAST], p);
-
-	path_init(&path_a, dest, fa);
-	path_init(&path_b, dest, fb);
-	path_init(&path_c, dest, fc);
-	path_a.next = &path_b;
-	path_b.prev = &path_a;
-	path_b.next = &path_c;
-	path_c.prev = &path_b;
-	bgp_dest_set_bgp_path_info(dest, &path_a);
-	bgp_dest_select(dest, selected);
-	return dest;
-}
-
-static void paths_free(struct bgp_dest *dest)
-{
-	bgp_dest_select(dest, NULL);
-	bgp_dest_set_bgp_path_info(dest, NULL);
-	bgp_dest_unlock_node(dest);
-}
-
 /* The cases. */
 
 static void phases_case(void)
@@ -407,7 +337,7 @@ static void phases_case(void)
 	update_routes_for_vni(&evpn, &vni100);
 	bgp_evpn_vni_advertise_global(&evpn, &vni100);
 	bgp_evpn_install_routes(&evpn, &vni100);
-	update_advertise_vrf_routes(&red);
+	bgp_evpn_type5_vrf_pass(&red);
 	bgp_evpn_vrf_install_routes(&red);
 	bgp_evpn_handle_router_id_update(&evpn, false);
 	log_due("held", LINES("session hold", "leak hold"));
@@ -428,8 +358,8 @@ static void once_case(void)
 	bgp_commit_hold_take();
 	update_routes_for_vni(&evpn, &vni100);
 	update_routes_for_vni(&evpn, &vni100);
-	update_advertise_vrf_routes(&red);
-	update_advertise_vrf_routes(&red);
+	bgp_evpn_type5_vrf_pass(&red);
+	bgp_evpn_type5_vrf_pass(&red);
 	bgp_commit_hold_release();
 	log_due("after the release", LINES("session hold", "leak hold", "advertise vrf RED",
 					   "update vni 100", "leak release", "session release"));
@@ -471,7 +401,7 @@ static void unheld_case(void)
 {
 	case_start();
 	update_routes_for_vni(&evpn, &vni100);
-	update_advertise_vrf_routes(&red);
+	bgp_evpn_type5_vrf_pass(&red);
 	log_due("without a hold", LINES("update vni 100", "advertise vrf RED"));
 	case_end("without a hold every act runs at once");
 }
@@ -483,14 +413,13 @@ static void withdrawal_case(void)
 	prefix_of(&p, "10.1.1.0/24");
 	case_start();
 	bgp_commit_hold_take();
-	bgp_evpn_withdraw_type5_route(&red, NULL, &p, AFI_IP, SAFI_UNICAST);
-	log_due("held", LINES("session hold", "leak hold", "withdraw 10.1.1.0/24 unsourced"));
+	bgp_evpn_type5_unsourced_ask(&red, AFI_IP, &p);
+	log_due("held", LINES("session hold", "leak hold"));
 	bgp_commit_hold_release();
-	/* the release derives the prefix again: no source, nothing published */
-	log_due("after the release",
-		LINES("session hold", "leak hold", "withdraw 10.1.1.0/24 unsourced",
-		      "withdraw 10.1.1.0/24 unsourced", "leak release", "session release"));
-	case_end("a withdrawal goes out at once");
+	/* a prefix without a source: withdrawn at once and asked for again */
+	log_due("after the release", LINES("session hold", "leak hold", "ask 10.1.1.0/24 RED",
+					   "leak release", "session release"));
+	case_end("a withdrawal is recorded, asked for again at the release");
 }
 
 static void advertisement_case(void)
@@ -501,15 +430,14 @@ static void advertisement_case(void)
 	red_subnet = &p;
 	case_start();
 	bgp_commit_hold_take();
-	bgp_evpn_advertise_type5_route(&red, NULL, &p, NULL, AFI_IP, SAFI_UNICAST, 0);
-	bgp_evpn_advertise_type5_route(&red, NULL, &p, NULL, AFI_IP, SAFI_UNICAST, 0);
+	bgp_evpn_type5_unsourced_ask(&red, AFI_IP, &p);
+	bgp_evpn_type5_unsourced_ask(&red, AFI_IP, &p);
 	log_due("held", LINES("session hold", "leak hold"));
 	bgp_commit_hold_release();
-	log_due("after the release",
-		LINES("session hold", "leak hold", "advertise 10.1.1.0/24 unsourced",
-		      "leak release", "session release"));
+	log_due("after the release", LINES("session hold", "leak hold", "ask 10.1.1.0/24 RED",
+					   "leak release", "session release"));
 	red_subnet = NULL;
-	case_end("an advertisement is recorded, published once at the release");
+	case_end("an advertisement is recorded, asked for once at the release");
 }
 
 static void ended_case(void)
@@ -519,8 +447,8 @@ static void ended_case(void)
 	prefix_of(&p, "10.1.1.0/24");
 	case_start();
 	bgp_commit_hold_take();
-	update_advertise_vrf_routes(&red);
-	bgp_evpn_advertise_type5_route(&red, NULL, &p, NULL, AFI_IP, SAFI_UNICAST, 0);
+	bgp_evpn_type5_vrf_pass(&red);
+	bgp_evpn_type5_unsourced_ask(&red, AFI_IP, &p);
 	update_routes_for_vni(&evpn, &vni100);
 	/* RED ends; another instance is made at its address */
 	listnode_delete(master.bgp, &red);
@@ -549,15 +477,14 @@ static void replaced_case(void)
 	update_routes_for_vni(&evpn, &vni100);
 	bgp_evpn_vni_advertise_global(&evpn, &vni100);
 	bgp_evpn_install_routes(&evpn, &vni100);
-	update_advertise_vrf_routes(&red);
-	bgp_evpn_withdraw_type5_route(&red, NULL, &p, AFI_IP, SAFI_UNICAST);
+	bgp_evpn_type5_vrf_pass(&red);
+	bgp_evpn_type5_unsourced_ask(&red, AFI_IP, &p);
 	bgp_evpn_handle_router_id_update(&evpn, false);
 	vni100_answer = &vni100_again;
 	bgp_commit_hold_release();
 	log_due("after the release",
-		LINES("session hold", "leak hold", "withdraw 10.1.2.0/24 unsourced",
-		      "router-id EVPN", "advertise vrf RED", "withdraw 10.1.2.0/24 unsourced",
-		      "leak release", "session release"));
+		LINES("session hold", "leak hold", "router-id EVPN", "advertise vrf RED",
+		      "ask 10.1.2.0/24 RED", "leak release", "session release"));
 	case_end("a VNI made again while held does not take the acts of the one that ended");
 }
 
@@ -583,163 +510,13 @@ static void deleting_case(void)
 {
 	case_start();
 	bgp_commit_hold_take();
-	update_advertise_vrf_routes(&red);
+	bgp_evpn_type5_vrf_pass(&red);
 	SET_FLAG(red.flags, BGP_FLAG_DELETE_IN_PROGRESS);
 	bgp_commit_hold_release();
 	UNSET_FLAG(red.flags, BGP_FLAG_DELETE_IN_PROGRESS);
 	log_due("after the release",
 		LINES("session hold", "leak hold", "leak release", "session release"));
 	case_end("an instance whose deletion began is skipped");
-}
-
-static void addpath_case(void)
-{
-	struct bgp_dest *dest;
-	struct prefix p;
-
-	prefix_of(&p, "10.2.0.0/24");
-	/*
-	 * gateway-ip: every path that may go into EVPN, as its arrival exports
-	 * it, selected or not (c, a valid path of a less preferred peer)
-	 */
-	SET_FLAG(red.af_flags[AFI_L2VPN][SAFI_EVPN], BGP_L2VPN_EVPN_ADV_IPV4_UNICAST_GW_IP);
-	dest = paths_make(&p, 0, BGP_PATH_MULTIPATH, BGP_PATH_VALID, &path_a);
-	case_start();
-	bgp_commit_hold_take();
-	bgp_evpn_advertise_type5_route(&red, &path_a, &p, path_a.attr, AFI_IP, SAFI_UNICAST, 1);
-	bgp_evpn_advertise_type5_route(&red, &path_b, &p, path_b.attr, AFI_IP, SAFI_UNICAST, 2);
-	bgp_commit_hold_release();
-	log_due("after the release",
-		LINES("session hold", "leak hold", "export 10.2.0.0/24 path a",
-		      "export 10.2.0.0/24 path b", "export 10.2.0.0/24 path c",
-		      "withdraw 10.2.0.0/24 unsourced", "leak release", "session release"));
-	paths_free(dest);
-	UNSET_FLAG(red.af_flags[AFI_L2VPN][SAFI_EVPN], BGP_L2VPN_EVPN_ADV_IPV4_UNICAST_GW_IP);
-	case_end("every eligible path of one prefix is published at the release under gateway-ip");
-}
-
-/*
- * A path damping keeps as history (withdrawn, suppressed) and one being
- * removed are no source of a type-5 route: the release withdraws their
- * routes under gateway-ip, the advertise walk passes them over (the
- * predicate both read), and the arrival of a path exports by the same.
- */
-static void history_case(void)
-{
-	struct bgp_dest *dest;
-	struct prefix p;
-
-	prefix_of(&p, "10.2.0.0/24");
-	SET_FLAG(red.af_flags[AFI_L2VPN][SAFI_EVPN], BGP_L2VPN_EVPN_ADV_IPV4_UNICAST_GW_IP);
-	dest = paths_make(&p, BGP_PATH_VALID, BGP_PATH_VALID | BGP_PATH_HISTORY,
-			  BGP_PATH_VALID | BGP_PATH_REMOVED, &path_a);
-	case_start();
-	due("a history path is exported",
-	    bgp_evpn_type5_path_exported(&red, AFI_IP, SAFI_UNICAST, &path_b), false);
-	due("a removed path is exported",
-	    bgp_evpn_type5_path_exported(&red, AFI_IP, SAFI_UNICAST, &path_c), false);
-	due("a selected path is exported",
-	    bgp_evpn_type5_path_exported(&red, AFI_IP, SAFI_UNICAST, &path_a), true);
-	bgp_commit_hold_take();
-	bgp_evpn_advertise_type5_route(&red, &path_a, &p, path_a.attr, AFI_IP, SAFI_UNICAST, 1);
-	bgp_commit_hold_release();
-	log_due("after the release",
-		LINES("session hold", "leak hold", "export 10.2.0.0/24 path a",
-		      "withdraw 10.2.0.0/24 path b", "withdraw 10.2.0.0/24 path c",
-		      "withdraw 10.2.0.0/24 unsourced", "leak release", "session release"));
-	paths_free(dest);
-	UNSET_FLAG(red.af_flags[AFI_L2VPN][SAFI_EVPN], BGP_L2VPN_EVPN_ADV_IPV4_UNICAST_GW_IP);
-	case_end("a path kept as history is no source under gateway-ip");
-}
-
-static void bestpath_case(void)
-{
-	struct bgp_dest *dest;
-	struct prefix p;
-
-	prefix_of(&p, "10.2.0.0/24");
-	SET_FLAG(red.af_flags[AFI_L2VPN][SAFI_EVPN], BGP_L2VPN_EVPN_ADV_IPV4_UNICAST);
-	dest = paths_make(&p, 0, BGP_PATH_MULTIPATH, 0, &path_a);
-	case_start();
-	bgp_commit_hold_take();
-	bgp_evpn_advertise_type5_route(&red, &path_a, &p, path_a.attr, AFI_IP, SAFI_UNICAST, 0);
-	bgp_commit_hold_release();
-	log_due("after the release",
-		LINES("session hold", "leak hold", "export 10.2.0.0/24 path a",
-		      "withdraw 10.2.0.0/24 path b", "withdraw 10.2.0.0/24 path c",
-		      "withdraw 10.2.0.0/24 unsourced", "leak release", "session release"));
-	paths_free(dest);
-	UNSET_FLAG(red.af_flags[AFI_L2VPN][SAFI_EVPN], BGP_L2VPN_EVPN_ADV_IPV4_UNICAST);
-	case_end("under best path advertisement the first selected path is published");
-}
-
-/*
- * Under best path advertisement a multipath path stands ahead of the
- * selected one in the list: only the selected path is published, the one
- * its best path run exports, and the route of the multipath path is
- * withdrawn.
- */
-static void bestpath_multipath_first_case(void)
-{
-	struct bgp_dest *dest;
-	struct prefix p;
-
-	prefix_of(&p, "10.2.0.0/24");
-	SET_FLAG(red.af_flags[AFI_L2VPN][SAFI_EVPN], BGP_L2VPN_EVPN_ADV_IPV4_UNICAST);
-	dest = paths_make(&p, BGP_PATH_MULTIPATH, 0, 0, &path_b);
-	case_start();
-	bgp_commit_hold_take();
-	bgp_evpn_advertise_type5_route(&red, &path_b, &p, path_b.attr, AFI_IP, SAFI_UNICAST, 0);
-	bgp_commit_hold_release();
-	log_due("after the release",
-		LINES("session hold", "leak hold", "withdraw 10.2.0.0/24 path a",
-		      "export 10.2.0.0/24 path b", "withdraw 10.2.0.0/24 path c",
-		      "withdraw 10.2.0.0/24 unsourced", "leak release", "session release"));
-	paths_free(dest);
-	UNSET_FLAG(red.af_flags[AFI_L2VPN][SAFI_EVPN], BGP_L2VPN_EVPN_ADV_IPV4_UNICAST);
-	case_end("a multipath path ahead of the selected one is not published under best path");
-}
-
-static void moved_case(void)
-{
-	struct bgp_dest *dest;
-	struct prefix p;
-
-	prefix_of(&p, "10.2.0.0/24");
-	SET_FLAG(red.af_flags[AFI_L2VPN][SAFI_EVPN], BGP_L2VPN_EVPN_ADV_IPV4_UNICAST);
-	/* a was published; inside the hold the best path moves to b */
-	dest = paths_make(&p, 0, 0, BGP_PATH_REMOVED, &path_b);
-	case_start();
-	bgp_commit_hold_take();
-	bgp_evpn_advertise_type5_route(&red, &path_b, &p, path_b.attr, AFI_IP, SAFI_UNICAST, 0);
-	bgp_commit_hold_release();
-	log_due("after the release",
-		LINES("session hold", "leak hold", "withdraw 10.2.0.0/24 path a",
-		      "export 10.2.0.0/24 path b", "withdraw 10.2.0.0/24 path c",
-		      "withdraw 10.2.0.0/24 unsourced", "leak release", "session release"));
-	paths_free(dest);
-	UNSET_FLAG(red.af_flags[AFI_L2VPN][SAFI_EVPN], BGP_L2VPN_EVPN_ADV_IPV4_UNICAST);
-	case_end("a source that no longer produces its route is withdrawn at the release");
-}
-
-static void advertise_off_case(void)
-{
-	struct bgp_dest *dest;
-	struct prefix p;
-
-	prefix_of(&p, "10.2.0.0/24");
-	/* advertise is off at the release: every source's route goes */
-	dest = paths_make(&p, 0, BGP_PATH_MULTIPATH, 0, &path_a);
-	case_start();
-	bgp_commit_hold_take();
-	bgp_evpn_advertise_type5_route(&red, &path_a, &p, path_a.attr, AFI_IP, SAFI_UNICAST, 0);
-	bgp_commit_hold_release();
-	log_due("after the release",
-		LINES("session hold", "leak hold", "withdraw 10.2.0.0/24 path a",
-		      "withdraw 10.2.0.0/24 path b", "withdraw 10.2.0.0/24 path c",
-		      "withdraw 10.2.0.0/24 unsourced", "leak release", "session release"));
-	paths_free(dest);
-	case_end("a prefix whose family stopped advertising is withdrawn at the release");
 }
 
 static void default_route_case(void)
@@ -750,13 +527,12 @@ static void default_route_case(void)
 	SET_FLAG(red.af_flags[AFI_L2VPN][SAFI_EVPN], BGP_L2VPN_EVPN_DEFAULT_ORIGINATE_IPV4);
 	case_start();
 	bgp_commit_hold_take();
-	bgp_evpn_advertise_type5_route(&red, NULL, &p, NULL, AFI_IP, SAFI_UNICAST, 0);
+	bgp_evpn_type5_unsourced_ask(&red, AFI_IP, &p);
 	bgp_commit_hold_release();
-	log_due("after the release",
-		LINES("session hold", "leak hold", "advertise 0.0.0.0/0 unsourced", "leak release",
-		      "session release"));
+	log_due("after the release", LINES("session hold", "leak hold", "ask 0.0.0.0/0 RED",
+					   "leak release", "session release"));
 	UNSET_FLAG(red.af_flags[AFI_L2VPN][SAFI_EVPN], BGP_L2VPN_EVPN_DEFAULT_ORIGINATE_IPV4);
-	case_end("the default route is published from its setting");
+	case_end("the default route is asked for at the release");
 }
 
 /*
@@ -788,6 +564,7 @@ static void flood_case(void)
 static void owner_case(void)
 {
 	struct bgp_path_info_extra_evpn blue_evpn = {};
+	struct bgp_path_info_extra_type5 blue_type5 = {};
 	struct bgp_path_info_extra blue_extra = {};
 	struct bgp_path_info blue_pi = {};
 	struct bgp_dest *dest;
@@ -813,6 +590,7 @@ static void owner_case(void)
 	bgp_path_info_attr_init(&blue_pi, &attr0);
 	blue_pi.extra = &blue_extra;
 	blue_extra.evpn = &blue_evpn;
+	blue_evpn.type5 = &blue_type5;
 	blue_evpn.publisher = bgp_evpn_publisher_tenant(&blue);
 	bgp_dest_set_bgp_path_info(dest, &blue_pi);
 	/* queued already: a processing needs a work queue, the program has none */
@@ -820,12 +598,12 @@ static void owner_case(void)
 
 	case_start();
 	bgp_commit_hold_take();
-	bgp_evpn_withdraw_type5_route(&red, NULL, &p, AFI_IP, SAFI_UNICAST);
+	bgp_evpn_type5_unsourced_ask(&red, AFI_IP, &p);
 	due("BLUE's route withdrawn at once", !!CHECK_FLAG(blue_pi.flags, BGP_PATH_REMOVED), 0);
 	bgp_commit_hold_release();
-	log_due("after the release",
-		LINES("session hold", "leak hold", "withdraw 10.3.0.0/24 unsourced",
-		      "withdraw 10.3.0.0/24 unsourced", "leak release", "session release"));
+	log_due("after the release", LINES("session hold", "leak hold", "ask 10.3.0.0/24 RED",
+					   "leak release", "session release"));
+	__real_bgp_evpn_type5_prefix_ask(&red, AFI_IP, &p);
 	due("BLUE's route withdrawn at the release", !!CHECK_FLAG(blue_pi.flags, BGP_PATH_REMOVED),
 	    0);
 
@@ -867,7 +645,7 @@ static int scoped_setter(bool early)
 	update_routes_for_vni(&evpn, &vni100);
 	if (early)
 		return 1;
-	update_advertise_vrf_routes(&red);
+	bgp_evpn_type5_vrf_pass(&red);
 	return 0;
 }
 
@@ -911,12 +689,6 @@ int main(void)
 	replaced_case();
 	replaced_noted_case();
 	deleting_case();
-	addpath_case();
-	history_case();
-	bestpath_case();
-	bestpath_multipath_first_case();
-	moved_case();
-	advertise_off_case();
 	default_route_case();
 	flood_case();
 	owner_case();

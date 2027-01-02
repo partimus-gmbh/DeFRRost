@@ -14,6 +14,7 @@
 #include "bgpd/bgp_attr.h"
 #include "bgpd/bgp_copy.h"
 #include "bgpd/bgp_damp.h"
+#include "bgpd/bgp_evpn.h"
 #include "bgpd/bgp_label.h"
 #include "bgpd/bgp_mpath.h"
 #include "bgpd/bgp_table.h"
@@ -101,6 +102,8 @@ struct bgp_dest *bgp_path_info_reap(struct bgp_dest *dest, struct bgp_path_info 
 
 	bgp_copy_reap(dest, pi);
 	bgp_path_aggregates_take(dest, pi, false);
+	/* behind the aggregates: leaving them can mark dest, which asks for the route again */
+	bgp_evpn_type5_source_reap(dest, pi);
 	if (pi->next)
 		pi->next->prev = pi->prev;
 	if (pi->prev)
@@ -137,6 +140,7 @@ struct bgp_dest *bgp_path_info_reap_unsorted(struct bgp_dest *dest, struct bgp_p
 
 	bgp_copy_reap(dest, pi);
 	bgp_path_aggregates_take(dest, pi, false);
+	bgp_evpn_type5_source_reap(dest, pi);
 	pi->next = NULL;
 	pi->prev = NULL;
 
@@ -511,10 +515,37 @@ bool bgp_path_labels_set(struct bgp_dest *dest, struct bgp_path_info *pi,
 	return true;
 }
 
+/*
+ * The path id is part of the key of the table's hash of paths. The hash can
+ * refuse pi under its new id: a removed path has it still, or two paths change
+ * their ids one after the other. pi is in no hash then, which only a search
+ * for the path of a neighbor would miss, and its reap finds nothing to take
+ * out.
+ */
+void bgp_path_rx_id_set(struct bgp_dest *dest, struct bgp_path_info *pi, uint32_t id)
+{
+	struct bgp_table *table = bgp_dest_table(dest);
+
+	if (pi->addpath_rx_id == id)
+		return;
+	bgp_pi_hash_del(&table->pi_hash, pi);
+	pi->addpath_rx_id = id;
+	bgp_pi_hash_add(&table->pi_hash, pi);
+	bgp_path_dest_mark(dest, pi);
+}
+
 void bgp_path_info_attr_init(struct bgp_path_info *pi, struct attr *attr)
 {
 	assert(!pi->prev && (!pi->net || bgp_dest_get_bgp_path_info(pi->net) != pi));
 	pi->attr_w = attr;
+}
+
+void bgp_path_info_labels_init(struct bgp_path_info *pi, const struct bgp_labels *labels)
+{
+	struct bgp_labels copy = *labels;
+
+	assert(!pi->prev && (!pi->net || bgp_dest_get_bgp_path_info(pi->net) != pi));
+	bgp_path_info_extra_get(pi)->labels = bgp_labels_intern(&copy);
 }
 
 void bgp_path_info_attr_release(struct bgp_path_info *pi)

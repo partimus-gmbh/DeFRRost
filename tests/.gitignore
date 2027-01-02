@@ -52,6 +52,8 @@ frr_northbound*
 /bgpd/test_bgp_evpn_link_bind
 /bgpd/test_bgp_evpn_type5_safi
 /bgpd/test_bgp_evpn_names
+/bgpd/test_bgp_evpn_type5_pass
+/bgpd/test_bgp_evpn_type5_step
 /bgpd/test_bgp_evpn_nlri_label
 /bgpd/test_bgp_adv_labels
 /bgpd/test_bgp_model_default_end

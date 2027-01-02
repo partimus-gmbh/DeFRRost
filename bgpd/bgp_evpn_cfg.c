@@ -316,7 +316,7 @@ static void pip_publish(struct bgp *bgp_vrf)
 		return;
 	/* EVPN is on in the process: there is an EVPN instance */
 	assert(bgp_evpn);
-	update_advertise_vrf_routes(bgp_vrf);
+	bgp_evpn_type5_vrf_pass(bgp_vrf);
 	for (ALL_LIST_ELEMENTS_RO(bgp_vrf->l2vnis, node, vpn))
 		update_routes_for_vni(bgp_evpn, vpn);
 }
@@ -478,18 +478,18 @@ static void default_originate_apply(struct bgp *bgp_vrf, afi_t afi, bool add)
 	}
 
 	/* Without a live L3VNI only the setting changes: the VRF publishes no
-	 * route without one (bgp_evpn_type5_label()), the L3VNI add replays
+	 * route without one (bgp_evpn_type5_unsourced_ask()), the L3VNI add replays
 	 * the setting, the L3VNI delete withdrew the route.
 	 */
 	if (!is_l3vni_live(bgp_vrf))
 		return;
 	if (add) {
-		bgp_evpn_install_uninstall_default_route(bgp_vrf, afi, safi, NULL, true);
+		bgp_evpn_install_uninstall_default_route(bgp_vrf, afi, true);
 	} else {
 		struct prefix p = { .family = afi2family(afi) };
 
 		/* zebra may give the default prefix too (advertise-subnet) */
-		bgp_evpn_type5_unsourced_withdraw(bgp_vrf, &p);
+		bgp_evpn_type5_unsourced_ask(bgp_vrf, afi, &p);
 	}
 }
 
@@ -543,32 +543,22 @@ static uint16_t bgp_evpn_suppress_import_from_evpn_flag(afi_t afi)
 	return 0;
 }
 
-/*
- * Clear EVPN-import Type-5 export suppression. The classic helper returned
- * a command code that its one caller did not read.
- */
-static void bgp_evpn_clear_suppress_import_from_evpn(struct bgp *bgp_vrf, afi_t afi, safi_t safi)
+/* The export map of the family is the one of this name, NULL for none. False if it was already. */
+static bool type5_map_bind(struct bgp *bgp_vrf, afi_t afi, safi_t safi, const char *name)
 {
-	uint16_t flag = bgp_evpn_suppress_import_from_evpn_flag(afi);
+	struct bgp_rmap *bound = &bgp_vrf->adv_cmd_rmap[afi][safi];
 
-	if (!flag)
-		return;
-
-	if (!CHECK_FLAG(bgp_vrf->af_flags[AFI_L2VPN][SAFI_EVPN], flag))
-		return;
-
-	if (BGP_DEBUG(vpn, VPN_LEAK_FROM_VRF) || BGP_DEBUG(vpn, VPN_LEAK_TO_VRF))
-		zlog_debug("vrf %s: disable skip-evpn-imported for afi %s; advertising %u",
-			   bgp_vrf->name_pretty, afi2str(afi),
-			   advertise_type5_routes_bestpath(bgp_vrf, afi, safi) ||
-				   advertise_type5_routes_multipath(bgp_vrf, afi, safi));
-
-	UNSET_FLAG(bgp_vrf->af_flags[AFI_L2VPN][SAFI_EVPN], flag);
-
-	/* Re-originate paths that were suppressed. */
-	if (advertise_type5_routes_bestpath(bgp_vrf, afi, safi) ||
-	    advertise_type5_routes_multipath(bgp_vrf, afi, safi))
-		bgp_evpn_advertise_type5_routes(bgp_vrf, afi, safi);
+	if (name ? bound->name && !strcmp(bound->name, name) : !bound->name)
+		return false;
+	if (bound->name) {
+		XFREE(MTYPE_ROUTE_MAP_NAME, bound->name);
+		route_map_counter_decrement(bound->map);
+	}
+	bound->name = name ? XSTRDUP(MTYPE_ROUTE_MAP_NAME, name) : NULL;
+	bound->map = name ? route_map_lookup_by_name(name) : NULL;
+	if (name)
+		route_map_counter_increment(bound->map);
+	return true;
 }
 
 enum bgp_cfg_result bgp_evpn_advertise_type5_set(struct bgp *bgp_vrf, afi_t afi, safi_t safi,
@@ -576,135 +566,46 @@ enum bgp_cfg_result bgp_evpn_advertise_type5_set(struct bgp *bgp_vrf, afi_t afi,
 						 bool skip_evpn_imported)
 {
 	bgp_commit_hold_scope(); /* one command, one transaction */
-	int rmap_changed = 0;
-	enum overlay_index_type oly = gateway_ip ? OVERLAY_INDEX_GATEWAY_IP
-						 : OVERLAY_INDEX_TYPE_NONE;
-	bool adv_flag_changed = false;
+	uint16_t *flags = &bgp_vrf->af_flags[AFI_L2VPN][SAFI_EVPN];
+	uint16_t suppress_flag = bgp_evpn_suppress_import_from_evpn_flag(afi);
 	uint16_t flag_oi_none, flag_oi_gw_ip;
-	uint16_t suppress_flag;
-	bool has_flag_oi_none, has_flag_oi_gw_ip;
-	bool was_advertising;
-	bool skip_evpn_imported_newly_enabled = false;
-	int debug = BGP_DEBUG(vpn, VPN_LEAK_FROM_VRF) || BGP_DEBUG(vpn, VPN_LEAK_TO_VRF);
+	bool gateway_on, changed;
 
-	if (rmap_name) {
-		if (!bgp_vrf->adv_cmd_rmap[afi][safi].name)
-			rmap_changed = 1;
-		else if (strcmp(rmap_name, bgp_vrf->adv_cmd_rmap[afi][safi].name) != 0)
-			rmap_changed = 1;
+	if (afi == AFI_IP) {
+		flag_oi_none = BGP_L2VPN_EVPN_ADV_IPV4_UNICAST;
+		flag_oi_gw_ip = BGP_L2VPN_EVPN_ADV_IPV4_UNICAST_GW_IP;
+	} else {
+		flag_oi_none = BGP_L2VPN_EVPN_ADV_IPV6_UNICAST;
+		flag_oi_gw_ip = BGP_L2VPN_EVPN_ADV_IPV6_UNICAST_GW_IP;
 	}
 
-	if (safi == SAFI_UNICAST) {
-		if (afi == AFI_IP) {
-			flag_oi_none = BGP_L2VPN_EVPN_ADV_IPV4_UNICAST;
-			flag_oi_gw_ip = BGP_L2VPN_EVPN_ADV_IPV4_UNICAST_GW_IP;
-		} else {
-			flag_oi_none = BGP_L2VPN_EVPN_ADV_IPV6_UNICAST;
-			flag_oi_gw_ip = BGP_L2VPN_EVPN_ADV_IPV6_UNICAST_GW_IP;
-		}
-		suppress_flag = bgp_evpn_suppress_import_from_evpn_flag(afi);
-	} else { /* SAFI_MPLS_VPN */
-		if (afi == AFI_IP)
-			flag_oi_none = BGP_L2VPN_EVPN_ADV_IPV4_VPN;
-		else
-			flag_oi_none = BGP_L2VPN_EVPN_ADV_IPV6_VPN;
-		flag_oi_gw_ip = 0;
-		suppress_flag = 0;
+	/* an option that is left out stays as it is configured */
+	gateway_on = gateway_ip && !CHECK_FLAG(*flags, flag_oi_gw_ip);
+	changed = gateway_on || !CHECK_FLAG(*flags, flag_oi_none | flag_oi_gw_ip);
+	if (gateway_on) {
+		UNSET_FLAG(*flags, flag_oi_none);
+		SET_FLAG(*flags, flag_oi_gw_ip);
+	} else if (changed) {
+		SET_FLAG(*flags, flag_oi_none);
 	}
-
-	has_flag_oi_none = CHECK_FLAG(bgp_vrf->af_flags[AFI_L2VPN][SAFI_EVPN], flag_oi_none);
-	has_flag_oi_gw_ip = CHECK_FLAG(bgp_vrf->af_flags[AFI_L2VPN][SAFI_EVPN], flag_oi_gw_ip);
-	was_advertising = has_flag_oi_none || has_flag_oi_gw_ip;
-	skip_evpn_imported_newly_enabled = skip_evpn_imported &&
-					   !CHECK_FLAG(bgp_vrf->af_flags[AFI_L2VPN][SAFI_EVPN],
-						       suppress_flag);
-
-	/* Omitting gateway-ip leaves the overlay index as configured, so the
-	 * mode only ever moves to gateway-ip here. Use
-	 * "no advertise <afi> unicast gateway-ip" to drop back to no overlay
-	 * index.
-	 */
-	adv_flag_changed = oly == OVERLAY_INDEX_GATEWAY_IP && !has_flag_oi_gw_ip;
-
-	if (was_advertising && !adv_flag_changed && !rmap_changed &&
-	    !skip_evpn_imported_newly_enabled) {
-		/* The supplied options are already configured. */
+	if (skip_evpn_imported && !CHECK_FLAG(*flags, suppress_flag)) {
+		SET_FLAG(*flags, suppress_flag);
+		changed = true;
+	}
+	if (rmap_name && type5_map_bind(bgp_vrf, afi, safi, rmap_name))
+		changed = true;
+	if (!changed)
 		return BGP_CFG_OK;
-	}
 
-	if (debug)
-		zlog_debug("%s: vrf %s afi %s safi %s overlay-index %d route-map %u rmap-changed %u advertise-flag-changed %u skip-newly-enabled %u skip-requested %u was-advertising %u oi-none %u oi-gateway-ip %u",
-			   __func__, bgp_vrf->name_pretty, afi2str(afi), safi2str(safi), oly,
-			   !!rmap_name, rmap_changed, adv_flag_changed,
-			   skip_evpn_imported_newly_enabled, !!skip_evpn_imported, was_advertising,
-			   has_flag_oi_none, has_flag_oi_gw_ip);
+	if (BGP_DEBUG(vpn, VPN_LEAK_FROM_VRF) || BGP_DEBUG(vpn, VPN_LEAK_TO_VRF))
+		zlog_debug("%s: vrf %s afi %s gateway-ip %u route-map %s skip-evpn-imported %u",
+			   __func__, bgp_vrf->name_pretty, afi2str(afi), gateway_ip,
+			   rmap_name ? rmap_name : "-", skip_evpn_imported);
 
-	if (was_advertising && (rmap_changed || adv_flag_changed)) {
-		/* If either of these are changed, then FRR needs to withdraw
-		 * already advertised type5 routes. This needs to be done
-		 * before actually changing the flags, for proper addpath
-		 * handling in the withdraw logic.
-		 */
-		bgp_evpn_withdraw_type5_routes(bgp_vrf, afi, safi);
-	}
-
-	/* Enabling skip-evpn-imported drains exactly the EVPN-derived Type-5
-	 * routes, instead of withdrawing everything this VRF advertises and
-	 * re-originating the remainder. Omitting the option leaves it as
-	 * configured, so it is only ever set here.
-	 */
-	if (skip_evpn_imported_newly_enabled) {
-		if (was_advertising)
-			bgp_evpn_withdraw_imported_type5_leaked_routes(bgp_vrf, afi);
-		SET_FLAG(bgp_vrf->af_flags[AFI_L2VPN][SAFI_EVPN], suppress_flag);
-	}
-
-	if (rmap_changed && bgp_vrf->adv_cmd_rmap[afi][safi].name) {
-		XFREE(MTYPE_ROUTE_MAP_NAME, bgp_vrf->adv_cmd_rmap[afi][safi].name);
-		route_map_counter_decrement(bgp_vrf->adv_cmd_rmap[afi][safi].map);
-		bgp_vrf->adv_cmd_rmap[afi][safi].name = NULL;
-		bgp_vrf->adv_cmd_rmap[afi][safi].map = NULL;
-	}
-
-	if (adv_flag_changed) {
-		/* This is modify case from no overlay index to gateway-ip */
-		UNSET_FLAG(bgp_vrf->af_flags[AFI_L2VPN][SAFI_EVPN], flag_oi_none);
-		SET_FLAG(bgp_vrf->af_flags[AFI_L2VPN][SAFI_EVPN], flag_oi_gw_ip);
-	} else if (!was_advertising) {
-		/* Type-5 export is enabled for the first time, without an
-		 * overlay index. So no need to reset any flag.
-		 */
-		SET_FLAG(bgp_vrf->af_flags[AFI_L2VPN][SAFI_EVPN], flag_oi_none);
-	}
-
-	if (adv_flag_changed)
-		/* Generate/cleanup addpath ids */
+	/* the path ids of the routes in gateway mode */
+	if (gateway_on)
 		bgp_addpath_type_changed(bgp_vrf);
-
-	/* set the route-map for advertise command */
-	if (rmap_name) {
-		/* Only allocate/update if the route-map name is different */
-		if (!bgp_vrf->adv_cmd_rmap[afi][safi].name ||
-		    strcmp(bgp_vrf->adv_cmd_rmap[afi][safi].name, rmap_name) != 0) {
-			if (bgp_vrf->adv_cmd_rmap[afi][safi].name) {
-				XFREE(MTYPE_ROUTE_MAP_NAME, bgp_vrf->adv_cmd_rmap[afi][safi].name);
-				route_map_counter_decrement(bgp_vrf->adv_cmd_rmap[afi][safi].map);
-			}
-			bgp_vrf->adv_cmd_rmap[afi][safi].name = XSTRDUP(MTYPE_ROUTE_MAP_NAME,
-									rmap_name);
-			bgp_vrf->adv_cmd_rmap[afi][safi].map = route_map_lookup_by_name(rmap_name);
-			route_map_counter_increment(bgp_vrf->adv_cmd_rmap[afi][safi].map);
-		}
-	}
-
-	/* Run the advertise walk after first enabling Type-5 export, changing
-	 * the route-map, or changing the overlay-index mode. Enabling
-	 * skip-evpn-imported only withdraws EVPN-derived Type-5 routes.
-	 */
-	if ((advertise_type5_routes_bestpath(bgp_vrf, afi, safi) ||
-	     advertise_type5_routes_multipath(bgp_vrf, afi, safi)) &&
-	    (!was_advertising || rmap_changed || adv_flag_changed))
-		bgp_evpn_advertise_type5_routes(bgp_vrf, afi, safi);
+	bgp_evpn_type5_vrf_pass(bgp_vrf);
 	return BGP_CFG_OK;
 }
 
@@ -713,91 +614,50 @@ enum bgp_cfg_result bgp_evpn_advertise_type5_unset(struct bgp *bgp_vrf, afi_t af
 						   bool skip_evpn_imported)
 {
 	bgp_commit_hold_scope(); /* one command, one transaction */
+	uint16_t *flags = &bgp_vrf->af_flags[AFI_L2VPN][SAFI_EVPN];
+	uint16_t suppress_flag = bgp_evpn_suppress_import_from_evpn_flag(afi);
+	const char *bound = bgp_vrf->adv_cmd_rmap[afi][safi].name;
 	uint16_t flag_oi_none, flag_oi_gw_ip;
-	uint16_t suppress_flag;
-	bool has_flag_oi_none, has_flag_oi_gw_ip;
+	bool was_on, was_gateway, changed = false;
 
-	if (safi == SAFI_UNICAST) {
-		if (afi == AFI_IP) {
-			flag_oi_none = BGP_L2VPN_EVPN_ADV_IPV4_UNICAST;
-			flag_oi_gw_ip = BGP_L2VPN_EVPN_ADV_IPV4_UNICAST_GW_IP;
-		} else {
-			flag_oi_none = BGP_L2VPN_EVPN_ADV_IPV6_UNICAST;
-			flag_oi_gw_ip = BGP_L2VPN_EVPN_ADV_IPV6_UNICAST_GW_IP;
-		}
-	} else { /* SAFI_MPLS_VPN */
-		if (afi == AFI_IP)
-			flag_oi_none = BGP_L2VPN_EVPN_ADV_IPV4_VPN;
-		else
-			flag_oi_none = BGP_L2VPN_EVPN_ADV_IPV6_VPN;
-		flag_oi_gw_ip = 0;
+	if (afi == AFI_IP) {
+		flag_oi_none = BGP_L2VPN_EVPN_ADV_IPV4_UNICAST;
+		flag_oi_gw_ip = BGP_L2VPN_EVPN_ADV_IPV4_UNICAST_GW_IP;
+	} else {
+		flag_oi_none = BGP_L2VPN_EVPN_ADV_IPV6_UNICAST;
+		flag_oi_gw_ip = BGP_L2VPN_EVPN_ADV_IPV6_UNICAST_GW_IP;
 	}
-	suppress_flag = bgp_evpn_suppress_import_from_evpn_flag(afi);
-	has_flag_oi_none = CHECK_FLAG(bgp_vrf->af_flags[AFI_L2VPN][SAFI_EVPN], flag_oi_none);
-	has_flag_oi_gw_ip = CHECK_FLAG(bgp_vrf->af_flags[AFI_L2VPN][SAFI_EVPN], flag_oi_gw_ip);
+	was_on = CHECK_FLAG(*flags, flag_oi_none | flag_oi_gw_ip);
+	was_gateway = CHECK_FLAG(*flags, flag_oi_gw_ip);
 
 	/* Remove the named advertise options and keep Type-5 export enabled. */
 	if (skip_evpn_imported || rmap_name || gateway_ip) {
-		if (skip_evpn_imported)
-			bgp_evpn_clear_suppress_import_from_evpn(bgp_vrf, afi, safi);
-
-		if (rmap_name && bgp_vrf->adv_cmd_rmap[afi][safi].name &&
-		    strcmp(bgp_vrf->adv_cmd_rmap[afi][safi].name, rmap_name) == 0) {
-			bgp_evpn_withdraw_type5_routes(bgp_vrf, afi, safi);
-			XFREE(MTYPE_ROUTE_MAP_NAME, bgp_vrf->adv_cmd_rmap[afi][safi].name);
-			route_map_counter_decrement(bgp_vrf->adv_cmd_rmap[afi][safi].map);
-			bgp_vrf->adv_cmd_rmap[afi][safi].name = NULL;
-			bgp_vrf->adv_cmd_rmap[afi][safi].map = NULL;
-
-			/* Re-advertise without the removed route-map when Type-5
-			 * export remains enabled in normal or gateway-IP
-			 * overlay-index mode.
-			 */
-			if (has_flag_oi_none || has_flag_oi_gw_ip)
-				bgp_evpn_advertise_type5_routes(bgp_vrf, afi, safi);
+		if (skip_evpn_imported && CHECK_FLAG(*flags, suppress_flag)) {
+			UNSET_FLAG(*flags, suppress_flag);
+			changed = true;
 		}
-
-		if (gateway_ip && has_flag_oi_gw_ip) {
-			/* Drop back to no overlay index. Type-5 export stays
-			 * enabled, so the routes are re-originated without a
-			 * gateway IP.
-			 */
-			bgp_evpn_withdraw_type5_routes(bgp_vrf, afi, safi);
-			UNSET_FLAG(bgp_vrf->af_flags[AFI_L2VPN][SAFI_EVPN], flag_oi_gw_ip);
-			SET_FLAG(bgp_vrf->af_flags[AFI_L2VPN][SAFI_EVPN], flag_oi_none);
-			/* Cleanup addpath IDs allocated for the overlay index */
+		if (rmap_name && bound && !strcmp(bound, rmap_name))
+			changed = type5_map_bind(bgp_vrf, afi, safi, NULL) || changed;
+		if (gateway_ip && was_gateway) {
+			UNSET_FLAG(*flags, flag_oi_gw_ip);
+			SET_FLAG(*flags, flag_oi_none);
+			/* the path ids that only the gateway IP needed */
 			bgp_addpath_type_changed(bgp_vrf);
-			bgp_evpn_advertise_type5_routes(bgp_vrf, afi, safi);
+			changed = true;
 		}
-
+		if (changed)
+			bgp_evpn_type5_vrf_pass(bgp_vrf);
 		return BGP_CFG_OK;
 	}
 
-	/* if we are not advertising ipv4/ipv6 prefix as type-5, nothing to do */
-	if (has_flag_oi_none || has_flag_oi_gw_ip) {
-		bgp_evpn_withdraw_type5_routes(bgp_vrf, afi, safi);
-
-		UNSET_FLAG(bgp_vrf->af_flags[AFI_L2VPN][SAFI_EVPN], flag_oi_none);
-		UNSET_FLAG(bgp_vrf->af_flags[AFI_L2VPN][SAFI_EVPN], flag_oi_gw_ip);
-
-		/* cleanup addpath IDs if evpn export was the only consumer */
-		if (has_flag_oi_gw_ip)
-			bgp_addpath_type_changed(bgp_vrf);
-	}
-
-	/* Type-5 export is disabled entirely, so clear skip-evpn-imported
-	 * along with all other advertise options.
-	 */
-	if (safi == SAFI_UNICAST)
-		UNSET_FLAG(bgp_vrf->af_flags[AFI_L2VPN][SAFI_EVPN], suppress_flag);
-
-	/* clear the route-map information for advertise ipv4/ipv6 unicast */
-	if (bgp_vrf->adv_cmd_rmap[afi][safi].name) {
-		XFREE(MTYPE_ROUTE_MAP_NAME, bgp_vrf->adv_cmd_rmap[afi][safi].name);
-		route_map_counter_decrement(bgp_vrf->adv_cmd_rmap[afi][safi].map);
-		bgp_vrf->adv_cmd_rmap[afi][safi].name = NULL;
-		bgp_vrf->adv_cmd_rmap[afi][safi].map = NULL;
-	}
+	/* Off with every option of it. */
+	UNSET_FLAG(*flags, flag_oi_none | flag_oi_gw_ip | suppress_flag);
+	(void)type5_map_bind(bgp_vrf, afi, safi, NULL);
+	if (was_gateway)
+		bgp_addpath_type_changed(bgp_vrf);
+	/* no peer keeps a route until a selection that waits has run */
+	if (was_on)
+		bgp_evpn_type5_sources_remove(bgp_vrf, afi);
 
 	return BGP_CFG_OK;
 }

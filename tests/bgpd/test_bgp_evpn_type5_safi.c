@@ -6,10 +6,9 @@
 /*
  * Which families of an IP-VRF are sources of its IP prefix routes: the
  * unicast family of the address family it advertises, in either mode (the
- * best path, or every path under gateway-ip), and the VPN family where it
- * advertises VPN routes. A path of another SAFI of the same AFI (multicast,
- * labeled unicast, flowspec) arrives through the same code and is never
- * one, whatever is advertised.
+ * best path, or every path under gateway-ip). A path of another SAFI of the
+ * same AFI (VPN, multicast, labeled unicast, flowspec) arrives through the
+ * same code and is never one, whatever is advertised.
  */
 
 #include <zebra.h>
@@ -32,8 +31,9 @@ static void check(const char *name, bool got, bool want)
 		failed = 1;
 }
 
-/* the SAFIs of an address family besides unicast and VPN */
-static const safi_t others[] = { SAFI_MULTICAST, SAFI_LABELED_UNICAST, SAFI_FLOWSPEC };
+/* the SAFIs of an address family besides unicast */
+static const safi_t others[] = { SAFI_MPLS_VPN, SAFI_MULTICAST, SAFI_LABELED_UNICAST,
+				 SAFI_FLOWSPEC };
 
 static void family(struct bgp *bgp_vrf, afi_t afi, uint16_t best, uint16_t gw_ip, const char *name)
 {
@@ -66,7 +66,6 @@ static void family(struct bgp *bgp_vrf, afi_t afi, uint16_t best, uint16_t gw_ip
 int main(int argc, char **argv)
 {
 	static struct bgp bgp_vrf;
-	uint16_t *flags = &bgp_vrf.af_flags[AFI_L2VPN][SAFI_EVPN];
 
 	bgp_vrf.l3vni = 4001;
 	family(&bgp_vrf, AFI_IP, BGP_L2VPN_EVPN_ADV_IPV4_UNICAST,
@@ -74,13 +73,5 @@ int main(int argc, char **argv)
 	family(&bgp_vrf, AFI_IP6, BGP_L2VPN_EVPN_ADV_IPV6_UNICAST,
 	       BGP_L2VPN_EVPN_ADV_IPV6_UNICAST_GW_IP, "ipv6");
 
-	*flags = BGP_L2VPN_EVPN_ADV_IPV4_VPN;
-	check("ipv4 vpn: a source",
-	      advertise_type5_routes_bestpath(&bgp_vrf, AFI_IP, SAFI_MPLS_VPN), true);
-	check("ipv4 vpn advertised: unicast and multicast no source",
-	      advertise_type5_routes_bestpath(&bgp_vrf, AFI_IP, SAFI_UNICAST) ||
-		      advertise_type5_routes_bestpath(&bgp_vrf, AFI_IP, SAFI_MULTICAST),
-	      false);
-	*flags = 0;
 	return failed;
 }
