@@ -359,6 +359,7 @@ tests/lib/test_profile_show.c
 tests/lib/test_routemap_clauses.c
 tests/lib/test_routemap_deps.c
 tests/lib/test_routemap_runtime.c
+tests/lib/test_routemap_set_order.c
 tests/lib/test_system_model.c
 tests/lib/test_system_rules.c
 tests/lib/test_vrf_info.c
@@ -383,6 +384,7 @@ tests/mgmtd/test_mgmt_mdcli_root_list.c
 tests/mgmtd/test_mgmt_owner.c
 tests/mgmtd/test_mgmt_stage.c
 tests/mgmtd/test_mgmt_stage_table.c
+tests/ospfd/test_ospf_routemap_metric.c
 tests/pathd/test_srte_policy_name.c
 tests/staticd/test_static_backend.c
 tests/staticd/test_static_model_bfd_session.c

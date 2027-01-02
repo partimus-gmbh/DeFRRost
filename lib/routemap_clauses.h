@@ -131,15 +131,18 @@ enum routemap_clause_hook {
 #define ROUTEMAP_CLAUSE_F_RIB_SET 0x08
 
 /*
- * The order in which the set clauses of one entry run:
- * per attribute the clauses that clear it before those that replace it
- * before those that add to it, whatever the order of the edits. A match
- * clause has no rank.
+ * The order in which the set clauses of one entry run: the clauses that
+ * clear an attribute, then the bounds, then those that replace an
+ * attribute, then those that add to one, whatever the order of the edits,
+ * and within a rank by the name of the identity (routemap_clause_set_cmp()).
+ * A match clause has no rank.
  */
 enum routemap_set_rank {
 	ROUTEMAP_RANK_NONE = 0,
 	/* none, delete, exclude */
 	ROUTEMAP_RANK_CLEAR,
+	/* a bound that the clause which writes the attribute reads */
+	ROUTEMAP_RANK_BOUND,
 	/* a value that takes the attribute's place */
 	ROUTEMAP_RANK_REPLACE,
 	/* additive, add, prepend: a value merged into the attribute */
@@ -228,9 +231,24 @@ extern const struct lyd_node *routemap_clause_dnode_find(const struct lyd_node *
 							 const char *path);
 
 /*
- * The order of two set clauses of one entry (the columns rank and
- * attribute): negative when a runs before b, positive after, 0 when
- * their order does not matter (different attributes, or one rank).
+ * The row whose place a set rule of the library's engine takes: the first
+ * that installs the rule command named rule. NULL for a command that no
+ * set clause installs. Rows that share a rule never stand in one entry
+ * (routemap_clauses_share_rule()), so one place is enough for them.
+ */
+extern const struct routemap_clause *routemap_clause_by_set_rule(const char *rule);
+/*
+ * The order in which two set clauses of one entry run: negative when a
+ * runs before b, positive after, 0 only for a row and itself. The rank
+ * decides, then the name of the identity, then its module. The name is
+ * what libyang sorts the list set-action by: within a rank the clauses run
+ * as they stand in the configuration. NULL, a rule without a row, runs
+ * after every row, 0 against NULL.
+ *
+ * Clauses of one rank that write one attribute, or of which one reads what
+ * the other writes, are settled by their names. A new clause has to be
+ * right at the place its name gives it; tests/lib/test_routemap_set_order.c
+ * lists these groups.
  */
 extern int routemap_clause_set_cmp(const struct routemap_clause *a,
 				   const struct routemap_clause *b);

@@ -109,11 +109,11 @@ const struct routemap_clause routemap_clauses[] = {
 	  OPS("value|add-metric|subtract-metric|use-round-trip-time|add-round-trip-time|"
 	      "subtract-round-trip-time|use-igp|use-aigp"),
 	  RANK(REPLACE, "metric"), .flags = F_RIB },
-	/* a bound on the metric the other clauses leave: after them */
+	/* set-metric cuts its value to the bounds: they are set before it */
 	{ MOD_RM, "set-min-metric", CL_SET, "min-metric", D_OSPF, HOOK(SET_MIN_METRIC),
-	  OPS("min-metric"), RANK(ADD, "metric") },
+	  OPS("min-metric"), RANK(BOUND, "metric") },
 	{ MOD_RM, "set-max-metric", CL_SET, "max-metric", D_OSPF, HOOK(SET_MAX_METRIC),
-	  OPS("max-metric"), RANK(ADD, "metric") },
+	  OPS("max-metric"), RANK(BOUND, "metric") },
 	{ MOD_RM, "set-tag", CL_SET, "tag",
 	  D_BGP | D_OSPF | D_OSPF6, HOOK(SET_TAG), OPS("tag"),
 	  RANK(REPLACE, "tag"), .flags = F_RIB },
@@ -226,7 +226,10 @@ const struct routemap_clause routemap_clauses[] = {
 	{ MOD_BGP, "as-path-replace", CL_SET, "as-path replace", D_BGP, L_BGP(AS_PATH),
 	  .flags = ROUTEMAP_CLAUSE_F_LIST_FORM, OPS("replace-as-path"),
 	  RANK(REPLACE, "as-path") },
-	/* one rule for none, a value and additive: ranked by the value */
+	/*
+	 * One rule for none, a value and additive: ranked by the value. Its
+	 * name puts it after comm-list-replace, which additive adds to.
+	 */
 	{ MOD_BGP, "set-community", CL_SET, "community", D_BGP,
 	  OPS("community-none|community-string"), RANK(REPLACE, "community") },
 	{ MOD_BGP, "set-large-community", CL_SET, "large-community", D_BGP,
@@ -530,12 +533,27 @@ bool routemap_clause_dnode_has(const char *path, void *node)
 	       !routemap_clause_dnode_false(path, node);
 }
 
+const struct routemap_clause *routemap_clause_by_set_rule(const char *rule)
+{
+	size_t i;
+
+	for (i = 0; i < routemap_clauses_count; i++)
+		if (routemap_clauses[i].kind == ROUTEMAP_CLAUSE_SET &&
+		    !strcmp(routemap_clauses[i].rule, rule))
+			return &routemap_clauses[i];
+	return NULL;
+}
+
 int routemap_clause_set_cmp(const struct routemap_clause *a, const struct routemap_clause *b)
 {
-	if (a->rank == ROUTEMAP_RANK_NONE || b->rank == ROUTEMAP_RANK_NONE || !a->attribute ||
-	    !b->attribute || strcmp(a->attribute, b->attribute))
-		return 0;
-	return (int)a->rank - (int)b->rank;
+	int cmp;
+
+	if (!a || !b)
+		return (a == NULL) - (b == NULL);
+	if (a->rank != b->rank)
+		return a->rank < b->rank ? -1 : 1;
+	cmp = strcmp(a->identity, b->identity);
+	return cmp ? cmp : strcmp(a->module, b->module);
 }
 
 bool routemap_clauses_share_rule(const struct routemap_clause *a, const struct routemap_clause *b)

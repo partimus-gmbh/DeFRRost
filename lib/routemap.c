@@ -12,6 +12,7 @@
 #include "prefix.h"
 #include "vty.h"
 #include "routemap.h"
+#include "routemap_clauses.h"
 #include "command.h"
 #include "log.h"
 #include "hash.h"
@@ -1520,7 +1521,7 @@ bool route_map_rule_compiles(bool set, const char *name, const char *arg)
 	return true;
 }
 
-/* Add match and set rule to rule list. */
+/* Add a match rule to the rule list, last. */
 static void route_map_rule_add(struct route_map_rule_list *list,
 			       struct route_map_rule *rule)
 {
@@ -1531,6 +1532,32 @@ static void route_map_rule_add(struct route_map_rule_list *list,
 	else
 		list->head = rule;
 	list->tail = rule;
+}
+
+/*
+ * Put a set rule at its place: this alone decides the order in which the
+ * sets of an entry run, no caller sorts. It is the order of the clause
+ * inventory, whatever the order of the arrivals. A rule whose command is
+ * no clause of the inventory runs after those that are, in the order of
+ * arrival; no daemon installs such a command.
+ */
+static void route_map_set_rule_insert(struct route_map_rule_list *list, struct route_map_rule *rule)
+{
+	struct route_map_rule *prev = list->tail;
+
+	while (prev && routemap_clause_set_cmp(rule->clause, prev->clause) < 0)
+		prev = prev->prev;
+
+	rule->prev = prev;
+	rule->next = prev ? prev->next : list->head;
+	if (rule->next)
+		rule->next->prev = rule;
+	else
+		list->tail = rule;
+	if (prev)
+		prev->next = rule;
+	else
+		list->head = rule;
 }
 
 static route_map_event_t get_route_map_delete_event(route_map_event_t type);
@@ -1909,8 +1936,8 @@ enum rmap_compile_rets route_map_add_set(struct route_map_index *index,
 	else
 		rule->rule_str = NULL;
 
-	/* Add new route match rule to linked list. */
-	route_map_rule_add(&index->set_list, rule);
+	rule->clause = routemap_clause_by_set_rule(cmd->str);
+	route_map_set_rule_insert(&index->set_list, rule);
 
 	/* a set rule that names a list depends on it as a match does */
 	if (set_arg && cmd->func_get_dependency)

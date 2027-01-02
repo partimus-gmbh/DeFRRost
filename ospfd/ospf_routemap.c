@@ -481,6 +481,10 @@ route_set_min_metric(void *rule, const struct prefix *prefix, void *object)
 	if (ei->min_metric > OSPF_LS_INFINITY)
 		ei->min_metric = OSPF_LS_INFINITY;
 
+	/* the bound set last holds: a lower maximum gives way */
+	if (ei->max_metric < ei->min_metric)
+		ei->max_metric = ei->min_metric;
+
 	if ((uint32_t)ROUTEMAP_METRIC(ei) < ei->min_metric)
 		ROUTEMAP_METRIC(ei) = ei->min_metric;
 
@@ -535,6 +539,10 @@ route_set_max_metric(void *rule, const struct prefix *prefix, void *object)
 
 	if (ei->max_metric > OSPF_LS_INFINITY)
 		ei->max_metric = OSPF_LS_INFINITY;
+
+	/* the bound set last holds: a higher minimum gives way */
+	if (ei->min_metric > ei->max_metric)
+		ei->min_metric = ei->max_metric;
 
 	if ((uint32_t)ROUTEMAP_METRIC(ei) > ei->max_metric)
 		ROUTEMAP_METRIC(ei) = ei->max_metric;
