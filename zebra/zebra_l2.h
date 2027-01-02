@@ -245,6 +245,9 @@ extern void zebra_l2_upper_drop(struct zebra_if *zif);
  */
 extern void zebra_l2_uppers_walk(ifindex_t lower, vlanid_t vlan,
 				 int (*func)(struct interface *ifp, void *arg), void *arg);
+/* The same for the MAC-VLANs and the VLAN devices of every VLAN on lower */
+extern void zebra_l2_uppers_walk_all(ifindex_t lower,
+				     int (*func)(struct interface *ifp, void *arg), void *arg);
 extern void zebra_l2_vlanif_update(struct interface *ifp,
 				   const struct zebra_l2info_vlan *vlan_info);
 extern void zebra_l2_greif_add_update(struct interface *ifp,

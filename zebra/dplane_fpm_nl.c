@@ -1254,14 +1254,14 @@ struct fpm_rmac_arg {
 static void fpm_enqueue_rmac_table(struct hash_bucket *bucket, void *arg)
 {
 	struct fpm_rmac_arg *fra = arg;
-	const struct zebra_mac *zrmac = bucket->data;
+	const struct zebra_rmac *zrmac = bucket->data;
 	const struct zevpn_binding *binding = fra->zl3vni->binding;
 	const struct zfdb_br_obj *obj;
 	struct zevpn_facts facts;
 	struct zfdb_key key;
 
-	/* Entry already sent. */
-	if (CHECK_FLAG(zrmac->flags, ZEBRA_MAC_FPM_SENT) || !fra->complete)
+	/* The peer does not take more now, the walk begins again. */
+	if (!fra->complete)
 		return;
 
 	/* Of a row that was not told of yet the peer hears when it is written. */
@@ -1378,28 +1378,9 @@ static void fpm_rib_reset(struct event *t)
 	event_add_event(zrouter.master, fpm_rib_send, fnc, 0, &fnc->t_ribwalk);
 }
 
-/*
- * The next three function will handle RMAC table reset.
- */
-static void fpm_unset_rmac_table(struct hash_bucket *bucket, void *arg)
-{
-	struct zebra_mac *zrmac = bucket->data;
-
-	UNSET_FLAG(zrmac->flags, ZEBRA_MAC_FPM_SENT);
-}
-
-static void fpm_unset_l3vni_table(struct hash_bucket *bucket, void *arg)
-{
-	struct zebra_l3vni *zl3vni = bucket->data;
-
-	hash_iterate(zl3vni->rmac_table, fpm_unset_rmac_table, zl3vni);
-}
-
 static void fpm_rmac_reset(struct event *t)
 {
 	struct fpm_nl_ctx *fnc = EVENT_ARG(t);
-
-	hash_iterate(zrouter.l3vni_table, fpm_unset_l3vni_table, NULL);
 
 	/* Schedule next event: send RMAC entries. */
 	event_add_event(zrouter.master, fpm_rmac_send, fnc, 0,

@@ -28,12 +28,14 @@
 
 #include "zebra/interface.h"
 #include "zebra/rib.h"
+#include "zebra/router-id.h"
 #include "zebra/table_manager.h"
 #include "zebra/zebra_backend.h"
 #include "zebra/zebra_dplane.h"
 #include "zebra/zebra_evpn_adapter.h"
 #include "zebra/zebra_evpn_place.h"
 #include "zebra/zebra_neigh.h"
+#include "zebra/zebra_nhg.h"
 #include "zebra/zebra_router.h"
 #include "zebra/zebra_vrf.h"
 #include "zebra/zebra_vxlan.h"
@@ -303,6 +305,98 @@ static void zebra_stops(unsigned int n)
 	assert(!serving(n));
 }
 
+/* ---- the same with a queue that is full ---- */
+
+/* What the ends of VRFs look at in the queue: each time all that is in it */
+__typeof__(meta_queue_free) __real_meta_queue_free, __wrap_meta_queue_free;
+
+static bool queue_counts;
+
+void __wrap_meta_queue_free(struct meta_queue *mq, struct zebra_vrf *zvrf)
+{
+	if (queue_counts)
+		work += mq->size;
+	__real_meta_queue_free(mq, zvrf);
+}
+
+#define QUEUED_OF_EACH 4
+
+/* Route k of tenant i, with nowhere to go: it needs no device */
+static void route_said(unsigned int i, unsigned int k)
+{
+	struct nexthop nh = { .vrf_id = VRF_OF(i),
+			      .type = NEXTHOP_TYPE_BLACKHOLE,
+			      .bh_type = BLACKHOLE_NULL };
+	struct prefix p = { .family = AF_INET, .prefixlen = 32 };
+
+	p.u.prefix4.s_addr = htonl(0x0a000000 + (i << 8) + k);
+	rib_add(AFI_IP, SAFI_UNICAST, VRF_OF(i), ZEBRA_ROUTE_KERNEL, 0, 0, &p, NULL, &nh, 0,
+		VRF_OF(i), 0, 0, 0, 0, false, false);
+}
+
+/*
+ * Of each tenant in the queue: routes that are to be decided, routes nobody has
+ * read yet and MACs that bgpd takes back. No VRF has these, they name the instance.
+ */
+static void queue_is_filled(unsigned int n)
+{
+	const struct ethaddr mac = { { 2, 0, 0, 0, 0, 1 } };
+	const struct zserv client = { .proto = ZEBRA_ROUTE_BGP };
+	const struct ipaddr none = {};
+	struct ipaddr vtep = { .ipa_type = IPADDR_V4 };
+
+	zrouter.nhgs = hash_create_size(8, zebra_nhg_hash_key, zebra_nhg_hash_equal, "groups");
+	zrouter.nhgs_id = hash_create_size(8, zebra_nhg_id_key, zebra_nhg_hash_id_equal,
+					   "groups by number");
+	queue_counts = true;
+	/* no pthread takes what goes to the dataplane, and the queue waits for that */
+	dplane_set_in_queue_limit(UINT32_MAX, true);
+	while (zebra_rib_meta_queue_size())
+		zrouter.ribq->spec.workfunc(zrouter.ribq, zrouter.mq);
+	vtep.ipaddr_v4.s_addr = htonl(0xc0000202);
+	for (unsigned int i = 1; i <= n; i++)
+		for (unsigned int k = 0; k < QUEUED_OF_EACH; k++)
+			route_said(i, k);
+	for (unsigned int left = n * QUEUED_OF_EACH; left; left--)
+		zrouter.ribq->spec.workfunc(zrouter.ribq, zrouter.mq);
+	assert(zebra_rib_meta_queue_size() == n * QUEUED_OF_EACH);
+	for (unsigned int i = 1; i <= n; i++) {
+		for (unsigned int k = 0; k < QUEUED_OF_EACH; k++) {
+			route_said(i, QUEUED_OF_EACH + k);
+			zebra_rib_queue_evpn_rem_macip_del(L3VNI_OF(i), 1, &mac, &none, &vtep,
+							   &client);
+		}
+	}
+	assert(zebra_rib_meta_queue_size() == 3 * n * QUEUED_OF_EACH);
+}
+
+static void queue_full_and_zebra_stops(unsigned int n)
+{
+	queue_is_filled(n);
+	work = 0;
+	zebra_stops(n);
+}
+
+/* The VRFs keep their routes: their tables end behind the dataplane, with their records */
+static void queue_full_and_zebra_stops_retained(unsigned int n)
+{
+	struct zebra_vrf *zvrf;
+	struct vrf *vrf;
+
+	queue_is_filled(n);
+	RB_FOREACH (vrf, vrf_name_head, &vrfs_by_name) {
+		zvrf = vrf->info;
+		SET_FLAG(zvrf->flags, ZEBRA_VRF_RETAIN);
+	}
+	work = 0;
+	zebra_stops(n);
+	/* what waits is done as long as the dataplane has work */
+	assert(zebra_rib_meta_queue_size() == 3 * n * QUEUED_OF_EACH);
+	/* zebra_vrf_new() did it for the others */
+	router_id_init(zebra_vrf_lookup_by_id(VRF_DEFAULT));
+	vrf_terminate();
+}
+
 /* The work of the event with n tenants, in a child of its own; 0: it failed */
 static unsigned int work_with(void (*event)(unsigned int n), unsigned int n)
 {
@@ -460,6 +554,45 @@ static void told_at_the_stop(void)
 		   "L3VNI_DEL vrf 1001 vni 10001; L3VNI_DEL vrf 1002 vni 10002; "
 		   "L3VNI_DEL vrf 1003 vni 10003; VRF_DELETE vrf 1001; VRF_DELETE vrf 1002; "
 		   "VRF_DELETE vrf 1003");
+}
+
+static void check_queued(const char *name, unsigned int want)
+{
+	char got[32], wanted[32];
+
+	snprintfrr(got, sizeof(got), "%u left", zebra_rib_meta_queue_size());
+	snprintfrr(wanted, sizeof(wanted), "%u left", want);
+	check(name, got, wanted);
+}
+
+/*
+ * A VRF that ends alone takes its routes out of the queue, bgpd's words wait for
+ * their turn. One more comes: a look at the routes that name the VRF.
+ */
+static void queue_when_one_ends(void)
+{
+	tenants(3);
+	queue_is_filled(3);
+	vrf_disable(vrf_lookup_by_id(VRF_OF(2)));
+	check_queued("queue: a VRF that ends alone takes its own", 7 * QUEUED_OF_EACH + 1);
+}
+
+/*
+ * All of them end. The words are for instances that ended in front of the VRFs,
+ * the routes for tables that end. What a client left behind is no VRF's.
+ */
+static void queue_when_zebra_ends(void)
+{
+	tenants(3);
+	queue_is_filled(3);
+	rib_queue_nhg_settle();
+	rib_add_gr_run(AFI_IP, VRF_DEFAULT, ZEBRA_ROUTE_BGP, 0, 1, 1);
+	rib_add_gr_run(AFI_IP, VRF_OF(3), ZEBRA_ROUTE_BGP, 0, 1, 0);
+	atomic_store_explicit(&zrouter.in_shutdown, true, memory_order_relaxed);
+	vrf_disable(vrf_lookup_by_id(VRF_OF(1)));
+	check_queued("queue: the first VRF takes all of it when zebra ends", 2);
+	vrf_iterate(vrf_disable);
+	check_queued("queue: what a client left behind stays", 2);
 }
 
 /* ---- no order of events leaves work for a look at every tenant ---- */
@@ -673,6 +806,12 @@ int main(int argc, char **argv)
 	check_work("the SVI of one of many tenants goes down and up", svi_down_and_up, false);
 	check_work("the VXLAN device of one of many tenants goes and comes", vxlan_goes_and_comes,
 		   false);
+	check_work("zebra ends with many tenants and a full queue", queue_full_and_zebra_stops,
+		   true);
+	check_work("zebra ends with a full queue and keeps the routes",
+		   queue_full_and_zebra_stops_retained, true);
+	in_child("queue: one VRF: the case ran to its end", queue_when_one_ends);
+	in_child("queue: all VRFs: the case ran to its end", queue_when_zebra_ends);
 	in_child("VRFs go: the case ran to its end", told_of_the_ends);
 	in_child("back within a turn: the case ran to its end", back_within_a_turn);
 	in_child("underlay: the case ran to its end", underlay_goes);

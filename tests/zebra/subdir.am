@@ -1212,7 +1212,7 @@ tests_zebra_test_zebra_evpn_neigh_wire_CPPFLAGS = $(TESTS_CPPFLAGS)
 tests_zebra_test_zebra_evpn_neigh_wire_LDFLAGS = $(AM_LDFLAGS) -Wl,--wrap=dplane_tagged_enqueue \
 	-Wl,--wrap=dplane_provider_enqueue_to_zebra \
 	-Wl,--wrap=dplane_local_neigh_add -Wl,--wrap=dplane_rem_neigh_delete \
-	-Wl,--wrap=hash_iterate
+	-Wl,--wrap=hash_iterate -Wl,--wrap=dplane_neigh_read_for_vlan
 tests_zebra_test_zebra_evpn_neigh_wire_LDADD = \
 	$(filter-out zebra/main.$(OBJEXT),$(am_zebra_zebra_OBJECTS)) \
 	$(nodist_zebra_zebra_OBJECTS) $(zebra_zebra_LDADD) -ldl
@@ -1483,7 +1483,7 @@ tests_zebra_test_zebra_evpn_tenants_LDFLAGS = $(AM_LDFLAGS) -Wl,--wrap=zserv_sen
 	-Wl,--wrap=dplane_fdb_read -Wl,--wrap=dplane_neigh_read \
 	-Wl,--wrap=dplane_ctx_get_evpn_replay_read -Wl,--wrap=zebra_rib_queue_evpn_look \
 	-Wl,--wrap=zevpn_place_decide -Wl,--wrap=typed_rb_next -Wl,--wrap=strcmp \
-	-Wl,--wrap=zevpn_touched -Wl,--wrap=zevpn_look_due
+	-Wl,--wrap=zevpn_touched -Wl,--wrap=zevpn_look_due -Wl,--wrap=meta_queue_free
 tests_zebra_test_zebra_evpn_tenants_LDADD = \
 	$(filter-out zebra/main.$(OBJEXT),$(am_zebra_zebra_OBJECTS)) \
 	$(nodist_zebra_zebra_OBJECTS) $(zebra_zebra_LDADD) -ldl

@@ -947,13 +947,13 @@ TRACEPOINT_EVENT(
 	frr_zebra,
 	evpn_dplane_remote_rmac_add,
 	TP_ARGS(
-		struct zebra_mac *, zrmac,
+		const struct ethaddr *, rmac_addr,
 		struct ipaddr*, vtep_ip,
 		vni_t, vni,
 		vlanid_t, vid,
 		const struct interface *, vxlan_if),
 	TP_FIELDS(
-		ctf_array(unsigned char, rmac, &zrmac->macaddr,
+		ctf_array(unsigned char, rmac, rmac_addr,
 			  sizeof(struct ethaddr))
 		ctf_array(unsigned char, vtep_ip, vtep_ip,
 			  sizeof(struct ipaddr))
@@ -969,13 +969,13 @@ TRACEPOINT_EVENT(
 	frr_zebra,
 	evpn_dplane_remote_rmac_del,
 	TP_ARGS(
-		struct zebra_mac *, zrmac,
+		const struct ethaddr *, rmac_addr,
 		struct ipaddr *, vtep_ip,
 		vni_t, vni,
 		vlanid_t, vid,
 		const struct interface *, vxlan_if),
 	TP_FIELDS(
-		ctf_array(unsigned char, rmac, &zrmac->macaddr,
+		ctf_array(unsigned char, rmac, rmac_addr,
 			  sizeof(struct ethaddr))
 		ctf_array(unsigned char, vtep_ip, vtep_ip,
 			  sizeof(struct ipaddr))

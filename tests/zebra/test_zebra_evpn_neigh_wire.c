@@ -44,6 +44,7 @@
 #include "zebra/zebra_backend.h"
 #include "zebra/zebra_dplane.h"
 #include "zebra/zebra_evpn.h"
+#include "zebra/zebra_evpn_adapter.h"
 #include "zebra/zebra_evpn_adapter_dev.h"
 #include "zebra/zebra_evpn_adv.h"
 #include "zebra/zebra_evpn_domain.h"
@@ -52,6 +53,7 @@
 #include "zebra/zebra_evpn_mh.h"
 #include "zebra/zebra_evpn_neigh.h"
 #include "zebra/zebra_evpn_neigh_row.h"
+#include "zebra/zebra_evpn_req.h"
 #include "zebra/zebra_evpn_vxlan.h"
 #include "zebra/zebra_l2.h"
 #include "zebra/zebra_l2_bridge_if.h"
@@ -260,6 +262,22 @@ static void row_told(const struct interface *ifp, const struct ipaddr *addr,
 	nl_attr_put(&msg.n, sizeof(msg), NDA_PROTOCOL, &protocol, sizeof(protocol));
 	nl_attr_put(&msg.n, sizeof(msg), NDA_EXT_FLAGS, &marks, sizeof(marks));
 	netlink_neigh_change(&msg.n);
+}
+
+/* The rows of a device are read again: how often, and whether the kernel answers */
+static unsigned int reads;
+static bool reads_are_answered;
+
+__typeof__(dplane_neigh_read_for_vlan) __wrap_dplane_neigh_read_for_vlan;
+
+enum zebra_dplane_result __wrap_dplane_neigh_read_for_vlan(struct zebra_ns *zns,
+							   const struct interface *ifp)
+{
+	reads++;
+	for (unsigned int i = 0; reads_are_answered && i < array_size(kernel); i++)
+		if (kernel[i].there && kernel[i].ifp == ifp)
+			row_told(ifp, &kernel[i].ip, &kernel[i].row, true);
+	return ZEBRA_DPLANE_REQUEST_QUEUED;
 }
 
 /* A row goes, whoever takes it: zebra hears it */
@@ -1272,6 +1290,38 @@ static void forgotten_when_the_bridge_ends(void)
 				       "all writes for rows of the bridge are taken back", 3);
 }
 
+static void nobody_reads(uint32_t id, struct zebra_dplane_ctx *ctx, void *arg)
+{
+}
+
+/* The tc filters of a device are asked for by its index as well */
+static void filters_queued_when_their_device_ends(void)
+{
+	const uint8_t cls = zevpn_req_register(nobody_reads, NULL);
+	struct zebra_tc_vlans_write vlans[ZEBRA_TC_VLANS_PLACES] = {};
+	const struct zebra_tc_own filter = {};
+
+	assert(cls != ZEVPN_REQ_CLASS_NONE);
+	zebra_tc_vlans_set(&vlans[ZEBRA_TC_VLANS_IN].put, 7);
+	for (unsigned int i = 0; i < 2; i++) {
+		const ifindex_t ifindex = i ? vx2->ifindex : vx->ifindex;
+
+		zevpn_req_tc(cls, DPLANE_TC_OWN_CLSACT, ifindex, NULL);
+		zevpn_req_tc(cls, DPLANE_TC_OWN_PUT, ifindex, &filter);
+		zevpn_req_tc(cls, DPLANE_TC_OWN_DELETE, ifindex, &filter);
+		zevpn_req_tc(cls, DPLANE_TC_OWN_LOOK, ifindex, NULL);
+		zevpn_req_tc_vlans(cls, ifindex, vlans);
+	}
+	taken_back("the filters are asked for", DPLANE_OP_TC_OWN, 0);
+	device_ends(vx2);
+	taken_back("those of the device that ended are taken back", DPLANE_OP_TC_OWN, 5);
+	device_told(vx2);
+	zevpn_req_tc(cls, DPLANE_TC_OWN_PUT, vx2->ifindex, &filter);
+	taken_back("the next device with the index gets its own", DPLANE_OP_TC_OWN, 5);
+	device_ends(vx2);
+	taken_back("until it ends", DPLANE_OP_TC_OWN, 6);
+}
+
 /* A write that a newer one replaces is not taken back: the kernel may have it */
 static void queued_when_the_wish_changes(void)
 {
@@ -1788,10 +1838,94 @@ static void next_hop_of_a_single_device_is_refused(void)
 	rows("its router has another MAC", "svi30 3 remote b, vxs 3 remote b");
 	kernel_drop(kernel_find(single->ifindex, &addr));
 	settle();
-	rows("the device goes down, and the kernel drops its rows", "svi30 3 remote b");
+	rows("the row on the device goes, not by zebra", "svi30 3 remote b, vxs 3 remote b");
+	kernel_has(single, 3, ZNEIGH_HOSTS, &mac_c, NUD_REACHABLE);
+	settle();
+	rows("somebody writes another MAC into it", "svi30 3 remote b, vxs 3 remote b");
 	zl3vni_svd_hold(tenant, true);
 	settle();
 	rows("it is up again", "svi30 3 remote b, vxs 3 remote b");
+}
+
+/* A row that is nobody's next hop: an earlier zebra's goes, somebody else's stays */
+static void other_rows_of_a_single_device(void)
+{
+	struct interface *single = tenant_on_a_single_one();
+
+	kernel_has(single, 4, ZNEIGH_REMOTE, &mac_a, NUD_NOARP);
+	kernel_has(single, 5, ZNEIGH_HOSTS, &mac_b, NUD_REACHABLE);
+	settle();
+	time_is_over();
+	settle();
+	rows("rows of a single VXLAN device for no next hop",
+	     "svi30 3 remote c, vxs 3 remote c, vxs 5 host b");
+}
+
+static void host_is(const char *name, uint8_t last, const char *want)
+{
+	ip = host(last);
+	check(name, want);
+}
+
+/*
+ * With the first segment a node tells of a host only while it answers. The
+ * kernel says nothing by itself of one that has not for a while.
+ */
+static void first_segment(void)
+{
+	zmh_info->flags &= ~ZEBRA_EVPN_MH_ADV_REACHABLE_NEIGH_ONLY;
+	zevpn_port_segment(vx->ifindex);
+	kernel_has(svi10, 1, ZNEIGH_HOSTS, &mac_a, NUD_STALE);
+	kernel_has(svi10, 2, ZNEIGH_HOSTS, &mac_b, NUD_REACHABLE);
+	settle();
+	host_is("without a segment a host counts that has not answered for a while", 1, "local a");
+	reads_are_answered = true;
+	zmh_info->flags |= ZEBRA_EVPN_MH_ADV_REACHABLE_NEIGH_ONLY;
+	zevpn_port_segment(vx->ifindex);
+	settle();
+	host_is("the first segment comes, it does not", 1, "local a not active");
+	host_is("one that answers does", 2, "local b");
+	reads = 0;
+	zevpn_port_segment(vx->ifindex);
+	printf("%s, the next segment asks for no row: %s\n", ipv6 ? "IPv6" : "IPv4",
+	       reads ? "failed" : "OK");
+	failed |= !!reads;
+}
+
+/*
+ * The kernel drops the rows of a device that goes down or gets another MAC,
+ * the permanent ones too. Of those the one that zebra has for the next hops of
+ * RFC 5549 is written again, and it is the only one that nobody hears of.
+ */
+static void permanent_row_goes(void)
+{
+	const struct ipaddr addr = host(1);
+	const uint64_t *writes = &((struct zebra_vrf *)svi10->vrf->info)->neigh_updates;
+	struct ipaddr next_hop = { .ipa_type = IPADDR_V4 };
+	const struct zneigh_row row = {
+		.whose = ZNEIGH_HOSTS,
+		.state = NUD_PERMANENT,
+		.mac = mac_c,
+	};
+	struct zebra_if *zif = svi10->info;
+	uint64_t before;
+
+	kernel_has(svi10, 1, ZNEIGH_HOSTS, &mac_a, NUD_PERMANENT);
+	settle();
+	host_is("a host with a permanent row", 1, "local a");
+	inet_pton(AF_INET, "169.254.0.1", &next_hop.ipaddr_v4);
+	zif->v6_2_v4_ll_neigh_entry = true;
+	before = *writes;
+	kernel_drop(kernel_find(svi10->ifindex, &addr));
+	settle();
+	host_is("its row goes", 1, "none");
+	printf("%s, the row of RFC 5549 is not written for that: %s\n", ipv6 ? "IPv6" : "IPv4",
+	       *writes == before ? "OK" : "failed");
+	failed |= *writes != before;
+	row_told(svi10, &next_hop, &row, false);
+	printf("%s, the row of RFC 5549 goes and is written again: %s\n", ipv6 ? "IPv6" : "IPv4",
+	       *writes == before + 1 ? "OK" : "failed");
+	failed |= *writes != before + 1;
 }
 
 static void two_in_a_vlan_single(void)
@@ -2079,6 +2213,7 @@ int main(int argc, char **argv)
 		alone(queued_when_a_vxlan_device_ends);
 		alone(forgotten_when_a_vxlan_device_ends);
 		alone(forgotten_when_the_bridge_ends);
+		alone(filters_queued_when_their_device_ends);
 		alone(queued_when_the_wish_changes);
 		alone(old_row_and_route);
 		alone(row_of_an_earlier_zebra);
@@ -2087,6 +2222,9 @@ int main(int argc, char **argv)
 		alone(two_in_a_vlan_single);
 		alone(next_hop_of_a_single_device_is_kept);
 		alone(next_hop_of_a_single_device_is_refused);
+		alone(other_rows_of_a_single_device);
+		alone(first_segment);
+		alone(permanent_row_goes);
 		alone(more_than_are_out);
 		orders("HCTO", 0);
 	}

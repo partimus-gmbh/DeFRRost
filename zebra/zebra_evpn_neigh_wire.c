@@ -19,6 +19,7 @@
 #include "zebra/zebra_evpn_adapter_dev.h"
 #include "zebra/zebra_evpn_adv.h"
 #include "zebra/zebra_evpn_fdb_wire.h"
+#include "zebra/zebra_evpn_l2.h"
 #include "zebra/zebra_evpn_mh.h"
 #include "zebra/zebra_evpn_neigh.h"
 #include "zebra/zebra_evpn_neigh_wire.h"
@@ -36,6 +37,8 @@ static struct {
 	bool over;
 	/* the time in which rows of an earlier zebra wait for a route */
 	bool start_over;
+	/* a segment is here or was: a host counts only while it answers */
+	bool answers_count;
 	uint8_t req_class;
 	struct event *turn;
 	/* the time turn is planned for */
@@ -408,7 +411,7 @@ void zneigh_kick_bridge(const struct interface *br_if)
 	if (!br_if)
 		return;
 	kick_rows_on(br_if);
-	zebra_ns_ifp_walk_all(kick_svi_of, (void *)br_if);
+	zebra_l2_uppers_walk_all(br_if->ifindex, kick_svi_of, (void *)br_if);
 }
 
 void zneigh_svi_changed(const struct interface *svi)
@@ -479,7 +482,14 @@ void zneigh_row_heard(struct interface *ifp, const struct ipaddr *ip, const stru
 	const struct zneigh_obj *obj;
 	struct zebra_evpn *zevpn;
 
-	if (!table || !key.incarnation || !place_of(ifp).br_if)
+	if (!table || !key.incarnation)
+		return;
+	if (IS_ZEBRA_IF_VXLAN(ifp)) {
+		/* the next hops on a single device, there are no hosts */
+		zneigh_table_heard(table, &key, row, NULL);
+		return;
+	}
+	if (!place_of(ifp).br_if)
 		return;
 	facts_l3(&facts, ifp, ip);
 	zevpn = zneigh_claim(&facts) == ZNEIGH_OWNER_L3 ? NULL : l2_on(ifp);
@@ -506,6 +516,36 @@ void zneigh_row_heard(struct interface *ifp, const struct ipaddr *ip, const stru
 	 * with the one from before it would be sent for once more for nothing.
 	 */
 	zneigh_table_heard(table, &key, row, what == ZNEIGH_NEWS_NONE ? &facts : NULL);
+}
+
+static bool has_active_host(struct zebra_evpn *zevpn)
+{
+	struct zebra_neigh *n;
+
+	frr_each (zebra_neigh_db, zevpn->neigh_table, n)
+		if (CHECK_FLAG(n->flags, ZEBRA_NEIGH_LOCAL) &&
+		    !CHECK_FLAG(n->flags, ZEBRA_NEIGH_LOCAL_INACTIVE))
+			return true;
+	return false;
+}
+
+static void read_active_hosts(struct zebra_evpn *zevpn, void *arg)
+{
+	const struct interface *svi = zebra_evpn_svi(zevpn);
+
+	if (svi && has_active_host(zevpn))
+		dplane_neigh_read_for_vlan(zebra_ns_get(), svi);
+}
+
+void zneigh_segment_here(void)
+{
+	const bool answers_count = zebra_evpn_mh_do_adv_reachable_neigh_only();
+
+	if (answers_count == rows.answers_count)
+		return;
+	rows.answers_count = answers_count;
+	if (answers_count)
+		zevpn_l2_walk(read_active_hosts, NULL);
 }
 
 void zneigh_svi_deleted(struct interface *svi)

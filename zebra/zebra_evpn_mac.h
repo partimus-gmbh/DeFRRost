@@ -70,7 +70,7 @@ struct zebra_mac {
 #define ZEBRA_MAC_REMOTE 0x02
 #define ZEBRA_MAC_AUTO 0x04	/* Auto created for neighbor. */
 #define ZEBRA_MAC_STICKY 0x08      /* Static MAC */
-#define ZEBRA_MAC_REMOTE_RMAC 0x10 /* remote router mac */
+/* 0x10 is free: a remote router MAC is a struct zebra_rmac */
 /* Local MAC of an IRB address set configured in frr-services, owned by
  * zebra_evpn_adv; advertised with the static flag.
  */
@@ -79,8 +79,7 @@ struct zebra_mac {
  * Gateway extended community).
  */
 #define ZEBRA_MAC_REMOTE_DEF_GW 0x40
-/* 0x80 is free: a duplicate is no flag, see dad_duplicate */
-#define ZEBRA_MAC_FPM_SENT 0x100 /* whether or not this entry was sent. */
+/* 0x80 and 0x100 are free: a duplicate is no flag, see dad_duplicate */
 /* MAC is locally active on an ethernet segment peer */
 #define ZEBRA_MAC_ES_PEER_ACTIVE 0x200
 /* MAC has been proxy-advertised by peers. This means we need to
@@ -148,9 +147,6 @@ struct zebra_mac {
 	/* List of neigh associated with this mac */
 	struct list *neigh_list;
 
-	/* List of nexthop associated with this RMAC */
-	struct list *nh_list;
-
 	/*
 	 * Duplicate mac detection. Its state is none of the flags above:
 	 * a sync update from an ES peer builds the flags anew, and neither
@@ -180,13 +176,6 @@ struct zebra_mac {
 	 * alone, and the flags above may have changed since it was told.
 	 */
 	bool told;
-
-	/*
-	 * A router MAC: the session that said it last (rib_session_is_stale()).
-	 * A MAC of an L2VNI has no mark, the routes kept for it are what bgpd
-	 * said (zebra_evpn_rcv_names()).
-	 */
-	uint32_t session;
 };
 
 /*

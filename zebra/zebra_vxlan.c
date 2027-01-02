@@ -74,7 +74,7 @@ struct zebra_neigh_db_head svd_nh_table[1];
 static void zevpn_print_neigh_all_evpn(struct zebra_evpn *zevpn, void *arg);
 static void zl3vni_print_nh(const struct zebra_l3vni *zl3vni, struct zebra_neigh *n,
 			    struct vty *vty, json_object *json);
-static void zl3vni_print_rmac(const struct zebra_l3vni *zl3vni, struct zebra_mac *zrmac,
+static void zl3vni_print_rmac(const struct zebra_l3vni *zl3vni, struct zebra_rmac *zrmac,
 			      struct vty *vty, json_object *json);
 static void zevpn_print_mac_all_evpn(struct zebra_evpn *zevpn, void *ctxt);
 
@@ -91,10 +91,9 @@ static void zl3vni_nh_svd_release(struct zebra_l3vni *zl3vni, struct zebra_neigh
 /* l3-vni rmac related APIs */
 static void zl3vni_print_rmac_hash(struct hash_bucket *, void *);
 static void *zl3vni_rmac_alloc(void *p);
-static struct zebra_mac *zl3vni_rmac_add(struct zebra_l3vni *zl3vni,
-					 const struct ethaddr *rmac);
-static int zl3vni_rmac_del(struct zebra_l3vni *zl3vni, struct zebra_mac *zrmac);
-static void zl3vni_rmac_write(struct zebra_l3vni *zl3vni, const struct zebra_mac *zrmac);
+static struct zebra_rmac *zl3vni_rmac_add(struct zebra_l3vni *zl3vni, const struct ethaddr *rmac);
+static int zl3vni_rmac_del(struct zebra_l3vni *zl3vni, struct zebra_rmac *zrmac);
+static void zl3vni_rmac_write(struct zebra_l3vni *zl3vni, const struct zebra_rmac *zrmac);
 
 /* l3-vni related APIs*/
 static void *zl3vni_alloc(void *p);
@@ -291,7 +290,7 @@ static void l3vni_rmac_nh_free(struct ipaddr *vtep_ip)
 	XFREE(MTYPE_EVPN_VTEP, vtep_ip);
 }
 
-static void l3vni_rmac_nh_list_nh_delete(struct zebra_l3vni *zl3vni, struct zebra_mac *zrmac,
+static void l3vni_rmac_nh_list_nh_delete(struct zebra_l3vni *zl3vni, struct zebra_rmac *zrmac,
 					 const struct ipaddr *vtep_ip)
 {
 	struct listnode *node = NULL, *nnode = NULL;
@@ -487,7 +486,7 @@ static void zl3vni_print_nh(const struct zebra_l3vni *zl3vni, struct zebra_neigh
 }
 
 /* Print a specific RMAC entry */
-static void zl3vni_print_rmac(const struct zebra_l3vni *zl3vni, struct zebra_mac *zrmac,
+static void zl3vni_print_rmac(const struct zebra_l3vni *zl3vni, struct zebra_rmac *zrmac,
 			      struct vty *vty, json_object *json)
 {
 	struct ipaddr row = zl3vni_rmac_row(zl3vni, zrmac);
@@ -807,7 +806,7 @@ static void zl3vni_print_rmac_hash_all_vni(struct hash_bucket *bucket,
 
 static void zl3vni_print_rmac_hash(struct hash_bucket *bucket, void *ctx)
 {
-	struct zebra_mac *zrmac = NULL;
+	struct zebra_rmac *zrmac = NULL;
 	struct rmac_walk_ctx *wctx = NULL;
 	struct vty *vty = NULL;
 	struct json_object *json = NULL;
@@ -820,7 +819,7 @@ static void zl3vni_print_rmac_hash(struct hash_bucket *bucket, void *ctx)
 	json = wctx->json;
 	if (json)
 		json_rmac = json_object_new_object();
-	zrmac = (struct zebra_mac *)bucket->data;
+	zrmac = bucket->data;
 	row = zl3vni_rmac_row(wctx->zl3vni, zrmac);
 
 	if (!json) {
@@ -1094,13 +1093,27 @@ static void rb_delete_host(struct host_rb_tree_entry *hrbe, const struct evpn_nh
 	}
 }
 
+static unsigned int rmac_hash_key(const void *arg)
+{
+	const struct zebra_rmac *zrmac = arg;
+
+	return jhash(&zrmac->macaddr, ETH_ALEN, 0xa5a5a55a);
+}
+
+static bool rmac_hash_cmp(const void *a, const void *b)
+{
+	const struct zebra_rmac *zrmac = a, *other = b;
+
+	return !memcmp(&zrmac->macaddr, &other->macaddr, ETH_ALEN);
+}
+
 /*
  * Look up MAC hash entry.
  */
-struct zebra_mac *zl3vni_rmac_lookup(struct zebra_l3vni *zl3vni, const struct ethaddr *rmac)
+struct zebra_rmac *zl3vni_rmac_lookup(struct zebra_l3vni *zl3vni, const struct ethaddr *rmac)
 {
-	struct zebra_mac tmp;
-	struct zebra_mac *pmac;
+	struct zebra_rmac tmp;
+	struct zebra_rmac *pmac;
 
 	memset(&tmp, 0, sizeof(tmp));
 	memcpy(&tmp.macaddr, rmac, ETH_ALEN);
@@ -1114,10 +1127,10 @@ struct zebra_mac *zl3vni_rmac_lookup(struct zebra_l3vni *zl3vni, const struct et
  */
 static void *zl3vni_rmac_alloc(void *p)
 {
-	const struct zebra_mac *tmp_rmac = p;
-	struct zebra_mac *zrmac;
+	const struct zebra_rmac *tmp_rmac = p;
+	struct zebra_rmac *zrmac;
 
-	zrmac = XCALLOC(MTYPE_L3VNI_MAC, sizeof(struct zebra_mac));
+	zrmac = XCALLOC(MTYPE_L3VNI_MAC, sizeof(struct zebra_rmac));
 	*zrmac = *tmp_rmac;
 
 	return ((void *)zrmac);
@@ -1131,7 +1144,7 @@ static void *zl3vni_rmac_alloc(void *p)
  */
 static void zl3vni_rmac_nh_join(struct zebra_l3vni *zl3vni, struct zebra_neigh *n)
 {
-	struct zebra_mac *zrmac = zl3vni_rmac_lookup(zl3vni, &n->emac);
+	struct zebra_rmac *zrmac = zl3vni_rmac_lookup(zl3vni, &n->emac);
 	struct ipaddr *vtep;
 
 	if (!zrmac) {
@@ -1148,11 +1161,10 @@ static void zl3vni_rmac_nh_join(struct zebra_l3vni *zl3vni, struct zebra_neigh *
 /*
  * Add RMAC entry to l3-vni, with the next hops that are behind it already
  */
-static struct zebra_mac *zl3vni_rmac_add(struct zebra_l3vni *zl3vni,
-					 const struct ethaddr *rmac)
+static struct zebra_rmac *zl3vni_rmac_add(struct zebra_l3vni *zl3vni, const struct ethaddr *rmac)
 {
-	struct zebra_mac tmp_rmac;
-	struct zebra_mac *zrmac = NULL;
+	struct zebra_rmac tmp_rmac;
+	struct zebra_rmac *zrmac = NULL;
 	struct zebra_neigh *n, first = { .emac = *rmac };
 
 	memset(&tmp_rmac, 0, sizeof(tmp_rmac));
@@ -1161,9 +1173,6 @@ static struct zebra_mac *zl3vni_rmac_add(struct zebra_l3vni *zl3vni,
 	zrmac->nh_list = list_new();
 	zrmac->nh_list->cmp = (int (*)(void *, void *))l3vni_rmac_nh_list_cmp;
 	zrmac->nh_list->del = (void (*)(void *))l3vni_rmac_nh_free;
-
-	SET_FLAG(zrmac->flags, ZEBRA_MAC_REMOTE);
-	SET_FLAG(zrmac->flags, ZEBRA_MAC_REMOTE_RMAC);
 
 	while ((n = zebra_neigh_wait_find_gteq(zl3vni->nh_waiting, &first)) &&
 	       !memcmp(&n->emac, rmac, ETH_ALEN)) {
@@ -1177,9 +1186,9 @@ static struct zebra_mac *zl3vni_rmac_add(struct zebra_l3vni *zl3vni,
 /*
  * Delete MAC entry.
  */
-static int zl3vni_rmac_del(struct zebra_l3vni *zl3vni, struct zebra_mac *zrmac)
+static int zl3vni_rmac_del(struct zebra_l3vni *zl3vni, struct zebra_rmac *zrmac)
 {
-	struct zebra_mac *tmp_rmac;
+	struct zebra_rmac *tmp_rmac;
 
 	/* free the list of nh list*/
 	list_delete(&zrmac->nh_list);
@@ -1197,37 +1206,19 @@ static int zl3vni_rmac_del(struct zebra_l3vni *zl3vni, struct zebra_mac *zrmac)
  * A router MAC is new or has another VTEP: both rows are written at once, the
  * route behind it needs them and an L3 VNI floods nothing.
  */
-static void zl3vni_rmac_write(struct zebra_l3vni *zl3vni, const struct zebra_mac *zrmac)
+static void zl3vni_rmac_write(struct zebra_l3vni *zl3vni, const struct zebra_rmac *zrmac)
 {
 	const struct ipaddr row = zl3vni_rmac_row(zl3vni, zrmac);
 
-	if (!CHECK_FLAG(zrmac->flags, ZEBRA_MAC_REMOTE) ||
-	    !CHECK_FLAG(zrmac->flags, ZEBRA_MAC_REMOTE_RMAC))
-		return;
-	frrtrace(5, frr_zebra, evpn_dplane_remote_rmac_add, zrmac, &row, zl3vni->vni,
+	frrtrace(5, frr_zebra, evpn_dplane_remote_rmac_add, &zrmac->macaddr, &row, zl3vni->vni,
 		 zl3vni->binding->vid, zl3vni->binding->vxlan_if);
 	zfdb_dev_write(zl3vni->binding->vxlan_if, zl3vni->vni, &zrmac->macaddr);
 	zfdb_br_write(zl3vni->binding, &zrmac->macaddr);
 }
 
-/* The next hop a remote router MAC is behind, its next hops being in nh_list */
-static struct zevpn_rmac rmac_get(const struct zebra_mac *zrmac)
+struct ipaddr zl3vni_rmac_row(const struct zebra_l3vni *zl3vni, const struct zebra_rmac *zrmac)
 {
-	return (struct zevpn_rmac){
-		.chosen = zrmac->fwd_info.r_vtep_ip,
-	};
-}
-
-static void rmac_set(struct zebra_mac *zrmac, const struct zevpn_rmac *rmac)
-{
-	zrmac->fwd_info.r_vtep_ip = rmac->chosen;
-}
-
-struct ipaddr zl3vni_rmac_row(const struct zebra_l3vni *zl3vni, const struct zebra_mac *zrmac)
-{
-	struct zevpn_rmac rmac = rmac_get(zrmac);
-
-	return zevpn_rmac_row(&zl3vni->pair.source, &rmac);
+	return zevpn_rmac_row(&zl3vni->pair.source, &zrmac->behind);
 }
 
 struct rmac_source_change {
@@ -1238,10 +1229,9 @@ struct rmac_source_change {
 static void rmac_source_changed(struct hash_bucket *bucket, void *arg)
 {
 	const struct rmac_source_change *change = arg;
-	struct zebra_mac *zrmac = bucket->data;
-	struct zevpn_rmac rmac = rmac_get(zrmac);
+	struct zebra_rmac *zrmac = bucket->data;
 
-	if (zevpn_rmac_source(change->before, &change->zl3vni->pair.source, &rmac))
+	if (zevpn_rmac_source(change->before, &change->zl3vni->pair.source, &zrmac->behind))
 		zl3vni_rmac_write(change->zl3vni, zrmac);
 }
 
@@ -1268,8 +1258,7 @@ static int zl3vni_remote_rmac_add(struct zebra_l3vni *zl3vni, const struct zebra
 	const struct ethaddr *rmac = &nh->emac;
 	const struct ipaddr *vtep_ip = &nh->ip;
 	bool up = is_l3vni_oper_up(zl3vni);
-	struct zebra_mac *zrmac = NULL;
-	struct zevpn_rmac at;
+	struct zebra_rmac *zrmac = NULL;
 	struct ipaddr row;
 	bool write = true;
 
@@ -1286,8 +1275,7 @@ static int zl3vni_remote_rmac_add(struct zebra_l3vni *zl3vni, const struct zebra
 
 		frrtrace(4, frr_zebra, l3vni_remote_rmac, 1, zl3vni->vni, vtep_ip, rmac);
 
-		memset(&zrmac->fwd_info, 0, sizeof(zrmac->fwd_info));
-		zrmac->fwd_info.r_vtep_ip = *vtep_ip;
+		zrmac->behind.chosen = *vtep_ip;
 		zrmac->session = session;
 	} else {
 		if (session < zrmac->session)
@@ -1295,9 +1283,8 @@ static int zl3vni_remote_rmac_add(struct zebra_l3vni *zl3vni, const struct zebra
 		zrmac->session = session;
 
 		row = zl3vni_rmac_row(zl3vni, zrmac);
-		at = rmac_get(zrmac);
 		/* the last one that came is chosen, its row can be the one there is */
-		write = zevpn_rmac_add(&zl3vni->pair.source, &at, vtep_ip);
+		write = zevpn_rmac_add(&zl3vni->pair.source, &zrmac->behind, vtep_ip);
 		if (write) {
 			if (IS_ZEBRA_DEBUG_VXLAN)
 				zlog_debug("L3VNI %u Remote VTEP change(%pIA -> %pIA) for RMAC %pEA",
@@ -1306,7 +1293,6 @@ static int zl3vni_remote_rmac_add(struct zebra_l3vni *zl3vni, const struct zebra
 			frrtrace(4, frr_zebra, l3vni_remote_rmac_update, zl3vni->vni, &row,
 				 (struct ipaddr *)vtep_ip, rmac);
 		}
-		rmac_set(zrmac, &at);
 	}
 
 	if (IS_ZEBRA_DEBUG_VXLAN)
@@ -1328,11 +1314,10 @@ static int zl3vni_remote_rmac_add(struct zebra_l3vni *zl3vni, const struct zebra
  * MAC now. If its row points to it one of those left is chosen, the first in
  * the order of ipaddr_cmp(). Without any the router MAC goes, zrmac is freed.
  */
-static void zl3vni_rmac_nh_left(struct zebra_l3vni *zl3vni, struct zebra_mac *zrmac,
+static void zl3vni_rmac_nh_left(struct zebra_l3vni *zl3vni, struct zebra_rmac *zrmac,
 				const struct ipaddr *vtep_ip)
 {
 	const struct ipaddr *first = NULL;
-	struct zevpn_rmac at = rmac_get(zrmac);
 	struct ipaddr row;
 	bool write;
 
@@ -1340,8 +1325,7 @@ static void zl3vni_rmac_nh_left(struct zebra_l3vni *zl3vni, struct zebra_mac *zr
 	if (listcount(zrmac->nh_list))
 		first = listgetdata(listhead(zrmac->nh_list));
 
-	write = zevpn_rmac_leave(&zl3vni->pair.source, &at, vtep_ip, first);
-	rmac_set(zrmac, &at);
+	write = zevpn_rmac_leave(&zl3vni->pair.source, &zrmac->behind, vtep_ip, first);
 	if (write) {
 		row = zl3vni_rmac_row(zl3vni, zrmac);
 		if (IS_ZEBRA_DEBUG_VXLAN)
@@ -1371,7 +1355,7 @@ static void zl3vni_rmac_nh_left(struct zebra_l3vni *zl3vni, struct zebra_mac *zr
 /* The opposite of zl3vni_rmac_nh_join(): the next hop n ends, or gets another router MAC */
 static void zl3vni_rmac_nh_part(struct zebra_l3vni *zl3vni, struct zebra_neigh *n)
 {
-	struct zebra_mac *zrmac = zl3vni_rmac_lookup(zl3vni, &n->emac);
+	struct zebra_rmac *zrmac = zl3vni_rmac_lookup(zl3vni, &n->emac);
 
 	if (zrmac)
 		zl3vni_rmac_nh_left(zl3vni, zrmac, &n->ip);
@@ -1766,7 +1750,8 @@ struct zebra_l3vni *zl3vni_add(const struct zevpn_inst_key *key, vni_t vni)
 	zl3vni->l2vnis->cmp = zebra_evpn_list_cmp;
 
 	/* Create hash table for remote RMAC */
-	zl3vni->rmac_table = zebra_mac_db_create("Zebra L3-VNI RMAC-Table");
+	zl3vni->rmac_table = hash_create_size(8, rmac_hash_key, rmac_hash_cmp,
+					      "Zebra L3-VNI RMAC-Table");
 
 	/* Create hash table for neighbors */
 	zebra_neigh_db_init(zl3vni->nh_table);
@@ -2113,11 +2098,11 @@ static void zl3vni_nh_release_client(struct zebra_l3vni *zl3vni, struct zebra_ne
 /* delete and uninstall rmac hash entry */
 static int zl3vni_del_rmac_hash_entry(struct hash_bucket *bucket, void *ctx)
 {
-	struct zebra_mac *zrmac = NULL;
+	struct zebra_rmac *zrmac = NULL;
 	struct zebra_l3vni *zl3vni = NULL;
 	struct l3vni_walk_ctx *wctx = ctx;
 
-	zrmac = (struct zebra_mac *)bucket->data;
+	zrmac = bucket->data;
 	zl3vni = wctx->zl3vni;
 
 	if (zebra_evpn_sweep_turn_over(wctx->left))
@@ -2326,7 +2311,7 @@ void zebra_vxlan_print_specific_rmac_l3vni(struct vty *vty, vni_t l3vni,
 					   struct ethaddr *rmac, bool use_json)
 {
 	struct zebra_l3vni *zl3vni = NULL;
-	struct zebra_mac *zrmac = NULL;
+	struct zebra_rmac *zrmac = NULL;
 	json_object *json = NULL;
 
 	if (use_json)
