@@ -30,6 +30,8 @@ struct wish {
 struct standing {
 	const struct zevpn_rows_facts *facts;
 	struct zevpn_rows rows[ZEBRA_TC_VLANS_PLACES];
+	/* what stands at the place was read, and each row there is one of ours */
+	bool read[ZEBRA_TC_VLANS_PLACES];
 	/* without the rows of the path that nobody wants */
 	bool path_gone;
 	/*
@@ -159,13 +161,15 @@ static void wish_all_active(struct wish *wish, const struct zevpn_rows_facts *fa
 			wish->jump = true;
 }
 
+static bool place_read(const struct zevpn_rows_seen *seen)
+{
+	return !seen->unread && !seen->unknown && !seen->other_index && rows_none(&seen->other);
+}
+
 static bool place_known(const struct standing *s, enum zebra_tc_vlan_place place)
 {
-	const struct zevpn_rows_seen *seen = &s->facts->seen[place];
-
-	if (seen->unread || seen->unknown || seen->other_index || !rows_none(&seen->other))
-		return false;
-	return !seen->foreign || (!s->foreign && place_is_chain0(place));
+	return s->read[place] &&
+	       (!s->facts->seen[place].foreign || (!s->foreign && place_is_chain0(place)));
 }
 
 /* Takes the frames that a row of the place decides about out of *live. */
@@ -533,6 +537,7 @@ void zevpn_rows_decide(struct zevpn_rows_plan *plan, const struct zevpn_rows_fac
 	plan->want_jump = wish.jump;
 	for (unsigned int p = 0; p < ZEBRA_TC_VLANS_PLACES; p++) {
 		seen.rows[p] = facts->seen[p].right;
+		seen.read[p] = place_read(&facts->seen[p]);
 		plan_place(plan, &facts->seen[p], p);
 	}
 	seen.jump_wanted = wish.jump;
