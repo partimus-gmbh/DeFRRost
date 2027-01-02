@@ -158,6 +158,29 @@ def config_rejections(node, text):
     return rejections(out)
 
 
+# What mgmtd answers an edit it refuses because running is locked or because
+# mgmtd holds it itself: the configuration of its start, the first one of a
+# backend. The answer goes on after these words, as with the holder.
+RUNNING_BUSY = (
+    "could not lock running DS",
+    "held by mgmtd for the initial configuration of a backend",
+)
+# The line that ends every refused edit and gives no reason
+EDIT_FAILED = "% Failed to apply configuration data."
+
+
+def running_busy(text):
+    "Whether text, what an edit printed, says that running was locked."
+    return any(busy in text for busy in RUNNING_BUSY)
+
+
+def only_running_busy(rejected):
+    """Whether the lines of rejections() refuse an edit for nothing but a
+    locked running, so that it may be tried again. False for no lines."""
+    reasons = [line for line in rejected if line.strip() != EDIT_FAILED]
+    return bool(reasons) and all(running_busy(line) for line in reasons)
+
+
 def banner_length(lines):
     """How many of lines are the banner vtysh starts with, None when they
     do not start with it: FRR_DEFAULT_MOTD of lib/version.h.in, with the

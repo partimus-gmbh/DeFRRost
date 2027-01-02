@@ -355,17 +355,15 @@ DECLARE_QOBJ_TYPE(interface);
 		_iz;                                                                  \
 	})
 
-#define IFNAME_RB_REMOVE(v, ifp)                                                      \
-	({                                                                            \
-		struct interface *_iz =                                               \
-			RB_REMOVE(if_name_head, &v->ifaces_by_name, (ifp));           \
-		if (_iz == NULL)                                                      \
-			flog_err(                                                     \
-				EC_LIB_INTERFACE,                                     \
-				"%s(%s): corruption detected -- interface with this " \
-				"name doesn't exist in VRF %s!",                      \
-				__func__, (ifp)->name, (ifp)->vrf->name);             \
-		_iz;                                                                  \
+#define IFNAME_RB_REMOVE(v, ifp)                                                                   \
+	({                                                                                         \
+		struct interface *_iz = RB_REMOVE_MEMBER(if_name_head, &v->ifaces_by_name, (ifp)); \
+		if (_iz == NULL)                                                                   \
+			flog_err(EC_LIB_INTERFACE,                                                 \
+				 "%s(%s): corruption detected -- interface with this "             \
+				 "name doesn't exist in VRF %s!",                                  \
+				 __func__, (ifp)->name, (ifp)->vrf->name);                         \
+		_iz;                                                                               \
 	})
 
 
@@ -382,17 +380,16 @@ DECLARE_QOBJ_TYPE(interface);
 		_iz;                                                                  \
 	})
 
-#define IFINDEX_RB_REMOVE(v, ifp)                                                     \
-	({                                                                            \
-		struct interface *_iz =                                               \
-			RB_REMOVE(if_index_head, &v->ifaces_by_index, (ifp));         \
-		if (_iz == NULL)                                                      \
-			flog_err(                                                     \
-				EC_LIB_INTERFACE,                                     \
-				"%s(%u): corruption detected -- interface with this " \
-				"ifindex doesn't exist in VRF %s!",                   \
-				__func__, (ifp)->ifindex, (ifp)->vrf->name);          \
-		_iz;                                                                  \
+#define IFINDEX_RB_REMOVE(v, ifp)                                                                 \
+	({                                                                                        \
+		struct interface *_iz = RB_REMOVE_MEMBER(if_index_head, &v->ifaces_by_index,      \
+							 (ifp));                                  \
+		if (_iz == NULL)                                                                  \
+			flog_err(EC_LIB_INTERFACE,                                                \
+				 "%s(%u): corruption detected -- interface with this "            \
+				 "ifindex doesn't exist in VRF %s!",                              \
+				 __func__, (ifp)->ifindex, (ifp)->vrf->name);                     \
+		_iz;                                                                              \
 	})
 
 #define FOR_ALL_INTERFACES(vrf, ifp)                                           \

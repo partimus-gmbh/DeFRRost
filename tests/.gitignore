@@ -32,6 +32,7 @@ frr_northbound*
 /bgpd/test_bgp_evpn_local_macip
 /bgpd/test_bgp_evpn_bd_bind
 /bgpd/test_bgp_evpn_rt2_receive
+/bgpd/test_bgp_evpn_stored_routes
 /bgpd/test_bgp_evpn_type5_safi
 /bgpd/test_bgp_evpn_nlri_label
 /bgpd/test_bgp_adv_labels
@@ -162,6 +163,7 @@ frr_northbound*
 /lib/test_vty_backup
 /lib/test_xref
 /lib/test_yang_enum
+/lib/test_vrf_id_table
 /lib/test_vrf_info
 /lib/test_vrf_lib_nodes
 /lib/test_vrf_model_names

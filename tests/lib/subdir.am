@@ -411,6 +411,14 @@ tests_lib_test_vrf_info_SOURCES = tests/lib/test_vrf_info.c
 EXTRA_DIST += tests/lib/test_vrf_info.py
 
 
+check_PROGRAMS += tests/lib/test_vrf_id_table
+tests_lib_test_vrf_id_table_CFLAGS = $(TESTS_CFLAGS)
+tests_lib_test_vrf_id_table_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_lib_test_vrf_id_table_LDADD = $(ALL_TESTS_LDADD)
+tests_lib_test_vrf_id_table_SOURCES = tests/lib/test_vrf_id_table.c
+EXTRA_DIST += tests/lib/test_vrf_id_table.py
+
+
 check_PROGRAMS += tests/lib/test_vrf_model_names
 tests_lib_test_vrf_model_names_CFLAGS = $(TESTS_CFLAGS)
 tests_lib_test_vrf_model_names_CPPFLAGS = $(TESTS_CPPFLAGS)

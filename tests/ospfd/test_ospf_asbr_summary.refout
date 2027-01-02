@@ -28,6 +28,11 @@ filter rejection unlinks from the owning aggregate                     OK
 member survives the filter rejection                                   OK
 member is linked again for the delete case                             OK
 deleting the member unlinks it from the owning aggregate               OK
+aggregate 10.155.0.0/16 is configured                                  OK
+the aggregate has a route of instance 257 and one of instance 1        OK
+the refresh of instance 257 takes its route                            OK
+and leaves the route of instance 1                                     OK
+the refresh of instance 1 takes that one                               OK
 aggregate holds no member reference at the end                         OK
 
 result: OK

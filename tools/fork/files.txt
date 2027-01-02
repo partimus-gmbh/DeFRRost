@@ -251,6 +251,7 @@ tests/bgpd/test_bgp_evpn_policy.c
 tests/bgpd/test_bgp_evpn_policy.h
 tests/bgpd/test_bgp_evpn_rt2_receive.c
 tests/bgpd/test_bgp_evpn_rt2_receive.h
+tests/bgpd/test_bgp_evpn_stored_routes.c
 tests/bgpd/test_bgp_evpn_type5_safi.c
 tests/bgpd/test_bgp_exact_match_tables.c
 tests/bgpd/test_bgp_gr_evpn_wait.c
@@ -369,6 +370,7 @@ tests/lib/test_routemap_runtime.c
 tests/lib/test_routemap_set_order.c
 tests/lib/test_system_model.c
 tests/lib/test_system_rules.c
+tests/lib/test_vrf_id_table.c
 tests/lib/test_vrf_info.c
 tests/lib/test_vrf_lib_nodes.c
 tests/lib/test_vrf_model_names.c
