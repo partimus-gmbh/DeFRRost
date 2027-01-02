@@ -153,7 +153,7 @@ struct vty {
 	/* a load of configuration began on this vty and has not ended (lib/command.h) */
 	bool config_load;
 	bool pending_commit;
-	/* a commit of pending commands failed and no command has said so yet */
+	/* a commit of pending commands failed, the end of the batch mode has not said so yet */
 	bool pending_commit_failed;
 	/*
 	 * vtysh: the line in buf waits for the first configuration from mgmtd
@@ -239,15 +239,6 @@ struct vty {
 	 * vty user. */
 	const char *mgmt_req_pending_cmd;
 	uintptr_t mgmt_req_pending_data;
-	/* the datastore locks the vty holds, per CLI engine (mgmtd) */
-	bool mgmt_locked_candidate_ds[CLI_ENGINE_COUNT];
-	bool mgmt_locked_running_ds[CLI_ENGINE_COUNT];
-	/*
-	 * "configure terminal file-lock" took the legacy CLI's locks: they
-	 * belong to the configuration mode, a commit taken in it keeps them, a
-	 * refused commit and leaving the mode release them (mgmtd).
-	 */
-	bool mgmt_config_locked;
 	/*
 	 * The session is a load of a file: it entered the configuration mode
 	 * with file-lock, until it leaves it. failed: a command of the load

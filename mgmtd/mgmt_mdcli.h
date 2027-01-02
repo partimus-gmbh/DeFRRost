@@ -73,8 +73,6 @@ struct mdcli_session {
 	enum mdcli_mode mode;
 	/* edit-config (true) or configure (false) */
 	bool explicit_workflow;
-	/* the commit of a global session holds the locks until its reply */
-	bool unlock_after_reply;
 	/* a get-data of /state waits for its reply */
 	bool state_pending;
 	enum mdcli_format state_fmt;
@@ -180,8 +178,25 @@ extern struct nb_config *mdcli_candidate(void);
 extern bool mdcli_writable(const struct mdcli_session *s);
 /* True in a mode that may change the candidate, else it says why not. */
 extern bool mdcli_may_change(struct mdcli_session *s);
-/* True when nobody else holds the candidate, else it says so. */
-extern bool mdcli_candidate_free(struct mdcli_session *s);
+/*
+ * A change of the model-driven candidate, asked of mgmt_owner before it is
+ * made: false, and the user told why, when another session or a commit
+ * holds the candidate. replace: the change replaces the whole model-driven
+ * part (mgmt_owner's MDCLI_REPLACE). destructive: a replacement refused
+ * while the candidate holds changes that are not committed (the exclusive
+ * entry, load replace, rollback).
+ */
+extern bool mdcli_change_begin(struct mdcli_session *s, bool replace, bool destructive);
+/*
+ * The end of the change, right after it: ok false for a change that
+ * failed, changed the engines (CLI_ENGINE_BIT) it changed, as compared
+ * with backup (none for a change that failed and undid itself). mgmt_owner
+ * puts back from backup what must not stay. False when the change did not
+ * stay, the user is told why when it reached outside the model-driven
+ * modules.
+ */
+extern bool mdcli_change_end(struct mdcli_session *s, bool ok, unsigned int changed,
+			     const struct nb_config *backup);
 extern bool mdcli_navigable(const struct mdcli_session *s, enum mdcli_region region);
 
 #ifdef __cplusplus

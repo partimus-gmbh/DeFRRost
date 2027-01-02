@@ -565,11 +565,21 @@ static void msg_conn_sched_proc_msgs(struct msg_conn *conn)
 
 void msg_conn_disconnect(struct msg_conn *conn, bool reconnect)
 {
+	struct msg_conn *peer = conn->remote_conn;
+	struct msg_conn *server_end = NULL;
 
-	/* disconnect short-circuit if present */
-	if (conn->remote_conn) {
-		conn->remote_conn->remote_conn = NULL;
+	/*
+	 * The two ends of an in-process (short-circuit) connection end
+	 * together, the client's end first: its users end what they hold under
+	 * their sessions while the server's end still knows those sessions.
+	 */
+	if (peer) {
+		peer->remote_conn = NULL;
 		conn->remote_conn = NULL;
+		if (conn->is_client && !peer->is_client)
+			server_end = peer;
+		else if (!conn->is_client && peer->is_client)
+			msg_conn_disconnect(peer, true);
 	}
 
 	if (conn->fd != -1) {
@@ -594,11 +604,17 @@ void msg_conn_disconnect(struct msg_conn *conn, bool reconnect)
 		 * callback may free `conn`, so if we're inside the message
 		 * handler loop defer it until that loop has exited.
 		 */
-		if (conn->in_handler)
+		if (conn->in_handler) {
 			conn->disconnect_pending = true;
-		else if (conn->notify_disconnect)
+			/* the server's end reads the end of its socket after it */
+			server_end = NULL;
+		} else if (conn->notify_disconnect)
 			(void)(*conn->notify_disconnect)(conn);
 	}
+
+	/* the server's end after the client's: conn may be gone, server_end is not */
+	if (server_end)
+		msg_conn_disconnect(server_end, false);
 
 	if (reconnect) {
 		assert(conn->is_client);

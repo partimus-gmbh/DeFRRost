@@ -80,7 +80,7 @@ YANG error(s):
    candidate {"frr-test-apply:c":{"s":"pending","item":[{"name":"one","v":1}]}}
    running   {"frr-test-apply:c":{"s":"pending","item":[{"name":"one","v":1}]}}
 
-== the commit of a full batch fails: the command that fills it says so
+== the commit of a full batch fails: its command and the end marker say so
 > XFRR_start_configuration
    CMD_SUCCESS, node config, no commit pending
    candidate {"frr-test-apply:c":{"s":"pending","item":[{"name":"one","v":1}]}}
@@ -98,7 +98,7 @@ YANG error(s):
 > test-string after (3 times)
    0 failed
 > XFRR_end_configuration
-   CMD_SUCCESS, node config, no commit pending
+   CMD_WARNING_CONFIG_FAILED, node config, no commit pending
    candidate {"frr-test-apply:c":{"s":"after","item":[{"name":"one","v":1}]}}
    running   {"frr-test-apply:c":{"s":"after","item":[{"name":"one","v":1}]}}
 

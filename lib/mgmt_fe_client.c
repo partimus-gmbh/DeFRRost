@@ -275,10 +275,10 @@ int mgmt_fe_send_lockds_req(struct mgmt_fe_client *client, uint64_t session_id, 
 int mgmt_fe_send_commit_req(struct mgmt_fe_client *client, uint64_t session_id, uint64_t req_id,
 			    enum mgmt_ds_id src_ds_id, enum mgmt_ds_id dest_ds_id,
 			    enum cli_engine engine, bool validate_only, bool abort, bool unlock,
-			    bool no_history)
+			    bool no_history, bool scok)
 {
 	struct mgmt_msg_commit *msg;
-	int ret;
+	int ret = 0;
 
 	msg = mgmt_msg_native_alloc_msg(struct mgmt_msg_commit, 0, MTYPE_MSG_NATIVE_COMMIT);
 	msg->code = MGMT_MSG_CODE_COMMIT;
@@ -305,8 +305,16 @@ int mgmt_fe_send_commit_req(struct mgmt_fe_client *client, uint64_t session_id, 
 								: "apply",
 			unlock);
 
-	ret = mgmt_msg_native_send_msg(&client->client.conn, msg, false);
-	ret = fe_client_push_sent_msg(client, (struct mgmt_msg_header *)msg, ret);
+	/* handled at once (short-circuit): the reply finds the message sent */
+	if (scok)
+		ret = fe_client_push_sent_msg(client, (struct mgmt_msg_header *)msg, 0);
+	if (!ret) {
+		ret = mgmt_msg_native_send_msg(&client->client.conn, msg, scok);
+		if (!scok)
+			ret = fe_client_push_sent_msg(client, (struct mgmt_msg_header *)msg, ret);
+		else if (ret && fe_client_pop_sent_msg(client, session_id, msg->req_id, NULL))
+			mgmt_msg_native_free_msg(msg);
+	}
 	return ret;
 }
 
@@ -892,6 +900,16 @@ void mgmt_fe_client_lib_vty_init(void)
 uint mgmt_fe_client_session_count(struct mgmt_fe_client *client)
 {
 	return mgmt_sessions_count(&client->sessions);
+}
+
+void mgmt_fe_client_drop_connection(struct mgmt_fe_client *client, bool server_end)
+{
+	struct msg_conn *conn = &client->client.conn;
+
+	if (!server_end)
+		msg_conn_disconnect(conn, true);
+	else if (conn->remote_conn)
+		msg_conn_disconnect(conn->remote_conn, false);
 }
 
 bool mgmt_fe_client_current_msg_short_circuit(struct mgmt_fe_client *client)

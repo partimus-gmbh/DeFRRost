@@ -1,0 +1,16 @@
+if !MGMTD
+PYTEST_IGNORE += --ignore=mgmtd/
+endif
+
+if MGMTD
+check_PROGRAMS += tests/mgmtd/test_mgmt_owner
+endif
+tests_mgmtd_test_mgmt_owner_CFLAGS = $(TESTS_CFLAGS)
+tests_mgmtd_test_mgmt_owner_CPPFLAGS = $(TESTS_CPPFLAGS)
+# the owner alone: it calls nothing of libfrr
+tests_mgmtd_test_mgmt_owner_LDADD =
+tests_mgmtd_test_mgmt_owner_SOURCES = \
+	tests/mgmtd/test_mgmt_owner.c \
+	mgmtd/mgmt_owner.c \
+	# end
+EXTRA_DIST += tests/mgmtd/test_mgmt_owner.py

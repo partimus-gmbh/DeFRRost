@@ -64,9 +64,6 @@ const char *txn_req_names[] = {
 /* Global list of all transactions */
 TAILQ_HEAD(mgmt_txn_head, mgmt_txn) txn_txns = TAILQ_HEAD_INITIALIZER(txn_txns);
 
-/* The single instance of config transaction allowed at any time */
-struct mgmt_txn *txn_config_txn;
-
 /* Map of Transactions and its ID */
 struct hash *txn_id_tab;
 uint64_t txn_next_id;
@@ -750,9 +747,6 @@ void txn_decref(struct mgmt_txn *txn, const char *file, int line)
 	_dbg("TXN-DECREF %s txn-id: %" PRIu64 " refcnt: %d file: %s line: %d",
 	     mgmt_txn_type2str(txn->type), txn->txn_id, txn->refcount, file, line);
 	if (!txn->refcount) {
-		if (txn->type == MGMTD_TXN_TYPE_CONFIG)
-			if (txn_config_txn == txn)
-				txn_config_txn = NULL;
 		hash_release(txn_id_tab, txn);
 		TAILQ_REMOVE(&txn_txns, txn, link);
 
@@ -784,19 +778,19 @@ uint64_t mgmt_create_txn(uint64_t session_id, enum mgmt_txn_type type)
 {
 	struct mgmt_txn *txn;
 
-	/* Do not allow multiple (external) config transactions */
-	if (type == MGMTD_TXN_TYPE_CONFIG && txn_config_txn)
-		return MGMTD_TXN_ID_NONE;
-
-	/* Find existing txn for this session and type */
-	TAILQ_FOREACH (txn, &txn_txns, link)
-		if (txn->session_id == session_id && txn->type == type)
-			return txn->txn_id;
+	/*
+	 * Find existing txn for this session and type. A commit's transaction
+	 * is new each time: mgmt_owner admits one commit at a time
+	 * (mgmt_ds_owner_step()), and a session asks for none while its own
+	 * runs.
+	 */
+	if (type != MGMTD_TXN_TYPE_CONFIG)
+		TAILQ_FOREACH (txn, &txn_txns, link)
+			if (txn->session_id == session_id && txn->type == type)
+				return txn->txn_id;
 
 	txn = txn_create(type);
 	txn->session_id = session_id;
-	if (type == MGMTD_TXN_TYPE_CONFIG)
-		txn_config_txn = txn;
 	return txn->txn_id;
 }
 
@@ -813,11 +807,6 @@ void mgmt_destroy_txn(uint64_t *txn_id)
 
 	TXN_DECREF(txn);
 	*txn_id = MGMTD_TXN_ID_NONE;
-}
-
-bool mgmt_txn_config_in_progress(void)
-{
-	return txn_config_txn != NULL;
 }
 
 int mgmt_txn_handle_be_adapter_connect(struct mgmt_be_client_adapter *adapter, bool connect)

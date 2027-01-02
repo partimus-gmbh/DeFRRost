@@ -769,6 +769,7 @@ static int vtysh_read_file(FILE *confp, bool dry_run, const char *path, bool rep
 	struct vty *lvty;
 	int ret, saved_ret = CMD_SUCCESS;
 	bool section, replace;
+	bool text_committed = true;
 
 	lvty = vty_new();
 	lvty->wfd = STDERR_FILENO;
@@ -799,24 +800,36 @@ static int vtysh_read_file(FILE *confp, bool dry_run, const char *path, bool rep
 	if (ret != CMD_SUCCESS)
 		saved_ret = ret;
 
+	/*
+	 * The end marker commits what waits of the text part, and fails when
+	 * a commit of it failed, this one or an earlier batch of the load. A
+	 * line that failed on its own (an unknown command, a line a daemon
+	 * refused at once) does not fail the commit.
+	 */
 	if (!dry_run) {
 		ret = vtysh_execute_no_pager("XFRR_end_configuration");
-		if (ret != CMD_SUCCESS)
+		if (ret != CMD_SUCCESS) {
 			saved_ret = ret;
+			text_committed = false;
+		}
 	}
 
 	/*
-	 * The text part is committed now. The YANG section is a commit of its
-	 * own, so a section mgmtd refuses leaves the text part in place. It
-	 * goes before "end", under the lock the file took: released between
-	 * the two parts, running could be taken by another writer, such as the
-	 * initial configuration of a backend that registered meanwhile, and the
-	 * section would be refused.
+	 * The YANG section is a commit of its own after the text part, so a
+	 * section mgmtd refuses leaves the text part in place. It goes before
+	 * "end", under the lock the file took: released between the two parts,
+	 * running could be taken by another writer, such as the initial
+	 * configuration of a backend that registered meanwhile, and the
+	 * section would be refused. A text part whose commit failed ends the
+	 * load: its section is not sent, half a file would take effect. It is
+	 * saved next to the file as a refused one.
 	 */
 	if (section) {
 		ret = CMD_SUCCESS;
 		if (dry_run)
 			ret = vtysh_yang_section_check(confp);
+		else if (yang_section_owner && !text_committed)
+			ret = vtysh_yang_section_withhold(confp, path, replace);
 		else if (yang_section_owner)
 			ret = vtysh_yang_section_load(confp, path, replace,
 						      replace || replace_section);
@@ -986,13 +999,11 @@ int vtysh_apply_config(const char *config_file_path, bool dry_run, bool do_fork,
 
 	if (ret) {
 		if (do_fork)
-			fprintf(stderr,
-				"[%d|%s] Configuration file[%s] processing failure: %d\n",
-				getpid(), my_client, frr_config, ret);
+			fprintf(stderr, "[%d|%s] Configuration file[%s] processing failure: %d\n",
+				getpid(), my_client, config_file_path, ret);
 		else
-			fprintf(stderr,
-				"Configuration file[%s] processing failure: %d\n",
-				frr_config, ret);
+			fprintf(stderr, "Configuration file[%s] processing failure: %d\n",
+				config_file_path, ret);
 	} else if (do_fork) {
 		fprintf(stderr, "[%d|%s] done\n", getpid(), my_client);
 		exit(0);

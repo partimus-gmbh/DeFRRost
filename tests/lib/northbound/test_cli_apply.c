@@ -19,8 +19,9 @@
  *
  * A batch that is not full is committed by the command that ends it: the
  * end marker, a command that is no YANG command, a command that leaves the
- * configuration node. When that commit fails, the command that ends the batch
- * mode fails, also when another batch was committed in between.
+ * configuration node. When the commit of a batch fails, whichever command
+ * commits it, the command that ends the batch mode fails, also when another
+ * batch was committed in between.
  *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
  */
@@ -330,7 +331,7 @@ int main(int argc, char **argv)
 	run(vty, "test-number typo", RUN);
 	run(vty, "XFRR_end_configuration", RUN);
 
-	printf("\n== the commit of a full batch fails: the command that fills it says so\n");
+	printf("\n== the commit of a full batch fails: its command and the end marker say so\n");
 	run(vty, "XFRR_start_configuration", RUN);
 	run(vty, "test-number 13", RUN);
 	for (int i = 2; i < NB_CMD_BATCH_SIZE && ret == CMD_SUCCESS; i++)
