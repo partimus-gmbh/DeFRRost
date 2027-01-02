@@ -99,6 +99,10 @@ extern void zneigh_row_heard(struct interface *ifp, const struct ipaddr *ip,
  */
 extern bool zneigh_host_active(const struct zebra_neigh *n);
 
+/* zneigh_route_takes(), for a route that comes. told: BGP has the entry n */
+extern bool zneigh_route_may_take(const struct zebra_neigh *n, bool told,
+				  const struct ethaddr *mac, uint32_t seq);
+
 /*
  * The kernel has deleted the device, that still has all it had: the hosts here
  * lose the addresses that zebra has from its rows, as if the end of each row

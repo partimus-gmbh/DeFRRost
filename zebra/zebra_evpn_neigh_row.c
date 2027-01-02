@@ -81,6 +81,16 @@ enum zneigh_owner zneigh_claim(const struct zneigh_facts *facts)
 }
 
 /*
+ * A host of a segment has said that it has the address, and nobody knows whether it
+ * answers. The kernel does not ask it by itself, and a peer that has heard it says so.
+ */
+static bool claim_stands(const struct zneigh_facts *facts)
+{
+	return facts->kind == ZNEIGH_KIND_LOCAL && facts->announced && facts->at_segment &&
+	       !facts->active && !facts->peer_active;
+}
+
+/*
  * The wish of the L2 instance but for the refused MAC.
  *
  * While a port here has the MAC of the address the row is the kernel's, whether a
@@ -119,7 +129,8 @@ static struct zneigh_wish wish_of_entry(const struct zneigh_facts *facts)
 	} else if (facts->kind == ZNEIGH_KIND_LOCAL ||
 		   (facts->kind == ZNEIGH_KIND_NONE && !facts->known)) {
 		wish.want = ZNEIGH_WANT_KERNEL;
-		wish.ask = facts->kind == ZNEIGH_KIND_NONE || facts->claimed;
+		wish.ask_once = !facts->claimed && claim_stands(facts);
+		wish.ask = facts->kind == ZNEIGH_KIND_NONE || facts->claimed || wish.ask_once;
 		if (facts->kind == ZNEIGH_KIND_LOCAL)
 			wish.mac = facts->mac;
 	}
@@ -166,17 +177,43 @@ struct zneigh_wish zneigh_wish(const struct zneigh_facts *facts)
 	return wish;
 }
 
-bool zneigh_wish_same(const struct zneigh_wish *a, const struct zneigh_wish *b)
-{
-	return a->want == b->want && a->ask == b->ask && a->router == b->router &&
-	       a->router_stays == b->router_stays && a->heard == b->heard &&
-	       mac_same(&a->mac, &b->mac) && mac_same(&a->refused, &b->refused);
-}
-
 /* The wish is a row, not that there is none or none of zebra's */
 static bool wish_is_row(const struct zneigh_wish *wish)
 {
 	return wish->want == ZNEIGH_WANT_REMOTE || wish->want == ZNEIGH_WANT_SYNC;
+}
+
+/* The question of a wish that is asked once more if nobody has answered it */
+static bool wish_asks_again(const struct zneigh_wish *wish)
+{
+	return wish->want == ZNEIGH_WANT_KERNEL && wish->ask && !wish->ask_once &&
+	       !is_zero_mac(&wish->mac);
+}
+
+void zneigh_wish_seen(struct zneigh_wish *wish, const struct zneigh_facts *facts,
+		      const struct zneigh_obj *obj)
+{
+	/* the object knows the row best, with what zebra has written */
+	bool shown = obj && !is_zero_mac(&obj->shown);
+
+	wish->seen = (struct ethaddr){};
+	wish->there = false;
+	wish->again = obj && obj->again && wish_asks_again(wish);
+	/* tried again: nothing was told meanwhile, and what the kernel has now is the row */
+	if (obj && zfdb_dev_failed(obj->last.outcome) && zneigh_wish_same(&obj->sent, wish))
+		return;
+	if (wish->want == ZNEIGH_WANT_SYNC)
+		wish->seen = shown ? obj->shown : facts->before.mac;
+	else if (!wish_is_row(wish))
+		wish->there = (shown ? obj->shown_whose : facts->before.whose) != ZNEIGH_NOBODYS;
+}
+
+bool zneigh_wish_same(const struct zneigh_wish *a, const struct zneigh_wish *b)
+{
+	return a->want == b->want && a->ask == b->ask && a->ask_once == b->ask_once &&
+	       a->router == b->router && a->router_stays == b->router_stays &&
+	       a->heard == b->heard && mac_same(&a->mac, &b->mac) &&
+	       mac_same(&a->refused, &b->refused);
 }
 
 /*
@@ -217,9 +254,20 @@ static bool row_loses_mark(const struct zneigh_row *row, const struct zneigh_wis
  */
 static bool row_to_ask(const struct zneigh_row *row, const struct zneigh_wish *wish)
 {
-	return row->whose == ZNEIGH_HOSTS && CHECK_FLAG(row->state, NUD_STALE | NUD_REACHABLE) &&
+	uint16_t states = wish->ask_once ? NUD_STALE : NUD_STALE | NUD_REACHABLE;
+
+	return row->whose == ZNEIGH_HOSTS && CHECK_FLAG(row->state, states) &&
 	       wish->want == ZNEIGH_WANT_KERNEL && wish->ask && !is_zero_mac(&wish->mac) &&
 	       !row_goes(row, wish);
+}
+
+/* A host has said its MAC since the wish was made */
+static bool row_has_unread_word(const struct zneigh_row *row, const struct zneigh_wish *wish)
+{
+	return wish->want == ZNEIGH_WANT_SYNC && !is_zero_mac(&wish->seen) &&
+	       (row->whose == ZNEIGH_HOSTS || row->whose == ZNEIGH_SYNC) &&
+	       CHECK_FLAG(row->state, STATES_KEPT) && !mac_same(&row->mac, &wish->mac) &&
+	       !mac_same(&row->mac, &wish->seen);
 }
 
 bool zneigh_as_wished(const struct zneigh_row *row, const struct zneigh_wish *wish)
@@ -253,6 +301,34 @@ static bool zebra_wrote(const struct ethaddr *mac, const struct zneigh_obj *obj)
 }
 
 /*
+ * A read of the table shows what zebra itself has written too, in front of the result of
+ * the write. No message does: with the same MAC that is a host that has spoken
+ */
+static bool zebra_writes(const struct zneigh_row *row, const struct zneigh_obj *obj)
+{
+	return row->of_read && obj && obj->state == ZFDB_OUT && mac_same(&row->mac, &obj->sent.mac);
+}
+
+/*
+ * The entry has another MAC by now, and zebra has not written that yet: the row is from
+ * before. With nothing to be written the read is younger than all that zebra has done.
+ *
+ * No word of a host is thrown away with it: the kernel has told of it by a message, and
+ * zebra ends when it hears that messages were dropped, see read_events(). If that ever
+ * changes, a read can be the only one to tell, and must not be dropped here.
+ *
+ * A row in FAILED is none of these: it comes without a MAC and without of_read, as the end
+ * of the row that it is.
+ */
+bool zneigh_is_old(const struct zneigh_facts *facts, const struct zneigh_row *row,
+		   const struct zneigh_obj *obj)
+{
+	return row->of_read && obj && zneigh_claim(facts) == ZNEIGH_OWNER_L2 &&
+	       (obj->state == ZFDB_DUE || obj->state == ZFDB_OUT || obj->state == ZFDB_HOLD) &&
+	       facts->kind != ZNEIGH_KIND_NONE && !mac_same(&row->mac, &facts->mac);
+}
+
+/*
  * Somebody has put this MAC into a row of zebra's. Nobody has if the row had the
  * MAC before, or if nothing is known of the row yet: then it is an earlier
  * zebra's, and the tables have what is newer.
@@ -262,10 +338,18 @@ static bool mac_is_new(const struct ethaddr *mac, const struct zneigh_obj *obj)
 	return obj && !is_zero_mac(&obj->shown) && !mac_same(mac, &obj->shown);
 }
 
-/* A host has put this MAC into a synchronized row */
-static bool host_said(const struct ethaddr *mac, const struct zneigh_obj *obj)
+/*
+ * A host has put this MAC into a synchronized row. zebra can have written the MAC too,
+ * but of that the kernel tells when it asks (PROBE), not with STALE as the first word.
+ */
+static bool host_said(const struct zneigh_facts *facts, const struct zneigh_row *row,
+		      const struct zneigh_obj *obj)
 {
-	return mac_is_new(mac, obj) && !zebra_wrote(mac, obj);
+	if (!mac_is_new(&row->mac, obj) || zebra_writes(row, obj))
+		return false;
+	return !zebra_wrote(&row->mac, obj) ||
+	       (CHECK_FLAG(row->state, NUD_STALE) && facts->before.there &&
+		!mac_same(&row->mac, &facts->before.mac));
 }
 
 /*
@@ -309,8 +393,9 @@ static bool host_answers(const struct zneigh_facts *facts, const struct zneigh_r
 		return false;
 	if (CHECK_FLAG(row->state, NUD_REACHABLE | NUD_NOARP | NUD_PERMANENT))
 		return true;
+	/* one that has only said its address was taken to answer while its MAC was at no segment */
 	return CHECK_FLAG(row->state, NUD_DELAY | NUD_PROBE) && facts->kind == ZNEIGH_KIND_LOCAL &&
-	       facts->active && mac_same(&row->mac, &facts->mac);
+	       facts->active && !facts->announced && mac_same(&row->mac, &facts->mac);
 }
 
 /* The tables have the address elsewhere, or with a host that has another MAC */
@@ -418,16 +503,50 @@ enum zneigh_news zneigh_news(const struct zneigh_facts *facts, const struct znei
 		if (to_be_asked(facts, row, obj) || host_has_come(facts, row, obj))
 			return ZNEIGH_NEWS_NOT_ACTIVE;
 		if (facts->kind == ZNEIGH_KIND_LOCAL &&
-		    (mac_same(&row->mac, &facts->mac) || host_said(&row->mac, obj)))
+		    (mac_same(&row->mac, &facts->mac) || host_said(facts, row, obj)))
 			return ZNEIGH_NEWS_NOT_ACTIVE;
 		break;
 	}
 	return ZNEIGH_NEWS_NONE;
 }
 
+bool zneigh_announced(const struct zneigh_facts *facts, const struct zneigh_row *row,
+		      const struct zneigh_obj *obj)
+{
+	if (row->whose == ZNEIGH_NOBODYS ||
+	    CHECK_FLAG(row->state, NUD_REACHABLE | NUD_NOARP | NUD_PERMANENT))
+		return false;
+	/* a claim is told as STALE, in any other state the kernel is asking already */
+	if (CHECK_FLAG(row->state, NUD_STALE) && !zebra_writes(row, obj) &&
+	    (row->whose == ZNEIGH_HOSTS ? row_is_new(facts, row, obj) : mac_is_new(&row->mac, obj)))
+		return true;
+	return facts->announced && mac_same(&row->mac, &facts->mac);
+}
+
+bool zneigh_route_takes(const struct zneigh_facts *facts, uint32_t has, bool told,
+			const struct ethaddr *mac, uint32_t seq)
+{
+	/*
+	 * It is not newer than the claim, and has the address again if nobody answers here.
+	 * The number of a claim is higher than that of the host before, unless zebra has
+	 * started since: then they can be equal.
+	 */
+	if (claim_stands(facts) && (seq < has || (seq == has && !mac_same(mac, &facts->mac))))
+		return false;
+	if (seq >= has)
+		return true;
+	/* BGP has selected it, and has weighed the number of a route that stands here */
+	return facts->kind != ZNEIGH_KIND_LOCAL || !told;
+}
+
 void zneigh_shown(struct zneigh_obj *obj, const struct zneigh_row *row)
 {
 	obj->shown_whose = row->whose;
+	obj->ended = row->whose == ZNEIGH_NOBODYS;
+	/* the end of zebra's question, or a word that makes it one of the past */
+	obj->again = obj->asked && obj->ended;
+	if (obj->ended || !CHECK_FLAG(row->state, NUD_PROBE))
+		obj->asked = false;
 	/* a row that nobody has any more says nothing about who had it */
 	if (row->whose == ZNEIGH_NOBODYS)
 		return;
@@ -492,12 +611,25 @@ static enum zfdb_dev_msg op_unmark(struct zneigh_operation *op)
 {
 	bool to_host = row_is_for_host(&op->found, &op->wish);
 	const struct ethaddr *mac = to_host ? &op->wish.mac : &op->found.mac;
+	bool answered = op->wish.ask_once && op->found.state == NUD_REACHABLE;
+	bool asks = to_host || (op->wish.ask && !answered);
 
+	op->result.asked = asks || op->found.state == NUD_PROBE;
 	op->write = (struct zneigh_write){
 		.router = op->found.router && mac_same(mac, &op->found.mac),
-		.state = op->wish.ask || to_host ? NUD_PROBE : op_state(op, mac),
+		.state = asks ? NUD_PROBE : op_state(op, mac),
 		.mac = *mac,
 	};
+	return op_send(op, ZNEIGH_PHASE_UNMARK, ZFDB_DEV_MSG_PUT);
+}
+
+/*
+ * Nobody has answered. The kernel asks as for an address that it knows nothing of: all
+ * of the subnet, and until it has an answer a host's own request is told
+ */
+static enum zfdb_dev_msg op_ask_again(struct zneigh_operation *op)
+{
+	op->write = (struct zneigh_write){ .use = true };
 	return op_send(op, ZNEIGH_PHASE_UNMARK, ZFDB_DEV_MSG_PUT);
 }
 
@@ -512,9 +644,14 @@ static enum zfdb_dev_msg op_start(struct zneigh_operation *op)
 	return op_send(op, ZNEIGH_PHASE_LOOK_UNWANTED, ZFDB_DEV_MSG_LOOK);
 }
 
-/* A write was refused: a row of zebra's that is not the wished one must not stay */
+/*
+ * A write was refused: a row of zebra's that is not the wished one must not stay, but for
+ * one that has the word of a host which nobody has read yet
+ */
 static enum zfdb_dev_msg op_refused(struct zneigh_operation *op)
 {
+	if (row_has_unread_word(&op->found, &op->wish))
+		return op_end(op, ZFDB_DEV_NOT_KNOWN, op->refused);
 	if (row_zebras(&op->found))
 		return op_send(op, ZNEIGH_PHASE_DELETE_REFUSED, ZFDB_DEV_MSG_DELETE);
 	return op_end(op, ZFDB_DEV_REFUSED, op->refused);
@@ -525,6 +662,15 @@ static enum zfdb_dev_msg op_end_replaced(struct zneigh_operation *op, enum zfdb_
 {
 	op->result.replaced = op->found.whose == ZNEIGH_HOSTS;
 	return op_end(op, outcome, 0);
+}
+
+/* The wish is no row, and the kernel says that there is none */
+static enum zfdb_dev_msg op_end_absent(struct zneigh_operation *op)
+{
+	/* one word is not enough against what it has told: the wish is tried again */
+	if (op->wish.there)
+		return op_end(op, ZFDB_DEV_NOT_KNOWN, EAGAIN);
+	return op_end(op, ZFDB_DEV_NO_ROW, 0);
 }
 
 enum zfdb_dev_msg zneigh_next(struct zneigh_operation *op, const struct zneigh_answer *answer)
@@ -542,22 +688,37 @@ enum zfdb_dev_msg zneigh_next(struct zneigh_operation *op, const struct zneigh_a
 		return op_start(op);
 
 	case ZNEIGH_PHASE_CREATE:
+	case ZNEIGH_PHASE_CREATE_AGAIN:
 		if (taken)
 			return op_end(op, ZFDB_DEV_STANDS, 0);
 		if (!error)
 			break;
 		if (answer->err == EEXIST)
-			return op_send(op, ZNEIGH_PHASE_LOOK, ZFDB_DEV_MSG_LOOK);
+			return op_send(op,
+				       op->phase == ZNEIGH_PHASE_CREATE ? ZNEIGH_PHASE_LOOK
+									: ZNEIGH_PHASE_LOOK_AGAIN,
+				       ZFDB_DEV_MSG_LOOK);
 		op->refused = answer->err;
 		return op_send(op, ZNEIGH_PHASE_LOOK_REFUSED, ZFDB_DEV_MSG_LOOK);
 
 	case ZNEIGH_PHASE_LOOK:
+	case ZNEIGH_PHASE_LOOK_AGAIN:
 		if (found && zneigh_as_wished(&op->found, &op->wish))
 			return op_end(op, ZFDB_DEV_STANDS, 0);
-		/* a put creates too: a row that went meanwhile needs no message more */
-		if (found || absent)
+		/* the tables hear of it, and wish anew. If they do not it is tried again */
+		if (found && row_has_unread_word(&op->found, &op->wish))
+			return op_end(op, ZFDB_DEV_NOT_KNOWN, EAGAIN);
+		if (found)
 			return op_write(op, ZNEIGH_PHASE_PUT, ZFDB_DEV_MSG_PUT);
-		break;
+		if (!absent)
+			break;
+		/*
+		 * It went meanwhile, or the look has missed it. A put would go over what a host
+		 * has written there, a create does not
+		 */
+		if (op->phase == ZNEIGH_PHASE_LOOK)
+			return op_write(op, ZNEIGH_PHASE_CREATE_AGAIN, ZFDB_DEV_MSG_CREATE);
+		return op_end(op, ZFDB_DEV_NOT_KNOWN, EAGAIN);
 
 	case ZNEIGH_PHASE_LOOK_REFUSED:
 		if (found && zneigh_as_wished(&op->found, &op->wish))
@@ -571,8 +732,9 @@ enum zfdb_dev_msg zneigh_next(struct zneigh_operation *op, const struct zneigh_a
 			return op_end_replaced(op, ZFDB_DEV_STANDS);
 		if (!error)
 			break;
+		/* a host can have written there since the look, and a delete asks for no MAC */
 		op->refused = answer->err;
-		return op_refused(op);
+		return op_send(op, ZNEIGH_PHASE_LOOK_REFUSED, ZFDB_DEV_MSG_LOOK);
 
 	case ZNEIGH_PHASE_DELETE_REFUSED:
 		if (taken || absent)
@@ -581,25 +743,31 @@ enum zfdb_dev_msg zneigh_next(struct zneigh_operation *op, const struct zneigh_a
 
 	case ZNEIGH_PHASE_LOOK_UNWANTED:
 		if (absent)
-			return op_end(op, ZFDB_DEV_NO_ROW, 0);
+			return op_end_absent(op);
 		if (!found)
 			break;
 		if (row_goes(&op->found, &op->wish))
 			return op_send(op, ZNEIGH_PHASE_DELETE_UNWANTED, ZFDB_DEV_MSG_DELETE);
 		if (row_loses_mark(&op->found, &op->wish) || row_to_ask(&op->found, &op->wish))
 			return op_unmark(op);
+		if (op->wish.again && op->found.there && op->found.state == NUD_FAILED)
+			return op_ask_again(op);
+		op->result.asked = op->found.whose == ZNEIGH_HOSTS && op->found.state == NUD_PROBE;
 		return op_end(op, ZFDB_DEV_LEFT, 0);
 
 	case ZNEIGH_PHASE_DELETE_UNWANTED:
 		if (taken)
 			return op_end_replaced(op, ZFDB_DEV_NO_ROW);
 		if (absent)
-			return op_end(op, ZFDB_DEV_NO_ROW, 0);
+			return op_end_absent(op);
 		break;
 
 	case ZNEIGH_PHASE_UNMARK:
 		if (taken)
 			return op_end(op, ZFDB_DEV_LEFT, 0);
+		/* a question makes no row */
+		if (absent)
+			return op_end_absent(op);
 		/* the row stays: with its mark it is better than none */
 		if (error)
 			return op_end(op, ZFDB_DEV_REFUSED, answer->err);
@@ -657,6 +825,7 @@ struct zfdb_do zneigh_step(struct zneigh_obj *obj, const struct zneigh_event *ev
 	bool queued = ev->kind == ZFDB_EV_QUEUED && obj->state == ZFDB_OUT && !obj->request;
 	struct zfdb_event base = ev->base;
 	struct zfdb_do todo;
+	bool asked = false, again = false;
 
 	switch (ev->kind) {
 	case ZFDB_EV_KICK:
@@ -671,8 +840,16 @@ struct zfdb_do zneigh_step(struct zneigh_obj *obj, const struct zneigh_event *ev
 		base.stands = ev->result.outcome == ZFDB_DEV_STANDS;
 		base.failed = zfdb_dev_failed(ev->result.outcome) ||
 			      ev->result.outcome == ZFDB_DEV_OUTCOME_NONE;
+		/*
+		 * The object stays until the kernel tells what came of the question. That can
+		 * have been read in front of this answer
+		 */
+		asked = ev->result.outcome == ZFDB_DEV_LEFT && (ev->result.asked || obj->asked) &&
+			wish_asks_again(&obj->sent);
+		again = asked ? obj->ended : obj->again || (base.failed && obj->sent.again);
+		base.again = again && !base.failed;
 		base.ends = ev->result.outcome == ZFDB_DEV_NO_ROW ||
-			    ev->result.outcome == ZFDB_DEV_LEFT;
+			    (ev->result.outcome == ZFDB_DEV_LEFT && !asked);
 		break;
 	case ZFDB_EV_PASS:
 		/* the operations for one address wait for each other */
@@ -692,6 +869,9 @@ struct zfdb_do zneigh_step(struct zneigh_obj *obj, const struct zneigh_event *ev
 			obj->service = ev->service;
 		obj->sent = ev->wish;
 		obj->told = false;
+		/* it is in the wish now, or nobody is to be asked any more */
+		obj->again = false;
+		obj->ended = false;
 		if (wish_is_row(&ev->wish))
 			obj_wrote(obj, &ev->wish.mac);
 	}
@@ -701,10 +881,16 @@ struct zfdb_do zneigh_step(struct zneigh_obj *obj, const struct zneigh_event *ev
 		obj->last = (struct zfdb_dev_result){ .outcome = ZFDB_DEV_NOT_KNOWN };
 	if (todo.answered)
 		obj->last = ev->result;
+	if (todo.answered) {
+		obj->asked = !again && (asked || (base.failed && obj->asked));
+		obj->again = again;
+	}
 	/* what the kernel told in front of the write was read by now */
 	if (todo.answered && base.stands && !obj->told) {
 		obj->shown = obj->sent.mac;
 		obj->shown_whose = whose_wished(&obj->sent);
+		/* the hosts of the rows before it can come back */
+		memset(obj->wrote, 0, sizeof(obj->wrote));
 	}
 	/* the host's row was replaced or taken away, or the host is here again */
 	if (obj->given_up && (obj->state == ZFDB_SETTLED || obj->state == ZFDB_NONE)) {
@@ -800,12 +986,15 @@ static struct zneigh_wish wish_now(struct zfdb_table *table, const struct zfdb_k
 	struct zneigh_facts facts = neigh_calls(table)->facts(table->arg, key,
 							      obj ? &obj->noted : &none,
 							      obj ? &obj->shown : &none);
+	struct zneigh_wish wish;
 
 	facts.given_up = obj && obj->given_up;
 	facts.known = known_here(obj, &facts);
 	if (service)
 		*service = facts.service;
-	return zneigh_wish(&facts);
+	wish = zneigh_wish(&facts);
+	zneigh_wish_seen(&wish, &facts, obj);
+	return wish;
 }
 
 static void neigh_send(struct zfdb_table *table, struct zfdb_entry *entry,
@@ -847,7 +1036,7 @@ void zneigh_table_kick(struct zfdb_table *table, const struct zfdb_key *key)
 		if (table->stopped || !neigh_is_key(key))
 			return;
 		wish = wish_now(table, key, NULL, NULL);
-		if (!wish_is_row(&wish) && wish.want != ZNEIGH_WANT_EMPTY)
+		if (!wish_is_row(&wish) && wish.want != ZNEIGH_WANT_EMPTY && !wish.ask_once)
 			return;
 	}
 	zfdb_table_kick_found(table, key, entry);
@@ -875,12 +1064,20 @@ void zneigh_table_give_up(struct zfdb_table *table, const struct zfdb_key *key,
 	table->calls->wake(table->arg);
 }
 
+bool zneigh_is_over(const struct zneigh_obj *obj)
+{
+	return obj->state == ZFDB_SETTLED && !obj->stands && !obj->asleep && !obj->asked;
+}
+
 void zneigh_table_heard(struct zfdb_table *table, const struct zfdb_key *key,
 			const struct zneigh_row *row, const struct zneigh_facts *facts)
 {
 	struct zfdb_entry *entry = zfdb_table_entry(table, key);
 	const struct zneigh_obj *obj = entry ? obj_of(entry) : NULL;
+	/* nobody needs the object any more, as when its device ends */
+	struct zfdb_event over = { .kind = ZFDB_EV_DEVICE_ENDED };
 	struct zneigh_wish wish;
+	struct zfdb_do todo;
 
 	if (table->stopped || !neigh_is_key(key))
 		return;
@@ -894,8 +1091,12 @@ void zneigh_table_heard(struct zfdb_table *table, const struct zfdb_key *key,
 	} else {
 		wish = wish_now(table, key, obj, NULL);
 	}
-	if (zneigh_as_wished(row, &wish) && (entry || !row_zebras(row)))
+	if (zneigh_as_wished(row, &wish) && !(obj && obj->again && wish_asks_again(&wish)) &&
+	    (entry || !row_zebras(row))) {
+		if (obj && zneigh_is_over(obj))
+			zfdb_table_step(table, entry, &over, &todo);
 		return;
+	}
 	zfdb_table_kick_found(table, key, entry);
 	if (entry)
 		return;

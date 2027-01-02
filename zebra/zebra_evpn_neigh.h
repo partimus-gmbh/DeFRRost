@@ -167,6 +167,8 @@ struct zebra_neigh {
 	 * nothing of a row when the host's port gets or loses a segment
 	 */
 	struct zneigh_row heard;
+	/* zneigh_facts.announced, for the MAC in heard */
+	bool announced;
 };
 
 static inline bool zebra_neigh_cmp(const struct zebra_neigh *n1, const struct zebra_neigh *n2)
