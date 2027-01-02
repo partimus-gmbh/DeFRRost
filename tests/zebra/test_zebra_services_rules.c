@@ -249,7 +249,7 @@ static void not_built(const char *name, const char *json, const char *xpath)
 #define BUILT_TREE                                                                                \
 	BUILT_TREE_WITH(",\"rt2-irb-model\":{\"send\":\"asymmetric-only\","                       \
 			"\"receive\":\"strip-symmetric\"},"                                       \
-			"\"multihoming\":{\"link-hold\":\"none\"}",                               \
+			"\"multihoming\":{\"link-hold\":\"none\",\"unanswered-hold\":30}",        \
 			"\"underlay-vrf\":\"underlay\","                                          \
 			"\"auto-domain-path-id\":{\"from-l3vni\":{\"local-admin\":1}},",          \
 			"," BUILT_DOMAIN ",\"rt2-irb-model\":{\"send\":\"prefer-symmetric\","     \

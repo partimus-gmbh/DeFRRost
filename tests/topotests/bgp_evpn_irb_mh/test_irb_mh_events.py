@@ -61,6 +61,7 @@ from irb_mh_common import (
     expect,
     expect_answer,
     hm_announce,
+    hx_is_hm,
     irb_entries,
     mobility_seq,
     mode1_dataplane,
@@ -207,18 +208,8 @@ def test_bgpd_restart():
 
 def _hx_takes_over(tgen):
     "hm goes silent, hx on leaf2-eth3 takes over hm's MAC and addresses."
-    hm, hx = tgen.gears["hm"], tgen.gears["hx"]
-    hm.cmd_raises("ip link set %s down" % HM_BOND)
-    hx.cmd_raises("ip addr flush dev hx-eth0")
-    hx.cmd_raises("ip link set hx-eth0 down")
-    hx.cmd_raises("ip link set hx-eth0 address %s" % HM_MAC)
-    hx.cmd_raises("ip link set hx-eth0 up")
-    hx.cmd_raises("ip addr add %s/24 dev hx-eth0" % HM_IP)
-    hx.cmd_raises("ip -6 addr add %s/64 dev hx-eth0 nodad" % HM_IP6)
-    hx.cmd_raises("ip route replace default via %s" % vip(100))
-    hx.cmd_raises("ip -6 route replace default via %s" % vip6(100))
-    hx.run("ip neigh flush all")
-    expect(ping, hx, vip(100))
+    tgen.gears["hm"].cmd_raises("ip link set %s down" % HM_BOND)
+    hx_is_hm(tgen)
 
 
 def _hm_comes_back(tgen):

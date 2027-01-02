@@ -9,7 +9,8 @@
  * - A host whose row has grown old is asked once, unless a peer says that it hears it.
  *   Until the outcome the node says what it said.
  * - Without an answer the node's own word is held for the hold time, as that of a peer
- *   is whose route has ended.
+ *   is whose route has ended. How long that is follows from the other nodes of the
+ *   segment: zask_hold_until().
  * - Behind the hold time the host is asked once more, and that question alone decides. A
  *   question that began before does not.
  *
@@ -79,6 +80,8 @@ struct zask_facts {
 	bool active;
 	/* a word is held */
 	bool held;
+	/* and its hold time is over, by zask_hold_until() of now */
+	bool hold_over;
 	/*
 	 * a number that no question had before, of any address: an entry can be freed and made
 	 * anew while an operation of the one before is on its way
@@ -111,7 +114,38 @@ enum zask_event {
 	ZASK_EV_HOLD_OVER,
 	/* a peer says less than before: a proxy route or none */
 	ZASK_EV_PEER_LESS,
+	/*
+	 * the hold time of a word can end at another time now: another node of the segment has
+	 * gone or has come, a setting is another one, or the MAC is at its segment again
+	 */
+	ZASK_EV_TIMES,
 };
+
+/*
+ * Another node of the segment: its Ethernet Segment route is there, or is not, since then.
+ * One that graceful restart keeps for the node is there too, as nobody here can tell it from
+ * another. So the short time counts beside a node that restarts, and a host whose bond turns
+ * to that node meanwhile is withdrawn here, unless the restart is shorter than that time
+ */
+struct zask_other {
+	bool there;
+	int64_t since_msec;
+};
+
+/*
+ * When the hold time of a word is over that is held since held_msec.
+ *
+ * No answer here can mean that another node has heard the host. One that is there says so
+ * within seconds, short_msec. One that has gone can hear the host still, as its port can be
+ * up, and it says so when it is back: long_msec from when it went. So the word is held for
+ * the short time, for as long as that from when a node came, as it has to hear of the host
+ * first, and for the long time from when one went that is not back. Each of the others
+ * counts: nobody knows which one of them the host answers.
+ *
+ * others: those that are there and those that went, count of them
+ */
+extern int64_t zask_hold_until(int64_t held_msec, const struct zask_other *others, uint32_t count,
+			       int64_t short_msec, int64_t long_msec);
 
 struct zask_do {
 	/* this node does not say any more that the host answers here */

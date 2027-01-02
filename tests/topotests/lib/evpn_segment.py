@@ -8,7 +8,7 @@ frr-services. An entry has the name of its interface where a test does not
 give it another one.
 """
 
-from lib.mgmt_edit import datastore, edit_ok
+from lib.mgmt_edit import datastore, edit_ok, edit_refused
 
 SERVICES = "/frr-services:services"
 SEGMENTS = SERVICES + "/ethernet-segment"
@@ -87,6 +87,23 @@ def link_hold_ok(node, value, name=None):
     else:
         data = {"frr-services:multihoming": {"link-hold": value}}
         edit_ok(node, "merge", path, data)
+
+
+def _unanswered_hold(seconds):
+    return MULTIHOMING, {"frr-services:multihoming": {"unanswered-hold": seconds}}
+
+
+def unanswered_hold_ok(node, seconds):
+    "How long node holds a silent host without an answer. None: it sets nothing."
+    if seconds is None:
+        edit_ok(node, "remove", MULTIHOMING + "/unanswered-hold")
+    else:
+        edit_ok(node, "merge", *_unanswered_hold(seconds))
+
+
+def unanswered_hold_refused(node, seconds):
+    path, data = _unanswered_hold(seconds)
+    edit_refused(node, "merge", path, data, "range", MULTIHOMING)
 
 
 def _raise_all(node, commands):

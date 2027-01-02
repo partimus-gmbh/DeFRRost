@@ -1506,6 +1506,22 @@ tests_zebra_test_zebra_evpn_mh_hosts_SOURCES = \
 	zebra/zebra_evpn_mh_hosts.c \
 	# end
 EXTRA_DIST += tests/zebra/test_zebra_evpn_mh_hosts.py
+# which other nodes of a segment are there, and how long a word is held by that
+if ZEBRA
+check_PROGRAMS += tests/zebra/test_evpn_es_others
+endif
+tests_zebra_test_evpn_es_others_CFLAGS = $(TESTS_CFLAGS)
+tests_zebra_test_evpn_es_others_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_zebra_test_evpn_es_others_LDADD = $(ALL_TESTS_LDADD)
+tests_zebra_test_evpn_es_others_SOURCES = \
+	tests/zebra/test_evpn_es_others.c \
+	zebra/zebra_evpn_es_others.c \
+	zebra/zebra_evpn_neigh_ask.c \
+	# end
+EXTRA_DIST += \
+	tests/zebra/test_evpn_es_others.py \
+	# end
+
 # what zebra holds of a VTEP of a segment by the words of bgpd's sessions
 if ZEBRA
 check_PROGRAMS += tests/zebra/test_zebra_evpn_es_vtep_said

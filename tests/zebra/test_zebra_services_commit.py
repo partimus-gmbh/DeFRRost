@@ -46,6 +46,10 @@ for case in [
     "hold: the segment alone",
     "hold: the node takes what the segment gives up",
     "hold: both go",
+    "unanswered-hold: not set",
+    "unanswered-hold: set",
+    "unanswered-hold: another value",
+    "unanswered-hold: only its neighbor is set",
 ]:
     TestZebraServicesCommit.okfail(case)
 

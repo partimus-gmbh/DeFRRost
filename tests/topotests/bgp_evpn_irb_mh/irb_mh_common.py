@@ -769,6 +769,21 @@ def loss_probe(tgen, src, target, what, seconds=3):
     return len(result["lost"])
 
 
+def hx_is_hm(tgen):
+    "hx on leaf2-eth3 has hm's MAC and addresses from now on, and speaks."
+    hx = tgen.gears["hx"]
+    hx.cmd_raises("ip addr flush dev hx-eth0")
+    hx.cmd_raises("ip link set hx-eth0 down")
+    hx.cmd_raises("ip link set hx-eth0 address %s" % HM_MAC)
+    hx.cmd_raises("ip link set hx-eth0 up")
+    hx.cmd_raises("ip addr add %s/24 dev hx-eth0" % HM_IP)
+    hx.cmd_raises("ip -6 addr add %s/64 dev hx-eth0 nodad" % HM_IP6)
+    hx.cmd_raises("ip route replace default via %s" % vip(100))
+    hx.cmd_raises("ip -6 route replace default via %s" % vip6(100))
+    hx.run("ip neigh flush all")
+    expect(ping, hx, vip(100))
+
+
 def hm_announce(tgen):
     """hm sends through its active member (a gateway ping), so the leaf
     behind it learns hm's MAC locally."""
