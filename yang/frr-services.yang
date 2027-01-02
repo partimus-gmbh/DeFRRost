@@ -1189,8 +1189,14 @@ module frr-services {
       type enable-disable;
       description
         "The routes carry their next hop as gateway IP overlay index
-         (RFC 9136 section 3.2) instead of only the Router's MAC. Unset:
-         disable.";
+         (RFC 9136 section 3.2) instead of only the Router's MAC: the
+         one that export-route-map sets, else the address that the
+         packets of the route go to, also for a route imported from
+         another VRF whose export has a next hop of its own. A
+         link-local address is replaced by the global one that came
+         with it. A route without a next hop, with a link-local one
+         alone, or with an IPv6 one for an IPv4 prefix carries no
+         gateway IP and leads to this VTEP. Unset: disable.";
     }
     leaf readvertise-evpn-routes {
       type enable-disable;

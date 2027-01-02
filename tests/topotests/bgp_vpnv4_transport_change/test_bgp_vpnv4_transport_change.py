@@ -11,6 +11,9 @@ that imports it has one path of it, the one of the last UPDATE. A path of
 the transport before would keep forwarding into a label or a SID that the
 PE has taken back.
 
+With a SID the import is valid while r1 reaches the SID, by its locator or by
+a default route where next hops may resolve by one.
+
 r1 runs bgpd with the tenant vrf1, which imports 65001:1. The other PE is
 the host pe2 with the speaker lib/bgp_vpn_inject.py: bgpd's model has no
 SRv6 locator, so no FRR router can send the route with a SID.
@@ -29,11 +32,17 @@ sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
 from lib import topotest
+from lib.mgmt_edit import edit_ok, vrf_xpath
 from lib.topogen import Topogen, get_topogen
 
 pytestmark = [pytest.mark.bgpd]
 
 PREFIX = "198.51.100.0/24"
+# what lib/bgp_vpn_inject.py sends, and the locator of it
+SID = "2001:db8:1::"
+LOCATOR = SID + "/64"
+TRACKING = vrf_xpath("default", "/frr-router:router/next-hop-tracking")
+LEAF = "ipv6-resolve-via-default"
 SPEAKER = {"process": None}
 
 
@@ -128,6 +137,77 @@ def test_transport(word):
     assert received == [word], "r1's VPN table has not the route sent last"
     imported = wait_for(vrf_transports, [word])
     assert imported == [word], "vrf1 has other paths than the route sent last"
+
+
+def vrf_valid(r1):
+    "Whether each path of the route in vrf1 is valid."
+    out = r1.vtysh_cmd("show bgp vrf vrf1 ipv4 unicast %s json" % PREFIX, isjson=True)
+    return [bool(path.get("valid")) for path in out.get("paths", [])]
+
+
+def sid_answer(r1):
+    "Whether the entry of the SID among bgpd's next hops is valid, None without one."
+    out = r1.vtysh_cmd("show bgp nexthop json", isjson=True)
+    return out.get("ipv6", {}).get(SID, {}).get("valid")
+
+
+@pytest.fixture
+def sid_import():
+    "r1, with the route and its SID in vrf1. The routes to the SID go afterwards."
+    tgen = get_topogen()
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    r1 = tgen.gears["r1"]
+    r1.cmd("ip -6 route del default")
+    send(transport="srv6")
+    assert wait_for(vrf_transports, ["srv6"]) == ["srv6"], "no import with the SID"
+    assert wait_for(vrf_valid, [False]) == [False], "valid without a route to the SID"
+    yield r1
+    for prefix in (LOCATOR, "default"):
+        r1.cmd("ip -6 route del %s dev r1-eth0" % prefix)
+
+
+def test_sid_by_locator(sid_import):
+    """The packets go to the SID, so the import is valid while r1 has a route to
+    that, whatever the next hop of the route is: here the PE's IPv4 address."""
+    r1 = sid_import
+    assert wait_for(sid_answer, False) is False, "the entry of the SID is not shown"
+    r1.cmd_raises("ip -6 route add %s dev r1-eth0" % LOCATOR)
+    assert wait_for(vrf_valid, [True]) == [True], "not valid, r1 reaches the SID"
+    assert wait_for(sid_answer, True) is True, "the entry of the SID is not valid"
+    r1.cmd_raises("ip -6 route del %s dev r1-eth0" % LOCATOR)
+    assert wait_for(vrf_valid, [False]) == [
+        False
+    ], "valid, the route to the SID is gone"
+
+
+@pytest.fixture(params=[None, True, False], ids=["unset", "true", "false"])
+def allowed(request, sid_import):
+    "The value of ipv6-resolve-via-default in the default VRF, None for unset."
+    if request.param is not None:
+        data = {"frr-router:next-hop-tracking": {LEAF: request.param}}
+        edit_ok(sid_import, "merge", TRACKING, data)
+    yield request.param
+    if request.param is not None:
+        edit_ok(sid_import, "delete", TRACKING + "/" + LEAF)
+
+
+def test_sid_by_default_route(sid_import, allowed):
+    """A default route leads to the SID where next hops may resolve by one: unset,
+    as here with the profile traditional, or true, and not with false."""
+    r1 = sid_import
+    r1.cmd_raises("ip -6 route add default dev r1-eth0")
+    # with false nothing changes, so the wait is for zebra
+    routed = functools.partial(topotest.router_json_cmp, r1)
+    _, missing = topotest.run_and_expect(
+        functools.partial(routed, "show ipv6 route ::/0 json", {"::/0": [{}]}), None
+    )
+    assert missing is None, "zebra has not the default route"
+    due = [allowed is not False]
+    assert wait_for(vrf_valid, due) == due, "the default route is not taken as due"
+    # and a longer route counts in each case
+    r1.cmd_raises("ip -6 route add %s dev r1-eth0" % LOCATOR)
+    assert wait_for(vrf_valid, [True]) == [True], "not valid, r1 has the locator"
 
 
 def test_withdrawn():

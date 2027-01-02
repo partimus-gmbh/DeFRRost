@@ -1319,7 +1319,7 @@ leak_write(struct bgp *to_bgp, struct bgp_dest *bn, struct bgp_path_info *bpi, u
 	   struct attr *static_attr, /* not already interned */
 	   afi_t afi, safi_t safi, struct bgp_path_info *source_bpi, enum bgp_copy_kind kind,
 	   const mpls_label_t *label, uint8_t num_labels, bool evpn_forwarding,
-	   struct bgp *bgp_orig, struct prefix *nexthop_orig, int nexthop_self_flag, int debug,
+	   struct bgp *bgp_orig, int nexthop_self_flag, int debug,
 	   const struct bgp_path_info *rmap_bpi, struct bgp_path_info **written)
 {
 	const struct prefix *p = bgp_dest_get_prefix(bn);
@@ -1331,7 +1331,6 @@ leak_write(struct bgp *to_bgp, struct bgp_dest *bn, struct bgp_path_info *bpi, u
 	bool labelssame, moved;
 	uint32_t derived = leak_derived_flags(source_bpi, nexthop_self_flag);
 	bool origsame;
-	struct prefix nh_orig;
 	uint8_t i;
 	struct bgp_debug_vrf dv = {
 		.name = "Unknown",
@@ -1409,13 +1408,9 @@ leak_write(struct bgp *to_bgp, struct bgp_dest *bn, struct bgp_path_info *bpi, u
 		 * the fields derived from the source are
 		 * derived at every install, as at the first one: the source
 		 * instance (an accept-own route's by the RD it carries, which
-		 * can change owner) and the next hop it had in the VPN
+		 * can change owner) and whether it forwards by EVPN
 		 */
-		memset(&nh_orig, 0, sizeof(nh_orig));
-		if (nexthop_orig)
-			nh_orig = *nexthop_orig;
 		origsame = bpi->extra->vrfleak->bgp_orig == bgp_orig &&
-			   !memcmp(&bpi->extra->vrfleak->nexthop_orig, &nh_orig, sizeof(nh_orig)) &&
 			   bpi->extra->vrfleak->evpn_forwarding == evpn_forwarding;
 
 		/*
@@ -1467,13 +1462,12 @@ leak_write(struct bgp *to_bgp, struct bgp_dest *bn, struct bgp_path_info *bpi, u
 		 */
 		bgp_path_info_extra_propagate(bpi, rmap_bpi ? rmap_bpi : source_bpi);
 
-		/* the source and its next hop of this install */
+		/* the source of this install */
 		if (bpi->extra->vrfleak->bgp_orig != bgp_orig) {
 			if (bpi->extra->vrfleak->bgp_orig)
 				bgp_unlock(bpi->extra->vrfleak->bgp_orig);
 			bpi->extra->vrfleak->bgp_orig = bgp_lock(bgp_orig);
 		}
-		bpi->extra->vrfleak->nexthop_orig = nh_orig;
 		bpi->extra->vrfleak->evpn_forwarding = evpn_forwarding;
 
 		if (leak_nexthop_valid(bpi, &moved, debug))
@@ -1539,8 +1533,6 @@ leak_write(struct bgp *to_bgp, struct bgp_dest *bn, struct bgp_path_info *bpi, u
 
 	new->extra->vrfleak->bgp_orig = bgp_lock(bgp_orig);
 
-	if (nexthop_orig)
-		new->extra->vrfleak->nexthop_orig = *nexthop_orig;
 	new->extra->vrfleak->evpn_forwarding = evpn_forwarding;
 
 	/* Carry srte_color from the leaked source path (or the
@@ -2088,8 +2080,8 @@ static void vpn_export_write(struct attr *static_attr, struct bgp *to_bgp, struc
 	enum leak_write_result result;
 
 	result = leak_write(to_bgp, bn, copy, transport, static_attr, afi, SAFI_MPLS_VPN, path_vrf,
-			    BGP_COPY_VPN_EXPORT, label, 1, false, from_bgp, NULL,
-			    nexthop_self_flag, debug, rmap_bpi, &new_info);
+			    BGP_COPY_VPN_EXPORT, label, 1, false, from_bgp, nexthop_self_flag,
+			    debug, rmap_bpi, &new_info);
 	if (result == LEAK_WRITE_REFUSED)
 		return;
 	if (copy)
@@ -2121,6 +2113,36 @@ static bool vpn_leak_from_vrf_srv6_set(const struct bgp *from_bgp, afi_t afi)
 }
 
 /*
+ * The map of an export or an import runs over attr, which has the next hop and
+ * the words of the maps before it. A next hop that this map gives is written
+ * whole, for others, and is in *hop: a fixed address, of the family of the
+ * prefix where the map sets both. Everything else it says of a next hop is for
+ * a neighbor, and a link-local address alone is for nobody: *hop is AF_UNSPEC
+ * then and attr has the next hop from in front of the map.
+ */
+static route_map_result_t vpn_leak_map_apply(struct route_map *map, const struct prefix *p,
+					     struct bgp_path_info *info, struct attr *attr,
+					     struct prefix *hop)
+{
+	const struct attr before = *attr;
+	route_map_result_t ret;
+
+	/* not the others: that a neighbor's map accepts GRE is read at the import */
+	UNSET_FLAG(attr->rmap_change_flags, BATTR_RMAP_OF_A_NEXT_HOP);
+	ret = route_map_apply(map, p, info);
+
+	memset(hop, 0, sizeof(*hop));
+	if (ret != RMAP_PERMITMATCH)
+		return ret;
+	bgp_attr_next_hop_given(attr, p->family, hop);
+	if (hop->family == AF_UNSPEC)
+		bgp_attr_next_hop_copy(attr, &before);
+	else
+		bgp_attr_next_hop_set(attr, hop, p->family);
+	return ret;
+}
+
+/*
  * What path_vrf should export, by the checks in their order: OUT, WAIT for
  * a reason, or EXPORT with its transports at the exporter's RD, the
  * attribute of its copies in *static_attr (its own parts, flushed by the
@@ -2141,6 +2163,7 @@ static void vpn_export_outcome(struct bgp *to_bgp, struct bgp *from_bgp,
 	struct ecommunity *old_ecom;
 	struct ecommunity *new_ecom;
 	struct ecommunity *rtlist_ecom;
+	struct prefix given = {};
 	mpls_label_t label_val;
 	const char *debugmsg;
 
@@ -2214,9 +2237,8 @@ static void vpn_export_outcome(struct bgp *to_bgp, struct bgp *from_bgp,
 
 		prep_for_rmap_apply(&info, (*rmap_bpi)->extra, path_vrf->net, path_vrf, peer, NULL,
 				    static_attr);
-		ret = route_map_apply(from_bgp->vpn_policy[afi]
-					      .rmap[BGP_VPN_POLICY_DIR_TOVPN],
-				      p, &info);
+		ret = vpn_leak_map_apply(from_bgp->vpn_policy[afi].rmap[BGP_VPN_POLICY_DIR_TOVPN],
+					 p, &info, static_attr, &given);
 		if (RMAP_DENYMATCH == ret) {
 			bgp_attr_flush(static_attr); /* free any added parts */
 			if (debug)
@@ -2250,31 +2272,11 @@ static void vpn_export_outcome(struct bgp *to_bgp, struct bgp *from_bgp,
 
 	community_strip_accept_own(static_attr);
 
-	/* Nexthop */
-	/* if policy nexthop not set, use 0 */
-	if (CHECK_FLAG(from_bgp->vpn_policy[afi].flags,
-		       BGP_VPN_POLICY_TOVPN_NEXTHOP_SET)) {
-		struct prefix *nexthop =
-			&from_bgp->vpn_policy[afi].tovpn_nexthop;
-
-		switch (nexthop->family) {
-		case AF_INET:
-			/* prevent mp_nexthop_global_in <- self in bgp_route.c
-			 */
-			static_attr->nexthop.s_addr = nexthop->u.prefix4.s_addr;
-
-			static_attr->mp_nexthop_global_in = nexthop->u.prefix4;
-			static_attr->mp_nexthop_len = BGP_ATTR_NHLEN_IPV4;
-			break;
-
-		case AF_INET6:
-			static_attr->mp_nexthop_global = nexthop->u.prefix6;
-			static_attr->mp_nexthop_len = BGP_ATTR_NHLEN_IPV6_GLOBAL;
-			break;
-
-		default:
-			assert(0);
-		}
+	/* the next hop for others: of the setting, else of the map, else this router */
+	if (CHECK_FLAG(from_bgp->vpn_policy[afi].flags, BGP_VPN_POLICY_TOVPN_NEXTHOP_SET))
+		given = from_bgp->vpn_policy[afi].tovpn_nexthop;
+	if (given.family != AF_UNSPEC) {
+		bgp_attr_next_hop_set(static_attr, &given, p->family);
 	} else {
 		if (!vrf_export_named(from_bgp, afi)) {
 			if (afi == AFI_IP &&
@@ -2844,8 +2846,6 @@ struct vrf_import_question {
 	const mpls_label_t *labels;
 	uint8_t num_labels;
 	enum vrf_import_forwarding forwarding;
-	/* the next hop in the VPN */
-	struct prefix nexthop_orig;
 	int nexthop_self_flag;
 	/* an import map permitted it: rmap_bpi has what the map set */
 	bool mapped;
@@ -2910,6 +2910,7 @@ static enum vrf_import_answer vrf_import_ask(struct bgp *to_bgp, struct bgp *fro
 	int32_t aspath_loop_count = 0;
 	struct peer *peer = path_vpn->peer;
 	route_map_result_t ret;
+	struct prefix given = {};
 	const char *debugmsg;
 
 	/* an import made behind the walk of a drain would stay */
@@ -3047,15 +3048,10 @@ static enum vrf_import_answer vrf_import_ask(struct bgp *to_bgp, struct bgp *fro
 	community_strip_accept_own(attr);
 
 	/*
-	 * Nexthop: stash and clear
-	 *
-	 * Nexthop is valid in context of VPN core, but not in destination vrf.
-	 * Stash it for later label resolution by vrf ingress path and then
-	 * overwrite with 0, i.e., "me", for the sake of vrf advertisement.
+	 * The next hop is for others. Where the packets go is read at the first
+	 * source (bgp_path_way()).
 	 */
 	uint8_t nhfamily = NEXTHOP_FAMILY(path_vpn->attr->mp_nexthop_len);
-
-	q->nexthop_orig.family = nhfamily;
 
 	/* If the path has accept-own community and the source VRF
 	 * is valid, reset next-hop to self, to allow importing own
@@ -3086,25 +3082,16 @@ static enum vrf_import_answer vrf_import_ask(struct bgp *to_bgp, struct bgp *fro
 
 	switch (nhfamily) {
 	case AF_INET:
-		/* save */
-		q->nexthop_orig.u.prefix4 = path_vpn->attr->mp_nexthop_global_in;
-		q->nexthop_orig.prefixlen = IPV4_MAX_BITLEN;
-
 		if (vrf_import_named(to_bgp, afi)) {
-			attr->nexthop.s_addr = q->nexthop_orig.u.prefix4.s_addr;
-
+			attr->nexthop = path_vpn->attr->mp_nexthop_global_in;
 			attr->mp_nexthop_global_in = path_vpn->attr->mp_nexthop_global_in;
 			attr->mp_nexthop_len = path_vpn->attr->mp_nexthop_len;
 		}
 		bgp_attr_set(attr, BGP_ATTR_NEXT_HOP);
 		break;
 	case AF_INET6:
-		/* save */
-		q->nexthop_orig.u.prefix6 = path_vpn->attr->mp_nexthop_global;
-		q->nexthop_orig.prefixlen = IPV6_MAX_BITLEN;
-
 		if (vrf_import_named(to_bgp, afi))
-			attr->mp_nexthop_global = q->nexthop_orig.u.prefix6;
+			attr->mp_nexthop_global = path_vpn->attr->mp_nexthop_global;
 		break;
 	}
 
@@ -3149,8 +3136,8 @@ static enum vrf_import_answer vrf_import_ask(struct bgp *to_bgp, struct bgp *fro
 		q->rmap_bpi.extra = &q->rmap_extra;
 		prep_for_rmap_apply(&q->rmap_bpi, &q->rmap_extra, path_vpn->net, path_vpn, from,
 				    NULL, attr);
-		ret = route_map_apply(to_bgp->vpn_policy[afi].rmap[BGP_VPN_POLICY_DIR_FROMVPN], p,
-				      &q->rmap_bpi);
+		ret = vpn_leak_map_apply(to_bgp->vpn_policy[afi].rmap[BGP_VPN_POLICY_DIR_FROMVPN],
+					 p, &q->rmap_bpi, attr, &given);
 		q->mapped = ret == RMAP_PERMITMATCH;
 		if (ret == RMAP_DENYMATCH) {
 			vrf_import_ask_done(q);
@@ -3162,11 +3149,8 @@ static enum vrf_import_answer vrf_import_ask(struct bgp *to_bgp, struct bgp *fro
 						   ->name);
 			return VRF_IMPORT_REFUSED;
 		}
-		/*
-		 * if route-map changed nexthop, don't nexthop-self on output
-		 */
-		if (!CHECK_FLAG(attr->rmap_change_flags, BATTR_RMAP_NEXTHOP_UNCHANGED))
-			q->nexthop_self_flag = 0;
+		/* others are told this router, or the next hop that the map gave */
+		q->nexthop_self_flag = given.family == AF_UNSPEC;
 	}
 
 	/*
@@ -3279,7 +3263,7 @@ static void vrf_import_write(struct bgp *to_bgp, struct bgp_path_info *path_vpn,
 			    BGP_COPY_VRF_IMPORT, q->labels, q->num_labels,
 			    q->forwarding == VRF_IMPORT_FWD_EVPN_L3VNI ||
 				    q->forwarding == VRF_IMPORT_FWD_EVPN_DVNI,
-			    q->src_vrf, &q->nexthop_orig, q->nexthop_self_flag, debug,
+			    q->src_vrf, q->nexthop_self_flag, debug,
 			    q->mapped ? &q->rmap_bpi : NULL, &written);
 	/* the question refuses what the writer refuses: an import left goes */
 	if (result == LEAK_WRITE_REFUSED && import)

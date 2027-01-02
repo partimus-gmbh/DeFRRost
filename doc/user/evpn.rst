@@ -952,7 +952,12 @@ the one policy place for them.
   the default instance's table of that family goes out as an IP prefix route,
   the underlay prefixes the instance holds among them. With ``gateway-ip``
   enabled for the family, every path of a prefix goes out, each as an IP
-  prefix route of its own (AddPath), not only the best one. Not exported are
+  prefix route of its own (AddPath), not only the best one. The gateway IP is
+  where the packets of the path go, or the next hop that the
+  ``export-route-map`` sets. A path without a next hop, with a link-local one
+  alone, or an IPv4 one over IPv6 goes out without a gateway IP and leads to this
+  VTEP: the detail show of the route says ``No gateway IP`` with the reason
+  (``gatewayIPNone`` in JSON). Not exported are
   the routes the default VRF imported from EVPN and the routes an aggregate
   suppresses. What goes out is therefore what the table holds: the routes of
   the instance's ``network`` statements and of its redistribution, and the

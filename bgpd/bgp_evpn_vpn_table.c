@@ -50,6 +50,14 @@ static struct bgp_path_info *vpn_copy_of(const struct bgp_path_info *route,
 	return link ? link->copy : NULL;
 }
 
+struct bgp_path_info *evpn_vpn_copy_of(const struct bgp_path_info *route)
+{
+	enum evpn_vrf_copy_state state;
+	struct bgp_path_info *copy = vpn_copy_of(route, &state);
+
+	return state == EVPN_VRF_COPY_LIVE ? copy : NULL;
+}
+
 /* The VPN table for the prefixes of evp, with its family, NULL if there is none. */
 static struct bgp_table *vpn_table_of(const struct prefix_evpn *evp, afi_t *afi)
 {

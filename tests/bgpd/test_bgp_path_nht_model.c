@@ -109,12 +109,10 @@ static void rule(enum rule r, bool holds)
 
 enum { SOURCE = 0, COPY, IMPORT, NPATH };
 enum phase { OUT = 0, IN, MARKED };
-/* the route's next hop: one of two addresses, ... */
+/* the route's next hop: one of two addresses, ... A copy may tell others another one */
 enum next_hop {
 	HOP_X = 0,
 	HOP_Y,
-	/* the first one, while its copies get one of the other family */
-	HOP_OTHER_FAMILY,
 	/* the first one, not tracked, and the second one, which is the prefix too */
 	HOP_UNTRACKED,
 	HOP_ITSELF,
@@ -176,7 +174,7 @@ static uint8_t should_hold(const struct world *w, unsigned int i)
 			return 0;
 		return KEY(address_of(w), w->single);
 	}
-	if (refused(w) || w->hop == HOP_OTHER_FAMILY)
+	if (refused(w))
 		return 0;
 	if (source && KEY_ADDRESS(source) != address_of(w))
 		source = 0;
@@ -246,7 +244,6 @@ static void facts_of(const struct world *w, unsigned int i, struct bgp_path_nht_
 	facts->refused = refused(w);
 	facts->source = BGP_PNHT_SOURCE_RECEIVED;
 	facts->source_valid = w->path[SOURCE].valid;
-	facts->other_family = w->hop == HOP_OTHER_FAMILY;
 	if (source) {
 		facts->holds = KEY_ADDRESS(source) == address_of(w) ? BGP_PNHT_HOLDS_ADDRESS
 								    : BGP_PNHT_HOLDS_OTHER;

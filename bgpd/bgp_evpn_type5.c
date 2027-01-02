@@ -28,6 +28,31 @@ bool bgp_evpn_type5_attr_stands(const struct bgp_evpn_type5_changes *changes)
 	return !changes->setting && !changes->map && !changes->marked && !changes->mark_taken;
 }
 
+enum bgp_evpn_type5_gateway bgp_evpn_type5_gateway_ip(const struct bgp_evpn_type5_hops *hops,
+						      struct ipaddr *gateway)
+{
+	const struct prefix *hop = hops->map.family != AF_UNSPEC ? &hops->map : &hops->way;
+
+	if (hop->family == AF_INET6 && IN6_IS_ADDR_LINKLOCAL(&hop->u.prefix6) &&
+	    hops->global.family == AF_INET6)
+		hop = &hops->global;
+	if (hop->family == AF_UNSPEC)
+		return BGP_EVPN_TYPE5_NO_NEXT_HOP;
+	if (hop->family == AF_INET6 && IN6_IS_ADDR_LINKLOCAL(&hop->u.prefix6))
+		return BGP_EVPN_TYPE5_ON_A_LINK;
+	if (hop->family == AF_INET6 && hops->family == AF_INET)
+		return BGP_EVPN_TYPE5_OTHER_FAMILY;
+	if (hop->family == AF_INET6) {
+		ipaddr_set_v6(gateway, &hop->u.prefix6);
+	} else if (hops->family == AF_INET) {
+		ipaddr_set_v4(gateway, hop->u.prefix4);
+	} else {
+		gateway->ipa_type = IPADDR_V6;
+		ipv4_to_ipv4_mapped_ipv6(&gateway->ipaddr_v6, hop->u.prefix4);
+	}
+	return BGP_EVPN_TYPE5_HAS_GATEWAY;
+}
+
 enum bgp_evpn_type5_action bgp_evpn_type5_step(bool wanted, enum bgp_evpn_type5_found found)
 {
 	switch (found) {

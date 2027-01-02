@@ -14,6 +14,9 @@
 #ifndef _FRR_BGP_EVPN_TYPE5_H
 #define _FRR_BGP_EVPN_TYPE5_H
 
+#include "ipaddr.h"
+#include "prefix.h"
+
 /* Which paths of a family are sources: none, the selected one, every one. */
 enum bgp_evpn_type5_mode {
 	BGP_EVPN_TYPE5_OFF,
@@ -63,6 +66,32 @@ struct bgp_evpn_type5_changes {
 	/* the selection that asks has taken that mark, of the path it selected */
 	bool mark_taken;
 };
+
+/* Whether the route has a gateway IP, or why it goes to this VTEP */
+enum bgp_evpn_type5_gateway {
+	BGP_EVPN_TYPE5_HAS_GATEWAY = 0,
+	/* the source goes to a device, a VRF for example */
+	BGP_EVPN_TYPE5_NO_NEXT_HOP,
+	/* it has a link-local address alone, which means nothing on another router */
+	BGP_EVPN_TYPE5_ON_A_LINK,
+	/* RFC 9136 3.1: the gateway IP is of the family of the prefix */
+	BGP_EVPN_TYPE5_OTHER_FAMILY,
+};
+
+struct bgp_evpn_type5_hops {
+	/* of the prefix */
+	uint8_t family;
+	/*
+	 * The next hop that the export map gave, where the packets of the source go,
+	 * and the global address it has beside a link-local one: each AF_UNSPEC for
+	 * none, an IPv4 one never in its mapped form
+	 */
+	struct prefix map, way, global;
+};
+
+/* *gateway is written with a gateway IP alone: an IPv4 address of an IPv6 route in its mapped form. */
+extern enum bgp_evpn_type5_gateway bgp_evpn_type5_gateway_ip(const struct bgp_evpn_type5_hops *hops,
+							     struct ipaddr *gateway);
 
 /* The attribute of a live route is what it would be made now: it is not made again. */
 extern bool bgp_evpn_type5_attr_stands(const struct bgp_evpn_type5_changes *changes);

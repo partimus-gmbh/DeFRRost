@@ -38,6 +38,8 @@ from lib.topogen import Topogen, get_topogen
 pytestmark = [pytest.mark.bgpd]
 
 SPEAKER = {"process": None}
+# the locator of the PE's SID, no packet is sent
+LOCATOR = "2001:db8:1::/64"
 
 # per half: the VRF with the summary, the other one, the first octet of the
 # prefixes and the route target that each VRF imports
@@ -67,6 +69,7 @@ def setup_module(mod):
         r1.cmd_raises("ip link set %s up" % vrf)
     r1.load_frr_config(os.path.join(CWD, "r1/frr.conf"), ["zebra", ("bgpd", "--model")])
     tgen.start_router()
+    r1.cmd_raises("ip -6 route add blackhole %s" % LOCATOR)
 
     pe2 = tgen.gears["pe2"]
     logfile = os.path.join(pe2.logdir, "pe2", "bgp_vpn_inject.log")
@@ -97,7 +100,7 @@ def teardown_module(_mod):
 def send(net, **route):
     """
     One UPDATE of the PE's route of the half net. With a SID and not a label:
-    an import is valid if its next hop is reachable, no LSP is needed.
+    an import is valid if its SID is reachable, no LSP is needed.
     """
     route = dict(prefix="%d.1.1.0/24" % net, med=100, transport="srv6", **route)
     process = SPEAKER["process"]

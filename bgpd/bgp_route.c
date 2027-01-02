@@ -6503,15 +6503,16 @@ struct bgp_path_info *info_make(int type, int sub_type, unsigned short instance,
 	return new;
 }
 
-/* Check if received nexthop is valid or not. */
+/*
+ * Whether the next hop in attr, that of an update, can be none. The path that
+ * the update is for can be on an entry, which is still that of its next hop
+ * before: attr alone is asked. bgp_path_nht_usable() asks about a stored path.
+ */
 bool bgp_update_martian_nexthop(struct bgp *bgp, afi_t afi, safi_t safi,
 				uint8_t type, uint8_t stype, struct attr *attr,
 				struct bgp_dest *dest)
 {
-	bool nh_invalid = false;
-	bool is_bgp_static_route =
-		(type == ZEBRA_ROUTE_BGP && stype == BGP_ROUTE_STATIC) ? true
-								       : false;
+	struct prefix address = {};
 
 	/* If `bgp allow-martian-nexthop` is turned on, return next-hop
 	 * as good.
@@ -6526,22 +6527,15 @@ bool bgp_update_martian_nexthop(struct bgp *bgp, afi_t afi, safi_t safi,
 	 * no need to check to see if the nexthop is martian as
 	 * that it should be ok.
 	 */
-	if (is_bgp_static_route ||
+	if ((type == ZEBRA_ROUTE_BGP && stype == BGP_ROUTE_STATIC) ||
 	    (safi != SAFI_UNICAST && safi != SAFI_MULTICAST && safi != SAFI_EVPN))
 		return false;
 
-	/* If NEXT_HOP is present, validate it:
-	 * The route can have both nexthop + mp_nexthop encoded as multiple NLRIs,
-	 * and we MUST check if at least one of them is valid.
-	 * E.g.: IPv6 prefix can be with nexthop: 0.0.0.0, and mp_nexthop: fc00::1.
-	 */
-	if (bgp_attr_exists(attr, BGP_ATTR_NEXT_HOP))
-		nh_invalid = (attr->nexthop.s_addr == INADDR_ANY ||
-			      !ipv4_unicast_valid(&attr->nexthop, cmd_allow_reserved_ranges_get()) ||
-			      bgp_nexthop_self(bgp, afi, type, stype, attr, dest));
-
-	/* If MP_NEXTHOP is present, validate it. */
-	/* Note: For IPv6 nexthops, we only validate the global (1st) nexthop;
+	/*
+	 * An IPv6 prefix can come with the next hop 0.0.0.0 beside its own: the
+	 * one of MP_REACH_NLRI counts where there is one.
+	 *
+	 * Note: For IPv6 nexthops, we only validate the global (1st) nexthop;
 	 * there is code in bgp_attr.c to ignore the link-local (2nd) nexthop if
 	 * it is not an IPv6 link-local address.
 	 *
@@ -6549,36 +6543,37 @@ bool bgp_update_martian_nexthop(struct bgp *bgp, afi_t afi, safi_t safi,
 	 * we shouldn't discard an UPDATE if it's set to (::).
 	 * The link-local (2nd) is validated along the code path later.
 	 */
-	if (attr->mp_nexthop_len) {
-		switch (attr->mp_nexthop_len) {
-		case BGP_ATTR_NHLEN_IPV4:
-		case BGP_ATTR_NHLEN_VPNV4:
-			nh_invalid = (attr->mp_nexthop_global_in.s_addr == INADDR_ANY ||
-				      !ipv4_unicast_valid(&attr->mp_nexthop_global_in,
-							  cmd_allow_reserved_ranges_get()) ||
-				      bgp_nexthop_self(bgp, afi, type, stype, attr, dest));
-			break;
-
-		case BGP_ATTR_NHLEN_IPV6_GLOBAL:
-		case BGP_ATTR_NHLEN_VPNV6_GLOBAL:
-			nh_invalid = (IN6_IS_ADDR_UNSPECIFIED(&attr->mp_nexthop_global) ||
-				      IN6_IS_ADDR_LOOPBACK(&attr->mp_nexthop_global) ||
-				      IN6_IS_ADDR_MULTICAST(&attr->mp_nexthop_global) ||
-				      bgp_nexthop_self(bgp, afi, type, stype, attr, dest));
-			break;
-		case BGP_ATTR_NHLEN_IPV6_GLOBAL_AND_LL:
-			nh_invalid = (IN6_IS_ADDR_LOOPBACK(&attr->mp_nexthop_global) ||
-				      IN6_IS_ADDR_MULTICAST(&attr->mp_nexthop_global) ||
-				      bgp_nexthop_self(bgp, afi, type, stype, attr, dest));
-			break;
-
-		default:
-			nh_invalid = true;
+	switch (attr->mp_nexthop_len) {
+	case 0:
+		if (!bgp_attr_exists(attr, BGP_ATTR_NEXT_HOP))
+			return false;
+		address.u.prefix4 = attr->nexthop;
+		break;
+	case BGP_ATTR_NHLEN_IPV4:
+	case BGP_ATTR_NHLEN_VPNV4:
+		address.u.prefix4 = attr->mp_nexthop_global_in;
+		break;
+	case BGP_ATTR_NHLEN_IPV6_GLOBAL_AND_LL:
+		if (IN6_IS_ADDR_UNSPECIFIED(&attr->mp_nexthop_global))
+			return false;
+		fallthrough;
+	case BGP_ATTR_NHLEN_IPV6_GLOBAL:
+	case BGP_ATTR_NHLEN_VPNV6_GLOBAL:
+		if (IS_MAPPED_IPV6(&attr->mp_nexthop_global)) {
+			/* an IPv6 route over IPv4 */
+			ipv4_mapped_ipv6_to_ipv4(&attr->mp_nexthop_global, &address.u.prefix4);
 			break;
 		}
+		address.family = AF_INET6;
+		address.prefixlen = IPV6_MAX_BITLEN;
+		address.u.prefix6 = attr->mp_nexthop_global;
+		return bgp_nexthop_is_martian(bgp, &address, afi == AFI_L2VPN);
+	default:
+		return true;
 	}
-
-	return nh_invalid;
+	address.family = AF_INET;
+	address.prefixlen = IPV4_MAX_BITLEN;
+	return bgp_nexthop_is_martian(bgp, &address, afi == AFI_L2VPN);
 }
 
 static void bgp_attr_add_no_export_community(struct attr *attr)
@@ -13387,6 +13382,13 @@ void route_vty_out_detail(struct vty *vty, struct bgp *bgp, struct bgp_dest *bn,
 					       gwip_buf);
 		else
 			vty_out(vty, " Gateway IP %s", gwip_buf);
+	} else if (safi == SAFI_EVPN) {
+		const char *why = bgp_evpn_type5_no_gateway(path);
+
+		if (why && json_paths)
+			json_object_string_add(json_path, "gatewayIPNone", why);
+		else if (why)
+			vty_out(vty, " No gateway IP (%s)", why);
 	}
 
 	if (safi == SAFI_EVPN && !json_path)

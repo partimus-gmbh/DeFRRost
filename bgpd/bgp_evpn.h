@@ -192,6 +192,12 @@ extern bool bgp_path_evpn_gateway(const struct bgp_path_info *pi, struct bgp_evp
  * The instance in which the VTEP of a path of the EVPN table is reached and tracked,
  * that of the neighbor that sent it: the underlay, never the tenant.
  */
+/*
+ * Why the IP prefix route that a tenant made in gateway mode has no gateway IP and
+ * goes to this VTEP: "noNextHop", "linkLocal" or "otherFamily", as it was made.
+ * NULL for every other route.
+ */
+extern const char *bgp_evpn_type5_no_gateway(const struct bgp_path_info *route);
 extern struct bgp *evpn_path_underlay_vrf(const struct bgp_path_info *path);
 
 #define IS_PATH_IMPORTED_FROM_EVPN_TABLE(pi)                                                      \

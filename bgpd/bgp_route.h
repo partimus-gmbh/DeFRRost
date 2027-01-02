@@ -219,6 +219,11 @@ static inline bool bgp_evpn_publisher_same(struct bgp_evpn_publisher a, struct b
 struct bgp_path_info_extra_type5 {
 	struct bgp_copy_link link;
 	bool from_path;
+	/*
+	 * why it has no gateway IP (enum bgp_evpn_type5_gateway), as it was made:
+	 * 0 with one, and for a route that is due to have none
+	 */
+	uint8_t no_gateway;
 };
 
 /* new structure for EVPN */
@@ -296,12 +301,6 @@ struct bgp_path_info_extra_vrfleak {
 	 * connected EBGP session or not
 	 */
 	struct peer *peer_orig;
-	/*
-	 * Nexthop in context of original bgp instance. Needed
-	 * for label resolution of core mpls routes exported to a vrf.
-	 * Set nexthop_orig.family to 0 if not valid.
-	 */
-	struct prefix nexthop_orig;
 	/*
 	 * A copy leaked between two instances of this router that forwards as
 	 * its EVPN source does (bgp_path_forwards_by_evpn()): set by the leak.
