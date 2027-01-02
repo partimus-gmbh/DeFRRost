@@ -95,8 +95,6 @@ override_dh_auto_install:
 	cp build/tools/frr.service debian/frr.service
 	cp build/tools/frr@.service debian/frr@.service
 	cp build/tools/frrinit.sh debian/frr.init
-# frr.install has it: debhelper enables, starts and restarts no template
-	cp build/tools/frr-hold-link@.service debian/frr-hold-link@.service
 
 # install config files
 	mkdir -p debian/tmp/etc
@@ -135,4 +133,3 @@ override_dh_auto_clean:
 	-rm -f debian/frr.init
 	-rm -f debian/frr.service
 	-rm -f debian/frr@.service
-	-rm -f debian/frr-hold-link@.service
