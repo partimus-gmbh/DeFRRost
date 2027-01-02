@@ -162,7 +162,7 @@ static void l2_start(const struct zevpn_l2_elem *elem, bool announce)
 			   &zevpn->pair.group, zif->brslave_info.bridge_ifindex);
 	frrtrace(4, frr_zebra, zevpn_build_l2vni_hash, elem->vni, ifp->name, ifp->ifindex,
 		 &zevpn->pair.source);
-	if (!announce)
+	if (!announce || zebra_evpn_full_read_ahead())
 		return;
 	if (l2_announceable(ifp)) {
 		zebra_evpn_send_add_to_client(zevpn);

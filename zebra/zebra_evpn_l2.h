@@ -40,8 +40,10 @@ extern void zevpn_l2_pass_plan(struct zevpn_l2_plan *plan, struct zebra_vrf *hel
 			       struct zebra_vrf *asked);
 extern void zevpn_l2_pass_ends(const struct zevpn_l2_plan *plan);
 /*
- * Each start is announced and its hosts are read. Without apply none starts:
- * the instances of a new EVPN VRF are made by its full read. The plan ends.
+ * Each start is announced and its hosts are read, unless a full read is still
+ * to begin that does it (zebra_evpn_full_read_ahead()). Without apply none
+ * starts: the instances of a new EVPN VRF are made by its full read. The plan
+ * ends.
  */
 extern void zevpn_l2_pass_starts(struct zevpn_l2_plan *plan, bool apply);
 

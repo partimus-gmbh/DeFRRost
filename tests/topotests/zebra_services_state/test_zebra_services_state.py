@@ -297,16 +297,33 @@ def _ambiguity_said(r1, at, devices):
     return "zebra did not say that %s carry VNI 100" % " and ".join(devices)
 
 
-def _zebra_vni100_absent(r1):
-    """zebra's EVPN has no VNI 100, ambiguous or not: without bgpd no EVPN
-    mode is stated, EVPN is off and no VNI is admitted, so show evpn vni
-    shows none (the bridge domain's svi-state tells the ambiguity). A
-    failed show is no answer."""
+def _zebra_vni100(r1, want):
+    """zebra's EVPN, which needs no bgpd, shows VNI 100 with the fields want.
+    A failed show is no answer."""
     try:
         out = json.loads(r1.vtysh_cmd("show evpn vni 100 json"))
     except ValueError:
         return "show evpn vni 100 json gave no JSON answer"
-    return None if out == {} else "show evpn vni 100 json: %s" % out
+    return topotest.json_cmp(out, want)
+
+
+def _zebra_vni100_ambiguous(r1):
+    return _zebra_vni100(
+        r1,
+        {
+            "type": "L2",
+            "state": "Down",
+            "downReason": "ambiguous",
+            "ambiguousVxlanIntfs": ["vxlan100", "vxlan100b"],
+        },
+    )
+
+
+def _zebra_vni100_on(r1, device):
+    "VNI 100 has an instance on this device."
+    return _zebra_vni100(
+        r1, {"type": "L2", "vxlanInterface": device, "downReason": None}
+    )
 
 
 def _expect(check):
@@ -318,10 +335,11 @@ def test_ambiguous_vni(tgen):
     """A second VXLAN device carrying VNI 100 (another UDP port): the VNI
     no longer names one device on this node, so web stays unbound and its
     svi-state is ambiguous, zebra names both devices, until the device
-    goes. zebra's EVPN, off without bgpd, shows no VNI 100 throughout."""
+    goes. zebra's EVPN has the VNI on the one device, without a bgpd."""
     r1 = tgen.gears["r1"]
     _start(r1, _tenant10())
     _svi_state(r1, "TENANT-10", "web", "resolved")
+    _expect(lambda: _zebra_vni100_on(r1, "vxlan100"))
     at = _log_length(r1)
     try:
         _add_vxlan100(r1, "vxlan100b", 4790)
@@ -329,11 +347,11 @@ def test_ambiguous_vni(tgen):
         irb = _state(r1)["TENANT-10"]["vpls"]["web"]["irb"]
         assert "oper-mac" not in irb["unique"] and "oper-svi" not in irb, irb
         _expect(lambda: _ambiguity_said(r1, at, ["vxlan100", "vxlan100b"]))
-        _expect(lambda: _zebra_vni100_absent(r1))
+        _expect(lambda: _zebra_vni100_ambiguous(r1))
     finally:
         _del_link(r1, "vxlan100b")
     _svi_state(r1, "TENANT-10", "web", "resolved")
-    _expect(lambda: _zebra_vni100_absent(r1))
+    _expect(lambda: _zebra_vni100_on(r1, "vxlan100"))
 
 
 def test_ambiguous_vni_first_device_deleted(tgen):
@@ -348,7 +366,7 @@ def test_ambiguous_vni_first_device_deleted(tgen):
         _add_vxlan100(r1, "vxlan100b", 4790, "br100")
         _svi_state(r1, "TENANT-10", "web", "ambiguous")
         _expect(lambda: _ambiguity_said(r1, at, ["vxlan100", "vxlan100b"]))
-        _expect(lambda: _zebra_vni100_absent(r1))
+        _expect(lambda: _zebra_vni100_ambiguous(r1))
         r1.cmd_raises("ip link del vxlan100")
         _expect_state(
             r1,
@@ -360,13 +378,13 @@ def test_ambiguous_vni_first_device_deleted(tgen):
                 }
             },
         )
-        _expect(lambda: _zebra_vni100_absent(r1))
+        _expect(lambda: _zebra_vni100_on(r1, "vxlan100b"))
     finally:
         _del_link(r1, "vxlan100b")
         if not _present(r1, "vxlan100"):
             _add_vxlan100(r1, "vxlan100", 4789, "br100")
     _svi_state(r1, "TENANT-10", "web", "resolved")
-    _expect(lambda: _zebra_vni100_absent(r1))
+    _expect(lambda: _zebra_vni100_on(r1, "vxlan100"))
 
 
 def test_configured_gateway_mac(tgen):

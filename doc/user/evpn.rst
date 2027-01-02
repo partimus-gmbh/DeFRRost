@@ -465,6 +465,15 @@ links that is the link address, not the VTEP address:
    # ip route get 10.254.254.254
    10.254.254.254 via 10.99.0.1 dev eth1 src 10.99.0.11
 
+The forwarding entries of a VXLAN device for a VNI declared under
+``frr-services`` belong to zebra. Do not write flood entries (MAC
+``00:00:00:00:00:00``) there by hand or with another program: after a graceful
+start (``zebra -K``) zebra cannot tell them from its own and removes those bgpd
+does not announce.
+
+bgpd, zebra and mgmtd of one node have to be of the same build. Upgrade and
+restart them together, also on the way back to an older build.
+
 ``show ip route`` and ``show ipv6 route`` show the tunnel source of each such
 next hop, or why it has none.
 
@@ -3507,18 +3516,20 @@ with optional ``json`` and ``json brief``) is documented in the BGP chapter,
    zebra acts on what it shows.
 
    The domain is ``on`` while an EVPN VRF is selected, or ``off`` with the
-   reason, the first of ``no domain``, ``mode unset`` (no bgpd stated its
-   EVPN mode yet), ``underlay VRF not active``, ``underlay VRF not found by
+   reason, the first of ``no domain``, ``zebra is starting`` (it
+   has not read the kernel yet), ``underlay VRF not active``, ``underlay VRF not found by
    its id`` (another VRF has the same ID), ``underlay VRF not taken up yet``.
-   The selection follows the underlay VRF at every commit of the services
-   and at every VRF that becomes active or inactive. The kernel's rename of
+   The selection follows the underlay VRF at the end of zebra's start, at
+   every commit of the services, at every VRF that becomes active or inactive
+   and when bgpd asks for everything, which it does when it connects. No bgpd
+   is needed for it. The kernel's rename of
    a VRF is no such event: EVPN runs on in a VRF renamed away, and starts in
    one renamed to the underlay's name, at the next of them. bgpd hears of no
    rename: until the VRF becomes inactive once it takes what zebra sends of
    the VRF for the VRF of the old name, also the subnets of a bridge domain
    whose ``vrf`` has the new name. A VRF that is
    not found by its ID is also named once in a warning in zebra's log.
-   Beside it: the mode, the transport's admin-state, the underlay VRF, whether bgpd is connected, and the EVPN
+   Beside it: the transport's admin-state, the underlay VRF, whether bgpd is connected, and the EVPN
    VRF (``evpnVrf``): ``none``, ``not listed`` (zebra holds an EVPN VRF that
    is in no VRF list, the domain's state is then ``unknown``), or the VRF
    that holds it, with its ID and whether it is the underlay. The VNIs whose

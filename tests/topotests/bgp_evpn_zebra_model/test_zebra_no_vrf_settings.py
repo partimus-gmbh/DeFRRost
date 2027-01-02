@@ -130,7 +130,7 @@ def check_applied(router, at):
 def test_settings_applied(tgen):
     """The router of the vrf entry GREEN set: zebra applies all of it."""
     r1 = tgen.gears["r1"]
-    expect(check_evpn_on, r1, evpnMode="model", declaredDomain=True)
+    expect(check_evpn_on, r1, declaredDomain=True)
     expect(check_filtered, r1, False)
     expect(check_nht, r1, True)
     at = log_length(r1)

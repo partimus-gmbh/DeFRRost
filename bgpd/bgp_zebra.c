@@ -3321,26 +3321,6 @@ static void bgp_encode_pbr_iptable_match(struct stream *s,
 	stream_putw(s, pbm->flow_label);
 }
 
-/*
- * Tell zebra where it takes EVPN from (ZEBRA_EVPN_MODE): the services bgpd
- * shares with zebra through mgmtd.
- */
-static void bgp_zebra_evpn_mode_send(void)
-{
-	struct stream *s;
-
-	if (!bgp_zclient || bgp_zclient->sock < 0)
-		return;
-	if (BGP_DEBUG(zebra, ZEBRA))
-		zlog_debug("Tx EVPN_MODE model");
-	s = bgp_zclient->obuf;
-	stream_reset(s);
-	zclient_create_header(s, ZEBRA_EVPN_MODE, VRF_DEFAULT);
-	stream_putc(s, ZAPI_EVPN_MODE_MODEL);
-	stream_putw_at(s, 0, stream_get_endp(s));
-	zclient_send_message(bgp_zclient);
-}
-
 void bgp_zebra_evpn_replay_request(uint8_t scope, vni_t vni, const char *vrf_name, uint32_t id)
 {
 	char name[VRF_NAMSIZ] = {};
@@ -3395,9 +3375,6 @@ static void bgp_zebra_connected(struct zclient *zclient)
 	safi_t safi;
 
 	zclient_num_connects++; /* increment even if not responding */
-
-	/* the EVPN mode first, before any registration */
-	bgp_zebra_evpn_mode_send();
 
 	/* Send the client registration */
 	bfd_client_sendmsg(zclient, ZEBRA_BFD_CLIENT_REGISTER, VRF_DEFAULT);

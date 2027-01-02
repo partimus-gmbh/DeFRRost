@@ -123,6 +123,7 @@ for device in ["own device", "svd"]:
             "a sweep ends a segment's, a route's is left",
             "then the device was down",
             "then the route's leaves",
+            "a sweep in turns leaves",
             "one of two read from the kernel leaves",
             "the other one read from the kernel leaves",
         ]:
@@ -140,6 +141,14 @@ for device in ["own device", "svd"]:
         "router MAC: a sweep, two forms: the mapped one leaves, the row stays",
         "router MAC: a sweep, two forms: the last one leaves",
         "the cases of two forms ran to their end",
+    ]:
+        TestZebraEvpnNextHop.okfail("%s: %s" % (device, case))
+
+for device in ["own device", "svd"]:
+    for case in [
+        "router MAC: no VLAN: a route's next hop",
+        "router MAC: no VLAN: it leaves",
+        "the cases of no VLAN ran to their end",
     ]:
         TestZebraEvpnNextHop.okfail("%s: %s" % (device, case))
 

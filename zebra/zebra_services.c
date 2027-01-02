@@ -1363,7 +1363,7 @@ static void zsvc_vrrp_bind(const struct zsvc_anycast *set, struct interface *svi
 	gate = zsvc_vpls_gate(vpls, dom);
 	switch (gate) {
 	case ZSVC_ADV_ADVERTISED:
-		/* in model mode EVPN is ready without bgpd, nothing is advertised */
+		/* EVPN runs without bgpd, nothing is advertised */
 		if (!zserv_find_client(ZEBRA_ROUTE_BGP, 0)) {
 			strlcpy(b->reason, "bgpd is not connected", sizeof(b->reason));
 			return;
@@ -4975,11 +4975,10 @@ static bool zsvc_domain_enabled(const struct lyd_node *dom)
 
 /*
  * The declared EVPN state, from the whole tree of the commit: the domain
- * (EVPN on in model mode; validation allows one), its transport's admin-state
+ * (EVPN on; validation allows one), its transport's admin-state
  * (enable admits the VNIs, disable none), the inventory of the bridge
- * domains and the L3VNIs, the domain's DAD and what only a model bgpd's mode
- * applies (logged as ignored otherwise). It is stored in every mode and
- * applied in model mode only (zebra_evpn_services_declare()). Once per
+ * domains and the L3VNIs, and the domain's DAD. It is stored at any time and
+ * applied once zebra has started (zebra_evpn_services_declare()). Once per
  * transaction, by the first services finish, before that finish does
  * anything: the finishes of the domain, the vrf entry and the vpls run in
  * the lib's order, and a VNI can move between a bridge domain and a vrf
@@ -5003,8 +5002,6 @@ static void zsvc_evpn_reconcile(const struct nb_cb_apply_finish_args *args)
 		yang_dnode_get_path(dom, decl.dad_path, sizeof(decl.dad_path));
 		strlcat(decl.dad_path, "/evpn/duplicate-address-detection", sizeof(decl.dad_path));
 	}
-	if (!zsvc_evpn_mode_owned(args->tree, decl.mode_owned, sizeof(decl.mode_owned)))
-		decl.mode_owned[0] = '\0';
 	/* the instances follow it in the pass of the declaration */
 	zevpn_domain_declare(args->tree, dom, dom && zsvc_domain_enabled(dom));
 	zebra_evpn_services_declare(&decl);

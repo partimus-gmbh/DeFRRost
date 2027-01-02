@@ -205,6 +205,7 @@ struct mac_walk_ctx {
 	bool print_dup;		  /* Used to print dup addr list */
 	bool gr_stale_cleanup;	  /* Used for cleaning up stale entries for GR */
 	uint64_t gr_cleanup_time;
+	unsigned int *left; /* as in struct l2vni_walk_ctx */
 
 	/* Fields for incremental json output */
 	struct json_object *top_json;

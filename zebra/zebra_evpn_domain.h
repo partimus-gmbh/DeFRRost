@@ -76,8 +76,8 @@ extern void zevpn_domain_l2_del(struct zebra_evpn *zevpn);
 
 /*
  * The inventory that is applied (darr, both kinds, in the tree's order) and
- * the transport's admin-state: that of the last commit, empty until bgpd
- * stated the model mode. The only way to it: a declaration that is stored
+ * the transport's admin-state: that of the last commit, empty until zebra
+ * has started. The only way to it: a declaration that is stored
  * and not applied is not to be taken for one that is.
  */
 extern const struct zevpn_inst_entry *zevpn_inventory_applied(bool *transport);

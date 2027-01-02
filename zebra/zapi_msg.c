@@ -4208,7 +4208,6 @@ void (*const zserv_handlers[])(ZAPI_HANDLER_ARGS) = {
 	[ZEBRA_FEC_UNREGISTER] = zread_fec_unregister,
 	[ZEBRA_EVPN_REPLAY_SYNC] = zebra_vxlan_evpn_replay_sync,
 	[ZEBRA_EVPN_REPLAY] = zebra_vxlan_evpn_replay,
-	[ZEBRA_EVPN_MODE] = zebra_vxlan_evpn_mode,
 	[ZEBRA_REMOTE_ES_VTEP_ADD] = zebra_evpn_proc_remote_es,
 	[ZEBRA_REMOTE_ES_VTEP_DEL] = zebra_evpn_proc_remote_es,
 	[ZEBRA_REMOTE_VTEP_ADD] = zebra_vxlan_remote_vtep_add_zapi,

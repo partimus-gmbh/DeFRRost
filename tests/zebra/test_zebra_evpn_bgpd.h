@@ -104,6 +104,8 @@ extern void link_record(const char *name, ifindex_t ifindex, enum zebra_iftype k
 
 /* The reads zebra asked for end well, those it asks for then too. */
 extern void kernel_reads_end(void);
+/* the same, but those of op fail each time, also when they are tried again */
+extern void kernel_reads_end_failing(enum dplane_op_e op);
 /* How many of them are out */
 extern unsigned int kernel_reads_out(void);
 /*
