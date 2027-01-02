@@ -19,7 +19,10 @@ messages of a device are recorded from before the event to after it.
 - The ports of a segment are held in zebra's startup delay. sharpd asks for the
   bond itself and lets it go: they stay down until the delay is over. zebra is
   killed meanwhile: they are up in the end, with and without a new delay.
-- sharpd asks for the dummy device and stops: zebra does not call it down.
+- sharpd asks for the dummy device and stops: zebra does not call it down, but
+  says that the last hold is not done, until somebody lets the device go.
+- sharpd holds the macvlan, which gets another name while it is up: it is held
+  as before, also when somebody else releases it, until sharpd lets it go.
 - What zebra says of who wants a device down, and of a release that another
   program's reason keeps from the flag.
 """
@@ -336,6 +339,29 @@ def test_show_says_who_wants_what(r1):
     expect(lambda: wanted(r1, MACVLAN))
 
 
+def test_held_device_gets_another_name(r1):
+    """sharpd holds the macvlan and it is renamed as it is, up: it is still held
+    for sharpd, somebody else's release does not last, and sharpd's own does."""
+    name = "mvnew"
+    ask(r1, MACVLAN)
+    expect(check_wanted, r1, MACVLAN, "sharpd", True, True)
+    links = LinkWatch(r1, MACVLAN)
+    r1.cmd_raises("ip link set %s name %s" % (MACVLAN, name))
+    try:
+        expect(check_wanted, r1, name, "sharpd", True, True)
+        expect(check_down, r1, name, True, "sharp")
+        records = links.stop()
+        assert not let_go(records) and not with_carrier(records), brief(records, 0)
+        release(r1, name, DEFAULT_BIT)
+        expect(check_down, r1, name, True, "sharp")
+        ask(r1, name, False)
+        expect(check_down, r1, name, False)
+        expect(lambda: wanted(r1, name))
+    finally:
+        links.stop()
+        r1.cmd("ip link set %s name %s" % (name, MACVLAN))
+
+
 def test_release_beside_another_reason(r1):
     """Another program holds the macvlan beside sharpd, which lets it go: FRR's
     reason is off, the device stays down for the other, and that is no trouble."""
@@ -380,7 +406,8 @@ def test_ports_of_a_zebra_that_was_killed(r1, delay):
 @ENDS
 def test_device_that_cannot_be_held(r1, end):
     """The kernel does not hold a dummy device down. sharpd asks for it and goes:
-    zebra says what the kernel has, and a new sharpd's "up" changes nothing."""
+    zebra says what the kernel has and that the hold is still to be done. A new
+    sharpd lets the device go, and nothing is wanted of it any more."""
     links = LinkWatch(r1, DUMMY)
     try:
         ask(r1, DUMMY)
@@ -393,6 +420,12 @@ def test_device_that_cannot_be_held(r1, end):
         )
         after = time.time() - begin
         got = protodown(r1, DUMMY)
+        _, owed = topotest.run_and_expect(
+            lambda: check_wanted(r1, DUMMY, "nobody any more", True, False, True),
+            None,
+            count=20,
+            wait=1,
+        )
     finally:
         records = links.stop()
         start_daemon(r1, "sharpd")
@@ -400,6 +433,9 @@ def test_device_that_cannot_be_held(r1, end):
     assert len(records) == len(let_go(records)), brief(records, begin)
     assert asked[:2] == (False, False), "asked: %s" % (asked,)
     assert left is None and got == (False, False, None), "sharpd is gone: %s" % (got,)
+    assert owed is None, "sharpd is gone: %s" % owed
+    ask(r1, DUMMY, False)
+    expect(lambda: wanted(r1, DUMMY))
 
 
 if __name__ == "__main__":

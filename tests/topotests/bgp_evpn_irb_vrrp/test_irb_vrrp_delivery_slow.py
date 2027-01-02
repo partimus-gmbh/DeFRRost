@@ -23,6 +23,9 @@ zebra made is neither done nor answered for that long.
   entry of ex's MAC.
 - gw2 becomes master and its IPv4 device is deleted and made again at the
   same ifindex while a step is outstanding: gw2 serves on the new device.
+- The kernel refuses what zebra asks of it while the set is removed on the
+  master gw2, whose IPv4 device gets another name meanwhile: in the end the
+  set's address is off the device and nobody holds it.
 - sharpd holds gw2's IPv4 device protodown while the set holds it, the set
   is removed on gw2, and sharpd lets go while the device's release is
   outstanding: in the end the device is not protodown.
@@ -77,6 +80,7 @@ from vrrp_common import (
     VRRP_MODE,
     access_port,
     anycast_oper,
+    check_addresses,
     check_master,
     check_role,
     check_set_state,
@@ -335,6 +339,42 @@ def check_released(node, dev):
             reason,
         )
     return None
+
+
+RENAMED = "vrnew"
+
+
+def check_known(node, dev):
+    "zebra has an interface with a device of this name."
+    seen = node.vtysh_cmd("show interface %s json" % dev, isjson=True).get(dev, {})
+    return None if seen.get("index") else "%s: no %s" % (node.name, dev)
+
+
+def test_device_renamed_while_its_addresses_go():
+    """gw2 is master. The kernel refuses each request of zebra, and the set is
+    removed on gw2: its address stays on the IPv4 device, which gets another
+    name, up as it is. The kernel obeys again: the address goes and the device
+    is held for no one. The first name and the set back, gw1 is master."""
+    tgen = _tgen()
+    gw2 = tgen.gears["gw2"]
+    configure(tgen, "gw2", priority=200)
+    expect(check_gw, tgen, "gw2", count=90)
+    refuses = SlowDataplane(gw2, 0, error="ENOBUFS")
+    try:
+        edit_ok(gw2, "remove", VPLS.format(bd(VNI)) + "/irb/anycast[name='gw']")
+        gw2.cmd_raises("ip link set %s name %s" % (VRRP_DEV4, RENAMED))
+        expect(check_known, gw2, RENAMED, count=30)
+        left = check_addresses(gw2, "ipv4", True, RENAMED)
+    finally:
+        refuses.stop()
+    try:
+        assert left is None, "nothing was refused: %s" % left
+        expect(check_addresses, gw2, "ipv4", False, RENAMED, count=40)
+        expect(check_released, gw2, RENAMED, count=30)
+    finally:
+        gw2.cmd("ip link set %s name %s" % (RENAMED, VRRP_DEV4))
+        configure(tgen, "gw2")
+    expect(check_gw, tgen, "gw1", count=90)
 
 
 def test_client_cancels_during_release():

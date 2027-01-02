@@ -39,7 +39,8 @@ struct zif_addr_if {
 	bool shutdown;
 	/*
 	 * a gateway set has the address and the device: the set alone decides on which
-	 * of its devices the address is
+	 * of its devices the address is, the configuration neither asks for it nor
+	 * takes it off
 	 */
 	bool of_set;
 };

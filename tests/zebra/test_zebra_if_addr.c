@@ -71,9 +71,10 @@ static bool every_state(void)
 		ok &= zif_addr_waits(&ifc, &facts) == waits;
 
 		/* what comes while a request is out is remembered */
-		due = waits					     ? ZIF_ADDR_ASK
-		      : !configured && del && !asked && facts.device ? ZIF_ADDR_DELETE
-								     : ZIF_ADDR_STAYS;
+		due = waits ? ZIF_ADDR_ASK
+		      : !configured && del && !asked && facts.device && !facts.of_set
+			      ? ZIF_ADDR_DELETE
+			      : ZIF_ADDR_STAYS;
 		ok &= zif_addr_chance(&ifc, &facts) == due && ifc.request_again == asked &&
 		      ifc.conf == conf && ifc.request == before.request &&
 		      ifc.request_delete == del;
@@ -89,8 +90,9 @@ static bool every_state(void)
 			due = configured && !still_queued && facts.device && !facts.shutdown &&
 					      !facts.of_set
 				      ? ZIF_ADDR_ASK
-			      : !configured && present && del && facts.device ? ZIF_ADDR_DELETE
-									      : ZIF_ADDR_STAYS;
+			      : !configured && present && del && facts.device && !facts.of_set
+				      ? ZIF_ADDR_DELETE
+				      : ZIF_ADDR_STAYS;
 			ok &= next == (refused && !configured ? ZIF_ADDR_ENDS
 				       : again		      ? due
 							      : ZIF_ADDR_STAYS);
@@ -102,7 +104,12 @@ static bool every_state(void)
 		ifc = before;
 		next = zif_addr_unconfigured(&ifc, &facts);
 		ok &= !(ifc.conf & ZEBRA_IFC_CONFIGURED);
-		if (real || ((queued || asked || del) && facts.device))
+		/* the set keeps what is there, and what is out is answered */
+		if (facts.of_set && facts.device && (real || asked))
+			ok &= next == ZIF_ADDR_STAYS && ifc.request == before.request &&
+			      ifc.request_delete == (asked && del) &&
+			      ifc.conf == (conf & (asked ? ~ZEBRA_IFC_CONFIGURED : ZEBRA_IFC_REAL));
+		else if (real || ((queued || asked || del) && facts.device && !facts.of_set))
 			ok &= next == ZIF_ADDR_DELETE && ifc.conf == (conf & ZEBRA_IFC_REAL);
 		else
 			ok &= next == ZIF_ADDR_ENDS;

@@ -21,7 +21,7 @@ static enum zif_addr_next zif_addr_due(const struct connected *ifc, const struct
 {
 	if (zif_addr_waits(ifc, facts))
 		return ZIF_ADDR_ASK;
-	if (ifc->request_delete && !ifc->request && facts->device &&
+	if (ifc->request_delete && !ifc->request && facts->device && !facts->of_set &&
 	    !CHECK_FLAG(ifc->conf, ZEBRA_IFC_CONFIGURED))
 		return ZIF_ADDR_DELETE;
 	return ZIF_ADDR_STAYS;
@@ -94,6 +94,17 @@ enum zif_addr_next zif_addr_unconfigured(struct connected *ifc, const struct zif
 	UNSET_FLAG(ifc->conf, ZEBRA_IFC_CONFIGURED);
 	if (!CHECK_FLAG(ifc->conf, ZEBRA_IFC_REAL) && (!asked || !facts->device))
 		return ZIF_ADDR_ENDS;
+
+	/* the set keeps it or takes it off, and what is out is answered */
+	if (facts->of_set && facts->device) {
+		if (ifc->request)
+			return ZIF_ADDR_STAYS;
+		ifc->request_delete = false;
+		if (!CHECK_FLAG(ifc->conf, ZEBRA_IFC_REAL))
+			return ZIF_ADDR_ENDS;
+		UNSET_FLAG(ifc->conf, ZEBRA_IFC_QUEUED);
+		return ZIF_ADDR_STAYS;
+	}
 
 	UNSET_FLAG(ifc->conf, ZEBRA_IFC_QUEUED);
 	return ZIF_ADDR_DELETE;
