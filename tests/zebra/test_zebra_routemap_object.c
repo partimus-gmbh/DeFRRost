@@ -96,7 +96,6 @@ static void check_user(enum user user, enum object_end end, const struct object_
 	const char *who = user_names[user], *what;
 	union g_addr src, wanted = {};
 	route_map_result_t ret;
-	struct route_map *map;
 
 	what = sets[0].rule ? object_end_names[end] : "an accept without a source";
 	memset(&nexthop, 0, sizeof(nexthop));
@@ -105,9 +104,7 @@ static void check_user(enum user user, enum object_end end, const struct object_
 	memcpy(&before, &nexthop, sizeof(before));
 	assert(inet_pton(AF_INET, SOURCE, &wanted.ipv4) == 1);
 
-	map = object_map(sets, end);
-	zvrf.proto_rm[AFI_IP][ZEBRA_ROUTE_STATIC].map = map;
-	zvrf.nht_rm[AFI_IP][ZEBRA_ROUTE_BGP].map = map;
+	object_map(sets, end);
 
 	ret = ask(user, &re, &nexthop, &src);
 	assert(ret == (end == OBJECT_ACCEPT ? RMAP_PERMITMATCH : RMAP_DENYMATCH));
@@ -124,12 +121,17 @@ int main(int argc, char **argv)
 {
 	static const struct object_set source[] = { { "src", SOURCE }, {} };
 	static const struct object_set nothing[] = { {} };
+	struct zebra_rmap *const bound[] = { &zvrf.proto_rm[AFI_IP][ZEBRA_ROUTE_STATIC],
+					     &zvrf.nht_rm[AFI_IP][ZEBRA_ROUTE_BGP] };
+	const char *const name = OBJECT_MAP;
 
 	qobj_init();
 	cmd_init(0);
 	/* a changed map starts a timer of zebra */
 	zrouter.master = event_master_create("test zebra routemap object");
 	zebra_route_map_init();
+	for (unsigned int i = 0; i < array_size(bound); i++)
+		route_map_chain_bind(&bound[i]->chain, &name, 1);
 
 	for (int user = 0; user < USERS; user++) {
 		for (int end = 0; end < OBJECT_ENDS; end++)
@@ -137,6 +139,8 @@ int main(int argc, char **argv)
 		check_user(user, OBJECT_ACCEPT, nothing);
 	}
 
+	for (unsigned int i = 0; i < array_size(bound); i++)
+		route_map_chain_bind(&bound[i]->chain, NULL, 0);
 	route_map_finish();
 	event_master_free(zrouter.master);
 	return failed ? 1 : 0;

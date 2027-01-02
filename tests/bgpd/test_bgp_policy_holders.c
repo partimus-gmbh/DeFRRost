@@ -188,6 +188,35 @@ static void place_case(const char *what, const char *owner, const struct place *
 	check(name, !after);
 }
 
+/* One map at three places has three users, each place ends one of them. */
+static void shared_case(void)
+{
+	struct nb_config *candidate = nb_config_new(model_parsed(INSTANCE));
+	unsigned int users[3];
+
+	map_edit(candidate, "M", true);
+	map_edit(candidate, "N", true);
+	place_edit(candidate, ALONE, &neighbor_maps[0], "M");
+	place_edit(candidate, ALONE, &neighbor_maps[1], "M");
+	place_edit(candidate, "", &instance_maps[0], "M");
+	commit(candidate);
+	users[0] = map_users("M");
+
+	candidate = nb_config_dup(running_config);
+	place_edit(candidate, ALONE, &neighbor_maps[1], "N");
+	commit(candidate);
+	users[1] = map_users("M");
+
+	candidate = nb_config_dup(running_config);
+	edit(candidate, NB_OP_DESTROY, "/frr-vrf:vrf[name='default']/frr-bgp:bgp", NULL);
+	commit(candidate);
+	users[2] = map_users("M");
+	if (users[0] != 3 || users[1] != 2 || users[2])
+		printf("   users: %u, %u, %u\n", users[0], users[1], users[2]);
+	check("shared: a map has a user for each place that names it",
+	      users[0] == 3 && users[1] == 2 && !users[2]);
+}
+
 static void list_edit(struct nb_config *candidate, const char *type, const char *leaf,
 		      const char *prefix)
 {
@@ -294,6 +323,7 @@ int main(void)
 	}
 	for (i = 0; i < array_size(instance_maps); i++)
 		place_case("instance", "", &instance_maps[i]);
+	shared_case();
 	debug_case();
 	distance_case();
 	model_process_shutdown();

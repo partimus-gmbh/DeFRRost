@@ -8,6 +8,7 @@
 
 #include <zebra.h>
 
+#include "policy_chain.h"
 #include "policy_release.h"
 
 #include "bgpd/bgp_policy_acts.h"
@@ -49,7 +50,7 @@ static unsigned int policy_due(const struct bgp_policy_binding *bindings, size_t
 	size_t i;
 
 	for (i = 0; i < count; i++)
-		if (in_set(bindings[i].object))
+		if (in_set(bindings[i].object) || policy_chain_any(bindings[i].chain, in_set))
 			due |= bgp_policy_table[bindings[i].place].acts;
 	return due;
 }

@@ -314,6 +314,15 @@ static uint32_t updgrp_nexthop_encoding(const struct peer *peer, afi_t afi, safi
 	return encoding;
 }
 
+#define SEED1 999331
+#define SEED2 2147483647
+#define SEED3 4258594758
+
+static uint32_t updgrp_chain_key(const struct bgp_rmap *bind, uint32_t key)
+{
+	return bind->chain ? jhash_1word(policy_chain_hash(bind->chain, SEED1), key) : key;
+}
+
 static unsigned int updgrp_hash_key_make(const void *p)
 {
 	const struct update_group *updgrp;
@@ -331,9 +340,6 @@ static unsigned int updgrp_hash_key_make(const void *p)
 	 * THAT THE UPDATE GROUP CALCULATION IS CORRECT THEN
 	 * PLEASE ADD IT TO THE DEBUG OUTPUT TOO AT THE BOTTOM
 	 */
-#define SEED1 999331
-#define SEED2 2147483647
-#define SEED3 4258594758
 
 	updgrp = p;
 	peer = updgrp->conf;
@@ -381,11 +387,7 @@ static unsigned int updgrp_hash_key_make(const void *p)
 	if (group_name)
 		key = jhash_1word(jhash(group_name, strlen(group_name), SEED1), key);
 
-	if (filter->map[RMAP_OUT].name)
-		key = jhash_1word(jhash(filter->map[RMAP_OUT].name,
-					strlen(filter->map[RMAP_OUT].name),
-					SEED1),
-				  key);
+	key = updgrp_chain_key(&filter->map[RMAP_OUT], key);
 
 	if (filter->dlist[FILTER_OUT].name)
 		key = jhash_1word(jhash(filter->dlist[FILTER_OUT].name,
@@ -405,25 +407,14 @@ static unsigned int updgrp_hash_key_make(const void *p)
 					SEED1),
 				  key);
 
-	if (filter->usmap.name)
-		key = jhash_1word(jhash(filter->usmap.name,
-					strlen(filter->usmap.name), SEED1),
-				  key);
-
-	if (filter->advmap.amap.name)
-		key = jhash_1word(jhash(filter->advmap.amap.name, strlen(filter->advmap.amap.name),
-					SEED1),
-				  key);
+	key = updgrp_chain_key(&filter->usmap, key);
+	/* the condition is no part of the key, what it yields is (update_type) */
+	key = updgrp_chain_key(&filter->advmap.amap, key);
 
 	if (filter->advmap.update_type)
 		key = jhash_1word(filter->advmap.update_type, key);
 
-	if (peer->default_rmap[afi][safi].name)
-		key = jhash_1word(
-			jhash(peer->default_rmap[afi][safi].name,
-			      strlen(peer->default_rmap[afi][safi].name),
-			      SEED1),
-			key);
+	key = updgrp_chain_key(&peer->default_rmap[afi][safi], key);
 
 	/*
 	 * An IPv6 next hop with a link-local address is encoded with 32 bytes,
@@ -644,11 +635,11 @@ static bool updgrp_hash_cmp(const void *p1, const void *p2)
 	if (CHECK_FLAG(pe1->flags, PEER_FLAG_ROLE) && pe1->local_role != pe2->local_role)
 		return false;
 
-	/* route-map names should be the same */
-	if ((fl1->map[RMAP_OUT].name && !fl2->map[RMAP_OUT].name)
-	    || (!fl1->map[RMAP_OUT].name && fl2->map[RMAP_OUT].name)
-	    || (fl1->map[RMAP_OUT].name && fl2->map[RMAP_OUT].name
-		&& strcmp(fl1->map[RMAP_OUT].name, fl2->map[RMAP_OUT].name)))
+	/* the same policies in the same order are one chain, and both hold theirs */
+	if (fl1->map[RMAP_OUT].chain != fl2->map[RMAP_OUT].chain ||
+	    fl1->usmap.chain != fl2->usmap.chain ||
+	    fl1->advmap.amap.chain != fl2->advmap.amap.chain ||
+	    pe1->default_rmap[afi][safi].chain != pe2->default_rmap[afi][safi].chain)
 		return false;
 
 	if ((fl1->dlist[FILTER_OUT].name && !fl2->dlist[FILTER_OUT].name)
@@ -672,29 +663,7 @@ static bool updgrp_hash_cmp(const void *p1, const void *p2)
 			  fl2->aslist[FILTER_OUT].name)))
 		return false;
 
-	if ((fl1->usmap.name && !fl2->usmap.name)
-	    || (!fl1->usmap.name && fl2->usmap.name)
-	    || (fl1->usmap.name && fl2->usmap.name
-		&& strcmp(fl1->usmap.name, fl2->usmap.name)))
-		return false;
-
-	if ((fl1->advmap.amap.name && !fl2->advmap.amap.name) ||
-	    (!fl1->advmap.amap.name && fl2->advmap.amap.name) ||
-	    (fl1->advmap.amap.name && fl2->advmap.amap.name &&
-	     strcmp(fl1->advmap.amap.name, fl2->advmap.amap.name)))
-		return false;
-
 	if (fl1->advmap.update_type != fl2->advmap.update_type)
-		return false;
-
-	if ((pe1->default_rmap[afi][safi].name
-	     && !pe2->default_rmap[afi][safi].name)
-	    || (!pe1->default_rmap[afi][safi].name
-		&& pe2->default_rmap[afi][safi].name)
-	    || (pe1->default_rmap[afi][safi].name
-		&& pe2->default_rmap[afi][safi].name
-		&& strcmp(pe1->default_rmap[afi][safi].name,
-			  pe2->default_rmap[afi][safi].name)))
 		return false;
 
 	if (updgrp_nexthop_encoding(pe1, afi, safi) != updgrp_nexthop_encoding(pe2, afi, safi))

@@ -11,6 +11,7 @@
 #include "memory.h"
 #include "qobj.h"
 #include "vty.h"
+#include "policy_chain.h"
 #include "policy_object.h"
 #include "lib/plist.h"
 #include "lib/plist_int.h"
@@ -421,10 +422,25 @@ extern struct route_map *route_map_hold(const char *name);
 extern void route_map_release(struct route_map *map);
 /* The binding *held is to the name from now on, NULL or "" for none. */
 extern void route_map_bind(struct route_map **held, const char *name);
+/*
+ * The place *bound is bound to the maps of these names in order from now on, to
+ * nothing for no names. The place is a user of each map, however many places
+ * hold the same chain. It ends with a bind to nothing.
+ */
+extern void route_map_chain_bind(struct policy_chain **bound, const char *const *names,
+				 size_t count);
 /* The map a user holds, NULL while nothing defines it, or when he holds none. */
 static inline struct route_map *route_map_live(struct route_map *map)
 {
 	return map && map->obj.present ? map : NULL;
+}
+/* The one map of a chain, held, also while nothing defines it. NULL for no chain. */
+static inline struct route_map *route_map_chain_only(const struct policy_chain *chain)
+{
+	if (!chain)
+		return NULL;
+	assert(chain->count == 1);
+	return container_of(chain->policies[0], struct route_map, obj);
 }
 
 /* Apply route map to the object. */

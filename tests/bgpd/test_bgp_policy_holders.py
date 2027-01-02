@@ -42,6 +42,8 @@ for place in places():
     TestBgpPolicyHolders.okfail("users: " + place)
     TestBgpPolicyHolders.okfail("end: " + place)
 
+TestBgpPolicyHolders.okfail("shared: a map has a user for each place that names it")
+
 for case in ["is not there gives nothing", "comes", "changes", "goes"]:
     TestBgpPolicyHolders.okfail(
         "debug: %s %s" % ("a list that" if "gives" in case else "the list", case)
