@@ -77,6 +77,8 @@ static struct evpn_bd *bd100;
 static struct ethaddr host_mac = { .octet = { 0x02, 0, 0, 0, 4, 1 } };
 static const esi_t segment = { { 0x00, 9, 9, 9, 9, 9, 9, 9, 9, 9 } };
 static char told[512];
+/* no message has room for a route that comes now */
+static bool refuses;
 static int failed;
 
 static void given(const char *what, bool holds)
@@ -180,7 +182,7 @@ enum zclient_send_status __wrap_zclient_route_send(uint8_t cmd, struct zclient *
 			inet_ntop(AF_INET, &ip, leaf, sizeof(leaf));
 	}
 	hears(cmd == ZEBRA_ROUTE_ADD ? "+" : "-", "route", leaf);
-	return ZCLIENT_SEND_SUCCESS;
+	return refuses && cmd == ZEBRA_ROUTE_ADD ? ZCLIENT_SEND_FAILURE : ZCLIENT_SEND_SUCCESS;
 }
 
 static void drain(struct bgp *bgp)
@@ -742,6 +744,7 @@ static const char *const family[] = { "an IPv4 host", "an IPv6 host" };
 
 static void host_cases(void)
 {
+	struct route other = { .leaf = 3 };
 	char title[160];
 
 	for (size_t f = 0; f < array_size(hosts); f++) {
@@ -773,6 +776,22 @@ static void host_cases(void)
 		snprintfrr(title, sizeof(title), "behind the wait, %s: its leaf withdraws it",
 			   family[f]);
 		check(title, "-address 192.0.2.2, -MAC 192.0.2.2, -route of any leaf");
+		clean_up(&hosts[f]);
+
+		/* zebra would go on with a route that is not the selected one any more */
+		receive(&hosts[f]);
+		turn();
+		told[0] = '\0';
+		refuses = true;
+		other.address = hosts[f].address;
+		receive(&other);
+		withdraw(&hosts[f]);
+		turn();
+		refuses = false;
+		snprintfrr(title, sizeof(title),
+			   "behind the wait, %s: a route that cannot be sent takes the old one along",
+			   family[f]);
+		check(title, "+route 192.0.2.3, -route of any leaf");
 		clean_up(&hosts[f]);
 	}
 }

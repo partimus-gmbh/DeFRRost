@@ -135,6 +135,75 @@ static void test_write_full(void)
 	stream_free(s);
 }
 
+static void test_put_ipv4_full(void)
+{
+	struct stream *s = stream_new_expandable(INITIAL_SIZE);
+	uint8_t first[INITIAL_SIZE];
+	uint32_t address = htonl(0xc0000201);
+	bool ok;
+
+	fill_pattern(first, sizeof(first), 0x00);
+	stream_put(s, first, sizeof(first));
+
+	ok = stream_put_ipv4(s, address) == sizeof(address) &&
+	     stream_get_endp(s) == INITIAL_SIZE + sizeof(address) &&
+	     memcmp(STREAM_DATA(s) + INITIAL_SIZE, &address, sizeof(address)) == 0;
+	report("stream_put_ipv4-expand-full", ok, s, INITIAL_SIZE + sizeof(address));
+	stream_free(s);
+}
+
+/* A stream that does not grow, with a bound behind its own end. */
+static void test_bound_fixed(void)
+{
+	struct stream *s = stream_new(INITIAL_SIZE);
+	uint8_t data[WRITE_SIZE] = {};
+	bool ok;
+
+	stream_putw(s, 0x0102);
+	stream_bound_begin(s, 100);
+	stream_putl(s, 1);
+	ok = stream_bound_end(s) && stream_get_endp(s) == 6;
+	report("stream_bound-fixed-all-written", ok, s, 6);
+
+	stream_bound_begin(s, 100);
+	stream_putw(s, 2);
+	stream_put(s, data, sizeof(data));
+	/* it has room for this one, which must not stand where the other one belongs */
+	ok = !stream_putc(s, 3) && !stream_bound_end(s) && stream_get_endp(s) == 6;
+	report("stream_bound-fixed-taken-back", ok, s, 6);
+
+	stream_putl(s, 4);
+	ok = stream_get_endp(s) == INITIAL_SIZE;
+	report("stream_bound-fixed-goes-on", ok, s, INITIAL_SIZE);
+	stream_free(s);
+}
+
+static void test_bound_grows(void)
+{
+	struct stream *s = stream_new_expandable(INITIAL_SIZE);
+	uint8_t data[WRITE_SIZE] = {};
+	bool ok;
+
+	stream_bound_begin(s, WRITE_SIZE + 4);
+	stream_put(s, data, sizeof(data));
+	stream_putl(s, 1);
+	ok = stream_bound_end(s) && stream_get_endp(s) == WRITE_SIZE + 4;
+	report("stream_bound-expand-to-the-bound", ok, s, WRITE_SIZE + 4);
+
+	stream_bound_begin(s, WRITE_SIZE + 4);
+	stream_putc(s, 1);
+	ok = !stream_bound_end(s) && stream_get_endp(s) == WRITE_SIZE + 4;
+	report("stream_bound-expand-past-the-bound", ok, s, WRITE_SIZE + 4);
+
+	stream_bound_begin(s, WRITE_SIZE + 4);
+	stream_reset(s);
+	stream_put(s, data, sizeof(data));
+	stream_put(s, data, sizeof(data));
+	ok = stream_get_endp(s) == 2 * WRITE_SIZE;
+	report("stream_bound-given-up", ok, s, 2 * WRITE_SIZE);
+	stream_free(s);
+}
+
 int main(void)
 {
 	test_put_empty();
@@ -143,6 +212,9 @@ int main(void)
 	test_put_full();
 	test_write_empty();
 	test_write_full();
+	test_put_ipv4_full();
+	test_bound_fixed();
+	test_bound_grows();
 
 	return failures ? 1 : 0;
 }

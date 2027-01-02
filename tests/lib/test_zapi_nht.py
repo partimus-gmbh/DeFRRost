@@ -20,6 +20,7 @@ CASES = [
     "the policy's answer: the header at its offset, today's bytes after it, decoded",
     "the policy's answer without next hops: the header, then today's bytes, refused",
     "204 IPv6 next hops, 203 with ten labels and one with eight, fit with the header",
+    "the policy's answer with all next hops and labels: each one is there",
 ]
 
 for case in CASES:
