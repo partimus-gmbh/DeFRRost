@@ -1701,6 +1701,13 @@ static enum zclient_send_status bgp_zebra_send_withdraw(struct bgp_dest *dest, s
 	}
 
 	if (leaf) {
+		/*
+		 * With a map the next hop of zebra's route tells no leaf: the
+		 * map there was then can have set it, on this path or on that of
+		 * another leaf. The route goes with the end of the wait.
+		 */
+		if (bgp->table_map[table->afi][table->safi].name)
+			return ZCLIENT_SEND_SUCCESS;
 		bgp_zebra_announce_parse_nexthop(leaf, p, bgp, &api, &nexthops, table->afi,
 						 table->safi, NULL, NULL, NULL, NULL,
 						 BGP_WECMP_BEHAVIOR_NONE);

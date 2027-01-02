@@ -458,8 +458,9 @@ extern void rib_delete(afi_t afi, safi_t safi, vrf_id_t vrf_id, int type,
 /*
  * The session withdraws a route of its client that goes to leaf. What it said
  * itself goes, wherever it goes to. What an earlier session of the client left,
- * or the kernel had, goes if leaf is its only next hop: the client's word is
- * about one leaf's host, and does not know what is there.
+ * or the kernel had, goes if leaf is its only next hop, in the same tenant and
+ * with the same VNI and router MAC: the client's word is about one leaf's host,
+ * and does not know what is there.
  */
 extern void rib_delete_by_leaf(afi_t afi, safi_t safi, vrf_id_t vrf_id, int type,
 			       unsigned short instance, const struct prefix *p, uint32_t table_id,

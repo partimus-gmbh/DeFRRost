@@ -26,6 +26,11 @@ CASES = [
     ("the next hop to its leaf is lost", False),
     ("a commit adds an import route target", False),
     ("a leaf withdraws a prefix", True),
+    ("its leaf withdraws it, a map of the table denies it", True),
+    ("its leaf withdraws it, a map of the table sets the next hop", True),
+    ("its leaf withdraws it, a map of the table sets the metric", True),
+    ("its leaf withdraws it, a map of the table comes before zebra hears it", True),
+    ("its leaf withdraws it, the map of the table went", True),
 ]
 
 # What happens behind it when the host came here and went back to its leaf in the

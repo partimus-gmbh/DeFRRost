@@ -289,6 +289,12 @@ for device in ["own device", "svd"]:
                 "on the leaf that withdraws it",
                 "on another leaf",
                 "on the leaf that withdraws it and another one",
+                "on that leaf in another tenant",
+                "on that leaf by another VNI",
+                "on that leaf by the VNI of another tenant",
+                "on that leaf by the other VNI it names",
+                "on that leaf with another router MAC",
+                "on that leaf with a weight",
                 "with no leaf named",
             ]:
                 TestZebraEvpnNextHop.okfail(
