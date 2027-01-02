@@ -194,6 +194,10 @@ static enum route_map_cmd_result_t route_match_source(void *rule, const struct p
 	struct in_addr addr;
 	int ret;
 
+	/* the addresses of pim6d are none of IPv4 */
+	if (PIM_AF != AF_INET)
+		return RMAP_NOMATCH;
+
 	ret = inet_pton(AF_INET, rule, &addr);
 	if (ret != 1)
 		return RMAP_NOMATCH;
@@ -217,6 +221,10 @@ static enum route_map_cmd_result_t route_match_source_v6(void *rule, const struc
 	struct pim_rmap_info *info = object;
 	struct in6_addr addr;
 	int ret;
+
+	/* the addresses of pimd are none of IPv6 */
+	if (PIM_AF != AF_INET6)
+		return RMAP_NOMATCH;
 
 	ret = inet_pton(AF_INET6, rule, &addr);
 	if (ret != 1)
@@ -242,6 +250,10 @@ static enum route_map_cmd_result_t route_match_group(void *rule, const struct pr
 	struct in_addr addr;
 	int ret;
 
+	/* the addresses of pim6d are none of IPv4 */
+	if (PIM_AF != AF_INET)
+		return RMAP_NOMATCH;
+
 	ret = inet_pton(AF_INET, rule, &addr);
 	if (ret != 1)
 		return RMAP_NOMATCH;
@@ -266,6 +278,10 @@ static enum route_map_cmd_result_t route_match_group_v6(void *rule, const struct
 	struct in6_addr addr;
 	int ret;
 
+	/* the addresses of pimd are none of IPv6 */
+	if (PIM_AF != AF_INET6)
+		return RMAP_NOMATCH;
+
 	ret = inet_pton(AF_INET6, rule, &addr);
 	if (ret != 1)
 		return RMAP_NOMATCH;
@@ -283,25 +299,19 @@ static const struct route_map_rule_cmd route_match_group_v6_cmd = {
 	route_map_rule_str_free,
 };
 
+/* A (*,G) has the source zero, a list tells it from an (S,G) by that. */
 static enum route_map_cmd_result_t
 route_match_source_prefix_list(void *rule, const struct prefix *prefix, void *object)
 {
 	struct pim_rmap_info *info = object;
-	struct prefix_list *plist;
-	struct prefix_ipv4 p;
+	struct prefix p = { .family = AF_INET, .prefixlen = IPV4_MAX_BITLEN };
 
-	p.family = AF_INET;
-	p.prefixlen = IPV4_MAX_BITLEN;
-	p.prefix = info->sg->src.ipaddr_v4;
-
-	plist = prefix_list_lookup(AFI_IP, (char *)rule);
-	if (!plist)
+	/* the addresses of pim6d are none of IPv4 */
+	if (PIM_AF != AF_INET)
 		return RMAP_NOMATCH;
 
-	if (prefix_list_apply_ext(plist, NULL, &p, true) != PREFIX_PERMIT)
-		return RMAP_NOMATCH;
-
-	return RMAP_MATCH;
+	p.u.prefix4 = info->sg->src.ipaddr_v4;
+	return route_map_match_prefix_list(AFI_IP, rule, &p, true);
 }
 
 static const struct route_map_rule_cmd route_match_source_prefix_list_cmd = {
@@ -315,21 +325,14 @@ static enum route_map_cmd_result_t
 route_match_source_v6_prefix_list(void *rule, const struct prefix *prefix, void *object)
 {
 	struct pim_rmap_info *info = object;
-	struct prefix_list *plist;
-	struct prefix_ipv6 p;
+	struct prefix p = { .family = AF_INET6, .prefixlen = IPV6_MAX_BITLEN };
 
-	p.family = AF_INET6;
-	p.prefixlen = IPV6_MAX_BITLEN;
-	p.prefix = info->sg->src.ipaddr_v6;
-
-	plist = prefix_list_lookup(AFI_IP6, (char *)rule);
-	if (!plist)
+	/* the addresses of pimd are none of IPv6 */
+	if (PIM_AF != AF_INET6)
 		return RMAP_NOMATCH;
 
-	if (prefix_list_apply_ext(plist, NULL, &p, true) != PREFIX_PERMIT)
-		return RMAP_NOMATCH;
-
-	return RMAP_MATCH;
+	p.u.prefix6 = info->sg->src.ipaddr_v6;
+	return route_map_match_prefix_list(AFI_IP6, rule, &p, true);
 }
 
 static const struct route_map_rule_cmd route_match_source_v6_prefix_list_cmd = {
@@ -343,21 +346,14 @@ static enum route_map_cmd_result_t
 route_match_group_prefix_list(void *rule, const struct prefix *prefix, void *object)
 {
 	struct pim_rmap_info *info = object;
-	struct prefix_list *plist;
-	struct prefix_ipv4 p;
+	struct prefix p = { .family = AF_INET, .prefixlen = IPV4_MAX_BITLEN };
 
-	p.family = AF_INET;
-	p.prefixlen = IPV4_MAX_BITLEN;
-	p.prefix = info->sg->grp.ipaddr_v4;
-
-	plist = prefix_list_lookup(AFI_IP, (char *)rule);
-	if (!plist)
+	/* the addresses of pim6d are none of IPv4 */
+	if (PIM_AF != AF_INET)
 		return RMAP_NOMATCH;
 
-	if (prefix_list_apply_ext(plist, NULL, &p, true) != PREFIX_PERMIT)
-		return RMAP_NOMATCH;
-
-	return RMAP_MATCH;
+	p.u.prefix4 = info->sg->grp.ipaddr_v4;
+	return route_map_match_prefix_list(AFI_IP, rule, &p, true);
 }
 
 static const struct route_map_rule_cmd route_match_group_prefix_list_cmd = {
@@ -371,21 +367,14 @@ static enum route_map_cmd_result_t
 route_match_group_v6_prefix_list(void *rule, const struct prefix *prefix, void *object)
 {
 	struct pim_rmap_info *info = object;
-	struct prefix_list *plist;
-	struct prefix_ipv6 p;
+	struct prefix p = { .family = AF_INET6, .prefixlen = IPV6_MAX_BITLEN };
 
-	p.family = AF_INET6;
-	p.prefixlen = IPV6_MAX_BITLEN;
-	p.prefix = info->sg->grp.ipaddr_v6;
-
-	plist = prefix_list_lookup(AFI_IP6, (char *)rule);
-	if (!plist)
+	/* the addresses of pimd are none of IPv6 */
+	if (PIM_AF != AF_INET6)
 		return RMAP_NOMATCH;
 
-	if (prefix_list_apply_ext(plist, NULL, &p, true) != PREFIX_PERMIT)
-		return RMAP_NOMATCH;
-
-	return RMAP_MATCH;
+	p.u.prefix6 = info->sg->grp.ipaddr_v6;
+	return route_map_match_prefix_list(AFI_IP6, rule, &p, true);
 }
 
 static const struct route_map_rule_cmd route_match_group_v6_prefix_list_cmd = {

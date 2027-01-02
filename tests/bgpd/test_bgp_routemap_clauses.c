@@ -28,6 +28,9 @@
  *   match rpki without its rule (bgpd without -M rpki), and taken once a
  *   rule "rpki" is installed; match script exactly where scripting is not
  *   built; two clauses that install one rule in one entry;
+ * - a match of one address family is false on a route of the other, a prefix
+ *   list without an entry matches nothing, and a match that has nothing to
+ *   compare is false;
  * - every rule bgpd installs says what it reads beside the route and the
  *   objects it names, and bgp_vpn_map_reads() finds each input that the VPN
  *   policies follow, wherever in a map the rule stands.
@@ -53,6 +56,9 @@
 #include "bgpd/bgpd.h"
 #include "bgpd/bgp_attr.h"
 #include "bgpd/bgp_attr_evpn.h"
+#include "bgpd/bgp_clist.h"
+#include "bgpd/bgp_community.h"
+#include "bgpd/bgp_community_alias.h"
 #include "bgpd/bgp_encap_types.h"
 #include "bgpd/bgp_evpn_private.h"
 #include "bgpd/bgp_label.h"
@@ -62,7 +68,10 @@
 #include "bgpd/bgp_network.h"
 #include "bgpd/bgp_path.h"
 #include "bgpd/bgp_route.h"
+#include "bgpd/bgp_rd.h"
 #include "bgpd/bgp_routemap_nb.h"
+
+#include "tests/lib/routemap_family.h"
 
 /* need these to link in libbgp */
 struct zebra_privs_t bgpd_privs = {};
@@ -1185,6 +1194,241 @@ static void vpn_map_reads_cases(void)
 	route_map_delete(map);
 }
 
+/* The answer of a match about an IPv4 or IPv6 route, or the EVPN type 5 route of it. */
+static enum route_map_cmd_result_t answer_about(const char *rule, const char *arg,
+						const char *text, bool type5, struct label_path *lp)
+{
+	struct prefix prefix;
+
+	assert(str2prefix(text, &prefix));
+	if (type5) {
+		struct prefix_evpn *evp = (struct prefix_evpn *)&lp->prefix;
+
+		evp->family = AF_EVPN;
+		evp->prefixlen = EVPN_ROUTE_PREFIXLEN;
+		evp->prefix.route_type = BGP_EVPN_IP_PREFIX_ROUTE;
+		evp->prefix.prefix_addr.ip_prefix_length = prefix.prefixlen;
+		if (prefix.family == AF_INET) {
+			evp->prefix.prefix_addr.ip.ipa_type = IPADDR_V4;
+			evp->prefix.prefix_addr.ip.ipaddr_v4 = prefix.u.prefix4;
+		} else {
+			evp->prefix.prefix_addr.ip.ipa_type = IPADDR_V6;
+			evp->prefix.prefix_addr.ip.ipaddr_v6 = prefix.u.prefix6;
+		}
+	} else {
+		lp->prefix = prefix;
+	}
+	return clause_answer(rule, arg, &lp->prefix, &lp->path);
+}
+
+static void other_family_cases(void)
+{
+	static const struct {
+		const char *rule, *arg, *route;
+		bool type5;
+		bool matched;
+	} cases[] = {
+		{ "ip address prefix-list", "FOUR", FAMILY_ROUTE4, true, true },
+		{ "ip address prefix-list", "FOUR", FAMILY_ROUTE6, true, false },
+		{ "ip address prefix-list", "EMPTY", FAMILY_ROUTE4, true, false },
+		{ "ip address prefix-list", "EMPTY", FAMILY_ROUTE6, true, false },
+		{ "ipv6 address prefix-list", "SIX", FAMILY_ROUTE6, true, true },
+		{ "ipv6 address prefix-list", "EMPTY", FAMILY_ROUTE4, true, false },
+		{ "ip next-hop prefix-list", "EMPTY", FAMILY_ROUTE4, false, false },
+		{ "ipv6 next-hop prefix-list", "EMPTY", FAMILY_ROUTE6, false, false },
+		/* the first octet of these reads as the type of an EVPN route */
+		{ "evpn route-type", "prefix", "5.1.0.0/16", false, false },
+		{ "evpn route-type", "macip", "2.1.0.0/16", false, false },
+		{ "mac address", "MACS", "2.1.0.0/16", false, false },
+		{ "evpn default-route", "", "5.0.0.0/8", false, false },
+	};
+	struct filter *any = filter_new();
+	unsigned int i, wrong;
+	struct label_path lp;
+	bool matched;
+
+	family_lists();
+	any->acl = access_list_get(AFI_L2VPN, "MACS");
+	any->type = FILTER_PERMIT;
+	any->seq = 5;
+	any->u.zfilter.prefix.family = AF_ETHERNET;
+	access_list_filter_add(any->acl, any);
+
+	label_path_init(&lp, UNICAST);
+	wrong = family_check(&lp.path);
+	for (i = 0; i < array_size(cases); i++) {
+		label_path_init(&lp, UNICAST);
+		matched = answer_about(cases[i].rule, cases[i].arg, cases[i].route, cases[i].type5,
+				       &lp) == RMAP_MATCH;
+		if (matched == cases[i].matched)
+			continue;
+		printf("   match %s %s, type 5 %d: %d on %s\n", cases[i].rule, cases[i].arg,
+		       cases[i].type5, matched, cases[i].route);
+		wrong++;
+	}
+	check("bgpd: a match of the other family is false, one with an empty list too", !wrong);
+}
+
+/* A match that has nothing to compare is false, no answer of its own. */
+static void nothing_to_compare_cases(void)
+{
+	static const struct {
+		int master, style;
+		const char *rule;
+	} lists[] = {
+		{ COMMUNITY_LIST_MASTER, COMMUNITY_LIST_EXPANDED, "community" },
+		{ LARGE_COMMUNITY_LIST_MASTER, LARGE_COMMUNITY_LIST_EXPANDED, "large-community" },
+		{ EXTCOMMUNITY_LIST_MASTER, EXTCOMMUNITY_LIST_EXPANDED, "extcommunity" },
+	};
+	struct community_list_value value;
+	struct label_path lp;
+	bool ok = true;
+	unsigned int i;
+
+	bgp_clist = community_list_init();
+	for (i = 0; i < array_size(lists); i++) {
+		value = (struct community_list_value){
+			.seq = 5,
+			.direct = COMMUNITY_PERMIT,
+			.regex = ".*",
+		};
+		community_list_replace(bgp_clist, lists[i].master, "ALL", lists[i].style, &value,
+				       1);
+		label_path_init(&lp, UNICAST);
+		if (answer_about(lists[i].rule, "ALL any", FAMILY_ROUTE4, false, &lp) !=
+		    RMAP_NOMATCH) {
+			printf("   match %s ALL any: not false\n", lists[i].rule);
+			ok = false;
+		}
+	}
+	check("bgpd: match any of a community list is false without a community", ok);
+
+	label_path_init(&lp, UNICAST);
+	check("bgpd: match vpn dataplane is false on a unicast route",
+	      answer_about("vpn dataplane", "mpls", FAMILY_ROUTE4, false, &lp) == RMAP_NOMATCH);
+}
+
+/* match evpn rd takes the text the model gives, with the type in front or without */
+static void rd_cases(void)
+{
+	static const struct {
+		const char *text;
+		uint8_t val[RD_BYTES];
+	} rds[] = {
+		{ "65001:100", { 0, 0, 0xfd, 0xe9, 0, 0, 0, 100 } },
+		{ "0:65001:100", { 0, 0, 0xfd, 0xe9, 0, 0, 0, 100 } },
+		{ "0:0:4294967295", { 0, 0, 0, 0, 0xff, 0xff, 0xff, 0xff } },
+		{ "192.0.2.1:100", { 0, 1, 192, 0, 2, 1, 0, 100 } },
+		{ "1:192.0.2.1:100", { 0, 1, 192, 0, 2, 1, 0, 100 } },
+		{ "4200000000:100", { 0, 2, 0xfa, 0x56, 0xea, 0, 0, 100 } },
+		{ "2:4200000000:100", { 0, 2, 0xfa, 0x56, 0xea, 0, 0, 100 } },
+		/* an AS of two bytes in a field of four */
+		{ "2:100:5", { 0, 2, 0, 0, 0, 100, 0, 5 } },
+		/* the largest number of each type */
+		{ "65535:4294967295", { 0, 0, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff } },
+		{ "255.255.255.255:65535", { 0, 1, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff } },
+		{ "4294967295:65535", { 0, 2, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff } },
+		{ "65535.65535:65535", { 0, 2, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff } },
+	};
+	static const char *const refused[] = { "0:4200000000:1", "0:192.0.2.1:1", "1:65001:1",
+					       "3:65001:1",	 "0:65001:",	  "65001",
+					       "0:65001:1x" };
+	/* a type that is no number, and other text around the parts */
+	static const char *const no_text[] = { "junk:65000:50", ":65000:50",   "0x:65000:50",
+					       "00:65000:50",	"-0:65000:50", "0:65000:50:1",
+					       "junk:50",	":50",	       "65000:-1",
+					       "65000: 1",	"65000x:1" };
+	static const struct {
+		const char *what;
+		const char *text[4];
+	} too_large[] = {
+		{ "type 0",
+		  { "65000:4294967296", "0:65000:4294967296", "0:65536:1",
+		    "65000:18446744073709551617" } },
+		{ "type 1",
+		  { "192.0.2.1:65536", "1:192.0.2.1:65536", "192.0.2.256:1", "192.0.2:1" } },
+		{ "type 2",
+		  { "65536:65536", "2:65000:65536", "2:4294967296:1", "1.10:4294967295" } },
+	};
+	const struct routemap_clause *row = routemap_clause_by_value("frr-bgp-route-map:evpn-rd");
+	char errmsg[BUFSIZ], what[128];
+	struct prefix_rd rd;
+	unsigned int i, j;
+	bool ok = true;
+
+	for (i = 0; i < array_size(rds); i++) {
+		memset(&rd, 0, sizeof(rd));
+		if (str2prefix_rd(rds[i].text, &rd) && !memcmp(rd.val, rds[i].val, RD_BYTES))
+			continue;
+		printf("   %s is read as %u %u.%u.%u.%u.%u.%u\n", rds[i].text, rd.val[1],
+		       rd.val[2], rd.val[3], rd.val[4], rd.val[5], rd.val[6], rd.val[7]);
+		ok = false;
+	}
+	check("bgpd: a route distinguisher with its type in front is read whole", ok);
+	ok = true;
+	for (i = 0; i < array_size(refused); i++)
+		if (str2prefix_rd(refused[i], &rd)) {
+			printf("   %s is taken\n", refused[i]);
+			ok = false;
+		}
+	check("bgpd: a route distinguisher that does not fit its type is refused", ok);
+	ok = true;
+	for (i = 0; i < array_size(no_text); i++)
+		if (str2prefix_rd(no_text[i], &rd)) {
+			printf("   %s is taken\n", no_text[i]);
+			ok = false;
+		}
+	check("bgpd: a text that is no route distinguisher is refused", ok);
+	for (i = 0; i < array_size(too_large); i++) {
+		ok = true;
+		for (j = 0; j < array_size(too_large[i].text); j++)
+			if (str2prefix_rd(too_large[i].text[j], &rd)) {
+				printf("   %s is taken\n", too_large[i].text[j]);
+				ok = false;
+			}
+		snprintfrr(what, sizeof(what),
+			   "bgpd: a route distinguisher of %s with a number out of its range is refused",
+			   too_large[i].what);
+		check(what, ok);
+	}
+
+	/* the type of the model takes both, bgpd has no eight bytes for them */
+	ok = validate_operand(row, "route-distinguisher", "1.10:65535", errmsg, sizeof(errmsg)) ==
+	     NB_OK;
+	for (i = 0; i < 2; i++)
+		if (validate_operand(row, "route-distinguisher",
+				     i ? "1.10:65536" : "6:00:11:22:33:44:55", errmsg,
+				     sizeof(errmsg)) == NB_OK ||
+		    !strstr(errmsg, "route distinguisher")) {
+			printf("   the commit says: %s\n", errmsg);
+			ok = false;
+		}
+	check("bgpd: a commit with a route distinguisher that bgpd cannot read is refused", ok);
+}
+
+/* match alias reads the aliases, not the communities that have none */
+static void alias_cases(void)
+{
+	struct community_alias made = { .community = "65001:1", .alias = "made" };
+	struct community *com;
+	struct label_path lp;
+
+	bgp_community_alias_init();
+	com = community_intern(community_str2com("65001:1 65001:2"));
+	label_path_init(&lp, UNICAST);
+	bgp_attr_set_community(&lp.attr, com);
+
+	check("bgpd: match alias is false for the text of a community without an alias",
+	      answer_about("alias", "65001:2", FAMILY_ROUTE4, false, &lp) == RMAP_NOMATCH);
+	bgp_ca_community_insert(&made);
+	check("bgpd: match alias takes the alias of a community",
+	      answer_about("alias", "made", FAMILY_ROUTE4, false, &lp) == RMAP_MATCH);
+	check("bgpd: match alias is false for the text of a community that has an alias",
+	      answer_about("alias", "65001:1", FAMILY_ROUTE4, false, &lp) == RMAP_NOMATCH);
+	bgp_community_alias_finish();
+	community_unintern(&com);
+}
+
 static const struct frr_yang_module_info *const modules[] = {
 	&frr_filter_info,
 	&frr_route_map_info,
@@ -1199,6 +1443,8 @@ int main(void)
 	struct route_map_index *rmi;
 	struct route_map *map;
 
+	/* what was printed stays when a sanitizer ends the program */
+	setvbuf(stdout, NULL, _IOLBF, 0);
 	qobj_init();
 	cmd_init(1);
 	cmd_hostname_set("test");
@@ -1229,6 +1475,10 @@ int main(void)
 	label_set_elsewhere_case();
 	label_encapsulation_case();
 	vpn_map_reads_cases();
+	other_family_cases();
+	nothing_to_compare_cases();
+	alias_cases();
+	rd_cases();
 
 	printf("end.\n");
 	/* a leak report at exit ends the program without a flush */

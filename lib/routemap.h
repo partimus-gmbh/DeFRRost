@@ -246,6 +246,12 @@ DECLARE_QOBJ_TYPE(route_map_index);
  */
 #define RMAP_NAME_MAXLEN XPATH_MAXLEN
 
+/* The clauses the prefix index of a map is built from (lib/routemap_walk.c). */
+#define RMAP_MATCH_IPV4_PREFIX_LIST "ip address prefix-list"
+#define RMAP_MATCH_IPV6_PREFIX_LIST "ipv6 address prefix-list"
+
+struct rmap_index;
+
 /* Route map list structure. */
 struct route_map {
 	/* Name of route map. */
@@ -277,11 +283,11 @@ struct route_map {
 	/* Counter to track active usage of this route-map */
 	uint16_t use_count;
 
-	/* Tables to maintain IPv4 and IPv6 prefixes from
-	 * the prefix-list match clause.
+	/*
+	 * Which entries can match a prefix, for IPv4 and for IPv6
+	 * (lib/routemap_walk.c). NULL until a walk needs it.
 	 */
-	struct route_table *ipv4_prefix_table;
-	struct route_table *ipv6_prefix_table;
+	struct rmap_index *prefix_index[2];
 
 	QOBJ_FIELDS;
 };
@@ -624,10 +630,22 @@ extern void route_map_notify_dependencies(const char *affected_name,
  * and the maps that call name.
  */
 extern void route_map_notify_event(const char *name);
-extern void
-route_map_notify_pentry_dependencies(const char *affected_name,
-				     struct prefix_list_entry *pentry,
-				     route_map_event_t event);
+/*
+ * An entry with prefix came into the prefix list name or went out of it, the
+ * list is as it is now: for the prefix index of the maps that use it.
+ */
+extern void route_map_prefix_list_changed(const char *name, const struct prefix *prefix);
+/*
+ * The answer of a clause that names a list of afi, about prefix. False where
+ * prefix is of another family, where there is no such list and where a
+ * prefix list has no entry. address_mode: prefix is an address, the lengths
+ * of the entries do not count.
+ */
+extern enum route_map_cmd_result_t route_map_match_prefix_list(afi_t afi, const char *name,
+							       const struct prefix *prefix,
+							       bool address_mode);
+extern enum route_map_cmd_result_t route_map_match_access_list(afi_t afi, const char *name,
+							       const struct prefix *prefix);
 extern bool route_map_depends_on(route_map_event_t event, const char *dep_name,
 				 const char *rmap_name);
 extern int generic_match_add(struct route_map_index *index,

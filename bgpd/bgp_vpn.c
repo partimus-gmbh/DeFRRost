@@ -111,50 +111,12 @@ int show_adj_route_vpn(struct vty *vty, struct peer *peer,
 			}
 
 			if (rd_header) {
-				uint16_t type;
-				struct rd_as rd_as = {0};
-				struct rd_ip rd_ip = { 0 };
-				const uint8_t *pnt;
-
-				pnt = table->rd.val;
-
-				/* Decode RD type. */
-				type = decode_rd_type(pnt);
-				/* Decode RD value. */
-				if (type == RD_TYPE_AS)
-					decode_rd_as(pnt + 2, &rd_as);
-				else if (type == RD_TYPE_AS4)
-					decode_rd_as4(pnt + 2, &rd_as);
-				else if (type == RD_TYPE_IP)
-					decode_rd_ip(pnt + 2, &rd_ip);
+				prefix_rd2str(&table->rd, rd_str, sizeof(rd_str), bgp->asnotation);
 				if (use_json) {
 					json_routes = json_object_new_object();
-
-					if (type == RD_TYPE_AS
-					    || type == RD_TYPE_AS4)
-						snprintf(rd_str, sizeof(rd_str),
-							 "%u:%d", rd_as.as,
-							 rd_as.val);
-					else if (type == RD_TYPE_IP)
-						snprintfrr(rd_str,
-							   sizeof(rd_str),
-							   "%pI4:%d", &rd_ip.ip,
-							   rd_ip.val);
-					json_object_string_add(
-						json_routes,
-						"rd", rd_str);
-				} else {
-					vty_out(vty, "Route Distinguisher: ");
-
-					if (type == RD_TYPE_AS
-					    || type == RD_TYPE_AS4)
-						vty_out(vty, "%u:%d", rd_as.as,
-							rd_as.val);
-					else if (type == RD_TYPE_IP)
-						vty_out(vty, "%pI4:%d", &rd_ip.ip, rd_ip.val);
-
-					vty_out(vty, "\n");
-				}
+					json_object_string_add(json_routes, "rd", rd_str);
+				} else
+					vty_out(vty, "Route Distinguisher: %s\n", rd_str);
 				rd_header = 0;
 			}
 			route_vty_out_tmp(vty, bgp, rm, bgp_dest_get_prefix(rm),

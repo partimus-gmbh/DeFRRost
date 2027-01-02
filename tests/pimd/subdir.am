@@ -1,9 +1,11 @@
 if !PIMD
 PYTEST_IGNORE += --ignore=pimd/test_pim_jp_encode.py
 PYTEST_IGNORE += --ignore=pimd/test_pim_staterefresh.py
+PYTEST_IGNORE += --ignore=pimd/test_pim_routemap_clauses.py
 endif
 if !PIM6D
 PYTEST_IGNORE += --ignore=pimd/test_mld_query.py
+PYTEST_IGNORE += --ignore=pimd/test_pim6_routemap_clauses.py
 endif
 
 
@@ -50,3 +52,31 @@ tests/pimd/tests_pimd_test_mld_query-test_mld_query.$(OBJEXT): \
 tests/pimd/test_mld_query-test_mld_query.$(OBJEXT): \
 	pimd/pim6_mld_clippy.c
 EXTRA_DIST += tests/pimd/test_mld_query.py
+
+if PIMD
+check_PROGRAMS += tests/pimd/test_pim_routemap_clauses
+endif
+tests_pimd_test_pim_routemap_clauses_CFLAGS = $(TESTS_CFLAGS) -DPIM_IPV=4
+tests_pimd_test_pim_routemap_clauses_CPPFLAGS = $(TESTS_CPPFLAGS) -I$(top_srcdir)/pimd
+tests_pimd_test_pim_routemap_clauses_LDADD = $(ALL_TESTS_LDADD)
+tests_pimd_test_pim_routemap_clauses_SOURCES = \
+	tests/pimd/test_pim_routemap_clauses.c \
+	tests/lib/routemap_family.h \
+	pimd/pim_memory.c \
+	pimd/pim_util.c \
+	# end
+EXTRA_DIST += tests/pimd/test_pim_routemap_clauses.py
+
+if PIM6D
+check_PROGRAMS += tests/pimd/test_pim6_routemap_clauses
+endif
+tests_pimd_test_pim6_routemap_clauses_CFLAGS = $(TESTS_CFLAGS) -DPIM_IPV=6
+tests_pimd_test_pim6_routemap_clauses_CPPFLAGS = $(TESTS_CPPFLAGS) -I$(top_srcdir)/pimd
+tests_pimd_test_pim6_routemap_clauses_LDADD = $(ALL_TESTS_LDADD)
+tests_pimd_test_pim6_routemap_clauses_SOURCES = \
+	tests/pimd/test_pim_routemap_clauses.c \
+	tests/lib/routemap_family.h \
+	pimd/pim_memory.c \
+	pimd/pim_util.c \
+	# end
+EXTRA_DIST += tests/pimd/test_pim6_routemap_clauses.py

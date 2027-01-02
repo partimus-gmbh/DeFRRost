@@ -38,13 +38,7 @@
 static enum route_map_cmd_result_t
 route_match_ip_address(void *rule, const struct prefix *prefix, void *object)
 {
-	struct access_list *alist;
-
-	alist = access_list_lookup(AFI_IP, (char *)rule);
-	if (access_list_apply(alist, prefix) != FILTER_DENY)
-		return RMAP_MATCH;
-
-	return RMAP_NOMATCH;
+	return route_map_match_access_list(AFI_IP, rule, prefix);
 }
 
 static void *route_match_ip_address_compile(const char *arg)
@@ -70,13 +64,7 @@ static enum route_map_cmd_result_t
 route_match_ip_address_prefix_list(void *rule, const struct prefix *prefix,
 				   void *object)
 {
-	struct prefix_list *plist;
-
-	plist = prefix_list_lookup(AFI_IP, (char *)rule);
-	if (prefix_list_apply(plist, prefix) != PREFIX_DENY)
-		return RMAP_MATCH;
-
-	return RMAP_NOMATCH;
+	return route_map_match_prefix_list(AFI_IP, rule, prefix, false);
 }
 
 static void *route_match_ip_address_prefix_list_compile(const char *arg)
@@ -131,13 +119,7 @@ static const struct route_map_rule_cmd route_match_tag_cmd = {
 static enum route_map_cmd_result_t
 route_match_ipv6_address(void *rule, const struct prefix *prefix, void *object)
 {
-	struct access_list *alist;
-
-	alist = access_list_lookup(AFI_IP6, (char *)rule);
-	if (access_list_apply(alist, prefix) != FILTER_DENY)
-		return RMAP_MATCH;
-
-	return RMAP_NOMATCH;
+	return route_map_match_access_list(AFI_IP6, rule, prefix);
 }
 
 static void *route_match_ipv6_address_compile(const char *arg)
@@ -163,13 +145,7 @@ static enum route_map_cmd_result_t
 route_match_ipv6_address_prefix_list(void *rule, const struct prefix *prefix,
 				     void *object)
 {
-	struct prefix_list *plist;
-
-	plist = prefix_list_lookup(AFI_IP6, (char *)rule);
-	if (prefix_list_apply(plist, prefix) != PREFIX_DENY)
-		return RMAP_MATCH;
-
-	return RMAP_NOMATCH;
+	return route_map_match_prefix_list(AFI_IP6, rule, prefix, false);
 }
 
 static void *route_match_ipv6_address_prefix_list_compile(const char *arg)
@@ -212,8 +188,9 @@ static void *route_set_metric_compile(const char *arg)
 	char *endp;
 	uint32_t *ret;
 
+	/* a sign means an addition or a subtraction, which isisd does not do */
 	metric = strtoul(arg, &endp, 10);
-	if (arg[0] == '\0' || *endp != '\0' || metric > MAX_WIDE_PATH_METRIC)
+	if (!isdigit((unsigned char)arg[0]) || *endp != '\0' || metric > MAX_WIDE_PATH_METRIC)
 		return NULL;
 
 	ret = XCALLOC(MTYPE_ROUTE_MAP_COMPILED, sizeof(*ret));

@@ -218,6 +218,8 @@ lib/policy_hold.h
 lib/policy_hold_engines.h
 lib/routemap_clauses.c
 lib/routemap_clauses.h
+lib/routemap_walk.c
+lib/routemap_walk.h
 lib/system_model.c
 lib/system_model.h
 lib/vrf_zapi.c
@@ -479,6 +481,7 @@ tests/bgpd/test_bgp_ra.c
 tests/bgpd/test_bgp_rd_assign.c
 tests/bgpd/test_bgp_rd_entry_model.c
 tests/bgpd/test_bgp_rd_table_release.c
+tests/bgpd/test_bgp_rd_text.c
 tests/bgpd/test_bgp_revalidate.c
 tests/bgpd/test_bgp_rib_iter.c
 tests/bgpd/test_bgp_rib_walk_model.c
@@ -536,6 +539,7 @@ tests/fuzz/test_fuzz_vrrp.c
 tests/helpers/c/root_list_module.h
 tests/isisd/test_isis_cfg_hold.c
 tests/isisd/test_isis_pdu_counter.c
+tests/isisd/test_isis_routemap_clauses.c
 tests/isisd/test_isis_te.c
 tests/isisd/test_isis_tilfa_max_metric.c
 tests/ldpd/test_ldp_label_message.c
@@ -560,6 +564,7 @@ tests/lib/northbound/test_roots_closed.c
 tests/lib/northbound/test_runtime_check.c
 tests/lib/northbound/test_validate_on.c
 tests/lib/northbound/test_yang_xpathf.c
+tests/lib/routemap_family.h
 tests/lib/test_buffer_octets.c
 tests/lib/test_config_load.c
 tests/lib/test_event_execute_threads.c
@@ -594,6 +599,7 @@ tests/lib/test_routemap_clauses.c
 tests/lib/test_routemap_deps.c
 tests/lib/test_routemap_runtime.c
 tests/lib/test_routemap_set_order.c
+tests/lib/test_routemap_walk.c
 tests/lib/test_system_model.c
 tests/lib/test_system_rules.c
 tests/lib/test_tmp_paths.c
@@ -635,6 +641,7 @@ tests/ospfd/test_ospf_summary_lsid.c
 tests/ospfd/test_ospf_te.c
 tests/pathd/test_srte_policy_name.c
 tests/pbrd/test_pbr_rule_state.c
+tests/pimd/test_pim_routemap_clauses.c
 tests/staticd/test_static_backend.c
 tests/staticd/test_static_model_bfd_session.c
 tests/staticd/test_static_model_plan.c
@@ -753,6 +760,7 @@ tests/zebra/test_zebra_route_choice.c
 tests/zebra/test_zebra_route_choice.h
 tests/zebra/test_zebra_route_device.c
 tests/zebra/test_zebra_route_device.h
+tests/zebra/test_zebra_routemap_clauses.c
 tests/zebra/test_zebra_router_rules.c
 tests/zebra/test_zebra_services_addr.c
 tests/zebra/test_zebra_services_commit.c

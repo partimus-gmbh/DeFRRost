@@ -45,6 +45,8 @@ extern void prefix_list_delete_hook(void (*func)(struct prefix_list *plist));
 extern const char *prefix_list_name(struct prefix_list *plist);
 extern afi_t prefix_list_afi(struct prefix_list *plist);
 extern struct prefix_list *prefix_list_lookup(afi_t afi, const char *name);
+/* Whether an entry of plist has this prefix, whatever its action and range. */
+extern bool prefix_list_holds(const struct prefix_list *plist, const struct prefix *prefix);
 
 /*
  * prefix_list_apply_which_prefix

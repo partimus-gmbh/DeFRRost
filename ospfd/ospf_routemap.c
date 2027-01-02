@@ -110,25 +110,11 @@ static void ospf_route_map_event(const char *name)
 static enum route_map_cmd_result_t
 route_match_ip_nexthop(void *rule, const struct prefix *prefix, void *object)
 {
-	struct access_list *alist;
 	struct external_info *ei = object;
-	struct prefix_ipv4 p;
+	struct prefix p = { .family = AF_INET, .prefixlen = IPV4_MAX_BITLEN };
 
-	p.family = AF_INET;
-	p.prefix = ei->nexthop;
-	p.prefixlen = IPV4_MAX_BITLEN;
-
-	alist = access_list_lookup(AFI_IP, (char *)rule);
-	if (alist == NULL) {
-		if (unlikely(CHECK_FLAG(rmap_debug, DEBUG_ROUTEMAP_DETAIL)))
-			zlog_debug(
-				"%s: Access-List Specified: %s does not exist defaulting to NO_MATCH",
-				__func__, (char *)rule);
-		return RMAP_NOMATCH;
-	}
-
-	return (access_list_apply(alist, &p) == FILTER_DENY ? RMAP_NOMATCH
-							    : RMAP_MATCH);
+	p.u.prefix4 = ei->nexthop;
+	return route_map_match_access_list(AFI_IP, rule, &p);
 }
 
 /* Route map `ip next-hop' match statement. `arg' should be
@@ -158,25 +144,11 @@ static enum route_map_cmd_result_t
 route_match_ip_next_hop_prefix_list(void *rule, const struct prefix *prefix,
 				    void *object)
 {
-	struct prefix_list *plist;
 	struct external_info *ei = object;
-	struct prefix_ipv4 p;
+	struct prefix p = { .family = AF_INET, .prefixlen = IPV4_MAX_BITLEN };
 
-	p.family = AF_INET;
-	p.prefix = ei->nexthop;
-	p.prefixlen = IPV4_MAX_BITLEN;
-
-	plist = prefix_list_lookup(AFI_IP, (char *)rule);
-	if (plist == NULL) {
-		if (unlikely(CHECK_FLAG(rmap_debug, DEBUG_ROUTEMAP_DETAIL)))
-			zlog_debug(
-				"%s: Prefix List %s specified does not exist defaulting to NO_MATCH",
-				__func__, (char *)rule);
-		return RMAP_NOMATCH;
-	}
-
-	return (prefix_list_apply(plist, &p) == PREFIX_DENY ? RMAP_NOMATCH
-							    : RMAP_MATCH);
+	p.u.prefix4 = ei->nexthop;
+	return route_map_match_prefix_list(AFI_IP, rule, &p, false);
 }
 
 static void *route_match_ip_next_hop_prefix_list_compile(const char *arg)
@@ -240,20 +212,7 @@ static const struct route_map_rule_cmd
 static enum route_map_cmd_result_t
 route_match_ip_address(void *rule, const struct prefix *prefix, void *object)
 {
-	struct access_list *alist;
-	/* struct prefix_ipv4 match; */
-
-	alist = access_list_lookup(AFI_IP, (char *)rule);
-	if (alist == NULL) {
-		if (unlikely(CHECK_FLAG(rmap_debug, DEBUG_ROUTEMAP_DETAIL)))
-			zlog_debug(
-				"%s: Access-List Specified: %s does not exist defaulting to NO_MATCH",
-				__func__, (char *)rule);
-		return RMAP_NOMATCH;
-	}
-
-	return (access_list_apply(alist, prefix) == FILTER_DENY ? RMAP_NOMATCH
-								: RMAP_MATCH);
+	return route_map_match_access_list(AFI_IP, rule, prefix);
 }
 
 /* Route map `ip address' match statement.  `arg' should be
@@ -282,20 +241,7 @@ static enum route_map_cmd_result_t
 route_match_ip_address_prefix_list(void *rule, const struct prefix *prefix,
 				   void *object)
 {
-	struct prefix_list *plist;
-
-	plist = prefix_list_lookup(AFI_IP, (char *)rule);
-	if (plist == NULL) {
-		if (unlikely(CHECK_FLAG(rmap_debug, DEBUG_ROUTEMAP_DETAIL)))
-			zlog_debug(
-				"%s: Prefix List %s specified does not exist defaulting to NO_MATCH",
-				__func__, (char *)rule);
-
-		return RMAP_NOMATCH;
-	}
-
-	return (prefix_list_apply(plist, prefix) == PREFIX_DENY ? RMAP_NOMATCH
-								: RMAP_MATCH);
+	return route_map_match_prefix_list(AFI_IP, rule, prefix, false);
 }
 
 static void *route_match_ip_address_prefix_list_compile(const char *arg)
