@@ -660,7 +660,7 @@ static void bgpd_reads(struct state *st)
 	if (!zapi_evpn_name_same(&names[st->object.name], &names[m.name]))
 		return;
 	if (!l3) {
-		bd_input(st, m.what == ADD ? BGP_EVPN_BD_IN_ADD_COMPATIBLE : BGP_EVPN_BD_IN_DEL);
+		bd_input(st, m.what == ADD ? BGP_EVPN_BD_IN_ADD : BGP_EVPN_BD_IN_DEL);
 		return;
 	}
 	if (m.what == ADD) {

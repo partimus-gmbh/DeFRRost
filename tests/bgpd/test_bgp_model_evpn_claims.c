@@ -216,11 +216,11 @@ static void number_cases(void)
 
 	commit(10, 20);
 	check("two bridge domains have the numbers of their auto-index",
-	      vni_is(100, 10, "none") && vni_is(200, 20, "none"));
+	      vni_is(100, 10, "not published") && vni_is(200, 20, "not published"));
 
 	commit(20, 10);
 	check("a swap of two numbers in one commit: both have theirs",
-	      vni_is(100, 20, "none") && vni_is(200, 10, "none"));
+	      vni_is(100, 20, "not published") && vni_is(200, 10, "not published"));
 
 	str2ipaddr("192.0.2.1", &vtep);
 	bgp_evpn_local_es_add(base, &esi, vtep, true, 100, false);
@@ -230,8 +230,8 @@ static void number_cases(void)
 	check("a segment has a number", number && number != 10 && number != 20);
 	commit(20, number);
 	check("a bridge domain wants the segment's number: it has it, the segment another",
-	      vni_is(100, 20, "none") && vni_is(200, number, "none") && es->es_base_frag->rd_id &&
-		      es->es_base_frag->rd_id != number);
+	      vni_is(100, 20, "not published") && vni_is(200, number, "not published") &&
+		      es->es_base_frag->rd_id && es->es_base_frag->rd_id != number);
 	bgp_evpn_local_es_del(base, &esi);
 }
 
@@ -271,26 +271,26 @@ static void configured_rd_cases(void)
 {
 	commit_auto_ipv4(300, 300);
 	check("one commit, the configured RD on the higher VNI: the automatic RD holds the index",
-	      vni_is(100, 300, "none") && configured_is(200, "RD conflict") &&
+	      vni_is(100, 300, "not published") && configured_is(200, "RD conflict") &&
 		      conflict_is(200, "10.0.0.1:300", "vpls bd100"));
 
 	commit_ipv4_auto(300, 300);
 	check("one commit, the configured RD on the lower VNI: the automatic RD holds the index",
-	      vni_is(200, 300, "none") && configured_is(100, "RD conflict") &&
+	      vni_is(200, 300, "not published") && configured_is(100, "RD conflict") &&
 		      conflict_is(100, "10.0.0.1:300", "vpls bd200"));
 
 	commit_ipv4_auto(300, 20);
 	check("a configured RD alone holds the index of its RD",
-	      configured_is(100, "none") && vni_is(200, 20, "none"));
+	      configured_is(100, "not published") && vni_is(200, 20, "not published"));
 
 	commit_ipv4_auto(300, 300);
 	check("an automatic RD takes its index from the configured RD that held it",
-	      vni_is(200, 300, "none") && configured_is(100, "RD conflict") &&
+	      vni_is(200, 300, "not published") && configured_is(100, "RD conflict") &&
 		      conflict_is(100, "10.0.0.1:300", "vpls bd200"));
 
 	commit_ipv4_auto(300, 20);
 	check("the automatic RD moves on: the configured RD holds the index again",
-	      configured_is(100, "none") && vni_is(200, 20, "none"));
+	      configured_is(100, "not published") && vni_is(200, 20, "not published"));
 }
 
 /*
@@ -348,7 +348,7 @@ static bool tenant_is(const char *tenant)
 	bgp_model_evpn_vni_json(100, json);
 	if (json_object_object_get_ex(json, "modelL3vpn", &field))
 		got = json_object_get_string(field);
-	ok = !strcmp(got, tenant) && vni_is(100, 10, "none");
+	ok = !strcmp(got, tenant) && vni_is(100, 10, "not published");
 	if (!ok)
 		printf("VNI 100: tenant '%s'\n", got);
 	json_object_free(json);

@@ -178,20 +178,21 @@ PARTS = {
     "svi in the default vrf": (
         ["ip link set vlan30 nomaster"],
         ["ip link set vlan30 master RED"],
-        None,
+        "vrf-mismatch",
     ),
 }
 
 
 @pytest.mark.parametrize("part", list(PARTS))
 def test_part_lost_and_back(r1, part):
-    """bgpd keeps an instance without an SVI of its tenant, one that misses
-    another part is withdrawn. With the part back it is as before."""
+    """bgpd keeps an instance whose SVI is down, one that misses another part is
+    withdrawn. With the part back it is as before."""
     lost, back, reason = PARTS[part]
     expect(serves, r1, 300)
     sh(r1, *lost)
     try:
         if reason:
+            expect(stands, r1, 300, state="Down", downReason=reason, count=20)
             expect(withdrawn, r1, 300, count=20)
         else:
             expect(stands, r1, 300, tenantVrf="default", count=20)

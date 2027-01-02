@@ -784,12 +784,12 @@ ip link set dev vxlan200 up
     tgen.net["r3"].cmd_raises("ip link set dev br200 nomaster")
 
     # A bridge domain belongs to its tenant: with its SVI out of the
-    # tenant's VRF, the model does not publish it (the reason "wrong VRF"),
+    # tenant's VRF, zebra takes it out of service (vrf-mismatch),
     # where classic moves the VNI to the default VRF. Either way VNI 200
     # and its routes leave vrf-blue.
     def _left_vrf():
         output = r3.vtysh_cmd("show bgp l2vpn evpn vni 200 json", isjson=True)
-        return None if output.get("modelReason") == "wrong VRF" else output
+        return None if output.get("inKernel") == "False" else output
 
     _, result = topotest.run_and_expect(_left_vrf, None, count=30, wait=1)
     assert result is None, "r3's VNI 200 did not leave {}: {}".format(VRF, result)

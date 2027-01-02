@@ -2973,6 +2973,10 @@ static void read_fails_rows(void)
  */
 static struct event **failed_read_timer;
 
+/* The timer of an SVI that is outside of its tenant's VRF: a case says when it expires */
+static struct event **svi_timer;
+static long svi_timer_msec;
+
 __typeof__(_event_add_timer_msec) __real__event_add_timer_msec;
 __typeof__(_event_add_timer_msec) __wrap__event_add_timer_msec;
 
@@ -2984,8 +2988,25 @@ void __wrap__event_add_timer_msec(const struct xref_eventsched *xref, struct eve
 		assert(msec == 1000);
 		msec = 3600 * 1000;
 		failed_read_timer = tref;
+	} else if (strmatch(xref->funcname, "svi_wait_over")) {
+		svi_timer_msec = msec;
+		msec = 3600 * 1000;
+		svi_timer = tref;
 	}
 	__real__event_add_timer_msec(xref, master, fn, arg, msec, tref);
+}
+
+/* zebra's clock, ahead of the real one: what zebra reads, not the event loop */
+static time_t clock_ahead;
+
+__typeof__(clock_gettime) __real_clock_gettime, __wrap_clock_gettime;
+
+int __wrap_clock_gettime(clockid_t id, struct timespec *now)
+{
+	int ret = __real_clock_gettime(id, now);
+
+	now->tv_sec += clock_ahead;
+	return ret;
 }
 
 /* What zebra does until the wait behind a failed read is over, and then. */
@@ -5464,6 +5485,167 @@ static void name_taken_new_name(void)
 /* zebra's modules with its callbacks, as zebra/main.c has them */
 static const struct frr_yang_module_info *const modules[] = { ZEBRA_YANG_MODULES };
 
+/* ------------------------------------------------------------------ */
+/* an SVI outside of its tenant's VRF                                 */
+/* ------------------------------------------------------------------ */
+
+static void svi_moves(const char *name, vrf_id_t from, vrf_id_t to)
+{
+	struct interface *svi = if_lookup_by_name(name, from);
+
+	if_update_to_new_vrf(svi, to);
+	zevpn_touched(svi->ifindex);
+	zebra_settle();
+}
+
+static const char *svi_timer_text(void)
+{
+	static char text[32];
+
+	if (!svi_timer || !event_is_scheduled(*svi_timer))
+		return "none";
+	snprintfrr(text, sizeof(text), "%ld s", (svi_timer_msec + 500) / 1000);
+	return text;
+}
+
+/* So many seconds go by, and the timer expires at their end if it is due then */
+static void seconds_go_by(time_t seconds)
+{
+	struct event event;
+
+	clock_ahead += seconds;
+	svi_timer_msec -= seconds * 1000;
+	if (svi_timer && event_is_scheduled(*svi_timer) && svi_timer_msec <= 1) {
+		event = **svi_timer;
+		event_cancel(svi_timer);
+		event_call(&event);
+	}
+	zebra_settle();
+}
+
+static const char *word_101(void)
+{
+	return zevpn_word_name(zebra_evpn_lookup(101)->held.word) ?: "up";
+}
+
+/*
+ * The kernel's messages of a VRF that goes and comes back under another number, all
+ * read before zebra does anything else. bgpd knows the VRF of an SVI by its number:
+ * it hears that the bridge domain has no SVI in its VRF before it hears of the end of
+ * that, so what it held cannot be taken for the VRF that comes.
+ */
+static void svi_vrf_again_rows(void)
+{
+	unsigned int first;
+
+	routed_devices(true);
+	declare(RED_BD("bd1", "101"));
+	kernel_reads_end();
+	zebra_settle();
+	first = sent_count();
+	if_update_to_new_vrf(if_lookup_by_name("svi11", RED_ID), VRF_DEFAULT);
+	vrf_device_gone("RED");
+	vrf_device("RED", RED_ID + 1, 1000 + RED_ID);
+	check_before("VRF again: the SVI is told outside before the end of its VRF",
+		     sent_pos(first, ZEBRA_VNI_ADD, 101), sent_pos(first, ZEBRA_VRF_DELETE, 0));
+	check_before("VRF again: and that before the next one",
+		     sent_pos(first, ZEBRA_VRF_DELETE, 0), sent_pos(first, ZEBRA_VRF_ADD, 0));
+	first = sent_count();
+	zebra_settle();
+	check_told("VRF again: nothing more until the SVI is in it", first, "");
+	first = sent_count();
+	if_update_to_new_vrf(if_lookup_by_name("svi11", VRF_DEFAULT), RED_ID + 1);
+	zevpn_touched(if_lookup_by_name("svi11", RED_ID + 1)->ifindex);
+	check_told("VRF again: then it is told", first, "start 101");
+}
+
+/*
+ * A start: the SVI is in the default VRF when zebra finds it, and somebody puts it
+ * into its tenant's VRF a moment later. The bridge domain waits for that alone.
+ */
+static void svi_late_rows(void)
+{
+	unsigned int first = sent_count();
+
+	vxlan_new("vx101", 101, 11, false);
+	svi_new("svi11", 11, VRF_DEFAULT, "10.1.0.1/24");
+	declare(RED_BD("bd1", "101"));
+	kernel_reads_end();
+	zebra_settle();
+	check("SVI late: the bridge domain does not serve", word_101(), "vrf-mismatch");
+	check("SVI late: it waits for no time", svi_timer_text(), "none");
+	check_told("SVI late: bgpd hears nothing of it", first, "");
+	seconds_go_by(3);
+	first = sent_count();
+	/* the clock stands still from here on */
+	svi_moves("svi11", VRF_DEFAULT, RED_ID);
+	check("SVI late: it serves as soon as its SVI is in the VRF", word_101(), "up");
+	check_told("SVI late: and bgpd hears so at once", first, "start 101");
+	check("SVI late: no time runs then", svi_timer_text(), "none");
+}
+
+static void svi_outside_rows(void)
+{
+	unsigned int first;
+
+	routed_devices(true);
+	svi_new("svi12", 12, RED_ID, "10.2.0.1/24");
+	declare(RED_BD("bd1", "101") "," RED_BD("bd2", "102"));
+	kernel_reads_end();
+	zebra_settle();
+	check("SVI outside: no time runs", svi_timer_text(), "none");
+
+	svi_moves("svi11", RED_ID, VRF_DEFAULT);
+	check("SVI outside: the bridge domain goes on", word_101(), "up");
+	check("SVI outside: for ten seconds", svi_timer_text(), "10 s");
+	seconds_go_by(4);
+	svi_moves("svi12", RED_ID, VRF_DEFAULT);
+	first = sent_count();
+	seconds_go_by(6);
+	check("SVI outside: then it does not serve", word_101(), "vrf-mismatch");
+	check_told("SVI outside: bgpd hears of its end alone", first, "end 101");
+	check("SVI outside: the other one has its own time", svi_timer_text(), "4 s");
+	svi_moves("svi12", VRF_DEFAULT, RED_ID);
+	check("SVI outside: that ends with its SVI back", svi_timer_text(), "none");
+	seconds_go_by(20);
+	check("SVI outside: it stays down", word_101(), "vrf-mismatch");
+	svi_moves("svi11", VRF_DEFAULT, RED_ID);
+	check("SVI outside: it serves again with its SVI back", word_101(), "up");
+
+	/* the kernel puts the SVI there when the VRF goes */
+	svi_moves("svi11", RED_ID, VRF_DEFAULT);
+	seconds_go_by(9);
+	vrf_device_gone("RED");
+	zebra_settle();
+	check("SVI outside: without the tenant's VRF no time runs", svi_timer_text(), "none");
+	seconds_go_by(20);
+	check("SVI outside: without it the bridge domain serves", word_101(), "up");
+	vrf_device("RED", RED_ID + 1, 1000 + RED_ID);
+	zebra_settle();
+	check("SVI outside: the VRF is back under another number, it goes on", word_101(), "up");
+	check("SVI outside: for ten seconds of its own", svi_timer_text(), "10 s");
+	seconds_go_by(10);
+	check("SVI outside: and no longer", word_101(), "vrf-mismatch");
+	svi_moves("svi11", VRF_DEFAULT, RED_ID + 1);
+	check("SVI outside: the SVI is in the new VRF", word_101(), "up");
+
+	/* the instance ends while its time runs */
+	svi_moves("svi11", RED_ID + 1, VRF_DEFAULT);
+	declare(RED_BD("bd2", "102"));
+	zebra_settle();
+	check("SVI outside: no time is left of one that has ended", svi_timer_text(), "none");
+
+	/* one that is new does not serve before its SVI is where it belongs */
+	first = sent_count();
+	declare(RED_BD("bd1", "101") "," RED_BD("bd2", "102"));
+	zebra_settle();
+	check("SVI outside: a new one gets no time", word_101(), "vrf-mismatch");
+	check_told("SVI outside: bgpd hears nothing of it", first, "");
+	declare(BD("bd1", "101"));
+	zebra_settle();
+	check("SVI outside: one without a tenant serves there", word_101(), "up");
+}
+
 int main(int argc, char **argv)
 {
 	setvbuf(stdout, NULL, _IOLBF, 0);
@@ -5543,6 +5725,9 @@ int main(int argc, char **argv)
 	in_child("hosts, advertise on before the pass: ran to the end", hosts_advertise_rows);
 	in_child("full read, hosts: ran to the end", replay_hosts_rows);
 	in_child("Linux VRF: ran to the end", linux_vrf_rows);
+	in_child("SVI outside: ran to the end", svi_outside_rows);
+	in_child("VRF again: ran to the end", svi_vrf_again_rows);
+	in_child("SVI late: ran to the end", svi_late_rows);
 	in_child("subnets off: ran to the end", subnet_off_rows);
 	in_child("edit: ran to the end", edit_rows);
 	in_child("VLAN: ran to the end", vlan_rows);

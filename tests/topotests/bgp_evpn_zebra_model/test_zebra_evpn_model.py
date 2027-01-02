@@ -14,7 +14,7 @@ r1 runs bgpd --model with only vrf default's BGP and a neighbor (r2, the
 l2vpn-evpn family on). A model bgpd has the objects of
 the declared bridge domains. r2, a VTEP of a model bgpd with a bridge
 domain for every VNI, has r1 in 300 alone: 200 is not declared, and bd100's
-SVI br100 is in the default VRF, not the tenant's RED (wrong VRF,
+SVI br100 is in the default VRF, not the tenant's RED (vrf-mismatch,
 unpublished). So r2 never has r1 in 200. zebra's state is observed at r1
 (show evpn json, show evpn vni json, the client counters of show zebra
 client json, the debug log).
@@ -276,6 +276,23 @@ def test_admin_state_disable_retires_enable_admits(tgen):
     expect(check_l2_vnis, r1, [100, 300])
 
 
+@pytest.fixture(name="bd100_serves")
+def fixture_bd100_serves(tgen):
+    "bd100's SVI is in the VRF of its tenant for one case."
+    r1 = tgen.gears["r1"]
+
+    def state(want):
+        out = r1.vtysh_cmd("show evpn vni 100 json", isjson=True)
+        return None if out.get("state") == want else "VNI 100: %s" % out
+
+    r1.cmd_raises("ip link set br100 master RED")
+    expect(state, "Up")
+    yield
+    r1.cmd_raises("ip link set br100 nomaster")
+    expect(state, "Down")
+
+
+@pytest.mark.usefixtures("bd100_serves")
 def test_replay_one_vni(tgen):
     """h1's MAC is in r1's bridge as a static entry, no traffic. bgpd asks
     zebra to replay VNI 100: zebra sends the VNI once more and each local
@@ -300,6 +317,7 @@ def test_replay_one_vni(tgen):
     assert after["macIp"] == before["macIp"] + len(macs), (before, after, macs)
 
 
+@pytest.mark.usefixtures("bd100_serves")
 def test_replay_one_vni_es_evi(tgen):
     """The Ethernet segment of hostbond1 has an ES-EVI in VNI 100: the
     replay of VNI 100 sends it again (its READY flag does not change)."""

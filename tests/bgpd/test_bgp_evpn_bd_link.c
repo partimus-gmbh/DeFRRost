@@ -296,19 +296,14 @@ static void bind_current(struct bd *bd)
 	bd->anew = 0;
 }
 
-static void add(struct world *w, unsigned int b, bool svi, bool fits)
+static void add(struct world *w, unsigned int b, bool svi)
 {
 	struct bd *bd = &w->bd[b];
 	bool was = bgp_evpn_bd_bind_published(bd->bind) && !bd->anew;
 
 	bind_current(bd);
 	bd->seen_svi = svi;
-	bind_step(bd, fits ? BGP_EVPN_BD_IN_ADD_COMPATIBLE : BGP_EVPN_BD_IN_ADD_INCOMPATIBLE);
-	if (!fits) {
-		bd->svi = 0;
-		look(w, b);
-		return;
-	}
+	bind_step(bd, BGP_EVPN_BD_IN_ADD);
 	if (fault == NO_LOOK_EQUAL_ADD && was && bd->svi == svi)
 		return;
 	bd->svi = svi;
@@ -389,9 +384,7 @@ enum event_kind {
 	/* of a bridge domain */
 	EV_ADD_SVI = 0,
 	EV_ADD_NO_SVI,
-	EV_ADD_WRONG_VRF,
 	EV_DEL,
-	EV_REVALIDATE,
 	EV_VNI_ANEW,
 	EV_TENANT_FIRST,
 	EV_TENANT_SECOND,
@@ -414,8 +407,8 @@ enum event_kind {
 /*
  * The event on the bridge domain or vrf entry i: false where it cannot come.
  * The second of each takes part in fewer, which keeps the world small: its
- * bridge domain is never one whose VNI is made anew or whose SVI is in a
- * wrong VRF, its vrf entry has one L3VNI and its instance ends in one step.
+ * bridge domain is never one whose VNI is made anew, its vrf entry has one
+ * L3VNI and its instance ends in one step.
  */
 static bool event(struct world *w, enum event_kind kind, unsigned int i)
 {
@@ -423,27 +416,18 @@ static bool event(struct world *w, enum event_kind kind, unsigned int i)
 	struct bd *bd = &w->bd[i];
 	uint8_t at;
 
-	if (i && (kind == EV_ADD_WRONG_VRF || kind == EV_VNI_ANEW || kind == EV_L3VNI_B))
+	if (i && (kind == EV_VNI_ANEW || kind == EV_L3VNI_B))
 		return false;
 
 	switch (kind) {
 	case EV_ADD_SVI:
-		add(w, i, true, true);
+		add(w, i, true);
 		return true;
 	case EV_ADD_NO_SVI:
-		add(w, i, false, true);
-		return true;
-	case EV_ADD_WRONG_VRF:
-		add(w, i, true, false);
+		add(w, i, false);
 		return true;
 	case EV_DEL:
 		no_longer(w, i, BGP_EVPN_BD_IN_DEL);
-		return true;
-	case EV_REVALIDATE:
-		/* a VRF bgpd did not know when the add named it */
-		if (bd->bind != BGP_EVPN_BD_INCOMPATIBLE || bd->anew)
-			return false;
-		bind_step(bd, BGP_EVPN_BD_IN_REVALIDATE_COMPATIBLE);
 		return true;
 	case EV_VNI_ANEW:
 		/* the EVPN instance ended with its VNIs, a commit made another one */
@@ -604,7 +588,7 @@ static void reconnect_of(const struct world *state, bool l3vnis_first)
 		} else {
 			for (unsigned int b = 0; b < NBD; b++)
 				if (state->bd[b].bind == BGP_EVPN_BD_PRESENT && !state->bd[b].anew)
-					add(&w, b, state->bd[b].svi, true);
+					add(&w, b, state->bd[b].svi);
 		}
 		for (unsigned int b = 0; b < NBD; b++)
 			same = same && w.bd[b].link == state->bd[b].link;
@@ -741,7 +725,7 @@ static bool decide_table(unsigned long *n)
 		r /= (count);                                                                     \
 		pick;                                                                             \
 	})
-		in.bind = PICK(5);
+		in.bind = PICK(BGP_EVPN_BD_ENDED + 1);
 		in.tenant = names[PICK(4)];
 		in.ipvrf_tenant = found[PICK(4)];
 		in.l3vni = PICK(2) ? 4001 : 0;
@@ -751,7 +735,6 @@ static bool decide_table(unsigned long *n)
 		in.linked = inst[PICK(3)];
 #undef PICK
 		rows[BGP_EVPN_BD_LINK_NOT_PUBLISHED] = in.bind == BGP_EVPN_BD_ABSENT ||
-						       in.bind == BGP_EVPN_BD_INCOMPATIBLE ||
 						       in.bind == BGP_EVPN_BD_ENDED;
 		rows[BGP_EVPN_BD_LINK_NO_VRF] = in.tenant == names[0];
 		rows[BGP_EVPN_BD_LINK_NO_L3VNI] = !in.ipvrf_tenant || in.l3vni != 4001 ||

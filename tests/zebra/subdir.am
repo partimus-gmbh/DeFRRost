@@ -1084,6 +1084,20 @@ tests_zebra_test_evpn_place_SOURCES = \
 EXTRA_DIST += \
 	tests/zebra/test_evpn_place.py \
 	# end
+# how long an L2 instance goes on while its SVI is outside of the tenant's VRF, without I/O
+if ZEBRA
+check_PROGRAMS += tests/zebra/test_evpn_svi_wait
+endif
+tests_zebra_test_evpn_svi_wait_CFLAGS = $(TESTS_CFLAGS)
+tests_zebra_test_evpn_svi_wait_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_zebra_test_evpn_svi_wait_LDADD = $(ALL_TESTS_LDADD)
+tests_zebra_test_evpn_svi_wait_SOURCES = \
+	tests/zebra/test_evpn_svi_wait.c \
+	zebra/zebra_evpn_place.c \
+	# end
+EXTRA_DIST += \
+	tests/zebra/test_evpn_svi_wait.py \
+	# end
 # which instance has a VLAN of a bridge, without I/O
 if ZEBRA
 check_PROGRAMS += tests/zebra/test_evpn_vlan
@@ -1502,7 +1516,7 @@ tests_zebra_test_zebra_evpn_l2_LDFLAGS = $(AM_LDFLAGS) -Wl,--wrap=zserv_send_mes
 	-Wl,--wrap=dplane_ctx_get_evpn_replay_read -Wl,--wrap=zebra_rib_queue_evpn_look \
 	-Wl,--wrap=dplane_br_port_update -Wl,--wrap=_event_add_timer_msec \
 	-Wl,--wrap=dplane_vtep_add -Wl,--wrap=dplane_vtep_delete \
-	-Wl,--wrap=zevpn_stand_now
+	-Wl,--wrap=zevpn_stand_now -Wl,--wrap=clock_gettime
 tests_zebra_test_zebra_evpn_l2_LDADD = \
 	$(filter-out zebra/main.$(OBJEXT),$(am_zebra_zebra_OBJECTS)) \
 	$(nodist_zebra_zebra_OBJECTS) $(zebra_zebra_LDADD) -ldl

@@ -11,31 +11,23 @@
  * VRF. The connection to zebra is a flag, the requests of replays are
  * recorded. Each case starts with both live in RED: zebra connected
  * again, its adds in RED, the echo of its replay:
- * - an add in another VRF takes a bridge domain down, an add in RED after
- *   it asks its replay; a delete takes it down without a reason, an add
- *   after the delete asks nothing; an add while zebra is away asks
- *   nothing, the next add with zebra back asks the replay it missed;
+ * - zebra's add makes a bridge domain live wherever its SVI is, a delete takes
+ *   it down, shown as not published with the show of zebra to look at; an add
+ *   after the delete asks nothing; an add while zebra is away asks nothing,
+ *   the next add with zebra back asks the replay it missed;
  * - zebra connected again: the domain stays live until the echo of the
- *   full replay, which takes it down where zebra's add did not come; one
- *   in another VRF loses its reason at once and RED's enable asks
- *   nothing of it; the peers of the segments are in front of the SYNC, so
- *   its echo says that zebra has them;
- * - RED gone, its domain stays live without it, over a commit, an add out
- *   of RED and one with a number no VRF has, until RED is known with the
- *   number of its SVI; also where only RED's name is left. An SVI in
- *   another VRF takes the domain down as ever, one zebra has no number for
- *   too. A domain refused before RED went asks its replay at its end;
- * - a live domain's SVI in the default VRF with RED there: the domain stays
- *   for 10 seconds, over what zebra says and commits do meanwhile. RED, its
- *   end, BLUE or the end of the domain ends that time, zebra away stops
- *   what comes of it;
+ *   full replay, which takes it down where zebra's add did not come;
+ *   the peers of the segments are in front of the SYNC, so its echo says that zebra has them;
+ * - RED gone, its domain stays live without it, over a commit and an add out
+ *   of RED, until RED is known; also where only RED's name is left. One that
+ *   is not published when RED goes stays so;
  * - a DONE ends a domain's pending replay only for its own request; an add
  *   and a delete of no instance change nothing;
- * - the default instance made again: a commit finds no reason in a domain
- *   that had one and asks the full replay; an add before a commit, to a
+ * - the default instance made again: a commit shows a domain that was live as
+ *   not published and asks the full replay; an add before a commit, to a
  *   domain whose VNI went with the old instance, publishes and asks its
  *   replay, and zebra's delete then takes it down;
- * - a domain with wrong VRF that a commit ends logs nothing of its reason;
+ * - a domain that is not published logs nothing of it, nor of its end;
  *   the echo logs a domain that went with the old zebra under zebra
  *   debugging, and not under the debugging of a prefix;
  * - two local segments with a port in bd100's VLAN, one of them in bd200 too:
@@ -43,6 +35,7 @@
  *   of service and after it; then every sequence of up to four changes of a
  *   small model of zebra (SVI, VNI, ports, a segment, the peer's route, the
  *   connection, the answer) and zebra's answers, against the invariants;
+ * - the tenant of a bridge domain gets another Linux VRF in bgpd first;
  * - the tenant or the domain of a bridge domain gets another name in one of
  *   the two daemons first: bgpd's object is another one, and zebra's answer
  *   to its request ends the wait also when zebra does not have it yet.
@@ -87,7 +80,6 @@ static const struct frr_yang_module_info *const modules[] = {
 #define RED_ID	 10
 #define BLUE_ID	 11
 #define OTHER_ID 12
-#define GREEN_ID 13
 
 static struct bgp *base;
 static struct ipaddr vtep;
@@ -219,25 +211,6 @@ static bool told_ends(unsigned int n)
 	return ok;
 }
 
-/*
- * The time of a held binding: how often it was started, and the timer, whose
- * seconds are over as soon as the loop runs (held_over()).
- */
-static unsigned int held_times;
-static struct event **held_time;
-
-void __wrap__event_add_timer(const struct xref_eventsched *xref, struct event_loop *loop,
-			     void (*func)(struct event *), void *arg, long timer,
-			     struct event **t_ptr)
-{
-	if (!strcmp(xref->funcname, "mevpn_held_over")) {
-		held_times += timer == 10;
-		held_time = t_ptr;
-		timer = 0;
-	}
-	__real__event_add_timer(xref, loop, func, arg, timer, t_ptr);
-}
-
 /* The full replay asked again after an incomplete one does not wait its time. */
 void __wrap__event_add_timer_msec(const struct xref_eventsched *xref, struct event_loop *loop,
 				  void (*func)(struct event *), void *arg, long timer,
@@ -248,18 +221,13 @@ void __wrap__event_add_timer_msec(const struct xref_eventsched *xref, struct eve
 	__real__event_add_timer_msec(xref, loop, func, arg, timer, t_ptr);
 }
 
-static bool time_runs(void)
-{
-	return held_time && *held_time;
-}
-
 static void loop_end(struct event *event)
 {
 	*(bool *)EVENT_ARG(event) = true;
 }
 
-/* bgpd's loop runs what is due: the time of a held binding is over with it. */
-static void held_over(void)
+/* bgpd's loop runs what is due. */
+static void run_due(void)
 {
 	struct event event;
 	bool end = false;
@@ -394,6 +362,26 @@ static bool commit_without_bd100(void)
 			   "\"name\":\"RED\",\"type\":\"tenant\"}]}");
 }
 
+/* One commit of the tree with bd100 and bd200 where the Linux VRF of RED is BLUE. */
+static bool commit_red_is_blue(void)
+{
+	/* every line but the last ends with an opening brace */
+	return commit_tree("{\"frr-services:services\":{" ENTRIES "\"domain\":[{"
+			   "\"name\":\"dc\",\"underlay-vrf\":\"default\",\"transport\":{"
+			   "\"vxlan\":{}}}],\"vpls\":[{"
+			   "\"name\":\"bd100\",\"vrf\":\"RED\",\"domain\":[{"
+			   "\"name\":\"dc\",\"evpn\":{"
+			   "\"vni\":100,\"rd\":{"
+			   "\"auto-index\":10}}}]},{"
+			   "\"name\":\"bd200\",\"vrf\":\"RED\",\"domain\":[{"
+			   "\"name\":\"dc\",\"evpn\":{"
+			   "\"vni\":200,\"rd\":{"
+			   "\"auto-index\":20}}}]}]},\"frr-vrf:vrf\":[{"
+			   "\"name\":\"default\",\"type\":\"underlay\",\"frr-bgp:bgp\":{"
+			   "\"autonomous-system\":65001}},{"
+			   "\"name\":\"RED\",\"type\":\"tenant\",\"linux-vrf\":\"BLUE\"}]}");
+}
+
 /*
  * One commit of the tree with bd100 and bd200 in the domain, and the vrf of bd100,
  * NULL for none.
@@ -464,10 +452,26 @@ static const char *reason(vni_t vni)
 	return text;
 }
 
-/* vni is live, and shown as held for the VRF of its SVI. */
-static bool held(vni_t vni)
+/* vni is not live, and shown with the place that says why. */
+static bool not_published(vni_t vni)
 {
-	return live(vni) && !strcmp(reason(vni), "SVI outside its VRF");
+	json_object *json = json_object_new_object();
+	json_object *value;
+	char want[64];
+	bool out = false;
+
+	snprintfrr(want, sizeof(want), "zebra has not added it, see show evpn vni %u", vni);
+	bgp_model_evpn_vni_json(vni, json);
+	if (json_object_object_get_ex(json, "modelReasonDetail", &value))
+		out = !strcmp(json_object_get_string(value), want);
+	json_object_free(json);
+	return out && !live(vni) && !strcmp(reason(vni), "not published");
+}
+
+/* vni is live with nothing to say of it. */
+static bool well(vni_t vni)
+{
+	return live(vni) && !strcmp(reason(vni), "none");
 }
 
 /* vni is live, and shown as without its tenant's VRF. */
@@ -839,15 +843,21 @@ static struct {
 	unsigned int answered;
 } zebra;
 
+/* zebra adds the VNI while bd100's SVI is where it has to be */
+static bool zebra_serves(void)
+{
+	return zebra.vni && zebra.svi;
+}
+
 static void zebra_vni_add(void)
 {
-	if (zebra.vni)
-		add(100, zebra.svi ? RED_ID : BLUE_ID);
+	if (zebra_serves())
+		add(100, RED_ID);
 }
 
 static void zebra_es_evi(unsigned int n, bool present)
 {
-	if (zebra.vni && zebra.segment[n] && zebra.port[n])
+	if (zebra_serves() && zebra.segment[n] && zebra.port[n])
 		rx_es_evi(present ? ZEBRA_LOCAL_ES_EVI_ADD : ZEBRA_LOCAL_ES_EVI_DEL, segments[n],
 			  100);
 }
@@ -926,26 +936,22 @@ static bool zebra_change(enum change c)
 	bool on = c == SVI_RIGHT || c == VNI_COMES || c == PORT1_JOINS || c == PORT2_JOINS ||
 		  c == SEGMENT1_COMES || c == PEER_ANNOUNCES;
 	unsigned int n = c == PORT2_JOINS || c == PORT2_LEAVES;
+	bool *part;
 
 	switch (c) {
 	case SVI_RIGHT:
 	case SVI_WRONG:
-		if (zebra.svi == on)
-			return false;
-		zebra.svi = on;
-		if (connected)
-			zebra_vni_add();
-		return true;
 	case VNI_COMES:
 	case VNI_GOES:
-		if (zebra.vni == on)
+		part = c == SVI_RIGHT || c == SVI_WRONG ? &zebra.svi : &zebra.vni;
+		if (*part == on)
 			return false;
-		if (!on && connected) {
+		if (!on && connected && zebra_serves()) {
 			zebra_es_evi(0, false);
 			zebra_es_evi(1, false);
 			del(100);
 		}
-		zebra.vni = on;
+		*part = on;
 		if (on && connected) {
 			zebra_vni_add();
 			zebra_es_evi(0, true);
@@ -1055,7 +1061,7 @@ static bool members_of_zebra(void)
 {
 	for (unsigned int n = 0; n < array_size(segments); n++)
 		if (member(segments[n], 100) !=
-			    (zebra.vni && zebra.svi && zebra.segment[n] && zebra.port[n]) ||
+			    (zebra_serves() && zebra.segment[n] && zebra.port[n]) ||
 		    member(segments[n], 200) != (n == 0 && zebra.segment[n]))
 			return false;
 	return true;
@@ -1157,32 +1163,6 @@ static void sequences_from(enum change *sequence, unsigned int length)
 		sequences_from(sequence, length + 1);
 }
 
-/* A foreign VRF gets the number that bd100's SVI was reported under. */
-static void foreign_vrf_cases(void)
-{
-	bool ok;
-
-	fresh();
-	add(100, GREEN_ID);
-	ok = held(100);
-	vrf_enable(vrf_get(GREEN_ID, "GREEN"));
-	check("a VRF that comes with the number of bd100's SVI takes bd100 down with wrong VRF",
-	      ok && !live(100) && !strcmp(reason(100), "wrong VRF"));
-	check("the VRF that came ends what zebra was told of bd100", told_ends(1));
-	check("the VRF that came leaves bd200 alone", live(200));
-	vrf_delete(vrf_lookup_by_name("GREEN"));
-
-	fresh();
-	red_delete();
-	add(100, GREEN_ID);
-	ok = no_tenant(100);
-	vrf_enable(vrf_get(GREEN_ID, "GREEN"));
-	check("RED away, a VRF that comes with the number of bd100's SVI takes bd100 down",
-	      ok && !live(100) && !strcmp(reason(100), "wrong VRF"));
-	vrf_delete(vrf_lookup_by_name("GREEN"));
-	red(RED_ID);
-}
-
 /* bgpd's restart waits for the replay until a complete one has ended. */
 static void replay_open_cases(void)
 {
@@ -1194,7 +1174,7 @@ static void replay_open_cases(void)
 	add(200, RED_ID);
 	check("an incomplete replay stays open until it is asked again", open_behind(false));
 	nrequests = 0;
-	held_over();
+	run_due();
 	check("an incomplete replay is asked again", asked_full() == 1);
 	check("the replay asked again is open", bgp_model_evpn_replay_open());
 	check("a second incomplete replay stays open", open_behind(false));
@@ -1202,7 +1182,7 @@ static void replay_open_cases(void)
 	check("a complete replay of a zebra behind that one ends it", !open_behind(true));
 	reconnect();
 	open_behind(false);
-	held_over();
+	run_due();
 	check("a complete replay behind an incomplete one ends it", !open_behind(true));
 }
 
@@ -1375,34 +1355,38 @@ static void cases(void)
 	check("zebra's add in RED makes bd100 live, nothing is asked", live(100) && nrequests == 0);
 
 	fresh();
-	add(100, BLUE_ID);
-	check("an add in another VRF takes bd100 down with wrong VRF",
-	      !live(100) && !strcmp(reason(100), "wrong VRF"));
-	check("what zebra was told of bd100 ends behind it, once", told_ends(1));
-	add(100, RED_ID);
-	check("an add in RED after it makes bd100 live and asks its replay",
-	      live(100) && !strcmp(reason(100), "none") && asked_l2(100) == 1 && nrequests == 1);
-
-	fresh();
+	log_watch("VNI 100");
 	del(100);
-	check("zebra's delete takes bd100 down without a reason",
-	      !live(100) && !strcmp(reason(100), "none"));
-	check("what zebra was told of bd100 ends behind the delete too", told_ends(1));
+	check("zebra's delete takes bd100 down, shown as not published", not_published(100));
+	check("what zebra was told of bd100 ends behind it, once", told_ends(1));
+	commit();
+	check("a commit leaves it so and asks nothing", not_published(100) && nrequests == 0);
 	add(100, RED_ID);
 	check("an add after the delete makes bd100 live, nothing is asked",
-	      live(100) && nrequests == 0);
+	      well(100) && nrequests == 0);
 	check("and ends nothing", told_ends(0));
+	check("the log says nothing of it", logged == 0);
+	log_watch(NULL);
 
 	fresh();
+	add(100, VRF_DEFAULT);
+	ok = well(100);
 	add(100, BLUE_ID);
+	check("an add with the SVI in another VRF is zebra's word: bd100 stays live, nothing ends",
+	      ok && well(100) && nrequests == 0 && told_ends(0));
+
+	fresh();
+	commit_without_bd100();
+	told_ends(0);
 	connected = false;
+	commit();
 	add(100, RED_ID);
-	check("an add in RED while zebra is away makes bd100 live, nothing is asked",
+	check("an add while zebra is away makes bd100 live, nothing is asked",
 	      live(100) && nrequests == 0);
 	del(100);
 	connected = true;
 	add(100, RED_ID);
-	check("the next add in RED with zebra back asks the replay bd100 missed",
+	check("the next add with zebra back asks the replay bd100 missed",
 	      live(100) && asked_l2(100) == 1 && nrequests == 1);
 
 	fresh();
@@ -1418,7 +1402,7 @@ static void cases(void)
 	fresh();
 	reconnect();
 	echo();
-	check("the echo of a replay without bd100's add takes bd100 down", !live(100));
+	check("the echo of a replay without bd100's add takes bd100 down", not_published(100));
 	told_ends(0);
 
 	fresh();
@@ -1431,117 +1415,28 @@ static void cases(void)
 	add(100, VRF_DEFAULT);
 	check("bd100's SVI in the default VRF while RED is away changes nothing",
 	      no_tenant(100) && told_ends(0));
-	add(100, OTHER_ID);
-	check("nor does a number no VRF has", no_tenant(100) && told_ends(0));
 	check("one line of the log says it", logged == 1);
 	log_watch(NULL);
 	nrequests = 0;
 	red(OTHER_ID);
-	check("RED known with that number, bd100 has its tenant again, nothing is asked",
-	      live(100) && !strcmp(reason(100), "none") && nrequests == 0 && told_ends(0));
+	check("RED known again, bd100 has its tenant again, nothing is asked",
+	      well(100) && nrequests == 0 && told_ends(0));
+	add(100, OTHER_ID);
+	add(200, OTHER_ID);
 	red_delete();
-	add(100, VRF_UNKNOWN);
-	check("RED away, an SVI zebra has no number for is wrong VRF",
-	      !live(100) && !strcmp(reason(100), "wrong VRF") && told_ends(1));
-	red(RED_ID);
-
-	fresh();
-	red_delete();
-	add(100, BLUE_ID);
-	check("RED away, an SVI in BLUE takes bd100 down with wrong VRF",
-	      !live(100) && !strcmp(reason(100), "wrong VRF") && told_ends(1));
-	commit();
-	check("and a commit leaves it so", !live(100) && !strcmp(reason(100), "wrong VRF"));
-	nrequests = 0;
-	add(100, VRF_DEFAULT);
-	check("out of BLUE bd100 is live without its tenant and asks its replay",
-	      no_tenant(100) && asked_l2(100) == 1 && nrequests == 1);
 	red(RED_ID);
 
 	fresh();
 	del(100);
-	add(100, VRF_DEFAULT);
-	check("RED there, an SVI in the default VRF does not make bd100 live",
-	      !live(100) && !strcmp(reason(100), "wrong VRF"));
-	nrequests = 0;
 	red_delete();
-	check("RED's end then asks bd100's replay, the reason is gone",
-	      !live(100) && !strcmp(reason(100), "none") && asked_l2(100) == 1 && nrequests == 1);
+	check("RED's end leaves bd100 as not published, nothing is asked",
+	      not_published(100) && nrequests == 0);
 	add(100, VRF_DEFAULT);
-	check("zebra's add then makes bd100 live without its tenant, nothing more is asked",
-	      no_tenant(100) && nrequests == 1);
-	red(RED_ID);
-
-	fresh();
-	held_times = 0;
-	log_watch("vpls bd100");
-	add(100, VRF_DEFAULT);
-	check("RED there, bd100's SVI in the default VRF is held for 10 seconds, nothing is asked and nothing ends",
-	      held(100) && held_times == 1 && time_runs() && nrequests == 0 && told_ends(0));
-	add(100, VRF_DEFAULT);
-	commit();
-	check("said again and over a commit the time runs on", held(100) && held_times == 1);
-	add(100, RED_ID);
-	check("back in RED bd100 is as before, its time does not run",
-	      live(100) && !strcmp(reason(100), "none") && !time_runs() && nrequests == 0 &&
-		      told_ends(0));
-	check("the log says nothing of it", logged == 0);
-	log_watch("VNI 100 is not published: its SVI is in VRF default, the tenant's VRF is RED");
-	add(100, VRF_DEFAULT);
-	held_over();
-	check("the time over, bd100 is down with wrong VRF, what zebra was told ends",
-	      !live(100) && !strcmp(reason(100), "wrong VRF") && told_ends(1) && logged == 1);
-	log_watch(NULL);
-	add(100, RED_ID);
-	check("back in RED bd100 is live and asks its replay",
-	      live(100) && asked_l2(100) == 1 && nrequests == 1);
-
-	fresh();
-	held_times = 0;
-	add(100, VRF_DEFAULT);
+	check("zebra's add then makes bd100 live without its tenant, nothing is asked",
+	      no_tenant(100) && nrequests == 0);
 	add_l2(100);
-	add(100, VRF_DEFAULT);
-	ok = held(100) && held_times == 2;
-	red_delete();
-	check("RED and its SVI gone in zebra's order, bd100 is live without its tenant, no time runs",
-	      ok && no_tenant(100) && !time_runs() && nrequests == 0 && told_ends(0));
-	red(OTHER_ID);
-	ok = held(100);
-	add(100, OTHER_ID);
-	add(200, OTHER_ID);
-	held_over();
-	check("RED and then its SVI back, bd100 is as before, no time runs",
-	      ok && live(100) && !strcmp(reason(100), "none") && nrequests == 0 && told_ends(0));
-	red_delete();
+	check("without an SVI bd100 misses no tenant", well(100));
 	red(RED_ID);
-
-	fresh();
-	add(100, VRF_DEFAULT);
-	connected = false;
-	held_over();
-	commit();
-	check("the time over without zebra, bd100 stays live", held(100) && told_ends(0));
-	connected = true;
-	reconnect();
-	check("zebra connected again, bd100 is live from the one before",
-	      live(100) && !strcmp(reason(100), "none") && told_ends(0));
-	add(100, VRF_DEFAULT);
-	held_over();
-	check("its SVI still in the default VRF, it is held once more and ends",
-	      !live(100) && told_ends(1));
-
-	fresh();
-	add(100, VRF_DEFAULT);
-	add(100, BLUE_ID);
-	check("an SVI that goes on to BLUE ends bd100 at once",
-	      !live(100) && !strcmp(reason(100), "wrong VRF") && !time_runs() && told_ends(1));
-
-	fresh();
-	add(100, VRF_DEFAULT);
-	ok = held(100) && commit_without_bd100();
-	held_over();
-	check("a commit without bd100 ends it with its time", ok && told_ends(1));
-	commit();
 
 	fresh();
 	SET_FLAG(red(RED_ID)->status, VRF_CONFIGURED);
@@ -1553,7 +1448,8 @@ static void cases(void)
 	UNSET_FLAG(red(RED_ID)->status, VRF_CONFIGURED);
 
 	fresh();
-	add(100, BLUE_ID);
+	commit_without_bd100();
+	commit();
 	add(100, RED_ID);
 	ok = pending(100) && last_id(100) != 0;
 	done(100, true, last_id(100) + 1);
@@ -1568,32 +1464,21 @@ static void cases(void)
 	      live(100) && !strcmp(reason(100), "none") && nrequests == 0);
 
 	fresh();
-	add(200, BLUE_ID);
-	reconnect();
-	check("zebra connected again ends bd200's wrong VRF at once", !strcmp(reason(200), "none"));
-	nrequests = 0;
-	vrf_hook(vrf_lookup_by_name("RED"));
-	check("RED's enable then asks nothing of bd200", asked_l2(200) == 0);
-
-	fresh();
-	add(100, BLUE_ID);
 	bgp_delete(base);
 	ok = instance_make();
 	nrequests = 0;
 	ok = ok && commit();
 	check("the default instance made again, a commit asks the full replay",
 	      ok && asked_full() == 1);
-	check("the default instance made again, a commit finds no reason in bd100",
-	      ok && !strcmp(reason(100), "none"));
+	check("the default instance made again, bd100 is not published", ok && not_published(100));
 
 	fresh();
-	add(100, BLUE_ID);
 	bgp_delete(base);
 	ok = instance_make();
 	nrequests = 0;
 	add(100, RED_ID);
-	check("the default instance made again, an add in RED before a commit makes bd100 live and asks its replay",
-	      ok && live(100) && asked_l2(100) == 1 && nrequests == 1);
+	check("the default instance made again, an add before a commit makes bd100 live, nothing is asked",
+	      ok && live(100) && nrequests == 0);
 	del(100);
 	check("zebra's delete then takes bd100 down", !live(100));
 	commit();
@@ -1614,10 +1499,10 @@ static void cases(void)
 	commit();
 
 	fresh();
-	add(100, BLUE_ID);
-	log_watch("is gone, it may go live");
+	del(100);
+	log_watch("VNI 100");
 	ok = commit_without_bd100();
-	check("a commit ends bd100 with wrong VRF", ok && !strcmp(reason(100), "?"));
+	check("a commit ends bd100 that is not published", ok && !strcmp(reason(100), "?"));
 	check("bd100's end logs nothing of its reason", logged == 0);
 	log_watch(NULL);
 	commit();
@@ -1743,6 +1628,20 @@ static void name_cases(void)
 	check("zebra's delete and add after its own commit make bd100 live", live(100));
 	commit();
 
+	/* the tenant gets another Linux VRF, zebra answers from before its own commit */
+	fresh();
+	ok = commit_red_is_blue();
+	check("a tenant of another Linux VRF: bd100 is not live, its replay is asked",
+	      ok && not_published(100) && asked_l2(100) == 1);
+	add(100, RED_ID);
+	ok = live(100);
+	del(100);
+	check("zebra's answer makes it live, what zebra finds in its commit ends that",
+	      ok && not_published(100));
+	add(100, BLUE_ID);
+	check("the SVI in the other Linux VRF makes it live again", well(100));
+	commit();
+
 	/* zebra answers a request for an instance it has under another name */
 	fresh();
 	reconnect();
@@ -1793,7 +1692,6 @@ int main(int argc, char **argv)
 		return 1;
 	}
 	cases();
-	foreign_vrf_cases();
 	replay_open_cases();
 	membership_cases();
 	name_cases();

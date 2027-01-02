@@ -7,8 +7,8 @@
 """
 A local Ethernet segment and a bridge domain that is out of service, seen at
 the peer r2. The SVI br0.100 of r1's bd100 moves from the VRF RED to BLUE,
-where zebra ends the VNI (vrf-mismatch), or to the default VRF, where bgpd
-keeps bd100 unpublished (wrong VRF): bd100 is not live, and comes back with
+where zebra ends the VNI at once (vrf-mismatch), or to the default VRF, where it
+does so after 10 seconds: bd100 is not live, and comes back with
 the SVI in RED. What the peer sees is the same for both.
 
 - The segment's port leaves VLAN 100 meanwhile: r2 has no EAD per EVI route
@@ -375,24 +375,20 @@ def all_in_service(tgen, leaves=None, vnis=VNIS):
     expect(ead_es_with(tgen, rts), "EAD per ES at the start")
 
 
-def bd100_is_out(r1, vrf):
-    """A check: bd100 is not live because its SVI is in vrf: zebra has ended the
-    VNI in another tenant's, bgpd says it of the default one."""
+def bd100_is_out(r1):
+    "A check: bd100 is not live because of the VRF of its SVI: zebra has ended the VNI."
 
     def check():
         out = r1.vtysh_json("show evpn vni 100 json")
-        want = {"state": "Up"}
-        if vrf != "default":
-            want = {"state": "Down", "downReason": "vrf-mismatch"}
-        reason = "wrong VRF" if vrf == "default" else "none"
-        return topotest.json_cmp(out, want) or bd100_is(r1, reason, False)()
+        want = {"state": "Down", "downReason": "vrf-mismatch"}
+        return topotest.json_cmp(out, want) or bd100_is(r1, "not published", False)()
 
     return check
 
 
 def bd100_out(r1, vrf):
     svi_in(r1, vrf)
-    expect(bd100_is_out(r1, vrf), "bd100 not live with its SVI in %s" % vrf)
+    expect(bd100_is_out(r1), "bd100 not live with its SVI in %s" % vrf)
 
 
 def bd100_back(r1):
@@ -508,7 +504,7 @@ def test_port_leaves_while_zebra_is_away(tgen, vrf):
     port_vlans(r1, (200, 300))
     error = r1.net.startRouterDaemons(["zebra"])
     assert error == "", "starting zebra: %s" % error
-    expect(bd100_is_out(r1, vrf), "bd100 not live with the new zebra")
+    expect(bd100_is_out(r1), "bd100 not live with the new zebra")
     expect(zebra_has_es_evi(r1, 200, True), "the new zebra has the segment")
     expect(zebra_has_es_evi(r1, 100, False), "and not in VLAN 100")
     bd100_back(r1)

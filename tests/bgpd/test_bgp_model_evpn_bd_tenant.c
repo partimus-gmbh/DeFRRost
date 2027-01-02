@@ -545,8 +545,7 @@ static void default_cases(void)
 	l3vni_add(&dflt);
 	l3vni_add(&red);
 	add(100, RED_ID);
-	check("without a vrf, its SVI in RED: not live, linked to none",
-	      !live(100) && linked(100, NULL));
+	check("without a vrf, its SVI in RED: linked to none", live(100) && linked(100, NULL));
 	add_svi(100, 0, VRF_DEFAULT);
 	check("without a vrf and an SVI: live, linked to none", live(100) && linked(100, NULL));
 }
@@ -573,8 +572,7 @@ static void tenant_cases(void)
 	check("RED's gets its SVI, one message names it and RED: one link is made",
 	      live(100) && linked(100, &red) && nlinked == 1 && nunlinked == 0);
 	add(100, BLUE_ID);
-	check("RED's with its SVI in BLUE: not live, linked to none",
-	      !live(100) && linked(100, NULL));
+	check("RED's with its SVI in BLUE: linked to none", live(100) && linked(100, NULL));
 	add(100, RED_ID);
 	del(100);
 	check("RED's deleted by zebra: linked to none", !live(100) && linked(100, NULL));
@@ -597,8 +595,8 @@ static void tenant_cases(void)
 	commit();
 	check("moved to BLUE by a commit, before zebra's add: linked to none", linked(100, NULL));
 	add(100, RED_ID);
-	check("moved to BLUE, its SVI still in RED: not live, linked to none",
-	      !live(100) && linked(100, NULL));
+	check("moved to BLUE, its SVI still in RED: linked to none",
+	      live(100) && linked(100, NULL));
 	add(100, BLUE_ID);
 	check("moved to BLUE, its SVI in BLUE: linked to BLUE", linked(100, &blue));
 

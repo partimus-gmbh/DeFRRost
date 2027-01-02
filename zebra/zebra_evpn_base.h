@@ -25,6 +25,7 @@
 PREDECL_HASH(zebra_neigh_db);
 PREDECL_RBTREE_UNIQ(zebra_neigh_wait);
 PREDECL_RBTREE_UNIQ(zevpn_l2_set);
+PREDECL_DLIST(zevpn_svi_waits);
 PREDECL_RBTREE_UNIQ(zebra_evpn_es_words);
 
 struct zevpn_binding;
@@ -68,6 +69,9 @@ struct zebra_evpn {
 	const struct zevpn_binding *binding;
 	/* the place of these, and whether it serves there: zevpn_l2_look() */
 	struct zevpn_place held;
+	/* its SVI is outside of the tenant's VRF, and among those whose time runs */
+	struct zevpn_svi_wait svi_wait;
+	struct zevpn_svi_waits_item svi_wait_item;
 	/*
 	 * The number of its service: another one each time it begins to serve or
 	 * has another place. What the kernel has of the hosts is read anew then,

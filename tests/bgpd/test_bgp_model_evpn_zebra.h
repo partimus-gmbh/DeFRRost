@@ -31,12 +31,6 @@ extern void __real_bgp_evpn_mh_zebra_replay_es(struct bgp *bgp, bool vnis_named)
 extern void __wrap_bgp_evpn_mh_zebra_replay_es(struct bgp *bgp, bool vnis_named);
 extern enum zclient_send_status __wrap_zclient_send_message(struct zclient *zclient);
 extern void __wrap_bgp_zebra_evpn_replay_sync(struct bgp *bgp, uint32_t id);
-extern void __real__event_add_timer(const struct xref_eventsched *xref, struct event_loop *loop,
-				    void (*func)(struct event *), void *arg, long timer,
-				    struct event **t_ptr);
-extern void __wrap__event_add_timer(const struct xref_eventsched *xref, struct event_loop *loop,
-				    void (*func)(struct event *), void *arg, long timer,
-				    struct event **t_ptr);
 extern void __real__event_add_timer_msec(const struct xref_eventsched *xref,
 					 struct event_loop *loop, void (*func)(struct event *),
 					 void *arg, long timer, struct event **t_ptr);
