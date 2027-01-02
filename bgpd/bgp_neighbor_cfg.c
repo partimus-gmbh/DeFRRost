@@ -33,6 +33,7 @@
 #include "bgpd/bgp_network.h"
 #include "bgpd/bgp_open.h"
 #include "bgpd/bgp_packet.h"
+#include "bgpd/bgp_policy_acts.h"
 #include "bgpd/bgp_route.h"
 #include "bgpd/bgp_session_hold.h"
 #include "bgpd/bgp_updgrp.h"
@@ -1176,7 +1177,7 @@ static void bgp_neighbor_path_attributes_modify(
 	}
 
 	FOREACH_AFI_SAFI (afi, safi)
-		bgp_peer_in_replay(peer, afi, safi, true);
+		bgp_peer_in_replay(peer, afi, safi, BGP_IN_CAUSE_REFILL);
 }
 
 enum bgp_cfg_result bgp_neighbor_path_attribute_discard_set(struct peer *peer, const uint8_t *attrs,

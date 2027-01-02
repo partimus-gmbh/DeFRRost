@@ -112,10 +112,7 @@ static bool plist_configured(const struct prefix_list *plist)
  */
 static bool plist_held(struct prefix_list *plist)
 {
-	if (!policy_hold_active())
-		return false;
-	policy_hold_record(POLICY_PREFIX_LIST, plist->obj.afi, plist->name);
-	return true;
+	return policy_hold_tell(POLICY_PREFIX_LIST, plist->obj.afi, plist->name);
 }
 
 static void plist_hook_add(struct prefix_list *plist)
@@ -139,6 +136,11 @@ static void plist_notify(struct prefix_list *plist, route_map_event_t event)
 {
 	if (plist_configured(plist))
 		route_map_notify_dependencies(plist->name, event);
+}
+
+const struct policy_object *prefix_list_object(const struct prefix_list *plist)
+{
+	return &plist->obj;
 }
 
 const char *prefix_list_name(struct prefix_list *plist)
@@ -398,6 +400,7 @@ prefix_list_entry_make(struct prefix *prefix, enum prefix_list_type type,
 /* Add hook function. */
 void prefix_list_add_hook(void (*func)(struct prefix_list *plist))
 {
+	policy_hold_hook_check(func);
 	prefix_master_ipv4.add_hook = func;
 	prefix_master_ipv6.add_hook = func;
 }
@@ -405,8 +408,15 @@ void prefix_list_add_hook(void (*func)(struct prefix_list *plist))
 /* Delete hook function. */
 void prefix_list_delete_hook(void (*func)(struct prefix_list *plist))
 {
+	policy_hold_hook_check(func);
 	prefix_master_ipv4.delete_hook = func;
 	prefix_master_ipv6.delete_hook = func;
+}
+
+/* the setters write the hooks of all families */
+bool prefix_list_hooked(void)
+{
+	return prefix_master_ipv4.add_hook || prefix_master_ipv4.delete_hook;
 }
 
 /* Calculate new sequential number. */

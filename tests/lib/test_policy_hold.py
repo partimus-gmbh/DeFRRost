@@ -74,7 +74,27 @@ CASES = [
     "augment: a path outside the policy roots that resolves to no node is ignored",
     "rules: a permit entry with exit-policy next is taken, its action changed to deny "
     "refused",
+    "step: policies that a commit makes are one step, and no hook",
+    "step: a changed list is in the set with the map that names it and its caller",
+    "step: a changed list leaves the list of the other family out",
+    "step: a dispatch runs it, and its set stays open until the end",
+    "step: a change outside of a commit is a step of its own",
+    "step: a commit that changes no policy has none",
+    "step: policies that go are in the set of whoever still holds them",
+]
+
+HOOKS = [
+    "add of a map",
+    "delete of a map",
+    "event of a map",
+    "add of an access list",
+    "delete of an access list",
+    "add of a prefix list",
+    "delete of a prefix list",
 ]
 
 for case in CASES:
     TestPolicyHold.okfail(case)
+for hook in HOOKS:
+    TestPolicyHold.okfail("either: no step beside the hook for the " + hook)
+    TestPolicyHold.okfail("either: no hook for the " + hook + " beside a step")

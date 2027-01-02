@@ -62,6 +62,17 @@ extern void policy_hold_end(const struct nb_config_cbs *changes, const struct ly
 extern void policy_hold_dispatch(const struct nb_config_cbs *changes,
 				 const struct lyd_node *old_tree);
 
+/*
+ * The daemon has one step for all policies that a commit changed, with the
+ * maps that name or call them, in place of the hooks of the engines: it walks
+ * its bindings and asks policy_release_touched() (policy_release.h). The set
+ * stays open until the hold ends, so also for what follows a dispatch. NULL:
+ * no step, for the end of the daemon. A daemon has the step or hooks: the
+ * second of the two is an assertion, where the daemon sets it.
+ */
+extern void policy_hold_step_set(void (*step)(void));
+extern bool policy_hold_has_step(void);
+
 /* The hooks of policy objects are held back now. */
 extern bool policy_hold_active(void);
 
@@ -70,6 +81,13 @@ extern bool policy_hold_active(void);
  * 0 for a map). For the engines, in place of a hook they do not call.
  */
 extern void policy_hold_record(enum policy_kind kind, int afi, const char *name);
+
+/*
+ * An engine tells that the object changed. True: it is recorded under the
+ * hold, or the daemon's step ran for it. False: the daemon has hooks and no
+ * commit is open, the engine calls them and tells the maps itself.
+ */
+extern bool policy_hold_tell(enum policy_kind kind, int afi, const char *name);
 
 #ifdef __cplusplus
 }

@@ -11,7 +11,8 @@
 
 #include "filter.h"
 #include "northbound.h"
-#include "policy_object.h"
+#include "policy_hold.h"
+#include "policy_release.h"
 #include "printfrr.h"
 #include "routemap.h"
 #include "yang.h"
@@ -26,6 +27,7 @@
 #include "bgpd/bgp_filter.h"
 #include "bgpd/bgp_lcommunity.h"
 #include "bgpd/bgp_model.h"
+#include "bgpd/bgp_policy_release.h"
 #include "bgpd/bgp_route.h"
 #include "bgpd/bgp_routemap_nb.h"
 
@@ -289,44 +291,55 @@ static bool as_list_permits(const char *name)
 	return ok;
 }
 
-/* The hooks of the AS path lists and of the maps, and what they found. */
-static unsigned int hook_calls[2], hook_whole, map_calls;
-static bool hook_wanted;
+/* The release step: whether it had both AS path lists and the map, and found the lists whole. */
+static struct policy_object *watched[3];
+static unsigned int steps, step_set;
+static bool step_wanted, step_whole;
 
-static void hook_called(const char *name)
+static void step(void)
 {
-	hook_calls[name[0] == 'B']++;
-	if (as_list_permits("A") == hook_wanted && as_list_permits("B") == hook_wanted)
-		hook_whole++;
+	unsigned int i;
+
+	steps++;
+	for (i = 0; i < array_size(watched); i++)
+		if (policy_release_touched(watched[i]))
+			step_set |= 1U << i;
+	step_whole = as_list_permits("A") == step_wanted && as_list_permits("B") == step_wanted;
 }
 
-static void hook_added(char *name)
+static void step_expect(bool wanted)
 {
-	hook_called(name);
+	steps = step_set = 0;
+	step_whole = false;
+	step_wanted = wanted;
 }
 
-static void map_called(const char *name)
+static bool step_held(void)
 {
-	if (!strcmp(name, "BOTH"))
-		map_calls++;
-}
-
-static void hook_expect(bool wanted)
-{
-	hook_calls[0] = hook_calls[1] = hook_whole = map_calls = 0;
-	hook_wanted = wanted;
-}
-
-static bool hook_held(void)
-{
-	if (hook_calls[0] == 1 && hook_calls[1] == 1 && hook_whole == 2 && map_calls == 1)
+	if (steps == 1 && step_set == 7 && step_whole)
 		return true;
-	printf("   A %u, B %u, whole %u, the map %u\n", hook_calls[0], hook_calls[1], hook_whole,
-	       map_calls);
+	printf("   %u steps, set 0x%x, whole %u\n", steps, step_set, step_whole);
 	return false;
 }
 
-static void hook_cases(void)
+static void step_begin(void)
+{
+	watched[0] = policy_object_hold_name(POLICY_AS_PATH_LIST, 0, POLICY_SPACE_CONFIG, "A");
+	watched[1] = policy_object_hold_name(POLICY_AS_PATH_LIST, 0, POLICY_SPACE_CONFIG, "B");
+	watched[2] = policy_object_hold_name(POLICY_ROUTE_MAP, 0, POLICY_SPACE_CONFIG, "BOTH");
+	policy_hold_step_set(step);
+}
+
+static void step_end(void)
+{
+	unsigned int i;
+
+	policy_hold_step_set(bgp_policy_step);
+	for (i = 0; i < array_size(watched); i++)
+		policy_object_release(watched[i]);
+}
+
+static void step_cases(void)
 {
 	struct nb_config *candidate = nb_config_dup(running_config);
 
@@ -334,24 +347,21 @@ static void hook_cases(void)
 	map_edit(candidate, "BOTH", true, BG "as-path-exclude", BG "exclude-as-path",
 		 "as-path-access-list B");
 	commit(candidate);
-	as_list_add_hook(hook_added);
-	as_list_delete_hook(hook_called);
-	route_map_add_hook(map_called);
-	route_map_event_hook(map_called);
+	step_begin();
 
 	candidate = nb_config_dup(running_config);
 	list_set(candidate, AS_PATH, "A", "permit", "_65001_");
 	list_set(candidate, AS_PATH, "B", "permit", "_65001_");
-	hook_expect(true);
+	step_expect(true);
 	commit(candidate);
-	check("hook: two lists that a commit makes", hook_held());
+	check("step: two lists that a commit makes", step_held());
 
 	candidate = nb_config_dup(running_config);
 	list_set(candidate, AS_PATH, "A", "deny", "_65001_");
 	list_set(candidate, AS_PATH, "B", "deny", "_65001_");
-	hook_expect(false);
+	step_expect(false);
 	commit(candidate);
-	check("hook: two lists that a commit changes", hook_held());
+	check("step: two lists that a commit changes", step_held());
 
 	candidate = nb_config_dup(running_config);
 	list_set(candidate, AS_PATH, "A", "permit", "_65001_");
@@ -360,26 +370,22 @@ static void hook_cases(void)
 	candidate = nb_config_dup(running_config);
 	list_undo(candidate, AS_PATH, "A");
 	list_undo(candidate, AS_PATH, "B");
-	hook_expect(false);
+	step_expect(false);
 	commit(candidate);
-	check("hook: two lists that a commit deletes", hook_held());
+	check("step: two lists that a commit deletes", step_held());
 
-	as_list_add_hook(NULL);
-	as_list_delete_hook(NULL);
-	route_map_add_hook(NULL);
-	route_map_event_hook(NULL);
+	step_end();
 }
 
 /* A map that matches a list exactly, or any of it, is told of the list as well. */
-static void hook_kind_cases(void)
+static void step_kind_cases(void)
 {
 	static const char *const modifiers[] = { "comm-list-name-exact-match",
 						 "comm-list-name-any" };
 	struct nb_config *candidate;
 	char leaf[64], name[128];
 
-	route_map_add_hook(map_called);
-	route_map_event_hook(map_called);
+	step_begin();
 	for (unsigned int k = COMMUNITY; k < ALIAS; k++) {
 		bool told = true;
 
@@ -391,9 +397,9 @@ static void hook_kind_cases(void)
 			commit(candidate);
 			candidate = nb_config_dup(running_config);
 			list_set(candidate, k, "K", i ? "deny" : "permit", kinds[k].regex);
-			map_calls = 0;
+			step_expect(false);
 			commit(candidate);
-			told &= map_calls == 1;
+			told &= steps == 1 && step_set == 4;
 			candidate = nb_config_dup(running_config);
 			edit(candidate, NB_OP_DESTROY, "/frr-route-map:lib/route-map[name='BOTH']",
 			     NULL);
@@ -402,12 +408,11 @@ static void hook_kind_cases(void)
 		candidate = nb_config_dup(running_config);
 		list_undo(candidate, k, "K");
 		commit(candidate);
-		snprintfrr(name, sizeof(name), "hook: a map with a modifier is told of %s",
+		snprintfrr(name, sizeof(name), "step: a map with a modifier is told of %s",
 			   kinds[k].name);
 		check(name, told);
 	}
-	route_map_add_hook(NULL);
-	route_map_event_hook(NULL);
+	step_end();
 }
 
 static bool alias_is(const char *community, const char *alias)
@@ -634,8 +639,8 @@ int main(void)
 	model_process_startup();
 
 	ahead_cases();
-	hook_cases();
-	hook_kind_cases();
+	step_cases();
+	step_kind_cases();
 	alias_cases();
 	exclude_cases();
 	hold_cases();

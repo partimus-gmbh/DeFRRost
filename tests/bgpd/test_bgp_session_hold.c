@@ -244,7 +244,7 @@ void __wrap_bgp_route_refresh_send(struct peer_connection *connection, afi_t afi
 					      remove, subtype);
 		return;
 	}
-	act_note("bgp_route_refresh_send", connection, afi, safi, 0, subtype);
+	act_note("bgp_route_refresh_send", connection, afi, safi, orf_type, subtype);
 }
 
 void __wrap_update_group_adjust_peer(struct peer_af *paf)
@@ -1169,6 +1169,65 @@ static void af_in_case(void)
 }
 
 /*
+ * A peer that was told a filter, whose routes are stored. The store holds what
+ * that filter let through: another prefix list, or none, asks the peer again,
+ * with the end of the old filter. A weight is applied to what is stored.
+ */
+static void af_filter_case(bool held, bool list, bool told)
+{
+	struct kept_session kept;
+	const struct seen_act *act;
+	bool asked = list && told;
+
+	case_start(told ? list ? "the list of a filter that the peer was told"
+			       : "a weight for a peer that was told a filter"
+			: "an import list that the peer was not told");
+	kept = session_up(peer_a, PEER_CAP_REFRESH_RCV);
+	SET_FLAG(peer_a->af_flags[AFI_IP][SAFI_UNICAST], PEER_FLAG_SOFT_RECONFIG);
+	if (told) {
+		SET_FLAG(peer_a->af_cap[AFI_IP][SAFI_UNICAST],
+			 PEER_CAP_ORF_PREFIX_SM_ADV | PEER_CAP_ORF_PREFIX_RM_RCV);
+		SET_FLAG(peer_a->af_sflags[AFI_IP][SAFI_UNICAST], PEER_STATUS_ORF_PREFIX_SEND);
+	}
+	if (held)
+		bgp_session_hold();
+	if (list)
+		peer_prefix_list_set(peer_a, AFI_IP, SAFI_UNICAST, FILTER_IN, "missing");
+	peer_weight_set(peer_a, AFI_IP, SAFI_UNICAST, 100);
+	if (held) {
+		probe_due("while held", "the number of acts", seen.acts, 0);
+		bgp_session_release();
+	}
+	probe_due("after it", "the number of acts", seen.acts, asked ? 1 : 0);
+	if (asked) {
+		act = act_due("after it", 0, "bgp_route_refresh_send", peer_a, AFI_IP,
+			      SAFI_UNICAST);
+		if (act)
+			probe_due("after it", "the kind of the filter", act->code, ORF_TYPE_PREFIX);
+	}
+	/* what is stored is walked for every other cause */
+	probe_due("after it", "the walk of the stored routes",
+		  bgp->rib[AFI_IP][SAFI_UNICAST]->soft_reconfig_peers != NULL, !(asked && held));
+	probe_set_running(false);
+	bgp_soft_reconfig_table_task_cancel(bgp, NULL, peer_a);
+	UNSET_FLAG(peer_a->af_cap[AFI_IP][SAFI_UNICAST],
+		   PEER_CAP_ORF_PREFIX_SM_ADV | PEER_CAP_ORF_PREFIX_RM_RCV);
+	UNSET_FLAG(peer_a->af_sflags[AFI_IP][SAFI_UNICAST], PEER_STATUS_ORF_PREFIX_SEND);
+	UNSET_FLAG(peer_a->af_flags[AFI_IP][SAFI_UNICAST], PEER_FLAG_SOFT_RECONFIG);
+	session_down(peer_a, &kept);
+	if (list)
+		peer_prefix_list_unset(peer_a, AFI_IP, SAFI_UNICAST, FILTER_IN);
+	peer_weight_unset(peer_a, AFI_IP, SAFI_UNICAST);
+	kept_to(peer_a, &kept.kept);
+	case_end(!told	 ? held ? "an import list is applied to what is stored, held"
+				: "an import list is applied to what is stored"
+		 : !list ? held ? "a weight does not send the filter again, held"
+				: "a weight does not send the filter again"
+		 : held	 ? "a changed filter is sent once and the routes asked for, held"
+			 : "a changed filter is sent and the routes asked for");
+}
+
+/*
  * A new weight toward a peer of neither route refresh nor storage: one
  * Cease "configuration change", without a hold and held (two weights).
  */
@@ -1493,6 +1552,46 @@ static void af_pmax_deferred_case(void)
 	peer_a->af_flags[AFI_IP][SAFI_UNICAST] = flags;
 	kept_to(peer_a, &kept.kept);
 	case_end("the limit check waits for the end of the replay from storage");
+}
+
+/*
+ * The stored routes of a family go through the policies again. A condition of
+ * another neighbor reads every path, also one whose change announces nothing:
+ * the end of the walk marks the neighbor for the scanner, not its start.
+ */
+static void af_replay_mark_case(void)
+{
+	struct bgp_table *table = bgp->rib[AFI_IP][SAFI_UNICAST];
+	struct kept_session kept;
+	struct event event;
+	int calls = 0;
+
+	case_start("a weight for a peer whose routes are stored");
+	kept = session_up(peer_a, 0);
+	SET_FLAG(peer_a->af_flags[AFI_IP][SAFI_UNICAST], PEER_FLAG_SOFT_RECONFIG);
+	peer_a->advmap_table_change = false;
+	bgp_session_hold();
+	peer_weight_set(peer_a, AFI_IP, SAFI_UNICAST, 7);
+	bgp_session_release();
+	probe_due("at the start of the walk", "the mark", peer_a->advmap_table_change, false);
+	probe_set_running(false);
+	while (table->soft_reconfig_peers && calls++ < 100 && event_fetch(bm->master, &event))
+		event_call(&event);
+	probe_due("at its end", "a walk that goes on", table->soft_reconfig_peers != NULL, false);
+	probe_due("at its end", "the mark", peer_a->advmap_table_change, true);
+	UNSET_FLAG(peer_a->af_flags[AFI_IP][SAFI_UNICAST], PEER_FLAG_SOFT_RECONFIG);
+	peer_weight_unset(peer_a, AFI_IP, SAFI_UNICAST);
+
+	/* the tables of an RD are walked at once */
+	SET_FLAG(peer_a->af_flags[AFI_L2VPN][SAFI_EVPN], PEER_FLAG_SOFT_RECONFIG);
+	peer_a->advmap_table_change = false;
+	bgp_soft_reconfig_in(peer_a, AFI_L2VPN, SAFI_EVPN);
+	probe_due("behind the walk of EVPN", "the mark", peer_a->advmap_table_change, true);
+	UNSET_FLAG(peer_a->af_flags[AFI_L2VPN][SAFI_EVPN], PEER_FLAG_SOFT_RECONFIG);
+	peer_a->advmap_table_change = false;
+	session_down(peer_a, &kept);
+	kept_to(peer_a, &kept.kept);
+	case_end("the end of a replay from storage marks the neighbor for the scanner");
 }
 
 /*
@@ -2286,6 +2385,12 @@ int main(void)
 	family_opened_case();
 	family_incoming_case();
 	af_in_case();
+	af_filter_case(true, true, true);
+	af_filter_case(false, true, true);
+	af_filter_case(true, false, true);
+	af_filter_case(false, false, true);
+	af_filter_case(true, true, false);
+	af_filter_case(false, true, false);
 	af_in_reset_case(false);
 	af_in_reset_case(true);
 	af_in_not_negotiated_case(false);
@@ -2308,6 +2413,7 @@ int main(void)
 	af_family_reset_case(false, true, true, true);
 	af_family_reset_case(false, false, false, false);
 	af_family_reset_case(false, false, true, true);
+	af_replay_mark_case();
 	af_pmax_deferred_case();
 	af_pmax_second_limit_case();
 	af_pmax_cancel_case(SAFI_UNICAST);

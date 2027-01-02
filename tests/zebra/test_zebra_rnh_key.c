@@ -876,6 +876,25 @@ static bool filter_names_another_protocol(void)
 	       expect(!registration(client, PLAIN)->filtered, "the registration is not filtered");
 }
 
+static bool drained;
+
+static void drain_end(struct event *event)
+{
+	drained = true;
+}
+
+/* The delay behind a changed route-map is over, and what waited for it runs. */
+static void delay_over(void)
+{
+	struct event event;
+
+	zebra_route_map_set_delay_timer(0);
+	drained = false;
+	event_add_event(zrouter.master, drain_end, NULL, 0, NULL);
+	while (!drained && event_fetch(zrouter.master, &event))
+		event_call(&event);
+}
+
 /*
  * A session that asked about a next hop of its table learns what the filter of
  * its protocol says from now on: the filter comes, its route-map changes, it goes.
@@ -900,7 +919,7 @@ static bool filter_follows(safi_t safi)
 	rule->type = RMAP_PERMIT;
 	route_map_notify_event("NHT");
 	forget();
-	zebra_route_map_set_delay_timer(0);
+	delay_over();
 	if (!expect(filter_answers(client, 1, false) && filter_shown(client, PLAIN, false),
 		    "the changed route-map permits"))
 		return false;
@@ -908,7 +927,7 @@ static bool filter_follows(safi_t safi)
 	zebra_route_map_set_delay_timer(1);
 	rule->type = RMAP_DENY;
 	route_map_notify_event("NHT");
-	zebra_route_map_set_delay_timer(0);
+	delay_over();
 	forget();
 	ip_nht_rm_del(&zvrf_default, "NHT", ZEBRA_ROUTE_PIM, AFI_IP);
 	return filter_answers(client, 1, false) && filter_shown(client, PLAIN, false);

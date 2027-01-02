@@ -26,13 +26,12 @@ extern "C" {
  */
 extern void policy_hold_engine_set(enum policy_kind kind, bool on);
 
-/*
- * released is called, once per name, for each list or alias of kind that the
- * engine recorded, before the maps that name it. NULL: nobody but the maps is
- * told. For the kinds whose engine is not of the library.
- */
-extern void policy_hold_list_released_set(enum policy_kind kind,
-					  void (*released)(const char *name));
+/* A daemon sets (set) or takes away a hook of an engine: none beside a step. */
+extern void policy_hold_hook_check(bool set);
+/* A hook of the engine is set. */
+extern bool route_map_hooked(void);
+extern bool access_list_hooked(void);
+extern bool prefix_list_hooked(void);
 
 /*
  * The access-list afi/name changed: its add hook gets the list when it

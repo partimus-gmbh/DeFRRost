@@ -33,8 +33,8 @@
  * - P1 release old: done already, at once, by each writer (withdrawals
  *   under the published RD and route targets, imports uninstalled under
  *   the old import route targets);
- * - P2 policy: the policy objects; empty, the hold records none (in a
- *   model mode their hooks ran before the release, inside the hold);
+ * - P2 policy: empty. The step for the changed policies (bgp_policy_step())
+ *   ran before the release, inside the hold;
  * - P3 bind final: done by the writers (the primitives of bgp_evpn_cfg.h
  *   write the final RD, route targets and settings before they return);
  *   the derivations a router-id change needs run first in P4;
@@ -44,6 +44,8 @@
  *   routes leaked by then are re-exported by their own best path runs;
  * - P5 sessions: the session hold's release, one action per neighbor,
  *   after everything that records into it (the leak release's replays).
+ *   Behind it one walk of the update groups for the changed policies
+ *   (bgp_policy_groups_walk()): each neighbor is in its group of now.
  *   The transaction is not held any more then, and graceful restart looks
  *   at what stands (bgp_gr_commit_ends()): the record of each instance at
  *   zebra, and for whom a table still waits;

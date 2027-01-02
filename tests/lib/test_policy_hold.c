@@ -30,6 +30,9 @@
 
 #include <zebra.h>
 
+#include <sys/resource.h>
+#include <sys/wait.h>
+
 #include "command.h"
 #include "darr.h"
 #include "debug.h"
@@ -39,6 +42,7 @@
 #include "northbound.h"
 #include "plist.h"
 #include "policy_hold.h"
+#include "policy_release.h"
 #include "prefix.h"
 #include "printfrr.h"
 #include "routemap.h"
@@ -79,6 +83,26 @@ static void check(const char *name, bool ok)
 	printf("%s: %s\n", name, ok ? "OK" : "failed");
 	if (!ok)
 		failed = 1;
+}
+
+/* What the one step of a daemon saw, a bit for each object of step_object. */
+static struct policy_object *step_object[4];
+static unsigned int step_calls, step_set, step_set_at_applied;
+
+static unsigned int step_touched(void)
+{
+	unsigned int i, set = 0;
+
+	for (i = 0; i < array_size(step_object); i++)
+		if (policy_release_touched(step_object[i]))
+			set |= 1U << i;
+	return set;
+}
+
+static void step(void)
+{
+	step_calls++;
+	step_set |= step_touched();
 }
 
 /* What the hooks saw. */
@@ -222,6 +246,7 @@ static int applied(const struct nb_transaction_applied_args *args)
 	if (dispatch_at_applied) {
 		policy_hold_dispatch(args->changes, args->old_tree);
 		calls_after_dispatch = hook_calls();
+		step_set_at_applied = step_touched();
 	}
 	return 0;
 }
@@ -1142,6 +1167,209 @@ static void entry_rule_cases(void)
 	      made && deny);
 }
 
+static bool step_commit(struct nb_config *candidate, unsigned int set)
+{
+	bool ok;
+
+	reset_counts();
+	step_calls = step_set = step_set_at_applied = 0;
+	ok = commit(candidate) == NB_OK;
+	printf("   %u steps, set 0x%x, %u hooks, set 0x%x behind the dispatch, 0x%x behind the end\n",
+	       step_calls, step_set, hook_calls(), step_set_at_applied, step_touched());
+	return ok && step_calls == 1 && step_set == set && !hook_calls() && !step_touched();
+}
+
+/* The process ends at an assertion when it does what. */
+static bool ends(void (*what)(void))
+{
+	int status = 0;
+	pid_t child;
+
+	fflush(stdout);
+	child = fork();
+	if (child == 0) {
+		/* no output and no core file of the end that is asked for */
+		freopen("/dev/null", "w", stdout);
+		freopen("/dev/null", "w", stderr);
+		signal(SIGABRT, SIG_DFL);
+		setrlimit(RLIMIT_CORE, &(struct rlimit){});
+		what();
+		_exit(0);
+	}
+	return child > 0 && waitpid(child, &status, 0) == child && WIFSIGNALED(status) &&
+	       WTERMSIG(status) == SIGABRT;
+}
+
+static void hooks_none(void)
+{
+	route_map_add_hook(NULL);
+	route_map_delete_hook(NULL);
+	route_map_event_hook(NULL);
+	access_list_add_hook(NULL);
+	access_list_delete_hook(NULL);
+	prefix_list_add_hook(NULL);
+	prefix_list_delete_hook(NULL);
+}
+
+static void access_hook(struct access_list *access)
+{
+}
+
+static void rmap_add_set(void)
+{
+	route_map_add_hook(rmap_add);
+}
+
+static void rmap_delete_set(void)
+{
+	route_map_delete_hook(rmap_delete);
+}
+
+static void rmap_event_set(void)
+{
+	route_map_event_hook(rmap_event);
+}
+
+static void access_add_set(void)
+{
+	access_list_add_hook(access_hook);
+}
+
+static void access_delete_set(void)
+{
+	access_list_delete_hook(access_hook);
+}
+
+static void plist_add_set(void)
+{
+	prefix_list_add_hook(plist_add);
+}
+
+static void plist_delete_set(void)
+{
+	prefix_list_delete_hook(plist_delete);
+}
+
+static void step_take(void)
+{
+	policy_hold_step_set(step);
+}
+
+/* A daemon has one step or hooks: the second of the two ends it where it starts. */
+static void step_or_hooks_cases(void)
+{
+	static const struct {
+		const char *name;
+		void (*set)(void);
+	} hooks[] = {
+		{ "add of a map", rmap_add_set },
+		{ "delete of a map", rmap_delete_set },
+		{ "event of a map", rmap_event_set },
+		{ "add of an access list", access_add_set },
+		{ "delete of an access list", access_delete_set },
+		{ "add of a prefix list", plist_add_set },
+		{ "delete of a prefix list", plist_delete_set },
+	};
+	char name[128];
+
+	for (unsigned int i = 0; i < array_size(hooks); i++) {
+		hooks_none();
+		hooks[i].set();
+		snprintfrr(name, sizeof(name), "either: no step beside the hook for the %s",
+			   hooks[i].name);
+		check(name, ends(step_take));
+
+		hooks_none();
+		step_take();
+		snprintfrr(name, sizeof(name), "either: no hook for the %s beside a step",
+			   hooks[i].name);
+		check(name, ends(hooks[i].set));
+
+		hooks_none();
+		policy_hold_step_set(NULL);
+	}
+}
+
+#define S_LIST(type) "/frr-filter:lib/prefix-list[type='" type "'][name='S']"
+
+/* A daemon with one step: a list, the map that names it and the one that calls that map. */
+static void step_cases(void)
+{
+	struct nb_config *candidate;
+	struct prefix_list *list;
+	bool ok;
+
+	step_object[0] = policy_object_hold_name(POLICY_PREFIX_LIST, AFI_IP, POLICY_SPACE_CONFIG,
+						 "S");
+	step_object[1] = policy_object_hold_name(POLICY_ROUTE_MAP, 0, POLICY_SPACE_CONFIG, "NAMES");
+	step_object[2] = policy_object_hold_name(POLICY_ROUTE_MAP, 0, POLICY_SPACE_CONFIG, "CALLS");
+	step_object[3] = policy_object_hold_name(POLICY_PREFIX_LIST, AFI_IP6, POLICY_SPACE_CONFIG,
+						 "S");
+	hooks_none();
+	policy_hold_step_set(step);
+
+	candidate = nb_config_dup(running_config);
+	edit(candidate, NB_OP_MODIFY, S_LIST("ipv4") "/entry[sequence='5']/ipv4-prefix",
+	     "10.0.5.0/24");
+	edit(candidate, NB_OP_MODIFY, S_LIST("ipv4") "/entry[sequence='5']/action", "permit");
+	edit(candidate, NB_OP_MODIFY, S_LIST("ipv6") "/entry[sequence='5']/ipv6-prefix",
+	     "2001:db8::/32");
+	edit(candidate, NB_OP_MODIFY, S_LIST("ipv6") "/entry[sequence='5']/action", "permit");
+	edit(candidate, NB_OP_MODIFY, ENTRY("NAMES", "10") "/action", "permit");
+	edit(candidate, NB_OP_MODIFY,
+	     ENTRY("NAMES", "10") MATCH("frr-route-map:ipv4-prefix-list") "/list-name", "S");
+	edit(candidate, NB_OP_MODIFY, ENTRY("CALLS", "10") "/action", "permit");
+	edit(candidate, NB_OP_MODIFY, ENTRY("CALLS", "10") "/call", "NAMES");
+	check("step: policies that a commit makes are one step, and no hook",
+	      step_commit(candidate, 0xf));
+
+	candidate = nb_config_dup(running_config);
+	edit(candidate, NB_OP_MODIFY, S_LIST("ipv4") "/entry[sequence='5']/action", "deny");
+	check("step: a changed list is in the set with the map that names it and its caller",
+	      step_commit(candidate, 0x7));
+
+	candidate = nb_config_dup(running_config);
+	edit(candidate, NB_OP_MODIFY, S_LIST("ipv6") "/entry[sequence='5']/action", "deny");
+	/* the maps depend on a name, whatever its family is */
+	check("step: a changed list leaves the list of the other family out",
+	      step_commit(candidate, 0xe));
+
+	candidate = nb_config_dup(running_config);
+	edit(candidate, NB_OP_MODIFY, S_LIST("ipv4") "/entry[sequence='5']/action", "permit");
+	dispatch_at_applied = true;
+	ok = step_commit(candidate, 0x7);
+	dispatch_at_applied = false;
+	check("step: a dispatch runs it, and its set stays open until the end",
+	      ok && step_set_at_applied == 0x7);
+
+	list = prefix_list_lookup(AFI_IP, "S");
+	reset_counts();
+	step_calls = step_set = 0;
+	prefix_list_changed(list);
+	check("step: a change outside of a commit is a step of its own",
+	      step_calls == 1 && step_set == 0x7 && !hook_calls() && !step_touched());
+
+	/* the value stays, only its default flag changes */
+	step_calls = 0;
+	candidate = nb_config_dup(running_config);
+	edit(candidate, NB_OP_MODIFY, RMAP("NAMES") "/optimization-disabled", "false");
+	ok = commit(candidate) == NB_OK;
+	check("step: a commit that changes no policy has none", ok && !step_calls);
+
+	candidate = nb_config_dup(running_config);
+	edit(candidate, NB_OP_DESTROY, RMAP("CALLS"), NULL);
+	edit(candidate, NB_OP_DESTROY, RMAP("NAMES"), NULL);
+	edit(candidate, NB_OP_DESTROY, S_LIST("ipv4"), NULL);
+	check("step: policies that go are in the set of whoever still holds them",
+	      step_commit(candidate, 0x7));
+
+	policy_hold_step_set(NULL);
+	for (unsigned int i = 0; i < array_size(step_object); i++) {
+		policy_object_release(step_object[i]);
+		step_object[i] = NULL;
+	}
+}
+
 int main(int argc, char **argv)
 {
 	master = event_master_create(NULL);
@@ -1187,6 +1415,8 @@ int main(int argc, char **argv)
 	clause_identity_cases();
 	augment_cases();
 	entry_rule_cases();
+	step_cases();
+	step_or_hooks_cases();
 	printf("end.\n");
 
 	hook_unregister(nb_transaction_applied, applied);

@@ -20,6 +20,7 @@
 #include "bgpd/bgp_model.h"
 #include "bgpd/bgp_open.h"
 #include "bgpd/bgp_packet.h"
+#include "bgpd/bgp_policy_acts.h"
 #include "bgpd/bgp_route.h"
 #include "bgpd/bgp_session_hold.h"
 
@@ -400,6 +401,16 @@ static void plan_diagnostic_write(struct peer *peer, const struct bgp_session_pl
 	peer->down_resettime = monotime(NULL);
 }
 
+/* The acts of a plan that send the received routes through the policies again. */
+#define PLAN_IN_ACTS (BGP_SESSION_AF_IN | BGP_SESSION_AF_FILTER | BGP_SESSION_AF_REFILL)
+
+static unsigned int plan_in_causes(unsigned int acts)
+{
+	return (CHECK_FLAG(acts, BGP_SESSION_AF_IN) ? BGP_IN_CAUSE_REPLAY : 0) |
+	       (CHECK_FLAG(acts, BGP_SESSION_AF_FILTER) ? BGP_IN_CAUSE_FILTER : 0) |
+	       (CHECK_FLAG(acts, BGP_SESSION_AF_REFILL) ? BGP_IN_CAUSE_REFILL : 0);
+}
+
 /*
  * An inbound replay recorded that the peer can do neither from storage nor
  * by a ROUTE-REFRESH: the neighbor is reset, before it acts.
@@ -414,10 +425,9 @@ static void plan_in_raise(struct peer *peer, struct bgp_session_plan *plan)
 		return;
 	FOREACH_AFI_SAFI (afi, safi) {
 		acts = plan->af_acts[afi][safi];
-		if (!CHECK_FLAG(acts, BGP_SESSION_AF_IN | BGP_SESSION_AF_REFILL))
+		if (!CHECK_FLAG(acts, PLAN_IN_ACTS))
 			continue;
-		if (bgp_peer_in_replayable(peer, afi, safi,
-					   CHECK_FLAG(acts, BGP_SESSION_AF_REFILL)))
+		if (bgp_peer_in_replayable(peer, afi, safi, plan_in_causes(acts)))
 			continue;
 		plan_take(plan, BGP_SESSION_RESET, PEER_DOWN_CEASE_CONFIG_CHANGE,
 			  BGP_NOTIFY_CEASE_CONFIG_CHANGE, NULL, false);
@@ -467,7 +477,7 @@ static void plan_carry(struct peer *peer, struct bgp_session_plan *plan)
 		if (CHECK_FLAG(acts, BGP_SESSION_AF_OUT | BGP_SESSION_AF_OUT_FORCE))
 			bgp_peer_out_redo(peer, afi, safi,
 					  CHECK_FLAG(acts, BGP_SESSION_AF_OUT_FORCE));
-		in = CHECK_FLAG(acts, BGP_SESSION_AF_IN | BGP_SESSION_AF_REFILL);
+		in = CHECK_FLAG(acts, PLAN_IN_ACTS);
 		pmax = CHECK_FLAG(acts, BGP_SESSION_AF_PMAX_CHECK);
 		/*
 		 * The check waits from before the replay starts: the end of the
@@ -478,8 +488,7 @@ static void plan_carry(struct peer *peer, struct bgp_session_plan *plan)
 			bgp_maximum_prefix_defer(peer, afi, safi);
 		replay = BGP_IN_REPLAY_NONE;
 		if (in)
-			replay = bgp_peer_in_replay(peer, afi, safi,
-						    CHECK_FLAG(acts, BGP_SESSION_AF_REFILL));
+			replay = bgp_peer_in_replay(peer, afi, safi, plan_in_causes(acts));
 		if (!pmax)
 			continue;
 		/* an end still to come: the walk of the stored routes, the EoRR */

@@ -17,6 +17,7 @@
 #include "bgpd/bgp_evpn_hold.h"
 #include "bgpd/bgp_gr_words.h"
 #include "bgpd/bgp_leak_hold.h"
+#include "bgpd/bgp_policy_release.h"
 #include "bgpd/bgp_session_hold.h"
 
 struct bgp_commit_hold_token {
@@ -68,6 +69,9 @@ void bgp_commit_hold_release(void)
 
 	/* P5: one action per neighbor */
 	bgp_session_release();
+
+	/* the update groups whose policies changed, with the neighbors that P5 moved */
+	bgp_policy_groups_walk();
 
 	bgp_commit_hold_depth = 0;
 

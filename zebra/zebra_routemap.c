@@ -5,6 +5,7 @@
 
 #include <zebra.h>
 
+#include "darr.h"
 #include "memory.h"
 #include "prefix.h"
 #include "rib.h"
@@ -20,6 +21,9 @@
 #include "frrstr.h"
 #include "lib/json.h"
 
+#include "policy_hold.h"
+#include "policy_release.h"
+
 #include "zebra/zebra_router.h"
 #include "zebra/redistribute.h"
 #include "zebra/debug.h"
@@ -31,7 +35,8 @@
 
 static uint32_t zebra_rmap_update_timer = ZEBRA_RMAP_DEFAULT_UPDATE_TIMER;
 static struct event *zebra_t_rmap_update = NULL;
-char *zebra_import_table_routemap[AFI_MAX][SAFI_MAX][ZEBRA_KERNEL_TABLE_MAX];
+/* the maps of the table imports, held. They are not among the users that "show route-map" counts. */
+static struct route_map *import_table_rm[AFI_MAX][SAFI_MAX][ZEBRA_KERNEL_TABLE_MAX];
 
 /*
  * What a walk over one of zebra's route-maps reads and what it writes. The
@@ -114,10 +119,10 @@ static const char *rm_name(const struct zebra_rmap *rm)
 	return rm->map ? rm->map->name : NULL;
 }
 
-/* rm is bound to the map of the name */
-static bool rm_named(const struct zebra_rmap *rm, const char *name)
+/* The map changed, and what hangs on it was not evaluated since. */
+static bool rm_waits(const struct route_map *map)
 {
-	return rm->map && !strcmp(rm->map->name, name);
+	return map && map->to_be_processed;
 }
 
 static void show_vrf_proto_rm(struct vty *vty, struct zebra_vrf *zvrf,
@@ -954,13 +959,47 @@ static const struct route_map_rule_cmd route_set_src_cmd = {
 	.func_check = route_set_src_check,
 };
 
-/* The function checks if the changed routemap specified by parameter rmap
- * matches the configured protocol routemaps in proto_rm table. If there is
- * a match then rib_update_table() to process the routes.
- */
-static void zebra_rib_table_rm_update(const char *rmap)
+/* The routes of each protocol whose map waits go through it again. */
+static void zebra_rib_table_rm_update(struct zebra_vrf *zvrf)
 {
-	struct route_table *table;
+	/* There is single rib table for all protocols */
+	for (int i = 0; i <= ZEBRA_ROUTE_MAX; i++) {
+		for (afi_t afi = AFI_IP; afi <= AFI_IP6; afi++) {
+			if (!rm_waits(zvrf->proto_rm[afi][i].map))
+				continue;
+			if (IS_ZEBRA_DEBUG_EVENT)
+				zlog_debug("%s : %s rmap %s, route type %s", __func__,
+					   afi2str(afi), zvrf->proto_rm[afi][i].map->name,
+					   zebra_route_string(i));
+			if (zvrf->table[afi][SAFI_UNICAST])
+				rib_update_table(zvrf->table[afi][SAFI_UNICAST],
+						 RIB_UPDATE_RMAP_CHANGE, i);
+		}
+	}
+}
+
+/* The tracked next hops of a family are evaluated once, whichever of its maps wait. */
+static void zebra_nht_rm_update(struct zebra_vrf *zvrf)
+{
+	for (afi_t afi = AFI_IP; afi <= AFI_IP6; afi++) {
+		bool waits = false;
+
+		for (int i = 0; i <= ZEBRA_ROUTE_MAX; i++) {
+			if (!rm_waits(zvrf->nht_rm[afi][i].map))
+				continue;
+			waits = true;
+			if (IS_ZEBRA_DEBUG_EVENT)
+				zlog_debug("%s : %s rmap %s, route type %s", __func__, afi2str(afi),
+					   zvrf->nht_rm[afi][i].map->name, zebra_route_string(i));
+		}
+		if (waits && zvrf->table[afi][SAFI_UNICAST])
+			nht_filter_changed(zvrf, afi);
+	}
+}
+
+/* fn for every map that zebra is bound to, once for each binding, with the user of it. */
+static void rm_foreach(void (*fn)(struct route_map *map, const char *user))
+{
 	struct zebra_vrf *zvrf;
 	struct vrf *vrf;
 
@@ -968,87 +1007,54 @@ static void zebra_rib_table_rm_update(const char *rmap)
 		zvrf = vrf->info;
 		if (!zvrf)
 			continue;
-		for (int i = 0; i <= ZEBRA_ROUTE_MAX; i++) {
-			for (afi_t afi = AFI_IP; afi <= AFI_IP6; afi++) {
-				if (!rm_named(&zvrf->proto_rm[afi][i], rmap))
-					continue;
-				if (IS_ZEBRA_DEBUG_EVENT)
-					zlog_debug("%s : %s rmap %s, route type %s", __func__,
-						   afi2str(afi), rmap, zebra_route_string(i));
-				/* There is single rib table for all protocols */
-				table = zvrf->table[afi][SAFI_UNICAST];
-				if (table)
-					rib_update_table(table, RIB_UPDATE_RMAP_CHANGE, i);
+		for (afi_t afi = AFI_IP; afi <= AFI_IP6; afi++)
+			for (int i = 0; i <= ZEBRA_ROUTE_MAX; i++) {
+				if (zvrf->proto_rm[afi][i].map)
+					fn(zvrf->proto_rm[afi][i].map, NULL);
+				if (zvrf->nht_rm[afi][i].map)
+					fn(zvrf->nht_rm[afi][i].map, "next hop tracking");
 			}
-		}
 	}
-}
-
-/* The function checks if the changed routemap specified by parameter rmap
- * matches the configured protocol routemaps in nht_rm table. If there is
- * a match then zebra_evaluate_rnh() to process the nexthops.
- */
-static void zebra_nht_rm_update(const char *rmap)
-{
-	struct zebra_vrf *zvrf;
-	bool bound = false;
-	struct vrf *vrf;
-
-	RB_FOREACH (vrf, vrf_name_head, &vrfs_by_name) {
-		bool evaluated[AFI_MAX] = {};
-
-		zvrf = vrf->info;
-		if (!zvrf)
-			continue;
-		for (int i = 0; i <= ZEBRA_ROUTE_MAX; i++) {
-			for (afi_t afi = AFI_IP; afi <= AFI_IP6; afi++) {
-				if (!rm_named(&zvrf->nht_rm[afi][i], rmap))
-					continue;
-				bound = true;
-				if (IS_ZEBRA_DEBUG_EVENT)
-					zlog_debug("%s : %s rmap %s, route type %s", __func__,
-						   afi2str(afi), rmap, zebra_route_string(i));
-				/* the same next hops of the VRF for all protocols */
-				if (evaluated[afi] || !zvrf->table[afi][SAFI_UNICAST])
-					continue;
-				evaluated[afi] = true;
-				nht_filter_changed(zvrf, afi);
-			}
-		}
-	}
-
-	if (bound)
-		rm_log_sets(route_map_lookup_by_name(rmap), "next hop tracking");
-}
-
-static bool rm_of_import_table(const char *rmap)
-{
-	const char *name;
-
 	for (afi_t afi = AFI_IP; afi < AFI_MAX; afi++)
 		for (safi_t safi = SAFI_UNICAST; safi < SAFI_MAX; safi++)
-			for (uint32_t id = 0; id < ZEBRA_KERNEL_TABLE_MAX; id++) {
-				name = zebra_import_table_routemap[afi][safi][id];
-				if (name && strmatch(name, rmap))
-					return true;
-			}
-	return false;
+			for (uint32_t id = 0; id < ZEBRA_KERNEL_TABLE_MAX; id++)
+				if (import_table_rm[afi][safi][id])
+					fn(import_table_rm[afi][safi][id], "a table import");
 }
 
-static void zebra_route_map_process_update_cb(char *rmap_name)
+/* a map and a use of it that the log has, in the evaluation that runs */
+struct rm_told {
+	const struct route_map *map;
+	const char *user;
+};
+static struct rm_told *rm_told;
+
+/* A map can be bound many times for one use: what it sets is said once. */
+static void rm_log_waiting(struct route_map *map, const char *user)
+{
+	struct rm_told *told;
+
+	if (!user || !rm_waits(map))
+		return;
+	darr_foreach_p (rm_told, told)
+		if (told->map == map && !strcmp(told->user, user))
+			return;
+	*darr_append(rm_told) = (struct rm_told){ .map = map, .user = user };
+	rm_log_sets(route_map_live(map), user);
+}
+
+static void rm_waits_no_more(char *rmap_name)
 {
 	if (IS_ZEBRA_DEBUG_EVENT)
-		zlog_debug("Event handler for route-map: %s",
-			   rmap_name);
-	zebra_import_table_rm_update(rmap_name);
-	zebra_rib_table_rm_update(rmap_name);
-	zebra_nht_rm_update(rmap_name);
-	if (rm_of_import_table(rmap_name))
-		rm_log_sets(route_map_lookup_by_name(rmap_name), "a table import");
+		zlog_debug("Event handler for route-map: %s", rmap_name);
 }
 
+/* What hangs on the maps that wait, once, however many of them changed. */
 static void zebra_route_map_update_timer(struct event *event)
 {
+	struct zebra_vrf *zvrf;
+	struct vrf *vrf;
+
 	if (IS_ZEBRA_DEBUG_EVENT)
 		zlog_debug("Event driven route-map update triggered");
 
@@ -1057,13 +1063,18 @@ static void zebra_route_map_update_timer(struct event *event)
 			"%u: Routemap update-timer fired, scheduling RIB processing",
 			VRF_DEFAULT);
 
-	route_map_walk_update_list(zebra_route_map_process_update_cb);
-
-	/*
-	 * This code needs to be updated to be:
-	 * 1) VRF Aware <sigh>
-	 * 2) Route-map aware
-	 */
+	RB_FOREACH (vrf, vrf_name_head, &vrfs_by_name) {
+		zvrf = vrf->info;
+		if (!zvrf)
+			continue;
+		if (vrf_is_enabled(vrf))
+			zebra_import_table_rm_update(zvrf);
+		zebra_rib_table_rm_update(zvrf);
+		zebra_nht_rm_update(zvrf);
+	}
+	rm_foreach(rm_log_waiting);
+	darr_free(rm_told);
+	route_map_walk_update_list(rm_waits_no_more);
 }
 
 uint32_t zebra_route_map_get_delay_timer(void)
@@ -1074,11 +1085,14 @@ uint32_t zebra_route_map_get_delay_timer(void)
 void zebra_route_map_set_delay_timer(uint32_t value)
 {
 	zebra_rmap_update_timer = value;
+	/*
+	 * A pending update waits no longer. It runs behind the commit that says
+	 * so, which can change bindings and maps too.
+	 */
 	if (!value && zebra_t_rmap_update) {
-		/* Event driven route map updates is being disabled */
-		/* But there's a pending timer. Fire it off now */
 		event_cancel(&zebra_t_rmap_update);
-		zebra_route_map_update_timer(NULL);
+		event_add_event(zrouter.master, zebra_route_map_update_timer, NULL, 0,
+				&zebra_t_rmap_update);
 	}
 }
 
@@ -1093,20 +1107,13 @@ void zebra_routemap_finish(void)
 	/* Thread off if any scheduled already */
 	event_cancel(&zebra_t_rmap_update);
 
-	/*
-	 * Release any per-import-table route-map name strings that were
-	 * never explicitly removed by deleting the kernel table import.  The import
-	 * table machinery only frees the string when the import is torn down
-	 * at runtime, so on a clean SIGTERM shutdown the configured names
-	 * leak.
-	 */
+	policy_hold_step_set(NULL);
+
+	/* A table import that is still configured holds its map. */
 	for (afi = AFI_IP; afi < AFI_MAX; afi++) {
 		for (safi = SAFI_UNICAST; safi < SAFI_MAX; safi++) {
-			for (table = 0; table < ZEBRA_KERNEL_TABLE_MAX; table++) {
-				if (zebra_import_table_routemap[afi][safi][table])
-					XFREE(MTYPE_ROUTE_MAP_NAME,
-					      zebra_import_table_routemap[afi][safi][table]);
-			}
+			for (table = 0; table < ZEBRA_KERNEL_TABLE_MAX; table++)
+				zebra_del_import_table_route_map(afi, safi, table);
 		}
 	}
 
@@ -1135,22 +1142,39 @@ route_map_result_t zebra_route_map_check(afi_t family, const struct route_entry 
 	return ret;
 }
 
-char *zebra_get_import_table_route_map(afi_t afi, safi_t safi, uint32_t table)
+const char *zebra_get_import_table_route_map(afi_t afi, safi_t safi, uint32_t table)
 {
-	return zebra_import_table_routemap[afi][safi][table];
+	const struct route_map *map = import_table_rm[afi][safi][table];
+
+	return map ? map->name : NULL;
+}
+
+bool zebra_import_table_route_map_waits(afi_t afi, safi_t safi, uint32_t table)
+{
+	return rm_waits(import_table_rm[afi][safi][table]);
 }
 
 void zebra_add_import_table_route_map(afi_t afi, safi_t safi, const char *rmap_name, uint32_t table)
 {
-	if (zebra_import_table_routemap[afi][safi][table])
-		XFREE(MTYPE_ROUTE_MAP_NAME, zebra_import_table_routemap[afi][safi][table]);
-	zebra_import_table_routemap[afi][safi][table] = XSTRDUP(MTYPE_ROUTE_MAP_NAME, rmap_name);
-	rm_log_sets(route_map_lookup_by_name(rmap_name), "a table import");
+	struct route_map *old = import_table_rm[afi][safi][table];
+
+	/* the name can be the one in the old map */
+	import_table_rm[afi][safi][table] =
+		container_of(policy_object_hold_name(POLICY_ROUTE_MAP, 0, POLICY_SPACE_CONFIG,
+						     rmap_name),
+			     struct route_map, obj);
+	if (old)
+		policy_object_release(&old->obj);
+	rm_log_sets(route_map_live(import_table_rm[afi][safi][table]), "a table import");
 }
 
 void zebra_del_import_table_route_map(afi_t afi, safi_t safi, uint32_t table)
 {
-	XFREE(MTYPE_ROUTE_MAP_NAME, zebra_import_table_routemap[afi][safi][table]);
+	struct route_map *map = import_table_rm[afi][safi][table];
+
+	import_table_rm[afi][safi][table] = NULL;
+	if (map)
+		policy_object_release(&map->obj);
 }
 
 /*
@@ -1192,38 +1216,29 @@ route_map_result_t zebra_nht_route_map_check(afi_t afi, int client_proto, const 
 	return ret;
 }
 
-static void zebra_route_map_mark_update(const char *rmap_name)
+static bool step_marked;
+
+static void rm_mark(struct route_map *map, const char *user)
 {
-	/* rmap_update_timer of 0 means don't do route updates */
+	if (policy_release_touched(&map->obj) && route_map_mark_updated(map->name) == 0)
+		step_marked = true;
+}
+
+/*
+ * The release step of zebra. The policies are the new ones from now on, what
+ * hangs on them is evaluated when the delay is over: once for all changes that
+ * come until then, each of which starts the delay again.
+ */
+static void zebra_policy_step(void)
+{
+	step_marked = false;
+	rm_foreach(rm_mark);
+	if (!step_marked)
+		return;
 	if (zebra_rmap_update_timer)
 		event_cancel(&zebra_t_rmap_update);
-
 	event_add_timer(zrouter.master, zebra_route_map_update_timer, NULL,
 			zebra_rmap_update_timer, &zebra_t_rmap_update);
-}
-
-static void zebra_route_map_add(const char *rmap_name)
-{
-	if (route_map_mark_updated(rmap_name) == 0)
-		zebra_route_map_mark_update(rmap_name);
-
-	route_map_notify_dependencies(rmap_name, RMAP_EVENT_MATCH_ADDED);
-}
-
-static void zebra_route_map_delete(const char *rmap_name)
-{
-	if (route_map_mark_updated(rmap_name) == 0)
-		zebra_route_map_mark_update(rmap_name);
-
-	route_map_notify_dependencies(rmap_name, RMAP_EVENT_MATCH_DELETED);
-}
-
-static void zebra_route_map_event(const char *rmap_name)
-{
-	if (route_map_mark_updated(rmap_name) == 0)
-		zebra_route_map_mark_update(rmap_name);
-
-	route_map_notify_dependencies(rmap_name, RMAP_EVENT_MATCH_ADDED);
 }
 
 void zebra_routemap_vrf_delete(struct zebra_vrf *zvrf)
@@ -1249,9 +1264,7 @@ void zebra_route_map_init(void)
 	route_map_init_new(true);
 	routemap_clauses_daemon_set(ROUTEMAP_DAEMON_ZEBRA);
 
-	route_map_add_hook(zebra_route_map_add);
-	route_map_delete_hook(zebra_route_map_delete);
-	route_map_event_hook(zebra_route_map_event);
+	policy_hold_step_set(zebra_policy_step);
 
 	route_map_install_match(&route_match_tag_cmd);
 	route_map_install_match(&route_match_interface_cmd);

@@ -131,32 +131,24 @@ uint32_t rmap_debug;
  */
 static void rmap_hook_add(const char *name)
 {
-	if (policy_hold_active())
-		policy_hold_record(POLICY_ROUTE_MAP, 0, name);
-	else
+	if (!policy_hold_tell(POLICY_ROUTE_MAP, 0, name) && rmap_daemon_hooks.add)
 		rmap_daemon_hooks.add(name);
 }
 
 static void rmap_hook_delete(const char *name)
 {
-	if (policy_hold_active())
-		policy_hold_record(POLICY_ROUTE_MAP, 0, name);
-	else
+	if (!policy_hold_tell(POLICY_ROUTE_MAP, 0, name) && rmap_daemon_hooks.delete)
 		rmap_daemon_hooks.delete(name);
 }
 
 static void rmap_hook_event(const char *name)
 {
-	if (policy_hold_active())
-		policy_hold_record(POLICY_ROUTE_MAP, 0, name);
-	else
+	if (!policy_hold_tell(POLICY_ROUTE_MAP, 0, name) && rmap_daemon_hooks.event)
 		rmap_daemon_hooks.event(name);
 }
 
 void route_map_notify_event(const char *name)
 {
-	if (!rmap_daemon_hooks.event)
-		return;
 	rmap_hook_event(name);
 	route_map_notify_dependencies(name, RMAP_EVENT_CALL_ADDED);
 }
@@ -224,10 +216,8 @@ static struct route_map *route_map_add(const char *name)
 	map->time_ns = 0;
 
 	/* Execute hook. */
-	if (rmap_daemon_hooks.add) {
-		rmap_hook_add(name);
-		route_map_notify_dependencies(name, RMAP_EVENT_CALL_ADDED);
-	}
+	rmap_hook_add(name);
+	route_map_notify_dependencies(name, RMAP_EVENT_CALL_ADDED);
 
 	if (unlikely(CHECK_FLAG(rmap_debug, DEBUG_ROUTEMAP)))
 		zlog_debug("Add route-map %s", name);
@@ -248,12 +238,8 @@ void route_map_delete(struct route_map *map)
 	policy_object_undefine(&map->obj);
 
 	/* Execute deletion hook. */
-	if (rmap_daemon_hooks.delete) {
-		rmap_hook_delete(name);
-		route_map_notify_dependencies(name, RMAP_EVENT_CALL_DELETED);
-	}
-	if (policy_hold_active())
-		policy_hold_record(POLICY_ROUTE_MAP, 0, name);
+	rmap_hook_delete(name);
+	route_map_notify_dependencies(name, RMAP_EVENT_CALL_DELETED);
 	policy_object_release(&map->obj);
 }
 
@@ -1678,17 +1664,25 @@ route_map_result_t route_map_apply_ext(struct route_map *map,
 
 void route_map_add_hook(void (*func)(const char *))
 {
+	policy_hold_hook_check(func);
 	rmap_daemon_hooks.add = func;
 }
 
 void route_map_delete_hook(void (*func)(const char *))
 {
+	policy_hold_hook_check(func);
 	rmap_daemon_hooks.delete = func;
 }
 
 void route_map_event_hook(void (*func)(const char *name))
 {
+	policy_hold_hook_check(func);
 	rmap_daemon_hooks.event = func;
+}
+
+bool route_map_hooked(void)
+{
+	return rmap_daemon_hooks.add || rmap_daemon_hooks.delete || rmap_daemon_hooks.event;
 }
 
 /* Routines for route map dependency lists and dependency processing */
@@ -1937,8 +1931,7 @@ static void route_map_process_dependency(struct hash_bucket *bucket, void *data)
 
 	if (unlikely(CHECK_FLAG(rmap_debug, DEBUG_ROUTEMAP)))
 		zlog_debug("Notifying %s of dependency", rmap_name);
-	if (rmap_daemon_hooks.event)
-		rmap_hook_event(rmap_name);
+	rmap_hook_event(rmap_name);
 }
 
 void route_map_upd8_dependency(route_map_event_t type, const char *arg,
@@ -1951,12 +1944,10 @@ void route_map_upd8_dependency(route_map_event_t type, const char *arg,
 
 		if (type == RMAP_EVENT_CALL_ADDED) {
 			/* Execute hook. */
-			if (rmap_daemon_hooks.add)
-				rmap_hook_add(rmap_name);
+			rmap_hook_add(rmap_name);
 		} else if (type == RMAP_EVENT_CALL_DELETED) {
 			/* Execute hook. */
-			if (rmap_daemon_hooks.delete)
-				rmap_hook_delete(rmap_name);
+			rmap_hook_delete(rmap_name);
 		}
 	}
 }
@@ -1992,7 +1983,8 @@ void route_map_notify_dependencies(const char *affected_name,
 	struct hash *upd8_hash;
 	char *name;
 
-	if (!affected_name)
+	/* the set of a daemon's step has the maps that depend on what changed */
+	if (!affected_name || policy_hold_has_step())
 		return;
 
 	name = XSTRDUP(MTYPE_ROUTE_MAP_NAME, affected_name);

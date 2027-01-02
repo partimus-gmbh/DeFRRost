@@ -1338,13 +1338,11 @@ TRACEPOINT_LOGLEVEL(frr_bgp, upd_extcomm_change, TRACE_INFO)
 TRACEPOINT_EVENT(
 	frr_bgp,
 	upd_announce_route_on_policy_change,
-	TP_ARGS(uint8_t, default_rt, uint64_t, updgrp_id, uint64_t, subgrp_id, const char *, policy, uint8_t, policy_type),
+	TP_ARGS(uint8_t, default_rt, uint64_t, updgrp_id, uint64_t, subgrp_id),
 	TP_FIELDS(
 		ctf_integer(uint8_t, default_route, default_rt)
 		ctf_integer(uint64_t, updgrp_id, updgrp_id)
 		ctf_integer(uint64_t, subgrp_id, subgrp_id)
-		ctf_string(policy, policy)
-		ctf_integer(uint8_t, policy_type, policy_type)
 	)
 )
 TRACEPOINT_LOGLEVEL(frr_bgp, upd_announce_route_on_policy_change, TRACE_INFO)

@@ -76,7 +76,8 @@ extern int is_zebra_import_table_enabled(afi_t afi, safi_t safi, vrf_id_t vrf_id
 
 extern int zebra_import_table_config(struct vty *vty, vrf_id_t vrf_id);
 
-extern void zebra_import_table_rm_update(const char *rmap);
+/* The imported routes of the VRF whose map waits go through it again. */
+extern void zebra_import_table_rm_update(struct zebra_vrf *zvrf);
 
 #ifdef __cplusplus
 }

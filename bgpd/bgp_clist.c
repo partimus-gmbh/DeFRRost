@@ -802,9 +802,7 @@ static void community_list_changed(int master, const char *name)
 						  RMAP_EVENT_LLIST_DELETED },
 	};
 
-	if (policy_hold_active())
-		policy_hold_record(community_list_kinds[master], 0, name);
-	else
+	if (!policy_hold_tell(community_list_kinds[master], 0, name))
 		route_map_notify_dependencies(name, community_list_lookup(master, name)
 							    ? events[master].added
 							    : events[master].deleted);
