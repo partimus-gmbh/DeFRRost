@@ -574,11 +574,10 @@ def es_fragment_rds(r1):
     return walk(json.loads(r1.vtysh_cmd("show bgp l2vpn evpn es detail json") or "{}"))
 
 
-def test_rd_index_conflict_with_es_fragment(tgen):
-    """An ES fragment holds an index; bd200's rd auto-index takes it: bd200
-    stays live but originates nothing (rdConflict, no RT-3 of 200 at r2).
-    The ES goes: the fragment releases the index, bd200 claims it and
-    originates under it."""
+def test_rd_index_of_an_es_fragment(tgen):
+    """bd200's rd auto-index is the number an ES fragment has: bd200
+    originates under it and the fragment has another number. The ES goes and
+    comes back: bd200 stays under its number."""
     r1 = tgen.gears["r1"]
     holder = {}
 
@@ -589,27 +588,32 @@ def test_rd_index_conflict_with_es_fragment(tgen):
         holder["rd"] = rds[0]
         return None
 
+    def moved():
+        rds = [rd for rd in es_fragment_rds(r1) if rd and rd.startswith("10.0.0.1:")]
+        if len(rds) != 1 or rds[0] == holder["rd"]:
+            return "RDs of the ES fragments: %s" % rds
+        return None
+
     expect(fragment, "no ES fragment")
     index = int(holder["rd"].split(":")[1])
-    merge_bd(r1, 200, {"vni": 200, "rd": {"auto-index": index}})
-    expect(
-        vni_has(
-            r1,
-            200,
-            inKernel="True",
-            modelReason="RD conflict",
-            rdConflict={"rd": holder["rd"], "heldBy": "an ES fragment"},
-        ),
-        "bd200 not blocked",
-    )
-    expect(r1_vtep_at_r2(tgen, 200, False), "bd200 published under a held RD")
-    config(r1, "configure terminal\ninterface hostbond1\nno evpn mh es-id 1\n")
-    expect(vni_has(r1, 200, inKernel="True", modelReason="none"), "bd200 still blocked")
-    expect(
-        rt3_rds(tgen, ["10.0.0.1:100", holder["rd"]]), "bd200 not under its RD at r2"
-    )
-    config(r1, "configure terminal\ninterface hostbond1\nevpn mh es-id 1\n")
-    edit_ok(r1, "remove", bd_entry(200) + "/evpn/rd")
+    try:
+        merge_bd(r1, 200, {"vni": 200, "rd": {"auto-index": index}})
+        expect(
+            rt3_rds(tgen, ["10.0.0.1:100", holder["rd"]]),
+            "bd200 not under its RD at r2",
+        )
+        expect(vni_has(r1, 200, inKernel="True", modelReason="none"), "bd200 blocked")
+        expect(moved, "the fragment did not give its number to bd200")
+        config(r1, "configure terminal\ninterface hostbond1\nno evpn mh es-id 1\n")
+        expect(
+            lambda: es_fragment_rds(r1) or None,
+            "the ES fragment outlives its ES",
+        )
+        config(r1, "configure terminal\ninterface hostbond1\nevpn mh es-id 1\n")
+        expect(moved, "the ES is not back beside bd200's number")
+        expect(rt3_rds(tgen, ["10.0.0.1:100", holder["rd"]]), "bd200 lost its RD at r2")
+    finally:
+        edit_ok(r1, "remove", bd_entry(200) + "/evpn/rd")
     expect(rt3_rds(tgen, ["10.0.0.1:100", "10.0.0.1:200"]), "bd200 back by its VNI")
 
 

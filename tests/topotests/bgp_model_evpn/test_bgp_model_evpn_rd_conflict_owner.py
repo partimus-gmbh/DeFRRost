@@ -22,9 +22,9 @@ runtime. r1 has the tenant RED with:
 - bd200 (VNI 200, br200, the configured RD 10.0.0.1:100): in RD conflict
   with bd100. Its RT-3 has the same key as bd100's (the same originator
   address),
-- bd300 (VNI 300, br300), made later with the configured RD of the
-  segment's fragment: in RD conflict with the fragment, which publishes
-  its EAD per ES route under that RD.
+- bd300 (VNI 300, br300), made later with the configured RD that the
+  segment's fragment has: bd300 publishes under it, the segment's EAD per
+  ES route is under another RD from then on.
 
 The blocked bridge domain's RD is edited away and back, its VXLAN device
 is removed, it is removed from the tree: r2 keeps every route of the
@@ -358,6 +358,7 @@ def host_marker(tgen, index, macs):
 #
 
 FRAGMENT = {}
+MOVED = {}
 MACS = []
 
 
@@ -455,30 +456,33 @@ def test_blocked_bridge_domain_removed_from_the_tree(tgen):
     holds(holder_routes(tgen, MACS), "bd200's removal took bd100's routes")
 
 
-def test_rd_edit_of_a_bridge_domain_blocked_by_a_fragment(tgen):
-    """bd300 with the configured RD of the segment's fragment: in RD
-    conflict with it. Its RD edited to 10.0.0.1:301 (its RT-3 under it is
-    the marker): r2 keeps the EAD per ES route under the fragment's RD,
-    and bd100's routes."""
+def test_configured_rd_of_a_fragment(tgen):
+    """bd300 with the configured RD that the segment's fragment has: r2 has
+    its RT-3 under it and the EAD per ES route under another RD of r1
+    alone. bd300's RD edited to 10.0.0.1:301: the EAD per ES route stays
+    where it is, and r2 keeps bd100's routes both times."""
     r1 = tgen.gears["r1"]
     assert "rd" in FRAGMENT, "the first test found no fragment of the segment"
     number = int(FRAGMENT["rd"].split(":")[1])
     edits_ok(r1, with_base(services(bd100(), bd300(number)), BASE))
     expect(
-        vni_has(
-            r1,
-            300,
-            inKernel="True",
-            modelReason="RD conflict",
-            rdConflict={"rd": FRAGMENT["rd"], "heldBy": "an ES fragment"},
-        ),
-        "bd300 not in RD conflict with the fragment",
+        rds_are("RT-3 of r1", lambda: rt3_rds(tgen), [HOLDER_RD, FRAGMENT["rd"]]),
+        "bd300's RT-3 is not under the RD it was given",
         count=90,
     )
-    holds(
-        rds_are("EAD per ES", lambda: ead_es_rds(tgen), [FRAGMENT["rd"]]),
-        "bd300's conflict took the fragment's EAD per ES route",
-    )
+    expect(vni_has(r1, 300, inKernel="True", modelReason="none"), "bd300 blocked")
+
+    def moved():
+        rds = ead_es_rds(tgen)
+        if rds is None:
+            return "no answer of r2's bgpd"
+        if len(rds) != 1 or rds[0] == FRAGMENT["rd"]:
+            return "EAD per ES route of the segment under %s" % rds
+        MOVED["rd"] = rds[0]
+        return None
+
+    expect(moved, "the segment did not give its number to bd300")
+    holds(holder_routes(tgen, MACS), "bd300 took bd100's routes")
     edits_ok(r1, with_base(services(bd100(), bd300(301)), BASE))
     expect(
         rds_are("RT-3 of r1", lambda: rt3_rds(tgen), [HOLDER_RD, "10.0.0.1:301"]),
@@ -486,8 +490,8 @@ def test_rd_edit_of_a_bridge_domain_blocked_by_a_fragment(tgen):
         count=90,
     )
     holds(
-        rds_are("EAD per ES", lambda: ead_es_rds(tgen), [FRAGMENT["rd"]]),
-        "the RD edit took the fragment's EAD per ES route",
+        rds_are("EAD per ES", lambda: ead_es_rds(tgen), [MOVED["rd"]]),
+        "the RD edit moved the fragment's EAD per ES route",
     )
     holds(holder_routes(tgen, MACS), "the RD edit took bd100's routes")
 

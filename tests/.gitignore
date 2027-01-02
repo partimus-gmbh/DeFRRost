@@ -21,6 +21,7 @@ frr_northbound*
 /bgpd/test_bgp_bfd_decide
 /bgpd/test_bgp_session_hold
 /bgpd/test_bgp_rd_index
+/bgpd/test_bgp_rd_assign
 /bgpd/test_bgp_rd_table_release
 /bgpd/test_bgp_copy_core
 /bgpd/test_bgp_copy_link
@@ -36,6 +37,7 @@ frr_northbound*
 /bgpd/test_bgp_model_evpn_bd_tenant
 /bgpd/test_bgp_model_evpn_l3vni
 /bgpd/test_bgp_model_evpn_underlay_end
+/bgpd/test_bgp_model_evpn_rd_numbers
 /bgpd/test_bgp_evpn_local_macip
 /bgpd/test_bgp_evpn_base_fate
 /bgpd/test_bgp_evpn_bd_bind
