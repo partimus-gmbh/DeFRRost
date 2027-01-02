@@ -78,7 +78,7 @@ enum line {
 static const char *const line_names[LINE_COUNT] = {
 	[LINE_ENDING] = "the end of an instance",
 	[LINE_MODE_OFF] = "the mode off",
-	[LINE_UNUSABLE] = "removed, history and damped",
+	[LINE_UNUSABLE] = "not valid, removed, history and damped",
 	[LINE_UNREACHABLE] = "a prefix announced as unreachable",
 	[LINE_SUPPRESSED] = "suppressed by an aggregate",
 	[LINE_SELECTED] = "best path mode takes the selected path",

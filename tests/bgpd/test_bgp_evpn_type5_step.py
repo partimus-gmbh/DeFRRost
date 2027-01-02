@@ -13,7 +13,7 @@ class TestBgpEvpnType5Step(frrtest.TestMultiOut):
 LINES = [
     "the end of an instance",
     "the mode off",
-    "removed, history and damped",
+    "not valid, removed, history and damped",
     "a prefix announced as unreachable",
     "suppressed by an aggregate",
     "best path mode takes the selected path",
