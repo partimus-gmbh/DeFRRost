@@ -317,8 +317,7 @@ int main(int argc, char **argv)
 		return 1;
 
 	str2sockunion("192.0.2.2", &su);
-	peer = peer_create(&su, NULL, bgp, asn, AS_SPECIFIED, NULL, true, NULL,
-			   CONNECTION_OUTGOING);
+	peer = peer_create(&su, NULL, bgp, asn, AS_SPECIFIED, true, NULL, CONNECTION_OUTGOING);
 	assert(peer);
 	connection = peer->connection;
 	connection->status = Established;

@@ -54,7 +54,6 @@ static void bgp_ra_peer_mark(const struct peer *peer)
 	const struct bgp_ra_facts facts = {
 		.wanted = !CHECK_FLAG(bgp->flags, BGP_FLAG_IPV6_NO_AUTO_RA),
 		.vrf = bgp->vrf_id != VRF_UNKNOWN,
-		.group = CHECK_FLAG(peer->sflags, PEER_STATUS_GROUP),
 		.temporary = !peer_is_config_node(peer),
 		.deleted = peer->connection->status == Deleted,
 		.unnumbered = peer->conf_if != NULL,

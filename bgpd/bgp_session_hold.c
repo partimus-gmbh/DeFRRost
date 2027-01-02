@@ -209,7 +209,6 @@ void bgp_session_plan(struct peer *peer, enum bgp_session_action action, uint8_t
 	struct bgp_session_plan *plan;
 
 	assert(hold_depth > 0);
-	assert(!CHECK_FLAG(peer->sflags, PEER_STATUS_GROUP));
 
 	plan = plan_of(neighbor_of(peer));
 	plan->has_plan = true;

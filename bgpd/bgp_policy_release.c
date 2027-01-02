@@ -166,9 +166,6 @@ static void step_instance(struct bgp *bgp)
 	safi_t safi;
 
 	for (ALL_LIST_ELEMENTS_RO(bgp->peer, node, peer)) {
-		/* a group has no session */
-		if (CHECK_FLAG(peer->sflags, PEER_STATUS_GROUP))
-			continue;
 		FOREACH_AFI_SAFI (afi, safi)
 			step_neighbor(peer, afi, safi);
 	}

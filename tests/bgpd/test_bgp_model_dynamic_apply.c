@@ -334,7 +334,7 @@ static void make_cases(void)
 	check("make: the peer is a dynamic neighbor",
 	      peer_dynamic_neighbor(peer) && peer_is_config_node(peer));
 	check("make: the peer is a member of the range's group",
-	      peer->membership && !strcmp(peer->membership->name, "G") && !peer->group);
+	      peer->membership && !strcmp(peer->membership->name, "G"));
 	check("make: the peer has the group's remote-as",
 	      peer->as_type == AS_SPECIFIED && peer->as == 65002);
 	check("make: the peer has the group's description",

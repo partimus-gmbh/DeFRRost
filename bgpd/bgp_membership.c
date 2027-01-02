@@ -114,8 +114,6 @@ void peer_membership_set(struct peer *peer, struct bgp_membership *membership)
 	safi_t safi;
 	struct peer_af *paf;
 
-	assert(!peer->group);
-	assert(!CHECK_FLAG(peer->sflags, PEER_STATUS_GROUP));
 	assert(!membership || membership->bgp == peer->bgp);
 
 	if (peer->membership == membership)
@@ -156,8 +154,6 @@ void peer_membership_drop(struct peer *peer)
 
 const char *peer_group_name(const struct peer *peer)
 {
-	if (peer->group)
-		return peer->group->name;
 	if (peer->membership)
 		return peer->membership->name;
 	return NULL;

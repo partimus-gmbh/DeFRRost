@@ -1000,8 +1000,7 @@ static struct peer *remote_vtep(void)
 	struct peer *peer;
 
 	str2sockunion("192.0.2.1", &su);
-	peer = peer_create(&su, NULL, base, 65001, AS_SPECIFIED, NULL, true, NULL,
-			   CONNECTION_OUTGOING);
+	peer = peer_create(&su, NULL, base, 65001, AS_SPECIFIED, true, NULL, CONNECTION_OUTGOING);
 	given("a remote VTEP's peer", peer != NULL);
 	peer->connection->status = Established;
 	return peer;

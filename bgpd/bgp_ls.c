@@ -1701,9 +1701,6 @@ static struct peer *bgp_ls_find_peer_by_nh6(struct bgp *bgp, const struct in6_ad
 		struct interface *ifp;
 		int status;
 
-		if (CHECK_FLAG(peer->sflags, PEER_STATUS_GROUP))
-			continue;
-
 		if (!peer->connection || peer->connection->status != Established) {
 			status = peer->connection ? (int)peer->connection->status : -1;
 			if (BGP_DEBUG(linkstate, LINKSTATE))
@@ -2208,11 +2205,8 @@ int bgp_ls_export_bgp_topology(struct bgp *bgp)
 	else
 		nlri_count++;
 
-	/* Export one link NLRI for each established non-group peer. */
+	/* Export one link NLRI for each established peer. */
 	for (ALL_LIST_ELEMENTS_RO(bgp->peer, node, peer)) {
-		if (CHECK_FLAG(peer->sflags, PEER_STATUS_GROUP))
-			continue;
-
 		if (!peer->connection || peer->connection->status != Established)
 			continue;
 

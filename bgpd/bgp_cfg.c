@@ -73,20 +73,8 @@ const char *bgp_cfg_error_text(int code)
 	case BGP_ERR_INVALID_FLAG:
 		str = "Invalid flag";
 		break;
-	case BGP_ERR_PEER_GROUP_SHUTDOWN:
-		str = "Peer-group has been shutdown. Activate the peer-group first";
-		break;
 	case BGP_ERR_PEER_FLAG_CONFLICT:
 		str = "Can't set override-capability and strict-capability-match at the same time";
-		break;
-	case BGP_ERR_PEER_GROUP_NO_REMOTE_AS:
-		str = "Specify remote-as or peer-group remote AS first";
-		break;
-	case BGP_ERR_PEER_GROUP_CANT_CHANGE:
-		str = "Cannot change the peer-group. Deconfigure first";
-		break;
-	case BGP_ERR_PEER_GROUP_MISMATCH:
-		str = "Peer is not a member of this peer-group";
 		break;
 	case BGP_ERR_PEER_FILTER_CONFLICT:
 		str = "Prefix/distribute list can not co-exist";

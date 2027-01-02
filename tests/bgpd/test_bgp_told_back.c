@@ -420,8 +420,7 @@ static bool labeled(void)
 	bool ok = true;
 
 	str2sockunion("192.0.2.4", &su);
-	peer = peer_create(&su, NULL, bgp, 65004, AS_SPECIFIED, NULL, true, NULL,
-			   CONNECTION_OUTGOING);
+	peer = peer_create(&su, NULL, bgp, 65004, AS_SPECIFIED, true, NULL, CONNECTION_OUTGOING);
 	assert(peer);
 	peer_activate(peer, AFI_IP, SAFI_LABELED_UNICAST);
 	peer->afc_nego[AFI_IP][SAFI_LABELED_UNICAST] = 1;
@@ -483,7 +482,7 @@ static void start(void)
 		union sockunion su;
 
 		str2sockunion(neighbors[i].address, &su);
-		peers[i] = peer_create(&su, NULL, bgp, as, AS_SPECIFIED, NULL, true, NULL,
+		peers[i] = peer_create(&su, NULL, bgp, as, AS_SPECIFIED, true, NULL,
 				       CONNECTION_OUTGOING);
 		assert(peers[i]);
 		peer_activate(peers[i], AFI_IP, SAFI_UNICAST);

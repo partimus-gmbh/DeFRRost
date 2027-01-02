@@ -999,7 +999,7 @@ static struct peer *accepted(struct peer *peer, enum bgp_fsm_status status)
 	union sockunion su = peer->connection->su;
 	struct peer *incoming;
 
-	incoming = peer_create(&su, NULL, red, peer->as, peer->as_type, NULL, false, NULL,
+	incoming = peer_create(&su, NULL, red, peer->as, peer->as_type, false, NULL,
 			       CONNECTION_INCOMING);
 	peer_xfer_config(incoming, peer);
 	incoming->doppelganger = peer;

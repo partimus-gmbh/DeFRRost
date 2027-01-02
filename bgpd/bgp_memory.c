@@ -22,8 +22,6 @@ DEFINE_MTYPE(BGPD, BGP_PEER_CONNECTION, "BGP peer connection");
 DEFINE_MTYPE(BGPD, BGP_DAMP_CONFIG, "BGP peer dampening config");
 DEFINE_MTYPE(BGPD, BGP_PEER_HOST, "BGP peer hostname");
 DEFINE_MTYPE(BGPD, BGP_PEER_IFNAME, "BGP peer ifname");
-DEFINE_MTYPE(BGPD, PEER_GROUP, "Peer group");
-DEFINE_MTYPE(BGPD, PEER_GROUP_HOST, "BGP Peer group hostname");
 DEFINE_MTYPE(BGPD, PEER_DESC, "Peer description");
 DEFINE_MTYPE(BGPD, PEER_PASSWORD, "Peer password string");
 DEFINE_MTYPE(BGPD, BGP_PEER_AF, "BGP peer af");

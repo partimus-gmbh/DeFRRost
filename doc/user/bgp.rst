@@ -1152,6 +1152,13 @@ Default global mode is helper and default peer per mode is inherit from global.
 If per peer mode is configured, the GR mode of this particular peer will
 override the global mode.
 
+A router in helper mode keeps the routes of a neighbor that restarts, and names no address
+family of its own (:rfc:`4724`, section 3). When its *bgpd* stops, or the instance is deleted,
+its neighbors get a Cease, as a Hard Reset where both sides have graceful notification
+(:rfc:`8538`), and remove its routes. In mode ``restarter``, or with a
+``long-lived-stale-time``, a neighbor with graceful restart gets no NOTIFICATION: the
+connection ends and the neighbor keeps the routes.
+
 BGP GR Support For L2VPN EVPN
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 To support GR for L2VPN EVPN AFI SAFI in BGP, following changes were made:
@@ -2138,6 +2145,12 @@ OTC value is equal to your neighbor AS number.
 
 All these rules with OTC help to detect and mitigate route leaks and
 happened automatically if local-role is set.
+
+A ``local-role`` that is set, changed or removed while the session is up counts at once for
+the routes that are sent and for the ones that were received, and the session stays up. The
+neighbor learns the new role with the OPEN message of the next session, or at once where both
+sides have the dynamic capability. The routes of a neighbor that does not support route refresh
+are judged by the new role in the next session, unless ``keep-pre-policy-routes`` is set for it.
 
 They are for the families IPv4 and IPv6 unicast alone (:rfc:`9234`, section 5). A route
 that comes or goes in another family, labeled unicast for example, is neither marked nor

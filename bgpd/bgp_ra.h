@@ -19,8 +19,8 @@ extern "C" {
 struct bgp_ra_facts {
 	/* its instance has the setting on, and the instance's VRF is there */
 	bool wanted, vrf;
-	/* a group's template, the temporary one of an incoming connection */
-	bool group, temporary;
+	/* the temporary one of an incoming connection */
+	bool temporary;
 	bool deleted;
 	/* unnumbered: the VRF has an interface of its name */
 	bool unnumbered, interface;

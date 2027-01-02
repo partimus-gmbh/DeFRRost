@@ -173,7 +173,6 @@ static void conf_copy(struct peer *dst, struct peer *src, afi_t afi,
 
 	memcpy(&(dst->nexthop), &(src->nexthop), sizeof(struct bgp_nexthop));
 
-	dst->group = src->group;
 	/* the update group keeps the name of a logical group readable */
 	if (src->membership)
 		dst->membership = bgp_membership_lock(src->membership);
@@ -339,7 +338,7 @@ static const struct prefix *updgrp_link(const struct peer *peer, afi_t afi, safi
 
 /* The texts of an update group's key, NULL for none. */
 enum updgrp_text {
-	/* the peer group, of bgpd or a logical one */
+	/* the peer group */
 	UPDGRP_GROUP,
 	/* chains of policies and lists: the same names are the same objects */
 	UPDGRP_EXPORT,
@@ -381,8 +380,6 @@ struct updgrp_key {
 		uint8_t link_family, link_length;
 		uint8_t role;
 		bool role_set;
-		/* a group of bgpd and a logical one can have one name */
-		bool logical_group;
 		/*
 		 * Not the same as to be alone: the policies of a neighbor that is
 		 * alone for another reason are asked without it.
@@ -454,7 +451,6 @@ static void updgrp_key_read(struct updgrp_key *key, const struct update_group *u
 	key->numbers.receiver_asked = peer->receiver_asked[afi][safi];
 	key->numbers.told_back = peer->told_back[afi][safi];
 
-	key->numbers.logical_group = !peer->group && peer->membership;
 	key->texts[UPDGRP_GROUP] = peer_group_name(peer);
 	key->texts[UPDGRP_EXPORT] = filter->map[RMAP_OUT].name;
 	key->texts[UPDGRP_UNSUPPRESS] = filter->usmap.name;
@@ -1404,7 +1400,6 @@ static bool update_subgroup_waits_for_bestpath(struct update_subgroup *subgrp)
 static int update_subgroup_can_merge_into(struct update_subgroup *subgrp,
 					  struct update_subgroup *target, int *subgrp_waits)
 {
-
 	if (subgrp == target)
 		return 0;
 
@@ -2042,26 +2037,9 @@ void update_group_adjust_peer(struct peer_af *paf)
 
 int update_group_adjust_soloness(struct peer *peer, int set)
 {
-	struct peer_group *group;
-	struct listnode *node, *nnode;
-
-	if (!CHECK_FLAG(peer->sflags, PEER_STATUS_GROUP)) {
-		peer_lonesoul_or_not(peer, set);
-		if (!bgp_session_held())
-			bgp_told_back_settle(peer);
-	} else {
-		if (set)
-			peer_flag_set(peer, PEER_FLAG_LONESOUL);
-		else
-			peer_flag_unset(peer, PEER_FLAG_LONESOUL);
-
-		group = peer->group;
-		for (ALL_LIST_ELEMENTS(group->peer, node, nnode, peer)) {
-			peer_lonesoul_or_not(peer, set);
-			if (!bgp_session_held())
-				bgp_told_back_settle(peer);
-		}
-	}
+	peer_lonesoul_or_not(peer, set);
+	if (!bgp_session_held())
+		bgp_told_back_settle(peer);
 	return 0;
 }
 

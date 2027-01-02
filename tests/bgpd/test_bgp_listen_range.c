@@ -286,13 +286,12 @@ static void count_no_group_case(void)
 
 	probe_call("peer_delete");
 	assert(str2sockunion("203.0.113.6", &su) == 0);
-	peer = peer_create(&su, NULL, bgp, 65030, AS_SPECIFIED, NULL, true, NULL,
-			   CONNECTION_INCOMING);
+	peer = peer_create(&su, NULL, bgp, 65030, AS_SPECIFIED, true, NULL, CONNECTION_INCOMING);
 	assert(peer);
 	SET_FLAG(peer->flags, PEER_FLAG_DYNAMIC_NEIGHBOR);
 	bgp_dynamic_neighbor_count_up(bgp);
 	probe_due("made without a group", "the count", bgp->dynamic_neighbors_count, count + 1);
-	probe_due("after it", "a group pointer", peer->group != NULL, false);
+	probe_due("after it", "a group", peer->membership != NULL, false);
 	peer_delete(peer);
 	probe_due("deleted", "the count", bgp->dynamic_neighbors_count, count);
 	probe_end_case("listen range", "a dynamic neighbor without a group gives its place back");
