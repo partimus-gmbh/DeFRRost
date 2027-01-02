@@ -8,8 +8,9 @@
  * is there by the last word that gave it, unless a later word of that word's own
  * session does not have it, or a sweep came behind that takes the session. The
  * events are the words of a session, the next session, the end of its restart
- * and a late word of the session before. The same orders with a part of zebra
- * wrong have to find that.
+ * and a late word of the session before. Whether the segment is single-active goes
+ * with the word the next hop is there by, without a next hop with the last word of
+ * all. The same orders with a part of zebra wrong have to find that.
  *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
  */
@@ -37,13 +38,22 @@ static const struct zevpn_es_vtep_word words[] = {
 	{ .es_route = true, .df_alg = PREF, .df_pref = 200 },
 	{ .next_hop = true },
 	{ .es_route = true, .df_alg = PREF, .df_pref = 100, .next_hop = true },
+	{ .es_route = true, .df_alg = PREF, .df_pref = 100, .single_active = true },
+	{ .es_route = true, .df_alg = PREF, .df_pref = 100, .next_hop = true, .single_active = true },
 };
 
 #define WORDS array_size(words)
 
-enum { NONE, ROUTE, OTHER_ROUTE, HOP, BOTH };
+enum { NONE, ROUTE, OTHER_ROUTE, HOP, BOTH, ROUTE_SINGLE, BOTH_SINGLE };
 
-enum fault { RIGHT, LATER_SESSION_TAKES, EARLIER_SESSION_GIVES, SWEEP_BY_THE_LAST_WORD };
+enum fault {
+	RIGHT,
+	LATER_SESSION_TAKES,
+	EARLIER_SESSION_GIVES,
+	SWEEP_BY_THE_LAST_WORD,
+	MODE_BY_THE_LAST_WORD,
+	SWEEP_FORGETS_THE_MODE,
+};
 
 static enum fault fault;
 
@@ -63,6 +73,8 @@ static void hear(struct zevpn_es_vtep_facts *facts, struct zevpn_es_vtep_word wo
 		facts->next_hop_session = word.session;
 	}
 	zevpn_es_vtep_hear(facts, &word);
+	if (fault == MODE_BY_THE_LAST_WORD)
+		facts->single_active = facts->single_active_said;
 }
 
 static void take_step(struct zevpn_es_vtep_facts *facts, const struct step *step)
@@ -73,7 +85,8 @@ static void take_step(struct zevpn_es_vtep_facts *facts, const struct step *step
 	}
 	if (fault == SWEEP_BY_THE_LAST_WORD && facts->session > step->cut)
 		return;
-	zevpn_es_vtep_sweep(facts, step->cut);
+	if (zevpn_es_vtep_sweep(facts, step->cut) && fault == SWEEP_FORGETS_THE_MODE)
+		facts->single_active = false;
 }
 
 static bool has(const struct zevpn_es_vtep_word *word, bool route)
@@ -111,11 +124,25 @@ static const struct zevpn_es_vtep_word *there_by(const struct step *steps, size_
 	return by;
 }
 
+/* The last word that is not a late one, NULL: none was said. */
+static const struct zevpn_es_vtep_word *last_word(const struct step *steps, size_t n)
+{
+	const struct zevpn_es_vtep_word *last = NULL;
+
+	for (size_t i = 0; i < n; i++)
+		if (!steps[i].sweep && (!last || steps[i].word.session >= last->session))
+			last = &steps[i].word;
+	return last;
+}
+
 static bool holds(const struct zevpn_es_vtep_facts *facts, const struct step *steps, size_t n)
 {
 	const struct zevpn_es_vtep_word *route = there_by(steps, n, true);
 	const struct zevpn_es_vtep_word *hop = there_by(steps, n, false);
 
+	if ((route || hop) &&
+	    facts->single_active != (hop ? hop : last_word(steps, n))->single_active)
+		return false;
 	return facts->es_route == !!route && facts->next_hop == !!hop &&
 	       facts->df_alg == (route ? route->df_alg : 0) &&
 	       facts->df_pref == (route ? route->df_pref : 0) &&
@@ -212,7 +239,20 @@ int main(void)
 	says(2, OTHER_ROUTE);
 	says(2, NONE);
 	check("a late word of the session before changes nothing", is(100, true));
-	says(3, NONE);
+	says(3, BOTH_SINGLE);
+	says(4, ROUTE);
+	check("the segment is single-active as long as the next hop of the session that said so stays",
+	      is(100, true) && facts.single_active);
+	says(4, BOTH);
+	check("the next session has the next hop too and says all-active",
+	      is(100, true) && !facts.single_active);
+	says(5, ROUTE_SINGLE);
+	check("a later session has no next hop yet, it is all-active until then",
+	      is(100, true) && !facts.single_active);
+	zevpn_es_vtep_sweep(&facts, 4);
+	check("the next hop ends with the restart, what the session said holds",
+	      is(100, false) && facts.single_active);
+	says(5, NONE);
 	check("the last fact", is(0, false) && !zevpn_es_vtep_there(&facts));
 
 	check("every order of five events", every_order());
@@ -220,5 +260,8 @@ int main(void)
 		    LATER_SESSION_TAKES);
 	check_fault("fault: a late word of the session before gives", EARLIER_SESSION_GIVES);
 	check_fault("fault: a sweep asks for the last word alone", SWEEP_BY_THE_LAST_WORD);
+	check_fault("fault: a later session without the next hop changes the mode",
+		    MODE_BY_THE_LAST_WORD);
+	check_fault("fault: the mode ends with the next hop", SWEEP_FORGETS_THE_MODE);
 	return failed;
 }
