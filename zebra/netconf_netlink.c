@@ -145,33 +145,52 @@ int netlink_netconf_change(struct nlmsghdr *h, int startup, void *arg)
 	return 0;
 }
 
-/*
- * Request info from the host OS. This only sends the request; any replies
- * are processed asynchronously.
- */
-int netlink_request_netconf(int sockfd)
+static int netlink_request_netconf(const struct netlink_table *t, struct netlink_read *rd)
 {
-	struct nlsock *nls;
 	struct {
 		struct nlmsghdr n;
 		struct netconfmsg ncm;
 		char buf[1024];
 	} req = {};
 
-	nls = kernel_netlink_nlsock_lookup(sockfd);
-
-	if (IS_ZEBRA_DEBUG_KERNEL)
-		zlog_debug("%s: nlsock %s", __func__, nls ? nls->name : "NULL");
-
-	if (nls == NULL)
-		return -1;
-
 	req.n.nlmsg_len = NLMSG_LENGTH(sizeof(struct netconfmsg));
 	req.n.nlmsg_flags = NLM_F_DUMP | NLM_F_REQUEST;
-	req.n.nlmsg_type = RTM_GETNETCONF;
-	req.ncm.ncm_family = AF_UNSPEC;
+	req.n.nlmsg_type = t->type;
+	req.ncm.ncm_family = t->family;
 
-	return netlink_request(nls, &req);
+	return netlink_request(t->nl, &req, rd);
+}
+
+/*
+ * Read the netconf settings of the interfaces, on the dplane pthread's
+ * command socket sockfd with the numbers reserved from seq
+ * (NETLINK_TABLE_TRIES of them). Their changes come as events. zebra
+ * starts with them or not at all: without them an interface with MPLS
+ * enabled counts as disabled until its next event.
+ */
+void netlink_netconf_read(int sockfd, uint32_t seq)
+{
+	const struct zebra_dplane_info dp_info = { .sock = sockfd, .seq = seq, .is_cmd = true };
+	struct netlink_table t = {
+		.what = "netconf settings",
+		.dp_info = &dp_info,
+		.seq = seq,
+		.request = netlink_request_netconf,
+		.family = AF_UNSPEC,
+		.type = RTM_GETNETCONF,
+		.filter = netlink_netconf_change,
+		.startup = true,
+	};
+	int err;
+
+	t.nl = kernel_netlink_nlsock_lookup(sockfd);
+
+	if (IS_ZEBRA_DEBUG_KERNEL)
+		zlog_debug("%s: nlsock %s", __func__, t.nl ? t.nl->name : "NULL");
+
+	err = t.nl ? netlink_table_read(&t) : -EBADF;
+	if (err)
+		netlink_startup_stop(t.what, err);
 }
 
 extern struct zebra_privs_t zserv_privs;

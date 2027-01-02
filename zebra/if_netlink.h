@@ -19,10 +19,10 @@ extern "C" {
 int netlink_interface_addr_dplane(struct nlmsghdr *h, int startup, void *arg);
 
 extern int netlink_link_change(struct nlmsghdr *h, int startup, void *arg);
-extern int interface_lookup_netlink(struct zebra_ns *zns);
+extern void interface_lookup_netlink(struct zebra_ns *zns);
 
 extern int netlink_vlan_change(struct nlmsghdr *h, int startup, void *arg);
-extern int netlink_vlan_read(struct zebra_ns *zns);
+extern void netlink_vlan_read(struct zebra_ns *zns);
 
 extern int netlink_tunnel_change(struct nlmsghdr *h, int startup, void *arg);
 
@@ -36,7 +36,7 @@ extern enum netlink_msg_status
 netlink_put_address_update_msg(struct nl_batch *bth,
 			       struct zebra_dplane_ctx *ctx);
 
-extern int netlink_tunneldump_read(struct zebra_ns *zns);
+extern void netlink_tunneldump_read(struct zebra_ns *zns);
 extern enum netlink_msg_status
 netlink_put_intf_update_msg(struct nl_batch *bth, struct zebra_dplane_ctx *ctx);
 

@@ -172,6 +172,7 @@ DECLARE_MTYPE(MSG_NATIVE_TXN_REPLY);
 DECLARE_MTYPE(MSG_NATIVE_CFG_REQ);
 DECLARE_MTYPE(MSG_NATIVE_CFG_REPLY);
 DECLARE_MTYPE(MSG_NATIVE_CFG_APPLY_REQ);
+DECLARE_MTYPE(MSG_NATIVE_CFG_INIT_DONE);
 DECLARE_MTYPE(MSG_NATIVE_CFG_APPLY_REPLY);
 DECLARE_MTYPE(MSG_NATIVE_LOCK);
 DECLARE_MTYPE(MSG_NATIVE_LOCK_REPLY);
@@ -206,6 +207,7 @@ DECLARE_MTYPE(MSG_NATIVE_COMMIT_REPLY);
 #define MGMT_MSG_CODE_CFG_REPLY	      16 /* BE only, non-public API */
 #define MGMT_MSG_CODE_CFG_APPLY_REQ   17 /* BE only, non-public API */
 #define MGMT_MSG_CODE_CFG_APPLY_REPLY 18 /* BE only, non-public API */
+#define MGMT_MSG_CODE_CFG_INIT_DONE   23 /* BE only, non-public API */
 
 /*
  * Datastores
@@ -713,6 +715,20 @@ struct mgmt_msg_cfg_reply {
  * @refer_id: The transaction ID to apply.
  */
 struct mgmt_msg_cfg_apply_req {
+	struct mgmt_msg_header;
+};
+
+/**
+ * struct mgmt_msg_cfg_init_done - The backend has its configuration.
+ *
+ * mgmtd sends it once the initial configuration of a newly connected
+ * backend is applied, or right away when there is none: a backend can then
+ * tell an empty configuration from one still on its way. A backend that
+ * rejects its initial configuration, or does not apply it in time, does not
+ * get it: mgmtd disconnects it and sends the configuration again on the
+ * next connection.
+ */
+struct mgmt_msg_cfg_init_done {
 	struct mgmt_msg_header;
 };
 
