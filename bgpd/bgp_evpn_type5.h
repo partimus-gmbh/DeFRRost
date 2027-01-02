@@ -30,7 +30,10 @@ struct bgp_evpn_type5_facts {
 	/* no EVPN instance, or it or the tenant's instance is being deleted */
 	bool ending;
 	enum bgp_evpn_type5_mode mode;
-	/* removed, kept for its history, or damped */
+	/*
+	 * No packet can go by it: not valid (its next hop is not reachable), removed,
+	 * kept for its history or damped, or its address has left the leaf
+	 */
 	bool unusable;
 	/* announces its prefix as unreachable */
 	bool unreachable;

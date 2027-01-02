@@ -2620,9 +2620,7 @@ static struct bgp_evpn_type5_facts type5_path_facts(struct bgp_evpn_type5_facts 
 						    struct bgp *bgp_vrf, afi_t afi,
 						    struct bgp_path_info *pi, bool *skipped)
 {
-	facts.unusable = CHECK_FLAG(pi->flags,
-				    BGP_PATH_REMOVED | BGP_PATH_HISTORY | BGP_PATH_DAMPED) ||
-			 bgp_evpn_outdated(pi);
+	facts.unusable = BGP_PATH_HOLDDOWN(pi) || bgp_evpn_outdated(pi);
 	facts.unreachable = bgp_path_is_upa(pi);
 	facts.suppressed = bgp_path_suppressed(pi);
 	facts.selected = bgp_path_is_selected(pi);
@@ -2714,8 +2712,8 @@ void bgp_evpn_type5_dest_deferred(struct bgp *bgp_vrf, afi_t afi, safi_t safi,
 /*
  * A setting of bgp_vrf can have changed: dest is asked, or left to a selection
  * of it that waits in the queue and chooses the successor of a selected path
- * that was removed. Asked before it, the route of the removed path would go a
- * moment before the one of its successor comes. In gateway mode nothing hangs
+ * that can not be used any more. Asked before it, the route of that path would go
+ * a moment before the one of its successor comes. In gateway mode nothing hangs
  * on the selection. The path can come back before the selection runs, so it is
  * marked: its route is not as it was written for.
  */
@@ -2723,7 +2721,7 @@ static void type5_dest_ask(struct bgp *bgp_vrf, afi_t afi, struct bgp_dest *dest
 {
 	if (type5_mode(bgp_vrf, afi) == BGP_EVPN_TYPE5_BEST_PATH &&
 	    CHECK_FLAG(dest->flags, BGP_NODE_PROCESS_SCHEDULED) && dest->selected &&
-	    CHECK_FLAG(dest->selected->flags, BGP_PATH_REMOVED)) {
+	    BGP_PATH_HOLDDOWN(dest->selected)) {
 		bgp_path_info_set_flag(dest, dest->selected, BGP_PATH_ATTR_CHANGED);
 		return;
 	}

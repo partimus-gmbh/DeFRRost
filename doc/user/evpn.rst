@@ -1020,8 +1020,8 @@ family in ``ip-prefix-routes``, see :ref:`bgp-evpn-export-policy`.
   alone, or an IPv4 one over IPv6 goes out without a gateway IP and leads to this
   VTEP: the detail show of the route says ``No gateway IP`` with the reason
   (``gatewayIPNone`` in JSON). Not exported are
-  the routes the default VRF imported from EVPN and the routes an aggregate
-  suppresses. What goes out is therefore what the table holds: the routes of
+  the routes the default VRF imported from EVPN, the routes an aggregate
+  suppresses and the paths that are not valid. What goes out is therefore what the table holds: the routes of
   the instance's ``network`` statements and of its redistribution, and the
   routes its neighbors of that family send. Keep the
   underlay prefixes out with an entry of the family's ``export-policy`` that rejects them, or
