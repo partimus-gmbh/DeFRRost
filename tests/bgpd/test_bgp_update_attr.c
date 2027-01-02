@@ -262,7 +262,9 @@ static void receive_message(uint8_t type, const uint8_t *body, size_t size)
 	stream_putc(s, type);
 	stream_put(s, body, size);
 	stream_fifo_push(connection->ibuf, s);
-	peer_connection_fifo_add_tail(&bm->connection_fifo, connection);
+	/* it is there still when bgpd yielded behind the message before */
+	if (!peer_connection_fifo_member(&bm->connection_fifo, connection))
+		peer_connection_fifo_add_tail(&bm->connection_fifo, connection);
 	event_execute(bm->master, bgp_process_packet, NULL, 0, NULL);
 	assert(!connection->ibuf->count);
 }

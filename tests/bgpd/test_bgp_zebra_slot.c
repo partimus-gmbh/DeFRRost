@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 /*
- * The slot of a destination in bgpd's queue to zebra (bgpd/bgp_zebra_slot.h).
+ * The slot of a destination in bgpd's queue to zebra, and zebra's answers
+ * (bgpd/bgp_zebra_slot.h).
  *
  * The table of the slot is checked entry by entry. Then a host is run
  * through every sequence of STEPS events: two peers' routes that come and
@@ -73,6 +74,8 @@ static struct {
 	struct bgp_zebra_slot slot;
 	enum who slot_path;
 	enum who first_path;
+	/* whose route zebra was told last, nobody's behind a withdraw */
+	enum who told;
 	/* zebra: the route it keeps for bgpd and the row it made */
 	enum who kept;
 	enum who row;
@@ -130,20 +133,24 @@ static void queue(enum who who, bool install)
 	now.slot_path = who;
 }
 
+static void tell(enum who who)
+{
+	now.told = who;
+	if (!now.down)
+		zebra_install(who);
+}
+
 static void serve(void)
 {
-	/* a withdraw names the path zebra was told last */
-	enum who told = now.slot_path;
-
-	if (!now.down) {
-		if (bgp_zebra_slot_tells_first(&now.slot, now.best == OWN)) {
-			zebra_install(now.first_path);
-			told = now.first_path;
-		}
-		if (now.slot.word == BGP_ZEBRA_WORD_INSTALL)
-			zebra_install(now.slot_path);
-		else if (now.slot.word == BGP_ZEBRA_WORD_WITHDRAW)
-			zebra_withdraw(told);
+	if (bgp_zebra_slot_tells_first(&now.slot, now.best == OWN))
+		tell(now.first_path);
+	if (now.slot.word == BGP_ZEBRA_WORD_INSTALL) {
+		tell(now.slot_path);
+	} else if (now.slot.word == BGP_ZEBRA_WORD_WITHDRAW) {
+		/* it names the path zebra was told last */
+		if (!now.down)
+			zebra_withdraw(now.told != NOBODY ? now.told : now.slot_path);
+		now.told = NOBODY;
 	}
 	memset(&now.slot, 0, sizeof(now.slot));
 }
@@ -274,20 +281,18 @@ static void table(void)
 	bool ok = true;
 
 	/* every slot and every change */
-	for (int bits = 0; bits < 3 * 8 * 8; bits++) {
+	for (int bits = 0; bits < 3 * 4 * 8; bits++) {
 		struct bgp_zebra_slot slot = {
-			.word = bits / 64,
+			.word = bits / 32,
 			.takes_row = bits & 1,
 			.first = bits & 2,
-			.first_takes_row = bits & 4,
 		};
 		const struct bgp_zebra_slot old = slot;
-		bool host = bits & 8, install = bits & 16, takes = bits & 32;
-		bool untold = old.word == BGP_ZEBRA_WORD_INSTALL;
+		bool host = bits & 4, install = bits & 8, takes = bits & 16;
 		bool kept;
 
 		/* the slots there are: the first install is a host's, only an install takes a row */
-		if ((old.takes_row && !untold) || (old.first_takes_row && !old.first) ||
+		if ((old.takes_row && old.word != BGP_ZEBRA_WORD_INSTALL) ||
 		    (old.first && !old.word) || (!host && (old.first || old.takes_row || takes)))
 			continue;
 		kept = bgp_zebra_slot_change(&slot, host, install, takes);
@@ -297,25 +302,77 @@ static void table(void)
 		/* a route zebra has no rows for has its last change alone */
 		if (!host)
 			ok &= !kept && !slot.first;
-		/*
-		 * an install that takes the row is never dropped, and one
-		 * withdrawn untold is told unless such a one is there
-		 */
-		if (host && untold && (old.takes_row || (!install && !old.first_takes_row)))
-			ok &= kept && slot.first && slot.first_takes_row == old.takes_row;
-		else
-			ok &= !kept;
-		if (!kept && old.first_takes_row)
-			ok &= slot.first && slot.first_takes_row;
+		/* an install that takes the row is never dropped, no other one is told late */
+		ok &= kept == old.takes_row;
+		ok &= slot.first == (old.first || old.takes_row);
 		ok &= !bgp_zebra_slot_tells_first(&slot, true);
 		ok &= bgp_zebra_slot_tells_first(&slot, false) == slot.first;
 	}
 	result("the slot after a change", ok);
 }
 
+/* the tables of an answer */
+
+/* Two tables that a route map names and the number of the VRF's own, 0 is that one too. */
+#define T1  1001
+#define T2  1002
+#define VRF 10
+
+static void same_table(void)
+{
+	static const struct {
+		uint32_t one, other, vrf;
+		bool same;
+	} rows[] = {
+		{ 0, 0, VRF, true },
+		{ 0, VRF, VRF, true },
+		{ VRF, VRF, VRF, true },
+		{ 0, T1, VRF, false },
+		{ T1, VRF, VRF, false },
+		{ T1, T1, VRF, true },
+		{ T1, T2, VRF, false },
+		/* bgpd does not know the number */
+		{ 0, 0, 0, true },
+		{ 0, T1, 0, true },
+		{ T1, T1, 0, true },
+		{ T1, T2, 0, false },
+	};
+	bool ok = true;
+
+	for (unsigned int i = 0; i < array_size(rows); i++) {
+		ok &= bgp_zebra_same_table(rows[i].one, rows[i].other, rows[i].vrf) == rows[i].same;
+		ok &= bgp_zebra_same_table(rows[i].other, rows[i].one, rows[i].vrf) == rows[i].same;
+	}
+	result("two numbers of a table", ok);
+}
+
+static void answers(void)
+{
+	static const uint32_t tables[] = { 0, VRF, T1, T2 };
+	bool ok = true;
+
+	for (int word = BGP_ZEBRA_WORD_NONE; word <= BGP_ZEBRA_WORD_WITHDRAW; word++)
+		for (unsigned int i = 0; i < 4 * 3 * 2; i++) {
+			/* zebra's answer has the number of the table always */
+			uint32_t asked = tables[i % 4], answer = tables[1 + i / 4 % 3];
+			bool installed = i / 12, counts;
+
+			counts = bgp_zebra_answer_counts(word, asked, VRF, answer, installed);
+			if ((asked ? asked : VRF) != answer)
+				ok &= !counts;
+			else if (installed)
+				ok &= counts == (word == BGP_ZEBRA_WORD_INSTALL);
+			else
+				ok &= counts;
+		}
+	result("zebra's answer for a table", ok);
+}
+
 int main(int argc, char **argv)
 {
 	table();
+	same_table();
+	answers();
 	for (v = variants; v < variants + array_size(variants); v++)
 		sequences();
 	return failed ? 1 : 0;
