@@ -33,12 +33,6 @@
 /* Unit programs shrink the sets, zebra's have every VLAN ID */
 _Static_assert(ZEBRA_TC_VLAN_WORDS * 64 == VLANID_MAX + 1, "a VLAN ID is in no word of the set");
 
-/* The looks of a pass, darrs of one entry for each device of its list. */
-struct dp_looks {
-	struct zebra_tc_look *looks;
-	int64_t *records;
-};
-
 /*
  * The facts of now, darrs. They are made again behind a change. The devices are
  * read once a segment or the evidence of a device asks for them: without both
@@ -63,13 +57,16 @@ static struct {
 	struct zevpn_dp_loop loop;
 	/* only zevpn_dp_evidence_step() writes it */
 	struct zevpn_dp_evidence evidence;
+	/* what earlier zebras have left. It takes nothing any more behind the stop */
+	struct zevpn_traces traces;
+	bool traces_over;
 	struct zevpn_dp_indexes indexes;
 	struct dp_facts facts;
 
 	/* the pass that runs, and the last one that ended, which pass points to */
-	struct dp_looks run;
+	struct zevpn_dp_looks run;
 	int64_t run_began;
-	struct dp_looks last;
+	struct zevpn_dp_looks last;
 	struct zevpn_dp_pass pass;
 
 	/* the plan behind the last pass, until all of it was sent */
@@ -267,34 +264,6 @@ static struct zevpn_dp_start dp_start_facts(void)
 
 /* ---- the loop ---- */
 
-static void dp_looks_free(struct dp_looks *looks)
-{
-	struct zebra_tc_look *look;
-
-	darr_foreach_p (looks->looks, look)
-		zebra_tc_look_fini(look);
-	darr_free(looks->looks);
-	darr_free(looks->records);
-}
-
-/* The place of the device in the list, -1: it is not there */
-static int dp_look_at(const struct dp_looks *looks, ifindex_t ifindex)
-{
-	int from = 0, to = darr_len(looks->looks);
-
-	while (from < to) {
-		int at = from + (to - from) / 2;
-
-		if (looks->looks[at].ifindex == ifindex)
-			return at;
-		if (looks->looks[at].ifindex < ifindex)
-			from = at + 1;
-		else
-			to = at;
-	}
-	return -1;
-}
-
 static void dp_evidence(enum zevpn_dp_evidence_event_kind kind)
 {
 	struct zevpn_dp_evidence_event event = { .kind = kind };
@@ -309,27 +278,49 @@ static void dp_listed(ifindex_t ifindex)
 		.ifindex = ifindex,
 		.record = zevpn_dev_live_incarnation(ifindex),
 	};
-	int at = dp_look_at(&dp.run, ifindex);
 
 	zevpn_dp_evidence_step(&dp.evidence, &event);
-	/* a look that is out is about the device as it was listed last */
-	if (at >= 0)
-		dp.run.records[at] = event.record;
 }
 
 static void dp_step(const struct zevpn_dp_loop_event *event);
 static void dp_bell(void);
 
+void zebra_evpn_mh_dp_trace_seen(ifindex_t ifindex, enum zevpn_trace what, bool there)
+{
+	if (!dp.traces_over)
+		zevpn_trace_seen(&dp.traces, ifindex, zevpn_dev_live_incarnation(ifindex), what,
+				 there);
+}
+
+void zebra_evpn_mh_dp_trace_written(ifindex_t ifindex, enum zevpn_trace what)
+{
+	if (!dp.traces_over)
+		zevpn_trace_written(&dp.traces, ifindex, zevpn_dev_live_incarnation(ifindex), what);
+}
+
+bool zebra_evpn_mh_dp_trace_old(ifindex_t ifindex, enum zevpn_trace what)
+{
+	return zevpn_trace_old(&dp.traces, ifindex, zevpn_dev_live_incarnation(ifindex), what);
+}
+
+bool zebra_evpn_mh_dp_trace_new(ifindex_t ifindex, enum zevpn_trace what)
+{
+	return zevpn_trace_new(&dp.traces, ifindex, zevpn_dev_live_incarnation(ifindex), what);
+}
+
+/* A look that went out for another device with that number says nothing of this one. */
+static void dp_trace_look(const struct zebra_tc_look *look, int64_t record)
+{
+	if (!look->error && look->place != ZEBRA_TC_PLACE_UNKNOWN &&
+	    zevpn_dp_looks_about(&dp.run, look->ifindex, record))
+		zebra_evpn_mh_dp_trace_seen(look->ifindex, ZEVPN_TRACE_OUT_OF_SYNC,
+					    zevpn_dp_look_out_of_sync(look));
+}
+
 static void dp_looked(struct zebra_tc_look *look, int error)
 {
 	const struct zevpn_dev_record *rec = zevpn_dev_record_of(look->ifindex);
-	struct zevpn_dp_evidence_event seen = {
-		.kind = ZEVPN_DP_EVIDENCE_LOOK,
-		.ifindex = look->ifindex,
-		.record = rec ? rec->incarnation : 0,
-		.bridge = rec && rec->kind == ZEBRA_IF_BRIDGE,
-		.look = look,
-	};
+	const int64_t record = rec ? rec->incarnation : 0;
 	struct zevpn_dp_loop_event looked = {
 		.kind = ZEVPN_DP_LOOP_LOOKED,
 		.ifindex = look->ifindex,
@@ -337,14 +328,16 @@ static void dp_looked(struct zebra_tc_look *look, int error)
 	};
 
 	look->error = error;
-	zevpn_dp_evidence_step(&dp.evidence, &seen);
+	zevpn_dp_evidence_answer(&dp.evidence, &dp.run, look, record,
+				 rec && rec->kind == ZEBRA_IF_BRIDGE);
+	dp_trace_look(look, record);
 	dp_step(&looked);
 }
 
 /* The look at the device tells a filter for each VLAN, as far as is known. */
 static bool dp_look_big(ifindex_t ifindex)
 {
-	int at = dp_look_at(&dp.last, ifindex);
+	int at = zevpn_dp_looks_at(&dp.last, ifindex);
 
 	return (at >= 0 && dp.last.looks[at].vlans) || zevpn_dp_accepts_sent(&dp.loop, ifindex);
 }
@@ -352,9 +345,10 @@ static bool dp_look_big(ifindex_t ifindex)
 /* A look that cannot be sent has answered with that, and the last answer ends the pass. */
 static bool dp_look_send(ifindex_t ifindex)
 {
+	zevpn_dp_looks_sent(&dp.run, ifindex, zevpn_dev_live_incarnation(ifindex));
 	if (zevpn_req_tc(dp.req_class, DPLANE_TC_OWN_LOOK, ifindex, NULL))
 		return true;
-	dp_looked(&dp.run.looks[dp_look_at(&dp.run, ifindex)], ENODATA);
+	dp_looked(&dp.run.looks[zevpn_dp_looks_at(&dp.run, ifindex)], ENODATA);
 	return false;
 }
 
@@ -376,10 +370,8 @@ static void dp_pass_begin(void)
 	ifindex_t *list = zevpn_dp_list(dp_facts(), &dp.evidence);
 	ifindex_t *i;
 
-	darr_foreach_p (list, i) {
-		darr_appendz(dp.run.looks)->ifindex = *i;
-		*darr_append(dp.run.records) = 0;
-	}
+	darr_foreach_p (list, i)
+		zevpn_dp_looks_add(&dp.run, *i);
 	darr_foreach_p (list, i)
 		dp_listed(*i);
 	dp.run_began = dp.now;
@@ -618,7 +610,7 @@ static void dp_pass_end(void)
 		if (es->zif && zevpn_dp_was_closed(&dp.evidence, es->zif->ifp->ifindex))
 			zebra_evpn_es_port_was_closed(es);
 
-	dp_looks_free(&dp.last);
+	zevpn_dp_looks_fini(&dp.last);
 	dp.last = dp.run;
 	memset(&dp.run, 0, sizeof(dp.run));
 	dp.pass = (struct zevpn_dp_pass){
@@ -648,8 +640,11 @@ static void dp_pass_end(void)
 		struct zebra_tc_own accept;
 		unsigned int next = 0;
 
-		if (w->op == ZEVPN_DP_PUT)
+		if (w->op == ZEVPN_DP_PUT) {
 			zevpn_dp_evidence_step(&dp.evidence, &put);
+			if (zevpn_dp_own_out_of_sync(&w->own))
+				zebra_evpn_mh_dp_trace_written(w->ifindex, ZEVPN_TRACE_OUT_OF_SYNC);
+		}
 		if (w->op != ZEVPN_DP_VLANS)
 			continue;
 		/* they are alike in what they can do */
@@ -765,7 +760,7 @@ static void dp_answered(uint32_t id, struct zebra_dplane_ctx *ctx, void *arg)
 	dp.now = dp_now();
 	switch (own->ask) {
 	case DPLANE_TC_OWN_LOOK:
-		at = dp_look_at(&dp.run, own->ifindex);
+		at = zevpn_dp_looks_at(&dp.run, own->ifindex);
 		assert(at >= 0);
 		look = &dp.run.looks[at];
 		*look = own->look;
@@ -827,8 +822,10 @@ static int dp_dev_changed(ifindex_t ifindex, const struct zevpn_dev_intake *in)
 	struct zebra_evpn_es *es;
 	struct listnode *node;
 
-	if (in->had_record && (!in->has_record || in->before.incarnation != in->after.incarnation))
+	if (in->had_record && (!in->has_record || in->before.incarnation != in->after.incarnation)) {
 		zevpn_dp_evidence_step(&dp.evidence, &ended);
+		zevpn_trace_ended(&dp.traces, ifindex);
+	}
 	for (ALL_LIST_ELEMENTS_RO(zmh_info->local_es_list, node, es))
 		if (es->zif && dp_es_has(es, ifindex, in))
 			es->dp_changes.now = ++dp.changes;
@@ -840,7 +837,7 @@ static int dp_dev_changed(ifindex_t ifindex, const struct zevpn_dev_intake *in)
 /* Somebody else wrote at the hooks of a device: a bell if the passes ask it */
 static void dp_tc_bell(ifindex_t ifindex)
 {
-	if (dp_look_at(&dp.run, ifindex) >= 0 || dp_look_at(&dp.last, ifindex) >= 0 ||
+	if (zevpn_dp_looks_at(&dp.run, ifindex) >= 0 || zevpn_dp_looks_at(&dp.last, ifindex) >= 0 ||
 	    zevpn_dp_evidence_find(&dp.evidence, ifindex))
 		dp_bell();
 }
@@ -968,12 +965,14 @@ void zebra_evpn_mh_dp_stop(void)
 	zevpn_teach_end();
 	if (dp.started)
 		zevpn_dp_loop_fini(&dp.loop);
-	dp_looks_free(&dp.run);
-	dp_looks_free(&dp.last);
+	zevpn_dp_looks_fini(&dp.run);
+	zevpn_dp_looks_fini(&dp.last);
 	zevpn_dp_sending_fini(&dp.sending);
 	darr_free(dp.big);
 	dp.big_out = IFINDEX_INTERNAL;
 	darr_free(dp.evidence.devs);
+	zevpn_traces_fini(&dp.traces);
+	dp.traces_over = true;
 	darr_free(dp.facts.devs);
 	darr_free(dp.facts.ess);
 	darr_free(dp.actives);

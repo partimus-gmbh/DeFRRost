@@ -76,7 +76,8 @@ struct zevpn_hold_wish zevpn_hold_step(struct zevpn_hold *hold, const struct zev
 {
 	const enum zevpn_hold_method method = hold_method(facts);
 	/* the kernel has gone on with a port that a zebra before had serve, as far as is known */
-	const bool serves = !hold->found && facts->mark && !facts->held_down && !facts->rows;
+	const bool serves = !hold->found && facts->served_before && !facts->held_down &&
+			    !facts->rows;
 	/*
 	 * Where all nodes serve the segment it is given up only if its host is told: one that is
 	 * not goes on sending here. Where one node does, with every method: there the service moves
@@ -93,10 +94,11 @@ struct zevpn_hold_wish zevpn_hold_step(struct zevpn_hold *hold, const struct zev
 	const bool was_given_up = hold->given_up;
 	bool held, left;
 
-	/* nothing was written before that, and no row before those that are there were read */
-	hold->old |= !hold->found && (facts->mark || facts->held_down);
-	hold->old |= !hold->looked && facts->rows;
-	hold->looked |= facts->looked;
+	hold->old |= facts->earlier;
+	/* the row comes behind the first look. A link that is gone again by then had time for a host */
+	if (!hold->read)
+		hold->link_before |= facts->carrier;
+	hold->read |= node->wait && facts->looked;
 
 	if (!node->wait || (serves && !facts->looked))
 		return wish;
@@ -123,6 +125,8 @@ struct zevpn_hold_wish zevpn_hold_step(struct zevpn_hold *hold, const struct zev
 		wish.out_of_sync = method == ZEVPN_HOLD_LACP_OUT_OF_SYNC ||
 				   (facts->rows && !facts->down);
 	}
+	wish.open_before = hold->link_before && wish.why == ZEVPN_HOLD_START &&
+			   node->wait == FIRST_WAIT && facts->looked && !hold->old && !node->old;
 	wish.short_timeout = facts->lacp && method == ZEVPN_HOLD_LACP_OUT_OF_SYNC;
 	wish.mark = facts->mark || !held;
 

@@ -48,6 +48,9 @@ extern "C" {
  *   does the node.
  * - Neither: the device is new, and so is the node if no other device has something.
  *
+ * A segment that comes to a port later finds what the running zebra has written too, for the one
+ * that was there before. That counts as nothing: its port is held as a new one is.
+ *
  * So a hold needs no write but its own, and no order of two writes. The mark of a port that was
  * served is put in front of the first release and stays for the life of the device. A port that
  * is held by the sign of a node that does not serve it (zebra_evpn_mh_signal.h) counts as held.
@@ -127,6 +130,11 @@ struct zevpn_hold_facts {
 	/* What the kernel has, asked now. What it did not answer is false. */
 	/* the port has the mark of one that was served */
 	bool mark;
+	/*
+	 * And an earlier zebra can have put it there. This one lets a port serve in the wait where
+	 * nothing holds it, and that says nothing of the segment that comes to the port next
+	 */
+	bool served_before;
 	/* a link of the port has the mark of one that zebra has set down */
 	bool held_down;
 	/*
@@ -136,10 +144,17 @@ struct zevpn_hold_facts {
 	bool looked;
 	/* each link has the row that takes it out of sync */
 	bool rows;
+	/*
+	 * One of these is at the port or at a link of it, and this zebra has not written it, not for
+	 * another segment that the port had either
+	 */
+	bool earlier;
 	/* each link is set down */
 	bool down;
 	/* the host sends by one of its links here, by what it says in LACP */
 	bool host_sends;
+	/* a link of the port has a carrier. It goes into open_before of the wish, and nowhere else */
+	bool carrier;
 	/* Where one node alone serves the segment: */
 	/* this one is announced for it, by all but the hold */
 	bool announced;
@@ -151,9 +166,7 @@ struct zevpn_hold_facts {
 struct zevpn_hold {
 	/* it is known what the port was found in */
 	bool found;
-	/* the rows of its links were read once */
-	bool looked;
-	/* it had something of an earlier zebra. What this one writes to it does not count */
+	/* it had something of an earlier zebra */
 	bool old;
 	/* the last wait in which it served, by struct zevpn_hold_node. It is not held for that one */
 	uint32_t served;
@@ -166,6 +179,10 @@ struct zevpn_hold {
 	 * nodes served is as open as what this one served alone
 	 */
 	bool open;
+	/* the rows of its links were read behind the configuration: from there on it can be held */
+	bool read;
+	/* and the port had a link before that */
+	bool link_before;
 };
 
 enum zevpn_hold_why {
@@ -206,6 +223,11 @@ struct zevpn_hold_wish {
 	bool left;
 	/* a stop would give it up, if another node serves the segment */
 	bool gives;
+	/*
+	 * For the operator alone: the port of a node that is new is held, and it had a link before
+	 * that. A host that agreed with it meanwhile lost what it sent
+	 */
+	bool open_before;
 };
 
 extern struct zevpn_hold_wish zevpn_hold_step(struct zevpn_hold *hold,

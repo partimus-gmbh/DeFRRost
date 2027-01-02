@@ -118,10 +118,25 @@ static enum zevpn_hold_method hold_setting(const struct zebra_evpn_es *es)
 	return entry ? entry->link_hold : ZEVPN_HOLD_LACP_OUT_OF_SYNC;
 }
 
+/* An earlier zebra had the port or a link of it. */
+static bool hold_earlier(const struct zebra_if *port)
+{
+	const struct zebra_if *link = NULL;
+
+	if (zebra_evpn_mh_dp_trace_old(port->ifp->ifindex, ZEVPN_TRACE_SERVED))
+		return true;
+	while ((link = zebra_evpn_port_link_next(port, link)))
+		if (zebra_evpn_mh_dp_trace_old(link->ifp->ifindex, ZEVPN_TRACE_HELD) ||
+		    zebra_evpn_mh_dp_trace_old(link->ifp->ifindex, ZEVPN_TRACE_OUT_OF_SYNC))
+			return true;
+	return false;
+}
+
 /* What is to be done for the port, by what the kernel says now. Nothing is done yet. */
 static struct zevpn_hold_facts hold_step(struct zebra_evpn_es *es, const struct zebra_if *port)
 {
 	const struct zebra_if_marks marks = zebra_if_marks(port);
+	const bool own_mark = zebra_evpn_mh_dp_trace_new(port->ifp->ifindex, ZEVPN_TRACE_SERVED);
 	const bool asked = zebra_evpn_mh_leaves();
 	struct zevpn_hold_facts facts;
 
@@ -137,11 +152,14 @@ static struct zevpn_hold_facts hold_step(struct zebra_evpn_es *es, const struct 
 		.asked_late = zebra_evpn_mh_leaves_late(),
 		.other = zebra_evpn_es_other_serves(es),
 		.mark = marks.served,
+		.served_before = marks.served && !own_mark,
 		.held_down = marks.held,
-		.looked = es->hold.looked || es->hold.no_lacp,
-		.rows = es->hold.rows,
+		.looked = es->hold.seen.looked || es->hold.no_lacp,
+		.rows = es->hold.seen.rows,
+		.earlier = hold_earlier(port),
 		.down = marks.down,
 		.announced = CHECK_FLAG(es->flags, ZEBRA_EVPNES_SERVES),
+		.carrier = marks.carrier,
 		/* a segment that is disabled is served by nobody */
 		.shut = es->hold.shut || es->entry == EVPN_ES_ENTRY_DISABLED,
 	};
@@ -240,6 +258,18 @@ static void hold_rows_tell(struct zebra_evpn_es *es)
 	zebra_evpn_mh_dp_es_changed(es);
 }
 
+/* Once for a segment at its port. Whether a host sent there is not known here. */
+static void hold_open_before_tell(struct zebra_evpn_es *es)
+{
+	const char *port = es->zif->ifp->name;
+
+	if (!es->hold.wish.open_before || es->hold.told_open_before)
+		return;
+	es->hold.told_open_before = true;
+	zlog_warn("EVPN multihoming: the port %s of Ethernet segment %s had a link before it was held, what its server sent here until now is lost. Have the system leave the links of %s down, and configure \"no shutdown\" for them: zebra sets them up when it holds the port",
+		  port, es->esi_str, port);
+}
+
 void zebra_evpn_es_hold_run(struct zebra_evpn_es *es)
 {
 	const struct zevpn_hold_wish done = es->hold.done;
@@ -253,6 +283,7 @@ void zebra_evpn_es_hold_run(struct zebra_evpn_es *es)
 	event_cancel(&es->hold.t_run);
 	facts = hold_step(es, es->zif);
 	es->hold.done = *wish;
+	hold_open_before_tell(es);
 	if (es->hold.hold.given_up != was_given_up)
 		hold_given_up_moved(es);
 	if (IS_ZEBRA_DEBUG_EVPN_MH_ES && (done.known != wish->known || done.why != wish->why ||
@@ -350,20 +381,18 @@ void zebra_evpn_es_hold_rows(const struct zebra_evpn_es *es, struct zevpn_dp_dev
 	dev->sign_known &= want.known;
 }
 
-/* False: a link was not looked at. rows: each link has the row that takes it out of sync */
-static bool hold_rows_seen(const struct zevpn_dp_view *view, const struct zebra_if *port,
-			   bool *rows)
+static struct zevpn_trace_port hold_seen(const struct zevpn_dp_view *view,
+					 const struct zebra_if *port)
 {
-	const struct zebra_if *link = NULL;
+	const struct zebra_if *link = zebra_evpn_port_link_next(port, NULL);
+	struct zevpn_trace_port seen = { .looked = true, .rows = link, .old = hold_earlier(port) };
 	bool out_of_sync;
 
-	*rows = zebra_evpn_port_link_next(port, NULL);
-	while ((link = zebra_evpn_port_link_next(port, link))) {
-		if (!zevpn_dp_link_seen(view, link->ifp->ifindex, &out_of_sync))
-			return false;
-		*rows &= out_of_sync;
+	for (; link; link = zebra_evpn_port_link_next(port, link)) {
+		seen.looked &= zevpn_dp_link_seen(view, link->ifp->ifindex, &out_of_sync);
+		seen.rows &= out_of_sync;
 	}
-	return true;
+	return seen;
 }
 
 /* Nothing opens a port that is given up again, so it is seen closed once. */
@@ -380,19 +409,15 @@ void zebra_evpn_es_hold_pass(const struct zevpn_dp_view *view, int64_t now)
 {
 	struct zebra_evpn_es *es;
 	struct listnode *node;
-	bool rows;
+	struct zevpn_trace_port seen;
 
 	for (ALL_LIST_ELEMENTS_RO(zmh_info->local_es_list, node, es)) {
 		if (!es->zif)
 			continue;
 		hold_shut_seen(es, view, now);
-		if (!hold_rows_seen(view, es->zif, &rows))
-			continue;
-		if (es->hold.looked && es->hold.rows == rows)
-			continue;
-		es->hold.looked = true;
-		es->hold.rows = rows;
-		hold_bell(es, 0);
+		seen = hold_seen(view, es->zif);
+		if (zevpn_trace_port_step(&es->hold.seen, &seen))
+			hold_bell(es, 0);
 	}
 }
 
@@ -407,6 +432,14 @@ static bool node_word(enum zapi_evpn_first_routes *word)
 		return false;
 	*word = mhh.word;
 	return true;
+}
+
+bool zebra_evpn_mh_first_routes_in(void)
+{
+	enum zapi_evpn_first_routes word;
+
+	return node_word(&word) && word != ZAPI_EVPN_FIRST_ROUTES_AWAITED &&
+	       zebra_rib_queue_evpn_empty();
 }
 
 static void load_begins(struct vty *vty)

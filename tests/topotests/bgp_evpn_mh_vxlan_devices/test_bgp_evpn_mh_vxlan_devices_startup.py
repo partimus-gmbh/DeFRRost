@@ -30,6 +30,7 @@ sys.path.append(CWD)
 # pylint: disable=C0413
 from lib import topotest  # noqa: E402
 from lib.evpn import evpn_bgp_es, evpn_zebra_es  # noqa: E402
+from lib.evpn_segment import segment_path  # noqa: E402
 from lib.mgmt_edit import config, config_loads_ok, edit_ok  # noqa: E402
 from lib.topogen import get_topogen  # noqa: E402
 
@@ -110,6 +111,10 @@ GONE = "10.0.0.9"
 NO_ROUTE = "192.0.2.9"
 BGP = "/frr-vrf:vrf[name='default']/frr-bgp:bgp"
 NEIGHBOR = BGP + "/neighbor[address='%s']"
+# a second port of leaf2 and its segment, and another segment for the first port
+ES_IF_2 = "hostbond2"
+ESI_2 = "03:44:38:39:ff:ff:01:00:00:02"
+ESI_3 = "03:44:38:39:ff:ff:01:00:00:03"
 
 
 def setup_module(mod):
@@ -826,6 +831,116 @@ def test_the_delay_is_changed_meanwhile(mode, leaf):
     port_stays(leaf, off(mode, START), 2)
     set_delay(leaf, 0)
     port_is(leaf, ON, AT_ONCE_S)
+
+
+def _segment(node, name, esi, es_mode="all-active", **settings):
+    entry = {
+        "name": name,
+        "esi": esi,
+        "interface": name,
+        "mode": es_mode,
+        "df-election": {"preference": PREFERENCE[node.name]},
+        **settings,
+    }
+    data = {"frr-services:ethernet-segment": [entry]}
+    edit_ok(node, "replace", segment_path(name), data)
+
+
+def _second_port_anew(node, its_mode="802.3ad"):
+    "With nothing at it that a zebra has written."
+    node.cmd_raises("ip link del %s; ip link del hostlink2; true" % ES_IF_2)
+    node.cmd_raises("ip link add hostlink2 type dummy")
+    node.cmd_raises("ip link add %s type bond miimon 100 mode %s" % (ES_IF_2, its_mode))
+    node.cmd_raises("ip link set hostlink2 master %s" % ES_IF_2)
+    node.cmd_raises("ip link set %s up" % ES_IF_2)
+
+
+@pytest.fixture
+def second_port(leaf):
+    "One more bond with a segment of its own. No host is behind it, and leaf2 alone has it."
+    _second_port_anew(leaf)
+    _segment(leaf, ES_IF_2, ESI_2)
+    yield ES_IF_2
+    edit_ok(leaf, "remove", segment_path(ES_IF_2))
+    leaf.cmd_raises("ip link del %s; ip link del hostlink2" % ES_IF_2)
+
+
+def test_the_segment_is_another_one_meanwhile(mode, leaf, second_port):
+    """The port gets another ESI while it is held, later than a restart would wait. What this zebra
+    has written there says nothing of an earlier one: the node is as new as before, and
+    the other ports stay held too."""
+    needs_a_hold(mode)
+
+    def _held_for():
+        shown = [evpn_zebra_es(leaf, esi) for esi in (ESI_3, ESI_2)]
+        return says(leaf)[0], [es.get("linkHeldFor") for es in shown]
+
+    _is_cut_off(leaf, mode)
+    _second_port_anew(leaf)
+    start_again(leaf, "zebra", "bgpd")
+    port_is(leaf, off(mode, START), 60)
+    topotest.sleep(NO_SESSION + 2, "a restart would wait no longer")
+    port_is(leaf, off(mode, START), 1)
+    try:
+        _segment(leaf, ES_IF, ESI_3)
+        want = (True, [START, START])
+        topotest.expect_within(_held_for, want, AT_ONCE_S, "%s is held" % second_port)
+        end = time.monotonic() + 5
+        while time.monotonic() < end:
+            assert _held_for() == want
+            topotest.sleep(0.2)
+        port_is(leaf, off(mode, START), 1, esi=ESI_3)
+    finally:
+        entry_mode("leaf2", "all-active")
+
+
+@pytest.mark.parametrize("why", ["no LACP", "the setting"])
+def test_another_segment_where_the_first_one_was_not_held(mode, leaf, second_port, why):
+    """Nothing holds the second port: it has no LACP and all nodes serve its segment, or
+    the setting of that says so. It serves, and gets the mark for it. The next segment at the port
+    is held by its links, one node serves it, or by LACP. The node is still new, and that it let the
+    port serve says nothing of routes."""
+    if mode != "802.3ad":
+        pytest.skip("one mode is enough, and it is the one where this port is not held")
+    no_lacp = why == "no LACP"
+
+    def _second(esi):
+        es = evpn_zebra_es(leaf, esi)
+        shown = json.loads(leaf.cmd_raises("ip -j link show %s" % ES_IF_2))[0]
+        served = [n for n in shown.get("altnames", []) if n.startswith("frr-served-")]
+        up = link(leaf, "hostlink2")[0]
+        return es.get("linkHeldFor"), len(served), up
+
+    if not no_lacp:
+        _segment(leaf, ES_IF_2, ESI_2, **{"link-hold": "none"})
+    _is_cut_off(leaf, mode)
+    _second_port_anew(leaf, "active-backup" if no_lacp else mode)
+    start_again(leaf, "zebra", "bgpd")
+    port_is(leaf, off(mode, START), 60)
+    topotest.expect_within(
+        functools.partial(_second, ESI_2),
+        (None, 1, True),
+        AT_ONCE_S,
+        "%s serves" % second_port,
+    )
+    _segment(leaf, ES_IF_2, ESI_3, "port-active" if no_lacp else "all-active")
+    held = (START, 1, not no_lacp)
+    topotest.expect_within(
+        functools.partial(_second, ESI_3), held, AT_ONCE_S, "%s is held" % second_port
+    )
+    end = time.monotonic() + 5
+    while time.monotonic() < end:
+        assert _second(ESI_3) == held
+        topotest.sleep(0.2)
+    # it is in no bridge: nobody is elected where one node serves, and that keeps its link down
+    set_uplink(leaf, "up")
+    port_is(leaf, ON, 60)
+    topotest.expect_within(
+        functools.partial(_second, ESI_3),
+        (None, 1, not no_lacp),
+        AT_ONCE_S,
+        "%s is not held any more" % second_port,
+    )
 
 
 #

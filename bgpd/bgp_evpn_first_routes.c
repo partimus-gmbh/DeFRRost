@@ -97,12 +97,32 @@ struct bgp_evpn_first_routes bgp_evpn_first_routes_look(struct bgp_evpn_session 
  */
 #define FIRST_ROUTES_NOBODY_MS 1000
 
+/* "In" is what this connection was told last. */
+static bool bgp_evpn_word_says_in(const struct bgp_evpn_word *word, int conn)
+{
+	return conn && word->told_conn == conn && word->told == ZAPI_EVPN_FIRST_ROUTES_IN;
+}
+
+/* All else is in. Whether a next hop is waited for, whose time begins with the first one. */
+static bool hop_holds(struct bgp_evpn_word *word, const struct bgp_evpn_word_facts *facts,
+		      uint64_t now)
+{
+	if (!facts->hop_open)
+		return false;
+	if (!word->hop_since) {
+		word->hop_since = now;
+		word->hop_conn = facts->conn;
+	}
+	return now - word->hop_since < BGP_EVPN_FIRST_ROUTES_DOWN_MS;
+}
+
 struct bgp_evpn_word_answer bgp_evpn_word_step(struct bgp_evpn_word *word,
 					       const struct bgp_evpn_word_facts *facts,
 					       uint64_t now)
 {
 	const bool in = facts->state == EVPN_FIRST_ROUTES_IN && facts->reachable &&
 			!facts->table_waits;
+	const bool said = bgp_evpn_word_says_in(word, facts->conn);
 	struct bgp_evpn_word_answer answer = { .word = ZAPI_EVPN_FIRST_ROUTES_AWAITED };
 
 	if (!facts->nobody || !facts->loaded)
@@ -111,6 +131,8 @@ struct bgp_evpn_word_answer bgp_evpn_word_step(struct bgp_evpn_word *word,
 		word->nobody_since = now;
 	if (!facts->conn || !in)
 		word->goes_conn = 0;
+	if (!in || word->hop_conn != facts->conn)
+		word->hop_since = 0;
 	if (!facts->conn)
 		return answer;
 
@@ -118,8 +140,13 @@ struct bgp_evpn_word_answer bgp_evpn_word_step(struct bgp_evpn_word *word,
 		answer.word = ZAPI_EVPN_FIRST_ROUTES_NO_NEIGHBOR;
 	else if (facts->nobody)
 		answer.rest = FIRST_ROUTES_NOBODY_MS;
-	else if (in)
+	else if (in && (said || !hop_holds(word, facts, now)))
 		answer.word = ZAPI_EVPN_FIRST_ROUTES_IN;
+	else if (in) {
+		/* the routes that come with the next hop are taken with it */
+		word->goes_conn = 0;
+		answer.rest = word->hop_since + BGP_EVPN_FIRST_ROUTES_DOWN_MS - now;
+	}
 	if (word->told_conn == facts->conn && word->told == answer.word) {
 		word->goes_conn = 0;
 		return answer;
@@ -270,6 +297,8 @@ static void word_look(struct event *event)
 
 	if (bm->terminating)
 		return;
+	if (bgp && !bgp_evpn_word_says_in(&first_routes_word, facts.conn))
+		facts.hop_open = bgp_nht_election_hop_open(bgp);
 	word_table_awaited = facts.table_waits;
 	do {
 		facts.selects = word_selects();
@@ -287,6 +316,14 @@ void bgp_evpn_first_routes_mark(void)
 {
 	word_mark();
 	bgp_evpn_df_neighbors_ask();
+}
+
+void bgp_evpn_first_routes_hop_look(void)
+{
+	const int conn = bgp_zebra_evpn_connected() ? bgp_zebra_num_connects() : 0;
+
+	if (conn && !bgp_evpn_word_says_in(&first_routes_word, conn))
+		word_mark();
 }
 
 void bgp_evpn_first_routes_table_look(bool waits)

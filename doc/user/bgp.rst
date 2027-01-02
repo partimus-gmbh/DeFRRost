@@ -3351,10 +3351,10 @@ forward BUM traffic received via the overlay network. The settings are in
    ``lowest-preference``, and all PEs of the segment need it: beside one without it the
    role goes back as before. SR OS calls it ``non-revertive`` too.
 
-   **Set it for a ``port-active`` segment whose server can be late with LACP**, as when a
-   port joins its bond only a while after the link is up. The best PE takes the role about
-   3 seconds behind its link, whatever LACP says, and the server gets nothing until LACP
-   has agreed. With ``non-revertive`` the PE that comes back stands by.
+   A ``port-active`` segment does not need it for a server that is late with LACP: the PE that
+   comes back waits until the two hear each other (:ref:`evpn-mh-lacp-up`). It is the other
+   choice there: with ``non-revertive`` the PE that comes back stands by, and the server
+   changes its link once less.
 
    A commit that sets it beside an ``evi-range`` of the same segment is refused: a port
    that comes back would give the site its own broadcasts for about 3 seconds.
@@ -3721,7 +3721,11 @@ It ends with the first of these:
   neighbor whose session does not come up is waited for until the startup delay is over,
   since it can be the one that serves. It is 10 seconds if a neighbor that is up passes on
   routes of other nodes, or if there is no route to the missing one
-  (:ref:`evpn-mh-missing-neighbor`).
+  (:ref:`evpn-mh-missing-neighbor`). And there is a route to the next hop of each ES (type 4)
+  and A-D route (type 1) that they sent: zebra hears of a PE that serves only with that. A
+  static route or an IGP can bring it later than the neighbors come, also when only zebra is
+  new. A next hop without a route is waited for 10 seconds at most, so a PE that is gone and
+  whose routes are still there holds nothing for longer.
 - No EVPN domain runs, or none of its neighbors is configured, a second after the
   configuration is read. A PE that runs without a domain and gets its first one later
   does not hold the ports of the segments that come with it.
@@ -3741,8 +3745,78 @@ keep its last routes, and those say that it serves. While its ports are held it 
 else, and nobody serves the segment until the wait for the neighbors is over.
 
 What happens later begins no new wait, also when bgpd ends or loses all its neighbors.
-The segments that are held are not announced. Between the boot and the start of zebra
-the ports are as the network configuration of the host has left them.
+The segments that are held are not announced.
+
+**zebra holds the ports when it has read its configuration, not when it starts.** Until then they
+are as the network configuration of the host has left them. If their links are up, a server
+agrees by LACP after 2 to 3 seconds, and what it sends here from then on is lost. Behind the
+begin of the start script the ports were held after 0.7 seconds with a small configuration, and
+after 27 seconds with 1,000 policies and prefix lists of 100,000 entries. zebra logs a warning for each
+segment whose port ``had a link before it was held``.
+
+So have the system make the bond and leave the links of its members down, or that of the port
+if it is no bond. The kernel sets a link up when it becomes a member, so it has to be set down
+behind that. Then zebra sets them up as soon as it holds the port:
+
+.. code-block:: frr
+
+   interface ens1f0
+    no shutdown
+
+The line is stored with the configuration. Without it zebra sets no link up.
+
+In ``port-active`` mode, a port that is no bond comes up by this line before zebra has read the segment. In
+a test it was up for 1 second, then zebra held it, set it down and logged the warning. What the server
+sends in that time is lost.
+
+To leave the links down has two costs:
+
+- **A server that has no other PE is cut off for as long as FRR does not run**, and at each boot until
+  the configuration is read.
+- With some transceivers a link needs seconds to minutes to come up, and that begins only then.
+
+``frr-hold-link@.service`` sets a link down behind its bond at each boot, before FRR starts. The Debian
+and RPM packages have the unit, and it is off until it is enabled for a member. Enable it for each
+member and not for the bond: for a bond the unit fails and leaves it as it is. With systemd-networkd
+as the one that makes the bond, for each member:
+
+.. code-block:: console
+
+   # systemctl enable frr-hold-link@ens1f0.service
+
+.. code-block:: ini
+
+   # /etc/systemd/network/20-ens1f0.network
+   [Match]
+   Name=ens1f0
+
+   [Link]
+   ActivationPolicy=manual
+
+   [Network]
+   Bond=bond1
+
+In the name of the unit a ``-`` of the link is written as it is. If the link has other characters
+than letters, digits, ``-``, ``_``, ``.`` and ``:``, take what ``systemd-escape`` makes of its name.
+
+The link is up for less than 0.1 seconds then, and a server needs 2 seconds to agree by LACP. One without
+LACP can send in that time. The unit waits 30 seconds at most, for the link to be in its bond and for
+other scripts of FRR, and FRR waits for the unit. If the link does not join a bond or a bridge, or if
+the unit cannot find out whether zebra has it, the unit fails, says why in the journal and leaves the link as
+it is. FRR starts all the same. Started while FRR runs, or while the kernel forwards for the port between two runs of it,
+the unit leaves the link as it is.
+
+The policy alone does not do it:
+
+- ``manual`` without the unit: the kernel has set the link up, and nobody sets it down.
+- ``down``: right at the boot. But a restart of systemd-networkd, ``networkctl reconfigure``, and
+  ``networkctl reload`` with a changed file for the link set it down again while it serves, and zebra
+  does not set it up a second time.
+- ``always-down``: the link goes down again as soon as zebra has set it up.
+- none: systemd-networkd sets the link up itself behind the bond, and that can come after the unit.
+
+This was run with systemd-networkd 257. With another network manager, see that nothing sets the link
+up behind the unit, and nothing sets it down later.
 
 ``show evpn`` says whether a port is held for that and whether the first routes are in.
 
@@ -3843,9 +3917,24 @@ the link on, at each boot of the PE too. Then the segment is announced all the s
 have it sooner, set the bond to a mode without LACP.
 
 This is for a port that comes up. One that is up stays announced until its link goes down,
-also when the server ends its LACP. Nothing is waited for with LACP bypass, at a segment
-that is single-active or port-active, and while no other PE of the segment is announced:
+also when the server ends its LACP. Nothing is waited for with LACP bypass, at a
+``single-active`` segment, and while no other PE of the segment is announced:
 then the server has no other way, and it uses its only link before LACP agrees.
+
+**A ``port-active`` segment is announced when the PE and the server hear each other**, half a
+second after the first LACP frames of both. The election is 3 seconds later. So the PE does not take
+the role from another one while the server is late with LACP, as when its port joins the bond
+only a while after the link is up. The link stays up meanwhile, and the other PE serves:
+
+- Neither the ES route nor another route of the segment is out before.
+- There is no limit in time. A server without LACP, below a bond of the PE with it, stays at the PE
+  that serves it. When all links of such a server come up at the same time, that is the PE that was
+  announced first, which can be another one than the preferred PE.
+- When no other PE is announced any more the wait is over at once. A PE that waits is no
+  backup yet, so the server is without a PE for up to 3 seconds more then.
+- With ``link-hold admin-down`` (:ref:`evpn-mh-link-hold`) nobody can be heard once the links are down,
+  behind 10 seconds of silence. The segment is announced then, and the PE can be elected.
+- A PE that serves keeps the role for as long as it has a link, also when the server ends its LACP.
 
 .. _evpn-mh-missing-neighbor:
 

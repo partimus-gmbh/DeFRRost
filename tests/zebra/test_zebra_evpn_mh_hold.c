@@ -75,11 +75,19 @@ enum fault {
 	FAULT_NOBODY_LOOKS,
 	FAULT_NEW_PORT_WAITS_ANEW,
 	FAULT_SETTING_TAKES_A_PORT_AWAY,
+	FAULT_OWN_WRITES_ARE_OLD,
+	FAULT_OWN_MARK_LETS_SERVE,
 	/* the uplinks */
 	FAULT_UPLINKS_NOT_SEEN,
 	FAULT_UPLINKS_BEGIN_NO_WAIT,
 	FAULT_LIMIT_FROM_THE_OUTAGE,
 	FAULT_UPLINKS_TAKEN_AWAY_BEGIN_A_WAIT,
+	/* what the operator is told of a link that was there before */
+	FAULT_LINK_BEFORE_UNTOLD,
+	FAULT_LINK_TOLD_AT_A_RESTART,
+	FAULT_LINK_TOLD_OF_THE_HOLD,
+	FAULT_LINK_IS_NOT_ASKED,
+	FAULT_LINK_COUNTS_FOR_THE_HOLD,
 	FAULT_MAX,
 };
 
@@ -132,10 +140,17 @@ static const char *const fault_names[FAULT_MAX] = {
 	[FAULT_NEW_PORT_WAITS_ANEW] = "fault: a port that comes later begins the wait anew",
 	[FAULT_SETTING_TAKES_A_PORT_AWAY] = "fault: a new setting holds a port that serves",
 	[FAULT_UPLINKS_NOT_SEEN] = "fault: a node without an uplink keeps its hosts",
+	[FAULT_OWN_WRITES_ARE_OLD] = "fault: what this zebra has written is of an earlier one",
+	[FAULT_OWN_MARK_LETS_SERVE] = "fault: the mark of this zebra lets another segment serve",
 	[FAULT_UPLINKS_BEGIN_NO_WAIT] = "fault: the ports open with the uplinks",
 	[FAULT_LIMIT_FROM_THE_OUTAGE] = "fault: the time runs while no uplink is there",
 	[FAULT_UPLINKS_TAKEN_AWAY_BEGIN_A_WAIT] =
 		"fault: an uplink that is none any more begins a wait",
+	[FAULT_LINK_BEFORE_UNTOLD] = "fault: a link that was there before is not told",
+	[FAULT_LINK_TOLD_AT_A_RESTART] = "fault: a restart tells of a link as a boot does",
+	[FAULT_LINK_TOLD_OF_THE_HOLD] = "fault: a link that comes in the hold is told of",
+	[FAULT_LINK_IS_NOT_ASKED] = "fault: a port without a link is told of",
+	[FAULT_LINK_COUNTS_FOR_THE_HOLD] = "fault: a link that was there before moves the hold",
 };
 
 static enum fault fault;
@@ -172,7 +187,12 @@ struct port {
 	/* what is around it */
 	uint8_t host_sends, other;
 	/* what the step remembers. served: in the wait that runs */
-	uint8_t found, served, given_up, kept_open;
+	uint8_t found, served, given_up, kept_open, read, link_before;
+	/*
+	 * THEIRS of what is there: an earlier zebra put it, and this one saw it first. All but the
+	 * mark is kept until the step has heard of it
+	 */
+	uint8_t theirs;
 
 	/* the second account: the routes are to be awaited in front of the first frame */
 	uint8_t owes;
@@ -187,6 +207,8 @@ struct port {
 	uint8_t refused;
 	/* it is always the same node that serves the segment, or never one */
 	uint8_t other_stays;
+	/* its links were read behind the configuration, and it had a link before that or then */
+	uint8_t was_read, was_linked;
 };
 
 struct node {
@@ -285,13 +307,40 @@ static bool port_is_held(const struct node *n, const struct port *p)
 	       (p->gave || node_cut(n) || (p->owes && !n->wait_over));
 }
 
+enum { THEIRS_MARK = 1, THEIRS_HELD = 2, THEIRS_ROWS = 4 };
+
+/* What is still there of an earlier zebra */
+static uint8_t port_theirs(const struct port *p)
+{
+	return p->theirs & ((p->mark ? THEIRS_MARK : 0) | (p->held ? THEIRS_HELD : 0) |
+			    (p->rows ? THEIRS_ROWS : 0));
+}
+
+/* An earlier zebra let it serve. A mark of the one that runs says that of no segment to come. */
+static bool port_served_before(const struct port *p)
+{
+	return port_theirs(p) & THEIRS_MARK;
+}
+
 /* What serves can have the rows, and what has something else can not serve. */
 static bool port_is_judged(const struct node *n, const struct port *p)
 {
-	return n->ready && (n->looked || p->found || !p->mark || p->held);
+	return n->ready && (n->looked || p->found || !port_served_before(p) || p->held);
 }
 
 /* ---- what the caller asks and does, with a fault in between ---- */
+
+/*
+ * The first port has a link while it is not set down. The system leaves that of the second one down
+ * until zebra sets it up, and in most pairs that of the first one too: what follows from a link
+ * is a word for the operator and no more, which link_moves_nothing() sees in all of them.
+ */
+static bool first_has_link = true;
+
+static bool port_has_link(const struct node *n, const struct port *p)
+{
+	return first_has_link && p == &n->ports[0] && !p->down;
+}
 
 static struct zevpn_hold_facts port_facts(const struct node *n, const struct port *p, bool ends)
 {
@@ -304,16 +353,23 @@ static struct zevpn_hold_facts port_facts(const struct node *n, const struct por
 		.asked_late = n->late,
 		.other = p->other,
 		.mark = p->mark,
+		.served_before = port_served_before(p),
 		.held_down = p->held,
 		.looked = n->looked,
 		.rows = n->looked && p->rows,
+		.earlier = port_theirs(p) & (n->looked ? ~0u : THEIRS_MARK | THEIRS_HELD),
 		.down = p->down,
 		.host_sends = p->host_sends,
 		/* the node counts as one that serves until the port is held */
 		.announced = p->open && !p->given_up,
 		.shut = p->gave && !p->open && !kind_shared(p),
+		.carrier = port_has_link(n, p),
 	};
 
+	if (fault == FAULT_OWN_MARK_LETS_SERVE)
+		facts.served_before = facts.mark;
+	if (fault == FAULT_OWN_WRITES_ARE_OLD)
+		facts.earlier = facts.mark || facts.held_down || facts.rows;
 	if (fault == FAULT_LONE_PORT_HELD)
 		facts.other = true;
 	if (fault == FAULT_OPEN_NOT_SEEN)
@@ -345,7 +401,7 @@ static struct zevpn_hold_facts port_facts(const struct node *n, const struct por
 	if (fault == FAULT_LINKS_DO_NOT_TELL)
 		facts.links_tell = false;
 	if (fault == FAULT_ONE_MARK_FREES_ALL && (n->ports[0].mark || n->ports[1].mark)) {
-		facts.mark = true;
+		facts.mark = facts.served_before = true;
 		facts.held_down = facts.rows = false;
 	}
 	if (fault == FAULT_HOLD_IS_NOT_FOUND)
@@ -354,7 +410,36 @@ static struct zevpn_hold_facts port_facts(const struct node *n, const struct por
 		facts.looked = true;
 	if (fault == FAULT_ROWS_ARE_NOT_FOUND)
 		facts.rows &= p->found;
+	if (fault == FAULT_LINK_IS_NOT_ASKED)
+		facts.carrier = true;
 	return facts;
+}
+
+/* Whether there was a link goes into the word for the operator, and nowhere else. */
+static void link_moves_nothing(struct zevpn_hold hold, const struct zevpn_hold_node *node,
+			       const struct zevpn_hold_facts *facts)
+{
+	struct zevpn_hold other = hold;
+	struct zevpn_hold_facts turned = *facts;
+	struct zevpn_hold_wish wish, same;
+
+	turned.carrier = !facts->carrier;
+	other.link_before = !hold.link_before;
+	wish = zevpn_hold_step(&hold, node, facts);
+	same = zevpn_hold_step(&other, node, &turned);
+	if (fault == FAULT_LINK_COUNTS_FOR_THE_HOLD)
+		same.out_of_sync &= !same.open_before;
+	other.link_before = hold.link_before;
+	same.open_before = wish.open_before;
+	check(wish.known == same.known && wish.why == same.why && wish.way == same.way &&
+		      wish.mark == same.mark && wish.out_of_sync == same.out_of_sync &&
+		      wish.down == same.down && wish.short_timeout == same.short_timeout &&
+		      wish.says == same.says && wish.left == same.left && wish.gives == same.gives,
+	      "a link that was there before changes what is done with the port");
+	check(hold.found == other.found && hold.old == other.old && hold.served == other.served &&
+		      hold.given_up == other.given_up && hold.open == other.open &&
+		      hold.read == other.read,
+	      "a link that was there before changes what is kept of the port");
 }
 
 static struct zevpn_hold_wish port_step(struct zevpn_hold *hold, const struct zevpn_hold_node *node,
@@ -363,6 +448,9 @@ static struct zevpn_hold_wish port_step(struct zevpn_hold *hold, const struct ze
 	const struct zevpn_hold before = *hold;
 	struct zevpn_hold_wish wish;
 
+	link_moves_nothing(*hold, node, facts);
+	if (fault == FAULT_LINK_TOLD_OF_THE_HOLD)
+		hold->read = false;
 	if (fault == FAULT_MODE_CLOSES && !facts->all_active)
 		hold->open &= facts->announced;
 	wish = zevpn_hold_step(hold, node, facts);
@@ -431,6 +519,11 @@ static struct zevpn_hold_wish port_step(struct zevpn_hold *hold, const struct ze
 	}
 	if (fault == FAULT_SETTING_TAKES_A_PORT_AWAY && !node->over)
 		hold->served = 0;
+	if (fault == FAULT_LINK_BEFORE_UNTOLD)
+		wish.open_before = false;
+	if (fault == FAULT_LINK_TOLD_AT_A_RESTART)
+		wish.open_before |= hold->link_before && wish.why == ZEVPN_HOLD_START &&
+				    facts->looked;
 	return wish;
 }
 
@@ -478,7 +571,16 @@ static int64_t node_step(struct zevpn_hold_node *node, struct zevpn_hold_node_fa
 static void port_forgets(struct port *p)
 {
 	p->found = p->served = p->given_up = p->kept_open = false;
+	p->read = p->link_before = false;
 	p->gave = p->open = p->refused = false;
+	p->was_read = p->was_linked = false;
+}
+
+/* What zebra had written stays, and nobody knows any more what the port was found in. */
+static void port_leaves(struct port *p)
+{
+	port_forgets(p);
+	p->owes = port_shut(p) || !port_served_before(p) || p->held;
 }
 
 /* zebra is gone. What it had written stays, and what the ports have tells what they owe. */
@@ -487,8 +589,10 @@ static void node_dies(struct node *n)
 	for (unsigned int i = 0; i < PORTS; i++) {
 		struct port *p = &n->ports[i];
 
-		port_forgets(p);
-		p->owes = port_shut(p) || !p->mark || p->held;
+		/* the next one finds it, whoever has written it */
+		p->theirs = THEIRS_MARK | THEIRS_HELD | THEIRS_ROWS;
+		p->theirs = port_theirs(p);
+		port_leaves(p);
 	}
 	n->runs = n->ready = n->looked = n->word = n->asked = n->late = n->waits = false;
 	n->since_set = n->since = n->old = n->cut_off = n->returned = n->over = false;
@@ -555,9 +659,10 @@ static void port_check(const struct node *n, const struct port *p,
 		check(wish->left == !to_give,
 		      to_give ? "the script does not wait for a port that nobody knows yet"
 			      : "the script waits for a port that is not given up");
-		check(wish->says == ZAPI_EVPN_ES_DOWN || (p->mark && !p->held),
+		check(wish->says == ZAPI_EVPN_ES_DOWN || (port_served_before(p) && !p->held),
 		      "a port is announced that nobody knows to serve");
-		check(wish->says == ZAPI_EVPN_ES_UP || !p->mark || p->held || port_shut(p),
+		check(wish->says == ZAPI_EVPN_ES_UP || !port_served_before(p) || p->held ||
+			      port_shut(p),
 		      "a port that never stopped is withdrawn");
 		return;
 	}
@@ -654,6 +759,13 @@ static void node_acts(struct node *n, const struct way *way, bool ends)
 	int64_t look_at;
 
 	node_accounts(n);
+	for (unsigned int i = 0; i < PORTS; i++) {
+		struct port *p = &n->ports[i];
+
+		if (!p->was_read)
+			p->was_linked |= port_has_link(n, p);
+		p->was_read |= n->ready && n->looked;
+	}
 	look_at = node_step(&node, facts);
 	n->waits = false;
 
@@ -664,11 +776,13 @@ static void node_acts(struct node *n, const struct way *way, bool ends)
 			.served = p->served ? was_wait : 0,
 			.given_up = p->given_up,
 			.open = p->kept_open,
+			.read = p->read,
+			.link_before = p->link_before,
 		};
 		struct zevpn_hold_wish wish, again;
 		struct zevpn_hold_facts asked;
 		struct zevpn_hold same;
-		bool refused = false, was_down = p->down || p->held;
+		bool refused = false, was_down = p->down || p->held, told;
 		const bool judged = port_is_judged(n, p);
 
 		p->refused = false;
@@ -701,6 +815,9 @@ static void node_acts(struct node *n, const struct way *way, bool ends)
 			p->host_sends = true;
 		asked = port_facts(n, p, ends);
 		wish = port_step(&hold, &node, &asked);
+		check(wish.open_before == (p->was_linked && n->looked && !n->was_touched &&
+					   !n->was_returned && wish.why == ZEVPN_HOLD_START),
+		      "the operator is told of a link at the wrong time, or not at all");
 		if (!ends)
 			port_check(n, p, &wish);
 		else
@@ -714,15 +831,31 @@ static void node_acts(struct node *n, const struct way *way, bool ends)
 			      again.why == wish.why && again.left == wish.left,
 		      "the same question has another answer");
 		check(wish.known == judged, "a verdict before all is read, or none behind it");
+		check(!hold.old || n->was_touched,
+		      "what this zebra has written counts as of an earlier one");
 
 		p->found = hold.found;
 		p->served = hold.served && hold.served == node.wait;
 		p->given_up = hold.given_up;
 		p->kept_open = hold.open;
+		if (hold.old)
+			p->theirs &= THEIRS_MARK;
+		/* what nothing can come of any more makes no state of its own */
+		told = first_has_link && (!node.wait || (!node.over && node.wait == 1));
+		p->read = hold.read && told;
+		p->was_read &= told;
+		p->link_before = hold.link_before && told;
+		p->was_linked &= told;
 		if (kind_shared(p))
 			p->open = wish.says != ZAPI_EVPN_ES_DOWN;
 		said[i] = wish.says;
 		n->waits |= !wish.left;
+		/*
+		 * The wait does not come again but with the uplinks, and then all are held. And the
+		 * segment of the second port never leaves it
+		 */
+		if (hold.found && (i || n->wait_over || n->was_returned))
+			p->theirs &= ~THEIRS_MARK;
 	}
 	check(node.over == n->wait_over || node_cut(n), "the wait is over at the wrong time");
 	check(!look_at || look_at > now, "a time that is over");
@@ -756,6 +889,7 @@ enum happens {
 	/* of the first port */
 	EV_METHOD,
 	EV_NEW_DEVICE,
+	EV_COMES_AGAIN,
 	EV_SHUT,
 	EV_MODE,
 	/* of each port */
@@ -768,6 +902,7 @@ static void port_is_new(struct port *p)
 {
 	port_forgets(p);
 	p->mark = p->held = p->down = p->rows = false;
+	p->theirs = 0;
 	p->host_sends = true;
 	p->owes = true;
 }
@@ -776,7 +911,7 @@ static void port_is_new(struct port *p)
 static bool node_event(struct node *n, unsigned int ev, const struct way *way)
 {
 	const bool was_cut = node_cut(n);
-	bool ends = false;
+	bool ends = false, owed;
 
 	writes = 0;
 	any_refused = false;
@@ -879,6 +1014,18 @@ static bool node_event(struct node *n, unsigned int ev, const struct way *way)
 			return false;
 		port_is_new(&n->ports[0]);
 		break;
+	case EV_COMES_AGAIN:
+		/* the segment has left its port and is back, as with another ESI. The port is as it was */
+		if (!n->ready || !n->ports[0].found || n->asked)
+			return false;
+		/*
+		 * What it owed the hosts in the wait that runs it still owes. Behind an outage of the
+		 * uplinks it is held as a new one: that it had served meanwhile is not kept
+		 */
+		owed = n->ports[0].owes || n->was_returned;
+		port_leaves(&n->ports[0]);
+		n->ports[0].owes |= owed;
+		break;
 	case EV_SHUT:
 		if (!n->ports[0].gave || !n->ports[0].open || kind_shared(&n->ports[0]))
 			return false;
@@ -914,7 +1061,7 @@ static bool node_event(struct node *n, unsigned int ev, const struct way *way)
 /* ---- the search ---- */
 
 /* the states that were seen: a slot has the number of one in the queue, from 1 */
-#define SLOTS  (1u << 21)
+#define SLOTS  (1u << 22)
 #define STATES (SLOTS / 2)
 static uint32_t seen[SLOTS];
 static struct node queue[STATES];
@@ -1024,22 +1171,26 @@ static bool search_event(unsigned int head, unsigned int ev, unsigned int refuse
 }
 
 /*
- * The kinds of the two ports, and whether the second one has another node. All have to be right
- * without a fault.
+ * The kinds of the two ports, whether the second one has another node, and whether the first one
+ * can have a link before it is held. All have to be right without a fault.
  */
 static const struct pair {
 	enum kind first, second;
-	bool other;
+	bool other, link;
 } pairs[] = {
-	{ KIND_LACP, KIND_LACP, false },	{ KIND_PLAIN, KIND_LACP, false },
-	{ KIND_LACP_SINGLE, KIND_LACP, false }, { KIND_PLAIN_WHOLE, KIND_LACP, false },
-	{ KIND_LACP, KIND_PLAIN_WHOLE, true },
+	{ KIND_LACP, KIND_LACP, false, false },
+	{ KIND_PLAIN, KIND_LACP, false, false },
+	{ KIND_LACP_SINGLE, KIND_LACP, false, true },
+	{ KIND_PLAIN_WHOLE, KIND_LACP, false, false },
+	{ KIND_LACP, KIND_PLAIN_WHOLE, true, false },
 };
 
 /* The pair that is searched first with a fault: that of a kind that has the fault. */
 static const unsigned int pair_of_fault[FAULT_MAX] = {
-	[FAULT_DOWN_WITHOUT_LACP] = 1,
-	[FAULT_LINKS_DO_NOT_TELL] = 3,
+	[FAULT_DOWN_WITHOUT_LACP] = 1,	      [FAULT_LINKS_DO_NOT_TELL] = 3,
+	[FAULT_LINK_BEFORE_UNTOLD] = 2,	      [FAULT_LINK_TOLD_AT_A_RESTART] = 2,
+	[FAULT_LINK_TOLD_OF_THE_HOLD] = 2,    [FAULT_LINK_IS_NOT_ASKED] = 2,
+	[FAULT_LINK_COUNTS_FOR_THE_HOLD] = 2,
 };
 
 /* Two ports. Of the first one all changes, the second one has another node or has none. */
@@ -1049,6 +1200,7 @@ static bool search_pair(const struct pair *pair)
 
 	memset(seen, 0, sizeof(seen));
 	tail = 0;
+	first_has_link = pair->link;
 	n.ports[0].kind = pair->first;
 	n.ports[1].kind = pair->second;
 	n.ports[1].other = pair->other;
@@ -1137,31 +1289,78 @@ static struct zevpn_hold_wish settle(struct zevpn_hold *hold, const struct zevpn
 static bool what_is_old(void)
 {
 	const struct zevpn_hold_node node = { .since = 1000, .wait = 1 };
+	const struct zevpn_hold_node late = { .since = 1000, .wait = 1, .over = true };
 	struct zevpn_hold_facts facts = { .lacp = true, .all_active = true };
 	struct zevpn_hold hold = {};
 
 	failed = false;
 	(void)zevpn_hold_step(&hold, &node, &facts);
 	check(hold.found && !hold.old, "a new port");
-	facts.looked = true;
-	(void)zevpn_hold_step(&hold, &node, &facts);
-	check(!hold.old, "no row was there");
-	facts.rows = facts.mark = facts.held_down = true;
+	facts.looked = facts.rows = facts.mark = facts.held_down = true;
 	(void)zevpn_hold_step(&hold, &node, &facts);
 	check(!hold.old, "what this zebra has written");
+	/* the segment has left the port and is back */
+	hold = (struct zevpn_hold){};
+	(void)zevpn_hold_step(&hold, &node, &facts);
+	check(!hold.old, "what this zebra has written for another segment");
+	facts.earlier = true;
+	(void)zevpn_hold_step(&hold, &node, &facts);
+	facts.earlier = facts.rows = facts.mark = facts.held_down = false;
+	(void)zevpn_hold_step(&hold, &node, &facts);
+	check(hold.old, "what an earlier zebra has written, and it is gone");
+
+	/* a mark alone, in the wait and behind it. Its own setting holds the port, or nothing does */
+	facts.mark = true;
+	hold = (struct zevpn_hold){};
+	check(zevpn_hold_step(&hold, &node, &facts).why == ZEVPN_HOLD_START,
+	      "the mark of this one");
+	facts.served_before = true;
+	hold = (struct zevpn_hold){};
+	check(zevpn_hold_step(&hold, &node, &facts).why == ZEVPN_HOLD_NOT, "of an earlier one");
+	hold = (struct zevpn_hold){};
+	check(zevpn_hold_step(&hold, &late, &facts).why == ZEVPN_HOLD_NOT, "behind the wait");
+	return !failed;
+}
+
+/* What the operator is told of a link that was there before the port of a new node was held. */
+static bool what_is_told(void)
+{
+	const struct zevpn_hold_node unread = {}, node = { .since = 1000, .wait = 1 };
+	struct zevpn_hold_facts facts = { .lacp = true, .all_active = true, .carrier = true };
+	struct zevpn_hold hold = {};
+
+	failed = false;
+	(void)zevpn_hold_step(&hold, &unread, &facts);
+	facts.carrier = false;
+	(void)zevpn_hold_step(&hold, &unread, &facts);
+	check(!zevpn_hold_step(&hold, &node, &facts).open_before,
+	      "a verdict before the rows are read");
+	/* the first look at the rows shows the one that the step has asked for */
+	facts.looked = facts.rows = true;
+	check(zevpn_hold_step(&hold, &node, &facts).open_before, "a link that is gone again");
+	facts.earlier = true;
+	check(!zevpn_hold_step(&hold, &node, &facts).open_before, "a node that was restarted");
 
 	hold = (struct zevpn_hold){};
-	facts = (struct zevpn_hold_facts){ .lacp = true };
+	facts.earlier = false;
+	(void)zevpn_hold_step(&hold, &unread, &facts);
 	(void)zevpn_hold_step(&hold, &node, &facts);
-	facts.looked = facts.rows = true;
+	facts.carrier = true;
+	check(!zevpn_hold_step(&hold, &node, &facts).open_before, "a link that came in the hold");
+
+	/* the port came behind the configuration, and nothing holds it before the rows were read */
+	hold = (struct zevpn_hold){};
+	facts.looked = facts.rows = false;
 	(void)zevpn_hold_step(&hold, &node, &facts);
-	check(hold.old, "a row that the first look shows");
-	for (unsigned int i = 0; i < 2; i++) {
-		hold = (struct zevpn_hold){};
-		facts = (struct zevpn_hold_facts){ .lacp = true, .mark = !i, .held_down = i };
-		(void)zevpn_hold_step(&hold, &node, &facts);
-		check(hold.old, "a mark");
-	}
+	facts.looked = true;
+	facts.carrier = false;
+	check(zevpn_hold_step(&hold, &node, &facts).open_before, "a port that came late");
+	hold = (struct zevpn_hold){};
+	facts.looked = false;
+	(void)zevpn_hold_step(&hold, &node, &facts);
+	facts.looked = facts.carrier = true;
+	check(zevpn_hold_step(&hold, &node, &facts).open_before,
+	      "a link that came before the look");
 	return !failed;
 }
 
@@ -1282,6 +1481,7 @@ static bool by_hand(void)
 	node = (struct zevpn_hold_node){};
 	both = alone = (struct zevpn_hold){};
 	shared.asked = lone.asked = shared.other = false;
+	shared.served_before = lone.served_before = true;
 	all.routes_in = false;
 	all.old = true;
 	check(zevpn_hold_node_step(&node, &all, 500000) == 510000, "a restart waits 10 s");
@@ -1332,6 +1532,9 @@ int main(int argc, char **argv)
 	if (failed)
 		printf("  %s\n", failed_why);
 	failures += report("what is of an earlier zebra", what_is_old());
+	if (failed)
+		printf("  %s\n", failed_why);
+	failures += report("what is told of a link that was there before", what_is_told());
 	if (failed)
 		printf("  %s\n", failed_why);
 	failures += report("what bgpd hears", what_is_said());

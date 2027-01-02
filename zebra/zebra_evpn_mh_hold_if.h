@@ -10,6 +10,7 @@
 #include <stdbool.h>
 
 #include "zebra/zebra_evpn_mh_hold.h"
+#include "zebra/zebra_evpn_mh_trace.h"
 #include "zebra/zserv.h"
 
 #ifdef __cplusplus
@@ -37,8 +38,8 @@ struct zebra_evpn_es_hold {
 	enum zevpn_hold_method method;
 	/* the last answer of the kernel: the port is no bond that speaks LACP. None yet: it is */
 	bool no_lacp;
-	/* a pass over the filters has read the rows of each link, and what it saw */
-	bool looked, rows;
+	/* what the passes over the filters have seen */
+	struct zevpn_trace_port seen;
 	struct zevpn_hold hold;
 	/* what the last step wants, and what was last carried out */
 	struct zevpn_hold_wish wish, done;
@@ -48,6 +49,8 @@ struct zebra_evpn_es_hold {
 	bool host_sends, shut;
 	/* what zebra_evpn_es_hold_ends_up() said when it was last asked whether it counts as up */
 	bool rise_held;
+	/* the operator was told that the port had a link before it was held */
+	bool told_open_before;
 	/* errno of the last write of the mark, 0: it went well */
 	int mark_error;
 	struct event *t_run;
@@ -96,6 +99,11 @@ extern void zebra_evpn_es_hold_pass(const struct zevpn_dp_view *view, int64_t no
  * verdict on the uplinks, the delay, the word of bgpd.
  */
 extern void zebra_evpn_mh_hold_look(void);
+/*
+ * bgpd that is connected has heard its neighbors, or has none, and what it said of them is done.
+ * So the other nodes of the segments are known.
+ */
+extern bool zebra_evpn_mh_first_routes_in(void);
 extern void zebra_evpn_mh_hold_init(void);
 extern void zebra_evpn_mh_hold_fini(void);
 

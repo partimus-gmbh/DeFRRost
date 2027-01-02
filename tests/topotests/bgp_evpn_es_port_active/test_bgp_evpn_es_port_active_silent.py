@@ -46,6 +46,7 @@ from port_active import (
     forwards,
     host_uses,
     lab,
+    links_come_back,
     one_serves,
     partner_state,
     signalled,
@@ -106,14 +107,15 @@ def firmware_runs():
         net.cmd_raises("ip link set %s nomaster" % member)
         net.cmd_raises("ip link set %s down" % member)
     within(5, seen_down, "the leaves see the links go")
-    for member in MEMBER.values():
-        net.cmd_raises("ip link set %s up" % member)
+    links_come_back(lambda leaf: net.cmd_raises("ip link set %s up" % MEMBER[leaf]))
 
 
-def system_runs():
-    for member in MEMBER.values():
+def system_runs(leaves=tuple(MEMBER)):
+    "The links to these leaves are in the bond of the server."
+    for leaf in leaves:
         for words in ("down", "master bond0"):
-            get_topogen().net["hm"].cmd_raises("ip link set %s %s" % (member, words))
+            command = "ip link set %s %s" % (MEMBER[leaf], words)
+            get_topogen().net["hm"].cmd_raises(command)
 
 
 def link_is_up():
@@ -201,10 +203,12 @@ def goes_down():
 def test_the_setting_asks_for_links_that_are_down():
     "Until this node serves, whoever speaks meanwhile. Or until the setting changes."
     goes_down()
-    system_runs()
+    # that to leaf1 goes down for a moment when it joins, and leaf2 can serve then
+    system_runs(["leaf2"])
     for _ in range(10):
         assert not link_is_up(), "the link is up again"
         topotest.sleep(1, "the server speaks LACP, and has no link to leaf2")
+    system_runs(["leaf1"])
     link_hold_ok(get_topogen().gears["leaf2"], None)
     within(SOON, two_links, "the server has both links, and uses that to leaf1")
 

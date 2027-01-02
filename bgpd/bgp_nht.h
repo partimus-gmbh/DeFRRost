@@ -251,10 +251,16 @@ extern uint64_t bgp_nht_registration_id(const struct bgp_nexthop_cache *bnc);
  */
 extern const struct bgp_nexthop_cache *bgp_nht_question_open(struct bgp *bgp);
 /*
- * The same, for the entries with a path that the election of a forwarder goes by: since when
- * the one that waits longest has such a path, in ms of monotime_ns(), 0 for none.
+ * For the next hops with a path that the election of a forwarder goes by, and no answer of the
+ * zebra that is connected now, whether it was asked already or not: since when the one that
+ * waits longest has such a path, in ms of monotime_ns(), 0 for none.
  */
 extern uint64_t bgp_nht_election_waits_since(struct bgp *bgp);
+/*
+ * Whether one of these has no answer of the zebra that is connected, or there is no route to it:
+ * the node behind it is not told to zebra.
+ */
+extern bool bgp_nht_election_hop_open(struct bgp *bgp);
 
 /*
  * The entry leaves the request it holds, if any: the last entry that leaves

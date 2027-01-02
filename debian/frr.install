@@ -1,3 +1,4 @@
+debian/frr-hold-link@.service usr/lib/systemd/system
 debian/frr.conf usr/lib/tmpfiles.d
 etc/
 tools/etc/frr/frr.conf etc/frr/

@@ -187,6 +187,7 @@ zebra_zebra_SOURCES = \
 	zebra/zebra_evpn_mh_dp_fsm.c \
 	zebra/zebra_evpn_mh_hosts.c \
 	zebra/zebra_evpn_mh_hold.c \
+	zebra/zebra_evpn_mh_trace.c \
 	zebra/zebra_evpn_mh_hold_if.c \
 	zebra/zebra_evpn_mh_leave.c \
 	zebra/zebra_evpn_mh_leave_if.c \
@@ -369,6 +370,7 @@ nobase_pkginclude_HEADERS += \
 	zebra/zebra_evpn_mh_dp_fsm.h \
 	zebra/zebra_evpn_mh_hosts.h \
 	zebra/zebra_evpn_mh_hold.h \
+	zebra/zebra_evpn_mh_trace.h \
 	zebra/zebra_evpn_mh_hold_if.h \
 	zebra/zebra_evpn_mh_leave.h \
 	zebra/zebra_evpn_mh_leave_if.h \
