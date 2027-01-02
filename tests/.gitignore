@@ -26,6 +26,7 @@ frr_northbound*
 /bgpd/test_bgp_copy_link
 /bgpd/test_bgp_vpn_export_plan
 /bgpd/test_bgp_gr_evpn_wait
+/bgpd/test_bgp_gr_timers
 /bgpd/test_bgp_model_evpn_claims
 /bgpd/test_bgp_model_evpn_rd_wait
 /bgpd/test_bgp_model_evpn_zebra
@@ -89,10 +90,14 @@ frr_northbound*
 /isisd/test_isis_cfg_hold
 /pathd/test_srte_policy_name
 /isisd/test_isis_lspdb
+/isisd/test_isis_pdu_counter
 /isisd/test_isis_remove_excess_adjs
 /isisd/test_isis_spf
+/isisd/test_isis_te
+/isisd/test_isis_tilfa_max_metric
 /isisd/test_isis_tlv_ext_reach
 /isisd/test_isis_vertex_queue
+/ldpd/test_ldp_label_message
 /lib/cli/test_cli
 /lib/cli/test_cli_clippy.c
 /lib/cli/test_commands
@@ -124,6 +129,8 @@ frr_northbound*
 /lib/test_checksum
 /lib/test_frrscript
 /lib/test_darr
+/lib/test_event_execute_threads
+/lib/test_tmp_paths
 /lib/test_frrlua
 /lib/test_frrstr_xpath
 /lib/test_graph
@@ -176,7 +183,10 @@ frr_northbound*
 /lib/test_zmq
 /ospfd/test_ospf_asbr_summary
 /ospfd/test_ospf_routemap_metric
+/ospfd/test_ospf_summary_lsid
+/ospfd/test_ospf_te
 /ospf6d/test_grace_lsa
+/ospf6d/test_lsa_type
 /ospf6d/test_lsdb
 /ospf6d/test_lsdb_clippy.c
 /pimd/test_mld_query

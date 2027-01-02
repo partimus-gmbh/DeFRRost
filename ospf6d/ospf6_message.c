@@ -75,21 +75,34 @@ const uint16_t ospf6_packet_minlen[OSPF6_MESSAGE_TYPE_ALL] = {
 	OSPF6_LS_UPD_MIN_SIZE,
 	OSPF6_LS_ACK_MIN_SIZE};
 
-/* Minimum (besides the standard LSA header) lengths for LSAs of particular
-   types, offset is the "LSA function code" portion of "LSA type" field. */
-const uint16_t ospf6_lsa_minlen[OSPF6_LSTYPE_SIZE] = {
-	0,
-	/* 0x2001 */ OSPF6_ROUTER_LSA_MIN_SIZE,
-	/* 0x2002 */ OSPF6_NETWORK_LSA_MIN_SIZE,
-	/* 0x2003 */ OSPF6_INTER_PREFIX_LSA_MIN_SIZE,
-	/* 0x2004 */ OSPF6_INTER_ROUTER_LSA_FIX_SIZE,
-	/* 0x4005 */ OSPF6_AS_EXTERNAL_LSA_MIN_SIZE,
-	/* 0x2006 */ 0,
-	/* 0x2007 */ OSPF6_AS_EXTERNAL_LSA_MIN_SIZE,
-	/* 0x0008 */ OSPF6_LINK_LSA_MIN_SIZE,
-	/* 0x2009 */ OSPF6_INTRA_PREFIX_LSA_MIN_SIZE,
-	/* 0x200a */ 0,
-	/* 0x000b */ OSPF6_GRACE_LSA_MIN_SIZE};
+/*
+ * Minimum length of an LSA (besides the standard LSA header) by its whole LS
+ * type in host byte order, 0 for a type that is not known.
+ */
+static unsigned int ospf6_lsa_minlen(uint16_t lsatype)
+{
+	switch (lsatype) {
+	case OSPF6_LSTYPE_ROUTER:
+		return OSPF6_ROUTER_LSA_MIN_SIZE;
+	case OSPF6_LSTYPE_NETWORK:
+		return OSPF6_NETWORK_LSA_MIN_SIZE;
+	case OSPF6_LSTYPE_INTER_PREFIX:
+		return OSPF6_INTER_PREFIX_LSA_MIN_SIZE;
+	case OSPF6_LSTYPE_INTER_ROUTER:
+		return OSPF6_INTER_ROUTER_LSA_FIX_SIZE;
+	case OSPF6_LSTYPE_AS_EXTERNAL:
+	case OSPF6_LSTYPE_TYPE_7:
+		return OSPF6_AS_EXTERNAL_LSA_MIN_SIZE;
+	case OSPF6_LSTYPE_LINK:
+		return OSPF6_LINK_LSA_MIN_SIZE;
+	case OSPF6_LSTYPE_INTRA_PREFIX:
+		return OSPF6_INTRA_PREFIX_LSA_MIN_SIZE;
+	case OSPF6_LSTYPE_GRACE_LSA:
+		return OSPF6_GRACE_LSA_MIN_SIZE;
+	default:
+		return 0;
+	}
+}
 
 /* print functions */
 
@@ -1251,16 +1264,13 @@ static unsigned ospf6_lsa_examin(struct ospf6_lsa_header *lsah,
 	struct ospf6_as_external_lsa *as_external_lsa;
 	struct ospf6_link_lsa *link_lsa;
 	unsigned exp_length;
-	uint8_t ltindex;
 	uint16_t lsatype;
 
 	/* In case an additional minimum length constraint is defined for
 	   current
 	   LSA type, make sure that this constraint is met. */
 	lsatype = ntohs(lsah->type);
-	ltindex = lsatype & OSPF6_LSTYPE_FCODE_MASK;
-	if (ltindex < OSPF6_LSTYPE_SIZE && ospf6_lsa_minlen[ltindex]
-	    && lsalen < ospf6_lsa_minlen[ltindex] + OSPF6_LSA_HEADER_SIZE) {
+	if (lsalen < ospf6_lsa_minlen(lsatype) + OSPF6_LSA_HEADER_SIZE) {
 		zlog_warn("%s: undersized (%u B) LSA", __func__, lsalen);
 		return MSG_NG;
 	}

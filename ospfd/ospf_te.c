@@ -1678,6 +1678,10 @@ static struct ls_vertex *get_vertex(struct ls_ted *ted, struct ospf_lsa *lsa)
 		snprintfrr(lnode->name, MAX_NAME_LENGTH, "%pI4",
 			   &lnid.id.ip.addr);
 		vertex = ls_vertex_add(ted, lnode);
+		if (!vertex) {
+			ls_node_del(lnode);
+			return NULL;
+		}
 	}
 
 	if (IS_LSA_SELF(lsa))
@@ -1855,6 +1859,10 @@ static void ospf_te_update_subnet(struct ls_ted *ted, struct ls_vertex *vertex, 
 		SET_FLAG(ls_pref->flags, LS_PREF_METRIC);
 		/* and add it to the TED */
 		subnet = ls_subnet_add(ted, ls_pref);
+		if (!subnet) {
+			ls_prefix_del(ls_pref);
+			return;
+		}
 	}
 
 	ote_debug("    |- %s subnet (%s:%u:%u)%pFX with metric %d",
@@ -1866,14 +1874,109 @@ static void ospf_te_update_subnet(struct ls_ted *ted, struct ls_vertex *vertex, 
 	subnet->status = SYNC;
 }
 
+/* OSPF instance of an LSA. One with AS flooding scope has no area. */
+static struct ospf *lsa_to_ospf(const struct ospf_lsa *lsa)
+{
+	return lsa->area ? lsa->area->ospf : ospf_lookup_by_vrf_id(lsa->vrf_id);
+}
+
+/* Router LSA of a router in one area, NULL if there is none or it is withdrawn */
+static struct ospf_lsa *area_router_lsa(const struct ospf_area *area, struct in_addr router)
+{
+	struct ospf_lsa *lsa;
+
+	if (!area->lsdb)
+		return NULL;
+
+	lsa = ospf_lsdb_lookup_by_id(area->lsdb, OSPF_ROUTER_LSA, router, router);
+	return lsa && !IS_LSA_MAXAGE(lsa) ? lsa : NULL;
+}
+
 /**
- * Delete Subnet that correspond to the given IPv4 address and export deletion
- * information before removal. Prefix length is fixed to IPV4_MAX_BITLEN.
+ * Check if a Router LSA has a point-to-point link with this local address, or
+ * a stub link for this host address.
  *
+ * @param lsa	Router LSA
+ * @param type	LSA_LINK_TYPE_POINTOPOINT or LSA_LINK_TYPE_STUB
+ * @param addr	IPv4 address
+ *
+ * @return	true if there is such a link
+ */
+static bool router_lsa_has_link(const struct ospf_lsa *lsa, uint8_t type, struct in_addr addr)
+{
+	const struct router_lsa *rl = (const struct router_lsa *)lsa->data;
+	const struct router_link *rlnk = &rl->link[0];
+	int len = lsa->size - OSPF_LSA_HEADER_SIZE - OSPF_ROUTER_LSA_MIN_SIZE;
+	int links = ntohs(rl->links);
+
+	for (int i = 0; i < links && len > 0; i++) {
+		if (rlnk->type == type) {
+			if (type == LSA_LINK_TYPE_POINTOPOINT &&
+			    IPV4_ADDR_SAME(&rlnk->link_data, &addr))
+				return true;
+			if (type == LSA_LINK_TYPE_STUB && IPV4_ADDR_SAME(&rlnk->link_id, &addr) &&
+			    ip_masklen(rlnk->link_data) == IPV4_MAX_BITLEN)
+				return true;
+		}
+		len -= (OSPF_ROUTER_LSA_LINK_SIZE + (rlnk->tos * 4));
+		rlnk = OSPF_ROUTER_LINK_NEXT(rlnk);
+	}
+
+	return false;
+}
+
+/* The same for the Router LSAs a router has in all areas: the TED has one Vertex for them. */
+static bool router_has_link(const struct ospf *ospf, struct in_addr router, uint8_t type,
+			    struct in_addr addr)
+{
+	const struct ospf_area *area;
+	const struct ospf_lsa *lsa;
+	struct listnode *node;
+
+	if (!ospf)
+		return false;
+
+	for (ALL_LIST_ELEMENTS_RO(ospf->areas, node, area)) {
+		lsa = area_router_lsa(area, router);
+		if (lsa && router_lsa_has_link(lsa, type, addr))
+			return true;
+	}
+
+	return false;
+}
+
+/* Check if an LSA still gives the Subnet of a host address. */
+static bool subnet_is_held(const struct ospf *ospf, struct ls_ted *ted,
+			   const struct ls_subnet *subnet)
+{
+	struct in_addr router = subnet->vertex->node->adv.id.ip.addr;
+	struct in_addr addr = subnet->key.u.prefix4;
+	struct ls_edge_key key = { .family = AF_INET, .k.addr = addr };
+	const struct ls_edge *edge;
+
+	/* Prefix SID of an Extended Prefix LSA */
+	if (CHECK_FLAG(subnet->ls_pref->flags, LS_PREF_SR))
+		return true;
+
+	/* Local address of an Inter-AS link */
+	edge = ls_find_edge_by_key(ted, key);
+	if (edge && CHECK_FLAG(edge->attributes->flags, LS_ATTR_REMOTE_AS))
+		return true;
+
+	return router_has_link(ospf, router, LSA_LINK_TYPE_POINTOPOINT, addr) ||
+	       router_has_link(ospf, router, LSA_LINK_TYPE_STUB, addr);
+}
+
+/**
+ * Delete the Subnet that corresponds to the given IPv4 address, unless another
+ * LSA still gives it, and export deletion information before removal. Prefix
+ * length is fixed to IPV4_MAX_BITLEN.
+ *
+ * @param ospf	OSPF instance of the withdrawn LSA
  * @param ted	Links State Database
  * @param addr	IPv4 address
  */
-static void ospf_te_delete_subnet(struct ls_ted *ted, struct in_addr addr)
+static void ospf_te_release_subnet(const struct ospf *ospf, struct ls_ted *ted, struct in_addr addr)
 {
 	struct prefix p;
 	struct ls_subnet *subnet;
@@ -1882,21 +1985,54 @@ static void ospf_te_delete_subnet(struct ls_ted *ted, struct in_addr addr)
 	p.family = AF_INET;
 	p.prefixlen = IPV4_MAX_BITLEN;
 	p.u.prefix4 = addr;
+	subnet = ls_find_subnet(ted, &p);
+	if (!subnet || subnet_is_held(ospf, ted, subnet))
+		return;
+
 	ote_debug("  |- Delete Subnet info. for Prefix (%s:%u:%u)%pFX",
 		  OSPF_DEBUG_VRF_ID(VRF_DEFAULT), &p);
-	subnet = ls_find_subnet(ted, &p);
+	subnet->status = DELETE;
+	ospf_te_export(LS_MSG_TYPE_PREFIX, subnet);
+	ls_subnet_del_all(ted, subnet);
+}
 
-	/* Remove subnet if found */
-	if (subnet) {
-		subnet->status = DELETE;
-		ospf_te_export(LS_MSG_TYPE_PREFIX, subnet);
-		ls_subnet_del_all(ted, subnet);
+/* What only a TE LSA gives an Edge. Its two addresses name the link and are not among it. */
+#define LS_ATTR_TE_LSA                                                                            \
+	(LS_ATTR_TE_METRIC | LS_ATTR_ADM_GRP | LS_ATTR_LOCAL_ID | LS_ATTR_NEIGH_ID |              \
+	 LS_ATTR_MAX_BW | LS_ATTR_MAX_RSV_BW | LS_ATTR_UNRSV_BW | LS_ATTR_REMOTE_AS |             \
+	 LS_ATTR_REMOTE_ADDR | LS_ATTR_REMOTE_ADDR6 | LS_ATTR_DELAY | LS_ATTR_MIN_MAX_DELAY |     \
+	 LS_ATTR_JITTER | LS_ATTR_PACKET_LOSS | LS_ATTR_AVA_BW | LS_ATTR_RSV_BW | LS_ATTR_USE_BW)
+
+/**
+ * Export an Edge that lost the part one LSA gave it. The metric is the part of
+ * the Router LSA, the Adjacency SIDs are that of the Extended Link LSA. The
+ * Edge is removed with the last part, its Subnet as soon as no LSA gives it.
+ *
+ * @param ospf	OSPF instance of the withdrawn LSA
+ * @param ted	Link State Traffic Engineering Database
+ * @param edge	Link State Edge, may be freed
+ */
+static void ospf_te_release_edge(const struct ospf *ospf, struct ls_ted *ted, struct ls_edge *edge)
+{
+	ospf_te_release_subnet(ospf, ted, edge->attributes->standard.local);
+
+	if (CHECK_FLAG(edge->attributes->flags,
+		       LS_ATTR_METRIC | LS_ATTR_TE_LSA | LS_ATTR_ADJ_SID | LS_ATTR_BCK_ADJ_SID)) {
+		edge->status = UPDATE;
+		ospf_te_export(LS_MSG_TYPE_ATTRIBUTES, edge);
+		edge->status = SYNC;
+		return;
 	}
+
+	ote_debug("  |- Delete Edge %pI4", &edge->attributes->standard.local);
+	edge->status = DELETE;
+	ospf_te_export(LS_MSG_TYPE_ATTRIBUTES, edge);
+	ls_edge_del_all(ted, edge);
 }
 
 /**
  * Parse Router LSA. This function will create or update corresponding Vertex,
- * Edge and Subnet.
+ * Edge and Subnet, and take the metric off the Edges the router no longer names.
  *
  * @param ted	Link State Traffic Engineering Database
  * @param lsa	OSPF Link State Advertisement
@@ -1909,6 +2045,8 @@ static int ospf_te_parse_router_lsa(struct ls_ted *ted, struct ospf_lsa *lsa)
 	const struct router_link *rlnk;
 	enum ls_node_type type;
 	struct ls_vertex *vertex;
+	struct ls_edge *edge;
+	struct listnode *node, *nnode;
 	int i, len, links;
 
 	/* Sanity Check */
@@ -1920,6 +2058,8 @@ static int ospf_te_parse_router_lsa(struct ls_ted *ted, struct ospf_lsa *lsa)
 
 	/* Get vertex from LSA Advertise Router ID */
 	vertex = get_vertex(ted, lsa);
+	if (!vertex)
+		return -1;
 
 	/* Set Node type information if it has changed */
 	rl = (struct router_lsa *)lsa->data;
@@ -1990,6 +2130,20 @@ static int ospf_te_parse_router_lsa(struct ls_ted *ted, struct ospf_lsa *lsa)
 		len -= (OSPF_ROUTER_LSA_LINK_SIZE + (rlnk->tos * 4));
 	}
 
+	/* The LSA is in the LSDB, its former instance is not. */
+	for (ALL_LIST_ELEMENTS(vertex->outgoing_edges, node, nnode, edge)) {
+		struct ls_attributes *attr = edge->attributes;
+
+		if (!CHECK_FLAG(attr->flags, LS_ATTR_METRIC) ||
+		    router_has_link(lsa->area->ospf, lsa->data->adv_router,
+				    LSA_LINK_TYPE_POINTOPOINT, attr->standard.local))
+			continue;
+
+		attr->metric = 0;
+		UNSET_FLAG(attr->flags, LS_ATTR_METRIC);
+		ospf_te_release_edge(lsa->area->ospf, ted, edge);
+	}
+
 	return 0;
 }
 
@@ -2033,6 +2187,33 @@ static int ospf_te_delete_router_lsa(struct ls_ted *ted, struct ospf_lsa *lsa)
 	return 0;
 }
 
+/* The router that advertised the Inter-AS edge is an ASBR, and its address a Subnet. */
+static void ospf_te_update_local_asbr(struct ls_ted *ted, struct ls_edge *edge)
+{
+	struct ls_vertex *vertex = edge->source;
+	struct ls_node *lnode = vertex->node;
+	struct prefix p = {
+		.family = AF_INET,
+		.prefixlen = IPV4_MAX_BITLEN,
+		.u.prefix4 = edge->attributes->standard.local,
+	};
+
+	if (!CHECK_FLAG(lnode->flags, LS_NODE_TYPE) || lnode->type != ASBR) {
+		lnode->type = ASBR;
+		SET_FLAG(lnode->flags, LS_NODE_TYPE);
+		if (vertex->status != NEW)
+			vertex->status = UPDATE;
+	}
+
+	/* Export it if needed */
+	if (vertex->status == NEW || vertex->status == UPDATE) {
+		ospf_te_export(LS_MSG_TYPE_NODE, vertex);
+		vertex->status = SYNC;
+	}
+
+	ospf_te_update_subnet(ted, vertex, &p, edge->attributes->standard.te_metric);
+}
+
 /**
  * Create or update Remote Vertex that corresponds to the remote ASBR of the
  * foreign network if Edge is associated to an Inter-AS LSA (Type 6).
@@ -2052,8 +2233,17 @@ static void ospf_te_update_remote_asbr(struct ls_ted *ted, struct ls_edge *edge)
 	if (!ted || !edge)
 		return;
 
-	/* Search if a Link State Vertex already exist */
+	ospf_te_update_local_asbr(ted, edge);
+
+	/*
+	 * The TED has one vertex per router ID: a link that names its own router
+	 * as the remote ASBR has no remote vertex, as one that names none.
+	 */
 	attr = edge->attributes;
+	if (attr->standard.remote_addr.s_addr == attr->adv.id.ip.addr.s_addr)
+		return;
+
+	/* Search if a Link State Vertex already exist */
 	lnid.origin = OSPFv2;
 	lnid.id.ip.addr = attr->standard.remote_addr;
 	lnid.id.ip.area_id = attr->adv.id.ip.area_id;
@@ -2067,6 +2257,11 @@ static void ospf_te_update_remote_asbr(struct ls_ted *ted, struct ls_edge *edge)
 		snprintfrr(lnode->name, MAX_NAME_LENGTH, "%pI4",
 			   &lnid.id.ip.addr);
 		vertex = ls_vertex_add(ted, lnode);
+		if (!vertex) {
+			/* no IPv4 Remote ASBR ID: the edge leads nowhere in the TED */
+			ls_node_del(lnode);
+			return;
+		}
 	}
 
 	/* Update Node information */
@@ -2105,12 +2300,7 @@ static void ospf_te_update_remote_asbr(struct ls_ted *ted, struct ls_edge *edge)
 		vertex->status = SYNC;
 	}
 
-	/* Update corresponding Subnets */
-	p.family = AF_INET;
-	p.prefixlen = IPV4_MAX_BITLEN;
-	p.u.prefix4 = attr->standard.local;
-	ospf_te_update_subnet(ted, edge->source, &p, attr->standard.te_metric);
-
+	/* Update corresponding Subnet */
 	p.family = AF_INET;
 	p.prefixlen = IPV4_MAX_BITLEN;
 	p.u.prefix4 = attr->standard.remote_addr;
@@ -2121,28 +2311,127 @@ static void ospf_te_update_remote_asbr(struct ls_ted *ted, struct ls_edge *edge)
 		edge->destination = vertex;
 		listnode_add_sort_nodup(vertex->incoming_edges, edge);
 	}
+}
 
-	/* Finally set type to ASBR the node that advertised this Edge ... */
-	vertex = edge->source;
-	lnode = vertex->node;
-	if (CHECK_FLAG(lnode->flags, LS_NODE_TYPE)) {
-		if (lnode->type != ASBR) {
-			lnode->type = ASBR;
-			if (vertex->status != NEW)
-				vertex->status = UPDATE;
+/* Check if the LSDB table has an LSA of this router that is not withdrawn. */
+static bool table_has_lsa_of(struct route_table *table, struct in_addr router)
+{
+	struct route_node *rn;
+	struct ospf_lsa *lsa;
+
+	LSDB_LOOP (table, rn, lsa) {
+		if (IPV4_ADDR_SAME(&lsa->data->adv_router, &router) && !IS_LSA_MAXAGE(lsa)) {
+			route_unlock_node(rn);
+			return true;
 		}
-	} else {
-		lnode->type = ASBR;
-		SET_FLAG(lnode->flags, LS_NODE_TYPE);
-		if (vertex->status != NEW)
-			vertex->status = UPDATE;
 	}
 
-	/* ... and Export it if needed */
-	if (vertex->status == NEW  || vertex->status == UPDATE) {
-		ospf_te_export(LS_MSG_TYPE_NODE, vertex);
-		vertex->status = SYNC;
+	return false;
+}
+
+/**
+ * Take the remote ASBR off a Vertex once no Inter-AS link names it. A router
+ * that advertises LSAs of its own stays as these describe it, any other goes
+ * with its Subnet. A Vertex that no Inter-AS link made a remote ASBR is an
+ * ordinary router at the other end of the link and is left alone.
+ *
+ * @param ospf		OSPF instance of the withdrawn LSA
+ * @param ted		Link State Traffic Engineering Database
+ * @param vertex	Vertex at the other end of the withdrawn link, may be freed
+ */
+static void ospf_te_release_remote_asbr(const struct ospf *ospf, struct ls_ted *ted,
+					struct ls_vertex *vertex)
+{
+	struct ls_node *lnode = vertex->node;
+	struct in_addr id = lnode->adv.id.ip.addr;
+	struct ospf_lsa *router_lsa = NULL;
+	const struct ospf_area *area;
+	struct listnode *node;
+	struct ls_edge *edge;
+	bool own_lsa = false;
+
+	/* Only an Inter-AS link gives a Vertex an AS number */
+	if (!CHECK_FLAG(lnode->flags, LS_NODE_AS_NUMBER))
+		return;
+
+	frr_each (edges, &ted->edges, edge) {
+		if (CHECK_FLAG(edge->attributes->flags, LS_ATTR_REMOTE_ADDR) &&
+		    IPV4_ADDR_SAME(&edge->attributes->standard.remote_addr, &id))
+			return;
 	}
+
+	if (ospf) {
+		for (ALL_LIST_ELEMENTS_RO(ospf->areas, node, area)) {
+			if (!router_lsa)
+				router_lsa = area_router_lsa(area, id);
+			if (area->lsdb && table_has_lsa_of(OPAQUE_AREA_LSDB(area), id))
+				own_lsa = true;
+		}
+		if (ospf->lsdb && table_has_lsa_of(OPAQUE_AS_LSDB(ospf), id))
+			own_lsa = true;
+	}
+
+	if (!router_lsa && !own_lsa) {
+		ote_debug("  |- Delete remote ASBR %pI4", &id);
+		vertex->status = DELETE;
+		ospf_te_export(LS_MSG_TYPE_NODE, vertex);
+		ls_vertex_del_all(ted, vertex);
+		return;
+	}
+
+	lnode->as_number = 0;
+	UNSET_FLAG(lnode->flags, LS_NODE_AS_NUMBER);
+	lnode->type = NONE;
+	UNSET_FLAG(lnode->flags, LS_NODE_TYPE);
+	vertex->status = UPDATE;
+	ospf_te_release_subnet(ospf, ted, id);
+
+	/* The Router LSA gives the type, and the metric of a Subnet that stays */
+	if (router_lsa) {
+		ospf_te_parse_router_lsa(ted, router_lsa);
+		return;
+	}
+	ospf_te_export(LS_MSG_TYPE_NODE, vertex);
+	vertex->status = SYNC;
+}
+
+/**
+ * Find the TE Link TLV of a Traffic Engineering LSA, behind the Router Address
+ * TLV if there is one. No TLV header is read that is not within the LSA.
+ *
+ * @param lsa	OSPF Link State Advertisement
+ * @param link	The TE Link TLV, NULL if the LSA has none
+ * @param len	Octets of the LSA from the TE Link TLV on
+ *
+ * @return	0 if success, -1 if the LSA is malformed
+ */
+static int te_link_tlv(const struct ospf_lsa *lsa, struct tlv_header **link, uint32_t *len)
+{
+	struct tlv_header *tlvh;
+
+	*link = NULL;
+	*len = 0;
+	if (lsa->size < OSPF_LSA_HEADER_SIZE + TLV_HDR_SIZE)
+		return -1;
+
+	tlvh = TLV_HDR_TOP(lsa->data);
+	*len = lsa->size - OSPF_LSA_HEADER_SIZE;
+
+	if (ntohs(tlvh->type) == TE_TLV_ROUTER_ADDR) {
+		/* a Router Address TLV without its address names no link */
+		if (*len == TLV_HDR_SIZE)
+			return 0;
+
+		if (!tlv_fits(tlvh, *len) || TLV_BODY_SIZE(tlvh) != TE_LINK_SUBTLV_DEF_SIZE)
+			return -1;
+
+		*len -= TLV_SIZE(tlvh);
+		tlvh = TLV_HDR_NEXT(tlvh);
+	}
+
+	if (*len >= TLV_HDR_SIZE && ntohs(tlvh->type) == TE_TLV_LINK)
+		*link = tlvh;
+	return 0;
 }
 
 /**
@@ -2173,33 +2462,10 @@ static int ospf_te_parse_te(struct ls_ted *ted, struct ospf_lsa *lsa)
 	if (lsa->data->type != OSPF_OPAQUE_AS_LSA)
 		attr.adv.id.ip.area_id = lsa->area->area_id;
 
-	if (lsa->size <= OSPF_LSA_HEADER_SIZE)
-		return -1;
-
-	/* Initialize TLV browsing */
-	tlvh = TLV_HDR_TOP(lsa->data);
-
-	len = lsa->size - OSPF_LSA_HEADER_SIZE;
-
-	/* Check if TE Router-ID TLV is present */
-	if (ntohs(tlvh->type) == TE_TLV_ROUTER_ADDR) {
-		/* if TE Router-ID is alone, we are done ... */
-		if (len == TE_LINK_SUBTLV_DEF_SIZE)
-			return 0;
-
-		/* ... otherwise, skip it */
-		if (len < (TE_LINK_SUBTLV_DEF_SIZE + TLV_HDR_SIZE) ||
-		    TLV_BODY_SIZE(tlvh) != TE_LINK_SUBTLV_DEF_SIZE ||
-		    TLV_SIZE(tlvh) > len)
-			return -1;
-
-		len -= TE_LINK_SUBTLV_DEF_SIZE + TLV_HDR_SIZE;
-
-		tlvh = TLV_HDR_NEXT(tlvh);
-	}
-
 	/* Check if we have a valid TE Link TLV */
-	if ((len == 0) || (ntohs(tlvh->type) != TE_TLV_LINK))
+	if (te_link_tlv(lsa, &tlvh, &len) < 0)
+		return -1;
+	if (!tlvh)
 		return 0;
 
 	sum = sizeof(struct tlv_header);
@@ -2515,7 +2781,8 @@ static int ospf_te_parse_te(struct ls_ted *ted, struct ospf_lsa *lsa)
 
 /**
  * Delete Link State Attributes information that correspond to the Opaque
- * Traffic Engineering LSA (Type 1) TLVs. Note that the Edge is not removed.
+ * Traffic Engineering LSA (Type 1) or Inter-AS LSA (Type 6) TLVs. The Edge
+ * stays with what other LSAs give it, and is removed if they give it nothing.
  *
  * @param ted	Link State Traffic Engineering Database
  * @param lsa	OSPF Link State Advertisement
@@ -2524,30 +2791,27 @@ static int ospf_te_parse_te(struct ls_ted *ted, struct ospf_lsa *lsa)
  */
 static int ospf_te_delete_te(struct ls_ted *ted, struct ospf_lsa *lsa)
 {
+	const struct ospf *ospf = lsa_to_ospf(lsa);
 	struct ls_edge *edge;
 	struct ls_attributes *attr;
 	struct tlv_header *tlvh;
-	struct in_addr addr;
+	struct in_addr addr, remote;
 	struct ls_edge_key key = {.family = AF_UNSPEC};
 	uint32_t len, sum;
 	uint8_t lsa_id;
 
 	/* Initialize TLV browsing */
-	tlvh = TLV_HDR_TOP(lsa->data);
-	/* Skip Router TE ID if present */
-	if (ntohs(tlvh->type) == TE_TLV_ROUTER_ADDR)
-		tlvh = TLV_HDR_NEXT(tlvh);
-	len = TLV_BODY_SIZE(tlvh);
+	if (te_link_tlv(lsa, &tlvh, &len) < 0)
+		return -1;
+	if (!tlvh)
+		return 0;
 	sum = sizeof(struct tlv_header);
 
 	/* Browse sub-TLV to find Link ID */
 	tlvh = TLV_DATA(tlvh);
 	while (sum < len) {
-		uint32_t tlv_size = TLV_SIZE(tlvh);
-
-		if (tlv_size > len - sum) {
-			zlog_warn("Malformed TE sub-TLV size %u (remaining %u)", tlv_size,
-				  len - sum);
+		if (!tlv_fits(tlvh, len - sum)) {
+			zlog_warn("Malformed TE sub-TLV (remaining %u)", len - sum);
 			break;
 		}
 
@@ -2562,7 +2826,7 @@ static int ospf_te_delete_te(struct ls_ted *ted, struct ospf_lsa *lsa)
 			IPV4_ADDR_COPY(&key.k.addr, &addr);
 			break;
 		}
-		sum += tlv_size;
+		sum += TLV_SIZE(tlvh);
 		if (sum < len)
 			tlvh = TLV_HDR_NEXT(tlvh);
 	}
@@ -2575,51 +2839,24 @@ static int ospf_te_delete_te(struct ls_ted *ted, struct ospf_lsa *lsa)
 		return 0;
 	attr = edge->attributes;
 
-	/* First, remove Remote ASBR and associated Edge & Subnet if any */
-	lsa_id = GET_OPAQUE_TYPE(ntohl(lsa->data->id.s_addr));
-	if (lsa_id ==  OPAQUE_TYPE_INTER_AS_LSA) {
-		ote_debug("  |- Delete remote ASBR, Edge and Subnet");
+	ote_debug("  |- Delete TE info. for Edge %pI4", &attr->standard.local);
 
-		if (edge->destination) {
-			edge->destination->status = DELETE;
-			ospf_te_export(LS_MSG_TYPE_NODE, edge->destination);
-			ls_vertex_del_all(ted, edge->destination);
-		}
-
-		ospf_te_delete_subnet(ted, attr->standard.local);
-
-		edge->status = DELETE;
-		ospf_te_export(LS_MSG_TYPE_ATTRIBUTES, edge);
-		ls_edge_del_all(ted, edge);
-
-		return 0;
-	}
-
-	ote_debug("  |- Delete TE info. for Edge %pI4",
-		  &edge->attributes->standard.local);
-
-	/* First remove the associated Subnet */
-	ospf_te_delete_subnet(ted, attr->standard.local);
-
-	/* Then ,remove Link State Attributes TE information */
+	/* Remove Link State Attributes TE information, not the addresses of the link */
+	addr = attr->standard.local;
+	remote = attr->standard.remote;
 	memset(&attr->standard, 0, sizeof(struct ls_standard));
-	attr->flags &= 0x0FFFF;
+	attr->standard.local = addr;
+	attr->standard.remote = remote;
 	memset(&attr->extended, 0, sizeof(struct ls_extended));
-	attr->flags &= 0x0FF0000;
+	UNSET_FLAG(attr->flags, LS_ATTR_TE_LSA);
 	ls_attributes_srlg_del(attr);
 
-	/* Export Edge that has been updated */
-	if (CHECK_FLAG(attr->flags, LS_ATTR_ADJ_SID)
-	    || CHECK_FLAG(attr->flags, LS_ATTR_BCK_ADJ_SID)) {
-		edge->status = UPDATE;
-		ospf_te_export(LS_MSG_TYPE_ATTRIBUTES, edge);
-		edge->status = SYNC;
-	} else {
-		/* Remove completely the Edge if Segment Routing is not set */
-		edge->status = DELETE;
-		ospf_te_export(LS_MSG_TYPE_ATTRIBUTES, edge);
-		ls_edge_del_all(ted, edge);
-	}
+	/* Then the remote ASBR, if this was the last link to it */
+	lsa_id = GET_OPAQUE_TYPE(ntohl(lsa->data->id.s_addr));
+	if (lsa_id == OPAQUE_TYPE_INTER_AS_LSA && edge->destination)
+		ospf_te_release_remote_asbr(ospf, ted, edge->destination);
+
+	ospf_te_release_edge(ospf, ted, edge);
 
 	return 0;
 }
@@ -2644,6 +2881,8 @@ static int ospf_te_parse_ri(struct ls_ted *ted, struct ospf_lsa *lsa)
 
 	/* Get vertex / Node from LSA Advertised Router ID */
 	vertex = get_vertex(ted, lsa);
+	if (!vertex)
+		return -1;
 	node = vertex->node;
 
 	if (lsa->size <= OSPF_LSA_HEADER_SIZE) {
@@ -2837,6 +3076,40 @@ static int ospf_te_delete_ri(struct ls_ted *ted, struct ospf_lsa *lsa)
 	return 0;
 }
 
+/*
+ * The Extended Prefix TLV of lsa, with its prefix in pref. NULL if the LSA is
+ * not one whole TLV (the TED reads no LSA of several) or if the prefix length is
+ * none of IPv4.
+ */
+static const struct ext_tlv_prefix *ext_pref_tlv(const struct ospf_lsa *lsa, struct prefix *pref)
+{
+	const struct ext_tlv_prefix *ext;
+	size_t size;
+
+	if (lsa->size < OSPF_LSA_HEADER_SIZE + TLV_HDR_SIZE + EXT_TLV_PREFIX_SIZE) {
+		zlog_warn("Malformed EXT Prefix LSA");
+		return NULL;
+	}
+
+	ext = (const struct ext_tlv_prefix *)TLV_HDR_TOP(lsa->data);
+	size = lsa->size - (OSPF_LSA_HEADER_SIZE + TLV_HDR_SIZE);
+	if (TLV_BODY_SIZE(&ext->header) != size) {
+		ote_debug("  |- Wrong TLV size: %zu instead of %zu", TLV_BODY_SIZE(&ext->header),
+			  size);
+		return NULL;
+	}
+	if (ext->pref_length > IPV4_MAX_BITLEN) {
+		zlog_warn("Malformed EXT Prefix TLV: prefix length %u", ext->pref_length);
+		return NULL;
+	}
+
+	memset(pref, 0, sizeof(*pref));
+	pref->family = AF_INET;
+	pref->prefixlen = ext->pref_length;
+	pref->u.prefix4 = ext->address;
+	return ext;
+}
+
 /**
  * Parse Opaque Extended Prefix LSA (Type 7) TLVs and update the corresponding
  * Link State Subnet with these information (Segment Routing ID).
@@ -2855,31 +3128,14 @@ static int ospf_te_parse_ext_pref(struct ls_ted *ted, struct ospf_lsa *lsa)
 	const struct ext_tlv_prefix *ext;
 	struct ext_subtlv_prefix_sid *pref_sid;
 	uint32_t label;
-	uint16_t len, size;
-	struct tlv_header *tlvh;
+	uint16_t len;
 
-	/* Initialize TLV browsing */
-	if (lsa->size < OSPF_LSA_HEADER_SIZE) {
-		zlog_warn("Invalid EXT Prefix LSA");
+	if (!lsa->area)
+		return 0;
+
+	ext = ext_pref_tlv(lsa, &pref);
+	if (!ext)
 		return -1;
-	}
-
-	len = lsa->size - OSPF_LSA_HEADER_SIZE;
-	if (len <= TLV_HDR_SIZE) {
-		zlog_warn("Malformed EXT Prefix LSA");
-		return -1;
-	}
-
-	tlvh = TLV_HDR_TOP(lsa->data);
-	if (TLV_BODY_SIZE(tlvh) < EXT_TLV_PREFIX_SIZE) {
-		zlog_warn("Malformed EXT Prefix TLV");
-		return -1;
-	}
-
-	ext = (const struct ext_tlv_prefix *)tlvh;
-	pref.family = AF_INET;
-	pref.prefixlen = ext->pref_length;
-	pref.u.prefix4 = ext->address;
 
 	/* Get corresponding Subnet from Link State Data Base */
 	subnet = ls_find_subnet(ted, &pref);
@@ -2892,22 +3148,16 @@ static int ospf_te_parse_ext_pref(struct ls_ted *ted, struct ospf_lsa *lsa)
 		ls_pref = ls_prefix_new(lnid, &pref);
 		/* and add it to the TED */
 		subnet = ls_subnet_add(ted, ls_pref);
+		if (!subnet) {
+			ls_prefix_del(ls_pref);
+			return -1;
+		}
 	}
 
 	ote_debug("  |- Process Extended Prefix LSA %pI4 for subnet (%s:%u:%u)%pFX",
 		  &lsa->data->id, OSPF_DEBUG_VRF_ID(VRF_DEFAULT), &pref);
 
-	/*
-	 * Check Extended Prefix TLV size against LSA size
-	 * as only one TLV is allowed per LSA
-	 */
 	len = TLV_BODY_SIZE(&ext->header);
-	size = lsa->size - (OSPF_LSA_HEADER_SIZE + TLV_HDR_SIZE);
-	if (len != size || len <= 0) {
-		ote_debug("  |- Wrong TLV size: %u instead of %u",
-			  (uint32_t)len, (uint32_t)size);
-		return -1;
-	}
 
 	/* Initialize TLV browsing */
 	if (len < TLV_HDR_SIZE + EXT_TLV_PREFIX_SIZE + EXT_SUBTLV_PREFIX_SID_SIZE) {
@@ -2965,30 +3215,12 @@ static int ospf_te_delete_ext_pref(struct ls_ted *ted, struct ospf_lsa *lsa)
 	struct ls_subnet *subnet;
 	struct ls_prefix *ls_pref;
 	struct prefix pref;
-	const struct ext_tlv_prefix *ext;
-	const struct tlv_header *tlvh;
 
-	/* Validate TLV buffer */
-	if (lsa->size < OSPF_LSA_HEADER_SIZE) {
-		zlog_warn("Invalid EXT Prefix LSA");
+	if (!lsa->area)
+		return 0;
+
+	if (!ext_pref_tlv(lsa, &pref))
 		return -1;
-	}
-
-	if ((lsa->size - OSPF_LSA_HEADER_SIZE) <= TLV_HDR_SIZE) {
-		zlog_warn("Malformed EXT Prefix LSA");
-		return -1;
-	}
-
-	tlvh = TLV_HDR_TOP(lsa->data);
-	if (TLV_BODY_SIZE(tlvh) < EXT_TLV_PREFIX_SIZE) {
-		zlog_warn("Malformed EXT Prefix TLV");
-		return -1;
-	}
-
-	ext = (const struct ext_tlv_prefix *)tlvh;
-	pref.family = AF_INET;
-	pref.prefixlen = ext->pref_length;
-	pref.u.prefix4 = ext->address;
 
 	/* Get corresponding Subnet from Link State Data Base */
 	subnet = ls_find_subnet(ted, &pref);
@@ -3032,6 +3264,9 @@ static int ospf_te_parse_ext_link(struct ls_ted *ted, struct ospf_lsa *lsa)
 	uint32_t len = 0, sum = 0;
 	uint16_t i;
 	uint32_t label;
+
+	if (!lsa->area)
+		return 0;
 
 	/* Validate LSA/TLV */
 	if (lsa->size < OSPF_LSA_HEADER_SIZE + TLV_HDR_SIZE + EXT_TLV_LINK_SIZE) {
@@ -3189,8 +3424,8 @@ static int ospf_te_parse_ext_link(struct ls_ted *ted, struct ospf_lsa *lsa)
 
 /**
  * Delete Link State Edge information (Segment Routing Adjacency) that
- * correspond to the Opaque Extended Link LSA (Type 8) TLVs. Note that the Edge
- * is not removed.
+ * correspond to the Opaque Extended Link LSA (Type 8) TLVs. The Edge stays with
+ * what other LSAs give it, and is removed if they give it nothing.
  *
  * @param ted	Link State Traffic Engineering Database
  * @param lsa	OSPF Link State Advertisement
@@ -3204,6 +3439,9 @@ static int ospf_te_delete_ext_link(struct ls_ted *ted, struct ospf_lsa *lsa)
 	const struct ext_tlv_link *ext;
 	struct ls_edge_key key;
 	const struct tlv_header *tlvh;
+
+	if (!lsa->area)
+		return 0;
 
 	/* Validate LSA/TLV */
 	if (lsa->size < OSPF_LSA_HEADER_SIZE + TLV_HDR_SIZE + EXT_TLV_LINK_SIZE) {
@@ -3236,11 +3474,9 @@ static int ospf_te_delete_ext_link(struct ls_ted *ted, struct ospf_lsa *lsa)
 	UNSET_FLAG(atr->flags, LS_ATTR_ADJ_SID);
 	UNSET_FLAG(atr->flags, LS_ATTR_BCK_ADJ_SID);
 	memset(atr->adj_sid, 0, 2 * sizeof(atr->adj_sid[0]));
-	edge->status = UPDATE;
 
-	/* Edge has been updated: export it */
-	ospf_te_export(LS_MSG_TYPE_ATTRIBUTES, edge);
-	edge->status = SYNC;
+	/* Edge has been updated: export it, or its removal */
+	ospf_te_release_edge(lsa->area->ospf, ted, edge);
 
 	return 0;
 }
@@ -3260,6 +3496,10 @@ static int ospf_te_parse_opaque_lsa(struct ls_ted *ted, struct ospf_lsa *lsa)
 
 	ote_debug("MPLS-TE (%s): Parse Opaque LSA[%pI4] from Router[%pI4]",
 		  __func__, &lsa->data->id, &lsa->data->adv_router);
+
+	/* RI LSAs are used from area scope only */
+	if (!lsa->area && key == OPAQUE_TYPE_ROUTER_INFORMATION_LSA)
+		return rc;
 
 	switch (key) {
 	case OPAQUE_TYPE_TRAFFIC_ENGINEERING_LSA:
@@ -3297,6 +3537,10 @@ static int ospf_te_delete_opaque_lsa(struct ls_ted *ted, struct ospf_lsa *lsa)
 
 	ote_debug("MPLS-TE (%s): Parse Opaque LSA[%pI4] from Router[%pI4]",
 		  __func__, &lsa->data->id, &lsa->data->adv_router);
+
+	/* RI LSAs are used from area scope only */
+	if (!lsa->area && key == OPAQUE_TYPE_ROUTER_INFORMATION_LSA)
+		return rc;
 
 	switch (key) {
 	case OPAQUE_TYPE_TRAFFIC_ENGINEERING_LSA:

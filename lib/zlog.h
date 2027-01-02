@@ -288,6 +288,13 @@ extern const char *zlog_priority_str(int priority);
 /* Remove temp dirs at shutdown */
 void zlog_tmpdir_fini(void);
 
+/*
+ * Make the directory name in base, which is made too if it is not there,
+ * for uid and gid. Returns a descriptor of it, -1 if it cannot be made or
+ * was there before.
+ */
+int zlog_tmpdir_open(const char *base, const char *name, uid_t uid, gid_t gid);
+
 #ifdef __cplusplus
 }
 #endif
