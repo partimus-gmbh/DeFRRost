@@ -140,11 +140,13 @@ static void act(struct node *n, uint8_t *place, bool wanted, uint8_t holds)
 
 static struct bgp_evpn_es_want wants(const struct node *n)
 {
+	const bool disabled = n->entry == EVPN_ES_ENTRY_DISABLED;
 	const struct bgp_evpn_es_facts facts = {
 		.local = n->local && !n->ends,
-		.up = n->up,
-		.bypass = n->bypass,
-		.entry = n->entry,
+		/* as with EVIs that are closed at once: evpn_ho_es_step() has the others */
+		.out = n->up && !n->bypass && !disabled,
+		.single_active = n->entry == EVPN_ES_ENTRY_SINGLE_ACTIVE,
+		.disabled = disabled,
 		.evi_tx = n->evi_tx,
 		.evi_down_links = n->evi_down_links,
 		.say_waits = n->non_revertive && !n->decided,
@@ -645,28 +647,25 @@ static bool answers_right(void)
 {
 	bool ok = true;
 
-	for (unsigned int bits = 0; bits < 3 << 6; bits++) {
-		const enum evpn_es_entry entry = bits >> 6;
+	for (unsigned int bits = 0; bits < 1 << 7; bits++) {
 		const struct bgp_evpn_es_facts facts = {
 			.local = bits & 1,
-			.up = bits & 2,
-			.bypass = bits & 4,
+			.out = bits & 2,
+			.single_active = bits & 4,
 			.evi_tx = bits & 8,
 			.evi_down_links = bits & 16,
 			.say_waits = bits & 32,
-			.entry = entry,
+			.disabled = bits & 64,
 		};
 		const struct bgp_evpn_es_want want = bgp_evpn_es_want(&facts);
-		/* local and up without bypass */
-		bool reach = (bits & 7) == 3 && entry != EVPN_ES_ENTRY_DISABLED;
-		/* local, sent, and up without bypass or kept for down links */
-		bool evis = (bits & 9) == 9 && ((bits & 6) == 2 || (bits & 16));
+		/* local and out, for as long as it is not closed also when it is disabled */
+		const bool reach = (bits & 3) == 3;
+		/* local, sent, and out or kept for down links */
+		bool evis = (bits & 9) == 9 && (reach || (bits & (16 | 64)) == 16);
 
 		/* who may open a port has these routes just as long, whatever the settings say */
-		if (entry == EVPN_ES_ENTRY_SINGLE_ACTIVE)
+		if (facts.single_active)
 			evis = reach;
-		else if (entry == EVPN_ES_ENTRY_DISABLED)
-			evis = false;
 
 		ok = ok && want.reach == reach && want.evis == evis;
 		for (int rd = 0; rd < 2; rd++) {

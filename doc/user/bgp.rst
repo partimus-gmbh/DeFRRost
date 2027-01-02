@@ -2878,7 +2878,8 @@ is opened at once, and it can have two DFs for as long as the routes take to the
 After a graceful restart of bgpd every port stays as it is until the
 routes of the neighbors are back. ``show bgp l2vpn evpn es ESI`` has both with the
 time that is left, in JSON ``wait`` (``not begun``, ``runs`` or ``over``),
-``waitRemainingSec``, ``tableWaits`` and ``tableRemainingSec``.
+``waitRemainingSec``, ``tableWaits`` and ``tableRemainingSec``. While routes of neighbors are
+awaited, ``awaitedNeighbors`` names them: ``peer``, and whether it is ``established``.
 ``show bgp l2vpn evpn es-evi detail`` has what zebra was told last for each EVI
 (``told``), the number of the EVI's life at the port that this was for
 (``toldNumber``), and when bgpd would say something else by now, what it waits for

@@ -21,7 +21,6 @@ sys.path.append(CWD)
 
 # pylint: disable=C0413
 from lib import topotest
-from lib.mgmt_edit import edit_ok
 
 from handover_events import (
     GONE,
@@ -30,6 +29,7 @@ from handover_events import (
     asks,
     begin,
     end,
+    graceful,
     leaf1_forwards,
     prefer,
     routes_since,
@@ -39,8 +39,6 @@ from handover_frames import Frames
 from handover_lab import LO, REFLECTORS, lab, run, sessions, within
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.evpn, pytest.mark.mgmtd]
-
-INSTANCES = "/frr-bgp:bgp/all-instances"
 
 
 @pytest.fixture(scope="module")
@@ -122,16 +120,6 @@ def test_forwarder_dies(tgen):
         frames.one_forwarder(GONE + 2 * ONE_HANDOVER)
     finally:
         run(leaf1, "ip link set leaf1-eth1 up")
-
-
-def graceful(leaf, on):
-    if on:
-        restart = {"mode": "restarter", "preserve-forwarding-state": True}
-        content = {"frr-bgp:bgp": {"all-instances": {"graceful-restart": restart}}}
-        edit_ok(leaf, "merge", "/frr-bgp:bgp", content)
-        return
-    for name in ("mode", "preserve-forwarding-state"):
-        edit_ok(leaf, "remove", "%s/graceful-restart/%s" % (INSTANCES, name))
 
 
 @pytest.mark.parametrize("restarts", [False, True], ids=["no-gr", "gr"])

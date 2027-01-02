@@ -92,10 +92,18 @@ bool __wrap_bgp_zebra_evpn_connected(void)
 	return true;
 }
 
+/* the last request for all that zebra has */
+static uint32_t asked_for_all;
+
 void __wrap_bgp_zebra_evpn_replay_request(enum zapi_evpn_replay_scope scope,
 					  const struct zapi_evpn_name *name, uint32_t id)
 {
+	if (scope == ZAPI_EVPN_REPLAY_ALL)
+		asked_for_all = id;
 }
+
+/* zebra told all that it has */
+static void replay_ends(void);
 
 /* whether there is a way to each of the nodes */
 static bool resolves[2] = { true, true };
@@ -1470,8 +1478,15 @@ static void process_start(void)
 	port();
 	for (unsigned int i = 0; i < here.evis; i++)
 		attach(i);
-	bgp_model_evpn_replay_all_done(base->vrf_id, 1, true, 0);
+	replay_ends();
 	settled();
+}
+
+static void replay_ends(void)
+{
+	bgp_model_evpn_replay_all_done(base->vrf_id, 1, true, asked_for_all);
+	if (base->evpn_info->zebra_sync_id)
+		bgp_evpn_zebra_replay_synced(base, base->evpn_info->zebra_sync_id);
 }
 
 static void process_stop(void)
