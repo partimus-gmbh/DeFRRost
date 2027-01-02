@@ -2610,6 +2610,16 @@ void zsend_capabilities_all_clients(void)
 	}
 }
 
+/* The end of the VRF inventory of a hello: ZEBRA_VRF_INVENTORY_DONE. */
+static void zsend_vrf_inventory_done(struct zserv *client)
+{
+	struct stream *s = stream_new(ZEBRA_SMALL_PACKET_SIZE);
+
+	zclient_create_header(s, ZEBRA_VRF_INVENTORY_DONE, VRF_DEFAULT);
+	stream_putw_at(s, 0, stream_get_endp(s));
+	zserv_send_message(client, s);
+}
+
 /* Tie up route-type and client->sock */
 static void zread_hello(ZAPI_HANDLER_ARGS)
 {
@@ -2660,6 +2670,7 @@ static void zread_hello(ZAPI_HANDLER_ARGS)
 	if (!client->synchronous) {
 		zsend_capabilities(client, zvrf);
 		zebra_vrf_update_all(client);
+		zsend_vrf_inventory_done(client);
 	}
 stream_failure:
 	return;

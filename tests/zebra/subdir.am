@@ -220,6 +220,20 @@ tests_zebra_test_zebra_client_session_SOURCES = tests/zebra/test_zebra_client_se
 EXTRA_DIST += \
 	tests/zebra/test_zebra_client_session.py \
 	# end
+# which VRFs zebra names to a client at its hello and in its interface dump
+if ZEBRA
+check_PROGRAMS += tests/zebra/test_zebra_vrf_inventory
+endif
+tests_zebra_test_zebra_vrf_inventory_CFLAGS = $(TESTS_CFLAGS)
+tests_zebra_test_zebra_vrf_inventory_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_zebra_test_zebra_vrf_inventory_LDFLAGS = $(AM_LDFLAGS) -Wl,--wrap=zserv_send_message
+tests_zebra_test_zebra_vrf_inventory_LDADD = \
+	$(filter-out zebra/main.$(OBJEXT),$(am_zebra_zebra_OBJECTS)) \
+	$(nodist_zebra_zebra_OBJECTS) $(zebra_zebra_LDADD) -ldl
+tests_zebra_test_zebra_vrf_inventory_SOURCES = tests/zebra/test_zebra_vrf_inventory.c
+EXTRA_DIST += \
+	tests/zebra/test_zebra_vrf_inventory.py \
+	# end
 # the link of a bridge domain to its tenant, every commit and pair of commits
 if ZEBRA
 check_PROGRAMS += tests/zebra/test_zebra_bd_tenant
