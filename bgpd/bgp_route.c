@@ -2555,9 +2555,8 @@ bool subgroup_announce_check(struct bgp_dest *dest, struct bgp_path_info *pi,
 			 ? bgp_path_info_mpath_attr(pi->net)
 			 : pi->attr;
 
-	if (CHECK_FLAG(peer->af_flags[afi][safi], PEER_FLAG_MAX_PREFIX_OUT) &&
-	    peer->pmax_out[afi][safi] != 0 &&
-	    subgrp->pscount >= peer->pmax_out[afi][safi]) {
+	if (!bgp_adj_out_has_room(subgrp, dest,
+				  bgp_addpath_id_for_peer(peer, afi, safi, &pi->tx_addpath))) {
 		if (BGP_DEBUG(update, UPDATE_OUT) ||
 		    BGP_DEBUG(update, UPDATE_PREFIX)) {
 			zlog_debug("%s reached maximum prefix to be send (%u)",
@@ -4902,7 +4901,15 @@ void bgp_gr_peerless_start(struct bgp *bgp)
 
 void bgp_process_gr_deferral_complete(struct bgp *bgp, afi_t afi, safi_t safi)
 {
+	struct graceful_restart_info *gr_info = &bgp->gr_info[afi][safi];
 	bool route_sync_pending = false;
+
+	/*
+	 * The first tier has ended and no installation is waited for. While its
+	 * timer runs a route that comes is deferred.
+	 */
+	if (gr_info->select_defer_over)
+		bgp_gr_timer_cancel(&gr_info->t_select_deferral);
 
 	bgp_send_delayed_eor(bgp);
 
@@ -5040,14 +5047,6 @@ void bgp_dest_decrement_gr_fib_install_pending_count(struct bgp_dest *dest)
 	if (bgp->gr_info[afi][safi].select_defer_over && !bgp->gr_info[afi][safi].gr_deferred &&
 	    !bgp->gr_info[afi][safi].gr_route_fib_install_pending_cnt &&
 	    bgp->gr_route_sync_pending) {
-		struct graceful_restart_info *gr_info = &(bgp->gr_info[afi][safi]);
-
-		if (event_is_scheduled(gr_info->t_select_deferral)) {
-			void *info = EVENT_ARG(gr_info->t_select_deferral);
-
-			XFREE(MTYPE_TMP, info);
-		}
-		event_cancel(&gr_info->t_select_deferral);
 		if (BGP_DEBUG(graceful_restart, GRACEFUL_RESTART))
 			zlog_debug("%s: Triggering GR deferral completion from FIB notification for %s",
 				   bgp->name_pretty, get_afi_safi_str(afi, safi, false));
@@ -5232,6 +5231,11 @@ void bgp_do_deferred_path_selection(struct bgp *bgp, afi_t afi, safi_t safi)
 		 * the EVPN wait has ended: that end walks it again.
 		 */
 		if (bgp_gr_waits_for_evpn(bgp, afi, safi)) {
+			struct graceful_restart_info *gr_info = &bgp->gr_info[afi][safi];
+
+			/* that end passes over a table whose timer runs */
+			if (gr_info->select_defer_over)
+				bgp_gr_timer_cancel(&gr_info->t_select_deferral);
 			if (BGP_DEBUG(graceful_restart, GRACEFUL_RESTART))
 				zlog_debug("%s: Skipped BGP deferred path selection for %s until the EVPN wait ends",
 					   bgp->name_pretty, get_afi_safi_str(afi, safi, false));

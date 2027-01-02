@@ -203,7 +203,11 @@ struct update_subgroup {
 	/* send prefix count */
 	uint32_t scount;
 
-	/* send prefix count prior to packet update */
+	/*
+	 * The routes the neighbor has once what is queued is sent, the ones
+	 * with bgp_adj_out.counted. The outbound maximum is held against it
+	 * (bgp_adj_out_has_room()).
+	 */
 	uint32_t pscount;
 
 	/* announcement attribute hash */
@@ -249,7 +253,6 @@ struct update_subgroup {
 
 	uint16_t sflags;
 #define SUBGRP_STATUS_FORCE_UPDATES (1 << 1)
-#define SUBGRP_STATUS_TABLE_REPARSING (1 << 2)
 
 	/*
 	 * Interned attributes of the synthesized default route sent via
@@ -460,6 +463,9 @@ extern void peer_af_announce_route(struct peer_af *paf, int combine);
 extern struct bgp_adj_out *bgp_adj_out_alloc(struct update_subgroup *subgrp,
 					     struct bgp_dest *dest,
 					     uint32_t addpath_tx_id);
+extern void bgp_adj_out_count(struct bgp_adj_out *adj, bool counted);
+extern bool bgp_adj_out_has_room(struct update_subgroup *subgrp, struct bgp_dest *dest,
+				 uint32_t addpath_tx_id);
 extern void bgp_adj_out_remove_subgroup(struct bgp_dest *dest,
 					struct bgp_adj_out *adj,
 					struct update_subgroup *subgrp);

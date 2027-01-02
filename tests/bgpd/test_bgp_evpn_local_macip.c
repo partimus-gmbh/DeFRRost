@@ -28,7 +28,11 @@
  *   table and bd100's hold no path of it under the old originator, its
  *   EAD per ES route and bd100's EAD per EVI route of it carry the new one.
  *   Then deleted: both are withdrawn from the global table, and the
- *   segment made again holds the only valid EAD per ES path there.
+ *   segment made again holds the only valid EAD per ES path there;
+ * - zebra gone and connected again: the local MAC/IP routes of both of
+ *   bd100's tables wait for its replay, the IMET and the EAD per EVI route
+ *   beside them, which are bgpd's own, do not. What zebra sent again stays,
+ *   the rest goes, and the two routes stay.
  *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
  */
@@ -524,6 +528,68 @@ static void es_cases(struct evpn_bd *vpn, struct ipaddr *vtep)
 	unlock(es_dest);
 }
 
+/* bd100's local path under p in its tables, NULL where it has none. */
+static struct bgp_path_info *local_path(struct evpn_bd *vpn, const struct prefix_evpn *p)
+{
+	struct bgp_dest *dest = evpn_bd_node_lookup(vpn, p, NULL);
+	struct bgp_path_info *pi;
+
+	if (!dest)
+		return NULL;
+	pi = bgp_evpn_published_path(base, dest, bgp_evpn_publisher_bd(vpn));
+	bgp_dest_unlock_node(dest);
+	return pi && !CHECK_FLAG(pi->flags, BGP_PATH_REMOVED) ? pi : NULL;
+}
+
+static bool waits_for_replay(const struct bgp_path_info *pi)
+{
+	return pi && pi->extra && pi->extra->evpn &&
+	       CHECK_FLAG(pi->extra->evpn->af_flags, BGP_EVPN_MACIP_ZEBRA_STALE);
+}
+
+/* zebra goes and comes back: what of bd100 waits for its replay, and what the sweep takes. */
+static void replay_cases(struct evpn_bd *vpn, struct ipaddr *vtep)
+{
+	struct prefix_evpn imet, ead, mac_only;
+	struct ipaddr none = {};
+	struct ethaddr mac;
+	esi_t esi;
+
+	str_to_esi("03:00:00:5e:00:53:00:00:00:02", &esi);
+	bgp_evpn_local_es_add(base, &esi, *vtep, true, 32767, false);
+	bgp_evpn_local_es_evi_add(base, &esi, vpn->vni);
+	build_evpn_type1_prefix(&ead, BGP_EVPN_AD_EVI_ETH_TAG, &esi, *vtep);
+	build_evpn_type3_prefix(&imet, vpn->eth_tag, vtep);
+	prefix_str2mac(M1, &mac);
+	build_evpn_type2_prefix(&mac_only, vpn->eth_tag, &mac, &none);
+	bgp_evpn_local_macip_add(base, vpn->vni, &mac, &none, 0, 0, 0, &(esi_t){});
+	add(M1, "10.1.1.7", 0);
+	add(M1, "10.1.1.8", 0);
+	check("bd100 has local routes of each type",
+	      local_path(vpn, &imet) && local_path(vpn, &ead) && local_path(vpn, &mac_only) &&
+		      vni_path(vpn, "10.1.1.7") && vni_path(vpn, "10.1.1.8"));
+
+	bgp_evpn_zebra_connected(base);
+	check("the MAC and the hosts wait for zebra's replay",
+	      waits_for_replay(local_path(vpn, &mac_only)) &&
+		      waits_for_replay(vni_path(vpn, "10.1.1.7")) &&
+		      waits_for_replay(vni_path(vpn, "10.1.1.8")));
+	check("the IMET route does not", !waits_for_replay(local_path(vpn, &imet)));
+	check("nor does the EAD per EVI route", !waits_for_replay(local_path(vpn, &ead)));
+
+	add(M1, "10.1.1.7", 0);
+	bgp_evpn_vni_zebra_sweep(base, vpn, true);
+	check("the sweep takes the MAC and the host zebra did not send again",
+	      !local_path(vpn, &mac_only) && !vni_path(vpn, "10.1.1.8") &&
+		      vni_path(vpn, "10.1.1.7"));
+	check("and leaves the IMET and the EAD per EVI route",
+	      local_path(vpn, &imet) && local_path(vpn, &ead));
+
+	del(M1, "10.1.1.7");
+	bgp_evpn_local_es_evi_del(base, &esi, vpn->vni);
+	bgp_evpn_local_es_del(base, &esi);
+}
+
 int main(int argc, char **argv)
 {
 	as_t asn = 65001;
@@ -569,6 +635,7 @@ int main(int argc, char **argv)
 		incarnation_cases(vpn, &vtep);
 		publisher_cases(vpn);
 		es_cases(vpn, &vtep);
+		replay_cases(vpn, &vtep);
 	}
 
 	printf("end.\n");

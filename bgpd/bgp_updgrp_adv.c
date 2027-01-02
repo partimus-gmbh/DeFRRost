@@ -80,8 +80,44 @@ static inline struct bgp_adj_out *adj_lookup(struct bgp_dest *dest,
 	return RB_FIND(bgp_adj_out_rb, &dest->adj_out, &lookup);
 }
 
+/* Whether the neighbor has the route of adj once what is queued is sent. */
+void bgp_adj_out_count(struct bgp_adj_out *adj, bool counted)
+{
+	if (adj->counted == counted)
+		return;
+	adj->counted = counted;
+	if (counted)
+		adj->subgroup->pscount++;
+	else
+		adj->subgroup->pscount--;
+}
+
+/*
+ * Whether the outbound maximum of the neighbor lets the route of dest go to
+ * it. A route it has takes no more room when it changes, it goes only from a
+ * neighbor that has more than the maximum.
+ */
+bool bgp_adj_out_has_room(struct update_subgroup *subgrp, struct bgp_dest *dest,
+			  uint32_t addpath_tx_id)
+{
+	struct peer *peer = SUBGRP_PEER(subgrp);
+	afi_t afi = SUBGRP_AFI(subgrp);
+	safi_t safi = SUBGRP_SAFI(subgrp);
+	uint32_t max = peer->pmax_out[afi][safi];
+	struct bgp_adj_out *adj;
+
+	if (!CHECK_FLAG(peer->af_flags[afi][safi], PEER_FLAG_MAX_PREFIX_OUT) || !max)
+		return true;
+
+	adj = adj_lookup(dest, subgrp, addpath_tx_id);
+	if (adj && adj->counted)
+		return subgrp->pscount <= max;
+	return subgrp->pscount < max;
+}
+
 static void adj_free(struct bgp_adj_out *adj)
 {
+	bgp_adj_out_count(adj, false);
 	bgp_labels_unintern(&adj->labels);
 
 	TAILQ_REMOVE(&(adj->subgroup->adjq), adj, subgrp_adj_train);
@@ -587,19 +623,15 @@ bool bgp_adj_out_set_subgroup(struct bgp_dest *dest,
 		dest, subgrp,
 		bgp_addpath_id_for_peer(peer, afi, safi, &path->tx_addpath));
 
-	if (adj) {
-		if (CHECK_FLAG(subgrp->sflags, SUBGRP_STATUS_TABLE_REPARSING))
-			subgrp->pscount++;
-	} else {
+	if (!adj) {
 		adj = bgp_adj_out_alloc(
 			subgrp, dest,
 			bgp_addpath_id_for_peer(peer, afi, safi,
 						&path->tx_addpath));
 		if (!adj)
 			return false;
-
-		subgrp->pscount++;
 	}
+	bgp_adj_out_count(adj, true);
 
 	/* Check if we are sending the same route. This is needed to
 	 * avoid duplicate UPDATES. For instance, filtering communities
@@ -777,9 +809,12 @@ void bgp_adj_out_unset_subgroup(struct bgp_dest *dest, struct update_subgroup *s
 		 * route, do not send withdraw. This will prevent deletion of
 		 * the default route at the peer.
 		 */
-		if (subgrp->default_originate_attr && is_default_prefix(bgp_dest_get_prefix(dest)))
+		if (subgrp->default_originate_attr && is_default_prefix(bgp_dest_get_prefix(dest))) {
+			bgp_adj_out_count(adj, !!adj->attr);
 			return;
+		}
 
+		bgp_adj_out_count(adj, false);
 		if (adj->attr) {
 			/* We need advertisement structure.  */
 			adj->adv = bgp_advertise_new();
@@ -814,8 +849,6 @@ void bgp_adj_out_unset_subgroup(struct bgp_dest *dest, struct update_subgroup *s
 			/* Free allocated information.  */
 			adj_free(adj);
 		}
-		if (!CHECK_FLAG(subgrp->sflags, SUBGRP_STATUS_TABLE_REPARSING))
-			subgrp->pscount--;
 	}
 
 	subgrp->version = MAX(subgrp->version, dest->version);
@@ -903,10 +936,8 @@ static bool subgroup_announce_dests(struct bgp_table *table, safi_t safi_rib, vo
  * subgroup_announce_table
  *
  * The routes of subgrp's family to subgrp: every table of
- * bgp_family_tables_walk(). What the subgroup keeps of the walk is of the
- * whole RIB: the prefixes it was sent (pscount, against
- * maximum-prefix-out) count from 0 once, and its version is the RIB's
- * version once all is walked.
+ * bgp_family_tables_walk(). Its version is the RIB's version once all is
+ * walked.
  */
 void subgroup_announce_table(struct update_subgroup *subgrp)
 {
@@ -928,15 +959,12 @@ void subgroup_announce_table(struct update_subgroup *subgrp)
 	    CHECK_FLAG(peer->af_flags[afi][safi], PEER_FLAG_DEFAULT_ORIGINATE))
 		subgroup_default_originate(subgrp);
 
-	subgrp->pscount = 0;
-	SET_FLAG(subgrp->sflags, SUBGRP_STATUS_TABLE_REPARSING);
 	/*
 	 * Of labeled unicast, the walk without the RIB of labeled unicast
 	 * would never send a labeled-unicast network made before the session
 	 * came up, or before a refresh.
 	 */
 	bgp_family_tables_walk(peer->bgp, afi, safi, subgroup_announce_dests, subgrp);
-	UNSET_FLAG(subgrp->sflags, SUBGRP_STATUS_TABLE_REPARSING);
 
 	/*
 	 * We walked through the whole RIB -- make sure our version number

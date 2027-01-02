@@ -836,6 +836,10 @@ int pim_rp_del(struct pim_instance *pim, pim_addr rp_addr, struct prefix group,
 		rp_all->i_am_rp = 0;
 		pim_nht_rp_del(rp_all);
 
+		/* Keep the RP list sorted by address. */
+		listnode_delete(pim->rp_list, rp_all);
+		listnode_add_sort(pim->rp_list, rp_all);
+
 		pim_rp_refresh_group_to_rp_mapping(pim);
 		return PIM_SUCCESS;
 	}

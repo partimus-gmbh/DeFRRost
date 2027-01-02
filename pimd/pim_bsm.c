@@ -768,6 +768,9 @@ void pim_bsm_clear(struct pim_instance *pim)
 			rp_all->rp.rpf_addr = PIMADDR_ANY;
 			rp_all->i_am_rp = 0;
 			pim_nht_rp_del(rp_all);
+			/* Keep the RP list sorted by address. */
+			listnode_delete(pim->rp_list, rp_all);
+			listnode_add_sort(pim->rp_list, rp_all);
 			route_unlock_node(rpnode);
 		} else {
 			/* Delete the rp_info from rp-list */
